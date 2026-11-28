@@ -28,6 +28,8 @@ class VrLauncher : public QObject
 
     Q_PROPERTY(bool available READ available CONSTANT)
     Q_PROPERTY(QString blockedReason READ blockedReason CONSTANT)
+    // §VR-UNIFY：不再代表頭盔上的「目前模式」（模式已經拿掉）。只代表這一次要開的是 VR 串流還是虛擬螢幕，
+    // launch()／preflightPassed() 還看它。只活在記憶體裡；QSettings 本來就沒有存 GUI 模式的鍵。
     Q_PROPERTY(bool vrMode READ vrMode NOTIFY vrModeChanged)
     Q_PROPERTY(bool running READ running NOTIFY runningChanged)
     // 串流子行程在跑（VR 串流或 XR 桌面；不含影片模式）
@@ -80,6 +82,10 @@ public:
     QString launchingApp() const { return m_LaunchingApp; }
     // §VR-SHELL：一般啟動時預設開頭盔 VR 介面（Frame 上、VR 沒有被 PID 沙盒停用）。main() 在建立 QML engine 之前呼叫
     static bool vrShellByDefault();
+
+    // §VR-UNIFY：只有 `--vr-shell noxr` 的離屏測試。讓 available() 在 Windows 上也是真的，融合清單才截得到圖。
+    // 必須在 QML 綁定 available（CONSTANT）之前設定。一般 Windows 啟動不呼叫。殼層起不來、退回平面視窗時要清掉。
+    static void setNoxrShell(bool on);
 
     // 非空＝VR 模式不能用（原因給使用者看）
     QString blockedReason() const;
@@ -142,7 +148,8 @@ public:
     QString devVideoDir() const;
     QString devLaunchHide() const;
 
-    // 切換模式；回傳模式是否真的改變（改變時 QML 再請 ComputerManager.setVrAppLists() 重抓清單）
+    // 這一次啟動是 VR 還是虛擬螢幕。回傳值是否真的改變。
+    // 頭盔的清單不再靠它重抓（融合清單固定 vr=1）。blockedReason 不空時設不了 true（launch() 也會拒絕）。
     Q_INVOKABLE bool setVrMode(bool on);
 
     // 開 VR 串流：先做往返時間檢查（§VR-PREFLIGHT），通過了才開子行程。hostAddress 是子行程拿來找主機的位址，

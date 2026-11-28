@@ -108,7 +108,7 @@ namespace vr::padmode {
 
   /// PID → 遊戲（Windows：比對 Steam 遊戲庫的安裝目錄）；其他平台回 nullopt
   std::optional<app_t> resolve_pid(uint32_t pid);
-  /// 商店分類（記憶體＋檔案快取；第一次在背景查，查到之前回 nullopt）
+  /// 商店分類 52（記憶體＋檔案快取在 vr_storecats；第一次在背景查，查到之前回 nullopt）
   std::optional<bool> tracked_controller(const std::string &appid);
   std::optional<bool> manual_override(const std::string &key);
   void set_manual_override(const std::string &key, bool pad);

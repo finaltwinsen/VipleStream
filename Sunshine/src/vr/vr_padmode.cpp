@@ -1,30 +1,22 @@
 /**
  * @file src/vr/vr_padmode.cpp
- * @brief §VR-PADMODE：手把模式的決策、Steam 商店分類查詢與手動選擇的持久化。
+ * @brief §VR-PADMODE：手把模式的決策。商店分類與手動選擇的持久化在 vr_storecats.cpp（§VR-UNIFY 共用同一份快取）。
  */
 #include "vr_padmode.h"
 
 #include <algorithm>
 #include <chrono>
-#include <filesystem>
-#include <fstream>
-#include <map>
-#include <set>
 #include <thread>
-
-#include <curl/curl.h>
-#include <nlohmann/json.hpp>
 
 #include "src/logging.h"
 #include "src/platform/common.h"
+#include "vr_storecats.h"
 
 #ifdef _WIN32
   #include <windows.h>
 
   #include "src/platform/windows/steam_scanner.h"
 #endif
-
-using namespace std::literals;
 
 namespace vr::padmode {
 
@@ -254,218 +246,22 @@ namespace vr::padmode {
     }
   }
 
-  // ── 持久化：appdata/vr_padmode.json ──
-  // {"store": {"<appid>": {"tracked": true|false, "t": <unix 秒>}}, "manual": {"<key>": true|false}}
-
-  namespace {
-    std::mutex g_mtx;
-    bool g_loaded = false;
-    nlohmann::json g_db = nlohmann::json::object();
-    std::set<std::string> g_inflight;
-    std::map<std::string, int64_t> g_retry_after;  ///< appid → 查詢失敗後，下一次可以重查的時間（unix 秒）
-
-    int64_t unix_now() {
-      return std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
-    }
-
-    std::filesystem::path db_path() {
-      return platf::appdata() / "vr_padmode.json";
-    }
-
-    void load_locked() {
-      if (g_loaded) {
-        return;
-      }
-      g_loaded = true;
-      std::ifstream f(db_path());
-      if (!f) {
-        return;
-      }
-      auto j = nlohmann::json::parse(f, nullptr, false);
-      if (!j.is_discarded() && j.is_object()) {
-        g_db = std::move(j);
-      } else {
-        BOOST_LOG(warning) << "[VIPLE-VR-PADMODE] vr_padmode.json is malformed, starting over";
-      }
-    }
-
-    /// 改之前重讀一次：使用者（或別的工具）手動改過檔案時，以檔案為準再套用這次的變更，不會被記憶體裡的舊內容蓋掉
-    void reload_locked() {
-      g_loaded = false;
-      g_db = nlohmann::json::object();
-      load_locked();
-    }
-
-    void save_locked() {
-      const auto p = db_path();
-      const auto tmp = p.string() + ".tmp";
-      {
-        std::ofstream f(tmp, std::ios::trunc);
-        if (!f) {
-          BOOST_LOG(warning) << "[VIPLE-VR-PADMODE] cannot write " << tmp;
-          return;
-        }
-        f << g_db.dump(2);
-      }
-      std::error_code ec;
-      std::filesystem::rename(tmp, p, ec);
-      if (ec) {
-        BOOST_LOG(warning) << "[VIPLE-VR-PADMODE] cannot replace " << p.string() << ": " << ec.message();
-      }
-    }
-
-    size_t write_cb(char *ptr, size_t size, size_t nmemb, void *ud) {
-      auto *s = static_cast<std::string *>(ud);
-      const size_t n = size * nmemb;
-      if (s->size() + n > 1024 * 1024) {
-        return 0;  // 商店回應不該超過 1 MB
-      }
-      s->append(ptr, n);
-      return n;
-    }
-
-    /// @return true／false＝商店有沒有 Tracked Controller Support；nullopt＝查詢失敗（稍後重試）
-    std::optional<bool> fetch_store(const std::string &appid, std::string *why) {
-      CURL *curl = curl_easy_init();  // NOSONAR
-      if (!curl) {
-        *why = "curl init failed";
-        return std::nullopt;
-      }
-      std::string body;
-      const std::string url = "https://store.steampowered.com/api/appdetails?appids=" + appid + "&filters=categories";
-      curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
-      curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, write_cb);
-      curl_easy_setopt(curl, CURLOPT_WRITEDATA, &body);
-      curl_easy_setopt(curl, CURLOPT_TIMEOUT, 15L);
-      curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 10L);
-      curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
-      curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
-      curl_easy_setopt(curl, CURLOPT_USERAGENT, "VipleStream-Server");
-      curl_easy_setopt(curl, CURLOPT_PROTOCOLS_STR, "https");
-      curl_easy_setopt(curl, CURLOPT_REDIR_PROTOCOLS_STR, "https");
-#ifdef _WIN32
-      curl_easy_setopt(curl, CURLOPT_SSL_OPTIONS, (long) CURLSSLOPT_NATIVE_CA);
-#endif
-      const CURLcode rc = curl_easy_perform(curl);
-      long code = 0;
-      curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &code);
-      curl_easy_cleanup(curl);
-      if (rc != CURLE_OK || code != 200) {
-        *why = "HTTP " + std::to_string(code) + " curl=" + curl_easy_strerror(rc);
-        return std::nullopt;
-      }
-      const auto j = nlohmann::json::parse(body, nullptr, false);
-      if (j.is_discarded() || !j.is_object() || !j.contains(appid)) {
-        *why = "malformed JSON";
-        return std::nullopt;
-      }
-      const auto &e = j[appid];
-      if (!e.is_object() || !e.value("success", false)) {
-        // 商店沒有這個 app（下架、地區限制）：不知道就維持 VR 手把，當成支援
-        *why = "not in store";
-        return true;
-      }
-      const auto data = e.find("data");
-      if (data == e.end() || !data->is_object()) {
-        *why = "no categories";
-        return true;
-      }
-      const auto cats = data->find("categories");
-      if (cats == data->end() || !cats->is_array()) {
-        *why = "no categories";
-        return true;
-      }
-      for (const auto &c : *cats) {
-        if (c.is_object() && c.value("id", 0) == 52) {
-          return true;
-        }
-      }
-      *why = "store has no category 52";
-      return false;
-    }
-
-    void start_fetch_locked(const std::string &appid) {
-      if (g_inflight.count(appid)) {
-        return;
-      }
-      if (const auto it = g_retry_after.find(appid); it != g_retry_after.end() && unix_now() < it->second) {
-        return;
-      }
-      g_inflight.insert(appid);
-      std::thread([appid]() {
-        std::string why;
-        std::optional<bool> r;
-        // §REVIEW-1111：商店回應的欄位型別不如預期（success 是數字、id 是字串）時 nlohmann 會丟例外；
-        // 這是 detached 執行緒，例外沒人接就是整個服務結束。當成查詢失敗、十分鐘後再試。
-        try {
-          r = fetch_store(appid, &why);
-        } catch (const std::exception &e) {
-          why = std::string("unexpected response: ") + e.what();
-        }
-        std::lock_guard lk(g_mtx);
-        g_inflight.erase(appid);
-        if (!r) {
-          g_retry_after[appid] = unix_now() + 600;
-          BOOST_LOG(warning) << "[VIPLE-VR-PADMODE] store lookup for " << appid << " failed (" << why << "), retry in 10 min";
-          return;
-        }
-        BOOST_LOG(info) << "[VIPLE-VR-PADMODE] store lookup " << appid << ": tracked=" << (*r ? "yes" : "no")
-                        << (why.empty() ? "" : " (" + why + ")");
-        reload_locked();
-        if (!g_db.is_object()) {
-          g_db = nlohmann::json::object();
-        }
-        if (!g_db.contains("store") || !g_db["store"].is_object()) {
-          g_db["store"] = nlohmann::json::object();  // 檔案被改壞（陣列、字串）時重建這一段，不要對它做 operator[]
-        }
-        g_db["store"][appid] = {{"tracked", *r}, {"t", unix_now()}};
-        save_locked();
-      }).detach();
-    }
-
-    bool numeric(const std::string &s) {
-      return !s.empty() && s.size() <= 10 && std::all_of(s.begin(), s.end(), [](char c) {
-        return c >= '0' && c <= '9';
-      });
-    }
-  }  // namespace
+  // 商店分類與手動選擇在 vr_storecats（同一份 vr_padmode.json）。這裡只留原來的進入點。
+  // 非 Steam appid（空的、或不是 1～10 位數字）維持 VR 手把，不排背景查詢。跟搬出去之前一樣。
 
   std::optional<bool> tracked_controller(const std::string &appid) {
-    if (!numeric(appid)) {
+    if (!::vr::storecats::app_id_ok(appid)) {
       return true;
     }
-    std::lock_guard lk(g_mtx);
-    load_locked();
-    if (g_db.contains("store") && g_db["store"].is_object() && g_db["store"].contains(appid)) {
-      const auto &e = g_db["store"][appid];
-      if (e.is_object() && e.contains("tracked") && e["tracked"].is_boolean()) {
-        return e["tracked"].get<bool>();
-      }
-    }
-    start_fetch_locked(appid);
-    return std::nullopt;
+    return ::vr::storecats::tracked(appid);
   }
 
   std::optional<bool> manual_override(const std::string &key) {
-    std::lock_guard lk(g_mtx);
-    load_locked();
-    if (g_db.contains("manual") && g_db["manual"].is_object() && g_db["manual"].contains(key) && g_db["manual"][key].is_boolean()) {
-      return g_db["manual"][key].get<bool>();
-    }
-    return std::nullopt;
+    return ::vr::storecats::manual_override(key);
   }
 
   void set_manual_override(const std::string &key, bool pad) {
-    std::lock_guard lk(g_mtx);
-    reload_locked();
-    if (!g_db.is_object()) {
-      g_db = nlohmann::json::object();
-    }
-    if (!g_db.contains("manual") || !g_db["manual"].is_object()) {
-      g_db["manual"] = nlohmann::json::object();  // §REVIEW-1111：同上
-    }
-    g_db["manual"][key] = pad;
-    save_locked();
+    ::vr::storecats::set_manual_override(key, pad);
   }
 
   // ── PID → 遊戲 ──

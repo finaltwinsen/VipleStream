@@ -29,7 +29,9 @@ public:
                 steamOwners == other.steamOwners &&
                 lastPlayed == other.lastPlayed &&
                 playtimeMinutes == other.playtimeMinutes &&
-                isVr == other.isVr;
+                isVr == other.isVr &&
+                // §VR-UNIFY：server 開始送 <VrKind> 時清單要看得出差異，否則會沿用舊的排序與標記
+                vrKind == other.vrKind;
     }
 
     bool operator!=(const NvApp& other) const
@@ -71,8 +73,35 @@ public:
     qint64  playtimeMinutes = 0;  ///< all-time total
 
     // VipleStream 2.0 §VR-LAUNCHER：server 的 `<IsVr>1`（vr 類 app，或 Steam 的 VR 遊戲）。
-    // GUI 的 VR 模式只列這些 app（其他 app 以 vr=1 啟動會被 server 回 400「not a VR app」）。
+    // 舊 client 靠它過濾。§VR-UNIFY 的頭盔清單不再拿它當過濾條件，改看 vrKind。
     bool isVr = false;
+
+    // §VR-UNIFY：server 的 `<VrKind>`。Unset＝這次 XML／舊的存檔沒有這個欄位。
+    // 沒有欄位時，IsVr 的 app 在使用端當成 optional（會問一次），其餘 flat。不要在解析當下寫死，
+    // 否則舊存檔分不出「server 沒說」和「server 說是平面」。
+    enum class Kind {
+        Unset = 0,
+        Flat,
+        Only,
+        Optional,
+    };
+    Kind vrKind = Kind::Unset;
+
+    // 給 QML 的字串：only／optional／flat。Unset 且 isVr → optional，否則 flat。
+    QString effectiveVrKind() const
+    {
+        switch (vrKind) {
+        case Kind::Only:
+            return QStringLiteral("only");
+        case Kind::Optional:
+            return QStringLiteral("optional");
+        case Kind::Flat:
+            return QStringLiteral("flat");
+        case Kind::Unset:
+            break;
+        }
+        return isVr ? QStringLiteral("optional") : QStringLiteral("flat");
+    }
 };
 
 Q_DECLARE_METATYPE(NvApp)

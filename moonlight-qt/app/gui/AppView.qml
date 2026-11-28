@@ -1,6 +1,7 @@
 import QtQuick 2.9
 import QtQuick.Controls 2.2
 import QtQuick.Controls.Material 2.2
+import QtQuick.Layouts 1.3
 
 import AppModel 1.0
 import ComputerManager 1.0
@@ -91,11 +92,15 @@ CenteredGridView {
         activated = false
     }
 
+    // §VR-UNIFY：頭盔（available）是一份清單。非頭盔維持原本的 vrMode／shellActive 路徑
+    readonly property bool unifiedList: VrLauncher.available
+
     function createModel()
     {
         var model = Qt.createQmlObject('import AppModel 1.0; AppModel {}', parent, '')
-        // §VR-LAUNCHER：VR 模式只列 VR app（切換模式時會回到主機清單，這個 view 會重建）
-        model.initialize(ComputerManager, computerIndex, showHiddenGames, VrLauncher.vrMode)
+        // vrOnly 在融合清單裡會被忽略。video 磚只在這個建置有播放器時加（Windows 的 noxr 測試通常沒有）
+        model.initialize(ComputerManager, computerIndex, showHiddenGames, VrLauncher.vrMode,
+                         VrLauncher.available, VrLauncher.playerAvailable)
         return model
     }
 
@@ -103,24 +108,113 @@ CenteredGridView {
     // 呼叫它才真的開；主機目前的位址與埠在這裡就讀好，因為「先結束舊 app」那條路是結束完成之後才由 QuitSegue
     // 呼叫的。VrLauncher.launch() 會先量到主機的往返時間，太慢時不開子行程，改由 main.qml 的 vrPreflightDialog
     // 說明並等使用者決定（對話框放在 main.qml：等待期間這一頁可能已經被收掉）。
-    function vrLaunchFn(appName, takeover) {
+    // playVr／appId 只有融合清單用。非頭盔仍看建立當下的 vrMode（測試會在按「是」時讀一次位址，不是結束之後）。
+    function vrLaunchFn(appName, takeover, playVr, appId) {
         var launcher = VrLauncher
         var target = appModel.vrLaunchTarget()
-        // §VR-SHELL：VR 介面裡的桌面模式也開子行程（XR 虛擬螢幕），不在介面行程裡開平面視窗
-        var desktop = !VrLauncher.vrMode
+        if (!unifiedList) {
+            // §VR-SHELL：VR 介面裡的桌面模式也開子行程（XR 虛擬螢幕），不在介面行程裡開平面視窗
+            var desktop = !VrLauncher.vrMode
+            return function() {
+                if (desktop) {
+                    launcher.launchDesktop(target.address, appName, takeover)
+                }
+                else {
+                    launcher.launch(target.address, target.host, target.port, appName, takeover)
+                }
+            }
+        }
+        var asDesktop = playVr !== true
+        var notedId = appId
         return function() {
-            if (desktop) {
-                launcher.launchDesktop(target.address, appName, takeover)
+            if (asDesktop) {
+                // 讓 preflightPassed 的 vrMode 檢查跟這一次的選擇一致。已經是 false 時 setVrMode 不做事
+                launcher.setVrMode(false)
+                if (launcher.launchDesktop(target.address, appName, takeover)) {
+                    appModel.noteRunningMode(notedId, false)
+                }
             }
             else {
-                launcher.launch(target.address, target.host, target.port, appName, takeover)
+                // launch() 在 vrMode 為假時直接拒絕。setVrMode(true) 在已經是 true 時回 false，還是要呼叫 launch
+                launcher.setVrMode(true)
+                if (launcher.launch(target.address, target.host, target.port, appName, takeover)) {
+                    appModel.noteRunningMode(notedId, true)
+                }
             }
         }
     }
 
-    // §VR-SHELL：這一次串流開子行程（VR 模式，或頭盔 VR 介面裡的桌面模式）
+    // §VR-SHELL：這一次串流開子行程。融合清單兩種開法都是子行程；非頭盔仍是 VR 模式或頭盔殼層
     function streamInChild() {
+        if (unifiedList) {
+            return true
+        }
         return VrLauncher.vrMode || VrLauncher.shellActive
+    }
+
+    // 主機不能開 PCVR 的說明。空字串＝可以。融合清單的可選遊戲在這裡不跳對話框，改開虛擬螢幕
+    function vrBlockText() {
+        if (VrLauncher.blockedReason !== "") {
+            return VrLauncher.blockedReason
+        }
+        return appModel.vrUnavailableReason()
+    }
+
+    // "vr"／"desktop"／"ask"／"blocked"
+    function decidePlayMode(appId, kind, runningId) {
+        var blocked = vrBlockText() !== ""
+        var resuming = runningId !== 0 && runningId === appId
+        if (resuming) {
+            if (kind === "only") {
+                return blocked ? "blocked" : "vr"
+            }
+            if (kind === "flat") {
+                return "desktop"
+            }
+            var noted = appModel.notedRunningMode(appId)
+            if (noted === 1) {
+                return blocked ? "blocked" : "vr"
+            }
+            if (noted === 0) {
+                return "desktop"
+            }
+            // 分不出這次是用哪一種開的：可選的再問一次。主機不能串 VR 時不問，直接虛擬螢幕
+            return blocked ? "desktop" : "ask"
+        }
+        if (kind === "only") {
+            return blocked ? "blocked" : "vr"
+        }
+        if (kind === "optional") {
+            return blocked ? "desktop" : "ask"
+        }
+        return "desktop"
+    }
+
+    function openPlayChoice(appIndex, quitExisting, takeover, appId, appName) {
+        playChoiceDialog.appIndex = appIndex
+        playChoiceDialog.quitExisting = quitExisting
+        playChoiceDialog.takeover = takeover
+        playChoiceDialog.appId = appId
+        playChoiceDialog.appName = appName
+        playChoiceDialog.open()
+    }
+
+    function launchAt(appIndex, quitExisting, takeover, playVr) {
+        currentIndex = appIndex
+        var item = itemAtIndex(appIndex)
+        if (item && item.launchOrResumeSelectedApp) {
+            item.launchOrResumeSelectedApp(quitExisting, takeover, playVr)
+        }
+    }
+
+    // VideoView 的型別不要寫在這一頁（QML 測試沒有把它放進型別表）。外殼有 openVideoPage 就用，否則直接 push 網址
+    function openVideoPage() {
+        var host = stackView.parent
+        if (host && host.openVideoPage) {
+            host.openVideoPage()
+            return
+        }
+        stackView.push("qrc:/gui/VideoView.qml")
     }
 
     model: appModel
@@ -386,7 +480,7 @@ CenteredGridView {
         }
 
         Image {
-            property bool isPlaceholder: false
+            property bool isPlaceholder: model.videoShortcut === true
 
             // Hide the raw placeholder image when the striped card is
             // taking its place — the appNameTextLoader still draws
@@ -413,10 +507,11 @@ CenteredGridView {
                 // the image size checks if this is not an app collector game. We know the officially
                 // supported games all have box art, so this check is not required.
                 // §REVIEW-1104：role 名稱是 appCollectorGame，isAppCollectorGame 永遠是 undefined，佔位圖判斷對每款遊戲都跑
-                if (!model.appCollectorGame &&
+                if (model.videoShortcut === true ||
+                        (!model.appCollectorGame &&
                     ((sourceSize.width === 130 && sourceSize.height === 180) || // GFE 2.0 placeholder image
                      (sourceSize.width === 628 && sourceSize.height === 888) || // GFE 3.0 placeholder image
-                     (sourceSize.width === 200 && sourceSize.height === 266)))  // Our no_app_image.png
+                     (sourceSize.width === 200 && sourceSize.height === 266))))  // Our no_app_image.png
                 {
                     isPlaceholder = true
                 }
@@ -431,7 +526,7 @@ CenteredGridView {
             // 改用這張圖自己的 ToolTip，內容設成純文字（同 StreamSegue 的 toast）；寬度上限比照 AppContent 對共用 ToolTip 的 400
             ToolTip {
                 id: appNameToolTip
-                text: model.name
+                text: model.videoShortcut === true ? qsTr("Video") : model.name
                 delay: 1000
                 timeout: 5000
                 visible: (appIcon.parent.hovered || appIcon.parent.highlighted) && (!appNameText || appNameText.truncated)
@@ -542,7 +637,8 @@ CenteredGridView {
 
                 Label {
                     id: gameNameLabel
-                    text: model.name
+                    // C++ 的名稱固定是 "Video"（排序用）。畫面上的字走翻譯
+                    text: model.videoShortcut === true ? qsTr("Video") : model.name
                     textFormat: Text.PlainText  // §REVIEW-1127 qt_ui #2：應用程式名稱來自 host，不當成 HTML
                     font.pointSize: 18
                     font.bold: true
@@ -555,6 +651,43 @@ CenteredGridView {
                     elide: Text.ElideRight
                 }
             }
+        }
+
+        // §VR-UNIFY：會進 VR 的磚。顏色對 Theme.lime／Theme.limeInk。不要綁 window.theme——QML 測試沒有 theme
+        Rectangle {
+            id: vrKindBadge
+            visible: appGrid.unifiedList && (model.vrKind === "only" || model.vrKind === "optional")
+            anchors.top: parent.top
+            anchors.left: parent.left
+            anchors.margins: 10
+            z: 5
+            width: vrKindLabel.implicitWidth + 14
+            height: vrKindLabel.implicitHeight + 6
+            color: "#D4FF3A"    // Theme.lime
+            radius: height / 2
+
+            Label {
+                id: vrKindLabel
+                anchors.centerIn: parent
+                text: qsTr("VR")
+                font.family: "IBM Plex Mono"
+                font.pointSize: 8
+                font.bold: true
+                font.letterSpacing: 1.2
+                color: "#1A2300"    // Theme.limeInk
+            }
+        }
+
+        // res/ 沒有既有的影片圖示，模式對話框的影片鈕也沒有圖。這顆是跟 desktop_windows 同一套的 Material 圖
+        Image {
+            visible: model.videoShortcut === true
+            anchors.centerIn: appIcon
+            anchors.verticalCenterOffset: -28
+            source: "qrc:/res/ic_movie_white_48px.svg"
+            sourceSize: Qt.size(72, 72)
+            width: 72
+            height: 72
+            fillMode: Image.PreserveAspectFit
         }
 
         // Editorial "● PLAYING" badge — lime block in the top-right corner,
@@ -583,18 +716,62 @@ CenteredGridView {
             }
         }
 
-        function launchOrResumeSelectedApp(quitExistingApp, takeover)
+        // playVr：true／false＝這一次已經選好（對話框或接續）。沒帶＝依種類決定，可選的遊戲會先問
+        function launchOrResumeSelectedApp(quitExistingApp, takeover, playVr)
         {
-            var runningId = appModel.getRunningAppId()
+            if (model.videoShortcut === true) {
+                appGrid.openVideoPage()
+                return
+            }
 
-            // §VR-LAUNCHER：VR 模式先確認這台主機能串 VR（宣告 PCVR、不是只能走 relay、在線）。
-            // 不擋的話子行程會退回平面串流，而無頭的子行程看不到平面畫面
-            if (VrLauncher.vrMode) {
-                var vrReason = appModel.vrUnavailableReason()
-                if (vrReason !== "") {
-                    vrInfoDialog.text = vrReason
-                    vrInfoDialog.open()
-                    return
+            var runningId = appModel.getRunningAppId()
+            var wantVr = false
+
+            if (!appGrid.unifiedList) {
+                // §VR-LAUNCHER：VR 模式先確認這台主機能串 VR（宣告 PCVR、不是只能走 relay、在線）。
+                // 不擋的話子行程會退回平面串流，而無頭的子行程看不到平面畫面。
+                // 非頭盔不看 blockedReason（vrMode 在開不了 VR 的平台設不了 true）
+                if (VrLauncher.vrMode) {
+                    var vrReason = appModel.vrUnavailableReason()
+                    if (vrReason !== "") {
+                        vrInfoDialog.text = vrReason
+                        vrInfoDialog.open()
+                        return
+                    }
+                }
+                wantVr = VrLauncher.vrMode
+            }
+            else {
+                var kind = model.vrKind
+                // 手寫的 Desktop 永遠走虛擬螢幕。同名的 Steam 遊戲有 source，不在這裡
+                if (model.name === "Desktop" && !model.source) {
+                    kind = "flat"
+                }
+                if (kind !== "only" && kind !== "optional" && kind !== "flat") {
+                    // 舊 server 沒有 VrKind：IsVr 當成 optional
+                    kind = model.isVr ? "optional" : "flat"
+                }
+                if (playVr === true || playVr === false) {
+                    wantVr = playVr
+                    // 選了 VR 之後主機變成不能串：純 VR 顯示原因，不要改開虛擬螢幕（host 上會跑一個沒有頭盔的 VR 遊戲）
+                    if (wantVr && appGrid.vrBlockText() !== "") {
+                        vrInfoDialog.text = appGrid.vrBlockText()
+                        vrInfoDialog.open()
+                        return
+                    }
+                }
+                else {
+                    var decision = appGrid.decidePlayMode(model.appid, kind, runningId)
+                    if (decision === "ask") {
+                        appGrid.openPlayChoice(index, quitExistingApp, takeover || false, model.appid, model.name)
+                        return
+                    }
+                    if (decision === "blocked") {
+                        vrInfoDialog.text = appGrid.vrBlockText()
+                        vrInfoDialog.open()
+                        return
+                    }
+                    wantVr = decision === "vr"
                 }
             }
 
@@ -611,6 +788,8 @@ CenteredGridView {
                     takeoverDialog.ownerName = ownerName || ownerUuid
                     takeoverDialog.targetAppName = model.name
                     takeoverDialog.targetAppIndex = index
+                    takeoverDialog.targetAppId = model.appid
+                    takeoverDialog.playVr = wantVr
                     takeoverDialog.open()
                     return
                 }
@@ -619,20 +798,22 @@ CenteredGridView {
             if (runningId !== 0 && runningId !== model.appid) {
                 if (quitExistingApp) {
                     quitAppDialog.appName = appModel.getRunningAppName()
-                    // §VR-LAUNCHER：VR 模式結束舊 app 後不在 GUI 行程裡串流，改開 VR 串流子行程
+                    // §VR-LAUNCHER：結束舊 app 後不在 GUI 行程裡串流，改開子行程
                     quitAppDialog.segueToStream = !appGrid.streamInChild()
                     quitAppDialog.launchVrAfter = appGrid.streamInChild()
                     quitAppDialog.nextAppName = model.name
                     quitAppDialog.nextAppIndex = index
+                    quitAppDialog.nextAppId = model.appid
+                    quitAppDialog.playVr = wantVr
                     quitAppDialog.open()
                 }
 
                 return
             }
 
-            // VipleStream 2.0 §VR-LAUNCHER：VR 模式另開子行程串流（用主機目前的位址；名稱可能重複）
+            // VipleStream 2.0 §VR-LAUNCHER：子行程串流（用主機目前的位址；名稱可能重複）
             if (appGrid.streamInChild()) {
-                appGrid.vrLaunchFn(model.name, takeover || false)()
+                appGrid.vrLaunchFn(model.name, takeover || false, wantVr, model.appid)()
                 return
             }
 
@@ -646,6 +827,11 @@ CenteredGridView {
         }
 
         onClicked: {
+            // §VR-UNIFY：Video 不是 host 的 app，點了進影片頁。沒有「正在執行」
+            if (model.videoShortcut === true) {
+                appGrid.openVideoPage()
+                return
+            }
             // Only allow clicking on the box art for non-running games.
             // For running games, buttons will appear to resume or quit which
             // will handle starting the game and clicks on the box art will
@@ -658,6 +844,10 @@ CenteredGridView {
         // §PERF-1113：右鍵選單用到才建（見下方 appContextMenuLoader），所有開啟點都要走這裡。
         // atCursor：滑鼠／觸控開的出現在游標下；鍵盤／手把開的貼著這一格
         function openContextMenu(atCursor) {
+            // §VR-UNIFY：Video 不能隱藏、不能設直接啟動、沒有正在執行
+            if (model.videoShortcut === true) {
+                return
+            }
             appContextMenuLoader.active = true
             if (!appContextMenu) {
                 return
@@ -673,6 +863,9 @@ CenteredGridView {
         }
 
         onPressAndHold: {
+            if (model.videoShortcut === true) {
+                return
+            }
             openContextMenu(true)
         }
 
@@ -685,6 +878,10 @@ CenteredGridView {
         }
 
         Keys.onReturnPressed: {
+            if (model.videoShortcut === true) {
+                appGrid.openVideoPage()
+                return
+            }
             // Open the app context menu if activated via the gamepad or keyboard
             // for running games. If the game isn't running, the above onClicked
             // method will handle the launch.
@@ -696,6 +893,10 @@ CenteredGridView {
         }
 
         Keys.onEnterPressed: {
+            if (model.videoShortcut === true) {
+                appGrid.openVideoPage()
+                return
+            }
             // Open the app context menu if activated via the gamepad or keyboard
             // for running games. If the game isn't running, the above onClicked
             // method will handle the launch.
@@ -707,6 +908,9 @@ CenteredGridView {
         }
 
         Keys.onMenuPressed: {
+            if (model.videoShortcut === true) {
+                return
+            }
             // This will be keyboard/gamepad driven so use open() instead of popup()
             openContextMenu(false)
         }
@@ -779,12 +983,9 @@ CenteredGridView {
         }
 
         Label {
-            // §VR-LAUNCHER：VR 模式只列 VR app，空的時候說明原因
-            text: !VrLauncher.vrMode
-                  ? qsTr("This computer doesn't seem to have any applications or some applications are hidden")
-                  : (appModel.vrUnavailableReason() !== ""
-                     ? appModel.vrUnavailableReason()
-                     : qsTr("No VR apps were found on this computer. Switch to desktop mode to see all apps."))
+            // 融合清單不再有「切回桌面模式才看得到全部」這句。vrMode 在開過 VR 之後會是真的，
+            // 若還拿它切字，空清單會叫人去切一個已經不存在的模式
+            text: qsTr("This computer doesn't seem to have any applications or some applications are hidden")
             font.pointSize: 16
             color: "#F2F5E1"    // vs paper
             horizontalAlignment: Text.AlignHCenter
@@ -797,9 +998,11 @@ CenteredGridView {
         id: quitAppDialog
         property string appName : ""
         property bool segueToStream : false
-        property bool launchVrAfter : false   // §VR-LAUNCHER：結束舊 app 後開 VR 串流子行程
+        property bool launchVrAfter : false   // §VR-LAUNCHER：結束舊 app 後開子行程
         property string nextAppName: ""
         property int nextAppIndex: 0
+        property int nextAppId: 0
+        property bool playVr: false           // §VR-UNIFY：結束後用哪一種開。非頭盔的 vrLaunchFn 不看這個
         text:qsTr("Are you sure you want to quit %1? Any unsaved progress will be lost.").arg(appName)
         standardButtons: Dialog.Yes | Dialog.No
 
@@ -816,7 +1019,8 @@ CenteredGridView {
                 params.nextAppName = null
                 params.nextSession = null
                 if (launchVrAfter) {
-                    params.nextLaunchFn = appGrid.vrLaunchFn(nextAppName, false)
+                    // 位址在這裡讀（結束完成之前）。playVr 是按下時決定的，不要等結束後再問一次
+                    params.nextLaunchFn = appGrid.vrLaunchFn(nextAppName, false, playVr, nextAppId)
                 }
             }
 
@@ -826,10 +1030,116 @@ CenteredGridView {
         onAccepted: quitApp()
     }
 
-    // §VR-LAUNCHER：VR 模式下這台主機不能用的原因
+    // §VR-LAUNCHER：這台主機不能開 VR 串流的原因（純 VR 的遊戲）。可選的遊戲不走這裡，改開虛擬螢幕
     NavigableMessageDialog {
         id: vrInfoDialog
         standardButtons: Dialog.Ok
+    }
+
+    // §VR-UNIFY：平面跟 VR 都可以的遊戲。B／Esc 取消（手把的 B 會送成 Escape），不寫入上次的選擇。
+    // 雷射點按鈕、方向鍵與 A 跟模式對話框同一套：NavigableDialog、KeyNavigation、Return／Enter＝clicked
+    NavigableDialog {
+        id: playChoiceDialog
+        // B／Esc 取消（手把的 B 會送成 Escape）。點外面不關：雷射很容易點到外面
+        closePolicy: Popup.CloseOnEscape
+        focus: true
+        title: qsTr("How do you want to play?")
+
+        property int appIndex: -1
+        property bool quitExisting: true
+        property bool takeover: false
+        property int appId: 0
+        property string appName: ""
+        property bool chosen: false
+
+        function choose(playVr) {
+            // Return 與 Button 的預設啟動可能各送一次 clicked。只收第一次，避免開兩次
+            if (chosen) {
+                return
+            }
+            chosen = true
+            var idx = appIndex
+            var quit = quitExisting
+            var take = takeover
+            var id = appId
+            appModel.setLaunchChoice(id, playVr ? "vr" : "desktop")
+            playChoiceDialog.close()
+            Qt.callLater(function() {
+                appGrid.launchAt(idx, quit, take, playVr)
+            })
+        }
+
+        // 這顆上次關閉時就有焦點的話，forceActiveFocus() 不會重畫焦點框。先放掉再給
+        function giveFocus(button) {
+            button.focus = false
+            button.forceActiveFocus(Qt.TabFocus)
+        }
+
+        onOpened: {
+            chosen = false
+            var choice = appModel.launchChoice(appId)
+            if (choice === "desktop") {
+                giveFocus(playDesktopButton)
+            }
+            else {
+                giveFocus(playVrButton)
+            }
+        }
+
+        ColumnLayout {
+            spacing: 12
+
+            Label {
+                Layout.maximumWidth: 480
+                wrapMode: Text.Wrap
+                textFormat: Text.PlainText
+                text: playChoiceDialog.appName
+                font.bold: true
+            }
+
+            Button {
+                id: playVrButton
+                Layout.fillWidth: true
+                Layout.maximumWidth: 480
+                // 雷射點得到，但不把焦點框從「上次選的那顆」搬走（跟往返時間對話框同一套）
+                focusPolicy: Qt.TabFocus
+                text: qsTr("Play in VR")
+                KeyNavigation.down: playDesktopButton
+                KeyNavigation.right: playDesktopButton
+                Keys.onReturnPressed: clicked()
+                Keys.onEnterPressed: clicked()
+                onClicked: playChoiceDialog.choose(true)
+            }
+
+            Label {
+                Layout.maximumWidth: 480
+                wrapMode: Text.Wrap
+                text: qsTr("Stream this game to the headset as a VR app")
+                font.pointSize: 10
+                opacity: 0.8
+            }
+
+            Button {
+                id: playDesktopButton
+                Layout.fillWidth: true
+                Layout.maximumWidth: 480
+                focusPolicy: Qt.TabFocus
+                text: qsTr("Play on virtual screen")
+                KeyNavigation.up: playVrButton
+                KeyNavigation.left: playVrButton
+                Keys.onReturnPressed: clicked()
+                Keys.onEnterPressed: clicked()
+                onClicked: playChoiceDialog.choose(false)
+            }
+
+            Label {
+                Layout.maximumWidth: 480
+                wrapMode: Text.Wrap
+                text: qsTr("Show the game on the headset's virtual screen")
+                font.pointSize: 10
+                opacity: 0.8
+            }
+        }
     }
 
     // §M.2: 接管被其他裝置佔用的 session 確認對話框
@@ -838,13 +1148,15 @@ CenteredGridView {
         property string ownerName: ""
         property string targetAppName: ""
         property int targetAppIndex: 0
+        property int targetAppId: 0
+        property bool playVr: false
         text: qsTr("%1 is currently using this host. Do you want to take over the session? Their session will be disconnected.").arg(ownerName)
         standardButtons: Dialog.Yes | Dialog.No
 
         onAccepted: {
-            // §VR-LAUNCHER：VR 模式一律走子行程；使用者已確認接管，子行程帶 --takeover
+            // §VR-LAUNCHER：子行程帶 --takeover。融合清單把按下時選的 VR／虛擬螢幕一起帶去
             if (appGrid.streamInChild()) {
-                appGrid.vrLaunchFn(targetAppName, true)()
+                appGrid.vrLaunchFn(targetAppName, true, playVr, targetAppId)()
                 return
             }
 

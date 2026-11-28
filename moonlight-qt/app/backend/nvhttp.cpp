@@ -390,6 +390,16 @@ NvHTTP::getAppList(bool vr)
             else if (name == QString("IsVr") && !apps.isEmpty()) {
                 apps.last().isVr = xmlReader.readElementText() == "1";
             }
+            // §VR-UNIFY：<VrKind>only|optional。沒有這個元素就留 Unset（舊 server：IsVr 在使用端當成 optional）。
+            // 認不得的值也留 Unset，並把文字讀掉，避免後面的標籤被這個元素吃掉。
+            else if (name == QString("VrKind") && !apps.isEmpty()) {
+                const QString kind = xmlReader.readElementText();
+                if (kind == QLatin1String("only")) {
+                    apps.last().vrKind = NvApp::Kind::Only;
+                } else if (kind == QLatin1String("optional")) {
+                    apps.last().vrKind = NvApp::Kind::Optional;
+                }
+            }
         }
     }
 

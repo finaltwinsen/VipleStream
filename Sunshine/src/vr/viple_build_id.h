@@ -55,7 +55,10 @@ namespace viple_build_id {
     if (!reported(a) || !reported(b)) {
       return false;
     }
-    const std::uint64_t mask = k_present_bit | k_dirty_bit | k_hash_mask;
+    // dirty 位元不參與比較（2026-11-28）：v2.0.318 正式版的 server 帶 -dirty、driver 不帶（兩個目標各自在不同時間點
+    // 產生這個標頭，建置腳本同步版號檔的前後工作樹狀態不同），外部使用者每一場 VR 都看到「mismatch … restart SteamVR」的誤報。
+    // 只比 commit：同一個 commit 的乾淨與 dirty 建置本來就分不出內容差異，留著只會誤報。文字仍照實印出 -dirty。
+    const std::uint64_t mask = k_present_bit | k_hash_mask;
     return (a & mask) == (b & mask);
   }
 

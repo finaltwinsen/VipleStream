@@ -17,6 +17,8 @@
 #define SER_APPLASTPLAYED "last_played"
 #define SER_APPPLAYTIME "playtime_minutes"
 #define SER_APPISVR "is_vr"
+// §VR-UNIFY：only／optional／flat。舊存檔沒有這個鍵 → Unset（不要當成 flat）
+#define SER_APPVRKIND "vr_kind"
 
 NvApp::NvApp(QSettings& settings)
 {
@@ -32,6 +34,16 @@ NvApp::NvApp(QSettings& settings)
     lastPlayed = settings.value(SER_APPLASTPLAYED).toLongLong();
     playtimeMinutes = settings.value(SER_APPPLAYTIME).toLongLong();
     isVr = settings.value(SER_APPISVR).toBool();
+    const QString kind = settings.value(SER_APPVRKIND).toString();
+    if (kind == QLatin1String("only")) {
+        vrKind = Kind::Only;
+    } else if (kind == QLatin1String("optional")) {
+        vrKind = Kind::Optional;
+    } else if (kind == QLatin1String("flat")) {
+        vrKind = Kind::Flat;
+    } else {
+        vrKind = Kind::Unset;
+    }
 }
 
 void NvApp::serialize(QSettings& settings) const
@@ -48,4 +60,18 @@ void NvApp::serialize(QSettings& settings) const
     settings.setValue(SER_APPLASTPLAYED, lastPlayed);
     settings.setValue(SER_APPPLAYTIME, playtimeMinutes);
     settings.setValue(SER_APPISVR, isVr);
+    switch (vrKind) {
+    case Kind::Only:
+        settings.setValue(SER_APPVRKIND, QStringLiteral("only"));
+        break;
+    case Kind::Optional:
+        settings.setValue(SER_APPVRKIND, QStringLiteral("optional"));
+        break;
+    case Kind::Flat:
+        settings.setValue(SER_APPVRKIND, QStringLiteral("flat"));
+        break;
+    case Kind::Unset:
+        settings.remove(SER_APPVRKIND);
+        break;
+    }
 }

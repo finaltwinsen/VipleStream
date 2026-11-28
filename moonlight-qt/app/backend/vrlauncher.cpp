@@ -86,6 +86,7 @@ std::function<bool(const VrLauncher::PlayRequest&)> s_PlayerHandler;  // §VR-SH
 VrLauncher* s_Instance = nullptr;  // QML singleton（playerFinished 用）
 bool s_ShellFocused = true;        // §PERF-1113：見 VrLauncher::setShellFocused
 bool s_LanVrHostSeen = false;      // §FRAME-HOTSPOT-EARLY：VrLauncher 建立之前就看到區網上的 host 了
+bool s_NoxrShell = false;          // §VR-UNIFY：--vr-shell noxr。見 setNoxrShell()
 
 #if defined(Q_OS_LINUX)
 // §HOTSPOT-ADAPT 3.5：這台裝置已知（配對過、存著 server 憑證）的每一台 host 的 uuid。直接讀 ComputerManager 存的清單
@@ -331,10 +332,19 @@ bool VrLauncher::vrShellByDefault()
 #endif
 }
 
+void VrLauncher::setNoxrShell(bool on)
+{
+    s_NoxrShell = on;
+}
+
 bool VrLauncher::available() const
 {
+    // §VR-UNIFY：noxr 測試要看得到融合清單。一般啟動這個旗標是 false，Windows／Linux 桌面版行為不變
+    if (s_NoxrShell) {
+        return true;
+    }
 #if defined(Q_OS_LINUX) && defined(HAVE_OPENXR)
-    // Frame 從收藏庫開的 app 都跑在 gamescope 裡；一般 Linux 桌面不跳模式選擇
+    // Frame 從收藏庫開的 app 都跑在 gamescope 裡；一般 Linux 桌面不進頭盔介面
     return !qEnvironmentVariableIsEmpty("GAMESCOPE_WAYLAND_DISPLAY");
 #else
     return false;

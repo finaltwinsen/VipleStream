@@ -23,15 +23,31 @@ class AppModel : public QAbstractListModel
         AppIdRole,
         DirectLaunchRole,
         AppCollectorGameRole,
+        VrKindRole,          // §VR-UNIFY："only"／"optional"／"flat"
+        VideoShortcutRole,   // §VR-UNIFY：影片捷徑，不是 host 的 app
+        SourceRole,
     };
+
+    // §VR-UNIFY：影片磚的 id。負數，不會跟 host 的 app id（正數）或「沒在跑」（0）撞到
+    static constexpr int kVideoShortcutId = -2100000001;
 
 public:
     explicit AppModel(QObject *parent = nullptr);
 
     // Must be called before any QAbstractListModel functions
-    // vrOnly（§VR-LAUNCHER）：GUI 的 VR 模式只列 `<IsVr>` 的 app
+    // vrOnly（§VR-LAUNCHER）：舊的「VR 模式只列 IsVr」。unifiedList 為真時忽略，頭盔改列全部。
+    // unifiedList（§VR-UNIFY）：頭盔的融合清單。videoShortcut：playerAvailable 時在 Desktop 旁邊加 Video 磚。
     Q_INVOKABLE void initialize(ComputerManager* computerManager, int computerIndex, bool showHiddenGames,
-                                bool vrOnly = false);
+                                bool vrOnly = false, bool unifiedList = false, bool videoShortcut = false);
+
+    // §VR-UNIFY：這款上次在對話框選的 "vr" 或 "desktop"。沒選過回空字串。鍵是 host uuid＋app id（QSettings）
+    Q_INVOKABLE QString launchChoice(int appId) const;
+    Q_INVOKABLE void setLaunchChoice(int appId, const QString& choice);
+
+    // §VR-UNIFY：這次是我們開的、而且 server 已經回報這款正在跑時，1＝VR、0＝虛擬螢幕。分不出來回 -1。
+    // 只放記憶體。preflight 取消之後這筆記住的可能還是上一次按下去的方式（見回報）。
+    Q_INVOKABLE void noteRunningMode(int appId, bool vr);
+    Q_INVOKABLE int notedRunningMode(int appId) const;
 
     // §VR-LAUNCHER／§VR-PREFLIGHT：開 VR 串流要用的主機位址，三個欄位一次讀出（同一把鎖），給 VrLauncher.launch()：
     //   address  子行程拿來找主機的字串（"位址:埠"；位址比名稱可靠：名稱可能重複，CLI 也會拿它去解析）
@@ -133,7 +149,14 @@ signals:
     void steamSwitchProgress(const QString &state, const QString &message);
 
 private:
+    QString launchChoiceKey(int appId) const;
+
     void updateAppList(QVector<NvApp> newList);
+
+    // §VR-UNIFY：融合清單不走插入排序（那個迴圈不會把已經在清單裡的項目換位置，Q_ASSERT 也會對不上）。
+    // Desktop、Video 釘在最前面，其餘保持 appLessThan 的相對順序。順序沒變就只發 dataChanged。
+    void applyUnifiedVisibleList(const QVector<NvApp>& desired);
+    static void pinUnifiedShortcuts(QVector<NvApp>& apps, bool showVideo);
 
     QVector<NvApp> getVisibleApps(const QVector<NvApp>& appList);
 
@@ -146,6 +169,11 @@ private:
     int m_CurrentGameId;
     bool m_ShowHiddenGames;
     bool m_VrOnly = false;
+    bool m_Unified = false;     // §VR-UNIFY
+    bool m_ShowVideo = false;   // §VR-UNIFY：VrLauncher.playerAvailable
+    int m_NotedAppId = 0;
+    bool m_NotedVr = false;
+    bool m_NotedValid = false;
 
     // VipleStream H.4: Steam profile cache + last switch error string.
     QList<SteamProfile> m_SteamProfiles;

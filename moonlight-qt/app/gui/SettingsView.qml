@@ -17,9 +17,8 @@ Flickable {
 
     signal languageChanged()
 
-    // §SETTINGS-MODE（2026-11-08）：設定頁只顯示目前模式下會生效的選項。頭盔（Steam Frame）上選了 VR 模式時只顯示 VR 的，
-    // 2D 模式（含所有非頭盔平台）不顯示 VR 那一區。VR 串流不看 2D 的解析度、幀率、位元率、解碼器、HDR 等
-    readonly property bool vrSettingsMode: VrLauncher.available && VrLauncher.vrMode
+    // §VR-UNIFY：頭盔每一款遊戲各自選 VR 或虛擬螢幕，所以 VR 區跟 2D 的解析度／幀率都要在。
+    // 非頭盔 available 為假，VR 區不顯示，2D 跟以前一樣。不再用 vrMode 把整頁切成兩種。
 
     // §LOGDROP：第二次按下時錯誤是 busy。若先清掉進行中，第一個上傳會看起來已經結束。
     property bool logDropSending: false
@@ -309,18 +308,8 @@ Flickable {
         // It is required to shift focus between controls on the settings page.
         SdlGamepadKeyNavigation.setUiNavMode(true)
 
-        if (VrLauncher.available && VrLauncher.vrMode) {
-            // §UI-SCROLL：Steam Frame 的 VR 模式下，這一頁一打開就捲到 VR 那一區，焦點也放在那一區的第一個選項。
-            // 它排在左欄最底下，前面有幾十個選項。這裡不看有沒有偵測到手把：焦點留在頁面本身的話，
-            // 之後第一次按方向鍵，焦點會走到最上面的控制項、整頁跟著捲回頂端。其他情況照舊從最上面開始。
-            vrEyeComboBox.forceActiveFocus(Qt.TabFocus)
-            // 焦點落下去時頁面只會捲到剛好露出那一個選項；這裡捲到整區的標題都看得到
-            var groupTop = vrSettingsGroupBox.mapToItem(contentItem, 0, 0).y
-            autoScrollAnimation.from = contentY
-            autoScrollAnimation.to = Math.max(Math.min(groupTop - 10, contentHeight - height), 0)
-            autoScrollAnimation.restart()
-        }
-        else if (SdlGamepadKeyNavigation.getConnectedGamepads() > 0) {
+        // §VR-UNIFY：不再一打開就捲到 VR 區。2D 的解析度也在這一頁，焦點留在上面，跟非頭盔一樣
+        if (SdlGamepadKeyNavigation.getConnectedGamepads() > 0) {
             // Highlight the first item if a gamepad is connected
             resolutionComboBox.forceActiveFocus(Qt.TabFocus)
         }
@@ -365,8 +354,8 @@ Flickable {
         // VR（Steam Frame PCVR）：從 GUI 啟動的 VR 串流是另一個行程，讀的是這裡存下來的值
         GroupBox {
             id: vrSettingsGroupBox
-            // §SETTINGS-ADV：只在頭盔（Steam Frame）上顯示，排在最前面；§SETTINGS-MODE：而且要是 VR 模式
-            visible: settingsPage.vrSettingsMode
+            // §VR-UNIFY：頭盔上一律顯示（available）。非頭盔不顯示。不再看 vrMode
+            visible: VrLauncher.available
             width: (parent.width - (parent.leftPadding + parent.rightPadding))
             padding: 12
             title: "<font color=\"#D4FF3A\">§ VR · </font><font color=\"#F2F5E1\">" + qsTr("VR Streaming (Steam Frame)") + "</font>"
@@ -765,7 +754,6 @@ Flickable {
 
         GroupBox {
             id: basicSettingsGroupBox
-            visible: !settingsPage.vrSettingsMode  // §SETTINGS-MODE：2D 專用
             width: (parent.width - (parent.leftPadding + parent.rightPadding))
             padding: 12
             title: "<font color=\"#D4FF3A\">§ 01 · </font><font color=\"#F2F5E1\">" + qsTr("Basic Settings") + "</font>"
@@ -842,12 +830,7 @@ Flickable {
 
                         // ignore setting the index at first, and actually set it when the component is loaded
                         Component.onCompleted: {
-                            // §PERF-1113 A21：VR 模式的設定頁不顯示 2D 這一區（basicSettingsGroupBox 的 visible），清單不必建，
-                            // 也就不必為它列舉顯示器（SDL 視訊子系統初始化＋模式列舉，每開一次設定頁做一次）。
-                            // 設定頁開著的時候模式不會變：切換模式一定先把這一頁退掉（AppContent 的 modeDialog.choose）
-                            if (settingsPage.vrSettingsMode) {
-                                return
-                            }
+                            // §VR-UNIFY：虛擬螢幕的啟動也吃這份解析度清單，頭盔上要建。不再因為模式把列舉跳過
 
                             // Refresh display data before using it to build the list
                             SystemProperties.refreshDisplays()
@@ -1371,10 +1354,7 @@ Flickable {
                         }
 
                         function reinitialize() {
-                            // §PERF-1113 A21：同上面的解析度清單，VR 模式不建（換語言時再被叫進來也一樣）
-                            if (settingsPage.vrSettingsMode) {
-                                return
-                            }
+                            // §VR-UNIFY：同解析度清單，頭盔上也要建幀率
 
                             // VipleStream: populate the FPS dropdown with every
                             // refresh rate each attached display advertises at its
@@ -2779,7 +2759,6 @@ Flickable {
 
         GroupBox {
             id: inputSettingsGroupBox
-            visible: !settingsPage.vrSettingsMode  // §SETTINGS-MODE：2D 專用
             width: (parent.width - (parent.leftPadding + parent.rightPadding))
             padding: 12
             title: "<font color=\"#D4FF3A\">§ 05 · </font><font color=\"#F2F5E1\">" + qsTr("Input Settings") + "</font>"
@@ -3004,7 +2983,6 @@ Flickable {
 
         GroupBox {
             id: mpquicSettingsGroupBox
-            visible: !settingsPage.vrSettingsMode  // §SETTINGS-MODE：2D 專用
             width: (parent.width - (parent.leftPadding + parent.rightPadding))
             padding: 12
             title: "<font color=\"#D4FF3A\">§ 08 · </font><font color=\"#F2F5E1\">" + qsTr("Network (MP-QUIC)") + "</font>"
@@ -3080,14 +3058,14 @@ Flickable {
                 Label {
                     width: parent.width
                     id: resVDSTitle
-                    visible: StreamingPreferences.showAdvancedSettings && !settingsPage.vrSettingsMode  // §SETTINGS-ADV
+                    visible: StreamingPreferences.showAdvancedSettings  // §SETTINGS-ADV
                     text: qsTr("Video decoder")
                     font.pointSize: 12
                     wrapMode: Text.Wrap
                 }
 
                 AutoResizingComboBox {
-                    visible: StreamingPreferences.showAdvancedSettings && !settingsPage.vrSettingsMode  // §SETTINGS-ADV／§SETTINGS-MODE
+                    visible: StreamingPreferences.showAdvancedSettings  // §SETTINGS-ADV
                     // ignore setting the index at first, and actually set it when the component is loaded
                     Component.onCompleted: {
                         var saved_vds = StreamingPreferences.videoDecoderSelection
@@ -3129,7 +3107,6 @@ Flickable {
 
                 CheckBox {
                     id: enableHdr
-                    visible: !settingsPage.vrSettingsMode  // §SETTINGS-MODE：VR 固定 HEVC／8-bit，不看這個
                     width: parent.width
                     text: qsTr("Enable HDR (Experimental)")
                     font.pointSize: 12
@@ -3156,7 +3133,7 @@ Flickable {
 
                 CheckBox {
                     id: enableYUV444
-                    visible: StreamingPreferences.showAdvancedSettings && !settingsPage.vrSettingsMode  // §SETTINGS-ADV
+                    visible: StreamingPreferences.showAdvancedSettings  // §SETTINGS-ADV
                     width: parent.width
                     text: qsTr("Enable YUV 4:4:4 (Experimental)")
                     font.pointSize: 12
@@ -3188,7 +3165,7 @@ Flickable {
 
                 CheckBox {
                     id: unlockBitrate
-                    visible: StreamingPreferences.showAdvancedSettings && !settingsPage.vrSettingsMode  // §SETTINGS-ADV
+                    visible: StreamingPreferences.showAdvancedSettings  // §SETTINGS-ADV
                     width: parent.width
                     text: qsTr("Unlock bitrate limit (Experimental)")
                     font.pointSize: 12

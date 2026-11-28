@@ -22,11 +22,19 @@ ListModel {
     signal steamSwitchProgress(string state, string message)
 
     function initialize(computerManager, computerIndex, showHiddenGames, vrOnly) {
+        // §VR-UNIFY：測試的 VrLauncher.available 是真的，AppView 會走融合清單。
+        // vrKind 必須是 only，否則會先跳「怎麼玩」或改呼叫 launchDesktop，既有的 launch() 斷言會失敗。
+        // 後面多的參數（unified、video）這支替身不看；playerAvailable 是假，所以也不會多 Video 磚。
         append({"name": "Beat Saber", "running": false, "boxart": "", "hidden": false, "appid": 11,
-                "directLaunch": false, "isAppCollectorGame": false})
+                "directLaunch": false, "isAppCollectorGame": false, "vrKind": "only", "videoShortcut": false, "isVr": true})
         append({"name": "Half-Life: Alyx", "running": false, "boxart": "", "hidden": false, "appid": 12,
-                "directLaunch": false, "isAppCollectorGame": false})
+                "directLaunch": false, "isAppCollectorGame": false, "vrKind": "only", "videoShortcut": false, "isVr": true})
     }
+
+    function launchChoice(appId) { return "" }
+    function setLaunchChoice(appId, choice) {}
+    function noteRunningMode(appId, vr) {}
+    function notedRunningMode(appId) { return -1 }
 
     function vrLaunchTarget() {
         targetReads++
@@ -38,6 +46,8 @@ ListModel {
     function getRunningAppName() { return runningAppName }
     function getSessionOwnerUuid() { return ownerUuid }
     function getSessionOwnerName() { return ownerName }
+    // 接管測試會進到這個判斷。回 false＝不是這台裝置開的，對話框才會出現
+    function isSessionOwnedByCaller() { return false }
     function getLocalUniqueId() { return localUuid }
     function getDirectLaunchAppIndex() { return -1 }
     function featuredAppIndex() { return count > 0 ? 0 : -1 }

@@ -20,9 +20,6 @@ import LogDrop 1.0
 Page {
     id: appContent
 
-    // §LOGDROP：模式對話框先關再問。兩顆 modal 疊在一起時，手把不知道焦點在哪一顆。
-    property bool logDropConsentPending: false
-
     // This function runs prior to creation of the initial StackView item
     function doEarlyInit() {
         // Override the background color (was a neutral #303030 gray
@@ -37,20 +34,16 @@ Page {
     }
 
     Component.onCompleted: {
-        // VipleStream 2.0 §VR-LAUNCHER：Steam Frame 上（gamescope＋OpenXR 建置）一開始先選桌面或 VR 模式。
-        // CLI 路徑（runConfigChecks=false）不跳；VR 模式不能用（PID 隔離的 Flatpak）時也不跳——沒有選擇可做，
-        // 工具列的模式按鈕仍可開來看原因。
+        // §VR-UNIFY：頭盔不再選模式。CLI（runConfigChecks=false）不改清單的抓法。
         if (VrLauncher.devVideoTab >= 0) {
             // §VR-PLAYER（dev，--dev-video）：直接開影片模式
             console.warn("[VIPLE-PLAYER] dev video: opening the video page")
             Qt.callLater(function() { navigateTo("qrc:/gui/VideoView.qml", VideoView) })
         }
-        else if (runConfigChecks && VrLauncher.available && VrLauncher.blockedReason === "") {
-            modeDialog.open()
-            // §LOGDROP：open() 當下 opened 還是 false（進場動畫沒跑完）。用這個旗標，不要用 opened。
-            if (window.vrShell !== true && LogDrop.consent === "") {
-                logDropConsentPending = true
-            }
+        // §VR-UNIFY：頭盔不再跳模式對話框。清單一律用 vr=1 抓，SteamVR Home 與 <VrKind> 才看得到。
+        // blockedReason 不空時清單仍是融合的：純 VR 點下去會顯示原因，可選的改開虛擬螢幕。
+        if (runConfigChecks && VrLauncher.available) {
+            ComputerManager.setVrAppLists(true)
         }
 
         // Display any modal dialogs for configuration warnings
@@ -86,8 +79,11 @@ Page {
             }
         }
 
-        // §LOGDROP：同意是空的才問一次。頭盔 VR 介面把這頁畫進面板，桌面對話框會擋啟動；命令列串流不檢查設定。
-        if (runConfigChecks && window.vrShell !== true && LogDrop.consent === "" && !logDropConsentPending) {
+        // §LOGDROP：同意是空的才問一次；命令列串流不檢查設定。
+        // 2026-11-28：頭盔的 VR 介面原本被排除（window.vrShell），結果頭盔使用者從來沒被問過、同意一直是空的、
+        // 永遠不會自動上傳——外部 VR 使用者只有 server 的報告、沒有頭盔的。對話框在面板裡可以用雷射與手把操作
+        // （和原本的模式對話框同一種 NavigableDialog）。無人驗測的頭盔已經有同意值，不會被擋。
+        if (runConfigChecks && LogDrop.consent === "") {
             logDropConsentDialog.open()
         }
     }
@@ -205,6 +201,11 @@ Page {
             // Create a new item
             stackView.push(url)
         }
+    }
+
+    // §VR-UNIFY：AppView 的 Video 磚經由 stackView.parent 呼叫。返回時 StackView 彈回原來的那一頁（清單或主機清單）
+    function openVideoPage() {
+        navigateTo("qrc:/gui/VideoView.qml", VideoView)
     }
 
     header: ToolBar {
@@ -395,22 +396,21 @@ Page {
                 }
             }
 
-            // VipleStream 2.0 §VR-LAUNCHER：重新選擇桌面／VR 模式（只在 Frame 上出現）
+            // §VR-UNIFY：影片不一定要有 host，所以入口在主機清單（原本模式切換鈕的位置）。
+            // app 清單裡的 Video 磚是另一個入口。這個建置沒有播放器（playerAvailable 為假）時兩處都不出現
             NavigableToolButton {
-                id: modeButton
-                visible: VrLauncher.available && !VrLauncher.running
+                id: videoButton
+                visible: VrLauncher.playerAvailable && !VrLauncher.running && stackView.currentItem instanceof PcView
 
-                // 圖示標示目前的模式（手把操作時看不到只在滑鼠懸停才出現的提示）
-                iconSource: VrLauncher.vrMode ? "qrc:/res/ic_videogame_asset_white_48px.svg"
-                                              : "qrc:/res/desktop_windows-48px.svg"
+                iconSource: "qrc:/res/ic_movie_white_48px.svg"
 
                 ToolTip.delay: 1000
                 ToolTip.timeout: 3000
                 ToolTip.visible: hovered || visualFocus
-                ToolTip.text: VrLauncher.vrMode ? qsTr("VR mode (switch mode)") : qsTr("Desktop mode (switch mode)")
+                ToolTip.text: qsTr("Video")
 
                 onClicked: {
-                    modeDialog.open()
+                    openVideoPage()
                 }
 
                 Keys.onDownPressed: {
@@ -556,7 +556,6 @@ Page {
                    "Your streaming performance may be severely degraded in this configuration.")
         helpText: qsTr("Click the Help button for more information on solving this problem.")
         helpUrl: "https://github.com/moonlight-stream/moonlight-docs/wiki/Fixing-Hardware-Decoding-Problems"
-        onClosed: modeDialog.refocusIfOpen()
     }
 
     ErrorMessageDialog {
@@ -565,7 +564,6 @@ Page {
                    "Try running with QT_QPA_PLATFORM=wayland or switch to X11.")
         helpText: qsTr("Click the Help button for more information.")
         helpUrl: "https://github.com/moonlight-stream/moonlight-docs/wiki/Fixing-Hardware-Decoding-Problems"
-        onClosed: modeDialog.refocusIfOpen()
     }
 
     NavigableMessageDialog {
@@ -576,7 +574,6 @@ Page {
             // §REVIEW-1104：對話框要使用者下載對應架構的 VipleStream，卻開了上游 Moonlight 的發布頁
             Qt.openUrlExternally("https://github.com/finaltwinsen/VipleStream/releases");
         }
-        onClosed: modeDialog.refocusIfOpen()
     }
 
     UpdateDialog {
@@ -590,7 +587,6 @@ Page {
         helpTextSeparator: "\n\n"
         helpText: qsTr("Click the Help button for information on how to map your gamepads.")
         helpUrl: "https://github.com/moonlight-stream/moonlight-docs/wiki/Gamepad-Mapping"
-        onClosed: modeDialog.refocusIfOpen()
     }
 
     // §HID-PROBE：HID 裝置無回應警告。用 NavigableMessageDialog 而非 ErrorMessageDialog：
@@ -601,7 +597,6 @@ Page {
         standardButtons: Dialog.Ok
         text: qsTr("VipleStream found a HID device that is not responding:") + "\n" + devices + "\n\n" +
               qsTr("Gamepad detection and Steam Controller passthrough are disabled until it responds again. Unplug and replug the device; if VipleStream still does not see it, restart VipleStream.")
-        onClosed: modeDialog.refocusIfOpen()
     }
 
     // This dialog appears when quitting via keyboard or gamepad button
@@ -642,7 +637,6 @@ Page {
         id: shortcutsDialog
         standardButtons: SystemProperties.hasBrowser ? (Dialog.Ok | Dialog.Help) : Dialog.Ok
         onHelpRequested: Qt.openUrlExternally("https://github.com/finaltwinsen/VipleStream#readme")
-        onClosed: modeDialog.refocusIfOpen()
 
         function row(keys, what) {
             return "<tr><td style='padding-right:18px'><b>" + keys + "</b></td><td>" + what + "</td></tr>"
@@ -745,97 +739,6 @@ Page {
                 Keys.onEnterPressed: {
                     addPcDialog.accept()
                 }
-            }
-        }
-    }
-    // VipleStream 2.0 §VR-LAUNCHER：桌面／VR 模式選擇（Steam Frame）
-    NavigableDialog {
-        id: modeDialog
-        closePolicy: Popup.CloseOnEscape
-        title: qsTr("Choose a mode")
-
-        function choose(vr) {
-            if (VrLauncher.setVrMode(vr)) {
-                // 模式真的改變才動作：app 清單改抓一般的或 VR 的（不清空，輪詢執行緒立刻重抓），回到主機清單重選
-                ComputerManager.setVrAppLists(VrLauncher.vrMode)
-                if (stackView.depth > 1) {
-                    stackView.pop(null)
-                }
-            }
-            modeDialog.close()
-        }
-
-        function focusCurrentMode() {
-            (VrLauncher.vrMode && vrModeButton.enabled ? vrModeButton : desktopModeButton).forceActiveFocus(Qt.TabFocus)
-        }
-
-        // 啟動時的設定警告（非同步）可能疊在這個對話框上；它們關閉時 NavigableDialog 把焦點交給 stackView，
-        // 這裡再拿回來，否則手把操作的是被遮住的主機清單
-        function refocusIfOpen() {
-            if (modeDialog.opened) {
-                Qt.callLater(focusCurrentMode)
-            }
-        }
-
-        onOpened: {
-            focusCurrentMode()
-        }
-
-        onClosed: {
-            if (logDropConsentPending) {
-                logDropConsentPending = false
-                if (LogDrop.consent === "") {
-                    logDropConsentDialog.open()
-                }
-            }
-        }
-
-        ColumnLayout {
-            spacing: 16
-
-            Button {
-                id: desktopModeButton
-                Layout.fillWidth: true
-                text: qsTr("Desktop mode") + "\n" + qsTr("Your PC's desktop on a virtual screen")
-                KeyNavigation.down: vrModeButton
-                Keys.onReturnPressed: clicked()
-                Keys.onEnterPressed: clicked()
-                onClicked: modeDialog.choose(false)
-            }
-
-            Button {
-                id: vrModeButton
-                Layout.fillWidth: true
-                enabled: VrLauncher.blockedReason === ""
-                text: qsTr("VR mode") + "\n" + qsTr("Play SteamVR games from your PC")
-                KeyNavigation.up: desktopModeButton
-                KeyNavigation.down: videoModeButton
-                Keys.onReturnPressed: clicked()
-                Keys.onEnterPressed: clicked()
-                onClicked: modeDialog.choose(true)
-            }
-
-            // §VR-PLAYER：影片模式不改桌面／VR 的設定，直接進選片頁
-            Button {
-                id: videoModeButton
-                Layout.fillWidth: true
-                visible: VrLauncher.playerAvailable
-                enabled: VrLauncher.blockedReason === ""
-                text: qsTr("Video mode") + "\n" + qsTr("Watch videos, 3D, 180° and 360° videos in the headset")
-                KeyNavigation.up: vrModeButton
-                Keys.onReturnPressed: clicked()
-                Keys.onEnterPressed: clicked()
-                onClicked: {
-                    modeDialog.close()
-                    navigateTo("qrc:/gui/VideoView.qml", VideoView)
-                }
-            }
-
-            Label {
-                visible: VrLauncher.blockedReason !== ""
-                Layout.maximumWidth: 480
-                wrapMode: Text.Wrap
-                text: VrLauncher.blockedReason
             }
         }
     }

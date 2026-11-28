@@ -10,6 +10,9 @@ QtObject {
     property string blockedReason: ""
     property bool vrMode: true
     property bool running: false
+    // §VR-UNIFY：AppView 會讀這些。playerAvailable 維持假，測試的格子才不會多一顆 Video（count 仍是 2）
+    property bool playerAvailable: false
+    property bool shellActive: false
 
     property bool preflightChecking: false
     property bool preflightWaiting: false
@@ -36,6 +39,10 @@ QtObject {
         }
         vrMode = on
         return true
+    }
+
+    function launchDesktop(hostAddress, appName, takeover) {
+        return false
     }
 
     function launch(hostAddress, probeHost, probePort, appName, takeover) {

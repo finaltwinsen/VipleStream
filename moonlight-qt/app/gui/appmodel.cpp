@@ -10,8 +10,10 @@
 #include <QGuiApplication>
 #include <QKeyEvent>
 #include <QPointer>
+#include <QSettings>
 #include <QThread>
 #include <QTimer>
+#include <QUrl>
 
 #include <atomic>
 
@@ -22,7 +24,8 @@ AppModel::AppModel(QObject *parent)
             this, &AppModel::handleBoxArtLoaded);
 }
 
-void AppModel::initialize(ComputerManager* computerManager, int computerIndex, bool showHiddenGames, bool vrOnly)
+void AppModel::initialize(ComputerManager* computerManager, int computerIndex, bool showHiddenGames,
+                          bool vrOnly, bool unifiedList, bool videoShortcut)
 {
     m_ComputerManager = computerManager;
     connect(m_ComputerManager, &ComputerManager::computerStateChanged,
@@ -31,7 +34,10 @@ void AppModel::initialize(ComputerManager* computerManager, int computerIndex, b
     Q_ASSERT(computerIndex < m_ComputerManager->getComputers().count());
     m_Computer = m_ComputerManager->getComputers().at(computerIndex);
     m_ShowHiddenGames = showHiddenGames;
-    m_VrOnly = vrOnly;
+    // §VR-UNIFY：融合清單列出平面＋VR。vrOnly 留著是為了非頭盔的舊呼叫；兩邊同時為真時以融合為準
+    m_Unified = unifiedList;
+    m_ShowVideo = unifiedList && videoShortcut;
+    m_VrOnly = vrOnly && !unifiedList;
     QVector<NvApp> appList;
     {
         // §REVIEW-1104：polling 會整份換掉 appList 與 currentGameId，複製時要拿 NvComputer::lock
@@ -102,6 +108,10 @@ Session* AppModel::createSessionForApp(int appIndex, bool takeover)
 {
     Q_ASSERT(appIndex < m_VisibleApps.count());
     NvApp app = m_VisibleApps.at(appIndex);
+    // §VR-UNIFY：Video 不走平面串流
+    if (app.id == kVideoShortcutId) {
+        return nullptr;
+    }
 
     return new Session(m_Computer, app, nullptr, takeover);
 }
@@ -134,6 +144,10 @@ QString AppModel::getLocalUniqueId()
 int AppModel::getDirectLaunchAppIndex()
 {
     for (int i = 0; i < m_VisibleApps.count(); i++) {
+        // §VR-UNIFY：Video 不是 host 的 app，不能當直接啟動
+        if (m_VisibleApps[i].id == kVideoShortcutId) {
+            continue;
+        }
         if (m_VisibleApps[i].directLaunch) {
             return i;
         }
@@ -146,21 +160,78 @@ int AppModel::featuredAppIndex() const
 {
     // Prefer a currently-running game — that's the one the user is
     // resuming / actively streaming.
+    // §VR-UNIFY：Video 釘在前面，但不能變成 Hero（它沒在跑、也不是 direct launch）
     if (m_CurrentGameId != 0) {
         for (int i = 0; i < m_VisibleApps.count(); ++i) {
-            if (m_VisibleApps[i].id == m_CurrentGameId) {
+            if (m_VisibleApps[i].id != kVideoShortcutId && m_VisibleApps[i].id == m_CurrentGameId) {
                 return i;
             }
         }
     }
     // Otherwise the direct-launch app if the user pinned one.
     for (int i = 0; i < m_VisibleApps.count(); ++i) {
-        if (m_VisibleApps[i].directLaunch) {
+        if (m_VisibleApps[i].id != kVideoShortcutId && m_VisibleApps[i].directLaunch) {
             return i;
         }
     }
-    // Otherwise whatever's first on the list.
-    return m_VisibleApps.isEmpty() ? -1 : 0;
+    for (int i = 0; i < m_VisibleApps.count(); ++i) {
+        if (m_VisibleApps[i].id != kVideoShortcutId) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+QString AppModel::launchChoiceKey(int appId) const
+{
+    QString uuid;
+    if (m_Computer != nullptr) {
+        QReadLocker lock(&m_Computer->lock);
+        uuid = m_Computer->uuid;
+    }
+    return QStringLiteral("vrUnifyLaunch/%1/%2").arg(uuid, QString::number(appId));
+}
+
+QString AppModel::launchChoice(int appId) const
+{
+    if (appId == 0 || appId == kVideoShortcutId) {
+        return QString();
+    }
+    const QString choice = QSettings().value(launchChoiceKey(appId)).toString();
+    if (choice == QLatin1String("vr") || choice == QLatin1String("desktop")) {
+        return choice;
+    }
+    return QString();
+}
+
+void AppModel::setLaunchChoice(int appId, const QString& choice)
+{
+    if (appId == 0 || appId == kVideoShortcutId) {
+        return;
+    }
+    if (choice != QLatin1String("vr") && choice != QLatin1String("desktop")) {
+        return;
+    }
+    QSettings().setValue(launchChoiceKey(appId), choice);
+}
+
+void AppModel::noteRunningMode(int appId, bool vr)
+{
+    if (appId == 0 || appId == kVideoShortcutId) {
+        return;
+    }
+    m_NotedAppId = appId;
+    m_NotedVr = vr;
+    m_NotedValid = true;
+}
+
+int AppModel::notedRunningMode(int appId) const
+{
+    // server 還沒把 currentGameId 報成這款時，分不出是不是我們開的那一場，請呼叫端再問
+    if (!m_NotedValid || m_NotedAppId != appId || m_CurrentGameId != appId) {
+        return -1;
+    }
+    return m_NotedVr ? 1 : 0;
 }
 
 QString AppModel::nameAt(int index) const
@@ -194,8 +265,16 @@ QVariant AppModel::data(const QModelIndex &index, int role) const
     case NameRole:
         return app.name;
     case RunningRole:
+        // §VR-UNIFY：Video 不會在 host 上「正在執行」
+        if (app.id == kVideoShortcutId) {
+            return false;
+        }
         return m_Computer->currentGameId == app.id;
     case BoxArtRole:
+        // §VR-UNIFY：Video 不是 host 的 app，不跟 host 要封面
+        if (app.id == kVideoShortcutId) {
+            return QUrl(QStringLiteral("qrc:/res/no_app_image.png"));
+        }
         // FIXME: const-correctness
         return const_cast<BoxArtManager&>(m_BoxArtManager).loadBoxArt(m_Computer, app);
     case HiddenRole:
@@ -206,6 +285,12 @@ QVariant AppModel::data(const QModelIndex &index, int role) const
         return app.directLaunch;
     case AppCollectorGameRole:
         return app.isAppCollectorGame;
+    case VrKindRole:
+        return app.effectiveVrKind();
+    case VideoShortcutRole:
+        return app.id == kVideoShortcutId;
+    case SourceRole:
+        return app.source;
     default:
         return QVariant();
     }
@@ -222,6 +307,9 @@ QHash<int, QByteArray> AppModel::roleNames() const
     names[AppIdRole] = "appid";
     names[DirectLaunchRole] = "directLaunch";
     names[AppCollectorGameRole] = "appCollectorGame";
+    names[VrKindRole] = "vrKind";
+    names[VideoShortcutRole] = "videoShortcut";
+    names[SourceRole] = "source";
 
     return names;
 }
@@ -247,8 +335,15 @@ QVector<NvApp> AppModel::getVisibleApps(const QVector<NvApp>& appList)
     QVector<NvApp> visibleApps;
 
     for (const NvApp& app : appList) {
-        // §VR-LAUNCHER：VR 模式只列 VR app（其他 app 以 vr=1 啟動會被 server 拒絕）
+        // §VR-LAUNCHER：舊的 VR 模式只列 VR app。§VR-UNIFY 的融合清單 m_VrOnly 是 false，平面跟 VR 都留著
         if (m_VrOnly && !app.isVr) {
+            continue;
+        }
+
+        // §VR-UNIFY（使用者 2026-11-28：「Network Test隱藏」）：融合清單不列「VR Network Test」。它是設定頁「測試網路」用的
+        // 內部項目（host 播預錄片段，不是遊戲）；測試流程用名稱直接啟動（NetBench::appName()，vrnetbench.h），不靠這份清單。
+        // 名稱與 server 的 process.cpp 是同一個字面值。舊的 VR 模式清單（非融合）照舊列出。
+        if (m_Unified && app.isVr && app.name == QLatin1String("VR Network Test")) {
             continue;
         }
 
@@ -294,6 +389,15 @@ void AppModel::updateAppList(QVector<NvApp> newList)
                 newVisibleList[i].directLaunch = (i == desktopIndex);
             }
         }
+    }
+
+    // §VR-UNIFY：融合清單把 Desktop、Video 釘在最前面。插入排序不會重排既有項目，
+    // 而且後面的 Q_ASSERT 要求順序跟 appLessThan 一樣，所以這條路不走那個迴圈。
+    // 非頭盔（m_Unified 為假）維持下面的原路徑。
+    if (m_Unified) {
+        pinUnifiedShortcuts(newVisibleList, m_ShowVideo);
+        applyUnifiedVisibleList(newVisibleList);
+        return;
     }
 
     // Process removals and updates first
@@ -359,10 +463,81 @@ void AppModel::updateAppList(QVector<NvApp> newList)
     Q_ASSERT(newVisibleList == m_VisibleApps);
 }
 
+void AppModel::pinUnifiedShortcuts(QVector<NvApp>& apps, bool showVideo)
+{
+    NvApp desktop;
+    NvApp video;
+    bool hasDesktop = false;
+    bool hasVideo = false;
+    QVector<NvApp> rest;
+    rest.reserve(apps.size());
+    for (const NvApp& app : apps) {
+        if (app.id == kVideoShortcutId) {
+            video = app;
+            hasVideo = true;
+            continue;
+        }
+        // 手寫的 Desktop（apps.json，source 是空的）才釘。同名的 Steam 遊戲留在原本的排序裡
+        if (!hasDesktop && app.source.isEmpty() && app.name == QLatin1String("Desktop")) {
+            desktop = app;
+            hasDesktop = true;
+            continue;
+        }
+        rest.append(app);
+    }
+
+    QVector<NvApp> pinned;
+    pinned.reserve(apps.size() + 1);
+    if (hasDesktop) {
+        pinned.append(desktop);
+    }
+    if (showVideo) {
+        if (!hasVideo) {
+            video.id = kVideoShortcutId;
+            video.name = QStringLiteral("Video");
+        }
+        pinned.append(video);
+    }
+    for (const NvApp& app : rest) {
+        pinned.append(app);
+    }
+    apps = pinned;
+}
+
+void AppModel::applyUnifiedVisibleList(const QVector<NvApp>& desired)
+{
+    if (desired.size() == m_VisibleApps.size()) {
+        bool sameOrder = true;
+        for (int i = 0; i < desired.size(); ++i) {
+            if (desired.at(i).id != m_VisibleApps.at(i).id) {
+                sameOrder = false;
+                break;
+            }
+        }
+        if (sameOrder) {
+            for (int i = 0; i < desired.size(); ++i) {
+                if (m_VisibleApps.at(i) != desired.at(i)) {
+                    m_VisibleApps.replace(i, desired.at(i));
+                    emit dataChanged(createIndex(i, 0), createIndex(i, 0));
+                }
+            }
+            return;
+        }
+    }
+
+    beginResetModel();
+    m_VisibleApps = desired;
+    endResetModel();
+}
+
 void AppModel::setAppHidden(int appIndex, bool hidden)
 {
     Q_ASSERT(appIndex < m_VisibleApps.count());
     int appId = m_VisibleApps.at(appIndex).id;
+    // §VR-UNIFY：Video 不是 host 的 app，不能隱藏
+    if (appId == kVideoShortcutId) {
+        return;
+    }
 
     {
         QWriteLocker lock(&m_Computer->lock);
@@ -382,6 +557,10 @@ void AppModel::setAppDirectLaunch(int appIndex, bool directLaunch)
 {
     Q_ASSERT(appIndex < m_VisibleApps.count());
     int appId = m_VisibleApps.at(appIndex).id;
+    // §VR-UNIFY：Video 不能設成直接啟動
+    if (appId == kVideoShortcutId) {
+        return;
+    }
 
     {
         QWriteLocker lock(&m_Computer->lock);
@@ -457,6 +636,12 @@ void AppModel::handleComputerStateChanged(NvComputer* computer)
 
     // Finally, process changes to the active app
     if (currentGameId != m_CurrentGameId) {
+        // §VR-UNIFY：記下來的「這次用 VR 還是虛擬螢幕開」只在 currentGameId 離開那一款時清掉
+        // （含變成 0）。啟動後 server 還沒回報、currentGameId 仍是 0 時不要清。
+        if (m_NotedValid && m_CurrentGameId == m_NotedAppId && currentGameId != m_NotedAppId) {
+            m_NotedValid = false;
+        }
+
         // First, invalidate the running state of newly running game
         for (int i = 0; i < m_VisibleApps.count(); i++) {
             if (m_VisibleApps[i].id == currentGameId) {

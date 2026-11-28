@@ -8,6 +8,7 @@
 // standard includes
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cctype>
 #include <chrono>
 #include <cmath>
@@ -58,11 +59,13 @@
 #include "video.h"
 #include "pyrowave_encode.h"
 #include "vr/vr_fovea_profile.h"  // §VR-FOVEA-INSET
+#include "vr/vr_kind.h"  // §VR-UNIFY
 #include "vr/vr_mic.h"
 #include "vr/vr_orchestrator.h"
 #include "vr/vr_platform.h"
 #include "vr/vr_selftest.h"
 #include "vr/vr_session.h"
+#include "vr/vr_storecats.h"  // §VR-UNIFY：分類 54 的快取。applist 只讀，不在這條執行緒連網
 
 #ifdef _WIN32
   #include "platform/windows/steam_scanner.h"
@@ -1684,6 +1687,12 @@ namespace nvhttp {
       want_vr = it != std::end(args) && it->second == "1" && ::vr::platform::pcvr_available();
     }
 
+    // §VR-UNIFY：這一行在清單送出時記一次。客戶端大約每 30 秒抓一次，所以這行也大約 30 秒一次。
+    int unify_total = 0;
+    int unify_vr_only = 0;
+    int unify_vr_optional = 0;
+    int unify_unknown_cats = 0;
+
     for (auto &proc : proc::proc.get_apps()) {
       if (proc.vr_class && !want_vr) {
         continue;
@@ -1735,7 +1744,48 @@ namespace nvhttp {
         app.put("IsVr"s, 1);
       }
 
+      // §VR-UNIFY：<VrKind>only|optional。平面 app 不輸出這個元素（舊 client 只看 IsVr，多一個元素無害）。
+      // manifest 的分類 54 沒有快取時先當 optional（classify 的 unknown），背景查完下次清單才會變成 only。
+      // 這裡不呼叫 curl。
+      {
+        vr::kind::facts_t facts;
+        facts.vr_class = proc.vr_class;
+        facts.vr_manifest = proc.vr_launch_url.starts_with("steam://launch/");
+        facts.vr_shortcut = !proc.vr_pad.empty() || proc.vr_launch_url.starts_with("steam://rungameid/");
+        if (!facts.vr_class && facts.vr_manifest) {
+          if (!vr::storecats::app_id_ok(proc.steam_app_id)) {
+            ++unify_unknown_cats;
+          } else if (const auto cat = vr::storecats::vr_only(proc.steam_app_id)) {
+            facts.cat54 = *cat ? vr::kind::cat54_e::yes : vr::kind::cat54_e::no;
+          } else {
+            ++unify_unknown_cats;
+          }
+        }
+        const auto kind = vr::kind::classify(facts);
+        if (kind == vr::kind::result_e::only) {
+          app.put("VrKind"s, "only"s);
+          ++unify_vr_only;
+        } else if (kind == vr::kind::result_e::optional) {
+          app.put("VrKind"s, "optional"s);
+          ++unify_vr_optional;
+        }
+      }
+
       apps.push_back(std::make_pair("App", std::move(app)));
+      ++unify_total;
+    }
+
+    // 客戶端每 30 秒抓一次清單：數字有變才印，避免洗 log
+    {
+      static std::atomic<std::uint64_t> last_unify_sig {~0ull};
+      const std::uint64_t sig = (static_cast<std::uint64_t>(unify_total) << 48) ^ (static_cast<std::uint64_t>(unify_vr_only) << 32) ^
+                                (static_cast<std::uint64_t>(unify_vr_optional) << 16) ^ static_cast<std::uint64_t>(unify_unknown_cats);
+      if (last_unify_sig.exchange(sig) != sig) {
+        BOOST_LOG(info) << "[VIPLE-VR-UNIFY] apps total="sv << unify_total
+                        << " vrOnly="sv << unify_vr_only
+                        << " vrOptional="sv << unify_vr_optional
+                        << " unknownCats="sv << unify_unknown_cats;
+      }
     }
   }
 

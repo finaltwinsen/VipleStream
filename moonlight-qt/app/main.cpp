@@ -2235,10 +2235,16 @@ int main(int argc, char *argv[])
             // 介面畫在離屏的 QQuickWindow，用 OpenGL（Windows 預設是 D3D11）。這個行程不會有別的 Qt Quick 視窗
             // （退回平面視窗時 Linux 本來就是 OpenGL），全域設定只影響它
             QQuickWindow::setGraphicsApi(QSGRendererInterface::OpenGL);
+            // §VR-UNIFY：available 是 CONSTANT，QML 載入時就讀走。noxr 要在 start() 裡建 VrShell.qml 之前設好。
+            // 只有 noxr；--vr-shell xr 與一般 Windows 啟動不設。殼層失敗退回 main.qml 前清掉，平面視窗才不會變成頭盔清單
+            if (shellConfig.noXr) {
+                VrLauncher::setNoxrShell(true);
+            }
             vrShell.reset(new XrShell(&engine, shellConfig));
             QString shellErr;
             if (!vrShell->start(&shellErr)) {
                 // SteamVR 沒在跑、runtime 出錯等：退回平面視窗，不要讓程式開不起來
+                VrLauncher::setNoxrShell(false);
                 SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-SHELL] could not start the VR interface (%s); using the window",
                              qPrintable(shellErr));
                 vrShell.reset();

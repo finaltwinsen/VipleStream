@@ -2,6 +2,8 @@
     <qresource prefix="/">
         <file>res/ic_videogame_asset_white_48px.svg</file>
         <file>res/desktop_windows-48px.svg</file>
+        <!-- §VR-UNIFY：res 裡沒有既有的影片圖示，模式對話框的影片鈕也沒有圖。跟 desktop_windows 同一套的 Material movie -->
+        <file>res/ic_movie_white_48px.svg</file>
         <file>res/ic_add_to_queue_white_48px.svg</file>
         <file>res/baseline-lock-24px.svg</file>
         <file>res/play_arrow_FILL1_wght700_GRAD200_opsz48.svg</file>
