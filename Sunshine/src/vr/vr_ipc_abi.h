@@ -354,7 +354,8 @@ typedef struct vripc_session_config_t { /* 寫入方：server，WELCOME 前寫�
   float eye_to_head[2][7]; /* 每眼 pos xyz（公尺）+ quat xyzw */
   float ipd_m;
   float overscan_deg; /* 只供 log：fov_tan 已含 overscan，driver 不再套用 */
-  uint32_t controller_profile; /* 0 touch（M1b 唯一值） */
+  uint32_t controller_profile; /* 0＝自動（host 有 frame_controller 的 input profile 就以 Frame 手把出現，否則 Touch）；
+                                  1＝這一場強制以 Oculus Touch 出現（vr_shortcuts 的 pad=touch；舊 driver 忽略＝自動） */
   uint32_t vr_caps; /* /launch vrCaps */
   uint64_t universe_id; /* 值必須 ≤ UINT32_MAX（chaperone JSON 的 universeID 是 uint32）；M1b 固定 0x5649504C */
   uint32_t adapter_luid_low;

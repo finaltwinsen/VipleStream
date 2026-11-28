@@ -1696,6 +1696,10 @@ namespace config {
     (void) ::vr::shortcuts::parse_warned(vr.shortcuts, [](std::string_view message) {
       warn_config(std::string {message});
     });
+    string_f(vars, "vr_launch_hooks", vr.launch_hooks);  // §VR-LAUNCH-HOOK
+    (void) ::vr::shortcuts::parse_hooks(vr.launch_hooks, [](const std::string &message) {
+      warn_config(message);
+    });
     vr_opt::bool_strict_f(vars, "vr_mic", vr.mic);  // §VR-MIC
     vr_opt::int_strict_f(vars, "vr_render_scale_pct", vr.render_scale_pct, 100, 250, false);
     vr_opt::int_strict_f(vars, "vr_render_target_max", vr.render_target_max, 1000, 8192, false);

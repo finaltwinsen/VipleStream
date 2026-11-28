@@ -3,7 +3,9 @@
  * @brief §VR-SHORTCUT：把不在 steamapps.vrmanifest 裡的 Steam 遊戲當成 VR 遊戲，並帶自訂啟動參數。
  *
  * 設定 `vr_shortcuts`（預設空）是以 `;` 分隔的項目，每項 `<appid>[,<pad>] [<args>]`。
- * `<pad>`＝`auto`（預設，照既有 §VR-PADMODE）｜`vr`（一律 VR 手把）｜`xbox`（一律手把模式）。
+ * `<pad>`＝`auto`（預設，照既有 §VR-PADMODE）｜`vr`（一律 VR 手把）｜`xbox`（一律手把模式）｜
+ * `touch`（VR 手把，但這一場以 Oculus Touch 型別出現：UEVR 這類程式只帶 Rift／Vive／Touch／Index 的預設綁定，
+ * 認不得 Steam Frame 手把，按鍵完全進不去——2026-11-28 Palworld＋UEVR 實測）。
  * 例：`593600,vr -pixarkvr`、`593600 -pixarkvr; 12345,xbox`。
  *
  * 純函式、不讀設定檔。語法警告只該在套用設定時印一次；清單重掃與手把輪詢要傳空的 warn，
@@ -28,6 +30,7 @@ namespace vr::shortcuts {
     automatic,
     vr,
     xbox,
+    touch,  ///< VR 手把，但以 Oculus Touch 型別出現（2026-11-28）
   };
 
   struct entry_t {
@@ -69,6 +72,8 @@ namespace vr::shortcuts {
         return "vr";
       case pad_e::xbox:
         return "xbox";
+      case pad_e::touch:
+        return "touch";
       case pad_e::automatic:
         return "auto";
     }
@@ -151,6 +156,8 @@ namespace vr::shortcuts {
           pad = pad_e::vr;
         } else if (token == "xbox") {
           pad = pad_e::xbox;
+        } else if (token == "touch") {
+          pad = pad_e::touch;
         } else {
           warn_entry(raw, "invalid pad");
           continue;
@@ -206,7 +213,7 @@ namespace vr::shortcuts {
     }
     for (const auto &e : parse_warned(text, {})) {
       if (e.app_id == app_id) {
-        if (e.pad == pad_e::vr) {
+        if (e.pad == pad_e::vr || e.pad == pad_e::touch) {
           return false;
         }
         if (e.pad == pad_e::xbox) {
@@ -216,6 +223,101 @@ namespace vr::shortcuts {
       }
     }
     return std::nullopt;
+  }
+
+  // §VR-LAUNCH-HOOK（2026-11-28）：設定 `vr_launch_hooks`（預設空）。VR 啟動某款 Steam 遊戲之後，隔幾秒以主控台使用者執行一個指令。
+  // 用途：平面遊戲靠第三方注入器（例：UEVR）才會變成 VR——server 只照 `vr_shortcuts` 把遊戲開起來的話，頭盔看到的是平面遊戲
+  //（使用者 11-28 實際遇到：從頭盔點 Palworld，UEVR 沒有人去注入）。
+  // 格式：以 `;;` 分隔，每項 `<appid>|<時機>|<指令列>`。指令列原樣交給 CreateProcess（可帶引號），
+  // 寫這個設定的人就是主機擁有者，信任層級與 apps.json 的 cmd 相同。
+  // 時機有兩種寫法：
+  //   `exe:<執行檔名>[+<秒>]`  那個程序一出現就執行（+秒＝出現後再等幾秒，0–600，預設 0）。建議用這個：
+  //                            例 `1623730|exe:Palworld-Win64-Shipping.exe+8|schtasks /run /tn MyUevrInject`
+  //   `<秒數 0–600>`           啟動指令送出後固定等幾秒。只適合沒有固定程序名稱的情況——使用者 11-28：
+  //                            「用時間來判斷不太行，如果使用者一直在選單，這樣的判斷無意義」，注入要嘛看得到進出遊戲、
+  //                            要嘛一開始就做；我們分不出遊戲裡的選單與世界，所以做成一開始就注入。
+  struct hook_t {
+    std::string app_id;
+    int delay_s = 0;
+    std::string wait_exe;  ///< 非空＝等這個程序出現（delay_s 從出現那一刻起算）
+    std::string command;
+  };
+
+  template<class Warn>
+  inline std::vector<hook_t> parse_hooks(std::string_view text, Warn &&warn) {
+    std::vector<hook_t> out;
+    const auto trim = [](std::string_view v) {
+      while (!v.empty() && (v.front() == ' ' || v.front() == '\t')) {
+        v.remove_prefix(1);
+      }
+      while (!v.empty() && (v.back() == ' ' || v.back() == '\t' || v.back() == '\r' || v.back() == '\n')) {
+        v.remove_suffix(1);
+      }
+      return v;
+    };
+    const auto digits = [](std::string_view v, std::size_t max_len) {
+      if (v.empty() || v.size() > max_len) {
+        return false;
+      }
+      for (const char c : v) {
+        if (c < '0' || c > '9') {
+          return false;
+        }
+      }
+      return true;
+    };
+    std::size_t pos = 0;
+    while (pos <= text.size()) {
+      const auto end = text.find(";;", pos);
+      const auto raw = trim(text.substr(pos, end == std::string_view::npos ? std::string_view::npos : end - pos));
+      pos = end == std::string_view::npos ? text.size() + 1 : end + 2;
+      if (raw.empty()) {
+        continue;
+      }
+      const auto p1 = raw.find('|');
+      const auto p2 = p1 == std::string_view::npos ? std::string_view::npos : raw.find('|', p1 + 1);
+      if (p2 == std::string_view::npos) {
+        warn(std::string {"vr_launch_hooks: entry needs <appid>|<delay>|<command>: "} + std::string {raw.substr(0, 60)});
+        continue;
+      }
+      const auto id = trim(raw.substr(0, p1));
+      const auto delay = trim(raw.substr(p1 + 1, p2 - p1 - 1));
+      const auto cmd = trim(raw.substr(p2 + 1));
+      // 時機：`exe:<名稱>[+秒]` 或純秒數
+      std::string_view when = delay;
+      std::string wait_exe;
+      if (when.size() > 4 && when.substr(0, 4) == "exe:") {
+        when.remove_prefix(4);
+        const auto plus = when.rfind('+');
+        std::string_view name = plus == std::string_view::npos ? when : when.substr(0, plus);
+        when = plus == std::string_view::npos ? std::string_view {"0"} : when.substr(plus + 1);
+        bool name_ok = !name.empty() && name.size() <= 100;
+        for (const char c : name) {
+          // 只收檔名：英數、空白、`.`、`-`、`_`，不可以有路徑分隔或萬用字元
+          const bool ok = (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '.' || c == '-' || c == '_' || c == ' ';
+          name_ok = name_ok && ok;
+        }
+        if (!name_ok) {
+          warn(std::string {"vr_launch_hooks: invalid exe name: "} + std::string {raw.substr(0, 60)});
+          continue;
+        }
+        wait_exe.assign(name);
+      }
+      if (!digits(id, 10) || !digits(when, 3) || cmd.empty() || cmd.size() > 1000) {
+        warn(std::string {"vr_launch_hooks: invalid app id, timing or command: "} + std::string {raw.substr(0, 60)});
+        continue;
+      }
+      int d = 0;
+      for (const char c : when) {
+        d = d * 10 + (c - '0');
+      }
+      if (d > 600) {
+        warn(std::string {"vr_launch_hooks: delay over 600 s: "} + std::string {raw.substr(0, 60)});
+        continue;
+      }
+      out.push_back(hook_t {std::string {id}, d, std::move(wait_exe), std::string {cmd}});
+    }
+    return out;
   }
 
 }  // namespace vr::shortcuts

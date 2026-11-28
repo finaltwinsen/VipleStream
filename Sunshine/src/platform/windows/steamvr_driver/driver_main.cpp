@@ -252,7 +252,7 @@ namespace vrdrv {
         ipc_->send_state(VRIPC_ST_HMD_ADDED, 0);
         // S2-09：最小 Touch 控制器（左右各一）；沒有控制器資料時 poseIsValid=false／OutOfRange
         for (int h = 0; h < 2; ++h) {
-          auto *c = new controller_device_t(*ctx_, h == 1);
+          auto *c = new controller_device_t(*ctx_, h == 1, gen->config().controller_profile == 1);
           if (vr::VRServerDriverHost()->TrackedDeviceAdded(c->serial(), vr::TrackedDeviceClass_Controller, c)) {
             ctrl_[h] = c;
           } else {

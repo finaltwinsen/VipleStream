@@ -151,6 +151,16 @@ namespace vr {
     /// Linux／macOS 沒有 PCVR，恆回 false。
     bool launch_vr_app(const std::string &url, const std::string &app_id = {}, const std::string &args = {});
 
+    /// §VR-LAUNCH-HOOK：以主控台使用者執行設定檔裡的一行指令（不等它結束）。沒有主控台使用者或啟動失敗回 false。
+    /// Linux／macOS 沒有 PCVR，恆回 false。
+    bool run_launch_hook(const std::string &command);
+
+    /// §VR-LAUNCH-HOOK：結束一個程序（場次收場時關掉被注入的遊戲）。pid 0、開不了或結束失敗回 false。Linux／macOS 恆回 false。
+    bool terminate_pid(uint32_t pid);
+
+    /// §VR-LAUNCH-HOOK：主控台使用者的工作階段裡有沒有這個檔名的程序（不分大小寫）。Linux／macOS 恆回 false。
+    bool process_running(const std::string &exe_name);
+
     enum class quit_e {
       not_running,  ///< 本來就沒在跑
       exited,  ///< vrserver 在時限內正常結束

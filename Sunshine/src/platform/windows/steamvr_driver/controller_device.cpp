@@ -62,9 +62,10 @@ namespace vrdrv {
     }
   }  // namespace
 
-  controller_device_t::controller_device_t(driver_ctx_t &ctx, bool right):
+  controller_device_t::controller_device_t(driver_ctx_t &ctx, bool right, bool force_touch):
       ctx_(ctx),
-      right_(right) {
+      right_(right),
+      force_touch_(force_touch) {
     for (auto &b : bools_) {
       b = vr::k_ulInvalidInputComponentHandle;
     }
@@ -90,7 +91,7 @@ namespace vrdrv {
       {
         char full[MAX_PATH] = {};
         auto *res = vr::VRResources();
-        frame_ = res != nullptr && res->GetResourceFullPath("{frame_controller}/input/frame_controller_profile.json", "", full, sizeof(full)) != 0 && full[0] != 0;
+        frame_ = !force_touch_ && res != nullptr && res->GetResourceFullPath("{frame_controller}/input/frame_controller_profile.json", "", full, sizeof(full)) != 0 && full[0] != 0;
       }
       p->SetStringProperty(c, vr::Prop_TrackingSystemName_String, "viplestream");
       p->SetStringProperty(c, vr::Prop_SerialNumber_String, serial());

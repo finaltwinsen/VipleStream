@@ -2657,7 +2657,10 @@ editing the `conf` file in a text editor. Use the examples as reference.
             Steam's `steamapps.vrmanifest`, and optionally pass launch arguments. Separate entries with
             semicolons. Each entry is `&lt;app id&gt;[,&lt;pad&gt;] [arguments]`. `&lt;pad&gt;` is `auto`
             (the default: the existing [vr_padmode](#vr_padmode) check), `vr` (always use VR controllers;
-            do not plug in the virtual Xbox pad), or `xbox` (always use the virtual Xbox pad).
+            do not plug in the virtual Xbox pad), `xbox` (always use the virtual Xbox pad), or `touch`
+            (VR controllers, presented to SteamVR as Oculus Touch for this session; use it for games made
+            VR by an injector such as UEVR, whose binding list has no Steam Frame controller, so no button
+            reaches the game otherwise. SteamVR is restarted when the controller type changes).
             Examples: `593600,vr -pixarkvr` and `593600 -pixarkvr; 12345,xbox`.
             Arguments are passed only when a VR session starts the game through Steam
             (`steam.exe -applaunch &lt;id&gt; &lt;arguments&gt;`). The game's normal 2D launch
@@ -2677,6 +2680,38 @@ editing the `conf` file in a text editor. Use the examples as reference.
         <td>Example</td>
         <td colspan="2">@code{}
             vr_shortcuts = 593600,vr -pixarkvr
+            @endcode</td>
+    </tr>
+</table>
+
+### vr_launch_hooks
+
+<table>
+    <tr>
+        <td>Description</td>
+        <td colspan="2">
+            VipleStream §VR-LAUNCH-HOOK: run a command as the console user after a VR session starts a
+            Steam game, for flat games that only become VR once a third-party injector (for example UEVR)
+            attaches. Separate entries with `;;`. Each entry is `&lt;app id&gt;|&lt;when&gt;|&lt;command line&gt;`.
+            `&lt;when&gt;` is `exe:&lt;process name&gt;[+&lt;seconds&gt;]` (run as soon as that process exists,
+            optionally that many seconds later; recommended) or a plain number of seconds after the launch
+            command (0-600). While a session is active the host also turns off SteamVR's desktop game
+            theater, and when the session ends it closes the injected game before SteamVR goes to standby
+            (an injected game otherwise crashes and leaves a crash dialog on the host).
+            The command is written by the host owner and is run as given, like an app command.
+            @note{Only a Windows host launches PC VR games. Other platforms accept the value and ignore it.}
+        </td>
+    </tr>
+    <tr>
+        <td>Default</td>
+        <td colspan="2">@code{}
+            (empty)
+            @endcode</td>
+    </tr>
+    <tr>
+        <td>Example</td>
+        <td colspan="2">@code{}
+            vr_launch_hooks = 1623730|exe:Palworld-Win64-Shipping.exe+8|schtasks /run /tn MyUevrInject
             @endcode</td>
     </tr>
 </table>

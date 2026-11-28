@@ -292,6 +292,9 @@ namespace config {
     /// 把不在 steamapps.vrmanifest 的 Steam 遊戲當成 VR；參數只在 VR 啟動時經 `steam.exe -applaunch` 帶上，2D 啟動不變。
     /// auto＝照 §VR-PADMODE、vr＝一律 VR 手把、xbox＝一律手把模式。不合法的項目在套用設定時警告並略過。
     std::string shortcuts;
+    /// §VR-LAUNCH-HOOK：vr_launch_hooks（預設空）。`;;` 分隔，每項 `<appid>|<延遲秒>|<指令列>`：VR 啟動該遊戲後隔幾秒以主控台使用者執行
+    /// （例：注入 UEVR）。格式見 vr/vr_shortcuts.h 的 parse_hooks。
+    std::string launch_hooks;
     /// §VR-MIC（2026-11-05）：vr_mic（enabled 預設）。頭盔麥克風寫進 host 的「Steam Streaming Microphone」（Steam 裝的虛擬裝置），
     /// 遊戲或 Discord 選「Microphone (Steam Streaming Microphone)」就收得到。disabled＝不宣告、收到也丟
     bool mic = true;

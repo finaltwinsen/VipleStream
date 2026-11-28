@@ -107,6 +107,18 @@ namespace vr::platform {
     return false;
   }
 
+  bool run_launch_hook(const std::string &) {
+    return false;
+  }
+
+  bool terminate_pid(uint32_t) {
+    return false;
+  }
+
+  bool process_running(const std::string &) {
+    return false;
+  }
+
   quit_e quit_steamvr(bool) {
     return quit_e::not_running;
   }

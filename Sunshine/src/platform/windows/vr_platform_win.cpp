@@ -781,6 +781,10 @@ namespace vr {
         return {
           {"steamvr", "forcedDriver", "viplestream"},
           {"driver_vrlink", "enable", false},
+          // 2026-11-28：SteamVR 開著時啟動平面遊戲，Steam 會把它放進「桌面遊戲劇院」（一塊虛擬螢幕）。靠注入器變成 VR 的遊戲
+          // （vr_shortcuts＋vr_launch_hooks，例：Palworld＋UEVR）注入之後，劇院與遊戲自己的 VR 畫面兩個來源輪流送給合成器，
+          // 頭盔看到的是畫面中間一塊平面畫面與 VR 畫面交替閃爍，手把輸入也被劇院拿走。場次期間關掉、結束還原。
+          {"dashboard", "autoShowGameTheater", false},
         };
       }
 
@@ -1261,6 +1265,49 @@ namespace vr {
         return false;
       }
       platf::open_url(url);
+      return true;
+    }
+
+    bool process_running(const std::string &exe_name) {
+      if (exe_name.empty()) {
+        return false;
+      }
+      const std::wstring w = utf_utils::from_utf8(exe_name);
+      return !console_procs(w.c_str()).empty();
+    }
+
+    bool terminate_pid(uint32_t pid) {
+      if (pid == 0) {
+        return false;
+      }
+      const HANDLE h = OpenProcess(PROCESS_TERMINATE | SYNCHRONIZE, FALSE, pid);
+      if (!h) {
+        return false;
+      }
+      const bool ok = TerminateProcess(h, 0) != 0;
+      if (ok) {
+        WaitForSingleObject(h, 3000);
+      }
+      CloseHandle(h);
+      return ok;
+    }
+
+    bool run_launch_hook(const std::string &command) {
+      if (command.empty() || !console_user_present()) {
+        return false;
+      }
+      // 工作目錄用系統目錄：指令是主機擁有者寫的完整指令列，不依賴目前目錄
+      wchar_t sysdir[MAX_PATH] = {};
+      const UINT n = GetSystemDirectoryW(sysdir, MAX_PATH);
+      boost::filesystem::path wd {n > 0 && n < MAX_PATH ? std::wstring {sysdir, n} : std::wstring {L"C:\\"}};
+      std::error_code ec;
+      auto env = boost::this_process::environment();
+      auto child = platf::run_command(false, false, command, wd, env, nullptr, ec, nullptr);
+      if (ec) {
+        BOOST_LOG(warning) << "[VIPLE-VR-LAUNCH-HOOK] failed to start (" << ec.message() << ')';
+        return false;
+      }
+      child.detach();
       return true;
     }
 

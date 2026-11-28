@@ -22,7 +22,7 @@ namespace vrdrv {
   class controller_device_t: public vr::ITrackedDeviceServerDriver {
   public:
     /// @param right false = 左手（device 1）、true = 右手（device 2）
-    controller_device_t(driver_ctx_t &ctx, bool right);
+    controller_device_t(driver_ctx_t &ctx, bool right, bool force_touch = false);
 
     const char *serial() const {
       return right_ ? "VIPLE-CTRL-R" : "VIPLE-CTRL-L";
@@ -93,6 +93,7 @@ namespace vrdrv {
 
     driver_ctx_t &ctx_;
     const bool right_;
+    const bool force_touch_;  ///< 這一場的設定要求以 Oculus Touch 出現（vripc_session_config_t.controller_profile＝1）
     bool frame_ = false;  ///< §VR-FRAME-CTRL：Activate 時決定（SteamVR 有 frame_controller 的 input profile）
     std::atomic<uint32_t> index_ {k_invalid_index};
     vr::PropertyContainerHandle_t container_ = vr::k_ulInvalidPropertyContainer;

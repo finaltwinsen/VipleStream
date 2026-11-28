@@ -24,6 +24,7 @@
 #include "vr_orchestrator.h"
 #include "vr_platform.h"
 #include "vr_predict.h"
+#include "vr_shortcuts.h"  // §VR-LAUNCH-HOOK
 #if VIPLE_VR_BRIDGE_HAS_ABI
   #include "vr_ipc_abi.h"
 #endif
@@ -432,6 +433,10 @@ namespace vr::orchestrator {
 #endif
 
     /// §D.2 的狀態機（在編排執行緒上同步跑到 ACTIVE 結束或失敗）
+    /// 目前這個 SteamVR 行程裡，手把裝置是以哪一種型別新增的（vripc_session_config_t.controller_profile）。
+    /// 換一種要重啟 SteamVR（裝置型別在新增之後不能改），所以併進 K20 的「參數不同」判斷。
+    std::atomic<uint32_t> g_live_ctrl_profile {0};
+
     void run_session(const job_t &job) {
 #if !VIPLE_VR_BRIDGE_HAS_ABI
       fail(VIPLE_VR_STATE_CODE_IPC_UNAVAILABLE, "no IPC ABI on this architecture");
@@ -516,7 +521,17 @@ namespace vr::orchestrator {
         }
       }
 
-      const auto cfg = make_config(neg, env);
+      auto cfg = make_config(neg, env);
+      // vr_shortcuts 的 pad=touch：這款遊戲的手把以 Oculus Touch 型別出現（見 vr_shortcuts.h）。driver 在新增手把裝置時看這一欄
+      if (!job.app.steam_app_id.empty()) {
+        for (const auto &e : shortcuts::parse_warned(config::vr.shortcuts, {})) {
+          if (e.app_id == job.app.steam_app_id && e.pad == shortcuts::pad_e::touch) {
+            cfg.controller_profile = 1;
+            BOOST_LOG(info) << "[VIPLE-VR-SHORTCUT] app=" << e.app_id << " controllers presented as oculus_touch";
+            break;
+          }
+        }
+      }
 
       // 4 CONFLICT
       set_state(state_e::conflict);
@@ -527,13 +542,17 @@ namespace vr::orchestrator {
         const auto bs = bridge::status();
         const auto c = platform::detect_conflicts(bs.connected && !bs.peer_is_selftest, bs.other_hmd);
         const bool running = platform::vrserver_pid() != 0;
+        if (!running) {
+          // 手把型別（Frame／Touch）是 driver 新增裝置時決定的：SteamVR 沒在跑＝接下來由我們啟動，照這一場的設定
+          g_live_ctrl_profile.store(cfg.controller_profile);
+        }
         bool restart = false;
         if (running) {
           const bool ours = bs.connected && !bs.peer_is_selftest && bs.other_hmd != VRIPC_OTHER_HMD_PRESENT && bs.degraded_code == 0 && !bs.abi_mismatch_seen;
           if (ours) {
             // K20：HMD 已 Activate 時 Hz／每眼尺寸／LUID 不可變
             const bool differs = bs.act_valid && bs.act_refresh_mhz != 0 &&
-                                 (bs.act_refresh_mhz != cfg.refresh_mhz || bs.act_eye_w != cfg.eye_width || bs.act_eye_h != cfg.eye_height || bs.act_luid.low != cfg.adapter_luid_low || bs.act_luid.high != cfg.adapter_luid_high);
+                                 (bs.act_refresh_mhz != cfg.refresh_mhz || bs.act_eye_w != cfg.eye_width || bs.act_eye_h != cfg.eye_height || g_live_ctrl_profile.load() != cfg.controller_profile || bs.act_luid.low != cfg.adapter_luid_low || bs.act_luid.high != cfg.adapter_luid_high);
             if (differs) {
               if (c.vr_app_running && !job.force) {
                 step("conflict", false, "restart-required", t0);
@@ -575,6 +594,7 @@ namespace vr::orchestrator {
         // 5 QUIT_STEAMVR
         if (restart) {
           set_state(state_e::quit_steamvr);
+          g_live_ctrl_profile.store(cfg.controller_profile);  // 重啟之後的裝置照這一場的設定新增
           t0 = steady::now();
           bool quit = false;
           platform::wait_steamvr_settled();  // §QUIT-SETTLE：啟動期不結束 SteamVR
@@ -805,6 +825,12 @@ namespace vr::orchestrator {
       step("wait-hmd", true, "", t0);
 
       // 11 LAUNCH_APP
+      std::string launch_hook_cmd;  // §VR-LAUNCH-HOOK
+      steady::time_point launch_hook_at {};
+      std::string launch_hook_exe;  // 非空＝還在等這個程序出現
+      int launch_hook_delay_s = 0;
+      bool launch_hook_ran = false;
+      uint32_t hooked_scene_pid = 0;  // 注入之後 driver 回報的場景程式（＝那款遊戲）
       set_state(state_e::launch_app);
       t0 = steady::now();
       if (stop_requested()) {
@@ -814,6 +840,24 @@ namespace vr::orchestrator {
         // args 非空時 launch_vr_app 改走 steam.exe -applaunch；失敗會自己退回 url 並印 warning
         const bool ok = platform::launch_vr_app(job.app.vr_launch_url, job.app.steam_app_id, job.app.vr_launch_args);
         step("launch-app", ok, ok ? ""s : "open_url"s, t0);  // 不致命
+        // §VR-LAUNCH-HOOK：這款遊戲設定了「啟動後指令」（例：UEVR 注入器）→ 記下到期時間，在下面的 ACTIVE 迴圈裡執行。
+        // 放在迴圈裡而不是另開執行緒：場次在延遲期間結束就自然不會執行。
+        if (ok && !job.app.steam_app_id.empty()) {
+          for (auto &h : shortcuts::parse_hooks(config::vr.launch_hooks, [](const std::string &) {})) {
+            if (h.app_id == job.app.steam_app_id) {
+              if (h.wait_exe.empty()) {
+                BOOST_LOG(info) << "[VIPLE-VR-LAUNCH-HOOK] app=" << h.app_id << " scheduled in " << h.delay_s << " s";
+              } else {
+                BOOST_LOG(info) << "[VIPLE-VR-LAUNCH-HOOK] app=" << h.app_id << " waiting for " << h.wait_exe << " (+" << h.delay_s << " s)";
+              }
+              launch_hook_cmd = std::move(h.command);
+              launch_hook_exe = std::move(h.wait_exe);
+              launch_hook_delay_s = h.delay_s;
+              launch_hook_at = steady::now() + std::chrono::seconds {h.delay_s};
+              break;
+            }
+          }
+        }
       }
 
       // 12 ACTIVE（13 DRIVER_LOST）
@@ -823,7 +867,21 @@ namespace vr::orchestrator {
           std::unique_lock lk(g_mtx);
           g_cv.wait_for(lk, 200ms);
         }
+        if (!launch_hook_cmd.empty() && !launch_hook_exe.empty() && platform::process_running(launch_hook_exe)) {
+          BOOST_LOG(info) << "[VIPLE-VR-LAUNCH-HOOK] app=" << job.app.steam_app_id << ' ' << launch_hook_exe << " is running";
+          launch_hook_exe.clear();
+          launch_hook_at = steady::now() + std::chrono::seconds {launch_hook_delay_s};
+        }
+        if (!launch_hook_cmd.empty() && launch_hook_exe.empty() && steady::now() >= launch_hook_at) {
+          const bool hook_ok = platform::run_launch_hook(launch_hook_cmd);
+          BOOST_LOG(info) << "[VIPLE-VR-LAUNCH-HOOK] app=" << job.app.steam_app_id << " run " << (hook_ok ? "ok" : "failed");
+          launch_hook_cmd.clear();
+          launch_hook_ran = hook_ok;
+        }
         const auto s = bridge::status();
+        if (launch_hook_ran && s.scene_pid != 0) {
+          hooked_scene_pid = s.scene_pid;
+        }
         if (s.degraded_code) {
           return fail(VIPLE_VR_STATE_CODE_DRIVER_DEGRADED, std::format("degraded=0x{:x}", s.degraded_code));
         }
@@ -855,6 +913,13 @@ namespace vr::orchestrator {
           step("driver-lost", true, "reconnected", t0);
           set_state(state_e::active);
         }
+      }
+      // §VR-LAUNCH-HOOK：被注入成 VR 的平面遊戲（例：Palworld＋UEVR）在我們的 HMD 進 standby 的瞬間會當掉
+      // （2026-11-28 實測：場次結束 1 秒內 access violation），Unreal 的當機回報視窗留在主機桌面上，Steam 以為遊戲還在跑、
+      // 下一次啟動開不起來。收場前先把它結束（原生 VR 遊戲不動，照舊留著給斷線後接回）。
+      if (hooked_scene_pid != 0) {
+        const bool killed = platform::terminate_pid(hooked_scene_pid);
+        BOOST_LOG(info) << "[VIPLE-VR-LAUNCH-HOOK] session ending: closing injected game pid=" << hooked_scene_pid << (killed ? " ok" : " failed");
       }
 #endif
     }
