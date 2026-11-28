@@ -6,7 +6,9 @@ Google 雲端硬碟（資料夾「VipleStream logs」）。上傳成功後畫面
 - **同意制**：Android 第一次開 app、server 第一次進網頁時詢問一次「是否自動傳送匿名 log」，之後在設定頁可改。
   同意後在特定時機自動上傳，不用每次按按鈕：
   - Android（目前只有眼鏡）：XR 眼鏡診斷完成、眼鏡串流結束。每個時機至少隔 10 分鐘、每天最多 5 份。
-  - server：串流結束、上次異常結束後重新啟動。每個時機至少隔 6 小時、每天最多 3 份。
+  - server：串流結束、上次異常結束後重新啟動。一般報告有間隔與每日上限；`trigger=crash` 不受這兩個限制，也不佔用一般報告的每日額度。
+- **異常報告**：三個上傳端都一樣。同一個安裝 10 分鐘內第 4 次起的異常報告先放進本機補送佇列（不丟），避免一啟動就當掉的迴圈連續猛送。佇列之後仍會送出。
+- **補送**：上傳失敗（連不上、逾時、HTTP 非 200、`ok:false` 且不是永久性錯誤、回應不是 JSON、code 是空的）會留在本機，啟動約 60 秒、每次串流結束、以及之後每 30 分鐘再試。收件端回 `ok:true` 且帶 code 才算成功。
 - **匿名安裝 ID**：每個安裝隨機產生 8 碼，跟裝置與帳號無關，顯示在設定頁。測試者回報問題時報這個 ID，
   開發者用 `op=list&id=<ID>` 就能找到他的所有報告。手動上傳另外會顯示單份報告的 6 碼代碼。
 - 送出前兩端都會先遮掉 IP、MAC、電子郵件、電腦名稱、使用者名稱。
@@ -44,8 +46,47 @@ curl -sL "$URL?op=get&key=$READ_KEY&code=K7Q2MX" -o report.txt
 `get` 失敗時（HTTP 非 200 或回 `{"ok":false,…}`）要當成錯誤處理，不要把回應存成報告。
 本機的 `scripts/logdrop.sh get` 已改成這種行為（回非 0、不寫檔）。
 
+`list` 會回 `total`（符合條件的總數）與每筆的 `code`；要往回翻頁時加 `before=<ISO 時間>`，
+只會列建立時間早於該時間的檔案（`n` 上限仍是 500）。垃圾桶裡的檔案不會列出來。
+
+## 刪除與保存期限
+
+### `op=delete`（讀取端刪除，只丟垃圾桶）
+
+```bash
+curl -sL "$URL?op=delete&key=$READ_KEY&codes=K7Q2MX,ABC234"
+# → {"ok":true,"deleted":["K7Q2MX"],"missing":["ABC234"]}
+```
+
+- `codes` 逗號分隔，一次最多 100 個；每個代碼必須符合 `^[A-Z0-9]{4,12}$`。
+- 會同時找 `_<code>.txt` 與 `_<code>_invalid.txt`。
+- 檔案只會 `setTrashed(true)`（進雲端硬碟垃圾桶，30 天內可救回），**不會永久刪除**。
+- `deleted` 是這次真的丟進垃圾桶的代碼；`missing` 是找不到（或已經在垃圾桶）的代碼。
+- 收件端還沒部署這個版本時會回 `{"ok":false,"error":"bad_op"}`；本機工具會提示
+  「收件端尚未部署支援 delete 的版本」並回非 0。
+
+### 保存期限：`purgeOld()`／`installPurgeTrigger()`
+
+這兩個函式不是網頁入口，要在 Apps Script 編輯器手動執行：
+
+1. 選 `purgeOld` → 「執行」：把建立超過 `RETENTION_DAYS` 天的檔案丟垃圾桶。
+   `RETENTION_DAYS` 是 Script Property；沒設就是 60 天。一次最多處理 200 個，
+   剩下的下次再跑（或由每日觸發器分批處理）。
+2. 選 `installPurgeTrigger` → 「執行」：建立每天 04:00（Asia/Taipei）執行 `purgeOld`
+   的時間觸發器。已經有 `purgeOld` 觸發器時不會重複建立。
+3. 要調整天數：專案設定 → 指令碼屬性 → 新增 `RETENTION_DAYS`（例如 `30`）。
+
+### 改完要重新部署
+
+改了 `Code.gs` 之後，到「管理部署作業」→ 編輯（鉛筆）→ 版本選「新版本」→ 部署，
+原本的網頁應用程式網址才會生效。POST 欄位與 `PROTOCOL` 仍是 1。異常報告的分開計數與 `retry:true` 要部署新版本才會生效。
+
 ## 限制
 
-- 單次請求 20 MB、解壓後 40 MB；每分鐘 20 份、每天 300 份（全部上傳者合計）。
+- 單次請求 20 MB、解壓後 40 MB。
+- 一般報告：每分鐘 20 份、每天 300 份（全部上傳者合計），每個安裝每天 20 份。
+- 異常報告（`trigger=crash`）：不計入每個安裝的額度，也不佔用一般報告的每分鐘／每天名額。全體另外計算，每分鐘 20 份、每天 1000 份。
+- 配額不足時 `error` 仍是 `daily_limit`、`rate_limit` 或 `install_limit`，並多 `retry: true`。上傳端看到就晚點再送。舊版上傳端會忽略 `retry`。
+- 同一份重送也不會成功的錯誤（`empty`、`too_large`、`bad_install_id`、`bad_trigger`、`bad_version`、`bad_source`、`bad_payload`）上傳端會直接丟掉，不再補送。
 - POST 的回應會先 302 轉到 `script.googleusercontent.com`，client 要跟隨轉址並改用 GET 取回 JSON
   （OkHttp 與 libcurl 預設就是這樣）。

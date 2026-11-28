@@ -394,6 +394,7 @@ HEADERS += \
     backend/nvpairingmanager.h \
     backend/computermanager.h \
     backend/logdrop.h \
+    backend/logdrop_policy.h \
     backend/logredactor.h \
     backend/boxartmanager.h \
     backend/richpresencemanager.h \

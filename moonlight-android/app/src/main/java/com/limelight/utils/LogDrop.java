@@ -16,6 +16,7 @@ import com.limelight.nvstream.http.ComputerDetails;
 import org.json.JSONException;
 import org.json.JSONObject;
 
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
@@ -26,11 +27,17 @@ import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
 import java.util.Date;
 import java.util.List;
 import java.util.Locale;
 import java.util.TimeZone;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.TimeUnit;
+import java.util.zip.GZIPInputStream;
 import java.util.zip.GZIPOutputStream;
 
 import okhttp3.MediaType;
@@ -66,6 +73,12 @@ public final class LogDrop {
     private static final int NOTE_LIMIT = 2000;
     private static final String CRASH_FILE = "logdrop_crash";
     private static final int CRASH_BYTES = 8 * 1024;
+    private static final String PREF_CRASH_BURST = "logdrop_crash_burst";
+    private static final String SPOOL_DIR = "logdrop_spool";
+    private static final Object SPOOL_LOCK = new Object();
+    private static final Object SCHEDULER_LOCK = new Object();
+    private static ScheduledExecutorService scheduler;
+    private static boolean schedulerStarted;
 
     private static OkHttpClient client;
     private static volatile boolean crashHandlerInstalled;
@@ -104,6 +117,28 @@ public final class LogDrop {
     public static void setConsent(Context ctx, boolean allow) {
         // §LOGDROP：apply() 若在程序被殺掉前沒寫完，下次又會再問一次。
         prefs(ctx).edit().putString(PREF_CONSENT, allow ? "yes" : "no").commit();
+        Context app = ctx.getApplicationContext() != null ? ctx.getApplicationContext() : ctx;
+        if (!allow) {
+            clearSpool(app, "consent");
+        } else {
+            ensureScheduler(app);
+        }
+    }
+
+    // 行程起來時呼叫。沒同意就清掉補送檔；有同意就收回死掉行程的認領，並排程補送。
+    public static void onProcessStart(Context ctx) {
+        if (ctx == null || !isConfigured()) {
+            return;
+        }
+        Context app = ctx.getApplicationContext() != null ? ctx.getApplicationContext() : ctx;
+        if (!isAutoEnabled(app)) {
+            clearSpool(app, "consent");
+        } else {
+            synchronized (SPOOL_LOCK) {
+                reclaim(app, true);
+            }
+        }
+        ensureScheduler(app);
     }
 
     public static boolean isAutoEnabled(Context ctx) {
@@ -219,47 +254,7 @@ public final class LogDrop {
     }
 
     public static Result upload(Context ctx, String source, String report, String note, String trigger) {
-        if (Looper.getMainLooper() != null && Looper.getMainLooper().isCurrentThread()) {
-            // §LOGDROP：讀 logcat 和上傳都不能卡住畫面。
-            throw new IllegalStateException("upload must not run on the main thread");
-        }
-        if (!isConfigured()) {
-            Log.i(TAG, LOG + "upload skipped endpoint empty");
-            return failure("disabled");
-        }
-        try {
-            // §LOGDROP-1127：串流結束只留最後 512 KB；logcat 量最大，報告本文很小。
-            final boolean sessionEnd = "session-end".equals(trigger);
-            final String logcat = readOwnLogcat(sessionEnd ? SESSION_END_LOGCAT_LIMIT : LOGCAT_LIMIT);
-            String body = combine(report, logcat);
-            final String prefix = payloadHeader(report, logcat, trigger);
-            if (prefix.length() > 0) {
-                body = prefix + body;
-            }
-            String redacted = LogRedactor.redact(body, computerNames(ctx));
-            JSONObject json = new JSONObject();
-            json.put("v", 1);
-            json.put("source", source == null ? "" : source);
-            json.put("app_version", clip(BuildConfig.VERSION_NAME, 64));
-            // §LOGDROP：Build.SERIAL 要特權權限，而且和匿名 ID 對得起來，所以不讀。
-            json.put("device", deviceLabel());
-            json.put("install_id", installId(ctx));
-            json.put("trigger", trigger == null ? "" : trigger);
-            json.put("note", clip(note, NOTE_LIMIT));
-            json.put("encoding", "gzip-base64");
-            json.put("payload", gzipBase64(redacted));
-            return post(ctx, json);
-        } catch (JSONException error) {
-            Log.w(TAG, LOG + "json build failed");
-            return failure("bad_response");
-        } catch (IOException error) {
-            Log.w(TAG, LOG + "network " + error.getClass().getSimpleName());
-            return failure("network");
-        } catch (IllegalArgumentException error) {
-            // §LOGDROP：網址不合法時 OkHttp 在送出前就丟這個，測試者看到的是連不上。
-            Log.w(TAG, LOG + "network " + error.getClass().getSimpleName());
-            return failure("network");
-        }
+        return deliverBuilt(ctx, source, report, note, trigger, true);
     }
 
     public static void autoUploadAsync(Context appCtx, String source, String trigger, String report) {
@@ -271,9 +266,26 @@ public final class LogDrop {
         final String triggerText = trigger == null ? "" : trigger;
         final String reportText = report == null ? "" : report;
         String block = reserve(app, triggerText);
+        if ("defer".equals(block)) {
+            // 第 4 次起只寫進 spool。不要在這條路徑 POST，也不要立刻補送。
+            new Thread(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        deliverBuilt(app, sourceText, reportText, "", triggerText, false);
+                    } catch (RuntimeException error) {
+                        Log.w(TAG, LOG + "auto trigger=" + safeToken(triggerText) + " error=exception", error);
+                    }
+                }
+            }, "viple-logdrop").start();
+            return;
+        }
         if (block != null) {
             // §LOGDROP：同一個狀況短時間結束兩次、或當天已經送滿，都不要再打收件端。
             Log.i(TAG, LOG + "auto trigger=" + safeToken(triggerText) + " skipped " + block);
+            if ("session-end".equals(triggerText)) {
+                flushSoon(app);
+            }
             return;
         }
         new Thread(new Runnable() {
@@ -291,6 +303,9 @@ public final class LogDrop {
                 }
             }
         }, "viple-logdrop").start();
+        if ("session-end".equals(triggerText)) {
+            flushSoon(app);
+        }
     }
 
     // §LOGDROP：當機當下不能做網路。檔案要在系統收掉行程前寫進磁碟，下次啟動才讀。
@@ -449,19 +464,29 @@ public final class LogDrop {
         synchronized (LogDrop.class) {
             SharedPreferences preferences = prefs(ctx);
             long now = System.currentTimeMillis();
+            if ("crash".equals(trigger)) {
+                // 時戳寫在偏好設定：當掉會重開行程。兩個行程同時寫可能少算，最多多一次即時送出。
+                // crash 不加每日次數，也不寫這種 trigger 的間隔。
+                ArrayList<Long> stamps = loadCrashStamps(preferences);
+                int already = LogDropPolicy.crashesInWindow(stamps, now);
+                String decision = LogDropPolicy.admitAuto("crash", now, 0L, 0L, 0, 1, already);
+                saveCrashStamps(preferences, LogDropPolicy.noteCrash(stamps, now));
+                if ("defer".equals(decision)) {
+                    return "defer";
+                }
+                return null;
+            }
             String key = PREF_TRIGGER_PREFIX + safeToken(trigger);
             long last = preferences.getLong(key, 0L);
-            if (last > 0L && now >= last && now - last < TRIGGER_GAP_MS) {
-                return "interval";
-            }
             String day = localDay(now);
             int count = day.equals(preferences.getString(PREF_DAY, ""))
                     ? preferences.getInt(PREF_DAY_COUNT, 0)
                     : 0;
-            if (count >= DAILY_LIMIT) {
-                return "daily";
+            String decision = LogDropPolicy.admitAuto(trigger, now, last, TRIGGER_GAP_MS, count, DAILY_LIMIT, 0);
+            if (!"send".equals(decision)) {
+                return decision;
             }
-            // §LOGDROP：網路失敗若把次數退回，背景會一直重送。決定送出時就扣。
+            // §LOGDROP：網路失敗若把次數退回，背景會一直重送。決定送出時就扣。一般報告才扣。
             preferences.edit()
                     .putLong(key, now)
                     .putString(PREF_DAY, day)
@@ -943,6 +968,769 @@ public final class LogDrop {
             end--;
         }
         return value.substring(0, end);
+    }
+
+    private static Result deliverBuilt(Context ctx, String source, String report, String note, String trigger, boolean sendNow) {
+        if (Looper.getMainLooper() != null && Looper.getMainLooper().isCurrentThread()) {
+            // §LOGDROP：讀 logcat 和上傳都不能卡住畫面。
+            throw new IllegalStateException("upload must not run on the main thread");
+        }
+        if (!isConfigured()) {
+            Log.i(TAG, LOG + "upload skipped endpoint empty");
+            return failure("disabled");
+        }
+        try {
+            // §LOGDROP-1127：串流結束只留最後 512 KB；logcat 量最大，報告本文很小。
+            final boolean sessionEnd = "session-end".equals(trigger);
+            final String logcat = readOwnLogcat(sessionEnd ? SESSION_END_LOGCAT_LIMIT : LOGCAT_LIMIT);
+            String body = combine(report, logcat);
+            final String prefix = payloadHeader(report, logcat, trigger);
+            if (prefix.length() > 0) {
+                body = prefix + body;
+            }
+            String redacted = LogRedactor.redact(body, computerNames(ctx));
+            long now = System.currentTimeMillis();
+            SpoolMeta meta = new SpoolMeta();
+            meta.trigger = trigger == null ? "" : trigger;
+            meta.createdMs = now;
+            meta.created = isoUtc(now);
+            meta.nextMs = now;
+            meta.appVersion = clip(BuildConfig.VERSION_NAME, 64);
+            // §LOGDROP：Build.SERIAL 要特權權限，而且和匿名 ID 對得起來，所以不讀。
+            meta.device = deviceLabel();
+            meta.installId = installId(ctx);
+            meta.source = source == null ? "" : source;
+            // note 維持只裁不遮，跟這次送出的欄位同一份。
+            meta.note = clip(note, NOTE_LIMIT);
+            meta.encoding = "gzip-base64";
+            // 先壓再存。補送時解開插一行，不再讀 logcat，也不再遮一次。
+            meta.payload = gzipBase64(redacted);
+            if (!sendNow) {
+                if (!isAutoEnabled(ctx)) {
+                    Log.i(TAG, LOG + "auto trigger=" + safeToken(meta.trigger) + " skipped disabled");
+                    return failure("disabled");
+                }
+                StoredSpool stored = writeSpool(ctx, meta, false);
+                if (stored != null && stored.ok && stored.kept) {
+                    Log.i(TAG, LOG + "spooled code=- trigger=" + logToken(meta.trigger)
+                            + " bytes=" + stored.bytes + " reason=crash_burst");
+                }
+                return failure("deferred");
+            }
+            StoredSpool stored = writeSpool(ctx, meta, true);
+            Result result;
+            try {
+                result = post(ctx, wireJson(meta));
+            } catch (IOException error) {
+                Log.w(TAG, LOG + "network " + error.getClass().getSimpleName());
+                result = failure("network");
+            } catch (IllegalArgumentException error) {
+                // §LOGDROP：網址不合法時 OkHttp 在送出前就丟這個，測試者看到的是連不上。
+                Log.w(TAG, LOG + "network " + error.getClass().getSimpleName());
+                result = failure("network");
+            }
+            finishDelivery(ctx, stored, meta, result);
+            return result;
+        } catch (JSONException error) {
+            Log.w(TAG, LOG + "json build failed");
+            return failure("bad_response");
+        } catch (IOException error) {
+            Log.w(TAG, LOG + "network " + error.getClass().getSimpleName());
+            return failure("network");
+        } catch (IllegalArgumentException error) {
+            Log.w(TAG, LOG + "network " + error.getClass().getSimpleName());
+            return failure("network");
+        }
+    }
+
+    private static final class SpoolMeta {
+        String trigger = "";
+        String created = "";
+        long createdMs;
+        String appVersion = "";
+        String note = "";
+        int attempts;
+        long nextMs;
+        String source = "";
+        String device = "";
+        String installId = "";
+        String encoding = "gzip-base64";
+        String payload = "";
+    }
+
+    private static final class StoredSpool {
+        boolean ok;
+        boolean kept = true;
+        File claim;
+        File ready;
+        String stem = "";
+        long bytes;
+    }
+
+    private static final class SpoolJob {
+        StoredSpool stored;
+        SpoolMeta meta;
+    }
+
+    private static final class ListedSpool {
+        File file;
+        LogDropPolicy.Parsed parsed;
+        long bytes;
+    }
+
+    private static String isoUtc(long ms) {
+        SimpleDateFormat format = new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US);
+        format.setTimeZone(TimeZone.getTimeZone("UTC"));
+        return format.format(new Date(ms));
+    }
+
+    private static String logToken(String value) {
+        if (value == null) {
+            return "-";
+        }
+        StringBuilder out = new StringBuilder();
+        for (int i = 0; i < value.length() && out.length() < 80; i++) {
+            char c = value.charAt(i);
+            if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-') {
+                out.append(c);
+            }
+        }
+        return out.length() == 0 ? "-" : out.toString();
+    }
+
+    private static File spoolDirectory(Context ctx) {
+        // 私有目錄，不放外部儲存。跟 crash 標記同一個 filesDir。
+        return new File(ctx.getFilesDir(), SPOOL_DIR);
+    }
+
+    private static long ownPid() {
+        return android.os.Process.myPid();
+    }
+
+    private static boolean pidAlive(long pid) {
+        if (pid <= 0L) {
+            return false;
+        }
+        if (pid == ownPid()) {
+            return true;
+        }
+        return new File("/proc/" + pid).exists();
+    }
+
+    private static ArrayList<Long> loadCrashStamps(SharedPreferences preferences) {
+        ArrayList<Long> out = new ArrayList<Long>();
+        String raw = preferences.getString(PREF_CRASH_BURST, "");
+        if (raw == null || raw.length() == 0) {
+            return out;
+        }
+        int start = 0;
+        for (int i = 0; i <= raw.length(); i++) {
+            if (i == raw.length() || raw.charAt(i) == ',') {
+                if (i > start) {
+                    long value = LogDropPolicy.parseU64(raw.substring(start, i));
+                    if (value >= 0L) {
+                        out.add(Long.valueOf(value));
+                    }
+                }
+                start = i + 1;
+            }
+        }
+        return out;
+    }
+
+    private static void saveCrashStamps(SharedPreferences preferences, ArrayList<Long> stamps) {
+        StringBuilder body = new StringBuilder();
+        if (stamps != null) {
+            for (int i = 0; i < stamps.size(); i++) {
+                if (i > 0) {
+                    body.append(',');
+                }
+                body.append(stamps.get(i).longValue());
+            }
+        }
+        preferences.edit().putString(PREF_CRASH_BURST, body.toString()).commit();
+    }
+
+    private static void ensureScheduler(final Context ctx) {
+        if (ctx == null || !isConfigured()) {
+            return;
+        }
+        synchronized (SCHEDULER_LOCK) {
+            if (schedulerStarted) {
+                return;
+            }
+            schedulerStarted = true;
+            final Context app = ctx.getApplicationContext() != null ? ctx.getApplicationContext() : ctx;
+            scheduler = Executors.newSingleThreadScheduledExecutor(new ThreadFactory() {
+                @Override
+                public Thread newThread(Runnable runnable) {
+                    Thread thread = new Thread(runnable, "viple-logdrop-retry");
+                    thread.setDaemon(true);
+                    return thread;
+                }
+            });
+            scheduler.scheduleWithFixedDelay(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        flushSpool(app);
+                    } catch (Throwable error) {
+                        Log.w(TAG, LOG + "retry failed attempt=0 next=0s reason=internal");
+                    }
+                }
+            }, LogDropPolicy.RETRY_STARTUP_DELAY_MS, LogDropPolicy.RETRY_PERIOD_MS, TimeUnit.MILLISECONDS);
+        }
+    }
+
+    private static void flushSoon(final Context ctx) {
+        if (ctx == null || !isConfigured()) {
+            return;
+        }
+        final Context app = ctx.getApplicationContext() != null ? ctx.getApplicationContext() : ctx;
+        ensureScheduler(app);
+        synchronized (SCHEDULER_LOCK) {
+            if (scheduler == null) {
+                return;
+            }
+            scheduler.execute(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        flushSpool(app);
+                    } catch (Throwable error) {
+                        Log.w(TAG, LOG + "retry failed attempt=0 next=0s reason=internal");
+                    }
+                }
+            });
+        }
+    }
+
+    private static boolean pauseRetry() {
+        long waited = 0L;
+        while (waited < LogDropPolicy.RETRY_GAP_MS) {
+            try {
+                Thread.sleep(200L);
+            } catch (InterruptedException error) {
+                Thread.currentThread().interrupt();
+                return false;
+            }
+            waited += 200L;
+        }
+        return true;
+    }
+
+    private static void flushSpool(Context ctx) {
+        if (ctx == null || !isConfigured()) {
+            return;
+        }
+        if (!isAutoEnabled(ctx)) {
+            clearSpool(ctx, "consent");
+            return;
+        }
+        synchronized (SPOOL_LOCK) {
+            reclaim(ctx, false);
+            retain(ctx);
+        }
+        for (int n = 0; n < LogDropPolicy.RETRY_BATCH; n++) {
+            if (n > 0 && !pauseRetry()) {
+                return;
+            }
+            if (!isAutoEnabled(ctx)) {
+                clearSpool(ctx, "consent");
+                return;
+            }
+            SpoolJob job = claimNext(ctx);
+            if (job == null) {
+                return;
+            }
+            Result result;
+            try {
+                result = post(ctx, wireJson(job.meta));
+            } catch (IOException error) {
+                Log.w(TAG, LOG + "network " + error.getClass().getSimpleName());
+                result = failure("network");
+            } catch (IllegalArgumentException error) {
+                Log.w(TAG, LOG + "network " + error.getClass().getSimpleName());
+                result = failure("network");
+            } catch (JSONException error) {
+                result = failure("bad_response");
+            }
+            finishDelivery(ctx, job.stored, job.meta, result);
+        }
+    }
+
+    private static JSONObject wireJson(SpoolMeta meta) throws JSONException, IOException {
+        JSONObject json = new JSONObject();
+        json.put("v", 1);
+        json.put("source", meta.source);
+        json.put("app_version", meta.appVersion);
+        json.put("device", meta.device);
+        json.put("install_id", meta.installId);
+        json.put("trigger", meta.trigger);
+        json.put("note", meta.note);
+        String encoding = meta.encoding;
+        String payload = meta.payload;
+        if (meta.attempts >= 1 && "gzip-base64".equals(encoding)) {
+            String text = null;
+            try {
+                text = gunzipBase64(meta.payload);
+            } catch (IOException ignored) {
+                text = null;
+            }
+            if (text != null) {
+                payload = gzipBase64(LogDropPolicy.withRetryLine(text, meta.attempts, meta.created));
+            }
+        } else if (meta.attempts >= 1) {
+            payload = gzipBase64(LogDropPolicy.withRetryLine(meta.payload, meta.attempts, meta.created));
+            encoding = "gzip-base64";
+        }
+        json.put("encoding", encoding);
+        json.put("payload", payload);
+        return json;
+    }
+
+    private static String gunzipBase64(String payload) throws IOException {
+        byte[] raw = Base64.decode(payload, Base64.NO_WRAP);
+        GZIPInputStream in = new GZIPInputStream(new ByteArrayInputStream(raw));
+        try {
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            byte[] buf = new byte[8192];
+            int n;
+            int total = 0;
+            while ((n = in.read(buf)) > 0) {
+                total += n;
+                if (total > 40 * 1024 * 1024) {
+                    return null;
+                }
+                out.write(buf, 0, n);
+            }
+            return new String(out.toByteArray(), StandardCharsets.UTF_8);
+        } finally {
+            in.close();
+        }
+    }
+
+    private static String recordJson(SpoolMeta meta) throws JSONException {
+        JSONObject obj = new JSONObject();
+        obj.put("v", 1);
+        obj.put("trigger", meta.trigger);
+        obj.put("created", meta.created);
+        obj.put("created_ms", meta.createdMs);
+        obj.put("app_version", meta.appVersion);
+        obj.put("note", meta.note);
+        obj.put("attempts", meta.attempts);
+        obj.put("next_ms", meta.nextMs);
+        obj.put("source", meta.source);
+        obj.put("device", meta.device);
+        obj.put("install_id", meta.installId);
+        obj.put("encoding", meta.encoding);
+        obj.put("payload", meta.payload);
+        return obj.toString();
+    }
+
+    private static SpoolMeta parseRecord(String text) {
+        try {
+            JSONObject obj = new JSONObject(text);
+            if (!obj.has("payload") || obj.isNull("payload")) {
+                return null;
+            }
+            String encoding = obj.optString("encoding", "");
+            if (!"text".equals(encoding) && !"gzip-base64".equals(encoding)) {
+                return null;
+            }
+            SpoolMeta meta = new SpoolMeta();
+            meta.trigger = obj.optString("trigger", "");
+            meta.created = obj.optString("created", "");
+            meta.createdMs = obj.optLong("created_ms", 0L);
+            meta.appVersion = obj.optString("app_version", "");
+            meta.note = obj.optString("note", "");
+            meta.attempts = obj.optInt("attempts", 0);
+            if (meta.attempts < 0) {
+                meta.attempts = 0;
+            }
+            meta.nextMs = obj.optLong("next_ms", 0L);
+            meta.source = obj.optString("source", "");
+            meta.device = obj.optString("device", "");
+            meta.installId = obj.optString("install_id", "");
+            meta.encoding = encoding;
+            meta.payload = obj.optString("payload", "");
+            return meta;
+        } catch (JSONException error) {
+            return null;
+        }
+    }
+
+    private static boolean writeSynced(File file, byte[] bytes) {
+        FileOutputStream out = null;
+        try {
+            out = new FileOutputStream(file);
+            out.write(bytes);
+            out.flush();
+            out.getFD().sync();
+            return true;
+        } catch (IOException error) {
+            return false;
+        } finally {
+            if (out != null) {
+                try {
+                    out.close();
+                } catch (IOException ignored) {
+                }
+            }
+        }
+    }
+
+    private static int spoolSalt() {
+        byte[] buf = new byte[4];
+        new SecureRandom().nextBytes(buf);
+        return (buf[0] & 0xFF)
+                | ((buf[1] & 0xFF) << 8)
+                | ((buf[2] & 0xFF) << 16)
+                | ((buf[3] & 0xFF) << 24);
+    }
+
+    private static StoredSpool writeSpool(Context ctx, SpoolMeta meta, boolean claimNow) {
+        synchronized (SPOOL_LOCK) {
+            StoredSpool stored = new StoredSpool();
+            File dir = spoolDirectory(ctx);
+            if (!dir.isDirectory() && !dir.mkdirs()) {
+                Log.w(TAG, LOG + "spool dropped reason=write");
+                return stored;
+            }
+            byte[] bytes;
+            try {
+                bytes = recordJson(meta).getBytes(StandardCharsets.UTF_8);
+            } catch (JSONException error) {
+                Log.w(TAG, LOG + "spool dropped reason=write");
+                return stored;
+            }
+            long pid = ownPid();
+            boolean renamed = false;
+            for (int attempt = 0; attempt < 2 && !renamed; attempt++) {
+                String stem = LogDropPolicy.spoolStem(meta.createdMs, spoolSalt(), "crash".equals(meta.trigger));
+                File ready = new File(dir, stem + ".spool");
+                File claim = new File(dir, stem + ".spool.claim." + pid);
+                File tmp = new File(dir, stem + ".spool.tmp." + pid);
+                if (!writeSynced(tmp, bytes)) {
+                    tmp.delete();
+                    continue;
+                }
+                File dest = claimNow ? claim : ready;
+                if (!tmp.renameTo(dest)) {
+                    tmp.delete();
+                    continue;
+                }
+                stored.stem = stem;
+                stored.ready = ready;
+                stored.claim = claim;
+                stored.bytes = dest.length();
+                if (stored.bytes <= 0L) {
+                    stored.bytes = bytes.length;
+                }
+                renamed = true;
+            }
+            if (!renamed) {
+                Log.w(TAG, LOG + "spool dropped reason=write");
+                return stored;
+            }
+            retain(ctx);
+            if (!claimNow) {
+                stored.kept = stored.ready.isFile();
+            }
+            stored.ok = true;
+            return stored;
+        }
+    }
+
+    private static boolean releaseSpool(Context ctx, StoredSpool stored, SpoolMeta meta) {
+        synchronized (SPOOL_LOCK) {
+            if (!isAutoEnabled(ctx)) {
+                if (stored.claim != null && stored.claim.delete()) {
+                    Log.i(TAG, LOG + "spool dropped reason=consent");
+                }
+                return false;
+            }
+            byte[] bytes;
+            try {
+                bytes = recordJson(meta).getBytes(StandardCharsets.UTF_8);
+            } catch (JSONException error) {
+                return false;
+            }
+            File dir = stored.ready.getParentFile();
+            File tmp = new File(dir, stored.stem + ".spool.tmp." + ownPid());
+            if (!writeSynced(tmp, bytes)) {
+                tmp.delete();
+                return false;
+            }
+            if (stored.ready.exists() && !stored.ready.delete()) {
+                tmp.delete();
+                return false;
+            }
+            if (!tmp.renameTo(stored.ready)) {
+                tmp.delete();
+                return false;
+            }
+            if (stored.claim != null) {
+                stored.claim.delete();
+            }
+            retain(ctx);
+            return true;
+        }
+    }
+
+    private static void deleteStored(StoredSpool stored) {
+        synchronized (SPOOL_LOCK) {
+            if (stored.claim != null) {
+                stored.claim.delete();
+            }
+            if (stored.ready != null) {
+                stored.ready.delete();
+            }
+        }
+    }
+
+    private static void finishDelivery(Context ctx, StoredSpool stored, SpoolMeta meta, Result result) {
+        if (stored == null || !stored.ok || meta == null) {
+            return;
+        }
+        if (result != null && result.ok && result.code != null && result.code.length() > 0) {
+            deleteStored(stored);
+            if (meta.attempts >= 1) {
+                Log.i(TAG, LOG + "retry ok code=" + result.code + " attempt=" + meta.attempts);
+            }
+            return;
+        }
+        String error = result == null || result.error == null ? "" : result.error;
+        if (LogDropPolicy.permanentError(error)) {
+            deleteStored(stored);
+            Log.i(TAG, LOG + "spool dropped reason=" + logToken(error));
+            return;
+        }
+        int tried = meta.attempts;
+        int failures = tried + 1;
+        meta.attempts = failures;
+        long wait = LogDropPolicy.backoffMs(failures);
+        meta.nextMs = System.currentTimeMillis() + wait;
+        if (!releaseSpool(ctx, stored, meta)) {
+            return;
+        }
+        if (tried == 0) {
+            Log.i(TAG, LOG + "spooled code=- trigger=" + logToken(meta.trigger)
+                    + " bytes=" + stored.bytes + " reason=" + logToken(error));
+        } else {
+            Log.w(TAG, LOG + "retry failed attempt=" + tried + " next=" + (wait / 1000L) + "s reason=" + logToken(error));
+        }
+    }
+
+    private static void clearSpool(Context ctx, String reason) {
+        if (ctx == null) {
+            return;
+        }
+        synchronized (SPOOL_LOCK) {
+            int removed = 0;
+            File[] files = spoolDirectory(ctx).listFiles();
+            if (files == null) {
+                return;
+            }
+            for (int i = 0; i < files.length; i++) {
+                LogDropPolicy.Parsed parsed = LogDropPolicy.parseSpoolFilename(files[i].getName());
+                if (!parsed.ok || !files[i].isFile()) {
+                    continue;
+                }
+                if (files[i].delete()) {
+                    removed++;
+                }
+            }
+            if (removed > 0) {
+                Log.i(TAG, LOG + "spool dropped reason=" + logToken(reason));
+            }
+        }
+    }
+
+    private static ArrayList<ListedSpool> listReadyAndClaims(Context ctx) {
+        ArrayList<ListedSpool> out = new ArrayList<ListedSpool>();
+        File[] files = spoolDirectory(ctx).listFiles();
+        if (files == null) {
+            return out;
+        }
+        for (int i = 0; i < files.length; i++) {
+            if (!files[i].isFile()) {
+                continue;
+            }
+            LogDropPolicy.Parsed parsed = LogDropPolicy.parseSpoolFilename(files[i].getName());
+            if (!parsed.ok) {
+                continue;
+            }
+            ListedSpool row = new ListedSpool();
+            row.file = files[i];
+            row.parsed = parsed;
+            row.bytes = files[i].length();
+            if (row.bytes < 0L) {
+                row.bytes = 0L;
+            }
+            out.add(row);
+        }
+        return out;
+    }
+
+    // 呼叫端已持有 SPOOL_LOCK。
+    private static void retain(Context ctx) {
+        ArrayList<ListedSpool> files = listReadyAndClaims(ctx);
+        int claimCount = 0;
+        long claimBytes = 0L;
+        ArrayList<LogDropPolicy.Entry> ready = new ArrayList<LogDropPolicy.Entry>();
+        ArrayList<ListedSpool> refs = new ArrayList<ListedSpool>();
+        int nextId = 1;
+        for (int i = 0; i < files.size(); i++) {
+            ListedSpool file = files.get(i);
+            if (file.parsed.tmp) {
+                if (!pidAlive(file.parsed.pid) && file.file.delete()) {
+                    Log.i(TAG, LOG + "spool dropped reason=tmp");
+                }
+                continue;
+            }
+            if (file.parsed.claim) {
+                claimCount++;
+                claimBytes += file.bytes;
+                continue;
+            }
+            LogDropPolicy.Entry entry = new LogDropPolicy.Entry();
+            entry.id = nextId++;
+            entry.createdMs = file.parsed.createdMs;
+            entry.bytes = file.bytes;
+            entry.crash = file.parsed.crash;
+            ready.add(entry);
+            ListedSpool ref = new ListedSpool();
+            ref.file = file.file;
+            ref.parsed = file.parsed;
+            ref.bytes = entry.id;
+            refs.add(ref);
+        }
+        ArrayList<LogDropPolicy.Drop> drops = LogDropPolicy.planDrops(
+                ready,
+                System.currentTimeMillis(),
+                LogDropPolicy.SPOOL_MAX_COUNT - claimCount,
+                LogDropPolicy.SPOOL_MAX_BYTES - claimBytes,
+                LogDropPolicy.SPOOL_MAX_AGE_MS);
+        for (int i = 0; i < drops.size(); i++) {
+            LogDropPolicy.Drop drop = drops.get(i);
+            for (int k = 0; k < refs.size(); k++) {
+                if (refs.get(k).bytes != drop.id) {
+                    continue;
+                }
+                if (refs.get(k).file.delete()) {
+                    Log.i(TAG, LOG + "spool dropped reason=" + drop.reason);
+                }
+            }
+        }
+    }
+
+    // 呼叫端已持有 SPOOL_LOCK。startup 時自己的 pid 出現在認領檔，是 pid 被重用。
+    private static void reclaim(Context ctx, boolean startup) {
+        long self = ownPid();
+        ArrayList<ListedSpool> files = listReadyAndClaims(ctx);
+        File dir = spoolDirectory(ctx);
+        for (int i = 0; i < files.size(); i++) {
+            ListedSpool file = files.get(i);
+            if (!file.parsed.claim && !file.parsed.tmp) {
+                continue;
+            }
+            boolean dead = !pidAlive(file.parsed.pid);
+            boolean reused = startup && file.parsed.pid == self;
+            if (!dead && !reused) {
+                continue;
+            }
+            if (file.parsed.tmp) {
+                if (file.file.delete()) {
+                    Log.i(TAG, LOG + "spool dropped reason=tmp");
+                }
+                continue;
+            }
+            File ready = new File(dir, file.parsed.stem + ".spool");
+            if (!file.file.renameTo(ready)) {
+                // 同名 ready 已在。認領檔留著會再送一次。
+                if (file.file.delete()) {
+                    Log.i(TAG, LOG + "spool dropped reason=claim");
+                }
+            }
+        }
+    }
+
+    private static SpoolJob claimNext(Context ctx) {
+        synchronized (SPOOL_LOCK) {
+            ArrayList<ListedSpool> ready = new ArrayList<ListedSpool>();
+            ArrayList<ListedSpool> files = listReadyAndClaims(ctx);
+            for (int i = 0; i < files.size(); i++) {
+                ListedSpool file = files.get(i);
+                if (file.parsed.claim || file.parsed.tmp) {
+                    continue;
+                }
+                ready.add(file);
+            }
+            Collections.sort(ready, new Comparator<ListedSpool>() {
+                @Override
+                public int compare(ListedSpool a, ListedSpool b) {
+                    if (a.parsed.createdMs != b.parsed.createdMs) {
+                        return a.parsed.createdMs < b.parsed.createdMs ? -1 : 1;
+                    }
+                    return a.file.getName().compareTo(b.file.getName());
+                }
+            });
+            long now = System.currentTimeMillis();
+            long pid = ownPid();
+            for (int i = 0; i < ready.size(); i++) {
+                ListedSpool file = ready.get(i);
+                String text = readSpoolText(file.file);
+                SpoolMeta meta = text == null ? null : parseRecord(text);
+                if (meta == null) {
+                    if (file.file.delete()) {
+                        Log.i(TAG, LOG + "spool dropped reason=corrupt");
+                    }
+                    continue;
+                }
+                if (meta.nextMs > now) {
+                    continue;
+                }
+                File claim = new File(file.file.getParentFile(), file.parsed.stem + ".spool.claim." + pid);
+                if (!file.file.renameTo(claim)) {
+                    continue;
+                }
+                SpoolJob job = new SpoolJob();
+                job.meta = meta;
+                job.stored = new StoredSpool();
+                job.stored.ok = true;
+                job.stored.stem = file.parsed.stem;
+                job.stored.ready = new File(claim.getParentFile(), file.parsed.stem + ".spool");
+                job.stored.claim = claim;
+                job.stored.bytes = file.bytes;
+                return job;
+            }
+            return null;
+        }
+    }
+
+    private static String readSpoolText(File file) {
+        try {
+            FileInputStream in = new FileInputStream(file);
+            try {
+                ByteArrayOutputStream out = new ByteArrayOutputStream();
+                byte[] buf = new byte[8192];
+                int n;
+                int total = 0;
+                while ((n = in.read(buf)) > 0) {
+                    total += n;
+                    if (total > 40 * 1024 * 1024 + 1024) {
+                        return null;
+                    }
+                    out.write(buf, 0, n);
+                }
+                return new String(out.toByteArray(), StandardCharsets.UTF_8);
+            } finally {
+                in.close();
+            }
+        } catch (IOException error) {
+            return null;
+        }
     }
 
     private static final class ByteTail {

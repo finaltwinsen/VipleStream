@@ -1,4 +1,5 @@
 #include "logdrop.h"
+#include "logdrop_policy.h"
 
 #include "logredactor.h"
 #include "path.h"
@@ -26,20 +27,47 @@
 #include <QTimer>
 #include <QUrl>
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <thread>
+#include <vector>
 
 #if defined(Q_OS_WIN)
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+#include <io.h>
 #else
 #include <errno.h>
 #include <signal.h>
 #include <unistd.h>
 #endif
+
+// 補送函式在匿名命名空間，要讀同意與是否正在結束，不能直接碰私有欄位。
+struct LogDropSpoolOps {
+    static bool allowed(LogDrop* owner);
+    static bool shuttingDown(LogDrop* owner);
+    static void noteSuccess(LogDrop* owner, const QString& code);
+};
+
+bool LogDropSpoolOps::allowed(LogDrop* owner)
+{
+    return owner != nullptr && owner->autoEnabled();
+}
+
+bool LogDropSpoolOps::shuttingDown(LogDrop* owner)
+{
+    return owner != nullptr && owner->m_Shutdown.load();
+}
+
+void LogDropSpoolOps::noteSuccess(LogDrop* owner, const QString& code)
+{
+    if (owner != nullptr) {
+        owner->finishUpload(false, true, code, QString());
+    }
+}
 
 namespace {
 
@@ -436,7 +464,7 @@ QString clippedToken(const QString& value, const QString& allowed, int max)
 // head 給開場的解析度／編碼／要求幀率，body 給最近的取樣；只有 body 的 fps 樣本會計入平均，
 // 兩段重疊時才不會把同一個樣本算兩次。
 static void scanSummary(const QString& text, bool countSamples,
-                        QString& res, QString& requestedFps, QString& codec, QString& audio, QString& loss,
+                        QString& res, QString& requestedFps, QString& codec, QString& audio, qint64& netReceived, qint64& netDropped,
                         double& fpsSum, int& fpsCount)
 {
     const QStringList lines = text.split(QLatin1Char('\n'));
@@ -532,17 +560,28 @@ static void scanSummary(const QString& text, bool countSamples,
                 }
             }
         }
-        const QString lossMarker = QStringLiteral("loss=");
-        p = line.indexOf(lossMarker);
-        if (p >= 0) {
-            int e = p + lossMarker.size();
-            while (e < line.size() && (line.at(e).isDigit() || line.at(e) == QLatin1Char('.'))) {
-                ++e;
-            }
-            if (e > p + lossMarker.size() && e < line.size() && line.at(e) == QLatin1Char('%')) {
-                loss = clippedToken(line.mid(p + lossMarker.size(), e - p - lossMarker.size()),
-                                    QStringLiteral("0123456789."), 8)
-                        + QLatin1Char('%');
+        // 丟包率（2026-11-28 更正）：原本取 log 裡最後一個 `loss=N%`，那其實是 [VIPLE-MPQUIC] 路徑行的上行（client→host）
+        // 短視窗丟失比例（例：7 個裡掉 3 個＝42.9%），外部報告因此出現 loss=45.5% 但影像一格都沒掉。
+        // 改成影像的實際丟幀：[VIPLE-NET10] 每 10 秒的 received／networkDropped 累加。
+        if (countSamples && line.contains(QLatin1String("[VIPLE-NET10]"))) {
+            const auto field = [&line](const QString& key) -> qint64 {
+                const int at = line.indexOf(key);
+                if (at < 0) {
+                    return -1;
+                }
+                int e = at + key.size();
+                while (e < line.size() && line.at(e).isDigit()) {
+                    ++e;
+                }
+                bool ok = false;
+                const qint64 v = line.mid(at + key.size(), e - at - key.size()).toLongLong(&ok);
+                return ok ? v : -1;
+            };
+            const qint64 rx = field(QStringLiteral(" received="));
+            const qint64 drop = field(QStringLiteral(" networkDropped="));
+            if (rx >= 0 && drop >= 0) {
+                netReceived += rx;
+                netDropped += drop;
             }
         }
     }
@@ -554,11 +593,12 @@ QString summarizeLog(const QString& head, const QString& body, bool sessionEnd)
     QString requestedFps;
     QString codec;
     QString audio;
-    QString loss;
+    qint64 netReceived = 0;
+    qint64 netDropped = 0;
     double fpsSum = 0.0;
     int fpsCount = 0;
-    scanSummary(head, false, res, requestedFps, codec, audio, loss, fpsSum, fpsCount);
-    scanSummary(body, true, res, requestedFps, codec, audio, loss, fpsSum, fpsCount);
+    scanSummary(head, false, res, requestedFps, codec, audio, netReceived, netDropped, fpsSum, fpsCount);
+    scanSummary(body, true, res, requestedFps, codec, audio, netReceived, netDropped, fpsSum, fpsCount);
 
     QStringList parts;
     if (sessionEnd) {
@@ -578,8 +618,10 @@ QString summarizeLog(const QString& head, const QString& body, bool sessionEnd)
     if (fpsCount > 0) {
         parts.append(QStringLiteral("avgFps=") + QString::number(fpsSum / fpsCount, 'f', 1));
     }
-    if (!loss.isEmpty()) {
-        parts.append(QStringLiteral("loss=") + loss);
+    if (netReceived + netDropped > 0) {
+        parts.append(QStringLiteral("loss=")
+                     + QString::number(100.0 * static_cast<double>(netDropped) / static_cast<double>(netReceived + netDropped), 'f', 2)
+                     + QLatin1Char('%'));
     }
     if (!audio.isEmpty()) {
         parts.append(QStringLiteral("audio=") + audio);
@@ -659,13 +701,592 @@ QStringList collectSecrets()
     return secrets;
 }
 
+// spool 放在標記檔旁邊。Linux／Flatpak 的 log 目錄是 CacheLocation，沙箱可寫。
+// Windows 的標記本來就在暫存目錄，重開機可能被清掉；不另外搬標記。
+QString spoolDirPath()
+{
+    return QDir(Path::getLogDir()).filePath(QStringLiteral("logdrop_spool"));
+}
+
+QMutex g_SpoolMu;
+std::atomic<bool> g_FlushRunning {false};
+
+QString isoUtc(qint64 ms)
+{
+    return QDateTime::fromMSecsSinceEpoch(ms).toUTC().toString(QStringLiteral("yyyy-MM-dd'T'HH:mm:ss'Z'"));
+}
+
+QString logLabel(const QString& value)
+{
+    QString out;
+    for (int i = 0; i < value.size() && out.size() < 80; ++i) {
+        const ushort u = value.at(i).unicode();
+        if ((u >= 'a' && u <= 'z') || (u >= 'A' && u <= 'Z') || (u >= '0' && u <= '9') || u == '_' || u == '-') {
+            out.append(QChar(u));
+        }
+    }
+    if (out.isEmpty()) {
+        return QStringLiteral("-");
+    }
+    return out;
+}
+
+QString applyRetryLine(const QString& text, int attempts, const QString& iso)
+{
+    const QByteArray utf8 = text.toUtf8();
+    const QByteArray isoUtf8 = iso.toUtf8();
+    const std::string updated = logdrop_policy::with_retry_line(
+            std::string_view(utf8.constData(), static_cast<std::size_t>(utf8.size())),
+            attempts,
+            std::string_view(isoUtf8.constData(), static_cast<std::size_t>(isoUtf8.size())));
+    return QString::fromUtf8(updated.data(), static_cast<int>(updated.size()));
+}
+
+struct SpoolMeta {
+    QString trigger;
+    QString created;
+    qint64 createdMs = 0;
+    QString appVersion;
+    QString note;
+    int attempts = 0;
+    qint64 nextMs = 0;
+    QString source;
+    QString device;
+    QString installId;
+    QString encoding = QStringLiteral("text");
+    QString payload;
+};
+
+struct StoredSpool {
+    bool ok = false;
+    bool kept = true;
+    QString stem;
+    QString claimPath;
+    QString readyPath;
+    qint64 bytes = 0;
+};
+
+struct ListedSpool {
+    logdrop_policy::parsed_name name;
+    QString path;
+    qint64 bytes = 0;
+};
+
+bool writeBytes(const QString& path, const QByteArray& bytes)
+{
+    QFile file(path);
+    if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        return false;
+    }
+    if (file.write(bytes) != bytes.size() || !file.flush()) {
+        file.close();
+        QFile::remove(path);
+        return false;
+    }
+    // 當機迴圈可能在寫完立刻再死。QFile::flush 不一定下到磁碟。
+    if (file.handle() >= 0) {
+#if defined(Q_OS_WIN)
+        _commit(static_cast<int>(file.handle()));
+#else
+        ::fsync(static_cast<int>(file.handle()));
+#endif
+    }
+    file.close();
+    return true;
+}
+
+QByteArray packRecord(const SpoolMeta& meta)
+{
+    QJsonObject obj;
+    obj.insert(QStringLiteral("v"), 1);
+    obj.insert(QStringLiteral("trigger"), meta.trigger);
+    obj.insert(QStringLiteral("created"), meta.created);
+    obj.insert(QStringLiteral("created_ms"), static_cast<double>(meta.createdMs));
+    obj.insert(QStringLiteral("app_version"), meta.appVersion);
+    obj.insert(QStringLiteral("note"), meta.note);
+    obj.insert(QStringLiteral("attempts"), meta.attempts);
+    obj.insert(QStringLiteral("next_ms"), static_cast<double>(meta.nextMs));
+    obj.insert(QStringLiteral("source"), meta.source);
+    obj.insert(QStringLiteral("device"), meta.device);
+    obj.insert(QStringLiteral("install_id"), meta.installId);
+    obj.insert(QStringLiteral("encoding"), meta.encoding.isEmpty() ? QStringLiteral("text") : meta.encoding);
+    obj.insert(QStringLiteral("payload"), meta.payload);
+    const QByteArray json = QJsonDocument(obj).toJson(QJsonDocument::Compact);
+    if (json.isEmpty()) {
+        return {};
+    }
+    // Qt 沒有 gzip 解壓。補送要在本文插一行，所以 spool 存遮過的文字，外層用 qCompress。
+    // 送出時才 gzipEncode。檔案裡沒有未遮罩的 log。
+    return qCompress(json);
+}
+
+bool unpackRecord(const QByteArray& packed, SpoolMeta& meta)
+{
+    QByteArray json = qUncompress(packed);
+    if (json.isEmpty() && !packed.isEmpty() && packed.at(0) == '{') {
+        json = packed;
+    }
+    if (json.isEmpty()) {
+        return false;
+    }
+    QJsonParseError parseError;
+    const QJsonDocument doc = QJsonDocument::fromJson(json, &parseError);
+    if (parseError.error != QJsonParseError::NoError || !doc.isObject()) {
+        return false;
+    }
+    const QJsonObject obj = doc.object();
+    const QJsonValue payload = obj.value(QStringLiteral("payload"));
+    if (!payload.isString()) {
+        return false;
+    }
+    const QString encoding = obj.value(QStringLiteral("encoding")).toString();
+    if (encoding != QLatin1String("text") && encoding != QLatin1String("gzip-base64")) {
+        return false;
+    }
+    meta.trigger = obj.value(QStringLiteral("trigger")).toString();
+    meta.created = obj.value(QStringLiteral("created")).toString();
+    meta.createdMs = static_cast<qint64>(obj.value(QStringLiteral("created_ms")).toDouble());
+    meta.appVersion = obj.value(QStringLiteral("app_version")).toString();
+    meta.note = obj.value(QStringLiteral("note")).toString();
+    meta.attempts = obj.value(QStringLiteral("attempts")).toInt();
+    if (meta.attempts < 0) {
+        meta.attempts = 0;
+    }
+    meta.nextMs = static_cast<qint64>(obj.value(QStringLiteral("next_ms")).toDouble());
+    meta.source = obj.value(QStringLiteral("source")).toString();
+    meta.device = obj.value(QStringLiteral("device")).toString();
+    meta.installId = obj.value(QStringLiteral("install_id")).toString();
+    meta.encoding = encoding;
+    meta.payload = payload.toString();
+    return true;
+}
+
+std::vector<ListedSpool> listSpoolFiles()
+{
+    std::vector<ListedSpool> out;
+    QDir dir(spoolDirPath());
+    if (!dir.exists()) {
+        return out;
+    }
+    const QStringList names = dir.entryList(QDir::Files | QDir::NoSymLinks);
+    for (const QString& name : names) {
+        const QByteArray raw = name.toLatin1();
+        if (raw.isEmpty()) {
+            continue;
+        }
+        auto parsed = logdrop_policy::parse_spool_filename(
+                std::string_view(raw.constData(), static_cast<std::size_t>(raw.size())));
+        if (!parsed.ok) {
+            continue;
+        }
+        ListedSpool row;
+        row.path = dir.filePath(name);
+        row.bytes = QFileInfo(row.path).size();
+        if (row.bytes < 0) {
+            row.bytes = 0;
+        }
+        row.name = std::move(parsed);
+        out.push_back(std::move(row));
+    }
+    return out;
+}
+
+// 呼叫端已持有 g_SpoolMu。認領中的檔不刪，但數量與位元組算進上限。
+void retainFilesUnlocked()
+{
+    const auto files = listSpoolFiles();
+    int claimCount = 0;
+    std::int64_t claimBytes = 0;
+    std::vector<logdrop_policy::spool_entry> ready;
+    struct Ref {
+        int id;
+        QString path;
+    };
+    std::vector<Ref> refs;
+    int nextId = 1;
+    for (const auto& file : files) {
+        if (file.name.tmp) {
+            if (!processAlive(file.name.pid) && QFile::remove(file.path)) {
+                qInfo().nospace() << "[VIPLE-LOGDROP] spool dropped reason=tmp";
+            }
+            continue;
+        }
+        if (file.name.claim) {
+            ++claimCount;
+            claimBytes += file.bytes;
+            continue;
+        }
+        logdrop_policy::spool_entry entry;
+        entry.id = nextId++;
+        entry.created_ms = file.name.created_ms;
+        entry.bytes = file.bytes;
+        entry.crash = file.name.crash;
+        ready.push_back(entry);
+        refs.push_back(Ref {entry.id, file.path});
+    }
+    const auto drops = logdrop_policy::plan_drops(
+            ready,
+            QDateTime::currentMSecsSinceEpoch(),
+            logdrop_policy::kSpoolMaxCount - claimCount,
+            logdrop_policy::kSpoolMaxBytes - claimBytes);
+    for (const auto& drop : drops) {
+        for (const auto& ref : refs) {
+            if (ref.id != drop.id) {
+                continue;
+            }
+            if (QFile::remove(ref.path)) {
+                qInfo().nospace() << "[VIPLE-LOGDROP] spool dropped reason=" << drop.reason;
+            }
+        }
+    }
+}
+
+// startup 時自己的 pid 若已出現在認領檔，是 pid 被重用，那份要收回。執行中不要收回自己正在送的。
+void reclaimFilesUnlocked(bool startup)
+{
+    const qint64 self = QCoreApplication::applicationPid();
+    for (const auto& file : listSpoolFiles()) {
+        if (!file.name.claim && !file.name.tmp) {
+            continue;
+        }
+        const bool dead = !processAlive(file.name.pid);
+        const bool reused = startup && file.name.pid == self;
+        if (!dead && !reused) {
+            continue;
+        }
+        if (file.name.tmp) {
+            if (QFile::remove(file.path)) {
+                qInfo().nospace() << "[VIPLE-LOGDROP] spool dropped reason=tmp";
+            }
+            continue;
+        }
+        const QString stem = QString::fromLatin1(file.name.stem.data(), static_cast<int>(file.name.stem.size()));
+        const QString ready = QFileInfo(file.path).dir().filePath(stem + QStringLiteral(".spool"));
+        if (!QFile::rename(file.path, ready)) {
+            // 同名 ready 已在。認領檔留著會再送一次。
+            if (QFile::remove(file.path)) {
+                qInfo().nospace() << "[VIPLE-LOGDROP] spool dropped reason=claim";
+            }
+        }
+    }
+}
+
+void clearSpoolFiles(const char* reason)
+{
+    QMutexLocker lock(&g_SpoolMu);
+    int removed = 0;
+    for (const auto& file : listSpoolFiles()) {
+        if (QFile::remove(file.path)) {
+            ++removed;
+        }
+    }
+    if (removed > 0) {
+        qInfo().nospace() << "[VIPLE-LOGDROP] spool dropped reason=" << reason;
+    }
+}
+
+StoredSpool writeSpool(const SpoolMeta& meta, bool claimNow)
+{
+    QMutexLocker lock(&g_SpoolMu);
+    StoredSpool stored;
+    const QString dirPath = spoolDirPath();
+    if (!QDir().mkpath(dirPath)) {
+        qWarning("[VIPLE-LOGDROP] spool dropped reason=write");
+        return stored;
+    }
+    QDir dir(dirPath);
+    const QByteArray packed = packRecord(meta);
+    if (packed.isEmpty()) {
+        qWarning("[VIPLE-LOGDROP] spool dropped reason=write");
+        return stored;
+    }
+    const qint64 pid = QCoreApplication::applicationPid();
+    bool renamed = false;
+    for (int attempt = 0; attempt < 2 && !renamed; ++attempt) {
+        const quint32 salt = QRandomGenerator::global()->generate();
+        const bool crash = meta.trigger == QLatin1String("crash");
+        const std::string stem = logdrop_policy::spool_stem(meta.createdMs, salt, crash);
+        stored.stem = QString::fromLatin1(stem.data(), static_cast<int>(stem.size()));
+        stored.readyPath = dir.filePath(stored.stem + QStringLiteral(".spool"));
+        stored.claimPath = dir.filePath(stored.stem + QStringLiteral(".spool.claim.") + QString::number(pid));
+        const QString tmp = dir.filePath(stored.stem + QStringLiteral(".spool.tmp.") + QString::number(pid));
+        if (!writeBytes(tmp, packed)) {
+            QFile::remove(tmp);
+            continue;
+        }
+        const QString dest = claimNow ? stored.claimPath : stored.readyPath;
+        if (!QFile::rename(tmp, dest)) {
+            QFile::remove(tmp);
+            continue;
+        }
+        renamed = true;
+        stored.bytes = QFileInfo(dest).size();
+        if (stored.bytes <= 0) {
+            stored.bytes = packed.size();
+        }
+    }
+    if (!renamed) {
+        qWarning("[VIPLE-LOGDROP] spool dropped reason=write");
+        return stored;
+    }
+    retainFilesUnlocked();
+    if (!claimNow) {
+        stored.kept = QFile::exists(stored.readyPath);
+    }
+    stored.ok = true;
+    return stored;
+}
+
+bool releaseSpool(LogDrop* owner, const StoredSpool& stored, const SpoolMeta& meta)
+{
+    QMutexLocker lock(&g_SpoolMu);
+    if (!LogDropSpoolOps::allowed(owner)) {
+        if (QFile::remove(stored.claimPath)) {
+            qInfo().nospace() << "[VIPLE-LOGDROP] spool dropped reason=consent";
+        }
+        return false;
+    }
+    const QByteArray packed = packRecord(meta);
+    const QString tmp = QFileInfo(stored.readyPath).dir().filePath(
+            stored.stem + QStringLiteral(".spool.tmp.") + QString::number(QCoreApplication::applicationPid()));
+    if (packed.isEmpty() || !writeBytes(tmp, packed)) {
+        QFile::remove(tmp);
+        return false;
+    }
+    if (QFile::exists(stored.readyPath)) {
+        QFile::remove(stored.readyPath);
+    }
+    if (!QFile::rename(tmp, stored.readyPath)) {
+        QFile::remove(tmp);
+        return false;
+    }
+    QFile::remove(stored.claimPath);
+    retainFilesUnlocked();
+    return true;
+}
+
+void deleteStored(const StoredSpool& stored)
+{
+    QMutexLocker lock(&g_SpoolMu);
+    QFile::remove(stored.claimPath);
+    QFile::remove(stored.readyPath);
+}
+
+QByteArray postJson(const SpoolMeta& meta)
+{
+    QJsonObject json;
+    json.insert(QStringLiteral("v"), 1);
+    json.insert(QStringLiteral("source"), meta.source);
+    json.insert(QStringLiteral("app_version"), meta.appVersion);
+    json.insert(QStringLiteral("device"), meta.device);
+    json.insert(QStringLiteral("install_id"), meta.installId);
+    json.insert(QStringLiteral("trigger"), meta.trigger);
+    json.insert(QStringLiteral("note"), meta.note);
+    if (meta.encoding == QLatin1String("gzip-base64")) {
+        // 不是這個 client 寫的。不要把註解插進 base64。
+        json.insert(QStringLiteral("encoding"), QStringLiteral("gzip-base64"));
+        json.insert(QStringLiteral("payload"), meta.payload);
+        return QJsonDocument(json).toJson(QJsonDocument::Compact);
+    }
+    QString text = meta.payload;
+    if (meta.attempts >= 1) {
+        text = applyRetryLine(meta.payload, meta.attempts, meta.created);
+    }
+    const QByteArray utf8 = text.toUtf8();
+    bool gzipOk = false;
+    const QByteArray gzip = gzipEncode(utf8, &gzipOk);
+    if (gzipOk) {
+        json.insert(QStringLiteral("encoding"), QStringLiteral("gzip-base64"));
+        json.insert(QStringLiteral("payload"), QString::fromLatin1(gzip.toBase64()));
+    }
+    else {
+        qWarning("[VIPLE-LOGDROP] gzip unavailable; sending text");
+        json.insert(QStringLiteral("encoding"), QStringLiteral("text"));
+        json.insert(QStringLiteral("payload"), text);
+    }
+    return QJsonDocument(json).toJson(QJsonDocument::Compact);
+}
+
+void finishDelivery(LogDrop* owner, const StoredSpool& stored, SpoolMeta meta, const UploadResult& result)
+{
+    if (!stored.ok) {
+        return;
+    }
+    if (result.ok && !result.code.isEmpty()) {
+        deleteStored(stored);
+        if (meta.attempts >= 1) {
+            qInfo().nospace() << "[VIPLE-LOGDROP] retry ok code=" << result.code << " attempt=" << meta.attempts;
+        }
+        return;
+    }
+    const QByteArray errorUtf8 = result.error.toUtf8();
+    const bool permanent = logdrop_policy::permanent_error(
+            std::string_view(errorUtf8.constData(), static_cast<std::size_t>(errorUtf8.size())));
+    if (permanent) {
+        deleteStored(stored);
+        qInfo().nospace() << "[VIPLE-LOGDROP] spool dropped reason=" << logLabel(result.error);
+        return;
+    }
+    const int tried = meta.attempts;
+    const int failures = tried + 1;
+    meta.attempts = failures;
+    const qint64 waitMs = logdrop_policy::backoff_ms(failures);
+    meta.nextMs = QDateTime::currentMSecsSinceEpoch() + waitMs;
+    if (!releaseSpool(owner, stored, meta)) {
+        return;
+    }
+    if (tried == 0) {
+        qInfo().nospace() << "[VIPLE-LOGDROP] spooled code=- trigger=" << logLabel(meta.trigger)
+                          << " bytes=" << stored.bytes << " reason=" << logLabel(result.error);
+    }
+    else {
+        qWarning().nospace() << "[VIPLE-LOGDROP] retry failed attempt=" << tried
+                             << " next=" << (waitMs / 1000) << "s reason=" << logLabel(result.error);
+    }
+}
+
+bool pauseForRetry(LogDrop* owner)
+{
+    int waited = 0;
+    const int gap = static_cast<int>(logdrop_policy::kRetryGapMs);
+    while (waited < gap) {
+        if (LogDropSpoolOps::shuttingDown(owner)) {
+            return false;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        waited += 200;
+    }
+    return !LogDropSpoolOps::shuttingDown(owner);
+}
+
+struct SpoolJob {
+    StoredSpool stored;
+    SpoolMeta meta;
+};
+
+void releaseJobs(LogDrop* owner, const std::vector<SpoolJob>& jobs, std::size_t from)
+{
+    for (std::size_t i = from; i < jobs.size(); ++i) {
+        releaseSpool(owner, jobs[i].stored, jobs[i].meta);
+    }
+}
+
+void flushSpool(LogDrop* owner)
+{
+    if (kEndpoint[0] == '\0' || owner == nullptr) {
+        return;
+    }
+    if (!LogDropSpoolOps::allowed(owner)) {
+        clearSpoolFiles("consent");
+        return;
+    }
+    {
+        QMutexLocker lock(&g_SpoolMu);
+        reclaimFilesUnlocked(false);
+        retainFilesUnlocked();
+    }
+
+    std::vector<SpoolJob> jobs;
+    {
+        QMutexLocker lock(&g_SpoolMu);
+        auto listed = listSpoolFiles();
+        std::sort(listed.begin(), listed.end(), [](const ListedSpool& a, const ListedSpool& b) {
+            if (a.name.created_ms != b.name.created_ms) {
+                return a.name.created_ms < b.name.created_ms;
+            }
+            return a.path < b.path;
+        });
+        const qint64 now = QDateTime::currentMSecsSinceEpoch();
+        const qint64 pid = QCoreApplication::applicationPid();
+        for (const auto& file : listed) {
+            if (jobs.size() >= static_cast<std::size_t>(logdrop_policy::kRetryBatch)) {
+                break;
+            }
+            if (!file.name.ok || file.name.claim || file.name.tmp) {
+                continue;
+            }
+            QFile in(file.path);
+            if (!in.open(QIODevice::ReadOnly)) {
+                continue;
+            }
+            const QByteArray packed = in.readAll();
+            in.close();
+            SpoolMeta meta;
+            if (!unpackRecord(packed, meta)) {
+                if (QFile::remove(file.path)) {
+                    qInfo().nospace() << "[VIPLE-LOGDROP] spool dropped reason=corrupt";
+                }
+                continue;
+            }
+            if (meta.nextMs > now) {
+                continue;
+            }
+            const QString stem = QString::fromLatin1(file.name.stem.data(), static_cast<int>(file.name.stem.size()));
+            const QString claimPath = QFileInfo(file.path).dir().filePath(
+                    stem + QStringLiteral(".spool.claim.") + QString::number(pid));
+            if (!QFile::rename(file.path, claimPath)) {
+                continue;
+            }
+            SpoolJob job;
+            job.stored.ok = true;
+            job.stored.stem = stem;
+            job.stored.readyPath = file.path;
+            job.stored.claimPath = claimPath;
+            job.stored.bytes = file.bytes;
+            job.meta = std::move(meta);
+            jobs.push_back(std::move(job));
+        }
+    }
+
+    for (std::size_t i = 0; i < jobs.size(); ++i) {
+        if (LogDropSpoolOps::shuttingDown(owner)) {
+            releaseJobs(owner, jobs, i);
+            return;
+        }
+        if (i > 0 && !pauseForRetry(owner)) {
+            releaseJobs(owner, jobs, i);
+            return;
+        }
+        if (!LogDropSpoolOps::allowed(owner)) {
+            clearSpoolFiles("consent");
+            return;
+        }
+        const UploadResult result = postBody(postJson(jobs[i].meta));
+        finishDelivery(owner, jobs[i].stored, jobs[i].meta, result);
+        if (result.ok && !result.code.isEmpty()) {
+            LogDropSpoolOps::noteSuccess(owner, result.code);
+        }
+    }
+}
+
+std::vector<std::int64_t> loadCrashStamps(QSettings& settings)
+{
+    std::vector<std::int64_t> out;
+    const QVariantList raw = settings.value(QStringLiteral("crashBurst")).toList();
+    out.reserve(static_cast<std::size_t>(raw.size()));
+    for (const QVariant& item : raw) {
+        out.push_back(item.toLongLong());
+    }
+    return out;
+}
+
+void saveCrashStamps(QSettings& settings, const std::vector<std::int64_t>& stamps)
+{
+    QVariantList raw;
+    for (const auto stamp : stamps) {
+        raw.append(static_cast<qlonglong>(stamp));
+    }
+    settings.setValue(QStringLiteral("crashBurst"), raw);
+}
+
 } // namespace
 
 class LogDrop::UploadThread : public QThread
 {
 public:
     UploadThread(LogDrop* owner, QString trigger, QString note, QString source, QString version,
-                 QString device, QString installId, QStringList secrets, int delayMs, bool previous, bool manual)
+                 QString device, QString installId, QStringList secrets, int delayMs, bool previous, bool manual,
+                 bool spoolOnly)
         : m_Owner(owner),
           m_Trigger(std::move(trigger)),
           m_Note(std::move(note)),
@@ -676,7 +1297,8 @@ public:
           m_Secrets(std::move(secrets)),
           m_DelayMs(delayMs),
           m_Previous(previous),
-          m_Manual(manual)
+          m_Manual(manual),
+          m_SpoolOnly(spoolOnly)
     {
     }
 
@@ -687,12 +1309,9 @@ public:
             for (int i = 0; i < steps; ++i) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(100));
             }
-            if (!m_Manual) {
-                QMutexLocker lock(&m_Owner->m_Mu);
-                if (m_Owner->m_Consent != QLatin1String("yes")) {
-                    qInfo().nospace() << "[VIPLE-LOGDROP] auto trigger=" << safeToken(m_Trigger) << " skipped disabled";
-                    return;
-                }
+            if (!m_Manual && !m_Owner->autoEnabled()) {
+                qInfo().nospace() << "[VIPLE-LOGDROP] auto trigger=" << safeToken(m_Trigger) << " skipped disabled";
+                return;
             }
         }
 
@@ -717,39 +1336,45 @@ public:
                     : QStringLiteral("# exit: exception dump=") + dump + QLatin1Char('\n');
         }
         const QString redacted = LogRedactor::redact(prefix + text, m_Secrets);
-        const QByteArray utf8 = redacted.toUtf8();
-        bool gzipOk = false;
-        const QByteArray gzip = gzipEncode(utf8, &gzipOk);
-        QString encoding;
-        QString payload;
-        if (gzipOk) {
-            encoding = QStringLiteral("gzip-base64");
-            payload = QString::fromLatin1(gzip.toBase64());
-        }
-        else {
-            qWarning("[VIPLE-LOGDROP] gzip unavailable; sending text");
-            encoding = QStringLiteral("text");
-            payload = redacted;
+        if (!m_Manual && !m_Owner->autoEnabled()) {
+            qInfo().nospace() << "[VIPLE-LOGDROP] auto trigger=" << safeToken(m_Trigger) << " skipped disabled";
+            return;
         }
 
-        QJsonObject json;
-        json.insert(QStringLiteral("v"), 1);
-        json.insert(QStringLiteral("source"), m_Source);
-        json.insert(QStringLiteral("app_version"), m_Version);
-        json.insert(QStringLiteral("device"), m_Device);
-        json.insert(QStringLiteral("install_id"), m_InstallId);
-        json.insert(QStringLiteral("trigger"), m_Trigger);
-        json.insert(QStringLiteral("note"), clipText(m_Note, kNoteLimit));
-        json.insert(QStringLiteral("encoding"), encoding);
-        json.insert(QStringLiteral("payload"), payload);
-        const QByteArray body = QJsonDocument(json).toJson(QJsonDocument::Compact);
-        const UploadResult result = postBody(body);
+        const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
+        SpoolMeta meta;
+        meta.trigger = m_Trigger;
+        meta.createdMs = nowMs;
+        meta.created = isoUtc(nowMs);
+        meta.nextMs = nowMs;
+        meta.appVersion = m_Version;
+        // note 維持只裁不遮，跟這次送出的欄位同一份。
+        meta.note = clipText(m_Note, kNoteLimit);
+        meta.source = m_Source;
+        meta.device = m_Device;
+        meta.installId = m_InstallId;
+        meta.encoding = QStringLiteral("text");
+        meta.payload = redacted;
+
+        if (m_SpoolOnly) {
+            const StoredSpool stored = writeSpool(meta, false);
+            if (stored.ok && stored.kept) {
+                qInfo().nospace() << "[VIPLE-LOGDROP] spooled code=- trigger=" << logLabel(m_Trigger)
+                                  << " bytes=" << stored.bytes << " reason=crash_burst";
+            }
+            return;
+        }
+
+        // 先把遮完的本文存成認領檔再送。失敗留在 spool，不重新讀 log。
+        const StoredSpool stored = writeSpool(meta, true);
+        const UploadResult result = postBody(postJson(meta));
         if (result.ok) {
             qInfo().nospace() << "[VIPLE-LOGDROP] trigger=" << safeToken(m_Trigger) << " ok code=" << result.code;
         }
         else {
             qWarning().nospace() << "[VIPLE-LOGDROP] trigger=" << safeToken(m_Trigger) << " error=" << result.error;
         }
+        finishDelivery(m_Owner, stored, meta, result);
         m_Owner->finishUpload(m_Manual, result.ok, result.code, result.error);
     }
 
@@ -765,6 +1390,7 @@ private:
     int m_DelayMs = 0;
     bool m_Previous = false;
     bool m_Manual = false;
+    bool m_SpoolOnly = false;
 };
 
 LogDrop* LogDrop::instance()
@@ -846,6 +1472,10 @@ void LogDrop::setConsent(bool allow)
         settings.endGroup();
     }
     emit consentChanged();
+    if (!allow) {
+        // 鎖已經放開。清 spool 會再拿另一把鎖，持著 m_Mu 等它會跟補送互卡。
+        clearSpool("consent");
+    }
 }
 
 bool LogDrop::autoEnabled() const
@@ -863,24 +1493,43 @@ QString LogDrop::reserve(const QString& trigger)
     QSettings settings;
     settings.beginGroup(QStringLiteral("logdrop"));
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    if (trigger == QLatin1String("crash")) {
+        // 時戳寫在設定裡：當掉會重開行程，記憶體次數沒有用。兩個行程同時寫可能少算，最多多一次即時送出。
+        // crash 不寫 trigger 間隔，也不加 dayCount。
+        const auto stamps = loadCrashStamps(settings);
+        const int already = logdrop_policy::crashes_in_window(stamps, now);
+        const auto decision = logdrop_policy::admit_auto("crash", now, 0, 0, 0, 1, already);
+        saveCrashStamps(settings, logdrop_policy::note_crash(stamps, now));
+        settings.sync();
+        settings.endGroup();
+        if (decision.action == logdrop_policy::dispatch::defer) {
+            return QStringLiteral("defer");
+        }
+        return QString();
+    }
     const QString token = safeToken(trigger);
     const QString key = token.isEmpty() ? QStringLiteral("_") : token;
     settings.beginGroup(QStringLiteral("trigger"));
     const qint64 last = settings.value(key).toLongLong();
     settings.endGroup();
-    if (last > 0 && now >= last && now - last < kTriggerGapMs) {
-        settings.endGroup();
-        return QStringLiteral("interval");
-    }
     const QString day = localDay(now);
     const int count = settings.value(QStringLiteral("day")).toString() == day
             ? settings.value(QStringLiteral("dayCount")).toInt()
             : 0;
-    if (count >= kDailyLimit) {
+    const QByteArray triggerUtf8 = trigger.toUtf8();
+    const auto decision = logdrop_policy::admit_auto(
+            std::string_view(triggerUtf8.constData(), static_cast<std::size_t>(triggerUtf8.size())),
+            now,
+            last,
+            kTriggerGapMs,
+            count,
+            kDailyLimit,
+            0);
+    if (decision.action != logdrop_policy::dispatch::send_now) {
         settings.endGroup();
-        return QStringLiteral("daily");
+        return QString::fromLatin1(decision.reason);
     }
-    // §LOGDROP：網路失敗若把次數退回，背景會一直重送。決定送出時就扣。
+    // §LOGDROP：網路失敗若把次數退回，背景會一直重送。決定送出時就扣。一般報告才扣，crash 不佔這份額度。
     settings.beginGroup(QStringLiteral("trigger"));
     settings.setValue(key, now);
     settings.endGroup();
@@ -891,7 +1540,7 @@ QString LogDrop::reserve(const QString& trigger)
     return QString();
 }
 
-void LogDrop::startWorker(const QString& trigger, const QString& note, int delayMs, bool previous, bool manual)
+void LogDrop::startWorker(const QString& trigger, const QString& note, int delayMs, bool previous, bool manual, bool spoolOnly)
 {
     const QString source = platformSource();
     const QString version = clipText(QString::fromLatin1(VERSION_STR), 64);
@@ -909,7 +1558,7 @@ void LogDrop::startWorker(const QString& trigger, const QString& note, int delay
         install = m_InstallId;
         secrets = collectSecrets();
     }
-    auto* thread = new UploadThread(this, trigger, note, source, version, device, install, secrets, delayMs, previous, manual);
+    auto* thread = new UploadThread(this, trigger, note, source, version, device, install, secrets, delayMs, previous, manual, spoolOnly);
     {
         QMutexLocker lock(&m_ThreadMu);
         m_Threads.append(thread);
@@ -950,7 +1599,7 @@ void LogDrop::uploadNow(const QString& note)
         return;
     }
     m_ManualBusy.store(1);
-    startWorker(QStringLiteral("manual"), note, 0, false, true);
+    startWorker(QStringLiteral("manual"), note, 0, false, true, false);
 }
 
 void LogDrop::beginAuto(QString trigger)
@@ -962,14 +1611,25 @@ void LogDrop::beginAuto(QString trigger)
         return;
     }
     const QString block = reserve(trigger);
+    if (block == QLatin1String("defer")) {
+        // 第 4 次起只寫進 spool，不在這條路徑 POST，也不要立刻補送。
+        startWorker(trigger, QString(), 0, true, false, true);
+        return;
+    }
     if (!block.isEmpty()) {
         // §LOGDROP：同一個狀況短時間結束兩次、或當天已經送滿，都不要再打收件端。
         qInfo().nospace() << "[VIPLE-LOGDROP] auto trigger=" << safeToken(trigger) << " skipped " << block;
+        if (trigger == QLatin1String("session-end")) {
+            flushAsync();
+        }
         return;
     }
     const bool previous = trigger == QLatin1String("crash");
     const int delayMs = trigger == QLatin1String("session-end") ? 3000 : 0;
-    startWorker(trigger, QString(), delayMs, previous, false);
+    startWorker(trigger, QString(), delayMs, previous, false, false);
+    if (trigger == QLatin1String("session-end")) {
+        flushAsync();
+    }
 }
 
 void LogDrop::autoUpload(const QString& trigger)
@@ -1084,6 +1744,8 @@ void LogDrop::prepareForRun()
     }
     const bool unclean = self->consumeStaleMarkers();
     self->writeOwnMarker();
+    // 上次正常結束也要補送。網址是空的就不動 spool。
+    self->ensureRetryTimers();
     if (!unclean) {
         return;
     }
@@ -1110,5 +1772,88 @@ void LogDrop::markCleanExit()
     QCoreApplication::sendPostedEvents(self, QEvent::MetaCall);
     self->m_Shutdown.store(true);
     self->removeOwnMarker();
+    // 只等這次剛觸發的上傳。補送執行緒不在 m_Threads，離開時不為了它卡住。
     self->waitForUploads();
+}
+
+class LogDrop::FlushThread : public QThread
+{
+public:
+    explicit FlushThread(LogDrop* owner)
+        : m_Owner(owner)
+    {
+    }
+
+    void run() override
+    {
+        if (g_FlushRunning.exchange(true)) {
+            return;
+        }
+        struct Reset {
+            ~Reset()
+            {
+                g_FlushRunning.store(false);
+            }
+        } reset;
+        try {
+            flushSpool(m_Owner);
+        } catch (...) {
+            qWarning("[VIPLE-LOGDROP] retry failed attempt=0 next=0s reason=internal");
+        }
+    }
+
+private:
+    LogDrop* m_Owner;
+};
+
+void LogDrop::clearSpool(const char* reason)
+{
+    clearSpoolFiles(reason);
+}
+
+void LogDrop::flushAsync()
+{
+    if (m_Shutdown.load() || kEndpoint[0] == '\0') {
+        return;
+    }
+    if (g_FlushRunning.load()) {
+        return;
+    }
+    // 不放進 m_Threads，waitForUploads 就不會等它。物件生在 GUI 執行緒，結束後 deleteLater。
+    auto* thread = new FlushThread(this);
+    QObject::connect(thread, &QThread::finished, thread, &QObject::deleteLater);
+    thread->start();
+}
+
+void LogDrop::ensureRetryTimers()
+{
+    if (kEndpoint[0] == '\0') {
+        return;
+    }
+    if (!autoEnabled()) {
+        clearSpool("consent");
+    }
+    else {
+        QMutexLocker lock(&g_SpoolMu);
+        reclaimFilesUnlocked(true);
+    }
+    if (m_RetryArmed) {
+        return;
+    }
+    m_RetryArmed = true;
+    const int startupMs = static_cast<int>(logdrop_policy::kRetryStartupDelayMs);
+    QTimer::singleShot(startupMs, this, [this]() {
+        if (m_Shutdown.load()) {
+            return;
+        }
+        flushAsync();
+        auto* timer = new QTimer(this);
+        timer->setInterval(static_cast<int>(logdrop_policy::kRetryPeriodMs));
+        QObject::connect(timer, &QTimer::timeout, this, [this]() {
+            if (!m_Shutdown.load()) {
+                flushAsync();
+            }
+        });
+        timer->start();
+    });
 }

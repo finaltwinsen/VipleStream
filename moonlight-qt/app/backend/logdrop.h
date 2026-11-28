@@ -34,6 +34,7 @@ public:
     Q_INVOKABLE void uploadNow(const QString& note);
 
     // 呼叫端立刻返回。session-end 會再等 3 秒才讀檔。
+    // trigger=crash 不受間隔與每日上限。送失敗留在 logdrop_spool，下次再補。
     // 靜態：串流清理在別的執行緒，instance() 在那裡不會建立物件。
     static void autoUpload(const QString& trigger);
 
@@ -53,8 +54,12 @@ private slots:
 private:
     explicit LogDrop();
 
-    void startWorker(const QString& trigger, const QString& note, int delayMs, bool previous, bool manual);
+    void startWorker(const QString& trigger, const QString& note, int delayMs, bool previous, bool manual, bool spoolOnly);
     void finishUpload(bool manual, bool ok, const QString& code, const QString& error);
+    // 補送執行緒不放進 m_Threads。行程結束只等這次剛觸發的那一份。
+    void ensureRetryTimers();
+    void flushAsync();
+    void clearSpool(const char* reason);
     QString reserve(const QString& trigger);
     bool autoEnabled() const;
     void loadState();
@@ -65,6 +70,9 @@ private:
 
     class UploadThread;
     friend class UploadThread;
+    class FlushThread;
+    friend class FlushThread;
+    friend struct LogDropSpoolOps;
 
     mutable QMutex m_Mu;
     QString m_Consent;
@@ -73,6 +81,7 @@ private:
     qint64 m_LastTime = 0;
     std::atomic<bool> m_Shutdown {false};
     std::atomic<int> m_ManualBusy {0};
+    bool m_RetryArmed = false;
     QMutex m_ThreadMu;
     QList<QThread*> m_Threads;
 };

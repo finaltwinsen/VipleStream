@@ -13,9 +13,12 @@
 #include <ctime>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <limits>
 #include <map>
 #include <mutex>
+#include <optional>
+#include <random>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -30,6 +33,7 @@
 #include "config.h"
 #include "crypto.h"
 #include "logdrop.h"
+#include "logdrop_policy.h"
 #include "logging.h"
 #include "nvhttp.h"
 #include "platform/common.h"
@@ -39,13 +43,17 @@
     #define WIN32_LEAN_AND_MEAN
   #endif
   #include <windows.h>
+  #include <io.h>
   #include <dxgi1_2.h>
   #include <winternl.h>
   #include <wtsapi32.h>  // §REVIEW-1127 web_sec #20：取各工作階段的登入使用者名稱
 
   #include "platform/windows/utf_utils.h"
 #else
+  #include <cerrno>
+  #include <signal.h>
   #include <sys/utsname.h>
+  #include <unistd.h>
 #endif
 
 namespace logdrop {
@@ -820,7 +828,19 @@ namespace logdrop {
         s.res = take_until(line, p + 20, ']');
       }
       if (const auto p = line.find("Requested frame rate ["); p != npos) {
-        s.fps = take_until(line, p + 22, ']');
+        // 兩種寫法：`[60fps]` 與 `[60/1 exactly 60 fps]`、`[60000/1001, approx. 59.94 fps]`。後兩種要取 exactly／approx. 後面的數字，
+        // 否則下游只留數字時會變成 60160（2026-11-28 外部報告的 `res=2560x1440@60160`）。
+        std::string fps = take_until(line, p + 22, ']');
+        for (const std::string_view key : {std::string_view {"exactly "}, std::string_view {"approx. "}}) {
+          if (const auto k = fps.find(key); k != std::string::npos) {
+            fps = fps.substr(k + key.size());
+            break;
+          }
+        }
+        if (const auto sp = fps.find(' '); sp != std::string::npos) {
+          fps.resize(sp);
+        }
+        s.fps = fps;
       }
       // VR 場次的探測行同時帶 codec、解析度與幀率：`probe shape codec=hevc 3840x1080@60`。
       if (const auto p = line.find("probe shape codec="); p != npos) {
@@ -1364,6 +1384,11 @@ namespace logdrop {
     std::vector<std::chrono::steady_clock::time_point> g_attempts;
     std::map<std::string, std::chrono::steady_clock::time_point> g_last_trigger;
 
+    // spool 目錄的認領與淘汰。不要在持有這把鎖時再等 g_upload_mutex，反過來也不要。
+    std::mutex g_spool_mu;
+    std::atomic<bool> g_flush_running {false};
+    std::once_flag g_retry_once;
+
     std::mutex g_mode_mu;
     std::string g_mode;
     bool g_mode_loaded = false;
@@ -1545,78 +1570,431 @@ namespace logdrop {
       return !ec;
     }
 
-    bool reserve_slot(const std::string &trigger) {
-      using clock = std::chrono::steady_clock;
-      const auto now = clock::now();
-      std::lock_guard lock {g_throttle_mu};
-      std::erase_if(g_attempts, [&](const clock::time_point t) {
-        return now - t >= std::chrono::hours {24};
-      });
-      if (static_cast<int>(g_attempts.size()) >= kMaxAutoPerDay) {
+    struct spool_record {
+      std::string trigger;
+      std::string created;
+      std::int64_t created_ms = 0;
+      std::string app_version;
+      std::string note;
+      int attempts = 0;
+      std::int64_t next_ms = 0;
+      std::string source;
+      std::string device;
+      std::string install_id;
+      std::string encoding;
+      std::string payload;
+    };
+
+    struct stored_file {
+      std::filesystem::path claim;
+      std::filesystem::path ready;
+      std::string stem;
+      std::uintmax_t bytes = 0;
+      // false：寫進去之後馬上被保留上限丟掉。呼叫端不要再記一次 spooled。
+      bool kept = true;
+    };
+
+    struct listed_file {
+      logdrop_policy::parsed_name name;
+      std::filesystem::path path;
+      std::uintmax_t bytes = 0;
+    };
+
+    std::int64_t wall_now_ms() {
+      return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+    }
+
+    std::filesystem::path spool_dir() {
+      // 跟 logdrop_id、logdrop_running 同一個設定目錄（state 檔的目錄，否則 platf::appdata()）。
+      return config_dir() / "logdrop_spool";
+    }
+
+    std::int64_t own_pid() {
+#ifdef _WIN32
+      return static_cast<std::int64_t>(GetCurrentProcessId());
+#else
+      return static_cast<std::int64_t>(::getpid());
+#endif
+    }
+
+    bool pid_alive(std::int64_t pid) {
+      if (pid <= 0) {
         return false;
       }
-      const auto it = g_last_trigger.find(trigger);
-      if (it != g_last_trigger.end() && now - it->second < kTriggerGap) {
+#ifdef _WIN32
+      HANDLE handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, static_cast<DWORD>(pid));
+      if (handle == nullptr) {
         return false;
       }
-      g_attempts.push_back(now);
-      g_last_trigger[trigger] = now;
+      DWORD code = 0;
+      const bool alive = GetExitCodeProcess(handle, &code) && code == STILL_ACTIVE;
+      CloseHandle(handle);
+      return alive;
+#else
+      if (::kill(static_cast<pid_t>(pid), 0) == 0) {
+        return true;
+      }
+      return errno == EPERM;
+#endif
+    }
+
+    std::uint32_t spool_salt() {
+      try {
+        std::random_device device;
+        std::uniform_int_distribution<std::uint32_t> dist;
+        return dist(device);
+      } catch (...) {
+        return static_cast<std::uint32_t>(wall_now_ms() & 0xffffffffu);
+      }
+    }
+
+    bool write_all(const std::filesystem::path &path, const std::string &bytes) {
+      {
+        std::ofstream out {path, std::ios::binary | std::ios::trunc};
+        if (!out) {
+          return false;
+        }
+        out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+        out.flush();
+        if (!out) {
+          return false;
+        }
+      }
+      // 當機迴圈可能在寫完立刻再死。flush 不夠，還要把這份補送檔刷進磁碟。
+#ifdef _WIN32
+      FILE *file = _wfopen(path.c_str(), L"rb+");
+#else
+      FILE *file = std::fopen(path.c_str(), "rb+");
+#endif
+      if (file != nullptr) {
+#ifdef _WIN32
+        _commit(_fileno(file));
+#else
+        ::fsync(fileno(file));
+#endif
+        std::fclose(file);
+      }
       return true;
     }
 
-    bool wait_or_shutdown(int seconds) {
-      for (int i = 0; i < seconds; ++i) {
-        if (g_shutdown.load()) {
-          return false;
-        }
-        std::this_thread::sleep_for(std::chrono::seconds {1});
-      }
-      return !g_shutdown.load();
-    }
-
-  }  // namespace
-
-  std::string redact(std::string_view text, const std::vector<std::string> &extra_secrets) {
-    return apply_secrets(redact_structural(text), extra_secrets);
-  }
-
-  result_t upload(const std::string &note, const std::string &trigger, bool prefer_previous) {
-    if (ENDPOINT.empty()) {
-      return {false, {}, "not_configured"};
-    }
-    std::unique_lock<std::mutex> lock(g_upload_mutex, std::try_to_lock);
-    if (!lock.owns_lock()) {
-      const result_t busy {false, {}, "busy"};
-      log_result(busy, 0, false, CURLE_OK, trigger);
-      return busy;
-    }
-
-    try {
-      const auto secrets = collect_secrets();
-      // §LOGDROP-HDR（2026-11-26）：把 trigger 傳進去，session-end 才切得了這次行程，手動與 crash 維持原範圍。
-      const auto payload = build_payload(config::sunshine.log_file, secrets, prefer_previous, trigger);
-      // 先裁再遮：說明很長時不必掃整段。遮完短名稱會變長，所以再裁一次，才不會超過協定的 2000。
-      const auto note_out = clip_utf16_units(redact(clip_utf16_units(note, kNoteChars), secrets), kNoteChars);
-
+    std::string record_json(const spool_record &rec) {
       nlohmann::json body = {
         {"v", 1},
-        {"source", kSource},
-        {"app_version", app_version_string()},
-        {"device", device_string()},
-        {"encoding", "text"},
-        {"payload", payload},
-        {"install_id", install_id()},
+        {"trigger", rec.trigger},
+        {"created", rec.created},
+        {"created_ms", rec.created_ms},
+        {"app_version", rec.app_version},
+        {"note", rec.note},
+        {"attempts", rec.attempts},
+        {"next_ms", rec.next_ms},
+        {"source", rec.source},
+        {"device", rec.device},
+        {"install_id", rec.install_id},
+        {"encoding", rec.encoding},
+        {"payload", rec.payload},
       };
-      if (!note_out.empty()) {
-        body["note"] = note_out;
-      }
-      if (valid_trigger(trigger)) {
-        body["trigger"] = trigger;
-      }
-      // log 裡可能有非 UTF-8 的位元組；strict dump 會丟例外，整次上傳就失敗。
-      const std::string dumped = body.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
-      const std::string url {ENDPOINT};
+      // log 可能有非 UTF-8。跟 POST 一樣用 replace，spool 裡的內容與送出去的是同一份遮過的文字。
+      return body.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
+    }
 
+    bool parse_record(const std::string &bytes, spool_record &rec) {
+      nlohmann::json parsed;
+      try {
+        parsed = nlohmann::json::parse(bytes);
+      } catch (...) {
+        return false;
+      }
+      if (!parsed.is_object() || !parsed.contains("payload") || !parsed["payload"].is_string()) {
+        return false;
+      }
+      const auto text_of = [&](const char *key) -> std::string {
+        if (!parsed.contains(key) || !parsed[key].is_string()) {
+          return {};
+        }
+        return parsed[key].get<std::string>();
+      };
+      const auto num_of = [&](const char *key) -> std::int64_t {
+        if (!parsed.contains(key) || !parsed[key].is_number_integer()) {
+          return 0;
+        }
+        return parsed[key].get<std::int64_t>();
+      };
+      rec.trigger = text_of("trigger");
+      rec.created = text_of("created");
+      rec.created_ms = num_of("created_ms");
+      rec.app_version = text_of("app_version");
+      rec.note = text_of("note");
+      rec.attempts = static_cast<int>(num_of("attempts"));
+      if (rec.attempts < 0) {
+        rec.attempts = 0;
+      }
+      rec.next_ms = num_of("next_ms");
+      rec.source = text_of("source");
+      rec.device = text_of("device");
+      rec.install_id = text_of("install_id");
+      rec.encoding = text_of("encoding");
+      rec.payload = parsed["payload"].get<std::string>();
+      return rec.encoding == "text" || rec.encoding == "gzip-base64";
+    }
+
+    std::string wire_payload(const spool_record &rec) {
+      if (rec.attempts < 1) {
+        return rec.payload;
+      }
+      return logdrop_policy::with_retry_line(rec.payload, rec.attempts, rec.created);
+    }
+
+    std::vector<listed_file> list_spool_files() {
+      std::vector<listed_file> out;
+      std::error_code ec;
+      const auto dir = spool_dir();
+      if (!std::filesystem::exists(dir, ec) || ec) {
+        return out;
+      }
+      std::filesystem::directory_iterator it {dir, ec};
+      if (ec) {
+        return out;
+      }
+      const std::filesystem::directory_iterator end;
+      for (; it != end; it.increment(ec)) {
+        if (ec) {
+          break;
+        }
+        std::error_code file_ec;
+        if (!it->is_regular_file(file_ec) || file_ec) {
+          continue;
+        }
+        auto parsed = logdrop_policy::parse_spool_filename(it->path().filename().string());
+        if (!parsed.ok) {
+          continue;
+        }
+        listed_file row;
+        row.path = it->path();
+        row.bytes = it->file_size(file_ec);
+        if (file_ec) {
+          row.bytes = 0;
+        }
+        row.name = std::move(parsed);
+        out.push_back(std::move(row));
+      }
+      return out;
+    }
+
+    // 呼叫端已持有 g_spool_mu。認領中的檔不算可丟，但數量與位元組要算進上限。
+    void retain_locked(std::int64_t now_ms) {
+      const auto files = list_spool_files();
+      int claim_count = 0;
+      std::int64_t claim_bytes = 0;
+      std::vector<logdrop_policy::spool_entry> ready;
+      struct ref_t {
+        int id;
+        std::filesystem::path path;
+      };
+      std::vector<ref_t> refs;
+      int next_id = 1;
+      for (const auto &file : files) {
+        if (file.name.tmp) {
+          if (!pid_alive(file.name.pid)) {
+            std::error_code ec;
+            if (std::filesystem::remove(file.path, ec) && !ec) {
+              BOOST_LOG(info) << "[VIPLE-LOGDROP] spool dropped reason=tmp";
+            }
+          }
+          continue;
+        }
+        if (file.name.claim) {
+          ++claim_count;
+          claim_bytes += static_cast<std::int64_t>(file.bytes);
+          continue;
+        }
+        logdrop_policy::spool_entry entry;
+        entry.id = next_id++;
+        entry.created_ms = file.name.created_ms;
+        entry.bytes = static_cast<std::int64_t>(file.bytes);
+        entry.crash = file.name.crash;
+        ready.push_back(entry);
+        refs.push_back({entry.id, file.path});
+      }
+      const auto drops = logdrop_policy::plan_drops(ready, now_ms, logdrop_policy::kSpoolMaxCount - claim_count, logdrop_policy::kSpoolMaxBytes - claim_bytes);
+      for (const auto &drop : drops) {
+        for (const auto &ref : refs) {
+          if (ref.id != drop.id) {
+            continue;
+          }
+          std::error_code ec;
+          if (std::filesystem::remove(ref.path, ec) && !ec) {
+            BOOST_LOG(info) << "[VIPLE-LOGDROP] spool dropped reason=" << drop.reason;
+          }
+        }
+      }
+    }
+
+    // startup 時自己的 pid 若已經出現在認領檔，是 pid 被重用，那份要收回。執行中不要收回自己正在送的。
+    void reclaim_locked(bool startup) {
+      const auto self = own_pid();
+      for (const auto &file : list_spool_files()) {
+        if (!file.name.claim && !file.name.tmp) {
+          continue;
+        }
+        const bool dead = !pid_alive(file.name.pid);
+        const bool reused = startup && file.name.pid == self;
+        if (!dead && !reused) {
+          continue;
+        }
+        std::error_code ec;
+        if (file.name.tmp) {
+          if (std::filesystem::remove(file.path, ec) && !ec) {
+            BOOST_LOG(info) << "[VIPLE-LOGDROP] spool dropped reason=tmp";
+          }
+          continue;
+        }
+        const auto ready = file.path.parent_path() / (file.name.stem + ".spool");
+        std::filesystem::rename(file.path, ready, ec);
+        if (ec) {
+          // 同名 ready 已在，認領檔再留著會再送一次。
+          ec.clear();
+          if (std::filesystem::remove(file.path, ec) && !ec) {
+            BOOST_LOG(info) << "[VIPLE-LOGDROP] spool dropped reason=claim";
+          }
+        }
+      }
+    }
+
+    void clear_spool(const char *reason) {
+      std::lock_guard lock {g_spool_mu};
+      int removed = 0;
+      for (const auto &file : list_spool_files()) {
+        std::error_code ec;
+        if (std::filesystem::remove(file.path, ec) && !ec) {
+          ++removed;
+        }
+      }
+      if (removed > 0) {
+        BOOST_LOG(info) << "[VIPLE-LOGDROP] spool dropped reason=" << reason;
+      }
+    }
+
+    std::optional<stored_file> write_record(const spool_record &rec, bool claim_now) {
+      std::lock_guard lock {g_spool_mu};
+      std::error_code ec;
+      const auto dir = spool_dir();
+      std::filesystem::create_directories(dir, ec);
+      const bool crash = rec.trigger == "crash";
+      const auto bytes = record_json(rec);
+      const auto pid = std::to_string(own_pid());
+      // 檔名撞上已存在的 spool 時換一個 salt 再試一次。當機迴圈那份不能因為撞名就丟掉。
+      for (int attempt = 0; attempt < 2; ++attempt) {
+        ec.clear();
+        const auto stem = logdrop_policy::spool_stem(rec.created_ms, spool_salt(), crash);
+        stored_file stored;
+        stored.stem = stem;
+        stored.ready = dir / (stem + ".spool");
+        stored.claim = dir / (stem + ".spool.claim." + pid);
+        const auto tmp = dir / (stem + ".spool.tmp." + pid);
+        if (!write_all(tmp, bytes)) {
+          std::filesystem::remove(tmp, ec);
+          continue;
+        }
+        const auto dest = claim_now ? stored.claim : stored.ready;
+        std::filesystem::rename(tmp, dest, ec);
+        if (ec) {
+          std::filesystem::remove(tmp, ec);
+          continue;
+        }
+        std::error_code size_ec;
+        stored.bytes = std::filesystem::file_size(dest, size_ec);
+        if (size_ec) {
+          stored.bytes = static_cast<std::uintmax_t>(bytes.size());
+        }
+        // 認領中的這份不會被刪，但數量與位元組要算進上限，多出來的 ready 在這裡丟。
+        retain_locked(wall_now_ms());
+        if (!claim_now) {
+          std::error_code exists_ec;
+          stored.kept = std::filesystem::exists(stored.ready, exists_ec) && !exists_ec;
+        }
+        return stored;
+      }
+      return std::nullopt;
+    }
+
+    bool release_record(const stored_file &stored, const spool_record &rec) {
+      std::lock_guard lock {g_spool_mu};
+      if (!auto_enabled()) {
+        std::error_code ec;
+        if (std::filesystem::remove(stored.claim, ec) && !ec) {
+          BOOST_LOG(info) << "[VIPLE-LOGDROP] spool dropped reason=consent";
+        }
+        return false;
+      }
+      const auto bytes = record_json(rec);
+      const auto tmp = stored.ready.parent_path() / (stored.stem + ".spool.tmp." + std::to_string(own_pid()));
+      if (!write_all(tmp, bytes)) {
+        std::error_code ec;
+        std::filesystem::remove(tmp, ec);
+        return false;
+      }
+      std::error_code ec;
+      // Windows 的 rename 不會蓋掉舊檔。ready 理論上已被改名成認領檔；若還在就先拿掉，否則這份會卡到行程結束。
+      if (std::filesystem::exists(stored.ready, ec)) {
+        ec.clear();
+        std::filesystem::remove(stored.ready, ec);
+        if (ec) {
+          std::filesystem::remove(tmp, ec);
+          return false;
+        }
+      }
+      ec.clear();
+      std::filesystem::rename(tmp, stored.ready, ec);
+      if (ec) {
+        std::filesystem::remove(tmp, ec);
+        return false;
+      }
+      std::filesystem::remove(stored.claim, ec);
+      retain_locked(wall_now_ms());
+      return true;
+    }
+
+    void delete_stored(const stored_file &stored) {
+      std::lock_guard lock {g_spool_mu};
+      std::error_code ec;
+      std::filesystem::remove(stored.claim, ec);
+      ec.clear();
+      std::filesystem::remove(stored.ready, ec);
+    }
+
+    void finish_delivery(const stored_file *stored, spool_record rec, const result_t &result) {
+      if (stored == nullptr) {
+        return;
+      }
+      if (result.ok && !result.code.empty()) {
+        delete_stored(*stored);
+        if (rec.attempts >= 1) {
+          BOOST_LOG(info) << "[VIPLE-LOGDROP] retry ok code=" << result.code << " attempt=" << rec.attempts;
+        }
+        return;
+      }
+      if (logdrop_policy::permanent_error(result.error)) {
+        delete_stored(*stored);
+        BOOST_LOG(info) << "[VIPLE-LOGDROP] spool dropped reason=" << clip_log_text(result.error);
+        return;
+      }
+      const int tried = rec.attempts;
+      const int failures = tried + 1;
+      rec.attempts = failures;
+      const auto wait = logdrop_policy::backoff_ms(failures);
+      rec.next_ms = wall_now_ms() + wait;
+      if (!release_record(*stored, rec)) {
+        return;
+      }
+      if (tried == 0) {
+        BOOST_LOG(info) << "[VIPLE-LOGDROP] spooled code=- trigger=" << log_trigger(rec.trigger) << " bytes=" << stored->bytes << " reason=" << clip_log_text(result.error);
+      } else {
+        BOOST_LOG(warning) << "[VIPLE-LOGDROP] retry failed attempt=" << tried << " next=" << (wait / 1000) << "s reason=" << clip_log_text(result.error);
+      }
+    }
+
+    result_t post_dumped(const std::string &dumped, std::string_view trigger) {
+      const std::string url {ENDPOINT};
       curl_cleanup session;
       session.curl = curl_easy_init();
       if (!session.curl) {
@@ -1666,6 +2044,368 @@ namespace logdrop {
       }
       log_result(result, dumped.size(), true, rc, trigger);
       return result;
+    }
+
+    result_t post_record(const spool_record &rec) {
+      nlohmann::json body = {
+        {"v", 1},
+        {"source", rec.source},
+        {"app_version", rec.app_version},
+        {"device", rec.device},
+        {"encoding", rec.encoding},
+        {"payload", wire_payload(rec)},
+        {"install_id", rec.install_id},
+      };
+      if (!rec.note.empty()) {
+        body["note"] = rec.note;
+      }
+      if (valid_trigger(rec.trigger)) {
+        body["trigger"] = rec.trigger;
+      }
+      const std::string dumped = body.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
+      return post_dumped(dumped, rec.trigger);
+    }
+
+    spool_record make_record(const std::string &note, const std::string &trigger, bool prefer_previous) {
+      const auto secrets = collect_secrets();
+      spool_record rec;
+      rec.trigger = trigger;
+      rec.created_ms = wall_now_ms();
+      rec.created = utc_now();
+      rec.next_ms = rec.created_ms;
+      rec.app_version = app_version_string();
+      rec.device = device_string();
+      rec.source = kSource;
+      rec.install_id = install_id();
+      rec.encoding = "text";
+      // 先裁再遮：說明很長時不必掃整段。遮完短名稱會變長，所以再裁一次，才不會超過協定的 2000。
+      rec.note = clip_utf16_units(redact(clip_utf16_units(note, kNoteChars), secrets), kNoteChars);
+      // payload 在寫進 spool 之前就遮完。server 的協定是 encoding=text，spool 存的就是這份遮過的本文，不再讀 log。
+      rec.payload = build_payload(config::sunshine.log_file, secrets, prefer_previous, trigger);
+      return rec;
+    }
+
+    result_t deliver(spool_record rec, bool manual) {
+      auto stored = write_record(rec, true);
+      if (!stored) {
+        BOOST_LOG(warning) << "[VIPLE-LOGDROP] spool dropped reason=write";
+      }
+      std::unique_lock<std::mutex> lock(g_upload_mutex, std::defer_lock);
+      if (manual) {
+        if (!lock.try_lock()) {
+          if (stored) {
+            rec.next_ms = wall_now_ms();
+            // 同意已關時 release 會刪掉並自己記 consent，這裡不要再記成還留著。
+            if (release_record(*stored, rec)) {
+              BOOST_LOG(info) << "[VIPLE-LOGDROP] spooled code=- trigger=" << log_trigger(rec.trigger) << " bytes=" << stored->bytes << " reason=busy";
+            }
+          }
+          const result_t busy {false, {}, "busy"};
+          log_result(busy, 0, false, CURLE_OK, rec.trigger);
+          return busy;
+        }
+      } else {
+        lock.lock();
+      }
+
+      result_t result {false, {}, "internal"};
+      try {
+        result = post_record(rec);
+      } catch (const std::exception &e) {
+        BOOST_LOG(warning) << "[VIPLE-LOGDROP] upload failed: internal (" << clip_log_text(e.what()) << ")";
+        result = {false, {}, "internal"};
+      } catch (...) {
+        result = {false, {}, "internal"};
+        log_result(result, 0, false, CURLE_OK, rec.trigger);
+      }
+      lock.unlock();
+      if (result.ok && !result.code.empty()) {
+        remember_success(result.code);
+      }
+      finish_delivery(stored ? &*stored : nullptr, std::move(rec), result);
+      return result;
+    }
+
+    void spool_only(const std::string &note, const std::string &trigger, bool prefer_previous, const char *reason) {
+      auto rec = make_record(note, trigger, prefer_previous);
+      rec.attempts = 0;
+      rec.next_ms = wall_now_ms();
+      auto stored = write_record(rec, false);
+      if (!stored) {
+        BOOST_LOG(warning) << "[VIPLE-LOGDROP] spool dropped reason=write";
+        return;
+      }
+      if (!stored->kept) {
+        return;
+      }
+      BOOST_LOG(info) << "[VIPLE-LOGDROP] spooled code=- trigger=" << log_trigger(trigger) << " bytes=" << stored->bytes << " reason=" << reason;
+    }
+
+    bool wait_or_shutdown(int seconds);
+
+    void release_jobs(const std::vector<stored_file> &files, const std::vector<spool_record> &records, std::size_t from) {
+      for (std::size_t k = from; k < files.size() && k < records.size(); ++k) {
+        release_record(files[k], records[k]);
+      }
+    }
+
+    void flush_spool() {
+      if (ENDPOINT.empty()) {
+        return;
+      }
+      bool expected = false;
+      if (!g_flush_running.compare_exchange_strong(expected, true)) {
+        return;
+      }
+      struct running_reset {
+        ~running_reset() {
+          g_flush_running.store(false);
+        }
+      } reset;
+
+      if (!auto_enabled()) {
+        clear_spool("consent");
+        return;
+      }
+      {
+        std::lock_guard lock {g_spool_mu};
+        reclaim_locked(false);
+        retain_locked(wall_now_ms());
+      }
+
+      std::vector<stored_file> files;
+      std::vector<spool_record> records;
+      {
+        std::lock_guard lock {g_spool_mu};
+        auto listed = list_spool_files();
+        std::sort(listed.begin(), listed.end(), [](const listed_file &a, const listed_file &b) {
+          return a.name.created_ms < b.name.created_ms;
+        });
+        const auto now = wall_now_ms();
+        for (const auto &file : listed) {
+          if (files.size() >= static_cast<std::size_t>(logdrop_policy::kRetryBatch)) {
+            break;
+          }
+          if (!file.name.ok || file.name.claim || file.name.tmp) {
+            continue;
+          }
+          std::ifstream in {file.path, std::ios::binary};
+          const std::string bytes {std::istreambuf_iterator<char> {in}, std::istreambuf_iterator<char> {}};
+          spool_record rec;
+          if (!parse_record(bytes, rec)) {
+            std::error_code ec;
+            if (std::filesystem::remove(file.path, ec) && !ec) {
+              BOOST_LOG(info) << "[VIPLE-LOGDROP] spool dropped reason=corrupt";
+            }
+            continue;
+          }
+          if (rec.next_ms > now) {
+            continue;
+          }
+          const auto claim = file.path.parent_path() / (file.name.stem + ".spool.claim." + std::to_string(own_pid()));
+          std::error_code ec;
+          std::filesystem::rename(file.path, claim, ec);
+          if (ec) {
+            continue;
+          }
+          stored_file stored;
+          stored.claim = claim;
+          stored.ready = file.path;
+          stored.stem = file.name.stem;
+          stored.bytes = file.bytes;
+          files.push_back(std::move(stored));
+          records.push_back(std::move(rec));
+        }
+      }
+
+      for (std::size_t i = 0; i < files.size(); ++i) {
+        if (g_shutdown.load()) {
+          release_jobs(files, records, i);
+          return;
+        }
+        if (i > 0) {
+          const int gap_s = static_cast<int>(logdrop_policy::kRetryGapMs / 1000);
+          if (!wait_or_shutdown(gap_s)) {
+            release_jobs(files, records, i);
+            return;
+          }
+        }
+        if (!auto_enabled()) {
+          // clear 會連這幾份認領一起刪，並在真的有刪到東西時記一行。
+          clear_spool("consent");
+          return;
+        }
+        result_t result {false, {}, "internal"};
+        {
+          std::lock_guard lock {g_upload_mutex};
+          try {
+            result = post_record(records[i]);
+          } catch (const std::exception &e) {
+            BOOST_LOG(warning) << "[VIPLE-LOGDROP] upload failed: internal (" << clip_log_text(e.what()) << ")";
+            result = {false, {}, "internal"};
+          } catch (...) {
+            result = {false, {}, "internal"};
+          }
+        }
+        if (result.ok && !result.code.empty()) {
+          remember_success(result.code);
+        }
+        finish_delivery(&files[i], records[i], result);
+      }
+    }
+
+    void kick_flush() {
+      try {
+        std::thread([]() {
+          try {
+            flush_spool();
+          } catch (const std::exception &e) {
+            BOOST_LOG(warning) << "[VIPLE-LOGDROP] retry failed attempt=0 next=0s reason=" << clip_log_text(e.what());
+          } catch (...) {
+            BOOST_LOG(warning) << "[VIPLE-LOGDROP] retry failed attempt=0 next=0s reason=internal";
+          }
+        }).detach();
+      } catch (const std::exception &e) {
+        BOOST_LOG(warning) << "[VIPLE-LOGDROP] retry failed attempt=0 next=0s reason=" << clip_log_text(e.what());
+      }
+    }
+
+    void start_retry_scheduler() {
+      std::call_once(g_retry_once, []() {
+        try {
+          std::thread([]() {
+            try {
+              if (!wait_or_shutdown(static_cast<int>(logdrop_policy::kRetryStartupDelayMs / 1000))) {
+                return;
+              }
+              flush_spool();
+              const int period = static_cast<int>(logdrop_policy::kRetryPeriodMs / 1000);
+              while (wait_or_shutdown(period)) {
+                flush_spool();
+              }
+            } catch (const std::exception &e) {
+              BOOST_LOG(warning) << "[VIPLE-LOGDROP] retry failed attempt=0 next=0s reason=" << clip_log_text(e.what());
+            } catch (...) {
+              BOOST_LOG(warning) << "[VIPLE-LOGDROP] retry failed attempt=0 next=0s reason=internal";
+            }
+          }).detach();
+        } catch (const std::exception &e) {
+          BOOST_LOG(warning) << "[VIPLE-LOGDROP] retry failed attempt=0 next=0s reason=" << clip_log_text(e.what());
+        }
+      });
+    }
+
+    std::vector<std::int64_t> load_crash_stamps() {
+      std::vector<std::int64_t> out;
+      std::ifstream in {config_dir() / "logdrop_crash_burst", std::ios::binary};
+      std::string line;
+      while (std::getline(in, line)) {
+        line = trim_line(std::move(line));
+        if (line.empty()) {
+          continue;
+        }
+        const auto value = logdrop_policy::parse_u64(line);
+        if (value >= 0) {
+          out.push_back(value);
+        }
+      }
+      return out;
+    }
+
+    void save_crash_stamps(const std::vector<std::int64_t> &stamps) {
+      const auto path = config_dir() / "logdrop_crash_burst";
+      std::error_code ec;
+      if (!path.parent_path().empty()) {
+        std::filesystem::create_directories(path.parent_path(), ec);
+      }
+      const auto tmp = path.parent_path() / "logdrop_crash_burst.tmp";
+      std::string body;
+      for (const auto stamp : stamps) {
+        body += std::to_string(stamp);
+        body.push_back('\n');
+      }
+      if (!write_all(tmp, body)) {
+        std::filesystem::remove(tmp, ec);
+        return;
+      }
+      std::filesystem::rename(tmp, path, ec);
+      if (ec) {
+        // Windows 的 rename 不會蓋掉舊檔。先拿掉再換名，中間當掉最多少一筆時戳，下次多送一次即時報告。
+        ec.clear();
+        std::filesystem::remove(path, ec);
+        ec.clear();
+        std::filesystem::rename(tmp, path, ec);
+        if (ec) {
+          std::filesystem::remove(tmp, ec);
+        }
+      }
+    }
+
+    enum class slot_decision {
+      send,
+      defer,
+      skip,
+    };
+
+    slot_decision reserve_slot(const std::string &trigger) {
+      if (trigger == "crash") {
+        // 時戳寫在磁碟：當掉會把行程重開，記憶體裡的次數沒有用。兩個行程同時寫可能少算一筆，最多多一次即時送出。
+        const auto now = wall_now_ms();
+        auto stamps = load_crash_stamps();
+        const int already = logdrop_policy::crashes_in_window(stamps, now);
+        const auto decision = logdrop_policy::admit_auto(trigger, now, 0, 0, 0, 1, already);
+        save_crash_stamps(logdrop_policy::note_crash(std::move(stamps), now));
+        if (decision.action == logdrop_policy::dispatch::defer) {
+          return slot_decision::defer;
+        }
+        return slot_decision::send;
+      }
+
+      using clock = std::chrono::steady_clock;
+      const auto now = clock::now();
+      const auto now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count();
+      std::lock_guard lock {g_throttle_mu};
+      std::erase_if(g_attempts, [&](const clock::time_point t) {
+        return now - t >= std::chrono::hours {24};
+      });
+      std::int64_t last_ms = 0;
+      const auto it = g_last_trigger.find(trigger);
+      if (it != g_last_trigger.end()) {
+        last_ms = std::chrono::duration_cast<std::chrono::milliseconds>(it->second.time_since_epoch()).count();
+      }
+      const auto gap_ms = std::chrono::duration_cast<std::chrono::milliseconds>(kTriggerGap).count();
+      const auto decision = logdrop_policy::admit_auto(trigger, now_ms, last_ms, gap_ms, static_cast<int>(g_attempts.size()), kMaxAutoPerDay, 0);
+      if (decision.action != logdrop_policy::dispatch::send_now) {
+        return slot_decision::skip;
+      }
+      g_attempts.push_back(now);
+      g_last_trigger[trigger] = now;
+      return slot_decision::send;
+    }
+
+    bool wait_or_shutdown(int seconds) {
+      for (int i = 0; i < seconds; ++i) {
+        if (g_shutdown.load()) {
+          return false;
+        }
+        std::this_thread::sleep_for(std::chrono::seconds {1});
+      }
+      return !g_shutdown.load();
+    }
+
+  }  // namespace
+
+  std::string redact(std::string_view text, const std::vector<std::string> &extra_secrets) {
+    return apply_secrets(redact_structural(text), extra_secrets);
+  }
+
+  result_t upload(const std::string &note, const std::string &trigger, bool prefer_previous) {
+    if (ENDPOINT.empty()) {
+      return {false, {}, "not_configured"};
+    }
+    try {
+      // 手動：先把遮完的本文寫進 spool 再送。另一條上傳佔著鎖時回 busy，檔留著給補送。
+      return deliver(make_record(note, trigger, prefer_previous), true);
     } catch (const std::exception &e) {
       BOOST_LOG(warning) << "[VIPLE-LOGDROP] upload failed: internal (" << clip_log_text(e.what()) << ")";
       return {false, {}, "internal"};
@@ -1727,14 +2467,22 @@ namespace logdrop {
       BOOST_LOG(warning) << "[VIPLE-LOGDROP] auto upload skipped: bad trigger";
       return;
     }
-    if (!reserve_slot(trigger)) {
+    const auto decision = reserve_slot(trigger);
+    if (decision == slot_decision::skip) {
       BOOST_LOG(info) << "[VIPLE-LOGDROP] auto upload skipped: throttle trigger=" << trigger;
+      // 這次不送，但之前失敗留在 spool 的，串流結束仍要補。
+      if (trigger == "session-end") {
+        kick_flush();
+      }
       return;
     }
     const bool prefer_previous = trigger == "crash";
-    const int delay = trigger == "session-end" ? kSessionEndDelaySec : 0;
+    const bool defer = decision == slot_decision::defer;
+    const bool kick = trigger == "session-end";
+    // crash 的 30 秒已在 startup_complete 等過。這裡再等會把當機迴圈的即時送出拖更晚。
+    const int delay = kick ? kSessionEndDelaySec : 0;
     try {
-      std::thread([trigger = std::move(trigger), prefer_previous, delay]() {
+      std::thread([trigger = std::move(trigger), prefer_previous, delay, defer]() {
         try {
           if (!wait_or_shutdown(delay)) {
             BOOST_LOG(info) << "[VIPLE-LOGDROP] auto upload cancelled: shutdown trigger=" << trigger;
@@ -1744,10 +2492,14 @@ namespace logdrop {
             BOOST_LOG(info) << "[VIPLE-LOGDROP] auto upload skipped: disabled trigger=" << trigger;
             return;
           }
-          const auto result = upload("", trigger, prefer_previous);
-          if (result.ok) {
-            remember_success(result.code);
+          if (defer) {
+            // 只進佇列。不要在這條路徑 POST，也不要立刻補送，否則當機迴圈的保險沒有用。
+            spool_only("", trigger, prefer_previous, "crash_burst");
+            return;
           }
+          // 自動上傳要等鎖，不能走手動的 try_lock；否則撞上補送會被當成 busy 而沒有即時送出。
+          // deliver 成功時已經 remember_success。
+          deliver(make_record("", trigger, prefer_previous), false);
         } catch (const std::exception &e) {
           BOOST_LOG(warning) << "[VIPLE-LOGDROP] auto upload failed: " << clip_log_text(e.what());
         } catch (...) {
@@ -1756,6 +2508,10 @@ namespace logdrop {
       }).detach();
     } catch (const std::exception &e) {
       BOOST_LOG(warning) << "[VIPLE-LOGDROP] auto upload failed: " << clip_log_text(e.what());
+    }
+    // trigger 已經移進上面的執行緒。kick 要在移動前先記住。
+    if (kick) {
+      kick_flush();
     }
   }
 
@@ -1774,16 +2530,21 @@ namespace logdrop {
     if (!known_mode(mode)) {
       return false;
     }
-    // 檔案與記憶體一起改。只鎖模式，不跟上傳鎖互相等。
-    std::lock_guard lock {g_mode_mu};
-    if (!write_mode_file(mode)) {
-      BOOST_LOG(warning) << "[VIPLE-LOGDROP] could not store log_upload";
-      return false;
+    {
+      // 檔案與記憶體一起改。先放開這把鎖再清 spool：補送持有 spool 鎖時會來讀模式，反過來等會鎖死。
+      std::lock_guard lock {g_mode_mu};
+      if (!write_mode_file(mode)) {
+        BOOST_LOG(warning) << "[VIPLE-LOGDROP] could not store log_upload";
+        return false;
+      }
+      g_mode = std::string {mode};
+      g_mode_loaded = true;
+      config::sunshine.log_upload = g_mode;
+      BOOST_LOG(info) << "[VIPLE-LOGDROP] log_upload=" << g_mode;
     }
-    g_mode = std::string {mode};
-    g_mode_loaded = true;
-    config::sunshine.log_upload = g_mode;
-    BOOST_LOG(info) << "[VIPLE-LOGDROP] log_upload=" << g_mode;
+    if (mode != "enabled") {
+      clear_spool("consent");
+    }
     return true;
   }
 
@@ -1802,6 +2563,17 @@ namespace logdrop {
   }
 
   void startup_complete() {
+    // 上次是正常結束也要補送。網址是編譯期空的就不動 spool，也不要因為這樣把舊檔刪掉。
+    if (!ENDPOINT.empty()) {
+      if (!auto_enabled()) {
+        clear_spool("consent");
+      } else {
+        // 同步收回：排程執行緒要等 60 秒，這之前當機報告可能已經在認領。自己的 pid 若出現，是上次的行程把 pid 用過了。
+        std::lock_guard lock {g_spool_mu};
+        reclaim_locked(true);
+      }
+      start_retry_scheduler();
+    }
     if (!g_unclean.load()) {
       return;
     }

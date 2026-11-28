@@ -263,6 +263,7 @@ public class PcView extends Activity implements AdapterFragmentCallbacks {
         // §LOGDROP：沒有 Application 子類別。這是啟動入口，行程裡只裝一次，並鏈回原本的 handler。
         // 標記檔是上一個行程留下的；現在的 logcat 不是當機那次。
         LogDrop.installCrashHandler(this);
+        LogDrop.onProcessStart(this);
         String crashReport = LogDrop.consumeCrashReport(this);
         if (crashReport != null) {
             LogDrop.autoUploadAsync(getApplicationContext(), LogDrop.sourceFor(this), "crash", crashReport);

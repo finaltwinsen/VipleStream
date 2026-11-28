@@ -33,7 +33,8 @@ namespace logdrop {
   // 網址空著或使用者還沒同意，就不要在背景送。
   bool auto_enabled();
 
-  // 沒開、或同一種 trigger 太密、或今天已送滿，直接返回。真正送出在別的執行緒，呼叫端不要等。
+  // 沒開、或一般報告太密、或今天的一般報告已送滿，直接返回。trigger=crash 不受這兩個限制。
+  // 真正送出在別的執行緒，呼叫端不要等。送失敗會留在 logdrop_spool，下次啟動再補。
   void auto_upload_async(std::string trigger);
 
   struct status_t {
