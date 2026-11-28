@@ -801,7 +801,12 @@ void StreamCommandLineParser::parse(const QStringList &args, StreamingPreference
     parser.addToggleOption("vr-synth", "PCVR with --vr-half-rate: show a motion-extrapolated frame on the display refreshes that have no new stream frame");
     parser.addChoiceOption("vr-game-mv", "PCVR with --vr-synth: use the game's own motion vectors and depth for the extrapolated frame when the host "
                            "sends them (they are more accurate than the image block search); any failure falls back to the block search. "
-                           "auto = ask only while frame synthesis is on (this run only, the saved setting is not changed)",
+                           "auto = ask only while frame synthesis is on (this run only, the saved setting is not changed); "
+                           "nodepth = use the game's motion vectors but not its depth for object edges (A/B against M-MV3)",
+                           {"auto", "off", "nodepth"});
+    parser.addChoiceOption("vr-game-mv-hold", "(dev) PCVR with --vr-synth and --vr-game-mv: continue extrapolating re-sent game frames with the last "
+                           "adopted game motion vectors when the game runs slower than the stream (default auto = on; off = disable for A/B; "
+                           "this run only, the saved setting is not changed)",
                            {"auto", "off"});
     parser.addValueOption("vr-foveation", "PCVR: foveated encoding - pixel density straight ahead as a percentage of uniform sampling "
                           "(100 = off, up to 250; the edges get fewer pixels, the stream size stays the same)");
@@ -1349,7 +1354,12 @@ void StreamCommandLineParser::parse(const QStringList &args, StreamingPreference
     preferences->vrSynth = parser.getToggleOptionValue("vr-synth", preferences->vrSynth);
     if (parser.isSet("vr-game-mv")) {
         // §VR-GAME-MV：只覆寫這一次（不寫入設定檔）
-        preferences->vrGameMv = parser.getChoiceOptionValue("vr-game-mv").compare("off", Qt::CaseInsensitive) == 0 ? 0 : 1;
+        const QString gm = parser.getChoiceOptionValue("vr-game-mv");
+        preferences->vrGameMv = gm.compare("off", Qt::CaseInsensitive) == 0 ? 0 : (gm.compare("nodepth", Qt::CaseInsensitive) == 0 ? 2 : 1);
+    }
+    if (parser.isSet("vr-game-mv-hold")) {
+        // §VR-GAMEMV-HOLD（dev）：只覆寫這一次（不寫入設定檔）
+        preferences->vrGameMvHold = parser.getChoiceOptionValue("vr-game-mv-hold").compare("off", Qt::CaseInsensitive) != 0;
     }
     if (parser.isSet("vr-foveation")) {
         bool ok = false;

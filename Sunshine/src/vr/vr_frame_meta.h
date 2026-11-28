@@ -33,8 +33,10 @@ namespace video {
     uint16_t grid_w = 0;  // 雙眼並排、實際傳送的網格總寬（codec v2：1/16）
     uint16_t grid_h = 0;  // 實際傳送的網格高度
     uint8_t k_step = 1;  // 跨越的遊戲幀數 K_step（1..4）
+    uint16_t gain_q10 = 0;  // §VR-GAME-MV-GAIN：乘在位移上的倍數 ×1024（0＝未知）；送給頭盔（HUD 保護的比對要用）
     uint8_t flags = 0;  // 壓縮流 flags（b0: hasDepth, b1: reset, b2: headRotSubtracted）
     uint32_t desc_flags = 0;  // vrmv_desc_t.flags（VRMV_F_*）
+    bool repeat_marker = false;  // §VR-GAMEMV-HOLD：這一張是重送的舊遊戲幀（already_used），送 12 B 標頭標記
   };
 
   /**

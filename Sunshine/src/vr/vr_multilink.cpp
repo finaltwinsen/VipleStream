@@ -1428,7 +1428,7 @@ namespace vr::multilink {
     return sent;
   }
 
-  int hub_t::send_mv(uint32_t videoFrameIndex, uint8_t frameStep, std::string_view stream) {
+  int hub_t::send_mv(uint32_t videoFrameIndex, uint8_t frameStep, uint16_t gainQ10, std::string_view stream) {
     auto &m = *impl_;
     if (m.stop.load(std::memory_order_relaxed) || !(m.features.load(std::memory_order_relaxed) & VIPLE_VR_LINK_F_GAME_MV) ||
         stream.empty()) {
@@ -1477,7 +1477,7 @@ namespace vr::multilink {
       chdr.frameStep = frameStep;
       chdr.flags = stream_flags;
       chdr.chunkLen = (uint16_t) chunk_len;
-      chdr.reserved = 0;
+      chdr.gainQ10 = gainQ10;
 
       std::memcpy(plain.data(), &chdr, sizeof(chdr));
       std::memcpy(plain.data() + sizeof(chdr), stream.data() + off, chunk_len);

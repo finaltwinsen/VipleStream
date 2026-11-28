@@ -745,7 +745,8 @@ typedef struct _VIPLE_VR_MV_CHUNK_HDR {
     uint8_t  frameStep;       // 跨越的遊戲幀數 K_step（1..4）
     uint8_t  flags;           // 保留／壓縮流旗標
     uint16_t chunkLen;        // 本分片夾帶的壓縮資料長度（1 .. VIPLE_VR_MV_CHUNK_MAX）
-    uint16_t reserved;        // 保留 0
+    uint16_t gainQ10;         // §VR-GAME-MV-GAIN（2.0.325）：server 乘在位移上的倍數 ×1024（串流幀週期／遊戲幀週期）；
+                              // 0＝未知（2.0.324 以前的 server 送 0；舊 client 不看這一欄）。原 reserved
 } VIPLE_VR_MV_CHUNK_HDR;     // 16 B
 
 #pragma pack(pop)

@@ -9,12 +9,24 @@
 # ============================================================================
 
 cmake_minimum_required(VERSION 3.20)
-project(viple_uevr_mv_plugin VERSION 0.1.0 LANGUAGES CXX)
+project(viple_uevr_mv_plugin VERSION 0.1.0 LANGUAGES C CXX)
 
 # third_party/uevr/API.hpp 使用了 C++20 consteval，因此必須啟用 C++20
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
+
+# 強制 FetchContent 的第三方庫（MinHook）以靜態連結方式建置
+set(BUILD_SHARED_LIBS OFF CACHE BOOL "Build static libraries for dependencies" FORCE)
+
+include(FetchContent)
+FetchContent_Declare(
+    minhook
+    GIT_REPOSITORY https://github.com/TsudaKageyu/minhook.git
+    GIT_TAG        v1.3.4
+    GIT_SHALLOW    TRUE
+)
+FetchContent_MakeAvailable(minhook)
 
 add_library(viple_uevr_mv_plugin SHARED
     plugin_main.cpp
@@ -75,4 +87,65 @@ add_custom_command(TARGET viple_uevr_mv_plugin POST_BUILD
         "${CMAKE_CURRENT_SOURCE_DIR}/cs_downsample_mv_8x8.hlsl"
         "${CMAKE_BINARY_DIR}/cs_downsample_mv_8x8.hlsl"
     COMMENT "Copying cs_downsample_mv_8x8.hlsl to output directory"
+)
+
+# ============================================================================
+# 第二個建置目標：viple_mv_native（原生 VR + D3D11 遊戲用，輸出為 native/version.dll）
+# ============================================================================
+set(VIPLE_MV_NATIVE_OUT_DIR "${CMAKE_BINARY_DIR}/native")
+
+add_library(viple_mv_native SHARED
+    native_d3d11_main.cpp
+    ngx_minimal.h
+    cs_downsample_mv_8x8.hlsl
+)
+
+target_include_directories(viple_mv_native PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../src/vr"
+)
+
+target_compile_definitions(viple_mv_native PRIVATE
+    WIN32_LEAN_AND_MEAN
+    NOMINMAX
+    UNICODE
+    _UNICODE
+)
+
+if(MSVC)
+    target_compile_options(viple_mv_native PRIVATE
+        /utf-8
+        /EHsc
+        /W4
+        /O2
+        /Gy
+        /Zc:inline
+    )
+endif()
+
+target_link_libraries(viple_mv_native PRIVATE
+    minhook
+    d3d11
+    dxgi
+    d3dcompiler
+    advapi32
+)
+
+set_target_properties(viple_mv_native PROPERTIES
+    OUTPUT_NAME "version"
+    PREFIX ""
+    RUNTIME_OUTPUT_DIRECTORY "${VIPLE_MV_NATIVE_OUT_DIR}"
+    LIBRARY_OUTPUT_DIRECTORY "${VIPLE_MV_NATIVE_OUT_DIR}"
+    ARCHIVE_OUTPUT_DIRECTORY "${VIPLE_MV_NATIVE_OUT_DIR}"
+    RUNTIME_OUTPUT_DIRECTORY_RELEASE "${VIPLE_MV_NATIVE_OUT_DIR}"
+    LIBRARY_OUTPUT_DIRECTORY_RELEASE "${VIPLE_MV_NATIVE_OUT_DIR}"
+    ARCHIVE_OUTPUT_DIRECTORY_RELEASE "${VIPLE_MV_NATIVE_OUT_DIR}"
+)
+
+add_custom_command(TARGET viple_mv_native POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${VIPLE_MV_NATIVE_OUT_DIR}"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        "${CMAKE_CURRENT_SOURCE_DIR}/cs_downsample_mv_8x8.hlsl"
+        "${VIPLE_MV_NATIVE_OUT_DIR}/cs_downsample_mv_8x8.hlsl"
+    COMMENT "Copying cs_downsample_mv_8x8.hlsl to native output directory"
 )

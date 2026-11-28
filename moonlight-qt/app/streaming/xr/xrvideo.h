@@ -83,6 +83,10 @@ public:
         // §VR-GAME-MV（M-MV2）：合成那一格改用遊戲自己的動態向量與深度（host 有送時），拿不到或不可信就
         // 原封不動退回 synthFlow 的區塊比對。只在 synth 開著時有意義；關著時整條路徑（含 ring 查詢）都不執行
         bool gameMv = false;
+        // §VR-GAME-MV（M-MV3）：外部 MV 帶深度時，物體邊緣用深度決定跟前景還是背景走（false＝M-MV2 的位移大小判斷）
+        bool gameMvDepth = true;
+        // §VR-GAMEMV-HOLD：重送的舊遊戲幀沿用上一筆外部遊戲 MV 續推（--vr-game-mv-hold off 關掉，A/B 用）
+        bool gameMvHold = true;
         // §VR-LDIAG（dev，--vr-test-jitter）：畫每一張串流影像之前照這個字串延後（xrlatch::Jitter 的格式），空字串＝不注入
         QString testJitter;
         // §VR-LATCH-RELATCH：xrReleaseSwapchainImage 與發布放進同一段 queue 鎖。frame thread 在 queue 鎖內看到
@@ -356,7 +360,8 @@ private:
     // useCache：DRM_PRIME 走 dmabuf 匯入快取（只有影像 render thread 可以用）
     bool mapFrame(const AVFrame* frame, pl_frame* out, pl_tex* texSet, bool useCache);
     bool renderSynth(pl_frame* mapped, const pl_frame* targetProto, pl_tex swTex, int fw, int fh,
-                     bool hasMeta, const VIPLE_VR_FRAME_META& meta, int64_t pts, bool* synthOk, VIPLE_VR_FRAME_META* synthMeta);
+                     bool hasMeta, const VIPLE_VR_FRAME_META& meta, int64_t pts, bool* synthOk,
+                     VIPLE_VR_FRAME_META* synthMeta, int holdN = 0);
     // mboxUs＝這一幀在 mailbox 裡等了多久（只進統計）
     bool renderNewFrame(AVFrame* frame, uint32_t mboxUs, bool immersive);
     void bufferMaybeLog();  // §VR-BUFFER
@@ -392,7 +397,8 @@ private:
     void extMvTryLookup();
     // 把 m_CurExtMv 上傳成貼圖、跑 kExtFlowBody 寫進 m_Flow。d＝q_prev⁻¹·q_cur（synthPair 算好的）；
     // 失敗時 *fail 帶回是上傳還是 shader（統計用）
-    bool extFlowToTexture(const float d[4], const float fv[4], float fvCyR, float fvU0, vrgamemv::Fallback* fail);
+    // devRerun（dev 連續傾印的同幀 A/B）：0＝正常；1＝同一份 MV 再跑一次、不看深度；2＝再跑一次、照設定（還原 m_Flow）。重跑不記統計
+    bool extFlowToTexture(const float d[4], const float fv[4], float fvCyR, float fvU0, vrgamemv::Fallback* fail, int devRerun = 0);
     bool ensureFull(int fw, int fh);
     // fv＝(a, cxL, cxR, cyL)（shader 的 vec4 vs_fv）、*cyR＝右眼的垂直中心（shader 的 float vs_cyr）
     void loadFoveation(float fv[4], float* cyR, float* u0) const;
@@ -429,6 +435,7 @@ private:
     pl_tex m_Small[2] = {};          // 1/8 尺寸，這一張與上一張（輪流）
     pl_tex m_Flow = nullptr;         // 1/8 尺寸的位移場（UV 單位）
     // §VR-GAME-MV（M-MV2，都只在影像 render thread 用）
+    pl_tex m_ExtMvDummy[2] = {nullptr, nullptr};  // F6 關著時 vs_cur／vs_prev 的佔位（一個 pass 綁的物件要兩兩不同）
     pl_tex m_ExtMvTex = nullptr;    // gridW×gridH RGBA16F：x/y＝SBS UV 位移、z＝正規化逆深度、w＝1
     std::shared_ptr<const vrgamemv::Frame> m_CurExtMv;  // 這一張查到的外部 MV（renderNewFrame 查一次，這一張用完就換）
     uint32_t m_ExtMvFrameIndex = 0;       // 這一張的 videoFrameIndex
@@ -441,6 +448,14 @@ private:
     bool m_ExtMvFailed = false;           // 上傳或 shader 失敗過：這個 session 不再試
     bool m_FlowExternal = false;
     bool m_ExtHudGuard = false;           // F6 HUD 保護這一張開不開（synthFlowForFrame 設，extFlowToTexture 用）          // 這一張的 m_Flow 是外部遊戲 MV 寫的（dump 的 log 用）
+    // §VR-GAMEMV-HOLD：重送的舊遊戲幀沿用上一筆外部遊戲 MV 續推（都在影像 render thread 用）
+    bool m_CurIsRepeat = false;           // 這一張收到的是重送標記（m_CurExtMv 清成空）
+    bool m_LastExtMvValid = false;        // m_Flow 裡仍是上一張新遊戲幀已採用的外部 MV（未被區塊比對覆寫）
+    float m_LastExtMvGain = 0.0f;         // 上一筆已採用外部 MV 的 gain（串流週期／遊戲週期）
+    float m_LastExtMvRot[4] = {0.0f, 0.0f, 0.0f, 1.0f};  // 上一張已採用外部 MV 的新遊戲幀 renderRot
+    int m_ExtMvHoldCount = 0;             // 目前連續續推張數 n（1..2）
+    uint32_t m_LastExtMvChainIndex = 0;   // §VR-GAMEMV-HOLD：上一張「新遊戲幀或續推幀」的 videoFrameIndex（續推必須緊接著它）
+    bool m_LoggedExtMvHold = false;       // 第一次續推時印一行 [VIPLE-VR-GAMEMV] hold: ...
     pl_tex m_Mid[2] = {};            // 1/16 尺寸（位移估計的粗層），這一張與上一張
     pl_tex m_FlowC = nullptr;        // 1/16 尺寸的位移場（粗層的結果，給 1/8 那一層當起點）
     int m_SmallCur = 0;
@@ -630,5 +645,29 @@ private:
     uint64_t m_ProjSemValue = 0;
     uint64_t m_ImmFrames = 0;          // frame thread：畫過幾格全景（dev 讀回用）
     int m_DumpsDone = 0;               // dev：已經存了幾組
+    // §VR-GAME-MV（dev，連續傾印）：帶 --xr-dump-frame <路徑> 時，<路徑>.burst 這個檔一出現（內容是張數）就從下一張起
+    // 連續存「真幀＋合成那一格」的左眼（縮成一半），附加到 <路徑>-burst.raw，每張一行記在 <路徑>-burst.txt。
+    // 給補幀前後的對照影片用；讀回會讓這幾秒的節拍變慢，不能拿來量時序。
+    int m_BurstLeft = 0;
+    int m_BurstDone = 0;
+    uint64_t m_BurstNextCheck = 0;
+    void burstWrite(pl_tex tex, bool external, int64_t pts, bool single, bool abExtra = false, bool hold = false);
+    pl_tex m_FlowU = nullptr;             // §SYNTH-FOV-FOLD：m_Flow 換成均勻空間單位（renderSynth 的合成讀這張）
+    // dev 快速連續傾印（burstFlush）：每張的左眼小圖先留在 GPU，錄滿再一次讀回
+    struct BurstRec { int tex; int kind; int64_t pts; };
+    std::vector<pl_tex> m_BurstRing;
+    std::vector<BurstRec> m_BurstRecs;
+    int m_BurstCapLeft = 0;
+    bool m_BurstFlush = false;
+    bool m_BurstEyeOnly = false;
+    int m_BurstKindOverride = -1;         // burstFlush 寫種類 6（續推幀的未續推版）時用
+    void burstCheckFlag(bool fast);
+    void burstFlush();
+    pl_tex m_BurstAbTex = nullptr;       // 同幀 A/B：同一份遊戲 MV 不看深度合成的那一張（只有連續傾印時才建）
+    bool m_BurstAbReady = false;          // 這一張的 m_BurstAbTex 有畫好（renderSynth 設、呼叫端寫完清掉）
+    float m_DbgMv[6] = {};                // dev：傾印那一張的 MV 平均／頭轉扣除量／倍數（extFlowToTexture 存、傾印時印）
+    uint32_t m_DbgPoseSame = 0, m_DbgPoseN = 0;
+    int64_t m_DbgPrevPts = 0;             // dev：合成時上一張的 pts（renderSynth 在更新 m_PrevPts 之前存）
+    float m_LastExtD[4] = {};             // 這一張外部 MV 用的 d（synthFlowForFrame 存，A/B 重跑用）
     static constexpr int kSynthDumpPairs = 6;  // 補幀開著時 --xr-dump-frame 一共存幾組（每 480 張一組）
 };

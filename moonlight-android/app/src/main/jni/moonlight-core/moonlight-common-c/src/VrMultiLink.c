@@ -294,6 +294,7 @@ typedef struct _VRML_MV_SLOT {
     uint32_t totalLen;
     uint8_t step;
     uint8_t chunkTotal;
+    uint16_t gainQ10;               // §VR-GAME-MV-GAIN：分片頭帶的換算倍數（0＝未知）
     uint64_t mask;                  // bit i＝第 i 塊已收到（chunkTotal ≤ 64）
     uint8_t data[VRML_MV_BUF_MAX];  // 第 i 塊放在 i * VIPLE_VR_MV_CHUNK_MAX：湊齊後整段就是壓縮流
 } VRML_MV_SLOT;
@@ -2195,6 +2196,7 @@ static bool mvHandle(const VRML_LINK* L, const char* buffer, int len) {
         s->chunkTotal = ch.chunkTotal;
         s->totalLen = ch.totalLen;
         s->step = ch.frameStep;
+        s->gainQ10 = ch.gainQ10;
     }
     else if (s->chunkTotal != ch.chunkTotal || s->totalLen != ch.totalLen || s->step != ch.frameStep) {
         // 同一幀的兩塊描述不同：整幀不可信，丟掉（之後的塊會重新開一格）
@@ -2217,6 +2219,7 @@ static bool mvHandle(const VRML_LINK* L, const char* buffer, int len) {
     if ((s->mask & full) == full) {
         const uint32_t frame = s->frame;
         const uint8_t step = s->step;
+        const uint16_t gainQ10 = s->gainQ10;
         const uint32_t total = s->totalLen;
         uint8_t* data = s->data;
 
@@ -2224,7 +2227,7 @@ static bool mvHandle(const VRML_LINK* L, const char* buffer, int len) {
         mvMarkDelivered(frame);
         mvDropStale();
         mvFrames++;
-        sink(frame, step, data, total, sinkCtx);  // 在接收執行緒呼叫：sink 要快，app 自己丟到別的執行緒
+        sink(frame, step, gainQ10, data, total, sinkCtx);  // 在接收執行緒呼叫：sink 要快，app 自己丟到別的執行緒
     }
     return true;
 }

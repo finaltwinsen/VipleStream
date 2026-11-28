@@ -127,7 +127,7 @@ namespace vr::multilink {
      *        非阻塞送到每條可用連線的影像 socket（連線篩選同 send_s2c）。超過 64 塊整幀不送。
      * @return 成功送出的資料報總數（所有連線合計；0＝未協商 F_GAME_MV、超過 64 塊或無可用連線）
      */
-    int send_mv(uint32_t videoFrameIndex, uint8_t frameStep, std::string_view stream);
+    int send_mv(uint32_t videoFrameIndex, uint8_t frameStep, uint16_t gainQ10, std::string_view stream);
 
     /// §VR-GAME-MV：記錄一次影像廣播執行緒等待 MV 壓縮工作逾時（wait_ready 失敗或結果為空）
     void note_mv_not_ready();

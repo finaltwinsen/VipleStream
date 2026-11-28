@@ -66,6 +66,7 @@ extern "C" {
 #include "vr/vr_abr_fast.h"
 #include "vr/vr_fec_spread.h"
 #include "vr/vr_game_mv_job.h"
+#include "vr/vr_mv_codec.h"
 #include "vr/vr_predict.h"
 #include "vr/vr_session.h"
 #ifdef _WIN32
@@ -6993,11 +6994,21 @@ namespace stream {
               vr_links->send_mv(
                 (uint32_t) packet->frame_index(),
                 packet->vr_meta.game_mv_meta.k_step,
+                packet->vr_meta.game_mv_meta.gain_q10,
                 std::string_view {(const char *) comp.data(), comp.size()}
               );
             } else {
               vr_links->note_mv_not_ready();
             }
+          } else if (packet->vr_meta.game_mv_meta.repeat_marker) {
+            // §VR-GAMEMV-HOLD：重送的舊遊戲幀，送 12 B codec 標頭標記（無資料）
+            const auto marker = vr::mv_codec::make_repeat_marker();
+            vr_links->send_mv(
+              (uint32_t) packet->frame_index(),
+              1,
+              packet->vr_meta.game_mv_meta.gain_q10,
+              std::string_view {reinterpret_cast<const char *>(marker.data()), marker.size()}
+            );
           }
           vr_links->maybe_log_mv_tx();
         }

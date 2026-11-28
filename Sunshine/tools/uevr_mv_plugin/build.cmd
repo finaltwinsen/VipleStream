@@ -75,22 +75,34 @@ if errorlevel 1 (
     exit /b 1
 )
 
-echo [INFO] Building viple_uevr_mv_plugin.dll (x64 Release)...
-cmake --build "%BUILD_DIR%" --config Release
+echo [INFO] Building viple_uevr_mv_plugin.dll and viple_mv_native (version.dll) (x64 Release)...
+cmake --build "%BUILD_DIR%" --config Release --target viple_uevr_mv_plugin viple_mv_native
 if errorlevel 1 (
     echo [ERROR] Build failed.
     exit /b 1
 )
 
-rem CMakeLists 把產出放在 build 目錄：複製到 OUT_DIR
+rem CMakeLists 把產出放在 build 目錄：複製到 OUT_DIR 與 OUT_DIR\native
 copy /Y "%BUILD_DIR%\viple_uevr_mv_plugin.dll" "%OUT_DIR%\" >nul
 if exist "%BUILD_DIR%\viple_uevr_mv_plugin.pdb" copy /Y "%BUILD_DIR%\viple_uevr_mv_plugin.pdb" "%OUT_DIR%\" >nul
 copy /Y "%PLUGIN_DIR%\cs_downsample_mv_8x8.hlsl" "%OUT_DIR%\cs_downsample_mv_8x8.hlsl" >nul
+
+set "NATIVE_OUT_DIR=%OUT_DIR%\native"
+if not exist "%NATIVE_OUT_DIR%" mkdir "%NATIVE_OUT_DIR%"
+copy /Y "%BUILD_DIR%\native\version.dll" "%NATIVE_OUT_DIR%\" >nul
+if exist "%BUILD_DIR%\native\version.pdb" copy /Y "%BUILD_DIR%\native\version.pdb" "%NATIVE_OUT_DIR%\" >nul
+copy /Y "%PLUGIN_DIR%\cs_downsample_mv_8x8.hlsl" "%NATIVE_OUT_DIR%\cs_downsample_mv_8x8.hlsl" >nul
 
 if not exist "%OUT_DIR%\viple_uevr_mv_plugin.dll" (
     echo [ERROR] Expected output DLL not found at "%OUT_DIR%\viple_uevr_mv_plugin.dll"
     exit /b 1
 )
 
+if not exist "%NATIVE_OUT_DIR%\version.dll" (
+    echo [ERROR] Expected native output DLL not found at "%NATIVE_OUT_DIR%\version.dll"
+    exit /b 1
+)
+
 echo [SUCCESS] Built "%OUT_DIR%\viple_uevr_mv_plugin.dll"
+echo [SUCCESS] Built "%NATIVE_OUT_DIR%\version.dll"
 exit /b 0

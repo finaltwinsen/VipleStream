@@ -11,6 +11,7 @@
 | 檔案 | 說明 |
 |---|---|
 | `plugin_main.cpp` | UEVR 外掛主體：NGX D3D12 攔截、分眼判定、Compute Shader 派發、資源狀態還原、M-MV1 Named Pipe 連線與 LocalSystem 身分驗證、D3D12 Readback 環狀緩衝 + Fence + Publish 執行緒 SHM 發布、延遲注入（`viple_mv_delay.txt`）、每 600 幀 `[VIPLE-GAME-MV]` 與 `[VIPLE-GAME-MV-IPC]` 統計日誌、M-MV0 非同步磁碟傾印 |
+| `native_d3d11_main.cpp` | 原生 VR＋D3D11 遊戲外掛主體（不經 UEVR，給 ACC 等原生 SteamVR＋DLSS 遊戲使用）：編譯為 `version.dll` 系統代理、透過 `LdrRegisterDllNotification` 與 MinHook 單層攔截內層 `_nvngx.dll` 的 `NVSDK_NGX_D3D11_*` 入口、支援晚載入 Handle 補登錄、依尺寸配對與 `Subrect.Base.X` 分眼並排除桌面鏡像 Handle、D3D11 Immediate Context 狀態保存還原（含解綁 OM DSV）、4 槽 Staging 貼圖＋`ID3D11Fence` 非阻塞讀回、M-MV1 SHM 發布、非同步背景佇列日誌 `viple_mv_native.log` 與 M-MV0 磁碟傾印 |
 | `ngx_minimal.h` | 依 NVIDIA 官方 DLSS SDK（MIT）自寫的最小介面宣告（含 `NVSDK_NGX_Parameter` 虛擬函式表與公開參數名稱） |
 | `cs_downsample_mv_8x8.hlsl` | D3D12 `8×8 → 1` 前景優先池化降採樣 Compute Shader（同時內嵌於 DLL 作為備援，支援部署同目錄 `.hlsl` 熱修改） |
 | `check_mv8.py` | 離線驗證腳本：讀取連續兩幀傾印，以 `mv8` 反向 Warp 重建上一幀，驗證 PSNR 增益、X/Y 方向與跨眼污染 |
@@ -28,12 +29,18 @@
    Sunshine\tools\uevr_mv_plugin\build.cmd
    ```
 3. 建置完成後，x64 Release 產物位於：
-   - `<repo_root>\temp\uevr_mv_plugin\viple_uevr_mv_plugin.dll`
-   - `<repo_root>\temp\uevr_mv_plugin\cs_downsample_mv_8x8.hlsl`
+   - **UEVR D3D12 版**：
+     - `<repo_root>\temp\uevr_mv_plugin\viple_uevr_mv_plugin.dll`
+     - `<repo_root>\temp\uevr_mv_plugin\cs_downsample_mv_8x8.hlsl`
+   - **原生 VR＋D3D11 版（`viple_mv_native`）**：
+     - `<repo_root>\temp\uevr_mv_plugin\native\version.dll`
+     - `<repo_root>\temp\uevr_mv_plugin\native\cs_downsample_mv_8x8.hlsl`
 
 ---
 
 ## 3. 安裝方式
+
+### 3.1 UEVR D3D12 版（如 Palworld）
 
 將建置產出的 `viple_uevr_mv_plugin.dll`（建議連同 `cs_downsample_mv_8x8.hlsl` 一併複製）放入 UEVR 的 `plugins` 資料夾：
 
@@ -41,6 +48,22 @@
 - **或單一遊戲設定目錄**：`%APPDATA%\UnrealVRMod\<GameExecutableName>\plugins\`
 
 啟動遊戲並注入 UEVR（確認遊戲開啟 D3D12 與 DLSS Super Resolution）後，可在 UEVR 的 `log.txt` 中看到 `[VIPLE-GAME-MV]` 與 `[VIPLE-GAME-MV-IPC]` 標籤的初始化、攔截成功、Named Pipe 握手連線與每 600 幀的統計訊息。
+
+### 3.2 原生 VR＋D3D11 版（`native/version.dll`，不經 UEVR，如 ACC）
+
+針對原生支援 SteamVR 與 DLSS 的 D3D11 遊戲（如 Assetto Corsa Competizione，UE4.26）：
+
+1. 將 `<repo_root>\temp\uevr_mv_plugin\native\version.dll` 與 `cs_downsample_mv_8x8.hlsl` 複製到遊戲的 Win64 執行檔目錄（以 ACC 為例為 `AC2\Binaries\Win64\`）：
+   ```cmd
+   copy /Y temp\uevr_mv_plugin\native\version.dll "<SteamApps>\common\Assetto Corsa Competizione\AC2\Binaries\Win64\"
+   copy /Y temp\uevr_mv_plugin\native\cs_downsample_mv_8x8.hlsl "<SteamApps>\common\Assetto Corsa Competizione\AC2\Binaries\Win64\"
+   ```
+2. 以 SteamVR 模式啟動遊戲並在遊戲影像設定中開啟 **DLSS**。
+3. 外掛會透過 `version.dll` 代理自動轉發系統 `C:\Windows\System32\version.dll` 的 17 個匯出，並透過 `LdrRegisterDllNotification` 單層攔截內層 `_nvngx.dll` 的 `NVSDK_NGX_D3D11_CreateFeature / ReleaseFeature / EvaluateFeature`：
+   - 自動識別並配對雙眼 VR Handle（依相同建立尺寸配對與 `DLSS.Input.Color/Depth.Subrect.Base.X > 0` 判定右眼），自動排除非眼睛的桌面鏡像 Handle（如 `1281x801 → 1920x1200`）。
+   - 於右眼 `EvaluateFeature` 完成降採樣 Compute 派發後立即結算遊戲幀、執行 `CopyResource` 至 4 槽 Staging 貼圖環、`ID3D11DeviceContext4::Signal` + `Flush`、記下 `game_present_qpc` 並交由背景 Publish 執行緒寫入 SHM。
+   - 日誌由背景佇列執行緒非同步寫入遊戲執行檔同目錄下的 **`viple_mv_native.log`**（不在算圖執行緒上同步 Flush），沿用 `[VIPLE-GAME-MV]` 與 `[VIPLE-GAME-MV-IPC]` 標籤及每 600 遊戲幀統計格式（額外附加池化後 1/8 逆深度 `depth_invZ=(min, mean, max, valid, nz)` 供校正 `depth_ref`）。
+   - 傾印觸發檔 `viple_mv_dump.txt` 與延遲注入檔 `viple_mv_delay.txt` 同樣放置於 `version.dll` 所在目錄，傾印輸出至同目錄 `dump\`，可直接用 `check_mv8.py` 驗證。
 
 ---
 

@@ -89,6 +89,10 @@ bool throttledFailShouldLog(ThrottledFailLog& t)
 // 中斷、RESET、網格或 frameStep 改變之後重新起算；之前一律走原本的 synthFlow。
 constexpr uint32_t kExtMvWarmup = 30;
 constexpr uint64_t kExtMvGapMs = 200;  // 這麼久沒有任何一張帶外部 MV 才算中斷
+// §VR-GAMEMV-HOLD：重送的舊遊戲幀沿用上一筆外部遊戲 MV 續推的門檻
+constexpr int kExtMvHoldMax = 2;              // 最多連續續推 2 張（n=1: k0=1, k1=1.5；n=2: k0=2, k1=2.5）
+constexpr float kExtMvHoldMaxGain = 0.8f;     // 只在遊戲比串流慢（0 < gain < 0.8）時續推
+constexpr float kExtMvHoldMinCosHalf = 0.9981f;  // 距上一張新遊戲幀的累積轉角 < 約 7°（cos(3.5°) ≈ 0.99813）
 
 template <typename T>
 T xrS(XrStructureType type)
@@ -358,6 +362,11 @@ void XrVideo::destroy(bool gpuWedged)
     }
     // §REVIEW-1104：補幀幀間隔基準改成成員，拆掉時歸零，下一場才不會沿用上一場的幀率
     m_NominalDelta = 0;
+    m_CurIsRepeat = false;
+    m_LastExtMvValid = false;
+    m_LastExtMvGain = 0.0f;
+    m_ExtMvHoldCount = 0;
+    m_LoggedExtMvHold = false;
     if (gpuWedged) {
         // 所有 libplacebo 釋放都會等 GPU：只收掉 XR swapchain handle 與沒被 GPU 參照的 mailbox 幀，其餘洩漏
         SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
@@ -437,6 +446,17 @@ void XrVideo::destroy(bool gpuWedged)
         pl_tex_destroy(m_Vulkan->gpu, &m_Mid[1]);
         pl_tex_destroy(m_Vulkan->gpu, &m_FlowC);
         pl_tex_destroy(m_Vulkan->gpu, &m_ExtMvTex);  // §VR-GAME-MV
+        pl_tex_destroy(m_Vulkan->gpu, &m_ExtMvDummy[0]);
+        pl_tex_destroy(m_Vulkan->gpu, &m_ExtMvDummy[1]);
+        pl_tex_destroy(m_Vulkan->gpu, &m_BurstAbTex);  // dev 同幀 A/B
+        for (pl_tex& t : m_BurstRing) {
+            pl_tex_destroy(m_Vulkan->gpu, &t);  // dev 快速連續傾印
+        }
+        m_BurstRing.clear();
+        m_BurstRecs.clear();
+        m_BurstCapLeft = 0;
+        m_BurstFlush = false;
+        pl_tex_destroy(m_Vulkan->gpu, &m_FlowU);       // §SYNTH-FOV-FOLD
         if (m_Dp != nullptr) {
             pl_dispatch_destroy(&m_Dp);
         }
@@ -881,6 +901,119 @@ void XrVideo::dumpTexture(pl_tex tex, const QString& path)
     saveDump(readbackTexture(tex), path, tex->params.w, tex->params.h);
 }
 
+// §VR-GAME-MV（dev，連續傾印）：swapchain 上半是真幀、下半是合成那一格（兩眼並排）。只留左眼、縮成一半，RGB888 附加到 -burst.raw；
+// -burst.txt 每張一行：序號 寬 高 種類 pts（種類：1＝外部 MV 合成、0＝區塊比對合成、2＝沒開補幀，下半是同一張真幀＝頭盔顯示兩次、
+// 5＝重送幀沿用上一筆外部 MV 續推）。
+// 離線用 scripts/vr/burst_video.py 接成「真、合成、真、合成…」的影片。single＝tex 只有真幀（沒開補幀），上下各放一份。
+// abExtra＝同幀 A/B 的另一張（種類 3：同一張真幀、同一份遊戲 MV、不看深度）：序號跟緊接著寫的那一張相同，不算進張數。
+void XrVideo::burstWrite(pl_tex tex, bool external, int64_t pts, bool single, bool abExtra, bool hold)
+{
+    QImage img = readbackTexture(tex);
+    if (single && !img.isNull()) {
+        QImage two(img.width(), img.height() * 2, img.format());
+        for (int y = 0; y < img.height(); y++) {
+            const size_t bpl = static_cast<size_t>(img.bytesPerLine());
+            std::memcpy(two.scanLine(y), img.constScanLine(y), bpl);
+            std::memcpy(two.scanLine(y + img.height()), img.constScanLine(y), bpl);
+        }
+        img = two;
+    }
+    if (img.isNull()) {
+        m_BurstLeft = 0;
+        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-XR] burst dump: readback failed - stopped");
+        return;
+    }
+    const int ew = m_BurstEyeOnly ? img.width() : img.width() / 2;  // 快速傾印的小圖只有左眼
+    const QImage eye = img.copy(0, 0, ew, img.height())
+                           .scaled(ew / 2, img.height() / 2, Qt::IgnoreAspectRatio, Qt::SmoothTransformation)
+                           .convertToFormat(QImage::Format_RGB888);
+    QFile raw(m_Config.dumpPath + QLatin1String("-burst.raw"));
+    QFile idx(m_Config.dumpPath + QLatin1String("-burst.txt"));
+    bool ok = raw.open(QIODevice::Append) && idx.open(QIODevice::Append | QIODevice::Text);
+    if (ok) {
+        for (int y = 0; y < eye.height() && ok; y++) {
+            ok = raw.write(reinterpret_cast<const char*>(eye.constScanLine(y)), static_cast<qint64>(eye.width()) * 3) ==
+                 static_cast<qint64>(eye.width()) * 3;
+        }
+        ok = ok && idx.write(QStringLiteral("%1 %2 %3 %4 %5\n")
+                                 .arg(m_BurstDone)
+                                 .arg(eye.width())
+                                 .arg(eye.height())
+                                 .arg(m_BurstKindOverride >= 0 ? m_BurstKindOverride : (abExtra ? 3 : (single ? 2 : (hold ? 5 : (external ? 1 : 0)))))
+                                 .arg(static_cast<long long>(pts))
+                                 .toLatin1()) > 0;
+    }
+    if (!ok) {
+        m_BurstLeft = 0;
+        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-XR] burst dump: write failed - stopped");
+        return;
+    }
+    if (abExtra) {
+        return;
+    }
+    m_BurstDone++;
+    if (--m_BurstLeft == 0) {
+        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-XR] burst dump: done (%d frames)", m_BurstDone);
+    }
+}
+
+// 連續傾印的開始訊號（約每 60 張看一次 <dump 路徑>.burst，內容＝張數）。fast＝這一張走 renderSynth（補幀、不分塊）：用快速傾印
+void XrVideo::burstCheckFlag(bool fast)
+{
+    if (m_Config.dumpPath.isEmpty() || m_BurstLeft != 0 || m_BurstCapLeft != 0 || m_BurstFlush || m_TotalDrawn < m_BurstNextCheck) {
+        return;
+    }
+    m_BurstNextCheck = m_TotalDrawn + 60;
+    QFile flag(m_Config.dumpPath + QLatin1String(".burst"));
+    if (!flag.open(QIODevice::ReadOnly)) {
+        return;
+    }
+    bool ok = false;
+    const int n = QString::fromLatin1(flag.readAll()).trimmed().toInt(&ok);
+    flag.close();
+    flag.remove();
+    if (!ok || n <= 0) {
+        return;
+    }
+    if (fast) {
+        m_BurstCapLeft = std::min(n, 500);  // 每張 0.8 MB 的 GPU 記憶體
+    }
+    else {
+        m_BurstLeft = std::min(n, 2000);
+    }
+    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-XR] burst dump: %d frames (%s) -> %s-burst.raw", fast ? m_BurstCapLeft : m_BurstLeft,
+                fast ? "gpu ring" : "readback", qUtf8Printable(m_Config.dumpPath));
+}
+
+// §VR-GAME-MV（dev，快速連續傾印）：補幀（不分塊）時不在每一張讀回整張 swapchain 影像（74 MB、約 55 ms，會把頭盔拖到每秒十幾張，
+// 跳幀之後重送幀續推、MV 採用率這些與節拍有關的行為都量不到）。改成每一張用同一支合成 shader 多畫一張左眼小圖（320x640）留在 GPU，
+// 張數到了再一次讀回寫檔（這時才卡住 render thread 一下）。輸出格式與 burstWrite 的完全相同。
+void XrVideo::burstFlush()
+{
+    m_BurstFlush = false;
+    int mains = 0;
+    for (const BurstRec& r : m_BurstRecs) {
+        mains += (r.kind != 3 && r.kind != 6) ? 1 : 0;
+    }
+    m_BurstLeft = mains;
+    m_BurstEyeOnly = true;
+    for (const BurstRec& r : m_BurstRecs) {
+        if (m_BurstLeft <= 0 && r.kind != 3 && r.kind != 6) {
+            break;  // burstWrite 失敗時會把 m_BurstLeft 歸零
+        }
+        m_BurstKindOverride = r.kind == 6 ? 6 : -1;
+        burstWrite(m_BurstRing[static_cast<size_t>(r.tex)], r.kind == 1, r.pts, false, r.kind == 3 || r.kind == 6, r.kind == 5);
+        m_BurstKindOverride = -1;
+    }
+    m_BurstEyeOnly = false;
+    m_BurstLeft = 0;
+    for (pl_tex& t : m_BurstRing) {
+        pl_tex_destroy(m_Vulkan->gpu, &t);
+    }
+    m_BurstRing.clear();
+    m_BurstRecs.clear();
+}
+
 void XrVideo::dumpSynthInputs(const QString& prevPath, const QString& curPath, const QString& flowPath)
 {
     pl_gpu g = m_Vulkan->gpu;
@@ -991,7 +1124,11 @@ bool XrVideo::renderNewFrame(AVFrame* frame, uint32_t mboxUs, bool immersive)
     // 查不到（沒協商、遊戲沒開超解析度、分片掉包、解碼失敗或還沒到）就照原本走 synthFlow；
     // 連續可用張數在這裡累加，中斷、RESET、網格或 frameStep 改變都會歸零（§8.3 的 30 張穩定期）。
     // server 是「這一幀的影像封包送完之後才送 MV」（§8.2），偶爾會比第一次查詢晚到：合成之前再查一次（extMvTryLookup）
+    if (m_BurstFlush) {
+        burstFlush();  // dev：快速連續傾印錄滿了，這裡一次讀回寫檔
+    }
     m_CurExtMv.reset();
+    m_CurIsRepeat = false;
     m_ExtMvFrameIndex = mvFrameIndex;
     m_HaveExtMvFrameIndex = haveMvFrameIndex;
     extMvTryLookup();
@@ -1157,6 +1294,8 @@ bool XrVideo::renderNewFrame(AVFrame* frame, uint32_t mboxUs, bool immersive)
         // §REVIEW-1119：acquire 成功之後就必須 release。map 失敗時若已經取過影像，
         // 會把沒畫過的那張 release 出去，合成器改顯示殘留畫面，releaseNo 也和快照差 1。
         // map 不依賴 swapchain，失敗就不要碰它。
+        m_LastExtMvValid = false;
+        m_ExtMvHoldCount = 0;
         if (!m_LoggedFormat) {
             const char* fmt = av_get_pix_fmt_name(static_cast<AVPixelFormat>(frame->format));
             SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-XR] video frame map failed (format=%s)", fmt ? fmt : "?");
@@ -1168,17 +1307,6 @@ bool XrVideo::renderNewFrame(AVFrame* frame, uint32_t mboxUs, bool immersive)
         return false;
     }
 
-    pl_tex tex = nullptr;
-    if (!acquire(&tex)) {
-        pl_unmap_avframe(g, &mapped);
-        av_frame_free(&frame);
-        std::lock_guard<std::mutex> lk(m_StatsMutex);
-        m_RenderErrors++;
-        // §REVIEW-1119：不是 XR_SUCCESS 才會從 acquire 回來。漏掉 flush 的話 swNotOk 永遠是 0，逾時的等待也不進統計。
-        flushSwLocked();
-        return false;
-    }
-    bool rendered = false;
     int insetW = 0, insetH = 0;
     // §VR-FOVEA-LAYERS：swapchain 的高度＝影像＋中央區那一條（outputSize 用同一個條件算的）。高度對不上（條件剛變、
     // swapchain 還是舊的）就這張不畫中央區
@@ -1199,19 +1327,213 @@ bool XrVideo::renderNewFrame(AVFrame* frame, uint32_t mboxUs, bool immersive)
     const bool fovea = m_FvA.load(std::memory_order_relaxed) < 0.999f;
     pl_frame target;
     std::memset(&target, 0, sizeof(target));
-    if (mappedOk) {
-        target.num_planes = 1;
-        target.planes[0].texture = tex;
-        target.planes[0].components = 4;
-        target.planes[0].component_mapping[0] = PL_CHANNEL_R;
-        target.planes[0].component_mapping[1] = PL_CHANNEL_G;
-        target.planes[0].component_mapping[2] = PL_CHANNEL_B;
-        target.planes[0].component_mapping[3] = PL_CHANNEL_A;
-        target.repr = pl_color_repr_rgb;
-        target.color = pl_color_space_srgb;
-        if (m_Mode != TargetMode::SrgbMutable) {
-            target.color.transfer = PL_COLOR_TRC_LINEAR;
+    target.num_planes = 1;
+    target.planes[0].components = 4;
+    target.planes[0].component_mapping[0] = PL_CHANNEL_R;
+    target.planes[0].component_mapping[1] = PL_CHANNEL_G;
+    target.planes[0].component_mapping[2] = PL_CHANNEL_B;
+    target.planes[0].component_mapping[3] = PL_CHANNEL_A;
+    target.repr = pl_color_repr_rgb;
+    target.color = pl_color_space_srgb;
+    if (m_Mode != TargetMode::SrgbMutable) {
+        target.color.transfer = PL_COLOR_TRC_LINEAR;
+    }
+
+    // §VR-LATCH-FLIGHT：在途標記的保險。該清的地方（發布之後、wedged）都明確清了；這個物件保證不管之後從哪一條路
+    // 離開這個函式，標記都不會留著——留著的話 frame thread 會為一張不會來的影像每一格等到上限。
+    // 要宣告在函式的作用域（不可以放進 finishGpu：lambda 一返回就清掉了）。這一場沒開 flightNotify 時什麼都不做
+    struct FlightClear {
+        explicit FlightClear(std::atomic<uint64_t>* s) : seq(s) {}
+        ~FlightClear()
+        {
+            if (seq != nullptr) {
+                seq->store(0);
+            }
         }
+        FlightClear(const FlightClear&) = delete;
+        FlightClear& operator=(const FlightClear&) = delete;
+        std::atomic<uint64_t>* seq;
+    } flightClear(m_Config.flightNotify ? &m_FlightSeq : nullptr);
+
+    // 發布（呼叫端持 m_SwMutex）：frame thread 的 current() 從這裡開始看得到這張影像
+    auto publishLocked = [&](uint64_t releaseNo, uint64_t tPub, uint64_t gpuEndUs, uint64_t submitUs) {
+        m_Published.releaseNo = releaseNo;
+        m_Published.subImage.swapchain = m_Sw.swapchain;
+        m_Published.subImage.imageRect.offset = {0, 0};
+        m_Published.subImage.imageRect.extent = {m_Sw.width, frameH};
+        m_Published.subImage.imageArrayIndex = 0;
+        m_Published.aspect = static_cast<float>(m_Sw.width) / static_cast<float>(frameH);
+        m_Published.hasSynth = false;
+        m_Published.synthRect.offset = {0, synthTop};
+        m_Published.synthRect.extent = {m_Sw.width, frameH};
+        m_Published.synthMeta = {};
+        m_Published.hasInset = m_PendInset;  // §VR-FOVEA-LAYERS
+        for (int e = 0; e < 2; e++) {
+            m_Published.insetRect[e] = m_PendInsetRect[e];
+            for (int k = 0; k < 4; k++) {
+                m_Published.insetOut[e][k] = m_PendInsetOut[e][k];
+            }
+        }
+        m_Published.generation = m_Sw.generation;
+        m_Published.lastDrawnUs = gpuEndUs;
+        m_Published.seq++;
+        m_Published.renderUs = static_cast<uint32_t>(std::min<uint64_t>(gpuEndUs - t0, 0xffffffffu));
+        m_Published.hasMeta = hasMeta;
+        m_Published.meta = meta;
+        m_HavePublished = true;
+        m_Published.publishedUs = tPub;
+        m_Published.hostGapCum = m_HostCadence.cumulative();  // §VR-RATE-CAUSE-HOST
+        m_Published.slot = m_CurSlot;  // §VR-BUFFER
+        // §VR-LDIAG：每一張發布的影像記一筆（被跳過、沒顯示的也有），frame thread 用 drainPublished() 抄走
+        m_PubRing[m_PubHead++ % kPubRing] = {m_Published.seq, pts90, t0, gpuEndUs, tPub, submitUs};
+        if (m_CurSlot >= 0) {
+            m_RingPub[m_CurSlot] = m_Published;  // §VR-BUFFER
+        }
+    };
+
+    // §VR-GAMEMV-HOLD：判定這一張重送幀是否沿用上一筆外部遊戲 MV 續推（方案 A：不畫第一張，只畫並發布一次續推影像）。
+    // 再查一次環以接住 mapFrame 期間才到的重送標記；任一條件不成立就走現有流程並把 m_LastExtMvValid 清掉。
+    extMvTryLookup();
+    int holdN = 0;
+    if (m_Config.synth && m_Config.gameMv && m_Config.gameMvHold && !tiles && m_CurIsRepeat &&
+        m_LastExtMvValid && m_LastExtMvGain > 0.0f && m_LastExtMvGain < kExtMvHoldMaxGain &&
+        m_ExtMvHoldCount < kExtMvHoldMax && !m_SynthFailed && !m_ExtMvFailed && hasMeta &&
+        m_Flow != nullptr && m_FrameH == frame->height &&
+        // 必須緊接在上一張處理過的串流幀之後：render thread 落後時 mailbox 只留最新一張，中間跳過的話 m_Flow 是更早的遊戲幀的位移、
+        // 續推次數也對不上（傾印讀回很慢時幾乎每張都跳）
+        m_HaveExtMvFrameIndex && m_ExtMvFrameIndex == m_LastExtMvChainIndex + 1u) {
+        const float* qa = m_LastExtMvRot;
+        const float* qb = meta.renderRot;
+        const float cosHalf = std::fabs(qa[0] * qb[0] + qa[1] * qb[1] + qa[2] * qb[2] + qa[3] * qb[3]);
+        if (cosHalf > kExtMvHoldMinCosHalf) {
+            holdN = ++m_ExtMvHoldCount;
+            m_LastExtMvChainIndex = m_ExtMvFrameIndex;
+        }
+    }
+    if (holdN == 0) {
+        m_LastExtMvValid = false;
+        m_ExtMvHoldCount = 0;
+    }
+    if (holdN > 0) {
+        pl_tex tex2 = nullptr;
+        if (!acquire(&tex2)) {
+            m_LastExtMvValid = false;
+            m_ExtMvHoldCount = 0;
+            pl_unmap_avframe(g, &mapped);
+            av_frame_free(&frame);
+            std::lock_guard<std::mutex> lk(m_StatsMutex);
+            m_RenderErrors++;
+            flushSwLocked();
+            return false;
+        }
+        pl_frame t2 = target;
+        t2.planes[0].texture = tex2;
+        bool synthOk = false;
+        VIPLE_VR_FRAME_META synthMeta = {};
+        const bool r2 = renderSynth(&mapped, &t2, tex2, frame->width, frame->height, hasMeta, meta, frame->pts,
+                                    &synthOk, &synthMeta, holdN);
+        if (r2 && synthOk) {
+            vrgamemv::Ring::instance().noteHold();
+            if (!m_LoggedExtMvHold) {
+                m_LoggedExtMvHold = true;
+                SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                            "[VIPLE-VR-GAMEMV] hold: active (gain=%.3f n=%d k0=%.1f k1=%.1f)",
+                            m_LastExtMvGain, holdN, static_cast<float>(holdN), static_cast<float>(holdN) + 0.5f);
+            }
+        }
+        m_TotalDrawn += r2 ? 1 : 0;
+        burstCheckFlag(m_Config.synth && !tiles);
+        if (r2 && synthOk && m_BurstLeft > 0) {
+            burstWrite(tex2, true, frame->pts, false, false, true);  // 種類 5：重送幀續推（必須在 finishGpu／release 之前）
+        }
+        m_BurstAbReady = false;
+        const uint64_t tCpuEnd = nowUs();
+        uint64_t tSubmit = 0;
+        const int fin2 = finishGpu(tex2, tSubmit, m_Config.flightNotify && r2);
+        if (fin2 < 0) {
+            wedged("synthesized hold frame did not finish within 1 s");
+            return false;
+        }
+        const bool held = fin2 > 0;
+        const uint64_t tGpuEnd = nowUs();
+        pl_unmap_avframe(g, &mapped);
+        av_frame_free(&frame);
+        const uint64_t releaseNo = releaseImage();
+        const uint64_t tPub = nowUs();
+        if (fin2 >= 0) {
+            std::lock_guard<std::mutex> lk(m_SwMutex);
+            if (r2) {
+                publishLocked(releaseNo, tPub, tGpuEnd, tSubmit);
+                m_Published.hasSynth = synthOk;
+                m_Published.synthMeta = synthMeta;
+                if (m_CurSlot >= 0) {
+                    m_RingPub[m_CurSlot] = m_Published;
+                }
+            }
+            else if (m_HavePublished) {
+                m_Published.releaseNo = releaseNo;
+                m_Published.hasSynth = false;
+                if (m_CurSlot >= 0) {
+                    m_RingPub[m_CurSlot].releaseNo = releaseNo;
+                    m_RingPub[m_CurSlot].hasSynth = false;
+                }
+            }
+        }
+        if (m_Config.flightNotify) {
+            m_FlightSeq.store(0);
+        }
+        if ((m_Config.notifyPublish || m_Config.flightNotify) && r2 && fin2 >= 0) {
+            m_PubCv.notify_all();
+        }
+        const uint64_t grid = m_Grid.load(std::memory_order_relaxed);
+        const uint32_t gridPeriodUs = static_cast<uint32_t>(grid >> 32);
+        const uint64_t gridUs = grid & 0xffffffffull;
+        const bool phaseOk = gridPeriodUs != 0 && r2 && held;
+        const uint32_t subPhase = phaseOk ? xrphase::phaseUs(tSubmit, gridUs, gridPeriodUs) : 0u;
+        const uint32_t donePhase = phaseOk ? xrphase::phaseUs(tGpuEnd, gridUs, gridPeriodUs) : 0u;
+        const bool classify = phaseOk && xrphase::is120Hz(gridPeriodUs);
+        const xrphase::Handoff handoff = classify ? xrphase::handoffClass(xrphase::ldiagToVblankUs(subPhase, gridPeriodUs))
+                                                  : xrphase::Handoff::Clear;
+        {
+            std::lock_guard<std::mutex> lk(m_StatsMutex);
+            if (r2 && fin2 >= 0) {
+                m_Drawn++;
+                m_SynthDrawn += synthOk ? 1 : 0;
+                m_CpuUs.push_back(static_cast<uint32_t>(std::min<uint64_t>(tCpuEnd - t0, 0xffffffffu)));
+                m_GpuUs.push_back(static_cast<uint32_t>(std::min<uint64_t>(tGpuEnd - tCpuEnd, 0xffffffffu)));
+                m_Diag.mboxUs.push_back(mboxUs);
+                if (phaseOk) {
+                    m_Diag.subPhaseUs.push_back(subPhase);
+                    m_Diag.donePhaseUs.push_back(donePhase);
+                    m_Diag.phasePeriodUs = gridPeriodUs;
+                }
+                if (classify) {
+                    m_Diag.handoffN++;
+                    m_Diag.handoffPreempt += handoff == xrphase::Handoff::Preempt ? 1u : 0u;
+                    m_Diag.handoffQueued += handoff == xrphase::Handoff::Queued ? 1u : 0u;
+                }
+            }
+            else {
+                m_RenderErrors++;
+            }
+            flushSwLocked();
+        }
+        return r2 && held;
+    }
+
+    pl_tex tex = nullptr;
+    if (!acquire(&tex)) {
+        pl_unmap_avframe(g, &mapped);
+        av_frame_free(&frame);
+        std::lock_guard<std::mutex> lk(m_StatsMutex);
+        m_RenderErrors++;
+        // §REVIEW-1119：不是 XR_SUCCESS 才會從 acquire 回來。漏掉 flush 的話 swNotOk 永遠是 0，逾時的等待也不進統計。
+        flushSwLocked();
+        return false;
+    }
+    bool rendered = false;
+    if (mappedOk) {
+        target.planes[0].texture = tex;
         // 第一張：只畫真的那一張（開著合成時 swapchain 是兩倍高，畫在上半）。和沒開合成時一樣的工作量，
         // 所以真的那一張不會被合成的運算拖慢。
         pl_frame t1 = target;
@@ -1336,6 +1658,11 @@ bool XrVideo::renderNewFrame(AVFrame* frame, uint32_t mboxUs, bool immersive)
         }
         return p;
     };
+    // §VR-GAME-MV（dev）：連續傾印的開始訊號（約每秒看一次檔案）
+    burstCheckFlag(m_Config.synth && !tiles);
+    if (rendered && !m_Config.synth && m_BurstLeft > 0) {
+        burstWrite(tex, false, frame->pts, true);  // 不補幀：同一張顯示兩次（必須在 hold 之前）
+    }
     if (wantDump && !m_Config.synth) {
         dumpTexture(tex, dumpPathFor(""));  // 必須在 hold 之前（download 需要 libplacebo 仍持有影像）
         m_DumpsDone++;
@@ -1343,29 +1670,19 @@ bool XrVideo::renderNewFrame(AVFrame* frame, uint32_t mboxUs, bool immersive)
     // §VR-SYNTH 的檢查（dev）：開著合成時，第一次發布的這一張（只有真的）也讀回來，等下面確定這一幀有合成影像
     // 再和第二張一起存——兩張的上半應該一樣。2026-10-10：注視點還原＋合成一起開時這一張畫錯過（renderUnwarp），
     // 只存第二張看不出來。讀回會卡住這一幀幾十毫秒，只在帶了 --xr-dump-frame 的那一張做。
+    // 2026-11-27：開著遊戲 MV 時只存「用遊戲 MV 合成」的那一張，原本每一張都先讀回（約 55 ms）再看要不要存。等待期間
+    // 串流掉到每秒十幾張，帶 MV 的張數間隔超過 kExtMvGapMs、穩定期一直歸零，永遠等不到要存的那一張（死結）。
+    // 改成這一張已經查到 MV、而且過了穩定期才讀回（MV 晚到的那幾張略過，下一張再試）。
+    const bool dumpCandidate = wantDump && m_Config.synth &&
+                               (!m_Config.gameMv || m_SynthFailed || (m_CurExtMv && m_ExtMvRun >= kExtMvWarmup));
     QImage firstDump;
     const int firstDumpW = tex->params.w, firstDumpH = tex->params.h;
-    if (wantDump && m_Config.synth) {
+    if (dumpCandidate) {
         firstDump = readbackTexture(tex);
     }
 
     const uint64_t tCpuEnd = nowUs();
     uint64_t tSubmit = 0;  // §VR-XRLOOP：送出的時刻（hold 返回）
-    // §VR-LATCH-FLIGHT：在途標記的保險。該清的地方（發布之後、wedged）都明確清了；這個物件保證不管之後從哪一條路
-    // 離開這個函式，標記都不會留著——留著的話 frame thread 會為一張不會來的影像每一格等到上限。
-    // 要宣告在函式的作用域（不可以放進 finishGpu：lambda 一返回就清掉了）。這一場沒開 flightNotify 時什麼都不做
-    struct FlightClear {
-        explicit FlightClear(std::atomic<uint64_t>* s) : seq(s) {}
-        ~FlightClear()
-        {
-            if (seq != nullptr) {
-                seq->store(0);
-            }
-        }
-        FlightClear(const FlightClear&) = delete;
-        FlightClear& operator=(const FlightClear&) = delete;
-        std::atomic<uint64_t>* seq;
-    } flightClear(m_Config.flightNotify ? &m_FlightSeq : nullptr);
     const int fin = finishGpu(tex, tSubmit, m_Config.flightNotify && rendered);
     if (fin < 0) {
         wedged("video render did not finish within 1 s");
@@ -1385,41 +1702,6 @@ bool XrVideo::renderNewFrame(AVFrame* frame, uint32_t mboxUs, bool immersive)
         av_frame_free(&frame);
     }
 
-    // 發布（呼叫端持 m_SwMutex）：frame thread 的 current() 從這裡開始看得到這張影像
-    auto publishLocked = [&](uint64_t releaseNo, uint64_t tPub) {
-        m_Published.releaseNo = releaseNo;
-        m_Published.subImage.swapchain = m_Sw.swapchain;
-        m_Published.subImage.imageRect.offset = {0, 0};
-        m_Published.subImage.imageRect.extent = {m_Sw.width, frameH};
-        m_Published.subImage.imageArrayIndex = 0;
-        m_Published.aspect = static_cast<float>(m_Sw.width) / static_cast<float>(frameH);
-        m_Published.hasSynth = false;
-        m_Published.synthRect.offset = {0, synthTop};
-        m_Published.synthRect.extent = {m_Sw.width, frameH};
-        m_Published.synthMeta = {};
-        m_Published.hasInset = m_PendInset;  // §VR-FOVEA-LAYERS
-        for (int e = 0; e < 2; e++) {
-            m_Published.insetRect[e] = m_PendInsetRect[e];
-            for (int k = 0; k < 4; k++) {
-                m_Published.insetOut[e][k] = m_PendInsetOut[e][k];
-            }
-        }
-        m_Published.generation = m_Sw.generation;
-        m_Published.lastDrawnUs = tGpuEnd;
-        m_Published.seq++;
-        m_Published.renderUs = static_cast<uint32_t>(std::min<uint64_t>(tGpuEnd - t0, 0xffffffffu));
-        m_Published.hasMeta = hasMeta;
-        m_Published.meta = meta;
-        m_HavePublished = true;
-        m_Published.publishedUs = tPub;
-        m_Published.hostGapCum = m_HostCadence.cumulative();  // §VR-RATE-CAUSE-HOST
-        m_Published.slot = m_CurSlot;  // §VR-BUFFER
-        // §VR-LDIAG：每一張發布的影像記一筆（被跳過、沒顯示的也有），frame thread 用 drainPublished() 抄走
-        m_PubRing[m_PubHead++ % kPubRing] = {m_Published.seq, pts90, t0, tGpuEnd, tPub, tSubmit};
-        if (m_CurSlot >= 0) {
-            m_RingPub[m_CurSlot] = m_Published;  // §VR-BUFFER
-        }
-    };
     if (m_Config.atomicPublish) {
         // §VR-LATCH-RELATCH：release 與發布放進同一段 queue 鎖。原本 release 之後、發布之前有一小段空窗——frame thread
         // 在 xrEndFrame 的 queue 鎖內看到 releaseNo 變了，快照卻可能還是舊的；放在一起就保證 peek() 拿到的是新的那一張。
@@ -1436,7 +1718,7 @@ bool XrVideo::renderNewFrame(AVFrame* frame, uint32_t mboxUs, bool immersive)
         // §REVIEW-1119：hold 失敗（fin==0）時 GPU 工作已經做完。不發布的話合成器顯示這張新影像，current() 卻留著上一張的姿態。
         if (rendered && fin >= 0) {
             std::lock_guard<std::mutex> lk(m_SwMutex);
-            publishLocked(releaseNo, tPub);
+            publishLocked(releaseNo, tPub, tGpuEnd, tSubmit);
         }
         swm.relMaxUs = std::max(swm.relMaxUs, sat32(tPub - tr0));
     }
@@ -1446,7 +1728,7 @@ bool XrVideo::renderNewFrame(AVFrame* frame, uint32_t mboxUs, bool immersive)
         // §REVIEW-1119：同上，fin==0 也要發布，releaseNo 才跟得上這次 release。
         if (rendered && fin >= 0) {
             std::lock_guard<std::mutex> lk(m_SwMutex);
-            publishLocked(releaseNo, tPub);
+            publishLocked(releaseNo, tPub, tGpuEnd, tSubmit);
         }
     }
     if (m_Config.flightNotify) {
@@ -1545,7 +1827,14 @@ bool XrVideo::renderNewFrame(AVFrame* frame, uint32_t mboxUs, bool immersive)
         r2 = pl_render_image(m_Renderer, &mapped, &tp, &m_RenderParams);
     }
     // §VR-GAME-MV：開了遊戲 MV 時只存「用遊戲 MV 合成」的那幾張（M-MV2 畫面正確性比對用；區塊比對的照舊不存）
-    if (r2 && wantDump && (synthOk || m_SynthFailed) && (!m_Config.gameMv || m_FlowExternal || m_SynthFailed)) {
+    if (r2 && synthOk && m_BurstLeft > 0) {
+        if (m_BurstAbReady) {
+            burstWrite(m_BurstAbTex, true, frame->pts, false, true);  // 同幀 A/B：不看深度的那一張先寫（序號同下一筆）
+        }
+        burstWrite(tex2, m_FlowExternal, frame->pts, false);  // 必須在 finishGpu／release 之前（同 dumpTexture）
+    }
+    m_BurstAbReady = false;
+    if (r2 && dumpCandidate && (synthOk || m_SynthFailed) && (!m_Config.gameMv || m_FlowExternal || m_SynthFailed)) {
         dumpTexture(tex2, dumpPathFor(""));
         // 第一次發布的那一張存成 <路徑>-first.png（副檔名之前插 -first）
         saveDump(firstDump, dumpPathFor("-first"), firstDumpW, firstDumpH);
@@ -1557,6 +1846,12 @@ bool XrVideo::renderNewFrame(AVFrame* frame, uint32_t mboxUs, bool immersive)
             }
             flowPath += QLatin1String(".bin");
             dumpSynthInputs(dumpPathFor("-prev8"), dumpPathFor("-cur8"), flowPath);
+            if (m_FlowExternal) {
+                SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                            "[VIPLE-VR-GAMEMV] dump %d: mvMean=(%.6f, %.6f) gCentre=(%.6f, %.6f) gain=%.3f gs=%.3f prevPts=%lld pts=%lld samePose=%u/%u",
+                            m_DumpsDone + 1, m_DbgMv[0], m_DbgMv[1], m_DbgMv[2], m_DbgMv[3], m_DbgMv[4], m_DbgMv[5],
+                            static_cast<long long>(m_DbgPrevPts), static_cast<long long>(frame->pts), m_DbgPoseSame, m_DbgPoseN);
+            }
         }
         m_DumpsDone++;
     }
@@ -2075,52 +2370,98 @@ if (vs_search && czero - best > 0.4 * czero + 0.08) {
 color = vec4(r * px, best, 1.0);
 )GLSL";
 
-// 合成＋複製：上半原樣複製這一張；下半把這一張沿（平滑過的）剩餘位移往前推半個串流週期——內容從 uv＋mv 移到 uv，
-// 再過半個週期會到 uv − 0.5·mv，所以反向取樣 uv ＋ 0.5·mv。取樣不跨過左右眼的分界。
-const char* kCombineBody = R"GLSL(
+// 合成那一格的位移（kCombineBody 與 kTilesSynthHead 共用）：在這一點周圍取 m_Flow 的四個點，輸出 mv。
+// 需要的變數：uv、fpx、fmin、fmax、tsz、vs_k、vs_flow、vs_zedge。
+// 一般區域：四點平均（平滑）。物體邊緣：四點裡有的是物體的位移、有的是背景的，平均會讓邊緣只走一半、拖出殘影。
+//   - M-MV2（區塊比對，或外部 MV 沒有深度，或 --vr-game-mv nodepth）：最大的位移明顯大於平均＝在邊緣上。往回取樣的那一點
+//     在物體上（那裡的位移也大）＝物體會蓋到這裡；或這一點現在就在物體上（後緣）——才用最大的，兩邊都是背景就不動
+//     （第一版直接用最大的，手把旁邊的文字被拉歪）。
+//   - §VR-GAME-MV（M-MV3）：外部 MV 帶逆深度（.z，越大越近；.w＝2.0）時改用深度判斷前景。位移大小判不出的情況：
+//     平滑轉向／走路時背景的剩餘位移比手上的武器大（舊規則選到背景的位移、把武器邊緣拖走）、背景本身在動（舊規則讓背景停住）。
+//     四點的逆深度差夠大（6 bit 平方根量化下至少差 2 階，且遠的那點比近的遠 1.4 倍以上）＝跨過前景／背景的斷層：
+//     往回沿前景位移取樣的那一點是前景（前景會蓋到這裡），或這一點現在就是前景（後緣：再往後取到的是被露出來的背景）→ 跟前景走；
+//     否則跟背景自己的位移走（不是 0）。
+static const char* const kSynthMvSelect = R"GLSL(
+vec2 mv = vec2(0.0);
+vec2 mvMax = vec2(0.0);
+vec2 mvFg = vec2(0.0);
+vec2 mvBg = vec2(0.0);
+float zmax = -1.0;
+float zmin = 2.0;
+bool zext = vs_zedge > 0.5;
+for (int j = -1; j <= 1; j += 2) {
+    for (int i = -1; i <= 1; i += 2) {
+        vec2 q = uv + vec2(float(i), float(j)) * fpx;
+        q.x = clamp(q.x, fmin, fmax);
+        vec4 f = VS_FLOW(q);
+        mv += f.xy;
+        if (dot(f.xy, f.xy) > dot(mvMax, mvMax)) { mvMax = f.xy; }
+        zext = zext && f.w > 1.5;
+        if (f.z > zmax) { zmax = f.z; mvFg = f.xy; }
+        if (f.z < zmin) { zmin = f.z; mvBg = f.xy; }
+    }
+}
+mv *= 0.25;
+vec2 cq = vec2(clamp(uv.x, fmin, fmax), uv.y);
+if (zext && zmax > 0.0) {
+    if ((sqrt(zmax) - sqrt(max(zmin, 0.0))) * 63.0 >= 2.0 && zmin < 0.7 * zmax) {
+        float zmid = 0.5 * (zmax + zmin);
+        vec2 sq = uv + VS_TOENC(VS_K * mvFg);
+        sq.x = clamp(sq.x, fmin, fmax);
+        bool fgSrc = VS_FLOW(sq).z >= zmid;
+        bool fgHere = VS_FLOW(cq).z >= zmid;
+        mv = (fgSrc || fgHere) ? mvFg : mvBg;
+    }
+} else if (length(VS_TOENC(mvMax) * tsz) > 1.5 * length(VS_TOENC(mv) * tsz) + 1.0) {
+    vec2 sq = uv + VS_TOENC(VS_K * mvMax);
+    sq.x = clamp(sq.x, fmin, fmax);
+    vec2 ms = VS_FLOW(sq).xy;
+    vec2 mc = VS_FLOW(cq).xy;
+    float big = dot(mvMax, mvMax);
+    mv = (dot(ms, ms) > 0.25 * big || dot(mc, mc) > 0.25 * big) ? mvMax : vec2(0.0);
+}
+)GLSL";
+// 上面的 63＝(1 << vrgamemv::kDepthBits) − 1（深度量化成 round(sqrt(逆深度)·63)）
+static_assert(vrgamemv::kDepthBits == 6, "kSynthMvSelect hard-codes the 6-bit depth quantization");
+
+// 合成＋複製：上半原樣複製這一張（§VR-GAMEMV-HOLD 續推時 vs_k0 > 0，上半也走同一條外插路徑）；
+// 下半把這一張沿（平滑過的）剩餘位移往前推 vs_k 個串流週期——內容從 uv＋mv 移到 uv，
+// 再過 k 個週期會到 uv − k·mv，所以反向取樣 uv ＋ k·mv。取樣不跨過左右眼的分界。
+// §SYNTH-FOV-FOLD（2026-11-27）：位移是壓縮（注視點）空間的量，原本直接在壓縮空間加上去取樣。注視點曲線斜率不連續的地方
+// （分段曲線的內外交界，每眼約 35％、74％處）同樣的畫面移動在兩側是不同長度：取樣位置往回折，畫面在那條直線兩側鏡像重複
+// （同幀 A/B 傾印看得到，區塊比對與遊戲 MV 都有，轉頭／手快速移動時最明顯）。改成在均勻（輸出）空間位移：
+// 合成讀的是換成均勻空間的 m_FlowU（見 kFlowToUniformBody），平均／挑前景都在均勻單位，加在輸出座標上，再反解回
+// 壓縮空間取樣；kSynthMvSelect 裡往回查 m_Flow 的位置用 VS_TOENC 換回壓縮座標。沒有注視點時斜率＝1，結果不變。
+// 第一版只在最後除以這一點的斜率：跨交界的雙線性內插已經混了兩種單位，實測（2.0.322）摺痕照舊。
+static const std::string kCombineBody = std::string(R"GLSL(
 vec2 tsz = vec2(textureSize(vs_full, 0));
 vec2 fc = gl_FragCoord.xy;
 bool bottom = fc.y >= vs_osz.y;
-vec2 uv = vs_unwarp(vec2(fc.x, bottom ? fc.y - vs_osz.y : fc.y) / vs_osz, vs_fv, vs_cyr, vs_fu);
-if (!bottom) {
+vec2 po = vec2(fc.x, bottom ? fc.y - vs_osz.y : fc.y) / vs_osz;
+vec2 fsl;
+vec2 uv = vs_unwarps(po, vs_fv, vs_cyr, vs_fu, fsl);
+float k = bottom ? vs_k : vs_k0;
+if (!bottom && !(vs_k0 > 0.0)) {
     color = texture(vs_full, uv);
 } else {
     vec2 fpx = 0.75 / vec2(textureSize(vs_flow, 0));
     float fmin = (uv.x < 0.5 ? 0.0 : 0.5) + fpx.x;
     float fmax = fmin + 0.5 - 2.0 * fpx.x;
-    vec2 mv = vec2(0.0);
-    for (int j = -1; j <= 1; j += 2) {
-        for (int i = -1; i <= 1; i += 2) {
-            vec2 q = uv + vec2(float(i), float(j)) * fpx;
-            q.x = clamp(q.x, fmin, fmax);
-            mv += texture(vs_flow, q).xy;
-        }
-    }
-    mv *= 0.25;
-    // 物體邊緣：四點裡有的是物體的位移、有的是背景的 0，平均會讓邊緣只走一半、拖出殘影。最大的那個明顯大於平均時
-    // 就是在邊緣上——前緣（物體要到的地方）畫出物體，後緣（物體剛離開的地方）從更後面取背景。
-    vec2 mvMax = vec2(0.0);
-    for (int j = -1; j <= 1; j += 2) {
-        for (int i = -1; i <= 1; i += 2) {
-            vec2 q = uv + vec2(float(i), float(j)) * fpx;
-            q.x = clamp(q.x, fmin, fmax);
-            vec2 m = texture(vs_flow, q).xy;
-            if (dot(m, m) > dot(mvMax, mvMax)) { mvMax = m; }
-        }
-    }
-    if (length(mvMax * tsz) > 1.5 * length(mv * tsz) + 1.0) {
-        // 但旁邊的背景不能跟著被拖走（第一版直接用最大的，手把旁邊的文字被拉歪）：往回取樣的那一點在物體上
-        // （那裡的位移也大）＝物體會蓋到這裡；或這一點現在就在物體上（後緣）——才用最大的。兩邊都是背景就不動。
-        vec2 sq = uv + vs_k * mvMax;
-        sq.x = clamp(sq.x, fmin, fmax);
-        vec2 cq = vec2(clamp(uv.x, fmin, fmax), uv.y);
-        vec2 ms = texture(vs_flow, sq).xy;
-        vec2 mc = texture(vs_flow, cq).xy;
-        float big = dot(mvMax, mvMax);
-        mv = (dot(ms, ms) > 0.25 * big || dot(mc, mc) > 0.25 * big) ? mvMax : vec2(0.0);
-    }
+#define VS_FLOW(q) texture(vs_flow, q)
+#define VS_TOENC(v) ((v) * fsl)
+#define VS_K k
+)GLSL") + kSynthMvSelect + R"GLSL(
     float xmin = (uv.x < 0.5 ? 0.0 : 0.5) + 0.5 / tsz.x;
-    vec2 s = uv + vs_k * mv;
+    float pmin = po.x < 0.5 ? 0.0 : 0.5;
+    // §VR-GAMEMV-HOLD：單格的外插距離封頂（輸出半高的 1.1％，每眼 2154 時約 24 px）。位移場只有 1/8 解析度，貼近鏡頭又動得快的
+    // 物體邊緣外插太遠會撕成一條一條（續推 k＝1～2.5 時最明顯，2.0.330 實錄）；寧可少推一點。超過的部分等比例縮短，不會有斷層
+    vec2 dsp = k * mv;  // mv 已是均勻空間的量（VS_FLOW 逐格換算過）
+    float dlen = length(dsp * vs_osz);
+    float dcap = 0.011 * vs_osz.y;
+    if (dlen > dcap) { dsp *= dcap / dlen; }
+    vec2 ps = po + dsp;
+    ps = vec2(clamp(ps.x, pmin, pmin + 0.4999), clamp(ps.y, 0.0, 1.0));
+    vec2 s = vs_unwarp(ps, vs_fv, vs_cyr, vs_fu);
     s.x = clamp(s.x, xmin, xmin + 0.5 - 1.0 / tsz.x);
     s.y = clamp(s.y, 0.5 / tsz.y, 1.0 - 0.5 / tsz.y);
     color = texture(vs_full, s);
@@ -2169,6 +2510,28 @@ float xmin = (uv.x < 0.5 ? 0.0 : 0.5) + 0.5 / vs_gsz.x;
 float xmax = xmin + 0.5 - 1.0 / vs_gsz.x;
 lin = vec2(clamp(lin.x, xmin, xmax), clamp(lin.y, 0.5 / vs_gsz.y, 1.0 - 0.5 / vs_gsz.y));
 vec4 m = texture(vs_mv, lin);
+// §VR-GAME-MV（M-MV3）：網格是 1/16、m_Flow 是 1/8，雙線性會在前景／背景的深度斷層上混出「走一半」的向量與深度
+// （物體邊緣拖影的來源之一）。四個鄰格跨過斷層（判斷同 kSynthMvSelect）時改取最近的那一格，斷層保持銳利。
+if (vs_zedge > 0.5) {
+    vec2 tc = lin * vs_gsz - 0.5;
+    ivec2 b = ivec2(floor(tc));
+    int ehw = int(vs_gsz.x) / 2;
+    int ex0 = uv.x < 0.5 ? 0 : ehw;
+    int ex1 = ex0 + ehw - 1;
+    int ey1 = int(vs_gsz.y) - 1;
+    float gzmax = 0.0;
+    float gzmin = 2.0;
+    for (int k = 0; k < 4; k++) {
+        ivec2 t = ivec2(clamp(b.x + (k & 1), ex0, ex1), clamp(b.y + (k >> 1), 0, ey1));
+        float z = texelFetch(vs_mv, t, 0).z;
+        gzmax = max(gzmax, z);
+        gzmin = min(gzmin, z);
+    }
+    if (gzmax > 0.0 && (sqrt(gzmax) - sqrt(gzmin)) * 63.0 >= 2.0 && gzmin < 0.7 * gzmax) {
+        ivec2 n = ivec2(floor(tc + 0.5));
+        m = texelFetch(vs_mv, ivec2(clamp(n.x, ex0, ex1), clamp(n.y, 0, ey1)), 0);
+    }
+}
 vec2 d = m.xy * vs_step;
 float dtx = vs_w.y * (1.0 + tx * tx) + vs_w.z * ty - vs_w.x * tx * ty;
 float dty = -vs_w.x * (1.0 + ty * ty) - vs_w.z * tx + vs_w.y * tx * ty;
@@ -2181,6 +2544,9 @@ if (!(dot(r, r) <= 0.0625)) {
 // 比兩個假設在這一格（含上下左右鄰格）哪個吻合：「靜止」＝上一張同一位置、「照遊戲 MV 動」＝上一張 uv＋mv（mv＝上一張位置
 // − 這一張位置；這裡用這一格的總位移 d，含頭部轉動，換到注視點壓縮座標要除以 slope）。靜止明顯比較吻合才當成固定在畫面上的東西、不外插。
 // 只看「靜止吻合」會把移動中但紋理很淡的表面也歸零（實測大小比例從 0.49 掉到 0.21）。縮圖與 m_Flow 同在 1/8、同一座標。
+// §VR-GAME-MV-GAIN（2.0.327）：d 是換算成一個串流幀的量。遊戲比串流慢時上一張縮圖是重送的舊遊戲幀（host 合成器只把它重投影到
+// 新的頭部姿態）：到這一張之間，頭部轉動是一個串流幀的量（g），其餘（物體運動、頭部平移的視差）卻是一整個遊戲幀的量
+// ＝(d − g)／倍數。vs_gsi＝1／min(1, 倍數)。原本拿 d 去對，「照 MV 動」的取樣點只走了一部分，有紋理的移動表面兩個假設都不吻合。
 if (vs_hud > 0.5 && dot(d * vs_fsz, d * vs_fsz) > 0.25) {
     vec2 px = 1.0 / vs_fsz;
     float dStill = 0.0;
@@ -2189,7 +2555,7 @@ if (vs_hud > 0.5 && dot(d * vs_fsz, d * vs_fsz) > 0.25) {
         vec2 o = k == 0 ? vec2(0.0) : (k == 1 ? vec2(px.x, 0.0) : (k == 2 ? vec2(-px.x, 0.0) : (k == 3 ? vec2(0.0, px.y) : vec2(0.0, -px.y))));
         float yc = dot(texture(vs_cur, uv + o).rgb, vec3(0.299, 0.587, 0.114));
         dStill = max(dStill, abs(yc - dot(texture(vs_prev, uv + o).rgb, vec3(0.299, 0.587, 0.114))));
-        dMove = max(dMove, abs(yc - dot(texture(vs_prev, uv + o + d / slope).rgb, vec3(0.299, 0.587, 0.114))));
+        dMove = max(dMove, abs(yc - dot(texture(vs_prev, uv + o + (g + (d - g) * vs_gsi) / slope).rgb, vec3(0.299, 0.587, 0.114))));
     }
     if (dStill < 0.015 && dStill * 2.0 < dMove) {
         r = vec2(0.0);
@@ -2234,6 +2600,34 @@ vec2 vs_unwarp(vec2 uv, vec4 fv, float cyR, float u0) {
     float y = vs_inv1(uv.y, right ? cyR : fv.w, fv.x, u0);
     return vec2((right ? 0.5 : 0.0) + 0.5 * x, y);
 }
+)GLSL";
+
+// §SYNTH-FOV-FOLD（2026-11-27）：m_Flow 存的是壓縮（注視點）空間的位移（kFlowBody／kExtFlowBody 都除過該格的斜率），
+// 注視點曲線斜率不連續處（分段曲線內外交界）兩側同樣的移動是不同長度。合成時若直接拿雙線性內插的值、或四點裡跨過交界的
+// 那幾點一起平均／挑選，交界附近的取樣位置會往回折＝畫面沿那條直線鏡像重複。kFlowToUniformBody 每張先把 m_Flow 逐格乘回
+// 該格中心的斜率（均勻空間的量）寫進 m_FlowU（1/8 小圖），合成再對它做雙線性——單位一致，跨交界內插也連續。
+// 斜率與 kFlowBody 同一套公式（d 均勻／d 壓縮）。第一版在合成時逐像素換算（每個取樣點算四格斜率）：頭盔上合成 4.2→11 ms，不可用。
+const char* kFlowUniformHeader = R"GLSL(
+vec2 vs_encSlope(vec2 c, vec4 fv, float cyr, float fu) {
+    if (fv.x >= 0.999) { return vec2(1.0); }
+    float ex = (c.x < 0.5 ? c.x : c.x - 0.5) * 2.0;
+    float cx = c.x < 0.5 ? fv.y : fv.z;
+    float cy = c.x < 0.5 ? fv.w : cyr;
+    float ux = (ex - cx) / (ex < cx ? cx : 1.0 - cx);
+    float uy = (c.y - cy) / (c.y < cy ? cy : 1.0 - cy);
+    if (fu > 0.0) {
+        float ik2 = (1.0 - fv.x * fu) / (1.0 - fu);
+        return vec2(abs(ux) <= fu ? fv.x : ik2, abs(uy) <= fu ? fv.x : ik2);
+    }
+    float fb = 1.0 - fv.x;
+    return vec2(fv.x + 3.0 * fb * ux * ux, fv.x + 3.0 * fb * uy * uy);
+}
+)GLSL";
+
+const char* kFlowToUniformBody = R"GLSL(
+vec4 f = texelFetch(vs_flow, ivec2(gl_FragCoord.xy), 0);
+f.xy *= vs_encSlope(gl_FragCoord.xy / vec2(textureSize(vs_flow, 0)), vs_fv, vs_cyr, vs_fu);
+color = f;
 )GLSL";
 
 // §PERF-1113：同 vs_inv1／vs_unwarp，多回傳「輸出座標對輸入座標的斜率」（每一軸；每眼的 0..1 對 0..1）。
@@ -2404,7 +2798,7 @@ pl_shader_desc sampledTex(const char* name, pl_tex tex)
 // 之後才送，偶爾會晚到）。已經查到就什麼都不做。
 void XrVideo::extMvTryLookup()
 {
-    if (!m_Config.gameMv || m_CurExtMv || !m_HaveExtMvFrameIndex) {
+    if (!m_Config.gameMv || m_CurExtMv || m_CurIsRepeat || !m_HaveExtMvFrameIndex) {
         return;
     }
     auto& stats = vrgamemv::Ring::instance();
@@ -2421,6 +2815,13 @@ void XrVideo::extMvTryLookup()
     }
     m_ExtMvLastHitMs = nowMs;
     stats.noteLookup(true);
+    if (m_CurExtMv->repeatMarker) {
+        // §VR-GAMEMV-HOLD：重送標記封包（沒有 MV 平面資料）。標記代表 MV 流沒有中斷（已更新 m_ExtMvLastHitMs），
+        // 不增加 m_ExtMvRun；把 m_CurExtMv 清成空，所有現有讀取 m_CurExtMv 的地方都會當成「這一張沒有 MV」。
+        m_CurIsRepeat = true;
+        m_CurExtMv.reset();
+        return;
+    }
     const auto& f = *m_CurExtMv;
     if (f.reset()) {
         m_ExtMvRun = 0;
@@ -2466,6 +2867,8 @@ XrVideo::PairVerdict XrVideo::synthPair(bool hasMeta, const VIPLE_VR_FRAME_META&
     // d＝q_prev⁻¹·q_cur（上一張到這一張的轉動，機體座標）
     const float* a = m_PrevMeta.renderRot;
     const float* b = meta.renderRot;
+    m_DbgPoseN++;  // dev：連續兩張的算圖姿態完全相同＝這一張是重送的舊遊戲幀（傾印時印比例）
+    m_DbgPoseSame += std::memcmp(a, b, 4 * sizeof(float)) == 0 ? 1u : 0u;
     const float ax = -a[0], ay = -a[1], az = -a[2], aw = a[3];
     d[0] = aw * b[0] + ax * b[3] + ay * b[2] - az * b[1];
     d[1] = aw * b[1] - ax * b[2] + ay * b[3] + az * b[0];
@@ -2494,6 +2897,8 @@ bool XrVideo::synthFlow(bool smallOk, bool hasMeta, const VIPLE_VR_FRAME_META& m
     // 位移：要有上一張、兩張的算圖姿態、而且是連續的兩幀（掉過幀就不合成），轉動也不能太大。
     // 這道閘門和外部 MV 那條共用（synthPair），兩邊的退回條件才會完全一致
     m_FlowExternal = false;
+    m_LastExtMvValid = false;  // §VR-GAMEMV-HOLD：進入區塊比對（或退回）即清掉上一筆外部 MV 有效狀態
+    m_ExtMvHoldCount = 0;
     bool flowOk = false;
     float d[4];
     if (smallOk && m_HavePrevSmall && synthPair(hasMeta, meta, pts, d) == PairVerdict::Ok) {
@@ -2572,6 +2977,8 @@ bool XrVideo::synthFlow(bool smallOk, bool hasMeta, const VIPLE_VR_FRAME_META& m
 bool XrVideo::synthFlowForFrame(bool smallOk, bool hasMeta, const VIPLE_VR_FRAME_META& meta, int64_t pts, float fv[4],
                                 float fvCyR, float fvU0, bool grayThumbs)
 {
+    m_LastExtMvValid = false;  // §VR-GAMEMV-HOLD：預設先清掉，只有本幀外部 MV 確定被採用（且非分塊）才在尾端設為有效
+    m_ExtMvHoldCount = 0;
     if (!m_Config.gameMv) {
         return synthFlow(smallOk, hasMeta, meta, pts, fv, fvCyR, fvU0, grayThumbs);
     }
@@ -2609,14 +3016,23 @@ bool XrVideo::synthFlowForFrame(bool smallOk, bool hasMeta, const VIPLE_VR_FRAME
         return synthFlow(smallOk, hasMeta, meta, pts, fv, fvCyR, fvU0, grayThumbs);
     }
     stats.noteAdopted();
+    std::memcpy(m_LastExtD, d, sizeof(m_LastExtD));  // dev 同幀 A/B 重跑用
     m_PrevThumbsGray = grayThumbs;
     m_FlowExternal = true;  // dump 的 log 用；synthFlow 自己會把它清成 false
+    if (!grayThumbs) {
+        // §VR-GAMEMV-HOLD：記下這一張已採用外部 MV 的新遊戲幀狀態，供緊接的重送幀續推
+        m_LastExtMvValid = true;
+        m_LastExtMvGain = m_CurExtMv->gain;
+        m_LastExtMvChainIndex = m_ExtMvFrameIndex;
+        std::memcpy(m_LastExtMvRot, meta.renderRot, sizeof(m_LastExtMvRot));
+        m_ExtMvHoldCount = 0;
+    }
     return true;
 }
 
 // 把這一張的外部 MV 上傳成 RGBA16F 小貼圖（x/y＝SBS UV 位移、z＝逆深度、w＝1），再跑 kExtFlowBody 寫 m_Flow。
 // 網格是伺服器给的 1/16（例：每眼 1436 算圖時 180×90），上傳量約 260 KB；貼圖重建後立刻整張覆寫，不需要保留舊內容。
-bool XrVideo::extFlowToTexture(const float d[4], const float fv[4], float fvCyR, float fvU0, vrgamemv::Fallback* fail)
+bool XrVideo::extFlowToTexture(const float d[4], const float fv[4], float fvCyR, float fvU0, vrgamemv::Fallback* fail, int devRerun)
 {
     *fail = vrgamemv::Fallback::Upload;
     if (m_ExtMvFailed || !m_CurExtMv || m_Flow == nullptr || m_Dp == nullptr) {
@@ -2665,7 +3081,9 @@ bool XrVideo::extFlowToTexture(const float d[4], const float fv[4], float fvCyR,
     xfer.ptr = m_ExtMvStage.data();
     xfer.row_pitch = static_cast<size_t>(gw) * 4u * sizeof(uint16_t);
     const bool upOk = pl_tex_upload(g, &xfer);
-    vrgamemv::Ring::instance().noteUpload(upOk);
+    if (devRerun == 0) {
+        vrgamemv::Ring::instance().noteUpload(upOk);
+    }
     if (!upOk) {
         m_ExtMvFailed = true;
         SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VR-GAMEMV] external MV upload failed (%dx%d) - staying on synthFlow", gw, gh);
@@ -2674,6 +3092,33 @@ bool XrVideo::extFlowToTexture(const float d[4], const float fv[4], float fvCyR,
 
     const float tanW = std::max(0.5f, m_FovTanW.load(std::memory_order_relaxed));
     const float tanH = std::max(0.5f, m_FovTanH.load(std::memory_order_relaxed));
+    // §VR-GAME-MV-GAIN（2.0.327）：server 把換算倍數（串流幀週期／遊戲幀週期）一起送來（f.gain；舊 server 送 0＝未知）。
+    // 頭部轉動的扣除量**不乘**倍數：重送舊遊戲幀的那幾張，host 的合成器已經把畫面重投影到新的姿態、封包裡的算圖姿態也跟著更新
+    // （實測連續兩張姿態相同的只有 53/7256），d 本來就是一個串流幀的轉動，和換算過的位移同一個時間基準。
+    // 2.0.325 曾假設重送幀的姿態不變而把轉動乘上倍數——錯的，殘差沒有變小。模擬轉頭時剩下的每幀 10～40 px 是頭部平移
+    // （sine 動作含左右 5 cm）在近景上的視差，屬於 §8.4 相機位移重建。倍數目前只給 F6 用（見 kExtFlowBody）。
+    const float gs = (f.gain > 0.0f && f.gain < 1.0f) ? std::max(f.gain, 0.1f) : 1.0f;
+    float gsi = 1.0f / gs;
+    if (!m_Config.dumpPath.isEmpty() && devRerun == 0) {
+        // dev（--xr-dump-frame）：這一張的遊戲 MV 平均（左眼，SBS UV）、頭轉扣除量（畫面中心）與倍數，傾印那一張時印出來，
+        // 離線和 -prev8／-cur8 兩張縮圖量到的實際位移比對（三者的比例與符號）
+        double sx = 0.0, sy = 0.0;
+        size_t n = 0;
+        for (int y = 0; y < gh; y++) {
+            for (int x = 0; x < gw / 2; x++) {
+                const size_t i = static_cast<size_t>(y) * static_cast<size_t>(gw) + static_cast<size_t>(x);
+                sx += f.vx[i];
+                sy += f.vy[i];
+                n++;
+            }
+        }
+        m_DbgMv[0] = n ? static_cast<float>(sx / static_cast<double>(n)) * kInvUv : 0.0f;
+        m_DbgMv[1] = n ? static_cast<float>(sy / static_cast<double>(n)) * kInvUv : 0.0f;
+        m_DbgMv[2] = -0.5f * (2.0f * d[1]) / tanW;  // g（畫面中心，SBS UV，未乘倍數）
+        m_DbgMv[3] = -(2.0f * d[0]) / tanH;
+        m_DbgMv[4] = f.gain;
+        m_DbgMv[5] = gs;
+    }
     float wvec[3] = {2.0f * d[0], 2.0f * d[1], 2.0f * d[2]};
     float tvec[2] = {tanW, tanH};
     float fsz[2] = {static_cast<float>(m_Flow->params.w), static_cast<float>(m_Flow->params.h)};
@@ -2684,10 +3129,35 @@ bool XrVideo::extFlowToTexture(const float d[4], const float fv[4], float fvCyR,
     // F6：這一張與上一張的 1/8 縮圖（m_SmallCur＝這一張，同 synthFlow）。分塊版的縮圖是另一種版面、上一張不可用時關掉
     const int curS = m_SmallCur;
     float hud = (m_ExtHudGuard && m_HavePrevSmall && m_Small[curS] != nullptr && m_Small[curS ^ 1] != nullptr) ? 1.0f : 0.0f;
-    pl_tex hudCur = hud > 0.5f ? m_Small[curS] : m_ExtMvTex;
-    pl_tex hudPrev = hud > 0.5f ? m_Small[curS ^ 1] : m_ExtMvTex;
+    // F6 關著時（分塊版、或還沒有上一張縮圖）vs_cur／vs_prev 不會被用到，但 libplacebo 要求一個 pass 綁的物件兩兩不同
+    // （pl_pass_run 的 require）：以前三個都綁 m_ExtMvTex，分塊模式下收到第一筆遊戲 MV 就驗證失敗、client 當掉
+    // （11-28 ACC 場次；之前的 Palworld 場次都帶 --vr-fovea-tiles off 所以沒踩到）。改綁兩張 1x1 的佔位貼圖。
+    if (hud < 0.5f) {
+        pl_tex_params dp = {};
+        dp.w = 1;
+        dp.h = 1;
+        dp.format = fmt;
+        dp.sampleable = true;
+        dp.host_writable = true;
+        static const uint16_t kZeroTexel[4] = {0, 0, 0, 0};  // RGBA16F 的 0
+        dp.initial_data = kZeroTexel;
+        for (pl_tex& t : m_ExtMvDummy) {
+            if (t == nullptr) {
+                t = pl_tex_create(g, &dp);
+            }
+        }
+        if (m_ExtMvDummy[0] == nullptr || m_ExtMvDummy[1] == nullptr) {
+            pl_dispatch_abort(m_Dp, &sh);
+            m_ExtMvFailed = true;
+            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VR-GAMEMV] placeholder textures unavailable - staying on synthFlow");
+            return false;
+        }
+    }
+    pl_tex hudCur = hud > 0.5f ? m_Small[curS] : m_ExtMvDummy[0];
+    pl_tex hudPrev = hud > 0.5f ? m_Small[curS ^ 1] : m_ExtMvDummy[1];
     pl_shader_desc sd[3] = {sampledTex("vs_mv", m_ExtMvTex), sampledTex("vs_cur", hudCur), sampledTex("vs_prev", hudPrev)};
-    pl_shader_var sv[9] = {};
+    float zedge = m_Config.gameMvDepth && f.hasDepth && devRerun != 1 ? 1.0f : 0.0f;  // §VR-GAME-MV（M-MV3）
+    pl_shader_var sv[11] = {};
     sv[0].var = pl_var_vec3("vs_w");
     sv[0].data = wvec;
     sv[1].var = pl_var_vec2("vs_tan");
@@ -2706,6 +3176,10 @@ bool XrVideo::extFlowToTexture(const float d[4], const float fv[4], float fvCyR,
     sv[7].data = gsz;
     sv[8].var = pl_var_float("vs_hud");
     sv[8].data = &hud;
+    sv[9].var = pl_var_float("vs_zedge");
+    sv[9].data = &zedge;
+    sv[10].var = pl_var_float("vs_gsi");
+    sv[10].data = &gsi;
     for (pl_shader_var& v : sv) {
         v.dynamic = true;
     }
@@ -2717,7 +3191,7 @@ bool XrVideo::extFlowToTexture(const float d[4], const float fv[4], float fvCyR,
     cs.descriptors = sd;
     cs.num_descriptors = 3;
     cs.variables = sv;
-    cs.num_variables = 9;
+    cs.num_variables = 11;
     bool shOk = false;
     if (pl_shader_custom(sh, &cs)) {
         pl_dispatch_params dpar = {};
@@ -2728,7 +3202,9 @@ bool XrVideo::extFlowToTexture(const float d[4], const float fv[4], float fvCyR,
     else {
         pl_dispatch_abort(m_Dp, &sh);
     }
-    vrgamemv::Ring::instance().noteShader(shOk);
+    if (devRerun == 0) {
+        vrgamemv::Ring::instance().noteShader(shOk);
+    }
     if (!shOk) {
         *fail = vrgamemv::Fallback::Shader;
         m_ExtMvFailed = true;
@@ -2740,7 +3216,8 @@ bool XrVideo::extFlowToTexture(const float d[4], const float fv[4], float fvCyR,
 // §VR-SYNTH：mapped → m_Full／m_Small；有上一張就估位移；最後一個 pass 把上半（複製）與下半（合成）寫進 swapchain。
 // 回傳 false＝真的那一張也沒畫成功。*synthOk＝下半是合成影像（否則下半只是這一張的複製，不拿來顯示）。
 bool XrVideo::renderSynth(pl_frame* mapped, const pl_frame* targetProto, pl_tex swTex, int fw, int fh,
-                          bool hasMeta, const VIPLE_VR_FRAME_META& meta, int64_t pts, bool* synthOk, VIPLE_VR_FRAME_META* synthMeta)
+                          bool hasMeta, const VIPLE_VR_FRAME_META& meta, int64_t pts, bool* synthOk,
+                          VIPLE_VR_FRAME_META* synthMeta, int holdN)
 {
     pl_gpu g = m_Vulkan->gpu;
     *synthOk = false;
@@ -2770,6 +3247,7 @@ bool XrVideo::renderSynth(pl_frame* mapped, const pl_frame* targetProto, pl_tex 
     // 把貼圖標成 may_invalidate、下次使用從 UNDEFINED 轉換＝內容可以被丟掉。原本每張都對兩張縮圖 recreate，光流要讀的
     // 「上一張」（m_Small[prev]、m_Mid[prev]）在被讀之前就已作廢；Adreno 這種分塊 GPU 上可能讀到垃圾、估錯位移。
     // keep＝true 的貼圖參數沒變就原樣留著；這一格要寫的那張（cur）在下面另外明確作廢（省掉載入舊內容的頻寬）。
+    // §VR-GAMEMV-HOLD：m_Flow 在續推時也要沿用上一張新遊戲幀寫入的內容，所以 m_Flow 也傳 keep＝true。
     auto mk = [g, devRead](pl_tex* t, int w, int h, pl_fmt f, bool keep = false) {
         pl_tex_params tp = {};
         tp.w = w;
@@ -2788,8 +3266,11 @@ bool XrVideo::renderSynth(pl_frame* mapped, const pl_frame* targetProto, pl_tex 
     const int mw = std::max(8, sw / 2), mh = std::max(8, sh / 2);
     if (fmtSmall == nullptr || fmtFlow == nullptr || !ensureFull(fw, fh) ||
         !mk(&m_Mid[0], mw, mh, fmtSmall, true) || !mk(&m_Mid[1], mw, mh, fmtSmall, true) || !mk(&m_FlowC, mw, mh, fmtFlow) ||
-        !mk(&m_Small[0], sw, sh, fmtSmall, true) || !mk(&m_Small[1], sw, sh, fmtSmall, true) || !mk(&m_Flow, sw, sh, fmtFlow)) {
+        !mk(&m_Small[0], sw, sh, fmtSmall, true) || !mk(&m_Small[1], sw, sh, fmtSmall, true) || !mk(&m_Flow, sw, sh, fmtFlow, true) ||
+        !mk(&m_FlowU, sw, sh, fmtFlow)) {
         SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VR-SYNTH] texture setup failed - frame synthesis off for this session");
+        m_LastExtMvValid = false;
+        m_ExtMvHoldCount = 0;
         {
             std::lock_guard<std::mutex> lk(m_StatsMutex);
             m_SynthFailed = true;  // §REVIEW-1119：見 synthFlow，寫入要跟統計讀取同一把鎖
@@ -2805,10 +3286,16 @@ bool XrVideo::renderSynth(pl_frame* mapped, const pl_frame* targetProto, pl_tex 
         m_FrameH = fh;
         m_HavePrevSmall = false;
         m_HavePrevMeta = false;
+        m_LastExtMvValid = false;
+        m_ExtMvHoldCount = 0;
+        holdN = 0;
     }
     if ((prevSmallW != 0 && prevSmallW != sw) || (prevSmallH != 0 && prevSmallH != sh)) {
         // §REVIEW-1104：縮圖寬或高變了，pl_tex_recreate 後內容未定義，不能拿來估位移
         m_HavePrevSmall = false;
+        m_LastExtMvValid = false;
+        m_ExtMvHoldCount = 0;
+        holdN = 0;
     }
 
     pl_frame tFull = *targetProto;
@@ -2821,6 +3308,8 @@ bool XrVideo::renderSynth(pl_frame* mapped, const pl_frame* targetProto, pl_tex 
     if (!pl_render_image(m_Renderer, mapped, &tFull, &m_RenderParams)) {
         // §REVIEW-1104：畫進 m_Full 失敗也要關掉合成，並把真幀畫進已 acquire 的 swapchain，否則 release 的是沒畫過的影像
         SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VR-SYNTH] render to full failed - frame synthesis off for this session");
+        m_LastExtMvValid = false;
+        m_ExtMvHoldCount = 0;
         {
             std::lock_guard<std::mutex> lk(m_StatsMutex);
             m_SynthFailed = true;
@@ -2881,21 +3370,69 @@ bool XrVideo::renderSynth(pl_frame* mapped, const pl_frame* targetProto, pl_tex 
         }
     }
 
-    // §VR-GAME-MV：先試外部遊戲 MV，不成立才走原本的區塊比對（縮圖是彩色的）
-    const bool flowOk = synthFlowForFrame(smallOk, hasMeta, meta, pts, fv, fvCyR, fvU0, false);
+    // §VR-GAME-MV／§VR-GAMEMV-HOLD：續推時保留 m_Flow 不呼叫 synthFlowForFrame／synthFlow；
+    // 一般幀先試外部遊戲 MV，不成立才走原本的區塊比對（縮圖是彩色的）
+    bool flowOk = false;
+    if (holdN > 0) {
+        flowOk = true;
+        m_FlowExternal = true;
+    }
+    else {
+        flowOk = synthFlowForFrame(smallOk, hasMeta, meta, pts, fv, fvCyR, fvU0, false);
+    }
 
-    // 上半複製、下半合成（沒有位移場時 k＝0：下半只是複製，不會被拿來顯示）
-    float k = flowOk ? 0.5f : 0.0f;
-    bool combined = false;
-    {
+    // 一般幀：上半複製（k0＝0）、下半合成（k＝0.5；沒有位移場時 k＝0）；
+    // §VR-GAMEMV-HOLD 續推第 n 張：上半外插 k0＝n、下半外插 k＝n＋0.5
+    float k0 = (holdN > 0 && flowOk) ? static_cast<float>(holdN) : 0.0f;
+    float k = (holdN > 0 && flowOk) ? (static_cast<float>(holdN) + 0.5f) : (flowOk ? 0.5f : 0.0f);
+    auto combine = [&](pl_tex target, bool depthOn, float* oszOverride = nullptr) {
+        // §SYNTH-FOV-FOLD：m_Flow（壓縮空間）逐格換成均勻空間的量寫進 m_FlowU，合成讀 m_FlowU（1/8 小圖，這一步很便宜）
+        {
+            pl_shader shu = pl_dispatch_begin(m_Dp);
+            pl_shader_desc ud[1] = {sampledTex("vs_flow", m_Flow)};
+            pl_shader_var uvv[3] = {};
+            uvv[0].var = pl_var_vec4("vs_fv");
+            uvv[0].data = fv;
+            uvv[0].dynamic = true;
+            uvv[1].var = pl_var_float("vs_cyr");
+            uvv[1].data = &fvCyR;
+            uvv[1].dynamic = true;
+            uvv[2].var = pl_var_float("vs_fu");
+            uvv[2].data = &fvU0;
+            uvv[2].dynamic = true;
+            pl_custom_shader us = {};
+            us.description = "viple vr synth flow to uniform";
+            us.header = kFlowUniformHeader;
+            us.body = kFlowToUniformBody;
+            us.input = PL_SHADER_SIG_NONE;
+            us.output = PL_SHADER_SIG_COLOR;
+            us.descriptors = ud;
+            us.num_descriptors = 1;
+            us.variables = uvv;
+            us.num_variables = 3;
+            bool uOk = false;
+            if (pl_shader_custom(shu, &us)) {
+                pl_dispatch_params dpar = {};
+                dpar.shader = &shu;
+                dpar.target = m_FlowU;
+                uOk = pl_dispatch_finish(m_Dp, &dpar);
+            }
+            else {
+                pl_dispatch_abort(m_Dp, &shu);
+            }
+            if (!uOk) {
+                return false;
+            }
+        }
         pl_shader shc = pl_dispatch_begin(m_Dp);
-        pl_shader_desc cd[2] = {sampledTex("vs_full", m_Full), sampledTex("vs_flow", m_Flow)};
-        pl_shader_var kv[5] = {};
+        pl_shader_desc cd[2] = {sampledTex("vs_full", m_Full), sampledTex("vs_flow", m_FlowU)};
+        float zedge = depthOn ? 1.0f : 0.0f;  // §VR-GAME-MV（M-MV3）：m_Flow 是區塊比對（.w＝1）時 shader 自己不走深度
+        pl_shader_var kv[7] = {};
         kv[0].var = pl_var_float("vs_k");
         kv[0].data = &k;
         kv[0].dynamic = true;
         kv[1].var = pl_var_vec2("vs_osz");
-        kv[1].data = osz;
+        kv[1].data = oszOverride != nullptr ? oszOverride : osz;
         kv[1].dynamic = true;
         kv[2].var = pl_var_vec4("vs_fv");
         kv[2].data = fv;
@@ -2906,28 +3443,105 @@ bool XrVideo::renderSynth(pl_frame* mapped, const pl_frame* targetProto, pl_tex 
         kv[4].var = pl_var_float("vs_fu");  // §VR-FOVEA-INSET
         kv[4].data = &fvU0;
         kv[4].dynamic = true;
+        kv[5].var = pl_var_float("vs_zedge");
+        kv[5].data = &zedge;
+        kv[5].dynamic = true;
+        kv[6].var = pl_var_float("vs_k0");  // §VR-GAMEMV-HOLD：上半的外插量（平常 0）
+        kv[6].data = &k0;
+        kv[6].dynamic = true;
         pl_custom_shader cs = {};
         cs.description = "viple vr synth combine";
-        cs.header = kFovHeader;
-        cs.body = kCombineBody;
+        static const std::string s_CombineHeader = std::string(kFovHeader) + kFovSlopeHeader;  // §SYNTH-FOV-FOLD 要斜率
+        cs.header = s_CombineHeader.c_str();
+        cs.body = kCombineBody.c_str();
         cs.input = PL_SHADER_SIG_NONE;
         cs.output = PL_SHADER_SIG_COLOR;
         cs.descriptors = cd;
         cs.num_descriptors = 2;
         cs.variables = kv;
-        cs.num_variables = 5;
+        cs.num_variables = 7;
         if (pl_shader_custom(shc, &cs)) {
             pl_dispatch_params dpar = {};
             dpar.shader = &shc;
-            dpar.target = swTex;
-            combined = pl_dispatch_finish(m_Dp, &dpar);
+            dpar.target = target;
+            return pl_dispatch_finish(m_Dp, &dpar);
         }
-        else {
-            pl_dispatch_abort(m_Dp, &shc);
+        pl_dispatch_abort(m_Dp, &shc);
+        return false;
+    };
+    const bool combined = combine(swTex, m_Config.gameMvDepth);
+    // dev 連續傾印的同幀 A/B：同一張真幀、同一份遊戲 MV，再合成一張「不看深度」的（M-MV2）到 m_BurstAbTex，
+    // 之後把 m_Flow 照設定重寫回來。只在連續傾印進行中、這一張用的是帶深度的外部 MV 時做（續推時不跑）
+    if (holdN == 0 && combined && flowOk && m_FlowExternal && m_BurstLeft > 0 && m_Config.gameMvDepth && m_CurExtMv && m_CurExtMv->hasDepth) {
+        pl_tex_params ap = {};
+        ap.w = swTex->params.w;
+        ap.h = swTex->params.h;
+        ap.format = swTex->params.format;
+        ap.renderable = true;
+        ap.host_readable = (ap.format->caps & PL_FMT_CAP_HOST_READABLE) != 0;
+        vrgamemv::Fallback af = vrgamemv::Fallback::Upload;
+        if (ap.host_readable && pl_tex_recreate(g, &m_BurstAbTex, &ap) &&
+            extFlowToTexture(m_LastExtD, fv, fvCyR, fvU0, &af, 1)) {
+            m_BurstAbReady = combine(m_BurstAbTex, false);
+            extFlowToTexture(m_LastExtD, fv, fvCyR, fvU0, &af, 2);
+        }
+    }
+    // dev 快速連續傾印（見 burstFlush）：同一支 shader 再畫一張左眼小圖留在 GPU。目標寬 320、vs_osz.x＝640 → 只算到左眼；
+    // 帶深度的外部 MV 那幾張先多畫一張不看深度的（種類 3，同幀 A/B），再畫主畫面
+    if (combined && flowOk && m_BurstCapLeft > 0) {
+        float bosz[2] = {640.0f, 320.0f};
+        auto cap = [&](int kind, bool depthOn) {
+            pl_tex_params bp = {};
+            bp.w = 320;
+            bp.h = 640;
+            bp.format = swTex->params.format;
+            bp.renderable = true;
+            bp.host_readable = (bp.format->caps & PL_FMT_CAP_HOST_READABLE) != 0;
+            pl_tex t = bp.host_readable ? pl_tex_create(g, &bp) : nullptr;
+            if (t == nullptr) {
+                return false;
+            }
+            if (!combine(t, depthOn, bosz)) {
+                pl_tex_destroy(g, &t);
+                return false;
+            }
+            m_BurstRing.push_back(t);
+            m_BurstRecs.push_back({static_cast<int>(m_BurstRing.size()) - 1, kind, pts});
+            return true;
+        };
+        bool capOk = true;
+        if (holdN == 0 && m_FlowExternal && m_Config.gameMvDepth && m_CurExtMv && m_CurExtMv->hasDepth) {
+            vrgamemv::Fallback af = vrgamemv::Fallback::Upload;
+            if (extFlowToTexture(m_LastExtD, fv, fvCyR, fvU0, &af, 1)) {
+                capOk = cap(3, false);
+                extFlowToTexture(m_LastExtD, fv, fvCyR, fvU0, &af, 2);
+            }
+        }
+        if (holdN > 0) {
+            // 續推的那一張另存一張「沒有續推」的（種類 6：上下半都是重送的原圖），離線拿同一批畫面比哪一個更接近下一張新遊戲幀
+            const float sk0 = k0, sk = k;
+            k0 = 0.0f;
+            k = 0.0f;
+            capOk = cap(6, m_Config.gameMvDepth);
+            k0 = sk0;
+            k = sk;
+        }
+        // 最後一次 combine 是主畫面、照設定：m_FlowU 留下的內容與正式那一張相同
+        capOk = capOk && cap(holdN > 0 ? 5 : (m_FlowExternal ? 1 : 0), m_Config.gameMvDepth);
+        if (!capOk) {
+            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-XR] burst dump: capture failed - flushing %d frames",
+                        static_cast<int>(m_BurstRecs.size()));
+            m_BurstCapLeft = 0;
+            m_BurstFlush = true;
+        }
+        else if (--m_BurstCapLeft == 0) {
+            m_BurstFlush = true;
         }
     }
     if (!combined) {
         SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VR-SYNTH] combine pass failed - frame synthesis off for this session");
+        m_LastExtMvValid = false;
+        m_ExtMvHoldCount = 0;
         {
             std::lock_guard<std::mutex> lk(m_StatsMutex);
             m_SynthFailed = true;
@@ -2949,6 +3563,7 @@ bool XrVideo::renderSynth(pl_frame* mapped, const pl_frame* targetProto, pl_tex 
     m_HavePrevSmall = smallOk;
     m_HavePrevMeta = hasMeta;
     m_PrevMeta = meta;
+    m_DbgPrevPts = m_PrevPts;
     m_PrevPts = pts;
     m_SmallCur = prev;
     return true;
@@ -3912,7 +4527,7 @@ color = vec4(vec3(acc / 16.0), 1.0);
 // 鄰點最多跨到隔壁那一塊一個像素，和真幀一樣（sp 已經夾在自己那一塊內）。
 // §SHARPEN-COST：這一支維持 5 次 textureOffset（中心是小數座標的雙線性，五點合起來是 4×4 去掉四角，gather 要 4 次還要自己
 // 算雙線性，不划算），只套推薦二（黑白位準與權重改成編譯期常數）。[0]＝銳化、[1]＝--vr-sharpen off（只取中心點）
-static const char* const kTilesSynthHead = R"GLSL(
+static const std::string kTilesSynthHead = std::string(R"GLSL(
 vec2 fc = gl_FragCoord.xy - vec2(0.0, vs_stop);
 bool gaze = fc.y >= vs_stile.y;
 bool right = fc.x >= vs_stile.x;
@@ -3923,35 +4538,18 @@ vec2 tsz = vec2(2.0 * vs_stile.x, vs_stile.y);
 vec2 fpx = 0.75 / vec2(textureSize(vs_flow, 0));
 float fmin = (right ? 0.5 : 0.0) + fpx.x;
 float fmax = fmin + 0.5 - 2.0 * fpx.x;
-vec2 mv = vec2(0.0);
-vec2 mvMax = vec2(0.0);
-for (int j = -1; j <= 1; j += 2) {
-    for (int i = -1; i <= 1; i += 2) {
-        vec2 q = uv + vec2(float(i), float(j)) * fpx;
-        q.x = clamp(q.x, fmin, fmax);
-        vec2 m = texture(vs_flow, q).xy;
-        mv += m;
-        if (dot(m, m) > dot(mvMax, mvMax)) { mvMax = m; }
-    }
-}
-mv *= 0.25;
-if (length(mvMax * tsz) > 1.5 * length(mv * tsz) + 1.0) {
-    vec2 sq = uv + vs_k * mvMax;
-    sq.x = clamp(sq.x, fmin, fmax);
-    vec2 cq = vec2(clamp(uv.x, fmin, fmax), uv.y);
-    vec2 ms = texture(vs_flow, sq).xy;
-    vec2 mc = texture(vs_flow, cq).xy;
-    float big = dot(mvMax, mvMax);
-    mv = (dot(ms, ms) > 0.25 * big || dot(mc, mc) > 0.25 * big) ? mvMax : vec2(0.0);
-}
+#define VS_FLOW(q) texture(vs_flow, q)
+#define VS_TOENC(v) (v)
+#define VS_K vs_k
+)GLSL") + kSynthMvSelect + R"GLSL(
 vec2 dpx = vs_k * mv * (gaze ? vec2(2.0 * vs_rsz.x, vs_rsz.y) : tsz);
 vec2 sp = clamp(tp + dpx, vec2(0.5), vs_stile - 0.5);
 vec2 lp = vs_crop.xy + vec2(right ? vs_stile.x : 0.0, gaze ? vs_stile.y : 0.0) + sp;
 vec2 yuv_pos = lp / vs_ysz;
 )GLSL";
 static const std::string kTilesSynthBody[2] = {
-    std::string(kTilesSynthHead) + kTilesLumaOffset + "float yk = gaze ? vs_cwg : vs_cww;\n" + kTilesCasCore + kTilesTail,
-    std::string(kTilesSynthHead) + kTilesLumaPlain + kTilesTail};
+    kTilesSynthHead + kTilesLumaOffset + "float yk = gaze ? vs_cwg : vs_cww;\n" + kTilesCasCore + kTilesTail,
+    kTilesSynthHead + kTilesLumaPlain + kTilesTail};
 
 // swapchain 是兩倍高：上半再畫一次真的（renderTiles），下半畫合成的。org＝兩眼注視點那塊左上角的算圖像素
 // （Lx, Ly, Rx, Ry）。回傳 false＝真的那一半也沒畫成功；*synthOk＝下半可以拿來顯示。
@@ -4123,7 +4721,8 @@ bool XrVideo::renderTilesSynth(pl_frame* mapped, const pl_frame* targetProto, pl
     pl_shader_const casConst[5];
     tilesCasConsts(cas, casConst);
     const bool sharpen = m_SharpenMode != 2;      // renderTiles 已經讀過 --vr-sharpen
-    pl_shader_var vv[10] = {};
+    float zedge = m_Config.gameMvDepth ? 1.0f : 0.0f;  // §VR-GAME-MV（M-MV3）
+    pl_shader_var vv[11] = {};
     vv[0].var = pl_var_vec4("vs_crop");
     vv[0].data = crop;
     vv[1].var = pl_var_vec2("vs_ysz");
@@ -4144,6 +4743,8 @@ bool XrVideo::renderTilesSynth(pl_frame* mapped, const pl_frame* targetProto, pl
     vv[8].data = orgv;
     vv[9].var = pl_var_vec2("vs_rsz");
     vv[9].data = rsz;
+    vv[10].var = pl_var_float("vs_zedge");
+    vv[10].data = &zedge;
     for (pl_shader_var& v : vv) {
         v.dynamic = true;
     }
@@ -4155,7 +4756,7 @@ bool XrVideo::renderTilesSynth(pl_frame* mapped, const pl_frame* targetProto, pl
     cs.descriptors = dd;
     cs.num_descriptors = 3;
     cs.variables = vv;
-    cs.num_variables = 10;
+    cs.num_variables = 11;
     if (sharpen) {
         cs.constants = casConst;
         cs.num_constants = 5;

@@ -3919,6 +3919,8 @@ bool Session::createXrContext(bool isRebuild, QString* error)
     xo.pcvrSynth = m_XrPcvr && m_Preferences->vrHalfRate && m_Preferences->vrSynth;  // §VR-SYNTH：只在半速串流時有意義
     // §VR-GAME-MV（M-MV2）：--vr-game-mv off 關掉；auto（預設）＝跟著補幀。實際要不要向 host 要由 pcvrSynth 決定
     xo.pcvrGameMv = m_XrPcvr && m_Preferences->vrGameMv != 0;
+    xo.pcvrGameMvDepth = m_Preferences->vrGameMv != 2;  // §VR-GAME-MV（M-MV3）：nodepth＝A/B 對照組
+    xo.pcvrGameMvHold = m_Preferences->vrGameMvHold;    // §VR-GAMEMV-HOLD（dev）：--vr-game-mv-hold off＝A/B 對照組
     // §VR-RATE-AUTO（2026-11-08）：全速串流時網路不穩就要求 host 中途改半速（開場就選半速時不作用）
     xo.pcvrRateAuto = m_XrPcvr && m_Preferences->vrRateAuto && !m_Preferences->vrHalfRate;
     // §VR-BUFFER：頭盔端多緩衝一格吸收到達抖動（設定 vrbufferframes，預設 1）。2.0.25 加了設定與 XR 端，這裡一直漏接，

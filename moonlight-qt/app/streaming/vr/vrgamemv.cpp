@@ -207,12 +207,12 @@ bool decode(const uint8_t* data, size_t len, Frame& out, std::string* why)
     return true;
 }
 
-void sinkEntry(uint32_t videoFrameIndex, uint8_t frameStep, const uint8_t* data, uint32_t len, void* ctx)
+void sinkEntry(uint32_t videoFrameIndex, uint8_t frameStep, uint16_t gainQ10, const uint8_t* data, uint32_t len, void* ctx)
 {
     (void) ctx;
     // Limelight.h 對 sink 的要求：只做複製、必須很快。解壓留給 lookup 的呼叫端
     // （影像 render 執行緒）——那裡的 0.1 ms 有 decUs 統計盯著，收包執行緒則完全不碰解壓。
-    Ring::instance().pushRaw(videoFrameIndex, frameStep, data, len);
+    Ring::instance().pushRaw(videoFrameIndex, frameStep, gainQ10, data, len);
 }
 
 Ring& Ring::instance()
@@ -221,18 +221,25 @@ Ring& Ring::instance()
     return s_Ring;
 }
 
-void Ring::pushRaw(uint32_t videoFrameIndex, uint8_t frameStep, const uint8_t* data, size_t len)
+void Ring::pushRaw(uint32_t videoFrameIndex, uint8_t frameStep, uint16_t gainQ10, const uint8_t* data, size_t len)
 {
     noteReceived();
-    if (data == nullptr || len <= 12) {
+    // §VR-GAMEMV-HOLD：len == 12 且標頭帶 kFlagRepeat、version 相符時為重送標記，存進環並另記 m_Rep（不算解碼失敗）
+    const bool isRepeatMarker = (data != nullptr && len == 12 && data[0] == kVersion && (data[1] & kFlagRepeat) != 0);
+    if (!isRepeatMarker && (data == nullptr || len <= 12)) {
         noteDecode(0, false);
         return;
+    }
+    if (isRepeatMarker) {
+        std::lock_guard<std::mutex> lk(m_StatsLock);
+        m_Rep++;
     }
     {
         std::lock_guard<std::mutex> lk(m_Lock);
         Raw& slot = m_Slots[m_Write++ % kRingFrames];
         slot.videoFrameIndex = videoFrameIndex;
         slot.frameStep = frameStep == 0 ? 1 : std::min<uint8_t>(frameStep, 4);  // 伺服器端 K_step 夾在 1..4
+        slot.gainQ10 = gainQ10;
         slot.data.assign(data, data + len);
     }
 }
@@ -242,6 +249,7 @@ std::shared_ptr<const Frame> Ring::lookup(uint32_t videoFrameIndex)
     // 先在鎖內整份複製（不持鎖解壓），找不到就回 nullptr
     thread_local std::vector<uint8_t> raw;
     uint8_t step = 1;
+    uint16_t gainQ10 = 0;
     {
         std::lock_guard<std::mutex> lk(m_Lock);
         raw.clear();
@@ -250,6 +258,7 @@ std::shared_ptr<const Frame> Ring::lookup(uint32_t videoFrameIndex)
             if (!e.data.empty() && e.videoFrameIndex == videoFrameIndex) {
                 raw = e.data;
                 step = e.frameStep;
+                gainQ10 = e.gainQ10;
                 break;
             }
         }
@@ -259,6 +268,15 @@ std::shared_ptr<const Frame> Ring::lookup(uint32_t videoFrameIndex)
     }
 
     auto f = std::make_shared<Frame>();
+    // §VR-GAMEMV-HOLD：取到的是重送標記時不解壓、不計入 decode 統計，只回傳 repeatMarker = true 的 Frame
+    if (raw.size() == 12 && raw[0] == kVersion && (raw[1] & kFlagRepeat) != 0) {
+        f->videoFrameIndex = videoFrameIndex;
+        f->frameStep = step;
+        f->gain = static_cast<float>(gainQ10) / 1024.0f;
+        f->flags = raw[1];
+        f->repeatMarker = true;
+        return f;
+    }
     const uint64_t t0 = steadyUs();
     std::string why;
     const bool ok = decode(raw.data(), raw.size(), *f, &why);
@@ -274,6 +292,7 @@ std::shared_ptr<const Frame> Ring::lookup(uint32_t videoFrameIndex)
     }
     f->videoFrameIndex = videoFrameIndex;
     f->frameStep = step;
+    f->gain = static_cast<float>(gainQ10) / 1024.0f;
     return f;
 }
 
@@ -288,7 +307,7 @@ void Ring::reset()
     }
     std::lock_guard<std::mutex> lk(m_StatsLock);
     m_Rx = m_DecOk = m_DecFail = 0;
-    m_Hit = m_Miss = m_Use = 0;
+    m_Hit = m_Miss = m_Use = m_Rep = m_Hold = 0;
     for (uint64_t& v : m_Fb) {
         v = 0;
     }
@@ -338,6 +357,12 @@ void Ring::noteAdopted()
     m_TotalUse++;
 }
 
+void Ring::noteHold()
+{
+    std::lock_guard<std::mutex> lk(m_StatsLock);
+    m_Hold++;
+}
+
 void Ring::noteFallback(Fallback r)
 {
     const int i = static_cast<int>(r);
@@ -379,12 +404,13 @@ void Ring::logIfDue(uint64_t nowUsNow)
     }
 
     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                "[VIPLE-VR-GAMEMV] 10s: rx=%llu dec=%llu fail=%llu hit=%llu miss=%llu use=%llu "
+                "[VIPLE-VR-GAMEMV] 10s: rx=%llu dec=%llu fail=%llu hit=%llu miss=%llu use=%llu rep=%llu hold=%llu "
                 "fb(nodata=%llu reset=%llu warmup=%llu cadence=%llu headturn=%llu upload=%llu shader=%llu) "
                 "upl=%llu/%llu sh=%llu/%llu decUs p50=%u p95=%u | total rx=%llu use=%llu fail=%llu",
                 static_cast<unsigned long long>(m_Rx), static_cast<unsigned long long>(m_DecOk),
                 static_cast<unsigned long long>(m_DecFail), static_cast<unsigned long long>(m_Hit),
                 static_cast<unsigned long long>(m_Miss), static_cast<unsigned long long>(m_Use),
+                static_cast<unsigned long long>(m_Rep), static_cast<unsigned long long>(m_Hold),
                 static_cast<unsigned long long>(m_Fb[static_cast<int>(Fallback::NoData)]),
                 static_cast<unsigned long long>(m_Fb[static_cast<int>(Fallback::Reset)]),
                 static_cast<unsigned long long>(m_Fb[static_cast<int>(Fallback::Warmup)]),
@@ -399,7 +425,7 @@ void Ring::logIfDue(uint64_t nowUsNow)
 
     // 只歸零視窗（總數留在行尾）
     m_Rx = m_DecOk = m_DecFail = 0;
-    m_Hit = m_Miss = m_Use = 0;
+    m_Hit = m_Miss = m_Use = m_Rep = m_Hold = 0;
     for (uint64_t& v : m_Fb) {
         v = 0;
     }

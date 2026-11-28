@@ -1179,7 +1179,7 @@ int LiSendVrMessage(const uint8_t* tlv, int length, bool reliable);
 // sink 在影像接收執行緒上呼叫，**必須很快**（microseconds 級）：app 自己把資料複製出去、丟到別的執行緒解壓。
 // data 只在呼叫期間有效；len＝整幀壓縮流長度；frameStep＝跨越的遊戲幀數 K_step（1..4）。
 // 沒有多連線、沒有協商 F_GAME_MV、或 sink 為 NULL 時永遠不會被呼叫。
-typedef void (*LiVrGameMvSink)(uint32_t videoFrameIndex, uint8_t frameStep, const uint8_t* data, uint32_t len, void* ctx);
+typedef void (*LiVrGameMvSink)(uint32_t videoFrameIndex, uint8_t frameStep, uint16_t gainQ10, const uint8_t* data, uint32_t len, void* ctx);
 
 // 設定 sink。要在開始連線之前呼叫：非 NULL 表示這一場會用到，LINK_HELLO 才會提出 F_GAME_MV；NULL 可關掉。
 // 舊 server 不認得這個位元，行為完全不變。

@@ -10,6 +10,7 @@
  */
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -29,6 +30,7 @@ namespace vr::mv_codec {
   constexpr uint8_t k_flag_has_depth = 0x01u;
   constexpr uint8_t k_flag_reset = 0x02u;
   constexpr uint8_t k_flag_head_rot_subtracted = 0x04u;
+  constexpr uint8_t k_flag_repeat = 0x08u;  ///< §VR-GAMEMV-HOLD：這一張串流幀是重送的舊遊戲幀，沒有資料，只有標頭
 
   /**
    * @brief 壓縮流開頭的固定 12 B 小標頭（純 POD、little-endian）。
@@ -45,6 +47,23 @@ namespace vr::mv_codec {
     uint32_t uncompressed_len = 0;   ///< grid_w * grid_h * (has_depth ? 5 : 4)
   };
   static_assert(sizeof(header_t) == 12, "vr::mv_codec::header_t must be 12 bytes");
+
+  /**
+   * @brief §VR-GAMEMV-HOLD：產生重送幀的 12 位元組標記（只有標頭、沒有資料，序列化方式與 encode_planes 完全一致）。
+   */
+  inline std::array<uint8_t, sizeof(header_t)> make_repeat_marker() noexcept {
+    header_t hdr {};
+    hdr.version = k_version;
+    hdr.flags = k_flag_repeat;
+    hdr.grid_w = 0;
+    hdr.grid_h = 0;
+    hdr.uv_scale_log2 = k_uv_scale_log2;
+    hdr.depth_bits = k_depth_bits;
+    hdr.uncompressed_len = 0;
+    std::array<uint8_t, sizeof(header_t)> out {};
+    std::memcpy(out.data(), &hdr, sizeof(header_t));
+    return out;
+  }
 
   /// 解碼後的平面資料
   struct decoded_planes_t {

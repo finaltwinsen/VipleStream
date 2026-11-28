@@ -1726,6 +1726,10 @@ namespace platf::dxgi {
                 meta.game_mv_meta.grid_w = tx_w;
                 meta.game_mv_meta.grid_h = tx_h;
                 meta.game_mv_meta.k_step = 1;  // 已換算成每個串流幀的位移（§VR-GAME-MV-GAIN）；統計仍記 match.k_step
+                // 倍數也送給頭盔（分片頭的 gainQ10）：頭盔的 HUD 保護要拿位移去對上一張畫面，重送的舊遊戲幀到這一張之間
+                // 物體其實動了一整個遊戲幀的量（位移／倍數）；之後「重送幀續推」也要用。頭部轉動的扣除不必換算
+                // （重送幀的姿態每張都更新，本來就是一個串流幀的量）
+                meta.game_mv_meta.gain_q10 = (uint16_t) std::clamp(std::lround(mv_gain * 1024.0f), 1L, 65535L);
                 meta.game_mv_meta.flags = codec_flags;
                 meta.game_mv_meta.desc_flags = match.matched.flags;
 
@@ -1768,6 +1772,14 @@ namespace platf::dxgi {
                 break;
               case vr::mv_pair::miss_reason_e::already_used:
                 ++mw.miss_already_used;
+                // §VR-GAMEMV-HOLD：這一張串流幀是重送的舊遊戲幀，送 12 B 標頭標記與目前倍數給頭盔續推
+                meta.game_mv_meta.repeat_marker = true;
+                if (mv_stream_period_ > 0.0 && mv_game_period_ > 0.0) {
+                  const float mv_gain = (float) std::clamp(mv_stream_period_ / mv_game_period_, 0.1, 4.0);
+                  meta.game_mv_meta.gain_q10 = (uint16_t) std::clamp(std::lround(mv_gain * 1024.0f), 1L, 65535L);
+                } else {
+                  meta.game_mv_meta.gain_q10 = 0;
+                }
                 break;
               case vr::mv_pair::miss_reason_e::torn:
                 ++mw.miss_torn;

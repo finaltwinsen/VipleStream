@@ -35,6 +35,7 @@ constexpr uint16_t kMaxGridH = 360;
 constexpr uint8_t kFlagHasDepth = 0x01;
 constexpr uint8_t kFlagReset = 0x02;  ///< 遊戲切鏡頭／重建超解析度：這一幀禁止外插
 constexpr uint8_t kFlagHeadRotSubtracted = 0x04;  ///< M-MV1 一律為 0（頭盔端自己扣）
+constexpr uint8_t kFlagRepeat = 0x08;  ///< §VR-GAMEMV-HOLD：這一張串流幀是重送的舊遊戲幀，沒有資料，只有 12 B 標頭
 
 constexpr int kRingFrames = 8;  ///< 以 videoFrameIndex 為 key 保留最近幾幀
 
@@ -42,10 +43,12 @@ constexpr int kRingFrames = 8;  ///< 以 videoFrameIndex 為 key 保留最近幾
 struct Frame {
     uint32_t videoFrameIndex = 0;
     uint8_t frameStep = 1;   ///< K_step：兩張編碼幀之間跨越的遊戲幀數（伺服器夾在 1..4）
+    float gain = 0.0f;       ///< §VR-GAME-MV-GAIN：server 乘在位移上的倍數（串流幀週期／遊戲幀週期）；0＝未知（舊 server）
     uint8_t flags = 0;       ///< 壓縮流標頭的 kFlag*
     uint16_t gridW = 0;      ///< 雙眼並排網格總寬（偶數；左眼 [0, gridW/2)）
     uint16_t gridH = 0;
     bool hasDepth = false;
+    bool repeatMarker = false;   ///< §VR-GAMEMV-HOLD：重送標記封包（沒有平面資料）
     std::vector<int16_t> vx;     ///< 長度 gridW*gridH，SBS UV × 2^12，方向＝uv_prev − uv_cur
     std::vector<int16_t> vy;     ///< 同上（y 由上往下為正）
     std::vector<uint8_t> depth;  ///< hasDepth 時長度 gridW*gridH，0..63（sqrt 量化的正規化逆深度）
@@ -63,7 +66,7 @@ bool decode(const uint8_t* data, size_t len, Frame& out, std::string* why);
  * @brief common-c 的 LiVrGameMvSink：收包執行緒呼叫，data 只在呼叫期間有效。
  *        ctx 不使用（Ring 是行程全域單例）。
  */
-void sinkEntry(uint32_t videoFrameIndex, uint8_t frameStep, const uint8_t* data, uint32_t len, void* ctx);
+void sinkEntry(uint32_t videoFrameIndex, uint8_t frameStep, uint16_t gainQ10, const uint8_t* data, uint32_t len, void* ctx);
 
 /// 退回原本 synthFlow 的原因（統計用）
 enum class Fallback : uint8_t {
@@ -88,7 +91,7 @@ public:
     static Ring& instance();
 
     // ── sink 執行緒 ──
-    void pushRaw(uint32_t videoFrameIndex, uint8_t frameStep, const uint8_t* data, size_t len);
+    void pushRaw(uint32_t videoFrameIndex, uint8_t frameStep, uint16_t gainQ10, const uint8_t* data, size_t len);
     // ── 消費端（XrVideo 影像 render 執行緒）──
     // 查不到（沒送、太舊被覆蓋）或解碼失敗回 nullptr
     std::shared_ptr<const Frame> lookup(uint32_t videoFrameIndex);
@@ -98,6 +101,7 @@ public:
     // ── 統計 ──
     void noteLookup(bool hit);
     void noteAdopted();
+    void noteHold();
     void noteFallback(Fallback r);
     void noteUpload(bool ok);
     void noteShader(bool ok);
@@ -110,6 +114,7 @@ private:
     struct Raw {
         uint32_t videoFrameIndex = 0;
         uint8_t frameStep = 1;
+        uint16_t gainQ10 = 0;
         std::vector<uint8_t> data;
     };
 
@@ -127,6 +132,8 @@ private:
     uint64_t m_Hit = 0;
     uint64_t m_Miss = 0;
     uint64_t m_Use = 0;
+    uint64_t m_Rep = 0;
+    uint64_t m_Hold = 0;
     uint64_t m_Fb[static_cast<int>(Fallback::kCount)] = {};
     uint64_t m_UploadOk = 0;
     uint64_t m_UploadFail = 0;
