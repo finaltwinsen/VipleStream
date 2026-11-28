@@ -354,6 +354,89 @@ public final class LogRedactor {
         return buffer.toString();
     }
 
+    // §STREAM-ID：32 字元集（不含 0／O／1／I）。電腦名稱當子字串時會把編號遮掉，這兩個位置要跳過。
+    private static boolean streamIdChar(char c) {
+        if (c >= '2' && c <= '9') {
+            return true;
+        }
+        return c >= 'A' && c <= 'Z' && c != 'I' && c != 'O';
+    }
+
+    private static boolean streamIdAt(String text, int at) {
+        if (at < 0 || at + 12 > text.length()) {
+            return false;
+        }
+        for (int k = 0; k < 12; k++) {
+            if (!streamIdChar(text.charAt(at + k))) {
+                return false;
+            }
+        }
+        return at + 12 == text.length() || !streamIdChar(text.charAt(at + 12));
+    }
+
+    private static final class StreamSpan {
+        final int begin;
+        final int end;
+
+        StreamSpan(int begin, int end) {
+            this.begin = begin;
+            this.end = end;
+        }
+    }
+
+    private static ArrayList<StreamSpan> streamIdSpans(String text) {
+        ArrayList<StreamSpan> spans = new ArrayList<StreamSpan>();
+        for (int i = 0; i < text.length();) {
+            int eol = text.indexOf('\n', i);
+            int lineEnd = eol < 0 ? text.length() : eol;
+            String line = text.substring(i, lineEnd);
+            if (line.indexOf("[VIPLE-STREAM-ID]") >= 0) {
+                int p = 0;
+                while (p < line.length()) {
+                    int at = line.indexOf("id=", p);
+                    if (at < 0) {
+                        break;
+                    }
+                    if (streamIdAt(text, i + at + 3)) {
+                        spans.add(new StreamSpan(i + at + 3, i + at + 3 + 12));
+                    }
+                    p = at + 3;
+                }
+            } else if (line.startsWith("# streams:")) {
+                int j = line.indexOf(':');
+                if (j >= 0) {
+                    j++;
+                    while (j < line.length()) {
+                        while (j < line.length() && (line.charAt(j) == ' ' || line.charAt(j) == ',')) {
+                            j++;
+                        }
+                        if (streamIdAt(text, i + j)) {
+                            spans.add(new StreamSpan(i + j, i + j + 12));
+                        }
+                        while (j < line.length() && line.charAt(j) != ',' && line.charAt(j) != ' ') {
+                            j++;
+                        }
+                    }
+                }
+            }
+            if (eol < 0) {
+                break;
+            }
+            i = eol + 1;
+        }
+        return spans;
+    }
+
+    private static boolean spanOverlaps(ArrayList<StreamSpan> spans, int begin, int end) {
+        for (int i = 0; i < spans.size(); i++) {
+            StreamSpan sp = spans.get(i);
+            if (begin < sp.end && end > sp.begin) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private static String redactSecrets(String text, Collection<String> extraSecrets) {
         if (extraSecrets == null || extraSecrets.isEmpty() || text.isEmpty()) {
             return text;
@@ -370,6 +453,7 @@ public final class LogRedactor {
         }
         // §LOGDROP：短名稱先換的話，長名稱會被切碎，電腦名稱就留在 log 裡。
         secrets.sort((left, right) -> Integer.compare(right.length(), left.length()));
+        ArrayList<StreamSpan> protectedSpans = streamIdSpans(text);
         int n = text.length();
         boolean[] taken = new boolean[n];
         int[] endAt = new int[n];
@@ -384,6 +468,11 @@ public final class LogRedactor {
                     break;
                 }
                 int end = idx + secret.length();
+                // §STREAM-ID：名稱若是編號的一段，這一段留著，編號才對得起來。
+                if (spanOverlaps(protectedSpans, idx, end)) {
+                    from = idx + 1;
+                    continue;
+                }
                 if (!rangeTaken(taken, idx, end)) {
                     for (int k = idx; k < end; k++) {
                         taken[k] = true;

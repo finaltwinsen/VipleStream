@@ -888,6 +888,13 @@ namespace stream {
     // 殘留的舊 session」。
     std::string client_cert_uuid;
 
+    // §STREAM-ID：launch session 複製過來。空字串印成 id=-。
+    // 開始時刻在放進控制迴圈之前寫好；控制執行緒只讀編號、只推進下一次心跳。
+    std::string viple_stream_id;
+    std::atomic<bool> viple_stream_logged {false};
+    std::chrono::steady_clock::time_point viple_stream_started {};
+    std::chrono::steady_clock::time_point viple_stream_next_alive {};
+
     // §M01-D：被同一 client 的新 /resume、/launch 取代（rtsp.cpp 在 stop
     // 之前標記）。join 拆除時若為 true，就把這條 session 擁有的 QUIC 連線
     // 從 listener map 退役（見 quic_f3_on_session_end）。
@@ -5636,6 +5643,21 @@ namespace stream {
             }
           }
 
+          // §STREAM-ID：每 60 秒一行。平面、VR、多連線都在這條迴圈，同時多場各記各的。
+          // 編號與開始時刻在 session 放進清單前就寫好；這裡只在 RUNNING 之後推進。
+          if (session->state.load(std::memory_order_acquire) == session::state_e::RUNNING &&
+              session->viple_stream_next_alive.time_since_epoch().count() != 0 &&
+              now >= session->viple_stream_next_alive) {
+            const auto sec = std::chrono::duration_cast<std::chrono::seconds>(now - session->viple_stream_started).count();
+            const char *stream_id = session->viple_stream_id.empty() ? "-" : session->viple_stream_id.c_str();
+            BOOST_LOG(info) << "[VIPLE-STREAM-ID] alive id="sv << stream_id << " t="sv << sec;
+            auto next_alive = session->viple_stream_next_alive;
+            while (next_alive <= now) {
+              next_alive += std::chrono::seconds(60);
+            }
+            session->viple_stream_next_alive = next_alive;
+          }
+
           // §ABR-LOCAL：2D 多連線的送出端降碼。peer 斷了也要跑（控制連線被掐住時正是要靠它降的時候）。
           // STOPPING 的場次已在上面 continue。逗號寫在函式呼叫的括號裡，KITTY_WHILE_LOOP 不會把它當成引數分隔。
           if (!session->vr && session->vrLinks) {
@@ -7810,6 +7832,14 @@ namespace stream {
       }
 
       BOOST_LOG(debug) << "Session ended"sv;
+      // §STREAM-ID：結束行要在 session-end 上傳讀檔之前寫進 log。只有印過 start 才印。
+      if (session.viple_stream_logged.exchange(false, std::memory_order_acq_rel)) {
+        const auto sec = std::chrono::duration_cast<std::chrono::seconds>(
+                           std::chrono::steady_clock::now() - session.viple_stream_started)
+                           .count();
+        const char *stream_id = session.viple_stream_id.empty() ? "-" : session.viple_stream_id.c_str();
+        BOOST_LOG(info) << "[VIPLE-STREAM-ID] end id="sv << stream_id << " dur="sv << sec;
+      }
       // §LOGDROP：join 一場只會進來一次。延遲讀檔在 logdrop 裡，這裡不要等，鎖還握著。
       logdrop::auto_upload_async("session-end");
     }
@@ -8047,6 +8077,10 @@ namespace stream {
         }
       }
 
+      // §STREAM-ID：先寫開始時刻，再放進控制迴圈（mutex 發布給控制執行緒）。第一筆 alive 在 60 秒。
+      session.viple_stream_started = std::chrono::steady_clock::now();
+      session.viple_stream_next_alive = session.viple_stream_started + std::chrono::seconds(60);
+
       // Insert this session into the session list
       {
         auto lg = session.broadcast_ref->control_server._sessions.lock();
@@ -8061,6 +8095,12 @@ namespace stream {
       session.tsPathGen = tailscale_path::on_session_start(session.control.expected_peer_address);
       session.tsPathUpgradesSeen = tailscale_path::direct_upgrade_count();
       session.state.store(state_e::RUNNING, std::memory_order_release);
+      // §STREAM-ID：連線已經在跑才印。broadcast_ref 失敗提前返回的場次不會到這裡，也不會印 end。
+      {
+        const char *stream_id = session.viple_stream_id.empty() ? "-" : session.viple_stream_id.c_str();
+        BOOST_LOG(info) << "[VIPLE-STREAM-ID] start id="sv << stream_id << " role=server"sv;
+        session.viple_stream_logged.store(true, std::memory_order_release);
+      }
 
 #ifdef VIPLE_MPQUIC
       // §F3 註冊點 A：session 已 RUNNING，QUIC 連線若已存在就立刻註冊
@@ -8097,6 +8137,7 @@ namespace stream {
       session->launch_session_id = launch_session.id;
       session->remote_uuid = launch_session.unique_id;
       session->client_cert_uuid = launch_session.client_cert_uuid;  // §M01-D
+      session->viple_stream_id = launch_session.viple_stream_id;  // §STREAM-ID
 
       session->config = config;
 

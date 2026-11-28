@@ -200,8 +200,10 @@ CenteredGridView {
     }
 
     function launchAt(appIndex, quitExisting, takeover, playVr) {
-        currentIndex = appIndex
-        var item = itemAtIndex(appIndex)
+        // 這個檔 import QtQuick 2.9：GridView.itemAtIndex（2.13 才有）在這裡不存在，頭盔上按下「Play in VR」會丟 ReferenceError、
+        // 什麼都不啟動（2026-11-28 頭盔實測）。改用 currentItem——設了 currentIndex，GridView 一定會把那一格建出來。
+        appGrid.currentIndex = appIndex
+        var item = appGrid.currentItem
         if (item && item.launchOrResumeSelectedApp) {
             item.launchOrResumeSelectedApp(quitExisting, takeover, playVr)
         }
@@ -601,7 +603,7 @@ CenteredGridView {
 
         Loader {
             id: appNameTextLoader
-            active: appIcon.isPlaceholder
+            active: appIcon.isPlaceholder && model.videoShortcut !== true  // Video 磚自己畫封面（見下方）
 
             // This loader is not asynchronous to avoid noticeable differences
             // in the time in which the text loads for each game.
@@ -678,16 +680,43 @@ CenteredGridView {
             }
         }
 
-        // res/ 沒有既有的影片圖示，模式對話框的影片鈕也沒有圖。這顆是跟 desktop_windows 同一套的 Material 圖
-        Image {
+        // §VR-UNIFY：Video 磚的外觀比照 Desktop／Steam 那種「漸層底＋白色圖示＋大寫字」的封面（那兩張是 server 給的圖，
+        // Video 不是 host 的 app，所以在這裡畫）。蓋在條紋佔位卡上面；圖示是和 desktop_windows 同一套的 Material movie。
+        Rectangle {
             visible: model.videoShortcut === true
-            anchors.centerIn: appIcon
-            anchors.verticalCenterOffset: -28
-            source: "qrc:/res/ic_movie_white_48px.svg"
-            sourceSize: Qt.size(72, 72)
-            width: 72
-            height: 72
-            fillMode: Image.PreserveAspectFit
+            anchors.fill: appIcon
+            z: 2
+            gradient: Gradient {
+                orientation: Gradient.Horizontal
+                GradientStop { position: 0.0; color: "#3A2E4A" }
+                GradientStop { position: 1.0; color: "#7A6A8A" }
+            }
+
+            Image {
+                anchors.horizontalCenter: parent.horizontalCenter
+                anchors.verticalCenter: parent.verticalCenter
+                anchors.verticalCenterOffset: -parent.height * 0.08
+                source: "qrc:/res/ic_movie_white_48px.svg"
+                sourceSize: Qt.size(parent.width * 0.42, parent.width * 0.42)
+                width: parent.width * 0.42
+                height: width
+                fillMode: Image.PreserveAspectFit
+            }
+
+            Label {
+                anchors.horizontalCenter: parent.horizontalCenter
+                anchors.verticalCenter: parent.verticalCenter
+                anchors.verticalCenterOffset: parent.height * 0.16
+                width: parent.width - 24
+                text: qsTr("Video").toUpperCase()
+                textFormat: Text.PlainText
+                font.bold: true
+                font.pixelSize: Math.round(parent.width * 0.125)
+                font.letterSpacing: 3
+                color: "#FFFFFF"
+                horizontalAlignment: Text.AlignHCenter
+                elide: Text.ElideRight
+            }
         }
 
         // Editorial "● PLAYING" badge — lime block in the top-right corner,

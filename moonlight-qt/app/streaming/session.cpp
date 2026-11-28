@@ -16,6 +16,7 @@
 #include "backend/sfenv.h"      // §SF-ENV（M2a）
 #include "backend/logdrop.h"    // §LOGDROP
 #include <QCryptographicHash>
+#include <QRandomGenerator>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QStandardPaths>
@@ -3117,6 +3118,42 @@ static void freeQueuedUserPayloads(bool producersStillRunning)
     }
 }
 
+// §STREAM-ID：12 字，字元集不含 0／O／1／I。32 個符號，bounded(32) 沒有餘數偏差。
+// 每次 startConnectionAsync 產生一次，不寫進設定、不含身分。
+static bool vipleStreamIdChar(QChar c)
+{
+    const ushort u = c.unicode();
+    if (u >= '2' && u <= '9') {
+        return true;
+    }
+    return u >= 'A' && u <= 'Z' && u != 'I' && u != 'O';
+}
+
+static QString makeVipleStreamId()
+{
+    static const char alphabet[] = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+    QString id;
+    id.reserve(12);
+    QRandomGenerator *rng = QRandomGenerator::system();
+    for (int i = 0; i < 12; ++i) {
+        id.append(QLatin1Char(alphabet[rng->bounded(32)]));
+    }
+    return id;
+}
+
+static QByteArray vipleStreamIdForLog(const QString &id)
+{
+    if (id.size() != 12) {
+        return QByteArray("-");
+    }
+    for (const QChar c : id) {
+        if (!vipleStreamIdChar(c)) {
+            return QByteArray("-");
+        }
+    }
+    return id.toLatin1();
+}
+
 class DeferredSessionCleanupTask : public QRunnable
 {
 public:
@@ -3254,6 +3291,17 @@ private:
                 } catch (const QtNetworkReplyException&) {
                 }
             }
+        }
+
+        // §STREAM-ID：結束行要在 session-end 上傳讀檔之前寫進 log。沒印過 start 的（連線沒起來）不印。
+        if (m_Session->m_VipleStreamStarted) {
+            m_Session->m_VipleStreamStarted = false;
+            const quint32 sec = (SDL_GetTicks() - m_Session->m_VipleStreamStartTicks) / 1000;
+            const QByteArray streamIdLog = vipleStreamIdForLog(m_Session->m_VipleStreamId);
+            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                        "[VIPLE-STREAM-ID] end id=%s dur=%u",
+                        streamIdLog.constData(),
+                        static_cast<unsigned int>(sec));
         }
 
         // §LOGDROP：清理完成只會進這一次。延遲放在上傳執行緒，這裡睡會拖住下一場串流的 semaphore。
@@ -4420,6 +4468,9 @@ bool Session::setupXrPcvr()
 
 bool Session::startConnectionAsync()
 {
+    // §STREAM-ID：這一次發起一個新編號。/launch 與 /resume 都走這裡；vrForce 重試與 relay 備援沿用同一筆。
+    m_VipleStreamId = makeVipleStreamId();
+    m_VipleStreamStarted = false;
     s_VrHapticSeenCb[0].store(0);  // §REVIEW-1111：新的一場，host 的 eventId 重新起算
     s_VrHapticSeenCb[1].store(0);
     // The UI should have ensured the old game was already quit
@@ -4497,7 +4548,8 @@ bool Session::startConnectionAsync()
             .arg(SURROUNDAUDIOINFO_FROM_AUDIO_CONFIGURATION(m_StreamConfig.audioConfiguration))
             .arg(m_InputHandler->getAttachedGamepadMask())
             + "&corever=1"  // Required for encrypted RTSP (rtspenc://)
-            + (m_Takeover ? "&takeover=1" : "");
+            + (m_Takeover ? "&takeover=1" : "")
+            + "&vipleStreamId=" + m_VipleStreamId;  // §STREAM-ID：字元集不含保留字，不必再編碼
 
         // Pre-cancel any app the previous session left running. The
         // normal quitApp() path goes through direct HTTPS which the
@@ -4694,7 +4746,8 @@ bool Session::startConnectionAsync()
                           !m_Preferences->multiController,
                           rtspSessionUrl,
                           m_Takeover,
-                          m_VrRequested ? m_VrLaunch.toQuery() : (flatMlAsked ? QStringLiteral("&flatMl=1") : QString()),
+                          (m_VrRequested ? m_VrLaunch.toQuery() : (flatMlAsked ? QStringLiteral("&flatMl=1") : QString()))
+                              + QStringLiteral("&vipleStreamId=") + m_VipleStreamId,  // §STREAM-ID
                           &launchResponse);
             // §FLAT-ML：送了 flatMl=1 而且 server 回了 <VipleStreamFlatMl>1 才啟用（舊 server 不會回，維持現狀）
             if (flatMlAsked && NvHTTP::getXmlString(launchResponse, "VipleStreamFlatMl") == QLatin1String("1")) {
@@ -5685,6 +5738,16 @@ bool Session::startConnectionAsync()
 
     // [VIPLE-STARTUP]：連線執行緒這一側做完（LiStartConnection 之後的雜項也算在內）；之後回主執行緒建視窗與解碼器
     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-STARTUP] t=%lld connectionStarted", startupNowMs());
+    // §STREAM-ID：LiStartConnection 成功才到這裡。心跳在主執行緒的 SDL 迴圈，第一筆是 60 秒。
+    {
+        m_VipleStreamStartTicks = SDL_GetTicks();
+        m_VipleStreamNextAliveTicks = m_VipleStreamStartTicks + 60000;
+        const QByteArray streamIdLog = vipleStreamIdForLog(m_VipleStreamId);
+        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                    "[VIPLE-STREAM-ID] start id=%s role=client",
+                    streamIdLog.constData());
+        m_VipleStreamStarted = true;
+    }
     emit connectionStarted();
     return true;
 }
@@ -6253,6 +6316,20 @@ void Session::exec()
                             "(host silent, or capture broken — server status %d)",
                             LiGetServerAudioStatus(nullptr));
             }
+        }
+        // §STREAM-ID：Qt event loop 在這段被 starve，QTimer 不會動，所以跟音訊檢查一樣掛在 SDL 迴圈。
+        // 迴圈卡住時只補一筆，不把錯過的心跳一次補齊。
+        if (m_VipleStreamStarted && SDL_TICKS_PASSED(SDL_GetTicks(), m_VipleStreamNextAliveTicks)) {
+            const Uint32 nowTicks = SDL_GetTicks();
+            const Uint32 sec = (nowTicks - m_VipleStreamStartTicks) / 1000;
+            const QByteArray streamIdLog = vipleStreamIdForLog(m_VipleStreamId);
+            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                        "[VIPLE-STREAM-ID] alive id=%s t=%u",
+                        streamIdLog.constData(),
+                        static_cast<unsigned int>(sec));
+            do {
+                m_VipleStreamNextAliveTicks += 60000;
+            } while (SDL_TICKS_PASSED(nowTicks, m_VipleStreamNextAliveTicks));
         }
         {
             uint32_t seq;

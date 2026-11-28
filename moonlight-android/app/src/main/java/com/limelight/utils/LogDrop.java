@@ -577,6 +577,113 @@ public final class LogDrop {
         return clip(label, 200);
     }
 
+    // §STREAM-ID：遮完之後才掃 [VIPLE-STREAM-ID]。本文才算數；已有的 `# streams:` 換掉。沒有就不加這一行。
+    private static boolean streamIdChar(char c) {
+        if (c >= '2' && c <= '9') {
+            return true;
+        }
+        return c >= 'A' && c <= 'Z' && c != 'I' && c != 'O';
+    }
+
+    private static boolean streamIdAt(String text, int at) {
+        if (text == null || at < 0 || at + 12 > text.length()) {
+            return false;
+        }
+        for (int k = 0; k < 12; k++) {
+            if (!streamIdChar(text.charAt(at + k))) {
+                return false;
+            }
+        }
+        return at + 12 == text.length() || !streamIdChar(text.charAt(at + 12));
+    }
+
+    private static String withStreamsLine(String text) {
+        if (text == null || text.length() == 0) {
+            return text;
+        }
+        boolean trailingNl = text.charAt(text.length() - 1) == '\n';
+        ArrayList<String> rows = new ArrayList<String>();
+        for (int i = 0; i < text.length();) {
+            int eol = text.indexOf('\n', i);
+            int end = eol < 0 ? text.length() : eol;
+            String raw = text.substring(i, end);
+            if (raw.endsWith("\r")) {
+                raw = raw.substring(0, raw.length() - 1);
+            }
+            rows.add(raw);
+            if (eol < 0) {
+                break;
+            }
+            i = eol + 1;
+            if (i == text.length()) {
+                break;
+            }
+        }
+        ArrayList<String> ids = new ArrayList<String>();
+        for (int r = 0; r < rows.size(); r++) {
+            String row = rows.get(r);
+            if (row.indexOf("[VIPLE-STREAM-ID]") < 0) {
+                continue;
+            }
+            int p = 0;
+            while (p < row.length()) {
+                int at = row.indexOf("id=", p);
+                if (at < 0) {
+                    break;
+                }
+                if (streamIdAt(row, at + 3) && ids.size() < 32) {
+                    String id = row.substring(at + 3, at + 15);
+                    if (!ids.contains(id)) {
+                        ids.add(id);
+                    }
+                }
+                p = at + 3;
+            }
+        }
+        ArrayList<String> kept = new ArrayList<String>();
+        int headerEnd = 0;
+        boolean inHeader = true;
+        boolean dropped = false;
+        for (int r = 0; r < rows.size(); r++) {
+            String row = rows.get(r);
+            if (inHeader && row.startsWith("# streams:")) {
+                dropped = true;
+                continue;
+            }
+            if (inHeader && (row.startsWith("# summary:") || row.startsWith("# exit:") || row.startsWith("# retry:"))) {
+                kept.add(row);
+                headerEnd = kept.size();
+                continue;
+            }
+            inHeader = false;
+            kept.add(row);
+        }
+        if (ids.isEmpty() && !dropped) {
+            return text;
+        }
+        if (!ids.isEmpty()) {
+            StringBuilder line = new StringBuilder("# streams: ");
+            for (int i = 0; i < ids.size(); i++) {
+                if (i > 0) {
+                    line.append(',');
+                }
+                line.append(ids.get(i));
+            }
+            kept.add(headerEnd, line.toString());
+        }
+        StringBuilder out = new StringBuilder(text.length() + 64);
+        for (int n = 0; n < kept.size(); n++) {
+            if (n != 0) {
+                out.append('\n');
+            }
+            out.append(kept.get(n));
+        }
+        if (trailingNl) {
+            out.append('\n');
+        }
+        return out.toString();
+    }
+
     // §LOGDROP-1127：`# summary:` 與 `# exit:` 加在 payload 最前面，之後跟本文一起遮。
     // session-end 的報告第一行已經是 `duration_ms=… resolution=… fps=… codec=…`，直接沿用；
     // 其他內容拿不到就不寫（不為了摘要多掃一次報告）。
@@ -988,7 +1095,8 @@ public final class LogDrop {
             if (prefix.length() > 0) {
                 body = prefix + body;
             }
-            String redacted = LogRedactor.redact(body, computerNames(ctx));
+            // §STREAM-ID：編號從遮完的本文抽出。遮罩會跳過 [VIPLE-STREAM-ID] 與 `# streams:` 裡的編號。
+            String redacted = withStreamsLine(LogRedactor.redact(body, computerNames(ctx)));
             long now = System.currentTimeMillis();
             SpoolMeta meta = new SpoolMeta();
             meta.trigger = trigger == null ? "" : trigger;

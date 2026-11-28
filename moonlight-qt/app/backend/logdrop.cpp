@@ -1279,6 +1279,113 @@ void saveCrashStamps(QSettings& settings, const std::vector<std::int64_t>& stamp
     settings.setValue(QStringLiteral("crashBurst"), raw);
 }
 
+// §STREAM-ID：32 字元集（不含 0／O／1／I）。只從 [VIPLE-STREAM-ID] 的 id= 抽 12 字。
+bool streamIdChar(QChar c)
+{
+    const ushort u = c.unicode();
+    if (u >= '2' && u <= '9') {
+        return true;
+    }
+    return u >= 'A' && u <= 'Z' && u != 'I' && u != 'O';
+}
+
+bool streamIdAt(const QString& text, int at)
+{
+    if (at < 0 || at + 12 > text.size()) {
+        return false;
+    }
+    for (int k = 0; k < 12; ++k) {
+        if (!streamIdChar(text.at(at + k))) {
+            return false;
+        }
+    }
+    return at + 12 == text.size() || !streamIdChar(text.at(at + 12));
+}
+
+// 遮完之後才掃 [VIPLE-STREAM-ID]。本文才算數；已有的 `# streams:` 換掉。沒有就不加這一行。
+QString withStreamsLine(const QString& text)
+{
+    if (text.isEmpty()) {
+        return text;
+    }
+    const bool trailingNl = text.at(text.size() - 1) == QLatin1Char('\n');
+    QStringList rows;
+    for (int i = 0; i < text.size();) {
+        const int eol = text.indexOf(QLatin1Char('\n'), i);
+        const int end = eol < 0 ? text.size() : eol;
+        QString raw = text.mid(i, end - i);
+        if (raw.endsWith(QLatin1Char('\r'))) {
+            raw.chop(1);
+        }
+        rows.append(raw);
+        if (eol < 0) {
+            break;
+        }
+        i = eol + 1;
+        if (i == text.size()) {
+            break;
+        }
+    }
+
+    QStringList ids;
+    for (const QString& row : rows) {
+        if (!row.contains(QStringLiteral("[VIPLE-STREAM-ID]"))) {
+            continue;
+        }
+        int p = 0;
+        while (p < row.size()) {
+            const int at = row.indexOf(QStringLiteral("id="), p);
+            if (at < 0) {
+                break;
+            }
+            if (streamIdAt(row, at + 3) && ids.size() < 32) {
+                const QString id = row.mid(at + 3, 12);
+                if (!ids.contains(id)) {
+                    ids.append(id);
+                }
+            }
+            p = at + 3;
+        }
+    }
+
+    QStringList kept;
+    int headerEnd = 0;
+    bool inHeader = true;
+    bool dropped = false;
+    for (const QString& row : rows) {
+        if (inHeader && row.startsWith(QStringLiteral("# streams:"))) {
+            dropped = true;
+            continue;
+        }
+        if (inHeader && (row.startsWith(QStringLiteral("# summary:")) ||
+                         row.startsWith(QStringLiteral("# exit:")) ||
+                         row.startsWith(QStringLiteral("# retry:")))) {
+            kept.append(row);
+            headerEnd = kept.size();
+            continue;
+        }
+        inHeader = false;
+        kept.append(row);
+    }
+    if (ids.isEmpty() && !dropped) {
+        return text;
+    }
+    if (!ids.isEmpty()) {
+        kept.insert(headerEnd, QStringLiteral("# streams: ") + ids.join(QLatin1Char(',')));
+    }
+    QString out;
+    for (int n = 0; n < kept.size(); ++n) {
+        if (n != 0) {
+            out += QLatin1Char('\n');
+        }
+        out += kept.at(n);
+    }
+    if (trailingNl) {
+        out += QLatin1Char('\n');
+    }
+    return out;
+}
+
 } // namespace
 
 class LogDrop::UploadThread : public QThread
@@ -1335,7 +1442,8 @@ public:
                     ? QStringLiteral("# exit: unclean-exit\n")
                     : QStringLiteral("# exit: exception dump=") + dump + QLatin1Char('\n');
         }
-        const QString redacted = LogRedactor::redact(prefix + text, m_Secrets);
+        // §STREAM-ID：編號從遮完的本文抽出。遮罩會跳過 [VIPLE-STREAM-ID] 與 `# streams:` 裡的編號。
+        const QString redacted = withStreamsLine(LogRedactor::redact(prefix + text, m_Secrets));
         if (!m_Manual && !m_Owner->autoEnabled()) {
             qInfo().nospace() << "[VIPLE-LOGDROP] auto trigger=" << safeToken(m_Trigger) << " skipped disabled";
             return;

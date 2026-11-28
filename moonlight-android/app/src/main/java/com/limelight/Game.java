@@ -189,6 +189,8 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     private volatile boolean glassesSessionEndOwned;
     private volatile long streamAttemptElapsed;
     private volatile long streamLiveElapsed;
+    // §STREAM-ID：start 寫過才印 end。寫在 streamLiveElapsed 之後，心跳才看得到起點。
+    private volatile boolean vipleStreamIdLogged;
     private boolean autoEnterPip = false;
     private boolean surfaceCreated = false;
     private boolean attemptedConnection = false;
@@ -230,6 +232,19 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     // 結果字與摘下提示是白字。亮度 0 時先交回系統亮度，這段時間過了才回到調暗。
     private static final int EXTERNAL_DIM_HINT_MS = 3000;
     private final Handler externalDisplayHandler = new Handler(Looper.getMainLooper());
+    // §STREAM-ID：60 秒心跳。掛在既有的主執行緒 Handler，不另開執行緒。
+    private final Runnable vipleStreamHeartbeat = new Runnable() {
+        @Override
+        public void run() {
+            if (!vipleStreamIdLogged) {
+                return;
+            }
+            LimeLog.info("[VIPLE-STREAM-ID] alive id=" + vipleStreamIdForLog() + " t=" + vipleStreamElapsedSec());
+            if (vipleStreamIdLogged) {
+                externalDisplayHandler.postDelayed(this, 60000);
+            }
+        }
+    };
     // glasses_vr 會清掉這個旗標。留著的話，摘下提示的計時結束會把視窗再寫回 0。
     private boolean externalTouchpadDimmed;
     private final Runnable restoreExternalTouchpadDimRunnable = new Runnable() {
@@ -4026,10 +4041,32 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         stopConnection(true);
     }
 
+    private String vipleStreamIdForLog() {
+        String id = conn != null ? conn.getVipleStreamId() : null;
+        return NvHTTP.isVipleStreamId(id) ? id : "-";
+    }
+
+    private long vipleStreamElapsedSec() {
+        long origin = streamLiveElapsed;
+        long sec = origin > 0L ? (SystemClock.elapsedRealtime() - origin) / 1000L : 0L;
+        return sec < 0L ? 0L : sec;
+    }
+
+    // §STREAM-ID：結束行要在 releaseVrEmulation 之前。眼鏡的上傳是在那裡排程的。
+    private void logVipleStreamEnd() {
+        externalDisplayHandler.removeCallbacks(vipleStreamHeartbeat);
+        if (!vipleStreamIdLogged) {
+            return;
+        }
+        vipleStreamIdLogged = false;
+        LimeLog.info("[VIPLE-STREAM-ID] end id=" + vipleStreamIdForLog() + " dur=" + vipleStreamElapsedSec());
+    }
+
     // §REVIEW-1111：releaseOwnership＝要不要送 /cancel。/cancel 在 host 上不只拆串流，還會把遊戲關掉。
     // 使用者自己離開、或 host 正常結束時才送；意外斷線（沒畫面、控制通道斷、Wi-Fi 切換）不送——
     // host 會留著遊戲約 60 秒讓同一台裝置接回去（桌面 client 一直是這樣做的）。
     private void stopConnection(final boolean releaseOwnership) {
+        logVipleStreamEnd();
         // §EXT-DISPLAY：離開或結束時要把寬限計時拿掉，否則 Activity 關了還會再彈一次中斷對話框。
         // 調暗提示的計時也要一起拿掉，否則結束後還會改這個視窗的亮度。
         cancelExternalDisplayGraceTimer();
@@ -4411,6 +4448,13 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         // §LOGDROP：時長從串流真正起來算。這個回呼不一定在主執行緒。
         if (streamLiveElapsed == 0L) {
             streamLiveElapsed = SystemClock.elapsedRealtime();
+        }
+        // §STREAM-ID：連線起來才記。旗標寫在起點之後，主執行緒的心跳才看得到。
+        if (!vipleStreamIdLogged) {
+            LimeLog.info("[VIPLE-STREAM-ID] start id=" + vipleStreamIdForLog() + " role=client");
+            vipleStreamIdLogged = true;
+            externalDisplayHandler.removeCallbacks(vipleStreamHeartbeat);
+            externalDisplayHandler.postDelayed(vipleStreamHeartbeat, 60000);
         }
         runOnUiThread(new Runnable() {
             @Override

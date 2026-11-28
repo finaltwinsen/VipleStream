@@ -300,7 +300,7 @@ final class LogDropPolicy {
         return out;
     }
 
-    // 補送註解放在 # summary:／# exit: 旁邊。已有的 # retry: 換掉，不疊兩行。收件端不解析。
+    // 補送註解放在 # summary:／# exit:／# streams: 旁邊。已有的 # retry: 換掉，不疊兩行。收件端不解析。
     static String withRetryLine(String text, int attempts, String firstAttemptIso) {
         if (text == null) {
             text = "";
@@ -337,7 +337,7 @@ final class LogDropPolicy {
             if (inHeader && row.startsWith("# retry:")) {
                 continue;
             }
-            if (inHeader && (row.startsWith("# summary:") || row.startsWith("# exit:"))) {
+            if (inHeader && (row.startsWith("# summary:") || row.startsWith("# exit:") || row.startsWith("# streams:"))) {
                 kept.add(row);
                 headerEnd = kept.size();
                 continue;

@@ -1032,6 +1032,47 @@ public class NvHTTP {
         return new String(hexChars);
     }
     
+    // §STREAM-ID：不含 0／O／1／I。32 個符號，byte & 31 沒有餘數偏差。
+    private static final String VIPLE_STREAM_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+
+    public static boolean isVipleStreamId(String id) {
+        if (id == null || id.length() != 12) {
+            return false;
+        }
+        for (int i = 0; i < 12; i++) {
+            if (VIPLE_STREAM_ALPHABET.indexOf(id.charAt(i)) < 0) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    // 同一個 ConnectionContext 只產生一次。不合格或還沒有才產生。
+    public static String ensureVipleStreamId(ConnectionContext context) {
+        if (context == null) {
+            return null;
+        }
+        if (isVipleStreamId(context.vipleStreamId)) {
+            return context.vipleStreamId;
+        }
+        byte[] raw = new byte[12];
+        new SecureRandom().nextBytes(raw);
+        char[] out = new char[12];
+        for (int i = 0; i < 12; i++) {
+            out[i] = VIPLE_STREAM_ALPHABET.charAt(raw[i] & 31);
+        }
+        context.vipleStreamId = new String(out);
+        return context.vipleStreamId;
+    }
+
+    public static String vipleStreamQuery(ConnectionContext context) {
+        String id = ensureVipleStreamId(context);
+        if (!isVipleStreamId(id)) {
+            return "";
+        }
+        return "&vipleStreamId=" + id;
+    }
+
     public boolean launchApp(ConnectionContext context, String verb, int appId, boolean enableHdr) throws IOException, XmlPullParserException {
         // §QUEST-VR：Steam 自己的 VR 串流還開著時 host 回 VRLINK_ACTIVE。Qt 會把 vrForce 設上再送一次。
         VrLaunchConfig vrLaunch = context.streamConfig.getVrLaunch();
@@ -1087,7 +1128,8 @@ public class NvHTTP {
             "&gcmap=" + context.streamConfig.getAttachedGamepadMask() +
             "&gcpersist="+(context.streamConfig.getPersistGamepadsAfterDisconnect() ? 1 : 0) +
             MoonBridge.getLaunchUrlQueryParameters() +
-            vrQuery);
+            vrQuery +
+            vipleStreamQuery(context));  // §STREAM-ID：字元集不含保留字，不必再編碼
         // §QUEST-VR：為什麼只在 VR 檢查——Sunshine 的錯誤是 HTTP 200，status_code 寫在 root。
         // 不檢查的話 VRLINK_ACTIVE 只會讓 launchApp 回 false，vrForce 重試不會發生。
         // 一般 session 不走這裡，成敗仍只看 gamesession／resume 是不是 0。

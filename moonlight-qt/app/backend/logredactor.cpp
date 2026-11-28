@@ -446,6 +446,89 @@ bool rangeTaken(const std::vector<char>& taken, int start, int end)
     return false;
 }
 
+// §STREAM-ID：32 字元集（不含 0／O／1／I）。電腦名稱當子字串時會把編號遮掉，這兩個位置要跳過。
+bool streamIdChar(QChar c)
+{
+    const ushort u = c.unicode();
+    if (u >= '2' && u <= '9') {
+        return true;
+    }
+    return u >= 'A' && u <= 'Z' && u != 'I' && u != 'O';
+}
+
+bool streamIdAt(const QString& text, int at)
+{
+    if (at < 0 || at + 12 > text.size()) {
+        return false;
+    }
+    for (int k = 0; k < 12; ++k) {
+        if (!streamIdChar(text.at(at + k))) {
+            return false;
+        }
+    }
+    return at + 12 == text.size() || !streamIdChar(text.at(at + 12));
+}
+
+struct StreamIdSpan {
+    int begin;
+    int end;
+};
+
+std::vector<StreamIdSpan> streamIdSpans(const QString& text)
+{
+    std::vector<StreamIdSpan> spans;
+    for (int i = 0; i < text.size();) {
+        const int eol = text.indexOf(QLatin1Char('\n'), i);
+        const int lineEnd = eol < 0 ? text.size() : eol;
+        const QString line = text.mid(i, lineEnd - i);
+        if (line.contains(QStringLiteral("[VIPLE-STREAM-ID]"))) {
+            int p = 0;
+            while (p < line.size()) {
+                const int at = line.indexOf(QStringLiteral("id="), p);
+                if (at < 0) {
+                    break;
+                }
+                if (streamIdAt(text, i + at + 3)) {
+                    spans.push_back(StreamIdSpan {i + at + 3, i + at + 3 + 12});
+                }
+                p = at + 3;
+            }
+        }
+        else if (line.startsWith(QStringLiteral("# streams:"))) {
+            int j = line.indexOf(QLatin1Char(':'));
+            if (j >= 0) {
+                ++j;
+                while (j < line.size()) {
+                    while (j < line.size() && (line.at(j) == QLatin1Char(' ') || line.at(j) == QLatin1Char(','))) {
+                        ++j;
+                    }
+                    if (streamIdAt(text, i + j)) {
+                        spans.push_back(StreamIdSpan {i + j, i + j + 12});
+                    }
+                    while (j < line.size() && line.at(j) != QLatin1Char(',') && line.at(j) != QLatin1Char(' ')) {
+                        ++j;
+                    }
+                }
+            }
+        }
+        if (eol < 0) {
+            break;
+        }
+        i = eol + 1;
+    }
+    return spans;
+}
+
+bool spanOverlaps(const std::vector<StreamIdSpan>& spans, int begin, int end)
+{
+    for (const StreamIdSpan& sp : spans) {
+        if (begin < sp.end && end > sp.begin) {
+            return true;
+        }
+    }
+    return false;
+}
+
 QString redactSecrets(const QString& text, const QStringList& extraSecrets)
 {
     if (extraSecrets.isEmpty() || text.isEmpty()) {
@@ -467,6 +550,7 @@ QString redactSecrets(const QString& text, const QStringList& extraSecrets)
     std::stable_sort(secrets.begin(), secrets.end(), [](const QString& left, const QString& right) {
         return left.size() > right.size();
     });
+    const auto protectedSpans = streamIdSpans(text);
     const int n = text.size();
     std::vector<char> taken(static_cast<size_t>(n), 0);
     std::vector<int> endAt(static_cast<size_t>(n), -1);
@@ -479,6 +563,11 @@ QString redactSecrets(const QString& text, const QStringList& extraSecrets)
                 break;
             }
             const int end = idx + secret.size();
+            // §STREAM-ID：名稱若是編號的一段，這一段留著，編號才對得起來。
+            if (spanOverlaps(protectedSpans, idx, end)) {
+                from = idx + 1;
+                continue;
+            }
             // §REVIEW-1127 qt_ui #13：1～2 字元的只遮整詞（例如名稱 "pc" 不遮 "pcm" 或 "upc" 裡的 "pc"）
             const bool shortSecret = secret.size() < 3;
             const bool wordBounded = (idx == 0 || !text.at(idx - 1).isLetterOrNumber()) &&

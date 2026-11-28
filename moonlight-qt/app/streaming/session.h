@@ -535,6 +535,13 @@ public:
 private:
     QByteArray m_LastVrHotspotPayload;
 
+    // §STREAM-ID：這一次連線的編號。startConnectionAsync 產生，不落地、不含身分。
+    // 心跳用 SDL_GetTicks；主執行緒在連線執行緒結束後才進 SDL 迴圈。
+    QString m_VipleStreamId;
+    bool m_VipleStreamStarted = false;
+    uint32_t m_VipleStreamStartTicks = 0;
+    uint32_t m_VipleStreamNextAliveTicks = 0;
+
     static CONNECTION_LISTENER_CALLBACKS k_ConnCallbacks;
     static Session* s_ActiveSession;
     static QSemaphore s_ActiveSessionSemaphore;

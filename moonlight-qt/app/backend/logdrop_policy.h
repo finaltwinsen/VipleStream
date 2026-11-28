@@ -310,7 +310,7 @@ namespace logdrop_policy {
     return out;
   }
 
-  // 補送時加在 payload 本文，跟 `# summary:`／`# exit:` 放在一起。已有的 `# retry:` 列換掉，不疊兩行。
+  // 補送時加在 payload 本文，跟 `# summary:`／`# exit:`／`# streams:` 放在一起。已有的 `# retry:` 列換掉，不疊兩行。
   // 收件端不解析這一行。ISO 只留時間會用到的字元，避免說明文字把換行送進去。
   inline std::string with_retry_line(std::string_view text, int attempts, std::string_view first_attempt_iso) {
     if (attempts < 1) {
@@ -356,7 +356,7 @@ namespace logdrop_policy {
       if (in_header && starts_with(row, "# retry:")) {
         continue;
       }
-      if (in_header && (starts_with(row, "# summary:") || starts_with(row, "# exit:"))) {
+      if (in_header && (starts_with(row, "# summary:") || starts_with(row, "# exit:") || starts_with(row, "# streams:"))) {
         kept.push_back(row);
         header_end = static_cast<int>(kept.size());
         continue;

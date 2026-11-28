@@ -568,6 +568,78 @@ namespace logdrop {
       return out;
     }
 
+    // §STREAM-ID：32 字元集（不含 0／O／1／I）。電腦名稱當子字串時會把編號遮掉，這兩個位置要跳過。
+    bool stream_id_char(unsigned char c) {
+      if (c >= '2' && c <= '9') {
+        return true;
+      }
+      return c >= 'A' && c <= 'Z' && c != 'I' && c != 'O';
+    }
+
+    bool stream_id_at(std::string_view text, std::size_t at, std::size_t line_end) {
+      if (at + 12 > line_end) {
+        return false;
+      }
+      for (std::size_t k = 0; k < 12; ++k) {
+        if (!stream_id_char(static_cast<unsigned char>(text[at + k]))) {
+          return false;
+        }
+      }
+      return at + 12 == line_end || !stream_id_char(static_cast<unsigned char>(text[at + 12]));
+    }
+
+    // [VIPLE-STREAM-ID] 的 id=，以及檔頭 # streams: 的編號。半開區間，索引跟原文一致。
+    std::vector<std::pair<std::size_t, std::size_t>> stream_id_spans(std::string_view text) {
+      std::vector<std::pair<std::size_t, std::size_t>> spans;
+      for (std::size_t i = 0; i < text.size();) {
+        const auto eol = text.find('\n', i);
+        const auto line_end = eol == std::string_view::npos ? text.size() : eol;
+        const auto line = text.substr(i, line_end - i);
+        if (line.find("[VIPLE-STREAM-ID]") != std::string_view::npos) {
+          for (std::size_t p = 0; p < line.size();) {
+            const auto at = line.find("id=", p);
+            if (at == std::string_view::npos) {
+              break;
+            }
+            if (stream_id_at(text, i + at + 3, line_end)) {
+              spans.emplace_back(i + at + 3, i + at + 3 + 12);
+            }
+            p = at + 3;
+          }
+        } else if (line.size() >= 10 && line.substr(0, 10) == "# streams:") {
+          std::size_t j = line.find(':');
+          if (j != std::string_view::npos) {
+            ++j;
+            while (j < line.size()) {
+              while (j < line.size() && (line[j] == ' ' || line[j] == ',')) {
+                ++j;
+              }
+              if (stream_id_at(text, i + j, line_end)) {
+                spans.emplace_back(i + j, i + j + 12);
+              }
+              while (j < line.size() && line[j] != ',' && line[j] != ' ') {
+                ++j;
+              }
+            }
+          }
+        }
+        if (eol == std::string_view::npos) {
+          break;
+        }
+        i = eol + 1;
+      }
+      return spans;
+    }
+
+    bool span_overlaps(const std::vector<std::pair<std::size_t, std::size_t>> &spans, std::size_t begin, std::size_t end) {
+      for (const auto &sp : spans) {
+        if (begin < sp.second && end > sp.first) {
+          return true;
+        }
+      }
+      return false;
+    }
+
     // 位址先遮完再遮名稱：名稱若是位址的一段，先遮名稱會把 IP 拆開，剩下的就不再像位址。
     // 置換後的 <redacted> 不再掃描，避免祕密字本身出現在這個佔位字裡時一直長下去。
     std::string apply_secrets(std::string text, const std::vector<std::string> &extra_secrets) {
@@ -584,15 +656,21 @@ namespace logdrop {
       std::string out;
       out.reserve(text.size());
       const std::string_view view = text;
+      const auto protected_spans = stream_id_spans(view);
       for (std::size_t i = 0; i < view.size();) {
         std::size_t best = 0;
         for (const auto &secret : extra_secrets) {
           if (secret.size() < 3 || secret.size() <= best) {
             continue;
           }
-          if (ieq_at(view, i, secret)) {
-            best = secret.size();
+          if (!ieq_at(view, i, secret)) {
+            continue;
           }
+          // §STREAM-ID：名稱若是編號的一段，這一段留著，編號才對得起來。
+          if (span_overlaps(protected_spans, i, i + secret.size())) {
+            continue;
+          }
+          best = secret.size();
         }
         if (best > 0) {
           out += "<redacted>";
@@ -956,6 +1034,110 @@ namespace logdrop {
       return out;
     }
 
+    // §STREAM-ID：遮完之後才掃 [VIPLE-STREAM-ID]，把編號寫進檔頭。本文才算數，已有的 `# streams:` 換掉。
+    // 沒有合格編號就不加這一行。`-` 與字元集外的都不算。最多 32 個，依出現順序、不重複。
+    std::string with_streams_line(std::string text) {
+      if (text.empty()) {
+        return {};
+      }
+      const bool trailing_nl = text.back() == '\n';
+      std::vector<std::string> rows;
+      for (std::size_t i = 0; i < text.size();) {
+        const auto eol = text.find('\n', i);
+        const auto end = eol == std::string::npos ? text.size() : eol;
+        std::string_view raw = std::string_view {text}.substr(i, end - i);
+        if (!raw.empty() && raw.back() == '\r') {
+          raw.remove_suffix(1);
+        }
+        rows.emplace_back(raw);
+        if (eol == std::string::npos) {
+          break;
+        }
+        i = eol + 1;
+        if (i == text.size()) {
+          break;
+        }
+      }
+
+      std::vector<std::string> ids;
+      auto remember = [&](std::string_view id) {
+        if (ids.size() >= 32 || id.size() != 12) {
+          return;
+        }
+        for (const char c : id) {
+          if (!stream_id_char(static_cast<unsigned char>(c))) {
+            return;
+          }
+        }
+        for (const auto &existing : ids) {
+          if (existing == id) {
+            return;
+          }
+        }
+        ids.emplace_back(id);
+      };
+      for (const auto &row : rows) {
+        if (row.find("[VIPLE-STREAM-ID]") == std::string::npos) {
+          continue;
+        }
+        for (std::size_t p = 0; p < row.size();) {
+          const auto at = row.find("id=", p);
+          if (at == std::string::npos) {
+            break;
+          }
+          if (stream_id_at(row, at + 3, row.size())) {
+            remember(std::string_view {row}.substr(at + 3, 12));
+          }
+          p = at + 3;
+        }
+      }
+
+      auto starts = [](const std::string &row, std::string_view prefix) {
+        return row.size() >= prefix.size() && std::string_view {row}.substr(0, prefix.size()) == prefix;
+      };
+      std::vector<std::string> kept;
+      int header_end = 0;
+      bool in_header = true;
+      bool dropped = false;
+      for (const auto &row : rows) {
+        if (in_header && starts(row, "# streams:")) {
+          dropped = true;
+          continue;
+        }
+        if (in_header && (starts(row, "# summary:") || starts(row, "# exit:") || starts(row, "# retry:"))) {
+          kept.push_back(row);
+          header_end = static_cast<int>(kept.size());
+          continue;
+        }
+        in_header = false;
+        kept.push_back(row);
+      }
+      if (ids.empty() && !dropped) {
+        return text;
+      }
+      if (!ids.empty()) {
+        std::string line = "# streams: ";
+        for (std::size_t n = 0; n < ids.size(); ++n) {
+          if (n != 0) {
+            line.push_back(',');
+          }
+          line += ids[n];
+        }
+        kept.insert(kept.begin() + header_end, std::move(line));
+      }
+      std::string out;
+      for (std::size_t n = 0; n < kept.size(); ++n) {
+        if (n != 0) {
+          out.push_back('\n');
+        }
+        out += kept[n];
+      }
+      if (trailing_nl) {
+        out.push_back('\n');
+      }
+      return out;
+    }
+
     // §LOGDROP-1127：`# summary:` 與 `# exit:` 加在 payload 最前面，再跟本文一起遮。
     // 兩行都只由數字、固定代碼與檔名組成，不會帶進 log 裡的自由文字。
     std::string decorate_payload(std::string text, const std::vector<std::string> &secrets,
@@ -1007,16 +1189,16 @@ namespace logdrop {
         // §LOGDROP-HDR（2026-11-26）：crash 維持送上一輪整份。當掉的內容在被輪替走的那份，不切成這次行程。
         auto prev = read_tail(log_path + ".1", kCurrentTailBytes);
         if (!prev.text.empty()) {
-          return decorate_payload(std::move(prev.text), secrets, trigger, read_head(log_path + ".1", kSummaryHeadBytes));
+          return with_streams_line(decorate_payload(std::move(prev.text), secrets, trigger, read_head(log_path + ".1", kSummaryHeadBytes)));
         }
         BOOST_LOG(info) << "[VIPLE-LOGDROP] previous log unavailable, using current";
-        return decorate_payload(std::move(current.text), secrets, trigger, read_head(log_path, kSummaryHeadBytes));
+        return with_streams_line(decorate_payload(std::move(current.text), secrets, trigger, read_head(log_path, kSummaryHeadBytes)));
       }
       if (trigger == "session-end") {
         // §LOGDROP-HDR（2026-11-26）：串流結束只送這次行程。不再把 .1 接在前面，否則每一場都把已送過的上一輪再送一次。
         // §LOGDROP-1127：只讀最後 512 KB；上面的推理仍成立（分隔行不在尾端時，整段尾端本來就屬於這次行程）。
         auto tail = read_tail(log_path, kSessionEndTailBytes);
-        return decorate_payload(after_last_run(std::move(tail.text)), secrets, trigger, read_head(log_path, kSummaryHeadBytes));
+        return with_streams_line(decorate_payload(after_last_run(std::move(tail.text)), secrets, trigger, read_head(log_path, kSummaryHeadBytes)));
       }
       // §LOGDROP-HDR（2026-11-26）：手動上傳維持現狀。目前檔很小就接上一輪，讓按按鈕的人一次看到前後文。
       std::string previous;
@@ -1028,14 +1210,15 @@ namespace logdrop {
       }
       std::string cur = decorate_payload(std::move(current.text), secrets, trigger, read_head(log_path, kSummaryHeadBytes));
       if (previous.empty()) {
-        return cur;
+        return with_streams_line(std::move(cur));
       }
       if (previous.back() != '\n') {
         previous.push_back('\n');
       }
       previous += kRunSeparator;
       previous += cur;
-      return previous;
+      // §STREAM-ID：兩段都已經遮過。編號從接起來的本文抽出，檔頭只留一行。
+      return with_streams_line(std::move(previous));
     }
 
     void add_secret(std::vector<std::string> &out, std::string value) {

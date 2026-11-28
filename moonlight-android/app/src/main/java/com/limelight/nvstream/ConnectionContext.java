@@ -42,4 +42,7 @@ public class ConnectionContext {
 
     // §QUEST-VR：這次 /launch 或 /resume 的 <VipleStreamVRSession>。沒要求 VR 時維持 null。
     public VrSessionInfo vrSession;
+
+    // §STREAM-ID：這一次連線的編號。/launch、/resume、vrForce 與 relay 沿用同一筆。不落地。
+    public String vipleStreamId;
 }

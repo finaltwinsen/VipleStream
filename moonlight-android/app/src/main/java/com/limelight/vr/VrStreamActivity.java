@@ -34,6 +34,7 @@ import com.limelight.nvstream.jni.MoonBridge;
 import com.limelight.nvstream.vr.VrLaunchConfig;
 import com.limelight.preferences.GlPreferences;
 import com.limelight.preferences.PreferenceConfiguration;
+import com.limelight.utils.LogDrop;
 
 import java.io.ByteArrayInputStream;
 import java.security.cert.CertificateException;
@@ -107,6 +108,22 @@ public class VrStreamActivity extends Activity implements NvConnectionListener, 
     // §VR-CODE16（2026-11-26）：OpenXR runtime 警告一場只提示一次，STATE 重送不能洗版。
     private boolean openxrRuntimeOtherNotified;
     private final Handler pcvrPollHandler = new Handler(Looper.getMainLooper());
+    // §STREAM-ID：不要跟 pcvrPollHandler 共用。releaseSession 會把那個 Handler 的 callback 全部清掉。
+    private final Handler vipleStreamHandler = new Handler(Looper.getMainLooper());
+    private volatile boolean vipleStreamIdLogged;
+    private volatile long vipleStreamOriginElapsed;
+    private final Runnable vipleStreamHeartbeat = new Runnable() {
+        @Override
+        public void run() {
+            if (!vipleStreamIdLogged) {
+                return;
+            }
+            LimeLog.info("[VIPLE-STREAM-ID] alive id=" + vipleStreamIdForLog() + " t=" + vipleStreamElapsedSec());
+            if (vipleStreamIdLogged) {
+                vipleStreamHandler.postDelayed(this, 60000);
+            }
+        }
+    };
     private int pcvrPollGeneration;
     // §QUEST-PCVR：重建 session 時舊的結束回呼不能把新的這場關掉。兩者相等才處理。
     private volatile int sessionEpoch;
@@ -1145,6 +1162,18 @@ public class VrStreamActivity extends Activity implements NvConnectionListener, 
             released = true;
         }
 
+        // §STREAM-ID：結束行先寫進 logcat。conn.stop() 要花一點時間，上傳排在這個函式最後。
+        vipleStreamHandler.removeCallbacks(vipleStreamHeartbeat);
+        final boolean vipleUpload = vipleStreamIdLogged;
+        final long vipleDurSec;
+        if (vipleStreamIdLogged) {
+            vipleStreamIdLogged = false;
+            vipleDurSec = vipleStreamElapsedSec();
+            LimeLog.info("[VIPLE-STREAM-ID] end id=" + vipleStreamIdForLog() + " dur=" + vipleDurSec);
+        } else {
+            vipleDurSec = 0L;
+        }
+
         if (pcvrMode) {
             pcvrPollGeneration++;
             pcvrPollHandler.removeCallbacksAndMessages(null);
@@ -1271,6 +1300,40 @@ public class VrStreamActivity extends Activity implements NvConnectionListener, 
                 LimeLog.warning("[VIPLE-QXR-ACT] clear decoder crash count failed: " + t);
             }
         }
+
+        // §STREAM-ID：Quest 這條 Activity 原本不上傳。三行 log 要靠這次 session-end 才出得了裝置。
+        if (vipleUpload) {
+            int width = prefConfig != null ? prefConfig.width : 0;
+            int height = prefConfig != null ? prefConfig.height : 0;
+            int fps = prefConfig != null ? prefConfig.fps : 0;
+            String summary = "duration_ms=" + (vipleDurSec * 1000L)
+                    + " resolution=" + width + "x" + height
+                    + " fps=" + fps;
+            LogDrop.autoUploadAsync(getApplicationContext(), LogDrop.sourceFor(this), "session-end", summary);
+        }
+    }
+
+    private String vipleStreamIdForLog() {
+        String id = conn != null ? conn.getVipleStreamId() : null;
+        return NvHTTP.isVipleStreamId(id) ? id : "-";
+    }
+
+    private long vipleStreamElapsedSec() {
+        long origin = vipleStreamOriginElapsed;
+        long sec = origin > 0L ? (SystemClock.elapsedRealtime() - origin) / 1000L : 0L;
+        return sec < 0L ? 0L : sec;
+    }
+
+    // §STREAM-ID：2D 與 PCVR 都要記。PCVR 的分支會提早返回，所以放在它前面。
+    private void logVipleStreamStart() {
+        if (vipleStreamIdLogged) {
+            return;
+        }
+        vipleStreamOriginElapsed = SystemClock.elapsedRealtime();
+        LimeLog.info("[VIPLE-STREAM-ID] start id=" + vipleStreamIdForLog() + " role=client");
+        vipleStreamIdLogged = true;
+        vipleStreamHandler.removeCallbacks(vipleStreamHeartbeat);
+        vipleStreamHandler.postDelayed(vipleStreamHeartbeat, 60000);
     }
 
     @Override
@@ -1387,6 +1450,7 @@ public class VrStreamActivity extends Activity implements NvConnectionListener, 
 
     @Override
     public void connectionStarted() {
+        logVipleStreamStart();
         if (pcvrMode) {
             // §QUEST-PCVR：這次回呼在連線執行緒，而 nativePcvrStart 會等 frame thread 把 projection swapchain 建好才返回。
             // 先返回，改在主執行緒呼叫，避免連線啟動和 frame thread 互相等待。

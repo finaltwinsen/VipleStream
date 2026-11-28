@@ -425,6 +425,24 @@ namespace nvhttp {
     }
   }
 
+  // §STREAM-ID：12 字，字元集不含 0／O／1／I。不合格就當沒帶，原文不寫進 log。
+  // get_arg 只取指名的參數；多出來的查詢參數（舊版不認得 vipleStreamId）維持忽略，不會丟例外。
+  bool viple_stream_id_ok(const std::string &id) {
+    if (id.size() != 12) {
+      return false;
+    }
+    for (unsigned char c : id) {
+      if (c >= '2' && c <= '9') {
+        continue;
+      }
+      if (c >= 'A' && c <= 'Z' && c != 'I' && c != 'O') {
+        continue;
+      }
+      return false;
+    }
+    return true;
+  }
+
   std::shared_ptr<rtsp_stream::launch_session_t> make_launch_session(bool host_audio, const args_t &args) {
     auto launch_session = std::make_shared<rtsp_stream::launch_session_t>();
 
@@ -491,6 +509,14 @@ namespace nvhttp {
     uint32_t prepend_iv = util::endian::big<uint32_t>((int) util::from_view(get_arg(args, "rikeyid")));
     auto prepend_iv_p = (uint8_t *) &prepend_iv;
     std::copy(prepend_iv_p, prepend_iv_p + sizeof(prepend_iv), std::begin(launch_session->iv));
+
+    // §STREAM-ID：/launch 與 /resume 都走這裡（含 localhost relay）。沒帶或不合格就留空。
+    {
+      const auto raw = get_arg(args, "vipleStreamId", "");
+      if (viple_stream_id_ok(raw)) {
+        launch_session->viple_stream_id = raw;
+      }
+    }
     return launch_session;
   }
 

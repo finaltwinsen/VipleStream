@@ -94,6 +94,11 @@ public class NvConnection {
         return usedRelay;
     }
 
+    // §STREAM-ID：這一次連線的編號。還沒 launch／resume 時是 null。
+    public String getVipleStreamId() {
+        return context == null ? null : context.vipleStreamId;
+    }
+
     private static SecretKey generateRiAesKey() {
         try {
             KeyGenerator keyGen = KeyGenerator.getInstance("AES");
@@ -739,7 +744,8 @@ public class NvConnection {
                 "&gcmap=" + ctx.streamConfig.getAttachedGamepadMask() +
                 "&gcpersist=" + (ctx.streamConfig.getPersistGamepadsAfterDisconnect() ? 1 : 0) +
                 MoonBridge.getLaunchUrlQueryParameters() +
-                "&uniqueid=0123456789ABCDEF";
+                "&uniqueid=0123456789ABCDEF" +
+                NvHTTP.vipleStreamQuery(ctx);  // §STREAM-ID
 
 
 
