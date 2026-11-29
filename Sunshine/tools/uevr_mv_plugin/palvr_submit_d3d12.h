@@ -23,12 +23,17 @@ using palvr_unhooked_execute_fn = void (STDMETHODCALLTYPE *)(
 
 // 允許清單與反作弊都通過之後才呼叫。執行緒會先讓出 DllMain 的 loader lock。
 void palvr_submit_start();
-// process_terminating 為真時不 Join、不 Release D3D（行程正在拆）。
+// 只舉停止旗標與事件。行程正在拆與 FreeLibrary 都不 Join、都不碰 D3D。
+// FreeLibrary 走 DllMain，握著 loader lock。在這裡 Join 會和 Present、背景執行緒死結。
 void palvr_submit_shutdown(bool process_terminating);
 // 反作弊偵測到時只舉旗，不在 loader lock 裡 Join。
 void palvr_submit_request_stop();
-// ExecuteCommandLists 掛勾：記住最後一條 DIRECT queue。不印指標。
+// ExecuteCommandLists 掛勾：記住最後一條 DIRECT queue。不印指標、不 AddRef。
+// 預設的複製與兩次 Signal 都排在這條（Present 前最後提交過的 DIRECT queue）。
 void palvr_submit_note_direct_queue(ID3D12CommandQueue* queue);
+// CreateSwapChain* 成功且 pDevice 是 DIRECT queue 時呼叫。不 AddRef，只留指標做比較。
+// 預設不拿來複製。DLL 旁有 palvr_submit_pq.txt 才改把複製排到這條。
+void palvr_submit_note_swapchain_queue(IDXGISwapChain* swap, ID3D12CommandQueue* queue);
 // 遊戲 Present／Present1 的外層進入點。engine_frame_seq 與動態向量同一套，從 1 起。
 void palvr_submit_on_present(IDXGISwapChain* swap, std::uint64_t engine_frame_seq);
 // 繞過我們自己的 ExecuteCommandLists 掛勾。fn 可以是空的（改走虛擬表）。

@@ -4,6 +4,8 @@
 //
 // 握手、開共享貼圖、斷線重連都在背景執行緒。遊戲的 Present 只在「已就緒」時
 // 錄一筆複製、Signal、寫 seqlock，不等 GPU、也不等管線。
+// 複製與兩次 Signal 預設排在 Present 前最後一條 DIRECT queue。swapchain 的 present
+// queue 只拿來比指標（不 AddRef）。DLL 旁有 palvr_submit_pq.txt 才改排到那條。
 // 姿態另外寫進 Local\PalVR_Pose_v1，給同行程的 palvr.dll 讀。不 include 那份
 // 標頭：它的 PALVR_ABI_VERSION 會和 palvr_abi.h 撞名。
 // ============================================================================
@@ -134,7 +136,10 @@ struct Session {
     ComPtr<ID3D12Resource> tex[PALVR_TEX_COUNT];
     ComPtr<ID3D12Fence> shared;
     ComPtr<ID3D12Fence> consumed;
-    ComPtr<ID3D12Fence> own;
+    // 每張貼圖自己一支。只由「提交這張 command list 的那條 queue」Signal。
+    // 多條 queue 共用一支時，較快的那條先 Signal 較大的值，GetCompletedValue 會把
+    // 還沒跑完的 slot 也看成完成，接著 Reset allocator，server 那側的複製就等不到。
+    ComPtr<ID3D12Fence> slot_own[PALVR_TEX_COUNT];
     ComPtr<ID3D12CommandAllocator> alloc[PALVR_TEX_COUNT];
     ComPtr<ID3D12GraphicsCommandList> list[PALVR_TEX_COUNT];
     ComPtr<ID3D12RootSignature> root;
@@ -160,6 +165,10 @@ struct Session {
     uint32_t last_fmt;
     const char* last_path;
     bool pso_ok;
+    // 拆場時 GPU 還在用：allocator、共享貼圖、fence、command list 故意不 Release。
+    bool leak_gpu;
+    // SetEventOnCompletion 已經掛上，事件還沒等到。不要 CloseHandle，也不要放那支 fence。
+    bool fence_wait_pending;
 
     Session()
         : rtv_inc(0),
@@ -179,7 +188,9 @@ struct Session {
           last_sample(0),
           last_fmt(0),
           last_path("skip"),
-          pso_ok(false) {
+          pso_ok(false),
+          leak_gpu(false),
+          fence_wait_pending(false) {
         for (uint32_t i = 0; i < PALVR_TEX_COUNT; ++i) {
             slot_fence[i] = 0;
         }
@@ -189,17 +200,40 @@ struct Session {
         return static_cast<palvr_shm_t*>(view);
     }
 
+    void detach_gpu_objects() {
+        // GPU 還在跑這份 command list。Release allocator、共享貼圖或 fence 會讓
+        // server 那邊已排隊的 CopyResource 永遠等不到完成。command list 還引用
+        // heap 與 PSO，一起留著。
+        for (uint32_t i = 0; i < PALVR_TEX_COUNT; ++i) {
+            list[i].Detach();
+            alloc[i].Detach();
+            tex[i].Detach();
+            slot_own[i].Detach();
+        }
+        srv_heap.Detach();
+        rtv_heap.Detach();
+        pso.Detach();
+        root.Detach();
+        consumed.Detach();
+        shared.Detach();
+        dev.Detach();
+    }
+
     void release_d3d() {
+        if (leak_gpu) {
+            detach_gpu_objects();
+            return;
+        }
         for (uint32_t i = 0; i < PALVR_TEX_COUNT; ++i) {
             list[i].Reset();
             alloc[i].Reset();
             tex[i].Reset();
+            slot_own[i].Reset();
         }
         srv_heap.Reset();
         rtv_heap.Reset();
         pso.Reset();
         root.Reset();
-        own.Reset();
         consumed.Reset();
         shared.Reset();
         dev.Reset();
@@ -224,7 +258,10 @@ struct Session {
             evt_frame = nullptr;
         }
         if (fence_event != nullptr) {
-            CloseHandle(fence_event);
+            // 逾時後驅動仍可能 SetEvent。關掉 handle 會壞掉。沒掛上的事件可以關。
+            if (!fence_wait_pending) {
+                CloseHandle(fence_event);
+            }
             fence_event = nullptr;
         }
     }
@@ -252,6 +289,20 @@ std::atomic<ID3D12CommandQueue*> g_queue{nullptr};
 std::atomic<uint32_t> g_queue_changes{0};
 std::atomic<palvr_unhooked_execute_fn> g_execute{nullptr};
 
+// swapchain 指標 → present queue。不 AddRef。只跟實際複製的 queue 比指標。
+// 滿了就蓋掉最舊的一筆。swapchain 拆掉後鍵會失效，Present 不會再拿那個指標來。
+constexpr uint32_t kPresentQueueNotes = 8u;
+struct PresentQueueNote {
+    IDXGISwapChain* swap;
+    ID3D12CommandQueue* queue;
+};
+std::mutex g_present_mu;
+PresentQueueNote g_present_notes[kPresentQueueNotes]{};
+uint32_t g_present_note_next = 0;
+std::atomic<bool> g_present_queue_seen{false};
+// DLL 旁有 palvr_submit_pq.txt 才為真。預設關，複製 queue 跟以前一樣。
+std::atomic<bool> g_use_present_queue{false};
+
 HANDLE g_stop = nullptr;
 HANDLE g_wake = nullptr;
 HANDLE g_thread = nullptr;
@@ -274,10 +325,15 @@ SavedPose g_saved{};
 int64_t g_qpf = 0;
 int64_t g_summary_qpc = 0;
 int64_t g_next_fail_log_qpc = 0;
+// 只在 g_mu 裡讀寫。這 5 秒實際拿去複製的 queue 有幾次等於這張 swapchain 的 present queue。
+uint32_t g_pq_match = 0;
+uint32_t g_pq_copies = 0;
 bool g_shader_ok = false;
 bool g_shader_logged = false;
 bool g_no_queue_logged = false;
 bool g_msaa_logged = false;
+bool g_pq_unknown_logged = false;
+bool g_pq_missing_logged = false;
 uint32_t g_logged_fmts[8]{};
 uint32_t g_logged_fmt_n = 0;
 
@@ -624,6 +680,8 @@ void heartbeat(Session* s, int64_t now) {
     palvr_store_release_u64(&w->heartbeat_ticks, static_cast<uint64_t>(now));
 }
 
+ID3D12CommandQueue* lookup_present_queue(IDXGISwapChain* swap);
+
 void maybe_summary(Session* s, int64_t now, uint32_t sample, int64_t applied, bool pose_none) {
     const int64_t freq = qpf();
     const int64_t interval = freq * kSummaryIntervalMs / 1000;
@@ -635,7 +693,15 @@ void maybe_summary(Session* s, int64_t now, uint32_t sample, int64_t applied, bo
     if (!pose_none && applied > 0 && freq > 0) {
         age = (now - applied) * 1000 / freq;
     }
-    log_i("frames=%llu noslot=%llu fmt=%u/%s bb=%ux%u queue_changes=%u pose_age_ms=%lld sample=%u",
+    const uint32_t pq_match = g_pq_match;
+    const uint32_t pq_copies = g_pq_copies;
+    g_pq_match = 0;
+    g_pq_copies = 0;
+    if (pq_copies > 0u && !g_pq_unknown_logged && lookup_present_queue(g_primary) == nullptr) {
+        g_pq_unknown_logged = true;
+        log_w("present queue unknown; pq_match counts copies as not equal");
+    }
+    log_i("frames=%llu noslot=%llu fmt=%u/%s bb=%ux%u queue_changes=%u pq_match=%u/%u pose_age_ms=%lld sample=%u",
           static_cast<unsigned long long>(s->frame_seq),
           static_cast<unsigned long long>(s->noslot),
           static_cast<unsigned>(s->last_fmt),
@@ -643,6 +709,8 @@ void maybe_summary(Session* s, int64_t now, uint32_t sample, int64_t applied, bo
           static_cast<unsigned>(g_primary_w),
           static_cast<unsigned>(g_primary_h),
           static_cast<unsigned>(g_queue_changes.load(std::memory_order_relaxed)),
+          static_cast<unsigned>(pq_match),
+          static_cast<unsigned>(pq_copies),
           static_cast<long long>(age),
           static_cast<unsigned>(sample));
 }
@@ -864,6 +932,58 @@ bool create_pso(Session* s) {
     return true;
 }
 
+void remember_present_queue(IDXGISwapChain* swap, ID3D12CommandQueue* queue) {
+    if (swap == nullptr || queue == nullptr || !g_running.load(std::memory_order_acquire)) {
+        return;
+    }
+    if (queue->GetDesc().Type != D3D12_COMMAND_LIST_TYPE_DIRECT) {
+        return;
+    }
+    bool log_capture = false;
+    {
+        std::lock_guard<std::mutex> lock(g_present_mu);
+        for (uint32_t i = 0; i < kPresentQueueNotes; ++i) {
+            if (g_present_notes[i].swap == swap) {
+                g_present_notes[i].queue = queue;
+                g_present_queue_seen.store(true, std::memory_order_release);
+                return;
+            }
+        }
+        PresentQueueNote* slot = nullptr;
+        for (uint32_t i = 0; i < kPresentQueueNotes; ++i) {
+            if (g_present_notes[i].swap == nullptr) {
+                slot = &g_present_notes[i];
+                break;
+            }
+        }
+        if (slot == nullptr) {
+            slot = &g_present_notes[g_present_note_next];
+            g_present_note_next = (g_present_note_next + 1u) % kPresentQueueNotes;
+        }
+        slot->swap = swap;
+        slot->queue = queue;
+        if (!g_present_queue_seen.exchange(true, std::memory_order_acq_rel)) {
+            log_capture = true;
+        }
+    }
+    if (log_capture) {
+        log_i("present queue captured");
+    }
+}
+
+ID3D12CommandQueue* lookup_present_queue(IDXGISwapChain* swap) {
+    if (swap == nullptr) {
+        return nullptr;
+    }
+    std::lock_guard<std::mutex> lock(g_present_mu);
+    for (uint32_t i = 0; i < kPresentQueueNotes; ++i) {
+        if (g_present_notes[i].swap == swap) {
+            return g_present_notes[i].queue;
+        }
+    }
+    return nullptr;
+}
+
 void execute_lists(ID3D12CommandQueue* queue, ID3D12GraphicsCommandList* list) {
     ID3D12CommandList* raw = list;
     ID3D12CommandList* lists[1] = {raw};
@@ -885,9 +1005,19 @@ bool record_frame(
     uint32_t width,
     uint32_t height,
     uint64_t fence_value) {
-    if (s->slot_fence[slot] != 0ull && s->consumed) {
-        const uint64_t done = s->consumed->GetCompletedValue();
-        if (done != ~0ull && done < s->slot_fence[slot]) {
+    // slot_fence 是這張貼圖上一份 command list 在自己的 fence 與 shared 上 Signal 的值。
+    // 兩邊都到才可重設 allocator。只看 consumed 時，D3D11 那側可以先 Signal，
+    // 這份 command list 還在 GPU 上就被 Reset。
+    if (s->slot_fence[slot] != 0ull) {
+        if (!s->slot_own[slot] || !s->consumed) {
+            return false;
+        }
+        const uint64_t own_done = s->slot_own[slot]->GetCompletedValue();
+        const uint64_t cons_done = s->consumed->GetCompletedValue();
+        if (own_done == ~0ull || cons_done == ~0ull) {
+            return false;
+        }
+        if (own_done < s->slot_fence[slot] || cons_done < s->slot_fence[slot]) {
             return false;
         }
     }
@@ -969,12 +1099,12 @@ bool record_frame(
     }
     execute_lists(queue, cl);
     hr = queue->Signal(s->shared.Get(), fence_value);
-    if (SUCCEEDED(hr)) {
-        hr = queue->Signal(s->own.Get(), fence_value);
+    if (SUCCEEDED(hr) && s->slot_own[slot]) {
+        hr = queue->Signal(s->slot_own[slot].Get(), fence_value);
     }
     if (FAILED(hr)) {
         log_w("queue Signal failed hr=0x%08lX", static_cast<unsigned long>(hr));
-        // list 已經提交。這張 allocator 不能重設，交給拆場釋放。
+        // list 已經提交。這張 allocator 不能重設。拆場等自己的 fence，沒到就洩漏。
         s->slot_fence[slot] = fence_value;
         return false;
     }
@@ -1006,16 +1136,27 @@ int pick_slot(Session* s) {
     if (!s->consumed) {
         return -1;
     }
-    const uint64_t done = s->consumed->GetCompletedValue();
-    if (done == ~0ull) {
+    const uint64_t cons_done = s->consumed->GetCompletedValue();
+    if (cons_done == ~0ull) {
         return -2;
     }
     for (uint32_t n = 0; n < PALVR_TEX_COUNT; ++n) {
         const uint32_t idx = (s->cursor + n) % PALVR_TEX_COUNT;
-        if (done >= s->slot_fence[idx]) {
-            s->cursor = (idx + 1u) % PALVR_TEX_COUNT;
-            return static_cast<int>(idx);
+        const uint64_t need = s->slot_fence[idx];
+        if (need != 0ull) {
+            if (!s->slot_own[idx]) {
+                return -1;
+            }
+            const uint64_t own_done = s->slot_own[idx]->GetCompletedValue();
+            if (own_done == ~0ull) {
+                return -2;
+            }
+            if (own_done < need || cons_done < need) {
+                continue;
+            }
         }
+        s->cursor = (idx + 1u) % PALVR_TEX_COUNT;
+        return static_cast<int>(idx);
     }
     return -1;
 }
@@ -1103,7 +1244,18 @@ void present_locked(Session* s, IDXGISwapChain* swap, uint64_t engine_frame_seq)
     }
     s->last_path = (plan.kind == XferKind::Copy) ? "copy" : "ps";
 
+    // 預設維持「Present 前最後提交過的 DIRECT queue」。present queue 只在
+    // palvr_submit_pq.txt 存在時才拿來複製，而且 Signal 仍跟複製同一條。
+    ID3D12CommandQueue* const present_q = lookup_present_queue(swap);
     ID3D12CommandQueue* queue = g_queue.load(std::memory_order_acquire);
+    if (g_use_present_queue.load(std::memory_order_acquire)) {
+        if (present_q != nullptr) {
+            queue = present_q;
+        } else if (queue != nullptr && !g_pq_missing_logged) {
+            g_pq_missing_logged = true;
+            log_w("present queue copy enabled but swapchain queue is unknown; using last direct queue");
+        }
+    }
     if (queue == nullptr) {
         if (!g_no_queue_logged) {
             g_no_queue_logged = true;
@@ -1116,7 +1268,8 @@ void present_locked(Session* s, IDXGISwapChain* swap, uint64_t engine_frame_seq)
 
     const int slot = pick_slot(s);
     if (slot == -2) {
-        log_w("consumed fence device lost");
+        const bool consumed_lost = s->consumed && s->consumed->GetCompletedValue() == ~0ull;
+        log_w("%s fence device lost", consumed_lost ? "consumed" : "own");
         request_reset();
         return;
     }
@@ -1132,6 +1285,10 @@ void present_locked(Session* s, IDXGISwapChain* swap, uint64_t engine_frame_seq)
         request_reset();
         return;
     }
+    g_pq_copies += 1u;
+    if (present_q != nullptr && queue == present_q) {
+        g_pq_match += 1u;
+    }
 
     palvr_frame_desc_t desc = posed;
     desc.frame_seq = next_seq;
@@ -1141,8 +1298,8 @@ void present_locked(Session* s, IDXGISwapChain* swap, uint64_t engine_frame_seq)
     desc.eye_w = s->eye_w;
     desc.eye_h = s->eye_h;
     // gpu_done_ticks 必須非 0，否則 server 把這一幀當無效、也不 Signal consumed。
-    // 這裡填的是發布當下的 QPC，不是自己等到 fence 完成的時間。server 會在同一條
-    // DIRECT queue 上等 shared_fence（複製之後才 Signal）才讀像素。
+    // 這裡填的是發布當下的 QPC，不是自己等到 fence 完成的時間。server 會等
+    // shared fence（複製之後、同一條 queue 上 Signal）才讀像素。
     desc.present_ticks = now;
     desc.gpu_done_ticks = now;
     desc.engine_frame_seq = engine_frame_seq;
@@ -1457,35 +1614,77 @@ void unmap_pose() {
     }
 }
 
-void wait_own_fence(Session* s) {
-    if (s == nullptr || !s->own) {
-        return;
+// 這張貼圖自己的 fence 已經到 slot_fence。裝置遺失（~0）不算完成：
+// 那時去 Release 共享貼圖，server 已排隊的複製一樣等不到。
+bool slot_own_reached(Session* s, uint32_t index) {
+    if (s->slot_fence[index] == 0ull) {
+        return true;
     }
-    uint64_t need = 0;
+    if (!s->slot_own[index]) {
+        return false;
+    }
+    const uint64_t done = s->slot_own[index]->GetCompletedValue();
+    if (done == ~0ull) {
+        return false;
+    }
+    return done >= s->slot_fence[index];
+}
+
+// 回傳 true 才可以 Release。false：GPU 可能還在用，呼叫端要洩漏，不要補 Signal。
+// 在別條 queue 上把 own fence 往上 Signal 不會把卡在原 queue 的 command list 做完，
+// 共享貼圖也回不到 COMMON，server 的 CopyResource 會一直等。
+bool wait_own_fence(Session* s) {
+    if (s == nullptr) {
+        return true;
+    }
+    bool busy = false;
     for (uint32_t i = 0; i < PALVR_TEX_COUNT; ++i) {
-        if (s->slot_fence[i] > need) {
-            need = s->slot_fence[i];
+        if (!slot_own_reached(s, i)) {
+            busy = true;
+            const uint64_t done = s->slot_own[i] ? s->slot_own[i]->GetCompletedValue() : 0ull;
+            if (done == ~0ull) {
+                log_w("in-flight copy fence device lost; leaking gpu objects");
+                return false;
+            }
         }
     }
-    if (need == 0ull) {
-        return;
-    }
-    const uint64_t done = s->own->GetCompletedValue();
-    if (done == ~0ull || done >= need) {
-        return;
+    if (!busy) {
+        return true;
     }
     if (s->fence_event == nullptr) {
-        log_w("in-flight copy wait has no event; releasing shared resources");
-        return;
+        s->fence_event = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     }
-    ResetEvent(s->fence_event);
-    if (FAILED(s->own->SetEventOnCompletion(need, s->fence_event))) {
-        log_w("in-flight copy wait arm failed; releasing shared resources");
-        return;
+    if (s->fence_event == nullptr) {
+        log_w("in-flight copy wait has no event; leaking gpu objects");
+        return false;
     }
-    if (WaitForSingleObject(s->fence_event, kFenceWaitMs) != WAIT_OBJECT_0) {
-        log_w("in-flight copy wait timed out; releasing shared resources");
+    for (uint32_t i = 0; i < PALVR_TEX_COUNT; ++i) {
+        if (slot_own_reached(s, i)) {
+            continue;
+        }
+        if (!s->slot_own[i]) {
+            log_w("in-flight copy wait missing own fence; leaking gpu objects");
+            return false;
+        }
+        ResetEvent(s->fence_event);
+        if (FAILED(s->slot_own[i]->SetEventOnCompletion(s->slot_fence[i], s->fence_event))) {
+            log_w("in-flight copy wait arm failed; leaking gpu objects");
+            return false;
+        }
+        s->fence_wait_pending = true;
+        if (WaitForSingleObject(s->fence_event, kFenceWaitMs) != WAIT_OBJECT_0) {
+            // 這次回呼還可能晚到。不要再 ResetEvent、不要關 handle、不要 Release fence。
+            log_w("in-flight copy wait timed out; leaking gpu objects");
+            return false;
+        }
+        s->fence_wait_pending = false;
+        if (!slot_own_reached(s, i)) {
+            log_w("in-flight copy wait woke early; leaking gpu objects");
+            s->fence_wait_pending = true;
+            return false;
+        }
     }
+    return true;
 }
 
 void retire_published() {
@@ -1499,9 +1698,13 @@ void retire_published() {
         return;
     }
     wait_inflight();
-    wait_own_fence(dying.get());
+    if (!wait_own_fence(dying.get())) {
+        dying->leak_gpu = true;
+    }
     dying.reset();
     g_summary_qpc = 0;
+    g_pq_match = 0;
+    g_pq_copies = 0;
 }
 
 bool open_shared(Session* s, const palvr_textures_t& tx) {
@@ -1578,10 +1781,12 @@ bool open_shared(Session* s, const palvr_textures_t& tx) {
         log_w("OpenSharedHandle consumed fence failed hr=0x%08lX", static_cast<unsigned long>(hr));
         return false;
     }
-    hr = s->dev->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(s->own.GetAddressOf()));
-    if (FAILED(hr)) {
-        log_w("CreateFence failed hr=0x%08lX", static_cast<unsigned long>(hr));
-        return false;
+    for (uint32_t i = 0; i < PALVR_TEX_COUNT; ++i) {
+        hr = s->dev->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(s->slot_own[i].GetAddressOf()));
+        if (FAILED(hr)) {
+            log_w("CreateFence failed hr=0x%08lX", static_cast<unsigned long>(hr));
+            return false;
+        }
     }
     s->fence_event = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     for (uint32_t i = 0; i < PALVR_TEX_COUNT; ++i) {
@@ -1955,12 +2160,40 @@ void load_companion_palvr() {
     }
 }
 
+void note_present_queue_opt_in() {
+    HMODULE self = nullptr;
+    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                            reinterpret_cast<LPCWSTR>(&note_present_queue_opt_in), &self) ||
+        self == nullptr) {
+        return;
+    }
+    wchar_t path[MAX_PATH * 2]{};
+    const DWORD n = GetModuleFileNameW(self, path, static_cast<DWORD>(std::size(path)));
+    if (n == 0 || n >= std::size(path)) {
+        return;
+    }
+    std::wstring p(path, n);
+    const size_t slash = p.find_last_of(L"\\/");
+    if (slash == std::wstring::npos) {
+        return;
+    }
+    p.resize(slash + 1);
+    p += L"palvr_submit_pq.txt";
+    if (GetFileAttributesW(p.c_str()) == INVALID_FILE_ATTRIBUTES) {
+        return;
+    }
+    g_use_present_queue.store(true, std::memory_order_release);
+    log_i("present queue copy enabled via palvr_submit_pq.txt");
+}
+
 DWORD WINAPI thread_proc(LPVOID) {
     Sleep(100);
     if (!g_running.load(std::memory_order_acquire) || g_stop_requested.load(std::memory_order_acquire)) {
         return 0;
     }
     try {
+        // 掛勾之前就看檔。Present 開始複製時旗標已經定下來。檔案不在就維持最後一條 DIRECT queue。
+        note_present_queue_opt_in();
         TryInstallGraphicsHooksOnce();
         compile_shaders();
         map_pose();
@@ -2074,33 +2307,18 @@ void palvr_submit_start() {
 }
 
 void palvr_submit_shutdown(bool process_terminating) {
+    (void)process_terminating;
     g_stop_requested.store(true, std::memory_order_release);
     g_running.store(false, std::memory_order_release);
     if (g_stop != nullptr) {
         SetEvent(g_stop);
     }
-    // 行程正在拆：不 Join、不 Release。COM 物件跟著行程走。
-    if (process_terminating) {
-        return;
-    }
-    if (g_thread != nullptr) {
-        WaitForSingleObject(g_thread, INFINITE);
-        CloseHandle(g_thread);
-        g_thread = nullptr;
-    }
-    std::lock_guard<std::mutex> lock(g_mu);
-    if (g_device != nullptr) {
-        g_device->Release();
-        g_device = nullptr;
-    }
-    if (g_stop != nullptr) {
-        CloseHandle(g_stop);
-        g_stop = nullptr;
-    }
-    if (g_wake != nullptr) {
-        CloseHandle(g_wake);
-        g_wake = nullptr;
-    }
+    // 行程正在拆（DLL_PROCESS_DETACH 且 reserved != nullptr）與 FreeLibrary
+    // （reserved == nullptr）都在 DllMain，握著 loader lock。
+    // 不可以 WaitForSingleObject(g_thread)，也不可以碰 D3D。
+    // 背景執行緒收場會拿 g_mu，並等 g_inflight 歸零；Present 先把 inflight 加一、
+    // 再拿 g_mu，中間 ExecuteCommandLists 時驅動可能再去要 loader lock。三邊互相等就是死結。
+    // 執行緒、共享貼圖與 fence 都故意留著。呼叫端若接著把 DLL 卸掉，執行緒可能還在這份映像裡。
 }
 
 void palvr_submit_request_stop() {
@@ -2111,8 +2329,13 @@ void palvr_submit_request_stop() {
     }
 }
 
+void palvr_submit_note_swapchain_queue(IDXGISwapChain* swap, ID3D12CommandQueue* queue) {
+    remember_present_queue(swap, queue);
+}
+
 void palvr_submit_note_direct_queue(ID3D12CommandQueue* queue) {
     // 不 AddRef。queue 的壽命假設跟遊戲那條 swapchain queue 一樣，由遊戲持有。
+    // 預設複製就用這一條，不改去 present queue。
     if (queue == nullptr || !g_running.load(std::memory_order_acquire)) {
         return;
     }

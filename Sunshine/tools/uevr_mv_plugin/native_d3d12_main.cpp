@@ -9,6 +9,7 @@
 // 與 UEVR 外掛的差異（取得方式）：
 //   - D3D12 device：Evaluate 的 command list->GetDevice（外掛本來就這樣，不靠 UEVR）。
 //   - command queue：MinHook 探針佇列的 ExecuteCommandLists 函式本體，記住提交過這張 command list 的 DIRECT queue。
+//     複製預設仍用這一條。另外掛 CreateSwapChain*，只記下 present queue 的指標做比對，不 AddRef、不掛 Release。
 //   - game_present_qpc：MinHook IDXGISwapChain::Present / Present1，在進入原本 Present 時記 raw QPC，並在同一條 queue 上 Signal。
 //   - gpu_done_qpc：自己的 fence，publish 執行緒等到完成（上限 50 ms）。
 //   - 投影／world_to_meters：不讀 UEVR。depth_ref 固定 1e-5（UE5 z_near=0.001 / world_to_meters=100）。
@@ -132,11 +133,37 @@ using PFN_DxgiPresent1 = HRESULT (STDMETHODCALLTYPE *)(
     UINT sync_interval,
     UINT flags,
     const DXGI_PRESENT_PARAMETERS* params);
+using PFN_DxgiCreateSwapChain = HRESULT (STDMETHODCALLTYPE *)(
+    IDXGIFactory* self,
+    IUnknown* device,
+    DXGI_SWAP_CHAIN_DESC* desc,
+    IDXGISwapChain** out_swap);
+using PFN_DxgiCreateSwapChainForHwnd = HRESULT (STDMETHODCALLTYPE *)(
+    IDXGIFactory2* self,
+    IUnknown* device,
+    HWND hwnd,
+    const DXGI_SWAP_CHAIN_DESC1* desc,
+    const DXGI_SWAP_CHAIN_FULLSCREEN_DESC* fullscreen,
+    IDXGIOutput* restrict_to_output,
+    IDXGISwapChain1** out_swap);
+using PFN_DxgiCreateSwapChainForCoreWindow = HRESULT (STDMETHODCALLTYPE *)(
+    IDXGIFactory2* self,
+    IUnknown* device,
+    IUnknown* window,
+    const DXGI_SWAP_CHAIN_DESC1* desc,
+    IDXGIOutput* restrict_to_output,
+    IDXGISwapChain1** out_swap);
 
 // 這些索引是 MSVC x64、單一繼承的穩定佈局，用來從探針物件讀出函式位址，再對位址下 MinHook。
-constexpr int kExecuteCommandListsVtbl = 10; // ID3D12CommandQueue
-constexpr int kPresentVtbl             = 8;  // IDXGISwapChain
-constexpr int kPresent1Vtbl            = 22; // IDXGISwapChain1
+// factory 的 vtable 在同一支 dxgi 裡是共用的，掛一次函式本體就涵蓋遊戲之後建的 factory。
+// IUnknown 3 + IDXGIObject 4 + IDXGIFactory 5，CreateSwapChain = 10。
+// IDXGIFactory1 還有 EnumAdapters1 與 IsCurrent，所以 ForHwnd = 15、ForCoreWindow = 16。
+constexpr int kExecuteCommandListsVtbl          = 10; // ID3D12CommandQueue
+constexpr int kPresentVtbl                      = 8;  // IDXGISwapChain
+constexpr int kPresent1Vtbl                     = 22; // IDXGISwapChain1
+constexpr int kCreateSwapChainVtbl              = 10; // IDXGIFactory::CreateSwapChain
+constexpr int kCreateSwapChainForHwndVtbl       = 15; // IDXGIFactory2::CreateSwapChainForHwnd
+constexpr int kCreateSwapChainForCoreWindowVtbl = 16; // IDXGIFactory2::CreateSwapChainForCoreWindow
 
 constexpr uint32_t kRecentCmdLists = 32u;
 constexpr uint32_t kMonoPresentStreak = 8u;
@@ -4553,10 +4580,20 @@ static void* g_owner_view = nullptr;
 static PFN_ExecuteCommandLists g_orig_execute = nullptr;
 static PFN_DxgiPresent g_orig_present = nullptr;
 static PFN_DxgiPresent1 g_orig_present1 = nullptr;
+static PFN_DxgiCreateSwapChain g_orig_create_swap = nullptr;
+static PFN_DxgiCreateSwapChainForHwnd g_orig_create_hwnd = nullptr;
+static PFN_DxgiCreateSwapChainForCoreWindow g_orig_create_core = nullptr;
 static void* g_execute_target = nullptr;
 static void* g_present_target = nullptr;
 static void* g_present1_target = nullptr;
+static void* g_create_swap_target = nullptr;
+static void* g_create_hwnd_target = nullptr;
+static void* g_create_core_target = nullptr;
 static thread_local int g_present_depth = 0;
+// 探針自己建 swapchain 時不要記成 present queue。只影響這條執行緒。
+static thread_local int t_suppress_present_queue_note = 0;
+// 探針那條 queue。DXGI 若在別的執行緒回呼 CreateSwapChain，thread_local 擋不到，用指標再擋一次。
+static std::atomic<ID3D12CommandQueue*> g_ignore_present_queue{nullptr};
 // 外層 Present／Present1 進入掛勾時加 1，從 1 起。Present1 再叫進 Present 時 depth 已不是 0。
 static std::atomic<uint64_t> g_engine_frame_seq{0};
 
@@ -4773,6 +4810,145 @@ static HRESULT STDMETHODCALLTYPE Hook_Present1(
     return hr;
 }
 
+// 探針建 swapchain 的那一段。thread_local 擋這條執行緒；指標擋 DXGI 改到別的執行緒回呼。
+struct ProbePresentQueueGuard {
+    explicit ProbePresentQueueGuard(ID3D12CommandQueue* queue) {
+        g_ignore_present_queue.store(queue, std::memory_order_release);
+        ++t_suppress_present_queue_note;
+    }
+    ~ProbePresentQueueGuard() {
+        --t_suppress_present_queue_note;
+        g_ignore_present_queue.store(nullptr, std::memory_order_release);
+    }
+    ProbePresentQueueGuard(const ProbePresentQueueGuard&) = delete;
+    ProbePresentQueueGuard& operator=(const ProbePresentQueueGuard&) = delete;
+};
+
+static void NoteD3D12PresentQueue(IUnknown* device, IDXGISwapChain* swap) {
+    if (t_suppress_present_queue_note != 0 || device == nullptr || swap == nullptr) {
+        return;
+    }
+    ComPtr<ID3D12CommandQueue> queue;
+    if (FAILED(device->QueryInterface(IID_PPV_ARGS(queue.GetAddressOf()))) || !queue) {
+        return;
+    }
+    if (queue.Get() == g_ignore_present_queue.load(std::memory_order_acquire)) {
+        return;
+    }
+    if (queue->GetDesc().Type != D3D12_COMMAND_LIST_TYPE_DIRECT) {
+        return;
+    }
+    // 不 AddRef。只把指標交出去比對。壽命跟遊戲自己持有的 queue 一樣。
+    palvr_submit_note_swapchain_queue(swap, queue.Get());
+}
+
+static HRESULT STDMETHODCALLTYPE Hook_CreateSwapChain(
+    IDXGIFactory* self, IUnknown* device, DXGI_SWAP_CHAIN_DESC* desc, IDXGISwapChain** out_swap) {
+    const HRESULT hr = (g_orig_create_swap != nullptr)
+                           ? g_orig_create_swap(self, device, desc, out_swap)
+                           : DXGI_ERROR_INVALID_CALL;
+    if (SUCCEEDED(hr) && out_swap != nullptr && *out_swap != nullptr) {
+        try {
+            NoteD3D12PresentQueue(device, *out_swap);
+        } catch (...) {
+            LogError("[VIPLE-GAME-MV] CreateSwapChain present-queue note threw");
+        }
+    }
+    return hr;
+}
+
+static HRESULT STDMETHODCALLTYPE Hook_CreateSwapChainForHwnd(
+    IDXGIFactory2* self,
+    IUnknown* device,
+    HWND hwnd,
+    const DXGI_SWAP_CHAIN_DESC1* desc,
+    const DXGI_SWAP_CHAIN_FULLSCREEN_DESC* fullscreen,
+    IDXGIOutput* restrict_to_output,
+    IDXGISwapChain1** out_swap) {
+    const HRESULT hr = (g_orig_create_hwnd != nullptr)
+                           ? g_orig_create_hwnd(self, device, hwnd, desc, fullscreen, restrict_to_output, out_swap)
+                           : DXGI_ERROR_INVALID_CALL;
+    if (SUCCEEDED(hr) && out_swap != nullptr && *out_swap != nullptr) {
+        try {
+            NoteD3D12PresentQueue(device, *out_swap);
+        } catch (...) {
+            LogError("[VIPLE-GAME-MV] CreateSwapChainForHwnd present-queue note threw");
+        }
+    }
+    return hr;
+}
+
+static HRESULT STDMETHODCALLTYPE Hook_CreateSwapChainForCoreWindow(
+    IDXGIFactory2* self,
+    IUnknown* device,
+    IUnknown* window,
+    const DXGI_SWAP_CHAIN_DESC1* desc,
+    IDXGIOutput* restrict_to_output,
+    IDXGISwapChain1** out_swap) {
+    const HRESULT hr = (g_orig_create_core != nullptr)
+                           ? g_orig_create_core(self, device, window, desc, restrict_to_output, out_swap)
+                           : DXGI_ERROR_INVALID_CALL;
+    if (SUCCEEDED(hr) && out_swap != nullptr && *out_swap != nullptr) {
+        try {
+            NoteD3D12PresentQueue(device, *out_swap);
+        } catch (...) {
+            LogError("[VIPLE-GAME-MV] CreateSwapChainForCoreWindow present-queue note threw");
+        }
+    }
+    return hr;
+}
+
+static bool InstallOneGraphicsDetour(void* target, void* detour, void** orig, void** out_target, const char* name) {
+    if (target == nullptr || (out_target != nullptr && *out_target != nullptr)) {
+        return false;
+    }
+    const DetourInstall st = InstallDetour(target, detour, orig);
+    if (st == DetourInstall::Ok) {
+        if (out_target != nullptr) {
+            *out_target = target;
+        }
+        return true;
+    }
+    if (st == DetourInstall::AlreadyOther) {
+        LogWarn("[VIPLE-GAME-MV] %s is already hooked by another module", name);
+    } else {
+        LogWarn("[VIPLE-GAME-MV] %s hook failed", name);
+    }
+    return false;
+}
+
+static void InstallSwapchainFactoryHooks(IDXGIFactory* factory, IDXGIFactory2* factory2) {
+    if (factory != nullptr) {
+        InstallOneGraphicsDetour(
+            VtableSlot(factory, kCreateSwapChainVtbl),
+            reinterpret_cast<void*>(&Hook_CreateSwapChain),
+            reinterpret_cast<void**>(&g_orig_create_swap),
+            &g_create_swap_target,
+            "CreateSwapChain");
+    }
+    if (factory2 != nullptr) {
+        InstallOneGraphicsDetour(
+            VtableSlot(factory2, kCreateSwapChainForHwndVtbl),
+            reinterpret_cast<void*>(&Hook_CreateSwapChainForHwnd),
+            reinterpret_cast<void**>(&g_orig_create_hwnd),
+            &g_create_hwnd_target,
+            "CreateSwapChainForHwnd");
+        InstallOneGraphicsDetour(
+            VtableSlot(factory2, kCreateSwapChainForCoreWindowVtbl),
+            reinterpret_cast<void*>(&Hook_CreateSwapChainForCoreWindow),
+            reinterpret_cast<void**>(&g_orig_create_core),
+            &g_create_core_target,
+            "CreateSwapChainForCoreWindow");
+    }
+    LogInfo("[VIPLE-GAME-MV] swapchain factory hooks (legacy=%d hwnd=%d core=%d)",
+            g_create_swap_target != nullptr ? 1 : 0,
+            g_create_hwnd_target != nullptr ? 1 : 0,
+            g_create_core_target != nullptr ? 1 : 0);
+    if (g_create_hwnd_target == nullptr && g_create_swap_target == nullptr && g_create_core_target == nullptr) {
+        LogWarn("[VIPLE-GAME-MV] present queue hooks missing; pq_match will stay zero");
+    }
+}
+
 void TryInstallGraphicsHooksOnce() {
     static std::atomic<int> state{0};
     int expected = 0;
@@ -4794,6 +4970,13 @@ void TryInstallGraphicsHooksOnce() {
             if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory)))) {
                 LogWarn("[VIPLE-GAME-MV] CreateDXGIFactory1 failed (err=%lu)",
                         static_cast<unsigned long>(GetLastError()));
+            }
+            // 先掛 factory。遊戲若在探針 swapchain 建完之前就建立，也抓得到 present queue。
+            // 不掛 Release、不加參照。上一版在 Release 回 0 時把 queue 放掉，拆場會把 server 還在等的工作一起拆掉。
+            ComPtr<IDXGIFactory2> factory2;
+            if (factory) {
+                factory.As(&factory2);
+                InstallSwapchainFactoryHooks(factory.Get(), factory2.Get());
             }
             if (factory) {
                 for (UINT i = 0;; ++i) {
@@ -4843,40 +5026,42 @@ void TryInstallGraphicsHooksOnce() {
                         static_cast<const void*>(queue.Get()),
                         static_cast<unsigned long>(GetLastError()));
             } else {
-                ComPtr<IDXGIFactory2> factory2;
-                factory.As(&factory2);
                 HRESULT flip_hr = E_FAIL;
-                if (factory2) {
-                    DXGI_SWAP_CHAIN_DESC1 sd{};
-                    sd.Width = 8;
-                    sd.Height = 8;
-                    sd.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
-                    sd.SampleDesc.Count = 1;
-                    sd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
-                    sd.BufferCount = 2;
-                    sd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
-                    sd.Scaling = DXGI_SCALING_STRETCH;
-                    sd.AlphaMode = DXGI_ALPHA_MODE_IGNORE;
-                    flip_hr = factory2->CreateSwapChainForHwnd(queue.Get(), hwnd, &sd, nullptr, nullptr, &swap1);
-                    if (SUCCEEDED(flip_hr)) {
-                        swap1.As(&swap);
-                    }
-                }
                 HRESULT legacy_hr = E_FAIL;
-                if (!swap) {
-                    DXGI_SWAP_CHAIN_DESC ld{};
-                    ld.BufferDesc.Width = 8;
-                    ld.BufferDesc.Height = 8;
-                    ld.BufferDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
-                    ld.BufferDesc.RefreshRate.Numerator = 0;
-                    ld.BufferDesc.RefreshRate.Denominator = 1;
-                    ld.SampleDesc.Count = 1;
-                    ld.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
-                    ld.BufferCount = 1;
-                    ld.OutputWindow = hwnd;
-                    ld.Windowed = TRUE;
-                    ld.SwapEffect = DXGI_SWAP_EFFECT_DISCARD;
-                    legacy_hr = factory->CreateSwapChain(queue.Get(), &ld, &swap);
+                {
+                    // 探針這張不是遊戲的 swapchain。抑制同時擋這條執行緒與探針 queue 指標。
+                    ProbePresentQueueGuard suppress_probe(queue.Get());
+                    if (factory2) {
+                        DXGI_SWAP_CHAIN_DESC1 sd{};
+                        sd.Width = 8;
+                        sd.Height = 8;
+                        sd.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+                        sd.SampleDesc.Count = 1;
+                        sd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+                        sd.BufferCount = 2;
+                        sd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
+                        sd.Scaling = DXGI_SCALING_STRETCH;
+                        sd.AlphaMode = DXGI_ALPHA_MODE_IGNORE;
+                        flip_hr = factory2->CreateSwapChainForHwnd(queue.Get(), hwnd, &sd, nullptr, nullptr, &swap1);
+                        if (SUCCEEDED(flip_hr)) {
+                            swap1.As(&swap);
+                        }
+                    }
+                    if (!swap) {
+                        DXGI_SWAP_CHAIN_DESC ld{};
+                        ld.BufferDesc.Width = 8;
+                        ld.BufferDesc.Height = 8;
+                        ld.BufferDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+                        ld.BufferDesc.RefreshRate.Numerator = 0;
+                        ld.BufferDesc.RefreshRate.Denominator = 1;
+                        ld.SampleDesc.Count = 1;
+                        ld.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+                        ld.BufferCount = 1;
+                        ld.OutputWindow = hwnd;
+                        ld.Windowed = TRUE;
+                        ld.SwapEffect = DXGI_SWAP_EFFECT_DISCARD;
+                        legacy_hr = factory->CreateSwapChain(queue.Get(), &ld, &swap);
+                    }
                 }
                 if (!swap) {
                     LogWarn("[VIPLE-GAME-MV] probe swapchain failed (flip=0x%08lX legacy=0x%08lX)",
