@@ -74,6 +74,86 @@ namespace fs = std::filesystem;
 namespace {
 
 // ============================================================================
+// §UI-HOLD（2026-11-29）：遊戲介面平面在頭盔裡一張有一張沒有。
+//   Palworld 每畫一次介面，底下會 Present 兩次（多出來的那次是驅動送出層 NvPresent64 之上重送的，引擎沒有重畫）。
+//   UEVR 每次 Present 都把介面 RT 複製到 OpenVR 的介面貼圖、清空 RT、再 SetOverlayTexture；
+//   多出來的那次複製到的是剛清空的 RT，於是送出一張全透明的貼圖。
+//   作法：攔 IVROverlay::SetOverlayTexture，名稱是 Slate 的那張 overlay 在「上次送出之後 Slate 沒有重畫」時不送，
+//   SteamVR 繼續用上一張。介面真的重畫（包含重畫成空的）才送。UEVR 自己的選單 overlay 不受影響。
+//   虛擬表位置對應 IVROverlay_026（UEVR 內附的 OpenVR 標頭）：GetOverlayKey=3、SetOverlayTexture=60。
+// ============================================================================
+std::atomic<uint32_t> g_uihold_slate_draws{0};   // on_pre_slate_draw_window 每次 +1
+std::atomic<uint32_t> g_uihold_sent{0}, g_uihold_held{0};
+std::atomic<int> g_uihold_state{0};              // 0 未安裝、1 已安裝、<0 安裝失敗的原因
+
+using UiHoldSetTexFn = int (*)(void *self, uint64_t handle, const void *texture);
+using UiHoldGetKeyFn = uint32_t (*)(void *self, uint64_t handle, char *value, uint32_t size, int *error);
+UiHoldSetTexFn g_uihold_orig_set = nullptr;
+UiHoldGetKeyFn g_uihold_get_key = nullptr;
+std::mutex g_uihold_mutex;
+std::unordered_map<uint64_t, bool> g_uihold_is_slate;
+uint32_t g_uihold_last_draws = 0xffffffffu;
+
+int UiHoldSetOverlayTexture(void *self, uint64_t handle, const void *texture) {
+    bool slate = false;
+    {
+        std::lock_guard<std::mutex> lock(g_uihold_mutex);
+        auto it = g_uihold_is_slate.find(handle);
+        if (it == g_uihold_is_slate.end()) {
+            char key[256] = {};
+            int err = 0;
+            if (g_uihold_get_key) {
+                g_uihold_get_key(self, handle, key, sizeof(key), &err);
+            }
+            it = g_uihold_is_slate.emplace(handle, _stricmp(key, "Slate") == 0).first;
+        }
+        slate = it->second;
+        if (slate) {
+            const uint32_t draws = g_uihold_slate_draws.load(std::memory_order_relaxed);
+            if (draws == g_uihold_last_draws) {
+                g_uihold_held.fetch_add(1, std::memory_order_relaxed);
+                return 0;  // VROverlayError_None：這次不送，沿用上一張
+            }
+            g_uihold_last_draws = draws;
+            g_uihold_sent.fetch_add(1, std::memory_order_relaxed);
+        }
+    }
+    return g_uihold_orig_set(self, handle, texture);
+}
+
+void UiHoldTryInstall() {
+    if (g_uihold_state.load(std::memory_order_relaxed) != 0) {
+        return;
+    }
+    HMODULE ovr = GetModuleHandleA("openvr_api.dll");
+    if (ovr == nullptr) {
+        return;  // UEVR 走 OpenXR 或還沒載入：之後的 Present 再試
+    }
+    using GetIfFn = void *(*)(const char *, int *);
+    auto get_if = reinterpret_cast<GetIfFn>(GetProcAddress(ovr, "VR_GetGenericInterface"));
+    if (get_if == nullptr) {
+        g_uihold_state.store(-1);
+        return;
+    }
+    int err = 0;
+    void *overlay = get_if("IVROverlay_026", &err);
+    if (overlay == nullptr || err != 0) {
+        return;  // VR 還沒初始化完：之後再試
+    }
+    void **vtbl = *reinterpret_cast<void ***>(overlay);
+    g_uihold_get_key = reinterpret_cast<UiHoldGetKeyFn>(vtbl[3]);
+    g_uihold_orig_set = reinterpret_cast<UiHoldSetTexFn>(vtbl[60]);
+    DWORD old = 0;
+    if (!VirtualProtect(&vtbl[60], sizeof(void *), PAGE_READWRITE, &old)) {
+        g_uihold_state.store(-2);
+        return;
+    }
+    vtbl[60] = reinterpret_cast<void *>(&UiHoldSetOverlayTexture);
+    VirtualProtect(&vtbl[60], sizeof(void *), old, &old);
+    g_uihold_state.store(1);
+}
+
+// ============================================================================
 // 內嵌備援 HLSL 原始碼（當外掛目錄下找不到 cs_downsample_mv_8x8.hlsl 時自動使用）
 // 內容與同目錄下的 cs_downsample_mv_8x8.hlsl 完全一致
 // ============================================================================
@@ -1106,12 +1186,28 @@ public:
     // on_present：觸發已湊齊雙眼之遊戲幀的非同步傾印 Fence Signal、每 600 個遊戲幀輸出統計 log
     // 注意：UEVR 每個遊戲幀可能呼叫 Present 兩次，故不以 on_present 重置左右眼分組狀態。
     // ------------------------------------------------------------------------
+    // §UI-HOLD：Slate 每畫一次遊戲視窗就 +1（render thread）
+    void on_pre_slate_draw_window(UEVR_FSlateRHIRendererHandle, UEVR_FViewportInfoHandle) override {
+        g_uihold_slate_draws.fetch_add(1, std::memory_order_relaxed);
+    }
+
     void on_present() override {
         if (!m_ngx_hooked.load(std::memory_order_acquire)) {
             TryInstallNgxHooks();
         }
+        if (g_uihold_state.load(std::memory_order_relaxed) == 0) {
+            UiHoldTryInstall();
+            if (g_uihold_state.load(std::memory_order_relaxed) != 0) {
+                LogInfo("[VIPLE-UI-HOLD] install state=%d (1=hooked IVROverlay_026::SetOverlayTexture)", g_uihold_state.load());
+            }
+        }
 
         std::lock_guard<std::mutex> lock(m_mutex);
+
+        if ((m_present_count % 20000) == 1999) {
+            LogInfo("[VIPLE-UI-HOLD] presents=%llu slate_draws=%u overlay_sent=%u overlay_held=%u",
+                    static_cast<unsigned long long>(m_present_count + 1), g_uihold_slate_draws.load(), g_uihold_sent.load(), g_uihold_held.load());
+        }
 
         m_present_count++;
         m_stats_window_presents++;

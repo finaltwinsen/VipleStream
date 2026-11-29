@@ -2987,6 +2987,11 @@ namespace video {
     const bool cap_track = config.captureSource == 0;
     std::unique_ptr<pop_waker_t<std::remove_reference_t<decltype(*images)>>> pop_waker;  // §ENC-PACE：第一次用到才建
     std::chrono::steady_clock::time_point pop_anchor {};  // §ENC-PACE：上一次取得影像（或逾時）的時刻
+    // §ENC-PACE-CAP（2026-11-29）：下一張重複幀最早可以送出的時刻。每送一張（真畫面或重複幀）往後推一個週期，
+    // 真畫面照樣一到就編；重複幀要等到這個時刻。沒有它時，畫面更新率低於串流幀率的內容每兩張真畫面之間都會
+    // 多補一張（匿名 log：要求 144 實收 188～193、要求 60 實收 63～72）。只管 2D；VR 的逾時是 100 ms，不受影響。
+    std::chrono::steady_clock::time_point pop_budget {};
+    const bool pop_cap = config.captureSource == 0;
     uint32_t cap_copied = 0;  // pop 到新影像的次數
     uint32_t cap_dup = 0;  // 逾時重編上一張的次數
     uint32_t cap_pop_timeout = 0;  // pop(max_frametime) 逾時的次數
@@ -3259,7 +3264,10 @@ namespace video {
         const auto pop_now = std::chrono::steady_clock::now();
         const auto pop_period = std::chrono::duration_cast<std::chrono::steady_clock::duration>(max_frametime);
         auto pop_deadline = pop_anchor + pop_period;
-        if (pop_anchor == std::chrono::steady_clock::time_point {} || pop_deadline < pop_now || pop_deadline > pop_now + pop_period) {
+        if (pop_cap && pop_budget > pop_deadline) {
+          pop_deadline = pop_budget;  // §ENC-PACE-CAP：前面多送過一張，這次的重複幀往後挪
+        }
+        if (pop_anchor == std::chrono::steady_clock::time_point {} || pop_deadline < pop_now || pop_deadline > pop_now + (pop_cap ? 2 * pop_period : pop_period)) {
           pop_deadline = pop_now + pop_period;
         }
         if (!pop_waker) {
@@ -3272,6 +3280,13 @@ namespace video {
         }
         auto img = images->pop_until(pop_deadline);
         pop_anchor = img ? std::chrono::steady_clock::now() : pop_deadline;
+        if (pop_cap) {
+          // 欠的量最多記兩個週期：真畫面比串流幀率還快時不會一路累積，畫面一停重複幀很快就接上
+          pop_budget = std::max(pop_budget, pop_anchor) + pop_period;
+          if (pop_budget > pop_anchor + 2 * pop_period) {
+            pop_budget = pop_anchor + 2 * pop_period;
+          }
+        }
         if (img) {
           // §VR-RATE-AUTO（2026-11-08）：串流中途降成半速時，driver 照原本的更新率出幀，這裡每 div 張只編一張。
           // 跳過的那張不編碼、不送、不佔幀號（client 收到的幀號照樣連續），下一輪等下一張
