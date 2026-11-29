@@ -149,3 +149,69 @@ add_custom_command(TARGET viple_mv_native POST_BUILD
         "${VIPLE_MV_NATIVE_OUT_DIR}/cs_downsample_mv_8x8.hlsl"
     COMMENT "Copying cs_downsample_mv_8x8.hlsl to native output directory"
 )
+
+# ============================================================================
+# 第三個建置目標：viple_mv_native_d3d12（D3D12 遊戲用，不經 UEVR）
+# 輸出為 native_d3d12/version.dll，與 D3D11 的 native/version.dll 分開，避免互相覆蓋。
+# ============================================================================
+set(VIPLE_MV_NATIVE_D3D12_OUT_DIR "${CMAKE_BINARY_DIR}/native_d3d12")
+
+add_library(viple_mv_native_d3d12 SHARED
+    native_d3d12_main.cpp
+    mv_ngx_owner.h
+    ngx_minimal.h
+    cs_downsample_mv_8x8.hlsl
+)
+
+set_source_files_properties(cs_downsample_mv_8x8.hlsl PROPERTIES HEADER_FILE_ONLY TRUE)
+
+target_include_directories(viple_mv_native_d3d12 PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../src/vr"
+)
+
+target_compile_definitions(viple_mv_native_d3d12 PRIVATE
+    WIN32_LEAN_AND_MEAN
+    NOMINMAX
+    UNICODE
+    _UNICODE
+)
+
+if(MSVC)
+    target_compile_options(viple_mv_native_d3d12 PRIVATE
+        /utf-8
+        /EHsc
+        /W4
+        /O2
+        /Gy
+        /Zc:inline
+    )
+endif()
+
+target_link_libraries(viple_mv_native_d3d12 PRIVATE
+    minhook
+    d3d12
+    dxgi
+    d3dcompiler
+    advapi32
+    user32
+)
+
+set_target_properties(viple_mv_native_d3d12 PROPERTIES
+    OUTPUT_NAME "version"
+    PREFIX ""
+    RUNTIME_OUTPUT_DIRECTORY "${VIPLE_MV_NATIVE_D3D12_OUT_DIR}"
+    LIBRARY_OUTPUT_DIRECTORY "${VIPLE_MV_NATIVE_D3D12_OUT_DIR}"
+    ARCHIVE_OUTPUT_DIRECTORY "${VIPLE_MV_NATIVE_D3D12_OUT_DIR}"
+    RUNTIME_OUTPUT_DIRECTORY_RELEASE "${VIPLE_MV_NATIVE_D3D12_OUT_DIR}"
+    LIBRARY_OUTPUT_DIRECTORY_RELEASE "${VIPLE_MV_NATIVE_D3D12_OUT_DIR}"
+    ARCHIVE_OUTPUT_DIRECTORY_RELEASE "${VIPLE_MV_NATIVE_D3D12_OUT_DIR}"
+)
+
+add_custom_command(TARGET viple_mv_native_d3d12 POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${VIPLE_MV_NATIVE_D3D12_OUT_DIR}"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        "${CMAKE_CURRENT_SOURCE_DIR}/cs_downsample_mv_8x8.hlsl"
+        "${VIPLE_MV_NATIVE_D3D12_OUT_DIR}/cs_downsample_mv_8x8.hlsl"
+    COMMENT "Copying cs_downsample_mv_8x8.hlsl to native_d3d12 output directory"
+)

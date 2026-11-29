@@ -12,6 +12,8 @@
 |---|---|
 | `plugin_main.cpp` | UEVR 外掛主體：NGX D3D12 攔截、分眼判定、Compute Shader 派發、資源狀態還原、M-MV1 Named Pipe 連線與 LocalSystem 身分驗證、D3D12 Readback 環狀緩衝 + Fence + Publish 執行緒 SHM 發布、延遲注入（`viple_mv_delay.txt`）、每 600 幀 `[VIPLE-GAME-MV]` 與 `[VIPLE-GAME-MV-IPC]` 統計日誌、M-MV0 非同步磁碟傾印 |
 | `native_d3d11_main.cpp` | 原生 VR＋D3D11 遊戲外掛主體（不經 UEVR，給 ACC 等原生 SteamVR＋DLSS 遊戲使用）：編譯為 `version.dll` 系統代理、透過 `LdrRegisterDllNotification` 與 MinHook 單層攔截內層 `_nvngx.dll` 的 `NVSDK_NGX_D3D11_*` 入口、支援晚載入 Handle 補登錄、依尺寸配對與 `Subrect.Base.X` 分眼並排除桌面鏡像 Handle、D3D11 Immediate Context 狀態保存還原（含解綁 OM DSV）、4 槽 Staging 貼圖＋`ID3D11Fence` 非阻塞讀回、M-MV1 SHM 發布、非同步背景佇列日誌 `viple_mv_native.log` 與 M-MV0 磁碟傾印 |
+| `native_d3d12_main.cpp` | D3D12 獨立代理（另一份 `version.dll`，輸出在 `native_d3d12/`，不經 UEVR 外掛介面）。轉發系統 `version.dll`、只掛內層 `_nvngx.dll` 的 `NVSDK_NGX_D3D12_*`，自己取得 device、command queue、Present 的 QPC 與 fence。發布格式與 `plugin_main.cpp` 相同。日誌是 DLL 旁邊的 `viple_mv_d3d12.log` |
+| `mv_ngx_owner.h` | 同一行程只讓一個擷取者掛 NGX。D3D12 代理建立 `Local\VipleStream.MvNgxOwner.<pid>`；UEVR 外掛看到映射就不再下鉤、也不發布 |
 | `ngx_minimal.h` | 依 NVIDIA 官方 DLSS SDK（MIT）自寫的最小介面宣告（含 `NVSDK_NGX_Parameter` 虛擬函式表與公開參數名稱） |
 | `cs_downsample_mv_8x8.hlsl` | D3D12 `8×8 → 1` 前景優先池化降採樣 Compute Shader（同時內嵌於 DLL 作為備援，支援部署同目錄 `.hlsl` 熱修改） |
 | `check_mv8.py` | 離線驗證腳本：讀取連續兩幀傾印，以 `mv8` 反向 Warp 重建上一幀，驗證 PSNR 增益、X/Y 方向與跨眼污染 |
@@ -35,6 +37,9 @@
    - **原生 VR＋D3D11 版（`viple_mv_native`）**：
      - `<repo_root>\temp\uevr_mv_plugin\native\version.dll`
      - `<repo_root>\temp\uevr_mv_plugin\native\cs_downsample_mv_8x8.hlsl`
+   - **D3D12 獨立代理（`viple_mv_native_d3d12`，檔名也是 `version.dll`，目錄與 D3D11 分開）**：
+     - `<repo_root>\temp\uevr_mv_plugin\native_d3d12\version.dll`
+     - `<repo_root>\temp\uevr_mv_plugin\native_d3d12\cs_downsample_mv_8x8.hlsl`
 
 ---
 
@@ -64,6 +69,21 @@
    - 於右眼 `EvaluateFeature` 完成降採樣 Compute 派發後立即結算遊戲幀、執行 `CopyResource` 至 4 槽 Staging 貼圖環、`ID3D11DeviceContext4::Signal` + `Flush`、記下 `game_present_qpc` 並交由背景 Publish 執行緒寫入 SHM。
    - 日誌由背景佇列執行緒非同步寫入遊戲執行檔同目錄下的 **`viple_mv_native.log`**（不在算圖執行緒上同步 Flush），沿用 `[VIPLE-GAME-MV]` 與 `[VIPLE-GAME-MV-IPC]` 標籤及每 600 遊戲幀統計格式（額外附加池化後 1/8 逆深度 `depth_invZ=(min, mean, max, valid, nz)` 供校正 `depth_ref`）。
    - 傾印觸發檔 `viple_mv_dump.txt` 與延遲注入檔 `viple_mv_delay.txt` 同樣放置於 `version.dll` 所在目錄，傾印輸出至同目錄 `dump\`，可直接用 `check_mv8.py` 驗證。
+
+### 3.3 D3D12 獨立代理（`native_d3d12/version.dll`，帕魯這類仍由 UEVR 做 VR 的遊戲）
+
+這支只負責固定兩倍補幀要的動態向量與深度。UEVR 繼續把遊戲變成 VR。不要把 D3D11 那份 `native\version.dll` 放到同一個目錄，兩支檔名都是 `version.dll`，會互相覆蓋。
+
+1. 把 `<repo_root>\temp\uevr_mv_plugin\native_d3d12\version.dll` 與 `cs_downsample_mv_8x8.hlsl` 放到遊戲 Win64 執行檔目錄（帕魯是 `Pal\Binaries\Win64\`），不是 UEVR 的 `plugins` 資料夾：
+   ```cmd
+   copy /Y temp\uevr_mv_plugin\native_d3d12\version.dll "<SteamApps>\common\Palworld\Pal\Binaries\Win64\"
+   copy /Y temp\uevr_mv_plugin\native_d3d12\cs_downsample_mv_8x8.hlsl "<SteamApps>\common\Palworld\Pal\Binaries\Win64\"
+   ```
+2. 允許的行程名稱寫死在代理裡：`Palworld-Win64-Shipping.exe`、`Palworld.exe`。其他行程只轉發系統 `version.dll`，不下鉤，也不建立擁有者映射。D3D11 那支沒有這份清單。
+3. 行程裡已載入 EasyAntiCheat 或 BattlEye 相關模組時，這支不啟動，並把擁有者映射標成抑制。UEVR 外掛看到抑制也不會下鉤。這裡沒有任何繞過反作弊的行為。
+4. 日誌在 `version.dll` 旁邊的 `viple_mv_d3d12.log`。第一次 `EvaluateFeature` 以及之後約每 2 秒有一行 `eval summary`。每 600 個遊戲幀仍有 `[VIPLE-GAME-MV]` 與 `[VIPLE-GAME-MV-IPC]`。傾印觸發檔、延遲檔與 `dump\` 也放在這個目錄。
+5. 與 UEVR 外掛可以同時放著。代理在載入時建立 `Local\VipleStream.MvNgxOwner.<pid>`（kind 2＝由它擷取）。UEVR 外掛在 `log.txt` 看到這塊映射就不會對 `_nvngx.dll` 下鉤，也不發布。伺服器日誌裡 HELLO 的外掛版本：這支是 `0.2.0`，UEVR 外掛是 `0.1.1`。
+6. 兩支同時掛同一個 NGX 函式時，同一次 `EvaluateFeature` 會在遊戲的 command list 上各做一次降採樣與 UAV barrier，可能把畫面弄壞或讓遊戲崩潰。擁有者映射就是要避免這件事。代理若在掛勾前失敗，會關掉映射，UEVR 外掛約每 120 次 Present 再查一次，可以接手。反作弊抑制（kind 3）時兩邊都不掛。
 
 ---
 
@@ -150,7 +170,7 @@ python -m venv .venv
 1. **UEVR 外掛 SDK 標頭（MIT License）**：
    - `third_party/uevr/API.h`、`third_party/uevr/API.hpp`、`third_party/uevr/Plugin.hpp` 三個標頭檔為 praydog 以 **MIT License** 獨立授權釋出（檔頭明確聲明 *"This file is licensed under the MIT license and is separate from the rest of the UEVR codebase. Copyright (c) 2023 praydog"*）。
 2. **本目錄其餘程式碼（Clean-room 自寫）**：
-   - `plugin_main.cpp`、`ngx_minimal.h`、`cs_downsample_mv_8x8.hlsl`、`check_mv8.py`、`CMakeLists.txt`、`build.cmd` 皆為 VipleStream 專案依公開 SDK 規範從頭獨立撰寫。
+   - `plugin_main.cpp`、`native_d3d11_main.cpp`、`native_d3d12_main.cpp`、`mv_ngx_owner.h`、`ngx_minimal.h`、`cs_downsample_mv_8x8.hlsl`、`check_mv8.py`、`CMakeLists.txt`、`build.cmd` 皆為 VipleStream 專案依公開 SDK 規範從頭獨立撰寫。
    - `ngx_minimal.h` 僅依 NVIDIA 官方公開的 DLSS/NGX SDK（MIT License，`github.com/NVIDIA/DLSS`）函式簽名、參數名稱與虛擬函式表順序自行宣告，不包含也不夾帶任何 NVIDIA `.dll` 或 `.lib` 二進位檔。
 3. **無侵權保證**：
    - UEVR 主體與 PureDark 的 UEVR-AFW 為保留所有權利（All Rights Reserved）；OptiScaler 為 GPLv3；Unreal Engine 為 Epic Games 專有授權。本外掛**未複製上述專案的任何一行程式碼或二進位檔**。

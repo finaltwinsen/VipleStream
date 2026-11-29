@@ -75,8 +75,8 @@ if errorlevel 1 (
     exit /b 1
 )
 
-echo [INFO] Building viple_uevr_mv_plugin.dll and viple_mv_native (version.dll) (x64 Release)...
-cmake --build "%BUILD_DIR%" --config Release --target viple_uevr_mv_plugin viple_mv_native
+echo [INFO] Building viple_uevr_mv_plugin.dll, viple_mv_native and viple_mv_native_d3d12 (x64 Release)...
+cmake --build "%BUILD_DIR%" --config Release --target viple_uevr_mv_plugin viple_mv_native viple_mv_native_d3d12
 if errorlevel 1 (
     echo [ERROR] Build failed.
     exit /b 1
@@ -103,6 +103,18 @@ if not exist "%NATIVE_OUT_DIR%\version.dll" (
     exit /b 1
 )
 
+set "NATIVE_D3D12_OUT_DIR=%OUT_DIR%\native_d3d12"
+if not exist "%NATIVE_D3D12_OUT_DIR%" mkdir "%NATIVE_D3D12_OUT_DIR%"
+copy /Y "%BUILD_DIR%\native_d3d12\version.dll" "%NATIVE_D3D12_OUT_DIR%\" >nul
+if exist "%BUILD_DIR%\native_d3d12\version.pdb" copy /Y "%BUILD_DIR%\native_d3d12\version.pdb" "%NATIVE_D3D12_OUT_DIR%\" >nul
+copy /Y "%PLUGIN_DIR%\cs_downsample_mv_8x8.hlsl" "%NATIVE_D3D12_OUT_DIR%\cs_downsample_mv_8x8.hlsl" >nul
+
+if not exist "%NATIVE_D3D12_OUT_DIR%\version.dll" (
+    echo [ERROR] Expected D3D12 native output DLL not found at "%NATIVE_D3D12_OUT_DIR%\version.dll"
+    exit /b 1
+)
+
 echo [SUCCESS] Built "%OUT_DIR%\viple_uevr_mv_plugin.dll"
 echo [SUCCESS] Built "%NATIVE_OUT_DIR%\version.dll"
+echo [SUCCESS] Built "%NATIVE_D3D12_OUT_DIR%\version.dll"
 exit /b 0

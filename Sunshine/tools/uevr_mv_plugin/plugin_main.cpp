@@ -67,6 +67,7 @@
 #include "third_party/uevr/Plugin.hpp"
 #include "ngx_minimal.h"
 #include "vr_mv_ipc_abi.h"
+#include "mv_ngx_owner.h"
 
 using Microsoft::WRL::ComPtr;
 namespace fs = std::filesystem;
@@ -4282,6 +4283,10 @@ private:
     fs::path m_plugin_dir;
 
     std::atomic<bool> m_ngx_hooked{false};
+    // 同一行程若已有 D3D12 原生代理宣稱 NGX，這支外掛不再下鉤、也不發布。
+    // 映射不存在時（只有這支外掛）行為與未加檢查前相同。
+    std::atomic<bool> m_yielded_to_native{false};
+    std::atomic<uint32_t> m_yield_recheck_tick{0};
     int m_hook_id_create{-1};
     int m_hook_id_release{-1};
     int m_hook_id_evaluate{-1};
@@ -4451,6 +4456,29 @@ void VipleUevrMvPlugin::TryInstallNgxHooks() {
     if (m_ngx_hooked.load(std::memory_order_relaxed)) {
         return;
     }
+
+    // 原生 D3D12 代理（version.dll）比這支外掛早載入，並用本行程的命名映射宣稱 NGX。
+    // kind 2：對方要擷取。kind 3：對方因反作弊等原因要求這行程不要掛。兩邊都不再下鉤。
+    // 映射消失（對方初始化失敗並關掉）時，每 120 次 Present 再查一次，讓這支外掛可以接手。
+    if (m_yielded_to_native.load(std::memory_order_relaxed)) {
+        const uint32_t n = ++m_yield_recheck_tick;
+        if ((n % 120u) != 0u) {
+            return;
+        }
+    }
+    const uint32_t ngx_claim = VipleQueryNativeD3d12NgxClaim();
+    if (ngx_claim == kVipleMvNgxOwnerKindNativeD3D12 ||
+        ngx_claim == kVipleMvNgxOwnerKindSuppressed) {
+        if (!m_yielded_to_native.exchange(true, std::memory_order_relaxed)) {
+            if (ngx_claim == kVipleMvNgxOwnerKindSuppressed) {
+                LogInfo("[VIPLE-GAME-MV] D3D12 native proxy suppressed NGX capture in this process; UEVR plugin will not hook or publish");
+            } else {
+                LogInfo("[VIPLE-GAME-MV] D3D12 native proxy owns NGX capture in this process; UEVR plugin will not hook or publish");
+            }
+        }
+        return;
+    }
+    m_yielded_to_native.store(false, std::memory_order_relaxed);
 
     const auto* param = uevr::API::get()->param();
     if (param == nullptr || param->functions == nullptr ||
