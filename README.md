@@ -40,45 +40,35 @@ How VipleStream compares with Steam's built-in streaming (Steam Link / Remote Pl
 
 ## Components
 
-| Component | Replaces | Platform | Release asset | Installed to |
+| Component | Replaces | Platform | Download this | Installed to |
 |---|---|---|---|---|
-| **VipleStream-Server** | Sunshine | Windows x64 | `VipleStream-Server-X.Y.Z.zip` | `C:\Program Files\VipleStream-Server\` (service `VipleStreamServer`) |
+| **VipleStream-Server** | Sunshine | Windows x64 | `VipleStream-Server-Setup-X.Y.Z.exe` | `C:\Program Files\VipleStream-Server\` (service `VipleStreamServer`) |
 | | | Linux x64 (Ubuntu 26.04) | `VipleStream-Server-X.Y.Z-linux-x64.deb` | `/usr/bin/viplestream-server` (systemd user service) |
-| **VipleStream** (PC client) | Moonlight-Qt | Windows x64 | `VipleStream-Client-X.Y.Z.zip` | any folder |
-| | | Linux x64 | `VipleStream-Client-X.Y.Z-linux-x64.AppImage` | portable |
+| **VipleStream** (PC client) | Moonlight-Qt | Windows x64 | `VipleStream-Client-Setup-X.Y.Z.exe` | `C:\Program Files\VipleStream\` |
+| | | Linux x64 | `VipleStream-Client-X.Y.Z-linux-x64.deb` | `/opt/viplestream` |
 | **VipleStream Android** | Moonlight-Android | Android 9+ | `VipleStream-Android-X.Y.Z.apk` (`com.piinsta`) | sideload |
-| **VipleStream for Steam Frame** | — | Steam Frame (Linux arm64) | `VipleStream-Client-X.Y.Z-linux-arm64.flatpak` + `VipleStream-SteamFrame-Install-X.Y.Z.sh` | per-user Flatpak |
-| **Windows drivers** | — | Windows x64 | `VipleStream-Drivers-X.Y.Z-windows.zip` (same drivers as in the server zip) | for repair only |
+| **VipleStream for Steam Frame** | — | Steam Frame (Linux arm64) | `VipleStream-SteamFrame-X.Y.Z.run` | per-user Flatpak |
 | **viplestream-relay** | — | any, Python 3.7+ | `tools/viplestream-relay/relay_server.py` (source only) | an always-on machine |
+
+Each row is **one file** from the [latest release](https://github.com/finaltwinsen/VipleStream/releases/latest). The release page also carries portable builds and separate parts (`.zip`, `.AppImage`, `.flatpak`, the Steam Frame install script, the Windows drivers); self-update uses those, and they are there if you prefer to install by hand — see [Installing by hand](#manual-en).
 
 The protocol (`_nvstream._tcp` mDNS, `/serverinfo`, `/launch`, `/applist`, RTSP, client certificates) is unchanged from upstream. VipleStream-only features are hidden automatically when the other side is plain Sunshine or Moonlight.
 
 ## Install
 
-The **host** is the PC that runs your games; every device you play on is a **client**.
+The **host** is the PC that runs your games; every device you play on is a **client**. Install one file on each.
 
 ### Host on Windows
 
 Windows 10/11 with an NVIDIA, AMD or Intel GPU that has a hardware video encoder.
 
-The easiest way is `VipleStream-Server-Setup-X.Y.Z.exe`: it registers the service, adds firewall rules, installs ViGEmBus and asks once about anonymous logs. To install by hand instead:
+1. Run `VipleStream-Server-Setup-X.Y.Z.exe`. It registers the service, adds firewall rules, installs ViGEmBus (for the Xbox controller mode) and asks once about anonymous logs.
+2. Open `https://localhost:47990`, accept the self-signed certificate warning, and create the Web UI login.
 
-1. Extract `VipleStream-Server-X.Y.Z.zip` to `C:\Program Files\VipleStream-Server\`.
-2. In an **Administrator** PowerShell, register the service and allow it through the firewall:
-   ```powershell
-   cd "C:\Program Files\VipleStream-Server"
-   New-Item -ItemType Directory tools -Force | Out-Null
-   Copy-Item viplestream-svc.exe tools\      # the service wrapper lives one folder below
-   New-Service -Name VipleStreamServer -DisplayName "VipleStream Server" -StartupType Automatic `
-     -BinaryPathName '"C:\Program Files\VipleStream-Server\tools\viplestream-svc.exe"'
-   New-NetFirewallRule -DisplayName "VipleStream Server" -Direction Inbound -Action Allow `
-     -Program "C:\Program Files\VipleStream-Server\viplestream-server.exe"
-   Start-Service VipleStreamServer
-   ```
-3. Open `https://localhost:47990`, accept the self-signed certificate warning, and create the Web UI login. Settings are stored in `config\sunshine.conf`.
-4. *Optional:* Steam Controller passthrough. Run `.\Install-VipleSCHid.ps1` in the same Administrator PowerShell.
-5. *Optional:* Xbox controller mode for VR games that ignore VR controllers needs [ViGEmBus](https://github.com/nefarius/ViGEmBus/releases) on the host.
-6. *For VR on the Steam Frame:* install Steam and SteamVR, and keep a Windows user signed in and unlocked (VR refuses to start on the lock screen or when nobody is at the console). The server installs and registers its own SteamVR driver when a VR session starts.
+Optional extras:
+
+- *Steam Controller passthrough:* in an **Administrator** PowerShell, run `.\Install-VipleSCHid.ps1` from `C:\Program Files\VipleStream-Server\`.
+- *VR on the Steam Frame:* install Steam and SteamVR, and keep a Windows user signed in and unlocked (VR refuses to start on the lock screen or when nobody is at the console). The server installs and registers its own SteamVR driver when a VR session starts.
 
 **Updating:** automatic by default. The server checks GitHub once a day and installs a new version, verified against its sha256, once nobody has streamed for 10 minutes. Change this under **Automatic updates** in the Web UI (General tab): off, notify only, or install automatically. You can also right-click the tray icon → **Check for updates...**.
 
@@ -96,26 +86,66 @@ The package enables a systemd user service for the installing user, and enables 
 
 | Device | Install |
 |---|---|
-| Windows | Run `VipleStream-Client-Setup-X.Y.Z.exe`, or extract `VipleStream-Client-X.Y.Z.zip` anywhere and run `VipleStream.exe` (no installer, no admin rights). |
-| Linux x64 | `sudo apt install ./VipleStream-Client-X.Y.Z-linux-x64.deb` (installs to `/opt/viplestream`), or `chmod +x VipleStream-Client-X.Y.Z-linux-x64.AppImage` and run it. |
-| Android 9+ | Sideload `VipleStream-Android-X.Y.Z.apk` (file manager, or `adb install -r`). |
-| Steam Frame | See below. |
+| Windows | Run `VipleStream-Client-Setup-X.Y.Z.exe`. |
+| Linux x64 | `sudo apt install ./VipleStream-Client-X.Y.Z-linux-x64.deb` |
+| Android 9+ | Open `VipleStream-Android-X.Y.Z.apk` on the device and allow the install (or `adb install -r`). |
+| Steam Frame | One file, see below. |
 
 Clients update themselves by default: Windows and the Linux AppImage download, verify and install a new version when they start (never during a stream); Android downloads it on an unmetered network and asks you to tap **Install** (the first time, allow VipleStream to install apps). Change this under **App updates** in the settings.
 
 ### Steam Frame headset
 
-Use the installer script, not `flatpak install` alone. A plain Flatpak install only gives you Desktop mode: Flatpak always runs apps in their own process-ID sandbox, and the headset's SteamVR cannot work with an app inside one, so VipleStream turns VR mode and Video mode off. The installer adds a launcher that drops only that one isolation (the rest of the Flatpak sandbox stays) and gives access to SteamVR.
-
-1. Put `VipleStream-Client-X.Y.Z-linux-arm64.flatpak` and `VipleStream-SteamFrame-Install-X.Y.Z.sh` in the same folder on the headset, and open a terminal there (desktop mode, or SSH with Developer Mode on).
-2. Run the installer as your normal user (no `sudo`). The first install also downloads the KDE runtime from Flathub.
+1. Copy `VipleStream-SteamFrame-X.Y.Z.run` to the headset and open a terminal in that folder (desktop mode, or SSH with Developer Mode on).
+2. Run it as your normal user (no `sudo`), with Steam running:
    ```bash
-   bash VipleStream-SteamFrame-Install-X.Y.Z.sh
+   bash VipleStream-SteamFrame-X.Y.Z.run
    ```
-   It installs the Flatpak, sets up and checks the launcher, and adds **VipleStream** to your Steam library (Steam must be running).
+   It installs the client, sets up and checks the launcher, and adds **VipleStream** to your Steam library. The first install also downloads the KDE runtime from Flathub.
 3. Launch **VipleStream** from your Steam library inside the headset.
 
-**Updating:** automatic. The installer sets up a background check (every 6 hours) that downloads the new release, verifies it, and installs it while VipleStream is closed. To update right away, run the new release's `VipleStream-SteamFrame-X.Y.Z.run` (one file: `bash VipleStream-SteamFrame-X.Y.Z.run`, no sudo), or download both files and run the new installer the same way. Choose **App updates** in VipleStream's settings to turn this off. **Removing:** `bash VipleStream-SteamFrame-Install-X.Y.Z.sh --uninstall`, then delete the shortcut from your Steam library.
+Do not install the `.flatpak` with `flatpak install` alone. That only gives you the virtual screen: Flatpak always runs apps in their own process-ID sandbox, and the headset's SteamVR cannot work with an app inside one, so VipleStream turns VR and Video off. The installer adds a launcher that drops only that one isolation (the rest of the Flatpak sandbox stays) and gives access to SteamVR.
+
+**Updating:** automatic. The installer sets up a background check (every 6 hours) that downloads the new release, verifies it, and installs it while VipleStream is closed. To update right away, run the new release's `.run` file the same way. Choose **App updates** in VipleStream's settings to turn this off. **Removing:** `bash VipleStream-SteamFrame-X.Y.Z.run --uninstall`, then delete the shortcut from your Steam library.
+
+<a id="manual-en"></a>
+### Installing by hand
+
+You only need this if you cannot or do not want to use the installers.
+
+<details>
+<summary>Windows host from the zip</summary>
+
+1. Extract `VipleStream-Server-X.Y.Z.zip` to `C:\Program Files\VipleStream-Server\`.
+2. In an **Administrator** PowerShell, register the service and allow it through the firewall:
+   ```powershell
+   cd "C:\Program Files\VipleStream-Server"
+   New-Item -ItemType Directory tools -Force | Out-Null
+   Copy-Item viplestream-svc.exe tools\      # the service wrapper lives one folder below
+   New-Service -Name VipleStreamServer -DisplayName "VipleStream Server" -StartupType Automatic `
+     -BinaryPathName '"C:\Program Files\VipleStream-Server\tools\viplestream-svc.exe"'
+   New-NetFirewallRule -DisplayName "VipleStream Server" -Direction Inbound -Action Allow `
+     -Program "C:\Program Files\VipleStream-Server\viplestream-server.exe"
+   Start-Service VipleStreamServer
+   ```
+3. Open `https://localhost:47990` and create the Web UI login. Settings are stored in `config\sunshine.conf`.
+4. The Xbox controller mode needs [ViGEmBus](https://github.com/nefarius/ViGEmBus/releases) on the host (the installer adds it for you; the zip does not).
+
+</details>
+
+<details>
+<summary>Portable clients</summary>
+
+- Windows: extract `VipleStream-Client-X.Y.Z.zip` anywhere and run `VipleStream.exe` (no admin rights).
+- Linux x64: `chmod +x VipleStream-Client-X.Y.Z-linux-x64.AppImage` and run it.
+
+</details>
+
+<details>
+<summary>Steam Frame from the two separate files</summary>
+
+Put `VipleStream-Client-X.Y.Z-linux-arm64.flatpak` and `VipleStream-SteamFrame-Install-X.Y.Z.sh` in the same folder on the headset and run `bash VipleStream-SteamFrame-Install-X.Y.Z.sh` as your normal user. This is what the `.run` file does for you.
+
+</details>
 
 ## Using it
 
@@ -228,6 +258,7 @@ More: [`docs/setup_guide.md`](docs/setup_guide.md) (configuration and troublesho
 
 | Version | Highlights |
 |---|---|
+| **2.0.338** | One game list on the Steam Frame (no mode to pick first: VR-only games go into VR, games that work both ways ask once, the rest open on the virtual screen); flat games that become VR through an injector such as UEVR can be started from the headset (`vr_launch_hooks`, Touch-style controllers, the desktop game theater kept closed); VR frame synthesis with game motion vectors uses depth and keeps moving when the game is slower than the stream; flat-screen streams no longer send more frames than requested; both ends of a stream share an id in anonymous logs, and failed uploads are sent later |
 | **2.0.318** | Game motion vectors for VR frame synthesis (the headset can use the game's own motion vectors for its in-between frames and keeps HUDs from smearing; needs the UEVR plugin built from `Sunshine/tools/uevr_mv_plugin`, not included in the release yet); flat-screen static pictures now reach the requested frame rate (64 → 144 fps); precise timers for delayed input work; a full security and robustness review (web UI first-time setup, login lockout, PIN with two pending pairings, launch only via relay token, relay PSK required to launch, encoder teardown and capture-error recovery, idle power use); **desktop client self-update was broken in 2.0.285 — update it by hand once**; anonymous logs mask user and device names more thoroughly. |
 | **2.0.285** | VITURE Beast glasses on Android: SteamVR games in 3D side by side with head tracking from the glasses (no VRto3D needed), adaptive gyro drift and noise handling remembered per pair of glasses, head-pose prediction plus rotational timewarp on the phone, an on-screen trigger button; Meta Quest client groundwork; optional anonymous log upload (the host, Android and desktop clients ask once at first start); installers for the Windows server (registers the service, firewall rules and ViGEmBus), the Windows client and a Linux client .deb, and a single-file Steam Frame installer; automatic updates checked end to end; streaming after Remote Desktop was closed (the disconnected session is moved back to the console and locked); Intel QSV bitrate changes fixed; Steam Streaming Speakers installed automatically again. |
 | **2.0.270** | A stream control menu on the host replaces the Windows power menu during flat-screen streams (disconnect, quit app, lock, sleep, shut down, restart), also for clicks coming from a Steam Controller; flat-screen streams re-request lost packets instead of freezing, send a key frame 250 ms after a loss and lower the bitrate from the host's own send statistics; flat-screen multi-link on the local network; VR at home raises the bitrate while the picture can still improve (100–150 Mbps in our test) and the headset sharpens the picture; the headset hotspot is opened when the app starts, reports its state both ways and backs off from hosts that cannot join; file management in video mode; headset keyboard with Caps lock, a number pad and a 中/英 key that switches the host's input method by state; Windows server download 39 → 22 MiB; three review rounds of fixes. |
@@ -300,45 +331,35 @@ VipleStream 與 Steam 內建串流（Steam Link／遠端暢玩，含串流到 St
 
 ## 元件
 
-| 元件 | 取代 | 平台 | 下載檔 | 安裝位置 |
+| 元件 | 取代 | 平台 | 下載這個 | 安裝位置 |
 |---|---|---|---|---|
-| **VipleStream-Server** | Sunshine | Windows x64 | `VipleStream-Server-X.Y.Z.zip` | `C:\Program Files\VipleStream-Server\`（服務 `VipleStreamServer`） |
+| **VipleStream-Server** | Sunshine | Windows x64 | `VipleStream-Server-Setup-X.Y.Z.exe` | `C:\Program Files\VipleStream-Server\`（服務 `VipleStreamServer`） |
 | | | Linux x64（Ubuntu 26.04） | `VipleStream-Server-X.Y.Z-linux-x64.deb` | `/usr/bin/viplestream-server`（systemd 使用者服務） |
-| **VipleStream**（電腦版用戶端） | Moonlight-Qt | Windows x64 | `VipleStream-Client-X.Y.Z.zip` | 任何資料夾 |
-| | | Linux x64 | `VipleStream-Client-X.Y.Z-linux-x64.AppImage` | 免安裝 |
+| **VipleStream**（電腦版用戶端） | Moonlight-Qt | Windows x64 | `VipleStream-Client-Setup-X.Y.Z.exe` | `C:\Program Files\VipleStream\` |
+| | | Linux x64 | `VipleStream-Client-X.Y.Z-linux-x64.deb` | `/opt/viplestream` |
 | **VipleStream Android** | Moonlight-Android | Android 9 以上 | `VipleStream-Android-X.Y.Z.apk`（`com.piinsta`） | 側載 |
-| **VipleStream for Steam Frame** | — | Steam Frame（Linux arm64） | `VipleStream-Client-X.Y.Z-linux-arm64.flatpak`＋`VipleStream-SteamFrame-Install-X.Y.Z.sh` | 個人 Flatpak |
-| **Windows 驅動程式** | — | Windows x64 | `VipleStream-Drivers-X.Y.Z-windows.zip`（與 Server zip 內相同） | 修復用 |
+| **VipleStream for Steam Frame** | — | Steam Frame（Linux arm64） | `VipleStream-SteamFrame-X.Y.Z.run` | 個人 Flatpak |
 | **viplestream-relay** | — | 任何系統，Python 3.7 以上 | `tools/viplestream-relay/relay_server.py`（只有原始碼） | 一台常開的機器 |
+
+每一列都是[最新 release](https://github.com/finaltwinsen/VipleStream/releases/latest) 裡的**一個檔案**。release 頁面上另外還有免安裝版與拆開的元件（`.zip`、`.AppImage`、`.flatpak`、Steam Frame 安裝腳本、Windows 驅動程式）：自動更新會用到它們，想手動安裝也可以用，見[手動安裝](#manual-zh)。
 
 通訊協定（`_nvstream._tcp` mDNS、`/serverinfo`、`/launch`、`/applist`、RTSP、用戶端憑證）與上游相同。對方是原版 Sunshine 或 Moonlight 時，VipleStream 專屬功能會自動隱藏。
 
 ## 安裝
 
-**主機（host）**是跑遊戲的電腦；你拿來玩的每台裝置都是**用戶端（client）**。
+**主機（host）**是跑遊戲的電腦；你拿來玩的每台裝置都是**用戶端（client）**。每一台各裝一個檔案。
 
 ### Windows 主機
 
 Windows 10／11，顯示卡（NVIDIA、AMD 或 Intel）要有硬體影像編碼器。
 
-最簡單是執行 `VipleStream-Server-Setup-X.Y.Z.exe`：它會註冊服務、加防火牆規則、安裝 ViGEmBus，並詢問一次是否提供匿名 log。要手動安裝的話：
+1. 執行 `VipleStream-Server-Setup-X.Y.Z.exe`。它會註冊服務、加防火牆規則、安裝 ViGEmBus（Xbox 手把模式要用），並詢問一次是否提供匿名 log。
+2. 開啟 `https://localhost:47990`，接受自簽憑證的警告，建立 Web UI 的帳號密碼。
 
-1. 把 `VipleStream-Server-X.Y.Z.zip` 解壓縮到 `C:\Program Files\VipleStream-Server\`。
-2. 用**系統管理員**身分開 PowerShell，註冊服務並允許通過防火牆：
-   ```powershell
-   cd "C:\Program Files\VipleStream-Server"
-   New-Item -ItemType Directory tools -Force | Out-Null
-   Copy-Item viplestream-svc.exe tools\      # 服務程式要放在下一層
-   New-Service -Name VipleStreamServer -DisplayName "VipleStream Server" -StartupType Automatic `
-     -BinaryPathName '"C:\Program Files\VipleStream-Server\tools\viplestream-svc.exe"'
-   New-NetFirewallRule -DisplayName "VipleStream Server" -Direction Inbound -Action Allow `
-     -Program "C:\Program Files\VipleStream-Server\viplestream-server.exe"
-   Start-Service VipleStreamServer
-   ```
-3. 開啟 `https://localhost:47990`，接受自簽憑證的警告，建立 Web UI 的帳號密碼。設定存在 `config\sunshine.conf`。
-4. *選用：* Steam Controller 轉發。在同一個系統管理員 PowerShell 執行 `.\Install-VipleSCHid.ps1`。
-5. *選用：* 「Xbox 手把模式」（給不用 VR 手把的 VR 遊戲）需要在主機裝 [ViGEmBus](https://github.com/nefarius/ViGEmBus/releases)。
-6. *要在 Steam Frame 玩 VR：* 裝好 Steam 與 SteamVR，並保持有 Windows 使用者登入且未鎖定（鎖定畫面或主控台沒有使用者時 VR 會拒絕開始）。VR 串流開始時，server 會自己部署並註冊 SteamVR driver，不必手動安裝。
+選用項目：
+
+- *Steam Controller 轉發：* 用**系統管理員**身分開 PowerShell，在 `C:\Program Files\VipleStream-Server\` 執行 `.\Install-VipleSCHid.ps1`。
+- *要在 Steam Frame 玩 VR：* 裝好 Steam 與 SteamVR，並保持有 Windows 使用者登入且未鎖定（鎖定畫面或主控台沒有使用者時 VR 會拒絕開始）。VR 串流開始時，server 會自己部署並註冊 SteamVR driver，不必手動安裝。
 
 **更新：** 預設自動更新。server 每天向 GitHub 檢查一次，有新版就在連續 10 分鐘沒有人串流時下載、用 sha256 驗證後安裝。可以在 Web UI 的 General 分頁「**自動更新**」改成關閉、只通知或自動安裝；也可以在系統匣圖示按右鍵 →「**Check for updates...**」手動檢查。
 
@@ -356,26 +377,66 @@ sudo apt install ./VipleStream-Server-X.Y.Z-linux-x64.deb
 
 | 裝置 | 安裝 |
 |---|---|
-| Windows | 執行 `VipleStream-Client-Setup-X.Y.Z.exe`；或把 `VipleStream-Client-X.Y.Z.zip` 解壓縮到任何資料夾，執行 `VipleStream.exe`（不需要安裝程式或系統管理員權限）。 |
-| Linux x64 | `sudo apt install ./VipleStream-Client-X.Y.Z-linux-x64.deb`（裝到 `/opt/viplestream`）；或 `chmod +x VipleStream-Client-X.Y.Z-linux-x64.AppImage` 後直接執行。 |
-| Android 9 以上 | 用檔案管理員或 `adb install -r` 側載 `VipleStream-Android-X.Y.Z.apk`。 |
-| Steam Frame | 見下方。 |
+| Windows | 執行 `VipleStream-Client-Setup-X.Y.Z.exe`。 |
+| Linux x64 | `sudo apt install ./VipleStream-Client-X.Y.Z-linux-x64.deb` |
+| Android 9 以上 | 在裝置上開啟 `VipleStream-Android-X.Y.Z.apk` 並允許安裝（或用 `adb install -r`）。 |
+| Steam Frame | 一個檔案，見下方。 |
 
 用戶端預設會自動更新：Windows 與 Linux AppImage 啟動時下載、驗證並安裝新版（串流中不會）；Android 在不計流量的網路下載好之後，請你按「**安裝**」（第一次要允許 VipleStream 安裝應用程式）。可以在設定的「**軟體更新**」修改。
 
 ### Steam Frame 頭盔
 
-請用安裝腳本，不要只執行 `flatpak install`。單純裝 Flatpak 只能用桌面模式：Flatpak 一定會把程式放進獨立的行程 ID 沙盒，頭盔的 SteamVR 無法跟沙盒裡的程式合作，VipleStream 就會停用 VR 模式與影片模式。安裝腳本會加一個啟動器，只拿掉這一項隔離（Flatpak 其他隔離不變），並開放 SteamVR 的存取。
-
-1. 把 `VipleStream-Client-X.Y.Z-linux-arm64.flatpak` 和 `VipleStream-SteamFrame-Install-X.Y.Z.sh` 放在頭盔上的同一個資料夾，在那裡開終端機（桌面模式，或開啟開發者模式後用 SSH）。
-2. 以一般使用者執行安裝腳本（不要 `sudo`）。第一次安裝會從 Flathub 下載 KDE runtime。
+1. 把 `VipleStream-SteamFrame-X.Y.Z.run` 放到頭盔上，在那個資料夾開終端機（桌面模式，或開啟開發者模式後用 SSH）。
+2. Steam 開著的情況下，以一般使用者執行（不要 `sudo`）：
    ```bash
-   bash VipleStream-SteamFrame-Install-X.Y.Z.sh
+   bash VipleStream-SteamFrame-X.Y.Z.run
    ```
-   它會安裝 Flatpak、設定並檢查啟動器，然後把 **VipleStream** 加進 Steam 收藏庫（Steam 要開著）。
+   它會安裝用戶端、設定並檢查啟動器，然後把 **VipleStream** 加進 Steam 收藏庫。第一次安裝會從 Flathub 下載 KDE runtime。
 3. 在頭盔裡從 Steam 收藏庫開啟 **VipleStream**。
 
-**更新：** 自動更新。安裝腳本會設定一個背景檢查（每 6 小時），在 VipleStream 關著時下載新版、驗證後安裝。想馬上更新就執行新版的單檔 `VipleStream-SteamFrame-X.Y.Z.run`（`bash VipleStream-SteamFrame-X.Y.Z.run`，不要 sudo），或下載新版的兩個檔案，用同樣方式執行新的安裝腳本。在 VipleStream 的設定裡「**軟體更新**」可以關掉。**移除：** 執行 `bash VipleStream-SteamFrame-Install-X.Y.Z.sh --uninstall`，再從 Steam 收藏庫刪掉捷徑。
+不要只用 `flatpak install` 裝 `.flatpak`。那樣只能用虛擬螢幕：Flatpak 一定會把程式放進獨立的行程 ID 沙盒，頭盔的 SteamVR 無法跟沙盒裡的程式合作，VipleStream 就會停用 VR 與影片。安裝程式會加一個啟動器，只拿掉這一項隔離（Flatpak 其他隔離不變），並開放 SteamVR 的存取。
+
+**更新：** 自動更新。安裝程式會設定一個背景檢查（每 6 小時），在 VipleStream 關著時下載新版、驗證後安裝。想馬上更新就用同樣方式執行新版的 `.run`。在 VipleStream 的設定裡「**軟體更新**」可以關掉。**移除：** 執行 `bash VipleStream-SteamFrame-X.Y.Z.run --uninstall`，再從 Steam 收藏庫刪掉捷徑。
+
+<a id="manual-zh"></a>
+### 手動安裝
+
+不能或不想用安裝程式時才需要看這一段。
+
+<details>
+<summary>用 zip 安裝 Windows 主機</summary>
+
+1. 把 `VipleStream-Server-X.Y.Z.zip` 解壓縮到 `C:\Program Files\VipleStream-Server\`。
+2. 用**系統管理員**身分開 PowerShell，註冊服務並允許通過防火牆：
+   ```powershell
+   cd "C:\Program Files\VipleStream-Server"
+   New-Item -ItemType Directory tools -Force | Out-Null
+   Copy-Item viplestream-svc.exe tools\      # 服務程式要放在下一層
+   New-Service -Name VipleStreamServer -DisplayName "VipleStream Server" -StartupType Automatic `
+     -BinaryPathName '"C:\Program Files\VipleStream-Server\tools\viplestream-svc.exe"'
+   New-NetFirewallRule -DisplayName "VipleStream Server" -Direction Inbound -Action Allow `
+     -Program "C:\Program Files\VipleStream-Server\viplestream-server.exe"
+   Start-Service VipleStreamServer
+   ```
+3. 開啟 `https://localhost:47990`，建立 Web UI 的帳號密碼。設定存在 `config\sunshine.conf`。
+4. 「Xbox 手把模式」需要在主機裝 [ViGEmBus](https://github.com/nefarius/ViGEmBus/releases)（安裝程式會幫你裝，zip 不會）。
+
+</details>
+
+<details>
+<summary>免安裝的用戶端</summary>
+
+- Windows：把 `VipleStream-Client-X.Y.Z.zip` 解壓縮到任何資料夾，執行 `VipleStream.exe`（不需要系統管理員權限）。
+- Linux x64：`chmod +x VipleStream-Client-X.Y.Z-linux-x64.AppImage` 後直接執行。
+
+</details>
+
+<details>
+<summary>用拆開的兩個檔案安裝 Steam Frame</summary>
+
+把 `VipleStream-Client-X.Y.Z-linux-arm64.flatpak` 和 `VipleStream-SteamFrame-Install-X.Y.Z.sh` 放在頭盔上的同一個資料夾，以一般使用者執行 `bash VipleStream-SteamFrame-Install-X.Y.Z.sh`。`.run` 做的就是這件事。
+
+</details>
 
 ## 使用
 
@@ -488,6 +549,7 @@ VipleStream 會開在自己的 VR 介面裡（雷射指標：扳機＝點選、�
 
 | 版本 | 重點 |
 |---|---|
+| **2.0.338** | Steam Frame 只有一份遊戲清單（不用先選模式：只能 VR 的直接進 VR、兩種都能玩的問一次、其餘開虛擬螢幕）；靠 UEVR 這類注入器變成 VR 的平面遊戲可以從頭盔開（`vr_launch_hooks`、Touch 型別手把、關掉桌面遊戲劇院）；用遊戲動態向量的 VR 補幀加入深度判斷，遊戲比串流慢時會繼續往前推；2D 串流不再送出超過設定的幀數；匿名 log 兩端有共用的串流編號，上傳失敗會補送 |
 | **2.0.318** | VR 補幀可用遊戲自己的動態向量（頭盔補出的中間幀更準、HUD 不再被拖花；要自行從 `Sunshine/tools/uevr_mv_plugin` 建 UEVR 外掛，發佈檔還沒附）；2D 靜態畫面達到要求的幀率（64 → 144 fps）；延遲輸入改用精確計時；完整的安全與穩健性審查（網頁首次設定、登入鎖定、兩台同時等 PIN、啟動只認中繼憑證、中繼要 PSK 才能啟動、編碼器拆除與擷取錯誤的恢復、閒置耗電）；**2.0.285 的桌面 client 自動更新壞了，請手動更新一次**；匿名 log 更徹底遮掉使用者與裝置名稱。 |
 | **2.0.285** | Android 支援 VITURE Beast 眼鏡：SteamVR 遊戲以左右並排 3D 顯示、頭部追蹤用眼鏡的感測器（不需要 VRto3D），陀螺儀零偏與雜訊自動適應並依眼鏡記住，手機端姿態預測與時間扭曲，畫面上有扳機按鈕；Meta Quest client 骨架；可選擇匿名上傳 log（主機、Android 與桌面 client 第一次啟動時詢問）；Windows server（註冊服務、防火牆、ViGEmBus）、Windows client、Linux client .deb 安裝包，Steam Frame 單檔安裝；自動更新端到端驗過；關掉遠端桌面後也能串流（已中斷的工作階段接回主控台並鎖定）；修正 Intel QSV 改碼率；Steam Streaming Speakers 恢復自動安裝。 |
 | **2.0.270** | 2D 串流時主機畫的串流控制選單取代 Windows 的電源選單（中斷串流、結束 App、鎖定、睡眠、關機、重新啟動），Steam Controller 點的也算；2D 串流掉封包時重新要求而不凍結、丟包後 250 ms 補關鍵幀、主機依自己的送出統計降碼率；區域網路的 2D 多連線；在家的 VR 在畫質還能變好時繼續加碼率（實測 100～150 Mbps），頭盔端加銳化；頭盔熱點在 App 啟動時就開、兩端互相回報狀態、對連不上的主機退避；影片模式的檔案管理；頭盔鍵盤加上 Caps 鎖定、數字鍵盤，「中/英」鍵由主機依輸入法狀態切換；Windows server 下載檔 39 → 22 MiB；三輪審查修正。 |
