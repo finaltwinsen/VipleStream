@@ -1073,7 +1073,7 @@ namespace vr::orchestrator {
       // 下一次啟動開不起來。收場前先把它結束（原生 VR 遊戲不動，照舊留著給斷線後接回）。
       if (hooked_scene_pid != 0) {
         const bool killed = platform::terminate_pid(hooked_scene_pid);
-        BOOST_LOG(info) << "[VIPLE-PALVR] orchestrator direct: session ending, closing game pid=" << hooked_scene_pid << (killed ? " ok" : " failed");
+        BOOST_LOG(info) << "[VIPLE-VR-LAUNCH-HOOK] session ending: closing injected game pid=" << hooked_scene_pid << (killed ? " ok" : " failed");
       }
 #endif
     }

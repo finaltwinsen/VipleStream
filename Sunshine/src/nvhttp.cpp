@@ -65,6 +65,7 @@
 #include "vr/vr_platform.h"
 #include "vr/vr_selftest.h"
 #include "vr/vr_session.h"
+#include "vr/vr_shortcuts.h"  // §PALVR-DIRECT
 #include "vr/vr_storecats.h"  // §VR-UNIFY：分類 54 的快取。applist 只讀，不在這條執行緒連網
 
 #ifdef _WIN32
@@ -2197,6 +2198,14 @@ namespace nvhttp {
       vr_app = vr_pcvr_checks(tree, *vr_params, appid);
       if (!vr_app) {
         return;
+      }
+      // §PALVR-DIRECT：直接提交的遊戲交的是一般的並排兩眼，沒有 SteamVR driver 去裁注視點那一塊、做分段曲線。
+      // 注視點（分塊、分段曲線、眼動注視點）一律關掉，否則協商出來的打包版面（例如 2880x2880 的上下兩排）
+      // 和遊戲交的畫面對不上（11-30 頭盔實測）。
+      if (!vr_app->steam_app_id.empty() && ::vr::shortcuts::direct_for(config::vr.shortcuts, vr_app->steam_app_id) && vr_params->fovea > 100) {
+        BOOST_LOG(info) << "[VIPLE-PALVR] direct app: foveation off (client asked "sv << vr_params->fovea << "%)"sv;
+        vr_params->fovea = 100;
+        vr_params->fovea_tiles_req = 0;
       }
     } else if (pcvr_mode && !vr_params) {
       if (const auto a = find_app(appid); a && a->vr_class) {
