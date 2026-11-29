@@ -7,7 +7,8 @@
  *      `PIPE_REJECT_REMOTE_CLIENTS`；主控台使用者登入後才加入該使用者 logon SID 的 `0x0012019B` ACE（不含建立新實例權限）。
  *   2. `verify()` 以 `GetNamedPipeClientProcessId` 前後兩次比對、確認建立時間早於連線且行程仍存活、同 session、
  *      連線與行程 token 皆為同一主控台使用者（Medium+、非 AppContainer）。非直接提交時 PID 必須等於
- *      `vr::bridge::status().scene_pid`；直接提交場次改認 palvr bridge 握手成功的那個 PID。
+ *      `vr::bridge::status().scene_pid`。直接提交場次認 palvr 握手成功的 PID；那個 PID 暫時是 0（重握中）
+ *      時，已連上的不拆，新連線回 BUSY，不回 IDENTITY。只有 PID 變成另一個非 0 值才拆。
  *   3. `handshake()` 建立不具名 section（`VRMV_SECTION_SIZE`、SD 僅 SY），寫妥 `vrmv_server_block_t`，
  *      以最小權限 `FILE_MAP_READ | FILE_MAP_WRITE` `DuplicateHandle` 進遊戲行程；`WELCOME` 完整送達才移交所有權，失敗則收回。
  *   4. Server 絕不等待遊戲端任何同步物件；讀取 SHM 一律經 `vr::mv_pair` 的 seqlock 複製至本地緩衝並驗證。
@@ -930,11 +931,17 @@ namespace vr::mv_bridge {
       }
 
       // 5. 直接提交場次認 palvr 握手成功的 PID（那個 PID 已經過 palvr 的身分檢查）。
-      //    其他場次仍要求等於 scene_pid。0 或不符都是 REJECT IDENTITY。
+      //    palvr 重握時 PID 會先清成 0：這不是身分不符。新連線回 BUSY（外掛走一般退避，約 1 秒起），
+      //    不要回 IDENTITY（那條是 30 秒）。其他場次仍要求等於 scene_pid，0 或不符都是 IDENTITY。
       if (vr::palvr::session_armed()) {
         const uint32_t palvr_pid = vr::palvr::client_pid();
         r.scene_pid = palvr_pid;
-        if (palvr_pid == 0 || pid != palvr_pid) {
+        if (palvr_pid == 0) {
+          r.reject = VRMV_REJ_BUSY;
+          r.reason = std::format("palvr-pid-pending client={} palvr=0", pid);
+          return r;
+        }
+        if (pid != palvr_pid) {
           r.reject = VRMV_REJ_IDENTITY;
           r.reason = std::format("palvr-pid-mismatch client={} palvr={}", pid, palvr_pid);
           return r;
@@ -1143,9 +1150,10 @@ namespace vr::mv_bridge {
       }
 
       // 允許的遊戲 PID 換了就拆線。直接提交看 palvr，其他場次仍看 scene_pid。
+      // palvr PID 為 0 是重握空窗，已連上、行程還在的 MV 留著。只有變成另一個非 0 值才拆。
       if (vr::palvr::session_armed()) {
         const uint32_t palvr_pid = vr::palvr::client_pid();
-        if (palvr_pid != c.pid) {
+        if (palvr_pid != 0 && palvr_pid != c.pid) {
           teardown(std::format("palvr-pid-changed old={} new={}", c.pid, palvr_pid), true, kByeSceneChanged);
           return;
         }

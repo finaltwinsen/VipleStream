@@ -5,6 +5,8 @@
  * 從 palvr bridge 取元件寫好的並排貼圖。不讀 display_vr_t 的狀態，也不 GPU Wait 元件的 fence。
  * 元件沒連上、或 writer 心跳超過 1 秒時推黑幀；沒有畫面可交時最多每 100 ms 叫一次回呼，
  * 讓擷取執行緒停得下來，不會被 hang detector 當成卡死。
+ * consumed 只在 shared fence 已經到該幀之後才 Signal。逾時先記著，完成再補還；同一個 generation
+ * 連續超過 1 秒還沒到就 reinit，讓兩邊重握，不把序號往上補。
  * 遊戲貼圖尺寸與串流尺寸不同時，在這台擷取裝置上把整張並排畫面線性拉到顯示尺寸，不重接。
  * 共享 ring 是別的行程寫的：先 CopyResource 到這台裝置自己的貼圖再取樣。直接對開出來的貼圖建 SRV
  * 取樣會整片黑，而且那個 Draw 可能不結束，排在後面的擷取 fence 就永遠等不到。
@@ -13,6 +15,9 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#if defined(_MSC_VER)
+  #include <intrin.h>
+#endif
 #include <cmath>
 #include <condition_variable>
 #include <cstdint>
@@ -50,6 +55,15 @@ namespace platf::dxgi {
     // 送出額度以「張」計。1_000_000 是一張，上限兩張；用整數，避免卡在 1 附近抖動。
     constexpr int64_t k_pace_unit = 1000000;
     constexpr int64_t k_pace_cap = k_pace_unit * 2;
+
+    // 配對 MV 時 0.25 ms 的短等。Sleep 在 Windows 上通常到不了這個粒度，改成忙等並 pause。
+    void cpu_pause() noexcept {
+#if defined(_MSC_VER)
+      _mm_pause();
+#elif defined(__i386__) || defined(__x86_64__)
+      __builtin_ia32_pause();
+#endif
+    }
 
     // 全螢幕三角形把整張並排貼圖拉到顯示尺寸。左半對左半、右半對右半，靠 UV 0..1 自然成立。
     constexpr const char k_palvr_scale_hlsl[] = R"hlsl(
@@ -607,6 +621,7 @@ float4 main_ps(VSOut i) : SV_Target {
     uint64_t hits = 0;
     uint64_t seq_hit = 0;
     uint64_t seq_pending = 0;
+    uint64_t seq_late = 0;  ///< 第一次是 seq_pending，短等之後配上的次數
     uint64_t seq_miss = 0;
     uint64_t time_fallback = 0;
     uint64_t used = 0;
@@ -720,14 +735,17 @@ float4 main_ps(VSOut i) : SV_Target {
     if (active) {
       const int fps = client_frame_rate > 0 ? client_frame_rate : 90;
       const int64_t vsync_ticks = freq > 0 ? freq / fps : 0;
-      std::array<vrmv_desc_t, VRMV_SLOTS> mv_descs {};
-      size_t mv_count = 0;
-      if (vr::mv_bridge::snapshot_latest(mv_descs, mv_count, nullptr, nullptr)) {
+      auto take_match = [&](vr::mv_pair::direct_match_t &out) -> bool {
+        std::array<vrmv_desc_t, VRMV_SLOTS> mv_descs {};
+        size_t mv_count = 0;
+        if (!vr::mv_bridge::snapshot_latest(mv_descs, mv_count, nullptr, nullptr)) {
+          return false;
+        }
         vrmv_writer_block_t wb {};
         vr::mv_bridge::read_writer_block(wb, nullptr);
         // 時間窗的錨點用 gpu_done。present 太早，會把已經做完的那筆判成 too_new。
         const int64_t anchor = gpu_done_ticks != 0 ? gpu_done_ticks : present_ticks;
-        const auto matched = vr::mv_pair::match_mv_direct(
+        out = vr::mv_pair::match_mv_direct(
           mv_descs.data(),
           mv_count,
           engine_frame_seq,
@@ -738,11 +756,45 @@ float4 main_ps(VSOut i) : SV_Target {
           wb.pending_mv_frame_id,
           wb.pending_gpu_done_qpc
         );
+        return true;
+      };
+      vr::mv_pair::direct_match_t matched {};
+      if (take_match(matched)) {
+        // 序號對上、MV 還沒進環：送出色幀前最多再等 2 ms，每 0.25 ms 重拍一次。等不到就照原樣不帶 MV。
+        bool seq_late = false;
+        if (matched.route == vr::mv_pair::pair_route_e::seq_pending && freq > 0) {
+          const int64_t t0 = platf::qpc_counter();
+          const int64_t budget = freq * 2 / 1000;
+          const int64_t step = freq / 4000 > 0 ? freq / 4000 : 1;
+          while (budget > 0 && platf::qpc_counter() - t0 < budget) {
+            const int64_t left = budget - (platf::qpc_counter() - t0);
+            const int64_t slice = left < step ? left : step;
+            const int64_t until = platf::qpc_counter() + (slice > 0 ? slice : 1);
+            while (platf::qpc_counter() < until) {
+              cpu_pause();
+            }
+            if (platf::qpc_counter() - t0 >= budget) {
+              break;
+            }
+            vr::mv_pair::direct_match_t again {};
+            if (!take_match(again)) {
+              break;
+            }
+            matched = again;
+            if (matched.route != vr::mv_pair::pair_route_e::seq_pending) {
+              seq_late = matched.result.hit;
+              break;
+            }
+          }
+        }
         if (!mv_stats_) {
           mv_stats_ = std::make_shared<palvr_mv_stats_t>();
         }
         auto &st = *mv_stats_;
         ++st.total;
+        if (seq_late) {
+          ++st.seq_late;
+        }
         const auto &result = matched.result;
         switch (matched.route) {
           case vr::mv_pair::pair_route_e::seq_hit:
@@ -866,6 +918,7 @@ float4 main_ps(VSOut i) : SV_Target {
                       << " hit="sv << st.hits << '/' << st.total
                       << " seqHit="sv << st.seq_hit
                       << " seqPending="sv << st.seq_pending
+                      << " seqLate="sv << st.seq_late
                       << " seqMiss="sv << st.seq_miss
                       << " timeFallback="sv << st.time_fallback
                       << " used="sv << st.used
@@ -982,13 +1035,38 @@ float4 main_ps(VSOut i) : SV_Target {
       return capture_e::timeout;
     };
 
+    // keepalive 有 100 ms 節流。要離開這條迴圈（reinit 或裝置遺失）之前先問一次，場次正在停就回 ok，
+    // 不要改走重建；重建會讓 video 執行緒晚點才結束，hang detector 等的就是它。
+    auto session_stopping = [&]() -> bool {
+      last_push_qpc_ = platf::qpc_counter();
+      return !push_captured_image_cb(nullptr, false);
+    };
+
+    // 逾時或無效、shared fence 還沒到的 consumed 值。0＝沒有待還。
+    // 同一個 generation 從第一次沒還開始算，超過 1 秒就 reinit，不把序號往上補。
+    uint64_t owed_fence = 0;
+    uint64_t owed_gen = 0;
+    int64_t owed_since_qpc = 0;
+
     auto signal_consumed = [&](uint64_t value) {
-      if (!ring.consumed || !device_ctx4 || value == 0 || value <= ring.last_signaled) {
+      const bool covers = owed_fence != 0 && ring.generation == owed_gen && value >= owed_fence && value != 0 && value != UINT64_MAX;
+      if (!ring.consumed || !device_ctx4 || value == 0 || value == UINT64_MAX || value <= ring.last_signaled) {
+        // 已經 Signal 過更高的值，這張也算還了。fence 物件不在時不能清，下一輪還要補。
+        if (covers && ring.consumed && value <= ring.last_signaled) {
+          owed_fence = 0;
+          owed_gen = 0;
+          owed_since_qpc = 0;
+        }
         return;
       }
       device_ctx4->Signal(ring.consumed.get(), value);
       device_ctx->Flush();
       ring.last_signaled = value;
+      if (covers) {
+        owed_fence = 0;
+        owed_gen = 0;
+        owed_since_qpc = 0;
+      }
     };
 
     // 回傳 1＝到值，0＝逾時，-1＝裝置遺失。只在 CPU 等，不呼叫 ID3D11DeviceContext4::Wait。
@@ -1031,6 +1109,63 @@ float4 main_ps(VSOut i) : SV_Target {
       return keepalive();
     };
 
+    // fence 值可以拿來還：非 0、不是裝置遺失的 UINT64_MAX、而且比已經 Signal 的值新。
+    auto fence_reasonable = [&](uint64_t value) {
+      return value != 0 && value != UINT64_MAX && value > ring.last_signaled;
+    };
+
+    auto remember_owed = [&](uint64_t value) {
+      if (!ring.open || !fence_reasonable(value)) {
+        return;
+      }
+      if (owed_fence != 0 && owed_gen == ring.generation && value < owed_fence) {
+        return;
+      }
+      if (owed_fence == 0 || owed_gen != ring.generation) {
+        owed_since_qpc = platf::qpc_counter();
+      }
+      owed_fence = value;
+      owed_gen = ring.generation;
+    };
+
+    // timeout＝繼續迴圈。ok＝這場要停（push 回 false）。reinit＝超過 1 秒或裝置遺失。
+    // 逾時檢查是看完成值，不在這裡長等，擷取迴圈才回得了呼叫端。
+    auto service_owed = [&]() -> capture_e {
+      if (owed_fence == 0) {
+        return capture_e::timeout;
+      }
+      if (ring.open && ring.generation == owed_gen && ring.shared) {
+        const uint64_t done = ring.shared->GetCompletedValue();
+        if (done == UINT64_MAX) {
+          vr::palvr::request_bye(PALVR_BYE_DEVICE_LOST);
+          if (session_stopping()) {
+            return capture_e::ok;
+          }
+          BOOST_LOG(error) << "[VIPLE-PALVR] capture device removed; reinit"sv;
+          return capture_e::reinit;
+        }
+        if (done >= owed_fence) {
+          const uint64_t v = owed_fence;
+          signal_consumed(v);
+          BOOST_LOG(info) << "[VIPLE-PALVR] repaid consumed fence="sv << v << " completed="sv << done;
+          return capture_e::timeout;
+        }
+      } else if (ring.open && ring.generation != owed_gen) {
+        owed_fence = 0;
+        owed_gen = 0;
+        owed_since_qpc = 0;
+        return capture_e::timeout;
+      }
+      if (qpf > 0 && owed_since_qpc != 0 && platf::qpc_counter() - owed_since_qpc >= qpf) {
+        if (session_stopping()) {
+          return capture_e::ok;
+        }
+        BOOST_LOG(warning) << "[VIPLE-PALVR] shared fence unpaid for 1s gen="sv << owed_gen << " fence="sv << owed_fence << "; reinit"sv;
+        return capture_e::reinit;
+      }
+      return capture_e::timeout;
+    };
+
     while (true) {
       {
         const auto now = std::chrono::steady_clock::now();
@@ -1055,7 +1190,15 @@ float4 main_ps(VSOut i) : SV_Target {
       const bool live = src.ready && ph == vr::palvr::phase_e::live;
       if (!live) {
         if (ring.open) {
-          ring = ring_t {};
+          if (const auto owed_r = service_owed(); owed_r != capture_e::timeout) {
+            return owed_r;
+          }
+          // 還有待還的 fence 時留著 ring，下一輪才觀察得到完成值。關掉就只能等 1 秒後重握。
+          if (owed_fence == 0 || owed_gen != ring.generation) {
+            ring = ring_t {};
+          }
+        } else if (const auto owed_r = service_owed(); owed_r != capture_e::timeout) {
+          return owed_r;
         }
         if (const auto r = consider_black(); r != capture_e::timeout) {
           return r;
@@ -1065,6 +1208,12 @@ float4 main_ps(VSOut i) : SV_Target {
       }
 
       if (!ring.open || ring.generation != src.generation) {
+        // 換了 generation 就是新的一場握手，舊的待還值不能拿去 Signal 新的 fence。
+        if (owed_gen != 0 && src.generation != 0 && src.generation != owed_gen) {
+          owed_fence = 0;
+          owed_gen = 0;
+          owed_since_qpc = 0;
+        }
         ring = ring_t {};
         DXGI_ADAPTER_DESC adesc {};
         adapter->GetDesc(&adesc);
@@ -1120,6 +1269,9 @@ float4 main_ps(VSOut i) : SV_Target {
           if (device->GetDeviceRemovedReason() != S_OK) {
             return capture_e::reinit;
           }
+          if (const auto owed_r = service_owed(); owed_r != capture_e::timeout) {
+            return owed_r;
+          }
           if (const auto r = keepalive(); r != capture_e::timeout) {
             return r;
           }
@@ -1152,6 +1304,10 @@ float4 main_ps(VSOut i) : SV_Target {
         }
       }
 
+      if (const auto owed_r = service_owed(); owed_r != capture_e::timeout) {
+        return owed_r;
+      }
+
       const DWORD w = ring.frame_evt ? WaitForSingleObject(ring.frame_evt, 100) : WAIT_TIMEOUT;
       if (w != WAIT_OBJECT_0 && w != WAIT_TIMEOUT) {
         if (const auto r = keepalive(); r != capture_e::timeout) {
@@ -1174,10 +1330,29 @@ float4 main_ps(VSOut i) : SV_Target {
         continue;
       }
       if (rd == vr::palvr::read_e::invalid) {
-        if (desc.gpu_done_ticks != 0) {
-          signal_consumed(desc.fence_value);
+        // 無效描述符不代表複製已結束。fence 合理而且 shared fence 已經到，才還；否則先記著。
+        bool gave_back = false;
+        if (fence_reasonable(desc.fence_value) && ring.shared) {
+          const uint64_t done = ring.shared->GetCompletedValue();
+          if (done == UINT64_MAX) {
+            vr::palvr::request_bye(PALVR_BYE_DEVICE_LOST);
+            if (session_stopping()) {
+              return capture_e::ok;
+            }
+            BOOST_LOG(error) << "[VIPLE-PALVR] capture device removed; reinit"sv;
+            return capture_e::reinit;
+          }
+          if (done >= desc.fence_value) {
+            signal_consumed(desc.fence_value);
+            gave_back = true;
+          } else {
+            remember_owed(desc.fence_value);
+          }
         }
-        vr::palvr::note_consume(desc.fence_value, desc.frame_seq, 0, skipped, 0, 1);
+        vr::palvr::note_consume(gave_back ? desc.fence_value : 0, desc.frame_seq, 0, skipped, 0, 1);
+        if (const auto owed_r = service_owed(); owed_r != capture_e::timeout) {
+          return owed_r;
+        }
         if (const auto r = keepalive(); r != capture_e::timeout) {
           return r;
         }
@@ -1203,15 +1378,33 @@ float4 main_ps(VSOut i) : SV_Target {
         }
       }
       if (gen_gone) {
+        // 同一個 generation 只是暫時 not-ready：這張先記著，完成再還。generation 換了就交給下面的重開。
+        if (vr::palvr::source().generation == ring.generation && fence_reasonable(desc.fence_value) && ring.shared) {
+          const uint64_t done = ring.shared->GetCompletedValue();
+          if (done != UINT64_MAX && done >= desc.fence_value) {
+            signal_consumed(desc.fence_value);
+          } else if (done != UINT64_MAX) {
+            remember_owed(desc.fence_value);
+          }
+        }
         continue;
       }
       if (wr < 0 || (device && device->GetDeviceRemovedReason() != S_OK)) {
         vr::palvr::request_bye(PALVR_BYE_DEVICE_LOST);
         if (device && device->GetDeviceRemovedReason() != S_OK) {
+          if (session_stopping()) {
+            return capture_e::ok;
+          }
           BOOST_LOG(error) << "[VIPLE-PALVR] capture device removed; reinit"sv;
           return capture_e::reinit;
         }
         BOOST_LOG(warning) << "[VIPLE-PALVR] fence device lost seq="sv << desc.frame_seq;
+        if (fence_reasonable(desc.fence_value)) {
+          remember_owed(desc.fence_value);
+        }
+        if (const auto owed_r = service_owed(); owed_r != capture_e::timeout) {
+          return owed_r;
+        }
         if (const auto r = consider_black(); r != capture_e::timeout) {
           return r;
         }
@@ -1222,8 +1415,31 @@ float4 main_ps(VSOut i) : SV_Target {
           timeout_logged_ = true;
           BOOST_LOG(info) << "[VIPLE-PALVR] fence timeout seq="sv << desc.frame_seq << " fence="sv << desc.fence_value << " budgetMs="sv << budget_ms;
         }
-        signal_consumed(desc.fence_value);
-        vr::palvr::note_consume(desc.fence_value, desc.frame_seq, 0, skipped, 1, 0);
+        // 還沒到值就不 Signal。先記待還的值，完成了再補；連續超過 1 秒改 reinit。
+        bool gave_back = false;
+        if (ring.shared) {
+          const uint64_t done = ring.shared->GetCompletedValue();
+          if (done == UINT64_MAX) {
+            vr::palvr::request_bye(PALVR_BYE_DEVICE_LOST);
+            if (session_stopping()) {
+              return capture_e::ok;
+            }
+            BOOST_LOG(error) << "[VIPLE-PALVR] capture device removed; reinit"sv;
+            return capture_e::reinit;
+          }
+          if (fence_reasonable(desc.fence_value) && done >= desc.fence_value) {
+            signal_consumed(desc.fence_value);
+            gave_back = true;
+          } else if (fence_reasonable(desc.fence_value)) {
+            remember_owed(desc.fence_value);
+          }
+        } else if (fence_reasonable(desc.fence_value)) {
+          remember_owed(desc.fence_value);
+        }
+        vr::palvr::note_consume(gave_back ? desc.fence_value : 0, desc.frame_seq, 0, skipped, 1, 0);
+        if (const auto owed_r = service_owed(); owed_r != capture_e::timeout) {
+          return owed_r;
+        }
         if (const auto r = keepalive(); r != capture_e::timeout) {
           return r;
         }

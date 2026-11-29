@@ -406,6 +406,8 @@ namespace vr::palvr {
       void clear_session();
       bool session_armed() const;
       uint32_t client_pid() const;
+      client_process_t client_process() const;
+      void set_published_client(uint32_t pid, uint64_t created);
       adapter_luid_t encoder_adapter();
       source_t source();
       phase_e phase();
@@ -493,6 +495,8 @@ namespace vr::palvr {
       std::atomic<bool> client_up_ {false};
       std::atomic<bool> session_armed_ {false};
       std::atomic<uint32_t> published_pid_ {0}; /* 握手成功的 PID。drop 一進來就清，讀取端不必等 bridge 執行緒 */
+      std::atomic<uint64_t> published_created_ {0}; /* 那個 PID 的 FILETIME 建立時間。與 published_seq_ 一起讀 */
+      std::atomic<uint32_t> published_seq_ {0}; /* 偶數＝穩定。寫入時先加成奇數，寫完再加回偶數 */
       std::atomic<bool> capture_consumer_ {false};
       std::atomic<bool> verify_busy_ {false};
       std::atomic<uint32_t> bye_request_ {0};
@@ -562,6 +566,36 @@ namespace vr::palvr {
 
     uint32_t bridge_t::client_pid() const {
       return published_pid_.load(std::memory_order_acquire);
+    }
+
+    void bridge_t::set_published_client(uint32_t pid, uint64_t created) {
+      // 先把序號改成奇數，讀取端看到奇數就重讀。PID 用 release，client_pid() 的 acquire 才看得到。
+      published_seq_.fetch_add(1, std::memory_order_acq_rel);
+      published_created_.store(created, std::memory_order_relaxed);
+      published_pid_.store(pid, std::memory_order_release);
+      published_seq_.fetch_add(1, std::memory_order_release);
+    }
+
+    client_process_t bridge_t::client_process() const {
+      client_process_t out;
+      for (int n = 0; n < 8; ++n) {
+        const uint32_t s1 = published_seq_.load(std::memory_order_acquire);
+        if ((s1 & 1u) != 0) {
+          continue;
+        }
+        const uint32_t pid = published_pid_.load(std::memory_order_relaxed);
+        const uint64_t created = published_created_.load(std::memory_order_relaxed);
+        const uint32_t s2 = published_seq_.load(std::memory_order_acquire);
+        if (s1 != s2) {
+          continue;
+        }
+        out.pid = pid;
+        out.creation_low = static_cast<uint32_t>(created);
+        out.creation_high = static_cast<uint32_t>(created >> 32);
+        return out;
+      }
+      out.pid = published_pid_.load(std::memory_order_acquire);
+      return out;
     }
 
     void bridge_t::arm_session() {
@@ -1632,8 +1666,8 @@ namespace vr::palvr {
     }
 
     void bridge_t::drop(const char *why) {
-      // 先清 PID，讀取端才不會在 client_up 已經是 false 之後還看到舊的行程。
-      published_pid_.store(0, std::memory_order_release);
+      // 先清 PID 與建立時間，讀取端才不會在 client_up 已經是 false 之後還看到舊的行程。
+      set_published_client(0, 0);
       if (!conn_ && !client_up_.load(std::memory_order_acquire)) {
         return;
       }
@@ -1907,7 +1941,18 @@ namespace vr::palvr {
       conn_ = true;
       proc_ = std::move(proc);
       peer_pid_ = pid;
-      published_pid_.store(pid, std::memory_order_release);
+      uint64_t created_u64 = 0;
+      {
+        FILETIME created {}, ex {}, kt {}, ut {};
+        if (proc_ && GetProcessTimes(proc_.get(), &created, &ex, &kt, &ut)) {
+          ULARGE_INTEGER u {};
+          u.LowPart = created.dwLowDateTime;
+          u.HighPart = created.dwHighDateTime;
+          created_u64 = u.QuadPart;
+        }
+      }
+      // PID 與建立時間一起發布。收場用這組對 handle，避免之後 PID 被重用。
+      set_published_client(pid, created_u64);
       client_up_.store(true, std::memory_order_release);
       BOOST_LOG(info) << "[VIPLE-PALVR] handshake gen="sv << gen->generation << " pid="sv << pid << " eye="sv << hello.eye_w << "x"sv << hello.eye_h << " luid="sv << hello.adapter_luid_low << ":"sv << hello.adapter_luid_high;
 
@@ -2291,7 +2336,7 @@ namespace vr::palvr {
         verify.join();
       }
       client_up_.store(false, std::memory_order_release);
-      published_pid_.store(0, std::memory_order_release);
+      set_published_client(0, 0);
       {
         std::lock_guard pose(pose_mu_);
         std::lock_guard gen(gen_mu_);
@@ -2333,6 +2378,9 @@ namespace vr::palvr {
   }
   uint32_t client_pid() {
     return instance().client_pid();
+  }
+  client_process_t client_process() {
+    return instance().client_process();
   }
   adapter_luid_t encoder_adapter() {
     return instance().encoder_adapter();

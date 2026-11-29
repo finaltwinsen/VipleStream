@@ -89,6 +89,15 @@ namespace vr::palvr {
   /// 直接提交場次的動態向量與手把用它，不用 SteamVR 的 scene_pid。
   uint32_t client_pid();
 
+  /// 握手成功當下記下的 PID 與行程建立時間（FILETIME）。drop 之後 pid 為 0。
+  /// 收場要結束遊戲時用這組對 process handle，不要等場次結束才拿 PID 去 OpenProcess。
+  struct client_process_t {
+    uint32_t pid = 0;
+    uint32_t creation_low = 0;
+    uint32_t creation_high = 0;
+  };
+  client_process_t client_process();
+
   adapter_luid_t encoder_adapter();
   source_t source();
   phase_e phase();

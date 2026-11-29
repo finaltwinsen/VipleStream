@@ -29,6 +29,17 @@
   #include "vr_ipc_abi.h"
 #endif
 #ifdef _WIN32
+  #ifndef NOMINMAX
+    #define NOMINMAX
+  #endif
+  #include <windows.h>
+  #ifdef min
+    #undef min
+  #endif
+  #ifdef max
+    #undef max
+  #endif
+
   #include "src/platform/windows/palvr_bridge_win.h"
   #include "src/platform/windows/vr_mv_bridge_win.h"
 #endif
@@ -448,7 +459,23 @@ namespace vr::orchestrator {
       std::string launch_hook_exe;
       int launch_hook_delay_s = 0;
       bool launch_hook_ran = false;
-      uint32_t hooked_scene_pid = 0;
+      // 連上當下握著的 process handle。收場用它結束，不在結束時才拿記住的 PID 去 OpenProcess
+      // （遊戲先走、PID 被別人重用時會殺錯行程）。拿不到、建立時間不符、或已經結束，就不殺。
+      struct held_proc_t {
+        HANDLE handle = nullptr;
+        uint32_t pid = 0;
+        ~held_proc_t() {
+          if (handle) {
+            CloseHandle(handle);
+          }
+        }
+        held_proc_t() = default;
+        held_proc_t(const held_proc_t &) = delete;
+        held_proc_t &operator=(const held_proc_t &) = delete;
+      } held;
+      uint32_t seen_pid = 0;
+      uint32_t seen_creation_low = 0;
+      uint32_t seen_creation_high = 0;
       set_state(state_e::launch_app);
       auto t0 = steady::now();
       if (stop_requested()) {
@@ -493,15 +520,61 @@ namespace vr::orchestrator {
           launch_hook_ran = hook_ok;
         }
         // palvr 握手的 PID 就是這一場啟動的遊戲（遊戲端元件由遊戲目錄的代理 DLL 載入，不一定有 hook）。
-        // 記下最後一個非 0 的值；還沒連上就不關。
+        // client_pid() 變成非 0（或建立時間換了）的這一輪就 OpenProcess 握著。之後 PID 被清成 0 也不放開，
+        // 收場仍結束當初那個行程。
         (void) launch_hook_ran;
-        if (const uint32_t pid = ::vr::palvr::client_pid(); pid != 0) {
-          hooked_scene_pid = pid;
+        const auto id = ::vr::palvr::client_process();
+        if (id.pid != 0 && (id.pid != seen_pid || id.creation_low != seen_creation_low || id.creation_high != seen_creation_high)) {
+          seen_pid = id.pid;
+          seen_creation_low = id.creation_low;
+          seen_creation_high = id.creation_high;
+          if (held.handle) {
+            CloseHandle(held.handle);
+            held.handle = nullptr;
+            held.pid = 0;
+          }
+          const HANDLE opened = OpenProcess(PROCESS_TERMINATE | SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, id.pid);
+          if (!opened) {
+            BOOST_LOG(warning) << "[VIPLE-PALVR] orchestrator direct: OpenProcess pid=" << id.pid << " failed err=" << GetLastError() << "; will not terminate";
+          } else {
+            FILETIME created {}, exited {}, kernel {}, user {};
+            ULARGE_INTEGER got {};
+            const bool times_ok = GetProcessTimes(opened, &created, &exited, &kernel, &user) != 0;
+            if (times_ok) {
+              got.LowPart = created.dwLowDateTime;
+              got.HighPart = created.dwHighDateTime;
+            }
+            ULARGE_INTEGER expect {};
+            expect.LowPart = id.creation_low;
+            expect.HighPart = id.creation_high;
+            const bool have_expect = id.creation_low != 0 || id.creation_high != 0;
+            const bool creation_ok = !have_expect || (times_ok && got.QuadPart == expect.QuadPart);
+            const bool alive = WaitForSingleObject(opened, 0) == WAIT_TIMEOUT;
+            if (!alive || !creation_ok) {
+              BOOST_LOG(info) << "[VIPLE-PALVR] orchestrator direct: not holding pid=" << id.pid
+                              << (alive ? " creation mismatch" : " already exited");
+              CloseHandle(opened);
+            } else {
+              held.handle = opened;
+              held.pid = id.pid;
+              BOOST_LOG(info) << "[VIPLE-PALVR] orchestrator direct: holding game pid=" << id.pid;
+            }
+          }
         }
       }
-      if (hooked_scene_pid != 0) {
-        const bool killed = platform::terminate_pid(hooked_scene_pid);
-        BOOST_LOG(info) << "[VIPLE-PALVR] orchestrator direct: session ending, closing game pid=" << hooked_scene_pid << (killed ? " ok" : " failed");
+      if (held.handle) {
+        const DWORD state = WaitForSingleObject(held.handle, 0);
+        if (state == WAIT_TIMEOUT) {
+          const bool killed = TerminateProcess(held.handle, 0) != 0;
+          if (killed) {
+            WaitForSingleObject(held.handle, 3000);
+          }
+          BOOST_LOG(info) << "[VIPLE-PALVR] orchestrator direct: session ending, closing game pid=" << held.pid << (killed ? " ok" : " failed");
+        } else {
+          BOOST_LOG(info) << "[VIPLE-PALVR] orchestrator direct: session ending, game pid=" << held.pid << " already exited";
+        }
+      } else if (seen_pid != 0) {
+        BOOST_LOG(info) << "[VIPLE-PALVR] orchestrator direct: session ending, no process handle for pid=" << seen_pid << "; not terminating";
       }
     }
 #endif
