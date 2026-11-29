@@ -12,13 +12,13 @@
 | **Active（M0～M4a 與 2.0.x 已發佈；剩下列尾項）** | **§VR** 2.0 Steam Frame（桌面模式 + PCVR） | 設計見 `docs/vr_architecture.md`、`docs/vr_protocol.md`、`docs/steam_frame_client.md`、`docs/steamvr_driver.md`；完成史在 git log。近期待辦見下方各日期章節與「§VR 補充」。**早期留下、還沒收掉的（多數要核對是否仍成立）**：(1) V4／V5 未解——9 次中 3 次 vrcompositor 自己重畫第 0 層（T4 圖案解不出）；消費端停止／standby 時 vrcompositor `AcquireSync` 逾時、`ReleaseSync 0x887a0001`，根因未明；維護 tick 每 60 s 建 D3D11 device 對串流的影響未量；RTSP dynamicRange 覆寫在現行 client 下觸發不到。(2) V5／V6 延後——註銷 hook／`--steamvr-driver uninstall`、T5／T7、PoC-10、PoC-5a（selftest `--preset` 未實作）；G-DRV 2（T4 不經 manual 的 1 h hold、`reproj` 獨立量測、Present 間隔 p99 要逐幀 log）、3／3'／3''（要 `--probe space` 與 `gdrv:chaperone-offset` preset）、4b／4c、5（空白注入）、6（T7）；`--attach-session`、`--only cleanup`；stub 模式下 guard 不還原；session 結束後 SteamVR 不會自動關（待核對）；上行 tracking 在下行斷線後改走 QUIC 且不回 ENet；GPU copy timestamp 抽樣；S3-09 重定值待確認（vr_architecture §8.2）。(3) XR 桌面——XR 模式平面 backend 仍建 swapchain、開場 shader 預熱；VAAPI 比軟解 R +3 的固定偏移（Frame iris 待實機比對）；Frame 左手面鍵幾何與左 view 開關實機確認。(4) 配戴 A/B——A4 overscan 0 vs 3；錯配若真的發生，再把 release 與 publish 併進同一段 queueMutex；§VR-REARM 的 Frame 實機驗證。(5) Windows CLI 串流行程被強制結束後可能停在結束階段（剩 1 條執行緒、`taskkill` 殺不掉、鎖住 `temp\moonlight`；打包腳本已改成把鎖住的檔案移到 `temp\moonlight.locked-*`），根因未查。(6) 實機 PoC-2b／G-β、PoC-F-pre（要使用者在場）。(7) 使用者端待決（10-03，待核對）：適配器移位、Frame 家用 Wi‑Fi 是否鎖定 BSSID。見下方「§VR 補充」 |
 | **Active (已建置，逐項驗證大多還沒做)** | **§PERF-R2** 第二輪效率審查（2026-11-13～14） | A 節 49 項（不需實機就能改的）：47 項完成、2 項做了一半（A15 的 AVCodec／PyroWave 那一半、A21 的設定頁 VR 區 Loader），沒有略過或撤回的。Windows client／server、Android、頭盔 aarch64 都建得出來，Windows client `--help` 連跑兩次 rc=0；頭盔 11-14 兩場無人、三場配戴整場正常（注視點分塊走頂點屬性那條路）。**還沒做**：macOS server 的建置、依總表逐項驗、A25／A39 的畫面逐像素比對。B 節 32 項（要實機量測或配戴才能決定）還沒動。細節見下方「§PERF-R2」一節與本機 `temp/perf_review_1113/r2fix_00_summary.md` |
 | **Active (已實作並驗證 Windows；XR 桌面待 Frame 實測)** | **§H.4-AUTO／§H.4-SWITCH** client 解析度／更新率「自動（本機螢幕最佳）」＋host VDD 跟著切 | 2026-10-01：server `/serverinfo` 在 dd 開啟且 `output_name` 對得到已啟用裝置時回報該裝置**可切換的最高模式**＋`<DisplayModeSwitchable>1`（`EnumDisplaySettingsW` 列舉、快取 10 秒；否則退回 primary 目前模式）；client 解析度與 FPS 各加「自動」（新安裝預設；既有設定保留原值），串流時取串流視窗所在螢幕的桌面模式，與 host 可切換最高模式取小，預設位元率跟著重算；CLI `--resolution auto`／`--fps auto`。**已驗**（`<host>` VDD 閒置 1080p180）：serverinfo 回 3840x2160@244；1440p120、4K120 host 都切到要求模式、結束回 1080p180；自動在 1080p180 client 串 1920x1080@180、位元率 35 Mbps。S1（linux-builder x86_64 Flatpak＋無頭 Monado，runtime 20 Hz）：XR 桌面自動解析成 2560x1440@20、位元率 13 Mbps；順帶發現要求的 Hz 不在 VDD 模式表時 Windows 設模式整個失敗（1610）→ 加 §H.4-SNAP（顯示器改設 ≥ 要求值的最小可用 Hz），重測 host 切到 2560x1440@60。設定頁「自動」兩個項目已目視確認並補 zh_TW 翻譯（2026-10-02）。**待做**：XR 桌面自動在 Frame 實測（Frame 實際 72 Hz，預期 host 顯示器 snap 到 90 Hz、串流 72 fps）。 |
-| **Active (已實作；之後已發多版，系統匣的真實更新還沒有人走過)** | **§SELF-UPDATE** host 自我更新（tray 兩段式 + CLI） | 2026-09-22 實作：HEAD-302 查版、GitHub asset digest 必驗、Windows 腳本兩段式 rename 回滾／Linux apt 路徑；Windows standalone 與 Linux CLI 皆已端到端驗證。**待做**：(1) linux-builder 用 tray 走真實「Install update vX」（.226 在 2026-11-26 已自動從 2.0.278 更新到 2.0.285）；(2) release 流程產生 SHA256SUMS 並簽章（目前信任 GitHub asset digest + TLS）；(3) Windows 可對 exe 做 Authenticode 驗證。 |
+| **Active (已實作；之後已發多版，系統匣的真實更新還沒有人走過)** | **§SELF-UPDATE** host 自我更新（tray 兩段式 + CLI） | 2026-09-22 實作：HEAD-302 查版、GitHub asset digest 必驗、Windows 腳本兩段式 rename 回滾／Linux apt 路徑；Windows standalone 與 Linux CLI 皆已端到端驗證。**待做**：release 流程產生 SHA256SUMS 並簽章（目前信任 GitHub asset digest + TLS）；Windows 可對 exe 做 Authenticode 驗證。Linux 系統匣的真實更新已在 2026-11-26 走過一次（2.0.278→2.0.285），那項已刪。 |
 | **Active (儀器已上線，待實測歸因)** | **§INPUT-STALL** 鍵鼠斷續（畫面正常、短暫失控後恢復） | 2026-09-21 兩端全管線儀器化後，合成鍵鼠測試四個量測點皆 0；但使用者真實 session（09-21 19:26 場）client 主迴圈 26 次停頓、每次固定 ≈2016 ms、phase 全為 `SDL_WaitEventTimeout`（卡在 SDL 內部，log 前後無觸發事件），host 四種標記皆 0。v1.5.275 起停頓 ≥300 ms 會抄主執行緒堆疊（dbghelp，SDL3.dll 只解到匯出符號）→ 下次發生對照 `[VIPLE-INPUT-STALL] main thread stack` 定位是 hidapi 列舉／DirectInput／WGI／訊息泵。外部嫌疑：client `AsusIMEService.exe` 崩潰迴圈（LL keyboard hook）、host Steam 被 SC-HID feature 風暴卡 10.7 s／輪。候選修法：client SC 無活動裝置時對 feature request 立即回「無裝置」讓 driver 解除 400 ms 閘控、server N 次未回應後停止轉發；§K.14 開機 IDR 重試改用 per-encoder 計數（reinit 後目前永不再觸發）。 |
 | **Active (已修並驗證，剩後續項)** | **§M01-D** app 被殺後立刻重開必 -101（殭屍 session） | 2026-09-23 修正並驗證：host 在同一個 client（同憑證 uuid）發起新的 /launch 或 /resume 時先終止舊 session 並退役它的 QUIC 連線（`§M01-D superseded` / `retired QUIC connection of superseded session`），pending launch 由同 client 的新 launch 直接取代；client 在 -101 前多印一行 `§M01-D no decodable frame` 診斷。Pixel 5 與 Windows client「強制關閉後 2 秒重開」各 3/3 在 3.5–5.1 秒出畫面、無 -101；QUIC 場次 host 的 `WSASendMsg failed: 10022` 也從每場數十次降到 0。**後續**：(1) 更深一層的「B 線」防護（relay 路徑、較舊 session 不得接手）已做成 patch 未合入（scratchpad `m01\D_bline.patch`），需使用者同意變更 host 管理設定；(2) 同一 NAT IP 後有多個 QUIC client 時每個 IP 只有一條 QuicSession，需要 per-connection 綁定；(3) 語意改變：同一張憑證同時開第二條串流（GUI＋CLI、兩台裝置共用憑證）會把第一條擠掉，2.0 VR 若要同 client 多 session 須回頭檢討；(4) -101 對話框「網路連線品質不佳」的文字是否改寫（Android `values*/strings.xml`、Qt `session.cpp`）|
 | **Active (已修，待有音訊時補驗)** | **§M01-A** debug 版音訊 FEC assert 中止 | 2026-09-23 Pixel 5 debug 版 AudioRecv SIGABRT（`RtpAudioQueue.c` `LC_ASSERT_VT(blockSize 相同)`，前一行 `Audio block size mismatch (got 348, expected 336)`）。已把 `RtpAudioQueue.c`／`AudioStream.c` 對網路輸入的 assert 改成 runtime 防衛（行為對齊 release：丟棄該 block、不 abort），log `[VIPLE-AUDIO] §M01-A …`。驗證那輪 host 沒有音訊流量（遊戲崩潰、靜態桌面），**修正尚未在實機上被觸發**：下次 host 有遊戲音訊時，用 Pixel 5 debug 版做斷線恢復再確認 0 次 abort |
 | **Active (verify)** | **§β.11.b** warp edge MV threshold | Settings UI slider (2-20, default 8) 已上線 v1.4.195；setting 實機 confirm 生效 (2026-05-23, registry vkfrucEdgeMvThreshold=8 + ctor log)；剩主觀畫質比較：keep 8 / 試 4（更多邊緣保護）/ 試 12（更 smooth）|
-| **Active (Phase 2.1 完成 / v1.5.249 61f8b0fd)** | **§FRUC-VALIDATE** FRUC 科學驗測方案（科學數據優先、體感降第二線）| drop-and-reconstruct vs GT 取代體感。**Phase 1 已 commit (4833c02d / v1.5.247)：** app 內 `fruc-offline` CLI harness（走真 renderFrame(AVFrame*) + §B-DUMP）+ vkfruc.cpp SW-dump null-timeline-sem crash 修。**Phase 2.1（2026-06-17，scripts/ 本機）強結論：** 結構化內容（make_shapes_pan 硬邊+平滑底剛性平移）+ 公平 NV12 控制（用引擎自己 dump 的 real 幀，修 measurement asymmetry）+ paired bootstrap CI + 驗過的 oracle（warp 正確性 ✓、光流改用閉式解因 Farneback 失效）+ gate 敏感度負對照下，**RIFE@256 在全部 4 標準指標（PSNR/SSIM/IE/LPIPS）+ temporal 一致性上統計顯著勝過 naive-blend，且優勢隨運動難度成長**（slow 36px→fast：PSNR +2.73→+4.08）。**誠實：** block-match-8 在 12-36px 全域運動誠實輸 blend（標準指標），只在 M3 edge-IE（獎勵 source-res 銳利邊）贏；inferDim 是關鍵 cross-engine 共變量（128→256 翻 3 指標）。tooling：fruc_metrics/decimate/compare_dump/oracle_pass/inject_regression/run_validate_round（gitignored，跑 .venv）。**seq-VMAF 已加**（RIFE@256 68 vs blend 42）。**NVOF 改走真實串流驗測成功**（取代 SW renderer 手術——判定那不是小修）：register win-builder + .226 host，throwaway client 串流 TIER=5 → log 證 NVOF execute + 餵 warp（chainBusy ~1.6ms 最快）。**6 引擎覆蓋：** Vulkan 家族 3 引擎完整（block-match/RIFE GT-quality + 全 3 真路徑 perf，NVOF 解鎖）；**D3D11 家族（Generic/NVOF/DirectML）此自動化 session 不可達**（client 硬選 VkFruc，需互動桌面）。**剩：** D3D11 家族（互動桌面）、L1 端到端 GT-quality、跨 build σ。|
-| **Active (verify, hw-blocked)** | **§FRUC-XPLAT** 非-NVIDIA RIFE 跨平台啟用 | **已 ship v1.5.249**（1b213e8f / ca05f64b / e4523449 / 7aa47d62）：非-NVOF 設備直起 RIFE@128 + 非-NVIDIA 自動啟用 native RIFE（vendor-gate 綁 hardware 0x10DE，避開 NV 的 device-lost）+ inferDim cap 128 + overlay 顯示真實補幀引擎名。AMD RADV live stream 已證 RIFE 真 engage（frucMode=1 / rifeNative=1 / T3 穩定）惟當時跑 inferDim=256（cap commit 前）。**剩：** inferDim=128 在 AMD 的經驗驗測（offline + 串流 + fps + 補幀數）卡在 **AMD GPU errno -13**（headless 筆電蓋著→logind seat-ACL 缺→amdgpu ACCEL_WORKING 失敗→llvmpipe）。決定性值已 deterministic+committed。**(B) 啟動瞬態不降階已修（§R2-ζ-3b，v1.5.249）：** extreme-floor 加 3s startup grace（只跳「即時 floor」，保留 `>=20 frame` 漸進 demote）→ 修啟動 decode 尖峰（如首 IDR ~481ms）誤觸 T3→T0、~12s 模糊。build OK；live .226 串流（NV_OF=0）確認**無回歸**（T3 全程穩、FRUC active、零 floor）；惟正向冷啟動尖峰未重現（暖機+idle 桌面 decodeMean 8ms<<門檻），grace 擋尖峰屬 code-evident，待冷啟動/AMD 實機正向驗。**(C) Windows AMD/Intel D3D11VA staging bug 仍未做** |
+| **Active (Phase 2.1 完成 / v1.5.249 61f8b0fd)** | **§FRUC-VALIDATE** FRUC 科學驗測方案（科學數據優先、體感降第二線）| drop-and-reconstruct vs GT 取代體感。**Phase 1 已 commit (4833c02d / v1.5.247)：** app 內 `fruc-offline` CLI harness（走真 renderFrame(AVFrame*) + §B-DUMP）+ vkfruc.cpp SW-dump null-timeline-sem crash 修。**Phase 2.1（2026-06-17，scripts/ 本機）強結論：** 結構化內容（make_shapes_pan 硬邊+平滑底剛性平移）+ 公平 NV12 控制（用引擎自己 dump 的 real 幀，修 measurement asymmetry）+ paired bootstrap CI + 驗過的 oracle（warp 正確性 ✓、光流改用閉式解因 Farneback 失效）+ gate 敏感度負對照下，**RIFE@256 在全部 4 標準指標（PSNR/SSIM/IE/LPIPS）+ temporal 一致性上統計顯著勝過 naive-blend，且優勢隨運動難度成長**（slow 36px→fast：PSNR +2.73→+4.08）。**誠實：** block-match-8 在 12-36px 全域運動誠實輸 blend（標準指標），只在 M3 edge-IE（獎勵 source-res 銳利邊）贏；inferDim 是關鍵 cross-engine 共變量（128→256 翻 3 指標）。tooling：fruc_metrics/decimate/compare_dump/oracle_pass/inject_regression/run_validate_round（gitignored，跑 .venv）。**seq-VMAF 已加**（RIFE@256 68 vs blend 42）。**NVOF 改走真實串流驗測成功**（取代 SW renderer 手術——判定那不是小修）：register win-builder 與 host，throwaway client 串流 TIER=5 → log 證 NVOF execute + 餵 warp（chainBusy ~1.6ms 最快）。**6 引擎覆蓋：** Vulkan 家族 3 引擎完整（block-match/RIFE GT-quality + 全 3 真路徑 perf，NVOF 解鎖）；**D3D11 家族（Generic/NVOF/DirectML）此自動化 session 不可達**（client 硬選 VkFruc，需互動桌面）。**剩：** D3D11 家族（互動桌面）、L1 端到端 GT-quality、跨 build σ。|
+| **Active (verify, hw-blocked)** | **§FRUC-XPLAT** 非-NVIDIA RIFE 跨平台啟用 | **已 ship v1.5.249**（1b213e8f / ca05f64b / e4523449 / 7aa47d62）：非-NVOF 設備直起 RIFE@128 + 非-NVIDIA 自動啟用 native RIFE（vendor-gate 綁 hardware 0x10DE，避開 NV 的 device-lost）+ inferDim cap 128 + overlay 顯示真實補幀引擎名。AMD RADV live stream 已證 RIFE 真 engage（frucMode=1 / rifeNative=1 / T3 穩定）惟當時跑 inferDim=256（cap commit 前）。**剩：** inferDim=128 在 AMD 的經驗驗測（offline + 串流 + fps + 補幀數）卡在 **AMD GPU errno -13**（headless 筆電蓋著→logind seat-ACL 缺→amdgpu ACCEL_WORKING 失敗→llvmpipe）。決定性值已 deterministic+committed。**(B) 啟動瞬態不降階已修（§R2-ζ-3b，v1.5.249）：** extreme-floor 加 3s startup grace（只跳「即時 floor」，保留 `>=20 frame` 漸進 demote）→ 修啟動 decode 尖峰（如首 IDR ~481ms）誤觸 T3→T0、~12s 模糊。build OK；live host 串流（NV_OF=0）確認**無回歸**（T3 全程穩、FRUC active、零 floor）；惟正向冷啟動尖峰未重現（暖機+idle 桌面 decodeMean 8ms<<門檻），grace 擋尖峰屬 code-evident，待冷啟動/AMD 實機正向驗。**(C) Windows AMD/Intel D3D11VA staging bug 仍未做** |
 | **Planned (designed, 未動工)** | **§FRUC-GENERIC** 通用 block-match 畫質改良 | plan-mode 計畫已成形：分階段 in-place 改 Vulkan block-match（1A 邊緣不退 crossfade→occlusion-gated 單向 warp／1B in-shader sub-pixel parabolic refine／1C bilinear→Catmull-Rom），每步用 §FRUC-VALIDATE 離線 GT harness 客觀量、贏過 naive blend 即停。根因已讀碼確認（warp 邊緣三層 fade 退回 crossfade＝在邊緣做 naive blend，是輸 blend 主因）。零新 dispatch、binding 不變、純 fp32 跨廠商 |
 | **Active (verify + polish)** | **§Q** MP-QUIC 多路徑網路聚合 | 主體與 Fix L–Q.5、ABR（v1.5.133～v1.5.265）都已 ship，完成史見 git log。**待做：** 壓力測試 1440p120。 |
 | **Active (shipped v1.5.258, 主線驗畢)** | **§Q-REGAIN** failover 後路徑自動回歸 | 已 ship，五輪 failover 回歸測試驗畢（`scripts\failover_regain_test.ps1`，不入 git）。**剩（不阻塞）：** 乙太瞬斷外因（switch/ARP 層，兩端事件檔無 link 事件）；VPN 路徑持續 loss 機理（原本懷疑 Tailscale MTU 1280 黑洞；2026-11-13 讀碼更正：QUIC socket 沒有要求不分片，client 用 IPv4 Tailscale 位址（100.64/10）時 >1280 B 的封包由本機分片送達、§K.9 的假釋會通過，不是黑洞；會黑洞的只有 client 用 IPv6（fd7a:）位址的路徑，那一種已改成一開始就不 boost（§K.9-TS6，還沒實機驗）。所以這裡的「持續 loss」要另找原因）；ghost-slot 現象（picoquicDeleted slot 的 socket 仍收視訊，§K.10 歸因失真）；server 端 set_path_status 翻轉 client 本地 path_is_backup 而 tracked cache 不知情（Pass 3 既有缺口） |
@@ -26,8 +26,8 @@
 | **Deferred (hw-bound)** | **§B Phase B** HEVC D3D11VA → Vulkan composite | Code 已 ship v1.4.184-185；阻塞：AMD 780M 測試機 HEVC D3D11VA 本身不可用。需換另一台 D3D11VA HEVC HW decode 可用的 AMD 機器驗 B7 import + B9 FRUC chain |
 | **Active (test pending)** | **§B-NVOF autotier** NVOF 成為 NV 最佳 tier | Code 已 ship v1.4.117-138；待使用者 PixArk 20+ 分鐘實測，看 NVOF-PROF drop% 是否接近 0%、chain_mean 是否穩定 < 2ms。若 OK → reapply early-kickoff + NVOF 列 NV best tier；若 drop% 高 → 需 Option E skip 機制 |
 | **Active (follow-up)** | **§R2 PASSIVE FRUC** ratio controller | v1.4.169-186 已 ship（T2→T0 跳降、display Hz=0 fallback 都已確認）。剩：進 2x 後 server recv ~180→~140 是否仍有（alignment gate 應已消除，待串流複查）|
-| **Active (verify)** | **§M.parity Android** wire/UX | v1.4.160 ship W1-W5+U6+U7。**Pixel 5 v1.5.202 實機驗 (2026-05-29)：** 串流 .226 桌面成功，codec 協商正常（c2.qti.avc/hevc.decoder.low_latency 選用）→ **W1 server-cap 交集邏輯確認 live**。`[VIPLE-PARITY]` 遮蔽 log 為條件式（僅當 server SCM 排除 client codec 時才印）；本次 Pixel5 codec ⊆ .226 caps 故未觸發＝正解（無需遮蔽）。剩 W2-W5/U6-U7 UX 流程主觀驗 |
-| **Active (行為決策待定)** | **§K.dd.select** 顯示器選擇 | **2026-09-18 已完成（→ git log）**：.226 重設 `output_name` + `dd_configuration_option = ensure_only_display`，實測 12.9s 乾淨重啟、**沒有重演 v1.5.200 的 35 分鐘卡死**（§K.dd.fallback 守衛有效），拓樸成功切到 VDD、`Display refresh rate [180Hz]`。同步修掉 `refresh_displays()` 「舊顯示器消失後不再重試 output_name」的 fall-through，並補上整條路徑的 `[VIPLE-DD] §K.dd.select` 診斷。**剩下的行為決策**：`validate_encoder()`（`video.cpp`）在指定的 `output_name` 映射不到時，目前只警告、仍拿預設顯示器做編碼器探測。要不要改成直接讓探測失敗？好處是不會拿錯螢幕的 HDR／多 GPU 能力當結果，風險是本來能串流的主機會變成「找不到編碼器」 |
+| **Active (verify)** | **§M.parity Android** wire/UX | v1.4.160 ship W1-W5+U6+U7。**Pixel 5 v1.5.202 實機驗 (2026-05-29)：** 串流 host 桌面成功，codec 協商正常（c2.qti.avc/hevc.decoder.low_latency 選用）→ **W1 server-cap 交集邏輯確認 live**。`[VIPLE-PARITY]` 遮蔽 log 為條件式（僅當 server SCM 排除 client codec 時才印）；本次 Pixel5 codec ⊆ host caps 故未觸發＝正解（無需遮蔽）。剩 W2-W5/U6-U7 UX 流程主觀驗 |
+| **Active (行為決策待定)** | **§K.dd.select** 顯示器選擇 | **2026-09-18 已完成（→ git log）**：host 重設 `output_name` + `dd_configuration_option = ensure_only_display`，實測 12.9s 乾淨重啟、**沒有重演 v1.5.200 的 35 分鐘卡死**（§K.dd.fallback 守衛有效），拓樸成功切到 VDD、`Display refresh rate [180Hz]`。同步修掉 `refresh_displays()` 「舊顯示器消失後不再重試 output_name」的 fall-through，並補上整條路徑的 `[VIPLE-DD] §K.dd.select` 診斷。**剩下的行為決策**：`validate_encoder()`（`video.cpp`）在指定的 `output_name` 映射不到時，目前只警告、仍拿預設顯示器做編碼器探測。要不要改成直接讓探測失敗？好處是不會拿錯螢幕的 HDR／多 GPU 能力當結果，風險是本來能串流的主機會變成「找不到編碼器」 |
 | **Active (P0)** | **§N.5.bug** Android 檔案傳輸 SSL 錯誤 | 待使用者在 Android 重現 + 拿 server log，確認錯誤在哪個階段送出。**2026-11-14 起診斷用的行是取樣**：`[VIPLE-VERIFY] OK` 每台 client、`[VIPLE-XFER] poll ENTER／EXIT` 每個來源位址，各自第一次＋每 10 分鐘一組 info；`[VIPLE-VERIFY] enter` 是不分 client 的取樣。預設等級下看得到「這台 client 的握手驗證通過、handler 有進來、有寫完」；要分辨「verify callback 根本沒被呼叫」或逐次比對，**重現前先把 host 的 `min_log_level` 設成 debug**。失敗路徑的行（DENY、401、200_cmd、EXCEPTION）沒變 |
 | **Active (verify)** | **§N.5** Android FileTransferClient runtime | 待實機在串流 session 跑 Send/Receive flow，確認 Pixel 5 Android quirks |
 | **Active (long-running)** | **§J.3.e.2.i.8 Phase 2.5** FRUC native source | 殘留小 race 等 J.5 整體切換時補完，不擋使用 |
@@ -39,10 +39,21 @@
 | **Medium** | **§LINUX-PORTABLE** 通用 Linux server 安裝包 | P0～P2 與托盤 dlopen、可攜自我更新（指定容器）已做。還沒做：§8.1 其餘映像、CachyOS／linux-builder 實機、P4、P5。見下方同名一節 |
 | **Low** | **§D** HelpLauncher URL | docs/ 已寫；等 doc site 立起來再換 URL |
 | **下一版** | **§RELEASE-NAMES** 發行檔名只留正規名 | 這一版（過渡）已讓更新程式同時認新舊名，並把兩個 Setup exe 與 Drivers zip 改成正規名。下一版要改的產生處與文件見下方同名一節，規則在 `docs/building.md` §3.1 |
+| **Active** | **§PALVR-DIRECT** 帕魯直接提交 | 第 0、1 期已在 host 用探針實測通過（2.0.341，條碼零不一致、90 fps）。通過條件與第 2、3 期檔案見下方同名一節，設計在 `docs/specs/palvr_direct_submit.md` |
 
 ---
 
 ## 各章節待辦補充
+
+### §PALVR-DIRECT 帕魯直接提交（2026-11-29）
+
+設計與「實作狀態」在 `docs/specs/palvr_direct_submit.md`。第 0、1 期在 2.0.341 由探針實測通過，2D 與 SteamVR 場次回歸正常。
+
+- [x] 第 0 期：`palvr_abi.h`、條碼格式、seqlock 單元測試（`test_palvr_abi` 3 項、`test_vr_shortcuts` 13 項以 MSVC 獨立編譯跑過）
+- [x] 第 1 期：Windows bridge、`display_palvr_t`、`captureSource=2` 工廠與編碼分支、捷徑 `direct`、姿態寫入共享記憶體、`vr_dev_palvr_barcode`、探針 `Sunshine/tools/palvr_probe/build.cmd`。自測看 server log 的 `[VIPLE-PALVR] barcode gen=`，`pass=1` 要 `streak>=3000` 且 `mismatch=lost=invalid=timeout=0`。每個 generation 各自統計；還沒有姿態的幀是 `POSE_NONE`，不計入不一致、不送去重投影
+- [ ] 第 2 期：`vr_orchestrator.cpp` 跳過 SteamVR；`vr_mv_bridge_win.cpp` 與 `stream.cpp` 的手把 PID 改認 palvr；`vr_mv_pair.cpp`／`vr_mv_ipc_abi.h` 的幀序號旗標（ABI 2，描述符仍 128 byte）；合成 yaw
+- [ ] 第 3 期：帕魯元件、HUD 烤進並排、戴上時看 Xbox 震動
+- [ ] 第 4 期（不擋）：HUD 平面、等幀、Linux memfd／eventfd／dma-buf
 
 ### §RELEASE-NAMES 下一版只留正規發行檔名
 
@@ -59,15 +70,11 @@
 
 設計見 `docs/linux_portable_server.md`。目標：一份 `-linux-x64.tar.zst`（自帶函式庫、glibc ≥ 2.35）加 `install.sh`。
 範圍：主流桌面（Ubuntu／Mint／Pop!_OS／Debian／Fedora／openSUSE／Arch），以及玩 Steam 效果好的（SteamOS 3、Bazzite、CachyOS、Nobara）。
-勾選表示這個清單上的實作項目已落地，並且 P1／P3 報告裡寫的容器有跑過。設計 §9 的完成條件比較嚴（§8.1 全矩陣、實機串流），那些還沒達到，所以 P4／P5 與實機仍未勾。
+P0～P3 已完成並提交（2026-11-29，`39204f02`「通用 Linux server 安裝包」）。基準是 Ubuntu 22.04（glibc 最高 2.35）。設計 §9 的完成條件還沒達到（§8.1 全矩陣、實機串流）。
 
-- [x] **P0 探路**：在 Ubuntu 22.04 容器（gcc-14，靜態 libstdc++）建 server；列出靜態連結做不到的函式庫；決定用 22.04 還是 AlmaLinux 9；寫 `scripts/linux/check-portable-deps.sh`（NEEDED 允許清單＋GLIBC 符號 ≤ 2.35）。基準是 Ubuntu 22.04。產物通過 `check-portable-deps.sh`，GLIBC 最高 2.35（見 P1 報告）。
-- [x] **P1 建置**：`SUNSHINE_BUILD_PORTABLE`；資源路徑改依執行檔推算；托盤與通知改 dlopen；CA 憑證路徑依發行版探測（self_update、logdrop 共用）；boost.locale 不連 ICU；`scripts/cachy_ctr/` 加 `build portable`。托盤 dlopen 在 2026-11-29 補上（見 P3 報告 A）。P1 容器矩陣沒有涵蓋 §8.1 的全部映像。
-- [x] **P2 install.sh**：系統模式、使用者模式、不可變系統（Bazzite `/var/opt`、SteamOS `~/.local/opt`）、`--check`、`--uninstall`、從 `.deb` 遷移；setcap 加在實體檔案上（有 file capability 時 `$ORIGIN` 會被忽略，所以相依要靜態連結）。P1 已在 ubuntu 22.04／24.04、debian 12、fedora、arch、openSUSE Tumbleweed 跑過安裝與移除；debian 11 依預期拒絕。CachyOS 實機串流還沒做。
-- [x] **P3 自我更新**：`asset_name()` 依安裝方式分流；helper 加可攜模式（驗 MANIFEST → 搬檔 → setcap → 切 `current`，失敗回滾）；polkit 維持 auth_admin、不加 NOPASSWD。2026-11-29 容器已測：ubuntu:22.04（系統模式與 `~/.local/opt` 使用者模式）、fedora:latest、archlinux:latest，以及 ubuntu:26.04 的舊 .deb 2.0.285 → 新 .deb 2.0.318。§8.1 其餘映像與兩台實機還沒升過。
 - [ ] **P4 發佈整合**：`.deb` 改成包同一份目錄的薄殼（舊版 server 只認 .deb，不能拿掉）；更新 CLAUDE.md 必備 asset 表、`docs/building.md`、README；`update_e2e.sh` 的 `test_linux_server` 改跑容器矩陣，並保留「舊 .deb → 新 .deb」一項。
-- [ ] **P5 實機**：CachyOS（NVIDIA、KDE）、linux-builder（AMD、GNOME、無螢幕 KMS）串流 REMNANT；SteamOS／Bazzite 實機要先跟使用者確認怎麼安排（另外開機、VM 只能驗安裝）。
-- [ ] 相關：Linux client AppImage 也是 glibc 2.43，P0 定好基準後另外改到同一個容器。
+- [ ] **P5 實機**：CachyOS（NVIDIA、KDE）、linux-builder（AMD、GNOME、無螢幕 KMS）串流 REMNANT；SteamOS／Bazzite 實機要先跟使用者確認怎麼安排（另外開機、VM 只能驗安裝）。狀態：卡在實機與使用者排程，容器安裝不能代替。
+- [ ] 相關：Linux client AppImage 仍是 glibc 2.43。P0 基準已定（Ubuntu 22.04），這項還沒改到同一個容器。 Linux x64 的 release 建置從 2026-11-03 起在 CachyOS 的 Ubuntu 26.04 容器，不要再指回舊的建置機。
 
 ### §PERF-R3 待量測（會改時序或輸出，要實機量過才改；依預期效益排序）
 
@@ -75,7 +82,7 @@
   XR session 狀態接 `setXrSessionState`（先確認 Frame 取下時的狀態變化）；全景影片 500 µs 輪詢改等 semaphore。
 - **桌面 client**：串流全程 1 ms 系統計時器改成只給 Pacer／解碼用高精度計時器（節拍抖動、整機功耗）；解碼執行緒 100 µs 輪詢；
   D3D11 在 NVIDIA／AMD 每幀多拷一張解碼紋理（加 fence 後直接綁解碼 SRV）；GenericFRUC 靜態畫面跳過 ME。
-- **server**：畫面靜止仍照幀率重編（`minimum_fps_target`）；游標混色兩次整幀複製；`/serverinfo` 每次列舉網卡（約 15 ms，改快取＋變更通知）；
+- **server**：畫面靜止仍照幀率重編（`minimum_fps_target`）；
   有 QUIC session 時的 1 ms 輪詢（音訊沒有 wake）；Linux 擷取改事件喚醒。
 - **server §NVENC-SPLIT**（實驗鍵 `nvenc_split_encode`，預設 disabled；2.0.289 已在 host 5060 Ti（1 顆 NVENC）驗過：預設路徑三種 codec 正常、`two` 在 HEVC／AV1 套用＋失敗退回）：
   剩在 2 顆 NVENC 的卡（如 5070 Ti）上量 `[VIPLE-VR-LAT10]` enc 與 presentToFirstPkt（對照組用 `native_off` 分開 API 13.0 本身的影響）。
@@ -90,26 +97,14 @@
   CachyOS 守護記錄擋住 PowerDevil 的 inhibitor。**待驗**：三台第一次自然睡眠的 log（`sleep:`／`resume:`）。
   頭盔 11-25 晚的追蹤斷續＝Wi-Fi 睡眠實驗後沒重開機，重開後恢復；**待配戴**再玩一場確認。
 - **喚醒 App 1.1**：醒著／睡著多久、自動補送、全部喚醒、桌面捷徑、快速設定方塊；中繼背景監看。**待做**：裝到 Pixel 9。
-- **todo 的純程式項目**：§LOGDROP-ASYNC（見上方 §LOGDROP）；§ENC-KBPS（AVCodec／PyroWave 回報 `enc=`，非 NVENC 場次建立時重設 `abr_signals`）；
-  §UPDATE-NOFILE（Windows client 更新的提權腳本改用 `-EncodedCommand`，不落地到 %TEMP%；解壓暫存與 zip 副本改放安裝目錄，對副本驗雜湊）。
-  更新腳本已在開發機用假安裝目錄跑過（雜湊對／錯兩種）。**待驗**：真的走一次 client 更新（含 UAC）。
-  核對後不成立：relay log 印出 rikey（`main.cpp` 的 log 出口已遮）、§CTRL-REGAIN 重連後沒重設計時（`ControlStream.c` 已重設）。
-- **使用者 log 分析（11-25 晚～11-26 早，VITURE＋5070 Ti 那組 9 場；報告 `temp/logdrop_1126/out_go.md`，opencode deepseek）**：
-  VR 主線乾淨（loss 0、延遲 p50 12～13 ms）。已修：Android 音訊積壓每包一行 log 改 10 秒彙總、新安裝不再開不存在的舊資料庫（三段 SQLite 堆疊）。
-  2.0.289 已修（host 驗過 VR 144 fps、熱點 0.5 s、停服務 0.8 s；Android 已建）：Beast 3D 倒數重試、driver 開場心跳寬限、`expected=<none>` 降級、
-  driver 轉印 log 改用 `(`、logdrop 只上傳本次執行那一段＋檔頭、code 16 文案。Beast 倒數要朋友實機確認。
-  「8.3 Mbps 被 cut-trend 砍」那場其實是 VR 之後接著開的 BeamNG 2D（1280x720 預設 10 Mbps 扣 FEC／音訊＝8308），不是 VR。
-  據此修了兩項（2.0.290；單元測試 test_abr_congestion 54 項過）：§ABR-TREND-FLOOR（趨勢過載但膨脹量 < max(6 ms, 抖動) 只暫停回升、
-  不降碼；congestion_t 只用在 2D）、§ABR-DESK-TOPOFF（2D 回升最後一階不到 10% 時 target 頂到上限仍直接套用，不再停在 95%）。
-  11-26 D2-1 回歸（2.0.295）：上行 600 ms 注入拿掉後 30.5 s 回到 80%、壅塞 29.5 s 解除，與 v263 基準 29.5 s 相同（判 INVALID 只因
-  注入前本底丟幀；前一場 FAIL 是熱點連線卡 249 ms 的真丟包再砍一次，非碼率邏輯）。頭盔 Wi-Fi 那時 ping 丟 10%＋ath12k 錯誤，重開機後恢復。
+- **todo 的純程式項目**：§LOGDROP-ASYNC、§ENC-KBPS（`video.cpp` 對 AVCodec／PyroWave 也 `abr_signals::reset`）、§UPDATE-NOFILE（`updater.cpp` 的 `-EncodedCommand`，不落地）都已做並提交（`4902afb6`）。**待驗**：真的走一次 client 更新（含 UAC）。卡在要有人在機器上按更新。
+- **使用者 log 分析（11-25 晚～11-26 早那 9 場）**：已修並提交（2.0.289、2.0.290；D2-1 回歸通過，見 git `869b4852`、`ce0fc6cb`）。**待驗**：Beast 3D 倒數要朋友實機確認。卡在眼鏡在別人那邊。
 - **§PERF-R3-B23 DDA 游標只存還原底下那一塊（2.0.295）**：有游標要畫時新畫面只整張複製一次到影像池、畫之前存游標底下的小塊，只有游標動時貼回舊位置再畫新位置（grok 實作、我審過）。開發機 server＋頭盔 2D 無人場次、程式畫圓移動游標 30 秒：`[VIPLE-CURSOR-COPY] frames=600 small=600 full=0` 連續 7 段、沒有錯誤。**待驗**：目視（殘影、I 形游標、螢幕邊緣、旋轉、HDR）。
-- **§PERF-R3-NETIF `/serverinfo` 網卡列舉快取（2.0.295）**：變更通知作廢＋30 秒上限。實測開發機 p50 3.4 ms，與 host 改前基準相同，審查估的約 15 ms 在這條路徑上不成立；保留（不傷），效益未證實。
-- **§VR-GAME-MV 遊戲動態向量補幀**：設計 `docs/specs/vr_game_motion_vectors.md`；外掛 `Sunshine/tools/uevr_mv_plugin/`（UEVR＋D3D12 版 `plugin_main.cpp`、原生 VR＋D3D11 版 `native_d3d11_main.cpp`→`version.dll`）。已完成到 M-MV3（深度選前景）、§SYNTH-FOV-FOLD（注視點交界摺痕）、§VR-GAMEMV-HOLD（重送幀續推）、原生 D3D11（ACC）——細節在 git log。驗過：Palworld（UEVR）與 ACC（原生 VR，主選單與開場）無人場次；`check_mv8.py` 方向與跨眼。**還沒做**：(1) 配戴體感——ACC 賽道上（座艙靜止＋外景高速）沒驗，VR 選單不在桌面鏡像上、無人操作進不了賽道；(2) 分塊版（renderTilesSynth）的續推；(3) 位移場隨重送幀的頭部轉動修正（現在靠累積 7° 門檻）；(4) §8.4 頭部平移視差（相機位移重建，近景每幀 10～40 px 殘差的來源）；(5) F6 HUD 保護在平坦大面積把靜止吻合區歸零（像方框，最近兩場沒重現）；(6) 續推時深色物體邊緣偶有碎點；(7) 原生外掛怎麼隨 server 安裝到遊戲目錄（現在手動放）、進出賽道重建 DLSS handle 的過渡、log 有幾行中文要改英文；(8) UEVR 版外掛的握手被拒重試仍是 30 秒（原生版已改 3 秒）；(9) server 收尾時 `sockErr=20` 未查；(10) 外掛讀回一律要用自己的 device——UEVR 版是 D3D12 沒有這個問題，若再做其他後端照原生版的做法（背景執行緒碰遊戲的 context 會讓遊戲在驅動裡當掉）。工具（本機、不入 git）：`scripts/vr/mv_ab_run.sh`、`acc_mv_run.sh`、`burst_video.py`、`burst_hold_check.py`、`ngx_probe/`。
-- **§VR-UNIFY 頭盔介面融合（2026-11-28）**：頭盔不再選模式，一份清單；server `/applist` 的 `<VrKind>only|optional`（商店分類 54＝VR Only）。頭盔上無人驗過（`scripts/vr/shell_run.sh`）：沒有模式對話框、融合清單、Video 磚（第二格、同 Desktop 的封面樣式）、點 optional 遊戲的選項對話框→「在 VR 中遊玩」走完整 VR 流程、Desktop 開虛擬螢幕、上傳同意對話框（VR 介面原本從不詢問）。**還沒做**：使用者配戴確認；hi／hu／it／ja／ko 五個語系的新字串（agy sonnet 額度用完，每語系 21 句）；接續別人開的 optional 遊戲時分不出是 VR 還是虛擬螢幕（會再問一次）；第一次清單商店分類還沒查到時 only 先當 optional；虛擬螢幕子行程失敗的訊息仍寫「VR 串流因錯誤而結束」；開發機離屏測試腳本的 `key:` 指令按不到對話框的預設按鈕（改用 click）。
-- **§VR-LAUNCH-HOOK／平面遊戲靠注入器變 VR（2026-11-28；Palworld＋UEVR）**：`vr_launch_hooks = <appid>|exe:<執行檔>[+秒]|<指令>`（程序一出現就執行注入器；純秒數的寫法保留但不建議）、`vr_shortcuts` 的 pad 新增 `touch`（這一場手把以 Oculus Touch 型別出現——UEVR、REFramework 這類注入器的綁定清單沒有 Steam Frame 手把，按鍵完全進不去；型別不同時重啟 SteamVR）、場次期間關掉 `dashboard.autoShowGameTheater`（Steam 的桌面遊戲劇院會和注入後的 VR 畫面輪流送給合成器＝中間一塊平面畫面交替閃爍，host 也因此九成畫面來不及）、場次結束先關被注入的遊戲（否則 HMD 進 standby 的瞬間遊戲當掉，Unreal 當機視窗留在主機上擋住下一次啟動）。**還沒做**：網頁設定介面（目前只能改 sunshine.conf）；注入器本身的視窗（UEVRInjector）場次結束後沒有關；以 Touch 出現時握持位置修正用的是 Touch 的 11 cm、外觀卻是 Frame 的模型（差約 1 cm 與 2.8°，見 `temp/agents/uevr_frame_report.md`）；client 斷線到遊戲被關掉之間有約 56 秒（等接回）；UEVR 版向量外掛的握手重試還是 30 秒；使用者配戴確認手感與選單操作。
-- **§LOGDROP（2026-11-28，v2.0.336）**：收件端加 `op=delete`（丟垃圾桶）、list 的 `total`／`before`／`code`、`purgeOld()` 保存期限、異常報告分開計配額；三個上傳端：異常報告不受間隔與每日上限、失敗進 `logdrop_spool` 補送（10 分鐘內第 4 份起的異常報告改排隊）；摘要修正（`@60160`、client 的 loss 改算影像丟幀）；VR build id 比對不看 dirty。**還沒做**：使用者要在 Apps Script 部署新版本（刪除、新配額才生效）；頭盔上傳的端到端驗測（同意對話框、串流結束、VR 介面子行程、異常結束、連續異常、斷網補送）；單元測試 `test_logdrop.cpp`／`test_vr_kind.cpp` 沒跑過；Qt 的 spool 放在 log 目錄（Windows 是暫存目錄）；**串流編號**——client 發起串流時產生隨機編號隨啟動請求送給 server，兩端寫進 log 與報告檔頭，分析工具據此把兩端配成一場（使用者 11-28 定案，取代「server 代收代傳」的構想）；分析工具（`scripts/logdrop/`，本機）要補：開場被截掉的 client 報告、INPUT-STALL 堆疊行折疊。外部報告看到待查：遠端 VR 的動顯延遲 105～125 ms、少量隨機丟包就把碼率砍到四分之一、`[VIPLE-VR-CLK]` 偏移 13 小時的警告是否人人都有。
-- **Linux VR 後端第二版規格** `docs/specs/linux_vr_backend_v2.md`（agy 依審查 18 項改寫；11-26 使用者決定：每眼 1920、P0 探針由開發機 SSH 跑、P1 先單路 SBS、VR 獨立音訊 sink）。下一步：P0 探針 `vk_dualgpu_probe`／`v4l2_dual_decode_bench`。
+- **§VR-GAME-MV 遊戲動態向量補幀**：設計 `docs/specs/vr_game_motion_vectors.md`；外掛 `Sunshine/tools/uevr_mv_plugin/`（UEVR＋D3D12 版 `plugin_main.cpp`、原生 VR＋D3D11 版 `native_d3d11_main.cpp`→`version.dll`）。已完成到 M-MV3（深度選前景）、§SYNTH-FOV-FOLD（注視點交界摺痕）、§VR-GAMEMV-HOLD（重送幀續推）、原生 D3D11（ACC）——細節在 git log。驗過：Palworld（UEVR）與 ACC（原生 VR，主選單與開場）無人場次；`check_mv8.py` 方向與跨眼。**還沒做**：(1) 配戴體感——ACC 賽道上（座艙靜止＋外景高速）沒驗，VR 選單不在桌面鏡像上、無人操作進不了賽道；(2) 分塊版（renderTilesSynth）的續推；(3) 位移場隨重送幀的頭部轉動修正（現在靠累積 7° 門檻）；(4) §8.4 頭部平移視差（相機位移重建，近景每幀 10～40 px 殘差的來源）；(5) F6 HUD 保護在平坦大面積把靜止吻合區歸零（像方框，最近兩場沒重現）；(6) 續推時深色物體邊緣偶有碎點；(7) 原生外掛怎麼隨 server 安裝到遊戲目錄（現在手動放）、進出賽道重建 DLSS handle 的過渡、log 有幾行中文要改英文；(8) server 收尾時 `sockErr=20` 未查；(9) 外掛讀回一律要用自己的 device——D3D11 原生版已改成自己的 device（背景執行緒碰遊戲的 context 會讓遊戲在驅動裡當掉）。帕魯改走直接提交後不再需要：UEVR 版外掛的握手重試 30 秒。D3D12 代理 `native_d3d12_main.cpp` 的 IDENTITY 被拒仍等 30 秒（`kIpcBackoffLongMs`）；D3D11 原生版的 IDENTITY 已改 3 秒。工具（本機、不入 git）：`scripts/vr/mv_ab_run.sh`、`acc_mv_run.sh`、`burst_video.py`、`burst_hold_check.py`、`ngx_probe/`。
+- **§VR-UNIFY 頭盔介面融合（2026-11-28）**：頭盔不再選模式，一份清單；server `/applist` 的 `<VrKind>only|optional`（商店分類 54＝VR Only）。頭盔上無人驗過（`scripts/vr/shell_run.sh`）：沒有模式對話框、融合清單、Video 磚（第二格、同 Desktop 的封面樣式）、點 optional 遊戲的選項對話框→「在 VR 中遊玩」走完整 VR 流程、Desktop 開虛擬螢幕、上傳同意對話框（VR 介面原本從不詢問）。**還沒做**：使用者配戴確認；hi／hu／it／ja／ko 五個語系的新字串仍是 unfinished（每語系約 21 句；翻譯額度用完，要另找人或手翻）；接續別人開的 optional 遊戲時分不出是 VR 還是虛擬螢幕（會再問一次）；第一次清單商店分類還沒查到時 only 先當 optional；虛擬螢幕子行程失敗的訊息仍寫「VR 串流因錯誤而結束」；開發機離屏測試腳本的 `key:` 指令按不到對話框的預設按鈕（改用 click）。
+- **§VR-LAUNCH-HOOK／平面遊戲靠注入器變 VR（2026-11-28；REFramework 這類注入器，帕魯已不走這條）**：`vr_launch_hooks = <appid>|exe:<執行檔>[+秒]|<指令>`（程序一出現就執行注入器；純秒數的寫法保留但不建議）、`vr_shortcuts` 的 pad 新增 `touch`（這一場手把以 Oculus Touch 型別出現——REFramework 這類注入器的綁定清單沒有 Steam Frame 手把，按鍵完全進不去；型別不同時重啟 SteamVR）、場次期間關掉 `dashboard.autoShowGameTheater`（Steam 的桌面遊戲劇院會和注入後的 VR 畫面輪流送給合成器＝中間一塊平面畫面交替閃爍，host 也因此九成畫面來不及）、場次結束先關被注入的遊戲（否則 HMD 進 standby 的瞬間遊戲當掉，Unreal 當機視窗留在主機上擋住下一次啟動）。網頁設定的 VR 頁可以填 `vr_launch_hooks`，`vr_shortcuts` 的說明也包含 `touch`（兩項仍可寫在 sunshine.conf）。**還沒做**：以 Touch 出現時握持位置修正用的是 Touch 的 11 cm、外觀卻是 Frame 的模型（差約 1 cm 與 2.8°，見 `temp/agents/uevr_frame_report.md`）；client 斷線到遊戲被關掉之間有約 56 秒（等接回）；使用者配戴確認手感與選單操作。帕魯改走直接提交後不再需要：注入器視窗場次結束後沒關、UEVR 版向量外掛握手重試 30 秒。
+- **§LOGDROP（2026-11-28，v2.0.336）**：收件端加 `op=delete`（丟垃圾桶）、list 的 `total`／`before`／`code`、`purgeOld()` 保存期限、異常報告分開計配額；三個上傳端：異常報告不受間隔與每日上限、失敗進 `logdrop_spool` 補送（10 分鐘內第 4 份起的異常報告改排隊）；摘要修正（`@60160`、client 的 loss 改算影像丟幀）；VR build id 比對不看 dirty。**還沒做**：使用者要在 Apps Script 部署新版本（刪除、新配額才生效）；頭盔上傳的端到端驗測（同意對話框、串流結束、VR 介面子行程、異常結束、連續異常、斷網補送）；單元測試 `test_logdrop.cpp`／`test_vr_kind.cpp` 沒跑過；Qt 的 spool 放在 log 目錄（Windows 是暫存目錄）；分析工具（`scripts/logdrop/`，本機）要補：開場被截掉的 client 報告、INPUT-STALL 堆疊行折疊。串流編號已提交（`f7bc5c56`，log 有 `[VIPLE-STREAM-ID]`）。外部報告看到待查：遠端 VR 的動顯延遲 105～125 ms、少量隨機丟包就把碼率砍到四分之一、`[VIPLE-VR-CLK]` 偏移 13 小時的警告是否人人都有。
+- **Linux VR 後端第二版規格** `docs/specs/linux_vr_backend_v2.md`（依審查 18 項改寫；11-26 使用者決定：每眼 1920、P1 先單路並排、VR 獨立音訊 sink）。P0 雙卡探針已通過（capture-replay、external memory、NVENC，一卡一眼各自編碼）。**下一步**：P1，server 端 Linux VR 後端把單路並排送到頭盔。狀態：卡在要改 server，還沒有人接。
 - **§PAIR-BG Android 配對中切到別的 App 就失敗（2.0.293）**：使用者手機開 Chrome 遠端桌面去電腦輸入 PIN →
   PcView.onStop 關掉 PIN 對話框、行程被凍結 → server 回的憑證收不到（server log 停在 `getservercert`、沒有 `clientchallenge`）。
   改：配對期間掛 shortService 前景服務（通知顯示 PIN）、回前景時重新顯示 PIN、通知授權後重送、getservercert 讀取逾時 170 s
@@ -122,14 +117,11 @@
   （審查時改成只在 VISIBLE／FOCUSED 判、門檻 5 秒，免得拿下頭盔待機就斷線）；2B／5A 上傳雙槽＋VR 介面只上傳變動列
   （`[VIPLE-XR-SHELLUP]`）。無人場次 v290a：144 fps 全收、FOCUSED、看門狗與 build id 都沒誤報。**待驗**：VR 介面增量上傳
   （`scripts/vr/shell_run.sh`，那時 host 主控台有人在用沒跑）、配戴時拿下頭盔 >10 秒再戴回串流不斷。
-- **Palworld VR（repo 外的 mod 專案）**：UEVR 的交替幀在 Palworld 上右眼全黑（AFW、官方版、OpenXR／OpenVR 都一樣）→ AFW 不可用；
-  Native Stereo 正常。VR 每幀 11～14 ms、CPU／GPU 都沒滿（串行等姿態）→ 手動半速（基準 72 Hz）只剩 48 Hz 且不均，全速自然 72～74 Hz；
-  UEVR `VR_SynchronizationMode=0` 讓 p99 17.6→12.8 ms。**§VR-SYNTH-AUTO（待做）**：補幀寫死只在手動半速時開
-  （`session.cpp` `xo.pcvrSynth = … && vrHalfRate && …`），但遊戲跟不上時 host 全速模式自然變成每 2 格一張（Palworld 實測頭盔穩定
+- **帕魯改走直接提交後不再需要**：UEVR／AFW 的交替幀、半速基準與同步模式那些量測。遊戲動態向量的設計與接線已提交（見上面 §VR-GAME-MV）。一卡一眼見上面的 Linux VR 後端，P0 已過。
+- **§VR-SYNTH-AUTO（待做，一般 VR 的 SteamVR 擷取路徑；不是 §PALVR-DIRECT 的固定兩倍補幀）**：補幀寫死只在手動半速時開
+  （`session.cpp` `xo.pcvrSynth = … && vrHalfRate && …`），但遊戲跟不上時 host 全速模式自然變成每 2 格一張（帕魯舊路徑實測頭盔穩定
   720 新／720 重複每 10 s），這時只是重複顯示 → 改成「新影像穩定在顯示率一半（host cadence divisor 2 或 rate div 2）」時自動開補幀；
-  同一場 MTP p50 約 60 ms、p95 約 115 ms（正常全速約 40），原因待查（host 自然降半時的 latch／預測時間）。**下一步**：遊戲動態向量（攔 DLSS／FSR 3.1／XeSS 的輸入）送頭盔補幀，設計稿待寫；
-  一卡一眼見下方 Linux VR 後端第二版規格。
-- **§PERF-R3 第三輪效能／功耗審查**：grok 四份報告（server、桌面 client、Android、頭盔 VR）逐項核實：不改行為的已改進 2.0.286（各處標 `§PERF-R3`）；會改時序的列在下一節待量測。
+  同一場 MTP p50 約 60 ms、p95 約 115 ms（正常全速約 40），原因待查（host 自然降半時的 latch／預測時間）。狀態：還沒做。那組數字是舊路徑，不要拿去當直接提交的基準。
 
 ### §QUEST Meta Quest 原生 OpenXR client（2026-11-24 開工；**OpenXR 那一端沒有實機、從未執行**）
 
@@ -161,10 +153,9 @@
 
 ### 2026-11-21 上午：外部模型細部審查與修正（2.0.263；11-22 回歸框架已驗大部分，見「2026-11-22 凌晨」一節）
 
-審查由 agy（Neon）、grok、opencode 做，修正由 grok 做，逐項看過 diff；報告在本機 `temp/review_1121/`。Windows 兩件與頭盔版建得過，
-單元測試 41＋81 項（含新增 2 項）全過，client `--help` 兩次 rc=0。**下列都要等 host 可以用才驗得到實際行為**：
+審查由多個外部模型做，修正逐項看過 diff；報告在本機 `temp/review_1121/`。Windows 兩件與頭盔版建得過，
+單元測試 41＋81 項（含新增 2 項）全過，client `--help` 兩次 rc=0。11-22 回歸已驗過的（開場 IDR 同一毫秒送出、只帶解析度或幀率時手動碼率不變、回歸框架真的跑過場次）已從這裡刪掉。**下面仍要等 host 或配戴才驗得到**：
 
-- 2D 的 IDR 閘門：開場那張與這個 encoder 的第一個請求不看壅塞提示的長間隔（原本最多延後 4.5 秒）。驗：log `(first, gate bypassed)`。
 - 平面補包拒補加上新鮮度（等級超過 2 秒沒更新就不拒補）。
 - VR 補包量判定：判定「跟碼率無關」時另外記住當下的量（不受 10% 上限限制），平常補包量 13% 以上的線路放行才真的有效。
 - 熱點 host 端：世代號在排程當下取得並一路傳進查詢／連線；看門狗三處重啟網卡前確認仍是同一輪；場次結束時取消還沒啟動看門狗的連線；
@@ -175,11 +166,9 @@
   **待判斷**：可靠的熱點訊息在控制連線送不出去時會改走不保證送達的 QUIC datagram（審查第 6 項，grok 核對後認為成立；牽涉所有可靠 VR 訊息，
   要另外設計），以及 server 端 `session->hotspot` 由兩條執行緒寫、沒有鎖。
 - 頭盔輸入：用 ✕ 關掉鍵盤後再點同一個欄位會重開；失焦回來與離開手把模式的第一格不把壓著的扳機當成新按下（切手照常算點擊）。
-- 命令列只帶 `--resolution`／`--fps` 時不再把手動設的碼率換成預設值；4:4:4＋補幀偏好開著時 XR 桌面的自動更新率照常套用。
-- Linux 更新 helper：複製安裝檔不跟隨符號連結、版本字串先驗語法、降版判斷改成不合法也拒絕；Windows 下載更新也限制只走 https。
+- Linux 更新 helper：複製安裝檔不跟隨符號連結、版本字串先驗語法、降版判斷改成不合法也拒絕；Windows 下載更新也限制只走 https。狀態：程式已提交，實際走一次更新要在 Linux 主機輸入密碼，等使用者。
 - 偵錯建置下讀子連線名稱不再對共享字串做 strlen（Q／A 兩份同步）。
-- 回歸測試框架 `scripts/regress/`：host 檢查併入共用的 `scripts/lib/host_guard.sh`（閒置 15 分鐘現在真的生效、沒人登入或鎖定畫面也中止）；
-  `--dry-run` 改成完全唯讀；還原、判定、結束碼等 15 項問題已修。`--dry-run`（只含開發機當 server 的 H-2、H-3）跑過一次 rc=0；**真的跑場次還沒有過**。
+
 
 ### 2026-11-20 深夜：瘦身第一期、Linux 更新加固、審查收尾（2.0.261，**未經無人驗證**）
 
@@ -188,18 +177,15 @@
   Linux 與頭盔不內附 `flownet.bin`、web UI 建置前清空輸出：**沒建過**（下次 CachyOS 建 client 時看 `[VIPLE-SIZE]`）。瘦身其餘六項等使用者決定。
 - Linux 更新 helper 短期加固（`security_linux_self_update.md`）：CachyOS 容器建得過、.deb 裡的 helper 與內嵌腳本逐位元組相同。**沒驗**：實際走一次更新
   （對話框文字、降版被拒、暫存目錄清空、`--force` 同版重裝）——要在 CachyOS 輸入密碼，等使用者。拒絕降版的代價：開發版比正式版新時 `--force` 會被拒。
-- 頭盔銳化改用兩次 `textureGather`（逐位元相同、不支援時退回），新增 dev 參數 `--vr-sharpen on|offset|off`。**沒驗**：Turnip 上 gather 是否正常、
-  on 與 offset 傾印是否逐位元相同（要 VR 場次＝要 host）。
-- v2.0.260 審查（`review_ed47f9be.md`）的兩個低嚴重度問題已修；Android 相容性審查沒有問題（APK 2.0.260 建得過）；翻譯補一句；技術文件補今天的功能。
-- 測試腳本：`scripts/lib/host_guard.sh`／`HostGuard.ps1`（host 有人在用就 exit 9）套到約 55 支腳本；回歸測試框架在 `scripts/regress/`（28 案例，**一次都沒跑過**，
-  第一次用 `--dry-run`；它的本地版守衛要併到共用版）。頭盔 `/tmp` 與 host 上的舊注入腳本要重新複製。
+- 頭盔銳化改用兩次 `textureGather`（逐位元相同、不支援時退回），新增 dev 參數 `--vr-sharpen on|offset|off`。Turnip 上 gather 已在 11-22 桌球場次確認在用（144 fps、零漏幀）。**還沒做**：on 與 offset 傾印是否逐位元相同（要 VR 場次＝要 host）。
+- 頭盔 `/tmp` 與 host 上的舊注入腳本要不要重拷，11-20 的備忘沒有後文。下次無人場次前核對。回歸框架已在 11-22 跑過真場次。
 
 ### 2026-11-20 一整天（2.0.245～2.0.260，已提交；host 的 server 已是 2.0.260）：彙整
 
 今天 10 個 commit（`git log --oneline ddcde13b..ed47f9be`）：§IDR-FAST、§P2 第 1／2 期、§HOTSPOT-ADAPT 第 1／3 步、§FLAT-REPAIR、
 頭盔鍵盤 Caps／數字鍵盤、§VR-QP-ROOM、§VR-SHARPEN，接著三輪審查修正（2.0.258／259／260）。審查全文在本機
 `temp/specs/2026-11-20/review_1120.json`、`review_1120_r2.json`、`review_1120_r3.json`，設計文件在同目錄。2.0.260 只過了單元測試
-（80＋37＋6＋13）、三端建置與 Windows `--help` 冷熱各一次，**實機無人驗證還沒做**。下面只列還成立的事項；已修掉或被後面取代的都刪了。
+（80＋37＋6＋13）、三端建置與 Windows `--help` 冷熱各一次。2D 注入丟包那項已由 11-22 回歸驗過，從下面刪掉。其餘實機項還沒跑。下面只列還成立的事項。
 
 現行規則速記（後面各項以此為準）：
 - §IDR-FAST（`video.cpp`，桌面 session）：10 秒內送出的 IDR 不到 3 張時間隔 250 ms，已送 3 張起間隔 1500 ms；兩種情況落在間隔內的
@@ -232,41 +218,38 @@
 9. **VR 畫質與耗電**：銳化要不要進設定頁（關／弱／中／強）、低電量自動降畫質（含「碼率沒有耗電回饋」的爭議項）、塞車後要不要自動退回省流量畫質、
    耗電門檻（建議小檔位比 Steam 多 0.5 W 以內）、第 3 期做不做——`temp/specs/2026-11-20/vr_quality_power.md`。
 10. **熱點生命週期**：App 啟動時開的熱點有裝置連上後就開到 App 結束，要不要「沒有場次連續 N 分鐘就關」（S2）——`temp/specs/2026-11-20/hotspot_adaptive.md` §5.2、§8。
-11. **無人回歸測試框架**：要不要做；host 自動播測試畫面與加負載的時段、Pixel 5 當第二台 client、頭盔能不能用 ifb、2D 對「只有上行慢」也降碼
+11. **無人回歸測試框架**：框架已做，11-22 跑過真場次。還要決定的是 host 自動播測試畫面與加負載的時段、Pixel 5 當第二台 client、頭盔能不能用 ifb、2D 對「只有上行慢」也降碼
     要不要改成分得出來——`temp/specs/2026-11-20/net_regression_harness.md`。
 
-#### 待無人驗證（**host 現在有家人在用，全部等 host 空閒**；驗的是 2.0.260）
+#### 待無人驗證（要 host 空閒；當時寫的是 2.0.260，行為已進後續版本）
 
 開工前：VR 場次先跑 `bash scripts/vr/precheck_updates.sh`；頭盔沒戴才跑（`t2d.sh` 會自己擋）；在 host 開的程式（ffplay、負載程式）測完要在 host 上
 確認真的結束；`scripts/net/host_throttle.sh` 跑完一定 `off`。server 證據看 host 的 `sunshine.log.1`＋`.0`。
 
-1. **2D 注入丟包（補包＋§IDR-FAST）**：`scripts/vr/t2d.sh` 頭盔 → host，頭盔端 `tc` 注入 8% 隨機丟包與兩段式斷訊。看 server
-   `[VIPLE-FLAT-REPAIR] 10s:`／`first resend`、`[VIPLE-QLOG] IDR-DEFER`，client 丟幀數；對照 2.0.259（補回 11、退回 IDR 3）。
-   另外要讓 10 秒內第 4 張 IDR 起間隔 < 1.5 秒（斷訊間隔縮短），確認出現 `IDR-DEFER … burst, gap 1500 ms` 且之後真的補送、沒有 2 秒凍結。
-2. **§P2 真的限速**（到目前只驗過「單純加延遲」）：`host_throttle.sh on <Mbps>` 壓到低於碼率，2D 用 REMNANT。看 `[VIPLE-ABR] cong level` 的升降、
+1. **§P2 真的限速**（到目前只驗過「單純加延遲」）：`host_throttle.sh on <Mbps>` 壓到低於碼率，2D 用 REMNANT。看 `[VIPLE-ABR] cong level` 的升降、
    2.0.260 的 L3 門檻（壅塞前的抖動）是否 1～2 秒內介入、排空期間有沒有再追加降碼、`emergency-cut` 與 IDR 間隔；再用頭盔端延遲讓 RTT 停在
    100～150 ms 附近，看收斂速度。真實 Wi-Fi 場次另外數 L1 的行數（L1 太容易進的話要調）。
-3. **§IDR-RETRY 與 §FRZ-WD-RTT**：頭盔端注入讓 RTT > 750 ms 的延遲，看 client 的 300／600／1200 ms 計時重試與 `[VIPLE-FREEZE]` 門檻放寬
+2. **§IDR-RETRY 與 §FRZ-WD-RTT**：頭盔端注入讓 RTT > 750 ms 的延遲，看 client 的 300／600／1200 ms 計時重試與 `[VIPLE-FREEZE]` 門檻放寬
    （§FRZ-WD-RTT 從沒觸發過）；RTT 樣本被擋住時（連丟 ping）維持最多 5 秒、ENet 失效時改用多連線或 QUIC 的 RTT。
-4. **2D 碼率重算**：頭盔從 VR 介面點擊連線 1080p 的 host（2.0.259 看過 31000→20000→31000，2.0.260 又改了存回邏輯），看 client `[VIPLE-RES] final`；
+3. **2D 碼率重算**：頭盔從 VR 介面點擊連線 1080p 的 host（2.0.259 看過 31000→20000→31000，2.0.260 又改了存回邏輯），看 client `[VIPLE-RES] final`；
    設定頁自動估計改看旗標後的行為；CLI 的 `--resolution`／`--fps`／`--bitrate` 不再存檔、只切 4:4:4 或補幀時存回的碼率跟著重算（跑前後比對設定檔）；
    「碼率看起來像預設值」改嚴格後，舊設定檔的行為。
-5. **VR 無人場次**（`scripts/vr/hs_run.sh`，`HS_HOST_NO_DASH=1`＋`HS_HIDE_DASH=1`）：開場載入記到 `[VIPLE-VR-RATE] host is not producing frames`、
+4. **VR 無人場次**（`scripts/vr/hs_run.sh`，`HS_HOST_NO_DASH=1`＋`HS_HIDE_DASH=1`）：開場載入記到 `[VIPLE-VR-RATE] host is not producing frames`、
    不降半速；host 回應 IDR 重編上一張不算 host 沒出畫格。碼率看 `[VIPLE-VR-ABR-FAST] repair load`、`rtt-severe:`、10 秒行的 `repair=`／`rttSevere=`
    （補包擋加碼的 3 秒平均與 25／90 秒放行）。用 `host_throttle.sh` 短暫限速做出塞車：塞過之後的 §VR-QP-ROOM 界線、同一點重撞時有效期加倍；
    限在中等頻寬時 `quality-trim`／`quality-restore` 不在八成附近來回。目前只有靜止場景的結果（23 Mbps、QP 6、沒有擺盪）。
-6. **VR 半速相關**：(a) host 真的掉格時不降半速——在 host 製造 GPU 負載，看 client `lateHost=`、host `VR-DRV timing 10s … missed=`，測完在 host
+5. **VR 半速相關**：(a) host 真的掉格時不降半速——在 host 製造 GPU 負載，看 client `lateHost=`、host `VR-DRV timing 10s … missed=`，測完在 host
    確認負載程式已結束；(b) 網路真的不穩讓它降半速（限速）時，控制器上限＝設定碼率除以分頻、每刀都有效，升回全速從實際送出量逐步爬、不翻倍。
-7. **熱點兩條時間軸與邊界**（client `[VIPLE-VR-HOTSPOT]`、host `sunshine.log` 的熱點行）：連得上的 host 約 8 秒加入、熱點保留；掃不到熱點的 host
+6. **熱點兩條時間軸與邊界**（client `[VIPLE-VR-HOTSPOT]`、host `sunshine.log` 的熱點行）：連得上的 host 約 8 秒加入、熱點保留；掃不到熱點的 host
    （開發機）第 23 秒關（2.0.260 加了請求世代號與看門狗只為送過熱點資訊的那一場續命）；host 沒有無線介面的靜態原因與下一場的 QUERY；
    回報遺失時退回 45 秒；連開兩場時上一輪的判定有沒有漏給新場次；新舊 client／server 混用；DISABLED 紀錄過期後重試；多台 host 的 App 啟動判斷；
    host 重啟網卡後才連上、介面晚回來時快速加入期延長（最多第 60 秒）與 §HOTSPOT-MISSING——這兩項要網卡閒置約一小時才走得到。
-8. **§FLAT-REPAIR 的邊界**：RTT 超過門檻的連線應自動不用（頭盔端加延遲）、補傳額度用完（高丟包率）、host 分批送一幀時尾端誤報；Android 與
+7. **§FLAT-REPAIR 的邊界**：RTT 超過門檻的連線應自動不用（頭盔端加延遲）、補傳額度用完（高丟包率）、host 分批送一幀時尾端誤報；Android 與
    CachyOS client 還沒跑過（Linux host 沒有這條路）。看 `[VIPLE-FLAT-REPAIR] first refusal`／`10s:`。
-9. **兩台 2D client 同時連**：多場並存時壅塞提示應停用；`abr_signals.h` 的訊號是全域一份，順便看會不會混。
-10. **頭盔鍵盤**：`--xr-dump-keyboard <png>`＋`--xr-test-keyboard "a{caps}ab{num}5+{close}"` 無人跑一次（Caps 與數字頁只在關鍵盤時清）；
+8. **兩台 2D client 同時連**：多場並存時壅塞提示應停用；`abr_signals.h` 的訊號是全域一份，順便看會不會混。
+9. **頭盔鍵盤**：`--xr-dump-keyboard <png>`＋`--xr-test-keyboard "a{caps}ab{num}5+{close}"` 無人跑一次（Caps 與數字頁只在關鍵盤時清）；
     host 端 numpad 鍵碼的掃描碼對應沒讀過。
-11. web 設定頁的「串流控制選單」開關、找不到頭盔時 `xrGetSystem` 的重試（只在頭盔上等）：沒實測。
+10. web 設定頁的「串流控制選單」開關、找不到頭盔時 `xrGetSystem` 的重試（只在頭盔上等）：沒實測。
 
 #### 待配戴或使用者日常使用
 
@@ -295,15 +278,8 @@
 
 - 開發機 server 部署：`schtasks /Run /TN VipleStream-DeployServerLocal`（`scripts\setup_local_deploy_task.ps1` 登錄），結果看 `temp\deploy_local_elevated.log`；
   要取 log 先放 `temp\deploy_local.logs` 旗標檔再執行，會複製到 `temp\devsrv\`。
-- host SteamVR 裡「The Thrill of the Fight」的每款解析度依使用者指示從 78% 改成 100%，備份 `steamvr.vrsettings.bak-1120-thrill78`。
 
-### 2026-11-19 晚：使用者四台實測、§HOTSPOT-VERIFY（client 2.0.244／server 2.0.243，已提交 v2.0.245）
-- **§HOTSPOT-VERIFY**（對象是掃不到頭盔 6 GHz 熱點的 host，例如開發機）：有多連線時只認「這一場有一條已確認的連線走熱點」（`LiVrLinkOnDedicated()`），
-  45 秒內沒有就關；並記住這台 host 沒連上（資料目錄的 `hotspot-nojoin`），30 分鐘內再連它不開熱點也不等。
-  **還沒做**：連這種 host 的第一場仍要等 45 秒；server 端連不上時會一直每 2 秒重試。
-- **頭盔測試捷徑已刪**：無人場次改從正式捷徑啟動（頭盔正式啟動器加了本機掛勾，重跑安裝腳本會消失）；`scripts/vr/t2d.sh` 可對任意 server 跑 2D 無人場次。
-
-### 2026-11-19 凌晨～上午：第三輪審查（agy Hydrogen／Sonnet／Argon／Neon）、今晚驗證、§STREAM-MENU（已提交 v2.0.242；client 2.0.239／server 2.0.240）
+### 2026-11-19 凌晨～上午：第三輪審查、今晚驗證、§STREAM-MENU（已提交 v2.0.242；client 2.0.239／server 2.0.240）
 
 **11-19 中午補：Neon 剩下 12 個單位審完（49 個全數完成），第三輪修正（client 2.0.241）**
 
@@ -320,21 +296,16 @@
   - 控制串流（`ControlStream.c`）：VR API 閘門改到 `startControlStream` 成功才開；停止時在鎖內銷毀連線；恢復狀態機不再重送已被涵蓋的 LOSS；重連目標位址的切換條件。無人場次開場與穩態正常；**拔線、換網卡的情境沒重測**（11-18 那三台的測試要再跑一次）。
   - client 主機管理（`computermanager.cpp`／`nvcomputer.cpp`）：已配對主機只採用釘選憑證的 HTTPS；憑證不符只換下一個位址、不降級配對；serverinfo 的位址只收單播 IP 字面值；喚醒只對使用者自己填的位址做 DNS。**手動加入「uuid 相同但憑證換了」的主機會失敗，要先重新配對或刪掉再加。**
   - Linux／macOS 單一實例鎖改放 `$XDG_RUNTIME_DIR`，開不到鎖檔會直接結束（原本靜默跳過）；log 檔改用 `O_NOFOLLOW` 開（`main.cpp`）。**Linux x64 client 還沒實際啟動過這一版。**
-  - 頭盔安裝腳本：`--no-steam` 會留到自動更新、SSID 以位元組計長、`--hidden` 要是獨立欄位、netmode 狀態檔跳脫控制字元、交還家用 Wi-Fi 後 20 秒內每圈查網卡。**新腳本還沒裝到頭盔上跑。**
+  - 頭盔安裝腳本：`--no-steam` 會留到自動更新、熱點名稱以位元組計長、`--hidden` 要是獨立欄位、netmode 狀態檔跳脫控制字元、交還家用 Wi-Fi 後 20 秒內每圈查網卡。**新腳本還沒裝到頭盔上跑。**
   - Android：配對流程（連點、等 PIN 時的輪詢、主機被移除）、解碼器輸入長度檢查、更新下載的轉址。Pixel 5 上 2.0.237 可連線；之後的版本沒重測。
 - **新發現、沒處理**：
   - 半速＋補幀的無人場次每 10 秒有 0～10 次 `mismatch`（補幀防護有處理到，但仍計入）；11-15 的 2.0.202 紀錄是 0。用今晚修改前的建置重跑也有，**不是今晚造成的**，是 2.0.203～2.0.234 之間的變化或無人場次的條件，待查。
-  - `§CTRL-REGAIN` 只在強制綁網卡的重連後才會啟動（`ctrlLocalValid = forceBind`）。審查建議改成一律啟動，但路由沒指回原網卡時會每 15 秒重連一次，沒採用；要改得先讓移回去的那次重連強制綁原網卡。重連後也沒重設 `ctrlPrimaryGoodSinceMs`。
+  - `§CTRL-REGAIN` 只在強制綁網卡的重連後才會啟動（`ctrlLocalValid = forceBind`）。審查建議改成一律啟動，但路由沒指回原網卡時會每 15 秒重連一次，沒採用；要改得先讓移回去的那次重連強制綁原網卡。重連後重設計時這點核對後不成立（`ControlStream.c` 已重設）。
   - NVENC 改幀率的路徑（被動補幀調整才會走）、Steam Controller 停用重試（要實體手把）、§VR-EDGE-HOLD、跨磁碟區移動與外接儲存，今晚驗不到。
-- **需設計（成立、沒動）**，細節在各批 `fix/*.md` 的「需設計的項目」：`vrApiReady` 與刪 mutex 之間的窗口（要改 `Platform.c` 的計數或加 in-flight 計數）；追蹤走 ENet 時每筆配置＋持鎖；控制通道沒有重放視窗；`sendC2S` 整段持鎖；xrvideo 繪製失敗仍 release；relay proxy 的 XML 沒有憑證驗證、`relaylookup.cpp` 不驗憑證又把 rikey 寫進 log；刪除主機時不等其他任務；Windows 更新程式的提權腳本放在 %TEMP%；`relayPsk` 明文存在設定裡；定位失敗時沿用上一筆頭位。
+- **需設計（成立、沒動）**，細節在各批 `fix/*.md` 的「需設計的項目」：`vrApiReady` 與刪 mutex 之間的窗口（要改 `Platform.c` 的計數或加 in-flight 計數）；追蹤走 ENet 時每筆配置＋持鎖；控制通道沒有重放視窗；`sendC2S` 整段持鎖；xrvideo 繪製失敗仍 release；relay proxy 的 XML 沒有憑證驗證、`relaylookup.cpp` 不驗憑證；刪除主機時不等其他任務；`relayPsk` 明文存在設定裡；定位失敗時沿用上一筆頭位。提權腳本落地與 rikey 寫進 log 這兩項核對後不成立（`updater.cpp` 的 `-EncodedCommand`、`main.cpp` 的 log 出口已遮）。
 - **§STREAM-MENU（新功能，server）**：2D 串流期間，遠端點開始選單的電源圖示、或在桌面按 Alt+F4，不出現 Windows 的電源選單，改顯示 host 畫的「串流控制」選單（中斷串流、結束 App 並中斷、鎖定、睡眠、關機、重新啟動、取消）。設定 `stream_menu`（預設開）。另有每 300 ms 的保險，看到「關閉 Windows」對話框就取消它。
   **還沒測**：鎖定、睡眠、關機、重新啟動、保險那條（本機叫出對話框）、選單的鍵盤操作、英文介面。Ctrl+Alt+Del 畫面不處理（安全桌面）。
 - **頭盔電源鍵（另一件事，還沒做）**：頭盔上 `steamos-powerbuttond` 讀 `/dev/input/event0`，一般使用者可以 `EVIOCGRAB` 獨占（實測成功）、Flatpak 有 `devices=all`，所以串流期間把頭盔電源鍵長按換成串流選單是做得到的；短按要不要保留睡眠、怎麼把按鍵還給 Steam 還沒定。
-
-### 2026-11-18 深夜：影片模式檔案管理、選取狀態、熱點加入、server 設定頁（client 2.0.234／server 2.0.233，已提交 v2.0.234）
-- **§MEDIA-FILEOPS 檔案管理**（host 端 `/viple/media/op`、`opstatus`、`opcancel`，要 server 設定 `media_write`（預設關）才可寫）。
-  **沒驗**：外接儲存裝置、跨磁碟區移動、Linux server。
-- **§VIDEO-LASTPLAYED**：對使用者一律稱「播放項目的選取狀態」（11-18 被糾正過，不要用別的說法）。
 
 ### 2026-11-18 晚：§REVIEW-1111 的 19 項「需設計」實作（client 2.0.229／server 2.0.230，已提交 v2.0.234）
 逐項結果在 `temp/grok_review_1111/FIXLOG.md` 最後一節（已修 16、不修 3）。還沒驗到、要補的：
@@ -355,8 +326,7 @@
 - **§QUIT-HANG（client 2.0.227）**：退出串流後按「結束遊戲」卡在「結束 Desktop...」。串流結束時已經送過 `/cancel`，
   清單還顯示執行中的那幾秒按下去，`PendingQuitTask` 看到 `currentGameId==0` 就什麼都不做，而完成通知只在狀態有變時才發。
   改成工作自己通知完成（`[VIPLE-QUIT] nothing is running …`）。**修正後沒有實際重現驗過**（要在 UI 上搶那幾秒）。
-- **還沒處理**：靜止桌面時 server 只送 36～46 fps（要求 60，`[VIPLE-ENC-DUP]` 重複幀補得不夠），開發機與 host 都有；
-  client 把自己送出的 ACK 封包算成「send loss 30～60%」（`§Q-LOSS-RXCHECK` 有擋住換路，但浮層上的丟包率是假的）。
+- **還沒處理**：client 把自己送出的 ACK 封包算成「send loss 30～60%」（`§Q-LOSS-RXCHECK` 有擋住換路，但浮層上的丟包率是假的）。靜止桌面只送 36～46 fps 已由 §ENC-PACE（v2.0.311，`bd3113b2`）修掉。
 
 ### 2026-11-18 VR 遊戲可用性（host 2.0.224／client 2.0.225，已提交 v2.0.234）
 做法是開發機當模擬頭盔
@@ -429,7 +399,7 @@ VR 的 [VIPLE-VR-LAT10] 與 §ABR-SHORTFALL 只在 VR session 生效；2D 走另
 ### 2026-11-15～16 回到家：區網位址與熱點自動啟閉（2.0.205～2.0.219，已提交）
 
 - **頭盔熱點＋host 無線網卡的區網雙路徑（v2.0.209，11-17 配戴五場確認；§FRAME-HOTSPOT-AUTO／EARLY、§VR-HOTSPOT-YIELD、§VR-HOTSPOT-PROFILE）**：
-  host 的熱點設定檔名稱要＝SSID（手動）；`VipleStream-Frame` 這個名稱會被 host 的 Steam 當成錯的設定檔而切斷，甚至整個停止連線。
+  host 的熱點設定檔名稱要與熱點名稱相同（手動）。名稱對不上時，host 的 Steam 會當成錯的設定檔而切斷，甚至整個停止連線。
   配戴的其中一場家用 Wi-Fi 那條斷了約 70 秒，原因沒查到（頭盔、host、路由器都沒有紀錄）。查法：host 的 Steam 紀錄
   `logs/remote_connections.txt`、無線事件紀錄 `Microsoft-Windows-WLAN-AutoConfig/Operational`（約 12 分鐘就被洗掉）。
   **沒實測**：Steam 沒在連時 server 自己連上的那條（只用 netsh 手動驗過 Steam 會接受）；換另一台 host 的路徑；熱點本來就開著但
@@ -473,10 +443,6 @@ VR 的 [VIPLE-VR-LAT10] 與 §ABR-SHORTFALL 只在 VR session 生效；2D 走另
   鏈路只剩幾 Mbps 時這個底本身就塞得住。11-14 晚上同一場的對照（目標都在下限附近）：144 fps 線上 6～20 Mbps、整幀收不到 2.1～6.1%；
   降到半速之後線上 3.5～3.7 Mbps、0.3～3.9%（平均 1.6%）——約每 1～3 秒一次，就是使用者說的「定一下、伴隨破圖」。
   可以試的方向：小張的影像用比較小的封包（線上的量跟著目標走）、外地也開補包（§VR-REPAIR-WAN，連同配套）、半速時刷新波照時間而不是照張數。
-- **VR 碼率控制重新設計**：11-13 加的四組規則（斷訊擋降、降碼無效就撤回、路徑升級加速回升、收送落差）鎖在 `vr_abr_experimental`
-  （預設關，關著時和 2.0.175 相同），三次配戴都變差。丟包和碼率無關的線路上碼率仍被一路壓到下限，回升每秒只有幾十 kbps。
-  已知的具體缺陷（同一秒第二刀把碼率往上拉、擋降只擋降不擋升等）列在本機 `temp/perf_review_1113/abr_recheck_*.md`，
-  單獨修任何一項都會讓現況的碼率更低，要整體重做。
 - **開場碼率**：經 VPN 時也從 75 Mbps 起步，弱線路頭 10 秒丟包 13～41%、20 秒內被砍到 4 Mbps 上下。要有依線路的起點。
 - 攤開送自動切換的那一刻，幀到齊的時刻移大半個幀週期，頭盔的顯示相位要十幾秒才追上：切換時給 latch 一個前饋。
 - 頭盔的錯誤回報入口：client 在頭盔上當掉時只有 systemd 的 core，沒有任何提示（11-14 的 §XR-FEATCHAIN 是靠無人場次才發現）。
@@ -641,14 +607,13 @@ VR 的 [VIPLE-VR-LAT10] 與 §ABR-SHORTFALL 只在 VR session 生效；2D 走另
 
 ### Linux 安裝包與更新摘要（2.0.33）
 
-- **§PKG-SYSTEMD 待做**：使用者撤銷授權後重登入，目視對話框顯示「VipleStream-Server」；`cachy_install.sh` 已補 setcap（11-12），CachyOS 上還沒驗。
+- **§PKG-SYSTEMD 待做**：使用者撤銷授權後重登入，目視對話框顯示「VipleStream-Server」。setcap 改由通用安裝包負責，實機見 §LINUX-PORTABLE P5。
 - **字型**：串流 overlay 先用 AppImage 內建 Noto CJK、補 Arch 路徑——待串流中目視。
 - **§UPDATE-NOTES**：電腦版 client 更新對話框的摘要實際流程要等下一版發佈才看得到；host 常駐圖示的更新檢查還沒有摘要。
 
 ### §PYROWAVE 小波編碼（2.0.23 起；只能手動選，不進 Auto）
 - **Steam Frame（2026-10-28，2.0.23，2D 桌面模式 1080p60 80 Mbps、家用 Wi-Fi）待查**：頭盔上主機處理延遲只在暖機回報一次、之後都是 n/a（Linux 有持續回報，所以是頭盔端的問題）。
-- **Linux qt 已驗（2026-10-28，2.0.23 AppImage，AMD Vega／RADV，1080p60 50 Mbps 經 Tailscale）**：零複製成立、丟幀 0、
-  解碼 p50 0.53 ms、主機處理延遲 1.1～1.7 ms、繪製 60 fps。有一段約 6 秒解碼升到 14～24 ms 後自行恢復（原因未明，網路與 host 正常）。
+- **Linux qt（2026-10-28 主路徑已驗）待查**：有一段約 6 秒解碼升到 14～24 ms 後自行恢復，原因未明。
 - 未驗證（需實機）：Android 手機（bridge 已建置）。
 
 ### §Q 雲端審查（2026-10-23，PR #4～#7）延後項目
@@ -831,7 +796,7 @@ VR 的 [VIPLE-VR-LAT10] 與 §ABR-SHORTFALL 只在 VR session 生效；2D 走另
   - STATS 的 `staleCount` 等 M1b 時鐘對映。
   - **觀察（非 M1a，stream-quality 範疇）**：一般 session 的 QUIC 視訊在開場幾秒有丟包爆發，ABR 從 30–35 Mbps 連砍到約 5 Mbps（reset+IDR）再回升；22:38 與 23:40 兩次對照模式相同，屬既有行為，值得另開一輪查 BBR 起步。
 - **M1b 過程發現的既有問題（非 VR）**：
-  - host 的 service ImagePath 沒加引號（`C:\Program Files\...\tools\viplestream-svc.exe`，NSIS 安裝），屬 unquoted service path；一般使用者無法在 `C:\` 建 `Program.exe`，風險低，但安裝腳本應加引號。
+  - host 的 service ImagePath 沒加引號（安裝目錄下的 `tools\viplestream-svc.exe`，NSIS 安裝），屬 unquoted service path。風險低，但安裝腳本應加引號。
   - service 實際執行 `tools\viplestream-svc.exe`，zip 與 self-update 只更新安裝根目錄那份 → service wrapper 從未被更新（host 上是 2026-04-25 版）。本機部署腳本已改成依 ImagePath 更新；self-update／zip 版面待 M1b S2-10 一起處理。
   - client CLI 對「已存在但輪詢中」的 host 發 `stream`：輪詢執行緒被停掉時印 `Aborting timed out request`（其實是 QThread::exit 結束巢狀 QEventLoop，非逾時）；配對遺失時 CLI 停在需要配對、沒有明確錯誤。
 - **M2a 後續**：
@@ -868,7 +833,7 @@ PixArk 20+ 分鐘測試後看 log：
 | Q.r5 | Android 多路徑實機驗測 | **P2 (hw-bound)** | ⚠️ 阻塞。Pixel 5 無 SIM (gsm.sim.state=ABSENT) → cellular 不可用；gnirehtet v2.5.1 在 Android 15 (API 35) VPN 建立失敗。**單路徑已驗 OK (v1.5.202 Pixel 5 實機 adb)**。需 ①插 SIM 走 WiFi+cellular 或 ②換 Android 12-13 裝置 |
 | Q.r11 | 遠端高碼率 ABR | **P3** | 遠端 WARP/Tailscale 單路徑碼率須 ≤ 路徑可承載 (~8-15 Mbps)。若要更高碼率穩定 → 評估自適應 bitrate（client 偵測持續丟包 → server 動態降碼，兩端工程量中大）|
 | Q.r12 | §Q-PERF 殘餘候選 | **P3** | v1.5.233 盤點留存：server 送端 fromAddr 來源綁定（WSASendMsg+PKTINFO，多介面送端成立）、audio failover 冗餘（scheduler 死碼活化或移除）、FEC parity 自適應（4+0/4+1/4+2 依 loss）、lossStatsThread 退出後不重生、session map 純 IP key 衝突、UDP socket SO_RCVBUF/non-blocking |
-| Q.r13 | 驗測基礎設施 | **P2** | failover_test_auto.ps1 加 log 收集/斷言/IP 參數化；host 端丟包注入（CoworkMCP 於 2026-09-23 停用，改經 SSH 在 host 操作） |
+| Q.r13 | 驗測基礎設施 | **P2** | failover_test_auto.ps1 加 log 收集、斷言、位址參數化；host 端丟包注入改經 SSH 在 host 操作 |
 | §SC-ID | §SC-HID Steam Controller 轉發 Round 2 收尾 | **P3 (hw-bound)** | Round 1 四根因修復已隨 v1.5.270／v1.5.271 發佈（Windows Puck、Linux 藍牙／USB、Android USB-C 皆驗過；完成史見 git log）。**Round 2 剩**：feature 回應改 RELIABLE（三份 common-c 同步）、控制器直連時 0x87 SET_SETTINGS 的 ack 由 client 合成（現在 host Steam 每次多等 400 ms 閘控逾時）、session 起始 ring backlog 延後 flush（host 在 client passthrough 就緒前不 flush，現在會有約 10 行 `forwardFeatureRequest: no device open`）、Steam Virtual Gamepad 抑制只在實機看到多一支 X360 才做；`write stats` 的 `drvVer` 位元組順序（source 已修，是否已隨建置生效待核對）；串流 B（本機 Steam 退出）未跑（選配）。Android 藍牙 SC 不可行（HOGP，平台限制），可再探 gen-2 是否另有 Valve 自訂 GATT 服務（SDL `HIDDeviceBLESteamController` 走 `100F6C32-…`）。diag 腳本在 `Sunshine/src/platform/windows/sc_hid_driver/diag/`（`sc_hid_probe.ps1`、`sc_hid_host_check.ps1`）；driver 簽章與 build 防呆（`check_schid_driver_fresh.ps1`）已完成 |
 | Q.r16 | review batch 2 已知殘留（驗測觀察項） | **P3** | **驗測 PASS (2026-06-16)**：L1 30s smoke ✅、L2 R.3 firewall ✅、L3 kill+reconnect×3 ✅。殘留觀察項（不阻 commit）：①S5 stats 快取 idle 凍結（§K.10 log 顯示舊值，診斷限定）②invokeRecvHandler heap alloc per datagram（可改 shared_ptr+atomic swap）③LiGetEstimatedRttInfo 無鎖讀 peer（pre-existing TOCTOU）④A1 tick 在 video 全死但 control 活時仍 ramp（既有假設）|
 
@@ -889,46 +854,17 @@ lazy fetch 兩條路徑都已接 ModelFetcher（見總覽 §SLIM）。還沒做�
 
 ---
 
-### 已排除（驗證後不再重查）
-
-- **串流底部撕裂（最下一排像素重複好幾排、間歇）** — 2026-06-18 雙來源讀碼確認 **HEAD（6f2411f9）無此機制**。FRUC 整條（NV12→RGB buffer／warp `frameHeight`／interp 輸出 buffer／libplacebo override 貼圖／present crop／原生 `vkfruc_interp.frag`）高度全鎖同一個 `frame->height`（`vkfruc.cpp:6972-73 / 11394 / 8556`，`plvk.cpp:5421 / 6300-02 / 6331`）；warp `clamp(y,0,frameHeight-1)`（`plvk.cpp:2522-39`）+ interp.frag 正規化 UV 取樣 + `clamp(y,0,srcH-1)`→ 顯示高度永不超過 buffer 高度，無從複製。y-clamp 自 **v1.3.113** 就在；FRUC renderer 無任何 commit 在修此 artifact（「23X 後變少」非 code fix，推測係 §FRUC-XPLAT 後 block-match 不再是主力引擎）。唯一理論殘餘（某解碼器把 `frame->height` 報成 coded 1088）會是**每幀穩定**、非間歇，與症狀不符故排除。實修代價：無（不需改）。
-
 ### 2026-11-22 凌晨：v2.0.263 無人驗證＋回歸框架首輪（v2.0.265）
 
-回歸框架（`scripts/regress/`，本機）第一次真的跑場次；結果在 `scripts/benchmark/results/v263-r*`、`v265-r*`。
+回歸框架第一次真的跑場次的結果已核過，通過的項目從這裡刪掉（開場 IDR、熱點開關、2D 丟包與 IDR 間隔、幾場 VR、Linux x64 在容器編得過）。
 
-已驗（host 2.0.263／2.0.265、頭盔最新建置、Windows client 2.0.263）：
-- 開場第一次 IDR 請求同一毫秒送出；只帶 `--resolution`／`--fps` 時手動碼率不變。
-- 熱點：自動開、host 約 8 秒加入、場次結束自動關（H-1）。
-- 2D：兩條連線都擋的斷訊下，IDR 延後補送、最小間隔 254 ms、連發退到 1500 ms（L2-4、L2-5）；請求到送出 0 ms（L2-3）；
-  只有上行慢時降碼、不需要 IDR（D2-1）；8% 隨機丟包零丟幀（L2-1、L2-2）。
-- VR：基準、8% 丟包、上行 250 ms、半速切換、限 40 Mbps（V-0、V-1、V-2、V-6、V-4）通過。
-- Linux x64 兩件在 CachyOS 容器編得過（2.0.263）。
-
-這一輪修的產品問題（都由回歸場次的 log 找到）：
-- §VR-ABR-RESTORE-STEP：頻寬真的變窄、碼率降下來變乾淨後，被當成斷訊結束一步拉回斷訊前的值（10→75 Mbps、0.35 秒後丟 48%）。
-  事件裡有過飽和降碼就改成每次最多加倍；某一階後 5 秒內又降碼，這個事件不再拉回。
-  **V-4 修正後限速期間拉回 0 次（原 1 次）、降碼次數 73→9；但分步那條路徑這場沒走到（被既有的 6 秒規則先擋下），只有單元測試驗過。**
-- §VR-ABR-CUT-NO-RAISE：舊 AIMD 砍半後，fast 控制器同一秒第二刀用舊基準算、或套用先前排入的目標，把碼率反拉高。V-4 反彈 2→0。
-- §ABR-TAKEOVER-HOLD：2D 控制連線在壅塞當下被同一 client 的新連線接手，壅塞等級立刻歸零；改成維持到新連線有樣本（上限 3～5 秒）。
-- 開場：client 的 IDR 已送出時，§K.14 第 16 幀不再多送一張（只改 encode_run；encode_run_sync 沒有對應狀態，未改）。
-
-待辦／待決定：
-- **host 本地訊號也要能觸發 2D 降碼**：BW2-1 第三輪限速一套上控制連線斷約 3 秒，client 的回報到不了，host 完全沒跑碼率判斷
-  （第一刀 2.9 秒、救不回 305 張；前兩輪控制連線沒斷時 0.1 秒、75～91 張）。host 自己 1 秒內就知道「link 2 cannot keep up」。待設計。
-- BW2-1 的「unrecoverable ≤ 5」門檻不現實（兩條各送一份、共用程序限速），等上一項做完用 `--baseline` 量過再定。
+還沒做完的：
+- §VR-ABR-RESTORE-STEP 的分步拉回這場沒走到（被既有的 6 秒規則先擋下），只有單元測試驗過。配戴確認體感（連同 §VR-ABR-CUT-NO-RAISE）。
+- 開場少送的那張 IDR 只改了 `encode_run`；`encode_run_sync` 沒有對應狀態，未改。
+- BW2-1 的「unrecoverable ≤ 5」門檻不現實（兩條各送一份、共用程序限速）。host 送出端降碼已做成 §ABR-LOCAL（`42e460f2`）。門檻等用 `--baseline` 量過再定。
 - V-1b（兩條各丟 1/3）整場放棄 30 張、注入期間 0 張，門檻待基準。
-- 開發機當 server 的案例（H-2、H-3、*-dev）這一輪沒跑（開發機 server 有人在用，仍是 2.0.261）。
-- 還沒驗：頭盔輸入（鍵盤重開、失焦多按一下）——鍵盤是 XR 層畫的，測試腳本點不到，**要配戴確認**。
-- 11-22 上午補驗（2.0.266）：頭盔銳化的 `textureGather` 路徑在 Turnip 上編得過且在用（桌球場次有焦點、144 fps 零漏幀）；XR 桌面碼率符合預期。
-- §ABR-LOCAL（2.0.266）：2D 多連線場次用 host 送出端的丟棄計數觸發降碼（`abr_local.h`；每 500 ms 一窗、以送得最好的那一條連線為準、
-  5% 連兩窗或 30% 一窗降 ×0.70、冷卻 2 秒、最近 3 秒飽和過就不回升），不靠 client 回報。BW2-1 實測觸發 3 次、第一刀 0.1 秒；
-  L2-1（隨機丟包 8%）沒有誤觸發。**限制**：只看得到 host 自己送不出去（本機網卡、熱點那一條）；瓶頸在下游時送出端不會丟，仍靠 client 回報。
-  沒有多連線的 2D 場次不適用。agy 審查 8 項，採納 6 項（冗餘連線不可加總、凍結的 RTT 不可重複推進等級、保底送出也要算）。
-- §HOTSPOT-SESSION-END（2.0.266）：場次在 host 加入熱點前就結束、client 來不及送 CLOSED 時，看門狗不再繼續重試（實測修正前 12 秒後重啟了網卡一次）；
-  連上過的跨場延續不變。5 秒短場次實測通過。
-- §VR-ABR-RESTORE-STEP 與 §VR-ABR-CUT-NO-RAISE 改的是 VR 碼率控制核心，需要配戴確認體感。
-- `scripts/rps.sh`：腳本超過約 2 KB 時遠端回「命令列太長」而且不執行（host 探測因此一直是空的）；已改成長腳本走 stdin。
+- 開發機當 server 的案例（H-2、H-3、*-dev）這一輪沒跑。
+- 頭盔輸入（鍵盤重開、失焦多按一下）測試腳本點不到，**要配戴確認**。
 
 ### §LOGDROP 匿名 log 收集（2026-11-25，v2.0.278 已提交）
 收件端 `tools/logdrop/Code.gs`（Apps Script → 使用者雲端硬碟），同意制＋匿名安裝 ID。已做：Android 眼鏡（首次詢問、設定頁開關、診斷完成與眼鏡串流結束自動上傳、診斷頁「立即上傳」）、server（`log_upload=ask|enabled|disabled`、首頁詢問卡、疑難排解頁、串流結束與異常結束後自動上傳）。
@@ -936,15 +872,25 @@ lazy fetch 兩條路徑都已接 ModelFetcher（見總覽 §SLIM）。還沒做�
 - 未驗：server 首頁詢問卡與疑難排解頁的畫面、異常結束（`crash`）觸發、眼鏡串流結束（要眼鏡）、Linux server。
 - 待做：其他平台（Windows／Linux client、Steam Frame、Android 一般串流）。
 - 2026-11-26 §LOGDROP-ASYNC：手動上傳改在背景執行緒、完成才回應（網頁介面不再卡住；重複按回 busy）。**未驗**：host 上實際按一次。
-- 2026-11-27 匿名 log 分析（73 份，報告 `temp/logdrop_1127/ANALYSIS.md`）。已修（未提交、未驗）：Linux client 上傳只有 `log unavailable`（log 路徑另存 `s_LoggerFilePath`，不靠 fd 開檔後的 `fileName()`）；遮罩漏掉不到 3 字的配對裝置名稱（`owner=`／`prior_owner=` 欄位一律遮）、熱點 SSID 改只印長度。第二批（v2.0.307）：NVENC／VR-DRV／多連線狀態等統計降頻或改摘要、顯示器查詢失敗每 60 秒最多一行、503 分「沒有顯示器」與「沒有 encoder」、新增 2D `[VIPLE-CAP] 10s`、音訊初始化失敗的端點診斷、cwnd LOW 改相對門檻、時鐘偏移過大時 oneway=n/a、探測失敗改 info、系統錯誤字串轉 UTF-8；client：輸入停頓堆疊只印第一次、WoL 一行、EXTDISP 只在真的變更時處理、NET10 加 dups、VITURE renderRot 加夾角統計；logdrop：檔頭 `# summary`／裝置 GPU／crash 原因、session-end 上限 512 KB、Android logcat 白名單、client crash 後 flush 並記 .dmp 檔名、收件端標 invalid（`tools/logdrop/Code.gs` 要部署才生效）。VR 場次已在 host 確認新格式；2D 的 `[VIPLE-CAP]`、Android、logdrop 上傳內容未驗。**§ENC-PACE（v2.0.311）2D 重複幀節拍**：`[VIPLE-CAP]` 一上就抓到靜態畫面要求 144 fps 只出 64.0 fps。host 實測 MinGW 的 condition_variable 帶逾時的等待一律被拉長到約 16 ms（wait_for 6.94 ms 實際 15.9～16.2 ms，系統計時器調到 0.5 ms 也一樣；高精度 waitable timer 是 7.1 ms）。改成 event_t::pop_until＋高精度計時器執行緒到時 wake()、deadline 以上一次取得影像的時刻為基準：2D 靜態 64.0→144.0 fps；VR 場次 evtToPush 與 MV 配對不變。v2.0.312：全面掃描後 host 實測 cv.wait_for(0)、sleep_for(1ms) 也都是 15.6 ms（原生 Sleep／select 串流期間約 1 ms）；修 ThreadPool 延遲工作（滑鼠放開延遲、按鍵連發）＝高精度計時器叫醒，擷取池滿重試與開場等待改 platf::short_sleep；編碼迴圈的 pop(0ms) 前面都有 peek，不受影響。2D 實測 48 fps 要求＝48.0 fps。QSV 測試：開發機的 VDD 綁 NVIDIA，待使用者同意暫時改綁 Intel。**這輪不動、待使用者決定**：多路徑慢路徑降級、顯示器還原失敗的 fallback、RESTORE_PENDING 非同步、QSV（要 Intel 主機）。
+- 2026-11-27 匿名 log 分析（73 份，報告 `temp/logdrop_1127/ANALYSIS.md`）。已提交（v2.0.307 起），還沒驗：Linux client 上傳只有 `log unavailable`（log 路徑另存 `s_LoggerFilePath`，不靠 fd 開檔後的 `fileName()`）；遮罩漏掉不到 3 字的配對裝置名稱（`owner=`／`prior_owner=` 欄位一律遮）、熱點名稱改只印長度。第二批（v2.0.307）：NVENC／VR-DRV／多連線狀態等統計降頻或改摘要、顯示器查詢失敗每 60 秒最多一行、503 分「沒有顯示器」與「沒有 encoder」、新增 2D `[VIPLE-CAP] 10s`、音訊初始化失敗的端點診斷、cwnd LOW 改相對門檻、時鐘偏移過大時 oneway=n/a、探測失敗改 info、系統錯誤字串轉 UTF-8；client：輸入停頓堆疊只印第一次、WoL 一行、EXTDISP 只在真的變更時處理、NET10 加 dups、VITURE renderRot 加夾角統計；logdrop：檔頭 `# summary`／裝置 GPU／crash 原因、session-end 上限 512 KB、Android logcat 白名單、client crash 後 flush 並記 .dmp 檔名、收件端標 invalid（`tools/logdrop/Code.gs` 要部署才生效）。VR 場次已在 host 確認新格式；2D 的 `[VIPLE-CAP]`、Android、logdrop 上傳內容未驗。§ENC-PACE 與短輪詢已做並量過（v2.0.311／v2.0.312，`bd3113b2`、`41bdce10`）：靜態 2D 能跟上要求的幀率。**待使用者決定**：多路徑慢路徑降級、顯示器還原失敗的 fallback、RESTORE_PENDING 非同步、QSV（要先同意把虛擬顯示器暫時改綁另一張卡）。
 
 ### §REVIEW-1127 全面審查（2026-11-27，v2.0.314／v2.0.318 已提交）
 報告與核實在 `temp/review_1127/`（不入 git）；修正內容看 git log。11-27 已逐項實機驗證（手法見記憶 reference_verify_toolkit_1127）。
 - **下次 release notes 要寫**：client 自我更新自 v2.0.285 一律失敗（已修，裝了 2.0.285 的人要手動更新一次）；沒設 PSK 的 relay 不能遠端 /launch／/resume／/cancel；首次設定依 origin_web_ui_allowed（預設 lan＝區網可、外網不行）；同時兩筆待配對時網頁 PIN 會被拒；Android dev 更新改用 `CliStreamActivity --es dev_update_url`。
 - **沒驗到**：Android 9～12 的 USB 權限廣播（手邊只有 Android 14，系統本來就擋）；Steam Controller 閒置放慢輪詢（開發機沒有實體 SC）；正式版自我更新的網址檢查（要有比目前更新的 release 才走得到）；只在故障時才走的路徑（NVENC 拆除卡住逾時、擷取錯誤有限次重試、RTSP 越界／大小上限、JNI 配置失敗）。
 - **觀察中**：Windows client「連線不佳」提示 11-27 有兩輪沒出現（事件沒送到處理函式），之後 7 輪都正常、重現不出來；留了診斷 log（推送失敗才印、處理端一行）。
-- **原有行為，要不要改另議**：client 異常斷線後，閒置看門狗 60 秒只釋放 server 狀態、不關遊戲（/cancel 才關）；log 遮罩對 3 字以上的名稱會遮到單字的一部分（例如名稱是 `alice` 時，`aliceblue` 會變成 `<redacted>blue`；多遮不外洩）。
+- **原有行為，要不要改另議**：client 異常斷線後，閒置看門狗 60 秒只釋放 server 狀態、不關遊戲（/cancel 才關）；log 遮罩對 3 字以上的名稱會遮到含有該名稱的較長單字的一部分（多遮、不外洩）。
 - **沒做（要協定兩端或實機）**：配對 PIN 位數／明文、密碼雜湊升級、relay PSK challenge 與 client 驗 relay 憑證、經 relay 的 /serverinfo 收斂、QUIC 收包改通知、頭盔補幀拆兩段、DirectML 補幀同步。
+
+## 舊小節的剩餘項目
+
+- （2026-11-19 晚，§HOTSPOT-VERIFY）掃不到頭盔熱點的 host：有多連線時只認「這一場有一條已確認的連線走熱點」（`LiVrLinkOnDedicated()`），45 秒內沒有就關，並記住這台 host（資料目錄的 `hotspot-nojoin`，30 分鐘內再連不開熱點）。**還沒做**：連這種 host 的第一場仍要等 45 秒。2.0.266 已讓「場次在 host 加入前就結束」不再繼續重試；場次還在時 server 會不會一直每 2 秒重試，沒有後文寫死，先留。
+- （2026-11-18 深夜，§MEDIA-FILEOPS）檔案管理（host 端 `/viple/media/op`、`opstatus`、`opcancel`，要 server 設定 `media_write`（預設關）才可寫）。**沒驗**：外接儲存裝置、跨磁碟區移動、Linux server。
+- （2026-11-18 深夜，§VIDEO-LASTPLAYED）對使用者一律稱「播放項目的選取狀態」。
+
+### 已排除（驗證後不再重查）
+
+- **串流底部撕裂（最下一排像素重複好幾排、間歇）** — 2026-06-18 雙來源讀碼確認 **HEAD（6f2411f9）無此機制**。FRUC 整條（NV12→RGB buffer／warp `frameHeight`／interp 輸出 buffer／libplacebo override 貼圖／present crop／原生 `vkfruc_interp.frag`）高度全鎖同一個 `frame->height`（`vkfruc.cpp:6972-73 / 11394 / 8556`，`plvk.cpp:5421 / 6300-02 / 6331`）；warp `clamp(y,0,frameHeight-1)`（`plvk.cpp:2522-39`）+ interp.frag 正規化 UV 取樣 + `clamp(y,0,srcH-1)`→ 顯示高度永不超過 buffer 高度，無從複製。y-clamp 自 **v1.3.113** 就在；FRUC renderer 無任何 commit 在修此 artifact（「23X 後變少」非 code fix，推測係 §FRUC-XPLAT 後 block-match 不再是主力引擎）。唯一理論殘餘（某解碼器把 `frame->height` 報成 coded 1088）會是**每幀穩定**、非間歇，與症狀不符故排除。實修代價：無（不需改）。
 
 ## 鐵律（任何改動都不能破壞）
 
