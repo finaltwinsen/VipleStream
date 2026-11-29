@@ -615,4 +615,28 @@ namespace platf::dxgi {
     uint64_t frame_id_ = 0;
     int framerate_ = 0;
   };
+
+  /**
+   * @brief §PALVR-DIRECT：直接提交的擷取來源（captureSource = 2）。
+   * @details 從 palvr bridge 的畫面環取元件寫好的並排貼圖。不碰 display_vr_t 的狀態。
+   *          元件還沒連上、或 writer 心跳超過 1 秒時推黑幀。實作在 display_palvr.cpp。
+   */
+  class display_palvr_t: public display_vram_t {
+  public:
+    int init(const ::video::config_t &config);
+    capture_e capture(const push_captured_image_cb_t &push_captured_image_cb, const pull_free_image_cb_t &pull_free_image_cb, bool *cursor) override;
+    capture_e snapshot(const pull_free_image_cb_t &pull_free_image_cb, std::shared_ptr<platf::img_t> &img_out, std::chrono::milliseconds timeout, bool cursor_visible) override;
+    capture_e release_snapshot() override;
+    bool is_hdr() override;
+    bool get_hdr_metadata(SS_HDR_METADATA &metadata) override;
+    bool is_event_driven() override;
+    std::vector<DXGI_FORMAT> get_supported_capture_formats() override;
+
+  private:
+    capture_e push_black(const push_captured_image_cb_t &push_captured_image_cb, const pull_free_image_cb_t &pull_free_image_cb);
+
+    std::chrono::steady_clock::time_point last_black_ {};
+    int64_t last_push_qpc_ = 0;
+    bool timeout_logged_ = false;
+  };
 }  // namespace platf::dxgi

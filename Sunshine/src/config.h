@@ -288,9 +288,10 @@ namespace config {
     /// 遊戲（例：Assetto Corsa、ACC、GRIP——只吃手把或方向盤）時，另外插一支虛擬 Xbox 360 手把，把 Frame 兩手的狀態送過去；
     /// 兩支選單鍵長按 2 秒手動切換並記住。disabled＝不做（Frame 手把只交給 SteamVR）
     bool padmode = true;
-    /// §VR-SHORTCUT：vr_shortcuts（預設空）。以 `;` 分隔，每項 `<appid>[,auto|vr|xbox] [參數]`。
+    /// §VR-SHORTCUT：vr_shortcuts（預設空）。以 `;` 分隔，每項 `<appid>[,auto|vr|xbox|touch|direct] [參數]`。
     /// 把不在 steamapps.vrmanifest 的 Steam 遊戲當成 VR；參數只在 VR 啟動時經 `steam.exe -applaunch` 帶上，2D 啟動不變。
-    /// auto＝照 §VR-PADMODE、vr＝一律 VR 手把、xbox＝一律手把模式。不合法的項目在套用設定時警告並略過。
+    /// auto＝照 §VR-PADMODE、vr＝一律 VR 手把、xbox＝一律手把模式、touch＝以 Touch 型別出現、direct＝§PALVR-DIRECT 這一場。
+    /// `direct` 可與一個手把 token 並用（`1623730,xbox,direct`）。不合法的項目在套用設定時警告並略過。
     std::string shortcuts;
     /// §VR-LAUNCH-HOOK：vr_launch_hooks（預設空）。`;;` 分隔，每項 `<appid>|<延遲秒>|<指令列>`：VR 啟動該遊戲後隔幾秒以主控台使用者執行
     /// （例：注入 UEVR）。格式見 vr/vr_shortcuts.h 的 parse_hooks。
@@ -319,6 +320,9 @@ namespace config {
     /// （docs/steam_frame_client.md「host 直通時的兩種時序」）。開著時 WELCOME 會帶 dev 旗標（driver 才接受這個節拍模式）。
     int dev_kick_every_s = 0;
     int dev_kick_ms = 20;
+    /// §PALVR-DIRECT（dev）：vr_dev_palvr_barcode（0＝關）。1–10000＝每這麼多幀印一行條碼統計。
+    /// 大於 0 時 server 會把 palvr bridge 留著，沒有頭盔樣本就寫合成姿態，讓探針不必開遊戲。說明在 docs/specs/palvr_direct_submit.md。
+    int dev_palvr_barcode = 0;
     /// §VR-RAWDUMP（dev，2026-10-29）：vr_dev_rawdump = <開始秒>:<張數>（預設空＝關）。VR 擷取收到第一張影像後第 <開始秒> 秒起，
     /// 把 driver 交來的原始畫面（編碼前、BGRA 8-bit、打包尺寸）連續存 <張數> 張到 config 目錄的 rawdump_<寬>x<高>_<張數>f.bgra。
     /// 先在 GPU 複製到 staging 貼圖、抓滿才讀回寫檔（寫檔那幾秒擷取會停）。給離線比較編碼器用

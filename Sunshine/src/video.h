@@ -58,7 +58,7 @@ namespace video {
     /// 編碼時 QP 加 vrPeriphQpDelta（0＝不分）。只有 NVENC 會用
     int vrPeriphQpDelta = 0;
     int vrPeriphRows = 0;
-    int captureSource = 0;  // M1b S1-08：0 = 桌面（DDA／WGC），1 = VR（display_vr_t，driver 交來的 SBS ring）
+    int captureSource = 0;  // M1b S1-08：0 = 桌面（DDA／WGC），1 = VR（display_vr_t，driver 交來的 SBS ring），2 = palvr（display_palvr_t）
     int packetSize = 1392;  // RTP packet size for PyroWave slot-aligned packetization
     /// §VR-NETBENCH（2026-11-08）：captureSource=1 時改由 display_vr_clip_t 播放預錄片段（VR 網路測試），不經過 SteamVR
     bool vrClip = false;

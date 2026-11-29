@@ -348,6 +348,7 @@ namespace vr::mv_bridge {
       FILETIME created {};
       uint32_t plugin_version_packed = 0;
       uint32_t upscaler_kind = 0;
+      uint32_t abi = VRMV_ABI_VERSION_MIN;  // HELLO 協商到的版本（VRMV_ABI_VERSION_MIN..VRMV_ABI_VERSION），WELCOME 與 server 區塊回填它
       uint32_t out_seq = 0;
       uint32_t in_seq = 0;
       std::shared_ptr<gen_t> gen;
@@ -939,9 +940,9 @@ namespace vr::mv_bridge {
       if (n >= offsetof(vrmv_hello_t, abi_version) + sizeof(abi)) {
         std::memcpy(&abi, buf.data() + offsetof(vrmv_hello_t, abi_version), sizeof(abi));
       }
-      if (abi != VRMV_ABI_VERSION) {
+      if (abi < VRMV_ABI_VERSION_MIN || abi > VRMV_ABI_VERSION) {
         r.reject = VRMV_REJ_ABI_MISMATCH;
-        r.reason = std::format("abi-mismatch peer={} server={}", abi, VRMV_ABI_VERSION);
+        r.reason = std::format("abi-mismatch peer={} server={}..{}", abi, VRMV_ABI_VERSION_MIN, VRMV_ABI_VERSION);
         return r;
       }
       if (n != sizeof(vrmv_hello_t)) {
@@ -954,6 +955,7 @@ namespace vr::mv_bridge {
 
       c.plugin_version_packed = hello.plugin_version_packed;
       c.upscaler_kind = hello.upscaler_kind;
+      c.abi = abi;
       r.ok = true;
       return r;
     }
@@ -1011,7 +1013,7 @@ namespace vr::mv_bridge {
       auto *shm = gen->shm;
       std::memset(shm, 0, VRMV_HEADER_BYTES);
       shm->server.magic = VRMV_MAGIC_SHM;
-      shm->server.abi_version = VRMV_ABI_VERSION;
+      shm->server.abi_version = c.abi;
       shm->server.section_size = VRMV_SECTION_SIZE;
       shm->server.generation = gen->generation;
       shm->server.qpc_frequency = qpf();
@@ -1036,7 +1038,7 @@ namespace vr::mv_bridge {
 
       vrmv_welcome_t w {};
       fill_hdr(w.hdr, VRMV_MSG_WELCOME, sizeof(w), ++c.out_seq);
-      w.abi_version = VRMV_ABI_VERSION;
+      w.abi_version = c.abi;
       w.server_pid = GetCurrentProcessId();
       w.generation = gen->generation;
       w.section_size = VRMV_SECTION_SIZE;
@@ -1058,6 +1060,7 @@ namespace vr::mv_bridge {
       const DWORD cpid = c.pid;
       const uint32_t pver = c.plugin_version_packed;
       const uint32_t upk = c.upscaler_kind;
+      const uint32_t cabi = c.abi;
       conn_ = std::move(c);
       {
         std::lock_guard lk(gen_mtx_);
@@ -1069,7 +1072,7 @@ namespace vr::mv_bridge {
                       << " pid=" << cpid
                       << " plugin=" << version_text(pver)
                       << " upscaler=" << upscaler_name(upk)
-                      << " abi=" << VRMV_ABI_VERSION;
+                      << " abi=" << cabi;
       start_read();
     }
 

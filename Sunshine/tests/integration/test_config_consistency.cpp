@@ -38,7 +38,7 @@ protected:
       {"VA-API Encoder", "vaapi"},
       {"Vulkan Encoder", "vulkan"},
       {"Software Encoder", "sw"},
-      // vr_shortcuts 在設定頁的 VR 分頁；其餘 vr_* 仍只在設定檔，章節留在 docOnlySections
+      // vr_shortcuts、vr_launch_hooks 在設定頁的 VR 分頁；其餘 vr_* 仍只在設定檔，章節留在 docOnlySections
       {"VR (VipleStream 2.0)", "vr"}
     };
   }
@@ -385,8 +385,8 @@ protected:
     "stun_server",
     "udp_tunnel_mode",
 
-    // vr_pcvr、vr_mic、vr_padmode、vr_netbench_clip：VR 功能的開關。設定頁的 VR 分頁只有 vr_shortcuts
-    // （不在這份清單）；其餘 vr_* 不進設定頁，一般使用者從頭盔 client 操作，host 這邊只留設定檔。
+    // vr_pcvr、vr_mic、vr_padmode、vr_netbench_clip：VR 功能的開關。設定頁的 VR 分頁有 vr_shortcuts 與
+    // vr_launch_hooks（不在這份清單）；其餘 vr_* 不進設定頁，一般使用者從頭盔 client 操作，host 這邊只留設定檔。
     // 文件章節仍列在 docOnlySections，所以其餘選項不必各做一個欄位
     "vr_mic",
     "vr_netbench_clip",
@@ -455,10 +455,13 @@ protected:
     "vr_dev_kick_every_s",
     "vr_dev_kick_ms",
     "vr_dev_rawdump",
+    // §PALVR-DIRECT：說明在 docs/specs/palvr_direct_submit.md，不進設定頁。
+    "vr_dev_palvr_barcode",
   };
 
   // configFileOnlyOptions 裡連 configuration.md 都還沒有條目的（早期加的傳輸選項）。只能減、不要再加：
   // 新選項至少要有文件。補了文件就從這裡拿掉（留著測試會失敗）。
+  // vr_dev_palvr_barcode 的文件在 docs/specs/palvr_direct_submit.md，不寫進 configuration.md（那個檔另有人在改）。
   static inline const std::set<std::string, std::less<>> configFileOnlyUndocumentedOptions = {
     "abr_floor_kbps",
     "mpquic_congestion",
@@ -470,6 +473,7 @@ protected:
     "relay_url",
     "stun_server",
     "udp_tunnel_mode",
+    "vr_dev_palvr_barcode",
   };
 
   // configuration.md 裡沒有對應設定頁分頁的章節（裡面的選項都在 configFileOnlyOptions）

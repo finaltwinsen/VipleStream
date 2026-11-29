@@ -1212,6 +1212,19 @@ namespace platf {
    * @param hwdevice_type enables possible use of hardware encoder
    */
   std::shared_ptr<display_t> display(mem_type_e hwdevice_type, const std::string &display_name, const video::config_t &config) {
+    // §PALVR-DIRECT：captureSource=2 只建 display_palvr_t。放在 =1 之前，下面 =1 的本體不改。
+    if (config.captureSource == 2) {
+      if (hwdevice_type == mem_type_e::dxgi) {
+        auto disp = std::make_shared<dxgi::display_palvr_t>();
+        if (!disp->init(config)) {
+          return disp;
+        }
+      } else {
+        BOOST_LOG(error) << "[VIPLE-PALVR] captureSource=2 needs a hardware (dxgi) encoder"sv;
+      }
+      return nullptr;
+    }
+
     // M1b S1-08：VR 擷取（captureSource=1）只有硬體編碼路徑（display_vr_t）；不看 capture 設定、不碰桌面 output
     if (config.captureSource == 1) {
       if (hwdevice_type == mem_type_e::dxgi && config.vrClip) {

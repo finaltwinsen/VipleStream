@@ -31,6 +31,7 @@
 #include "misc.h"
 #include "src/config.h"
 #include "src/logging.h"
+#include "src/platform/windows/palvr_bridge_win.h"
 #include "src/platform/windows/vr_mv_bridge_win.h"
 #include "src/vr/vr_bridge.h"
 #include "src/vr/vr_orchestrator.h"
@@ -1338,6 +1339,10 @@ namespace platf::vr_admin {
         if (config::vr.pcvr == config::vr_t::pcvr_e::enabled) {
           vr::orchestrator::init();
         }
+        // §PALVR-DIRECT：條碼模式把 bridge 留著，不武裝場次（合成姿態才寫得出來）。直接提交由 RTSP 另外武裝。
+        if (config::vr.dev_palvr_barcode > 0 && !vr::palvr::start()) {
+          BOOST_LOG(warning) << "[VIPLE-PALVR] barcode bridge did not start (see earlier [VIPLE-PALVR] lines)"sv;
+        }
         auto server = std::make_unique<server_t>();
         std::lock_guard lk {g_server_mtx};
         g_server = server.release();
@@ -1353,6 +1358,7 @@ namespace platf::vr_admin {
         delete server;  // 先中止 selftest（它會用到 bridge），再停 admin pipe
         vr::orchestrator::shutdown();
         vr::mv_bridge::stop();
+        vr::palvr::stop();
         vr::bridge::stop();
       }
     };

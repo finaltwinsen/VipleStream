@@ -36,7 +36,12 @@ extern "C" {
 #include "utility.h"
 #include "video.h"
 #include "pyrowave_encode.h"
+#include "vr/vr_orchestrator.h"
 #include "vr/vr_session.h"
+#include "vr/vr_shortcuts.h"
+#ifdef _WIN32
+  #include "platform/windows/palvr_bridge_win.h"
+#endif
 
 namespace asio = boost::asio;
 
@@ -1322,6 +1327,9 @@ namespace rtsp_stream {
       return;
     }
 
+#ifdef _WIN32
+    bool palvr_direct = false;
+#endif
     // VipleStream 2.0 §VR：/launch 協商過 VR 的 session 在這裡套上 VR encode profile。
     // 放在 intraRefresh 等 SDP 參數解析之後、session::alloc 之前。recovery=intra 時強制
     // enableIntraRefresh=1，不依賴 client SDP 的 x-ss-video[0].intraRefresh
@@ -1348,6 +1356,41 @@ namespace rtsp_stream {
         };
         config.monitor.captureSource = 1;
         config.monitor.vrClip = neg.bench;  // §VR-NETBENCH
+#ifdef _WIN32
+        // §PALVR-DIRECT：捷徑標了 direct 的這一場改走 palvr。網路測試（vrClip）維持 captureSource=1。
+        if (!neg.bench) {
+          const std::string palvr_app = ::vr::orchestrator::session_steam_app_id();
+          if (!palvr_app.empty() && ::vr::shortcuts::direct_for(config::vr.shortcuts, palvr_app)) {
+            config.monitor.captureSource = 2;
+            palvr_direct = true;
+            if (!::vr::palvr::start()) {
+              BOOST_LOG(error) << "[VIPLE-PALVR] bridge did not start; direct submit stays black until the pipe is up"sv;
+            }
+            ::vr::palvr::layout_t lay;
+            const auto &p = neg.params;
+            const auto mag = [](int v) {
+              return v < 0 ? -v : v;
+            };
+            bool fov_ok = false;
+            for (int e = 0; e < 2; ++e) {
+              lay.fov_tan[e][0] = -static_cast<float>(mag(p.fov[e * 4 + 0])) / 10000.0f;
+              lay.fov_tan[e][1] = static_cast<float>(mag(p.fov[e * 4 + 1])) / 10000.0f;
+              lay.fov_tan[e][2] = static_cast<float>(mag(p.fov[e * 4 + 2])) / 10000.0f;
+              lay.fov_tan[e][3] = -static_cast<float>(mag(p.fov[e * 4 + 3])) / 10000.0f;
+              if (p.fov[e * 4 + 1] != 0 || p.fov[e * 4 + 2] != 0) {
+                fov_ok = true;
+              }
+            }
+            lay.ipd_m = static_cast<float>(p.ipd) / 100000.0f;
+            lay.eye_to_head_x[0] = static_cast<float>(p.eye_to_head[0]) / 100000.0f;
+            lay.eye_to_head_x[1] = static_cast<float>(p.eye_to_head[7]) / 100000.0f;
+            lay.fov_valid = fov_ok;
+            ::vr::palvr::set_layout(lay);
+            ::vr::palvr::arm_session();
+            BOOST_LOG(info) << "[VIPLE-PALVR] direct submit app="sv << palvr_app << " captureSource=2"sv;
+          }
+        }
+#endif
         const bool vr_10bit = config.monitor.dynamicRange != 0 && neg.video_format() == 1 && video::hevc_10bit_supported();
         override_field("dynamicRange", config.monitor.dynamicRange, vr_10bit ? 1 : 0);
         if (vr_10bit) {
@@ -1394,6 +1437,14 @@ namespace rtsp_stream {
 
     if (stream::session::start(*stream_session, sock.remote_endpoint().address().to_string())) {
       BOOST_LOG(error) << "Failed to start a streaming session"sv;
+#ifdef _WIN32
+      if (palvr_direct) {
+        ::vr::palvr::clear_session();
+        if (::vr::palvr::barcode_period() <= 0) {
+          ::vr::palvr::stop();
+        }
+      }
+#endif
 
       server->remove(stream_session);
       respond(sock, session, &option, 500, "Internal Server Error", req->sequenceNumber, {});

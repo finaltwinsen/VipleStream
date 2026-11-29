@@ -11,6 +11,11 @@
  *     貼圖或 fence，server 也絕不 Wait 遊戲的任何物件（不變式 8）。
  *  C. server 只用 CPU 時間窗配對（設計 §3.3 條件 1、2）；pose 簽章（條件 3）留到 M-MV2 之後。
  *  D. 任何版面變動 → VRMV_ABI_VERSION + 1；HELLO 前 24 B 與 REJECT 凍結。
+ *  E. ABI 2（§PALVR-DIRECT 第 2 期）：版面不變，只多一個旗標 VRMV_F_FRAME_SEQ。有這個旗標時
+ *     desc.reserved1[0] 是「這份 MV 所屬遊戲幀的 engine_frame_seq」，與 palvr_frame_desc_t.engine_frame_seq
+ *     同一套編號（同一個遊戲行程的 Present 計數，從 1 起）。直接提交場次用它精確配對；沒有旗標時退回時間窗。
+ *     server 接受 VRMV_ABI_VERSION_MIN～VRMV_ABI_VERSION；plugin 先送 2，被 ABI_MISMATCH 拒絕時改送 1
+ *     且不設 VRMV_F_FRAME_SEQ。
  */
 #ifndef VIPLESTREAM_VR_MV_IPC_ABI_H
 #define VIPLESTREAM_VR_MV_IPC_ABI_H
@@ -53,7 +58,8 @@ static inline void vrmv_seq_write_begin(uint64_t *p, uint64_t v) {
 }
 
 /* ── 常數 ─────────────────────────────────────────────────────────────── */
-#define VRMV_ABI_VERSION 1u
+#define VRMV_ABI_VERSION 2u
+#define VRMV_ABI_VERSION_MIN 1u /* server 仍接受的最舊版本（ABI 1 沒有 VRMV_F_FRAME_SEQ） */
 #define VRMV_MAGIC_PIPE 0x564D5356u /* "VSMV"（little-endian） */
 #define VRMV_MAGIC_SHM 0x484D4D56u /* "VMMH" */
 #define VRMV_PIPE_NAME_PREFIX L"\\\\.\\pipe\\VipleStreamVRMV-" /* 後接十進位 session id（同 vr_ipc_abi.h） */
@@ -87,6 +93,7 @@ static inline void vrmv_seq_write_begin(uint64_t *p, uint64_t v) {
 #define VRMV_F_HAS_DEPTH 0x04u
 #define VRMV_F_RESET 0x08u /* NGX Reset／feature 重建：本幀禁止外插 */
 #define VRMV_F_DEPTH_INVERTED 0x10u /* DLSS DepthInverted（逆深度＝reverse-Z） */
+#define VRMV_F_FRAME_SEQ 0x20u /* ABI 2：reserved1[0]＝engine_frame_seq（見檔頭 E） */
 
 /* vrmv_desc_t.mv_units */
 #define VRMV_UNITS_MVTEX_PIXELS 1u /* x,y 是 MV 貼圖像素（mv_tex_w/h），再乘 mv_scale；DLSS 未設 MVLowRes 時 */
@@ -187,7 +194,7 @@ typedef struct vrmv_desc_t { /* 寫入方：plugin（單一 publish 執行緒）
   float mv_scale[2]; /* NGX MV scale */
   float depth_ref; /* shader 正規化逆深度用的參考值（見 cs_downsample_mv_8x8.hlsl） */
   uint32_t reserved0;
-  uint64_t reserved1[5];
+  uint64_t reserved1[5]; /* [0]：flags 有 VRMV_F_FRAME_SEQ 時是 engine_frame_seq，否則 0；其餘保留為 0 */
 } vrmv_desc_t;
 VRMV_STATIC_ASSERT(sizeof(vrmv_desc_t) == 128, "vrmv_desc_t");
 

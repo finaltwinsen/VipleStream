@@ -191,3 +191,80 @@ TEST(VrShortcuts, PadForIsSilent) {
   EXPECT_FALSE(vr::shortcuts::pad_for("593600,vr -x", "").has_value());
   EXPECT_EQ(vr::shortcuts::pad_for("nope; 593600,vr -x", "593600"), std::optional<bool> {false});
 }
+
+TEST(VrShortcuts, DirectFlag) {
+  const auto only = parse("1623730,direct");
+  ASSERT_EQ(only.entries.size(), 1u);
+  EXPECT_TRUE(only.warnings.empty());
+  EXPECT_EQ(only.entries[0].pad, pad_e::automatic);
+  EXPECT_TRUE(only.entries[0].direct);
+  EXPECT_TRUE(only.entries[0].args.empty());
+
+  const auto both = parse("1623730,xbox,direct -emulatestereo");
+  ASSERT_EQ(both.entries.size(), 1u);
+  EXPECT_TRUE(both.warnings.empty());
+  EXPECT_EQ(both.entries[0].pad, pad_e::xbox);
+  EXPECT_TRUE(both.entries[0].direct);
+  EXPECT_EQ(both.entries[0].args, "-emulatestereo");
+
+  const auto swapped = parse("1623730,direct,xbox");
+  ASSERT_EQ(swapped.entries.size(), 1u);
+  EXPECT_EQ(swapped.entries[0].pad, pad_e::xbox);
+  EXPECT_TRUE(swapped.entries[0].direct);
+
+  const auto spaced = parse("1623730, xbox, direct -x");
+  ASSERT_EQ(spaced.entries.size(), 1u);
+  EXPECT_EQ(spaced.entries[0].pad, pad_e::xbox);
+  EXPECT_TRUE(spaced.entries[0].direct);
+  EXPECT_EQ(spaced.entries[0].args, "-x");
+
+  EXPECT_TRUE(parse("1623730,direct,direct").entries.empty());
+  EXPECT_TRUE(parse("1623730,vr,xbox").entries.empty());
+  EXPECT_TRUE(parse("1623730,xbox,").entries.empty());
+  EXPECT_TRUE(parse("1623730,nope").entries.empty());
+
+  EXPECT_TRUE(vr::shortcuts::direct_for("1623730,direct", "1623730"));
+  EXPECT_TRUE(vr::shortcuts::direct_for("1623730,xbox,direct -e", "1623730"));
+  EXPECT_FALSE(vr::shortcuts::direct_for("1623730,xbox", "1623730"));
+  EXPECT_FALSE(vr::shortcuts::direct_for("1623730,direct", ""));
+  EXPECT_FALSE(vr::shortcuts::direct_for("1623730,direct", "1"));
+  EXPECT_EQ(vr::shortcuts::pad_for("1623730,xbox,direct", "1623730"), std::optional<bool> {true});
+  EXPECT_FALSE(vr::shortcuts::pad_for("1623730,direct", "1623730").has_value());
+}
+
+TEST(VrShortcuts, ExistingPadTokensStayPutWhenDirectIsAdded) {
+  const auto bare = parse("593600 -pixarkvr");
+  ASSERT_EQ(bare.entries.size(), 1u);
+  EXPECT_EQ(bare.entries[0].pad, pad_e::automatic);
+  EXPECT_FALSE(bare.entries[0].direct);
+  EXPECT_EQ(bare.entries[0].args, "-pixarkvr");
+
+  const auto vr = parse("593600,vr -pixarkvr");
+  ASSERT_EQ(vr.entries.size(), 1u);
+  EXPECT_EQ(vr.entries[0].pad, pad_e::vr);
+  EXPECT_FALSE(vr.entries[0].direct);
+  EXPECT_EQ(vr.entries[0].args, "-pixarkvr");
+
+  const auto xbox = parse("12345,xbox");
+  ASSERT_EQ(xbox.entries.size(), 1u);
+  EXPECT_EQ(xbox.entries[0].pad, pad_e::xbox);
+  EXPECT_FALSE(xbox.entries[0].direct);
+  EXPECT_TRUE(xbox.entries[0].args.empty());
+
+  const auto touch = parse("1623730,touch -emulatestereo");
+  ASSERT_EQ(touch.entries.size(), 1u);
+  EXPECT_TRUE(touch.warnings.empty());
+  EXPECT_EQ(touch.entries[0].pad, pad_e::touch);
+  EXPECT_FALSE(touch.entries[0].direct);
+  EXPECT_EQ(touch.entries[0].args, "-emulatestereo");
+  EXPECT_STREQ(vr::shortcuts::pad_name(touch.entries[0].pad), "touch");
+  EXPECT_EQ(vr::shortcuts::pad_for("1623730,touch -emulatestereo", "1623730"), std::optional<bool> {false});
+  EXPECT_FALSE(vr::shortcuts::direct_for("1623730,touch", "1623730"));
+
+  const auto touch_direct = parse("1623730,touch,direct");
+  ASSERT_EQ(touch_direct.entries.size(), 1u);
+  EXPECT_EQ(touch_direct.entries[0].pad, pad_e::touch);
+  EXPECT_TRUE(touch_direct.entries[0].direct);
+  EXPECT_EQ(vr::shortcuts::pad_for("1623730,direct,touch", "1623730"), std::optional<bool> {false});
+  EXPECT_TRUE(vr::shortcuts::direct_for("1623730,direct,touch", "1623730"));
+}

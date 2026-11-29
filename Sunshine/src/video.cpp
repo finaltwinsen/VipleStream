@@ -2718,7 +2718,8 @@ namespace video {
 
     // set max frame time based on client-requested target framerate (or 0.5fps/2000ms for event-driven capture)
     // M1b S1-08（§C.4）：VR（display_vr_t）沒有新幀 100 ms 就重編上一張並標 REPEATED（除非設了 minimum_fps_target）
-    double def_fps_target = config.captureSource == 1 ? 10 : (disp->is_event_driven() ? 1 : config.framerate);
+    // captureSource=2 與 =1 一樣：沒有新幀就 10 fps 重編上一張。=1 的取值不變。
+    double def_fps_target = (config.captureSource == 1 || config.captureSource == 2) ? 10 : (disp->is_event_driven() ? 1 : config.framerate);
     double minimum_fps_target = (config::video.minimum_fps_target > 0.0) ? config::video.minimum_fps_target : def_fps_target;
     std::chrono::duration<double, std::milli> max_frametime {1000.0 / minimum_fps_target};
     // VipleStream §K.dd.select: 上游這行印的是實際值的一半（除以 2／乘以 2），
@@ -2963,7 +2964,7 @@ namespace video {
       return true;
     };
     // 編碼器在半速期間重建（解析度／格式變更）時，新的編碼器是照全速建立的：一開始就換算一次
-    if (vr_state && config.captureSource == 1 && vr_state->rate_div() > 1) {
+    if (vr_state && (config.captureSource == 1 || config.captureSource == 2) && vr_state->rate_div() > 1) {
       vr_enc_div = vr_state->rate_div();
       apply_encoder_bitrate(last_applied_bitrate_kbps, false);
       // 第三輪審查 C13：重建後的編碼器從 session 建立時的碼率起跑（last_applied_bitrate_kbps＝config.bitrate），不是控制器
@@ -3178,7 +3179,8 @@ namespace video {
       // §REVIEW-1111：半速（分頻 > 1）時先不發布。等影像的那段有一半會「等到了又跳過」（不編碼、幀號不前進），
       // 這時下一輪的 wave 其實從同一個幀號開始；先發布了 +1，等待期間到的 LOSS 就把起點多報一幀，client 等不到
       // 對得上的 REFRESH_DONE，一秒後再要一波。少報一幀 client 可以接受，多報不行，所以半速時留到確定要編才發布。
-      if (vr_state && (config.captureSource != 1 || vr_state->rate_div() <= 1)) {
+      // =2 與 =1 同一條半速規則：分頻 > 1 時先不發布，等下面確定要編再發布。=0 與 =1 的條件結果不變。
+      if (vr_state && ((config.captureSource != 1 && config.captureSource != 2) || vr_state->rate_div() <= 1)) {
         vr_state->set_next_frame((uint32_t) frame_nr + 1);
       }
 
@@ -3290,7 +3292,7 @@ namespace video {
         if (img) {
           // §VR-RATE-AUTO（2026-11-08）：串流中途降成半速時，driver 照原本的更新率出幀，這裡每 div 張只編一張。
           // 跳過的那張不編碼、不送、不佔幀號（client 收到的幀號照樣連續），下一輪等下一張
-          if (vr_state && config.captureSource == 1) {
+          if (vr_state && (config.captureSource == 1 || config.captureSource == 2)) {
             int vr_rate_applied = 0;
             const int64_t vr_img_ns = img->frame_timestamp ? std::chrono::duration_cast<std::chrono::nanoseconds>(img->frame_timestamp->time_since_epoch()).count() : 0;
             const int64_t vr_cap_period_ns = config.framerate > 0 ? 1'000'000'000ll / config.framerate : 0;
@@ -3328,8 +3330,8 @@ namespace video {
           }
           frame_timestamp = img->frame_timestamp;
           vr_repeated = false;
-          if (config.captureSource == 1) {
-            vr_last_img_meta = img->vr;  // §C.4：display_vr_t 帶來的 renderPose／epoch
+          if (config.captureSource == 1 || config.captureSource == 2) {
+            vr_last_img_meta = img->vr;  // §C.4：display_vr_t／display_palvr_t 帶來的 renderPose／epoch
           }
           if (cap_track) {
             ++cap_copied;
@@ -3379,8 +3381,8 @@ namespace video {
       // 與 avcodec 的 pts 都是它），所以 wave 的起點直接用它。
       vr_frame_meta_t vr_meta {};
       if (vr_state) {
-        if (config.captureSource == 1) {
-          // M1b S1-08（§C.4）：pcvr 用 driver 的 descriptor（img->vr）；wave 欄位在下面疊加。
+        if (config.captureSource == 1 || config.captureSource == 2) {
+          // M1b S1-08（§C.4）：pcvr 用擷取端的 descriptor（img->vr）。=2 是 palvr，同一份 meta。wave 欄位在下面疊加。
           // 逾時重編上一張時加 REPEATED；還沒有任何幀的 metadata 時標 POSE_FALLBACK。
           if (vr_last_img_meta) {
             vr_meta = *vr_last_img_meta;
@@ -3677,6 +3679,10 @@ namespace video {
     // M1b S1-08（§C.4）：同步擷取路徑不支援 VR（Windows 一律走非同步 captureThread，走不到這裡；防呆）
     if (synced_session_ctxs.front()->config.captureSource == 1) {
       BOOST_LOG(error) << "[VIPLE-VR-CAP] sync capture path does not support captureSource=1"sv;
+      return encode_e::error;
+    }
+    if (synced_session_ctxs.front()->config.captureSource == 2) {
+      BOOST_LOG(error) << "[VIPLE-PALVR] sync capture path does not support captureSource=2"sv;
       return encode_e::error;
     }
 

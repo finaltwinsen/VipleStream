@@ -1,6 +1,6 @@
 # 帕魯直接提交（palvr）技術規格
 
-日期：2026-11-29。狀態：設計，尚未實作。本文件只描述 Windows host 上「拿掉第三方注入器之後，兩眼畫面與頭盔姿態怎麼接上」的路徑，並定義 Windows 與 Linux 共用的 palvr 介面。
+日期：2026-11-29；實測與三項修正見文末「實作狀態」（2026-11-30）。狀態：設計；第 0、1 期已寫進程式。本文件只描述 Windows host 上「拿掉第三方注入器之後，兩眼畫面與頭盔姿態怎麼接上」的路徑，並定義 Windows 與 Linux 共用的 palvr 介面。
 
 一句話：**建議走路線 B**。palvr 元件把兩眼畫面以共享貼圖環交給 server，server 把已經收到的頭盔姿態用同一份共享記憶體直接還給 palvr。SteamVR、driver、頭盔端的 `0x81` 都不進這條新路徑的第一期。路線 A 留著當退路，路線 C 只適合當除錯鏡像。
 
@@ -259,7 +259,8 @@ SteamVR 與 driver 不在這條線上。client 看到的仍是帶 `echoSampleId`
 1. server 每筆樣本寫一個姿態槽，`sample_id` 就是上行的 `sampleId`。
 2. palvr 在動手畫之前讀一筆，把 `sample_id` 記在這幀的本地狀態。引擎若晚一幀才呈現，描述符仍寫當初那一筆，不改寫成呈現當下最新的一筆。姿態環 8 格就是為了這段管線（與 `VRIPC_TRK_SLOTS` 相同，`vr_ipc_abi.h:78`）。
 3. 描述符的 `render_pos`／`render_rot` 是 **實際套進視圖的值**。server 把它抄進 `vr_frame_meta_t`，`echoSampleId = sample_id`，旗標 `POSE_VALID | ECHO_MATCHED`。
-4. `sample_id == 0` 或樣本已超過 server 認定的新鮮窗口：`POSE_FALLBACK`，`echoSampleId = 0`。server 側沿用「最近約 2 秒有發布過才留 `ECHO_MATCHED`」的檢查（`vr_bridge.h:705` 附近的說明）。palvr 不可以自己把這個旗標寫成已核對。
+4. 這一幀還沒套過任何姿態（連一筆 `sample_id != 0` 都沒有）：描述符設 `PALVR_FRM_POSE_NONE`（`0x200`），`sample_id` 與 `render_pos`／`render_rot`／`fov_tan`／`ipd_m` 都是 0。不要填單位四元數。這不是 `POSE_FALLBACK`。`POSE_FALLBACK` 是已經有上一筆，但過期或對不上。server 不把 `POSE_NONE` 當成有效姿態送去重投影，也不把它算成條碼不一致（條碼解出的 sample 是 0、眼別與 `frame_lo` 都對，算命中；條碼壞掉仍算不一致）。
+5. 有套過一筆 `sample_id != 0`，但已超過 server 認定的新鮮窗口：`POSE_FALLBACK`，`echoSampleId = 0`。server 側沿用「最近約 2 秒有發布過才留 `ECHO_MATCHED`」的檢查（`vr_bridge.h:705` 附近的說明）。palvr 不可以自己把 `ECHO_MATCHED` 寫成已核對。
 
 recenter（client 的 `0x5507/02`）由 server 在寫入姿態環之前套進姿態，並把 `space_epoch` 加一。palvr 不解釋 recenter。如此就不需要 `pose_history` 的 Δ。client 收到的 `renderPose` 與遊戲用的是同一筆，ATW 的基準一致。
 
@@ -443,13 +444,24 @@ D3D12 開啟 server 的 D3D11 NT 共享貼圖。同一張卡、`B8G8R8A8_UNORM`�
 #define PALVR_FRM_POSE_FALLBACK 0x04u
 #define PALVR_FRM_REPEATED     0x08u /* 引擎沒有新畫面，frame 內容與上一筆相同 */
 #define PALVR_FRM_HUD          0x100u /* 另有介面貼圖；第一期禁止，server 看到就當無效 */
+#define PALVR_FRM_POSE_NONE    0x200u /* 還沒套過任何姿態。sample_id 必須是 0。不在低 8 bit：0x10 已是 VIPLE_VR_FF_POS_RELATIVE */
 
 /* palvr_frame_desc_t.hud_flags，第一期必須是 0 */
 #define PALVR_HUD_NONE         0u
 #define PALVR_HUD_HEADLOCKED   1u /* 第四期：client 用視空間 quad，不跟世界 ATW */
 ```
 
-`ECHO_MATCHED` 不讓 palvr 寫。palvr 只負責 `POSE_VALID`（它真的套了一筆 `sample_id != 0` 的姿態）或 `POSE_FALLBACK`。server 在抄進 `vr_frame_meta_t` 之前，用自己最近發布過的 `sample_id` 集合決定要不要補上 `ECHO_MATCHED`。集合的規則與 driver 回聲那條相同。
+`ECHO_MATCHED` 不讓 palvr 寫。palvr 負責三種：
+
+- `POSE_VALID`：真的套了一筆 `sample_id != 0` 的姿態。
+- `POSE_FALLBACK`：有上一筆，但過期或對不上。這仍是一筆姿態。
+- `POSE_NONE`：連一筆都還沒有。`sample_id` 必須是 0，而且不能同時帶 `POSE_VALID` 或 `POSE_FALLBACK`。server 看到那種組合就當無效幀。對方自己寫的 `ECHO_MATCHED` 在其餘欄位都乾淨時會被清掉，不單憑這個旗標判無效。
+
+`POSE_NONE` 不在低 8 bit，所以 `flags & 0xFF` 抄不進 `0x81`。ABI 版次維持 1，結構大小不變。
+
+server 在抄進 `vr_frame_meta_t` 之前，用自己最近發布過的 `sample_id` 集合決定要不要補上 `ECHO_MATCHED`。集合的規則與 driver 回聲那條相同。`POSE_NONE` 不補 `ECHO_MATCHED`，也不改標成 `POSE_FALLBACK`。
+
+為什麼不把四元數填 0 再送 `0x81`：線上格式是 smallest-three（`VipleVrPackQuat48`）。全 0 解開會還原成單位四元數（最大分量被補成 1）。Frame 的 client 只要 `hasMeta` 且 `renderPoseUsable`（單位四元數算合格）就會拿去建 projection。所以沒有姿態的幀改送 8 B short header（`headerType = 0x01`），不帶 render pose。既有 client 的 `requireMeta`（PCVR）會丟掉這一張、不建 projection。`!valid` 時送單位四元數加 `POSE_FALLBACK` 的舊路徑沒有改；`captureSource` 0 與 1 不會設 `pose_none`。
 
 ### 4.2 姿態槽
 
@@ -519,7 +531,7 @@ typedef struct palvr_frame_desc_t { /* 192 B，per-slot seqlock */
   uint64_t fence_value;         /* 24 */
   uint32_t tex_idx;             /* 32：< PALVR_TEX_COUNT */
   uint32_t flags;               /* 36：PALVR_FRM_*，不含 ECHO_MATCHED、不含 HUD */
-  uint32_t sample_id;           /* 40：畫這一幀時套用的那一筆；沒有則 0 且 POSE_FALLBACK */
+  uint32_t sample_id;           /* 40：畫這一幀時套用的那一筆；還沒有任何姿態則 0 且 POSE_NONE；有過但過期則 POSE_FALLBACK */
   uint32_t space_epoch;         /* 44：抄自姿態槽 */
   float    render_pos[3];       /* 48：實際套用的頭部位移，公尺 */
   float    render_rot[4];       /* 60：實際套用的旋轉 */
@@ -547,15 +559,17 @@ typedef struct palvr_frame_desc_t { /* 192 B，per-slot seqlock */
 
 #### server 拿到之後
 
-填 `vr_frame_meta_t` 的方式對齊 `display_vr.cpp:1622-1633`：
+填 `vr_frame_meta_t` 的方式對齊 `display_vr.cpp:1622-1633`，但 `POSE_NONE` 先岔開：
 
-- `valid`：有 `POSE_VALID` 且 server 同意這筆 `sample_id`。
-- `echoSampleId`：同意則為 `sample_id`，否則 0。
-- `pos`／`rot`：描述符的 `render_pos`／`render_rot`。
-- `flags`：低 8 bit，再由 server 加上或清掉 `ECHO_MATCHED`。
+- 帶 `POSE_NONE`：`pose_none = true`，`valid = false`，`echoSampleId = 0`，`flags = 0`，不複製 `render_pos`／`render_rot`。封包改走 8 B short header，不送 `0x81`／`0x82`。
+- 其餘與下面相同（`pose_none` 為 false 時，header 位元組與這欄不存在時相同）：
+  - `valid`：有 `POSE_VALID` 且 server 同意這筆 `sample_id`。
+  - `echoSampleId`：同意則為 `sample_id`，否則 0。
+  - `pos`／`rot`：描述符的 `render_pos`／`render_rot`。
+  - `flags`：低 8 bit，再由 server 加上或清掉 `ECHO_MATCHED`。
 - `frame_id`：`frame_seq`。
 - `present_qpc`：`present_ticks`（Windows 上 tick 就是 QPC，與現在 meta 的時基相同）。
-- `layout_epoch`／`space_epoch`：來自描述符。
+- `layout_epoch`／`space_epoch`：來自描述符。`POSE_NONE` 這兩欄仍照抄，但 short header 帶不出去。
 
 之後的編碼、`0x81`、intra-refresh、半速丟幀都走既有程式。`display_palvr` 不複製 `display_vr.cpp` 裡與 driver generation、HMD presenting、fovea 有關的分支；那些在這條路徑沒有來源。
 
@@ -769,3 +783,66 @@ LUID 與 server 編碼器的轉接器不同：`REJECT`，reason 用轉接器不�
 6. **音訊若確認綁死 driver 的 endpoint，直接提交要不要改回預設裝置？** 建議：要。實作時先確認現況（§3.2 標成未確認）。
 7. **頭盔端的 Xbox 震動要不要在第三期之前查清楚？** 建議：第三期戴上時一併看。不擋前兩期。若 rumble 訊息有送出但頭盔不動，那是 client 對應，不是這條提交路徑的缺陷。
 8. **動態向量的 `VRMV_ABI_VERSION` 升到 2，舊元件只做時間配對，可否？** 建議：可以。幀序號是正規配對，時間是沒有序號時的退路。不要為了這個去改 `vrmv_desc_t` 的大小。
+
+---
+
+## 9. 實作狀態
+
+2026-11-29 寫進第 0、1 期。2026-11-30：server 2.0.340 在 Windows host 上由探針實測過（每眼 1920×1920，D3D12 與 D3D11，連續 3600 幀以上幀序號、眼別、姿態編號一致）。同日補三項：每個 generation 各自統計、還沒有姿態的幀用 `POSE_NONE`、探針改用高精度計時器。這三項在 server 2.0.341 重新建置後於 host 實測：探針每秒 90 幀；D3D12 60 秒 5400 幀、D3D11 與再一次 D3D12 各 45 秒，三次連線各自 `gen=1/2/3`、都到 `pass=1`（mismatch、lost、invalid、timeout 皆 0），開場沒有被算成不一致的第一幀。同版本的 2D 桌面串流（60 fps、音訊正常）與模擬頭盔的 SteamVR 場次（`captureSource = 1`，每 10 秒 900 幀、fence 逾時 0）回歸也正常。`captureSource = 1` 的工廠本體、同步路徑的舊 log 字串、SteamVR 探測快取失效，都沒有改判斷式。
+
+### 已寫進程式
+
+- ABI、seqlock、條碼格式與單元測試：`Sunshine/src/vr/palvr_abi.h`、`Sunshine/src/vr/palvr_barcode.h`、`Sunshine/tests/unit/test_palvr_abi.cpp`。
+- Windows bridge 與擷取：`Sunshine/src/platform/windows/palvr_bridge_win.h`、`palvr_bridge_win.cpp`、`display_palvr.cpp`。已列入 `Sunshine/cmake/compile_definitions/windows.cmake`。Linux 不編這些檔；`captureSource != 0` 在 Linux 本來就會被拒。
+- 顯示工廠：`captureSource = 2` 且編碼器是 DXGI 時建 `display_palvr_t`，否則記 `[VIPLE-PALVR] captureSource=2 needs a hardware (dxgi) encoder` 並回空。這段在 `= 1` 之前。
+- 編碼：`= 2` 與 `= 1` 共用「10 fps 重編、半速抽幀、用擷取端帶來的 `vr_frame_meta_t`」。探測快取失效仍只在 `= 1`。
+- 捷徑：`vr_shortcuts` 可寫 `1623730,direct` 或 `1623730,xbox,direct -emulatestereo`。手把 token 與 `direct` 各最多一個。RTSP 在 `!bench` 且這一場的 Steam app id 有 `direct` 時把 `captureSource` 改成 2、寫 layout、武裝場次。其他 VR 遊戲維持 1。網路測試（`vrClip`）維持 1。
+- 姿態：`vr_publish_tracking` 在 Windows 上，`pose_wanted()` 且樣本帶 HMD 時，把頭盔姿態寫進共享記憶體。沒有這個條件時只多一次分支。
+- 條碼自測鍵：`vr_dev_palvr_barcode`（0＝關，1–10000＝每隔這麼多幀印一行）。大於 0 時服務起動就開 bridge、不武裝場次，所以沒有頭盔樣本也會寫合成姿態。這個鍵不進設定頁；一致性測試把它列為只存在設定檔、且不要求 `configuration.md` 有條目。說明以本節為準。
+- 音訊：對過 Windows 擷取。裝置來自 `audio_sink`／`virtual_sink`，預設是 Steam Streaming Speakers，沒有依 `captureSource` 改去綁 SteamVR driver 的 endpoint。這一期沒有改音訊路徑。
+- 探針：`Sunshine/tools/palvr_probe/`（`palvr_probe.cpp`、`CMakeLists.txt`、`build.cmd`）。獨立 MSVC 程式，不進 Sunshine 的 cmake。
+
+### 你要看的那一行
+
+server log（英文）裡搜：
+
+`[VIPLE-PALVR] barcode gen=`
+
+完整形狀：
+
+`[VIPLE-PALVR] barcode gen=<連線代> frames=<總數> mismatch=<不一致> lost=<遺失> invalid=<無效> timeout=<fence 逾時> streak=<連續命中> lastSeq= lastSample= latestPose= pass=`
+
+統計跟著 `WELCOME.generation` 走。新的一連線（generation 變大）先把 `frames`、四種錯誤、`streak`、上一筆序號清成 0，再記這一幀。較舊的 generation 晚到的幀不寫進新的一輪。`pass=1` 的條件不變：`streak>=3000`、`mismatch=0`、`lost=0`、`invalid=0`、`timeout=0`。週期由 `vr_dev_palvr_barcode` 決定；設 300 時，90 Hz 大約每 3.3 秒一行，跑滿約 34 秒會看到 `frames=3000`。第一筆不一致也會立刻印同一行。第一筆 fence 逾時另有一行 warning：`[VIPLE-PALVR] barcode fence timeout seq=`。
+
+第二次連線不要重啟服務。log 的 `gen=` 要加 1，`frames` 從這一輪重新數，不能延續上一輪。上一輪若已經有 mismatch，這一輪在四種錯誤都是 0 且 streak 夠的時候仍可以 `pass=1`。
+
+條碼比的是 server 會放進畫面 meta 的 echo（對得上近兩秒姿態才是 `sample_id`，否則是 0），不是描述符上的原樣數字。`POSE_NONE` 的 echo 是 0；探針把條碼也畫成 sample 0，眼別與 `frame_lo` 都對就算命中，不算 mismatch。探針預設 `delay-frames=0`，會去讀 server 剛寫的姿態再畫進條碼，所以這一輪可以過。`delay-frames` 故意留舊姿態，是第 2 期的材料，不拿來當這一期的通過條件。
+
+連線後的第一幀常常還沒有姿態。bridge 的握手把那條執行緒堵住，合成姿態要等 `READY` 之後的 `service_tick` 才寫；探針在 `READY` 之後立刻讀姿態環，當時 `write_index` 仍是 0。這一幀帶 `POSE_NONE`，不計入不一致，也不送去重投影。實測時看到的 `lastSeq=1 lastSample=0` 被算成 mismatch，原因是統計沒有隨 generation 歸零：新連線的 `frame_seq` 從 1 起，小於上一輪留下的序號，被判成倒退。新行程的第一輪連線，條碼 sample 0 對上 echo 0，本來就不會因為「沒有姿態」而 mismatch。
+
+探針的 `--fps` 用高精度可等待計時器（`CREATE_WAITABLE_TIMER_HIGH_RESOLUTION`）對到設定值。每秒一行 `[PALVR-PROBE] fps=<實測> frames=<這一秒的幀數>`。舊的 `Sleep(1)` 會被約 15.6 ms 的系統時鐘量化，90 fps 只跑得出約 63 fps；64×64 與 1920×1920 一樣，所以不是貼圖大小，也不是等 fence。建不起高精度計時器時退回一般計時器或有上限的 `Sleep`，不會 `WaitForSingleObject(..., INFINITE)`。
+
+`layout_epoch` 畫面描述符沒有這個欄位。擷取端填 meta 時用的是 server 最後寫進姿態環的 epoch（`published_layout_epoch()`），不是描述符。
+
+管線與現有 VR pipe 同一套限制：必須是 SYSTEM、而且行程的 session 等於作用中的主控台 session。成功時 log 有 `[VIPLE-PALVR] listening session=`。`pipe unavailable reason=not-system` 或 `reason=session-mismatch` 表示這次不是那支服務，不是探針的錯。這一期沒有放寬 DACL。
+
+### 建置與執行（第 1 期，不必開遊戲）
+
+1. `sunshine.conf` 加 `vr_dev_palvr_barcode = 300`（要少一點行可設 `3000`）。存檔後重啟 **以 SYSTEM 跑的** VipleStream 服務。確認 log 出現 `[VIPLE-PALVR] listening session=`。
+2. 在 repo 根目錄已有 `build-config.local.cmd`（裡面的 `VCVARS` 與 `uevr_mv_plugin` 同一份）的前提下，執行 `Sunshine\tools\palvr_probe\build.cmd`。產出 `temp\palvr_probe\palvr_probe.exe`。
+3. 執行 `temp\palvr_probe\palvr_probe.exe --fps 90 --eye 64 --seconds 40 --api d3d12`。90 Hz 乘 40 秒蓋過 3000 幀。可再跑一次 `--api d3d11`。`--fail-interop` 預期探針以互開失敗結束（exit 2），server 留下 HRESULT，不改走路線 A。
+4. 探針自己的行是 `[PALVR-PROBE] pace timer=high-resolution`、每秒的 `[PALVR-PROBE] fps=`、`[PALVR-PROBE] published frames=` 與 `[PALVR-PROBE] done frames=`。`--fps 90` 時 `fps=` 應落在 90 附近（第一秒可能略低）。通過條件看 server 的 `pass=1` 那一行，不是探針的 exit code。不要重啟服務，再跑一次同一條指令：`gen=` 要加 1，`frames` 從 0 附近重新數，第一幀不是 mismatch。
+5. 多張顯卡時，探針的 `--adapter` 要與 server 的 `adapter_name` 同一張卡，否則 log 是 `rejected reason=adapter-mismatch` 或 `adapter pick failed`。
+
+直接提交的一場（要有頭盔，第 1 期的接線，不是探針）：捷徑寫成 `<appid>,direct` 或 `<appid>,xbox,direct <參數>`。RTSP 會印 `[VIPLE-PALVR] direct submit app=<appid> captureSource=2`，武裝時印 `[VIPLE-PALVR] session armed`。沒標 `direct` 的 VR 遊戲仍是 `captureSource=1`。
+
+### 這一期故意沒做（第 2、3 期）
+
+- `Sunshine/src/vr/vr_orchestrator.cpp`（必要時 `.h`）：直接提交的遊戲不要部署 driver、不要等 SteamVR／HMD，仍要 `launch_vr_app`。
+- `Sunshine/src/platform/windows/vr_mv_bridge_win.cpp`：運動向量那條 pipe 的身份改認 palvr 握手的 PID，不再用 `scene_pid`。
+- `Sunshine/src/stream.cpp` 手把模式目前拿 `vr::bridge::status().scene_pid` 當遊戲 PID；直接提交要改成 palvr 的 PID。
+- `Sunshine/src/vr/vr_mv_pair.cpp` 與 `Sunshine/src/vr/vr_mv_ipc_abi.h`：`VRMV_F_FRAME_SEQ`（0x20）要 ABI 2 才進得了允許旗標。序號放 `reserved1[0]`，`vrmv_desc_t` 維持 128 byte。舊元件沒有序號時仍用時間配對。
+- 第 2 期的合成 yaw、把四元數放進條碼。探針的 `--delay-frames` 已能留舊姿態。
+- 第 3 期：帕魯元件（repo 外面）、HUD 先烤進並排、戴上時看 Xbox 震動有沒有送到頭盔。
+- 第 4 期（只記，不做）：HUD 平面、可選的等幀、Linux 的 memfd／eventfd／dma-buf。
+- 不改 `Sunshine/tools/uevr_mv_plugin/`，也不改 `vr_mv_*` 的現有配對行為。

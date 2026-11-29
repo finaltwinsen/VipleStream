@@ -74,6 +74,12 @@ namespace video {
     // 壓縮在背景執行緒做，送出端先 wait_ready（vr_game_mv_job.h）；這裡只放不完整型別，一般 session 不 include 它
     std::shared_ptr<vr_game_mv_job_t> game_mv {};
     vr_game_mv_meta_t game_mv_meta {};
+
+    // §PALVR-DIRECT：這一幀還沒有任何姿態（PALVR_FRM_POSE_NONE）。預設 false。
+    // 為 true 時封包改走 8 B short header，不送 0x81。smallest-three 無法表示長度 0 的四元數，
+    // 全 0 解開會變成單位四元數，client 會拿去重投影。
+    // captureSource 0／1 不會設它，0x81／0x82 的位元組與沒有這個欄位時相同。
+    bool pose_none = false;
   };
 
 }  // namespace video

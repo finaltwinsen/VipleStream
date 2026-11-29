@@ -1714,6 +1714,8 @@ namespace config {
     vr_opt::bool_strict_f(vars, "vr_direct_kick", vr.direct_kick);
     vr_opt::int_strict_f(vars, "vr_dev_kick_every_s", vr.dev_kick_every_s, 5, 600, true);
     vr_opt::int_strict_f(vars, "vr_dev_kick_ms", vr.dev_kick_ms, 1, 200, false);
+    // §PALVR-DIRECT：0＝關。1–10000 是統計週期（幀）。超出範圍維持預設。Linux 認得這個 key，但沒有 palvr。
+    vr_opt::int_strict_f(vars, "vr_dev_palvr_barcode", vr.dev_palvr_barcode, 1, 10000, true);
     string_f(vars, "vr_dev_rawdump", vr.dev_rawdump);  // §VR-RAWDUMP（dev）：原樣字串，VR 擷取 init 時才驗
     string_f(vars, "vr_netbench_clip", vr.netbench_clip);  // §VR-NETBENCH
     vr_opt::bool_strict_f(vars, "vr_ctrl_pose_offset", vr.ctrl_pose_offset);

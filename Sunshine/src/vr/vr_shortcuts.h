@@ -2,11 +2,12 @@
  * @file src/vr/vr_shortcuts.h
  * @brief §VR-SHORTCUT：把不在 steamapps.vrmanifest 裡的 Steam 遊戲當成 VR 遊戲，並帶自訂啟動參數。
  *
- * 設定 `vr_shortcuts`（預設空）是以 `;` 分隔的項目，每項 `<appid>[,<pad>] [<args>]`。
- * `<pad>`＝`auto`（預設，照既有 §VR-PADMODE）｜`vr`（一律 VR 手把）｜`xbox`（一律手把模式）｜
+ * 設定 `vr_shortcuts`（預設空）是以 `;` 分隔的項目，每項 `<appid>[,<token>[,<token>...]] [<args>]`。
+ * token 是 `auto`（預設，照既有 §VR-PADMODE）｜`vr`（一律 VR 手把）｜`xbox`（一律手把模式）｜
  * `touch`（VR 手把，但這一場以 Oculus Touch 型別出現：UEVR 這類程式只帶 Rift／Vive／Touch／Index 的預設綁定，
- * 認不得 Steam Frame 手把，按鍵完全進不去——2026-11-28 Palworld＋UEVR 實測）。
- * 例：`593600,vr -pixarkvr`、`593600 -pixarkvr; 12345,xbox`。
+ * 認不得 Steam Frame 手把，按鍵完全進不去——2026-11-28 Palworld＋UEVR 實測）｜
+ * `direct`（§PALVR-DIRECT：這一場用 captureSource=2，不改手把）。手把 token 最多一個，`direct` 最多一個，順序不拘。
+ * 例：`593600,vr -pixarkvr`、`593600 -pixarkvr; 12345,xbox`、`1623730,xbox,direct -emulatestereo`。
  *
  * 純函式、不讀設定檔。語法警告只該在套用設定時印一次；清單重掃與手把輪詢要傳空的 warn，
  * 否則每 500 ms 會把同一行再印一次。
@@ -37,6 +38,7 @@ namespace vr::shortcuts {
     std::string app_id;
     pad_e pad = pad_e::automatic;
     std::string args;
+    bool direct = false;  ///< §PALVR-DIRECT：這一場走直接提交。不影響 pad
   };
 
   /// 1～10 位數字。不去掉前導 0（`0593600` 與 `593600` 是不同的 id）
@@ -138,31 +140,57 @@ namespace vr::shortcuts {
       }
 
       auto pad = pad_e::automatic;
+      bool direct = false;
+      bool saw_pad = false;
       std::string args;
       if (!rest.empty() && rest.front() == ',') {
         rest.remove_prefix(1);
         while (!rest.empty() && is_ws(rest.front())) {
           rest.remove_prefix(1);
         }
-        std::size_t j = 0;
-        while (j < rest.size() && !is_ws(rest[j])) {
-          ++j;
+        bool bad_pad = rest.empty();
+        while (!bad_pad && !rest.empty() && !is_ws(rest.front())) {
+          std::size_t j = 0;
+          while (j < rest.size() && rest[j] != ',' && !is_ws(rest[j])) {
+            ++j;
+          }
+          const auto token = rest.substr(0, j);
+          rest.remove_prefix(j);
+          if (token.empty()) {
+            bad_pad = true;
+          } else if (token == "direct") {
+            if (direct) {
+              bad_pad = true;
+            }
+            direct = true;
+          } else if (token == "auto" || token == "vr" || token == "xbox" || token == "touch") {
+            if (saw_pad) {
+              bad_pad = true;
+            }
+            saw_pad = true;
+            if (token == "vr") {
+              pad = pad_e::vr;
+            } else if (token == "xbox") {
+              pad = pad_e::xbox;
+            } else if (token == "touch") {
+              pad = pad_e::touch;
+            } else {
+              pad = pad_e::automatic;
+            }
+          } else {
+            bad_pad = true;
+          }
+          if (!bad_pad && !rest.empty() && rest.front() == ',') {
+            rest.remove_prefix(1);
+            while (!rest.empty() && is_ws(rest.front())) {
+              rest.remove_prefix(1);
+            }
+            if (rest.empty() || is_ws(rest.front())) {
+              bad_pad = true;  // 結尾逗號：`593600,xbox,`
+            }
+          }
         }
-        const auto token = rest.substr(0, j);
-        rest.remove_prefix(j);
-        if (token == "auto") {
-          pad = pad_e::automatic;
-        } else if (token == "vr") {
-          pad = pad_e::vr;
-        } else if (token == "xbox") {
-          pad = pad_e::xbox;
-        } else if (token == "touch") {
-          pad = pad_e::touch;
-        } else {
-          warn_entry(raw, "invalid pad");
-          continue;
-        }
-        if (!rest.empty() && !is_ws(rest.front())) {
+        if (bad_pad || (!rest.empty() && !is_ws(rest.front()))) {
           warn_entry(raw, "invalid pad");
           continue;
         }
@@ -198,7 +226,12 @@ namespace vr::shortcuts {
       if (dup) {
         continue;  // 同一個 app id 取第一個，不警告
       }
-      out.push_back(entry_t {app_id, pad, std::move(args)});
+      entry_t entry;
+      entry.app_id = app_id;
+      entry.pad = pad;
+      entry.args = std::move(args);
+      entry.direct = direct;
+      out.push_back(std::move(entry));
     }
     return out;
   }
@@ -223,6 +256,19 @@ namespace vr::shortcuts {
       }
     }
     return std::nullopt;
+  }
+
+  /// §PALVR-DIRECT：這個 app id 的捷徑有沒有 `direct`。空 id、不在清單、語法被略過，都回 false。不印警告。
+  inline bool direct_for(std::string_view text, std::string_view app_id) {
+    if (app_id.empty()) {
+      return false;
+    }
+    for (const auto &e : parse_warned(text, {})) {
+      if (e.app_id == app_id) {
+        return e.direct;
+      }
+    }
+    return false;
   }
 
   // §VR-LAUNCH-HOOK（2026-11-28）：設定 `vr_launch_hooks`（預設空）。VR 啟動某款 Steam 遊戲之後，隔幾秒以主控台使用者執行一個指令。

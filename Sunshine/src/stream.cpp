@@ -71,6 +71,7 @@ extern "C" {
 #include "vr/vr_session.h"
 #ifdef _WIN32
   #include "platform/windows/vr_mv_bridge_win.h"
+  #include "platform/windows/palvr_bridge_win.h"
 #endif
 
 #ifdef VIPLE_MPQUIC
@@ -2603,6 +2604,32 @@ namespace stream {
    * session config）都是這樣，M1a 的回聲路徑完全不變。只碰 bridge 自己的鎖，不碰 quic_f3_mutex。
    */
   static void vr_publish_tracking(const VIPLE_VR_TRACKING &sample, const ::vr::tracking_timing_t &timing) {
+#if defined(_WIN32)
+    // §PALVR-DIRECT：直接提交或條碼模式時，把頭盔姿態再寫進 palvr 共享記憶體。
+    // pose_wanted() 為假時只多這一次分支。沒有 HMD 旗標就不寫，避免把空姿態送進環。
+    if (::vr::palvr::pose_wanted() && (sample.flags & VIPLE_VR_TRK_HMD) != 0) {
+      ::vr::palvr::pose_in_t p;
+      p.sample_id = sample.sampleId;
+      p.space_epoch = sample.spaceEpoch;
+      const auto &head = sample.pose[VIPLE_VR_POSE_HMD];
+      std::memcpy(p.head_pos, head.pos, sizeof p.head_pos);
+      std::memcpy(p.head_rot, head.rot, sizeof p.head_rot);
+      std::memcpy(p.lin_vel, head.linVel, sizeof p.lin_vel);
+      std::memcpy(p.ang_vel, head.angVel, sizeof p.ang_vel);
+      p.vel_valid = true;
+      p.sample_ticks = timing.arrival_ticks;
+      const int64_t pred = ::vr::clk::ns_to_ticks((int64_t) sample.predictNs, platf::vr_clock_frequency());
+      if (timing.clock_enabled && timing.clock_fed) {
+        p.predicted_display_ticks = timing.target_server_ticks;
+        if (timing.target_server_ticks >= pred) {
+          p.sample_ticks = timing.target_server_ticks - pred;
+        }
+      } else {
+        p.predicted_display_ticks = timing.arrival_ticks + pred;
+      }
+      ::vr::palvr::publish_pose(p);
+    }
+#endif
     if (!::vr::bridge::tracking_wanted()) {
       return;
     }
@@ -6375,6 +6402,23 @@ namespace stream {
         }
         frame_header.frame_processing_latency = frame_latency;
         frame_header_bytes = std::string_view {(char *) &frame_header, sizeof(frame_header)};
+      } else if (packet->vr_meta.pose_none) {
+        // §PALVR-DIRECT：這一幀還沒有姿態。0x81 的四元數是 smallest-three，全 0 會被解成單位四元數，
+        // client 會拿去重投影。改送與平面相同的 8 B short header，不帶 render pose。
+        // pose_none 預設 false，captureSource 0／1 不會進這裡。
+        frame_header.headerType = 0x01;
+        frame_header.frameType = packet->is_idr()                     ? 2 :
+                                 packet->after_ref_frame_invalidation ? 5 :
+                                                                        1;
+        frame_header.lastPayloadLen = (payload.size() + sizeof(frame_header)) % (session->config.packetsize - sizeof(NV_VIDEO_PACKET));
+        if (frame_header.lastPayloadLen == 0) {
+          frame_header.lastPayloadLen = session->config.packetsize - sizeof(NV_VIDEO_PACKET);
+        }
+        frame_header.frame_processing_latency = frame_latency;
+        frame_header_bytes = std::string_view {(char *) &frame_header, sizeof(frame_header)};
+        if (packet->vr_meta.wave_start && packet->vr_meta.wave_reason == VIPLE_VR_REFRESH_IDR) {
+          session->vr->queue_refresh_start({(uint32_t) packet->frame_index(), packet->vr_meta.wave_len, packet->vr_meta.wave_reason});
+        }
       } else if (session->vr->negotiated().gaze_fovea || session->vr->negotiated().tiles()) {
         // §VR-GAZE-FOVEA：協商啟用 gaze fovea，每幀送 32 B 的 0x82 header。
         // §VR-FOVEA-TILES：分塊時不論有沒有眼動都送（那四欄放注視點那塊的左上角像素座標）
@@ -6422,7 +6466,7 @@ namespace stream {
 #endif
       // M1b S1-08（§C.4）：§8.3「Present→首封包」量測點。frame_timestamp 是 display_vr_t 以 driver 的
       // present_qpc 換算的 steady_clock（S1-01），此處在送出第一個 shard 之前取樣。
-      if (vr_force_rtp && session->config.monitor.captureSource == 1 && packet->frame_timestamp) {
+      if (vr_force_rtp && (session->config.monitor.captureSource == 1 || session->config.monitor.captureSource == 2) && packet->frame_timestamp) {
         const auto now = std::chrono::steady_clock::now();
         session->vrTxPresentToFirstPktMs.push_back(std::chrono::duration<double, std::milli>(now - *packet->frame_timestamp).count());
         ++session->vrTxFrames;
@@ -7769,6 +7813,12 @@ namespace stream {
         }
 #endif
         ::vr::clear_active_if(session.vr.get());
+#ifdef _WIN32
+        // §PALVR-DIRECT：這一場若是直接提交，清掉武裝。不在這裡 stop()；條碼模式的 bridge 要留著。
+        if (session.config.monitor.captureSource == 2) {
+          ::vr::palvr::clear_session();
+        }
+#endif
         // M1b S1-09（§C.6 第 6 點）：VR launch 以 handoff_to_session() 接手探測狀態時，VR session 結束才還原
         // 桌面探測結果。沒有存過快照（stub、或 VR 探測沒有 handoff）時是 no-op。
         video::restore_desktop_probe_state();

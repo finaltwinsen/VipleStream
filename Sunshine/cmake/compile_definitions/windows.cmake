@@ -93,6 +93,10 @@ set(PLATFORM_TARGET_FILES
         "${CMAKE_SOURCE_DIR}/src/platform/windows/display_wgc.cpp"
         # §VR M1b V3（S1-08）：display_vr_t（VR bridge frame ring 擷取）
         "${CMAKE_SOURCE_DIR}/src/platform/windows/display_vr.cpp"
+        # §PALVR-DIRECT：captureSource=2 的擷取，以及 pipe／共享記憶體（只編進 Windows）
+        "${CMAKE_SOURCE_DIR}/src/platform/windows/display_palvr.cpp"
+        "${CMAKE_SOURCE_DIR}/src/platform/windows/palvr_bridge_win.h"
+        "${CMAKE_SOURCE_DIR}/src/platform/windows/palvr_bridge_win.cpp"
         "${CMAKE_SOURCE_DIR}/src/platform/windows/vr_clip_source.cpp"
         "${CMAKE_SOURCE_DIR}/src/platform/windows/audio.cpp"
         "${CMAKE_SOURCE_DIR}/src/platform/windows/utf_utils.cpp"
