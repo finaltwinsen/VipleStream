@@ -22,6 +22,9 @@
 #include "src/config.h"
 #include "src/logging.h"
 #include "src/platform/common.h"
+#if defined(__linux__) && defined(SUNSHINE_BUILD_PORTABLE)
+  #include "src/platform/linux/portable.h"
+#endif
 #include "src/rtsp.h"
 #include "src/vr/vr_clock.h"
 #include "src/vr/vr_selftest.h"
@@ -159,6 +162,10 @@ namespace vr::selftest {
     std::string body;
     const auto url = std::format("http://127.0.0.1:{}/serverinfo?uniqueid=0123456789ABCDEF", (int) config::sunshine.port);
     curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
+#if defined(__linux__) && defined(SUNSHINE_BUILD_PORTABLE)
+    // 這條是本機 http。CA 用不到，仍設上，跟其他 curl handle 同一條路徑。
+    platf::apply_portable_ca_info(curl);
+#endif
     curl_easy_setopt(curl, CURLOPT_TIMEOUT, 10L);
     curl_easy_setopt(curl, CURLOPT_NOPROXY, "*");
     curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, +[](char *ptr, size_t size, size_t nmemb, void *userdata) -> size_t {

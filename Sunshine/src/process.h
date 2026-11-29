@@ -25,7 +25,11 @@
 #include "rtsp.h"
 #include "utility.h"
 
-#define DEFAULT_APP_IMAGE_PATH SUNSHINE_ASSETS_DIR "/box.png"
+// 可攜版的預設封面由 platform/linux/portable.h 提供（執行期路徑，不能跟字面值相接）。
+#if defined(__linux__) && defined(SUNSHINE_BUILD_PORTABLE) && !defined(SUNSHINE_ASSETS_DIR)
+#else
+  #define DEFAULT_APP_IMAGE_PATH SUNSHINE_ASSETS_DIR "/box.png"
+#endif
 
 namespace proc {
   /// §CONSOLE-LOGIN：Windows 以 SYSTEM 執行、沒有主控台使用者、app 卻有指令時，execute() 回這個值。

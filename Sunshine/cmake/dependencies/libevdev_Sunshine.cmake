@@ -9,8 +9,23 @@ pkg_check_modules(PC_EVDEV libevdev)
 if(PC_EVDEV_FOUND)
     find_path(EVDEV_INCLUDE_DIR libevdev/libevdev.h
             HINTS ${PC_EVDEV_INCLUDE_DIRS} ${PC_EVDEV_INCLUDEDIR})
-    find_library(EVDEV_LIBRARY
-            NAMES evdev libevdev)
+    if(SUNSHINE_BUILD_PORTABLE)
+        set(_viple_evdev_suffixes ${CMAKE_FIND_LIBRARY_SUFFIXES})
+        set(CMAKE_FIND_LIBRARY_SUFFIXES ".a")
+        find_library(VIPLE_LIBEVDEV_A NAMES evdev libevdev
+                HINTS ${PC_EVDEV_LIBRARY_DIRS} ${PC_EVDEV_LIBDIR})
+        set(CMAKE_FIND_LIBRARY_SUFFIXES ${_viple_evdev_suffixes})
+        if(VIPLE_LIBEVDEV_A)
+            # 不寫進 EVDEV_LIBRARY 的 cache，避免下次關掉 PORTABLE 還被這個 .a 黏住。
+            set(EVDEV_LIBRARY "${VIPLE_LIBEVDEV_A}")
+            message(STATUS "SUNSHINE_BUILD_PORTABLE: libevdev ${VIPLE_LIBEVDEV_A}")
+        else()
+            message(FATAL_ERROR "SUNSHINE_BUILD_PORTABLE: libevdev.a not found")
+        endif()
+    else()
+        find_library(EVDEV_LIBRARY
+                NAMES evdev libevdev)
+    endif()
 else()
     include(ExternalProject)
 

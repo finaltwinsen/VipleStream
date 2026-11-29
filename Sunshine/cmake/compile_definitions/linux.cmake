@@ -6,6 +6,15 @@ else()
     add_compile_definitions(SUNSHINE_PLATFORM="linux")
 endif()
 
+# 可攜版跟 AppImage／Flatpak 的資源路徑、KMS 訊息互相衝突；FreeBSD 沒有這條安裝布局。
+if(SUNSHINE_BUILD_PORTABLE AND (SUNSHINE_BUILD_APPIMAGE OR SUNSHINE_BUILD_FLATPAK OR FREEBSD))
+    message(FATAL_ERROR "SUNSHINE_BUILD_PORTABLE cannot be combined with AppImage, Flatpak, or FreeBSD")
+endif()
+if(SUNSHINE_BUILD_PORTABLE)
+    list(APPEND SUNSHINE_DEFINITIONS SUNSHINE_BUILD_PORTABLE=1)
+    message(STATUS "SUNSHINE_BUILD_PORTABLE: runtime assets <exe>/../share/viplestream-server")
+endif()
+
 # AppImage
 if(${SUNSHINE_BUILD_APPIMAGE})
     # use relative assets path for AppImage
@@ -15,7 +24,8 @@ endif()
 # VipleStream §SELF-UPDATE (4)：自我更新的安裝 helper 放在固定路徑（root 擁有），polkit 政策檔
 # （packaging/linux/*.self-update.policy.in）的 exec.path 與 self_update.cpp 都用這個路徑；
 # 安裝規則在 cmake/packaging/linux.cmake。AppImage／Flatpak 不是用 .deb 更新，不裝也不定義。
-if(NOT FREEBSD AND NOT SUNSHINE_BUILD_APPIMAGE AND NOT SUNSHINE_BUILD_FLATPAK)
+# 可攜版不能把建置機的絕對路徑烤進去；P3 再補可搬移的 helper。沒定義時 self_update 走內嵌腳本。
+if(NOT FREEBSD AND NOT SUNSHINE_BUILD_APPIMAGE AND NOT SUNSHINE_BUILD_FLATPAK AND NOT SUNSHINE_BUILD_PORTABLE)
     set(SUNSHINE_UPDATE_HELPER "${CMAKE_INSTALL_PREFIX}/libexec/viplestream-server/self-update")
     list(APPEND SUNSHINE_DEFINITIONS SUNSHINE_UPDATE_HELPER="${SUNSHINE_UPDATE_HELPER}")
 endif()
@@ -108,6 +118,28 @@ if(LIBDRM_FOUND AND LIBCAP_FOUND)
     list(APPEND PLATFORM_TARGET_FILES
             "${CMAKE_SOURCE_DIR}/src/platform/linux/kmsgrab.cpp")
     list(APPEND SUNSHINE_DEFINITIONS EGL_NO_X11=1)
+    # libcap ≥ 2.66 的靜態庫還要 libpsx。22.04 的 2.44 沒有，pkg-config 沒列就不找。
+    if(SUNSHINE_BUILD_PORTABLE)
+        if(LIBCAP_LIBRARIES MATCHES "\\.a$")
+            list(APPEND VIPLE_PORTABLE_STATIC_LIBS ${LIBCAP_LIBRARIES})
+        else()
+            message(FATAL_ERROR "SUNSHINE_BUILD_PORTABLE: libcap is not static: ${LIBCAP_LIBRARIES}")
+        endif()
+        if("psx" IN_LIST PC_LIBCAP_STATIC_LIBRARIES)
+            set(_viple_libpsx_suffixes ${CMAKE_FIND_LIBRARY_SUFFIXES})
+            set(CMAKE_FIND_LIBRARY_SUFFIXES ".a")
+            find_library(VIPLE_LIBPSX_A NAMES psx
+                    HINTS ${PC_LIBCAP_LIBRARY_DIRS} ${PC_LIBCAP_LIBDIR})
+            set(CMAKE_FIND_LIBRARY_SUFFIXES ${_viple_libpsx_suffixes})
+            if(VIPLE_LIBPSX_A)
+                list(APPEND PLATFORM_LIBRARIES ${VIPLE_LIBPSX_A})
+                list(APPEND VIPLE_PORTABLE_STATIC_LIBS ${VIPLE_LIBPSX_A})
+                message(STATUS "SUNSHINE_BUILD_PORTABLE: libpsx ${VIPLE_LIBPSX_A}")
+            else()
+                message(FATAL_ERROR "SUNSHINE_BUILD_PORTABLE: libcap needs libpsx but libpsx.a was not found")
+            endif()
+        endif()
+    endif()
 endif()
 
 # §N.7 — file picker stub for Linux tray "Send file to client".  Real
@@ -123,6 +155,13 @@ list(APPEND PLATFORM_TARGET_FILES
 
 # evdev
 include(dependencies/libevdev_Sunshine)
+if(SUNSHINE_BUILD_PORTABLE)
+    if(EVDEV_LIBRARY MATCHES "\\.a$")
+        list(APPEND VIPLE_PORTABLE_STATIC_LIBS "${EVDEV_LIBRARY}")
+    else()
+        message(FATAL_ERROR "SUNSHINE_BUILD_PORTABLE: libevdev is not static: ${EVDEV_LIBRARY}")
+    endif()
+endif()
 
 # vaapi
 if(${SUNSHINE_ENABLE_VAAPI})
@@ -286,7 +325,14 @@ if(NOT ${CUDA_FOUND}
 endif()
 
 # tray icon
-if(${SUNSHINE_ENABLE_TRAY})
+# 可攜版不連結 GTK／ayatana／libnotify，改由 src/platform/linux/tray_dlopen.cpp 在執行期 dlopen。
+# 建置機不必裝那些開發套件；找不到函式庫時托盤停用，伺服器照常。非可攜版仍編 third-party/tray。
+if(SUNSHINE_BUILD_PORTABLE)
+    set(SUNSHINE_TRAY_PREFIX "${PROJECT_FQDN}")
+    list(APPEND SUNSHINE_DEFINITIONS SUNSHINE_TRAY_PREFIX="${SUNSHINE_TRAY_PREFIX}")
+    list(APPEND PLATFORM_TARGET_FILES "${CMAKE_SOURCE_DIR}/src/platform/linux/tray_dlopen.cpp")
+    message(STATUS "SUNSHINE_BUILD_PORTABLE: tray via dlopen (gtk/ayatana/libnotify not linked)")
+elseif(${SUNSHINE_ENABLE_TRAY})
     pkg_check_modules(APPINDICATOR ayatana-appindicator3-0.1)
     if(APPINDICATOR_FOUND)
         list(APPEND SUNSHINE_DEFINITIONS TRAY_AYATANA_APPINDICATOR=1)
@@ -350,6 +396,10 @@ list(APPEND PLATFORM_TARGET_FILES
         "${CMAKE_SOURCE_DIR}/src/platform/linux/misc.h"
         "${CMAKE_SOURCE_DIR}/src/platform/linux/misc.cpp"
         "${CMAKE_SOURCE_DIR}/src/platform/linux/audio.cpp")
+if(SUNSHINE_BUILD_PORTABLE)
+    list(APPEND PLATFORM_TARGET_FILES
+            "${CMAKE_SOURCE_DIR}/src/platform/linux/portable.cpp")
+endif()
 
 list(APPEND PLATFORM_LIBRARIES
         dl

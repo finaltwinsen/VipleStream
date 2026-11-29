@@ -26,12 +26,44 @@
 #     呼叫端在驗證之後換檔也影響不到安裝（TOCTOU）。
 #   - 拒絕降版：套件版本低於已安裝版本就不裝；同版只在 reinstall=1 時加 --reinstall。
 #
-# Usage: self-update <package.deb> <sha256 hex> <reinstall: 0 | 1>
+# Usage:
+#   self-update <package.deb> <sha256 hex> <reinstall: 0 | 1>
+#   self-update --portable <archive.tar.zst> <sha256 hex> <install-root> <reinstall: 0 | 1>
+#   self-update --portable-setcap <install-root>
 # Exit: 0 installed; 2 install failed; 3 interrupted; 4 rejected (bad arguments / verification failed).
+#
+# --portable 只搬檔、核對 MANIFEST、setcap、切 current。不執行套件裡的 install.sh 或任何維護腳本。
+# 使用者模式（~/.local/opt）搬檔不需要 root；--portable-setcap 才要 root。
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
 export PATH
 export DEBIAN_FRONTEND=noninteractive
 umask 077
+
+# cmake 把 layout-common.sh 接在這份檔前面時，函式已經在了。單獨安裝時再 source 旁邊那份。
+if [ -z "${viple_layout_loaded:-}" ]; then
+  _viple_layout_base=$(CDPATH= cd -P -- "$(dirname -- "$0")" && pwd) || {
+    echo "cannot locate helper directory" >&2
+    exit 4
+  }
+  _viple_layout_sh=$_viple_layout_base/layout-common.sh
+  if [ -L "$_viple_layout_sh" ] || [ ! -f "$_viple_layout_sh" ]; then
+    echo "refusing to load layout helper: $_viple_layout_sh" >&2
+    exit 4
+  fi
+  # shellcheck disable=SC1090
+  . "$_viple_layout_sh"
+fi
+
+if [ "${1:-}" = "--portable" ]; then
+  [ "$#" -eq 5 ] || { echo "usage: self-update --portable <archive> <sha256> <install-root> <0|1>"; exit 4; }
+  viple_portable_apply "$2" "$3" "$4" "$5"
+  exit $?
+fi
+if [ "${1:-}" = "--portable-setcap" ]; then
+  [ "$#" -eq 2 ] || { echo "usage: self-update --portable-setcap <install-root>"; exit 4; }
+  viple_portable_setcap "$2"
+  exit $?
+fi
 
 [ "$#" -eq 3 ] || { echo "usage: self-update <package.deb> <sha256> <0|1>"; exit 4; }
 SRC="$1"; SHA="$2"; REINSTALL="$3"

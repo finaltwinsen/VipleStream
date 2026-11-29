@@ -32,12 +32,16 @@
 #include "logging.h"
 #include "platform/common.h"
 #include "rtsp.h"
+#if defined(__linux__) && defined(SUNSHINE_BUILD_PORTABLE)
+  #include "src/platform/linux/portable.h"
+#endif
 
 #ifdef _WIN32
   #define WIN32_LEAN_AND_MEAN
   #include <windows.h>
 #else
   #include <fcntl.h>
+  #include <pwd.h>
   #include <sys/stat.h>
   #include <sys/wait.h>
   #include <unistd.h>
@@ -72,11 +76,45 @@ namespace self_update {
       return std::string(PROJECT_VERSION);
     }
 
+#ifndef _WIN32
+    // 執行檔路徑在行程裡不會變。可攜版認 /opt、/var/opt、~/.local/opt 的版號目錄，其餘（含 dpkg 的 /usr/bin）維持 .deb。
+    linux_install_layout linux_runtime_layout() {
+      static linux_install_layout cached;
+      static bool ready = false;
+      if (ready) return cached;
+      std::string exe;
+      char buf[4096];
+      const ssize_t n = ::readlink("/proc/self/exe", buf, sizeof(buf) - 1);
+      if (n > 0) {
+        buf[n] = '\0';
+        exe.assign(buf, static_cast<std::size_t>(n));
+      }
+      std::string home;
+      if (const char *env_home = std::getenv("HOME"); env_home != nullptr && env_home[0] != '\0') {
+        home = env_home;
+      }
+      else if (const passwd *pw = ::getpwuid(::geteuid()); pw != nullptr && pw->pw_dir != nullptr) {
+        home = pw->pw_dir;
+      }
+      cached = classify_linux_install_path(exe, home);
+      ready = true;
+      return cached;
+    }
+
+    bool linux_install_is_portable() {
+      return linux_runtime_layout().kind == linux_install_kind::portable;
+    }
+#endif
+
+    // 還沒看到 asset 名單時的預期檔名（正規名）。Windows 在名單裡沒有正規名時，
+    // apply_asset_fields 才改用舊的 .zip，並把下面組出來的網址一起換掉。
+    // Linux 可攜版預期 .tar.zst；dpkg 安裝仍預期 .deb。兩種檔名不互相回退。
     std::string asset_name_for(const std::string &version) {
 #ifdef _WIN32
-      return "VipleStream-Server-" + version + ".zip";
+      return preferred_server_asset_name(true, version);
 #else
-      return "VipleStream-Server-" + version + "-linux-x64.deb";
+      if (linux_install_is_portable()) return portable_server_asset_name(version);
+      return preferred_server_asset_name(false, version);
 #endif
     }
 
@@ -200,6 +238,10 @@ namespace self_update {
       // MSYS2 的 curl 是 OpenSSL 後端，預設 CA bundle 路徑只存在於 msys 環境，部署後
       // 一律 curl 77「Problem with the SSL CA cert」。改用 Windows 憑證存放區驗證。
       curl_easy_setopt(curl, CURLOPT_SSL_OPTIONS, (long) CURLSSLOPT_NATIVE_CA);
+#endif
+#if defined(__linux__) && defined(SUNSHINE_BUILD_PORTABLE)
+      // 靜態 curl 的預設 CA 路徑是建置機的。三個 handle（HEAD、API、下載）都走這裡。
+      platf::apply_portable_ca_info(curl);
 #endif
       static std::once_flag logged;
       std::call_once(logged, [] {
@@ -377,7 +419,7 @@ namespace self_update {
       rel.version = version;
       rel.page_url = std::string(kRepoTagPrefix) + "v" + version;
       rel.asset_name = asset_name_for(version);
-      rel.asset_url = "https://github.com/" + std::string(kRepo) + "/releases/download/v" + version + "/" + rel.asset_name;
+      rel.asset_url = server_asset_download_url(version, rel.asset_name);
       return rel;
     }
 
@@ -622,11 +664,33 @@ namespace self_update {
         if (error) *error = "release JSON has no assets[]";
         return false;
       }
+      std::vector<std::string> names;
+      names.reserve(assets->size());
       for (const auto &a : *assets) {
-        if (!a.is_object() || json_str(a, "name") != rel.asset_name) continue;
+        if (!a.is_object()) continue;
+        const std::string name = json_str(a, "name");
+        if (!name.empty()) names.push_back(name);
+      }
+#ifdef _WIN32
+      // Windows 先正規名 …-windows-x64.zip，名單裡沒有才用舊的 .zip。
+      const std::string chosen = choose_server_asset_name(true, rel.version, names);
+#else
+      // 可攜版只認 .tar.zst，dpkg 安裝只認 .deb，不互相回退。
+      const std::string chosen = choose_linux_server_asset_name(linux_install_is_portable(), rel.version, names);
+#endif
+      if (chosen.empty()) {
+        rel.asset_listed = false;
+        return true;
+      }
+      for (const auto &a : *assets) {
+        if (!a.is_object() || json_str(a, "name") != chosen) continue;
+        const std::string previous_name = rel.asset_name;
+        const std::string previous_url = rel.asset_url;
+        rel.asset_name = chosen;
         rel.asset_listed = true;
-        const std::string url = json_str(a, "browser_download_url");
-        if (!url.empty()) rel.asset_url = url;
+        // 預期網址是用檔名組的。改選到另一個名字時不能沿用另一個檔的網址。
+        rel.asset_url = server_asset_url_after_choice(rel.version, previous_name, previous_url, chosen,
+                                                      json_str(a, "browser_download_url"));
         auto sz = a.find("size");
         if (sz != a.end() && sz->is_number_integer()) rel.asset_size = sz->get<long long>();
         std::string digest = json_str(a, "digest");  // "sha256:<hex>"
@@ -686,7 +750,12 @@ namespace self_update {
 #ifdef _WIN32
       return magic[0] == 'P' && magic[1] == 'K' && magic[2] == 3 && magic[3] == 4;
 #else
-      return std::string_view(magic, 7) == "!<arch>"sv;
+      const auto *bytes = reinterpret_cast<const unsigned char *>(magic);
+      const bool zst = bytes[0] == 0x28 && bytes[1] == 0xb5 && bytes[2] == 0x2f && bytes[3] == 0xfd;
+      const bool deb = std::string_view(magic, 7) == "!<arch>"sv;
+      // 可攜版只接受 zstd；dpkg 安裝只接受 deb。對調的檔在這裡就擋下，不交給另一種安裝器。
+      if (linux_install_is_portable()) return zst;
+      return deb;
 #endif
     }
 
@@ -847,6 +916,70 @@ try {
         }
     }
     Write-Result $Version
+    # Steam Controller 虛擬 HID：檔案蓋完、服務拉起之前。
+    # 只有安裝目錄裡有腳本，而且這台本來就有裝置節點或驅動套件，才跑預設模式（不帶 -Reinstall）。
+    # 失敗只記 log，不能丟出例外，否則外層 catch 會把已經蓋好的檔案回滾掉。
+    try {
+        $ErrorActionPreference = 'Continue'
+        $hidScript = $null
+        foreach ($hidCandidate in @(
+                (Join-Path $InstallPath 'Install-VipleSCHid.ps1'),
+                (Join-Path (Join-Path $InstallPath 'sc_hid_driver') 'Install-VipleSCHid.ps1')
+            )) {
+            if (Test-Path -LiteralPath $hidCandidate -PathType Leaf) {
+                $hidScript = $hidCandidate
+                break
+            }
+        }
+        if (-not $hidScript) {
+            Log 'Install-VipleSCHid.ps1 not in the install directory; skipping HID driver update'
+        }
+        else {
+            $hidPresent = $false
+            try {
+                $nodes = @(Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue | Where-Object {
+                        $_.InstanceId -like 'ROOT\*' -and (
+                            $_.InstanceId -like '*VID_28DE&PID_1302*' -or
+                            $_.InstanceId -like '*SteamController*' -or
+                            $_.HardwareID -like '*VID_28DE&PID_1302*' -or
+                            $_.HardwareID -like '*SteamController*'
+                        )
+                    })
+                if ($nodes.Count -gt 0) { $hidPresent = $true }
+            }
+            catch { }
+            if (-not $hidPresent) {
+                try {
+                    $enum = & pnputil.exe /enum-drivers 2>&1 | Out-String
+                    if ($enum -match 'VipleSCHid\.inf') { $hidPresent = $true }
+                }
+                catch { }
+            }
+            if (-not $hidPresent) {
+                Log 'Steam Controller HID not installed; not installing it during update'
+            }
+            else {
+                Log 'Steam Controller HID already present; running Install-VipleSCHid.ps1'
+                $ps51 = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+                $hidOut = Join-Path $InstallPath 'config\hid_update.log'
+                $hidErr = Join-Path $InstallPath 'config\hid_update.err.log'
+                $p = Start-Process -FilePath $ps51 -ArgumentList @(
+                        '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ('"' + $hidScript + '"')
+                    ) -PassThru -WindowStyle Hidden -RedirectStandardOutput $hidOut -RedirectStandardError $hidErr
+                if (-not $p.WaitForExit(180000)) {
+                    try { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue } catch { }
+                    Log 'WARN: Install-VipleSCHid.ps1 timed out after 180s'
+                }
+                else {
+                    Log ('Install-VipleSCHid.ps1 exit=' + $p.ExitCode)
+                }
+            }
+        }
+    }
+    catch {
+        Log ('WARN: Steam Controller HID update failed: ' + $_.Exception.Message)
+    }
+    $ErrorActionPreference = 'Stop'
     if ($serviceMode) {
         Log 'starting service'
         Start-Service -Name $ServiceName
@@ -1148,9 +1281,9 @@ catch {
         BOOST_LOG(info) << "[VIPLE-UPDATE] local package sha256 " << sha;
       }
       const auto cmp = compare_versions(current_version(), rel.version);
-      // 審查 F6：helper 一律拒絕降版（比對 dpkg 已安裝版本），這個旗標只決定「同版時要不要 --reinstall」。
+      // 審查 F6：helper 一律拒絕降版（比對 dpkg 已安裝版本，或可攜版的 current 版號），這個旗標只決定「同版時要不要重裝」。
       // 同版重裝的明確情況：`--self-update --force` 在已是最新版時重裝最新版，以及 `--self-update <本機檔案>`
-      // （target.version＝目前版本）。`--force` 在目前版本比 latest 新（開發版）時會被 helper 以降版拒絕。
+      // （target.version＝目前版本）。可攜版的版號目錄以壓縮檔裡的 VERSION 為準，不信這個行程的版號。
       const std::string reinstall = (cmp && *cmp == 0) ? "1" : "0";
 
       // helper 要求絕對路徑（審查 F5）；CLI 的本機檔案可能是相對路徑，這裡先轉成絕對路徑
@@ -1160,24 +1293,88 @@ catch {
         return false;
       }
 
-      // helper 直接當成被執行的程式（pkexec 用它的路徑找 polkit action）；備援才是 /bin/sh＋使用者目錄的腳本
-      std::vector<std::string> base = helper.empty() ?
-                                        std::vector<std::string> {"/bin/sh", script.string(), package_abs.string(), sha, reinstall} :
-                                        std::vector<std::string> {helper, package_abs.string(), sha, reinstall};
-      int rc = -1;
-      // 1) 免密碼 sudo：先探測，不行就不用它（避免把安裝失敗誤判成沒權限）
-      if (passwordless_sudo()) {
-        std::vector<std::string> argv = {"sudo", "-n"};
-        argv.insert(argv.end(), base.begin(), base.end());
-        rc = run_argv(argv, log);
-        BOOST_LOG(info) << "[VIPLE-UPDATE] sudo path rc=" << rc;
+      const auto layout = linux_runtime_layout();
+      const bool portable = layout.kind == linux_install_kind::portable;
+      if (portable && layout.root.empty()) {
+        if (error) *error = "portable install root is empty";
+        return false;
+      }
+      if (portable && !looks_like_package(package_abs)) {
+        if (error) *error = "portable install requires a .tar.zst package; refusing to use another format";
+        return false;
+      }
+      if (!portable) {
+        std::ifstream magic_in(package_abs, std::ios::binary);
+        unsigned char magic[4] = {};
+        magic_in.read(reinterpret_cast<char *>(magic), sizeof(magic));
+        const bool zst = magic[0] == 0x28 && magic[1] == 0xb5 && magic[2] == 0x2f && magic[3] == 0xfd;
+        if (zst) {
+          if (error) *error = "this install uses dpkg; refusing to apply a portable tar.zst";
+          return false;
+        }
+      }
+
+      // helper 直接當成被執行的程式（pkexec 用它的路徑找 polkit action）；備援才是 /bin/sh＋使用者目錄的腳本。
+      // 可攜版多 --portable 與安裝根。不執行套件裡的腳本。
+      std::vector<std::string> base;
+      if (helper.empty()) base.push_back("/bin/sh");
+      else base.push_back(helper);
+      if (helper.empty()) base.push_back(script.string());
+      if (portable) {
+        base.push_back("--portable");
+        base.push_back(package_abs.string());
+        base.push_back(sha);
+        base.push_back(layout.root);
+        base.push_back(reinstall);
       }
       else {
-        // 2) polkit（桌面 session 會跳授權視窗；無 agent 時 rc 126/127）
+        base.push_back(package_abs.string());
+        base.push_back(sha);
+        base.push_back(reinstall);
+      }
+      const bool user_mode = portable && layout.root.find("/.local/opt/viplestream-server") != std::string::npos;
+      int rc = -1;
+      auto run_privileged = [&](const std::vector<std::string> &cmd) -> int {
+        // 已經是 root（容器裡常沒有 sudo）就直接跑，不經過 sudo／pkexec。
+        if (::geteuid() == 0) {
+          const int direct = run_argv(cmd, log);
+          BOOST_LOG(info) << "[VIPLE-UPDATE] direct root path rc=" << direct;
+          return direct;
+        }
+        if (passwordless_sudo()) {
+          std::vector<std::string> argv = {"sudo", "-n"};
+          argv.insert(argv.end(), cmd.begin(), cmd.end());
+          const int sudo_rc = run_argv(argv, log);
+          BOOST_LOG(info) << "[VIPLE-UPDATE] sudo path rc=" << sudo_rc;
+          return sudo_rc;
+        }
         std::vector<std::string> argv = {"pkexec"};
-        argv.insert(argv.end(), base.begin(), base.end());
-        rc = run_argv(argv, log);
-        BOOST_LOG(info) << "[VIPLE-UPDATE] pkexec path rc=" << rc;
+        argv.insert(argv.end(), cmd.begin(), cmd.end());
+        const int pk_rc = run_argv(argv, log);
+        BOOST_LOG(info) << "[VIPLE-UPDATE] pkexec path rc=" << pk_rc;
+        return pk_rc;
+      };
+      if (portable && user_mode && ::geteuid() != 0) {
+        // 使用者模式搬檔不需要 root。setcap 才另外要一次授權，失敗只警告，不把更新判失敗。
+        rc = run_argv(base, log);
+        BOOST_LOG(info) << "[VIPLE-UPDATE] user portable path rc=" << rc;
+        if (rc == 0) {
+          std::vector<std::string> cap_cmd;
+          if (helper.empty()) {
+            cap_cmd = {"/bin/sh", script.string(), "--portable-setcap", layout.root};
+          }
+          else {
+            cap_cmd = {helper, "--portable-setcap", layout.root};
+          }
+          const int cap_rc = run_privileged(cap_cmd);
+          if (cap_rc != 0) {
+            BOOST_LOG(warning) << "[VIPLE-UPDATE] setcap was not applied (rc " << cap_rc
+                               << "). KMS capture will be unavailable; other capture methods still work.";
+          }
+        }
+      }
+      else {
+        rc = run_privileged(base);
         if (rc == 126 || rc == 127) {
           if (error) *error = "no permission to install (polkit rc " + std::to_string(rc) + "). Package saved at " + package.string() +
                               " — run: sudo viplestream-server --self-update " + package.string();
@@ -1349,13 +1546,15 @@ catch {
   }
 
   bool apply_package(const std::filesystem::path &package, const release_info &rel, bool tray_mode, std::string *error) {
+#ifdef _WIN32
     if (!looks_like_package(package)) {
       if (error) *error = "not a valid package: " + package.string();
       return false;
     }
-#ifdef _WIN32
     return apply_windows(package, rel, tray_mode, error);
 #else
+    // 可攜版遇到非 tar.zst、dpkg 安裝遇到 tar.zst，都要在 apply_linux 裡講明原因再拒絕。
+    // 這裡若先用 looks_like_package 擋下，那兩句不會被執行到。
     (void) tray_mode;
     return apply_linux(package, rel, error);
 #endif
@@ -1735,6 +1934,12 @@ catch {
     const auto cmp = compare_versions(cur, latest->version);
     std::cout << "current " << cur << "; latest " << latest->version << " (" << latest->page_url << ")" << std::endl;
     if (cmp && *cmp < 0) {
+      // 檔名過渡期：query_latest 只知道版號，網址是用「預期檔名」組的，release 實際放的可能是另一個名字。
+      // 印之前先看 asset 名單（查不到就照印預期網址，這裡只是顯示，真正安裝時會再查一次）。
+      if (base.empty()) {
+        std::string detail_err;
+        fetch_asset_details(*latest, &detail_err);
+      }
       std::cout << "update available: " << latest->asset_url << std::endl;
       return 2;
     }

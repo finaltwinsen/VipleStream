@@ -28,6 +28,9 @@
 
 #include "src/logging.h"
 #include "src/platform/common.h"
+#if defined(__linux__) && defined(SUNSHINE_BUILD_PORTABLE)
+  #include "src/platform/linux/portable.h"
+#endif
 
 namespace vr::storecats {
   namespace {
@@ -139,6 +142,9 @@ namespace vr::storecats {
       curl_easy_setopt(curl, CURLOPT_REDIR_PROTOCOLS_STR, "https");
 #ifdef _WIN32
       curl_easy_setopt(curl, CURLOPT_SSL_OPTIONS, (long) CURLSSLOPT_NATIVE_CA);
+#endif
+#if defined(__linux__) && defined(SUNSHINE_BUILD_PORTABLE)
+      platf::apply_portable_ca_info(curl);
 #endif
       const CURLcode rc = curl_easy_perform(curl);
       long code = 0;

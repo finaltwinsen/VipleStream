@@ -11,7 +11,8 @@ file(COPY "${SUNSHINE_SOURCE_ASSETS_DIR}/linux/assets/"
 file(CREATE_LINK "${SUNSHINE_SOURCE_ASSETS_DIR}/linux/assets/shaders"
         "${CMAKE_BINARY_DIR}/assets/shaders" COPY_ON_ERROR SYMBOLIC)
 
-if(${SUNSHINE_BUILD_APPIMAGE} OR ${SUNSHINE_BUILD_FLATPAK})
+# 可攜版跟 AppImage 一樣，udev／modules-load／systemd unit 範本放進資源目錄，由 install.sh 再裝到系統。
+if(${SUNSHINE_BUILD_APPIMAGE} OR ${SUNSHINE_BUILD_FLATPAK} OR ${SUNSHINE_BUILD_PORTABLE})
     install(FILES "${SUNSHINE_SOURCE_ASSETS_DIR}/linux/misc/60-sunshine.rules"
             DESTINATION "${SUNSHINE_ASSETS_DIR}/udev/rules.d")
     install(FILES "${SUNSHINE_SOURCE_ASSETS_DIR}/linux/misc/60-sunshine.conf"
@@ -34,6 +35,20 @@ else()
     endif()
 endif()
 
+# § LINUX-PORTABLE：install.sh 放在安裝前綴根目錄（跟 bin/、share/ 同層）。檔案由另一條工作在寫，
+# 還沒進樹時只跳過這條規則，不讓 configure 失敗。
+if(SUNSHINE_BUILD_PORTABLE)
+    set(_VIPLE_PORTABLE_INSTALL_SH "${CMAKE_SOURCE_DIR}/packaging/linux/portable/install.sh")
+    if(EXISTS "${_VIPLE_PORTABLE_INSTALL_SH}")
+        install(PROGRAMS "${_VIPLE_PORTABLE_INSTALL_SH}"
+                DESTINATION ".")
+        install(FILES "${CMAKE_SOURCE_DIR}/packaging/linux/portable/layout-common.sh"
+                DESTINATION ".")
+    else()
+        message(STATUS "SUNSHINE_BUILD_PORTABLE: packaging/linux/portable/install.sh not present; skipping install rule")
+    endif()
+endif()
+
 # VipleStream §SELF-UPDATE (4)：自我更新的安裝 helper（固定路徑、root 擁有）與它的 polkit 政策檔。
 # SUNSHINE_UPDATE_HELPER 在 cmake/compile_definitions/linux.cmake 定義（AppImage／Flatpak 沒有）。
 # polkit 只讀 /usr/share/polkit-1/actions，prefix 不是 /usr 時政策檔不會生效（pkexec 退回預設提示，功能不受影響）。
@@ -42,6 +57,9 @@ if(SUNSHINE_UPDATE_HELPER)
     install(PROGRAMS "${SUNSHINE_SOURCE_ASSETS_DIR}/linux/misc/self-update-helper.sh"
             DESTINATION "${SUNSHINE_UPDATE_HELPER_DIR}"
             RENAME "self-update")
+    # helper 單獨安裝時會 source 同目錄的 layout-common.sh（內嵌備援則已把這份接在前面）。
+    install(FILES "${CMAKE_SOURCE_DIR}/packaging/linux/portable/layout-common.sh"
+            DESTINATION "${SUNSHINE_UPDATE_HELPER_DIR}")
     configure_file("${CMAKE_SOURCE_DIR}/packaging/linux/${PROJECT_FQDN}.self-update.policy.in"
             "${CMAKE_CURRENT_BINARY_DIR}/${PROJECT_FQDN}.self-update.policy" @ONLY)
     install(FILES "${CMAKE_CURRENT_BINARY_DIR}/${PROJECT_FQDN}.self-update.policy"

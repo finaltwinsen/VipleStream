@@ -46,6 +46,10 @@ elseif(UNIX)  # Linux
             "Enable an AppImage build." OFF)
     option(SUNSHINE_BUILD_FLATPAK
             "Enable a Flatpak build." OFF)
+    # § LINUX-PORTABLE：可攜版。預設 OFF，OFF 時不定義巨集、安裝路徑與連結維持原樣。
+    # 不能跟 AppImage／Flatpak／FreeBSD 同時開（linux.cmake 會直接失敗）。
+    option(SUNSHINE_BUILD_PORTABLE
+            "Relocatable Linux build: runtime assets path, prefer static libs, tray is not a hard dependency." OFF)
     option(SUNSHINE_CONFIGURE_PKGBUILD
             "Configure files required for AUR. Recommended to use with SUNSHINE_CONFIGURE_ONLY" OFF)
     option(SUNSHINE_CONFIGURE_FLATPAK_MAN

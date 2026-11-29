@@ -29,6 +29,9 @@
 #include "logging.h"
 #include "nvhttp.h"
 #include "platform/common.h"
+#if defined(__linux__) && defined(SUNSHINE_BUILD_PORTABLE)
+  #include "src/platform/linux/portable.h"
+#endif
 #include "rtsp.h"
 #include "utility.h"
 #include "vr/vr_capture_health.h"
@@ -1617,7 +1620,11 @@ namespace config {
 #ifndef __ANDROID__
     // TODO: Android can possibly support this
     if (!fs::exists(stream.file_apps.c_str())) {
+#if defined(VIPLE_PORTABLE_ASSETS)
+      fs::copy_file(portable_asset("/apps.json"), stream.file_apps);
+#else
       fs::copy_file(SUNSHINE_ASSETS_DIR "/apps.json", stream.file_apps);
+#endif
       fs::permissions(
         stream.file_apps,
         fs::perms::owner_read | fs::perms::owner_write,

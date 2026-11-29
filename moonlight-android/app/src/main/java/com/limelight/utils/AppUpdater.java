@@ -766,25 +766,46 @@ public class AppUpdater {
                 return;
             }
 
-            String targetAssetName = "VipleStream-Android-" + remoteVersion + ".apk";
+            // 過渡期：先整串 equals 正規名，沒有才 equals 舊名。不看 assets 陣列順序。
+            // 多一段字（-debug、-evil）兩條都對不上。
+            final String canonicalAssetName = "VipleStream-Android-" + remoteVersion + "-android-arm.apk";
+            final String legacyAssetName = "VipleStream-Android-" + remoteVersion + ".apk";
+            String targetAssetName = null;
             String downloadUrl = null;
             long expectedSize = -1;
             String digest = null;
 
+            JSONObject chosen = null;
             for (int i = 0; i < assets.length(); i++) {
                 JSONObject asset = assets.getJSONObject(i);
-                if (targetAssetName.equals(asset.optString("name"))) {
-                    downloadUrl = asset.optString("browser_download_url", null);
-                    expectedSize = asset.optLong("size", -1);
-                    digest = asset.optString("digest", null);
+                if (canonicalAssetName.equals(asset.optString("name"))) {
+                    chosen = asset;
                     break;
                 }
+            }
+            if (chosen == null) {
+                for (int i = 0; i < assets.length(); i++) {
+                    JSONObject asset = assets.getJSONObject(i);
+                    if (legacyAssetName.equals(asset.optString("name"))) {
+                        chosen = asset;
+                        break;
+                    }
+                }
+            }
+            if (chosen != null) {
+                targetAssetName = chosen.optString("name");
+                downloadUrl = chosen.optString("browser_download_url", null);
+                expectedSize = chosen.optLong("size", -1);
+                digest = chosen.optString("digest", null);
             }
 
             // §SECURITY：預設拒絕（Fail Closed）原則，若缺少資產或缺少有效 64 字元 sha256 digest 則拒絕更新
             if (downloadUrl == null || (!isDevOverride && expectedSize <= 0)
                     || digest == null || !digest.toLowerCase(Locale.ROOT).startsWith("sha256:")) {
-                Log.e(TAG, LOG_PREFIX + "Asset " + targetAssetName + " missing or lacks sha256 digest; refusing update.");
+                final String reported = targetAssetName != null
+                        ? targetAssetName
+                        : (canonicalAssetName + " or " + legacyAssetName);
+                Log.e(TAG, LOG_PREFIX + "Asset " + reported + " missing or lacks sha256 digest; refusing update.");
                 callback.onFailure("Asset missing valid sha256 digest metadata");
                 return;
             }

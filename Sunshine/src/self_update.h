@@ -32,10 +32,12 @@
  */
 #pragma once
 
+#include <cctype>
 #include <filesystem>
 #include <functional>
 #include <optional>
 #include <string>
+#include <vector>
 
 namespace self_update {
 
@@ -49,6 +51,189 @@ namespace self_update {
     bool asset_listed = false; ///< API 是否列出本平台的 asset
     std::string summary;       ///< §UPDATE-NOTES-TRAY：release 內文的標題行（依介面語系）；空字串＝沒有／拿不到
   };
+
+  /// 還沒看到 asset 名單時的預期檔名。Windows 是正規名
+  /// `VipleStream-Server-<version>-windows-x64.zip`；Linux 是
+  /// `VipleStream-Server-<version>-linux-x64.deb`（這個名字沒有舊名）。
+  inline std::string preferred_server_asset_name(bool windows, const std::string &version) {
+    if (windows) {
+      return "VipleStream-Server-" + version + "-windows-x64.zip";
+    }
+    return "VipleStream-Server-" + version + "-linux-x64.deb";
+  }
+
+  /// Windows 過渡期的舊檔名 `VipleStream-Server-<version>.zip`。Linux 回傳空字串。
+  inline std::string legacy_server_asset_name(bool windows, const std::string &version) {
+    if (!windows) return {};
+    return "VipleStream-Server-" + version + ".zip";
+  }
+
+  /// 在 asset 名稱裡選一個。比對是整串相等、大小寫敏感，多一段字（`-debug`、`-evil`）對不上。
+  /// Windows 先正規名，名單裡沒有才用舊名，不看陣列順序。Linux 只認 `.deb`。沒有符合的回傳空字串。
+  inline std::string choose_server_asset_name(bool windows, const std::string &version,
+                                              const std::vector<std::string> &names) {
+    const std::string preferred = preferred_server_asset_name(windows, version);
+    const std::string legacy = legacy_server_asset_name(windows, version);
+    bool have_preferred = false;
+    bool have_legacy = false;
+    for (const auto &name : names) {
+      if (name == preferred) have_preferred = true;
+      else if (!legacy.empty() && name == legacy) have_legacy = true;
+    }
+    if (have_preferred) return preferred;
+    if (have_legacy) return legacy;
+    return {};
+  }
+
+  /// 可攜版 Linux 的發行檔名。dpkg 安裝仍用 `preferred_server_asset_name(false)` 的 `.deb`，兩邊不互相回退。
+  inline std::string portable_server_asset_name(const std::string &version) {
+    return "VipleStream-Server-" + version + "-linux-x64.tar.zst";
+  }
+
+  /// portable 為真只認 `.tar.zst`，為假只認 `.deb`。沒有符合的回傳空字串，不改選另一種。
+  inline std::string choose_linux_server_asset_name(bool portable, const std::string &version,
+                                                     const std::vector<std::string> &names) {
+    const std::string want = portable ? portable_server_asset_name(version) : preferred_server_asset_name(false, version);
+    for (const auto &name : names) {
+      if (name == want) return want;
+    }
+    return {};
+  }
+
+  /// 版號目錄的一段。字元集與 install.sh 相同：字母數字、`.`、`_`、`+`，不能以 `.` 或 `-` 開頭，也不能含 `..`。
+  inline bool portable_version_component_ok(const std::string &version) {
+    if (version.empty() || version == "." || version == ".." || version.find("..") != std::string::npos) return false;
+    if (version.front() == '.' || version.front() == '-') return false;
+    for (unsigned char c : version) {
+      if (!(std::isalnum(c) || c == '.' || c == '_' || c == '+')) return false;
+    }
+    return true;
+  }
+
+  enum class linux_install_kind {
+    not_portable,
+    portable,
+  };
+
+  /// 由執行檔路徑判斷安裝方式。不看檔案系統。exe 必須在版號目錄裡面（版號後面至少還有一段）。
+  /// `current` 這一段也算可攜版，但 version 留空。home 用來對 `~/.local/opt`，傳錯家目錄就不算那個使用者的安裝。
+  struct linux_install_layout {
+    linux_install_kind kind = linux_install_kind::not_portable;
+    std::string root;
+    std::string version;
+    bool via_current = false;
+  };
+
+  inline linux_install_layout classify_linux_install_path(const std::string &exe, const std::string &home) {
+    linux_install_layout layout;
+    if (exe.empty() || exe.front() != '/') return layout;
+    std::vector<std::string> parts;
+    for (std::size_t i = 0; i < exe.size();) {
+      if (exe[i] == '/') {
+        ++i;
+        continue;
+      }
+      const auto slash = exe.find('/', i);
+      parts.push_back(exe.substr(i, slash == std::string::npos ? std::string::npos : slash - i));
+      if (slash == std::string::npos) break;
+      i = slash + 1;
+    }
+    for (const auto &part : parts) {
+      if (part.empty() || part == "." || part == "..") return layout;
+    }
+
+    auto finish = [&](std::size_t version_index, const std::string &root) -> linux_install_layout {
+      if (parts.size() < version_index + 2) return {};
+      linux_install_layout out;
+      out.root = root;
+      if (parts[version_index] == "current") {
+        out.kind = linux_install_kind::portable;
+        out.via_current = true;
+        return out;
+      }
+      if (!portable_version_component_ok(parts[version_index])) return {};
+      out.kind = linux_install_kind::portable;
+      out.version = parts[version_index];
+      return out;
+    };
+
+    if (parts.size() >= 4 && parts[0] == "opt" && parts[1] == "viplestream-server") {
+      return finish(2, "/opt/viplestream-server");
+    }
+    if (parts.size() >= 5 && parts[0] == "var" && parts[1] == "opt" && parts[2] == "viplestream-server") {
+      return finish(3, "/var/opt/viplestream-server");
+    }
+    if (!home.empty() && home.front() == '/') {
+      std::vector<std::string> home_parts;
+      for (std::size_t i = 0; i < home.size();) {
+        if (home[i] == '/') {
+          ++i;
+          continue;
+        }
+        const auto slash = home.find('/', i);
+        home_parts.push_back(home.substr(i, slash == std::string::npos ? std::string::npos : slash - i));
+        if (slash == std::string::npos) break;
+        i = slash + 1;
+      }
+      bool home_ok = !home_parts.empty();
+      for (const auto &part : home_parts) {
+        if (part.empty() || part == "." || part == "..") home_ok = false;
+      }
+      if (home_ok && parts.size() >= home_parts.size() + 5) {
+        bool match = true;
+        for (std::size_t i = 0; i < home_parts.size(); ++i) {
+          if (parts[i] != home_parts[i]) match = false;
+        }
+        const auto base = home_parts.size();
+        if (match && parts[base] == ".local" && parts[base + 1] == "opt" && parts[base + 2] == "viplestream-server") {
+          std::string root = home;
+          while (root.size() > 1 && root.back() == '/') root.pop_back();
+          root += "/.local/opt/viplestream-server";
+          return finish(base + 3, root);
+        }
+      }
+    }
+    return layout;
+  }
+
+  /// 壓縮檔成員。symlink_target 非空或 hardlink 為真就拒絕（比「指向外面」更嚴，跟 verify_manifest 一致）。
+  /// 目錄可以以 `/` 結尾。規則與 layout-common.sh 的 viple_member_name_ok 相同。
+  inline bool portable_archive_member_ok(const std::string &name, const std::string &symlink_target, bool hardlink = false) {
+    if (hardlink || !symlink_target.empty()) return false;
+    if (name.empty() || name.front() == '/' || name.front() == '\\') return false;
+    if (name.find('\\') != std::string::npos || name.find('\n') != std::string::npos || name.find('\r') != std::string::npos) {
+      return false;
+    }
+    std::size_t i = 0;
+    while (i < name.size()) {
+      const auto slash = name.find('/', i);
+      const auto comp = name.substr(i, slash == std::string::npos ? std::string::npos : slash - i);
+      if (comp.empty() || comp == "." || comp == "..") return false;
+      if (slash == std::string::npos) break;
+      i = slash + 1;
+      if (i == name.size()) break;
+    }
+    return true;
+  }
+
+  /// 用檔名組 GitHub 下載網址。選到的檔名換了，網址也要換，不能沿用另一個檔的網址。
+  inline std::string server_asset_download_url(const std::string &version, const std::string &asset_name) {
+    return "https://github.com/finaltwinsen/VipleStream/releases/download/v" + version + "/" + asset_name;
+  }
+
+  /// `browser_download_url` 有值就用它。沒有、而且選到的檔名和原先假設的不同時，用選到的檔名重組。
+  /// 原先網址是空的就維持空的，避免假 release 被指回 GitHub。
+  inline std::string server_asset_url_after_choice(const std::string &version,
+                                                   const std::string &previous_name,
+                                                   const std::string &previous_url,
+                                                   const std::string &chosen_name,
+                                                   const std::string &browser_url) {
+    if (!browser_url.empty()) return browser_url;
+    if (!previous_url.empty() && chosen_name != previous_name) {
+      return server_asset_download_url(version, chosen_name);
+    }
+    return previous_url;
+  }
 
   enum class state_e {
     idle,

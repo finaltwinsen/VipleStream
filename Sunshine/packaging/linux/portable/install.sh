@@ -1,0 +1,1947 @@
+#!/bin/sh
+# VipleStream § LINUX-PORTABLE §5 — 可攜 Linux server 的安裝、檢查、移除。
+#
+# POSIX sh（dash 可跑）。不用 bash 專屬語法，也不用 `local`。
+# dash 的 set -e 在函式裡不會因為呼叫端寫了 `||` 就關掉，所以允許失敗的
+# 指令都寫成 `cmd || return`，避免移除或 setcap 失敗時整個腳本直接退出。
+#
+# 目標發行版都有 GNU coreutils，所以用了 POSIX 沒有、但那些系統都有的：
+#   readlink -f、cp -a、mv -T、sha256sum。BusyBox 的 mv 沒有 -T，本腳本會直接拒絕。
+#
+# 安裝根（一版一個目錄，再加上 current 符號連結）：
+#   系統模式          /opt/viplestream-server
+#   Bazzite／rpm-ostree  /var/opt/viplestream-server
+#   SteamOS           ~/.local/opt/viplestream-server
+#   使用者模式        ~/.local/opt/viplestream-server
+# 「/usr 不可寫」指的是檔案系統掛載成唯讀（/proc/mounts 的 ro），不是一般使用者
+# 對 /usr 沒有寫入權限。否則每台 Ubuntu 都會被當成不可變系統。
+#
+# current 的切換是原子的：先在同目錄建暫時符號連結，再 mv -Tf 蓋過去。
+# 安裝過程失敗會把 current 切回舊版。setcap 失敗只警告（KMS 不能用，其餘照常），
+# 不觸發回滾。
+#
+# --from-package 給 .deb 薄殼的 postinst：不複製檔案、不移除 dpkg 套件、
+# 不建命令列符號連結、不裝 desktop。只做 setcap、udev、modules-load、
+# systemd 使用者 unit、linger，並確保 current 指到這一版（unit 的 ExecStart
+# 指到 current/bin，沒有這個連結 unit 會是斷的；這不是搬檔）。
+#
+# 不會寫 sudoers、不會加 NOPASSWD、不會改 polkit。SteamOS 使用者沒有密碼時
+# 只印出步驟並停下。
+#
+# 任何 rm -rf 都經過 safe_rm_install_path：路徑非空、不是符號連結、解析後仍在
+# 預期的安裝根底下，而且安裝根解析後必須以 viplestream-server 結尾。
+# --purge 刪的 ~/.config/sunshine 不在安裝根裡，走另一個只接受該精確路徑的函式。
+
+set -eu
+umask 022
+export LC_ALL=C
+
+# 清單核對與可攜版換版跟 self-update helper 共用。缺檔或是符號連結就拒絕。
+_viple_layout_base=$(dirname -- "$0")
+_viple_layout_sh=$_viple_layout_base/layout-common.sh
+if [ -L "$_viple_layout_sh" ] || [ ! -f "$_viple_layout_sh" ]; then
+  printf 'refusing to load layout helper: %s\n' "$_viple_layout_sh" >&2
+  exit 1
+fi
+# shellcheck disable=SC1090
+. "$_viple_layout_sh"
+
+
+UNIT_NAME=app-app.viplestream.server.service
+UNIT_ALIAS=sunshine.service
+RULES_FILE=/etc/udev/rules.d/60-viplestream.rules
+MODULES_FILE=/etc/modules-load.d/60-viplestream.conf
+PKG_NAME=viplestream-server
+MIN_GLIBC_MINOR=35
+
+SUCCESS=0
+DO_ROLLBACK=0
+SWITCHED=0
+PREVIOUS_SET=0
+PREVIOUS_CURRENT=
+PARTIAL=
+BACKUP=
+DEST=
+PREFIX=
+PREFIX_NEEDS_ROOT=0
+ALLOW_RM_ROOT=0
+TMP_FILE=
+FAILS=0
+MISSES=0
+HAVE_SUDO=0
+SUDO_NOTICE=0
+FROM_PACKAGE=0
+PURGE=0
+MODE=auto
+ACTION=install
+FOR_USER=
+IS_STEAMOS=0
+IS_OSTREE=0
+USR_READONLY=0
+TARGET_USER=
+TARGET_HOME=
+VERSION=
+SCRIPT_DIR=
+SAVED_CMD=
+UNINSTALL_PROBLEM=0
+OS_ID=
+OS_ID_LIKE=
+OS_VARIANT=
+GLIBC_MAJOR=
+GLIBC_MINOR=
+LIBC_RAW=
+
+usage() {
+  cat <<'EOF'
+usage: install.sh [--system|--user] [--for-user USER] [--from-package]
+       install.sh --check [--system|--user] [--for-user USER] [--from-package]
+       install.sh --uninstall [--purge] [--system|--user] [--for-user USER]
+
+  --system         install for the machine (default is to choose automatically)
+  --user           install under the user's home directory
+  --for-user USER  when run as root, which user receives the systemd user unit
+  --from-package   deb postinst mode: do not copy files; setcap, udev,
+                   modules-load, user unit, and linger only
+  --check          print OK / FAIL / MISS and change nothing
+  --uninstall      remove the install
+  --purge          with --uninstall, also delete ~/.config/sunshine
+EOF
+}
+
+die() {
+  printf 'error: %s\n' "$*" >&2
+  exit 1
+}
+
+warn() {
+  printf 'warning: %s\n' "$*" >&2
+}
+
+info() {
+  printf '%s\n' "$*"
+}
+
+note_ok() {
+  printf 'OK   %s\n' "$*"
+}
+
+note_fail() {
+  FAILS=$((FAILS + 1))
+  printf 'FAIL %s\n' "$*"
+}
+
+note_miss() {
+  MISSES=$((MISSES + 1))
+  printf 'MISS %s\n' "$*"
+}
+
+note_info() {
+  printf 'INFO %s\n' "$*"
+}
+
+cleanup() {
+  rc=$?
+  trap - EXIT
+  trap - INT
+  trap - TERM
+  if [ "$SUCCESS" != 1 ] && [ "$DO_ROLLBACK" = 1 ]; then
+    rollback || true
+  fi
+  if [ -n "$TMP_FILE" ]; then
+    rm -f -- "$TMP_FILE" || true
+  fi
+  # 函式要等腳本讀到後面才存在。提早退出（例如參數錯誤）時不要呼叫。
+  if command -v manifest_cleanup >/dev/null 2>&1; then
+    manifest_cleanup || true
+  fi
+  exit "$rc"
+}
+
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+is_root() {
+  [ "$(id -u)" -eq 0 ]
+}
+
+can_root() {
+  if is_root; then
+    return 0
+  fi
+  [ "$HAVE_SUDO" = 1 ]
+}
+
+as_root() {
+  if is_root; then
+    "$@" || return $?
+    return 0
+  fi
+  if [ "$HAVE_SUDO" != 1 ]; then
+    return 1
+  fi
+  if [ "$SUDO_NOTICE" != 1 ]; then
+    info "Administrator rights are required for some steps. sudo may ask for your password."
+    SUDO_NOTICE=1
+  fi
+  sudo "$@" || return $?
+  return 0
+}
+
+# 系統目錄用 root 寫；使用者目錄用目前的使用者寫，避免家目錄裡的檔案變成 root 擁有。
+place() {
+  if [ "$PREFIX_NEEDS_ROOT" = 1 ]; then
+    as_root "$@" || return $?
+    return 0
+  fi
+  "$@" || return $?
+  return 0
+}
+
+as_target_user() {
+  if [ -z "$TARGET_USER" ]; then
+    return 1
+  fi
+  if [ "$(id -un)" = "$TARGET_USER" ]; then
+    "$@" || return $?
+    return 0
+  fi
+  if ! is_root; then
+    return 1
+  fi
+  if command -v runuser >/dev/null 2>&1; then
+    runuser -u "$TARGET_USER" -- "$@" || return $?
+    return 0
+  fi
+  if command -v sudo >/dev/null 2>&1; then
+    sudo -u "$TARGET_USER" -- "$@" || return $?
+    return 0
+  fi
+  return 1
+}
+
+parse_args() {
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --system)
+        if [ "$MODE" = user ]; then
+          die "--system and --user together are not valid"
+        fi
+        MODE=system
+        ;;
+      --user)
+        if [ "$MODE" = system ]; then
+          die "--system and --user together are not valid"
+        fi
+        MODE=user
+        ;;
+      --check)
+        if [ "$ACTION" != install ]; then
+          die "--check cannot be combined with --uninstall"
+        fi
+        ACTION=check
+        ;;
+      --uninstall)
+        if [ "$ACTION" = check ]; then
+          die "--check cannot be combined with --uninstall"
+        fi
+        ACTION=uninstall
+        ;;
+      --purge)
+        PURGE=1
+        ;;
+      --from-package)
+        FROM_PACKAGE=1
+        ;;
+      --for-user)
+        shift
+        if [ $# -lt 1 ]; then
+          die "--for-user needs a user name"
+        fi
+        FOR_USER=$1
+        ;;
+      --for-user=*)
+        FOR_USER=${1#--for-user=}
+        ;;
+      -h|--help)
+        usage
+        exit 0
+        ;;
+      *)
+        usage >&2
+        die "unknown argument: $1"
+        ;;
+    esac
+    shift
+  done
+
+  if [ "$PURGE" = 1 ] && [ "$ACTION" != uninstall ]; then
+    die "--purge requires --uninstall"
+  fi
+  if [ "$FROM_PACKAGE" = 1 ] && [ "$ACTION" = uninstall ]; then
+    die "--from-package cannot be combined with --uninstall"
+  fi
+  if [ -n "$FOR_USER" ]; then
+    case "$FOR_USER" in
+      ""|.*|..|-*|*[!A-Za-z0-9._-]*)
+        die "invalid --for-user: $FOR_USER"
+        ;;
+    esac
+  fi
+}
+
+locate_script_dir() {
+  script=$0
+  case "$script" in
+    /*) ;;
+    *) script="$(pwd)/$script" ;;
+  esac
+  SCRIPT_DIR=$(CDPATH= cd -P -- "$(dirname -- "$script")" && pwd) || die "cannot locate this script"
+  case "$SCRIPT_DIR" in
+    ""|/|*[!A-Za-z0-9/._+-]*)
+      die "refusing to run from this directory: $SCRIPT_DIR"
+      ;;
+  esac
+}
+
+load_os_release() {
+  OS_ID=
+  OS_ID_LIKE=
+  OS_VARIANT=
+  if [ ! -f /etc/os-release ]; then
+    return 0
+  fi
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in
+      ID=*|ID_LIKE=*|VARIANT_ID=*)
+        key=${line%%=*}
+        val=${line#*=}
+        val=${val#\"}
+        val=${val%\"}
+        val=${val#\'}
+        val=${val%\'}
+        case "$key" in
+          ID) OS_ID=$val ;;
+          ID_LIKE) OS_ID_LIKE=$val ;;
+          VARIANT_ID) OS_VARIANT=$val ;;
+        esac
+        ;;
+    esac
+  done < /etc/os-release
+  if [ "$OS_ID" = steamos ]; then
+    IS_STEAMOS=1
+  fi
+  if [ -x /usr/bin/rpm-ostree ] || command -v rpm-ostree >/dev/null 2>&1; then
+    IS_OSTREE=1
+  fi
+  if [ "$OS_ID" = bazzite ] || [ "$OS_VARIANT" = bazzite ]; then
+    IS_OSTREE=1
+  fi
+  if [ -e /run/ostree-booted ]; then
+    IS_OSTREE=1
+  fi
+}
+
+# /usr 是否掛載成唯讀。一般使用者對 /usr 沒有寫入權限不算。
+usr_mount_readonly() {
+  if [ ! -r /proc/mounts ]; then
+    if is_root && [ ! -w /usr ]; then
+      return 0
+    fi
+    return 1
+  fi
+  best_len=0
+  best_opts=
+  while IFS= read -r line || [ -n "$line" ]; do
+    # /proc/mounts：裝置 掛載點 類型 選項。關掉 glob，避免欄位裡的 * 被展開。
+    set -f
+    # shellcheck disable=SC2086
+    set -- $line
+    set +f
+    mp=${2:-}
+    opts=${4:-}
+    [ -n "$mp" ] || continue
+    match=0
+    case "$mp" in
+      /|/usr) match=1 ;;
+      *)
+        case "/usr/" in
+          "$mp"/*) match=1 ;;
+        esac
+        ;;
+    esac
+    if [ "$match" = 1 ]; then
+      len=${#mp}
+      if [ "$len" -gt "$best_len" ]; then
+        best_len=$len
+        best_opts=$opts
+      fi
+    fi
+  done < /proc/mounts
+  case ",$best_opts," in
+    *,ro,*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+resolve_target_user() {
+  if [ -n "$FOR_USER" ]; then
+    TARGET_USER=$FOR_USER
+  elif is_root; then
+    if [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != root ]; then
+      TARGET_USER=$SUDO_USER
+    elif [ -n "${PKEXEC_UID:-}" ]; then
+      TARGET_USER=$(getent passwd "$PKEXEC_UID" 2>/dev/null | cut -d: -f1 || true)
+    else
+      TARGET_USER=
+    fi
+  else
+    TARGET_USER=$(id -un)
+  fi
+
+  if [ -n "$FOR_USER" ] && ! is_root && [ "$FOR_USER" != "$(id -un)" ]; then
+    die "--for-user $FOR_USER requires root"
+  fi
+
+  TARGET_HOME=
+  if [ -n "$TARGET_USER" ]; then
+    case "$TARGET_USER" in
+      *[!A-Za-z0-9._-]*|""|root)
+        if [ "$TARGET_USER" = root ] && [ -z "$FOR_USER" ]; then
+          TARGET_USER=
+          TARGET_HOME=
+          return 0
+        fi
+        die "refusing user name: $TARGET_USER"
+        ;;
+    esac
+    TARGET_HOME=$(getent passwd "$TARGET_USER" 2>/dev/null | cut -d: -f6 || true)
+    if [ -z "$TARGET_HOME" ] && [ "$(id -un)" = "$TARGET_USER" ] && [ -n "${HOME:-}" ]; then
+      TARGET_HOME=$HOME
+    fi
+    if [ -z "$TARGET_HOME" ] || [ ! -d "$TARGET_HOME" ]; then
+      die "home directory for $TARGET_USER not found"
+    fi
+    case "$TARGET_HOME" in
+      /*) ;;
+      *) die "home directory is not absolute: $TARGET_HOME" ;;
+    esac
+    case "$TARGET_HOME" in
+      *[[:space:]]*|*[\'\"\\]*)
+        die "home directory contains whitespace or quotes: $TARGET_HOME"
+        ;;
+    esac
+  fi
+}
+
+read_version_file() {
+  ver_file=$1
+  if [ ! -f "$ver_file" ] || [ -L "$ver_file" ]; then
+    return 1
+  fi
+  found=
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in
+      ""|"#"*) continue ;;
+    esac
+    # 第一個欄位是版號，後面可以是 build id。關掉 glob 再拆欄。
+    set -f
+    # shellcheck disable=SC2086
+    set -- $line
+    set +f
+    found=${1:-}
+    break
+  done < "$ver_file"
+  [ -n "$found" ] || return 1
+  case "$found" in
+    ""|-*|.*|current|*/*|*..*|*[[:space:]]*|*[!A-Za-z0-9._+]*)
+      return 1
+      ;;
+  esac
+  VERSION=$found
+  return 0
+}
+
+decide_prefix() {
+  if [ "$FROM_PACKAGE" = 1 ]; then
+    PREFIX=$(dirname -- "$SCRIPT_DIR")
+    VERSION=$(basename -- "$SCRIPT_DIR")
+    case "$VERSION" in
+      ""|-*|.*|current|*/*|*[!A-Za-z0-9._+]*)
+        die "--from-package must be run from a version directory, not $SCRIPT_DIR"
+        ;;
+    esac
+    case "$PREFIX" in
+      /opt/viplestream-server|/var/opt/viplestream-server) ;;
+      *)
+        die "--from-package expects the tree under /opt/viplestream-server or /var/opt/viplestream-server, got $PREFIX"
+        ;;
+    esac
+    DEST=$SCRIPT_DIR
+    PREFIX_NEEDS_ROOT=1
+    return 0
+  fi
+
+  if ! read_version_file "$SCRIPT_DIR/VERSION"; then
+    VERSION=
+  fi
+
+  if [ "$MODE" = user ]; then
+    PREFIX_NEEDS_ROOT=0
+    if [ -z "$TARGET_HOME" ]; then
+      PREFIX=
+      return 0
+    fi
+    PREFIX=$TARGET_HOME/.local/opt/viplestream-server
+    return 0
+  fi
+
+  if [ "$IS_STEAMOS" = 1 ]; then
+    PREFIX_NEEDS_ROOT=0
+    if [ -z "$TARGET_HOME" ]; then
+      PREFIX=
+      return 0
+    fi
+    PREFIX=$TARGET_HOME/.local/opt/viplestream-server
+    note_steamos_prefix=1
+    return 0
+  fi
+
+  if [ "$IS_OSTREE" = 1 ] || [ "$USR_READONLY" = 1 ]; then
+    if ! is_root && [ "$HAVE_SUDO" != 1 ] && [ "$MODE" = auto ]; then
+      info "This system is immutable and sudo is not available. Using a per-user install under ~/.local/opt."
+      info "KMS capture and /dev/uinput access need administrator rights. The install will continue without them."
+      MODE=user
+      PREFIX_NEEDS_ROOT=0
+      if [ -z "$TARGET_HOME" ]; then
+        PREFIX=
+        return 0
+      fi
+      PREFIX=$TARGET_HOME/.local/opt/viplestream-server
+      return 0
+    fi
+    PREFIX=/var/opt/viplestream-server
+    PREFIX_NEEDS_ROOT=1
+    return 0
+  fi
+
+  if [ "$MODE" = auto ] && ! is_root && [ "$HAVE_SUDO" != 1 ]; then
+    info "sudo was not found. Using a per-user install under ~/.local/opt."
+    info "KMS capture and /dev/uinput access need administrator rights. The install will continue without them."
+    MODE=user
+    PREFIX_NEEDS_ROOT=0
+    if [ -z "$TARGET_HOME" ]; then
+      PREFIX=
+      return 0
+    fi
+    PREFIX=$TARGET_HOME/.local/opt/viplestream-server
+    return 0
+  fi
+
+  PREFIX=/opt/viplestream-server
+  PREFIX_NEEDS_ROOT=1
+}
+
+# 回傳 0 表示 SteamOS 上沒有可用密碼，而且現在不是 root。
+steamos_password_blocked() {
+  if [ "$IS_STEAMOS" != 1 ] || is_root; then
+    return 1
+  fi
+  if [ "$HAVE_SUDO" = 1 ] && sudo -n true >/dev/null 2>&1; then
+    return 1
+  fi
+  user=$TARGET_USER
+  if [ -z "$user" ]; then
+    user=$(id -un)
+  fi
+  status=$(passwd -S "$user" 2>/dev/null || true)
+  # passwd -S 的第二欄是狀態。不用 awk：openSUSE 最小映像沒有它。
+  rest=${status#* }
+  code=${rest%% *}
+  case "$code" in
+    NP|L|LK) return 0 ;;
+  esac
+  return 1
+}
+
+print_steamos_steps() {
+  user=$TARGET_USER
+  if [ -z "$user" ]; then
+    user=$(id -un)
+  fi
+  cat <<EOF
+SteamOS user '$user' has no usable password, so sudo cannot run.
+This installer will not change sudoers and will not try to bypass the password prompt.
+
+Set a password, then run this command again:
+
+  passwd
+  $SAVED_CMD
+
+Administrator rights are required for:
+  setcap cap_sys_admin,cap_sys_nice+p on the server binary (KMS capture)
+  $RULES_FILE
+  $MODULES_FILE (uinput, uhid)
+  loginctl enable-linger $user
+EOF
+}
+
+musl_detected() {
+  if [ -e /lib/ld-musl-x86_64.so.1 ] || [ -e /lib/libc.musl-x86_64.so.1 ] || [ -e /usr/lib/libc.musl-x86_64.so.1 ]; then
+    return 0
+  fi
+  if command -v ldd >/dev/null 2>&1; then
+    if ldd /bin/sh 2>&1 | grep -q musl; then
+      return 0
+    fi
+  fi
+  return 1
+}
+
+check_arch_libc() {
+  arch=$(uname -m)
+  case "$arch" in
+    x86_64) note_ok "architecture: x86_64" ;;
+    *)
+      note_fail "architecture: $arch is not supported (need x86_64)"
+      ;;
+  esac
+
+  if musl_detected; then
+    note_fail "libc: musl detected. Alpine and other musl systems are not supported (need glibc >= 2.35)"
+    return 0
+  fi
+
+  LIBC_RAW=$(getconf GNU_LIBC_VERSION 2>/dev/null || true)
+  case "$LIBC_RAW" in
+    "glibc "[0-9]*) ;;
+    *)
+      note_fail "libc: not glibc (getconf GNU_LIBC_VERSION returned '${LIBC_RAW:-nothing}'). musl and other non-glibc systems are not supported"
+      return 0
+      ;;
+  esac
+  num=${LIBC_RAW#glibc }
+  GLIBC_MAJOR=${num%%.*}
+  rest=${num#*.}
+  GLIBC_MINOR=${rest%%[!0-9]*}
+  case "$GLIBC_MAJOR$GLIBC_MINOR" in
+    *[!0-9]*|"")
+      note_fail "libc: cannot parse version '$LIBC_RAW'"
+      return 0
+      ;;
+  esac
+  if [ "$GLIBC_MAJOR" -gt 2 ] || { [ "$GLIBC_MAJOR" -eq 2 ] && [ "$GLIBC_MINOR" -ge "$MIN_GLIBC_MINOR" ]; }; then
+    note_ok "libc: $LIBC_RAW (>= 2.35)"
+  else
+    note_fail "libc: $LIBC_RAW is older than 2.35. Ubuntu 20.04, Debian 11, and RHEL 8 are not supported"
+  fi
+}
+
+# 安裝根解析後必須以 viplestream-server 結尾，且不是過短的系統路徑。
+assert_install_root() {
+  if [ -z "$PREFIX" ]; then
+    printf 'error: empty install root\n' >&2
+    return 1
+  fi
+  case "$PREFIX" in
+    /opt/viplestream-server|/var/opt/viplestream-server) ;;
+    *)
+      if [ -z "$TARGET_HOME" ] || [ "$PREFIX" != "$TARGET_HOME/.local/opt/viplestream-server" ]; then
+        printf 'error: unexpected install root: %s\n' "$PREFIX" >&2
+        return 1
+      fi
+      ;;
+  esac
+  if [ -L "$PREFIX" ]; then
+    printf 'error: install root is a symlink: %s\n' "$PREFIX" >&2
+    return 1
+  fi
+  return 0
+}
+
+# 只刪安裝根本身（ALLOW_RM_ROOT=1）或它的一層子目錄（版號、.版號.partial.PID、.版號.backup.PID）。
+safe_rm_install_path() {
+  target=$1
+  allow_root=${ALLOW_RM_ROOT:-0}
+  ALLOW_RM_ROOT=0
+  if [ -z "$target" ] || [ -z "$PREFIX" ]; then
+    printf 'error: refusing rm -rf: empty path\n' >&2
+    return 1
+  fi
+  case "$target" in
+    /*) ;;
+    *)
+      printf 'error: refusing rm -rf: not absolute: %s\n' "$target" >&2
+      return 1
+      ;;
+  esac
+  if [ -L "$target" ]; then
+    printf 'error: refusing rm -rf: symlink: %s\n' "$target" >&2
+    return 1
+  fi
+  if [ ! -e "$target" ]; then
+    return 0
+  fi
+  if [ ! -d "$target" ]; then
+    printf 'error: refusing rm -rf: not a directory: %s\n' "$target" >&2
+    return 1
+  fi
+  assert_install_root || return 1
+  real_t=$(readlink -f -- "$target") || {
+    printf 'error: refusing rm -rf: cannot resolve %s\n' "$target" >&2
+    return 1
+  }
+  real_p=$(readlink -f -- "$PREFIX") || {
+    printf 'error: refusing rm -rf: cannot resolve %s\n' "$PREFIX" >&2
+    return 1
+  }
+  case "$real_p" in
+    /|/opt|/var|/var/opt|/usr|/etc|/home|/root|/tmp|/viplestream-server)
+      printf 'error: refusing rm -rf: install root resolved to %s\n' "$real_p" >&2
+      return 1
+      ;;
+  esac
+  case "$real_p" in
+    */viplestream-server) ;;
+    *)
+      printf 'error: refusing rm -rf: %s does not end with viplestream-server\n' "$real_p" >&2
+      return 1
+      ;;
+  esac
+  case "$real_t" in
+    "$real_p")
+      if [ "$allow_root" != 1 ]; then
+        printf 'error: refusing rm -rf: will not remove the install root itself\n' >&2
+        return 1
+      fi
+      ;;
+    "$real_p"/*)
+      base=${real_t#"$real_p"/}
+      case "$base" in
+        ""|.|..|current|*/*)
+          printf 'error: refusing rm -rf: unexpected name %s\n' "$base" >&2
+          return 1
+          ;;
+        .*.partial.[0-9]*|.*.backup.[0-9]*) ;;
+        .*)
+          printf 'error: refusing rm -rf: hidden name %s\n' "$base" >&2
+          return 1
+          ;;
+        *[!A-Za-z0-9._+]*)
+          printf 'error: refusing rm -rf: unexpected name %s\n' "$base" >&2
+          return 1
+          ;;
+      esac
+      ;;
+    *)
+      printf 'error: refusing rm -rf: %s is outside %s\n' "$real_t" "$real_p" >&2
+      return 1
+      ;;
+  esac
+  # 路徑檢查在目前的使用者做完，才把已經驗證過的絕對路徑交給 root。
+  if [ "$PREFIX_NEEDS_ROOT" = 1 ]; then
+    as_root rm -rf -- "$real_t" || return 1
+  else
+    rm -rf -- "$real_t" || return 1
+  fi
+  return 0
+}
+
+# 設計點名的設定目錄。不在安裝根底下，所以不走 safe_rm_install_path，
+# 只接受「這個使用者的家目錄 /.config/sunshine」這個精確路徑，而且不能是符號連結。
+safe_rm_config() {
+  if [ -z "$TARGET_HOME" ]; then
+    warn "no target user; not removing configuration"
+    return 1
+  fi
+  config=$TARGET_HOME/.config/sunshine
+  if [ -L "$config" ]; then
+    warn "refusing to remove symlinked configuration: $config"
+    return 1
+  fi
+  if [ ! -d "$config" ]; then
+    info "configuration directory not present: $config"
+    return 0
+  fi
+  real_c=$(readlink -f -- "$config") || {
+    warn "cannot resolve $config"
+    return 1
+  }
+  real_h=$(readlink -f -- "$TARGET_HOME") || {
+    warn "cannot resolve home"
+    return 1
+  }
+  if [ "$real_c" != "$real_h/.config/sunshine" ]; then
+    warn "refusing to remove $real_c (expected $real_h/.config/sunshine)"
+    return 1
+  fi
+  case "$real_c" in
+    */.config/sunshine) ;;
+    *)
+      warn "refusing to remove $real_c"
+      return 1
+      ;;
+  esac
+  rm -rf -- "$real_c" || return 1
+  info "Removed $real_c."
+  return 0
+}
+
+# MANIFEST 核對（verify_manifest／manifest_cleanup）在旁邊的 layout-common.sh。
+# self-update helper 的可攜模式共用同一份，避免兩套規則走鐘。
+# 這個檔在檔案開頭就 source 進來；EXIT trap 仍用 command -v 判斷函式在不在。
+
+dpkg_installed() {
+  if ! command -v dpkg-query >/dev/null 2>&1; then
+    return 1
+  fi
+  status=$(dpkg-query -W -f '${Status}' "$PKG_NAME" 2>/dev/null || true)
+  [ "$status" = "install ok installed" ]
+}
+
+require_gnu_mv() {
+  if ! mv --version 2>/dev/null | head -n 1 | grep -q GNU; then
+    die "GNU coreutils mv is required (atomic symlink update uses mv -T)"
+  fi
+  if ! readlink -f -- / >/dev/null 2>&1; then
+    die "readlink -f (GNU coreutils) is required"
+  fi
+  if ! cp --version 2>/dev/null | head -n 1 | grep -q GNU; then
+    die "GNU coreutils cp is required"
+  fi
+}
+
+run_checks() {
+  FAILS=0
+  MISSES=0
+  check_arch_libc
+
+  if command -v sha256sum >/dev/null 2>&1 && sha256sum --version 2>/dev/null | head -n 1 | grep -q GNU; then
+    note_ok "sha256sum: GNU coreutils"
+  elif command -v sha256sum >/dev/null 2>&1; then
+    note_fail "sha256sum: found, but it is not GNU coreutils (this script uses sha256sum -c --quiet)"
+  else
+    note_fail "sha256sum: not found (cannot verify MANIFEST.sha256)"
+  fi
+
+  if mv --version 2>/dev/null | head -n 1 | grep -q GNU \
+    && cp --version 2>/dev/null | head -n 1 | grep -q GNU \
+    && readlink -f -- / >/dev/null 2>&1; then
+    note_ok "coreutils: GNU mv, cp, and readlink -f"
+  else
+    note_fail "coreutils: GNU mv (mv -T), cp, and readlink -f are required"
+  fi
+
+  if [ -n "$VERSION" ]; then
+    note_ok "version: $VERSION"
+  elif [ "$FROM_PACKAGE" = 1 ]; then
+    note_fail "version: directory name is not a valid version"
+  else
+    note_fail "version: VERSION is missing or invalid in $SCRIPT_DIR"
+  fi
+
+  if [ -n "$PREFIX" ]; then
+    note_ok "install root: $PREFIX"
+  else
+    note_fail "install root: could not choose one (pass --for-user when running as root?)"
+  fi
+
+  if [ "$MODE" = system ] && [ "$PREFIX_NEEDS_ROOT" = 1 ] && ! can_root; then
+    note_fail "privileges: --system needs root or sudo"
+  elif [ "$IS_STEAMOS" = 1 ] && ! is_root && [ "$HAVE_SUDO" != 1 ]; then
+    note_fail "privileges: SteamOS needs sudo for setcap, udev, and linger"
+  elif steamos_password_blocked; then
+    note_fail "SteamOS user has no usable password, so sudo cannot run. Set one with 'passwd', then run install.sh again. This installer does not change sudoers and does not try to bypass the password prompt."
+    print_steamos_steps >&2
+  elif can_root; then
+    note_ok "privileges: administrator rights available"
+  else
+    note_miss "privileges: not root and sudo is not available; KMS capture and udev rules will be skipped"
+  fi
+
+  # --check 不呼叫 sudo。setcap／udevadm 常在 /usr/sbin，一般使用者的 PATH 沒有它。
+  if setcap_bin >/dev/null 2>&1; then
+    note_ok "setcap: present"
+  else
+    note_miss "setcap: not found. KMS capture will be unavailable; other capture methods still work"
+  fi
+
+  if have_udevadm; then
+    note_ok "udevadm: present"
+  else
+    note_miss "udevadm: not found. uinput/uhid permissions will not be reloaded"
+  fi
+
+  if command -v systemctl >/dev/null 2>&1; then
+    note_ok "systemd: systemctl present"
+  else
+    note_miss "systemd: systemctl not found. The user unit file can still be installed, but it will not be started"
+  fi
+
+  if command -v loginctl >/dev/null 2>&1; then
+    note_ok "loginctl: present"
+  else
+    note_miss "loginctl: not found. user lingering will not be enabled"
+  fi
+
+  if [ -f "$SCRIPT_DIR/bin/viplestream-server" ]; then
+    note_ok "binary: bin/viplestream-server"
+  else
+    note_fail "binary: bin/viplestream-server is missing"
+  fi
+
+  if verify_manifest "$SCRIPT_DIR"; then
+    note_ok "manifest: MANIFEST.sha256 matches"
+  else
+    note_fail "manifest: MANIFEST.sha256 missing or does not match"
+  fi
+
+  if [ "$IS_OSTREE" = 1 ]; then
+    note_info "rpm-ostree/Bazzite: file capabilities will still be applied (the deb postinst skips setcap here)"
+  fi
+  if [ "$IS_STEAMOS" = 1 ]; then
+    note_info "SteamOS: install root is ~/.local/opt/viplestream-server. Re-run --check after a system update."
+  fi
+  if [ "$USR_READONLY" = 1 ] && [ "$IS_STEAMOS" != 1 ] && [ "$IS_OSTREE" != 1 ]; then
+    note_info "/usr is mounted read-only; using $PREFIX"
+  fi
+
+  if dpkg_installed; then
+    if [ "$FROM_PACKAGE" = 1 ]; then
+      note_info "dpkg package $PKG_NAME is installed; --from-package will not remove it"
+    else
+      note_info "dpkg package $PKG_NAME is installed; install will stop the service and run apt-get remove (configuration kept)"
+    fi
+  fi
+
+  if [ -n "$PREFIX" ] && [ -e "$PREFIX/current/bin/viplestream-server" ]; then
+    real_installed=$(readlink -f -- "$PREFIX/current/bin/viplestream-server" 2>/dev/null || true)
+    note_info "already installed: ${real_installed:-$PREFIX/current/bin/viplestream-server}"
+    getcap_path=$(getcap_bin || true)
+    if [ -n "$getcap_path" ] && [ -n "$real_installed" ]; then
+      # setcap／getcap 不接受 `--`，那個參數會被當成檔名。
+      caps=$("$getcap_path" "$real_installed" 2>/dev/null || true)
+      if [ -n "$caps" ]; then
+        note_ok "file capabilities: $caps"
+      else
+        note_miss "file capabilities: not set on the installed binary. KMS capture will be unavailable until install.sh is run again"
+      fi
+    fi
+    if [ -f "$RULES_FILE" ]; then
+      note_ok "udev rules: $RULES_FILE"
+    else
+      note_miss "udev rules: $RULES_FILE is not installed"
+    fi
+    if [ -f "$MODULES_FILE" ]; then
+      note_ok "modules-load: $MODULES_FILE"
+    else
+      note_miss "modules-load: $MODULES_FILE is not installed"
+    fi
+  else
+    if [ -f "$RULES_FILE" ]; then
+      note_info "udev rules: $RULES_FILE is already present"
+    else
+      note_info "udev rules: $RULES_FILE is not installed yet"
+    fi
+  fi
+
+  if [ "$FAILS" -gt 0 ]; then
+    info "result: failed ($FAILS failed, $MISSES missing)"
+    return 1
+  fi
+  if [ "$MISSES" -gt 0 ]; then
+    info "result: incomplete (0 failed, $MISSES missing)"
+    return 1
+  fi
+  info "result: ok"
+  return 0
+}
+
+stop_user_service() {
+  if [ -z "$TARGET_USER" ]; then
+    return 0
+  fi
+  if ! command -v systemctl >/dev/null 2>&1; then
+    return 0
+  fi
+  uid=$(id -u "$TARGET_USER")
+  if [ ! -d "/run/user/$uid" ]; then
+    info "No running systemd session for $TARGET_USER; not stopping the user service."
+    return 0
+  fi
+  runtime=/run/user/$uid
+  if as_target_user env XDG_RUNTIME_DIR="$runtime" systemctl --user stop -- "$UNIT_NAME"; then
+    info "Stopped $UNIT_NAME."
+  else
+    warn "could not stop $UNIT_NAME"
+  fi
+  as_target_user env XDG_RUNTIME_DIR="$runtime" systemctl --user stop -- "$UNIT_ALIAS" || true
+}
+
+migrate_dpkg() {
+  if [ "$FROM_PACKAGE" = 1 ] || ! dpkg_installed; then
+    return 0
+  fi
+  if ! can_root; then
+    die "the dpkg package $PKG_NAME is installed, but root or sudo is required to remove it"
+  fi
+  info "Stopping $PKG_NAME and removing the dpkg package (configuration is kept)."
+  stop_user_service || true
+  if command -v apt-get >/dev/null 2>&1; then
+    as_root env DEBIAN_FRONTEND=noninteractive apt-get remove -y -- "$PKG_NAME" || die "apt-get remove $PKG_NAME failed"
+  else
+    as_root env DEBIAN_FRONTEND=noninteractive dpkg --remove -- "$PKG_NAME" || die "dpkg --remove $PKG_NAME failed"
+  fi
+  info "Removed the dpkg package $PKG_NAME (configuration kept)."
+}
+
+copy_payload() {
+  if [ "$SCRIPT_DIR" = "$DEST" ]; then
+    info "Package directory is already $DEST; not copying."
+    verify_manifest "$DEST" || die "manifest check failed"
+    return 0
+  fi
+  case "$PREFIX" in
+    "$SCRIPT_DIR"|"$SCRIPT_DIR"/*)
+      die "install root $PREFIX is inside the package directory"
+      ;;
+  esac
+  verify_manifest "$SCRIPT_DIR" || die "manifest check failed"
+  assert_install_root || die "refusing to copy: bad install root"
+  place mkdir -p -- "$PREFIX"
+  partial=$PREFIX/.$VERSION.partial.$$
+  if [ -e "$partial" ]; then
+    die "partial path already exists: $partial"
+  fi
+  place mkdir -p -- "$partial"
+  PARTIAL=$partial
+  DO_ROLLBACK=1
+  if [ "$PREFIX_NEEDS_ROOT" = 1 ]; then
+    as_root cp -a -- "$SCRIPT_DIR"/. "$partial"/ || die "copy failed"
+    as_root chown -R -- root:root "$partial" || die "chown failed"
+    as_root chmod -R -- u=rwX,go=rX "$partial" || die "chmod failed"
+    as_root chmod -- 755 "$partial/bin/viplestream-server" || die "chmod on the binary failed"
+  else
+    cp -a -- "$SCRIPT_DIR"/. "$partial"/ || die "copy failed"
+    chmod -- 755 "$partial/bin/viplestream-server" || die "chmod on the binary failed"
+  fi
+  verify_manifest "$partial" || die "copied tree failed the manifest check"
+  if [ -e "$DEST" ]; then
+    if [ -L "$DEST" ] || [ ! -d "$DEST" ]; then
+      die "version path exists and is not a directory: $DEST"
+    fi
+    stop_user_service || true
+    backup=$PREFIX/.$VERSION.backup.$$
+    place mv -- "$DEST" "$backup" || die "cannot move the existing version aside"
+    BACKUP=$backup
+  fi
+  place mv -- "$partial" "$DEST" || die "cannot move the new tree into place"
+  PARTIAL=
+}
+
+switch_current() {
+  assert_install_root || die "refusing to switch current"
+  if [ -L "$PREFIX/current" ]; then
+    PREVIOUS_CURRENT=$(readlink -- "$PREFIX/current") || die "cannot read current"
+    PREVIOUS_SET=1
+    case "$PREVIOUS_CURRENT" in
+      ""|/*|-*|..|../*|*/..|*/../*)
+        die "refusing to replace current; it does not point at a version name: $PREVIOUS_CURRENT"
+        ;;
+    esac
+  elif [ -e "$PREFIX/current" ]; then
+    die "$PREFIX/current exists and is not a symlink"
+  else
+    PREVIOUS_SET=0
+    PREVIOUS_CURRENT=
+  fi
+  tmp=$PREFIX/.current-new.$$
+  place rm -f -- "$tmp" || true
+  if ! place ln -s -- "$VERSION" "$tmp"; then
+    die "cannot create the temporary current symlink"
+  fi
+  if ! place mv -Tf -- "$tmp" "$PREFIX/current"; then
+    place rm -f -- "$tmp" || true
+    die "cannot switch current (mv -T failed)"
+  fi
+  SWITCHED=1
+  DO_ROLLBACK=1
+}
+
+rollback() {
+  set +e
+  printf '%s\n' "rolling back to the previous version"
+  if [ -n "$PARTIAL" ]; then
+    safe_rm_install_path "$PARTIAL" || printf 'warning: could not remove %s\n' "$PARTIAL" >&2
+    PARTIAL=
+  fi
+  if [ -n "$BACKUP" ]; then
+    if [ -n "$DEST" ] && [ -d "$DEST" ] && [ ! -L "$DEST" ]; then
+      safe_rm_install_path "$DEST" || printf 'warning: could not remove %s\n' "$DEST" >&2
+    fi
+    place mv -- "$BACKUP" "$DEST" || printf 'warning: could not restore %s\n' "$BACKUP" >&2
+    BACKUP=
+  fi
+  if [ "$SWITCHED" = 1 ]; then
+    if [ "$PREVIOUS_SET" = 1 ]; then
+      tmp=$PREFIX/.current-rollback.$$
+      place ln -s -- "$PREVIOUS_CURRENT" "$tmp"
+      place mv -Tf -- "$tmp" "$PREFIX/current"
+      place rm -f -- "$tmp"
+    else
+      place rm -f -- "$PREFIX/current"
+    fi
+  fi
+  set -e
+}
+
+install_cli_link() {
+  target=$PREFIX/current/bin/viplestream-server
+  if try_cli_dir /usr/local/bin "$target"; then
+    info "Command symlink: /usr/local/bin/viplestream-server"
+    return 0
+  fi
+  if [ -z "$TARGET_HOME" ]; then
+    warn "could not create a viplestream-server command symlink"
+    return 0
+  fi
+  dest=$TARGET_HOME/.local/bin
+  mkdir -p -- "$dest" || {
+    warn "could not create $dest"
+    return 0
+  }
+  if try_cli_dir "$dest" "$target"; then
+    info "Command symlink: $dest/viplestream-server (/usr/local/bin was not writable)."
+    info "Add $dest to PATH if new shells do not already include it."
+    return 0
+  fi
+  warn "could not create a viplestream-server command symlink"
+  return 0
+}
+
+try_cli_dir() {
+  dir=$1
+  target=$2
+  link=$dir/viplestream-server
+  if [ -e "$link" ] && [ ! -L "$link" ]; then
+    warn "$link exists and is not a symlink; not replacing it"
+    return 1
+  fi
+  tmp=$dir/.viplestream-server.new.$$
+  if [ -w "$dir" ] || is_root; then
+    rm -f -- "$tmp" || true
+    ln -s -- "$target" "$tmp" || return 1
+    mv -Tf -- "$tmp" "$link" || {
+      rm -f -- "$tmp" || true
+      return 1
+    }
+    return 0
+  fi
+  if [ "$HAVE_SUDO" != 1 ]; then
+    return 1
+  fi
+  as_root mkdir -p -- "$dir" || return 1
+  as_root rm -f -- "$tmp" || true
+  as_root ln -s -- "$target" "$tmp" || return 1
+  as_root mv -Tf -- "$tmp" "$link" || {
+    as_root rm -f -- "$tmp" || true
+    return 1
+  }
+}
+
+# 印出可執行檔的路徑。不存在就回傳 1。不使用 sudo（--check 也會呼叫）。
+tool_path() {
+  name=$1
+  shift
+  if command -v "$name" >/dev/null 2>&1; then
+    command -v "$name"
+    return 0
+  fi
+  for tp_candidate in "$@"; do
+    if [ -x "$tp_candidate" ]; then
+      printf '%s\n' "$tp_candidate"
+      return 0
+    fi
+  done
+  return 1
+}
+
+setcap_bin() {
+  tool_path setcap /usr/sbin/setcap /usr/bin/setcap
+}
+
+getcap_bin() {
+  tool_path getcap /usr/sbin/getcap /usr/bin/getcap
+}
+
+udevadm_bin() {
+  tool_path udevadm /usr/bin/udevadm /usr/sbin/udevadm /sbin/udevadm
+}
+
+have_udevadm() {
+  udevadm_bin >/dev/null 2>&1
+}
+
+apply_setcap() {
+  if [ "$IS_OSTREE" = 1 ]; then
+    info "rpm-ostree environment detected. Setting file capabilities anyway; the deb postinst skips this."
+  fi
+  link=$PREFIX/current/bin/viplestream-server
+  if [ ! -e "$link" ]; then
+    warn "binary not found at $link. KMS capture will be unavailable."
+    return 0
+  fi
+  real_bin=$(readlink -f -- "$link" 2>/dev/null || true)
+  if [ -z "$real_bin" ] || [ ! -f "$real_bin" ]; then
+    warn "cannot resolve the real binary for setcap. KMS capture will be unavailable."
+    return 0
+  fi
+  real_root=$(readlink -f -- "$PREFIX" 2>/dev/null || true)
+  case "$real_bin" in
+    "$real_root"/*) ;;
+    *)
+      warn "binary resolves outside the install root ($real_bin). Not calling setcap."
+      return 0
+      ;;
+  esac
+  if ! can_root; then
+    warn "no administrator rights, so setcap was not applied. KMS capture will be unavailable; other capture methods still work."
+    return 0
+  fi
+  setcap_path=$(setcap_bin || true)
+  if [ -z "$setcap_path" ]; then
+    warn "setcap was not found. KMS capture will be unavailable; other capture methods still work."
+    return 0
+  fi
+  info "Setting CAP_SYS_ADMIN, CAP_SYS_NICE capabilities on $real_bin."
+  # libcap 的 setcap 沒有 GNU 的 `--`。寫了 `--` 會去改一個名叫 `--` 的檔案。
+  if as_root "$setcap_path" cap_sys_admin,cap_sys_nice+p "$real_bin"; then
+    info "CAP_SYS_ADMIN, CAP_SYS_NICE capabilities set."
+    if ! as_root "$setcap_path" -v cap_sys_admin,cap_sys_nice+p "$real_bin"; then
+      warn "setcap reported success but the capabilities did not verify. KMS capture may be unavailable."
+    fi
+  else
+    warn "setcap failed. KMS capture will be unavailable; other capture methods still work."
+  fi
+  if [ "$PREFIX_NEEDS_ROOT" != 1 ]; then
+    info "The binary is owned by the user. Run install.sh again after replacing it so setcap is applied to the new file."
+  fi
+}
+
+write_root_file() {
+  dest=$1
+  mode=$2
+  src=$3
+  if ! can_root; then
+    return 1
+  fi
+  dest_dir=$(dirname -- "$dest")
+  as_root mkdir -p -- "$dest_dir" || return 1
+  as_root cp -- "$src" "$dest" || return 1
+  as_root chmod -- "$mode" "$dest" || return 1
+}
+
+install_udev() {
+  if ! can_root; then
+    warn "no administrator rights; skipping udev rules, modules-load, and modprobe. /dev/uinput and /dev/uhid may not be accessible."
+    return 0
+  fi
+  rules_src=
+  for c in \
+    "$SCRIPT_DIR/share/viplestream-server/udev/rules.d/60-viplestream.rules" \
+    "$SCRIPT_DIR/share/viplestream-server/udev/rules.d/60-sunshine.rules" \
+    "$SCRIPT_DIR/share/viplestream-server/60-sunshine.rules"
+  do
+    if [ -f "$c" ] && [ ! -L "$c" ]; then
+      rules_src=$c
+      break
+    fi
+  done
+  TMP_FILE=$(mktemp) || die "mktemp failed"
+  if [ -n "$rules_src" ]; then
+    cp -- "$rules_src" "$TMP_FILE" || die "cannot read udev rules"
+  else
+    # 裝置名稱必須跟伺服器建立的虛擬手把一致（Sunshine …），不能改名。
+    cat > "$TMP_FILE" <<'EOF'
+# Allows Sunshine to acces /dev/uinput
+KERNEL=="uinput", SUBSYSTEM=="misc", OPTIONS+="static_node=uinput", GROUP="input", MODE="0660", TAG+="uaccess"
+
+# Allows Sunshine to access /dev/uhid
+KERNEL=="uhid", GROUP="input", MODE="0660", TAG+="uaccess"
+
+# Joypads
+KERNEL=="hidraw*", ATTRS{name}=="Sunshine PS5 (virtual) pad", GROUP="input", MODE="0660", TAG+="uaccess"
+SUBSYSTEMS=="input", ATTRS{name}=="Sunshine X-Box One (virtual) pad", GROUP="input", MODE="0660", TAG+="uaccess"
+SUBSYSTEMS=="input", ATTRS{name}=="Sunshine gamepad (virtual) motion sensors", GROUP="input", MODE="0660", TAG+="uaccess"
+SUBSYSTEMS=="input", ATTRS{name}=="Sunshine Nintendo (virtual) pad", GROUP="input", MODE="0660", TAG+="uaccess"
+EOF
+  fi
+  if write_root_file "$RULES_FILE" 644 "$TMP_FILE"; then
+    info "Installed $RULES_FILE."
+  else
+    warn "could not install $RULES_FILE"
+  fi
+  rm -f -- "$TMP_FILE" || true
+  TMP_FILE=
+
+  # .deb 的 60-sunshine.conf 只有 uhid。設計要求 uinput 與 uhid 都載入
+  # （udev 規則與 Arch 的 sunshine.install 都會用到 uinput）。
+  TMP_FILE=$(mktemp) || die "mktemp failed"
+  cat > "$TMP_FILE" <<'EOF'
+# uinput: virtual gamepads (see 60-viplestream.rules)
+uinput
+# uhid: DualSense (DS5) emulation
+uhid
+EOF
+  if write_root_file "$MODULES_FILE" 644 "$TMP_FILE"; then
+    info "Installed $MODULES_FILE."
+  else
+    warn "could not install $MODULES_FILE"
+  fi
+  rm -f -- "$TMP_FILE" || true
+  TMP_FILE=
+
+  if as_root modprobe -- uinput; then
+    info "Loaded uinput."
+  else
+    warn "modprobe uinput failed (it may be built in)"
+  fi
+  if as_root modprobe -- uhid; then
+    info "Loaded uhid."
+  else
+    warn "modprobe uhid failed (it may be built in)"
+  fi
+
+  udev_path=$(udevadm_bin || true)
+  if [ -n "$udev_path" ]; then
+    info "Reloading udev rules."
+    if as_root "$udev_path" control --reload-rules \
+      && as_root "$udev_path" trigger --property-match=DEVNAME=/dev/uinput \
+      && as_root "$udev_path" trigger --property-match=DEVNAME=/dev/uhid
+    then
+      info "Udev rules reloaded successfully."
+    else
+      warn "udevadm reload or trigger failed"
+    fi
+  else
+    warn "udevadm not found. Reboot, or run udevadm control --reload-rules once it is installed."
+  fi
+}
+
+own_user_path() {
+  path=$1
+  if [ -L "$path" ]; then
+    warn "not changing ownership of a symlink: $path"
+    return 0
+  fi
+  if is_root && [ -n "$TARGET_USER" ]; then
+    group=$(id -gn "$TARGET_USER")
+    chown -- "$TARGET_USER:$group" "$path" || warn "chown failed: $path"
+  fi
+}
+
+# 由外而內建立目錄。已存在的目錄不改擁有者。新建的目錄在以 root 執行時
+# 交給目標使用者。任一路徑若是符號連結就停下，避免寫入或 chown 跟著連結跑。
+ensure_user_dirs() {
+  for udir in "$@"; do
+    if [ -L "$udir" ]; then
+      die "refusing to use a symlink: $udir"
+    fi
+    if [ -e "$udir" ] && [ ! -d "$udir" ]; then
+      die "not a directory: $udir"
+    fi
+  done
+  for udir in "$@"; do
+    if [ -d "$udir" ]; then
+      continue
+    fi
+    mkdir -- "$udir" || die "cannot create $udir"
+    own_user_path "$udir"
+  done
+}
+
+install_unit() {
+  if [ -z "$TARGET_HOME" ] || [ -z "$TARGET_USER" ]; then
+    info ""
+    info "Note: target user is not set (for example 'dpkg -i' or this script was run as raw root)."
+    info "      To enable auto-start on boot, run as the streaming user:"
+    info "        systemctl --user enable $UNIT_NAME"
+    info "        sudo loginctl enable-linger \$USER"
+    info ""
+    return 0
+  fi
+  unit_dir=$TARGET_HOME/.config/systemd/user
+  wants_dir=$unit_dir/graphical-session.target.wants
+  unit_path=$unit_dir/$UNIT_NAME
+  ensure_user_dirs \
+    "$TARGET_HOME/.config" \
+    "$TARGET_HOME/.config/systemd" \
+    "$unit_dir" \
+    "$wants_dir"
+  if [ -L "$unit_path" ]; then
+    die "refusing to write the unit through a symlink: $unit_path"
+  fi
+  if [ -e "$unit_path" ] && [ ! -f "$unit_path" ]; then
+    die "unit path exists and is not a regular file: $unit_path"
+  fi
+  exec_path=$PREFIX/current/bin/viplestream-server
+  # 內容對齊 packaging/linux/app-app.viplestream.server.service.in 套用後的 .deb unit。
+  # ExecStart 改指可攜版的 current，不指 /usr/bin。ExecStop 在 .deb 裡是空的，這裡不寫。
+  cat > "$unit_path" <<EOF
+[Unit]
+Description=Self-hosted game stream host for VipleStream
+# VipleStream §K.1: Wayland XDG portal session can break after client
+# disconnect (libwayland EPIPE on the display socket → process exits
+# with status 1).  Until upstream root-cause is patched in
+# wayland.cpp / portalgrab.cpp, rely on systemd to keep the server
+# resilient: 60s window with up to 30 restart attempts, 2s back-off
+# between each.  In practice the server recovers within 2-4 seconds
+# and remains pairable from the same client without manual restart.
+StartLimitIntervalSec=60
+StartLimitBurst=30
+After=graphical-session.target xdg-desktop-autostart.target xdg-desktop-portal.service
+
+[Service]
+# Avoid starting Sunshine before the desktop is fully initialized.
+ExecStartPre=/bin/sleep 5
+ExecStart=$exec_path
+Restart=always
+RestartSec=2s
+
+[Install]
+WantedBy=graphical-session.target
+Alias=sunshine.service
+EOF
+  chmod -- 644 "$unit_path" || die "chmod on the unit failed"
+  own_user_path "$unit_path"
+  # 別名或 wants 若已是一般檔案就不要蓋掉。符號連結用 mv -T 換掉，不跟著連結寫入。
+  alias_path=$unit_dir/$UNIT_ALIAS
+  if [ -e "$alias_path" ] && [ ! -L "$alias_path" ]; then
+    warn "$alias_path exists and is not a symlink; not replacing it"
+  else
+    alias_tmp=$unit_dir/.${UNIT_ALIAS}.new.$$
+    rm -f -- "$alias_tmp" || true
+    ln -s -- "$unit_path" "$alias_tmp" || die "cannot enable $UNIT_ALIAS"
+    mv -Tf -- "$alias_tmp" "$alias_path" || {
+      rm -f -- "$alias_tmp" || true
+      die "cannot enable $UNIT_ALIAS"
+    }
+  fi
+  wants_link=$wants_dir/$UNIT_NAME
+  if [ -e "$wants_link" ] && [ ! -L "$wants_link" ]; then
+    warn "$wants_link exists and is not a symlink; not replacing it"
+  else
+    wants_tmp=$wants_dir/.wants-new.$$
+    rm -f -- "$wants_tmp" || true
+    ln -s -- "$unit_path" "$wants_tmp" || die "cannot enable $UNIT_NAME"
+    mv -Tf -- "$wants_tmp" "$wants_link" || {
+      rm -f -- "$wants_tmp" || true
+      die "cannot enable $UNIT_NAME"
+    }
+  fi
+  info "Enabling user service for $TARGET_USER (auto-start on graphical session)."
+  info "  unit installed under $unit_dir/"
+
+  uid=$(id -u "$TARGET_USER")
+  if [ -d "/run/user/$uid" ] && command -v systemctl >/dev/null 2>&1; then
+    if as_target_user env XDG_RUNTIME_DIR="/run/user/$uid" systemctl --user daemon-reload; then
+      info "Reloaded the user systemd manager."
+    else
+      warn "could not reload the user systemd manager; the new unit applies at the next login"
+    fi
+  fi
+
+  if command -v loginctl >/dev/null 2>&1 && can_root; then
+    info "Enabling user lingering so user systemd starts at boot."
+    if as_root loginctl enable-linger "$TARGET_USER"; then
+      info "  Linger=yes for $TARGET_USER"
+    else
+      warn "could not enable lingering — run 'sudo loginctl enable-linger $TARGET_USER' manually"
+    fi
+  elif ! can_root; then
+    warn "no administrator rights, so lingering was not enabled. Run 'sudo loginctl enable-linger $TARGET_USER' so the server can start at boot."
+  else
+    warn "loginctl not found. Run 'sudo loginctl enable-linger $TARGET_USER' when it is available."
+  fi
+}
+
+find_first_file() {
+  for c in "$@"; do
+    if [ -f "$c" ] && [ ! -L "$c" ]; then
+      printf '%s\n' "$c"
+      return 0
+    fi
+  done
+  return 1
+}
+
+install_desktop() {
+  if [ -z "$TARGET_HOME" ]; then
+    warn "no target user; skipping the desktop file and icon"
+    return 0
+  fi
+  apps=$TARGET_HOME/.local/share/applications
+  icon_dir=$TARGET_HOME/.local/share/icons/hicolor/scalable/apps
+  status_dir=$TARGET_HOME/.local/share/icons/hicolor/scalable/status
+  ensure_user_dirs \
+    "$TARGET_HOME/.local" \
+    "$TARGET_HOME/.local/share" \
+    "$apps" \
+    "$TARGET_HOME/.local/share/icons" \
+    "$TARGET_HOME/.local/share/icons/hicolor" \
+    "$TARGET_HOME/.local/share/icons/hicolor/scalable" \
+    "$icon_dir" \
+    "$status_dir"
+  desktop=$apps/app.viplestream.server.desktop
+  terminal=$apps/app.viplestream.server.terminal.desktop
+  if [ -L "$desktop" ] || [ -L "$terminal" ]; then
+    die "refusing to write a desktop file through a symlink"
+  fi
+  # 失敗只讓這個函式回傳，不觸發整次安裝回滾（呼叫端只警告）。
+  cat > "$desktop" <<EOF || return 1
+[Desktop Entry]
+Actions=RunInTerminal;
+Categories=RemoteAccess;Network;
+Comment=Self-hosted game stream host for VipleStream
+Exec=/usr/bin/env systemctl start --u app-app.viplestream.server
+Icon=app.viplestream.server
+StartupWMClass=app.viplestream.server
+Keywords=gamestream;stream;moonlight;remote play;
+Name=VipleStream-Server
+Type=Application
+Version=1.0
+
+[Desktop Action RunInTerminal]
+Exec=gio launch "$apps/app.viplestream.server.terminal.desktop"
+Icon=application-x-executable
+Name=Run in Terminal
+EOF
+  cat > "$terminal" <<EOF || return 1
+[Desktop Entry]
+Name=VipleStream-Server
+Exec=$PREFIX/current/bin/viplestream-server
+Terminal=true
+Type=Application
+NoDisplay=true
+EOF
+  chmod -- 644 "$desktop" "$terminal" || return 1
+  own_user_path "$desktop"
+  own_user_path "$terminal"
+  info "Installed desktop files under $apps/."
+
+  icon=$(find_first_file \
+    "$SCRIPT_DIR/share/icons/hicolor/scalable/apps/app.viplestream.server.svg" \
+    "$SCRIPT_DIR/share/viplestream-server/app.viplestream.server.svg" \
+    "$SCRIPT_DIR/share/viplestream-server/sunshine.svg" \
+    "$SCRIPT_DIR/sunshine.svg" || true)
+  icon_dest=$icon_dir/app.viplestream.server.svg
+  if [ -L "$icon_dest" ]; then
+    warn "not replacing symlink $icon_dest"
+  elif [ -n "$icon" ]; then
+    if cp -- "$icon" "$icon_dest"; then
+      chmod -- 644 "$icon_dest" || warn "chmod failed: $icon_dest"
+      own_user_path "$icon_dest"
+      info "Installed icon $icon_dest."
+    else
+      warn "could not copy the icon to $icon_dest"
+    fi
+  else
+    warn "icon file not found in the package; the desktop entry uses Icon=app.viplestream.server with no local file"
+  fi
+
+  copy_status_icon() {
+    src_name=$1
+    dest_name=$2
+    src=$(find_first_file \
+      "$SCRIPT_DIR/share/icons/hicolor/scalable/status/$dest_name" \
+      "$SCRIPT_DIR/share/viplestream-server/$src_name" \
+      "$SCRIPT_DIR/share/viplestream-server/$dest_name" || true)
+    if [ -n "$src" ]; then
+      dest_path=$status_dir/$dest_name
+      if [ -L "$dest_path" ]; then
+        warn "not replacing symlink $dest_path"
+      elif cp -- "$src" "$dest_path"; then
+        chmod -- 644 "$dest_path" || warn "chmod failed: $dest_path"
+        own_user_path "$dest_path"
+      else
+        warn "could not copy $dest_name"
+      fi
+    fi
+  }
+  copy_status_icon sunshine-tray.svg app.viplestream.server-tray.svg
+  copy_status_icon sunshine-playing.svg app.viplestream.server-playing.svg
+  copy_status_icon sunshine-pausing.svg app.viplestream.server-pausing.svg
+  copy_status_icon sunshine-locked.svg app.viplestream.server-locked.svg
+}
+
+remove_our_symlink() {
+  link=$1
+  if [ ! -L "$link" ]; then
+    return 0
+  fi
+  raw=$(readlink -- "$link" || true)
+  case "$raw" in
+    /*) abs=$raw ;;
+    *) abs=$(dirname -- "$link")/$raw ;;
+  esac
+  real=$(readlink -f -- "$abs" 2>/dev/null || true)
+  real_root=$(readlink -f -- "$PREFIX" 2>/dev/null || true)
+  case "$real" in
+    "$real_root"/*)
+      if [ -w "$(dirname -- "$link")" ] || is_root; then
+        rm -f -- "$link" || return 1
+      elif [ "$HAVE_SUDO" = 1 ]; then
+        as_root rm -f -- "$link" || return 1
+      else
+        warn "cannot remove $link (no write permission)"
+        return 1
+      fi
+      info "Removed $link."
+      ;;
+  esac
+  return 0
+}
+
+remove_user_files() {
+  if [ -z "$TARGET_HOME" ]; then
+    warn "no target user; skipping the user unit and desktop files"
+    return 0
+  fi
+  unit_dir=$TARGET_HOME/.config/systemd/user
+  unit_path=$unit_dir/$UNIT_NAME
+  if [ -f "$unit_path" ] && [ ! -L "$unit_path" ]; then
+    if grep -F -q -- "$PREFIX/current/bin/viplestream-server" "$unit_path" 2>/dev/null; then
+      rm -f -- "$unit_path" || return 1
+      info "Removed $unit_path."
+    fi
+  fi
+  for link in \
+    "$unit_dir/$UNIT_ALIAS" \
+    "$unit_dir/graphical-session.target.wants/$UNIT_NAME"
+  do
+    if [ -L "$link" ]; then
+      raw=$(readlink -- "$link" || true)
+      case "$raw" in
+        *app-app.viplestream.server.service)
+          rm -f -- "$link" || return 1
+          info "Removed $link."
+          ;;
+      esac
+    fi
+  done
+  apps=$TARGET_HOME/.local/share/applications
+  rm -f -- "$apps/app.viplestream.server.desktop" "$apps/app.viplestream.server.terminal.desktop" || return 1
+  icon_dir=$TARGET_HOME/.local/share/icons/hicolor/scalable
+  rm -f -- \
+    "$icon_dir/apps/app.viplestream.server.svg" \
+    "$icon_dir/status/app.viplestream.server-tray.svg" \
+    "$icon_dir/status/app.viplestream.server-playing.svg" \
+    "$icon_dir/status/app.viplestream.server-pausing.svg" \
+    "$icon_dir/status/app.viplestream.server-locked.svg" || return 1
+  if [ -n "$TARGET_HOME" ]; then
+    remove_our_symlink "$TARGET_HOME/.local/bin/viplestream-server" || return 1
+  fi
+  return 0
+}
+
+prefix_has_foreign_files() {
+  if [ ! -d "$PREFIX" ]; then
+    return 1
+  fi
+  found=1
+  for child in "$PREFIX"/* "$PREFIX"/.[!.]* "$PREFIX"/..?*; do
+    if [ ! -e "$child" ] && [ ! -L "$child" ]; then
+      continue
+    fi
+    base=$(basename -- "$child")
+    case "$base" in
+      current)
+        if [ -L "$child" ]; then
+          continue
+        fi
+        found=0
+        ;;
+      .*.partial.[0-9]*|.*.backup.[0-9]*)
+        continue
+        ;;
+      .*|*[!A-Za-z0-9._+]*)
+        found=0
+        ;;
+      *)
+        if [ -d "$child" ] && [ ! -L "$child" ] && [ -f "$child/bin/viplestream-server" ]; then
+          continue
+        fi
+        found=0
+        ;;
+    esac
+  done
+  # found=1 表示沒有陌生檔案（或目錄是空的）。回傳 0 表示「有」陌生檔案。
+  [ "$found" = 0 ]
+}
+
+other_install_remains() {
+  for candidate in /opt/viplestream-server /var/opt/viplestream-server; do
+    if [ "$candidate" = "$PREFIX" ]; then
+      continue
+    fi
+    if [ -e "$candidate/current/bin/viplestream-server" ]; then
+      return 0
+    fi
+  done
+  if [ -n "$TARGET_HOME" ]; then
+    candidate=$TARGET_HOME/.local/opt/viplestream-server
+    if [ "$candidate" != "$PREFIX" ] && [ -e "$candidate/current/bin/viplestream-server" ]; then
+      return 0
+    fi
+  fi
+  return 1
+}
+
+remove_global_rules() {
+  if other_install_remains; then
+    info "Another install is still present; leaving $RULES_FILE and $MODULES_FILE in place."
+    return 0
+  fi
+  if [ ! -e "$RULES_FILE" ] && [ ! -e "$MODULES_FILE" ]; then
+    return 0
+  fi
+  if ! can_root; then
+    warn "cannot remove $RULES_FILE and $MODULES_FILE without administrator rights"
+    return 1
+  fi
+  # 只刪這兩個固定路徑，不用 rm -rf。
+  rules_failed=0
+  if [ -e "$RULES_FILE" ] || [ -L "$RULES_FILE" ]; then
+    if [ "$RULES_FILE" = /etc/udev/rules.d/60-viplestream.rules ]; then
+      if ! as_root rm -f -- "$RULES_FILE"; then
+        warn "could not remove $RULES_FILE"
+        rules_failed=1
+      fi
+    fi
+  fi
+  if [ -e "$MODULES_FILE" ] || [ -L "$MODULES_FILE" ]; then
+    if [ "$MODULES_FILE" = /etc/modules-load.d/60-viplestream.conf ]; then
+      if ! as_root rm -f -- "$MODULES_FILE"; then
+        warn "could not remove $MODULES_FILE"
+        rules_failed=1
+      fi
+    fi
+  fi
+  udev_path=$(udevadm_bin || true)
+  if [ -n "$udev_path" ]; then
+    as_root "$udev_path" control --reload-rules || warn "udevadm reload failed"
+  fi
+  if [ "$rules_failed" = 1 ]; then
+    return 1
+  fi
+  info "Removed udev rules and modules-load configuration."
+  return 0
+}
+
+do_uninstall() {
+  if [ -z "$PREFIX" ]; then
+    die "cannot uninstall: install root is not set"
+  fi
+  assert_install_root || die "refusing to uninstall: bad install root"
+  if steamos_password_blocked; then
+    print_steamos_steps
+    exit 1
+  fi
+  stop_user_service || true
+  remove_user_files || UNINSTALL_PROBLEM=1
+  remove_our_symlink /usr/local/bin/viplestream-server || UNINSTALL_PROBLEM=1
+  if [ -d "$PREFIX" ]; then
+    if [ -L "$PREFIX/current" ]; then
+      if ! rm -f -- "$PREFIX/current"; then
+        if ! place rm -f -- "$PREFIX/current"; then
+          warn "could not remove $PREFIX/current"
+          UNINSTALL_PROBLEM=1
+        fi
+      fi
+    elif [ -e "$PREFIX/current" ]; then
+      warn "leaving $PREFIX/current because it is not a symlink"
+      UNINSTALL_PROBLEM=1
+    fi
+    for child in "$PREFIX"/* "$PREFIX"/.[!.]* "$PREFIX"/..?*; do
+      if [ ! -e "$child" ] && [ ! -L "$child" ]; then
+        continue
+      fi
+      if [ -L "$child" ]; then
+        warn "leaving symlink $child (not removing through a symlink)"
+        UNINSTALL_PROBLEM=1
+        continue
+      fi
+      base=$(basename -- "$child")
+      case "$base" in
+        .*.partial.[0-9]*|.*.backup.[0-9]*)
+          # 單一目錄刪不掉時先警告。後面若整棵安裝根刪得掉，就不算失敗。
+          if ! safe_rm_install_path "$child"; then
+            warn "could not remove $child"
+          fi
+          ;;
+        *[!A-Za-z0-9._+]*|.*)
+          warn "leaving unexpected path $child"
+          UNINSTALL_PROBLEM=1
+          ;;
+        *)
+          if [ -d "$child" ] && [ -f "$child/bin/viplestream-server" ]; then
+            if ! safe_rm_install_path "$child"; then
+              warn "could not remove $child"
+            fi
+          else
+            warn "leaving unexpected path $child"
+            UNINSTALL_PROBLEM=1
+          fi
+          ;;
+      esac
+    done
+    if prefix_has_foreign_files; then
+      warn "leaving $PREFIX because it still contains unexpected files"
+      UNINSTALL_PROBLEM=1
+    else
+      ALLOW_RM_ROOT=1
+      if ! safe_rm_install_path "$PREFIX"; then
+        warn "could not remove $PREFIX"
+        UNINSTALL_PROBLEM=1
+      fi
+    fi
+  else
+    info "Install root is not present: $PREFIX"
+  fi
+  remove_global_rules || UNINSTALL_PROBLEM=1
+  if [ "$PURGE" = 1 ]; then
+    safe_rm_config || UNINSTALL_PROBLEM=1
+  fi
+  if [ "$UNINSTALL_PROBLEM" = 1 ]; then
+    info "Uninstall did not fully remove $PREFIX."
+    return 1
+  fi
+  info "Uninstall finished for $PREFIX."
+  return 0
+}
+
+do_install() {
+  if [ "$FROM_PACKAGE" != 1 ]; then
+    migrate_dpkg
+  fi
+  if [ -z "$PREFIX" ] || [ -z "$VERSION" ]; then
+    die "install root or version is not set"
+  fi
+  assert_install_root || die "refusing to install: bad install root"
+  if [ "$FROM_PACKAGE" = 1 ]; then
+    info "Package mode: not copying files."
+    verify_manifest "$SCRIPT_DIR" || die "manifest check failed"
+    DEST=$SCRIPT_DIR
+  else
+    DEST=$PREFIX/$VERSION
+    place mkdir -p -- "$PREFIX"
+    copy_payload
+  fi
+  switch_current
+  if [ "$FROM_PACKAGE" != 1 ]; then
+    install_cli_link || true
+  fi
+  apply_setcap || true
+  install_udev || true
+  install_unit || die "could not install the systemd user unit"
+  if [ "$FROM_PACKAGE" != 1 ]; then
+    install_desktop || warn "desktop file install failed"
+  fi
+  if [ -n "$BACKUP" ]; then
+    safe_rm_install_path "$BACKUP" || warn "previous copy left at $BACKUP"
+    BACKUP=
+  fi
+  SUCCESS=1
+  info "VipleStream Server $VERSION installed at $DEST."
+  info "current -> $VERSION"
+  if command -v systemctl >/dev/null 2>&1; then
+    info "Start it with: systemctl --user start $UNIT_NAME"
+  else
+    info "systemd is not available. Run: $PREFIX/current/bin/viplestream-server"
+  fi
+}
+
+# 把這次的命令組成一行，SteamOS 沒密碼時印出來讓使用者設完密碼再跑。
+# 每個參數都用單引號包起來；參數裡的單引號寫成 '\'' 。
+shell_quote_word() {
+  sq_in=$1
+  sq_out="'"
+  while [ -n "$sq_in" ]; do
+    case "$sq_in" in
+      *\'*)
+        sq_head=${sq_in%%\'*}
+        sq_out="$sq_out$sq_head'\\''"
+        sq_in=${sq_in#*\'}
+        ;;
+      *)
+        sq_out="$sq_out$sq_in"
+        sq_in=
+        ;;
+    esac
+  done
+  sq_out="$sq_out'"
+  printf '%s' "$sq_out"
+}
+
+save_invocation() {
+  SAVED_CMD=$(shell_quote_word "$1")
+  shift
+  for sq_arg in "$@"; do
+    SAVED_CMD="$SAVED_CMD $(shell_quote_word "$sq_arg")"
+  done
+}
+
+main() {
+  save_invocation "$0" "$@"
+  parse_args "$@"
+  locate_script_dir
+  load_os_release
+  if usr_mount_readonly; then
+    USR_READONLY=1
+  else
+    USR_READONLY=0
+  fi
+  if is_root; then
+    HAVE_SUDO=0
+  elif command -v sudo >/dev/null 2>&1; then
+    HAVE_SUDO=1
+  else
+    HAVE_SUDO=0
+  fi
+  resolve_target_user
+  decide_prefix
+  if [ -n "${note_steamos_prefix:-}" ]; then
+    info "SteamOS: using $PREFIX."
+  fi
+
+  if [ "$ACTION" = check ]; then
+    # --check 不改任何東西。strict：有 FAIL 或 MISS 都是 exit 1。
+    # install 只在 FAIL 時停下；MISS（例如沒有 setcap）會警告後繼續。
+    run_checks || true
+    if [ "$FAILS" -gt 0 ] || [ "$MISSES" -gt 0 ]; then
+      exit 1
+    fi
+    exit 0
+  fi
+
+  if [ "$ACTION" = uninstall ]; then
+    if ! readlink -f -- / >/dev/null 2>&1; then
+      die "readlink -f (GNU coreutils) is required"
+    fi
+    if do_uninstall; then
+      SUCCESS=1
+      exit 0
+    fi
+    exit 1
+  fi
+
+  require_gnu_mv
+
+  run_checks || true
+  if [ "$FAILS" -gt 0 ]; then
+    exit 1
+  fi
+  do_install
+}
+
+main "$@"

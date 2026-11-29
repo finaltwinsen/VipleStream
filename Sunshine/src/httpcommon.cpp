@@ -29,6 +29,9 @@
 #include "network.h"
 #include "nvhttp.h"
 #include "platform/common.h"
+#if defined(__linux__) && defined(SUNSHINE_BUILD_PORTABLE)
+  #include "src/platform/linux/portable.h"
+#endif
 #include "process.h"
 #include "rtsp.h"
 #include "utility.h"
@@ -209,6 +212,9 @@ namespace http {
     // VipleStream §SELF-UPDATE 順手修：MSYS2 curl（OpenSSL 後端）部署後沒有 CA bundle，
     // 封面下載一律 curl 77；改用 Windows 憑證存放區。
     curl_easy_setopt(curl, CURLOPT_SSL_OPTIONS, (long) CURLSSLOPT_NATIVE_CA);
+#endif
+#if defined(__linux__) && defined(SUNSHINE_BUILD_PORTABLE)
+    platf::apply_portable_ca_info(curl);
 #endif
     curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
     // §REVIEW-1127 web_sec #8(c)：confighttp 只有一條 io 執行緒，下載卡住會讓整個網頁介面不回應。

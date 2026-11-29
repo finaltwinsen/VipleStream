@@ -1,6 +1,6 @@
 # §LINUX-PORTABLE 通用 Linux server 安裝包（設計）
 
-2026-11-27 起草。狀態：**設計中，還沒有任何實作**。待辦在 `docs/TODO.md` 的「§LINUX-PORTABLE」一節。
+2026-11-27 起草。狀態（2026-11-29）：P0～P2 已實作（Ubuntu 22.04 可攜建置、`install.sh`、一部分容器矩陣）。可攜版托盤改為執行期 dlopen，不再把 `SUNSHINE_TRAY` 設成 0。P3 自我更新的程式與這次指定的容器測試已做（`ubuntu:22.04` 系統模式與使用者模式、`fedora:latest`、`archlinux:latest`，以及 `ubuntu:26.04` 的舊 `.deb` → 新 `.deb`）。設計 §9 的完成條件（§8.1 全矩陣，以及 CachyOS、linux-builder 實機各升一版）還沒達到。P4、P5 還沒做。下面的設計條文維持原樣。待辦勾選在 `docs/TODO.md` 的「§ LINUX-PORTABLE」。容器結果。
 
 ## 1. 為什麼要做
 
@@ -113,6 +113,8 @@ viplestream-server/
 - 上游留下的 `packaging/linux/Arch/PKGBUILD`、`copr/`、`flatpak/`、`AppImage/` 不再維護，P4 時標註或移除。
 
 ## 7. 自我更新
+
+實作狀態（2026-11-29）：可攜安裝依執行檔所在的安裝根選 `VipleStream-Server-<版號>-linux-x64.tar.zst`，dpkg 安裝仍只選 `.deb`，兩邊不互相回退。換版步驟在 `packaging/linux/portable/layout-common.sh`，`install.sh` 與 `self-update-helper.sh` 共用；不執行套件裡的腳本。polkit 仍是 `auth_admin`。容器結果。
 
 - 資產選擇（`self_update.cpp` 的 `asset_name()`）：執行檔位於 `/opt|/var/opt|~/.local/opt/viplestream-server/<版號>/` → 抓 `.tar.zst`；
   dpkg 裝的 → 照舊抓 `.deb`（薄殼版本之後也會走可攜路徑）。

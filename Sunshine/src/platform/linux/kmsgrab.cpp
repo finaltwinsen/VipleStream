@@ -1713,6 +1713,10 @@ namespace platf {
 #if defined(SUNSHINE_BUILD_FLATPAK) || defined(SUNSHINE_BUILD_APPIMAGE)
           BOOST_LOG((config::video.capture == "kms") ? fatal : error)
             << "AppImage and Flatpak do not support KMS capture. Use another capture method."sv;
+#elif defined(SUNSHINE_BUILD_PORTABLE)
+          // 可攜版不是 AppImage：handle 拿不到多半是實體檔上的 setcap 掉了。
+          BOOST_LOG((config::video.capture == "kms") ? fatal : error)
+            << "[VIPLE-KMS] no DRM framebuffer handle (permission). Re-run install.sh to apply setcap (cap_sys_admin)."sv;
 #endif
           break;
         }

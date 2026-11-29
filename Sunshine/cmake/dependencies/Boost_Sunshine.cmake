@@ -57,6 +57,15 @@ if(NOT Boost_FOUND)
     set(BOOST_URL "https://github.com/boostorg/boost/releases/download/boost-${BOOST_VERSION}/boost-${BOOST_VERSION}-cmake.tar.xz")  # cmake-lint: disable=C0301
     set(BOOST_HASH "SHA256=67acec02d0d118b5de9eb441f5fb707b3a1cdd884be00ca24b9a73c995511f74")
 
+    # 可攜版的 boost.locale 只用 iconv（inputtino 的 to_utf／utf_to_utf），不要把 ICU 靜態連進來。
+    # 這個 cache 變數會留在同一個 build 目錄；之後若關掉 PORTABLE 再 configure，要自己清掉才會恢復 ICU。
+    # 選項名稱是 Boost 1.81+ 的 BOOST_LOCALE_ENABLE_ICU。名字若對不上，這行沒有作用，ICU 仍是開的。
+    if(SUNSHINE_BUILD_PORTABLE AND UNIX AND NOT APPLE AND NOT FREEBSD)
+        set(BOOST_LOCALE_ENABLE_ICU OFF CACHE BOOL
+                "Boost.Locale: disable ICU for the portable build" FORCE)
+        message(STATUS "SUNSHINE_BUILD_PORTABLE: BOOST_LOCALE_ENABLE_ICU=OFF before FetchContent")
+    endif()
+
     if(CMAKE_VERSION VERSION_LESS "3.24.0")
         FetchContent_Declare(
                 Boost
@@ -101,3 +110,8 @@ endif()
 
 message(STATUS "Boost include dirs: ${Boost_INCLUDE_DIRS}")
 message(STATUS "Boost libraries: ${Boost_LIBRARIES}")
+
+# 系統已裝好的 libboost_locale 是別人建的，這裡關不掉 ICU。
+if(SUNSHINE_BUILD_PORTABLE AND UNIX AND NOT APPLE AND NOT FREEBSD AND Boost_FOUND AND NOT FETCH_CONTENT_BOOST_USED)
+    message(FATAL_ERROR "SUNSHINE_BUILD_PORTABLE: refusing a preinstalled Boost. FetchContent must build Boost.Locale with ICU disabled.")
+endif()

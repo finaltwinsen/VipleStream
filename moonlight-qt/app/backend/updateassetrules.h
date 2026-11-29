@@ -12,15 +12,21 @@
 // 「這個 asset 是不是給本平台的」和「本平台能不能自己安裝」分開判斷：
 //
 //   平台（建置架構）       接受的檔名                                        動作
-//   Windows x64            VipleStream-Client-X.Y.Z.zip                      自動安裝
+//   Windows x64            VipleStream-Client-X.Y.Z-windows-x64.zip          自動安裝（正規名）
+//                          VipleStream-Client-X.Y.Z.zip                      自動安裝（過渡期舊名）
 //   Linux x86_64 AppImage  VipleStream-Client-X.Y.Z-linux-x64.AppImage       自動安裝
 //   Linux x86_64 .deb      VipleStream-Client-X.Y.Z-linux-x64.deb             自動安裝（執行檔在 /opt/viplestream/）
 //   Linux x86_64 其他      VipleStream-Client-X.Y.Z-linux-x64.AppImage       只通知
 //   Linux arm64            VipleStream-Client-X.Y.Z-linux-arm64.flatpak      只通知
 //                          VipleStream-Client-X.Y.Z-linux-arm64.zip          只通知
-//                          VipleStream-SteamFrame-X.Y.Z.run                   只通知（§FRAME-RUN；有它就優先通知這個檔名）
-//                          （-unpublished、SteamFrame-Install-….sh 不是這個規則的 asset）
+//                          VipleStream-SteamFrame-X.Y.Z-linux-arm64.run       只通知（正規名；有 .run 就優先通知這個）
+//                          VipleStream-SteamFrame-X.Y.Z.run                   只通知（過渡期舊名；沒有正規名才用）
+//                          （-unpublished、安裝腳本 .sh 不是這個規則的 asset）
 //   其他架構／其他 OS                                                         不選
+//
+// 過渡期：Windows zip 與 arm64 .run 新舊名都認。同一動作等級時正規名贏過舊名，
+// 不看 GitHub assets 陣列的順序。多一段字（-evil-、-debug）或大小寫不同都對不上。
+// 兩個 .deb、AppImage、arm64 flatpak 的檔名沒有另一個舊名。
 //
 // 架構看的是「這支 binary 的建置架構」（QSysInfo::buildCpuArchitecture），
 // 因為 asset 是要拿來覆蓋自己這支 binary 的：x64 build 在 arm64 上模擬執行
@@ -164,10 +170,17 @@ inline InstallMode installMode(const Platform& p)
 // 判斷單一 asset 檔名。expectedVersion＝實際抓到的 release 的 tag（去掉 v/V），
 // 由 planRelease 傳入；為空時不檢查版號（只給測試／log 用）。
 // reason（可為 nullptr）填入跳過原因，供 log。
+// matchedCanonical（可為 nullptr）：對上的是過渡期的正規名（同一動作等級時贏過舊名）。
 inline AssetAction classifyAsset(const QString& name, const Platform& p,
-                                 const QString& expectedVersion, QString* reason = nullptr)
+                                 const QString& expectedVersion, QString* reason = nullptr,
+                                 bool* matchedCanonical = nullptr)
 {
-    // 精確比對：大小寫敏感、整串錨定
+    if (matchedCanonical) *matchedCanonical = false;
+
+    // 精確比對：大小寫敏感、整串錨定。版號都是第 1 個捕捉，才跟下面「必須等於 release tag」同一條規則。
+    // 正規名與舊名各一條，不把舊的寫寬（多一段 -evil-／-debug 必須對不上）。
+    static const QRegularExpression winX64Canonical(
+        QStringLiteral("^VipleStream-Client-(\\d+\\.\\d+\\.\\d+)-windows-x64\\.zip$"));
     static const QRegularExpression winX64(
         QStringLiteral("^VipleStream-Client-(\\d+\\.\\d+\\.\\d+)\\.zip$"));
     static const QRegularExpression linuxX64(
@@ -177,31 +190,39 @@ inline AssetAction classifyAsset(const QString& name, const Platform& p,
         QStringLiteral("^VipleStream-Client-(\\d+\\.\\d+\\.\\d+)-linux-x64\\.deb$"));
     static const QRegularExpression linuxArm64(
         QStringLiteral("^VipleStream-Client-(\\d+\\.\\d+\\.\\d+)-linux-arm64\\.(flatpak|zip)$"));
-    // §FRAME-RUN：單一檔不叫 Client。版號仍是第 1 個捕捉，才跟下面「必須等於 release tag」同一條規則。
+    // §FRAME-RUN：單一檔不叫 Client。
+    static const QRegularExpression linuxArm64RunCanonical(
+        QStringLiteral("^VipleStream-SteamFrame-(\\d+\\.\\d+\\.\\d+)-linux-arm64\\.run$"));
     static const QRegularExpression linuxArm64Run(
         QStringLiteral("^VipleStream-SteamFrame-(\\d+\\.\\d+\\.\\d+)\\.run$"));
 
-    const QRegularExpression* re = nullptr;
-    const QRegularExpression* re2 = nullptr;
+    struct Pattern {
+        const QRegularExpression* re;
+        bool canonical;
+    };
+    Pattern patterns[3];
+    int patternCount = 0;
     AssetAction action = AssetAction::Skip;
     if (p.os == Os::Windows && p.arch == Arch::X64) {
-        re = &winX64;
+        patterns[patternCount++] = Pattern{&winX64Canonical, true};
+        patterns[patternCount++] = Pattern{&winX64, false};
         action = AssetAction::AutoInstall;
     }
     else if (p.os == Os::Linux && p.arch == Arch::X64) {
         if (p.packaging == Packaging::Deb) {
-            re = &linuxX64Deb;
+            patterns[patternCount++] = Pattern{&linuxX64Deb, false};
             action = AssetAction::AutoInstall;
         }
         else {
-            re = &linuxX64;
+            patterns[patternCount++] = Pattern{&linuxX64, false};
             action = p.packaging == Packaging::AppImage ? AssetAction::AutoInstall
                                                         : AssetAction::NotifyOnly;
         }
     }
     else if (p.os == Os::Linux && p.arch == Arch::Arm64) {
-        re = &linuxArm64;
-        re2 = &linuxArm64Run;
+        patterns[patternCount++] = Pattern{&linuxArm64, false};
+        patterns[patternCount++] = Pattern{&linuxArm64RunCanonical, true};
+        patterns[patternCount++] = Pattern{&linuxArm64Run, false};
         action = AssetAction::NotifyOnly;
     }
     else {
@@ -209,11 +230,19 @@ inline AssetAction classifyAsset(const QString& name, const Platform& p,
         return AssetAction::Skip;
     }
 
-    QRegularExpressionMatch m = re->match(name);
-    if (!m.hasMatch() && re2 != nullptr) {
-        m = re2->match(name);
+    QRegularExpressionMatch m;
+    bool canonical = false;
+    bool found = false;
+    for (int i = 0; i < patternCount; ++i) {
+        const QRegularExpressionMatch candidate = patterns[i].re->match(name);
+        if (candidate.hasMatch()) {
+            m = candidate;
+            canonical = patterns[i].canonical;
+            found = true;
+            break;
+        }
     }
-    if (!m.hasMatch()) {
+    if (!found) {
         if (reason) *reason = QStringLiteral("name does not match this platform");
         return AssetAction::Skip;
     }
@@ -223,20 +252,25 @@ inline AssetAction classifyAsset(const QString& name, const Platform& p,
         }
         return AssetAction::Skip;
     }
+    if (matchedCanonical) *matchedCanonical = canonical;
     return action;
 }
 
 // 從 asset 名單挑一個。回傳 index（-1 表示沒有），outAction 填動作。
 // 優先序：自動安裝 > Linux arm64 的 .run（§FRAME-RUN）> 符合打包型態的只通知
-// （Flatpak 優先 .flatpak，其餘優先 .zip）> 其他只通知；同級取第一個出現的。
+// （Flatpak 優先 .flatpak，其餘優先 .zip）> 其他只通知。
+// 同一等級時，正規檔名贏過過渡期仍接受的舊檔名，不看名單順序。
+// 等級與是否正規名都相同時，取先出現的那一個。
 inline int selectAsset(const QStringList& names, const Platform& p,
                        const QString& expectedVersion, AssetAction* outAction)
 {
     int bestIndex = -1;
     int bestRank = 0;
+    bool bestCanonical = false;
     AssetAction bestAction = AssetAction::Skip;
     for (int i = 0; i < names.size(); i++) {
-        const AssetAction a = classifyAsset(names.at(i), p, expectedVersion);
+        bool canonical = false;
+        const AssetAction a = classifyAsset(names.at(i), p, expectedVersion, nullptr, &canonical);
         int rank = 0;
         if (a == AssetAction::AutoInstall) {
             rank = 4;
@@ -244,6 +278,7 @@ inline int selectAsset(const QStringList& names, const Platform& p,
         else if (a == AssetAction::NotifyOnly) {
             // §FRAME-RUN：arm64 同時有 .run 與 .flatpak 時，通知要指向使用者下載的單一檔。
             // 沒有 .run 的舊 release 仍走下面的 flatpak／zip 順序。
+            // 新舊 .run 都是這個等級；下面用 canonical 讓正規名贏，不靠陣列順序。
             if (p.os == Os::Linux && p.arch == Arch::Arm64
                     && names.at(i).endsWith(QLatin1String(".run"))) {
                 rank = 3;
@@ -254,10 +289,13 @@ inline int selectAsset(const QStringList& names, const Platform& p,
                 rank = (isFlatpak == preferFlatpak) ? 2 : 1;
             }
         }
-        if (rank > bestRank) {
+        const bool betterRank = rank > bestRank;
+        const bool sameRankPreferCanonical = rank > 0 && rank == bestRank && canonical && !bestCanonical;
+        if (betterRank || sameRankPreferCanonical) {
             bestRank = rank;
             bestIndex = i;
             bestAction = a;
+            bestCanonical = canonical;
         }
     }
     if (outAction) *outAction = bestAction;

@@ -37,6 +37,9 @@
   #include "platform/windows/config_acl.h"
   #include "platform/windows/vr_admin_pipe.h"
 #endif
+#if defined(__linux__) && defined(SUNSHINE_BUILD_PORTABLE)
+  #include "src/platform/linux/portable.h"
+#endif
 
 extern "C" {
 #include "rswrapper.h"
@@ -148,12 +151,24 @@ constexpr bool tray_is_enabled = true;
 constexpr bool tray_is_enabled = false;
 #endif
 
+// 可攜版托盤是 dlopen。初始化失敗（沒函式庫或沒有顯示環境）時不能走進托盤迴圈，
+// 否則 process_tray_events() 會因為尚未初始化而立刻回 1，整個伺服器跟著退出。
+#if defined(__linux__) && defined(SUNSHINE_BUILD_PORTABLE)
+static bool portable_tray_ready = false;
+#endif
+
 void mainThreadLoop(const std::shared_ptr<safe::event_t<bool>> &shutdown_event) {
   bool run_loop = false;
 
   // Conditions that would require the main thread event loop
 #ifndef _WIN32
   run_loop = tray_is_enabled && config::sunshine.system_tray;  // On Windows, tray runs in separate thread, so no main loop needed for tray
+  #if defined(__linux__) && defined(SUNSHINE_BUILD_PORTABLE)
+  if (run_loop && !portable_tray_ready) {
+    BOOST_LOG(info) << "System tray is unavailable; continuing without a tray event loop"sv;
+    run_loop = false;
+  }
+  #endif
 #endif
 
   if (!run_loop) {
@@ -261,6 +276,11 @@ int main(int argc, char *argv[]) {
   // if anything is logged prior to this point, it will appear in stdout, but not in the log viewer in the UI
   // the version should be printed to the log before anything else
   BOOST_LOG(info) << PROJECT_NAME << " version: " << PROJECT_VERSION << " commit: " << PROJECT_VERSION_COMMIT;
+
+#if defined(__linux__) && defined(SUNSHINE_BUILD_PORTABLE)
+  // 版本行先寫。資源目錄與 CA 路徑才進 sunshine.log；config 解析時 logging 還沒起來。
+  platf::log_portable_paths();
+#endif
 
   // Log publisher metadata
   log_publisher_data();
@@ -550,6 +570,8 @@ int main(int argc, char *argv[]) {
     // For now we will keep the Windows tray icon on a separate thread.
     // Ideally, we would run the system tray on the main thread for all platforms.
     system_tray::init_tray_threaded();
+#elif defined(__linux__) && defined(SUNSHINE_BUILD_PORTABLE)
+    portable_tray_ready = system_tray::init_tray() == 0;
 #else
     system_tray::init_tray();
 #endif

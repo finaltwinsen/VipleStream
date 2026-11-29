@@ -52,6 +52,9 @@
 #include "nvhttp.h"
 #include "platform/common.h"
 #include "process.h"
+#if defined(__linux__) && defined(SUNSHINE_BUILD_PORTABLE)
+  #include "src/platform/linux/portable.h"
+#endif
 #include "rtsp.h"
 #include "utility.h"
 #include "uuid.h"
@@ -595,7 +598,11 @@ namespace confighttp {
 
     print_req(request);
 
+#if defined(VIPLE_PORTABLE_ASSETS)
+    const std::string content = file_handler::read_file((portable_asset("/web/") + html_file).c_str());
+#else
     const std::string content = file_handler::read_file((std::string(WEB_DIR) + html_file).c_str());
+#endif
     SimpleWeb::CaseInsensitiveMultimap headers;
     headers.emplace("Content-Type", "text/html; charset=utf-8");
 
@@ -616,7 +623,12 @@ namespace confighttp {
   void getFaviconImage(const resp_https_t &response, const req_https_t &request) {
     print_req(request);
 
+#if defined(VIPLE_PORTABLE_ASSETS)
+    const std::string favicon_path = portable_asset("/web/images/sunshine.ico");
+    std::ifstream in(favicon_path, std::ios::binary);
+#else
     std::ifstream in(WEB_DIR "images/sunshine.ico", std::ios::binary);
+#endif
     SimpleWeb::CaseInsensitiveMultimap headers;
     headers.emplace("Content-Type", "image/x-icon");
     headers.emplace("X-Frame-Options", "DENY");
@@ -634,7 +646,12 @@ namespace confighttp {
   void getSunshineLogoImage(const resp_https_t &response, const req_https_t &request) {
     print_req(request);
 
+#if defined(VIPLE_PORTABLE_ASSETS)
+    const std::string logo_path = portable_asset("/web/images/logo-sunshine-45.png");
+    std::ifstream in(logo_path, std::ios::binary);
+#else
     std::ifstream in(WEB_DIR "images/logo-sunshine-45.png", std::ios::binary);
+#endif
     SimpleWeb::CaseInsensitiveMultimap headers;
     headers.emplace("Content-Type", "image/png");
     headers.emplace("X-Frame-Options", "DENY");
@@ -660,7 +677,11 @@ namespace confighttp {
    */
   void getAsset(const resp_https_t &response, const req_https_t &request) {
     print_req(request);
+#if defined(VIPLE_PORTABLE_ASSETS)
+    fs::path webDirPath(portable_asset("/web/"));
+#else
     fs::path webDirPath(WEB_DIR);
+#endif
     fs::path nodeModulesPath(webDirPath / "assets");
 
     // .relative_path is needed to shed any leading slash that might exist in the request path

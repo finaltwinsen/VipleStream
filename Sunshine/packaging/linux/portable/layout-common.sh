@@ -1,0 +1,773 @@
+# VipleStream § LINUX-PORTABLE — install.sh 與 self-update helper 共用的佈局函式。
+#
+# 這份檔只被 source，自己不設 set -e、也不在載入時退出。
+# cmake 會把它接在 self-update helper 前面，包進 C++ raw string，所以內容不可出現
+# 右括號加 VIPLESH 加雙引號那個分隔序列。
+# MANIFEST 規則從 install.sh 原樣搬過來。可攜版換版不執行套件裡的任何腳本。
+
+# verify_manifest 用的暫存檔。不是安裝根裡的東西，所以只 rm -f，不走 safe_rm。
+mf_listed=
+mf_tree=
+mf_extra=
+mf_links=
+
+manifest_cleanup() {
+  if [ -n "$mf_listed" ]; then
+    rm -f -- "$mf_listed" || true
+  fi
+  if [ -n "$mf_tree" ]; then
+    rm -f -- "$mf_tree" || true
+  fi
+  if [ -n "$mf_extra" ]; then
+    rm -f -- "$mf_extra" || true
+  fi
+  if [ -n "$mf_links" ]; then
+    rm -f -- "$mf_links" || true
+  fi
+  mf_listed=
+  mf_tree=
+  mf_extra=
+  mf_links=
+}
+
+# 核對 MANIFEST.sha256：路徑必須是相對路徑、不能含 ..、不能是符號連結。
+# 清單以外的一般檔案（MANIFEST.sha256 自己除外）也拒絕，避免只驗清單、
+# 樹裡多塞一個檔還是通過。檔名含換行時 read 與 find -print 都會拆列，
+# 這種路徑不支援；比對對不上就會失敗，不會當成通過。
+verify_manifest() {
+  dir=$1
+  manifest=$dir/MANIFEST.sha256
+  manifest_cleanup
+  if [ -L "$manifest" ] || [ ! -f "$manifest" ]; then
+    printf 'manifest: MANIFEST.sha256 is missing or is a symlink in %s\n' "$dir" >&2
+    return 1
+  fi
+  if ! command -v sha256sum >/dev/null 2>&1; then
+    printf 'manifest: sha256sum not found\n' >&2
+    return 1
+  fi
+  if ! command -v find >/dev/null 2>&1 || ! command -v sort >/dev/null 2>&1 || ! command -v comm >/dev/null 2>&1; then
+    printf 'manifest: find, sort, and comm are required\n' >&2
+    return 1
+  fi
+  mf_listed=$(mktemp) || {
+    printf 'manifest: mktemp failed\n' >&2
+    return 1
+  }
+  mf_tree=$(mktemp) || {
+    manifest_cleanup
+    return 1
+  }
+  mf_extra=$(mktemp) || {
+    manifest_cleanup
+    return 1
+  }
+  mf_links=$(mktemp) || {
+    manifest_cleanup
+    return 1
+  }
+  saw_bin=0
+  saw_install=0
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in
+      ""|"#"*) continue ;;
+    esac
+    sum=${line%% *}
+    rest=${line#"$sum"}
+    while [ "${rest# }" != "$rest" ]; do
+      rest=${rest# }
+    done
+    case "$rest" in
+      \**) rest=${rest#\*} ;;
+    esac
+    case "$rest" in
+      ""|/*|../*|*/../*|*/..|..|*../*|*\\*)
+        printf 'manifest: refusing path %s\n' "$rest" >&2
+        manifest_cleanup
+        return 1
+        ;;
+    esac
+    if [ "$rest" = "bin/viplestream-server" ]; then
+      saw_bin=1
+    fi
+    if [ "$rest" = "install.sh" ]; then
+      saw_install=1
+    fi
+    if [ -L "$dir/$rest" ]; then
+      printf 'manifest: path is a symlink (refusing): %s\n' "$rest" >&2
+      manifest_cleanup
+      return 1
+    fi
+    if [ ! -f "$dir/$rest" ]; then
+      printf 'manifest: missing file: %s\n' "$rest" >&2
+      manifest_cleanup
+      return 1
+    fi
+    printf '%s\n' "$rest" >> "$mf_listed" || {
+      manifest_cleanup
+      return 1
+    }
+  done < "$manifest"
+  if [ "$saw_bin" != 1 ]; then
+    printf 'manifest: bin/viplestream-server is not listed\n' >&2
+    manifest_cleanup
+    return 1
+  fi
+  if [ "$saw_install" != 1 ]; then
+    printf 'manifest: install.sh is not listed\n' >&2
+    manifest_cleanup
+    return 1
+  fi
+  if ! ( CDPATH= cd -P -- "$dir" && find . -type l -print > "$mf_links" ); then
+    printf 'manifest: cannot scan %s for symlinks\n' "$dir" >&2
+    manifest_cleanup
+    return 1
+  fi
+  if [ -s "$mf_links" ]; then
+    printf 'manifest: package contains symlinks (refusing):\n' >&2
+    sed 's/^/  /' "$mf_links" >&2 || true
+    manifest_cleanup
+    return 1
+  fi
+  if ! ( CDPATH= cd -P -- "$dir" && find . -type f -print > "$mf_tree" ); then
+    printf 'manifest: cannot scan %s\n' "$dir" >&2
+    manifest_cleanup
+    return 1
+  fi
+  if ! sort -u "$mf_listed" -o "$mf_listed"; then
+    printf 'manifest: cannot sort the file list\n' >&2
+    manifest_cleanup
+    return 1
+  fi
+  # find 印出 ./相對路徑。MANIFEST.sha256 通常沒有把自己的雜湊寫進去。
+  # 不用 awk：openSUSE Tumbleweed 的最小映像沒有它，--check 會直接失敗。
+  : > "$mf_links"
+  while IFS= read -r p || [ -n "$p" ]; do
+    case "$p" in
+      ./*) p=${p#./} ;;
+    esac
+    case "$p" in
+      ""|MANIFEST.sha256) continue ;;
+    esac
+    if ! printf '%s\n' "$p" >> "$mf_links"; then
+      printf 'manifest: cannot build the file list for %s\n' "$dir" >&2
+      manifest_cleanup
+      return 1
+    fi
+  done < "$mf_tree"
+  if ! sort -u "$mf_links" -o "$mf_extra"; then
+    printf 'manifest: cannot sort the tree file list\n' >&2
+    manifest_cleanup
+    return 1
+  fi
+  if ! comm -23 "$mf_extra" "$mf_listed" > "$mf_links"; then
+    printf 'manifest: cannot compare the tree with MANIFEST.sha256\n' >&2
+    manifest_cleanup
+    return 1
+  fi
+  if [ -s "$mf_links" ]; then
+    printf 'manifest: files are not listed in MANIFEST.sha256:\n' >&2
+    sed 's/^/  /' "$mf_links" >&2 || true
+    manifest_cleanup
+    return 1
+  fi
+  if ! ( CDPATH= cd -P -- "$dir" && sha256sum -c --quiet MANIFEST.sha256 ); then
+    printf 'manifest: checksum mismatch in %s\n' "$dir" >&2
+    manifest_cleanup
+    return 1
+  fi
+  manifest_cleanup
+  return 0
+}
+
+
+# 可攜版換版。install.sh 會 source 這份檔，但只有 self-update helper 會呼叫下面的函式。
+# 不執行套件裡的任何腳本。符號連結一律拒絕，規則與 self_update.h 的 portable_archive_member_ok 相同。
+# 函式不用 local（POSIX sh／dash）。失敗回傳非 0，不靠 set -e。
+
+viple_member_name_ok() {
+  name=$1
+  [ -n "$name" ] || return 1
+  case "$name" in
+    /*|*\\*) return 1 ;;
+  esac
+  rest=$name
+  while [ -n "$rest" ]; do
+    comp=${rest%%/*}
+    case "$comp" in
+      ""|.|..) return 1 ;;
+    esac
+    if [ "$rest" = "$comp" ]; then
+      break
+    fi
+    rest=${rest#*/}
+  done
+  return 0
+}
+
+viple_version_ok() {
+  ver=$1
+  [ -n "$ver" ] || return 1
+  case "$ver" in
+    .*|-*|*".."*|*"/"*|*[!A-Za-z0-9._+]*) return 1 ;;
+  esac
+  [ "$ver" = "." ] && return 1
+  [ "$ver" = ".." ] && return 1
+  return 0
+}
+
+# 0 代表 a < b。只比數字段；空段當 0。前導 0 拿掉，避免 dash 把 08 當八進位。
+viple_ver_less() {
+  va=$1
+  vb=$2
+  while [ -n "$va" ] || [ -n "$vb" ]; do
+    aa=${va%%.*}
+    bb=${vb%%.*}
+    if [ "$va" = "$aa" ]; then
+      va=
+    else
+      va=${va#*.}
+    fi
+    if [ "$vb" = "$bb" ]; then
+      vb=
+    else
+      vb=${vb#*.}
+    fi
+    [ -n "$aa" ] || aa=0
+    [ -n "$bb" ] || bb=0
+    aa=$(printf '%s' "$aa" | sed 's/^0*//;s/^$/0/')
+    bb=$(printf '%s' "$bb" | sed 's/^0*//;s/^$/0/')
+    case "$aa" in
+      *[!0-9]*) return 1 ;;
+    esac
+    case "$bb" in
+      *[!0-9]*) return 1 ;;
+    esac
+    if [ "$aa" -lt "$bb" ]; then
+      return 0
+    fi
+    if [ "$aa" -gt "$bb" ]; then
+      return 1
+    fi
+  done
+  return 1
+}
+
+viple_root_allowed() {
+  root=$1
+  [ -n "$root" ] || return 1
+  case "$root" in
+    /*) ;;
+    *) return 1 ;;
+  esac
+  case "$root" in
+    *//*|*".."*) return 1 ;;
+  esac
+  if [ -L "$root" ] || [ ! -d "$root" ]; then
+    return 1
+  fi
+  real=$(readlink -f -- "$root" 2>/dev/null || true)
+  [ "$real" = "$root" ] || return 1
+  case "$root" in
+    /opt/viplestream-server|/var/opt/viplestream-server) return 0 ;;
+  esac
+  case "$root" in
+    */.local/opt/viplestream-server) ;;
+    *) return 1 ;;
+  esac
+  home=${root%/.local/opt/viplestream-server}
+  [ -n "$home" ] && [ "$home" != "/" ] && [ "$home" != "$root" ] || return 1
+  if ! command -v getent >/dev/null 2>&1; then
+    echo "getent is required to validate a user install root" >&2
+    return 1
+  fi
+  getent passwd | cut -d: -f6 | grep -Fx -- "$home" >/dev/null 2>&1
+}
+
+viple_rm_direct_child() {
+  root=$1
+  name=$2
+  [ -n "$root" ] && [ -n "$name" ] || return 1
+  case "$name" in
+    .*|*"/"*|*[!A-Za-z0-9._+]*) return 1 ;;
+  esac
+  target=$root/$name
+  if [ ! -e "$target" ] && [ ! -L "$target" ]; then
+    return 0
+  fi
+  if [ -L "$target" ] || [ ! -d "$target" ]; then
+    echo "refusing to remove $target" >&2
+    return 1
+  fi
+  real_root=$(readlink -f -- "$root" 2>/dev/null || true)
+  real_t=$(readlink -f -- "$target" 2>/dev/null || true)
+  [ -n "$real_root" ] && [ -n "$real_t" ] || return 1
+  case "$real_t" in
+    "$real_root"/*) ;;
+    *)
+      echo "refusing to remove $real_t" >&2
+      return 1
+      ;;
+  esac
+  base=$(basename -- "$real_t")
+  [ "$base" = "$name" ] || return 1
+  rm -rf -- "$real_t"
+}
+
+viple_switch_link() {
+  root=$1
+  ver=$2
+  viple_version_ok "$ver" || return 1
+  tmp=$root/.current.new.$$
+  if [ -e "$tmp" ] && [ ! -L "$tmp" ]; then
+    echo "refusing to replace $tmp" >&2
+    return 1
+  fi
+  rm -f -- "$tmp" || return 1
+  ln -s -- "$ver" "$tmp" || return 1
+  mv -Tf -- "$tmp" "$root/current"
+}
+
+viple_try_setcap() {
+  root=$1
+  link=$2
+  if [ -z "$link" ]; then
+    link=$root/current/bin/viplestream-server
+  fi
+  if [ ! -e "$link" ]; then
+    echo "WARN: binary not found at $link; setcap skipped" >&2
+    return 0
+  fi
+  real_bin=$(readlink -f -- "$link" 2>/dev/null || true)
+  real_root=$(readlink -f -- "$root" 2>/dev/null || true)
+  if [ -z "$real_bin" ] || [ ! -f "$real_bin" ] || [ -L "$real_bin" ]; then
+    echo "WARN: cannot resolve the real binary for setcap" >&2
+    return 0
+  fi
+  case "$real_bin" in
+    "$real_root"/*) ;;
+    *)
+      echo "WARN: binary resolves outside the install root ($real_bin); not calling setcap" >&2
+      return 0
+      ;;
+  esac
+  if [ "$(id -u)" -ne 0 ]; then
+    echo "WARN: no administrator rights, so setcap was not applied. KMS capture will be unavailable; other capture methods still work." >&2
+    return 0
+  fi
+  setcap_path=$(command -v setcap 2>/dev/null || true)
+  if [ -z "$setcap_path" ]; then
+    echo "WARN: setcap was not found. KMS capture will be unavailable; other capture methods still work." >&2
+    return 0
+  fi
+  echo "Setting CAP_SYS_ADMIN, CAP_SYS_NICE capabilities on $real_bin."
+  # libcap 的 setcap 沒有 GNU 的 `--`。寫了 `--` 會去改一個名叫 `--` 的檔案。
+  if "$setcap_path" cap_sys_admin,cap_sys_nice+p "$real_bin"; then
+    if "$setcap_path" -v cap_sys_admin,cap_sys_nice+p "$real_bin"; then
+      echo "CAP_SYS_ADMIN, CAP_SYS_NICE capabilities set."
+    else
+      echo "WARN: setcap reported success but the capabilities did not verify." >&2
+    fi
+  else
+    echo "WARN: setcap failed. KMS capture will be unavailable; other capture methods still work." >&2
+  fi
+  return 0
+}
+
+viple_portable_setcap() {
+  root=$1
+  viple_root_allowed "$root" || {
+    echo "refusing install root: $root" >&2
+    return 4
+  }
+  if [ "$(id -u)" -ne 0 ]; then
+    echo "setcap requires root" >&2
+    return 4
+  fi
+  viple_try_setcap "$root"
+  return 0
+}
+
+viple_portable_cleanup() {
+  if [ -n "${vp_work:-}" ] && [ -d "$vp_work" ]; then
+    rm -rf -- "$vp_work" || true
+  fi
+  if [ "${vp_drop_partial:-0}" = 1 ] && [ -n "${vp_root:-}" ] && [ -n "${vp_partial_name:-}" ]; then
+    viple_rm_direct_child "$vp_root" "$vp_partial_name" || true
+  fi
+}
+
+viple_scan_tree() {
+  dir=$1
+  real_dir=$(readlink -f -- "$dir" 2>/dev/null || true)
+  [ -n "$real_dir" ] || return 1
+  if ! (CDPATH= cd -P -- "$dir" && find . -type l -print > "$vp_work/links"); then
+    echo "cannot scan $dir for symlinks" >&2
+    return 1
+  fi
+  if [ -s "$vp_work/links" ]; then
+    echo "refusing symlinks in extracted tree:" >&2
+    sed 's/^/  /' "$vp_work/links" >&2 || true
+    return 1
+  fi
+  if ! find "$dir" -print > "$vp_work/allpaths"; then
+    return 1
+  fi
+  while IFS= read -r p || [ -n "$p" ]; do
+    [ -n "$p" ] || continue
+    real_p=$(readlink -f -- "$p" 2>/dev/null || true)
+    case "$real_p" in
+      "$real_dir"|"$real_dir"/*) ;;
+      *)
+        echo "path escapes the extract directory: $p -> $real_p" >&2
+        return 1
+        ;;
+    esac
+  done < "$vp_work/allpaths"
+  return 0
+}
+
+viple_hoist_wrapper() {
+  dir=$1
+  if [ -f "$dir/MANIFEST.sha256" ] && [ ! -L "$dir/MANIFEST.sha256" ]; then
+    return 0
+  fi
+  wrap=$dir/viplestream-server
+  if [ -L "$wrap" ] || [ ! -d "$wrap" ] || [ ! -f "$wrap/MANIFEST.sha256" ] || [ -L "$wrap/MANIFEST.sha256" ]; then
+    echo "archive layout is not a portable tree" >&2
+    return 1
+  fi
+  find "$dir" -mindepth 1 -maxdepth 1 ! -name viplestream-server -print > "$vp_work/extra-top"
+  if [ -s "$vp_work/extra-top" ]; then
+    echo "archive has extra top-level entries" >&2
+    return 1
+  fi
+  hoist=$dir/.hoist.$$
+  mkdir -- "$hoist" || return 1
+  find "$wrap" -mindepth 1 -maxdepth 1 -exec mv {} "$hoist/" \; || return 1
+  rmdir -- "$wrap" || return 1
+  find "$hoist" -mindepth 1 -maxdepth 1 -exec mv {} "$dir/" \; || return 1
+  rmdir -- "$hoist" || return 1
+  return 0
+}
+
+viple_probe_binary() {
+  root=$1
+  ver=$2
+  bin=$root/$ver/bin/viplestream-server
+  if [ -L "$bin" ] || [ ! -x "$bin" ]; then
+    echo "server binary missing: $bin" >&2
+    return 1
+  fi
+  real_bin=$(readlink -f -- "$bin" 2>/dev/null || true)
+  real_root=$(readlink -f -- "$root" 2>/dev/null || true)
+  case "$real_bin" in
+    "$real_root"/*) ;;
+    *)
+      echo "server binary resolves outside the install root" >&2
+      return 1
+      ;;
+  esac
+  mkdir -p -- "$vp_work/probe-config" || return 1
+  # --version 會建立設定目錄。指到工作目錄，避免寫到真正的 ~/.config/sunshine。
+  if command -v timeout >/dev/null 2>&1; then
+    CONFIGURATION_DIRECTORY= XDG_CONFIG_HOME=$vp_work/probe-config timeout 20 "$real_bin" --version
+  else
+    CONFIGURATION_DIRECTORY= XDG_CONFIG_HOME=$vp_work/probe-config "$real_bin" --version
+  fi
+}
+
+viple_maybe_restart() {
+  if [ ! -d /run/systemd/system ] || ! command -v systemctl >/dev/null 2>&1; then
+    echo "systemd is not running; skipped service restart"
+    return 0
+  fi
+  unit=app-app.viplestream.server.service
+  if systemctl is-active --quiet -- "$unit"; then
+    systemctl restart -- "$unit" || return 1
+    systemctl is-active --quiet -- "$unit" || return 1
+    echo "restarted $unit"
+    return 0
+  fi
+  if systemctl --user is-active --quiet -- "$unit" 2>/dev/null; then
+    systemctl --user restart -- "$unit" || return 1
+    systemctl --user is-active --quiet -- "$unit" || return 1
+    echo "restarted user $unit"
+  fi
+  return 0
+}
+
+viple_portable_apply() {
+  vp_arc=$1
+  vp_sha=$2
+  vp_root=$3
+  vp_re=$4
+  vp_work=
+  vp_drop_partial=0
+  vp_partial_name=
+  vp_backup=
+  case "$vp_arc" in
+    /*) ;;
+    *)
+      echo "package path must be absolute: $vp_arc" >&2
+      return 4
+      ;;
+  esac
+  if [ -L "$vp_arc" ] || [ ! -f "$vp_arc" ]; then
+    echo "package not found or not a regular file: $vp_arc" >&2
+    return 4
+  fi
+  case "$vp_sha" in
+    ""|*[!0-9a-f]*)
+      echo "invalid sha256 (need 64 lowercase hex digits)" >&2
+      return 4
+      ;;
+  esac
+  [ "${#vp_sha}" -eq 64 ] || {
+    echo "invalid sha256 (need 64 lowercase hex digits)" >&2
+    return 4
+  }
+  case "$vp_re" in
+    0|1) ;;
+    *)
+      echo "invalid reinstall flag: $vp_re" >&2
+      return 4
+      ;;
+  esac
+  viple_root_allowed "$vp_root" || {
+    echo "refusing install root: $vp_root" >&2
+    return 4
+  }
+  case "$vp_root" in
+    /opt/viplestream-server|/var/opt/viplestream-server)
+      if [ "$(id -u)" -ne 0 ]; then
+        echo "system install root requires root" >&2
+        return 4
+      fi
+      ;;
+  esac
+  if ! command -v zstd >/dev/null 2>&1; then
+    echo "zstd is required" >&2
+    return 4
+  fi
+  if ! command -v tar >/dev/null 2>&1 || ! command -v sha256sum >/dev/null 2>&1; then
+    echo "tar and sha256sum are required" >&2
+    return 4
+  fi
+
+  if [ "$(id -u)" -eq 0 ]; then
+    vp_cache_base=/var/cache/viplestream-server
+    vp_cache=$vp_cache_base/update
+    if [ -L "$vp_cache_base" ] || [ -L "$vp_cache" ]; then
+      echo "refusing symlinked cache directory" >&2
+      return 4
+    fi
+    install -d -m 0755 -o root -g root "$vp_cache_base" || return 4
+    install -d -m 0700 -o root -g root "$vp_cache" || return 4
+    [ "$(stat -c '%u %a' "$vp_cache" 2>/dev/null)" = "0 700" ] || {
+      echo "unsafe cache directory: $vp_cache" >&2
+      return 4
+    }
+  else
+    [ -n "${HOME:-}" ] || {
+      echo "HOME is not set" >&2
+      return 4
+    }
+    vp_cache_base=$HOME/.cache/viplestream-server
+    vp_cache=$vp_cache_base/update
+    if [ -L "$vp_cache_base" ] || [ -L "$vp_cache" ]; then
+      echo "refusing symlinked cache directory" >&2
+      return 4
+    fi
+    mkdir -p -- "$vp_cache" || return 4
+    chmod 700 -- "$vp_cache_base" "$vp_cache" || return 4
+  fi
+  vp_cache_real=$(readlink -f -- "$vp_cache" 2>/dev/null || true)
+  case "$vp_cache_real" in
+    "$vp_root"|"$vp_root"/*)
+      echo "refusing cache inside the install root" >&2
+      return 4
+      ;;
+  esac
+  vp_work=$(mktemp -d "$vp_cache/pkg.XXXXXXXXXX") || return 4
+  trap viple_portable_cleanup EXIT
+  trap 'exit 3' HUP INT TERM
+  vp_copy=$vp_work/archive.tar.zst
+  cp -P -- "$vp_arc" "$vp_copy" || {
+    echo "cannot copy package" >&2
+    return 4
+  }
+  if [ -L "$vp_copy" ] || [ ! -f "$vp_copy" ]; then
+    echo "copied package is not a regular file" >&2
+    return 4
+  fi
+  vp_got=$(sha256sum -- "$vp_copy" 2>/dev/null) || {
+    echo "sha256sum failed" >&2
+    return 4
+  }
+  vp_got=${vp_got%% *}
+  [ "$vp_got" = "$vp_sha" ] || {
+    echo "sha256 mismatch" >&2
+    return 4
+  }
+  zstd -d -c -- "$vp_copy" > "$vp_work/archive.tar" || {
+    echo "zstd decompress failed" >&2
+    return 4
+  }
+  tar -tf "$vp_work/archive.tar" > "$vp_work/names" || {
+    echo "cannot list archive members" >&2
+    return 4
+  }
+  vp_ver_members=0
+  vp_ver_member=
+  while IFS= read -r vp_name || [ -n "$vp_name" ]; do
+    [ -n "$vp_name" ] || continue
+    viple_member_name_ok "$vp_name" || {
+      echo "refusing archive member: $vp_name" >&2
+      return 4
+    }
+    case "$vp_name" in
+      VERSION|viplestream-server/VERSION)
+        vp_ver_members=$((vp_ver_members + 1))
+        vp_ver_member=$vp_name
+        ;;
+    esac
+  done < "$vp_work/names"
+  [ "$vp_ver_members" -eq 1 ] || {
+    echo "archive must contain exactly one VERSION file" >&2
+    return 4
+  }
+  tar -tv --quoting-style=literal -f "$vp_work/archive.tar" > "$vp_work/types" || {
+    echo "cannot list archive member types" >&2
+    return 4
+  }
+  while IFS= read -r vp_line || [ -n "$vp_line" ]; do
+    [ -n "$vp_line" ] || continue
+    case "$vp_line" in
+      -*|d*) ;;
+      *)
+        echo "refusing special archive member: $vp_line" >&2
+        return 4
+        ;;
+    esac
+  done < "$vp_work/types"
+  tar -xOf "$vp_work/archive.tar" "$vp_ver_member" > "$vp_work/ver.txt" || {
+    echo "cannot read VERSION from archive" >&2
+    return 4
+  }
+  vp_line=$(head -n 1 "$vp_work/ver.txt" || true)
+  vp_new=${vp_line%% *}
+  viple_version_ok "$vp_new" || {
+    echo "invalid package version: $vp_new" >&2
+    return 4
+  }
+
+  vp_old=
+  if [ -L "$vp_root/current" ]; then
+    vp_old=$(readlink -- "$vp_root/current" 2>/dev/null || true)
+    case "$vp_old" in
+      */*|"")
+        echo "current symlink is not a version name: $vp_old" >&2
+        return 4
+        ;;
+    esac
+    viple_version_ok "$vp_old" || {
+      echo "current target is not a version: $vp_old" >&2
+      return 4
+    }
+    if viple_ver_less "$vp_new" "$vp_old"; then
+      echo "refusing downgrade: package $vp_new is older than installed $vp_old" >&2
+      return 4
+    fi
+    if [ "$vp_new" = "$vp_old" ] && [ "$vp_re" != 1 ]; then
+      echo "refusing same version without reinstall flag" >&2
+      return 4
+    fi
+  elif [ -e "$vp_root/current" ]; then
+    echo "current exists and is not a symlink" >&2
+    return 4
+  fi
+
+  vp_partial_name=$vp_new.partial
+  vp_partial=$vp_root/$vp_partial_name
+  vp_drop_partial=1
+  viple_rm_direct_child "$vp_root" "$vp_partial_name" || return 4
+  mkdir -m 0755 -- "$vp_partial" || return 4
+  tar -x -C "$vp_partial" -f "$vp_work/archive.tar" || {
+    echo "extract failed" >&2
+    return 4
+  }
+  viple_scan_tree "$vp_partial" || return 4
+  viple_hoist_wrapper "$vp_partial" || return 4
+  viple_scan_tree "$vp_partial" || return 4
+  verify_manifest "$vp_partial" || return 4
+  vp_file_line=$(head -n 1 "$vp_partial/VERSION" || true)
+  vp_file_ver=${vp_file_line%% *}
+  [ "$vp_file_ver" = "$vp_new" ] || {
+    echo "VERSION file does not match archive version" >&2
+    return 4
+  }
+
+  if [ -e "$vp_root/$vp_new" ] || [ -L "$vp_root/$vp_new" ]; then
+    if [ "$vp_new" != "$vp_old" ] || [ "$vp_re" != 1 ]; then
+      echo "version directory already exists: $vp_root/$vp_new" >&2
+      return 4
+    fi
+    if [ -L "$vp_root/$vp_new" ] || [ ! -d "$vp_root/$vp_new" ]; then
+      echo "version path is not a directory: $vp_root/$vp_new" >&2
+      return 4
+    fi
+    vp_backup=$vp_root/.$vp_new.backup.$$
+    if [ -e "$vp_backup" ] || [ -L "$vp_backup" ]; then
+      echo "backup path already exists: $vp_backup" >&2
+      return 4
+    fi
+    mv -T -- "$vp_root/$vp_new" "$vp_backup" || return 4
+  fi
+  mv -T -- "$vp_partial" "$vp_root/$vp_new" || {
+    if [ -n "$vp_backup" ]; then
+      mv -T -- "$vp_backup" "$vp_root/$vp_new" || true
+    fi
+    echo "cannot move partial tree into the version directory" >&2
+    return 4
+  }
+  vp_drop_partial=0
+  if [ "$(id -u)" -eq 0 ]; then
+    vp_owner=$(stat -c '%u:%g' "$vp_root" 2>/dev/null || true)
+    case "$vp_owner" in
+      ""|0:*) ;;
+      *)
+        chown -R -- "$vp_owner" "$vp_root/$vp_new" || {
+          echo "chown of the new tree failed" >&2
+          return 4
+        }
+        ;;
+    esac
+  fi
+  # 先對新目錄裡的實體檔 setcap、再探測。current 仍指著舊版，探測失敗就不用切回去。
+  viple_try_setcap "$vp_root" "$vp_root/$vp_new/bin/viplestream-server" || true
+  if ! viple_probe_binary "$vp_root" "$vp_new"; then
+    echo "start probe failed; leaving the previous current symlink in place" >&2
+    if [ -n "$vp_backup" ]; then
+      vp_failed=$vp_root/$vp_new.failed.$$
+      mv -T -- "$vp_root/$vp_new" "$vp_failed" || true
+      mv -T -- "$vp_backup" "$vp_root/$vp_new" || true
+      echo "restored previous $vp_new from backup; failed tree left at $vp_failed" >&2
+    else
+      echo "failed tree left at $vp_root/$vp_new" >&2
+    fi
+    return 2
+  fi
+  viple_switch_link "$vp_root" "$vp_new" || return 4
+  if ! viple_maybe_restart; then
+    echo "service restart failed; rolling current back" >&2
+    if [ -n "$vp_old" ] && [ "$vp_old" != "$vp_new" ]; then
+      viple_switch_link "$vp_root" "$vp_old" || true
+    fi
+    return 2
+  fi
+  echo "installed viplestream-server $vp_new (previous: ${vp_old:-none})"
+  return 0
+}
+
+viple_layout_loaded=1

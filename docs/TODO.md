@@ -36,22 +36,35 @@
 | **Medium** | **§K.2** Raspberry Pi 5 client (aarch64) | aarch64 建置阻斷已隨 §VR M2a 解掉（樹莓派 5 現在是 arm64 原生建置機）；Pi 5 當串流 client 本身沒有驗過（待核對）；FRUC 全 disable |
 | **Low** | **§J.3.e.Y 4Y.5b** native RIFE activation | 256×256 chain +1.7ms 負收益，revert；重做要先解 §β.5.3 D 全套 |
 | **Low** | **§H.4-perf** VkFrucRenderer AMD draw-time | m_FrucMode=false ~13ms 偏高；需使用者提供 GPU-PROF log 才能精準改 |
-| **Medium** | **§LINUX-PORTABLE** 通用 Linux server 安裝包 | 設計已寫（`docs/linux_portable_server.md`），P0～P5 都還沒做；見下方同名一節 |
+| **Medium** | **§LINUX-PORTABLE** 通用 Linux server 安裝包 | P0～P2 與托盤 dlopen、可攜自我更新（指定容器）已做。還沒做：§8.1 其餘映像、CachyOS／linux-builder 實機、P4、P5。見下方同名一節 |
 | **Low** | **§D** HelpLauncher URL | docs/ 已寫；等 doc site 立起來再換 URL |
+| **下一版** | **§RELEASE-NAMES** 發行檔名只留正規名 | 這一版（過渡）已讓更新程式同時認新舊名，並把兩個 Setup exe 與 Drivers zip 改成正規名。下一版要改的產生處與文件見下方同名一節，規則在 `docs/building.md` §3.1 |
 
 ---
 
 ## 各章節待辦補充
 
-### §LINUX-PORTABLE 通用 Linux server 安裝包（2026-11-27 設計，還沒實作）
+### §RELEASE-NAMES 下一版只留正規發行檔名
+
+這一版是過渡：兩個 Windows 安裝程式與 Drivers zip 已用正規名；桌面 client、Windows server、Android、頭盔的更新程式同時認新舊名，兩個都在時選新名。Linux 的兩個 `.deb`、AppImage、arm64 flatpak 檔名本來就符合規則，沒有改。
+
+下一版不再上傳舊名。要做的事與產生處清單在 `docs/building.md` §3.1「下一版要改的產生處」。摘要：
+
+- [ ] Server zip、Client zip、Android apk、頭盔 `.run`、頭盔安裝腳本的產生處改成只寫正規名（`build_sunshine.cmd`、`build-tools/build_moonlight_package.cmd`、`build_android.cmd`、`moonlight-qt/scripts/steamframe/make-frame-run.sh`、`moonlight-qt/scripts/build-steamframe.sh`、`scripts/make_release_extras.py`）。
+- [ ] `scripts/release/update_e2e.sh` 的 Windows client zip 與 Server zip，以及 `scripts/deploy_server_to_host.ps1`、`scripts/deploy_server_local_elevated.ps1` 裡寫死的 Server zip，改成正規名。Server `.deb` 的檔名不用改。
+- [ ] README（英、中）、CLAUDE.md 必備 asset 表、`docs/building.md` 的輸出清單、`docs/steam_frame_client.md` 改成正規名。`docs/vr_architecture.md` 約第 670 行改成與 `updateassetrules.h` 一致。不要改已發佈的 `docs/releases/` 與 `release-notes.md` 歷史段落。
+- [ ] 驗法：假 release 只有正規名時，這一版的 client、server、Android、頭盔腳本都要選得到。再用只認舊名的更舊程式對同一份清單跑一次，確認它停在舊版、安裝目錄的版號沒有變。舊程式失敗是預期。
+
+### §LINUX-PORTABLE 通用 Linux server 安裝包（2026-11-27 設計；P0～P3 程式與指定容器已做）
 
 設計見 `docs/linux_portable_server.md`。目標：一份 `-linux-x64.tar.zst`（自帶函式庫、glibc ≥ 2.35）加 `install.sh`。
 範圍：主流桌面（Ubuntu／Mint／Pop!_OS／Debian／Fedora／openSUSE／Arch），以及玩 Steam 效果好的（SteamOS 3、Bazzite、CachyOS、Nobara）。
+勾選表示這個清單上的實作項目已落地，並且 P1／P3 報告裡寫的容器有跑過。設計 §9 的完成條件比較嚴（§8.1 全矩陣、實機串流），那些還沒達到，所以 P4／P5 與實機仍未勾。
 
-- [ ] **P0 探路**：在 Ubuntu 22.04 容器（gcc-14，靜態 libstdc++）建 server；列出靜態連結做不到的函式庫；決定用 22.04 還是 AlmaLinux 9；寫 `scripts/linux/check-portable-deps.sh`（NEEDED 允許清單＋GLIBC 符號 ≤ 2.35）。
-- [ ] **P1 建置**：`SUNSHINE_BUILD_PORTABLE`；資源路徑改依執行檔推算；托盤與通知改 dlopen；CA 憑證路徑依發行版探測（self_update、logdrop 共用）；boost.locale 不連 ICU；`scripts/cachy_ctr/` 加 `build portable`。
-- [ ] **P2 install.sh**：系統模式、使用者模式、不可變系統（Bazzite `/var/opt`、SteamOS `~/.local/opt`）、`--check`、`--uninstall`、從 `.deb` 遷移；setcap 加在實體檔案上（有 file capability 時 `$ORIGIN` 會被忽略，所以相依要靜態連結）。
-- [ ] **P3 自我更新**：`asset_name()` 依安裝方式分流；helper 加可攜模式（驗 MANIFEST → 搬檔 → setcap → 切 `current`，失敗回滾）；polkit 維持 auth_admin、不加 NOPASSWD。
+- [x] **P0 探路**：在 Ubuntu 22.04 容器（gcc-14，靜態 libstdc++）建 server；列出靜態連結做不到的函式庫；決定用 22.04 還是 AlmaLinux 9；寫 `scripts/linux/check-portable-deps.sh`（NEEDED 允許清單＋GLIBC 符號 ≤ 2.35）。基準是 Ubuntu 22.04。產物通過 `check-portable-deps.sh`，GLIBC 最高 2.35（見 P1 報告）。
+- [x] **P1 建置**：`SUNSHINE_BUILD_PORTABLE`；資源路徑改依執行檔推算；托盤與通知改 dlopen；CA 憑證路徑依發行版探測（self_update、logdrop 共用）；boost.locale 不連 ICU；`scripts/cachy_ctr/` 加 `build portable`。托盤 dlopen 在 2026-11-29 補上（見 P3 報告 A）。P1 容器矩陣沒有涵蓋 §8.1 的全部映像。
+- [x] **P2 install.sh**：系統模式、使用者模式、不可變系統（Bazzite `/var/opt`、SteamOS `~/.local/opt`）、`--check`、`--uninstall`、從 `.deb` 遷移；setcap 加在實體檔案上（有 file capability 時 `$ORIGIN` 會被忽略，所以相依要靜態連結）。P1 已在 ubuntu 22.04／24.04、debian 12、fedora、arch、openSUSE Tumbleweed 跑過安裝與移除；debian 11 依預期拒絕。CachyOS 實機串流還沒做。
+- [x] **P3 自我更新**：`asset_name()` 依安裝方式分流；helper 加可攜模式（驗 MANIFEST → 搬檔 → setcap → 切 `current`，失敗回滾）；polkit 維持 auth_admin、不加 NOPASSWD。2026-11-29 容器已測：ubuntu:22.04（系統模式與 `~/.local/opt` 使用者模式）、fedora:latest、archlinux:latest，以及 ubuntu:26.04 的舊 .deb 2.0.285 → 新 .deb 2.0.318。§8.1 其餘映像與兩台實機還沒升過。
 - [ ] **P4 發佈整合**：`.deb` 改成包同一份目錄的薄殼（舊版 server 只認 .deb，不能拿掉）；更新 CLAUDE.md 必備 asset 表、`docs/building.md`、README；`update_e2e.sh` 的 `test_linux_server` 改跑容器矩陣，並保留「舊 .deb → 新 .deb」一項。
 - [ ] **P5 實機**：CachyOS（NVIDIA、KDE）、linux-builder（AMD、GNOME、無螢幕 KMS）串流 REMNANT；SteamOS／Bazzite 實機要先跟使用者確認怎麼安排（另外開機、VM 只能驗安裝）。
 - [ ] 相關：Linux client AppImage 也是 glibc 2.43，P0 定好基準後另外改到同一個容器。

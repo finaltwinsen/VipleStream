@@ -10,6 +10,9 @@
 #include "src/file_handler.h"
 #include "src/logging.h"
 #include "src/video.h"
+#if defined(__linux__) && defined(SUNSHINE_BUILD_PORTABLE)
+  #include "src/platform/linux/portable.h"
+#endif
 
 // platform includes
 #if !defined(__FreeBSD__)
@@ -28,7 +31,10 @@ extern "C" {
 #define fourcc_mod_code(vendor, val) ((((uint64_t) vendor) << 56) | ((val) & 0x00ffffffffffffffULL))
 #define DRM_FORMAT_MOD_INVALID fourcc_mod_code(0, ((1ULL << 56) - 1))
 
-#if !defined(SUNSHINE_SHADERS_DIR)  // for testing this needs to be defined in cmake as we don't do an install
+#if defined(__linux__) && defined(SUNSHINE_BUILD_PORTABLE) && !defined(SUNSHINE_ASSETS_DIR)
+// 可攜版沒有編譯期資源路徑。shader 改在 sws_t::make() 用 portable_asset() 組。
+// 單元測試會自己定義 SUNSHINE_SHADERS_DIR，不會進這裡。
+#elif !defined(SUNSHINE_SHADERS_DIR)  // for testing this needs to be defined in cmake as we don't do an install
   #define SUNSHINE_SHADERS_DIR SUNSHINE_ASSETS_DIR "/shaders/opengl"
 #endif
 
@@ -833,6 +839,23 @@ namespace egl {
     auto width_i = 1.0f / sws.out_width;
 
     {
+#if defined(VIPLE_PORTABLE_ASSETS)
+      // 路徑字串要活過下面的 read_file 迴圈，不能只拿暫時物件的 c_str()。
+      const std::string shader_paths[] {
+        portable_asset("/shaders/opengl/ConvertUV.frag"),
+        portable_asset("/shaders/opengl/ConvertUV.vert"),
+        portable_asset("/shaders/opengl/ConvertY.frag"),
+        portable_asset("/shaders/opengl/Scene.vert"),
+        portable_asset("/shaders/opengl/Scene.frag"),
+      };
+      const char *sources[] {
+        shader_paths[0].c_str(),
+        shader_paths[1].c_str(),
+        shader_paths[2].c_str(),
+        shader_paths[3].c_str(),
+        shader_paths[4].c_str(),
+      };
+#else
       const char *sources[] {
         SUNSHINE_SHADERS_DIR "/ConvertUV.frag",
         SUNSHINE_SHADERS_DIR "/ConvertUV.vert",
@@ -840,6 +863,7 @@ namespace egl {
         SUNSHINE_SHADERS_DIR "/Scene.vert",
         SUNSHINE_SHADERS_DIR "/Scene.frag",
       };
+#endif
 
       GLenum shader_type[2] {
         GL_FRAGMENT_SHADER,

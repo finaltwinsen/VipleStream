@@ -16,7 +16,11 @@
 // local includes
 #include "thread_safe.h"
 
-#define WEB_DIR SUNSHINE_ASSETS_DIR "/web/"
+// 可攜版的 Web UI 目錄要等執行期才知道，不能跟字串字面值相接。呼叫端改走 portable_asset("/web/")。
+#if defined(__linux__) && defined(SUNSHINE_BUILD_PORTABLE) && !defined(SUNSHINE_ASSETS_DIR)
+#else
+  #define WEB_DIR SUNSHINE_ASSETS_DIR "/web/"
+#endif
 
 namespace confighttp {
   constexpr auto PORT_HTTPS = 1;

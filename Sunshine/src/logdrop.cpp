@@ -37,6 +37,9 @@
 #include "logging.h"
 #include "nvhttp.h"
 #include "platform/common.h"
+#if defined(__linux__) && defined(SUNSHINE_BUILD_PORTABLE)
+  #include "src/platform/linux/portable.h"
+#endif
 
 #ifdef _WIN32
   #ifndef WIN32_LEAN_AND_MEAN
@@ -1543,6 +1546,10 @@ namespace logdrop {
       curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
 #ifdef _WIN32
       curl_easy_setopt(curl, CURLOPT_SSL_OPTIONS, static_cast<long>(CURLSSLOPT_NATIVE_CA));
+#endif
+#if defined(__linux__) && defined(SUNSHINE_BUILD_PORTABLE)
+      // 上傳用的 handle 只在 set_tls() 設 TLS。靜態 curl 改指到這台機器的 CA bundle。
+      platf::apply_portable_ca_info(curl);
 #endif
     }
 

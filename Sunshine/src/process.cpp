@@ -30,6 +30,9 @@
 #include "logging.h"
 #include "platform/common.h"
 #include "process.h"
+#if defined(__linux__) && defined(SUNSHINE_BUILD_PORTABLE)
+  #include "src/platform/linux/portable.h"
+#endif
 #include "vr/vr_netbench.h"
 #include "vr/vr_bridge.h"
 #include "vr/vr_orchestrator.h"
@@ -1444,7 +1447,11 @@ namespace proc {
     };
 
     // check if image is in assets directory
+#if defined(VIPLE_PORTABLE_ASSETS)
+    if (auto full_image_path = std::filesystem::path(portable_asset("")) / app_image_path; std::filesystem::exists(full_image_path)) {
+#else
     if (auto full_image_path = std::filesystem::path(SUNSHINE_ASSETS_DIR) / app_image_path; std::filesystem::exists(full_image_path)) {
+#endif
       if (!validate_magic(full_image_path)) {
         BOOST_LOG(warning) << "Invalid " << (is_png ? "PNG" : "JPEG") << " file at path ["sv << full_image_path << ']';
         return DEFAULT_APP_IMAGE_PATH;
@@ -1454,7 +1461,11 @@ namespace proc {
 
     if (app_image_path == "./assets/steam.png") {
       // handle old default steam image definition
+#if defined(VIPLE_PORTABLE_ASSETS)
+      return portable_asset("/steam.png");
+#else
       return SUNSHINE_ASSETS_DIR "/steam.png";
+#endif
     }
 
     // check if specified image exists

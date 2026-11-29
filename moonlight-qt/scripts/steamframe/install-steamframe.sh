@@ -8,7 +8,7 @@
 #   - 執行期加上 OpenXR 連 SteamVR 需要的 /opt/steamvr（唯讀）、/tmp、/dev/shm（這三條不進 manifest，理由同上）；
 #   - 把啟動器加進 Steam 收藏庫，並蓋掉選單裡 Flatpak 匯出的捷徑，兩個入口開的都是同一個啟動器；
 #   - §AUTO-UPDATE：裝一個 systemd user timer（viplestream-update.timer），開機 10 分鐘後、之後每 6 小時檢查 GitHub
-#     最新版；有 VipleStream-SteamFrame-<版>.run 就只下載它（驗 sha256 後執行），沒有才退回 .flatpak 與安裝腳本。沒開著才裝。
+#     最新版；先找 VipleStream-SteamFrame-<版>-linux-arm64.run，沒有再找 VipleStream-SteamFrame-<版>.run，有就只下載那個（驗 sha256 後執行）。兩個都沒有才退回 .flatpak，安裝腳本先找 …-linux-arm64-install.sh，沒有再找 VipleStream-SteamFrame-Install-<版>.sh。沒開著才裝。
 #     依 app 設定頁的「App updates」（updatemode：0 不檢查、1 只通知、2 自動安裝，預設 2）決定要不要裝；
 #     開發可執行 auto-update.sh --api-url <url>（本機 http 或 https 的 release JSON，只這次，不讀環境變數）；
 #   - §VR-NETSEL：裝 viplestream-netmode.service。VipleStream 串流 VR 時可以要求「只用轉接器」：服務把 wlan0 暫時交出
@@ -293,7 +293,7 @@ cat > "$DEST/auto-update.sh.tmp" <<'AUTO_EOF'
 # auto-update.sh — VipleStream for Steam Frame 自動更新（§AUTO-UPDATE；install-steamframe.sh 安裝，viplestream-update.timer 執行）
 # 1. HEAD github.com/.../releases/latest（不吃 API 配額）讀最新版號，跟 installed-version 比。
 #    §FRAME-RUN：--api-url <url> 改拿這份 release JSON（這次執行），就不打 GitHub 的 HEAD。
-# 2. 有新版：API 若有 VipleStream-SteamFrame-<版>.run 就只下載它，沒有才取 .flatpak 與安裝腳本。都驗 GitHub sha256；缺 digest 或不符就放棄
+# 2. 有新版：API 先找正規名 .run（…-linux-arm64.run），沒有再找舊名 .run；都沒有才取 .flatpak，安裝腳本同樣先新名後舊名。都驗 GitHub sha256；缺 digest 或不符就放棄
 # 3. VipleStream 沒開著才安裝（開著就等下一輪）；設定頁選「只通知」或「不檢查」時不安裝。--no-steam 沿用 $DEST/no-steam
 set -uo pipefail
 REPO=finaltwinsen/VipleStream
@@ -457,17 +457,31 @@ def emit(kind, name):
     sha = d.split(":", 1)[1] if d.startswith("sha256:") and len(d) == 71 else ""
     print(kind, name, sha, a.get("browser_download_url") or "")
 
-run_name = "VipleStream-SteamFrame-%s.run" % v
-if run_name in by:
+run_name = None
+for cand in ("VipleStream-SteamFrame-%s-linux-arm64.run" % v,
+             "VipleStream-SteamFrame-%s.run" % v):
+    if cand in by:
+        run_name = cand
+        break
+if run_name:
     emit("run", run_name)
 else:
     emit("bundle", "VipleStream-Client-%s-linux-arm64.flatpak" % v)
-    emit("installer", "VipleStream-SteamFrame-Install-%s.sh" % v)
+    inst_name = None
+    for cand in ("VipleStream-SteamFrame-%s-linux-arm64-install.sh" % v,
+                 "VipleStream-SteamFrame-Install-%s.sh" % v):
+        if cand in by:
+            inst_name = cand
+            break
+    emit("installer", inst_name or ("VipleStream-SteamFrame-Install-%s.sh" % v))
 ' "$loc")" || { log "cannot parse release"; exit 0; }
 n=0
 asset_kind=legacy
+run_file=
+inst_file=
+bundle_file=
 # §REVIEW-1111（第二輪）：release 裡沒有頭盔的檔案時 plan 是空的；原本照樣進迴圈一次、記成「沒有 sha256」
-# §FRAME-RUN：有單一 .run 就只下載它。沒有才退回兩檔；任一個缺 digest、下載失敗或雜湊不符都放棄，不改走另一條。
+# §FRAME-RUN：有單一 .run 就只下載它（正規名優先）。沒有才退回兩檔；任一個缺 digest、下載失敗或雜湊不符都放棄，不改走另一條。
 if [ -z "$plan" ]; then log "release v$loc is missing the Steam Frame files"; exit 0; fi
 while read -r kind name sha url; do
     sha=$(printf '%s' "$sha" | tr '[:upper:]' '[:lower:]')
@@ -482,7 +496,14 @@ while read -r kind name sha url; do
     fi
     got="$(sha256sum "$WORK/$name" | awk '{print $1}' | tr '[:upper:]' '[:lower:]')"
     if [ "$got" != "$sha" ]; then log "sha256 mismatch: $name"; rm -f "$WORK/$name"; exit 0; fi
-    if [ "$kind" = "run" ]; then asset_kind=run; fi
+    if [ "$kind" = "run" ]; then
+        asset_kind=run
+        run_file=$name
+    elif [ "$kind" = "installer" ]; then
+        inst_file=$name
+    elif [ "$kind" = "bundle" ]; then
+        bundle_file=$name
+    fi
     n=$((n + 1))
 done <<< "$plan"
 if [ "$asset_kind" = "run" ]; then
@@ -496,7 +517,7 @@ if flatpak ps --columns=application 2>/dev/null | grep -qx "$APP_ID"; then
     exit 0
 fi
 if [ "$asset_kind" = "run" ]; then
-    log "using VipleStream-SteamFrame-$loc.run"
+    log "using $run_file"
 else
     log "no .run in release v$loc; using the two-file installer"
 fi
@@ -507,9 +528,9 @@ if [ -f "$DEST/no-steam" ]; then nosteam=--no-steam; fi
 install_ok=0
 if [ "$asset_kind" = "run" ]; then
     # §FRAME-RUN：參數只沿用目前安裝的 --no-steam。單一檔自己會把包進去的 flatpak 交給安裝腳本。
-    bash "$WORK/VipleStream-SteamFrame-$loc.run" $nosteam >> "$LOG" 2>&1 && install_ok=1
+    bash "$WORK/$run_file" $nosteam >> "$LOG" 2>&1 && install_ok=1
 else
-    bash "$WORK/VipleStream-SteamFrame-Install-$loc.sh" $nosteam "$WORK/VipleStream-Client-$loc-linux-arm64.flatpak" >> "$LOG" 2>&1 && install_ok=1
+    bash "$WORK/$inst_file" $nosteam "$WORK/$bundle_file" >> "$LOG" 2>&1 && install_ok=1
 fi
 if [ "$install_ok" = 1 ]; then
     log "updated to v$loc"

@@ -592,4 +592,39 @@ namespace system_tray {
   }
 
 }  // namespace system_tray
+#else
+// SUNSHINE_TRAY 未啟用（例如明確關掉托盤）時，整段托盤實作不會編譯。
+// main 的 SIGINT／SIGTERM 仍直接呼叫 end_tray()，沒有條件編譯，
+// 所以這裡提供停用時的空實作，讓連結過得去。
+// 可攜版改走 dlopen，SUNSHINE_TRAY 維持 1，不會進這個分支。
+
+#include <string>
+
+#include "system_tray.h"
+
+namespace system_tray {
+  int init_tray() {
+    return -1;
+  }
+
+  int process_tray_events() {
+    return -1;
+  }
+
+  int end_tray() {
+    return 0;
+  }
+
+  void update_tray_playing([[maybe_unused]] std::string app_name) {}
+
+  void update_tray_pausing([[maybe_unused]] std::string app_name) {}
+
+  void update_tray_stopped([[maybe_unused]] std::string app_name) {}
+
+  void update_tray_require_pin() {}
+
+  int init_tray_threaded() {
+    return -1;
+  }
+}  // namespace system_tray
 #endif
