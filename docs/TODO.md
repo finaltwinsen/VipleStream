@@ -54,8 +54,9 @@
 - [x] 第 2 期（2.0.342）：編排器 direct 場次不啟動 SteamVR；動態向量與手把身分改認 palvr 握手的 PID；MV ABI 2（`VRMV_F_FRAME_SEQ`，server 接受 1～2）與幀序號配對；條碼加四元數、`--delay-frames 1` 仍配到畫那一幀的姿態。探針與帕魯場次都驗過（`seqHit`、`seqMiss=0`）
 - [x] 第 3 期（無人部分）：遊戲端用戶端在 D3D12 代理 `version.dll`（`Sunshine/tools/uevr_mv_plugin/palvr_submit_d3d12.cpp`），Present 前把 backbuffer（帕魯是 R10G10B10A2，走 pixel shader）複製進共享貼圖、server 姿態轉 UE 尤拉角寫給 palvr.dll；version.dll 順便載入同目錄的 palvr.dll（不用外部注入程式——host 的 Defender 會隔離它）。模擬頭盔場次：帕魯畫面到 client、改 yaw 畫面跟著轉
 - [x] 第 3 期（2.0.345，無人）：遊戲每眼尺寸≠串流尺寸時 server 縮放（先複製到本機貼圖再畫；直接取樣跨行程共享貼圖會讀到 0 並讓 session 結束卡住）、送出上限＝client 幀率（原本遊戲 160 fps 全送）、頭盔位置以第一筆為原點、收場關掉遊戲
-- [ ] 第 3 期（要配戴）：世界是否黏（姿態是上一次 Present 的近似配對）、介面橫跨兩眼、Xbox 手把與震動、固定兩倍補幀（模擬頭盔不會向 host 要遊戲向量，只能戴頭盔驗）；動態向量 `seqPending` 約三成（那一幀不帶遊戲向量）、帕魯每幀在多條 DIRECT queue 間切換（用戶端用 Present 前最後一條），戴上時注意撕裂或舊畫面
-- [ ] 審查修正（2026-11-30）：server 端四項已做（2.0.346：shared fence 沒到不還 slot、序號 pending 最多再等 2 ms、收場用握手時拿住的 process handle 結束遊戲、palvr 重握空窗不拆動態向量）。遊戲端四項（複製只排到 swapchain 的 present queue、allocator 要自己的 fence 也完成才重用、FreeLibrary 時 DllMain 不 Join、拆場逾時不釋放 GPU 物件）的初版讓 client 畫面全黑而且結束時 server 卡住，**沒有提交**，要重做；目前的遊戲端在帕魯每幀換 queue 時有讀到沒畫完的 backbuffer 的風險（戴頭盔注意撕裂）
+- [x] 固定兩倍補幀（2.0.348，真頭盔無人場次）：頭盔半速 72 Hz、每張串流幀都補一張；約六成的補幀用到遊戲向量（傾印 120 張中 76 張），畫面正確。direct 場次關掉注視點（遊戲交的是一般並排）
+- [ ] 第 3 期（要配戴）：世界是否黏（姿態是上一次 Present 的近似配對；palvr 已有「實際套用的姿態編號」可做精確配對）、介面橫跨兩眼、Xbox 手把與震動、補幀體感；約三成五的色幀送出時向量還沒發布（seq_pending），那些補幀退回區塊比對
+- [ ] 審查修正（2026-11-30）：server 端四項已做（2.0.346：shared fence 沒到不還 slot、序號 pending 最多再等 2 ms、收場用握手時拿住的 process handle 結束遊戲、palvr 重握空窗不拆動態向量）。遊戲端四項（複製只排到 swapchain 的 present queue、allocator 要自己的 fence 也完成才重用、FreeLibrary 時 DllMain 不 Join、拆場逾時不釋放 GPU 物件）的初版讓 client 畫面全黑而且結束時 server 卡住，**沒有提交**，要重做；後來的保守版（2.0.348）只收拆場與 allocator 修正並加 `pq_match` 診斷：帕魯實測 Present 前最後提交的 queue 100% 就是 present queue
 - [ ] 第 4 期（不擋）：HUD 平面、等幀、Linux memfd／eventfd／dma-buf
 
 ### §RELEASE-NAMES 下一版只留正規發行檔名
