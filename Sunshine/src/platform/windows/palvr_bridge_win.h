@@ -85,6 +85,10 @@ namespace vr::palvr {
   void clear_session();
   bool session_armed();
 
+  /// 目前握手成功的 palvr 行程。0＝還沒連上或已經拆線。這個 PID 已經過 bridge 的身分檢查。
+  /// 直接提交場次的動態向量與手把用它，不用 SteamVR 的 scene_pid。
+  uint32_t client_pid();
+
   adapter_luid_t encoder_adapter();
   source_t source();
   phase_e phase();

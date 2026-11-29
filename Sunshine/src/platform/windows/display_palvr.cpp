@@ -5,13 +5,28 @@
  * 從 palvr bridge 取元件寫好的並排貼圖。不讀 display_vr_t 的狀態，也不 GPU Wait 元件的 fence。
  * 元件沒連上、或 writer 心跳超過 1 秒時推黑幀；沒有畫面可交時最多每 100 ms 叫一次回呼，
  * 讓擷取執行緒停得下來，不會被 hang detector 當成卡死。
+ * 遊戲貼圖尺寸與串流尺寸不同時，在這台擷取裝置上把整張並排畫面線性拉到顯示尺寸，不重接。
+ * 共享 ring 是別的行程寫的：先 CopyResource 到這台裝置自己的貼圖再取樣。直接對開出來的貼圖建 SRV
+ * 取樣會整片黑，而且那個 Draw 可能不結束，排在後面的擷取 fence 就永遠等不到。
+ * 沒有合成器節拍：送出張數用額度壓在 client 幀率除以半速分頻，超過的不進編碼。
  */
 #include <algorithm>
+#include <array>
 #include <chrono>
+#include <cmath>
+#include <condition_variable>
 #include <cstdint>
 #include <cstring>
+#include <deque>
 #include <format>
+#include <memory>
+#include <mutex>
 #include <string>
+#include <string_view>
+#include <thread>
+#include <vector>
+
+#include <d3dcompiler.h>
 
 #include "display.h"
 #include "display_vram.h"
@@ -19,14 +34,463 @@
 #include "utf_utils.h"
 #include "src/config.h"
 #include "src/logging.h"
+#include "src/platform/common.h"
 #include "src/platform/windows/palvr_bridge_win.h"
+#include "src/platform/windows/vr_mv_bridge_win.h"
 #include "src/vr/palvr_abi.h"
+#include "src/vr/vr_game_mv_job.h"
+#include "src/vr/vr_mv_codec.h"
+#include "src/vr/vr_mv_pair.h"
 
 namespace platf::dxgi {
   using namespace std::literals;
 
   namespace {
     constexpr auto k_black_interval = 100ms;
+    // 送出額度以「張」計。1_000_000 是一張，上限兩張；用整數，避免卡在 1 附近抖動。
+    constexpr int64_t k_pace_unit = 1000000;
+    constexpr int64_t k_pace_cap = k_pace_unit * 2;
+
+    // 全螢幕三角形把整張並排貼圖拉到顯示尺寸。左半對左半、右半對右半，靠 UV 0..1 自然成立。
+    constexpr const char k_palvr_scale_hlsl[] = R"hlsl(
+struct VSOut {
+  float4 pos : SV_Position;
+  float2 uv : TEXCOORD0;
+};
+VSOut main_vs(uint id : SV_VertexID) {
+  VSOut o;
+  float2 t = float2(float((id << 1u) & 2u), float(id & 2u));
+  o.uv = t;
+  o.pos = float4(t.x * 2.0 - 1.0, 1.0 - t.y * 2.0, 0.5, 1.0);
+  return o;
+}
+Texture2D tex0 : register(t0);
+SamplerState samp0 : register(s0);
+// PS 的輸入要與 VS 的輸出同一個結構：少了前面的 SV_Position，TEXCOORD0 會對到錯的暫存器（11-30 實測整片黑）
+// 只有一層 mip。Sample() 配線性 mip 濾鏡會去混不存在的下一層，這張驅動上整片變 0。用 SampleLevel 固定第 0 層。
+// z 放 0.5：z=0 又開深度裁切時，整張三角形會被近裁面丟掉，中間貼圖維持建立時的 0。
+float4 main_ps(VSOut i) : SV_Target {
+  return tex0.SampleLevel(samp0, i.uv, 0);
+}
+)hlsl";
+
+    struct palvr_scale_pipe_t {
+      vs_t vs;
+      ps_t ps;
+      sampler_state_t sampler;
+      blend_t blend;
+      raster_state_t raster;
+      depth_stencil_state_t depth;
+      texture2d_t mid;
+      render_target_t rtv;
+      texture2d_t src;       ///< ring 的本機複本。只給縮放取樣，不共享
+      shader_res_t src_srv;
+      uint64_t mid_gen = 0;
+      UINT mid_w = 0;
+      UINT mid_h = 0;
+      uint64_t src_gen = 0;
+      UINT src_w = 0;
+      UINT src_h = 0;
+      bool ready = false;
+    };
+
+    /// 畫完要還原。這個 immediate context 也給條碼的 Copy／Map 用，不能把 RTV 留在中間貼圖上。
+    struct palvr_ctx_state_t {
+      ID3D11DeviceContext *ctx = nullptr;
+      D3D11_PRIMITIVE_TOPOLOGY topo = D3D11_PRIMITIVE_TOPOLOGY_UNDEFINED;
+      ID3D11InputLayout *layout = nullptr;
+      ID3D11VertexShader *vs = nullptr;
+      ID3D11PixelShader *ps = nullptr;
+      ID3D11ShaderResourceView *srv = nullptr;
+      ID3D11SamplerState *sampler = nullptr;
+      ID3D11RenderTargetView *rtv[D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT] = {};
+      ID3D11DepthStencilView *dsv = nullptr;
+      ID3D11BlendState *blend = nullptr;
+      float blend_factor[4] = {};
+      UINT sample_mask = 0xFFFFFFFFu;
+      ID3D11DepthStencilState *depth = nullptr;
+      UINT stencil_ref = 0;
+      ID3D11RasterizerState *raster = nullptr;
+      UINT vp_count = 0;
+      D3D11_VIEWPORT vps[D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE] = {};
+
+      explicit palvr_ctx_state_t(ID3D11DeviceContext *context):
+          ctx(context) {
+        if (!ctx) {
+          return;
+        }
+        ctx->IAGetPrimitiveTopology(&topo);
+        ctx->IAGetInputLayout(&layout);
+        ctx->VSGetShader(&vs, nullptr, nullptr);
+        ctx->PSGetShader(&ps, nullptr, nullptr);
+        ctx->PSGetShaderResources(0, 1, &srv);
+        ctx->PSGetSamplers(0, 1, &sampler);
+        ctx->OMGetRenderTargets(D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT, rtv, &dsv);
+        ctx->OMGetBlendState(&blend, blend_factor, &sample_mask);
+        ctx->OMGetDepthStencilState(&depth, &stencil_ref);
+        ctx->RSGetState(&raster);
+        vp_count = D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE;
+        ctx->RSGetViewports(&vp_count, vps);
+      }
+
+      palvr_ctx_state_t(const palvr_ctx_state_t &) = delete;
+      palvr_ctx_state_t &operator=(const palvr_ctx_state_t &) = delete;
+
+      ~palvr_ctx_state_t() {
+        if (ctx) {
+          ctx->IASetPrimitiveTopology(topo);
+          ctx->IASetInputLayout(layout);
+          ctx->VSSetShader(vs, nullptr, 0);
+          ctx->PSSetShader(ps, nullptr, 0);
+          ctx->PSSetShaderResources(0, 1, &srv);
+          ctx->PSSetSamplers(0, 1, &sampler);
+          ctx->OMSetRenderTargets(D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT, rtv, dsv);
+          ctx->OMSetBlendState(blend, blend_factor, sample_mask);
+          ctx->OMSetDepthStencilState(depth, stencil_ref);
+          ctx->RSSetState(raster);
+          ctx->RSSetViewports(vp_count, vp_count ? vps : nullptr);
+        }
+        if (layout) {
+          layout->Release();
+        }
+        if (vs) {
+          vs->Release();
+        }
+        if (ps) {
+          ps->Release();
+        }
+        if (srv) {
+          srv->Release();
+        }
+        if (sampler) {
+          sampler->Release();
+        }
+        for (auto *view : rtv) {
+          if (view) {
+            view->Release();
+          }
+        }
+        if (dsv) {
+          dsv->Release();
+        }
+        if (blend) {
+          blend->Release();
+        }
+        if (depth) {
+          depth->Release();
+        }
+        if (raster) {
+          raster->Release();
+        }
+      }
+    };
+
+    void palvr_log_shader_blob(ID3DBlob *msg, bool failure) {
+      if (!msg || msg->GetBufferSize() <= 1) {
+        return;
+      }
+      const auto *text = static_cast<const char *>(msg->GetBufferPointer());
+      const std::string_view body {text, msg->GetBufferSize() - 1};
+      if (failure) {
+        BOOST_LOG(error) << "[VIPLE-PALVR] scale shader: "sv << body;
+      } else {
+        BOOST_LOG(warning) << "[VIPLE-PALVR] scale shader: "sv << body;
+      }
+    }
+
+    blob_t palvr_compile_scale_shader(const char *entry, const char *model) {
+      DWORD flags = D3DCOMPILE_ENABLE_STRICTNESS;
+#ifndef NDEBUG
+      flags |= D3DCOMPILE_DEBUG | D3DCOMPILE_SKIP_OPTIMIZATION;
+#endif
+      ID3DBlob *code = nullptr;
+      ID3DBlob *msg = nullptr;
+      const HRESULT hr = D3DCompile(k_palvr_scale_hlsl, sizeof(k_palvr_scale_hlsl) - 1, "palvr_scale.hlsl", nullptr, nullptr, entry, model, flags, 0, &code, &msg);
+      blob_t code_b {code};
+      blob_t msg_b {msg};
+      if (FAILED(hr) || !code_b) {
+        palvr_log_shader_blob(msg_b.get(), true);
+        BOOST_LOG(error) << "[VIPLE-PALVR] scale shader compile failed entry="sv << entry << " model="sv << model
+                         << " hr="sv << std::format("{:#x}", static_cast<uint32_t>(hr));
+        return nullptr;
+      }
+      palvr_log_shader_blob(msg_b.get(), false);
+      return code_b;
+    }
+
+    // 第一次要縮放才編 shader、建取樣與狀態。失敗由呼叫端 reinit。
+    bool palvr_scale_init_shaders(ID3D11Device *device, palvr_scale_pipe_t &pipe) {
+      if (pipe.ready) {
+        return true;
+      }
+      if (!device) {
+        BOOST_LOG(error) << "[VIPLE-PALVR] scale shader compile failed entry=device model=none hr=0x0"sv;
+        return false;
+      }
+      blob_t vs_blob = palvr_compile_scale_shader("main_vs", "vs_4_0");
+      blob_t ps_blob = palvr_compile_scale_shader("main_ps", "ps_4_0");
+      if (!vs_blob || !ps_blob) {
+        return false;
+      }
+      HRESULT hr = device->CreateVertexShader(vs_blob->GetBufferPointer(), vs_blob->GetBufferSize(), nullptr, &pipe.vs);
+      if (FAILED(hr) || !pipe.vs) {
+        BOOST_LOG(error) << "[VIPLE-PALVR] scale CreateVertexShader failed hr="sv << std::format("{:#x}", static_cast<uint32_t>(hr));
+        pipe = palvr_scale_pipe_t {};
+        return false;
+      }
+      hr = device->CreatePixelShader(ps_blob->GetBufferPointer(), ps_blob->GetBufferSize(), nullptr, &pipe.ps);
+      if (FAILED(hr) || !pipe.ps) {
+        BOOST_LOG(error) << "[VIPLE-PALVR] scale CreatePixelShader failed hr="sv << std::format("{:#x}", static_cast<uint32_t>(hr));
+        pipe = palvr_scale_pipe_t {};
+        return false;
+      }
+
+      D3D11_SAMPLER_DESC sd {};
+      sd.Filter = D3D11_FILTER_MIN_MAG_LINEAR_MIP_POINT;
+      sd.AddressU = D3D11_TEXTURE_ADDRESS_CLAMP;
+      sd.AddressV = D3D11_TEXTURE_ADDRESS_CLAMP;
+      sd.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
+      sd.MaxAnisotropy = 1;
+      sd.ComparisonFunc = D3D11_COMPARISON_NEVER;
+      sd.MinLOD = 0;
+      sd.MaxLOD = D3D11_FLOAT32_MAX;
+      hr = device->CreateSamplerState(&sd, &pipe.sampler);
+      if (FAILED(hr) || !pipe.sampler) {
+        BOOST_LOG(error) << "[VIPLE-PALVR] scale sampler failed hr="sv << std::format("{:#x}", static_cast<uint32_t>(hr));
+        pipe = palvr_scale_pipe_t {};
+        return false;
+      }
+
+      // BlendEnable 關掉時，Src/Dest/BlendOp 仍要是合法列舉。全 0 的 BlendOp 不是 ADD，
+      // 有的驅動仍套 src*0+dst*0，畫出來整片黑。這裡明示不透明寫入。
+      D3D11_BLEND_DESC bd {};
+      bd.RenderTarget[0].BlendEnable = FALSE;
+      bd.RenderTarget[0].SrcBlend = D3D11_BLEND_ONE;
+      bd.RenderTarget[0].DestBlend = D3D11_BLEND_ZERO;
+      bd.RenderTarget[0].BlendOp = D3D11_BLEND_OP_ADD;
+      bd.RenderTarget[0].SrcBlendAlpha = D3D11_BLEND_ONE;
+      bd.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_ZERO;
+      bd.RenderTarget[0].BlendOpAlpha = D3D11_BLEND_OP_ADD;
+      bd.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
+      hr = device->CreateBlendState(&bd, &pipe.blend);
+      if (FAILED(hr) || !pipe.blend) {
+        BOOST_LOG(error) << "[VIPLE-PALVR] scale blend failed hr="sv << std::format("{:#x}", static_cast<uint32_t>(hr));
+        pipe = palvr_scale_pipe_t {};
+        return false;
+      }
+
+      D3D11_RASTERIZER_DESC rd {};
+      rd.FillMode = D3D11_FILL_SOLID;
+      rd.CullMode = D3D11_CULL_NONE;
+      rd.DepthClipEnable = FALSE;
+      hr = device->CreateRasterizerState(&rd, &pipe.raster);
+      if (FAILED(hr) || !pipe.raster) {
+        BOOST_LOG(error) << "[VIPLE-PALVR] scale rasterizer failed hr="sv << std::format("{:#x}", static_cast<uint32_t>(hr));
+        pipe = palvr_scale_pipe_t {};
+        return false;
+      }
+
+      D3D11_DEPTH_STENCIL_DESC dd {};
+      dd.DepthEnable = FALSE;
+      dd.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ZERO;
+      dd.DepthFunc = D3D11_COMPARISON_ALWAYS;
+      dd.StencilEnable = FALSE;
+      hr = device->CreateDepthStencilState(&dd, &pipe.depth);
+      if (FAILED(hr) || !pipe.depth) {
+        BOOST_LOG(error) << "[VIPLE-PALVR] scale depth state failed hr="sv << std::format("{:#x}", static_cast<uint32_t>(hr));
+        pipe = palvr_scale_pipe_t {};
+        return false;
+      }
+      pipe.ready = true;
+      return true;
+    }
+
+    // 顯示尺寸或 generation 變了才重建中間貼圖。Bind 只有 RENDER_TARGET，畫完解綁再 CopyResource。
+    bool palvr_scale_ensure_target(ID3D11Device *device, palvr_scale_pipe_t &pipe, uint64_t generation, UINT dst_w, UINT dst_h) {
+      if (pipe.mid && pipe.rtv && pipe.mid_gen == generation && pipe.mid_w == dst_w && pipe.mid_h == dst_h) {
+        return true;
+      }
+      pipe.rtv.reset();
+      pipe.mid.reset();
+      D3D11_TEXTURE2D_DESC td {};
+      td.Width = dst_w;
+      td.Height = dst_h;
+      td.MipLevels = 1;
+      td.ArraySize = 1;
+      td.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+      td.SampleDesc.Count = 1;
+      td.Usage = D3D11_USAGE_DEFAULT;
+      td.BindFlags = D3D11_BIND_RENDER_TARGET;
+      HRESULT hr = device->CreateTexture2D(&td, nullptr, &pipe.mid);
+      if (FAILED(hr) || !pipe.mid) {
+        BOOST_LOG(error) << "[VIPLE-PALVR] scale target "sv << dst_w << 'x' << dst_h << " failed hr="sv << std::format("{:#x}", static_cast<uint32_t>(hr));
+        pipe.mid.reset();
+        pipe.rtv.reset();
+        return false;
+      }
+      hr = device->CreateRenderTargetView(pipe.mid.get(), nullptr, &pipe.rtv);
+      if (FAILED(hr) || !pipe.rtv) {
+        BOOST_LOG(error) << "[VIPLE-PALVR] scale RTV failed hr="sv << std::format("{:#x}", static_cast<uint32_t>(hr));
+        pipe.mid.reset();
+        pipe.rtv.reset();
+        return false;
+      }
+      pipe.mid_gen = generation;
+      pipe.mid_w = dst_w;
+      pipe.mid_h = dst_h;
+      return true;
+    }
+
+    // 取樣用的本機複本。跟 ring 同尺寸、同格式，不共享。generation 或尺寸變了才重建。
+    bool palvr_scale_ensure_src(ID3D11Device *device, palvr_scale_pipe_t &pipe, uint64_t generation, UINT src_w, UINT src_h) {
+      if (pipe.src && pipe.src_srv && pipe.src_gen == generation && pipe.src_w == src_w && pipe.src_h == src_h) {
+        return true;
+      }
+      pipe.src_srv.reset();
+      pipe.src.reset();
+      D3D11_TEXTURE2D_DESC td {};
+      td.Width = src_w;
+      td.Height = src_h;
+      td.MipLevels = 1;
+      td.ArraySize = 1;
+      td.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+      td.SampleDesc.Count = 1;
+      td.Usage = D3D11_USAGE_DEFAULT;
+      td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+      HRESULT hr = device->CreateTexture2D(&td, nullptr, &pipe.src);
+      if (FAILED(hr) || !pipe.src) {
+        BOOST_LOG(error) << "[VIPLE-PALVR] scale src "sv << src_w << 'x' << src_h << " failed hr="sv << std::format("{:#x}", static_cast<uint32_t>(hr));
+        pipe.src.reset();
+        pipe.src_srv.reset();
+        return false;
+      }
+      hr = device->CreateShaderResourceView(pipe.src.get(), nullptr, &pipe.src_srv);
+      if (FAILED(hr) || !pipe.src_srv) {
+        BOOST_LOG(error) << "[VIPLE-PALVR] scale src srv failed hr="sv << std::format("{:#x}", static_cast<uint32_t>(hr));
+        pipe.src.reset();
+        pipe.src_srv.reset();
+        return false;
+      }
+      pipe.src_gen = generation;
+      pipe.src_w = src_w;
+      pipe.src_h = src_h;
+      return true;
+    }
+
+    bool palvr_scale_prepare(ID3D11Device *device, palvr_scale_pipe_t &pipe, texture2d_t *tex, uint64_t generation, UINT dst_w, UINT dst_h, UINT src_w, UINT src_h) {
+      if (!palvr_scale_init_shaders(device, pipe)) {
+        return false;
+      }
+      if (src_w == 0 || src_h == 0 || dst_w == 0 || dst_h == 0) {
+        BOOST_LOG(error) << "[VIPLE-PALVR] scale invalid size ring="sv << src_w << 'x' << src_h << " display="sv << dst_w << 'x' << dst_h;
+        return false;
+      }
+      if (!palvr_scale_ensure_target(device, pipe, generation, dst_w, dst_h)) {
+        return false;
+      }
+      for (uint32_t i = 0; i < PALVR_TEX_COUNT; ++i) {
+        if (!tex[i]) {
+          BOOST_LOG(error) << "[VIPLE-PALVR] scale tex["sv << i << "] missing; reinit"sv;
+          return false;
+        }
+        D3D11_TEXTURE2D_DESC d {};
+        tex[i]->GetDesc(&d);
+        if (d.Format != DXGI_FORMAT_B8G8R8A8_UNORM || d.Width != src_w || d.Height != src_h) {
+          BOOST_LOG(warning) << "[VIPLE-PALVR] scale tex["sv << i << "] "sv << d.Width << 'x' << d.Height
+                             << " fmt="sv << static_cast<uint32_t>(d.Format) << " != ring "sv << src_w << 'x' << src_h << "; reinit"sv;
+          return false;
+        }
+      }
+      // 不對 OpenSharedResource1 開出來的 ring 建 SRV。那張是別的行程寫的，shader 取樣讀到黑的。
+      if (!palvr_scale_ensure_src(device, pipe, generation, src_w, src_h)) {
+        return false;
+      }
+      return true;
+    }
+
+    // 呼叫端在這個函式返回後才 CopyResource。解構時先還原，中間貼圖就不會還綁在 RTV。
+    bool palvr_scale_draw(ID3D11DeviceContext *ctx, palvr_scale_pipe_t &pipe, ID3D11ShaderResourceView *srv, UINT dst_w, UINT dst_h) {
+      if (!ctx || !srv || !pipe.ready || !pipe.vs || !pipe.ps || !pipe.sampler || !pipe.blend || !pipe.raster || !pipe.depth || !pipe.rtv) {
+        BOOST_LOG(error) << "[VIPLE-PALVR] scale draw missing pipeline; reinit"sv;
+        return false;
+      }
+      palvr_ctx_state_t saved(ctx);
+      D3D11_VIEWPORT vp {};
+      vp.Width = static_cast<float>(dst_w);
+      vp.Height = static_cast<float>(dst_h);
+      vp.MinDepth = 0.0f;
+      vp.MaxDepth = 1.0f;
+      ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+      ctx->IASetInputLayout(nullptr);
+      ctx->VSSetShader(pipe.vs.get(), nullptr, 0);
+      ctx->PSSetShader(pipe.ps.get(), nullptr, 0);
+      ID3D11SamplerState *sampler = pipe.sampler.get();
+      ctx->PSSetSamplers(0, 1, &sampler);
+      ctx->PSSetShaderResources(0, 1, &srv);
+      ctx->RSSetState(pipe.raster.get());
+      ctx->RSSetViewports(1, &vp);
+      ctx->OMSetBlendState(pipe.blend.get(), nullptr, 0xFFFFFFFFu);
+      ctx->OMSetDepthStencilState(pipe.depth.get(), 0);
+      ID3D11RenderTargetView *rtv = pipe.rtv.get();
+      ctx->OMSetRenderTargets(1, &rtv, nullptr);
+      const float clear[4] = {0.f, 0.f, 0.f, 0.f};
+      ctx->ClearRenderTargetView(rtv, clear);
+      ctx->Draw(3, 0);
+      return true;
+    }
+
+    // 只在第一張縮放後叫一次。BGRA 四個點：左上、右上、左下、正中。Map 會等 GPU，所以呼叫端要排在 Signal 之後。
+    void palvr_log_scale_readback(ID3D11Device *device, ID3D11DeviceContext *ctx, ID3D11Texture2D *tex, UINT w, UINT h, const char *tag) {
+      if (!device || !ctx || !tex || w == 0 || h == 0) {
+        BOOST_LOG(warning) << "[VIPLE-PALVR] scale readback "sv << tag << " skipped"sv;
+        return;
+      }
+      D3D11_TEXTURE2D_DESC td {};
+      td.Width = w;
+      td.Height = h;
+      td.MipLevels = 1;
+      td.ArraySize = 1;
+      td.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+      td.SampleDesc.Count = 1;
+      td.Usage = D3D11_USAGE_STAGING;
+      td.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+      texture2d_t staging;
+      HRESULT hr = device->CreateTexture2D(&td, nullptr, &staging);
+      if (FAILED(hr) || !staging) {
+        BOOST_LOG(warning) << "[VIPLE-PALVR] scale readback "sv << tag << " staging failed hr="sv << std::format("{:#x}", static_cast<uint32_t>(hr));
+        return;
+      }
+      ctx->CopyResource(staging.get(), tex);
+      D3D11_MAPPED_SUBRESOURCE mapped {};
+      hr = ctx->Map(staging.get(), 0, D3D11_MAP_READ, 0, &mapped);
+      if (FAILED(hr) || !mapped.pData) {
+        BOOST_LOG(warning) << "[VIPLE-PALVR] scale readback "sv << tag << " map failed hr="sv << std::format("{:#x}", static_cast<uint32_t>(hr));
+        return;
+      }
+      const auto sample = [&](UINT x, UINT y) -> uint32_t {
+        const auto *row = static_cast<const uint8_t *>(mapped.pData) + static_cast<size_t>(y) * mapped.RowPitch;
+        uint32_t v = 0;
+        std::memcpy(&v, row + static_cast<size_t>(x) * 4u, 4);
+        return v;
+      };
+      const UINT xr = w - 1;
+      const UINT yb = h - 1;
+      const UINT xc = w / 2;
+      const UINT yc = h / 2;
+      const uint32_t p00 = sample(0, 0);
+      const uint32_t pr0 = sample(xr, 0);
+      const uint32_t p0b = sample(0, yb);
+      const uint32_t pcc = sample(xc, yc);
+      ctx->Unmap(staging.get(), 0);
+      const auto bgra = [](uint32_t v) {
+        return std::format("{:02X}{:02X}{:02X}{:02X}", v & 0xFFu, (v >> 8) & 0xFFu, (v >> 16) & 0xFFu, (v >> 24) & 0xFFu);
+      };
+      BOOST_LOG(info) << "[VIPLE-PALVR] scale readback "sv << tag << ' ' << w << 'x' << h
+                      << " BGRA (0,0)="sv << bgra(p00)
+                      << " ("sv << xr << ",0)="sv << bgra(pr0)
+                      << " (0,"sv << yb << ")="sv << bgra(p0b)
+                      << " ("sv << xc << ',' << yc << ")="sv << bgra(pcc);
+    }
   }
 
   int display_palvr_t::init(const ::video::config_t &config) {
@@ -138,6 +602,285 @@ namespace platf::dxgi {
     return {DXGI_FORMAT_B8G8R8A8_UNORM};
   }
 
+  struct display_palvr_t::palvr_mv_stats_t {
+    uint64_t total = 0;
+    uint64_t hits = 0;
+    uint64_t seq_hit = 0;
+    uint64_t seq_pending = 0;
+    uint64_t seq_miss = 0;
+    uint64_t time_fallback = 0;
+    uint64_t used = 0;
+    uint64_t pend = 0;
+    uint64_t eye_inc = 0;
+    uint64_t no_data = 0;
+    uint64_t too_old = 0;
+    uint64_t too_new = 0;
+    uint64_t torn = 0;
+    uint64_t enc_busy = 0;
+
+    void reset() {
+      *this = {};
+    }
+  };
+
+  /// 跟 display_vr 的編碼器同一件事：擷取執行緒只複製 payload，量化與壓縮放背景。佇列滿了這張不帶 MV。
+  struct display_palvr_t::palvr_mv_encoder_t {
+    struct task_t {
+      std::shared_ptr<::video::vr_game_mv_job_t> job;
+      vrmv_desc_t desc {};
+      std::vector<uint8_t> payload;
+      float gain = 1.0f;
+    };
+
+    std::mutex mtx;
+    std::condition_variable cv;
+    std::deque<task_t> queue;
+    std::vector<std::vector<uint8_t>> pool;
+    bool stop = false;
+    std::vector<uint8_t> planar_scratch;
+    std::thread worker;
+
+    palvr_mv_encoder_t() {
+      worker = std::thread([this]() {
+        worker_main();
+      });
+    }
+
+    ~palvr_mv_encoder_t() {
+      {
+        std::lock_guard lk(mtx);
+        stop = true;
+      }
+      cv.notify_all();
+      if (worker.joinable()) {
+        worker.join();
+      }
+    }
+
+    std::vector<uint8_t> take_buffer() {
+      std::lock_guard lk(mtx);
+      if (!pool.empty()) {
+        auto b = std::move(pool.back());
+        pool.pop_back();
+        return b;
+      }
+      return std::vector<uint8_t>(VRMV_SLOT_PAYLOAD_BYTES);
+    }
+
+    void give_back(std::vector<uint8_t> &&b) {
+      std::lock_guard lk(mtx);
+      if (b.size() == VRMV_SLOT_PAYLOAD_BYTES && pool.size() < 6) {
+        pool.push_back(std::move(b));
+      }
+    }
+
+    bool submit(const std::shared_ptr<::video::vr_game_mv_job_t> &job, const vrmv_desc_t &desc, std::vector<uint8_t> &&payload, float gain) {
+      {
+        std::lock_guard lk(mtx);
+        if (queue.size() >= 4) {
+          if (payload.size() == VRMV_SLOT_PAYLOAD_BYTES && pool.size() < 6) {
+            pool.push_back(std::move(payload));
+          }
+          return false;
+        }
+        queue.push_back(task_t {job, desc, std::move(payload), gain});
+      }
+      cv.notify_one();
+      return true;
+    }
+
+    void worker_main() {
+      platf::set_thread_name("palvr_mvenc");
+      for (;;) {
+        task_t t;
+        {
+          std::unique_lock lk(mtx);
+          cv.wait(lk, [this]() {
+            return stop || !queue.empty();
+          });
+          if (stop) {
+            break;
+          }
+          t = std::move(queue.front());
+          queue.pop_front();
+        }
+        const bool ok = vr::mv_codec::encode_rgba16f(t.desc, t.payload.data(), t.desc.payload_bytes, t.job->compressed, &planar_scratch, t.gain);
+        if (!ok) {
+          t.job->compressed.clear();
+        }
+        t.job->state.store(ok ? ::video::vr_game_mv_job_t::ready : ::video::vr_game_mv_job_t::failed, std::memory_order_release);
+        give_back(std::move(t.payload));
+      }
+    }
+  };
+
+  void display_palvr_t::attach_game_mv(::video::vr_frame_meta_t &meta, uint64_t engine_frame_seq, int64_t present_ticks, int64_t gpu_done_ticks) {
+    const int64_t freq = platf::qpc_frequency();
+    const bool active = vr::mv_bridge::is_active();
+    if (active) {
+      const int fps = client_frame_rate > 0 ? client_frame_rate : 90;
+      const int64_t vsync_ticks = freq > 0 ? freq / fps : 0;
+      std::array<vrmv_desc_t, VRMV_SLOTS> mv_descs {};
+      size_t mv_count = 0;
+      if (vr::mv_bridge::snapshot_latest(mv_descs, mv_count, nullptr, nullptr)) {
+        vrmv_writer_block_t wb {};
+        vr::mv_bridge::read_writer_block(wb, nullptr);
+        // 時間窗的錨點用 gpu_done。present 太早，會把已經做完的那筆判成 too_new。
+        const int64_t anchor = gpu_done_ticks != 0 ? gpu_done_ticks : present_ticks;
+        const auto matched = vr::mv_pair::match_mv_direct(
+          mv_descs.data(),
+          mv_count,
+          engine_frame_seq,
+          anchor,
+          last_matched_mv_frame_id_,
+          vsync_ticks,
+          freq,
+          wb.pending_mv_frame_id,
+          wb.pending_gpu_done_qpc
+        );
+        if (!mv_stats_) {
+          mv_stats_ = std::make_shared<palvr_mv_stats_t>();
+        }
+        auto &st = *mv_stats_;
+        ++st.total;
+        const auto &result = matched.result;
+        switch (matched.route) {
+          case vr::mv_pair::pair_route_e::seq_hit:
+            ++st.seq_hit;
+            break;
+          case vr::mv_pair::pair_route_e::seq_pending:
+            ++st.seq_pending;
+            break;
+          case vr::mv_pair::pair_route_e::seq_miss:
+            ++st.seq_miss;
+            break;
+          case vr::mv_pair::pair_route_e::time_fallback:
+            ++st.time_fallback;
+            break;
+          case vr::mv_pair::pair_route_e::seq_other:
+            break;
+        }
+        if (result.hit) {
+          if (!mv_encoder_) {
+            mv_encoder_ = std::make_shared<palvr_mv_encoder_t>();
+          }
+          auto &enc = *mv_encoder_;
+          std::vector<uint8_t> buf = enc.take_buffer();
+          if (!vr::mv_bridge::copy_payload(result.matched, buf.data(), buf.size())) {
+            ++st.torn;
+            enc.give_back(std::move(buf));
+          } else {
+            last_matched_mv_frame_id_ = result.matched.mv_frame_id;
+            uint8_t codec_flags = ((result.matched.flags & VRMV_F_HAS_DEPTH) != 0) ? vr::mv_codec::k_flag_has_depth : 0u;
+            if ((result.matched.flags & VRMV_F_RESET) != 0) {
+              codec_flags |= vr::mv_codec::k_flag_reset;
+            }
+            if (freq > 0) {
+              const int64_t ticks = present_ticks - mv_last_encoded_present_;
+              if (mv_last_encoded_present_ != 0 && ticks > 0 && ticks < freq / 5) {
+                mv_stream_period_ = mv_stream_period_ > 0.0 ? (mv_stream_period_ * 7.0 + static_cast<double>(ticks)) / 8.0 : static_cast<double>(ticks);
+              }
+              const uint64_t did = result.matched.mv_frame_id - mv_last_gain_frame_id_;
+              const int64_t gticks = result.matched.game_present_qpc - mv_last_gain_present_;
+              if (mv_last_gain_frame_id_ != 0 && did >= 1 && did <= 8 && gticks > 0 && gticks < freq / 4) {
+                const double per = static_cast<double>(gticks) / static_cast<double>(did);
+                mv_game_period_ = mv_game_period_ > 0.0 ? (mv_game_period_ * 7.0 + per) / 8.0 : per;
+              }
+              mv_last_gain_frame_id_ = result.matched.mv_frame_id;
+              mv_last_gain_present_ = result.matched.game_present_qpc;
+            }
+            float mv_gain = 1.0f;
+            if (mv_stream_period_ > 0.0 && mv_game_period_ > 0.0) {
+              mv_gain = static_cast<float>(std::clamp(mv_stream_period_ / mv_game_period_, 0.1, 4.0));
+            }
+            auto job = std::make_shared<::video::vr_game_mv_job_t>();
+            if (!enc.submit(job, result.matched, std::move(buf), mv_gain)) {
+              ++st.enc_busy;
+            } else {
+              meta.game_mv = job;
+              meta.game_mv_meta.mv_frame_id = result.matched.mv_frame_id;
+              meta.game_mv_meta.game_present_qpc = result.matched.game_present_qpc;
+              uint16_t tx_w = 0;
+              uint16_t tx_h = 0;
+              vr::mv_codec::output_grid_dims(result.matched, tx_w, tx_h);
+              meta.game_mv_meta.grid_w = tx_w;
+              meta.game_mv_meta.grid_h = tx_h;
+              meta.game_mv_meta.k_step = 1;
+              meta.game_mv_meta.gain_q10 = static_cast<uint16_t>(std::clamp(std::lround(mv_gain * 1024.0f), 1L, 65535L));
+              meta.game_mv_meta.flags = codec_flags;
+              meta.game_mv_meta.desc_flags = result.matched.flags;
+              ++st.hits;
+            }
+          }
+        } else {
+          switch (result.miss_reason) {
+            case vr::mv_pair::miss_reason_e::no_data:
+              if (matched.route != vr::mv_pair::pair_route_e::seq_miss) {
+                ++st.no_data;
+              }
+              break;
+            case vr::mv_pair::miss_reason_e::too_old:
+              ++st.too_old;
+              break;
+            case vr::mv_pair::miss_reason_e::too_new:
+              ++st.too_new;
+              break;
+            case vr::mv_pair::miss_reason_e::missing_eye:
+              ++st.eye_inc;
+              break;
+            case vr::mv_pair::miss_reason_e::already_used:
+              ++st.used;
+              meta.game_mv_meta.repeat_marker = true;
+              if (mv_stream_period_ > 0.0 && mv_game_period_ > 0.0) {
+                const float mv_gain = static_cast<float>(std::clamp(mv_stream_period_ / mv_game_period_, 0.1, 4.0));
+                meta.game_mv_meta.gain_q10 = static_cast<uint16_t>(std::clamp(std::lround(mv_gain * 1024.0f), 1L, 65535L));
+              }
+              break;
+            case vr::mv_pair::miss_reason_e::torn:
+              ++st.torn;
+              break;
+            case vr::mv_pair::miss_reason_e::pending:
+              // 序號路徑的 pending 已經記在 seqPending。pend 只算時間窗自己的 pending。
+              if (matched.route != vr::mv_pair::pair_route_e::seq_pending) {
+                ++st.pend;
+              }
+              break;
+            default:
+              break;
+          }
+        }
+      }
+    }
+
+    mv_last_encoded_present_ = present_ticks;
+    const int64_t now = platf::qpc_counter();
+    if (mv_last_log_qpc_ == 0) {
+      mv_last_log_qpc_ = now;
+    }
+    if (mv_stats_ && freq > 0 && now - mv_last_log_qpc_ >= freq * 10 && (mv_stats_->total > 0 || active)) {
+      vrmv_writer_block_t wb {};
+      uint64_t mv_gen = 0;
+      vr::mv_bridge::read_writer_block(wb, &mv_gen);
+      const auto &st = *mv_stats_;
+      BOOST_LOG(info) << "[VIPLE-VR-MV] 10s: gen="sv << mv_gen
+                      << " hit="sv << st.hits << '/' << st.total
+                      << " seqHit="sv << st.seq_hit
+                      << " seqPending="sv << st.seq_pending
+                      << " seqMiss="sv << st.seq_miss
+                      << " timeFallback="sv << st.time_fallback
+                      << " used="sv << st.used
+                      << " pend="sv << st.pend
+                      << " eyeInc="sv << st.eye_inc
+                      << " noData="sv << st.no_data
+                      << " tooOld="sv << st.too_old
+                      << " tooNew="sv << st.too_new
+                      << " torn="sv << st.torn
+                      << " encBusy="sv << st.enc_busy;
+      mv_stats_->reset();
+      mv_last_log_qpc_ = now;
+    }
+  }
+
   capture_e display_palvr_t::push_black(const push_captured_image_cb_t &push_captured_image_cb, const pull_free_image_cb_t &pull_free_image_cb) {
     std::shared_ptr<platf::img_t> img;
     if (!pull_free_image_cb(img)) {
@@ -205,6 +948,9 @@ namespace platf::dxgi {
       HANDLE frame_evt = nullptr;
       uint64_t last_signaled = 0;
       bool open = false;
+      bool scale = false;
+      UINT tex_w = 0;
+      UINT tex_h = 0;
     } ring;
 
     const int budget_ms = std::clamp(config::vr.capture_late_max_ms, 20, 250);
@@ -212,6 +958,17 @@ namespace platf::dxgi {
     const int64_t keepalive_ticks = qpf > 0 ? qpf / 10 : 0;
     uint32_t last_open_hr = 0;
     bool open_hr_logged = false;
+    palvr_scale_pipe_t scale_pipe;
+    uint64_t scale_logged_gen = 0;
+    bool scale_readback_done = false;  // 第一張縮放才讀回 4 個像素
+    uint64_t scaled_window = 0;
+    uint64_t paced_window = 0;  // 這 10 秒因送出上限丟掉、沒進編碼的張數
+    auto scale_log_at = std::chrono::steady_clock::now();
+    // 額度只在這條擷取迴圈。開場給一張；之後才依影像時間累積，停頓最多留兩張。
+    int64_t pace_credit = 0;
+    int64_t pace_last_ns = 0;
+    int pace_applied_fps = 0;
+    int pace_applied_div = 0;
 
     auto keepalive = [&]() -> capture_e {
       const int64_t now = platf::qpc_counter();
@@ -275,6 +1032,19 @@ namespace platf::dxgi {
     };
 
     while (true) {
+      {
+        const auto now = std::chrono::steady_clock::now();
+        if (now - scale_log_at >= 10s) {
+          // ring 開著就印：scaled 是這段縮放複製的張數（尺寸相同為 0），paced 是送出上限丟掉的張數。
+          // 還沒接到畫面時不印。純條碼探針不走這條迴圈。
+          if (ring.open || scaled_window != 0 || paced_window != 0) {
+            BOOST_LOG(info) << "[VIPLE-PALVR] 10s: scaled="sv << scaled_window << " paced="sv << paced_window;
+          }
+          scaled_window = 0;
+          paced_window = 0;
+          scale_log_at = now;
+        }
+      }
       if (device && device->GetDeviceRemovedReason() != S_OK) {
         BOOST_LOG(error) << "[VIPLE-PALVR] capture device removed; reinit"sv;
         return capture_e::reinit;
@@ -300,10 +1070,6 @@ namespace platf::dxgi {
         adapter->GetDesc(&adesc);
         if (src.luid_low != adesc.AdapterLuid.LowPart || src.luid_high != adesc.AdapterLuid.HighPart) {
           BOOST_LOG(warning) << "[VIPLE-PALVR] frame source gen="sv << src.generation << " is on a different adapter; reinit"sv;
-          return capture_e::reinit;
-        }
-        if (src.width != static_cast<uint32_t>(width) || src.height != static_cast<uint32_t>(height)) {
-          BOOST_LOG(warning) << "[VIPLE-PALVR] ring "sv << src.width << 'x' << src.height << " != display "sv << width << 'x' << height << "; reinit"sv;
           return capture_e::reinit;
         }
         std::string err;
@@ -332,10 +1098,16 @@ namespace platf::dxgi {
         if (err.empty() && ring.tex[0]) {
           D3D11_TEXTURE2D_DESC d {};
           ring.tex[0]->GetDesc(&d);
-          if (d.Width != static_cast<UINT>(width) || d.Height != static_cast<UINT>(height) || d.Format != DXGI_FORMAT_B8G8R8A8_UNORM) {
+          if (d.Format != DXGI_FORMAT_B8G8R8A8_UNORM) {
             BOOST_LOG(warning) << "[VIPLE-PALVR] ring "sv << d.Width << 'x' << d.Height << " fmt="sv << static_cast<uint32_t>(d.Format)
                                << " != display "sv << width << 'x' << height << "; reinit"sv;
             return capture_e::reinit;
+          }
+          // 尺寸不同不重接。寬高以貼圖描述為準，下面才建縮放資源。
+          if (d.Width != static_cast<UINT>(width) || d.Height != static_cast<UINT>(height)) {
+            ring.scale = true;
+            ring.tex_w = d.Width;
+            ring.tex_h = d.Height;
           }
         }
         if (!err.empty()) {
@@ -354,6 +1126,16 @@ namespace platf::dxgi {
           Sleep(100);
           continue;
         }
+        if (ring.scale) {
+          if (scale_logged_gen != src.generation) {
+            BOOST_LOG(info) << "[VIPLE-PALVR] scaling ring "sv << ring.tex_w << 'x' << ring.tex_h << " -> display "sv << width << 'x' << height;
+            scale_logged_gen = src.generation;
+          }
+          if (!palvr_scale_prepare(device.get(), scale_pipe, ring.tex, src.generation, static_cast<UINT>(width), static_cast<UINT>(height), ring.tex_w, ring.tex_h)) {
+            ring = ring_t {};
+            return capture_e::reinit;
+          }
+        }
         ring.generation = src.generation;
         ring.frame_evt = static_cast<HANDLE>(src.evt_frame);
         ring.last_signaled = 0;
@@ -363,7 +1145,11 @@ namespace platf::dxgi {
         if (done != UINT64_MAX) {
           ring.last_signaled = done;
         }
-        BOOST_LOG(info) << "[VIPLE-PALVR] opened gen="sv << src.generation << " ring="sv << width << 'x' << height;
+        if (ring.scale) {
+          BOOST_LOG(info) << "[VIPLE-PALVR] opened gen="sv << src.generation << " ring="sv << ring.tex_w << 'x' << ring.tex_h;
+        } else {
+          BOOST_LOG(info) << "[VIPLE-PALVR] opened gen="sv << src.generation << " ring="sv << width << 'x' << height;
+        }
       }
 
       const DWORD w = ring.frame_evt ? WaitForSingleObject(ring.frame_evt, 100) : WAIT_TIMEOUT;
@@ -445,20 +1231,62 @@ namespace platf::dxgi {
       }
 
       const auto frame_ts = frame_timestamp_from_qpc(desc.present_ticks);
-      if (const int rate_div = ::video::vr_rate_pub_div.load(std::memory_order_relaxed); rate_div > 1 && client_frame_rate > 0) {
-        const int64_t last_sent_ns = ::video::vr_rate_pub_last_sent_ns.load(std::memory_order_relaxed);
-        const int64_t img_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(frame_ts.time_since_epoch()).count();
-        const int64_t cap_period_ns = 1000000000ll / client_frame_rate;
-        if (last_sent_ns != 0 && img_ns > 0 && img_ns - last_sent_ns < cap_period_ns * (2 * static_cast<int64_t>(rate_div) - 1) / 2) {
-          if (vr::palvr::barcode_period() > 0 && desc.tex_idx < PALVR_TEX_COUNT && ring.tex[desc.tex_idx]) {
-            vr::palvr::barcode_from_texture(device.get(), device_ctx.get(), ring.tex[desc.tex_idx].get(), desc);
+      // 沒有合成器：送出上限＝client 幀率／rate_div（全速時 div 當 1），半速不再另做一套時間門檻。
+      // 額度以張計。每張用影像時間差累積，停頓再久最多留 2 張；滿 1 張才複製並扣 1。
+      // 幀率或半速一切換，不足 1 張就補到 1，這張照送。時間倒退不累積、錨點不往回撥。
+      // client 幀率 <= 0（條碼自測、還沒有 client）不進這裡，維持每張都送。
+      // display_vr 會讀 vr_rate_pub_last_sent_ns、編碼執行緒也會寫；這裡決定送出時照樣更新。
+      {
+        const int live_fps = client_frame_rate_live.load(std::memory_order_relaxed);
+        const int pace_fps = live_fps > 0 ? live_fps : client_frame_rate;
+        if (pace_fps > 0) {
+          int rate_div = ::video::vr_rate_pub_div.load(std::memory_order_relaxed);
+          if (rate_div < 1) {
+            rate_div = 1;
           }
-          signal_consumed(desc.fence_value);
-          vr::palvr::note_consume(desc.fence_value, desc.frame_seq, 0, skipped, 0, 0);
-          if (const auto r = keepalive(); r != capture_e::timeout) {
-            return r;
+          const int64_t img_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(frame_ts.time_since_epoch()).count();
+          int64_t now_ns = img_ns;
+          if (now_ns <= 0) {
+            now_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
           }
-          continue;
+          const int64_t period_ns = 1000000000ll * static_cast<int64_t>(rate_div) / static_cast<int64_t>(pace_fps);
+          if (period_ns > 0) {
+            if (pace_last_ns <= 0) {
+              pace_credit = k_pace_unit;
+              pace_last_ns = now_ns;
+            } else if (now_ns > pace_last_ns) {
+              const int64_t elapsed = now_ns - pace_last_ns;
+              const double frames = static_cast<double>(elapsed) / static_cast<double>(period_ns);
+              const int64_t add = frames >= 2.0 ? k_pace_cap : static_cast<int64_t>(frames * static_cast<double>(k_pace_unit));
+              pace_credit = pace_credit > k_pace_cap - add ? k_pace_cap : pace_credit + add;
+              pace_last_ns = now_ns;
+            }
+            if (pace_fps != pace_applied_fps || rate_div != pace_applied_div) {
+              if (pace_credit < k_pace_unit) {
+                pace_credit = k_pace_unit;
+              }
+              pace_applied_fps = pace_fps;
+              pace_applied_div = rate_div;
+            }
+            if (pace_credit >= k_pace_unit) {
+              pace_credit -= k_pace_unit;
+              if (img_ns > 0) {
+                ::video::vr_rate_pub_last_sent_ns.store(img_ns, std::memory_order_relaxed);
+              }
+            } else {
+              // 尺寸不同不讀條碼。條碼要在來源貼圖上對像素，縮放後的顯示尺寸對不上格子。
+              if (!ring.scale && vr::palvr::barcode_period() > 0 && desc.tex_idx < PALVR_TEX_COUNT && ring.tex[desc.tex_idx]) {
+                vr::palvr::barcode_from_texture(device.get(), device_ctx.get(), ring.tex[desc.tex_idx].get(), desc);
+              }
+              signal_consumed(desc.fence_value);
+              vr::palvr::note_consume(desc.fence_value, desc.frame_seq, 0, skipped, 0, 0);
+              ++paced_window;
+              if (const auto r = keepalive(); r != capture_e::timeout) {
+                return r;
+              }
+              continue;
+            }
+          }
         }
       }
 
@@ -477,19 +1305,47 @@ namespace platf::dxgi {
         vr::palvr::note_consume(desc.fence_value, desc.frame_seq, 0, skipped, 0, 1);
         continue;
       }
+      bool did_scale = false;
       {
         texture_fence_helper fence_helper(device_ctx4.get(), img);
         if (!fence_helper.arm()) {
           signal_consumed(desc.fence_value);
           return capture_e::error;
         }
-        device_ctx->CopyResource(img->capture_texture.get(), ring.tex[desc.tex_idx].get());
-        if (vr::palvr::barcode_period() > 0) {
-          vr::palvr::barcode_from_texture(device.get(), device_ctx.get(), ring.tex[desc.tex_idx].get(), desc);
+        if (ring.scale) {
+          // 先把共享 ring 複製到本機貼圖，再拿那張取樣。Draw 返回時 context 已還原（中間貼圖不再綁 RTV）。
+          // 複製、Draw、Copy 到 capture 都在 fence_helper 裡面：離開 scope 才 Signal 擷取 fence，接著才 signal_consumed。
+          // 編碼端 GPU Wait 的就是這個值。共享貼圖的 shader 讀取若一直不結束，這個 Signal 也不會到。
+          if (!scale_pipe.src || !scale_pipe.src_srv) {
+            signal_consumed(desc.fence_value);
+            vr::palvr::note_consume(desc.fence_value, desc.frame_seq, 0, skipped, 0, 1);
+            return capture_e::reinit;
+          }
+          device_ctx->CopyResource(scale_pipe.src.get(), ring.tex[desc.tex_idx].get());
+          if (!palvr_scale_draw(device_ctx.get(), scale_pipe, scale_pipe.src_srv.get(), static_cast<UINT>(width), static_cast<UINT>(height))) {
+            signal_consumed(desc.fence_value);
+            vr::palvr::note_consume(desc.fence_value, desc.frame_seq, 0, skipped, 0, 1);
+            return capture_e::reinit;
+          }
+          device_ctx->CopyResource(img->capture_texture.get(), scale_pipe.mid.get());
+          did_scale = true;
+          ++scaled_window;
+        } else {
+          device_ctx->CopyResource(img->capture_texture.get(), ring.tex[desc.tex_idx].get());
+          if (vr::palvr::barcode_period() > 0) {
+            vr::palvr::barcode_from_texture(device.get(), device_ctx.get(), ring.tex[desc.tex_idx].get(), desc);
+          }
         }
       }
       signal_consumed(desc.fence_value);
       vr::palvr::note_consume(desc.fence_value, desc.frame_seq, 1, skipped, 0, 0);
+      // 擷取 fence 已經排進同一個 context。這裡 Map 會等那張 Draw 結束；結束了編碼端的 Wait 才等得到。
+      // 只印一次。src 是共享 ring 的複本，mid 是拉到顯示尺寸之後的結果。
+      if (did_scale && !scale_readback_done) {
+        scale_readback_done = true;
+        palvr_log_scale_readback(device.get(), device_ctx.get(), scale_pipe.src.get(), ring.tex_w, ring.tex_h, "src");
+        palvr_log_scale_readback(device.get(), device_ctx.get(), scale_pipe.mid.get(), static_cast<UINT>(width), static_cast<UINT>(height), "mid");
+      }
       img->blank = false;
 
       ::video::vr_frame_meta_t meta {};
@@ -507,6 +1363,8 @@ namespace platf::dxgi {
       meta.space_epoch = static_cast<uint16_t>(desc.space_epoch);
       meta.frame_id = desc.frame_seq;
       meta.present_qpc = desc.present_ticks;
+      meta.engine_frame_seq = desc.engine_frame_seq;
+      attach_game_mv(meta, desc.engine_frame_seq, desc.present_ticks, desc.gpu_done_ticks);
       img_base->vr = meta;
       img_base->frame_timestamp = frame_ts;
       last_push_qpc_ = platf::qpc_counter();

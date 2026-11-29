@@ -41,6 +41,20 @@ namespace vr::mv_pair {
     miss_reason_e miss_reason = miss_reason_e::no_data;  ///< 未命中時的原因碼
   };
 
+  /// §PALVR-DIRECT 第 2 期：直接提交這張畫面走了哪一種配對。SteamVR 仍只呼叫 match_mv_frame，不看這個。
+  enum class pair_route_e : uint8_t {
+    seq_hit = 1,  ///< reserved1[0] 等於這一幀的 engine_frame_seq
+    seq_pending = 2,  ///< 序號對的那筆還沒發布；不可拿較舊的一筆頂替
+    seq_miss = 3,  ///< 環裡已有更新的序號，要的那筆已被覆寫
+    time_fallback = 4,  ///< 畫面或 MV 沒有序號，走原本的時間窗
+    seq_other = 5,  ///< 序號對上了，但是 already_used 或少一眼
+  };
+
+  struct direct_match_t {
+    pair_result_t result {};
+    pair_route_e route = pair_route_e::time_fallback;
+  };
+
   /**
    * @brief 計算兩張編碼幀之間跨越的遊戲渲染幀數 K_step = clamp(M_cur - M_prev, 1, 4)（設計 §3.3 第 3 點）。
    * @param cur_mv_frame_id 本次配對命中的 mv_frame_id (M_cur)
@@ -51,7 +65,9 @@ namespace vr::mv_pair {
   /**
    * @brief 驗證本地複製出來的 vrmv_desc_t 是否符合 ABI 規則 A（generation、grid、payload_bytes、旗標與有限浮點數）。
    */
-  bool validate_desc(const vrmv_desc_t &d, uint64_t expected_generation) noexcept;
+  /// abi_version 預設是 VRMV_ABI_VERSION_MIN：沒傳的呼叫端（含既有測試）仍把 VRMV_F_FRAME_SEQ 當無效旗標。
+  /// 協商到 2 以上才允許那個旗標。
+  bool validate_desc(const vrmv_desc_t &d, uint64_t expected_generation, uint32_t abi_version = VRMV_ABI_VERSION_MIN) noexcept;
 
   /**
    * @brief 從候選描述符本地副本陣列中，為 driver 的一筆視訊幀挑選配對的 MV 描述符（設計 §3.3 條件 1、2）。
@@ -81,6 +97,30 @@ namespace vr::mv_pair {
     int64_t pending_gpu_done_qpc = 0
   ) noexcept;
 
+  /**
+   * @brief §PALVR-DIRECT 第 2 期的配對。captureSource = 1 不呼叫這個，仍只用 match_mv_frame。
+   *
+   * 畫面的 engine_frame_seq 非 0，而且環裡有帶 VRMV_F_FRAME_SEQ 且 reserved1[0] 非 0 的描述符，
+   * 或 writer 有一筆尚未發布的 pending：只接受 reserved1[0] 等於畫面序號的那一筆（同序號取 mv_frame_id 最大）。
+   * 找不到、但最新一筆序號較小，或 pending 還沒進環：判 pending，不退回上一筆。
+   * 環裡已有更大的序號：要的那筆已被覆寫，判 seq_miss，也不拿較舊的。
+   * 任一邊沒有序號（畫面是 0，或沒有任何非 0 的 FRAME_SEQ，且沒有 pending）：原樣呼叫 match_mv_frame。
+   * 旗標有設但 reserved1[0] 為 0，視為沒有序號。
+   *
+   * @param anchor_qpc 時間窗退路的錨點。直接提交傳 gpu_done_ticks（present 太早，會把對的那筆判成 too_new）。
+   */
+  direct_match_t match_mv_direct(
+    const vrmv_desc_t *candidates,
+    size_t count,
+    uint64_t engine_frame_seq,
+    int64_t anchor_qpc,
+    uint64_t last_matched_mv_frame_id,
+    int64_t t_vsync_qpc,
+    int64_t qpc_frequency,
+    uint64_t pending_mv_frame_id = 0,
+    int64_t pending_gpu_done_qpc = 0
+  ) noexcept;
+
   // ── SHM Seqlock 讀寫純函式（供 vr_mv_bridge_win 與 unit_tests 共用）─────────
 
   /**
@@ -94,7 +134,8 @@ namespace vr::mv_pair {
     const vrmv_shm_t *shm,
     uint64_t expected_generation,
     vrmv_desc_t *out_descs,
-    size_t max_descs
+    size_t max_descs,
+    uint32_t abi_version = VRMV_ABI_VERSION_MIN
   ) noexcept;
 
   /**
@@ -122,7 +163,8 @@ namespace vr::mv_pair {
     uint64_t expected_generation,
     vrmv_desc_t &out_desc,
     void *dst_payload,
-    size_t dst_capacity
+    size_t dst_capacity,
+    uint32_t abi_version = VRMV_ABI_VERSION_MIN
   ) noexcept;
 
   /**

@@ -11,8 +11,14 @@
 namespace vr::mv_pair {
 
   namespace {
-    constexpr uint32_t k_allowed_flags =
-      VRMV_F_LEFT_VALID | VRMV_F_RIGHT_VALID | VRMV_F_HAS_DEPTH | VRMV_F_RESET | VRMV_F_DEPTH_INVERTED;
+    /// ABI 1 的允許旗標。ABI 2 才加上 VRMV_F_FRAME_SEQ；其他未知旗標兩個版本都拒絕。
+    uint32_t allowed_flags_for(uint32_t abi_version) noexcept {
+      uint32_t flags = VRMV_F_LEFT_VALID | VRMV_F_RIGHT_VALID | VRMV_F_HAS_DEPTH | VRMV_F_RESET | VRMV_F_DEPTH_INVERTED;
+      if (abi_version >= 2u) {
+        flags |= VRMV_F_FRAME_SEQ;
+      }
+      return flags;
+    }
 
   }  // namespace
 
@@ -46,7 +52,7 @@ namespace vr::mv_pair {
     return static_cast<uint8_t>(std::clamp<uint64_t>(diff, 1, 4));
   }
 
-  bool validate_desc(const vrmv_desc_t &d, uint64_t expected_generation) noexcept {
+  bool validate_desc(const vrmv_desc_t &d, uint64_t expected_generation, uint32_t abi_version) noexcept {
     if (expected_generation == 0 || d.generation != expected_generation) {
       return false;
     }
@@ -67,7 +73,7 @@ namespace vr::mv_pair {
     if (d.payload_bytes != expected_bytes || d.payload_bytes > VRMV_SLOT_PAYLOAD_BYTES) {
       return false;
     }
-    if ((d.flags & ~k_allowed_flags) != 0) {
+    if ((d.flags & ~allowed_flags_for(abi_version)) != 0) {
       return false;
     }
     if (d.mv_units != VRMV_UNITS_MVTEX_PIXELS && d.mv_units != VRMV_UNITS_EYE_UV) {
@@ -163,11 +169,104 @@ namespace vr::mv_pair {
     return res;
   }
 
+  direct_match_t match_mv_direct(
+    const vrmv_desc_t *candidates,
+    size_t count,
+    uint64_t engine_frame_seq,
+    int64_t anchor_qpc,
+    uint64_t last_matched_mv_frame_id,
+    int64_t t_vsync_qpc,
+    int64_t qpc_frequency,
+    uint64_t pending_mv_frame_id,
+    int64_t pending_gpu_done_qpc
+  ) noexcept {
+    direct_match_t out;
+    uint64_t newest_flagged = 0;
+    bool any_flagged = false;
+    uint64_t newest_published = 0;
+    if (candidates && count > 0) {
+      for (size_t i = 0; i < count; ++i) {
+        const vrmv_desc_t &c = candidates[i];
+        if (c.mv_frame_id > newest_published) {
+          newest_published = c.mv_frame_id;
+        }
+        // 旗標有設但 reserved1[0] 是 0：這一筆沒有序號，不能拿來擋時間窗。
+        if ((c.flags & VRMV_F_FRAME_SEQ) != 0 && c.reserved1[0] != 0) {
+          any_flagged = true;
+          if (c.reserved1[0] > newest_flagged) {
+            newest_flagged = c.reserved1[0];
+          }
+        }
+      }
+    }
+    // writer 區塊沒有 engine_frame_seq。pending 比環裡最新的 mv_frame_id 新，才代表有一筆還沒發布。
+    const bool pending_inflight = pending_mv_frame_id != 0 && pending_gpu_done_qpc > 0 && pending_mv_frame_id > newest_published;
+    if (engine_frame_seq == 0 || (!any_flagged && !pending_inflight)) {
+      out.route = pair_route_e::time_fallback;
+      out.result = match_mv_frame(
+        candidates,
+        count,
+        anchor_qpc,
+        last_matched_mv_frame_id,
+        t_vsync_qpc,
+        qpc_frequency,
+        pending_mv_frame_id,
+        pending_gpu_done_qpc
+      );
+      return out;
+    }
+
+    const vrmv_desc_t *best = nullptr;
+    size_t best_i = 0;
+    if (candidates) {
+      for (size_t i = 0; i < count; ++i) {
+        const vrmv_desc_t &c = candidates[i];
+        if ((c.flags & VRMV_F_FRAME_SEQ) == 0 || c.reserved1[0] != engine_frame_seq) {
+          continue;
+        }
+        if (!best || c.mv_frame_id > best->mv_frame_id) {
+          best = &c;
+          best_i = i;
+        }
+      }
+    }
+    if (best) {
+      if (best->mv_frame_id <= last_matched_mv_frame_id) {
+        out.route = pair_route_e::seq_other;
+        out.result.miss_reason = miss_reason_e::already_used;
+        return out;
+      }
+      if ((best->flags & VRMV_F_BOTH_EYES) != VRMV_F_BOTH_EYES) {
+        out.route = pair_route_e::seq_other;
+        out.result.miss_reason = miss_reason_e::missing_eye;
+        return out;
+      }
+      out.route = pair_route_e::seq_hit;
+      out.result.hit = true;
+      out.result.index = best_i;
+      out.result.matched = *best;
+      out.result.delta_qpc = anchor_qpc - best->game_present_qpc;
+      out.result.miss_reason = miss_reason_e::none;
+      out.result.k_step = compute_k_step(best->mv_frame_id, last_matched_mv_frame_id);
+      return out;
+    }
+    // 環裡已經有更大的序號：要的那筆被覆寫了。更新的 pending 也不會是這一幀。
+    if (newest_flagged > engine_frame_seq) {
+      out.route = pair_route_e::seq_miss;
+      out.result.miss_reason = miss_reason_e::no_data;
+      return out;
+    }
+    out.route = pair_route_e::seq_pending;
+    out.result.miss_reason = miss_reason_e::pending;
+    return out;
+  }
+
   size_t shm_snapshot_descs(
     const vrmv_shm_t *shm,
     uint64_t expected_generation,
     vrmv_desc_t *out_descs,
-    size_t max_descs
+    size_t max_descs,
+    uint32_t abi_version
   ) noexcept {
     if (!shm || !out_descs || max_descs == 0 || expected_generation == 0) {
       return 0;
@@ -189,7 +288,7 @@ namespace vr::mv_pair {
       if ((local.mv_frame_id % VRMV_SLOTS) != i) {
         continue;
       }
-      if (!validate_desc(local, expected_generation)) {
+      if (!validate_desc(local, expected_generation, abi_version)) {
         continue;
       }
       out_descs[count++] = local;
@@ -230,7 +329,8 @@ namespace vr::mv_pair {
     uint64_t expected_generation,
     vrmv_desc_t &out_desc,
     void *dst_payload,
-    size_t dst_capacity
+    size_t dst_capacity,
+    uint32_t abi_version
   ) noexcept {
     if (!shm || !dst_payload || slot_idx >= VRMV_SLOTS || expected_generation == 0) {
       return false;
@@ -246,7 +346,7 @@ namespace vr::mv_pair {
     if (local.seq != s1 || (local.mv_frame_id % VRMV_SLOTS) != slot_idx) {
       return false;
     }
-    if (!validate_desc(local, expected_generation) || dst_capacity < local.payload_bytes) {
+    if (!validate_desc(local, expected_generation, abi_version) || dst_capacity < local.payload_bytes) {
       return false;
     }
     const auto *base = reinterpret_cast<const uint8_t *>(shm);

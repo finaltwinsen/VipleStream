@@ -29,6 +29,7 @@
   #include "vr_ipc_abi.h"
 #endif
 #ifdef _WIN32
+  #include "src/platform/windows/palvr_bridge_win.h"
   #include "src/platform/windows/vr_mv_bridge_win.h"
 #endif
 
@@ -432,6 +433,79 @@ namespace vr::orchestrator {
     }
 #endif
 
+#if defined(_WIN32) && VIPLE_VR_BRIDGE_HAS_ABI
+    /// §PALVR-DIRECT：捷徑帶 direct 的這一場。不部署 driver、不開 SteamVR、不等 HMD。
+    /// 遊戲仍走 launch_vr_app（含捷徑參數與啟動後指令）。收場時只關被注入的那支，跟 SteamVR 場次同一條 log。
+    void run_direct_session(const job_t &job) {
+      BOOST_LOG(info) << "[VIPLE-PALVR] orchestrator direct: skip steamvr";
+      if (!::vr::palvr::start()) {
+        BOOST_LOG(warning) << "[VIPLE-PALVR] orchestrator direct: palvr bridge did not start";
+      }
+      ::vr::mv_bridge::start();
+
+      std::string launch_hook_cmd;
+      steady::time_point launch_hook_at {};
+      std::string launch_hook_exe;
+      int launch_hook_delay_s = 0;
+      bool launch_hook_ran = false;
+      uint32_t hooked_scene_pid = 0;
+      set_state(state_e::launch_app);
+      auto t0 = steady::now();
+      if (stop_requested()) {
+        return;
+      }
+      if (!job.app.vr_class && !job.app.vr_launch_url.empty()) {
+        const bool ok = platform::launch_vr_app(job.app.vr_launch_url, job.app.steam_app_id, job.app.vr_launch_args);
+        step("launch-app", ok, ok ? ""s : "open_url"s, t0);
+        if (ok && !job.app.steam_app_id.empty()) {
+          for (auto &h : shortcuts::parse_hooks(config::vr.launch_hooks, [](const std::string &) {})) {
+            if (h.app_id == job.app.steam_app_id) {
+              if (h.wait_exe.empty()) {
+                BOOST_LOG(info) << "[VIPLE-VR-LAUNCH-HOOK] app=" << h.app_id << " scheduled in " << h.delay_s << " s";
+              } else {
+                BOOST_LOG(info) << "[VIPLE-VR-LAUNCH-HOOK] app=" << h.app_id << " waiting for " << h.wait_exe << " (+" << h.delay_s << " s)";
+              }
+              launch_hook_cmd = std::move(h.command);
+              launch_hook_exe = std::move(h.wait_exe);
+              launch_hook_delay_s = h.delay_s;
+              launch_hook_at = steady::now() + std::chrono::seconds {h.delay_s};
+              break;
+            }
+          }
+        }
+      }
+
+      set_state(state_e::active);
+      while (!stop_requested()) {
+        {
+          std::unique_lock lk(g_mtx);
+          g_cv.wait_for(lk, 200ms);
+        }
+        if (!launch_hook_cmd.empty() && !launch_hook_exe.empty() && platform::process_running(launch_hook_exe)) {
+          BOOST_LOG(info) << "[VIPLE-VR-LAUNCH-HOOK] app=" << job.app.steam_app_id << ' ' << launch_hook_exe << " is running";
+          launch_hook_exe.clear();
+          launch_hook_at = steady::now() + std::chrono::seconds {launch_hook_delay_s};
+        }
+        if (!launch_hook_cmd.empty() && launch_hook_exe.empty() && steady::now() >= launch_hook_at) {
+          const bool hook_ok = platform::run_launch_hook(launch_hook_cmd);
+          BOOST_LOG(info) << "[VIPLE-VR-LAUNCH-HOOK] app=" << job.app.steam_app_id << " run " << (hook_ok ? "ok" : "failed");
+          launch_hook_cmd.clear();
+          launch_hook_ran = hook_ok;
+        }
+        // palvr 握手的 PID 就是這一場啟動的遊戲（遊戲端元件由遊戲目錄的代理 DLL 載入，不一定有 hook）。
+        // 記下最後一個非 0 的值；還沒連上就不關。
+        (void) launch_hook_ran;
+        if (const uint32_t pid = ::vr::palvr::client_pid(); pid != 0) {
+          hooked_scene_pid = pid;
+        }
+      }
+      if (hooked_scene_pid != 0) {
+        const bool killed = platform::terminate_pid(hooked_scene_pid);
+        BOOST_LOG(info) << "[VIPLE-PALVR] orchestrator direct: session ending, closing game pid=" << hooked_scene_pid << (killed ? " ok" : " failed");
+      }
+    }
+#endif
+
     /// §D.2 的狀態機（在編排執行緒上同步跑到 ACTIVE 結束或失敗）
     /// 目前這個 SteamVR 行程裡，手把裝置是以哪一種型別新增的（vripc_session_config_t.controller_profile）。
     /// 換一種要重啟 SteamVR（裝置型別在新增之後不能改），所以併進 K20 的「參數不同」判斷。
@@ -442,6 +516,13 @@ namespace vr::orchestrator {
       fail(VIPLE_VR_STATE_CODE_IPC_UNAVAILABLE, "no IPC ABI on this architecture");
       return;
 #else
+#ifdef _WIN32
+      // 跟 rtsp.cpp 同一個判斷：pcvr、不是網路測試、捷徑有 direct。沒有就整段維持原流程。
+      if (job.neg.pcvr && !job.neg.bench && !job.app.steam_app_id.empty() && shortcuts::direct_for(config::vr.shortcuts, job.app.steam_app_id)) {
+        run_direct_session(job);
+        return;
+      }
+#endif
       const auto &neg = job.neg;
       auto t0 = steady::now();
 
@@ -919,7 +1000,7 @@ namespace vr::orchestrator {
       // 下一次啟動開不起來。收場前先把它結束（原生 VR 遊戲不動，照舊留著給斷線後接回）。
       if (hooked_scene_pid != 0) {
         const bool killed = platform::terminate_pid(hooked_scene_pid);
-        BOOST_LOG(info) << "[VIPLE-VR-LAUNCH-HOOK] session ending: closing injected game pid=" << hooked_scene_pid << (killed ? " ok" : " failed");
+        BOOST_LOG(info) << "[VIPLE-PALVR] orchestrator direct: session ending, closing game pid=" << hooked_scene_pid << (killed ? " ok" : " failed");
       }
 #endif
     }

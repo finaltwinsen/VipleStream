@@ -4,9 +4,13 @@
  */
 #include "../tests_common.h"
 
+#include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <thread>
+#include <vector>
+
+#include <src/vr/palvr_barcode.h>
 
 #if defined(_M_X64) || defined(__x86_64__)
 
@@ -187,6 +191,88 @@ TEST(PalvrAbi, PoseAndFrameSeqlockDoNotMixFields) {
   EXPECT_EQ(frame_bad, 0u);
   EXPECT_GT(pose_ok, 0u);
   EXPECT_GT(frame_ok, 0u);
+}
+
+TEST(PalvrBarcode, BarcodeQuatRoundTrip) {
+  const double yaw = 0.5 * 3.14159265358979323846 / 180.0;
+  const float rot[4] = {
+    0.0f,
+    static_cast<float>(std::sin(yaw * 0.5)),
+    0.0f,
+    static_cast<float>(std::cos(yaw * 0.5)),
+  };
+  int16_t expect[4] = {};
+  palvr::barcode::quantize_quat(rot, expect);
+
+  constexpr int eye = 64;
+  constexpr int pitch = eye * 4;
+  std::vector<uint8_t> left(static_cast<size_t>(pitch) * eye);
+  std::vector<uint8_t> right(left.size());
+  palvr::barcode::fill_eye(left.data(), pitch, eye, eye, 0, 0x12345678u, 42u, rot);
+  palvr::barcode::fill_eye(right.data(), pitch, eye, eye, 1, 0x12345678u, 42u, rot);
+  const auto dl = palvr::barcode::decode_eye(left.data(), pitch);
+  const auto dr = palvr::barcode::decode_eye(right.data(), pitch);
+  EXPECT_TRUE(dl.ok);
+  EXPECT_TRUE(dr.ok);
+  EXPECT_TRUE(dl.quat_ok);
+  EXPECT_TRUE(dr.quat_ok);
+  EXPECT_EQ(dl.eye, 0u);
+  EXPECT_EQ(dr.eye, 1u);
+  EXPECT_EQ(dl.frame_lo, 0x12345678u);
+  EXPECT_EQ(dr.frame_lo, 0x12345678u);
+  EXPECT_EQ(dl.sample_id, 42u);
+  EXPECT_EQ(dr.sample_id, 42u);
+  EXPECT_TRUE(palvr::barcode::quat_quant_close(dl.quat, expect));
+  EXPECT_TRUE(palvr::barcode::quat_quant_close(dr.quat, expect));
+  for (int i = 0; i < 4; ++i) {
+    const int d = static_cast<int>(dl.quat[i]) - static_cast<int>(expect[i]);
+    EXPECT_LE(d, 1);
+    EXPECT_GE(d, -1);
+  }
+}
+
+TEST(PalvrBarcode, BarcodeCoreStillDecodesWithQuat) {
+  const float rot[4] = {0.1f, -0.2f, 0.3f, 0.9f};
+  uint8_t payload[palvr::barcode::k_payload_bytes] = {};
+  palvr::barcode::pack_payload(payload, 1, 99u, 7u, rot);
+  EXPECT_EQ(payload[0], palvr::barcode::k_magic);
+  EXPECT_EQ(payload[1], 1u);
+  uint8_t core = 0;
+  for (int i = 0; i < palvr::barcode::k_core_bytes - 1; ++i) {
+    core = static_cast<uint8_t>(core ^ payload[i]);
+  }
+  EXPECT_EQ(payload[palvr::barcode::k_core_bytes - 1], core);
+  const uint8_t saved = payload[11];
+  payload[11] = static_cast<uint8_t>(payload[11] ^ 0xFFu);
+  uint8_t core_after = 0;
+  for (int i = 0; i < palvr::barcode::k_core_bytes - 1; ++i) {
+    core_after = static_cast<uint8_t>(core_after ^ payload[i]);
+  }
+  EXPECT_EQ(payload[10], core_after);
+  payload[11] = saved;
+  uint8_t qx = 0;
+  for (int i = 0; i < palvr::barcode::k_quat_bytes; ++i) {
+    qx = static_cast<uint8_t>(qx ^ payload[palvr::barcode::k_core_bytes + i]);
+  }
+  EXPECT_EQ(payload[palvr::barcode::k_payload_bytes - 1], qx);
+  EXPECT_EQ(palvr::barcode::k_payload_bytes, 20);
+  EXPECT_EQ(palvr::barcode::k_rows, 10);
+  EXPECT_EQ(palvr::barcode::k_grid_h, 22);
+
+  int16_t ident[4] = {};
+  palvr::barcode::quantize_quat(nullptr, ident);
+  EXPECT_EQ(ident[0], 0);
+  EXPECT_EQ(ident[1], 0);
+  EXPECT_EQ(ident[2], 0);
+  EXPECT_EQ(ident[3], 32767);
+}
+
+TEST(PalvrBarcode, BarcodeQuatToleranceOneStep) {
+  const int16_t a[4] = {0, 1, -2, 32767};
+  int16_t b[4] = {1, 0, -1, 32766};
+  EXPECT_TRUE(palvr::barcode::quat_quant_close(a, b));
+  b[0] = 2;
+  EXPECT_FALSE(palvr::barcode::quat_quant_close(a, b));
 }
 
 #else

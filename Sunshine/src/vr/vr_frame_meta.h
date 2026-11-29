@@ -80,6 +80,10 @@ namespace video {
     // 全 0 解開會變成單位四元數，client 會拿去重投影。
     // captureSource 0／1 不會設它，0x81／0x82 的位元組與沒有這個欄位時相同。
     bool pose_none = false;
+
+    // §PALVR-DIRECT 第 2 期：這一幀的 engine_frame_seq（與 vrmv_desc_t.reserved1[0] 同一個 Present 計數）。
+    // 描述符給 0 就是不知道。只加在尾端，captureSource 0／1 維持 0，不進 0x81。
+    uint64_t engine_frame_seq = 0;
   };
 
 }  // namespace video

@@ -7968,7 +7968,16 @@ namespace stream {
       // §VR-PADMODE：PCVR session 依 SteamVR 的場景程式自動切換 Xbox 手把模式
       if (session.vr && session.vr->negotiated().pcvr && config::vr.padmode) {
         ::vr::padmode::hooks_t h;
-        h.scene_pid = []() {
+        h.scene_pid = [
+#ifdef _WIN32
+          palvr_direct = (session.config.monitor.captureSource == 2)
+#endif
+        ]() -> uint32_t {
+#ifdef _WIN32
+          if (palvr_direct) {
+            return ::vr::palvr::client_pid();
+          }
+#endif
           return ::vr::bridge::status().scene_pid;
         };
         h.resolve = ::vr::padmode::resolve_pid;
@@ -8012,7 +8021,16 @@ namespace stream {
       }
       // §VR-FOCUS：遊戲視窗不在前景時 Unreal 遊戲會靜音（GRIP 實測），有些還會降速
       if (session.vr && session.vr->negotiated().pcvr) {
-        session.vr_focus = ::vr::scene_focus::start([]() {
+        session.vr_focus = ::vr::scene_focus::start([
+#ifdef _WIN32
+          palvr_direct = (session.config.monitor.captureSource == 2)
+#endif
+        ]() -> uint32_t {
+#ifdef _WIN32
+          if (palvr_direct) {
+            return ::vr::palvr::client_pid();
+          }
+#endif
           return ::vr::bridge::status().scene_pid;
         }, proc::proc.steam_game_pid_lister());
 #ifdef _WIN32

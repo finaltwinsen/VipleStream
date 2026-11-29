@@ -6,10 +6,11 @@
  *   - 單一連線 Named Pipe：`\\.\pipe\VipleStreamVRMV-<session_id>`。
  *   - 建立時 DACL 僅 SYSTEM（O:SY），主控台使用者登入後才加 logon SID ACE（不含 FILE_CREATE_PIPE_INSTANCE）。
  *   - 驗證：client PID 前後兩次一致、同 session、token 為同一主控台使用者且 Medium+ 非 AppContainer、
- *     且 PID 必須等於目前 `vr::bridge::status().scene_pid`（不符或為 0 → REJECT IDENTITY）。
+ *     且 PID 必須等於目前允許的遊戲行程（不符或為 0 → REJECT IDENTITY）。
+ *     非直接提交用 `vr::bridge::status().scene_pid`；直接提交（palvr 已武裝）用 palvr 握手成功的 PID。
  *   - 握手：建立不具名 section（`VRMV_SECTION_SIZE`、SD 僅 SY），寫妥 `vrmv_server_block_t`，
  *     以 `FILE_MAP_READ | FILE_MAP_WRITE` DuplicateHandle 進遊戲行程，送出 `WELCOME`。
- *   - 穩態：每 100 ms 更新 `server_heartbeat_qpc`；pipe 斷線、`scene_pid` 改變、或 VR session 結束時，
+ *   - 穩態：每 100 ms 更新 `server_heartbeat_qpc`；pipe 斷線、允許的遊戲 PID 改變、或 VR session 結束時，
  *     送出 `BYE`（若可送）、斷線、unmap、generation 作廢。
  */
 #pragma once

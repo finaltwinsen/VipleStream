@@ -365,6 +365,7 @@ namespace vr::palvr {
       uint64_t lost = 0;
       uint64_t invalid = 0;
       uint64_t timeout = 0;
+      uint64_t quat_mismatch = 0; /* 四元數對不上姿態環裡同一個 sample_id。與第 1 期的 mismatch 分開計 */
       uint64_t streak = 0;
       uint64_t last_seq = 0;
       uint32_t last_sample = 0;
@@ -404,6 +405,7 @@ namespace vr::palvr {
       void arm_session();
       void clear_session();
       bool session_armed() const;
+      uint32_t client_pid() const;
       adapter_luid_t encoder_adapter();
       source_t source();
       phase_e phase();
@@ -445,7 +447,9 @@ namespace vr::palvr {
       bool dup_one(HANDLE proc, HANDLE src, DWORD access, uint64_t &out);
       std::shared_ptr<gen_t> copy_gen();
       void release_staging();
-      void account_barcode(const palvr_frame_desc_t &desc, bool match, uint32_t sample);
+      void account_barcode(const palvr_frame_desc_t &desc, bool core_match, bool quat_ok, uint32_t sample);
+      /// 在姿態環裡找 sample_id，取 seq_no 最大的那一筆的 head_rot。找不到回 false。sample_id 0 一律 false。
+      bool pose_rot_for_sample(uint32_t sample_id, float out_rot[4]);
       /// 呼叫端要已持有 barcode_mu_。generation 比目前新才把這一輪統計歸零。較舊的幀回 false，不計入新的一輪。0 表示沒有場次。
       bool accept_barcode_gen_locked(uint64_t generation);
       /// 呼叫端要已持有 barcode_mu_。latest_pose 由呼叫端先讀好，避免與姿態鎖交叉。
@@ -488,6 +492,7 @@ namespace vr::palvr {
 
       std::atomic<bool> client_up_ {false};
       std::atomic<bool> session_armed_ {false};
+      std::atomic<uint32_t> published_pid_ {0}; /* 握手成功的 PID。drop 一進來就清，讀取端不必等 bridge 執行緒 */
       std::atomic<bool> capture_consumer_ {false};
       std::atomic<bool> verify_busy_ {false};
       std::atomic<uint32_t> bye_request_ {0};
@@ -553,6 +558,10 @@ namespace vr::palvr {
 
     bool bridge_t::session_armed() const {
       return session_armed_.load(std::memory_order_acquire);
+    }
+
+    uint32_t bridge_t::client_pid() const {
+      return published_pid_.load(std::memory_order_acquire);
     }
 
     void bridge_t::arm_session() {
@@ -1050,8 +1059,8 @@ namespace vr::palvr {
     }
 
     std::string bridge_t::barcode_line_locked(uint32_t latest_pose) const {
-      const int pass = (barcode_.streak >= 3000 && barcode_.mismatch == 0 && barcode_.lost == 0 && barcode_.invalid == 0 && barcode_.timeout == 0) ? 1 : 0;
-      return std::format("[VIPLE-PALVR] barcode gen={} frames={} mismatch={} lost={} invalid={} timeout={} streak={} lastSeq={} lastSample={} latestPose={} pass={}", barcode_.generation, barcode_.frames, barcode_.mismatch, barcode_.lost, barcode_.invalid, barcode_.timeout, barcode_.streak, barcode_.last_seq, barcode_.last_sample, latest_pose, pass);
+      const int pass = (barcode_.streak >= 3000 && barcode_.mismatch == 0 && barcode_.lost == 0 && barcode_.invalid == 0 && barcode_.timeout == 0 && barcode_.quat_mismatch == 0) ? 1 : 0;
+      return std::format("[VIPLE-PALVR] barcode gen={} frames={} mismatch={} lost={} invalid={} timeout={} quatMismatch={} streak={} lastSeq={} lastSample={} latestPose={} pass={}", barcode_.generation, barcode_.frames, barcode_.mismatch, barcode_.lost, barcode_.invalid, barcode_.timeout, barcode_.quat_mismatch, barcode_.streak, barcode_.last_seq, barcode_.last_sample, latest_pose, pass);
     }
 
     bool bridge_t::accept_barcode_gen_locked(uint64_t generation) {
@@ -1065,7 +1074,7 @@ namespace vr::palvr {
       return true;
     }
 
-    void bridge_t::account_barcode(const palvr_frame_desc_t &desc, bool match, uint32_t sample) {
+    void bridge_t::account_barcode(const palvr_frame_desc_t &desc, bool core_match, bool quat_ok, uint32_t sample) {
       const int period = barcode_period();
       if (period <= 0) {
         return;
@@ -1086,16 +1095,22 @@ namespace vr::palvr {
             barcode_.streak = 0;
           }
         } else if (barcode_.have_prev && desc.frame_seq <= barcode_.prev_seq) {
-          match = false;
+          core_match = false;
         }
-        if (match) {
+        // 第 1 期的 mismatch 只算眼別、frame_lo、sample。四元數另計，兩者任一失敗都把 streak 歸零。
+        if (core_match && quat_ok) {
           ++barcode_.streak;
         } else {
-          ++barcode_.mismatch;
           barcode_.streak = 0;
           if (!barcode_.logged_mismatch) {
             barcode_.logged_mismatch = true;
           }
+        }
+        if (!core_match) {
+          ++barcode_.mismatch;
+        }
+        if (!quat_ok) {
+          ++barcode_.quat_mismatch;
         }
         barcode_.have_prev = true;
         barcode_.prev_seq = desc.frame_seq;
@@ -1103,7 +1118,7 @@ namespace vr::palvr {
         barcode_.last_sample = sample;
         ++barcode_.frames;
         const bool periodic = (barcode_.frames % static_cast<uint64_t>(period)) == 0;
-        const bool first_bad = !match && barcode_.mismatch == 1;
+        const bool first_bad = (!core_match && barcode_.mismatch == 1) || (!quat_ok && barcode_.quat_mismatch == 1);
         if (periodic || first_bad) {
           line = barcode_line_locked(latest_pose);
         }
@@ -1113,6 +1128,39 @@ namespace vr::palvr {
       }
     }
 
+    bool bridge_t::pose_rot_for_sample(uint32_t sample_id, float out_rot[4]) {
+      if (sample_id == 0 || !out_rot) {
+        return false;
+      }
+      const auto g = copy_gen();
+      if (!g || !g->shm) {
+        return false;
+      }
+      bool found = false;
+      uint64_t best_seq = 0;
+      float best_rot[4] = {};
+      for (uint32_t i = 0; i < PALVR_POSE_SLOTS; ++i) {
+        const palvr_pose_slot_t *src = &g->shm->poses.slot[i];
+        palvr_pose_slot_t local {};
+        if (!palvr_seq_read(&src->seq, &local, src, sizeof local)) {
+          continue;
+        }
+        if (local.sample_id != sample_id) {
+          continue;
+        }
+        if (!found || local.seq_no >= best_seq) {
+          found = true;
+          best_seq = local.seq_no;
+          std::memcpy(best_rot, local.head_rot, sizeof best_rot);
+        }
+      }
+      if (!found) {
+        return false;
+      }
+      std::memcpy(out_rot, best_rot, sizeof best_rot);
+      return true;
+    }
+
     void bridge_t::barcode_from_texture(ID3D11Device *dev, ID3D11DeviceContext *ctx, ID3D11Texture2D *src, const palvr_frame_desc_t &desc) {
       if (barcode_period() <= 0 || !dev || !ctx || !src) {
         return;
@@ -1120,7 +1168,7 @@ namespace vr::palvr {
       // 0x81 會帶的 echo：對得上近期姿態才是 sample_id，否則是 0。條碼要比這個值，不是描述符原樣。
       const uint32_t echo = (desc.flags & PALVR_FRM_ECHO_MATCHED) != 0 ? desc.sample_id : 0u;
       if (desc.eye_w < static_cast<uint32_t>(::palvr::barcode::k_grid_w) || desc.eye_h < static_cast<uint32_t>(::palvr::barcode::k_grid_h)) {
-        account_barcode(desc, false, echo);
+        account_barcode(desc, false, true, echo);
         return;
       }
       ID3D11Texture2D *staging = nullptr;
@@ -1155,7 +1203,7 @@ namespace vr::palvr {
         }
       }
       if (create_failed || !staging) {
-        account_barcode(desc, false, echo);
+        account_barcode(desc, false, true, echo);
         return;
       }
       const UINT gw = static_cast<UINT>(::palvr::barcode::k_grid_w);
@@ -1166,6 +1214,7 @@ namespace vr::palvr {
       ctx->CopySubresourceRegion(staging, 0, 0, gh, 0, src, 0, &right);
       D3D11_MAPPED_SUBRESOURCE map {};
       bool match = false;
+      bool quat_ok = true; /* 讀不到貼圖時不當成四元數錯誤 */
       if (SUCCEEDED(ctx->Map(staging, 0, D3D11_MAP_READ, 0, &map)) && map.pData) {
         const auto *base = static_cast<const uint8_t *>(map.pData);
         const int pitch = static_cast<int>(map.RowPitch);
@@ -1176,9 +1225,20 @@ namespace vr::palvr {
         const uint32_t lo = static_cast<uint32_t>(desc.frame_seq);
         match = colors && dl.ok && dr.ok && dl.eye == 0 && dr.eye == 1 && dl.frame_lo == lo && dr.frame_lo == lo && dl.sample_id == echo && dr.sample_id == echo;
         ctx->Unmap(staging, 0);
+        // echo 0（POSE_NONE 或對不上近兩秒的姿態）不把四元數算成失敗，否則第一幀會把 pass 弄掉。
+        // 有 echo 時比的是姿態環裡同一個 sample_id，不是最新一筆。容許量化差 1。
+        if (echo != 0) {
+          float slot_rot[4] = {};
+          int16_t expect[4] = {};
+          const bool have = pose_rot_for_sample(echo, slot_rot);
+          if (have) {
+            ::palvr::barcode::quantize_quat(slot_rot, expect);
+          }
+          quat_ok = have && dl.quat_ok && dr.quat_ok && ::palvr::barcode::quat_quant_close(dl.quat, expect) && ::palvr::barcode::quat_quant_close(dr.quat, expect);
+        }
       }
       staging->Release();
-      account_barcode(desc, match, echo);
+      account_barcode(desc, match, quat_ok, echo);
     }
 
     bool bridge_t::wait_fence(ID3D11Fence *fence, uint64_t value, uint32_t total_ms, uint64_t &observed) {
@@ -1262,7 +1322,8 @@ namespace vr::palvr {
         if (synth_id_ == 0) {
           synth_id_ = 1;
         }
-        const double yaw = static_cast<double>(synth_id_) * 3.14159265358979323846 / 180.0;
+        // 第 2 期固定公式：繞 +Y 的 yaw = sample_id × 0.5°，其餘為 0。四元數是 (0, sin(yaw/2), 0, cos(yaw/2))。
+        const double yaw = static_cast<double>(synth_id_) * 0.5 * 3.14159265358979323846 / 180.0;
         const float s = static_cast<float>(std::sin(yaw * 0.5));
         const float c = static_cast<float>(std::cos(yaw * 0.5));
         palvr_pose_slot_t slot {};
@@ -1306,7 +1367,7 @@ namespace vr::palvr {
         remember_sample(synth_id_, now);
         if (!synth_logged_) {
           synth_logged_ = true;
-          BOOST_LOG(info) << "[VIPLE-PALVR] synthetic pose for barcode (no headset sample)"sv;
+          BOOST_LOG(info) << "[VIPLE-PALVR] synthetic pose for barcode (no headset sample) yawDeg=0.5*sample"sv;
         }
       }
     }
@@ -1571,6 +1632,8 @@ namespace vr::palvr {
     }
 
     void bridge_t::drop(const char *why) {
+      // 先清 PID，讀取端才不會在 client_up 已經是 false 之後還看到舊的行程。
+      published_pid_.store(0, std::memory_order_release);
       if (!conn_ && !client_up_.load(std::memory_order_acquire)) {
         return;
       }
@@ -1844,6 +1907,7 @@ namespace vr::palvr {
       conn_ = true;
       proc_ = std::move(proc);
       peer_pid_ = pid;
+      published_pid_.store(pid, std::memory_order_release);
       client_up_.store(true, std::memory_order_release);
       BOOST_LOG(info) << "[VIPLE-PALVR] handshake gen="sv << gen->generation << " pid="sv << pid << " eye="sv << hello.eye_w << "x"sv << hello.eye_h << " luid="sv << hello.adapter_luid_low << ":"sv << hello.adapter_luid_high;
 
@@ -2227,6 +2291,7 @@ namespace vr::palvr {
         verify.join();
       }
       client_up_.store(false, std::memory_order_release);
+      published_pid_.store(0, std::memory_order_release);
       {
         std::lock_guard pose(pose_mu_);
         std::lock_guard gen(gen_mu_);
@@ -2265,6 +2330,9 @@ namespace vr::palvr {
   }
   bool session_armed() {
     return instance().session_armed();
+  }
+  uint32_t client_pid() {
+    return instance().client_pid();
   }
   adapter_luid_t encoder_adapter() {
     return instance().encoder_adapter();

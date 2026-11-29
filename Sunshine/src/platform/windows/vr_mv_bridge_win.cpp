@@ -6,7 +6,8 @@
  *   1. Pipe 建立時 SDDL 為 `O:SYG:SYD:P(A;;GA;;;SY)S:(ML;;NWNR;;;ME)`，加 `FILE_FLAG_FIRST_PIPE_INSTANCE` 與
  *      `PIPE_REJECT_REMOTE_CLIENTS`；主控台使用者登入後才加入該使用者 logon SID 的 `0x0012019B` ACE（不含建立新實例權限）。
  *   2. `verify()` 以 `GetNamedPipeClientProcessId` 前後兩次比對、確認建立時間早於連線且行程仍存活、同 session、
- *      連線與行程 token 皆為同一主控台使用者（Medium+、非 AppContainer），且 PID 必須等於 `vr::bridge::status().scene_pid`。
+ *      連線與行程 token 皆為同一主控台使用者（Medium+、非 AppContainer）。非直接提交時 PID 必須等於
+ *      `vr::bridge::status().scene_pid`；直接提交場次改認 palvr bridge 握手成功的那個 PID。
  *   3. `handshake()` 建立不具名 section（`VRMV_SECTION_SIZE`、SD 僅 SY），寫妥 `vrmv_server_block_t`，
  *      以最小權限 `FILE_MAP_READ | FILE_MAP_WRITE` `DuplicateHandle` 進遊戲行程；`WELCOME` 完整送達才移交所有權，失敗則收回。
  *   4. Server 絕不等待遊戲端任何同步物件；讀取 SHM 一律經 `vr::mv_pair` 的 seqlock 複製至本地緩衝並驗證。
@@ -42,6 +43,7 @@
 #include "src/logging.h"
 #include "src/platform/common.h"
 #include "src/platform/windows/misc.h"
+#include "src/platform/windows/palvr_bridge_win.h"
 #include "src/platform/windows/vr_mv_bridge_win.h"
 #include "src/vr/vr_bridge.h"
 #include "src/vr/vr_mv_pair.h"
@@ -330,6 +332,7 @@ namespace vr::mv_bridge {
     // ── Generation 與連線結構 ───────────────────────────────────────────────
     struct gen_t {
       uint64_t generation = 0;
+      uint32_t abi_version = VRMV_ABI_VERSION_MIN; /* HELLO 協商到的版本。快照用它決定 FRAME_SEQ 能不能過 */
       handle_t section;
       vrmv_shm_t *shm = nullptr;
       std::atomic<bool> alive {true};
@@ -348,7 +351,7 @@ namespace vr::mv_bridge {
       FILETIME created {};
       uint32_t plugin_version_packed = 0;
       uint32_t upscaler_kind = 0;
-      uint32_t abi = VRMV_ABI_VERSION_MIN;  // HELLO 協商到的版本（VRMV_ABI_VERSION_MIN..VRMV_ABI_VERSION），WELCOME 與 server 區塊回填它
+      uint32_t abi_version = VRMV_ABI_VERSION_MIN;
       uint32_t out_seq = 0;
       uint32_t in_seq = 0;
       std::shared_ptr<gen_t> gen;
@@ -926,23 +929,34 @@ namespace vr::mv_bridge {
         }
       }
 
-      // 5. 檢查 client PID 必須等於目前的 scene_pid（scene_pid 為 0 或不符 → REJECT IDENTITY）
-      const uint32_t cur_scene_pid = vr::bridge::status().scene_pid;
-      r.scene_pid = cur_scene_pid;
-      if (cur_scene_pid == 0 || pid != cur_scene_pid) {
-        r.reject = VRMV_REJ_IDENTITY;
-        r.reason = std::format("scene-pid-mismatch client={} scene={}", pid, cur_scene_pid);
-        return r;
+      // 5. 直接提交場次認 palvr 握手成功的 PID（那個 PID 已經過 palvr 的身分檢查）。
+      //    其他場次仍要求等於 scene_pid。0 或不符都是 REJECT IDENTITY。
+      if (vr::palvr::session_armed()) {
+        const uint32_t palvr_pid = vr::palvr::client_pid();
+        r.scene_pid = palvr_pid;
+        if (palvr_pid == 0 || pid != palvr_pid) {
+          r.reject = VRMV_REJ_IDENTITY;
+          r.reason = std::format("palvr-pid-mismatch client={} palvr={}", pid, palvr_pid);
+          return r;
+        }
+      } else {
+        const uint32_t cur_scene_pid = vr::bridge::status().scene_pid;
+        r.scene_pid = cur_scene_pid;
+        if (cur_scene_pid == 0 || pid != cur_scene_pid) {
+          r.reject = VRMV_REJ_IDENTITY;
+          r.reason = std::format("scene-pid-mismatch client={} scene={}", pid, cur_scene_pid);
+          return r;
+        }
       }
 
-      // 6. HELLO 驗證：先比對 abi_version，再驗訊息大小
+      // 6. HELLO 驗證：接受 VRMV_ABI_VERSION_MIN..VRMV_ABI_VERSION，再驗訊息大小
       uint32_t abi = 0;
       if (n >= offsetof(vrmv_hello_t, abi_version) + sizeof(abi)) {
         std::memcpy(&abi, buf.data() + offsetof(vrmv_hello_t, abi_version), sizeof(abi));
       }
       if (abi < VRMV_ABI_VERSION_MIN || abi > VRMV_ABI_VERSION) {
         r.reject = VRMV_REJ_ABI_MISMATCH;
-        r.reason = std::format("abi-mismatch peer={} server={}..{}", abi, VRMV_ABI_VERSION_MIN, VRMV_ABI_VERSION);
+        r.reason = std::format("abi-mismatch peer={} server={}-{}", abi, VRMV_ABI_VERSION_MIN, VRMV_ABI_VERSION);
         return r;
       }
       if (n != sizeof(vrmv_hello_t)) {
@@ -955,7 +969,7 @@ namespace vr::mv_bridge {
 
       c.plugin_version_packed = hello.plugin_version_packed;
       c.upscaler_kind = hello.upscaler_kind;
-      c.abi = abi;
+      c.abi_version = hello.abi_version;
       r.ok = true;
       return r;
     }
@@ -1013,7 +1027,8 @@ namespace vr::mv_bridge {
       auto *shm = gen->shm;
       std::memset(shm, 0, VRMV_HEADER_BYTES);
       shm->server.magic = VRMV_MAGIC_SHM;
-      shm->server.abi_version = c.abi;
+      shm->server.abi_version = c.abi_version;
+      gen->abi_version = c.abi_version;
       shm->server.section_size = VRMV_SECTION_SIZE;
       shm->server.generation = gen->generation;
       shm->server.qpc_frequency = qpf();
@@ -1038,7 +1053,7 @@ namespace vr::mv_bridge {
 
       vrmv_welcome_t w {};
       fill_hdr(w.hdr, VRMV_MSG_WELCOME, sizeof(w), ++c.out_seq);
-      w.abi_version = c.abi;
+      w.abi_version = c.abi_version;
       w.server_pid = GetCurrentProcessId();
       w.generation = gen->generation;
       w.section_size = VRMV_SECTION_SIZE;
@@ -1060,7 +1075,7 @@ namespace vr::mv_bridge {
       const DWORD cpid = c.pid;
       const uint32_t pver = c.plugin_version_packed;
       const uint32_t upk = c.upscaler_kind;
-      const uint32_t cabi = c.abi;
+      const uint32_t negotiated_abi = c.abi_version;
       conn_ = std::move(c);
       {
         std::lock_guard lk(gen_mtx_);
@@ -1072,7 +1087,8 @@ namespace vr::mv_bridge {
                       << " pid=" << cpid
                       << " plugin=" << version_text(pver)
                       << " upscaler=" << upscaler_name(upk)
-                      << " abi=" << cabi;
+                      << " abi=" << negotiated_abi
+                      << " negotiated=" << negotiated_abi;
       start_read();
     }
 
@@ -1126,11 +1142,19 @@ namespace vr::mv_bridge {
         return;
       }
 
-      // 檢查目前的 scene_pid 是否改變
-      const uint32_t cur_scene_pid = vr::bridge::status().scene_pid;
-      if (cur_scene_pid != c.pid) {
-        teardown(std::format("scene-pid-changed old={} new={}", c.pid, cur_scene_pid), true, kByeSceneChanged);
-        return;
+      // 允許的遊戲 PID 換了就拆線。直接提交看 palvr，其他場次仍看 scene_pid。
+      if (vr::palvr::session_armed()) {
+        const uint32_t palvr_pid = vr::palvr::client_pid();
+        if (palvr_pid != c.pid) {
+          teardown(std::format("palvr-pid-changed old={} new={}", c.pid, palvr_pid), true, kByeSceneChanged);
+          return;
+        }
+      } else {
+        const uint32_t cur_scene_pid = vr::bridge::status().scene_pid;
+        if (cur_scene_pid != c.pid) {
+          teardown(std::format("scene-pid-changed old={} new={}", c.pid, cur_scene_pid), true, kByeSceneChanged);
+          return;
+        }
       }
     }
 
@@ -1318,7 +1342,8 @@ namespace vr::mv_bridge {
         vrmv_load_acquire_u64(&g->shm->writer.writer_heartbeat_qpc)
       );
     }
-    out_count = vr::mv_pair::shm_snapshot_descs(g->shm, g->generation, out_descs.data(), out_descs.size());
+    const uint32_t abi = g->abi_version != 0 ? g->abi_version : VRMV_ABI_VERSION_MIN;
+    out_count = vr::mv_pair::shm_snapshot_descs(g->shm, g->generation, out_descs.data(), out_descs.size(), abi);
     if (out_writer_block) {
       std::memcpy(out_writer_block, static_cast<const void *>(&g->shm->writer), sizeof(vrmv_writer_block_t));
     }
@@ -1350,7 +1375,8 @@ namespace vr::mv_bridge {
     }
     vrmv_desc_t d {};
     const uint32_t slot = static_cast<uint32_t>(mv_frame_id % VRMV_SLOTS);
-    if (!vr::mv_pair::shm_read_slot_with_payload(g->shm, slot, g->generation, d, dst, dst_capacity)) {
+    const uint32_t abi = g->abi_version != 0 ? g->abi_version : VRMV_ABI_VERSION_MIN;
+    if (!vr::mv_pair::shm_read_slot_with_payload(g->shm, slot, g->generation, d, dst, dst_capacity, abi)) {
       return false;
     }
     if (d.mv_frame_id != mv_frame_id) {

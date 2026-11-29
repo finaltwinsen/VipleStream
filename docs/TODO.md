@@ -51,8 +51,9 @@
 
 - [x] 第 0 期：`palvr_abi.h`、條碼格式、seqlock 單元測試（`test_palvr_abi` 3 項、`test_vr_shortcuts` 13 項以 MSVC 獨立編譯跑過）
 - [x] 第 1 期：Windows bridge、`display_palvr_t`、`captureSource=2` 工廠與編碼分支、捷徑 `direct`、姿態寫入共享記憶體、`vr_dev_palvr_barcode`、探針 `Sunshine/tools/palvr_probe/build.cmd`。自測看 server log 的 `[VIPLE-PALVR] barcode gen=`，`pass=1` 要 `streak>=3000` 且 `mismatch=lost=invalid=timeout=0`。每個 generation 各自統計；還沒有姿態的幀是 `POSE_NONE`，不計入不一致、不送去重投影
-- [ ] 第 2 期：`vr_orchestrator.cpp` 跳過 SteamVR；`vr_mv_bridge_win.cpp` 與 `stream.cpp` 的手把 PID 改認 palvr；`vr_mv_pair.cpp`／`vr_mv_ipc_abi.h` 的幀序號旗標（ABI 2，描述符仍 128 byte）；合成 yaw
-- [ ] 第 3 期：帕魯元件、HUD 烤進並排、戴上時看 Xbox 震動
+- [x] 第 2 期（2.0.342）：編排器 direct 場次不啟動 SteamVR；動態向量與手把身分改認 palvr 握手的 PID；MV ABI 2（`VRMV_F_FRAME_SEQ`，server 接受 1～2）與幀序號配對；條碼加四元數、`--delay-frames 1` 仍配到畫那一幀的姿態。探針與帕魯場次都驗過（`seqHit`、`seqMiss=0`）
+- [x] 第 3 期（無人部分）：遊戲端用戶端在 D3D12 代理 `version.dll`（`Sunshine/tools/uevr_mv_plugin/palvr_submit_d3d12.cpp`），Present 前把 backbuffer（帕魯是 R10G10B10A2，走 pixel shader）複製進共享貼圖、server 姿態轉 UE 尤拉角寫給 palvr.dll；version.dll 順便載入同目錄的 palvr.dll（不用外部注入程式——host 的 Defender 會隔離它）。模擬頭盔場次：帕魯畫面到 client、改 yaw 畫面跟著轉
+- [ ] 第 3 期（還沒做／要配戴）：遊戲每眼尺寸與串流尺寸不同時 server 縮放（2.0.343 起，待驗）、送出上限＝client 幀率（遊戲不限幀時原本會把 160 fps 全送）、頭盔位置以第一筆為原點（待驗）、戴上看世界是否黏、介面橫跨兩眼、Xbox 手把與震動、固定兩倍補幀（模擬頭盔不會向 host 要遊戲向量，只能戴頭盔驗）
 - [ ] 第 4 期（不擋）：HUD 平面、等幀、Linux memfd／eventfd／dma-buf
 
 ### §RELEASE-NAMES 下一版只留正規發行檔名

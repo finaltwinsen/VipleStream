@@ -413,9 +413,9 @@ namespace {
     return out.p != nullptr;
   }
 
-  void fill_sbs(uint8_t *base, int pitch, int eye, uint32_t frame_lo, uint32_t sample_id) {
-    palvr::barcode::fill_eye(base, pitch, eye, eye, 0, frame_lo, sample_id);
-    palvr::barcode::fill_eye(base + static_cast<size_t>(eye) * 4u, pitch, eye, eye, 1, frame_lo, sample_id);
+  void fill_sbs(uint8_t *base, int pitch, int eye, uint32_t frame_lo, uint32_t sample_id, const float rot[4]) {
+    palvr::barcode::fill_eye(base, pitch, eye, eye, 0, frame_lo, sample_id, rot);
+    palvr::barcode::fill_eye(base + static_cast<size_t>(eye) * 4u, pitch, eye, eye, 1, frame_lo, sample_id, rot);
   }
 
   bool wait_shared_fence(HANDLE evt, uint64_t (*completed)(void *), void *fence, uint64_t value, HRESULT (*arm)(void *, uint64_t, HANDLE), std::string &err) {
@@ -449,7 +449,7 @@ namespace {
   struct gpu_t {
     virtual ~gpu_t() = default;
     virtual bool open(const palvr_textures_t &tx, std::string &err) = 0;
-    virtual bool draw(uint32_t tex_idx, uint32_t frame_lo, uint32_t sample_id, uint64_t fence_value, std::string &err) = 0;
+    virtual bool draw(uint32_t tex_idx, uint32_t frame_lo, uint32_t sample_id, uint64_t fence_value, const float rot[4], std::string &err) = 0;
     virtual uint64_t consumed() = 0;
     virtual bool lost() = 0;
     int eye = 0;
@@ -517,7 +517,7 @@ namespace {
       return true;
     }
 
-    bool draw(uint32_t tex_idx, uint32_t frame_lo, uint32_t sample_id, uint64_t fence_value, std::string &err) override {
+    bool draw(uint32_t tex_idx, uint32_t frame_lo, uint32_t sample_id, uint64_t fence_value, const float rot[4], std::string &err) override {
       if (tex_idx >= PALVR_TEX_COUNT || !tex[tex_idx] || !staging || !ctx4 || !shared || !own) {
         err = "d3d11 draw missing resource";
         return false;
@@ -528,7 +528,7 @@ namespace {
         err = "Map staging hr=" + hr_hex(mhr);
         return false;
       }
-      fill_sbs(static_cast<uint8_t *>(map.pData), static_cast<int>(map.RowPitch), eye, frame_lo, sample_id);
+      fill_sbs(static_cast<uint8_t *>(map.pData), static_cast<int>(map.RowPitch), eye, frame_lo, sample_id, rot);
       ctx->Unmap(staging.get(), 0);
       ctx->CopyResource(tex[tex_idx].get(), staging.get());
       HRESULT hr = ctx4->Signal(shared.get(), fence_value);
@@ -628,7 +628,7 @@ namespace {
       return true;
     }
 
-    bool draw(uint32_t tex_idx, uint32_t frame_lo, uint32_t sample_id, uint64_t fence_value, std::string &err) override {
+    bool draw(uint32_t tex_idx, uint32_t frame_lo, uint32_t sample_id, uint64_t fence_value, const float rot[4], std::string &err) override {
       if (tex_idx >= PALVR_TEX_COUNT || !tex[tex_idx] || !list || !queue || !mapped) {
         err = "d3d12 draw missing resource";
         return false;
@@ -641,7 +641,7 @@ namespace {
         list_open = true;
       }
       std::memset(mapped, 0, static_cast<size_t>(row_pitch) * static_cast<size_t>(eye));
-      fill_sbs(mapped, static_cast<int>(row_pitch), eye, frame_lo, sample_id);
+      fill_sbs(mapped, static_cast<int>(row_pitch), eye, frame_lo, sample_id, rot);
 
       D3D12_RESOURCE_BARRIER to_copy {};
       to_copy.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
@@ -1004,6 +1004,7 @@ int main(int argc, char **argv) {
   uint64_t tex_fence[PALVR_TEX_COUNT] = {};
   std::deque<snap_t> history;
   bool slot_logged = false;
+  bool lag_logged = false;
   int rc = k_exit_ok;
   pace_timer_t pace;
   log_line(pace.high_res ? "pace timer=high-resolution" : (pace.timer ? "pace timer=coarse" : "pace timer=sleep"));
@@ -1057,7 +1058,17 @@ int main(int argc, char **argv) {
       applied = history.front();
     }
 
-    if (!gpu->draw(tex_idx, static_cast<uint32_t>(next_seq), applied.sample_id, next_seq, why)) {
+    if (opt.delay > 0 && applied.sample_id != 0 && !history.empty()) {
+      const uint32_t latest_id = history.back().sample_id;
+      if (latest_id > applied.sample_id && (!lag_logged || (next_seq % 300ull) == 0)) {
+        lag_logged = true;
+        char lag[96];
+        std::snprintf(lag, sizeof lag, "pose applied=%u latest=%u", applied.sample_id, latest_id);
+        log_line(lag);
+      }
+    }
+
+    if (!gpu->draw(tex_idx, static_cast<uint32_t>(next_seq), applied.sample_id, next_seq, applied.rot, why)) {
       log_line(why);
       send_bye(pipe.get(), PALVR_BYE_DEVICE_LOST, ++out_seq);
       rc = k_exit_interop;

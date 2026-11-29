@@ -788,7 +788,7 @@ LUID 與 server 編碼器的轉接器不同：`REJECT`，reason 用轉接器不�
 
 ## 9. 實作狀態
 
-2026-11-29 寫進第 0、1 期。2026-11-30：server 2.0.340 在 Windows host 上由探針實測過（每眼 1920×1920，D3D12 與 D3D11，連續 3600 幀以上幀序號、眼別、姿態編號一致）。同日補三項：每個 generation 各自統計、還沒有姿態的幀用 `POSE_NONE`、探針改用高精度計時器。這三項在 server 2.0.341 重新建置後於 host 實測：探針每秒 90 幀；D3D12 60 秒 5400 幀、D3D11 與再一次 D3D12 各 45 秒，三次連線各自 `gen=1/2/3`、都到 `pass=1`（mismatch、lost、invalid、timeout 皆 0），開場沒有被算成不一致的第一幀。同版本的 2D 桌面串流（60 fps、音訊正常）與模擬頭盔的 SteamVR 場次（`captureSource = 1`，每 10 秒 900 幀、fence 逾時 0）回歸也正常。`captureSource = 1` 的工廠本體、同步路徑的舊 log 字串、SteamVR 探測快取失效，都沒有改判斷式。
+2026-11-29 寫進第 0、1 期。2026-11-30：server 2.0.340 在 Windows host 上由探針實測過（每眼 1920×1920，D3D12 與 D3D11，連續 3600 幀以上幀序號、眼別、姿態編號一致）。同日補三項：每個 generation 各自統計、還沒有姿態的幀用 `POSE_NONE`、探針改用高精度計時器。這三項在 server 2.0.341 重新建置後於 host 實測：探針每秒 90 幀；D3D12 60 秒 5400 幀、D3D11 與再一次 D3D12 各 45 秒，三次連線各自 `gen=1/2/3`、都到 `pass=1`（mismatch、lost、invalid、timeout 皆 0），開場沒有被算成不一致的第一幀。同版本的 2D 桌面串流（60 fps、音訊正常）與模擬頭盔的 SteamVR 場次（`captureSource = 1`，每 10 秒 900 幀、fence 逾時 0）回歸也正常。`captureSource = 1` 的工廠本體、同步路徑的舊 log 字串、SteamVR 探測快取失效，都沒有改判斷式。 同日再寫進第 2 期的 server 端（動態向量序號、palvr PID、編排器跳過 SteamVR、條碼四元數）。第 2 期在 server 2.0.342 建置並實測：條碼 `--delay-frames 1` 仍 `pass=1 quatMismatch=0`；帕魯場次編排器沒有啟動 SteamVR、動態向量 `abi=2 negotiated=2`、`seqHit` 每 10 秒數百筆、`seqMiss=0 timeFallback=0`。第 3 期的遊戲端用戶端在 `Sunshine/tools/uevr_mv_plugin/palvr_submit_d3d12.cpp`（D3D12 代理 version.dll），2.0.345 起 server 在遊戲每眼尺寸與串流尺寸不同時先 `CopyResource` 到本機貼圖再縮放（直接對跨行程的共享貼圖取樣會讀到 0、還讓擷取 fence 不退休，session 結束時卡住），並加上送出上限；模擬頭盔場次畫面正常、改頭盔 yaw 與高度畫面跟著動、停止不再卡住。沒有人戴頭盔看過。`captureSource = 1` 的工廠本體、`display_vr.cpp` 的配對與那一行 `[VIPLE-VR-MV] 10s`、SteamVR 探測快取失效，都沒有改。
 
 ### 已寫進程式
 
@@ -796,6 +796,7 @@ LUID 與 server 編碼器的轉接器不同：`REJECT`，reason 用轉接器不�
 - Windows bridge 與擷取：`Sunshine/src/platform/windows/palvr_bridge_win.h`、`palvr_bridge_win.cpp`、`display_palvr.cpp`。已列入 `Sunshine/cmake/compile_definitions/windows.cmake`。Linux 不編這些檔；`captureSource != 0` 在 Linux 本來就會被拒。
 - 顯示工廠：`captureSource = 2` 且編碼器是 DXGI 時建 `display_palvr_t`，否則記 `[VIPLE-PALVR] captureSource=2 needs a hardware (dxgi) encoder` 並回空。這段在 `= 1` 之前。
 - 編碼：`= 2` 與 `= 1` 共用「10 fps 重編、半速抽幀、用擷取端帶來的 `vr_frame_meta_t`」。探測快取失效仍只在 `= 1`。
+- 直接提交的送出上限：遊戲不限幀時 Present 可以遠高於 client（實測約 160 fps 對 90 Hz），沒有合成器就會全部進編碼。`display_palvr` 用同一套額度把送出壓在 client 幀率 ÷ `rate_div`（沒有半速時 `rate_div` 為 1）。每張新畫面依影像時間累積額度，上限 2 張，滿 1 張才複製；不夠就還 consumed fence、不進編碼。遊戲比上限慢時每張都送。`client_frame_rate <= 0` 不限，條碼探針維持全收。遊戲端等幀仍是第 4 期；等幀之後畫面本來就不多於 client，這段不再丟，延遲也比 server 抽幀低。10 秒行 `[VIPLE-PALVR] 10s:` 的 `paced=` 是這段丟掉的張數。
 - 捷徑：`vr_shortcuts` 可寫 `1623730,direct` 或 `1623730,xbox,direct -emulatestereo`。手把 token 與 `direct` 各最多一個。RTSP 在 `!bench` 且這一場的 Steam app id 有 `direct` 時把 `captureSource` 改成 2、寫 layout、武裝場次。其他 VR 遊戲維持 1。網路測試（`vrClip`）維持 1。
 - 姿態：`vr_publish_tracking` 在 Windows 上，`pose_wanted()` 且樣本帶 HMD 時，把頭盔姿態寫進共享記憶體。沒有這個條件時只多一次分支。
 - 條碼自測鍵：`vr_dev_palvr_barcode`（0＝關，1–10000＝每隔這麼多幀印一行）。大於 0 時服務起動就開 bridge、不武裝場次，所以沒有頭盔樣本也會寫合成姿態。這個鍵不進設定頁；一致性測試把它列為只存在設定檔、且不要求 `configuration.md` 有條目。說明以本節為準。
@@ -810,9 +811,9 @@ server log（英文）裡搜：
 
 完整形狀：
 
-`[VIPLE-PALVR] barcode gen=<連線代> frames=<總數> mismatch=<不一致> lost=<遺失> invalid=<無效> timeout=<fence 逾時> streak=<連續命中> lastSeq= lastSample= latestPose= pass=`
+`[VIPLE-PALVR] barcode gen=<連線代> frames=<總數> mismatch=<不一致> lost=<遺失> invalid=<無效> timeout=<fence 逾時> quatMismatch=<四元數> streak=<連續命中> lastSeq= lastSample= latestPose= pass=`
 
-統計跟著 `WELCOME.generation` 走。新的一連線（generation 變大）先把 `frames`、四種錯誤、`streak`、上一筆序號清成 0，再記這一幀。較舊的 generation 晚到的幀不寫進新的一輪。`pass=1` 的條件不變：`streak>=3000`、`mismatch=0`、`lost=0`、`invalid=0`、`timeout=0`。週期由 `vr_dev_palvr_barcode` 決定；設 300 時，90 Hz 大約每 3.3 秒一行，跑滿約 34 秒會看到 `frames=3000`。第一筆不一致也會立刻印同一行。第一筆 fence 逾時另有一行 warning：`[VIPLE-PALVR] barcode fence timeout seq=`。
+統計跟著 `WELCOME.generation` 走。新的一連線（generation 變大）先把 `frames`、錯誤、`streak`、上一筆序號清成 0，再記這一幀。較舊的 generation 晚到的幀不寫進新的一輪。`pass=1` 要 `streak>=3000`、`mismatch=0`、`lost=0`、`invalid=0`、`timeout=0`，而且 `quatMismatch=0`。`mismatch` 仍只算眼別、`frame_lo`、sample；四元數另計，任一失敗都把 streak 歸零。週期由 `vr_dev_palvr_barcode` 決定；設 300 時，90 Hz 大約每 3.3 秒一行，跑滿約 34 秒會看到 `frames=3000`。第一筆不一致或第一筆四元數不合也會立刻印同一行。第一筆 fence 逾時另有一行 warning：`[VIPLE-PALVR] barcode fence timeout seq=`。
 
 第二次連線不要重啟服務。log 的 `gen=` 要加 1，`frames` 從這一輪重新數，不能延續上一輪。上一輪若已經有 mismatch，這一輪在四種錯誤都是 0 且 streak 夠的時候仍可以 `pass=1`。
 
@@ -836,13 +837,27 @@ server log（英文）裡搜：
 
 直接提交的一場（要有頭盔，第 1 期的接線，不是探針）：捷徑寫成 `<appid>,direct` 或 `<appid>,xbox,direct <參數>`。RTSP 會印 `[VIPLE-PALVR] direct submit app=<appid> captureSource=2`，武裝時印 `[VIPLE-PALVR] session armed`。沒標 `direct` 的 VR 遊戲仍是 `captureSource=1`。
 
-### 這一期故意沒做（第 2、3 期）
+### 第 2 期寫進了什麼（尚未在這台機器建置）
 
-- `Sunshine/src/vr/vr_orchestrator.cpp`（必要時 `.h`）：直接提交的遊戲不要部署 driver、不要等 SteamVR／HMD，仍要 `launch_vr_app`。
-- `Sunshine/src/platform/windows/vr_mv_bridge_win.cpp`：運動向量那條 pipe 的身份改認 palvr 握手的 PID，不再用 `scene_pid`。
-- `Sunshine/src/stream.cpp` 手把模式目前拿 `vr::bridge::status().scene_pid` 當遊戲 PID；直接提交要改成 palvr 的 PID。
-- `Sunshine/src/vr/vr_mv_pair.cpp` 與 `Sunshine/src/vr/vr_mv_ipc_abi.h`：`VRMV_F_FRAME_SEQ`（0x20）要 ABI 2 才進得了允許旗標。序號放 `reserved1[0]`，`vrmv_desc_t` 維持 128 byte。舊元件沒有序號時仍用時間配對。
-- 第 2 期的合成 yaw、把四元數放進條碼。探針的 `--delay-frames` 已能留舊姿態。
-- 第 3 期：帕魯元件（repo 外面）、HUD 先烤進並排、戴上時看 Xbox 震動有沒有送到頭盔。
+- 動態向量 HELLO 接受 `VRMV_ABI_VERSION_MIN`～`VRMV_ABI_VERSION`（目前 1～2）。WELCOME 與 server 區塊回填對方送的版本。連上時 log 有 `abi=<對方> negotiated=<同一個>`。協商到 2 才允許 `VRMV_F_FRAME_SEQ`；協商到 1 看到這個旗標，描述符照舊丟掉。`vr_mv_ipc_abi.h` 的版面沒有改。
+- 直接提交（`captureSource = 2`）的畫面 meta 帶 `engine_frame_seq`（描述符 0 就是不知道）。配對在 `match_mv_direct`：兩邊都有序號時只認 `reserved1[0]` 相同的那一筆；找不到但環裡最新序號較小，或 writer 有尚未發布的 pending，判 pending，不拿上一筆。任一邊沒有序號才呼叫原本的 `match_mv_frame`。時間窗的錨點用 `gpu_done_ticks`。`captureSource = 1` 仍直接呼叫 `match_mv_frame`，`display_vr.cpp` 沒有改。
+- 直接提交的 10 秒行（擷取端，外掛連上之後）是 `[VIPLE-VR-MV] 10s: gen= hit= seqHit= seqPending= seqMiss= timeFallback= used= pend= eyeInc= noData= tooOld= tooNew= torn= encBusy=`。SteamVR 那一行的字沒有改。
+- 直接提交場次的動態向量身分與拆線改認 palvr 握手成功的 PID（`client_pid()`）。沒有武裝時仍用 `scene_pid`，拒絕字串仍是 `scene-pid-mismatch`／`scene-pid-changed`。直接提交的拒絕字串是 `palvr-pid-mismatch`／`palvr-pid-changed`。
+- `stream.cpp` 的手把與前景焦點：這一場 `captureSource = 2` 時遊戲 PID 用 palvr 的；其他照舊。PID 變 0（拆線）之後手把會放開。條碼模式沒有武裝，也不會把探針 PID 交給手把。
+- 編排器：捷徑帶 `direct`、不是網路測試、而且有 Steam app id 時，不部署 driver、不開 SteamVR、不等 HMD。第一行是 `[VIPLE-PALVR] orchestrator direct: skip steamvr`。遊戲仍走 `launch_vr_app`（含捷徑參數與啟動後指令）。有注入 hook 而且 palvr 已握手時，收場關的是那個 PID，log 仍是 `[VIPLE-VR-LAUNCH-HOOK] session ending: closing injected game pid=`。沒有 hook 就不關遊戲。不在這裡武裝場次（RTSP 與擷取 init 才武裝）。
+- 條碼模式的合成姿態：yaw（繞 +Y）＝ `sample_id × 0.5°`，其餘為 0。四元數是 `(0, sin(yaw/2), 0, cos(yaw/2))`。第一行多了 `yawDeg=0.5*sample`。
+- 條碼在第 1 期的 11 個位元組後面加上量化四元數。探針畫的是它套用的那一筆，不是最新一筆。server 跟姿態環裡同一個 `sample_id` 比（容許量化差 1），不是跟最新一筆比。`echo` 為 0 的幀不計四元數。`--delay-frames 1` 時 `lastSample` 應小於 `latestPose`，探針約每 300 幀一行 `[PALVR-PROBE] pose applied=<套用> latest=<最新>`。格子高度從 14 變成 22，server 與探針要一起重編。
+- 單元測試：`Sunshine/tests/unit/test_vr_mv_pair.cpp`、`test_palvr_abi.cpp` 的 `PalvrBarcode.*`。
+
+怎麼驗（建置後，在 Windows host）：
+
+1. 條碼：`vr_dev_palvr_barcode = 300`，重啟服務。`palvr_probe.exe --fps 90 --eye 64 --seconds 40 --api d3d12`。預期 `quatMismatch=0` 且 `pass=1`。再跑 `--delay-frames 1`（秒數同樣 40）：仍 `pass=1`，`lastSample` 小於同一行的 `latestPose`，探針有 `pose applied=` 小於 `latest=`。`--delay-frames 0` 時兩者應相同或只差還沒寫進歷史的那一幀。
+2. 編排器：捷徑 `<appid>,direct`，從頭盔或 `/launch` 開這一場。log 要有 `[VIPLE-PALVR] orchestrator direct: skip steamvr`，而且這一場沒有把 `vrserver` 拉起來。沒有 `direct` 的 VR 遊戲仍走原本的 PRECHECK／DEPLOY。
+3. 動態向量：直接提交場次裡，外掛 HELLO 的 `abi_version=2` 時連線行有 `negotiated=2`。畫面與 MV 都帶同一個 `engine_frame_seq` 時，10 秒行的 `seqHit=` 增加。故意晚一幀才發布時 `seqPending=` 增加，而且不會去配上一筆（`seqHit` 不因為那一幀增加）。任一邊沒有序號時 `timeFallback=` 增加。ABI 1 的描述符若帶 `VRMV_F_FRAME_SEQ`，不會進配對。
+
+### 還沒做（第 3、4 期）
+
+- 第 3 期：帕魯元件（repo 外面）、HUD 先烤進並排、戴上時看 Xbox 震動有沒有送到頭盔。假的動態向量發布器不在 server 這一份裡；序號配對的行為用單元測試蓋，真的命中率要等遊戲端的 `version.dll` 接上。
 - 第 4 期（只記，不做）：HUD 平面、可選的等幀、Linux 的 memfd／eventfd／dma-buf。
-- 不改 `Sunshine/tools/uevr_mv_plugin/`，也不改 `vr_mv_*` 的現有配對行為。
+- 不改 `Sunshine/tools/uevr_mv_plugin/`、`palvr_abi.h`、`vr_mv_ipc_abi.h` 的版面、client、版號檔。`match_mv_frame` 的函式本體沒有改。
+- 已知的行為差：SteamVR 場次若外掛協商到 ABI 2，`VRMV_F_FRAME_SEQ` 不再被快照丟掉，那一筆會進入原本的時間窗。配對的呼叫與時間窗規則沒有改。以前 ABI 1 的 HELLO 會被拒，現在 1～2 都接受。

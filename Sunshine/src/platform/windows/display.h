@@ -634,9 +634,24 @@ namespace platf::dxgi {
 
   private:
     capture_e push_black(const push_captured_image_cb_t &push_captured_image_cb, const pull_free_image_cb_t &pull_free_image_cb);
+    /// §PALVR-DIRECT 第 2 期：用 engine_frame_seq 配動態向量。captureSource 1 不走這裡。
+    void attach_game_mv(::video::vr_frame_meta_t &meta, uint64_t engine_frame_seq, int64_t present_ticks, int64_t gpu_done_ticks);
 
     std::chrono::steady_clock::time_point last_black_ {};
     int64_t last_push_qpc_ = 0;
     bool timeout_logged_ = false;
+
+    /// 只在擷取執行緒碰。型別定義在 display_palvr.cpp。
+    struct palvr_mv_stats_t;
+    struct palvr_mv_encoder_t;
+    uint64_t last_matched_mv_frame_id_ = 0;
+    std::shared_ptr<palvr_mv_encoder_t> mv_encoder_;
+    int64_t mv_last_encoded_present_ = 0;
+    double mv_stream_period_ = 0.0;
+    double mv_game_period_ = 0.0;
+    uint64_t mv_last_gain_frame_id_ = 0;
+    int64_t mv_last_gain_present_ = 0;
+    std::shared_ptr<palvr_mv_stats_t> mv_stats_;
+    int64_t mv_last_log_qpc_ = 0;
   };
 }  // namespace platf::dxgi
