@@ -62,6 +62,7 @@
 #include "ngx_minimal.h"
 #include "vr_mv_ipc_abi.h"
 #include "mv_ngx_owner.h"
+#include "palvr_submit_d3d12.h"
 
 using Microsoft::WRL::ComPtr;
 namespace fs = std::filesystem;
@@ -1266,6 +1267,7 @@ struct IpcPublishTask {
     uint64_t footprint_total_bytes{0};
     uint64_t fence_value{0};
     int64_t game_present_qpc{0};
+    uint64_t engine_frame_seq{0};
     EyeEvalMetadata eyes[2]{};
     ComPtr<ID3D12Fence> fence;
     ComPtr<ID3D12Resource> mv8_buf;
@@ -1325,7 +1327,7 @@ public:
         bool c_entry);
 
     void NoteExecuteCommandLists(ID3D12CommandQueue* queue, UINT count, ID3D12CommandList* const* lists);
-    void OnPresent(IDXGISwapChain* swap);
+    void OnPresent(IDXGISwapChain* swap, uint64_t engine_frame_seq);
     void NotifyGraphicsHooks(bool execute_ok, bool present_ok);
 
     PFN_NVSDK_NGX_D3D12_CreateFeature     m_orig_create_feature{nullptr};
@@ -1519,6 +1521,9 @@ private:
     uint32_t                          m_ipc_rb_cursor{0};
     std::deque<IpcPublishTask>        m_staged_ipc_tasks;
     std::atomic<bool>                 m_ipc_running{false};
+    uint32_t                          m_vrmv_offer_abi{VRMV_ABI_VERSION};
+    std::atomic<uint32_t>             m_vrmv_negotiated_abi{0};
+    uint64_t                          m_present_engine_frame_seq{0};
     std::atomic<bool>                 m_ipc_connected{false};
     std::atomic<uint64_t>             m_ipc_current_gen{0};
     HANDLE                            m_ipc_stop_event{nullptr};
@@ -1548,6 +1553,19 @@ private:
 
 void TryInstallGraphicsHooksOnce();
 void SuppressCaptureForAnticheat(const char* module_utf8);
+
+void palvr_submit_log(int level, const char* text) {
+    if (text == nullptr || text[0] == '\0') {
+        return;
+    }
+    if (level >= 2) {
+        LogError("%s", text);
+    } else if (level == 1) {
+        LogWarn("%s", text);
+    } else {
+        LogInfo("%s", text);
+    }
+}
 
 VipleNativeD3D12MvPlugin::~VipleNativeD3D12MvPlugin() {
     ShutdownWorkers(m_abandon_d3d.load(std::memory_order_acquire));
@@ -1752,7 +1770,12 @@ void VipleNativeD3D12MvPlugin::NotifyGraphicsHooks(bool execute_ok, bool present
     m_gfx_hooks_ok.store(execute_ok && present_ok, std::memory_order_release);
 }
 
-void VipleNativeD3D12MvPlugin::OnPresent(IDXGISwapChain* swap) {
+void VipleNativeD3D12MvPlugin::OnPresent(IDXGISwapChain* swap, uint64_t engine_frame_seq) {
+    try {
+        palvr_submit_on_present(swap, engine_frame_seq);
+    } catch (...) {
+        LogError("[VIPLE-PALVR-SUBMIT] present hook threw; direct submit stays disabled by its own guard");
+    }
     if (swap == nullptr || IsPluginDisabled()) {
         return;
     }
@@ -1766,6 +1789,7 @@ void VipleNativeD3D12MvPlugin::OnPresent(IDXGISwapChain* swap) {
     }
 
     std::lock_guard<std::mutex> lock(m_mutex);
+    m_present_engine_frame_seq = engine_frame_seq;
     const uint32_t evals = m_evals_since_present;
     NotePresentForMonoLocked(evals);
     m_evals_since_present = 0;
@@ -3801,8 +3825,9 @@ void VipleNativeD3D12MvPlugin::SubmitAsyncIpcOnPresentLocked() {
         while (!m_staged_ipc_tasks.empty()) {
             IpcPublishTask task = std::move(m_staged_ipc_tasks.front());
             m_staged_ipc_tasks.pop_front();
-            task.fence_value      = fv;
-            task.game_present_qpc = present_qpc;
+            task.fence_value       = fv;
+            task.game_present_qpc  = present_qpc;
+            task.engine_frame_seq  = m_present_engine_frame_seq;
             if (task.rb_slot_index < VRMV_SLOTS) {
                 m_ipc_rb_slots[task.rb_slot_index].pending_fence_value = fv;
             }
@@ -4021,7 +4046,8 @@ void VipleNativeD3D12MvPlugin::RunOneIpcSession(
     hello.hdr.flags             = 0;
     hello.hdr.size              = static_cast<uint32_t>(sizeof(vrmv_hello_t));
     hello.hdr.seq               = 0;
-    hello.abi_version           = VRMV_ABI_VERSION;
+    const uint32_t offered_abi  = m_vrmv_offer_abi;
+    hello.abi_version           = offered_abi;
     hello.plugin_pid            = m_self_pid;
     hello.plugin_version_packed = (0u << 24) | (2u << 16) | 0u; // 0.2.0，只進 HELLO，不進 vrmv_desc_t
     hello.upscaler_kind         = VRMV_UPSCALER_DLSS;
@@ -4093,6 +4119,11 @@ void VipleNativeD3D12MvPlugin::RunOneIpcSession(
         if (rj.reason == VRMV_REJ_DISABLED || rj.reason == VRMV_REJ_IDENTITY) {
             out_special_backoff_ms = kIpcBackoffLongMs;
         }
+        if (rj.reason == VRMV_REJ_ABI_MISMATCH && offered_abi != VRMV_ABI_VERSION_MIN) {
+            m_vrmv_offer_abi = VRMV_ABI_VERSION_MIN;
+            LogWarn("[VIPLE-GAME-MV-IPC] REJECT abi mismatch; next HELLO offers ABI %u",
+                    static_cast<unsigned>(VRMV_ABI_VERSION_MIN));
+        }
         const uint32_t next_ms = (out_special_backoff_ms > 0) ? out_special_backoff_ms : kIpcBackoffInitMs;
         LogWarn("[VIPLE-GAME-MV-IPC] Connection rejected by server: reason=%s (%u), retry in %u ms",
                 VrmvRejectReasonName(rj.reason), rj.reason, next_ms);
@@ -4107,9 +4138,9 @@ void VipleNativeD3D12MvPlugin::RunOneIpcSession(
 
     uint32_t welcome_abi = 0;
     std::memcpy(&welcome_abi, rbuf + sizeof(vrmv_msg_hdr_t), sizeof(uint32_t));
-    if (welcome_abi != VRMV_ABI_VERSION) {
+    if (welcome_abi != offered_abi) {
         LogWarn("[VIPLE-GAME-MV-IPC] WELCOME abi_version mismatch (server=%u, plugin=%u)",
-                welcome_abi, static_cast<unsigned>(VRMV_ABI_VERSION));
+                welcome_abi, static_cast<unsigned>(offered_abi));
         cleanup_events();
         return;
     }
@@ -4165,7 +4196,7 @@ void VipleNativeD3D12MvPlugin::RunOneIpcSession(
     std::memcpy(&srv_blk, &sess->shm->server, sizeof(srv_blk));
     VRMV_COMPILER_BARRIER();
     if (srv_blk.magic != VRMV_MAGIC_SHM ||
-        srv_blk.abi_version != VRMV_ABI_VERSION ||
+        srv_blk.abi_version != offered_abi ||
         srv_blk.section_size < VRMV_SECTION_SIZE ||
         srv_blk.section_size != wl.section_size ||
         srv_blk.generation != wl.generation ||
@@ -4179,12 +4210,14 @@ void VipleNativeD3D12MvPlugin::RunOneIpcSession(
         return;
     }
 
+    m_vrmv_negotiated_abi.store(offered_abi, std::memory_order_release);
     out_handshake_succeeded = true;
     SetActiveIpcSession(sess);
-    LogInfo("[VIPLE-GAME-MV-IPC] Connected to server and mapped SHM (server_pid=%u, gen=%llu, section_size=%llu)",
+    LogInfo("[VIPLE-GAME-MV-IPC] Connected to server and mapped SHM (server_pid=%u, gen=%llu, section_size=%llu, abi=%u)",
             wl.server_pid,
             static_cast<unsigned long long>(wl.generation),
-            static_cast<unsigned long long>(wl.section_size));
+            static_cast<unsigned long long>(wl.section_size),
+            static_cast<unsigned>(offered_abi));
 
     const char* disconnect_reason = "pipe-broken";
     for (;;) {
@@ -4244,6 +4277,7 @@ void VipleNativeD3D12MvPlugin::RunOneIpcSession(
         break;
     }
     sess->active.store(false, std::memory_order_release);
+    m_vrmv_negotiated_abi.store(0u, std::memory_order_release);
     SetActiveIpcSession(nullptr);
     LogInfo("[VIPLE-GAME-MV-IPC] Session ended (gen=%llu, reason=%s), unmapping SHM and returning to reconnect",
             static_cast<unsigned long long>(wl.generation), disconnect_reason);
@@ -4449,6 +4483,11 @@ void VipleNativeD3D12MvPlugin::ProcessIpcPublishTaskOnWorker(IpcPublishTask& tas
     desc.mv_scale[0]      = left_eye.mv_scale_x;
     desc.mv_scale[1]      = left_eye.mv_scale_y;
     desc.depth_ref        = left_eye.depth_ref;
+    const uint32_t negotiated_abi = m_vrmv_negotiated_abi.load(std::memory_order_acquire);
+    if (negotiated_abi == VRMV_ABI_VERSION) {
+        desc.flags |= VRMV_F_FRAME_SEQ;
+        desc.reserved1[0] = task.engine_frame_seq;
+    }
 
     vrmv_shm_t* shm          = sess->shm;
     vrmv_desc_t* dst_desc    = &shm->slot[slot];
@@ -4518,6 +4557,8 @@ static void* g_execute_target = nullptr;
 static void* g_present_target = nullptr;
 static void* g_present1_target = nullptr;
 static thread_local int g_present_depth = 0;
+// 外層 Present／Present1 進入掛勾時加 1，從 1 起。Present1 再叫進 Present 時 depth 已不是 0。
+static std::atomic<uint64_t> g_engine_frame_seq{0};
 
 enum class DetourInstall { Fail, Ok, AlreadyOther };
 
@@ -4597,6 +4638,8 @@ static bool CreateOwnerMapping(uint32_t kind) {
 }
 
 void SuppressCaptureForAnticheat(const char* module_utf8) {
+    // loader lock 裡只舉旗，不 Join、不 Release。
+    palvr_submit_request_stop();
     const bool first = !g_passthrough.exchange(true, std::memory_order_acq_rel);
     if (g_owner_view != nullptr) {
         auto* blk = static_cast<VipleMvNgxOwnerBlock*>(g_owner_view);
@@ -4680,6 +4723,9 @@ static void STDMETHODCALLTYPE Hook_ExecuteCommandLists(
     ID3D12CommandQueue* self, UINT count, ID3D12CommandList* const* lists) {
     if (!g_passthrough.load(std::memory_order_acquire)) {
         try {
+            if (self != nullptr && self->GetDesc().Type == D3D12_COMMAND_LIST_TYPE_DIRECT) {
+                palvr_submit_note_direct_queue(self);
+            }
             g_native_d3d12_plugin.NoteExecuteCommandLists(self, count, lists);
         } catch (...) {
             g_native_d3d12_plugin.DisablePluginOnError("ExecuteCommandLists");
@@ -4694,8 +4740,9 @@ static HRESULT STDMETHODCALLTYPE Hook_Present(IDXGISwapChain* self, UINT sync_in
     const bool outer = (g_present_depth == 0);
     ++g_present_depth;
     if (outer && !g_passthrough.load(std::memory_order_acquire)) {
+        const uint64_t engine_frame_seq = g_engine_frame_seq.fetch_add(1ull, std::memory_order_relaxed) + 1ull;
         try {
-            g_native_d3d12_plugin.OnPresent(self);
+            g_native_d3d12_plugin.OnPresent(self, engine_frame_seq);
         } catch (...) {
             g_native_d3d12_plugin.DisablePluginOnError("Present");
         }
@@ -4712,8 +4759,9 @@ static HRESULT STDMETHODCALLTYPE Hook_Present1(
     const bool outer = (g_present_depth == 0);
     ++g_present_depth;
     if (outer && !g_passthrough.load(std::memory_order_acquire)) {
+        const uint64_t engine_frame_seq = g_engine_frame_seq.fetch_add(1ull, std::memory_order_relaxed) + 1ull;
         try {
-            g_native_d3d12_plugin.OnPresent(self);
+            g_native_d3d12_plugin.OnPresent(self, engine_frame_seq);
         } catch (...) {
             g_native_d3d12_plugin.DisablePluginOnError("Present1");
         }
@@ -4896,6 +4944,8 @@ void TryInstallGraphicsHooksOnce() {
         LogWarn("[VIPLE-GAME-MV] graphics hooks incomplete (execute=%d present=%d); capture will not publish",
                 execute_ok ? 1 : 0, present_ok ? 1 : 0);
     }
+    // 在 state 變成 2 之前送出，後續 Present 的複製才走得到未掛勾的 Execute。
+    palvr_submit_set_unhooked_execute(g_orig_execute);
     state.store(2, std::memory_order_release);
 }
 
@@ -5209,6 +5259,10 @@ static void InitializeNativeD3D12OnAttach(HMODULE self_mod) {
             LogInfo("[VIPLE-GAME-MV] Outer nvngx.dll already present (base=%p), waiting for _nvngx.dll",
                     static_cast<const void*>(outer));
         }
+
+        // 允許清單與反作弊都過了才啟動。日誌執行緒先起來，直接提交的第一行才出得去。
+        g_logger.StartWorkerThread();
+        palvr_submit_start();
     } catch (...) {
         g_passthrough.store(true, std::memory_order_release);
         if (g_minhook_ready.exchange(false, std::memory_order_acq_rel)) {
@@ -5222,6 +5276,7 @@ static void InitializeNativeD3D12OnAttach(HMODULE self_mod) {
 }
 
 static void ShutdownNativeD3D12OnDetach(bool process_terminating) {
+    palvr_submit_shutdown(process_terminating);
     LogInfo("[VIPLE-GAME-MV] viple_mv_native_d3d12 detaching (process_terminating=%d)",
             process_terminating ? 1 : 0);
     if (!process_terminating) {

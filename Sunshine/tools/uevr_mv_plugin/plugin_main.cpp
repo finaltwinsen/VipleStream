@@ -3293,7 +3293,7 @@ private:
         hello.hdr.flags             = 0;
         hello.hdr.size              = static_cast<uint32_t>(sizeof(vrmv_hello_t));
         hello.hdr.seq               = 0;
-        hello.abi_version           = VRMV_ABI_VERSION;
+        hello.abi_version           = VRMV_ABI_VERSION_MIN;
         hello.plugin_pid            = m_self_pid;
         hello.plugin_version_packed = (0u << 24) | (1u << 16) | 1u; // 0.1.1
         hello.upscaler_kind         = VRMV_UPSCALER_DLSS;
@@ -3393,10 +3393,10 @@ private:
         // 先比對 abi_version，再驗 bytes == sizeof(vrmv_welcome_t)（遵守 vr_ipc_abi.h 規則 7）
         uint32_t welcome_abi = 0;
         std::memcpy(&welcome_abi, rbuf + sizeof(vrmv_msg_hdr_t), sizeof(uint32_t));
-        if (welcome_abi != VRMV_ABI_VERSION) {
+        if (welcome_abi != VRMV_ABI_VERSION_MIN) {
             LogWarn("[VIPLE-GAME-MV-IPC] WELCOME abi_version mismatch (server=%u, plugin=%u)",
                     welcome_abi,
-                    static_cast<unsigned>(VRMV_ABI_VERSION));
+                    static_cast<unsigned>(VRMV_ABI_VERSION_MIN));
             cleanup_events();
             return;
         }
@@ -3460,7 +3460,7 @@ private:
         VRMV_COMPILER_BARRIER();
 
         if (srv_blk.magic != VRMV_MAGIC_SHM ||
-            srv_blk.abi_version != VRMV_ABI_VERSION ||
+            srv_blk.abi_version != VRMV_ABI_VERSION_MIN ||
             srv_blk.section_size < VRMV_SECTION_SIZE ||
             srv_blk.section_size != wl.section_size ||
             srv_blk.generation != wl.generation ||

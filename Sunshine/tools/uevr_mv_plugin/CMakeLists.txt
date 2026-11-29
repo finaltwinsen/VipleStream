@@ -158,6 +158,8 @@ set(VIPLE_MV_NATIVE_D3D12_OUT_DIR "${CMAKE_BINARY_DIR}/native_d3d12")
 
 add_library(viple_mv_native_d3d12 SHARED
     native_d3d12_main.cpp
+    palvr_submit_d3d12.cpp
+    palvr_submit_d3d12.h
     mv_ngx_owner.h
     ngx_minimal.h
     cs_downsample_mv_8x8.hlsl

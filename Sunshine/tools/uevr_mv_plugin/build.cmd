@@ -103,6 +103,7 @@ if not exist "%NATIVE_OUT_DIR%\version.dll" (
     exit /b 1
 )
 
+rem viple_mv_native_d3d12 的來源含 palvr_submit_d3d12.cpp（直接提交用戶端，與動態向量同一支 version.dll）。
 set "NATIVE_D3D12_OUT_DIR=%OUT_DIR%\native_d3d12"
 if not exist "%NATIVE_D3D12_OUT_DIR%" mkdir "%NATIVE_D3D12_OUT_DIR%"
 copy /Y "%BUILD_DIR%\native_d3d12\version.dll" "%NATIVE_D3D12_OUT_DIR%\" >nul

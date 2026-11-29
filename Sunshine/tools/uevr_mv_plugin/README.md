@@ -170,7 +170,31 @@ python -m venv .venv
 1. **UEVR 外掛 SDK 標頭（MIT License）**：
    - `third_party/uevr/API.h`、`third_party/uevr/API.hpp`、`third_party/uevr/Plugin.hpp` 三個標頭檔為 praydog 以 **MIT License** 獨立授權釋出（檔頭明確聲明 *"This file is licensed under the MIT license and is separate from the rest of the UEVR codebase. Copyright (c) 2023 praydog"*）。
 2. **本目錄其餘程式碼（Clean-room 自寫）**：
-   - `plugin_main.cpp`、`native_d3d11_main.cpp`、`native_d3d12_main.cpp`、`mv_ngx_owner.h`、`ngx_minimal.h`、`cs_downsample_mv_8x8.hlsl`、`check_mv8.py`、`CMakeLists.txt`、`build.cmd` 皆為 VipleStream 專案依公開 SDK 規範從頭獨立撰寫。
+   - `plugin_main.cpp`、`native_d3d11_main.cpp`、`native_d3d12_main.cpp`、`palvr_submit_d3d12.cpp`、`palvr_submit_d3d12.h`、`mv_ngx_owner.h`、`ngx_minimal.h`、`cs_downsample_mv_8x8.hlsl`、`check_mv8.py`、`CMakeLists.txt`、`build.cmd` 皆為 VipleStream 專案依公開 SDK 規範從頭獨立撰寫。
    - `ngx_minimal.h` 僅依 NVIDIA 官方公開的 DLSS/NGX SDK（MIT License，`github.com/NVIDIA/DLSS`）函式簽名、參數名稱與虛擬函式表順序自行宣告，不包含也不夾帶任何 NVIDIA `.dll` 或 `.lib` 二進位檔。
 3. **無侵權保證**：
    - UEVR 主體與 PureDark 的 UEVR-AFW 為保留所有權利（All Rights Reserved）；OptiScaler 為 GPLv3；Unreal Engine 為 Epic Games 專有授權。本外掛**未複製上述專案的任何一行程式碼或二進位檔**。
+
+---
+
+## 7. 直接提交（D3D12 `version.dll`）
+
+`palvr_submit_d3d12.cpp` 只編進 `viple_mv_native_d3d12`（`temp/uevr_mv_plugin/native_d3d12/version.dll`）。帕魯以 `-emulatestereo` 把左右眼並排畫進視窗 backbuffer。這支 DLL 在呼叫原本的 Present 之前，把整張 backbuffer 複製到 server 開好的共享貼圖，並寫一筆 `palvr_frame_desc_t`。同一筆 `engine_frame_seq`（外層 `Present`／`Present1` 從 1 起的計數）也寫進動態向量 desc 的 `reserved1[0]`（ABI 2、旗標 `VRMV_F_FRAME_SEQ`），讓 server 之後能把畫面和動態向量配成同一幀。
+
+什麼時候會動：不用環境變數、也不用設定檔。行程在允許清單內（`Palworld-Win64-Shipping.exe`、`Palworld.exe`）、而且沒有偵測到反作弊時，DLL 載入後背景執行緒每秒試一次 `\\.\pipe\VipleStreamPALVR-<本行程的 Windows session id>`。這條管線只在 server 開了一場直接提交時存在。連不上就等下一秒。
+
+握手（HELLO、共享記憶體、三張貼圖、兩個 fence、READY）全部在背景執行緒，而且每次讀寫都有逾時。遊戲的 Present 只看「已經就緒」：挑一張 server 已還回來的貼圖、錄自己的 command list、在遊戲那條 DIRECT queue 上提交並 Signal，然後寫 seqlock。不等 GPU，也不等管線。沒有空貼圖就這幀不送，`frames_dropped_noslot` 加 1。
+
+日誌在 DLL 旁邊的 `viple_mv_d3d12.log`，行首是 `[VIPLE-PALVR-SUBMIT]`。連上之後大約每 5 秒一行：
+
+```text
+[VIPLE-PALVR-SUBMIT] frames=… noslot=… fmt=… bb=WxH queue_changes=… pose_age_ms=… sample=…
+```
+
+`fmt` 的路徑是 `87/copy`（BGRA 整張複製）、其他格式的 `/ps`（全螢幕三角形取樣後寫進 `B8G8R8A8_UNORM`），或 `/skip`。`bb` 是整個 backbuffer，不是單眼。
+
+與 `palvr.dll` 的關係：server 寫的是 OpenXR 姿態。這支 DLL 每次 Present 讀最新一筆，轉成 UE 相機座標與 FRotator 尤拉角（度），寫進具名共享記憶體 `Local\PalVR_Pose_v1`（168 bytes，seqlock）。`palvr.dll` 從那裡讀，改引擎的兩眼旋轉與投影。這裡不設四元數旗標。第 N 次 Present 寫進去的姿態，引擎要到畫第 N+1 幀時才讀到，所以這一幀描述符帶的是上一筆；這是時間上的近似。
+
+位置以這一場第一筆姿態為原點（`sample_id` 倒退或 `space_epoch` 改變就重設）：`palvr.dll` 把位置當成「相對遊戲相機的位移」，頭盔的絕對高度（約 1.6 m）直接送進去會把相機抬到角色頭頂。轉向不歸零。
+
+`palvr.dll` 若放在這支 `version.dll` 旁邊，背景執行緒（不是 `DllMain`）會用 `LoadLibraryExW` 載入它，log 是 `companion palvr.dll loaded`。不需要外部注入程式——用外部程式 `CreateRemoteThread` 注入會被 Windows Defender 的行為偵測判成可疑並隔離。
