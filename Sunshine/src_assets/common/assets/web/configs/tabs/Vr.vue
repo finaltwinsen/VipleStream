@@ -17,5 +17,13 @@ const config = ref(props.config)
              v-model="config.vr_shortcuts" />
       <div class="form-text">{{ $t('config.vr_shortcuts_desc') }}</div>
     </div>
+    <!-- 同樣單行：項目用 ;; 分隔，不要在欄位裡換行 -->
+    <div class="mb-3">
+      <label for="vr_launch_hooks" class="form-label">{{ $t('config.vr_launch_hooks') }}</label>
+      <input type="text" class="form-control" id="vr_launch_hooks"
+             placeholder="1623730|exe:Palworld-Win64-Shipping.exe+8|schtasks /run /tn MyUevrInject"
+             v-model="config.vr_launch_hooks" />
+      <div class="form-text">{{ $t('config.vr_launch_hooks_desc') }}</div>
+    </div>
   </div>
 </template>

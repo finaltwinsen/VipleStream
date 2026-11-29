@@ -2666,7 +2666,7 @@ editing the `conf` file in a text editor. Use the examples as reference.
             (`steam.exe -applaunch &lt;id&gt; &lt;arguments&gt;`). The game's normal 2D launch
             (`steam://rungameid/&lt;id&gt;`) is unchanged. An invalid entry is skipped and a warning is
             written to the log. If the same app id appears twice, the first entry is kept.
-            The host web UI has this field on the VR tab.
+            Set it on the host web UI (VR tab) or in `sunshine.conf`.
             @note{Only a Windows host launches PC VR games. Other platforms still accept the value.}
         </td>
     </tr>
@@ -2690,15 +2690,17 @@ editing the `conf` file in a text editor. Use the examples as reference.
     <tr>
         <td>Description</td>
         <td colspan="2">
-            VipleStream §VR-LAUNCH-HOOK: run a command as the console user after a VR session starts a
-            Steam game, for flat games that only become VR once a third-party injector (for example UEVR)
-            attaches. Separate entries with `;;`. Each entry is `&lt;app id&gt;|&lt;when&gt;|&lt;command line&gt;`.
-            `&lt;when&gt;` is `exe:&lt;process name&gt;[+&lt;seconds&gt;]` (run as soon as that process exists,
-            optionally that many seconds later; recommended) or a plain number of seconds after the launch
-            command (0-600). While a session is active the host also turns off SteamVR's desktop game
+            VipleStream §VR-LAUNCH-HOOK: after a VR session starts a Steam game, run a command for flat
+            games that only become VR once a third-party injector (for example UEVR) attaches. Separate
+            entries with `;;`. Each entry is `&lt;app id&gt;|&lt;when&gt;|&lt;command line&gt;`.
+            `&lt;when&gt;` is `exe:&lt;process name&gt;[+&lt;seconds&gt;]` (run as soon as that process
+            exists, optionally that many seconds later; recommended) or a plain number of seconds after the
+            launch command (0-600). While a session is active the host also turns off SteamVR's desktop game
             theater, and when the session ends it closes the injected game before SteamVR goes to standby
             (an injected game otherwise crashes and leaves a crash dialog on the host).
-            The command is written by the host owner and is run as given, like an app command.
+            The command is written by the host owner and is run unchanged, as the logged-in user on the host
+            (the console user), the same trust level as an application command.
+            Set it on the host web UI (VR tab) or in `sunshine.conf`.
             @note{Only a Windows host launches PC VR games. Other platforms accept the value and ignore it.}
         </td>
     </tr>
