@@ -1,7 +1,8 @@
 ; §SERVER-SETUP：VipleStream Server 的 Windows 安裝程式（NSIS）。
 ;
 ; 為什麼要有：只出 zip 時，使用者常直接從「下載」資料夾執行、沒註冊成服務（VR 需要 SYSTEM 服務），
-; 也沒裝 ViGEmBus。這支安裝程式把 README 的手動步驟做完。zip 照樣出：server 的自動更新靠固定的 zip 檔名。
+; 也沒裝 ViGEmBus 與 Steam Controller 轉發驅動。這支安裝程式把這些步驟做完（轉發驅動預設勾選，可取消）。
+; zip 照樣出：server 的自動更新靠固定的 zip 檔名。
 ;
 ; 提權與服務的安全原則（改這支腳本前先讀）：
 ;   1. 安裝目錄固定在 Program Files，不給選。服務以 LocalSystem 執行，執行檔若放在一般使用者寫得進去的
@@ -104,6 +105,10 @@ LangString DESC_CORE ${LANG_ENGLISH} "${PRODUCT} (required)"
 LangString DESC_CORE ${LANG_TRADCHINESE} "${PRODUCT}（必要）"
 LangString DESC_VIGEM ${LANG_ENGLISH} "ViGEmBus gamepad driver"
 LangString DESC_VIGEM ${LANG_TRADCHINESE} "ViGEmBus 手把驅動程式"
+LangString DESC_SCHID ${LANG_ENGLISH} "Steam Controller passthrough driver"
+LangString DESC_SCHID ${LANG_TRADCHINESE} "Steam Controller 轉發驅動程式"
+LangString DESC_SCHID_TEXT ${LANG_ENGLISH} "Installs a driver so a Steam Controller on the client appears on this PC, and trusts the self-signed certificate shipped with it."
+LangString DESC_SCHID_TEXT ${LANG_TRADCHINESE} "安裝驅動程式，讓用戶端的 Steam Controller 在這台電腦上出現，並信任隨附的自簽憑證。"
 
 ; ---------------------------------------------------------------------------
 ; 共用：以固定字串呼叫系統工具。外層用反引號：PowerShell 指令裡用的是單引號。$SYSDIR 在 32 位元的 NSIS 下會被轉到 SysWOW64，
@@ -143,6 +148,79 @@ LangString DESC_VIGEM ${LANG_TRADCHINESE} "ViGEmBus 手把驅動程式"
   Pop $9
   Pop $8
   ${EnableX64FSRedirection}
+!macroend
+
+; 以 64 位元 Windows PowerShell 5.1 執行 $INSTDIR\Install-VipleSCHid.ps1。
+; EXTRA 是額外參數（安裝留空、解除安裝傳 " -Uninstall"）。不帶 -Reinstall：版本不同時腳本自己重裝。
+; 結束碼在 $7、最後一行 RESULT:{json} 在 $3，都只 DetailPrint。失敗不 Abort。
+; stdout 先經 cmd 落到暫存檔：整段輸出可能超過 nsExec 的字串上限，而 RESULT 在最後一行。
+; PowerShell 5.1 被重新導向時可能寫 UTF-16 LE，也可能是系統 ANSI；兩種都掃，找到 RESULT: 為止。
+!macro SCHID_SCAN_UTF16 PATH
+  ClearErrors
+  FileOpen $2 "${PATH}" r
+  ${Unless} ${Errors}
+    ${Do}
+      FileReadUTF16LE $2 $4
+      ${If} ${Errors}
+        ${Break}
+      ${EndIf}
+      StrCpy $5 $4 7
+      ${If} $5 == "RESULT:"
+        StrCpy $3 $4
+      ${EndIf}
+    ${Loop}
+    FileClose $2
+  ${EndUnless}
+!macroend
+!macro SCHID_SCAN_ACP PATH
+  ClearErrors
+  FileOpen $2 "${PATH}" r
+  ${Unless} ${Errors}
+    ${Do}
+      FileRead $2 $4
+      ${If} ${Errors}
+        ${Break}
+      ${EndIf}
+      StrCpy $5 $4 7
+      ${If} $5 == "RESULT:"
+        StrCpy $3 $4
+      ${EndIf}
+    ${Loop}
+    FileClose $2
+  ${EndUnless}
+!macroend
+!macro SCHID_RUN EXTRA
+  StrCpy $1 "$PLUGINSDIR\viple-schid-setup.txt"
+  Delete "$1"
+  ${DisableX64FSRedirection}
+  nsExec::ExecToStack '"$SYSDIR\cmd.exe" /D /S /C ""$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$INSTDIR\Install-VipleSCHid.ps1"${EXTRA} > "$1" 2>&1"'
+  Pop $9
+  Pop $8
+  ${EnableX64FSRedirection}
+  StrCpy $7 $9
+  StrCpy $3 ""
+  ${If} ${FileExists} "$1"
+    !insertmacro SCHID_SCAN_UTF16 "$1"
+    ${If} $3 == ""
+      !insertmacro SCHID_SCAN_ACP "$1"
+    ${EndIf}
+    ${If} $3 != ""
+      StrCpy $5 $3 1 -1
+      ${If} $5 == "$\r"
+        StrLen $6 $3
+        IntOp $6 $6 - 1
+        StrCpy $3 $3 $6
+      ${EndIf}
+    ${EndIf}
+    Delete "$1"
+  ${EndIf}
+  ClearErrors
+  DetailPrint "Steam Controller driver exit code: $7"
+  ${If} $3 != ""
+    DetailPrint "$3"
+  ${Else}
+    DetailPrint "Steam Controller driver: no RESULT line"
+  ${EndIf}
 !macroend
 
 Function .onInit
@@ -313,6 +391,15 @@ Section "$(DESC_VIGEM)" SecVigem
   ${EndIf}
 SectionEnd
 
+; Steam Controller 轉發驅動。預設勾選（沒有 /o），靜默安裝 /S 也會裝；使用者可以在元件頁取消。
+; 檔案已由 SecCore 複製到 $INSTDIR。不帶 -Reinstall。失敗只記錄，不中止安裝。
+; 放在啟動服務之前：服務起來時虛擬裝置已經在。
+Section "$(DESC_SCHID)" SecSchid
+  SetRegView 64
+  DetailPrint "Installing Steam Controller passthrough driver..."
+  !insertmacro SCHID_RUN ""
+SectionEnd
+
 ; §LOGDROP：安裝時就問一次匿名 log（跟網頁首頁的詢問寫同一個設定）。設定檔裡已經有 log_upload 就不再問，
 ; 重裝、升級都不會覆蓋使用者之前的選擇。靜默安裝（/S）不寫，交給首頁詢問。
 Section "-LogConsent"
@@ -335,7 +422,7 @@ Section "-LogConsent"
   consent_done:
 SectionEnd
 
-; 服務最後才啟動：ViGEmBus 若剛裝好，server 啟動時就偵測得到
+; 服務最後才啟動：ViGEmBus 與 Steam Controller 驅動若剛裝好，server 啟動時就偵測得到
 Section "-StartService"
   SetRegView 64
   DetailPrint "Starting ${SVC}..."
@@ -365,6 +452,14 @@ Section "Uninstall"
   !insertmacro NETSH 'advfirewall firewall delete rule name="${FW_RULE}"'
   !insertmacro PS "Remove-NetQosPolicy -Name 'VipleStream-Server-QUIC' -Confirm:$$false -ErrorAction SilentlyContinue"
 
+  ; 刪檔之前卸 Steam Controller 轉發驅動。腳本、.inf、.cer 都還在。失敗只記錄。
+  ${If} ${FileExists} "$INSTDIR\Install-VipleSCHid.ps1"
+    DetailPrint "Removing Steam Controller passthrough driver..."
+    !insertmacro SCHID_RUN " -Uninstall"
+  ${Else}
+    DetailPrint "Steam Controller driver: Install-VipleSCHid.ps1 not found, uninstall skipped"
+  ${EndIf}
+
   ; 刪掉 config 以外的全部內容
   !insertmacro PS "Get-ChildItem -LiteralPath '$INSTDIR' -Force | Where-Object { $$_.Name -ne 'config' -and $$_.Name -ne 'uninstall.exe' } | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue"
   MessageBox MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2 "$(TXT_UN_CONFIG)" /SD IDNO IDNO keepconfig
@@ -382,4 +477,5 @@ SectionEnd
 !insertmacro MUI_FUNCTION_DESCRIPTION_BEGIN
   !insertmacro MUI_DESCRIPTION_TEXT ${SecCore} "$(DESC_CORE)"
   !insertmacro MUI_DESCRIPTION_TEXT ${SecVigem} "$(DESC_VIGEM)"
+  !insertmacro MUI_DESCRIPTION_TEXT ${SecSchid} "$(DESC_SCHID_TEXT)"
 !insertmacro MUI_FUNCTION_DESCRIPTION_END

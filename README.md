@@ -42,9 +42,9 @@ How VipleStream compares with Steam's built-in streaming (Steam Link / Remote Pl
 
 | Component | Replaces | Platform | Download this | Installed to |
 |---|---|---|---|---|
-| **VipleStream-Server** | Sunshine | Windows x64 | `VipleStream-Server-Setup-X.Y.Z.exe` | `C:\Program Files\VipleStream-Server\` (service `VipleStreamServer`) |
+| **VipleStream-Server** | Sunshine | Windows x64 | `VipleStream-Server-X.Y.Z-windows-x64-setup.exe` | `C:\Program Files\VipleStream-Server\` (service `VipleStreamServer`) |
 | | | Linux x64 (Ubuntu 26.04) | `VipleStream-Server-X.Y.Z-linux-x64.deb` | `/usr/bin/viplestream-server` (systemd user service) |
-| **VipleStream** (PC client) | Moonlight-Qt | Windows x64 | `VipleStream-Client-Setup-X.Y.Z.exe` | `C:\Program Files\VipleStream\` |
+| **VipleStream** (PC client) | Moonlight-Qt | Windows x64 | `VipleStream-Client-X.Y.Z-windows-x64-setup.exe` | `C:\Program Files\VipleStream\` |
 | | | Linux x64 | `VipleStream-Client-X.Y.Z-linux-x64.deb` | `/opt/viplestream` |
 | **VipleStream Android** | Moonlight-Android | Android 9+ | `VipleStream-Android-X.Y.Z.apk` (`com.piinsta`) | sideload |
 | **VipleStream for Steam Frame** | — | Steam Frame (Linux arm64) | `VipleStream-SteamFrame-X.Y.Z.run` | per-user Flatpak |
@@ -62,12 +62,11 @@ The **host** is the PC that runs your games; every device you play on is a **cli
 
 Windows 10/11 with an NVIDIA, AMD or Intel GPU that has a hardware video encoder.
 
-1. Run `VipleStream-Server-Setup-X.Y.Z.exe`. It registers the service, adds firewall rules, installs ViGEmBus (for the Xbox controller mode) and asks once about anonymous logs.
+1. Run `VipleStream-Server-X.Y.Z-windows-x64-setup.exe`. It registers the service, adds firewall rules, installs ViGEmBus (for the Xbox controller mode) and the Steam Controller passthrough driver, and asks once about anonymous logs. Clear the Steam Controller checkbox during setup if you do not want that driver.
 2. Open `https://localhost:47990`, accept the self-signed certificate warning, and create the Web UI login.
 
 Optional extras:
 
-- *Steam Controller passthrough:* in an **Administrator** PowerShell, run `.\Install-VipleSCHid.ps1` from `C:\Program Files\VipleStream-Server\`.
 - *VR on the Steam Frame:* install Steam and SteamVR, and keep a Windows user signed in and unlocked (VR refuses to start on the lock screen or when nobody is at the console). The server installs and registers its own SteamVR driver when a VR session starts.
 
 **Updating:** automatic by default. The server checks GitHub once a day and installs a new version, verified against its sha256, once nobody has streamed for 10 minutes. Change this under **Automatic updates** in the Web UI (General tab): off, notify only, or install automatically. You can also right-click the tray icon → **Check for updates...**.
@@ -86,7 +85,7 @@ The package enables a systemd user service for the installing user, and enables 
 
 | Device | Install |
 |---|---|
-| Windows | Run `VipleStream-Client-Setup-X.Y.Z.exe`. |
+| Windows | Run `VipleStream-Client-X.Y.Z-windows-x64-setup.exe`. |
 | Linux x64 | `sudo apt install ./VipleStream-Client-X.Y.Z-linux-x64.deb` |
 | Android 9+ | Open `VipleStream-Android-X.Y.Z.apk` on the device and allow the install (or `adb install -r`). |
 | Steam Frame | One file, see below. |
@@ -129,6 +128,7 @@ You only need this if you cannot or do not want to use the installers.
    ```
 3. Open `https://localhost:47990` and create the Web UI login. Settings are stored in `config\sunshine.conf`.
 4. The Xbox controller mode needs [ViGEmBus](https://github.com/nefarius/ViGEmBus/releases) on the host (the installer adds it for you; the zip does not).
+5. You do not need to install the Steam Controller passthrough driver by hand. The server installs it the first time it sees a Steam Controller. To install it beforehand, run `.\Install-VipleSCHid.ps1` from that folder in an Administrator PowerShell.
 
 </details>
 
@@ -167,15 +167,16 @@ Pick the host, then an app (**Desktop** streams the whole screen). Resolution, f
 
 ### On the Steam Frame
 
-VipleStream opens in its own VR interface (laser pointer: trigger = click, grip = right click, B = back). Pick a mode; you can switch later from the top bar.
+VipleStream opens in its own VR interface (laser pointer: trigger = click, grip = right click, B = back). There is no mode to pick: choose a host and you get one list with its games, **Desktop**, **SteamVR Home** and a **Video** tile. What you pick decides how it opens.
 
-| Mode | What it does |
+| You pick | What happens |
 |---|---|
-| **VR mode** | SteamVR games from your PC. Pick the host, then **SteamVR Home** or a VR game; the host starts SteamVR and the game. Before starting, the client measures the round trip and waits if the connection is too slow for VR. |
-| **Desktop mode** | Your PC desktop or a game on a large virtual screen. |
-| **Video mode** | Flat, 3D side-by-side / top-bottom, 180° and 360° videos from the headset, a URL, folders shared by a paired PC (turn off with `media_share = disabled`), or YouTube through the built-in browser's **Play in VR**. Built-in file manager: new folder, copy, move and delete on the headset and, when the PC allows it (`media_write = enabled`), in the shared folders (drives shared with `media_dirs = *` stay read-only). |
+| A VR-only game, or **SteamVR Home** | Goes straight into VR: the host starts SteamVR and the game. Before starting, the client measures the round trip and waits if the connection is too slow for VR. If the host cannot stream VR right now, you are told why and the game is not started. |
+| A game that works both flat and in VR | Asks once, **Play in VR** or **Play on virtual screen**, and remembers the answer for that game. |
+| Any other game, or **Desktop** | Opens on a large virtual screen. |
+| **Video** | Flat, 3D side-by-side / top-bottom, 180° and 360° videos from the headset, a URL, folders shared by a paired PC (turn off with `media_share = disabled`), or YouTube through the built-in browser's **Play in VR**. Built-in file manager: new folder, copy, move and delete on the headset and, when the PC allows it (`media_write = enabled`), in the shared folders (drives shared with `media_dirs = *` stay read-only). |
 
-**Video mode controls:** A play/pause · B exit · trigger control bar · grip recentre · stick left/right ±10 s · stick up/down nearer/farther.
+**Video controls:** A play/pause · B exit · trigger control bar · grip recentre · stick left/right ±10 s · stick up/down nearer/farther.
 
 **Xbox controller mode (2.0.68+):** some VR games (for example Assetto Corsa, Assetto Corsa Competizione, GRIP) only read a gamepad or wheel, so VR controllers do nothing in them. When the running game's Steam store page does not list *Tracked Controller Support*, the host plugs in a virtual Xbox 360 controller and drives it from both Frame controllers (right A/B/X/Y, left d-pad, bumpers → LB/RB, triggers → LT/RT, sticks → LS/RS, right menu → Start, left view → Back). Hold **both menu buttons for 2 seconds** to switch by hand; the choice is remembered per game. Needs ViGEmBus on the host; turn it off with `vr_padmode = disabled`.
 
@@ -209,7 +210,7 @@ More: [`docs/setup_guide.md`](docs/setup_guide.md) (configuration and troublesho
 **Steam Frame / VR**
 - PC VR streaming with its own SteamVR driver; pose prediction, latency-aware pacing, adaptive buffer (1 or 2 frames), eye-tracked foveated streaming (two pictures per eye, selectable size), automatic half rate on an unstable network, half-rate streaming with frame synthesis.
 - Multi-link: one full copy of the stream per network link (home Wi-Fi, the headset hotspot to the host's adapter, Ethernet), with repair requests that follow the measured round trip.
-- Full VR interface on the headset, video mode, Frame controllers exposed as Frame controllers (with hand skeleton, 2.0.68+), Xbox controller mode with steering-wheel emulation, headset microphone, a network test that chooses between home Wi-Fi and the adapter, low-battery icon.
+- Full VR interface on the headset with one game list (no mode to pick), a video player, Frame controllers exposed as Frame controllers (with hand skeleton, 2.0.68+), Xbox controller mode with steering-wheel emulation, headset microphone, a network test that chooses between home Wi-Fi and the adapter, low-battery icon.
 - Coexists with Steam's own streaming: when Steam Link asks for SteamVR, the host hands it over.
 
 **Networking**
@@ -333,9 +334,9 @@ VipleStream 與 Steam 內建串流（Steam Link／遠端暢玩，含串流到 St
 
 | 元件 | 取代 | 平台 | 下載這個 | 安裝位置 |
 |---|---|---|---|---|
-| **VipleStream-Server** | Sunshine | Windows x64 | `VipleStream-Server-Setup-X.Y.Z.exe` | `C:\Program Files\VipleStream-Server\`（服務 `VipleStreamServer`） |
+| **VipleStream-Server** | Sunshine | Windows x64 | `VipleStream-Server-X.Y.Z-windows-x64-setup.exe` | `C:\Program Files\VipleStream-Server\`（服務 `VipleStreamServer`） |
 | | | Linux x64（Ubuntu 26.04） | `VipleStream-Server-X.Y.Z-linux-x64.deb` | `/usr/bin/viplestream-server`（systemd 使用者服務） |
-| **VipleStream**（電腦版用戶端） | Moonlight-Qt | Windows x64 | `VipleStream-Client-Setup-X.Y.Z.exe` | `C:\Program Files\VipleStream\` |
+| **VipleStream**（電腦版用戶端） | Moonlight-Qt | Windows x64 | `VipleStream-Client-X.Y.Z-windows-x64-setup.exe` | `C:\Program Files\VipleStream\` |
 | | | Linux x64 | `VipleStream-Client-X.Y.Z-linux-x64.deb` | `/opt/viplestream` |
 | **VipleStream Android** | Moonlight-Android | Android 9 以上 | `VipleStream-Android-X.Y.Z.apk`（`com.piinsta`） | 側載 |
 | **VipleStream for Steam Frame** | — | Steam Frame（Linux arm64） | `VipleStream-SteamFrame-X.Y.Z.run` | 個人 Flatpak |
@@ -353,12 +354,11 @@ VipleStream 與 Steam 內建串流（Steam Link／遠端暢玩，含串流到 St
 
 Windows 10／11，顯示卡（NVIDIA、AMD 或 Intel）要有硬體影像編碼器。
 
-1. 執行 `VipleStream-Server-Setup-X.Y.Z.exe`。它會註冊服務、加防火牆規則、安裝 ViGEmBus（Xbox 手把模式要用），並詢問一次是否提供匿名 log。
+1. 執行 `VipleStream-Server-X.Y.Z-windows-x64-setup.exe`。它會註冊服務、加防火牆規則、安裝 ViGEmBus（Xbox 手把模式要用）與 Steam Controller 轉發驅動，並詢問一次是否提供匿名 log。安裝時可以取消勾選 Steam Controller 轉發驅動。
 2. 開啟 `https://localhost:47990`，接受自簽憑證的警告，建立 Web UI 的帳號密碼。
 
 選用項目：
 
-- *Steam Controller 轉發：* 用**系統管理員**身分開 PowerShell，在 `C:\Program Files\VipleStream-Server\` 執行 `.\Install-VipleSCHid.ps1`。
 - *要在 Steam Frame 玩 VR：* 裝好 Steam 與 SteamVR，並保持有 Windows 使用者登入且未鎖定（鎖定畫面或主控台沒有使用者時 VR 會拒絕開始）。VR 串流開始時，server 會自己部署並註冊 SteamVR driver，不必手動安裝。
 
 **更新：** 預設自動更新。server 每天向 GitHub 檢查一次，有新版就在連續 10 分鐘沒有人串流時下載、用 sha256 驗證後安裝。可以在 Web UI 的 General 分頁「**自動更新**」改成關閉、只通知或自動安裝；也可以在系統匣圖示按右鍵 →「**Check for updates...**」手動檢查。
@@ -377,7 +377,7 @@ sudo apt install ./VipleStream-Server-X.Y.Z-linux-x64.deb
 
 | 裝置 | 安裝 |
 |---|---|
-| Windows | 執行 `VipleStream-Client-Setup-X.Y.Z.exe`。 |
+| Windows | 執行 `VipleStream-Client-X.Y.Z-windows-x64-setup.exe`。 |
 | Linux x64 | `sudo apt install ./VipleStream-Client-X.Y.Z-linux-x64.deb` |
 | Android 9 以上 | 在裝置上開啟 `VipleStream-Android-X.Y.Z.apk` 並允許安裝（或用 `adb install -r`）。 |
 | Steam Frame | 一個檔案，見下方。 |
@@ -420,6 +420,7 @@ sudo apt install ./VipleStream-Server-X.Y.Z-linux-x64.deb
    ```
 3. 開啟 `https://localhost:47990`，建立 Web UI 的帳號密碼。設定存在 `config\sunshine.conf`。
 4. 「Xbox 手把模式」需要在主機裝 [ViGEmBus](https://github.com/nefarius/ViGEmBus/releases)（安裝程式會幫你裝，zip 不會）。
+5. Steam Controller 轉發驅動不必手動裝。server 第一次遇到 Steam Controller 時會自己安裝。想先裝好，可以在這個資料夾用系統管理員 PowerShell 執行 `.\Install-VipleSCHid.ps1`。
 
 </details>
 
@@ -458,15 +459,16 @@ sudo apt install ./VipleStream-Server-X.Y.Z-linux-x64.deb
 
 ### 在 Steam Frame 上
 
-VipleStream 會開在自己的 VR 介面裡（雷射指標：扳機＝點選、握把＝右鍵、B＝返回）。選一個模式，之後可以從上方列切換。
+VipleStream 會開在自己的 VR 介面裡（雷射指標：扳機＝點選、握把＝右鍵、B＝返回）。不用先選模式：選好主機後只有一份清單，裡面有它的遊戲、**Desktop**、**SteamVR Home** 和一塊「**影片**」。點哪一個，就決定怎麼開。
 
-| 模式 | 用途 |
+| 你點的 | 會發生什麼 |
 |---|---|
-| **VR 模式** | 在頭盔玩 PC 上的 SteamVR 遊戲。選主機，再選 **SteamVR Home** 或 VR 遊戲，主機會啟動 SteamVR 和遊戲。開始前會先量往返時間，連線太慢時會先等。 |
-| **桌面模式** | 把電腦桌面或遊戲放在大型虛擬螢幕上。 |
-| **影片模式** | 播放平面、3D 左右／上下、180°、360° 影片；來源可以是頭盔本機、網址、配對 PC 分享的資料夾（`media_share = disabled` 可關閉），或內建瀏覽器的「**在 VR 中播放**」（YouTube 等）。內建檔案管理：頭盔本機可新增資料夾、複製、移動、刪除；PC 允許時（`media_write = enabled`）分享的資料夾也可以（用 `media_dirs = *` 分享的磁碟機仍是唯讀）。 |
+| 只能 VR 的遊戲，或 **SteamVR Home** | 直接進 VR：主機會啟動 SteamVR 和遊戲。開始前會先量往返時間，連線太慢時會先等。主機當下不能串 VR 時會顯示原因，不會啟動遊戲。 |
+| 平面與 VR 都能玩的遊戲 | 問一次要「**在 VR 中遊玩**」還是「**在虛擬螢幕上遊玩**」，並記住這款遊戲的選擇。 |
+| 其他遊戲，或 **Desktop** | 開在大型虛擬螢幕上。 |
+| **影片** | 播放平面、3D 左右／上下、180°、360° 影片；來源可以是頭盔本機、網址、配對 PC 分享的資料夾（`media_share = disabled` 可關閉），或內建瀏覽器的「**在 VR 中播放**」（YouTube 等）。內建檔案管理：頭盔本機可新增資料夾、複製、移動、刪除；PC 允許時（`media_write = enabled`）分享的資料夾也可以（用 `media_dirs = *` 分享的磁碟機仍是唯讀）。 |
 
-**影片模式操作：** A 播放／暫停 · B 離開 · 扳機叫出控制列 · 握把重新置中 · 搖桿左右快轉 ±10 秒 · 搖桿上下調遠近。
+**影片的操作：** A 播放／暫停 · B 離開 · 扳機叫出控制列 · 握把重新置中 · 搖桿左右快轉 ±10 秒 · 搖桿上下調遠近。
 
 **Xbox 手把模式（2.0.68 起）：** 有些 VR 遊戲（例如 Assetto Corsa、Assetto Corsa Competizione、GRIP）只讀手把或方向盤，VR 手把在裡面完全沒反應。執行中的遊戲在 Steam 商店沒有標「Tracked Controller Support」時，主機會插上一支虛擬 Xbox 360 手把，用兩支 Frame 手把操作（右手 A／B／X／Y、左手十字鍵、肩鍵→LB／RB、扳機→LT／RT、搖桿→LS／RS、右手 menu→Start、左手 view→Back）。**兩支選單鍵同時按住 2 秒**可以手動切換，每款遊戲會記住你的選擇。主機要裝 ViGEmBus；用 `vr_padmode = disabled` 可以關閉。
 
@@ -500,7 +502,7 @@ VipleStream 會開在自己的 VR 介面裡（雷射指標：扳機＝點選、�
 **Steam Frame／VR**
 - 自帶 SteamVR driver 的 PC VR 串流；姿態預測、依延遲調整的節拍、自動 1／2 格緩衝、眼動注視點串流（每眼兩張畫面，大小可選）、網路不穩時自動半速、半速串流加補幀。
 - 多連線：每條網路連線（家用 Wi-Fi、頭盔熱點到主機網卡、有線）各送一份完整串流，補包時機跟著實測往返時間走。
-- 頭盔全 VR 介面、影片模式、Frame 手把以 Frame 手把身分出現（含手部骨架，2.0.68 起）、Xbox 手把模式（含方向盤模擬）、頭盔麥克風、在家用 Wi-Fi 與轉接器之間選擇的網路測試、低電量圖示。
+- 頭盔全 VR 介面、單一遊戲清單（不用選模式）、影片播放、Frame 手把以 Frame 手把身分出現（含手部骨架，2.0.68 起）、Xbox 手把模式（含方向盤模擬）、頭盔麥克風、在家用 Wi-Fi 與轉接器之間選擇的網路測試、低電量圖示。
 - 與 Steam 內建串流共存：Steam Link 要用 SteamVR 時，主機會讓出來。
 
 **網路**

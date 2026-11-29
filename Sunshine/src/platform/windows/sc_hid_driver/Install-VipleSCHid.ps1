@@ -14,9 +14,10 @@
 # path silently fell back to `pnputil /scan-devices`, which never creates a node).
 #
 # Modes:
-#   (no switch)   install-if-absent — gentle; called by Sunshine at first startup
-#                 via VipleSCHid.cpp::tryInstallDriver() and by the host deploy
-#                 script after every server update. Skips ONLY if a healthy node
+#   (no switch)   install-if-absent — gentle; called by the NSIS server installer
+#                 (default component, may be cleared), by Sunshine when the virtual
+#                 device cannot be opened (VipleSCHid.cpp::tryInstallDriver), and by
+#                 the host deploy script after every server update. Skips ONLY if a healthy node
 #                 exists AND its bound driver version equals this package's INF
 #                 DriverVer; a healthy node on an older DriverVer escalates to
 #                 -Reinstall automatically (RESULT autoReinstall=true). Rationale
@@ -33,6 +34,12 @@
 #                 service session) — deleting the old package would leave nothing
 #                 installable.
 #   -Diag         read-only: replicate the server's openHidByVidPid and report.
+#   -Uninstall    與 -Reinstall、-Diag 互斥。移除 Viple\VID_28DE&PID_1302 與腳本認得的
+#                 舊硬體 ID 的裝置節點，再用與 -Reinstall 相同的 pnputil 路徑刪掉
+#                 vipleschid.inf 套件。隨附 .cer 的指紋只有在 driver store 裡沒有其他
+#                 套件使用時，才從 Cert:\LocalMachine\Root 與 TrustedPublisher 移除
+#                 （不刪 LocalMachine\My）。最後一行 RESULT 的 op 為 uninstall。
+#                 不會匯入憑證，也不會重新 stage 驅動。
 #
 # RESULT line (last stdout line, "RESULT:{json}"): ok / op / bound / status /
 #   service / driverVersion (bound node's DEVPKEY_Device_DriverVersion) /
@@ -41,11 +48,13 @@
 # Usage:
 #   powershell -ExecutionPolicy Bypass -File Install-VipleSCHid.ps1
 #   powershell -ExecutionPolicy Bypass -File Install-VipleSCHid.ps1 -Reinstall
+#   powershell -ExecutionPolicy Bypass -File Install-VipleSCHid.ps1 -Uninstall
 
 param(
     [string]$DriverDir = $PSScriptRoot,
     [switch]$Reinstall,
-    [switch]$Diag        # diagnose why the server's openHidByVidPid can't open the virtual device
+    [switch]$Diag,       # diagnose why the server's openHidByVidPid can't open the virtual device
+    [switch]$Uninstall   # remove devnodes, vipleschid packages, and the shipped cert if unused elsewhere
 )
 
 $ErrorActionPreference = "Stop"
@@ -178,6 +187,126 @@ function Test-SignerTrusted([string]$DllPath) {
     return @{ ok = $false; reason = (($why -join '; ') + " -> deleting the old package would leave no installable driver") }
 }
 
+# 刪除 driver store 裡 Original Name 為 vipleschid.inf 的套件（pnputil /delete-driver
+# /uninstall /force）。比對的是 'vipleschid.inf' 與 'oemN.inf'，不看當地語系的欄位名。
+# -Reinstall 與 -Uninstall 都呼叫這支，不要再複製一份。回傳的 hashtable 要由呼叫端接住，
+# 否則套件名稱會印到成功輸出、搶走最後一行 RESULT。
+function Remove-VipleDriverPackages {
+    $removed = @()
+    $failed = @()
+    $enumOk = $true
+    $enumRaw = @(& pnputil /enum-drivers 2>&1)
+    if ($LASTEXITCODE -ne 0) { $enumOk = $false }
+    $enum = $enumRaw -join "`n"
+    foreach ($blk in ($enum -split "(?m)^\s*$")) {
+        if ($blk -match 'vipleschid\.inf' -and $blk -match '(oem\d+\.inf)') {
+            $oem = $matches[1]
+            Write-Host "[SC-HID] delete old driver package $oem ..."
+            & pnputil /delete-driver $oem /uninstall /force 2>&1 | Write-Host
+            if ($LASTEXITCODE -eq 0) {
+                $removed += $oem
+            } else {
+                $failed += $oem
+            }
+        }
+    }
+    Start-Sleep -Milliseconds 500
+    return @{ removed = $removed; failed = $failed; enumOk = $enumOk }
+}
+
+# ISO-8859-1 與位元組一對一，IndexOf 才能在含 NUL 的 catalog 裡找 UTF-16 主旨。
+function Test-BytesContain([byte[]]$Haystack, [byte[]]$Needle) {
+    if ($null -eq $Haystack -or $null -eq $Needle) { return $false }
+    if ($Needle.Length -eq 0 -or $Haystack.Length -lt $Needle.Length) { return $false }
+    $enc = [System.Text.Encoding]::GetEncoding(28591)
+    $hay = $enc.GetString($Haystack)
+    $needle = $enc.GetString($Needle)
+    return ($hay.IndexOf($needle, [System.StringComparison]::Ordinal) -ge 0)
+}
+
+# 套件目錄名稱是 vipleschid.inf_<arch>_<hash> 的，算這個驅動自己，不當成「別的驅動」。
+function Test-IsVipleScHidPackagePath([string]$FullName, [string]$Repo) {
+    $dir = Split-Path -Parent $FullName
+    $repoNorm = $Repo.TrimEnd('\')
+    while ($dir -and ($dir.TrimEnd('\') -ne $repoNorm)) {
+        $leaf = Split-Path -Leaf $dir
+        if ($leaf -like 'vipleschid.inf_*') { return $true }
+        $parent = Split-Path -Parent $dir
+        if (-not $parent -or ($parent -eq $dir)) { break }
+        $dir = $parent
+    }
+    return $false
+}
+
+# $true＝有其他驅動套件由這張指紋簽署，$false＝沒有，$null＝查不完（不要刪憑證）。
+# 先用主旨片段濾掉大多數 catalog，只有檔案裡含 "VipleStream SC HID" 才驗 Authenticode。
+function Test-OtherDriverUsesThumb([string]$Thumb) {
+    if (-not $Thumb) { return $null }
+    $repo = Join-Path $env:SystemRoot 'System32\DriverStore\FileRepository'
+    if (-not (Test-Path -LiteralPath $repo)) { return $null }
+    $marker = 'VipleStream SC HID'
+    $needles = @(
+        [System.Text.Encoding]::UTF8.GetBytes($marker),
+        [System.Text.Encoding]::Unicode.GetBytes($marker),
+        [System.Text.Encoding]::BigEndianUnicode.GetBytes($marker)
+    )
+    try {
+        $cats = @(Get-ChildItem -LiteralPath $repo -Filter '*.cat' -Recurse -File -ErrorAction Stop)
+    } catch {
+        return $null
+    }
+    foreach ($cat in $cats) {
+        if (Test-IsVipleScHidPackagePath $cat.FullName $repo) { continue }
+        $bytes = $null
+        try { $bytes = [System.IO.File]::ReadAllBytes($cat.FullName) } catch { return $null }
+        $hit = $false
+        foreach ($needle in $needles) {
+            if (Test-BytesContain $bytes $needle) { $hit = $true; break }
+        }
+        if (-not $hit) { continue }
+        try {
+            $sig = Get-AuthenticodeSignature -LiteralPath $cat.FullName -ErrorAction Stop
+        } catch {
+            return $null
+        }
+        if ($sig.SignerCertificate -and ($sig.SignerCertificate.Thumbprint -eq $Thumb)) {
+            Write-Host "[SC-HID] certificate thumb $Thumb still signs $($cat.Name)"
+            return $true
+        }
+    }
+    return $false
+}
+
+function Remove-CertThumb([string]$Thumb, [string]$Store) {
+    $found = 0
+    $err = ""
+    try {
+        $hits = @(Get-ChildItem -Path "Cert:\LocalMachine\$Store" -ErrorAction Stop |
+                  Where-Object { $_.Thumbprint -eq $Thumb })
+        $found = $hits.Count
+        foreach ($c in $hits) {
+            Remove-Item -LiteralPath $c.PSPath -Force -ErrorAction Stop
+        }
+    } catch {
+        $err = $_.Exception.Message
+    }
+    $still = Test-CertInStore $Thumb $Store
+    if ($err -and (-not $still)) { $still = $true }
+    return @{ found = $found; stillPresent = [bool]$still; error = "$err" }
+}
+
+# -Uninstall / -Reinstall / -Diag 只能擇一。同時帶會把診斷、刪除、重裝混在一起。
+$modeCount = 0
+if ($Reinstall) { $modeCount++ }
+if ($Diag) { $modeCount++ }
+if ($Uninstall) { $modeCount++ }
+if ($modeCount -gt 1) {
+    $usageOp = "usage"
+    if ($Uninstall) { $usageOp = "uninstall" }
+    Write-Result @{ ok = $false; op = $usageOp; reason = "-Uninstall, -Reinstall and -Diag are mutually exclusive" }
+    exit 1
+}
+
 # ---- -Diag: replicate Sunshine's openHidByVidPid(0x28DE,0x1302) to find out
 #      WHY the server can't open the virtual device to inject reports. -------
 if ($Diag) {
@@ -241,9 +370,12 @@ public static class VHidDiag {
     exit 0
 }
 
-if (-not (Test-Path $inf)) {
-    Write-Result @{ ok = $false; reason = "VipleSCHid.inf not found at $inf" }
-    exit 1
+# 解除安裝不靠本機 inf（套件用 driver store 裡的 vipleschid.inf 辨識）。安裝路徑仍要有 inf。
+if (-not $Uninstall) {
+    if (-not (Test-Path $inf)) {
+        Write-Result @{ ok = $false; reason = "VipleSCHid.inf not found at $inf" }
+        exit 1
+    }
 }
 
 # ---- SetupAPI devnode helper (devcon-free) -------------------------------
@@ -385,6 +517,99 @@ public static class VipleDevNode {
 '@
 Add-Type -TypeDefinition $cs -Language CSharp
 
+# -Uninstall 在憑證匯入之前返回，避免把剛刪掉的憑證裝回去，也不重新 stage 驅動。
+if ($Uninstall) {
+    $legacyRemoved = -1
+    $nodesRemoved = -1
+    $packagesRemoved = ""
+    $packagesFailed = ""
+    $enumOk = $false
+    $certThumb = ""
+    $certRemoved = $false
+    $certNote = ""
+    $err = ""
+    $ok = $true
+    try {
+        Write-Host "[SC-HID] uninstall: removing devnodes, driver packages, and the shipped certificate if nothing else uses it."
+        $legacyRemoved = [VipleDevNode]::RemoveNodes($legacyHwid)
+        if ($legacyRemoved -lt 0) {
+            $ok = $false
+            Write-Host "[SC-HID] WARN: RemoveNodes($legacyHwid) failed."
+        } elseif ($legacyRemoved -gt 0) {
+            Write-Host "[SC-HID] removed $legacyRemoved legacy $legacyHwid node(s)."
+        }
+        $nodesRemoved = [VipleDevNode]::RemoveNodes($hwid)
+        if ($nodesRemoved -lt 0) {
+            $ok = $false
+            Write-Host "[SC-HID] WARN: RemoveNodes($hwid) failed."
+        } elseif ($nodesRemoved -gt 0) {
+            Write-Host "[SC-HID] removed $nodesRemoved existing $hwid node(s)."
+        }
+        $pkg = Remove-VipleDriverPackages
+        if ($pkg.removed) { $packagesRemoved = @($pkg.removed) -join "," }
+        if ($pkg.failed) { $packagesFailed = @($pkg.failed) -join "," }
+        $enumOk = [bool]$pkg.enumOk
+        if (-not $enumOk) { $ok = $false }
+        if ($packagesFailed) { $ok = $false }
+
+        # 套件沒刪乾淨就留著憑證：殘留的 vipleschid 套件還要用它才能載入。
+        if ($packagesFailed -or (-not $enumOk)) {
+            if (Test-Path -LiteralPath $cer) { $certThumb = Get-CerThumbprint $cer }
+            $certNote = "driver package removal did not finish; certificate stores left unchanged"
+        } elseif (-not (Test-Path -LiteralPath $cer)) {
+            $certNote = "VipleSCHid_SelfSign.cer not found; certificate stores left unchanged"
+        } else {
+            $certThumb = Get-CerThumbprint $cer
+            if (-not $certThumb) {
+                $certNote = "could not read the shipped .cer thumbprint; certificate stores left unchanged"
+            } else {
+                $inRoot = Test-CertInStore $certThumb 'Root'
+                $inTP = Test-CertInStore $certThumb 'TrustedPublisher'
+                if ((-not $inRoot) -and (-not $inTP)) {
+                    $certNote = "thumbprint $certThumb is not in Root or TrustedPublisher"
+                } else {
+                    $other = Test-OtherDriverUsesThumb $certThumb
+                    if ($null -eq $other) {
+                        $certNote = "could not prove thumbprint $certThumb is unused by other driver packages; certificate stores left unchanged"
+                    } elseif ($other) {
+                        $certNote = "kept thumbprint ${certThumb}: another driver package is signed by it"
+                    } else {
+                        $rootRes = Remove-CertThumb $certThumb 'Root'
+                        $tpRes = Remove-CertThumb $certThumb 'TrustedPublisher'
+                        if ((-not $rootRes.stillPresent) -and (-not $tpRes.stillPresent)) {
+                            $certRemoved = $true
+                            $certNote = "removed thumbprint $certThumb from Root and TrustedPublisher"
+                            Write-Host "[SC-HID] $certNote"
+                        } else {
+                            $ok = $false
+                            $certNote = "failed to remove thumbprint ${certThumb} (rootStill=$($rootRes.stillPresent) trustedPublisherStill=$($tpRes.stillPresent) rootError=$($rootRes.error) tpError=$($tpRes.error))"
+                        }
+                    }
+                }
+            }
+        }
+    } catch {
+        $ok = $false
+        $err = $_.Exception.Message
+        Write-Host "[SC-HID] uninstall error: $err"
+    }
+    $result = @{
+        ok                 = $ok
+        op                 = "uninstall"
+        legacyNodesRemoved = $legacyRemoved
+        nodesRemoved       = $nodesRemoved
+        packagesRemoved    = "$packagesRemoved"
+        packagesFailed     = "$packagesFailed"
+        enumOk             = $enumOk
+        certThumb          = "$certThumb"
+        certRemoved        = $certRemoved
+        certNote           = "$certNote"
+    }
+    if ($err) { $result.reason = "$err" }
+    Write-Result $result
+    if ($ok) { exit 0 } else { exit 1 }
+}
+
 # ---- Optional: import the self-signed cert if shipped alongside ----------
 # The build signs the DLL/CAT with a self-signed cert. For a manual / host-worker
 # install the cert must be trusted (Root + TrustedPublisher) or pnputil rejects
@@ -482,15 +707,8 @@ if ($doReinstall) {
     # the system" and SILENTLY SKIPS importing the new DLL (the bug that left an
     # old DLL bound after a rebuild). Also clears oem* leftovers from prior rounds.
     # Locale-independent: match the value 'vipleschid.inf', not the (localized)
-    # field labels.
-    $enum = (& pnputil /enum-drivers 2>&1) -join "`n"
-    foreach ($blk in ($enum -split "(?m)^\s*$")) {
-        if ($blk -match 'vipleschid\.inf' -and $blk -match '(oem\d+\.inf)') {
-            Write-Host "[SC-HID] delete old driver package $($matches[1]) ..."
-            & pnputil /delete-driver $matches[1] /uninstall /force 2>&1 | Write-Host
-        }
-    }
-    Start-Sleep -Milliseconds 500
+    # field labels. 實作在 Remove-VipleDriverPackages，-Uninstall 走同一條。
+    $null = Remove-VipleDriverPackages
 }
 
 # ---- 1) Stage the driver package into the store --------------------------

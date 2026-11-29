@@ -222,9 +222,16 @@ host 的 Steam，所以 Steam 看到的是真的「Steam Controller」而不是�
 會把隨包的 `.cer` 匯入這兩個店，**匯入後回讀店內確認 thumbprint 真的存在**才算成功；
 `-Reinstall`（含 gentle 模式的自動升級）只在「憑證 thumbprint 此刻確實在店內」時才會
 刪舊套件——`.cer` 檔存在但匯入失敗不放行，避免刪了舊 driver 卻裝不回。這是把一張
-自簽根憑證裝進 host 的電腦信任根，只該在你自己的 host 上做。
+自簽根憑證裝進 host 的電腦信任根，只該在你自己的 host 上做。Windows server 安裝程式
+預設會跑這支腳本，所以一般安裝也會把這張憑證放進上述兩個店。
 
-**安裝／重裝（系統管理員 PowerShell；Windows PowerShell 5.1 或 PowerShell 7 皆可）：**
+**什麼時候會裝上：**
+
+- Windows server 安裝程式有一個預設勾選的元件「Steam Controller 轉發驅動程式」（靜默安裝 `/S` 也會裝）。它執行 `Install-VipleSCHid.ps1`（不帶 `-Reinstall`）。安裝時可以取消勾選。這一步失敗只寫進安裝紀錄，不會讓整個安裝失敗；之後 server 仍會在需要時再試。
+- 用 zip 安裝、或安裝時取消勾選的人不必手動裝。server 第一次有 client 接上 Steam Controller、又開不到虛擬裝置時，會在背景自己執行這支腳本。
+- 想先裝好、強制重綁、診斷或自行移除時，再用系統管理員 PowerShell 執行下面的指令。解除安裝程式會在刪檔之前呼叫 `-Uninstall`（失敗同樣只記錄）。
+
+**安裝／重裝／移除（系統管理員 PowerShell；Windows PowerShell 5.1 或 PowerShell 7 皆可）：**
 
 ```powershell
 cd "C:\Program Files\VipleStream-Server"
@@ -234,14 +241,21 @@ powershell -ExecutionPolicy Bypass -File .\Install-VipleSCHid.ps1
 powershell -ExecutionPolicy Bypass -File .\Install-VipleSCHid.ps1 -Reinstall
 # 唯讀診斷：模擬 server 的 openHidByVidPid，看虛擬裝置能否以 R+W 開啟
 powershell -ExecutionPolicy Bypass -File .\Install-VipleSCHid.ps1 -Diag
+# 移除節點、vipleschid 驅動套件，以及只有這個驅動用到的自簽憑證（Root 與 TrustedPublisher）
+powershell -ExecutionPolicy Bypass -File .\Install-VipleSCHid.ps1 -Uninstall
 ```
+
+`-Uninstall`、`-Reinstall`、`-Diag` 不能同時帶。
 
 最後一行 `RESULT:{json}` 是機器可讀結果：`ok`／`bound`（function driver 真的是
 `MsHidUmdf`，不只是 Status=OK）／`driverVersion`（節點實際綁定的 DriverVer）／
 `infVersion`（包內 INF 的 DriverVer）／`versionMatch`／`autoReinstall`／`refused`。
 **通過 = `ok=true, bound=true, versionMatch=true`。** `-Reinstall` 在「簽章憑證的
 thumbprint 此刻不在 Root + TrustedPublisher」時會拒絕（exit 3、`refused=true`）並保留
-舊套件，避免刪了舊 driver 卻裝不回（見上面的信任面說明）。
+舊套件，避免刪了舊 driver 卻裝不回（見上面的信任面說明）。`-Uninstall` 的 `op` 是
+`uninstall`，並帶節點與套件的移除結果、`certRemoved`、`certNote`。憑證只在隨附 `.cer`
+的指紋沒有被其他驅動套件使用時，才從 `Root` 與 `TrustedPublisher` 移除；
+`Cert:\LocalMachine\My`（建置機的簽章私鑰）不動。查不到「有沒有別的驅動在用」，或自己的套件沒刪乾淨時，留著憑證。
 
 **部署自動化：** `scripts\deploy_server_remote.ps1`（本機腳本，由 `deploy_server_to_host.ps1`
 經 SSH 上傳到 host 執行；`-ForceDriverReinstall` 可直接傳給它）在停服務、覆蓋檔案之後會
