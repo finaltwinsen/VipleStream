@@ -36,6 +36,63 @@ link_directories(${CURL_STATIC_LIBRARY_DIRS})
 # miniupnpc
 add_definitions(-DMINIUPNP_STATICLIB)
 
+# VERSIONINFO for helper exes. Version macros match windows.rc (windres -D).
+# configure_file only fills FileDescription and OriginalFilename.
+# Separate OBJECT library with empty INCLUDE_DIRECTORIES, same reason as
+# sunshine_rc_object: windres dies with "line too long" if it inherits the
+# project include path.
+# CMAKE_PROJECT_* (not PROJECT_*): tools/CMakeLists.txt calls
+# project(sunshine_tools), which clears PROJECT_VERSION* in that directory.
+# RC_VERSION_BUILD / RC_VERSION_REVISION are left alone by project().
+function(viple_add_versioninfo target original_filename file_description)
+    if(NOT TARGET "${target}")
+        message(FATAL_ERROR "viple_add_versioninfo: unknown target '${target}'")
+    endif()
+    if(TARGET "${target}_versioninfo")
+        message(FATAL_ERROR "viple_add_versioninfo(${target}) called twice")
+    endif()
+    if("${original_filename}" STREQUAL "" OR "${file_description}" STREQUAL "")
+        message(FATAL_ERROR "viple_add_versioninfo(${target}): filename and description are required")
+    endif()
+    if(NOT CMAKE_PROJECT_VERSION MATCHES "^[0-9]+\\.[0-9]+\\.[0-9]+$"
+            OR NOT RC_VERSION_BUILD MATCHES "^[0-9]+$"
+            OR NOT RC_VERSION_REVISION MATCHES "^[0-9]+$")
+        message(FATAL_ERROR
+                "viple_add_versioninfo(${target}): version macros are empty or not numeric "
+                "(CMAKE_PROJECT_VERSION='${CMAKE_PROJECT_VERSION}' "
+                "RC_VERSION_BUILD='${RC_VERSION_BUILD}' "
+                "RC_VERSION_REVISION='${RC_VERSION_REVISION}')")
+    endif()
+
+    set(RC_FILE_DESCRIPTION "${file_description}")
+    set(RC_ORIGINAL_FILENAME "${original_filename}")
+    set(_rc_out "${CMAKE_BINARY_DIR}/generated/versioninfo/${target}.rc")
+    configure_file(
+            "${CMAKE_SOURCE_DIR}/src/platform/windows/versioninfo.rc.in"
+            "${_rc_out}"
+            @ONLY)
+
+    set(_rc_tgt "${target}_versioninfo")
+    add_library("${_rc_tgt}" OBJECT "${_rc_out}")
+    set_source_files_properties("${_rc_out}" PROPERTIES LANGUAGE RC)
+    set(_ver_defs
+            "PROJECT_NAME=${CMAKE_PROJECT_NAME}"
+            "PROJECT_VENDOR=${SUNSHINE_PUBLISHER_NAME}"
+            "PROJECT_VERSION=${CMAKE_PROJECT_VERSION}"
+            "PROJECT_VERSION_MAJOR=${CMAKE_PROJECT_VERSION_MAJOR}"
+            "PROJECT_VERSION_MINOR=${CMAKE_PROJECT_VERSION_MINOR}"
+            "PROJECT_VERSION_PATCH=${CMAKE_PROJECT_VERSION_PATCH}"
+            "RC_VERSION_BUILD=${RC_VERSION_BUILD}"
+            "RC_VERSION_REVISION=${RC_VERSION_REVISION}")
+    set_target_properties("${_rc_tgt}" PROPERTIES
+            COMPILE_DEFINITIONS "${_ver_defs}"
+            INCLUDE_DIRECTORIES "")
+    # Same link form as sunshine_rc_object ($<TARGET_OBJECTS:...>), which
+    # also orders the build. Callers must already be using the PRIVATE
+    # signature (plain and keyword forms cannot be mixed).
+    target_link_libraries("${target}" PRIVATE "$<TARGET_OBJECTS:${_rc_tgt}>")
+endfunction()
+
 # extra tools/binaries for audio/display devices
 add_subdirectory(tools)  # todo - this is temporary, only tools for Windows are needed, for now
 
@@ -256,6 +313,7 @@ endif()
 set_target_properties(viple_splash PROPERTIES
         OUTPUT_NAME "viple-splash"
 )
+viple_add_versioninfo(viple_splash "viple-splash.exe" "VipleStream Splash")
 
 # ── viple-fs-picker.exe ───────────────────────────────────────────────────────
 # VipleStream §N.x：file-transfer 「Send file to client」picker 的 helper
@@ -287,3 +345,4 @@ endif()
 set_target_properties(viple_fs_picker PROPERTIES
         OUTPUT_NAME "viple-fs-picker"
 )
+viple_add_versioninfo(viple_fs_picker "viple-fs-picker.exe" "VipleStream File Picker")

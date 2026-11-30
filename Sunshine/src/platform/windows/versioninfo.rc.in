@@ -1,0 +1,46 @@
+/**
+ * @file src/platform/windows/versioninfo.rc.in
+ * @brief VERSIONINFO for VipleStream helper executables.
+ *
+ * CMake configure_file (@ONLY) fills RC_FILE_DESCRIPTION and
+ * RC_ORIGINAL_FILENAME. Version, product, and vendor are the same
+ * preprocessor macros as windows.rc, passed on the windres command line:
+ *   PROJECT_VERSION, PROJECT_VERSION_MAJOR, PROJECT_VERSION_MINOR,
+ *   RC_VERSION_BUILD, RC_VERSION_REVISION, PROJECT_NAME, PROJECT_VENDOR.
+ *
+ * ASCII only. Same windres subset as windows.rc: winver.h, no afxres.h,
+ * no \0 suffix, no #pragma code_page. windres null-terminates the strings.
+ */
+#include "winver.h"
+
+#define STRINGIFY(x) #x
+#define TOSTRING(x) STRINGIFY(x)
+
+VS_VERSION_INFO VERSIONINFO
+FILEVERSION     PROJECT_VERSION_MAJOR,PROJECT_VERSION_MINOR,RC_VERSION_BUILD,RC_VERSION_REVISION
+PRODUCTVERSION  PROJECT_VERSION_MAJOR,PROJECT_VERSION_MINOR,RC_VERSION_BUILD,RC_VERSION_REVISION
+FILEOS          VOS__WINDOWS32
+FILETYPE        VFT_APP
+FILESUBTYPE     VFT2_UNKNOWN
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904E4"
+        BEGIN
+            VALUE "CompanyName",      TOSTRING(PROJECT_VENDOR)
+            VALUE "FileDescription",  "@RC_FILE_DESCRIPTION@"
+            VALUE "FileVersion",      TOSTRING(PROJECT_VERSION)
+            VALUE "InternalName",     TOSTRING(PROJECT_NAME)
+            VALUE "OriginalFilename", "@RC_ORIGINAL_FILENAME@"
+            VALUE "ProductName",      TOSTRING(PROJECT_NAME)
+            VALUE "ProductVersion",   TOSTRING(PROJECT_VERSION)
+            VALUE "LegalCopyright",   "VipleStream - Custom Build"
+        END
+    END
+
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x409, 1252
+
+    END
+END

@@ -22,6 +22,7 @@ BEGIN
             VALUE "FileDescription",  TOSTRING(PROJECT_NAME)
             VALUE "FileVersion",      TOSTRING(PROJECT_VERSION)
             VALUE "InternalName",     TOSTRING(PROJECT_NAME)
+            VALUE "OriginalFilename", "viplestream-server.exe"
             VALUE "ProductName",      TOSTRING(PROJECT_NAME)
             VALUE "ProductVersion",   TOSTRING(PROJECT_VERSION)
             VALUE "LegalCopyright",   "VipleStream - Custom Build"

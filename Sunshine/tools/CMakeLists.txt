@@ -14,7 +14,7 @@ set(TOOL_SOURCES
 
 add_executable(dxgi-info dxgi.cpp ${TOOL_SOURCES})
 set_target_properties(dxgi-info PROPERTIES CXX_STANDARD 23)
-target_link_libraries(dxgi-info
+target_link_libraries(dxgi-info PRIVATE
         ${Boost_LIBRARIES}
         ${CMAKE_THREAD_LIBS_INIT}
         ${FFMPEG_LIBRARIES}  # this is included only for logging
@@ -26,7 +26,7 @@ target_compile_options(dxgi-info PRIVATE ${SUNSHINE_COMPILE_OPTIONS})
 
 add_executable(audio-info audio.cpp ${TOOL_SOURCES})
 set_target_properties(audio-info PROPERTIES CXX_STANDARD 23)
-target_link_libraries(audio-info
+target_link_libraries(audio-info PRIVATE
         ${Boost_LIBRARIES}
         ${CMAKE_THREAD_LIBS_INIT}
         ${FFMPEG_LIBRARIES}  # this is included only for logging
@@ -42,8 +42,16 @@ add_executable(sunshinesvc sunshinesvc.cpp)
 set_target_properties(sunshinesvc PROPERTIES
     CXX_STANDARD 23
     OUTPUT_NAME "viplestream-svc")
-target_link_libraries(sunshinesvc
+target_link_libraries(sunshinesvc PRIVATE
         ${CMAKE_THREAD_LIBS_INIT}
         wtsapi32
         ${PLATFORM_LIBRARIES})
 target_compile_options(sunshinesvc PRIVATE ${SUNSHINE_COMPILE_OPTIONS})
+
+# VERSIONINFO from the same PROJECT_VERSION macros as viplestream-server.exe.
+# viple_add_versioninfo is defined in cmake/compile_definitions/windows.cmake
+# before this directory is added. CMake target names stay; OriginalFilename
+# is the on-disk exe name.
+viple_add_versioninfo(dxgi-info "dxgi-info.exe" "VipleStream DXGI Info")
+viple_add_versioninfo(audio-info "audio-info.exe" "VipleStream Audio Info")
+viple_add_versioninfo(sunshinesvc "viplestream-svc.exe" "VipleStream Service")
