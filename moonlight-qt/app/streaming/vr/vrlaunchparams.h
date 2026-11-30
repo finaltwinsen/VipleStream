@@ -45,6 +45,10 @@ struct VrLaunchConfig {
     // 預設值：對稱 90° FOV、IPD 63 mm、兩眼只有水平位移
     VrLaunchConfig();
 
+    // dev（§VR-EMU-FOV，2026-11-30）：--vr-fov 指定的每眼視野（tan×10000，同 fovTan 的順序）。[0]＝0＝沒指定。
+    // 建構子拿它當預設，所以只影響 --vr-emulate（真的 XR 會在 setupXrPcvr 用 runtime 的視野蓋掉）
+    static std::array<int, 8>& emuFovOverride();
+
     // 以 IPD 重算 eyeToHead 的位置（旋轉維持單位四元數）
     void setIpd(int ipdMmX100);
 

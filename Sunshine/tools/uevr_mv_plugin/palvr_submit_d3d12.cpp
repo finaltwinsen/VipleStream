@@ -51,6 +51,9 @@ constexpr uint32_t kPvrStructSize = 168u;
 constexpr uint32_t kPvrFlagValid = 0x00000001u;
 constexpr uint32_t kPvrFlagQuat = 0x00000002u;
 constexpr uint32_t kPvrFlagTangents = 0x00000004u;
+// E1130：tan_* 是左眼；QUAT 沒設時 head_quat[0..3] 放右眼的 tan L,R,U,D（palvr B1130al 起認得）。
+// 之前只送左眼一組，palvr 兩眼都用左眼的非對稱視野 → 右眼影像錯位（真頭盔「對焦不對」）。
+constexpr uint32_t kPvrFlagEye1Tangents = 0x00000008u;
 constexpr wchar_t kPvrPoseName[] = L"Local\\PalVR_Pose_v1";
 constexpr uint32_t kMaxEye = 8192u;
 constexpr DWORD kHelloTimeoutMs = 2000;
@@ -578,9 +581,19 @@ void write_pvr_pose(const palvr_pose_slot_t& slot, uint32_t sample_id) {
                           std::isfinite(tan_up) && std::isfinite(tan_down) &&
                           tan_left > 0.0 && tan_right > 0.0 && tan_up > 0.0 && tan_down > 0.0;
 
+    const double r_left = -static_cast<double>(slot.fov_tan[1][0]);
+    const double r_right = static_cast<double>(slot.fov_tan[1][1]);
+    const double r_up = static_cast<double>(slot.fov_tan[1][2]);
+    const double r_down = -static_cast<double>(slot.fov_tan[1][3]);
+    const bool eye1 = tangents && std::isfinite(r_left) && std::isfinite(r_right) && std::isfinite(r_up) &&
+                      std::isfinite(r_down) && r_left > 0.0 && r_right > 0.0 && r_up > 0.0 && r_down > 0.0;
+
     uint32_t flags = kPvrFlagValid;
     if (tangents) {
         flags |= kPvrFlagTangents;
+    }
+    if (eye1) {
+        flags |= kPvrFlagEye1Tangents;
     }
     // 不設 QUAT。尤拉角路徑才是 palvr 實測過的那條。
     (void)kPvrFlagQuat;
@@ -601,10 +614,11 @@ void write_pvr_pose(const palvr_pose_slot_t& slot, uint32_t sample_id) {
     dst->head_pos_m[0] = pos[0];
     dst->head_pos_m[1] = pos[1];
     dst->head_pos_m[2] = pos[2];
-    dst->head_quat[0] = 0.0;
-    dst->head_quat[1] = 0.0;
-    dst->head_quat[2] = 0.0;
-    dst->head_quat[3] = 0.0;
+    // QUAT 不設，head_quat 不是旋轉：有右眼 tan 時放右眼的 L,R,U,D（kPvrFlagEye1Tangents）
+    dst->head_quat[0] = eye1 ? r_left : 0.0;
+    dst->head_quat[1] = eye1 ? r_right : 0.0;
+    dst->head_quat[2] = eye1 ? r_up : 0.0;
+    dst->head_quat[3] = eye1 ? r_down : 0.0;
     dst->head_euler_deg[0] = euler[0];
     dst->head_euler_deg[1] = euler[1];
     dst->head_euler_deg[2] = euler[2];

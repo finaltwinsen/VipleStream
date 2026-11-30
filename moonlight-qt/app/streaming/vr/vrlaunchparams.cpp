@@ -7,6 +7,9 @@
 VrLaunchConfig::VrLaunchConfig()
 {
     fovTan.fill(10000);  // tan 45° = 1.0
+    if (emuFovOverride()[0] > 0) {
+        fovTan = emuFovOverride();  // §VR-EMU-FOV（dev）
+    }
     caps = VIPLE_VR_CLIENT_CAP_RECOVERY_INTRA | VIPLE_VR_CLIENT_CAP_TRACK_THREAD;
 #ifdef VIPLE_MPQUIC
     // §VR-MULTILINK：common-c 的多連線靠 PlatformNetIf 列舉網卡，只有 VIPLE_MPQUIC 建置有
@@ -14,6 +17,12 @@ VrLaunchConfig::VrLaunchConfig()
 #endif
     codecs = VIPLE_VR_CODEC_HEVC | VIPLE_VR_CODEC_H264;
     setIpd(ipd);
+}
+
+std::array<int, 8>& VrLaunchConfig::emuFovOverride()
+{
+    static std::array<int, 8> fov {};
+    return fov;
 }
 
 void VrLaunchConfig::setIpd(int ipdMmX100)

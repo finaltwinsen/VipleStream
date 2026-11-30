@@ -4,6 +4,7 @@
 #include "streaming/video/bitstreamdump.h"  // §SF-PROBE：stream --dump-bitstream
 #include "streaming/vr/vrnetbench.h"        // §VR-NETBENCH：--vr-netbench
 #include "streaming/vr/vrtracking.h"        // dev：--vr-synthetic-uplink-gap
+#include "streaming/vr/vrlaunchparams.h"   // §VR-EMU-FOV：--vr-fov
 #include "streaming/xr/xrdevknobs.h"        // §VR-FOVEA-REPROJ：--vr-fovea-layers、--vr-test-pose-offset（header-only，不依賴 OpenXR）
 #include "streaming/xr/xrlatchstats.h"      // §VR-LDIAG：--vr-test-jitter 的格式檢查（header-only，不依賴 OpenXR）
 
@@ -845,6 +846,9 @@ void StreamCommandLineParser::parse(const QStringList &args, StreamingPreference
                            {"on", "off"});
     parser.addValueOption("vr-eye", "per-eye <width>x<height> for PCVR (default 2160x2160)");
     parser.addValueOption("vr-hz", "HMD refresh rate for PCVR (default 90)");
+    // §VR-EMU-FOV（dev）：模擬頭盔帶真頭盔的視野（不存設定）
+    parser.addValueOption("vr-fov", "(dev) PCVR with --vr-emulate: per-eye field of view sent to the host, as eight tan x 10000 values "
+                          "(left eye left,right,up,down then right eye) or 'frame' for the Steam Frame's measured view (default: 90 degrees). Not saved");
     // §VR-NETBENCH：設定頁「測試網路」開的子行程用（一階）。不寫回偏好設定
     parser.addValueOption("vr-netbench", "PCVR network test step: write the measurements (JSON) to this file and end the stream "
                           "after --vr-netbench-secs seconds. Preferences are not saved");
@@ -1459,6 +1463,26 @@ void StreamCommandLineParser::parse(const QStringList &args, StreamingPreference
         if (parser.isSet("vr-netbench-secs")) {
             NetBench::config().seconds = getBoundedIntOption(parser, "vr-netbench-secs", 30, 600);
         }
+    }
+    if (parser.isSet("vr-fov")) {
+        const QString v = parser.value("vr-fov").trimmed().toLower();
+        std::array<int, 8> fov {};
+        if (v == "frame") {
+            // 2026-11-30 真頭盔（Steam Frame）場次 server log 的 vrFov
+            fov = {18806, 13490, 12975, 19646, 13418, 18947, 13227, 19220};
+        }
+        else {
+            const QStringList parts = v.split(',');
+            bool ok = parts.size() == 8;
+            for (int i = 0; ok && i < 8; i++) {
+                fov[i] = parts[i].trimmed().toInt(&ok);
+                ok = ok && fov[i] >= 100 && fov[i] <= 100000;
+            }
+            if (!ok) {
+                parser.showError(QString("vr-fov must be 'frame' or eight tan x 10000 values within 100-100000: %1").arg(v));
+            }
+        }
+        VrLaunchConfig::emuFovOverride() = fov;
     }
     if (parser.isSet("vr-hz")) {
         preferences->vrRefreshHz = parser.getIntOption("vr-hz");
