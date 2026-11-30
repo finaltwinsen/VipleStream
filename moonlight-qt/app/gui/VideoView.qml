@@ -31,6 +31,12 @@ Item {
         // 那一項有外框、而且清單會捲到它——清單項目多的時候，使用者分不出剛才播的是哪一個。存在設定裡，介面重建後還在
         property string lastPlayed: ""
     }
+    // §VR-PLAYER-DETECT：播放器讀 player/autoDetect（預設開）
+    Settings {
+        id: detectSettings
+        category: "player"
+        property bool autoDetect: true
+    }
     // 分頁順序（TabBar 與 StackLayout 一致；--dev-video 的分頁號碼也照這個）
     readonly property int tabHeadset: 0
     readonly property int tabPc: 1
@@ -167,6 +173,17 @@ Item {
     property bool suppressItemClick: false
     // 目前這台 host、這個分享根可不可寫（根清單那一層沒有「目前的根」）
     property bool hostRootWritable: false
+    // §VIDEO-HOST-SCOPE（2026-12-01，使用者：「影片模式收容到主機內後，進入影片模式不應該還要選主機了，應該直接從該主機內開始顯示」）：
+    // 從某台主機的 app 清單（Video 磚）進來時（StackView 裡上一頁是那台主機的 AppView），第一次 activated 時從上一頁的
+    // appModel.vrLaunchTarget() 取這台主機的 uuid 與名稱（也可以在 push 時直接帶入）。這一頁就鎖在這台主機：
+    // 一進來切到 PC 分頁、直接列它的分享資料夾（只有一個時直接走進去）；「All PCs」不出現；在最上層按「上一層」／B
+    // ＝回到這台主機的頁面（pop），不會掉到主機清單。從主機清單工具列的全域按鈕進來時這兩個是空的，行為照舊。
+    property string scopedHostUuid: ""
+    property string scopedHostName: ""
+    readonly property bool hostScoped: scopedHostUuid !== ""
+    // 鎖定主機且只有一個分享資料夾時，是自動走進去的（這一層的「上一層」直接回主機頁，不顯示只有一行的根清單）
+    property bool scopedSingleRoot: false
+    property bool scopedOpened: false
     readonly property bool localCanWrite: currentDir !== "" && MediaLibrary.localWritable(currentDir)
 
     function canPaste(side) {
@@ -322,7 +339,8 @@ Item {
         return qsTr("The file operation failed.") + " " + error
     }
     // 畫面格式選單：顯示文字與播放器的格式名稱（playerformat.h）
-    readonly property var formatNames: ["auto", "flat", "flat-sbs", "flat-tb", "180-sbs", "180-mono", "360-mono", "360-tb", "360-sbs", "360eac-mono"]
+    readonly property var formatNames: ["auto", "flat", "flat-sbs", "flat-tb", "180-sbs", "180-mono", "360-mono", "360-tb", "360-sbs", "360eac-mono",
+                                        "fisheye-sbs", "fisheye-mono"]
 
     function play(source, title) {
         var fmt = formatNames[formatBox.currentIndex]
@@ -405,8 +423,21 @@ Item {
         openHostDir(-1, "", "")
     }
 
+    // §VIDEO-HOST-SCOPE：鎖定主機時離開這一頁（回到那台主機的 app 清單）
+    function leaveScoped() {
+        console.warn("[VIPLE-PLAYER] host-scoped video page: back to the PC's page")
+        hostRequest++
+        if (videoView.StackView.view) {
+            videoView.StackView.view.pop()
+        }
+    }
+
     // 回到主機清單
     function closeHost() {
+        if (hostScoped) {
+            leaveScoped()
+            return
+        }
         // §REVIEW-1104：hostIndex 改為空字串代表回到主機清單
         hostIndex = ""
         hostModel.clear()
@@ -443,6 +474,10 @@ Item {
             closeHost()
         }
         else if (hostPath === "") {
+            if (hostScoped && scopedSingleRoot) {
+                leaveScoped()
+                return
+            }
             openHostDir(-1, "", "")
         }
         else {
@@ -474,6 +509,27 @@ Item {
         }
         openDir("")
         refreshHosts()
+        if (!scopedOpened && !hostScoped && videoView.StackView.index > 0) {
+            var prev = videoView.StackView.view.get(videoView.StackView.index - 1, StackView.DontLoad)
+            var target = (prev && prev.appModel && prev.appModel.vrLaunchTarget) ? prev.appModel.vrLaunchTarget() : null
+            if (target && target.uuid) {
+                scopedHostUuid = target.uuid
+                scopedHostName = target.name || ""
+            }
+        }
+        if (hostScoped) {
+            // §VIDEO-HOST-SCOPE：一律從這台主機的 PC 分頁開始（不看上次停的分頁）。從播放器回來（頁面再次 activated）時
+            // 不重開，留在原本的資料夾
+            tabs.currentIndex = tabPc
+            if (!scopedOpened) {
+                scopedOpened = true
+                console.warn("[VIPLE-PLAYER] host-scoped video page: " + scopedHostName)
+                openHost(scopedHostUuid, scopedHostName)
+            }
+            hostEntryList.forceActiveFocus(Qt.TabFocus)
+            SdlGamepadKeyNavigation.setScrollMode(true)
+            return
+        }
         var t = VrLauncher.devVideoTab >= 0 ? VrLauncher.devVideoTab : viewSettings.tab
         tabs.currentIndex = t >= 0 && t < tabs.count ? t : tabHeadset
         tabs.forceActiveFocus(Qt.TabFocus)
@@ -578,6 +634,16 @@ Item {
                                    // 只有根清單帶 Writable。沒有這個欄位（舊 server）當成不可寫。
                                    "writable": root < 0 ? e.writable === true : false })
             }
+            // §VIDEO-HOST-SCOPE：鎖定主機、這一次是根清單、而且只有一個分享資料夾（預設就是一個「公用影片」）：直接走進去
+            if (videoView.hostScoped && root < 0 && error === "" && entries.length === 1 && videoView.devHostStep !== 1) {
+                videoView.scopedSingleRoot = true
+                videoView.hostRootWritable = entries[0].writable === true
+                videoView.openHostDir(entries[0].index, "", entries[0].name)
+                return
+            }
+            if (root < 0 && entries.length !== 1) {
+                videoView.scopedSingleRoot = false
+            }
             hostMessage.text = error !== "" ? error : (entries.length === 0 ? qsTr("This folder has no videos.") : "")
             videoView.focusPlayed(hostEntryList, hostModel, function(e) { return videoView.hostKey(e.root, e.path) })
             hostEntryList.forceActiveFocus(Qt.TabFocus)
@@ -619,7 +685,8 @@ Item {
                 if (currentIndex === videoView.tabYouTube) {
                     videoView.browserWanted = true
                 }
-                if (VrLauncher.devVideoTab < 0) {
+                // §VIDEO-HOST-SCOPE：鎖定主機時強制切到 PC 分頁，不要蓋掉全域入口記住的分頁
+                if (VrLauncher.devVideoTab < 0 && !videoView.hostScoped) {
                     viewSettings.tab = currentIndex
                 }
             }
@@ -860,6 +927,7 @@ Item {
                             spacing: 6
                             Button {
                                 text: qsTr("All PCs")
+                                visible: !videoView.hostScoped
                                 onClicked: closeHost()
                             }
                             Button {
@@ -904,7 +972,15 @@ Item {
                                 flat: true
                                 text: videoView.hostName
                                 font.bold: videoView.hostRoot < 0
-                                onClicked: openHostDir(-1, "", "")
+                                // §VIDEO-HOST-SCOPE：只有一個分享資料夾時根清單不顯示（點主機名稱＝留在分享資料夾的最上層）
+                                onClicked: {
+                                    if (videoView.hostScoped && videoView.scopedSingleRoot) {
+                                        openHostDir(videoView.hostRoot, "", "")
+                                    }
+                                    else {
+                                        openHostDir(-1, "", "")
+                                    }
+                                }
                             }
                             Repeater {
                                 model: videoView.hostCrumbs()
@@ -1245,7 +1321,15 @@ Item {
                 Layout.preferredWidth: 320
                 model: [qsTr("Auto"), qsTr("2D"), qsTr("3D side-by-side"), qsTr("3D top-bottom"), qsTr("180° 3D (side-by-side)"),
                         qsTr("180° 2D"), qsTr("360° 2D"), qsTr("360° 3D (top-bottom)"), qsTr("360° 3D (side-by-side)"),
-                        qsTr("360° cubemap (YouTube EAC)")]
+                        qsTr("360° cubemap (YouTube EAC)"), qsTr("180° fisheye 3D (side-by-side)"), qsTr("180° fisheye 2D")]
+            }
+            // §VR-PLAYER-DETECT（2026-12-01）：「自動」時要不要解幾張畫面來判斷（關掉＝只看中繼資料、檔名與同資料夾選過的）
+            CheckBox {
+                id: autoDetectBox
+                text: qsTr("Detect from the picture")
+                visible: formatBox.currentIndex === 0
+                checked: detectSettings.autoDetect
+                onToggled: detectSettings.autoDetect = checked
             }
             Label {
                 id: errorLabel

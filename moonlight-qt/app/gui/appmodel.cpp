@@ -54,17 +54,23 @@ QVariantMap AppModel::vrLaunchTarget()
 {
     // 先複製一份再放鎖（同 NvComputer::getActiveAddressReachability()）；不在線上時留著空的 NvAddress
     NvAddress active;
+    QString uuid, name;
     {
         QReadLocker lock(&m_Computer->lock);
         if (m_Computer->state == NvComputer::CS_ONLINE) {
             active = m_Computer->activeAddress;
         }
+        uuid = m_Computer->uuid;
+        name = m_Computer->name;
     }
 
     QVariantMap target;
     target[QStringLiteral("address")] = active.isNull() ? QString() : active.toString();
     target[QStringLiteral("host")] = active.isNull() ? QString() : active.address();
     target[QStringLiteral("port")] = active.isNull() ? 0 : static_cast<int>(active.port());
+    // §VIDEO-HOST-SCOPE（2026-12-01）：從這台主機的 app 清單開影片頁時，影片頁用它直接鎖在這台主機
+    target[QStringLiteral("uuid")] = uuid;
+    target[QStringLiteral("name")] = name;
     return target;
 }
 
