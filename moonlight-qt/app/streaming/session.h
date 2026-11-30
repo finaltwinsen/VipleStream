@@ -263,7 +263,7 @@ private:
     // s_XrHelp，不放成員：這個標頭被大量引用）
     void xrHotkeyAction(int action, int source);
     void xrHotkeyPrefix(bool held, int source);
-    void xrHelpStart();
+    void xrHelpStart(bool isRebuild);
     void xrHelpTick();
     void xrHelpNoteEvent(const SDL_Event& ev);
 

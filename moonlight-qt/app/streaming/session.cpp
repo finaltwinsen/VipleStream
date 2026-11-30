@@ -4147,7 +4147,7 @@ bool Session::createXrContext(bool isRebuild, QString* error)
         return false;
     }
     if (!xo.pcvr) {
-        xrHelpStart();  // §XR-HOTKEYS：首次與重建都要（重建後要重新套用大小與說明面板）
+        xrHelpStart(isRebuild);  // §XR-HOTKEYS：首次與重建都要（重建後要重新套用大小與說明面板）
     }
     return true;
 #else
@@ -4363,14 +4363,15 @@ XrHelpState s_XrHelp;
 }  // namespace
 #endif
 
-void Session::xrHelpStart()
+void Session::xrHelpStart(bool isRebuild)
 {
 #ifdef HAVE_OPENXR
     if (m_XrContext == nullptr) {
         return;
     }
     QSettings settings;
-    const bool rebuild = s_XrHelp.active;
+    // 重建（X5）沿用這一場的狀態（目前大小、手動開關）；新的一場一律從設定重讀——平面介面同一個行程會跑好幾場
+    const bool rebuild = isRebuild && s_XrHelp.active;
     if (!rebuild) {
         s_XrHelp = XrHelpState();
         s_XrHelp.scalePct = xrhotkeys::clampScalePct(settings.value(QLatin1String(xrhotkeys::kPrefScreenScale), xrhotkeys::kScaleDefaultPct).toInt());
@@ -4389,6 +4390,8 @@ void Session::xrHelpStart()
     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-XR-HOTKEYS] xr-desktop hotkeys on: screen %d%%, help mode %d%s",
                 s_XrHelp.scalePct, s_XrHelp.mode, rebuild ? " (rebuild)" : "");
     xrHelpTick();
+#else
+    Q_UNUSED(isRebuild);
 #endif
 }
 
