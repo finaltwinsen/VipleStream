@@ -60,7 +60,7 @@
 - [ ] **編碼端等擷取 fence 沒有上限**（2026-11-30）：`display_vram.cpp` 的 `convert()` 在 GPU 上 `Wait` 擷取端 fence，值永遠不到時編碼器佇列卡死、結束時 Hang detected（違反 `docs/specs/vr_game_motion_vectors.md` 不變式 8）。2.0.356 已修掉已知的觸發（重建貼圖後位址重用＝ABA，log `[VIPLE-ENC-FENCE]`），上限本身沒加：改成 CPU 端有上限的等待會讓 2D 的 GPU 管線變同步，要量過延遲再決定。另一個小洞：`stream::session::stop()` 在 state 仍是 STOPPED 時不舉 shutdown。
 - [ ] **必做：Steam Frame 動作手把映射到帕魯**（使用者 11-30 決議；目前 direct 場次先用虛擬 Xbox 手把）。設計在 `docs/specs/palvr_motion_controllers.md`（瞄準、投擲帕魯球、選單雷射；分 P0～P3，第 6 節有要決定的事）。**P0（盤點 log）、P1（按鍵維持＋按住右手握把用手的方向推右搖桿 X）已做（2.0.354，模擬頭盔無人驗證：server 送出的手把狀態逐步正確，帕魯畫面上方的指北針隨手的方向轉）**，預設值見設計 §7，待戴頭盔確認手感；剩 P2 手部瞄準（要逆向寫入點）、P3 投擲方向與選單雷射
 - [ ] VR 交叉驗證矩陣（client：開發機模擬頭盔／真頭盔 × server：host／CachyOS）：host 兩格已跑；**CachyOS × 模擬頭盔已通（2.0.357，替代驗證）**：帕魯（DXVK）＋present layer → `vr_linux_capture` 測試 server → client，頭盔姿態經 `/dev/shm` 回到遊戲相機。剩：真頭盔 × CachyOS、遊戲每眼 1920 在 1660 Ti 只有約 22 fps、沒有 FSR 向量與手把
-- [ ] **右眼遊戲介面（palvr `hud_mode=3`）的 D3D12 版**：CachyOS（vkd3d）99％ 合成、兩眼介面完整；host（原生 D3D12＋NVIDIA Streamline）99％ 合成、不再 device removed，但右眼缺羅盤／任務標題列底色／低血量紅框（第一批介面）——原生 RTV handle 是包裝過的，辨識不到「場景＋第一批介面」那個 pass。下一步：讓 palvr 在遊戲建立 device 之前就掛 CreateRenderTargetView（現在要等 palvr 初始化約 13 秒，遊戲側 bb 的 RTV 已經建好）。細節在 帕魯 VR mod 專案 的 `tools/own/REPORT7.md`（C1130 節）。host 的 palvr.dll 仍是 B1130e，未放新版
+- [ ] **右眼遊戲介面（palvr `hud_mode=3`）的 D3D12 版：偶發單幀缺第一批介面**（2026-11-30）：host 已改用 B1130ai 並常駐 `hud_mode=3`（開場即 hud_mode=3、載入到世界內不再 device removed；右眼羅盤／任務標題列／紅框都在；成本約 −4％；CachyOS 99％）。模擬頭盔截圖三張有一張右眼缺羅盤與標題列底色（單幀），原因未查；要戴頭盔確認是否看得出閃爍。細節在 帕魯 VR mod 專案 的 `tools/own/REPORT7.md`（D1130 節）
 - [ ] 第 4 期（不擋）：HUD 平面、等幀、Linux memfd／eventfd／dma-buf
 
 ### §RELEASE-NAMES 下一版只留正規發行檔名
