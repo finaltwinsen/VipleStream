@@ -254,6 +254,17 @@ function findFilesByCode_(code) {
       out.push(f);
     }
   }
+  if (out.length === 0) {
+    // Drive 的 `title contains` 是以詞為單位比對，不是子字串；有些代碼（實例 U239BF、K9Q9PY）搜不到。
+    // 搜不到時改成掃整個資料夾、以檔名尾端的代碼比對（2026-11-30）。
+    var all = folder_().getFiles();
+    while (all.hasNext()) {
+      var g = all.next();
+      if (!g.isTrashed() && codeFromName_(g.getName()) === code) {
+        out.push(g);
+      }
+    }
+  }
   return out;
 }
 
