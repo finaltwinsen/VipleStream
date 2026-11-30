@@ -5,6 +5,7 @@
 #define INITGUID
 
 // standard includes
+#include <atomic>
 #include <format>
 
 // platform includes
@@ -394,12 +395,21 @@ namespace platf::audio {
       &device
     );
 
+    // LD-016：擷取初始化失敗後會每 10 秒重試一次。同一個錯誤連續出現只印第一次，成功一次之後才重新計。
+    static std::atomic<HRESULT> last_logged_failure {S_OK};
     if (FAILED(status)) {
-      BOOST_LOG(error) << "Couldn't get default audio endpoint [0x"sv << util::hex(status).to_string_view() << ']';
-      // §LOGDROP-1127：整場沒有聲音時，至少能從 log 判斷是「沒有端點」還是「預設端點不見了」
-      log_render_endpoint_summary(device_enum);
+      if (last_logged_failure.exchange(status) != status) {
+        BOOST_LOG(error) << "Couldn't get default audio endpoint [0x"sv << util::hex(status).to_string_view() << ']';
+        // §LOGDROP-1127：整場沒有聲音時，至少能從 log 判斷是「沒有端點」還是「預設端點不見了」
+        log_render_endpoint_summary(device_enum);
+      } else {
+        BOOST_LOG(debug) << "Couldn't get default audio endpoint [0x"sv << util::hex(status).to_string_view() << "] (repeated)"sv;
+      }
 
       return nullptr;
+    }
+    if (last_logged_failure.exchange(S_OK) != S_OK) {
+      BOOST_LOG(info) << "[VIPLE-AUD] default audio endpoint is available again"sv;
     }
 
     return device;

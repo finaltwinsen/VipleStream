@@ -3,6 +3,8 @@
  * @brief Definitions for audio capture and encoding.
  */
 // standard includes
+#include <chrono>
+#include <mutex>
 #include <thread>
 
 // lib includes
@@ -10,6 +12,7 @@
 
 // local includes
 #include "audio.h"
+#include "audio_retry.h"
 #include "config.h"
 #include "globals.h"
 #include "logging.h"
@@ -160,6 +163,34 @@ namespace audio {
   constexpr int kMonReportAfterTries = 3;  ///< 連續重建幾次都沒好才通知 client
   constexpr int kMonRetryEvery = 6;  ///< 通知之後，每隔幾次異常（約 30 秒）再重建一次
 
+  // LD-016：共用音訊控制就地重建時用的鎖。is_audio_ctx_sink_available（display_device 的執行緒）會同時讀
+  // ctx.control／ctx.sink，所以兩邊都在這把鎖裡。control 只會從空變成有值，擷取執行緒都先經過
+  // ensure_audio_control 才讀它。
+  static std::mutex &audio_ctx_mutex() {
+    static std::mutex m;
+    return m;
+  }
+
+  // ctx.control 是空的（start_audio_control 時拿不到端點）就重建一次。回 true＝現在有可用的控制。
+  static bool ensure_audio_control(audio_ctx_t &ctx) {
+    std::lock_guard lock {audio_ctx_mutex()};
+    if (ctx.control) {
+      return true;
+    }
+    auto control = platf::audio_control();
+    if (!control) {
+      return false;
+    }
+    auto sink = control->sink_info();
+    if (!sink) {
+      return false;
+    }
+    ctx.sink = std::move(*sink);
+    ctx.control = std::move(control);
+    BOOST_LOG(info) << "[VIPLE-AUD-INIT] audio control re-created"sv;
+    return true;
+  }
+
   static bool has_audible_sample(const std::vector<float> &buf) {
     for (auto v : buf) {
       if (v > kMonAudibleSample || v < -kMonAudibleSample) {
@@ -186,66 +217,107 @@ namespace audio {
       return;
     }
 
-    auto init_failure_fg = util::fail_guard([&shutdown_event, &status_queue]() {
-      BOOST_LOG(error) << "Unable to initialize audio capture. The stream will not have audio."sv;
-      status_queue->raise((int) status_e::init_failed);
-
-      // Wait for shutdown to be signalled if we fail init.
-      // This allows streaming to continue without audio.
-      shutdown_event->view();
-    });
-
-    auto &control = ref->control;
-    if (!control) {
-      return;
-    }
-
-    // Order of priority:
-    // 1. Virtual sink
-    // 2. Audio sink
-    // 3. Host
-    std::string *sink = &ref->sink.host;
-    if (!config::audio.sink.empty()) {
-      sink = &config::audio.sink;
-    }
-
-    // Prefer the virtual sink if host playback is disabled or there's no other sink
-    if (ref->sink.null && (!config.flags[config_t::HOST_AUDIO] || sink->empty())) {
-      auto &null = *ref->sink.null;
-      switch (stream.channelCount) {
-        case 2:
-          sink = &null.stereo;
-          break;
-        case 6:
-          sink = &null.surround51;
-          break;
-        case 8:
-          sink = &null.surround71;
-          break;
-      }
-    }
-
-    // Only the first to start a session may change the default sink
-    if (!ref->sink_flag->exchange(true, std::memory_order_acquire)) {
-      // If the selected sink is different than the current one, change sinks.
-      ref->restore_sink = ref->sink.host != *sink;
-      if (ref->restore_sink) {
-        if (control->set_sink(*sink)) {
-          return;
-        }
-      }
-    }
-
     auto frame_size = config.packetDuration * stream.sampleRate / 1000;
     bool host_audio = config.flags[config_t::HOST_AUDIO];
     bool continuous_audio = config.flags[config_t::CONTINUOUS_AUDIO];
-    auto mic = control->microphone(stream.mapping, stream.channelCount, stream.sampleRate, frame_size, continuous_audio, host_audio);
-    if (!mic) {
-      return;
+
+    // 做一次完整的初始化（控制介面 → 選 sink → 必要時切換預設 sink → 開擷取）。失敗時 why 填原因、回空指標。
+    auto open_capture = [&](const char *&why) -> std::unique_ptr<platf::mic_t> {
+      // LD-016：開場時拿不到預設端點的話，共用的音訊控制在 start_audio_control 就被清掉了。這裡就地重建。
+      if (!ensure_audio_control(*ref.get())) {
+        why = "no-audio-control";
+        return nullptr;
+      }
+      auto &control = ref->control;
+
+      // Order of priority:
+      // 1. Virtual sink
+      // 2. Audio sink
+      // 3. Host
+      std::string *sink = &ref->sink.host;
+      if (!config::audio.sink.empty()) {
+        sink = &config::audio.sink;
+      }
+
+      // Prefer the virtual sink if host playback is disabled or there's no other sink
+      if (ref->sink.null && (!config.flags[config_t::HOST_AUDIO] || sink->empty())) {
+        auto &null = *ref->sink.null;
+        switch (stream.channelCount) {
+          case 2:
+            sink = &null.stereo;
+            break;
+          case 6:
+            sink = &null.surround51;
+            break;
+          case 8:
+            sink = &null.surround71;
+            break;
+        }
+      }
+
+      // Only the first to start a session may change the default sink
+      if (!ref->sink_flag->exchange(true, std::memory_order_acquire)) {
+        // If the selected sink is different than the current one, change sinks.
+        ref->restore_sink = ref->sink.host != *sink;
+        if (ref->restore_sink) {
+          if (control->set_sink(*sink)) {
+            // 這次沒換成，下次重試要再換一次
+            ref->sink_flag->store(false, std::memory_order_release);
+            why = "set-sink";
+            return nullptr;
+          }
+        }
+      }
+
+      auto mic = control->microphone(stream.mapping, stream.channelCount, stream.sampleRate, frame_size, continuous_audio, host_audio);
+      if (!mic) {
+        why = "microphone";
+      }
+      return mic;
+    };
+
+    // LD-016（2026-11-30）：以前失敗一次就整場等到結束（實例 BR9Q4Z：開機 38 秒內開場，預設端點還沒出現，
+    // 整場 21 分鐘無聲）。改成場次存續期間以 1、2、5、10、10…秒重試；log 只在原因改變時印。
+    // 失敗時 capture 不可以提早返回：audioThread 返回就會把整場串流停掉，所以一定等到 shutdown。
+    audio_retry::state_t retry;
+    const auto retry_started = std::chrono::steady_clock::now();
+    std::unique_ptr<platf::mic_t> mic;
+    while (true) {
+      const char *why = "unknown";
+      mic = open_capture(why);
+      if (mic) {
+        break;
+      }
+      const bool first = retry.failures == 0;
+      const bool changed = retry.note_failure(why);
+      const auto delay = retry.next_delay();
+      if (first) {
+        BOOST_LOG(error) << "[VIPLE-AUD-INIT] Unable to initialize audio capture (reason="sv << why
+                         << "); the stream has no audio until it succeeds, retrying in "sv << delay.count() << " ms"sv;
+        status_queue->raise((int) status_e::init_failed);
+      } else if (changed) {
+        BOOST_LOG(warning) << "[VIPLE-AUD-INIT] audio capture still failing (reason="sv << why << ", try "sv
+                           << retry.failures << "), retrying every "sv << delay.count() << " ms"sv;
+      }
+      const auto wait_started = std::chrono::steady_clock::now();
+      if (shutdown_event->view(delay)) {
+        BOOST_LOG(info) << "[VIPLE-AUD-INIT] stream ended while audio capture was unavailable (tries "sv << retry.failures << ')';
+        return;
+      }
+      if (std::chrono::steady_clock::now() - wait_started < delay / 2) {
+        // view 沒等就回來＝事件已經停掉（場次在拆了），不要變成忙迴圈
+        return;
+      }
     }
 
-    // Audio is initialized, so we don't want to print the failure message
-    init_failure_fg.disable();
+    auto &control = ref->control;
+
+    if (retry.recovered()) {
+      const auto took = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - retry_started);
+      BOOST_LOG(info) << "[VIPLE-AUD-INIT] audio capture initialized after "sv << retry.failures << " failed tries ("sv
+                      << took.count() << " ms)"sv;
+      status_queue->raise((int) status_e::recovered);
+    }
 
     // Capture takes place on this thread
     platf::adjust_thread_priority(platf::thread_priority_e::critical);
@@ -276,7 +348,10 @@ namespace audio {
     const bool mon_supported = mic->render_peak().has_value();
     if (mon_supported) {
       BOOST_LOG(info) << "[VIPLE-AUD-MON] capture health check active"sv;
-      status_queue->raise((int) status_e::monitoring);
+      // 重試後才成功時上面已經送了 recovered：client 只看最新的一筆，這裡再送 monitoring 會把「已恢復」蓋掉
+      if (!retry.recovered()) {
+        status_queue->raise((int) status_e::monitoring);
+      }
     } else {
       BOOST_LOG(info) << "[VIPLE-AUD-MON] no render peak meter on this platform, capture health check disabled"sv;
     }
@@ -384,6 +459,7 @@ namespace audio {
   }
 
   bool is_audio_ctx_sink_available(const audio_ctx_t &ctx) {
+    std::lock_guard lock {audio_ctx_mutex()};
     if (!ctx.control) {
       return false;
     }
