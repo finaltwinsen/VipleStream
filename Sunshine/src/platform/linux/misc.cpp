@@ -49,7 +49,12 @@
 #include "src/logging.h"
 #include "src/platform/common.h"
 #include "src/video.h"
+#include "src/vr/vr_orchestrator.h"
+#include "src/vr/vr_platform.h"
 #include "vaapi.h"
+#if !defined(__FreeBSD__)
+  #include "src/platform/linux/display_linux_vr.h"
+#endif
 
 #ifdef __GNUC__
   #define SUNSHINE_GNUC_EXTENSION __extension__
@@ -1170,7 +1175,17 @@ namespace platf {
   }
 
   std::shared_ptr<display_t> display(mem_type_e hwdevice_type, const std::string &display_name, const video::config_t &config) {
-    // M1b S1-08：VR 擷取（captureSource=1）只有 Windows 的 display_vr_t；其他平台沒有 PCVR（S1-19 stub）
+#if !defined(__FreeBSD__)
+    // captureSource=1 且不是預錄片段：VXR1 + NvencCuda。片段播放這輪沒有。
+    // 沒宣告 PCVR 的 server 不會收到 captureSource=1；這裡仍擋一次，避免選項關著還去建擷取。
+    if (config.captureSource == 1 && !config.vrClip) {
+      if (!config::vr.linux_capture) {
+        BOOST_LOG(error) << "[VIPLE-VR-LINUX] captureSource=1 refused: vr_linux_capture disabled"sv;
+        return nullptr;
+      }
+      return linux_vr::make_display(hwdevice_type, display_name, config);
+    }
+#endif
     if (config.captureSource != 0) {
       BOOST_LOG(error) << "[VIPLE-VR-CAP] captureSource="sv << config.captureSource << " is not supported on this platform"sv;
       return nullptr;
@@ -1272,6 +1287,12 @@ namespace platf {
     if (!gladLoaderLoadEGL(NULL)) {
       BOOST_LOG(error) << "Failed to load EGL library symbols"sv;
       return nullptr;
+    }
+
+    // vr_linux_capture 預設關。沒開就不要啟動編排器，否則每個 Linux server 都會進 VR 路徑。
+    if (::vr::platform_supported() && config::vr.pcvr == config::vr_t::pcvr_e::enabled && config::vr.linux_capture) {
+      ::vr::orchestrator::init();
+      BOOST_LOG(info) << "[VIPLE-VR-LINUX] orchestrator init"sv;
     }
 
     return std::make_unique<deinit_t>();

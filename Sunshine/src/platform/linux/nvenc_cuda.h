@@ -8,6 +8,7 @@
  * GPU 路徑的 open() 會呼叫同一組組裝函式，再抄進 NV_ENC_CONFIG。
  *
  * P1 實際編碼只走「匯入的 optimal-tiled 影像 → PTX 轉 NV12 → HEVC」。
+ * 來源跟編碼尺寸不同時，同一個 kernel 在轉 NV12 時把來源鋪滿編碼尺寸。
  * ARGB／ABGR／ABGR10 的 buffer format 組得出來，給單元測試鎖住；open() 會拒絕它們。
  * 這台沒有 nvcc，PTX 用 clang --cuda-device-only 產生。
  *
@@ -134,8 +135,25 @@ namespace platf::linux_vr {
     // pixel 不是 Nv12 直接失敗，不會去動 GPU。ptx_path 是 bgra_to_nv12 的 PTX。
     bool open(const EncoderRequest &request, const std::string &ptx_path);
 
+    // 已載入的 CUDA 裝置數。失敗回 0。不會建立 context。
+    static int device_count();
+
+    // 單邊上限。超過就不要匯入（測試亮條）。runtime 每眼最大 8192，並排最寬 16384。
+    static inline constexpr uint32_t kMaxCaptureEdge = 16384u;
+
     // 三個 opaque fd 一律吃掉（CUDA 匯入或 close），並把 fds[i] 設成 -1。
-    bool import_ring(int fds[3], const uint64_t sizes[3]);
+    // src_width、src_height 是 Vulkan 影像的像素。0 代表跟 open() 的編碼尺寸相同。
+    // 不同時，convert_slot() 轉 NV12 的同時把來源鋪滿編碼尺寸（雙線性，不留邊）。
+    bool import_ring(int fds[3], const uint64_t sizes[3], uint32_t src_width = 0, uint32_t src_height = 0);
+
+    // 環到達之後才知道 vk_format。44 是 BGRA。
+    void set_source_bgr(bool bgr);
+
+    // 已匯入的來源跟編碼尺寸不同。
+    bool scaling() const;
+
+    // 把 NV12 清成 limited 黑，再畫一條隨 phase 移動的亮條。沒有相符的 slot 時用來出畫面。
+    bool fill_nv12(uint64_t phase);
 
     // 把 slot 轉成 NV12 並同步。成功之後呼叫端才可以 release 這個 slot。
     ConvertResult convert_slot(int slot);

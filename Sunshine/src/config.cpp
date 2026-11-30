@@ -1687,6 +1687,8 @@ namespace config {
     // vr_multilink_fault 是原樣字串，格式錯誤要到多連線的 VR session 建立時才警告（stream.cpp）；
     // vr_latch_ab 也是原樣字串，VR session 建立時才驗。
     generic_f(vars, "vr_pcvr", vr.pcvr, vr_opt::pcvr_from_view);
+    // 實驗性 Linux PCVR。所有平台都解析；只有 Linux 會讀。預設 disabled。寫錯就維持預設（關）。
+    vr_opt::bool_strict_f(vars, "vr_linux_capture", vr.linux_capture);
     vr_opt::int_strict_f(vars, "vr_intra_refresh_frames", vr.intra_refresh_frames, 2, 60, false);
     vr_opt::int_strict_f(vars, "vr_intra_refresh_safety_ms", vr.intra_refresh_safety_ms, 500, 10000, true);
     vr_opt::int_strict_f(vars, "vr_vsync_to_photons_us", vr.vsync_to_photons_us, 1000, 200000, true);

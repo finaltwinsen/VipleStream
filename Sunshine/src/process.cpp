@@ -1869,6 +1869,25 @@ namespace proc {
       }
 #endif
 
+#if defined(__linux__)
+      // 空的 cmd：execute() 不啟動程式。模擬頭盔連這筆，畫面來自 VXR1 或測試亮條。
+      // vr_linux_capture 預設關。沒開就不把這個空 app 放進清單。
+      if (config::vr.pcvr == config::vr_t::pcvr_e::enabled && config::vr.linux_capture) {
+        proc::ctx_t ctx;
+        ctx.name = "Linux VR Capture";
+        ctx.vr_class = true;
+        ctx.auto_detach = true;
+        ctx.wait_all = false;
+        ctx.elevated = false;
+        ctx.exit_timeout = std::chrono::seconds {1};
+        auto linux_vr_ids = calculate_app_id(ctx.name, ctx.image_path, i++);
+        ctx.id = ids.count(std::get<0>(linux_vr_ids)) == 0 ? std::get<0>(linux_vr_ids) : std::get<1>(linux_vr_ids);
+        ids.insert(ctx.id);
+        BOOST_LOG(info) << "[VIPLE-VR-LINUX] app \"Linux VR Capture\" id=" << ctx.id;
+        apps.emplace_back(std::move(ctx));
+      }
+#endif
+
       return proc::proc_t {
         std::move(this_env),
         std::move(apps)

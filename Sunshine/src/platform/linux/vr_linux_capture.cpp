@@ -196,7 +196,8 @@ namespace platf::linux_vr {
 
     void set_error(const std::string &text) {
       error = text;
-      BOOST_LOG(error) << "[VIPLE-VR-LINUX] " << text;
+      // 成員 error 會蓋掉 logging.h 的全域 logger。
+      BOOST_LOG(::error) << "[VIPLE-VR-LINUX] " << text;
     }
 
     void drop_queue_locked() {

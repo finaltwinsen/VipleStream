@@ -25,6 +25,9 @@
 #include "vr_platform.h"
 #include "vr_predict.h"
 #include "vr_shortcuts.h"  // §VR-LAUNCH-HOOK
+#if defined(__linux__)
+  #include "src/platform/linux/linux_vr_pose.h"
+#endif
 #if VIPLE_VR_BRIDGE_HAS_ABI
   #include "vr_ipc_abi.h"
 #endif
@@ -589,6 +592,21 @@ namespace vr::orchestrator {
       fail(VIPLE_VR_STATE_CODE_IPC_UNAVAILABLE, "no IPC ABI on this architecture");
       return;
 #else
+#if defined(__linux__)
+      // Linux 沒有 SteamVR pipe。短路停在 ACTIVE，直到 stop，thread_main 才不會立刻 STOPPING。
+      if (job.neg.pcvr) {
+        BOOST_LOG(info) << "[VIPLE-VR-LINUX] orchestrator bypass: holding ACTIVE until stop";
+        platf::linux_vr::set_tracking_open(true);
+        set_state(state_e::active);
+        while (!stop_requested()) {
+          std::unique_lock lk(g_mtx);
+          g_cv.wait_for(lk, 200ms);
+        }
+        platf::linux_vr::set_tracking_open(false);
+        BOOST_LOG(info) << "[VIPLE-VR-LINUX] orchestrator bypass: stop";
+        return;
+      }
+#endif
 #ifdef _WIN32
       // 跟 rtsp.cpp 同一個判斷：pcvr、不是網路測試、捷徑有 direct。沒有就整段維持原流程。
       if (job.neg.pcvr && !job.neg.bench && !job.app.steam_app_id.empty() && shortcuts::direct_for(config::vr.shortcuts, job.app.steam_app_id)) {

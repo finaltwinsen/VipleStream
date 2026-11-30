@@ -9,6 +9,7 @@
 #include "src/platform/linux/vr_linux_log.h"
 
 // standard includes
+#include <algorithm>
 #include <chrono>
 #include <cstring>
 #include <fstream>
@@ -28,6 +29,9 @@
 #ifndef CUDA_EXTERNAL_MEMORY_DEDICATED
   #define CUDA_EXTERNAL_MEMORY_DEDICATED 0x1
 #endif
+
+// 建置用的 ffnvcodec 有兩份，較舊的那份沒有 tcuMemsetD2D8Async。符號本身在 libcuda.so.1。
+typedef CUresult CUDAAPI viple_tcuMemsetD2D8Async(CUdeviceptr dstDevice, size_t dstPitch, unsigned char uc, size_t Width, size_t Height, CUstream hStream);
 
 typedef unsigned long long CUsurfObject;
 typedef CUresult CUDAAPI tcuSurfObjectCreate(CUsurfObject *, const CUDA_RESOURCE_DESC *);
@@ -64,6 +68,7 @@ namespace platf::linux_vr {
       tcuMipmappedArrayGetLevel *cuMipmappedArrayGetLevel = nullptr;
       tcuSurfObjectCreate *cuSurfObjectCreate = nullptr;
       tcuSurfObjectDestroy *cuSurfObjectDestroy = nullptr;
+      viple_tcuMemsetD2D8Async *cuMemsetD2D8Async = nullptr;
 
       template<class Fn>
       bool bind(Fn &fn, const char *symbol) {
@@ -84,7 +89,7 @@ namespace platf::linux_vr {
           error = std::string("dlopen libcuda.so.1: ") + (dlerror() != nullptr ? dlerror() : "unknown");
           return false;
         }
-        bool ok = bind(cuInit, "cuInit") && bind(cuDeviceGetCount, "cuDeviceGetCount") && bind(cuDeviceGet, "cuDeviceGet") && bind(cuDeviceGetName, "cuDeviceGetName") && bind(cuDeviceGetUuid, "cuDeviceGetUuid") && bind(cuCtxCreate, "cuCtxCreate_v2") && bind(cuCtxDestroy, "cuCtxDestroy_v2") && bind(cuCtxPushCurrent, "cuCtxPushCurrent_v2") && bind(cuCtxPopCurrent, "cuCtxPopCurrent_v2") && bind(cuMemAllocPitch, "cuMemAllocPitch_v2") && bind(cuMemFree, "cuMemFree_v2") && bind(cuStreamCreate, "cuStreamCreate") && bind(cuStreamDestroy, "cuStreamDestroy_v2") && bind(cuStreamSynchronize, "cuStreamSynchronize") && bind(cuModuleLoadData, "cuModuleLoadData") && bind(cuModuleUnload, "cuModuleUnload") && bind(cuModuleGetFunction, "cuModuleGetFunction") && bind(cuLaunchKernel, "cuLaunchKernel") && bind(cuImportExternalMemory, "cuImportExternalMemory") && bind(cuDestroyExternalMemory, "cuDestroyExternalMemory") && bind(cuExternalMemoryGetMappedMipmappedArray, "cuExternalMemoryGetMappedMipmappedArray") && bind(cuMipmappedArrayGetLevel, "cuMipmappedArrayGetLevel") && bind(cuSurfObjectCreate, "cuSurfObjectCreate") && bind(cuSurfObjectDestroy, "cuSurfObjectDestroy");
+        bool ok = bind(cuInit, "cuInit") && bind(cuDeviceGetCount, "cuDeviceGetCount") && bind(cuDeviceGet, "cuDeviceGet") && bind(cuDeviceGetName, "cuDeviceGetName") && bind(cuDeviceGetUuid, "cuDeviceGetUuid") && bind(cuCtxCreate, "cuCtxCreate_v2") && bind(cuCtxDestroy, "cuCtxDestroy_v2") && bind(cuCtxPushCurrent, "cuCtxPushCurrent_v2") && bind(cuCtxPopCurrent, "cuCtxPopCurrent_v2") && bind(cuMemAllocPitch, "cuMemAllocPitch_v2") && bind(cuMemFree, "cuMemFree_v2") && bind(cuStreamCreate, "cuStreamCreate") && bind(cuStreamDestroy, "cuStreamDestroy_v2") && bind(cuStreamSynchronize, "cuStreamSynchronize") && bind(cuModuleLoadData, "cuModuleLoadData") && bind(cuModuleUnload, "cuModuleUnload") && bind(cuModuleGetFunction, "cuModuleGetFunction") && bind(cuLaunchKernel, "cuLaunchKernel") && bind(cuImportExternalMemory, "cuImportExternalMemory") && bind(cuDestroyExternalMemory, "cuDestroyExternalMemory") && bind(cuExternalMemoryGetMappedMipmappedArray, "cuExternalMemoryGetMappedMipmappedArray") && bind(cuMipmappedArrayGetLevel, "cuMipmappedArrayGetLevel") && bind(cuSurfObjectCreate, "cuSurfObjectCreate") && bind(cuSurfObjectDestroy, "cuSurfObjectDestroy") && bind(cuMemsetD2D8Async, "cuMemsetD2D8Async");
         ready = ok;
         return ok;
       }
@@ -313,6 +318,8 @@ namespace platf::linux_vr {
     HevcParams params;
     int device_index = -1;
     bool source_bgr = false;
+    uint32_t src_width = 0;
+    uint32_t src_height = 0;
     CUcontext ctx = nullptr;
     CUstream stream = nullptr;
     CUmodule module = nullptr;
@@ -335,7 +342,8 @@ namespace platf::linux_vr {
 
     void set_error(const std::string &text) {
       error = text;
-      BOOST_LOG(error) << "[VIPLE-VR-LINUX] " << text;
+      // 成員 error 會蓋掉 logging.h 的全域 logger。
+      BOOST_LOG(::error) << "[VIPLE-VR-LINUX] " << text;
     }
 
     bool push() {
@@ -350,6 +358,21 @@ namespace platf::linux_vr {
     void pop() {
       CUcontext dumped = nullptr;
       cuda_api().cuCtxPopCurrent(&dumped);
+    }
+
+    bool fill_current(uint64_t phase) {
+      CudaApi &cu = cuda_api();
+      if (cu.cuMemsetD2D8Async == nullptr || nv12 == 0 || stream == nullptr || params.width == 0 || params.height < 2) {
+        return false;
+      }
+      const CUresult y = cu.cuMemsetD2D8Async(nv12, pitch, 16, params.width, params.height, stream);
+      const CUresult uv = cu.cuMemsetD2D8Async(nv12 + pitch * params.height, pitch, 128, params.width, params.height / 2, stream);
+      const uint32_t bar_w = std::max(8u, params.width / 24u);
+      const uint32_t max_x = params.width > bar_w ? params.width - bar_w : 0;
+      const uint32_t x = max_x == 0 ? 0 : static_cast<uint32_t>((phase * 8u) % (max_x + 1u));
+      const CUresult bar = cu.cuMemsetD2D8Async(nv12 + x, pitch, 200, bar_w, params.height, stream);
+      const CUresult synced = cu.cuStreamSynchronize(stream);
+      return y == CUDA_SUCCESS && uv == CUDA_SUCCESS && bar == CUDA_SUCCESS && synced == CUDA_SUCCESS;
     }
 
     void destroy_slots() {
@@ -423,6 +446,18 @@ namespace platf::linux_vr {
       *error = "no CUDA device matches the capture UUID";
     }
     return -1;
+  }
+
+  int NvencCuda::device_count() {
+    CudaApi &cu = cuda_api();
+    if (!cu.ready || cu.cuInit(0) != CUDA_SUCCESS) {
+      return 0;
+    }
+    int count = 0;
+    if (cu.cuDeviceGetCount(&count) != CUDA_SUCCESS || count < 0) {
+      return 0;
+    }
+    return count;
   }
 
   bool NvencCuda::open(const EncoderRequest &request, const std::string &ptx_path) {
@@ -619,6 +654,9 @@ namespace platf::linux_vr {
     }
     impl_->registered_live = true;
 
+    if (!impl_->fill_current(0)) {
+      return fail("fill_nv12 failed");
+    }
     impl_->pop();
     BOOST_LOG(info) << "[VIPLE-VR-LINUX] nvenc open device=" << request.cuda_device
                     << " name=" << device_name
@@ -633,7 +671,7 @@ namespace platf::linux_vr {
     return true;
   }
 
-  bool NvencCuda::import_ring(int fds[3], const uint64_t sizes[3]) {
+  bool NvencCuda::import_ring(int fds[3], const uint64_t sizes[3], uint32_t src_width, uint32_t src_height) {
     auto consume_rest = [&](int from) {
       for (int index = from; index < 3; ++index) {
         if (fds[index] >= 0) {
@@ -645,6 +683,15 @@ namespace platf::linux_vr {
     if (impl_->ctx == nullptr || impl_->params.width == 0) {
       consume_rest(0);
       impl_->set_error("import_ring before open");
+      return false;
+    }
+    if (src_width == 0 || src_height == 0) {
+      src_width = impl_->params.width;
+      src_height = impl_->params.height;
+    }
+    if (src_width == 0 || src_height == 0 || src_width > kMaxCaptureEdge || src_height > kMaxCaptureEdge) {
+      consume_rest(0);
+      impl_->set_error("import_ring source size rejected");
       return false;
     }
     if (!impl_->push()) {
@@ -677,8 +724,8 @@ namespace platf::linux_vr {
         break;
       }
       CUDA_EXTERNAL_MEMORY_MIPMAPPED_ARRAY_DESC mapped {};
-      mapped.arrayDesc.Width = impl_->params.width;
-      mapped.arrayDesc.Height = impl_->params.height;
+      mapped.arrayDesc.Width = src_width;
+      mapped.arrayDesc.Height = src_height;
       mapped.arrayDesc.Depth = 0;
       mapped.arrayDesc.Format = CU_AD_FORMAT_UNSIGNED_INT8;
       mapped.arrayDesc.NumChannels = 4;
@@ -716,10 +763,44 @@ namespace platf::linux_vr {
     }
     if (!ok) {
       impl_->destroy_slots();
+      impl_->src_width = 0;
+      impl_->src_height = 0;
+    } else {
+      impl_->src_width = src_width;
+      impl_->src_height = src_height;
     }
     impl_->pop();
     if (ok) {
-      BOOST_LOG(info) << "[VIPLE-VR-LINUX] imported 3 capture slots " << impl_->params.width << "x" << impl_->params.height;
+      BOOST_LOG(info) << "[VIPLE-VR-LINUX] imported 3 capture slots src=" << impl_->src_width << "x" << impl_->src_height
+                      << " encode=" << impl_->params.width << "x" << impl_->params.height
+                      << " scale=" << (scaling() ? 1 : 0);
+    }
+    return ok;
+  }
+
+  void NvencCuda::set_source_bgr(bool bgr) {
+    impl_->source_bgr = bgr;
+  }
+
+  bool NvencCuda::scaling() const {
+    if (impl_ == nullptr || impl_->src_width == 0 || impl_->src_height == 0) {
+      return false;
+    }
+    return impl_->src_width != impl_->params.width || impl_->src_height != impl_->params.height;
+  }
+
+  bool NvencCuda::fill_nv12(uint64_t phase) {
+    if (impl_->ctx == nullptr || impl_->nv12 == 0) {
+      impl_->set_error("fill_nv12 before open");
+      return false;
+    }
+    if (!impl_->push()) {
+      return false;
+    }
+    const bool ok = impl_->fill_current(phase);
+    impl_->pop();
+    if (!ok) {
+      impl_->set_error("fill_nv12 failed");
     }
     return ok;
   }
@@ -742,8 +823,10 @@ namespace platf::linux_vr {
     int pitch = static_cast<int>(impl_->pitch);
     int width = static_cast<int>(impl_->params.width);
     int height = static_cast<int>(impl_->params.height);
+    int src_width = static_cast<int>(impl_->src_width > 0 ? impl_->src_width : impl_->params.width);
+    int src_height = static_cast<int>(impl_->src_height > 0 ? impl_->src_height : impl_->params.height);
     int bgr = impl_->source_bgr ? 1 : 0;
-    void *args[] = {&surf, &y_plane, &uv_plane, &pitch, &width, &height, &bgr};
+    void *args[] = {&surf, &y_plane, &uv_plane, &pitch, &width, &height, &src_width, &src_height, &bgr};
     unsigned grid_x = (static_cast<unsigned>(width) / 2u + 15u) / 16u;
     unsigned grid_y = (static_cast<unsigned>(height) / 2u + 15u) / 16u;
     CudaApi &cu = cuda_api();
@@ -875,6 +958,8 @@ namespace platf::linux_vr {
       impl_->nv12 = 0;
     }
     impl_->destroy_slots();
+    impl_->src_width = 0;
+    impl_->src_height = 0;
     if (impl_->module != nullptr && cu.cuModuleUnload != nullptr) {
       cu.cuModuleUnload(impl_->module);
       impl_->module = nullptr;

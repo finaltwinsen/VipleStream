@@ -147,11 +147,40 @@ endif()
 list(APPEND PLATFORM_TARGET_FILES
         "${CMAKE_SOURCE_DIR}/src/platform/linux/fs_picker.cpp")
 
-# VipleStream 2.0 §VR：Linux PCVR 在 2.0 範圍外，stub 恆回報不支援（/serverinfo PCVR bit = 0）
+# VipleStream 2.0 §VR：macOS 仍走 stub。Linux（不是 FreeBSD）接上 VXR1 擷取與 CUDA NVENC。
 list(APPEND PLATFORM_TARGET_FILES
         "${CMAKE_SOURCE_DIR}/src/platform/linux/vr_stub.cpp"
         "${CMAKE_SOURCE_DIR}/src/vr/vr_mic_stub.cpp"  # §VR-MIC：只有 Windows 有虛擬麥克風
         "${CMAKE_SOURCE_DIR}/src/vr/vr_scene_focus_stub.cpp")  # §VR-FOCUS
+
+if(NOT FREEBSD)
+    list(APPEND PLATFORM_TARGET_FILES
+            "${CMAKE_SOURCE_DIR}/src/platform/linux/nvenc_cuda.cpp"
+            "${CMAKE_SOURCE_DIR}/src/platform/linux/vr_linux_capture.cpp"
+            "${CMAKE_SOURCE_DIR}/src/platform/linux/display_linux_vr.cpp"
+            "${CMAKE_SOURCE_DIR}/src/platform/linux/linux_vr_pose.cpp")
+
+    find_program(VIPLE_VR_CLANG NAMES clang)
+    if(NOT VIPLE_VR_CLANG)
+        # 正式 release 的 Linux 建置容器不一定有 clang。不建 PTX target；
+        # 執行期找不到 vr_bgra_to_nv12.ptx 時 pcvr_available() 不會宣告 PCVR。
+        message(WARNING "clang not found; skipping vr_bgra_to_nv12.ptx (Linux VR capture stays unavailable)")
+    else()
+        set(VIPLE_VR_PTX "${CMAKE_BINARY_DIR}/vr_bgra_to_nv12.ptx")
+        add_custom_command(
+                OUTPUT "${VIPLE_VR_PTX}"
+                # -O2 必開。沒開時 clang 不內聯 device 函式，還會把參數吐到 local memory；
+                # 3840x1920 縮到 1920x960 會從約 0.2 ms 變成約 8 ms。
+                COMMAND ${VIPLE_VR_CLANG} -O2 -x cuda --cuda-device-only -nocudainc -nocudalib --cuda-gpu-arch=sm_75 -S
+                        -o "${VIPLE_VR_PTX}"
+                        "${CMAKE_SOURCE_DIR}/src/platform/linux/vr_bgra_to_nv12.cu"
+                DEPENDS "${CMAKE_SOURCE_DIR}/src/platform/linux/vr_bgra_to_nv12.cu"
+                COMMENT "Compiling VR BGRA to NV12 PTX (sm_75)"
+                VERBATIM)
+        add_custom_target(viple_vr_ptx DEPENDS "${VIPLE_VR_PTX}")
+        set(SUNSHINE_TARGET_DEPENDENCIES ${SUNSHINE_TARGET_DEPENDENCIES} viple_vr_ptx)
+    endif()
+endif()
 
 # evdev
 include(dependencies/libevdev_Sunshine)

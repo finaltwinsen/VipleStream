@@ -252,6 +252,9 @@ namespace config {
     };
 
     pcvr_e pcvr = pcvr_e::enabled;  ///< vr_pcvr
+    /// vr_linux_capture：實驗性 Linux PCVR 擷取（VXR1＋CUDA NVENC）。預設 disabled。
+    /// 所有平台都解析這個鍵，只有 Linux 會讀。沒開就不要向頭盔宣告 PCVR，也不要列出 Linux VR Capture。
+    bool linux_capture = false;
     int intra_refresh_frames = 8;  ///< vr_intra_refresh_frames：LOSS 觸發的 intra-refresh wave 長度（2–60 幀）
     int intra_refresh_safety_ms = 2000;  ///< vr_intra_refresh_safety_ms：週期性 intra refresh 安全網（0 = 關閉；否則 500–10000 ms）
     /// vr_vsync_to_photons_us：HMD 的 Prop_SecondsFromVsyncToPhotons（µs）。SteamVR 依它決定遊戲的姿態要預測到多久之後。

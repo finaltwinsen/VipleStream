@@ -2,9 +2,9 @@
  * @file src/platform/linux/vr_stub.cpp
  * @brief VipleStream 2.0 §VR：非 Windows 平台的 VR stub。
  *
- * Linux PCVR 不在 2.0 範圍內（docs/vr_architecture.md 不變式 10）：VR 程式碼照常
- * 編譯，但這裡恆回報不支援，所以 /serverinfo 的 PCVR bit 固定為 0、/launch 帶
- * vr=1 一律回 VR_DISABLED，linux-server .deb 的建置與 KMS 擷取行為都不受影響。
+ * Linux 的 PCVR 預設關（vr_linux_capture=disabled）。開著、而且執行檔旁邊有
+ * vr_bgra_to_nv12.ptx 時，pcvr_available() 才回 true，/serverinfo 才設 PCVR bit。
+ * platform_supported() 在 Linux 回 true，只表示這個平台有實作。macOS 仍恆回報不支援。
  * macOS 的 cmake 也掛這個檔（macOS 目前不出貨，只是讓連結不缺符號）。
  *
  * M1b（S1-07／S1-19）：`vr::bridge` 的平台中立介面在這裡全部回「不支援」——不起執行緒、
@@ -16,14 +16,28 @@
  */
 #include "src/vr/vr_bridge.h"
 #include "src/vr/vr_platform.h"
+#if defined(__linux__)
+  #include "src/config.h"
+  #include "src/platform/linux/linux_vr_pose.h"
+
+  // standard includes
+  #include <filesystem>
+
+  // platform includes
+  #include <unistd.h>
+#endif
 
 namespace vr {
   bool platform_supported() {
+#if defined(__linux__)
+    return true;
+#else
     return false;
+#endif
   }
 }  // namespace vr
 
-// M1b V5：Linux／macOS 沒有 SteamVR 編排；全部回報不可用（不變式 10）
+// Linux 沒有 SteamVR 編排。pcvr_available() 只有 vr_linux_capture 開著且 PTX 在執行檔旁邊才回 true。macOS 恆不支援。
 namespace vr::platform {
   env_t probe_environment(bool, bool) {
     env_t e;
@@ -42,10 +56,37 @@ namespace vr::platform {
   }
 
   bool pcvr_available(std::string *reason) {
+#if defined(__linux__)
+    // 跟 display_linux_vr 的 ptx_beside_executable() 同一條路：/proc/self/exe 的目錄加上 vr_bgra_to_nv12.ptx。
+    // 預設關。沒開、或執行檔旁邊沒有 PTX，都不向頭盔宣告 PCVR。
+    if (!config::vr.linux_capture) {
+      if (reason) {
+        *reason = "vr_linux_capture disabled";
+      }
+      return false;
+    }
+    bool ptx_ok = false;
+    char buf[4096];
+    const ssize_t n = ::readlink("/proc/self/exe", buf, sizeof(buf) - 1);
+    if (n > 0) {
+      buf[n] = '\0';
+      const auto path = std::filesystem::path(buf).parent_path() / "vr_bgra_to_nv12.ptx";
+      std::error_code ec;
+      ptx_ok = std::filesystem::exists(path, ec);
+    }
+    if (!ptx_ok) {
+      if (reason) {
+        *reason = "vr ptx missing";
+      }
+      return false;
+    }
+    return true;
+#else
     if (reason) {
       *reason = "platform unsupported";
     }
     return false;
+#endif
   }
 
   void disable_pcvr_until_restart() {
@@ -274,11 +315,20 @@ namespace vr::bridge {
 #endif
 
   bool tracking_wanted() {
+#if defined(__linux__)
+    return platf::linux_vr::tracking_is_open();
+#else
     return false;
+#endif
   }
 
 #if VIPLE_VR_BRIDGE_HAS_ABI
-  void publish_tracking(const tracked_sample_t &) {
+  void publish_tracking(const tracked_sample_t &sample) {
+#if defined(__linux__)
+    platf::linux_vr::publish_openxr_pose(sample.pose[0].pos, sample.pose[0].rot, sample.sample_id);
+#else
+    (void) sample;
+#endif
   }
 #endif
 

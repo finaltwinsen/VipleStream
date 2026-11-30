@@ -1,0 +1,36 @@
+/**
+ * @file src/platform/linux/display_linux_vr.h
+ * @brief Linux VR 擷取 display，接到 video.cpp 的 encode_run。
+ *
+ * captureSource=1（且不是 vrClip）走這裡。桌面擷取維持原本的 X11／KMS／Wayland。
+ * 編碼是 NvencCuda（HEVC），不進 avcodec 的 hevc_nvenc。
+ */
+#pragma once
+
+#include "src/video.h"
+
+#include <memory>
+
+namespace platf::linux_vr {
+  std::shared_ptr<display_t> make_display(mem_type_e hwdevice_type, const std::string &display_name, const video::config_t &config);
+
+  bool is_linux_vr_display(const display_t &disp);
+
+  // 不是 Linux VR display 時回 nullptr，呼叫端改走原本的編碼器。
+  std::unique_ptr<encode_device_t> try_make_encode_device(display_t &disp, const video::config_t &config);
+
+  // 認得出來才把 device 的所有權拿走。認不出來回 nullptr，device 維持原樣。
+  std::unique_ptr<video::encode_session_t> adopt_session(std::unique_ptr<encode_device_t> &device);
+
+  // 不是我們的 session 回 1。成功回 0，失敗回 -1。
+  int encode_if_ours(
+    int64_t frame_nr,
+    video::encode_session_t &session,
+    safe::mail_raw_t::queue_t<video::packet_t> &packets,
+    void *channel_data,
+    std::optional<std::chrono::steady_clock::time_point> frame_timestamp,
+    const video::vr_frame_meta_t *vr_meta
+  );
+
+  bool encoder_supports_intra_refresh();
+}  // namespace platf::linux_vr

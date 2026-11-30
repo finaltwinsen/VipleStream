@@ -38,6 +38,9 @@ extern "C" {
 #include "pyrowave_encode.h"
 #include "vr/vr_bridge.h"
 #include "vr/vr_session.h"
+#if defined(__linux__)
+  #include "platform/linux/display_linux_vr.h"
+#endif
 
 #ifdef _WIN32
 // Pre-include d3d11.h with C++ linkage before FFmpeg pulls it in via extern "C",
@@ -2095,6 +2098,11 @@ namespace video {
    * @param vr_meta VipleStream 2.0 §VR：這一幀的 VR metadata；一般 session 傳 nullptr。
    */
   int encode(int64_t frame_nr, encode_session_t &session, safe::mail_raw_t::queue_t<packet_t> &packets, void *channel_data, std::optional<std::chrono::steady_clock::time_point> frame_timestamp, const vr_frame_meta_t *vr_meta = nullptr) {
+#if defined(__linux__)
+    if (const int linux_vr = platf::linux_vr::encode_if_ours(frame_nr, session, packets, channel_data, frame_timestamp, vr_meta); linux_vr != 1) {
+      return linux_vr;
+    }
+#endif
     if (auto avcodec_session = dynamic_cast<avcodec_encode_session_t *>(&session)) {
       return encode_avcodec(frame_nr, *avcodec_session, packets, channel_data, frame_timestamp, vr_meta);
     } else if (auto nvenc_session = dynamic_cast<nvenc_encode_session_t *>(&session)) {
@@ -2511,6 +2519,11 @@ namespace video {
   }
 
   std::unique_ptr<encode_session_t> make_encode_session(platf::display_t *disp, const encoder_t &encoder, const config_t &config, int width, int height, std::unique_ptr<platf::encode_device_t> encode_device) {
+#if defined(__linux__)
+    if (auto linux_vr_session = platf::linux_vr::adopt_session(encode_device)) {
+      return linux_vr_session;
+    }
+#endif
     if (dynamic_cast<platf::avcodec_encode_device_t *>(encode_device.get())) {
       auto avcodec_encode_device = boost::dynamic_pointer_cast<platf::avcodec_encode_device_t>(std::move(encode_device));
       return make_avcodec_encode_session(disp, encoder, config, width, height, std::move(avcodec_encode_device));
@@ -3604,6 +3617,15 @@ namespace video {
       BOOST_LOG(info) << "Color range: " << (colorspace.full_range ? "JPEG" : "MPEG");
     }
 
+#if defined(__linux__)
+    if (platf::linux_vr::is_linux_vr_display(disp)) {
+      result = platf::linux_vr::try_make_encode_device(disp, config);
+      if (result) {
+        result->colorspace = colorspace;
+      }
+      return result;
+    }
+#endif
     if (dynamic_cast<const encoder_platform_formats_avcodec *>(encoder.platform_formats.get())) {
       result = disp.make_avcodec_encode_device(pix_fmt);
     } else if (dynamic_cast<const encoder_platform_formats_nvenc *>(encoder.platform_formats.get())) {
@@ -4578,6 +4600,14 @@ namespace video {
                       << " supported="sv << (last_encoder_probe_supported_vr_intra_refresh ? 1 : 0);
     } else {
       last_encoder_probe_supported_vr_intra_refresh = (&encoder == &nvenc);
+    }
+#elif defined(__linux__)
+    if (vr_probe) {
+      last_encoder_probe_supported_vr_intra_refresh = platf::linux_vr::encoder_supports_intra_refresh() && (&encoder == &nvenc) && encoder_vr_shape_ok;
+      BOOST_LOG(info) << "[VIPLE-VR-ENC] intra refresh: codec="sv << ((shape->codec_mask & 0x2) && encoder.hevc[encoder_t::PASSED] ? "hevc"sv : "h264"sv)
+                      << " cnt="sv << shape->ir_frames << " encoder="sv << encoder.name
+                      << " shape="sv << shape->packed_w << 'x' << shape->packed_h << '@' << shape->hz
+                      << " supported="sv << (last_encoder_probe_supported_vr_intra_refresh ? 1 : 0);
     }
 #else
     if (vr_probe) {

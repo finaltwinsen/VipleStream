@@ -56,7 +56,7 @@ Windows 的 `display_vr_t::capture()`（`src/platform/windows/display_vr.cpp`）
 
 Linux 對應關係：
 
-- `CaptureServer::wait_event()` 看到 `Ring`：用 `device_uuid` 找 CUDA 裝置，`NvencCuda::import_ring()`。寬高變了就回 `capture_e::reinit`。
+- `CaptureServer::wait_event()` 看到 `Ring`：用 `device_uuid` 找 CUDA 裝置，`NvencCuda::import_ring()`。來源跟編碼尺寸不同時，轉 NV12 順便縮放；換 GPU 才回 `capture_e::reinit`。
 - 看到 `Frame`：`pull` 一張圖，把 tick、display time、source、layout 留在平台延伸。slot 保持佔用，不要在 `capture()` 裡 ack。
 - encode device 的 `convert()` 呼叫 `convert_slot()`，同步完再 `release()`。這等同 Windows 的 consumed fence。
 - 接著 `encode_copied(..., force_idr, force_intra_refresh_frames)`。這兩個旗標仍由 `encode_run` 決定。

@@ -2142,6 +2142,43 @@ editing the `conf` file in a text editor. Use the examples as reference.
     </tr>
 </table>
 
+### vr_linux_capture
+
+<table>
+    <tr>
+        <td>Description</td>
+        <td colspan="2">
+            Experimental Linux PCVR capture (VXR1 ring and CUDA NVENC). Default is `disabled`, so a Linux
+            server does not advertise the PCVR capability and does not list the "Linux VR Capture" app.
+            Turn it on only together with `vr_pcvr = enabled`, and only when `vr_bgra_to_nv12.ptx` is
+            next to the server executable. Parsed on every platform; only Linux reads it. Windows behavior
+            does not change.
+            @note{Linux only. Experimental. Default off.}
+        </td>
+    </tr>
+    <tr>
+        <td>Default</td>
+        <td colspan="2">@code{}
+            disabled
+            @endcode</td>
+    </tr>
+    <tr>
+        <td>Example</td>
+        <td colspan="2">@code{}
+            vr_linux_capture = enabled
+            @endcode</td>
+    </tr>
+    <tr>
+        <td rowspan="2">Choices</td>
+        <td>disabled</td>
+        <td>Do not advertise Linux PCVR.</td>
+    </tr>
+    <tr>
+        <td>enabled</td>
+        <td>Advertise PCVR when the PTX file sits beside the executable.</td>
+    </tr>
+</table>
+
 ### vr_intra_refresh_frames
 
 <table>

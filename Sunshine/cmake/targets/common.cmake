@@ -42,6 +42,14 @@ add_dependencies(sunshine vripc-abi-check)
 # service code reference the on-disk name; nothing else cares.
 set_target_properties(sunshine PROPERTIES OUTPUT_NAME "viplestream-server")
 
+if(TARGET viple_vr_ptx)
+    add_custom_command(TARGET sunshine POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                    "${VIPLE_VR_PTX}"
+                    "$<TARGET_FILE_DIR:sunshine>/vr_bgra_to_nv12.ptx"
+            VERBATIM)
+endif()
+
 # platform specific target definitions
 if(WIN32)
     include(${CMAKE_MODULE_PATH}/targets/windows.cmake)

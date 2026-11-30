@@ -495,7 +495,7 @@ int main(int argc, char **argv) {
     synth.stop();
     return 1;
   }
-  if (!encoder.import_ring(ring.fds, ring.ring.msg.alloc_size)) {
+  if (!encoder.import_ring(ring.fds, ring.ring.msg.alloc_size, ring.ring.msg.width, ring.ring.msg.height)) {
     std::cerr << "匯入擷取環失敗：" << encoder.last_error() << "\n";
     synth.stop();
     return 1;
