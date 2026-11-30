@@ -3,6 +3,7 @@
 
 #include <algorithm>
 
+#include <QDebug>
 #include <QHash>
 #include <QHostAddress>
 #include <QHostInfo>
@@ -493,9 +494,16 @@ void ComputerModel::handleComputerStateChanged(NvComputer* computer)
 
     // Reset the model if the structural layout of the list has changed
     if (m_Computers != newComputerList) {
-        beginResetModel();
-        m_Computers = newComputerList;
-        endResetModel();
+        // §UI-MENU-1201：原本清單結構一變（區網找到新主機、某台被濾掉）就整個 reset，所有主機卡片重建，
+        // 開在別台卡片上的右鍵選單會跟著卡片一起被拆掉（「選單莫名消失」）。只有增刪、其餘順序不變時改成逐列
+        // 增刪，其他卡片與它們的選單不受影響；順序真的變了才 reset
+        applyStructuralChange(newComputerList);
+
+        // 結構變了，這台主機本身的欄位也可能變了
+        int index = m_Computers.indexOf(computer);
+        if (index >= 0) {
+            emit dataChanged(createIndex(index, 0), createIndex(index, 0));
+        }
     }
     else {
         // Let the view know that this specific computer changed
@@ -504,6 +512,73 @@ void ComputerModel::handleComputerStateChanged(NvComputer* computer)
             emit dataChanged(createIndex(index, 0), createIndex(index, 0));
         }
     }
+}
+
+void ComputerModel::applyStructuralChange(const QVector<NvComputer*>& newList)
+{
+    // 先刪掉新清單沒有的（從後面刪，前面的列號才不會跑掉）
+    for (int i = m_Computers.count() - 1; i >= 0; --i) {
+        if (!newList.contains(m_Computers[i])) {
+            beginRemoveRows(QModelIndex(), i, i);
+            m_Computers.removeAt(i);
+            endRemoveRows();
+        }
+    }
+
+    // 剩下的必須是新清單的子序列（相對順序不變）；不是的話只能整個 reset
+    int j = 0;
+    bool subsequence = true;
+    for (NvComputer* c : std::as_const(m_Computers)) {
+        while (j < newList.count() && newList[j] != c) {
+            j++;
+        }
+        if (j >= newList.count()) {
+            subsequence = false;
+            break;
+        }
+        j++;
+    }
+
+    if (!subsequence) {
+        qInfo() << "[VIPLE-UI-MENU] host list reordered: model reset";
+        beginResetModel();
+        m_Computers = newList;
+        endResetModel();
+        return;
+    }
+
+    for (int k = 0; k < newList.count(); ++k) {
+        if (k >= m_Computers.count() || m_Computers[k] != newList[k]) {
+            beginInsertRows(QModelIndex(), k, k);
+            m_Computers.insert(k, newList[k]);
+            endInsertRows();
+        }
+    }
+    Q_ASSERT(m_Computers == newList);
+}
+
+QVariantMap ComputerModel::hostState(QString uuid) const
+{
+    // §UI-DESKTOP-MODE：PcView 等主機上線／喚醒時用 UUID 查狀態（列號會因為清單增刪而變）
+    QVariantMap m;
+    const int row = indexForUuid(uuid);
+    m[QStringLiteral("found")] = row >= 0;
+    if (row < 0) {
+        return m;
+    }
+    NvComputer* computer = m_Computers[row];
+    m[QStringLiteral("index")] = row;
+    m[QStringLiteral("managerIndex")] = managerIndex(row);
+    QReadLocker lock(&computer->lock);
+    m[QStringLiteral("name")] = computer->name;
+    m[QStringLiteral("online")] = computer->state == NvComputer::CS_ONLINE;
+    m[QStringLiteral("statusUnknown")] = computer->state == NvComputer::CS_UNKNOWN;
+    m[QStringLiteral("paired")] = computer->pairState == NvComputer::PS_PAIRED;
+    m[QStringLiteral("wakeable")] = !computer->macAddress.isEmpty();
+    m[QStringLiteral("serverSupported")] = computer->isSupportedServerVersion;
+    m[QStringLiteral("directLaunchDesktop")] = computer->directLaunchDesktop;
+    m[QStringLiteral("appListCount")] = computer->appList.count();
+    return m;
 }
 
 #include "computermodel.moc"

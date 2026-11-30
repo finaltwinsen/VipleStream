@@ -446,46 +446,46 @@
 <context>
     <name>AppModel</name>
     <message>
-        <location filename="../gui/appmodel.cpp" line="76"/>
+        <location filename="../gui/appmodel.cpp" line="82"/>
         <source>%1 doesn&apos;t offer VR streaming. It needs VipleStream Server 2.0 or later with PCVR enabled.</source>
         <translation>%1 ไม่รองรับการสตรีม VR ต้องใช้ VipleStream Server 2.0 ขึ้นไปที่เปิดใช้ PCVR</translation>
     </message>
     <message>
-        <location filename="../gui/appmodel.cpp" line="80"/>
+        <location filename="../gui/appmodel.cpp" line="86"/>
         <source>%1 is only reachable through the relay. VR streaming needs a direct connection.</source>
         <translation>เข้าถึง %1 ได้ผ่านรีเลย์เท่านั้น การสตรีม VR ต้องใช้การเชื่อมต่อโดยตรง</translation>
     </message>
     <message>
-        <location filename="../gui/appmodel.cpp" line="84"/>
+        <location filename="../gui/appmodel.cpp" line="90"/>
         <source>%1 is offline.</source>
         <translation>%1 ไม่สามารถติดต่อได้</translation>
     </message>
     <message>
-        <location filename="../gui/appmodel.cpp" line="841"/>
-        <location filename="../gui/appmodel.cpp" line="849"/>
-        <location filename="../gui/appmodel.cpp" line="858"/>
-        <location filename="../gui/appmodel.cpp" line="872"/>
-        <location filename="../gui/appmodel.cpp" line="1002"/>
+        <location filename="../gui/appmodel.cpp" line="884"/>
+        <location filename="../gui/appmodel.cpp" line="892"/>
+        <location filename="../gui/appmodel.cpp" line="901"/>
+        <location filename="../gui/appmodel.cpp" line="915"/>
+        <location filename="../gui/appmodel.cpp" line="1045"/>
         <source>Switch cancelled</source>
         <translation>ยกเลิกการสลับแล้ว</translation>
     </message>
     <message>
-        <location filename="../gui/appmodel.cpp" line="905"/>
+        <location filename="../gui/appmodel.cpp" line="948"/>
         <source>No host selected</source>
         <translation>ยังไม่ได้เลือกโฮสต์</translation>
     </message>
     <message>
-        <location filename="../gui/appmodel.cpp" line="941"/>
+        <location filename="../gui/appmodel.cpp" line="984"/>
         <source>Server returned no task id</source>
         <translation>เซิร์ฟเวอร์ไม่ได้ส่งรหัสงานกลับมา</translation>
     </message>
     <message>
-        <location filename="../gui/appmodel.cpp" line="862"/>
+        <location filename="../gui/appmodel.cpp" line="905"/>
         <source>Switch task disappeared on host</source>
         <translation>งานสลับหายไปจากโฮสต์</translation>
     </message>
     <message>
-        <location filename="../gui/appmodel.cpp" line="897"/>
+        <location filename="../gui/appmodel.cpp" line="940"/>
         <source>Switch timed out (&gt;150s without server reaching a terminal state)</source>
         <translation>การสลับหมดเวลา (เกิน 150 วินาทีโดยเซิร์ฟเวอร์ยังไม่ถึงสถานะสุดท้าย)</translation>
     </message>
@@ -493,178 +493,178 @@
 <context>
     <name>AppView</name>
     <message>
-        <location filename="../gui/AppView.qml" line="299"/>
-        <location filename="../gui/AppView.qml" line="629"/>
-        <location filename="../gui/AppView.qml" line="1005"/>
+        <location filename="../gui/AppView.qml" line="332"/>
+        <location filename="../gui/AppView.qml" line="662"/>
+        <location filename="../gui/AppView.qml" line="1062"/>
         <source>LIBRARY</source>
         <translation>คลัง</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="309"/>
+        <location filename="../gui/AppView.qml" line="342"/>
         <source>HOST</source>
         <translation>โฮสต์</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="310"/>
+        <location filename="../gui/AppView.qml" line="343"/>
         <source>TITLES</source>
         <translation>รายการ</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="319"/>
+        <location filename="../gui/AppView.qml" line="352"/>
         <source>● SESSION ACTIVE</source>
         <translation>● เซสชันทำงานอยู่</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="319"/>
+        <location filename="../gui/AppView.qml" line="352"/>
         <source>IDLE</source>
         <translation>ว่าง</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="322"/>
+        <location filename="../gui/AppView.qml" line="355"/>
         <source>TAP HERO TO LAUNCH</source>
         <translation>แตะการ์ดหลักเพื่อเปิด</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="323"/>
+        <location filename="../gui/AppView.qml" line="356"/>
         <source>NO TITLES</source>
         <translation>ไม่มีรายการ</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="343"/>
+        <location filename="../gui/AppView.qml" line="376"/>
         <source>FEATURED</source>
         <translation>แนะนำ</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="363"/>
+        <location filename="../gui/AppView.qml" line="396"/>
         <source>PICK A TITLE TO LAUNCH</source>
         <translation>เลือกรายการที่จะเปิด</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="387"/>
+        <location filename="../gui/AppView.qml" line="420"/>
         <source>LAUNCH · TO · STREAM</source>
         <translation>เปิด · เพื่อ · สตรีม</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="529"/>
-        <location filename="../gui/AppView.qml" line="641"/>
-        <location filename="../gui/AppView.qml" line="709"/>
+        <location filename="../gui/AppView.qml" line="562"/>
+        <location filename="../gui/AppView.qml" line="674"/>
+        <location filename="../gui/AppView.qml" line="742"/>
         <source>Video</source>
         <translation>วิดีโอ</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="566"/>
-        <location filename="../gui/AppView.qml" line="962"/>
+        <location filename="../gui/AppView.qml" line="599"/>
+        <location filename="../gui/AppView.qml" line="1019"/>
         <source>Resume Game</source>
         <translation>กลับสู่เกม</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="592"/>
-        <location filename="../gui/AppView.qml" line="966"/>
+        <location filename="../gui/AppView.qml" line="625"/>
+        <location filename="../gui/AppView.qml" line="1023"/>
         <source>Quit Game</source>
         <translation>ออกจากเกม</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="672"/>
+        <location filename="../gui/AppView.qml" line="705"/>
         <source>VR</source>
         <translation>VR</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="737"/>
+        <location filename="../gui/AppView.qml" line="770"/>
         <source>PLAYING</source>
         <translation>กำลังเล่น</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="962"/>
+        <location filename="../gui/AppView.qml" line="1019"/>
         <source>Launch Game</source>
         <translation>เปิดเกม</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="973"/>
+        <location filename="../gui/AppView.qml" line="1030"/>
         <source>Direct Launch</source>
         <translation>เปิดเกมโดยตรง</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="977"/>
+        <location filename="../gui/AppView.qml" line="1034"/>
         <source>Launch this app immediately when the host is selected, bypassing the app selection grid.</source>
         <translation>เปิดแอปนี้ทันทีเมื่อโฮสต์ถูกเลือก โดยข้ามตารางเลือกแอป</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="985"/>
+        <location filename="../gui/AppView.qml" line="1042"/>
         <source>Hide Game</source>
         <translation>ซ่อนเกม</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="989"/>
+        <location filename="../gui/AppView.qml" line="1046"/>
         <source>Hide this game from the app grid. To access hidden games, right-click on the host and choose %1.</source>
         <translation>ซ่อนเกมนี้จากตารางแอป หากต้องการเข้าถึงเกมที่ซ่อนอยู่ ให้คลิกขวาที่โฮสต์แล้วเลือก %1</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="989"/>
+        <location filename="../gui/AppView.qml" line="1046"/>
         <source>View All Apps</source>
         <translation>ดูแอปทั้งหมด</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1005"/>
+        <location filename="../gui/AppView.qml" line="1062"/>
         <source>EMPTY</source>
         <translation>ว่างเปล่า</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1015"/>
+        <location filename="../gui/AppView.qml" line="1072"/>
         <source>This computer doesn&apos;t seem to have any applications or some applications are hidden</source>
         <translation>ดูเหมือนว่าคอมพิวเตอร์นี้ไม่มีแอป หรือบางแอปถูกซ่อนไว้</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1033"/>
+        <location filename="../gui/AppView.qml" line="1090"/>
         <source>Are you sure you want to quit %1? Any unsaved progress will be lost.</source>
         <translation>คุณแน่ใจว่าคุณต้องการออกจาก %1? ความคืบหน้าใด ๆ ที่ไม่ได้ถูกบันทึกไว้จะสูญหายไป</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1073"/>
+        <location filename="../gui/AppView.qml" line="1130"/>
         <source>How do you want to play?</source>
         <translation>คุณต้องการเล่นแบบไหน?</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1133"/>
+        <location filename="../gui/AppView.qml" line="1190"/>
         <source>Play in VR</source>
         <translation type="unfinished">เล่นใน VR</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1144"/>
+        <location filename="../gui/AppView.qml" line="1201"/>
         <source>Stream this game to the headset as a VR app</source>
         <translation>สตรีมเกมนี้ไปยังเฮดเซ็ตในรูปแบบแอป VR</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1154"/>
+        <location filename="../gui/AppView.qml" line="1211"/>
         <source>Play on virtual screen</source>
         <translation>เล่นบนหน้าจอเสมือน</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1165"/>
+        <location filename="../gui/AppView.qml" line="1222"/>
         <source>Show the game on the headset&apos;s virtual screen</source>
         <translation>แสดงเกมบนหน้าจอเสมือนของเฮดเซ็ต</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1180"/>
+        <location filename="../gui/AppView.qml" line="1237"/>
         <source>%1 is currently using this host. Do you want to take over the session? Their session will be disconnected.</source>
         <translation>%1 กำลังใช้โฮสต์นี้อยู่ คุณต้องการรับช่วงเซสชันหรือไม่? เซสชันของอีกฝ่ายจะถูกตัดการเชื่อมต่อ</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1246"/>
+        <location filename="../gui/AppView.qml" line="1303"/>
         <source>STEAM PROFILE</source>
         <translation>บัญชี STEAM</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1271"/>
+        <location filename="../gui/AppView.qml" line="1328"/>
         <source>This Steam account has no saved password on the host. Sign in on the host once before switching to it.</source>
         <translation>บัญชี Steam นี้ไม่มีรหัสผ่านที่บันทึกไว้บนโฮสต์ โปรดลงชื่อเข้าใช้บนโฮสต์หนึ่งครั้งก่อนสลับมาใช้บัญชีนี้</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1410"/>
+        <location filename="../gui/AppView.qml" line="1467"/>
         <source>Switching Steam account…</source>
         <translation>กำลังสลับบัญชี Steam…</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1423"/>
+        <location filename="../gui/AppView.qml" line="1480"/>
         <source>Steam will close and re-login on the host.
 This can take 60–90 seconds on a typical box.
 If it stalls longer, check the host — Steam Guard 2FA may be prompting.</source>
@@ -726,93 +726,157 @@ If it stalls longer, check the host — Steam Guard 2FA may be prompting.</sourc
 <context>
     <name>ComputerModel</name>
     <message>
-        <location filename="../gui/computermodel.cpp" line="144"/>
+        <location filename="../gui/computermodel.cpp" line="145"/>
         <source>Online</source>
         <translation>สามารถติดต่อได้</translation>
     </message>
     <message>
-        <location filename="../gui/computermodel.cpp" line="147"/>
+        <location filename="../gui/computermodel.cpp" line="148"/>
         <source>Offline</source>
         <translation>ไม่สามารถติดต่อได้</translation>
     </message>
     <message>
-        <location filename="../gui/computermodel.cpp" line="150"/>
-        <location filename="../gui/computermodel.cpp" line="162"/>
-        <location filename="../gui/computermodel.cpp" line="174"/>
-        <location filename="../gui/computermodel.cpp" line="176"/>
+        <location filename="../gui/computermodel.cpp" line="151"/>
+        <location filename="../gui/computermodel.cpp" line="163"/>
+        <location filename="../gui/computermodel.cpp" line="175"/>
         <location filename="../gui/computermodel.cpp" line="177"/>
+        <location filename="../gui/computermodel.cpp" line="178"/>
         <source>Unknown</source>
         <translation>ไม่ทราบสถานะ</translation>
     </message>
     <message>
-        <location filename="../gui/computermodel.cpp" line="156"/>
+        <location filename="../gui/computermodel.cpp" line="157"/>
         <source>Paired</source>
         <translation>เชื่อมต่อแล้ว</translation>
     </message>
     <message>
-        <location filename="../gui/computermodel.cpp" line="159"/>
+        <location filename="../gui/computermodel.cpp" line="160"/>
         <source>Unpaired</source>
         <translation>ยังไม่ได้เชื่อมต่อ</translation>
     </message>
     <message>
-        <location filename="../gui/computermodel.cpp" line="166"/>
+        <location filename="../gui/computermodel.cpp" line="167"/>
         <source>Name: %1</source>
         <translation>ชื่อ: %1</translation>
     </message>
     <message>
-        <location filename="../gui/computermodel.cpp" line="167"/>
+        <location filename="../gui/computermodel.cpp" line="168"/>
         <source>Status: %1</source>
         <translation>สถานะ: %1</translation>
     </message>
     <message>
-        <location filename="../gui/computermodel.cpp" line="168"/>
+        <location filename="../gui/computermodel.cpp" line="169"/>
         <source>Active Address: %1</source>
         <translation>ไอพีแอดเดรสปัจจุบัน: %1</translation>
     </message>
     <message>
-        <location filename="../gui/computermodel.cpp" line="169"/>
+        <location filename="../gui/computermodel.cpp" line="170"/>
         <source>UUID: %1</source>
         <translation>UUID: %1</translation>
     </message>
     <message>
-        <location filename="../gui/computermodel.cpp" line="170"/>
+        <location filename="../gui/computermodel.cpp" line="171"/>
         <source>Local Address: %1</source>
         <translation>ที่อยู่ภายใน: %1</translation>
     </message>
     <message>
-        <location filename="../gui/computermodel.cpp" line="171"/>
+        <location filename="../gui/computermodel.cpp" line="172"/>
         <source>Remote Address: %1</source>
         <translation>ไอพีแอดเดรสภายนอก: %1</translation>
     </message>
     <message>
-        <location filename="../gui/computermodel.cpp" line="172"/>
+        <location filename="../gui/computermodel.cpp" line="173"/>
         <source>IPv6 Address: %1</source>
         <translation>IPV6 แอดเดรส: %1</translation>
     </message>
     <message>
-        <location filename="../gui/computermodel.cpp" line="173"/>
+        <location filename="../gui/computermodel.cpp" line="174"/>
         <source>Manual Address: %1</source>
         <translation>ไอพีแอดเดรสที่กำหนดแอง: %1</translation>
     </message>
     <message>
-        <location filename="../gui/computermodel.cpp" line="174"/>
+        <location filename="../gui/computermodel.cpp" line="175"/>
         <source>MAC Address: %1</source>
         <translation>รหัส MAC: %1</translation>
     </message>
     <message>
-        <location filename="../gui/computermodel.cpp" line="175"/>
+        <location filename="../gui/computermodel.cpp" line="176"/>
         <source>Pair State: %1</source>
         <translation>สถานะการเชื่อมต่อ: %1</translation>
     </message>
     <message>
-        <location filename="../gui/computermodel.cpp" line="176"/>
+        <location filename="../gui/computermodel.cpp" line="177"/>
         <source>Running Game ID: %1</source>
         <translation>กำลังรันเกม รหัส: %1</translation>
     </message>
     <message>
-        <location filename="../gui/computermodel.cpp" line="177"/>
+        <location filename="../gui/computermodel.cpp" line="178"/>
         <source>HTTPS Port: %1</source>
         <translation>พอร์ท HTTPS: %1</translation>
+    </message>
+</context>
+<context>
+    <name>DesktopLaunchSegue</name>
+    <message>
+        <location filename="../gui/DesktopLaunchSegue.qml" line="26"/>
+        <source>Connecting to %1...</source>
+        <translation>กำลังเชื่อมต่อกับ %1...</translation>
+    </message>
+    <message>
+        <location filename="../gui/DesktopLaunchSegue.qml" line="80"/>
+        <source>%1 went offline.</source>
+        <translation>%1 ออฟไลน์แล้ว</translation>
+    </message>
+    <message>
+        <location filename="../gui/DesktopLaunchSegue.qml" line="116"/>
+        <source>Couldn&apos;t load the app list from %1.</source>
+        <translation>ไม่สามารถโหลดรายการแอปจาก %1</translation>
+    </message>
+    <message>
+        <location filename="../gui/DesktopLaunchSegue.qml" line="119"/>
+        <source>Loading app list...</source>
+        <translation>กำลังโหลดรายการแอป...</translation>
+    </message>
+    <message>
+        <location filename="../gui/DesktopLaunchSegue.qml" line="146"/>
+        <source>another app</source>
+        <translation>แอปอื่น</translation>
+    </message>
+    <message>
+        <location filename="../gui/DesktopLaunchSegue.qml" line="193"/>
+        <source>%1 doesn&apos;t have an app named Desktop, so the app list is shown instead.</source>
+        <translation>%1 ไม่มีแอปชื่อ Desktop จึงแสดงรายการแอปแทน</translation>
+    </message>
+    <message>
+        <location filename="../gui/DesktopLaunchSegue.qml" line="235"/>
+        <location filename="../gui/DesktopLaunchSegue.qml" line="348"/>
+        <source>Cancel</source>
+        <translation>ยกเลิก</translation>
+    </message>
+    <message>
+        <location filename="../gui/DesktopLaunchSegue.qml" line="248"/>
+        <source>%1 is currently using this host. Do you want to take over the session? Their session will be disconnected.</source>
+        <translation>%1 กำลังใช้โฮสต์นี้อยู่ คุณต้องการรับช่วงเซสชันหรือไม่? เซสชันของอีกฝ่ายจะถูกตัดการเชื่อมต่อ</translation>
+    </message>
+    <message>
+        <location filename="../gui/DesktopLaunchSegue.qml" line="266"/>
+        <source>%1 is already running on %2</source>
+        <translation>%1 กำลังทำงานอยู่บน %2 แล้ว</translation>
+    </message>
+    <message>
+        <location filename="../gui/DesktopLaunchSegue.qml" line="315"/>
+        <source>Resume %1</source>
+        <translation>เล่น %1 ต่อ</translation>
+    </message>
+    <message>
+        <location filename="../gui/DesktopLaunchSegue.qml" line="326"/>
+        <source>Quit %1 and stream the desktop</source>
+        <translation>ปิด %1 แล้วสตรีมเดสก์ท็อป</translation>
+    </message>
+    <message>
+        <location filename="../gui/DesktopLaunchSegue.qml" line="337"/>
+        <source>Any unsaved progress in %1 will be lost.</source>
+        <translation>ความคืบหน้าที่ไม่ได้บันทึกใน %1 จะหายไป</translation>
     </message>
 </context>
 <context>
@@ -925,242 +989,268 @@ If it stalls longer, check the host — Steam Guard 2FA may be prompting.</sourc
 <context>
     <name>PcView</name>
     <message>
-        <location filename="../gui/PcView.qml" line="27"/>
+        <location filename="../gui/PcView.qml" line="29"/>
         <source>Computers</source>
         <translation>คอมพิวเตอร์</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="78"/>
+        <location filename="../gui/PcView.qml" line="190"/>
         <source>Unable to connect to the specified PC.</source>
         <translation>ไม่สามารถเชื่อต่อกับคอมพิวเตอร์ที่ระบุได้</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="84"/>
+        <location filename="../gui/PcView.qml" line="196"/>
         <source>Click the Help button for possible solutions.</source>
         <translation>กดปุ่มวิธีใช้เพื่อดูแนวทางแก้ไขที่อาจจะเป็นไปได้</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="115"/>
+        <location filename="../gui/PcView.qml" line="227"/>
         <source>Automatic PC discovery is disabled. Add your PC manually.</source>
         <translation>การค้นหาคอมพิวเตอร์อัตโนมัติได้ถูกปิดใช้งานไว้ โปรดเพิ่มคอมพิวเตอร์ของคุณด้วยตัวเอง</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="114"/>
+        <location filename="../gui/PcView.qml" line="226"/>
         <source>Searching for compatible hosts on your local network...</source>
         <translation>กำลังหาโฮสต์ที่สามารถเชื่อมต่อได้ในเครือข่ายนี้...</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="81"/>
+        <location filename="../gui/PcView.qml" line="193"/>
         <source>This PC&apos;s Internet connection is blocking VipleStream. Streaming over the Internet may not work while connected to this network.</source>
         <translation>การเชื่อมต่ออินเทอร์เน็ตของคอมพิวเตอร์นี้กำลังบล็อก VipleStream การสตรีมผ่านอินเทอร์เน็ตอาจใช้งานไม่ได้ขณะเชื่อมต่อกับเครือข่ายนี้</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="205"/>
+        <location filename="../gui/PcView.qml" line="317"/>
         <source>HOSTS</source>
         <translation>โฮสต์</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="213"/>
+        <location filename="../gui/PcView.qml" line="325"/>
         <source>LOCAL NETWORK</source>
         <translation>เครือข่ายภายใน</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="223"/>
+        <location filename="../gui/PcView.qml" line="335"/>
         <source>MDNS ON</source>
         <translation>MDNS เปิด</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="223"/>
+        <location filename="../gui/PcView.qml" line="335"/>
         <source>MDNS OFF</source>
         <translation>MDNS ปิด</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="225"/>
+        <location filename="../gui/PcView.qml" line="337"/>
         <source>FOUND</source>
         <translation>พบแล้ว</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="228"/>
+        <location filename="../gui/PcView.qml" line="340"/>
         <source>READY TO LAUNCH</source>
         <translation>พร้อมเปิด</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="229"/>
+        <location filename="../gui/PcView.qml" line="341"/>
         <source>NO PAIRED HOST</source>
         <translation>ไม่มีโฮสต์ที่จับคู่</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="251"/>
+        <location filename="../gui/PcView.qml" line="363"/>
         <source>FEATURED</source>
         <translation>แนะนำ</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="273"/>
+        <location filename="../gui/PcView.qml" line="385"/>
         <source>PICK A HOST TO CONNECT</source>
         <translation>เลือกโฮสต์เพื่อเชื่อมต่อ</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="298"/>
+        <location filename="../gui/PcView.qml" line="410"/>
         <source>STREAM · PATCH · 2026</source>
         <translation>สตรีม · แพตช์ · 2026</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="384"/>
+        <location filename="../gui/PcView.qml" line="496"/>
         <source>OFFLINE</source>
         <translation>ไม่สามารถติดต่อได้</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="385"/>
+        <location filename="../gui/PcView.qml" line="497"/>
         <source>UNPAIRED</source>
         <translation>ยังไม่ได้จับคู่</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="386"/>
+        <location filename="../gui/PcView.qml" line="498"/>
         <source>READY</source>
         <translation>พร้อม</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="445"/>
+        <location filename="../gui/PcView.qml" line="557"/>
         <source>MULTI-LINK</source>
         <translation>หลายลิงก์</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="601"/>
+        <location filename="../gui/PcView.qml" line="713"/>
         <source>Wake PC</source>
         <translation>ปลุกคอมพิวเตอร์</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="607"/>
+        <location filename="../gui/PcView.qml" line="719"/>
         <source>Auto Wake-on-LAN: ON</source>
         <translation>Wake-on-LAN อัตโนมัติ: เปิด</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="608"/>
+        <location filename="../gui/PcView.qml" line="720"/>
         <source>Auto Wake-on-LAN: OFF</source>
         <translation>Wake-on-LAN อัตโนมัติ: ปิด</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="628"/>
+        <location filename="../gui/PcView.qml" line="740"/>
         <source>Test Network</source>
         <translation>ทดสอบเครือข่าย</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="652"/>
+        <location filename="../gui/PcView.qml" line="755"/>
+        <source>Desktop mode</source>
+        <translation>โหมดเดสก์ท็อป</translation>
+    </message>
+    <message>
+        <location filename="../gui/PcView.qml" line="765"/>
+        <source>Clicking this PC starts streaming its desktop right away, without showing the app list. Use %1 to pick another app.</source>
+        <translation>การคลิกพีซีเครื่องนี้จะเริ่มสตรีมเดสก์ท็อปทันทีโดยไม่แสดงรายการแอป ใช้ %1 เพื่อเลือกแอปอื่น</translation>
+    </message>
+    <message>
+        <location filename="../gui/PcView.qml" line="772"/>
         <source>Rename PC</source>
         <translation>เปลี่ยนชื่อคอมพิวเตอร์</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="661"/>
+        <location filename="../gui/PcView.qml" line="781"/>
         <source>Delete PC</source>
         <translation>ลบคอมพิวเตอร์</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="670"/>
+        <location filename="../gui/PcView.qml" line="790"/>
         <source>View Details</source>
         <translation>ดูรายละเอียด</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="682"/>
+        <location filename="../gui/PcView.qml" line="139"/>
         <source>The version of GeForce Experience on %1 is not supported by this build of VipleStream. You must update VipleStream to stream from %1.</source>
         <translation>VipleStream เวอร์ชันนี้ไม่รองรับ GeForce Experience เวอร์ชันบน %1 คุณต้องอัปเดต VipleStream เพื่อสตรีมจาก %1</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="799"/>
+        <location filename="../gui/PcView.qml" line="944"/>
+        <source>Couldn&apos;t reach %1.</source>
+        <translation>ไม่สามารถเข้าถึง %1</translation>
+    </message>
+    <message>
+        <location filename="../gui/PcView.qml" line="947"/>
+        <source>Checking %1&apos;s status...</source>
+        <translation>กำลังตรวจสอบสถานะของ %1...</translation>
+    </message>
+    <message>
+        <location filename="../gui/PcView.qml" line="958"/>
+        <source>%1 is offline. Make sure it is turned on and connected to the network.</source>
+        <translation>%1 ออฟไลน์อยู่ ตรวจสอบให้แน่ใจว่าเปิดเครื่องและเชื่อมต่อกับเครือข่ายแล้ว</translation>
+    </message>
+    <message>
+        <location filename="../gui/PcView.qml" line="963"/>
+        <source>%1 didn&apos;t come online after the wake request.</source>
+        <translation>%1 ไม่ออนไลน์หลังส่งคำขอปลุก</translation>
+    </message>
+    <message>
+        <location filename="../gui/PcView.qml" line="966"/>
+        <source>Waking %1...</source>
+        <translation>กำลังปลุก %1...</translation>
+    </message>
+    <message>
+        <location filename="../gui/PcView.qml" line="1032"/>
         <source>PAIRING</source>
         <translation>กำลังจับคู่</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="799"/>
+        <location filename="../gui/PcView.qml" line="1032"/>
         <source>STEP 02 / 03</source>
         <translation>ขั้นตอน 02 / 03</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="808"/>
+        <location filename="../gui/PcView.qml" line="1041"/>
         <source>Enter PIN on host</source>
         <translation>ใส่ PIN บนโฮสต์</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="848"/>
+        <location filename="../gui/PcView.qml" line="1081"/>
         <source>If your host PC is running VipleStream-Server, navigate to the VipleStream-Server web UI to enter the PIN.</source>
         <translation>หากคอมพิวเตอร์โฮสต์ใช้ VipleStream-Server ให้เปิดหน้าเว็บของ VipleStream-Server เพื่อใส่ PIN</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="870"/>
+        <location filename="../gui/PcView.qml" line="1103"/>
         <source>WAITING FOR HOST</source>
         <translation>กำลังรอโฮสต์</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="903"/>
+        <location filename="../gui/PcView.qml" line="1136"/>
         <source>VipleStream is testing your network connection to determine if any required ports are blocked.</source>
         <translation>VipleStream กำลังทดสอบการเชื่อมต่อเครือข่ายของคุณเพื่อตรวจสอบว่ามีพอร์ตที่จำเป็นถูกบล็อกหรือไม่</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="910"/>
+        <location filename="../gui/PcView.qml" line="1143"/>
         <source>The network test could not be performed because none of VipleStream&apos;s connection testing servers were reachable from this PC. Check your Internet connection or try again later.</source>
         <translation>ไม่สามารถทดสอบเครือข่ายได้ เนื่องจากคอมพิวเตอร์นี้เข้าถึงเซิร์ฟเวอร์ทดสอบการเชื่อมต่อของ VipleStream ไม่ได้เลย ตรวจสอบการเชื่อมต่ออินเทอร์เน็ตหรือลองใหม่ภายหลัง</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="914"/>
+        <location filename="../gui/PcView.qml" line="1147"/>
         <source>This network does not appear to be blocking VipleStream. If you still have trouble connecting, check your PC&apos;s firewall settings.</source>
         <translation>ดูเหมือนว่าเครือข่ายนี้ไม่ได้บล็อก VipleStream หากยังเชื่อมต่อไม่ได้ ให้ตรวจสอบการตั้งค่า Firewall ของคอมพิวเตอร์</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="914"/>
+        <location filename="../gui/PcView.qml" line="1147"/>
         <source>If you are trying to stream over the Internet, install the VipleStream-Server Internet Hosting Tool on your gaming PC and run the included Internet Streaming Tester to check your gaming PC&apos;s Internet connection.</source>
         <translation>หากคุณกำลังพยายามสตรีมผ่านอินเทอร์เน็ต ให้ติดตั้ง VipleStream-Server Internet Hosting Tool บนคอมพิวเตอร์เล่นเกม แล้วรัน Internet Streaming Tester ที่มาด้วยเพื่อตรวจสอบการเชื่อมต่ออินเทอร์เน็ตของคอมพิวเตอร์เล่นเกม</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="918"/>
+        <location filename="../gui/PcView.qml" line="1151"/>
         <source>Your PC&apos;s current network connection seems to be blocking VipleStream. Streaming over the Internet may not work while connected to this network.</source>
         <translation>ดูเหมือนว่าการเชื่อมต่อเครือข่ายปัจจุบันของคอมพิวเตอร์คุณกำลังบล็อก VipleStream การสตรีมผ่านอินเทอร์เน็ตอาจใช้งานไม่ได้ขณะเชื่อมต่อกับเครือข่ายนี้</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="903"/>
+        <location filename="../gui/PcView.qml" line="1136"/>
         <source>This may take a few seconds…</source>
         <translation>อาจจะใช้เวลาสักครู่…</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="918"/>
+        <location filename="../gui/PcView.qml" line="1151"/>
         <source>The following network ports were blocked:</source>
         <translation>Ports ต่อไปนี้ถูกบล็อก:</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="586"/>
+        <location filename="../gui/PcView.qml" line="698"/>
         <source>PC Status: %1</source>
         <translation>สถานะคอมพิวเตอร์: %1</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="586"/>
+        <location filename="../gui/PcView.qml" line="698"/>
         <source>Online</source>
         <translation>สามารถติดต่อได้</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="586"/>
+        <location filename="../gui/PcView.qml" line="698"/>
         <source>Offline</source>
         <translation>ไม่สามารถติดต่อได้</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="591"/>
+        <location filename="../gui/PcView.qml" line="703"/>
+        <location filename="../gui/PcView.qml" line="765"/>
         <source>View All Apps</source>
         <translation>ดูแอปทั้งหมด</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="643"/>
-        <source>Click goes straight to desktop: On</source>
-        <translation>คลิกเพื่อเข้าเดสก์ท็อปทันที: เปิด</translation>
-    </message>
-    <message>
-        <location filename="../gui/PcView.qml" line="644"/>
-        <source>Click goes straight to desktop: Off</source>
-        <translation>คลิกเพื่อเข้าเดสก์ท็อปทันที: ปิด</translation>
-    </message>
-    <message>
-        <location filename="../gui/PcView.qml" line="886"/>
+        <location filename="../gui/PcView.qml" line="1119"/>
         <source>Are you sure you want to remove &apos;%1&apos;?</source>
         <translation>คุณแน่ใจหรือว่าต้องการจะลบ &apos;%1&apos; ?</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="930"/>
+        <location filename="../gui/PcView.qml" line="1163"/>
         <source>Enter the new name for this PC:</source>
         <translation>ใส่ชื่อใหม่สำหรับคอมพิวเตอร์นี้:</translation>
     </message>
@@ -1283,430 +1373,445 @@ If it stalls longer, check the host — Steam Guard 2FA may be prompting.</sourc
 <context>
     <name>Session</name>
     <message>
-        <location filename="../streaming/session.cpp" line="726"/>
+        <location filename="../streaming/session.cpp" line="730"/>
         <source>No video received from host.</source>
         <translation>ไม่ได้รับวิดีโอจากเครื่องหลัก</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="727"/>
+        <location filename="../streaming/session.cpp" line="731"/>
         <source>Check your firewall and port forwarding rules for port(s): %1</source>
         <translation>ตรวจสอบ Firewall และ Port forwarding rules สำหรับ port(s): %1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="732"/>
+        <location filename="../streaming/session.cpp" line="736"/>
         <source>Your network connection isn&apos;t performing well. Reduce your video bitrate setting or try a faster connection.</source>
         <translation>การเชื่อมต่อเครื่อข่ายทำงานได้ไม่ค่อยดี ลด Bitrate ของวิดีโอหรือลองใช้การเชื่อมต่อที่เร็วกว่านี้</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="738"/>
+        <location filename="../streaming/session.cpp" line="742"/>
         <source>Something went wrong on your host PC when starting the stream.</source>
         <translation>เกิดข้อผิดพลาดบางอย่างบนคอมพิวเตอร์หลักขณะที่กำลังเริ่มสตรีม</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="739"/>
+        <location filename="../streaming/session.cpp" line="743"/>
         <source>Make sure you don&apos;t have any DRM-protected content open on your host PC. You can also try restarting your host PC.</source>
         <translation>ทำให้แน่ใจว่าคุณไม่ได้เปิดเนื้อหาที่ถูกป้องกันด้วย DRM บนคอมพิวเตอร์หลัก คุณก็สามารถลองรีสตาร์ทคอมพิวเตอร์หลักได้ด้วย</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="744"/>
+        <location filename="../streaming/session.cpp" line="748"/>
         <source>The host PC reported a fatal video encoding error.</source>
         <translation>เครื่องปลายทางรายงานว่าการเข้ารหัสวิดีโอล้มเหลว</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="745"/>
+        <location filename="../streaming/session.cpp" line="749"/>
         <source>Try disabling HDR mode, changing the streaming resolution, or changing your host PC&apos;s display resolution.</source>
         <translation>ลองปิด HDR หรือเปลี่ยนความคมชัดของสตรีม หรือเปลี่ยนความคมชัดหน้าจอของเครื่องปลายทาง</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="752"/>
+        <location filename="../streaming/session.cpp" line="756"/>
         <source>The control connection to the host was lost. The network may have dropped briefly or the host went offline. You can try to resume the stream later.</source>
         <translation>การเชื่อมต่อควบคุมกับเซิร์ฟเวอร์ขาดหาย — อาจเป็นเพราะเครือข่ายหลุดชั่วคราวหรือเซิร์ฟเวอร์ออฟไลน์ คุณสามารถลองสตรีมต่อ (resume) ได้ภายหลัง</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="761"/>
+        <location filename="../streaming/session.cpp" line="765"/>
         <source>Connection terminated</source>
         <translation>ยุติการเชื่อมต่อแล้ว</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="762"/>
+        <location filename="../streaming/session.cpp" line="766"/>
         <source>Error code: %1</source>
         <translation>Error code: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2705"/>
+        <location filename="../streaming/session.cpp" line="2709"/>
         <source>The version of GeForce Experience on %1 is not supported by this build of Moonlight. You must update Moonlight to stream from %1.</source>
         <translation>เวิร์ชั่นของ GeForce Experience บน %1 ไม่รองรับ Moonlight เวิร์ชั่นนี้ คุณต้องอัปเดต Moonlight เพื่อสตรีมจาก %1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2711"/>
+        <location filename="../streaming/session.cpp" line="2715"/>
         <source>Your selection to enable remote desktop mouse mode may cause problems in games.</source>
         <translation>การเลือกการตั้งค่าของคุณที่จะเปิดโหมดเมาส์ Remote Desktop อาจจะทำให้เกิดปัญหาในเกม</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2715"/>
+        <location filename="../streaming/session.cpp" line="2719"/>
         <source>Your settings selection to force software decoding may cause poor streaming performance.</source>
         <translation>การเลือกการตั้งค่าของคุณเพื่อบังคับให้ถอดรหัสแบบซอฟต์แวร์อาจทำให้ประสิทธิภาพการสตรีมไม่ดี</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2786"/>
+        <location filename="../streaming/session.cpp" line="2790"/>
         <source>Your host PC doesn&apos;t support encoding HEVC.</source>
         <translation>คอมของคุณไม่รอบรับการเข้ารหัส HEVC</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2804"/>
+        <location filename="../streaming/session.cpp" line="2808"/>
         <source>Using software decoding due to your selection to force HEVC without GPU support. This may cause poor streaming performance.</source>
         <translation>การใช้การถอดรหัสแบบซอฟต์แวร์เนื่องจากการบังคับ HEVC โดยที่การ์จอไม่รองรับ ให้ประสิทธิภาพการสตรีมไม่ดี</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2756"/>
+        <location filename="../streaming/session.cpp" line="2760"/>
         <source>Your host software or GPU doesn&apos;t support encoding AV1.</source>
         <translation>ซอฟต์แวร์หรือการ์ดจอของเครื่องปลายทางไม่รองรับการเข้ารหัสแบบ AV1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2774"/>
+        <location filename="../streaming/session.cpp" line="2778"/>
         <source>Using software decoding due to your selection to force AV1 without GPU support. This may cause poor streaming performance.</source>
         <translation>กำลังถอดรหัสโดยซอฟต์แวร์เนื่องจากคุณบังคับให้ใช้ AV1 โดยที่การ์ดจอของคุณไม่รองรับ ซึ่งอาจทำให้ประสิทธิภาพการสตรีมไม่ดี</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2851"/>
+        <location filename="../streaming/session.cpp" line="2855"/>
         <source>Your host PC doesn&apos;t support HDR streaming.</source>
         <translation>เครื่องปลายทางไม่รองรับ HDR</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2843"/>
+        <location filename="../streaming/session.cpp" line="2847"/>
         <source>HDR is not supported using the H.264 codec.</source>
         <translation>ไม่รองรับ HDR กำลังเปลี่ยนไปใช้โคเดค H.264</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2878"/>
+        <location filename="../streaming/session.cpp" line="2882"/>
         <source>This PC&apos;s GPU doesn&apos;t support AV1 Main10 decoding for HDR streaming.</source>
         <translation>การ์ดจอของคุณไม่รองรับการถอดรหัสแบบ AV1 Main10 สำหรับการสตรีมภาพแบบ HDR</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2847"/>
+        <location filename="../streaming/session.cpp" line="2851"/>
         <source>This PC&apos;s GPU doesn&apos;t support 10-bit HEVC or AV1 decoding for HDR streaming.</source>
         <translation>การ์ดจอของคุณไม่รองรับการถอดรหัสแบบ HEVC 10 bit สำหรับการสตรีมภาพแบบ HDR</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2911"/>
+        <location filename="../streaming/session.cpp" line="2915"/>
         <source>Your host PC and client PC don&apos;t support the same HDR video codecs.</source>
         <translation>คอมพิวเตอร์ปลายทางและเครื่องนี้ไม่รองรับสิดัโอโคเดคสำหรับ HDR ที่เหมือนกัน</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3015"/>
+        <location filename="../streaming/session.cpp" line="3019"/>
         <source>Video resolutions over 4K are not supported by the H.264 codec.</source>
         <translation>ความคมชัดที่เกิน 4K ไม่รองรับในวิดีโอโคเดค H.264</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4865"/>
+        <location filename="../streaming/session.cpp" line="5128"/>
         <source>Host returned error: %1</source>
         <translation>เครื่องปลายทางคินค่า error: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2823"/>
+        <location filename="../streaming/session.cpp" line="2827"/>
         <source>Using software decoding due to your selection to force H.264 without GPU support. This may cause poor streaming performance.</source>
         <translation>กำลังถอดรหัสโดยซอฟต์แวร์เนื่องจากคุณบังคับให้ใช้ H.264 โดยที่การ์ดจอของคุณไม่รองรับ ซึ่งอาจทำให้ประสิทธิภาพการสตรีมไม่ดี</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1045"/>
+        <location filename="../streaming/session.cpp" line="1049"/>
         <source>This game doesn&apos;t use VR controllers - switched to Xbox controller mode</source>
         <translation>เกมนี้ไม่ใช้คอนโทรลเลอร์ VR สลับเป็นโหมดคอนโทรลเลอร์ Xbox แล้ว</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1049"/>
+        <location filename="../streaming/session.cpp" line="1053"/>
         <source>Xbox controller mode: on</source>
         <translation>โหมดคอนโทรลเลอร์ Xbox: เปิด</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1053"/>
+        <location filename="../streaming/session.cpp" line="1057"/>
         <source>Xbox controller mode: off (VR controllers)</source>
         <translation>โหมดคอนโทรลเลอร์ Xbox: ปิด (คอนโทรลเลอร์ VR)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1057"/>
+        <location filename="../streaming/session.cpp" line="1061"/>
         <source>Xbox controller mode unavailable: install ViGEmBus on the host</source>
         <translation>โหมดคอนโทรลเลอร์ Xbox ใช้ไม่ได้: ติดตั้ง ViGEmBus บนโฮสต์</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1060"/>
+        <location filename="../streaming/session.cpp" line="1064"/>
         <source>Microphone not available on the host: Steam&apos;s &quot;Steam Streaming Microphone&quot; device was not found</source>
         <translation>ไมโครโฟนไม่พร้อมใช้งานบนโฮสต์: ไม่พบอุปกรณ์ &quot;Steam Streaming Microphone&quot; ของ Steam</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1235"/>
+        <location filename="../streaming/session.cpp" line="1239"/>
         <source>Another headset is using SteamVR on %1 (for example Steam Link). Disconnect it, then try again.</source>
         <translation>มีเฮดเซ็ตอื่นกำลังใช้ SteamVR บน %1 (เช่น Steam Link) ตัดการเชื่อมต่อเฮดเซ็ตนั้น แล้วลองใหม่</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1237"/>
+        <location filename="../streaming/session.cpp" line="1241"/>
         <source>A VR game is already running on %1 without VipleStream. Quit it, then try again.</source>
         <translation>มีเกม VR ทำงานอยู่บน %1 โดยไม่ผ่าน VipleStream ออกจากเกมนั้น แล้วลองใหม่</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1239"/>
+        <location filename="../streaming/session.cpp" line="1243"/>
         <source>SteamVR on %1 has to restart, but a VR game is still running there. Quit the game first (Quit Game in the app list), then try again.</source>
         <translation>SteamVR บน %1 ต้องรีสตาร์ท แต่ยังมีเกม VR ทำงานอยู่ ออกจากเกมก่อน (ออกจากเกม ในรายการแอป) แล้วลองใหม่</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1242"/>
+        <location filename="../streaming/session.cpp" line="1246"/>
         <source>SteamVR on %1 started in safe mode and blocked the VipleStream driver. Restart SteamVR on the host, then try again.</source>
         <translation>SteamVR บน %1 เริ่มทำงานในเซฟโหมดและบล็อกไดรเวอร์ของ VipleStream รีสตาร์ท SteamVR บนโฮสต์ แล้วลองใหม่</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1244"/>
+        <location filename="../streaming/session.cpp" line="1248"/>
         <source>SteamVR is not installed on %1.</source>
         <translation>ไม่ได้ติดตั้ง SteamVR บน %1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1246"/>
+        <location filename="../streaming/session.cpp" line="1250"/>
         <source>Steam is not signed in on %1. Sign in to Steam on the host (for example in desktop mode), then try again.</source>
         <translation>ยังไม่ได้ลงชื่อเข้าใช้ Steam บน %1 ลงชื่อเข้าใช้ Steam บนโฮสต์ (เช่น ในโหมดเดสก์ท็อป) แล้วลองใหม่</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1248"/>
+        <location filename="../streaming/session.cpp" line="1252"/>
         <source>Nobody is signed in to Windows on %1.</source>
         <translation>ไม่มีผู้ใช้ลงชื่อเข้าใช้ Windows บน %1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1250"/>
+        <location filename="../streaming/session.cpp" line="1254"/>
         <source>%1 is on the Windows sign-in or lock screen. Sign in on the host, then try again.</source>
         <translation>%1 อยู่ที่หน้าจอลงชื่อเข้าใช้หรือหน้าจอล็อกของ Windows ลงชื่อเข้าใช้บนโฮสต์ แล้วลองใหม่</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1253"/>
+        <location filename="../streaming/session.cpp" line="1257"/>
         <source>SteamVR on %1 did not start in time. Try again.</source>
         <translation>SteamVR บน %1 เริ่มทำงานไม่ทันเวลา ลองใหม่อีกครั้ง</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1255"/>
+        <location filename="../streaming/session.cpp" line="1259"/>
         <source>%1 could not start VR (error %2).</source>
         <translation>%1 ไม่สามารถเริ่ม VR ได้ (ข้อผิดพลาด %2)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1280"/>
+        <location filename="../streaming/session.cpp" line="1284"/>
         <source>%1 doesn&apos;t offer VR streaming. It needs VipleStream Server 2.0 or later with PCVR enabled.</source>
         <translation>%1 ไม่รองรับการสตรีม VR ต้องใช้ VipleStream Server 2.0 ขึ้นไปที่เปิดใช้ PCVR</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1290"/>
+        <location filename="../streaming/session.cpp" line="1294"/>
         <source>%1 is only reachable through the relay. VR streaming needs a direct connection.</source>
         <translation>เข้าถึง %1 ได้ผ่านรีเลย์เท่านั้น การสตรีม VR ต้องใช้การเชื่อมต่อโดยตรง</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1298"/>
+        <location filename="../streaming/session.cpp" line="1302"/>
         <source>The video codec setting forces AV1, but VR streaming needs HEVC or H.264. Change the video codec in Settings.</source>
         <translation>การตั้งค่าวิดีโอโคเดคบังคับใช้ AV1 แต่การสตรีม VR ต้องใช้ HEVC หรือ H.264 เปลี่ยนวิดีโอโคเดคในการตั้งค่า</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1986"/>
+        <location filename="../streaming/session.cpp" line="1990"/>
         <source>Failed to initialize video subsystem: %1</source>
         <translation>เริ่มต้นระบบย่อยวิดีโอไม่สำเร็จ: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2107"/>
+        <location filename="../streaming/session.cpp" line="2111"/>
         <source>Failed to create window for hardware decode test: %1</source>
         <translation>สร้างหน้าต่างสำหรับทดสอบการถอดรหัสด้วยฮาร์ดแวร์ไม่สำเร็จ: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2246"/>
+        <location filename="../streaming/session.cpp" line="2250"/>
         <source>Invalid stream frame rate (%1 FPS).</source>
         <translation>อัตราเฟรมของสตรีมไม่ถูกต้อง (%1 FPS)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2632"/>
+        <location filename="../streaming/session.cpp" line="2636"/>
         <source>This device has no 8-bit HEVC or H.264 video decoder for VR streaming.</source>
         <translation>อุปกรณ์นี้ไม่มีตัวถอดรหัสวิดีโอ HEVC หรือ H.264 แบบ 8 บิตสำหรับการสตรีม VR</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2663"/>
+        <location filename="../streaming/session.cpp" line="2667"/>
         <source>Failed to initialize video decoder.</source>
         <translation>เริ่มต้นตัวถอดรหัสวิดีโอไม่สำเร็จ</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2344"/>
+        <location filename="../streaming/session.cpp" line="2348"/>
         <source>Failed to generate input encryption key.</source>
         <translation>สร้างคีย์เข้ารหัสอินพุตไม่สำเร็จ</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2721"/>
+        <location filename="../streaming/session.cpp" line="2725"/>
         <source>Your host software or GPU doesn&apos;t support encoding PyroWave.</source>
         <translation>ซอฟต์แวร์หรือการ์ดจอของเครื่องปลายทางไม่รองรับการเข้ารหัสแบบ PyroWave</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2732"/>
+        <location filename="../streaming/session.cpp" line="2736"/>
         <source>Your client GPU doesn&apos;t support PyroWave Vulkan 1.3 decoding. Falling back to HEVC/H.264.</source>
         <translation>GPU ของไคลเอนต์ไม่รองรับการถอดรหัส PyroWave ด้วย Vulkan 1.3 จะใช้ HEVC/H.264 แทน</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2746"/>
+        <location filename="../streaming/session.cpp" line="2750"/>
         <source>PyroWave needs a much higher bitrate than other codecs and is meant for a wired LAN. At %1 Mbps the picture will be blurry: raise the bitrate to at least %2 Mbps, or set the video codec to Automatic.</source>
         <translation>PyroWave ต้องการบิตเรตที่สูงกว่าตัวแปลงสัญญาณอื่น ๆ มาก และมีไว้สำหรับ LAN แบบมีสาย. ที่ %1 Mbps ภาพจะเบลอ: เพิ่มบิตเรตเป็นอย่างน้อย %2 Mbps หรือตั้งตัวแปลงสัญญาณวิดีโอเป็นอัตโนมัติ</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2833"/>
+        <location filename="../streaming/session.cpp" line="2837"/>
         <source>Your host PC and client PC don&apos;t support the same video codecs. This may cause poor streaming performance.</source>
         <translation>เครื่องปลายทางและเครื่องนี้ไม่รองรับวิดีโดโอโคเดคเดียวกัน ซึ่งอาจทำให้ประสิทธิภาพการสตรีมไม่ดี</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2836"/>
+        <location filename="../streaming/session.cpp" line="2840"/>
         <source>Your client GPU doesn&apos;t support H.264 decoding. This may cause poor streaming performance.</source>
         <translation>การ์ดจอขอเครื่องนี้ไม่รองรับการถอดรหัวแบบ H.264 ซึ่งกาจทำให้ประสิทธิภาพการสตรีมไม่ดี</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2866"/>
+        <location filename="../streaming/session.cpp" line="2870"/>
         <source>This PC&apos;s GPU doesn&apos;t support PyroWave Main10 decoding for HDR streaming.</source>
         <translation>การ์ดจอของคุณไม่รองรับการถอดรหัสแบบ PyroWave Main10 สำหรับการสตรีมภาพแบบ HDR</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2884"/>
-        <location filename="../streaming/session.cpp" line="2902"/>
+        <location filename="../streaming/session.cpp" line="2888"/>
+        <location filename="../streaming/session.cpp" line="2906"/>
         <source>Using software decoding due to your selection to force HDR without GPU support. This may cause poor streaming performance.</source>
         <translation>กำลังถอดรหัสโดยซอฟต์แวร์เนื่องจากคุณบังคับให้ใช้ HDR โดยที่การ์ดจอไม่รองรับ ซึ่งอาจทำให้ประสิทธิภาพการสตรีมไม่ดี</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2896"/>
+        <location filename="../streaming/session.cpp" line="2900"/>
         <source>This PC&apos;s GPU doesn&apos;t support HEVC Main10 decoding for HDR streaming.</source>
         <translation>คอมพิวเตอร์นี้ไม่รองรับการถอดรหัส HEVC Main10 สำหรับการสตรีม HDR</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2918"/>
+        <location filename="../streaming/session.cpp" line="2922"/>
         <source>Your host PC doesn&apos;t support YUV 4:4:4 streaming.</source>
         <translation>เครื่องปลายทางไม่รองรับการสตรีมแบบ YUV 4:4:4</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2926"/>
+        <location filename="../streaming/session.cpp" line="2930"/>
         <source>Your host PC doesn&apos;t support YUV 4:4:4 streaming for selected video codec.</source>
         <translation>เครื่องปลายทางไม่รองรับการสตรีมแบบ YUV 4:4:4 สำหรับวิดีโอโคเดคที่เลือก</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2941"/>
+        <location filename="../streaming/session.cpp" line="2945"/>
         <source>Using software decoding due to your selection to force YUV 4:4:4 without GPU support. This may cause poor streaming performance.</source>
         <translation>กำลังถอดรหัสโดยซอฟต์แวร์เนื่องจากคุณบังคับให้ใช้ YUV 4:4:4 โดยที่การ์ดจอไม่รองรับ ซึ่งอาจทำให้ประสิทธิภาพการสตรีมไม่ดี</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2947"/>
+        <location filename="../streaming/session.cpp" line="2951"/>
         <source>This PC&apos;s GPU doesn&apos;t support YUV 4:4:4 decoding for selected video codec.</source>
         <translation>การ์ดจอของคุณไม่รองรับการถอดรหัสแบบ YUV 4:4:4 สำหรับวิดีโอโคเดคที่เลือก</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2956"/>
+        <location filename="../streaming/session.cpp" line="2960"/>
         <source>GeForce Experience 3.0 or higher is required for 4K streaming.</source>
         <translation>ต้องใช้ GeForce Experience 3.0 หรือใหม่กว่าสำหรับการสตรีมแบบ 4K</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2974"/>
+        <location filename="../streaming/session.cpp" line="2978"/>
         <source>Your selected surround sound setting is not supported by the current audio device.</source>
         <translation>อุปกรณ์เสียงปัจจุบัน ไม่รองรับการตั้งค่าเสียงรอบทิศทางที่คุณเลือก</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2980"/>
+        <location filename="../streaming/session.cpp" line="2984"/>
         <source>Failed to open audio device. Audio will be unavailable during this session.</source>
         <translation>ไม่สามารถเปิดอุปกรณ์เสียงได้ จะไม่สามารถใช้งานเสียงได้ในเซสชันนี้</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2989"/>
+        <location filename="../streaming/session.cpp" line="2993"/>
         <source>A HID device is not responding (%1). Gamepad input and Steam Controller passthrough are disabled for this session. Unplug and replug the device, then start the stream again.</source>
         <translation>อุปกรณ์ HID ไม่ตอบสนอง (%1) อินพุตของ Gamepad และการส่งผ่าน Steam Controller ถูกปิดสำหรับเซสชันนี้ ถอดแล้วเสียบอุปกรณ์ใหม่ จากนั้นเริ่มสตรีมอีกครั้ง</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2993"/>
+        <location filename="../streaming/session.cpp" line="2997"/>
         <source>An attached gamepad has no mapping and won&apos;t be usable. Visit the Moonlight help to resolve this.</source>
         <translation>Gamepad ที่กำลังต่ออยู่ไม่มีแมปปิ่งจึงไม่สามารถใช้งานได้ ลองเข้าเว็ป Moonlight เพื่อหาวิธีแก้ปัญหานี้</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3011"/>
+        <location filename="../streaming/session.cpp" line="3015"/>
         <source>Your host PC&apos;s GPU doesn&apos;t support streaming video resolutions over 4K.</source>
         <translation>การ์ดจอของเครื่องปลายทางไม่รองรับการสตรีมความคมชัดเกิน 4K</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3029"/>
+        <location filename="../streaming/session.cpp" line="3033"/>
         <source>Your selection to force hardware decoding cannot be satisfied due to missing hardware decoding support on this PC&apos;s GPU.</source>
         <translation>ไม่สามารถบรรลุการบังคับให้ใช้ฮาร์ดแวร์ในการถอดรหัสของคุณ เนื่องจากคอมเครื่องนี้ไม่มีการ์ดจอที่รองรับการถอดรหัสโดยฮาร์ดแวร์</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3032"/>
+        <location filename="../streaming/session.cpp" line="3036"/>
         <source>Your codec selection and force hardware decoding setting are not compatible. This PC&apos;s GPU lacks support for decoding your chosen codec.</source>
         <translation>โคเดคที่เลือกและการถอดรหัสโดยฮาร์ดแวร์ไม่สามารถเข้ากันได้ การ์ดจอของคอมเครื่องนี้ไม่รองรับการถอดรหัสโคเดคที่คุณเลือก</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4207"/>
+        <location filename="../streaming/session.cpp" line="4223"/>
         <source>The XR runtime %1 after the VR session started, so the stream was ended.</source>
         <translation>XR runtime %1 หลังจากเซสชัน VR เริ่มขึ้น จึงจบสตรีมแล้ว</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4208"/>
+        <location filename="../streaming/session.cpp" line="4224"/>
         <source>exited</source>
         <translation>ปิดตัวลง</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4208"/>
+        <location filename="../streaming/session.cpp" line="4224"/>
         <source>stopped responding or was lost</source>
         <translation>หยุดตอบสนองหรือขาดการเชื่อมต่อ</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4367"/>
+        <location filename="../streaming/session.cpp" line="4415"/>
+        <source>Screen size: %1% (largest)</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="4416"/>
+        <source>Screen size: %1% (smallest)</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="4417"/>
+        <source>Screen size: %1%</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="4630"/>
         <source>Could not start VR on this headset (%1). Make sure SteamVR is running, then try again.</source>
         <translation>ไม่สามารถเริ่ม VR บนเฮดเซ็ตนี้ได้ (%1) ตรวจสอบให้แน่ใจว่า SteamVR กำลังทำงานอยู่ แล้วลองใหม่</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4376"/>
+        <location filename="../streaming/session.cpp" line="4639"/>
         <source>The headset&apos;s VR runtime did not respond in time. Make sure SteamVR is running, then try again.</source>
         <translation>VR runtime ของเฮดเซ็ตไม่ตอบสนองทันเวลา ตรวจสอบให้แน่ใจว่า SteamVR กำลังทำงานอยู่ แล้วลองใหม่</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4616"/>
+        <location filename="../streaming/session.cpp" line="4879"/>
         <source>Failed to launch via relay proxy</source>
         <translation>ไม่สามารถเปิดผ่านพร็อกซีรีเลย์ได้</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4834"/>
+        <location filename="../streaming/session.cpp" line="5097"/>
         <source>%1 did not start a VR session. Make sure PCVR is enabled on the host, then try again.</source>
         <translation>%1 ไม่ได้เริ่มเซสชัน VR ตรวจสอบให้แน่ใจว่าเปิดใช้ PCVR บนโฮสต์แล้ว แล้วลองใหม่</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4846"/>
-        <location filename="../streaming/session.cpp" line="4853"/>
+        <location filename="../streaming/session.cpp" line="5109"/>
+        <location filename="../streaming/session.cpp" line="5116"/>
         <source>Connection to host failed</source>
         <translation>เชื่อมต่อกับโฮสต์ล้มเหลว</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="6499"/>
+        <location filename="../streaming/session.cpp" line="6773"/>
         <source>Steering wheel: off (left stick steers)</source>
         <translation>พวงมาลัย: ปิด (อนาล็อกซ้ายใช้เลี้ยว)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="6500"/>
+        <location filename="../streaming/session.cpp" line="6774"/>
         <source>Steering wheel: on - turn both controllers like a wheel</source>
         <translation>พวงมาลัย: เปิด - หมุนคอนโทรลเลอร์ทั้งสองข้างเหมือนพวงมาลัย</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="6501"/>
+        <location filename="../streaming/session.cpp" line="6775"/>
         <source>Steering wheel: on (works in Xbox controller mode)</source>
         <translation>พวงมาลัย: เปิด (ทำงานใน โหมดคอนโทรลเลอร์ Xbox)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="6521"/>
+        <location filename="../streaming/session.cpp" line="6795"/>
         <source>Xbox controller mode: on (hold both menu buttons to switch back)</source>
         <translation>โหมดคอนโทรลเลอร์ Xbox: เปิด (กดปุ่มเมนูทั้งสองข้างค้างไว้เพื่อสลับกลับ)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="6522"/>
+        <location filename="../streaming/session.cpp" line="6796"/>
         <source>Xbox controller mode: off (laser pointer)</source>
         <translation>โหมดคอนโทรลเลอร์ Xbox: ปิด (ตัวชี้เลเซอร์)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="6773"/>
+        <location filename="../streaming/session.cpp" line="7047"/>
         <source>Unable to initialize video decoder. Please check your streaming settings and try again.</source>
         <translation>ไม่สามารถเริ่มการถอดรหัสวิดีโอ โปรดตรวจสอบการตั้งค่าการสตรีมแล้วลองใหม่</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="6672"/>
-        <location filename="../streaming/session.cpp" line="6768"/>
+        <location filename="../streaming/session.cpp" line="6946"/>
+        <location filename="../streaming/session.cpp" line="7042"/>
         <source>The hardware video decoder could not allocate memory. Restart this device and try again.</source>
         <translation>ตัวถอดรหัสวิดีโอแบบฮาร์ดแวร์ไม่สามารถจัดสรรหน่วยความจำได้ โปรดรีสตาร์ทอุปกรณ์นี้แล้วลองอีกครั้ง</translation>
     </message>
     <message>
-        <location filename="../streaming/xr/xrcontext.cpp" line="2048"/>
+        <location filename="../streaming/xr/xrcontext.cpp" line="2081"/>
         <source>Waiting for video from the host</source>
         <translation>กำลังรอวิดีโอจากโฮสต์</translation>
     </message>
@@ -1714,107 +1819,107 @@ If it stalls longer, check the host — Steam Guard 2FA may be prompting.</sourc
 <context>
     <name>SettingsView</name>
     <message>
-        <location filename="../gui/SettingsView.qml" line="16"/>
+        <location filename="../gui/SettingsView.qml" line="17"/>
         <source>Settings</source>
         <translation>การตั้งค่า</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="769"/>
+        <location filename="../gui/SettingsView.qml" line="844"/>
         <source>Resolution and FPS</source>
         <translation>ความละเอียดและ FPS</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="777"/>
+        <location filename="../gui/SettingsView.qml" line="852"/>
         <source>Setting values too high for your PC or network connection may cause lag, stuttering, or errors.</source>
         <translation>ค่า การตั้งค่าสูงเกินไปสำหรับคอมพิวเตอร์ของคุณหรือการเชื่อต่อเครือข่าย อาจจะทำให้ล่าช้ากระตุกหรือข้อผิดพลาด</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="759"/>
+        <location filename="../gui/SettingsView.qml" line="834"/>
         <source>Basic Settings</source>
         <translation>การตั้งค่าพื้นฐาน</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="970"/>
+        <location filename="../gui/SettingsView.qml" line="1045"/>
         <source>Auto (best for this display)</source>
         <translation>อัตโนมัติ (ดีที่สุดสำหรับจอนี้)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="976"/>
+        <location filename="../gui/SettingsView.qml" line="1051"/>
         <source>720p</source>
         <translation>720p</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="982"/>
+        <location filename="../gui/SettingsView.qml" line="1057"/>
         <source>1080p</source>
         <translation>1080p</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="988"/>
+        <location filename="../gui/SettingsView.qml" line="1063"/>
         <source>1440p</source>
         <translation>1440p</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="994"/>
+        <location filename="../gui/SettingsView.qml" line="1069"/>
         <source>4K</source>
         <translation>4K</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1111"/>
+        <location filename="../gui/SettingsView.qml" line="1186"/>
         <source>Custom resolutions are not officially supported by GeForce Experience, so it will not set your host display resolution. You will need to set it manually while in game.</source>
         <translation>ความคมชัดแบบปรับเองนี้ไม่ถูกรองรับอย่างเป็นทางการโดย GeForce Experience จึงจะไม่ตั้งความคมชัดที่ระบุดังกล่าวในเครื่องปลายทาง คุณจะต้องตั้งความคมชัดนี้ด้วยตัวเองเองขณะอยู่ในเกม</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1112"/>
+        <location filename="../gui/SettingsView.qml" line="1187"/>
         <source>Resolutions that are not supported by your client or host PC may cause streaming errors.</source>
         <translation>ความคมชัดที่ไม่รองรับโดยเครื่องปลายทางและเครื่องนีิอาจส่งผลให้ไม่สามารถสตรีมได้</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1118"/>
+        <location filename="../gui/SettingsView.qml" line="1193"/>
         <source>Enter a custom resolution:</source>
         <translation>โปรดใส่ความคมชัดที่ต้องการ:</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1381"/>
+        <location filename="../gui/SettingsView.qml" line="1456"/>
         <source>%1 FPS</source>
         <translation>%1 FPS</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1506"/>
+        <location filename="../gui/SettingsView.qml" line="1581"/>
         <source>Auto (this display)</source>
         <translation>อัตโนมัติ (จอนี้)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1642"/>
+        <location filename="../gui/SettingsView.qml" line="1717"/>
         <source>Frame interpolation (FRUC)</source>
         <translation>การแทรกเฟรม (FRUC)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1682"/>
+        <location filename="../gui/SettingsView.qml" line="1757"/>
         <source>Inserts an interpolated frame between each real frame, doubling the effective output frame rate. The actual server frame rate is halved (e.g. 120 FPS setting → request 60 FPS → output 120 FPS).</source>
         <translation>แทรกเฟรมที่สร้างขึ้นระหว่างเฟรมจริงแต่ละเฟรม ทำให้อัตราเฟรมที่แสดงผลเพิ่มเป็นสองเท่า อัตราเฟรมจริงจากเซิร์ฟเวอร์จะลดลงครึ่งหนึ่ง (เช่น ตั้งไว้ 120 FPS → ขอ 60 FPS → แสดงผล 120 FPS)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1792"/>
+        <location filename="../gui/SettingsView.qml" line="1867"/>
         <source>Generic Compute (recommended — lowest latency, any GPU)</source>
         <translation>Generic Compute (แนะนำ — หน่วงต่ำที่สุด ใช้ได้กับ GPU ทุกรุ่น)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1793"/>
+        <location filename="../gui/SettingsView.qml" line="1868"/>
         <source>NVIDIA Optical Flow (HW flow + warp; NVIDIA RTX 20+)</source>
         <translation>NVIDIA Optical Flow (HW flow + warp; NVIDIA RTX 20+)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1794"/>
+        <location filename="../gui/SettingsView.qml" line="1869"/>
         <source>DirectML — RIFE ML model (needs strong GPU; Tensor Core RTX 30/40+)</source>
         <translation>DirectML — โมเดล ML RIFE (ต้องใช้ GPU แรง; Tensor Core RTX 30/40+)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1795"/>
+        <location filename="../gui/SettingsView.qml" line="1870"/>
         <source>NCNN-Vulkan RIFE (experimental; cross-vendor: NV/AMD/Intel)</source>
         <translation>NCNN-Vulkan RIFE (ทดลอง; ข้ามค่าย: NV/AMD/Intel)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1807"/>
+        <location filename="../gui/SettingsView.qml" line="1882"/>
         <source>Generic Compute: D3D11/GLES motion-estimation + warp shader. ~1-2ms latency, scales to 240 fps, works on every D3D11 GPU including iGPU. The default and best fit for most users.
 
 NVIDIA Optical Flow: dedicated NVOFA hardware on Turing+ (RTX 20/30/40 series). ~5ms on consumer cards, ~13ms on workstation Ampere (A1000-class). HW-accelerated optical flow gives slightly different artefact profile from Generic on disocclusion edges.
@@ -1827,503 +1932,534 @@ NVIDIA Optical Flow: ฮาร์ดแวร์ NVOFA เฉพาะบน Tur
 DirectML: รันโมเดล ONNX RIFE 4.25 lite ที่มาพร้อมกันบน D3D12 DirectML EP — การแทรกเฟรมด้วย ML แบบชดเชยการเคลื่อนไหว *ของจริง* คุณภาพภาพดีที่สุดกับเนื้อหาที่เคลื่อนไหวมาก ค่าโอเวอร์เฮด kernel-launch ต่อ op (พื้นฐานประมาณ 25 ms ไม่ว่าความละเอียดเท่าใด) ทำให้ต้องใช้ GPU ระดับ Tensor-Core (RTX 30/40 ระดับกลางขึ้นไป) จึงจะทันแบบเรียลไทม์ที่ 720p+ บน GPU ที่อ่อนกว่า ไคลเอนต์จะลดความละเอียดการอนุมานลงอัตโนมัติ (1080p → 720p → 540p → 480p → 360p) และกลับไปใช้ Generic หากแม้แต่ 360p ก็ยังไม่ทันงบเวลาต่อเฟรม</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1877"/>
+        <location filename="../gui/SettingsView.qml" line="1952"/>
         <source>  T5 = NVOF + TRIPLE + chain_lv3 + RIFE 256 (QUALITY GPU)</source>
         <translation>  T5 = NVOF + TRIPLE + chain_lv3 + RIFE 256 (QUALITY GPU)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1878"/>
+        <location filename="../gui/SettingsView.qml" line="1953"/>
         <source>  T4 = NVOF + chain_lv3 + RIFE 128 (BALANCED GPU)</source>
         <translation>  T4 = NVOF + chain_lv3 + RIFE 128 (BALANCED GPU)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1881"/>
+        <location filename="../gui/SettingsView.qml" line="1956"/>
         <source>  T1 = chain_lv1 (PERFORMANCE GPU)</source>
         <translation>  T1 = chain_lv1 (PERFORMANCE GPU)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2002"/>
+        <location filename="../gui/SettingsView.qml" line="2077"/>
         <source>Video bitrate:</source>
         <translation>วิดีโอ bitrate:</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2010"/>
+        <location filename="../gui/SettingsView.qml" line="2085"/>
         <source>Lower the bitrate on slower connections. Raise the bitrate to increase image quality.</source>
         <translation>ลด bitrate หากเน็ตช้า เพิ่ม bitrate หากต้องการภาพที่สวยขึ้น</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2032"/>
+        <location filename="../gui/SettingsView.qml" line="2107"/>
         <source>Video bitrate: %1 Mbps</source>
         <translation>วิดีโอ bitrate: %1 Mbps</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2079"/>
+        <location filename="../gui/SettingsView.qml" line="2154"/>
         <source>Display mode</source>
         <translation>โหมดภาพ</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2090"/>
-        <location filename="../gui/SettingsView.qml" line="2659"/>
+        <location filename="../gui/SettingsView.qml" line="2165"/>
+        <location filename="../gui/SettingsView.qml" line="2734"/>
         <source>Fullscreen</source>
         <translation>โหมดเต็มจอ</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2159"/>
+        <location filename="../gui/SettingsView.qml" line="2234"/>
         <source>Fullscreen generally provides the best performance, but borderless windowed may work better with features like macOS Spaces, Alt+Tab, screenshot tools, on-screen overlays, etc.</source>
         <translation>ปกติแล้วโหมดเต็มจอจะให้ประสิทธิภาพดีที่สุด แต่ borderless windowed อาจจะดีกว่ากับฟีดเจอร์บางอย่างเช่น macOS Spaces หรือ Alt+Tab หรือการอัดสกรีนชอท หรืิอโอเวอร์เลย์บนจอ ฯลฯ</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2095"/>
+        <location filename="../gui/SettingsView.qml" line="2170"/>
         <source>Borderless windowed</source>
         <translation>Borderless windowed</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="850"/>
+        <location filename="../gui/SettingsView.qml" line="925"/>
         <source>Native</source>
         <translation>ค่าดั้งเดิม</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="851"/>
+        <location filename="../gui/SettingsView.qml" line="926"/>
         <source>Native (Excluding Notch)</source>
         <translation>ค่าดั้งเดิม (ไม่รวมรอยบาก)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2048"/>
+        <location filename="../gui/SettingsView.qml" line="2123"/>
         <source>Use Default (%1 Mbps)</source>
         <translation>ใช้ค่าเริ่มต้น (%1 Mbps)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2100"/>
-        <location filename="../gui/SettingsView.qml" line="2651"/>
+        <location filename="../gui/SettingsView.qml" line="2175"/>
+        <location filename="../gui/SettingsView.qml" line="2726"/>
         <source>Windowed</source>
         <translation>หน้าต่าง</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2109"/>
+        <location filename="../gui/SettingsView.qml" line="2184"/>
         <source>(Recommended)</source>
         <translation>(แนะนำ)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2166"/>
+        <location filename="../gui/SettingsView.qml" line="2241"/>
         <source>V-Sync</source>
         <translation>V-Sync</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2176"/>
+        <location filename="../gui/SettingsView.qml" line="2251"/>
         <source>Disabling V-Sync allows sub-frame rendering latency, but it can display visible tearing</source>
         <translation>ปิด V-Sync จะเพิ่มความเร็วการเรนเดอร์ แต่อาจทำให้เห็นการฉีกขาดของภาพได้ชัดเจนขึ้น</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2183"/>
+        <location filename="../gui/SettingsView.qml" line="2258"/>
         <source>Frame pacing</source>
         <translation>ความเร็วการเปลี่ยนเฟรม</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2206"/>
+        <location filename="../gui/SettingsView.qml" line="2281"/>
         <source>Audio Settings</source>
         <translation>การตั้งค่าเสียง</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2241"/>
+        <location filename="../gui/SettingsView.qml" line="2316"/>
         <source>Stereo</source>
         <translation>สเตอริโอ</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2245"/>
+        <location filename="../gui/SettingsView.qml" line="2320"/>
         <source>5.1 surround sound</source>
         <translation>เสียงรอบทิศทาง 5.1</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2249"/>
+        <location filename="../gui/SettingsView.qml" line="2324"/>
         <source>7.1 surround sound</source>
         <translation>เสียงรอบทิศทาง 7.1</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2263"/>
+        <location filename="../gui/SettingsView.qml" line="2338"/>
         <source>Mute host PC speakers while streaming</source>
         <translation>ปิดเสียงลำโพงของคอมพิวเตอร์โฮสต์ขณะสตรีม</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2273"/>
+        <location filename="../gui/SettingsView.qml" line="2348"/>
         <source>You must restart any game currently in progress for this setting to take effect</source>
         <translation>คุณต้องรีสตาร์ทเกมที่กำลังเล่นอยู่เพื่อให้การตั้งค่านี้มีผล</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2395"/>
+        <location filename="../gui/SettingsView.qml" line="2470"/>
         <source>UI Settings</source>
         <translation>การตั้งค่าหน้าตา</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2440"/>
+        <location filename="../gui/SettingsView.qml" line="2515"/>
         <source>Language</source>
         <translation>ภาษา</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2466"/>
+        <location filename="../gui/SettingsView.qml" line="813"/>
+        <location filename="../gui/SettingsView.qml" line="2541"/>
         <source>Automatic</source>
         <translation>อัตโนมัติ</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2618"/>
+        <location filename="../gui/SettingsView.qml" line="2693"/>
         <source>GUI display mode</source>
         <translation>โหมดการแสดงผลของหน้าต่างโปรแกรม</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2655"/>
+        <location filename="../gui/SettingsView.qml" line="2730"/>
         <source>Maximized</source>
         <translation>ขยายเต็มหน้าต่าง</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2683"/>
+        <location filename="../gui/SettingsView.qml" line="2758"/>
         <source>Show configuration warnings</source>
         <translation>แสดงคำเตือนการตั้งค่า</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2764"/>
+        <location filename="../gui/SettingsView.qml" line="2839"/>
         <source>Input Settings</source>
         <translation>การตั้งค่าอินพุต</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2785"/>
+        <location filename="../gui/SettingsView.qml" line="2860"/>
         <source>This enables seamless mouse control without capturing the client&apos;s mouse cursor. It is ideal for remote desktop usage but will not work in most games.</source>
         <translation>เปิดการควบคุมเมาส์แบบไร้รอยต่อโดยไม่จับเคอร์เซอร์เมาส์ของเครื่องนี้ เหมาะสำหรับ Remote Desktop แต่จะใช้ไม่ได้กับเกมส่วนใหญ่</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2787"/>
+        <location filename="../gui/SettingsView.qml" line="2862"/>
         <source>NOTE: Due to a bug in GeForce Experience, this option may not work properly if your host PC has multiple monitors.</source>
         <translation>หมายเหตุ: เนื่องจากบั๊กใน GeForce Experience ตัวเลือกนี้อาจทำงานไม่ถูกต้องหากคอมพิวเตอร์โฮสต์มีหลายจอ</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3111"/>
+        <location filename="../gui/SettingsView.qml" line="3186"/>
         <source>Enable HDR (Experimental)</source>
         <translation>เปิดใช้ HDR (ทดลอง)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3129"/>
+        <location filename="../gui/SettingsView.qml" line="3204"/>
         <source>The stream will be HDR-capable, but some games may require an HDR monitor on your host PC to enable HDR mode.</source>
         <translation>สตรีมจะรองรับ HDR แต่บางเกมอาจต้องมีจอ HDR บนคอมพิวเตอร์โฮสต์จึงจะเปิดโหมด HDR ได้</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3131"/>
+        <location filename="../gui/SettingsView.qml" line="3206"/>
         <source>HDR streaming is not supported on this PC.</source>
         <translation>คอมพิวเตอร์นี้ไม่รองรับการสตรีม HDR</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3183"/>
+        <location filename="../gui/SettingsView.qml" line="3258"/>
         <source>This unlocks extremely high video bitrates for use with VipleStream-Server hosts. It should only be used when streaming over an Ethernet LAN connection.</source>
         <translation>ปลดล็อก bitrate วิดีโอที่สูงมากสำหรับโฮสต์ VipleStream-Server ควรใช้เฉพาะเมื่อสตรีมผ่านการเชื่อมต่อ LAN แบบสาย Ethernet เท่านั้น</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3221"/>
+        <location filename="../gui/SettingsView.qml" line="3296"/>
         <source>Show performance stats while streaming</source>
         <translation>แสดงสถิติประสิทธิภาพขณะสตรีม</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3231"/>
+        <location filename="../gui/SettingsView.qml" line="3306"/>
         <source>Display real-time stream performance information while streaming.</source>
         <translation>แสดงข้อมูลประสิทธิภาพของสตรีมแบบเรียลไทม์ขณะสตรีม</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3232"/>
+        <location filename="../gui/SettingsView.qml" line="3307"/>
         <source>You can toggle it at any time while streaming using Ctrl+Alt+Shift+S or Select+L1+R1+X.</source>
         <translation>คุณสามารถเปิด/ปิดได้ทุกเมื่อขณะสตรีมด้วย Ctrl+Alt+Shift+S หรือ Select+L1+R1+X</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3233"/>
+        <location filename="../gui/SettingsView.qml" line="3308"/>
         <source>The performance overlay is not supported on Steam Link or Raspberry Pi.</source>
         <translation>โอเวอร์เลย์ประสิทธิภาพไม่รองรับบน Steam Link หรือ Raspberry Pi</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2870"/>
+        <location filename="../gui/SettingsView.qml" line="2945"/>
         <source>Use touchscreen as a virtual trackpad</source>
         <translation>ใช้หน้าจอสัมผัสเป็นแทร็กแพดเสมือน</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2887"/>
+        <location filename="../gui/SettingsView.qml" line="2962"/>
         <source>Swap left and right mouse buttons</source>
         <translation>สลับปุ่มเมาส์ซ้ายและขวา</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2899"/>
+        <location filename="../gui/SettingsView.qml" line="2974"/>
         <source>Reverse mouse scrolling direction</source>
         <translation>กลับทิศทางการเลื่อนเมาส์</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2913"/>
+        <location filename="../gui/SettingsView.qml" line="2988"/>
         <source>Gamepad Settings</source>
         <translation>การตั้งค่า Gamepad</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2923"/>
+        <location filename="../gui/SettingsView.qml" line="2998"/>
         <source>Swap A/B and X/Y gamepad buttons</source>
         <translation>สลับปุ่ม A/B และ X/Y ของ Gamepad</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2933"/>
+        <location filename="../gui/SettingsView.qml" line="3008"/>
         <source>This switches gamepads into a Nintendo-style button layout</source>
         <translation>เปลี่ยน Gamepad เป็นการจัดวางปุ่มแบบ Nintendo</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2939"/>
+        <location filename="../gui/SettingsView.qml" line="3014"/>
         <source>Force gamepad #1 always connected</source>
         <translation>บังคับให้ Gamepad #1 เชื่อมต่ออยู่เสมอ</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2949"/>
+        <location filename="../gui/SettingsView.qml" line="3024"/>
         <source>Forces a single gamepad to always stay connected to the host, even if no gamepads are actually connected to this PC.</source>
         <translation>บังคับให้มี Gamepad หนึ่งตัวเชื่อมต่อกับโฮสต์อยู่เสมอ แม้ว่าจะไม่มี Gamepad เชื่อมต่อกับคอมพิวเตอร์นี้จริง</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2786"/>
+        <location filename="../gui/SettingsView.qml" line="2861"/>
         <source>You can toggle this while streaming using Ctrl+Alt+Shift+M.</source>
         <translation>คุณสามารถเปิด/ปิดได้ขณะสตรีมด้วย Ctrl+Alt+Shift+M</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2957"/>
+        <location filename="../gui/SettingsView.qml" line="3032"/>
         <source>Enable mouse control with gamepads by holding the &apos;Start&apos; button</source>
         <translation>เปิดการควบคุมเมาส์ด้วย Gamepad โดยกดปุ่ม &apos;Start&apos; ค้างไว้</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2299"/>
+        <location filename="../gui/SettingsView.qml" line="2374"/>
         <source>Host Settings</source>
         <translation>การตั้งค่าโฮสต์</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3051"/>
+        <location filename="../gui/SettingsView.qml" line="3126"/>
         <source>Advanced Settings</source>
         <translation>การตั้งค่าขั้นสูง</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2216"/>
+        <location filename="../gui/SettingsView.qml" line="2291"/>
         <source>Audio configuration</source>
         <translation>การกำหนดค่าเสียง</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2672"/>
+        <location filename="../gui/SettingsView.qml" line="2747"/>
         <source>Show connection quality warnings</source>
         <translation>แสดงคำเตือนคุณภาพการเชื่อมต่อ</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2695"/>
+        <location filename="../gui/SettingsView.qml" line="2770"/>
         <source>Discord Rich Presence integration</source>
         <translation>การเชื่อมต่อ Discord Rich Presence</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2950"/>
+        <location filename="../gui/SettingsView.qml" line="3025"/>
         <source>Only enable this option when streaming a game that doesn&apos;t support gamepads being connected after startup.</source>
         <translation>เปิดตัวเลือกนี้เฉพาะเมื่อสตรีมเกมที่ไม่รองรับการเชื่อมต่อ Gamepad หลังจากเกมเริ่มแล้ว</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2775"/>
+        <location filename="../gui/SettingsView.qml" line="2850"/>
         <source>Optimize mouse for remote desktop instead of games</source>
         <translation>ปรับเมาส์ให้เหมาะกับ Remote Desktop แทนการเล่นเกม</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1275"/>
-        <location filename="../gui/SettingsView.qml" line="1466"/>
+        <location filename="../gui/SettingsView.qml" line="1350"/>
+        <location filename="../gui/SettingsView.qml" line="1541"/>
         <source>Custom (%1 FPS)</source>
         <translation>กำหนดเอง (%1 FPS)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1290"/>
+        <location filename="../gui/SettingsView.qml" line="1365"/>
         <source>Enter a custom frame rate:</source>
         <translation>ใส่อัตราเฟรมที่ต้องการ:</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="892"/>
-        <location filename="../gui/SettingsView.qml" line="939"/>
-        <location filename="../gui/SettingsView.qml" line="948"/>
-        <location filename="../gui/SettingsView.qml" line="1404"/>
+        <location filename="../gui/SettingsView.qml" line="967"/>
+        <location filename="../gui/SettingsView.qml" line="1014"/>
+        <location filename="../gui/SettingsView.qml" line="1023"/>
+        <location filename="../gui/SettingsView.qml" line="1479"/>
         <source>Custom</source>
         <translation>กำหนดเอง</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1511"/>
+        <location filename="../gui/SettingsView.qml" line="1586"/>
         <source>30 FPS</source>
         <translation>30 FPS</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1516"/>
+        <location filename="../gui/SettingsView.qml" line="1591"/>
         <source>60 FPS</source>
         <translation>60 FPS</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2736"/>
+        <location filename="../gui/SettingsView.qml" line="2811"/>
         <source>Keep the display awake while streaming</source>
         <translation>ไม่ให้หน้าจอดับขณะสตรีม</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2746"/>
+        <location filename="../gui/SettingsView.qml" line="2821"/>
         <source>Prevents the screensaver from starting or the display from going to sleep while streaming.</source>
         <translation>ป้องกันไม่ให้สกรีนเซฟเวอร์ทำงานหรือหน้าจอเข้าสู่โหมดพักขณะสตรีม</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2797"/>
+        <location filename="../gui/SettingsView.qml" line="2872"/>
         <source>Capture system keyboard shortcuts</source>
         <translation>ดักจับคีย์ลัดของระบบ</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2805"/>
+        <location filename="../gui/SettingsView.qml" line="2880"/>
         <source>This enables the capture of system-wide keyboard shortcuts like Alt+Tab that would normally be handled by the client OS while streaming.</source>
         <translation>เปิดการดักจับคีย์ลัดระดับระบบ เช่น Alt+Tab ซึ่งปกติระบบปฏิบัติการของเครื่องนี้จะเป็นผู้จัดการขณะสตรีม</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2835"/>
+        <location filename="../gui/SettingsView.qml" line="2910"/>
         <source>in fullscreen</source>
         <translation>เมื่อเต็มจอ</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2839"/>
+        <location filename="../gui/SettingsView.qml" line="2914"/>
         <source>always</source>
         <translation>เสมอ</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2880"/>
+        <location filename="../gui/SettingsView.qml" line="2955"/>
         <source>When checked, the touchscreen acts like a trackpad. When unchecked, the touchscreen will directly control the mouse pointer.</source>
         <translation>เมื่อเลือก หน้าจอสัมผัสจะทำงานเหมือนแทร็กแพด เมื่อไม่เลือก หน้าจอสัมผัสจะควบคุมตัวชี้เมาส์โดยตรง</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2309"/>
+        <location filename="../gui/SettingsView.qml" line="2384"/>
         <source>Optimize game settings for streaming</source>
         <translation>ปรับการตั้งค่าเกมให้เหมาะกับการสตรีม</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="341"/>
+        <location filename="../gui/SettingsView.qml" line="342"/>
         <source>Show advanced and experimental options</source>
         <translation>แสดงตัวเลือกขั้นสูงและตัวเลือกทดลอง</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="351"/>
+        <location filename="../gui/SettingsView.qml" line="352"/>
         <source>Shows options meant for troubleshooting and testing: renderer and video decoder, frame interpolation engines, experimental video formats and network test switches. Hidden options keep their current values.</source>
         <translation>แสดงตัวเลือกสำหรับแก้ปัญหาและทดสอบ: ตัวเรนเดอร์และตัวถอดรหัสวิดีโอ เอนจินสร้างเฟรมแทรก รูปแบบวิดีโอแบบทดลอง และสวิตช์ทดสอบเครือข่าย ตัวเลือกที่ซ่อนไว้ยังคงใช้ค่าปัจจุบัน</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="480"/>
+        <location filename="../gui/SettingsView.qml" line="481"/>
         <source>Sharper where you look (foveated streaming)</source>
         <translation>คมชัดขึ้นตรงจุดที่มอง (foveated streaming)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="487"/>
+        <location filename="../gui/SettingsView.qml" line="488"/>
         <source>Small</source>
         <translation>เล็ก</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="487"/>
+        <location filename="../gui/SettingsView.qml" line="488"/>
         <source>Medium</source>
         <translation>กลาง</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="487"/>
+        <location filename="../gui/SettingsView.qml" line="488"/>
         <source>Large</source>
         <translation>ใหญ่</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="511"/>
+        <location filename="../gui/SettingsView.qml" line="512"/>
         <source>Each eye is sent as a reduced picture of the whole view plus a full-detail picture that follows your gaze (it stays straight ahead without eye tracking). A larger size keeps more detail away from where you look, but uses more bandwidth and headset power and adds a little delay.</source>
         <translation>ภาพของแต่ละตาจะถูกส่งเป็นภาพย่อของมุมมองทั้งหมด และภาพรายละเอียดเต็มที่เคลื่อนตามสายตาของคุณ (หากไม่มีการติดตามดวงตา ภาพนี้จะอยู่ตรงด้านหน้า) ขนาดที่ใหญ่ขึ้นจะคงรายละเอียดนอกจุดที่คุณมองได้มากขึ้น แต่ใช้แบนด์วิดท์และพลังงานของเฮดเซ็ตมากขึ้น และเพิ่มความหน่วงเล็กน้อย</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="518"/>
+        <location filename="../gui/SettingsView.qml" line="519"/>
         <source>Frame rate</source>
         <translation>อัตราเฟรม</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="528"/>
+        <location filename="../gui/SettingsView.qml" line="529"/>
         <source>Automatic (half rate while the network is unstable)</source>
         <translation>อัตโนมัติ (ใช้อัตราครึ่งหนึ่งเมื่อเครือข่ายไม่เสถียร)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="529"/>
+        <location filename="../gui/SettingsView.qml" line="530"/>
         <source>Full (same as the headset refresh rate)</source>
         <translation>เต็ม (เท่ากับรีเฟรชเรตของเฮดเซ็ต)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="530"/>
+        <location filename="../gui/SettingsView.qml" line="531"/>
         <source>Half (each frame shown twice)</source>
         <translation>ครึ่งหนึ่ง (แสดงแต่ละเฟรมสองครั้ง)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="531"/>
+        <location filename="../gui/SettingsView.qml" line="532"/>
         <source>Half with synthesized in-between frames</source>
         <translation>ครึ่งหนึ่งพร้อมสังเคราะห์เฟรมระหว่างกลาง</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="546"/>
+        <location filename="../gui/SettingsView.qml" line="547"/>
         <source>Automatic streams at full rate and switches to half rate without restarting the game while the network keeps delaying frames, then tries full rate again once it is stable. Half rate streams every other frame while the headset still displays at full rate: half the network traffic and more time to repair lost packets. Synthesized frames make motion look smoother but can wobble or tear on fast objects.</source>
         <translation>อัตโนมัติจะสตรีมที่อัตราเต็ม และสลับเป็นอัตราครึ่งหนึ่งโดยไม่ต้องรีสตาร์ทเกมในขณะที่เครือข่ายทำให้เฟรมล่าช้าต่อเนื่อง แล้วจึงลองกลับไปใช้อัตราเต็มอีกครั้งเมื่อเครือข่ายเสถียร อัตราครึ่งหนึ่งจะสตรีมเฟรมเว้นเฟรมในขณะที่เฮดเซ็ตยังแสดงผลที่อัตราเต็ม ช่วยลดทราฟฟิกเครือข่ายลงครึ่งหนึ่งและมีเวลาซ่อมแซมแพ็กเก็ตที่สูญหายมากขึ้น เฟรมที่สังเคราะห์ขึ้นช่วยให้การเคลื่อนไหวดูราบรื่นขึ้น แต่อาจเกิดอาการสั่นไหวหรือภาพฉีกขาดกับวัตถุที่เคลื่อนที่เร็ว</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="563"/>
+        <location filename="../gui/SettingsView.qml" line="564"/>
         <source>Lowers the bitrate when the network drops packets and raises it back when the network recovers.</source>
         <translation>ลด bitrate เมื่อเครือข่ายสูญเสียแพ็กเก็ต และเพิ่มกลับเมื่อเครือข่ายกลับมาปกติ</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="569"/>
+        <location filename="../gui/SettingsView.qml" line="570"/>
         <source>Steering wheel with the controllers (Xbox controller mode)</source>
         <translation>พวงมาลัยด้วยคอนโทรลเลอร์ (โหมดคอนโทรลเลอร์ Xbox)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="579"/>
+        <location filename="../gui/SettingsView.qml" line="580"/>
         <source>In games that use the virtual Xbox controller, hold both controllers like a steering wheel and turn them to steer (replaces the left stick&apos;s left/right). While streaming, hold both thumbsticks pressed for 1.5 seconds to switch it on or off.</source>
         <translation>ในเกมที่ใช้คอนโทรลเลอร์ Xbox เสมือน ให้จับคอนโทรลเลอร์ทั้งสองข้างเหมือนพวงมาลัยแล้วหมุนเพื่อเลี้ยว (แทนที่ซ้าย/ขวาของอนาล็อกซ้าย) ขณะสตรีม ให้กดอนาล็อกทั้งสองข้างค้างไว้ 1.5 วินาทีเพื่อเปิดหรือปิด</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="584"/>
+        <location filename="../gui/SettingsView.qml" line="585"/>
         <source>Steering wheel rotation (full left to full right)</source>
         <translation>การหมุนพวงมาลัย (ซ้ายสุดถึงขวาสุด)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="616"/>
+        <location filename="../gui/SettingsView.qml" line="617"/>
         <source>How far you turn the controllers for full lock. 180° means a quarter turn either way reaches the stick&apos;s end.</source>
         <translation>ระยะที่คุณหมุนคอนโทรลเลอร์จนสุด 180° หมายถึงการหมุนหนึ่งในสี่รอบไปทางใดทางหนึ่งจะถึงขอบสุดของอนาล็อก</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="622"/>
+        <location filename="../gui/SettingsView.qml" line="623"/>
         <source>Headset network during VR (Steam Frame with the streaming adapter)</source>
         <translation>เครือข่ายเฮดเซ็ตระหว่าง VR (Steam Frame พร้อมอะแดปเตอร์สตรีมมิ่ง)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="629"/>
+        <location filename="../gui/SettingsView.qml" line="630"/>
         <source>Always keep home Wi-Fi</source>
         <translation>คงการเชื่อมต่อ Wi-Fi ที่บ้านไว้เสมอ</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="629"/>
+        <location filename="../gui/SettingsView.qml" line="630"/>
         <source>Pause home Wi-Fi while streaming</source>
         <translation>หยุดพัก Wi-Fi ที่บ้านชั่วคราวขณะสตรีม</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="739"/>
+        <location filename="../gui/SettingsView.qml" line="740"/>
         <source>Send the headset microphone to the PC</source>
         <translation>ส่งเสียงไมโครโฟนของเฮดเซ็ตไปยัง PC</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="749"/>
+        <location filename="../gui/SettingsView.qml" line="750"/>
         <source>During a VR stream your voice goes to the PC&apos;s &quot;Microphone (Steam Streaming Microphone)&quot; device (installed with Steam). Select it in the game or voice chat app.</source>
         <translation>ระหว่างการสตรีม VR เสียงของคุณจะถูกส่งไปยังอุปกรณ์ &quot;Microphone (Steam Streaming Microphone)&quot; ของ PC (ติดตั้งพร้อมกับ Steam) ให้เลือกอุปกรณ์นี้ในเกมหรือแอปแชทด้วยเสียง</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1545"/>
+        <location filename="../gui/SettingsView.qml" line="769"/>
+        <source>Virtual screen (2D streaming in the headset)</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/SettingsView.qml" line="779"/>
+        <source>Screen size: %1%</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/SettingsView.qml" line="786"/>
+        <source>While streaming: Ctrl+Alt+Shift and + or -, hold the controller&apos;s Menu button and push the stick up or down, or Back+LB+RB and Up or Down on a gamepad.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/SettingsView.qml" line="806"/>
+        <source>Shortcut list under the screen</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/SettingsView.qml" line="813"/>
+        <source>Always show</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/SettingsView.qml" line="825"/>
+        <source>Automatic: shown for a few seconds when the stream starts or you switch to another controller or the keyboard, and while you hold the first keys of a shortcut. The shortcut for showing or hiding the list works in every mode.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/SettingsView.qml" line="1620"/>
         <source>Renderer</source>
         <translation>ตัวเรนเดอร์ (Renderer)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1563"/>
+        <location filename="../gui/SettingsView.qml" line="1638"/>
         <source>Auto (recommended) — let the system pick the most stable hardware decoding path</source>
         <translation>อัตโนมัติ (Auto) — แนะนำ: ให้ระบบเลือกเส้นทางถอดรหัสด้วยฮาร์ดแวร์ที่เสถียรที่สุด</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1564"/>
+        <location filename="../gui/SettingsView.qml" line="1639"/>
         <source>Direct3D 11 — always use D3D11VA; works with the NV-OF / DirectML / NCNN interpolation engines</source>
         <translation>Direct3D 11 — ล็อกไว้ที่ D3D11VA ใช้ร่วมกับเอนจินแทรกเฟรม NV-OF / DirectML / NCNN ได้</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1565"/>
+        <location filename="../gui/SettingsView.qml" line="1640"/>
         <source>Vulkan [experimental] — built-in frame interpolation; compatibility issues on some systems (AMD APU / older NVIDIA drivers)</source>
         <translation>Vulkan [ทดลอง] — มีการแทรกเฟรมในตัว บางเครื่อง (AMD APU / ไดรเวอร์ NV รุ่นเก่า) มีปัญหาความเข้ากันได้</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1592"/>
+        <location filename="../gui/SettingsView.qml" line="1667"/>
         <source>Auto (recommended): same as upstream Moonlight&apos;s hwaccel cascade. ffmpeg picks the first hardware decoder that initializes (usually D3D11VA on Windows). Choose this unless you have a specific need.
 
 Direct3D 11: always use D3D11VA; the interpolation engine can be Generic / NV-OF / DirectML / NCNN. It currently behaves the same as Auto, but is kept as a hard pin for a future option that stops the helper from switching to Vulkan.
@@ -2336,27 +2472,27 @@ Direct3D 11: ล็อกไว้ที่ D3D11VA อย่างชัดเ�
 Vulkan [ทดลอง]: บังคับ Vulkan-first cascade + ไปป์ไลน์เรนเดอร์ Vulkan แบบเนทีฟ + dual-present มีเอนจินแทรกเฟรมในตัว (เทียบเท่า Generic) ปัญหาที่ทราบ: บนไดรเวอร์ NV 596.36 การใช้ vkCmdDecodeVideoKHR แบบเนทีฟในโหมด ONLY ทำให้ NVDEC device-lost; บน AMD APU ไดรเวอร์แครชที่ขั้นตอน video session memory bind 226MB; เส้นทาง PARALLEL+SW upload ประสิทธิภาพต่ำ (80+ ms/เฟรม) เมื่อเสถียรแล้วจะกลับมาเป็นตัวเลือกที่แนะนำ</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1603"/>
+        <location filename="../gui/SettingsView.qml" line="1678"/>
         <source>Linux video output (frontend)</source>
         <translation>การแสดงผลวิดีโอบน Linux (frontend)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1618"/>
+        <location filename="../gui/SettingsView.qml" line="1693"/>
         <source>Auto (recommended) — Vulkan on aarch64 or Zink, otherwise the original order</source>
         <translation>อัตโนมัติ (Auto) — แนะนำ: aarch64 หรือ Zink ใช้ Vulkan นอกนั้นคงลำดับเดิม</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1619"/>
+        <location filename="../gui/SettingsView.qml" line="1694"/>
         <source>Vulkan (libplacebo) — prefer Vulkan output</source>
         <translation>Vulkan (libplacebo) — ใช้ Vulkan แสดงผลเป็นอันดับแรก</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1620"/>
+        <location filename="../gui/SettingsView.qml" line="1695"/>
         <source>EGL — keep the original order (EGL / DRM / SDL)</source>
         <translation>EGL — คงลำดับเดิม (EGL / DRM / SDL)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1636"/>
+        <location filename="../gui/SettingsView.qml" line="1711"/>
         <source>Only chooses the frontend that presents the picture; the decoding path is still set by Renderer above.
 
 Auto (recommended): prefers Vulkan (libplacebo) on aarch64 (e.g. Steam Frame) or when GL runs on Zink; other platforms keep the original EGL / DRM / SDL order.
@@ -2373,107 +2509,107 @@ Vulkan: ใช้ Vulkan (libplacebo) แสดงผลก่อนเสมอ
 EGL: คงลำดับเดิม ไม่เลือก Vulkan ก่อน</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1692"/>
+        <location filename="../gui/SettingsView.qml" line="1767"/>
         <source>The Vulkan renderer uses the built-in interpolation engine (same as Generic). Switch to Direct3D 11 to choose a different engine.</source>
         <translation>ตัวเรนเดอร์ Vulkan ใช้เอนจินแทรกเฟรมในตัว (เทียบเท่า Generic) หากต้องการเลือกเอนจินอื่นให้สลับไปใช้ Direct3D 11</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1710"/>
+        <location filename="../gui/SettingsView.qml" line="1785"/>
         <source>Interpolation mode:</source>
         <translation>โหมดแทรกเฟรม:</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1716"/>
+        <location filename="../gui/SettingsView.qml" line="1791"/>
         <source>Active (recommended)</source>
         <translation>เชิงรุก (แนะนำ)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1737"/>
+        <location filename="../gui/SettingsView.qml" line="1812"/>
         <source>The host streams at the UI frame rate / 2 (or / 3 on high-refresh displays) and the client always interpolates 2x/3x. Low host load; needs a strong client GPU.</source>
         <translation>เซิร์ฟเวอร์ส่ง UI fps / 2 (หรือ / 3 สำหรับจอรีเฟรชเรตสูง) ไคลเอนต์แทรกเฟรมแบบ dual/triple ตลอดเวลา ภาระเซิร์ฟเวอร์ต่ำ แต่การ์ดจอฝั่งไคลเอนต์ต้องแรงพอ</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1741"/>
+        <location filename="../gui/SettingsView.qml" line="1816"/>
         <source>Passive</source>
         <translation>เชิงรับ</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1762"/>
+        <location filename="../gui/SettingsView.qml" line="1837"/>
         <source>The host streams at the full UI frame rate. The client raises the ratio based on how many frames arrive: ≥ 70% pass-through, 40-70% 2x, &lt; 40% 3x. Good when the host cannot always keep up.</source>
         <translation>เซิร์ฟเวอร์ส่ง UI fps เต็มที่ ไคลเอนต์เพิ่ม ratio แบบไดนามิกตาม recv%: ≥ 70% pass-through, 40-70% 2x, &lt; 40% 3x เหมาะเมื่อเซิร์ฟเวอร์อาจส่งได้ไม่เต็มอัตรา</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1861"/>
+        <location filename="../gui/SettingsView.qml" line="1936"/>
         <source>ENTRY (integrated / older GPUs)</source>
         <translation>ENTRY (GPU ในตัว / รุ่นเก่า)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1865"/>
+        <location filename="../gui/SettingsView.qml" line="1940"/>
         <source>UNKNOWN (not detected; restart the client to detect)</source>
         <translation>UNKNOWN (ตรวจไม่พบ ให้รีสตาร์ทไคลเอนต์เพื่อตรวจหา)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1867"/>
+        <location filename="../gui/SettingsView.qml" line="1942"/>
         <source>(not detected yet)</source>
         <translation>(ยังไม่ได้ตรวจหา)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1871"/>
+        <location filename="../gui/SettingsView.qml" line="1946"/>
         <source>(not measured)</source>
         <translation>(ยังไม่ได้วัด)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1872"/>
+        <location filename="../gui/SettingsView.qml" line="1947"/>
         <source>FRUC auto tiering (Vulkan unified autotier v1.4.127):</source>
         <translation>การจัดระดับ FRUC อัตโนมัติ (Vulkan unified autotier v1.4.127):</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1873"/>
+        <location filename="../gui/SettingsView.qml" line="1948"/>
         <source>   GPU: </source>
         <translation>   GPU: </translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1874"/>
+        <location filename="../gui/SettingsView.qml" line="1949"/>
         <source>   Detected tier: </source>
         <translation>   tier ที่ตรวจพบ: </translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1875"/>
+        <location filename="../gui/SettingsView.qml" line="1950"/>
         <source>   Benchmark: </source>
         <translation>   benchmark: </translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1876"/>
+        <location filename="../gui/SettingsView.qml" line="1951"/>
         <source>At runtime it moves up and down 7 tiers (T-1..T5):</source>
         <translation>ขณะทำงานจะปรับขึ้นลงอัตโนมัติตาม 7 ระดับ (T-1..T5):</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1879"/>
+        <location filename="../gui/SettingsView.qml" line="1954"/>
         <source>  T3 = NVOF + chain_lv2 (NVOF GPU, chain-heavy)</source>
         <translation>  T3 = NVOF + chain_lv2 (GPU ที่มี NVOF แต่ chain ค่อนข้างหนัก)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1880"/>
+        <location filename="../gui/SettingsView.qml" line="1955"/>
         <source>  T2 = chain_lv2 (AMD/Intel, no NVOF)</source>
         <translation>  T2 = chain_lv2 (AMD/Intel ไม่มี NVOF)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1882"/>
+        <location filename="../gui/SettingsView.qml" line="1957"/>
         <source>  T0 = SYNC chain (minimum FRUC)</source>
         <translation>  T0 = SYNC chain (FRUC ต่ำสุด)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1883"/>
+        <location filename="../gui/SettingsView.qml" line="1958"/>
         <source>  T-1 = FRUC paused (GPU too slow; retry after 5 min)</source>
         <translation>  T-1 = หยุด FRUC ชั่วคราว (GPU ไม่ไหว รอ 5 นาทีแล้วลองใหม่)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1895"/>
+        <location filename="../gui/SettingsView.qml" line="1970"/>
         <source>Edge MV threshold:</source>
         <translation>ค่าเกณฑ์ MV ขอบ (Edge MV threshold):</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1911"/>
+        <location filename="../gui/SettingsView.qml" line="1986"/>
         <source>Edge-detection threshold for motion vectors in the warp shader (in L² diff units).
 Default 8 (= 2.83 px L2 diff).
 Lower (4): more edge protection and less blocky mosaic, but edges may look softer.
@@ -2486,443 +2622,444 @@ Start with the default; if interpolated edges look blocky, lower it to 4-6.</sou
 แนะนำให้ใช้ค่าเริ่มต้นก่อน หากขอบของเฟรมที่แทรกดูเป็นบล็อกให้ลดลงเป็น 4-6</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3242"/>
+        <location filename="../gui/SettingsView.qml" line="3317"/>
         <source>Anonymous logs</source>
         <translation>บันทึกแบบไม่ระบุตัวตน</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3252"/>
+        <location filename="../gui/SettingsView.qml" line="3327"/>
         <source>Automatically send anonymous logs</source>
         <translation>ส่งบันทึกแบบไม่ระบุตัวตนโดยอัตโนมัติ</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3263"/>
+        <location filename="../gui/SettingsView.qml" line="3338"/>
         <source>Anonymous ID: %1. Tell the developer this ID when reporting a problem.</source>
         <translation>ID ไม่ระบุตัวตน: %1 โปรดแจ้ง ID นี้แก่นักพัฒนาเมื่อรายงานปัญหา</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3271"/>
+        <location filename="../gui/SettingsView.qml" line="3346"/>
         <source>Last upload: %1 (%2)</source>
         <translation>อัปโหลดล่าสุด: %1 (%2)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3275"/>
+        <location filename="../gui/SettingsView.qml" line="3350"/>
         <source>Sending…</source>
         <translation>กำลังส่ง…</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3275"/>
+        <location filename="../gui/SettingsView.qml" line="3350"/>
         <source>Send logs now</source>
         <translation>ส่งบันทึกตอนนี้</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3312"/>
+        <location filename="../gui/SettingsView.qml" line="3387"/>
         <source>Upload code: %1</source>
         <translation>รหัสอัปโหลด: %1</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3315"/>
+        <location filename="../gui/SettingsView.qml" line="3390"/>
         <source>Couldn&apos;t send logs (%1)</source>
         <translation>ส่งบันทึกไม่สำเร็จ (%1)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="553"/>
-        <location filename="../gui/SettingsView.qml" line="2063"/>
+        <location filename="../gui/SettingsView.qml" line="554"/>
+        <location filename="../gui/SettingsView.qml" line="2138"/>
         <source>Adjust bitrate automatically while streaming</source>
         <translation>ปรับ bitrate อัตโนมัติขณะสตรีม</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2073"/>
+        <location filename="../gui/SettingsView.qml" line="2148"/>
         <source>Lowers the bitrate when the network drops packets and raises it back when the network recovers. The bitrate above is the maximum.</source>
         <translation>ลด bitrate เมื่อเครือข่ายสูญเสียแพ็กเก็ต และเพิ่มกลับเมื่อเครือข่ายกลับมาปกติ bitrate ด้านบนคือค่าสูงสุด</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2196"/>
+        <location filename="../gui/SettingsView.qml" line="2271"/>
         <source>Frame pacing reduces micro-stutter by delaying frames that come in too early. It works with V-Sync off too, so you keep low latency while smoothing out uneven frame arrival.</source>
         <translation>Frame pacing ลดอาการกระตุกเล็กน้อยโดยหน่วงเฟรมที่มาถึงเร็วเกินไป ใช้งานได้แม้ปิด V-Sync จึงยังคงความหน่วงต่ำพร้อมทำให้การมาถึงของเฟรมที่ไม่สม่ำเสมอราบรื่นขึ้น</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2279"/>
+        <location filename="../gui/SettingsView.qml" line="2354"/>
         <source>Mute audio stream when VipleStream is not the active window</source>
         <translation>ปิดเสียงสตรีมเมื่อ VipleStream ไม่ใช่หน้าต่างที่ใช้งานอยู่</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2290"/>
+        <location filename="../gui/SettingsView.qml" line="2365"/>
         <source>Mutes VipleStream&apos;s audio when you Alt+Tab out of the stream or click on a different window.</source>
         <translation>ปิดเสียงของ VipleStream เมื่อคุณกด Alt+Tab ออกจากสตรีมหรือคลิกหน้าต่างอื่น</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2320"/>
+        <location filename="../gui/SettingsView.qml" line="2395"/>
         <source>Quit app on host PC after ending stream</source>
         <translation>ปิดแอปบนคอมพิวเตอร์โฮสต์หลังจบสตรีม</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2330"/>
+        <location filename="../gui/SettingsView.qml" line="2405"/>
         <source>This will close the app or game you are streaming when you end your stream. You will lose any unsaved progress!</source>
         <translation>แอปหรือเกมที่คุณกำลังสตรีมจะถูกปิดเมื่อคุณจบสตรีม ความคืบหน้าที่ยังไม่ได้บันทึกจะสูญหาย!</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2409"/>
+        <location filename="../gui/SettingsView.qml" line="2484"/>
         <source>Design</source>
         <translation>ดีไซน์</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2416"/>
+        <location filename="../gui/SettingsView.qml" line="2491"/>
         <source>Safe: editorial grid, quieter masthead.
 Bold: magazine-cover energy, oversized display titles.</source>
         <translation>เรียบ: กริดแบบบรรณาธิการ ส่วนหัวเรียบง่ายกว่า
 โดดเด่น: พลังแบบปกนิตยสาร หัวข้อตัวใหญ่พิเศษ</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2432"/>
+        <location filename="../gui/SettingsView.qml" line="2507"/>
         <source>Safe</source>
         <translation>เรียบ</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2433"/>
+        <location filename="../gui/SettingsView.qml" line="2508"/>
         <source>Bold</source>
         <translation>โดดเด่น</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2601"/>
+        <location filename="../gui/SettingsView.qml" line="2676"/>
         <source>You must restart VipleStream for this change to take effect</source>
         <translation>คุณต้องรีสตาร์ท VipleStream เพื่อให้การเปลี่ยนแปลงนี้มีผล</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2705"/>
+        <location filename="../gui/SettingsView.qml" line="2780"/>
         <source>Updates your Discord status to display the name of the game you&apos;re streaming. The status reads &quot;Playing &lt;game&gt; · via VipleStream&quot; with the VipleStream icon.</source>
         <translation>อัปเดตสถานะ Discord ของคุณให้แสดงชื่อเกมที่คุณกำลังสตรีม สถานะจะแสดงเป็น &quot;Playing &lt;game&gt; · via VipleStream&quot; พร้อมไอคอน VipleStream</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="361"/>
+        <location filename="../gui/SettingsView.qml" line="362"/>
         <source>VR Streaming (Steam Frame)</source>
         <translation>การสตรีม VR (Steam Frame)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="370"/>
+        <location filename="../gui/SettingsView.qml" line="371"/>
         <source>Resolution per eye</source>
         <translation>ความละเอียดต่อตา</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="401"/>
+        <location filename="../gui/SettingsView.qml" line="402"/>
         <source>Fewer pixels to encode, send and decode means lower latency. The host can still render at a higher resolution and scale it down.</source>
         <translation>พิกเซลที่ต้องเข้ารหัส ส่ง และถอดรหัสน้อยลงหมายถึงความหน่วงที่ต่ำลง โฮสต์ยังคงเรนเดอร์ที่ความละเอียดสูงกว่าแล้วย่อลงได้</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="406"/>
+        <location filename="../gui/SettingsView.qml" line="407"/>
         <source>Extra field of view (overscan)</source>
         <translation>มุมมองเพิ่มเติม (overscan)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="414"/>
-        <location filename="../gui/SettingsView.qml" line="450"/>
-        <location filename="../gui/SettingsView.qml" line="487"/>
+        <location filename="../gui/SettingsView.qml" line="415"/>
+        <location filename="../gui/SettingsView.qml" line="451"/>
+        <location filename="../gui/SettingsView.qml" line="488"/>
+        <location filename="../gui/SettingsView.qml" line="813"/>
         <source>Off</source>
         <translation>ปิด</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="437"/>
+        <location filename="../gui/SettingsView.qml" line="438"/>
         <source>Renders a little beyond the edge of each eye so that turning your head does not reveal empty borders.</source>
         <translation>เรนเดอร์เกินขอบภาพของแต่ละตาเล็กน้อย เพื่อไม่ให้เห็นขอบว่างเมื่อหันศีรษะ</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="442"/>
+        <location filename="../gui/SettingsView.qml" line="443"/>
         <source>Pick the newest frame this late</source>
         <translation>เลือกเฟรมล่าสุดช้าลงเท่านี้</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="472"/>
+        <location filename="../gui/SettingsView.qml" line="473"/>
         <source>Waits a few milliseconds before choosing which frame to show, so the frame is fresher. Too long makes the headset skip frames.</source>
         <translation>รอสักไม่กี่มิลลิวินาทีก่อนเลือกเฟรมที่จะแสดง เพื่อให้ได้เฟรมที่ใหม่กว่า หากนานเกินไปเฮดเซ็ตจะข้ามเฟรม</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="629"/>
+        <location filename="../gui/SettingsView.qml" line="630"/>
         <source>Use the network test result</source>
         <translation>ใช้ผลการทดสอบเครือข่าย</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="641"/>
+        <location filename="../gui/SettingsView.qml" line="642"/>
         <source>The headset has one Wi-Fi radio, so staying on home Wi-Fi while streaming over the adapter makes it switch back and forth and drop video. &quot;Test network&quot; below compares both and remembers the result for this place; until then home Wi-Fi is kept. While home Wi-Fi is paused the headset itself is offline; it reconnects when you stop streaming.</source>
         <translation>เฮดเซ็ตมีตัวรับส่งสัญญาณ Wi-Fi เพียงชุดเดียว การคงการเชื่อมต่อ Wi-Fi ที่บ้านไว้ขณะสตรีมผ่านอะแดปเตอร์จึงทำให้ต้องสลับไปมาและภาพกระตุก &quot;ทดสอบเครือข่าย&quot; ด้านล่างจะเปรียบเทียบทั้งสองแบบและจำผลลัพธ์สำหรับสถานที่นี้ไว้ โดยระหว่างที่ยังไม่ได้ทดสอบจะคง Wi-Fi ที่บ้านไว้ ในขณะที่หยุดพัก Wi-Fi ที่บ้าน ตัวเฮดเซ็ตจะออฟไลน์ และจะเชื่อมต่อใหม่เมื่อคุณหยุดสตรีม</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="649"/>
+        <location filename="../gui/SettingsView.qml" line="650"/>
         <source>Cancel test</source>
         <translation>ยกเลิกการทดสอบ</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="649"/>
+        <location filename="../gui/SettingsView.qml" line="650"/>
         <source>Test network</source>
         <translation>ทดสอบเครือข่าย</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="663"/>
+        <location filename="../gui/SettingsView.qml" line="664"/>
         <source>Plays a recorded table tennis clip from the host at 144 Hz and raises the resolution step by step, first with home Wi-Fi + adapter, then adapter only, then home Wi-Fi again. Takes about 10-20 minutes; you can keep the headset on or take it off. The headset&apos;s home Wi-Fi pauses for part of the test and Steam may sign in again afterwards.</source>
         <translation>เล่นคลิปปิงปองที่บันทึกไว้จากโฮสต์ที่ 144 Hz และเพิ่มความละเอียดทีละขั้น เริ่มด้วย Wi-Fi ที่บ้าน + อะแดปเตอร์ ตามด้วยอะแดปเตอร์อย่างเดียว แล้วกลับมาเป็น Wi-Fi ที่บ้านอีกครั้ง ใช้เวลาประมาณ 10-20 นาที คุณจะสวมเฮดเซ็ตไว้หรือถอดออกก็ได้ Wi-Fi ที่บ้านของเฮดเซ็ตจะหยุดพักในบางช่วงของการทดสอบ และ Steam อาจลงชื่อเข้าใช้อีกครั้งหลังจบการทดสอบ</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="668"/>
+        <location filename="../gui/SettingsView.qml" line="669"/>
         <source>Apply</source>
         <translation>นำไปใช้</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="688"/>
+        <location filename="../gui/SettingsView.qml" line="689"/>
         <source>Last test: %1</source>
         <translation>การทดสอบล่าสุด: %1</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="710"/>
+        <location filename="../gui/SettingsView.qml" line="711"/>
         <source>Network</source>
         <translation>เครือข่าย</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="710"/>
+        <location filename="../gui/SettingsView.qml" line="711"/>
         <source>Per eye</source>
         <translation>ต่อตา</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="710"/>
+        <location filename="../gui/SettingsView.qml" line="711"/>
         <source>Missed frames</source>
         <translation>เฟรมตกหล่น</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="710"/>
+        <location filename="../gui/SettingsView.qml" line="711"/>
         <source>Latency p95 (ms)</source>
         <translation>ความหน่วง p95 (ms)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="710"/>
+        <location filename="../gui/SettingsView.qml" line="711"/>
         <source>Mbps</source>
         <translation>Mbps</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="710"/>
+        <location filename="../gui/SettingsView.qml" line="711"/>
         <source>144 Hz</source>
         <translation>144 Hz</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="731"/>
+        <location filename="../gui/SettingsView.qml" line="732"/>
         <source>yes</source>
         <translation>ใช่</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="731"/>
+        <location filename="../gui/SettingsView.qml" line="732"/>
         <source>no</source>
         <translation>ไม่</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1993"/>
+        <location filename="../gui/SettingsView.qml" line="2068"/>
         <source>PyroWave needs a much higher bitrate than other codecs and is meant for a wired LAN. At the current %1 Mbps the picture will be blurry: raise the bitrate to at least %2 Mbps, or use Automatic.</source>
         <translation>PyroWave ต้องการบิตเรตที่สูงกว่าตัวแปลงสัญญาณอื่น ๆ มาก และมีไว้สำหรับ LAN แบบมีสาย. ที่ค่าปัจจุบัน %1 Mbps ภาพจะเบลอ: เพิ่มบิตเรตเป็นอย่างน้อย %2 Mbps หรือใช้อัตโนมัติ</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2711"/>
+        <location filename="../gui/SettingsView.qml" line="2786"/>
         <source>App updates</source>
         <translation>การอัปเดตแอป</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2718"/>
+        <location filename="../gui/SettingsView.qml" line="2793"/>
         <source>Don&apos;t check automatically</source>
         <translation>ไม่ต้องตรวจสอบโดยอัตโนมัติ</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2718"/>
+        <location filename="../gui/SettingsView.qml" line="2793"/>
         <source>Notify me</source>
         <translation>แจ้งเตือนฉัน</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2718"/>
+        <location filename="../gui/SettingsView.qml" line="2793"/>
         <source>Install automatically</source>
         <translation>ติดตั้งโดยอัตโนมัติ</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2730"/>
+        <location filename="../gui/SettingsView.qml" line="2805"/>
         <source>Checks for a new version when VipleStream starts. Install automatically downloads and verifies the update and restarts VipleStream, but never while you are streaming.</source>
         <translation>ตรวจสอบเวอร์ชันใหม่เมื่อ VipleStream เริ่มทำงาน &quot;ติดตั้งโดยอัตโนมัติ&quot; จะดาวน์โหลดและตรวจสอบความถูกต้องของการอัปเดต และรีสตาร์ท VipleStream แต่จะไม่ทำขณะที่คุณกำลังสตรีมอยู่</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2806"/>
+        <location filename="../gui/SettingsView.qml" line="2881"/>
         <source>NOTE: Certain keyboard shortcuts like Ctrl+Alt+Del on Windows cannot be intercepted by any application, including VipleStream.</source>
         <translation>หมายเหตุ: คีย์ลัดบางอย่าง เช่น Ctrl+Alt+Del บน Windows ไม่สามารถถูกดักจับโดยแอปใดๆ ได้ รวมถึง VipleStream</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2968"/>
+        <location filename="../gui/SettingsView.qml" line="3043"/>
         <source>Process gamepad input when VipleStream is in the background</source>
         <translation>ประมวลผลอินพุต Gamepad เมื่อ VipleStream ทำงานอยู่เบื้องหลัง</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2979"/>
+        <location filename="../gui/SettingsView.qml" line="3054"/>
         <source>Allows VipleStream to capture gamepad inputs even if it&apos;s not the current window in focus</source>
         <translation>อนุญาตให้ VipleStream รับอินพุต Gamepad แม้จะไม่ใช่หน้าต่างที่โฟกัสอยู่</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2988"/>
+        <location filename="../gui/SettingsView.qml" line="3063"/>
         <source>Network (MP-QUIC)</source>
         <translation>เครือข่าย (MP-QUIC)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2998"/>
+        <location filename="../gui/SettingsView.qml" line="3073"/>
         <source>Enable MP-QUIC multipath transport</source>
         <translation>เปิดใช้การรับส่งแบบหลายเส้นทาง MP-QUIC</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3008"/>
+        <location filename="../gui/SettingsView.qml" line="3083"/>
         <source>Uses QUIC multipath (RFC 9443) for streaming. Enables WiFi + cellular failover and dual-NIC bandwidth aggregation. Requires server support.</source>
         <translation>ใช้ QUIC multipath (RFC 9443) ในการสตรีม รองรับการสลับสำรองระหว่าง WiFi + เครือข่ายมือถือ และการรวมแบนด์วิดท์จากการ์ดเครือข่ายสองใบ ต้องให้เซิร์ฟเวอร์รองรับ</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3013"/>
+        <location filename="../gui/SettingsView.qml" line="3088"/>
         <source>Path scheduler</source>
         <translation>ตัวจัดตารางเส้นทาง</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3029"/>
+        <location filename="../gui/SettingsView.qml" line="3104"/>
         <source>Auto (per stream type)</source>
         <translation>อัตโนมัติ (ตามประเภทสตรีม)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3030"/>
+        <location filename="../gui/SettingsView.qml" line="3105"/>
         <source>Lowest latency</source>
         <translation>หน่วงต่ำที่สุด</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3031"/>
+        <location filename="../gui/SettingsView.qml" line="3106"/>
         <source>Bandwidth aggregation</source>
         <translation>รวมแบนด์วิดท์</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3032"/>
+        <location filename="../gui/SettingsView.qml" line="3107"/>
         <source>Redundant (all paths)</source>
         <translation>ส่งซ้ำ (ทุกเส้นทาง)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3033"/>
+        <location filename="../gui/SettingsView.qml" line="3108"/>
         <source>Earliest completion</source>
         <translation>เสร็จเร็วที่สุด</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3042"/>
+        <location filename="../gui/SettingsView.qml" line="3117"/>
         <source>Auto: video=ECF, audio=redundant, control=min-RTT. Aggregation: round-robin across all NICs for maximum bandwidth.</source>
         <translation>อัตโนมัติ: วิดีโอ=ECF, เสียง=ส่งซ้ำ, ควบคุม=min-RTT รวมแบนด์วิดท์: round-robin ผ่านการ์ดเครือข่ายทุกใบเพื่อแบนด์วิดท์สูงสุด</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3062"/>
+        <location filename="../gui/SettingsView.qml" line="3137"/>
         <source>Video decoder</source>
         <translation>ตัวถอดรหัสวิดีโอ</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1958"/>
-        <location filename="../gui/SettingsView.qml" line="3088"/>
+        <location filename="../gui/SettingsView.qml" line="2033"/>
+        <location filename="../gui/SettingsView.qml" line="3163"/>
         <source>Automatic (Recommended)</source>
         <translation>อัตโนมัติ (แนะนำ)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3092"/>
+        <location filename="../gui/SettingsView.qml" line="3167"/>
         <source>Force software decoding</source>
         <translation>บังคับถอดรหัสด้วยซอฟต์แวร์</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3096"/>
+        <location filename="../gui/SettingsView.qml" line="3171"/>
         <source>Force hardware decoding</source>
         <translation>บังคับถอดรหัสด้วยฮาร์ดแวร์</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1928"/>
+        <location filename="../gui/SettingsView.qml" line="2003"/>
         <source>Video codec</source>
         <translation>วิดีโอโคเดค</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1962"/>
+        <location filename="../gui/SettingsView.qml" line="2037"/>
         <source>H.264</source>
         <translation>H.264</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1966"/>
+        <location filename="../gui/SettingsView.qml" line="2041"/>
         <source>HEVC (H.265)</source>
         <translation>HEVC (H.265)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1970"/>
+        <location filename="../gui/SettingsView.qml" line="2045"/>
         <source>AV1 (Experimental)</source>
         <translation>AV1 (ทดลอง)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1974"/>
+        <location filename="../gui/SettingsView.qml" line="2049"/>
         <source>PyroWave (Ultra-Low Latency LAN)</source>
         <translation>PyroWave (หน่วงต่ำพิเศษ สำหรับ LAN)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3138"/>
+        <location filename="../gui/SettingsView.qml" line="3213"/>
         <source>Enable YUV 4:4:4 (Experimental)</source>
         <translation>เปิดใช้ YUV 4:4:4 (ทดลอง)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3161"/>
+        <location filename="../gui/SettingsView.qml" line="3236"/>
         <source>Good for streaming desktop and text-heavy games, but not recommended for fast-paced games.</source>
         <translation>เหมาะกับการสตรีมเดสก์ท็อปและเกมที่มีตัวหนังสือมาก แต่ไม่แนะนำสำหรับเกมที่เคลื่อนไหวเร็ว</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3163"/>
+        <location filename="../gui/SettingsView.qml" line="3238"/>
         <source>YUV 4:4:4 is not supported on this PC.</source>
         <translation>คอมพิวเตอร์นี้ไม่รองรับ YUV 4:4:4</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3170"/>
+        <location filename="../gui/SettingsView.qml" line="3245"/>
         <source>Unlock bitrate limit (Experimental)</source>
         <translation>ปลดล็อกขีดจำกัด bitrate (ทดลอง)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3189"/>
+        <location filename="../gui/SettingsView.qml" line="3264"/>
         <source>Automatically find PCs on the local network (Recommended)</source>
         <translation>ค้นหาคอมพิวเตอร์ในเครือข่ายภายในโดยอัตโนมัติ (แนะนำ)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3210"/>
+        <location filename="../gui/SettingsView.qml" line="3285"/>
         <source>Automatically detect blocked connections (Recommended)</source>
         <translation>ตรวจจับการเชื่อมต่อที่ถูกบล็อกโดยอัตโนมัติ (แนะนำ)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1828"/>
+        <location filename="../gui/SettingsView.qml" line="1903"/>
         <source>Quality — Best visual quality, higher GPU load</source>
         <translation>คุณภาพ — คุณภาพภาพดีที่สุด, โหลด GPU สูงขึ้น</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1829"/>
+        <location filename="../gui/SettingsView.qml" line="1904"/>
         <source>Balanced — Recommended (default)</source>
         <translation>สมดุล — แนะนำ (ค่าเริ่มต้น)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1830"/>
+        <location filename="../gui/SettingsView.qml" line="1905"/>
         <source>Performance — Lowest latency, suitable for iGPU</source>
         <translation>ประสิทธิภาพ — หน่วงต่ำที่สุด, เหมาะกับ iGPU</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2335"/>
+        <location filename="../gui/SettingsView.qml" line="2410"/>
         <source>NAT Traversal (Signaling Relay)</source>
         <translation>NAT Traversal (รีเลย์สัญญาณ)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2345"/>
+        <location filename="../gui/SettingsView.qml" line="2420"/>
         <source>Relay URL (e.g. ws://relay.example.com:9999)</source>
         <translation>URL รีเลย์ (เช่น ws://relay.example.com:9999)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2356"/>
+        <location filename="../gui/SettingsView.qml" line="2431"/>
         <source>Relay PSK (pre-shared key, leave empty if none)</source>
         <translation>PSK รีเลย์ (คีย์ที่แบ่งปันล่วงหน้า, เว้นว่างถ้าไม่มี)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2366"/>
+        <location filename="../gui/SettingsView.qml" line="2441"/>
         <source>Optional: helps connect when both sides are behind NAT. Run viplestream-relay on a server with a public IP.</source>
         <translation>ตัวเลือก: ช่วยเชื่อมต่อเมื่อทั้งสองฝั่งอยู่หลัง NAT รัน viplestream-relay บนเซิร์ฟเวอร์ที่มี IP สาธารณะ</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2376"/>
+        <location filename="../gui/SettingsView.qml" line="2451"/>
         <source>Force streaming via relay (for testing UDP tunnel)</source>
         <translation>บังคับสตรีมผ่านรีเลย์ (สำหรับทดสอบอุโมงค์ UDP)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1840"/>
+        <location filename="../gui/SettingsView.qml" line="1915"/>
         <source>Quality: 8-neighbor search + sub-pixel + adaptive blend (~12ms on iGPU)
 Balanced: 8-neighbor search + temporal smoothing (~8ms on iGPU)
 Performance: 4-neighbor search + minimal processing (~6ms on iGPU)</source>
@@ -2931,7 +3068,7 @@ Performance: 4-neighbor search + minimal processing (~6ms on iGPU)</source>
 ประสิทธิภาพ: ค้นหาเพื่อนบ้าน 4 ทิศ + ประมวลผลขั้นต่ำ (~6 ms บน iGPU)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2386"/>
+        <location filename="../gui/SettingsView.qml" line="2461"/>
         <source>Always stream via the relay even when the host is directly reachable. Useful for verifying the relay UDP tunnel when a VPN (e.g. Cloudflare WARP) would otherwise keep direct /launch working.</source>
         <translation>สตรีมผ่านรีเลย์เสมอแม้จะเข้าถึงโฮสต์โดยตรงได้ มีประโยชน์สำหรับตรวจสอบอุโมงค์ UDP ของรีเลย์เมื่อ VPN (เช่น Cloudflare WARP) จะทำให้ /launch ตรงทำงานได้ตามปกติ</translation>
     </message>
@@ -3387,334 +3524,349 @@ Performance: 4-neighbor search + minimal processing (~6ms on iGPU)</source>
         <translation>วิดีโอ</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="191"/>
+        <location filename="../gui/VideoView.qml" line="208"/>
         <source>Selected to move: %1</source>
         <translation>เลือกไว้เพื่อย้าย: %1</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="193"/>
+        <location filename="../gui/VideoView.qml" line="210"/>
         <source>Copied: %1</source>
         <translation>คัดลอกแล้ว: %1</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="308"/>
+        <location filename="../gui/VideoView.qml" line="325"/>
         <source>This folder is read-only.</source>
         <translation>โฟลเดอร์นี้เป็นแบบอ่านอย่างเดียว</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="309"/>
+        <location filename="../gui/VideoView.qml" line="326"/>
         <source>That item was not found.</source>
         <translation>ไม่พบรายการนั้น</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="310"/>
+        <location filename="../gui/VideoView.qml" line="327"/>
         <source>That name cannot be used.</source>
         <translation>ไม่สามารถใช้ชื่อนั้นได้</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="311"/>
+        <location filename="../gui/VideoView.qml" line="328"/>
         <source>That file operation is not valid.</source>
         <translation>การทำงานกับไฟล์นั้นไม่ถูกต้อง</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="312"/>
+        <location filename="../gui/VideoView.qml" line="329"/>
         <source>An item with that name already exists.</source>
         <translation>มีรายการชื่อนี้อยู่แล้ว</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="313"/>
+        <location filename="../gui/VideoView.qml" line="330"/>
         <source>A folder cannot be copied or moved into itself.</source>
         <translation>ไม่สามารถคัดลอกหรือย้ายโฟลเดอร์เข้าไปในตัวเองได้</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="314"/>
+        <location filename="../gui/VideoView.qml" line="331"/>
         <source>A file operation is already in progress.</source>
         <translation>มีการทำงานกับไฟล์อยู่แล้ว</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="315"/>
+        <location filename="../gui/VideoView.qml" line="332"/>
         <source>Not enough free space.</source>
         <translation>พื้นที่ว่างไม่เพียงพอ</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="316"/>
+        <location filename="../gui/VideoView.qml" line="333"/>
         <source>Cancelled.</source>
         <translation type="unfinished">ยกเลิกแล้ว</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="319"/>
-        <location filename="../gui/VideoView.qml" line="320"/>
-        <location filename="../gui/VideoView.qml" line="322"/>
+        <location filename="../gui/VideoView.qml" line="336"/>
+        <location filename="../gui/VideoView.qml" line="337"/>
+        <location filename="../gui/VideoView.qml" line="339"/>
         <source>The file operation failed.</source>
         <translation>การทำงานกับไฟล์ล้มเหลว</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="330"/>
+        <location filename="../gui/VideoView.qml" line="348"/>
         <source>Could not start the video player.</source>
         <translation>ไม่สามารถเปิดเครื่องเล่นวิดีโอได้</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="561"/>
+        <location filename="../gui/VideoView.qml" line="617"/>
         <source>Nothing found.</source>
         <translation>ไม่พบสิ่งใด</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="575"/>
+        <location filename="../gui/VideoView.qml" line="631"/>
         <source>Drive</source>
         <translation>ไดรฟ์</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="575"/>
+        <location filename="../gui/VideoView.qml" line="631"/>
         <source>Shared folder</source>
         <translation>โฟลเดอร์ที่แชร์</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="581"/>
+        <location filename="../gui/VideoView.qml" line="647"/>
         <source>This folder has no videos.</source>
         <translation>โฟลเดอร์นี้ไม่มีวิดีโอ</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="594"/>
-        <location filename="../gui/VideoView.qml" line="1075"/>
+        <location filename="../gui/VideoView.qml" line="660"/>
+        <location filename="../gui/VideoView.qml" line="1151"/>
         <source>Helper: %1</source>
         <translation>ตัวช่วย: %1</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="594"/>
-        <location filename="../gui/VideoView.qml" line="1075"/>
+        <location filename="../gui/VideoView.qml" line="660"/>
+        <location filename="../gui/VideoView.qml" line="1151"/>
         <source>not installed</source>
         <translation>ยังไม่ได้ติดตั้ง</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="614"/>
+        <location filename="../gui/VideoView.qml" line="680"/>
         <source>This headset</source>
         <translation>เฮดเซ็ตนี้</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="615"/>
+        <location filename="../gui/VideoView.qml" line="681"/>
         <source>PC</source>
         <translation>คอมพิวเตอร์</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="617"/>
+        <location filename="../gui/VideoView.qml" line="683"/>
         <source>Link</source>
         <translation>ลิงก์</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="653"/>
+        <location filename="../gui/VideoView.qml" line="720"/>
         <source>Up</source>
         <translation>ขึ้น</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="669"/>
+        <location filename="../gui/VideoView.qml" line="736"/>
         <source>Choose a folder</source>
         <translation>เลือกโฟลเดอร์</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="676"/>
-        <location filename="../gui/VideoView.qml" line="877"/>
-        <location filename="../gui/VideoView.qml" line="1325"/>
+        <location filename="../gui/VideoView.qml" line="743"/>
+        <location filename="../gui/VideoView.qml" line="945"/>
+        <location filename="../gui/VideoView.qml" line="1409"/>
         <source>New folder</source>
         <translation>โฟลเดอร์ใหม่</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="686"/>
-        <location filename="../gui/VideoView.qml" line="887"/>
+        <location filename="../gui/VideoView.qml" line="753"/>
+        <location filename="../gui/VideoView.qml" line="955"/>
         <source>Paste</source>
         <translation>วาง</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="702"/>
-        <location filename="../gui/VideoView.qml" line="932"/>
+        <location filename="../gui/VideoView.qml" line="769"/>
+        <location filename="../gui/VideoView.qml" line="1008"/>
         <source>Clear</source>
         <translation>ล้าง</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="795"/>
+        <location filename="../gui/VideoView.qml" line="862"/>
         <source>No videos here.</source>
         <translation>ไม่มีวิดีโอที่นี่</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="810"/>
+        <location filename="../gui/VideoView.qml" line="877"/>
         <source>Choose a PC to browse its shared video folders</source>
         <translation>เลือกคอมพิวเตอร์เพื่อเรียกดูโฟลเดอร์วิดีโอที่แชร์ไว้</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="834"/>
+        <location filename="../gui/VideoView.qml" line="901"/>
         <source>Online</source>
         <translation>สามารถติดต่อได้</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="834"/>
+        <location filename="../gui/VideoView.qml" line="901"/>
         <source>Offline</source>
         <translation>ไม่สามารถติดต่อได้</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="846"/>
+        <location filename="../gui/VideoView.qml" line="913"/>
         <source>No paired PCs. Pair a PC in Desktop or VR mode first.</source>
         <translation>ไม่มีคอมพิวเตอร์ที่จับคู่ไว้ จับคู่คอมพิวเตอร์ในโหมดเดสก์ท็อปหรือโหมด VR ก่อน</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="862"/>
+        <location filename="../gui/VideoView.qml" line="929"/>
         <source>All PCs</source>
         <translation>คอมพิวเตอร์ทั้งหมด</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="866"/>
+        <location filename="../gui/VideoView.qml" line="934"/>
         <source>Up one level</source>
         <translation>ขึ้นไปหนึ่งระดับ</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="871"/>
+        <location filename="../gui/VideoView.qml" line="939"/>
         <source>Refresh</source>
         <translation>รีเฟรช</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="961"/>
-        <location filename="../gui/VideoView.qml" line="974"/>
+        <location filename="../gui/VideoView.qml" line="1037"/>
+        <location filename="../gui/VideoView.qml" line="1050"/>
         <source>DISK</source>
         <translation>ไดรฟ์</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1233"/>
+        <location filename="../gui/VideoView.qml" line="1309"/>
         <source>Cancel</source>
         <translation type="unfinished">ยกเลิก</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1260"/>
+        <location filename="../gui/VideoView.qml" line="1324"/>
+        <source>180° fisheye 3D (side-by-side)</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/VideoView.qml" line="1324"/>
+        <source>180° fisheye 2D</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/VideoView.qml" line="1329"/>
+        <source>Detect from the picture</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/VideoView.qml" line="1344"/>
         <source>List view</source>
         <translation>มุมมองรายการ</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1260"/>
+        <location filename="../gui/VideoView.qml" line="1344"/>
         <source>Grid view</source>
         <translation>มุมมองตาราง</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1278"/>
+        <location filename="../gui/VideoView.qml" line="1362"/>
         <source>Copy</source>
         <translation>คัดลอก</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1287"/>
+        <location filename="../gui/VideoView.qml" line="1371"/>
         <source>Move</source>
         <translation>ย้าย</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1296"/>
+        <location filename="../gui/VideoView.qml" line="1380"/>
         <source>Delete</source>
         <translation>ลบ</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1311"/>
+        <location filename="../gui/VideoView.qml" line="1395"/>
         <source>Delete &quot;%1&quot; permanently?</source>
         <translation>ลบ &quot;%1&quot; อย่างถาวรหรือไม่?</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1313"/>
+        <location filename="../gui/VideoView.qml" line="1397"/>
         <source>This folder and everything inside it, including files that are not videos, will be permanently deleted.</source>
         <translation>โฟลเดอร์นี้และทุกอย่างภายใน รวมถึงไฟล์ที่ไม่ใช่วิดีโอ จะถูกลบอย่างถาวร</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1335"/>
+        <location filename="../gui/VideoView.qml" line="1419"/>
         <source>Folder name</source>
         <translation>ชื่อโฟลเดอร์</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="748"/>
-        <location filename="../gui/VideoView.qml" line="961"/>
-        <location filename="../gui/VideoView.qml" line="974"/>
-        <location filename="../gui/VideoView.qml" line="1127"/>
+        <location filename="../gui/VideoView.qml" line="815"/>
+        <location filename="../gui/VideoView.qml" line="1037"/>
+        <location filename="../gui/VideoView.qml" line="1050"/>
+        <location filename="../gui/VideoView.qml" line="1203"/>
         <source>VID</source>
         <translation>วิดีโอ</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1083"/>
+        <location filename="../gui/VideoView.qml" line="1159"/>
         <source>Search YouTube (try &quot;360 video&quot; or &quot;VR180&quot;)</source>
         <translation>ค้นหาใน YouTube (ลอง &quot;360 video&quot; หรือ &quot;VR180&quot;)</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1089"/>
+        <location filename="../gui/VideoView.qml" line="1165"/>
         <source>Search</source>
         <translation>ค้นหา</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1093"/>
+        <location filename="../gui/VideoView.qml" line="1169"/>
         <source>Searching…</source>
         <translation>กำลังค้นหา…</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1154"/>
+        <location filename="../gui/VideoView.qml" line="1230"/>
         <source>Update</source>
         <translation>อัปเดต</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1157"/>
+        <location filename="../gui/VideoView.qml" line="1233"/>
         <source>Updating the YouTube helper…</source>
         <translation>กำลังอัปเดตตัวช่วย YouTube…</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1169"/>
+        <location filename="../gui/VideoView.qml" line="1245"/>
         <source>Paste a link: a video page (YouTube and many other sites) or a video file or stream (MP4, MKV, WebM, HLS .m3u8).</source>
         <translation>วางลิงก์: หน้าวิดีโอ (YouTube และเว็บไซต์อื่นๆ อีกมาก) หรือไฟล์วิดีโอหรือสตรีม (MP4, MKV, WebM, HLS .m3u8)</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1183"/>
+        <location filename="../gui/VideoView.qml" line="1259"/>
         <source>Play</source>
         <translation>เล่น</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1242"/>
+        <location filename="../gui/VideoView.qml" line="1318"/>
         <source>Picture format</source>
         <translation>รูปแบบภาพ</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1246"/>
+        <location filename="../gui/VideoView.qml" line="1322"/>
         <source>Auto</source>
         <translation>อัตโนมัติ</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1246"/>
+        <location filename="../gui/VideoView.qml" line="1322"/>
         <source>2D</source>
         <translation>2D</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1246"/>
+        <location filename="../gui/VideoView.qml" line="1322"/>
         <source>3D side-by-side</source>
         <translation>3D ซ้าย-ขวา</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1246"/>
+        <location filename="../gui/VideoView.qml" line="1322"/>
         <source>3D top-bottom</source>
         <translation>3D บน-ล่าง</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1246"/>
+        <location filename="../gui/VideoView.qml" line="1322"/>
         <source>180° 3D (side-by-side)</source>
         <translation>180° 3D (ซ้าย-ขวา)</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1247"/>
+        <location filename="../gui/VideoView.qml" line="1323"/>
         <source>180° 2D</source>
         <translation>180° 2D</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1247"/>
+        <location filename="../gui/VideoView.qml" line="1323"/>
         <source>360° 2D</source>
         <translation>360° 2D</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1247"/>
+        <location filename="../gui/VideoView.qml" line="1323"/>
         <source>360° 3D (top-bottom)</source>
         <translation>360° 3D (บน-ล่าง)</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1247"/>
+        <location filename="../gui/VideoView.qml" line="1323"/>
         <source>360° 3D (side-by-side)</source>
         <translation>360° 3D (ซ้าย-ขวา)</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1248"/>
+        <location filename="../gui/VideoView.qml" line="1324"/>
         <source>360° cubemap (YouTube EAC)</source>
         <translation>360° cubemap (YouTube EAC)</translation>
     </message>
@@ -4071,6 +4223,254 @@ Performance: 4-neighbor search + minimal processing (~6ms on iGPU)</source>
         <location filename="../backend/webresolver.cpp" line="501"/>
         <source>Updated to %1.</source>
         <translation>อัปเดตเป็น %1 แล้ว</translation>
+    </message>
+</context>
+<context>
+    <name>XrHotkeys</name>
+    <message>
+        <location filename="../streaming/xr/xrhotkeys.cpp" line="53"/>
+        <source>Screen size %1%</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrhotkeys.h" line="159"/>
+        <location filename="../streaming/xr/xrhotkeys.h" line="167"/>
+        <source>A + X + Trigger + Grip</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrhotkeys.h" line="159"/>
+        <location filename="../streaming/xr/xrhotkeys.h" line="167"/>
+        <location filename="../streaming/xr/xrhotkeys.h" line="174"/>
+        <location filename="../streaming/xr/xrhotkeys.h" line="179"/>
+        <location filename="../streaming/xr/xrhotkeys.h" line="184"/>
+        <source>Stop streaming</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrhotkeys.h" line="160"/>
+        <source>Menu (press)</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrhotkeys.h" line="160"/>
+        <location filename="../streaming/xr/xrhotkeys.h" line="187"/>
+        <source>Virtual keyboard</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrhotkeys.h" line="161"/>
+        <source>Menu (hold 1 s)</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrhotkeys.h" line="161"/>
+        <location filename="../streaming/xr/xrhotkeys.h" line="171"/>
+        <location filename="../streaming/xr/xrhotkeys.h" line="176"/>
+        <location filename="../streaming/xr/xrhotkeys.h" line="181"/>
+        <location filename="../streaming/xr/xrhotkeys.h" line="186"/>
+        <source>Recenter the screen</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrhotkeys.h" line="162"/>
+        <source>Hold Menu + Stick up / down</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrhotkeys.h" line="162"/>
+        <location filename="../streaming/xr/xrhotkeys.h" line="170"/>
+        <location filename="../streaming/xr/xrhotkeys.h" line="175"/>
+        <location filename="../streaming/xr/xrhotkeys.h" line="180"/>
+        <location filename="../streaming/xr/xrhotkeys.h" line="188"/>
+        <source>Screen size</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrhotkeys.h" line="163"/>
+        <source>Hold Menu + Stick click</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrhotkeys.h" line="163"/>
+        <location filename="../streaming/xr/xrhotkeys.h" line="172"/>
+        <location filename="../streaming/xr/xrhotkeys.h" line="177"/>
+        <location filename="../streaming/xr/xrhotkeys.h" line="182"/>
+        <location filename="../streaming/xr/xrhotkeys.h" line="191"/>
+        <source>Show / hide this list</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrhotkeys.h" line="164"/>
+        <location filename="../streaming/xr/xrhotkeys.h" line="168"/>
+        <source>Both Menu buttons (hold 2 s)</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrhotkeys.h" line="164"/>
+        <source>Xbox controller mode</source>
+        <translation type="unfinished">โหมดคอนโทรลเลอร์ Xbox</translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrhotkeys.h" line="165"/>
+        <source>Trigger / Grip / Stick</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrhotkeys.h" line="165"/>
+        <source>Click / right-click / scroll</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrhotkeys.h" line="168"/>
+        <source>Back to laser pointer</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrhotkeys.h" line="169"/>
+        <source>Both sticks (hold 1.5 s)</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrhotkeys.h" line="169"/>
+        <source>Steering wheel on / off</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrhotkeys.h" line="170"/>
+        <location filename="../streaming/xr/xrhotkeys.h" line="175"/>
+        <source>Back + LB + RB + Up / Down</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrhotkeys.h" line="171"/>
+        <location filename="../streaming/xr/xrhotkeys.h" line="176"/>
+        <source>Back + LB + RB + A</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrhotkeys.h" line="172"/>
+        <location filename="../streaming/xr/xrhotkeys.h" line="177"/>
+        <source>Back + LB + RB + Y</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrhotkeys.h" line="174"/>
+        <source>Start + Back + LB + RB</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrhotkeys.h" line="179"/>
+        <source>View + L1 + R1 + Menu</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrhotkeys.h" line="180"/>
+        <source>View + L1 + R1 + Up / Down</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrhotkeys.h" line="181"/>
+        <source>View + L1 + R1 + A</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrhotkeys.h" line="182"/>
+        <source>View + L1 + R1 + Y</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrhotkeys.h" line="184"/>
+        <source>Ctrl+Alt+Shift+Q</source>
+        <translation type="unfinished">Ctrl+Alt+Shift+Q</translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrhotkeys.h" line="185"/>
+        <source>Ctrl+Alt+Shift+E</source>
+        <translation type="unfinished">Ctrl+Alt+Shift+E</translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrhotkeys.h" line="185"/>
+        <source>Quit the game and stop streaming</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrhotkeys.h" line="186"/>
+        <source>Ctrl+Alt+Shift+R</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrhotkeys.h" line="187"/>
+        <source>Ctrl+Alt+Shift+K</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrhotkeys.h" line="188"/>
+        <source>Ctrl+Alt+Shift + + / -</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrhotkeys.h" line="189"/>
+        <source>Ctrl+Alt+Shift+V</source>
+        <translation type="unfinished">Ctrl+Alt+Shift+V</translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrhotkeys.h" line="189"/>
+        <source>Paste text</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrhotkeys.h" line="190"/>
+        <source>Ctrl+Alt+Shift+M</source>
+        <translation type="unfinished">Ctrl+Alt+Shift+M</translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrhotkeys.h" line="190"/>
+        <source>Mouse mode</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrhotkeys.h" line="191"/>
+        <source>Ctrl+Alt+Shift+H</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrhotkeys.h" line="199"/>
+        <source>Shortcuts: headset controllers</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrhotkeys.h" line="200"/>
+        <source>Shortcuts: headset controllers (Xbox controller mode)</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrhotkeys.h" line="201"/>
+        <source>Shortcuts: gamepad</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrhotkeys.h" line="202"/>
+        <source>Shortcuts: Steam Controller</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrhotkeys.h" line="203"/>
+        <source>Shortcuts: keyboard</source>
+        <translation type="unfinished"></translation>
+    </message>
+</context>
+<context>
+    <name>player::PlayerSession</name>
+    <message>
+        <location filename="../streaming/player/playersession.cpp" line="915"/>
+        <source>Picture format: %1 (detected)</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../streaming/player/playersession.cpp" line="916"/>
+        <source>Picture format: %1? Not sure - the Format button switches to %2</source>
+        <translation type="unfinished"></translation>
     </message>
 </context>
 </TS>

@@ -446,46 +446,46 @@
 <context>
     <name>AppModel</name>
     <message>
-        <location filename="../gui/appmodel.cpp" line="76"/>
+        <location filename="../gui/appmodel.cpp" line="82"/>
         <source>%1 doesn&apos;t offer VR streaming. It needs VipleStream Server 2.0 or later with PCVR enabled.</source>
         <translation>%1 não oferece transmissão VR. É necessário o VipleStream Server 2.0 ou posterior com PCVR ativado.</translation>
     </message>
     <message>
-        <location filename="../gui/appmodel.cpp" line="80"/>
+        <location filename="../gui/appmodel.cpp" line="86"/>
         <source>%1 is only reachable through the relay. VR streaming needs a direct connection.</source>
         <translation>%1 só pode ser acessado pelo relay. A transmissão VR precisa de uma conexão direta.</translation>
     </message>
     <message>
-        <location filename="../gui/appmodel.cpp" line="84"/>
+        <location filename="../gui/appmodel.cpp" line="90"/>
         <source>%1 is offline.</source>
         <translation>%1 está offline.</translation>
     </message>
     <message>
-        <location filename="../gui/appmodel.cpp" line="841"/>
-        <location filename="../gui/appmodel.cpp" line="849"/>
-        <location filename="../gui/appmodel.cpp" line="858"/>
-        <location filename="../gui/appmodel.cpp" line="872"/>
-        <location filename="../gui/appmodel.cpp" line="1002"/>
+        <location filename="../gui/appmodel.cpp" line="884"/>
+        <location filename="../gui/appmodel.cpp" line="892"/>
+        <location filename="../gui/appmodel.cpp" line="901"/>
+        <location filename="../gui/appmodel.cpp" line="915"/>
+        <location filename="../gui/appmodel.cpp" line="1045"/>
         <source>Switch cancelled</source>
         <translation>Troca cancelada</translation>
     </message>
     <message>
-        <location filename="../gui/appmodel.cpp" line="905"/>
+        <location filename="../gui/appmodel.cpp" line="948"/>
         <source>No host selected</source>
         <translation>Nenhum host selecionado</translation>
     </message>
     <message>
-        <location filename="../gui/appmodel.cpp" line="941"/>
+        <location filename="../gui/appmodel.cpp" line="984"/>
         <source>Server returned no task id</source>
         <translation>O servidor não retornou um ID de tarefa</translation>
     </message>
     <message>
-        <location filename="../gui/appmodel.cpp" line="862"/>
+        <location filename="../gui/appmodel.cpp" line="905"/>
         <source>Switch task disappeared on host</source>
         <translation>A tarefa de troca desapareceu no host</translation>
     </message>
     <message>
-        <location filename="../gui/appmodel.cpp" line="897"/>
+        <location filename="../gui/appmodel.cpp" line="940"/>
         <source>Switch timed out (&gt;150s without server reaching a terminal state)</source>
         <translation>A troca expirou (&gt;150 s sem o servidor chegar a um estado final)</translation>
     </message>
@@ -493,178 +493,178 @@
 <context>
     <name>AppView</name>
     <message>
-        <location filename="../gui/AppView.qml" line="299"/>
-        <location filename="../gui/AppView.qml" line="629"/>
-        <location filename="../gui/AppView.qml" line="1005"/>
+        <location filename="../gui/AppView.qml" line="332"/>
+        <location filename="../gui/AppView.qml" line="662"/>
+        <location filename="../gui/AppView.qml" line="1062"/>
         <source>LIBRARY</source>
         <translation>BIBLIOTECA</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="309"/>
+        <location filename="../gui/AppView.qml" line="342"/>
         <source>HOST</source>
         <translation>HOST</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="310"/>
+        <location filename="../gui/AppView.qml" line="343"/>
         <source>TITLES</source>
         <translation>TÍTULOS</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="319"/>
+        <location filename="../gui/AppView.qml" line="352"/>
         <source>● SESSION ACTIVE</source>
         <translation>● SESSÃO ATIVA</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="319"/>
+        <location filename="../gui/AppView.qml" line="352"/>
         <source>IDLE</source>
         <translation>OCIOSO</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="322"/>
+        <location filename="../gui/AppView.qml" line="355"/>
         <source>TAP HERO TO LAUNCH</source>
         <translation>TOQUE NO DESTAQUE PARA INICIAR</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="323"/>
+        <location filename="../gui/AppView.qml" line="356"/>
         <source>NO TITLES</source>
         <translation>NENHUM TÍTULO</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="343"/>
+        <location filename="../gui/AppView.qml" line="376"/>
         <source>FEATURED</source>
         <translation>DESTAQUE</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="363"/>
+        <location filename="../gui/AppView.qml" line="396"/>
         <source>PICK A TITLE TO LAUNCH</source>
         <translation>ESCOLHA UM TÍTULO PARA INICIAR</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="387"/>
+        <location filename="../gui/AppView.qml" line="420"/>
         <source>LAUNCH · TO · STREAM</source>
         <translation>INICIAR · PARA · TRANSMITIR</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="529"/>
-        <location filename="../gui/AppView.qml" line="641"/>
-        <location filename="../gui/AppView.qml" line="709"/>
+        <location filename="../gui/AppView.qml" line="562"/>
+        <location filename="../gui/AppView.qml" line="674"/>
+        <location filename="../gui/AppView.qml" line="742"/>
         <source>Video</source>
         <translation>Vídeo</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="566"/>
-        <location filename="../gui/AppView.qml" line="962"/>
+        <location filename="../gui/AppView.qml" line="599"/>
+        <location filename="../gui/AppView.qml" line="1019"/>
         <source>Resume Game</source>
         <translation>Retornar ao Jogo</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="592"/>
-        <location filename="../gui/AppView.qml" line="966"/>
+        <location filename="../gui/AppView.qml" line="625"/>
+        <location filename="../gui/AppView.qml" line="1023"/>
         <source>Quit Game</source>
         <translation>Sair do Jogo</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="672"/>
+        <location filename="../gui/AppView.qml" line="705"/>
         <source>VR</source>
         <translation>VR</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="737"/>
+        <location filename="../gui/AppView.qml" line="770"/>
         <source>PLAYING</source>
         <translation>JOGANDO</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="962"/>
+        <location filename="../gui/AppView.qml" line="1019"/>
         <source>Launch Game</source>
         <translation>Iniciar Jogo</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="973"/>
+        <location filename="../gui/AppView.qml" line="1030"/>
         <source>Direct Launch</source>
         <translation>Iniciar Diretamente</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="977"/>
+        <location filename="../gui/AppView.qml" line="1034"/>
         <source>Launch this app immediately when the host is selected, bypassing the app selection grid.</source>
         <translation>Inicia este aplicativo imediatamente quando o host for selecionado, ignorando a parte de seleção de aplicativos.</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="985"/>
+        <location filename="../gui/AppView.qml" line="1042"/>
         <source>Hide Game</source>
         <translation>Esconder Jogo</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="989"/>
+        <location filename="../gui/AppView.qml" line="1046"/>
         <source>Hide this game from the app grid. To access hidden games, right-click on the host and choose %1.</source>
         <translation>Esconde este jogo da grade de aplicativos. Para acessar jogos ocultos, clique com o botão direito do mouse no host e escolha %1.</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="989"/>
+        <location filename="../gui/AppView.qml" line="1046"/>
         <source>View All Apps</source>
         <translation>Ver Todos os Jogos</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1005"/>
+        <location filename="../gui/AppView.qml" line="1062"/>
         <source>EMPTY</source>
         <translation>VAZIO</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1015"/>
+        <location filename="../gui/AppView.qml" line="1072"/>
         <source>This computer doesn&apos;t seem to have any applications or some applications are hidden</source>
         <translation>Este computador parece não ter nenhum aplicativo, ou alguns aplicativos estão ocultos</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1033"/>
+        <location filename="../gui/AppView.qml" line="1090"/>
         <source>Are you sure you want to quit %1? Any unsaved progress will be lost.</source>
         <translation>Tem certeza de que deseja sair do %1? Qualquer progresso não salvo será perdido.</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1073"/>
+        <location filename="../gui/AppView.qml" line="1130"/>
         <source>How do you want to play?</source>
         <translation>Como você quer jogar?</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1133"/>
+        <location filename="../gui/AppView.qml" line="1190"/>
         <source>Play in VR</source>
         <translation type="unfinished">Reproduzir em VR</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1144"/>
+        <location filename="../gui/AppView.qml" line="1201"/>
         <source>Stream this game to the headset as a VR app</source>
         <translation>Transmite este jogo para o headset como um aplicativo VR</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1154"/>
+        <location filename="../gui/AppView.qml" line="1211"/>
         <source>Play on virtual screen</source>
         <translation>Jogar na tela virtual</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1165"/>
+        <location filename="../gui/AppView.qml" line="1222"/>
         <source>Show the game on the headset&apos;s virtual screen</source>
         <translation>Mostra o jogo na tela virtual do headset</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1180"/>
+        <location filename="../gui/AppView.qml" line="1237"/>
         <source>%1 is currently using this host. Do you want to take over the session? Their session will be disconnected.</source>
         <translation>%1 está usando este host no momento. Deseja assumir a sessão? A sessão dessa pessoa será desconectada.</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1246"/>
+        <location filename="../gui/AppView.qml" line="1303"/>
         <source>STEAM PROFILE</source>
         <translation>CONTA STEAM</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1271"/>
+        <location filename="../gui/AppView.qml" line="1328"/>
         <source>This Steam account has no saved password on the host. Sign in on the host once before switching to it.</source>
         <translation>Esta conta Steam não tem senha salva no host. Faça login uma vez no host antes de trocar para ela.</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1410"/>
+        <location filename="../gui/AppView.qml" line="1467"/>
         <source>Switching Steam account…</source>
         <translation>Trocando de conta Steam…</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1423"/>
+        <location filename="../gui/AppView.qml" line="1480"/>
         <source>Steam will close and re-login on the host.
 This can take 60–90 seconds on a typical box.
 If it stalls longer, check the host — Steam Guard 2FA may be prompting.</source>
@@ -726,93 +726,157 @@ Se demorar mais, verifique o host — o Steam Guard (2FA) pode estar pedindo con
 <context>
     <name>ComputerModel</name>
     <message>
-        <location filename="../gui/computermodel.cpp" line="144"/>
+        <location filename="../gui/computermodel.cpp" line="145"/>
         <source>Online</source>
         <translation>Online</translation>
     </message>
     <message>
-        <location filename="../gui/computermodel.cpp" line="147"/>
+        <location filename="../gui/computermodel.cpp" line="148"/>
         <source>Offline</source>
         <translation>Offline</translation>
     </message>
     <message>
-        <location filename="../gui/computermodel.cpp" line="150"/>
-        <location filename="../gui/computermodel.cpp" line="162"/>
-        <location filename="../gui/computermodel.cpp" line="174"/>
-        <location filename="../gui/computermodel.cpp" line="176"/>
+        <location filename="../gui/computermodel.cpp" line="151"/>
+        <location filename="../gui/computermodel.cpp" line="163"/>
+        <location filename="../gui/computermodel.cpp" line="175"/>
         <location filename="../gui/computermodel.cpp" line="177"/>
+        <location filename="../gui/computermodel.cpp" line="178"/>
         <source>Unknown</source>
         <translation>Desconhecido</translation>
     </message>
     <message>
-        <location filename="../gui/computermodel.cpp" line="156"/>
+        <location filename="../gui/computermodel.cpp" line="157"/>
         <source>Paired</source>
         <translation>Conectado</translation>
     </message>
     <message>
-        <location filename="../gui/computermodel.cpp" line="159"/>
+        <location filename="../gui/computermodel.cpp" line="160"/>
         <source>Unpaired</source>
         <translation>Não pareado</translation>
     </message>
     <message>
-        <location filename="../gui/computermodel.cpp" line="166"/>
+        <location filename="../gui/computermodel.cpp" line="167"/>
         <source>Name: %1</source>
         <translation>Nome: %1</translation>
     </message>
     <message>
-        <location filename="../gui/computermodel.cpp" line="167"/>
+        <location filename="../gui/computermodel.cpp" line="168"/>
         <source>Status: %1</source>
         <translation>Status: %1</translation>
     </message>
     <message>
-        <location filename="../gui/computermodel.cpp" line="168"/>
+        <location filename="../gui/computermodel.cpp" line="169"/>
         <source>Active Address: %1</source>
         <translation>Endereço ativo: %1</translation>
     </message>
     <message>
-        <location filename="../gui/computermodel.cpp" line="169"/>
+        <location filename="../gui/computermodel.cpp" line="170"/>
         <source>UUID: %1</source>
         <translation>UUID: %1</translation>
     </message>
     <message>
-        <location filename="../gui/computermodel.cpp" line="170"/>
+        <location filename="../gui/computermodel.cpp" line="171"/>
         <source>Local Address: %1</source>
         <translation>Endereço local: %1</translation>
     </message>
     <message>
-        <location filename="../gui/computermodel.cpp" line="171"/>
+        <location filename="../gui/computermodel.cpp" line="172"/>
         <source>Remote Address: %1</source>
         <translation>Endereço remoto: %1</translation>
     </message>
     <message>
-        <location filename="../gui/computermodel.cpp" line="172"/>
+        <location filename="../gui/computermodel.cpp" line="173"/>
         <source>IPv6 Address: %1</source>
         <translation>Endereço IPv6: %1</translation>
     </message>
     <message>
-        <location filename="../gui/computermodel.cpp" line="173"/>
+        <location filename="../gui/computermodel.cpp" line="174"/>
         <source>Manual Address: %1</source>
         <translation>Endereço manual: %1</translation>
     </message>
     <message>
-        <location filename="../gui/computermodel.cpp" line="174"/>
+        <location filename="../gui/computermodel.cpp" line="175"/>
         <source>MAC Address: %1</source>
         <translation>Endereço MAC: %1</translation>
     </message>
     <message>
-        <location filename="../gui/computermodel.cpp" line="175"/>
+        <location filename="../gui/computermodel.cpp" line="176"/>
         <source>Pair State: %1</source>
         <translation>Status da conexão: %1</translation>
     </message>
     <message>
-        <location filename="../gui/computermodel.cpp" line="176"/>
+        <location filename="../gui/computermodel.cpp" line="177"/>
         <source>Running Game ID: %1</source>
         <translation>Executando Jogo ID: %1</translation>
     </message>
     <message>
-        <location filename="../gui/computermodel.cpp" line="177"/>
+        <location filename="../gui/computermodel.cpp" line="178"/>
         <source>HTTPS Port: %1</source>
         <translation>Porta HTTPS: %1</translation>
+    </message>
+</context>
+<context>
+    <name>DesktopLaunchSegue</name>
+    <message>
+        <location filename="../gui/DesktopLaunchSegue.qml" line="26"/>
+        <source>Connecting to %1...</source>
+        <translation>Conectando a %1...</translation>
+    </message>
+    <message>
+        <location filename="../gui/DesktopLaunchSegue.qml" line="80"/>
+        <source>%1 went offline.</source>
+        <translation>%1 ficou offline.</translation>
+    </message>
+    <message>
+        <location filename="../gui/DesktopLaunchSegue.qml" line="116"/>
+        <source>Couldn&apos;t load the app list from %1.</source>
+        <translation>Não foi possível carregar a lista de aplicativos de %1.</translation>
+    </message>
+    <message>
+        <location filename="../gui/DesktopLaunchSegue.qml" line="119"/>
+        <source>Loading app list...</source>
+        <translation>Carregando lista de aplicativos...</translation>
+    </message>
+    <message>
+        <location filename="../gui/DesktopLaunchSegue.qml" line="146"/>
+        <source>another app</source>
+        <translation>outro aplicativo</translation>
+    </message>
+    <message>
+        <location filename="../gui/DesktopLaunchSegue.qml" line="193"/>
+        <source>%1 doesn&apos;t have an app named Desktop, so the app list is shown instead.</source>
+        <translation>%1 não tem um aplicativo chamado Desktop, então a lista de aplicativos é exibida.</translation>
+    </message>
+    <message>
+        <location filename="../gui/DesktopLaunchSegue.qml" line="235"/>
+        <location filename="../gui/DesktopLaunchSegue.qml" line="348"/>
+        <source>Cancel</source>
+        <translation>Cancelar</translation>
+    </message>
+    <message>
+        <location filename="../gui/DesktopLaunchSegue.qml" line="248"/>
+        <source>%1 is currently using this host. Do you want to take over the session? Their session will be disconnected.</source>
+        <translation>%1 está usando este host no momento. Deseja assumir a sessão? A sessão dessa pessoa será desconectada.</translation>
+    </message>
+    <message>
+        <location filename="../gui/DesktopLaunchSegue.qml" line="266"/>
+        <source>%1 is already running on %2</source>
+        <translation>%1 já está em execução em %2</translation>
+    </message>
+    <message>
+        <location filename="../gui/DesktopLaunchSegue.qml" line="315"/>
+        <source>Resume %1</source>
+        <translation>Retomar %1</translation>
+    </message>
+    <message>
+        <location filename="../gui/DesktopLaunchSegue.qml" line="326"/>
+        <source>Quit %1 and stream the desktop</source>
+        <translation>Sair de %1 e transmitir a área de trabalho</translation>
+    </message>
+    <message>
+        <location filename="../gui/DesktopLaunchSegue.qml" line="337"/>
+        <source>Any unsaved progress in %1 will be lost.</source>
+        <translation>Qualquer progresso não salvo em %1 será perdido.</translation>
     </message>
 </context>
 <context>
@@ -925,242 +989,268 @@ Se demorar mais, verifique o host — o Steam Guard (2FA) pode estar pedindo con
 <context>
     <name>PcView</name>
     <message>
-        <location filename="../gui/PcView.qml" line="27"/>
+        <location filename="../gui/PcView.qml" line="29"/>
         <source>Computers</source>
         <translation>Computadores</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="78"/>
+        <location filename="../gui/PcView.qml" line="190"/>
         <source>Unable to connect to the specified PC.</source>
         <translation>Não foi possível conectar ao computador especificado.</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="84"/>
+        <location filename="../gui/PcView.qml" line="196"/>
         <source>Click the Help button for possible solutions.</source>
         <translation>Clique no botão de Ajuda para possíveis soluções.</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="115"/>
+        <location filename="../gui/PcView.qml" line="227"/>
         <source>Automatic PC discovery is disabled. Add your PC manually.</source>
         <translation>A descoberta automática de computador está desabilitada. Adicione seu computador manualmente.</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="114"/>
+        <location filename="../gui/PcView.qml" line="226"/>
         <source>Searching for compatible hosts on your local network...</source>
         <translation>Procurando hosts compatíveis em sua rede local...</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="81"/>
+        <location filename="../gui/PcView.qml" line="193"/>
         <source>This PC&apos;s Internet connection is blocking VipleStream. Streaming over the Internet may not work while connected to this network.</source>
         <translation>A conexão de Internet deste PC está bloqueando o VipleStream. A transmissão pela Internet pode não funcionar enquanto estiver conectado a esta rede.</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="205"/>
+        <location filename="../gui/PcView.qml" line="317"/>
         <source>HOSTS</source>
         <translation>HOSTS</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="213"/>
+        <location filename="../gui/PcView.qml" line="325"/>
         <source>LOCAL NETWORK</source>
         <translation>REDE LOCAL</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="223"/>
+        <location filename="../gui/PcView.qml" line="335"/>
         <source>MDNS ON</source>
         <translation>MDNS LIGADO</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="223"/>
+        <location filename="../gui/PcView.qml" line="335"/>
         <source>MDNS OFF</source>
         <translation>MDNS DESLIGADO</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="225"/>
+        <location filename="../gui/PcView.qml" line="337"/>
         <source>FOUND</source>
         <translation>ENCONTRADOS</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="228"/>
+        <location filename="../gui/PcView.qml" line="340"/>
         <source>READY TO LAUNCH</source>
         <translation>PRONTO PARA INICIAR</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="229"/>
+        <location filename="../gui/PcView.qml" line="341"/>
         <source>NO PAIRED HOST</source>
         <translation>NENHUM HOST PAREADO</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="251"/>
+        <location filename="../gui/PcView.qml" line="363"/>
         <source>FEATURED</source>
         <translation>DESTAQUE</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="273"/>
+        <location filename="../gui/PcView.qml" line="385"/>
         <source>PICK A HOST TO CONNECT</source>
         <translation>ESCOLHA UM HOST PARA CONECTAR</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="298"/>
+        <location filename="../gui/PcView.qml" line="410"/>
         <source>STREAM · PATCH · 2026</source>
         <translation>TRANSMISSÃO · PATCH · 2026</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="384"/>
+        <location filename="../gui/PcView.qml" line="496"/>
         <source>OFFLINE</source>
         <translation>OFFLINE</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="385"/>
+        <location filename="../gui/PcView.qml" line="497"/>
         <source>UNPAIRED</source>
         <translation>NÃO PAREADO</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="386"/>
+        <location filename="../gui/PcView.qml" line="498"/>
         <source>READY</source>
         <translation>PRONTO</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="445"/>
+        <location filename="../gui/PcView.qml" line="557"/>
         <source>MULTI-LINK</source>
         <translation>MULTICONEXÃO</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="601"/>
+        <location filename="../gui/PcView.qml" line="713"/>
         <source>Wake PC</source>
         <translation>Acordar computador</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="607"/>
+        <location filename="../gui/PcView.qml" line="719"/>
         <source>Auto Wake-on-LAN: ON</source>
         <translation>Wake-on-LAN automático: LIGADO</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="608"/>
+        <location filename="../gui/PcView.qml" line="720"/>
         <source>Auto Wake-on-LAN: OFF</source>
         <translation>Wake-on-LAN automático: DESLIGADO</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="628"/>
+        <location filename="../gui/PcView.qml" line="740"/>
         <source>Test Network</source>
         <translation>Testar conexão</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="652"/>
+        <location filename="../gui/PcView.qml" line="755"/>
+        <source>Desktop mode</source>
+        <translation>Modo área de trabalho</translation>
+    </message>
+    <message>
+        <location filename="../gui/PcView.qml" line="765"/>
+        <source>Clicking this PC starts streaming its desktop right away, without showing the app list. Use %1 to pick another app.</source>
+        <translation>Clicar neste PC começa a transmitir a área de trabalho imediatamente, sem mostrar a lista de aplicativos. Use %1 para escolher outro aplicativo.</translation>
+    </message>
+    <message>
+        <location filename="../gui/PcView.qml" line="772"/>
         <source>Rename PC</source>
         <translation>Renomear PC</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="661"/>
+        <location filename="../gui/PcView.qml" line="781"/>
         <source>Delete PC</source>
         <translation>Excluir PC</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="670"/>
+        <location filename="../gui/PcView.qml" line="790"/>
         <source>View Details</source>
         <translation>Ver detalhes</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="682"/>
+        <location filename="../gui/PcView.qml" line="139"/>
         <source>The version of GeForce Experience on %1 is not supported by this build of VipleStream. You must update VipleStream to stream from %1.</source>
         <translation>A versão do GeForce Experience em %1 não é suportada por esta versão do VipleStream. Você precisa atualizar o VipleStream para transmitir de %1.</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="799"/>
+        <location filename="../gui/PcView.qml" line="944"/>
+        <source>Couldn&apos;t reach %1.</source>
+        <translation>Não foi possível alcançar %1.</translation>
+    </message>
+    <message>
+        <location filename="../gui/PcView.qml" line="947"/>
+        <source>Checking %1&apos;s status...</source>
+        <translation>Verificando o status de %1...</translation>
+    </message>
+    <message>
+        <location filename="../gui/PcView.qml" line="958"/>
+        <source>%1 is offline. Make sure it is turned on and connected to the network.</source>
+        <translation>%1 está offline. Verifique se ele está ligado e conectado à rede.</translation>
+    </message>
+    <message>
+        <location filename="../gui/PcView.qml" line="963"/>
+        <source>%1 didn&apos;t come online after the wake request.</source>
+        <translation>%1 não ficou online após a solicitação de ativação.</translation>
+    </message>
+    <message>
+        <location filename="../gui/PcView.qml" line="966"/>
+        <source>Waking %1...</source>
+        <translation>Ativando %1...</translation>
+    </message>
+    <message>
+        <location filename="../gui/PcView.qml" line="1032"/>
         <source>PAIRING</source>
         <translation>PAREAMENTO</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="799"/>
+        <location filename="../gui/PcView.qml" line="1032"/>
         <source>STEP 02 / 03</source>
         <translation>ETAPA 02 / 03</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="808"/>
+        <location filename="../gui/PcView.qml" line="1041"/>
         <source>Enter PIN on host</source>
         <translation>Digite o PIN no host</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="848"/>
+        <location filename="../gui/PcView.qml" line="1081"/>
         <source>If your host PC is running VipleStream-Server, navigate to the VipleStream-Server web UI to enter the PIN.</source>
         <translation>Se o PC host estiver executando o VipleStream-Server, acesse a interface web do VipleStream-Server para digitar o PIN.</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="870"/>
+        <location filename="../gui/PcView.qml" line="1103"/>
         <source>WAITING FOR HOST</source>
         <translation>AGUARDANDO O HOST</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="903"/>
+        <location filename="../gui/PcView.qml" line="1136"/>
         <source>VipleStream is testing your network connection to determine if any required ports are blocked.</source>
         <translation>O VipleStream está testando sua conexão de rede para verificar se alguma porta necessária está bloqueada.</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="910"/>
+        <location filename="../gui/PcView.qml" line="1143"/>
         <source>The network test could not be performed because none of VipleStream&apos;s connection testing servers were reachable from this PC. Check your Internet connection or try again later.</source>
         <translation>Não foi possível realizar o teste de rede porque nenhum dos servidores de teste de conexão do VipleStream pôde ser acessado a partir deste PC. Verifique sua conexão com a Internet ou tente novamente mais tarde.</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="914"/>
+        <location filename="../gui/PcView.qml" line="1147"/>
         <source>This network does not appear to be blocking VipleStream. If you still have trouble connecting, check your PC&apos;s firewall settings.</source>
         <translation>Esta rede não parece estar bloqueando o VipleStream. Se ainda tiver problemas para conectar, verifique as configurações de firewall do seu PC.</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="914"/>
+        <location filename="../gui/PcView.qml" line="1147"/>
         <source>If you are trying to stream over the Internet, install the VipleStream-Server Internet Hosting Tool on your gaming PC and run the included Internet Streaming Tester to check your gaming PC&apos;s Internet connection.</source>
         <translation>Se você estiver tentando transmitir pela Internet, instale a Internet Hosting Tool do VipleStream-Server no seu PC de jogos e execute o Internet Streaming Tester incluído para verificar a conexão de Internet do PC de jogos.</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="918"/>
+        <location filename="../gui/PcView.qml" line="1151"/>
         <source>Your PC&apos;s current network connection seems to be blocking VipleStream. Streaming over the Internet may not work while connected to this network.</source>
         <translation>A conexão de rede atual do seu PC parece estar bloqueando o VipleStream. A transmissão pela Internet pode não funcionar enquanto estiver conectado a esta rede.</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="903"/>
+        <location filename="../gui/PcView.qml" line="1136"/>
         <source>This may take a few seconds…</source>
         <translation>Isso pode demorar alguns segundos…</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="918"/>
+        <location filename="../gui/PcView.qml" line="1151"/>
         <source>The following network ports were blocked:</source>
         <translation>As seguintes portas de rede foram bloqueadas:</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="586"/>
+        <location filename="../gui/PcView.qml" line="698"/>
         <source>PC Status: %1</source>
         <translation>Status do PC: %1</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="586"/>
+        <location filename="../gui/PcView.qml" line="698"/>
         <source>Online</source>
         <translation>Online</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="586"/>
+        <location filename="../gui/PcView.qml" line="698"/>
         <source>Offline</source>
         <translation>Offline</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="591"/>
+        <location filename="../gui/PcView.qml" line="703"/>
+        <location filename="../gui/PcView.qml" line="765"/>
         <source>View All Apps</source>
         <translation>Ver Todos os Jogos</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="643"/>
-        <source>Click goes straight to desktop: On</source>
-        <translation>Clicar vai direto para a área de trabalho: LIGADO</translation>
-    </message>
-    <message>
-        <location filename="../gui/PcView.qml" line="644"/>
-        <source>Click goes straight to desktop: Off</source>
-        <translation>Clicar vai direto para a área de trabalho: DESLIGADO</translation>
-    </message>
-    <message>
-        <location filename="../gui/PcView.qml" line="886"/>
+        <location filename="../gui/PcView.qml" line="1119"/>
         <source>Are you sure you want to remove &apos;%1&apos;?</source>
         <translation>Tem certeza de que deseja remover &apos;%1&apos;?</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="930"/>
+        <location filename="../gui/PcView.qml" line="1163"/>
         <source>Enter the new name for this PC:</source>
         <translation>Digite o novo nome para este PC:</translation>
     </message>
@@ -1283,430 +1373,445 @@ Se demorar mais, verifique o host — o Steam Guard (2FA) pode estar pedindo con
 <context>
     <name>Session</name>
     <message>
-        <location filename="../streaming/session.cpp" line="726"/>
+        <location filename="../streaming/session.cpp" line="730"/>
         <source>No video received from host.</source>
         <translation>Nenhum vídeo recebido do host.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="727"/>
+        <location filename="../streaming/session.cpp" line="731"/>
         <source>Check your firewall and port forwarding rules for port(s): %1</source>
         <translation>Verifique seu firewall e as regras de redirecionamento para a(s) porta(s): %1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="732"/>
+        <location filename="../streaming/session.cpp" line="736"/>
         <source>Your network connection isn&apos;t performing well. Reduce your video bitrate setting or try a faster connection.</source>
         <translation>Sua conexão de rede não está com bom desempenho. Reduza a taxa de bits do vídeo ou tente uma conexão mais rápida.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="738"/>
+        <location filename="../streaming/session.cpp" line="742"/>
         <source>Something went wrong on your host PC when starting the stream.</source>
         <translation>Algo deu errado no PC host ao iniciar a transmissão.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="739"/>
+        <location filename="../streaming/session.cpp" line="743"/>
         <source>Make sure you don&apos;t have any DRM-protected content open on your host PC. You can also try restarting your host PC.</source>
         <translation>Verifique se não há nenhum conteúdo protegido por DRM aberto no PC host. Você também pode tentar reiniciar o PC host.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="744"/>
+        <location filename="../streaming/session.cpp" line="748"/>
         <source>The host PC reported a fatal video encoding error.</source>
         <translation>O PC host relatou um erro fatal de codificação de vídeo.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="745"/>
+        <location filename="../streaming/session.cpp" line="749"/>
         <source>Try disabling HDR mode, changing the streaming resolution, or changing your host PC&apos;s display resolution.</source>
         <translation>Tente desativar o modo HDR, alterar a resolução da transmissão ou alterar a resolução da tela do PC host.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="752"/>
+        <location filename="../streaming/session.cpp" line="756"/>
         <source>The control connection to the host was lost. The network may have dropped briefly or the host went offline. You can try to resume the stream later.</source>
         <translation>A conexão de controle com o servidor foi interrompida — pode ser uma queda momentânea da rede ou o servidor está offline. Tente retomar a transmissão (resume) mais tarde.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="761"/>
+        <location filename="../streaming/session.cpp" line="765"/>
         <source>Connection terminated</source>
         <translation>Conexão encerrada</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="762"/>
+        <location filename="../streaming/session.cpp" line="766"/>
         <source>Error code: %1</source>
         <translation>Código de erro: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2705"/>
+        <location filename="../streaming/session.cpp" line="2709"/>
         <source>The version of GeForce Experience on %1 is not supported by this build of Moonlight. You must update Moonlight to stream from %1.</source>
         <translation>A versão do GeForce Experience em %1 não é suportada por esta versão do Moonlight. Você deve atualizar o Moonlight to stream para %1.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2711"/>
+        <location filename="../streaming/session.cpp" line="2715"/>
         <source>Your selection to enable remote desktop mouse mode may cause problems in games.</source>
         <translation>Sua opção de ativar o modo de mouse para área de trabalho remota pode causar problemas em jogos.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2715"/>
+        <location filename="../streaming/session.cpp" line="2719"/>
         <source>Your settings selection to force software decoding may cause poor streaming performance.</source>
         <translation>Sua opção de forçar a decodificação por software pode causar baixo desempenho na transmissão.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2786"/>
+        <location filename="../streaming/session.cpp" line="2790"/>
         <source>Your host PC doesn&apos;t support encoding HEVC.</source>
         <translation>Seu PC host não suporta codificação HEVC.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2804"/>
+        <location filename="../streaming/session.cpp" line="2808"/>
         <source>Using software decoding due to your selection to force HEVC without GPU support. This may cause poor streaming performance.</source>
         <translation>Usando decodificação por software porque você optou por forçar HEVC sem suporte da GPU. Isso pode causar baixo desempenho na transmissão.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2756"/>
+        <location filename="../streaming/session.cpp" line="2760"/>
         <source>Your host software or GPU doesn&apos;t support encoding AV1.</source>
         <translation>O software ou a GPU do seu host não suporta codificação AV1.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2774"/>
+        <location filename="../streaming/session.cpp" line="2778"/>
         <source>Using software decoding due to your selection to force AV1 without GPU support. This may cause poor streaming performance.</source>
         <translation>Usando decodificação por software porque você optou por forçar AV1 sem suporte da GPU. Isso pode causar baixo desempenho na transmissão.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2851"/>
+        <location filename="../streaming/session.cpp" line="2855"/>
         <source>Your host PC doesn&apos;t support HDR streaming.</source>
         <translation>Seu PC host não suporta transmissão HDR.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2843"/>
+        <location filename="../streaming/session.cpp" line="2847"/>
         <source>HDR is not supported using the H.264 codec.</source>
         <translation>HDR não é suportado com o codec H.264.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2878"/>
+        <location filename="../streaming/session.cpp" line="2882"/>
         <source>This PC&apos;s GPU doesn&apos;t support AV1 Main10 decoding for HDR streaming.</source>
         <translation>A GPU deste PC não suporta decodificação AV1 Main10 para transmissão HDR.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2847"/>
+        <location filename="../streaming/session.cpp" line="2851"/>
         <source>This PC&apos;s GPU doesn&apos;t support 10-bit HEVC or AV1 decoding for HDR streaming.</source>
         <translation>A GPU deste PC não suporta decodificação HEVC ou AV1 de 10 bits para transmissão HDR.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2911"/>
+        <location filename="../streaming/session.cpp" line="2915"/>
         <source>Your host PC and client PC don&apos;t support the same HDR video codecs.</source>
         <translation>Seu PC host e seu PC cliente não suportam os mesmos codecs de vídeo HDR.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3015"/>
+        <location filename="../streaming/session.cpp" line="3019"/>
         <source>Video resolutions over 4K are not supported by the H.264 codec.</source>
         <translation>Resoluções de vídeo acima de 4K não são suportadas pelo codec H.264.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4865"/>
+        <location filename="../streaming/session.cpp" line="5128"/>
         <source>Host returned error: %1</source>
         <translation>O host retornou um erro: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2823"/>
+        <location filename="../streaming/session.cpp" line="2827"/>
         <source>Using software decoding due to your selection to force H.264 without GPU support. This may cause poor streaming performance.</source>
         <translation>Usando decodificação por software porque você optou por forçar H.264 sem suporte da GPU. Isso pode causar baixo desempenho na transmissão.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1045"/>
+        <location filename="../streaming/session.cpp" line="1049"/>
         <source>This game doesn&apos;t use VR controllers - switched to Xbox controller mode</source>
         <translation>Este jogo não usa controles VR - alternado para o modo controle Xbox</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1049"/>
+        <location filename="../streaming/session.cpp" line="1053"/>
         <source>Xbox controller mode: on</source>
         <translation>Modo controle Xbox: ativado</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1053"/>
+        <location filename="../streaming/session.cpp" line="1057"/>
         <source>Xbox controller mode: off (VR controllers)</source>
         <translation>Modo controle Xbox: desativado (controles VR)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1057"/>
+        <location filename="../streaming/session.cpp" line="1061"/>
         <source>Xbox controller mode unavailable: install ViGEmBus on the host</source>
         <translation>Modo controle Xbox indisponível: instale o ViGEmBus no host</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1060"/>
+        <location filename="../streaming/session.cpp" line="1064"/>
         <source>Microphone not available on the host: Steam&apos;s &quot;Steam Streaming Microphone&quot; device was not found</source>
         <translation>Microfone indisponível no host: o dispositivo &quot;Steam Streaming Microphone&quot; do Steam não foi encontrado</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1235"/>
+        <location filename="../streaming/session.cpp" line="1239"/>
         <source>Another headset is using SteamVR on %1 (for example Steam Link). Disconnect it, then try again.</source>
         <translation>Outro headset está usando o SteamVR em %1 (por exemplo, o Steam Link). Desconecte-o e tente novamente.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1237"/>
+        <location filename="../streaming/session.cpp" line="1241"/>
         <source>A VR game is already running on %1 without VipleStream. Quit it, then try again.</source>
         <translation>Um jogo VR já está em execução em %1 sem o VipleStream. Feche-o e tente novamente.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1239"/>
+        <location filename="../streaming/session.cpp" line="1243"/>
         <source>SteamVR on %1 has to restart, but a VR game is still running there. Quit the game first (Quit Game in the app list), then try again.</source>
         <translation>O SteamVR em %1 precisa reiniciar, mas um jogo VR ainda está em execução lá. Feche o jogo primeiro (Sair do Jogo na lista de aplicativos) e tente novamente.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1242"/>
+        <location filename="../streaming/session.cpp" line="1246"/>
         <source>SteamVR on %1 started in safe mode and blocked the VipleStream driver. Restart SteamVR on the host, then try again.</source>
         <translation>O SteamVR em %1 iniciou no modo de segurança e bloqueou o driver do VipleStream. Reinicie o SteamVR no host e tente novamente.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1244"/>
+        <location filename="../streaming/session.cpp" line="1248"/>
         <source>SteamVR is not installed on %1.</source>
         <translation>O SteamVR não está instalado em %1.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1246"/>
+        <location filename="../streaming/session.cpp" line="1250"/>
         <source>Steam is not signed in on %1. Sign in to Steam on the host (for example in desktop mode), then try again.</source>
         <translation>O Steam não está conectado em %1. Faça login no Steam no host (por exemplo, no modo área de trabalho) e tente novamente.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1248"/>
+        <location filename="../streaming/session.cpp" line="1252"/>
         <source>Nobody is signed in to Windows on %1.</source>
         <translation>Ninguém está conectado ao Windows em %1.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1250"/>
+        <location filename="../streaming/session.cpp" line="1254"/>
         <source>%1 is on the Windows sign-in or lock screen. Sign in on the host, then try again.</source>
         <translation>%1 está na tela de login ou de bloqueio do Windows. Faça login no host e tente novamente.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1253"/>
+        <location filename="../streaming/session.cpp" line="1257"/>
         <source>SteamVR on %1 did not start in time. Try again.</source>
         <translation>O SteamVR em %1 não iniciou a tempo. Tente novamente.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1255"/>
+        <location filename="../streaming/session.cpp" line="1259"/>
         <source>%1 could not start VR (error %2).</source>
         <translation>%1 não conseguiu iniciar o VR (erro %2).</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1280"/>
+        <location filename="../streaming/session.cpp" line="1284"/>
         <source>%1 doesn&apos;t offer VR streaming. It needs VipleStream Server 2.0 or later with PCVR enabled.</source>
         <translation>%1 não oferece transmissão VR. É necessário o VipleStream Server 2.0 ou posterior com PCVR ativado.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1290"/>
+        <location filename="../streaming/session.cpp" line="1294"/>
         <source>%1 is only reachable through the relay. VR streaming needs a direct connection.</source>
         <translation>%1 só pode ser acessado pelo relay. A transmissão VR precisa de uma conexão direta.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1298"/>
+        <location filename="../streaming/session.cpp" line="1302"/>
         <source>The video codec setting forces AV1, but VR streaming needs HEVC or H.264. Change the video codec in Settings.</source>
         <translation>A configuração de codec de vídeo força AV1, mas a transmissão VR precisa de HEVC ou H.264. Altere o codec de vídeo nas Configurações.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1986"/>
+        <location filename="../streaming/session.cpp" line="1990"/>
         <source>Failed to initialize video subsystem: %1</source>
         <translation>Falha ao inicializar o subsistema de vídeo: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2107"/>
+        <location filename="../streaming/session.cpp" line="2111"/>
         <source>Failed to create window for hardware decode test: %1</source>
         <translation>Falha ao criar a janela para o teste de decodificação por hardware: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2246"/>
+        <location filename="../streaming/session.cpp" line="2250"/>
         <source>Invalid stream frame rate (%1 FPS).</source>
         <translation>Taxa de quadros da transmissão inválida (%1 FPS).</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2632"/>
+        <location filename="../streaming/session.cpp" line="2636"/>
         <source>This device has no 8-bit HEVC or H.264 video decoder for VR streaming.</source>
         <translation>Este dispositivo não tem decodificador de vídeo HEVC ou H.264 de 8 bits para transmissão VR.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2663"/>
+        <location filename="../streaming/session.cpp" line="2667"/>
         <source>Failed to initialize video decoder.</source>
         <translation>Falha ao inicializar o decodificador de vídeo.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2344"/>
+        <location filename="../streaming/session.cpp" line="2348"/>
         <source>Failed to generate input encryption key.</source>
         <translation>Falha ao gerar a chave de criptografia da entrada.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2721"/>
+        <location filename="../streaming/session.cpp" line="2725"/>
         <source>Your host software or GPU doesn&apos;t support encoding PyroWave.</source>
         <translation>O software ou a GPU do seu host não suporta codificação PyroWave.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2732"/>
+        <location filename="../streaming/session.cpp" line="2736"/>
         <source>Your client GPU doesn&apos;t support PyroWave Vulkan 1.3 decoding. Falling back to HEVC/H.264.</source>
         <translation>A GPU do seu cliente não suporta a decodificação PyroWave com Vulkan 1.3. Usando HEVC/H.264.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2746"/>
+        <location filename="../streaming/session.cpp" line="2750"/>
         <source>PyroWave needs a much higher bitrate than other codecs and is meant for a wired LAN. At %1 Mbps the picture will be blurry: raise the bitrate to at least %2 Mbps, or set the video codec to Automatic.</source>
         <translation>O PyroWave requer uma taxa de bits muito mais alta do que os outros codecs e é destinado a uma LAN cabeada. A %1 Mbps, a imagem ficará desfocada: aumente a taxa de bits para pelo menos %2 Mbps ou defina o codec de vídeo como Automático.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2833"/>
+        <location filename="../streaming/session.cpp" line="2837"/>
         <source>Your host PC and client PC don&apos;t support the same video codecs. This may cause poor streaming performance.</source>
         <translation>Seu PC host e seu PC cliente não suportam os mesmos codecs de vídeo. Isso pode causar baixo desempenho na transmissão.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2836"/>
+        <location filename="../streaming/session.cpp" line="2840"/>
         <source>Your client GPU doesn&apos;t support H.264 decoding. This may cause poor streaming performance.</source>
         <translation>A GPU do seu cliente não suporta decodificação H.264. Isso pode causar baixo desempenho na transmissão.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2866"/>
+        <location filename="../streaming/session.cpp" line="2870"/>
         <source>This PC&apos;s GPU doesn&apos;t support PyroWave Main10 decoding for HDR streaming.</source>
         <translation>A GPU deste PC não suporta decodificação PyroWave Main10 para transmissão HDR.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2884"/>
-        <location filename="../streaming/session.cpp" line="2902"/>
+        <location filename="../streaming/session.cpp" line="2888"/>
+        <location filename="../streaming/session.cpp" line="2906"/>
         <source>Using software decoding due to your selection to force HDR without GPU support. This may cause poor streaming performance.</source>
         <translation>Usando decodificação por software porque você optou por forçar HDR sem suporte da GPU. Isso pode causar baixo desempenho na transmissão.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2896"/>
+        <location filename="../streaming/session.cpp" line="2900"/>
         <source>This PC&apos;s GPU doesn&apos;t support HEVC Main10 decoding for HDR streaming.</source>
         <translation>A GPU deste PC não suporta decodificação HEVC Main10 para transmissão HDR.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2918"/>
+        <location filename="../streaming/session.cpp" line="2922"/>
         <source>Your host PC doesn&apos;t support YUV 4:4:4 streaming.</source>
         <translation>Seu PC host não suporta transmissão YUV 4:4:4.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2926"/>
+        <location filename="../streaming/session.cpp" line="2930"/>
         <source>Your host PC doesn&apos;t support YUV 4:4:4 streaming for selected video codec.</source>
         <translation>Seu PC host não suporta transmissão YUV 4:4:4 com o codec de vídeo selecionado.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2941"/>
+        <location filename="../streaming/session.cpp" line="2945"/>
         <source>Using software decoding due to your selection to force YUV 4:4:4 without GPU support. This may cause poor streaming performance.</source>
         <translation>Usando decodificação por software porque você optou por forçar YUV 4:4:4 sem suporte da GPU. Isso pode causar baixo desempenho na transmissão.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2947"/>
+        <location filename="../streaming/session.cpp" line="2951"/>
         <source>This PC&apos;s GPU doesn&apos;t support YUV 4:4:4 decoding for selected video codec.</source>
         <translation>A GPU deste PC não suporta decodificação YUV 4:4:4 com o codec de vídeo selecionado.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2956"/>
+        <location filename="../streaming/session.cpp" line="2960"/>
         <source>GeForce Experience 3.0 or higher is required for 4K streaming.</source>
         <translation>É necessário o GeForce Experience 3.0 ou superior para transmissão em 4K.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2974"/>
+        <location filename="../streaming/session.cpp" line="2978"/>
         <source>Your selected surround sound setting is not supported by the current audio device.</source>
         <translation>A configuração de som surround selecionada não é suportada pelo dispositivo de áudio atual.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2980"/>
+        <location filename="../streaming/session.cpp" line="2984"/>
         <source>Failed to open audio device. Audio will be unavailable during this session.</source>
         <translation>Falha ao abrir o dispositivo de áudio. O áudio ficará indisponível durante esta sessão.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2989"/>
+        <location filename="../streaming/session.cpp" line="2993"/>
         <source>A HID device is not responding (%1). Gamepad input and Steam Controller passthrough are disabled for this session. Unplug and replug the device, then start the stream again.</source>
         <translation>Um dispositivo HID não está respondendo (%1). A entrada de gamepad e o repasse do Steam Controller estão desativados nesta sessão. Desconecte e reconecte o dispositivo e inicie a transmissão novamente.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2993"/>
+        <location filename="../streaming/session.cpp" line="2997"/>
         <source>An attached gamepad has no mapping and won&apos;t be usable. Visit the Moonlight help to resolve this.</source>
         <translation>Um gamepad conectado não tem mapeamento e não poderá ser usado. Consulte a ajuda do Moonlight para resolver isso.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3011"/>
+        <location filename="../streaming/session.cpp" line="3015"/>
         <source>Your host PC&apos;s GPU doesn&apos;t support streaming video resolutions over 4K.</source>
         <translation>A GPU do seu PC host não suporta transmissão de vídeo em resoluções acima de 4K.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3029"/>
+        <location filename="../streaming/session.cpp" line="3033"/>
         <source>Your selection to force hardware decoding cannot be satisfied due to missing hardware decoding support on this PC&apos;s GPU.</source>
         <translation>Não é possível forçar a decodificação por hardware porque a GPU deste PC não tem suporte para decodificação por hardware.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3032"/>
+        <location filename="../streaming/session.cpp" line="3036"/>
         <source>Your codec selection and force hardware decoding setting are not compatible. This PC&apos;s GPU lacks support for decoding your chosen codec.</source>
         <translation>Sua escolha de codec e a opção de forçar decodificação por hardware não são compatíveis. A GPU deste PC não suporta a decodificação do codec escolhido.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4207"/>
+        <location filename="../streaming/session.cpp" line="4223"/>
         <source>The XR runtime %1 after the VR session started, so the stream was ended.</source>
         <translation>O runtime XR %1 após o início da sessão VR, por isso a transmissão foi encerrada.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4208"/>
+        <location filename="../streaming/session.cpp" line="4224"/>
         <source>exited</source>
         <translation>foi encerrado</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4208"/>
+        <location filename="../streaming/session.cpp" line="4224"/>
         <source>stopped responding or was lost</source>
         <translation>parou de responder ou foi perdido</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4367"/>
+        <location filename="../streaming/session.cpp" line="4415"/>
+        <source>Screen size: %1% (largest)</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="4416"/>
+        <source>Screen size: %1% (smallest)</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="4417"/>
+        <source>Screen size: %1%</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="4630"/>
         <source>Could not start VR on this headset (%1). Make sure SteamVR is running, then try again.</source>
         <translation>Não foi possível iniciar o VR neste headset (%1). Verifique se o SteamVR está em execução e tente novamente.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4376"/>
+        <location filename="../streaming/session.cpp" line="4639"/>
         <source>The headset&apos;s VR runtime did not respond in time. Make sure SteamVR is running, then try again.</source>
         <translation>O runtime VR do headset não respondeu a tempo. Verifique se o SteamVR está em execução e tente novamente.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4616"/>
+        <location filename="../streaming/session.cpp" line="4879"/>
         <source>Failed to launch via relay proxy</source>
         <translation>Falha ao iniciar pelo proxy do relay</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4834"/>
+        <location filename="../streaming/session.cpp" line="5097"/>
         <source>%1 did not start a VR session. Make sure PCVR is enabled on the host, then try again.</source>
         <translation>%1 não iniciou uma sessão VR. Verifique se o PCVR está ativado no host e tente novamente.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4846"/>
-        <location filename="../streaming/session.cpp" line="4853"/>
+        <location filename="../streaming/session.cpp" line="5109"/>
+        <location filename="../streaming/session.cpp" line="5116"/>
         <source>Connection to host failed</source>
         <translation>Falha na conexão com o host</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="6499"/>
+        <location filename="../streaming/session.cpp" line="6773"/>
         <source>Steering wheel: off (left stick steers)</source>
         <translation>Volante: desativado (o analógico esquerdo esterça)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="6500"/>
+        <location filename="../streaming/session.cpp" line="6774"/>
         <source>Steering wheel: on - turn both controllers like a wheel</source>
         <translation>Volante: ativado - gire ambos os controles como um volante</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="6501"/>
+        <location filename="../streaming/session.cpp" line="6775"/>
         <source>Steering wheel: on (works in Xbox controller mode)</source>
         <translation>Volante: ativado (funciona no Modo controle Xbox)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="6521"/>
+        <location filename="../streaming/session.cpp" line="6795"/>
         <source>Xbox controller mode: on (hold both menu buttons to switch back)</source>
         <translation>Modo controle Xbox: ativado (segure ambos os botões de menu para voltar)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="6522"/>
+        <location filename="../streaming/session.cpp" line="6796"/>
         <source>Xbox controller mode: off (laser pointer)</source>
         <translation>Modo controle Xbox: desativado (ponteiro laser)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="6773"/>
+        <location filename="../streaming/session.cpp" line="7047"/>
         <source>Unable to initialize video decoder. Please check your streaming settings and try again.</source>
         <translation>Não foi possível inicializar o decodificador de vídeo. Verifique as configurações de transmissão e tente novamente.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="6672"/>
-        <location filename="../streaming/session.cpp" line="6768"/>
+        <location filename="../streaming/session.cpp" line="6946"/>
+        <location filename="../streaming/session.cpp" line="7042"/>
         <source>The hardware video decoder could not allocate memory. Restart this device and try again.</source>
         <translation>O decodificador de vídeo por hardware não conseguiu alocar memória. Reinicie este dispositivo e tente novamente.</translation>
     </message>
     <message>
-        <location filename="../streaming/xr/xrcontext.cpp" line="2048"/>
+        <location filename="../streaming/xr/xrcontext.cpp" line="2081"/>
         <source>Waiting for video from the host</source>
         <translation>Aguardando vídeo do host</translation>
     </message>
@@ -1714,107 +1819,107 @@ Se demorar mais, verifique o host — o Steam Guard (2FA) pode estar pedindo con
 <context>
     <name>SettingsView</name>
     <message>
-        <location filename="../gui/SettingsView.qml" line="16"/>
+        <location filename="../gui/SettingsView.qml" line="17"/>
         <source>Settings</source>
         <translation>Configurações</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="769"/>
+        <location filename="../gui/SettingsView.qml" line="844"/>
         <source>Resolution and FPS</source>
         <translation>Resolução e FPS</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="777"/>
+        <location filename="../gui/SettingsView.qml" line="852"/>
         <source>Setting values too high for your PC or network connection may cause lag, stuttering, or errors.</source>
         <translation>Valores altos demais para o seu PC ou conexão de rede podem causar lentidão, travamentos ou erros.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="759"/>
+        <location filename="../gui/SettingsView.qml" line="834"/>
         <source>Basic Settings</source>
         <translation>Configurações básicas</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="970"/>
+        <location filename="../gui/SettingsView.qml" line="1045"/>
         <source>Auto (best for this display)</source>
         <translation>Automático (melhor para esta tela)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="976"/>
+        <location filename="../gui/SettingsView.qml" line="1051"/>
         <source>720p</source>
         <translation>720p</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="982"/>
+        <location filename="../gui/SettingsView.qml" line="1057"/>
         <source>1080p</source>
         <translation>1080p</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="988"/>
+        <location filename="../gui/SettingsView.qml" line="1063"/>
         <source>1440p</source>
         <translation>1440p</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="994"/>
+        <location filename="../gui/SettingsView.qml" line="1069"/>
         <source>4K</source>
         <translation>4K</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1111"/>
+        <location filename="../gui/SettingsView.qml" line="1186"/>
         <source>Custom resolutions are not officially supported by GeForce Experience, so it will not set your host display resolution. You will need to set it manually while in game.</source>
         <translation>Resoluções personalizadas não são oficialmente suportadas pelo GeForce Experience, então ele não ajustará a resolução da tela do host. Você precisará ajustá-la manualmente durante o jogo.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1112"/>
+        <location filename="../gui/SettingsView.qml" line="1187"/>
         <source>Resolutions that are not supported by your client or host PC may cause streaming errors.</source>
         <translation>Resoluções não suportadas pelo seu cliente ou PC host podem causar erros na transmissão.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1118"/>
+        <location filename="../gui/SettingsView.qml" line="1193"/>
         <source>Enter a custom resolution:</source>
         <translation>Digite uma resolução personalizada:</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1381"/>
+        <location filename="../gui/SettingsView.qml" line="1456"/>
         <source>%1 FPS</source>
         <translation>%1 FPS</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1506"/>
+        <location filename="../gui/SettingsView.qml" line="1581"/>
         <source>Auto (this display)</source>
         <translation>Automático (esta tela)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1642"/>
+        <location filename="../gui/SettingsView.qml" line="1717"/>
         <source>Frame interpolation (FRUC)</source>
         <translation>Interpolação de quadros (FRUC)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1682"/>
+        <location filename="../gui/SettingsView.qml" line="1757"/>
         <source>Inserts an interpolated frame between each real frame, doubling the effective output frame rate. The actual server frame rate is halved (e.g. 120 FPS setting → request 60 FPS → output 120 FPS).</source>
         <translation>Insere um quadro interpolado entre cada quadro real, dobrando a taxa de quadros efetiva. A taxa de quadros real do servidor é reduzida pela metade (ex.: configuração de 120 FPS → solicita 60 FPS → saída de 120 FPS).</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1792"/>
+        <location filename="../gui/SettingsView.qml" line="1867"/>
         <source>Generic Compute (recommended — lowest latency, any GPU)</source>
         <translation>Generic Compute (recomendado — menor latência, qualquer GPU)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1793"/>
+        <location filename="../gui/SettingsView.qml" line="1868"/>
         <source>NVIDIA Optical Flow (HW flow + warp; NVIDIA RTX 20+)</source>
         <translation>NVIDIA Optical Flow (fluxo por HW + warp; NVIDIA RTX 20+)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1794"/>
+        <location filename="../gui/SettingsView.qml" line="1869"/>
         <source>DirectML — RIFE ML model (needs strong GPU; Tensor Core RTX 30/40+)</source>
         <translation>DirectML — modelo de ML RIFE (exige GPU forte; Tensor Core RTX 30/40+)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1795"/>
+        <location filename="../gui/SettingsView.qml" line="1870"/>
         <source>NCNN-Vulkan RIFE (experimental; cross-vendor: NV/AMD/Intel)</source>
         <translation>NCNN-Vulkan RIFE (experimental; multifabricante: NV/AMD/Intel)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1807"/>
+        <location filename="../gui/SettingsView.qml" line="1882"/>
         <source>Generic Compute: D3D11/GLES motion-estimation + warp shader. ~1-2ms latency, scales to 240 fps, works on every D3D11 GPU including iGPU. The default and best fit for most users.
 
 NVIDIA Optical Flow: dedicated NVOFA hardware on Turing+ (RTX 20/30/40 series). ~5ms on consumer cards, ~13ms on workstation Ampere (A1000-class). HW-accelerated optical flow gives slightly different artefact profile from Generic on disocclusion edges.
@@ -1827,503 +1932,534 @@ NVIDIA Optical Flow: hardware NVOFA dedicado em Turing+ (séries RTX 20/30/40). 
 DirectML: executa o modelo ONNX RIFE 4.25 lite incluído no EP DirectML do D3D12 — interpolação por ML com compensação de movimento *real*, com a melhor qualidade visual em conteúdo dinâmico. O custo de lançamento de kernel por operação (~25 ms de base, independentemente da resolução) exige uma GPU com Tensor Cores (RTX 30/40 intermediária ou melhor) para acompanhar em tempo real a 720p+. Em GPUs mais fracas, o cliente reduz automaticamente a resolução de inferência (1080p → 720p → 540p → 480p → 360p) e volta para o Generic se nem 360p couber no orçamento do quadro.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1877"/>
+        <location filename="../gui/SettingsView.qml" line="1952"/>
         <source>  T5 = NVOF + TRIPLE + chain_lv3 + RIFE 256 (QUALITY GPU)</source>
         <translation>  T5 = NVOF + TRIPLE + chain_lv3 + RIFE 256 (GPU QUALITY)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1878"/>
+        <location filename="../gui/SettingsView.qml" line="1953"/>
         <source>  T4 = NVOF + chain_lv3 + RIFE 128 (BALANCED GPU)</source>
         <translation>  T4 = NVOF + chain_lv3 + RIFE 128 (GPU BALANCED)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1881"/>
+        <location filename="../gui/SettingsView.qml" line="1956"/>
         <source>  T1 = chain_lv1 (PERFORMANCE GPU)</source>
         <translation>  T1 = chain_lv1 (GPU PERFORMANCE)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2002"/>
+        <location filename="../gui/SettingsView.qml" line="2077"/>
         <source>Video bitrate:</source>
         <translation>Taxa de bits do vídeo:</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2010"/>
+        <location filename="../gui/SettingsView.qml" line="2085"/>
         <source>Lower the bitrate on slower connections. Raise the bitrate to increase image quality.</source>
         <translation>Reduza a taxa de bits em conexões mais lentas. Aumente a taxa de bits para melhorar a qualidade da imagem.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2032"/>
+        <location filename="../gui/SettingsView.qml" line="2107"/>
         <source>Video bitrate: %1 Mbps</source>
         <translation>Taxa de bits do vídeo: %1 Mbps</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2079"/>
+        <location filename="../gui/SettingsView.qml" line="2154"/>
         <source>Display mode</source>
         <translation>Modo de exibição</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2090"/>
-        <location filename="../gui/SettingsView.qml" line="2659"/>
+        <location filename="../gui/SettingsView.qml" line="2165"/>
+        <location filename="../gui/SettingsView.qml" line="2734"/>
         <source>Fullscreen</source>
         <translation>Tela cheia</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2159"/>
+        <location filename="../gui/SettingsView.qml" line="2234"/>
         <source>Fullscreen generally provides the best performance, but borderless windowed may work better with features like macOS Spaces, Alt+Tab, screenshot tools, on-screen overlays, etc.</source>
         <translation>A tela cheia geralmente oferece o melhor desempenho, mas a janela sem bordas pode funcionar melhor com recursos como os Espaços do macOS, Alt+Tab, ferramentas de captura de tela, sobreposições na tela etc.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2095"/>
+        <location filename="../gui/SettingsView.qml" line="2170"/>
         <source>Borderless windowed</source>
         <translation>Janela sem bordas</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="850"/>
+        <location filename="../gui/SettingsView.qml" line="925"/>
         <source>Native</source>
         <translation>Nativa</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="851"/>
+        <location filename="../gui/SettingsView.qml" line="926"/>
         <source>Native (Excluding Notch)</source>
         <translation>Nativa (excluindo o entalhe)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2048"/>
+        <location filename="../gui/SettingsView.qml" line="2123"/>
         <source>Use Default (%1 Mbps)</source>
         <translation>Usar padrão (%1 Mbps)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2100"/>
-        <location filename="../gui/SettingsView.qml" line="2651"/>
+        <location filename="../gui/SettingsView.qml" line="2175"/>
+        <location filename="../gui/SettingsView.qml" line="2726"/>
         <source>Windowed</source>
         <translation>Em janela</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2109"/>
+        <location filename="../gui/SettingsView.qml" line="2184"/>
         <source>(Recommended)</source>
         <translation>(Recomendado)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2166"/>
+        <location filename="../gui/SettingsView.qml" line="2241"/>
         <source>V-Sync</source>
         <translation>V-Sync</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2176"/>
+        <location filename="../gui/SettingsView.qml" line="2251"/>
         <source>Disabling V-Sync allows sub-frame rendering latency, but it can display visible tearing</source>
         <translation>Desativar o V-Sync permite latência de renderização inferior a um quadro, mas pode causar tearing visível</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2183"/>
+        <location filename="../gui/SettingsView.qml" line="2258"/>
         <source>Frame pacing</source>
         <translation>Ritmo de quadros (frame pacing)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2206"/>
+        <location filename="../gui/SettingsView.qml" line="2281"/>
         <source>Audio Settings</source>
         <translation>Configurações de áudio</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2241"/>
+        <location filename="../gui/SettingsView.qml" line="2316"/>
         <source>Stereo</source>
         <translation>Estéreo</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2245"/>
+        <location filename="../gui/SettingsView.qml" line="2320"/>
         <source>5.1 surround sound</source>
         <translation>Som surround 5.1</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2249"/>
+        <location filename="../gui/SettingsView.qml" line="2324"/>
         <source>7.1 surround sound</source>
         <translation>Som surround 7.1</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2263"/>
+        <location filename="../gui/SettingsView.qml" line="2338"/>
         <source>Mute host PC speakers while streaming</source>
         <translation>Silenciar os alto-falantes do PC host durante a transmissão</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2273"/>
+        <location filename="../gui/SettingsView.qml" line="2348"/>
         <source>You must restart any game currently in progress for this setting to take effect</source>
         <translation>Você precisa reiniciar qualquer jogo em andamento para que esta configuração tenha efeito</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2395"/>
+        <location filename="../gui/SettingsView.qml" line="2470"/>
         <source>UI Settings</source>
         <translation>Configurações da interface</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2440"/>
+        <location filename="../gui/SettingsView.qml" line="2515"/>
         <source>Language</source>
         <translation>Idioma</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2466"/>
+        <location filename="../gui/SettingsView.qml" line="813"/>
+        <location filename="../gui/SettingsView.qml" line="2541"/>
         <source>Automatic</source>
         <translation>Automático</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2618"/>
+        <location filename="../gui/SettingsView.qml" line="2693"/>
         <source>GUI display mode</source>
         <translation>Modo de exibição da interface</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2655"/>
+        <location filename="../gui/SettingsView.qml" line="2730"/>
         <source>Maximized</source>
         <translation>Maximizada</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2683"/>
+        <location filename="../gui/SettingsView.qml" line="2758"/>
         <source>Show configuration warnings</source>
         <translation>Mostrar avisos de configuração</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2764"/>
+        <location filename="../gui/SettingsView.qml" line="2839"/>
         <source>Input Settings</source>
         <translation>Configurações de entrada</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2785"/>
+        <location filename="../gui/SettingsView.qml" line="2860"/>
         <source>This enables seamless mouse control without capturing the client&apos;s mouse cursor. It is ideal for remote desktop usage but will not work in most games.</source>
         <translation>Permite controlar o mouse sem capturar o cursor do cliente. Ideal para uso como área de trabalho remota, mas não funciona na maioria dos jogos.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2787"/>
+        <location filename="../gui/SettingsView.qml" line="2862"/>
         <source>NOTE: Due to a bug in GeForce Experience, this option may not work properly if your host PC has multiple monitors.</source>
         <translation>OBSERVAÇÃO: devido a um bug no GeForce Experience, esta opção pode não funcionar corretamente se o PC host tiver vários monitores.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3111"/>
+        <location filename="../gui/SettingsView.qml" line="3186"/>
         <source>Enable HDR (Experimental)</source>
         <translation>Ativar HDR (experimental)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3129"/>
+        <location filename="../gui/SettingsView.qml" line="3204"/>
         <source>The stream will be HDR-capable, but some games may require an HDR monitor on your host PC to enable HDR mode.</source>
         <translation>A transmissão terá suporte a HDR, mas alguns jogos podem exigir um monitor HDR no PC host para ativar o modo HDR.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3131"/>
+        <location filename="../gui/SettingsView.qml" line="3206"/>
         <source>HDR streaming is not supported on this PC.</source>
         <translation>A transmissão HDR não é suportada neste PC.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3183"/>
+        <location filename="../gui/SettingsView.qml" line="3258"/>
         <source>This unlocks extremely high video bitrates for use with VipleStream-Server hosts. It should only be used when streaming over an Ethernet LAN connection.</source>
         <translation>Libera taxas de bits de vídeo extremamente altas para uso com hosts VipleStream-Server. Use apenas ao transmitir por uma conexão de rede local Ethernet.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3221"/>
+        <location filename="../gui/SettingsView.qml" line="3296"/>
         <source>Show performance stats while streaming</source>
         <translation>Mostrar estatísticas de desempenho durante a transmissão</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3231"/>
+        <location filename="../gui/SettingsView.qml" line="3306"/>
         <source>Display real-time stream performance information while streaming.</source>
         <translation>Exibe informações de desempenho da transmissão em tempo real.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3232"/>
+        <location filename="../gui/SettingsView.qml" line="3307"/>
         <source>You can toggle it at any time while streaming using Ctrl+Alt+Shift+S or Select+L1+R1+X.</source>
         <translation>Você pode ativar ou desativar a qualquer momento durante a transmissão com Ctrl+Alt+Shift+S ou Select+L1+R1+X.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3233"/>
+        <location filename="../gui/SettingsView.qml" line="3308"/>
         <source>The performance overlay is not supported on Steam Link or Raspberry Pi.</source>
         <translation>A sobreposição de desempenho não é suportada no Steam Link nem no Raspberry Pi.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2870"/>
+        <location filename="../gui/SettingsView.qml" line="2945"/>
         <source>Use touchscreen as a virtual trackpad</source>
         <translation>Usar a tela sensível ao toque como trackpad virtual</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2887"/>
+        <location filename="../gui/SettingsView.qml" line="2962"/>
         <source>Swap left and right mouse buttons</source>
         <translation>Inverter os botões esquerdo e direito do mouse</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2899"/>
+        <location filename="../gui/SettingsView.qml" line="2974"/>
         <source>Reverse mouse scrolling direction</source>
         <translation>Inverter a direção de rolagem do mouse</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2913"/>
+        <location filename="../gui/SettingsView.qml" line="2988"/>
         <source>Gamepad Settings</source>
         <translation>Configurações do gamepad</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2923"/>
+        <location filename="../gui/SettingsView.qml" line="2998"/>
         <source>Swap A/B and X/Y gamepad buttons</source>
         <translation>Inverter os botões A/B e X/Y do gamepad</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2933"/>
+        <location filename="../gui/SettingsView.qml" line="3008"/>
         <source>This switches gamepads into a Nintendo-style button layout</source>
         <translation>Muda os gamepads para um layout de botões no estilo Nintendo</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2939"/>
+        <location filename="../gui/SettingsView.qml" line="3014"/>
         <source>Force gamepad #1 always connected</source>
         <translation>Forçar o gamepad nº 1 sempre conectado</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2949"/>
+        <location filename="../gui/SettingsView.qml" line="3024"/>
         <source>Forces a single gamepad to always stay connected to the host, even if no gamepads are actually connected to this PC.</source>
         <translation>Força um gamepad a ficar sempre conectado ao host, mesmo que nenhum gamepad esteja realmente conectado a este PC.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2786"/>
+        <location filename="../gui/SettingsView.qml" line="2861"/>
         <source>You can toggle this while streaming using Ctrl+Alt+Shift+M.</source>
         <translation>Você pode alternar isso durante a transmissão com Ctrl+Alt+Shift+M.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2957"/>
+        <location filename="../gui/SettingsView.qml" line="3032"/>
         <source>Enable mouse control with gamepads by holding the &apos;Start&apos; button</source>
         <translation>Ativar o controle do mouse com gamepads segurando o botão &apos;Start&apos;</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2299"/>
+        <location filename="../gui/SettingsView.qml" line="2374"/>
         <source>Host Settings</source>
         <translation>Configurações do host</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3051"/>
+        <location filename="../gui/SettingsView.qml" line="3126"/>
         <source>Advanced Settings</source>
         <translation>Configurações avançadas</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2216"/>
+        <location filename="../gui/SettingsView.qml" line="2291"/>
         <source>Audio configuration</source>
         <translation>Configuração de áudio</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2672"/>
+        <location filename="../gui/SettingsView.qml" line="2747"/>
         <source>Show connection quality warnings</source>
         <translation>Mostrar avisos de qualidade da conexão</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2695"/>
+        <location filename="../gui/SettingsView.qml" line="2770"/>
         <source>Discord Rich Presence integration</source>
         <translation>Integração com o Discord Rich Presence</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2950"/>
+        <location filename="../gui/SettingsView.qml" line="3025"/>
         <source>Only enable this option when streaming a game that doesn&apos;t support gamepads being connected after startup.</source>
         <translation>Ative esta opção apenas ao transmitir um jogo que não suporta gamepads conectados após a inicialização.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2775"/>
+        <location filename="../gui/SettingsView.qml" line="2850"/>
         <source>Optimize mouse for remote desktop instead of games</source>
         <translation>Otimizar o mouse para área de trabalho remota em vez de jogos</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1275"/>
-        <location filename="../gui/SettingsView.qml" line="1466"/>
+        <location filename="../gui/SettingsView.qml" line="1350"/>
+        <location filename="../gui/SettingsView.qml" line="1541"/>
         <source>Custom (%1 FPS)</source>
         <translation>Personalizado (%1 FPS)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1290"/>
+        <location filename="../gui/SettingsView.qml" line="1365"/>
         <source>Enter a custom frame rate:</source>
         <translation>Digite uma taxa de quadros personalizada:</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="892"/>
-        <location filename="../gui/SettingsView.qml" line="939"/>
-        <location filename="../gui/SettingsView.qml" line="948"/>
-        <location filename="../gui/SettingsView.qml" line="1404"/>
+        <location filename="../gui/SettingsView.qml" line="967"/>
+        <location filename="../gui/SettingsView.qml" line="1014"/>
+        <location filename="../gui/SettingsView.qml" line="1023"/>
+        <location filename="../gui/SettingsView.qml" line="1479"/>
         <source>Custom</source>
         <translation>Personalizado</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1511"/>
+        <location filename="../gui/SettingsView.qml" line="1586"/>
         <source>30 FPS</source>
         <translation>30 FPS</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1516"/>
+        <location filename="../gui/SettingsView.qml" line="1591"/>
         <source>60 FPS</source>
         <translation>60 FPS</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2736"/>
+        <location filename="../gui/SettingsView.qml" line="2811"/>
         <source>Keep the display awake while streaming</source>
         <translation>Manter a tela ativa durante a transmissão</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2746"/>
+        <location filename="../gui/SettingsView.qml" line="2821"/>
         <source>Prevents the screensaver from starting or the display from going to sleep while streaming.</source>
         <translation>Impede que o protetor de tela seja iniciado ou que a tela entre em suspensão durante a transmissão.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2797"/>
+        <location filename="../gui/SettingsView.qml" line="2872"/>
         <source>Capture system keyboard shortcuts</source>
         <translation>Capturar atalhos de teclado do sistema</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2805"/>
+        <location filename="../gui/SettingsView.qml" line="2880"/>
         <source>This enables the capture of system-wide keyboard shortcuts like Alt+Tab that would normally be handled by the client OS while streaming.</source>
         <translation>Permite capturar atalhos de teclado do sistema, como Alt+Tab, que normalmente seriam tratados pelo sistema operacional do cliente durante a transmissão.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2835"/>
+        <location filename="../gui/SettingsView.qml" line="2910"/>
         <source>in fullscreen</source>
         <translation>em tela cheia</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2839"/>
+        <location filename="../gui/SettingsView.qml" line="2914"/>
         <source>always</source>
         <translation>sempre</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2880"/>
+        <location filename="../gui/SettingsView.qml" line="2955"/>
         <source>When checked, the touchscreen acts like a trackpad. When unchecked, the touchscreen will directly control the mouse pointer.</source>
         <translation>Quando marcado, a tela sensível ao toque funciona como um trackpad. Quando desmarcado, a tela sensível ao toque controla diretamente o ponteiro do mouse.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2309"/>
+        <location filename="../gui/SettingsView.qml" line="2384"/>
         <source>Optimize game settings for streaming</source>
         <translation>Otimizar as configurações do jogo para transmissão</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="341"/>
+        <location filename="../gui/SettingsView.qml" line="342"/>
         <source>Show advanced and experimental options</source>
         <translation>Mostrar opções avançadas e experimentais</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="351"/>
+        <location filename="../gui/SettingsView.qml" line="352"/>
         <source>Shows options meant for troubleshooting and testing: renderer and video decoder, frame interpolation engines, experimental video formats and network test switches. Hidden options keep their current values.</source>
         <translation>Mostra opções para solução de problemas e testes: renderizador e decodificador de vídeo, mecanismos de interpolação de quadros, formatos de vídeo experimentais e chaves de teste de rede. As opções ocultas mantêm os valores atuais.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="480"/>
+        <location filename="../gui/SettingsView.qml" line="481"/>
         <source>Sharper where you look (foveated streaming)</source>
         <translation>Mais nítido onde você olha (transmissão foveada)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="487"/>
+        <location filename="../gui/SettingsView.qml" line="488"/>
         <source>Small</source>
         <translation>Pequeno</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="487"/>
+        <location filename="../gui/SettingsView.qml" line="488"/>
         <source>Medium</source>
         <translation>Médio</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="487"/>
+        <location filename="../gui/SettingsView.qml" line="488"/>
         <source>Large</source>
         <translation>Grande</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="511"/>
+        <location filename="../gui/SettingsView.qml" line="512"/>
         <source>Each eye is sent as a reduced picture of the whole view plus a full-detail picture that follows your gaze (it stays straight ahead without eye tracking). A larger size keeps more detail away from where you look, but uses more bandwidth and headset power and adds a little delay.</source>
         <translation>Cada olho é enviado como uma imagem reduzida de todo o campo de visão mais uma imagem com todos os detalhes que segue o seu olhar (fica à frente quando não há rastreamento ocular). Um tamanho maior mantém mais detalhes longe de onde você olha, mas usa mais banda e energia do headset e adiciona um pequeno atraso.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="518"/>
+        <location filename="../gui/SettingsView.qml" line="519"/>
         <source>Frame rate</source>
         <translation>Taxa de quadros</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="528"/>
+        <location filename="../gui/SettingsView.qml" line="529"/>
         <source>Automatic (half rate while the network is unstable)</source>
         <translation>Automática (meia taxa enquanto a rede estiver instável)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="529"/>
+        <location filename="../gui/SettingsView.qml" line="530"/>
         <source>Full (same as the headset refresh rate)</source>
         <translation>Total (igual à taxa de atualização do headset)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="530"/>
+        <location filename="../gui/SettingsView.qml" line="531"/>
         <source>Half (each frame shown twice)</source>
         <translation>Metade (cada quadro exibido duas vezes)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="531"/>
+        <location filename="../gui/SettingsView.qml" line="532"/>
         <source>Half with synthesized in-between frames</source>
         <translation>Metade com quadros intermediários sintetizados</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="546"/>
+        <location filename="../gui/SettingsView.qml" line="547"/>
         <source>Automatic streams at full rate and switches to half rate without restarting the game while the network keeps delaying frames, then tries full rate again once it is stable. Half rate streams every other frame while the headset still displays at full rate: half the network traffic and more time to repair lost packets. Synthesized frames make motion look smoother but can wobble or tear on fast objects.</source>
         <translation>O modo automático transmite na taxa total e muda para meia taxa sem reiniciar o jogo enquanto a rede continua atrasando quadros, tentando voltar à taxa total quando ela se estabiliza. A meia taxa transmite um quadro sim, outro não, enquanto o headset continua exibindo na taxa total: metade do tráfego de rede e mais tempo para recuperar pacotes perdidos. Os quadros sintetizados deixam o movimento mais suave, mas podem oscilar ou apresentar cortes (tearing) em objetos rápidos.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="563"/>
+        <location filename="../gui/SettingsView.qml" line="564"/>
         <source>Lowers the bitrate when the network drops packets and raises it back when the network recovers.</source>
         <translation>Reduz a taxa de bits quando a rede perde pacotes e a aumenta novamente quando a rede se recupera.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="569"/>
+        <location filename="../gui/SettingsView.qml" line="570"/>
         <source>Steering wheel with the controllers (Xbox controller mode)</source>
         <translation>Volante com os controles (Modo controle Xbox)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="579"/>
+        <location filename="../gui/SettingsView.qml" line="580"/>
         <source>In games that use the virtual Xbox controller, hold both controllers like a steering wheel and turn them to steer (replaces the left stick&apos;s left/right). While streaming, hold both thumbsticks pressed for 1.5 seconds to switch it on or off.</source>
         <translation>Em jogos que usam o controle Xbox virtual, segure ambos os controles como um volante e gire-os para esterçar (substitui a esquerda/direita do analógico esquerdo). Durante a transmissão, mantenha ambos os analógicos pressionados por 1.5 segundos para ligar ou desligar.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="584"/>
+        <location filename="../gui/SettingsView.qml" line="585"/>
         <source>Steering wheel rotation (full left to full right)</source>
         <translation>Rotação do volante (tudo à esquerda até tudo à direita)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="616"/>
+        <location filename="../gui/SettingsView.qml" line="617"/>
         <source>How far you turn the controllers for full lock. 180° means a quarter turn either way reaches the stick&apos;s end.</source>
         <translation>O quanto você gira os controles para o bloqueio total. 180° significa que um quarto de volta para qualquer um dos lados atinge o final do analógico.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="622"/>
+        <location filename="../gui/SettingsView.qml" line="623"/>
         <source>Headset network during VR (Steam Frame with the streaming adapter)</source>
         <translation>Rede do headset durante o VR (Steam Frame com o adaptador de transmissão)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="629"/>
+        <location filename="../gui/SettingsView.qml" line="630"/>
         <source>Always keep home Wi-Fi</source>
         <translation>Sempre manter o Wi-Fi doméstico</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="629"/>
+        <location filename="../gui/SettingsView.qml" line="630"/>
         <source>Pause home Wi-Fi while streaming</source>
         <translation>Pausar o Wi-Fi doméstico durante a transmissão</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="739"/>
+        <location filename="../gui/SettingsView.qml" line="740"/>
         <source>Send the headset microphone to the PC</source>
         <translation>Enviar o microfone do headset para o PC</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="749"/>
+        <location filename="../gui/SettingsView.qml" line="750"/>
         <source>During a VR stream your voice goes to the PC&apos;s &quot;Microphone (Steam Streaming Microphone)&quot; device (installed with Steam). Select it in the game or voice chat app.</source>
         <translation>Durante uma transmissão em VR, sua voz vai para o dispositivo &quot;Microphone (Steam Streaming Microphone)&quot; do PC (instalado com o Steam). Selecione-o no jogo ou no aplicativo de bate-papo por voz.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1545"/>
+        <location filename="../gui/SettingsView.qml" line="769"/>
+        <source>Virtual screen (2D streaming in the headset)</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/SettingsView.qml" line="779"/>
+        <source>Screen size: %1%</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/SettingsView.qml" line="786"/>
+        <source>While streaming: Ctrl+Alt+Shift and + or -, hold the controller&apos;s Menu button and push the stick up or down, or Back+LB+RB and Up or Down on a gamepad.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/SettingsView.qml" line="806"/>
+        <source>Shortcut list under the screen</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/SettingsView.qml" line="813"/>
+        <source>Always show</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/SettingsView.qml" line="825"/>
+        <source>Automatic: shown for a few seconds when the stream starts or you switch to another controller or the keyboard, and while you hold the first keys of a shortcut. The shortcut for showing or hiding the list works in every mode.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/SettingsView.qml" line="1620"/>
         <source>Renderer</source>
         <translation>Renderizador</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1563"/>
+        <location filename="../gui/SettingsView.qml" line="1638"/>
         <source>Auto (recommended) — let the system pick the most stable hardware decoding path</source>
         <translation>Automático — Recomendado: o sistema escolhe o caminho de decodificação por hardware mais estável</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1564"/>
+        <location filename="../gui/SettingsView.qml" line="1639"/>
         <source>Direct3D 11 — always use D3D11VA; works with the NV-OF / DirectML / NCNN interpolation engines</source>
         <translation>Direct3D 11 — fixa o D3D11VA; pode ser usado com os motores de interpolação NV-OF / DirectML / NCNN</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1565"/>
+        <location filename="../gui/SettingsView.qml" line="1640"/>
         <source>Vulkan [experimental] — built-in frame interpolation; compatibility issues on some systems (AMD APU / older NVIDIA drivers)</source>
         <translation>Vulkan [experimental] — interpolação integrada; alguns modelos (APU AMD / driver NV antigo) têm problemas de compatibilidade</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1592"/>
+        <location filename="../gui/SettingsView.qml" line="1667"/>
         <source>Auto (recommended): same as upstream Moonlight&apos;s hwaccel cascade. ffmpeg picks the first hardware decoder that initializes (usually D3D11VA on Windows). Choose this unless you have a specific need.
 
 Direct3D 11: always use D3D11VA; the interpolation engine can be Generic / NV-OF / DirectML / NCNN. It currently behaves the same as Auto, but is kept as a hard pin for a future option that stops the helper from switching to Vulkan.
@@ -2336,27 +2472,27 @@ Direct3D 11: fixa explicitamente o D3D11VA; o motor de interpolação pode ser G
 Vulkan [experimental]: força o cascade Vulkan-first + pipeline de renderização Vulkan nativo + dual-present, com motor de interpolação integrado (equivalente ao Generic). Problemas conhecidos: no driver NV 596.36, o vkCmdDecodeVideoKHR nativo em modo ONLY causa NVDEC device-lost; em APUs AMD o driver trava na etapa de bind de 226 MB de memória da video session; o caminho PARALLEL+SW upload tem desempenho baixo (80+ ms/quadro). Voltará a ser a opção recomendada quando estiver estável.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1603"/>
+        <location filename="../gui/SettingsView.qml" line="1678"/>
         <source>Linux video output (frontend)</source>
         <translation>Apresentação de vídeo no Linux (frontend)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1618"/>
+        <location filename="../gui/SettingsView.qml" line="1693"/>
         <source>Auto (recommended) — Vulkan on aarch64 or Zink, otherwise the original order</source>
         <translation>Automático — Recomendado: aarch64 ou Zink usam Vulkan; os demais mantêm a ordem original</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1619"/>
+        <location filename="../gui/SettingsView.qml" line="1694"/>
         <source>Vulkan (libplacebo) — prefer Vulkan output</source>
         <translation>Vulkan (libplacebo) — prioriza a apresentação via Vulkan</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1620"/>
+        <location filename="../gui/SettingsView.qml" line="1695"/>
         <source>EGL — keep the original order (EGL / DRM / SDL)</source>
         <translation>EGL — mantém a ordem original (EGL / DRM / SDL)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1636"/>
+        <location filename="../gui/SettingsView.qml" line="1711"/>
         <source>Only chooses the frontend that presents the picture; the decoding path is still set by Renderer above.
 
 Auto (recommended): prefers Vulkan (libplacebo) on aarch64 (e.g. Steam Frame) or when GL runs on Zink; other platforms keep the original EGL / DRM / SDL order.
@@ -2373,107 +2509,107 @@ Vulkan: sempre prioriza a apresentação via Vulkan (libplacebo) e, em caso de f
 EGL: mantém a ordem original, sem preferir Vulkan.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1692"/>
+        <location filename="../gui/SettingsView.qml" line="1767"/>
         <source>The Vulkan renderer uses the built-in interpolation engine (same as Generic). Switch to Direct3D 11 to choose a different engine.</source>
         <translation>O renderizador Vulkan usa o motor de interpolação integrado (equivalente ao Generic). Para escolher outro motor de interpolação, mude para Direct3D 11.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1710"/>
+        <location filename="../gui/SettingsView.qml" line="1785"/>
         <source>Interpolation mode:</source>
         <translation>Modo de interpolação:</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1716"/>
+        <location filename="../gui/SettingsView.qml" line="1791"/>
         <source>Active (recommended)</source>
         <translation>Ativo (recomendado)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1737"/>
+        <location filename="../gui/SettingsView.qml" line="1812"/>
         <source>The host streams at the UI frame rate / 2 (or / 3 on high-refresh displays) and the client always interpolates 2x/3x. Low host load; needs a strong client GPU.</source>
         <translation>O servidor envia o FPS da interface / 2 (ou / 3 em telas de alta taxa de atualização); o cliente faz interpolação dupla/tripla sempre ativa. Baixa carga no servidor, exige uma GPU forte no cliente.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1741"/>
+        <location filename="../gui/SettingsView.qml" line="1816"/>
         <source>Passive</source>
         <translation>Passivo</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1762"/>
+        <location filename="../gui/SettingsView.qml" line="1837"/>
         <source>The host streams at the full UI frame rate. The client raises the ratio based on how many frames arrive: ≥ 70% pass-through, 40-70% 2x, &lt; 40% 3x. Good when the host cannot always keep up.</source>
         <translation>O servidor envia o FPS total da interface. O cliente aumenta a proporção dinamicamente conforme o recv%: ≥ 70% pass-through, 40-70% 2x, &lt; 40% 3x. Indicado quando o servidor nem sempre consegue enviar o FPS total.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1861"/>
+        <location filename="../gui/SettingsView.qml" line="1936"/>
         <source>ENTRY (integrated / older GPUs)</source>
         <translation>ENTRY (GPUs integradas / mais antigas)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1865"/>
+        <location filename="../gui/SettingsView.qml" line="1940"/>
         <source>UNKNOWN (not detected; restart the client to detect)</source>
         <translation>UNKNOWN (não detectado; reinicie o cliente para detectar)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1867"/>
+        <location filename="../gui/SettingsView.qml" line="1942"/>
         <source>(not detected yet)</source>
         <translation>(ainda não detectado)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1871"/>
+        <location filename="../gui/SettingsView.qml" line="1946"/>
         <source>(not measured)</source>
         <translation>(não medido)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1872"/>
+        <location filename="../gui/SettingsView.qml" line="1947"/>
         <source>FRUC auto tiering (Vulkan unified autotier v1.4.127):</source>
         <translation>Nível automático do FRUC (Vulkan unified autotier v1.4.127):</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1873"/>
+        <location filename="../gui/SettingsView.qml" line="1948"/>
         <source>   GPU: </source>
         <translation>   GPU: </translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1874"/>
+        <location filename="../gui/SettingsView.qml" line="1949"/>
         <source>   Detected tier: </source>
         <translation>   Nível detectado: </translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1875"/>
+        <location filename="../gui/SettingsView.qml" line="1950"/>
         <source>   Benchmark: </source>
         <translation>   Benchmark: </translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1876"/>
+        <location filename="../gui/SettingsView.qml" line="1951"/>
         <source>At runtime it moves up and down 7 tiers (T-1..T5):</source>
         <translation>Em execução, sobe e desce automaticamente entre 7 níveis (T-1..T5):</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1879"/>
+        <location filename="../gui/SettingsView.qml" line="1954"/>
         <source>  T3 = NVOF + chain_lv2 (NVOF GPU, chain-heavy)</source>
         <translation>  T3 = NVOF + chain_lv2 (GPU com NVOF, chain mais pesada)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1880"/>
+        <location filename="../gui/SettingsView.qml" line="1955"/>
         <source>  T2 = chain_lv2 (AMD/Intel, no NVOF)</source>
         <translation>  T2 = chain_lv2 (AMD/Intel sem NVOF)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1882"/>
+        <location filename="../gui/SettingsView.qml" line="1957"/>
         <source>  T0 = SYNC chain (minimum FRUC)</source>
         <translation>  T0 = SYNC chain (FRUC mínimo)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1883"/>
+        <location filename="../gui/SettingsView.qml" line="1958"/>
         <source>  T-1 = FRUC paused (GPU too slow; retry after 5 min)</source>
         <translation>  T-1 = FRUC pausado (GPU não dá conta, nova tentativa após 5 min)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1895"/>
+        <location filename="../gui/SettingsView.qml" line="1970"/>
         <source>Edge MV threshold:</source>
         <translation>Limite de MV de borda (Edge MV threshold):</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1911"/>
+        <location filename="../gui/SettingsView.qml" line="1986"/>
         <source>Edge-detection threshold for motion vectors in the warp shader (in L² diff units).
 Default 8 (= 2.83 px L2 diff).
 Lower (4): more edge protection and less blocky mosaic, but edges may look softer.
@@ -2486,443 +2622,444 @@ Valor alto (12-16): bordas mais nítidas, mas pode sobrar mosaico em limites de 
 Use o padrão primeiro; se as bordas interpoladas parecerem quadriculadas, reduza para 4-6.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3242"/>
+        <location filename="../gui/SettingsView.qml" line="3317"/>
         <source>Anonymous logs</source>
         <translation>Logs anônimos</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3252"/>
+        <location filename="../gui/SettingsView.qml" line="3327"/>
         <source>Automatically send anonymous logs</source>
         <translation>Enviar logs anônimos automaticamente</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3263"/>
+        <location filename="../gui/SettingsView.qml" line="3338"/>
         <source>Anonymous ID: %1. Tell the developer this ID when reporting a problem.</source>
         <translation>ID anônimo: %1. Informe este ID ao desenvolvedor ao relatar um problema.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3271"/>
+        <location filename="../gui/SettingsView.qml" line="3346"/>
         <source>Last upload: %1 (%2)</source>
         <translation>Último envio: %1 (%2)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3275"/>
+        <location filename="../gui/SettingsView.qml" line="3350"/>
         <source>Sending…</source>
         <translation>Enviando…</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3275"/>
+        <location filename="../gui/SettingsView.qml" line="3350"/>
         <source>Send logs now</source>
         <translation>Enviar logs agora</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3312"/>
+        <location filename="../gui/SettingsView.qml" line="3387"/>
         <source>Upload code: %1</source>
         <translation>Código do envio: %1</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3315"/>
+        <location filename="../gui/SettingsView.qml" line="3390"/>
         <source>Couldn&apos;t send logs (%1)</source>
         <translation>Não foi possível enviar os logs (%1)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="553"/>
-        <location filename="../gui/SettingsView.qml" line="2063"/>
+        <location filename="../gui/SettingsView.qml" line="554"/>
+        <location filename="../gui/SettingsView.qml" line="2138"/>
         <source>Adjust bitrate automatically while streaming</source>
         <translation>Ajustar a taxa de bits automaticamente durante a transmissão</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2073"/>
+        <location filename="../gui/SettingsView.qml" line="2148"/>
         <source>Lowers the bitrate when the network drops packets and raises it back when the network recovers. The bitrate above is the maximum.</source>
         <translation>Reduz a taxa de bits quando a rede perde pacotes e a aumenta novamente quando a rede se recupera. A taxa de bits acima é o máximo.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2196"/>
+        <location filename="../gui/SettingsView.qml" line="2271"/>
         <source>Frame pacing reduces micro-stutter by delaying frames that come in too early. It works with V-Sync off too, so you keep low latency while smoothing out uneven frame arrival.</source>
         <translation>O ritmo de quadros reduz microtravamentos ao atrasar quadros que chegam cedo demais. Também funciona com o V-Sync desativado, mantendo a baixa latência enquanto suaviza a chegada irregular dos quadros.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2279"/>
+        <location filename="../gui/SettingsView.qml" line="2354"/>
         <source>Mute audio stream when VipleStream is not the active window</source>
         <translation>Silenciar o áudio da transmissão quando o VipleStream não for a janela ativa</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2290"/>
+        <location filename="../gui/SettingsView.qml" line="2365"/>
         <source>Mutes VipleStream&apos;s audio when you Alt+Tab out of the stream or click on a different window.</source>
         <translation>Silencia o áudio do VipleStream quando você sai da transmissão com Alt+Tab ou clica em outra janela.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2320"/>
+        <location filename="../gui/SettingsView.qml" line="2395"/>
         <source>Quit app on host PC after ending stream</source>
         <translation>Fechar o aplicativo no PC host ao encerrar a transmissão</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2330"/>
+        <location filename="../gui/SettingsView.qml" line="2405"/>
         <source>This will close the app or game you are streaming when you end your stream. You will lose any unsaved progress!</source>
         <translation>Isso fechará o aplicativo ou jogo que você está transmitindo quando encerrar a transmissão. Você perderá qualquer progresso não salvo!</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2409"/>
+        <location filename="../gui/SettingsView.qml" line="2484"/>
         <source>Design</source>
         <translation>Visual</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2416"/>
+        <location filename="../gui/SettingsView.qml" line="2491"/>
         <source>Safe: editorial grid, quieter masthead.
 Bold: magazine-cover energy, oversized display titles.</source>
         <translation>Seguro: grade editorial, cabeçalho mais discreto.
 Ousado: estilo de capa de revista, títulos em tamanho grande.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2432"/>
+        <location filename="../gui/SettingsView.qml" line="2507"/>
         <source>Safe</source>
         <translation>Seguro</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2433"/>
+        <location filename="../gui/SettingsView.qml" line="2508"/>
         <source>Bold</source>
         <translation>Ousado</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2601"/>
+        <location filename="../gui/SettingsView.qml" line="2676"/>
         <source>You must restart VipleStream for this change to take effect</source>
         <translation>Você precisa reiniciar o VipleStream para que esta alteração tenha efeito</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2705"/>
+        <location filename="../gui/SettingsView.qml" line="2780"/>
         <source>Updates your Discord status to display the name of the game you&apos;re streaming. The status reads &quot;Playing &lt;game&gt; · via VipleStream&quot; with the VipleStream icon.</source>
         <translation>Atualiza seu status do Discord para mostrar o nome do jogo que você está transmitindo. O status mostra &quot;Jogando &lt;game&gt; · via VipleStream&quot; com o ícone do VipleStream.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="361"/>
+        <location filename="../gui/SettingsView.qml" line="362"/>
         <source>VR Streaming (Steam Frame)</source>
         <translation>Transmissão VR (Steam Frame)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="370"/>
+        <location filename="../gui/SettingsView.qml" line="371"/>
         <source>Resolution per eye</source>
         <translation>Resolução por olho</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="401"/>
+        <location filename="../gui/SettingsView.qml" line="402"/>
         <source>Fewer pixels to encode, send and decode means lower latency. The host can still render at a higher resolution and scale it down.</source>
         <translation>Menos pixels para codificar, enviar e decodificar significa menor latência. O host ainda pode renderizar em uma resolução maior e reduzi-la.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="406"/>
+        <location filename="../gui/SettingsView.qml" line="407"/>
         <source>Extra field of view (overscan)</source>
         <translation>Campo de visão extra (overscan)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="414"/>
-        <location filename="../gui/SettingsView.qml" line="450"/>
-        <location filename="../gui/SettingsView.qml" line="487"/>
+        <location filename="../gui/SettingsView.qml" line="415"/>
+        <location filename="../gui/SettingsView.qml" line="451"/>
+        <location filename="../gui/SettingsView.qml" line="488"/>
+        <location filename="../gui/SettingsView.qml" line="813"/>
         <source>Off</source>
         <translation>Desligado</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="437"/>
+        <location filename="../gui/SettingsView.qml" line="438"/>
         <source>Renders a little beyond the edge of each eye so that turning your head does not reveal empty borders.</source>
         <translation>Renderiza um pouco além da borda de cada olho para que virar a cabeça não revele bordas vazias.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="442"/>
+        <location filename="../gui/SettingsView.qml" line="443"/>
         <source>Pick the newest frame this late</source>
         <translation>Escolher o quadro mais recente com este atraso</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="472"/>
+        <location filename="../gui/SettingsView.qml" line="473"/>
         <source>Waits a few milliseconds before choosing which frame to show, so the frame is fresher. Too long makes the headset skip frames.</source>
         <translation>Espera alguns milissegundos antes de escolher qual quadro exibir, para que o quadro seja mais recente. Esperar demais faz o headset pular quadros.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="629"/>
+        <location filename="../gui/SettingsView.qml" line="630"/>
         <source>Use the network test result</source>
         <translation>Usar o resultado do teste de rede</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="641"/>
+        <location filename="../gui/SettingsView.qml" line="642"/>
         <source>The headset has one Wi-Fi radio, so staying on home Wi-Fi while streaming over the adapter makes it switch back and forth and drop video. &quot;Test network&quot; below compares both and remembers the result for this place; until then home Wi-Fi is kept. While home Wi-Fi is paused the headset itself is offline; it reconnects when you stop streaming.</source>
         <translation>O headset tem apenas um rádio Wi-Fi, então permanecer no Wi-Fi doméstico durante a transmissão pelo adaptador faz com que ele alterne entre os dois e perca quadros de vídeo. &quot;Testar rede&quot; abaixo compara ambos e lembra o resultado para este local; até lá, o Wi-Fi doméstico é mantido. Enquanto o Wi-Fi doméstico está pausado, o headset em si fica offline; ele se reconecta quando você encerra a transmissão.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="649"/>
+        <location filename="../gui/SettingsView.qml" line="650"/>
         <source>Cancel test</source>
         <translation>Cancelar teste</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="649"/>
+        <location filename="../gui/SettingsView.qml" line="650"/>
         <source>Test network</source>
         <translation>Testar rede</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="663"/>
+        <location filename="../gui/SettingsView.qml" line="664"/>
         <source>Plays a recorded table tennis clip from the host at 144 Hz and raises the resolution step by step, first with home Wi-Fi + adapter, then adapter only, then home Wi-Fi again. Takes about 10-20 minutes; you can keep the headset on or take it off. The headset&apos;s home Wi-Fi pauses for part of the test and Steam may sign in again afterwards.</source>
         <translation>Reproduz um clipe gravado de tênis de mesa do host a 144 Hz e aumenta a resolução passo a passo, primeiro com Wi-Fi doméstico + adaptador, depois somente adaptador e depois Wi-Fi doméstico novamente. Leva cerca de 10-20 minutos; você pode manter o headset no rosto ou tirá-lo. O Wi-Fi doméstico do headset é pausado durante parte do teste e o Steam pode fazer login novamente depois.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="668"/>
+        <location filename="../gui/SettingsView.qml" line="669"/>
         <source>Apply</source>
         <translation>Aplicar</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="688"/>
+        <location filename="../gui/SettingsView.qml" line="689"/>
         <source>Last test: %1</source>
         <translation>Último teste: %1</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="710"/>
+        <location filename="../gui/SettingsView.qml" line="711"/>
         <source>Network</source>
         <translation>Rede</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="710"/>
+        <location filename="../gui/SettingsView.qml" line="711"/>
         <source>Per eye</source>
         <translation>Por olho</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="710"/>
+        <location filename="../gui/SettingsView.qml" line="711"/>
         <source>Missed frames</source>
         <translation>Quadros perdidos</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="710"/>
+        <location filename="../gui/SettingsView.qml" line="711"/>
         <source>Latency p95 (ms)</source>
         <translation>Latência p95 (ms)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="710"/>
+        <location filename="../gui/SettingsView.qml" line="711"/>
         <source>Mbps</source>
         <translation>Mbps</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="710"/>
+        <location filename="../gui/SettingsView.qml" line="711"/>
         <source>144 Hz</source>
         <translation>144 Hz</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="731"/>
+        <location filename="../gui/SettingsView.qml" line="732"/>
         <source>yes</source>
         <translation>sim</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="731"/>
+        <location filename="../gui/SettingsView.qml" line="732"/>
         <source>no</source>
         <translation>não</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1993"/>
+        <location filename="../gui/SettingsView.qml" line="2068"/>
         <source>PyroWave needs a much higher bitrate than other codecs and is meant for a wired LAN. At the current %1 Mbps the picture will be blurry: raise the bitrate to at least %2 Mbps, or use Automatic.</source>
         <translation>O PyroWave requer uma taxa de bits muito mais alta do que os outros codecs e é destinado a uma LAN cabeada. Na taxa atual de %1 Mbps, a imagem ficará desfocada: aumente a taxa de bits para pelo menos %2 Mbps ou use Automático.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2711"/>
+        <location filename="../gui/SettingsView.qml" line="2786"/>
         <source>App updates</source>
         <translation>Atualizações do aplicativo</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2718"/>
+        <location filename="../gui/SettingsView.qml" line="2793"/>
         <source>Don&apos;t check automatically</source>
         <translation>Não verificar automaticamente</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2718"/>
+        <location filename="../gui/SettingsView.qml" line="2793"/>
         <source>Notify me</source>
         <translation>Notificar-me</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2718"/>
+        <location filename="../gui/SettingsView.qml" line="2793"/>
         <source>Install automatically</source>
         <translation>Instalar automaticamente</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2730"/>
+        <location filename="../gui/SettingsView.qml" line="2805"/>
         <source>Checks for a new version when VipleStream starts. Install automatically downloads and verifies the update and restarts VipleStream, but never while you are streaming.</source>
         <translation>Verifica se há uma nova versão quando o VipleStream inicia. &quot;Instalar automaticamente&quot; baixa e verifica a atualização e reinicia o VipleStream, mas nunca durante a transmissão.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2806"/>
+        <location filename="../gui/SettingsView.qml" line="2881"/>
         <source>NOTE: Certain keyboard shortcuts like Ctrl+Alt+Del on Windows cannot be intercepted by any application, including VipleStream.</source>
         <translation>OBSERVAÇÃO: certos atalhos de teclado, como Ctrl+Alt+Del no Windows, não podem ser interceptados por nenhum aplicativo, incluindo o VipleStream.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2968"/>
+        <location filename="../gui/SettingsView.qml" line="3043"/>
         <source>Process gamepad input when VipleStream is in the background</source>
         <translation>Processar a entrada do gamepad quando o VipleStream estiver em segundo plano</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2979"/>
+        <location filename="../gui/SettingsView.qml" line="3054"/>
         <source>Allows VipleStream to capture gamepad inputs even if it&apos;s not the current window in focus</source>
         <translation>Permite que o VipleStream capture a entrada do gamepad mesmo quando não for a janela em foco</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2988"/>
+        <location filename="../gui/SettingsView.qml" line="3063"/>
         <source>Network (MP-QUIC)</source>
         <translation>Rede (MP-QUIC)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2998"/>
+        <location filename="../gui/SettingsView.qml" line="3073"/>
         <source>Enable MP-QUIC multipath transport</source>
         <translation>Ativar o transporte multicaminho MP-QUIC</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3008"/>
+        <location filename="../gui/SettingsView.qml" line="3083"/>
         <source>Uses QUIC multipath (RFC 9443) for streaming. Enables WiFi + cellular failover and dual-NIC bandwidth aggregation. Requires server support.</source>
         <translation>Usa QUIC multicaminho (RFC 9443) na transmissão. Permite failover entre Wi-Fi e rede celular e agregação de banda com duas placas de rede. Requer suporte do servidor.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3013"/>
+        <location filename="../gui/SettingsView.qml" line="3088"/>
         <source>Path scheduler</source>
         <translation>Agendador de caminhos</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3029"/>
+        <location filename="../gui/SettingsView.qml" line="3104"/>
         <source>Auto (per stream type)</source>
         <translation>Automático (por tipo de fluxo)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3030"/>
+        <location filename="../gui/SettingsView.qml" line="3105"/>
         <source>Lowest latency</source>
         <translation>Menor latência</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3031"/>
+        <location filename="../gui/SettingsView.qml" line="3106"/>
         <source>Bandwidth aggregation</source>
         <translation>Agregação de banda</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3032"/>
+        <location filename="../gui/SettingsView.qml" line="3107"/>
         <source>Redundant (all paths)</source>
         <translation>Redundante (todos os caminhos)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3033"/>
+        <location filename="../gui/SettingsView.qml" line="3108"/>
         <source>Earliest completion</source>
         <translation>Conclusão mais rápida</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3042"/>
+        <location filename="../gui/SettingsView.qml" line="3117"/>
         <source>Auto: video=ECF, audio=redundant, control=min-RTT. Aggregation: round-robin across all NICs for maximum bandwidth.</source>
         <translation>Automático: vídeo=ECF, áudio=redundante, controle=min-RTT. Agregação: round-robin entre todas as placas de rede para máxima largura de banda.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3062"/>
+        <location filename="../gui/SettingsView.qml" line="3137"/>
         <source>Video decoder</source>
         <translation>Decodificador de vídeo</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1958"/>
-        <location filename="../gui/SettingsView.qml" line="3088"/>
+        <location filename="../gui/SettingsView.qml" line="2033"/>
+        <location filename="../gui/SettingsView.qml" line="3163"/>
         <source>Automatic (Recommended)</source>
         <translation>Automático (recomendado)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3092"/>
+        <location filename="../gui/SettingsView.qml" line="3167"/>
         <source>Force software decoding</source>
         <translation>Forçar decodificação por software</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3096"/>
+        <location filename="../gui/SettingsView.qml" line="3171"/>
         <source>Force hardware decoding</source>
         <translation>Forçar decodificação por hardware</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1928"/>
+        <location filename="../gui/SettingsView.qml" line="2003"/>
         <source>Video codec</source>
         <translation>Codec de vídeo</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1962"/>
+        <location filename="../gui/SettingsView.qml" line="2037"/>
         <source>H.264</source>
         <translation>H.264</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1966"/>
+        <location filename="../gui/SettingsView.qml" line="2041"/>
         <source>HEVC (H.265)</source>
         <translation>HEVC (H.265)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1970"/>
+        <location filename="../gui/SettingsView.qml" line="2045"/>
         <source>AV1 (Experimental)</source>
         <translation>AV1 (experimental)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1974"/>
+        <location filename="../gui/SettingsView.qml" line="2049"/>
         <source>PyroWave (Ultra-Low Latency LAN)</source>
         <translation>PyroWave (latência ultrabaixa em LAN)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3138"/>
+        <location filename="../gui/SettingsView.qml" line="3213"/>
         <source>Enable YUV 4:4:4 (Experimental)</source>
         <translation>Ativar YUV 4:4:4 (experimental)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3161"/>
+        <location filename="../gui/SettingsView.qml" line="3236"/>
         <source>Good for streaming desktop and text-heavy games, but not recommended for fast-paced games.</source>
         <translation>Bom para transmitir a área de trabalho e jogos com muito texto, mas não recomendado para jogos rápidos.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3163"/>
+        <location filename="../gui/SettingsView.qml" line="3238"/>
         <source>YUV 4:4:4 is not supported on this PC.</source>
         <translation>YUV 4:4:4 não é suportado neste PC.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3170"/>
+        <location filename="../gui/SettingsView.qml" line="3245"/>
         <source>Unlock bitrate limit (Experimental)</source>
         <translation>Desbloquear limite de taxa de bits (experimental)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3189"/>
+        <location filename="../gui/SettingsView.qml" line="3264"/>
         <source>Automatically find PCs on the local network (Recommended)</source>
         <translation>Encontrar PCs automaticamente na rede local (recomendado)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3210"/>
+        <location filename="../gui/SettingsView.qml" line="3285"/>
         <source>Automatically detect blocked connections (Recommended)</source>
         <translation>Detectar automaticamente conexões bloqueadas (recomendado)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1828"/>
+        <location filename="../gui/SettingsView.qml" line="1903"/>
         <source>Quality — Best visual quality, higher GPU load</source>
         <translation>Qualidade — Melhor qualidade visual, maior carga de GPU</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1829"/>
+        <location filename="../gui/SettingsView.qml" line="1904"/>
         <source>Balanced — Recommended (default)</source>
         <translation>Equilibrado — Recomendado (padrão)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1830"/>
+        <location filename="../gui/SettingsView.qml" line="1905"/>
         <source>Performance — Lowest latency, suitable for iGPU</source>
         <translation>Desempenho — Menor latência, adequado para iGPU</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2335"/>
+        <location filename="../gui/SettingsView.qml" line="2410"/>
         <source>NAT Traversal (Signaling Relay)</source>
         <translation>NAT Traversal (retransmissor de sinalização)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2345"/>
+        <location filename="../gui/SettingsView.qml" line="2420"/>
         <source>Relay URL (e.g. ws://relay.example.com:9999)</source>
         <translation>URL do relay (ex.: ws://relay.example.com:9999)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2356"/>
+        <location filename="../gui/SettingsView.qml" line="2431"/>
         <source>Relay PSK (pre-shared key, leave empty if none)</source>
         <translation>PSK do relay (chave pré-compartilhada, em branco se nenhuma)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2366"/>
+        <location filename="../gui/SettingsView.qml" line="2441"/>
         <source>Optional: helps connect when both sides are behind NAT. Run viplestream-relay on a server with a public IP.</source>
         <translation>Opcional: ajuda a conectar quando ambos os lados estão atrás de NAT. Execute viplestream-relay em um servidor com IP público.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2376"/>
+        <location filename="../gui/SettingsView.qml" line="2451"/>
         <source>Force streaming via relay (for testing UDP tunnel)</source>
         <translation>Forçar transmissão via relay (teste do túnel UDP)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1840"/>
+        <location filename="../gui/SettingsView.qml" line="1915"/>
         <source>Quality: 8-neighbor search + sub-pixel + adaptive blend (~12ms on iGPU)
 Balanced: 8-neighbor search + temporal smoothing (~8ms on iGPU)
 Performance: 4-neighbor search + minimal processing (~6ms on iGPU)</source>
@@ -2931,7 +3068,7 @@ Equilibrado: busca de 8 vizinhos + suavização temporal (~8 ms em iGPU)
 Desempenho: busca de 4 vizinhos + processamento mínimo (~6 ms em iGPU)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2386"/>
+        <location filename="../gui/SettingsView.qml" line="2461"/>
         <source>Always stream via the relay even when the host is directly reachable. Useful for verifying the relay UDP tunnel when a VPN (e.g. Cloudflare WARP) would otherwise keep direct /launch working.</source>
         <translation>Sempre transmitir via relay mesmo quando o host é diretamente acessível. Útil para verificar o túnel UDP do relay quando uma VPN (ex.: Cloudflare WARP) manteria caso contrário o /launch direto funcionando.</translation>
     </message>
@@ -3387,334 +3524,349 @@ Desempenho: busca de 4 vizinhos + processamento mínimo (~6 ms em iGPU)</transla
         <translation>Vídeos</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="191"/>
+        <location filename="../gui/VideoView.qml" line="208"/>
         <source>Selected to move: %1</source>
         <translation>Selecionado para mover: %1</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="193"/>
+        <location filename="../gui/VideoView.qml" line="210"/>
         <source>Copied: %1</source>
         <translation>Copiado: %1</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="308"/>
+        <location filename="../gui/VideoView.qml" line="325"/>
         <source>This folder is read-only.</source>
         <translation>Esta pasta é somente leitura.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="309"/>
+        <location filename="../gui/VideoView.qml" line="326"/>
         <source>That item was not found.</source>
         <translation>O item não foi encontrado.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="310"/>
+        <location filename="../gui/VideoView.qml" line="327"/>
         <source>That name cannot be used.</source>
         <translation>Esse nome não pode ser usado.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="311"/>
+        <location filename="../gui/VideoView.qml" line="328"/>
         <source>That file operation is not valid.</source>
         <translation>Essa operação de arquivo não é válida.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="312"/>
+        <location filename="../gui/VideoView.qml" line="329"/>
         <source>An item with that name already exists.</source>
         <translation>Já existe um item com esse nome.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="313"/>
+        <location filename="../gui/VideoView.qml" line="330"/>
         <source>A folder cannot be copied or moved into itself.</source>
         <translation>Não é possível copiar ou mover uma pasta para dentro de si mesma.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="314"/>
+        <location filename="../gui/VideoView.qml" line="331"/>
         <source>A file operation is already in progress.</source>
         <translation>Já há uma operação de arquivo em andamento.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="315"/>
+        <location filename="../gui/VideoView.qml" line="332"/>
         <source>Not enough free space.</source>
         <translation>Não há espaço livre suficiente.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="316"/>
+        <location filename="../gui/VideoView.qml" line="333"/>
         <source>Cancelled.</source>
         <translation type="unfinished">Cancelado.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="319"/>
-        <location filename="../gui/VideoView.qml" line="320"/>
-        <location filename="../gui/VideoView.qml" line="322"/>
+        <location filename="../gui/VideoView.qml" line="336"/>
+        <location filename="../gui/VideoView.qml" line="337"/>
+        <location filename="../gui/VideoView.qml" line="339"/>
         <source>The file operation failed.</source>
         <translation>A operação de arquivo falhou.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="330"/>
+        <location filename="../gui/VideoView.qml" line="348"/>
         <source>Could not start the video player.</source>
         <translation>Não foi possível iniciar o player de vídeo.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="561"/>
+        <location filename="../gui/VideoView.qml" line="617"/>
         <source>Nothing found.</source>
         <translation>Nada encontrado.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="575"/>
+        <location filename="../gui/VideoView.qml" line="631"/>
         <source>Drive</source>
         <translation>Unidade</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="575"/>
+        <location filename="../gui/VideoView.qml" line="631"/>
         <source>Shared folder</source>
         <translation>Pasta compartilhada</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="581"/>
+        <location filename="../gui/VideoView.qml" line="647"/>
         <source>This folder has no videos.</source>
         <translation>Esta pasta não tem vídeos.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="594"/>
-        <location filename="../gui/VideoView.qml" line="1075"/>
+        <location filename="../gui/VideoView.qml" line="660"/>
+        <location filename="../gui/VideoView.qml" line="1151"/>
         <source>Helper: %1</source>
         <translation>Auxiliar: %1</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="594"/>
-        <location filename="../gui/VideoView.qml" line="1075"/>
+        <location filename="../gui/VideoView.qml" line="660"/>
+        <location filename="../gui/VideoView.qml" line="1151"/>
         <source>not installed</source>
         <translation>não instalado</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="614"/>
+        <location filename="../gui/VideoView.qml" line="680"/>
         <source>This headset</source>
         <translation>Este headset</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="615"/>
+        <location filename="../gui/VideoView.qml" line="681"/>
         <source>PC</source>
         <translation>PC</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="617"/>
+        <location filename="../gui/VideoView.qml" line="683"/>
         <source>Link</source>
         <translation>Link</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="653"/>
+        <location filename="../gui/VideoView.qml" line="720"/>
         <source>Up</source>
         <translation>Subir</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="669"/>
+        <location filename="../gui/VideoView.qml" line="736"/>
         <source>Choose a folder</source>
         <translation>Escolha uma pasta</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="676"/>
-        <location filename="../gui/VideoView.qml" line="877"/>
-        <location filename="../gui/VideoView.qml" line="1325"/>
+        <location filename="../gui/VideoView.qml" line="743"/>
+        <location filename="../gui/VideoView.qml" line="945"/>
+        <location filename="../gui/VideoView.qml" line="1409"/>
         <source>New folder</source>
         <translation>Nova pasta</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="686"/>
-        <location filename="../gui/VideoView.qml" line="887"/>
+        <location filename="../gui/VideoView.qml" line="753"/>
+        <location filename="../gui/VideoView.qml" line="955"/>
         <source>Paste</source>
         <translation>Colar</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="702"/>
-        <location filename="../gui/VideoView.qml" line="932"/>
+        <location filename="../gui/VideoView.qml" line="769"/>
+        <location filename="../gui/VideoView.qml" line="1008"/>
         <source>Clear</source>
         <translation>Limpar</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="795"/>
+        <location filename="../gui/VideoView.qml" line="862"/>
         <source>No videos here.</source>
         <translation>Nenhum vídeo aqui.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="810"/>
+        <location filename="../gui/VideoView.qml" line="877"/>
         <source>Choose a PC to browse its shared video folders</source>
         <translation>Escolha um PC para navegar pelas pastas de vídeo compartilhadas</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="834"/>
+        <location filename="../gui/VideoView.qml" line="901"/>
         <source>Online</source>
         <translation>Online</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="834"/>
+        <location filename="../gui/VideoView.qml" line="901"/>
         <source>Offline</source>
         <translation>Offline</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="846"/>
+        <location filename="../gui/VideoView.qml" line="913"/>
         <source>No paired PCs. Pair a PC in Desktop or VR mode first.</source>
         <translation>Nenhum PC pareado. Pareie um PC no modo área de trabalho ou VR primeiro.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="862"/>
+        <location filename="../gui/VideoView.qml" line="929"/>
         <source>All PCs</source>
         <translation>Todos os PCs</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="866"/>
+        <location filename="../gui/VideoView.qml" line="934"/>
         <source>Up one level</source>
         <translation>Subir um nível</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="871"/>
+        <location filename="../gui/VideoView.qml" line="939"/>
         <source>Refresh</source>
         <translation>Atualizar</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="961"/>
-        <location filename="../gui/VideoView.qml" line="974"/>
+        <location filename="../gui/VideoView.qml" line="1037"/>
+        <location filename="../gui/VideoView.qml" line="1050"/>
         <source>DISK</source>
         <translation>DISCO</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1233"/>
+        <location filename="../gui/VideoView.qml" line="1309"/>
         <source>Cancel</source>
         <translation type="unfinished">Cancelar</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1260"/>
+        <location filename="../gui/VideoView.qml" line="1324"/>
+        <source>180° fisheye 3D (side-by-side)</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/VideoView.qml" line="1324"/>
+        <source>180° fisheye 2D</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/VideoView.qml" line="1329"/>
+        <source>Detect from the picture</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/VideoView.qml" line="1344"/>
         <source>List view</source>
         <translation>Visualização em lista</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1260"/>
+        <location filename="../gui/VideoView.qml" line="1344"/>
         <source>Grid view</source>
         <translation>Visualização em grade</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1278"/>
+        <location filename="../gui/VideoView.qml" line="1362"/>
         <source>Copy</source>
         <translation>Copiar</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1287"/>
+        <location filename="../gui/VideoView.qml" line="1371"/>
         <source>Move</source>
         <translation>Mover</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1296"/>
+        <location filename="../gui/VideoView.qml" line="1380"/>
         <source>Delete</source>
         <translation>Excluir</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1311"/>
+        <location filename="../gui/VideoView.qml" line="1395"/>
         <source>Delete &quot;%1&quot; permanently?</source>
         <translation>Excluir &quot;%1&quot; permanentemente?</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1313"/>
+        <location filename="../gui/VideoView.qml" line="1397"/>
         <source>This folder and everything inside it, including files that are not videos, will be permanently deleted.</source>
         <translation>Esta pasta e tudo o que está dentro dela, inclusive arquivos que não são vídeos, serão excluídos permanentemente.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1335"/>
+        <location filename="../gui/VideoView.qml" line="1419"/>
         <source>Folder name</source>
         <translation>Nome da pasta</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="748"/>
-        <location filename="../gui/VideoView.qml" line="961"/>
-        <location filename="../gui/VideoView.qml" line="974"/>
-        <location filename="../gui/VideoView.qml" line="1127"/>
+        <location filename="../gui/VideoView.qml" line="815"/>
+        <location filename="../gui/VideoView.qml" line="1037"/>
+        <location filename="../gui/VideoView.qml" line="1050"/>
+        <location filename="../gui/VideoView.qml" line="1203"/>
         <source>VID</source>
         <translation>VÍDEO</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1083"/>
+        <location filename="../gui/VideoView.qml" line="1159"/>
         <source>Search YouTube (try &quot;360 video&quot; or &quot;VR180&quot;)</source>
         <translation>Pesquisar no YouTube (tente &quot;360 video&quot; ou &quot;VR180&quot;)</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1089"/>
+        <location filename="../gui/VideoView.qml" line="1165"/>
         <source>Search</source>
         <translation>Pesquisar</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1093"/>
+        <location filename="../gui/VideoView.qml" line="1169"/>
         <source>Searching…</source>
         <translation>Pesquisando…</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1154"/>
+        <location filename="../gui/VideoView.qml" line="1230"/>
         <source>Update</source>
         <translation>Atualizar</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1157"/>
+        <location filename="../gui/VideoView.qml" line="1233"/>
         <source>Updating the YouTube helper…</source>
         <translation>Atualizando o auxiliar do YouTube…</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1169"/>
+        <location filename="../gui/VideoView.qml" line="1245"/>
         <source>Paste a link: a video page (YouTube and many other sites) or a video file or stream (MP4, MKV, WebM, HLS .m3u8).</source>
         <translation>Cole um link: uma página de vídeo (YouTube e muitos outros sites) ou um arquivo ou stream de vídeo (MP4, MKV, WebM, HLS .m3u8).</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1183"/>
+        <location filename="../gui/VideoView.qml" line="1259"/>
         <source>Play</source>
         <translation>Reproduzir</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1242"/>
+        <location filename="../gui/VideoView.qml" line="1318"/>
         <source>Picture format</source>
         <translation>Formato da imagem</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1246"/>
+        <location filename="../gui/VideoView.qml" line="1322"/>
         <source>Auto</source>
         <translation>Automático</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1246"/>
+        <location filename="../gui/VideoView.qml" line="1322"/>
         <source>2D</source>
         <translation>2D</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1246"/>
+        <location filename="../gui/VideoView.qml" line="1322"/>
         <source>3D side-by-side</source>
         <translation>3D lado a lado</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1246"/>
+        <location filename="../gui/VideoView.qml" line="1322"/>
         <source>3D top-bottom</source>
         <translation>3D em cima/embaixo</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1246"/>
+        <location filename="../gui/VideoView.qml" line="1322"/>
         <source>180° 3D (side-by-side)</source>
         <translation>180° 3D (lado a lado)</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1247"/>
+        <location filename="../gui/VideoView.qml" line="1323"/>
         <source>180° 2D</source>
         <translation>180° 2D</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1247"/>
+        <location filename="../gui/VideoView.qml" line="1323"/>
         <source>360° 2D</source>
         <translation>360° 2D</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1247"/>
+        <location filename="../gui/VideoView.qml" line="1323"/>
         <source>360° 3D (top-bottom)</source>
         <translation>360° 3D (em cima/embaixo)</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1247"/>
+        <location filename="../gui/VideoView.qml" line="1323"/>
         <source>360° 3D (side-by-side)</source>
         <translation>360° 3D (lado a lado)</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1248"/>
+        <location filename="../gui/VideoView.qml" line="1324"/>
         <source>360° cubemap (YouTube EAC)</source>
         <translation>360° cubemap (YouTube EAC)</translation>
     </message>
@@ -4071,6 +4223,254 @@ Desempenho: busca de 4 vizinhos + processamento mínimo (~6 ms em iGPU)</transla
         <location filename="../backend/webresolver.cpp" line="501"/>
         <source>Updated to %1.</source>
         <translation>Atualizado para %1.</translation>
+    </message>
+</context>
+<context>
+    <name>XrHotkeys</name>
+    <message>
+        <location filename="../streaming/xr/xrhotkeys.cpp" line="53"/>
+        <source>Screen size %1%</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrhotkeys.h" line="159"/>
+        <location filename="../streaming/xr/xrhotkeys.h" line="167"/>
+        <source>A + X + Trigger + Grip</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrhotkeys.h" line="159"/>
+        <location filename="../streaming/xr/xrhotkeys.h" line="167"/>
+        <location filename="../streaming/xr/xrhotkeys.h" line="174"/>
+        <location filename="../streaming/xr/xrhotkeys.h" line="179"/>
+        <location filename="../streaming/xr/xrhotkeys.h" line="184"/>
+        <source>Stop streaming</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrhotkeys.h" line="160"/>
+        <source>Menu (press)</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrhotkeys.h" line="160"/>
+        <location filename="../streaming/xr/xrhotkeys.h" line="187"/>
+        <source>Virtual keyboard</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrhotkeys.h" line="161"/>
+        <source>Menu (hold 1 s)</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrhotkeys.h" line="161"/>
+        <location filename="../streaming/xr/xrhotkeys.h" line="171"/>
+        <location filename="../streaming/xr/xrhotkeys.h" line="176"/>
+        <location filename="../streaming/xr/xrhotkeys.h" line="181"/>
+        <location filename="../streaming/xr/xrhotkeys.h" line="186"/>
+        <source>Recenter the screen</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrhotkeys.h" line="162"/>
+        <source>Hold Menu + Stick up / down</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrhotkeys.h" line="162"/>
+        <location filename="../streaming/xr/xrhotkeys.h" line="170"/>
+        <location filename="../streaming/xr/xrhotkeys.h" line="175"/>
+        <location filename="../streaming/xr/xrhotkeys.h" line="180"/>
+        <location filename="../streaming/xr/xrhotkeys.h" line="188"/>
+        <source>Screen size</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrhotkeys.h" line="163"/>
+        <source>Hold Menu + Stick click</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrhotkeys.h" line="163"/>
+        <location filename="../streaming/xr/xrhotkeys.h" line="172"/>
+        <location filename="../streaming/xr/xrhotkeys.h" line="177"/>
+        <location filename="../streaming/xr/xrhotkeys.h" line="182"/>
+        <location filename="../streaming/xr/xrhotkeys.h" line="191"/>
+        <source>Show / hide this list</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrhotkeys.h" line="164"/>
+        <location filename="../streaming/xr/xrhotkeys.h" line="168"/>
+        <source>Both Menu buttons (hold 2 s)</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrhotkeys.h" line="164"/>
+        <source>Xbox controller mode</source>
+        <translation type="unfinished">Modo controle Xbox</translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrhotkeys.h" line="165"/>
+        <source>Trigger / Grip / Stick</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrhotkeys.h" line="165"/>
+        <source>Click / right-click / scroll</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrhotkeys.h" line="168"/>
+        <source>Back to laser pointer</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrhotkeys.h" line="169"/>
+        <source>Both sticks (hold 1.5 s)</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrhotkeys.h" line="169"/>
+        <source>Steering wheel on / off</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrhotkeys.h" line="170"/>
+        <location filename="../streaming/xr/xrhotkeys.h" line="175"/>
+        <source>Back + LB + RB + Up / Down</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrhotkeys.h" line="171"/>
+        <location filename="../streaming/xr/xrhotkeys.h" line="176"/>
+        <source>Back + LB + RB + A</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrhotkeys.h" line="172"/>
+        <location filename="../streaming/xr/xrhotkeys.h" line="177"/>
+        <source>Back + LB + RB + Y</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrhotkeys.h" line="174"/>
+        <source>Start + Back + LB + RB</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrhotkeys.h" line="179"/>
+        <source>View + L1 + R1 + Menu</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrhotkeys.h" line="180"/>
+        <source>View + L1 + R1 + Up / Down</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrhotkeys.h" line="181"/>
+        <source>View + L1 + R1 + A</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrhotkeys.h" line="182"/>
+        <source>View + L1 + R1 + Y</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrhotkeys.h" line="184"/>
+        <source>Ctrl+Alt+Shift+Q</source>
+        <translation type="unfinished">Ctrl+Alt+Shift+Q</translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrhotkeys.h" line="185"/>
+        <source>Ctrl+Alt+Shift+E</source>
+        <translation type="unfinished">Ctrl+Alt+Shift+E</translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrhotkeys.h" line="185"/>
+        <source>Quit the game and stop streaming</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrhotkeys.h" line="186"/>
+        <source>Ctrl+Alt+Shift+R</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrhotkeys.h" line="187"/>
+        <source>Ctrl+Alt+Shift+K</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrhotkeys.h" line="188"/>
+        <source>Ctrl+Alt+Shift + + / -</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrhotkeys.h" line="189"/>
+        <source>Ctrl+Alt+Shift+V</source>
+        <translation type="unfinished">Ctrl+Alt+Shift+V</translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrhotkeys.h" line="189"/>
+        <source>Paste text</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrhotkeys.h" line="190"/>
+        <source>Ctrl+Alt+Shift+M</source>
+        <translation type="unfinished">Ctrl+Alt+Shift+M</translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrhotkeys.h" line="190"/>
+        <source>Mouse mode</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrhotkeys.h" line="191"/>
+        <source>Ctrl+Alt+Shift+H</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrhotkeys.h" line="199"/>
+        <source>Shortcuts: headset controllers</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrhotkeys.h" line="200"/>
+        <source>Shortcuts: headset controllers (Xbox controller mode)</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrhotkeys.h" line="201"/>
+        <source>Shortcuts: gamepad</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrhotkeys.h" line="202"/>
+        <source>Shortcuts: Steam Controller</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrhotkeys.h" line="203"/>
+        <source>Shortcuts: keyboard</source>
+        <translation type="unfinished"></translation>
+    </message>
+</context>
+<context>
+    <name>player::PlayerSession</name>
+    <message>
+        <location filename="../streaming/player/playersession.cpp" line="915"/>
+        <source>Picture format: %1 (detected)</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../streaming/player/playersession.cpp" line="916"/>
+        <source>Picture format: %1? Not sure - the Format button switches to %2</source>
+        <translation type="unfinished"></translation>
     </message>
 </context>
 </TS>

@@ -75,6 +75,10 @@ public:
 
     Q_INVOKABLE Session* createSessionForCurrentGame(int computerIndex);
 
+    // §UI-DESKTOP-MODE：依 UUID 查這台主機目前的狀態（found／index／managerIndex／name／online／statusUnknown／
+    // paired／wakeable／serverSupported／directLaunchDesktop／appListCount）。找不到時只有 found=false
+    Q_INVOKABLE QVariantMap hostState(QString uuid) const;
+
     // VipleStream: decoration helpers for the §01 Bold "featured host"
     // hero on PcView.qml.  Both return -1 / empty string for an empty
     // grid so QML can guard on that.
@@ -100,6 +104,8 @@ private:
     // §UI-HIDE-SELF：主機頁不列這台電腦自己的 server
     static bool isThisMachine(const NvComputer* computer);
     QVector<NvComputer*> visibleComputers() const;
+    // §UI-MENU-1201：清單結構變動時逐列增刪（必要時才 reset）
+    void applyStructuralChange(const QVector<NvComputer*>& newList);
 
     QVector<NvComputer*> m_Computers;
     ComputerManager* m_ComputerManager;

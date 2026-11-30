@@ -63,6 +63,13 @@ public:
 
     Q_INVOKABLE int getDirectLaunchAppIndex();
 
+    // §UI-DESKTOP-MODE：清單裡名為 "Desktop" 的 app（優先 source 是空的、apps.json 手寫的那個）。沒有回 -1
+    Q_INVOKABLE int desktopAppIndex() const;
+    // §UI-DESKTOP-MODE：清單裡 app id 的列號。沒有回 -1
+    Q_INVOKABLE int indexForAppId(int appId) const;
+    // §UI-DESKTOP-MODE：目前清單有幾個 app（QML 端不經 rowCount 的預設參數）
+    Q_INVOKABLE int appCount() const;
+
     Q_INVOKABLE int getRunningAppId();
 
     Q_INVOKABLE QString getRunningAppName();

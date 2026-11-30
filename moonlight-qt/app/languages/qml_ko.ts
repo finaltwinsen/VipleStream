@@ -446,46 +446,46 @@
 <context>
     <name>AppModel</name>
     <message>
-        <location filename="../gui/appmodel.cpp" line="76"/>
+        <location filename="../gui/appmodel.cpp" line="82"/>
         <source>%1 doesn&apos;t offer VR streaming. It needs VipleStream Server 2.0 or later with PCVR enabled.</source>
         <translation>%1은(는) VR 스트리밍을 지원하지 않습니다. PCVR이 활성화된 VipleStream Server 2.0 이상이 필요합니다.</translation>
     </message>
     <message>
-        <location filename="../gui/appmodel.cpp" line="80"/>
+        <location filename="../gui/appmodel.cpp" line="86"/>
         <source>%1 is only reachable through the relay. VR streaming needs a direct connection.</source>
         <translation>%1은(는) 릴레이를 통해서만 연결할 수 있습니다. VR 스트리밍에는 직접 연결이 필요합니다.</translation>
     </message>
     <message>
-        <location filename="../gui/appmodel.cpp" line="84"/>
+        <location filename="../gui/appmodel.cpp" line="90"/>
         <source>%1 is offline.</source>
         <translation>%1이(가) 오프라인입니다.</translation>
     </message>
     <message>
-        <location filename="../gui/appmodel.cpp" line="841"/>
-        <location filename="../gui/appmodel.cpp" line="849"/>
-        <location filename="../gui/appmodel.cpp" line="858"/>
-        <location filename="../gui/appmodel.cpp" line="872"/>
-        <location filename="../gui/appmodel.cpp" line="1002"/>
+        <location filename="../gui/appmodel.cpp" line="884"/>
+        <location filename="../gui/appmodel.cpp" line="892"/>
+        <location filename="../gui/appmodel.cpp" line="901"/>
+        <location filename="../gui/appmodel.cpp" line="915"/>
+        <location filename="../gui/appmodel.cpp" line="1045"/>
         <source>Switch cancelled</source>
         <translation>전환이 취소되었습니다</translation>
     </message>
     <message>
-        <location filename="../gui/appmodel.cpp" line="905"/>
+        <location filename="../gui/appmodel.cpp" line="948"/>
         <source>No host selected</source>
         <translation>선택된 호스트가 없습니다</translation>
     </message>
     <message>
-        <location filename="../gui/appmodel.cpp" line="941"/>
+        <location filename="../gui/appmodel.cpp" line="984"/>
         <source>Server returned no task id</source>
         <translation>서버가 작업 ID를 반환하지 않았습니다</translation>
     </message>
     <message>
-        <location filename="../gui/appmodel.cpp" line="862"/>
+        <location filename="../gui/appmodel.cpp" line="905"/>
         <source>Switch task disappeared on host</source>
         <translation>호스트에서 전환 작업이 사라졌습니다</translation>
     </message>
     <message>
-        <location filename="../gui/appmodel.cpp" line="897"/>
+        <location filename="../gui/appmodel.cpp" line="940"/>
         <source>Switch timed out (&gt;150s without server reaching a terminal state)</source>
         <translation>전환 시간 초과 (150초가 넘도록 서버가 완료 상태에 도달하지 않음)</translation>
     </message>
@@ -493,178 +493,178 @@
 <context>
     <name>AppView</name>
     <message>
-        <location filename="../gui/AppView.qml" line="299"/>
-        <location filename="../gui/AppView.qml" line="629"/>
-        <location filename="../gui/AppView.qml" line="1005"/>
+        <location filename="../gui/AppView.qml" line="332"/>
+        <location filename="../gui/AppView.qml" line="662"/>
+        <location filename="../gui/AppView.qml" line="1062"/>
         <source>LIBRARY</source>
         <translation>라이브러리</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="309"/>
+        <location filename="../gui/AppView.qml" line="342"/>
         <source>HOST</source>
         <translation>호스트</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="310"/>
+        <location filename="../gui/AppView.qml" line="343"/>
         <source>TITLES</source>
         <translation>타이틀</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="319"/>
+        <location filename="../gui/AppView.qml" line="352"/>
         <source>● SESSION ACTIVE</source>
         <translation>● 세션 활성</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="319"/>
+        <location filename="../gui/AppView.qml" line="352"/>
         <source>IDLE</source>
         <translation>대기 중</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="322"/>
+        <location filename="../gui/AppView.qml" line="355"/>
         <source>TAP HERO TO LAUNCH</source>
         <translation>대표 타이틀을 탭하여 실행</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="323"/>
+        <location filename="../gui/AppView.qml" line="356"/>
         <source>NO TITLES</source>
         <translation>타이틀 없음</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="343"/>
+        <location filename="../gui/AppView.qml" line="376"/>
         <source>FEATURED</source>
         <translation>추천</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="363"/>
+        <location filename="../gui/AppView.qml" line="396"/>
         <source>PICK A TITLE TO LAUNCH</source>
         <translation>실행할 타이틀 선택</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="387"/>
+        <location filename="../gui/AppView.qml" line="420"/>
         <source>LAUNCH · TO · STREAM</source>
         <translation>실행 · 하고 · 스트리밍</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="529"/>
-        <location filename="../gui/AppView.qml" line="641"/>
-        <location filename="../gui/AppView.qml" line="709"/>
+        <location filename="../gui/AppView.qml" line="562"/>
+        <location filename="../gui/AppView.qml" line="674"/>
+        <location filename="../gui/AppView.qml" line="742"/>
         <source>Video</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="566"/>
-        <location filename="../gui/AppView.qml" line="962"/>
+        <location filename="../gui/AppView.qml" line="599"/>
+        <location filename="../gui/AppView.qml" line="1019"/>
         <source>Resume Game</source>
         <translation>게임 재개</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="592"/>
-        <location filename="../gui/AppView.qml" line="966"/>
+        <location filename="../gui/AppView.qml" line="625"/>
+        <location filename="../gui/AppView.qml" line="1023"/>
         <source>Quit Game</source>
         <translation>게임 종료</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="672"/>
+        <location filename="../gui/AppView.qml" line="705"/>
         <source>VR</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="737"/>
+        <location filename="../gui/AppView.qml" line="770"/>
         <source>PLAYING</source>
         <translation>플레이 중</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="962"/>
+        <location filename="../gui/AppView.qml" line="1019"/>
         <source>Launch Game</source>
         <translation>게임 실행</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="973"/>
+        <location filename="../gui/AppView.qml" line="1030"/>
         <source>Direct Launch</source>
         <translation>즉시 실행</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="977"/>
+        <location filename="../gui/AppView.qml" line="1034"/>
         <source>Launch this app immediately when the host is selected, bypassing the app selection grid.</source>
         <translation>호스트를 선택하였을 때, 앱 선택 없이 바로 이 앱을 시작합니다.</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="985"/>
+        <location filename="../gui/AppView.qml" line="1042"/>
         <source>Hide Game</source>
         <translation>게임 숨기기</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="989"/>
+        <location filename="../gui/AppView.qml" line="1046"/>
         <source>Hide this game from the app grid. To access hidden games, right-click on the host and choose %1.</source>
         <translation>앱 목록에서 이 게임을 숨깁니다. 숨겨진 게임에 접근하려면, 호스트를 마우스 오른쪽 버튼으로 클릭하고 %1를 선택하십시오.</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="989"/>
+        <location filename="../gui/AppView.qml" line="1046"/>
         <source>View All Apps</source>
         <translation>모든 앱 보기</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1005"/>
+        <location filename="../gui/AppView.qml" line="1062"/>
         <source>EMPTY</source>
         <translation>비어 있음</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1015"/>
+        <location filename="../gui/AppView.qml" line="1072"/>
         <source>This computer doesn&apos;t seem to have any applications or some applications are hidden</source>
         <translation>이 컴퓨터에는 앱이 없거나 숨겨져 있습니다</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1033"/>
+        <location filename="../gui/AppView.qml" line="1090"/>
         <source>Are you sure you want to quit %1? Any unsaved progress will be lost.</source>
         <translation>%1을(를) 종료하시겠습니까? 저장하지 않은 모든 진행 상황은 손실됩니다.</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1073"/>
+        <location filename="../gui/AppView.qml" line="1130"/>
         <source>How do you want to play?</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1133"/>
+        <location filename="../gui/AppView.qml" line="1190"/>
         <source>Play in VR</source>
         <translation type="unfinished">VR에서 재생</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1144"/>
+        <location filename="../gui/AppView.qml" line="1201"/>
         <source>Stream this game to the headset as a VR app</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1154"/>
+        <location filename="../gui/AppView.qml" line="1211"/>
         <source>Play on virtual screen</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1165"/>
+        <location filename="../gui/AppView.qml" line="1222"/>
         <source>Show the game on the headset&apos;s virtual screen</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1180"/>
+        <location filename="../gui/AppView.qml" line="1237"/>
         <source>%1 is currently using this host. Do you want to take over the session? Their session will be disconnected.</source>
         <translation>%1이(가) 현재 이 호스트를 사용 중입니다. 세션을 넘겨받으시겠습니까? 상대방의 세션은 연결이 끊어집니다.</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1246"/>
+        <location filename="../gui/AppView.qml" line="1303"/>
         <source>STEAM PROFILE</source>
         <translation>STEAM 계정</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1271"/>
+        <location filename="../gui/AppView.qml" line="1328"/>
         <source>This Steam account has no saved password on the host. Sign in on the host once before switching to it.</source>
         <translation>이 Steam 계정은 호스트에 저장된 비밀번호가 없습니다. 전환하기 전에 호스트에서 한 번 로그인하십시오.</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1410"/>
+        <location filename="../gui/AppView.qml" line="1467"/>
         <source>Switching Steam account…</source>
         <translation>Steam 계정 전환 중…</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1423"/>
+        <location filename="../gui/AppView.qml" line="1480"/>
         <source>Steam will close and re-login on the host.
 This can take 60–90 seconds on a typical box.
 If it stalls longer, check the host — Steam Guard 2FA may be prompting.</source>
@@ -726,93 +726,157 @@ If it stalls longer, check the host — Steam Guard 2FA may be prompting.</sourc
 <context>
     <name>ComputerModel</name>
     <message>
-        <location filename="../gui/computermodel.cpp" line="144"/>
+        <location filename="../gui/computermodel.cpp" line="145"/>
         <source>Online</source>
         <translation>온라인</translation>
     </message>
     <message>
-        <location filename="../gui/computermodel.cpp" line="147"/>
+        <location filename="../gui/computermodel.cpp" line="148"/>
         <source>Offline</source>
         <translation>오프라인</translation>
     </message>
     <message>
-        <location filename="../gui/computermodel.cpp" line="150"/>
-        <location filename="../gui/computermodel.cpp" line="162"/>
-        <location filename="../gui/computermodel.cpp" line="174"/>
-        <location filename="../gui/computermodel.cpp" line="176"/>
+        <location filename="../gui/computermodel.cpp" line="151"/>
+        <location filename="../gui/computermodel.cpp" line="163"/>
+        <location filename="../gui/computermodel.cpp" line="175"/>
         <location filename="../gui/computermodel.cpp" line="177"/>
+        <location filename="../gui/computermodel.cpp" line="178"/>
         <source>Unknown</source>
         <translation>알 수 없음</translation>
     </message>
     <message>
-        <location filename="../gui/computermodel.cpp" line="156"/>
+        <location filename="../gui/computermodel.cpp" line="157"/>
         <source>Paired</source>
         <translation>페어링 됨</translation>
     </message>
     <message>
-        <location filename="../gui/computermodel.cpp" line="159"/>
+        <location filename="../gui/computermodel.cpp" line="160"/>
         <source>Unpaired</source>
         <translation>페어링 되지 않음</translation>
     </message>
     <message>
-        <location filename="../gui/computermodel.cpp" line="166"/>
+        <location filename="../gui/computermodel.cpp" line="167"/>
         <source>Name: %1</source>
         <translation>이름: %1</translation>
     </message>
     <message>
-        <location filename="../gui/computermodel.cpp" line="167"/>
+        <location filename="../gui/computermodel.cpp" line="168"/>
         <source>Status: %1</source>
         <translation>상태: %1</translation>
     </message>
     <message>
-        <location filename="../gui/computermodel.cpp" line="168"/>
+        <location filename="../gui/computermodel.cpp" line="169"/>
         <source>Active Address: %1</source>
         <translation>활성 주소: %1</translation>
     </message>
     <message>
-        <location filename="../gui/computermodel.cpp" line="169"/>
+        <location filename="../gui/computermodel.cpp" line="170"/>
         <source>UUID: %1</source>
         <translation>UUID: %1</translation>
     </message>
     <message>
-        <location filename="../gui/computermodel.cpp" line="170"/>
+        <location filename="../gui/computermodel.cpp" line="171"/>
         <source>Local Address: %1</source>
         <translation>로컬 주소: %1</translation>
     </message>
     <message>
-        <location filename="../gui/computermodel.cpp" line="171"/>
+        <location filename="../gui/computermodel.cpp" line="172"/>
         <source>Remote Address: %1</source>
         <translation>원격 주소: %1</translation>
     </message>
     <message>
-        <location filename="../gui/computermodel.cpp" line="172"/>
+        <location filename="../gui/computermodel.cpp" line="173"/>
         <source>IPv6 Address: %1</source>
         <translation>IPv6 주소: %1</translation>
     </message>
     <message>
-        <location filename="../gui/computermodel.cpp" line="173"/>
+        <location filename="../gui/computermodel.cpp" line="174"/>
         <source>Manual Address: %1</source>
         <translation>수동 주소: %1</translation>
     </message>
     <message>
-        <location filename="../gui/computermodel.cpp" line="174"/>
+        <location filename="../gui/computermodel.cpp" line="175"/>
         <source>MAC Address: %1</source>
         <translation>MAC 주소: %1</translation>
     </message>
     <message>
-        <location filename="../gui/computermodel.cpp" line="175"/>
+        <location filename="../gui/computermodel.cpp" line="176"/>
         <source>Pair State: %1</source>
         <translation>페어링 상태: %1</translation>
     </message>
     <message>
-        <location filename="../gui/computermodel.cpp" line="176"/>
+        <location filename="../gui/computermodel.cpp" line="177"/>
         <source>Running Game ID: %1</source>
         <translation>실행 중인 게임 ID: %1</translation>
     </message>
     <message>
-        <location filename="../gui/computermodel.cpp" line="177"/>
+        <location filename="../gui/computermodel.cpp" line="178"/>
         <source>HTTPS Port: %1</source>
         <translation>HTTPS 포트: %1</translation>
+    </message>
+</context>
+<context>
+    <name>DesktopLaunchSegue</name>
+    <message>
+        <location filename="../gui/DesktopLaunchSegue.qml" line="26"/>
+        <source>Connecting to %1...</source>
+        <translation>%1에 연결하는 중...</translation>
+    </message>
+    <message>
+        <location filename="../gui/DesktopLaunchSegue.qml" line="80"/>
+        <source>%1 went offline.</source>
+        <translation>%1이(가) 오프라인 상태가 되었습니다.</translation>
+    </message>
+    <message>
+        <location filename="../gui/DesktopLaunchSegue.qml" line="116"/>
+        <source>Couldn&apos;t load the app list from %1.</source>
+        <translation>%1에서 앱 목록을 불러오지 못했습니다.</translation>
+    </message>
+    <message>
+        <location filename="../gui/DesktopLaunchSegue.qml" line="119"/>
+        <source>Loading app list...</source>
+        <translation>앱 목록 불러오는 중...</translation>
+    </message>
+    <message>
+        <location filename="../gui/DesktopLaunchSegue.qml" line="146"/>
+        <source>another app</source>
+        <translation>다른 앱</translation>
+    </message>
+    <message>
+        <location filename="../gui/DesktopLaunchSegue.qml" line="193"/>
+        <source>%1 doesn&apos;t have an app named Desktop, so the app list is shown instead.</source>
+        <translation>%1에 Desktop이라는 앱이 없어 대신 앱 목록을 표시합니다.</translation>
+    </message>
+    <message>
+        <location filename="../gui/DesktopLaunchSegue.qml" line="235"/>
+        <location filename="../gui/DesktopLaunchSegue.qml" line="348"/>
+        <source>Cancel</source>
+        <translation>취소</translation>
+    </message>
+    <message>
+        <location filename="../gui/DesktopLaunchSegue.qml" line="248"/>
+        <source>%1 is currently using this host. Do you want to take over the session? Their session will be disconnected.</source>
+        <translation>%1이(가) 현재 이 호스트를 사용 중입니다. 세션을 넘겨받으시겠습니까? 상대방의 세션은 연결이 끊어집니다.</translation>
+    </message>
+    <message>
+        <location filename="../gui/DesktopLaunchSegue.qml" line="266"/>
+        <source>%1 is already running on %2</source>
+        <translation>%1이(가) %2에서 이미 실행 중입니다</translation>
+    </message>
+    <message>
+        <location filename="../gui/DesktopLaunchSegue.qml" line="315"/>
+        <source>Resume %1</source>
+        <translation>%1 계속하기</translation>
+    </message>
+    <message>
+        <location filename="../gui/DesktopLaunchSegue.qml" line="326"/>
+        <source>Quit %1 and stream the desktop</source>
+        <translation>%1 종료하고 데스크톱 스트리밍</translation>
+    </message>
+    <message>
+        <location filename="../gui/DesktopLaunchSegue.qml" line="337"/>
+        <source>Any unsaved progress in %1 will be lost.</source>
+        <translation>%1의 저장되지 않은 진행 상황이 손실됩니다.</translation>
     </message>
 </context>
 <context>
@@ -925,242 +989,268 @@ If it stalls longer, check the host — Steam Guard 2FA may be prompting.</sourc
 <context>
     <name>PcView</name>
     <message>
-        <location filename="../gui/PcView.qml" line="27"/>
+        <location filename="../gui/PcView.qml" line="29"/>
         <source>Computers</source>
         <translation>컴퓨터</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="78"/>
+        <location filename="../gui/PcView.qml" line="190"/>
         <source>Unable to connect to the specified PC.</source>
         <translation>지정된 PC에 연결할 수 없습니다.</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="84"/>
+        <location filename="../gui/PcView.qml" line="196"/>
         <source>Click the Help button for possible solutions.</source>
         <translation>가능한 해결 방법을 보려면 도움말 버튼을 클릭하십시오.</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="115"/>
+        <location filename="../gui/PcView.qml" line="227"/>
         <source>Automatic PC discovery is disabled. Add your PC manually.</source>
         <translation>자동 PC 검색이 비활성화되었습니다. PC를 수동으로 추가하십시오.</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="114"/>
+        <location filename="../gui/PcView.qml" line="226"/>
         <source>Searching for compatible hosts on your local network...</source>
         <translation>로컬 네트워크에서 호환되는 호스트를 검색하는 중...</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="81"/>
+        <location filename="../gui/PcView.qml" line="193"/>
         <source>This PC&apos;s Internet connection is blocking VipleStream. Streaming over the Internet may not work while connected to this network.</source>
         <translation>이 PC의 인터넷 연결이 VipleStream을 차단하고 있습니다. 이 네트워크에 연결된 동안에는 인터넷을 통한 스트리밍이 작동하지 않을 수 있습니다.</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="205"/>
+        <location filename="../gui/PcView.qml" line="317"/>
         <source>HOSTS</source>
         <translation>호스트</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="213"/>
+        <location filename="../gui/PcView.qml" line="325"/>
         <source>LOCAL NETWORK</source>
         <translation>로컬 네트워크</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="223"/>
+        <location filename="../gui/PcView.qml" line="335"/>
         <source>MDNS ON</source>
         <translation>MDNS 켜짐</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="223"/>
+        <location filename="../gui/PcView.qml" line="335"/>
         <source>MDNS OFF</source>
         <translation>MDNS 꺼짐</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="225"/>
+        <location filename="../gui/PcView.qml" line="337"/>
         <source>FOUND</source>
         <translation>발견됨</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="228"/>
+        <location filename="../gui/PcView.qml" line="340"/>
         <source>READY TO LAUNCH</source>
         <translation>실행 준비 완료</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="229"/>
+        <location filename="../gui/PcView.qml" line="341"/>
         <source>NO PAIRED HOST</source>
         <translation>페어링된 호스트 없음</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="251"/>
+        <location filename="../gui/PcView.qml" line="363"/>
         <source>FEATURED</source>
         <translation>추천</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="273"/>
+        <location filename="../gui/PcView.qml" line="385"/>
         <source>PICK A HOST TO CONNECT</source>
         <translation>연결할 호스트 선택</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="298"/>
+        <location filename="../gui/PcView.qml" line="410"/>
         <source>STREAM · PATCH · 2026</source>
         <translation>스트림 · 패치 · 2026</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="384"/>
+        <location filename="../gui/PcView.qml" line="496"/>
         <source>OFFLINE</source>
         <translation>오프라인</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="385"/>
+        <location filename="../gui/PcView.qml" line="497"/>
         <source>UNPAIRED</source>
         <translation>페어링 안 됨</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="386"/>
+        <location filename="../gui/PcView.qml" line="498"/>
         <source>READY</source>
         <translation>준비됨</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="445"/>
+        <location filename="../gui/PcView.qml" line="557"/>
         <source>MULTI-LINK</source>
         <translation>멀티 링크</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="601"/>
+        <location filename="../gui/PcView.qml" line="713"/>
         <source>Wake PC</source>
         <translation>PC 켜기</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="607"/>
+        <location filename="../gui/PcView.qml" line="719"/>
         <source>Auto Wake-on-LAN: ON</source>
         <translation>자동 Wake-on-LAN: 켜짐</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="608"/>
+        <location filename="../gui/PcView.qml" line="720"/>
         <source>Auto Wake-on-LAN: OFF</source>
         <translation>자동 Wake-on-LAN: 꺼짐</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="628"/>
+        <location filename="../gui/PcView.qml" line="740"/>
         <source>Test Network</source>
         <translation>네트워크 검사</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="652"/>
+        <location filename="../gui/PcView.qml" line="755"/>
+        <source>Desktop mode</source>
+        <translation>데스크톱 모드</translation>
+    </message>
+    <message>
+        <location filename="../gui/PcView.qml" line="765"/>
+        <source>Clicking this PC starts streaming its desktop right away, without showing the app list. Use %1 to pick another app.</source>
+        <translation>이 PC를 클릭하면 앱 목록을 표시하지 않고 바로 이 PC의 데스크톱 스트리밍을 시작합니다. 다른 앱을 선택하려면 %1을(를) 사용하십시오.</translation>
+    </message>
+    <message>
+        <location filename="../gui/PcView.qml" line="772"/>
         <source>Rename PC</source>
         <translation>PC 이름 변경</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="661"/>
+        <location filename="../gui/PcView.qml" line="781"/>
         <source>Delete PC</source>
         <translation>PC 삭제</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="670"/>
+        <location filename="../gui/PcView.qml" line="790"/>
         <source>View Details</source>
         <translation>세부사항 보기</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="682"/>
+        <location filename="../gui/PcView.qml" line="139"/>
         <source>The version of GeForce Experience on %1 is not supported by this build of VipleStream. You must update VipleStream to stream from %1.</source>
         <translation>%1의 GeForce Experience 버전은 이 빌드의 VipleStream에서 지원되지 않습니다. %1에서 스트리밍하려면 VipleStream을 업데이트해야 합니다.</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="799"/>
+        <location filename="../gui/PcView.qml" line="944"/>
+        <source>Couldn&apos;t reach %1.</source>
+        <translation>%1에 연결할 수 없습니다.</translation>
+    </message>
+    <message>
+        <location filename="../gui/PcView.qml" line="947"/>
+        <source>Checking %1&apos;s status...</source>
+        <translation>%1의 상태 확인 중...</translation>
+    </message>
+    <message>
+        <location filename="../gui/PcView.qml" line="958"/>
+        <source>%1 is offline. Make sure it is turned on and connected to the network.</source>
+        <translation>%1이(가) 오프라인입니다. 전원이 켜져 있고 네트워크에 연결되어 있는지 확인하십시오.</translation>
+    </message>
+    <message>
+        <location filename="../gui/PcView.qml" line="963"/>
+        <source>%1 didn&apos;t come online after the wake request.</source>
+        <translation>깨우기 요청 후 %1이(가) 온라인 상태가 되지 않았습니다.</translation>
+    </message>
+    <message>
+        <location filename="../gui/PcView.qml" line="966"/>
+        <source>Waking %1...</source>
+        <translation>%1 깨우는 중...</translation>
+    </message>
+    <message>
+        <location filename="../gui/PcView.qml" line="1032"/>
         <source>PAIRING</source>
         <translation>페어링</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="799"/>
+        <location filename="../gui/PcView.qml" line="1032"/>
         <source>STEP 02 / 03</source>
         <translation>단계 02 / 03</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="808"/>
+        <location filename="../gui/PcView.qml" line="1041"/>
         <source>Enter PIN on host</source>
         <translation>호스트에서 PIN 입력</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="848"/>
+        <location filename="../gui/PcView.qml" line="1081"/>
         <source>If your host PC is running VipleStream-Server, navigate to the VipleStream-Server web UI to enter the PIN.</source>
         <translation>호스트 PC에서 VipleStream-Server를 실행 중이라면 VipleStream-Server 웹 UI로 이동하여 PIN을 입력하십시오.</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="870"/>
+        <location filename="../gui/PcView.qml" line="1103"/>
         <source>WAITING FOR HOST</source>
         <translation>호스트 대기 중</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="903"/>
+        <location filename="../gui/PcView.qml" line="1136"/>
         <source>VipleStream is testing your network connection to determine if any required ports are blocked.</source>
         <translation>VipleStream이 필요한 포트가 차단되었는지 확인하기 위해 네트워크 연결을 테스트하고 있습니다.</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="910"/>
+        <location filename="../gui/PcView.qml" line="1143"/>
         <source>The network test could not be performed because none of VipleStream&apos;s connection testing servers were reachable from this PC. Check your Internet connection or try again later.</source>
         <translation>이 PC에서 VipleStream의 연결 테스트 서버에 하나도 연결할 수 없어 네트워크 테스트를 수행하지 못했습니다. 인터넷 연결을 확인하거나 나중에 다시 시도하십시오.</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="914"/>
+        <location filename="../gui/PcView.qml" line="1147"/>
         <source>This network does not appear to be blocking VipleStream. If you still have trouble connecting, check your PC&apos;s firewall settings.</source>
         <translation>이 네트워크는 VipleStream을 차단하지 않는 것으로 보입니다. 그래도 연결에 문제가 있으면 PC의 방화벽 설정을 확인하십시오.</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="914"/>
+        <location filename="../gui/PcView.qml" line="1147"/>
         <source>If you are trying to stream over the Internet, install the VipleStream-Server Internet Hosting Tool on your gaming PC and run the included Internet Streaming Tester to check your gaming PC&apos;s Internet connection.</source>
         <translation>인터넷을 통해 스트리밍하려면 게이밍 PC에 VipleStream-Server Internet Hosting Tool을 설치하고 함께 제공되는 Internet Streaming Tester를 실행하여 게이밍 PC의 인터넷 연결을 확인하십시오.</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="918"/>
+        <location filename="../gui/PcView.qml" line="1151"/>
         <source>Your PC&apos;s current network connection seems to be blocking VipleStream. Streaming over the Internet may not work while connected to this network.</source>
         <translation>PC의 현재 네트워크 연결이 VipleStream을 차단하고 있는 것 같습니다. 이 네트워크에 연결된 동안에는 인터넷을 통한 스트리밍이 작동하지 않을 수 있습니다.</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="903"/>
+        <location filename="../gui/PcView.qml" line="1136"/>
         <source>This may take a few seconds…</source>
         <translation>몇 초 정도 걸릴 수 있습니다…</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="918"/>
+        <location filename="../gui/PcView.qml" line="1151"/>
         <source>The following network ports were blocked:</source>
         <translation>다음 네트워크 포트가 차단되었습니다:</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="586"/>
+        <location filename="../gui/PcView.qml" line="698"/>
         <source>PC Status: %1</source>
         <translation>PC 상태: %1</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="586"/>
+        <location filename="../gui/PcView.qml" line="698"/>
         <source>Online</source>
         <translation>온라인</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="586"/>
+        <location filename="../gui/PcView.qml" line="698"/>
         <source>Offline</source>
         <translation>오프라인</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="591"/>
+        <location filename="../gui/PcView.qml" line="703"/>
+        <location filename="../gui/PcView.qml" line="765"/>
         <source>View All Apps</source>
         <translation>모든 앱 보기</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="643"/>
-        <source>Click goes straight to desktop: On</source>
-        <translation>클릭 시 바로 데스크톱으로: 켜짐</translation>
-    </message>
-    <message>
-        <location filename="../gui/PcView.qml" line="644"/>
-        <source>Click goes straight to desktop: Off</source>
-        <translation>클릭 시 바로 데스크톱으로: 꺼짐</translation>
-    </message>
-    <message>
-        <location filename="../gui/PcView.qml" line="886"/>
+        <location filename="../gui/PcView.qml" line="1119"/>
         <source>Are you sure you want to remove &apos;%1&apos;?</source>
         <translation>&apos;%1&apos;을(를) 제거하시겠습니까?</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="930"/>
+        <location filename="../gui/PcView.qml" line="1163"/>
         <source>Enter the new name for this PC:</source>
         <translation>이 PC의 새로운 이름 입력:</translation>
     </message>
@@ -1283,430 +1373,445 @@ If it stalls longer, check the host — Steam Guard 2FA may be prompting.</sourc
 <context>
     <name>Session</name>
     <message>
-        <location filename="../streaming/session.cpp" line="726"/>
+        <location filename="../streaming/session.cpp" line="730"/>
         <source>No video received from host.</source>
         <translation>호스트로부터 받은 영상이 없습니다.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="727"/>
+        <location filename="../streaming/session.cpp" line="731"/>
         <source>Check your firewall and port forwarding rules for port(s): %1</source>
         <translation>방화벽 및 다음 포트의 포트 포워딩 규칙을 확인하여 주십시오: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="732"/>
+        <location filename="../streaming/session.cpp" line="736"/>
         <source>Your network connection isn&apos;t performing well. Reduce your video bitrate setting or try a faster connection.</source>
         <translation>네트워크 연결이 제대로 작동하지 않습니다. 비디오 비트레이트 설정을 줄이거나 더 빠른 연결을 시도하십시오.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="738"/>
+        <location filename="../streaming/session.cpp" line="742"/>
         <source>Something went wrong on your host PC when starting the stream.</source>
         <translation>스트리밍을 시작할 때 호스트 PC에서 문제가 발생했습니다.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="739"/>
+        <location filename="../streaming/session.cpp" line="743"/>
         <source>Make sure you don&apos;t have any DRM-protected content open on your host PC. You can also try restarting your host PC.</source>
         <translation>호스트 PC에 DRM으로 보호된 콘텐츠가 열려 있지 않은지 확인하십시오. 또한 호스트 PC를 다시 시작하는 것을 시도해 볼 수 있습니다.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="744"/>
+        <location filename="../streaming/session.cpp" line="748"/>
         <source>The host PC reported a fatal video encoding error.</source>
         <translation>호스트 PC에서 치명적인 비디오 인코딩 오류를 보고했습니다.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="745"/>
+        <location filename="../streaming/session.cpp" line="749"/>
         <source>Try disabling HDR mode, changing the streaming resolution, or changing your host PC&apos;s display resolution.</source>
         <translation>HDR 모드를 비활성화하거나 스트리밍 해상도를 변경하거나 호스트 PC의 디스플레이 해상도를 변경해 보십시오.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="752"/>
+        <location filename="../streaming/session.cpp" line="756"/>
         <source>The control connection to the host was lost. The network may have dropped briefly or the host went offline. You can try to resume the stream later.</source>
         <translation>서버와의 제어 연결이 끊어졌습니다. 일시적인 네트워크 끊김이거나 서버가 오프라인일 수 있습니다. 잠시 후 스트리밍 재개(resume)를 시도해 보십시오</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="761"/>
+        <location filename="../streaming/session.cpp" line="765"/>
         <source>Connection terminated</source>
         <translation>연결이 종료되었습니다</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="762"/>
+        <location filename="../streaming/session.cpp" line="766"/>
         <source>Error code: %1</source>
         <translation>에러 코드: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2705"/>
+        <location filename="../streaming/session.cpp" line="2709"/>
         <source>The version of GeForce Experience on %1 is not supported by this build of Moonlight. You must update Moonlight to stream from %1.</source>
         <translation>%1의 GeForce Experience 버전은 이 빌드의 Moonlight에서 지원되지 않습니다. %1에서 스트리밍하려면 Moonlight를 업데이트 해야 합니다.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2711"/>
+        <location filename="../streaming/session.cpp" line="2715"/>
         <source>Your selection to enable remote desktop mouse mode may cause problems in games.</source>
         <translation>원격 데스크톱 마우스 모드를 활성화하도록 선택하면 게임에서 문제가 발생할 수 있습니다.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2715"/>
+        <location filename="../streaming/session.cpp" line="2719"/>
         <source>Your settings selection to force software decoding may cause poor streaming performance.</source>
         <translation>소프트웨어 디코딩을 강제하도록 선택하면 스트리밍 성능이 저하 될 수 있습니다.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2786"/>
+        <location filename="../streaming/session.cpp" line="2790"/>
         <source>Your host PC doesn&apos;t support encoding HEVC.</source>
         <translation>호스트 PC가 HEVC 인코딩을 지원하지 않습니다.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2804"/>
+        <location filename="../streaming/session.cpp" line="2808"/>
         <source>Using software decoding due to your selection to force HEVC without GPU support. This may cause poor streaming performance.</source>
         <translation>HEVC 사용을 강제하도록 선택하였으나 GPU 미지원으로 인해 소프트웨어 디코딩을 사용 중입니다. 이로 인해 스트리밍 성능이 저하될 수 있습니다.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2756"/>
+        <location filename="../streaming/session.cpp" line="2760"/>
         <source>Your host software or GPU doesn&apos;t support encoding AV1.</source>
         <translation>호스트 소프트웨어 또는 GPU가 AV1 인코딩을 지원하지 않습니다.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2774"/>
+        <location filename="../streaming/session.cpp" line="2778"/>
         <source>Using software decoding due to your selection to force AV1 without GPU support. This may cause poor streaming performance.</source>
         <translation>AV1 사용을 강제하도록 선택하였으나 GPU 미지원으로 인해 소프트웨어 디코딩을 사용 중입니다. 이로 인해 스트리밍 성능이 저하될 수 있습니다.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2851"/>
+        <location filename="../streaming/session.cpp" line="2855"/>
         <source>Your host PC doesn&apos;t support HDR streaming.</source>
         <translation>호스트 PC가 HDR 스트리밍을 지원하지 않습니다.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2843"/>
+        <location filename="../streaming/session.cpp" line="2847"/>
         <source>HDR is not supported using the H.264 codec.</source>
         <translation>HDR는 H.264 코덱 사용 시 지원되지 않습니다.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2878"/>
+        <location filename="../streaming/session.cpp" line="2882"/>
         <source>This PC&apos;s GPU doesn&apos;t support AV1 Main10 decoding for HDR streaming.</source>
         <translation>이 PC의 GPU는 HDR 스트리밍을 위한 AV1 Main10 디코딩을 지원하지 않습니다.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2847"/>
+        <location filename="../streaming/session.cpp" line="2851"/>
         <source>This PC&apos;s GPU doesn&apos;t support 10-bit HEVC or AV1 decoding for HDR streaming.</source>
         <translation>이 PC의 GPU는 HDR 스트리밍을 위한 10-bit HEVC 또는 AV1 디코딩을 지원하지 않습니다.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2911"/>
+        <location filename="../streaming/session.cpp" line="2915"/>
         <source>Your host PC and client PC don&apos;t support the same HDR video codecs.</source>
         <translation>호스트 PC와 클라이언트 PC는 동일한 HDR 비디오 코덱을 지원하지 않습니다.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3015"/>
+        <location filename="../streaming/session.cpp" line="3019"/>
         <source>Video resolutions over 4K are not supported by the H.264 codec.</source>
         <translation>4K 이상의 비디오 해상도는 H.264 코덱에서 지원하지 않습니다.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4865"/>
+        <location filename="../streaming/session.cpp" line="5128"/>
         <source>Host returned error: %1</source>
         <translation>호스트가 오류를 반환하였습니다: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2823"/>
+        <location filename="../streaming/session.cpp" line="2827"/>
         <source>Using software decoding due to your selection to force H.264 without GPU support. This may cause poor streaming performance.</source>
         <translation>H.264 사용을 강제하도록 선택하였으나 GPU 미지원으로 인해 소프트웨어 디코딩을 사용 중입니다. 이로 인해 스트리밍 성능이 저하될 수 있습니다.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1045"/>
+        <location filename="../streaming/session.cpp" line="1049"/>
         <source>This game doesn&apos;t use VR controllers - switched to Xbox controller mode</source>
         <translation>이 게임은 VR 컨트롤러를 사용하지 않아 Xbox 컨트롤러 모드로 전환했습니다</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1049"/>
+        <location filename="../streaming/session.cpp" line="1053"/>
         <source>Xbox controller mode: on</source>
         <translation>Xbox 컨트롤러 모드: 켜짐</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1053"/>
+        <location filename="../streaming/session.cpp" line="1057"/>
         <source>Xbox controller mode: off (VR controllers)</source>
         <translation>Xbox 컨트롤러 모드: 꺼짐(VR 컨트롤러)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1057"/>
+        <location filename="../streaming/session.cpp" line="1061"/>
         <source>Xbox controller mode unavailable: install ViGEmBus on the host</source>
         <translation>Xbox 컨트롤러 모드 사용 불가: 호스트에 ViGEmBus를 설치하십시오</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1060"/>
+        <location filename="../streaming/session.cpp" line="1064"/>
         <source>Microphone not available on the host: Steam&apos;s &quot;Steam Streaming Microphone&quot; device was not found</source>
         <translation>호스트에서 마이크를 사용할 수 없음: Steam의 &quot;Steam Streaming Microphone&quot; 장치를 찾을 수 없습니다</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1235"/>
+        <location filename="../streaming/session.cpp" line="1239"/>
         <source>Another headset is using SteamVR on %1 (for example Steam Link). Disconnect it, then try again.</source>
         <translation>%1에서 다른 헤드셋이 SteamVR을 사용 중입니다 (예: Steam Link). 연결을 끊은 뒤 다시 시도하십시오.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1237"/>
+        <location filename="../streaming/session.cpp" line="1241"/>
         <source>A VR game is already running on %1 without VipleStream. Quit it, then try again.</source>
         <translation>%1에서 VipleStream 없이 VR 게임이 이미 실행 중입니다. 게임을 종료한 뒤 다시 시도하십시오.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1239"/>
+        <location filename="../streaming/session.cpp" line="1243"/>
         <source>SteamVR on %1 has to restart, but a VR game is still running there. Quit the game first (Quit Game in the app list), then try again.</source>
         <translation>%1의 SteamVR을 다시 시작해야 하지만 VR 게임이 아직 실행 중입니다. 먼저 게임을 종료한 뒤 (앱 목록의 게임 종료) 다시 시도하십시오.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1242"/>
+        <location filename="../streaming/session.cpp" line="1246"/>
         <source>SteamVR on %1 started in safe mode and blocked the VipleStream driver. Restart SteamVR on the host, then try again.</source>
         <translation>%1의 SteamVR이 안전 모드로 시작되어 VipleStream 드라이버를 차단했습니다. 호스트에서 SteamVR을 다시 시작한 뒤 다시 시도하십시오.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1244"/>
+        <location filename="../streaming/session.cpp" line="1248"/>
         <source>SteamVR is not installed on %1.</source>
         <translation>%1에 SteamVR이 설치되어 있지 않습니다.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1246"/>
+        <location filename="../streaming/session.cpp" line="1250"/>
         <source>Steam is not signed in on %1. Sign in to Steam on the host (for example in desktop mode), then try again.</source>
         <translation>%1에서 Steam에 로그인되어 있지 않습니다. 호스트에서 Steam에 로그인한 뒤 (예: 데스크톱 모드에서) 다시 시도하십시오.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1248"/>
+        <location filename="../streaming/session.cpp" line="1252"/>
         <source>Nobody is signed in to Windows on %1.</source>
         <translation>%1에서 Windows에 로그인한 사용자가 없습니다.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1250"/>
+        <location filename="../streaming/session.cpp" line="1254"/>
         <source>%1 is on the Windows sign-in or lock screen. Sign in on the host, then try again.</source>
         <translation>%1이(가) Windows 로그인 화면 또는 잠금 화면에 있습니다. 호스트에서 로그인한 뒤 다시 시도하십시오.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1253"/>
+        <location filename="../streaming/session.cpp" line="1257"/>
         <source>SteamVR on %1 did not start in time. Try again.</source>
         <translation>%1의 SteamVR이 제시간에 시작되지 않았습니다. 다시 시도하십시오.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1255"/>
+        <location filename="../streaming/session.cpp" line="1259"/>
         <source>%1 could not start VR (error %2).</source>
         <translation>%1에서 VR을 시작할 수 없습니다 (오류 %2).</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1280"/>
+        <location filename="../streaming/session.cpp" line="1284"/>
         <source>%1 doesn&apos;t offer VR streaming. It needs VipleStream Server 2.0 or later with PCVR enabled.</source>
         <translation>%1은(는) VR 스트리밍을 지원하지 않습니다. PCVR이 활성화된 VipleStream Server 2.0 이상이 필요합니다.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1290"/>
+        <location filename="../streaming/session.cpp" line="1294"/>
         <source>%1 is only reachable through the relay. VR streaming needs a direct connection.</source>
         <translation>%1은(는) 릴레이를 통해서만 연결할 수 있습니다. VR 스트리밍에는 직접 연결이 필요합니다.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1298"/>
+        <location filename="../streaming/session.cpp" line="1302"/>
         <source>The video codec setting forces AV1, but VR streaming needs HEVC or H.264. Change the video codec in Settings.</source>
         <translation>비디오 코덱 설정이 AV1로 강제되어 있지만 VR 스트리밍에는 HEVC 또는 H.264가 필요합니다. 설정에서 비디오 코덱을 변경하십시오.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1986"/>
+        <location filename="../streaming/session.cpp" line="1990"/>
         <source>Failed to initialize video subsystem: %1</source>
         <translation>비디오 하위 시스템을 초기화하지 못했습니다: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2107"/>
+        <location filename="../streaming/session.cpp" line="2111"/>
         <source>Failed to create window for hardware decode test: %1</source>
         <translation>하드웨어 디코딩 테스트용 창을 만들지 못했습니다: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2246"/>
+        <location filename="../streaming/session.cpp" line="2250"/>
         <source>Invalid stream frame rate (%1 FPS).</source>
         <translation>잘못된 스트림 프레임 속도입니다(%1 FPS).</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2632"/>
+        <location filename="../streaming/session.cpp" line="2636"/>
         <source>This device has no 8-bit HEVC or H.264 video decoder for VR streaming.</source>
         <translation>이 장치에는 VR 스트리밍용 8비트 HEVC 또는 H.264 비디오 디코더가 없습니다.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2663"/>
+        <location filename="../streaming/session.cpp" line="2667"/>
         <source>Failed to initialize video decoder.</source>
         <translation>비디오 디코더를 초기화하지 못했습니다.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2344"/>
+        <location filename="../streaming/session.cpp" line="2348"/>
         <source>Failed to generate input encryption key.</source>
         <translation>입력 암호화 키를 생성하지 못했습니다.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2721"/>
+        <location filename="../streaming/session.cpp" line="2725"/>
         <source>Your host software or GPU doesn&apos;t support encoding PyroWave.</source>
         <translation>호스트 소프트웨어 또는 GPU가 PyroWave 인코딩을 지원하지 않습니다.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2732"/>
+        <location filename="../streaming/session.cpp" line="2736"/>
         <source>Your client GPU doesn&apos;t support PyroWave Vulkan 1.3 decoding. Falling back to HEVC/H.264.</source>
         <translation>클라이언트 GPU가 Vulkan 1.3 PyroWave 디코딩을 지원하지 않습니다. HEVC/H.264로 전환합니다.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2746"/>
+        <location filename="../streaming/session.cpp" line="2750"/>
         <source>PyroWave needs a much higher bitrate than other codecs and is meant for a wired LAN. At %1 Mbps the picture will be blurry: raise the bitrate to at least %2 Mbps, or set the video codec to Automatic.</source>
         <translation>PyroWave는 다른 코덱보다 훨씬 높은 비트레이트가 필요하며 유선 LAN을 위한 것입니다. %1 Mbps에서는 화면이 흐릿해집니다. 비트레이트를 최소 %2 Mbps로 높이거나 비디오 코덱을 &apos;자동&apos;으로 설정하십시오.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2833"/>
+        <location filename="../streaming/session.cpp" line="2837"/>
         <source>Your host PC and client PC don&apos;t support the same video codecs. This may cause poor streaming performance.</source>
         <translation>호스트 PC와 클라이언트 PC가 동일한 비디오 코덱을 지원하지 않습니다. 이로 인해 스트리밍 성능이 저하될 수 있습니다.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2836"/>
+        <location filename="../streaming/session.cpp" line="2840"/>
         <source>Your client GPU doesn&apos;t support H.264 decoding. This may cause poor streaming performance.</source>
         <translation>클라이언트 GPU가 H.264 디코딩을 지원하지 않습니다. 이로 인해 스트리밍 성능이 저하될 수 있습니다.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2866"/>
+        <location filename="../streaming/session.cpp" line="2870"/>
         <source>This PC&apos;s GPU doesn&apos;t support PyroWave Main10 decoding for HDR streaming.</source>
         <translation>이 PC의 GPU는 HDR 스트리밍을 위한 PyroWave Main10 디코딩을 지원하지 않습니다.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2884"/>
-        <location filename="../streaming/session.cpp" line="2902"/>
+        <location filename="../streaming/session.cpp" line="2888"/>
+        <location filename="../streaming/session.cpp" line="2906"/>
         <source>Using software decoding due to your selection to force HDR without GPU support. This may cause poor streaming performance.</source>
         <translation>GPU 지원 없이 HDR을 강제로 사용하도록 선택했기 때문에 소프트웨어 디코딩을 사용하고 있습니다. 이로 인해 스트리밍 성능이 저하될 수 있습니다.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2896"/>
+        <location filename="../streaming/session.cpp" line="2900"/>
         <source>This PC&apos;s GPU doesn&apos;t support HEVC Main10 decoding for HDR streaming.</source>
         <translation>이 PC의 GPU는 HDR 스트리밍을 위한 HEVC Main10 디코딩을 지원하지 않습니다.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2918"/>
+        <location filename="../streaming/session.cpp" line="2922"/>
         <source>Your host PC doesn&apos;t support YUV 4:4:4 streaming.</source>
         <translation>호스트 PC가 YUV 4:4:4 스트리밍을 지원하지 않습니다.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2926"/>
+        <location filename="../streaming/session.cpp" line="2930"/>
         <source>Your host PC doesn&apos;t support YUV 4:4:4 streaming for selected video codec.</source>
         <translation>호스트 PC가 선택한 비디오 코덱에 대해 YUV 4:4:4 스트리밍을 지원하지 않습니다.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2941"/>
+        <location filename="../streaming/session.cpp" line="2945"/>
         <source>Using software decoding due to your selection to force YUV 4:4:4 without GPU support. This may cause poor streaming performance.</source>
         <translation>GPU 지원 없이 YUV 4:4:4를 강제로 사용하도록 설정하여 소프트웨어 디코딩을 사용하고 있습니다. 이로 인해 스트리밍 성능이 저하될 수 있습니다.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2947"/>
+        <location filename="../streaming/session.cpp" line="2951"/>
         <source>This PC&apos;s GPU doesn&apos;t support YUV 4:4:4 decoding for selected video codec.</source>
         <translation>이 PC의 GPU는 선택된 비디오 코덱에 대한 YUV 4:4:4 디코딩을 지원하지 않습니다.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2956"/>
+        <location filename="../streaming/session.cpp" line="2960"/>
         <source>GeForce Experience 3.0 or higher is required for 4K streaming.</source>
         <translation>4K 스트리밍에는 GeForce Experience 3.0 이상이 필요합니다.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2974"/>
+        <location filename="../streaming/session.cpp" line="2978"/>
         <source>Your selected surround sound setting is not supported by the current audio device.</source>
         <translation>선택한 서라운드 사운드 설정은 현재 오디오 장치에서 지원되지 않습니다.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2980"/>
+        <location filename="../streaming/session.cpp" line="2984"/>
         <source>Failed to open audio device. Audio will be unavailable during this session.</source>
         <translation>오디오 장치를 열지 못했습니다. 이 세션에서는 오디오를 사용할 수 없습니다.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2989"/>
+        <location filename="../streaming/session.cpp" line="2993"/>
         <source>A HID device is not responding (%1). Gamepad input and Steam Controller passthrough are disabled for this session. Unplug and replug the device, then start the stream again.</source>
         <translation>HID 장치가 응답하지 않습니다 (%1). 이 세션에서는 게임패드 입력과 Steam Controller 패스스루가 비활성화됩니다. 장치를 뽑았다가 다시 연결한 뒤 스트림을 다시 시작하십시오.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2993"/>
+        <location filename="../streaming/session.cpp" line="2997"/>
         <source>An attached gamepad has no mapping and won&apos;t be usable. Visit the Moonlight help to resolve this.</source>
         <translation>연결된 게임 패드에 매핑이 없으며 사용할 수 없습니다. 이 문제를 해결하려면 Moonlight 도움말을 방문하십시오.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3011"/>
+        <location filename="../streaming/session.cpp" line="3015"/>
         <source>Your host PC&apos;s GPU doesn&apos;t support streaming video resolutions over 4K.</source>
         <translation>호스트 PC의 GPU가 4K 이상의 비디오 해상도 스트리밍을 지원하지 않습니다.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3029"/>
+        <location filename="../streaming/session.cpp" line="3033"/>
         <source>Your selection to force hardware decoding cannot be satisfied due to missing hardware decoding support on this PC&apos;s GPU.</source>
         <translation>이 PC의 GPU가 하드웨어 디코딩을 지원하지 않아 하드웨어 디코딩을 강제하도록 선택하였으나 지원되지 않습니다.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3032"/>
+        <location filename="../streaming/session.cpp" line="3036"/>
         <source>Your codec selection and force hardware decoding setting are not compatible. This PC&apos;s GPU lacks support for decoding your chosen codec.</source>
         <translation>선택한 코덱과 하드웨어 디코딩을 강제하도록 선택한 설정이 호환되지 않습니다. 이 PC의 GPU는 선택한 코덱의 디코딩을 지원하지 않습니다.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4207"/>
+        <location filename="../streaming/session.cpp" line="4223"/>
         <source>The XR runtime %1 after the VR session started, so the stream was ended.</source>
         <translation>VR 세션이 시작된 후 XR 런타임이 %1 스트림이 종료되었습니다.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4208"/>
+        <location filename="../streaming/session.cpp" line="4224"/>
         <source>exited</source>
         <translation>종료되어</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4208"/>
+        <location filename="../streaming/session.cpp" line="4224"/>
         <source>stopped responding or was lost</source>
         <translation>응답하지 않거나 연결이 끊어져</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4367"/>
+        <location filename="../streaming/session.cpp" line="4415"/>
+        <source>Screen size: %1% (largest)</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="4416"/>
+        <source>Screen size: %1% (smallest)</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="4417"/>
+        <source>Screen size: %1%</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="4630"/>
         <source>Could not start VR on this headset (%1). Make sure SteamVR is running, then try again.</source>
         <translation>이 헤드셋에서 VR을 시작할 수 없습니다 (%1). SteamVR이 실행 중인지 확인한 뒤 다시 시도하십시오.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4376"/>
+        <location filename="../streaming/session.cpp" line="4639"/>
         <source>The headset&apos;s VR runtime did not respond in time. Make sure SteamVR is running, then try again.</source>
         <translation>헤드셋의 VR 런타임이 제시간에 응답하지 않았습니다. SteamVR이 실행 중인지 확인한 뒤 다시 시도하십시오.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4616"/>
+        <location filename="../streaming/session.cpp" line="4879"/>
         <source>Failed to launch via relay proxy</source>
         <translation>릴레이 프록시를 통한 실행에 실패했습니다</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4834"/>
+        <location filename="../streaming/session.cpp" line="5097"/>
         <source>%1 did not start a VR session. Make sure PCVR is enabled on the host, then try again.</source>
         <translation>%1에서 VR 세션이 시작되지 않았습니다. 호스트에서 PCVR이 활성화되어 있는지 확인한 뒤 다시 시도하십시오.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4846"/>
-        <location filename="../streaming/session.cpp" line="4853"/>
+        <location filename="../streaming/session.cpp" line="5109"/>
+        <location filename="../streaming/session.cpp" line="5116"/>
         <source>Connection to host failed</source>
         <translation>호스트 연결 실패</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="6499"/>
+        <location filename="../streaming/session.cpp" line="6773"/>
         <source>Steering wheel: off (left stick steers)</source>
         <translation>스티어링 휠: 꺼짐(왼쪽 스틱으로 조향)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="6500"/>
+        <location filename="../streaming/session.cpp" line="6774"/>
         <source>Steering wheel: on - turn both controllers like a wheel</source>
         <translation>스티어링 휠: 켜짐 - 양쪽 컨트롤러를 운전대처럼 돌리세요</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="6501"/>
+        <location filename="../streaming/session.cpp" line="6775"/>
         <source>Steering wheel: on (works in Xbox controller mode)</source>
         <translation>스티어링 휠: 켜짐(Xbox 컨트롤러 모드에서 동작)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="6521"/>
+        <location filename="../streaming/session.cpp" line="6795"/>
         <source>Xbox controller mode: on (hold both menu buttons to switch back)</source>
         <translation>Xbox 컨트롤러 모드: 켜짐 (양쪽 메뉴 버튼을 길게 눌러 되돌리기)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="6522"/>
+        <location filename="../streaming/session.cpp" line="6796"/>
         <source>Xbox controller mode: off (laser pointer)</source>
         <translation>Xbox 컨트롤러 모드: 꺼짐 (레이저 포인터)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="6773"/>
+        <location filename="../streaming/session.cpp" line="7047"/>
         <source>Unable to initialize video decoder. Please check your streaming settings and try again.</source>
         <translation>비디오 디코더를 초기화 할 수 없습니다. 스트리밍 설정을 확인하고 다시 시도하십시오.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="6672"/>
-        <location filename="../streaming/session.cpp" line="6768"/>
+        <location filename="../streaming/session.cpp" line="6946"/>
+        <location filename="../streaming/session.cpp" line="7042"/>
         <source>The hardware video decoder could not allocate memory. Restart this device and try again.</source>
         <translation>하드웨어 비디오 디코더가 메모리를 할당할 수 없습니다. 이 장치를 다시 시작한 후 다시 시도하십시오.</translation>
     </message>
     <message>
-        <location filename="../streaming/xr/xrcontext.cpp" line="2048"/>
+        <location filename="../streaming/xr/xrcontext.cpp" line="2081"/>
         <source>Waiting for video from the host</source>
         <translation>호스트에서 영상을 기다리는 중</translation>
     </message>
@@ -1714,253 +1819,283 @@ If it stalls longer, check the host — Steam Guard 2FA may be prompting.</sourc
 <context>
     <name>SettingsView</name>
     <message>
-        <location filename="../gui/SettingsView.qml" line="16"/>
+        <location filename="../gui/SettingsView.qml" line="17"/>
         <source>Settings</source>
         <translation>설정</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="769"/>
+        <location filename="../gui/SettingsView.qml" line="844"/>
         <source>Resolution and FPS</source>
         <translation>해상도 및 FPS</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="777"/>
+        <location filename="../gui/SettingsView.qml" line="852"/>
         <source>Setting values too high for your PC or network connection may cause lag, stuttering, or errors.</source>
         <translation>PC 또는 네트워크 연결보다 너무 높은 값을 설정하면 지연, 끊김 또는 오류가 발생할 수 있습니다.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="759"/>
+        <location filename="../gui/SettingsView.qml" line="834"/>
         <source>Basic Settings</source>
         <translation>기본 설정</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="976"/>
+        <location filename="../gui/SettingsView.qml" line="1051"/>
         <source>720p</source>
         <translation>720p</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="982"/>
+        <location filename="../gui/SettingsView.qml" line="1057"/>
         <source>1080p</source>
         <translation>1080p</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="988"/>
+        <location filename="../gui/SettingsView.qml" line="1063"/>
         <source>1440p</source>
         <translation>1440p</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="994"/>
+        <location filename="../gui/SettingsView.qml" line="1069"/>
         <source>4K</source>
         <translation>4K</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1111"/>
+        <location filename="../gui/SettingsView.qml" line="1186"/>
         <source>Custom resolutions are not officially supported by GeForce Experience, so it will not set your host display resolution. You will need to set it manually while in game.</source>
         <translation>사용자 지정 해상도는 GeForce Experience에서 공식적으로 지원되지 않으므로 해당 설정은 호스트 디스플레이의 해상도를 설정하지 않습니다. 게임 중에 수동으로 설정해야합니다.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1112"/>
+        <location filename="../gui/SettingsView.qml" line="1187"/>
         <source>Resolutions that are not supported by your client or host PC may cause streaming errors.</source>
         <translation>클라이언트 또는 호스트 PC에서 지원하지 않는 해상도로 인해 스트리밍 오류가 발생할 수 있습니다.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1118"/>
+        <location filename="../gui/SettingsView.qml" line="1193"/>
         <source>Enter a custom resolution:</source>
         <translation>사용자 정의 해상도 입력:</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1381"/>
+        <location filename="../gui/SettingsView.qml" line="1456"/>
         <source>%1 FPS</source>
         <translation>%1 FPS</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2002"/>
+        <location filename="../gui/SettingsView.qml" line="2077"/>
         <source>Video bitrate:</source>
         <translation>비디오 비트레이트:</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2010"/>
+        <location filename="../gui/SettingsView.qml" line="2085"/>
         <source>Lower the bitrate on slower connections. Raise the bitrate to increase image quality.</source>
         <translation>느린 연결에서는 비트레이트를 낮추십시오. 이미지 품질을 높이려면 비트레이트를 높이십시오.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2032"/>
+        <location filename="../gui/SettingsView.qml" line="2107"/>
         <source>Video bitrate: %1 Mbps</source>
         <translation>비디오 비트레이트: %1 Mbps</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2079"/>
+        <location filename="../gui/SettingsView.qml" line="2154"/>
         <source>Display mode</source>
         <translation>디스플레이 모드</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2109"/>
+        <location filename="../gui/SettingsView.qml" line="2184"/>
         <source>(Recommended)</source>
         <translation>(권장)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2090"/>
-        <location filename="../gui/SettingsView.qml" line="2659"/>
+        <location filename="../gui/SettingsView.qml" line="2165"/>
+        <location filename="../gui/SettingsView.qml" line="2734"/>
         <source>Fullscreen</source>
         <translation>전체 화면</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2159"/>
+        <location filename="../gui/SettingsView.qml" line="2234"/>
         <source>Fullscreen generally provides the best performance, but borderless windowed may work better with features like macOS Spaces, Alt+Tab, screenshot tools, on-screen overlays, etc.</source>
         <translation>전체 화면은 일반적으로 최상의 성능을 제공하지만 테두리 없는 창은 macOS Spaces, Alt+Tab, 스크린샷 도구, 화면 오버레이 등과 같은 기능에서 더 잘 작동합니다.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2095"/>
+        <location filename="../gui/SettingsView.qml" line="2170"/>
         <source>Borderless windowed</source>
         <translation>테두리 없는 창</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="341"/>
+        <location filename="../gui/SettingsView.qml" line="342"/>
         <source>Show advanced and experimental options</source>
         <translation>고급 및 실험적 옵션 표시</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="351"/>
+        <location filename="../gui/SettingsView.qml" line="352"/>
         <source>Shows options meant for troubleshooting and testing: renderer and video decoder, frame interpolation engines, experimental video formats and network test switches. Hidden options keep their current values.</source>
         <translation>문제 해결 및 테스트용 옵션을 표시합니다: 렌더러와 비디오 디코더, 프레임 보간 엔진, 실험적 비디오 형식, 네트워크 테스트 스위치. 숨겨진 옵션도 현재 값이 그대로 적용됩니다.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="480"/>
+        <location filename="../gui/SettingsView.qml" line="481"/>
         <source>Sharper where you look (foveated streaming)</source>
         <translation>보는 곳을 더 선명하게 (포비티드 스트리밍)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="487"/>
+        <location filename="../gui/SettingsView.qml" line="488"/>
         <source>Small</source>
         <translation>작게</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="487"/>
+        <location filename="../gui/SettingsView.qml" line="488"/>
         <source>Medium</source>
         <translation>보통</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="487"/>
+        <location filename="../gui/SettingsView.qml" line="488"/>
         <source>Large</source>
         <translation>크게</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="511"/>
+        <location filename="../gui/SettingsView.qml" line="512"/>
         <source>Each eye is sent as a reduced picture of the whole view plus a full-detail picture that follows your gaze (it stays straight ahead without eye tracking). A larger size keeps more detail away from where you look, but uses more bandwidth and headset power and adds a little delay.</source>
         <translation>각 눈의 영상을 전체 시야를 축소한 이미지와 시선을 따라가는 원본 디테일 이미지, 두 장으로 전송합니다(시선 추적이 없으면 정면에 고정됩니다). 크기를 키우면 시선에서 벗어난 부분의 디테일이 더 많이 유지되지만, 대역폭과 헤드셋 전력을 더 사용하고 지연이 조금 늘어납니다.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="518"/>
+        <location filename="../gui/SettingsView.qml" line="519"/>
         <source>Frame rate</source>
         <translation>프레임 속도</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="528"/>
+        <location filename="../gui/SettingsView.qml" line="529"/>
         <source>Automatic (half rate while the network is unstable)</source>
         <translation>자동 (네트워크가 불안정할 때 절반 속도)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="529"/>
+        <location filename="../gui/SettingsView.qml" line="530"/>
         <source>Full (same as the headset refresh rate)</source>
         <translation>전체 (헤드셋 주사율과 동일)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="530"/>
+        <location filename="../gui/SettingsView.qml" line="531"/>
         <source>Half (each frame shown twice)</source>
         <translation>절반 (각 프레임을 두 번 표시)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="531"/>
+        <location filename="../gui/SettingsView.qml" line="532"/>
         <source>Half with synthesized in-between frames</source>
         <translation>절반 (합성된 중간 프레임 사용)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="546"/>
+        <location filename="../gui/SettingsView.qml" line="547"/>
         <source>Automatic streams at full rate and switches to half rate without restarting the game while the network keeps delaying frames, then tries full rate again once it is stable. Half rate streams every other frame while the headset still displays at full rate: half the network traffic and more time to repair lost packets. Synthesized frames make motion look smoother but can wobble or tear on fast objects.</source>
         <translation>자동은 전체 속도로 스트리밍하다가 네트워크에서 프레임 지연이 계속되면 게임을 다시 시작하지 않고 절반 속도로 전환하며, 네트워크가 안정되면 다시 전체 속도를 시도합니다. 절반 속도는 헤드셋은 전체 속도로 표시하면서 한 프레임씩 건너뛰어 전송하므로 네트워크 트래픽이 절반으로 줄고 손실된 패킷을 복구할 시간이 늘어납니다. 합성 프레임은 움직임을 더 매끄럽게 보이게 하지만 빠르게 움직이는 물체에서 흔들림이나 화면 찢김이 생길 수 있습니다.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="563"/>
+        <location filename="../gui/SettingsView.qml" line="564"/>
         <source>Lowers the bitrate when the network drops packets and raises it back when the network recovers.</source>
         <translation>네트워크에서 패킷이 손실되면 비트레이트를 낮추고, 네트워크가 회복되면 다시 높입니다.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="569"/>
+        <location filename="../gui/SettingsView.qml" line="570"/>
         <source>Steering wheel with the controllers (Xbox controller mode)</source>
         <translation>컨트롤러를 이용한 스티어링 휠(Xbox 컨트롤러 모드)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="579"/>
+        <location filename="../gui/SettingsView.qml" line="580"/>
         <source>In games that use the virtual Xbox controller, hold both controllers like a steering wheel and turn them to steer (replaces the left stick&apos;s left/right). While streaming, hold both thumbsticks pressed for 1.5 seconds to switch it on or off.</source>
         <translation>가상 Xbox 컨트롤러를 사용하는 게임에서 양쪽 컨트롤러를 스티어링 휠처럼 잡고 돌려 조향할 수 있습니다(왼쪽 스틱의 좌우 조작을 대체). 스트리밍 중 양쪽 썸스틱을 1.5초간 누르고 있으면 켜거나 끌 수 있습니다.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="584"/>
+        <location filename="../gui/SettingsView.qml" line="585"/>
         <source>Steering wheel rotation (full left to full right)</source>
         <translation>스티어링 휠 회전 각도(왼쪽 끝에서 오른쪽 끝까지)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="616"/>
+        <location filename="../gui/SettingsView.qml" line="617"/>
         <source>How far you turn the controllers for full lock. 180° means a quarter turn either way reaches the stick&apos;s end.</source>
         <translation>최대 조향각까지 컨트롤러를 얼마나 돌려야 하는지 설정합니다. 180°는 어느 방향으로든 4분의 1 바퀴를 돌리면 스틱의 끝에 도달함을 의미합니다.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="622"/>
+        <location filename="../gui/SettingsView.qml" line="623"/>
         <source>Headset network during VR (Steam Frame with the streaming adapter)</source>
         <translation>VR 중 헤드셋 네트워크(스트리밍 어댑터가 장착된 Steam Frame)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="629"/>
+        <location filename="../gui/SettingsView.qml" line="630"/>
         <source>Always keep home Wi-Fi</source>
         <translation>항상 홈 Wi-Fi 유지</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="629"/>
+        <location filename="../gui/SettingsView.qml" line="630"/>
         <source>Pause home Wi-Fi while streaming</source>
         <translation>스트리밍 중 홈 Wi-Fi 일시 중지</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="739"/>
+        <location filename="../gui/SettingsView.qml" line="740"/>
         <source>Send the headset microphone to the PC</source>
         <translation>헤드셋 마이크를 PC로 전송</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="749"/>
+        <location filename="../gui/SettingsView.qml" line="750"/>
         <source>During a VR stream your voice goes to the PC&apos;s &quot;Microphone (Steam Streaming Microphone)&quot; device (installed with Steam). Select it in the game or voice chat app.</source>
         <translation>VR 스트리밍 중에는 사용자의 음성이 PC의 &quot;Microphone (Steam Streaming Microphone)&quot; 장치(Steam과 함께 설치됨)로 전달됩니다. 게임이나 음성 채팅 앱에서 해당 장치를 선택하세요.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="850"/>
+        <location filename="../gui/SettingsView.qml" line="769"/>
+        <source>Virtual screen (2D streaming in the headset)</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/SettingsView.qml" line="779"/>
+        <source>Screen size: %1%</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/SettingsView.qml" line="786"/>
+        <source>While streaming: Ctrl+Alt+Shift and + or -, hold the controller&apos;s Menu button and push the stick up or down, or Back+LB+RB and Up or Down on a gamepad.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/SettingsView.qml" line="806"/>
+        <source>Shortcut list under the screen</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/SettingsView.qml" line="813"/>
+        <source>Always show</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/SettingsView.qml" line="825"/>
+        <source>Automatic: shown for a few seconds when the stream starts or you switch to another controller or the keyboard, and while you hold the first keys of a shortcut. The shortcut for showing or hiding the list works in every mode.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/SettingsView.qml" line="925"/>
         <source>Native</source>
         <translation>기본</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="851"/>
+        <location filename="../gui/SettingsView.qml" line="926"/>
         <source>Native (Excluding Notch)</source>
         <translation>기본 (노치 제외)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1545"/>
+        <location filename="../gui/SettingsView.qml" line="1620"/>
         <source>Renderer</source>
         <translation>렌더러</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1563"/>
+        <location filename="../gui/SettingsView.qml" line="1638"/>
         <source>Auto (recommended) — let the system pick the most stable hardware decoding path</source>
         <translation>자동 (Auto) — 권장: 가장 안정적인 하드웨어 디코딩 경로를 시스템이 선택</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1564"/>
+        <location filename="../gui/SettingsView.qml" line="1639"/>
         <source>Direct3D 11 — always use D3D11VA; works with the NV-OF / DirectML / NCNN interpolation engines</source>
         <translation>Direct3D 11 — D3D11VA로 고정, NV-OF / DirectML / NCNN 프레임 보간 엔진과 함께 사용 가능</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1565"/>
+        <location filename="../gui/SettingsView.qml" line="1640"/>
         <source>Vulkan [experimental] — built-in frame interpolation; compatibility issues on some systems (AMD APU / older NVIDIA drivers)</source>
         <translation>Vulkan [실험적] — 보간 내장, 일부 기종(AMD APU / 구형 NV 드라이버)에서 호환성 문제 있음</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1592"/>
+        <location filename="../gui/SettingsView.qml" line="1667"/>
         <source>Auto (recommended): same as upstream Moonlight&apos;s hwaccel cascade. ffmpeg picks the first hardware decoder that initializes (usually D3D11VA on Windows). Choose this unless you have a specific need.
 
 Direct3D 11: always use D3D11VA; the interpolation engine can be Generic / NV-OF / DirectML / NCNN. It currently behaves the same as Auto, but is kept as a hard pin for a future option that stops the helper from switching to Vulkan.
@@ -1973,27 +2108,27 @@ Direct3D 11: D3D11VA로 명시적으로 고정하며, 보간 엔진은 Generic /
 Vulkan [실험적]: Vulkan-first cascade + 네이티브 Vulkan 렌더링 파이프라인 + dual-present를 강제하며, 보간 엔진이 내장되어 있습니다 (Generic과 동일). 알려진 문제: NV 드라이버 596.36에서 네이티브 vkCmdDecodeVideoKHR가 ONLY 모드일 때 NVDEC device-lost 발생, AMD APU에서 video session memory bind 226MB 단계에서 드라이버 충돌, PARALLEL+SW upload 경로 성능 저하 (80+ ms/frame). 안정화되면 권장 옵션으로 돌아갑니다.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1603"/>
+        <location filename="../gui/SettingsView.qml" line="1678"/>
         <source>Linux video output (frontend)</source>
         <translation>Linux 영상 출력 (frontend)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1618"/>
+        <location filename="../gui/SettingsView.qml" line="1693"/>
         <source>Auto (recommended) — Vulkan on aarch64 or Zink, otherwise the original order</source>
         <translation>자동 (Auto) — 권장: aarch64 또는 Zink에서는 Vulkan, 나머지는 기존 순서 유지</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1619"/>
+        <location filename="../gui/SettingsView.qml" line="1694"/>
         <source>Vulkan (libplacebo) — prefer Vulkan output</source>
         <translation>Vulkan (libplacebo) — Vulkan 출력 우선</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1620"/>
+        <location filename="../gui/SettingsView.qml" line="1695"/>
         <source>EGL — keep the original order (EGL / DRM / SDL)</source>
         <translation>EGL — 기존 순서 유지 (EGL / DRM / SDL)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1636"/>
+        <location filename="../gui/SettingsView.qml" line="1711"/>
         <source>Only chooses the frontend that presents the picture; the decoding path is still set by Renderer above.
 
 Auto (recommended): prefers Vulkan (libplacebo) on aarch64 (e.g. Steam Frame) or when GL runs on Zink; other platforms keep the original EGL / DRM / SDL order.
@@ -2010,107 +2145,107 @@ Vulkan: 항상 Vulkan (libplacebo) 출력을 우선하며, 실패하면 자동�
 EGL: 기존 순서를 유지하며 Vulkan을 적극적으로 우선하지 않습니다.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1692"/>
+        <location filename="../gui/SettingsView.qml" line="1767"/>
         <source>The Vulkan renderer uses the built-in interpolation engine (same as Generic). Switch to Direct3D 11 to choose a different engine.</source>
         <translation>Vulkan 렌더러는 내장 보간 엔진(Generic과 동일)을 사용합니다. 다른 보간 엔진을 선택하려면 Direct3D 11로 전환하십시오.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1710"/>
+        <location filename="../gui/SettingsView.qml" line="1785"/>
         <source>Interpolation mode:</source>
         <translation>보간 모드:</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1716"/>
+        <location filename="../gui/SettingsView.qml" line="1791"/>
         <source>Active (recommended)</source>
         <translation>능동 (권장)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1737"/>
+        <location filename="../gui/SettingsView.qml" line="1812"/>
         <source>The host streams at the UI frame rate / 2 (or / 3 on high-refresh displays) and the client always interpolates 2x/3x. Low host load; needs a strong client GPU.</source>
         <translation>서버는 UI fps / 2 (고주사율 디스플레이에서는 / 3)로 전송하고, 클라이언트는 항상 dual/triple 보간을 수행합니다. 서버 부하는 낮지만 클라이언트 GPU 성능이 충분해야 합니다.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1741"/>
+        <location filename="../gui/SettingsView.qml" line="1816"/>
         <source>Passive</source>
         <translation>수동</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1762"/>
+        <location filename="../gui/SettingsView.qml" line="1837"/>
         <source>The host streams at the full UI frame rate. The client raises the ratio based on how many frames arrive: ≥ 70% pass-through, 40-70% 2x, &lt; 40% 3x. Good when the host cannot always keep up.</source>
         <translation>서버는 UI fps로 최대한 전송합니다. 클라이언트는 recv%에 따라 배율을 동적으로 올립니다: ≥ 70%는 pass-through, 40-70%는 2x, &lt; 40%는 3x. 서버가 항상 최대로 전송하지 못할 수 있을 때 적합합니다.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1861"/>
+        <location filename="../gui/SettingsView.qml" line="1936"/>
         <source>ENTRY (integrated / older GPUs)</source>
         <translation>ENTRY (내장 GPU / 구형 GPU)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1865"/>
+        <location filename="../gui/SettingsView.qml" line="1940"/>
         <source>UNKNOWN (not detected; restart the client to detect)</source>
         <translation>UNKNOWN (감지되지 않음, 감지하려면 클라이언트를 다시 시작하십시오)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1867"/>
+        <location filename="../gui/SettingsView.qml" line="1942"/>
         <source>(not detected yet)</source>
         <translation>(아직 감지되지 않음)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1871"/>
+        <location filename="../gui/SettingsView.qml" line="1946"/>
         <source>(not measured)</source>
         <translation>(측정되지 않음)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1872"/>
+        <location filename="../gui/SettingsView.qml" line="1947"/>
         <source>FRUC auto tiering (Vulkan unified autotier v1.4.127):</source>
         <translation>FRUC 자동 등급 (Vulkan unified autotier v1.4.127):</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1873"/>
+        <location filename="../gui/SettingsView.qml" line="1948"/>
         <source>   GPU: </source>
         <translation>   GPU: </translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1874"/>
+        <location filename="../gui/SettingsView.qml" line="1949"/>
         <source>   Detected tier: </source>
         <translation>   감지된 tier: </translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1875"/>
+        <location filename="../gui/SettingsView.qml" line="1950"/>
         <source>   Benchmark: </source>
         <translation>   benchmark: </translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1876"/>
+        <location filename="../gui/SettingsView.qml" line="1951"/>
         <source>At runtime it moves up and down 7 tiers (T-1..T5):</source>
         <translation>실행 중 7단계(T-1..T5)로 자동 상향/하향:</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1879"/>
+        <location filename="../gui/SettingsView.qml" line="1954"/>
         <source>  T3 = NVOF + chain_lv2 (NVOF GPU, chain-heavy)</source>
         <translation>  T3 = NVOF + chain_lv2 (NVOF GPU 중 chain 비중 높음)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1880"/>
+        <location filename="../gui/SettingsView.qml" line="1955"/>
         <source>  T2 = chain_lv2 (AMD/Intel, no NVOF)</source>
         <translation>  T2 = chain_lv2 (NVOF 없는 AMD/Intel)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1882"/>
+        <location filename="../gui/SettingsView.qml" line="1957"/>
         <source>  T0 = SYNC chain (minimum FRUC)</source>
         <translation>  T0 = SYNC chain (최소 FRUC)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1883"/>
+        <location filename="../gui/SettingsView.qml" line="1958"/>
         <source>  T-1 = FRUC paused (GPU too slow; retry after 5 min)</source>
         <translation>  T-1 = FRUC 일시 중지 (GPU 성능 부족, 5분 hold 후 재시도)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1895"/>
+        <location filename="../gui/SettingsView.qml" line="1970"/>
         <source>Edge MV threshold:</source>
         <translation>가장자리 MV 임계값 (Edge MV threshold):</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1911"/>
+        <location filename="../gui/SettingsView.qml" line="1986"/>
         <source>Edge-detection threshold for motion vectors in the warp shader (in L² diff units).
 Default 8 (= 2.83 px L2 diff).
 Lower (4): more edge protection and less blocky mosaic, but edges may look softer.
@@ -2123,423 +2258,424 @@ Start with the default; if interpolated edges look blocky, lower it to 4-6.</sou
 먼저 기본값을 사용하고, 보간된 가장자리에 블록감이 있으면 4-6으로 낮추는 것을 권장합니다.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1993"/>
+        <location filename="../gui/SettingsView.qml" line="2068"/>
         <source>PyroWave needs a much higher bitrate than other codecs and is meant for a wired LAN. At the current %1 Mbps the picture will be blurry: raise the bitrate to at least %2 Mbps, or use Automatic.</source>
         <translation>PyroWave는 다른 코덱보다 훨씬 높은 비트레이트가 필요하며 유선 LAN을 위한 것입니다. 현재 %1 Mbps에서는 화면이 흐릿해집니다. 비트레이트를 최소 %2 Mbps로 높이거나 &apos;자동&apos;을 사용하십시오.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2048"/>
+        <location filename="../gui/SettingsView.qml" line="2123"/>
         <source>Use Default (%1 Mbps)</source>
         <translation>기본값 사용 (%1 Mbps)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3242"/>
+        <location filename="../gui/SettingsView.qml" line="3317"/>
         <source>Anonymous logs</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3252"/>
+        <location filename="../gui/SettingsView.qml" line="3327"/>
         <source>Automatically send anonymous logs</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3263"/>
+        <location filename="../gui/SettingsView.qml" line="3338"/>
         <source>Anonymous ID: %1. Tell the developer this ID when reporting a problem.</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3271"/>
+        <location filename="../gui/SettingsView.qml" line="3346"/>
         <source>Last upload: %1 (%2)</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3275"/>
+        <location filename="../gui/SettingsView.qml" line="3350"/>
         <source>Sending…</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3275"/>
+        <location filename="../gui/SettingsView.qml" line="3350"/>
         <source>Send logs now</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3312"/>
+        <location filename="../gui/SettingsView.qml" line="3387"/>
         <source>Upload code: %1</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3315"/>
+        <location filename="../gui/SettingsView.qml" line="3390"/>
         <source>Couldn&apos;t send logs (%1)</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="553"/>
-        <location filename="../gui/SettingsView.qml" line="2063"/>
+        <location filename="../gui/SettingsView.qml" line="554"/>
+        <location filename="../gui/SettingsView.qml" line="2138"/>
         <source>Adjust bitrate automatically while streaming</source>
         <translation>스트리밍 중 비트레이트 자동 조정</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2073"/>
+        <location filename="../gui/SettingsView.qml" line="2148"/>
         <source>Lowers the bitrate when the network drops packets and raises it back when the network recovers. The bitrate above is the maximum.</source>
         <translation>네트워크에서 패킷이 손실되면 비트레이트를 낮추고, 네트워크가 회복되면 다시 높입니다. 위의 비트레이트가 최댓값입니다.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2100"/>
-        <location filename="../gui/SettingsView.qml" line="2651"/>
+        <location filename="../gui/SettingsView.qml" line="2175"/>
+        <location filename="../gui/SettingsView.qml" line="2726"/>
         <source>Windowed</source>
         <translation>창</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2166"/>
+        <location filename="../gui/SettingsView.qml" line="2241"/>
         <source>V-Sync</source>
         <translation>수직동기화</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2176"/>
+        <location filename="../gui/SettingsView.qml" line="2251"/>
         <source>Disabling V-Sync allows sub-frame rendering latency, but it can display visible tearing</source>
         <translation>수직동기화를 비활성화하면 서브프레임 렌더링 지연이 허용되지만 화면 찢김이 발생할 수 있습니다</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2183"/>
+        <location filename="../gui/SettingsView.qml" line="2258"/>
         <source>Frame pacing</source>
         <translation>프레임 조율</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2206"/>
+        <location filename="../gui/SettingsView.qml" line="2281"/>
         <source>Audio Settings</source>
         <translation>오디오 설정</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2241"/>
+        <location filename="../gui/SettingsView.qml" line="2316"/>
         <source>Stereo</source>
         <translation>스테레오</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2245"/>
+        <location filename="../gui/SettingsView.qml" line="2320"/>
         <source>5.1 surround sound</source>
         <translation>5.1 서라운드 사운드</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2249"/>
+        <location filename="../gui/SettingsView.qml" line="2324"/>
         <source>7.1 surround sound</source>
         <translation>7.1 서라운드 사운드</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2263"/>
+        <location filename="../gui/SettingsView.qml" line="2338"/>
         <source>Mute host PC speakers while streaming</source>
         <translation>스트리밍하는 동안 호스트 PC 스피커를 음소거</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2273"/>
+        <location filename="../gui/SettingsView.qml" line="2348"/>
         <source>You must restart any game currently in progress for this setting to take effect</source>
         <translation>이 설정을 적용하려면 현재 진행중인 게임을 다시 시작해야합니다</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2395"/>
+        <location filename="../gui/SettingsView.qml" line="2470"/>
         <source>UI Settings</source>
         <translation>UI 설정</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2440"/>
+        <location filename="../gui/SettingsView.qml" line="2515"/>
         <source>Language</source>
         <translation>언어</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2466"/>
+        <location filename="../gui/SettingsView.qml" line="813"/>
+        <location filename="../gui/SettingsView.qml" line="2541"/>
         <source>Automatic</source>
         <translation>자동</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2618"/>
+        <location filename="../gui/SettingsView.qml" line="2693"/>
         <source>GUI display mode</source>
         <translation>GUI 디스플레이 모드</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2655"/>
+        <location filename="../gui/SettingsView.qml" line="2730"/>
         <source>Maximized</source>
         <translation>최대화</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2683"/>
+        <location filename="../gui/SettingsView.qml" line="2758"/>
         <source>Show configuration warnings</source>
         <translation>구성 경고 표시</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2711"/>
+        <location filename="../gui/SettingsView.qml" line="2786"/>
         <source>App updates</source>
         <translation>앱 업데이트</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2718"/>
+        <location filename="../gui/SettingsView.qml" line="2793"/>
         <source>Don&apos;t check automatically</source>
         <translation>자동으로 확인 안 함</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2718"/>
+        <location filename="../gui/SettingsView.qml" line="2793"/>
         <source>Notify me</source>
         <translation>알림 받기</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2718"/>
+        <location filename="../gui/SettingsView.qml" line="2793"/>
         <source>Install automatically</source>
         <translation>자동으로 설치</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2730"/>
+        <location filename="../gui/SettingsView.qml" line="2805"/>
         <source>Checks for a new version when VipleStream starts. Install automatically downloads and verifies the update and restarts VipleStream, but never while you are streaming.</source>
         <translation>VipleStream이 시작될 때 새 버전을 확인합니다. &apos;자동으로 설치&apos;는 업데이트를 다운로드하고 검증한 후 VipleStream을 다시 시작하지만, 스트리밍 중에는 절대 실행되지 않습니다.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2764"/>
+        <location filename="../gui/SettingsView.qml" line="2839"/>
         <source>Input Settings</source>
         <translation>입력 설정</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2785"/>
+        <location filename="../gui/SettingsView.qml" line="2860"/>
         <source>This enables seamless mouse control without capturing the client&apos;s mouse cursor. It is ideal for remote desktop usage but will not work in most games.</source>
         <translation>클라이언트의 마우스 커서 캡처없이 원활한 마우스 제어가 가능합니다. 원격 데스크톱 사용에 이상적이지만 대부분의 게임에서는 작동하지 않습니다.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2787"/>
+        <location filename="../gui/SettingsView.qml" line="2862"/>
         <source>NOTE: Due to a bug in GeForce Experience, this option may not work properly if your host PC has multiple monitors.</source>
         <translation>참고: GeForce Experience의 버그로 인해 호스트 PC에 다중 모니터가 있는 경우 이 옵션이 제대로 작동하지 않을 수 있습니다.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3111"/>
+        <location filename="../gui/SettingsView.qml" line="3186"/>
         <source>Enable HDR (Experimental)</source>
         <translation>HDR 활성화 (실험용)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3129"/>
+        <location filename="../gui/SettingsView.qml" line="3204"/>
         <source>The stream will be HDR-capable, but some games may require an HDR monitor on your host PC to enable HDR mode.</source>
         <translation>이 스트림은 HDR을 지원하지만 일부 게임에서는 HDR 모드를 활성화하기 위해 호스트 PC에 HDR 모니터가 필요할 수 있습니다.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3131"/>
+        <location filename="../gui/SettingsView.qml" line="3206"/>
         <source>HDR streaming is not supported on this PC.</source>
         <translation>이 PC에서는 HDR 스트리밍이 지원되지 않습니다.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3183"/>
+        <location filename="../gui/SettingsView.qml" line="3258"/>
         <source>This unlocks extremely high video bitrates for use with VipleStream-Server hosts. It should only be used when streaming over an Ethernet LAN connection.</source>
         <translation>VipleStream-Server 호스트용으로 매우 높은 비디오 비트레이트를 해제합니다. 유선 이더넷 LAN 연결로 스트리밍할 때만 사용하십시오.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3221"/>
+        <location filename="../gui/SettingsView.qml" line="3296"/>
         <source>Show performance stats while streaming</source>
         <translation>스트리밍 중 성능 지표 표시</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3231"/>
+        <location filename="../gui/SettingsView.qml" line="3306"/>
         <source>Display real-time stream performance information while streaming.</source>
         <translation>스트리밍 중 실시간 스트리밍 성능에 대한 정보를 표시합니다.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3232"/>
+        <location filename="../gui/SettingsView.qml" line="3307"/>
         <source>You can toggle it at any time while streaming using Ctrl+Alt+Shift+S or Select+L1+R1+X.</source>
         <translation>스트리밍 중 Ctrl+Alt+Shift+S 또는 Select+L1+R1+X를 입력하여 변경할 수 있습니다.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3233"/>
+        <location filename="../gui/SettingsView.qml" line="3308"/>
         <source>The performance overlay is not supported on Steam Link or Raspberry Pi.</source>
         <translation>Steam Link 또는 Raspberry Pi에서는 성능 오버레이가 지원되지 않습니다.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2870"/>
+        <location filename="../gui/SettingsView.qml" line="2945"/>
         <source>Use touchscreen as a virtual trackpad</source>
         <translation>터치스크린을 가상 트랙패드로 사용</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2887"/>
+        <location filename="../gui/SettingsView.qml" line="2962"/>
         <source>Swap left and right mouse buttons</source>
         <translation>왼쪽과 오른쪽 마우스 버튼 전환</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2899"/>
+        <location filename="../gui/SettingsView.qml" line="2974"/>
         <source>Reverse mouse scrolling direction</source>
         <translation>마우스 스크롤 방향 반전</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2913"/>
+        <location filename="../gui/SettingsView.qml" line="2988"/>
         <source>Gamepad Settings</source>
         <translation>게임패드 설정</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2923"/>
+        <location filename="../gui/SettingsView.qml" line="2998"/>
         <source>Swap A/B and X/Y gamepad buttons</source>
         <translation>게임패드 버튼 A/B와 X/Y 전환</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2933"/>
+        <location filename="../gui/SettingsView.qml" line="3008"/>
         <source>This switches gamepads into a Nintendo-style button layout</source>
         <translation>게임패드를 Nintendo 스타일의 레이아웃으로 전환합니다</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2939"/>
+        <location filename="../gui/SettingsView.qml" line="3014"/>
         <source>Force gamepad #1 always connected</source>
         <translation>게임패드 #1을 항상 연결</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2949"/>
+        <location filename="../gui/SettingsView.qml" line="3024"/>
         <source>Forces a single gamepad to always stay connected to the host, even if no gamepads are actually connected to this PC.</source>
         <translation>이 PC에 실제로 연결된 게임패드가 없는 경우에도 단일 게임패드가 항상 호스트에 연결되도록 합니다.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2786"/>
+        <location filename="../gui/SettingsView.qml" line="2861"/>
         <source>You can toggle this while streaming using Ctrl+Alt+Shift+M.</source>
         <translation>스트리밍 중에 Ctrl+Alt+Shift+M을 사용하여 전환 할 수 있습니다.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2957"/>
+        <location filename="../gui/SettingsView.qml" line="3032"/>
         <source>Enable mouse control with gamepads by holding the &apos;Start&apos; button</source>
         <translation>&apos;Start&apos; 버튼을 누르는 동안 게임패드로 마우스 제어를 활성화</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2299"/>
+        <location filename="../gui/SettingsView.qml" line="2374"/>
         <source>Host Settings</source>
         <translation>호스트 설정</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3051"/>
+        <location filename="../gui/SettingsView.qml" line="3126"/>
         <source>Advanced Settings</source>
         <translation>고급 설정</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2216"/>
+        <location filename="../gui/SettingsView.qml" line="2291"/>
         <source>Audio configuration</source>
         <translation>오디오 구성</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2672"/>
+        <location filename="../gui/SettingsView.qml" line="2747"/>
         <source>Show connection quality warnings</source>
         <translation>연결 품질 경고 표시</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2695"/>
+        <location filename="../gui/SettingsView.qml" line="2770"/>
         <source>Discord Rich Presence integration</source>
         <translation>Discord Rich Presence 통합</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2950"/>
+        <location filename="../gui/SettingsView.qml" line="3025"/>
         <source>Only enable this option when streaming a game that doesn&apos;t support gamepads being connected after startup.</source>
         <translation>시작 후 연결되는 게임패드를 지원하지 않는 게임을 스트리밍할 때만 이 옵션을 활성화하십시오.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2775"/>
+        <location filename="../gui/SettingsView.qml" line="2850"/>
         <source>Optimize mouse for remote desktop instead of games</source>
         <translation>게임 대신 원격 데스크톱에 맞게 마우스 최적화</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1275"/>
-        <location filename="../gui/SettingsView.qml" line="1466"/>
+        <location filename="../gui/SettingsView.qml" line="1350"/>
+        <location filename="../gui/SettingsView.qml" line="1541"/>
         <source>Custom (%1 FPS)</source>
         <translation>사용자 정의 (%1 FPS)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1290"/>
+        <location filename="../gui/SettingsView.qml" line="1365"/>
         <source>Enter a custom frame rate:</source>
         <translation>사용자 정의 프레임 레이트 입력:</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="892"/>
-        <location filename="../gui/SettingsView.qml" line="939"/>
-        <location filename="../gui/SettingsView.qml" line="948"/>
-        <location filename="../gui/SettingsView.qml" line="1404"/>
+        <location filename="../gui/SettingsView.qml" line="967"/>
+        <location filename="../gui/SettingsView.qml" line="1014"/>
+        <location filename="../gui/SettingsView.qml" line="1023"/>
+        <location filename="../gui/SettingsView.qml" line="1479"/>
         <source>Custom</source>
         <translation>사용자 정의</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1511"/>
+        <location filename="../gui/SettingsView.qml" line="1586"/>
         <source>30 FPS</source>
         <translation>30 FPS</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1516"/>
+        <location filename="../gui/SettingsView.qml" line="1591"/>
         <source>60 FPS</source>
         <translation>60 FPS</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2736"/>
+        <location filename="../gui/SettingsView.qml" line="2811"/>
         <source>Keep the display awake while streaming</source>
         <translation>스트리밍 중 화면 켜짐 유지</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2746"/>
+        <location filename="../gui/SettingsView.qml" line="2821"/>
         <source>Prevents the screensaver from starting or the display from going to sleep while streaming.</source>
         <translation>스트리밍 도중 화면 보호기의 시작 또는 디스플레이 잠자기를 방지합니다.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2797"/>
+        <location filename="../gui/SettingsView.qml" line="2872"/>
         <source>Capture system keyboard shortcuts</source>
         <translation>시스템 키보드 단축키 캡처</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2805"/>
+        <location filename="../gui/SettingsView.qml" line="2880"/>
         <source>This enables the capture of system-wide keyboard shortcuts like Alt+Tab that would normally be handled by the client OS while streaming.</source>
         <translation>일반적으로 클라이언트 OS에서 처리하는 Alt+Tab과 같은 시스템 전체 키보드 단축키를 캡처합니다.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2835"/>
+        <location filename="../gui/SettingsView.qml" line="2910"/>
         <source>in fullscreen</source>
         <translation>전체 화면에서</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2839"/>
+        <location filename="../gui/SettingsView.qml" line="2914"/>
         <source>always</source>
         <translation>항상</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2880"/>
+        <location filename="../gui/SettingsView.qml" line="2955"/>
         <source>When checked, the touchscreen acts like a trackpad. When unchecked, the touchscreen will directly control the mouse pointer.</source>
         <translation>선택하면 터치스크린이 트랙패드처럼 작동합니다. 선택하지 않으면 터치스크린이 마우스 포인터를 직접 제어합니다.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2309"/>
+        <location filename="../gui/SettingsView.qml" line="2384"/>
         <source>Optimize game settings for streaming</source>
         <translation>게임 설정을 스트리밍을 위해 최적화</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="970"/>
+        <location filename="../gui/SettingsView.qml" line="1045"/>
         <source>Auto (best for this display)</source>
         <translation>자동 (이 디스플레이에 최적)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1506"/>
+        <location filename="../gui/SettingsView.qml" line="1581"/>
         <source>Auto (this display)</source>
         <translation>자동 (이 디스플레이)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1642"/>
+        <location filename="../gui/SettingsView.qml" line="1717"/>
         <source>Frame interpolation (FRUC)</source>
         <translation>프레임 보간 (FRUC)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1682"/>
+        <location filename="../gui/SettingsView.qml" line="1757"/>
         <source>Inserts an interpolated frame between each real frame, doubling the effective output frame rate. The actual server frame rate is halved (e.g. 120 FPS setting → request 60 FPS → output 120 FPS).</source>
         <translation>실제 프레임 사이마다 보간 프레임을 하나씩 삽입하여 실효 출력 프레임 레이트를 두 배로 늘립니다. 실제 서버 프레임 레이트는 절반이 됩니다 (예: 120 FPS 설정 → 60 FPS 요청 → 120 FPS 출력).</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1792"/>
+        <location filename="../gui/SettingsView.qml" line="1867"/>
         <source>Generic Compute (recommended — lowest latency, any GPU)</source>
         <translation>Generic Compute (권장 — 최저 지연, 모든 GPU)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1793"/>
+        <location filename="../gui/SettingsView.qml" line="1868"/>
         <source>NVIDIA Optical Flow (HW flow + warp; NVIDIA RTX 20+)</source>
         <translation>NVIDIA Optical Flow (HW 플로우 + warp, NVIDIA RTX 20 이상)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1794"/>
+        <location filename="../gui/SettingsView.qml" line="1869"/>
         <source>DirectML — RIFE ML model (needs strong GPU; Tensor Core RTX 30/40+)</source>
         <translation>DirectML — RIFE ML 모델 (고성능 GPU 필요, Tensor Core RTX 30/40 이상)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1795"/>
+        <location filename="../gui/SettingsView.qml" line="1870"/>
         <source>NCNN-Vulkan RIFE (experimental; cross-vendor: NV/AMD/Intel)</source>
         <translation>NCNN-Vulkan RIFE (실험적, 제조사 공통: NV/AMD/Intel)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1807"/>
+        <location filename="../gui/SettingsView.qml" line="1882"/>
         <source>Generic Compute: D3D11/GLES motion-estimation + warp shader. ~1-2ms latency, scales to 240 fps, works on every D3D11 GPU including iGPU. The default and best fit for most users.
 
 NVIDIA Optical Flow: dedicated NVOFA hardware on Turing+ (RTX 20/30/40 series). ~5ms on consumer cards, ~13ms on workstation Ampere (A1000-class). HW-accelerated optical flow gives slightly different artefact profile from Generic on disocclusion edges.
@@ -2552,377 +2688,378 @@ NVIDIA Optical Flow: Turing 이상(RTX 20/30/40 시리즈)의 전용 NVOFA 하�
 DirectML: 번들된 RIFE 4.25 lite ONNX 모델을 D3D12 DirectML EP에서 실행합니다. *진짜* 모션 보상 ML 보간으로, 움직임이 많은 콘텐츠에서 최고의 화질을 제공합니다. 연산마다 커널 실행 오버헤드(해상도와 관계없이 약 25ms 기준선)가 있어 720p 이상을 실시간으로 처리하려면 Tensor Core급 GPU(RTX 30/40 메인스트림 이상)가 필요합니다. 성능이 낮은 GPU에서는 클라이언트가 추론 해상도를 자동으로 단계적으로 낮추고(1080p → 720p → 540p → 480p → 360p), 360p로도 프레임 예산에 맞지 않으면 Generic으로 대체합니다.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1877"/>
+        <location filename="../gui/SettingsView.qml" line="1952"/>
         <source>  T5 = NVOF + TRIPLE + chain_lv3 + RIFE 256 (QUALITY GPU)</source>
         <translation>  T5 = NVOF + TRIPLE + chain_lv3 + RIFE 256 (QUALITY GPU)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1878"/>
+        <location filename="../gui/SettingsView.qml" line="1953"/>
         <source>  T4 = NVOF + chain_lv3 + RIFE 128 (BALANCED GPU)</source>
         <translation>  T4 = NVOF + chain_lv3 + RIFE 128 (BALANCED GPU)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1881"/>
+        <location filename="../gui/SettingsView.qml" line="1956"/>
         <source>  T1 = chain_lv1 (PERFORMANCE GPU)</source>
         <translation>  T1 = chain_lv1 (PERFORMANCE GPU)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2196"/>
+        <location filename="../gui/SettingsView.qml" line="2271"/>
         <source>Frame pacing reduces micro-stutter by delaying frames that come in too early. It works with V-Sync off too, so you keep low latency while smoothing out uneven frame arrival.</source>
         <translation>프레임 페이싱은 너무 일찍 도착한 프레임을 지연시켜 미세한 끊김을 줄입니다. V-Sync를 꺼도 작동하므로 낮은 지연을 유지하면서 고르지 않은 프레임 도착을 매끄럽게 만듭니다.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2279"/>
+        <location filename="../gui/SettingsView.qml" line="2354"/>
         <source>Mute audio stream when VipleStream is not the active window</source>
         <translation>VipleStream이 활성 창이 아닐 때 오디오 스트림 음소거</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2290"/>
+        <location filename="../gui/SettingsView.qml" line="2365"/>
         <source>Mutes VipleStream&apos;s audio when you Alt+Tab out of the stream or click on a different window.</source>
         <translation>Alt+Tab으로 스트림에서 벗어나거나 다른 창을 클릭하면 VipleStream의 오디오를 음소거합니다.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2320"/>
+        <location filename="../gui/SettingsView.qml" line="2395"/>
         <source>Quit app on host PC after ending stream</source>
         <translation>스트리밍 종료 후 호스트 PC에서 앱 종료</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2330"/>
+        <location filename="../gui/SettingsView.qml" line="2405"/>
         <source>This will close the app or game you are streaming when you end your stream. You will lose any unsaved progress!</source>
         <translation>스트리밍을 종료하면 스트리밍 중인 앱이나 게임이 종료됩니다. 저장하지 않은 진행 상황을 잃게됩니다!</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2409"/>
+        <location filename="../gui/SettingsView.qml" line="2484"/>
         <source>Design</source>
         <translation>디자인</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2416"/>
+        <location filename="../gui/SettingsView.qml" line="2491"/>
         <source>Safe: editorial grid, quieter masthead.
 Bold: magazine-cover energy, oversized display titles.</source>
         <translation>세이프: 에디토리얼 그리드, 차분한 헤더.
 볼드: 잡지 표지 같은 강렬함, 크게 표시되는 제목.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2432"/>
+        <location filename="../gui/SettingsView.qml" line="2507"/>
         <source>Safe</source>
         <translation>세이프</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2433"/>
+        <location filename="../gui/SettingsView.qml" line="2508"/>
         <source>Bold</source>
         <translation>볼드</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2601"/>
+        <location filename="../gui/SettingsView.qml" line="2676"/>
         <source>You must restart VipleStream for this change to take effect</source>
         <translation>이 변경 사항을 적용하려면 VipleStream을 다시 시작해야 합니다</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2705"/>
+        <location filename="../gui/SettingsView.qml" line="2780"/>
         <source>Updates your Discord status to display the name of the game you&apos;re streaming. The status reads &quot;Playing &lt;game&gt; · via VipleStream&quot; with the VipleStream icon.</source>
         <translation>Discord 상태를 업데이트하여 스트리밍 중인 게임 이름을 표시합니다. 상태는 VipleStream 아이콘과 함께 &quot;Playing &lt;game&gt; · via VipleStream&quot;으로 표시됩니다.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="361"/>
+        <location filename="../gui/SettingsView.qml" line="362"/>
         <source>VR Streaming (Steam Frame)</source>
         <translation>VR 스트리밍 (Steam Frame)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="370"/>
+        <location filename="../gui/SettingsView.qml" line="371"/>
         <source>Resolution per eye</source>
         <translation>한쪽 눈당 해상도</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="401"/>
+        <location filename="../gui/SettingsView.qml" line="402"/>
         <source>Fewer pixels to encode, send and decode means lower latency. The host can still render at a higher resolution and scale it down.</source>
         <translation>인코딩, 전송, 디코딩할 픽셀이 적을수록 지연이 낮아집니다. 호스트는 더 높은 해상도로 렌더링한 뒤 축소할 수도 있습니다.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="406"/>
+        <location filename="../gui/SettingsView.qml" line="407"/>
         <source>Extra field of view (overscan)</source>
         <translation>추가 시야 (오버스캔)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="414"/>
-        <location filename="../gui/SettingsView.qml" line="450"/>
-        <location filename="../gui/SettingsView.qml" line="487"/>
+        <location filename="../gui/SettingsView.qml" line="415"/>
+        <location filename="../gui/SettingsView.qml" line="451"/>
+        <location filename="../gui/SettingsView.qml" line="488"/>
+        <location filename="../gui/SettingsView.qml" line="813"/>
         <source>Off</source>
         <translation>끄기</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="437"/>
+        <location filename="../gui/SettingsView.qml" line="438"/>
         <source>Renders a little beyond the edge of each eye so that turning your head does not reveal empty borders.</source>
         <translation>고개를 돌려도 빈 가장자리가 보이지 않도록 각 눈의 가장자리보다 조금 더 넓게 렌더링합니다.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="442"/>
+        <location filename="../gui/SettingsView.qml" line="443"/>
         <source>Pick the newest frame this late</source>
         <translation>최신 프레임을 고르는 지연 시간</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="472"/>
+        <location filename="../gui/SettingsView.qml" line="473"/>
         <source>Waits a few milliseconds before choosing which frame to show, so the frame is fresher. Too long makes the headset skip frames.</source>
         <translation>표시할 프레임을 고르기 전에 몇 밀리초 기다려 더 최신 프레임을 보여 줍니다. 너무 길면 헤드셋이 프레임을 건너뜁니다.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="629"/>
+        <location filename="../gui/SettingsView.qml" line="630"/>
         <source>Use the network test result</source>
         <translation>네트워크 테스트 결과 사용</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="641"/>
+        <location filename="../gui/SettingsView.qml" line="642"/>
         <source>The headset has one Wi-Fi radio, so staying on home Wi-Fi while streaming over the adapter makes it switch back and forth and drop video. &quot;Test network&quot; below compares both and remembers the result for this place; until then home Wi-Fi is kept. While home Wi-Fi is paused the headset itself is offline; it reconnects when you stop streaming.</source>
         <translation>헤드셋에는 Wi-Fi 무선이 하나뿐이므로 어댑터로 스트리밍하는 동안 홈 Wi-Fi에 연결된 상태를 유지하면 두 연결을 번갈아 전환하느라 영상이 끊깁니다. 아래의 &apos;네트워크 테스트&apos;는 두 방식을 비교하고 이 장소에서의 결과를 기억하며, 그전까지는 홈 Wi-Fi가 유지됩니다. 홈 Wi-Fi가 일시 중지된 동안 헤드셋 자체는 오프라인 상태가 되며 스트리밍을 중지하면 다시 연결됩니다.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="649"/>
+        <location filename="../gui/SettingsView.qml" line="650"/>
         <source>Cancel test</source>
         <translation>테스트 취소</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="649"/>
+        <location filename="../gui/SettingsView.qml" line="650"/>
         <source>Test network</source>
         <translation>네트워크 테스트</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="663"/>
+        <location filename="../gui/SettingsView.qml" line="664"/>
         <source>Plays a recorded table tennis clip from the host at 144 Hz and raises the resolution step by step, first with home Wi-Fi + adapter, then adapter only, then home Wi-Fi again. Takes about 10-20 minutes; you can keep the headset on or take it off. The headset&apos;s home Wi-Fi pauses for part of the test and Steam may sign in again afterwards.</source>
         <translation>호스트에 녹화된 탁구 영상을 144 Hz로 재생하며, 먼저 홈 Wi-Fi + 어댑터, 다음으로 어댑터만, 마지막으로 다시 홈 Wi-Fi 순서로 해상도를 단계별로 높입니다. 약 10~20분이 걸리며 헤드셋은 쓰고 있어도 되고 벗어 두어도 됩니다. 테스트 도중 일부 구간에서 헤드셋의 홈 Wi-Fi가 일시 중지되며, 끝난 뒤 Steam이 다시 로그인할 수 있습니다.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="668"/>
+        <location filename="../gui/SettingsView.qml" line="669"/>
         <source>Apply</source>
         <translation>적용</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="688"/>
+        <location filename="../gui/SettingsView.qml" line="689"/>
         <source>Last test: %1</source>
         <translation>마지막 테스트: %1</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="710"/>
+        <location filename="../gui/SettingsView.qml" line="711"/>
         <source>Network</source>
         <translation>네트워크</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="710"/>
+        <location filename="../gui/SettingsView.qml" line="711"/>
         <source>Per eye</source>
         <translation>한쪽 눈</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="710"/>
+        <location filename="../gui/SettingsView.qml" line="711"/>
         <source>Missed frames</source>
         <translation>누락 프레임</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="710"/>
+        <location filename="../gui/SettingsView.qml" line="711"/>
         <source>Latency p95 (ms)</source>
         <translation>지연 p95 (ms)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="710"/>
+        <location filename="../gui/SettingsView.qml" line="711"/>
         <source>Mbps</source>
         <translation>Mbps</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="710"/>
+        <location filename="../gui/SettingsView.qml" line="711"/>
         <source>144 Hz</source>
         <translation>144 Hz</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="731"/>
+        <location filename="../gui/SettingsView.qml" line="732"/>
         <source>yes</source>
         <translation>예</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="731"/>
+        <location filename="../gui/SettingsView.qml" line="732"/>
         <source>no</source>
         <translation>아니요</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2806"/>
+        <location filename="../gui/SettingsView.qml" line="2881"/>
         <source>NOTE: Certain keyboard shortcuts like Ctrl+Alt+Del on Windows cannot be intercepted by any application, including VipleStream.</source>
         <translation>참고: Windows의 Ctrl+Alt+Del 같은 일부 키보드 단축키는 VipleStream을 포함한 어떤 애플리케이션도 가로챌 수 없습니다.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2968"/>
+        <location filename="../gui/SettingsView.qml" line="3043"/>
         <source>Process gamepad input when VipleStream is in the background</source>
         <translation>VipleStream이 백그라운드에 있을 때도 게임패드 입력 처리</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2979"/>
+        <location filename="../gui/SettingsView.qml" line="3054"/>
         <source>Allows VipleStream to capture gamepad inputs even if it&apos;s not the current window in focus</source>
         <translation>VipleStream이 현재 포커스된 창이 아니어도 게임패드 입력을 받을 수 있도록 허용합니다</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2988"/>
+        <location filename="../gui/SettingsView.qml" line="3063"/>
         <source>Network (MP-QUIC)</source>
         <translation>네트워크 (MP-QUIC)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2998"/>
+        <location filename="../gui/SettingsView.qml" line="3073"/>
         <source>Enable MP-QUIC multipath transport</source>
         <translation>MP-QUIC 멀티패스 전송 사용</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3008"/>
+        <location filename="../gui/SettingsView.qml" line="3083"/>
         <source>Uses QUIC multipath (RFC 9443) for streaming. Enables WiFi + cellular failover and dual-NIC bandwidth aggregation. Requires server support.</source>
         <translation>스트리밍에 QUIC 멀티패스(RFC 9443)를 사용합니다. Wi-Fi + 셀룰러 페일오버와 듀얼 NIC 대역폭 집계를 사용할 수 있습니다. 서버 지원이 필요합니다.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3013"/>
+        <location filename="../gui/SettingsView.qml" line="3088"/>
         <source>Path scheduler</source>
         <translation>경로 스케줄러</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3029"/>
+        <location filename="../gui/SettingsView.qml" line="3104"/>
         <source>Auto (per stream type)</source>
         <translation>자동 (스트림 유형별)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3030"/>
+        <location filename="../gui/SettingsView.qml" line="3105"/>
         <source>Lowest latency</source>
         <translation>최저 지연</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3031"/>
+        <location filename="../gui/SettingsView.qml" line="3106"/>
         <source>Bandwidth aggregation</source>
         <translation>대역폭 집계</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3032"/>
+        <location filename="../gui/SettingsView.qml" line="3107"/>
         <source>Redundant (all paths)</source>
         <translation>중복 (모든 경로)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3033"/>
+        <location filename="../gui/SettingsView.qml" line="3108"/>
         <source>Earliest completion</source>
         <translation>가장 빠른 완료</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3042"/>
+        <location filename="../gui/SettingsView.qml" line="3117"/>
         <source>Auto: video=ECF, audio=redundant, control=min-RTT. Aggregation: round-robin across all NICs for maximum bandwidth.</source>
         <translation>자동: 비디오=ECF, 오디오=중복, 제어=min-RTT. 집계: 최대 대역폭을 위해 모든 NIC에 라운드 로빈.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3062"/>
+        <location filename="../gui/SettingsView.qml" line="3137"/>
         <source>Video decoder</source>
         <translation>비디오 디코더</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1958"/>
-        <location filename="../gui/SettingsView.qml" line="3088"/>
+        <location filename="../gui/SettingsView.qml" line="2033"/>
+        <location filename="../gui/SettingsView.qml" line="3163"/>
         <source>Automatic (Recommended)</source>
         <translation>자동 (권장)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3092"/>
+        <location filename="../gui/SettingsView.qml" line="3167"/>
         <source>Force software decoding</source>
         <translation>소프트웨어 디코딩 강제</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3096"/>
+        <location filename="../gui/SettingsView.qml" line="3171"/>
         <source>Force hardware decoding</source>
         <translation>하드웨어 디코딩 강제</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1928"/>
+        <location filename="../gui/SettingsView.qml" line="2003"/>
         <source>Video codec</source>
         <translation>비디오 코덱</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1962"/>
+        <location filename="../gui/SettingsView.qml" line="2037"/>
         <source>H.264</source>
         <translation>H.264</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1966"/>
+        <location filename="../gui/SettingsView.qml" line="2041"/>
         <source>HEVC (H.265)</source>
         <translation>HEVC (H.265)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1970"/>
+        <location filename="../gui/SettingsView.qml" line="2045"/>
         <source>AV1 (Experimental)</source>
         <translation>AV1 (실험용)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1974"/>
+        <location filename="../gui/SettingsView.qml" line="2049"/>
         <source>PyroWave (Ultra-Low Latency LAN)</source>
         <translation>PyroWave (LAN 초저지연)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3138"/>
+        <location filename="../gui/SettingsView.qml" line="3213"/>
         <source>Enable YUV 4:4:4 (Experimental)</source>
         <translation>YUV 4:4:4 활성화 (실험용)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3161"/>
+        <location filename="../gui/SettingsView.qml" line="3236"/>
         <source>Good for streaming desktop and text-heavy games, but not recommended for fast-paced games.</source>
         <translation>데스크탑이나 텍스트가 많은 게임의 스트리밍에는 적합하지만, 빠르게 진행되는 게임에는 권장하지 않습니다.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3163"/>
+        <location filename="../gui/SettingsView.qml" line="3238"/>
         <source>YUV 4:4:4 is not supported on this PC.</source>
         <translation>이 PC에서는 YUV 4:4:4가 지원되지 않습니다.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3170"/>
+        <location filename="../gui/SettingsView.qml" line="3245"/>
         <source>Unlock bitrate limit (Experimental)</source>
         <translation>비트레이트 제한 해제 (실험용)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3189"/>
+        <location filename="../gui/SettingsView.qml" line="3264"/>
         <source>Automatically find PCs on the local network (Recommended)</source>
         <translation>로컬 네트워크에서 자동으로 PC 찾기 (권장)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3210"/>
+        <location filename="../gui/SettingsView.qml" line="3285"/>
         <source>Automatically detect blocked connections (Recommended)</source>
         <translation>차단된 연결 자동 감지 (권장)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1828"/>
+        <location filename="../gui/SettingsView.qml" line="1903"/>
         <source>Quality — Best visual quality, higher GPU load</source>
         <translation>품질 — 최고의 시각 품질, GPU 부하 높음</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1829"/>
+        <location filename="../gui/SettingsView.qml" line="1904"/>
         <source>Balanced — Recommended (default)</source>
         <translation>균형 — 권장 (기본값)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1830"/>
+        <location filename="../gui/SettingsView.qml" line="1905"/>
         <source>Performance — Lowest latency, suitable for iGPU</source>
         <translation>성능 — 최저 지연, iGPU에 적합</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2335"/>
+        <location filename="../gui/SettingsView.qml" line="2410"/>
         <source>NAT Traversal (Signaling Relay)</source>
         <translation>NAT 우회 (시그널링 중계)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2345"/>
+        <location filename="../gui/SettingsView.qml" line="2420"/>
         <source>Relay URL (e.g. ws://relay.example.com:9999)</source>
         <translation>중계 URL (예: ws://relay.example.com:9999)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2356"/>
+        <location filename="../gui/SettingsView.qml" line="2431"/>
         <source>Relay PSK (pre-shared key, leave empty if none)</source>
         <translation>중계 PSK (사전 공유 키, 없으면 비워 두기)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2366"/>
+        <location filename="../gui/SettingsView.qml" line="2441"/>
         <source>Optional: helps connect when both sides are behind NAT. Run viplestream-relay on a server with a public IP.</source>
         <translation>선택 사항: 양측이 모두 NAT 뒤에 있을 때 연결을 돕습니다. 공용 IP 서버에서 viplestream-relay를 실행하세요.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2376"/>
+        <location filename="../gui/SettingsView.qml" line="2451"/>
         <source>Force streaming via relay (for testing UDP tunnel)</source>
         <translation>중계를 통한 스트리밍 강제 (UDP 터널 테스트용)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1840"/>
+        <location filename="../gui/SettingsView.qml" line="1915"/>
         <source>Quality: 8-neighbor search + sub-pixel + adaptive blend (~12ms on iGPU)
 Balanced: 8-neighbor search + temporal smoothing (~8ms on iGPU)
 Performance: 4-neighbor search + minimal processing (~6ms on iGPU)</source>
@@ -2931,7 +3068,7 @@ Performance: 4-neighbor search + minimal processing (~6ms on iGPU)</source>
 성능: 4-이웃 탐색 + 최소 처리 (iGPU에서 ~6 ms)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2386"/>
+        <location filename="../gui/SettingsView.qml" line="2461"/>
         <source>Always stream via the relay even when the host is directly reachable. Useful for verifying the relay UDP tunnel when a VPN (e.g. Cloudflare WARP) would otherwise keep direct /launch working.</source>
         <translation>호스트에 직접 접근 가능해도 항상 중계를 통해 스트리밍합니다. VPN(예: Cloudflare WARP)이 켜져 직접 /launch가 통하는 상황에서 UDP 터널을 검증할 때 유용합니다.</translation>
     </message>
@@ -3387,334 +3524,349 @@ Performance: 4-neighbor search + minimal processing (~6ms on iGPU)</source>
         <translation>동영상</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="191"/>
+        <location filename="../gui/VideoView.qml" line="208"/>
         <source>Selected to move: %1</source>
         <translation>이동하도록 선택됨: %1</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="193"/>
+        <location filename="../gui/VideoView.qml" line="210"/>
         <source>Copied: %1</source>
         <translation>복사됨: %1</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="308"/>
+        <location filename="../gui/VideoView.qml" line="325"/>
         <source>This folder is read-only.</source>
         <translation>이 폴더는 읽기 전용입니다.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="309"/>
+        <location filename="../gui/VideoView.qml" line="326"/>
         <source>That item was not found.</source>
         <translation>해당 항목을 찾을 수 없습니다.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="310"/>
+        <location filename="../gui/VideoView.qml" line="327"/>
         <source>That name cannot be used.</source>
         <translation>해당 이름은 사용할 수 없습니다.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="311"/>
+        <location filename="../gui/VideoView.qml" line="328"/>
         <source>That file operation is not valid.</source>
         <translation>해당 파일 작업이 올바르지 않습니다.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="312"/>
+        <location filename="../gui/VideoView.qml" line="329"/>
         <source>An item with that name already exists.</source>
         <translation>같은 이름의 항목이 이미 있습니다.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="313"/>
+        <location filename="../gui/VideoView.qml" line="330"/>
         <source>A folder cannot be copied or moved into itself.</source>
         <translation>폴더를 자기 자신 안으로 복사하거나 이동할 수 없습니다.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="314"/>
+        <location filename="../gui/VideoView.qml" line="331"/>
         <source>A file operation is already in progress.</source>
         <translation>파일 작업이 이미 진행 중입니다.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="315"/>
+        <location filename="../gui/VideoView.qml" line="332"/>
         <source>Not enough free space.</source>
         <translation>여유 공간이 부족합니다.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="316"/>
+        <location filename="../gui/VideoView.qml" line="333"/>
         <source>Cancelled.</source>
         <translation type="unfinished">취소되었습니다.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="319"/>
-        <location filename="../gui/VideoView.qml" line="320"/>
-        <location filename="../gui/VideoView.qml" line="322"/>
+        <location filename="../gui/VideoView.qml" line="336"/>
+        <location filename="../gui/VideoView.qml" line="337"/>
+        <location filename="../gui/VideoView.qml" line="339"/>
         <source>The file operation failed.</source>
         <translation>파일 작업에 실패했습니다.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="330"/>
+        <location filename="../gui/VideoView.qml" line="348"/>
         <source>Could not start the video player.</source>
         <translation>동영상 플레이어를 시작할 수 없습니다.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="561"/>
+        <location filename="../gui/VideoView.qml" line="617"/>
         <source>Nothing found.</source>
         <translation>찾은 항목이 없습니다.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="575"/>
+        <location filename="../gui/VideoView.qml" line="631"/>
         <source>Drive</source>
         <translation>드라이브</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="575"/>
+        <location filename="../gui/VideoView.qml" line="631"/>
         <source>Shared folder</source>
         <translation>공유 폴더</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="581"/>
+        <location filename="../gui/VideoView.qml" line="647"/>
         <source>This folder has no videos.</source>
         <translation>이 폴더에 동영상이 없습니다.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="594"/>
-        <location filename="../gui/VideoView.qml" line="1075"/>
+        <location filename="../gui/VideoView.qml" line="660"/>
+        <location filename="../gui/VideoView.qml" line="1151"/>
         <source>Helper: %1</source>
         <translation>헬퍼: %1</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="594"/>
-        <location filename="../gui/VideoView.qml" line="1075"/>
+        <location filename="../gui/VideoView.qml" line="660"/>
+        <location filename="../gui/VideoView.qml" line="1151"/>
         <source>not installed</source>
         <translation>설치 안 됨</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="614"/>
+        <location filename="../gui/VideoView.qml" line="680"/>
         <source>This headset</source>
         <translation>이 헤드셋</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="615"/>
+        <location filename="../gui/VideoView.qml" line="681"/>
         <source>PC</source>
         <translation>PC</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="617"/>
+        <location filename="../gui/VideoView.qml" line="683"/>
         <source>Link</source>
         <translation>링크</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="653"/>
+        <location filename="../gui/VideoView.qml" line="720"/>
         <source>Up</source>
         <translation>위로</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="669"/>
+        <location filename="../gui/VideoView.qml" line="736"/>
         <source>Choose a folder</source>
         <translation>폴더 선택</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="676"/>
-        <location filename="../gui/VideoView.qml" line="877"/>
-        <location filename="../gui/VideoView.qml" line="1325"/>
+        <location filename="../gui/VideoView.qml" line="743"/>
+        <location filename="../gui/VideoView.qml" line="945"/>
+        <location filename="../gui/VideoView.qml" line="1409"/>
         <source>New folder</source>
         <translation>새 폴더</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="686"/>
-        <location filename="../gui/VideoView.qml" line="887"/>
+        <location filename="../gui/VideoView.qml" line="753"/>
+        <location filename="../gui/VideoView.qml" line="955"/>
         <source>Paste</source>
         <translation>붙여넣기</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="702"/>
-        <location filename="../gui/VideoView.qml" line="932"/>
+        <location filename="../gui/VideoView.qml" line="769"/>
+        <location filename="../gui/VideoView.qml" line="1008"/>
         <source>Clear</source>
         <translation>지우기</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="795"/>
+        <location filename="../gui/VideoView.qml" line="862"/>
         <source>No videos here.</source>
         <translation>여기에 동영상이 없습니다.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="810"/>
+        <location filename="../gui/VideoView.qml" line="877"/>
         <source>Choose a PC to browse its shared video folders</source>
         <translation>공유 동영상 폴더를 탐색할 PC를 선택하십시오</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="834"/>
+        <location filename="../gui/VideoView.qml" line="901"/>
         <source>Online</source>
         <translation>온라인</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="834"/>
+        <location filename="../gui/VideoView.qml" line="901"/>
         <source>Offline</source>
         <translation>오프라인</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="846"/>
+        <location filename="../gui/VideoView.qml" line="913"/>
         <source>No paired PCs. Pair a PC in Desktop or VR mode first.</source>
         <translation>페어링된 PC가 없습니다. 먼저 데스크톱 모드나 VR 모드에서 PC를 페어링하십시오.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="862"/>
+        <location filename="../gui/VideoView.qml" line="929"/>
         <source>All PCs</source>
         <translation>모든 PC</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="866"/>
+        <location filename="../gui/VideoView.qml" line="934"/>
         <source>Up one level</source>
         <translation>한 단계 위로</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="871"/>
+        <location filename="../gui/VideoView.qml" line="939"/>
         <source>Refresh</source>
         <translation>새로 고침</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="961"/>
-        <location filename="../gui/VideoView.qml" line="974"/>
+        <location filename="../gui/VideoView.qml" line="1037"/>
+        <location filename="../gui/VideoView.qml" line="1050"/>
         <source>DISK</source>
         <translation>디스크</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1233"/>
+        <location filename="../gui/VideoView.qml" line="1309"/>
         <source>Cancel</source>
         <translation type="unfinished">취소</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1260"/>
+        <location filename="../gui/VideoView.qml" line="1324"/>
+        <source>180° fisheye 3D (side-by-side)</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/VideoView.qml" line="1324"/>
+        <source>180° fisheye 2D</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/VideoView.qml" line="1329"/>
+        <source>Detect from the picture</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../gui/VideoView.qml" line="1344"/>
         <source>List view</source>
         <translation>목록 보기</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1260"/>
+        <location filename="../gui/VideoView.qml" line="1344"/>
         <source>Grid view</source>
         <translation>격자 보기</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1278"/>
+        <location filename="../gui/VideoView.qml" line="1362"/>
         <source>Copy</source>
         <translation>복사</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1287"/>
+        <location filename="../gui/VideoView.qml" line="1371"/>
         <source>Move</source>
         <translation>이동</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1296"/>
+        <location filename="../gui/VideoView.qml" line="1380"/>
         <source>Delete</source>
         <translation>삭제</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1311"/>
+        <location filename="../gui/VideoView.qml" line="1395"/>
         <source>Delete &quot;%1&quot; permanently?</source>
         <translation>&quot;%1&quot; 항목을 영구적으로 삭제하시겠습니까?</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1313"/>
+        <location filename="../gui/VideoView.qml" line="1397"/>
         <source>This folder and everything inside it, including files that are not videos, will be permanently deleted.</source>
         <translation>이 폴더와 그 안의 모든 항목(동영상이 아닌 파일 포함)이 영구적으로 삭제됩니다.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1335"/>
+        <location filename="../gui/VideoView.qml" line="1419"/>
         <source>Folder name</source>
         <translation>폴더 이름</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="748"/>
-        <location filename="../gui/VideoView.qml" line="961"/>
-        <location filename="../gui/VideoView.qml" line="974"/>
-        <location filename="../gui/VideoView.qml" line="1127"/>
+        <location filename="../gui/VideoView.qml" line="815"/>
+        <location filename="../gui/VideoView.qml" line="1037"/>
+        <location filename="../gui/VideoView.qml" line="1050"/>
+        <location filename="../gui/VideoView.qml" line="1203"/>
         <source>VID</source>
         <translation>동영상</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1083"/>
+        <location filename="../gui/VideoView.qml" line="1159"/>
         <source>Search YouTube (try &quot;360 video&quot; or &quot;VR180&quot;)</source>
         <translation>YouTube 검색 (&quot;360 video&quot;나 &quot;VR180&quot;으로 시도해 보십시오)</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1089"/>
+        <location filename="../gui/VideoView.qml" line="1165"/>
         <source>Search</source>
         <translation>검색</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1093"/>
+        <location filename="../gui/VideoView.qml" line="1169"/>
         <source>Searching…</source>
         <translation>검색 중…</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1154"/>
+        <location filename="../gui/VideoView.qml" line="1230"/>
         <source>Update</source>
         <translation>업데이트</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1157"/>
+        <location filename="../gui/VideoView.qml" line="1233"/>
         <source>Updating the YouTube helper…</source>
         <translation>YouTube 헬퍼 업데이트 중…</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1169"/>
+        <location filename="../gui/VideoView.qml" line="1245"/>
         <source>Paste a link: a video page (YouTube and many other sites) or a video file or stream (MP4, MKV, WebM, HLS .m3u8).</source>
         <translation>링크 붙여넣기: 동영상 페이지(YouTube 및 기타 여러 사이트) 또는 동영상 파일이나 스트림(MP4, MKV, WebM, HLS .m3u8).</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1183"/>
+        <location filename="../gui/VideoView.qml" line="1259"/>
         <source>Play</source>
         <translation>재생</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1242"/>
+        <location filename="../gui/VideoView.qml" line="1318"/>
         <source>Picture format</source>
         <translation>화면 형식</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1246"/>
+        <location filename="../gui/VideoView.qml" line="1322"/>
         <source>Auto</source>
         <translation>자동</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1246"/>
+        <location filename="../gui/VideoView.qml" line="1322"/>
         <source>2D</source>
         <translation>2D</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1246"/>
+        <location filename="../gui/VideoView.qml" line="1322"/>
         <source>3D side-by-side</source>
         <translation>3D 좌우 (SBS)</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1246"/>
+        <location filename="../gui/VideoView.qml" line="1322"/>
         <source>3D top-bottom</source>
         <translation>3D 상하 (TB)</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1246"/>
+        <location filename="../gui/VideoView.qml" line="1322"/>
         <source>180° 3D (side-by-side)</source>
         <translation>180° 3D (좌우)</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1247"/>
+        <location filename="../gui/VideoView.qml" line="1323"/>
         <source>180° 2D</source>
         <translation>180° 2D</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1247"/>
+        <location filename="../gui/VideoView.qml" line="1323"/>
         <source>360° 2D</source>
         <translation>360° 2D</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1247"/>
+        <location filename="../gui/VideoView.qml" line="1323"/>
         <source>360° 3D (top-bottom)</source>
         <translation>360° 3D (상하)</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1247"/>
+        <location filename="../gui/VideoView.qml" line="1323"/>
         <source>360° 3D (side-by-side)</source>
         <translation>360° 3D (좌우)</translation>
     </message>
     <message>
-        <location filename="../gui/VideoView.qml" line="1248"/>
+        <location filename="../gui/VideoView.qml" line="1324"/>
         <source>360° cubemap (YouTube EAC)</source>
         <translation>360° 큐브맵 (YouTube EAC)</translation>
     </message>
@@ -4071,6 +4223,254 @@ Performance: 4-neighbor search + minimal processing (~6ms on iGPU)</source>
         <location filename="../backend/webresolver.cpp" line="501"/>
         <source>Updated to %1.</source>
         <translation>%1(으)로 업데이트했습니다.</translation>
+    </message>
+</context>
+<context>
+    <name>XrHotkeys</name>
+    <message>
+        <location filename="../streaming/xr/xrhotkeys.cpp" line="53"/>
+        <source>Screen size %1%</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrhotkeys.h" line="159"/>
+        <location filename="../streaming/xr/xrhotkeys.h" line="167"/>
+        <source>A + X + Trigger + Grip</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrhotkeys.h" line="159"/>
+        <location filename="../streaming/xr/xrhotkeys.h" line="167"/>
+        <location filename="../streaming/xr/xrhotkeys.h" line="174"/>
+        <location filename="../streaming/xr/xrhotkeys.h" line="179"/>
+        <location filename="../streaming/xr/xrhotkeys.h" line="184"/>
+        <source>Stop streaming</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrhotkeys.h" line="160"/>
+        <source>Menu (press)</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrhotkeys.h" line="160"/>
+        <location filename="../streaming/xr/xrhotkeys.h" line="187"/>
+        <source>Virtual keyboard</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrhotkeys.h" line="161"/>
+        <source>Menu (hold 1 s)</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrhotkeys.h" line="161"/>
+        <location filename="../streaming/xr/xrhotkeys.h" line="171"/>
+        <location filename="../streaming/xr/xrhotkeys.h" line="176"/>
+        <location filename="../streaming/xr/xrhotkeys.h" line="181"/>
+        <location filename="../streaming/xr/xrhotkeys.h" line="186"/>
+        <source>Recenter the screen</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrhotkeys.h" line="162"/>
+        <source>Hold Menu + Stick up / down</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrhotkeys.h" line="162"/>
+        <location filename="../streaming/xr/xrhotkeys.h" line="170"/>
+        <location filename="../streaming/xr/xrhotkeys.h" line="175"/>
+        <location filename="../streaming/xr/xrhotkeys.h" line="180"/>
+        <location filename="../streaming/xr/xrhotkeys.h" line="188"/>
+        <source>Screen size</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrhotkeys.h" line="163"/>
+        <source>Hold Menu + Stick click</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrhotkeys.h" line="163"/>
+        <location filename="../streaming/xr/xrhotkeys.h" line="172"/>
+        <location filename="../streaming/xr/xrhotkeys.h" line="177"/>
+        <location filename="../streaming/xr/xrhotkeys.h" line="182"/>
+        <location filename="../streaming/xr/xrhotkeys.h" line="191"/>
+        <source>Show / hide this list</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrhotkeys.h" line="164"/>
+        <location filename="../streaming/xr/xrhotkeys.h" line="168"/>
+        <source>Both Menu buttons (hold 2 s)</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrhotkeys.h" line="164"/>
+        <source>Xbox controller mode</source>
+        <translation type="unfinished">Xbox 컨트롤러 모드</translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrhotkeys.h" line="165"/>
+        <source>Trigger / Grip / Stick</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrhotkeys.h" line="165"/>
+        <source>Click / right-click / scroll</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrhotkeys.h" line="168"/>
+        <source>Back to laser pointer</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrhotkeys.h" line="169"/>
+        <source>Both sticks (hold 1.5 s)</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrhotkeys.h" line="169"/>
+        <source>Steering wheel on / off</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrhotkeys.h" line="170"/>
+        <location filename="../streaming/xr/xrhotkeys.h" line="175"/>
+        <source>Back + LB + RB + Up / Down</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrhotkeys.h" line="171"/>
+        <location filename="../streaming/xr/xrhotkeys.h" line="176"/>
+        <source>Back + LB + RB + A</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrhotkeys.h" line="172"/>
+        <location filename="../streaming/xr/xrhotkeys.h" line="177"/>
+        <source>Back + LB + RB + Y</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrhotkeys.h" line="174"/>
+        <source>Start + Back + LB + RB</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrhotkeys.h" line="179"/>
+        <source>View + L1 + R1 + Menu</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrhotkeys.h" line="180"/>
+        <source>View + L1 + R1 + Up / Down</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrhotkeys.h" line="181"/>
+        <source>View + L1 + R1 + A</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrhotkeys.h" line="182"/>
+        <source>View + L1 + R1 + Y</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrhotkeys.h" line="184"/>
+        <source>Ctrl+Alt+Shift+Q</source>
+        <translation type="unfinished">Ctrl+Alt+Shift+Q</translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrhotkeys.h" line="185"/>
+        <source>Ctrl+Alt+Shift+E</source>
+        <translation type="unfinished">Ctrl+Alt+Shift+E</translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrhotkeys.h" line="185"/>
+        <source>Quit the game and stop streaming</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrhotkeys.h" line="186"/>
+        <source>Ctrl+Alt+Shift+R</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrhotkeys.h" line="187"/>
+        <source>Ctrl+Alt+Shift+K</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrhotkeys.h" line="188"/>
+        <source>Ctrl+Alt+Shift + + / -</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrhotkeys.h" line="189"/>
+        <source>Ctrl+Alt+Shift+V</source>
+        <translation type="unfinished">Ctrl+Alt+Shift+V</translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrhotkeys.h" line="189"/>
+        <source>Paste text</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrhotkeys.h" line="190"/>
+        <source>Ctrl+Alt+Shift+M</source>
+        <translation type="unfinished">Ctrl+Alt+Shift+M</translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrhotkeys.h" line="190"/>
+        <source>Mouse mode</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrhotkeys.h" line="191"/>
+        <source>Ctrl+Alt+Shift+H</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrhotkeys.h" line="199"/>
+        <source>Shortcuts: headset controllers</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrhotkeys.h" line="200"/>
+        <source>Shortcuts: headset controllers (Xbox controller mode)</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrhotkeys.h" line="201"/>
+        <source>Shortcuts: gamepad</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrhotkeys.h" line="202"/>
+        <source>Shortcuts: Steam Controller</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrhotkeys.h" line="203"/>
+        <source>Shortcuts: keyboard</source>
+        <translation type="unfinished"></translation>
+    </message>
+</context>
+<context>
+    <name>player::PlayerSession</name>
+    <message>
+        <location filename="../streaming/player/playersession.cpp" line="915"/>
+        <source>Picture format: %1 (detected)</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../streaming/player/playersession.cpp" line="916"/>
+        <source>Picture format: %1? Not sure - the Format button switches to %2</source>
+        <translation type="unfinished"></translation>
     </message>
 </context>
 </TS>

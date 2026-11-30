@@ -162,6 +162,43 @@ int AppModel::getDirectLaunchAppIndex()
     return -1;
 }
 
+int AppModel::desktopAppIndex() const
+{
+    int sameName = -1;
+    for (int i = 0; i < m_VisibleApps.count(); i++) {
+        const NvApp& app = m_VisibleApps[i];
+        if (app.id == kVideoShortcutId || app.name != QLatin1String("Desktop")) {
+            continue;
+        }
+        // 手寫的 Desktop（apps.json，source 是空的）優先；同名的 Steam 遊戲只在沒有手寫的時候才用
+        if (app.source.isEmpty()) {
+            return i;
+        }
+        if (sameName < 0) {
+            sameName = i;
+        }
+    }
+    return sameName;
+}
+
+int AppModel::indexForAppId(int appId) const
+{
+    if (appId == 0) {
+        return -1;
+    }
+    for (int i = 0; i < m_VisibleApps.count(); i++) {
+        if (m_VisibleApps[i].id == appId) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+int AppModel::appCount() const
+{
+    return m_VisibleApps.count();
+}
+
 int AppModel::featuredAppIndex() const
 {
     // Prefer a currently-running game — that's the one the user is

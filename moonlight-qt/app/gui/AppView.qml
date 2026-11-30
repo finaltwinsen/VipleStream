@@ -1,4 +1,6 @@
 import QtQuick 2.9
+// §UI-MENU-1201：TapHandler／PointerDevice 是 2.12 起才有；用限定名稱匯入，這一頁其他型別的版本不變
+import QtQuick 2.15 as QQ
 import QtQuick.Controls 2.2
 import QtQuick.Controls.Material 2.2
 import QtQuick.Layouts 1.3
@@ -62,6 +64,8 @@ CenteredGridView {
         // We do this here instead of onActivated to avoid losing the user's
         // selection when backing out of a different page of the app.
         currentIndex = -1
+        // §UI-DESKTOP-MODE：桌面模式「完全不經過 App 清單」要從 log 驗得到，所以 App 清單每次建立都記一行
+        console.warn("[VIPLE-UI-NAV] app list opened host=" + objectName + " showHidden=" + showHiddenGames + " showGames=" + showGames)
     }
 
     StackView.onActivated: {
@@ -90,6 +94,33 @@ CenteredGridView {
     StackView.onDeactivating: {
         appModel.computerLost.disconnect(computerLost)
         activated = false
+        // §UI-MENU-1201：換頁（串流、返回）時關掉開著的選單，回來時不會殘留
+        closeOpenMenu("page-hidden")
+    }
+
+    // §UI-MENU-1201：同一時間只開一個選單；清單增刪、重排時關掉（見 PcView.qml 同一段）
+    property var openMenu: null
+
+    function noteMenuOpened(menu) {
+        if (openMenu && openMenu !== menu) {
+            openMenu.closeFor("another-menu")
+        }
+        openMenu = menu
+    }
+
+    function closeOpenMenu(reason) {
+        if (openMenu) {
+            openMenu.closeFor(reason)
+        }
+        openMenu = null
+    }
+
+    Connections {
+        target: appModel
+        function onModelAboutToBeReset() { appGrid.closeOpenMenu("list-reset") }
+        function onRowsAboutToBeInserted() { appGrid.closeOpenMenu("list-changed") }
+        function onRowsAboutToBeRemoved() { appGrid.closeOpenMenu("list-changed") }
+        function onRowsAboutToBeMoved() { appGrid.closeOpenMenu("list-changed") }
     }
 
     // §VR-UNIFY：頭盔（available）是一份清單。非頭盔維持原本的 vrMode／shellActive 路徑
@@ -855,7 +886,19 @@ CenteredGridView {
             stackView.push(segue)
         }
 
+        // §UI-MENU-1201：長按開選單之後放開，ItemDelegate 仍會送一次 clicked；那一次不能當成「啟動遊戲」
+        property bool suppressNextClick: false
+
+        onPressed: {
+            suppressNextClick = false
+        }
+
         onClicked: {
+            if (suppressNextClick) {
+                suppressNextClick = false
+                console.warn("[VIPLE-UI-MENU] click after long-press ignored app=" + model.name)
+                return
+            }
             // §VR-UNIFY：Video 不是 host 的 app，點了進影片頁。沒有「正在執行」
             if (model.videoShortcut === true) {
                 appGrid.openVideoPage()
@@ -872,7 +915,7 @@ CenteredGridView {
 
         // §PERF-1113：右鍵選單用到才建（見下方 appContextMenuLoader），所有開啟點都要走這裡。
         // atCursor：滑鼠／觸控開的出現在游標下；鍵盤／手把開的貼著這一格
-        function openContextMenu(atCursor) {
+        function openContextMenu(atCursor, via) {
             // §VR-UNIFY：Video 不能隱藏、不能設直接啟動、沒有正在執行
             if (model.videoShortcut === true) {
                 return
@@ -881,6 +924,9 @@ CenteredGridView {
             if (!appContextMenu) {
                 return
             }
+            appContextMenu.logTag = "app=" + model.name
+            appContextMenu.openedVia = via || "unknown"
+            appGrid.noteMenuOpened(appContextMenu)
             if (atCursor && appContextMenu.popup) {
                 // popup() ensures the menu appears under the mouse cursor
                 appContextMenu.popup()
@@ -891,18 +937,27 @@ CenteredGridView {
             }
         }
 
-        onPressAndHold: {
-            if (model.videoShortcut === true) {
-                return
+        // §UI-MENU-1201：長按只留給觸控（頭盔 VR 介面的雷射是模擬滑鼠，維持可以長按）。原本用 ItemDelegate 的
+        // pressAndHold，滑鼠左鍵按住約 0.8 秒就會開出右鍵選單、那一下點擊也被吞掉。見 PcView.qml 同一處
+        QQ.TapHandler {
+            acceptedButtons: Qt.LeftButton
+            acceptedDevices: VrLauncher.shellActive ? (QQ.PointerDevice.TouchScreen | QQ.PointerDevice.Mouse)
+                                                    : QQ.PointerDevice.TouchScreen
+            gesturePolicy: QQ.TapHandler.DragThreshold
+            onLongPressed: {
+                if (model.videoShortcut === true) {
+                    return
+                }
+                parent.suppressNextClick = true
+                parent.openContextMenu(true, VrLauncher.shellActive ? "long-press-shell" : "touch-hold")
             }
-            openContextMenu(true)
         }
 
         MouseArea {
             anchors.fill: parent
             acceptedButtons: Qt.RightButton;
             onClicked: {
-                parent.pressAndHold()
+                parent.openContextMenu(true, "right-click")
             }
         }
 
@@ -917,7 +972,7 @@ CenteredGridView {
             if (model.running) {
                 // This will be keyboard/gamepad driven so use
                 // open() instead of popup()
-                openContextMenu(false)
+                openContextMenu(false, "return-running")
             }
         }
 
@@ -932,7 +987,7 @@ CenteredGridView {
             if (model.running) {
                 // This will be keyboard/gamepad driven so use
                 // open() instead of popup()
-                openContextMenu(false)
+                openContextMenu(false, "enter-running")
             }
         }
 
@@ -941,7 +996,7 @@ CenteredGridView {
                 return
             }
             // This will be keyboard/gamepad driven so use open() instead of popup()
-            openContextMenu(false)
+            openContextMenu(false, "menu-key")
         }
 
         function doQuitGame() {

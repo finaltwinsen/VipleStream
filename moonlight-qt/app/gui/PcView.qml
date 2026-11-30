@@ -1,4 +1,6 @@
 import QtQuick 2.9
+// §UI-MENU-1201：TapHandler／PointerDevice 是 2.12 起才有；用限定名稱匯入，這一頁其他型別的版本不變
+import QtQuick 2.15 as QQ
 import QtQuick.Controls 2.2
 import QtQuick.Layouts 1.3
 
@@ -48,6 +50,116 @@ CenteredGridView {
 
     StackView.onDeactivating: {
         ComputerManager.computerAddCompleted.disconnect(addComplete)
+        // §UI-MENU-1201：換頁（進 App 清單、設定、串流）時把開著的選單關掉，回來時不會殘留
+        closeOpenMenu("page-hidden")
+        hostWaitDialog.cancelWait("page-hidden")
+    }
+
+    // ── §UI-MENU-1201：右鍵選單的開關集中在這裡 ───────────────────────────────────────────
+    // 同一時間只會有一個選單開著；清單結構一變（增刪、重排）就關掉，不會開在「已經換成別台」的卡片上
+    property var openMenu: null
+    property string openMenuUuid: ""
+
+    function noteMenuOpened(menu, uuid) {
+        if (openMenu && openMenu !== menu) {
+            openMenu.closeFor("another-menu")
+        }
+        openMenu = menu
+        openMenuUuid = uuid
+    }
+
+    function closeOpenMenu(reason) {
+        if (openMenu) {
+            openMenu.closeFor(reason)
+        }
+        openMenu = null
+        openMenuUuid = ""
+    }
+
+    Connections {
+        target: computerModel
+        function onModelAboutToBeReset() { pcGrid.closeOpenMenu("list-reset") }
+        function onRowsAboutToBeInserted() { pcGrid.closeOpenMenu("list-changed") }
+        function onRowsAboutToBeRemoved() { pcGrid.closeOpenMenu("list-changed") }
+        function onRowsAboutToBeMoved() { pcGrid.closeOpenMenu("list-changed") }
+    }
+
+    // §UI-DESKTOP-MODE：平面視窗才走「點主機直接串流桌面」。頭盔（融合清單）、VR 介面、舊的 VR 模式維持原本的
+    // 「進 App 清單、自動開 Desktop」（AppModel 會把 Desktop 標成直接啟動）
+    function desktopModeAllowed() {
+        return !VrLauncher.available && !VrLauncher.shellActive && !VrLauncher.vrMode
+    }
+
+    function pushAppView(st, showHidden) {
+        var component = Qt.createComponent("AppView.qml")
+        // §UI-HIDE-SELF：主機頁的序號要換成 ComputerManager 的序號（AppModel 用完整清單）
+        var props = {"computerIndex": st.managerIndex, "objectName": st.name}
+        if (showHidden) {
+            props.showHiddenGames = true
+        }
+        var appView = component.createObject(stackView, props)
+        stackView.push(appView)
+    }
+
+    function startDesktopMode(uuid, st, via) {
+        console.warn("[VIPLE-UI-DESKTOP] activate host=" + st.name + " via=" + via + " apps=" + st.appListCount)
+        var component = Qt.createComponent("DesktopLaunchSegue.qml")
+        var segue = component.createObject(stackView, {
+                                               "computerIndex": st.managerIndex,
+                                               "hostUuid": uuid,
+                                               "hostName": st.name,
+                                               "showError": function(text) {
+                                                   errorDialog.text = text
+                                                   errorDialog.helpText = ""
+                                                   errorDialog.open()
+                                               }
+                                           })
+        // 不跑轉場動畫：轉場那 200 ms 沒有意義，而且連線畫面本來就是過場
+        stackView.push(segue, StackView.Immediate)
+    }
+
+    // 點主機卡片（滑鼠左鍵、觸控、Enter、手把 A、橫幅）一律走這裡。不會打開右鍵選單
+    function activateHost(uuid, via) {
+        closeOpenMenu("host-activated")
+        var st = computerModel.hostState(uuid)
+        if (!st.found) {
+            return
+        }
+        console.warn("[VIPLE-UI-HOST] activate host=" + st.name + " via=" + via + " online=" + st.online +
+                     " unknown=" + st.statusUnknown + " paired=" + st.paired + " desktopMode=" + st.directLaunchDesktop)
+
+        if (st.statusUnknown || !st.online) {
+            // §UI-MENU-1201：原本離線（含剛啟動、狀態還沒問到的「未知」）時左鍵會直接打開右鍵選單——
+            // 這就是「左鍵跳出右鍵選單」最常見的來源。改成等它上線（能喚醒的先送喚醒封包），上線後照常進入
+            hostWaitDialog.startWait(uuid, st)
+            return
+        }
+
+        if (!st.serverSupported) {
+            errorDialog.text = qsTr("The version of GeForce Experience on %1 is not supported by this build of VipleStream. You must update VipleStream to stream from %1.").arg(st.name)
+            errorDialog.helpText = ""
+            errorDialog.open()
+        }
+        else if (st.paired) {
+            if (st.directLaunchDesktop && desktopModeAllowed()) {
+                startDesktopMode(uuid, st, via)
+            }
+            else {
+                pushAppView(st, false)
+            }
+        }
+        else {
+            var pin = computerModel.generatePinString()
+
+            // Kick off pairing in the background
+            computerModel.pairComputer(st.index, pin)
+
+            // Display the pairing dialog
+            // §REVIEW-1104：新的一次配對清掉上次的取消旗標，避免晚到的結果被吃掉
+            pairDialog.pairingCancelled = false
+            pairDialog.pin = pin
+            pairDialog.open()
+        }
     }
 
     function pairingComplete(error)
@@ -632,20 +744,28 @@ CenteredGridView {
                     }
                 }
 
-                // VipleStream — per-host toggle：點 host tile 直接串流 Desktop，
-                // 跳過 applist 中間頁。後台靠 NvComputer::directLaunchDesktop 持久
-                // 化（依 UUID）；AppModel::updateAppList 看到此 flag 就把名為
-                // "Desktop" 的 app 動態標成 directLaunch=true，沿用既有
-                // AppView::getDirectLaunchAppIndex auto-launch 路徑。離線 / 未配對
-                // 時隱藏（沒有 applist 可說的場景）。
+                // §UI-DESKTOP-MODE（2026-12-01，原「點擊直接進入桌面」）：每台主機各自記住（NvComputer::directLaunchDesktop，
+                // 依 UUID 存檔）。開著時點這台主機直接串流 Desktop：平面視窗由 PcView.activateHost 推 DesktopLaunchSegue，
+                // 完全不經過 App 清單，結束串流回到主機清單；頭盔／VR 介面仍走 AppView 自動開 Desktop（AppModel 的標記）。
+                // 要選別的 app 用上面的「檢視所有應用程式」。已配對才有意義；離線時也可以先設好
                 NavigableMenuItem {
-                    text: model.directLaunchDesktop
-                          ? qsTr("Click goes straight to desktop: On")
-                          : qsTr("Click goes straight to desktop: Off")
+                    id: desktopModeItem
+                    checkable: true
+                    checked: model.directLaunchDesktop
+                    text: qsTr("Desktop mode")
                     onTriggered: {
-                        computerModel.setDirectLaunchDesktop(index, !model.directLaunchDesktop)
+                        var on = !model.directLaunchDesktop
+                        console.warn("[VIPLE-UI-DESKTOP] desktop mode " + (on ? "on" : "off") + " host=" + model.name)
+                        computerModel.setDirectLaunchDesktop(index, on)
+                        // checkable 的項目被點時會自己改 checked、把綁定弄斷；接回模型，之後別處改了也看得到
+                        desktopModeItem.checked = Qt.binding(function() { return model.directLaunchDesktop })
                     }
-                    visible: model.online && model.paired
+                    visible: model.paired
+
+                    ToolTip.text: qsTr("Clicking this PC starts streaming its desktop right away, without showing the app list. Use %1 to pick another app.").arg(qsTr("View All Apps"))
+                    ToolTip.delay: 1000
+                    ToolTip.timeout: 5000
+                    ToolTip.visible: hovered
                 }
 
                 NavigableMenuItem {
@@ -676,45 +796,32 @@ CenteredGridView {
             }
         }
 
+        // §UI-MENU-1201：長按開選單之後放開，ItemDelegate 仍會送一次 clicked；那一次不能當成「點主機」
+        property bool suppressNextClick: false
+
+        onPressed: {
+            suppressNextClick = false
+        }
+
         onClicked: {
-            if (model.online) {
-                if (!model.serverSupported) {
-                    errorDialog.text = qsTr("The version of GeForce Experience on %1 is not supported by this build of VipleStream. You must update VipleStream to stream from %1.").arg(model.name)
-                    errorDialog.helpText = ""
-                    errorDialog.open()
-                }
-                else if (model.paired) {
-                    // go to game view
-                    var component = Qt.createComponent("AppView.qml")
-                    // §UI-HIDE-SELF：同上，換成 ComputerManager 的序號
-                    var appView = component.createObject(stackView, {"computerIndex": computerModel.managerIndex(index), "objectName": model.name})
-                    stackView.push(appView)
-                }
-                else {
-                    var pin = computerModel.generatePinString()
-
-                    // Kick off pairing in the background
-                    computerModel.pairComputer(index, pin)
-
-                    // Display the pairing dialog
-                    // §REVIEW-1104：新的一次配對清掉上次的取消旗標，避免晚到的結果被吃掉
-                    pairDialog.pairingCancelled = false
-                    pairDialog.pin = pin
-                    pairDialog.open()
-                }
-            } else if (!model.online) {
-                // Using open() here because it may be activated by keyboard
-                openContextMenu(false)
+            if (suppressNextClick) {
+                suppressNextClick = false
+                console.warn("[VIPLE-UI-MENU] click after long-press ignored host=" + model.name)
+                return
             }
+            pcGrid.activateHost(model.uuid, "click")
         }
 
         // §PERF-1113：右鍵選單用到才建（見上方 pcContextMenuLoader），所有開啟點都要走這裡。
-        // atCursor：滑鼠／觸控開的出現在游標下；鍵盤／手把開的貼著這一格
-        function openContextMenu(atCursor) {
+        // atCursor：滑鼠／觸控開的出現在游標下；鍵盤／手把開的貼著這一格。via 只用在 log
+        function openContextMenu(atCursor, via) {
             pcContextMenuLoader.active = true
             if (!pcContextMenu) {
                 return
             }
+            pcContextMenu.logTag = "host=" + model.name
+            pcContextMenu.openedVia = via
+            pcGrid.noteMenuOpened(pcContextMenu, model.uuid)
             if (atCursor && pcContextMenu.popup) {
                 // popup() ensures the menu appears under the mouse cursor
                 pcContextMenu.popup()
@@ -725,22 +832,32 @@ CenteredGridView {
             }
         }
 
-        onPressAndHold: {
-            openContextMenu(true)
+        // §UI-MENU-1201：原本用 ItemDelegate 的 pressAndHold，滑鼠左鍵按住超過約 0.8 秒（慢一點的點擊、按著想拖曳、
+        // GUI 執行緒忙到按下與放開之間隔太久）也會開出右鍵選單，而且那一下點擊被吞掉。長按開選單只留給觸控；
+        // 頭盔 VR 介面的雷射是模擬滑鼠，維持原本可以長按
+        QQ.TapHandler {
+            acceptedButtons: Qt.LeftButton
+            acceptedDevices: VrLauncher.shellActive ? (QQ.PointerDevice.TouchScreen | QQ.PointerDevice.Mouse)
+                                                    : QQ.PointerDevice.TouchScreen
+            gesturePolicy: QQ.TapHandler.DragThreshold
+            onLongPressed: {
+                parent.suppressNextClick = true
+                parent.openContextMenu(true, VrLauncher.shellActive ? "long-press-shell" : "touch-hold")
+            }
         }
 
         MouseArea {
             anchors.fill: parent
             acceptedButtons: Qt.RightButton;
             onClicked: {
-                parent.pressAndHold()
+                parent.openContextMenu(true, "right-click")
             }
         }
 
         Keys.onMenuPressed: {
             // We must use open() here so the menu is positioned on
             // the ItemDelegate and not where the mouse cursor is
-            openContextMenu(false)
+            openContextMenu(false, "menu-key")
         }
 
         Keys.onDeletePressed: {
@@ -748,6 +865,122 @@ CenteredGridView {
             deletePcDialog.pcUuid = model.uuid
             deletePcDialog.pcName = model.name
             deletePcDialog.open()
+        }
+    }
+
+    // §UI-MENU-1201／§UI-DESKTOP-MODE：點了狀態未知或離線的主機。能喚醒的先送喚醒封包，等它上線後照常進入
+    // （桌面模式就直接開桌面串流）；不能喚醒的說明它離線。等待中可以取消；換頁時自動取消
+    NavigableMessageDialog {
+        id: hostWaitDialog
+        closePolicy: Popup.CloseOnEscape
+
+        property string uuid: ""
+        property string hostName: ""
+        property bool waiting: false
+        property bool woke: false
+        property double startMs: 0
+        readonly property int unknownTimeoutMs: 15000
+        readonly property int wakeTimeoutMs: 120000
+
+        function startWait(hostUuid, st) {
+            uuid = hostUuid
+            hostName = st.name
+            woke = false
+            startMs = Date.now()
+            waiting = true
+            imageSrc = ""
+            showSpinner = true
+            standardButtons = Dialog.Cancel
+            update(st)
+            if (waiting) {
+                open()
+                waitTimer.start()
+            }
+        }
+
+        function cancelWait(reason) {
+            if (waiting) {
+                console.warn("[VIPLE-UI-HOST] wait cancelled host=" + hostName + " reason=" + reason)
+            }
+            waiting = false
+            waitTimer.stop()
+            if (visible) {
+                close()
+            }
+        }
+
+        function giveUp(message) {
+            console.warn("[VIPLE-UI-HOST] wait gave up host=" + hostName + " woke=" + woke + " ms=" + (Date.now() - startMs))
+            waiting = false
+            waitTimer.stop()
+            showSpinner = false
+            imageSrc = "qrc:/res/baseline-error_outline-24px.svg"
+            standardButtons = Dialog.Ok
+            text = message
+            if (!visible) {
+                open()
+            }
+        }
+
+        function update(st) {
+            if (!st.found) {
+                cancelWait("host-removed")
+                return
+            }
+            var elapsed = Date.now() - startMs
+            if (st.online && !st.statusUnknown) {
+                console.warn("[VIPLE-UI-HOST] host online after wait host=" + st.name + " woke=" + woke + " ms=" + elapsed)
+                waiting = false
+                waitTimer.stop()
+                if (visible) {
+                    close()
+                }
+                var id = uuid
+                Qt.callLater(function() { pcGrid.activateHost(id, "after-wait") })
+                return
+            }
+            if (st.statusUnknown) {
+                if (elapsed > unknownTimeoutMs) {
+                    giveUp(qsTr("Couldn't reach %1.").arg(st.name))
+                    return
+                }
+                text = qsTr("Checking %1's status...").arg(st.name)
+                return
+            }
+            // 離線
+            if (!woke) {
+                if (st.wakeable) {
+                    woke = true
+                    console.warn("[VIPLE-UI-HOST] waking host=" + st.name)
+                    computerModel.wakeComputer(st.index)
+                }
+                else {
+                    giveUp(qsTr("%1 is offline. Make sure it is turned on and connected to the network.").arg(st.name))
+                    return
+                }
+            }
+            if (elapsed > wakeTimeoutMs) {
+                giveUp(qsTr("%1 didn't come online after the wake request.").arg(st.name))
+                return
+            }
+            text = qsTr("Waking %1...").arg(st.name)
+        }
+
+        onRejected: {
+            if (waiting) {
+                cancelWait("user")
+            }
+        }
+
+        Timer {
+            id: waitTimer
+            interval: 300
+            repeat: true
+            onTriggered: {
+                if (hostWaitDialog.waiting) {
+                    hostWaitDialog.update(computerModel.hostState(hostWaitDialog.uuid))
+                }
+            }
         }
     }
 
