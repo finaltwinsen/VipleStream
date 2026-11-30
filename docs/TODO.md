@@ -57,6 +57,8 @@
 - [x] 固定兩倍補幀（2.0.348，真頭盔無人場次）：頭盔半速 72 Hz、每張串流幀都補一張；約六成的補幀用到遊戲向量（傾印 120 張中 76 張），畫面正確。direct 場次關掉注視點（遊戲交的是一般並排）
 - [ ] 第 3 期（要配戴）：世界是否黏（姿態是上一次 Present 的近似配對；palvr 已有「實際套用的姿態編號」可做精確配對）、介面橫跨兩眼、Xbox 手把與震動、補幀體感；約三成五的色幀送出時向量還沒發布（seq_pending），那些補幀退回區塊比對
 - [ ] 審查修正（2026-11-30）：server 端四項已做（2.0.346：shared fence 沒到不還 slot、序號 pending 最多再等 2 ms、收場用握手時拿住的 process handle 結束遊戲、palvr 重握空窗不拆動態向量）。遊戲端四項（複製只排到 swapchain 的 present queue、allocator 要自己的 fence 也完成才重用、FreeLibrary 時 DllMain 不 Join、拆場逾時不釋放 GPU 物件）的初版讓 client 畫面全黑而且結束時 server 卡住，**沒有提交**，要重做；後來的保守版（2.0.348）只收拆場與 allocator 修正並加 `pq_match` 診斷：帕魯實測 Present 前最後提交的 queue 100% 就是 present queue
+- [ ] **必做：Steam Frame 動作手把映射到帕魯**（使用者 11-30 決議；目前 direct 場次先用虛擬 Xbox 手把）。設計在 `docs/specs/palvr_motion_controllers.md`（瞄準、投擲帕魯球、選單雷射；分 P0～P3，第 6 節有要決定的事）
+- [ ] VR 交叉驗證矩陣（client：開發機模擬頭盔／真頭盔 × server：host／CachyOS）：host 兩格已跑；CachyOS 兩格要等 Linux VR 後端能把畫面送到 client
 - [ ] 第 4 期（不擋）：HUD 平面、等幀、Linux memfd／eventfd／dma-buf
 
 ### §RELEASE-NAMES 下一版只留正規發行檔名
