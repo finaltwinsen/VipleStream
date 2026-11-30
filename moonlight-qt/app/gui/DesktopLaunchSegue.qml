@@ -17,6 +17,10 @@ Item {
     property string hostUuid: ""
     property string hostName: ""
     property var showError: null        // PcView 給的：在主機清單上顯示錯誤（這一頁會被拿掉，對話框不能放在這裡）
+    // PcView 給的：在 PcView 的 context 建下一頁。不能用這一頁的 Qt.createComponent——這一頁換掉後會被銷毀，
+    // 在這裡建的頁面 context 跟著失效（StreamSegue 的 Loader 會「Object or context destroyed during incubation」，串流不會開始）
+    property var pageFactory: null
+    property var showToast: null        // PcView 給的：在別頁上顯示提示（理由同上）
 
     property AppModel appModel: null
     property bool started: false
@@ -31,6 +35,41 @@ Item {
 
     function log(msg) {
         console.warn("[VIPLE-UI-DESKTOP] " + msg + " host=" + hostName + " ms=" + Math.round(Date.now() - startMs))
+    }
+
+    // §UI-MENU-1201：雙擊主機卡片時第二下會落在這一頁（取消鈕、對話框的按鈕可能剛好在游標下）。
+    // 建立後一個系統雙擊間隔內的點擊不算
+    property double createdMs: Date.now()
+
+    // 對話框（接管、已經有 app 在跑）等雙擊間隔過了才開，第二下點擊才不會剛好按到「是」
+    property var pendingDialog: null
+    function openDialog(dialog) {
+        var wait = Qt.styleHints.mouseDoubleClickInterval - (Date.now() - createdMs)
+        if (wait <= 0) {
+            dialog.open()
+            return
+        }
+        pendingDialog = dialog
+        dialogDelay.interval = wait + 50
+        dialogDelay.start()
+    }
+    Timer {
+        id: dialogDelay
+        onTriggered: {
+            if (segue.pendingDialog) {
+                segue.pendingDialog.open()
+                segue.pendingDialog = null
+            }
+        }
+    }
+
+    function tooSoon(what) {
+        var dt = Date.now() - createdMs
+        if (dt < Qt.styleHints.mouseDoubleClickInterval) {
+            log("click ignored " + what + " " + Math.round(dt) + " ms after the host was clicked (double-click)")
+            return true
+        }
+        return false
     }
 
     StackView.onActivated: {
@@ -57,6 +96,8 @@ Item {
 
     StackView.onRemoved: {
         pollTimer.stop()
+        dialogDelay.stop()
+        pendingDialog = null
         if (!finished) {
             // 使用者按 Esc／返回
             finished = true
@@ -89,7 +130,7 @@ Item {
     }
 
     function cancel() {
-        if (finished) {
+        if (finished || tooSoon("cancel")) {
             return
         }
         finished = true
@@ -137,7 +178,7 @@ Item {
                 takeoverDialog.ownerName = appModel.getSessionOwnerName() || ownerUuid
                 takeoverDialog.desktopIndex = idx
                 stageText = ""
-                takeoverDialog.open()
+                openDialog(takeoverDialog)
                 return
             }
             if (runningIdx !== idx) {
@@ -145,7 +186,7 @@ Item {
                 runningAppDialog.runningIndex = runningIdx
                 runningAppDialog.runningName = appModel.getRunningAppName() || qsTr("another app")
                 stageText = ""
-                runningAppDialog.open()
+                openDialog(runningAppDialog)
                 return
             }
         }
@@ -156,8 +197,7 @@ Item {
     function startStream(idx, isResume, takeover) {
         var name = appModel.nameAt(idx)
         log("stream app=" + name + " resume=" + isResume + " takeover=" + takeover)
-        var component = Qt.createComponent("StreamSegue.qml")
-        var s = component.createObject(stackView, {
+        var s = pageFactory("StreamSegue.qml", {
                                            "appName": name,
                                            "session": appModel.createSessionForApp(idx, takeover),
                                            "isResume": isResume
@@ -169,8 +209,7 @@ Item {
         log("quit running app=" + runningName + " then stream Desktop")
         keepAlive = true
         var model = appModel
-        var component = Qt.createComponent("QuitSegue.qml")
-        var q = component.createObject(stackView, {
+        var q = pageFactory("QuitSegue.qml", {
                                            "appName": runningName,
                                            "quitRunningAppFn": function() { model.quitRunningApp() },
                                            "nextAppName": model.nameAt(idx),
@@ -183,18 +222,13 @@ Item {
         finished = true
         pollTimer.stop()
         log("no Desktop app: showing the app list")
-        var component = Qt.createComponent("AppView.qml")
         // showGames=true：這次不再自動啟動直接啟動的 app（使用者是要挑一個）
-        var appView = component.createObject(stackView, {"computerIndex": computerIndex, "objectName": hostName, "showGames": true})
+        var appView = pageFactory("AppView.qml", {"computerIndex": computerIndex, "objectName": hostName, "showGames": true})
         stackView.replace(segue, appView, StackView.Immediate)
 
-        var toast = Qt.createQmlObject('import QtQuick.Controls 2.2; ToolTip {}', appView, '')
-        toast.timeout = 6000
-        toast.text = qsTr("%1 doesn't have an app named Desktop, so the app list is shown instead.").arg(hostName)
-        if (toast.contentItem) {
-            toast.contentItem.textFormat = Text.PlainText
+        if (showToast) {
+            showToast(appView, qsTr("%1 doesn't have an app named Desktop, so the app list is shown instead.").arg(hostName))
         }
-        toast.visible = true
     }
 
     Timer {
@@ -271,7 +305,7 @@ Item {
         property string choice: ""
 
         function choose(c) {
-            if (choice !== "") {
+            if (choice !== "" || segue.tooSoon("dialog:" + (c === "" ? "cancel" : c))) {
                 return
             }
             choice = c

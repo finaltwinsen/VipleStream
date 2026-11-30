@@ -68,6 +68,23 @@ CenteredGridView {
         console.warn("[VIPLE-UI-NAV] app list opened host=" + objectName + " showHidden=" + showHiddenGames + " showGames=" + showGames)
     }
 
+    // §UI-MENU-1201：雙擊主機卡片時，第一下推進這一頁，第二下落在這一頁、正好在游標下的那一格
+    //（2026-12-01 測試時因此誤接了 host 上正在跑的遊戲）。PcView 推這一頁時帶上點主機的時間，
+    // 之後一個系統雙擊間隔內的點擊不當成「開這個 app」。沒帶（0）就不擋
+    property double hostClickMs: 0
+
+    function clickTooSoon(what) {
+        if (hostClickMs <= 0) {
+            return false
+        }
+        var dt = Date.now() - hostClickMs
+        if (dt < Qt.styleHints.mouseDoubleClickInterval) {
+            console.warn("[VIPLE-UI-NAV] click ignored " + what + " " + Math.round(dt) + " ms after the host was clicked (double-click)")
+            return true
+        }
+        return false
+    }
+
     StackView.onActivated: {
         appModel.computerLost.connect(computerLost)
         activated = true
@@ -258,6 +275,9 @@ CenteredGridView {
     // just forward to it after moving currentIndex onto the
     // featured row.
     function activateFeatured() {
+        if (clickTooSoon("featured")) {
+            return
+        }
         var idx = appModel.featuredAppIndex();
         if (idx < 0) return;
         appGrid.currentIndex = idx;
@@ -593,6 +613,9 @@ CenteredGridView {
                     icon.height: 75
 
                     onClicked: {
+                        if (appGrid.clickTooSoon("resume=" + model.name)) {
+                            return
+                        }
                         launchOrResumeSelectedApp(true)
                     }
 
@@ -619,6 +642,9 @@ CenteredGridView {
                     icon.height: 75
 
                     onClicked: {
+                        if (appGrid.clickTooSoon("quit=" + model.name)) {
+                            return
+                        }
                         doQuitGame()
                     }
 
@@ -897,6 +923,9 @@ CenteredGridView {
             if (suppressNextClick) {
                 suppressNextClick = false
                 console.warn("[VIPLE-UI-MENU] click after long-press ignored app=" + model.name)
+                return
+            }
+            if (appGrid.clickTooSoon("app=" + model.name)) {
                 return
             }
             // §VR-UNIFY：Video 不是 host 的 app，點了進影片頁。沒有「正在執行」

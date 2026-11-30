@@ -93,12 +93,34 @@ CenteredGridView {
     function pushAppView(st, showHidden) {
         var component = Qt.createComponent("AppView.qml")
         // §UI-HIDE-SELF：主機頁的序號要換成 ComputerManager 的序號（AppModel 用完整清單）
-        var props = {"computerIndex": st.managerIndex, "objectName": st.name}
+        // hostClickMs：雙擊主機時第二下不要在 App 清單上開 app（見 AppView.clickTooSoon）
+        var props = {"computerIndex": st.managerIndex, "objectName": st.name, "hostClickMs": Date.now()}
         if (showHidden) {
             props.showHiddenGames = true
         }
         var appView = component.createObject(stackView, props)
         stackView.push(appView)
+    }
+
+    // §UI-DESKTOP-MODE：DesktopLaunchSegue 換成下一頁（串流、結束舊 app、App 清單）時用這個建，頁面的 QML context
+    // 掛在這一頁（一直在堆疊底部）下面，連線畫面銷毀時不會跟著失效
+    function createPage(url, props) {
+        var component = Qt.createComponent(url)
+        if (component.status !== Component.Ready) {
+            console.error("[VIPLE-UI-DESKTOP] cannot load " + url + ": " + component.errorString())
+        }
+        return component.createObject(stackView, props)
+    }
+
+    function showToast(parentItem, text) {
+        var toast = Qt.createQmlObject('import QtQuick.Controls 2.2; ToolTip {}', parentItem, '')
+        toast.timeout = 6000
+        toast.text = text
+        // 主機名稱來自網路，不當成 HTML（同 StreamSegue 的 toast）
+        if (toast.contentItem) {
+            toast.contentItem.textFormat = Text.PlainText
+        }
+        toast.visible = true
     }
 
     function startDesktopMode(uuid, st, via) {
@@ -108,6 +130,8 @@ CenteredGridView {
                                                "computerIndex": st.managerIndex,
                                                "hostUuid": uuid,
                                                "hostName": st.name,
+                                               "pageFactory": createPage,
+                                               "showToast": showToast,
                                                "showError": function(text) {
                                                    errorDialog.text = text
                                                    errorDialog.helpText = ""
