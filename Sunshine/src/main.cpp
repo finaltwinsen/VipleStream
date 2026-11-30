@@ -128,6 +128,8 @@ LRESULT CALLBACK SessionMonitorWindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, L
       {
         // Terminate ourselves with a blocking exit call
         std::cout << "Received WM_ENDSESSION"sv << std::endl;
+        // LD-005：登出／關機。系統可能在收尾走完之前就收掉行程，標記會留下；先記下是這條路徑
+        logdrop::note_stopping("endsession");
         lifetime::exit_sunshine(0, false);
         return 0;
       }
@@ -139,6 +141,7 @@ LRESULT CALLBACK SessionMonitorWindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, L
 BOOL WINAPI ConsoleCtrlHandler(DWORD type) {
   if (type == CTRL_CLOSE_EVENT) {
     BOOST_LOG(info) << "Console closed handler called";
+    logdrop::note_stopping("console-close");
     lifetime::exit_sunshine(0, false);
   }
   return FALSE;
@@ -435,9 +438,12 @@ int main(int argc, char *argv[]) {
   auto shutdown_event = mail::man->event<bool>(mail::shutdown);
   on_signal(SIGINT, [&force_shutdown, &display_device_deinit_guard, shutdown_event]() {
     BOOST_LOG(info) << "Interrupt handler called"sv;
+    // LD-005：標記改成 stopping。收尾沒走完（卡住被強制結束、被服務砍掉）時，下次啟動看得出來
+    logdrop::note_stopping("sigint");
 
     auto task = []() {
       BOOST_LOG(fatal) << "10 seconds passed, yet VipleStream-Server's still running: Forcing shutdown"sv;
+      logdrop::note_stopping("forced");
       logging::log_flush();
       lifetime::debug_trap();
     };
@@ -453,9 +459,12 @@ int main(int argc, char *argv[]) {
 
   on_signal(SIGTERM, [&force_shutdown, &display_device_deinit_guard, shutdown_event]() {
     BOOST_LOG(info) << "Terminate handler called"sv;
+    // LD-005：標記改成 stopping。收尾沒走完（卡住被強制結束、被服務砍掉）時，下次啟動看得出來
+    logdrop::note_stopping("sigterm");
 
     auto task = []() {
       BOOST_LOG(fatal) << "10 seconds passed, yet VipleStream-Server's still running: Forcing shutdown"sv;
+      logdrop::note_stopping("forced");
       logging::log_flush();
       lifetime::debug_trap();
     };
@@ -502,6 +511,8 @@ int main(int argc, char *argv[]) {
 
   if (http::init()) {
     BOOST_LOG(fatal) << "HTTP interface failed to initialize"sv;
+    // LD-005：這條路徑不清標記（下次會當成沒正常結束、送這一輪的 log），記下原因
+    logdrop::note_stopping("http-init-failed");
 
 #ifdef _WIN32
     BOOST_LOG(fatal) << "To relaunch VipleStream-Server successfully, use the shortcut in the Start Menu. Do not run the server executable manually."sv;

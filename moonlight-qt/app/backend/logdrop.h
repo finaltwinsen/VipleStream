@@ -4,6 +4,7 @@
 #include <QMutex>
 #include <QObject>
 #include <QString>
+#include <QStringList>
 
 #include <atomic>
 
@@ -84,4 +85,6 @@ private:
     bool m_RetryArmed = false;
     QMutex m_ThreadMu;
     QList<QThread*> m_Threads;
+    // LD-005：這次啟動清掉的過期標記所記的 log 檔名（m_Mu 保護）。crash 上傳只在這幾份裡挑。
+    QStringList m_StaleLogs;
 };

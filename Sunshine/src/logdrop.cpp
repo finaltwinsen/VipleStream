@@ -3,6 +3,7 @@
  * @brief §LOGDROP：遮罩與上傳。遮罩用單向掃描，不用巢狀量詞的 regex（log 可能數 MB）。
  */
 #include <cctype>
+#include <cwctype>
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -34,6 +35,7 @@
 #include "crypto.h"
 #include "logdrop.h"
 #include "logdrop_policy.h"
+#include "logdrop_prevlog.h"
 #include "logging.h"
 #include "nvhttp.h"
 #include "platform/common.h"
@@ -88,6 +90,12 @@ namespace logdrop {
 #endif
 
     std::mutex g_upload_mutex;
+
+    // LD-005：這次啟動時讀到的標記（上一個行程留下的）與這次寫的標記
+    std::mutex g_marker_mu;
+    logdrop_prevlog::marker_t g_prev_marker;
+    logdrop_prevlog::marker_t g_own_marker;
+    bool g_own_marker_written = false;
 
     bool is_digit(char c) {
       return c >= '0' && c <= '9';
@@ -1107,7 +1115,7 @@ namespace logdrop {
           dropped = true;
           continue;
         }
-        if (in_header && (starts(row, "# summary:") || starts(row, "# exit:") || starts(row, "# retry:"))) {
+        if (in_header && (starts(row, "# summary:") || starts(row, "# exit:") || starts(row, "# content-version:") || starts(row, "# retry:"))) {
           kept.push_back(row);
           header_end = static_cast<int>(kept.size());
           continue;
@@ -1143,8 +1151,31 @@ namespace logdrop {
 
     // §LOGDROP-1127：`# summary:` 與 `# exit:` 加在 payload 最前面，再跟本文一起遮。
     // 兩行都只由數字、固定代碼與檔名組成，不會帶進 log 裡的自由文字。
+    // LD-005：啟動版本行的開頭（main.cpp 與輪替新檔的第一行都是這個格式）
+    std::string start_tag() {
+      return std::string {PROJECT_NAME} + " version: ";
+    }
+
+    // 版號只留數字與點，避免自訂版本字串把檔頭弄亂
+    std::string clean_version(std::string_view v) {
+      std::string out;
+      for (const char c : v) {
+        if ((c >= '0' && c <= '9') || c == '.') {
+          out.push_back(c);
+        } else {
+          break;
+        }
+        if (out.size() >= 32) {
+          break;
+        }
+      }
+      return out;
+    }
+
+    // content_version 空的時候從本文自己找（最後一個啟動版本行，再不然檔頭第一個）。exit_extra 接在 `# exit:` 後面。
     std::string decorate_payload(std::string text, const std::vector<std::string> &secrets,
-                                 std::string_view trigger, std::string_view head) {
+                                 std::string_view trigger, std::string_view head,
+                                 std::string_view content_version = {}, std::string_view exit_extra = {}) {
       summary_t summary;
       scan_summary_head(head, summary);
       scan_summary_body(text, summary);
@@ -1160,10 +1191,27 @@ namespace logdrop {
         // 收件端仍收到 trigger=crash，這裡把實際判讀寫清楚。收尾執行緒沒 join 完是停服務的常見樣態，
         // 另外標出來，避免又像 GGNXV8 那樣被當成真當機。
         prefix += "# exit: unclean-exit";
+        if (!exit_extra.empty()) {
+          prefix.push_back(' ');
+          prefix += exit_extra;
+        }
         if (text.find("session_monitor_join_thread_future reached timeout") != std::string::npos) {
           prefix += " detail=join-timeout";
         }
         prefix.push_back('\n');
+      }
+      // LD-005（2026-11-30）：檔頭的 app_version 是「現在」的版本；上一輪的 log 可能是更舊的版本。
+      // 另外標出這份內容是哪一版寫的，收件端的分析優先採用這一欄。
+      {
+        const auto tag = start_tag();
+        const auto version = clean_version(content_version.empty() ?
+                                             logdrop_prevlog::run_version(logdrop_prevlog::last_run(text, tag), head, tag) :
+                                             std::string {content_version});
+        if (!version.empty()) {
+          prefix += "# content-version: ";
+          prefix += version;
+          prefix.push_back('\n');
+        }
       }
       if (!prefix.empty()) {
         prefix += text;
@@ -1181,22 +1229,109 @@ namespace logdrop {
       return text.substr(pos + kRunSeparator.size());
     }
 
-    std::string build_payload(const std::string &log_path, const std::vector<std::string> &secrets, bool prefer_previous, std::string_view trigger) {
+    // LD-005：異常結束要送的那一輪。text／head 是檔案內容，run 指向 text 裡要上傳的那一段。
+    struct prev_selection {
+      std::string text0;
+      std::string head0;
+      std::string text1;
+      std::string head1;
+      logdrop_prevlog::choice_t choice;
+      std::string hash;  ///< 要上傳那一段的雜湊（去重用）
+    };
+
+    std::int64_t mtime_ticks(const std::string &path) {
+      std::error_code ec;
+      const auto t = std::filesystem::last_write_time(std::filesystem::path {path}, ec);
+      if (ec) {
+        return 0;
+      }
+      return static_cast<std::int64_t>(t.time_since_epoch().count());
+    }
+
+    // 輪替規則見 logdrop_prevlog.h：上一輪在 `.0`（很短的一輪）或 `.1`，看哪個比較新；再用內容與標記核對。
+    prev_selection select_previous(const std::string &log_path) {
+      prev_selection sel;
+      if (log_path.empty()) {
+        sel.choice.reason = "missing";
+        return sel;
+      }
+      const std::string p0 = log_path + ".0";
+      const std::string p1 = log_path + ".1";
+      sel.text0 = read_tail(p0, kCurrentTailBytes).text;
+      sel.text1 = read_tail(p1, kCurrentTailBytes).text;
+      if (!sel.text0.empty()) {
+        sel.head0 = read_head(p0, kSummaryHeadBytes);
+      }
+      if (!sel.text1.empty()) {
+        sel.head1 = read_head(p1, kSummaryHeadBytes);
+      }
+      logdrop_prevlog::candidate_t c0;
+      c0.present = !sel.text0.empty();
+      c0.mtime = c0.present ? mtime_ticks(p0) : 0;
+      c0.text = sel.text0;
+      c0.head = sel.head0;
+      logdrop_prevlog::candidate_t c1;
+      c1.present = !sel.text1.empty();
+      c1.mtime = c1.present ? mtime_ticks(p1) : 0;
+      c1.text = sel.text1;
+      c1.head = sel.head1;
+      const auto current_head = read_head(log_path, 4096);
+      logdrop_prevlog::marker_t marker;
+      {
+        std::lock_guard lock {g_marker_mu};
+        marker = g_prev_marker;
+      }
+      sel.choice = logdrop_prevlog::choose_previous(c0, c1, logdrop_prevlog::first_stamp(current_head), marker, start_tag());
+      if (sel.choice.ok) {
+        sel.hash = logdrop_prevlog::hex64(logdrop_prevlog::fnv1a64(sel.choice.run));
+      }
+      return sel;
+    }
+
+    // `# exit:` 後面的判讀：標記記到的階段、途徑，以及上傳的是哪個檔
+    std::string exit_detail(const prev_selection &sel) {
+      logdrop_prevlog::marker_t marker;
+      {
+        std::lock_guard lock {g_marker_mu};
+        marker = g_prev_marker;
+      }
+      std::string out = "phase=" + (marker.phase.empty() ? std::string {"unknown"} : marker.phase);
+      if (!marker.how.empty()) {
+        out += " how=" + marker.how;
+      }
+      out += " log=";
+      out += logdrop_prevlog::source_name(sel.choice.source);
+      return out;
+    }
+
+    // crash_hash：prefer_previous 時填入要上傳那一段的雜湊；選不到上一輪時回空字串（呼叫端不要送）
+    std::string build_payload(const std::string &log_path, const std::vector<std::string> &secrets, bool prefer_previous, std::string_view trigger,
+                              std::string *crash_hash = nullptr) {
       // 空路徑再接 ".1" 會去開工作目錄裡名為 .1 的檔，那不是上一輪 log。
       if (log_path.empty()) {
         return {};
       }
-      auto current = read_tail(log_path, kCurrentTailBytes);
       if (prefer_previous) {
-        // 上次沒正常結束時，這次啟動已經把上一輪轉成 .1。問題在那一份，不要只送這次開頭的幾行。
-        // §LOGDROP-HDR（2026-11-26）：crash 維持送上一輪整份。當掉的內容在被輪替走的那份，不切成這次行程。
-        auto prev = read_tail(log_path + ".1", kCurrentTailBytes);
-        if (!prev.text.empty()) {
-          return with_streams_line(decorate_payload(std::move(prev.text), secrets, trigger, read_head(log_path + ".1", kSummaryHeadBytes)));
+        // LD-005（2026-11-30）：以前只讀 `.1`。上一輪很短時它被接在 `.0` 後面，`.1` 是更早、通常是正常結束的那一輪
+        // （實例 9K535F：標 2.0.318，內容是 11-26 的 2.0.285）。改成依輪替規則選，核對不過就不送。
+        // 只送那一輪（`.0` 的最後一個行程段）：前面幾段是更早的短輪，之前的啟動已經判斷過。
+        auto sel = select_previous(log_path);
+        if (!sel.choice.ok) {
+          BOOST_LOG(info) << "[VIPLE-LOGDROP] previous log unusable reason=" << sel.choice.reason
+                          << " log=" << logdrop_prevlog::source_name(sel.choice.source);
+          return {};
         }
-        BOOST_LOG(info) << "[VIPLE-LOGDROP] previous log unavailable, using current";
-        return with_streams_line(decorate_payload(std::move(current.text), secrets, trigger, read_head(log_path, kSummaryHeadBytes)));
+        if (crash_hash != nullptr) {
+          *crash_hash = sel.hash;
+        }
+        const auto &head = sel.choice.source == logdrop_prevlog::source_e::old0 ? sel.head0 : sel.head1;
+        // 檔頭只在這一段就是整個檔時才拿來找摘要（`.0` 前面的短輪不屬於這一輪）
+        const bool whole = sel.choice.run.size() == (sel.choice.source == logdrop_prevlog::source_e::old0 ? sel.text0.size() : sel.text1.size());
+        return with_streams_line(decorate_payload(std::string {sel.choice.run}, secrets, trigger,
+                                                  whole ? std::string_view {head} : std::string_view {},
+                                                  sel.choice.version, exit_detail(sel)));
       }
+      auto current = read_tail(log_path, kCurrentTailBytes);
       if (trigger == "session-end") {
         // §LOGDROP-HDR（2026-11-26）：串流結束只送這次行程。不再把 .1 接在前面，否則每一場都把已送過的上一輪再送一次。
         // §LOGDROP-1127：只讀最後 512 KB；上面的推理仍成立（分隔行不在尾端時，整段尾端本來就屬於這次行程）。
@@ -2256,6 +2391,58 @@ namespace logdrop {
       return post_dumped(dumped, rec.trigger);
     }
 
+    // LD-005：已經送過（或進了 spool）的異常結束內容的雜湊，跟其他 logdrop 狀態放同一個目錄。每行一個，只留最近 8 個。
+    std::mutex g_crash_sent_mu;
+
+    std::filesystem::path crash_sent_path() {
+      return config_dir() / "logdrop_crash_sent";
+    }
+
+    std::string read_small_file(const std::filesystem::path &path, std::size_t max_bytes) {
+      std::ifstream in {path, std::ios::binary};
+      if (!in) {
+        return {};
+      }
+      std::string text(max_bytes, '\0');
+      in.read(text.data(), static_cast<std::streamsize>(text.size()));
+      const auto got = in.gcount();
+      text.resize(static_cast<std::size_t>(got > 0 ? got : 0));
+      return text;
+    }
+
+    bool crash_hash_seen(const std::string &hash) {
+      std::lock_guard lock {g_crash_sent_mu};
+      return logdrop_prevlog::hash_seen(read_small_file(crash_sent_path(), 4096), hash);
+    }
+
+    void remember_crash_hash(const std::string &hash) {
+      std::lock_guard lock {g_crash_sent_mu};
+      const auto path = crash_sent_path();
+      const auto body = logdrop_prevlog::remember_hash(read_small_file(path, 4096), hash);
+      std::error_code ec;
+      if (!path.parent_path().empty()) {
+        std::filesystem::create_directories(path.parent_path(), ec);
+      }
+      const auto tmp = path.parent_path() / "logdrop_crash_sent.tmp";
+      if (!write_all(tmp, body)) {
+        std::filesystem::remove(tmp, ec);
+        BOOST_LOG(warning) << "[VIPLE-LOGDROP] could not store sent crash hash";
+        return;
+      }
+      std::filesystem::rename(tmp, path, ec);
+      if (ec) {
+        // Windows 的 rename 不會蓋掉舊檔
+        ec.clear();
+        std::filesystem::remove(path, ec);
+        ec.clear();
+        std::filesystem::rename(tmp, path, ec);
+        if (ec) {
+          std::filesystem::remove(tmp, ec);
+          BOOST_LOG(warning) << "[VIPLE-LOGDROP] could not store sent crash hash";
+        }
+      }
+    }
+
     spool_record make_record(const std::string &note, const std::string &trigger, bool prefer_previous) {
       const auto secrets = collect_secrets();
       spool_record rec;
@@ -2271,7 +2458,12 @@ namespace logdrop {
       // 先裁再遮：說明很長時不必掃整段。遮完短名稱會變長，所以再裁一次，才不會超過協定的 2000。
       rec.note = clip_utf16_units(redact(clip_utf16_units(note, kNoteChars), secrets), kNoteChars);
       // payload 在寫進 spool 之前就遮完。server 的協定是 encoding=text，spool 存的就是這份遮過的本文，不再讀 log。
-      rec.payload = build_payload(config::sunshine.log_file, secrets, prefer_previous, trigger);
+      std::string crash_hash;
+      rec.payload = build_payload(config::sunshine.log_file, secrets, prefer_previous, trigger, &crash_hash);
+      if (prefer_previous && !rec.payload.empty() && !crash_hash.empty()) {
+        // LD-005：決定送（或進 spool）就記下來。同一份內容下次啟動不再送。
+        remember_crash_hash(crash_hash);
+      }
       return rec;
     }
 
@@ -2316,8 +2508,8 @@ namespace logdrop {
       return result;
     }
 
-    void spool_only(const std::string &note, const std::string &trigger, bool prefer_previous, const char *reason) {
-      auto rec = make_record(note, trigger, prefer_previous);
+    void spool_only(spool_record rec, const char *reason) {
+      const std::string trigger = rec.trigger;
       rec.attempts = 0;
       rec.next_ms = wall_now_ms();
       auto stored = write_record(rec, false);
@@ -2682,14 +2874,20 @@ namespace logdrop {
             BOOST_LOG(info) << "[VIPLE-LOGDROP] auto upload skipped: disabled trigger=" << trigger;
             return;
           }
+          auto rec = make_record("", trigger, prefer_previous);
+          if (prefer_previous && rec.payload.empty()) {
+            // LD-005：找不到可以確認是上一輪的 log（原因已在 build_payload 記下）。不送空白或錯的那份。
+            BOOST_LOG(info) << "[VIPLE-LOGDROP] auto upload skipped: no previous log trigger=" << trigger;
+            return;
+          }
           if (defer) {
             // 只進佇列。不要在這條路徑 POST，也不要立刻補送，否則當機迴圈的保險沒有用。
-            spool_only("", trigger, prefer_previous, "crash_burst");
+            spool_only(std::move(rec), "crash_burst");
             return;
           }
           // 自動上傳要等鎖，不能走手動的 try_lock；否則撞上補送會被當成 busy 而沒有即時送出。
           // deliver 成功時已經 remember_success。
-          deliver(make_record("", trigger, prefer_previous), false);
+          deliver(std::move(rec), false);
         } catch (const std::exception &e) {
           BOOST_LOG(warning) << "[VIPLE-LOGDROP] auto upload failed: " << clip_log_text(e.what());
         } catch (...) {
@@ -2738,17 +2936,142 @@ namespace logdrop {
     return true;
   }
 
+  namespace {
+    // 跟 log 時間戳同一種格式（本地時間，到秒）
+    std::string local_stamp_now() {
+      const auto t = std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
+      std::tm lt {};
+#ifdef _WIN32
+      localtime_s(&lt, &t);
+#else
+      localtime_r(&t, &lt);
+#endif
+      char buf[32] = {};
+      std::strftime(buf, sizeof(buf), "%Y-%m-%d %H:%M:%S", &lt);
+      return buf;
+    }
+
+    // 那個 pid 還活著、而且是同一支程式（pid 重用時不要把別的程式當成上一個 server）。判斷不了就回 false。
+    bool same_program_alive(std::int64_t pid) {
+      if (pid <= 0 || pid == own_pid() || !pid_alive(pid)) {
+        return false;
+      }
+#ifdef _WIN32
+      auto image_name = [](HANDLE process) -> std::wstring {
+        wchar_t buf[MAX_PATH * 2] = {};
+        DWORD size = static_cast<DWORD>(sizeof(buf) / sizeof(buf[0]));
+        if (!QueryFullProcessImageNameW(process, 0, buf, &size)) {
+          return {};
+        }
+        std::wstring path {buf, size};
+        const auto slash = path.find_last_of(L"\\/");
+        std::wstring name = slash == std::wstring::npos ? path : path.substr(slash + 1);
+        for (auto &c : name) {
+          c = static_cast<wchar_t>(towlower(c));
+        }
+        return name;
+      };
+      HANDLE other = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, static_cast<DWORD>(pid));
+      if (other == nullptr) {
+        return false;
+      }
+      const auto other_name = image_name(other);
+      CloseHandle(other);
+      const auto own_name = image_name(GetCurrentProcess());
+      return !own_name.empty() && other_name == own_name;
+#elif defined(__linux__)
+      std::error_code ea;
+      std::error_code eb;
+      auto strip = [](std::string s) {
+        constexpr std::string_view deleted = " (deleted)";
+        if (s.size() > deleted.size() && s.compare(s.size() - deleted.size(), deleted.size(), deleted) == 0) {
+          s.resize(s.size() - deleted.size());
+        }
+        return s;
+      };
+      const auto other = std::filesystem::read_symlink("/proc/" + std::to_string(pid) + "/exe", ea);
+      const auto self = std::filesystem::read_symlink("/proc/self/exe", eb);
+      return !ea && !eb && strip(other.string()) == strip(self.string());
+#else
+      return false;
+#endif
+    }
+
+    void write_own_marker_locked() {
+      const auto path = config_dir() / "logdrop_running";
+      std::ofstream out {path, std::ios::binary | std::ios::trunc};
+      if (out) {
+        out << logdrop_prevlog::format_marker(g_own_marker);
+        out.flush();
+      }
+      if (!out) {
+        BOOST_LOG(warning) << "[VIPLE-LOGDROP] could not write running marker";
+        return;
+      }
+      g_own_marker_written = true;
+    }
+  }  // namespace
+
   void mark_process_start() {
     const auto path = config_dir() / "logdrop_running";
     std::error_code ec;
-    const bool existed = std::filesystem::exists(path, ec);
-    g_unclean.store(existed && !ec);
+    const bool existed = std::filesystem::exists(path, ec) && !ec;
+    bool unclean = existed;
+    if (existed) {
+      // LD-005：舊版的標記是空檔；新版記了 pid、版本、啟動時間與階段。印出來，下次才判斷得出是哪一種結束。
+      const auto prev = logdrop_prevlog::parse_marker(read_small_file(path, 1024));
+      std::error_code et;
+      const auto marker_time = std::filesystem::last_write_time(path, et);
+      const auto age_s = et ? -1 : std::chrono::duration_cast<std::chrono::seconds>(std::filesystem::file_time_type::clock::now() - marker_time).count();
+      const bool alive = same_program_alive(prev.pid);
+      BOOST_LOG(info) << "[VIPLE-LOGDROP] running marker found: "
+                      << (prev.legacy() ? "format=legacy" : "format=v2")
+                      << " pid=" << prev.pid
+                      << " version=" << (prev.version.empty() ? "-" : prev.version)
+                      << " start=" << (prev.start.empty() ? "-" : prev.start)
+                      << " phase=" << (prev.phase.empty() ? "-" : prev.phase)
+                      << " how=" << (prev.how.empty() ? "-" : prev.how)
+                      << " age_s=" << age_s
+                      << " prev_alive=" << (alive ? 1 : 0);
+      if (alive) {
+        // 上一個行程還在跑（又手動啟動了一次，或服務重疊啟動）：它沒有結束，談不上「沒正常結束」
+        BOOST_LOG(info) << "[VIPLE-LOGDROP] previous process still running; not treated as unclean exit";
+        unclean = false;
+      }
+      std::lock_guard lock {g_marker_mu};
+      g_prev_marker = prev;
+    }
+    g_unclean.store(unclean);
     if (!path.parent_path().empty()) {
       std::filesystem::create_directories(path.parent_path(), ec);
     }
-    std::ofstream out {path, std::ios::binary | std::ios::trunc};
-    if (!out) {
-      BOOST_LOG(warning) << "[VIPLE-LOGDROP] could not write running marker";
+    std::lock_guard lock {g_marker_mu};
+    g_own_marker = {};
+    g_own_marker.pid = own_pid();
+    g_own_marker.version = clean_version(PROJECT_VERSION);
+    g_own_marker.start = local_stamp_now();
+    g_own_marker.phase = "startup";
+    write_own_marker_locked();
+  }
+
+  void note_stopping(std::string_view how) {
+    try {
+      // 從訊號處理常式呼叫（POSIX 上可能剛好插在持有這把鎖的執行緒裡）：拿不到就不記，不能卡住關閉
+      std::unique_lock lock {g_marker_mu, std::try_to_lock};
+      if (!lock.owns_lock()) {
+        return;
+      }
+      // 標記已經清掉（正常結束），或根本沒寫成功：不要再把它寫回來
+      if (!g_own_marker_written || g_shutdown.load()) {
+        return;
+      }
+      const bool first = g_own_marker.phase != "stopping";
+      g_own_marker.phase = "stopping";
+      g_own_marker.how = logdrop_prevlog::append_how(g_own_marker.how, how);
+      write_own_marker_locked();
+      BOOST_LOG(info) << "[VIPLE-LOGDROP] marker phase=stopping how=" << g_own_marker.how << (first ? "" : " (again)");
+    } catch (...) {
+      // 收尾途中，這裡失敗不能擋住關閉
     }
   }
 
@@ -2763,6 +3086,14 @@ namespace logdrop {
         reclaim_locked(true);
       }
       start_retry_scheduler();
+    }
+    {
+      // LD-005：啟動完成。之後才留下的標記＝執行中被砍（或當掉）
+      std::lock_guard lock {g_marker_mu};
+      if (g_own_marker_written && g_own_marker.phase == "startup") {
+        g_own_marker.phase = "running";
+        write_own_marker_locked();
+      }
     }
     if (!g_unclean.load()) {
       return;
@@ -2779,6 +3110,22 @@ namespace logdrop {
           if (!wait_or_shutdown(kCrashDelaySec)) {
             return;
           }
+          // LD-005：先確認找得到「真的上一輪」、而且這份內容還沒送過，才扣當機額度、排上傳。
+          const auto sel = select_previous(config::sunshine.log_file);
+          if (!sel.choice.ok) {
+            BOOST_LOG(info) << "[VIPLE-LOGDROP] crash upload skipped: reason=" << sel.choice.reason
+                            << " log=" << logdrop_prevlog::source_name(sel.choice.source)
+                            << " content_version=" << (sel.choice.version.empty() ? "-" : sel.choice.version);
+            return;
+          }
+          if (crash_hash_seen(sel.hash)) {
+            BOOST_LOG(info) << "[VIPLE-LOGDROP] crash upload skipped: reason=duplicate hash=" << sel.hash
+                            << " log=" << logdrop_prevlog::source_name(sel.choice.source);
+            return;
+          }
+          BOOST_LOG(info) << "[VIPLE-LOGDROP] crash upload uses log=" << logdrop_prevlog::source_name(sel.choice.source)
+                          << " content_version=" << (sel.choice.version.empty() ? "-" : sel.choice.version)
+                          << " hash=" << sel.hash;
           auto_upload_async("crash");
         } catch (const std::exception &e) {
           BOOST_LOG(warning) << "[VIPLE-LOGDROP] auto upload failed: " << clip_log_text(e.what());
@@ -2794,11 +3141,16 @@ namespace logdrop {
   void mark_clean_exit() {
     // 先讓還在等的自動上傳停下來，再拿掉標記。順序反了的話，關機途中的串流結束仍會送出。
     g_shutdown.store(true);
+    std::lock_guard lock {g_marker_mu};
+    g_own_marker_written = false;
     std::error_code ec;
     std::filesystem::remove(config_dir() / "logdrop_running", ec);
     if (ec) {
       BOOST_LOG(warning) << "[VIPLE-LOGDROP] could not remove running marker";
+      return;
     }
+    // LD-005：下次啟動選上一輪時，靠這一行判斷那一輪有沒有走到正常結束（字串在 logdrop_prevlog::kCleanExitLine）
+    BOOST_LOG(info) << logdrop_prevlog::kCleanExitLine;
   }
 
 }  // namespace logdrop

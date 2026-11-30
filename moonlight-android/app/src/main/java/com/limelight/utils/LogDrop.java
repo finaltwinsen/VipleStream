@@ -74,6 +74,11 @@ public final class LogDrop {
     private static final String CRASH_FILE = "logdrop_crash";
     private static final int CRASH_BYTES = 8 * 1024;
     private static final String PREF_CRASH_BURST = "logdrop_crash_burst";
+    // LD-005：上一次送出（或排入）的當機標記內容雜湊
+    private static final String PREF_CRASH_LAST_HASH = "logdrop_crash_last_hash";
+    private static final String MARKER_VERSION_KEY = "content-version=";
+    private static final String MARKER_TIME_KEY = "crashed-at=";
+    private static final String CONTENT_VERSION_HEADER = "# content-version: ";
     private static final String SPOOL_DIR = "logdrop_spool";
     private static final Object SPOOL_LOCK = new Object();
     private static final Object SCHEDULER_LOCK = new Object();
@@ -223,7 +228,59 @@ public final class LogDrop {
         if (unreadable) {
             return "crash marker unreadable";
         }
-        return new String(buf, 0, n, StandardCharsets.UTF_8);
+        String text = new String(buf, 0, n, StandardCharsets.UTF_8);
+        // LD-005（2026-11-30）：標記檔刪不掉時，每次啟動都會再送同一份。標記裡有當機時間，雜湊相同＝同一次當機。
+        String hash = sha1Hex(text);
+        SharedPreferences preferences = prefs(ctx);
+        if (hash.length() > 0 && hash.equals(preferences.getString(PREF_CRASH_LAST_HASH, ""))) {
+            Log.i(TAG, LOG + "auto trigger=crash skipped duplicate");
+            return null;
+        }
+        if (hash.length() > 0) {
+            preferences.edit().putString(PREF_CRASH_LAST_HASH, hash).apply();
+        }
+        // 標記開頭的兩行（寫入時的版本、當機時間）不進報告本文；版本改成 `# content-version:`，deliverBuilt 再搬進檔頭。
+        String version = "";
+        while (text.startsWith(MARKER_VERSION_KEY) || text.startsWith(MARKER_TIME_KEY)) {
+            int nl = text.indexOf('\n');
+            String row = nl < 0 ? text : text.substring(0, nl);
+            if (row.startsWith(MARKER_VERSION_KEY)) {
+                version = cleanVersion(row.substring(MARKER_VERSION_KEY.length()));
+            }
+            text = nl < 0 ? "" : text.substring(nl + 1);
+        }
+        if (version.length() > 0) {
+            text = CONTENT_VERSION_HEADER + version + "\n" + text;
+        }
+        return text;
+    }
+
+    // 版號只留數字與點
+    private static String cleanVersion(String value) {
+        StringBuilder out = new StringBuilder(16);
+        for (int i = 0; i < value.length() && out.length() < 32; i++) {
+            char c = value.charAt(i);
+            if ((c >= '0' && c <= '9') || c == '.') {
+                out.append(c);
+            } else {
+                break;
+            }
+        }
+        return out.toString();
+    }
+
+    private static String sha1Hex(String text) {
+        try {
+            java.security.MessageDigest digest = java.security.MessageDigest.getInstance("SHA-1");
+            byte[] raw = digest.digest(text.getBytes(StandardCharsets.UTF_8));
+            StringBuilder out = new StringBuilder(raw.length * 2);
+            for (byte b : raw) {
+                out.append(String.format(Locale.US, "%02x", b & 0xff));
+            }
+            return out.toString();
+        } catch (java.security.NoSuchAlgorithmException error) {
+            return "";
+        }
     }
 
     public static String installId(Context ctx) {
@@ -314,7 +371,11 @@ public final class LogDrop {
             return;
         }
         try {
-            byte[] raw = crashText(error).getBytes(StandardCharsets.UTF_8);
+            // LD-005：記下寫標記時的版本與時間。下次啟動可能已經更新成新版，上傳欄位的 app_version 是新版；
+            // 時間讓兩次堆疊相同的當機雜湊不同，去重只擋「同一個標記被送兩次」。
+            String head = MARKER_VERSION_KEY + BuildConfig.VERSION_NAME + "\n"
+                    + MARKER_TIME_KEY + System.currentTimeMillis() + "\n";
+            byte[] raw = (head + crashText(error)).getBytes(StandardCharsets.UTF_8);
             int n = raw.length;
             if (n > CRASH_BYTES) {
                 n = CRASH_BYTES;
@@ -650,7 +711,8 @@ public final class LogDrop {
                 dropped = true;
                 continue;
             }
-            if (inHeader && (row.startsWith("# summary:") || row.startsWith("# exit:") || row.startsWith("# retry:"))) {
+            if (inHeader && (row.startsWith("# summary:") || row.startsWith("# exit:")
+                    || row.startsWith("# content-version:") || row.startsWith("# retry:"))) {
                 kept.add(row);
                 headerEnd = kept.size();
                 continue;
@@ -1090,8 +1152,15 @@ public final class LogDrop {
             // §LOGDROP-1127：串流結束只留最後 512 KB；logcat 量最大，報告本文很小。
             final boolean sessionEnd = "session-end".equals(trigger);
             final String logcat = readOwnLogcat(sessionEnd ? SESSION_END_LOGCAT_LIMIT : LOGCAT_LIMIT);
+            // LD-005：當機標記帶來的 `# content-version:`（當機那個行程的版本）搬到檔頭，不當成報告第一行（那是摘要用的）。
+            String contentVersionLine = "";
+            if ("crash".equals(trigger) && report != null && report.startsWith(CONTENT_VERSION_HEADER)) {
+                int nl = report.indexOf('\n');
+                contentVersionLine = (nl < 0 ? report : report.substring(0, nl)) + "\n";
+                report = nl < 0 ? "" : report.substring(nl + 1);
+            }
             String body = combine(report, logcat);
-            final String prefix = payloadHeader(report, logcat, trigger);
+            final String prefix = payloadHeader(report, logcat, trigger) + contentVersionLine;
             if (prefix.length() > 0) {
                 body = prefix + body;
             }

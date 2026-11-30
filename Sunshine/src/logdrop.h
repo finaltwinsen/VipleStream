@@ -50,9 +50,14 @@ namespace logdrop {
   // 只改 log_upload 這一鍵並立刻生效。模式不對或寫不進去回 false。
   bool persist_mode(std::string_view mode);
 
-  // 下面三個只給 server 行程：CLI 提前返回的路徑不能寫標記，否則一次查詢會被看成服務當掉。
+  // 下面幾個只給 server 行程：CLI 提前返回的路徑不能寫標記，否則一次查詢會被看成服務當掉。
+  // LD-005（2026-11-30）：標記檔寫 pid、版本、啟動時間與階段（startup／running／stopping），下次啟動看到標記時
+  // 印進 log，才分得出是啟動途中被砍、執行中被砍，還是已經開始收尾卻沒走完。
   void mark_process_start();
   void startup_complete();
+  // 開始收尾（訊號處理常式、WM_ENDSESSION、主控台關閉、強制結束）。how 只用小寫英數與連字號，例："sigint"。
+  // 第一次呼叫把階段改成 stopping，之後的呼叫只把途徑接在後面。
+  void note_stopping(std::string_view how);
   void mark_clean_exit();
 
 }  // namespace logdrop

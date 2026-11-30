@@ -7,6 +7,7 @@
 #include "version_string.h"
 
 #include <QCoreApplication>
+#include <QCryptographicHash>
 #include <QDateTime>
 #include <QDir>
 #include <QElapsedTimer>
@@ -377,17 +378,43 @@ UploadResult postBody(const QByteArray& body)
     return interpret(hasStatus, status, QString::fromUtf8(raw));
 }
 
-QString previousLogPath()
+// LD-005：標記檔裡記的 log 檔名只接受 VipleStream-<數字>.log，不帶路徑
+bool plainLogName(const QString& name)
+{
+    if (!name.startsWith(QStringLiteral("VipleStream-")) || !name.endsWith(QStringLiteral(".log")) || name.size() > 64) {
+        return false;
+    }
+    for (const QChar c : name) {
+        if (c == QLatin1Char('/') || c == QLatin1Char('\\') || c == QLatin1Char(':')) {
+            return false;
+        }
+    }
+    return true;
+}
+
+QString previousLogPath(const QStringList& preferred)
 {
     // §LOGDROP：QDir::Time 哪個新哪個舊跟版本有關。crash 要修改時間最新、且不是這次行程的那份。
+    // LD-005（2026-11-30）：VR 介面和串流子行程會同時活著，「最新的另一份」可能是還在跑的那個行程的 log。
+    // 留下標記的行程有記自己的 log 檔名時，只在那幾份裡挑。
     const QString current = QFileInfo(vipleCurrentLogFilePath()).absoluteFilePath();
     const QFileInfoList files = QDir(Path::getLogDir()).entryInfoList(
             QStringList(QStringLiteral("VipleStream-*.log")),
             QDir::Files | QDir::NoSymLinks);
+    bool anyPreferred = false;
+    for (const QFileInfo& info : files) {
+        if (preferred.contains(info.fileName()) && info.absoluteFilePath() != current) {
+            anyPreferred = true;
+            break;
+        }
+    }
     QString bestPath;
     QDateTime bestTime;
     for (const QFileInfo& info : files) {
         if (!current.isEmpty() && info.absoluteFilePath() == current) {
+            continue;
+        }
+        if (anyPreferred && !preferred.contains(info.fileName())) {
             continue;
         }
         const QDateTime modified = info.lastModified();
@@ -447,6 +474,36 @@ QString readHead(const QString& path, qint64 maxBytes)
         text.truncate(newline + 1);
     }
     return text;
+}
+
+// LD-005：log 內容的版本（`Current Moonlight version: X`）。檔尾最後一個優先；長 log 的檔尾看不到開頭的版本行，
+// 這時退回檔頭第一個。都找不到回空字串。
+QString versionAfter(const QString& text, int at)
+{
+    int p = at;
+    if (p < text.size() && text.at(p) == QLatin1Char('"')) {
+        ++p;
+    }
+    QString out;
+    while (p < text.size() && out.size() < 32 && (text.at(p).isDigit() || text.at(p) == QLatin1Char('.'))) {
+        out.append(text.at(p));
+        ++p;
+    }
+    return out;
+}
+
+QString logContentVersion(const QString& head, const QString& tail)
+{
+    const QString tag = QStringLiteral("Current Moonlight version: ");
+    int at = tail.lastIndexOf(tag);
+    if (at >= 0) {
+        const QString v = versionAfter(tail, at + tag.size());
+        if (!v.isEmpty()) {
+            return v;
+        }
+    }
+    at = head.indexOf(tag);
+    return at >= 0 ? versionAfter(head, at + tag.size()) : QString();
 }
 
 QString clippedToken(const QString& value, const QString& allowed, int max)
@@ -1359,6 +1416,7 @@ QString withStreamsLine(const QString& text)
         }
         if (inHeader && (row.startsWith(QStringLiteral("# summary:")) ||
                          row.startsWith(QStringLiteral("# exit:")) ||
+                         row.startsWith(QStringLiteral("# content-version:")) ||
                          row.startsWith(QStringLiteral("# retry:")))) {
             kept.append(row);
             headerEnd = kept.size();
@@ -1424,17 +1482,33 @@ public:
 
         // §LOGDROP：先把已入列的行寫進檔，再讀。crash 要的是上一個行程的檔，不是這次的。
         vipleFlushLogFile();
-        const QString path = m_Previous ? previousLogPath() : vipleCurrentLogFilePath();
+        QStringList staleLogs;
+        {
+            QMutexLocker lock(&m_Owner->m_Mu);
+            staleLogs = m_Owner->m_StaleLogs;
+        }
+        const QString path = m_Previous ? previousLogPath(staleLogs) : vipleCurrentLogFilePath();
         // §LOGDROP-1127：串流結束只送最後 512 KB；crash 與手動上傳維持原本的 4 MB。
         const qint64 tailBytes = m_Trigger == QLatin1String("session-end") ? kSessionEndTailBytes : kLogTailBytes;
         const QString text = readTail(path, m_Previous, tailBytes);
+        const bool crash = m_Trigger == QLatin1String("crash");
+        QString crashHash;
+        if (crash && m_Previous) {
+            // LD-005：同一份上一輪 log 不重複送（標記刪不掉時，每次啟動都會再觸發一次）
+            crashHash = QString::fromLatin1(QCryptographicHash::hash(text.toUtf8(), QCryptographicHash::Sha1).toHex());
+            QSettings settings;
+            if (settings.value(QStringLiteral("crashSentHashes")).toStringList().contains(crashHash)) {
+                qInfo().nospace() << "[VIPLE-LOGDROP] auto trigger=crash skipped duplicate";
+                return;
+            }
+        }
         QString prefix;
-        const QString summary = summarizeLog(readHead(path, kSummaryHeadBytes), text,
-                                             m_Trigger == QLatin1String("session-end"));
+        const QString head = readHead(path, kSummaryHeadBytes);
+        const QString summary = summarizeLog(head, text, m_Trigger == QLatin1String("session-end"));
         if (!summary.isEmpty()) {
             prefix += QStringLiteral("# summary: ") + summary + QLatin1Char('\n');
         }
-        if (m_Trigger == QLatin1String("crash")) {
+        if (crash) {
             // §LOGDROP-1127：crash 觸發只代表「上次沒正常結束」。上一輪 log 有 Minidump 行才是例外，
             // 否則寫 unclean-exit，才不會把停服務誤標成當掉。
             const QString dump = crashDumpName(text);
@@ -1442,11 +1516,30 @@ public:
                     ? QStringLiteral("# exit: unclean-exit\n")
                     : QStringLiteral("# exit: exception dump=") + dump + QLatin1Char('\n');
         }
+        {
+            // LD-005：上傳欄位 app_version 是現在的版本；crash 送的是上一個行程的 log，可能是更新前的舊版。
+            // 檔尾很長時看不到開頭的版本行，這裡從檔頭補標內容版本。
+            const QString contentVersion = logContentVersion(head, text);
+            if (!contentVersion.isEmpty()) {
+                prefix += QStringLiteral("# content-version: ") + contentVersion + QLatin1Char('\n');
+            }
+        }
         // §STREAM-ID：編號從遮完的本文抽出。遮罩會跳過 [VIPLE-STREAM-ID] 與 `# streams:` 裡的編號。
         const QString redacted = withStreamsLine(LogRedactor::redact(prefix + text, m_Secrets));
         if (!m_Manual && !m_Owner->autoEnabled()) {
             qInfo().nospace() << "[VIPLE-LOGDROP] auto trigger=" << safeToken(m_Trigger) << " skipped disabled";
             return;
+        }
+        if (!crashHash.isEmpty()) {
+            // 決定送（或進 spool）就記下，只留最近 8 筆
+            QSettings settings;
+            QStringList sent = settings.value(QStringLiteral("crashSentHashes")).toStringList();
+            sent.removeAll(crashHash);
+            sent.append(crashHash);
+            while (sent.size() > 8) {
+                sent.removeFirst();
+            }
+            settings.setValue(QStringLiteral("crashSentHashes"), sent);
         }
 
         const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
@@ -1764,6 +1857,7 @@ bool LogDrop::consumeStaleMarkers()
     const qint64 selfPid = QCoreApplication::applicationPid();
     const QString prefix = QStringLiteral("logdrop_running.");
     bool unclean = false;
+    QStringList staleLogs;
     for (const QString& name : names) {
         bool stale = false;
         if (name == QLatin1String("logdrop_running")) {
@@ -1783,10 +1877,28 @@ bool LogDrop::consumeStaleMarkers()
             continue;
         }
         unclean = true;
+        {
+            // LD-005：新的標記記了那個行程自己的 log 檔名（log=VipleStream-<秒>.log）；舊的只有 "1"
+            QFile marker(dir.filePath(name));
+            if (marker.open(QIODevice::ReadOnly)) {
+                const QString body = QString::fromUtf8(marker.read(256)).trimmed();
+                if (body.startsWith(QStringLiteral("log="))) {
+                    const QString logName = body.mid(4).section(QLatin1Char('\n'), 0, 0).trimmed();
+                    if (plainLogName(logName)) {
+                        staleLogs.append(logName);
+                    }
+                }
+            }
+        }
         if (!QFile::remove(dir.filePath(name))) {
             qWarning("[VIPLE-LOGDROP] could not remove running marker");
         }
     }
+    if (unclean) {
+        qInfo().nospace() << "[VIPLE-LOGDROP] stale markers with log name=" << staleLogs.size();
+    }
+    QMutexLocker lock(&m_Mu);
+    m_StaleLogs = staleLogs;
     return unclean;
 }
 
@@ -1797,7 +1909,14 @@ void LogDrop::writeOwnMarker() const
         qWarning("[VIPLE-LOGDROP] could not write running marker");
         return;
     }
-    file.write("1\n");
+    // LD-005：記下這個行程的 log 檔名。下次啟動判定沒正常結束時，送的就是這一份，不是同時在跑的另一個行程的。
+    const QString logName = QFileInfo(vipleCurrentLogFilePath()).fileName();
+    if (plainLogName(logName)) {
+        file.write("log=" + logName.toUtf8() + "\n");
+    }
+    else {
+        file.write("1\n");
+    }
 }
 
 void LogDrop::removeOwnMarker() const
