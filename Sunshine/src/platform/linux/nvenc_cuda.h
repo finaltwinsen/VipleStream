@@ -1,0 +1,161 @@
+/**
+ * @file src/platform/linux/nvenc_cuda.h
+ * @brief Linux VR 的 CUDA＋NVENC HEVC 骨架。不繼承 nvenc_base，避免獨立測試被 Sunshine 的 Boost／video 拉進去。
+ *
+ * 參數組裝（assemble_hevc_params／assemble_pic_params）對齊 src/nvenc/nvenc_base.cpp 的 VR intra refresh：
+ *   cnt 夾在 2..60，0 當成 8；period 為 0 時用 1<<20（不要傳 0 給驅動）；period 必須大於 cnt。
+ *   同一幀又要 IDR 又要 intra refresh 時只送 IDR。frameIntervalP 維持 1，不能有 B frame。
+ * GPU 路徑的 open() 會呼叫同一組組裝函式，再抄進 NV_ENC_CONFIG。
+ *
+ * P1 實際編碼只走「匯入的 optimal-tiled 影像 → PTX 轉 NV12 → HEVC」。
+ * ARGB／ABGR／ABGR10 的 buffer format 組得出來，給單元測試鎖住；open() 會拒絕它們。
+ * 這台沒有 nvcc，PTX 用 clang --cuda-device-only 產生。
+ *
+ * 跟 video.cpp 的交界（細節寫在 vr_linux_capture.h）：
+ *   convert_slot() 同步完成之後，擷取端才能 CaptureServer::release()。
+ *   然後 encode_copied() 編已經落地的 NV12。IDR／intra refresh 由 encode_run 決定，這裡只負責照做。
+ */
+#pragma once
+
+// standard includes
+#include <cstddef>
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace platf::linux_vr {
+
+  // 跟 NV_ENC_BUFFER_FORMAT 的數值一致。標頭不引入 nvEncodeAPI.h，測試與編碼器共用這些常數。
+  inline constexpr uint32_t kBufferNv12 = 0x00000001u;
+  inline constexpr uint32_t kBufferArgb = 0x01000000u;
+  inline constexpr uint32_t kBufferArgb10 = 0x02000000u;
+  inline constexpr uint32_t kBufferAbgr = 0x10000000u;
+  inline constexpr uint32_t kBufferAbgr10 = 0x20000000u;
+
+  inline constexpr uint32_t kGopInfinite = 0xffffffffu;
+  inline constexpr uint32_t kIntraPeriodOff = 1u << 20;
+  inline constexpr uint32_t kPicFlagForceIdr = 0x2u;
+  inline constexpr uint32_t kPicFlagOutputSpsPps = 0x4u;
+  inline constexpr uint32_t kRateControlCbr = 0x2u;
+
+  // NV_ENC_PIC_TYPE。lock bitstream 回報的就是這組。
+  inline constexpr uint32_t kPicTypeP = 0x0u;
+  inline constexpr uint32_t kPicTypeI = 0x02u;
+  inline constexpr uint32_t kPicTypeIdr = 0x03u;
+  inline constexpr uint32_t kPicTypeIntraRefresh = 0x06u;
+
+  enum class PixelInput {
+    Nv12,
+    Argb,
+    Abgr,
+    Abgr10,
+    Argb10,
+  };
+
+  struct EncoderRequest {
+    int cuda_device = 0;
+    uint32_t width = 0;
+    uint32_t height = 0;
+    uint32_t fps = 90;
+    uint32_t bitrate_kbps = 0;
+    bool vr_intra_refresh = true;
+    uint32_t intra_refresh_cnt = 0;  // 0 → 8，再夾到 2..60
+    uint32_t intra_refresh_period = 0;  // 0 → 關閉週期性（實際填 kIntraPeriodOff）
+    PixelInput pixel = PixelInput::Nv12;
+    bool source_bgr = false;  // vk_format 44，PTX 的 bgr 旗標
+  };
+
+  struct HevcParams {
+    bool ok = false;
+    const char *error = nullptr;
+    int cuda_device = 0;
+    uint32_t width = 0;
+    uint32_t height = 0;
+    uint32_t fps = 0;
+    uint32_t average_bitrate_bps = 0;
+    uint32_t max_bitrate_bps = 0;
+    uint32_t vbv_buffer_size = 0;
+    uint32_t vbv_initial_delay = 0;
+    uint32_t gop_length = kGopInfinite;
+    uint32_t frame_interval_p = 1;
+    uint32_t idr_period = kGopInfinite;
+    uint32_t intra_refresh_cnt = 0;
+    uint32_t intra_refresh_period = 0;
+    bool periodic_intra_refresh = false;
+    bool enable_intra_refresh = false;
+    bool single_slice_intra_refresh = false;
+    bool output_recovery_point_sei = false;
+    bool repeat_sps_pps = true;
+    uint32_t chroma_format_idc = 1;
+    uint32_t max_num_ref_frames = 5;
+    uint32_t num_ref_l0 = 1;
+    uint32_t buffer_format = kBufferNv12;
+    uint32_t rate_control_mode = kRateControlCbr;
+    bool enable_ptd = true;
+  };
+
+  struct PicParams {
+    bool ok = false;
+    const char *error = nullptr;
+    uint32_t encode_pic_flags = 0;
+    uint32_t force_intra_refresh_with_frame_cnt = 0;
+    bool force_idr = false;
+  };
+
+  // 不碰 GPU。open() 用同一份結果填 NVENC。
+  HevcParams assemble_hevc_params(const EncoderRequest &request);
+  PicParams assemble_pic_params(const HevcParams &session, bool force_idr, uint32_t force_intra_refresh_frames);
+
+  struct ConvertResult {
+    bool ok = false;
+    double convert_ms = 0;
+    std::string error;
+  };
+
+  struct EncodedFrame {
+    bool ok = false;
+    std::vector<uint8_t> bitstream;
+    uint32_t picture_type = 0;
+    double process_ms = 0;
+    std::string error;
+  };
+
+  class NvencCuda {
+  public:
+    NvencCuda();
+    ~NvencCuda();
+
+    NvencCuda(const NvencCuda &) = delete;
+    NvencCuda &operator=(const NvencCuda &) = delete;
+
+    // 用 device UUID 找 CUDA ordinal。對不到回 -1。name 可為 nullptr。不會建立 context。
+    static int find_device_by_uuid(const uint8_t uuid[16], char *name, size_t name_len, std::string *error);
+
+    // pixel 不是 Nv12 直接失敗，不會去動 GPU。ptx_path 是 bgra_to_nv12 的 PTX。
+    bool open(const EncoderRequest &request, const std::string &ptx_path);
+
+    // 三個 opaque fd 一律吃掉（CUDA 匯入或 close），並把 fds[i] 設成 -1。
+    bool import_ring(int fds[3], const uint64_t sizes[3]);
+
+    // 把 slot 轉成 NV12 並同步。成功之後呼叫端才可以 release 這個 slot。
+    ConvertResult convert_slot(int slot);
+
+    // 編已經在 NV12 裡的那張。process_ms 只含編碼。
+    EncodedFrame encode_copied(uint64_t frame_index, bool force_idr, uint32_t force_intra_refresh_frames);
+
+    // convert 加 encode，不送 ack。process_ms 是兩段加總。slot 在整段結束前都不能還。
+    EncodedFrame encode_slot(int slot, uint64_t frame_index, bool force_idr, uint32_t force_intra_refresh_frames);
+
+    void close();
+
+    bool is_open() const;
+    const HevcParams &params() const;
+    std::string last_error() const;
+    int cuda_device() const;
+
+  private:
+    struct Impl;
+    Impl *impl_;
+  };
+
+}  // namespace platf::linux_vr

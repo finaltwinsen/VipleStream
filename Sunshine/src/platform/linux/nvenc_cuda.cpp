@@ -1,0 +1,914 @@
+/**
+ * @file src/platform/linux/nvenc_cuda.cpp
+ * @brief dlopen libcuda.so.1 與 libnvidia-encode.so.1，匯入 opaque fd，PTX 轉 NV12，再交 HEVC。
+ *
+ * 函式庫留在行程裡，不 dlclose。匯入失敗的 fd 由我們 close；匯入成功的 fd 歸 CUDA，不能再 close。
+ */
+#include "src/platform/linux/nvenc_cuda.h"
+
+#include "src/platform/linux/vr_linux_log.h"
+
+// standard includes
+#include <chrono>
+#include <cstring>
+#include <fstream>
+#include <mutex>
+#include <sstream>
+#include <utility>
+
+// platform includes
+#include <dlfcn.h>
+#include <ffnvcodec/dynlink_cuda.h>
+#include <ffnvcodec/nvEncodeAPI.h>
+#include <unistd.h>
+
+#ifndef CUDA_ARRAY3D_SURFACE_LDST
+  #define CUDA_ARRAY3D_SURFACE_LDST 0x02
+#endif
+#ifndef CUDA_EXTERNAL_MEMORY_DEDICATED
+  #define CUDA_EXTERNAL_MEMORY_DEDICATED 0x1
+#endif
+
+typedef unsigned long long CUsurfObject;
+typedef CUresult CUDAAPI tcuSurfObjectCreate(CUsurfObject *, const CUDA_RESOURCE_DESC *);
+typedef CUresult CUDAAPI tcuSurfObjectDestroy(CUsurfObject);
+
+namespace platf::linux_vr {
+  namespace {
+
+    struct CudaApi {
+      void *lib = nullptr;
+      bool ready = false;
+      std::string error;
+      tcuInit *cuInit = nullptr;
+      tcuDeviceGetCount *cuDeviceGetCount = nullptr;
+      tcuDeviceGet *cuDeviceGet = nullptr;
+      tcuDeviceGetName *cuDeviceGetName = nullptr;
+      tcuDeviceGetUuid *cuDeviceGetUuid = nullptr;
+      tcuCtxCreate_v2 *cuCtxCreate = nullptr;
+      tcuCtxDestroy_v2 *cuCtxDestroy = nullptr;
+      tcuCtxPushCurrent_v2 *cuCtxPushCurrent = nullptr;
+      tcuCtxPopCurrent_v2 *cuCtxPopCurrent = nullptr;
+      tcuMemAllocPitch_v2 *cuMemAllocPitch = nullptr;
+      tcuMemFree_v2 *cuMemFree = nullptr;
+      tcuStreamCreate *cuStreamCreate = nullptr;
+      tcuStreamDestroy_v2 *cuStreamDestroy = nullptr;
+      tcuStreamSynchronize *cuStreamSynchronize = nullptr;
+      tcuModuleLoadData *cuModuleLoadData = nullptr;
+      tcuModuleUnload *cuModuleUnload = nullptr;
+      tcuModuleGetFunction *cuModuleGetFunction = nullptr;
+      tcuLaunchKernel *cuLaunchKernel = nullptr;
+      tcuImportExternalMemory *cuImportExternalMemory = nullptr;
+      tcuDestroyExternalMemory *cuDestroyExternalMemory = nullptr;
+      tcuExternalMemoryGetMappedMipmappedArray *cuExternalMemoryGetMappedMipmappedArray = nullptr;
+      tcuMipmappedArrayGetLevel *cuMipmappedArrayGetLevel = nullptr;
+      tcuSurfObjectCreate *cuSurfObjectCreate = nullptr;
+      tcuSurfObjectDestroy *cuSurfObjectDestroy = nullptr;
+
+      template<class Fn>
+      bool bind(Fn &fn, const char *symbol) {
+        fn = reinterpret_cast<Fn>(dlsym(lib, symbol));
+        if (fn == nullptr) {
+          error = std::string("libcuda.so.1 missing ") + symbol;
+          return false;
+        }
+        return true;
+      }
+
+      bool load() {
+        if (ready) {
+          return true;
+        }
+        lib = dlopen("libcuda.so.1", RTLD_NOW | RTLD_LOCAL);
+        if (lib == nullptr) {
+          error = std::string("dlopen libcuda.so.1: ") + (dlerror() != nullptr ? dlerror() : "unknown");
+          return false;
+        }
+        bool ok = bind(cuInit, "cuInit") && bind(cuDeviceGetCount, "cuDeviceGetCount") && bind(cuDeviceGet, "cuDeviceGet") && bind(cuDeviceGetName, "cuDeviceGetName") && bind(cuDeviceGetUuid, "cuDeviceGetUuid") && bind(cuCtxCreate, "cuCtxCreate_v2") && bind(cuCtxDestroy, "cuCtxDestroy_v2") && bind(cuCtxPushCurrent, "cuCtxPushCurrent_v2") && bind(cuCtxPopCurrent, "cuCtxPopCurrent_v2") && bind(cuMemAllocPitch, "cuMemAllocPitch_v2") && bind(cuMemFree, "cuMemFree_v2") && bind(cuStreamCreate, "cuStreamCreate") && bind(cuStreamDestroy, "cuStreamDestroy_v2") && bind(cuStreamSynchronize, "cuStreamSynchronize") && bind(cuModuleLoadData, "cuModuleLoadData") && bind(cuModuleUnload, "cuModuleUnload") && bind(cuModuleGetFunction, "cuModuleGetFunction") && bind(cuLaunchKernel, "cuLaunchKernel") && bind(cuImportExternalMemory, "cuImportExternalMemory") && bind(cuDestroyExternalMemory, "cuDestroyExternalMemory") && bind(cuExternalMemoryGetMappedMipmappedArray, "cuExternalMemoryGetMappedMipmappedArray") && bind(cuMipmappedArrayGetLevel, "cuMipmappedArrayGetLevel") && bind(cuSurfObjectCreate, "cuSurfObjectCreate") && bind(cuSurfObjectDestroy, "cuSurfObjectDestroy");
+        ready = ok;
+        return ok;
+      }
+    };
+
+    struct NvencApi {
+      void *lib = nullptr;
+      bool ready = false;
+      std::string error;
+      NV_ENCODE_API_FUNCTION_LIST fn {};
+
+      bool load() {
+        if (ready) {
+          return true;
+        }
+        lib = dlopen("libnvidia-encode.so.1", RTLD_NOW | RTLD_LOCAL);
+        if (lib == nullptr) {
+          error = std::string("dlopen libnvidia-encode.so.1: ") + (dlerror() != nullptr ? dlerror() : "unknown");
+          return false;
+        }
+        auto *create = reinterpret_cast<NVENCSTATUS(NVENCAPI *)(NV_ENCODE_API_FUNCTION_LIST *)>(dlsym(lib, "NvEncodeAPICreateInstance"));
+        if (create == nullptr) {
+          error = "libnvidia-encode.so.1 missing NvEncodeAPICreateInstance";
+          return false;
+        }
+        fn = {};
+        fn.version = NV_ENCODE_API_FUNCTION_LIST_VER;
+        if (create(&fn) != NV_ENC_SUCCESS || fn.nvEncOpenEncodeSessionEx == nullptr) {
+          error = "NvEncodeAPICreateInstance failed";
+          return false;
+        }
+        ready = true;
+        return true;
+      }
+    };
+
+    CudaApi &cuda_api() {
+      static CudaApi api;
+      static std::once_flag once;
+      std::call_once(once, [&]() {
+        api.load();
+      });
+      return api;
+    }
+
+    NvencApi &nvenc_api() {
+      static NvencApi api;
+      static std::once_flag once;
+      std::call_once(once, [&]() {
+        api.load();
+      });
+      return api;
+    }
+
+    uint32_t buffer_format_of(PixelInput pixel) {
+      switch (pixel) {
+        case PixelInput::Nv12:
+          return kBufferNv12;
+        case PixelInput::Argb:
+          return kBufferArgb;
+        case PixelInput::Abgr:
+          return kBufferAbgr;
+        case PixelInput::Abgr10:
+          return kBufferAbgr10;
+        case PixelInput::Argb10:
+          return kBufferArgb10;
+      }
+      return kBufferNv12;
+    }
+
+    const char *pixel_name(PixelInput pixel) {
+      switch (pixel) {
+        case PixelInput::Nv12:
+          return "nv12";
+        case PixelInput::Argb:
+          return "argb";
+        case PixelInput::Abgr:
+          return "abgr";
+        case PixelInput::Abgr10:
+          return "abgr10";
+        case PixelInput::Argb10:
+          return "argb10";
+      }
+      return "unknown";
+    }
+
+    void apply_hevc(NV_ENC_CONFIG &cfg, NV_ENC_INITIALIZE_PARAMS &ip, const HevcParams &params) {
+      cfg.version = NV_ENC_CONFIG_VER;
+      cfg.profileGUID = NV_ENC_HEVC_PROFILE_MAIN_GUID;
+      cfg.gopLength = params.gop_length;
+      cfg.frameIntervalP = static_cast<int32_t>(params.frame_interval_p);
+      cfg.rcParams.rateControlMode = static_cast<NV_ENC_PARAMS_RC_MODE>(params.rate_control_mode);
+      cfg.rcParams.averageBitRate = params.average_bitrate_bps;
+      cfg.rcParams.maxBitRate = params.max_bitrate_bps;
+      cfg.rcParams.vbvBufferSize = params.vbv_buffer_size;
+      cfg.rcParams.vbvInitialDelay = params.vbv_initial_delay;
+
+      NV_ENC_CONFIG_HEVC &hevc = cfg.encodeCodecConfig.hevcConfig;
+      hevc.repeatSPSPPS = params.repeat_sps_pps ? 1u : 0u;
+      hevc.idrPeriod = params.idr_period;
+      hevc.chromaFormatIDC = params.chroma_format_idc;
+      hevc.maxNumRefFramesInDPB = params.max_num_ref_frames;
+      hevc.numRefL0 = static_cast<NV_ENC_NUM_REF_FRAMES>(params.num_ref_l0);
+      hevc.enableIntraRefresh = params.enable_intra_refresh ? 1u : 0u;
+      hevc.intraRefreshCnt = params.intra_refresh_cnt;
+      hevc.intraRefreshPeriod = params.intra_refresh_period;
+      hevc.singleSliceIntraRefresh = params.single_slice_intra_refresh ? 1u : 0u;
+      hevc.outputRecoveryPointSEI = params.output_recovery_point_sei ? 1u : 0u;
+      hevc.outputBitDepth = NV_ENC_BIT_DEPTH_8;
+      hevc.inputBitDepth = NV_ENC_BIT_DEPTH_8;
+
+      ip.version = NV_ENC_INITIALIZE_PARAMS_VER;
+      ip.encodeGUID = NV_ENC_CODEC_HEVC_GUID;
+      ip.presetGUID = NV_ENC_PRESET_P1_GUID;
+      ip.tuningInfo = NV_ENC_TUNING_INFO_ULTRA_LOW_LATENCY;
+      ip.encodeWidth = params.width;
+      ip.darWidth = params.width;
+      ip.maxEncodeWidth = params.width;
+      ip.encodeHeight = params.height;
+      ip.darHeight = params.height;
+      ip.maxEncodeHeight = params.height;
+      ip.frameRateNum = params.fps;
+      ip.frameRateDen = 1;
+      ip.enablePTD = params.enable_ptd ? 1u : 0u;
+      ip.encodeConfig = &cfg;
+    }
+
+    void disable_intra(HevcParams &params) {
+      params.enable_intra_refresh = false;
+      params.single_slice_intra_refresh = false;
+      params.output_recovery_point_sei = false;
+      params.intra_refresh_cnt = 0;
+      params.intra_refresh_period = 0;
+      params.periodic_intra_refresh = false;
+    }
+
+  }  // namespace
+
+  HevcParams assemble_hevc_params(const EncoderRequest &request) {
+    HevcParams params;
+    params.cuda_device = request.cuda_device;
+    params.width = request.width;
+    params.height = request.height;
+    params.fps = request.fps;
+    params.buffer_format = buffer_format_of(request.pixel);
+    if (request.width == 0 || request.height == 0 || request.width > 16384 || request.height > 16384) {
+      params.error = "width or height out of range";
+      return params;
+    }
+    if ((request.width % 2u) != 0u || (request.height % 2u) != 0u) {
+      params.error = "width and height must be even";
+      return params;
+    }
+    if (request.fps < 1 || request.fps > 240) {
+      params.error = "fps out of range";
+      return params;
+    }
+    if (request.bitrate_kbps == 0 || request.bitrate_kbps > 800000u) {
+      params.error = "bitrate_kbps out of range";
+      return params;
+    }
+    if (request.cuda_device < 0) {
+      params.error = "cuda device out of range";
+      return params;
+    }
+
+    params.average_bitrate_bps = request.bitrate_kbps * 1000u;
+    params.max_bitrate_bps = params.average_bitrate_bps;
+    params.vbv_buffer_size = params.average_bitrate_bps / request.fps;
+    params.vbv_initial_delay = params.vbv_buffer_size;
+    params.gop_length = kGopInfinite;
+    params.frame_interval_p = 1;
+    params.idr_period = kGopInfinite;
+    params.repeat_sps_pps = true;
+    params.chroma_format_idc = 1;
+    params.max_num_ref_frames = 5;
+    params.num_ref_l0 = 1;
+    params.rate_control_mode = kRateControlCbr;
+    params.enable_ptd = true;
+
+    if (request.vr_intra_refresh) {
+      uint32_t cnt = request.intra_refresh_cnt == 0 ? 8u : request.intra_refresh_cnt;
+      if (cnt < 2u) {
+        cnt = 2u;
+      }
+      if (cnt > 60u) {
+        cnt = 60u;
+      }
+      params.periodic_intra_refresh = request.intra_refresh_period > 0;
+      uint32_t period = params.periodic_intra_refresh ? request.intra_refresh_period : kIntraPeriodOff;
+      if (period <= cnt) {
+        period = cnt + 1u;
+      }
+      params.enable_intra_refresh = true;
+      params.intra_refresh_cnt = cnt;
+      params.intra_refresh_period = period;
+      params.single_slice_intra_refresh = true;
+      params.output_recovery_point_sei = true;
+    }
+    params.ok = true;
+    return params;
+  }
+
+  PicParams assemble_pic_params(const HevcParams &session, bool force_idr, uint32_t force_intra_refresh_frames) {
+    PicParams pic;
+    if (!session.ok) {
+      pic.error = session.error != nullptr ? session.error : "encoder params not ok";
+      return pic;
+    }
+    if (force_idr) {
+      pic.force_idr = true;
+      pic.encode_pic_flags = kPicFlagForceIdr | kPicFlagOutputSpsPps;
+      pic.force_intra_refresh_with_frame_cnt = 0;
+      pic.ok = true;
+      return pic;
+    }
+    if (force_intra_refresh_frames > 0 && session.enable_intra_refresh) {
+      pic.force_intra_refresh_with_frame_cnt = force_intra_refresh_frames;
+    }
+    pic.ok = true;
+    return pic;
+  }
+
+  struct NvencCuda::Impl {
+    std::string error;
+    HevcParams params;
+    int device_index = -1;
+    bool source_bgr = false;
+    CUcontext ctx = nullptr;
+    CUstream stream = nullptr;
+    CUmodule module = nullptr;
+    CUfunction kernel = nullptr;
+    std::string ptx;
+    CUdeviceptr nv12 = 0;
+    size_t pitch = 0;
+    void *encoder = nullptr;
+    NV_ENC_CREATE_BITSTREAM_BUFFER bitstream {};
+    NV_ENC_REGISTER_RESOURCE registered {};
+    bool bitstream_live = false;
+    bool registered_live = false;
+
+    struct Slot {
+      CUexternalMemory memory = nullptr;
+      CUsurfObject surf = 0;
+    };
+
+    Slot slots[3] {};
+
+    void set_error(const std::string &text) {
+      error = text;
+      BOOST_LOG(error) << "[VIPLE-VR-LINUX] " << text;
+    }
+
+    bool push() {
+      CudaApi &cu = cuda_api();
+      if (cu.cuCtxPushCurrent(ctx) != CUDA_SUCCESS) {
+        set_error("cuCtxPushCurrent failed");
+        return false;
+      }
+      return true;
+    }
+
+    void pop() {
+      CUcontext dumped = nullptr;
+      cuda_api().cuCtxPopCurrent(&dumped);
+    }
+
+    void destroy_slots() {
+      CudaApi &cu = cuda_api();
+      for (Slot &slot : slots) {
+        if (slot.surf != 0 && cu.cuSurfObjectDestroy != nullptr) {
+          cu.cuSurfObjectDestroy(slot.surf);
+          slot.surf = 0;
+        }
+        if (slot.memory != nullptr && cu.cuDestroyExternalMemory != nullptr) {
+          cu.cuDestroyExternalMemory(slot.memory);
+          slot.memory = nullptr;
+        }
+      }
+    }
+  };
+
+  NvencCuda::NvencCuda():
+      impl_(new Impl) {
+  }
+
+  NvencCuda::~NvencCuda() {
+    close();
+    delete impl_;
+    impl_ = nullptr;
+  }
+
+  int NvencCuda::find_device_by_uuid(const uint8_t uuid[16], char *name, size_t name_len, std::string *error) {
+    if (name != nullptr && name_len > 0) {
+      name[0] = '\0';
+    }
+    CudaApi &cu = cuda_api();
+    if (!cu.ready) {
+      if (error != nullptr) {
+        *error = cu.error.empty() ? "libcuda.so.1 is not loaded" : cu.error;
+      }
+      return -1;
+    }
+    if (cu.cuInit(0) != CUDA_SUCCESS) {
+      if (error != nullptr) {
+        *error = "cuInit failed";
+      }
+      return -1;
+    }
+    int count = 0;
+    if (cu.cuDeviceGetCount(&count) != CUDA_SUCCESS) {
+      if (error != nullptr) {
+        *error = "cuDeviceGetCount failed";
+      }
+      return -1;
+    }
+    for (int index = 0; index < count; ++index) {
+      CUdevice device = 0;
+      if (cu.cuDeviceGet(&device, index) != CUDA_SUCCESS) {
+        continue;
+      }
+      CUuuid got {};
+      if (cu.cuDeviceGetUuid(&got, device) != CUDA_SUCCESS) {
+        continue;
+      }
+      if (std::memcmp(got.bytes, uuid, 16) != 0) {
+        continue;
+      }
+      if (name != nullptr && name_len > 0) {
+        cu.cuDeviceGetName(name, static_cast<int>(name_len), device);
+        name[name_len - 1] = '\0';
+      }
+      return index;
+    }
+    if (error != nullptr) {
+      *error = "no CUDA device matches the capture UUID";
+    }
+    return -1;
+  }
+
+  bool NvencCuda::open(const EncoderRequest &request, const std::string &ptx_path) {
+    impl_->params = assemble_hevc_params(request);
+    if (!impl_->params.ok) {
+      impl_->set_error(impl_->params.error != nullptr ? impl_->params.error : "assemble_hevc_params failed");
+      return false;
+    }
+    if (request.pixel != PixelInput::Nv12) {
+      impl_->set_error(std::string("P1 encoder only implements NV12 via PTX; ") + pixel_name(request.pixel) + " is assembly-only");
+      return false;
+    }
+    if (impl_->ctx != nullptr || impl_->encoder != nullptr) {
+      impl_->set_error("encoder already open");
+      return false;
+    }
+
+    CudaApi &cu = cuda_api();
+    NvencApi &nv = nvenc_api();
+    if (!cu.ready) {
+      impl_->set_error(cu.error.empty() ? "libcuda.so.1 is not loaded" : cu.error);
+      return false;
+    }
+    if (!nv.ready) {
+      impl_->set_error(nv.error.empty() ? "libnvidia-encode.so.1 is not loaded" : nv.error);
+      return false;
+    }
+    if (cu.cuInit(0) != CUDA_SUCCESS) {
+      impl_->set_error("cuInit failed");
+      return false;
+    }
+    int count = 0;
+    if (cu.cuDeviceGetCount(&count) != CUDA_SUCCESS || request.cuda_device >= count) {
+      impl_->set_error("cuda device index is not present");
+      return false;
+    }
+    CUdevice device = 0;
+    if (cu.cuDeviceGet(&device, request.cuda_device) != CUDA_SUCCESS) {
+      impl_->set_error("cuDeviceGet failed");
+      return false;
+    }
+    char device_name[128] = {};
+    cu.cuDeviceGetName(device_name, sizeof(device_name), device);
+
+    std::ifstream ptx_in(ptx_path, std::ios::binary);
+    if (!ptx_in) {
+      impl_->set_error("cannot read PTX " + ptx_path);
+      return false;
+    }
+    std::ostringstream ptx_buf;
+    ptx_buf << ptx_in.rdbuf();
+    impl_->ptx = ptx_buf.str();
+    if (impl_->ptx.empty()) {
+      impl_->set_error("PTX is empty");
+      return false;
+    }
+    if (impl_->ptx.back() != '\0') {
+      impl_->ptx.push_back('\0');
+    }
+
+    if (cu.cuCtxCreate(&impl_->ctx, 0, device) != CUDA_SUCCESS) {
+      impl_->ctx = nullptr;
+      impl_->set_error("cuCtxCreate failed");
+      return false;
+    }
+    impl_->device_index = request.cuda_device;
+    impl_->source_bgr = request.source_bgr;
+
+    // cuCtxCreate 已經把 context 推上目前執行緒。失敗時先彈掉，close() 才不會多推一層。
+    auto fail = [&](const std::string &text) {
+      impl_->set_error(text);
+      if (impl_->ctx != nullptr) {
+        CUcontext dumped = nullptr;
+        cu.cuCtxPopCurrent(&dumped);
+      }
+      close();
+      return false;
+    };
+
+    if (cu.cuModuleLoadData(&impl_->module, impl_->ptx.data()) != CUDA_SUCCESS) {
+      return fail("cuModuleLoadData failed");
+    }
+    if (cu.cuModuleGetFunction(&impl_->kernel, impl_->module, "bgra_to_nv12") != CUDA_SUCCESS) {
+      return fail("PTX has no bgra_to_nv12");
+    }
+    if (cu.cuStreamCreate(&impl_->stream, CU_STREAM_NON_BLOCKING) != CUDA_SUCCESS) {
+      return fail("cuStreamCreate failed");
+    }
+    if (cu.cuMemAllocPitch(&impl_->nv12, &impl_->pitch, request.width, static_cast<size_t>(request.height) * 3u / 2u, 16) != CUDA_SUCCESS) {
+      impl_->nv12 = 0;
+      return fail("cuMemAllocPitch failed");
+    }
+
+    auto open_session = [&]() {
+      if (impl_->encoder != nullptr) {
+        nv.fn.nvEncDestroyEncoder(impl_->encoder);
+        impl_->encoder = nullptr;
+      }
+      NV_ENC_OPEN_ENCODE_SESSION_EX_PARAMS session {};
+      session.version = NV_ENC_OPEN_ENCODE_SESSION_EX_PARAMS_VER;
+      session.deviceType = NV_ENC_DEVICE_TYPE_CUDA;
+      session.device = impl_->ctx;
+      session.apiVersion = NVENCAPI_VERSION;
+      return nv.fn.nvEncOpenEncodeSessionEx(&session, &impl_->encoder) == NV_ENC_SUCCESS;
+    };
+    if (!open_session()) {
+      impl_->encoder = nullptr;
+      return fail("nvEncOpenEncodeSessionEx failed");
+    }
+
+    auto cap_value = [&](NV_ENC_CAPS cap) {
+      NV_ENC_CAPS_PARAM query {};
+      query.version = NV_ENC_CAPS_PARAM_VER;
+      query.capsToQuery = cap;
+      int value = -1;
+      if (nv.fn.nvEncGetEncodeCaps(impl_->encoder, NV_ENC_CODEC_HEVC_GUID, &query, &value) != NV_ENC_SUCCESS) {
+        return -1;
+      }
+      return value;
+    };
+
+    HevcParams tuned = impl_->params;
+    if (tuned.enable_intra_refresh && cap_value(NV_ENC_CAPS_SUPPORT_INTRA_REFRESH) == 0) {
+      BOOST_LOG(warning) << "[VIPLE-VR-LINUX] intra refresh unsupported; LOSS recovery will need IDR";
+      disable_intra(tuned);
+    } else if (tuned.single_slice_intra_refresh && cap_value(NV_ENC_CAPS_SINGLE_SLICE_INTRA_REFRESH) == 0) {
+      tuned.single_slice_intra_refresh = false;
+    }
+
+    HevcParams attempts[3];
+    int attempt_count = 0;
+    attempts[attempt_count++] = tuned;
+    if (tuned.single_slice_intra_refresh) {
+      HevcParams without_slice = tuned;
+      without_slice.single_slice_intra_refresh = false;
+      attempts[attempt_count++] = without_slice;
+    }
+    if (tuned.enable_intra_refresh) {
+      HevcParams without_intra = tuned;
+      disable_intra(without_intra);
+      attempts[attempt_count++] = without_intra;
+    }
+
+    bool initialized = false;
+    for (int attempt = 0; attempt < attempt_count; ++attempt) {
+      if (attempt > 0) {
+        BOOST_LOG(warning) << "[VIPLE-VR-LINUX] retrying encoder init attempt=" << attempt
+                           << " intra=" << (attempts[attempt].enable_intra_refresh ? 1 : 0)
+                           << " singleSlice=" << (attempts[attempt].single_slice_intra_refresh ? 1 : 0);
+        if (!open_session()) {
+          impl_->encoder = nullptr;
+          return fail("nvEncOpenEncodeSessionEx failed on retry");
+        }
+      }
+      NV_ENC_PRESET_CONFIG preset {};
+      preset.version = NV_ENC_PRESET_CONFIG_VER;
+      preset.presetCfg.version = NV_ENC_CONFIG_VER;
+      if (nv.fn.nvEncGetEncodePresetConfigEx(impl_->encoder, NV_ENC_CODEC_HEVC_GUID, NV_ENC_PRESET_P1_GUID, NV_ENC_TUNING_INFO_ULTRA_LOW_LATENCY, &preset) != NV_ENC_SUCCESS) {
+        return fail("nvEncGetEncodePresetConfigEx failed");
+      }
+      NV_ENC_CONFIG cfg = preset.presetCfg;
+      NV_ENC_INITIALIZE_PARAMS ip {};
+      apply_hevc(cfg, ip, attempts[attempt]);
+      if (nv.fn.nvEncInitializeEncoder(impl_->encoder, &ip) == NV_ENC_SUCCESS) {
+        impl_->params = attempts[attempt];
+        initialized = true;
+        break;
+      }
+      const char *detail = nv.fn.nvEncGetLastErrorString != nullptr ? nv.fn.nvEncGetLastErrorString(impl_->encoder) : "";
+      BOOST_LOG(warning) << "[VIPLE-VR-LINUX] nvEncInitializeEncoder failed " << (detail != nullptr ? detail : "");
+    }
+    if (!initialized) {
+      return fail("nvEncInitializeEncoder failed");
+    }
+
+    impl_->bitstream = {};
+    impl_->bitstream.version = NV_ENC_CREATE_BITSTREAM_BUFFER_VER;
+    if (nv.fn.nvEncCreateBitstreamBuffer(impl_->encoder, &impl_->bitstream) != NV_ENC_SUCCESS) {
+      return fail("nvEncCreateBitstreamBuffer failed");
+    }
+    impl_->bitstream_live = true;
+
+    impl_->registered = {};
+    impl_->registered.version = NV_ENC_REGISTER_RESOURCE_VER;
+    impl_->registered.resourceType = NV_ENC_INPUT_RESOURCE_TYPE_CUDADEVICEPTR;
+    impl_->registered.width = request.width;
+    impl_->registered.height = request.height;
+    impl_->registered.pitch = static_cast<uint32_t>(impl_->pitch);
+    impl_->registered.resourceToRegister = reinterpret_cast<void *>(impl_->nv12);
+    impl_->registered.bufferFormat = NV_ENC_BUFFER_FORMAT_NV12;
+    impl_->registered.bufferUsage = NV_ENC_INPUT_IMAGE;
+    if (nv.fn.nvEncRegisterResource(impl_->encoder, &impl_->registered) != NV_ENC_SUCCESS) {
+      return fail("nvEncRegisterResource failed");
+    }
+    impl_->registered_live = true;
+
+    impl_->pop();
+    BOOST_LOG(info) << "[VIPLE-VR-LINUX] nvenc open device=" << request.cuda_device
+                    << " name=" << device_name
+                    << " " << request.width << "x" << request.height
+                    << " fps=" << request.fps
+                    << " kbps=" << request.bitrate_kbps
+                    << " bgr=" << (request.source_bgr ? 1 : 0)
+                    << " intra=" << (impl_->params.enable_intra_refresh ? 1 : 0)
+                    << " cnt=" << impl_->params.intra_refresh_cnt
+                    << " period=" << impl_->params.intra_refresh_period
+                    << " singleSlice=" << (impl_->params.single_slice_intra_refresh ? 1 : 0);
+    return true;
+  }
+
+  bool NvencCuda::import_ring(int fds[3], const uint64_t sizes[3]) {
+    auto consume_rest = [&](int from) {
+      for (int index = from; index < 3; ++index) {
+        if (fds[index] >= 0) {
+          ::close(fds[index]);
+          fds[index] = -1;
+        }
+      }
+    };
+    if (impl_->ctx == nullptr || impl_->params.width == 0) {
+      consume_rest(0);
+      impl_->set_error("import_ring before open");
+      return false;
+    }
+    if (!impl_->push()) {
+      consume_rest(0);
+      return false;
+    }
+    impl_->destroy_slots();
+    CudaApi &cu = cuda_api();
+    bool ok = true;
+    for (int index = 0; index < 3; ++index) {
+      int fd = fds[index];
+      fds[index] = -1;
+      if (fd < 0) {
+        impl_->set_error("import_ring missing fd");
+        ok = false;
+        consume_rest(index + 1);
+        break;
+      }
+      CUDA_EXTERNAL_MEMORY_HANDLE_DESC handle {};
+      handle.type = CU_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD;
+      handle.handle.fd = fd;
+      handle.size = sizes[index];
+      handle.flags = CUDA_EXTERNAL_MEMORY_DEDICATED;
+      CUexternalMemory memory = nullptr;
+      if (cu.cuImportExternalMemory(&memory, &handle) != CUDA_SUCCESS) {
+        ::close(fd);
+        impl_->set_error("cuImportExternalMemory failed");
+        ok = false;
+        consume_rest(index + 1);
+        break;
+      }
+      CUDA_EXTERNAL_MEMORY_MIPMAPPED_ARRAY_DESC mapped {};
+      mapped.arrayDesc.Width = impl_->params.width;
+      mapped.arrayDesc.Height = impl_->params.height;
+      mapped.arrayDesc.Depth = 0;
+      mapped.arrayDesc.Format = CU_AD_FORMAT_UNSIGNED_INT8;
+      mapped.arrayDesc.NumChannels = 4;
+      mapped.arrayDesc.Flags = CUDA_ARRAY3D_SURFACE_LDST;
+      mapped.numLevels = 1;
+      CUmipmappedArray mip = nullptr;
+      if (cu.cuExternalMemoryGetMappedMipmappedArray(&mip, memory, &mapped) != CUDA_SUCCESS) {
+        cu.cuDestroyExternalMemory(memory);
+        impl_->set_error("cuExternalMemoryGetMappedMipmappedArray failed");
+        ok = false;
+        consume_rest(index + 1);
+        break;
+      }
+      CUarray array = nullptr;
+      if (cu.cuMipmappedArrayGetLevel(&array, mip, 0) != CUDA_SUCCESS) {
+        cu.cuDestroyExternalMemory(memory);
+        impl_->set_error("cuMipmappedArrayGetLevel failed");
+        ok = false;
+        consume_rest(index + 1);
+        break;
+      }
+      CUDA_RESOURCE_DESC resource {};
+      resource.resType = CU_RESOURCE_TYPE_ARRAY;
+      resource.res.array.hArray = array;
+      CUsurfObject surf = 0;
+      if (cu.cuSurfObjectCreate(&surf, &resource) != CUDA_SUCCESS) {
+        cu.cuDestroyExternalMemory(memory);
+        impl_->set_error("cuSurfObjectCreate failed");
+        ok = false;
+        consume_rest(index + 1);
+        break;
+      }
+      impl_->slots[index].memory = memory;
+      impl_->slots[index].surf = surf;
+    }
+    if (!ok) {
+      impl_->destroy_slots();
+    }
+    impl_->pop();
+    if (ok) {
+      BOOST_LOG(info) << "[VIPLE-VR-LINUX] imported 3 capture slots " << impl_->params.width << "x" << impl_->params.height;
+    }
+    return ok;
+  }
+
+  ConvertResult NvencCuda::convert_slot(int slot) {
+    ConvertResult result;
+    if (slot < 0 || slot >= 3 || impl_->slots[slot].surf == 0 || impl_->kernel == nullptr) {
+      result.error = "convert_slot: slot is not imported";
+      impl_->error = result.error;
+      return result;
+    }
+    if (!impl_->push()) {
+      result.error = impl_->error;
+      return result;
+    }
+    const auto t0 = std::chrono::steady_clock::now();
+    CUsurfObject surf = impl_->slots[slot].surf;
+    CUdeviceptr y_plane = impl_->nv12;
+    CUdeviceptr uv_plane = impl_->nv12 + impl_->pitch * impl_->params.height;
+    int pitch = static_cast<int>(impl_->pitch);
+    int width = static_cast<int>(impl_->params.width);
+    int height = static_cast<int>(impl_->params.height);
+    int bgr = impl_->source_bgr ? 1 : 0;
+    void *args[] = {&surf, &y_plane, &uv_plane, &pitch, &width, &height, &bgr};
+    unsigned grid_x = (static_cast<unsigned>(width) / 2u + 15u) / 16u;
+    unsigned grid_y = (static_cast<unsigned>(height) / 2u + 15u) / 16u;
+    CudaApi &cu = cuda_api();
+    CUresult launched = cu.cuLaunchKernel(impl_->kernel, grid_x, grid_y, 1, 16, 16, 1, 0, impl_->stream, args, nullptr);
+    CUresult synced = launched == CUDA_SUCCESS ? cu.cuStreamSynchronize(impl_->stream) : launched;
+    result.convert_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    impl_->pop();
+    if (synced != CUDA_SUCCESS) {
+      result.error = "bgra_to_nv12 launch or sync failed";
+      impl_->error = result.error;
+      return result;
+    }
+    result.ok = true;
+    return result;
+  }
+
+  EncodedFrame NvencCuda::encode_copied(uint64_t frame_index, bool force_idr, uint32_t force_intra_refresh_frames) {
+    EncodedFrame frame;
+    if (impl_->encoder == nullptr || !impl_->registered_live) {
+      frame.error = "encode_copied: encoder is not open";
+      impl_->error = frame.error;
+      return frame;
+    }
+    PicParams pic = assemble_pic_params(impl_->params, force_idr, force_intra_refresh_frames);
+    if (!pic.ok) {
+      frame.error = pic.error != nullptr ? pic.error : "assemble_pic_params failed";
+      impl_->error = frame.error;
+      return frame;
+    }
+    if (!impl_->push()) {
+      frame.error = impl_->error;
+      return frame;
+    }
+    const auto t0 = std::chrono::steady_clock::now();
+    NvencApi &nv = nvenc_api();
+    NV_ENC_MAP_INPUT_RESOURCE mapped {};
+    mapped.version = NV_ENC_MAP_INPUT_RESOURCE_VER;
+    mapped.registeredResource = impl_->registered.registeredResource;
+    if (nv.fn.nvEncMapInputResource(impl_->encoder, &mapped) != NV_ENC_SUCCESS) {
+      impl_->pop();
+      frame.error = "nvEncMapInputResource failed";
+      impl_->error = frame.error;
+      return frame;
+    }
+
+    NV_ENC_PIC_PARAMS picture {};
+    picture.version = NV_ENC_PIC_PARAMS_VER;
+    picture.inputBuffer = mapped.mappedResource;
+    picture.bufferFmt = mapped.mappedBufferFmt;
+    picture.inputWidth = impl_->params.width;
+    picture.inputHeight = impl_->params.height;
+    picture.inputPitch = static_cast<uint32_t>(impl_->pitch);
+    picture.outputBitstream = impl_->bitstream.bitstreamBuffer;
+    picture.pictureStruct = NV_ENC_PIC_STRUCT_FRAME;
+    picture.inputTimeStamp = frame_index;
+    picture.encodePicFlags = pic.encode_pic_flags;
+    picture.codecPicParams.hevcPicParams.forceIntraRefreshWithFrameCnt = pic.force_intra_refresh_with_frame_cnt;
+    NVENCSTATUS encoded = nv.fn.nvEncEncodePicture(impl_->encoder, &picture);
+
+    NV_ENC_LOCK_BITSTREAM locked {};
+    bool locked_ok = false;
+    if (encoded == NV_ENC_SUCCESS) {
+      locked.version = NV_ENC_LOCK_BITSTREAM_VER;
+      locked.outputBitstream = impl_->bitstream.bitstreamBuffer;
+      locked.doNotWait = 0;
+      locked_ok = nv.fn.nvEncLockBitstream(impl_->encoder, &locked) == NV_ENC_SUCCESS;
+      if (locked_ok && locked.bitstreamBufferPtr != nullptr && locked.bitstreamSizeInBytes > 0) {
+        auto *bytes = static_cast<uint8_t *>(locked.bitstreamBufferPtr);
+        frame.bitstream.assign(bytes, bytes + locked.bitstreamSizeInBytes);
+        frame.picture_type = static_cast<uint32_t>(locked.pictureType);
+        frame.ok = true;
+      }
+      if (locked_ok) {
+        nv.fn.nvEncUnlockBitstream(impl_->encoder, impl_->bitstream.bitstreamBuffer);
+      }
+    }
+    nv.fn.nvEncUnmapInputResource(impl_->encoder, mapped.mappedResource);
+    frame.process_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    impl_->pop();
+    if (!frame.ok) {
+      const char *detail = nv.fn.nvEncGetLastErrorString != nullptr ? nv.fn.nvEncGetLastErrorString(impl_->encoder) : "";
+      frame.error = std::string("nvEncEncodePicture failed ") + (detail != nullptr ? detail : "");
+      impl_->error = frame.error;
+    }
+    return frame;
+  }
+
+  EncodedFrame NvencCuda::encode_slot(int slot, uint64_t frame_index, bool force_idr, uint32_t force_intra_refresh_frames) {
+    ConvertResult converted = convert_slot(slot);
+    if (!converted.ok) {
+      EncodedFrame frame;
+      frame.error = converted.error;
+      frame.process_ms = converted.convert_ms;
+      return frame;
+    }
+    EncodedFrame frame = encode_copied(frame_index, force_idr, force_intra_refresh_frames);
+    frame.process_ms += converted.convert_ms;
+    return frame;
+  }
+
+  void NvencCuda::close() {
+    if (impl_ == nullptr) {
+      return;
+    }
+    CudaApi &cu = cuda_api();
+    NvencApi &nv = nvenc_api();
+    bool pushed = false;
+    if (impl_->ctx != nullptr && cu.ready && cu.cuCtxPushCurrent != nullptr) {
+      pushed = cu.cuCtxPushCurrent(impl_->ctx) == CUDA_SUCCESS;
+    }
+    if (impl_->encoder != nullptr && nv.ready) {
+      if (impl_->registered_live && nv.fn.nvEncUnregisterResource != nullptr) {
+        nv.fn.nvEncUnregisterResource(impl_->encoder, impl_->registered.registeredResource);
+      }
+      if (impl_->bitstream_live && nv.fn.nvEncDestroyBitstreamBuffer != nullptr) {
+        nv.fn.nvEncDestroyBitstreamBuffer(impl_->encoder, impl_->bitstream.bitstreamBuffer);
+      }
+      if (nv.fn.nvEncDestroyEncoder != nullptr) {
+        nv.fn.nvEncDestroyEncoder(impl_->encoder);
+      }
+    }
+    impl_->registered_live = false;
+    impl_->bitstream_live = false;
+    impl_->encoder = nullptr;
+    impl_->registered = {};
+    impl_->bitstream = {};
+    if (impl_->nv12 != 0 && cu.cuMemFree != nullptr) {
+      cu.cuMemFree(impl_->nv12);
+      impl_->nv12 = 0;
+    }
+    impl_->destroy_slots();
+    if (impl_->module != nullptr && cu.cuModuleUnload != nullptr) {
+      cu.cuModuleUnload(impl_->module);
+      impl_->module = nullptr;
+    }
+    impl_->kernel = nullptr;
+    if (impl_->stream != nullptr && cu.cuStreamDestroy != nullptr) {
+      cu.cuStreamDestroy(impl_->stream);
+      impl_->stream = nullptr;
+    }
+    if (pushed) {
+      impl_->pop();
+    }
+    if (impl_->ctx != nullptr && cu.cuCtxDestroy != nullptr) {
+      cu.cuCtxDestroy(impl_->ctx);
+      impl_->ctx = nullptr;
+    }
+    impl_->device_index = -1;
+    impl_->ptx.clear();
+  }
+
+  bool NvencCuda::is_open() const {
+    return impl_->encoder != nullptr;
+  }
+
+  const HevcParams &NvencCuda::params() const {
+    return impl_->params;
+  }
+
+  std::string NvencCuda::last_error() const {
+    return impl_->error;
+  }
+
+  int NvencCuda::cuda_device() const {
+    return impl_->device_index;
+  }
+
+}  // namespace platf::linux_vr
