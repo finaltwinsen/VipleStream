@@ -769,6 +769,7 @@ namespace platf::dxgi {
       // Used to determine if the underlying texture changes.
       // Not safe for actual use by the encoder!
       texture2d_t::const_pointer capture_texture_p;
+      uint64_t capture_incarnation = 0;  ///< §ENC-FENCE-ABA：開啟時那張 img 的 incarnation
 
       texture2d_t encoder_texture;
       shader_res_t encoder_input_res;
@@ -779,6 +780,7 @@ namespace platf::dxgi {
 
       void reset() {
         capture_texture_p = nullptr;
+        capture_incarnation = 0;
         encoder_texture.reset();
         encoder_input_res.reset();
         encoder_fence.reset();
@@ -789,8 +791,14 @@ namespace platf::dxgi {
 
     int initialize_image_context(const img_d3d_t &img, encoder_img_ctx_t &img_ctx) {
       // If we've already opened the shared texture, we're done
+      const uint64_t incarnation = img.incarnation.load(std::memory_order_acquire);
       if (img_ctx.encoder_texture && img.capture_texture.get() == img_ctx.capture_texture_p) {
-        return 0;
+        if (incarnation == img_ctx.capture_incarnation) {
+          return 0;
+        }
+        // §ENC-FENCE-ABA：位址相同但已經重建過（舊 fence 已釋放、值歸零）。不重開就會拿舊 fence 等新值、編碼卡死。
+        BOOST_LOG(info) << "[VIPLE-ENC-FENCE] img="sv << img.id << " texture address reused after rebuild (incarnation "sv
+                        << img_ctx.capture_incarnation << " -> "sv << incarnation << ") - reopening shared texture and fence"sv;
       }
 
       // Reset this image context in case it was used before with a different texture.
@@ -840,6 +848,7 @@ namespace platf::dxgi {
       }
 
       img_ctx.capture_texture_p = img.capture_texture.get();
+      img_ctx.capture_incarnation = incarnation;
 
       img_ctx.img_weak = img.weak_from_this();
 
@@ -2083,6 +2092,7 @@ namespace platf::dxgi {
       img->fence_shared_handle = nullptr;
     }
     img->fence_value.store(0);
+    img->incarnation.fetch_add(1, std::memory_order_acq_rel);  // §ENC-FENCE-ABA
     img->data = nullptr;
     if (img->encoder_texture_handle) {
       CloseHandle(img->encoder_texture_handle);

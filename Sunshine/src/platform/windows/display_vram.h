@@ -27,6 +27,9 @@ namespace platf::dxgi {
     fence_t capture_fence;
     HANDLE fence_shared_handle = {};
     std::atomic<uint64_t> fence_value {0};
+    // §ENC-FENCE-ABA（2026-11-30）：complete_img() 每次重建貼圖與 fence 就加 1。編碼端的快取只比貼圖位址時，
+    // 重建後 D3D11 把同一個位址配回來（ABA），編碼端會拿舊 fence 去等新 fence 的值，GPU 佇列永遠卡住。
+    std::atomic<uint64_t> incarnation {0};
 
     // This is the shared handle used by hwdevice_t to open capture_texture
     HANDLE encoder_texture_handle = {};
