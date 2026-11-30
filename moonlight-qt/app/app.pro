@@ -759,8 +759,8 @@ unix:!macx:openxr:libplacebo {
             QT += webenginequick
             DEFINES += HAVE_WEBENGINE
         }
-        SOURCES += streaming/player/mediapipeline.cpp streaming/player/playerpanel.cpp streaming/player/playersession.cpp
-        HEADERS += streaming/player/mediapipeline.h streaming/player/playerformat.h streaming/player/playerpanel.h                    streaming/player/playersession.h streaming/player/playersync.h
+        SOURCES += streaming/player/mediapipeline.cpp streaming/player/playerpanel.cpp streaming/player/playersession.cpp streaming/player/formatprobe.cpp
+        HEADERS += streaming/player/formatdetect.h streaming/player/formatprobe.h streaming/player/mediapipeline.h streaming/player/playerformat.h streaming/player/playerpanel.h                    streaming/player/playersession.h streaming/player/playersync.h
     }
 }
 

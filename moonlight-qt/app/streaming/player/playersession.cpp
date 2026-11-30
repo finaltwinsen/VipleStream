@@ -62,7 +62,8 @@ constexpr float kDepthEyeStepDeg = 0.1f;  // 180°／360°：每格每一眼往�
 constexpr double kVideoOnlyRebaseSec = 0.25;
 
 // 格式按鈕依序切換的清單
-const char* const kFormatCycle[] = {"flat", "flat-sbs", "flat-tb", "180-sbs", "180-mono", "360-mono", "360-tb", "360-sbs", "360eac-mono"};
+const char* const kFormatCycle[] = {"flat", "flat-sbs", "flat-tb", "180-sbs", "180-mono", "360-mono", "360-tb", "360-sbs", "360eac-mono",
+                                    "fisheye-sbs", "fisheye-mono"};
 
 QString formatLabel(const playerfmt::Format& f)
 {
@@ -72,6 +73,7 @@ QString formatLabel(const playerfmt::Format& f)
     case playerfmt::Projection::Equirect180: s = QStringLiteral("180°"); break;
     case playerfmt::Projection::Equirect360: s = QStringLiteral("360°"); break;
     case playerfmt::Projection::Eac360: s = QStringLiteral("360° EAC"); break;
+    case playerfmt::Projection::Fisheye: s = QStringLiteral("Fisheye %1°").arg(f.fisheyeFov()); break;
     }
     if (f.stereo == playerfmt::Stereo::LeftRight) {
         s = f.projection == playerfmt::Projection::Flat ? QStringLiteral("3D SBS") : s + QStringLiteral(" SBS");
@@ -95,6 +97,33 @@ QString historyKey(const QString& source)
 {
     return QStringLiteral("player/history/") +
            QString::fromLatin1(QCryptographicHash::hash(source.toUtf8(), QCryptographicHash::Sha1).toHex().left(16));
+}
+
+// §VR-PLAYER-DETECT：「同一個資料夾」的設定鍵。本機檔＝所在資料夾；host 的分享檔＝主機＋分享資料夾＋子資料夾；網址＝主機＋路徑的上一層。
+// 網站的影片（YouTube 等）沒有資料夾，回空字串
+QString folderKey(const QString& source)
+{
+    QString folder;
+    const QUrl u(source);
+    if (u.path() == QLatin1String("/viple/media/file")) {
+        const QUrlQuery q(u);
+        const QString path = q.queryItemValue(QStringLiteral("path"), QUrl::FullyDecoded);
+        const int slash = path.lastIndexOf(QLatin1Char('/'));
+        folder = u.host() + QLatin1Char('|') + q.queryItemValue(QStringLiteral("root")) + QLatin1Char('|') +
+                 (slash >= 0 ? path.left(slash) : QString());
+    }
+    else if (u.isLocalFile() || !source.contains(QLatin1String("://"))) {
+        folder = QFileInfo(u.isLocalFile() ? u.toLocalFile() : source).absolutePath();
+    }
+    else if (!WebResolver::needsResolve(source)) {
+        const QString path = u.path();
+        folder = u.host() + path.left(std::max(0, static_cast<int>(path.lastIndexOf(QLatin1Char('/')))));
+    }
+    if (folder.isEmpty()) {
+        return QString();
+    }
+    return QStringLiteral("player/folders/") +
+           QString::fromLatin1(QCryptographicHash::hash(folder.toUtf8(), QCryptographicHash::Sha1).toHex().left(16)) + QStringLiteral("/format");
 }
 
 }  // namespace
@@ -269,10 +298,14 @@ int PlayerSession::run(QString* error)
     // 遠近：這支片上次調的
     m_Depth = std::clamp(settings.value(hkey + QStringLiteral("/depth"), 0).toInt(), -kDepthMax, kDepthMax);
 
-    // 畫面格式：使用者指定 > 上次在這支片選的 > 中繼資料 > 檔名 > 平面
+    // 畫面格式（§VR-PLAYER-DETECT，2026-12-01 起）：使用者指定 > 上次在這支片手動選的 > 自動判斷
+    // （中繼資料、檔名、同一個資料夾手動選過的、畫面內容加權，formatdetect.h）
+    m_FolderKey = folderKey(m_Config.source);
     QString fmtText = m_Config.format;
+    bool remembered = false;
     if (fmtText.isEmpty() || fmtText == QLatin1String("auto")) {
         fmtText = settings.value(hkey + QStringLiteral("/format"), QStringLiteral("auto")).toString();
+        remembered = fmtText != QLatin1String("auto");
     }
     // 檔名標記：本機檔用檔名、網址用路徑；網站的影片（V4）用片名（YouTube 的 DASH 串流不一定帶 360° 中繼資料，
     // 片名裡常有「360°」「VR180」）
@@ -287,7 +320,33 @@ int PlayerSession::run(QString* error)
                              : QUrl(m_Config.source).isLocalFile() || !m_Config.source.contains(QLatin1String("://"))
                                  ? QFileInfo(m_Config.source).fileName()
                                  : QUrl(m_Config.source).path();
-    m_Format = playerfmt::decide(fmtText.toStdString(), info.hints, fileName.toStdString(), &m_FormatSource);
+    if (playerfmt::parse(fmtText.toStdString(), &m_Format)) {
+        m_FormatSource = remembered ? playerfmt::Source::Remembered : playerfmt::Source::User;
+    }
+    else {
+        m_DetectInputs = playerdetect::Inputs();
+        m_DetectInputs.hints = info.hints;
+        m_DetectInputs.fileName = fileName.toStdString();
+        m_DetectInputs.folderFormat = m_FolderKey.isEmpty() ? std::string() : settings.value(m_FolderKey).toString().toStdString();
+        m_DetectInputs.frameAspect = info.frameAspect;
+        const playerdetect::Decision d = playerdetect::decide(m_DetectInputs);
+        m_Format = d.format;
+        m_FormatSource = d.source;
+        m_DetectConf = d.confidence;
+        m_FormatOrder.clear();
+        for (const playerdetect::Candidate& c : d.ranked) {
+            m_FormatOrder.push_back(playerfmt::name(c.format));
+        }
+        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-PLAYER-DETECT] before picture analysis: %s conf=%.2f (%s)%s",
+                    playerfmt::name(d.format).c_str(), d.confidence, d.why.c_str(),
+                    m_DetectInputs.folderFormat.empty() ? "" : " folder-pref");
+        if (info.hints.multiView) {
+            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-PLAYER-DETECT] MV-HEVC spatial video: the decoder gives the left view only, showing it in 2D");
+        }
+        // 畫面分析：設定可關（影片模式選片頁的「從畫面判斷格式」，player/autoDetect）；中繼資料已經把投影與立體都說清楚的不必分析
+        const bool metaSure = d.source == playerfmt::Source::Metadata && d.confidence >= 0.97;
+        m_DetectPending = settings.value(QStringLiteral("player/autoDetect"), true).toBool() && !metaSure;
+    }
     // 網站說了投影（YouTube 的 projectionType，經 yt-dlp）：以它為準。2026-11-02 使用者回報三支 YouTube 360° 片都判錯：
     // 那幾支其實是等距柱狀（equi），舊規則「YouTube 的 360° 一律當 EAC」把它們都轉成了 EAC
     //   - equi*：等距柱狀，不轉 EAC；容器沒說投影（判成平面）時補成 360°；equi_threed_top_bottom＝上下立體
@@ -295,7 +354,10 @@ int PlayerSession::run(QString* error)
     //   - 沒說：照舊（YouTube 的 360° 當 EAC）
     const QString host = QUrl(m_Config.source).host().toLower();
     const bool youtube = host.endsWith(QLatin1String("youtube.com")) || host == QLatin1String("youtu.be");
-    if (m_FormatSource != playerfmt::Source::User) {
+    if (!webProjection.isEmpty()) {
+        m_DetectPending = false;  // 網站說了投影，以它為準（下面），不分析畫面
+    }
+    if (m_FormatSource != playerfmt::Source::User && m_FormatSource != playerfmt::Source::Remembered) {
         if (webProjection.startsWith(QLatin1String("equi"))) {
             if (m_Format.projection == playerfmt::Projection::Flat || m_Format.projection == playerfmt::Projection::Eac360) {
                 m_Format.projection = playerfmt::Projection::Equirect360;
@@ -317,6 +379,38 @@ int PlayerSession::run(QString* error)
     }
     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-PLAYER] format %s (from %s)", playerfmt::name(m_Format).c_str(),
                 playerfmt::sourceName(m_FormatSource));
+    // §VR-PLAYER-DETECT：另一條執行緒解幾張分散的畫面（軟體解碼、不碰播放用的硬體解碼器），做完由 pollDetect() 收
+    struct ProbeStop {
+        PlayerSession* s;
+        ~ProbeStop() { s->stopProbe(); }
+    } probeStop{this};
+    if (m_DetectPending) {
+        MediaOptions po = mo;
+        po.enableAudio = false;
+        po.audioUrl.clear();
+        po.startSec = 0.0;
+        m_ProbeThread = std::thread([this, po]() {
+            player::MediaPipeline probe;
+            {
+                std::lock_guard<std::mutex> lk(m_ProbeMutex);
+                m_ProbeMedia = &probe;
+            }
+            playerprobe::Params pp;
+            playerprobe::Result r;
+            std::string err;
+            const bool ok = probe.probeStillsFrom(po, pp, &r, &err);
+            {
+                std::lock_guard<std::mutex> lk(m_ProbeMutex);
+                m_ProbeMedia = nullptr;
+            }
+            probe.close();
+            std::lock_guard<std::mutex> lk(m_ProbeMutex);
+            m_ProbeResult = std::move(r);
+            m_ProbeOk = ok;
+            m_ProbeErr = err;
+            m_ProbeDone = true;
+        });
+    }
     m_PanelState.title = !m_Config.title.isEmpty() ? m_Config.title
                          : !webTitle.isEmpty()     ? webTitle
                          : !info.title.empty()     ? QString::fromStdString(info.title)
@@ -416,6 +510,7 @@ int PlayerSession::run(QString* error)
             break;
         }
         handleCommands();
+        pollDetect();  // §VR-PLAYER-DETECT
         if (m_Stop.load()) {
             break;
         }
@@ -621,8 +716,12 @@ int PlayerSession::run(QString* error)
     settings.setValue(hkey + QStringLiteral("/position"), m_Ended ? 0.0 : pos);
     settings.setValue(hkey + QStringLiteral("/duration"), info.durationSec);
     settings.setValue(hkey + QStringLiteral("/lastPlayed"), QDateTime::currentSecsSinceEpoch());
-    if (m_FormatSource == playerfmt::Source::User) {
+    if (m_FormatSource == playerfmt::Source::User || m_FormatSource == playerfmt::Source::Remembered) {
         settings.setValue(hkey + QStringLiteral("/format"), QString::fromStdString(playerfmt::name(m_Format)));
+    }
+    // §VR-PLAYER-DETECT：這一場手動換過格式＝同一個資料夾的其他片也偏向這個格式（判斷時加分，不是直接套用）
+    if (m_FormatTouched && !m_FolderKey.isEmpty()) {
+        settings.setValue(m_FolderKey, QString::fromStdString(playerfmt::name(m_Format)));
     }
     if (m_Depth != 0) {
         settings.setValue(hkey + QStringLiteral("/depth"), m_Depth);
@@ -724,9 +823,100 @@ void PlayerSession::inputPanelClick(float u, float v)
 void PlayerSession::applyFormat()
 {
     if (xrLayoutLive()) {
-        m_Xr->setPlayerLayout(static_cast<int>(m_Format.projection), static_cast<int>(m_Format.stereo), m_Media.info().frameAspect);
+        // §VR-PLAYER-DETECT：魚眼的投影代碼帶視角（1000＋度數，playerfmt::layoutCode）
+        m_Xr->setPlayerLayout(playerfmt::layoutCode(m_Format), static_cast<int>(m_Format.stereo), m_Media.info().frameAspect);
     }
     m_PanelState.formatLabel = formatLabel(m_Format);
+}
+
+void PlayerSession::stopProbe()
+{
+    {
+        std::lock_guard<std::mutex> lk(m_ProbeMutex);
+        if (m_ProbeMedia != nullptr) {
+            m_ProbeMedia->abort();
+        }
+    }
+    if (m_ProbeThread.joinable()) {
+        m_ProbeThread.join();
+    }
+}
+
+void PlayerSession::pollDetect()
+{
+    if (!m_DetectPending) {
+        return;
+    }
+    playerprobe::Result r;
+    bool ok = false;
+    std::string err;
+    {
+        std::lock_guard<std::mutex> lk(m_ProbeMutex);
+        if (!m_ProbeDone) {
+            return;
+        }
+        r = std::move(m_ProbeResult);
+        ok = m_ProbeOk;
+        err = m_ProbeErr;
+    }
+    m_DetectPending = false;
+    if (m_ProbeThread.joinable()) {
+        m_ProbeThread.join();
+    }
+    if (!ok) {
+        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-PLAYER-DETECT] picture analysis unavailable: %s", err.c_str());
+        return;
+    }
+    playerdetect::Inputs in = m_DetectInputs;
+    in.content = playerdetect::analyze(r.images);
+    if (r.frameHints.haveStereo && !in.hints.haveStereo) {
+        in.hints.haveStereo = true;  // H.264／HEVC 的 frame packing SEI（解碼才看得到）
+        in.hints.stereo = r.frameHints.stereo;
+        in.hints.fromSei = true;
+    }
+    const playerdetect::Decision d = playerdetect::decide(in);
+    const playerdetect::Content& c = in.content;
+    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                "[VIPLE-PLAYER-DETECT] %s; picture: aspect=%.2f LR=%.2f TB=%.2f corner=%.2f/%.2f/%.2f pole=%.2f/%.2f/%.2f "
+                "wrap=%.1f/%.1f/%.1f -> %s conf=%.2f (%s)",
+                r.note.c_str(), static_cast<double>(c.aspect), static_cast<double>(c.simLR), static_cast<double>(c.simTB),
+                static_cast<double>(c.eye[0].cornerDark), static_cast<double>(c.eye[1].cornerDark), static_cast<double>(c.eye[2].cornerDark),
+                static_cast<double>(c.eye[0].poleRatio), static_cast<double>(c.eye[1].poleRatio), static_cast<double>(c.eye[2].poleRatio),
+                static_cast<double>(c.eye[0].wrapRatio), static_cast<double>(c.eye[1].wrapRatio), static_cast<double>(c.eye[2].wrapRatio),
+                playerfmt::name(d.format).c_str(), d.confidence, d.why.c_str());
+    if (m_FormatTouched || m_FormatSource == playerfmt::Source::User || m_FormatSource == playerfmt::Source::Remembered) {
+        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-PLAYER-DETECT] not applied: the format was chosen by hand");
+        return;
+    }
+    m_FormatOrder.clear();
+    for (const playerdetect::Candidate& cand : d.ranked) {
+        m_FormatOrder.push_back(playerfmt::name(cand.format));
+    }
+    const bool changed = d.format != m_Format;
+    if (changed && (d.confidence >= playerdetect::kConfidentAt || d.confidence > m_DetectConf ||
+                    m_FormatSource == playerfmt::Source::Default)) {
+        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-PLAYER-DETECT] format %s -> %s", playerfmt::name(m_Format).c_str(),
+                    playerfmt::name(d.format).c_str());
+        m_Format = d.format;
+        m_FormatSource = d.source;
+        m_DetectConf = d.confidence;
+        applyFormat();
+    }
+    else if (!changed) {
+        m_DetectConf = std::max(m_DetectConf, d.confidence);
+    }
+    // 提示：換了格式，或沒有把握（不論換了沒有）。控制列的格式鈕下一個就是第二可能的。一般的平面片判成平面、沒有換的話不提示
+    // （大部分的片子都是這種，每次都跳「不確定」很煩）
+    const bool plainFlat = m_Format.projection == playerfmt::Projection::Flat && m_Format.stereo == playerfmt::Stereo::Mono;
+    if (m_Xr != nullptr && (changed || (d.confidence < playerdetect::kConfidentAt && !plainFlat))) {
+        const QString label = formatLabel(m_Format);
+        const QString next = d.ranked.size() > 1 ? formatLabel(d.ranked[1].format) : QString();
+        m_Xr->showToast(d.confidence >= playerdetect::kConfidentAt
+                            ? tr("Picture format: %1 (detected)").arg(label)
+                            : tr("Picture format: %1? Not sure - the Format button switches to %2").arg(label, next),
+                        5000);
+    }
+    updatePanel(true);
 }
 
 void PlayerSession::applyScreen()
@@ -778,9 +968,21 @@ void PlayerSession::handleCommands()
         }
         case Cmd::Format: {
             // value < 0：照清單換下一個；否則是 kFormatCycle 的索引
+            // §VR-PLAYER-DETECT：自動判斷過的片子，換下一個時先照判斷的名次（第二可能、第三可能…）走一輪
             int idx = 0;
             const std::string cur = playerfmt::name(m_Format);
             const int n = static_cast<int>(sizeof(kFormatCycle) / sizeof(kFormatCycle[0]));
+            std::string nextName;
+            if (c.value < 0.0 && m_FormatOrder.size() > 1) {
+                const size_t top = std::min<size_t>(m_FormatOrder.size(), 6);
+                size_t at = top;
+                for (size_t i = 0; i < top; i++) {
+                    if (m_FormatOrder[i] == cur) {
+                        at = i;
+                    }
+                }
+                nextName = m_FormatOrder[(at + 1) % top];
+            }
             if (c.value < 0.0) {
                 for (int i = 0; i < n; i++) {
                     if (cur == kFormatCycle[i]) {
@@ -791,7 +993,10 @@ void PlayerSession::handleCommands()
             else {
                 idx = std::clamp(static_cast<int>(c.value), 0, n - 1);
             }
-            playerfmt::parse(kFormatCycle[idx], &m_Format);
+            if (nextName.empty() || !playerfmt::parse(nextName, &m_Format)) {
+                playerfmt::parse(kFormatCycle[idx], &m_Format);
+            }
+            m_FormatTouched = true;
             m_FormatSource = playerfmt::Source::User;
             applyFormat();
             SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-PLAYER] format -> %s (user)", playerfmt::name(m_Format).c_str());

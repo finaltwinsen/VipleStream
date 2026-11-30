@@ -1,6 +1,7 @@
 // VipleStream 2.0 §VR-PLAYER — 見 mediapipeline.h。
 
 #include "mediapipeline.h"
+#include "formatprobe.h"  // §VR-PLAYER-DETECT
 
 #include <SDL.h>
 
@@ -369,27 +370,8 @@ bool MediaPipeline::open(const MediaOptions& options, std::string* error)
         m_Info.title = t->value;
     }
     m_VideoTb = av_q2d(vs->time_base);
-    // 360°／立體中繼資料
-    if (const AVPacketSideData* sd = av_packet_side_data_get(vp->coded_side_data, vp->nb_coded_side_data, AV_PKT_DATA_SPHERICAL)) {
-        const AVSphericalMapping* sm = reinterpret_cast<const AVSphericalMapping*>(sd->data);
-        m_Info.hints.haveSpherical = true;
-        if (sm->projection == AV_SPHERICAL_EQUIRECTANGULAR || sm->projection == AV_SPHERICAL_EQUIRECTANGULAR_TILE) {
-            m_Info.hints.sphericalEquirect = true;
-            const double lr = (static_cast<double>(sm->bound_left) + static_cast<double>(sm->bound_right)) / 4294967296.0;
-            m_Info.hints.spherical180 = lr > 0.4;
-        }
-        else if (sm->projection == AV_SPHERICAL_HALF_EQUIRECTANGULAR) {
-            m_Info.hints.sphericalEquirect = true;
-            m_Info.hints.spherical180 = true;
-        }
-    }
-    if (const AVPacketSideData* sd = av_packet_side_data_get(vp->coded_side_data, vp->nb_coded_side_data, AV_PKT_DATA_STEREO3D)) {
-        const AVStereo3D* s3 = reinterpret_cast<const AVStereo3D*>(sd->data);
-        m_Info.hints.haveStereo = true;
-        m_Info.hints.stereo = s3->type == AV_STEREO3D_SIDEBYSIDE ? playerfmt::Stereo::LeftRight
-                              : s3->type == AV_STEREO3D_TOPBOTTOM ? playerfmt::Stereo::TopBottom
-                                                                  : playerfmt::Stereo::Mono;
-    }
+    // 360°／立體中繼資料（§VR-PLAYER-DETECT 起和格式探測共用一份：formatprobe.cpp 的 readHints，多了魚眼、立方體、MV-HEVC）
+    playerprobe::readHints(vs, &m_Info.hints);
     if (m_AudioStream >= 0) {
         AVStream* as = m_Inputs[static_cast<size_t>(m_AudioInput)]->fmt->streams[m_AudioStream];
         m_Info.hasAudio = true;
@@ -552,6 +534,30 @@ bool MediaPipeline::openAudioDevice(std::string* error)
     m_DevBufferFrames = have.samples > 0 ? have.samples : 1024;
     m_Ring.assign(kRingFrames * 2, 0.0f);
     return true;
+}
+
+bool MediaPipeline::probeStillsFrom(const MediaOptions& options, const playerprobe::Params& params, playerprobe::Result* out,
+                                    std::string* error)
+{
+    m_Opt = options;
+    avformat_network_init();
+    m_Inputs.push_back(new Input());
+    if (!openInput(*m_Inputs[0], options.url, error)) {
+        return false;
+    }
+    AVFormatContext* fmt = m_Inputs[0]->fmt;
+    const int vs = av_find_best_stream(fmt, AVMEDIA_TYPE_VIDEO, -1, -1, nullptr, 0);
+    if (vs < 0) {
+        *error = "no video stream";
+        return false;
+    }
+    playerprobe::Params pp = params;
+    pp.abort = &m_Abort;
+    const bool ok = playerprobe::probeStills(fmt, vs, pp, out);
+    if (!ok) {
+        *error = out->note;
+    }
+    return ok;
 }
 
 void MediaPipeline::close()

@@ -16,6 +16,7 @@
 #pragma once
 
 #include <cctype>
+#include <cstdlib>
 #include <cstdio>
 #include <functional>
 #include <string>
@@ -24,26 +25,39 @@
 namespace playerfmt {
 
 // Eac360＝等角立方體（YouTube 的 360° 影片用這種：3×2 六個面，下排轉 90°，排法同 FFmpeg v360 的 eac）
-enum class Projection { Flat = 0, Equirect180 = 1, Equirect360 = 2, Eac360 = 3 };
+// Fisheye＝等距魚眼（§VR-PLAYER-DETECT，2026-12-01）：每一眼是一個內切圓，半徑與離正前方的角度成正比，視角 fovDeg
+// （VR180 相機常見 180～220°；Canon RF 5.2 mm 雙魚眼是 190°）
+enum class Projection { Flat = 0, Equirect180 = 1, Equirect360 = 2, Eac360 = 3, Fisheye = 4 };
 enum class Stereo { Mono = 0, LeftRight = 1, TopBottom = 2 };
 
 struct Format {
     Projection projection = Projection::Flat;
     Stereo stereo = Stereo::Mono;
-    bool operator==(const Format& o) const { return projection == o.projection && stereo == o.stereo; }
+    int fovDeg = 0;  // 只有魚眼用：視角（度）；0＝預設 180
+    int fisheyeFov() const { return fovDeg > 0 ? fovDeg : 180; }
+    bool operator==(const Format& o) const
+    {
+        return projection == o.projection && stereo == o.stereo &&
+               (projection != Projection::Fisheye || fisheyeFov() == o.fisheyeFov());
+    }
     bool operator!=(const Format& o) const { return !(*this == o); }
 };
 
-// 從哪裡判斷出來的（給 log 與介面看）
-enum class Source { User = 0, Metadata = 1, FileName = 2, Default = 3 };
+// 從哪裡判斷出來的（給 log 與介面看）。Remembered＝這支片上次手動選的；Folder＝同一個資料夾手動選過的；Content＝畫面內容
+enum class Source { User = 0, Metadata = 1, FileName = 2, Default = 3, Remembered = 4, Folder = 5, Content = 6 };
 
 // 呼叫端從容器讀出的中繼資料（沒有就留 false）
 struct Hints {
     bool haveSpherical = false;
     bool sphericalEquirect = false;  // AV_SPHERICAL_EQUIRECTANGULAR（含 tile 版本）
     bool spherical180 = false;       // equirect 的左右邊界裁掉約一半（bound_left＋bound_right ≈ 0.5）
+    bool sphericalFisheye = false;   // AV_SPHERICAL_FISHEYE（FFmpeg 7.1 起；Apple 的 vexu 等）
+    bool sphericalCube = false;      // AV_SPHERICAL_CUBEMAP
+    int fisheyeFovDeg = 0;           // 中繼資料給的視角（沒有＝0）
     bool haveStereo = false;
     Stereo stereo = Stereo::Mono;    // AV_STEREO3D_SIDEBYSIDE→LeftRight、TOPBOTTOM→TopBottom、2D→Mono
+    bool fromSei = false;            // stereo 來自 H.264／HEVC 的 frame packing SEI（解碼後才知道）
+    bool multiView = false;          // MV-HEVC（Apple 空間影片）：兩眼是兩個 view，解碼器只給基本 view（左眼），當成 2D
 };
 
 // 正規名稱（CLI、設定、log 共用）：flat、flat-sbs、flat-tb、180-mono、180-sbs、180-tb、360-mono、360-sbs、360-tb、
@@ -53,12 +67,22 @@ inline std::string name(const Format& f)
     const char* p = f.projection == Projection::Flat          ? "flat"
                     : f.projection == Projection::Equirect180 ? "180"
                     : f.projection == Projection::Equirect360 ? "360"
+                    : f.projection == Projection::Fisheye     ? "fisheye"
                                                               : "360eac";
     const char* s = f.stereo == Stereo::Mono ? "mono" : (f.stereo == Stereo::LeftRight ? "sbs" : "tb");
     if (f.projection == Projection::Flat) {
         return f.stereo == Stereo::Mono ? std::string("flat") : std::string("flat-") + s;
     }
+    if (f.projection == Projection::Fisheye && f.fisheyeFov() != 180) {
+        return std::string(p) + std::to_string(f.fisheyeFov()) + "-" + s;
+    }
     return std::string(p) + "-" + s;
+}
+
+// 給 XrContext::setPlayerLayout 的投影代碼：0 平面、1 180°、2 360°、3 EAC；魚眼＝1000＋視角（度）
+inline int layoutCode(const Format& f)
+{
+    return f.projection == Projection::Fisheye ? 1000 + f.fisheyeFov() : static_cast<int>(f.projection);
 }
 
 inline const char* sourceName(Source s)
@@ -67,6 +91,9 @@ inline const char* sourceName(Source s)
     case Source::User: return "user";
     case Source::Metadata: return "metadata";
     case Source::FileName: return "filename";
+    case Source::Remembered: return "remembered";
+    case Source::Folder: return "folder";
+    case Source::Content: return "content";
     default: return "default";
     }
 }
@@ -107,15 +134,79 @@ inline bool parse(const std::string& text, Format* out)
         if (t == a.n) {
             out->projection = a.p;
             out->stereo = a.s;
+            out->fovDeg = 0;
             return true;
         }
+    }
+    // 魚眼：fisheye[視角]-mono|sbs|tb，或只寫 fisheye[視角]（預設左右立體）
+    if (t.compare(0, 7, "fisheye") == 0) {
+        size_t i = 7;
+        int fov = 0;
+        while (i < t.size() && std::isdigit(static_cast<unsigned char>(t[i])) && fov < 1000) {
+            fov = fov * 10 + (t[i] - '0');
+            i++;
+        }
+        Stereo st = Stereo::LeftRight;
+        const std::string rest = t.substr(i);
+        if (rest == "-mono") st = Stereo::Mono;
+        else if (rest == "-tb") st = Stereo::TopBottom;
+        else if (rest != "-sbs" && !rest.empty()) return false;
+        if (fov != 0 && (fov < 120 || fov > 270)) return false;
+        out->projection = Projection::Fisheye;
+        out->stereo = st;
+        out->fovDeg = fov == 180 ? 0 : fov;
+        return true;
     }
     return false;
 }
 
+// 檔名標記拆成投影與立體兩部分（自動判斷要分開加權）：-1＝沒說
+struct NameTags {
+    int projection = -1;  // Projection
+    int stereo = -1;      // Stereo
+    bool eac = false;
+    int fovDeg = 0;       // 魚眼的視角（mkx200、vrca220、rf52…）
+};
+inline NameTags nameTags(const std::string& fileName);
+
 // 檔名（或網址的路徑最後一段）裡的標記。回傳 true＝至少認出一個標記
 inline bool fromFileName(const std::string& fileName, Format* out)
 {
+    const NameTags t = nameTags(fileName);
+    if (t.projection < 0 && t.stereo < 0) {
+        return false;
+    }
+    Format f;
+    f.projection = t.projection >= 0 ? static_cast<Projection>(t.projection) : Projection::Flat;
+    if (f.projection == Projection::Equirect360 && t.eac) {
+        f.projection = Projection::Eac360;
+    }
+    if (f.projection == Projection::Fisheye) {
+        f.fovDeg = t.fovDeg == 180 ? 0 : t.fovDeg;
+    }
+    if (t.stereo >= 0) {
+        f.stereo = static_cast<Stereo>(t.stereo);
+    }
+    else {
+        // 只有投影的標記：180°（含魚眼）預設立體左右、360° 預設單眼
+        f.stereo = (f.projection == Projection::Equirect180 || f.projection == Projection::Fisheye) ? Stereo::LeftRight : Stereo::Mono;
+    }
+    *out = f;
+    return true;
+}
+
+// 標記表（2026-12-01 擴充；大小寫與分隔符號不拘，以非英數字元切開）：
+//   360：360、360vr、vr360、360x180、equirect、erp、mono360（＝360 單眼）、360mono、360tb／360ou／360sbs／360lr（黏在一起）
+//   180：180、vr180、180vr、180x180、half360、180mono、180sbs／180lr／180tb、180_3dh 這類分開寫的也行
+//   魚眼：fisheye、fish、fe、dualfisheye、fisheye180／fisheye190／fisheye200…、mkx200／mkx220（視角 200／220）、vrca220（220）、
+//         rf52（Canon RF 5.2 mm 雙魚眼，190）
+//   左右：sbs、lr、3dh、hsbs、fsbs、halfsbs、fullsbs、sidebyside、leftright、stereo、rl（右左也當左右，畫面不交換）
+//   上下：tb、ou、3dv、tab、htab、hou、overunder、topbottom、halftab、fulltab
+//   單眼：mono、2d
+//   等角立方體：eac
+inline NameTags nameTags(const std::string& fileName)
+{
+    NameTags out;
     // 只看最後一段、去掉副檔名與查詢字串
     std::string base = fileName;
     const size_t q = base.find_first_of("?#");
@@ -145,19 +236,40 @@ inline bool fromFileName(const std::string& fileName, Format* out)
     if (!cur.empty()) {
         tokens.push_back(cur);
     }
-    bool is180 = false, is360 = false, lr = false, tb = false, mono = false, eac = false;
+    bool is180 = false, is360 = false, lr = false, tb = false, mono = false, eac = false, fish = false;
+    int fov = 0;
     for (const std::string& k : tokens) {
-        if (k == "360" || k == "360vr" || k == "vr360" || k == "360x180" || k == "equirect" || k == "mono360") {
+        if (k == "360" || k == "360vr" || k == "vr360" || k == "360x180" || k == "equirect" || k == "erp" || k == "mono360") {
             is360 = true;
             if (k == "mono360") {
                 mono = true;
             }
         }
-        else if (k == "180" || k == "vr180" || k == "180vr" || k == "180x180" || k == "fisheye180") {
+        else if (k == "180" || k == "vr180" || k == "180vr" || k == "180x180" || k == "half360") {
             is180 = true;
         }
-        else if (k == "sbs" || k == "lr" || k == "3dh" || k == "hsbs" || k == "fsbs" || k == "halfsbs" || k == "fullsbs" ||
-                 k == "sidebyside" || k == "leftright" || k == "stereo") {
+        else if (k == "fisheye" || k == "fish" || k == "fe" || k == "dualfisheye" || k == "fisheyes") {
+            fish = true;
+        }
+        else if ((k.compare(0, 7, "fisheye") == 0 && k.size() > 7 && std::isdigit(static_cast<unsigned char>(k[7]))) ||
+                 (k.compare(0, 3, "mkx") == 0 && k.size() > 3 && std::isdigit(static_cast<unsigned char>(k[3]))) ||
+                 (k.compare(0, 4, "vrca") == 0 && k.size() > 4 && std::isdigit(static_cast<unsigned char>(k[4]))) ||
+                 (k.compare(0, 2, "fe") == 0 && k.size() == 5 && std::isdigit(static_cast<unsigned char>(k[2])))) {
+            // 鏡頭／視角標記：數字就是視角（mkx200＝200°、vrca220＝220°、fisheye190＝190°、fe190＝190°）
+            size_t i = 0;
+            while (i < k.size() && !std::isdigit(static_cast<unsigned char>(k[i]))) i++;
+            const int v = std::atoi(k.c_str() + i);
+            if (v >= 120 && v <= 270) {
+                fish = true;
+                fov = v;
+            }
+        }
+        else if (k == "rf52" || k == "rf5" || k == "dualfish") {
+            fish = true;
+            fov = k == "dualfish" ? 0 : 190;
+        }
+        else if (k == "sbs" || k == "lr" || k == "rl" || k == "3dh" || k == "hsbs" || k == "fsbs" || k == "halfsbs" ||
+                 k == "fullsbs" || k == "sidebyside" || k == "leftright" || k == "stereo") {
             lr = true;
         }
         else if (k == "tb" || k == "ou" || k == "3dv" || k == "tab" || k == "htab" || k == "hou" || k == "overunder" ||
@@ -170,6 +282,10 @@ inline bool fromFileName(const std::string& fileName, Format* out)
         else if (k == "eac") {
             eac = true;
             is360 = true;
+        }
+        else if (k == "3dh180" || k == "180lr3d") {
+            is180 = true;
+            lr = true;
         }
         // 常見的黏在一起寫法：「360tb」「180sbs」「360lr」
         else if (k.size() > 3 && (k.compare(0, 3, "360") == 0 || k.compare(0, 3, "180") == 0)) {
@@ -189,26 +305,27 @@ inline bool fromFileName(const std::string& fileName, Format* out)
             }
         }
     }
-    if (!is180 && !is360 && !lr && !tb) {
-        return false;
+    if (fish) {
+        out.projection = static_cast<int>(Projection::Fisheye);
+        out.fovDeg = fov;
     }
-    Format f;
-    f.projection = is360 ? (eac ? Projection::Eac360 : Projection::Equirect360) : (is180 ? Projection::Equirect180 : Projection::Flat);
+    else if (is360) {
+        out.projection = static_cast<int>(Projection::Equirect360);
+        out.eac = eac;
+    }
+    else if (is180) {
+        out.projection = static_cast<int>(Projection::Equirect180);
+    }
     if (tb) {
-        f.stereo = Stereo::TopBottom;
+        out.stereo = static_cast<int>(Stereo::TopBottom);
     }
     else if (lr) {
-        f.stereo = Stereo::LeftRight;
+        out.stereo = static_cast<int>(Stereo::LeftRight);
     }
-    else if (mono) {
-        f.stereo = Stereo::Mono;
+    else if (mono && (fish || is360 || is180)) {
+        out.stereo = static_cast<int>(Stereo::Mono);
     }
-    else {
-        // 只有投影的標記：180° 預設立體左右、360° 預設單眼
-        f.stereo = f.projection == Projection::Equirect180 ? Stereo::LeftRight : Stereo::Mono;
-    }
-    *out = f;
-    return true;
+    return out;
 }
 
 // 中繼資料 → 格式。回傳 true＝中繼資料有說
@@ -314,6 +431,16 @@ inline int selfTest(const std::function<void(const char* name, bool ok, const st
         {"Holiday 2024.mp4", nullptr},
         {"report_v1.80.mp4", nullptr},
         {"sbs.mp4", "flat-sbs"},
+        // §VR-PLAYER-DETECT（2026-12-01）擴充的標記
+        {"MONO_360_city.mp4", "360-mono"},
+        {"pier_180x180_3dh.mp4", "180-sbs"},
+        {"show-180-3DV.mp4", "180-tb"},
+        {"clip_fisheye_sbs.mp4", "fisheye-sbs"},
+        {"trip_MKX200.mp4", "fisheye200-sbs"},
+        {"cam_vrca220_mono.mp4", "fisheye220-mono"},
+        {"raw_RF52.mp4", "fisheye190-sbs"},
+        {"drone-360x180.mp4", "360-mono"},
+        {"Coffee.mp4", nullptr},
     };
     int idx = 0;
     for (const NameCase& c : kNames) {
@@ -330,7 +457,7 @@ inline int selfTest(const std::function<void(const char* name, bool ok, const st
         // 名稱來回
         bool ok = true;
         std::string bad;
-        for (int p = 0; p < 4; p++) {
+        for (int p = 0; p < 5; p++) {
             for (int s = 0; s < 3; s++) {
                 Format f;
                 f.projection = static_cast<Projection>(p);
@@ -344,6 +471,11 @@ inline int selfTest(const std::function<void(const char* name, bool ok, const st
         }
         Format g;
         ok = ok && !parse("auto", &g) && !parse("bogus", &g);
+        // 魚眼的視角
+        Format f200;
+        ok = ok && parse("fisheye200-sbs", &f200) && f200.projection == Projection::Fisheye && f200.fisheyeFov() == 200 &&
+             name(f200) == "fisheye200-sbs" && layoutCode(f200) == 1200 && parse("fisheye", &g) && name(g) == "fisheye-sbs" &&
+             !parse("fisheye999-sbs", &g);
         check("playerfmt-name-roundtrip", ok, bad.empty() ? "ok" : bad);
     }
     {

@@ -4956,13 +4956,23 @@ vec2 vs_eac(vec3 d) {
 )GLSL";
 
 // 先依投影方式分支（vs_mode 是 uniform）：等角立方體用不到經緯度，不算 normalize／atan2／asin；經緯度那一支照舊
+// §VR-PLAYER-DETECT（2026-12-01）：vs_mode.x ≥ 4＝等距魚眼，視角＝(vs_mode.x − 4)×1000 度：離正前方 θ 的方向落在
+// 內切圓半徑 θ÷視角 的位置（整張寬＝1），超過半個視角的畫成黑色
 const char* kEquiBody = R"GLSL(
 vec2 uv = (gl_FragCoord.xy - vs_off) / vs_esz;
 vec3 dv = vec3(mix(vs_tan.x, vs_tan.y, uv.x), mix(vs_tan.z, vs_tan.w, uv.y), -1.0);
 vec3 rd = vs_rot * dv;
 vec2 e2;
 bool outside = false;
-if (vs_mode.x > 2.5) {
+if (vs_mode.x > 3.5) {
+    vec3 d = normalize(rd);
+    float fov = (vs_mode.x - 4.0) * 1000.0 * 0.017453293;
+    float th = acos(clamp(-d.z, -1.0, 1.0));
+    float l = length(d.xy);
+    vec2 dir2 = l > 1e-6 ? vec2(d.x, -d.y) / l : vec2(0.0);
+    e2 = vec2(0.5) + (th / fov) * dir2;
+    outside = th > 0.5 * fov;
+} else if (vs_mode.x > 2.5) {
     e2 = vs_eac(rd);
 } else {
     vec3 d = normalize(rd);
@@ -5361,7 +5371,8 @@ bool XrVideo::renderImmersive(XrSession session, const XrView views[2], int proj
         }
         float off[2] = {static_cast<float>(x0), 0.0f};
         float esz[2] = {static_cast<float>(eyeW), static_cast<float>(eyeH)};
-        float mode[2] = {static_cast<float>(proj), linear ? 1.0f : 0.0f};
+        // §VR-PLAYER-DETECT：魚眼的 proj＝1000＋視角（playerfmt::layoutCode）→ 4＋視角÷1000
+        float mode[2] = {proj >= 1000 ? 4.0f + static_cast<float>(proj - 1000) / 1000.0f : static_cast<float>(proj), linear ? 1.0f : 0.0f};
         pl_shader sh = pl_dispatch_begin(m_DpFrame);
         pl_shader_desc dd[1] = {sampledTex("vs_equi", m_Equi[slot])};
         pl_shader_var vv[6] = {};

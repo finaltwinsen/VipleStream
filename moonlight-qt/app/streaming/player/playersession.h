@@ -25,6 +25,7 @@
 #include <vector>
 
 #include "mediapipeline.h"
+#include "formatprobe.h"  // §VR-PLAYER-DETECT
 #include "playerformat.h"
 #include "playerpanel.h"
 #include "playersync.h"
@@ -101,6 +102,8 @@ private:
     void updatePanel(bool force);
     void applyFormat();
     void applyScreen();
+    // §VR-PLAYER-DETECT：畫面分析做完了就再判斷一次（播放器執行緒，每圈呼叫）
+    void pollDetect();
     void logWindow(uint64_t nowNs, bool final);
     void runTestScript(double elapsedSec);
 
@@ -120,6 +123,23 @@ private:
     // 只在播放器執行緒
     playerfmt::Format m_Format;
     playerfmt::Source m_FormatSource = playerfmt::Source::Default;
+    // §VR-PLAYER-DETECT（2026-12-01）：自動判斷。開片時先用中繼資料＋檔名＋資料夾判斷（m_DetectInputs），同時另一條執行緒解幾張
+    // 畫面（m_ProbeThread）；分析完再判斷一次，結果不同而且有把握（或原本只是預設）就換。控制列的「格式」鈕在自動判斷之後
+    // 先照判斷的名次換（m_FormatOrder），之後才是固定的清單
+    playerdetect::Inputs m_DetectInputs;
+    double m_DetectConf = 1.0;
+    bool m_DetectPending = false;   // 播放器執行緒：在等畫面分析
+    bool m_FormatTouched = false;   // 使用者在這一場換過格式（畫面分析的結果就不套用）
+    std::vector<std::string> m_FormatOrder;
+    QString m_FolderKey;            // 同一個資料夾手動選過的格式存在這裡（設定的鍵）
+    std::thread m_ProbeThread;
+    std::mutex m_ProbeMutex;
+    player::MediaPipeline* m_ProbeMedia = nullptr;  // m_ProbeMutex：結束時要 abort
+    bool m_ProbeDone = false;                       // m_ProbeMutex
+    bool m_ProbeOk = false;                         // m_ProbeMutex
+    std::string m_ProbeErr;                         // m_ProbeMutex
+    playerprobe::Result m_ProbeResult;              // m_ProbeMutex
+    void stopProbe();
     bool m_PanelVisible = true;
     uint64_t m_PanelShownNs = 0;     // 最近一次互動（自動收起從這裡算）
     uint64_t m_PanelDrawnNs = 0;

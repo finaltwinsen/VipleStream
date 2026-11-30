@@ -34,6 +34,11 @@ struct AVFrame;
 struct SwrContext;
 struct AVBSFContext;
 
+namespace playerprobe {
+struct Params;
+struct Result;
+}
+
 namespace player {
 
 struct MediaOptions {
@@ -100,6 +105,10 @@ public:
     void close();
     // close() 之前可以從任何執行緒呼叫：中斷進行中的網路讀取（open() 會盡快失敗返回）
     void abort();
+    // §VR-PLAYER-DETECT（2026-12-01）：自動判斷格式用——另外開一次同一個來源（同樣的連線設定、host 分享的配對憑證），
+    // 在幾個分散的時間點各解一張畫面（formatprobe.h）。要用另一個 MediaPipeline 物件（不能是正在播的那一個）；
+    // 用完呼叫 close()。abort() 會讓它盡快返回
+    bool probeStillsFrom(const MediaOptions& options, const playerprobe::Params& params, playerprobe::Result* out, std::string* error);
     const MediaInfo& info() const { return m_Info; }
 
     // ── 呈現端（一條執行緒）──
