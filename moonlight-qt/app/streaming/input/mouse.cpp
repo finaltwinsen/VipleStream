@@ -3,6 +3,7 @@
 #include <Limelight.h>
 #include "SDL_compat.h"
 #include "streaming/streamutils.h"
+#include "streaming/xr/xrhotkeyevent.h"  // §XR-HOTKEYS
 
 void SdlInputHandler::handleMouseButtonEvent(SDL_MouseButtonEvent* event)
 {
@@ -371,6 +372,28 @@ void SdlInputHandler::handleXrButton(int button, bool pressed)
 // §KBD-IME-STATE：flags 原樣交給 host（「中/英」帶 VIPLE_KBE_FLAG_IME_TOGGLE；其餘為 0）。
 void SdlInputHandler::handleXrKey(int vk, bool down, uint8_t modifiers, uint8_t flags)
 {
+    // §XR-HOTKEYS／§XR-SCREEN-SIZE（2026-12-01）：頭盔的虛擬鍵盤也認 Ctrl+Alt+Shift＋「+」／「-」／H（頭盔上 2D 串流的子行程沒有
+    // 平面視窗，實體鍵盤收不到，虛擬鍵盤是唯一的鍵盤）。主鍵盤的 =／+、- 與數字鍵盤的 +／- 都認；這一顆不送給 host
+    constexpr uint8_t kAll3 = MODIFIER_CTRL | MODIFIER_ALT | MODIFIER_SHIFT;
+    if (xrhotkeys::g_Active.load(std::memory_order_relaxed) && (modifiers & kAll3) == kAll3) {
+        xrhotkeys::Action a = xrhotkeys::Action::None;
+        if (vk == 0xBB /* VK_OEM_PLUS */ || vk == 0x6B /* VK_ADD */) {
+            a = xrhotkeys::Action::SizeUp;
+        }
+        else if (vk == 0xBD /* VK_OEM_MINUS */ || vk == 0x6D /* VK_SUBTRACT */) {
+            a = xrhotkeys::Action::SizeDown;
+        }
+        else if (vk == 'H') {
+            a = xrhotkeys::Action::Help;
+        }
+        if (a != xrhotkeys::Action::None) {
+            if (down) {
+                SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-XR-HOTKEYS] virtual keyboard combo: action %d", static_cast<int>(a));
+                xrhotkeys::postAction(a, xrhotkeys::Kind::VrController);
+            }
+            return;
+        }
+    }
     LiSendKeyboardEvent2((short)vk, down ? KEY_ACTION_DOWN : KEY_ACTION_UP, (char)modifiers, (char)flags);
 }
 

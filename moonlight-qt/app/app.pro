@@ -718,8 +718,8 @@ unix:!macx:openxr {
 
     PKGCONFIG += openxr
     DEFINES += HAVE_OPENXR
-    SOURCES += streaming/xr/xrprobe_instance.cpp streaming/xr/xrcontext.cpp streaming/xr/xrdesktopscreen.cpp streaming/xr/xrinput.cpp streaming/xr/xrkeyboard.cpp streaming/xr/xrvrcontrollers.cpp
-    HEADERS += streaming/xr/xrprobe_instance.h streaming/xr/xrcontext.h streaming/xr/xrdesktopscreen.h streaming/xr/xrinput.h streaming/xr/xrkeyboard.h streaming/xr/xrvrcontrollers.h
+    SOURCES += streaming/xr/xrprobe_instance.cpp streaming/xr/xrcontext.cpp streaming/xr/xrdesktopscreen.cpp streaming/xr/xrinput.cpp streaming/xr/xrkeyboard.cpp streaming/xr/xrvrcontrollers.cpp streaming/xr/xrhotkeys.cpp
+    HEADERS += streaming/xr/xrprobe_instance.h streaming/xr/xrcontext.h streaming/xr/xrdesktopscreen.h streaming/xr/xrinput.h streaming/xr/xrkeyboard.h streaming/xr/xrvrcontrollers.h streaming/xr/xrhotkeys.h streaming/xr/xrhotkeyspanel.h streaming/xr/xrhotkeyevent.h
 }
 win32:openxr {
     message(OpenXR loader enabled (vcpkg))
@@ -734,8 +734,8 @@ win32:openxr {
     INCLUDEPATH += $$(VCPKG_ROOT)/installed/x64-windows/include
     LIBS += -L$$(VCPKG_ROOT)/installed/x64-windows/lib -lopenxr_loader
     DEFINES += HAVE_OPENXR
-    SOURCES += streaming/xr/xrprobe_instance.cpp streaming/xr/xrcontext.cpp streaming/xr/xrdesktopscreen.cpp streaming/xr/xrinput.cpp streaming/xr/xrkeyboard.cpp streaming/xr/xrvrcontrollers.cpp
-    HEADERS += streaming/xr/xrprobe_instance.h streaming/xr/xrcontext.h streaming/xr/xrdesktopscreen.h streaming/xr/xrinput.h streaming/xr/xrkeyboard.h streaming/xr/xrvrcontrollers.h
+    SOURCES += streaming/xr/xrprobe_instance.cpp streaming/xr/xrcontext.cpp streaming/xr/xrdesktopscreen.cpp streaming/xr/xrinput.cpp streaming/xr/xrkeyboard.cpp streaming/xr/xrvrcontrollers.cpp streaming/xr/xrhotkeys.cpp
+    HEADERS += streaming/xr/xrprobe_instance.h streaming/xr/xrcontext.h streaming/xr/xrdesktopscreen.h streaming/xr/xrinput.h streaming/xr/xrkeyboard.h streaming/xr/xrvrcontrollers.h streaming/xr/xrhotkeys.h streaming/xr/xrhotkeyspanel.h streaming/xr/xrhotkeyevent.h
 }
 # §VR M3a X2：XR 影像路徑（libplacebo 共用 XrContext 的 VkDevice）。需要 openxr 與 libplacebo 都有。
 openxr:libplacebo:!macx {

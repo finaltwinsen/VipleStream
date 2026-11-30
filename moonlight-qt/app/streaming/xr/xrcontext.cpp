@@ -1,6 +1,7 @@
 // VipleStream 2.0 §VR M3a X1 — XrContext 實作。設計見 xrcontext.h。
 
 #include "xrcontext.h"
+#include "xrhotkeyspanel.h"
 #include "backend/sfenv.h"  // §XR-HMD-WAIT：isSteamFrame()
 #include "xrdesktopscreen.h"
 #include "xrphase.h"  // §VR-XRLOOP：相位換算、延遲鏈（header-only）
@@ -236,6 +237,33 @@ void XrContext::setPlayerScreen(float distanceM, float fovDeg)
     m_PlayerDistM.store(distanceM, std::memory_order_relaxed);
     m_PlayerFovDeg.store(fovDeg, std::memory_order_relaxed);
     m_PlayerScreenDirty.store(true, std::memory_order_release);
+}
+
+void XrContext::setDesktopScreenScale(int pct)
+{
+    const float fov = xrhotkeys::fovForScale(m_Options.quadFovDeg, pct);
+    m_PlayerDistM.store(m_Options.quadDistanceM, std::memory_order_relaxed);
+    m_PlayerFovDeg.store(fov, std::memory_order_relaxed);
+    m_PlayerScreenDirty.store(true, std::memory_order_release);
+    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-XR] screen size %d%% (%.1f deg at %.2f m)", xrhotkeys::clampScalePct(pct),
+                static_cast<double>(fov), static_cast<double>(m_Options.quadDistanceM));
+}
+
+void XrContext::setHelpPanel(const QImage& img, bool visible)
+{
+    {
+        std::lock_guard<std::mutex> lk(m_HelpMutex);
+        if (!img.isNull()) {
+            m_HelpImg = img;
+            m_HelpDirty = true;
+        }
+    }
+    m_HelpVisible.store(visible, std::memory_order_release);
+}
+
+uint32_t XrContext::controllerActivityMs() const
+{
+    return m_Input != nullptr ? m_Input->activityMs() : 0;
 }
 
 void XrContext::setPlayerPanel(const QImage& img, bool visible)
@@ -1540,6 +1568,11 @@ bool XrContext::createQuadSwapchain(QString* error)
                              &m_PanelImageCount, "player panel");
         createSolidSwapchain(static_cast<uint32_t>(kSubW), static_cast<uint32_t>(kSubH), &m_SubSwapchain, &m_SubImages,
                              &m_SubImageCount, "player subtitle");
+    }
+    // §XR-HOTKEYS：XR 桌面（2D 串流）的快捷鍵說明面板。建不起來只是看不到說明
+    if (!m_Options.pcvr && !m_Options.player && m_Options.shellWidth == 0) {
+        createSolidSwapchain(static_cast<uint32_t>(xrhotkeys::kPanelW), static_cast<uint32_t>(xrhotkeys::kPanelH), &m_HelpSwapchain,
+                             &m_HelpImages, &m_HelpImageCount, "hotkey help");
     }
     // §VR-SHELL：介面面板
     if (m_Options.shellWidth > 0 && m_Options.shellHeight > 0) {
@@ -2994,8 +3027,17 @@ void XrContext::frameThreadMain()
         bool pcvrFullQuadsOn = false;   // 這一格有疊全視野 quad（fullQ 已在 layers[] 裡）
         int pcvrLayersMode = 0;
         float playerEyeAspect = 0.0f;  // §VR-PLAYER：這一格每眼的畫面比例（螢幕高度＝寬÷它）
-        if (m_Options.player && m_PlayerScreenDirty.exchange(false, std::memory_order_acq_rel)) {
+        if (m_BaseScreenW <= 0.0f) {
+            m_BaseScreenW = m_Screen->quadWidthM();  // §XR-SCREEN-SIZE：第一格時還沒有改過大小
+        }
+        // §XR-SCREEN-SIZE：XR 桌面也用同一組要求（setDesktopScreenScale）
+        if ((m_Options.player || !m_Options.pcvr) && m_PlayerScreenDirty.exchange(false, std::memory_order_acq_rel)) {
             m_Screen->setGeometry(m_PlayerDistM.load(std::memory_order_relaxed), m_PlayerFovDeg.load(std::memory_order_relaxed));
+            if (!m_Options.player) {
+                SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-XR] screen geometry applied: %.2f m wide at %.2f m (%.0f%% of %.2f m)",
+                            static_cast<double>(m_Screen->quadWidthM()), static_cast<double>(m_Screen->distanceM()),
+                            m_BaseScreenW > 0.0f ? 100.0 * m_Screen->quadWidthM() / m_BaseScreenW : 0.0, static_cast<double>(m_BaseScreenW));
+            }
         }
         // §VR-PLAYER：一律 quad（控制列擺在螢幕下緣、射線求交照 quad 算）
         const bool useCylinder = !m_Options.player && m_EnabledExtensions.contains(QLatin1String(kExtCylinder));
@@ -3543,7 +3585,8 @@ void XrContext::frameThreadMain()
                 const XrPosef sp = m_Screen->quadPose();
                 const float scrH = (useCylinder && videoLayer ? m_Screen->cylinderRadiusM() * m_Screen->cylinderAngleRad() : screenW) /
                                    screenAspect;
-                kbW = screenW * 0.62f;
+                // §XR-SCREEN-SIZE：螢幕放大時鍵盤不跟著放大（300% 時會變成 3 m 寬）
+                kbW = (m_Options.player || m_BaseScreenW <= 0.0f ? screenW : std::min(screenW, m_BaseScreenW)) * 0.62f;
                 kbH = kbW / kb.aspect();
                 const float tilt = -30.0f * 3.14159265f / 180.0f;
                 const XrQuaternionf qx = {std::sin(tilt * 0.5f), 0.0f, 0.0f, std::cos(tilt * 0.5f)};
@@ -3851,6 +3894,57 @@ void XrContext::frameThreadMain()
                 panelLayer.size = {panelW, panelH};
                 layers[layerCount++] = reinterpret_cast<const XrCompositionLayerBaseHeader*>(&panelLayer);
                 panelShown = true;
+            }
+        }
+
+        // §XR-HOTKEYS：快捷鍵說明——貼在螢幕下緣之下 3 cm、同一平面同一朝向（跟著螢幕固定在空間裡，不跟著頭）。
+        // 寬＝螢幕的 80%（0.7～1.3 m）。虛擬鍵盤開著時不畫（同一個位置），介面／影片模式沒有這一層
+        XrCompositionLayerQuad helpLayer = xrStruct<XrCompositionLayerQuad>(XR_TYPE_COMPOSITION_LAYER_QUAD);
+        if (!m_Options.pcvr && !m_Options.player && !shellOn && fs.shouldRender && m_HelpSwapchain != XR_NULL_HANDLE &&
+            m_Screen->placed() && videoLayer && !kbShown && m_HelpVisible.load(std::memory_order_acquire) && layerCount < 11) {
+            QImage img;
+            {
+                std::lock_guard<std::mutex> lk(m_HelpMutex);
+                if (m_HelpDirty) {
+                    img = m_HelpImg;
+                    m_HelpDirty = false;
+                }
+            }
+            if (!img.isNull() && img.width() == xrhotkeys::kPanelW && img.height() == xrhotkeys::kPanelH) {
+                if (uploadImage(m_HelpSwapchain, m_HelpImages, m_HelpImageCount, img)) {
+                    m_HelpUploaded = true;
+                    m_HelpUploadRetries = 0;
+                }
+                else if (++m_HelpUploadRetries <= 30) {
+                    std::lock_guard<std::mutex> lk(m_HelpMutex);
+                    m_HelpDirty = true;
+                }
+                else {
+                    m_HelpUploadRetries = 0;
+                }
+            }
+            if (m_HelpUploaded) {
+                const XrPosef sp = m_Screen->quadPose();
+                const float scrH = (useCylinder ? m_Screen->cylinderRadiusM() * m_Screen->cylinderAngleRad() : screenW) / screenAspect;
+                const float hw = std::clamp(screenW * 0.8f, 0.7f, 1.3f);
+                const float hh = hw * static_cast<float>(xrhotkeys::kPanelH) / static_cast<float>(xrhotkeys::kPanelW);
+                const XrRay::Vec3 off = XrRay::rotate(sp.orientation, {0.0f, -scrH * 0.5f - 0.03f - hh * 0.5f, 0.0f});
+                helpLayer.layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
+                helpLayer.space = m_LocalSpace;
+                helpLayer.eyeVisibility = XR_EYE_VISIBILITY_BOTH;
+                helpLayer.subImage.swapchain = m_HelpSwapchain;
+                helpLayer.subImage.imageRect.offset = {0, 0};
+                helpLayer.subImage.imageRect.extent = {xrhotkeys::kPanelW, xrhotkeys::kPanelH};
+                helpLayer.subImage.imageArrayIndex = 0;
+                helpLayer.pose.orientation = sp.orientation;
+                helpLayer.pose.position = {sp.position.x + off.x, sp.position.y + off.y, sp.position.z + off.z};
+                helpLayer.size = {hw, hh};
+                layers[layerCount++] = reinterpret_cast<const XrCompositionLayerBaseHeader*>(&helpLayer);
+                if (!m_HelpLogged) {
+                    m_HelpLogged = true;
+                    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-XR-HOTKEYS] help panel shown: %.2f x %.2f m under the screen",
+                                static_cast<double>(hw), static_cast<double>(hh));
+                }
             }
         }
 
@@ -6577,6 +6671,19 @@ void XrContext::destroyAll()
     m_SubImages = nullptr;
     m_SubImageCount = 0;
     m_SubUploaded = false;
+    if (m_HelpSwapchain != XR_NULL_HANDLE) {
+        xrDestroySwapchain(m_HelpSwapchain);
+        m_HelpSwapchain = XR_NULL_HANDLE;
+    }
+    delete[] m_HelpImages;
+    m_HelpImages = nullptr;
+    m_HelpImageCount = 0;
+    m_HelpUploaded = false;
+    {
+        // 重建後（X5）要重新上傳：把最後一張標成待上傳
+        std::lock_guard<std::mutex> lk(m_HelpMutex);
+        m_HelpDirty = !m_HelpImg.isNull();
+    }
     if (m_ToastSwapchain != XR_NULL_HANDLE) {
         xrDestroySwapchain(m_ToastSwapchain);
         m_ToastSwapchain = XR_NULL_HANDLE;

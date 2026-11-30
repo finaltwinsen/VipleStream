@@ -259,6 +259,13 @@ private:
     void xrToggleKeyboard();
     // §VR M3a X4：XR FOCUSED 時平面視窗的滑鼠事件交給射線（鍵盤照常）
     bool xrOwnsMouse() const;
+    // §XR-HOTKEYS／§XR-SCREEN-SIZE（2026-12-01）：XR 桌面的螢幕大小與快捷鍵說明面板（main thread；狀態在 session.cpp 的
+    // s_XrHelp，不放成員：這個標頭被大量引用）
+    void xrHotkeyAction(int action, int source);
+    void xrHotkeyPrefix(bool held, int source);
+    void xrHelpStart();
+    void xrHelpTick();
+    void xrHelpNoteEvent(const SDL_Event& ev);
 
     // §N.6 (v1.4.103) — in-session cancel current file transfer (Ctrl+Alt+Shift+T).
     // Web UI 重新整理 / 等 stream 結束已可中止 transfer; 本 method 提供 keystroke

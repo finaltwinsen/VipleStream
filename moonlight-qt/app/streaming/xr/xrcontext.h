@@ -343,6 +343,14 @@ public:
     static constexpr int kSubH = 192;
     void setPlayerSubtitle(const QImage& img);
 
+    // §XR-SCREEN-SIZE（2026-12-01）：XR 桌面（2D 串流）的螢幕大小，百分比＝寬度相對於 Options 的 quadFovDeg（距離不變）。
+    // 任何執行緒；frame thread 下一格套用，朝向不變。影片模式另有 setPlayerScreen，這個只給非 PCVR、非影片模式
+    void setDesktopScreenScale(int pct);
+    // §XR-HOTKEYS（2026-12-01）：XR 桌面螢幕下方的快捷鍵說明面板（任何執行緒）。img＝xrhotkeys::renderPanel 的貼圖
+    // （空的＝沿用上一張）；visible＝顯示與否。虛擬鍵盤開著時不畫（鍵盤就在那個位置）
+    void setHelpPanel(const QImage& img, bool visible);
+    // §XR-HOTKEYS：頭盔控制器最後一次有實際輸入（按鍵、扳機、握把、搖桿）的時刻（SDL_GetTicks 毫秒；0＝還沒有）。任何執行緒
+    uint32_t controllerActivityMs() const;
     // §VR-PADMODE：PCVR 的短暫提示（任何執行緒）：在視野正前方偏下 1 m 顯示 durationMs，再呼叫就換掉
     std::atomic<uint64_t> m_PcvrNewFrames{0};  // §VR-NETSEL
     static constexpr int kToastW = 1280;
@@ -526,6 +534,18 @@ private:
     uint32_t m_SubImageCount = 0;
     VkImage* m_SubImages = nullptr;
     bool m_SubUploaded = false;                 // frame thread
+    // §XR-HOTKEYS：說明面板
+    std::mutex m_HelpMutex;
+    QImage m_HelpImg;                           // m_HelpMutex
+    bool m_HelpDirty = false;                   // m_HelpMutex
+    std::atomic<bool> m_HelpVisible{false};
+    XrSwapchain m_HelpSwapchain = XR_NULL_HANDLE;
+    uint32_t m_HelpImageCount = 0;
+    VkImage* m_HelpImages = nullptr;
+    bool m_HelpUploaded = false;                // frame thread
+    int m_HelpUploadRetries = 0;                // frame thread
+    bool m_HelpLogged = false;                  // frame thread
+    float m_BaseScreenW = 0.0f;                 // §XR-SCREEN-SIZE：100% 時的螢幕寬（虛擬鍵盤不跟著放大）
     // §VR-PADMODE：PCVR 提示
     std::mutex m_ToastMutex;
     QImage m_ToastImg;                          // m_ToastMutex

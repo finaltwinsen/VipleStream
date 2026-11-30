@@ -24,6 +24,7 @@
 #include <QFile>
 #ifdef HAVE_OPENXR
 #include "streaming/xr/xrcontext.h"  // §VR M3a X1
+#include "streaming/xr/xrhotkeyspanel.h"  // §XR-HOTKEYS
 #include <QFile>
 #endif
 
@@ -589,8 +590,11 @@ static constexpr int kVrMsgQueueMax = 256;
 // §REVIEW-1127 qt_stream #3：連線狀態的 overlay 改由主執行緒畫（data1＝CONN_STATUS_*）。
 // 回呼在收影像的執行緒上，直接畫 TTF 會和其他執行緒同時用同一個字型，也會拖慢收包。
 #define SDL_CODE_CONNECTION_STATUS 117
+// §XR-HOTKEYS（2026-12-01）：118 組合鍵、119 組合鍵前綴按住／放開（定義在 streaming/xr/xrhotkeyevent.h，各輸入端共用）
 
 #include <openssl/rand.h>
+#include "streaming/xr/xrhotkeyevent.h"  // §XR-HOTKEYS
+#include <QSettings>
 #include <algorithm>
 #include <QNetworkInterface>  // §FLAT-ML
 #include <cmath>
@@ -4126,12 +4130,24 @@ bool Session::createXrContext(bool isRebuild, QString* error)
         ev.user.data1 = (void*)(intptr_t)reason;
         SDL_PushEvent(&ev);
     };
+    if (!xo.pcvr) {
+        // §XR-SCREEN-SIZE／§XR-HOTKEYS（2026-12-01）：按住選單鍵＋搖桿上下＝螢幕大小、＋按下搖桿＝快捷鍵說明；
+        // 按住選單鍵 0.35 秒＝說明面板出現（frame thread 呼叫，只推事件）
+        xo.inputSink.screenSize = [](int dir) {
+            xrhotkeys::postAction(dir > 0 ? xrhotkeys::Action::SizeUp : xrhotkeys::Action::SizeDown, xrhotkeys::Kind::VrController);
+        };
+        xo.inputSink.helpToggle = []() { xrhotkeys::postAction(xrhotkeys::Action::Help, xrhotkeys::Kind::VrController); };
+        xo.inputSink.menuHeld = [](bool held) { xrhotkeys::postPrefix(held, xrhotkeys::Kind::VrController); };
+    }
     m_XrContext = new XrContext(xo);
     // 首次在 /launch 前（設計 §2.4 ①）逾時 5 s；重建在 main thread，也用 5 s
     if (!m_XrContext->bringUp(5000, error)) {
         delete m_XrContext;
         m_XrContext = nullptr;
         return false;
+    }
+    if (!xo.pcvr) {
+        xrHelpStart();  // §XR-HOTKEYS：首次與重建都要（重建後要重新套用大小與說明面板）
     }
     return true;
 #else
@@ -4320,6 +4336,252 @@ void Session::xrRecenter()
     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-XR] recenter ignored: no XR session");
 }
 
+// ── §XR-HOTKEYS／§XR-SCREEN-SIZE（2026-12-01）──
+// 使用者 12-01：「VR 做平面串流時，要可以調整虛擬螢幕尺寸，快捷鍵最好是 shift+ctrl+alt+"+" 跟 "-"」「將所有快捷鍵列在虛擬螢幕下方，
+// 要根據當時使用的輸入工具來切換快捷鍵種類」。
+// 說明面板的預設（設定 xrhotkeyhelp＝自動）：XR 桌面起來後顯示 10 秒；換了輸入工具顯示 6 秒；按住組合鍵的前綴（Ctrl+Alt+Shift、
+// Back+LB+RB、View+L1+R1、頭盔的選單鍵）時一直顯示；組合鍵「開關說明」＝常駐／收起（這一場）。「一律顯示」＝除非收起都在；
+// 「關閉」＝只有用組合鍵叫出來才顯示。
+#ifdef HAVE_OPENXR
+namespace {
+struct XrHelpState {
+    bool active = false;
+    int scalePct = xrhotkeys::kScaleDefaultPct;
+    int mode = 0;
+    xrhotkeys::Tracker tracker;
+    int manual = -1;            // -1＝沒有手動、0＝收起、1＝常駐
+    uint32_t untilMs = 0;       // 自動顯示到這個時刻
+    uint32_t prefixMask = 0;    // 按著前綴的輸入工具（1 << Kind）
+    uint32_t lastVrMs = 0;
+    uint32_t lastScMs = 0;
+    bool sentVisible = false;
+    int shownKind = -1;
+    int shownPct = -1;
+    bool kbPrefix = false;
+};
+XrHelpState s_XrHelp;
+}  // namespace
+#endif
+
+void Session::xrHelpStart()
+{
+#ifdef HAVE_OPENXR
+    if (m_XrContext == nullptr) {
+        return;
+    }
+    QSettings settings;
+    const bool rebuild = s_XrHelp.active;
+    if (!rebuild) {
+        s_XrHelp = XrHelpState();
+        s_XrHelp.scalePct = xrhotkeys::clampScalePct(settings.value(QLatin1String(xrhotkeys::kPrefScreenScale), xrhotkeys::kScaleDefaultPct).toInt());
+        s_XrHelp.mode = qBound(0, settings.value(QLatin1String(xrhotkeys::kPrefHelpMode), 0).toInt(), 2);
+        s_XrHelp.tracker.force(xrhotkeys::Kind::VrController);
+        s_XrHelp.untilMs = SDL_GetTicks() + 10000;
+        s_XrHelp.active = true;
+    }
+    s_XrHelp.sentVisible = false;
+    s_XrHelp.shownKind = -1;
+    s_XrHelp.shownPct = -1;
+    if (s_XrHelp.scalePct != xrhotkeys::kScaleDefaultPct || rebuild) {
+        m_XrContext->setDesktopScreenScale(s_XrHelp.scalePct);
+    }
+    xrhotkeys::g_Active.store(true, std::memory_order_relaxed);
+    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-XR-HOTKEYS] xr-desktop hotkeys on: screen %d%%, help mode %d%s",
+                s_XrHelp.scalePct, s_XrHelp.mode, rebuild ? " (rebuild)" : "");
+    xrHelpTick();
+#endif
+}
+
+void Session::xrHotkeyAction(int action, int source)
+{
+#ifdef HAVE_OPENXR
+    if (!s_XrHelp.active || m_XrContext == nullptr) {
+        return;
+    }
+    const uint32_t now = SDL_GetTicks();
+    if (source >= 0 && source < static_cast<int>(xrhotkeys::Kind::Count)) {
+        s_XrHelp.tracker.note(static_cast<xrhotkeys::Kind>(source), now);
+    }
+    switch (static_cast<xrhotkeys::Action>(action)) {
+    case xrhotkeys::Action::SizeUp:
+    case xrhotkeys::Action::SizeDown: {
+        const int dir = static_cast<xrhotkeys::Action>(action) == xrhotkeys::Action::SizeUp ? 1 : -1;
+        const int pct = xrhotkeys::stepScalePct(s_XrHelp.scalePct, dir);
+        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-XR-HOTKEYS] screen size %d%% -> %d%% (%s)", s_XrHelp.scalePct, pct,
+                    xrhotkeys::kindName(static_cast<xrhotkeys::Kind>(source)));
+        s_XrHelp.scalePct = pct;
+        QSettings().setValue(QLatin1String(xrhotkeys::kPrefScreenScale), pct);
+        m_XrContext->setDesktopScreenScale(pct);
+        m_XrContext->showToast(pct >= xrhotkeys::kScaleMaxPct ? tr("Screen size: %1% (largest)").arg(pct)
+                               : pct <= xrhotkeys::kScaleMinPct ? tr("Screen size: %1% (smallest)").arg(pct)
+                                                                : tr("Screen size: %1%").arg(pct),
+                               1500);
+        break;
+    }
+    case xrhotkeys::Action::Recenter:
+        xrRecenter();
+        break;
+    case xrhotkeys::Action::Help: {
+        const bool wasVisible = s_XrHelp.sentVisible;
+        s_XrHelp.manual = wasVisible ? 0 : 1;
+        s_XrHelp.untilMs = 0;
+        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-XR-HOTKEYS] help panel %s by %s", wasVisible ? "hidden" : "pinned",
+                    xrhotkeys::kindName(static_cast<xrhotkeys::Kind>(source)));
+        break;
+    }
+    case xrhotkeys::Action::Quit: {
+        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-XR-HOTKEYS] quit combo (%s)", xrhotkeys::kindName(static_cast<xrhotkeys::Kind>(source)));
+        SDL_Event ev = {};
+        ev.type = SDL_QUIT;
+        ev.quit.timestamp = SDL_GetTicks();
+        SDL_PushEvent(&ev);
+        break;
+    }
+    default:
+        break;
+    }
+    xrHelpTick();
+#else
+    Q_UNUSED(action);
+    Q_UNUSED(source);
+#endif
+}
+
+void Session::xrHotkeyPrefix(bool held, int source)
+{
+#ifdef HAVE_OPENXR
+    if (!s_XrHelp.active || source < 0 || source >= static_cast<int>(xrhotkeys::Kind::Count)) {
+        return;
+    }
+    const uint32_t bit = 1u << source;
+    s_XrHelp.prefixMask = held ? (s_XrHelp.prefixMask | bit) : (s_XrHelp.prefixMask & ~bit);
+    if (held) {
+        s_XrHelp.tracker.note(static_cast<xrhotkeys::Kind>(source), SDL_GetTicks());
+    }
+    xrHelpTick();
+#else
+    Q_UNUSED(held);
+    Q_UNUSED(source);
+#endif
+}
+
+void Session::xrHelpNoteEvent(const SDL_Event& ev)
+{
+#ifdef HAVE_OPENXR
+    if (!s_XrHelp.active) {
+        return;
+    }
+    const uint32_t now = SDL_GetTicks();
+    switch (ev.type) {
+    case SDL_KEYDOWN:
+    case SDL_KEYUP: {
+        s_XrHelp.tracker.note(xrhotkeys::Kind::Keyboard, now);
+        const SDL_Keymod m = SDL_GetModState();
+        const bool held = (m & KMOD_CTRL) && (m & KMOD_ALT) && (m & KMOD_SHIFT);
+        if (held != s_XrHelp.kbPrefix) {
+            s_XrHelp.kbPrefix = held;
+            xrHotkeyPrefix(held, static_cast<int>(xrhotkeys::Kind::Keyboard));
+        }
+        break;
+    }
+    case SDL_MOUSEBUTTONDOWN:
+    case SDL_MOUSEWHEEL:
+        s_XrHelp.tracker.note(xrhotkeys::Kind::Keyboard, now);
+        break;
+    case SDL_CONTROLLERBUTTONDOWN:
+    case SDL_CONTROLLERAXISMOTION: {
+        if (ev.type == SDL_CONTROLLERAXISMOTION && std::abs(static_cast<int>(ev.caxis.value)) < 16000) {
+            break;
+        }
+        const SDL_JoystickID id = ev.type == SDL_CONTROLLERBUTTONDOWN ? ev.cbutton.which : ev.caxis.which;
+        SDL_GameController* gc = SDL_GameControllerFromInstanceID(id);
+        const bool sc = gc != nullptr && SDL_GameControllerGetVendor(gc) == 0x28DE && SDL_GameControllerGetProduct(gc) != 0x11FF;
+        s_XrHelp.tracker.note(sc ? xrhotkeys::Kind::SteamController : xrhotkeys::Kind::Gamepad, now);
+        break;
+    }
+    default:
+        break;
+    }
+#else
+    Q_UNUSED(ev);
+#endif
+}
+
+void Session::xrHelpTick()
+{
+#ifdef HAVE_OPENXR
+    if (!s_XrHelp.active || m_XrContext == nullptr) {
+        return;
+    }
+    const uint32_t now = SDL_GetTicks();
+    const uint32_t vr = m_XrContext->controllerActivityMs();
+    if (vr != 0 && vr != s_XrHelp.lastVrMs) {
+        s_XrHelp.lastVrMs = vr;
+        s_XrHelp.tracker.note(xrhotkeys::Kind::VrController, now);
+    }
+    const uint32_t sc = xrhotkeys::g_ScActivityMs.load(std::memory_order_relaxed);
+    if (sc != 0 && sc != s_XrHelp.lastScMs) {
+        s_XrHelp.lastScMs = sc;
+        s_XrHelp.tracker.note(xrhotkeys::Kind::SteamController, now);
+    }
+    s_XrHelp.tracker.tick(now);
+    xrhotkeys::Kind kind = s_XrHelp.tracker.current();
+    if (kind == xrhotkeys::Kind::VrController && m_VrPadModeOn) {
+        kind = xrhotkeys::Kind::VrPadMode;
+    }
+    // 換了輸入工具：自動模式下再顯示 6 秒（使用者收起來的不再自動出現）
+    if (s_XrHelp.shownKind >= 0 && static_cast<int>(kind) != s_XrHelp.shownKind && s_XrHelp.manual != 0) {
+        s_XrHelp.untilMs = now + 6000;
+    }
+    const bool prefix = s_XrHelp.prefixMask != 0;
+    bool visible = false;
+    switch (static_cast<xrhotkeys::HelpMode>(s_XrHelp.mode)) {
+    case xrhotkeys::HelpMode::Always:
+        visible = s_XrHelp.manual != 0 || prefix;
+        break;
+    case xrhotkeys::HelpMode::Off:
+        visible = s_XrHelp.manual == 1;
+        break;
+    default:
+        visible = s_XrHelp.manual == 1 || prefix ||
+                  (s_XrHelp.manual != 0 && s_XrHelp.untilMs != 0 && !SDL_TICKS_PASSED(now, s_XrHelp.untilMs));
+        break;
+    }
+    const bool contentChanged = static_cast<int>(kind) != s_XrHelp.shownKind || s_XrHelp.scalePct != s_XrHelp.shownPct;
+    if (visible && contentChanged) {
+        const QImage img = xrhotkeys::renderPanel(kind, s_XrHelp.scalePct, m_XrContext->shellImageFormat());
+        m_XrContext->setHelpPanel(img, true);
+        // dev（--xr-dump-keyboard <png>）：說明面板的貼圖也存一張（每一種輸入工具第一次出現時），無人驗看得到內容
+        if (!m_Preferences->xrDumpKeyboardPath.isEmpty()) {
+            static uint32_t s_Dumped = 0;
+            if (!(s_Dumped & (1u << static_cast<int>(kind)))) {
+                s_Dumped |= 1u << static_cast<int>(kind);
+                QString path = m_Preferences->xrDumpKeyboardPath;
+                const int dot = path.lastIndexOf(QLatin1Char('.'));
+                path.insert(dot > 0 ? dot : path.size(), QStringLiteral("-hotkeys-") + QLatin1String(xrhotkeys::kindName(kind)));
+                SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-XR-HOTKEYS] dev dump %s (%s)", qUtf8Printable(path),
+                            img.save(path, "PNG") ? "ok" : "FAILED");
+            }
+        }
+        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-XR-HOTKEYS] help panel: %s, screen %d%%", xrhotkeys::kindName(kind),
+                    s_XrHelp.scalePct);
+        s_XrHelp.shownKind = static_cast<int>(kind);
+        s_XrHelp.shownPct = s_XrHelp.scalePct;
+    }
+    else if (!visible && s_XrHelp.shownKind != static_cast<int>(kind)) {
+        // 收著的時候也記下目前的種類（下一次出現時不會把「換了工具」誤判成要自動顯示）
+        if (s_XrHelp.shownKind < 0) {
+            s_XrHelp.shownKind = static_cast<int>(kind);
+        }
+    }
+    if (visible != s_XrHelp.sentVisible) {
+        s_XrHelp.sentVisible = visible;
+        m_XrContext->setHelpPanel(QImage(), visible);
+        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-XR-HOTKEYS] help panel %s", visible ? "shown" : "hidden");
+    }
+#endif
+}
+
 void Session::destroyXrContext()
 {
     // M4a R2（dev）：--vr-test-haptic 的注入計時器要在 XrContext 拆除前移除
@@ -4334,6 +4596,7 @@ void Session::destroyXrContext()
     }
     m_XrRebuildGeneration++;
 #ifdef HAVE_OPENXR
+    xrhotkeys::g_Active.store(false, std::memory_order_relaxed);  // §XR-HOTKEYS：不在 XR 桌面就不攔組合鍵
     if (m_XrContext != nullptr) {
         // M4a R1：tracking 送出執行緒的樣本來源會呼叫 m_XrContext->sampleHmd，拆之前先停
         m_VrTracking.stop();
@@ -6384,6 +6647,8 @@ void Session::exec()
             }
             audioOverlayMsg = nullptr;
         }
+        // §XR-HOTKEYS：XR 桌面的說明面板（輸入工具判斷、自動收起）。沒有事件時主迴圈最多 1 秒醒一次，夠用
+        xrHelpTick();
         // §INPUT-STALL：從這裡起才是「在 SDL 事件泵裡」；迴圈開頭到這一行是 -3（loop-top）
         s_LoopPhase.store(-1);
 #if SDL_VERSION_ATLEAST(2, 0, 18) && !defined(STEAM_LINK)
@@ -6419,6 +6684,7 @@ void Session::exec()
 #endif
         s_LoopBeat.fetch_add(1);
         s_LoopPhase.store(event.type == SDL_USEREVENT ? (0x10000 | (event.user.code & 0xFFFF)) : (int32_t)event.type);
+        xrHelpNoteEvent(event);  // §XR-HOTKEYS：目前在用哪一種輸入工具
         switch (event.type) {
         case SDL_QUIT:
             SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
@@ -6466,6 +6732,14 @@ void Session::exec()
                 break;
             case SDL_CODE_XR_RECENTER:
                 xrRecenter();
+                break;
+            case xrhotkeys::kSdlCodeHotkey:
+                // §XR-HOTKEYS：各輸入端偵測到的組合鍵（data1＝Action、data2＝Kind）
+                xrHotkeyAction(static_cast<int>(reinterpret_cast<intptr_t>(event.user.data1)),
+                               static_cast<int>(reinterpret_cast<intptr_t>(event.user.data2)));
+                break;
+            case xrhotkeys::kSdlCodePrefix:
+                xrHotkeyPrefix(event.user.data1 != nullptr, static_cast<int>(reinterpret_cast<intptr_t>(event.user.data2)));
                 break;
             case SDL_CODE_XR_POINTER: {
                 const uint32_t packed = (uint32_t)(uintptr_t)event.user.data1;

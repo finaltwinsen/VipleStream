@@ -128,6 +128,13 @@ struct XrInputSink {
     // （wheelToggled）。手把模式開著時不送射線滑鼠，兩支控制器合成一支 Xbox 手把，狀態有變就呼叫 gamepad。
     std::function<void(const XrPadState& s)> gamepad;
     std::function<void(bool on)> padMode;
+    // §XR-SCREEN-SIZE／§XR-HOTKEYS（2026-12-01，只有 2D 串流設）：按住選單鍵（開關鍵盤那顆）時——
+    // 同一手的搖桿上／下＝螢幕放大／縮小（dir ±1，按住約每 0.25 秒再一步）、按下搖桿＝開關快捷鍵說明。
+    // 用過任一個，這次的按住就不算短按（不開鍵盤）也不算長按（不重新置中）；按住選單鍵期間搖桿不捲動
+    std::function<void(int dir)> screenSize;
+    std::function<void()> helpToggle;
+    // §XR-HOTKEYS：按住選單鍵（有設 helpToggle 時）。held＝true 在按下後 0.35 秒、false 在放開時（說明面板跟著出現）
+    std::function<void(bool held)> menuHeld;
 };
 
 class XrInput
@@ -183,6 +190,8 @@ public:
         m_WheelRangeDeg = rangeDeg;
     }
     bool padMode() const { return m_PadMode; }
+    // §XR-HOTKEYS：頭盔控制器最後一次有實際輸入（按鍵、扳機、握把、搖桿推過半）的時刻（SDL_GetTicks 毫秒）。任何執行緒
+    uint32_t activityMs() const { return m_ActivityMs.load(std::memory_order_relaxed); }
 
     // ── 虛擬鍵盤 ──
     // 任何執行緒：要求切換開關（熱鍵），frame thread 下一幀處理
@@ -284,6 +293,12 @@ private:
     std::atomic<int> m_KbSetReq{-1};  // §VR-SHELL：-1＝沒有要求、0＝關、1＝開
     bool m_BackWas = false;           // §VR-SHELL：B 上一格（back 的上升緣）
     bool m_ComboWas = false;          // §VR-EXIT-COMBO：上一格是否整組按住
+    // §XR-HOTKEYS／§XR-SCREEN-SIZE
+    std::atomic<uint32_t> m_ActivityMs{0};
+    uint32_t m_ActSig = 0;                   // 上一格的輸入狀態摘要（變了＝有輸入）
+    uint64_t m_MenuStickNextNs[2] = {0, 0};  // 選單鍵＋搖桿調大小：下一步的時刻（0＝搖桿在中間）
+    bool m_MenuClickWas[2] = {false, false};
+    bool m_MenuHeldSent = false;
     uint8_t m_Sticky = 0;          // 黏滯修飾鍵（XrKeyboard::kMod*）
     uint8_t m_KbLocks = 0;         // §KBD-CAPS／§KBD-NUMPAD：Caps 鎖定與頁面（XrKeyboard::kState*）；關鍵盤時歸零
     int m_KbHover = -1;            // 射線指著的鍵

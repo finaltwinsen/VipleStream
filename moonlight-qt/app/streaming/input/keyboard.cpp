@@ -2,6 +2,7 @@
 
 #include <Limelight.h>
 #include "SDL_compat.h"
+#include "streaming/xr/xrhotkeyevent.h"  // §XR-HOTKEYS
 
 #define VK_0 0x30
 #define VK_A 0x41
@@ -178,6 +179,15 @@ void SdlInputHandler::performSpecialKeyCombo(KeyCombo combo)
         Session::get()->xrToggleKeyboard();
         break;
 
+    case KeyComboXrHelp:
+        // §XR-HOTKEYS：Ctrl+Alt+Shift+H（不在 XR 桌面時只記 log）
+        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                    "[VIPLE-XR-HOTKEYS] Detected hotkey help combo (Ctrl+Alt+Shift+H)");
+        if (xrhotkeys::g_Active.load(std::memory_order_relaxed)) {
+            xrhotkeys::postAction(xrhotkeys::Action::Help, xrhotkeys::Kind::Keyboard);
+        }
+        break;
+
     default:
         Q_UNREACHABLE();
     }
@@ -210,6 +220,27 @@ void SdlInputHandler::handleKeyEvent(SDL_KeyboardEvent* event)
         // any scancode tests to avoid issues in cases
         // where the SDLK for one shortcut collides with
         // the scancode of another.
+
+        // §XR-SCREEN-SIZE（2026-12-01）：Ctrl+Alt+Shift+「+」／「-」＝XR 虛擬螢幕放大／縮小。主鍵盤的 =／+ 與 -、數字鍵盤的 +／-
+        // 都認（按著 Shift 時有的版面送的是 SDLK_PLUS／SDLK_UNDERSCORE，一併收）。只在 XR 桌面攔，其他時候照常送給 host
+        if (xrhotkeys::g_Active.load(std::memory_order_relaxed)) {
+            const SDL_Keycode k = event->keysym.sym;
+            const SDL_Scancode sc = event->keysym.scancode;
+            int dir = 0;
+            if (k == SDLK_EQUALS || k == SDLK_PLUS || k == SDLK_KP_PLUS || sc == SDL_SCANCODE_EQUALS || sc == SDL_SCANCODE_KP_PLUS) {
+                dir = 1;
+            }
+            else if (k == SDLK_MINUS || k == SDLK_UNDERSCORE || k == SDLK_KP_MINUS || sc == SDL_SCANCODE_MINUS ||
+                     sc == SDL_SCANCODE_KP_MINUS) {
+                dir = -1;
+            }
+            if (dir != 0) {
+                SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-XR-HOTKEYS] Detected screen size combo (Ctrl+Alt+Shift+%s)",
+                            dir > 0 ? "+" : "-");
+                xrhotkeys::postAction(dir > 0 ? xrhotkeys::Action::SizeUp : xrhotkeys::Action::SizeDown, xrhotkeys::Kind::Keyboard);
+                return;
+            }
+        }
 
         for (int i = 0; i < KeyComboMax; i++) {
             if (m_SpecialKeyCombos[i].enabled && event->keysym.sym == m_SpecialKeyCombos[i].keyCode) {

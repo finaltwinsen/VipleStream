@@ -4,6 +4,7 @@
 #include "SDL_compat.h"
 #include "settings/mappingmanager.h"
 #include "backend/hidprobe.h"   // §HID-PROBE
+#include "streaming/xr/xrhotkeyevent.h"  // §XR-HOTKEYS
 
 #include <QtMath>
 #include <cmath>
@@ -56,8 +57,60 @@ SdlInputHandler::findStateForGamepad(SDL_JoystickID id)
 // §XR-PADMODE（2026-11-13）：頭盔 2D 串流的手把模式。固定用第一支（index 0）：很多遊戲只讀第一支 XInput 手把，
 // 而頭盔上的 Steam Virtual Gamepad 佔著 index 0 卻不送任何輸入（XR 模式下控制器走 OpenXR）。index 0 還沒有手把時
 // 先送一次到達通知，讓 host 插一支 Xbox 手把。
+// §XR-HOTKEYS：說明與實作用同一組按鍵常數（xrhotkeys.h 不 include Limelight.h，這裡核對數值）
+static_assert(xrhotkeys::kPadBack == BACK_FLAG && xrhotkeys::kPadLB == LB_FLAG && xrhotkeys::kPadRB == RB_FLAG &&
+                  xrhotkeys::kPadUp == UP_FLAG && xrhotkeys::kPadDown == DOWN_FLAG && xrhotkeys::kPadA == A_FLAG &&
+                  xrhotkeys::kPadY == Y_FLAG,
+              "xrhotkeys pad bits must match Limelight's");
+
+// §XR-HOTKEYS／§XR-SCREEN-SIZE（2026-12-01）：XR 桌面（頭盔 2D 串流）時 Back+LB+RB 再加 ↑／↓／A／Y＝螢幕放大／縮小／
+// 重新置中／開關快捷鍵說明（結束串流 Start+Back+LB+RB、效能資訊 Back+LB+RB+X 原本就有）。前綴按住／放開也通知（說明面板
+// 跟著出現）。回 true＝這一下是組合鍵，呼叫端不要把它送給 host。slot：每支手把各記各的前綴狀態（0..MAX_GAMEPADS，VR 手把模式用最後一格）
+static bool xrPadHotkey(int slot, int buttons, bool pressed, xrhotkeys::Kind kind)
+{
+    if (!xrhotkeys::g_Active.load(std::memory_order_relaxed)) {
+        return false;
+    }
+    static bool s_PrefixWas[MAX_GAMEPADS + 1] = {};
+    if (slot < 0 || slot > MAX_GAMEPADS) {
+        return false;
+    }
+    const bool prefix = (buttons & xrhotkeys::kPadPrefix) == xrhotkeys::kPadPrefix;
+    if (prefix != s_PrefixWas[slot]) {
+        s_PrefixWas[slot] = prefix;
+        xrhotkeys::postPrefix(prefix, kind);
+    }
+    const xrhotkeys::Action a = xrhotkeys::padAction(buttons);
+    if (a != xrhotkeys::Action::None && pressed) {
+        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-XR-HOTKEYS] %s combo: action %d", xrhotkeys::kindName(kind),
+                    static_cast<int>(a));
+        xrhotkeys::postAction(a, kind);
+        return true;
+    }
+    return a != xrhotkeys::Action::None;
+}
+
+// SDL 手把是不是 Steam Controller（SDL 自己的 hidapi 驅動接手時；直通時 SDL 看不到它）。Steam 的虛擬手把（28DE:11FF，頭盔的控制器
+// 也是被包成這個）不算
+static xrhotkeys::Kind padKind(SDL_GameController* gc)
+{
+    if (gc != nullptr && SDL_GameControllerGetVendor(gc) == 0x28DE && SDL_GameControllerGetProduct(gc) != 0x11FF) {
+        return xrhotkeys::Kind::SteamController;
+    }
+    return xrhotkeys::Kind::Gamepad;
+}
+
 void SdlInputHandler::handleXrGamepad(int buttons, uint8_t lt, uint8_t rt, short lx, short ly, short rx, short ry)
 {
+    // §XR-HOTKEYS：頭盔控制器的 Xbox 手把模式也認 Back+LB+RB+…；觸發的那一下送「全放開」給 host
+    static int s_LastButtons = 0;
+    const bool pressed = (buttons & ~s_LastButtons) != 0;
+    s_LastButtons = buttons;
+    if (xrPadHotkey(MAX_GAMEPADS, buttons, pressed, xrhotkeys::Kind::VrPadMode)) {
+        buttons = 0;
+        lt = rt = 0;
+        lx = ly = rx = ry = 0;
+    }
     if (!(m_GamepadMask & 0x1)) {
         m_GamepadMask |= 0x1;
         LiSendControllerArrivalEvent(0, m_GamepadMask, LI_CTYPE_XBOX,
@@ -381,6 +434,12 @@ void SdlInputHandler::handleControllerButtonEvent(SDL_ControllerButtonEvent* eve
                 LiSendMouseButtonEvent(BUTTON_ACTION_RELEASE, BUTTON_X2);
             }
         }
+    }
+
+    // §XR-HOTKEYS：XR 桌面的 Back+LB+RB+↑／↓／A／Y
+    if (xrPadHotkey(state->index, state->buttons, event->state == SDL_PRESSED, padKind(state->controller))) {
+        LiSendMultiControllerEvent(state->index, m_GamepadMask, 0, 0, 0, 0, 0, 0, 0);
+        return;
     }
 
     // Handle Start+Select+L1+R1 as a gamepad quit combo

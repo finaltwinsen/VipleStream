@@ -1,6 +1,7 @@
 #include <Limelight.h>
 #include "SDL_compat.h"
 #include "streaming/session.h"
+#include "streaming/xr/xrhotkeys.h"  // §XR-HOTKEYS
 #include "settings/mappingmanager.h"
 #include "path.h"
 #include "utils.h"
@@ -157,6 +158,31 @@ SdlInputHandler::SdlInputHandler(StreamingPreferences& prefs, int streamWidth, i
     m_SpecialKeyCombos[KeyComboCancelTransfer].keyCode = SDLK_t;
     m_SpecialKeyCombos[KeyComboCancelTransfer].scanCode = SDL_SCANCODE_T;
     m_SpecialKeyCombos[KeyComboCancelTransfer].enabled = true;
+
+    // §XR-HOTKEYS（2026-12-01）：Ctrl+Alt+Shift+H — XR 桌面的快捷鍵說明開關（非 XR 模式只記 log）
+    m_SpecialKeyCombos[KeyComboXrHelp].keyCombo = KeyComboXrHelp;
+    m_SpecialKeyCombos[KeyComboXrHelp].keyCode = SDLK_h;
+    m_SpecialKeyCombos[KeyComboXrHelp].scanCode = SDL_SCANCODE_H;
+    m_SpecialKeyCombos[KeyComboXrHelp].enabled = true;
+
+    // §XR-HOTKEYS：說明面板（xrhotkeys.h）列的鍵盤字母要真的是這張表裡的組合鍵。對不上只記 log（不擋串流），
+    // 改組合鍵時忘了改說明會在第一場就看得到
+    for (const xrhotkeys::Entry& e : xrhotkeys::kEntries) {
+        if (e.kind != xrhotkeys::Kind::Keyboard || e.keyboardKey == 0) {
+            continue;
+        }
+        bool found = false;
+        for (int i = 0; i < KeyComboMax; i++) {
+            if (m_SpecialKeyCombos[i].enabled && m_SpecialKeyCombos[i].keyCode == static_cast<SDL_Keycode>(e.keyboardKey)) {
+                found = true;
+                break;
+            }
+        }
+        if (!found) {
+            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-XR-HOTKEYS] help table out of sync: Ctrl+Alt+Shift+%c is listed but not handled",
+                        e.keyboardKey);
+        }
+    }
 
     m_OldIgnoreDevices = SDL_GetHint(SDL_HINT_GAMECONTROLLER_IGNORE_DEVICES);
     m_OldIgnoreDevicesExcept = SDL_GetHint(SDL_HINT_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT);

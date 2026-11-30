@@ -1,6 +1,7 @@
 // §SC-HID: Steam Controller raw-HID passthrough (client side)
 
 #include "sc_hid.h"
+#include "streaming/xr/xrhotkeyevent.h"  // §XR-HOTKEYS
 #include "SDL_compat.h"
 #include "backend/hidprobe.h"   // §HID-PROBE
 #include <SDL_hidapi.h>
@@ -838,6 +839,56 @@ void ScHidPassthrough::forwardFeatureRequest(uint8_t reportId, uint8_t op, uint8
     enqueueFeatureRequest(req);
 }
 
+// §XR-HOTKEYS／§XR-SCREEN-SIZE（2026-12-01）：gamepad state（TritonMTUNoQuat_t：buf[0] 報告 id、buf[1] 序號、buf[2..5] 按鍵
+// uint32 小端、buf[10..17] 左右搖桿 int16）。讀取執行緒呼叫。記下有實際輸入的時刻（說明面板依目前的輸入工具切換）；
+// XR 桌面時 View+L1+R1 再加 Menu／X／↑／↓／A／Y 是組合鍵：推事件給主迴圈，而且觸發中的報告把按鍵清掉再送 host
+// （不讓遊戲收到這組按鍵）。
+static void scHotkeys(uint8_t* buf, int n)
+{
+    if (n < 18) {
+        return;
+    }
+    static uint32_t s_LastButtons = 0;
+    static uint8_t s_LastStick = 0;
+    static bool s_PrefixWas = false;
+    static xrhotkeys::Action s_Firing = xrhotkeys::Action::None;
+    const uint32_t buttons = static_cast<uint32_t>(buf[2]) | (static_cast<uint32_t>(buf[3]) << 8) |
+                             (static_cast<uint32_t>(buf[4]) << 16) | (static_cast<uint32_t>(buf[5]) << 24);
+    uint8_t stick = 0;
+    for (int i = 0; i < 4; i++) {
+        const int16_t v = static_cast<int16_t>(static_cast<uint16_t>(buf[10 + 2 * i]) | (static_cast<uint16_t>(buf[11 + 2 * i]) << 8));
+        if (v > 16000) stick |= static_cast<uint8_t>(1u << (2 * i));
+        if (v < -16000) stick |= static_cast<uint8_t>(2u << (2 * i));
+    }
+    // 觸碰感測（高位）不算輸入：手指放在搖桿上就會變
+    const uint32_t phys = buttons & 0x000FFFFFu;
+    if (phys != (s_LastButtons & 0x000FFFFFu) || stick != s_LastStick) {
+        const uint32_t t = SDL_GetTicks();
+        xrhotkeys::g_ScActivityMs.store(t == 0 ? 1 : t, std::memory_order_relaxed);
+    }
+    const bool rising = (phys & ~s_LastButtons) != 0;
+    s_LastButtons = phys;
+    s_LastStick = stick;
+    if (!xrhotkeys::g_Active.load(std::memory_order_relaxed)) {
+        s_Firing = xrhotkeys::Action::None;
+        return;
+    }
+    const bool prefix = (phys & xrhotkeys::kScPrefix) == xrhotkeys::kScPrefix;
+    if (prefix != s_PrefixWas) {
+        s_PrefixWas = prefix;
+        xrhotkeys::postPrefix(prefix, xrhotkeys::Kind::SteamController);
+    }
+    const xrhotkeys::Action a = xrhotkeys::scAction(phys);
+    if (a != xrhotkeys::Action::None && rising && a != s_Firing) {
+        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-XR-HOTKEYS] steam-controller combo: action %d", static_cast<int>(a));
+        xrhotkeys::postAction(a, xrhotkeys::Kind::SteamController);
+    }
+    s_Firing = a;
+    if (a != xrhotkeys::Action::None) {
+        buf[2] = buf[3] = buf[4] = buf[5] = 0;
+    }
+}
+
 // 處理一筆讀到的 input report（讀取執行緒）。回傳 true = 已轉發給 host。
 bool ScHidPassthrough::handleInputReport(int dev, uint8_t* buf, int n) {
     const uint8_t id = buf[0];
@@ -862,6 +913,7 @@ bool ScHidPassthrough::handleInputReport(int dev, uint8_t* buf, int n) {
         // 改標 0x45 讓 host 虛擬裝置照現有 descriptor 交給 Steam 解析。
         m_rxId42++;
         m_activeDev = dev;
+        scHotkeys(buf, n);
         if (kNormalize42) {
             buf[0] = SC_RID_STATE_BLE;
             m_rxNorm42++;
@@ -871,6 +923,7 @@ bool ScHidPassthrough::handleInputReport(int dev, uint8_t* buf, int n) {
     case SC_RID_STATE_BLE:
         m_rxId45++;
         m_activeDev = dev;
+        scHotkeys(buf, n);
         forward = true;
         break;
     case SC_RID_STATE_TS:

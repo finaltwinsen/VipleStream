@@ -304,6 +304,27 @@ XrInput::XrInput(const XrInputSink& sink, bool testPointer, const QString& testK
             i += 4;
             continue;
         }
+        // §XR-HOTKEYS（dev）："{ctrl}"／"{alt}"／"{shift}"＝點黏滯的修飾鍵（驗 Ctrl+Alt+Shift 的組合鍵）
+        {
+            const struct { const char* tok; XrKeyboard::Kind kind; } kMods[] = {
+                {"{ctrl}", XrKeyboard::Kind::Ctrl}, {"{alt}", XrKeyboard::Kind::Alt}, {"{shift}", XrKeyboard::Kind::Shift}};
+            bool took = false;
+            for (const auto& m : kMods) {
+                const QString tok = QLatin1String(m.tok);
+                if (typed.mid(i, tok.size()) == tok) {
+                    const int k = m_Kb.findKind(m.kind, page);
+                    if (k >= 0) {
+                        m_TestKbSteps.push_back({k});
+                    }
+                    i += tok.size() - 1;
+                    took = true;
+                    break;
+                }
+            }
+            if (took) {
+                continue;
+            }
+        }
         if (typed.mid(i, 5) == QLatin1String("{num}")) {
             const int pageKey = m_Kb.findKind(XrKeyboard::Kind::Page, page);
             if (pageKey >= 0) {
@@ -766,6 +787,44 @@ void XrInput::update(XrTime displayTime, XrSpace local, XrSpace view, const Scre
     }
     m_WasFocused = true;
 
+    // §XR-HOTKEYS：有沒有實際在用頭盔控制器（說明面板依目前的輸入工具切換）。只看按鍵與搖桿推過半，射線晃動不算
+    if (m_Sink.helpToggle) {
+        uint32_t sig = 0;
+        int bit = 0;
+        for (int h = 0; h < 2; h++) {
+            XrActionStateGetInfo gi = xrStruct<XrActionStateGetInfo>(XR_TYPE_ACTION_STATE_GET_INFO);
+            gi.subactionPath = m_Hands[h];
+            for (XrAction a : {m_Trigger, m_Squeeze}) {
+                gi.action = a;
+                XrActionStateFloat fs = xrStruct<XrActionStateFloat>(XR_TYPE_ACTION_STATE_FLOAT);
+                if (a != XR_NULL_HANDLE && XR_SUCCEEDED(xrGetActionStateFloat(m_Session, &gi, &fs)) && fs.isActive && fs.currentState > 0.5f) {
+                    sig |= 1u << bit;
+                }
+                bit++;
+            }
+            for (XrAction a : {m_Primary, m_Secondary, m_KbToggleAction, m_ComboX}) {
+                gi.action = a;
+                XrActionStateBoolean bs = xrStruct<XrActionStateBoolean>(XR_TYPE_ACTION_STATE_BOOLEAN);
+                if (a != XR_NULL_HANDLE && XR_SUCCEEDED(xrGetActionStateBoolean(m_Session, &gi, &bs)) && bs.isActive && bs.currentState) {
+                    sig |= 1u << bit;
+                }
+                bit++;
+            }
+            gi.action = m_Stick;
+            XrActionStateVector2f st = xrStruct<XrActionStateVector2f>(XR_TYPE_ACTION_STATE_VECTOR2F);
+            if (m_Stick != XR_NULL_HANDLE && XR_SUCCEEDED(xrGetActionStateVector2f(m_Session, &gi, &st)) && st.isActive) {
+                if (std::fabs(st.currentState.x) > 0.5f) sig |= 1u << bit;
+                if (std::fabs(st.currentState.y) > 0.5f) sig |= 1u << (bit + 1);
+            }
+            bit += 2;
+        }
+        if (sig != m_ActSig) {
+            m_ActSig = sig;
+            const uint32_t t = SDL_GetTicks();
+            m_ActivityMs.store(t == 0 ? 1 : t, std::memory_order_relaxed);
+        }
+    }
+
     // §VR-EXIT-COMBO：A＋X＋扳機＋握把（各取任一手）整組按住的上升緣
     if (m_Sink.exitCombo && !m_TestPointer && m_TestKbText.isEmpty()) {
         auto anyBool = [&](XrAction a) {
@@ -869,6 +928,50 @@ void XrInput::update(XrTime displayTime, XrSpace local, XrSpace view, const Scre
                 }
             }
             else {
+                // §XR-SCREEN-SIZE／§XR-HOTKEYS：按住選單鍵時的組合（2D 串流才有）。用過就不算短按也不算長按
+                if (now && m_KbToggleWas[h] && m_Sink.screenSize) {
+                    XrActionStateGetInfo sgi = xrStruct<XrActionStateGetInfo>(XR_TYPE_ACTION_STATE_GET_INFO);
+                    sgi.subactionPath = m_Hands[h];
+                    sgi.action = m_Stick;
+                    XrActionStateVector2f st = xrStruct<XrActionStateVector2f>(XR_TYPE_ACTION_STATE_VECTOR2F);
+                    float y = 0.0f;
+                    if (XR_SUCCEEDED(xrGetActionStateVector2f(m_Session, &sgi, &st)) && st.isActive) {
+                        y = st.currentState.y;
+                    }
+                    if (std::fabs(y) > 0.7f) {
+                        if (m_MenuStickNextNs[h] == 0 || nowNs >= m_MenuStickNextNs[h]) {
+                            const bool first = m_MenuStickNextNs[h] == 0;
+                            m_MenuStickNextNs[h] = nowNs + (first ? 450000000ull : 250000000ull);
+                            m_MenuLongFired[h] = true;
+                            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-XR-INPUT] menu + stick %s: screen size",
+                                        y > 0.0f ? "up" : "down");
+                            m_Sink.screenSize(y > 0.0f ? 1 : -1);
+                        }
+                    }
+                    else if (std::fabs(y) < 0.4f) {
+                        m_MenuStickNextNs[h] = 0;
+                    }
+                    bool click = false;
+                    if (m_PadStickClick != XR_NULL_HANDLE) {
+                        sgi.action = m_PadStickClick;
+                        XrActionStateBoolean cb = xrStruct<XrActionStateBoolean>(XR_TYPE_ACTION_STATE_BOOLEAN);
+                        click = XR_SUCCEEDED(xrGetActionStateBoolean(m_Session, &sgi, &cb)) && cb.isActive && cb.currentState;
+                    }
+                    if (click && !m_MenuClickWas[h] && m_Sink.helpToggle) {
+                        m_MenuLongFired[h] = true;
+                        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-XR-INPUT] menu + stick click: hotkey help");
+                        m_Sink.helpToggle();
+                    }
+                    m_MenuClickWas[h] = click;
+                    if (!m_MenuHeldSent && m_Sink.menuHeld && m_MenuDownNs[h] != 0 && nowNs - m_MenuDownNs[h] >= 350000000ull) {
+                        m_MenuHeldSent = true;
+                        m_Sink.menuHeld(true);
+                    }
+                }
+                else if (!now) {
+                    m_MenuStickNextNs[h] = 0;
+                    m_MenuClickWas[h] = false;
+                }
                 // §VR-RECENTER：按住 1 秒＝重新置中；沒到 1 秒就放開＝開關鍵盤
                 constexpr uint64_t kRecenterHoldNs = 1000000000ull;
                 if (now && !m_KbToggleWas[h]) {
@@ -891,6 +994,12 @@ void XrInput::update(XrTime displayTime, XrSpace local, XrSpace view, const Scre
                 }
             }
             m_KbToggleWas[h] = now;
+        }
+        if (m_MenuHeldSent && !m_KbToggleWas[0] && !m_KbToggleWas[1]) {
+            m_MenuHeldSent = false;
+            if (m_Sink.menuHeld) {
+                m_Sink.menuHeld(false);
+            }
         }
     }
 
@@ -1077,6 +1186,11 @@ void XrInput::update(XrTime displayTime, XrSpace local, XrSpace view, const Scre
         if (XR_SUCCEEDED(xrGetActionStateVector2f(m_Session, &gi, &st)) && st.isActive) {
             stickY = st.currentState.y;
             stickX = st.currentState.x;
+        }
+        // §XR-SCREEN-SIZE：按住選單鍵時搖桿是調大小，不捲動
+        if (m_Sink.screenSize && (m_KbToggleWas[0] || m_KbToggleWas[1])) {
+            stickY = 0.0f;
+            stickX = 0.0f;
         }
         if (m_Sink.stick && !playerMode) {
             m_Sink.stick(std::fabs(stickX) > kStickDeadzone ? stickX : 0.0f, std::fabs(stickY) > kStickDeadzone ? stickY : 0.0f);

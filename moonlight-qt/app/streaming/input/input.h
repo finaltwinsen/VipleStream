@@ -187,6 +187,7 @@ private:
         KeyComboCancelTransfer,
         KeyComboXrRecenter,
         KeyComboXrKeyboard,
+        KeyComboXrHelp,  // §XR-HOTKEYS：Ctrl+Alt+Shift+H 開關 XR 桌面的快捷鍵說明
         KeyComboMax
     };
 

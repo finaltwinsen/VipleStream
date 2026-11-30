@@ -2,6 +2,7 @@ import QtQuick 2.9
 import QtQuick.Controls 2.2
 import QtQuick.Layouts 1.2
 import QtQuick.Window 2.2
+import QtCore
 
 import StreamingPreferences 1.0
 import ComputerManager 1.0
@@ -749,6 +750,80 @@ Flickable {
                     ToolTip.text: qsTr("During a VR stream your voice goes to the PC's \"Microphone (Steam Streaming Microphone)\" device (installed with Steam). Select it in the game or voice chat app.")
                 }
 
+            }
+        }
+
+        // §XR-SCREEN-SIZE／§XR-HOTKEYS（2026-12-01）：頭盔裡 2D 串流（虛擬螢幕）的大小與快捷鍵說明。串流是另一個行程，讀的是
+        // 這裡存下來的值；串流中用組合鍵調的大小也存回同一個鍵（xrscreenscale、xrhotkeyhelp，見 streaming/xr/xrhotkeys.h）
+        Settings {
+            id: xrScreenSettings
+            property int xrscreenscale: 100
+            property int xrhotkeyhelp: 0
+        }
+
+        GroupBox {
+            id: xrScreenGroupBox
+            visible: VrLauncher.available
+            width: (parent.width - (parent.leftPadding + parent.rightPadding))
+            padding: 12
+            title: "<font color=\"#D4FF3A\">§ VR · </font><font color=\"#F2F5E1\">" + qsTr("Virtual screen (2D streaming in the headset)") + "</font>"
+            font.pointSize: 12
+
+            Column {
+                anchors.fill: parent
+                spacing: 5
+
+                Label {
+                    id: xrScreenSizeTitle
+                    width: parent.width
+                    text: qsTr("Screen size: %1%").arg(xrScreenSizeSlider.value)
+                    font.pointSize: 12
+                    wrapMode: Text.Wrap
+                }
+
+                Label {
+                    width: parent.width
+                    text: qsTr("While streaming: Ctrl+Alt+Shift and + or -, hold the controller's Menu button and push the stick up or down, or Back+LB+RB and Up or Down on a gamepad.")
+                    font.pointSize: 9
+                    wrapMode: Text.Wrap
+                }
+
+                Slider {
+                    id: xrScreenSizeSlider
+                    width: Math.min(parent.width, 600)
+                    from: 40
+                    to: 300
+                    stepSize: 10
+                    snapMode: "SnapAlways"
+                    value: Math.max(40, Math.min(300, xrScreenSettings.xrscreenscale))
+                    onMoved: {
+                        xrScreenSettings.xrscreenscale = value
+                    }
+                }
+
+                Label {
+                    width: parent.width
+                    text: qsTr("Shortcut list under the screen")
+                    font.pointSize: 12
+                    wrapMode: Text.Wrap
+                }
+
+                AutoResizingComboBox {
+                    id: xrHotkeyHelpComboBox
+                    model: [qsTr("Automatic"), qsTr("Always show"), qsTr("Off")]
+                    Component.onCompleted: {
+                        currentIndex = Math.max(0, Math.min(2, xrScreenSettings.xrhotkeyhelp))
+                        recalculateWidth()
+                    }
+                    onActivated: {
+                        xrScreenSettings.xrhotkeyhelp = currentIndex
+                    }
+
+                    ToolTip.delay: 1000
+                    ToolTip.timeout: 8000
+                    ToolTip.visible: hovered
+                    ToolTip.text: qsTr("Automatic: shown for a few seconds when the stream starts or you switch to another controller or the keyboard, and while you hold the first keys of a shortcut. The shortcut for showing or hiding the list works in every mode.")
+                }
             }
         }
 
