@@ -36,6 +36,9 @@ void palvr_submit_note_direct_queue(ID3D12CommandQueue* queue);
 void palvr_submit_note_swapchain_queue(IDXGISwapChain* swap, ID3D12CommandQueue* queue);
 // 遊戲 Present／Present1 的外層進入點。engine_frame_seq 與動態向量同一套，從 1 起。
 void palvr_submit_on_present(IDXGISwapChain* swap, std::uint64_t engine_frame_seq);
+// 這次 Present 之前沒有新的遊戲幀（動態向量擷取看過 DLSS Evaluate、但這一輪沒有）時傳 true：描述符標 PALVR_FRM_REPEATED，
+// server 的送出上限會優先送有新遊戲幀的那張。在 palvr_submit_on_present 之前呼叫。
+void palvr_submit_set_repeated(bool repeated);
 // 繞過我們自己的 ExecuteCommandLists 掛勾。fn 可以是空的（改走虛擬表）。
 void palvr_submit_set_unhooked_execute(palvr_unhooked_execute_fn fn);
 // level：0=info、1=warn、2=error。text 已是完整的一行（含 [VIPLE-PALVR-SUBMIT]）。

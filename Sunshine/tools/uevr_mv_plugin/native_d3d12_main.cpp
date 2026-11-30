@@ -1473,6 +1473,7 @@ private:
     bool m_stereo_locked{false};
     uint32_t m_mono_streak{0};
     uint32_t m_evals_since_present{0};
+    bool m_seen_any_eval{false};
     bool m_depth_ref_logged{false};
     bool m_summary_logged{false};
     int64_t m_last_summary_qpc{0};
@@ -1799,6 +1800,12 @@ void VipleNativeD3D12MvPlugin::NotifyGraphicsHooks(bool execute_ok, bool present
 
 void VipleNativeD3D12MvPlugin::OnPresent(IDXGISwapChain* swap, uint64_t engine_frame_seq) {
     try {
+        {
+            // 帕魯約每兩次 Present 才有一次 DLSS Evaluate；沒有 Evaluate 的那次沒有動態向量。看過 Evaluate 之後才標，
+            // 沒用 DLSS 的遊戲（從沒 Evaluate）不標。
+            std::lock_guard<std::mutex> lock(m_mutex);
+            palvr_submit_set_repeated(m_seen_any_eval && m_evals_since_present == 0);
+        }
         palvr_submit_on_present(swap, engine_frame_seq);
     } catch (...) {
         LogError("[VIPLE-PALVR-SUBMIT] present hook threw; direct submit stays disabled by its own guard");
@@ -2232,6 +2239,7 @@ void VipleNativeD3D12MvPlugin::ProcessEvaluateFeaturePre(
     const NVSDK_NGX_Parameter* params) {
     std::lock_guard<std::mutex> lock(m_mutex);
     m_evals_since_present++;
+    m_seen_any_eval = true;
 
     ID3D12Resource* mv_res = nullptr;
     ID3D12Resource* depth_res = nullptr;

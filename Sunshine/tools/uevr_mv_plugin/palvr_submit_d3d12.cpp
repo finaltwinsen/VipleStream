@@ -1161,6 +1161,8 @@ int pick_slot(Session* s) {
     return -1;
 }
 
+std::atomic<bool> g_next_repeated{false};  // 見 palvr_submit_set_repeated
+
 void present_locked(Session* s, IDXGISwapChain* swap, uint64_t engine_frame_seq) {
     const int64_t now = qpc_now();
     // 描述符帶的是上一筆 Present 寫進 palvr 的姿態。這一筆要等引擎下一幀才讀得到。
@@ -1266,6 +1268,16 @@ void present_locked(Session* s, IDXGISwapChain* swap, uint64_t engine_frame_seq)
         return;
     }
 
+    // 審查第 1 項：已知 swapchain 的 present queue、而這次要用的 queue 不是它時，複製可能讀到別條 queue 還沒畫完的
+    // backbuffer。11-30 頭盔實測：在世界裡這種 Present 很多（每 5 秒約 600 次），全部跳過會讓送出幀率掉一半、遊戲向量
+    // 配對也掉；改用 present queue 複製的第一版又是全黑。所以這裡先只記數（每 600 次印一行），照舊複製，留待之後查清。
+    if (present_q != nullptr && queue != present_q) {
+        static uint64_t s_pq_mismatch = 0;
+        if ((s_pq_mismatch++ % 600u) == 0u) {
+            log_w("copy queue is not the present queue (count=%llu); copying anyway", static_cast<unsigned long long>(s_pq_mismatch));
+        }
+    }
+
     const int slot = pick_slot(s);
     if (slot == -2) {
         const bool consumed_lost = s->consumed && s->consumed->GetCompletedValue() == ~0ull;
@@ -1303,6 +1315,9 @@ void present_locked(Session* s, IDXGISwapChain* swap, uint64_t engine_frame_seq)
     desc.present_ticks = now;
     desc.gpu_done_ticks = now;
     desc.engine_frame_seq = engine_frame_seq;
+    if (g_next_repeated.load(std::memory_order_relaxed)) {
+        desc.flags |= PALVR_FRM_REPEATED;
+    }
     publish_frame(s, desc);
     s->frame_seq = next_seq;
     s->last_sample = desc.sample_id;
@@ -2351,6 +2366,10 @@ void palvr_submit_note_direct_queue(ID3D12CommandQueue* queue) {
     if (n <= kQueueChangeLogs) {
         log_i("direct queue changed (changes=%u)", static_cast<unsigned>(n));
     }
+}
+
+void palvr_submit_set_repeated(bool repeated) {
+    g_next_repeated.store(repeated, std::memory_order_relaxed);
 }
 
 void palvr_submit_on_present(IDXGISwapChain* swap, std::uint64_t engine_frame_seq) {
