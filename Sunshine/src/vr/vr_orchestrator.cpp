@@ -20,6 +20,7 @@
 #include "src/config.h"
 #include "src/logging.h"
 #include "src/platform/common.h"
+#include "src/rtsp.h"  // §PALVR-DESKTOP-RESTORE：rtsp_stream::session_count()
 #include "vr_bridge.h"
 #include "vr_orchestrator.h"
 #include "vr_platform.h"
@@ -448,10 +449,103 @@ namespace vr::orchestrator {
 #endif
 
 #if defined(_WIN32) && VIPLE_VR_BRIDGE_HAS_ABI
+    /// §PALVR-DESKTOP-RESTORE：palvr 的 desktop_mode 用 CDS_FULLSCREEN 暫切主顯示器（例如 2560x1440）。遊戲行程結束時
+    /// Windows 本來會自動還原（12-01 實測：正常結束與 taskkill /F 都在 2 秒內回 1920x1200），但 12-01 h2_c3 那一場中途有
+    /// 平面串流 /resume 接手（套用 display device 設定時把暫時模式當成「原本的模式」記下、結束時還原成它），遊戲關掉後
+    /// 桌面就停在 2560x1440、登錄的模式也變成 2560x1440。所以：場次開始時記下主顯示器的模式，遊戲確定結束、而且沒有
+    /// 別的串流在跑時，目前模式跟開始時不同就還原（登錄的模式也被改掉時連登錄一起寫回）。
+    /// 這支行程沒有宣告 DPI 感知，查顯示模式會拿到縮放過的值（2560x1440 在 133％ 下回 1920x1080），所以這段在
+    /// per-monitor DPI 感知的執行緒狀態下查與設。
+    struct palvr_desktop_mode_t {
+      std::wstring device;
+      DWORD w = 0;
+      DWORD h = 0;
+      DWORD hz = 0;
+      bool ok = false;
+    };
+
+    palvr_desktop_mode_t palvr_desktop_mode(DWORD which) {
+      palvr_desktop_mode_t m;
+      const auto old_ctx = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+      DISPLAY_DEVICEW dd {};
+      dd.cb = sizeof(dd);
+      for (DWORD i = 0; EnumDisplayDevicesW(nullptr, i, &dd, 0); ++i) {
+        if (dd.StateFlags & DISPLAY_DEVICE_PRIMARY_DEVICE) {
+          m.device = dd.DeviceName;
+          break;
+        }
+        dd = {};
+        dd.cb = sizeof(dd);
+      }
+      DEVMODEW dm {};
+      dm.dmSize = sizeof(dm);
+      if (EnumDisplaySettingsExW(m.device.empty() ? nullptr : m.device.c_str(), which, &dm, 0)) {
+        m.w = dm.dmPelsWidth;
+        m.h = dm.dmPelsHeight;
+        m.hz = dm.dmDisplayFrequency;
+        m.ok = true;
+      }
+      if (old_ctx) {
+        SetThreadDpiAwarenessContext(old_ctx);
+      }
+      return m;
+    }
+
+    bool palvr_same_mode(const palvr_desktop_mode_t &a, const palvr_desktop_mode_t &b) {
+      return a.w == b.w && a.h == b.h && a.hz == b.hz;
+    }
+
+    void palvr_desktop_restore_check(const palvr_desktop_mode_t &start) {
+      if (!start.ok) {
+        BOOST_LOG(info) << "[VIPLE-PALVR] desktop check: no start mode recorded; skipped";
+        return;
+      }
+      palvr_desktop_mode_t cur;
+      for (int i = 0; i < 15; ++i) {
+        cur = palvr_desktop_mode(ENUM_CURRENT_SETTINGS);
+        if (!cur.ok) {
+          BOOST_LOG(info) << "[VIPLE-PALVR] desktop check: display settings unavailable err=" << GetLastError();
+          return;
+        }
+        if (palvr_same_mode(cur, start)) {
+          BOOST_LOG(info) << "[VIPLE-PALVR] desktop check: " << cur.w << 'x' << cur.h << '@' << cur.hz
+                          << " matches the mode at session start" << (i > 0 ? " (restored by Windows)" : "");
+          return;
+        }
+        std::this_thread::sleep_for(200ms);  // Windows 的自動還原可能稍晚：最多等 3 秒
+      }
+      if (rtsp_stream::session_count() > 0) {
+        BOOST_LOG(info) << "[VIPLE-PALVR] desktop check: " << cur.w << 'x' << cur.h << '@' << cur.hz << " differs from "
+                        << start.w << 'x' << start.h << '@' << start.hz << " but another stream is active; left as is";
+        return;
+      }
+      const auto reg = palvr_desktop_mode(ENUM_REGISTRY_SETTINGS);
+      const DWORD flags = (reg.ok && !palvr_same_mode(reg, start)) ? CDS_UPDATEREGISTRY : 0;
+      const auto old_ctx = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+      DEVMODEW dm {};
+      dm.dmSize = sizeof(dm);
+      dm.dmPelsWidth = start.w;
+      dm.dmPelsHeight = start.h;
+      dm.dmDisplayFrequency = start.hz;
+      dm.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT | DM_DISPLAYFREQUENCY;
+      const LONG r = ChangeDisplaySettingsExW(start.device.empty() ? nullptr : start.device.c_str(), &dm, nullptr, flags, nullptr);
+      if (old_ctx) {
+        SetThreadDpiAwarenessContext(old_ctx);
+      }
+      const auto after = palvr_desktop_mode(ENUM_CURRENT_SETTINGS);
+      BOOST_LOG(warning) << "[VIPLE-PALVR] desktop check: still " << cur.w << 'x' << cur.h << '@' << cur.hz
+                         << " after the game exited (registry " << reg.w << 'x' << reg.h << '@' << reg.hz << "); restoring "
+                         << start.w << 'x' << start.h << '@' << start.hz << (flags ? " incl. registry" : "") << " result=" << r
+                         << " now=" << after.w << 'x' << after.h << '@' << after.hz;
+    }
+
     /// §PALVR-DIRECT：捷徑帶 direct 的這一場。不部署 driver、不開 SteamVR、不等 HMD。
     /// 遊戲仍走 launch_vr_app（含捷徑參數與啟動後指令）。收場時只關被注入的那支，跟 SteamVR 場次同一條 log。
     void run_direct_session(const job_t &job) {
       BOOST_LOG(info) << "[VIPLE-PALVR] orchestrator direct: skip steamvr";
+      const auto desktop_at_start = palvr_desktop_mode(ENUM_CURRENT_SETTINGS);
+      BOOST_LOG(info) << "[VIPLE-PALVR] desktop at session start: " << desktop_at_start.w << 'x' << desktop_at_start.h << '@'
+                      << desktop_at_start.hz << (desktop_at_start.ok ? "" : " (unavailable)");
       if (!::vr::palvr::start()) {
         BOOST_LOG(warning) << "[VIPLE-PALVR] orchestrator direct: palvr bridge did not start";
       }
@@ -573,8 +667,12 @@ namespace vr::orchestrator {
             WaitForSingleObject(held.handle, 3000);
           }
           BOOST_LOG(info) << "[VIPLE-PALVR] orchestrator direct: session ending, closing game pid=" << held.pid << (killed ? " ok" : " failed");
+          if (WaitForSingleObject(held.handle, 0) == WAIT_OBJECT_0) {
+            palvr_desktop_restore_check(desktop_at_start);
+          }
         } else {
           BOOST_LOG(info) << "[VIPLE-PALVR] orchestrator direct: session ending, game pid=" << held.pid << " already exited";
+          palvr_desktop_restore_check(desktop_at_start);
         }
       } else if (seen_pid != 0) {
         BOOST_LOG(info) << "[VIPLE-PALVR] orchestrator direct: session ending, no process handle for pid=" << seen_pid << "; not terminating";
