@@ -73,6 +73,7 @@ extern "C" {
 #ifdef _WIN32
   #include "platform/windows/vr_mv_bridge_win.h"
   #include "platform/windows/palvr_bridge_win.h"
+  #include "vr/vr_palvr_hands.h"
 #endif
 
 #ifdef VIPLE_MPQUIC
@@ -2592,6 +2593,12 @@ namespace stream {
         // pcvr：接受為最新樣本之後才寫進 bridge（stub／disabled 時 tracking_wanted() 恆為 false，立即返回）
         vr_publish_tracking(sample, timing);
       }
+#ifdef _WIN32
+      // §PALVR-HANDS P0：直接提交才盤點。session_armed() 為假時只多這一次分支，不改發布與手把。
+      if (::vr::palvr::session_armed()) {
+        ::vr::palvr_hands::log_tracking(sample);
+      }
+#endif
     }
     return latest;
   }
