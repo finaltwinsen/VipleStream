@@ -29,6 +29,10 @@ namespace platf::linux_vr {
   namespace {
     std::atomic<int> g_open_device {-1};
     std::atomic<bool> g_intra {false};
+    // 編碼端發現 ring 的 GPU 跟自己開的 CUDA 裝置不同時設起來，capture 迴圈看到就 reinit。
+    // ring 若剛好在「舊 encoder 已拆、新 encoder 還沒開」的空檔到，on_ring 的檢查看不到
+    // 已開的裝置（g_open_device=-1），新 encoder 又可能已用預設裝置開好，匯入就會失敗。
+    std::atomic<bool> g_gpu_mismatch {false};
 
     struct WantedGpu {
       std::mutex mu;
@@ -160,6 +164,24 @@ namespace platf::linux_vr {
         const bool bgr = ring.vk_format == kVkFormatB8G8R8A8Unorm;
         if (ring.vk_format != 0 && ring.vk_format != kVkFormatB8G8R8A8Unorm && ring.vk_format != kVkFormatR8G8B8A8Unorm) {
           BOOST_LOG(warning) << "[VIPLE-VR-LINUX] vk_format=" << ring.vk_format << " treated as RGBA";
+        }
+        {
+          int want = -1;
+          {
+            std::lock_guard wl(wanted_gpu().mu);
+            if (wanted_gpu().have_uuid) {
+              std::string error;
+              want = NvencCuda::find_device_by_uuid(wanted_gpu().uuid, nullptr, 0, &error);
+            }
+          }
+          if (want >= 0 && device_index >= 0 && want != device_index) {
+            // 不匯入、保留 pending，讓 capture 迴圈 reinit 後由新的 encoder 在對的 GPU 上匯入。
+            if (!g_gpu_mismatch.exchange(true)) {
+              BOOST_LOG(info) << "[VIPLE-VR-LINUX] ring GPU " << want << " != encoder GPU " << device_index
+                              << "; reinit before import";
+            }
+            return false;
+          }
         }
         enc.set_source_bgr(bgr);
         const bool ok = enc.import_ring(ring.fds, ring.sizes, ring.width, ring.height);
@@ -320,6 +342,9 @@ namespace platf::linux_vr {
         }
 
         while (true) {
+          if (g_gpu_mismatch.exchange(false)) {
+            return capture_e::reinit;
+          }
           CaptureServer::Event event;
           if (!server_->wait_event(event, 50ms)) {
             if (!push_pattern_if_idle(push, pull)) {
