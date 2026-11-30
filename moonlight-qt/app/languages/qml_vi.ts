@@ -493,178 +493,178 @@
 <context>
     <name>AppView</name>
     <message>
-        <location filename="../gui/AppView.qml" line="332"/>
-        <location filename="../gui/AppView.qml" line="662"/>
-        <location filename="../gui/AppView.qml" line="1062"/>
+        <location filename="../gui/AppView.qml" line="352"/>
+        <location filename="../gui/AppView.qml" line="688"/>
+        <location filename="../gui/AppView.qml" line="1091"/>
         <source>LIBRARY</source>
         <translation>THƯ VIỆN</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="342"/>
+        <location filename="../gui/AppView.qml" line="362"/>
         <source>HOST</source>
         <translation>MÁY CHỦ</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="343"/>
+        <location filename="../gui/AppView.qml" line="363"/>
         <source>TITLES</source>
         <translation>TRÒ CHƠI</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="352"/>
+        <location filename="../gui/AppView.qml" line="372"/>
         <source>● SESSION ACTIVE</source>
         <translation>● PHIÊN ĐANG HOẠT ĐỘNG</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="352"/>
+        <location filename="../gui/AppView.qml" line="372"/>
         <source>IDLE</source>
         <translation>ĐANG CHỜ</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="355"/>
+        <location filename="../gui/AppView.qml" line="375"/>
         <source>TAP HERO TO LAUNCH</source>
         <translation>CHẠM ẢNH LỚN ĐỂ KHỞI ĐỘNG</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="356"/>
+        <location filename="../gui/AppView.qml" line="376"/>
         <source>NO TITLES</source>
         <translation>KHÔNG CÓ TRÒ CHƠI</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="376"/>
+        <location filename="../gui/AppView.qml" line="396"/>
         <source>FEATURED</source>
         <translation>NỔI BẬT</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="396"/>
+        <location filename="../gui/AppView.qml" line="416"/>
         <source>PICK A TITLE TO LAUNCH</source>
         <translation>CHỌN TRÒ CHƠI ĐỂ KHỞI ĐỘNG</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="420"/>
+        <location filename="../gui/AppView.qml" line="440"/>
         <source>LAUNCH · TO · STREAM</source>
         <translation>KHỞI CHẠY · ĐỂ · STREAM</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="562"/>
-        <location filename="../gui/AppView.qml" line="674"/>
-        <location filename="../gui/AppView.qml" line="742"/>
+        <location filename="../gui/AppView.qml" line="582"/>
+        <location filename="../gui/AppView.qml" line="700"/>
+        <location filename="../gui/AppView.qml" line="768"/>
         <source>Video</source>
         <translation>Video</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="599"/>
-        <location filename="../gui/AppView.qml" line="1019"/>
+        <location filename="../gui/AppView.qml" line="622"/>
+        <location filename="../gui/AppView.qml" line="1048"/>
         <source>Resume Game</source>
         <translation>Tiếp tục trò chơi</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="625"/>
-        <location filename="../gui/AppView.qml" line="1023"/>
+        <location filename="../gui/AppView.qml" line="651"/>
+        <location filename="../gui/AppView.qml" line="1052"/>
         <source>Quit Game</source>
         <translation>Thoát trò chơi</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="705"/>
+        <location filename="../gui/AppView.qml" line="731"/>
         <source>VR</source>
         <translation>VR</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="770"/>
+        <location filename="../gui/AppView.qml" line="796"/>
         <source>PLAYING</source>
         <translation>ĐANG CHƠI</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1019"/>
+        <location filename="../gui/AppView.qml" line="1048"/>
         <source>Launch Game</source>
         <translation>Khởi động trò chơi</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1030"/>
+        <location filename="../gui/AppView.qml" line="1059"/>
         <source>Direct Launch</source>
         <translation>Khởi động trực tiếp</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1034"/>
+        <location filename="../gui/AppView.qml" line="1063"/>
         <source>Launch this app immediately when the host is selected, bypassing the app selection grid.</source>
         <translation>Khởi động ứng dụng này ngay lập tức khi máy chủ được chọn, bỏ qua lưới chọn ứng dụng.</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1042"/>
+        <location filename="../gui/AppView.qml" line="1071"/>
         <source>Hide Game</source>
         <translation>Ẩn trò chơi</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1046"/>
+        <location filename="../gui/AppView.qml" line="1075"/>
         <source>Hide this game from the app grid. To access hidden games, right-click on the host and choose %1.</source>
         <translation>Ẩn trò chơi này khỏi lưới ứng dụng. Để truy cập các trò chơi bị ẩn, hãy nhấn chuột phải vào máy chủ và chọn %1.</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1046"/>
+        <location filename="../gui/AppView.qml" line="1075"/>
         <source>View All Apps</source>
         <translation>Xem tất cả ứng dụng</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1062"/>
+        <location filename="../gui/AppView.qml" line="1091"/>
         <source>EMPTY</source>
         <translation>TRỐNG</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1072"/>
+        <location filename="../gui/AppView.qml" line="1101"/>
         <source>This computer doesn&apos;t seem to have any applications or some applications are hidden</source>
         <translation>Máy tính này dường như không có ứng dụng nào hoặc một số ứng dụng đã bị ẩn</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1090"/>
+        <location filename="../gui/AppView.qml" line="1119"/>
         <source>Are you sure you want to quit %1? Any unsaved progress will be lost.</source>
         <translation>Bạn có chắc bạn muốn thoát %1 không? Bất kỳ việc gì đang làm chưa được lưu sẽ bị mất.</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1130"/>
+        <location filename="../gui/AppView.qml" line="1159"/>
         <source>How do you want to play?</source>
         <translation>Bạn muốn chơi như thế nào?</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1190"/>
+        <location filename="../gui/AppView.qml" line="1219"/>
         <source>Play in VR</source>
         <translation type="unfinished">Phát trong VR</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1201"/>
+        <location filename="../gui/AppView.qml" line="1230"/>
         <source>Stream this game to the headset as a VR app</source>
         <translation>Phát trực tuyến trò chơi này tới kính VR dưới dạng ứng dụng VR</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1211"/>
+        <location filename="../gui/AppView.qml" line="1240"/>
         <source>Play on virtual screen</source>
         <translation>Chơi trên màn hình ảo</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1222"/>
+        <location filename="../gui/AppView.qml" line="1251"/>
         <source>Show the game on the headset&apos;s virtual screen</source>
         <translation>Hiển thị trò chơi trên màn hình ảo của kính VR</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1237"/>
+        <location filename="../gui/AppView.qml" line="1266"/>
         <source>%1 is currently using this host. Do you want to take over the session? Their session will be disconnected.</source>
         <translation>%1 đang sử dụng máy chủ này. Bạn có muốn tiếp quản phiên không? Phiên của họ sẽ bị ngắt kết nối.</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1303"/>
+        <location filename="../gui/AppView.qml" line="1332"/>
         <source>STEAM PROFILE</source>
         <translation>TÀI KHOẢN STEAM</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1328"/>
+        <location filename="../gui/AppView.qml" line="1357"/>
         <source>This Steam account has no saved password on the host. Sign in on the host once before switching to it.</source>
         <translation>Tài khoản Steam này chưa lưu mật khẩu trên máy chủ. Hãy đăng nhập một lần trên máy chủ trước khi chuyển sang tài khoản này.</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1467"/>
+        <location filename="../gui/AppView.qml" line="1496"/>
         <source>Switching Steam account…</source>
         <translation>Đang chuyển tài khoản Steam…</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1480"/>
+        <location filename="../gui/AppView.qml" line="1509"/>
         <source>Steam will close and re-login on the host.
 This can take 60–90 seconds on a typical box.
 If it stalls longer, check the host — Steam Guard 2FA may be prompting.</source>
@@ -823,58 +823,58 @@ Nếu lâu hơn, hãy kiểm tra máy chủ — có thể Steam Guard 2FA đang 
         <translation>Đang kết nối tới %1...</translation>
     </message>
     <message>
-        <location filename="../gui/DesktopLaunchSegue.qml" line="80"/>
+        <location filename="../gui/DesktopLaunchSegue.qml" line="117"/>
         <source>%1 went offline.</source>
         <translation>%1 đã chuyển sang ngoại tuyến.</translation>
     </message>
     <message>
-        <location filename="../gui/DesktopLaunchSegue.qml" line="116"/>
+        <location filename="../gui/DesktopLaunchSegue.qml" line="153"/>
         <source>Couldn&apos;t load the app list from %1.</source>
         <translation>Không thể tải danh sách ứng dụng từ %1.</translation>
     </message>
     <message>
-        <location filename="../gui/DesktopLaunchSegue.qml" line="119"/>
+        <location filename="../gui/DesktopLaunchSegue.qml" line="156"/>
         <source>Loading app list...</source>
         <translation>Đang tải danh sách ứng dụng...</translation>
     </message>
     <message>
-        <location filename="../gui/DesktopLaunchSegue.qml" line="146"/>
+        <location filename="../gui/DesktopLaunchSegue.qml" line="183"/>
         <source>another app</source>
         <translation>một ứng dụng khác</translation>
     </message>
     <message>
-        <location filename="../gui/DesktopLaunchSegue.qml" line="193"/>
+        <location filename="../gui/DesktopLaunchSegue.qml" line="230"/>
         <source>%1 doesn&apos;t have an app named Desktop, so the app list is shown instead.</source>
         <translation>%1 không có ứng dụng tên là Desktop, nên danh sách ứng dụng được hiển thị thay thế.</translation>
     </message>
     <message>
-        <location filename="../gui/DesktopLaunchSegue.qml" line="235"/>
-        <location filename="../gui/DesktopLaunchSegue.qml" line="348"/>
+        <location filename="../gui/DesktopLaunchSegue.qml" line="272"/>
+        <location filename="../gui/DesktopLaunchSegue.qml" line="385"/>
         <source>Cancel</source>
         <translation>Huỷ bỏ</translation>
     </message>
     <message>
-        <location filename="../gui/DesktopLaunchSegue.qml" line="248"/>
+        <location filename="../gui/DesktopLaunchSegue.qml" line="285"/>
         <source>%1 is currently using this host. Do you want to take over the session? Their session will be disconnected.</source>
         <translation>%1 đang sử dụng máy chủ này. Bạn có muốn tiếp quản phiên không? Phiên của họ sẽ bị ngắt kết nối.</translation>
     </message>
     <message>
-        <location filename="../gui/DesktopLaunchSegue.qml" line="266"/>
+        <location filename="../gui/DesktopLaunchSegue.qml" line="303"/>
         <source>%1 is already running on %2</source>
         <translation>%1 đang chạy trên %2 rồi</translation>
     </message>
     <message>
-        <location filename="../gui/DesktopLaunchSegue.qml" line="315"/>
+        <location filename="../gui/DesktopLaunchSegue.qml" line="352"/>
         <source>Resume %1</source>
         <translation>Tiếp tục %1</translation>
     </message>
     <message>
-        <location filename="../gui/DesktopLaunchSegue.qml" line="326"/>
+        <location filename="../gui/DesktopLaunchSegue.qml" line="363"/>
         <source>Quit %1 and stream the desktop</source>
         <translation>Thoát %1 và truyền màn hình nền</translation>
     </message>
     <message>
-        <location filename="../gui/DesktopLaunchSegue.qml" line="337"/>
+        <location filename="../gui/DesktopLaunchSegue.qml" line="374"/>
         <source>Any unsaved progress in %1 will be lost.</source>
         <translation>Tiến trình chưa lưu trong %1 sẽ bị mất.</translation>
     </message>
@@ -994,263 +994,263 @@ Nếu lâu hơn, hãy kiểm tra máy chủ — có thể Steam Guard 2FA đang 
         <translation>Máy tính</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="190"/>
+        <location filename="../gui/PcView.qml" line="191"/>
         <source>Unable to connect to the specified PC.</source>
         <translation>Không thể kết nối đến PC được chỉ định.</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="196"/>
+        <location filename="../gui/PcView.qml" line="197"/>
         <source>Click the Help button for possible solutions.</source>
         <translation>Click nút Trợ giúp để tìm các giải pháp có thể có.</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="227"/>
+        <location filename="../gui/PcView.qml" line="228"/>
         <source>Automatic PC discovery is disabled. Add your PC manually.</source>
         <translation>Tự động khám phá PC bị tắt. Hãy thêm PC của bạn theo cách thủ công.</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="226"/>
+        <location filename="../gui/PcView.qml" line="227"/>
         <source>Searching for compatible hosts on your local network...</source>
         <translation>Đang tìm kiếm máy chủ tương thích trên mạng cục bộ của bạn...</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="193"/>
+        <location filename="../gui/PcView.qml" line="194"/>
         <source>This PC&apos;s Internet connection is blocking VipleStream. Streaming over the Internet may not work while connected to this network.</source>
         <translation>Kết nối Internet của PC này đang chặn VipleStream. Việc stream qua Internet có thể không hoạt động khi kết nối với mạng này.</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="317"/>
+        <location filename="../gui/PcView.qml" line="318"/>
         <source>HOSTS</source>
         <translation>MÁY CHỦ</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="325"/>
+        <location filename="../gui/PcView.qml" line="326"/>
         <source>LOCAL NETWORK</source>
         <translation>MẠNG CỤC BỘ</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="335"/>
+        <location filename="../gui/PcView.qml" line="336"/>
         <source>MDNS ON</source>
         <translation>MDNS BẬT</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="335"/>
+        <location filename="../gui/PcView.qml" line="336"/>
         <source>MDNS OFF</source>
         <translation>MDNS TẮT</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="337"/>
+        <location filename="../gui/PcView.qml" line="338"/>
         <source>FOUND</source>
         <translation>ĐÃ TÌM THẤY</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="340"/>
+        <location filename="../gui/PcView.qml" line="341"/>
         <source>READY TO LAUNCH</source>
         <translation>SẴN SÀNG KHỞI ĐỘNG</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="341"/>
+        <location filename="../gui/PcView.qml" line="342"/>
         <source>NO PAIRED HOST</source>
         <translation>CHƯA CÓ MÁY CHỦ ĐÃ GHÉP ĐÔI</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="363"/>
+        <location filename="../gui/PcView.qml" line="364"/>
         <source>FEATURED</source>
         <translation>NỔI BẬT</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="385"/>
+        <location filename="../gui/PcView.qml" line="386"/>
         <source>PICK A HOST TO CONNECT</source>
         <translation>CHỌN MÁY CHỦ ĐỂ KẾT NỐI</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="410"/>
+        <location filename="../gui/PcView.qml" line="411"/>
         <source>STREAM · PATCH · 2026</source>
         <translation>STREAM · BẢN VÁ · 2026</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="496"/>
+        <location filename="../gui/PcView.qml" line="497"/>
         <source>OFFLINE</source>
         <translation>NGOẠI TUYẾN</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="497"/>
+        <location filename="../gui/PcView.qml" line="498"/>
         <source>UNPAIRED</source>
         <translation>CHƯA GHÉP ĐÔI</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="498"/>
+        <location filename="../gui/PcView.qml" line="499"/>
         <source>READY</source>
         <translation>SẴN SÀNG</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="557"/>
+        <location filename="../gui/PcView.qml" line="558"/>
         <source>MULTI-LINK</source>
         <translation>ĐA KẾT NỐI</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="713"/>
+        <location filename="../gui/PcView.qml" line="714"/>
         <source>Wake PC</source>
         <translation>Đánh thức PC</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="719"/>
+        <location filename="../gui/PcView.qml" line="720"/>
         <source>Auto Wake-on-LAN: ON</source>
         <translation>Tự động Wake-on-LAN: BẬT</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="720"/>
+        <location filename="../gui/PcView.qml" line="721"/>
         <source>Auto Wake-on-LAN: OFF</source>
         <translation>Tự động Wake-on-LAN: TẮT</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="740"/>
+        <location filename="../gui/PcView.qml" line="741"/>
         <source>Test Network</source>
         <translation>Thử nghiệm mạng</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="755"/>
+        <location filename="../gui/PcView.qml" line="756"/>
         <source>Desktop mode</source>
         <translation>Chế độ máy tính để bàn</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="765"/>
+        <location filename="../gui/PcView.qml" line="766"/>
         <source>Clicking this PC starts streaming its desktop right away, without showing the app list. Use %1 to pick another app.</source>
         <translation>Nhấp vào PC này sẽ bắt đầu truyền màn hình nền ngay, không hiển thị danh sách ứng dụng. Dùng %1 để chọn ứng dụng khác.</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="772"/>
+        <location filename="../gui/PcView.qml" line="773"/>
         <source>Rename PC</source>
         <translation>Đổi tên PC</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="781"/>
+        <location filename="../gui/PcView.qml" line="782"/>
         <source>Delete PC</source>
         <translation>Xoá PC</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="790"/>
+        <location filename="../gui/PcView.qml" line="791"/>
         <source>View Details</source>
         <translation>Xem chi tiết</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="139"/>
+        <location filename="../gui/PcView.qml" line="140"/>
         <source>The version of GeForce Experience on %1 is not supported by this build of VipleStream. You must update VipleStream to stream from %1.</source>
         <translation>Phiên bản GeForce Experience trên %1 không được bản dựng VipleStream này hỗ trợ. Bạn phải cập nhật VipleStream để stream từ %1.</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="944"/>
+        <location filename="../gui/PcView.qml" line="945"/>
         <source>Couldn&apos;t reach %1.</source>
         <translation>Không thể kết nối tới %1.</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="947"/>
+        <location filename="../gui/PcView.qml" line="948"/>
         <source>Checking %1&apos;s status...</source>
         <translation>Đang kiểm tra trạng thái của %1...</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="958"/>
+        <location filename="../gui/PcView.qml" line="959"/>
         <source>%1 is offline. Make sure it is turned on and connected to the network.</source>
         <translation>%1 đang ngoại tuyến. Hãy đảm bảo máy đã bật và kết nối với mạng.</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="963"/>
+        <location filename="../gui/PcView.qml" line="964"/>
         <source>%1 didn&apos;t come online after the wake request.</source>
         <translation>%1 không trực tuyến sau yêu cầu đánh thức.</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="966"/>
+        <location filename="../gui/PcView.qml" line="967"/>
         <source>Waking %1...</source>
         <translation>Đang đánh thức %1...</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="1032"/>
+        <location filename="../gui/PcView.qml" line="1033"/>
         <source>PAIRING</source>
         <translation>GHÉP ĐÔI</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="1032"/>
+        <location filename="../gui/PcView.qml" line="1033"/>
         <source>STEP 02 / 03</source>
         <translation>BƯỚC 02 / 03</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="1041"/>
+        <location filename="../gui/PcView.qml" line="1042"/>
         <source>Enter PIN on host</source>
         <translation>Nhập PIN trên máy chủ</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="1081"/>
+        <location filename="../gui/PcView.qml" line="1082"/>
         <source>If your host PC is running VipleStream-Server, navigate to the VipleStream-Server web UI to enter the PIN.</source>
         <translation>Nếu PC chủ đang chạy VipleStream-Server, hãy mở giao diện web của VipleStream-Server để nhập PIN.</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="1103"/>
+        <location filename="../gui/PcView.qml" line="1104"/>
         <source>WAITING FOR HOST</source>
         <translation>ĐANG CHỜ MÁY CHỦ</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="1136"/>
+        <location filename="../gui/PcView.qml" line="1137"/>
         <source>VipleStream is testing your network connection to determine if any required ports are blocked.</source>
         <translation>VipleStream đang kiểm tra kết nối mạng của bạn để xác định xem có cổng cần thiết nào bị chặn không.</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="1143"/>
+        <location filename="../gui/PcView.qml" line="1144"/>
         <source>The network test could not be performed because none of VipleStream&apos;s connection testing servers were reachable from this PC. Check your Internet connection or try again later.</source>
         <translation>Không thể thực hiện kiểm tra mạng vì không máy chủ kiểm tra kết nối nào của VipleStream có thể truy cập được từ PC này. Hãy kiểm tra kết nối Internet hoặc thử lại sau.</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="1147"/>
+        <location filename="../gui/PcView.qml" line="1148"/>
         <source>This network does not appear to be blocking VipleStream. If you still have trouble connecting, check your PC&apos;s firewall settings.</source>
         <translation>Mạng này dường như không chặn VipleStream. Nếu bạn vẫn gặp sự cố khi kết nối, hãy kiểm tra cài đặt tường lửa của PC.</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="1147"/>
+        <location filename="../gui/PcView.qml" line="1148"/>
         <source>If you are trying to stream over the Internet, install the VipleStream-Server Internet Hosting Tool on your gaming PC and run the included Internet Streaming Tester to check your gaming PC&apos;s Internet connection.</source>
         <translation>Nếu bạn đang cố stream qua Internet, hãy cài đặt VipleStream-Server Internet Hosting Tool trên PC chơi game và chạy Internet Streaming Tester đi kèm để kiểm tra kết nối Internet của PC chơi game.</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="1151"/>
+        <location filename="../gui/PcView.qml" line="1152"/>
         <source>Your PC&apos;s current network connection seems to be blocking VipleStream. Streaming over the Internet may not work while connected to this network.</source>
         <translation>Kết nối mạng hiện tại của PC dường như đang chặn VipleStream. Việc stream qua Internet có thể không hoạt động khi kết nối với mạng này.</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="1136"/>
+        <location filename="../gui/PcView.qml" line="1137"/>
         <source>This may take a few seconds…</source>
         <translation>Việc này có thể sẽ mất một vài giây…</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="1151"/>
+        <location filename="../gui/PcView.qml" line="1152"/>
         <source>The following network ports were blocked:</source>
         <translation>Các cổng mạng sau đã bị chặn:</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="698"/>
+        <location filename="../gui/PcView.qml" line="699"/>
         <source>PC Status: %1</source>
         <translation>Trạng thái PC: %1</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="698"/>
+        <location filename="../gui/PcView.qml" line="699"/>
         <source>Online</source>
         <translation>Trực tuyến</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="698"/>
+        <location filename="../gui/PcView.qml" line="699"/>
         <source>Offline</source>
         <translation>Ngoại tuyến</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="703"/>
-        <location filename="../gui/PcView.qml" line="765"/>
+        <location filename="../gui/PcView.qml" line="704"/>
+        <location filename="../gui/PcView.qml" line="766"/>
         <source>View All Apps</source>
         <translation>Xem tất cả ứng dụng</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="1119"/>
+        <location filename="../gui/PcView.qml" line="1120"/>
         <source>Are you sure you want to remove &apos;%1&apos;?</source>
         <translation>Bạn có chắc chắn muốn xoá &apos;%1&apos;?</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="1163"/>
+        <location filename="../gui/PcView.qml" line="1164"/>
         <source>Enter the new name for this PC:</source>
         <translation>Nhập tên mới cho PC này:</translation>
     </message>
@@ -1488,7 +1488,7 @@ Nếu lâu hơn, hãy kiểm tra máy chủ — có thể Steam Guard 2FA đang 
         <translation>Codec H.264 không hỗ trợ độ phân giải video trên 4K.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5128"/>
+        <location filename="../streaming/session.cpp" line="5131"/>
         <source>Host returned error: %1</source>
         <translation>Máy chủ trả về lỗi: %1</translation>
     </message>
@@ -1734,79 +1734,79 @@ Nếu lâu hơn, hãy kiểm tra máy chủ — có thể Steam Guard 2FA đang 
         <translation>ngừng phản hồi hoặc bị mất</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4415"/>
+        <location filename="../streaming/session.cpp" line="4418"/>
         <source>Screen size: %1% (largest)</source>
-        <translation type="unfinished"></translation>
+        <translation>Kích thước màn hình: %1% (lớn nhất)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4416"/>
+        <location filename="../streaming/session.cpp" line="4419"/>
         <source>Screen size: %1% (smallest)</source>
-        <translation type="unfinished"></translation>
+        <translation>Kích thước màn hình: %1% (nhỏ nhất)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4417"/>
+        <location filename="../streaming/session.cpp" line="4420"/>
         <source>Screen size: %1%</source>
-        <translation type="unfinished"></translation>
+        <translation>Kích thước màn hình: %1%</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4630"/>
+        <location filename="../streaming/session.cpp" line="4633"/>
         <source>Could not start VR on this headset (%1). Make sure SteamVR is running, then try again.</source>
         <translation>Không thể khởi động VR trên kính này (%1). Hãy chắc chắn SteamVR đang chạy rồi thử lại.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4639"/>
+        <location filename="../streaming/session.cpp" line="4642"/>
         <source>The headset&apos;s VR runtime did not respond in time. Make sure SteamVR is running, then try again.</source>
         <translation>Runtime VR của kính không phản hồi kịp. Hãy chắc chắn SteamVR đang chạy rồi thử lại.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4879"/>
+        <location filename="../streaming/session.cpp" line="4882"/>
         <source>Failed to launch via relay proxy</source>
         <translation>Khởi động qua proxy bộ chuyển tiếp thất bại</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5097"/>
+        <location filename="../streaming/session.cpp" line="5100"/>
         <source>%1 did not start a VR session. Make sure PCVR is enabled on the host, then try again.</source>
         <translation>%1 không bắt đầu phiên VR. Hãy chắc chắn PCVR đã được bật trên máy chủ rồi thử lại.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5109"/>
-        <location filename="../streaming/session.cpp" line="5116"/>
+        <location filename="../streaming/session.cpp" line="5112"/>
+        <location filename="../streaming/session.cpp" line="5119"/>
         <source>Connection to host failed</source>
         <translation>Kết nối đến máy chủ thất bại</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="6773"/>
+        <location filename="../streaming/session.cpp" line="6776"/>
         <source>Steering wheel: off (left stick steers)</source>
         <translation>Vô lăng: tắt (cần gạt trái để lái)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="6774"/>
+        <location filename="../streaming/session.cpp" line="6777"/>
         <source>Steering wheel: on - turn both controllers like a wheel</source>
         <translation>Vô lăng: bật - xoay cả hai tay cầm như vô lăng</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="6775"/>
+        <location filename="../streaming/session.cpp" line="6778"/>
         <source>Steering wheel: on (works in Xbox controller mode)</source>
         <translation>Vô lăng: bật (hoạt động trong Chế độ tay cầm Xbox)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="6795"/>
+        <location filename="../streaming/session.cpp" line="6798"/>
         <source>Xbox controller mode: on (hold both menu buttons to switch back)</source>
         <translation>Chế độ tay cầm Xbox: bật (giữ cả hai nút menu để chuyển lại)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="6796"/>
+        <location filename="../streaming/session.cpp" line="6799"/>
         <source>Xbox controller mode: off (laser pointer)</source>
         <translation>Chế độ tay cầm Xbox: tắt (con trỏ laser)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="7047"/>
+        <location filename="../streaming/session.cpp" line="7050"/>
         <source>Unable to initialize video decoder. Please check your streaming settings and try again.</source>
         <translation>Không thể khởi tạo trình giải mã video. Vui lòng kiểm tra cài đặt stream của bạn và thử lại.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="6946"/>
-        <location filename="../streaming/session.cpp" line="7042"/>
+        <location filename="../streaming/session.cpp" line="6949"/>
+        <location filename="../streaming/session.cpp" line="7045"/>
         <source>The hardware video decoder could not allocate memory. Restart this device and try again.</source>
         <translation>Bộ giải mã video phần cứng không thể cấp phát bộ nhớ. Hãy khởi động lại thiết bị này rồi thử lại.</translation>
     </message>
@@ -2416,32 +2416,32 @@ DirectML: chạy mô hình ONNX RIFE 4.25 lite đi kèm trên D3D12 DirectML EP 
     <message>
         <location filename="../gui/SettingsView.qml" line="769"/>
         <source>Virtual screen (2D streaming in the headset)</source>
-        <translation type="unfinished"></translation>
+        <translation>Màn hình ảo (stream 2D trong kính VR)</translation>
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="779"/>
         <source>Screen size: %1%</source>
-        <translation type="unfinished"></translation>
+        <translation>Kích thước màn hình: %1%</translation>
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="786"/>
         <source>While streaming: Ctrl+Alt+Shift and + or -, hold the controller&apos;s Menu button and push the stick up or down, or Back+LB+RB and Up or Down on a gamepad.</source>
-        <translation type="unfinished"></translation>
+        <translation>Khi đang stream: Ctrl+Alt+Shift và + hoặc -, giữ nút menu của tay cầm và đẩy cần gạt lên hoặc xuống, hoặc Back+LB+RB và lên hoặc xuống trên tay cầm điều khiển.</translation>
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="806"/>
         <source>Shortcut list under the screen</source>
-        <translation type="unfinished"></translation>
+        <translation>Danh sách lối tắt dưới màn hình</translation>
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="813"/>
         <source>Always show</source>
-        <translation type="unfinished"></translation>
+        <translation>Luôn hiển thị</translation>
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="825"/>
         <source>Automatic: shown for a few seconds when the stream starts or you switch to another controller or the keyboard, and while you hold the first keys of a shortcut. The shortcut for showing or hiding the list works in every mode.</source>
-        <translation type="unfinished"></translation>
+        <translation>Tự động: hiển thị vài giây khi bắt đầu stream hoặc khi bạn chuyển sang tay cầm khác hay bàn phím, và trong lúc bạn giữ các phím đầu của một lối tắt. Lối tắt hiện/ẩn danh sách hoạt động ở mọi chế độ.</translation>
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="1620"/>
@@ -3720,17 +3720,17 @@ Hiệu năng: tìm 4 lân cận + xử lý tối thiểu (~6 ms trên iGPU)</tra
     <message>
         <location filename="../gui/VideoView.qml" line="1324"/>
         <source>180° fisheye 3D (side-by-side)</source>
-        <translation type="unfinished"></translation>
+        <translation>3D mắt cá 180° (cạnh nhau)</translation>
     </message>
     <message>
         <location filename="../gui/VideoView.qml" line="1324"/>
         <source>180° fisheye 2D</source>
-        <translation type="unfinished"></translation>
+        <translation>2D mắt cá 180°</translation>
     </message>
     <message>
         <location filename="../gui/VideoView.qml" line="1329"/>
         <source>Detect from the picture</source>
-        <translation type="unfinished"></translation>
+        <translation>Nhận diện từ hình ảnh</translation>
     </message>
     <message>
         <location filename="../gui/VideoView.qml" line="1344"/>
@@ -4230,13 +4230,13 @@ Hiệu năng: tìm 4 lân cận + xử lý tối thiểu (~6 ms trên iGPU)</tra
     <message>
         <location filename="../streaming/xr/xrhotkeys.cpp" line="53"/>
         <source>Screen size %1%</source>
-        <translation type="unfinished"></translation>
+        <translation>Kích thước màn hình %1%</translation>
     </message>
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="159"/>
         <location filename="../streaming/xr/xrhotkeys.h" line="167"/>
         <source>A + X + Trigger + Grip</source>
-        <translation type="unfinished"></translation>
+        <translation>A + X + trigger + grip</translation>
     </message>
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="159"/>
@@ -4245,23 +4245,23 @@ Hiệu năng: tìm 4 lân cận + xử lý tối thiểu (~6 ms trên iGPU)</tra
         <location filename="../streaming/xr/xrhotkeys.h" line="179"/>
         <location filename="../streaming/xr/xrhotkeys.h" line="184"/>
         <source>Stop streaming</source>
-        <translation type="unfinished"></translation>
+        <translation>Dừng stream</translation>
     </message>
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="160"/>
         <source>Menu (press)</source>
-        <translation type="unfinished"></translation>
+        <translation>Menu (nhấn)</translation>
     </message>
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="160"/>
         <location filename="../streaming/xr/xrhotkeys.h" line="187"/>
         <source>Virtual keyboard</source>
-        <translation type="unfinished"></translation>
+        <translation>Bàn phím ảo</translation>
     </message>
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="161"/>
         <source>Menu (hold 1 s)</source>
-        <translation type="unfinished"></translation>
+        <translation>Menu (giữ 1 giây)</translation>
     </message>
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="161"/>
@@ -4270,12 +4270,12 @@ Hiệu năng: tìm 4 lân cận + xử lý tối thiểu (~6 ms trên iGPU)</tra
         <location filename="../streaming/xr/xrhotkeys.h" line="181"/>
         <location filename="../streaming/xr/xrhotkeys.h" line="186"/>
         <source>Recenter the screen</source>
-        <translation type="unfinished"></translation>
+        <translation>Căn giữa lại màn hình</translation>
     </message>
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="162"/>
         <source>Hold Menu + Stick up / down</source>
-        <translation type="unfinished"></translation>
+        <translation>Giữ menu + cần gạt lên / xuống</translation>
     </message>
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="162"/>
@@ -4284,12 +4284,12 @@ Hiệu năng: tìm 4 lân cận + xử lý tối thiểu (~6 ms trên iGPU)</tra
         <location filename="../streaming/xr/xrhotkeys.h" line="180"/>
         <location filename="../streaming/xr/xrhotkeys.h" line="188"/>
         <source>Screen size</source>
-        <translation type="unfinished"></translation>
+        <translation>Kích thước màn hình</translation>
     </message>
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="163"/>
         <source>Hold Menu + Stick click</source>
-        <translation type="unfinished"></translation>
+        <translation>Giữ menu + nhấn cần gạt</translation>
     </message>
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="163"/>
@@ -4298,13 +4298,13 @@ Hiệu năng: tìm 4 lân cận + xử lý tối thiểu (~6 ms trên iGPU)</tra
         <location filename="../streaming/xr/xrhotkeys.h" line="182"/>
         <location filename="../streaming/xr/xrhotkeys.h" line="191"/>
         <source>Show / hide this list</source>
-        <translation type="unfinished"></translation>
+        <translation>Hiện / ẩn danh sách này</translation>
     </message>
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="164"/>
         <location filename="../streaming/xr/xrhotkeys.h" line="168"/>
         <source>Both Menu buttons (hold 2 s)</source>
-        <translation type="unfinished"></translation>
+        <translation>Cả hai nút menu (giữ 2 giây)</translation>
     </message>
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="164"/>
@@ -4314,70 +4314,70 @@ Hiệu năng: tìm 4 lân cận + xử lý tối thiểu (~6 ms trên iGPU)</tra
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="165"/>
         <source>Trigger / Grip / Stick</source>
-        <translation type="unfinished"></translation>
+        <translation>Trigger / grip / cần gạt</translation>
     </message>
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="165"/>
         <source>Click / right-click / scroll</source>
-        <translation type="unfinished"></translation>
+        <translation>Nhấp / nhấp chuột phải / cuộn</translation>
     </message>
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="168"/>
         <source>Back to laser pointer</source>
-        <translation type="unfinished"></translation>
+        <translation>Quay lại con trỏ laser</translation>
     </message>
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="169"/>
         <source>Both sticks (hold 1.5 s)</source>
-        <translation type="unfinished"></translation>
+        <translation>Cả hai cần gạt (giữ 1,5 giây)</translation>
     </message>
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="169"/>
         <source>Steering wheel on / off</source>
-        <translation type="unfinished"></translation>
+        <translation>Vô lăng bật / tắt</translation>
     </message>
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="170"/>
         <location filename="../streaming/xr/xrhotkeys.h" line="175"/>
         <source>Back + LB + RB + Up / Down</source>
-        <translation type="unfinished"></translation>
+        <translation>Back + LB + RB + lên / xuống</translation>
     </message>
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="171"/>
         <location filename="../streaming/xr/xrhotkeys.h" line="176"/>
         <source>Back + LB + RB + A</source>
-        <translation type="unfinished"></translation>
+        <translation>Back + LB + RB + A</translation>
     </message>
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="172"/>
         <location filename="../streaming/xr/xrhotkeys.h" line="177"/>
         <source>Back + LB + RB + Y</source>
-        <translation type="unfinished"></translation>
+        <translation>Back + LB + RB + Y</translation>
     </message>
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="174"/>
         <source>Start + Back + LB + RB</source>
-        <translation type="unfinished"></translation>
+        <translation>Start + Back + LB + RB</translation>
     </message>
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="179"/>
         <source>View + L1 + R1 + Menu</source>
-        <translation type="unfinished"></translation>
+        <translation>View + L1 + R1 + Menu</translation>
     </message>
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="180"/>
         <source>View + L1 + R1 + Up / Down</source>
-        <translation type="unfinished"></translation>
+        <translation>View + L1 + R1 + lên / xuống</translation>
     </message>
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="181"/>
         <source>View + L1 + R1 + A</source>
-        <translation type="unfinished"></translation>
+        <translation>View + L1 + R1 + A</translation>
     </message>
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="182"/>
         <source>View + L1 + R1 + Y</source>
-        <translation type="unfinished"></translation>
+        <translation>View + L1 + R1 + Y</translation>
     </message>
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="184"/>
@@ -4392,22 +4392,22 @@ Hiệu năng: tìm 4 lân cận + xử lý tối thiểu (~6 ms trên iGPU)</tra
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="185"/>
         <source>Quit the game and stop streaming</source>
-        <translation type="unfinished"></translation>
+        <translation>Thoát trò chơi và dừng stream</translation>
     </message>
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="186"/>
         <source>Ctrl+Alt+Shift+R</source>
-        <translation type="unfinished"></translation>
+        <translation>Ctrl+Alt+Shift+R</translation>
     </message>
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="187"/>
         <source>Ctrl+Alt+Shift+K</source>
-        <translation type="unfinished"></translation>
+        <translation>Ctrl+Alt+Shift+K</translation>
     </message>
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="188"/>
         <source>Ctrl+Alt+Shift + + / -</source>
-        <translation type="unfinished"></translation>
+        <translation>Ctrl+Alt+Shift + + / -</translation>
     </message>
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="189"/>
@@ -4417,7 +4417,7 @@ Hiệu năng: tìm 4 lân cận + xử lý tối thiểu (~6 ms trên iGPU)</tra
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="189"/>
         <source>Paste text</source>
-        <translation type="unfinished"></translation>
+        <translation>Dán văn bản</translation>
     </message>
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="190"/>
@@ -4427,37 +4427,37 @@ Hiệu năng: tìm 4 lân cận + xử lý tối thiểu (~6 ms trên iGPU)</tra
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="190"/>
         <source>Mouse mode</source>
-        <translation type="unfinished"></translation>
+        <translation>Chế độ chuột</translation>
     </message>
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="191"/>
         <source>Ctrl+Alt+Shift+H</source>
-        <translation type="unfinished"></translation>
+        <translation>Ctrl+Alt+Shift+H</translation>
     </message>
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="199"/>
         <source>Shortcuts: headset controllers</source>
-        <translation type="unfinished"></translation>
+        <translation>Lối tắt: tay cầm kính VR</translation>
     </message>
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="200"/>
         <source>Shortcuts: headset controllers (Xbox controller mode)</source>
-        <translation type="unfinished"></translation>
+        <translation>Lối tắt: tay cầm kính VR (chế độ tay cầm Xbox)</translation>
     </message>
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="201"/>
         <source>Shortcuts: gamepad</source>
-        <translation type="unfinished"></translation>
+        <translation>Lối tắt: tay cầm điều khiển</translation>
     </message>
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="202"/>
         <source>Shortcuts: Steam Controller</source>
-        <translation type="unfinished"></translation>
+        <translation>Lối tắt: Steam Controller</translation>
     </message>
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="203"/>
         <source>Shortcuts: keyboard</source>
-        <translation type="unfinished"></translation>
+        <translation>Lối tắt: bàn phím</translation>
     </message>
 </context>
 <context>
@@ -4465,12 +4465,12 @@ Hiệu năng: tìm 4 lân cận + xử lý tối thiểu (~6 ms trên iGPU)</tra
     <message>
         <location filename="../streaming/player/playersession.cpp" line="915"/>
         <source>Picture format: %1 (detected)</source>
-        <translation type="unfinished"></translation>
+        <translation>Định dạng hình ảnh: %1 (đã nhận diện)</translation>
     </message>
     <message>
         <location filename="../streaming/player/playersession.cpp" line="916"/>
         <source>Picture format: %1? Not sure - the Format button switches to %2</source>
-        <translation type="unfinished"></translation>
+        <translation>Định dạng hình ảnh: %1? Không chắc - nút Định dạng sẽ chuyển sang %2</translation>
     </message>
 </context>
 </TS>

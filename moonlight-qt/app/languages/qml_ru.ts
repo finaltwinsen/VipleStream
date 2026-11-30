@@ -493,178 +493,178 @@
 <context>
     <name>AppView</name>
     <message>
-        <location filename="../gui/AppView.qml" line="332"/>
-        <location filename="../gui/AppView.qml" line="662"/>
-        <location filename="../gui/AppView.qml" line="1062"/>
+        <location filename="../gui/AppView.qml" line="352"/>
+        <location filename="../gui/AppView.qml" line="688"/>
+        <location filename="../gui/AppView.qml" line="1091"/>
         <source>LIBRARY</source>
         <translation>БИБЛИОТЕКА</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="342"/>
+        <location filename="../gui/AppView.qml" line="362"/>
         <source>HOST</source>
         <translation>ХОСТ</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="343"/>
+        <location filename="../gui/AppView.qml" line="363"/>
         <source>TITLES</source>
         <translation>ИГРЫ</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="352"/>
+        <location filename="../gui/AppView.qml" line="372"/>
         <source>● SESSION ACTIVE</source>
         <translation>● СЕАНС АКТИВЕН</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="352"/>
+        <location filename="../gui/AppView.qml" line="372"/>
         <source>IDLE</source>
         <translation>ОЖИДАНИЕ</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="355"/>
+        <location filename="../gui/AppView.qml" line="375"/>
         <source>TAP HERO TO LAUNCH</source>
         <translation>НАЖМИТЕ НА ОБЛОЖКУ ДЛЯ ЗАПУСКА</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="356"/>
+        <location filename="../gui/AppView.qml" line="376"/>
         <source>NO TITLES</source>
         <translation>НЕТ ИГР</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="376"/>
+        <location filename="../gui/AppView.qml" line="396"/>
         <source>FEATURED</source>
         <translation>ИЗБРАННОЕ</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="396"/>
+        <location filename="../gui/AppView.qml" line="416"/>
         <source>PICK A TITLE TO LAUNCH</source>
         <translation>ВЫБЕРИТЕ ИГРУ ДЛЯ ЗАПУСКА</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="420"/>
+        <location filename="../gui/AppView.qml" line="440"/>
         <source>LAUNCH · TO · STREAM</source>
         <translation>ЗАПУСК · ДЛЯ · СТРИМА</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="562"/>
-        <location filename="../gui/AppView.qml" line="674"/>
-        <location filename="../gui/AppView.qml" line="742"/>
+        <location filename="../gui/AppView.qml" line="582"/>
+        <location filename="../gui/AppView.qml" line="700"/>
+        <location filename="../gui/AppView.qml" line="768"/>
         <source>Video</source>
         <translation>Видео</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="599"/>
-        <location filename="../gui/AppView.qml" line="1019"/>
+        <location filename="../gui/AppView.qml" line="622"/>
+        <location filename="../gui/AppView.qml" line="1048"/>
         <source>Resume Game</source>
         <translation>Продолжить игру</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="625"/>
-        <location filename="../gui/AppView.qml" line="1023"/>
+        <location filename="../gui/AppView.qml" line="651"/>
+        <location filename="../gui/AppView.qml" line="1052"/>
         <source>Quit Game</source>
         <translation>Выйти из игры</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="705"/>
+        <location filename="../gui/AppView.qml" line="731"/>
         <source>VR</source>
         <translation>VR</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="770"/>
+        <location filename="../gui/AppView.qml" line="796"/>
         <source>PLAYING</source>
         <translation>ИДЁТ ИГРА</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1019"/>
+        <location filename="../gui/AppView.qml" line="1048"/>
         <source>Launch Game</source>
         <translation>Запустить игру</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1030"/>
+        <location filename="../gui/AppView.qml" line="1059"/>
         <source>Direct Launch</source>
         <translation>Прямой запуск</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1034"/>
+        <location filename="../gui/AppView.qml" line="1063"/>
         <source>Launch this app immediately when the host is selected, bypassing the app selection grid.</source>
         <translation>Запускать это приложение сразу после выбора хоста, пропуская страницу выбора приложений.</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1042"/>
+        <location filename="../gui/AppView.qml" line="1071"/>
         <source>Hide Game</source>
         <translation>Скрыть игру</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1046"/>
+        <location filename="../gui/AppView.qml" line="1075"/>
         <source>Hide this game from the app grid. To access hidden games, right-click on the host and choose %1.</source>
         <translation>Скроет эту игру из списка. Чтобы показать скрытые игры, нажмите правой кнопкой на хост и выберите %1.</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1046"/>
+        <location filename="../gui/AppView.qml" line="1075"/>
         <source>View All Apps</source>
         <translation>Показать все игры</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1062"/>
+        <location filename="../gui/AppView.qml" line="1091"/>
         <source>EMPTY</source>
         <translation>ПУСТО</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1072"/>
+        <location filename="../gui/AppView.qml" line="1101"/>
         <source>This computer doesn&apos;t seem to have any applications or some applications are hidden</source>
         <translation>Этот компьютер не имеет никаких приложений или некоторые из них скрыты</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1090"/>
+        <location filename="../gui/AppView.qml" line="1119"/>
         <source>Are you sure you want to quit %1? Any unsaved progress will be lost.</source>
         <translation>Вы уверены, что хотите завершить %1? Несохранённый прогресс будет утерян.</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1130"/>
+        <location filename="../gui/AppView.qml" line="1159"/>
         <source>How do you want to play?</source>
         <translation>Как вы хотите играть?</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1190"/>
+        <location filename="../gui/AppView.qml" line="1219"/>
         <source>Play in VR</source>
         <translation type="unfinished">Воспроизвести в VR</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1201"/>
+        <location filename="../gui/AppView.qml" line="1230"/>
         <source>Stream this game to the headset as a VR app</source>
         <translation>Транслировать эту игру в шлем как VR-приложение</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1211"/>
+        <location filename="../gui/AppView.qml" line="1240"/>
         <source>Play on virtual screen</source>
         <translation>Играть на виртуальном экране</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1222"/>
+        <location filename="../gui/AppView.qml" line="1251"/>
         <source>Show the game on the headset&apos;s virtual screen</source>
         <translation>Показать игру на виртуальном экране шлема</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1237"/>
+        <location filename="../gui/AppView.qml" line="1266"/>
         <source>%1 is currently using this host. Do you want to take over the session? Their session will be disconnected.</source>
         <translation>%1 сейчас использует этот хост. Перехватить сеанс? Его сеанс будет отключён.</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1303"/>
+        <location filename="../gui/AppView.qml" line="1332"/>
         <source>STEAM PROFILE</source>
         <translation>АККАУНТ STEAM</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1328"/>
+        <location filename="../gui/AppView.qml" line="1357"/>
         <source>This Steam account has no saved password on the host. Sign in on the host once before switching to it.</source>
         <translation>Для этой учётной записи Steam на хосте не сохранён пароль. Один раз войдите на хосте, прежде чем переключаться на неё.</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1467"/>
+        <location filename="../gui/AppView.qml" line="1496"/>
         <source>Switching Steam account…</source>
         <translation>Смена учётной записи Steam…</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1480"/>
+        <location filename="../gui/AppView.qml" line="1509"/>
         <source>Steam will close and re-login on the host.
 This can take 60–90 seconds on a typical box.
 If it stalls longer, check the host — Steam Guard 2FA may be prompting.</source>
@@ -823,58 +823,58 @@ If it stalls longer, check the host — Steam Guard 2FA may be prompting.</sourc
         <translation>Подключение к %1...</translation>
     </message>
     <message>
-        <location filename="../gui/DesktopLaunchSegue.qml" line="80"/>
+        <location filename="../gui/DesktopLaunchSegue.qml" line="117"/>
         <source>%1 went offline.</source>
         <translation>%1 перешёл в офлайн-режим.</translation>
     </message>
     <message>
-        <location filename="../gui/DesktopLaunchSegue.qml" line="116"/>
+        <location filename="../gui/DesktopLaunchSegue.qml" line="153"/>
         <source>Couldn&apos;t load the app list from %1.</source>
         <translation>Не удалось загрузить список приложений с %1.</translation>
     </message>
     <message>
-        <location filename="../gui/DesktopLaunchSegue.qml" line="119"/>
+        <location filename="../gui/DesktopLaunchSegue.qml" line="156"/>
         <source>Loading app list...</source>
         <translation>Загружается список приложений...</translation>
     </message>
     <message>
-        <location filename="../gui/DesktopLaunchSegue.qml" line="146"/>
+        <location filename="../gui/DesktopLaunchSegue.qml" line="183"/>
         <source>another app</source>
         <translation>другое приложение</translation>
     </message>
     <message>
-        <location filename="../gui/DesktopLaunchSegue.qml" line="193"/>
+        <location filename="../gui/DesktopLaunchSegue.qml" line="230"/>
         <source>%1 doesn&apos;t have an app named Desktop, so the app list is shown instead.</source>
         <translation>На %1 нет приложения с именем Desktop, поэтому вместо него показан список приложений.</translation>
     </message>
     <message>
-        <location filename="../gui/DesktopLaunchSegue.qml" line="235"/>
-        <location filename="../gui/DesktopLaunchSegue.qml" line="348"/>
+        <location filename="../gui/DesktopLaunchSegue.qml" line="272"/>
+        <location filename="../gui/DesktopLaunchSegue.qml" line="385"/>
         <source>Cancel</source>
         <translation>Отмена</translation>
     </message>
     <message>
-        <location filename="../gui/DesktopLaunchSegue.qml" line="248"/>
+        <location filename="../gui/DesktopLaunchSegue.qml" line="285"/>
         <source>%1 is currently using this host. Do you want to take over the session? Their session will be disconnected.</source>
         <translation>%1 сейчас использует этот хост. Перехватить сеанс? Его сеанс будет отключён.</translation>
     </message>
     <message>
-        <location filename="../gui/DesktopLaunchSegue.qml" line="266"/>
+        <location filename="../gui/DesktopLaunchSegue.qml" line="303"/>
         <source>%1 is already running on %2</source>
         <translation>%1 уже запущено на %2</translation>
     </message>
     <message>
-        <location filename="../gui/DesktopLaunchSegue.qml" line="315"/>
+        <location filename="../gui/DesktopLaunchSegue.qml" line="352"/>
         <source>Resume %1</source>
         <translation>Продолжить %1</translation>
     </message>
     <message>
-        <location filename="../gui/DesktopLaunchSegue.qml" line="326"/>
+        <location filename="../gui/DesktopLaunchSegue.qml" line="363"/>
         <source>Quit %1 and stream the desktop</source>
         <translation>Закрыть %1 и транслировать рабочий стол</translation>
     </message>
     <message>
-        <location filename="../gui/DesktopLaunchSegue.qml" line="337"/>
+        <location filename="../gui/DesktopLaunchSegue.qml" line="374"/>
         <source>Any unsaved progress in %1 will be lost.</source>
         <translation>Несохранённый прогресс в %1 будет потерян.</translation>
     </message>
@@ -994,263 +994,263 @@ If it stalls longer, check the host — Steam Guard 2FA may be prompting.</sourc
         <translation>Компьютеры</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="190"/>
+        <location filename="../gui/PcView.qml" line="191"/>
         <source>Unable to connect to the specified PC.</source>
         <translation>Не удалось подключиться к указанному ПК.</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="196"/>
+        <location filename="../gui/PcView.qml" line="197"/>
         <source>Click the Help button for possible solutions.</source>
         <translation>Нажмите кнопку Помощь для возможных вариантов решения проблемы.</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="227"/>
+        <location filename="../gui/PcView.qml" line="228"/>
         <source>Automatic PC discovery is disabled. Add your PC manually.</source>
         <translation>Автоматические обнаружение ПК отключено. Добавьте свой ПК вручную.</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="226"/>
+        <location filename="../gui/PcView.qml" line="227"/>
         <source>Searching for compatible hosts on your local network...</source>
         <translation>Поиск совместимых устройств в вашей локальной сети...</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="193"/>
+        <location filename="../gui/PcView.qml" line="194"/>
         <source>This PC&apos;s Internet connection is blocking VipleStream. Streaming over the Internet may not work while connected to this network.</source>
         <translation>Интернет-подключение этого ПК блокирует VipleStream. Стриминг через Интернет может не работать в этой сети.</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="317"/>
+        <location filename="../gui/PcView.qml" line="318"/>
         <source>HOSTS</source>
         <translation>ХОСТЫ</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="325"/>
+        <location filename="../gui/PcView.qml" line="326"/>
         <source>LOCAL NETWORK</source>
         <translation>ЛОКАЛЬНАЯ СЕТЬ</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="335"/>
+        <location filename="../gui/PcView.qml" line="336"/>
         <source>MDNS ON</source>
         <translation>MDNS ВКЛ</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="335"/>
+        <location filename="../gui/PcView.qml" line="336"/>
         <source>MDNS OFF</source>
         <translation>MDNS ВЫКЛ</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="337"/>
+        <location filename="../gui/PcView.qml" line="338"/>
         <source>FOUND</source>
         <translation>НАЙДЕНО</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="340"/>
+        <location filename="../gui/PcView.qml" line="341"/>
         <source>READY TO LAUNCH</source>
         <translation>ГОТОВ К ЗАПУСКУ</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="341"/>
+        <location filename="../gui/PcView.qml" line="342"/>
         <source>NO PAIRED HOST</source>
         <translation>НЕТ СОПРЯЖЁННЫХ ХОСТОВ</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="363"/>
+        <location filename="../gui/PcView.qml" line="364"/>
         <source>FEATURED</source>
         <translation>ИЗБРАННОЕ</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="385"/>
+        <location filename="../gui/PcView.qml" line="386"/>
         <source>PICK A HOST TO CONNECT</source>
         <translation>ВЫБЕРИТЕ ХОСТ ДЛЯ ПОДКЛЮЧЕНИЯ</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="410"/>
+        <location filename="../gui/PcView.qml" line="411"/>
         <source>STREAM · PATCH · 2026</source>
         <translation>СТРИМ · ПАТЧ · 2026</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="496"/>
+        <location filename="../gui/PcView.qml" line="497"/>
         <source>OFFLINE</source>
         <translation>НЕ В СЕТИ</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="497"/>
+        <location filename="../gui/PcView.qml" line="498"/>
         <source>UNPAIRED</source>
         <translation>НЕ СОПРЯЖЁН</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="498"/>
+        <location filename="../gui/PcView.qml" line="499"/>
         <source>READY</source>
         <translation>ГОТОВ</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="557"/>
+        <location filename="../gui/PcView.qml" line="558"/>
         <source>MULTI-LINK</source>
         <translation>МУЛЬТИСВЯЗЬ</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="713"/>
+        <location filename="../gui/PcView.qml" line="714"/>
         <source>Wake PC</source>
         <translation>Разбудить ПК</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="719"/>
+        <location filename="../gui/PcView.qml" line="720"/>
         <source>Auto Wake-on-LAN: ON</source>
         <translation>Автоматический Wake-on-LAN: ВКЛ</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="720"/>
+        <location filename="../gui/PcView.qml" line="721"/>
         <source>Auto Wake-on-LAN: OFF</source>
         <translation>Автоматический Wake-on-LAN: ВЫКЛ</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="740"/>
+        <location filename="../gui/PcView.qml" line="741"/>
         <source>Test Network</source>
         <translation>Проверить сеть</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="755"/>
+        <location filename="../gui/PcView.qml" line="756"/>
         <source>Desktop mode</source>
         <translation>Режим рабочего стола</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="765"/>
+        <location filename="../gui/PcView.qml" line="766"/>
         <source>Clicking this PC starts streaming its desktop right away, without showing the app list. Use %1 to pick another app.</source>
         <translation>При нажатии на этот ПК сразу начинается трансляция его рабочего стола без показа списка приложений. Используйте %1, чтобы выбрать другое приложение.</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="772"/>
+        <location filename="../gui/PcView.qml" line="773"/>
         <source>Rename PC</source>
         <translation>Переименовать ПК</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="781"/>
+        <location filename="../gui/PcView.qml" line="782"/>
         <source>Delete PC</source>
         <translation>Удалить ПК</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="790"/>
+        <location filename="../gui/PcView.qml" line="791"/>
         <source>View Details</source>
         <translation>Посмотреть детали</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="139"/>
+        <location filename="../gui/PcView.qml" line="140"/>
         <source>The version of GeForce Experience on %1 is not supported by this build of VipleStream. You must update VipleStream to stream from %1.</source>
         <translation>Версия GeForce Experience на %1 не поддерживается этой сборкой VipleStream. Обновите VipleStream, чтобы стримить с %1.</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="944"/>
+        <location filename="../gui/PcView.qml" line="945"/>
         <source>Couldn&apos;t reach %1.</source>
         <translation>Не удалось связаться с %1.</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="947"/>
+        <location filename="../gui/PcView.qml" line="948"/>
         <source>Checking %1&apos;s status...</source>
         <translation>Проверка состояния %1...</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="958"/>
+        <location filename="../gui/PcView.qml" line="959"/>
         <source>%1 is offline. Make sure it is turned on and connected to the network.</source>
         <translation>%1 не в сети. Убедитесь, что он включён и подключён к сети.</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="963"/>
+        <location filename="../gui/PcView.qml" line="964"/>
         <source>%1 didn&apos;t come online after the wake request.</source>
         <translation>%1 не вышел в сеть после запроса на пробуждение.</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="966"/>
+        <location filename="../gui/PcView.qml" line="967"/>
         <source>Waking %1...</source>
         <translation>Пробуждение %1...</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="1032"/>
+        <location filename="../gui/PcView.qml" line="1033"/>
         <source>PAIRING</source>
         <translation>СОПРЯЖЕНИЕ</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="1032"/>
+        <location filename="../gui/PcView.qml" line="1033"/>
         <source>STEP 02 / 03</source>
         <translation>ШАГ 02 / 03</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="1041"/>
+        <location filename="../gui/PcView.qml" line="1042"/>
         <source>Enter PIN on host</source>
         <translation>Введите PIN на хосте</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="1081"/>
+        <location filename="../gui/PcView.qml" line="1082"/>
         <source>If your host PC is running VipleStream-Server, navigate to the VipleStream-Server web UI to enter the PIN.</source>
         <translation>Если на хост-ПК работает VipleStream-Server, откройте веб-интерфейс VipleStream-Server и введите там PIN.</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="1103"/>
+        <location filename="../gui/PcView.qml" line="1104"/>
         <source>WAITING FOR HOST</source>
         <translation>ОЖИДАНИЕ ХОСТА</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="1136"/>
+        <location filename="../gui/PcView.qml" line="1137"/>
         <source>VipleStream is testing your network connection to determine if any required ports are blocked.</source>
         <translation>VipleStream проверяет сетевое подключение, чтобы определить, не заблокированы ли нужные порты.</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="1143"/>
+        <location filename="../gui/PcView.qml" line="1144"/>
         <source>The network test could not be performed because none of VipleStream&apos;s connection testing servers were reachable from this PC. Check your Internet connection or try again later.</source>
         <translation>Не удалось выполнить проверку сети: ни один из серверов проверки подключения VipleStream недоступен с этого ПК. Проверьте подключение к Интернету или повторите попытку позже.</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="1147"/>
+        <location filename="../gui/PcView.qml" line="1148"/>
         <source>This network does not appear to be blocking VipleStream. If you still have trouble connecting, check your PC&apos;s firewall settings.</source>
         <translation>Похоже, эта сеть не блокирует VipleStream. Если проблемы с подключением остаются, проверьте настройки брандмауэра на вашем ПК.</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="1147"/>
+        <location filename="../gui/PcView.qml" line="1148"/>
         <source>If you are trying to stream over the Internet, install the VipleStream-Server Internet Hosting Tool on your gaming PC and run the included Internet Streaming Tester to check your gaming PC&apos;s Internet connection.</source>
         <translation>Если вы хотите стримить через Интернет, установите на игровой ПК VipleStream-Server Internet Hosting Tool и запустите входящий в него Internet Streaming Tester, чтобы проверить интернет-подключение игрового ПК.</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="1151"/>
+        <location filename="../gui/PcView.qml" line="1152"/>
         <source>Your PC&apos;s current network connection seems to be blocking VipleStream. Streaming over the Internet may not work while connected to this network.</source>
         <translation>Похоже, текущее сетевое подключение вашего ПК блокирует VipleStream. Стриминг через Интернет может не работать в этой сети.</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="1136"/>
+        <location filename="../gui/PcView.qml" line="1137"/>
         <source>This may take a few seconds…</source>
         <translation>Это может занять несколько секунд…</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="1151"/>
+        <location filename="../gui/PcView.qml" line="1152"/>
         <source>The following network ports were blocked:</source>
         <translation>Следующие порты оказались закрыты:</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="698"/>
+        <location filename="../gui/PcView.qml" line="699"/>
         <source>PC Status: %1</source>
         <translation>Статус ПК: %1</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="698"/>
+        <location filename="../gui/PcView.qml" line="699"/>
         <source>Online</source>
         <translation>В сети</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="698"/>
+        <location filename="../gui/PcView.qml" line="699"/>
         <source>Offline</source>
         <translation>Не в сети</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="703"/>
-        <location filename="../gui/PcView.qml" line="765"/>
+        <location filename="../gui/PcView.qml" line="704"/>
+        <location filename="../gui/PcView.qml" line="766"/>
         <source>View All Apps</source>
         <translation>Показать все приложения</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="1119"/>
+        <location filename="../gui/PcView.qml" line="1120"/>
         <source>Are you sure you want to remove &apos;%1&apos;?</source>
         <translation>Вы уверены, что хотите удалить &apos;%1&apos;?</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="1163"/>
+        <location filename="../gui/PcView.qml" line="1164"/>
         <source>Enter the new name for this PC:</source>
         <translation>Введите новое имя для этого ПК:</translation>
     </message>
@@ -1488,7 +1488,7 @@ If it stalls longer, check the host — Steam Guard 2FA may be prompting.</sourc
         <translation>Разрешение видео выше 4K не поддерживается кодеком H.264.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5128"/>
+        <location filename="../streaming/session.cpp" line="5131"/>
         <source>Host returned error: %1</source>
         <translation>Ошибка хоста: %1</translation>
     </message>
@@ -1734,79 +1734,79 @@ If it stalls longer, check the host — Steam Guard 2FA may be prompting.</sourc
         <translation>перестала отвечать или была потеряна</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4415"/>
+        <location filename="../streaming/session.cpp" line="4418"/>
         <source>Screen size: %1% (largest)</source>
-        <translation type="unfinished"></translation>
+        <translation>Размер экрана: %1% (наибольший)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4416"/>
+        <location filename="../streaming/session.cpp" line="4419"/>
         <source>Screen size: %1% (smallest)</source>
-        <translation type="unfinished"></translation>
+        <translation>Размер экрана: %1% (наименьший)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4417"/>
+        <location filename="../streaming/session.cpp" line="4420"/>
         <source>Screen size: %1%</source>
-        <translation type="unfinished"></translation>
+        <translation>Размер экрана: %1%</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4630"/>
+        <location filename="../streaming/session.cpp" line="4633"/>
         <source>Could not start VR on this headset (%1). Make sure SteamVR is running, then try again.</source>
         <translation>Не удалось запустить VR на этом шлеме (%1). Убедитесь, что SteamVR запущен, и повторите попытку.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4639"/>
+        <location filename="../streaming/session.cpp" line="4642"/>
         <source>The headset&apos;s VR runtime did not respond in time. Make sure SteamVR is running, then try again.</source>
         <translation>Среда выполнения VR шлема не ответила вовремя. Убедитесь, что SteamVR запущен, и повторите попытку.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4879"/>
+        <location filename="../streaming/session.cpp" line="4882"/>
         <source>Failed to launch via relay proxy</source>
         <translation>Не удалось запустить через прокси ретранслятора</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5097"/>
+        <location filename="../streaming/session.cpp" line="5100"/>
         <source>%1 did not start a VR session. Make sure PCVR is enabled on the host, then try again.</source>
         <translation>%1 не запустил VR-сеанс. Убедитесь, что на хосте включён PCVR, и повторите попытку.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5109"/>
-        <location filename="../streaming/session.cpp" line="5116"/>
+        <location filename="../streaming/session.cpp" line="5112"/>
+        <location filename="../streaming/session.cpp" line="5119"/>
         <source>Connection to host failed</source>
         <translation>Не удалось подключиться к хосту</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="6773"/>
+        <location filename="../streaming/session.cpp" line="6776"/>
         <source>Steering wheel: off (left stick steers)</source>
         <translation>Руль: выкл. (управление левым стиком)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="6774"/>
+        <location filename="../streaming/session.cpp" line="6777"/>
         <source>Steering wheel: on - turn both controllers like a wheel</source>
         <translation>Руль: вкл. - поворачивайте оба контроллера как руль</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="6775"/>
+        <location filename="../streaming/session.cpp" line="6778"/>
         <source>Steering wheel: on (works in Xbox controller mode)</source>
         <translation>Руль: вкл. (работает в: Режим контроллера Xbox)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="6795"/>
+        <location filename="../streaming/session.cpp" line="6798"/>
         <source>Xbox controller mode: on (hold both menu buttons to switch back)</source>
         <translation>Режим контроллера Xbox: вкл. (удерживайте обе кнопки меню, чтобы вернуться)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="6796"/>
+        <location filename="../streaming/session.cpp" line="6799"/>
         <source>Xbox controller mode: off (laser pointer)</source>
         <translation>Режим контроллера Xbox: выкл. (лазерная указка)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="7047"/>
+        <location filename="../streaming/session.cpp" line="7050"/>
         <source>Unable to initialize video decoder. Please check your streaming settings and try again.</source>
         <translation>Не удалось запустить декодирование видео. Проверьте настройки стрима и попробуйте ещё раз.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="6946"/>
-        <location filename="../streaming/session.cpp" line="7042"/>
+        <location filename="../streaming/session.cpp" line="6949"/>
+        <location filename="../streaming/session.cpp" line="7045"/>
         <source>The hardware video decoder could not allocate memory. Restart this device and try again.</source>
         <translation>Аппаратный видеодекодер не смог выделить память. Перезагрузите это устройство и попробуйте ещё раз.</translation>
     </message>
@@ -2416,32 +2416,32 @@ DirectML: запускает встроенную ONNX-модель RIFE 4.25 li
     <message>
         <location filename="../gui/SettingsView.qml" line="769"/>
         <source>Virtual screen (2D streaming in the headset)</source>
-        <translation type="unfinished"></translation>
+        <translation>Виртуальный экран (2D-стрим в шлеме)</translation>
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="779"/>
         <source>Screen size: %1%</source>
-        <translation type="unfinished"></translation>
+        <translation>Размер экрана: %1%</translation>
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="786"/>
         <source>While streaming: Ctrl+Alt+Shift and + or -, hold the controller&apos;s Menu button and push the stick up or down, or Back+LB+RB and Up or Down on a gamepad.</source>
-        <translation type="unfinished"></translation>
+        <translation>Во время стрима: Ctrl+Alt+Shift и + или -, удерживайте кнопку меню контроллера и наклоните стик вверх или вниз, либо Back+LB+RB и вверх или вниз на геймпаде.</translation>
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="806"/>
         <source>Shortcut list under the screen</source>
-        <translation type="unfinished"></translation>
+        <translation>Список горячих клавиш под экраном</translation>
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="813"/>
         <source>Always show</source>
-        <translation type="unfinished"></translation>
+        <translation>Всегда показывать</translation>
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="825"/>
         <source>Automatic: shown for a few seconds when the stream starts or you switch to another controller or the keyboard, and while you hold the first keys of a shortcut. The shortcut for showing or hiding the list works in every mode.</source>
-        <translation type="unfinished"></translation>
+        <translation>Автоматически: показывается на несколько секунд при запуске стрима или переключении на другой контроллер или клавиатуру, а также пока вы удерживаете первые клавиши горячей клавиши. Горячая клавиша показа или скрытия списка работает во всех режимах.</translation>
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="1620"/>
@@ -3720,17 +3720,17 @@ Performance: 4-neighbor search + minimal processing (~6ms on iGPU)</source>
     <message>
         <location filename="../gui/VideoView.qml" line="1324"/>
         <source>180° fisheye 3D (side-by-side)</source>
-        <translation type="unfinished"></translation>
+        <translation>Рыбий глаз 180° 3D (рядом)</translation>
     </message>
     <message>
         <location filename="../gui/VideoView.qml" line="1324"/>
         <source>180° fisheye 2D</source>
-        <translation type="unfinished"></translation>
+        <translation>Рыбий глаз 180° 2D</translation>
     </message>
     <message>
         <location filename="../gui/VideoView.qml" line="1329"/>
         <source>Detect from the picture</source>
-        <translation type="unfinished"></translation>
+        <translation>Определить по картинке</translation>
     </message>
     <message>
         <location filename="../gui/VideoView.qml" line="1344"/>
@@ -4230,13 +4230,13 @@ Performance: 4-neighbor search + minimal processing (~6ms on iGPU)</source>
     <message>
         <location filename="../streaming/xr/xrhotkeys.cpp" line="53"/>
         <source>Screen size %1%</source>
-        <translation type="unfinished"></translation>
+        <translation>Размер экрана %1%</translation>
     </message>
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="159"/>
         <location filename="../streaming/xr/xrhotkeys.h" line="167"/>
         <source>A + X + Trigger + Grip</source>
-        <translation type="unfinished"></translation>
+        <translation>A + X + курок + хват</translation>
     </message>
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="159"/>
@@ -4245,23 +4245,23 @@ Performance: 4-neighbor search + minimal processing (~6ms on iGPU)</source>
         <location filename="../streaming/xr/xrhotkeys.h" line="179"/>
         <location filename="../streaming/xr/xrhotkeys.h" line="184"/>
         <source>Stop streaming</source>
-        <translation type="unfinished"></translation>
+        <translation>Остановить стрим</translation>
     </message>
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="160"/>
         <source>Menu (press)</source>
-        <translation type="unfinished"></translation>
+        <translation>Menu (нажать)</translation>
     </message>
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="160"/>
         <location filename="../streaming/xr/xrhotkeys.h" line="187"/>
         <source>Virtual keyboard</source>
-        <translation type="unfinished"></translation>
+        <translation>Виртуальная клавиатура</translation>
     </message>
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="161"/>
         <source>Menu (hold 1 s)</source>
-        <translation type="unfinished"></translation>
+        <translation>Menu (удерживать 1 с)</translation>
     </message>
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="161"/>
@@ -4270,12 +4270,12 @@ Performance: 4-neighbor search + minimal processing (~6ms on iGPU)</source>
         <location filename="../streaming/xr/xrhotkeys.h" line="181"/>
         <location filename="../streaming/xr/xrhotkeys.h" line="186"/>
         <source>Recenter the screen</source>
-        <translation type="unfinished"></translation>
+        <translation>Отцентрировать экран</translation>
     </message>
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="162"/>
         <source>Hold Menu + Stick up / down</source>
-        <translation type="unfinished"></translation>
+        <translation>Удерживать Menu + стик вверх / вниз</translation>
     </message>
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="162"/>
@@ -4284,12 +4284,12 @@ Performance: 4-neighbor search + minimal processing (~6ms on iGPU)</source>
         <location filename="../streaming/xr/xrhotkeys.h" line="180"/>
         <location filename="../streaming/xr/xrhotkeys.h" line="188"/>
         <source>Screen size</source>
-        <translation type="unfinished"></translation>
+        <translation>Размер экрана</translation>
     </message>
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="163"/>
         <source>Hold Menu + Stick click</source>
-        <translation type="unfinished"></translation>
+        <translation>Удерживать Menu + нажатие стика</translation>
     </message>
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="163"/>
@@ -4298,13 +4298,13 @@ Performance: 4-neighbor search + minimal processing (~6ms on iGPU)</source>
         <location filename="../streaming/xr/xrhotkeys.h" line="182"/>
         <location filename="../streaming/xr/xrhotkeys.h" line="191"/>
         <source>Show / hide this list</source>
-        <translation type="unfinished"></translation>
+        <translation>Показать / скрыть этот список</translation>
     </message>
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="164"/>
         <location filename="../streaming/xr/xrhotkeys.h" line="168"/>
         <source>Both Menu buttons (hold 2 s)</source>
-        <translation type="unfinished"></translation>
+        <translation>Обе кнопки меню (удерживать 2 с)</translation>
     </message>
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="164"/>
@@ -4314,70 +4314,70 @@ Performance: 4-neighbor search + minimal processing (~6ms on iGPU)</source>
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="165"/>
         <source>Trigger / Grip / Stick</source>
-        <translation type="unfinished"></translation>
+        <translation>Курок / хват / стик</translation>
     </message>
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="165"/>
         <source>Click / right-click / scroll</source>
-        <translation type="unfinished"></translation>
+        <translation>Клик / правый клик / прокрутка</translation>
     </message>
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="168"/>
         <source>Back to laser pointer</source>
-        <translation type="unfinished"></translation>
+        <translation>Вернуться к лазерной указке</translation>
     </message>
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="169"/>
         <source>Both sticks (hold 1.5 s)</source>
-        <translation type="unfinished"></translation>
+        <translation>Оба стика (удерживать 1,5 с)</translation>
     </message>
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="169"/>
         <source>Steering wheel on / off</source>
-        <translation type="unfinished"></translation>
+        <translation>Руль вкл. / выкл.</translation>
     </message>
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="170"/>
         <location filename="../streaming/xr/xrhotkeys.h" line="175"/>
         <source>Back + LB + RB + Up / Down</source>
-        <translation type="unfinished"></translation>
+        <translation>Back + LB + RB + вверх / вниз</translation>
     </message>
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="171"/>
         <location filename="../streaming/xr/xrhotkeys.h" line="176"/>
         <source>Back + LB + RB + A</source>
-        <translation type="unfinished"></translation>
+        <translation>Back + LB + RB + A</translation>
     </message>
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="172"/>
         <location filename="../streaming/xr/xrhotkeys.h" line="177"/>
         <source>Back + LB + RB + Y</source>
-        <translation type="unfinished"></translation>
+        <translation>Back + LB + RB + Y</translation>
     </message>
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="174"/>
         <source>Start + Back + LB + RB</source>
-        <translation type="unfinished"></translation>
+        <translation>Start + Back + LB + RB</translation>
     </message>
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="179"/>
         <source>View + L1 + R1 + Menu</source>
-        <translation type="unfinished"></translation>
+        <translation>View + L1 + R1 + Menu</translation>
     </message>
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="180"/>
         <source>View + L1 + R1 + Up / Down</source>
-        <translation type="unfinished"></translation>
+        <translation>View + L1 + R1 + вверх / вниз</translation>
     </message>
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="181"/>
         <source>View + L1 + R1 + A</source>
-        <translation type="unfinished"></translation>
+        <translation>View + L1 + R1 + A</translation>
     </message>
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="182"/>
         <source>View + L1 + R1 + Y</source>
-        <translation type="unfinished"></translation>
+        <translation>View + L1 + R1 + Y</translation>
     </message>
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="184"/>
@@ -4392,22 +4392,22 @@ Performance: 4-neighbor search + minimal processing (~6ms on iGPU)</source>
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="185"/>
         <source>Quit the game and stop streaming</source>
-        <translation type="unfinished"></translation>
+        <translation>Выйти из игры и остановить стрим</translation>
     </message>
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="186"/>
         <source>Ctrl+Alt+Shift+R</source>
-        <translation type="unfinished"></translation>
+        <translation>Ctrl+Alt+Shift+R</translation>
     </message>
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="187"/>
         <source>Ctrl+Alt+Shift+K</source>
-        <translation type="unfinished"></translation>
+        <translation>Ctrl+Alt+Shift+K</translation>
     </message>
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="188"/>
         <source>Ctrl+Alt+Shift + + / -</source>
-        <translation type="unfinished"></translation>
+        <translation>Ctrl+Alt+Shift + + / -</translation>
     </message>
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="189"/>
@@ -4417,7 +4417,7 @@ Performance: 4-neighbor search + minimal processing (~6ms on iGPU)</source>
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="189"/>
         <source>Paste text</source>
-        <translation type="unfinished"></translation>
+        <translation>Вставить текст</translation>
     </message>
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="190"/>
@@ -4427,37 +4427,37 @@ Performance: 4-neighbor search + minimal processing (~6ms on iGPU)</source>
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="190"/>
         <source>Mouse mode</source>
-        <translation type="unfinished"></translation>
+        <translation>Режим мыши</translation>
     </message>
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="191"/>
         <source>Ctrl+Alt+Shift+H</source>
-        <translation type="unfinished"></translation>
+        <translation>Ctrl+Alt+Shift+H</translation>
     </message>
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="199"/>
         <source>Shortcuts: headset controllers</source>
-        <translation type="unfinished"></translation>
+        <translation>Горячие клавиши: контроллеры шлема</translation>
     </message>
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="200"/>
         <source>Shortcuts: headset controllers (Xbox controller mode)</source>
-        <translation type="unfinished"></translation>
+        <translation>Горячие клавиши: контроллеры шлема (режим контроллера Xbox)</translation>
     </message>
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="201"/>
         <source>Shortcuts: gamepad</source>
-        <translation type="unfinished"></translation>
+        <translation>Горячие клавиши: геймпад</translation>
     </message>
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="202"/>
         <source>Shortcuts: Steam Controller</source>
-        <translation type="unfinished"></translation>
+        <translation>Горячие клавиши: Steam Controller</translation>
     </message>
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="203"/>
         <source>Shortcuts: keyboard</source>
-        <translation type="unfinished"></translation>
+        <translation>Горячие клавиши: клавиатура</translation>
     </message>
 </context>
 <context>
@@ -4465,12 +4465,12 @@ Performance: 4-neighbor search + minimal processing (~6ms on iGPU)</source>
     <message>
         <location filename="../streaming/player/playersession.cpp" line="915"/>
         <source>Picture format: %1 (detected)</source>
-        <translation type="unfinished"></translation>
+        <translation>Формат картинки: %1 (определён)</translation>
     </message>
     <message>
         <location filename="../streaming/player/playersession.cpp" line="916"/>
         <source>Picture format: %1? Not sure - the Format button switches to %2</source>
-        <translation type="unfinished"></translation>
+        <translation>Формат картинки: %1? Не уверен — кнопка «Формат» переключает на %2</translation>
     </message>
 </context>
 </TS>

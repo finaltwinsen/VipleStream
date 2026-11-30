@@ -493,178 +493,178 @@
 <context>
     <name>AppView</name>
     <message>
-        <location filename="../gui/AppView.qml" line="332"/>
-        <location filename="../gui/AppView.qml" line="662"/>
-        <location filename="../gui/AppView.qml" line="1062"/>
+        <location filename="../gui/AppView.qml" line="352"/>
+        <location filename="../gui/AppView.qml" line="688"/>
+        <location filename="../gui/AppView.qml" line="1091"/>
         <source>LIBRARY</source>
         <translation>BIBLIOTEK</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="342"/>
+        <location filename="../gui/AppView.qml" line="362"/>
         <source>HOST</source>
         <translation>VERT</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="343"/>
+        <location filename="../gui/AppView.qml" line="363"/>
         <source>TITLES</source>
         <translation>TITLER</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="352"/>
+        <location filename="../gui/AppView.qml" line="372"/>
         <source>● SESSION ACTIVE</source>
         <translation>● ØKT AKTIV</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="352"/>
+        <location filename="../gui/AppView.qml" line="372"/>
         <source>IDLE</source>
         <translation>INAKTIV</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="355"/>
+        <location filename="../gui/AppView.qml" line="375"/>
         <source>TAP HERO TO LAUNCH</source>
         <translation>TRYKK PÅ HOVEDBILDET FOR Å STARTE</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="356"/>
+        <location filename="../gui/AppView.qml" line="376"/>
         <source>NO TITLES</source>
         <translation>INGEN TITLER</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="376"/>
+        <location filename="../gui/AppView.qml" line="396"/>
         <source>FEATURED</source>
         <translation>UTVALGT</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="396"/>
+        <location filename="../gui/AppView.qml" line="416"/>
         <source>PICK A TITLE TO LAUNCH</source>
         <translation>VELG EN TITTEL Å STARTE</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="420"/>
+        <location filename="../gui/AppView.qml" line="440"/>
         <source>LAUNCH · TO · STREAM</source>
         <translation>START · FOR Å · STRØMME</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="562"/>
-        <location filename="../gui/AppView.qml" line="674"/>
-        <location filename="../gui/AppView.qml" line="742"/>
+        <location filename="../gui/AppView.qml" line="582"/>
+        <location filename="../gui/AppView.qml" line="700"/>
+        <location filename="../gui/AppView.qml" line="768"/>
         <source>Video</source>
         <translation>Video</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="599"/>
-        <location filename="../gui/AppView.qml" line="1019"/>
+        <location filename="../gui/AppView.qml" line="622"/>
+        <location filename="../gui/AppView.qml" line="1048"/>
         <source>Resume Game</source>
         <translation>Fortsett spill</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="625"/>
-        <location filename="../gui/AppView.qml" line="1023"/>
+        <location filename="../gui/AppView.qml" line="651"/>
+        <location filename="../gui/AppView.qml" line="1052"/>
         <source>Quit Game</source>
         <translation>Avslutt spill</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="705"/>
+        <location filename="../gui/AppView.qml" line="731"/>
         <source>VR</source>
         <translation>VR</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="770"/>
+        <location filename="../gui/AppView.qml" line="796"/>
         <source>PLAYING</source>
         <translation>SPILLER</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1019"/>
+        <location filename="../gui/AppView.qml" line="1048"/>
         <source>Launch Game</source>
         <translation>Start spill</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1030"/>
+        <location filename="../gui/AppView.qml" line="1059"/>
         <source>Direct Launch</source>
         <translation>Direkteoppstart</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1034"/>
+        <location filename="../gui/AppView.qml" line="1063"/>
         <source>Launch this app immediately when the host is selected, bypassing the app selection grid.</source>
         <translation>Kjør dette programmet umiddelbart når verten er valgt, og hopp over programrutenettet.</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1042"/>
+        <location filename="../gui/AppView.qml" line="1071"/>
         <source>Hide Game</source>
         <translation>Skjul spill</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1046"/>
+        <location filename="../gui/AppView.qml" line="1075"/>
         <source>Hide this game from the app grid. To access hidden games, right-click on the host and choose %1.</source>
         <translation>Skjul dette spillet fra programrutenettet. For tilgang til skjulte spill kan du høyreklikke verten og velge %1.</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1046"/>
+        <location filename="../gui/AppView.qml" line="1075"/>
         <source>View All Apps</source>
         <translation>Vis alle programmer</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1062"/>
+        <location filename="../gui/AppView.qml" line="1091"/>
         <source>EMPTY</source>
         <translation>TOM</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1072"/>
+        <location filename="../gui/AppView.qml" line="1101"/>
         <source>This computer doesn&apos;t seem to have any applications or some applications are hidden</source>
         <translation>Denne datamaskinen ser ikke ut til å ha noen programmer, eller noen programmer er skjult</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1090"/>
+        <location filename="../gui/AppView.qml" line="1119"/>
         <source>Are you sure you want to quit %1? Any unsaved progress will be lost.</source>
         <translation>Er du sikker på at du vil avslutte %1? All fremdrift som ikke er lagret vil gå tapt.</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1130"/>
+        <location filename="../gui/AppView.qml" line="1159"/>
         <source>How do you want to play?</source>
         <translation>Hvordan vil du spille?</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1190"/>
+        <location filename="../gui/AppView.qml" line="1219"/>
         <source>Play in VR</source>
         <translation type="unfinished">Spill av i VR</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1201"/>
+        <location filename="../gui/AppView.qml" line="1230"/>
         <source>Stream this game to the headset as a VR app</source>
         <translation>Strøm dette spillet til headsettet som en VR-app</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1211"/>
+        <location filename="../gui/AppView.qml" line="1240"/>
         <source>Play on virtual screen</source>
         <translation>Spill på virtuell skjerm</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1222"/>
+        <location filename="../gui/AppView.qml" line="1251"/>
         <source>Show the game on the headset&apos;s virtual screen</source>
         <translation>Vis spillet på headsettets virtuelle skjerm</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1237"/>
+        <location filename="../gui/AppView.qml" line="1266"/>
         <source>%1 is currently using this host. Do you want to take over the session? Their session will be disconnected.</source>
         <translation>%1 bruker denne verten nå. Vil du overta økten? Den andre økten blir koblet fra.</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1303"/>
+        <location filename="../gui/AppView.qml" line="1332"/>
         <source>STEAM PROFILE</source>
         <translation>STEAM-KONTO</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1328"/>
+        <location filename="../gui/AppView.qml" line="1357"/>
         <source>This Steam account has no saved password on the host. Sign in on the host once before switching to it.</source>
         <translation>Denne Steam-kontoen har ikke noe lagret passord på verten. Logg inn på verten én gang før du bytter til den.</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1467"/>
+        <location filename="../gui/AppView.qml" line="1496"/>
         <source>Switching Steam account…</source>
         <translation>Bytter Steam-konto…</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1480"/>
+        <location filename="../gui/AppView.qml" line="1509"/>
         <source>Steam will close and re-login on the host.
 This can take 60–90 seconds on a typical box.
 If it stalls longer, check the host — Steam Guard 2FA may be prompting.</source>
@@ -823,58 +823,58 @@ Hvis det tar lenger tid, sjekk verten — Steam Guard 2FA kan be om bekreftelse.
         <translation>Kobler til %1...</translation>
     </message>
     <message>
-        <location filename="../gui/DesktopLaunchSegue.qml" line="80"/>
+        <location filename="../gui/DesktopLaunchSegue.qml" line="117"/>
         <source>%1 went offline.</source>
         <translation>%1 gikk frakoblet.</translation>
     </message>
     <message>
-        <location filename="../gui/DesktopLaunchSegue.qml" line="116"/>
+        <location filename="../gui/DesktopLaunchSegue.qml" line="153"/>
         <source>Couldn&apos;t load the app list from %1.</source>
         <translation>Kunne ikke laste inn programlisten fra %1.</translation>
     </message>
     <message>
-        <location filename="../gui/DesktopLaunchSegue.qml" line="119"/>
+        <location filename="../gui/DesktopLaunchSegue.qml" line="156"/>
         <source>Loading app list...</source>
         <translation>Laster inn programlisten...</translation>
     </message>
     <message>
-        <location filename="../gui/DesktopLaunchSegue.qml" line="146"/>
+        <location filename="../gui/DesktopLaunchSegue.qml" line="183"/>
         <source>another app</source>
         <translation>et annet program</translation>
     </message>
     <message>
-        <location filename="../gui/DesktopLaunchSegue.qml" line="193"/>
+        <location filename="../gui/DesktopLaunchSegue.qml" line="230"/>
         <source>%1 doesn&apos;t have an app named Desktop, so the app list is shown instead.</source>
         <translation>%1 har ikke et program som heter Desktop, så programlisten vises i stedet.</translation>
     </message>
     <message>
-        <location filename="../gui/DesktopLaunchSegue.qml" line="235"/>
-        <location filename="../gui/DesktopLaunchSegue.qml" line="348"/>
+        <location filename="../gui/DesktopLaunchSegue.qml" line="272"/>
+        <location filename="../gui/DesktopLaunchSegue.qml" line="385"/>
         <source>Cancel</source>
         <translation>Avbryt</translation>
     </message>
     <message>
-        <location filename="../gui/DesktopLaunchSegue.qml" line="248"/>
+        <location filename="../gui/DesktopLaunchSegue.qml" line="285"/>
         <source>%1 is currently using this host. Do you want to take over the session? Their session will be disconnected.</source>
         <translation>%1 bruker denne verten nå. Vil du overta økten? Den andre økten blir koblet fra.</translation>
     </message>
     <message>
-        <location filename="../gui/DesktopLaunchSegue.qml" line="266"/>
+        <location filename="../gui/DesktopLaunchSegue.qml" line="303"/>
         <source>%1 is already running on %2</source>
         <translation>%1 kjører allerede på %2</translation>
     </message>
     <message>
-        <location filename="../gui/DesktopLaunchSegue.qml" line="315"/>
+        <location filename="../gui/DesktopLaunchSegue.qml" line="352"/>
         <source>Resume %1</source>
         <translation>Fortsett %1</translation>
     </message>
     <message>
-        <location filename="../gui/DesktopLaunchSegue.qml" line="326"/>
+        <location filename="../gui/DesktopLaunchSegue.qml" line="363"/>
         <source>Quit %1 and stream the desktop</source>
         <translation>Avslutt %1 og strøm skrivebordet</translation>
     </message>
     <message>
-        <location filename="../gui/DesktopLaunchSegue.qml" line="337"/>
+        <location filename="../gui/DesktopLaunchSegue.qml" line="374"/>
         <source>Any unsaved progress in %1 will be lost.</source>
         <translation>Ulagret fremdrift i %1 går tapt.</translation>
     </message>
@@ -994,263 +994,263 @@ Hvis det tar lenger tid, sjekk verten — Steam Guard 2FA kan be om bekreftelse.
         <translation>Datamaskiner</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="190"/>
+        <location filename="../gui/PcView.qml" line="191"/>
         <source>Unable to connect to the specified PC.</source>
         <translation>Kunne ikke koble til den spesifiserte PCen.</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="196"/>
+        <location filename="../gui/PcView.qml" line="197"/>
         <source>Click the Help button for possible solutions.</source>
         <translation>Klikk på Hjelp-knappen for mulige løsninger.</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="227"/>
+        <location filename="../gui/PcView.qml" line="228"/>
         <source>Automatic PC discovery is disabled. Add your PC manually.</source>
         <translation>Automatisk oppdagelse av PC er avskrudd. Legg til din PC manuelt.</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="226"/>
+        <location filename="../gui/PcView.qml" line="227"/>
         <source>Searching for compatible hosts on your local network...</source>
         <translation>Søker etter kompatible verter på ditt lokale nettverk...</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="193"/>
+        <location filename="../gui/PcView.qml" line="194"/>
         <source>This PC&apos;s Internet connection is blocking VipleStream. Streaming over the Internet may not work while connected to this network.</source>
         <translation>Internettilkoblingen til denne PCen blokkerer VipleStream. Strømming over Internett fungerer kanskje ikke så lenge du er koblet til dette nettverket.</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="317"/>
+        <location filename="../gui/PcView.qml" line="318"/>
         <source>HOSTS</source>
         <translation>VERTER</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="325"/>
+        <location filename="../gui/PcView.qml" line="326"/>
         <source>LOCAL NETWORK</source>
         <translation>LOKALT NETTVERK</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="335"/>
+        <location filename="../gui/PcView.qml" line="336"/>
         <source>MDNS ON</source>
         <translation>MDNS PÅ</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="335"/>
+        <location filename="../gui/PcView.qml" line="336"/>
         <source>MDNS OFF</source>
         <translation>MDNS AV</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="337"/>
+        <location filename="../gui/PcView.qml" line="338"/>
         <source>FOUND</source>
         <translation>FUNNET</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="340"/>
+        <location filename="../gui/PcView.qml" line="341"/>
         <source>READY TO LAUNCH</source>
         <translation>KLAR TIL OPPSTART</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="341"/>
+        <location filename="../gui/PcView.qml" line="342"/>
         <source>NO PAIRED HOST</source>
         <translation>INGEN PARET VERT</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="363"/>
+        <location filename="../gui/PcView.qml" line="364"/>
         <source>FEATURED</source>
         <translation>UTVALGT</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="385"/>
+        <location filename="../gui/PcView.qml" line="386"/>
         <source>PICK A HOST TO CONNECT</source>
         <translation>VELG EN VERT Å KOBLE TIL</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="410"/>
+        <location filename="../gui/PcView.qml" line="411"/>
         <source>STREAM · PATCH · 2026</source>
         <translation>STRØMMING · OPPDATERING · 2026</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="496"/>
+        <location filename="../gui/PcView.qml" line="497"/>
         <source>OFFLINE</source>
         <translation>FRAKOBLET</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="497"/>
+        <location filename="../gui/PcView.qml" line="498"/>
         <source>UNPAIRED</source>
         <translation>IKKE PARET</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="498"/>
+        <location filename="../gui/PcView.qml" line="499"/>
         <source>READY</source>
         <translation>KLAR</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="557"/>
+        <location filename="../gui/PcView.qml" line="558"/>
         <source>MULTI-LINK</source>
         <translation>FLERKOBLING</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="713"/>
+        <location filename="../gui/PcView.qml" line="714"/>
         <source>Wake PC</source>
         <translation>Vekk PC</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="719"/>
+        <location filename="../gui/PcView.qml" line="720"/>
         <source>Auto Wake-on-LAN: ON</source>
         <translation>Automatisk Wake-on-LAN: PÅ</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="720"/>
+        <location filename="../gui/PcView.qml" line="721"/>
         <source>Auto Wake-on-LAN: OFF</source>
         <translation>Automatisk Wake-on-LAN: AV</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="740"/>
+        <location filename="../gui/PcView.qml" line="741"/>
         <source>Test Network</source>
         <translation>Test nettverk</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="755"/>
+        <location filename="../gui/PcView.qml" line="756"/>
         <source>Desktop mode</source>
         <translation>Skrivebordsmodus</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="765"/>
+        <location filename="../gui/PcView.qml" line="766"/>
         <source>Clicking this PC starts streaming its desktop right away, without showing the app list. Use %1 to pick another app.</source>
         <translation>Hvis du klikker på denne PC-en, begynner den å strømme skrivebordet med en gang, uten å vise programlisten. Bruk %1 for å velge et annet program.</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="772"/>
+        <location filename="../gui/PcView.qml" line="773"/>
         <source>Rename PC</source>
         <translation>Endre navn på PC</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="781"/>
+        <location filename="../gui/PcView.qml" line="782"/>
         <source>Delete PC</source>
         <translation>Slett PC</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="790"/>
+        <location filename="../gui/PcView.qml" line="791"/>
         <source>View Details</source>
         <translation>Vis detaljer</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="139"/>
+        <location filename="../gui/PcView.qml" line="140"/>
         <source>The version of GeForce Experience on %1 is not supported by this build of VipleStream. You must update VipleStream to stream from %1.</source>
         <translation>Versjonen av GeForce Experience på %1 støttes ikke av denne byggversjonen av VipleStream. Du må oppdatere VipleStream for å strømme fra %1.</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="944"/>
+        <location filename="../gui/PcView.qml" line="945"/>
         <source>Couldn&apos;t reach %1.</source>
         <translation>Kunne ikke nå %1.</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="947"/>
+        <location filename="../gui/PcView.qml" line="948"/>
         <source>Checking %1&apos;s status...</source>
         <translation>Sjekker statusen til %1...</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="958"/>
+        <location filename="../gui/PcView.qml" line="959"/>
         <source>%1 is offline. Make sure it is turned on and connected to the network.</source>
         <translation>%1 er frakoblet. Sørg for at den er slått på og koblet til nettverket.</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="963"/>
+        <location filename="../gui/PcView.qml" line="964"/>
         <source>%1 didn&apos;t come online after the wake request.</source>
         <translation>%1 kom ikke på nett etter vekkeforespørselen.</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="966"/>
+        <location filename="../gui/PcView.qml" line="967"/>
         <source>Waking %1...</source>
         <translation>Vekker %1...</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="1032"/>
+        <location filename="../gui/PcView.qml" line="1033"/>
         <source>PAIRING</source>
         <translation>PARING</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="1032"/>
+        <location filename="../gui/PcView.qml" line="1033"/>
         <source>STEP 02 / 03</source>
         <translation>TRINN 02 / 03</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="1041"/>
+        <location filename="../gui/PcView.qml" line="1042"/>
         <source>Enter PIN on host</source>
         <translation>Skriv inn PIN på verten</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="1081"/>
+        <location filename="../gui/PcView.qml" line="1082"/>
         <source>If your host PC is running VipleStream-Server, navigate to the VipleStream-Server web UI to enter the PIN.</source>
         <translation>Hvis verts-PCen kjører VipleStream-Server, gå til nettgrensesnittet til VipleStream-Server for å skrive inn PIN-koden.</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="1103"/>
+        <location filename="../gui/PcView.qml" line="1104"/>
         <source>WAITING FOR HOST</source>
         <translation>VENTER PÅ VERTEN</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="1136"/>
+        <location filename="../gui/PcView.qml" line="1137"/>
         <source>VipleStream is testing your network connection to determine if any required ports are blocked.</source>
         <translation>VipleStream tester nettverkstilkoblingen din for å finne ut om nødvendige porter er blokkert.</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="1143"/>
+        <location filename="../gui/PcView.qml" line="1144"/>
         <source>The network test could not be performed because none of VipleStream&apos;s connection testing servers were reachable from this PC. Check your Internet connection or try again later.</source>
         <translation>Nettverkstesten kunne ikke utføres fordi ingen av VipleStreams testservere kunne nås fra denne PCen. Sjekk Internett-tilkoblingen eller prøv igjen senere.</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="1147"/>
+        <location filename="../gui/PcView.qml" line="1148"/>
         <source>This network does not appear to be blocking VipleStream. If you still have trouble connecting, check your PC&apos;s firewall settings.</source>
         <translation>Dette nettverket ser ikke ut til å blokkere VipleStream. Hvis du fortsatt har problemer med å koble til, sjekk brannmurinnstillingene på PCen.</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="1147"/>
+        <location filename="../gui/PcView.qml" line="1148"/>
         <source>If you are trying to stream over the Internet, install the VipleStream-Server Internet Hosting Tool on your gaming PC and run the included Internet Streaming Tester to check your gaming PC&apos;s Internet connection.</source>
         <translation>Hvis du prøver å strømme over Internett, installer VipleStream-Server Internet Hosting Tool på spill-PCen og kjør den medfølgende Internet Streaming Tester for å sjekke Internett-tilkoblingen til spill-PCen.</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="1151"/>
+        <location filename="../gui/PcView.qml" line="1152"/>
         <source>Your PC&apos;s current network connection seems to be blocking VipleStream. Streaming over the Internet may not work while connected to this network.</source>
         <translation>PCens nåværende nettverkstilkobling ser ut til å blokkere VipleStream. Strømming over Internett fungerer kanskje ikke så lenge du er koblet til dette nettverket.</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="1136"/>
+        <location filename="../gui/PcView.qml" line="1137"/>
         <source>This may take a few seconds…</source>
         <translation>Dette kan ta noen sekunder…</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="1151"/>
+        <location filename="../gui/PcView.qml" line="1152"/>
         <source>The following network ports were blocked:</source>
         <translation>Følgende nettverksporter var blokkert:</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="698"/>
+        <location filename="../gui/PcView.qml" line="699"/>
         <source>PC Status: %1</source>
         <translation>PC-status: %1</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="698"/>
+        <location filename="../gui/PcView.qml" line="699"/>
         <source>Online</source>
         <translation>På nett</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="698"/>
+        <location filename="../gui/PcView.qml" line="699"/>
         <source>Offline</source>
         <translation>Frakoblet</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="703"/>
-        <location filename="../gui/PcView.qml" line="765"/>
+        <location filename="../gui/PcView.qml" line="704"/>
+        <location filename="../gui/PcView.qml" line="766"/>
         <source>View All Apps</source>
         <translation>Vis alle programmer</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="1119"/>
+        <location filename="../gui/PcView.qml" line="1120"/>
         <source>Are you sure you want to remove &apos;%1&apos;?</source>
         <translation>Er du sikker på at du vil fjerne &quot;%1&quot;?</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="1163"/>
+        <location filename="../gui/PcView.qml" line="1164"/>
         <source>Enter the new name for this PC:</source>
         <translation>Skriv inn nytt navn for denne PCen:</translation>
     </message>
@@ -1488,7 +1488,7 @@ Hvis det tar lenger tid, sjekk verten — Steam Guard 2FA kan be om bekreftelse.
         <translation>Videooppløsning over 4K støttes ikke av H.264-kodeken.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5128"/>
+        <location filename="../streaming/session.cpp" line="5131"/>
         <source>Host returned error: %1</source>
         <translation>Verten returnerte feil: %1</translation>
     </message>
@@ -1734,79 +1734,79 @@ Hvis det tar lenger tid, sjekk verten — Steam Guard 2FA kan be om bekreftelse.
         <translation>sluttet å svare eller gikk tapt</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4415"/>
+        <location filename="../streaming/session.cpp" line="4418"/>
         <source>Screen size: %1% (largest)</source>
-        <translation type="unfinished"></translation>
+        <translation>Skjermstørrelse: %1% (størst)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4416"/>
+        <location filename="../streaming/session.cpp" line="4419"/>
         <source>Screen size: %1% (smallest)</source>
-        <translation type="unfinished"></translation>
+        <translation>Skjermstørrelse: %1% (minst)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4417"/>
+        <location filename="../streaming/session.cpp" line="4420"/>
         <source>Screen size: %1%</source>
-        <translation type="unfinished"></translation>
+        <translation>Skjermstørrelse: %1%</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4630"/>
+        <location filename="../streaming/session.cpp" line="4633"/>
         <source>Could not start VR on this headset (%1). Make sure SteamVR is running, then try again.</source>
         <translation>Kunne ikke starte VR på dette headsettet (%1). Sørg for at SteamVR kjører, og prøv igjen.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4639"/>
+        <location filename="../streaming/session.cpp" line="4642"/>
         <source>The headset&apos;s VR runtime did not respond in time. Make sure SteamVR is running, then try again.</source>
         <translation>VR-kjøretiden i headsettet svarte ikke i tide. Sørg for at SteamVR kjører, og prøv igjen.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4879"/>
+        <location filename="../streaming/session.cpp" line="4882"/>
         <source>Failed to launch via relay proxy</source>
         <translation>Kunne ikke starte via relé-proxy</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5097"/>
+        <location filename="../streaming/session.cpp" line="5100"/>
         <source>%1 did not start a VR session. Make sure PCVR is enabled on the host, then try again.</source>
         <translation>%1 startet ingen VR-økt. Sørg for at PCVR er aktivert på verten, og prøv igjen.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5109"/>
-        <location filename="../streaming/session.cpp" line="5116"/>
+        <location filename="../streaming/session.cpp" line="5112"/>
+        <location filename="../streaming/session.cpp" line="5119"/>
         <source>Connection to host failed</source>
         <translation>Tilkobling til verten mislyktes</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="6773"/>
+        <location filename="../streaming/session.cpp" line="6776"/>
         <source>Steering wheel: off (left stick steers)</source>
         <translation>Ratt: av (venstre spak styrer)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="6774"/>
+        <location filename="../streaming/session.cpp" line="6777"/>
         <source>Steering wheel: on - turn both controllers like a wheel</source>
         <translation>Ratt: på - vri begge kontrollerne som et ratt</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="6775"/>
+        <location filename="../streaming/session.cpp" line="6778"/>
         <source>Steering wheel: on (works in Xbox controller mode)</source>
         <translation>Ratt: på (fungerer i Xbox-kontrollermodus)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="6795"/>
+        <location filename="../streaming/session.cpp" line="6798"/>
         <source>Xbox controller mode: on (hold both menu buttons to switch back)</source>
         <translation>Xbox-kontrollermodus: på (hold begge menyknappene inne for å bytte tilbake)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="6796"/>
+        <location filename="../streaming/session.cpp" line="6799"/>
         <source>Xbox controller mode: off (laser pointer)</source>
         <translation>Xbox-kontrollermodus: av (laserpeker)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="7047"/>
+        <location filename="../streaming/session.cpp" line="7050"/>
         <source>Unable to initialize video decoder. Please check your streaming settings and try again.</source>
         <translation>Kunne ikke starte videodekoder. Sjekk strømmeinnstillingene dine og prøv igjen.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="6946"/>
-        <location filename="../streaming/session.cpp" line="7042"/>
+        <location filename="../streaming/session.cpp" line="6949"/>
+        <location filename="../streaming/session.cpp" line="7045"/>
         <source>The hardware video decoder could not allocate memory. Restart this device and try again.</source>
         <translation>Maskinvarevideodekoderen kunne ikke tildele minne. Start denne enheten på nytt og prøv igjen.</translation>
     </message>
@@ -2416,32 +2416,32 @@ DirectML: kjører den medfølgende RIFE 4.25 lite ONNX-modellen på D3D12 Direct
     <message>
         <location filename="../gui/SettingsView.qml" line="769"/>
         <source>Virtual screen (2D streaming in the headset)</source>
-        <translation type="unfinished"></translation>
+        <translation>Virtuell skjerm (2D-strømming i headsettet)</translation>
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="779"/>
         <source>Screen size: %1%</source>
-        <translation type="unfinished"></translation>
+        <translation>Skjermstørrelse: %1%</translation>
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="786"/>
         <source>While streaming: Ctrl+Alt+Shift and + or -, hold the controller&apos;s Menu button and push the stick up or down, or Back+LB+RB and Up or Down on a gamepad.</source>
-        <translation type="unfinished"></translation>
+        <translation>Under strømming: Ctrl+Alt+Shift og + eller -, hold kontrollerens menyknapp og dytt spaken opp eller ned, eller Back+LB+RB og opp eller ned på en spillkontroller.</translation>
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="806"/>
         <source>Shortcut list under the screen</source>
-        <translation type="unfinished"></translation>
+        <translation>Hurtigtastliste under skjermen</translation>
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="813"/>
         <source>Always show</source>
-        <translation type="unfinished"></translation>
+        <translation>Vis alltid</translation>
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="825"/>
         <source>Automatic: shown for a few seconds when the stream starts or you switch to another controller or the keyboard, and while you hold the first keys of a shortcut. The shortcut for showing or hiding the list works in every mode.</source>
-        <translation type="unfinished"></translation>
+        <translation>Automatisk: vises i noen sekunder når strømmen starter eller du bytter til en annen kontroller eller tastaturet, og mens du holder de første tastene i en hurtigtast. Hurtigtasten for å vise eller skjule listen virker i alle moduser.</translation>
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="1620"/>
@@ -3720,17 +3720,17 @@ Ytelse: 4-nabo-søk + minimal behandling (~6 ms på iGPU)</translation>
     <message>
         <location filename="../gui/VideoView.qml" line="1324"/>
         <source>180° fisheye 3D (side-by-side)</source>
-        <translation type="unfinished"></translation>
+        <translation>180° fisheye 3D (side ved side)</translation>
     </message>
     <message>
         <location filename="../gui/VideoView.qml" line="1324"/>
         <source>180° fisheye 2D</source>
-        <translation type="unfinished"></translation>
+        <translation>180° fisheye 2D</translation>
     </message>
     <message>
         <location filename="../gui/VideoView.qml" line="1329"/>
         <source>Detect from the picture</source>
-        <translation type="unfinished"></translation>
+        <translation>Oppdag fra bildet</translation>
     </message>
     <message>
         <location filename="../gui/VideoView.qml" line="1344"/>
@@ -4230,13 +4230,13 @@ Ytelse: 4-nabo-søk + minimal behandling (~6 ms på iGPU)</translation>
     <message>
         <location filename="../streaming/xr/xrhotkeys.cpp" line="53"/>
         <source>Screen size %1%</source>
-        <translation type="unfinished"></translation>
+        <translation>Skjermstørrelse %1%</translation>
     </message>
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="159"/>
         <location filename="../streaming/xr/xrhotkeys.h" line="167"/>
         <source>A + X + Trigger + Grip</source>
-        <translation type="unfinished"></translation>
+        <translation>A + X + avtrekker + grep</translation>
     </message>
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="159"/>
@@ -4245,23 +4245,23 @@ Ytelse: 4-nabo-søk + minimal behandling (~6 ms på iGPU)</translation>
         <location filename="../streaming/xr/xrhotkeys.h" line="179"/>
         <location filename="../streaming/xr/xrhotkeys.h" line="184"/>
         <source>Stop streaming</source>
-        <translation type="unfinished"></translation>
+        <translation>Stopp strømmingen</translation>
     </message>
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="160"/>
         <source>Menu (press)</source>
-        <translation type="unfinished"></translation>
+        <translation>Meny (trykk)</translation>
     </message>
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="160"/>
         <location filename="../streaming/xr/xrhotkeys.h" line="187"/>
         <source>Virtual keyboard</source>
-        <translation type="unfinished"></translation>
+        <translation>Virtuelt tastatur</translation>
     </message>
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="161"/>
         <source>Menu (hold 1 s)</source>
-        <translation type="unfinished"></translation>
+        <translation>Meny (hold 1 s)</translation>
     </message>
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="161"/>
@@ -4270,12 +4270,12 @@ Ytelse: 4-nabo-søk + minimal behandling (~6 ms på iGPU)</translation>
         <location filename="../streaming/xr/xrhotkeys.h" line="181"/>
         <location filename="../streaming/xr/xrhotkeys.h" line="186"/>
         <source>Recenter the screen</source>
-        <translation type="unfinished"></translation>
+        <translation>Sentrer skjermen på nytt</translation>
     </message>
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="162"/>
         <source>Hold Menu + Stick up / down</source>
-        <translation type="unfinished"></translation>
+        <translation>Hold meny + spakk opp / ned</translation>
     </message>
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="162"/>
@@ -4284,12 +4284,12 @@ Ytelse: 4-nabo-søk + minimal behandling (~6 ms på iGPU)</translation>
         <location filename="../streaming/xr/xrhotkeys.h" line="180"/>
         <location filename="../streaming/xr/xrhotkeys.h" line="188"/>
         <source>Screen size</source>
-        <translation type="unfinished"></translation>
+        <translation>Skjermstørrelse</translation>
     </message>
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="163"/>
         <source>Hold Menu + Stick click</source>
-        <translation type="unfinished"></translation>
+        <translation>Hold meny + trykk på spakk</translation>
     </message>
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="163"/>
@@ -4298,13 +4298,13 @@ Ytelse: 4-nabo-søk + minimal behandling (~6 ms på iGPU)</translation>
         <location filename="../streaming/xr/xrhotkeys.h" line="182"/>
         <location filename="../streaming/xr/xrhotkeys.h" line="191"/>
         <source>Show / hide this list</source>
-        <translation type="unfinished"></translation>
+        <translation>Vis / skjul denne listen</translation>
     </message>
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="164"/>
         <location filename="../streaming/xr/xrhotkeys.h" line="168"/>
         <source>Both Menu buttons (hold 2 s)</source>
-        <translation type="unfinished"></translation>
+        <translation>Begge menyknappene (hold 2 s)</translation>
     </message>
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="164"/>
@@ -4314,70 +4314,70 @@ Ytelse: 4-nabo-søk + minimal behandling (~6 ms på iGPU)</translation>
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="165"/>
         <source>Trigger / Grip / Stick</source>
-        <translation type="unfinished"></translation>
+        <translation>Avtrekker / grep / spakk</translation>
     </message>
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="165"/>
         <source>Click / right-click / scroll</source>
-        <translation type="unfinished"></translation>
+        <translation>Klikk / høyreklikk / rull</translation>
     </message>
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="168"/>
         <source>Back to laser pointer</source>
-        <translation type="unfinished"></translation>
+        <translation>Tilbake til laserpeker</translation>
     </message>
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="169"/>
         <source>Both sticks (hold 1.5 s)</source>
-        <translation type="unfinished"></translation>
+        <translation>Begge spakene (hold 1,5 s)</translation>
     </message>
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="169"/>
         <source>Steering wheel on / off</source>
-        <translation type="unfinished"></translation>
+        <translation>Ratt på / av</translation>
     </message>
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="170"/>
         <location filename="../streaming/xr/xrhotkeys.h" line="175"/>
         <source>Back + LB + RB + Up / Down</source>
-        <translation type="unfinished"></translation>
+        <translation>Back + LB + RB + opp / ned</translation>
     </message>
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="171"/>
         <location filename="../streaming/xr/xrhotkeys.h" line="176"/>
         <source>Back + LB + RB + A</source>
-        <translation type="unfinished"></translation>
+        <translation>Back + LB + RB + A</translation>
     </message>
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="172"/>
         <location filename="../streaming/xr/xrhotkeys.h" line="177"/>
         <source>Back + LB + RB + Y</source>
-        <translation type="unfinished"></translation>
+        <translation>Back + LB + RB + Y</translation>
     </message>
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="174"/>
         <source>Start + Back + LB + RB</source>
-        <translation type="unfinished"></translation>
+        <translation>Start + Back + LB + RB</translation>
     </message>
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="179"/>
         <source>View + L1 + R1 + Menu</source>
-        <translation type="unfinished"></translation>
+        <translation>View + L1 + R1 + Menu</translation>
     </message>
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="180"/>
         <source>View + L1 + R1 + Up / Down</source>
-        <translation type="unfinished"></translation>
+        <translation>View + L1 + R1 + opp / ned</translation>
     </message>
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="181"/>
         <source>View + L1 + R1 + A</source>
-        <translation type="unfinished"></translation>
+        <translation>View + L1 + R1 + A</translation>
     </message>
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="182"/>
         <source>View + L1 + R1 + Y</source>
-        <translation type="unfinished"></translation>
+        <translation>View + L1 + R1 + Y</translation>
     </message>
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="184"/>
@@ -4392,22 +4392,22 @@ Ytelse: 4-nabo-søk + minimal behandling (~6 ms på iGPU)</translation>
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="185"/>
         <source>Quit the game and stop streaming</source>
-        <translation type="unfinished"></translation>
+        <translation>Avslutt spillet og stopp strømmingen</translation>
     </message>
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="186"/>
         <source>Ctrl+Alt+Shift+R</source>
-        <translation type="unfinished"></translation>
+        <translation>Ctrl+Alt+Shift+R</translation>
     </message>
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="187"/>
         <source>Ctrl+Alt+Shift+K</source>
-        <translation type="unfinished"></translation>
+        <translation>Ctrl+Alt+Shift+K</translation>
     </message>
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="188"/>
         <source>Ctrl+Alt+Shift + + / -</source>
-        <translation type="unfinished"></translation>
+        <translation>Ctrl+Alt+Shift + + / -</translation>
     </message>
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="189"/>
@@ -4417,7 +4417,7 @@ Ytelse: 4-nabo-søk + minimal behandling (~6 ms på iGPU)</translation>
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="189"/>
         <source>Paste text</source>
-        <translation type="unfinished"></translation>
+        <translation>Lim inn tekst</translation>
     </message>
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="190"/>
@@ -4427,37 +4427,37 @@ Ytelse: 4-nabo-søk + minimal behandling (~6 ms på iGPU)</translation>
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="190"/>
         <source>Mouse mode</source>
-        <translation type="unfinished"></translation>
+        <translation>Musmodus</translation>
     </message>
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="191"/>
         <source>Ctrl+Alt+Shift+H</source>
-        <translation type="unfinished"></translation>
+        <translation>Ctrl+Alt+Shift+H</translation>
     </message>
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="199"/>
         <source>Shortcuts: headset controllers</source>
-        <translation type="unfinished"></translation>
+        <translation>Hurtigtaster: headsettkontrollere</translation>
     </message>
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="200"/>
         <source>Shortcuts: headset controllers (Xbox controller mode)</source>
-        <translation type="unfinished"></translation>
+        <translation>Hurtigtaster: headsettkontrollere (Xbox-kontrollermodus)</translation>
     </message>
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="201"/>
         <source>Shortcuts: gamepad</source>
-        <translation type="unfinished"></translation>
+        <translation>Hurtigtaster: spillkontroller</translation>
     </message>
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="202"/>
         <source>Shortcuts: Steam Controller</source>
-        <translation type="unfinished"></translation>
+        <translation>Hurtigtaster: Steam Controller</translation>
     </message>
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="203"/>
         <source>Shortcuts: keyboard</source>
-        <translation type="unfinished"></translation>
+        <translation>Hurtigtaster: tastatur</translation>
     </message>
 </context>
 <context>
@@ -4465,12 +4465,12 @@ Ytelse: 4-nabo-søk + minimal behandling (~6 ms på iGPU)</translation>
     <message>
         <location filename="../streaming/player/playersession.cpp" line="915"/>
         <source>Picture format: %1 (detected)</source>
-        <translation type="unfinished"></translation>
+        <translation>Bildeformat: %1 (oppdaget)</translation>
     </message>
     <message>
         <location filename="../streaming/player/playersession.cpp" line="916"/>
         <source>Picture format: %1? Not sure - the Format button switches to %2</source>
-        <translation type="unfinished"></translation>
+        <translation>Bildeformat: %1? Usikkert – Format-knappen bytter til %2</translation>
     </message>
 </context>
 </TS>

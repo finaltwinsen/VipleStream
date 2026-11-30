@@ -493,178 +493,178 @@
 <context>
     <name>AppView</name>
     <message>
-        <location filename="../gui/AppView.qml" line="332"/>
-        <location filename="../gui/AppView.qml" line="662"/>
-        <location filename="../gui/AppView.qml" line="1062"/>
+        <location filename="../gui/AppView.qml" line="352"/>
+        <location filename="../gui/AppView.qml" line="688"/>
+        <location filename="../gui/AppView.qml" line="1091"/>
         <source>LIBRARY</source>
         <translation>游戏库</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="342"/>
+        <location filename="../gui/AppView.qml" line="362"/>
         <source>HOST</source>
         <translation>主机</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="343"/>
+        <location filename="../gui/AppView.qml" line="363"/>
         <source>TITLES</source>
         <translation>游戏</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="352"/>
+        <location filename="../gui/AppView.qml" line="372"/>
         <source>● SESSION ACTIVE</source>
         <translation>● 会话进行中</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="352"/>
+        <location filename="../gui/AppView.qml" line="372"/>
         <source>IDLE</source>
         <translation>空闲</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="355"/>
+        <location filename="../gui/AppView.qml" line="375"/>
         <source>TAP HERO TO LAUNCH</source>
         <translation>点击主推游戏启动</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="356"/>
+        <location filename="../gui/AppView.qml" line="376"/>
         <source>NO TITLES</source>
         <translation>没有游戏</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="376"/>
+        <location filename="../gui/AppView.qml" line="396"/>
         <source>FEATURED</source>
         <translation>精选</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="396"/>
+        <location filename="../gui/AppView.qml" line="416"/>
         <source>PICK A TITLE TO LAUNCH</source>
         <translation>选择要启动的游戏</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="420"/>
+        <location filename="../gui/AppView.qml" line="440"/>
         <source>LAUNCH · TO · STREAM</source>
         <translation>启动 · 立即 · 串流</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="562"/>
-        <location filename="../gui/AppView.qml" line="674"/>
-        <location filename="../gui/AppView.qml" line="742"/>
+        <location filename="../gui/AppView.qml" line="582"/>
+        <location filename="../gui/AppView.qml" line="700"/>
+        <location filename="../gui/AppView.qml" line="768"/>
         <source>Video</source>
         <translation>视频</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="599"/>
-        <location filename="../gui/AppView.qml" line="1019"/>
+        <location filename="../gui/AppView.qml" line="622"/>
+        <location filename="../gui/AppView.qml" line="1048"/>
         <source>Resume Game</source>
         <translation>继续游戏</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="625"/>
-        <location filename="../gui/AppView.qml" line="1023"/>
+        <location filename="../gui/AppView.qml" line="651"/>
+        <location filename="../gui/AppView.qml" line="1052"/>
         <source>Quit Game</source>
         <translation>退出游戏</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="705"/>
+        <location filename="../gui/AppView.qml" line="731"/>
         <source>VR</source>
         <translation>VR</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="770"/>
+        <location filename="../gui/AppView.qml" line="796"/>
         <source>PLAYING</source>
         <translation>游戏中</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1019"/>
+        <location filename="../gui/AppView.qml" line="1048"/>
         <source>Launch Game</source>
         <translation>启动游戏</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1030"/>
+        <location filename="../gui/AppView.qml" line="1059"/>
         <source>Direct Launch</source>
         <translation>直接启动</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1034"/>
+        <location filename="../gui/AppView.qml" line="1063"/>
         <source>Launch this app immediately when the host is selected, bypassing the app selection grid.</source>
         <translation>选择目标计算机后立即启动此应用程序，绕过应用程序选择网格。</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1042"/>
+        <location filename="../gui/AppView.qml" line="1071"/>
         <source>Hide Game</source>
         <translation>隐藏游戏</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1046"/>
+        <location filename="../gui/AppView.qml" line="1075"/>
         <source>Hide this game from the app grid. To access hidden games, right-click on the host and choose %1.</source>
         <translation>从应用程序网格中隐藏此游戏。要访问隐藏的游戏，请右键单击目标计算机并选择 %1。</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1046"/>
+        <location filename="../gui/AppView.qml" line="1075"/>
         <source>View All Apps</source>
         <translation>查看所有应用程序</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1062"/>
+        <location filename="../gui/AppView.qml" line="1091"/>
         <source>EMPTY</source>
         <translation>空</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1072"/>
+        <location filename="../gui/AppView.qml" line="1101"/>
         <source>This computer doesn&apos;t seem to have any applications or some applications are hidden</source>
         <translation>这台计算机上似乎没有任何应用程序，或者有些应用程序已被隐藏</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1090"/>
+        <location filename="../gui/AppView.qml" line="1119"/>
         <source>Are you sure you want to quit %1? Any unsaved progress will be lost.</source>
         <translation>你确定要退出 %1 吗？所有未保存的游戏进度都将丢失。</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1130"/>
+        <location filename="../gui/AppView.qml" line="1159"/>
         <source>How do you want to play?</source>
         <translation>您想如何游玩？</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1190"/>
+        <location filename="../gui/AppView.qml" line="1219"/>
         <source>Play in VR</source>
         <translation type="unfinished">在 VR 中游玩</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1201"/>
+        <location filename="../gui/AppView.qml" line="1230"/>
         <source>Stream this game to the headset as a VR app</source>
         <translation>将此游戏以 VR 应用的方式串流到头显</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1211"/>
+        <location filename="../gui/AppView.qml" line="1240"/>
         <source>Play on virtual screen</source>
         <translation>在虚拟屏幕上游玩</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1222"/>
+        <location filename="../gui/AppView.qml" line="1251"/>
         <source>Show the game on the headset&apos;s virtual screen</source>
         <translation>将游戏显示在头显的虚拟屏幕上</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1237"/>
+        <location filename="../gui/AppView.qml" line="1266"/>
         <source>%1 is currently using this host. Do you want to take over the session? Their session will be disconnected.</source>
         <translation>%1 当前正在使用此主机。要接管该会话吗？对方的会话将被断开。</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1303"/>
+        <location filename="../gui/AppView.qml" line="1332"/>
         <source>STEAM PROFILE</source>
         <translation>STEAM 账户</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1328"/>
+        <location filename="../gui/AppView.qml" line="1357"/>
         <source>This Steam account has no saved password on the host. Sign in on the host once before switching to it.</source>
         <translation>此 Steam 账号在主机上没有已保存的密码。切换前请先在主机上登录一次。</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1467"/>
+        <location filename="../gui/AppView.qml" line="1496"/>
         <source>Switching Steam account…</source>
         <translation>正在切换 Steam 账号…</translation>
     </message>
     <message>
-        <location filename="../gui/AppView.qml" line="1480"/>
+        <location filename="../gui/AppView.qml" line="1509"/>
         <source>Steam will close and re-login on the host.
 This can take 60–90 seconds on a typical box.
 If it stalls longer, check the host — Steam Guard 2FA may be prompting.</source>
@@ -823,58 +823,58 @@ If it stalls longer, check the host — Steam Guard 2FA may be prompting.</sourc
         <translation>正在连接到 %1...</translation>
     </message>
     <message>
-        <location filename="../gui/DesktopLaunchSegue.qml" line="80"/>
+        <location filename="../gui/DesktopLaunchSegue.qml" line="117"/>
         <source>%1 went offline.</source>
         <translation>%1 已离线。</translation>
     </message>
     <message>
-        <location filename="../gui/DesktopLaunchSegue.qml" line="116"/>
+        <location filename="../gui/DesktopLaunchSegue.qml" line="153"/>
         <source>Couldn&apos;t load the app list from %1.</source>
         <translation>无法从 %1 加载应用程序列表。</translation>
     </message>
     <message>
-        <location filename="../gui/DesktopLaunchSegue.qml" line="119"/>
+        <location filename="../gui/DesktopLaunchSegue.qml" line="156"/>
         <source>Loading app list...</source>
         <translation>应用程序列表加载中...</translation>
     </message>
     <message>
-        <location filename="../gui/DesktopLaunchSegue.qml" line="146"/>
+        <location filename="../gui/DesktopLaunchSegue.qml" line="183"/>
         <source>another app</source>
         <translation>其他应用程序</translation>
     </message>
     <message>
-        <location filename="../gui/DesktopLaunchSegue.qml" line="193"/>
+        <location filename="../gui/DesktopLaunchSegue.qml" line="230"/>
         <source>%1 doesn&apos;t have an app named Desktop, so the app list is shown instead.</source>
         <translation>%1 没有名为 Desktop 的应用程序，因此改为显示应用程序列表。</translation>
     </message>
     <message>
-        <location filename="../gui/DesktopLaunchSegue.qml" line="235"/>
-        <location filename="../gui/DesktopLaunchSegue.qml" line="348"/>
+        <location filename="../gui/DesktopLaunchSegue.qml" line="272"/>
+        <location filename="../gui/DesktopLaunchSegue.qml" line="385"/>
         <source>Cancel</source>
         <translation>取消</translation>
     </message>
     <message>
-        <location filename="../gui/DesktopLaunchSegue.qml" line="248"/>
+        <location filename="../gui/DesktopLaunchSegue.qml" line="285"/>
         <source>%1 is currently using this host. Do you want to take over the session? Their session will be disconnected.</source>
         <translation>%1 当前正在使用此主机。要接管该会话吗？对方的会话将被断开。</translation>
     </message>
     <message>
-        <location filename="../gui/DesktopLaunchSegue.qml" line="266"/>
+        <location filename="../gui/DesktopLaunchSegue.qml" line="303"/>
         <source>%1 is already running on %2</source>
         <translation>%1 已在 %2 上运行</translation>
     </message>
     <message>
-        <location filename="../gui/DesktopLaunchSegue.qml" line="315"/>
+        <location filename="../gui/DesktopLaunchSegue.qml" line="352"/>
         <source>Resume %1</source>
         <translation>继续 %1</translation>
     </message>
     <message>
-        <location filename="../gui/DesktopLaunchSegue.qml" line="326"/>
+        <location filename="../gui/DesktopLaunchSegue.qml" line="363"/>
         <source>Quit %1 and stream the desktop</source>
         <translation>退出 %1 并串流桌面</translation>
     </message>
     <message>
-        <location filename="../gui/DesktopLaunchSegue.qml" line="337"/>
+        <location filename="../gui/DesktopLaunchSegue.qml" line="374"/>
         <source>Any unsaved progress in %1 will be lost.</source>
         <translation>%1 中未保存的进度将会丢失。</translation>
     </message>
@@ -994,263 +994,263 @@ If it stalls longer, check the host — Steam Guard 2FA may be prompting.</sourc
         <translation>计算机列表</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="190"/>
+        <location filename="../gui/PcView.qml" line="191"/>
         <source>Unable to connect to the specified PC.</source>
         <translation>无法连接到目标计算机。</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="193"/>
+        <location filename="../gui/PcView.qml" line="194"/>
         <source>This PC&apos;s Internet connection is blocking VipleStream. Streaming over the Internet may not work while connected to this network.</source>
         <translation>这台电脑的互联网连接正在阻止 VipleStream。连接到此网络时，通过互联网串流可能无法正常工作。</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="196"/>
+        <location filename="../gui/PcView.qml" line="197"/>
         <source>Click the Help button for possible solutions.</source>
         <translation>单击帮助按钮以获取可能的解决方案。</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="226"/>
+        <location filename="../gui/PcView.qml" line="227"/>
         <source>Searching for compatible hosts on your local network...</source>
         <translation>在你的本地网络中搜索兼容的主机...</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="227"/>
+        <location filename="../gui/PcView.qml" line="228"/>
         <source>Automatic PC discovery is disabled. Add your PC manually.</source>
         <translation>已禁用计算机自动发现。需要手动添加计算机。</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="317"/>
+        <location filename="../gui/PcView.qml" line="318"/>
         <source>HOSTS</source>
         <translation>主机</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="325"/>
+        <location filename="../gui/PcView.qml" line="326"/>
         <source>LOCAL NETWORK</source>
         <translation>本地网络</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="335"/>
+        <location filename="../gui/PcView.qml" line="336"/>
         <source>MDNS ON</source>
         <translation>MDNS 开</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="335"/>
+        <location filename="../gui/PcView.qml" line="336"/>
         <source>MDNS OFF</source>
         <translation>MDNS 关</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="337"/>
+        <location filename="../gui/PcView.qml" line="338"/>
         <source>FOUND</source>
         <translation>已发现</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="340"/>
+        <location filename="../gui/PcView.qml" line="341"/>
         <source>READY TO LAUNCH</source>
         <translation>准备启动</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="341"/>
+        <location filename="../gui/PcView.qml" line="342"/>
         <source>NO PAIRED HOST</source>
         <translation>没有已配对的主机</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="363"/>
+        <location filename="../gui/PcView.qml" line="364"/>
         <source>FEATURED</source>
         <translation>精选</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="385"/>
+        <location filename="../gui/PcView.qml" line="386"/>
         <source>PICK A HOST TO CONNECT</source>
         <translation>选择要连接的主机</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="410"/>
+        <location filename="../gui/PcView.qml" line="411"/>
         <source>STREAM · PATCH · 2026</source>
         <translation>串流 · 更新 · 2026</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="496"/>
+        <location filename="../gui/PcView.qml" line="497"/>
         <source>OFFLINE</source>
         <translation>离线</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="497"/>
+        <location filename="../gui/PcView.qml" line="498"/>
         <source>UNPAIRED</source>
         <translation>未配对</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="498"/>
+        <location filename="../gui/PcView.qml" line="499"/>
         <source>READY</source>
         <translation>就绪</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="557"/>
+        <location filename="../gui/PcView.qml" line="558"/>
         <source>MULTI-LINK</source>
         <translation>多连接</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="698"/>
+        <location filename="../gui/PcView.qml" line="699"/>
         <source>PC Status: %1</source>
         <translation>计算机状态: %1</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="698"/>
+        <location filename="../gui/PcView.qml" line="699"/>
         <source>Online</source>
         <translation>在线</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="698"/>
+        <location filename="../gui/PcView.qml" line="699"/>
         <source>Offline</source>
         <translation>离线</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="703"/>
-        <location filename="../gui/PcView.qml" line="765"/>
+        <location filename="../gui/PcView.qml" line="704"/>
+        <location filename="../gui/PcView.qml" line="766"/>
         <source>View All Apps</source>
         <translation>查看所有应用程序</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="713"/>
+        <location filename="../gui/PcView.qml" line="714"/>
         <source>Wake PC</source>
         <translation>唤醒目标计算机</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="719"/>
+        <location filename="../gui/PcView.qml" line="720"/>
         <source>Auto Wake-on-LAN: ON</source>
         <translation>自动网络唤醒 (Wake-on-LAN)：开</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="720"/>
+        <location filename="../gui/PcView.qml" line="721"/>
         <source>Auto Wake-on-LAN: OFF</source>
         <translation>自动网络唤醒 (Wake-on-LAN)：关</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="740"/>
+        <location filename="../gui/PcView.qml" line="741"/>
         <source>Test Network</source>
         <translation>网络测试</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="755"/>
+        <location filename="../gui/PcView.qml" line="756"/>
         <source>Desktop mode</source>
         <translation>桌面模式</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="765"/>
+        <location filename="../gui/PcView.qml" line="766"/>
         <source>Clicking this PC starts streaming its desktop right away, without showing the app list. Use %1 to pick another app.</source>
         <translation>点按此电脑会立即开始串流其桌面，而不显示应用程序列表。使用 %1 选择其他应用程序。</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="772"/>
+        <location filename="../gui/PcView.qml" line="773"/>
         <source>Rename PC</source>
         <translation>重命名计算机</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="781"/>
+        <location filename="../gui/PcView.qml" line="782"/>
         <source>Delete PC</source>
         <translation>删除计算机</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="790"/>
+        <location filename="../gui/PcView.qml" line="791"/>
         <source>View Details</source>
         <translation>查看详情</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="139"/>
+        <location filename="../gui/PcView.qml" line="140"/>
         <source>The version of GeForce Experience on %1 is not supported by this build of VipleStream. You must update VipleStream to stream from %1.</source>
         <translation>在 %1 安装的 GeForce Experience 版本不受当前版本的 VipleStream 支持。你必须升级 VipleStream 才能从 %1 串流。</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="944"/>
+        <location filename="../gui/PcView.qml" line="945"/>
         <source>Couldn&apos;t reach %1.</source>
         <translation>无法连接到 %1。</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="947"/>
+        <location filename="../gui/PcView.qml" line="948"/>
         <source>Checking %1&apos;s status...</source>
         <translation>正在检查 %1 的状态...</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="958"/>
+        <location filename="../gui/PcView.qml" line="959"/>
         <source>%1 is offline. Make sure it is turned on and connected to the network.</source>
         <translation>%1 当前离线。请确保它已开机并连接到网络。</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="963"/>
+        <location filename="../gui/PcView.qml" line="964"/>
         <source>%1 didn&apos;t come online after the wake request.</source>
         <translation>发送唤醒请求后 %1 未上线。</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="966"/>
+        <location filename="../gui/PcView.qml" line="967"/>
         <source>Waking %1...</source>
         <translation>正在唤醒 %1...</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="1032"/>
+        <location filename="../gui/PcView.qml" line="1033"/>
         <source>PAIRING</source>
         <translation>配对</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="1032"/>
+        <location filename="../gui/PcView.qml" line="1033"/>
         <source>STEP 02 / 03</source>
         <translation>步骤 02 / 03</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="1041"/>
+        <location filename="../gui/PcView.qml" line="1042"/>
         <source>Enter PIN on host</source>
         <translation>在主机上输入 PIN</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="1081"/>
+        <location filename="../gui/PcView.qml" line="1082"/>
         <source>If your host PC is running VipleStream-Server, navigate to the VipleStream-Server web UI to enter the PIN.</source>
         <translation>如果你的主机正在运行 VipleStream-Server，请打开 VipleStream-Server 网页界面输入 PIN。</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="1103"/>
+        <location filename="../gui/PcView.qml" line="1104"/>
         <source>WAITING FOR HOST</source>
         <translation>等待主机</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="1136"/>
+        <location filename="../gui/PcView.qml" line="1137"/>
         <source>VipleStream is testing your network connection to determine if any required ports are blocked.</source>
         <translation>VipleStream 正在测试你的网络连接，以确定是否有必需的端口被阻止。</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="1143"/>
+        <location filename="../gui/PcView.qml" line="1144"/>
         <source>The network test could not be performed because none of VipleStream&apos;s connection testing servers were reachable from this PC. Check your Internet connection or try again later.</source>
         <translation>无法进行网络测试，因为这台电脑无法访问任何 VipleStream 连接测试服务器。请检查你的互联网连接或稍后再试。</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="1147"/>
+        <location filename="../gui/PcView.qml" line="1148"/>
         <source>This network does not appear to be blocking VipleStream. If you still have trouble connecting, check your PC&apos;s firewall settings.</source>
         <translation>此网络似乎没有阻止 VipleStream。如果仍然无法连接，请检查电脑的防火墙设置。</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="1147"/>
+        <location filename="../gui/PcView.qml" line="1148"/>
         <source>If you are trying to stream over the Internet, install the VipleStream-Server Internet Hosting Tool on your gaming PC and run the included Internet Streaming Tester to check your gaming PC&apos;s Internet connection.</source>
         <translation>如果你要通过互联网串流，请在游戏电脑上安装 VipleStream-Server Internet Hosting Tool，并运行其中附带的 Internet Streaming Tester 来检查游戏电脑的互联网连接。</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="1119"/>
+        <location filename="../gui/PcView.qml" line="1120"/>
         <source>Are you sure you want to remove &apos;%1&apos;?</source>
         <translation>你确定需要移除 &apos;%1&apos;吗？</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="1136"/>
+        <location filename="../gui/PcView.qml" line="1137"/>
         <source>This may take a few seconds…</source>
         <translation>这可能需要几秒钟……</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="1151"/>
+        <location filename="../gui/PcView.qml" line="1152"/>
         <source>The following network ports were blocked:</source>
         <translation>下列网络端口被阻止:</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="1151"/>
+        <location filename="../gui/PcView.qml" line="1152"/>
         <source>Your PC&apos;s current network connection seems to be blocking VipleStream. Streaming over the Internet may not work while connected to this network.</source>
         <translation>你的电脑当前的网络连接似乎正在阻止 VipleStream。连接到此网络时，通过互联网串流可能无法正常工作。</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="1163"/>
+        <location filename="../gui/PcView.qml" line="1164"/>
         <source>Enter the new name for this PC:</source>
         <translation>输入这台计算机的新名称:</translation>
     </message>
@@ -1488,7 +1488,7 @@ If it stalls longer, check the host — Steam Guard 2FA may be prompting.</sourc
         <translation>H.264 编解码器不支持超过 4K 的视频分辨率。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5128"/>
+        <location filename="../streaming/session.cpp" line="5131"/>
         <source>Host returned error: %1</source>
         <translation>主机返回错误：%1</translation>
     </message>
@@ -1734,79 +1734,79 @@ If it stalls longer, check the host — Steam Guard 2FA may be prompting.</sourc
         <translation>停止响应或已丢失</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4415"/>
+        <location filename="../streaming/session.cpp" line="4418"/>
         <source>Screen size: %1% (largest)</source>
-        <translation type="unfinished"></translation>
+        <translation>屏幕大小：%1%（最大）</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4416"/>
+        <location filename="../streaming/session.cpp" line="4419"/>
         <source>Screen size: %1% (smallest)</source>
-        <translation type="unfinished"></translation>
+        <translation>屏幕大小：%1%（最小）</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4417"/>
+        <location filename="../streaming/session.cpp" line="4420"/>
         <source>Screen size: %1%</source>
-        <translation type="unfinished"></translation>
+        <translation>屏幕大小：%1%</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4630"/>
+        <location filename="../streaming/session.cpp" line="4633"/>
         <source>Could not start VR on this headset (%1). Make sure SteamVR is running, then try again.</source>
         <translation>无法在此头显上启动 VR（%1）。请确认 SteamVR 正在运行，然后再试。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4639"/>
+        <location filename="../streaming/session.cpp" line="4642"/>
         <source>The headset&apos;s VR runtime did not respond in time. Make sure SteamVR is running, then try again.</source>
         <translation>头显的 VR 运行时未能及时响应。请确认 SteamVR 正在运行，然后再试。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4879"/>
+        <location filename="../streaming/session.cpp" line="4882"/>
         <source>Failed to launch via relay proxy</source>
         <translation>通过中继代理启动失败</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5097"/>
+        <location filename="../streaming/session.cpp" line="5100"/>
         <source>%1 did not start a VR session. Make sure PCVR is enabled on the host, then try again.</source>
         <translation>%1 没有启动 VR 会话。请确认主机上已启用 PCVR，然后再试。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5109"/>
-        <location filename="../streaming/session.cpp" line="5116"/>
+        <location filename="../streaming/session.cpp" line="5112"/>
+        <location filename="../streaming/session.cpp" line="5119"/>
         <source>Connection to host failed</source>
         <translation>连接主机失败</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="6773"/>
+        <location filename="../streaming/session.cpp" line="6776"/>
         <source>Steering wheel: off (left stick steers)</source>
         <translation>方向盘: 关 (左摇杆转向)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="6774"/>
+        <location filename="../streaming/session.cpp" line="6777"/>
         <source>Steering wheel: on - turn both controllers like a wheel</source>
         <translation>方向盘: 开 - 像转动方向盘一样转动双手控制器</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="6775"/>
+        <location filename="../streaming/session.cpp" line="6778"/>
         <source>Steering wheel: on (works in Xbox controller mode)</source>
         <translation>方向盘: 开 (在 Xbox 控制器模式下生效)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="6795"/>
+        <location filename="../streaming/session.cpp" line="6798"/>
         <source>Xbox controller mode: on (hold both menu buttons to switch back)</source>
         <translation>Xbox 控制器模式: 开 (按住两个菜单键可切回)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="6796"/>
+        <location filename="../streaming/session.cpp" line="6799"/>
         <source>Xbox controller mode: off (laser pointer)</source>
         <translation>Xbox 控制器模式: 关 (激光指针)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="7047"/>
+        <location filename="../streaming/session.cpp" line="7050"/>
         <source>Unable to initialize video decoder. Please check your streaming settings and try again.</source>
         <translation>无法初始化视频解码器。请检查你的流式传输设置，然后重试。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="6946"/>
-        <location filename="../streaming/session.cpp" line="7042"/>
+        <location filename="../streaming/session.cpp" line="6949"/>
+        <location filename="../streaming/session.cpp" line="7045"/>
         <source>The hardware video decoder could not allocate memory. Restart this device and try again.</source>
         <translation>硬件视频解码器无法分配内存。请重新启动这台设备后再试一次。</translation>
     </message>
@@ -2220,32 +2220,32 @@ DirectML：在 D3D12 DirectML EP 上运行内置的 RIFE 4.25 lite ONNX 模型�
     <message>
         <location filename="../gui/SettingsView.qml" line="769"/>
         <source>Virtual screen (2D streaming in the headset)</source>
-        <translation type="unfinished"></translation>
+        <translation>虚拟屏幕（头显内的 2D 串流）</translation>
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="779"/>
         <source>Screen size: %1%</source>
-        <translation type="unfinished"></translation>
+        <translation>屏幕大小：%1%</translation>
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="786"/>
         <source>While streaming: Ctrl+Alt+Shift and + or -, hold the controller&apos;s Menu button and push the stick up or down, or Back+LB+RB and Up or Down on a gamepad.</source>
-        <translation type="unfinished"></translation>
+        <translation>串流中：Ctrl+Alt+Shift 加 + 或 -，按住控制器的菜单键并向上或向下推摇杆，或用手柄按 Back+LB+RB 加上或下。</translation>
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="806"/>
         <source>Shortcut list under the screen</source>
-        <translation type="unfinished"></translation>
+        <translation>屏幕下方的快捷键列表</translation>
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="813"/>
         <source>Always show</source>
-        <translation type="unfinished"></translation>
+        <translation>始终显示</translation>
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="825"/>
         <source>Automatic: shown for a few seconds when the stream starts or you switch to another controller or the keyboard, and while you hold the first keys of a shortcut. The shortcut for showing or hiding the list works in every mode.</source>
-        <translation type="unfinished"></translation>
+        <translation>自动：串流开始、切换到其他控制器或键盘时显示几秒，按住快捷键的前几个键时也会显示。显示或隐藏此列表的快捷键在所有模式下都有效。</translation>
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="2068"/>
@@ -3720,17 +3720,17 @@ Performance: 4-neighbor search + minimal processing (~6ms on iGPU)</source>
     <message>
         <location filename="../gui/VideoView.qml" line="1324"/>
         <source>180° fisheye 3D (side-by-side)</source>
-        <translation type="unfinished"></translation>
+        <translation>180° 鱼眼 3D（左右并排）</translation>
     </message>
     <message>
         <location filename="../gui/VideoView.qml" line="1324"/>
         <source>180° fisheye 2D</source>
-        <translation type="unfinished"></translation>
+        <translation>180° 鱼眼 2D</translation>
     </message>
     <message>
         <location filename="../gui/VideoView.qml" line="1329"/>
         <source>Detect from the picture</source>
-        <translation type="unfinished"></translation>
+        <translation>从画面识别</translation>
     </message>
     <message>
         <location filename="../gui/VideoView.qml" line="1344"/>
@@ -4230,13 +4230,13 @@ Performance: 4-neighbor search + minimal processing (~6ms on iGPU)</source>
     <message>
         <location filename="../streaming/xr/xrhotkeys.cpp" line="53"/>
         <source>Screen size %1%</source>
-        <translation type="unfinished"></translation>
+        <translation>屏幕大小 %1%</translation>
     </message>
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="159"/>
         <location filename="../streaming/xr/xrhotkeys.h" line="167"/>
         <source>A + X + Trigger + Grip</source>
-        <translation type="unfinished"></translation>
+        <translation>A + X + 扳机 + 握把</translation>
     </message>
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="159"/>
@@ -4245,23 +4245,23 @@ Performance: 4-neighbor search + minimal processing (~6ms on iGPU)</source>
         <location filename="../streaming/xr/xrhotkeys.h" line="179"/>
         <location filename="../streaming/xr/xrhotkeys.h" line="184"/>
         <source>Stop streaming</source>
-        <translation type="unfinished"></translation>
+        <translation>停止串流</translation>
     </message>
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="160"/>
         <source>Menu (press)</source>
-        <translation type="unfinished"></translation>
+        <translation>菜单键（按）</translation>
     </message>
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="160"/>
         <location filename="../streaming/xr/xrhotkeys.h" line="187"/>
         <source>Virtual keyboard</source>
-        <translation type="unfinished"></translation>
+        <translation>虚拟键盘</translation>
     </message>
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="161"/>
         <source>Menu (hold 1 s)</source>
-        <translation type="unfinished"></translation>
+        <translation>菜单键（按住 1 秒）</translation>
     </message>
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="161"/>
@@ -4270,12 +4270,12 @@ Performance: 4-neighbor search + minimal processing (~6ms on iGPU)</source>
         <location filename="../streaming/xr/xrhotkeys.h" line="181"/>
         <location filename="../streaming/xr/xrhotkeys.h" line="186"/>
         <source>Recenter the screen</source>
-        <translation type="unfinished"></translation>
+        <translation>屏幕重新居中</translation>
     </message>
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="162"/>
         <source>Hold Menu + Stick up / down</source>
-        <translation type="unfinished"></translation>
+        <translation>按住菜单键 + 摇杆上 / 下</translation>
     </message>
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="162"/>
@@ -4284,12 +4284,12 @@ Performance: 4-neighbor search + minimal processing (~6ms on iGPU)</source>
         <location filename="../streaming/xr/xrhotkeys.h" line="180"/>
         <location filename="../streaming/xr/xrhotkeys.h" line="188"/>
         <source>Screen size</source>
-        <translation type="unfinished"></translation>
+        <translation>屏幕大小</translation>
     </message>
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="163"/>
         <source>Hold Menu + Stick click</source>
-        <translation type="unfinished"></translation>
+        <translation>按住菜单键 + 按下摇杆</translation>
     </message>
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="163"/>
@@ -4298,13 +4298,13 @@ Performance: 4-neighbor search + minimal processing (~6ms on iGPU)</source>
         <location filename="../streaming/xr/xrhotkeys.h" line="182"/>
         <location filename="../streaming/xr/xrhotkeys.h" line="191"/>
         <source>Show / hide this list</source>
-        <translation type="unfinished"></translation>
+        <translation>显示 / 隐藏此列表</translation>
     </message>
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="164"/>
         <location filename="../streaming/xr/xrhotkeys.h" line="168"/>
         <source>Both Menu buttons (hold 2 s)</source>
-        <translation type="unfinished"></translation>
+        <translation>两个菜单键（按住 2 秒）</translation>
     </message>
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="164"/>
@@ -4314,70 +4314,70 @@ Performance: 4-neighbor search + minimal processing (~6ms on iGPU)</source>
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="165"/>
         <source>Trigger / Grip / Stick</source>
-        <translation type="unfinished"></translation>
+        <translation>扳机 / 握把 / 摇杆</translation>
     </message>
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="165"/>
         <source>Click / right-click / scroll</source>
-        <translation type="unfinished"></translation>
+        <translation>单击 / 右键 / 滚动</translation>
     </message>
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="168"/>
         <source>Back to laser pointer</source>
-        <translation type="unfinished"></translation>
+        <translation>返回激光指针</translation>
     </message>
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="169"/>
         <source>Both sticks (hold 1.5 s)</source>
-        <translation type="unfinished"></translation>
+        <translation>两个摇杆（按住 1.5 秒）</translation>
     </message>
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="169"/>
         <source>Steering wheel on / off</source>
-        <translation type="unfinished"></translation>
+        <translation>方向盘开 / 关</translation>
     </message>
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="170"/>
         <location filename="../streaming/xr/xrhotkeys.h" line="175"/>
         <source>Back + LB + RB + Up / Down</source>
-        <translation type="unfinished"></translation>
+        <translation>Back + LB + RB + 上 / 下</translation>
     </message>
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="171"/>
         <location filename="../streaming/xr/xrhotkeys.h" line="176"/>
         <source>Back + LB + RB + A</source>
-        <translation type="unfinished"></translation>
+        <translation>Back + LB + RB + A</translation>
     </message>
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="172"/>
         <location filename="../streaming/xr/xrhotkeys.h" line="177"/>
         <source>Back + LB + RB + Y</source>
-        <translation type="unfinished"></translation>
+        <translation>Back + LB + RB + Y</translation>
     </message>
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="174"/>
         <source>Start + Back + LB + RB</source>
-        <translation type="unfinished"></translation>
+        <translation>Start + Back + LB + RB</translation>
     </message>
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="179"/>
         <source>View + L1 + R1 + Menu</source>
-        <translation type="unfinished"></translation>
+        <translation>View + L1 + R1 + Menu</translation>
     </message>
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="180"/>
         <source>View + L1 + R1 + Up / Down</source>
-        <translation type="unfinished"></translation>
+        <translation>View + L1 + R1 + 上 / 下</translation>
     </message>
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="181"/>
         <source>View + L1 + R1 + A</source>
-        <translation type="unfinished"></translation>
+        <translation>View + L1 + R1 + A</translation>
     </message>
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="182"/>
         <source>View + L1 + R1 + Y</source>
-        <translation type="unfinished"></translation>
+        <translation>View + L1 + R1 + Y</translation>
     </message>
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="184"/>
@@ -4392,22 +4392,22 @@ Performance: 4-neighbor search + minimal processing (~6ms on iGPU)</source>
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="185"/>
         <source>Quit the game and stop streaming</source>
-        <translation type="unfinished"></translation>
+        <translation>退出游戏并停止串流</translation>
     </message>
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="186"/>
         <source>Ctrl+Alt+Shift+R</source>
-        <translation type="unfinished"></translation>
+        <translation>Ctrl+Alt+Shift+R</translation>
     </message>
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="187"/>
         <source>Ctrl+Alt+Shift+K</source>
-        <translation type="unfinished"></translation>
+        <translation>Ctrl+Alt+Shift+K</translation>
     </message>
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="188"/>
         <source>Ctrl+Alt+Shift + + / -</source>
-        <translation type="unfinished"></translation>
+        <translation>Ctrl+Alt+Shift + + / -</translation>
     </message>
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="189"/>
@@ -4417,7 +4417,7 @@ Performance: 4-neighbor search + minimal processing (~6ms on iGPU)</source>
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="189"/>
         <source>Paste text</source>
-        <translation type="unfinished"></translation>
+        <translation>粘贴文本</translation>
     </message>
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="190"/>
@@ -4427,37 +4427,37 @@ Performance: 4-neighbor search + minimal processing (~6ms on iGPU)</source>
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="190"/>
         <source>Mouse mode</source>
-        <translation type="unfinished"></translation>
+        <translation>鼠标模式</translation>
     </message>
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="191"/>
         <source>Ctrl+Alt+Shift+H</source>
-        <translation type="unfinished"></translation>
+        <translation>Ctrl+Alt+Shift+H</translation>
     </message>
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="199"/>
         <source>Shortcuts: headset controllers</source>
-        <translation type="unfinished"></translation>
+        <translation>快捷键：头显控制器</translation>
     </message>
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="200"/>
         <source>Shortcuts: headset controllers (Xbox controller mode)</source>
-        <translation type="unfinished"></translation>
+        <translation>快捷键：头显控制器（Xbox 控制器模式）</translation>
     </message>
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="201"/>
         <source>Shortcuts: gamepad</source>
-        <translation type="unfinished"></translation>
+        <translation>快捷键：手柄</translation>
     </message>
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="202"/>
         <source>Shortcuts: Steam Controller</source>
-        <translation type="unfinished"></translation>
+        <translation>快捷键：Steam Controller</translation>
     </message>
     <message>
         <location filename="../streaming/xr/xrhotkeys.h" line="203"/>
         <source>Shortcuts: keyboard</source>
-        <translation type="unfinished"></translation>
+        <translation>快捷键：键盘</translation>
     </message>
 </context>
 <context>
@@ -4465,12 +4465,12 @@ Performance: 4-neighbor search + minimal processing (~6ms on iGPU)</source>
     <message>
         <location filename="../streaming/player/playersession.cpp" line="915"/>
         <source>Picture format: %1 (detected)</source>
-        <translation type="unfinished"></translation>
+        <translation>画面格式：%1（已识别）</translation>
     </message>
     <message>
         <location filename="../streaming/player/playersession.cpp" line="916"/>
         <source>Picture format: %1? Not sure - the Format button switches to %2</source>
-        <translation type="unfinished"></translation>
+        <translation>画面格式：%1？不确定 - 按「格式」按钮切换到 %2</translation>
     </message>
 </context>
 </TS>
