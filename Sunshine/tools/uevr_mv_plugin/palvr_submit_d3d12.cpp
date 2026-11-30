@@ -111,6 +111,37 @@ VSOut vs_main(uint id : SV_VertexID) {
 float4 ps_main(VSOut i) : SV_Target {
     return saturate(g_src.SampleLevel(g_samp, i.uv, 0));
 }
+// §PALVR-PANEL：整張 backbuffer 當成正前方 depth 公尺處的平面（半寬 Q.x、半高 Q.y，tan 單位），
+// 每眼用自己的非對稱 tan（TL／TR：L,R,U,D）與對平面的視差（Q.z），平面外是黑色。
+// 縮小時每軸 ceil(倍數) 個雙線性樣本鋪滿來源範圍（面積平均）。取樣器是 s1（線性）。
+cbuffer PanelCb : register(b0) { float4 TL; float4 TR; float4 Q; };
+SamplerState g_lin : register(s1);
+float4 ps_panel(VSOut i) : SV_Target {
+    bool right = i.uv.x >= 0.5;
+    float ex = right ? (i.uv.x - 0.5) * 2.0 : i.uv.x * 2.0;
+    float4 T = right ? TR : TL;
+    float tx = ex * (T.x + T.y) - T.x;
+    float ty = T.z - i.uv.y * (T.z + T.w);
+    float txc = tx + (right ? 1.0 : -1.0) * Q.z;
+    float2 uv = float2((txc + Q.x) / (2.0 * Q.x), (Q.y - ty) / (2.0 * Q.y));
+    if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) {
+        return float4(0.0, 0.0, 0.0, 1.0);
+    }
+    uint sw, sh;
+    g_src.GetDimensions(sw, sh);
+    float2 fp = float2(abs(ddx(uv.x)) * sw, abs(ddy(uv.y)) * sh);
+    int nx = clamp((int)ceil(fp.x), 1, 8);
+    int ny = clamp((int)ceil(fp.y), 1, 8);
+    float2 step = float2(1.0 / sw, 1.0 / sh) * fp;
+    float4 acc = 0;
+    for (int y = 0; y < ny; y++) {
+        for (int x = 0; x < nx; x++) {
+            float2 o = (float2((x + 0.5) / nx, (y + 0.5) / ny) - 0.5) * step;
+            acc += g_src.SampleLevel(g_lin, uv + o, 0);
+        }
+    }
+    return saturate(acc / (float)(nx * ny));
+}
 )HLSL";
 
 enum class XferKind : int {
@@ -148,6 +179,9 @@ struct Session {
     ComPtr<ID3D12GraphicsCommandList> list[PALVR_TEX_COUNT];
     ComPtr<ID3D12RootSignature> root;
     ComPtr<ID3D12PipelineState> pso;
+    // §PALVR-PANEL：選單平面用的 root signature（根常數＋SRV 表、兩個取樣器）與 PSO。建不起來就不畫平面。
+    ComPtr<ID3D12RootSignature> root_panel;
+    ComPtr<ID3D12PipelineState> pso_panel;
     ComPtr<ID3D12DescriptorHeap> rtv_heap;
     ComPtr<ID3D12DescriptorHeap> srv_heap;
     UINT rtv_inc;
@@ -218,6 +252,8 @@ struct Session {
         rtv_heap.Detach();
         pso.Detach();
         root.Detach();
+        pso_panel.Detach();
+        root_panel.Detach();
         consumed.Detach();
         shared.Detach();
         dev.Detach();
@@ -238,6 +274,8 @@ struct Session {
         rtv_heap.Reset();
         pso.Reset();
         root.Reset();
+        pso_panel.Reset();
+        root_panel.Reset();
         consumed.Reset();
         shared.Reset();
         dev.Reset();
@@ -364,6 +402,7 @@ uint32_t g_logged_fmt_n = 0;
 
 ComPtr<ID3DBlob> g_vs_blob;
 ComPtr<ID3DBlob> g_ps_blob;
+ComPtr<ID3DBlob> g_ps_panel_blob;
 HMODULE g_compiler = nullptr;
 
 struct Inflight {
@@ -861,6 +900,11 @@ void compile_shaders() {
     g_shader_ok = true;
     g_shader_logged = true;
     log_i("copy shader compiled");
+    // §PALVR-PANEL：選單平面的 pixel shader。編不過只是沒有平面，複製照常。
+    if (!compile_shader(compile, "ps_panel", "ps_5_0", g_ps_panel_blob)) {
+        g_ps_panel_blob.Reset();
+        log_w("[VIPLE-PALVR-PANEL] panel shader not compiled; native-swapchain frames stay unscaled");
+    }
 }
 
 bool create_pso(Session* s) {
@@ -935,6 +979,46 @@ bool create_pso(Session* s) {
         log_w("pixel-shader pipeline creation failed hr=0x%08lX; copy path still available",
               static_cast<unsigned long>(hr));
         return false;
+    }
+
+    // §PALVR-PANEL：選單平面的 root signature（param 0＝SRV 表、param 1＝12 個根常數 b0；s0 點取樣、s1 線性）與 PSO。
+    // 失敗只記一行，不影響一般複製。
+    if (g_ps_panel_blob) {
+        D3D12_ROOT_PARAMETER pp[2]{};
+        pp[0] = param;
+        pp[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+        pp[1].Constants.ShaderRegister = 0;
+        pp[1].Constants.RegisterSpace = 0;
+        pp[1].Constants.Num32BitValues = 12;
+        pp[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+        D3D12_STATIC_SAMPLER_DESC ss[2] = {samp, samp};
+        ss[1].Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
+        ss[1].ShaderRegister = 1;
+        D3D12_ROOT_SIGNATURE_DESC prd{};
+        prd.NumParameters = 2;
+        prd.pParameters = pp;
+        prd.NumStaticSamplers = 2;
+        prd.pStaticSamplers = ss;
+        prd.Flags = D3D12_ROOT_SIGNATURE_FLAG_NONE;
+        ComPtr<ID3DBlob> psig;
+        ComPtr<ID3DBlob> perr;
+        HRESULT phr = D3D12SerializeRootSignature(&prd, D3D_ROOT_SIGNATURE_VERSION_1, psig.GetAddressOf(), perr.GetAddressOf());
+        if (SUCCEEDED(phr) && psig) {
+            phr = s->dev->CreateRootSignature(0, psig->GetBufferPointer(), psig->GetBufferSize(),
+                                              IID_PPV_ARGS(s->root_panel.GetAddressOf()));
+        }
+        if (SUCCEEDED(phr)) {
+            D3D12_GRAPHICS_PIPELINE_STATE_DESC ppso = pso;
+            ppso.pRootSignature = s->root_panel.Get();
+            ppso.PS.pShaderBytecode = g_ps_panel_blob->GetBufferPointer();
+            ppso.PS.BytecodeLength = g_ps_panel_blob->GetBufferSize();
+            phr = s->dev->CreateGraphicsPipelineState(&ppso, IID_PPV_ARGS(s->pso_panel.GetAddressOf()));
+        }
+        if (FAILED(phr)) {
+            s->pso_panel.Reset();
+            s->root_panel.Reset();
+            log_w("[VIPLE-PALVR-PANEL] panel pipeline creation failed hr=0x%08lX", static_cast<unsigned long>(phr));
+        }
     }
 
     D3D12_DESCRIPTOR_HEAP_DESC rtv_hd{};
@@ -1035,6 +1119,77 @@ void execute_lists(ID3D12CommandQueue* queue, ID3D12GraphicsCommandList* list) {
     }
 }
 
+// §PALVR-PANEL：host 有 Streamline 時，載入畫面最前段遊戲直接畫進原生 swapchain，palvr 不能在上面合成，
+// 全尺寸畫面會跨兩眼。palvr 開著介面縮放（hud_mode=3、hud_scale>0）而且它的 final 序號（遊戲側 bb 交出去的次數）
+// 連續 kPanelStill 個 Present 沒有前進＝遊戲沒在用遊戲側 bb → 這張整個當選單，縮成正前方的平面。
+// palvr 沒載入、沒有匯出、沒開縮放、或還沒有兩眼視野時一律照舊複製。
+using PFN_palvr_hud_panel_query = int(__cdecl*)(float*, float*, long*);
+constexpr uint32_t kPanelStill = 8u;
+PFN_palvr_hud_panel_query g_panel_query = nullptr;
+long g_panel_last_serial = -1;
+uint32_t g_panel_still = 0;
+bool g_panel_on = false;
+uint64_t g_panel_frames = 0;
+
+bool panel_wanted(uint32_t bw, uint32_t bh, float out[12]) {
+    if (g_panel_query == nullptr) {
+        HMODULE m = GetModuleHandleW(L"palvr.dll");
+        if (m == nullptr) {
+            return false;
+        }
+        g_panel_query = reinterpret_cast<PFN_palvr_hud_panel_query>(GetProcAddress(m, "palvr_hud_panel_query"));
+        if (g_panel_query == nullptr) {
+            return false;
+        }
+    }
+    float deg = 0.0f;
+    float depth = 2.0f;
+    long serial = 0;
+    const int on = g_panel_query(&deg, &depth, &serial);
+    if (serial != g_panel_last_serial) {
+        g_panel_last_serial = serial;
+        g_panel_still = 0;
+    } else if (g_panel_still < 0xFFFFFFFFu) {
+        ++g_panel_still;
+    }
+    bool want = on != 0 && g_panel_still >= kPanelStill && deg > 0.0f && deg < 89.0f && depth > 0.0f &&
+                g_saved.has && bw > 0u && bh > 0u;
+    if (want) {
+        const float* l = g_saved.fov[0];
+        const float* r = g_saved.fov[1];
+        const float tl[4] = {-l[0], l[1], l[2], -l[3]};
+        const float tr[4] = {-r[0], r[1], r[2], -r[3]};
+        for (int k = 0; k < 4; ++k) {
+            if (!(tl[k] > 0.0f) || !(tr[k] > 0.0f) || !std::isfinite(tl[k]) || !std::isfinite(tr[k])) {
+                want = false;
+            }
+        }
+        if (want) {
+            const float qx = std::tan(deg * 3.14159265f / 180.0f);
+            const float qy = qx * static_cast<float>(bh) / static_cast<float>(bw);
+            const float ipd = (std::isfinite(g_saved.ipd) && g_saved.ipd > 0.03f && g_saved.ipd < 0.09f) ? g_saved.ipd : 0.063f;
+            for (int k = 0; k < 4; ++k) {
+                out[k] = tl[k];
+                out[4 + k] = tr[k];
+            }
+            out[8] = qx;
+            out[9] = qy;
+            out[10] = ipd * 0.5f / depth;
+            out[11] = 0.0f;
+        }
+    }
+    if (want != g_panel_on) {
+        g_panel_on = want;
+        log_i("[VIPLE-PALVR-PANEL] %s (serial=%ld still=%u deg=%.0f frames_so_far=%llu)", want ? "on" : "off", serial,
+              static_cast<unsigned>(g_panel_still), static_cast<double>(deg),
+              static_cast<unsigned long long>(g_panel_frames));
+    }
+    if (want) {
+        ++g_panel_frames;
+    }
+    return want;
+}
+
 bool record_frame(
     Session* s,
     ID3D12CommandQueue* queue,
@@ -1043,7 +1198,8 @@ bool record_frame(
     XferPlan plan,
     uint32_t width,
     uint32_t height,
-    uint64_t fence_value) {
+    uint64_t fence_value,
+    const float* panel_cb = nullptr) {
     // slot_fence 是這張貼圖上一份 command list 在自己的 fence 與 shared 上 Signal 的值。
     // 兩邊都到才可重設 allocator。只看 consumed 時，D3D11 那側可以先 Signal，
     // 這份 command list 還在 GPU 上就被 Reset。
@@ -1109,10 +1265,14 @@ bool record_frame(
         rtv.ptr += static_cast<SIZE_T>(slot) * s->rtv_inc;
 
         ID3D12DescriptorHeap* heaps[1] = {s->srv_heap.Get()};
-        cl->SetGraphicsRootSignature(s->root.Get());
-        cl->SetPipelineState(s->pso.Get());
+        const bool panel = (panel_cb != nullptr && s->pso_panel && s->root_panel);
+        cl->SetGraphicsRootSignature(panel ? s->root_panel.Get() : s->root.Get());
+        cl->SetPipelineState(panel ? s->pso_panel.Get() : s->pso.Get());
         cl->SetDescriptorHeaps(1, heaps);
         cl->SetGraphicsRootDescriptorTable(0, gpu);
+        if (panel) {
+            cl->SetGraphicsRoot32BitConstants(1, 12, panel_cb, 0);
+        }
         cl->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
         cl->OMSetRenderTargets(1, &rtv, FALSE, nullptr);
         D3D12_VIEWPORT vp{};
@@ -1463,7 +1623,10 @@ void present_locked(Session* s, IDXGISwapChain* swap, uint64_t engine_frame_seq)
     }
 
     const uint64_t next_seq = s->frame_seq + 1ull;
-    if (!record_frame(s, queue, back.Get(), static_cast<uint32_t>(slot), plan, bw, bh, next_seq)) {
+    float panel_cb[12];
+    const bool panel = (plan.kind == XferKind::Ps) && panel_wanted(bw, bh, panel_cb);
+    if (!record_frame(s, queue, back.Get(), static_cast<uint32_t>(slot), plan, bw, bh, next_seq,
+                      panel ? panel_cb : nullptr)) {
         request_reset();
         return;
     }
