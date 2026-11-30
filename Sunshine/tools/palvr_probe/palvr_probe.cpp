@@ -47,6 +47,7 @@ namespace {
     int seconds = 40;
     int delay = 0;
     bool fail_interop = false;
+    bool vanish = false;  ///< 跑完不送 BYE、直接結束行程：模擬遊戲異常消失（device removed、被結束）
     bool d3d12 = true;
     bool session_set = false;
     uint32_t session = 0;
@@ -252,7 +253,8 @@ namespace {
   void usage() {
     std::cout
       << "palvr_probe --fps N --eye N --seconds N --delay-frames N --api d3d11|d3d12\n"
-      << "            --session N --adapter \"GPU name\" --fail-interop\n"
+      << "            --session N --adapter \"GPU name\" --fail-interop --vanish\n"
+      << "--vanish: after --seconds, exit the process without BYE (simulates a game that disappears)\n"
       << "defaults: fps=90 eye=64 seconds=40 delay-frames=0 api=d3d12\n"
       << "eye is the square size of one eye and must be 34..8192\n";
   }
@@ -279,6 +281,10 @@ namespace {
       }
       if (a == "--fail-interop") {
         opt.fail_interop = true;
+        continue;
+      }
+      if (a == "--vanish") {
+        opt.vanish = true;
         continue;
       }
       if (i + 1 >= argc) {
@@ -1129,6 +1135,12 @@ int main(int argc, char **argv) {
     }
   }
 
+  if (rc == k_exit_ok && opt.vanish) {
+    // 不送 BYE、不關 handle：管線由系統在行程結束時斷掉，server 只看得到讀取失敗。
+    log_line("vanish frames=" + std::to_string(frame_seq) + " (exiting without BYE)");
+    std::cout.flush();
+    TerminateProcess(GetCurrentProcess(), static_cast<UINT>(k_exit_ok));
+  }
   if (rc == k_exit_ok) {
     send_bye(pipe.get(), PALVR_BYE_NORMAL, ++out_seq);
     log_line("done frames=" + std::to_string(frame_seq) + " api=" + (opt.d3d12 ? std::string("d3d12") : std::string("d3d11")) + " seconds=" + std::to_string(opt.seconds) + " delay=" + std::to_string(opt.delay));

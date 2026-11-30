@@ -1797,6 +1797,7 @@ namespace vr::palvr {
       if (n < sizeof(palvr_msg_hdr_t)) {
         BOOST_LOG(warning) << "[VIPLE-PALVR] rejected reason=not-protocol bytes="sv << n;
         DisconnectNamedPipe(pipe_.get());
+        backoff_until_ = now_qpc() + ms_to_qpc(500);
         return;
       }
       palvr_msg_hdr_t hdr {};
@@ -2133,6 +2134,11 @@ namespace vr::palvr {
     }
 
     void bridge_t::run() {
+      // bridge 是單例，start()/stop() 每場串流各一次。上一輪留下的 I/O 狀態一律清掉：
+      // 舊管道已關，listening_ 若還是 true，新管道就永遠不會 ConnectNamedPipe（見 run() 結尾）。
+      listening_ = false;
+      read_pending_ = false;
+      backoff_until_ = 0;
       while (WaitForSingleObject(ev_stop_.get(), 0) != WAIT_OBJECT_0) {
         if (!pipe_) {
           if (!create_pipe()) {
@@ -2205,6 +2211,17 @@ namespace vr::palvr {
         send_bye(PALVR_BYE_SERVER_SHUTDOWN);
         drop("stop");
       }
+      // 用戶端在串流場次結束前就先斷線（遊戲 device removed 後送 bye、或行程被結束）時，drop() 之後已重新
+      // ConnectNamedPipe，停下來的這一刻 listening_ 是 true。以前這裡沒清，下一場 run() 建了新管道卻跳過
+      // start_listen()：遊戲連得上、HELLO 寫得進去，但 server 永遠不讀，用戶端逾時關掉後實例卡在待斷線狀態，
+      // 之後每次連線都是 ERROR_PIPE_BUSY（231），要重啟服務才好。
+      if (listening_ && pipe_) {
+        CancelIoEx(pipe_.get(), &ov_read_);
+        DWORD n = 0;
+        GetOverlappedResult(pipe_.get(), &ov_read_, &n, TRUE);
+        DisconnectNamedPipe(pipe_.get());
+      }
+      listening_ = false;
       {
         std::lock_guard lk(pipe_mu_);
         pipe_.reset();
