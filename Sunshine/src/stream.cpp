@@ -2584,9 +2584,19 @@ namespace stream {
         // §REVIEW-1111：姿勢先發布、再處理虛擬手把。原本手把這段（上鎖、可能排工作）排在前面，
         // 每一筆追蹤樣本進 driver 都被它晚一點。
         vr_publish_tracking(sample, timing);
+        // §PALVR-HANDS P1：只有帕魯直接提交場次（palvr 已武裝）才帶右手方向；其他場次維持 nullptr＝行為不變
+        const ::vr::padmode::hand_view_in_t *hv = nullptr;
+#ifdef _WIN32
+        ::vr::padmode::hand_view_in_t hv_val;
+        if (::vr::palvr::session_armed()) {
+          hv_val = ::vr::palvr_hands::right_hand_view(sample);
+          hv = &hv_val;
+        }
+#endif
         pad->on_sample(sample.input,
                        lp ? lpos : nullptr,
                        rp ? rpos : nullptr,
+                       hv,
                        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
       }
       else {

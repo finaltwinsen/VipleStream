@@ -6,6 +6,8 @@
 
 #include <algorithm>
 #include <chrono>
+#include <format>
+#include <string>
 #include <thread>
 
 #include "src/logging.h"
@@ -72,7 +74,12 @@ namespace vr::padmode {
   }
 
   void controller_t::on_sample(const VIPLE_VR_CONTROLLER_INPUT in[2], const float *l, const float *r, int64_t now_ms) {
+    on_sample(in, l, r, nullptr, now_ms);
+  }
+
+  void controller_t::on_sample(const VIPLE_VR_CONTROLLER_INPUT in[2], const float *l, const float *r, const hand_view_in_t *hv, int64_t now_ms) {
     bool wake = false;
+    std::string sent_line;
     {
       std::lock_guard lk(mtx_);
       bool held = false;
@@ -94,12 +101,34 @@ namespace vr::padmode {
             x.lx = wheel_to_stick(*a, range);  // 算不出角度時（某一手沒在追蹤）維持搖桿
           }
         }
+        bool hand = false;
+        if (hv) {
+          hand = apply_hand_view(x, in, *hv);  // §PALVR-HANDS P1：按住右手握把時用手的方向推右搖桿 X
+        }
         if (!sent_ || !(x == last_)) {
           h_.pad_update(pad_id_, x);
           last_ = x;
           sent_ = true;
         }
+        if (hv) {
+          // 實際送進 ViGEm 的狀態（不是盤點時算的那份）。有變化才印、每秒最多一行；變化發生在 1 秒內時下一筆補印
+          if (!(x == hv_logged_) || hv_log_ms_ < 0) {
+            hv_dirty_ = true;
+          }
+          if (hv_dirty_ && (hv_log_ms_ < 0 || now_ms - hv_log_ms_ >= 1000)) {
+            const std::string aim = hv->aim_ok ? std::format("{:.0f},{:.0f}", hv->yaw_deg, hv->pitch_deg) : std::string("na");
+            sent_line = std::format("[VIPLE-VR-PADMODE] pad sent id={} xbtn=0x{:08x} LT={} RT={} LS={},{} RS={},{} hand_view={} clutch={} aim={}",
+                                    pad_id_, x.buttons, static_cast<int>(x.lt), static_cast<int>(x.rt), static_cast<int>(x.lx), static_cast<int>(x.ly),
+                                    static_cast<int>(x.rx), static_cast<int>(x.ry), hand ? 1 : 0, hand_view_clutch(in[1]) ? 1 : 0, aim);
+            hv_logged_ = x;
+            hv_log_ms_ = now_ms;
+            hv_dirty_ = false;
+          }
+        }
       }
+    }
+    if (!sent_line.empty()) {
+      BOOST_LOG(info) << sent_line;
     }
     if (wake) {
       cv_.notify_all();

@@ -198,6 +198,73 @@ namespace vr::padmode {
   }
 
   /**
+   * @brief §PALVR-HANDS P1：直接提交場次用右手的方向轉視角（右搖桿 X）。設計見 docs/specs/palvr_motion_controllers.md §2.1。
+   *
+   * 預設是最保守的一組（第 6 節待決事項，等使用者戴頭盔確認）：
+   *   - 只有「按住右手握把」時才生效（離合器）。手垂著、放在腿上時 grip 軸會指向下方，yaw 在極點附近亂跳，
+   *     不按住就轉視角會讓畫面自己轉。握把今天沒有 Xbox 對應，按住不會多觸發遊戲動作。
+   *   - 只做 yaw → 右搖桿 X。pitch 不轉（頭部追蹤已經管上下看，再用手推上下容易暈）。
+   *   - 真的搖桿優先：右搖桿已經推到死區外（|rx| 或 |ry| ≥ k_hand_view_stick_idle）時不覆寫。
+   *   - 手對頭的 pitch 超過 k_hand_view_max_pitch_deg（指向太上或太下）時不轉，避免極點附近的 yaw 雜訊。
+   *   - 死區 k_hand_view_deadzone_deg 內為 0，到 k_hand_view_full_deg 線性推到底，之外飽和。
+   * 角度的正負號與 vr_palvr_hands_core.h 的 aim_relative_deg 相同：yaw 正＝手往左 → 搖桿 X 負（往左轉）。
+   */
+  inline constexpr float k_hand_view_deadzone_deg = 12.0f;
+  inline constexpr float k_hand_view_full_deg = 40.0f;
+  inline constexpr float k_hand_view_max_pitch_deg = 55.0f;
+  inline constexpr int16_t k_hand_view_stick_idle = 8000;  ///< 約 25%：真的搖桿推過這個值就以搖桿為準
+  inline constexpr uint16_t k_hand_view_grip_on = 32768;  ///< 握把類比值過半也算按住
+
+  struct hand_view_in_t {
+    bool aim_ok = false;  ///< 頭與右手都在追蹤、四元數有效
+    float yaw_deg = 0.0f;  ///< 右手 grip 相對頭的 yaw（正＝往左）
+    float pitch_deg = 0.0f;  ///< 右手 grip 相對頭的 pitch（正＝往上）
+  };
+
+  /// 右手握把是否按住（離合器）。右手不是 active 時一律放開
+  inline bool hand_view_clutch(const VIPLE_VR_CONTROLLER_INPUT &r) {
+    if (!(r.flags & VIPLE_VR_CTRL_ACTIVE)) {
+      return false;
+    }
+    return (r.buttons & VIPLE_VR_BTN_GRIP) != 0 || r.grip >= k_hand_view_grip_on;
+  }
+
+  /// 相對頭的 yaw（度）→ 右搖桿 X。死區內 0；yaw 正（往左）→ 負值
+  inline int16_t hand_view_stick_x(float yaw_deg) {
+    if (!std::isfinite(yaw_deg)) {
+      return 0;
+    }
+    const float mag = std::fabs(yaw_deg);
+    if (mag <= k_hand_view_deadzone_deg) {
+      return 0;
+    }
+    float v = (mag - k_hand_view_deadzone_deg) / (k_hand_view_full_deg - k_hand_view_deadzone_deg);
+    v = v > 1.0f ? 1.0f : v;
+    const long s = std::lround(v * 32767.0f);
+    return static_cast<int16_t>(yaw_deg > 0.0f ? -s : s);
+  }
+
+  /**
+   * @brief 把手的方向疊進已對應好的 Xbox 狀態。in[1]＝右手。
+   * @return true＝這一筆由手的方向決定了右搖桿 X（含死區內送 0）；false＝沒動 x
+   */
+  inline bool apply_hand_view(xpad_t &x, const VIPLE_VR_CONTROLLER_INPUT in[2], const hand_view_in_t &hv) {
+    if (!hv.aim_ok || !hand_view_clutch(in[1])) {
+      return false;
+    }
+    if (!std::isfinite(hv.yaw_deg) || !std::isfinite(hv.pitch_deg) || std::fabs(hv.pitch_deg) > k_hand_view_max_pitch_deg) {
+      return false;
+    }
+    const int rx = x.rx;
+    const int ry = x.ry;
+    if (rx >= k_hand_view_stick_idle || rx <= -k_hand_view_stick_idle || ry >= k_hand_view_stick_idle || ry <= -k_hand_view_stick_idle) {
+      return false;
+    }
+    x.rx = hand_view_stick_x(hv.yaw_deg);
+    return true;
+  }
+
+  /**
    * @brief 長按偵測：連續按住 hold_ms 觸發一次，放開後才能再觸發。
    */
   struct combo_t {

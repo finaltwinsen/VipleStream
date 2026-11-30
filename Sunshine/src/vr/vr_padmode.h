@@ -70,6 +70,9 @@ namespace vr::padmode {
     void on_sample(const VIPLE_VR_CONTROLLER_INPUT in[2], int64_t now_ms);
     /// 同上，另外帶兩手的位置（§VR-WHEEL 方向盤模式要用）；l／r 為 nullptr＝沒有姿態
     void on_sample(const VIPLE_VR_CONTROLLER_INPUT in[2], const float *l, const float *r, int64_t now_ms);
+    /// 同上，另外帶右手相對頭的方向（§PALVR-HANDS P1：只有帕魯直接提交場次會給；nullptr＝不用手轉視角）。
+    /// 給了 hv 時，實際送給虛擬手把的狀態有變化就記一行 `[VIPLE-VR-PADMODE] pad sent`（每秒最多一行）
+    void on_sample(const VIPLE_VR_CONTROLLER_INPUT in[2], const float *l, const float *r, const hand_view_in_t *hv, int64_t now_ms);
 
     /// 背景執行緒每一輪做的事（測試直接呼叫）
     void poll_once();
@@ -92,6 +95,9 @@ namespace vr::padmode {
     int wheel_range_ = 0;  // (m) 上一個樣本的方向盤設定（0＝關），用來記 log
     xpad_t last_ {};  // (m)
     bool sent_ = false;  // (m)
+    int64_t hv_log_ms_ = -1;  // (m) §PALVR-HANDS P1：上一行 pad sent 的時間
+    xpad_t hv_logged_ {};  // (m) 上一行 pad sent 印出的狀態
+    bool hv_dirty_ = false;  // (m) 有變化但還沒到 1 秒，下一筆補印
 
     // 以下只有背景執行緒（或測試的 poll_once）碰
     uint32_t pid_ = 0;

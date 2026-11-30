@@ -12,7 +12,7 @@
 #include <cstring>
 #include <limits>
 
-#include <src/vr/vr_palvr_hands.h>
+#include <src/vr/vr_palvr_hands_core.h>
 
 using vr::palvr_hands::aim_deg_t;
 using vr::palvr_hands::aim_relative_deg;
@@ -330,4 +330,101 @@ TEST(PalvrHandsEmit, GapWithoutSamplesPrintsOnce) {
   st = d.next;
   d = consider_emit(st, s0, 1500);
   EXPECT_FALSE(d.emit);
+}
+
+// ── §PALVR-HANDS P1：按住右手握把時用手的方向推右搖桿 X ──
+
+namespace {
+  VIPLE_VR_TRACKING hand_view_sample(double hand_yaw, double hand_pitch, bool grip_btn) {
+    VIPLE_VR_TRACKING s = base_sample();
+    float q[4];
+    puppet_quat(hand_yaw, hand_pitch, 0.0, q);
+    std::memcpy(s.pose[VIPLE_VR_POSE_RIGHT].rot, q, sizeof q);
+    if (grip_btn) {
+      s.input[1].buttons |= VIPLE_VR_BTN_GRIP;
+    }
+    return s;
+  }
+}  // namespace
+
+TEST(PalvrHandsView, StickCurveDeadzoneSignAndSaturation) {
+  using vr::padmode::hand_view_stick_x;
+  EXPECT_EQ(hand_view_stick_x(0.0f), 0);
+  EXPECT_EQ(hand_view_stick_x(12.0f), 0);
+  EXPECT_EQ(hand_view_stick_x(-11.9f), 0);
+  // 往左（yaw 正）＝搖桿 X 負；12～40 度線性
+  EXPECT_EQ(hand_view_stick_x(26.0f), -16384);
+  EXPECT_EQ(hand_view_stick_x(-26.0f), 16384);
+  EXPECT_EQ(hand_view_stick_x(40.0f), -32767);
+  EXPECT_EQ(hand_view_stick_x(-90.0f), 32767);
+  EXPECT_EQ(hand_view_stick_x(std::numeric_limits<float>::quiet_NaN()), 0);
+}
+
+TEST(PalvrHandsView, NoClutchKeepsStick) {
+  VIPLE_VR_TRACKING s = hand_view_sample(-30.0, 0.0, false);
+  s.input[1].stickX = 1234;
+  const hands_snapshot_t snap = make_snapshot(s);
+  EXPECT_EQ(snap.xbox.rx, 1234);
+}
+
+TEST(PalvrHandsView, GripHeldTurnsByHandYaw) {
+  // 手往右 30 度（yaw -30）→ 右搖桿 X 正：(30-12)/(40-12)*32767
+  const hands_snapshot_t right = make_snapshot(hand_view_sample(-30.0, 0.0, true));
+  EXPECT_NEAR(right.xbox.rx, 21064, 2);
+  EXPECT_EQ(right.xbox.ry, 0);
+  const hands_snapshot_t left = make_snapshot(hand_view_sample(60.0, 0.0, true));
+  EXPECT_EQ(left.xbox.rx, -32767);
+  // 握把只當離合器，不產生 Xbox 按鍵
+  EXPECT_EQ(right.xbox.buttons, 0u);
+  // 死區內送 0
+  const hands_snapshot_t center = make_snapshot(hand_view_sample(8.0, 0.0, true));
+  EXPECT_EQ(center.xbox.rx, 0);
+}
+
+TEST(PalvrHandsView, AnalogGripCountsAsClutch) {
+  VIPLE_VR_TRACKING s = hand_view_sample(-30.0, 0.0, false);
+  s.input[1].grip = 40000;
+  EXPECT_GT(make_snapshot(s).xbox.rx, 20000);
+  s.input[1].grip = 20000;
+  EXPECT_EQ(make_snapshot(s).xbox.rx, 0);
+}
+
+TEST(PalvrHandsView, RealStickWins) {
+  VIPLE_VR_TRACKING s = hand_view_sample(-30.0, 0.0, true);
+  s.input[1].stickX = -20000;
+  EXPECT_EQ(make_snapshot(s).xbox.rx, -20000);
+  s.input[1].stickX = 0;
+  s.input[1].stickY = 9000;  // 推上下也算在用搖桿
+  const hands_snapshot_t snap = make_snapshot(s);
+  EXPECT_EQ(snap.xbox.rx, 0);
+  EXPECT_EQ(snap.xbox.ry, 9000);
+  s.input[1].stickY = 3000;  // 死區內的搖桿雜訊：由手決定
+  EXPECT_NEAR(make_snapshot(s).xbox.rx, 21064, 2);
+}
+
+TEST(PalvrHandsView, SteepPitchIsIgnored) {
+  // 手指向下方（垂著）時 yaw 不可靠，不轉
+  const hands_snapshot_t down = make_snapshot(hand_view_sample(-30.0, -70.0, true));
+  EXPECT_EQ(down.xbox.rx, 0);
+  const hands_snapshot_t ok = make_snapshot(hand_view_sample(-30.0, 40.0, true));
+  EXPECT_GT(ok.xbox.rx, 20000);
+}
+
+TEST(PalvrHandsView, InactiveOrUntrackedHandDoesNothing) {
+  VIPLE_VR_TRACKING s = hand_view_sample(-30.0, 0.0, true);
+  s.input[1].flags = VIPLE_VR_CTRL_FOCUSED;
+  EXPECT_EQ(make_snapshot(s).xbox.rx, 0);
+  s = hand_view_sample(-30.0, 0.0, true);
+  s.flags = static_cast<uint8_t>(VIPLE_VR_TRK_HMD | VIPLE_VR_TRK_LEFT);
+  EXPECT_FALSE(vr::palvr_hands::right_hand_view(s).aim_ok);
+  EXPECT_EQ(make_snapshot(s).xbox.rx, 0);
+}
+
+TEST(PalvrHandsView, HeadTurnIsRelative) {
+  // 頭往左 30、手也往左 30：相對頭是 0 → 不轉（頭轉已經由 palvr 管）
+  VIPLE_VR_TRACKING s = hand_view_sample(30.0, 0.0, true);
+  float hq[4];
+  puppet_quat(30.0, 0.0, 0.0, hq);
+  std::memcpy(s.pose[VIPLE_VR_POSE_HMD].rot, hq, sizeof hq);
+  EXPECT_EQ(make_snapshot(s).xbox.rx, 0);
 }
