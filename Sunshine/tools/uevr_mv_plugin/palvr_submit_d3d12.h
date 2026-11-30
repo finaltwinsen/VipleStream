@@ -29,10 +29,11 @@ void palvr_submit_shutdown(bool process_terminating);
 // 反作弊偵測到時只舉旗，不在 loader lock 裡 Join。
 void palvr_submit_request_stop();
 // ExecuteCommandLists 掛勾：記住最後一條 DIRECT queue。不印指標、不 AddRef。
-// 預設的複製與兩次 Signal 都排在這條（Present 前最後提交過的 DIRECT queue）。
+// 預設不在這條上複製。它若不是 present queue，由它 Signal、present queue Wait（每條 queue 自己的 fence）。
+// DLL 旁有 palvr_submit_lastq.txt 才退回「複製與兩次 Signal 都在這條」。
 void palvr_submit_note_direct_queue(ID3D12CommandQueue* queue);
-// CreateSwapChain* 成功且 pDevice 是 DIRECT queue 時呼叫。不 AddRef，只留指標做比較。
-// 預設不拿來複製。DLL 旁有 palvr_submit_pq.txt 才改把複製排到這條。
+// CreateSwapChain* 成功且 pDevice 是 DIRECT queue 時呼叫。不 AddRef，只留指標。
+// 預設複製與兩次 Signal 排在這條，並先等 palvr_submit_note_direct_queue 記的那條。
 void palvr_submit_note_swapchain_queue(IDXGISwapChain* swap, ID3D12CommandQueue* queue);
 // 遊戲 Present／Present1 的外層進入點。engine_frame_seq 與動態向量同一套，從 1 起。
 void palvr_submit_on_present(IDXGISwapChain* swap, std::uint64_t engine_frame_seq);

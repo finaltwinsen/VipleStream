@@ -4,8 +4,9 @@
 //
 // 握手、開共享貼圖、斷線重連都在背景執行緒。遊戲的 Present 只在「已就緒」時
 // 錄一筆複製、Signal、寫 seqlock，不等 GPU、也不等管線。
-// 複製與兩次 Signal 預設排在 Present 前最後一條 DIRECT queue。swapchain 的 present
-// queue 只拿來比指標（不 AddRef）。DLL 旁有 palvr_submit_pq.txt 才改排到那條。
+// 複製與兩次 Signal 預設排在 swapchain 的 present queue。若它不是 Present 前最後一條
+// DIRECT queue，先讓 present queue 等那一條（每條 queue 自己的 fence，queue 不 AddRef）。
+// DLL 旁有 palvr_submit_lastq.txt 才退回「只在最後一條 DIRECT queue 上複製」。
 // 姿態另外寫進 Local\PalVR_Pose_v1，給同行程的 palvr.dll 讀。不 include 那份
 // 標頭：它的 PALVR_ABI_VERSION 會和 palvr_abi.h 撞名。
 // ============================================================================
@@ -285,6 +286,8 @@ std::atomic<bool> g_stop_requested{false};
 std::atomic<bool> g_disabled{false};
 std::atomic<bool> g_reset{false};
 std::atomic<uint32_t> g_inflight{0};
+// Present 前最後一次 DIRECT ExecuteCommandLists 的 queue。不 AddRef。
+// 預設不在這條上複製；它若不是 present queue，由它 Signal、present queue Wait。
 std::atomic<ID3D12CommandQueue*> g_queue{nullptr};
 std::atomic<uint32_t> g_queue_changes{0};
 std::atomic<palvr_unhooked_execute_fn> g_execute{nullptr};
@@ -300,8 +303,20 @@ std::mutex g_present_mu;
 PresentQueueNote g_present_notes[kPresentQueueNotes]{};
 uint32_t g_present_note_next = 0;
 std::atomic<bool> g_present_queue_seen{false};
-// DLL 旁有 palvr_submit_pq.txt 才為真。預設關，複製 queue 跟以前一樣。
-std::atomic<bool> g_use_present_queue{false};
+// DLL 旁有 palvr_submit_lastq.txt 才為真。預設關：走 present queue，並在跨 queue 時先 Wait。
+std::atomic<bool> g_use_last_queue{false};
+
+// 每條 producer queue 自己一支 fence，只由那條 queue Signal。present queue 只 Wait。
+// 不跟 session 一起放：Wait 已經排進 present queue 時，own fence 可能還沒 Signal。
+// 裝置換了就 Detach 舊的（GPU 可能還在等），不 Release。行程結束才跟著進程拆。
+constexpr uint32_t kXqSlots = 8u;
+struct XqSlot {
+    ID3D12CommandQueue* queue;
+    ID3D12Device* device;
+    ComPtr<ID3D12Fence> fence;
+    uint64_t next_value;
+};
+XqSlot g_xq[kXqSlots]{};
 
 HANDLE g_stop = nullptr;
 HANDLE g_wake = nullptr;
@@ -328,12 +343,19 @@ int64_t g_next_fail_log_qpc = 0;
 // 只在 g_mu 裡讀寫。這 5 秒實際拿去複製的 queue 有幾次等於這張 swapchain 的 present queue。
 uint32_t g_pq_match = 0;
 uint32_t g_pq_copies = 0;
+// 這 5 秒成功排進 present queue 的跨 queue Wait 次數。同一條 queue 不加。
+uint32_t g_xq_wait = 0;
 bool g_shader_ok = false;
 bool g_shader_logged = false;
 bool g_no_queue_logged = false;
 bool g_msaa_logged = false;
 bool g_pq_unknown_logged = false;
 bool g_pq_missing_logged = false;
+bool g_xq_dev_logged = false;
+bool g_xq_full_logged = false;
+bool g_xq_create_logged = false;
+bool g_xq_op_logged = false;
+bool g_xq_armed_logged = false;
 uint32_t g_logged_fmts[8]{};
 uint32_t g_logged_fmt_n = 0;
 
@@ -695,13 +717,15 @@ void maybe_summary(Session* s, int64_t now, uint32_t sample, int64_t applied, bo
     }
     const uint32_t pq_match = g_pq_match;
     const uint32_t pq_copies = g_pq_copies;
+    const uint32_t xq_wait = g_xq_wait;
     g_pq_match = 0;
     g_pq_copies = 0;
+    g_xq_wait = 0;
     if (pq_copies > 0u && !g_pq_unknown_logged && lookup_present_queue(g_primary) == nullptr) {
         g_pq_unknown_logged = true;
         log_w("present queue unknown; pq_match counts copies as not equal");
     }
-    log_i("frames=%llu noslot=%llu fmt=%u/%s bb=%ux%u queue_changes=%u pq_match=%u/%u pose_age_ms=%lld sample=%u",
+    log_i("frames=%llu noslot=%llu fmt=%u/%s bb=%ux%u queue_changes=%u pq_match=%u/%u xq_wait=%u pose_age_ms=%lld sample=%u",
           static_cast<unsigned long long>(s->frame_seq),
           static_cast<unsigned long long>(s->noslot),
           static_cast<unsigned>(s->last_fmt),
@@ -711,6 +735,7 @@ void maybe_summary(Session* s, int64_t now, uint32_t sample, int64_t applied, bo
           static_cast<unsigned>(g_queue_changes.load(std::memory_order_relaxed)),
           static_cast<unsigned>(pq_match),
           static_cast<unsigned>(pq_copies),
+          static_cast<unsigned>(xq_wait),
           static_cast<long long>(age),
           static_cast<unsigned>(sample));
 }
@@ -1037,6 +1062,8 @@ bool record_frame(
     const D3D12_RESOURCE_STATES dst_use =
         (plan.kind == XferKind::Copy) ? D3D12_RESOURCE_STATE_COPY_DEST : D3D12_RESOURCE_STATE_RENDER_TARGET;
 
+    // StateBefore 假設 backbuffer 已經是 PRESENT。呼叫端若走別條 queue，要先讓這條 queue
+    // Wait 完那條：barrier 不會等另一條 queue，沒等就會讀到清成黑色的內容，fence 卻先到值。
     D3D12_RESOURCE_BARRIER begin[2] = {
         transition(back, D3D12_RESOURCE_STATE_PRESENT, bb_src),
         transition(dst, D3D12_RESOURCE_STATE_COMMON, dst_use),
@@ -1163,6 +1190,110 @@ int pick_slot(Session* s) {
 
 std::atomic<bool> g_next_repeated{false};  // 見 palvr_submit_set_repeated
 
+bool queue_on_device(ID3D12CommandQueue* queue, ID3D12Device* device) {
+    if (queue == nullptr || device == nullptr) {
+        return false;
+    }
+    ComPtr<ID3D12Device> got;
+    if (FAILED(queue->GetDevice(IID_PPV_ARGS(got.GetAddressOf()))) || got.Get() != device) {
+        return false;
+    }
+    return true;
+}
+
+// 滿了不淘汰：被淘汰的 fence 可能還被 present queue 的 Wait 拿著。退回最後一條 queue。
+XqSlot* xq_prepare(ID3D12CommandQueue* queue, ID3D12Device* device) {
+    XqSlot* empty = nullptr;
+    for (uint32_t i = 0; i < kXqSlots; ++i) {
+        if (g_xq[i].queue == queue && g_xq[i].fence) {
+            if (g_xq[i].device == device) {
+                return &g_xq[i];
+            }
+            // 同一個指標換了 device。舊 fence 留給還沒跑完的 Wait，不 Release。
+            g_xq[i].fence.Detach();
+            g_xq[i].queue = nullptr;
+            g_xq[i].device = nullptr;
+            g_xq[i].next_value = 0;
+            empty = &g_xq[i];
+            break;
+        }
+        if (empty == nullptr && g_xq[i].queue == nullptr) {
+            empty = &g_xq[i];
+        }
+    }
+    if (empty == nullptr) {
+        if (!g_xq_full_logged) {
+            g_xq_full_logged = true;
+            log_w("cross-queue fence table full; using last direct queue");
+        }
+        return nullptr;
+    }
+    const HRESULT hr = device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(empty->fence.GetAddressOf()));
+    if (FAILED(hr) || !empty->fence) {
+        empty->fence.Reset();
+        empty->queue = nullptr;
+        empty->device = nullptr;
+        empty->next_value = 0;
+        if (!g_xq_create_logged) {
+            g_xq_create_logged = true;
+            log_w("cross-queue fence create failed hr=0x%08lX; using last direct queue",
+                  static_cast<unsigned long>(hr));
+        }
+        return nullptr;
+    }
+    empty->queue = queue;
+    empty->device = device;
+    empty->next_value = 1;
+    return empty;
+}
+
+// producer Signal、present queue Wait。兩邊都只是排隊，CPU 不等。
+// Signal 排在 producer 進 Present 之前就提交的工作後面。那些工作不會等我們現在才排的 Wait，
+// 也不會等這次 Present 才 Signal 的值：幀延遲等的是更早的 Present，那份工作已經在 present queue 上、
+// 排在這個 Wait 前面。所以不會跟 present queue 形成環。同一條 queue 不用插，提交順序就夠了。
+// 只等呼叫當下的最後一條，不追進 Present 之後才提交的 queue（那份工作可能在等這次 Present）。
+bool join_producer(Session* s, ID3D12CommandQueue* producer, ID3D12CommandQueue* present_q) {
+    if (s == nullptr || !s->dev || producer == nullptr || present_q == nullptr || producer == present_q) {
+        return false;
+    }
+    if (!queue_on_device(producer, s->dev.Get()) || !queue_on_device(present_q, s->dev.Get())) {
+        if (!g_xq_dev_logged) {
+            g_xq_dev_logged = true;
+            log_w("cross-queue wait skipped; queue device mismatch; using last direct queue");
+        }
+        return false;
+    }
+    XqSlot* slot = xq_prepare(producer, s->dev.Get());
+    if (slot == nullptr || !slot->fence) {
+        return false;
+    }
+    // 只往上加。Signal 失敗也不退回：退回會讓下一次 Wait 等到一個已經完成的舊值。
+    const uint64_t value = slot->next_value++;
+    const HRESULT signal_hr = producer->Signal(slot->fence.Get(), value);
+    if (FAILED(signal_hr)) {
+        if (!g_xq_op_logged) {
+            g_xq_op_logged = true;
+            log_w("cross-queue signal failed hr=0x%08lX; using last direct queue",
+                  static_cast<unsigned long>(signal_hr));
+        }
+        return false;
+    }
+    const HRESULT wait_hr = present_q->Wait(slot->fence.Get(), value);
+    if (FAILED(wait_hr)) {
+        if (!g_xq_op_logged) {
+            g_xq_op_logged = true;
+            log_w("cross-queue wait failed hr=0x%08lX; using last direct queue",
+                  static_cast<unsigned long>(wait_hr));
+        }
+        return false;
+    }
+    if (!g_xq_armed_logged) {
+        g_xq_armed_logged = true;
+        log_i("cross-queue wait active");
+    }
+    return true;
+}
+
 void present_locked(Session* s, IDXGISwapChain* swap, uint64_t engine_frame_seq) {
     const int64_t now = qpc_now();
     // 描述符帶的是上一筆 Present 寫進 palvr 的姿態。這一筆要等引擎下一幀才讀得到。
@@ -1246,17 +1377,19 @@ void present_locked(Session* s, IDXGISwapChain* swap, uint64_t engine_frame_seq)
     }
     s->last_path = (plan.kind == XferKind::Copy) ? "copy" : "ps";
 
-    // 預設維持「Present 前最後提交過的 DIRECT queue」。present queue 只在
-    // palvr_submit_pq.txt 存在時才拿來複製，而且 Signal 仍跟複製同一條。
+    // 預設在 present queue 上複製。它若不是最後一條 DIRECT queue，先等那一條再錄 command list。
+    // 沒等的那一版（palvr_submit_pq.txt）會在 PRESENT 狀態還沒交接到這條 queue 時做 barrier，畫面全黑，
+    // shared fence 卻立刻到值。lastq 檔退回舊行為：只在最後一條上複製，不插入 Wait。
     ID3D12CommandQueue* const present_q = lookup_present_queue(swap);
-    ID3D12CommandQueue* queue = g_queue.load(std::memory_order_acquire);
-    if (g_use_present_queue.load(std::memory_order_acquire)) {
-        if (present_q != nullptr) {
-            queue = present_q;
-        } else if (queue != nullptr && !g_pq_missing_logged) {
-            g_pq_missing_logged = true;
-            log_w("present queue copy enabled but swapchain queue is unknown; using last direct queue");
-        }
+    ID3D12CommandQueue* last_q = g_queue.load(std::memory_order_acquire);
+    const bool last_only = g_use_last_queue.load(std::memory_order_acquire);
+    // 還沒有任何 DIRECT 提交就不要猜 present queue。跟以前一樣這幀不送。
+    ID3D12CommandQueue* queue = last_q;
+    if (!last_only && last_q != nullptr && present_q != nullptr) {
+        queue = present_q;
+    } else if (!last_only && present_q == nullptr && last_q != nullptr && !g_pq_missing_logged) {
+        g_pq_missing_logged = true;
+        log_w("present queue unknown; using last direct queue");
     }
     if (queue == nullptr) {
         if (!g_no_queue_logged) {
@@ -1266,16 +1399,6 @@ void present_locked(Session* s, IDXGISwapChain* swap, uint64_t engine_frame_seq)
         heartbeat(s, now);
         maybe_summary(s, now, desc_sample, desc_applied, pose_none);
         return;
-    }
-
-    // 審查第 1 項：已知 swapchain 的 present queue、而這次要用的 queue 不是它時，複製可能讀到別條 queue 還沒畫完的
-    // backbuffer。11-30 頭盔實測：在世界裡這種 Present 很多（每 5 秒約 600 次），全部跳過會讓送出幀率掉一半、遊戲向量
-    // 配對也掉；改用 present queue 複製的第一版又是全黑。所以這裡先只記數（每 600 次印一行），照舊複製，留待之後查清。
-    if (present_q != nullptr && queue != present_q) {
-        static uint64_t s_pq_mismatch = 0;
-        if ((s_pq_mismatch++ % 600u) == 0u) {
-            log_w("copy queue is not the present queue (count=%llu); copying anyway", static_cast<unsigned long long>(s_pq_mismatch));
-        }
     }
 
     const int slot = pick_slot(s);
@@ -1290,6 +1413,39 @@ void present_locked(Session* s, IDXGISwapChain* swap, uint64_t engine_frame_seq)
         heartbeat(s, now);
         maybe_summary(s, now, desc_sample, desc_applied, pose_none);
         return;
+    }
+
+    // 空貼圖的幀不插 Wait。這裡才重讀最後一條 queue，而且只等這一筆。
+    if (!last_only && present_q != nullptr) {
+        last_q = g_queue.load(std::memory_order_acquire);
+        if (last_q == nullptr) {
+            queue = nullptr;
+        } else if (last_q != present_q) {
+            if (join_producer(s, last_q, present_q)) {
+                queue = present_q;
+                g_xq_wait += 1u;
+            } else {
+                queue = last_q;
+            }
+        } else {
+            queue = present_q;
+        }
+    }
+    if (queue == nullptr) {
+        if (!g_no_queue_logged) {
+            g_no_queue_logged = true;
+            log_w("no DIRECT queue yet; frame not submitted");
+        }
+        heartbeat(s, now);
+        maybe_summary(s, now, desc_sample, desc_applied, pose_none);
+        return;
+    }
+    if (present_q != nullptr && queue != present_q) {
+        static uint64_t s_pq_mismatch = 0;
+        if ((s_pq_mismatch++ % 600u) == 0u) {
+            log_w("copy queue is not the present queue (count=%llu); copying anyway",
+                  static_cast<unsigned long long>(s_pq_mismatch));
+        }
     }
 
     const uint64_t next_seq = s->frame_seq + 1ull;
@@ -1312,6 +1468,7 @@ void present_locked(Session* s, IDXGISwapChain* swap, uint64_t engine_frame_seq)
     // gpu_done_ticks 必須非 0，否則 server 把這一幀當無效、也不 Signal consumed。
     // 這裡填的是發布當下的 QPC，不是自己等到 fence 完成的時間。server 會等
     // shared fence（複製之後、同一條 queue 上 Signal）才讀像素。
+    // 跨 queue 時，present queue 已經先 Wait 過最後一條 queue，這份複製才開始。
     desc.present_ticks = now;
     desc.gpu_done_ticks = now;
     desc.engine_frame_seq = engine_frame_seq;
@@ -1720,6 +1877,7 @@ void retire_published() {
     g_summary_qpc = 0;
     g_pq_match = 0;
     g_pq_copies = 0;
+    g_xq_wait = 0;
 }
 
 bool open_shared(Session* s, const palvr_textures_t& tx) {
@@ -2175,30 +2333,43 @@ void load_companion_palvr() {
     }
 }
 
-void note_present_queue_opt_in() {
+bool dll_sibling_exists(const wchar_t* file_name) {
+    if (file_name == nullptr || file_name[0] == L'\0') {
+        return false;
+    }
     HMODULE self = nullptr;
     if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-                            reinterpret_cast<LPCWSTR>(&note_present_queue_opt_in), &self) ||
+                            reinterpret_cast<LPCWSTR>(&dll_sibling_exists), &self) ||
         self == nullptr) {
-        return;
+        return false;
     }
     wchar_t path[MAX_PATH * 2]{};
     const DWORD n = GetModuleFileNameW(self, path, static_cast<DWORD>(std::size(path)));
     if (n == 0 || n >= std::size(path)) {
-        return;
+        return false;
     }
     std::wstring p(path, n);
     const size_t slash = p.find_last_of(L"\\/");
     if (slash == std::wstring::npos) {
-        return;
+        return false;
     }
     p.resize(slash + 1);
-    p += L"palvr_submit_pq.txt";
-    if (GetFileAttributesW(p.c_str()) == INVALID_FILE_ATTRIBUTES) {
+    p += file_name;
+    return GetFileAttributesW(p.c_str()) != INVALID_FILE_ATTRIBUTES;
+}
+
+void note_copy_mode() {
+    // 掛勾之前看一次。Present 開始複製時旗標已經定下來。
+    // palvr_submit_pq.txt 是上一版「沒等就排到 present queue」的開關，會全黑，不再讀它的意思。
+    if (dll_sibling_exists(L"palvr_submit_pq.txt")) {
+        log_w("palvr_submit_pq.txt ignored; that switch copied on the present queue without waiting");
+    }
+    if (dll_sibling_exists(L"palvr_submit_lastq.txt")) {
+        g_use_last_queue.store(true, std::memory_order_release);
+        log_i("last-queue copy enabled via palvr_submit_lastq.txt");
         return;
     }
-    g_use_present_queue.store(true, std::memory_order_release);
-    log_i("present queue copy enabled via palvr_submit_pq.txt");
+    log_i("cross-queue present copy enabled");
 }
 
 DWORD WINAPI thread_proc(LPVOID) {
@@ -2207,8 +2378,7 @@ DWORD WINAPI thread_proc(LPVOID) {
         return 0;
     }
     try {
-        // 掛勾之前就看檔。Present 開始複製時旗標已經定下來。檔案不在就維持最後一條 DIRECT queue。
-        note_present_queue_opt_in();
+        note_copy_mode();
         TryInstallGraphicsHooksOnce();
         compile_shaders();
         map_pose();
@@ -2349,8 +2519,8 @@ void palvr_submit_note_swapchain_queue(IDXGISwapChain* swap, ID3D12CommandQueue*
 }
 
 void palvr_submit_note_direct_queue(ID3D12CommandQueue* queue) {
-    // 不 AddRef。queue 的壽命假設跟遊戲那條 swapchain queue 一樣，由遊戲持有。
-    // 預設複製就用這一條，不改去 present queue。
+    // 不 AddRef。queue 的壽命由遊戲持有。
+    // 預設不在這條上複製。它不是 present queue 時，present queue 會先 Wait 它再複製。
     if (queue == nullptr || !g_running.load(std::memory_order_acquire)) {
         return;
     }

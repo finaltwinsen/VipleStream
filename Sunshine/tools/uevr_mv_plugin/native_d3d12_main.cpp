@@ -9,7 +9,8 @@
 // 與 UEVR 外掛的差異（取得方式）：
 //   - D3D12 device：Evaluate 的 command list->GetDevice（外掛本來就這樣，不靠 UEVR）。
 //   - command queue：MinHook 探針佇列的 ExecuteCommandLists 函式本體，記住提交過這張 command list 的 DIRECT queue。
-//     複製預設仍用這一條。另外掛 CreateSwapChain*，只記下 present queue 的指標做比對，不 AddRef、不掛 Release。
+//     複製預設改在 swapchain 的 present queue 上，並先等這一條（每條 queue 自己的 fence）。
+//     palvr_submit_lastq.txt 才退回只在最後一條上複製。CreateSwapChain* 只記下 present queue 指標，不 AddRef、不掛 Release。
 //   - game_present_qpc：MinHook IDXGISwapChain::Present / Present1，在進入原本 Present 時記 raw QPC，並在同一條 queue 上 Signal。
 //   - gpu_done_qpc：自己的 fence，publish 執行緒等到完成（上限 50 ms）。
 //   - 投影／world_to_meters：不讀 UEVR。depth_ref 固定 1e-5（UE5 z_near=0.001 / world_to_meters=100）。
@@ -4846,7 +4847,8 @@ static void NoteD3D12PresentQueue(IUnknown* device, IDXGISwapChain* swap) {
     if (queue->GetDesc().Type != D3D12_COMMAND_LIST_TYPE_DIRECT) {
         return;
     }
-    // 不 AddRef。只把指標交出去比對。壽命跟遊戲自己持有的 queue 一樣。
+    // 不 AddRef、不掛 Release。這就是這張 swapchain 的 present queue，複製排在它上面。
+    // 壽命跟遊戲自己持有的 queue 一樣。
     palvr_submit_note_swapchain_queue(swap, queue.Get());
 }
 
