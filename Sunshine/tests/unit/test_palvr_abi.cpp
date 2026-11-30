@@ -275,6 +275,25 @@ TEST(PalvrBarcode, BarcodeQuatToleranceOneStep) {
   EXPECT_FALSE(palvr::barcode::quat_quant_close(a, b));
 }
 
+// §PALVR-EYE-AUTO／§PALVR-VIEW-TOGGLE：reserved_u32 的編法（palvr.dll 端照同一套解碼）
+TEST(PalvrAbi, PackReservedLayout) {
+  const uint32_t v = palvr_pack_reserved(1440, 1440, 3);
+  EXPECT_EQ(v >> 31, 1u);
+  EXPECT_EQ((v >> 24) & 0xFu, 3u);
+  EXPECT_EQ(((v >> 12) & 0xFFFu) * 2u, 1440u);
+  EXPECT_EQ((v & 0xFFFu) * 2u, 1440u);
+  // 計數只取 4 位元，繞回不影響尺寸
+  const uint32_t w = palvr_pack_reserved(2304, 2160, 17);
+  EXPECT_EQ((w >> 24) & 0xFu, 1u);
+  EXPECT_EQ(((w >> 12) & 0xFFFu) * 2u, 2304u);
+  EXPECT_EQ((w & 0xFFFu) * 2u, 2160u);
+  // 沒有尺寸（或超出 12 位元）時尺寸欄位為 0，計數與標記仍在
+  const uint32_t z = palvr_pack_reserved(0, 0, 5);
+  EXPECT_EQ(z & 0xFFFFFFu, 0u);
+  EXPECT_EQ((z >> 24) & 0xFu, 5u);
+  EXPECT_EQ(palvr_pack_reserved(9000, 1000, 0) & 0xFFFFFFu, 0u);
+}
+
 #else
 
 TEST(PalvrAbi, SkippedOnNonX64) {

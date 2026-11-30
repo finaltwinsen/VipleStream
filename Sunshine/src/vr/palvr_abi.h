@@ -231,9 +231,21 @@ typedef struct palvr_pose_slot_t { /* 192 B，per-slot seqlock。寫入方：ser
   uint32_t flags; /* 136：PALVR_POSE_F_* */
   uint32_t space_epoch; /* 140 */
   uint32_t layout_epoch; /* 144 */
-  uint32_t reserved_u32; /* 148 */
+  uint32_t reserved_u32; /* 148：§PALVR-EYE-AUTO／§PALVR-VIEW-TOGGLE，編法見 palvr_pack_reserved；0＝沒有 */
   uint64_t reserved1[5]; /* 152 */
 } palvr_pose_slot_t;
+
+/* palvr_pose_slot_t.reserved_u32（version.dll 原樣轉進 PalVRPoseV1.reserved）：
+ *   bit31＝1（這個編法）；bit24..27＝視角切換計數（兩手握把長按一次加一，取 4 位元）；
+ *   bit12..23＝client 要求的每眼算圖寬／2；bit0..11＝高／2（0＝沒有）。舊的讀取方忽略它。 */
+static inline uint32_t palvr_pack_reserved(uint32_t eye_w, uint32_t eye_h, uint32_t view_toggle) {
+  uint32_t w2 = eye_w / 2u, h2 = eye_h / 2u;
+  if (w2 > 0xFFFu || h2 > 0xFFFu) {
+    w2 = 0;
+    h2 = 0;
+  }
+  return 0x80000000u | ((view_toggle & 0xFu) << 24) | (w2 << 12) | h2;
+}
 
 typedef struct palvr_frame_desc_t { /* 192 B，per-slot seqlock。寫入方：palvr，單一執行緒 */
   uint64_t seq; /* 0 */

@@ -676,7 +676,8 @@ void write_pvr_pose(const palvr_pose_slot_t& slot, uint32_t sample_id) {
     dst->fov_deg = 0.0;
     dst->world_to_meters = 0.0;
     dst->frame_hint = sample_id;
-    dst->reserved = 0;
+    // §PALVR-EYE-AUTO／§PALVR-VIEW-TOGGLE：server 的 reserved_u32（編法見 palvr_abi.h 的 palvr_pack_reserved）原樣轉給 palvr（舊 palvr 不讀）
+    dst->reserved = slot.reserved_u32;
     dst->flags = flags;
     palvr_store_release_u64(&dst->seq, odd + 1ull);
 }

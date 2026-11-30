@@ -34,6 +34,9 @@ namespace vr::palvr {
     float ipd_m = 0.0f;
     float eye_to_head_x[2] = {};
     bool fov_valid = false;
+    /// §PALVR-EYE-AUTO：client 要求的每眼串流尺寸（palvr 用來挑遊戲的桌面模式）。0＝不提供
+    uint16_t render_eye_w = 0;
+    uint16_t render_eye_h = 0;
   };
 
   struct adapter_luid_t {
@@ -84,6 +87,8 @@ namespace vr::palvr {
   void arm_session();
   void clear_session();
   bool session_armed();
+  /// §PALVR-VIEW-TOGGLE：兩手握把長按 → 計數加一，下一筆姿態起帶給 palvr（切換第三／第一人稱）。回傳新的計數
+  uint32_t bump_view_toggle();
 
   /// 目前握手成功的 palvr 行程。0＝還沒連上或已經拆線。這個 PID 已經過 bridge 的身分檢查。
   /// 直接提交場次的動態向量與手把用它，不用 SteamVR 的 scene_pid。

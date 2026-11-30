@@ -500,6 +500,9 @@ namespace vr::palvr {
       std::atomic<bool> capture_consumer_ {false};
       std::atomic<bool> verify_busy_ {false};
       std::atomic<uint32_t> bye_request_ {0};
+    public:
+      std::atomic<uint32_t> view_toggle_ {0}; /* §PALVR-VIEW-TOGGLE：兩手握把長按的次數，經姿態槽 reserved_u32 交給 palvr */
+    private:
 
       std::mutex pose_mu_;
       layout_t layout_ {};
@@ -760,6 +763,9 @@ namespace vr::palvr {
           slot.flags |= PALVR_POSE_F_FOV_VALID;
         }
         slot.layout_epoch = layout_epoch_;
+        slot.reserved_u32 = palvr_pack_reserved(layout_.render_eye_w, layout_.render_eye_h, view_toggle_.load(std::memory_order_relaxed));
+      } else {
+        slot.reserved_u32 = palvr_pack_reserved(0, 0, view_toggle_.load(std::memory_order_relaxed));
       }
       const uint32_t index = static_cast<uint32_t>(pose_write_index_ % PALVR_POSE_SLOTS);
       write_pose(g->shm, g->evt_pose.get(), slot, true, index);
@@ -2392,6 +2398,9 @@ namespace vr::palvr {
   }
   bool session_armed() {
     return instance().session_armed();
+  }
+  uint32_t bump_view_toggle() {
+    return instance().view_toggle_.fetch_add(1, std::memory_order_relaxed) + 1;
   }
   uint32_t client_pid() {
     return instance().client_pid();

@@ -2590,7 +2590,10 @@ namespace stream {
         ::vr::padmode::hand_view_in_t hv_val;
         if (::vr::palvr::session_armed()) {
           hv_val = ::vr::palvr_hands::right_hand_view(sample);
-          hv = &hv_val;
+          // §PALVR-VIEW-TOGGLE：兩手握把一起按住是「切換視角」手勢，這段時間右手不轉視角
+          if (!(::vr::padmode::hand_view_clutch(sample.input[0]) && ::vr::padmode::hand_view_clutch(sample.input[1]))) {
+            hv = &hv_val;
+          }
         }
 #endif
         pad->on_sample(sample.input,
@@ -2607,6 +2610,21 @@ namespace stream {
       // §PALVR-HANDS P0：直接提交才盤點。session_armed() 為假時只多這一次分支，不改發布與手把。
       if (::vr::palvr::session_armed()) {
         ::vr::palvr_hands::log_tracking(sample);
+        // §PALVR-VIEW-TOGGLE：兩手握把一起按住 1 秒 → 計數加一（palvr 收到後在第三人稱／第一人稱之間切換）。
+        // 握把沒有 Xbox 對應，不會觸發遊戲動作。樣本可能來自 ENet 與 picoquic 兩條執行緒，用鎖保護長按狀態。
+        static std::mutex toggle_mu;
+        static ::vr::padmode::combo_t toggle_combo;
+        const bool both = ::vr::padmode::hand_view_clutch(sample.input[0]) && ::vr::padmode::hand_view_clutch(sample.input[1]);
+        const int64_t now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+        bool fire = false;
+        {
+          std::lock_guard<std::mutex> lk(toggle_mu);
+          fire = toggle_combo.step(both, now_ms, 1000);
+        }
+        if (fire) {
+          const uint32_t n = ::vr::palvr::bump_view_toggle();
+          BOOST_LOG(info) << "[VIPLE-PALVR] view toggle n="sv << n << " (both grips held 1 s)"sv;
+        }
       }
 #endif
     }

@@ -1385,6 +1385,16 @@ namespace rtsp_stream {
             lay.eye_to_head_x[0] = static_cast<float>(p.eye_to_head[0]) / 100000.0f;
             lay.eye_to_head_x[1] = static_cast<float>(p.eye_to_head[7]) / 100000.0f;
             lay.fov_valid = fov_ok;
+            {
+              // §PALVR-EYE-AUTO：把 client 要求的每眼串流尺寸交給 palvr（palvr_cfg.txt 的 desktop_eye_server=1 才拿來挑
+              // 遊戲桌面模式＝每眼渲染解析度）。不套 SteamVR 路徑的 render_scale_pct：帕魯的每眼渲染受限於桌面模式，
+              // 由 palvr 自己決定要不要超取樣
+              if (p.eye_width > 0 && p.eye_width <= 8190 && p.eye_height > 0 && p.eye_height <= 8190) {
+                lay.render_eye_w = static_cast<uint16_t>(p.eye_width);
+                lay.render_eye_h = static_cast<uint16_t>(p.eye_height);
+              }
+              BOOST_LOG(info) << "[VIPLE-PALVR] client eye request "sv << p.eye_width << "x"sv << p.eye_height;
+            }
             ::vr::palvr::set_layout(lay);
             ::vr::palvr::arm_session();
             BOOST_LOG(info) << "[VIPLE-PALVR] direct submit app="sv << palvr_app << " captureSource=2"sv;
