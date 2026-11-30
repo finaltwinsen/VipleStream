@@ -14,6 +14,7 @@
  */
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #if defined(_MSC_VER)
   #include <intrin.h>
@@ -45,7 +46,262 @@
 #include "src/vr/palvr_abi.h"
 #include "src/vr/vr_game_mv_job.h"
 #include "src/vr/vr_mv_codec.h"
+#include "src/vr/vr_mv_late.h"
 #include "src/vr/vr_mv_pair.h"
+
+namespace vr::mv_late {
+  namespace {
+
+    constexpr std::size_t k_queue_cap = 8;
+
+    struct ticket_t {
+      uint32_t frame = 0;
+      uint64_t seq = 0;
+      uint16_t gain_q10 = 1024;
+      std::chrono::steady_clock::time_point deadline {};
+      std::shared_ptr<void> keep;
+      send_fn send = nullptr;
+      std::vector<uint8_t> compressed;
+    };
+
+    struct late_state_t {
+      std::mutex mtx;
+      std::condition_variable cv;
+      std::deque<ticket_t> q;
+      bool stop = false;
+      bool started = false;
+      std::thread worker;
+      std::atomic<uint64_t> sent {0};
+      std::atomic<uint64_t> dropped {0};
+
+      late_state_t() = default;
+      late_state_t(const late_state_t &) = delete;
+      late_state_t &operator=(const late_state_t &) = delete;
+
+      ~late_state_t() {
+        {
+          std::lock_guard<std::mutex> lk(mtx);
+          stop = true;
+        }
+        cv.notify_all();
+        if (worker.joinable()) {
+          worker.join();
+        }
+      }
+    };
+
+    late_state_t &state() {
+      static late_state_t s;
+      return s;
+    }
+
+    bool try_send(ticket_t &t) {
+      const std::shared_ptr<void> alive = t.keep;
+      if (!alive || t.send == nullptr || t.compressed.empty()) {
+        return false;
+      }
+      const int n = t.send(alive.get(), t.frame, 1, t.gain_q10, t.compressed.data(), t.compressed.size());
+      return n > 0;
+    }
+
+    // 回傳 true＝還有沒配上、要等一下再拍的單。
+    bool service(late_state_t &st, std::deque<ticket_t> &batch, std::vector<uint8_t> &payload, std::vector<uint8_t> &scratch, std::vector<uint8_t> &compressed) {
+      const auto now = std::chrono::steady_clock::now();
+      bool need_snap = false;
+      for (const ticket_t &t : batch) {
+        if (now < t.deadline && t.compressed.empty()) {
+          need_snap = true;
+          break;
+        }
+      }
+
+      std::array<vrmv_desc_t, VRMV_SLOTS> descs {};
+      std::size_t count = 0;
+      vrmv_writer_block_t wb {};
+      const bool snapped = need_snap && vr::mv_bridge::snapshot_latest(descs, count, nullptr, nullptr, &wb);
+
+      std::deque<ticket_t> keep;
+      for (ticket_t &t : batch) {
+        if (now >= t.deadline) {
+          st.dropped.fetch_add(1, std::memory_order_relaxed);
+          continue;
+        }
+        if (!t.send || !t.keep) {
+          st.dropped.fetch_add(1, std::memory_order_relaxed);
+          continue;
+        }
+        if (!t.compressed.empty()) {
+          if (try_send(t)) {
+            st.sent.fetch_add(1, std::memory_order_relaxed);
+          } else {
+            keep.push_back(std::move(t));
+          }
+          continue;
+        }
+        if (!snapped) {
+          keep.push_back(std::move(t));
+          continue;
+        }
+        try {
+          // last_matched 傳 0：這一張色幀自己的 MV，不能被較晚的串流幀已經配過的較新 id 擋成 already_used。
+          // 這裡不更新擷取端的 last_matched，避免把游標往回撥。
+          const vr::mv_pair::direct_match_t matched = vr::mv_pair::match_mv_direct(
+            descs.data(),
+            count,
+            t.seq,
+            0,
+            0,
+            0,
+            0,
+            wb.pending_mv_frame_id,
+            wb.pending_gpu_done_qpc
+          );
+          if (matched.route == vr::mv_pair::pair_route_e::seq_hit && matched.result.hit) {
+            if (!vr::mv_bridge::copy_payload(matched.result.matched, payload.data(), payload.size())) {
+              keep.push_back(std::move(t));
+              continue;
+            }
+            const float gain = static_cast<float>(t.gain_q10) / 1024.0f;
+            compressed.clear();
+            if (!vr::mv_codec::encode_rgba16f(matched.result.matched, payload.data(), matched.result.matched.payload_bytes, compressed, &scratch, gain) || compressed.empty()) {
+              keep.push_back(std::move(t));
+              continue;
+            }
+            t.compressed = std::move(compressed);
+            if (try_send(t)) {
+              st.sent.fetch_add(1, std::memory_order_relaxed);
+            } else {
+              keep.push_back(std::move(t));
+            }
+          } else if (matched.route == vr::mv_pair::pair_route_e::seq_miss || matched.route == vr::mv_pair::pair_route_e::seq_other) {
+            // 要的那筆已被覆寫，或少一眼：再等也不會回來。
+            st.dropped.fetch_add(1, std::memory_order_relaxed);
+          } else {
+            // seq_pending，或還沒有序號描述符（time_fallback）。不拿別幀的 MV 頂上。
+            keep.push_back(std::move(t));
+          }
+        } catch (const std::exception &ex) {
+          BOOST_LOG(warning) << "[VIPLE-VR-MV] late resend failed: " << ex.what();
+          keep.push_back(std::move(t));
+        }
+      }
+
+      if (keep.empty()) {
+        return false;
+      }
+      {
+        std::lock_guard<std::mutex> lk(st.mtx);
+        if (st.stop) {
+          return false;
+        }
+        for (auto it = keep.rbegin(); it != keep.rend(); ++it) {
+          st.q.push_front(std::move(*it));
+        }
+        while (st.q.size() > k_queue_cap) {
+          st.q.pop_front();
+          st.dropped.fetch_add(1, std::memory_order_relaxed);
+        }
+      }
+      return true;
+    }
+
+    void thread_main(late_state_t *st) {
+      platf::set_thread_name("palvr_mvlate");
+      platf::adjust_thread_priority(platf::thread_priority_e::high);
+      BOOST_LOG(info) << "[VIPLE-VR-MV] late resend armed";
+      // MinGW 的 sleep_for(1ms) 實測會睡到 15 ms，補送會錯過頭盔的合成查詢。用高解析度 timer。
+      const auto timer = platf::create_high_precision_timer();
+      std::vector<uint8_t> payload(VRMV_SLOT_PAYLOAD_BYTES);
+      std::vector<uint8_t> scratch;
+      std::vector<uint8_t> compressed;
+      for (;;) {
+        std::deque<ticket_t> batch;
+        {
+          std::unique_lock<std::mutex> lk(st->mtx);
+          st->cv.wait(lk, [&]() {
+            return st->stop || !st->q.empty();
+          });
+          if (st->stop) {
+            st->q.clear();
+            return;
+          }
+          batch.swap(st->q);
+        }
+        bool waiting = false;
+        try {
+          waiting = service(*st, batch, payload, scratch, compressed);
+        } catch (const std::exception &ex) {
+          BOOST_LOG(warning) << "[VIPLE-VR-MV] late resend failed: " << ex.what();
+          st->dropped.fetch_add(batch.size(), std::memory_order_relaxed);
+        }
+        if (!waiting) {
+          continue;
+        }
+        if (timer && *timer) {
+          timer->sleep_for(std::chrono::milliseconds(1));
+        } else {
+          platf::short_sleep(std::chrono::milliseconds(1));
+        }
+      }
+    }
+
+  }  // namespace
+
+  void take_window(uint64_t &sent, uint64_t &drop) noexcept {
+    late_state_t &st = state();
+    sent = st.sent.exchange(0, std::memory_order_relaxed);
+    drop = st.dropped.exchange(0, std::memory_order_relaxed);
+  }
+
+  void enqueue(uint32_t video_frame_index, uint64_t engine_frame_seq, uint16_t gain_q10, int64_t budget_us, const std::shared_ptr<void> &keep, send_fn send) {
+    if (engine_frame_seq == 0 || !keep || send == nullptr) {
+      return;
+    }
+    if (budget_us < 2000) {
+      budget_us = 2000;
+    } else if (budget_us > 200000) {
+      budget_us = 200000;
+    }
+    if (gain_q10 == 0) {
+      gain_q10 = 1024;
+    }
+    try {
+      late_state_t &st = state();
+      {
+        std::lock_guard<std::mutex> lk(st.mtx);
+        if (st.stop) {
+          return;
+        }
+        for (const ticket_t &e : st.q) {
+          if (e.frame == video_frame_index && e.seq == engine_frame_seq) {
+            return;
+          }
+        }
+        if (!st.started) {
+          st.worker = std::thread(thread_main, &st);
+          st.started = true;
+        }
+        while (st.q.size() >= k_queue_cap) {
+          st.q.pop_front();
+          st.dropped.fetch_add(1, std::memory_order_relaxed);
+        }
+        ticket_t t;
+        t.frame = video_frame_index;
+        t.seq = engine_frame_seq;
+        t.gain_q10 = gain_q10;
+        t.deadline = std::chrono::steady_clock::now() + std::chrono::microseconds(budget_us);
+        t.keep = keep;
+        t.send = send;
+        st.q.push_back(std::move(t));
+      }
+      st.cv.notify_one();
+    } catch (const std::exception &ex) {
+      BOOST_LOG(warning) << "[VIPLE-VR-MV] late resend enqueue failed: " << ex.what();
+      state().dropped.fetch_add(1, std::memory_order_relaxed);
+    }
+  }
+
+}  // namespace vr::mv_late
 
 namespace platf::dxgi {
   using namespace std::literals;
@@ -760,7 +1016,8 @@ float4 main_ps(VSOut i) : SV_Target {
       };
       vr::mv_pair::direct_match_t matched {};
       if (take_match(matched)) {
-        // 序號對上、MV 還沒進環：送出色幀前最多再等 2 ms，每 0.25 ms 重拍一次。等不到就照原樣不帶 MV。
+        // 序號對上、MV 還沒進環：送出色幀前最多再等 2 ms，每 0.25 ms 重拍一次。
+        // 等不到不擋色幀：標記 mv_seq_pending，影像送出後由晚到補送再配一次。
         bool seq_late = false;
         if (matched.route == vr::mv_pair::pair_route_e::seq_pending && freq > 0) {
           const int64_t t0 = platf::qpc_counter();
@@ -802,6 +1059,15 @@ float4 main_ps(VSOut i) : SV_Target {
             break;
           case vr::mv_pair::pair_route_e::seq_pending:
             ++st.seq_pending;
+            // 色幀不等這一筆。倍數用目前的平滑值，跟命中時同一套；廣播端用幀號登記晚到補送。
+            if (engine_frame_seq != 0) {
+              float pending_gain = 1.0f;
+              if (mv_stream_period_ > 0.0 && mv_game_period_ > 0.0) {
+                pending_gain = static_cast<float>(std::clamp(mv_stream_period_ / mv_game_period_, 0.1, 4.0));
+              }
+              meta.game_mv_meta.gain_q10 = static_cast<uint16_t>(std::clamp(std::lround(pending_gain * 1024.0f), 1L, 65535L));
+              meta.mv_seq_pending = true;
+            }
             break;
           case vr::mv_pair::pair_route_e::seq_miss:
             ++st.seq_miss;
@@ -914,11 +1180,16 @@ float4 main_ps(VSOut i) : SV_Target {
       uint64_t mv_gen = 0;
       vr::mv_bridge::read_writer_block(wb, &mv_gen);
       const auto &st = *mv_stats_;
+      uint64_t late_sent = 0;
+      uint64_t late_drop = 0;
+      ::vr::mv_late::take_window(late_sent, late_drop);
       BOOST_LOG(info) << "[VIPLE-VR-MV] 10s: gen="sv << mv_gen
                       << " hit="sv << st.hits << '/' << st.total
                       << " seqHit="sv << st.seq_hit
                       << " seqPending="sv << st.seq_pending
                       << " seqLate="sv << st.seq_late
+                      << " seqLateSent="sv << late_sent
+                      << " seqLateDrop="sv << late_drop
                       << " seqMiss="sv << st.seq_miss
                       << " timeFallback="sv << st.time_fallback
                       << " used="sv << st.used
@@ -1019,6 +1290,7 @@ float4 main_ps(VSOut i) : SV_Target {
     auto scale_log_at = std::chrono::steady_clock::now();
     // 額度只在這條擷取迴圈。開場給一張；之後才依影像時間累積，停頓最多留兩張。
     int64_t pace_credit = 0;
+    int64_t pace_last_real_ns = 0;  // 最近一張「有新遊戲幀」（沒有 REPEATED）送出的影像時間
     int64_t pace_last_ns = 0;
     int pace_applied_fps = 0;
     int pace_applied_div = 0;
@@ -1484,10 +1756,18 @@ float4 main_ps(VSOut i) : SV_Target {
               pace_applied_fps = pace_fps;
               pace_applied_div = rate_div;
             }
-            if (pace_credit >= k_pace_unit) {
+            // §PALVR-DIRECT：遊戲端標 REPEATED＝這次 Present 之前沒有新的遊戲幀（帕魯約每兩次 Present 才有一次 DLSS
+            // Evaluate，另一次沒有動態向量，頭盔的補幀只能退回區塊比對）。兩個週期內送過新遊戲幀就不送這種，額度留給下一張
+            // 新遊戲幀；太久沒有新遊戲幀時照送，畫面不會停。
+            const bool repeated_skip = (desc.flags & PALVR_FRM_REPEATED) != 0 && img_ns > 0 && pace_last_real_ns > 0 &&
+                                       img_ns - pace_last_real_ns < 2 * period_ns;
+            if (pace_credit >= k_pace_unit && !repeated_skip) {
               pace_credit -= k_pace_unit;
               if (img_ns > 0) {
                 ::video::vr_rate_pub_last_sent_ns.store(img_ns, std::memory_order_relaxed);
+                if ((desc.flags & PALVR_FRM_REPEATED) == 0) {
+                  pace_last_real_ns = img_ns;
+                }
               }
             } else {
               // 尺寸不同不讀條碼。條碼要在來源貼圖上對像素，縮放後的顯示尺寸對不上格子。
@@ -1573,7 +1853,7 @@ float4 main_ps(VSOut i) : SV_Target {
         meta.echoSampleId = (desc.flags & PALVR_FRM_ECHO_MATCHED) != 0 ? desc.sample_id : 0;
         std::memcpy(meta.pos, desc.render_pos, sizeof meta.pos);
         std::memcpy(meta.rot, desc.render_rot, sizeof meta.rot);
-        meta.flags = static_cast<uint8_t>(desc.flags & 0xFFu);
+        meta.flags = static_cast<uint8_t>(desc.flags & 0xFFu & ~PALVR_FRM_REPEATED);  // REPEATED 只給送出節拍用，不往頭盔傳
       }
       meta.layout_epoch = vr::palvr::published_layout_epoch();
       meta.space_epoch = static_cast<uint16_t>(desc.space_epoch);

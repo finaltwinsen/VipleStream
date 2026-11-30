@@ -67,6 +67,7 @@ extern "C" {
 #include "vr/vr_fec_spread.h"
 #include "vr/vr_game_mv_job.h"
 #include "vr/vr_mv_codec.h"
+#include "vr/vr_mv_late.h"
 #include "vr/vr_predict.h"
 #include "vr/vr_session.h"
 #ifdef _WIN32
@@ -6283,6 +6284,15 @@ namespace stream {
     h.foveaCyR = to_u16(meta.fovea_centre[1][1]);
   }
 
+  // §PALVR-LATE-MV：晚到補送的 T_MV。ctx 是 hub；色幀那條路不呼叫這個。
+  int palvr_late_send_mv(void *ctx, uint32_t frame, uint8_t step, uint16_t gain, const uint8_t *data, size_t len) {
+    if (ctx == nullptr || data == nullptr || len == 0) {
+      return 0;
+    }
+    auto *hub = static_cast<::vr::multilink::hub_t *>(ctx);
+    return hub->send_mv(frame, step, gain, std::string_view {reinterpret_cast<const char *>(data), len});
+  }
+
   void videoBroadcastThread(udp::socket &sock) {
     auto shutdown_event = mail::man->event<bool>(mail::broadcast_shutdown);
     auto packets = mail::man->queue<video::packet_t>(mail::video_packets);
@@ -7074,6 +7084,30 @@ namespace stream {
               1,
               packet->vr_meta.game_mv_meta.gain_q10,
               std::string_view {reinterpret_cast<const char *>(marker.data()), marker.size()}
+            );
+          } else if (packet->vr_meta.mv_seq_pending && packet->vr_meta.engine_frame_seq != 0 &&
+                     session->config.monitor.captureSource == 2) {
+            // §PALVR-LATE-MV：色幀已經送完。MV 晚到就補一包 T_MV，幀號用這一張。這裡不等。
+            int fps = session->config.monitor.framerate;
+            int div = 1;
+            if (session->vr) {
+              const int d = session->vr->rate_div();
+              if (d > 1) {
+                div = d;
+              }
+            }
+            if (fps < 1) {
+              fps = 72;
+            }
+            const int64_t budget_us = (2000000ll * static_cast<int64_t>(div)) / static_cast<int64_t>(fps);
+            const uint16_t gain_q10 = packet->vr_meta.game_mv_meta.gain_q10 == 0 ? static_cast<uint16_t>(1024) : packet->vr_meta.game_mv_meta.gain_q10;
+            ::vr::mv_late::enqueue(
+              (uint32_t) packet->frame_index(),
+              packet->vr_meta.engine_frame_seq,
+              gain_q10,
+              budget_us,
+              vr_links_keep,
+              &palvr_late_send_mv
             );
           }
           vr_links->maybe_log_mv_tx();

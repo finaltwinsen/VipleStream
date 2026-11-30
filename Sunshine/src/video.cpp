@@ -3389,9 +3389,11 @@ namespace video {
             // §VR-GAME-MV：每一張擷取影像附帶的 MV 只隨該幀送一次；逾時重編（vr_repeated）時絕不重送上一張用過的 MV
             vr_last_img_meta->game_mv.reset();
             vr_last_img_meta->game_mv_meta.repeat_marker = false;  // §VR-GAMEMV-HOLD：逾時重編不送重送標記
+            vr_last_img_meta->mv_seq_pending = false;  // §PALVR-LATE-MV：晚到補送只登記第一次送出的那張
             if (vr_repeated) {
               vr_meta.flags |= VIPLE_VR_FF_REPEATED;
               vr_meta.game_mv_meta.repeat_marker = false;
+              vr_meta.mv_seq_pending = false;
             }
           } else {
             vr_meta.valid = false;

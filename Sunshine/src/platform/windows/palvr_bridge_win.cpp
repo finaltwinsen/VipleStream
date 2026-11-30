@@ -938,7 +938,7 @@ namespace vr::palvr {
       if ((local.flags & PALVR_FRM_HUD) != 0 || local.hud_flags != 0 || local.hud_tex_idx != 0 || local.hud_width_m != 0.0f || local.hud_distance_m != 0.0f) {
         bad = true;
       }
-      const uint32_t allowed = PALVR_FRM_POSE_VALID | PALVR_FRM_POSE_FALLBACK | PALVR_FRM_ECHO_MATCHED | PALVR_FRM_POSE_NONE;
+      const uint32_t allowed = PALVR_FRM_POSE_VALID | PALVR_FRM_POSE_FALLBACK | PALVR_FRM_ECHO_MATCHED | PALVR_FRM_POSE_NONE | PALVR_FRM_REPEATED;
       if ((local.flags & ~allowed) != 0) {
         bad = true;
       }

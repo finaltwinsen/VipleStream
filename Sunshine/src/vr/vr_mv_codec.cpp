@@ -334,7 +334,7 @@ namespace vr::mv_codec {
       return false;
     }
     const size_t n = static_cast<size_t>(ow) * oh;
-    // 量化後的平面放在 thread_local（每個呼叫執行緒各一份；server 只有 vr_mvenc 一條）
+    // 量化後的平面放在 thread_local（每個呼叫執行緒各一份：擷取端的壓縮執行緒，以及 palvr 的晚到補送）
     thread_local std::vector<int16_t> vx, vy;
     thread_local std::vector<uint8_t> dz;
     vx.resize(n);

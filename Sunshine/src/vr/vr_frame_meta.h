@@ -84,6 +84,10 @@ namespace video {
     // §PALVR-DIRECT 第 2 期：這一幀的 engine_frame_seq（與 vrmv_desc_t.reserved1[0] 同一個 Present 計數）。
     // 描述符給 0 就是不知道。只加在尾端，captureSource 0／1 維持 0，不進 0x81。
     uint64_t engine_frame_seq = 0;
+
+    // §PALVR-LATE-MV：送出時 MV 仍是 seq_pending。廣播端用幀號登記晚到補送，色幀本身已經走了。
+    // 預設 false。captureSource 0／1 不設，0x81／T_MV 的位元組與沒有這個欄位時相同。
+    bool mv_seq_pending = false;
   };
 
 }  // namespace video
