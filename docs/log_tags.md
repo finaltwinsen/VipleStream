@@ -2291,6 +2291,37 @@ client  app: every known host could not join the hotspot a short while ago - not
 - `reason=format-change` 之後會再有一行 `open <base>-<n>.<ext>`（decoder 重建、格式或解析度改變）。
 - 開檔或寫檔失敗就整個停用（`dump disabled …`），不會每幀刷錯誤。一般 session 沒帶 `--dump-bitstream` 時一行都不會有。
 
+### `[VIPLE-PLAYER-DETECT]` —— 影片模式自動判斷 VR 格式（§VR-PLAYER-DETECT，2026-12-01）
+
+```
+[VIPLE-PLAYER-DETECT] before picture analysis: <格式> conf=<0..1> (<各項加分>)[ folder-pref]   ← 開片時（中繼資料＋檔名＋資料夾）
+[VIPLE-PLAYER-DETECT] <N> stills in <ms> ms (seek|from start); picture: aspect=<a> LR=<相似度> TB=<相似度> corner=<單眼/左/上>
+    pole=<…> wrap=<…> -> <格式> conf=<0..1> (<各項加分>)                                          ← 畫面分析完
+[VIPLE-PLAYER-DETECT] format <舊> -> <新>                     ← 當場換格式（有把握，或原本只是預設）
+[VIPLE-PLAYER-DETECT] not applied: the format was chosen by hand
+[VIPLE-PLAYER-DETECT] picture analysis unavailable: <原因>
+[VIPLE-PLAYER-DETECT] MV-HEVC spatial video: the decoder gives the left view only, showing it in 2D
+```
+加分項的縮寫：`meta-proj`／`meta-stereo`／`meta-mono`（中繼資料）、`name-proj`／`name-stereo`／`name-180-stereo`（檔名）、`folder`（同資料夾選過的）、
+`aspect`、`simLR`／`simTB`／`mono`（兩半相似度）、`fisheye`／`circle`（圓形遮罩）、`pole`／`pole-flat`（極區）、`wrap`（360° 左右接縫）、`prior`。
+
+### `[VIPLE-XR-HOTKEYS]` —— 頭盔 2D 串流的螢幕大小與快捷鍵說明（§XR-SCREEN-SIZE／§XR-HOTKEYS，2026-12-01）
+
+```
+[VIPLE-XR-HOTKEYS] xr-desktop hotkeys on: screen <N>%, help mode <0 自動|1 一律|2 關>[ (rebuild)]
+[VIPLE-XR-HOTKEYS] help panel: <vr-controller|vr-padmode|gamepad|steam-controller|keyboard>, screen <N>%   ← 換了內容（輸入工具或大小）
+[VIPLE-XR-HOTKEYS] help panel shown|hidden
+[VIPLE-XR-HOTKEYS] help panel shown: <寬> x <高> m under the screen        ← XrContext 第一次畫
+[VIPLE-XR-HOTKEYS] help panel hidden|pinned by <輸入工具>                   ← 開關組合鍵
+[VIPLE-XR-HOTKEYS] screen size <舊>% -> <新>% (<輸入工具>)
+[VIPLE-XR-HOTKEYS] Detected screen size combo (Ctrl+Alt+Shift+<+|->)、Detected hotkey help combo (Ctrl+Alt+Shift+H)
+[VIPLE-XR-HOTKEYS] <gamepad|vr-padmode|steam-controller> combo: action <n>、virtual keyboard combo: action <n>
+[VIPLE-XR-HOTKEYS] help table out of sync: Ctrl+Alt+Shift+<c> is listed but not handled   ← 說明表和組合鍵表對不上（不該出現）
+[VIPLE-XR] screen size <N>% (<度> deg at <m> m)、screen geometry applied: <寬> m wide at <m> m (<N>% of <寬> m)
+[VIPLE-XR-INPUT] menu + stick up|down: screen size、menu + stick click: hotkey help
+```
+action 的數字：1 結束串流、2 重新置中、3 放大、4 縮小、5 開關說明。
+
 ### `[VIPLE-PLAYER]` —— 頭盔影片模式（§VR-PLAYER，2026-10-19）
 
 ```

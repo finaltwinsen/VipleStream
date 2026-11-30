@@ -75,6 +75,19 @@
 - [ ] README（英、中）、CLAUDE.md 必備 asset 表、`docs/building.md` 的輸出清單、`docs/steam_frame_client.md` 改成正規名。`docs/vr_architecture.md` 約第 670 行改成與 `updateassetrules.h` 一致。不要改已發佈的 `docs/releases/` 與 `release-notes.md` 歷史段落。
 - [ ] 驗法：假 release 只有正規名時，這一版的 client、server、Android、頭盔腳本都要選得到。再用只認舊名的更舊程式對同一份清單跑一次，確認它停在舊版、安裝目錄的版號沒有變。舊程式失敗是預期。
 
+### 2026-12-01 夜（V 軌）：影片格式自動判斷、虛擬螢幕大小、快捷鍵說明、從主機進影片模式（說明在 steam_frame_client.md §13）
+- **待使用者配戴確認**：①2D 串流的螢幕大小（按住選單鍵＋搖桿上下、虛擬鍵盤 Ctrl+Alt+Shift＋「+」／「-」、設定頁的滑桿）與提示；
+  ②螢幕下方的快捷鍵說明（位置、字的大小與清楚度、串流開始 10 秒後收起、按住選單鍵時出現、選單鍵＋按下搖桿常駐／收起）；
+  ③影片模式從主機的「影片」磚進去直接是那台主機的分享資料夾、B 回主機頁；④真的 VR 影片（180°／360°／魚眼）自動判斷的結果與提示。
+- **沒有實機驗的輸入**：Xbox 手把（Back+LB+RB＋↑／↓／A／Y）、Steam Controller 直通（View+L1+R1＋…，按鍵位元照 SDL 的 Triton 定義）、
+  頭盔控制器的 Xbox 手把模式、實體鍵盤（頭盔上本來就收不到；Windows S2 才有）——只有單元測試與程式碼審視。說明面板在這幾種輸入工具之間
+  的切換也只驗了單元測試（遲滯邏輯）。
+- 魚眼的視角只能靠檔名或中繼資料（畫面看不出 180° 還是 200°）；MV-HEVC（Apple 空間影片）只播左眼。可以做：解碼器輸出兩個 view 再當左右並排。
+- 畫面分析的參數是用合成語料調的（測試圖樣，不是真的拍攝）：使用者回報誤判時，把那支片（或它的幾張畫面）加進 `moonlight-qt/tests/player_format/`
+  再調；`[VIPLE-PLAYER-DETECT]` 那一行就是調參要的特徵。
+- 頭盔上的實體（藍牙）鍵盤在 2D 串流收不到（既有限制：子行程沒有平面視窗）。要的話得在子行程讀 evdev 或改回有視窗。
+- 說明面板的翻譯：XrHotkeys 這一組與設定頁的新字串要照 i18n 流程補（見本節最後的狀態）。
+
 ### §LINUX-PORTABLE 通用 Linux server 安裝包（2026-11-27 設計；P0～P3 程式與指定容器已做）
 
 設計見 `docs/linux_portable_server.md`。目標：一份 `-linux-x64.tar.zst`（自帶函式庫、glibc ≥ 2.35）加 `install.sh`。
