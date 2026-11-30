@@ -6284,6 +6284,10 @@ namespace stream {
     h.foveaCyR = to_u16(meta.fovea_centre[1][1]);
   }
 
+  // §PALVR-LATE-MV 暫時關閉（11-30）：實測只救回個位數（大多數 pending 是根本沒有向量的 Present，已改由
+  // REPEATED 旗標處理），而 2.0.350 起模擬頭盔場次結束時出現 Hang detected，懷疑與這條補送路徑有關。
+  constexpr bool k_palvr_late_mv_enabled = false;
+
   // §PALVR-LATE-MV：晚到補送的 T_MV。ctx 是 hub；色幀那條路不呼叫這個。
   int palvr_late_send_mv(void *ctx, uint32_t frame, uint8_t step, uint16_t gain, const uint8_t *data, size_t len) {
     if (ctx == nullptr || data == nullptr || len == 0) {
@@ -7085,7 +7089,7 @@ namespace stream {
               packet->vr_meta.game_mv_meta.gain_q10,
               std::string_view {reinterpret_cast<const char *>(marker.data()), marker.size()}
             );
-          } else if (packet->vr_meta.mv_seq_pending && packet->vr_meta.engine_frame_seq != 0 &&
+          } else if (k_palvr_late_mv_enabled && packet->vr_meta.mv_seq_pending && packet->vr_meta.engine_frame_seq != 0 &&
                      session->config.monitor.captureSource == 2) {
             // §PALVR-LATE-MV：色幀已經送完。MV 晚到就補一包 T_MV，幀號用這一張。這裡不等。
             int fps = session->config.monitor.framerate;
