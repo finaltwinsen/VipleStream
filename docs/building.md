@@ -377,6 +377,7 @@ build_moonlight.cmd                         :: 重 build
 | 新的 DLL（放在 `moonlight-qt\libs\windows\lib\x64\`） | 同檔 `[pkg 1/5]` 區段的 `for %%F in (SDL2.dll …)` |
 | 新的 DLL（其他來源，例如 onnxruntime、NvOFFRUC、ncnn、Aftermath） | 同檔 windeployqt（`[pkg 3/5]`）之後，比照既有的 `set "XXX_DLL=…"` 加一個獨立區塊 |
 | 新的 Sunshine 輸出檔 | `build_sunshine.cmd` 的 `[3/4]` 收集區段：`tools\` 下的 exe 加進 `for %%F in (viplestream-svc.exe …)`；主目錄的 exe 比照 `viple-splash.exe` 加 `if exist` 區塊；SC-HID driver 檔在 `for %%F in (VipleSCHid_Driver.dll …)` |
+| 新的、我們自己產出、要進 Windows 發行包的 exe／dll | 打包清單加完之後，把**檔名**加進 `build-tools\sign_artifacts.cmd` 的白名單。第三方、`vigembus_installer.exe`、`VipleSCHid_Driver.dll` 不要加。見 §10 |
 | 新的子專案要同步版號 | `build-tools\version.ps1` 的 `Propagate-Version` 新增 block，並更新 `docs/versioning.md` §2 的表格 |
 | 新的建置目標（如 iOS） | 建立 `build_ios.cmd`，呼叫 `build-tools\version.ps1 propagate` + 實際建置 |
 | Linux AppImage／`.deb` 的內容 | `moonlight-qt/scripts/build-appimage-native.sh`（linuxdeploy 參數）／`Sunshine/cmake/packaging/linux.cmake` |
@@ -517,3 +518,37 @@ bash moonlight-qt/scripts/build-steamframe.sh --arch aarch64 --flavor release   
 - 手動改 CMakeLists.txt 版號 → 忘了同步 moonlight-qt/version.txt，兩邊對不上
 
 Script 把這些踩過的雷都 encode 起來。走 script 就不會再踩第二次。
+
+## 10. 程式碼簽章（預留）
+
+Windows 發行檔目前**預設不簽**。`SIGN_MODE` 留空或根本沒有這行時，`build_sunshine.cmd` 與 client 打包只各多印 `[SIGN] skipped (SIGN_MODE not set)`，zip 與安裝程式的內容與以前相同。每個套件有兩個掛點（內層檔、外層 setup），所以完整跑完會看到這一行兩次。
+
+設定寫在 `build-config.local.cmd`。範本的四行在 `build-config.template.cmd` 末尾。§1.2 的路徑範例沒有這四行；沒複製進去就等於不簽。要開簽時才把那四行抄進 local.cmd。私鑰、PFX、權杖 PIN、雲端簽章密碼不要寫進設定檔，也不要放進 repo。
+
+| 變數 | 意義 |
+|---|---|
+| `SIGN_MODE` | 空 = 不簽。已實作的值只有 `signtool-thumb`。`signtool-cert` 與 `signpath` 只是預留名稱，填了會報錯結束，不會默默當成不簽。 |
+| `SIGN_THUMBPRINT` | `signtool-thumb` 用的憑證指紋（40 個十六進位字元、不要空白）。憑證要已在「目前使用者」的個人存放區或智慧卡。不是私鑰路徑。 |
+| `SIGN_TIMESTAMP_URL` | RFC 3161 時間戳。範本預設 `http://time.certum.pl`。時間戳失敗會讓該次建置失敗，不會改簽成沒有時間戳。 |
+| `SIGNTOOL` | 空 = 自動找 Windows SDK 的 `x64\signtool.exe`。要指定時填完整路徑。 |
+
+`build_moonlight.cmd` 在讀 local.cmd 之前會 `chcp 65001`（`build_sunshine.cmd` 原本就會），這樣範本裡的繁中註解複製進 local.cmd 之後不會被系統字碼頁拆開。`vcvars64.bat` 會改掉部分變數（例如 `VCPKG_ROOT`），client 建置在 vcvars 之後會重讀 local.cmd，寫在裡面的簽章設定會跟著回來。
+
+### 簽章順序
+
+簽完不能再 strip、再改資源、再對同一個檔重壓。順序固定是：
+
+1. **內層 PE。** Server：`[3b/4]` 把要發行的 exe `strip --strip-debug` 之後、打 zip 之前，對 `temp\sunshine` 呼叫 `build-tools\sign_artifacts.cmd`。`-debug.zip` 裝的是剝之前的複本，不簽、也不發行。Client：`build_moonlight_package.cmd` 在 windeployqt 與第三方 DLL 都進 `temp\moonlight` 之後、`[pkg 5/5]` 打 zip 之前呼叫同一支腳本。
+2. **zip。** 打進 zip 的是已經簽過的內層檔。zip 本身沒有 Authenticode。
+3. **NSIS。** 用同一批已簽的暫存檔做出安裝程式。
+4. **外層 setup。** `makensis` 成功後，再對 setup exe 呼叫一次簽章腳本。Server 檔名是 `VipleStream-Server-<版號>-windows-x64-setup.exe`，client 是 `VipleStream-Client-<版號>-windows-x64-setup.exe`。
+
+zip 裡的 exe 也要簽。使用者從 zip 解出來執行時，檔案仍帶著 Mark of the Web，SmartScreen 檢查的是那個 exe，不是 zip。安裝程式執行後，Defender 與 Smart App Control 還會看解出來的 exe，所以內層與外層都要簽。
+
+白名單只含我們自己的檔名（`VipleStream.exe`、`AntiHooking.dll`、`viplestream-server.exe`、`viplestream-svc.exe`、`dxgi-info.exe`、`audio-info.exe`、`viple-splash.exe`、`viple-fs-picker.exe`、`driver_viplestream.dll`，以及上面兩個 setup）。`vigembus_installer.exe` 維持上游簽章，不重簽。`VipleSCHid_Driver.dll` 與 `.cat` 仍由 `Build-ScHidDriver.ps1` 自簽，不進這份白名單。Qt、FFmpeg、SDL 與其餘第三方 DLL 也不簽。
+
+`signtool` 的參數是 `sign /fd SHA256 /sha1 <指紋> /tr <時間戳 URL> /td SHA256`。不帶 `/sm`。
+
+### 要啟用時
+
+作者先取得一張公開信任的程式碼簽章憑證，裝進目前使用者的憑證存放區，把 `SIGN_MODE` 設成 `signtool-thumb` 並填上指紋，再跑原本的 `build_sunshine.cmd` / `build_moonlight.cmd`。憑證怎麼選見 `temp/agents/1130/H_codesign_report.md` 的選項（SignPath Foundation、Azure Artifact Signing、Certum 這類傳統碼簽章）。這份建置文件不記錄個人身分，也不代替作者做決定。
