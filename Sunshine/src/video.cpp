@@ -3658,6 +3658,10 @@ namespace video {
         result->flat_mv_codec = config.videoFormat;
         // 碼率低時用 32 px 一格（向量約 0.5～1.4 Mbps），否則 16 px（約 2～5 Mbps）；離線量測見 docs/specs/flat_fruc_server_assist.md
         result->flat_mv_cell_log2 = config.bitrate > 0 && config.bitrate < 15000 ? 5 : 4;
+        result->flat_mv_fps = config.framerateX100 > 0 ? (config.framerateX100 + 50) / 100 : config.framerate;
+        // 診斷用（模擬慢主機）：只在 sunshine.conf 明確設定時生效，正式預設 0。
+        result->flat_mv_test_delay_ms = config::video.flat_fruc_srv_test_delay_ms;
+        result->flat_mv_test_delay_secs = config::video.flat_fruc_srv_test_delay_secs;
         const char *codec_name = config.videoFormat == 2 ? "AV1" : (config.videoFormat == 1 ? "HEVC" : "H.264");
         BOOST_LOG(info) << "[VIPLE-FRUC-SRV] this session computes motion vectors on the server (codec="sv
                         << codec_name << ", cell="sv << (1 << result->flat_mv_cell_log2) << " px)"sv;

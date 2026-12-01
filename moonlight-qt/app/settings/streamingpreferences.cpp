@@ -113,7 +113,10 @@
 #define SER_VREYEHEIGHT "vreyeheight"
 #define SER_LANGUAGE "language"
 
-#define CURRENT_DEFAULT_VER 2
+// §FLAT-FRUC-SRV-AUTO（2026-12-02）：3＝補幀方式預設改「主機協力（內插）」。
+// 舊版（<3）的 0 是當時的預設 Generic，無法區分「沒設過」與「手動選 Generic」，
+// 因此只把值仍是舊預設 0 的設定遷移；手動選過 NVOF／DirectML／NCNN／server 等其他方式的一律保留。
+#define CURRENT_DEFAULT_VER 3
 
 static StreamingPreferences* s_GlobalPrefs;
 
@@ -234,7 +237,9 @@ void StreamingPreferences::reload()
     autoWakeOnLan = settings.value(SER_AUTOWOL, false).toBool();
     // enableFrameInterpolation already read above (before bitrate)
     // so getDefaultBitrate can be FRUC-aware.
-    frucBackend = static_cast<FrucBackend>(settings.value(SER_FRUCBACKEND, static_cast<int>(FB_GENERIC)).toInt());
+    // §FLAT-FRUC-SRV-AUTO：從來沒存過（新安裝）→ 主機協力（內插）。已經有值的人先照舊讀，
+    // 下面再用 settings 版本把「舊版預設 Generic」遷移成新的預設；其他方式不動。
+    frucBackend = static_cast<FrucBackend>(settings.value(SER_FRUCBACKEND, static_cast<int>(FB_SERVER_ASSIST)).toInt());
     // §J.3.e.2.i (v1.4.137) — 預設改 RS_AUTO，走 ffmpeg 標準 cascade
     // （Windows = D3D11VA 優先 → DXVA2 → Vulkan → SW），讓 ffmpeg 自己挑
     // 第一個能 init 的 hwaccel。等同 upstream Moonlight 行為，user 不用
@@ -447,6 +452,13 @@ void StreamingPreferences::reload()
     if (defaultVer < 2) {
         if (windowMode == WindowMode::WM_FULLSCREEN && WMUtils::isRunningWayland()) {
             windowMode = WindowMode::WM_FULLSCREEN_DESKTOP;
+        }
+    }
+    if (defaultVer < 3) {
+        // §FLAT-FRUC-SRV-AUTO：2.0.383 起補幀方式預設改「主機協力（內插）」。舊版把 Generic（0）
+        // 當預設寫進設定，所以值還是 0 的一律視為沒選過、遷移；1～5 是使用者選過的方式，保留。
+        if (frucBackend == FB_GENERIC) {
+            frucBackend = FB_SERVER_ASSIST;
         }
     }
 

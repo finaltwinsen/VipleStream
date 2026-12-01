@@ -4,7 +4,8 @@
 //     seq_dir ：120 fps 真值序列（PNG，依檔名排序）。只把偶數張當「串流收到的 60 fps」餵進後端，
 //               補出來的那張跟奇數張（真值）比——drop-and-reconstruct（指標在 scripts/benchmark 算）。
 //     backend ：generic_q／generic_b／generic_p（Generic 三種品質）、nvof、directml、ncnn、
-//               srv（server 協力、內插）、srvll（server 協力、外推）、blend（零向量的 srv＝平均，當對照組）
+//               srv（server 協力、內插）、srvll（server 協力、外推）、
+//               srvconf（同上，但依殘差／向量信心在單幀層級改用「重複上一張」）、blend（零向量的 srv＝平均，當對照組）
 //     adapter ：intel／nvidia／amd／default（決定在哪張 GPU 上量 client 的 GPU 時間）
 //     shader_dir：srv／srvll 用的 server shader（flat_mv_cs.hlsl）所在目錄。向量在同一張 GPU 上用 server 的同一份 shader
 //               從「原始」幀算（server 的成本另外記一行），經過線上格式（flat_mv_wire）編碼、解碼後才給 client 後端。
@@ -113,7 +114,7 @@ struct ServerMv {
     ComPtr<ID3D11Buffer> cb;
     struct Lv { ComPtr<ID3D11Texture2D> t[2]; ComPtr<ID3D11ShaderResourceView> s[2]; ComPtr<ID3D11UnorderedAccessView> u[2]; int w = 0, h = 0; } lv[4];
     ComPtr<ID3D11Texture2D> vt[5]; ComPtr<ID3D11ShaderResourceView> vs[5]; ComPtr<ID3D11UnorderedAccessView> vu[5];
-    ComPtr<ID3D11Texture2D> cost, q, qst; ComPtr<ID3D11UnorderedAccessView> costU, qU;
+    ComPtr<ID3D11Texture2D> cost, q, qst, costSt; ComPtr<ID3D11UnorderedAccessView> costU, qU;
     int W = 0, H = 0, g8w = 0, g8h = 0, g16w = 0, g16h = 0, gw = 0, gh = 0, cellLog2 = 4, cur = 0;
     bool havePrev = false;
 
@@ -157,7 +158,9 @@ struct ServerMv {
         if (!tex(g8w, g8h, DXGI_FORMAT_R32_FLOAT, false, cost, nullptr, costU)) return false;
         if (!tex(gw, gh, DXGI_FORMAT_R16G16_SINT, false, q, nullptr, qU)) return false;
         D3D11_TEXTURE2D_DESC sd; q->GetDesc(&sd); sd.BindFlags = 0; sd.Usage = D3D11_USAGE_STAGING; sd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-        return SUCCEEDED(dev->CreateTexture2D(&sd, nullptr, &qst));
+        if (FAILED(dev->CreateTexture2D(&sd, nullptr, &qst))) return false;
+        D3D11_TEXTURE2D_DESC cd; cost->GetDesc(&cd); cd.BindFlags = 0; cd.Usage = D3D11_USAGE_STAGING; cd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        return SUCCEEDED(dev->CreateTexture2D(&cd, nullptr, &costSt));
     }
     void setCb(uint32_t dw, uint32_t dh, uint32_t gx, uint32_t gy, int level, uint32_t flags = 0) {
         D3D11_MAPPED_SUBRESOURCE m; ctx->Map(cb.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &m);
@@ -186,9 +189,20 @@ struct ServerMv {
             disp(csFinal.Get(), {lv[0].s[c].Get(), lv[0].s[p].Get(), vs[3].Get()}, {vu[4].Get()}, g8w, g8h);
             setCb(g8w, g8h, gw, gh, 1 << (cellLog2 - 3)); disp(csPack.Get(), {nullptr, nullptr, vs[4].Get()}, {qU.Get()}, gw, gh);
             ctx->CopyResource(qst.Get(), q.Get());
+            ctx->CopyResource(costSt.Get(), cost.Get());
         }
         havePrev = true; cur = p;
         return had;
+    }
+    void readCost(std::vector<float>& out) {
+        D3D11_MAPPED_SUBRESOURCE m; out.clear();
+        if (FAILED(ctx->Map(costSt.Get(), 0, D3D11_MAP_READ, 0, &m))) return;
+        out.resize((size_t)g8w * g8h);
+        for (int y = 0; y < g8h; y++) {
+            const float* r = (const float*)((const uint8_t*)m.pData + (size_t)y * m.RowPitch);
+            memcpy(&out[(size_t)y * g8w], r, (size_t)g8w * sizeof(float));
+        }
+        ctx->Unmap(costSt.Get(), 0);
     }
     void read(std::vector<int16_t>& qx, std::vector<int16_t>& qy) {
         D3D11_MAPPED_SUBRESOURCE m; ctx->Map(qst.Get(), 0, D3D11_MAP_READ, 0, &m);
@@ -268,7 +282,7 @@ int runFrucOfflineD3D11(const QStringList& a)
     } else if (backend == "nvof") {
         nv = new NvOFRUCWrapper();
         if (!nv->initialize(g.dev.Get(), W, H)) { fprintf(stderr, "init failed\n"); return 5; }
-    } else if (backend == "srv" || backend == "srvll" || backend == "blend") {
+    } else if (backend == "srv" || backend == "srvll" || backend == "srvconf" || backend == "blend") {
         extrap = backend == "srvll";
         srv = new SrvAssistFRUC(extrap ? SrvAssistFRUC::Mode::Extrap : SrvAssistFRUC::Mode::Interp);
         if (!srv->initialize(g.dev.Get(), W, H)) { fprintf(stderr, "init failed\n"); return 5; }
@@ -279,7 +293,7 @@ int runFrucOfflineD3D11(const QStringList& a)
     }
 
     ServerMv smv;
-    const bool needMv = (backend == "srv" || backend == "srvll");
+    const bool needMv = (backend == "srv" || backend == "srvll" || backend == "srvconf");
     const int cellLog2 = a.size() > 8 ? (std::clamp)(a[8].toInt(), 3, 5) : 4;  // 第 9 個參數：網格（3＝8 px、4＝16 px、5＝32 px）
     if (needMv && (shaderDir.isEmpty() || !smv.init(g.dev.Get(), g.ctx.Get(), shaderDir, W, H, cellLog2))) {
         fprintf(stderr, "[fruc-d3d11] server shader init failed (shader_dir=%s)\n", qPrintable(shaderDir));
@@ -299,9 +313,14 @@ int runFrucOfflineD3D11(const QStringList& a)
     tClient.init(g.dev.Get());
     tServer.init(g.dev.Get());
     QJsonArray rows;
-    std::vector<int16_t> qx, qy;
+    std::vector<int16_t> qx, qy, pqx, pqy;
     std::vector<uint8_t> body, nal, dec;
-    std::vector<float> xy;
+    std::vector<float> xy, costv;
+    bool r_lowconf = false;
+    float r_resid = 0.0f;
+    float r_lowratio = 0.0f;
+    float r_speed = 0.0f;
+    float r_tdelta = 0.0f;
     int pairs = 0;
     for (int i = 0; i + 1 < files.size(); i += 2) {
         QImage img(QDir(seqDir).filePath(files[i]));
@@ -335,6 +354,35 @@ int runFrucOfflineD3D11(const QStringList& a)
                 xy.resize(dx.size() * 2);
                 for (size_t k = 0; k < dx.size(); k++) { xy[2 * k] = dx[k] * 1.0f; xy[2 * k + 1] = dy[k] * 1.0f; }
                 haveVec = true;
+
+                // §FLAT-FRUC-SRV-AUTO：跟正式 server 一樣的信心判斷（殘差＋零向量＋向量時間差）
+                bool lowConf = false;
+                if (backend == "srvconf") {
+                    std::vector<float> cv;
+                    smv.readCost(cv);
+                    double sum = 0.0; size_t n = 0, low = 0;
+                    for (int yy = 0; yy < smv.g8h; yy += 2) {
+                        for (int xx = 0; xx < smv.g8w; xx += 2) {
+                            const float v = cv[(size_t)yy * smv.g8w + xx];
+                            sum += v; low += (v > 0.05f) ? 1 : 0; ++n;
+                        }
+                    }
+                    const float meanResid = n ? (float)(sum / n) : 0.0f;
+                    const float lowRatio = n ? (float)low / n : 0.0f;
+                    double sp = 0.0;
+                    for (size_t k = 0; k < qx.size(); k++) sp += std::abs((double)qx[k]) + std::abs((double)qy[k]);
+                    const float meanSpeed = qx.empty() ? 0.0f : (float)(sp / (double)(qx.size() * 2));
+                    const float tdelta = flat_mv_wire::temporal_delta(qx.data(), qy.data(), smv.gw, smv.gh,
+                                                                       pqx.data(), pqy.data(),
+                                                                       (int)pqx.size() ? smv.gw : 0, (int)pqy.size() ? smv.gh : 0);
+                    lowConf = flat_mv_wire::low_confidence(meanResid, lowRatio, meanSpeed, tdelta);
+                    r_lowconf = lowConf;
+                    r_resid = meanResid;
+                    r_lowratio = lowRatio;
+                    r_speed = meanSpeed;
+                    r_tdelta = tdelta;
+                }
+                pqx = qx; pqy = qy;
             }
         }
         // client：畫進後端的貼圖
@@ -343,7 +391,10 @@ int runFrucOfflineD3D11(const QStringList& a)
         ComPtr<ID3D11Texture2D> rt2;
         rt.As(&rt2);
         upload(g, img, rt2.Get());
-        if (srv) srv->setField(haveVec ? xy.data() : nullptr, smv.gw, smv.gh, (float)(1 << smv.cellLog2));
+        if (srv) {
+            srv->setRepeatMode(backend == "srvconf" && r_lowconf ? 2 : 0);
+            srv->setField(haveVec ? xy.data() : nullptr, smv.gw, smv.gh, (float)(1 << smv.cellLog2));
+        }
         const auto c0 = std::chrono::steady_clock::now();
         tClient.begin(g.ctx.Get());
         const bool has = nv ? nv->submitFrame(g.ctx.Get(), i / 60.0) : fb->submitFrame(g.ctx.Get(), i * 1000.0 / 60.0);
@@ -362,6 +413,7 @@ int runFrucOfflineD3D11(const QStringList& a)
                 r["client_gpu_ms"] = clientMs;
                 r["client_cpu_ms"] = cpuMs;
                 if (needMv) { r["server_gpu_ms"] = serverMs; r["wire_bytes"] = (double)wireBytes; r["have_vec"] = haveVec; }
+                if (backend == "srvconf") { r["low_confidence"] = r_lowconf; r["mean_resid"] = (double)r_resid; r["low_ratio"] = (double)r_lowratio; r["mean_speed"] = (double)r_speed; r["temporal_delta"] = (double)r_tdelta; }
                 rows.append(r);
                 pairs++;
             }

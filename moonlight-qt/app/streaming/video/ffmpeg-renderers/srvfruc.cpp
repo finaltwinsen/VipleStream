@@ -189,7 +189,9 @@ bool SrvAssistFRUC::submitFrame(ID3D11DeviceContext* ctx, double /*timestamp*/)
     cb->gridCell = m_CellPx;
     cb->t = 0.5f;
     cb->sigma = 0.05f;
-    cb->mode = m_Mode == Mode::Extrap ? 1u : 0u;
+    // §FLAT-FRUC-SRV-AUTO：mode 2/3＝重複（2＝內插時重複上一張、3＝外推時重複這一張）；
+    // 信心不足時不照錯的向量拉畫面，體感比錯位移好（離線 flick 段 VMAF 見設計文件）。
+    cb->mode = m_RepeatMode ? (uint32_t)m_RepeatMode : (m_Mode == Mode::Extrap ? 1u : 0u);
     ctx->Unmap(m_CB.Get(), 0);
 
     const int slot = m_TsSlot;

@@ -55,6 +55,21 @@ client 在送進解碼器前剝掉、解碼成向量，補幀時只做「照向�
 - 新 client 連舊 server：若未宣告能力 → 直接退回 Generic；若宣告支援但連 AV1 舊 server（不送 AV1 向量）→ 2 秒後自動切換 Generic 並於資訊頁提示「主機超過 2 秒未送出向量」。
 - 舊 client 連新 server：不會送 `flatFrucSrv` → server 不算、不附加，行為跟以前一樣；若舊 client（2.0.379）要求 `flatFrucSrv=1` 並走 AV1，D3D11VA 與 `libdav1d` 不剝 `OBU_PADDING` 亦不報錯。
 
+### 4.1 預設值與自動停用（2.0.383 起）
+
+- 新安裝／沒存過補幀方式的 client：`frucBackend` 預設 **`FB_SERVER_ASSIST`（主機協力、內插）**，Windows 與 Linux 相同。
+  舊設定用 `defaultver` 遷移：值仍是舊預設 `FB_GENERIC`（0）的改成 4；手動選過 1～5 的其他方式保留。
+  （舊版無法區分「沒設過」與「手動選 Generic」，這是取捨；已寫在 `streamingpreferences.cpp`。）
+- **host 太慢會自己停用**：主機每幀量「向量工作成本＝同步等待／讀回＋GPU 計算」與實際出幀間隔，超過門檻連續 15 秒
+  就停止算向量，並在每張影像帶 `k_flag_host_off`＋8 B `status_t`（gpu/cpu/budget ms、load%、原因）。
+  client 收到後在同一個繪製執行緒內平順換回 Generic，不中斷串流；主機 60／180／300 秒後再試，穩定 60 秒才重置退避。
+- **client 端體驗判斷**：連續兩個 10 秒窗口出現「真實出幀間隔 p95 > 目標 1.5 倍」或「補幀 GPU p95 > 輸出每幀預算 60%」
+  或「向量可用率 < 60%」才停用，同樣 60／180／300 秒後再試。門檻理由：一般的 120 fps 輸出 p95 約 17～18 ms
+  （目標 16.7 ms）不能誤判；Intel UHD 實測補幀 3.15 ms／8.33 ms＝38%，留到 60% 才擋掉真正跟不上的機器。
+- **單幀信心**：主機用 L1 殘差（cs_refine 的 cost）＋殘差過高的格數比例判斷。`low_cell_ratio ≥ 35%`（新內容／遮擋／轉場）
+  或 `mean_resid ≥ 0.06 且 mean_speed ≥ 3 px`（粒子、破圖邊緣）時帶 `k_flag_low_confidence`；client 對這一張
+  重複上一張（外推時重複這一張）而不是照向量位移。門檻由離線 7 段調校（§6.7）。
+
 ## 5. 實作位置
 
 | 端 | 檔案 | 內容 |
@@ -162,11 +177,38 @@ CPU 解碼＋8-bit 上傳（見 §5）。
 - 限制：CPU 解碼在 1080p60 足夠（HEVC 約 7 ms／幀），4K 未量；只支援 8-bit 4:2:0；「已協商但完全沒向量」
   的 2 秒 timeout 這次沒有獨立觸發（需要會接受協商卻不送向量的 server），只驗到主機不支援／停用的立即退回。
 
+### 6.7 自動停用與單幀信心（2.0.383，2026-12-02）
+
+**主機門檻與量測**：每幀成本＝`take()` 的同步時間（Map staging＋編碼，實測 Intel UHD 71 ms、RTX 0.5 ms）
+＋非同步 GPU 時間（`gpu_ms`）；預算＝1000／主機目標 fps（120 fps 目標時主機 60 fps → 16.67 ms）。
+連續 15 秒（每秒一個窗口、前 3 秒暖機不計）平均成本 > 40% 預算，或實際出幀間隔 > 1.25 倍預算 → 停用。
+40% 的理由：留 60% 給擷取／轉換／編碼；RTX 實測 0.5～1.5 ms（3～9%）絕不會誤判，Intel UHD 71 ms（426%）
+一定停用；中階獨顯若吃到 6.7 ms 以上也該停。15 秒是為了擋掉載入／視窗切換的暫態。
+
+**驗證（host .226，RTX，2.0.383）**：
+- 正常 5.5 分鐘（Desktop、1080p120 目標／HEVC 35 Mbps）：client 32 個 10 秒窗口都是 `vectors=600/600`、
+  `gpu_ms=0.08`、`gap_p95=18.0 ms`（目標 16 ms），沒有停用；host `server 10s ... budget_ms=16.6667 auto_off=0`。
+- 模擬慢主機：`sunshine.conf` 診斷參數 `flat_fruc_srv_test_delay_ms=80`、`flat_fruc_srv_test_delay_secs=25`
+  （只在前 25 秒加延遲）。第 25 秒 host 量到 `gpu=0.55 ms + cpu=90.42 ms / 16.67 ms = 546%`，同幀帶 host_off；
+  client 記錄「已自動停用（主機太慢）」並熱切回 Generic（不中斷串流），第 85 秒向量恢復後自動再試成功並切回
+  主機協力。host log 有 `server auto-disabled ... retry in 60 s`、`server re-enabling vector work (retry #1)`。
+  conf 用備份整檔還原，SHA256 與測試前相同（`42152D2D…B887`）。
+
+**單幀信心（離線 7 段，RTX 3060，`fruc-offline d3d11 srvconf`）**：PSNR／SSIM（補幀幀）：
+`particles 29.151/0.941`（與 srv 完全相同）、`slowpan 36.292/0.934`（同）、`pan 29.057/0.892`（同）、
+`fastpan 23.038/0.801`（srv 23.119/0.803，−0.08 dB）、`flick 25.410/0.798`（同 srv）、
+`text 20.537/0.938`（同）、`cut 28.130/0.900`（srv 27.891/0.893，+0.24 dB）。
+低信心重複沒有讓任何一段變差超過 0.1 dB，轉場反而更好。**flick 段仍比 repeat 26.047 低**：離線分析顯示
+flick 的災難幀（GT 中間幀幾乎等於上一張、但前後兩張差很多，運動快門／非線性）與其他正常幀的聚合訊號
+（殘差、速度、方向反轉）完全重疊，主機端無法只靠聚合值分開；要修需要 client 端每個像素的雙向 warp 誤差縮減，
+列為後續工作。
+
 ## 7. 弱點
 
-1. **host 要有獨立 GPU**（實測 RTX 3060 2.5 ms／幀、Intel UHD 71 ms／幀）。目前不會自動偵測 server GPU
-   太慢就停用，只看使用者設定；Intel host 開了會拖垮整場。
-2. **快甩／大量新內容比不補幀差**（flick VMAF 40.1 < repeat 47.0）。沒有整張的「信心不足就重複」判斷。
+1. **host 要有獨立 GPU**（實測 RTX 3060 2.5 ms／幀、Intel UHD 71 ms／幀）。2.0.383 起會依量到的成本／出幀間隔
+   自動停用並在條件解除後再試（§6.7）；但停用後該場就回到 client 自己的補幀，畫質是 Generic 等級。
+2. **快甩／大量新內容仍可能比不補幀差**。2.0.383 的單幀信心會處理殘差高／遮擋／轉場（cut +0.24 dB、其他段不變差），
+   但 flick 的運動快門／非線性幀與正常幀的聚合訊號重疊，這一版仍未解（flick 25.410 對 repeat 26.047）。
 3. **+1.9～4.7 Mbps** 向量頻寬；上傳吃緊的網路會有感。
 4. **Android client 沒有後端**；Linux client 2.0.382 起有後端但固定 8-bit＋CPU 解碼（10-bit／4:4:4 與硬解未做）；**Linux server 沒有實作**（能力位元只在 Windows 宣告）。
 5. **沒有主觀體感資料**（沒有人眼評分、沒有玻璃到玻璃延遲）；只有客觀指標與分段量測。
@@ -206,4 +248,5 @@ CPU 解碼＋8-bit 上傳（見 §5）。
   尚未接通。2 秒「已協商但完全沒向量」的 timeout 尚缺一個會接受協商卻不送向量的 server 來獨立驗證。
 - Android client 還沒有後端：線上格式與 `flatmvstore` 都是可攜 C++，下一步是 GLES 版 warp。
 - Linux server 沒有實作（擷取路徑不是 D3D11）；能力位元只在 Windows 宣告。
-- AV1 已支援以 `OBU_PADDING` 夾帶向量（2.0.380）；後續待實作項目為 Android client 後端、快甩／粒子信心退回、server GPU 效能自動偵測停用。
+- AV1 已支援以 `OBU_PADDING` 夾帶向量（2.0.380）；server GPU 太慢的自動停用與 cut／遮擋的單幀信心已於 2.0.383 完成（§6.7）。
+  後續：Android client 後端、flick 的逐像素雙向 warp 信心、主觀體感與玻璃到玻璃延遲。

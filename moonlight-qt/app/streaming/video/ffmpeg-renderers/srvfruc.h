@@ -28,6 +28,11 @@ public:
     // 下一次 submitFrame 用的向量（全解析度像素，srcW×srcH 座標；呼叫端換算到 FRUC 貼圖尺寸）。
     // xy＝nullptr 表示這一張沒有可用的向量（用零向量）。
     void setField(const float* xy, int gridW, int gridH, float cellPx);
+    /// §FLAT-FRUC-SRV-AUTO：這一張信心不足 → 不照向量位移，直接重複上一張（內插）／這一張（外推）。
+    /// mode：0＝正常、2＝重複上一張、3＝重複這一張（轉場）。
+    void setRepeat(bool repeat) { m_RepeatMode = repeat ? (m_Mode == Mode::Extrap ? 3 : 2) : 0; }
+    void setRepeatMode(int mode) { m_RepeatMode = mode; }
+    int repeatMode() const { return m_RepeatMode; }
 
     bool submitFrame(ID3D11DeviceContext* ctx, double timestamp) override;
     void skipFrame(ID3D11DeviceContext* ctx) override;
@@ -80,6 +85,7 @@ private:
     int m_PendingW = 0, m_PendingH = 0;
     bool m_PendingValid = false;
     bool m_LastHadVectors = false;
+    int m_RepeatMode = 0;
 
     static const int TS_RING = 4;
     Microsoft::WRL::ComPtr<ID3D11Query> m_TsDisjoint[TS_RING], m_TsBegin[TS_RING], m_TsEnd[TS_RING];

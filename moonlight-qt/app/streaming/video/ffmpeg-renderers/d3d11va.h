@@ -173,6 +173,8 @@ private:
     void blitFRUCTexture(ID3D11ShaderResourceView* srv);
     bool initFRUC(); // Lazy-init: try NvOFFRUC, fall back to GenericFRUC
     bool fallbackSrvToGeneric();
+    // §FLAT-FRUC-SRV-AUTO：停用後再試（主機恢復或 client 條件解除時重建 SrvAssistFRUC）
+    bool retrySrvAssist();
 
     // VipleStream: in-process Present timing, independent of ETW/
     // PresentMon. Benchmark target displays may be indirect-display

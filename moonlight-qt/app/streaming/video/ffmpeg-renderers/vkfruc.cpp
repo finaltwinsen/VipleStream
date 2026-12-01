@@ -8,6 +8,7 @@
 #include "settings/streamingpreferences.h"
 #include "streaming/streamutils.h"  // v1.4.168 §R2-η-2 — StreamUtils::getDisplayRefreshRate
 #include "../flatmvstore.h"         // §FLAT-FRUC-SRV — server 協力補幀向量 store
+#include "../flatmvwire.h"          // §FLAT-FRUC-SRV-AUTO — 信心旗標
 
 // VipleStream §K.1: strncpy_s + _TRUNCATE are MSVC bounds-checked CRT.
 // snprintf is cross-platform, NUL-terminates, won't overflow dst buffer.
@@ -8546,6 +8547,15 @@ void main() {
     vec2 v11 = cellVec(g0 + ivec2(1, 1));
     vec2 vb = mix(mix(v00, v10, f.x), mix(v01, v11, f.x), f.y);
 
+    // §FLAT-FRUC-SRV-AUTO：信心不足時重複（2＝重複上一張、3＝重複這一張），不做位移。
+    if (pc.mode == 2u) {
+        writeOut(x, y, fetchPrev(int(x), int(y)));
+        return;
+    }
+    if (pc.mode == 3u) {
+        writeOut(x, y, fetchCurr(int(x), int(y)));
+        return;
+    }
     if (pc.mode == 1u) {
         writeOut(x, y, sampleCurr(p + pc.t * vb));
         return;
@@ -9673,8 +9683,40 @@ void VkFrucRenderer::destroyFrucComputeResources()
 
 void VkFrucRenderer::prepareSrvAssistField(const AVFrame* frame, uint32_t width, uint32_t height, uint32_t slot, bool use)
 {
+    // §FLAT-FRUC-SRV-AUTO（2026-12-02）：主機／本機量到體驗指標超標時，這一場先回到 Generic block-match；
+    // 60/180/300 秒後（且向量又開始流動）再試。切換只在繪製執行緒內改旗標，不動串流。
+    if (use && m_SrvAssistActive && FlatMv::autoDisabled()) {
+        char detail[256];
+        FlatMv::formatAutoOffDetail(detail, sizeof(detail));
+        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                    "[VIPLE-FRUC-SRV] auto-disabled (%s): %s - switching to Generic block-match without interrupting the stream",
+                    FlatMv::autoOffReasonCode(), detail[0] ? detail : "measured thresholds exceeded");
+        m_SrvAssistActive = false;
+        m_SrvExtrap = false;
+        m_SrvRepeat = 0;
+        m_SrvHaveLast = false;
+        FlatMv::scheduleRetry(60000);
+    }
+    if (!m_SrvAssistActive && FlatMv::expected() && use && FlatMv::shouldRetryServerAssist()) {
+        m_SrvAssistActive = m_SrvWarpPipeline != VK_NULL_HANDLE;
+        if (m_SrvAssistActive) {
+            m_SrvHaveLast = false;
+            m_SrvLastFrameNumber = 0;
+            m_SrvInitTimeMs = 0;
+            m_SrvGotAnyVector = false;
+            m_SrvFramesSeen = 0;
+            m_SrvRepeat = 0;
+            m_SrvExtrap = (StreamingPreferences::get(nullptr) &&
+                           StreamingPreferences::get(nullptr)->frucBackend == StreamingPreferences::FB_SERVER_ASSIST_LL);
+            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                        "[VIPLE-FRUC-SRV] re-enabled server-assisted interpolation (Vulkan) after auto-disable");
+        }
+    }
     if (!m_SrvAssistActive || slot >= kFrucFramesInFlight || !m_SrvFieldMapped[slot]) {
         return;
+    }
+    if (use) {
+        m_SrvRepeat = 0;  // 預設照向量位移；信心不足的那一張再改成重複
     }
 
     // §FLAT-FRUC-SRV-AV1（2026-12-01）：協商後若超過 2 秒仍未收到任何向量（例如舊 server 遇到不支援的編碼或未送向量），
@@ -9712,14 +9754,25 @@ void VkFrucRenderer::prepareSrvAssistField(const AVFrame* frame, uint32_t width,
     const bool got = frame && frame->pts != AV_NOPTS_VALUE && FlatMv::take(frame->pts, f);
     bool ok = false;
     bool wroteVectors = false;
+    bool lowConf = false;
 
     if (got) {
         const bool contiguous = m_SrvHaveLast && f.frameNumber == m_SrvLastFrameNumber + 1;
         m_SrvLastFrameNumber = f.frameNumber;
         m_SrvHaveLast = true;
+        lowConf = (f.flags & flat_mv_wire::k_flag_low_confidence) != 0;
         ok = contiguous && !f.xy.empty() && f.gridW > 0 && f.gridH > 0 && f.srcW > 0 && f.srcH > 0 &&
              (size_t)f.gridW * (size_t)f.gridH <= m_SrvFieldMaxCells;
-        if (use && ok) {
+        if (use && ok && lowConf) {
+            // 信心不足：重複上一張（內插）／這一張（外推），不照錯的向量拉畫面
+            m_SrvRepeat = 2;
+            m_SrvFieldMapped[slot][0] = 0.0f;
+            m_SrvFieldMapped[slot][1] = 0.0f;
+            m_SrvCurGridW = 1;
+            m_SrvCurGridH = 1;
+            m_SrvCurCellPx = 16.0f;
+        }
+        else if (use && ok) {
             // 向量是 server 擷取解析度的像素：換算到 FRUC 緩衝尺寸（串流解析度，可能不同）
             const float sx = width > 0 ? (float)width / (float)f.srcW : 1.0f;
             const float sy = height > 0 ? (float)height / (float)f.srcH : 1.0f;
@@ -9734,7 +9787,7 @@ void VkFrucRenderer::prepareSrvAssistField(const AVFrame* frame, uint32_t width,
             m_SrvCurCellPx = (float)f.cell * sx;
             wroteVectors = true;
         } else if (use && (f.flags & 0x01)) {
-            ok = true; // 靜止：零向量本來就對（統計仍算 fallbackBlend，與 D3D11 一致）
+            ok = true; // 靜止：零向量本來就對（算「用向量」，因為結果正確）
             m_SrvFieldMapped[slot][0] = 0.0f;
             m_SrvFieldMapped[slot][1] = 0.0f;
             m_SrvCurGridW = 1;
@@ -9761,7 +9814,9 @@ void VkFrucRenderer::prepareSrvAssistField(const AVFrame* frame, uint32_t width,
     m_SrvCurHadVectors = wroteVectors;
     if (use) {
         auto& st = FlatMv::stats();
-        if (ok && got && !f.xy.empty()) {
+        if (ok && got && lowConf) {
+            st.lowConfidence++;
+        } else if (ok && got) {
             st.used++;
         } else {
             st.fallbackBlend++;
@@ -11518,7 +11573,7 @@ bool VkFrucRenderer::runFrucComputeChain(VkCommandBuffer cmd, uint32_t width, ui
             m_SrvCurCellPx,
             firstInterpDirect ? 0.0f : 0.5f,
             0.05f,
-            (m_SrvExtrap || firstInterpDirect) ? 1u : 0u
+            m_SrvRepeat ? (uint32_t)m_SrvRepeat : ((m_SrvExtrap || firstInterpDirect) ? 1u : 0u)
         };
         pfnCmdPushConst(cmd, m_SrvWarpPipeLay, VK_SHADER_STAGE_COMPUTE_BIT,
                         0, sizeof(pcSrv), &pcSrv);
@@ -15207,6 +15262,17 @@ void VkFrucRenderer::renderFrameSw(AVFrame* frame)
     static std::atomic<uint64_t> s_FrameCountSw{0};
     uint64_t fnum = s_FrameCountSw.fetch_add(1, std::memory_order_relaxed);
     bool firstFrame = (fnum < 3);
+
+    // §FLAT-FRUC-SRV-AUTO：client 端體驗指標（真實出幀間隔、補幀 GPU 成本）交給共用的停用判斷
+    if (FlatMv::expected()) {
+        static uint64_t s_LastSrvFrameMs = 0;
+        const uint64_t srvNow = SDL_GetTicks64();
+        const double gapMs = s_LastSrvFrameMs ? (double)(srvNow - s_LastSrvFrameMs) : 0.0;
+        s_LastSrvFrameMs = srvNow;
+        const int streamFps = m_StreamFps.load(std::memory_order_relaxed);
+        FlatMv::noteClientFrame(gapMs, streamFps > 0 ? 1000.0 / (double)streamFps : 16.6667,
+                                m_SrvLastWarpMs, m_SrvAssistActive);
+    }
 
     // §J.3.e.2.i.6 SW-PROF — per-phase profile timestamps for [VIPLE-VKFRUC-SW-PROF]
     // breakdown logging.  Recorded with steady_clock::now() at each phase boundary

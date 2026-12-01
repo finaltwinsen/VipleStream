@@ -65,6 +65,41 @@ TEST(FlatMvWire, StaticHasNoPayload) {
   EXPECT_TRUE(dx.empty());
 }
 
+TEST(FlatMvWire, HostOffStatusRoundTrip) {
+  std::vector<uint8_t> body;
+  flat_mv_wire::encode(hdr(120, 68, flat_mv_wire::k_flag_static | flat_mv_wire::k_flag_host_off), nullptr, nullptr, body);
+  flat_mv_wire::status_t st {};
+  st.gpu_ms_x100 = 7130;
+  st.cpu_ms_x100 = 7150;
+  st.budget_ms_x100 = 1667;
+  st.load_pct = 255;  // 欄位是 uint8，>100% 一律夾住；資訊頁用 gpu+cpu/budget 重算
+  st.reason = flat_mv_wire::k_host_off_reason_cost;
+  flat_mv_wire::append_status(body, st);
+  EXPECT_EQ(body.size(), sizeof(flat_mv_wire::header_t) + sizeof(flat_mv_wire::status_t));
+  flat_mv_wire::header_t out {};
+  std::vector<int16_t> dx, dy;
+  ASSERT_TRUE(flat_mv_wire::decode(body.data(), body.size(), out, dx, dy));
+  EXPECT_TRUE(out.flags & flat_mv_wire::k_flag_host_off);
+  flat_mv_wire::status_t got {};
+  ASSERT_TRUE(flat_mv_wire::read_status(body.data(), body.size(), got));
+  EXPECT_EQ(got.gpu_ms_x100, 7130);
+  EXPECT_EQ(got.cpu_ms_x100, 7150);
+  EXPECT_EQ(got.budget_ms_x100, 1667);
+  EXPECT_EQ(got.load_pct, 255);
+  EXPECT_EQ(got.reason, flat_mv_wire::k_host_off_reason_cost);
+}
+
+TEST(FlatMvWire, LowConfidenceHeuristic) {
+  // 殘差低、速度慢：正常（pan／text 的向量可靠）
+  EXPECT_FALSE(flat_mv_wire::low_confidence(0.01f, 0.05f, 10.0f, 1.0f));
+  // 三分之一的格殘差高：新內容／遮擋
+  EXPECT_TRUE(flat_mv_wire::low_confidence(0.03f, 0.40f, 5.0f, 1.0f));
+  // 有在動且殘差高
+  EXPECT_TRUE(flat_mv_wire::low_confidence(0.08f, 0.10f, 8.0f, 2.0f));
+  // 單向快平移（速度高、時間差大，但殘差低）→ 不要誤判
+  EXPECT_FALSE(flat_mv_wire::low_confidence(0.01f, 0.05f, 20.0f, 30.0f));
+}
+
 TEST(FlatMvWire, SeiWrapAndStripHevcAndH264) {
   std::mt19937 rng(77);
   for (int codec = 0; codec < 2; ++codec) {

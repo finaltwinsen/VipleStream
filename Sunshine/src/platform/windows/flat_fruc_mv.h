@@ -22,10 +22,16 @@ namespace platf::dxgi {
   public:
     ~flat_mv_estimator_t();
 
-    /// codec：0＝H.264、1＝HEVC、2＝AV1；cell_log2：4＝16 px、5＝32 px
-    void configure(int codec, int cell_log2) {
+    /// codec：0＝H.264、1＝HEVC、2＝AV1；cell_log2：4＝16 px、5＝32 px；
+    /// fps：這一場主機的目標出幀率（自動停用的每幀預算＝1000/fps）；
+    /// test_delay_ms／test_delay_secs：診斷用（模擬慢主機；0＝關閉，secs>0＝只在前 N 秒加延遲）。
+    void configure(int codec, int cell_log2, int fps = 60, int test_delay_ms = 0, int test_delay_secs = 0) {
       codec_ = codec;
       cell_log2_ = cell_log2;
+      fps_ = fps > 0 ? fps : 60;
+      test_delay_ms_ = test_delay_ms > 0 ? test_delay_ms : 0;
+      test_delay_until_ = std::chrono::steady_clock::now() + std::chrono::seconds(test_delay_secs > 0 ? test_delay_secs : 0);
+      test_delay_secs_ = test_delay_secs;
     }
 
     /// 編碼裝置的 device／context。shader 編譯失敗時回傳 false，之後 run()／take() 都不做事（場次照常、client 自己退回）
@@ -41,10 +47,18 @@ namespace platf::dxgi {
       return ok_;
     }
 
+    /// §FLAT-FRUC-SRV-AUTO：主機自己量到向量計算太慢而停用（client 會收到 host_off 狀態並平順退回一般補幀）。
+    bool auto_disabled() const {
+      return auto_off_;
+    }
+
   private:
     bool ensure_size(int src_w, int src_h);
     void release_sized();
     void log_stats();
+    void monitor_after_take(double cpu_ms, double interval_ms);
+    void emit_host_off(std::vector<uint8_t> &nal);
+    void set_auto_off(uint8_t reason, double gpu_ms, double cpu_ms, double budget_ms, int load_pct);
 
     struct level_t {
       ID3D11Texture2D *tex[2] = {};
@@ -74,6 +88,8 @@ namespace platf::dxgi {
     ID3D11Texture2D *q_tex_ = nullptr;
     ID3D11UnorderedAccessView *q_uav_ = nullptr;
     ID3D11Texture2D *q_staging_ = nullptr;
+    // §FLAT-FRUC-SRV-AUTO：L1 殘差（信心判斷用）。cs_refine 寫在 cost_tex_，跟 q 一起複製到 staging。
+    ID3D11Texture2D *cost_staging_ = nullptr;
 
     // GPU 計時（server 端成本）
     ID3D11Query *ts_disjoint_[3] = {};
@@ -111,6 +127,39 @@ namespace platf::dxgi {
     uint32_t st_gpu_n_ = 0;
     double st_cpu_ms_ = 0;
     double st_zero_ = 0;
+    uint32_t st_low_conf_ = 0;
+    double st_resid_ = 0;
+
+    // §FLAT-FRUC-SRV-AUTO：體驗優先的自動停用（看量到的成本與出幀間隔，不看硬體型號）。
+    bool auto_off_ = false;
+    uint8_t auto_reason_ = 0;
+    double auto_gpu_ms_ = 0;
+    double auto_cpu_ms_ = 0;
+    double auto_budget_ms_ = 16.6667;
+    int auto_load_pct_ = 0;
+    int auto_bad_secs_ = 0;
+    int auto_good_secs_ = 0;
+    int auto_warm_secs_ = 0;
+    int auto_retries_ = 0;
+    std::chrono::steady_clock::time_point auto_retry_at_ {};
+    std::chrono::steady_clock::time_point mon_t0_ {};
+    std::chrono::steady_clock::time_point last_take_ {};
+    bool have_last_take_ = false;
+    double mon_cost_sum_ = 0;
+    uint32_t mon_cost_n_ = 0;
+    double mon_interval_sum_ = 0;
+    uint32_t mon_interval_n_ = 0;
+    std::vector<float> mon_costs_;  // 這一秒的每幀成本（算 p95）
+    double latest_gpu_ms_ = 0;
+    int fps_ = 60;
+    int test_delay_ms_ = 0;
+    int test_delay_secs_ = 0;
+    std::chrono::steady_clock::time_point test_delay_until_ {};
+    uint32_t stat_frames_ = 0;  // 場次開始累計（給「已穩定 N 秒」判斷）
+
+    // 上一張的量化向量（算時間差；信心判斷用）
+    std::vector<int16_t> prev_qx_, prev_qy_;
+    int prev_gw_ = 0, prev_gh_ = 0;
   };
 
 }  // namespace platf::dxgi

@@ -390,7 +390,7 @@ namespace platf::dxgi {
         if (flat_mv_codec >= 0) {
           if (!flat_mv_tried) {
             flat_mv_tried = true;
-            flat_mv.configure(flat_mv_codec, flat_mv_cell_log2);
+            flat_mv.configure(flat_mv_codec, flat_mv_cell_log2, flat_mv_fps, flat_mv_test_delay_ms, flat_mv_test_delay_secs);
             flat_mv.init(device.get(), device_ctx.get());
           }
           if (flat_mv.ok()) {
@@ -947,6 +947,10 @@ namespace platf::dxgi {
     // §FLAT-FRUC-SRV：-1＝這個場次沒有協商（不做事）；0＝H.264、1＝HEVC
     int flat_mv_codec = -1;
     int flat_mv_cell_log2 = 4;
+    // §FLAT-FRUC-SRV-AUTO：目標出幀率與診斷延遲（由 video.cpp 的 encode_device 帶進來）
+    int flat_mv_fps = 60;
+    int flat_mv_test_delay_ms = 0;
+    int flat_mv_test_delay_secs = 0;
     bool flat_mv_tried = false;
     flat_mv_estimator_t flat_mv;
   };
@@ -962,6 +966,9 @@ namespace platf::dxgi {
     int convert(platf::img_t &img_base) override {
       base.flat_mv_codec = flat_mv_codec;
       base.flat_mv_cell_log2 = flat_mv_cell_log2;
+      base.flat_mv_fps = flat_mv_fps;
+      base.flat_mv_test_delay_ms = flat_mv_test_delay_ms;
+      base.flat_mv_test_delay_secs = flat_mv_test_delay_secs;
       return base.convert(img_base);
     }
 
@@ -1091,6 +1098,9 @@ namespace platf::dxgi {
     int convert(platf::img_t &img_base) override {
       base.flat_mv_codec = flat_mv_codec;
       base.flat_mv_cell_log2 = flat_mv_cell_log2;
+      base.flat_mv_fps = flat_mv_fps;
+      base.flat_mv_test_delay_ms = flat_mv_test_delay_ms;
+      base.flat_mv_test_delay_secs = flat_mv_test_delay_secs;
       return base.convert(img_base);
     }
 

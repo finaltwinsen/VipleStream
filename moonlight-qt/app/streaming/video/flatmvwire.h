@@ -23,6 +23,7 @@
  */
 #pragma once
 
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -33,6 +34,12 @@ namespace flat_mv_wire {
   constexpr uint8_t k_version = 1;
   constexpr uint8_t k_flag_static = 0x01;  ///< 這一張跟上一張是同一個畫面（server 重送舊幀）：沒有位元流，位移全 0
   constexpr uint8_t k_flag_reset = 0x02;  ///< 這一張沒有可用的上一張（第一張、解析度變了）：不要拿來補幀
+  /// §FLAT-FRUC-SRV-AUTO（2026-12-02）：這一張的向量信心不足（殘差高、快甩／大量新內容）。
+  /// client 對這一張改用「重複上一張」而不是照向量位移，避免補得比不補還差。
+  constexpr uint8_t k_flag_low_confidence = 0x04;
+  /// §FLAT-FRUC-SRV-AUTO：server 量到自己的向量計算太慢，已自動停用。這一張沒有位元流（同時帶 k_flag_static），
+  /// 後面接一個 status_t（8 B）。舊 client 會把它當「靜止」跳過，行為等於不補幀。
+  constexpr uint8_t k_flag_host_off = 0x08;
 
   /// SEI user_data_unregistered 的 UUID（隨機產生；固定不改）
   constexpr uint8_t k_uuid[16] = {0x7a, 0x1c, 0x56, 0x69, 0x70, 0x6c, 0x65, 0x46, 0x4d, 0x56, 0x9e, 0x31, 0x42, 0xd8, 0x0b, 0x6e};
@@ -53,6 +60,72 @@ namespace flat_mv_wire {
   };
 #pragma pack(pop)
   static_assert(sizeof(header_t) == 16, "flat_mv_wire::header_t must be 16 bytes");
+
+  /// §FLAT-FRUC-SRV-AUTO：server 自動停用時附在 header 後面的量測值（主機端的判斷依據，給 client 資訊頁顯示）。
+  /// 單位：毫秒 ×100（uint16，最大 655.35 ms）；load_pct＝向量工作佔每幀預算的百分比（可 >100）。
+  constexpr uint8_t k_host_off_reason_cost = 1;  ///< 向量計算成本 / 每幀預算連續超標
+  constexpr uint8_t k_host_off_reason_fps = 2;   ///< 主機實際出幀間隔連續超過目標
+#pragma pack(push, 1)
+  struct status_t {
+    uint16_t gpu_ms_x100;
+    uint16_t cpu_ms_x100;
+    uint16_t budget_ms_x100;
+    uint8_t load_pct;
+    uint8_t reason;
+  };
+#pragma pack(pop)
+  static_assert(sizeof(status_t) == 8, "flat_mv_wire::status_t must be 8 bytes");
+
+  /// 把 status_t 接在 encode() 輸出的 header 後面（host_off 時沒有位元流）。
+  inline void append_status(std::vector<uint8_t> &body, const status_t &st) {
+    const uint8_t *p = reinterpret_cast<const uint8_t *>(&st);
+    body.insert(body.end(), p, p + sizeof(status_t));
+  }
+
+  /// 從 decode 用的 body 取出 status_t；沒有（舊 server／舊格式）回 false。
+  inline bool read_status(const uint8_t *body, size_t len, status_t &st) {
+    if (!body || len < sizeof(header_t) + sizeof(status_t)) {
+      return false;
+    }
+    std::memcpy(&st, body + sizeof(header_t), sizeof(status_t));
+    return true;
+  }
+
+  // ---------------------------------------------------------------- 向量信心（單幀層級）
+  /// 主機端／離線 harness 共用的低成本信心判斷：只用已經算好的向量與殘差，不需要額外 GPU pass。
+  /// mean_resid：L1 殘差（0..1 亮度平均絕對差）；low_cell_ratio：殘差 > 0.05 的格數比例；
+  /// mean_speed：平均位移（全解析度像素／幀）；temporal_delta：與上一張同格向量的平均差（像素／幀）。
+  /// 門檻的理由（2026-12-02）：殘差高＝遮擋／新內容，位移會把錯的東西拉進來（flick）；時間差大＝快甩／
+  /// 方向突然改變，內插會落後；純慢速平移（pan／text）殘差低、時間差小，維持補幀。實測調校見
+  /// docs/specs/flat_fruc_server_assist.md §6.7 與 scripts/benchmark/results/round-1202-fruc-auto/。
+  inline bool low_confidence(float mean_resid, float low_cell_ratio, float mean_speed, float temporal_delta) {
+    (void) temporal_delta;  // 保留給 log／調校；實測快甩與單向快平移的聚合訊號重疊，不用它當門檻
+    if (low_cell_ratio >= 0.35f) {
+      return true;  // 超過三分之一的格殘差過高：新內容／遮擋／轉場太多
+    }
+    if (mean_resid >= 0.060f && mean_speed >= 3.0f) {
+      return true;  // 有在動但補不準（粒子、破圖邊緣）
+    }
+    return false;
+  }
+
+  /// 同格向量與上一張的平均差（沒有上一張時回 0）。
+  inline float temporal_delta(const int16_t *qx, const int16_t *qy, int gw, int gh,
+                              const int16_t *px, const int16_t *py, int pgw, int pgh) {
+    if (!qx || !qy || !px || !py || gw <= 0 || gh <= 0 || gw != pgw || gh != pgh) {
+      return 0.0f;
+    }
+    double sum = 0.0;
+    size_t n = 0;
+    for (int y = 0; y < gh; ++y) {
+      for (int x = 0; x < gw; ++x) {
+        const size_t i = (size_t) y * gw + x;
+        sum += std::abs((double) qx[i] - (double) px[i]) + std::abs((double) qy[i] - (double) py[i]);
+        ++n;
+      }
+    }
+    return n ? (float) (sum / (double) n) : 0.0f;
+  }
 
   // ---------------------------------------------------------------- 位元讀寫
   struct bit_writer_t {

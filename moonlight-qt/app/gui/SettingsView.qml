@@ -1865,13 +1865,13 @@ Flickable {
                         // it expecting "best quality". The GPU note
                         // below is the simplest way to set expectations
                         // up-front.
-                        frucBackendModel.append({text: qsTr("Generic Compute (recommended — lowest latency, any GPU)"), val: 0})
+                        frucBackendModel.append({text: qsTr("Generic Compute (fallback — used automatically when the host is too slow)"), val: 0})
                         frucBackendModel.append({text: qsTr("NVIDIA Optical Flow (HW flow + warp; NVIDIA RTX 20+)"), val: 1})
                         frucBackendModel.append({text: qsTr("DirectML — RIFE ML model (needs strong GPU; Tensor Core RTX 30/40+)"), val: 2})
                         frucBackendModel.append({text: qsTr("NCNN-Vulkan RIFE (experimental; cross-vendor: NV/AMD/Intel)"), val: 3})
                         // §FLAT-FRUC-SRV（2026-12-01）：向量由主機在編碼前算好、隨影像送來；這台只做位移＋混合（任何 GPU）。
-                        // 主機不支援時自動退回 Generic。這一場會改走 Direct3D 11 渲染。
-                        frucBackendModel.append({text: qsTr("Server-assisted (host computes motion; light on any GPU)"), val: 4})
+                        // §FLAT-FRUC-SRV-AUTO（2026-12-02）：新安裝的預設；主機不支援或量到自己太慢時自動退回 Generic。
+                        frucBackendModel.append({text: qsTr("Server-assisted (recommended — host computes motion; light on any GPU)"), val: 4})
                         frucBackendModel.append({text: qsTr("Server-assisted, low latency (extrapolate; no added delay)"), val: 5})
                         // §REVIEW-1111（第二輪）：存檔的值超出清單時選第一項，不要變成「什麼都沒選」
                         var fb = StreamingPreferences.frucBackend
@@ -1884,7 +1884,7 @@ Flickable {
                     ToolTip.delay: 1000
                     ToolTip.timeout: 5000
                     ToolTip.visible: hovered
-                    ToolTip.text: qsTr("Server-assisted: the host computes motion vectors from the original frames before encoding and sends them with the video (about 1-5 Mbps); this device only shifts and blends, so it runs on any GPU including integrated ones. Needs a VipleStream host that supports it; otherwise Generic is used. The low-latency variant extrapolates from the newest frame instead of waiting for the next one.") + "\n\n" + qsTr("Generic Compute: D3D11/GLES motion-estimation + warp shader. ~1-2ms latency, scales to 240 fps, works on every D3D11 GPU including iGPU. The default and best fit for most users.\n\nNVIDIA Optical Flow: dedicated NVOFA hardware on Turing+ (RTX 20/30/40 series). ~5ms on consumer cards, ~13ms on workstation Ampere (A1000-class). HW-accelerated optical flow gives slightly different artefact profile from Generic on disocclusion edges.\n\nDirectML: runs the bundled RIFE 4.25 lite ONNX model on the D3D12 DirectML EP — *real* motion-compensated ML interpolation, best visual quality on dynamic content. Per-op kernel-launch overhead (~25 ms baseline regardless of resolution) means it needs a Tensor-Core-class GPU (RTX 30/40 mainstream or better) to keep up at 720p+ in real time. On weaker GPUs the client auto-cascades the inference resolution down (1080p → 720p → 540p → 480p → 360p) and falls back to Generic if even 360p can't fit the frame budget.")
+                    ToolTip.text: qsTr("Server-assisted (default for new installs): the host computes motion vectors from the original frames before encoding and sends them with the video (about 1-5 Mbps); this device only shifts and blends, so it runs on any GPU including integrated ones. If the host measures that the vector computation no longer fits its frame budget, it turns this off and the client smoothly falls back to Generic; it retries later. Scenes where motion is unreliable (fast whips, lots of new content) are repeated instead of warped. The low-latency variant extrapolates from the newest frame instead of waiting for the next one.") + "\n\n" + qsTr("Generic Compute: D3D11/GLES motion-estimation + warp shader. ~1-2ms latency, scales to 240 fps, works on every D3D11 GPU including iGPU. Used automatically when server-assisted is unavailable or the host is too slow.\n\nNVIDIA Optical Flow: dedicated NVOFA hardware on Turing+ (RTX 20/30/40 series). ~5ms on consumer cards, ~13ms on workstation Ampere (A1000-class). HW-accelerated optical flow gives slightly different artefact profile from Generic on disocclusion edges.\n\nDirectML: runs the bundled RIFE 4.25 lite ONNX model on the D3D12 DirectML EP — *real* motion-compensated ML interpolation, best visual quality on dynamic content. Per-op kernel-launch overhead (~25 ms baseline regardless of resolution) means it needs a Tensor-Core-class GPU (RTX 30/40 mainstream or better) to keep up at 720p+ in real time. On weaker GPUs the client auto-cascades the inference resolution down (1080p → 720p → 540p → 480p → 360p) and falls back to Generic if even 360p can't fit the frame budget.")
                 }
 
                 AutoResizingComboBox {

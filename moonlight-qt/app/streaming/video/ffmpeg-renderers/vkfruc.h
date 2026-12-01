@@ -1828,6 +1828,7 @@ private:
     bool                  m_SrvAssistRequested = false;
     bool                  m_SrvAssistActive    = false;
     bool                  m_SrvExtrap          = false;
+    int                   m_SrvRepeat          = 0;  // §FLAT-FRUC-SRV-AUTO：0 正常、2 重複上一張、3 重複這一張（轉場）
     bool                  m_SrvWantFallbackLog = false;
     VkShaderModule        m_SrvWarpShaderMod   = VK_NULL_HANDLE;
     VkDescriptorSetLayout m_SrvWarpDsl         = VK_NULL_HANDLE;

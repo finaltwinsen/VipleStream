@@ -457,6 +457,11 @@ namespace platf {
     /// §FLAT-FRUC-SRV：-1＝不算向量；0＝H.264、1＝HEVC（make_encode_device 依場次設定）
     int flat_mv_codec = -1;
     int flat_mv_cell_log2 = 4;
+    /// §FLAT-FRUC-SRV-AUTO：這一場主機的目標出幀率（自動停用的每幀預算＝1000/fps）
+    int flat_mv_fps = 60;
+    /// §FLAT-FRUC-SRV-AUTO：診斷用（模擬慢主機；正式設定為 0）
+    int flat_mv_test_delay_ms = 0;
+    int flat_mv_test_delay_secs = 0;
   };
 
   struct avcodec_encode_device_t: encode_device_t {

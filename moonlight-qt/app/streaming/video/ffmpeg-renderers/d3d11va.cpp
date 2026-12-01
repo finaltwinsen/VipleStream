@@ -25,6 +25,7 @@
 #include "genericfruc.h"
 #include "srvfruc.h"
 #include "../flatmvstore.h"
+#include "../flatmvwire.h"
 #include "directmlfruc.h"
 #include "ncnnfruc.h"
 #include "settings/streamingpreferences.h"
@@ -1259,15 +1260,25 @@ void D3D11VARenderer::renderFrame(AVFrame* frame)
         if (!m_SrvFruc) {
             return;
         }
+        if (use) {
+            m_SrvFruc->setRepeatMode(0);  // 預設照向量位移；信心不足的那一張再改成重複
+        }
         FlatMv::Field f;
         const bool got = frame->pts != AV_NOPTS_VALUE && FlatMv::take(frame->pts, f);
         bool ok = false;
+        bool lowConf = false;
         if (got) {
             const bool contiguous = m_SrvHaveLast && f.frameNumber == m_SrvLastFrameNumber + 1;
             m_SrvLastFrameNumber = f.frameNumber;
             m_SrvHaveLast = true;
+            lowConf = (f.flags & flat_mv_wire::k_flag_low_confidence) != 0;
             ok = contiguous && !f.xy.empty() && f.gridW > 0 && f.srcW > 0 && f.srcH > 0;
-            if (use && ok) {
+            if (use && ok && lowConf) {
+                // §FLAT-FRUC-SRV-AUTO：信心不足（快甩／轉場）時重複上一張，比錯位移好
+                m_SrvFruc->setRepeatMode(2);
+                m_SrvFruc->setField(nullptr, 0, 0, 0);
+            }
+            else if (use && ok) {
                 // 向量是 server 擷取解析度的像素：換算到 FRUC 貼圖（串流解析度，可能不同）
                 const float sx = (float)m_FrucTextureWidth / (float)f.srcW;
                 const float sy = (float)m_FrucTextureHeight / (float)f.srcH;
@@ -1278,7 +1289,7 @@ void D3D11VARenderer::renderFrame(AVFrame* frame)
                 m_SrvFruc->setField(f.xy.data(), f.gridW, f.gridH, f.cell * sx);
             }
             else if (use && (f.flags & 0x01)) {
-                ok = true;  // 靜止：零向量本來就對（只是不算「用了向量」）
+                ok = true;  // 靜止：零向量本來就對（算「用向量」，因為結果正確）
                 m_SrvFruc->setField(nullptr, 0, 0, 0);
             }
             else if (use) {
@@ -1293,7 +1304,10 @@ void D3D11VARenderer::renderFrame(AVFrame* frame)
         }
         if (use) {
             auto& st = FlatMv::stats();
-            if (ok && got && !f.xy.empty()) {
+            if (ok && got && lowConf) {
+                st.lowConfidence++;
+            }
+            else if (ok && got) {
                 st.used++;
             }
             else {
@@ -1321,6 +1335,10 @@ void D3D11VARenderer::renderFrame(AVFrame* frame)
     uint32_t expectedMs = (m_DecoderParams.frameRate > 0) ? (1000 / m_DecoderParams.frameRate) : 33;
     m_LastRenderTimeMs = now;
     m_RenderFrameCount++;
+    // §FLAT-FRUC-SRV-AUTO：client 端體驗指標（真實出幀間隔、補幀 GPU 成本）交給共用的停用判斷
+    if (FlatMv::expected()) {
+        FlatMv::noteClientFrame((double)gap, (double)expectedMs, FlatMv::frucGpuMs(), m_SrvFruc != nullptr);
+    }
 
     // Update rolling window of recent gaps (skip bootstrap frames).
     if (m_RenderFrameCount > 2) {
@@ -1362,6 +1380,29 @@ void D3D11VARenderer::renderFrame(AVFrame* frame)
 
     // §FLAT-FRUC-SRV-AV1（2026-12-01）：協商後若超過 2 秒仍未收到任何向量（例如舊 server 遇到 AV1 或不支援），
     // 自動熱切換為 GenericFRUC 並更新狀態原因，避免一直停在零向量混合。必須在 renderVideo() 之前切換，RTV 才會對。
+    // §FLAT-FRUC-SRV-AUTO（2026-12-02）：主機自己量到太慢、或 client 量到體驗指標超標 → 平順切回 Generic。
+    // 這裡不動串流、不重建解碼器；切換後由 shouldRetryServerAssist() 在 60/180/300 秒後再試。
+    if (m_SrvFruc && FlatMv::autoDisabled() && !m_FRUCPaused) {
+        static uint64_t s_LastAutoLogMs = 0;
+        const uint64_t autoNow = SDL_GetTicks64();
+        if (s_LastAutoLogMs == 0 || autoNow - s_LastAutoLogMs > 5000) {
+            s_LastAutoLogMs = autoNow;
+            char detail[256];
+            FlatMv::formatAutoOffDetail(detail, sizeof(detail));
+            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                        "[VIPLE-FRUC-SRV] auto-disabled (%s): %s - falling back to Generic interpolation without interrupting the stream",
+                        FlatMv::autoOffReasonCode(), detail[0] ? detail : "measured thresholds exceeded");
+        }
+        if (fallbackSrvToGeneric()) {
+            FlatMv::scheduleRetry(60000);
+        }
+    }
+    else if (!m_SrvFruc && FlatMv::expected() && !m_FRUCPaused && FlatMv::shouldRetryServerAssist()) {
+        if (!retrySrvAssist()) {
+            FlatMv::scheduleRetry(60000);
+        }
+    }
+
     if (m_SrvFruc && !m_SrvGotAnyVector && !m_FRUCPaused) {
         if (FlatMv::stats().auWith.load(std::memory_order_relaxed) > 0) {
             m_SrvGotAnyVector = true;
@@ -3071,6 +3112,40 @@ bool D3D11VARenderer::fallbackSrvToGeneric()
     delete oldSrv;
     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                 "[VIPLE-FRUC-SRV] switched to GenericFRUC (%dx%d)",
+                m_FrucTextureWidth, m_FrucTextureHeight);
+    return true;
+}
+
+// §FLAT-FRUC-SRV-AUTO：再試——把目前的 Generic 後端收掉，重新走一次帶 server 協力的初始化。
+// 串流不用中斷：只有 FRUC 後端在這一個繪製執行緒內換掉，下一個 Present 就生效。
+bool D3D11VARenderer::retrySrvAssist()
+{
+    if (m_SrvFruc || m_FRUC || !FlatMv::expected()) {
+        return false;
+    }
+    if (FlatMv::hostAutoDisabled() || FlatMv::codec() < 0) {
+        return false;
+    }
+    auto* oldGen = m_GenericFRUC;
+    {
+        SDL_AtomicLock(&m_FrucPubLock);
+        m_GenericFRUCPub.store(nullptr);
+        SDL_AtomicUnlock(&m_FrucPubLock);
+    }
+    m_GenericFRUC = nullptr;
+    delete oldGen;
+    m_FRUCInitFailed = false;
+    if (!initFRUC() || !m_SrvFruc) {
+        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                    "[VIPLE-FRUC-SRV] retry of server-assisted interpolation failed; keeping Generic");
+        return false;
+    }
+    m_SrvHaveLast = false;
+    m_SrvFramesSeen = 0;
+    m_SrvInitTimeMs = SDL_GetTicks64();
+    m_SrvGotAnyVector = false;
+    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                "[VIPLE-FRUC-SRV] re-enabled server-assisted interpolation (%dx%d) after auto-disable",
                 m_FrucTextureWidth, m_FrucTextureHeight);
     return true;
 }

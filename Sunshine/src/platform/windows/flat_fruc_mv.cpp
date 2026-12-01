@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstring>
 #include <string>
+#include <thread>
 
 // platform includes
 #include <d3dcompiler.h>
@@ -129,6 +130,7 @@ namespace platf::dxgi {
     rel(q_uav_);
     rel(q_tex_);
     rel(q_staging_);
+    rel(cost_staging_);
     src_w_ = src_h_ = 0;
     have_prev_ = 0;
   }
@@ -221,6 +223,16 @@ namespace platf::dxgi {
       release_sized();
       return false;
     }
+    // §FLAT-FRUC-SRV-AUTO：殘差（R32_FLOAT）也要讀回來算信心
+    D3D11_TEXTURE2D_DESC cd {};
+    cost_tex_->GetDesc(&cd);
+    cd.BindFlags = 0;
+    cd.Usage = D3D11_USAGE_STAGING;
+    cd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    if (FAILED(dev_->CreateTexture2D(&cd, nullptr, &cost_staging_))) {
+      release_sized();
+      return false;
+    }
     src_w_ = src_w;
     src_h_ = src_h;
     have_prev_ = 0;
@@ -230,7 +242,7 @@ namespace platf::dxgi {
   }
 
   void flat_mv_estimator_t::run(ID3D11ShaderResourceView *capture_srv, int src_w, int src_h, bool linear_in) {
-    if (!ok_ || !capture_srv) {
+    if (!ok_ || !capture_srv || auto_off_) {
       return;
     }
     if (!ensure_size(src_w, src_h)) {
@@ -340,6 +352,9 @@ namespace platf::dxgi {
         dispatch(cs_pack_, s, 3, u, 1, groups(gw_), groups(gh_));
       }
       ctx_->CopyResource(q_staging_, q_tex_);
+      if (cost_staging_) {
+        ctx_->CopyResource(cost_staging_, cost_tex_);
+      }
     }
 
     if (timed) {
@@ -355,11 +370,138 @@ namespace platf::dxgi {
     cur_ = p;
   }
 
+  void flat_mv_estimator_t::emit_host_off(std::vector<uint8_t> &nal) {
+    flat_mv_wire::header_t h {};
+    h.version = flat_mv_wire::k_version;
+    h.flags = flat_mv_wire::k_flag_static | flat_mv_wire::k_flag_host_off;
+    h.cell_log2 = (uint8_t) cell_log2_;
+    h.step_q3 = 8;
+    h.grid_w = (uint16_t) std::max(1, gw_);
+    h.grid_h = (uint16_t) std::max(1, gh_);
+    h.src_w = (uint16_t) std::max(1, src_w_);
+    h.src_h = (uint16_t) std::max(1, src_h_);
+    body_.clear();
+    flat_mv_wire::encode(h, nullptr, nullptr, body_);
+    flat_mv_wire::status_t st {};
+    st.gpu_ms_x100 = (uint16_t) std::clamp(auto_gpu_ms_ * 100.0, 0.0, 65535.0);
+    st.cpu_ms_x100 = (uint16_t) std::clamp(auto_cpu_ms_ * 100.0, 0.0, 65535.0);
+    st.budget_ms_x100 = (uint16_t) std::clamp(auto_budget_ms_ * 100.0, 0.0, 65535.0);
+    st.load_pct = (uint8_t) std::clamp(auto_load_pct_, 0, 255);
+    st.reason = auto_reason_;
+    flat_mv_wire::append_status(body_, st);
+    flat_mv_wire::wrap_sei(codec_, body_, nal);
+    ++st_static_;
+  }
+
+  void flat_mv_estimator_t::set_auto_off(uint8_t reason, double gpu_ms, double cpu_ms, double budget_ms, int load_pct) {
+    auto_off_ = true;
+    auto_reason_ = reason;
+    auto_gpu_ms_ = gpu_ms;
+    auto_cpu_ms_ = cpu_ms;
+    auto_budget_ms_ = budget_ms;
+    auto_load_pct_ = load_pct;
+    const int delay_s = std::min(300, 60 * (1 << std::min(2, auto_retries_)));
+    auto_retry_at_ = std::chrono::steady_clock::now() + std::chrono::seconds(delay_s);
+    ++auto_retries_;
+    BOOST_LOG(warning) << "[VIPLE-FRUC-SRV] server auto-disabled: vector work "sv << (int) (cpu_ms + gpu_ms)
+                       << " ms/frame (gpu="sv << gpu_ms << " cpu="sv << cpu_ms << ", budget="sv << budget_ms
+                       << ", load="sv << load_pct << "%, reason="sv << (reason == flat_mv_wire::k_host_off_reason_fps ? "fps" : "cost")
+                       << "); client falls back to its own interpolation, retry in "sv << delay_s << " s"sv;
+  }
+
+  void flat_mv_estimator_t::monitor_after_take(double cpu_ms, double interval_ms) {
+    const auto now = std::chrono::steady_clock::now();
+    if (mon_t0_.time_since_epoch().count() == 0) {
+      mon_t0_ = now;
+    }
+    const double budget = 1000.0 / (double) std::max(1, fps_);
+    const double cost = cpu_ms + latest_gpu_ms_;
+    mon_cost_sum_ += cost;
+    mon_costs_.push_back((float) cost);
+    ++mon_cost_n_;
+    if (interval_ms > 0.0 && interval_ms < 10000.0) {
+      mon_interval_sum_ += interval_ms;
+      ++mon_interval_n_;
+    }
+    if (std::chrono::duration<double>(now - mon_t0_).count() < 1.0 || mon_cost_n_ == 0) {
+      return;
+    }
+    const double avg_cost = mon_cost_sum_ / (double) mon_cost_n_;
+    const double avg_int = mon_interval_n_ ? mon_interval_sum_ / (double) mon_interval_n_ : budget;
+    std::vector<float> costs = mon_costs_;
+    std::nth_element(costs.begin(), costs.begin() + (size_t) (costs.size() * 0.95), costs.end());
+    const double p95_cost = costs[(size_t) (costs.size() * 0.95) < costs.size() ? (size_t) (costs.size() * 0.95) : costs.size() - 1];
+    const int load_pct = (int) std::lround(avg_cost * 100.0 / budget);
+    ++auto_warm_secs_;
+    const bool warm = auto_warm_secs_ > 3;
+    const bool bad = warm && (avg_cost > 0.40 * budget || avg_int > 1.25 * budget);
+    if (bad) {
+      ++auto_bad_secs_;
+      auto_good_secs_ = 0;
+      if (auto_bad_secs_ == 1 || auto_bad_secs_ % 5 == 0) {
+        BOOST_LOG(warning) << "[VIPLE-FRUC-SRV] server vector work over budget for "sv << auto_bad_secs_
+                           << " s: cost avg="sv << avg_cost << " ms p95="sv << p95_cost << " budget="sv << budget
+                           << " ms load="sv << load_pct << "% frame_interval="sv << avg_int << " ms"sv;
+      }
+      if (auto_bad_secs_ >= 15) {
+        set_auto_off(avg_int > 1.25 * budget ? flat_mv_wire::k_host_off_reason_fps : flat_mv_wire::k_host_off_reason_cost,
+                     latest_gpu_ms_, avg_cost - latest_gpu_ms_, budget, load_pct);
+      }
+    } else {
+      auto_good_secs_++;
+      auto_bad_secs_ = 0;
+      if (auto_good_secs_ >= 60 && auto_retries_ > 0) {
+        auto_retries_ = 0;
+        BOOST_LOG(info) << "[VIPLE-FRUC-SRV] server vector work stable again for 60 s (cost avg="sv << avg_cost
+                        << " ms budget="sv << budget << " ms load="sv << load_pct << "%)"sv;
+      }
+    }
+    mon_t0_ = now;
+    mon_cost_sum_ = mon_interval_sum_ = 0;
+    mon_cost_n_ = mon_interval_n_ = 0;
+    mon_costs_.clear();
+  }
+
   bool flat_mv_estimator_t::take(std::vector<uint8_t> &nal) {
     if (!ok_ || src_w_ == 0) {
       return false;
     }
     const auto t0 = std::chrono::steady_clock::now();
+    const double interval_ms = have_last_take_ ?
+      std::chrono::duration<double, std::milli>(t0 - last_take_).count() : 0.0;
+    last_take_ = t0;
+    have_last_take_ = true;
+
+    if (auto_off_) {
+      if (t0 < auto_retry_at_) {
+        emit_host_off(nal);
+        ++st_frames_;
+        st_bytes_ += nal.size();
+        log_stats();
+        return true;
+      }
+      // 條件解除後再試：清掉上一張、從靜止重新開始，避免拿 60 秒前的向量去補
+      auto_off_ = false;
+      have_prev_ = 0;
+      fresh_ = false;
+      prev_gw_ = prev_gh_ = 0;
+      prev_qx_.clear();
+      prev_qy_.clear();
+      auto_bad_secs_ = auto_good_secs_ = 0;
+      auto_warm_secs_ = 0;
+      mon_cost_sum_ = mon_interval_sum_ = 0;
+      mon_cost_n_ = mon_interval_n_ = 0;
+      mon_costs_.clear();
+      mon_t0_ = t0;
+      BOOST_LOG(info) << "[VIPLE-FRUC-SRV] server re-enabling vector work (retry #"sv << auto_retries_
+                      << "): measuring again"sv;
+    }
+
+    // 診斷用：模擬慢主機（0＝關閉；secs>0＝只在前 N 秒）。不影響正常的成本量測路徑。
+    if (test_delay_ms_ > 0 && (test_delay_secs_ <= 0 || t0 < test_delay_until_)) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(test_delay_ms_));
+    }
+
     flat_mv_wire::header_t h {};
     h.version = flat_mv_wire::k_version;
     h.cell_log2 = (uint8_t) cell_log2_;
@@ -380,17 +522,59 @@ namespace platf::dxgi {
         qx_.resize((size_t) gw_ * gh_);
         qy_.resize((size_t) gw_ * gh_);
         size_t zeros = 0;
+        double speed = 0;
         for (int y = 0; y < gh_; ++y) {
           const int16_t *row = reinterpret_cast<const int16_t *>(static_cast<const uint8_t *>(m.pData) + (size_t) y * m.RowPitch);
           for (int x = 0; x < gw_; ++x) {
             qx_[(size_t) y * gw_ + x] = row[2 * x];
             qy_[(size_t) y * gw_ + x] = row[2 * x + 1];
             zeros += (row[2 * x] == 0 && row[2 * x + 1] == 0) ? 1 : 0;
+            speed += std::abs((double) row[2 * x]) + std::abs((double) row[2 * x + 1]);
           }
         }
         ctx_->Unmap(q_staging_, 0);
         st_zero_ += (double) zeros / (double) std::max(1, gw_ * gh_);
         have_field = true;
+
+        // 信心：殘差（L1 最佳位移的平均亮度差）＋向量時間差。取樣 1/4 格，成本可忽略。
+        float mean_resid = 0.0f;
+        float low_ratio = 0.0f;
+        if (cost_staging_) {
+          D3D11_MAPPED_SUBRESOURCE cm {};
+          if (SUCCEEDED(ctx_->Map(cost_staging_, 0, D3D11_MAP_READ, 0, &cm))) {
+            double sum = 0.0;
+            size_t n = 0, low = 0;
+            for (int y = 0; y < g8h_; y += 2) {
+              const float *row = reinterpret_cast<const float *>(static_cast<const uint8_t *>(cm.pData) + (size_t) y * cm.RowPitch);
+              for (int x = 0; x < g8w_; x += 2) {
+                const float v = row[x];
+                sum += v;
+                if (v > 0.05f) {
+                  ++low;
+                }
+                ++n;
+              }
+            }
+            ctx_->Unmap(cost_staging_, 0);
+            if (n) {
+              mean_resid = (float) (sum / (double) n);
+              low_ratio = (float) low / (float) n;
+            }
+          }
+        }
+        const float mean_speed = (float) (speed / (double) std::max(1, gw_ * gh_ * 2));
+        const float tdelta = flat_mv_wire::temporal_delta(qx_.data(), qy_.data(), gw_, gh_,
+                                                          prev_qx_.data(), prev_qy_.data(), prev_gw_, prev_gh_);
+        if (flat_mv_wire::low_confidence(mean_resid, low_ratio, mean_speed, tdelta)) {
+          h.flags |= flat_mv_wire::k_flag_low_confidence;
+          ++st_low_conf_;
+        }
+
+        st_resid_ += mean_resid;
+        prev_qx_ = qx_;
+        prev_qy_ = qy_;
+        prev_gw_ = gw_;
+        prev_gh_ = gh_;
       } else {
         h.flags = flat_mv_wire::k_flag_reset;
       }
@@ -411,15 +595,20 @@ namespace platf::dxgi {
       UINT64 b = 0, e = 0;
       if (ctx_->GetData(ts_begin_[i], &b, sizeof(b), D3D11_ASYNC_GETDATA_DONOTFLUSH) == S_OK &&
           ctx_->GetData(ts_end_[i], &e, sizeof(e), D3D11_ASYNC_GETDATA_DONOTFLUSH) == S_OK && !dj.Disjoint && dj.Frequency > 0 && e >= b) {
-        st_gpu_ms_ += (double) (e - b) * 1000.0 / (double) dj.Frequency;
+        const double gpu_ms = (double) (e - b) * 1000.0 / (double) dj.Frequency;
+        st_gpu_ms_ += gpu_ms;
+        latest_gpu_ms_ = gpu_ms;
         ++st_gpu_n_;
       }
       ts_pending_[i] = 0;
     }
 
     ++st_frames_;
+    ++stat_frames_;
     st_bytes_ += nal.size();
-    st_cpu_ms_ += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    const double cpu_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    st_cpu_ms_ += cpu_ms;
+    monitor_after_take(cpu_ms, interval_ms);
     log_stats();
     return true;
   }
@@ -437,12 +626,18 @@ namespace platf::dxgi {
                     << " gpu_ms="sv << (st_gpu_n_ ? st_gpu_ms_ / st_gpu_n_ : 0.0)
                     << " cpu_ms="sv << st_cpu_ms_ / st_frames_
                     << " zero_cells="sv << (moving ? (int) (100.0 * st_zero_ / moving) : 0) << '%'
+                    << " low_conf="sv << (moving ? (int) (100.0 * st_low_conf_ / moving) : 0) << '%'
+                    << " resid="sv << (moving ? st_resid_ / moving : 0.0)
+                    << " budget_ms="sv << (1000.0 / (double) std::max(1, fps_))
+                    << " auto_off="sv << (auto_off_ ? 1 : 0)
                     << " grid="sv << gw_ << 'x' << gh_;
     stat_t0_ = now;
     st_frames_ = st_static_ = 0;
     st_bytes_ = 0;
     st_gpu_ms_ = st_cpu_ms_ = st_zero_ = 0;
     st_gpu_n_ = 0;
+    st_low_conf_ = 0;
+    st_resid_ = 0;
   }
 
 }  // namespace platf::dxgi

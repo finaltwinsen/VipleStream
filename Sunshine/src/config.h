@@ -185,6 +185,11 @@ namespace config {
     /// §FLAT-FRUC-SRV（2026-12-01）：flat_fruc_srv。平面串流 server 協力補幀——client 要求時（設定頁的補幀方式選
     /// 「server 協力」）在編碼前用原始畫面算動態向量、隨影像送出。預設開；只在 client 要求的場次才會做事。
     bool flat_fruc_srv = true;
+    /// §FLAT-FRUC-SRV-AUTO（2026-12-02，診斷用）：故意在每幀向量計算後加延遲，模擬慢主機，驗證「自動停用／再試」。
+    /// delay_secs = 0 表示整場都加延遲；> 0 表示只在前 N 秒加，之後恢復正常（同一場可看到停用後再試成功）。
+    /// 正式使用保持 0（關閉）。
+    int flat_fruc_srv_test_delay_ms = 0;
+    int flat_fruc_srv_test_delay_secs = 0;
   };
 
   struct audio_t {

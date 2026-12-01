@@ -20,6 +20,8 @@ enum class UnavailableReason : int {
     CodecUnsupported,
     CaptureUnsupported,
     NoVectorsTimeout,
+    HostTooSlow,      // §FLAT-FRUC-SRV-AUTO：主機量到自己太慢，主動停用
+    ClientOverload,   // §FLAT-FRUC-SRV-AUTO：client 量到補幀成本／出幀間隔超標
 };
 
 struct Field {
@@ -42,6 +44,7 @@ struct Stats {
     // 繪製端（補幀）
     std::atomic<uint32_t> used{0};         // 用 server 向量補出來的幀
     std::atomic<uint32_t> fallbackBlend{0};// 這一張沒有可用向量（遺失、不連續、reset）→ 只做平均
+    std::atomic<uint32_t> lowConfidence{0};// 向量信心不足 → 這一張重複上一張（不照向量位移）
     std::atomic<uint32_t> gpuUsX100{0};    // 最近的每幀補幀 GPU 時間（0.01 ms）
 };
 
@@ -75,7 +78,22 @@ Stats& stats();
 // 給浮層／log：從 session 開始累計的簡短狀態（繁中）
 void formatOverlay(char* out, int len);
 
-// 繪製執行緒：每 10 秒印一行 [VIPLE-FRUC-SRV] client 10s
+// 繪製執行緒：每 10 秒印一行 [VIPLE-FRUC-SRV] client 10s（同時做體驗優先的自動停用判斷）
 void maybeLog();
+
+// §FLAT-FRUC-SRV-AUTO（2026-12-02）：體驗優先的自動停用
+//   host 端：server 量到向量計算太慢 → 在每張影像帶 host_off 狀態（含量到的 ms 與預算），client 立刻平順退回一般補幀。
+//   client 端：向量可用率、補幀 GPU 成本、真實出幀間隔（p95）連續兩個 10 秒窗口超標 → 退回一般補幀。
+//   兩端都有遲滯與再試：主機 60／180／300 秒後再試；client 60／180／300 秒後再試。
+void noteClientFrame(double realGapMs, double expectedGapMs, double warpMs, bool usedVectors);
+bool autoDisabled();                 // 主機或 client 任一邊已判定停用
+bool hostAutoDisabled();
+bool clientAutoDisabled();
+const char* autoOffReasonCode();
+const char* autoOffReasonTextZh();
+void formatAutoOffDetail(char* out, int len);  // 量到的數字（給資訊頁與 log）
+bool shouldRetryServerAssist();      // 再試時間到：回 true 一次（renderer 據此重建 server 協力後端）
+void scheduleRetry(int delayMs);     // 退回 Generic 時由 renderer 呼叫（主機停用與 client 停用共用）
+bool vectorsRecent(int withinMs = 2000);
 
 } // namespace FlatMv

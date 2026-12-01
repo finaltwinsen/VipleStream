@@ -47,6 +47,15 @@ void main(uint3 id : SV_DispatchThreadID) {
   float2 v11 = cellVec(g0 + int2(1, 1));
   float2 vb = lerp(lerp(v00, v10, f.x), lerp(v01, v11, f.x), f.y);
 
+  // §FLAT-FRUC-SRV-AUTO：信心不足時重複（2＝重複上一張、3＝重複這一張），不做位移。
+  if (mode == 2 || mode == 3) {
+    float2 uv = p * invSize;
+    float3 rep = (mode == 2) ? prevTex.SampleLevel(linSamp, uv, 0).rgb
+                             : curTex.SampleLevel(linSamp, uv, 0).rgb;
+    outTex[id.xy] = float4(rep, 1.0);
+    return;
+  }
+
   if (mode == 1) {
     float2 uv = (p + t * vb) * invSize;
     outTex[id.xy] = float4(curTex.SampleLevel(linSamp, uv, 0).rgb, 1.0);
