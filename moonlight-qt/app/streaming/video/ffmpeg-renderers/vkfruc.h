@@ -87,7 +87,10 @@ public:
     //                VK_KHR_video_decode_* 但有 VAAPI 的 Linux 機器.
     enum class CompositeMode { None, D3D11_HEVC, ProbeOnly, VAAPI_VK };
 
-    VkFrucRenderer(int pass, CompositeMode compositeMode = CompositeMode::None);
+    // §FLAT-FRUC-SRV（2026-12-02）：swUpload=true 表示這個實例專門吃 CPU
+    // 解碼後的 YUV420P／NV12（Vulkan compute 上傳路徑）。ffmpeg.cpp 在
+    // Linux server 協力補幀時會明確指定，不再依賴 VIPLE_VKFRUC_SW 環境變數。
+    VkFrucRenderer(int pass, CompositeMode compositeMode = CompositeMode::None, bool swUpload = false);
     ~VkFrucRenderer() override;
 
     bool initialize(PDECODER_PARAMETERS params) override;
@@ -1819,6 +1822,37 @@ private:
         VkDebugUtilsMessageTypeFlagsEXT types,
         const VkDebugUtilsMessengerCallbackDataEXT* pCallbackData,
         void* pUserData);
+
+    // §FLAT-FRUC-SRV（2026-12-01）：Linux/Vulkan server 協力補幀狀態與資源
+    // （移植自 d3d11_srvfruc_warp.hlsl，純 Vulkan 1.1 compute，不依賴 NVIDIA）。
+    bool                  m_SrvAssistRequested = false;
+    bool                  m_SrvAssistActive    = false;
+    bool                  m_SrvExtrap          = false;
+    bool                  m_SrvWantFallbackLog = false;
+    VkShaderModule        m_SrvWarpShaderMod   = VK_NULL_HANDLE;
+    VkDescriptorSetLayout m_SrvWarpDsl         = VK_NULL_HANDLE;
+    VkPipelineLayout      m_SrvWarpPipeLay     = VK_NULL_HANDLE;
+    VkPipeline            m_SrvWarpPipeline    = VK_NULL_HANDLE;
+    VkDescriptorSet       m_SrvWarpDescSet[kFrucFramesInFlight] = {};
+    VkBuffer              m_SrvFieldBuf[kFrucFramesInFlight]    = {};
+    VkDeviceMemory        m_SrvFieldMem[kFrucFramesInFlight]    = {};
+    float*                m_SrvFieldMapped[kFrucFramesInFlight] = {};
+    size_t                m_SrvFieldMaxCells   = 0;
+    uint32_t              m_SrvLastFrameNumber = 0;
+    bool                  m_SrvHaveLast        = false;
+    int                   m_SrvCurGridW        = 1;
+    int                   m_SrvCurGridH        = 1;
+    float                 m_SrvCurCellPx       = 16.0f;
+    bool                  m_SrvCurHadVectors   = false;
+    uint64_t              m_SrvInitTimeMs      = 0;
+    bool                  m_SrvGotAnyVector    = false;
+    int                   m_SrvFramesSeen      = 0;
+    double                m_SrvLastWarpMs      = 0.0;
+    double                m_SrvLastChainMs     = 0.0;
+    std::string           m_DeviceNameStr;
+    uint32_t              m_DeviceVendorId     = 0;
+
+    void prepareSrvAssistField(const AVFrame* frame, uint32_t width, uint32_t height, uint32_t slot, bool use);
 };
 
 // §J.3.e.2.i.57 (v1.4.122) — shared atomic for decode latency throttle.

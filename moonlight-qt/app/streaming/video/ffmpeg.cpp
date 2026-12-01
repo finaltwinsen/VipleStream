@@ -331,14 +331,31 @@ static bool hasVulkanVideoDecodeQueue()
 static inline bool hasVulkanVideoDecodeQueue() { return false; }
 #endif
 
-// §FLAT-FRUC-SRV（2026-12-01）：使用者選了「server 協力」補幀而且 server 接受了：這一場走 D3D11 渲染路徑
-// （server 協力的 client 端目前只有 D3D11 後端；Vulkan 渲染器的內建補幀不吃外部向量）。選 Vulkan 渲染器的人也一樣。
+// §FLAT-FRUC-SRV（2026-12-01）：使用者選了「server 協力」補幀而且 server 接受了：
+// Windows 走 D3D11 渲染路徑（SrvAssistFRUC）；Linux 走 Vulkan 渲染路徑（VkFrucRenderer）。
 static inline bool srvAssistWantsD3D11()
 {
+#ifdef Q_OS_WIN32
     auto* prefs = StreamingPreferences::get(nullptr);
     return FlatMv::expected() && prefs && prefs->enableFrameInterpolation &&
            (prefs->frucBackend == StreamingPreferences::FB_SERVER_ASSIST ||
             prefs->frucBackend == StreamingPreferences::FB_SERVER_ASSIST_LL);
+#else
+    return false;
+#endif
+}
+
+static inline bool srvAssistWantsVkFruc()
+{
+#if defined(HAVE_LIBPLACEBO_VULKAN) && !defined(Q_OS_WIN32)
+    auto* prefs = StreamingPreferences::get(nullptr);
+    return prefs && prefs->enableFrameInterpolation &&
+           !(LiGetVrFlags() & VIPLE_VR_SF_ENABLED) &&
+           (prefs->frucBackend == StreamingPreferences::FB_SERVER_ASSIST ||
+            prefs->frucBackend == StreamingPreferences::FB_SERVER_ASSIST_LL);
+#else
+    return false;
+#endif
 }
 
 // §J.3.f integration (2026-05-04) — fold three env-var gates into Settings:
@@ -357,7 +374,9 @@ static inline bool shouldPreferVulkanDecoderCascade()
         return SDL_atoi(e) != 0;
     }
     auto* prefs = StreamingPreferences::get(nullptr);
-    return prefs && prefs->rendererSelection == StreamingPreferences::RS_VULKAN && !srvAssistWantsD3D11();
+    return prefs &&
+           (prefs->rendererSelection == StreamingPreferences::RS_VULKAN || srvAssistWantsVkFruc()) &&
+           !srvAssistWantsD3D11();
 }
 
 // VIPLE_VK_FRUC_GENERIC controls which renderer is returned for vulkan
@@ -372,7 +391,9 @@ static inline bool shouldUseVkFrucRendererForVulkanHwaccel()
         return SDL_atoi(e) != 0;
     }
     auto* prefs = StreamingPreferences::get(nullptr);
-    return prefs && prefs->rendererSelection == StreamingPreferences::RS_VULKAN && !srvAssistWantsD3D11();
+    return prefs &&
+           (prefs->rendererSelection == StreamingPreferences::RS_VULKAN || srvAssistWantsVkFruc()) &&
+           !srvAssistWantsD3D11();
 }
 
 // (§B Phase B 重啟 — shouldUseVkFrucForD3D11Composite 已移除)
@@ -2901,7 +2922,7 @@ bool FFmpegVideoDecoder::tryInitializeRendererForUnknownDecoder(const AVCodec* d
 #ifdef HAVE_LIBPLACEBO_VULKAN
     auto* vkPrefs = StreamingPreferences::get(nullptr);
     bool prefsForceD3D11 = (vkPrefs && vkPrefs->rendererSelection == StreamingPreferences::RS_D3D11) || srvAssistWantsD3D11();
-    bool prefsWantVulkan = vkPrefs && vkPrefs->rendererSelection == StreamingPreferences::RS_VULKAN;
+    bool prefsWantVulkan = (vkPrefs && vkPrefs->rendererSelection == StreamingPreferences::RS_VULKAN) || srvAssistWantsVkFruc();
     // §B-DUMP — VIPLE_VKFRUC_DUMP_DIR implicitly forces VkFrucRenderer SW
     // path (overrides RS_D3D11 default).  Without this, dump code in
     // vkfruc.cpp never executes because D3D11 renderer is selected.
@@ -2921,9 +2942,13 @@ bool FFmpegVideoDecoder::tryInitializeRendererForUnknownDecoder(const AVCodec* d
     // §J.3.f integration (2026-05-04) — RS_VULKAN now triggers this path
     // by default (no env var needed).  VIPLE_VKFRUC_SW=1 still forces SW
     // upload for debug.
-    bool wantVkDecoderInner = shouldPreferVulkanDecoderCascade() && !envDumpDir;
+    bool wantVkDecoderInner = tryHwAccel && shouldPreferVulkanDecoderCascade() && !envDumpDir;
+    // §FLAT-FRUC-SRV（2026-12-02）：Linux server 協力即使 envWantVkDecoder 為真也
+    // 先試軟體解碼上傳（Vulkan hwaccel 在目前 NVIDIA 驅動會崩潰）。
+    const bool linuxSrvAssist = srvAssistWantsVkFruc();
     // envDumpDir overrides prefsForceD3D11 (dump diagnostics has highest priority)
-    if ((!prefsForceD3D11 || envDumpDir) && !wantVkDecoderInner && (prefsWantVulkan || envForceVulkan)) {
+    if ((!prefsForceD3D11 || envDumpDir) && (!wantVkDecoderInner || linuxSrvAssist) &&
+        (prefsWantVulkan || envForceVulkan || linuxSrvAssist)) {
         // SW h264/hevc/av1 decoders default to YUV420P output.  We try
         // YUV420P unconditionally — if decoder_pix_fmts list is missing
         // (newer FFmpeg returns NULL for some SW decoders), iterating
@@ -2934,7 +2959,9 @@ bool FFmpegVideoDecoder::tryInitializeRendererForUnknownDecoder(const AVCodec* d
                     "(pix_fmts list size unknown — trying with YUV420P preferred)",
                     decoder->name);
         if (tryInitializeRenderer(decoder, AV_PIX_FMT_YUV420P, params, nullptr, nullptr,
-                                   []() -> IFFmpegRenderer* { return new VkFrucRenderer(0); })) {
+                                   []() -> IFFmpegRenderer* {
+                                       return new VkFrucRenderer(0, VkFrucRenderer::CompositeMode::None, true);
+                                   })) {
             SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                         "[VIPLE-VKFRUC-SW] VkFrucRenderer SW chosen, skipping HW cascade");
             return true;
@@ -2945,7 +2972,9 @@ bool FFmpegVideoDecoder::tryInitializeRendererForUnknownDecoder(const AVCodec* d
 #endif
 
     // This might be a hwaccel decoder, so try any hw configs first
-    if (tryHwAccel) {
+    // §FLAT-FRUC-SRV（2026-12-02）：Linux server 協力只用軟體解碼＋Vulkan compute
+    // （Vulkan／VAAPI 硬解在這台 NVIDIA 驅動上分別會崩潰／無法匯出 DMA-BUF）。
+    if (tryHwAccel && !linuxSrvAssist) {
         // §J.3.c.1 — Vulkan-first override.  ffmpeg returns hw_configs in
         // [D3D11VA, NONE, DXVA2, VULKAN, D3D12VA] order on Windows, so
         // D3D11VA succeeds at index 0 and Vulkan never gets tried.  When
@@ -3617,7 +3646,7 @@ bool FFmpegVideoDecoder::initializePyroWave(PDECODER_PARAMETERS params)
 #ifdef HAVE_LIBPLACEBO_VULKAN
     auto* vkPrefs = StreamingPreferences::get(nullptr);
     bool prefsForceD3D11 = (vkPrefs && vkPrefs->rendererSelection == StreamingPreferences::RS_D3D11) || srvAssistWantsD3D11();
-    bool prefsWantVulkan = vkPrefs && vkPrefs->rendererSelection == StreamingPreferences::RS_VULKAN;
+    bool prefsWantVulkan = (vkPrefs && vkPrefs->rendererSelection == StreamingPreferences::RS_VULKAN) || srvAssistWantsVkFruc();
     if (!prefsForceD3D11 && prefsWantVulkan &&
         !(params->videoFormat & (VIDEO_FORMAT_MASK_10BIT | VIDEO_FORMAT_MASK_YUV444))) {
         if (tryInitBackend([]() -> IFFmpegRenderer* { return new VkFrucRenderer(0); })) {
@@ -3676,8 +3705,8 @@ bool FFmpegVideoDecoder::initializeInternal(PDECODER_PARAMETERS params)
     // 路徑，避開了我們自製 nvvideoparser 的 9 個 bug）.  失敗會 fall
     // through 標準 cascade（D3D11VA/DXVA2）保底.
     auto* vkPrefs2 = StreamingPreferences::get(nullptr);
-    bool prefsForceD3D11_2 = vkPrefs2 && vkPrefs2->rendererSelection == StreamingPreferences::RS_D3D11;
-    bool prefsWantVulkan_2 = vkPrefs2 && vkPrefs2->rendererSelection == StreamingPreferences::RS_VULKAN;
+    bool prefsForceD3D11_2 = (vkPrefs2 && vkPrefs2->rendererSelection == StreamingPreferences::RS_D3D11) || srvAssistWantsD3D11();
+    bool prefsWantVulkan_2 = (vkPrefs2 && vkPrefs2->rendererSelection == StreamingPreferences::RS_VULKAN) || srvAssistWantsVkFruc();
     // §B-DUMP — VIPLE_VKFRUC_DUMP_DIR implicitly forces VkFrucRenderer SW.
     bool envDumpDir_2      = !qgetenv("VIPLE_VKFRUC_DUMP_DIR").isEmpty();
     bool envForceVulkan_2  = qEnvironmentVariableIntValue("VIPLE_VKFRUC_SW") != 0 || envDumpDir_2;
@@ -3686,6 +3715,17 @@ bool FFmpegVideoDecoder::initializeInternal(PDECODER_PARAMETERS params)
     // §REVIEW-1118：強制軟體解碼時這段自動優先會直接載入 Vulkan 硬解並 return，使用者的設定不會生效
     if (params->vds == StreamingPreferences::VDS_FORCE_SOFTWARE) {
         envWantVkDecoder = false;
+    }
+    // §FLAT-FRUC-SRV（2026-12-02）：Linux server 協力固定走 CPU 解碼＋Vulkan
+    // compute 上傳。FFmpeg 的 Vulkan hwaccel 在目前 NVIDIA 驅動（620.73.04）
+    // 會於 QueueSubmit2 崩潰，VAAPI→Vulkan 在 nvidia-vaapi-driver 也不支援
+    // DMA-BUF 匯出；軟體解碼是跨廠商唯一穩定的路徑（AMD／Intel 同樣可用）。
+    const bool linuxSrvAssistSw = srvAssistWantsVkFruc();
+    if (linuxSrvAssistSw) {
+        envWantVkDecoder = false;
+        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                    "[VIPLE-FRUC-SRV] Linux server-assisted backend uses software decode + Vulkan compute upload "
+                    "(Vulkan hwaccel skipped: current NVIDIA QueueSubmit2 path is unstable)");
     }
     if (envWantVkDecoder) {
         SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,

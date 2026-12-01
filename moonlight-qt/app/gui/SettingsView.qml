@@ -1763,6 +1763,7 @@ Flickable {
                 Label {
                     width: parent.width
                     visible: frameInterpolationCheck.checked && StreamingPreferences.showAdvancedSettings  // §SETTINGS-ADV
+                             && Qt.platform.os === "windows"
                              && StreamingPreferences.rendererSelection === StreamingPreferences.RS_VULKAN
                     text: qsTr("The Vulkan renderer uses the built-in interpolation engine (same as Generic). Switch to Direct3D 11 to choose a different engine. Server-assisted modes switch the stream to Direct3D 11 automatically.")
                     font.pointSize: 10

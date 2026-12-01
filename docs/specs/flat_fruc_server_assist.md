@@ -65,10 +65,13 @@ client 在送進解碼器前剝掉、解碼成向量，補幀時只做「照向�
 | client | `streaming/video/flatmvstore.{h,cpp}` | 解碼執行緒剝 SEI、解碼、以 rtpTimestamp 為鍵交給繪製端；統計與浮層文字 |
 | client | `streaming/video/ffmpeg-renderers/srvfruc.{h,cpp}`、`shaders/d3d11_srvfruc_warp.hlsl` | D3D11 後端：內插（6 候選加權）／外推 |
 | client | `d3d11va.cpp` | 後端選擇、每張取向量（檢查幀號連續）、外推時先顯示真幀再顯示外推幀 |
+| client | `streaming/video/ffmpeg-renderers/vkfruc.{h,cpp}` | **Linux（2.0.382）** Vulkan 1.1 compute 後端：`kVkFrucSrvWarpShaderGlsl`（1:1 移植 D3D11 HLSL）、8-bit YUV420P／NV12 CPU 上傳、內插與外推、`[VIPLE-FRUC-SRV] client 10s` 統計 |
+| client | `streaming/video/ffmpeg.cpp`、`session.cpp` | **Linux（2.0.382）** 路由到 VkFrucRenderer；server 協力時固定 CPU 解碼＋8-bit 請求（避開目前 NVIDIA Vulkan hwaccel 的 QueueSubmit2 崩潰與 VAAPI DMA-BUF 匯出限制）；無向量／主機不支援時退回 Generic 並寫原因 |
 | client | `session.cpp`、`ffmpeg.cpp`、`settings/streamingpreferences.h`、`gui/SettingsView.qml`、`cli/commandlineparser.cpp` | 協商、剝除、浮層、設定頁兩個新選項（`FB_SERVER_ASSIST`＝4、`FB_SERVER_ASSIST_LL`＝5）、CLI `--fruc-backend server|server-ll` |
 | 量測 | `cli/frucofflined3d11.{h,cpp}` | `VipleStream.exe fruc-offline d3d11 <seq> <out> <backend> <adapter> [shader_dir] [cell_log2]`：所有 D3D11 後端的離線補幀＋GPU 計時 |
 
-選了「server 協力」時，這一場一律走 Direct3D 11 渲染（Vulkan 渲染器的內建補幀不吃外部向量）。
+選了「server 協力」時：Windows 這一場一律走 Direct3D 11 渲染；Linux 走 Vulkan compute（`VkFrucRenderer`），
+使用 CPU 解碼後的 8-bit 畫面，不依賴 NVOF／CUDA 等 NVIDIA 專屬功能。
 
 ## 6. 量測
 
@@ -139,13 +142,33 @@ client 在送進解碼器前剝掉、解碼成向量，補幀時只做「照向�
   本功能 0.20 ms、缺向量時退回重複前一張。
 - 代價是 host GPU 與 2.3 Mbps，且快甩／粒子場景會比不補幀差。
 
+### 6.6 Linux client 實測（2.0.382，2026-12-02）
+
+環境：CachyOS 桌機、NVIDIA GTX 1660 Ti（driver 620.73.04）、client 1920x1080、host 60 fps→client 2x 120 fps、
+Windows host（RTX 獨立 GPU）跑 Remnant: From the Ashes；畫面動態時量測。Linux 後端固定
+CPU 解碼＋8-bit 上傳（見 §5）。
+
+| 編碼 | 向量（10 s） | 向量頻寬 | 補幀用向量／退回平均 | client GPU | decode p50 | render p50 |
+|---|---|---|---|---|---|---|
+| H.264（自動選到） | 600/600（100%） | 1294～1349 kbps | 591～600／0～9 | 0.35～0.38 ms | 3.7～5.2 ms | 1.16～1.50 ms |
+| HEVC（強制，8-bit） | 600/600（100%） | 1207～1351 kbps | 591～601／0～9 | 0.37～0.39 ms | 7.1～7.7 ms | 0.72～0.97 ms |
+| AV1（強制，8-bit，`OBU_PADDING`） | 599～601/600 | 986～1095 kbps | 590～601／0～10 | 0.36～0.39 ms | 5.8～6.7 ms | 1.19～1.47 ms |
+
+- host 端同場 `[VIPLE-FRUC-SRV] server 10s`：`gpu_ms 0.519～0.523`、`kbps 1006～1096`、`zero_cells 95～99%`、
+  `cpu_ms 0.10～0.14`。
+- 主機 `flat_fruc_srv = disabled`：server 不再宣告能力（`VipleStreamVR 0xfeb`），client 記錄
+  `reason=server_unsupported` 後立刻切回 `VkFruc-block-match`（Generic）；overlay 顯示
+  「已改用一般補幀（主機不支援或設定已停用）」、輸出 120.2 fps、每幀 GPU 4.37 ms。
+- 限制：CPU 解碼在 1080p60 足夠（HEVC 約 7 ms／幀），4K 未量；只支援 8-bit 4:2:0；「已協商但完全沒向量」
+  的 2 秒 timeout 這次沒有獨立觸發（需要會接受協商卻不送向量的 server），只驗到主機不支援／停用的立即退回。
+
 ## 7. 弱點
 
 1. **host 要有獨立 GPU**（實測 RTX 3060 2.5 ms／幀、Intel UHD 71 ms／幀）。目前不會自動偵測 server GPU
    太慢就停用，只看使用者設定；Intel host 開了會拖垮整場。
 2. **快甩／大量新內容比不補幀差**（flick VMAF 40.1 < repeat 47.0）。沒有整張的「信心不足就重複」判斷。
 3. **+1.9～4.7 Mbps** 向量頻寬；上傳吃緊的網路會有感。
-4. **Linux／Android client 沒有後端**；**Linux server 沒有實作**（能力位元只在 Windows 宣告）。
+4. **Android client 沒有後端**；Linux client 2.0.382 起有後端但固定 8-bit＋CPU 解碼（10-bit／4:4:4 與硬解未做）；**Linux server 沒有實作**（能力位元只在 Windows 宣告）。
 5. **沒有主觀體感資料**（沒有人眼評分、沒有玻璃到玻璃延遲）；只有客觀指標與分段量測。
 7. 外推（低延遲）在遮擋邊緣／轉場會破；`srvll` 的 VMAF 46.5 明顯低於內插 51.5。
 8. 「server 端開著對沒協商的 client 零成本」是設計與 log 驗證（沒有 dispatch、沒有附加 SEI），
@@ -157,8 +180,10 @@ client 在送進解碼器前剝掉、解碼成向量，補幀時只做「照向�
 
 1. **切模式**：client 開串流 → 設定（齒輪）→「Frame interpolation (FRUC)」打勾 → 展開「進階設定」→
    「補幀方式」選 **Server-assisted (host computes motion; light on any GPU)**，或
-   **Server-assisted, low latency (extrapolate; no added delay)**。選了之後這一場會自動改用 Direct3D 11 渲染
-   （Vulkan 渲染器的內建補幀不吃外部向量）。
+   **Server-assisted, low latency (extrapolate; no added delay)**。選了之後：Windows 這一場自動改用
+   Direct3D 11 渲染；Linux（2.0.382）走 Vulkan compute，並自動要求 8-bit 與 CPU 解碼上傳。
+   Linux CLI 例：`VipleStream-Client-*-linux-x64.AppImage stream <host> Desktop --renderer vulkan
+   --frame-interpolation --fruc-backend server --fps 120 --resolution 1920x1080 --performance-overlay`。
 2. **看 overlay**：串流中按 overlay 快捷鍵（預設 `Ctrl+Alt+Shift+F`，或設定頁的顯示統計）→ 找 `FRUC` 那一行：
    - 方案名稱應顯示 server 協力；`FRUC` 後面的 ms 是本幀補幀成本（Intel 內顯約 1～4 ms、NVIDIA <1 ms）。
    - 向量狀態：`vec` 每 10 秒的 `recv/total`（正常 100%）。
@@ -176,7 +201,9 @@ client 在送進解碼器前剝掉、解碼成向量，補幀時只做「照向�
 
 ## 9. 已知限制與下一步
 
-- Linux（Vulkan／VAAPI 渲染）與 Android client 還沒有 server 協力後端：線上格式（`flatmvwire.h`）與 `flatmvstore` 都是可攜 C++，
-  下一步是把 `d3d11_srvfruc_warp.hlsl` 移植成 Vulkan compute（VkFruc 的 warp 階段已有同型的取樣）與 GLES（Android）。
+- Linux client 的 Vulkan compute 後端已於 2.0.382 完成（`vkfruc.cpp` 的 `kVkFrucSrvWarpShaderGlsl`，1:1 移植
+  `d3d11_srvfruc_warp.hlsl`）；目前固定 8-bit／CPU 解碼，10-bit、4:4:4 與硬解（Vulkan video／VAAPI DMA-BUF）
+  尚未接通。2 秒「已協商但完全沒向量」的 timeout 尚缺一個會接受協商卻不送向量的 server 來獨立驗證。
+- Android client 還沒有後端：線上格式與 `flatmvstore` 都是可攜 C++，下一步是 GLES 版 warp。
 - Linux server 沒有實作（擷取路徑不是 D3D11）；能力位元只在 Windows 宣告。
-- AV1 已支援以 `OBU_PADDING` 夾帶向量（2.0.380）；後續待實作項目為 Linux／Android client 後端、快甩／粒子信心退回、server GPU 效能自動偵測停用。
+- AV1 已支援以 `OBU_PADDING` 夾帶向量（2.0.380）；後續待實作項目為 Android client 後端、快甩／粒子信心退回、server GPU 效能自動偵測停用。

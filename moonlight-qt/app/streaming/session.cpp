@@ -2198,8 +2198,12 @@ bool Session::initialize(QQuickWindow* qtWindow)
                     m_StreamConfig.fps);
     }
     else if (m_Preferences->enableFrameInterpolation) {
+        // §FLAT-FRUC-SRV：選「server 協力」時固定走 2x 主動內插／外推，不吃 Vulkan 被動／3x 設定
+        const bool isSrvAssist = m_Preferences &&
+            (m_Preferences->frucBackend == StreamingPreferences::FB_SERVER_ASSIST ||
+             m_Preferences->frucBackend == StreamingPreferences::FB_SERVER_ASSIST_LL);
         // §REVIEW-1104：只有 rendererSelection == RS_VULKAN 才啟用被動補幀，其他 renderer 視為關閉以與預設位元率計算一致
-        const bool isVulkan = m_Preferences && m_Preferences->rendererSelection == StreamingPreferences::RS_VULKAN;
+        const bool isVulkan = m_Preferences && m_Preferences->rendererSelection == StreamingPreferences::RS_VULKAN && !isSrvAssist;
         const bool passive = isVulkan && m_Preferences->vkfrucPassiveMode;
         // §RES-BITRATE（C08）：主動與被動都交給 getDefaultBitrate 判斷（被動＝全幀、不加 headroom；主動＝÷2／÷3）
         m_BitrateFruc = true;
@@ -2553,6 +2557,23 @@ bool Session::initialize(QQuickWindow* qtWindow)
         // Deprioritize 8-bit codecs if HDR is enabled
         m_SupportedVideoFormats.deprioritizeByMask(~VIDEO_FORMAT_MASK_10BIT);
     }
+
+#if defined(Q_OS_LINUX) && defined(HAVE_LIBPLACEBO_VULKAN)
+    // §FLAT-FRUC-SRV（2026-12-02）：Linux 的 server 協力後端走 YUV420P／NV12
+    // （8-bit）CPU 上傳＋Vulkan compute；10-bit（P010）目前沒有上傳路徑。
+    // 這裡主動只要求 8-bit，避免 host 送 10-bit 後 VkFruc 只能退回一般路徑。
+    {
+        const bool srvAssistSelected = !m_VrRequested && m_Preferences->enableFrameInterpolation &&
+            (m_Preferences->frucBackend == StreamingPreferences::FB_SERVER_ASSIST ||
+             m_Preferences->frucBackend == StreamingPreferences::FB_SERVER_ASSIST_LL);
+        if (srvAssistSelected && (m_SupportedVideoFormats & VIDEO_FORMAT_MASK_10BIT)) {
+            m_SupportedVideoFormats.removeByMask(VIDEO_FORMAT_MASK_10BIT);
+            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                        "[VIPLE-FRUC-SRV] Linux server-assisted backend uploads 8-bit frames; "
+                        "requesting 8-bit video instead of 10-bit");
+        }
+    }
+#endif
 
     switch (m_Preferences->windowMode)
     {
@@ -4893,11 +4914,11 @@ bool Session::startConnectionAsync()
             m_StreamConfig.flatMultilink = 0;
             // §FLAT-FRUC-SRV（2026-12-01）：使用者選了「server 協力」補幀、補幀有開、server 宣告支援、不是 VR 才要求。
             // server 回 <VipleStreamFlatFrucSrv>1 才等向量；沒回（舊 server）時 renderer 照原本的順序退回 Generic。
-            // client 端目前只有 Windows（D3D11）後端：其他平台不要求，免得 server 白算、白送向量。
+            // client 端支援 Windows（D3D11）與 Linux（Vulkan compute）後端；其他平台不要求，免得 server 白算、白送向量。
             const bool flatFrucSrvSelected = !m_VrRequested && m_Preferences->enableFrameInterpolation &&
                                              (m_Preferences->frucBackend == StreamingPreferences::FB_SERVER_ASSIST ||
                                               m_Preferences->frucBackend == StreamingPreferences::FB_SERVER_ASSIST_LL);
-#ifdef Q_OS_WIN
+#if defined(Q_OS_WIN) || defined(HAVE_LIBPLACEBO_VULKAN)
             const bool flatFrucSrvClientOk = true;
 #else
             const bool flatFrucSrvClientOk = false;
