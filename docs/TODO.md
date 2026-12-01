@@ -11,7 +11,7 @@
 |---|---|---|
 | **Active（M0～M4a 與 2.0.x 已發佈；剩下列尾項）** | **§VR** 2.0 Steam Frame（桌面模式 + PCVR） | 設計見 `docs/vr_architecture.md`、`docs/vr_protocol.md`、`docs/steam_frame_client.md`、`docs/steamvr_driver.md`；完成史在 git log。近期待辦見下方各日期章節與「§VR 補充」。**早期留下、還沒收掉的（多數要核對是否仍成立）**：(1) V4／V5 未解——9 次中 3 次 vrcompositor 自己重畫第 0 層（T4 圖案解不出）；消費端停止／standby 時 vrcompositor `AcquireSync` 逾時、`ReleaseSync 0x887a0001`，根因未明；維護 tick 每 60 s 建 D3D11 device 對串流的影響未量；RTSP dynamicRange 覆寫在現行 client 下觸發不到。(2) V5／V6 延後——註銷 hook／`--steamvr-driver uninstall`、T5／T7、PoC-10、PoC-5a（selftest `--preset` 未實作）；G-DRV 2（T4 不經 manual 的 1 h hold、`reproj` 獨立量測、Present 間隔 p99 要逐幀 log）、3／3'／3''（要 `--probe space` 與 `gdrv:chaperone-offset` preset）、4b／4c、5（空白注入）、6（T7）；`--attach-session`、`--only cleanup`；stub 模式下 guard 不還原；session 結束後 SteamVR 不會自動關（待核對）；上行 tracking 在下行斷線後改走 QUIC 且不回 ENet；GPU copy timestamp 抽樣；S3-09 重定值待確認（vr_architecture §8.2）。(3) XR 桌面——XR 模式平面 backend 仍建 swapchain、開場 shader 預熱；VAAPI 比軟解 R +3 的固定偏移（Frame iris 待實機比對）；Frame 左手面鍵幾何與左 view 開關實機確認。(4) 配戴 A/B——A4 overscan 0 vs 3；錯配若真的發生，再把 release 與 publish 併進同一段 queueMutex；§VR-REARM 的 Frame 實機驗證。(5) Windows CLI 串流行程被強制結束後可能停在結束階段（剩 1 條執行緒、`taskkill` 殺不掉、鎖住 `temp\moonlight`；打包腳本已改成把鎖住的檔案移到 `temp\moonlight.locked-*`），根因未查。(6) 實機 PoC-2b／G-β、PoC-F-pre（要使用者在場）。見下方「§VR 補充」 |
 | **Active (已建置，逐項驗證大多還沒做)** | **§PERF-R2** 第二輪效率審查（2026-11-13～14） | A 節 49 項（不需實機就能改的）：47 項完成、2 項做了一半（A15 的 AVCodec／PyroWave 那一半、A21 的設定頁 VR 區 Loader），沒有略過或撤回的。Windows client／server、Android、頭盔 aarch64 都建得出來，Windows client `--help` 連跑兩次 rc=0；頭盔 11-14 兩場無人、三場配戴整場正常（注視點分塊走頂點屬性那條路）。**還沒做**：macOS server 的建置、依總表逐項驗、A25／A39 的畫面逐像素比對。B 節 32 項（要實機量測或配戴才能決定）還沒動。細節見下方「§PERF-R2」一節與本機 `temp/perf_review_1113/r2fix_00_summary.md` |
-| **Active (Windows／Linux 已實作、已量測；Android 未做)** | **§FLAT-FRUC-SRV** 平面串流 server 協力補幀 | 2.0.379（`4c24a68d`）＋ 2.0.380 支援 AV1：host 在編碼前用原始畫面算 1/8 網格向量（MED＋Exp-Golomb，60 fps 約 1.9～4.7 Mbps；AV1 桌面動態實測 668～680 kbps）包成 SEI（H.264/HEVC）或 `OBU_PADDING`（AV1）隨影像送出；client D3D11 只做位移＋混合（Intel 內顯 2.12～3.54 ms／幀、NVIDIA 0.20 ms）。**Linux 2.0.382 起**以 Vulkan 1.1 compute 後端支援（CPU 解碼 → 8-bit YUV420P/NV12 上傳，GTX 1660 Ti 實測 0.35～0.39 ms／幀、向量 100%，HEVC／AV1／H.264 都通）。設定頁兩個模式（內插／外推）＋CLI `--fruc-backend server\\|server-ll`、能力位元 0x1000、可選 `<VipleStreamFlatFrucSrvReason>`、`sunshine.conf` 的 `flat_fruc_srv`（預設開）；自動選碼維持 AV1 優先、無向量或主機不支援時自動退回 Generic 並顯示原因。離線 VMAF（補幀幀）51.5 對 Generic 40.9；端到端 H.264/HEVC/AV1 皆 120 fps、0 dropped、向量 100%。**2.0.383**：新安裝預設改「主機協力（內插）」；host 依量到的向量成本／出幀間隔自動停用（15 秒遲滯、60/180/300 秒再試，實測模擬 90 ms／幀於 25 秒停用、85 秒恢復並切回），client 另有兩窗口體驗門檻；單幀殘差信心讓 cut +0.24 dB、其他 6 段不變差。**剩**：Android client 後端、Linux server、flick（運動快門）的逐像素信心、主觀體感與玻璃到玻璃延遲；Linux 後端目前固定 8-bit＋CPU 解碼（10-bit／4:4:4 與硬解待後續）。設計與量測 `docs/specs/flat_fruc_server_assist.md`、`temp/agents/1201/J_compare.md` |
+| **Active (Windows／Linux 已實作、已量測；Android 未做)** | **§FLAT-FRUC-SRV** 平面串流 server 協力補幀 | 2.0.379（`4c24a68d`）＋ 2.0.380 支援 AV1：host 在編碼前用原始畫面算 1/8 網格向量（MED＋Exp-Golomb，60 fps 約 1.9～4.7 Mbps；AV1 桌面動態實測 668～680 kbps）包成 SEI（H.264/HEVC）或 `OBU_PADDING`（AV1）隨影像送出；client D3D11 只做位移＋混合（Intel 內顯 2.12～3.54 ms／幀、NVIDIA 0.20 ms）。**Linux 2.0.382 起**以 Vulkan 1.1 compute 後端支援（CPU 解碼 → 8-bit YUV420P/NV12 上傳，GTX 1660 Ti 實測 0.35～0.39 ms／幀、向量 100%，HEVC／AV1／H.264 都通）。設定頁兩個模式（內插／外推）＋CLI `--fruc-backend server\\|server-ll`、能力位元 0x1000、可選 `<VipleStreamFlatFrucSrvReason>`、`sunshine.conf` 的 `flat_fruc_srv`（預設開）；自動選碼維持 AV1 優先、無向量或主機不支援時自動退回 Generic 並顯示原因。離線 VMAF（補幀幀）51.5 對 Generic 40.9；端到端 H.264/HEVC/AV1 皆 120 fps、0 dropped、向量 100%。**2.0.383**：新安裝預設改「主機協力（內插）」；host 依量到的向量成本／出幀間隔自動停用（15 秒遲滯、60/180/300 秒再試，實測模擬 90 ms／幀於 25 秒停用、85 秒恢復並切回），client 另有兩窗口體驗門檻；單幀殘差信心讓 cut +0.24 dB、其他 6 段不變差。**剩**：Android client 後端、Linux server、flick（運動快門）的逐像素信心、主觀體感與玻璃到玻璃延遲；Linux 後端 2.0.384 起優先用 Vulkan 硬解（失敗才退回 CPU），仍固定 8-bit（10-bit／4:4:4 待後續）。設計與量測 `docs/specs/flat_fruc_server_assist.md`、`temp/agents/1201/J_compare.md`、`temp/agents/1201/STATUS_V1.md` |
 | **Active (已實作並驗證 Windows；XR 桌面待 Frame 實測)** | **§H.4-AUTO／§H.4-SWITCH** client 解析度／更新率「自動（本機螢幕最佳）」＋host VDD 跟著切 | 2026-10-01：server `/serverinfo` 在 dd 開啟且 `output_name` 對得到已啟用裝置時回報該裝置**可切換的最高模式**＋`<DisplayModeSwitchable>1`（`EnumDisplaySettingsW` 列舉、快取 10 秒；否則退回 primary 目前模式）；client 解析度與 FPS 各加「自動」（新安裝預設；既有設定保留原值），串流時取串流視窗所在螢幕的桌面模式，與 host 可切換最高模式取小，預設位元率跟著重算；CLI `--resolution auto`／`--fps auto`。**已驗**（`<host>` VDD 閒置 1080p180）：serverinfo 回 3840x2160@244；1440p120、4K120 host 都切到要求模式、結束回 1080p180；自動在 1080p180 client 串 1920x1080@180、位元率 35 Mbps。S1（linux-builder x86_64 Flatpak＋無頭 Monado，runtime 20 Hz）：XR 桌面自動解析成 2560x1440@20、位元率 13 Mbps；順帶發現要求的 Hz 不在 VDD 模式表時 Windows 設模式整個失敗（1610）→ 加 §H.4-SNAP（顯示器改設 ≥ 要求值的最小可用 Hz），重測 host 切到 2560x1440@60。設定頁「自動」兩個項目已目視確認並補 zh_TW 翻譯（2026-10-02）。**待做**：XR 桌面自動在 Frame 實測（Frame 實際 72 Hz，預期 host 顯示器 snap 到 90 Hz、串流 72 fps）。 |
 | **Active (已實作；之後已發多版，系統匣的真實更新還沒有人走過)** | **§SELF-UPDATE** host 自我更新（tray 兩段式 + CLI） | 2026-09-22 實作：HEAD-302 查版、GitHub asset digest 必驗、Windows 腳本兩段式 rename 回滾／Linux apt 路徑；Windows standalone 與 Linux CLI 皆已端到端驗證。**待做**：release 流程產生 SHA256SUMS 並簽章（目前信任 GitHub asset digest + TLS）；Windows 可對 exe 做 Authenticode 驗證。Linux 系統匣的真實更新已在 2026-11-26 走過一次（2.0.278→2.0.285），那項已刪。 |
 | **Active (儀器已上線，待實測歸因)** | **§INPUT-STALL** 鍵鼠斷續（畫面正常、短暫失控後恢復） | 2026-09-21 兩端全管線儀器化後，合成鍵鼠測試四個量測點皆 0；但使用者真實 session（09-21 19:26 場）client 主迴圈 26 次停頓、每次固定 ≈2016 ms、phase 全為 `SDL_WaitEventTimeout`（卡在 SDL 內部，log 前後無觸發事件），host 四種標記皆 0。v1.5.275 起停頓 ≥300 ms 會抄主執行緒堆疊（dbghelp，SDL3.dll 只解到匯出符號）→ 下次發生對照 `[VIPLE-INPUT-STALL] main thread stack` 定位是 hidapi 列舉／DirectInput／WGI／訊息泵。外部嫌疑：client `AsusIMEService.exe` 崩潰迴圈（LL keyboard hook）、host Steam 被 SC-HID feature 風暴卡 10.7 s／輪。候選修法：client SC 無活動裝置時對 feature request 立即回「無裝置」讓 driver 解除 400 ms 閘控、server N 次未回應後停止轉發；§K.14 開機 IDR 重試改用 per-encoder 計數（reinit 後目前永不再觸發）。 |
@@ -75,12 +75,53 @@
   conf 備份還原 SHA256 一致。flick 仍比 repeat 低（聚合訊號與正常幀重疊），列後續。
 - 設計與數字：`docs/specs/flat_fruc_server_assist.md` §4.1、§6.7；原始輸出 `temp/agents/1201/d1/`。
 
-### 2026-12-02 清晨：Linux client 的 server 協力補幀（2.0.382）
+### 2026-12-02 上午：修 Linux Vulkan 硬解／VkFruc 當機（2.0.384，§V1）
+
+- **症狀**：CachyOS（NVIDIA 620.73.04、GTX 1660 Ti）用 `--renderer vulkan` 且走 FFmpeg Vulkan
+  hwaccel 時，約 1 秒內 SIGSEGV 在 `libnvidia-glcore`；`coredumpctl` 堆疊為
+  `libnvidia-glcore → vkfrucWrappedQueueSubmit2+0x41 → libavutil.so.61(ff_vk_exec_submit)`。
+  2.0.382 之前 N2 看到的無補幀也當、以及 AMD 回報，都是同一條 VkFrucRenderer 包裝路徑。
+- **根因（量測證實）**：`VkFrucRenderer::populateAvHwDeviceCtx()` 把 `AVVulkanDeviceContext::qf[i].num`
+  填成「實體 queueCount」（NVIDIA graphics=16、compute=8、transfer=2），但
+  `createLogicalDevice()` 每個 family 只建立 1 條 queue。FFmpeg 9.1 的
+  `ff_vk_exec_pool_init()` 用 `qf->num` 輪替 index 並呼叫 `vkGetDeviceQueue2()`；
+  index > 0 時回 `VK_NULL_HANDLE`，下一個 `vkQueueSubmit2(NULL, …)` 就在驅動內
+  `mov 0x100(%rdi)` 空指標。coredump 的 `s_RealQueueSubmit2` 指向有效的 NV dispatch
+  wrapper、`rdi=0`，不是跨 device 的 use-after-free。以獨立 C 測試（建 1 條 graphics queue、
+  查 index 0..5）證實 index 1 以上皆 NULL。
+- **第二個潛在 bug（順手修）**：舊 `VKFRUC_PROC_WRAP_CACHE` 把
+  `vkGetDeviceProcAddr(device, …)` 的結果快取在行程層級 static；NVIDIA 對不同 device 剛好回同一個
+  指標，但 Mesa/RADV 的 device dispatch 是 per-device，device 銷毀後重開（每場串流／解析度變更）
+  會是 use-after-free。改成每次 `prepareDecoderContext()` 用
+  `vkGetInstanceProcAddr(instance, …)` 重取 loader trampoline（拿不到才退回當前 live device），
+  並拿掉跨 device 快取。獨立 C 測試證實 instance trampoline 在 device 銷毀、重建後仍可 submit。
+- **修法**：只揭露真的有建 queue 的 family（graphics／decode／compute／optical-flow），
+  `qf[i].num=1`；舊的 deprecated `nb_*_queues` 也改成 1。`ffmpeg.cpp` 移除 N2 的
+  「Linux server 協力強制 CPU 解碼」，恢復硬解優先；硬解全失敗時仍會落到軟體解碼迴圈並用
+  `VkFrucRenderer(swUpload=true)`，即「失敗才退回 CPU」。
+- **量測**（CachyOS、GTX 1660 Ti、1920x1080、host 60 fps → client 120 fps）：
+  - 修前（2.0.383，hardware、無補幀）：1 秒內 SIGSEGV（coredump `1123294`）。
+  - 修後（2.0.384，Vulkan 硬解）：無補幀 3 分鐘 decode p50 `0.14 ms`；一般補幀 3 分鐘
+    decode p50 `0.18～0.19 ms`、FRUC chain `~3.45 ms`；主機協力 3 分鐘 decode p50
+    `0.20 ms`、向量 `602/602`、`gpu_ms 0.46～0.47`。三者皆 0 dropped、client 全存活。
+  - 對照 2.0.382 的 CPU 解碼（同機、同來源）：H.264 decode p50 `3.7～5.2 ms`、
+    HEVC `7.1～7.7 ms`、AV1 `5.8～6.7 ms`。硬解約快 20～40 倍。
+  - 同一 client 行程啟動期間實際重建 VkDevice 13～14 次（AV1 探測失敗→HEVC fallback），
+    另加 5 次開流／關流循環，皆未當機。
+- **證據**：`temp/agents/1201/v1/`（coredump 堆疊、qtest、client log、建置／smoke log）、
+  上游資料：FFmpeg `n9.1` `libavcodec/vulkan_decode.c` `ff_vk_exec_pool_init`、
+  `libavutil/vulkan.c` `ff_vk_exec_submit`；FFmpeg issue #23368（Vulkan hwaccel + internally
+  synchronized queues 的 segfault）、Vulkan-ValidationLayers #12151（NV QueueSubmit2 崩潰）、
+  gamescope #2261（libplacebo/Mesa 26.1 的 queue flag 崩潰，另一條路徑）。
+- **限制**：AMD 測試機 `<lan-ip>` 連線逾時，未實機驗 AMD；但 qf->num 與跨 device 快取
+  兩個修正都是廠商中立。Linux server 協力仍只要求 8-bit 4:2:0（10-bit／4:4:4 未驗）。
+
 
 - **做了什麼**：把 Windows 的 `d3d11_srvfruc_warp.hlsl` 演算法（6 候選加權內插、靜止／一致運動快路徑、
   低延遲外推）1:1 移植成 Vulkan 1.1 GLSL 450 compute shader，接進 `VkFrucRenderer`。Linux 選「主機協力」時
-  固定走 CPU 解碼＋8-bit YUV420P／NV12 上傳（Vulkan 硬解在目前 NVIDIA 驅動會在 QueueSubmit2 崩潰；
-  VAAPI→Vulkan 在 nvidia-vaapi-driver 無法匯出 DMA-BUF），因此跨廠商可用、不依賴 NVIDIA 專屬功能。
+  2.0.382 先固定走 CPU 解碼＋8-bit YUV420P／NV12 上傳（當時 Vulkan 硬解會在 QueueSubmit2 崩潰；
+  VAAPI→Vulkan 在 nvidia-vaapi-driver 無法匯出 DMA-BUF），2.0.384 §V1 修好後改回硬解優先、
+  失敗才退回 CPU（見上一節）。
 - **檔案**：`moonlight-qt/app/streaming/video/ffmpeg-renderers/vkfruc.{h,cpp}`（shader、pipeline、
   `prepareSrvAssistField`、統計）、`streaming/video/ffmpeg.cpp`（Linux 路由與強制 SW 上傳）、
   `streaming/session.cpp`（協商與 8-bit 請求）、`gui/SettingsView.qml`（Windows-only 提示）。

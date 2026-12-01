@@ -498,6 +498,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL vkfrucWrappedQueueSubmit(
     VkQueue queue, uint32_t submitCount, const VkSubmitInfo* pSubmits, VkFence fence)
 {
     std::lock_guard<std::recursive_mutex> lk(s_VkFrucQueueLock);
+    if (!s_RealQueueSubmit) return VK_ERROR_INITIALIZATION_FAILED;
     return s_RealQueueSubmit(queue, submitCount, pSubmits, fence);
 }
 
@@ -505,6 +506,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL vkfrucWrappedQueueSubmit2(
     VkQueue queue, uint32_t submitCount, const VkSubmitInfo2* pSubmits, VkFence fence)
 {
     std::lock_guard<std::recursive_mutex> lk(s_VkFrucQueueLock);
+    if (!s_RealQueueSubmit2) return VK_ERROR_INITIALIZATION_FAILED;
     return s_RealQueueSubmit2(queue, submitCount, pSubmits, fence);
 }
 
@@ -512,6 +514,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL vkfrucWrappedQueueSubmit2KHR(
     VkQueue queue, uint32_t submitCount, const VkSubmitInfo2KHR* pSubmits, VkFence fence)
 {
     std::lock_guard<std::recursive_mutex> lk(s_VkFrucQueueLock);
+    if (!s_RealQueueSubmit2KHR) return VK_ERROR_INITIALIZATION_FAILED;
     return s_RealQueueSubmit2KHR(queue, submitCount, pSubmits, fence);
 }
 
@@ -521,57 +524,62 @@ static VKAPI_ATTR VkResult VKAPI_CALL vkfrucWrappedQueuePresentKHR(
     VkQueue queue, const VkPresentInfoKHR* pPresentInfo)
 {
     std::lock_guard<std::recursive_mutex> lk(s_VkFrucQueueLock);
+    if (!s_RealQueuePresentKHR) return VK_ERROR_INITIALIZATION_FAILED;
     return s_RealQueuePresentKHR(queue, pPresentInfo);
 }
 static VKAPI_ATTR VkResult VKAPI_CALL vkfrucWrappedQueueWaitIdle(VkQueue queue)
 {
     std::lock_guard<std::recursive_mutex> lk(s_VkFrucQueueLock);
+    if (!s_RealQueueWaitIdle) return VK_ERROR_INITIALIZATION_FAILED;
     return s_RealQueueWaitIdle(queue);
 }
 static VKAPI_ATTR VkResult VKAPI_CALL vkfrucWrappedQueueBindSparse(
     VkQueue queue, uint32_t bindInfoCount, const VkBindSparseInfo* pBindInfo, VkFence fence)
 {
     std::lock_guard<std::recursive_mutex> lk(s_VkFrucQueueLock);
+    if (!s_RealQueueBindSparse) return VK_ERROR_INITIALIZATION_FAILED;
     return s_RealQueueBindSparse(queue, bindInfoCount, pBindInfo, fence);
 }
 
-// §J.3.e.2.i.18 macro to dedupe lookup + wrap pattern (3 instance-proc +
-// 3 device-proc copies = 6 sites × ~10 LOC each without macro).
-#define VKFRUC_PROC_WRAP_CACHE(REAL_TYPE, REAL_VAR, WRAPPER_FN, REAL_LOOKUP) \
-    if (!REAL_VAR) { REAL_VAR = reinterpret_cast<REAL_TYPE>(REAL_LOOKUP); }   \
-    return reinterpret_cast<PFN_vkVoidFunction>(&WRAPPER_FN)
-
+// §V1 2026-12-02 — 不要跨 VkDevice 快取 device-level 進入點.
+//
+// 舊寫法（VKFRUC_PROC_WRAP_CACHE）在第一次查詢時把
+// vkGetDeviceProcAddr(device, …) 的結果存進行程層級 static，之後永不更新.
+// 那是「該 VkDevice 專屬」的指標（Mesa/RADV 的 dispatch stub 就是），
+// 測試/probe 用的 VkDevice 銷毀後再開正式 device（每場串流、換解析度、
+// 重試都會）就會呼叫到已釋放的進入點.  NVIDIA 的 device-proc 剛好對所有
+// device 回同一個 wrapper，所以 NV 上不一定馬上看得到；Mesa 上則可能是
+// use-after-free.
+//
+// 現在改成在 prepareDecoderContext 用 vkGetInstanceProcAddr(instance, …)
+// 解析 loader trampoline.  Spec 保證 instance 版對「該 instance 建立的任何
+// device」都有效，loader 會依 queue 的 dispatch table 轉送，因此不受
+// VkDevice 銷毀影響.  真的拿不到（理論上不會）才在呼叫端回錯誤，不呼叫
+// NULL.
 static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL vkfrucWrappedGetDeviceProcAddr(
     VkDevice device, const char* pName)
 {
-    if (!s_RealGetDeviceProcAddr) return nullptr;
     if (pName != nullptr) {
         if (strcmp(pName, "vkQueueSubmit") == 0) {
-            VKFRUC_PROC_WRAP_CACHE(PFN_vkQueueSubmit, s_RealQueueSubmit,
-                vkfrucWrappedQueueSubmit, s_RealGetDeviceProcAddr(device, pName));
+            return reinterpret_cast<PFN_vkVoidFunction>(&vkfrucWrappedQueueSubmit);
         }
         if (strcmp(pName, "vkQueueSubmit2") == 0) {
-            VKFRUC_PROC_WRAP_CACHE(PFN_vkQueueSubmit2, s_RealQueueSubmit2,
-                vkfrucWrappedQueueSubmit2, s_RealGetDeviceProcAddr(device, pName));
+            return reinterpret_cast<PFN_vkVoidFunction>(&vkfrucWrappedQueueSubmit2);
         }
         if (strcmp(pName, "vkQueueSubmit2KHR") == 0) {
-            VKFRUC_PROC_WRAP_CACHE(PFN_vkQueueSubmit2KHR, s_RealQueueSubmit2KHR,
-                vkfrucWrappedQueueSubmit2KHR, s_RealGetDeviceProcAddr(device, pName));
+            return reinterpret_cast<PFN_vkVoidFunction>(&vkfrucWrappedQueueSubmit2KHR);
         }
         if (strcmp(pName, "vkQueuePresentKHR") == 0) {
-            VKFRUC_PROC_WRAP_CACHE(PFN_vkQueuePresentKHR, s_RealQueuePresentKHR,
-                vkfrucWrappedQueuePresentKHR, s_RealGetDeviceProcAddr(device, pName));
+            return reinterpret_cast<PFN_vkVoidFunction>(&vkfrucWrappedQueuePresentKHR);
         }
         if (strcmp(pName, "vkQueueWaitIdle") == 0) {
-            VKFRUC_PROC_WRAP_CACHE(PFN_vkQueueWaitIdle, s_RealQueueWaitIdle,
-                vkfrucWrappedQueueWaitIdle, s_RealGetDeviceProcAddr(device, pName));
+            return reinterpret_cast<PFN_vkVoidFunction>(&vkfrucWrappedQueueWaitIdle);
         }
         if (strcmp(pName, "vkQueueBindSparse") == 0) {
-            VKFRUC_PROC_WRAP_CACHE(PFN_vkQueueBindSparse, s_RealQueueBindSparse,
-                vkfrucWrappedQueueBindSparse, s_RealGetDeviceProcAddr(device, pName));
+            return reinterpret_cast<PFN_vkVoidFunction>(&vkfrucWrappedQueueBindSparse);
         }
     }
-    return s_RealGetDeviceProcAddr(device, pName);
+    return s_RealGetDeviceProcAddr ? s_RealGetDeviceProcAddr(device, pName) : nullptr;
 }
 
 PFN_vkVoidFunction VkFrucRenderer::wrappedGetInstanceProcAddr(VkInstance instance, const char* pName)
@@ -586,35 +594,27 @@ PFN_vkVoidFunction VkFrucRenderer::wrappedGetInstanceProcAddr(VkInstance instanc
         // for device-level functions (including vkQueueSubmit family).  Hand
         // them our wrapping version so submits get serialised.
         if (strcmp(pName, "vkGetDeviceProcAddr") == 0) {
-            if (!s_RealGetDeviceProcAddr) {
-                s_RealGetDeviceProcAddr = reinterpret_cast<PFN_vkGetDeviceProcAddr>(
-                    s_RealGetInstanceProcAddr(instance, pName));
-            }
             return reinterpret_cast<PFN_vkVoidFunction>(&vkfrucWrappedGetDeviceProcAddr);
         }
+        // §V1 — 這裡也直接回 wrapper；真正的進入點已由 prepareDecoderContext
+        // 以 instance trampoline 解析（s_RealGetInstanceProcAddr / s_Real*）.
         if (strcmp(pName, "vkQueueSubmit") == 0) {
-            VKFRUC_PROC_WRAP_CACHE(PFN_vkQueueSubmit, s_RealQueueSubmit,
-                vkfrucWrappedQueueSubmit, s_RealGetInstanceProcAddr(instance, pName));
+            return reinterpret_cast<PFN_vkVoidFunction>(&vkfrucWrappedQueueSubmit);
         }
         if (strcmp(pName, "vkQueueSubmit2") == 0) {
-            VKFRUC_PROC_WRAP_CACHE(PFN_vkQueueSubmit2, s_RealQueueSubmit2,
-                vkfrucWrappedQueueSubmit2, s_RealGetInstanceProcAddr(instance, pName));
+            return reinterpret_cast<PFN_vkVoidFunction>(&vkfrucWrappedQueueSubmit2);
         }
         if (strcmp(pName, "vkQueueSubmit2KHR") == 0) {
-            VKFRUC_PROC_WRAP_CACHE(PFN_vkQueueSubmit2KHR, s_RealQueueSubmit2KHR,
-                vkfrucWrappedQueueSubmit2KHR, s_RealGetInstanceProcAddr(instance, pName));
+            return reinterpret_cast<PFN_vkVoidFunction>(&vkfrucWrappedQueueSubmit2KHR);
         }
         if (strcmp(pName, "vkQueuePresentKHR") == 0) {
-            VKFRUC_PROC_WRAP_CACHE(PFN_vkQueuePresentKHR, s_RealQueuePresentKHR,
-                vkfrucWrappedQueuePresentKHR, s_RealGetInstanceProcAddr(instance, pName));
+            return reinterpret_cast<PFN_vkVoidFunction>(&vkfrucWrappedQueuePresentKHR);
         }
         if (strcmp(pName, "vkQueueWaitIdle") == 0) {
-            VKFRUC_PROC_WRAP_CACHE(PFN_vkQueueWaitIdle, s_RealQueueWaitIdle,
-                vkfrucWrappedQueueWaitIdle, s_RealGetInstanceProcAddr(instance, pName));
+            return reinterpret_cast<PFN_vkVoidFunction>(&vkfrucWrappedQueueWaitIdle);
         }
         if (strcmp(pName, "vkQueueBindSparse") == 0) {
-            VKFRUC_PROC_WRAP_CACHE(PFN_vkQueueBindSparse, s_RealQueueBindSparse,
-                vkfrucWrappedQueueBindSparse, s_RealGetInstanceProcAddr(instance, pName));
+            return reinterpret_cast<PFN_vkVoidFunction>(&vkfrucWrappedQueueBindSparse);
         }
     }
     return s_RealGetInstanceProcAddr(instance, pName);
@@ -5545,9 +5545,45 @@ bool VkFrucRenderer::populateAvHwDeviceCtx(int videoFormat)
     auto vkCtx = (AVVulkanDeviceContext*)hwDeviceContext->hwctx;
     // §J.3.e.2.i.16 (v1.4.81) — inject wrappedGetInstanceProcAddr to serialise
     // FFmpeg 7.x's vkQueueSubmit2 against our render-thread submits.
-    // s_RealGetInstanceProcAddr cached BEFORE assigning the wrapper so it
-    // can fall through to the real loader.
+    // §V1 2026-12-02 — 真實進入點一律用「instance trampoline」解析:
+    // vkGetDeviceProcAddr 的結果綁在某個 VkDevice 上（Mesa 甚至每個 device
+    // 不同），快取起來會在 device 重建後變成 use-after-free.  instance 版
+    // 由 loader 依 queue dispatch，對同一 instance 的任何 device 都有效，
+    // 且每次 prepareDecoderContext 都重新解析，不跨 device/instance 殘留.
     s_RealGetInstanceProcAddr = m_pfnGetInstanceProcAddr;
+    s_RealGetDeviceProcAddr = reinterpret_cast<PFN_vkGetDeviceProcAddr>(
+        m_pfnGetInstanceProcAddr(m_Instance, "vkGetDeviceProcAddr"));
+    auto instProc = [this](const char* name) -> PFN_vkVoidFunction {
+        return m_pfnGetInstanceProcAddr(m_Instance, name);
+    };
+    auto devProc = [this](const char* name) -> PFN_vkVoidFunction {
+        return s_RealGetDeviceProcAddr ? s_RealGetDeviceProcAddr(m_Device, name) : nullptr;
+    };
+    // instance trampoline 優先；少數 loader 對 1.3 core 名稱或 KHR alias 只露
+    // 其中一個，拿不到時退而用「目前仍活著」的 device 指標（每次 prepare 都
+    // 重新查，不會跨 device 快取）.
+    s_RealQueueSubmit = reinterpret_cast<PFN_vkQueueSubmit>(
+        instProc("vkQueueSubmit") ? instProc("vkQueueSubmit") : devProc("vkQueueSubmit"));
+    s_RealQueueSubmit2 = reinterpret_cast<PFN_vkQueueSubmit2>(
+        instProc("vkQueueSubmit2") ? instProc("vkQueueSubmit2") : devProc("vkQueueSubmit2"));
+    s_RealQueueSubmit2KHR = reinterpret_cast<PFN_vkQueueSubmit2KHR>(
+        instProc("vkQueueSubmit2KHR") ? instProc("vkQueueSubmit2KHR") : devProc("vkQueueSubmit2KHR"));
+    if (!s_RealQueueSubmit2) s_RealQueueSubmit2 = reinterpret_cast<PFN_vkQueueSubmit2>(s_RealQueueSubmit2KHR);
+    if (!s_RealQueueSubmit2KHR) s_RealQueueSubmit2KHR = reinterpret_cast<PFN_vkQueueSubmit2KHR>(s_RealQueueSubmit2);
+    s_RealQueuePresentKHR = reinterpret_cast<PFN_vkQueuePresentKHR>(
+        instProc("vkQueuePresentKHR") ? instProc("vkQueuePresentKHR") : devProc("vkQueuePresentKHR"));
+    s_RealQueueWaitIdle = reinterpret_cast<PFN_vkQueueWaitIdle>(
+        instProc("vkQueueWaitIdle") ? instProc("vkQueueWaitIdle") : devProc("vkQueueWaitIdle"));
+    s_RealQueueBindSparse = reinterpret_cast<PFN_vkQueueBindSparse>(
+        instProc("vkQueueBindSparse") ? instProc("vkQueueBindSparse") : devProc("vkQueueBindSparse"));
+    if (!s_RealQueueSubmit2 && !s_RealQueueSubmit2KHR) {
+        // 兩者都拿不到就沒有 Submit2；FFmpeg 9.x 一定會用，直接讓上層
+        // fallback 比之後在 submit 執行緒炸掉好.
+        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
+                     "[VIPLE-VKFRUC] §V1 instance trampoline lookup failed "
+                     "(QueueSubmit2/2KHR NULL) — refusing wrapper injection");
+        return false;
+    }
     vkCtx->get_proc_addr = wrappedGetInstanceProcAddr;
     vkCtx->inst          = m_Instance;
     vkCtx->phys_dev      = m_PhysicalDevice;
@@ -5610,13 +5646,30 @@ bool VkFrucRenderer::populateAvHwDeviceCtx(int videoFormat)
     pfnGetQFP(m_PhysicalDevice, &qfCount, nullptr);
     std::vector<VkQueueFamilyProperties> qfs(qfCount);
     pfnGetQFP(m_PhysicalDevice, &qfCount, qfs.data());
-    for (uint32_t i = 0; i < qfCount; i++) {
-        vkCtx->qf[i].idx        = i;
-        vkCtx->qf[i].num        = qfs[i].queueCount;
-        vkCtx->qf[i].flags      = (VkQueueFlagBits)qfs[i].queueFlags;
-        vkCtx->qf[i].video_caps = (VkVideoCodecOperationFlagBitsKHR)0;  // ffmpeg re-probes
+    // §V1 2026-12-02 — FFmpeg 9.x 的 ff_vk_exec_pool_init() 會用
+    // hwctx->qf[i].num 當成「這個 family 有幾條可用的 queue」，並用
+    // vkGetDeviceQueue2(index = (i + phase) % num) 取得 queue.  我們在
+    // createLogicalDevice() 每個 family 只建 1 條（graphics / decode /
+    // compute / optical-flow），舊寫法卻把「實體 queueCount」整份填進去
+    // （NVIDIA graphics=16、compute=8、transfer=2）。於是 FFmpeg 取
+    // index 1.. 時拿到 VK_NULL_HANDLE，下一個 vkQueueSubmit2(NULL,…)
+    // 就在驅動裡 mov 0x100(%rdi) → SIGSEGV（2026-12-02 coredump 1123294）.
+    // 只揭露真的有建 queue 的 family，num 固定 1.
+    vkCtx->nb_qf = 0;
+    for (uint32_t i = 0; i < qfCount && i < (uint32_t)(sizeof(vkCtx->qf) / sizeof(vkCtx->qf[0])); i++) {
+        const bool created = (i == m_QueueFamily)
+            || (m_DecodeQueueFamily      != UINT32_MAX && i == m_DecodeQueueFamily)
+            || (m_ComputeQueueFamily     != UINT32_MAX && i == m_ComputeQueueFamily)
+            || (m_OpticalFlowQueueFamily != UINT32_MAX && i == m_OpticalFlowQueueFamily);
+        if (!created) {
+            continue;
+        }
+        auto& dst = vkCtx->qf[vkCtx->nb_qf++];
+        dst.idx        = i;
+        dst.num        = 1;  // createLogicalDevice() 每個 family 只建一條
+        dst.flags      = (VkQueueFlagBits)qfs[i].queueFlags;
+        dst.video_caps = (VkVideoCodecOperationFlagBitsKHR)0;  // ffmpeg re-probes
     }
-    vkCtx->nb_qf = qfCount;
 #if FF_API_VULKAN_FIXED_QUEUES
     // Mirror our actual queue layout into the deprecated fields.
     vkCtx->queue_family_index        = (int)m_QueueFamily;
@@ -5628,7 +5681,7 @@ bool VkFrucRenderer::populateAvHwDeviceCtx(int videoFormat)
     vkCtx->queue_family_encode_index = -1;
     vkCtx->nb_encode_queues          = 0;
     vkCtx->queue_family_decode_index = (int)m_DecodeQueueFamily;
-    vkCtx->nb_decode_queues          = (int)m_DecodeQueueCount;
+    vkCtx->nb_decode_queues          = (m_DecodeQueueFamily != UINT32_MAX) ? 1 : 0;
 #endif
     (void)videoFormat;
 
@@ -5640,8 +5693,8 @@ bool VkFrucRenderer::populateAvHwDeviceCtx(int videoFormat)
     }
     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                 "[VIPLE-VKFRUC] §J.3.e.2.i.3.a AVHWDeviceContext init OK "
-                "(QF gfx=%u decode=%u, %u queue families wired)",
-                m_QueueFamily, m_DecodeQueueFamily, qfCount);
+                "(QF gfx=%u decode=%u, %u/%u queue families wired, num=1 each)",
+                m_QueueFamily, m_DecodeQueueFamily, vkCtx->nb_qf, qfCount);
     return true;
 }
 

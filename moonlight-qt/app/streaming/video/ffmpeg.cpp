@@ -2943,12 +2943,13 @@ bool FFmpegVideoDecoder::tryInitializeRendererForUnknownDecoder(const AVCodec* d
     // by default (no env var needed).  VIPLE_VKFRUC_SW=1 still forces SW
     // upload for debug.
     bool wantVkDecoderInner = tryHwAccel && shouldPreferVulkanDecoderCascade() && !envDumpDir;
-    // §FLAT-FRUC-SRV（2026-12-02）：Linux server 協力即使 envWantVkDecoder 為真也
-    // 先試軟體解碼上傳（Vulkan hwaccel 在目前 NVIDIA 驅動會崩潰）。
-    const bool linuxSrvAssist = srvAssistWantsVkFruc();
+    // §V1 2026-12-02 — Linux server 協力不再強制 CPU 解碼.  VkFrucRenderer 的
+    // FFmpeg Vulkan hwaccel 路徑已修好（vkQueueSubmit2 NULL queue / 跨 device
+    // 快取），硬解優先；真的大量失敗時 3930 行的軟體解碼迴圈仍會用
+    // VkFrucRenderer(swUpload=true) 接手，等於「硬解失敗才退回 CPU」.
     // envDumpDir overrides prefsForceD3D11 (dump diagnostics has highest priority)
-    if ((!prefsForceD3D11 || envDumpDir) && (!wantVkDecoderInner || linuxSrvAssist) &&
-        (prefsWantVulkan || envForceVulkan || linuxSrvAssist)) {
+    if ((!prefsForceD3D11 || envDumpDir) && !wantVkDecoderInner &&
+        (prefsWantVulkan || envForceVulkan)) {
         // SW h264/hevc/av1 decoders default to YUV420P output.  We try
         // YUV420P unconditionally — if decoder_pix_fmts list is missing
         // (newer FFmpeg returns NULL for some SW decoders), iterating
@@ -2972,9 +2973,7 @@ bool FFmpegVideoDecoder::tryInitializeRendererForUnknownDecoder(const AVCodec* d
 #endif
 
     // This might be a hwaccel decoder, so try any hw configs first
-    // §FLAT-FRUC-SRV（2026-12-02）：Linux server 協力只用軟體解碼＋Vulkan compute
-    // （Vulkan／VAAPI 硬解在這台 NVIDIA 驅動上分別會崩潰／無法匯出 DMA-BUF）。
-    if (tryHwAccel && !linuxSrvAssist) {
+    if (tryHwAccel) {
         // §J.3.c.1 — Vulkan-first override.  ffmpeg returns hw_configs in
         // [D3D11VA, NONE, DXVA2, VULKAN, D3D12VA] order on Windows, so
         // D3D11VA succeeds at index 0 and Vulkan never gets tried.  When
@@ -3716,17 +3715,10 @@ bool FFmpegVideoDecoder::initializeInternal(PDECODER_PARAMETERS params)
     if (params->vds == StreamingPreferences::VDS_FORCE_SOFTWARE) {
         envWantVkDecoder = false;
     }
-    // §FLAT-FRUC-SRV（2026-12-02）：Linux server 協力固定走 CPU 解碼＋Vulkan
-    // compute 上傳。FFmpeg 的 Vulkan hwaccel 在目前 NVIDIA 驅動（620.73.04）
-    // 會於 QueueSubmit2 崩潰，VAAPI→Vulkan 在 nvidia-vaapi-driver 也不支援
-    // DMA-BUF 匯出；軟體解碼是跨廠商唯一穩定的路徑（AMD／Intel 同樣可用）。
-    const bool linuxSrvAssistSw = srvAssistWantsVkFruc();
-    if (linuxSrvAssistSw) {
-        envWantVkDecoder = false;
-        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                    "[VIPLE-FRUC-SRV] Linux server-assisted backend uses software decode + Vulkan compute upload "
-                    "(Vulkan hwaccel skipped: current NVIDIA QueueSubmit2 path is unstable)");
-    }
+    // §V1 2026-12-02 — Linux server 協力不再把 envWantVkDecoder 關掉.  先走
+    // Vulkan hwaccel cascade（VkFrucRenderer 已修好 QueueSubmit2 的 NULL
+    // queue 與跨 device 進入點快取問題），全部失敗才落到下面的軟體解碼
+    // 迴圈，仍可用 VkFrucRenderer(swUpload=true) 做 CPU 解碼＋Vulkan 上傳.
     if (envWantVkDecoder) {
         SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                     "[VIPLE-VKFRUC-SW] Vulkan decoder cascade active (RS_VULKAN "
