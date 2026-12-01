@@ -1462,6 +1462,16 @@ Se si blocca più a lungo, controlla l'host: Steam Guard potrebbe richiedere l'a
         <source>Upload log &amp; refresh QR</source>
         <translation>Carica registro e aggiorna QR</translation>
     </message>
+    <message>
+        <location filename="../gui/ReportProblemDialog.qml" line="77" />
+        <source>Please describe the problem first (at least 10 characters).</source>
+        <translation>Descrivi prima il problema (almeno 10 caratteri).</translation>
+    </message>
+    <message>
+        <location filename="../gui/ReportProblemDialog.qml" line="85" />
+        <source>Report limit reached. Try again in %1 seconds.</source>
+        <translation>Limite di segnalazioni raggiunto. Riprova tra %1 secondi.</translation>
+    </message>
 </context>
 <context>
     <name>Session</name>

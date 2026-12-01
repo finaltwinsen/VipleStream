@@ -1462,6 +1462,16 @@ Om det står still längre, kontrollera värden — Steam Guard kanske ber om tv
         <source>Upload log &amp; refresh QR</source>
         <translation>Ladda upp logg och uppdatera QR</translation>
     </message>
+    <message>
+        <location filename="../gui/ReportProblemDialog.qml" line="77" />
+        <source>Please describe the problem first (at least 10 characters).</source>
+        <translation>Beskriv problemet först (minst 10 tecken).</translation>
+    </message>
+    <message>
+        <location filename="../gui/ReportProblemDialog.qml" line="85" />
+        <source>Report limit reached. Try again in %1 seconds.</source>
+        <translation>Rapportgränsen är nådd. Försök igen om %1 sekunder.</translation>
+    </message>
 </context>
 <context>
     <name>Session</name>

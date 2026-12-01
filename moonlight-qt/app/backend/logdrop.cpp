@@ -1529,6 +1529,25 @@ public:
         }
         // §STREAM-ID：編號從遮完的本文抽出。遮罩會跳過 [VIPLE-STREAM-ID] 與 `# streams:` 裡的編號。
         const QString redacted = withStreamsLine(LogRedactor::redact(prefix + text, m_Secrets));
+        // §VIPLE-REPORT-ABUSE：問題回報的手動上傳沿用既有雜湊去重。同一份（遮罩後）內容
+        // 已送過就不再打收件端，直接把當時的代碼帶回 issue。大小上限沿用 logdrop 的
+        // 4 MB 尾端擷取（session-end 512 KB），只讀本程式自己的 log 檔。
+        QString manualHash;
+        if (m_Manual) {
+            manualHash = QString::fromLatin1(QCryptographicHash::hash(redacted.toUtf8(), QCryptographicHash::Sha1).toHex());
+            QSettings settings;
+            const QStringList seen = settings.value(QStringLiteral("reportUploadHashes")).toStringList();
+            for (const QString& entry : seen) {
+                const int bar = entry.indexOf(QLatin1Char('|'));
+                if (bar <= 0 || entry.left(bar) != manualHash) {
+                    continue;
+                }
+                const QString priorCode = entry.mid(bar + 1);
+                qInfo().nospace() << "[VIPLE-REPORT] upload skipped duplicate";
+                m_Owner->finishUpload(true, true, priorCode.isEmpty() ? m_Owner->lastCode() : priorCode, QString());
+                return;
+            }
+        }
         if (!m_Manual && !m_Owner->autoEnabled()) {
             qInfo().nospace() << "[VIPLE-LOGDROP] auto trigger=" << safeToken(m_Trigger) << " skipped disabled";
             return;
@@ -1577,6 +1596,19 @@ public:
         }
         else {
             qWarning().nospace() << "[VIPLE-LOGDROP] trigger=" << safeToken(m_Trigger) << " error=" << result.error;
+        }
+        if (result.ok && !manualHash.isEmpty()) {
+            QSettings settings;
+            QStringList seen = settings.value(QStringLiteral("reportUploadHashes")).toStringList();
+            seen.erase(std::remove_if(seen.begin(), seen.end(), [&](const QString& entry) {
+                return entry.startsWith(manualHash + QLatin1Char('|'));
+            }), seen.end());
+            seen.append(manualHash + QLatin1Char('|') + result.code);
+            while (seen.size() > 8) {
+                seen.removeFirst();
+            }
+            settings.setValue(QStringLiteral("reportUploadHashes"), seen);
+            settings.sync();
         }
         finishDelivery(m_Owner, stored, meta, result);
         m_Owner->finishUpload(m_Manual, result.ok, result.code, result.error);

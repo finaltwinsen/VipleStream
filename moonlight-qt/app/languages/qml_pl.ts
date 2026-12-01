@@ -1462,6 +1462,16 @@ Jeśli trwa to dłużej, sprawdź hosta — może pojawić się monit Steam Guar
         <source>Upload log &amp; refresh QR</source>
         <translation>Prześlij dziennik i odśwież QR</translation>
     </message>
+    <message>
+        <location filename="../gui/ReportProblemDialog.qml" line="77" />
+        <source>Please describe the problem first (at least 10 characters).</source>
+        <translation>Najpierw opisz problem (co najmniej 10 znaków).</translation>
+    </message>
+    <message>
+        <location filename="../gui/ReportProblemDialog.qml" line="85" />
+        <source>Report limit reached. Try again in %1 seconds.</source>
+        <translation>Osiągnięto limit zgłoszeń. Spróbuj ponownie za %1 sekund.</translation>
+    </message>
 </context>
 <context>
     <name>Session</name>

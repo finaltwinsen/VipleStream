@@ -29,12 +29,18 @@ public:
     Q_INVOKABLE bool openIssueUrl(const QString& url);
     Q_INVOKABLE void copyToClipboard(const QString& text) const;
     Q_INVOKABLE void logAction(const QString& action) const;
+    // §VIPLE-REPORT-ABUSE：本機節流。kind = "open"（開啟 issue 頁）或 "upload"（附 log）。
+    // consume=true 且允許時才記下這次；回傳 allowed／reason／retryAfterSeconds／dailyRemaining。
+    Q_INVOKABLE QVariantMap checkRateLimit(const QString& kind, bool consume);
 
     // 供單元測試／驗證呼叫的純函式介面
     static QString sanitizeForIssue(const QString& text, const QStringList& extraSecrets);
-    static QString encodeGithubIssueUrl(const QString& title, const QString& body, int maxUrlLength);
+    static QString encodeGithubIssueUrl(const QString& title, const QVariantMap& fields, int maxUrlLength);
     static constexpr int kBrowserMaxUrlLength = 2000;
     static constexpr int kQrMaxUrlLength = 450;
+    static constexpr int kOpenCooldownSeconds = 60;
+    static constexpr int kUploadCooldownSeconds = 600;
+    static constexpr int kUploadDailyLimit = 5;
 
 signals:
     void lastOpenedUrlChanged();

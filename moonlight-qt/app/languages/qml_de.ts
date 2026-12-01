@@ -1462,6 +1462,16 @@ Wenn es länger hängt, prüfen Sie den Host — möglicherweise wartet Steam Gu
         <source>Upload log &amp; refresh QR</source>
         <translation>Protokoll hochladen &amp; QR aktualisieren</translation>
     </message>
+    <message>
+        <location filename="../gui/ReportProblemDialog.qml" line="77" />
+        <source>Please describe the problem first (at least 10 characters).</source>
+        <translation>Bitte beschreiben Sie zuerst das Problem (mindestens 10 Zeichen).</translation>
+    </message>
+    <message>
+        <location filename="../gui/ReportProblemDialog.qml" line="85" />
+        <source>Report limit reached. Try again in %1 seconds.</source>
+        <translation>Melde-Limit erreicht. Versuchen Sie es in %1 Sekunden erneut.</translation>
+    </message>
 </context>
 <context>
     <name>Session</name>

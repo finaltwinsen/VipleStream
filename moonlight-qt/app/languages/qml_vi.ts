@@ -1462,6 +1462,16 @@ Nếu lâu hơn, hãy kiểm tra máy chủ — có thể Steam Guard 2FA đang 
         <source>Upload log &amp; refresh QR</source>
         <translation>Tải nhật ký &amp; làm mới QR</translation>
     </message>
+    <message>
+        <location filename="../gui/ReportProblemDialog.qml" line="77" />
+        <source>Please describe the problem first (at least 10 characters).</source>
+        <translation>Vui lòng mô tả vấn đề trước (ít nhất 10 ký tự).</translation>
+    </message>
+    <message>
+        <location filename="../gui/ReportProblemDialog.qml" line="85" />
+        <source>Report limit reached. Try again in %1 seconds.</source>
+        <translation>Đã đạt giới hạn báo cáo. Thử lại sau %1 giây.</translation>
+    </message>
 </context>
 <context>
     <name>Session</name>

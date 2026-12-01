@@ -228,6 +228,41 @@ namespace confighttp {
   constexpr auto k_auth_fail_forget = std::chrono::hours(1);
   constexpr std::size_t k_auth_fail_max_entries = 4096;
 
+  // §VIPLE-REPORT-ABUSE：/api/report-info 的簡單節流（每個來源 IP 每分鐘 30 次）。
+  // 這支 API 只回固定摘要，但仍需要登入；節流避免已登入的頁面被拿來大量輪詢。
+  struct report_rate_t {
+    std::chrono::steady_clock::time_point window_start {};
+    int count = 0;
+  };
+
+  std::map<std::string, report_rate_t, std::less<>> report_rates;  // NOSONAR(cpp:S5421)
+  std::mutex report_rates_mutex;  // NOSONAR(cpp:S5421)
+  constexpr int k_report_info_per_minute = 30;
+  constexpr std::size_t k_report_rate_max_entries = 1024;
+
+  bool report_info_allowed(const std::string &address) {
+    const auto now = std::chrono::steady_clock::now();
+    std::lock_guard lg {report_rates_mutex};
+    if (report_rates.size() >= k_report_rate_max_entries && !report_rates.contains(address)) {
+      std::erase_if(report_rates, [&](const auto &kv) {
+        return now - kv.second.window_start > std::chrono::minutes(10);
+      });
+      if (report_rates.size() >= k_report_rate_max_entries) {
+        report_rates.clear();
+      }
+    }
+    auto &rate = report_rates[address];
+    if (rate.window_start.time_since_epoch().count() == 0 || now - rate.window_start >= std::chrono::minutes(1)) {
+      rate.window_start = now;
+      rate.count = 0;
+    }
+    if (rate.count >= k_report_info_per_minute) {
+      return false;
+    }
+    ++rate.count;
+    return true;
+  }
+
   bool is_loopback_address(const std::string &address) {
     return address == "127.0.0.1" || address == "::1";
   }
@@ -2174,6 +2209,21 @@ pollListing();
   // 不回傳主機名稱、IP、MAC、檔案路徑、Steam 帳號或憑證 UUID。
   void getReportInfo(const resp_https_t &response, const req_https_t &request) {
     if (!authenticate(response, request)) {
+      return;
+    }
+
+    // §VIPLE-REPORT-ABUSE：登入後仍限每分鐘 30 次；超過回 429，不提供摘要。
+    const auto address = net::addr_to_normalized_string(request->remote_endpoint().address());
+    if (!report_info_allowed(address)) {
+      BOOST_LOG(warning) << "[VIPLE-REPORT] report-info rate limited ["sv << address << "]"sv;
+      nlohmann::json tree;
+      tree["status"] = false;
+      tree["error"] = "rate_limited";
+      SimpleWeb::CaseInsensitiveMultimap headers;
+      headers.emplace("Content-Type", "application/json");
+      headers.emplace("Retry-After", "60");
+      headers.emplace("X-Frame-Options", "DENY");
+      response->write(SimpleWeb::StatusCode::client_error_too_many_requests, tree.dump(), headers);
       return;
     }
 

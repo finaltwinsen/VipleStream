@@ -1462,6 +1462,16 @@ Als het langer blijft hangen, controleer dan de host — mogelijk vraagt Steam G
         <source>Upload log &amp; refresh QR</source>
         <translation>Logboek uploaden &amp; QR vernieuwen</translation>
     </message>
+    <message>
+        <location filename="../gui/ReportProblemDialog.qml" line="77" />
+        <source>Please describe the problem first (at least 10 characters).</source>
+        <translation>Beschrijf eerst het probleem (minimaal 10 tekens).</translation>
+    </message>
+    <message>
+        <location filename="../gui/ReportProblemDialog.qml" line="85" />
+        <source>Report limit reached. Try again in %1 seconds.</source>
+        <translation>Meldingslimiet bereikt. Probeer het over %1 seconden opnieuw.</translation>
+    </message>
 </context>
 <context>
     <name>Session</name>

@@ -1462,6 +1462,16 @@ Se demorar mais, verifique o host — o Steam Guard pode estar a pedir a autenti
         <source>Upload log &amp; refresh QR</source>
         <translation>Enviar registo e atualizar QR</translation>
     </message>
+    <message>
+        <location filename="../gui/ReportProblemDialog.qml" line="77" />
+        <source>Please describe the problem first (at least 10 characters).</source>
+        <translation>Descreva primeiro o problema (pelo menos 10 caracteres).</translation>
+    </message>
+    <message>
+        <location filename="../gui/ReportProblemDialog.qml" line="85" />
+        <source>Report limit reached. Try again in %1 seconds.</source>
+        <translation>Limite de relatórios atingido. Tente novamente em %1 segundos.</translation>
+    </message>
 </context>
 <context>
     <name>Session</name>

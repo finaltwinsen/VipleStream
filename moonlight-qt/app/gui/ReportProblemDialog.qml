@@ -72,8 +72,22 @@ NavigableDialog {
         if (uploading) {
             return
         }
+        // §VIPLE-REPORT-ABUSE：描述太短先擋下（issue form 也要求必填），避免空回報。
+        if (descInput.text.trim().length < 10) {
+            statusText = qsTr("Please describe the problem first (at least 10 characters).")
+            ProblemReporter.logAction("blocked short description")
+            return
+        }
+        var needsUpload = attachLogCheck.checked && uploadCode === "" && !uploadAttempted
+        // 開啟 issue 頁與附 log 上傳各自冷卻；被擋時明確顯示剩餘秒數，不靜默失敗。
+        var gate = ProblemReporter.checkRateLimit(needsUpload ? "upload" : "open", true)
+        if (!gate.allowed) {
+            statusText = qsTr("Report limit reached. Try again in %1 seconds.").arg(gate.retryAfterSeconds)
+            ProblemReporter.logAction("blocked rate limit kind=" + (needsUpload ? "upload" : "open"))
+            return
+        }
         refreshPreview()
-        if (attachLogCheck.checked && uploadCode === "" && !uploadAttempted) {
+        if (needsUpload) {
             uploading = true
             uploadAttempted = true
             uploadError = ""

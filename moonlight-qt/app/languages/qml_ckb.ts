@@ -1462,6 +1462,16 @@ If it stalls longer, check the host — Steam Guard 2FA may be prompting.</sourc
         <source>Upload log &amp; refresh QR</source>
         <translation>بارکردنی تۆمار و نوێکردنەوەی QR</translation>
     </message>
+    <message>
+        <location filename="../gui/ReportProblemDialog.qml" line="77" />
+        <source>Please describe the problem first (at least 10 characters).</source>
+        <translation>تکایە سەرەتا کێشەکە باس بکە (لانیکەم ١٠ پیت).</translation>
+    </message>
+    <message>
+        <location filename="../gui/ReportProblemDialog.qml" line="85" />
+        <source>Report limit reached. Try again in %1 seconds.</source>
+        <translation>سنووری ڕاپۆرت گەیشتووە. دوای %1 چرکە هەوڵبدەرەوە.</translation>
+    </message>
 </context>
 <context>
     <name>Session</name>

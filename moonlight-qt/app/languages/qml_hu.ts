@@ -1462,6 +1462,16 @@ Ha tovább elakad, nézd meg a gazdagépet — lehet, hogy a Steam Guard kétlé
         <source>Upload log &amp; refresh QR</source>
         <translation>Napló feltöltése és QR frissítése</translation>
     </message>
+    <message>
+        <location filename="../gui/ReportProblemDialog.qml" line="77" />
+        <source>Please describe the problem first (at least 10 characters).</source>
+        <translation>Először írja le a problémát (legalább 10 karakter).</translation>
+    </message>
+    <message>
+        <location filename="../gui/ReportProblemDialog.qml" line="85" />
+        <source>Report limit reached. Try again in %1 seconds.</source>
+        <translation>Elérted a jelentési limitet. Próbáld újra %1 másodperc múlva.</translation>
+    </message>
 </context>
 <context>
     <name>Session</name>

@@ -10,6 +10,8 @@ import android.content.DialogInterface;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.os.Build;
+import android.preference.PreferenceManager;
+import android.content.SharedPreferences;
 import android.text.Editable;
 import android.text.InputType;
 import android.text.TextWatcher;
@@ -33,9 +35,12 @@ import com.limelight.preferences.PreferenceConfiguration;
 import java.io.UnsupportedEncodingException;
 import java.net.URLEncoder;
 import java.util.ArrayList;
+import java.util.Calendar;
 import java.util.Collection;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.regex.Pattern;
 
 /**
@@ -45,7 +50,17 @@ public final class ProblemReporter {
     private static final String TAG = "VipleReport";
     private static final String LOG = "[VIPLE-REPORT] ";
     private static final String ISSUE_BASE_URL = "https://github.com/finaltwinsen/VipleStream/issues/new";
+    // §VIPLE-REPORT-ABUSE：改用 Issue Form 預填；欄位 id 必須與 bug_report.yml 一致。
+    private static final String ISSUE_TEMPLATE = "bug_report.yml";
+    private static final String ISSUE_LABELS = "bug,from-app";
     public static final int BROWSER_MAX_URL_LENGTH = 2000;
+    public static final int OPEN_COOLDOWN_SECONDS = 60;
+    public static final int UPLOAD_COOLDOWN_SECONDS = 600;
+    public static final int UPLOAD_DAILY_LIMIT = 5;
+    private static final String PREF_LAST_OPEN = "report_last_open_ms";
+    private static final String PREF_LAST_UPLOAD = "report_last_upload_ms";
+    private static final String PREF_DAY = "report_day";
+    private static final String PREF_DAY_COUNT = "report_day_count";
 
     private static final Pattern WIN_USER_PATH = Pattern.compile(
             "(?i)[A-Z]:\\\\Users\\\\[^\\\\\\s]+(?:\\\\[^\\s]*)?");
@@ -105,51 +120,147 @@ public final class ProblemReporter {
         return s;
     }
 
-    public static String encodeGithubIssueUrl(String title, String body, int maxUrlLength) {
+    public static String encodeGithubIssueUrl(String title, Map<String, String> fields, int maxUrlLength) {
         String t = title == null ? "" : title.trim();
-        String b = body == null ? "" : body;
-        String encoded = buildRawUrl(t, b);
+        Map<String, String> f = new LinkedHashMap<String, String>(fields == null
+                ? new LinkedHashMap<String, String>() : fields);
+        String encoded = buildRawUrl(t, f);
         if (encoded.length() <= maxUrlLength) {
             return encoded;
         }
         if (t.length() > 80) {
             t = clipUtf16Safe(t, 77) + "...";
-            encoded = buildRawUrl(t, b);
+            encoded = buildRawUrl(t, f);
             if (encoded.length() <= maxUrlLength) {
                 return encoded;
             }
         }
         final String suffix = "\n...(truncated)";
-        int lo = 0;
-        int hi = b.length();
-        String best = buildRawUrl(t, "");
-        while (lo <= hi) {
-            int mid = lo + (hi - lo) / 2;
-            String candidateBody = (mid == 0) ? "" : (clipUtf16Safe(b, mid) + suffix);
-            String candidateUrl = buildRawUrl(t, candidateBody);
-            if (candidateUrl.length() <= maxUrlLength) {
-                best = candidateUrl;
-                lo = mid + 1;
+        String[] shrinkOrder = {"description", "environment", "steps"};
+        for (String key : shrinkOrder) {
+            String original = f.get(key);
+            if (original == null || original.length() == 0) {
+                continue;
+            }
+            int lo = 0;
+            int hi = original.length();
+            Map<String, String> best = null;
+            while (lo <= hi) {
+                int mid = lo + (hi - lo) / 2;
+                Map<String, String> candidate = new LinkedHashMap<String, String>(f);
+                if (mid == 0) {
+                    candidate.remove(key);
+                } else {
+                    candidate.put(key, clipUtf16Safe(original, mid) + suffix);
+                }
+                if (buildRawUrl(t, candidate).length() <= maxUrlLength) {
+                    best = candidate;
+                    lo = mid + 1;
+                } else {
+                    hi = mid - 1;
+                }
+            }
+            if (best != null) {
+                f = best;
             } else {
-                hi = mid - 1;
+                f.remove(key);
+            }
+            if (buildRawUrl(t, f).length() <= maxUrlLength) {
+                return buildRawUrl(t, f);
             }
         }
-        if (best.length() > maxUrlLength) {
-            best = buildRawUrl("", "");
+        f.remove("environment");
+        encoded = buildRawUrl(t, f);
+        if (encoded.length() <= maxUrlLength) {
+            return encoded;
         }
-        return best;
+        return buildRawUrl("", new LinkedHashMap<String, String>());
     }
 
-    private static String buildRawUrl(String title, String body) {
+    private static String buildRawUrl(String title, Map<String, String> fields) {
         StringBuilder url = new StringBuilder(512);
-        url.append(ISSUE_BASE_URL).append("?labels=bug");
+        url.append(ISSUE_BASE_URL)
+                .append("?template=").append(urlEncode(ISSUE_TEMPLATE))
+                .append("&labels=").append(urlEncode(ISSUE_LABELS));
         if (title != null && title.length() > 0) {
             url.append("&title=").append(urlEncode(title));
         }
-        if (body != null && body.length() > 0) {
-            url.append("&body=").append(urlEncode(body));
+        String[] order = {"platform", "versions", "environment", "logdrop_code", "description", "steps"};
+        for (String key : order) {
+            String value = fields.get(key);
+            if (value != null && value.length() > 0) {
+                url.append('&').append(key).append('=').append(urlEncode(value));
+            }
         }
         return url.toString();
+    }
+
+    public static final class RateLimit {
+        public final boolean allowed;
+        public final String reason;
+        public final long retryAfterSeconds;
+        public final int dailyRemaining;
+
+        RateLimit(boolean allowed, String reason, long retryAfterSeconds, int dailyRemaining) {
+            this.allowed = allowed;
+            this.reason = reason;
+            this.retryAfterSeconds = retryAfterSeconds;
+            this.dailyRemaining = dailyRemaining;
+        }
+    }
+
+    /**
+     * §VIPLE-REPORT-ABUSE：同一裝置的「開啟 issue 頁」與「附 log 上傳」各自冷卻。
+     * 開啟：每 60 秒一次；上傳：每 10 分鐘一次、每日 5 次。consume=true 且允許時才記下。
+     */
+    public static RateLimit checkRateLimit(Context ctx, String kind, boolean consume) {
+        boolean upload = "upload".equals(kind);
+        SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(ctx.getApplicationContext());
+        long now = System.currentTimeMillis();
+        long last = prefs.getLong(upload ? PREF_LAST_UPLOAD : PREF_LAST_OPEN, 0L);
+        long cooldownMs = (upload ? UPLOAD_COOLDOWN_SECONDS : OPEN_COOLDOWN_SECONDS) * 1000L;
+        String today = dayKey(now);
+        int dayCount = today.equals(prefs.getString(PREF_DAY, "")) ? prefs.getInt(PREF_DAY_COUNT, 0) : 0;
+        boolean allowed = true;
+        String reason = "";
+        long retrySeconds = 0L;
+        if (last > 0 && now - last < cooldownMs) {
+            allowed = false;
+            reason = "cooldown";
+            retrySeconds = (cooldownMs - (now - last) + 999L) / 1000L;
+        }
+        if (upload && allowed && dayCount >= UPLOAD_DAILY_LIMIT) {
+            allowed = false;
+            reason = "daily";
+            Calendar cal = Calendar.getInstance();
+            cal.set(Calendar.HOUR_OF_DAY, 24);
+            cal.set(Calendar.MINUTE, 0);
+            cal.set(Calendar.SECOND, 0);
+            cal.set(Calendar.MILLISECOND, 0);
+            retrySeconds = Math.max(1L, (cal.getTimeInMillis() - now + 999L) / 1000L);
+        }
+        if (allowed && consume) {
+            SharedPreferences.Editor edit = prefs.edit();
+            if (upload) {
+                edit.putLong(PREF_LAST_UPLOAD, now);
+                edit.putString(PREF_DAY, today);
+                edit.putInt(PREF_DAY_COUNT, dayCount + 1);
+            } else {
+                edit.putLong(PREF_LAST_OPEN, now);
+            }
+            edit.apply();
+        }
+        Log.i(TAG, LOG + "rate kind=" + kind + " allowed=" + (allowed ? 1 : 0)
+                + " reason=" + reason + " retry=" + retrySeconds + " dayCount=" + dayCount);
+        return new RateLimit(allowed, reason, retrySeconds,
+                Math.max(0, UPLOAD_DAILY_LIMIT - dayCount));
+    }
+
+    private static String dayKey(long nowMs) {
+        Calendar cal = Calendar.getInstance();
+        cal.setTimeInMillis(nowMs);
+        return String.format(Locale.US, "%04d-%02d-%02d", cal.get(Calendar.YEAR),
+                cal.get(Calendar.MONTH) + 1, cal.get(Calendar.DAY_OF_MONTH));
     }
 
     private static String urlEncode(String s) {
@@ -289,6 +400,23 @@ public final class ProblemReporter {
                 + "### Description\n" + cleanDesc;
     }
 
+    public static Map<String, String> buildIssueFields(Context ctx, Diagnostics d,
+                                                       String userDescription, String logCode,
+                                                       boolean logAttempted, String logError) {
+        List<String> secrets = collectSecrets(ctx);
+        Map<String, String> fields = new LinkedHashMap<String, String>();
+        fields.put("platform", d.platform);
+        fields.put("versions", "client " + d.clientVersion + " / server " + d.serverVersion);
+        fields.put("environment", "OS: " + d.os + "\nGPU: " + d.gpu
+                + "\nStream: " + d.streamSummary + "\nLocale: " + d.locale);
+        if (logCode != null && !logCode.trim().isEmpty()) {
+            fields.put("logdrop_code", sanitizeForIssue(logCode.trim(), secrets));
+        }
+        fields.put("description", sanitizeForIssue(
+                userDescription == null ? "" : userDescription.trim(), secrets));
+        return fields;
+    }
+
     public static String buildTitle(Context ctx, String userTitle) {
         List<String> secrets = collectSecrets(ctx);
         String t = sanitizeForIssue(userTitle == null ? "" : userTitle.trim(), secrets);
@@ -383,8 +511,9 @@ public final class ProblemReporter {
                     @Override
                     public void onClick(DialogInterface dialog, int which) {
                         String title = buildTitle(activity, titleInput.getText().toString());
-                        String body = buildBody(activity, diag, descInput.getText().toString(), "", false, "");
-                        String url = encodeGithubIssueUrl(title, body, BROWSER_MAX_URL_LENGTH);
+                        Map<String, String> fields = buildIssueFields(
+                                activity, diag, descInput.getText().toString(), "", false, "");
+                        String url = encodeGithubIssueUrl(title, fields, BROWSER_MAX_URL_LENGTH);
                         ClipboardManager cm = (ClipboardManager) activity.getSystemService(Context.CLIPBOARD_SERVICE);
                         if (cm != null) {
                             cm.setPrimaryClip(ClipData.newPlainText("VipleStream issue URL", url));
@@ -398,10 +527,29 @@ public final class ProblemReporter {
                     public void onClick(DialogInterface dialog, int which) {
                         final String rawTitle = titleInput.getText().toString();
                         final String rawDesc = descInput.getText().toString();
-                        if (!attachLogCheck.isChecked()) {
+                        // §VIPLE-REPORT-ABUSE：描述太短先擋下（issue form 也要求必填）。
+                        if (rawDesc.trim().length() < 10) {
+                            Toast.makeText(activity, R.string.report_problem_desc_too_short,
+                                    Toast.LENGTH_LONG).show();
+                            Log.i(TAG, LOG + "blocked short description");
+                            return;
+                        }
+                        boolean needsUpload = attachLogCheck.isChecked();
+                        RateLimit gate = checkRateLimit(activity,
+                                needsUpload ? "upload" : "open", true);
+                        if (!gate.allowed) {
+                            Toast.makeText(activity,
+                                    activity.getString(R.string.report_problem_rate_limited,
+                                            gate.retryAfterSeconds),
+                                    Toast.LENGTH_LONG).show();
+                            Log.i(TAG, LOG + "blocked rate limit kind="
+                                    + (needsUpload ? "upload" : "open"));
+                            return;
+                        }
+                        if (!needsUpload) {
                             String url = encodeGithubIssueUrl(
                                     buildTitle(activity, rawTitle),
-                                    buildBody(activity, diag, rawDesc, "", false, ""),
+                                    buildIssueFields(activity, diag, rawDesc, "", false, ""),
                                     BROWSER_MAX_URL_LENGTH);
                             dispatchOpenUrl(activity, url);
                             return;
@@ -462,7 +610,7 @@ public final class ProblemReporter {
                         }
                         String url = encodeGithubIssueUrl(
                                 buildTitle(activity, rawTitle),
-                                buildBody(activity, diag, rawDesc, code, true, err),
+                                buildIssueFields(activity, diag, rawDesc, code, true, err),
                                 BROWSER_MAX_URL_LENGTH);
                         dispatchOpenUrl(activity, url);
                     }

@@ -1462,6 +1462,16 @@ Se ĝi haltas pli longe, kontrolu la gastiganton — eble Steam Guard petas dufa
         <source>Upload log &amp; refresh QR</source>
         <translation>Alŝuti protokolon kaj aktualigi QR</translation>
     </message>
+    <message>
+        <location filename="../gui/ReportProblemDialog.qml" line="77" />
+        <source>Please describe the problem first (at least 10 characters).</source>
+        <translation>Bonvolu unue priskribi la problemon (almenaŭ 10 signoj).</translation>
+    </message>
+    <message>
+        <location filename="../gui/ReportProblemDialog.qml" line="85" />
+        <source>Report limit reached. Try again in %1 seconds.</source>
+        <translation>Limito de raportoj atingita. Reprovu post %1 sekundoj.</translation>
+    </message>
 </context>
 <context>
     <name>Session</name>

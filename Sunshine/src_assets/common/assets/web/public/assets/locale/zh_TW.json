@@ -512,7 +512,9 @@
     "copy_url": "複製網址",
     "copied": "已複製！",
     "upload_and_open": "上傳 log 並開啟 GitHub",
-    "open_github": "開啟 GitHub Issue"
+    "open_github": "開啟 GitHub Issue",
+    "desc_too_short": "請先描述問題（至少 10 個字）。",
+    "rate_limited": "已達回報上限，請在 {seconds} 秒後再試。"
   },
   "troubleshooting": {
     "dd_reset": "重置為既存的顯示裝置設定",

@@ -1462,6 +1462,16 @@ Jei užtrunka ilgiau, patikrinkite pagrindinį kompiuterį — galbūt Steam Gua
         <source>Upload log &amp; refresh QR</source>
         <translation>Įkelti žurnalą ir atnaujinti QR</translation>
     </message>
+    <message>
+        <location filename="../gui/ReportProblemDialog.qml" line="77" />
+        <source>Please describe the problem first (at least 10 characters).</source>
+        <translation>Pirmiausia aprašykite problemą (bent 10 simbolių).</translation>
+    </message>
+    <message>
+        <location filename="../gui/ReportProblemDialog.qml" line="85" />
+        <source>Report limit reached. Try again in %1 seconds.</source>
+        <translation>Pasiektas pranešimų limitas. Bandykite dar kartą po %1 sek.</translation>
+    </message>
 </context>
 <context>
     <name>Session</name>

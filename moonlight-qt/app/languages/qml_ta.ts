@@ -1462,6 +1462,16 @@ If it stalls longer, check the host — Steam Guard 2FA may be prompting.</sourc
         <source>Upload log &amp; refresh QR</source>
         <translation>பதிவேற்றி QR புதுப்பி</translation>
     </message>
+    <message>
+        <location filename="../gui/ReportProblemDialog.qml" line="77" />
+        <source>Please describe the problem first (at least 10 characters).</source>
+        <translation>முதலில் சிக்கலை விவரிக்கவும் (குறைந்தது 10 எழுத்துகள்).</translation>
+    </message>
+    <message>
+        <location filename="../gui/ReportProblemDialog.qml" line="85" />
+        <source>Report limit reached. Try again in %1 seconds.</source>
+        <translation>புகார் வரம்பு எட்டப்பட்டது. %1 வினாடிகளில் மீண்டும் முயற்சிக்கவும்.</translation>
+    </message>
 </context>
 <context>
     <name>Session</name>

@@ -1,25 +1,31 @@
 name: Bug report / 問題回報
 description: Report a bug or streaming issue in VipleStream / 回報 VipleStream 的問題或異常
 title: "[Bug]: "
-labels: ["bug"]
+labels: ["bug", "from-app"]
 body:
   - type: markdown
     attributes:
       value: |
         Please do **not** include private information (IP addresses, MAC addresses, hostnames, usernames, file paths containing account names, pairing info, Steam accounts, or serial numbers).
         請**勿**貼入個人或隱私資訊（IP、MAC、主機名稱、使用者名稱、含帳號的檔案路徑、配對資訊、Steam 帳號或裝置序號）。
+
+        如果這是從應用程式內的「問題回報」按鈕開啟，平台、版本與系統摘要已自動填入，請補上重現步驟。
+        If this page was opened from the in-app "Report a problem" button, the platform, version and environment fields are pre-filled; please add the reproduction steps.
   - type: dropdown
     id: platform
     attributes:
       label: Platform / 平台
       options:
         - Windows Desktop
+        - Windows (VR)
         - Linux Desktop
         - Steam Frame (VR)
+        - macOS Desktop
         - Android
         - Android (Quest)
         - Server (Windows)
         - Server (Linux)
+        - Server Web UI
         - Other
     validations:
       required: true
@@ -27,7 +33,7 @@ body:
     id: versions
     attributes:
       label: Client / Server version (用戶端／伺服器版本)
-      placeholder: "e.g. client 2.0.371 / server 2.0.371"
+      placeholder: "e.g. client 2.0.376 / server 2.0.376"
     validations:
       required: true
   - type: textarea
@@ -48,7 +54,26 @@ body:
   - type: textarea
     id: description
     attributes:
-      label: What happened? / 問題描述與重現步驟
-      description: Describe what happened, steps to reproduce, and expected vs actual behavior.
+      label: What happened? / 問題描述
+      description: Describe what happened and what you expected to happen. Please do not paste private information.
+      placeholder: "What went wrong? What did you expect instead?"
     validations:
       required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce / 重現步驟
+      description: Numbered steps that let a developer reproduce the problem.
+      placeholder: |
+        1.
+        2.
+        3.
+    validations:
+      required: true
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: Privacy check / 隱私確認
+      options:
+        - label: I removed IP addresses, hostnames, usernames, pairing data and account names from this report. / 我已移除 IP、主機名稱、使用者名稱、配對資料與帳號名稱。
+          required: true

@@ -7,6 +7,8 @@
 #include "version_string.h"
 
 #include <QClipboard>
+#include <QDate>
+#include <QDateTime>
 #include <QDesktopServices>
 #include <QDir>
 #include <QFile>
@@ -16,6 +18,7 @@
 #include <QSaveFile>
 #include <QSettings>
 #include <QSysInfo>
+#include <QTime>
 #include <QUrl>
 #include <QUrlQuery>
 
@@ -322,16 +325,29 @@ QString clipUtf16Safe(const QString& value, int maxChars)
     return value.left(end);
 }
 
-QString buildRawGithubUrl(const QString& title, const QString& body)
+// §VIPLE-REPORT-ABUSE：改用 GitHub Issue Form 預填（template + 各欄位 id），
+// 讓 repo 端能關掉空白 issue，並要求重現步驟與隱私確認；欄位 id 必須與
+// .github/ISSUE_TEMPLATE/bug_report.yml 一致。
+const char kIssueTemplate[] = "bug_report.yml";
+const char kIssueLabels[] = "bug,from-app";
+
+QString buildIssueFormUrl(const QString& title, const QVariantMap& fields)
 {
     QUrl url(QString::fromLatin1(kIssueBaseUrl));
     QUrlQuery query;
-    query.addQueryItem(QStringLiteral("labels"), QStringLiteral("bug"));
+    query.addQueryItem(QStringLiteral("template"), QString::fromLatin1(kIssueTemplate));
+    query.addQueryItem(QStringLiteral("labels"), QString::fromLatin1(kIssueLabels));
     if (!title.isEmpty()) {
         query.addQueryItem(QStringLiteral("title"), title);
     }
-    if (!body.isEmpty()) {
-        query.addQueryItem(QStringLiteral("body"), body);
+    static const char* const kFieldOrder[] = {
+        "platform", "versions", "environment", "logdrop_code", "description", "steps"
+    };
+    for (const char* key : kFieldOrder) {
+        const QString value = fields.value(QString::fromLatin1(key)).toString();
+        if (!value.isEmpty()) {
+            query.addQueryItem(QString::fromLatin1(key), value);
+        }
     }
     url.setQuery(query);
     return QString::fromUtf8(url.toEncoded(QUrl::FullyEncoded));
@@ -370,45 +386,132 @@ QString ProblemReporter::sanitizeForIssue(const QString& text, const QStringList
     return s;
 }
 
-QString ProblemReporter::encodeGithubIssueUrl(const QString& title, const QString& body, int maxUrlLength)
+QString ProblemReporter::encodeGithubIssueUrl(const QString& title, const QVariantMap& fields, int maxUrlLength)
 {
     QString t = title.trimmed();
-    QString b = body;
-    QString encoded = buildRawGithubUrl(t, b);
+    QVariantMap f = fields;
+    QString encoded = buildIssueFormUrl(t, f);
     if (encoded.size() <= maxUrlLength) {
         return encoded;
     }
 
-    // 先縮短 title（上限 80 字）再逐步二分裁切 body，絕不在 UTF-16 surrogates 或 %XX 中間切斷。
+    // 先縮短 title（上限 80 字），再依「描述 → 環境摘要 → 步驟」順序二分裁切，
+    // 絕不在 UTF-16 surrogates 或 %XX 中間切斷。
     if (t.size() > 80) {
         t = clipUtf16Safe(t, 77) + QStringLiteral("...");
-        encoded = buildRawGithubUrl(t, b);
+        encoded = buildIssueFormUrl(t, f);
         if (encoded.size() <= maxUrlLength) {
             return encoded;
         }
     }
 
     const QString suffix = QStringLiteral("\n...(truncated)");
-    int lo = 0;
-    int hi = b.size();
-    QString best = buildRawGithubUrl(t, QString());
-    while (lo <= hi) {
-        const int mid = lo + (hi - lo) / 2;
-        const QString candidateBody = (mid == 0) ? QString() : (clipUtf16Safe(b, mid) + suffix);
-        const QString candidateUrl = buildRawGithubUrl(t, candidateBody);
-        if (candidateUrl.size() <= maxUrlLength) {
-            best = candidateUrl;
-            lo = mid + 1;
+    auto fitField = [&](const char* key) {
+        const QString original = f.value(QString::fromLatin1(key)).toString();
+        if (original.isEmpty()) {
+            return;
+        }
+        int lo = 0;
+        int hi = original.size();
+        QVariantMap best;
+        while (lo <= hi) {
+            const int mid = lo + (hi - lo) / 2;
+            QVariantMap candidate = f;
+            if (mid == 0) {
+                candidate.remove(QString::fromLatin1(key));
+            }
+            else {
+                candidate.insert(QString::fromLatin1(key), clipUtf16Safe(original, mid) + suffix);
+            }
+            if (buildIssueFormUrl(t, candidate).size() <= maxUrlLength) {
+                best = candidate;
+                lo = mid + 1;
+            }
+            else {
+                hi = mid - 1;
+            }
+        }
+        if (!best.isEmpty()) {
+            f = best;
         }
         else {
-            hi = mid - 1;
+            f.remove(QString::fromLatin1(key));
         }
+    };
+
+    fitField("description");
+    encoded = buildIssueFormUrl(t, f);
+    if (encoded.size() <= maxUrlLength) {
+        return encoded;
+    }
+    fitField("environment");
+    encoded = buildIssueFormUrl(t, f);
+    if (encoded.size() <= maxUrlLength) {
+        return encoded;
+    }
+    f.remove(QStringLiteral("steps"));
+    encoded = buildIssueFormUrl(t, f);
+    if (encoded.size() <= maxUrlLength) {
+        return encoded;
+    }
+    f.remove(QStringLiteral("environment"));
+    encoded = buildIssueFormUrl(t, f);
+    if (encoded.size() <= maxUrlLength) {
+        return encoded;
+    }
+    return buildIssueFormUrl(QString(), QVariantMap {});
+}
+
+QVariantMap ProblemReporter::checkRateLimit(const QString& kind, bool consume)
+{
+    const bool upload = kind == QLatin1String("upload");
+    QSettings settings;
+    settings.beginGroup(QStringLiteral("reportThrottle"));
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    const qint64 last = settings.value(upload ? QStringLiteral("lastUpload") : QStringLiteral("lastOpen"), 0).toLongLong();
+    const qint64 cooldownMs = (upload ? kUploadCooldownSeconds : kOpenCooldownSeconds) * 1000LL;
+    const QString day = QDate::currentDate().toString(QStringLiteral("yyyy-MM-dd"));
+    const int dayCount = settings.value(QStringLiteral("day")).toString() == day
+            ? settings.value(QStringLiteral("dayCount")).toInt()
+            : 0;
+
+    bool allowed = true;
+    QString reason;
+    qint64 retrySeconds = 0;
+    if (last > 0 && now - last < cooldownMs) {
+        allowed = false;
+        reason = QStringLiteral("cooldown");
+        retrySeconds = (cooldownMs - (now - last) + 999) / 1000;
+    }
+    if (upload && allowed && dayCount >= kUploadDailyLimit) {
+        allowed = false;
+        reason = QStringLiteral("daily");
+        const QDateTime nextMidnight(QDate::currentDate().addDays(1), QTime(0, 0));
+        retrySeconds = qMax<qint64>(1, (QDateTime::currentDateTime().msecsTo(nextMidnight) + 999) / 1000);
     }
 
-    if (best.size() > maxUrlLength) {
-        best = buildRawGithubUrl(QString(), QString());
+    if (allowed && consume) {
+        if (upload) {
+            settings.setValue(QStringLiteral("lastUpload"), now);
+            settings.setValue(QStringLiteral("day"), day);
+            settings.setValue(QStringLiteral("dayCount"), dayCount + 1);
+        }
+        else {
+            settings.setValue(QStringLiteral("lastOpen"), now);
+        }
+        settings.sync();
     }
-    return best;
+    settings.endGroup();
+
+    QVariantMap out;
+    out.insert(QStringLiteral("allowed"), allowed);
+    out.insert(QStringLiteral("reason"), reason);
+    out.insert(QStringLiteral("retryAfterSeconds"), retrySeconds);
+    out.insert(QStringLiteral("dailyRemaining"), qMax(0, kUploadDailyLimit - dayCount));
+    qInfo().nospace() << "[VIPLE-REPORT] rate kind=" << (upload ? "upload" : "open")
+                      << " allowed=" << (allowed ? 1 : 0) << " reason=" << reason
+                      << " retry=" << retrySeconds << " dayCount=" << dayCount;
+    return out;
 }
 
 QVariantMap ProblemReporter::collectDiagnostics(bool vrActive, const QString& serverVersion) const
@@ -525,21 +628,32 @@ QVariantMap ProblemReporter::prepareIssueUrls(const QString& userTitle,
               << (cleanDesc.isEmpty() ? QStringLiteral("_Please describe what happened and steps to reproduce._") : cleanDesc);
 
     const QString fullBody = bodyLines.join(QLatin1Char('\n'));
-    const QString browserUrl = encodeGithubIssueUrl(cleanTitle, fullBody, kBrowserMaxUrlLength);
+    const QString environmentText = QStringLiteral("OS: %1\nGPU: %2\nStream: %3\nLocale: %4")
+            .arg(osStr, gpuStr, streamStr, localeStr);
+
+    QVariantMap fields;
+    fields.insert(QStringLiteral("platform"), platform);
+    fields.insert(QStringLiteral("versions"), QStringLiteral("client %1 / server %2").arg(clientVer, serverVer));
+    fields.insert(QStringLiteral("environment"), environmentText);
+    fields.insert(QStringLiteral("logdrop_code"), logCode.trimmed().isEmpty() ? QString() : sanitizeForIssue(logCode.trimmed(), secrets));
+    fields.insert(QStringLiteral("description"), cleanDesc);
+    const QString browserUrl = encodeGithubIssueUrl(cleanTitle, fields, kBrowserMaxUrlLength);
 
     // QR code 限制更嚴格：超過 kQrMaxUrlLength 時自動精簡為僅帶平台、版本與 log 代碼。
-    QString qrUrl = buildRawGithubUrl(cleanTitle, fullBody);
+    QString qrUrl = buildIssueFormUrl(cleanTitle, fields);
     bool qrCompact = false;
     if (qrUrl.size() > kQrMaxUrlLength) {
         qrCompact = true;
-        QStringList compactLines;
-        compactLines << QStringLiteral("Platform: %1").arg(platform)
-                     << QStringLiteral("Client/Server: %1/%2").arg(clientVer, serverVer)
-                     << logLine;
+        QVariantMap compactFields;
+        compactFields.insert(QStringLiteral("platform"), platform);
+        compactFields.insert(QStringLiteral("versions"), QStringLiteral("client %1 / server %2").arg(clientVer, serverVer));
+        if (!logCode.trimmed().isEmpty()) {
+            compactFields.insert(QStringLiteral("logdrop_code"), sanitizeForIssue(logCode.trimmed(), secrets));
+        }
         const QString shortTitle = cleanTitle == QStringLiteral("[Bug]: ")
                 ? QStringLiteral("[Bug]")
                 : clipUtf16Safe(cleanTitle, 60);
-        qrUrl = encodeGithubIssueUrl(shortTitle, compactLines.join(QLatin1Char('\n')), kQrMaxUrlLength);
+        qrUrl = encodeGithubIssueUrl(shortTitle, compactFields, kQrMaxUrlLength);
     }
 
     QVariantMap out;

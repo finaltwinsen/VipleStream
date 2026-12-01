@@ -1462,6 +1462,16 @@ Hvis det tar lenger tid, sjekk verten — Steam Guard 2FA kan be om bekreftelse.
         <source>Upload log &amp; refresh QR</source>
         <translation>Last opp logg og oppdater QR</translation>
     </message>
+    <message>
+        <location filename="../gui/ReportProblemDialog.qml" line="77" />
+        <source>Please describe the problem first (at least 10 characters).</source>
+        <translation>Beskriv problemet først (minst 10 tegn).</translation>
+    </message>
+    <message>
+        <location filename="../gui/ReportProblemDialog.qml" line="85" />
+        <source>Report limit reached. Try again in %1 seconds.</source>
+        <translation>Rapportgrensen er nådd. Prøv igjen om %1 sekunder.</translation>
+    </message>
 </context>
 <context>
     <name>Session</name>

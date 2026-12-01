@@ -1462,6 +1462,16 @@ Daha uzun sürerse ana bilgisayarı kontrol edin — Steam Guard 2FA onay istiyo
         <source>Upload log &amp; refresh QR</source>
         <translation>Günlüğü yükle ve QR'ı yenile</translation>
     </message>
+    <message>
+        <location filename="../gui/ReportProblemDialog.qml" line="77" />
+        <source>Please describe the problem first (at least 10 characters).</source>
+        <translation>Lütfen önce sorunu açıklayın (en az 10 karakter).</translation>
+    </message>
+    <message>
+        <location filename="../gui/ReportProblemDialog.qml" line="85" />
+        <source>Report limit reached. Try again in %1 seconds.</source>
+        <translation>Rapor sınırına ulaşıldı. %1 saniye sonra tekrar deneyin.</translation>
+    </message>
 </context>
 <context>
     <name>Session</name>

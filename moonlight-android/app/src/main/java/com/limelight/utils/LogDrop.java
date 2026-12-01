@@ -76,6 +76,7 @@ public final class LogDrop {
     private static final String PREF_CRASH_BURST = "logdrop_crash_burst";
     // LD-005：上一次送出（或排入）的當機標記內容雜湊
     private static final String PREF_CRASH_LAST_HASH = "logdrop_crash_last_hash";
+    private static final String PREF_REPORT_UPLOAD_HASHES = "report_upload_hashes";
     private static final String MARKER_VERSION_KEY = "content-version=";
     private static final String MARKER_TIME_KEY = "crashed-at=";
     private static final String CONTENT_VERSION_HEADER = "# content-version: ";
@@ -283,6 +284,46 @@ public final class LogDrop {
             }
         }
         return out.toString();
+    }
+
+    private static String findUploadHashCode(Context ctx, String hash) {
+        String raw = prefs(ctx).getString(PREF_REPORT_UPLOAD_HASHES, "");
+        if (raw == null || raw.length() == 0) {
+            return null;
+        }
+        String prefix = hash + "|";
+        String[] lines = raw.split("\n");
+        for (String line : lines) {
+            if (line.startsWith(prefix)) {
+                return line.substring(prefix.length());
+            }
+        }
+        return null;
+    }
+
+    private static void rememberUploadHash(Context ctx, String hash, String code) {
+        if (hash == null || hash.length() == 0) {
+            return;
+        }
+        String raw = prefs(ctx).getString(PREF_REPORT_UPLOAD_HASHES, "");
+        StringBuilder out = new StringBuilder(512);
+        int kept = 0;
+        if (raw != null && raw.length() > 0) {
+            String[] lines = raw.split("\n");
+            for (String line : lines) {
+                if (line.length() == 0 || line.startsWith(hash + "|")) {
+                    continue;
+                }
+                // 只留最近 8 筆，避免設定無限成長。
+                if (kept >= 7) {
+                    continue;
+                }
+                out.append(line).append('\n');
+                kept++;
+            }
+        }
+        out.append(hash).append('|').append(code == null ? "" : code);
+        prefs(ctx).edit().putString(PREF_REPORT_UPLOAD_HASHES, out.toString()).apply();
     }
 
     private static String sha1Hex(String text) {
@@ -1182,6 +1223,21 @@ public final class LogDrop {
             }
             // §STREAM-ID：編號從遮完的本文抽出。遮罩會跳過 [VIPLE-STREAM-ID] 與 `# streams:` 裡的編號。
             String redacted = withStreamsLine(LogRedactor.redact(body, computerNames(ctx)));
+            // §VIPLE-REPORT-ABUSE：問題回報的手動上傳沿用既有 SHA-1 去重。同一份（遮罩後）
+            // 內容送過就不再打收件端，直接把當時的代碼帶回 issue。大小上限沿用 logdrop 的
+            // 4 MB 尾端擷取（session-end 512 KB），且只讀本程式 pid 的 logcat。
+            String manualHash = "";
+            if ("manual".equals(trigger)) {
+                manualHash = sha1Hex(redacted);
+                if (manualHash.length() > 0) {
+                    String priorCode = findUploadHashCode(ctx, manualHash);
+                    if (priorCode != null) {
+                        Log.i(TAG, LOG + "upload skipped duplicate");
+                        return new Result(true, priorCode.length() > 0
+                                ? priorCode : lastSuccessCode(ctx), "");
+                    }
+                }
+            }
             long now = System.currentTimeMillis();
             SpoolMeta meta = new SpoolMeta();
             meta.trigger = trigger == null ? "" : trigger;
@@ -1221,6 +1277,9 @@ public final class LogDrop {
                 // §LOGDROP：網址不合法時 OkHttp 在送出前就丟這個，測試者看到的是連不上。
                 Log.w(TAG, LOG + "network " + error.getClass().getSimpleName());
                 result = failure("network");
+            }
+            if (result.ok && manualHash.length() > 0) {
+                rememberUploadHash(ctx, manualHash, result.code);
             }
             finishDelivery(ctx, stored, meta, result);
             return result;

@@ -1,1 +1,5 @@
-blank_issues_enabled: true
+blank_issues_enabled: false
+contact_links:
+  - name: VipleStream documentation / 說明文件
+    url: https://github.com/finaltwinsen/VipleStream/tree/main/docs
+    about: Setup, streaming and troubleshooting guides / 安裝、串流與疑難排解說明

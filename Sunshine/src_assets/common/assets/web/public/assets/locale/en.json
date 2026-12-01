@@ -525,7 +525,9 @@
     "copy_url": "Copy URL",
     "copied": "Copied!",
     "upload_and_open": "Upload log & open GitHub",
-    "open_github": "Open GitHub Issue"
+    "open_github": "Open GitHub Issue",
+    "desc_too_short": "Please describe the problem first (at least 10 characters).",
+    "rate_limited": "Report limit reached. Try again in {seconds} seconds."
   },
   "troubleshooting": {
     "dd_reset": "Reset Persistent Display Device Settings",

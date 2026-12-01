@@ -1462,6 +1462,16 @@ Kui see venib kauem, kontrollige hosti — võimalik, et Steam Guardi 2FA ootab 
         <source>Upload log &amp; refresh QR</source>
         <translation>Laadi logi üles ja värskenda QR</translation>
     </message>
+    <message>
+        <location filename="../gui/ReportProblemDialog.qml" line="77" />
+        <source>Please describe the problem first (at least 10 characters).</source>
+        <translation>Palun kirjelda esmalt probleemi (vähemalt 10 tähemärki).</translation>
+    </message>
+    <message>
+        <location filename="../gui/ReportProblemDialog.qml" line="85" />
+        <source>Report limit reached. Try again in %1 seconds.</source>
+        <translation>Raportite limiit on täis. Proovi uuesti %1 sekundi pärast.</translation>
+    </message>
 </context>
 <context>
     <name>Session</name>

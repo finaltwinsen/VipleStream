@@ -194,7 +194,7 @@
     <string name="logdrop_upload_failed">上傳失敗：%1$s</string>
     <string name="report_problem">問題回報</string>
     <string name="report_problem_title_hint">問題簡述（選填）</string>
-    <string name="report_problem_desc_hint">發生了什麼事？重現步驟（選填）</string>
+    <string name="report_problem_desc_hint">發生了什麼事？（至少 10 個字）</string>
     <string name="report_problem_privacy_note">自動附帶：平台、版本、作業系統、GPU、串流設定、語系。不會包含 IP 位址、主機名稱、使用者名稱或帳號資訊。</string>
     <string name="report_problem_attach_log">附上最近的 log（僅這次匿名上傳）</string>
     <string name="report_problem_open_github">開啟 GitHub Issue</string>
@@ -202,6 +202,8 @@
     <string name="report_problem_url_copied">已複製網址到剪貼簿。</string>
     <string name="report_problem_uploading_log">正在上傳最近的 log…</string>
     <string name="report_problem_log_failed_toast">無法上傳 log（%1$s），仍繼續開啟 GitHub Issue。</string>
+    <string name="report_problem_desc_too_short">請先描述問題（至少 10 個字）。</string>
+    <string name="report_problem_rate_limited">已達回報上限，請在 %1$d 秒後再試。</string>
     <string name="glasses_diag_manual_title">手動測試（會改變眼鏡設定）</string>
     <string name="glasses_diag_manual_warning">這些按鈕會送出設定指令。顯示模式的指令尚未在 Beast 上驗證過。</string>
     <string name="glasses_diag_mode_3d">切到 3D（3840×1080）</string>

@@ -1462,6 +1462,16 @@ Pokud to trvá déle, zkontrolujte hostitele — může se ptát Steam Guard 2FA
         <source>Upload log &amp; refresh QR</source>
         <translation>Nahrát protokol a obnovit QR</translation>
     </message>
+    <message>
+        <location filename="../gui/ReportProblemDialog.qml" line="77" />
+        <source>Please describe the problem first (at least 10 characters).</source>
+        <translation>Nejprve prosím popište problém (alespoň 10 znaků).</translation>
+    </message>
+    <message>
+        <location filename="../gui/ReportProblemDialog.qml" line="85" />
+        <source>Report limit reached. Try again in %1 seconds.</source>
+        <translation>Byl dosažen limit hlášení. Zkuste to znovu za %1 sekund.</translation>
+    </message>
 </context>
 <context>
     <name>Session</name>

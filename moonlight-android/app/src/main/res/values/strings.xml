@@ -253,7 +253,7 @@
     <string name="logdrop_upload_failed">Upload failed: %1$s</string>
     <string name="report_problem">Report a problem</string>
     <string name="report_problem_title_hint">Short summary (optional)</string>
-    <string name="report_problem_desc_hint">What happened? Steps to reproduce (optional)</string>
+    <string name="report_problem_desc_hint">What happened? (at least 10 characters)</string>
     <string name="report_problem_privacy_note">Included automatically: platform, version, OS, GPU, stream settings, locale. No IP addresses, hostnames, usernames, or account details are included.</string>
     <string name="report_problem_attach_log">Attach recent log (anonymous upload for this report only)</string>
     <string name="report_problem_open_github">Open GitHub Issue</string>
@@ -261,6 +261,8 @@
     <string name="report_problem_url_copied">URL copied to clipboard.</string>
     <string name="report_problem_uploading_log">Uploading recent log…</string>
     <string name="report_problem_log_failed_toast">Could not upload log (%1$s). Opening GitHub Issue anyway.</string>
+    <string name="report_problem_desc_too_short">Please describe the problem first (at least 10 characters).</string>
+    <string name="report_problem_rate_limited">Report limit reached. Try again in %1$d seconds.</string>
     <string name="glasses_diag_manual_title">Manual tests (these change glasses settings)</string>
     <string name="glasses_diag_manual_warning">These buttons send setting commands. The display-mode commands have not been verified on Beast.</string>
     <string name="glasses_diag_mode_3d">Switch to 3D (3840×1080)</string>

@@ -83,6 +83,13 @@ import { apiFetch } from './fetch_utils'
 
 const ISSUE_BASE_URL = 'https://github.com/finaltwinsen/VipleStream/issues/new'
 const BROWSER_MAX_URL_LENGTH = 2000
+// §VIPLE-REPORT-ABUSE：改用 Issue Form 預填；欄位 id 必須與 bug_report.yml 一致。
+const ISSUE_TEMPLATE = 'bug_report.yml'
+const ISSUE_LABELS = 'bug,from-app'
+const OPEN_COOLDOWN_SECONDS = 60
+const UPLOAD_COOLDOWN_SECONDS = 600
+const UPLOAD_DAILY_LIMIT = 5
+const THROTTLE_PREFIX = 'viple_report_'
 
 export function sanitizeReportText(input) {
   if (!input) return ''
@@ -120,39 +127,54 @@ function clipUtf16Safe(value, maxChars) {
   return value.slice(0, end)
 }
 
-function buildRawIssueUrl(title, body) {
-  let url = `${ISSUE_BASE_URL}?labels=bug`
+function buildRawIssueUrl(title, fields) {
+  let url = `${ISSUE_BASE_URL}?template=${encodeURIComponent(ISSUE_TEMPLATE)}&labels=${encodeURIComponent(ISSUE_LABELS)}`
   if (title) url += `&title=${encodeURIComponent(title)}`
-  if (body) url += `&body=${encodeURIComponent(body)}`
+  const order = ['platform', 'versions', 'environment', 'logdrop_code', 'description', 'steps']
+  for (const key of order) {
+    const value = fields[key]
+    if (value) url += `&${key}=${encodeURIComponent(value)}`
+  }
   return url
 }
 
-export function encodeGithubIssueUrl(title, body, maxLen = BROWSER_MAX_URL_LENGTH) {
+export function encodeGithubIssueUrl(title, fields, maxLen = BROWSER_MAX_URL_LENGTH) {
   let t = (title || '').trim()
-  const b = body || ''
-  let url = buildRawIssueUrl(t, b)
+  let f = { ...(fields || {}) }
+  let url = buildRawIssueUrl(t, f)
   if (url.length <= maxLen) return url
   if (t.length > 80) {
     t = `${clipUtf16Safe(t, 77)}...`
-    url = buildRawIssueUrl(t, b)
+    url = buildRawIssueUrl(t, f)
     if (url.length <= maxLen) return url
   }
   const suffix = '\n...(truncated)'
-  let lo = 0
-  let hi = b.length
-  let best = buildRawIssueUrl(t, '')
-  while (lo <= hi) {
-    const mid = (lo + hi) >> 1
-    const candidateBody = mid === 0 ? '' : `${clipUtf16Safe(b, mid)}${suffix}`
-    const candidate = buildRawIssueUrl(t, candidateBody)
-    if (candidate.length <= maxLen) {
-      best = candidate
-      lo = mid + 1
-    } else {
-      hi = mid - 1
+  for (const key of ['description', 'environment', 'steps']) {
+    const original = f[key]
+    if (!original) continue
+    let lo = 0
+    let hi = original.length
+    let best = null
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1
+      const candidate = { ...f }
+      if (mid === 0) delete candidate[key]
+      else candidate[key] = `${clipUtf16Safe(original, mid)}${suffix}`
+      if (buildRawIssueUrl(t, candidate).length <= maxLen) {
+        best = candidate
+        lo = mid + 1
+      } else {
+        hi = mid - 1
+      }
     }
+    if (best) f = best
+    else delete f[key]
+    if (buildRawIssueUrl(t, f).length <= maxLen) return buildRawIssueUrl(t, f)
   }
-  return best.length <= maxLen ? best : buildRawIssueUrl('', '')
+  delete f.environment
+  url = buildRawIssueUrl(t, f)
+  if (url.length <= maxLen) return url
+  return buildRawIssueUrl('', {})
 }
 
 export default {
@@ -209,8 +231,24 @@ export default {
         desc,
       ].join('\n')
     },
+    issueFields() {
+      const rawPlatform = String(this.info.platform || '').toLowerCase()
+      let platform = 'Server Web UI'
+      if (rawPlatform.includes('win')) platform = 'Server (Windows)'
+      else if (rawPlatform.includes('linux')) platform = 'Server (Linux)'
+      let logdropCode = ''
+      if (this.uploadCode) logdropCode = sanitizeReportText(this.uploadCode)
+      return {
+        platform,
+        versions: `client - / server ${sanitizeReportText(this.info.server_version)}`,
+        environment: `OS: ${sanitizeReportText(this.info.os)}\nGPU: ${sanitizeReportText(this.info.gpu)}`
+          + `\nStream: ${sanitizeReportText(this.info.stream_summary)}\nLocale: ${sanitizeReportText(this.info.locale)}`,
+        logdrop_code: logdropCode,
+        description: sanitizeReportText(this.userDescription.trim()),
+      }
+    },
     issueUrl() {
-      return encodeGithubIssueUrl(this.previewTitle, this.previewBody, BROWSER_MAX_URL_LENGTH)
+      return encodeGithubIssueUrl(this.previewTitle, this.issueFields, BROWSER_MAX_URL_LENGTH)
     },
   },
   mounted() {
@@ -286,8 +324,63 @@ export default {
         }).catch(() => {})
       }
     },
+    dayKey() {
+      const d = new Date()
+      return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+    },
+    consumeRateLimit(kind) {
+      const upload = kind === 'upload'
+      const now = Date.now()
+      const cooldownMs = (upload ? UPLOAD_COOLDOWN_SECONDS : OPEN_COOLDOWN_SECONDS) * 1000
+      const last = Number(localStorage.getItem(`${THROTTLE_PREFIX}${upload ? 'last_upload' : 'last_open'}`) || 0)
+      const today = this.dayKey()
+      const savedDay = localStorage.getItem(`${THROTTLE_PREFIX}day`) || ''
+      const dayCount = savedDay === today
+        ? Number(localStorage.getItem(`${THROTTLE_PREFIX}day_count`) || 0) : 0
+      let allowed = true
+      let reason = ''
+      let retrySeconds = 0
+      if (last > 0 && now - last < cooldownMs) {
+        allowed = false
+        reason = 'cooldown'
+        retrySeconds = Math.ceil((cooldownMs - (now - last)) / 1000)
+      }
+      if (upload && allowed && dayCount >= UPLOAD_DAILY_LIMIT) {
+        allowed = false
+        reason = 'daily'
+        const midnight = new Date()
+        midnight.setHours(24, 0, 0, 0)
+        retrySeconds = Math.max(1, Math.ceil((midnight.getTime() - now) / 1000))
+      }
+      if (allowed) {
+        if (upload) {
+          localStorage.setItem(`${THROTTLE_PREFIX}last_upload`, String(now))
+          localStorage.setItem(`${THROTTLE_PREFIX}day`, today)
+          localStorage.setItem(`${THROTTLE_PREFIX}day_count`, String(dayCount + 1))
+        } else {
+          localStorage.setItem(`${THROTTLE_PREFIX}last_open`, String(now))
+        }
+      }
+      console.info(`[VIPLE-REPORT] rate kind=${kind} allowed=${allowed ? 1 : 0} reason=${reason} retry=${retrySeconds} dayCount=${dayCount}`)
+      return { allowed, reason, retrySeconds, dailyRemaining: Math.max(0, UPLOAD_DAILY_LIMIT - dayCount) }
+    },
     async submitReport() {
       if (this.uploading) return
+      // §VIPLE-REPORT-ABUSE：描述太短先擋下（issue form 也要求必填）。
+      if (this.userDescription.trim().length < 10) {
+        this.statusMessage = this.$t('report_problem.desc_too_short')
+        this.uploadFailed = true
+        console.info('[VIPLE-REPORT] blocked short description')
+        return
+      }
+      const needsUpload = this.attachLog && !this.uploadCode && !this.uploadAttempted
+      const gate = this.consumeRateLimit(needsUpload ? 'upload' : 'open')
+      if (!gate.allowed) {
+        this.statusMessage = this.$t('report_problem.rate_limited', { seconds: gate.retrySeconds })
+        this.uploadFailed = true
+        console.info(`[VIPLE-REPORT] blocked rate limit kind=${needsUpload ? 'upload' : 'open'}`)
+        return
+      }
       if (this.attachLog && !this.uploadCode && !this.uploadAttempted) {
         this.uploading = true
         this.uploadAttempted = true

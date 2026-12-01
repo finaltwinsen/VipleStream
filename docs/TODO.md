@@ -61,6 +61,19 @@
     - 開發機隔離埠測試 `viplestream-server.exe`（port 49200 / HTTPS 49201）實測抓回 `/troubleshooting` HTML、JS bundle、locale JSON 及 `/api/report-info` 0 PII；Node.js `ReportProblemModal.vue` 單元測試通過。
   - **沒驗／待使用者決定**：(1) 後續補加之 `ActionRole`（防止 VR 上傳後對話框提前關閉）與 `ghp_` token 遮罩於 Qt 桌面視窗截圖／`--dev-report-dump` 因平行任務 `PID 64116` 佔住 `VipleStream_SingleInstance_Mutex` 尚未重開 GUI 複測；(2) 常駐圖示右鍵選單僅驗證編譯與索引未實際點擊彈出；(3) 需使用者確認 GitHub repo `finaltwinsen/VipleStream` 是否有 `bug` 標籤並決定是否開啟 issue template。
 
+### 2026-12-01 晚：問題回報防濫用（§VIPLE-REPORT-ABUSE）
+
+- **Issue 端**：`/issues/new` 改用 GitHub issue form 預填（`template=bug_report.yml`＋各欄位 `id` 的值，`title`、`labels=bug,from-app`），`.github/ISSUE_TEMPLATE/config.yml` 關閉空白 issue（`blank_issues_enabled: false`）；表單將平台、版本、問題描述、重現步驟設為必填，隱私確認 checkbox 必勾，並自動套 `bug`／`from-app` 標籤。程式仍只開瀏覽器，由使用者自己的 GitHub 帳號送出，**不內嵌任何 token、不自動建立 issue**。網址上限維持瀏覽器 2000 字元、VR QR 450 字元（超長依「描述 → 環境 → 步驟」順序截斷，最後只留標題／平台／版本）。
+- **各平台本機節流**（Qt `QSettings`、Android `SharedPreferences`、Web UI `localStorage`；互不影響常駐 log 上傳同意）：
+  - 開啟 issue 頁：每 60 秒 1 次。
+  - 附 log 上傳：每 10 分鐘 1 次、每日 5 次；超限顯示原因與剩餘秒數，不靜默失敗。
+  - 問題描述少於 10 個字先提醒（Qt／Android／Web 一致）。
+- **log 上傳限制**：沿用 logdrop 既有尾端擷取上限（手動／crash 4 MB、串流結束 512 KB），只讀本程式自己的 log（Qt 自己的 log 檔、Android 本程序 pid 的 logcat）；沿用既有 SHA-1 內容雜湊去重（各平台記最近 8 筆，重複內容不重打收件端，直接帶回上次的代碼）。收件端 `tools/logdrop/Code.gs` 未改。
+- **Server `/api/report-info`**：與其他 `/api` 相同需登入（未登入 401）；另加每來源 IP 每分鐘 30 次節流（429＋`Retry-After: 60`，最多追蹤 1024 個來源）。
+- **已驗（本輪）**：Qt `build_moonlight.cmd --no-bump`（`v2.0.379`，`BUILD_RC=0`）＋`--help` 雙次 `rc=0`；`build_sunshine.cmd --no-bump`（`v2.0.379`，`SUNSHINE_RC=0`）；Android `build_android.cmd` 簽章成功並 `adb install -r`（Pixel 5，`versionName=2.0.379`）。桌面實機截圖顯示冷卻訊息「已達回報上限，請在 52 秒後再試」與新版欄位；`--dev-report-dump` 攔截 URL 含 `template=bug_report.yml` 且 IP／MAC／Email／帳號路徑／Steam／序號掃描 0 命中。Web UI（測試 server 49200/49201）：Playwright 開啟冷卻 59 秒、上傳冷卻 600 秒、每日上限 17908 秒皆顯示原因；`/api/report-info` 未登入 401、登入 29 次 200 後 429、等 60 秒恢復 200；回傳摘要 PII 0 命中。Android logcat `[VIPLE-REPORT] blocked short description`。`xr_guard_scan.py`：`unguarded uses: 0`。
+- **沒驗**：Android 的 10 分鐘／每日 5 次冷卻沒有端到端跑到（自動輸入文字到對話框失敗，只驗到短描述阻擋與 UI／logcat）；常駐圖示選單仍只驗編譯與索引，未實際點擊；VR 介面的新版 QR code 沒有重新離屏截圖（沿用 L2 的離線 QR 解碼與 450 字元上限，URL 產生器同一支）。
+- **待使用者決定（repo／收件端設定）**：(1) 是否在 GitHub repo 開啟 interaction limits（例如新帳號或非成員限時互動）與 issue 濫用防護；(2) 建立 `bug`、`from-app` 標籤（表單與預填網址會用到，缺少時 GitHub 會忽略該標籤）；(3) 是否把 issue form 的平台下拉與版本欄位設為唯讀提示、或再加 `needs-triage` 自動標籤；(4) 收件端 `tools/logdrop/Code.gs` 建議加伺服器端限制（見 `temp/agents/1201/STATUS_L.md`）：每 IP／每日上傳次數、單檔大小、重複內容拒絕、全域速率與告警。
+
 ### 2026-12-01 夜：平面串流的右鍵選單誤開（§UI-MENU-1201）與「桌面模式」（§UI-DESKTOP-MODE）
 
 - **§UI-MENU-1201 左鍵會開出右鍵選單、選單關閉時機不對**（client：`PcView.qml`、`AppView.qml`、`NavigableMenu.qml`、`computermodel.cpp`）。

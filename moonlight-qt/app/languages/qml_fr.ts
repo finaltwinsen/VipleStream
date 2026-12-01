@@ -1462,6 +1462,16 @@ Si cela dure plus longtemps, vérifiez l'hôte : Steam Guard demande peut-être 
         <source>Upload log &amp; refresh QR</source>
         <translation>Envoyer le journal et actualiser le QR</translation>
     </message>
+    <message>
+        <location filename="../gui/ReportProblemDialog.qml" line="77" />
+        <source>Please describe the problem first (at least 10 characters).</source>
+        <translation>Décrivez d'abord le problème (au moins 10 caractères).</translation>
+    </message>
+    <message>
+        <location filename="../gui/ReportProblemDialog.qml" line="85" />
+        <source>Report limit reached. Try again in %1 seconds.</source>
+        <translation>Limite de signalements atteinte. Réessayez dans %1 secondes.</translation>
+    </message>
 </context>
 <context>
     <name>Session</name>
