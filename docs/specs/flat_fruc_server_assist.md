@@ -100,7 +100,8 @@ host 在**編碼之前**用擷取到的原始畫面（還沒壓縮）在 GPU 上
   particles 與慢平移跟 NVOF 同級；甩鏡頭（flick 40.1）與快平移（fastpan 31.4）比不補幀差（47.0／32.7）。
 - **client 端的成本與 GPU 廠牌無關**：同一組向量在 Intel UHD 3.15 ms、RTX 3060 0.20 ms；
   沒有任何 NVIDIA API（D3D11 compute 而已）。
-- server 的成本與 GPU 強相關：RTX 3060 2.5 ms／幀，Intel UHD 71 ms／幀 → **host 必須有獨立 GPU**。
+- server 的成本與 GPU 強相關：離線 harness 在 RTX 3060 量到 2.5 ms／幀（含等 GPU），host 端 log 的
+  `server 10s ... gpu_ms` 是 0.52 ms（非同步 dispatch 計時）；Intel UHD 71 ms／幀 → **host 必須有獨立 GPU**。
 
 ### 6.3 端到端（host 跑 REMNANT）
 
@@ -115,7 +116,8 @@ host 在**編碼之前**用擷取到的原始畫面（還沒壓縮）在 GPU 上
 
 - 120 fps 目標的 frame p95 被呈現節拍主導（≈17.3 ms），方案差異要看 host p50、decode、render。
 - 本功能的 host p50 比 Generic 多約 1 ms（向量計算與編碼重疊後剩下的）、decode 多約 0.3 ms（剝 SEI）。
-- 向量每 10 秒統計：`[VIPLE-FRUC-SRV] client 10s: ... recv=.../... kbps=...`（overlay 同步顯示）。
+- 向量每 10 秒統計：`[VIPLE-FRUC-SRV] client 10s: vectors=.../... kbps=... interp_used=... gpu_ms=...`
+  （overlay 同步顯示）；實測 kbps 依內容 1.1～3.6 Mbps、client GPU 1.65～3.05 ms。
 
 ### 6.4 頻寬
 
