@@ -7,8 +7,8 @@
 ## 1. 一句話
 
 host 在**編碼之前**用擷取到的原始畫面（還沒壓縮）在 GPU 上做階層式區塊比對，得到每 16×16 像素一格的位移；
-用 MED 預測＋Exp-Golomb 壓成約 1～5 Mbps，包成一個 SEI NAL 接在該張影像的位元流尾端；client 在送進解碼器前剝掉、
-解碼成向量，補幀時只做「照向量位移＋混合」一個 compute pass——沒有任何比對搜尋，所以內顯也跑得動。
+用 MED 預測＋Exp-Golomb 壓成約 1～5 Mbps，包成 SEI NAL（H.264／HEVC）或 `OBU_PADDING`（AV1）接在該張影像的位元流尾端；
+client 在送進解碼器前剝掉、解碼成向量，補幀時只做「照向量位移＋混合」一個 compute pass——沒有任何比對搜尋，所以內顯也跑得動。
 
 ## 2. 為什麼這樣分工
 
@@ -42,15 +42,18 @@ host 在**編碼之前**用擷取到的原始畫面（還沒壓縮）在 GPU 上
 
 - 能力協商（跟 §FLAT-ML 同一套）：`/serverinfo` 的 `<VipleStreamVR>` 多一個位元 `VIPLE_VR_SERVER_CAP_FLAT_FRUC_SRV = 0x1000`
   （三份 `VipleVr.h` 一致）；client 只在使用者選了「server 協力」、補幀開著、server 宣告支援、不是 VR 時，`/launch`（或 `/resume`）帶
-  `flatFrucSrv=1`；server 接受時回 `<VipleStreamFlatFrucSrv>1</VipleStreamFlatFrucSrv>`。
-- **只有協商成功的場次**，server 才在 H.264／HEVC 影像尾端接一個 SEI（HEVC suffix SEI 40、H.264 SEI 6，user_data_unregistered，
-  UUID 固定）。內容格式見 [`Sunshine/src/flat_mv_wire.h`](/Sunshine/src/flat_mv_wire.h)（client 有一份相同的
-  `moonlight-qt/app/streaming/video/flatmvwire.h`）：16 B 標頭（版本、旗標、格大小、量化步距、格數、擷取解析度、位元數）＋位元流。
-- 既有封包格式的意義完全不變：附加的 SEI 是影像位元流的一部分，跟影像一起切片、加密、FEC；舊 client 不會要求，所以收不到。
-  就算哪天沒剝掉，解碼器也會把 user_data_unregistered SEI 當成無害資料略過。
-- AV1 沒有 SEI：server 不附加，client 收不到向量 → 以零向量（＝平均）補幀並在 log 寫明；設定頁說明建議用 HEVC。
-- 新 client 連舊 server：server 不宣告能力 → client 不要求 → 補幀照原本的順序退回 Generic（log 一行）。
-- 舊 client 連新 server：不會送 `flatFrucSrv` → server 不算、不附加，行為跟以前一樣。
+  `flatFrucSrv=1`（2.0.380 起另附可選 `flatFrucSrvCodec=<0|1|2|3>`）；server 接受時回 `<VipleStreamFlatFrucSrv>1</VipleStreamFlatFrucSrv>`，
+  若不提供則可附加可選欄位 `<VipleStreamFlatFrucSrvReason>`（`disabled`／`codec`／`capture`／`vr`／`platform`；舊 client 自動忽略，不改既有欄位意義）。
+- **只有協商成功的場次**，server 才在影像尾端接向量資料（內容格式見 [`Sunshine/src/flat_mv_wire.h`](/Sunshine/src/flat_mv_wire.h)／`moonlight-qt/app/streaming/video/flatmvwire.h`：16 B 標頭＋位元流）：
+  - H.264／HEVC：包成一個 SEI NAL（HEVC suffix SEI 40、H.264 SEI 6，user_data_unregistered，固定 16 B UUID `k_uuid`）。
+  - AV1（2.0.380 起）：包成一個 **`OBU_PADDING`（`obu_type=15`，header `0x7A`，`obu_has_size_field=1`，不含 extension）**，酬載為 `k_uuid` (16 B)＋header＋位元流。
+    選 `OBU_PADDING` 而非 `OBU_METADATA` 的理由：AV1 Spec §5.3.1/§5.7 明定所有合規解碼器對 `OBU_PADDING` 必須依 `obu_size` 直接跳過，
+    不產生 `AVFrame` side_data、不觸發未知 metadata 警示；對 D3D11VA、dav1d、NVDEC、AMF、QSV 最安全。server 附加前會先走訪原始 OBU 鏈結，若最後一個 OBU 罕見缺少 `obu_has_size_field` 則自動補寫長度，畸形 AU 則放棄附加。
+- **編碼選擇原則**：協力補幀不影響使用者的編碼選擇；「自動」時維持 **AV1 優先**（雙方支援且 client 可硬解時），H.264／HEVC／AV1 三種編碼皆支援協力向量。
+- **無向量 2 秒自動退回**：若協商成功後連續 2 秒（且至少 10 幀）仍未收到任何向量，或 server 明確回傳不可用原因，client 自動熱切換為 `GenericFRUC` 並在資訊頁與 `[VIPLE-FRUC-SRV]` log 顯示原因（不支援／已停用／編碼或擷取不支援／超過 2 秒未送出向量）。
+- 既有封包格式的意義完全不變：附加單位跟影像一起切片、加密、FEC；舊 client 不會要求，所以收不到。就算不剝除（例如舊 client 2.0.379 連新 server 2.0.380 的 AV1 場次），D3D11VA 硬解與 `libdav1d` 軟解皆可安全跳過不報錯。
+- 新 client 連舊 server：若未宣告能力 → 直接退回 Generic；若宣告支援但連 AV1 舊 server（不送 AV1 向量）→ 2 秒後自動切換 Generic 並於資訊頁提示「主機超過 2 秒未送出向量」。
+- 舊 client 連新 server：不會送 `flatFrucSrv` → server 不算、不附加，行為跟以前一樣；若舊 client（2.0.379）要求 `flatFrucSrv=1` 並走 AV1，D3D11VA 與 `libdav1d` 不剝 `OBU_PADDING` 亦不報錯。
 
 ## 5. 實作位置
 
@@ -118,6 +121,11 @@ host 在**編碼之前**用擷取到的原始畫面（還沒壓縮）在 GPU 上
 - 本功能的 host p50 比 Generic 多約 1 ms（向量計算與編碼重疊後剩下的）、decode 多約 0.3 ms（剝 SEI）。
 - 向量每 10 秒統計：`[VIPLE-FRUC-SRV] client 10s: vectors=.../... kbps=... interp_used=... gpu_ms=...`
   （overlay 同步顯示）；實測 kbps 依內容 1.1～3.6 Mbps、client GPU 1.65～3.05 ms。
+- **AV1 `OBU_PADDING` 實測（2.0.380，2026-12-02，host RTX 5060 Ti → client Intel UHD `0x8086`，1080p120 目標／host 60 fps 桌面動態視窗 1480×860）**：
+  - `--video-codec auto` 自動選到 AV1 HW，強制 AV1 連測 36 秒三段：`vectors=1806/1806 (100%)`、`decode_err=0`、`netDrop=0`；
+  - 向量頻寬：`668～680 kbps`（host log `676 kbps`、`1406 bytes/frame`、`gpu_ms=0.517`）；
+  - client 每幀 FRUC GPU（Intel UHD）：`2.12～3.54 ms`（平均 `2.72 ms`；`server-ll` 外推 `1.56 ms`）；`decode p50` `1.43～1.53 ms`（同環境 HEVC `1.42 ms`、H.264 `1.05 ms`），`render p50` `1.92～2.24 ms`。
+  - 相容測試：舊 client `2.0.379` 連新 server `2.0.380`（AV1 帶 `OBU_PADDING` 不剝除）D3D11VA 硬解與 `libdav1d` 軟解皆正常出圖零錯；新 client `2.0.380` 連舊 server `2.0.379`（AV1 無向量）於 `2011 ms` 自動切換成 `GenericFRUC` 並於資訊頁顯示原因；`flat_fruc_srv=disabled` 時立即退回 `GenericFRUC` 並顯示原因。
 
 ### 6.4 頻寬
 
@@ -137,9 +145,8 @@ host 在**編碼之前**用擷取到的原始畫面（還沒壓縮）在 GPU 上
    太慢就停用，只看使用者設定；Intel host 開了會拖垮整場。
 2. **快甩／大量新內容比不補幀差**（flick VMAF 40.1 < repeat 47.0）。沒有整張的「信心不足就重複」判斷。
 3. **+1.9～4.7 Mbps** 向量頻寬；上傳吃緊的網路會有感。
-4. **AV1 沒有 SEI**：不送向量，client 以平均補幀並在 log 寫明（建議 HEVC）。
-5. **Linux／Android client 沒有後端**；**Linux server 沒有實作**（能力位元只在 Windows 宣告）。
-6. **沒有主觀體感資料**（沒有人眼評分、沒有玻璃到玻璃延遲）；只有客觀指標與分段量測。
+4. **Linux／Android client 沒有後端**；**Linux server 沒有實作**（能力位元只在 Windows 宣告）。
+5. **沒有主觀體感資料**（沒有人眼評分、沒有玻璃到玻璃延遲）；只有客觀指標與分段量測。
 7. 外推（低延遲）在遮擋邊緣／轉場會破；`srvll` 的 VMAF 46.5 明顯低於內插 51.5。
 8. 「server 端開著對沒協商的 client 零成本」是設計與 log 驗證（沒有 dispatch、沒有附加 SEI），
    尚未做長時間待機的功耗量測。
@@ -172,4 +179,4 @@ host 在**編碼之前**用擷取到的原始畫面（還沒壓縮）在 GPU 上
 - Linux（Vulkan／VAAPI 渲染）與 Android client 還沒有 server 協力後端：線上格式（`flatmvwire.h`）與 `flatmvstore` 都是可攜 C++，
   下一步是把 `d3d11_srvfruc_warp.hlsl` 移植成 Vulkan compute（VkFruc 的 warp 階段已有同型的取樣）與 GLES（Android）。
 - Linux server 沒有實作（擷取路徑不是 D3D11）；能力位元只在 Windows 宣告。
-- AV1 不送向量（沒有 SEI；要改用 OBU metadata）。
+- AV1 已支援以 `OBU_PADDING` 夾帶向量（2.0.380）；後續待實作項目為 Linux／Android client 後端、快甩／粒子信心退回、server GPU 效能自動偵測停用。

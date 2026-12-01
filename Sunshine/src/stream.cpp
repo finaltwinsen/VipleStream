@@ -34,6 +34,7 @@ extern "C" {
 #include "config.h"
 #include "desktop_fec.h"
 #include "display_device.h"
+#include "flat_mv_wire.h"
 #include "globals.h"
 #include "input.h"
 #include "logging.h"
@@ -6422,15 +6423,26 @@ namespace stream {
         }
       }
 
-      // §FLAT-FRUC-SRV（2026-12-01）：協商了 server 協力補幀的平面場次，影像位元流尾端接一個向量 SEI NAL（client 解碼前剝掉）。
-      // 只有協商成功才會有 flat_mv，舊 client 收到的位元組與以前完全相同。放在 replacements 之後、切片與 FEC 之前，
-      // 所以向量跟影像一起受 FEC 保護、幀號天然對齊。
+      // §FLAT-FRUC-SRV（2026-12-01）：協商了 server 協力補幀的平面場次，影像位元流尾端接一個向量單位（H.264/HEVC 用 SEI NAL、
+      // AV1 用 OBU_PADDING；client 解碼前剝掉）。只有協商成功才會有 flat_mv，舊 client 收到的位元組與以前完全相同。
+      // 放在 replacements 之後、切片與 FEC 之前，所以向量跟影像一起受 FEC 保護、幀號天然對齊。
       std::vector<uint8_t> payload_with_flat_mv;
       if (packet->flat_mv && !packet->flat_mv->empty() && !session->vr) {
-        payload_with_flat_mv.reserve(payload.size() + packet->flat_mv->size());
-        payload_with_flat_mv.insert(payload_with_flat_mv.end(), payload.begin(), payload.end());
-        payload_with_flat_mv.insert(payload_with_flat_mv.end(), packet->flat_mv->begin(), packet->flat_mv->end());
-        payload = {(char *) payload_with_flat_mv.data(), payload_with_flat_mv.size()};
+        if (session->config.monitor.videoFormat == 2) {
+          if (flat_mv_wire::append_av1_obu((const uint8_t *) payload.data(), payload.size(), *packet->flat_mv, payload_with_flat_mv)) {
+            payload = {(char *) payload_with_flat_mv.data(), payload_with_flat_mv.size()};
+          } else {
+            static std::atomic<int> s_av1_append_warn {0};
+            if (s_av1_append_warn.fetch_add(1, std::memory_order_relaxed) < 5) {
+              BOOST_LOG(warning) << "[VIPLE-FRUC-SRV] malformed AV1 AU (len=" << payload.size() << "); omitting motion vector OBU for this frame";
+            }
+          }
+        } else {
+          payload_with_flat_mv.reserve(payload.size() + packet->flat_mv->size());
+          payload_with_flat_mv.insert(payload_with_flat_mv.end(), payload.begin(), payload.end());
+          payload_with_flat_mv.insert(payload_with_flat_mv.end(), packet->flat_mv->begin(), packet->flat_mv->end());
+          payload = {(char *) payload_with_flat_mv.data(), payload_with_flat_mv.size()};
+        }
       }
 
       // Frame processing latency（1/10 ms；沒有 timestamp 的重複幀為 0）。8 B short header 與

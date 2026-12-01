@@ -6,11 +6,14 @@
  *   Sunshine/src/flat_mv_wire.h、moonlight-qt/app/streaming/video/flatmvwire.h
  * 只用標準 C++17，不依賴任何平台 API（之後 Linux／Android client 也直接用）。
  *
- * 位置：協商成功（/launch 帶 flatFrucSrv=1、server 回 <VipleStreamFlatFrucSrv>1）之後，server 在每一張 H.264／HEVC
- * 影像幀的尾端多接一個 SEI NAL（user_data_unregistered，HEVC 用 suffix SEI＝40，H.264 用 6）。client 在送進解碼器之前
- * 把它剝掉。舊 client 不會要求、server 就不會接；既有封包格式的意義完全不變。
+ * 位置：協商成功（/launch 帶 flatFrucSrv=1、server 回 <VipleStreamFlatFrucSrv>1）之後，server 在每一張影像幀的尾端接上向量資料；
+ *   client 在送進解碼器之前把它剝掉。舊 client 不會要求、server 就不會接；既有封包格式的意義完全不變。
+ *   - H.264／HEVC：包成一個 SEI NAL（user_data_unregistered，HEVC 用 suffix SEI＝40，H.264 用 6）。
+ *   - AV1：包成一個 OBU_PADDING（obu_type=15，header=0x7A，obu_has_size_field=1，不含 extension），接在該張 AU 最後一個 OBU 之後。
+ *     選 OBU_PADDING 而非 OBU_METADATA 的理由：AV1 規範 §5.3.1/§5.7 明定所有合規解碼器對 OBU_PADDING 必須依 obu_size 直接跳過、
+ *     不建 AVFrame side_data 也不觸發未知 metadata 警示；對 D3D11VA、dav1d、NVDEC、AMF、QSV 最安全，舊 client 不剝除亦不報錯。
  *
- * SEI 酬載（去掉防偽起始碼的 0x03 之後）：
+ * 酬載（H.264/HEVC 去掉防偽起始碼的 0x03 之後；AV1 直接放在 OBU_PADDING payload 裡）：
  *   16 B UUID（k_uuid）
  *   16 B header_t（little-endian）
  *   位元流：兩個平面（x 再 y）、逐列；每格殘差 r = q − MED(左, 上, 左上)（JPEG-LS 的中位預測，界外當 0），
@@ -233,9 +236,53 @@ namespace flat_mv_wire {
     return true;
   }
 
-  // ---------------------------------------------------------------- SEI 包裝
-  /// codec：0＝H.264、1＝HEVC。body＝header＋位元流。輸出完整 NAL（含 00 00 01 起始碼、防偽 0x03）。
+  // ---------------------------------------------------------------- SEI / AV1 OBU 包裝
+  /// AV1 OBU_PADDING header：forbidden=0, type=15(0xF), extension=0, has_size=1, reserved=0 → 0x7A
+  constexpr uint8_t k_av1_obu_padding_hdr = 0x7A;
+
+  inline void write_leb128(std::vector<uint8_t> &out, uint32_t v) {
+    do {
+      uint8_t b = (uint8_t) (v & 0x7Fu);
+      v >>= 7;
+      if (v != 0) {
+        b |= 0x80u;
+      }
+      out.push_back(b);
+    } while (v != 0);
+  }
+
+  inline bool read_leb128(const uint8_t *p, size_t len, size_t &pos, uint32_t &val) {
+    val = 0;
+    for (int i = 0; i < 8; ++i) {
+      if (pos >= len) {
+        return false;
+      }
+      const uint8_t b = p[pos++];
+      if (i == 4 && (b & 0xF0u) != 0) {
+        return false;  // AV1 §4.10.5：leb128_bytes 最多代表 32-bit 無號整數
+      }
+      val |= (uint32_t) (b & 0x7Fu) << (i * 7);
+      if ((b & 0x80u) == 0) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /// codec：0＝H.264、1＝HEVC、2＝AV1。body＝header＋位元流。
+  /// H.264/HEVC 輸出完整 SEI NAL（含 00 00 01 起始碼、防偽 0x03）；AV1 輸出單一 OBU_PADDING（header 0x7A + LEB128 size + UUID + body）。
   inline void wrap_sei(int codec, const std::vector<uint8_t> &body, std::vector<uint8_t> &nal) {
+    if (codec == 2) {
+      nal.clear();
+      const uint32_t payload_size = (uint32_t) (sizeof(k_uuid) + body.size());
+      nal.reserve(1 + 5 + payload_size);
+      nal.push_back(k_av1_obu_padding_hdr);
+      write_leb128(nal, payload_size);
+      nal.insert(nal.end(), k_uuid, k_uuid + sizeof(k_uuid));
+      nal.insert(nal.end(), body.begin(), body.end());
+      return;
+    }
+
     std::vector<uint8_t> rbsp;
     rbsp.reserve(body.size() + 32);
     rbsp.push_back(5);  // payloadType＝user_data_unregistered
@@ -272,11 +319,116 @@ namespace flat_mv_wire {
   }
 
   /**
-   * @brief client：在一張 AU 的尾端找我們的 SEI。找到就把 body（header＋位元流，已去掉 0x03）放進 body，
-   *        並回傳 NAL 開頭（起始碼的第一個 0）的位移，呼叫端把 AU 截斷到那裡；沒找到回傳 -1。
-   *        防偽之後我們的 NAL 內不會有 00 00 0x（x≤3），所以 AU 裡最後一個 00 00 01 若是我們的就一定是它。
+   * @brief server：安全地把向量 OBU_PADDING 接在 AV1 AU 尾端。
+   *        若最後一個原始 OBU 帶有 obu_has_size_field=1（NVENC/AMF/QSV/SVT 標準輸出），直接串接；
+   *        若罕見遇到最後一個 OBU 沒有 obu_has_size_field，自動補上 size 欄位後再串接。
+   *        若原始 AU 結構畸形（forbidden_bit=1 或截斷），回傳 false，呼叫端應保留原始 AU 不附加。
+   */
+  inline bool append_av1_obu(const uint8_t *au, size_t au_len, const std::vector<uint8_t> &mv_obu, std::vector<uint8_t> &out) {
+    if (!au || au_len == 0 || mv_obu.empty()) {
+      return false;
+    }
+    size_t pos = 0;
+    while (pos < au_len) {
+      const size_t obu_start = pos;
+      const uint8_t hdr = au[pos++];
+      if ((hdr & 0x80u) != 0) {
+        return false;  // obu_forbidden_bit 必須為 0
+      }
+      const bool has_ext = (hdr & 0x04u) != 0;
+      const bool has_size = (hdr & 0x02u) != 0;
+      if (has_ext) {
+        if (pos >= au_len) {
+          return false;
+        }
+        ++pos;
+      }
+      if (has_size) {
+        uint32_t sz = 0;
+        if (!read_leb128(au, au_len, pos, sz) || sz > au_len - pos) {
+          return false;
+        }
+        pos += sz;
+      } else {
+        const size_t payload_start = pos;
+        const size_t rem = au_len - payload_start;
+        if (rem > 0xFFFFFFFFu) {
+          return false;
+        }
+        out.clear();
+        out.reserve(au_len + 5 + mv_obu.size());
+        out.insert(out.end(), au, au + obu_start);
+        out.push_back((uint8_t) (hdr | 0x02u));
+        if (has_ext) {
+          out.push_back(au[obu_start + 1]);
+        }
+        write_leb128(out, (uint32_t) rem);
+        out.insert(out.end(), au + payload_start, au + au_len);
+        out.insert(out.end(), mv_obu.begin(), mv_obu.end());
+        return true;
+      }
+    }
+    out.clear();
+    out.reserve(au_len + mv_obu.size());
+    out.insert(out.end(), au, au + au_len);
+    out.insert(out.end(), mv_obu.begin(), mv_obu.end());
+    return true;
+  }
+
+  /**
+   * @brief client：在一張 AU 的尾端找我們的向量資料（H.264/HEVC SEI 或 AV1 OBU_PADDING）。
+   *        找到就把 body（header＋位元流）放進 body，並回傳尾端向量單位起始位移，呼叫端把 AU 截斷到那裡；沒找到回傳 -1。
    */
   inline long find_and_extract(const uint8_t *au, size_t len, int codec, std::vector<uint8_t> &body) {
+    if (!au) {
+      return -1;
+    }
+    if (codec == 2) {
+      if (len < 2 + sizeof(k_uuid) + sizeof(header_t)) {
+        return -1;
+      }
+      size_t pos = 0;
+      size_t last_start = 0;
+      uint8_t last_hdr = 0;
+      size_t last_payload = 0;
+      uint32_t last_size = 0;
+      while (pos < len) {
+        const size_t start = pos;
+        const uint8_t hdr = au[pos++];
+        if ((hdr & 0x80u) != 0) {
+          return -1;
+        }
+        const bool has_ext = (hdr & 0x04u) != 0;
+        const bool has_size = (hdr & 0x02u) != 0;
+        if (has_ext) {
+          if (pos >= len) {
+            return -1;
+          }
+          ++pos;
+        }
+        if (!has_size) {
+          return -1;
+        }
+        uint32_t sz = 0;
+        if (!read_leb128(au, len, pos, sz) || sz > len - pos) {
+          return -1;
+        }
+        last_start = start;
+        last_hdr = hdr;
+        last_payload = pos;
+        last_size = sz;
+        pos += sz;
+      }
+      if (pos != len || last_hdr != k_av1_obu_padding_hdr || last_size < sizeof(k_uuid) + sizeof(header_t)) {
+        return -1;
+      }
+      if (std::memcmp(au + last_payload, k_uuid, sizeof(k_uuid)) != 0) {
+        return -1;
+      }
+      body.assign(au + last_payload + sizeof(k_uuid), au + last_payload + last_size);
+      return (long) last_start;
+    }
+
     if (len < 40) {
       return -1;
     }

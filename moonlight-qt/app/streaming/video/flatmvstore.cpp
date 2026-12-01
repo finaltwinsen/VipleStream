@@ -12,10 +12,21 @@ namespace FlatMv {
 namespace {
 std::atomic<bool> g_Expected{false};
 std::atomic<bool> g_RequestedUnavailable{false};
+std::atomic<int> g_UnavailableReason{static_cast<int>(UnavailableReason::None)};
 std::atomic<int> g_Codec{-1};
 std::atomic<uint32_t> g_FrucGpuUsX100{0};
 std::atomic<uint32_t> g_LastKbps{0};
 Stats g_Stats;
+
+const char* codecLabel(int codec)
+{
+    switch (codec) {
+    case 0: return "H.264";
+    case 1: return "HEVC";
+    case 2: return "AV1";
+    default: return "other";
+    }
+}
 
 constexpr int kRing = 16;
 struct Slot {
@@ -58,17 +69,58 @@ void setExpected(bool expected, int codec)
     g_LogBytes = 0;
     g_LastKbps = 0;
     g_FrucGpuUsX100 = 0;
+    g_UnavailableReason.store(static_cast<int>(UnavailableReason::None));
     if (expected) {
         g_RequestedUnavailable = false;
         SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                     "[VIPLE-FRUC-SRV] server-assisted interpolation negotiated (codec=%s): waiting for motion vectors in the video stream",
-                    codec == 1 ? "HEVC" : codec == 0 ? "H.264" : "other");
+                    codecLabel(codec));
     }
 }
 
 bool expected() { return g_Expected.load(std::memory_order_relaxed); }
 void setRequestedButUnavailable(bool v) { g_RequestedUnavailable.store(v); }
 bool requestedButUnavailable() { return g_RequestedUnavailable.load(std::memory_order_relaxed); }
+void setUnavailableReason(UnavailableReason reason)
+{
+    g_UnavailableReason.store(static_cast<int>(reason), std::memory_order_relaxed);
+}
+UnavailableReason unavailableReason()
+{
+    return static_cast<UnavailableReason>(g_UnavailableReason.load(std::memory_order_relaxed));
+}
+void markFallbackToGeneric(UnavailableReason reason)
+{
+    g_Expected.store(false, std::memory_order_relaxed);
+    g_RequestedUnavailable.store(true, std::memory_order_relaxed);
+    g_UnavailableReason.store(static_cast<int>(reason), std::memory_order_relaxed);
+}
+const char* unavailableReasonCode(UnavailableReason reason)
+{
+    switch (reason) {
+    case UnavailableReason::ClientPlatform:     return "client_platform";
+    case UnavailableReason::ServerUnsupported:  return "server_unsupported";
+    case UnavailableReason::ServerDisabled:     return "server_disabled";
+    case UnavailableReason::ServerRefused:      return "server_refused";
+    case UnavailableReason::CodecUnsupported:   return "codec_unsupported";
+    case UnavailableReason::CaptureUnsupported: return "capture_unsupported";
+    case UnavailableReason::NoVectorsTimeout:   return "no_vectors_timeout";
+    default:                                    return "none";
+    }
+}
+const char* unavailableReasonTextZh(UnavailableReason reason)
+{
+    switch (reason) {
+    case UnavailableReason::ClientPlatform:     return u8"此平台尚未支援";
+    case UnavailableReason::ServerUnsupported:  return u8"主機不支援或設定已停用";
+    case UnavailableReason::ServerDisabled:     return u8"主機已停用此功能";
+    case UnavailableReason::ServerRefused:      return u8"主機未接受";
+    case UnavailableReason::CodecUnsupported:   return u8"此編碼格式不支援";
+    case UnavailableReason::CaptureUnsupported: return u8"此擷取模式不支援";
+    case UnavailableReason::NoVectorsTimeout:   return u8"主機超過 2 秒未送出向量";
+    default:                                    return u8"未啟用";
+    }
+}
 void noteFrucGpuMs(double ms)
 {
     if (ms > 0.0 && ms < 1000.0) {
@@ -79,8 +131,11 @@ double frucGpuMs() { return g_FrucGpuUsX100.load(std::memory_order_relaxed) / 10
 void setCodec(int codec)
 {
     if (g_Expected.load() && g_Codec.exchange(codec) != codec) {
-        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-FRUC-SRV] decoder codec=%s%s", codec == 1 ? "HEVC" : codec == 0 ? "H.264" : "other",
-                    codec < 0 ? " (no motion vectors for this codec; the client interpolates on its own)" : "");
+        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-FRUC-SRV] decoder codec=%s%s", codecLabel(codec),
+                    codec < 0 ? " (no motion vectors for this codec; switching to Generic interpolation)" : "");
+        if (codec < 0) {
+            markFallbackToGeneric(UnavailableReason::CodecUnsupported);
+        }
     }
 }
 int codec() { return g_Codec.load(std::memory_order_relaxed); }
@@ -89,7 +144,11 @@ Stats& stats() { return g_Stats; }
 int stripAccessUnit(const uint8_t* data, int len, uint32_t frameNumber, uint32_t rtpTimestamp)
 {
     const int c = g_Codec.load(std::memory_order_relaxed);
-    if (!g_Expected.load(std::memory_order_relaxed) || (c != 0 && c != 1) || data == nullptr || len <= 0) {
+    if (!g_Expected.load(std::memory_order_relaxed) || data == nullptr || len <= 0) {
+        return len;
+    }
+    if (c != 0 && c != 1 && c != 2) {
+        g_Stats.auWithout++;
         return len;
     }
     const long cut = flat_mv_wire::find_and_extract(data, (size_t)len, c, t_Body);
@@ -166,6 +225,12 @@ void formatOverlay(char* out, int len)
     const uint64_t bytes = g_Stats.bytes.load();
     const double gpu = g_Stats.gpuUsX100.load() / 100.0;
     const uint32_t tot = with + without;
+    if (with == 0) {
+        snprintf(out, len,
+                 u8"主機協力: 等待向量中 (已收 %u 幀無向量；若無向量將自動改用一般補幀)\n",
+                 without);
+        return;
+    }
     snprintf(out, len,
              u8"主機協力: 收到向量 %u/%u 幀 (%.0f%%)、向量頻寬 %u kbps (%.1f KB/幀)\n"
              u8"  補幀 %u 張用向量、%u 張退回平均、每幀 GPU %.2f ms\n",

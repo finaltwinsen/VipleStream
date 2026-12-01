@@ -22,7 +22,7 @@ namespace platf::dxgi {
   public:
     ~flat_mv_estimator_t();
 
-    /// codec：0＝H.264、1＝HEVC；cell_log2：4＝16 px、5＝32 px
+    /// codec：0＝H.264、1＝HEVC、2＝AV1；cell_log2：4＝16 px、5＝32 px
     void configure(int codec, int cell_log2) {
       codec_ = codec;
       cell_log2_ = cell_log2;

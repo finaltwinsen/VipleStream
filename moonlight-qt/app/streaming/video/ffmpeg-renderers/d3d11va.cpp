@@ -384,8 +384,10 @@ D3D11VARenderer::~D3D11VARenderer()
     teardownFrameDump();
 
     // VipleStream: Cleanup FRUC
+    SDL_AtomicLock(&m_FrucPubLock);
     m_FRUCPub.store(nullptr);         // §REVIEW-1119：先收回給其他執行緒看的副本
     m_GenericFRUCPub.store(nullptr);
+    SDL_AtomicUnlock(&m_FrucPubLock);
     if (m_FRUC) {
         delete m_FRUC;
         m_FRUC = nullptr;
@@ -1356,6 +1358,29 @@ void D3D11VARenderer::renderFrame(AVFrame* frame)
     bool connectionPoor = false;
     if (Session::get()) {
         connectionPoor = Session::get()->isConnectionPoor();
+    }
+
+    // §FLAT-FRUC-SRV-AV1（2026-12-01）：協商後若超過 2 秒仍未收到任何向量（例如舊 server 遇到 AV1 或不支援），
+    // 自動熱切換為 GenericFRUC 並更新狀態原因，避免一直停在零向量混合。必須在 renderVideo() 之前切換，RTV 才會對。
+    if (m_SrvFruc && !m_SrvGotAnyVector && !m_FRUCPaused) {
+        if (FlatMv::stats().auWith.load(std::memory_order_relaxed) > 0) {
+            m_SrvGotAnyVector = true;
+        }
+        else {
+            const uint64_t elapsedMs = SDL_GetTicks64() - m_SrvInitTimeMs;
+            const bool alreadyUnavailable = FlatMv::unavailableReason() != FlatMv::UnavailableReason::None;
+            if (alreadyUnavailable || (elapsedMs >= 2000 && (m_SrvFramesSeen >= 10 || elapsedMs >= 2500))) {
+                if (!alreadyUnavailable) {
+                    FlatMv::markFallbackToGeneric(FlatMv::UnavailableReason::NoVectorsTimeout);
+                }
+                SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                            "[VIPLE-FRUC-SRV] no motion vectors received after %llu ms (%d frames, codec=%d, auWithout=%u, reason=%s) - switching to Generic interpolation",
+                            (unsigned long long)elapsedMs, m_SrvFramesSeen, FlatMv::codec(),
+                            FlatMv::stats().auWithout.load(std::memory_order_relaxed),
+                            FlatMv::unavailableReasonCode(FlatMv::unavailableReason()));
+                fallbackSrvToGeneric();
+            }
+        }
     }
 
     // VipleStream: FRUC skip path — late frame or poor connection
@@ -2674,34 +2699,46 @@ bool D3D11VARenderer::initFRUC()
     // 不接受（舊 server、非 Windows server、設定關掉）就照原本的順序退回 Generic。不依賴 NVIDIA：任何 D3D11 GPU 都能跑。
     if (preferSrv) {
         if (FlatMv::expected()) {
-            const auto mode = prefs->frucBackend == StreamingPreferences::FB_SERVER_ASSIST_LL ? SrvAssistFRUC::Mode::Extrap
-                                                                                              : SrvAssistFRUC::Mode::Interp;
-            auto* srv = new SrvAssistFRUC(mode);
-            if (srv->initialize(m_RenderDevice.Get(), fruW, fruH)) {
-                if (!createBlitVB()) {
-                    delete srv;
-                    return false;
-                }
-                m_GenericFRUC = srv;
-                m_SrvFruc = srv;
-                m_SrvHaveLast = false;
-                m_SrvFramesSeen = 0;
-                m_GenericFRUCPub.store(srv);
-                boostLatency();
-                m_FrucTextureWidth = (int)fruW;
-                m_FrucTextureHeight = (int)fruH;
+            if (FlatMv::codec() < 0) {
+                FlatMv::markFallbackToGeneric(FlatMv::UnavailableReason::CodecUnsupported);
                 SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                            "[VIPLE-FRUC-SRV] using server-assisted interpolation (%s) %ux%u on adapter vendor 0x%04x",
-                            mode == SrvAssistFRUC::Mode::Extrap ? "extrapolate, no added latency" : "interpolate",
-                            fruW, fruH, adapterDesc.VendorId);
-                return true;
+                            "[VIPLE-FRUC-SRV] active stream codec is not supported for server-assisted motion vectors - falling back to Generic");
             }
-            delete srv;
-            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-FRUC-SRV] client backend init failed - falling back to Generic");
+            else {
+                const auto mode = prefs->frucBackend == StreamingPreferences::FB_SERVER_ASSIST_LL ? SrvAssistFRUC::Mode::Extrap
+                                                                                                  : SrvAssistFRUC::Mode::Interp;
+                auto* srv = new SrvAssistFRUC(mode);
+                if (srv->initialize(m_RenderDevice.Get(), fruW, fruH)) {
+                    if (!createBlitVB()) {
+                        delete srv;
+                        return false;
+                    }
+                    m_GenericFRUC = srv;
+                    m_SrvFruc = srv;
+                    m_SrvHaveLast = false;
+                    m_SrvFramesSeen = 0;
+                    m_SrvInitTimeMs = SDL_GetTicks64();
+                    m_SrvGotAnyVector = false;
+                    SDL_AtomicLock(&m_FrucPubLock);
+                    m_GenericFRUCPub.store(srv);
+                    SDL_AtomicUnlock(&m_FrucPubLock);
+                    boostLatency();
+                    m_FrucTextureWidth = (int)fruW;
+                    m_FrucTextureHeight = (int)fruH;
+                    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                                "[VIPLE-FRUC-SRV] using server-assisted interpolation (%s) %ux%u on adapter vendor 0x%04x",
+                                mode == SrvAssistFRUC::Mode::Extrap ? "extrapolate, no added latency" : "interpolate",
+                                fruW, fruH, adapterDesc.VendorId);
+                    return true;
+                }
+                delete srv;
+                SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-FRUC-SRV] client backend init failed - falling back to Generic");
+            }
         }
         else {
             SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                        "[VIPLE-FRUC-SRV] server did not accept server-assisted interpolation (old server / not supported) - falling back to Generic");
+                        "[VIPLE-FRUC-SRV] server-assisted interpolation unavailable (reason=%s) - falling back to Generic",
+                        FlatMv::unavailableReasonCode(FlatMv::unavailableReason()));
         }
     }
 
@@ -3009,16 +3046,48 @@ ncnn_cascade_done:;
     return false;
 }
 
+// §FLAT-FRUC-SRV-AV1（2026-12-01）：協商後沒有收到向量時，熱切換回 GenericFRUC
+bool D3D11VARenderer::fallbackSrvToGeneric()
+{
+    SrvAssistFRUC* oldSrv = m_SrvFruc;
+    if (!oldSrv) {
+        return false;
+    }
+    auto* prefs = StreamingPreferences::get(nullptr);
+    auto* gen = new GenericFRUC();
+    gen->setQualityLevel(static_cast<int>(prefs->frucQuality));
+    if (!gen->initialize(m_RenderDevice.Get(), (uint32_t)m_FrucTextureWidth, (uint32_t)m_FrucTextureHeight)) {
+        delete gen;
+        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                    "[VIPLE-FRUC-SRV] GenericFRUC init failed during fallback; keeping SrvAssistFRUC");
+        m_SrvGotAnyVector = true;
+        return false;
+    }
+    SDL_AtomicLock(&m_FrucPubLock);
+    m_GenericFRUCPub.store(gen);
+    SDL_AtomicUnlock(&m_FrucPubLock);
+    m_GenericFRUC = gen;
+    m_SrvFruc = nullptr;
+    delete oldSrv;
+    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                "[VIPLE-FRUC-SRV] switched to GenericFRUC (%dx%d)",
+                m_FrucTextureWidth, m_FrucTextureHeight);
+    return true;
+}
+
 // VipleStream: FRUC stats for overlay
 bool D3D11VARenderer::isFRUCActive() const
 {
     // §REVIEW-1103：使用者暫停補幀時不算啟用（原本狀態顯示仍說補幀中）
-    // §REVIEW-1119：解碼執行緒也會呼叫，讀原子副本
+    // §REVIEW-1119：解碼執行緒也會呼叫，讀原子副本（加自旋鎖避免熱切換 delete 時 UAF）
+    SDL_AtomicLock(&m_FrucPubLock);
     auto* nv = m_FRUCPub.load();
     auto* gen = m_GenericFRUCPub.load();
-    return !m_FRUCPaused.load() &&
-           ((nv && nv->isInitialized()) ||
-            (gen && gen->isInitialized()));
+    const bool active = !m_FRUCPaused.load() &&
+                        ((nv && nv->isInitialized()) ||
+                         (gen && gen->isInitialized()));
+    SDL_AtomicUnlock(&m_FrucPubLock);
+    return active;
 }
 
 bool D3D11VARenderer::lastFrameHadFRUCInterp() const
@@ -3028,11 +3097,18 @@ bool D3D11VARenderer::lastFrameHadFRUCInterp() const
 
 const char* D3D11VARenderer::getFRUCBackendName() const
 {
+    SDL_AtomicLock(&m_FrucPubLock);
     auto* nv = m_FRUCPub.load();   // §REVIEW-1119：同 isFRUCActive
     auto* gen = m_GenericFRUCPub.load();
-    if (nv && nv->isInitialized()) return "NVIDIA Optical Flow";
-    if (gen && gen->isInitialized()) return gen->backendName();
-    return "None";
+    const char* name = "None";
+    if (nv && nv->isInitialized()) {
+        name = "NVIDIA Optical Flow";
+    }
+    else if (gen && gen->isInitialized()) {
+        name = gen->backendName();
+    }
+    SDL_AtomicUnlock(&m_FrucPubLock);
+    return name;
 }
 
 void D3D11VARenderer::toggleFRUC()

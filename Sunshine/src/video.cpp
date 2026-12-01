@@ -3653,13 +3653,14 @@ namespace video {
 
     if (result) {
       result->colorspace = colorspace;
-      // §FLAT-FRUC-SRV：只有平面桌面擷取（不是 VR）、H.264／HEVC 才算向量（AV1 沒有 SEI，client 收不到就自己退回）
-      if (config.flatFrucSrv && config.captureSource == 0 && (config.videoFormat == 0 || config.videoFormat == 1)) {
+      // §FLAT-FRUC-SRV：平面桌面擷取（不是 VR）且編碼為 H.264／HEVC／AV1 才算向量（AV1 包成 OBU_PADDING，H.264/HEVC 包成 SEI）
+      if (config.flatFrucSrv && config.captureSource == 0 && (config.videoFormat == 0 || config.videoFormat == 1 || config.videoFormat == 2)) {
         result->flat_mv_codec = config.videoFormat;
         // 碼率低時用 32 px 一格（向量約 0.5～1.4 Mbps），否則 16 px（約 2～5 Mbps）；離線量測見 docs/specs/flat_fruc_server_assist.md
         result->flat_mv_cell_log2 = config.bitrate > 0 && config.bitrate < 15000 ? 5 : 4;
+        const char *codec_name = config.videoFormat == 2 ? "AV1" : (config.videoFormat == 1 ? "HEVC" : "H.264");
         BOOST_LOG(info) << "[VIPLE-FRUC-SRV] this session computes motion vectors on the server (codec="sv
-                        << (config.videoFormat == 1 ? "HEVC"sv : "H.264"sv) << ", cell="sv << (1 << result->flat_mv_cell_log2) << " px)"sv;
+                        << codec_name << ", cell="sv << (1 << result->flat_mv_cell_log2) << " px)"sv;
       } else if (config.flatFrucSrv) {
         BOOST_LOG(info) << "[VIPLE-FRUC-SRV] requested but not available for this session (codec="sv << config.videoFormat
                         << " captureSource="sv << config.captureSource << "); the client falls back to its own interpolation"sv;

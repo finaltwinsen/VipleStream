@@ -116,3 +116,100 @@ TEST(FlatMvWire, RejectsGarbage) {
   body.resize(body.size() / 2);
   EXPECT_FALSE(flat_mv_wire::decode(body.data(), body.size(), out, dx, dy));
 }
+
+namespace {
+  void push_test_obu(std::vector<uint8_t> &au, uint8_t obu_type, bool has_ext, uint8_t ext, const std::vector<uint8_t> &payload) {
+    const uint8_t hdr = (uint8_t) (((obu_type & 0x0Fu) << 3) | (has_ext ? 0x04u : 0u) | 0x02u);
+    au.push_back(hdr);
+    if (has_ext) {
+      au.push_back(ext);
+    }
+    flat_mv_wire::write_leb128(au, (uint32_t) payload.size());
+    au.insert(au.end(), payload.begin(), payload.end());
+  }
+}  // namespace
+
+TEST(FlatMvWire, Av1ObuPaddingWrapAndStrip) {
+  std::mt19937 rng(2026);
+  for (int iter = 0; iter < 20; ++iter) {
+    // 模擬典型 AV1 AU：TD (2) + SEQ_HDR (1) + FRAME (6, 含 extension byte) + 編碼器普通 OBU_PADDING (15)
+    std::vector<uint8_t> au;
+    push_test_obu(au, 2, false, 0, {});  // Temporal Delimiter (size 0)
+    push_test_obu(au, 1, false, 0, {0x00, 0x01, 0x02, 0x03, 0x04});
+    std::vector<uint8_t> frame_payload(1000 + rng() % 20000);
+    for (auto &b : frame_payload) {
+      b = (uint8_t) (rng() % 256);
+    }
+    push_test_obu(au, 6, true, 0x28, frame_payload);
+    push_test_obu(au, 15, false, 0, {0xAA, 0xBB, 0xCC, 0xDD});  // 非我們的普通 padding
+
+    std::vector<int16_t> qx(120 * 68), qy(120 * 68);
+    for (size_t i = 0; i < qx.size(); ++i) {
+      qx[i] = (int16_t) ((int) (rng() % 9) - 4);
+      qy[i] = (int16_t) ((int) (rng() % 7) - 3);
+    }
+    std::vector<uint8_t> body, obu, combined;
+    flat_mv_wire::encode(hdr(120, 68), qx.data(), qy.data(), body);
+    flat_mv_wire::wrap_sei(2, body, obu);
+    EXPECT_EQ(obu[0], flat_mv_wire::k_av1_obu_padding_hdr);
+
+    ASSERT_TRUE(flat_mv_wire::append_av1_obu(au.data(), au.size(), obu, combined));
+    ASSERT_EQ(combined.size(), au.size() + obu.size());
+
+    std::vector<uint8_t> got;
+    const long cut = flat_mv_wire::find_and_extract(combined.data(), combined.size(), 2, got);
+    ASSERT_EQ(cut, (long) au.size());
+    EXPECT_EQ(got, body);
+
+    flat_mv_wire::header_t out_h {};
+    std::vector<int16_t> dx, dy;
+    ASSERT_TRUE(flat_mv_wire::decode(got.data(), got.size(), out_h, dx, dy));
+    EXPECT_EQ(dx, qx);
+    EXPECT_EQ(dy, qy);
+
+    // 沒附加（只有編碼器普通 OBU_PADDING）回 -1；codec 錯配回 -1
+    std::vector<uint8_t> none;
+    EXPECT_EQ(flat_mv_wire::find_and_extract(au.data(), au.size(), 2, none), -1);
+    EXPECT_EQ(flat_mv_wire::find_and_extract(combined.data(), combined.size(), 1, none), -1);
+    EXPECT_EQ(flat_mv_wire::find_and_extract(combined.data(), combined.size(), 0, none), -1);
+  }
+}
+
+TEST(FlatMvWire, Av1AppendFixesMissingSizeField) {
+  std::vector<uint8_t> au;
+  push_test_obu(au, 2, false, 0, {});
+  // 最後一個 OBU 故意不帶 obu_has_size_field (0x02 = 0)
+  au.push_back((6u << 3) | 0x04u);  // FRAME + ext, no size field
+  au.push_back(0x10);               // ext byte
+  const std::vector<uint8_t> raw_frame = {0x11, 0x22, 0x33, 0x44, 0x55};
+  au.insert(au.end(), raw_frame.begin(), raw_frame.end());
+
+  std::vector<int16_t> qx(16 * 9, 2), qy(16 * 9, -1);
+  std::vector<uint8_t> body, obu, combined;
+  flat_mv_wire::encode(hdr(16, 9), qx.data(), qy.data(), body);
+  flat_mv_wire::wrap_sei(2, body, obu);
+
+  ASSERT_TRUE(flat_mv_wire::append_av1_obu(au.data(), au.size(), obu, combined));
+  std::vector<uint8_t> got;
+  const long cut = flat_mv_wire::find_and_extract(combined.data(), combined.size(), 2, got);
+  ASSERT_GT(cut, 0);
+  EXPECT_EQ((size_t) cut, combined.size() - obu.size());
+  EXPECT_EQ(got, body);
+}
+
+TEST(FlatMvWire, Av1RejectsMalformedObu) {
+  std::vector<uint8_t> body, obu;
+  flat_mv_wire::encode(hdr(8, 8, flat_mv_wire::k_flag_static), nullptr, nullptr, body);
+  flat_mv_wire::wrap_sei(2, body, obu);
+
+  // forbidden_bit = 1
+  std::vector<uint8_t> bad_forbidden = {0x80 | (2u << 3) | 0x02u, 0x00};
+  std::vector<uint8_t> out;
+  EXPECT_FALSE(flat_mv_wire::append_av1_obu(bad_forbidden.data(), bad_forbidden.size(), obu, out));
+  EXPECT_EQ(flat_mv_wire::find_and_extract(bad_forbidden.data(), bad_forbidden.size(), 2, out), -1);
+
+  // 截斷的 LEB128 / 越界長度
+  std::vector<uint8_t> bad_len = {(6u << 3) | 0x02u, 0x50, 0x01, 0x02};
+  EXPECT_FALSE(flat_mv_wire::append_av1_obu(bad_len.data(), bad_len.size(), obu, out));
+  EXPECT_EQ(flat_mv_wire::find_and_extract(bad_len.data(), bad_len.size(), 2, out), -1);
+}

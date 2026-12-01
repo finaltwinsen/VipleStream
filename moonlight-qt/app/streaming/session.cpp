@@ -2453,41 +2453,33 @@ bool Session::initialize(QQuickWindow* qtWindow)
             }
         }
 
-        // Deprioritize AV1 unless we can't hardware decode HEVC, and have HDR enabled
-        // or we're on Windows or a non-x86 Linux/BSD.
-        //
-        // Normally, we'd assume hardware that can't decode HEVC definitely can't decode
-        // AV1 either, and we wouldn't even bother probing for AV1 support. However, some
-        // Windows business systems have HEVC support disabled in firmware from the factory,
-        // yet they can still decode AV1 in hardware. To avoid falling back to H.264 on
-        // these systems, we don't deprioritize AV1. This firmware-based HEVC licensing
-        // behavior seems to be unique to Windows, and Linux on the same system is able
-        // to decode HEVC in hardware normally using VAAPI.
-        // https://www.reddit.com/r/GeForceNOW/comments/1omsckt/psa_be_wary_of_purchasing_dell_computers_with/
-        //
-        // Some embedded Linux platforms have incomplete V4L2 decoding support which can
-        // lead to unusual cases where a system might support H.264 and AV1 but not HEVC,
-        // even if the underlying hardware supports all three. RK3588 is an example of
-        // such a SoC. To handle this situation, we will also probe for AV1 if we're on
-        // a non-x86 non-macOS UNIX system.
-        //
-        // We want to keep AV1 at the top of the list for HDR with software decoding
-        // because dav1d is higher performance than FFmpeg's HEVC software decoder.
-        if (hevcDA == DecoderAvailability::Hardware
-#if !defined(Q_OS_WIN32) && (!(defined(Q_OS_UNIX) && !defined(Q_OS_DARWIN)) || defined(Q_PROCESSOR_X86))
-            || !wants10Bit(m_Preferences)
-#endif
-            ) {
+        // §FLAT-FRUC-SRV-AV1（2026-12-01）：「自動」時維持 AV1 優先（雙方支援 AV1 且 client 可硬解 AV1，
+        // 或 HDR＋軟體解碼時 dav1d 比 FFmpeg HEVC 軟體解碼更快）；只有任一端不支援或無硬解才把 AV1 降到後面，
+        // 不再因為 HEVC 可硬解就無條件壓低 AV1。協力補幀亦不干預編碼選擇。
+        const int targetAv1Fmt = wants10Bit(m_Preferences)
+            ? (m_Preferences->enableYUV444 ? VIDEO_FORMAT_AV1_HIGH10_444 : VIDEO_FORMAT_AV1_MAIN10)
+            : (m_Preferences->enableYUV444 ? VIDEO_FORMAT_AV1_HIGH8_444 : VIDEO_FORMAT_AV1_MAIN8);
+        const int reqAv1Scm = wants10Bit(m_Preferences)
+            ? (m_Preferences->enableYUV444 ? SCM_AV1_HIGH10_444 : SCM_AV1_MAIN10)
+            : (m_Preferences->enableYUV444 ? SCM_AV1_HIGH8_444 : SCM_AV1_MAIN8);
+        const bool hostSupportsAv1 = !m_VrRequested && ((hostCodecModes & reqAv1Scm) != 0);
+        if (!hostSupportsAv1) {
             m_SupportedVideoFormats.deprioritizeByMask(VIDEO_FORMAT_MASK_AV1);
         }
-        else if (!wants10Bit(m_Preferences) &&
-                   getDecoderAvailability(testWindow,
-                                          m_Preferences->videoDecoderSelection,
-                                          m_Preferences->enableYUV444 ? VIDEO_FORMAT_AV1_HIGH8_444 : VIDEO_FORMAT_AV1_MAIN8,
-                                          m_StreamConfig.width,
-                                          m_StreamConfig.height,
-                                          m_StreamConfig.fps) != DecoderAvailability::Hardware) {
-            m_SupportedVideoFormats.deprioritizeByMask(VIDEO_FORMAT_MASK_AV1);
+        else {
+            auto av1DA = getDecoderAvailability(testWindow,
+                                                m_Preferences->videoDecoderSelection,
+                                                targetAv1Fmt,
+                                                m_StreamConfig.width,
+                                                m_StreamConfig.height,
+                                                m_StreamConfig.fps);
+            if (av1DA == DecoderAvailability::None && wants10Bit(m_Preferences)) {
+                m_SupportedVideoFormats.removeByMask(VIDEO_FORMAT_MASK_AV1 & VIDEO_FORMAT_MASK_10BIT);
+            }
+            if (av1DA != DecoderAvailability::Hardware &&
+                (m_Preferences->videoDecoderSelection != StreamingPreferences::VDS_FORCE_SOFTWARE || !wants10Bit(m_Preferences))) {
+                m_SupportedVideoFormats.deprioritizeByMask(VIDEO_FORMAT_MASK_AV1);
+            }
         }
 
 #ifdef Q_OS_DARWIN
@@ -4910,14 +4902,22 @@ bool Session::startConnectionAsync()
 #else
             const bool flatFrucSrvClientOk = false;
 #endif
+            const int flatFrucCodec = (m_StreamConfig.supportedVideoFormats & VIDEO_FORMAT_MASK_AV1)  ? 2 :
+                                      (m_StreamConfig.supportedVideoFormats & VIDEO_FORMAT_MASK_H265) ? 1 :
+                                      (m_StreamConfig.supportedVideoFormats & VIDEO_FORMAT_MASK_H264) ? 0 : 3;
             const bool flatFrucSrvAsked = flatFrucSrvSelected && flatFrucSrvClientOk &&
                                           (m_Computer->vipleStreamVr & VIPLE_VR_SERVER_CAP_FLAT_FRUC_SRV);
             FlatMv::setExpected(false, -1);
             FlatMv::setRequestedButUnavailable(flatFrucSrvSelected && !flatFrucSrvAsked);
             if (flatFrucSrvSelected && !flatFrucSrvAsked) {
+                const auto reason = !flatFrucSrvClientOk
+                    ? FlatMv::UnavailableReason::ClientPlatform
+                    : FlatMv::UnavailableReason::ServerUnsupported;
+                FlatMv::setUnavailableReason(reason);
                 SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                            "[VIPLE-FRUC-SRV] server-assisted interpolation selected but not available (server caps=0x%x, client backend %s) - the client interpolates on its own",
-                            (unsigned)m_Computer->vipleStreamVr, flatFrucSrvClientOk ? "ok" : "not on this platform");
+                            "[VIPLE-FRUC-SRV] server-assisted interpolation selected but not available (server caps=0x%x, client backend %s, reason=%s) - the client interpolates on its own",
+                            (unsigned)m_Computer->vipleStreamVr, flatFrucSrvClientOk ? "ok" : "not on this platform",
+                            FlatMv::unavailableReasonCode(reason));
             }
             if (!m_VrRequested && (m_Computer->vipleStreamVr & VIPLE_VR_SERVER_CAP_FLAT_ML)) {
                 // §REVIEW-1119：activeAddress 的字串同樣會被輪詢執行緒整份換掉。先複製再解析。
@@ -5034,17 +5034,36 @@ bool Session::startConnectionAsync()
                           rtspSessionUrl,
                           m_Takeover,
                           (m_VrRequested ? m_VrLaunch.toQuery() : (flatMlAsked ? QStringLiteral("&flatMl=1") : QString()))
-                              + (flatFrucSrvAsked ? QStringLiteral("&flatFrucSrv=1") : QString())
+                              + (flatFrucSrvAsked ? QStringLiteral("&flatFrucSrv=1&flatFrucSrvCodec=%1").arg(flatFrucCodec) : QString())
                               + QStringLiteral("&vipleStreamId=") + m_VipleStreamId,  // §STREAM-ID
                           &launchResponse);
             // §FLAT-FRUC-SRV：送了 flatFrucSrv=1 而且 server 回了 <VipleStreamFlatFrucSrv>1 才等向量
             if (flatFrucSrvAsked) {
                 const bool accepted = NvHTTP::getXmlString(launchResponse, "VipleStreamFlatFrucSrv") == QLatin1String("1");
-                FlatMv::setExpected(accepted, -1);
-                FlatMv::setRequestedButUnavailable(!accepted);
-                if (!accepted) {
+                if (accepted) {
+                    FlatMv::setExpected(true, flatFrucCodec);
+                }
+                else {
+                    const QString reasonStr = NvHTTP::getXmlString(launchResponse, "VipleStreamFlatFrucSrvReason");
+                    FlatMv::UnavailableReason r = FlatMv::UnavailableReason::ServerRefused;
+                    if (reasonStr == QLatin1String("disabled")) {
+                        r = FlatMv::UnavailableReason::ServerDisabled;
+                    }
+                    else if (reasonStr == QLatin1String("codec")) {
+                        r = FlatMv::UnavailableReason::CodecUnsupported;
+                    }
+                    else if (reasonStr == QLatin1String("capture") || reasonStr == QLatin1String("vr")) {
+                        r = FlatMv::UnavailableReason::CaptureUnsupported;
+                    }
+                    else if (reasonStr == QLatin1String("platform")) {
+                        r = FlatMv::UnavailableReason::ServerUnsupported;
+                    }
+                    FlatMv::setExpected(false, -1);
+                    FlatMv::setRequestedButUnavailable(true);
+                    FlatMv::setUnavailableReason(r);
                     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                                "[VIPLE-FRUC-SRV] server did not accept flatFrucSrv - the client interpolates on its own");
+                                "[VIPLE-FRUC-SRV] server did not accept flatFrucSrv (reason=%s) - the client interpolates on its own",
+                                FlatMv::unavailableReasonCode(r));
                 }
             }
             // §FLAT-ML：送了 flatMl=1 而且 server 回了 <VipleStreamFlatMl>1 才啟用（舊 server 不會回，維持現狀）

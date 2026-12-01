@@ -165,7 +165,8 @@ namespace platf::dxgi {
     }
     ok_ = true;
     stat_t0_ = std::chrono::steady_clock::now();
-    BOOST_LOG(info) << "[VIPLE-FRUC-SRV] server motion estimation ready: codec="sv << (codec_ == 1 ? "HEVC"sv : "H.264"sv)
+    const char *codec_name = codec_ == 2 ? "AV1" : (codec_ == 1 ? "HEVC" : "H.264");
+    BOOST_LOG(info) << "[VIPLE-FRUC-SRV] server motion estimation ready: codec="sv << codec_name
                     << " cell="sv << (1 << cell_log2_) << "px shaders compiled in "sv
                     << std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count() << " ms"sv;
     return true;

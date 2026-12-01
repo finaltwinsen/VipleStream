@@ -143,8 +143,11 @@ private:
     uint32_t m_SrvLastFrameNumber = 0;
     bool m_SrvHaveLast = false;
     int m_SrvFramesSeen = 0;
+    uint64_t m_SrvInitTimeMs = 0;
+    bool m_SrvGotAnyVector = false;
     // §REVIEW-1119：上面兩個指標只給繪製執行緒用。解碼執行緒的統計浮層（isFRUCActive／getFRUCBackendName）
     // 不拿繪製鎖，改讀這兩份原子副本：初始化完全成功才寫入，解構時先清掉再 delete。
+    mutable SDL_SpinLock m_FrucPubLock = 0;
     std::atomic<class NvOFRUCWrapper*> m_FRUCPub{nullptr};
     std::atomic<class IFRUCBackend*> m_GenericFRUCPub{nullptr};
 
@@ -169,6 +172,7 @@ private:
     Microsoft::WRL::ComPtr<ID3D11Buffer> m_FRUCBlitVertexBuffer;
     void blitFRUCTexture(ID3D11ShaderResourceView* srv);
     bool initFRUC(); // Lazy-init: try NvOFFRUC, fall back to GenericFRUC
+    bool fallbackSrvToGeneric();
 
     // VipleStream: in-process Present timing, independent of ETW/
     // PresentMon. Benchmark target displays may be indirect-display

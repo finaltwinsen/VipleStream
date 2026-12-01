@@ -487,10 +487,30 @@ namespace nvhttp {
 #ifdef _WIN32
     launch_session->flat_ml = get_arg(args, "flatMl", "0") == "1" && get_arg(args, "vr", "0") != "1" &&
                               config::vr.multilink != config::vr_t::multilink_e::disabled;
-    // §FLAT-FRUC-SRV（2026-12-01）：client 要求 server 協力補幀。舊 client 不會送；VR 場次不理
-    launch_session->flat_fruc_srv = get_arg(args, "flatFrucSrv", "0") == "1" && get_arg(args, "vr", "0") != "1" &&
-                                    config::video.flat_fruc_srv;
 #endif
+    // §FLAT-FRUC-SRV（2026-12-01）：client 要求 server 協力補幀（支援 H.264=0 / HEVC=1 / AV1=2）。舊 client 不會送；VR 場次不理
+    const bool flat_fruc_asked = get_arg(args, "flatFrucSrv", "0") == "1";
+    const auto flat_fruc_codec = get_arg(args, "flatFrucSrvCodec", "");
+    if (flat_fruc_asked) {
+#ifdef _WIN32
+      if (get_arg(args, "vr", "0") == "1") {
+        launch_session->flat_fruc_srv = false;
+        launch_session->flat_fruc_srv_reason = "vr";
+      } else if (!config::video.flat_fruc_srv) {
+        launch_session->flat_fruc_srv = false;
+        launch_session->flat_fruc_srv_reason = "disabled";
+      } else if (!flat_fruc_codec.empty() && flat_fruc_codec != "0" && flat_fruc_codec != "1" && flat_fruc_codec != "2") {
+        launch_session->flat_fruc_srv = false;
+        launch_session->flat_fruc_srv_reason = "codec";
+      } else {
+        launch_session->flat_fruc_srv = true;
+        launch_session->flat_fruc_srv_reason.clear();
+      }
+#else
+      launch_session->flat_fruc_srv = false;
+      launch_session->flat_fruc_srv_reason = "platform";
+#endif
+    }
 
     // Encrypted RTSP is enabled with client reported corever >= 1
     auto corever = util::from_view(get_arg(args, "corever", "0"));
@@ -2435,12 +2455,17 @@ namespace nvhttp {
       tree.put("root.VipleStreamVRSession", ::vr::format_session_element(*launch_session->vr));
       ::vr::reserve(caller_uuid, vr_reservation_ttl());
       launch_session->flat_ml = false;
-      launch_session->flat_fruc_srv = false;
+      if (launch_session->flat_fruc_srv) {
+        launch_session->flat_fruc_srv = false;
+        launch_session->flat_fruc_srv_reason = "vr";
+      }
     } else if (launch_session->flat_ml) {
       tree.put("root.VipleStreamFlatMl", 1);  // §FLAT-ML：client 看到這個元素才啟用
     }
     if (launch_session->flat_fruc_srv) {
       tree.put("root.VipleStreamFlatFrucSrv", 1);  // §FLAT-FRUC-SRV：client 看到這個元素才等向量
+    } else if (!launch_session->flat_fruc_srv_reason.empty()) {
+      tree.put("root.VipleStreamFlatFrucSrvReason", launch_session->flat_fruc_srv_reason);  // §FLAT-FRUC-SRV：不提供向量的可選原因（舊 client 忽略）
     }
 
     rtsp_stream::launch_session_raise(launch_session);
@@ -2725,12 +2750,17 @@ namespace nvhttp {
       tree.put("root.VipleStreamVRSession", ::vr::format_session_element(*launch_session->vr));
       ::vr::reserve(caller_uuid, vr_reservation_ttl());
       launch_session->flat_ml = false;
-      launch_session->flat_fruc_srv = false;
+      if (launch_session->flat_fruc_srv) {
+        launch_session->flat_fruc_srv = false;
+        launch_session->flat_fruc_srv_reason = "vr";
+      }
     } else if (launch_session->flat_ml) {
       tree.put("root.VipleStreamFlatMl", 1);  // §FLAT-ML：client 看到這個元素才啟用
     }
     if (launch_session->flat_fruc_srv) {
       tree.put("root.VipleStreamFlatFrucSrv", 1);  // §FLAT-FRUC-SRV：client 看到這個元素才等向量
+    } else if (!launch_session->flat_fruc_srv_reason.empty()) {
+      tree.put("root.VipleStreamFlatFrucSrvReason", launch_session->flat_fruc_srv_reason);  // §FLAT-FRUC-SRV：不提供向量的可選原因（舊 client 忽略）
     }
 
     rtsp_stream::launch_session_raise(launch_session);

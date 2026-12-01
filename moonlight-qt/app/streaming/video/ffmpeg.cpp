@@ -1356,8 +1356,10 @@ bool FFmpegVideoDecoder::completeInitialization(const AVCodec* decoder, enum AVP
     m_StreamFps = params->frameRate;
     m_VideoFormat = params->videoFormat;
     m_CurrentTestMode = testMode;
-    // §FLAT-FRUC-SRV：向量 SEI 的包裝方式跟 codec 有關（H.264／HEVC；AV1 沒有）
-    FlatMv::setCodec((params->videoFormat & VIDEO_FORMAT_MASK_H265) ? 1 : (params->videoFormat & VIDEO_FORMAT_MASK_H264) ? 0 : -1);
+    // §FLAT-FRUC-SRV：向量包裝方式跟 codec 有關（0=H.264、1=HEVC、2=AV1、-1=其他）
+    FlatMv::setCodec((params->videoFormat & VIDEO_FORMAT_MASK_AV1)  ? 2 :
+                     (params->videoFormat & VIDEO_FORMAT_MASK_H265) ? 1 :
+                     (params->videoFormat & VIDEO_FORMAT_MASK_H264) ? 0 : -1);
 
     // Don't bother initializing Pacer if we're not actually going to render
     if (testMode != TestMode::TestFrameOnly) {
@@ -2358,9 +2360,10 @@ void FFmpegVideoDecoder::stringifyVideoStats(VIDEO_STATS& stats, char* output, i
             return;
         }
     }
-    else if (FlatMv::requestedButUnavailable()) {
+    else if (FlatMv::requestedButUnavailable() || FlatMv::unavailableReason() != FlatMv::UnavailableReason::None) {
         ret = snprintf(&output[offset], length - offset,
-                       u8"主機協力: 這一場沒有成立（主機不支援或沒接受），改用 client 自己補幀\n");
+                       u8"主機協力: 已改用一般補幀（%s）\n",
+                       FlatMv::unavailableReasonTextZh(FlatMv::unavailableReason()));
         if (!appendStats(ret)) {
             return;
         }
@@ -3529,8 +3532,10 @@ bool FFmpegVideoDecoder::initializePyroWave(PDECODER_PARAMETERS params)
         m_StreamFps = initParams.frameRate;
         m_VideoFormat = initParams.videoFormat;
         m_CurrentTestMode = m_TestOnly ? TestMode::TestFrameOnly : TestMode::NoTesting;
-        // §FLAT-FRUC-SRV：向量 SEI 的包裝方式跟 codec 有關（H.264／HEVC；AV1 沒有）
-        FlatMv::setCodec((initParams.videoFormat & VIDEO_FORMAT_MASK_H265) ? 1 : (initParams.videoFormat & VIDEO_FORMAT_MASK_H264) ? 0 : -1);
+        // §FLAT-FRUC-SRV：向量包裝方式跟 codec 有關（0=H.264、1=HEVC、2=AV1、-1=其他）
+        FlatMv::setCodec((initParams.videoFormat & VIDEO_FORMAT_MASK_AV1)  ? 2 :
+                         (initParams.videoFormat & VIDEO_FORMAT_MASK_H265) ? 1 :
+                         (initParams.videoFormat & VIDEO_FORMAT_MASK_H264) ? 0 : -1);
 
         m_VideoDecoderCtx = avcodec_alloc_context3(nullptr);
         if (!m_VideoDecoderCtx) {
