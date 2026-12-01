@@ -80,13 +80,13 @@ client 在送進解碼器前剝掉、解碼成向量，補幀時只做「照向�
 | client | `streaming/video/flatmvstore.{h,cpp}` | 解碼執行緒剝 SEI、解碼、以 rtpTimestamp 為鍵交給繪製端；統計與浮層文字 |
 | client | `streaming/video/ffmpeg-renderers/srvfruc.{h,cpp}`、`shaders/d3d11_srvfruc_warp.hlsl` | D3D11 後端：內插（6 候選加權）／外推 |
 | client | `d3d11va.cpp` | 後端選擇、每張取向量（檢查幀號連續）、外推時先顯示真幀再顯示外推幀 |
-| client | `streaming/video/ffmpeg-renderers/vkfruc.{h,cpp}` | **Linux（2.0.382）** Vulkan 1.1 compute 後端：`kVkFrucSrvWarpShaderGlsl`（1:1 移植 D3D11 HLSL）、8-bit YUV420P／NV12 CPU 上傳、內插與外推、`[VIPLE-FRUC-SRV] client 10s` 統計 |
-| client | `streaming/video/ffmpeg.cpp`、`session.cpp` | **Linux（2.0.382）** 路由到 VkFrucRenderer；server 協力時固定 CPU 解碼＋8-bit 請求（避開目前 NVIDIA Vulkan hwaccel 的 QueueSubmit2 崩潰與 VAAPI DMA-BUF 匯出限制）；無向量／主機不支援時退回 Generic 並寫原因 |
+| client | `streaming/video/ffmpeg-renderers/vkfruc.{h,cpp}` | **Linux（2.0.382；2.0.384 修硬解）** Vulkan 1.1 compute 後端：`kVkFrucSrvWarpShaderGlsl`（1:1 移植 D3D11 HLSL）、8-bit 上傳、內插與外推、`[VIPLE-FRUC-SRV] client 10s` 統計；2.0.384 起優先走 FFmpeg Vulkan 硬解，失敗才退回 CPU 上傳 |
+| client | `streaming/video/ffmpeg.cpp`、`session.cpp` | **Linux（2.0.382；2.0.384 修硬解）** 路由到 VkFrucRenderer；server 協力優先 Vulkan 硬解，失敗才退回 CPU＋8-bit 上傳（2.0.382 的 QueueSubmit2 空指標已修）；無向量／主機不支援時退回 Generic 並寫原因 |
 | client | `session.cpp`、`ffmpeg.cpp`、`settings/streamingpreferences.h`、`gui/SettingsView.qml`、`cli/commandlineparser.cpp` | 協商、剝除、浮層、設定頁兩個新選項（`FB_SERVER_ASSIST`＝4、`FB_SERVER_ASSIST_LL`＝5）、CLI `--fruc-backend server|server-ll` |
 | 量測 | `cli/frucofflined3d11.{h,cpp}` | `VipleStream.exe fruc-offline d3d11 <seq> <out> <backend> <adapter> [shader_dir] [cell_log2]`：所有 D3D11 後端的離線補幀＋GPU 計時 |
 
 選了「server 協力」時：Windows 這一場一律走 Direct3D 11 渲染；Linux 走 Vulkan compute（`VkFrucRenderer`），
-使用 CPU 解碼後的 8-bit 畫面，不依賴 NVOF／CUDA 等 NVIDIA 專屬功能。
+2.0.384 起優先使用 FFmpeg Vulkan 硬解（失敗才退回 CPU 解碼＋8-bit 上傳），不依賴 NVOF／CUDA 等 NVIDIA 專屬功能。
 
 ## 6. 量測
 
@@ -157,11 +157,12 @@ client 在送進解碼器前剝掉、解碼成向量，補幀時只做「照向�
   本功能 0.20 ms、缺向量時退回重複前一張。
 - 代價是 host GPU 與 2.3 Mbps，且快甩／粒子場景會比不補幀差。
 
-### 6.6 Linux client 實測（2.0.382，2026-12-02）
+### 6.6 Linux client 實測（2.0.382 CPU 解碼；2.0.384 硬解，2026-12-02）
 
 環境：CachyOS 桌機、NVIDIA GTX 1660 Ti（driver 620.73.04）、client 1920x1080、host 60 fps→client 2x 120 fps、
-Windows host（RTX 獨立 GPU）跑 Remnant: From the Ashes；畫面動態時量測。Linux 後端固定
-CPU 解碼＋8-bit 上傳（見 §5）。
+Windows host（RTX 獨立 GPU）跑 Remnant: From the Ashes；畫面動態時量測。2.0.382 的 Linux 後端固定
+CPU 解碼＋8-bit 上傳（見 §5）；2.0.384 §V1 修好 Vulkan 硬解後，同機 decode p50 降到 0.14～0.20 ms
+（無補幀／一般補幀／主機協力各 3 分鐘），原 CPU 解碼為 3.7～7.7 ms。
 
 | 編碼 | 向量（10 s） | 向量頻寬 | 補幀用向量／退回平均 | client GPU | decode p50 | render p50 |
 |---|---|---|---|---|---|---|
@@ -174,7 +175,7 @@ CPU 解碼＋8-bit 上傳（見 §5）。
 - 主機 `flat_fruc_srv = disabled`：server 不再宣告能力（`VipleStreamVR 0xfeb`），client 記錄
   `reason=server_unsupported` 後立刻切回 `VkFruc-block-match`（Generic）；overlay 顯示
   「已改用一般補幀（主機不支援或設定已停用）」、輸出 120.2 fps、每幀 GPU 4.37 ms。
-- 限制：CPU 解碼在 1080p60 足夠（HEVC 約 7 ms／幀），4K 未量；只支援 8-bit 4:2:0；「已協商但完全沒向量」
+- 限制：2.0.384 起硬解優先；仍只要求 8-bit 4:2:0，4K／10-bit 未量；「已協商但完全沒向量」
   的 2 秒 timeout 這次沒有獨立觸發（需要會接受協商卻不送向量的 server），只驗到主機不支援／停用的立即退回。
 
 ### 6.7 自動停用與單幀信心（2.0.383，2026-12-02）
@@ -210,7 +211,7 @@ flick 的災難幀（GT 中間幀幾乎等於上一張、但前後兩張差很�
 2. **快甩／大量新內容仍可能比不補幀差**。2.0.383 的單幀信心會處理殘差高／遮擋／轉場（cut +0.24 dB、其他段不變差），
    但 flick 的運動快門／非線性幀與正常幀的聚合訊號重疊，這一版仍未解（flick 25.410 對 repeat 26.047）。
 3. **+1.9～4.7 Mbps** 向量頻寬；上傳吃緊的網路會有感。
-4. **Android client 沒有後端**；Linux client 2.0.382 起有後端但固定 8-bit＋CPU 解碼（10-bit／4:4:4 與硬解未做）；**Linux server 沒有實作**（能力位元只在 Windows 宣告）。
+4. **Android client 沒有後端**；Linux client 2.0.382 起有後端，2.0.384 起優先 Vulkan 硬解（仍固定 8-bit；10-bit／4:4:4 未做）；**Linux server 沒有實作**（能力位元只在 Windows 宣告）。
 5. **沒有主觀體感資料**（沒有人眼評分、沒有玻璃到玻璃延遲）；只有客觀指標與分段量測。
 7. 外推（低延遲）在遮擋邊緣／轉場會破；`srvll` 的 VMAF 46.5 明顯低於內插 51.5。
 8. 「server 端開著對沒協商的 client 零成本」是設計與 log 驗證（沒有 dispatch、沒有附加 SEI），
@@ -223,7 +224,7 @@ flick 的災難幀（GT 中間幀幾乎等於上一張、但前後兩張差很�
 1. **切模式**：client 開串流 → 設定（齒輪）→「Frame interpolation (FRUC)」打勾 → 展開「進階設定」→
    「補幀方式」選 **Server-assisted (host computes motion; light on any GPU)**，或
    **Server-assisted, low latency (extrapolate; no added delay)**。選了之後：Windows 這一場自動改用
-   Direct3D 11 渲染；Linux（2.0.382）走 Vulkan compute，並自動要求 8-bit 與 CPU 解碼上傳。
+   Direct3D 11 渲染；Linux（2.0.382）走 Vulkan compute，並自動要求 8-bit；2.0.384 起優先 Vulkan 硬解，失敗才 CPU 上傳。
    Linux CLI 例：`VipleStream-Client-*-linux-x64.AppImage stream <host> Desktop --renderer vulkan
    --frame-interpolation --fruc-backend server --fps 120 --resolution 1920x1080 --performance-overlay`。
 2. **看 overlay**：串流中按 overlay 快捷鍵（預設 `Ctrl+Alt+Shift+F`，或設定頁的顯示統計）→ 找 `FRUC` 那一行：
