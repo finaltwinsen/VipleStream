@@ -190,6 +190,11 @@ namespace system_tray {
     }
   }
 
+  void tray_report_problem_cb([[maybe_unused]] struct tray_menu *item) {
+    BOOST_LOG(info) << "[VIPLE-REPORT] opening web report modal from system tray";
+    launch_ui("/troubleshooting?report=1"s);
+  }
+
   void tray_quit_cb([[maybe_unused]] struct tray_menu *item) {
     BOOST_LOG(info) << "Quitting from system tray"sv;
 
@@ -232,6 +237,7 @@ namespace system_tray {
     // VipleStream §SELF-UPDATE — index 固定為 k_update_idx（放在 #ifdef 區塊之前，
     // 各平台索引一致）。
     {.text = "Check for updates...", .cb = tray_check_update_cb},
+    {.text = "Report a problem...", .cb = tray_report_problem_cb},
   // Currently display device settings are only supported on Windows
   #ifdef _WIN32
     {.text = "Reset Display Device Config", .cb = tray_reset_display_device_config_cb},

@@ -52,6 +52,9 @@ public:
     // main.cpp 不必改，Updater 與 AutoUpdateChecker 直接讀。
     static QString devUpdateUrl();
     static bool isAllowedDevUpdateUrl(const QString& url);
+    // §VIPLE-REPORT（dev）：本機假收件端網址（僅允許 http://127.0.0.1 或 http://localhost）與攔截輸出檔路徑
+    static QString devLogdropUrl();
+    static QString devReportDumpPath();
     // §VR-NETBENCH（dev）：--dev-netbench——一般啟動後主機一上線就自動開始設定頁的「測試網路」（無人驗測用）
     bool devNetBench() const { return m_DevNetBench; }
     // §VR-SHELL（dev）：--vr-shell "<xr|noxr|off>[,dump=<秒>:<png>][,test=<腳本>]"——頭盔 VR 介面（Frame 上預設就是 xr；

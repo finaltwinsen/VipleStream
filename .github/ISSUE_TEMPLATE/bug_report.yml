@@ -1,0 +1,54 @@
+name: Bug report / 問題回報
+description: Report a bug or streaming issue in VipleStream / 回報 VipleStream 的問題或異常
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please do **not** include private information (IP addresses, MAC addresses, hostnames, usernames, file paths containing account names, pairing info, Steam accounts, or serial numbers).
+        請**勿**貼入個人或隱私資訊（IP、MAC、主機名稱、使用者名稱、含帳號的檔案路徑、配對資訊、Steam 帳號或裝置序號）。
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Platform / 平台
+      options:
+        - Windows Desktop
+        - Linux Desktop
+        - Steam Frame (VR)
+        - Android
+        - Android (Quest)
+        - Server (Windows)
+        - Server (Linux)
+        - Other
+    validations:
+      required: true
+  - type: input
+    id: versions
+    attributes:
+      label: Client / Server version (用戶端／伺服器版本)
+      placeholder: "e.g. client 2.0.371 / server 2.0.371"
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment & Stream Settings / 系統與串流設定摘要
+      description: OS, GPU, stream settings (resolution, fps, codec, bitrate, FRUC, VR), locale
+      placeholder: |
+        - OS:
+        - GPU:
+        - Stream settings:
+        - Locale:
+  - type: input
+    id: logdrop_code
+    attributes:
+      label: Anonymous LogDrop code / 匿名 Log 代碼（選填）
+      placeholder: "e.g. K7Q2MX (if uploaded via Report a problem)"
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened? / 問題描述與重現步驟
+      description: Describe what happened, steps to reproduce, and expected vs actual behavior.
+    validations:
+      required: true

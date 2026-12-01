@@ -54,6 +54,12 @@
               </a>
             </li>
             <li class="nav-item">
+              <button type="button" class="nav-link btn btn-link" @click="openReportModal">
+                <Bug :size="18" class="icon"></Bug>
+                {{ $t('navbar.report_problem') }}
+              </button>
+            </li>
+            <li class="nav-item">
               <ThemeToggle/>
             </li>
           </ul>
@@ -61,32 +67,57 @@
       </div>
     </nav>
     <Notification></Notification>
+    <ReportProblemModal ref="reportModal"></ReportProblemModal>
   </div>
 </template>
 
 <script>
-import { Home, Lock, Layers, Star, Settings, Shield, Info } from 'lucide-vue-next'
+import { Home, Lock, Layers, Star, Settings, Shield, Info, Bug } from 'lucide-vue-next'
 import ThemeToggle from './ThemeToggle.vue'
 import Notification from './Notification.vue'
+import ReportProblemModal from './ReportProblemModal.vue'
 
 export default {
   components: {
     ThemeToggle,
     Notification,
+    ReportProblemModal,
     Home,
     Lock,
     Layers,
     Star,
     Settings,
     Shield,
-    Info
+    Info,
+    Bug
   },
   created() {
     console.log("Header mounted!")
   },
   mounted() {
     let el = document.querySelector("a[href='" + document.location.pathname + "']");
-    if (el) el.classList.add("active")
+    if (el) el.classList.add("active");
+    this._openReportHandler = () => this.openReportModal();
+    window.addEventListener('viple-open-report', this._openReportHandler);
+    try {
+      const params = new URLSearchParams(window.location.search);
+      if (params.get('report') === '1') {
+        this.openReportModal();
+      }
+    } catch (e) {
+    }
+  },
+  beforeUnmount() {
+    if (this._openReportHandler) {
+      window.removeEventListener('viple-open-report', this._openReportHandler);
+    }
+  },
+  methods: {
+    openReportModal() {
+      if (this.$refs.reportModal) {
+        this.$refs.reportModal.open();
+      }
+    }
   }
 }
 </script>

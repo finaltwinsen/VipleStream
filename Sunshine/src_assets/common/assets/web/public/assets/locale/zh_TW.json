@@ -469,7 +469,8 @@
     "theme_slate": "石板",
     "theme_sunshine": "陽光",
     "toggle_theme": "主題",
-    "troubleshoot": "疑難排解"
+    "troubleshoot": "疑難排解",
+    "report_problem": "問題回報"
   },
   "password": {
     "confirm_password": "確認密碼",
@@ -496,6 +497,22 @@
     "resources": "資源",
     "resources_desc": "VipleStream-Server 相關資源！",
     "third_party_notice": "第三方通知"
+  },
+  "report_problem": {
+    "title": "問題回報",
+    "summary_label": "問題簡述（選填）",
+    "summary_placeholder": "簡短說明發生的問題",
+    "desc_label": "問題描述（選填）",
+    "desc_placeholder": "發生了什麼事？重現步驟…",
+    "privacy_note": "自動附帶：平台、版本、作業系統、GPU、串流設定、語系。不會包含 IP 位址、主機名稱、使用者名稱或帳號資訊。",
+    "attach_log": "附上最近的 server log（僅這次匿名上傳）",
+    "uploading": "正在上傳最近的 log…",
+    "upload_ok": "log 已上傳（代碼：{code}）",
+    "upload_failed": "無法上傳 log（{error}），仍可繼續回報問題。",
+    "copy_url": "複製網址",
+    "copied": "已複製！",
+    "upload_and_open": "上傳 log 並開啟 GitHub",
+    "open_github": "開啟 GitHub Issue"
   },
   "troubleshooting": {
     "dd_reset": "重置為既存的顯示裝置設定",

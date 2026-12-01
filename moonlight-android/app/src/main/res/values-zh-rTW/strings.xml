@@ -192,6 +192,16 @@
     <string name="logdrop_upload_network">無法連線。</string>
     <string name="logdrop_upload_busy">上傳次數太多，請稍後再試。</string>
     <string name="logdrop_upload_failed">上傳失敗：%1$s</string>
+    <string name="report_problem">問題回報</string>
+    <string name="report_problem_title_hint">問題簡述（選填）</string>
+    <string name="report_problem_desc_hint">發生了什麼事？重現步驟（選填）</string>
+    <string name="report_problem_privacy_note">自動附帶：平台、版本、作業系統、GPU、串流設定、語系。不會包含 IP 位址、主機名稱、使用者名稱或帳號資訊。</string>
+    <string name="report_problem_attach_log">附上最近的 log（僅這次匿名上傳）</string>
+    <string name="report_problem_open_github">開啟 GitHub Issue</string>
+    <string name="report_problem_copy_url">複製網址</string>
+    <string name="report_problem_url_copied">已複製網址到剪貼簿。</string>
+    <string name="report_problem_uploading_log">正在上傳最近的 log…</string>
+    <string name="report_problem_log_failed_toast">無法上傳 log（%1$s），仍繼續開啟 GitHub Issue。</string>
     <string name="glasses_diag_manual_title">手動測試（會改變眼鏡設定）</string>
     <string name="glasses_diag_manual_warning">這些按鈕會送出設定指令。顯示模式的指令尚未在 Beast 上驗證過。</string>
     <string name="glasses_diag_mode_3d">切到 3D（3840×1080）</string>
@@ -424,6 +434,8 @@
     <string name="summary_fruc_quality">在 motion 追蹤準確度與 GPU 負擔之間取得平衡。預設：標準。</string>
     <string name="title_fruc_backend_vulkan">使用 Vulkan 補幀後端（實驗性）</string>
     <string name="summary_fruc_backend_vulkan">關閉（預設）：使用 OpenGL ES，已廣泛驗證。開啟：改用 Vulkan compute pipeline — 實驗性，部分裝置可能 thermal throttle。</string>
+    <string name="title_fruc_server_assist">主機協力補幀</string>
+    <string name="summary_fruc_server_assist">主機在編碼前用原始畫面算出動態向量，隨影像一起送來（約 1-5 Mbps）；這台裝置只做位移與混合。需要支援此功能的 VipleStream 主機，否則改用內建補幀。</string>
     <string-array name="fruc_quality_names">
         <item>高品質 — 最大 motion 搜尋範圍，需要強力 GPU</item>
         <item>標準 — 建議</item>

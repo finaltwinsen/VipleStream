@@ -508,6 +508,23 @@ Page {
             }
 
             NavigableToolButton {
+                id: reportButton
+
+                iconSource: "qrc:/res/bug_report.svg"
+
+                ToolTip.delay: 1000
+                ToolTip.timeout: 3000
+                ToolTip.visible: hovered || visualFocus
+                ToolTip.text: qsTr("Report a problem")
+
+                onClicked: reportProblemDialog.openDialog()
+
+                Keys.onDownPressed: {
+                    stackView.currentItem.forceActiveFocus(Qt.TabFocus)
+                }
+            }
+
+            NavigableToolButton {
                 // TODO: Implement gamepad mapping then unhide this button
                 visible: false
 
@@ -578,6 +595,10 @@ Page {
 
     UpdateDialog {
         id: updateDialog
+    }
+
+    ReportProblemDialog {
+        id: reportProblemDialog
     }
 
     ErrorMessageDialog {

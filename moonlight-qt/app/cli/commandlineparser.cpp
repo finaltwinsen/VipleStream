@@ -300,11 +300,46 @@ QString& devUpdateUrlStorage()
     static QString url;
     return url;
 }
+QString& devLogdropUrlStorage()
+{
+    static QString url;
+    return url;
+}
+QString& devReportDumpPathStorage()
+{
+    static QString path;
+    return path;
+}
+bool isLoopbackHttpUrl(const QString& url)
+{
+    if (url.isEmpty() || url.size() > 2048) {
+        return false;
+    }
+    const QUrl u(url, QUrl::StrictMode);
+    if (!u.isValid() || u.isRelative() || !u.userInfo().isEmpty()) {
+        return false;
+    }
+    if (u.scheme().toLower() != QLatin1String("http")) {
+        return false;
+    }
+    const QString host = u.host().toLower();
+    return host == QLatin1String("127.0.0.1") || host == QLatin1String("localhost");
+}
 }
 
 QString GlobalCommandLineParser::devUpdateUrl()
 {
     return devUpdateUrlStorage();
+}
+
+QString GlobalCommandLineParser::devLogdropUrl()
+{
+    return devLogdropUrlStorage();
+}
+
+QString GlobalCommandLineParser::devReportDumpPath()
+{
+    return devReportDumpPathStorage();
 }
 
 bool GlobalCommandLineParser::isAllowedDevUpdateUrl(const QString& url)
@@ -348,6 +383,8 @@ GlobalCommandLineParser::ParseResult GlobalCommandLineParser::parse(const QStrin
 {
     // 每次解析都清掉，避免上一輪的測試網址留在這個行程裡。
     devUpdateUrlStorage().clear();
+    devLogdropUrlStorage().clear();
+    devReportDumpPathStorage().clear();
     CommandLineParser parser;
     parser.setupCommonOptions();
     parser.setApplicationDescription(
@@ -378,7 +415,10 @@ GlobalCommandLineParser::ParseResult GlobalCommandLineParser::parse(const QStrin
     parser.addFlagOption("dev-netbench", "(dev) start the VR network test (Settings > Test network) as soon as a VR host is online");
     parser.addValueOption("dev-update-url", "(dev) this run only: check and download updates from <base>/releases/latest "
                           "(http://127.0.0.1, http://localhost, or https; not saved)");
-    if (!parser.parse(args) && parser.errorText().contains(QLatin1String("dev-update-url"))) {
+    parser.addValueOption("dev-logdrop-url", "(dev) this run only: override LogDrop endpoint (http://127.0.0.1 or http://localhost only)");
+    parser.addValueOption("dev-report-dump", "(dev) this run only: write intercepted problem-report URL to <path> instead of opening browser");
+    if (!parser.parse(args) && (parser.errorText().contains(QLatin1String("dev-update-url"))
+                                || parser.errorText().contains(QLatin1String("dev-logdrop-url")))) {
         parser.showError(parser.errorText());
     }
     auto posArgs = parser.positionalArguments();
@@ -410,6 +450,16 @@ GlobalCommandLineParser::ParseResult GlobalCommandLineParser::parse(const QStrin
                 parser.showError(QString("dev-update-url: only http://127.0.0.1, http://localhost, or https is allowed (got '%1')").arg(base));
             }
             devUpdateUrlStorage() = base;
+        }
+        if (parser.isSet("dev-logdrop-url")) {
+            const QString url = parser.value("dev-logdrop-url").trimmed();
+            if (!isLoopbackHttpUrl(url)) {
+                parser.showError(QString("dev-logdrop-url: only http://127.0.0.1 or http://localhost is allowed (got '%1')").arg(url));
+            }
+            devLogdropUrlStorage() = url;
+        }
+        if (parser.isSet("dev-report-dump")) {
+            devReportDumpPathStorage() = parser.value("dev-report-dump").trimmed();
         }
         if (parser.isSet("vr-shell")) {
             XrShell::Config shellConfig;
@@ -448,6 +498,8 @@ static bool optionValueIsNextArg(const char* arg)
     static const char* k_Names[] = {
         "dev-video",
         "dev-update-url",
+        "dev-logdrop-url",
+        "dev-report-dump",
         "vr-shell",
         "vr-test-preflight",
     };
@@ -629,6 +681,8 @@ StreamCommandLineParser::StreamCommandLineParser()
         {"nvidia",   StreamingPreferences::FB_NVIDIA_OF},
         {"directml", StreamingPreferences::FB_DIRECTML},
         {"ncnn",     StreamingPreferences::FB_NCNN},
+        {"server",   StreamingPreferences::FB_SERVER_ASSIST},     // §FLAT-FRUC-SRV
+        {"server-ll", StreamingPreferences::FB_SERVER_ASSIST_LL}, // §FLAT-FRUC-SRV：外推、不多加延遲
     };
     m_FrucQualityMap = {
         {"quality",     StreamingPreferences::FQ_QUALITY},

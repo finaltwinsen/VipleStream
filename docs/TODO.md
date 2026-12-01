@@ -38,12 +38,28 @@
 | **Low** | **§H.4-perf** VkFrucRenderer AMD draw-time | m_FrucMode=false ~13ms 偏高；需使用者提供 GPU-PROF log 才能精準改 |
 | **Medium** | **§LINUX-PORTABLE** 通用 Linux server 安裝包 | P0～P2 與托盤 dlopen、可攜自我更新（指定容器）已做。還沒做：§8.1 其餘映像、CachyOS／linux-builder 實機、P4、P5。見下方同名一節 |
 | **Low** | **§D** HelpLauncher URL | docs/ 已寫；等 doc site 立起來再換 URL |
+| **Done (2.0.376)** | **§VIPLE-REPORT** 全平台問題回報按鈕 | 桌面/VR `AppContent.qml`+`ReportProblemDialog.qml`（含離線 QR 與複製網址）、Android `PcView`+`ProblemReporter.java`、Server Web UI `Navbar.vue`/`ResourceCard.vue`+`ReportProblemModal.vue`、托盤選單、`.github/ISSUE_TEMPLATE/bug_report.yml`。見下方同名一節 |
 | **下一版** | **§RELEASE-NAMES** 發行檔名只留正規名 | 這一版（過渡）已讓更新程式同時認新舊名，並把兩個 Setup exe 與 Drivers zip 改成正規名。下一版要改的產生處與文件見下方同名一節，規則在 `docs/building.md` §3.1 |
 | **Active** | **§PALVR-DIRECT** 帕魯直接提交 | 第 0～3 期的無人部分做完（2.0.345）：帕魯經代理 `version.dll` 直接把畫面交給 server、頭盔姿態進引擎，模擬頭盔驗過。剩配戴驗與第 4 期。通過條件與第 2、3 期檔案見下方同名一節，設計在 `docs/specs/palvr_direct_submit.md` |
 
 ---
 
 ## 各章節待辦補充
+
+### 2026-12-01 夜：全平台「問題回報」按鈕（§VIPLE-REPORT）
+
+- **§VIPLE-REPORT 直接回報 GitHub Issue**（`finaltwinsen/VipleStream`，`labels=bug`；無內嵌 token）。
+  - **各平台入口**：
+    - Windows／Linux 桌面 client 與 Steam Frame VR 介面（`moonlight-qt` `AppContent.qml`）：工具列 `helpButton` 旁加 `reportButton`（`bug_report.svg`），點擊開啟 `ReportProblemDialog.qml`。桌面端開啟系統瀏覽器至預填 `/issues/new` 網址（實測 GitHub `/issues/new` 經未登入 `/login?return_to=` 二次編碼在 6582 B 回 200、7082 B 回 500、8274 B 回 414；瀏覽器 URL 安全上限 2000 字元、逐段 UTF-16 安全截斷）；VR／無瀏覽器端顯示純 C++ ISO/IEC 18004 離線 QR code（`qrcodegen` + `qrcodeprovider`，超過 450 字元精簡為平台＋版本＋log 代碼）與「複製網址」。
+    - Android（`moonlight-android`）：`activity_pc_view.xml`（直向按鈕寬度調整為 48dp 防標題重疊）與 `layout-land/activity_pc_view.xml` 的 `helpButton` 旁加 `reportButton`，開啟 `ProblemReporter.java` 對話框；無瀏覽器環境提供「複製網址」與 `HelpLauncher` fallback。
+    - Server Web UI（`Sunshine/src_assets/common/assets/web/`）：無獨立說明鈕，放置於全站導覽列 `Navbar.vue` `Troubleshooting` 旁及首頁 `ResourceCard.vue` GitHub 鈕旁，點擊開啟 `ReportProblemModal.vue`，向後端 `GET /api/report-info`（需驗證）取得去識別摘要。
+    - Server 常駐圖示選單（`Sunshine/src/system_tray.cpp`）：在 `Check for updates...`（`k_update_idx = 7`）後新增 `Report a problem...`，開啟 `launch_ui("/troubleshooting?report=1")` 直接彈出 Web 回報對話框。
+  - **隱私去識別化與單次 log 上傳同意**：預填平台、client／server 版本、OS、GPU、串流設定摘要（解析度、幀率、編碼器、HDR/YUV444、碼率、FRUC 補幀、VR 與否）、語系；經 `LogRedactor` 與規則遮罩 IP／MAC／Email／含帳號路徑／UUID／配對憑證序號欄位／GitHub token／已知主機與帳號字串，絕不含帳號或配對資訊。對話框「附上最近的 log」**預設不勾選**，單次明確同意後僅呼叫單次上傳（不更動常駐同意設定），失敗時仍照開／更新 issue 並註明失敗原因。log 標籤：`[VIPLE-REPORT]`（只記動作）。
+  - **已驗**：
+    - `--vr-shell noxr` 實機截圖、`zxingcpp` 實測解碼離線 QR code、Mock LogDrop 本機 HTTP server 上傳（`v=1`、`trigger="manual"`、`code="MOCK99"`）及 Registry `logdrop/consent` 維持 `('no', 1)` 不變；`build_moonlight.cmd --no-bump`（`v2.0.376`）、`VipleStream.exe --help` 雙次、30 語系 `trtools.py validate` (`missing=0 bad=0`) 與 `xr_guard_scan.py` (`unguarded uses: 0`)。
+    - Pixel 5 實機升級 `VipleStream-Android-2.0.376.apk`（`adb install -r`），截圖與 `uiautomator`／logcat 驗證及 Android JVM `ProblemReporter.java` 單元測試（0 PII、截斷 ≤ 2000）。
+    - 開發機隔離埠測試 `viplestream-server.exe`（port 49200 / HTTPS 49201）實測抓回 `/troubleshooting` HTML、JS bundle、locale JSON 及 `/api/report-info` 0 PII；Node.js `ReportProblemModal.vue` 單元測試通過。
+  - **沒驗／待使用者決定**：(1) 後續補加之 `ActionRole`（防止 VR 上傳後對話框提前關閉）與 `ghp_` token 遮罩於 Qt 桌面視窗截圖／`--dev-report-dump` 因平行任務 `PID 64116` 佔住 `VipleStream_SingleInstance_Mutex` 尚未重開 GUI 複測；(2) 常駐圖示右鍵選單僅驗證編譯與索引未實際點擊彈出；(3) 需使用者確認 GitHub repo `finaltwinsen/VipleStream` 是否有 `bug` 標籤並決定是否開啟 issue template。
 
 ### 2026-12-01 夜：平面串流的右鍵選單誤開（§UI-MENU-1201）與「桌面模式」（§UI-DESKTOP-MODE）
 

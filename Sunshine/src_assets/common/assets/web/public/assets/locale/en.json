@@ -482,7 +482,8 @@
     "theme_slate": "Slate",
     "theme_sunshine": "VipleStream-Server",
     "toggle_theme": "Theme",
-    "troubleshoot": "Troubleshooting"
+    "troubleshoot": "Troubleshooting",
+    "report_problem": "Report a problem"
   },
   "password": {
     "confirm_password": "Confirm Password",
@@ -509,6 +510,22 @@
     "resources": "Resources",
     "resources_desc": "Resources for VipleStream-Server!",
     "third_party_notice": "Third Party Notice"
+  },
+  "report_problem": {
+    "title": "Report a problem",
+    "summary_label": "Summary (optional)",
+    "summary_placeholder": "Short summary of the issue",
+    "desc_label": "Description (optional)",
+    "desc_placeholder": "What happened? Steps to reproduce...",
+    "privacy_note": "Included automatically: platform, version, OS, GPU, stream config, locale. No IP addresses, hostnames, usernames, or account details are included.",
+    "attach_log": "Attach recent server log (anonymous upload for this report only)",
+    "uploading": "Uploading recent log…",
+    "upload_ok": "Log uploaded (code: {code})",
+    "upload_failed": "Couldn't upload log ({error}). You can still report the issue.",
+    "copy_url": "Copy URL",
+    "copied": "Copied!",
+    "upload_and_open": "Upload log & open GitHub",
+    "open_github": "Open GitHub Issue"
   },
   "troubleshooting": {
     "dd_reset": "Reset Persistent Display Device Settings",

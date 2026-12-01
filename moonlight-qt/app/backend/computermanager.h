@@ -273,6 +273,9 @@ public:
     // when no Sunshine host has advertised any DisplayMode yet (skip filter).
     Q_INVOKABLE QSize getMaxHostDisplayMode();
 
+    // §VIPLE-REPORT：回傳第一台線上 VipleStream 主機的伺服器版號（不含主機名稱／IP／UUID）；沒有則空字串
+    Q_INVOKABLE QString firstOnlineVipleServerVersion();
+
     // computer is deleted inside this call
     void deleteHost(NvComputer* computer);
 

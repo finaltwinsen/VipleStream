@@ -134,6 +134,8 @@
     <string name="summary_fruc_quality">Tradeoff between motion-tracking accuracy and GPU load. Default: Balanced.</string>
     <string name="title_fruc_backend_vulkan">Use Vulkan FRUC backend (experimental)</string>
     <string name="summary_fruc_backend_vulkan">Off (default): use OpenGL ES — well-tested across devices. On: use Vulkan compute pipeline — experimental, may thermal-throttle on some devices.</string>
+    <string name="title_fruc_server_assist">Server-assisted interpolation</string>
+    <string name="summary_fruc_server_assist">The host computes motion vectors from the original frames before encoding and sends them with the video (about 1-5 Mbps); this device only shifts and blends. Needs a VipleStream host that supports it; otherwise the built-in interpolation is used.</string>
 
     <!-- AppList activity -->
     <string name="applist_connect_msg">Connecting to PC…</string>
@@ -249,6 +251,16 @@
     <string name="logdrop_upload_network">Could not connect.</string>
     <string name="logdrop_upload_busy">Too many uploads. Try again later.</string>
     <string name="logdrop_upload_failed">Upload failed: %1$s</string>
+    <string name="report_problem">Report a problem</string>
+    <string name="report_problem_title_hint">Short summary (optional)</string>
+    <string name="report_problem_desc_hint">What happened? Steps to reproduce (optional)</string>
+    <string name="report_problem_privacy_note">Included automatically: platform, version, OS, GPU, stream settings, locale. No IP addresses, hostnames, usernames, or account details are included.</string>
+    <string name="report_problem_attach_log">Attach recent log (anonymous upload for this report only)</string>
+    <string name="report_problem_open_github">Open GitHub Issue</string>
+    <string name="report_problem_copy_url">Copy URL</string>
+    <string name="report_problem_url_copied">URL copied to clipboard.</string>
+    <string name="report_problem_uploading_log">Uploading recent log…</string>
+    <string name="report_problem_log_failed_toast">Could not upload log (%1$s). Opening GitHub Issue anyway.</string>
     <string name="glasses_diag_manual_title">Manual tests (these change glasses settings)</string>
     <string name="glasses_diag_manual_warning">These buttons send setting commands. The display-mode commands have not been verified on Beast.</string>
     <string name="glasses_diag_mode_3d">Switch to 3D (3840×1080)</string>

@@ -87,6 +87,22 @@ public final class LogDrop {
 
     private static OkHttpClient client;
     private static volatile boolean crashHandlerInstalled;
+    private static volatile String devEndpointOverride;
+
+    public static void setDevEndpointForTesting(String url) {
+        if (url == null || url.isEmpty()) {
+            devEndpointOverride = null;
+            return;
+        }
+        if (url.startsWith("http://127.0.0.1") || url.startsWith("http://localhost")) {
+            devEndpointOverride = url;
+        }
+    }
+
+    private static String effectiveEndpoint() {
+        String dev = devEndpointOverride;
+        return (dev != null && dev.length() > 0) ? dev : ENDPOINT;
+    }
 
     private LogDrop() {
     }
@@ -431,7 +447,7 @@ public final class LogDrop {
                 json.toString(),
                 MediaType.parse("application/json; charset=utf-8"));
         Request request = new Request.Builder()
-                .url(ENDPOINT)
+                .url(effectiveEndpoint())
                 .post(body)
                 .build();
         Response response = client().newCall(request).execute();

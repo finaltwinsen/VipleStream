@@ -435,7 +435,8 @@
     "theme_slate": "石板",
     "theme_VipleStream-Server": "阳光",
     "toggle_theme": "主题",
-    "troubleshoot": "故障排除"
+    "troubleshoot": "故障排除",
+    "report_problem": "报告问题"
   },
   "password": {
     "confirm_password": "确认密码",
@@ -462,6 +463,22 @@
     "resources": "参考资源",
     "resources_desc": "VipleStream-Server 相关资源！",
     "third_party_notice": "第三方通知"
+  },
+  "report_problem": {
+    "title": "报告问题",
+    "summary_label": "问题简述（可选）",
+    "summary_placeholder": "简短说明发生的问题",
+    "desc_label": "问题描述（可选）",
+    "desc_placeholder": "发生了什么？重现步骤…",
+    "privacy_note": "自动附带：平台、版本、操作系统、GPU、串流设置、语言区域。不包含 IP 地址、主机名、用户名或账号信息。",
+    "attach_log": "附上最近的 server log（仅本次匿名上传）",
+    "uploading": "正在上传最近的 log…",
+    "upload_ok": "log 已上传（代码：{code}）",
+    "upload_failed": "无法上传 log（{error}），仍可继续报告问题。",
+    "copy_url": "复制网址",
+    "copied": "已复制！",
+    "upload_and_open": "上传 log 并打开 GitHub",
+    "open_github": "打开 GitHub Issue"
   },
   "troubleshooting": {
     "dd_reset": "重置持久显示设备设置",

@@ -1,6 +1,7 @@
 #include "logdrop.h"
 #include "logdrop_policy.h"
 
+#include "cli/commandlineparser.h"
 #include "logredactor.h"
 #include "path.h"
 #include "sfenv.h"
@@ -353,10 +354,12 @@ UploadResult interpret(bool hasStatus, int status, const QString& raw)
 
 UploadResult postBody(const QByteArray& body)
 {
+    const QString devUrl = GlobalCommandLineParser::devLogdropUrl();
+    const QString targetUrl = devUrl.isEmpty() ? QString::fromLatin1(kEndpoint) : devUrl;
     QNetworkAccessManager nam;
     // §LOGDROP：doPost 先 302。只設在 request 上時，Qt 6 的 manager 預設可能不跟。跟了之後 302／303 會改成 GET。
     nam.setRedirectPolicy(QNetworkRequest::NoLessSafeRedirectPolicy);
-    QNetworkRequest request{QUrl(QString::fromLatin1(kEndpoint))};
+    QNetworkRequest request{QUrl(targetUrl)};
     request.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json; charset=utf-8"));
     request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
     request.setTransferTimeout(120000);

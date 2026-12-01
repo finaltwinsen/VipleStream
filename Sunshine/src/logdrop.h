@@ -60,4 +60,9 @@ namespace logdrop {
   void note_stopping(std::string_view how);
   void mark_clean_exit();
 
+  // §VIPLE-REPORT：供 Web UI /api/report-info 取得去識別化的 OS 與 GPU 摘要並套用與 logdrop 相同的主機祕密字遮罩。
+  std::string os_summary();
+  std::string gpu_summary();
+  std::string redact_with_host_secrets(std::string_view text);
+
 }  // namespace logdrop

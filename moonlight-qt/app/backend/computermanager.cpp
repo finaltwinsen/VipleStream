@@ -1162,6 +1162,24 @@ QSize ComputerManager::getMaxHostDisplayMode()
     return QSize(maxW, maxH);
 }
 
+QString ComputerManager::firstOnlineVipleServerVersion()
+{
+    QReadLocker lock(&m_Lock);
+    QString fallback;
+    for (NvComputer* host : std::as_const(m_KnownHosts)) {
+        QReadLocker computerLock(&host->lock);
+        if (!host->vipleStreamVersion.isEmpty()) {
+            if (host->state == NvComputer::CS_ONLINE) {
+                return host->vipleStreamVersion;
+            }
+            if (fallback.isEmpty()) {
+                fallback = host->vipleStreamVersion;
+            }
+        }
+    }
+    return fallback;
+}
+
 
 class DeferredHostDeletionTask : public QRunnable
 {

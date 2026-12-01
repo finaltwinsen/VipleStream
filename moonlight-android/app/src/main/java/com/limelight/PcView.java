@@ -26,6 +26,7 @@ import com.limelight.utils.AppUpdater;
 import com.limelight.utils.Dialog;
 import com.limelight.utils.HelpLauncher;
 import com.limelight.utils.LogDrop;
+import com.limelight.utils.ProblemReporter;
 import com.limelight.utils.ServerHelper;
 import com.limelight.utils.ShortcutHelper;
 import com.limelight.utils.UiHelper;
@@ -214,6 +215,7 @@ public class PcView extends Activity implements AdapterFragmentCallbacks {
         ImageButton settingsButton = findViewById(R.id.settingsButton);
         ImageButton addComputerButton = findViewById(R.id.manuallyAddPc);
         ImageButton helpButton = findViewById(R.id.helpButton);
+        ImageButton reportButton = findViewById(R.id.reportButton);
 
         settingsButton.setOnClickListener(new OnClickListener() {
             @Override
@@ -232,6 +234,12 @@ public class PcView extends Activity implements AdapterFragmentCallbacks {
             @Override
             public void onClick(View v) {
                 HelpLauncher.launchSetupGuide(PcView.this);
+            }
+        });
+        reportButton.setOnClickListener(new OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                ProblemReporter.showDialog(PcView.this, findOnlineVipleServerVersion());
             }
         });
 
@@ -1069,6 +1077,30 @@ public class PcView extends Activity implements AdapterFragmentCallbacks {
         } catch (RuntimeException ignored) {
             // §LOGDROP：視窗已經被系統拿掉時，不能順便把沒選的同意寫成拒絕。
         }
+    }
+
+    private String findOnlineVipleServerVersion() {
+        if (pcGridAdapter == null) {
+            return "";
+        }
+        String fallback = "";
+        for (int i = 0; i < pcGridAdapter.getCount(); i++) {
+            ComputerObject obj = (ComputerObject) pcGridAdapter.getItem(i);
+            if (obj == null || obj.details == null || obj.details.vipleStreamVersion == null) {
+                continue;
+            }
+            String ver = obj.details.vipleStreamVersion.trim();
+            if (ver.isEmpty()) {
+                continue;
+            }
+            if (obj.details.state == ComputerDetails.State.ONLINE) {
+                return ver;
+            }
+            if (fallback.isEmpty()) {
+                fallback = ver;
+            }
+        }
+        return fallback;
     }
 
     public static class ComputerObject {

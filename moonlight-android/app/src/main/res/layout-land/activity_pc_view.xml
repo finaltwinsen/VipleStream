@@ -62,11 +62,26 @@
         android:layout_height="65dp"
         android:cropToPadding="false"
         android:scaleType="fitXY"
-        android:nextFocusForward="@id/manuallyAddPc"
+        android:nextFocusForward="@id/reportButton"
         android:layout_alignParentStart="true"
         android:layout_alignParentLeft="true"
         android:layout_below="@id/settingsButton"
         android:src="@drawable/ic_help"
+        style="?android:attr/borderlessButtonStyle"/>
+
+    <ImageButton
+        android:id="@+id/reportButton"
+        android:layout_width="70dp"
+        android:layout_height="65dp"
+        android:padding="6dp"
+        android:cropToPadding="false"
+        android:scaleType="fitCenter"
+        android:nextFocusForward="@id/manuallyAddPc"
+        android:layout_alignParentStart="true"
+        android:layout_alignParentLeft="true"
+        android:layout_below="@id/helpButton"
+        android:src="@drawable/ic_report_problem"
+        android:contentDescription="@string/report_problem"
         style="?android:attr/borderlessButtonStyle"/>
 
     <ImageButton
@@ -77,7 +92,7 @@
         android:scaleType="fitXY"
         android:layout_alignParentStart="true"
         android:layout_alignParentLeft="true"
-        android:layout_below="@id/helpButton"
+        android:layout_below="@id/reportButton"
         android:src="@drawable/ic_add"
         style="?android:attr/borderlessButtonStyle"/>
 

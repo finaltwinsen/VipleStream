@@ -585,6 +585,7 @@ public class NvHTTP {
         // Sunshine / GFE don't emit this tag and the field stays null /
         // false; we still talk to those hosts normally.
         details.vipleStreamProtocol = getXmlString(serverInfo, "VipleStreamProtocol", false);
+        details.vipleStreamVersion = getXmlString(serverInfo, "VipleStreamVersion", false);
         details.isVipleStreamPeer = details.vipleStreamProtocol != null
                                     && !details.vipleStreamProtocol.isEmpty();
 

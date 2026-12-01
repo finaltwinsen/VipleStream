@@ -21,6 +21,7 @@
         <file>gui/NavigableMessageDialog.qml</file>
         <file>gui/NavigableDialog.qml</file>
         <file>gui/UpdateDialog.qml</file>
+        <file>gui/ReportProblemDialog.qml</file>
         <file>gui/VrPreflightDialog.qml</file>
         <file>gui/VideoView.qml</file>
         <file>gui/VideoBrowser.qml</file>

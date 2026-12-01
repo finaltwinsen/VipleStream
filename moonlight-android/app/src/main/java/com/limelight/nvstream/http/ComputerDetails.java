@@ -112,6 +112,7 @@ public class ComputerDetails {
     // etc.).
     public boolean isVipleStreamPeer;
     public String vipleStreamProtocol;
+    public String vipleStreamVersion;
 
     // VipleStream §M.parity Wire-W1/W2 (2026-05-20). Surface host
     // codec capability bit field (SCM_*) + advertised primary display
@@ -204,6 +205,9 @@ public class ComputerDetails {
         }
         this.isVipleStreamPeer = details.isVipleStreamPeer;
         this.vipleStreamProtocol = details.vipleStreamProtocol;
+        if (details.vipleStreamVersion != null) {
+            this.vipleStreamVersion = details.vipleStreamVersion;
+        }
         this.serverCodecModeSupport = details.serverCodecModeSupport;
         // §QUEST-VR：漏複製的話，輪詢換過一份 ComputerDetails 之後能力會變回 0。
         this.vipleStreamVr = details.vipleStreamVr;

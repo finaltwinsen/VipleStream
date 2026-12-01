@@ -336,6 +336,9 @@ SOURCES += \
     backend/videothumbs.cpp \
     backend/webresolver.cpp \
     backend/vrpreflightcheck.cpp \
+    backend/qrcodegen.cpp \
+    backend/qrcodeprovider.cpp \
+    backend/problemreporter.cpp \
     wm.cpp
 
 # VipleStream 2.0 §SF-PROBE／§SF-ENV（M2a）— Steam Frame 探測動作與執行環境摘要。
@@ -444,7 +447,10 @@ HEADERS += \
     backend/videothumbs.h \
     backend/webresolver.h \
     backend/vrpreflight.h \
-    backend/vrpreflightcheck.h
+    backend/vrpreflightcheck.h \
+    backend/qrcodegen.h \
+    backend/qrcodeprovider.h \
+    backend/problemreporter.h
 
 # Platform-specific renderers and decoders
 ffmpeg {

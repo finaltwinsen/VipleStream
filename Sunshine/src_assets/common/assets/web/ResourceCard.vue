@@ -8,17 +8,28 @@
                   <SimpleIcon icon="GitHub" :size="18" class="icon"></SimpleIcon>
                   GitHub
                 </a>
+                <button type="button" class="btn btn-outline-secondary" @click="openReport">
+                  <Bug :size="18" class="icon"></Bug>
+                  {{ $t('navbar.report_problem') }}
+                </button>
             </div>
         </div>
     </div>
 </template>
 
 <script>
+import { Bug } from 'lucide-vue-next'
 import SimpleIcon from './SimpleIcon.vue'
 
 export default {
   components: {
     SimpleIcon,
+    Bug,
+  },
+  methods: {
+    openReport() {
+      window.dispatchEvent(new CustomEvent('viple-open-report'))
+    }
   }
 }
 </script>

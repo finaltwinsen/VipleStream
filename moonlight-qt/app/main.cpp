@@ -94,6 +94,8 @@
 #include "backend/videothumbs.h"  // §VR-PLAYER-THUMB
 #include "backend/xrshell.h"  // §VR-SHELL
 #include "backend/logdrop.h"  // §LOGDROP
+#include "backend/problemreporter.h"  // §VIPLE-REPORT
+#include "backend/qrcodeprovider.h"   // §VIPLE-REPORT
 
 #include <QQuickWindow>
 #include <QSGRendererInterface>
@@ -1938,6 +1940,12 @@ int main(int argc, char *argv[])
                                           return drop;
                                       });
 
+    // §VIPLE-REPORT：問題回報（系統摘要、去識別網址、剪貼簿與測試攔截）
+    qmlRegisterSingletonType<ProblemReporter>("ProblemReporter", 1, 0, "ProblemReporter",
+                                              [](QQmlEngine*, QJSEngine*) -> QObject* {
+                                                  return new ProblemReporter();
+                                              });
+
     // Create the identity manager on the main thread
     IdentityManager::get();
 
@@ -1964,6 +1972,8 @@ int main(int argc, char *argv[])
     QQmlApplicationEngine engine;
     // §VR-PLAYER-THUMB：影片模式格狀檢視的縮圖（image://vthumb/…）；engine 擁有它
     engine.addImageProvider(QStringLiteral("vthumb"), new VideoThumbProvider(&engine));
+    // §VIPLE-REPORT：離線 QR code（image://qrcode/…）；engine 擁有它
+    engine.addImageProvider(QStringLiteral("qrcode"), new QrCodeProvider());
     // §VR-SHELL：頭盔 VR 介面（取代 main.qml 的平面視窗）。在 engine 之後宣告：先拆它（它的 QML 物件屬於 engine）
     std::unique_ptr<XrShell> vrShell;
     QString initialView;

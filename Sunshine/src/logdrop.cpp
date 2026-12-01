@@ -3153,4 +3153,33 @@ namespace logdrop {
     BOOST_LOG(info) << logdrop_prevlog::kCleanExitLine;
   }
 
+  std::string os_summary() {
+#ifdef _WIN32
+    return windows_os_string();
+#else
+    return linux_device_string();
+#endif
+  }
+
+  std::string gpu_summary() {
+#ifdef _WIN32
+    auto g = windows_gpu_string();
+    return g.empty() ? "unknown" : g;
+#else
+    if (std::ifstream in {"/sys/module/nvidia/version"}; in) {
+      std::string version;
+      std::getline(in, version);
+      version = trim_ws(std::move(version));
+      if (!version.empty()) {
+        return "NVIDIA (" + keep_chars(version, "0123456789.", 24) + ")";
+      }
+    }
+    return "unknown";
+#endif
+  }
+
+  std::string redact_with_host_secrets(std::string_view text) {
+    return redact(text, collect_secrets());
+  }
+
 }  // namespace logdrop

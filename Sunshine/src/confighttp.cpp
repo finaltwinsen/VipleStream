@@ -2170,6 +2170,43 @@ pollListing();
     send_response(response, output_tree);
   }
 
+  // §VIPLE-REPORT：回傳去識別化的 server 診斷摘要，給 Web UI「問題回報」對話框預填 GitHub issue 用。
+  // 不回傳主機名稱、IP、MAC、檔案路徑、Steam 帳號或憑證 UUID。
+  void getReportInfo(const resp_https_t &response, const req_https_t &request) {
+    if (!authenticate(response, request)) {
+      return;
+    }
+
+    print_req(request);
+
+    const std::string encoder = config::video.encoder.empty() ? "auto" : config::video.encoder;
+    const std::string vr_str = (config::vr.pcvr == config::vr_t::pcvr_e::disabled)
+                                 ? "disabled"
+                                 : (config::vr.pcvr == config::vr_t::pcvr_e::stub ? "stub" : "enabled");
+    const std::string fruc_str = config::video.flat_fruc_srv ? "server-assist" : "off";
+    std::string summary = std::format(
+      "encoder={}, hevc_mode={}, av1_mode={}, max_bitrate={}kbps, fec={}%, flat_fruc={}, vr={}",
+      encoder,
+      config::video.hevc_mode,
+      config::video.av1_mode,
+      config::video.max_bitrate,
+      config::stream.fec_percentage,
+      fruc_str,
+      vr_str
+    );
+
+    nlohmann::json output_tree;
+    output_tree["status"] = true;
+    output_tree["platform"] = SUNSHINE_PLATFORM;
+    output_tree["server_version"] = PROJECT_VERSION;
+    output_tree["os"] = logdrop::redact_with_host_secrets(logdrop::os_summary());
+    output_tree["gpu"] = logdrop::redact_with_host_secrets(logdrop::gpu_summary());
+    output_tree["locale"] = config::sunshine.locale;
+    output_tree["stream_summary"] = logdrop::redact_with_host_secrets(summary);
+    output_tree["logdrop_configured"] = !logdrop::ENDPOINT.empty();
+    send_response(response, output_tree);
+  }
+
   /**
    * @brief Update existing credentials.
    * @param response The HTTP response object.
@@ -2777,6 +2814,7 @@ pollListing();
     server.resource["^/api/logs/upload$"]["POST"] = uploadLogs;
     server.resource["^/api/logs/upload-status$"]["GET"] = getLogUploadStatus;
     server.resource["^/api/logs/upload-consent$"]["POST"] = setLogUploadConsent;
+    server.resource["^/api/report-info$"]["GET"] = getReportInfo;
     server.resource["^/api/reset-display-device-persistence$"]["POST"] = resetDisplayDevicePersistence;
     server.resource["^/api/restart$"]["POST"] = restart;
     server.resource["^/api/vigembus/status$"]["GET"] = getViGEmBusStatus;
