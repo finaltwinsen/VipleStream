@@ -496,6 +496,11 @@ namespace video {
       return result;
     }
 
+    /// §FLAT-FRUC-SRV
+    bool flat_mv_take(std::vector<uint8_t> &nal) {
+      return device && device->flat_mv_codec >= 0 && device->flat_mv_take(nal);
+    }
+
     // VipleStream §ABR: expose for mid-stream bitrate reconfigure
     platf::nvenc_encode_device_t *get_nvenc_device() const {
       return device.get();
@@ -2047,6 +2052,13 @@ namespace video {
         if (vr_meta) {
           packet->vr_meta = *vr_meta;
         }
+        // §FLAT-FRUC-SRV：這一張的向量
+        if (session.device && session.device->flat_mv_codec >= 0) {
+          auto nal = std::make_shared<std::vector<uint8_t>>();
+          if (session.device->flat_mv_take(*nal)) {
+            packet->flat_mv = std::move(nal);
+          }
+        }
       }
 
       packet->replacements = session.replacements_shared;
@@ -2088,6 +2100,13 @@ namespace video {
     packet->encode_end = enc_end;
     if (vr_meta) {
       packet->vr_meta = *vr_meta;
+    }
+    // §FLAT-FRUC-SRV：這一張的向量
+    {
+      auto nal = std::make_shared<std::vector<uint8_t>>();
+      if (session.flat_mv_take(*nal)) {
+        packet->flat_mv = std::move(nal);
+      }
     }
     packets->raise(std::move(packet));
 
@@ -3634,6 +3653,17 @@ namespace video {
 
     if (result) {
       result->colorspace = colorspace;
+      // §FLAT-FRUC-SRV：只有平面桌面擷取（不是 VR）、H.264／HEVC 才算向量（AV1 沒有 SEI，client 收不到就自己退回）
+      if (config.flatFrucSrv && config.captureSource == 0 && (config.videoFormat == 0 || config.videoFormat == 1)) {
+        result->flat_mv_codec = config.videoFormat;
+        // 碼率低時用 32 px 一格（向量約 0.5～1.4 Mbps），否則 16 px（約 2～5 Mbps）；離線量測見 docs/specs/flat_fruc_server_assist.md
+        result->flat_mv_cell_log2 = config.bitrate > 0 && config.bitrate < 15000 ? 5 : 4;
+        BOOST_LOG(info) << "[VIPLE-FRUC-SRV] this session computes motion vectors on the server (codec="sv
+                        << (config.videoFormat == 1 ? "HEVC"sv : "H.264"sv) << ", cell="sv << (1 << result->flat_mv_cell_log2) << " px)"sv;
+      } else if (config.flatFrucSrv) {
+        BOOST_LOG(info) << "[VIPLE-FRUC-SRV] requested but not available for this session (codec="sv << config.videoFormat
+                        << " captureSource="sv << config.captureSource << "); the client falls back to its own interpolation"sv;
+      }
     }
 
     return result;

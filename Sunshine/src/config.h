@@ -182,6 +182,9 @@ namespace config {
     /// 預設 disabled＝比照 VR 平滑降碼：限速 15 Mbps A/B 裡平滑降碼不比 IDR 差，解除後恢復更乾淨（解碼 p95 18～70 → 約 1 ms），
     /// 塞車當下再送一張大 IDR 只會更塞。enabled＝舊行為
     bool abr_cut_idr = false;
+    /// §FLAT-FRUC-SRV（2026-12-01）：flat_fruc_srv。平面串流 server 協力補幀——client 要求時（設定頁的補幀方式選
+    /// 「server 協力」）在編碼前用原始畫面算動態向量、隨影像送出。預設開；只在 client 要求的場次才會做事。
+    bool flat_fruc_srv = true;
   };
 
   struct audio_t {

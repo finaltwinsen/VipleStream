@@ -23,6 +23,8 @@
 #include "ncnn/stb_image_write.h"
 #include "nvofruc.h"
 #include "genericfruc.h"
+#include "srvfruc.h"
+#include "../flatmvstore.h"
 #include "directmlfruc.h"
 #include "ncnnfruc.h"
 #include "settings/streamingpreferences.h"
@@ -392,6 +394,7 @@ D3D11VARenderer::~D3D11VARenderer()
         delete m_GenericFRUC;
         m_GenericFRUC = nullptr;
     }
+    m_SrvFruc = nullptr;
 
     if (m_FrameLatencyWaitableObject) {
         CloseHandle(m_FrameLatencyWaitableObject);
@@ -1248,6 +1251,58 @@ void D3D11VARenderer::renderFrame(AVFrame* frame)
         }
     }
 
+    // §FLAT-FRUC-SRV（2026-12-01）：這一張的 server 向量（解碼執行緒從位元流剝出來的，key＝frame->pts）。
+    // 每一張都要取（跳過補幀的那幾張也一樣），連續性才判斷得出來：上一張不是幀號 −1 時向量對不上，改用零向量（＝平均）。
+    auto srvFeed = [&](bool use) {
+        if (!m_SrvFruc) {
+            return;
+        }
+        FlatMv::Field f;
+        const bool got = frame->pts != AV_NOPTS_VALUE && FlatMv::take(frame->pts, f);
+        bool ok = false;
+        if (got) {
+            const bool contiguous = m_SrvHaveLast && f.frameNumber == m_SrvLastFrameNumber + 1;
+            m_SrvLastFrameNumber = f.frameNumber;
+            m_SrvHaveLast = true;
+            ok = contiguous && !f.xy.empty() && f.gridW > 0 && f.srcW > 0 && f.srcH > 0;
+            if (use && ok) {
+                // 向量是 server 擷取解析度的像素：換算到 FRUC 貼圖（串流解析度，可能不同）
+                const float sx = (float)m_FrucTextureWidth / (float)f.srcW;
+                const float sy = (float)m_FrucTextureHeight / (float)f.srcH;
+                for (size_t i = 0; i + 1 < f.xy.size(); i += 2) {
+                    f.xy[i] *= sx;
+                    f.xy[i + 1] *= sy;
+                }
+                m_SrvFruc->setField(f.xy.data(), f.gridW, f.gridH, f.cell * sx);
+            }
+            else if (use && (f.flags & 0x01)) {
+                ok = true;  // 靜止：零向量本來就對（只是不算「用了向量」）
+                m_SrvFruc->setField(nullptr, 0, 0, 0);
+            }
+            else if (use) {
+                m_SrvFruc->setField(nullptr, 0, 0, 0);
+            }
+        }
+        else {
+            m_SrvHaveLast = false;
+            if (use) {
+                m_SrvFruc->setField(nullptr, 0, 0, 0);
+            }
+        }
+        if (use) {
+            auto& st = FlatMv::stats();
+            if (ok && got && !f.xy.empty()) {
+                st.used++;
+            }
+            else {
+                st.fallbackBlend++;
+            }
+            st.gpuUsX100.store((uint32_t)(m_SrvFruc->getLastWarpTimeMs() * 100.0));
+        }
+        m_SrvFramesSeen++;
+        FlatMv::maybeLog();
+    };
+
     // VipleStream: Frame gap detection - detect late/dropped frames.
     //
     // Earlier logic used the single-gap threshold `gap > expectedMs * 2`
@@ -1314,6 +1369,7 @@ void D3D11VARenderer::renderFrame(AVFrame* frame)
         renderVideo(frame);
 
         // Skip ME/warp, just update prev frame
+        srvFeed(false);  // §FLAT-FRUC-SRV：記下幀號（連續性）
         m_GenericFRUC->skipFrame(m_RenderDeviceContext.Get());
         m_FRUCLastFrameInterpolated = false;
         m_FrucSkipCount++;
@@ -1428,10 +1484,16 @@ void D3D11VARenderer::renderFrame(AVFrame* frame)
         setViewport(m_FrucTextureWidth, m_FrucTextureHeight);
         renderVideo(frame);
 
+        srvFeed(true);  // §FLAT-FRUC-SRV
         double frameTimestampMs = static_cast<double>(SDL_GetTicks());
         bool hasInterp = m_GenericFRUC->submitFrame(m_RenderDeviceContext.Get(), frameTimestampMs);
+        // §FLAT-FRUC-SRV：外推模式先顯示真幀、再顯示往前推半格的那張（不多加延遲）
+        const bool srvExtrapOrder = m_SrvFruc && m_SrvFruc->mode() == SrvAssistFRUC::Mode::Extrap;
         m_FRUCLastFrameInterpolated = hasInterp;
         m_FrucSubmitCount++;
+        // §FLAT-FRUC-SRV：每幀補幀 GPU 時間給浮層（所有後端同一行，方便跟 server 協力比較）
+        FlatMv::noteFrucGpuMs(m_GenericFRUC->getLastMeTimeMs() + m_GenericFRUC->getLastMedianTimeMs() +
+                              m_GenericFRUC->getLastWarpTimeMs());
 
         // Periodic telemetry: FRUC engagement ratio (skip vs submit) + gap avg.
         // A rising skip_ratio means connection/GPU is struggling to keep up.
@@ -1480,7 +1542,7 @@ void D3D11VARenderer::renderFrame(AVFrame* frame)
         //   minimal spin-wait on the swap chain's frame-latency
         //   counter instead of the blocking wait.
         LARGE_INTEGER interpBlit0, interpBlit1, interpPres1, realBlit0, realBlit1, realPres1;
-        if (hasInterp) {
+        if (hasInterp && !srvExtrapOrder) {
             m_RenderDeviceContext->OMSetRenderTargets(1, m_RenderTargetView.GetAddressOf(), nullptr);
             setViewport(m_DisplayWidth, m_DisplayHeight);
             QueryPerformanceCounter(&interpBlit0);
@@ -1532,6 +1594,25 @@ void D3D11VARenderer::renderFrame(AVFrame* frame)
             realPres1 = pEnd;
             recordPresent(m_PresentReal, pBegin, pEnd);
             m_PresentRealTotal++;
+        }
+        // §FLAT-FRUC-SRV：外推模式——真幀之後才顯示外推的那張
+        if (hasInterp && srvExtrapOrder && SUCCEEDED(hr)) {
+            m_RenderDeviceContext->OMSetRenderTargets(1, m_RenderTargetView.GetAddressOf(), nullptr);
+            setViewport(m_DisplayWidth, m_DisplayHeight);
+            QueryPerformanceCounter(&interpBlit0);
+            blitFRUCTexture(m_GenericFRUC->getOutputSRV());
+            for (int i = 0; i < Overlay::OverlayMax; i++) {
+                renderOverlay((Overlay::OverlayType)i);
+            }
+            QueryPerformanceCounter(&interpBlit1);
+            dumpBackbufferIfActive("interp");  // §B-DUMP-D3D11
+            LARGE_INTEGER pBegin, pEnd;
+            QueryPerformanceCounter(&pBegin);
+            hr = m_SwapChain->Present(1, 0);
+            QueryPerformanceCounter(&pEnd);
+            interpPres1 = pEnd;
+            recordPresent(m_PresentInterp, pBegin, pEnd);
+            m_PresentInterpTotal++;
         }
         // Per-frame timing diagnostics (every 120 frames ≈ 2s at 60fps)
         if ((m_FrucSubmitCount + m_FrucSkipCount) % 120 == 0 && hasInterp) {
@@ -2544,6 +2625,8 @@ bool D3D11VARenderer::initFRUC()
     };
 
     auto prefs = StreamingPreferences::get(nullptr);
+    const bool preferSrv = (prefs->frucBackend == StreamingPreferences::FB_SERVER_ASSIST ||
+                            prefs->frucBackend == StreamingPreferences::FB_SERVER_ASSIST_LL);
     bool preferNvidia   = (prefs->frucBackend == StreamingPreferences::FB_NVIDIA_OF);
     bool preferDirectML = (prefs->frucBackend == StreamingPreferences::FB_DIRECTML);
     bool preferNcnn     = (prefs->frucBackend == StreamingPreferences::FB_NCNN);
@@ -2585,6 +2668,41 @@ bool D3D11VARenderer::initFRUC()
                     adapterDesc.VendorId);
         fruW = 1920;
         fruH = 1080;
+    }
+
+    // §FLAT-FRUC-SRV（2026-12-01）：server 協力補幀。server 接受了（/launch 回 <VipleStreamFlatFrucSrv>1）才用；
+    // 不接受（舊 server、非 Windows server、設定關掉）就照原本的順序退回 Generic。不依賴 NVIDIA：任何 D3D11 GPU 都能跑。
+    if (preferSrv) {
+        if (FlatMv::expected()) {
+            const auto mode = prefs->frucBackend == StreamingPreferences::FB_SERVER_ASSIST_LL ? SrvAssistFRUC::Mode::Extrap
+                                                                                              : SrvAssistFRUC::Mode::Interp;
+            auto* srv = new SrvAssistFRUC(mode);
+            if (srv->initialize(m_RenderDevice.Get(), fruW, fruH)) {
+                if (!createBlitVB()) {
+                    delete srv;
+                    return false;
+                }
+                m_GenericFRUC = srv;
+                m_SrvFruc = srv;
+                m_SrvHaveLast = false;
+                m_SrvFramesSeen = 0;
+                m_GenericFRUCPub.store(srv);
+                boostLatency();
+                m_FrucTextureWidth = (int)fruW;
+                m_FrucTextureHeight = (int)fruH;
+                SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                            "[VIPLE-FRUC-SRV] using server-assisted interpolation (%s) %ux%u on adapter vendor 0x%04x",
+                            mode == SrvAssistFRUC::Mode::Extrap ? "extrapolate, no added latency" : "interpolate",
+                            fruW, fruH, adapterDesc.VendorId);
+                return true;
+            }
+            delete srv;
+            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-FRUC-SRV] client backend init failed - falling back to Generic");
+        }
+        else {
+            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                        "[VIPLE-FRUC-SRV] server did not accept server-assisted interpolation (old server / not supported) - falling back to Generic");
+        }
     }
 
     if (preferNvidia) {

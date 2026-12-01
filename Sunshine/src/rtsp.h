@@ -60,6 +60,10 @@ namespace rtsp_stream {
     // §FLAT-ML：平面場次協商了多連線（/launch 或 /resume 帶 flatMl=1、不是 VR、vr_multilink 沒關）
     bool flat_ml = false;
 
+    // §FLAT-FRUC-SRV（2026-12-01）：平面場次協商了 server 協力補幀（/launch 或 /resume 帶 flatFrucSrv=1、不是 VR、
+    // flat_fruc_srv 沒關、Windows）。server 在每張 H.264／HEVC 影像尾端附一個向量 SEI（見 src/flat_mv_wire.h）
+    bool flat_fruc_srv = false;
+
     // §STREAM-ID：client 在 /launch 或 /resume 帶來的編號。空字串＝沒帶，或格式不合格。
     // 不含身分、不寫進磁碟。server 沒有配對的另一端時不自己產生。
     std::string viple_stream_id;

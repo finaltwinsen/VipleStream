@@ -1,4 +1,5 @@
 #include "session.h"
+#include "video/flatmvstore.h"  // §FLAT-FRUC-SRV
 #include <chrono>
 #include <cstdlib>
 #include <thread>
@@ -4898,6 +4899,26 @@ bool Session::startConnectionAsync()
             //   - 經 VPN 的場次不要求（保留，理由見下面）。
             bool flatMlAsked = false;
             m_StreamConfig.flatMultilink = 0;
+            // §FLAT-FRUC-SRV（2026-12-01）：使用者選了「server 協力」補幀、補幀有開、server 宣告支援、不是 VR 才要求。
+            // server 回 <VipleStreamFlatFrucSrv>1 才等向量；沒回（舊 server）時 renderer 照原本的順序退回 Generic。
+            // client 端目前只有 Windows（D3D11）後端：其他平台不要求，免得 server 白算、白送向量。
+            const bool flatFrucSrvSelected = !m_VrRequested && m_Preferences->enableFrameInterpolation &&
+                                             (m_Preferences->frucBackend == StreamingPreferences::FB_SERVER_ASSIST ||
+                                              m_Preferences->frucBackend == StreamingPreferences::FB_SERVER_ASSIST_LL);
+#ifdef Q_OS_WIN
+            const bool flatFrucSrvClientOk = true;
+#else
+            const bool flatFrucSrvClientOk = false;
+#endif
+            const bool flatFrucSrvAsked = flatFrucSrvSelected && flatFrucSrvClientOk &&
+                                          (m_Computer->vipleStreamVr & VIPLE_VR_SERVER_CAP_FLAT_FRUC_SRV);
+            FlatMv::setExpected(false, -1);
+            FlatMv::setRequestedButUnavailable(flatFrucSrvSelected && !flatFrucSrvAsked);
+            if (flatFrucSrvSelected && !flatFrucSrvAsked) {
+                SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                            "[VIPLE-FRUC-SRV] server-assisted interpolation selected but not available (server caps=0x%x, client backend %s) - the client interpolates on its own",
+                            (unsigned)m_Computer->vipleStreamVr, flatFrucSrvClientOk ? "ok" : "not on this platform");
+            }
             if (!m_VrRequested && (m_Computer->vipleStreamVr & VIPLE_VR_SERVER_CAP_FLAT_ML)) {
                 // §REVIEW-1119：activeAddress 的字串同樣會被輪詢執行緒整份換掉。先複製再解析。
                 QString activeAddrCopy;
@@ -5013,8 +5034,19 @@ bool Session::startConnectionAsync()
                           rtspSessionUrl,
                           m_Takeover,
                           (m_VrRequested ? m_VrLaunch.toQuery() : (flatMlAsked ? QStringLiteral("&flatMl=1") : QString()))
+                              + (flatFrucSrvAsked ? QStringLiteral("&flatFrucSrv=1") : QString())
                               + QStringLiteral("&vipleStreamId=") + m_VipleStreamId,  // §STREAM-ID
                           &launchResponse);
+            // §FLAT-FRUC-SRV：送了 flatFrucSrv=1 而且 server 回了 <VipleStreamFlatFrucSrv>1 才等向量
+            if (flatFrucSrvAsked) {
+                const bool accepted = NvHTTP::getXmlString(launchResponse, "VipleStreamFlatFrucSrv") == QLatin1String("1");
+                FlatMv::setExpected(accepted, -1);
+                FlatMv::setRequestedButUnavailable(!accepted);
+                if (!accepted) {
+                    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                                "[VIPLE-FRUC-SRV] server did not accept flatFrucSrv - the client interpolates on its own");
+                }
+            }
             // §FLAT-ML：送了 flatMl=1 而且 server 回了 <VipleStreamFlatMl>1 才啟用（舊 server 不會回，維持現狀）
             if (flatMlAsked && NvHTTP::getXmlString(launchResponse, "VipleStreamFlatMl") == QLatin1String("1")) {
                 m_StreamConfig.flatMultilink = 1;

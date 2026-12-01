@@ -9,6 +9,7 @@
 #include "ffmpeg.h"
 #include "streaming/vr/vrnetbench.h"  // §VR-NETBENCH
 #include "bitstreamdump.h"
+#include "flatmvstore.h"  // §FLAT-FRUC-SRV
 #include "utils.h"
 #include "streaming/session.h"
 #include "backend/nvcomputer.h"
@@ -330,6 +331,16 @@ static bool hasVulkanVideoDecodeQueue()
 static inline bool hasVulkanVideoDecodeQueue() { return false; }
 #endif
 
+// §FLAT-FRUC-SRV（2026-12-01）：使用者選了「server 協力」補幀而且 server 接受了：這一場走 D3D11 渲染路徑
+// （server 協力的 client 端目前只有 D3D11 後端；Vulkan 渲染器的內建補幀不吃外部向量）。選 Vulkan 渲染器的人也一樣。
+static inline bool srvAssistWantsD3D11()
+{
+    auto* prefs = StreamingPreferences::get(nullptr);
+    return FlatMv::expected() && prefs && prefs->enableFrameInterpolation &&
+           (prefs->frucBackend == StreamingPreferences::FB_SERVER_ASSIST ||
+            prefs->frucBackend == StreamingPreferences::FB_SERVER_ASSIST_LL);
+}
+
 // §J.3.f integration (2026-05-04) — fold three env-var gates into Settings:
 // when user picked RS_VULKAN, we now default to the Vulkan hwaccel decoder
 // cascade + VkFrucRenderer routing.  Env vars become explicit overrides.
@@ -346,7 +357,7 @@ static inline bool shouldPreferVulkanDecoderCascade()
         return SDL_atoi(e) != 0;
     }
     auto* prefs = StreamingPreferences::get(nullptr);
-    return prefs && prefs->rendererSelection == StreamingPreferences::RS_VULKAN;
+    return prefs && prefs->rendererSelection == StreamingPreferences::RS_VULKAN && !srvAssistWantsD3D11();
 }
 
 // VIPLE_VK_FRUC_GENERIC controls which renderer is returned for vulkan
@@ -361,7 +372,7 @@ static inline bool shouldUseVkFrucRendererForVulkanHwaccel()
         return SDL_atoi(e) != 0;
     }
     auto* prefs = StreamingPreferences::get(nullptr);
-    return prefs && prefs->rendererSelection == StreamingPreferences::RS_VULKAN;
+    return prefs && prefs->rendererSelection == StreamingPreferences::RS_VULKAN && !srvAssistWantsD3D11();
 }
 
 // (§B Phase B 重啟 — shouldUseVkFrucForD3D11Composite 已移除)
@@ -1345,6 +1356,8 @@ bool FFmpegVideoDecoder::completeInitialization(const AVCodec* decoder, enum AVP
     m_StreamFps = params->frameRate;
     m_VideoFormat = params->videoFormat;
     m_CurrentTestMode = testMode;
+    // §FLAT-FRUC-SRV：向量 SEI 的包裝方式跟 codec 有關（H.264／HEVC；AV1 沒有）
+    FlatMv::setCodec((params->videoFormat & VIDEO_FORMAT_MASK_H265) ? 1 : (params->videoFormat & VIDEO_FORMAT_MASK_H264) ? 0 : -1);
 
     // Don't bother initializing Pacer if we're not actually going to render
     if (testMode != TestMode::TestFrameOnly) {
@@ -2329,6 +2342,30 @@ void FFmpegVideoDecoder::stringifyVideoStats(VIDEO_STATS& stats, char* output, i
         }
     }
 
+    // §FLAT-FRUC-SRV：每幀補幀成本（所有 D3D11 後端共用，方便並排比較）＋server 協力補幀的向量狀態（使用者遠端驗測時看這幾個數字）
+    if (m_FrontendRenderer != nullptr && m_FrontendRenderer->isFRUCActive() && !m_FrontendRenderer->m_FRUCPaused &&
+        FlatMv::frucGpuMs() > 0.0) {
+        ret = snprintf(&output[offset], length - offset, u8"每幀補幀 GPU: %.2f ms\n", FlatMv::frucGpuMs());
+        if (!appendStats(ret)) {
+            return;
+        }
+    }
+    if (FlatMv::expected()) {
+        char srvLine[256];
+        FlatMv::formatOverlay(srvLine, sizeof(srvLine));
+        ret = snprintf(&output[offset], length - offset, "%s", srvLine);
+        if (!appendStats(ret)) {
+            return;
+        }
+    }
+    else if (FlatMv::requestedButUnavailable()) {
+        ret = snprintf(&output[offset], length - offset,
+                       u8"主機協力: 這一場沒有成立（主機不支援或沒接受），改用 client 自己補幀\n");
+        if (!appendStats(ret)) {
+            return;
+        }
+    }
+
 #ifdef VIPLE_MPQUIC
     // MP-QUIC multipath subflow stats overlay.
     // Use quicGetSubflowStats() as the gate — it returns 0 when QUIC is
@@ -2860,7 +2897,7 @@ bool FFmpegVideoDecoder::tryInitializeRendererForUnknownDecoder(const AVCodec* d
     // （docs/J.3.e.2.i_*.md known-broken）.
 #ifdef HAVE_LIBPLACEBO_VULKAN
     auto* vkPrefs = StreamingPreferences::get(nullptr);
-    bool prefsForceD3D11 = vkPrefs && vkPrefs->rendererSelection == StreamingPreferences::RS_D3D11;
+    bool prefsForceD3D11 = (vkPrefs && vkPrefs->rendererSelection == StreamingPreferences::RS_D3D11) || srvAssistWantsD3D11();
     bool prefsWantVulkan = vkPrefs && vkPrefs->rendererSelection == StreamingPreferences::RS_VULKAN;
     // §B-DUMP — VIPLE_VKFRUC_DUMP_DIR implicitly forces VkFrucRenderer SW
     // path (overrides RS_D3D11 default).  Without this, dump code in
@@ -2999,7 +3036,7 @@ bool FFmpegVideoDecoder::tryInitializeRendererForUnknownDecoder(const AVCodec* d
         // renderer 會被選到（PlVkRenderer 沒接 FRUC），效能 overlay 顯示
         // 「補幀 未啟用」就是這個原因.
         auto* prefsForVk = StreamingPreferences::get(nullptr);
-        bool prefsForceD3D11ForVk = prefsForVk && prefsForVk->rendererSelection == StreamingPreferences::RS_D3D11;
+        bool prefsForceD3D11ForVk = (prefsForVk && prefsForVk->rendererSelection == StreamingPreferences::RS_D3D11) || srvAssistWantsD3D11();
 
         // §F6 — frontend 決策為 PlVk：在 DrmRenderer 之前先試 PlVk
         if (preferPlVkFrontend && !prefsForceD3D11ForVk && tryInitializeRenderer(decoder, AV_PIX_FMT_NONE, params, nullptr, nullptr,
@@ -3492,6 +3529,8 @@ bool FFmpegVideoDecoder::initializePyroWave(PDECODER_PARAMETERS params)
         m_StreamFps = initParams.frameRate;
         m_VideoFormat = initParams.videoFormat;
         m_CurrentTestMode = m_TestOnly ? TestMode::TestFrameOnly : TestMode::NoTesting;
+        // §FLAT-FRUC-SRV：向量 SEI 的包裝方式跟 codec 有關（H.264／HEVC；AV1 沒有）
+        FlatMv::setCodec((initParams.videoFormat & VIDEO_FORMAT_MASK_H265) ? 1 : (initParams.videoFormat & VIDEO_FORMAT_MASK_H264) ? 0 : -1);
 
         m_VideoDecoderCtx = avcodec_alloc_context3(nullptr);
         if (!m_VideoDecoderCtx) {
@@ -3572,7 +3611,7 @@ bool FFmpegVideoDecoder::initializePyroWave(PDECODER_PARAMETERS params)
 
 #ifdef HAVE_LIBPLACEBO_VULKAN
     auto* vkPrefs = StreamingPreferences::get(nullptr);
-    bool prefsForceD3D11 = vkPrefs && vkPrefs->rendererSelection == StreamingPreferences::RS_D3D11;
+    bool prefsForceD3D11 = (vkPrefs && vkPrefs->rendererSelection == StreamingPreferences::RS_D3D11) || srvAssistWantsD3D11();
     bool prefsWantVulkan = vkPrefs && vkPrefs->rendererSelection == StreamingPreferences::RS_VULKAN;
     if (!prefsForceD3D11 && prefsWantVulkan &&
         !(params->videoFormat & (VIDEO_FORMAT_MASK_10BIT | VIDEO_FORMAT_MASK_YUV444))) {
@@ -5507,6 +5546,16 @@ int FFmpegVideoDecoder::submitDecodeUnit(PDECODE_UNIT du)
     memset(&m_Pkt->buf->data[offset], 0, AV_INPUT_BUFFER_PADDING_SIZE);
     m_Pkt->data = m_Pkt->buf->data;
     m_Pkt->size = offset;
+
+    // §FLAT-FRUC-SRV（2026-12-01）：協商了 server 協力補幀時，AU 尾端有一個向量 SEI：剝掉（不送進解碼器）、解碼後存起來給繪製端。
+    // 沒協商時 FlatMv::expected() 是 false，只多一次 relaxed load。
+    if (FlatMv::expected() && !m_TestOnly) {
+        const int newLen = FlatMv::stripAccessUnit(m_Pkt->data, m_Pkt->size, (uint32_t)du->frameNumber, du->rtpTimestamp);
+        if (newLen != m_Pkt->size && newLen > 0) {
+            m_Pkt->size = newLen;
+            memset(&m_Pkt->buf->data[newLen], 0, AV_INPUT_BUFFER_PADDING_SIZE);
+        }
+    }
 
     if (du->frameType == FRAME_TYPE_IDR) {
         m_Pkt->flags = AV_PKT_FLAG_KEY;

@@ -1,0 +1,255 @@
+// VipleStream §FLAT-FRUC-SRV：見 srvfruc.h
+#ifdef _WIN32
+
+#include "srvfruc.h"
+#include "path.h"
+#include <SDL_log.h>
+#include <cstring>
+
+using Microsoft::WRL::ComPtr;
+
+bool SrvAssistFRUC::initialize(ID3D11Device* device, uint32_t width, uint32_t height)
+{
+    m_Device = device;
+    m_Width = width;
+    m_Height = height;
+
+    QByteArray cs = Path::readDataFile("d3d11_srvfruc_warp.fxc");
+    if (cs.isEmpty() || FAILED(m_Device->CreateComputeShader(cs.constData(), cs.size(), nullptr, &m_CS))) {
+        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-FRUC-SRV] d3d11_srvfruc_warp.fxc missing or invalid");
+        m_CS.Reset();
+        return false;
+    }
+
+    // 兩張畫面貼圖輪替（這一張／上一張）
+    D3D11_TEXTURE2D_DESC fd = {};
+    fd.Width = width;
+    fd.Height = height;
+    fd.MipLevels = 1;
+    fd.ArraySize = 1;
+    fd.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    fd.SampleDesc.Count = 1;
+    fd.Usage = D3D11_USAGE_DEFAULT;
+    fd.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
+    fd.MiscFlags = 0;
+    for (int i = 0; i < 2; i++) {
+        if (FAILED(m_Device->CreateTexture2D(&fd, nullptr, &m_FrameTex[i]))) return false;
+        D3D11_RENDER_TARGET_VIEW_DESC rd = {};
+        rd.Format = fd.Format;
+        rd.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2D;
+        rd.Texture2D.MipSlice = 0;
+        if (FAILED(m_Device->CreateRenderTargetView(m_FrameTex[i].Get(), &rd, &m_FrameRTV[i]))) return false;
+        if (FAILED(m_Device->CreateShaderResourceView(m_FrameTex[i].Get(), nullptr, &m_FrameSRV[i]))) return false;
+    }
+
+    D3D11_TEXTURE2D_DESC od = fd;
+    od.MipLevels = 1;
+    od.MiscFlags = 0;
+    od.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
+    if (FAILED(m_Device->CreateTexture2D(&od, nullptr, &m_OutTex))) return false;
+    if (FAILED(m_Device->CreateUnorderedAccessView(m_OutTex.Get(), nullptr, &m_OutUAV))) return false;
+    if (FAILED(m_Device->CreateShaderResourceView(m_OutTex.Get(), nullptr, &m_OutSRV))) return false;
+
+    D3D11_BUFFER_DESC bd = {};
+    bd.ByteWidth = sizeof(CB);
+    bd.Usage = D3D11_USAGE_DYNAMIC;
+    bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+    bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+    if (FAILED(m_Device->CreateBuffer(&bd, nullptr, &m_CB))) return false;
+
+    D3D11_SAMPLER_DESC sd = {};
+    sd.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+    sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
+    sd.MaxLOD = D3D11_FLOAT32_MAX;
+    if (FAILED(m_Device->CreateSamplerState(&sd, &m_Linear))) return false;
+
+    D3D11_QUERY_DESC dj = {D3D11_QUERY_TIMESTAMP_DISJOINT, 0};
+    D3D11_QUERY_DESC ts = {D3D11_QUERY_TIMESTAMP, 0};
+    for (int i = 0; i < TS_RING; i++) {
+        if (FAILED(m_Device->CreateQuery(&dj, &m_TsDisjoint[i])) ||
+            FAILED(m_Device->CreateQuery(&ts, &m_TsBegin[i])) ||
+            FAILED(m_Device->CreateQuery(&ts, &m_TsEnd[i]))) {
+            m_TsDisjoint[i].Reset();
+        }
+    }
+
+    ensureField(1, 1);
+    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-FRUC-SRV] client backend ready: %ux%u mode=%s",
+                width, height, m_Mode == Mode::Extrap ? "extrapolate" : "interpolate");
+    return true;
+}
+
+void SrvAssistFRUC::destroy()
+{
+    m_CS.Reset();
+    m_CB.Reset();
+    m_Linear.Reset();
+    for (int i = 0; i < 2; i++) {
+        m_FrameTex[i].Reset();
+        m_FrameRTV[i].Reset();
+        m_FrameSRV[i].Reset();
+    }
+    m_OutTex.Reset();
+    m_OutUAV.Reset();
+    m_OutSRV.Reset();
+    m_FieldTex.Reset();
+    m_FieldSRV.Reset();
+    m_FieldW = m_FieldH = 0;
+    for (int i = 0; i < TS_RING; i++) {
+        m_TsDisjoint[i].Reset();
+        m_TsBegin[i].Reset();
+        m_TsEnd[i].Reset();
+        m_TsPending[i] = false;
+    }
+}
+
+bool SrvAssistFRUC::ensureField(int gw, int gh)
+{
+    if (m_FieldTex && gw == m_FieldW && gh == m_FieldH) {
+        return true;
+    }
+    m_FieldTex.Reset();
+    m_FieldSRV.Reset();
+    D3D11_TEXTURE2D_DESC d = {};
+    d.Width = (UINT)gw;
+    d.Height = (UINT)gh;
+    d.MipLevels = 1;
+    d.ArraySize = 1;
+    d.Format = DXGI_FORMAT_R32G32_FLOAT;
+    d.SampleDesc.Count = 1;
+    d.Usage = D3D11_USAGE_DEFAULT;
+    d.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    std::vector<float> zero((size_t)gw * gh * 2, 0.0f);
+    D3D11_SUBRESOURCE_DATA init = {zero.data(), (UINT)(gw * 8), 0};
+    if (FAILED(m_Device->CreateTexture2D(&d, &init, &m_FieldTex)) ||
+        FAILED(m_Device->CreateShaderResourceView(m_FieldTex.Get(), nullptr, &m_FieldSRV))) {
+        m_FieldTex.Reset();
+        m_FieldSRV.Reset();
+        return false;
+    }
+    m_FieldW = gw;
+    m_FieldH = gh;
+    return true;
+}
+
+void SrvAssistFRUC::setField(const float* xy, int gridW, int gridH, float cellPx)
+{
+    if (xy == nullptr || gridW <= 0 || gridH <= 0) {
+        m_PendingValid = false;
+        return;
+    }
+    m_Pending.assign(xy, xy + (size_t)gridW * gridH * 2);
+    m_CellPx = cellPx;
+    m_PendingValid = true;
+    m_PendingW = gridW;
+    m_PendingH = gridH;
+}
+
+bool SrvAssistFRUC::submitFrame(ID3D11DeviceContext* ctx, double /*timestamp*/)
+{
+    m_FrameCount++;
+    ID3D11RenderTargetView* nullRTV = nullptr;
+    ctx->OMSetRenderTargets(1, &nullRTV, nullptr);
+
+    const int curIdx = m_RenderIdx;
+    const int prevIdx = 1 - curIdx;
+    m_LastIdx = curIdx;
+
+    const bool needPrev = (m_Mode == Mode::Interp);
+    if (needPrev && m_FrameCount <= 1) {
+        m_RenderIdx = prevIdx;
+        m_PendingValid = false;
+        return false;
+    }
+
+    // 向量
+    bool haveVec = false;
+    if (m_PendingValid && ensureField(m_PendingW, m_PendingH)) {
+        ctx->UpdateSubresource(m_FieldTex.Get(), 0, nullptr, m_Pending.data(), (UINT)(m_PendingW * 8), 0);
+        haveVec = true;
+    }
+    else if (ensureField(1, 1)) {
+        const float zero[2] = {0.0f, 0.0f};
+        ctx->UpdateSubresource(m_FieldTex.Get(), 0, nullptr, zero, 8, 0);
+        m_CellPx = 16.0f;
+    }
+    m_PendingValid = false;
+    m_LastHadVectors = haveVec;
+
+    D3D11_MAPPED_SUBRESOURCE m;
+    if (FAILED(ctx->Map(m_CB.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) {
+        m_RenderIdx = prevIdx;
+        return false;
+    }
+    CB* cb = (CB*)m.pData;
+    cb->size[0] = m_Width;
+    cb->size[1] = m_Height;
+    cb->gridSize[0] = (uint32_t)m_FieldW;
+    cb->gridSize[1] = (uint32_t)m_FieldH;
+    cb->gridCell = m_CellPx;
+    cb->t = 0.5f;
+    cb->sigma = 0.05f;
+    cb->mode = m_Mode == Mode::Extrap ? 1u : 0u;
+    ctx->Unmap(m_CB.Get(), 0);
+
+    const int slot = m_TsSlot;
+    const bool timed = m_TsDisjoint[slot] && !m_TsPending[slot];
+    if (timed) {
+        ctx->Begin(m_TsDisjoint[slot].Get());
+        ctx->End(m_TsBegin[slot].Get());
+    }
+    ctx->CSSetShader(m_CS.Get(), nullptr, 0);
+    ID3D11ShaderResourceView* srvs[3] = {m_FrameSRV[needPrev ? prevIdx : curIdx].Get(), m_FrameSRV[curIdx].Get(), m_FieldSRV.Get()};
+    ctx->CSSetShaderResources(0, 3, srvs);
+    ID3D11UnorderedAccessView* uavs[1] = {m_OutUAV.Get()};
+    ctx->CSSetUnorderedAccessViews(0, 1, uavs, nullptr);
+    ctx->CSSetConstantBuffers(0, 1, m_CB.GetAddressOf());
+    ctx->CSSetSamplers(0, 1, m_Linear.GetAddressOf());
+    ctx->Dispatch((m_Width + 7) / 8, (m_Height + 7) / 8, 1);
+    ID3D11ShaderResourceView* nullSRV[3] = {};
+    ctx->CSSetShaderResources(0, 3, nullSRV);
+    ID3D11UnorderedAccessView* nullUAV[1] = {};
+    ctx->CSSetUnorderedAccessViews(0, 1, nullUAV, nullptr);
+    ctx->CSSetShader(nullptr, nullptr, 0);
+    if (timed) {
+        ctx->End(m_TsEnd[slot].Get());
+        ctx->End(m_TsDisjoint[slot].Get());
+        m_TsPending[slot] = true;
+        m_TsSlot = (slot + 1) % TS_RING;
+    }
+    // 讀已經完成的計時（不等；不可用 DONOTFLUSH 否則 Intel 內顯不會退休 query）
+    for (int i = 0; i < TS_RING; i++) {
+        if (!m_TsPending[i]) continue;
+        D3D11_QUERY_DATA_TIMESTAMP_DISJOINT dj = {};
+        if (ctx->GetData(m_TsDisjoint[i].Get(), &dj, sizeof(dj), 0) != S_OK) continue;
+        if (dj.Disjoint || dj.Frequency == 0) {
+            m_TsPending[i] = false;
+            continue;
+        }
+        UINT64 b = 0, e = 0;
+        if (ctx->GetData(m_TsBegin[i].Get(), &b, sizeof(b), 0) != S_OK ||
+            ctx->GetData(m_TsEnd[i].Get(), &e, sizeof(e), 0) != S_OK) {
+            continue;
+        }
+        if (e >= b) {
+            const double ms = (double)(e - b) * 1000.0 / (double)dj.Frequency;
+            m_LastWarpMs = m_LastWarpMs == 0.0 ? ms : 0.2 * ms + 0.8 * m_LastWarpMs;
+        }
+        m_TsPending[i] = false;
+    }
+
+    m_RenderIdx = prevIdx;
+    return true;
+}
+
+void SrvAssistFRUC::skipFrame(ID3D11DeviceContext* ctx)
+{
+    m_FrameCount++;
+    ID3D11RenderTargetView* nullRTV = nullptr;
+    ctx->OMSetRenderTargets(1, &nullRTV, nullptr);
+    m_LastIdx = m_RenderIdx;
+    m_RenderIdx = 1 - m_RenderIdx;
+    m_PendingValid = false;
+}
+
+#endif // _WIN32

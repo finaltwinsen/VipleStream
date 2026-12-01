@@ -1,0 +1,102 @@
+// VipleStream §FLAT-FRUC-SRV（2026-12-01）：server 協力補幀的 D3D11 後端——client 只做「照向量位移＋混合」。
+//
+// 向量由 server 在編碼前用原始畫面算好、隨影像送來（FlatMv，見 streaming/video/flatmvstore.h）。這裡沒有任何比對搜尋，
+// 只有一個 compute pass（6 個候選 × 4 次取樣），Intel／AMD 內顯也跑得動；不依賴 NVIDIA 的任何 API。
+//   內插（Interp）：補 t=0.5 的中間幀，先顯示補幀再顯示真幀（跟其他後端一樣多半格延遲）。
+//   外推（Extrap）：只用這一張往前推半格，先顯示真幀再顯示外推幀（不多加延遲，遮蔽邊緣較差）。
+// 這一張沒有可用的向量時（遺失、不連續、server 沒送）用零向量＝兩張平均（內插）／重複這一張（外推）。
+#pragma once
+
+#ifdef _WIN32
+
+#include <d3d11.h>
+#include <wrl/client.h>
+#include <cstdint>
+#include <vector>
+#include "ifrucbackend.h"
+
+class SrvAssistFRUC : public IFRUCBackend {
+public:
+    enum class Mode { Interp = 0, Extrap = 1 };
+
+    explicit SrvAssistFRUC(Mode mode) : m_Mode(mode) {}
+    ~SrvAssistFRUC() override { destroy(); }
+
+    bool initialize(ID3D11Device* device, uint32_t width, uint32_t height) override;
+    void destroy() override;
+
+    // 下一次 submitFrame 用的向量（全解析度像素，srcW×srcH 座標；呼叫端換算到 FRUC 貼圖尺寸）。
+    // xy＝nullptr 表示這一張沒有可用的向量（用零向量）。
+    void setField(const float* xy, int gridW, int gridH, float cellPx);
+
+    bool submitFrame(ID3D11DeviceContext* ctx, double timestamp) override;
+    void skipFrame(ID3D11DeviceContext* ctx) override;
+
+    ID3D11RenderTargetView*   getRenderRTV()     const override { return m_FrameRTV[m_RenderIdx].Get(); }
+    ID3D11ShaderResourceView* getLastRenderSRV() const override { return m_FrameSRV[m_LastIdx].Get(); }
+    ID3D11ShaderResourceView* getOutputSRV()     const override { return m_OutSRV.Get(); }
+    ID3D11Texture2D*          getOutputTexture() const override { return m_OutTex.Get(); }
+    // harness 用：直接拿到這一張要畫進去的貼圖
+    ID3D11Texture2D*          getRenderTexture() const { return m_FrameTex[m_RenderIdx].Get(); }
+
+    bool isInitialized() const override { return m_CS != nullptr; }
+    void setQualityLevel(int) override {}
+
+    double getLastMeTimeMs()     const override { return 0.0; }
+    double getLastMedianTimeMs() const override { return 0.0; }
+    double getLastWarpTimeMs()   const override { return m_LastWarpMs; }
+
+    const char* backendName() const override {
+        return m_Mode == Mode::Extrap ? "Server-assisted (extrapolate)" : "Server-assisted (interpolate)";
+    }
+
+    Mode mode() const { return m_Mode; }
+    bool lastHadVectors() const { return m_LastHadVectors; }
+
+private:
+    Mode m_Mode;
+    ID3D11Device* m_Device = nullptr;
+    uint32_t m_Width = 0, m_Height = 0;
+    Microsoft::WRL::ComPtr<ID3D11ComputeShader> m_CS;
+    Microsoft::WRL::ComPtr<ID3D11Buffer> m_CB;
+    Microsoft::WRL::ComPtr<ID3D11SamplerState> m_Linear;
+
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> m_FrameTex[2];
+    Microsoft::WRL::ComPtr<ID3D11RenderTargetView> m_FrameRTV[2];
+    Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> m_FrameSRV[2];
+    int m_RenderIdx = 0;
+    int m_LastIdx = 0;
+    int m_FrameCount = 0;
+
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> m_OutTex;
+    Microsoft::WRL::ComPtr<ID3D11UnorderedAccessView> m_OutUAV;
+    Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> m_OutSRV;
+
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> m_FieldTex;
+    Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> m_FieldSRV;
+    int m_FieldW = 0, m_FieldH = 0;
+    float m_CellPx = 16.0f;
+    std::vector<float> m_Pending;
+    int m_PendingW = 0, m_PendingH = 0;
+    bool m_PendingValid = false;
+    bool m_LastHadVectors = false;
+
+    static const int TS_RING = 4;
+    Microsoft::WRL::ComPtr<ID3D11Query> m_TsDisjoint[TS_RING], m_TsBegin[TS_RING], m_TsEnd[TS_RING];
+    bool m_TsPending[TS_RING] = {};
+    int m_TsSlot = 0;
+    double m_LastWarpMs = 0.0;
+
+    struct alignas(16) CB {
+        uint32_t size[2];
+        uint32_t gridSize[2];
+        float gridCell;
+        float t;
+        float sigma;
+        uint32_t mode;
+    };
+
+    bool ensureField(int gw, int gh);
+};
+
+#endif // _WIN32

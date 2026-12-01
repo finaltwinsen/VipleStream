@@ -137,6 +137,8 @@ public:
         FB_NVIDIA_OF,   // NVIDIA Optical Flow via CUDA (higher quality, higher latency)
         FB_DIRECTML,    // DirectML-based ML interpolation (Windows D3D11, iGPU/dGPU agnostic)
         FB_NCNN,        // NCNN-Vulkan RIFE (cross-vendor: NV/AMD/Intel; v1.3.x)
+        FB_SERVER_ASSIST,     // §FLAT-FRUC-SRV：server 算向量、client 只做位移＋混合（內插，多半格延遲）
+        FB_SERVER_ASSIST_LL,  // §FLAT-FRUC-SRV：同上但外推（不多加延遲，遮蔽邊緣較差）
     };
     Q_ENUM(FrucBackend);
 

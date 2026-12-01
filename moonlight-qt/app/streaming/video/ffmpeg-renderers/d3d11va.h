@@ -138,6 +138,11 @@ private:
     // backend concrete type is chosen at initFRUC() time per
     // prefs->frucBackend.
     class IFRUCBackend* m_GenericFRUC = nullptr;
+    // §FLAT-FRUC-SRV：m_GenericFRUC 是 server 協力補幀時，同一顆物件的具體型別（不擁有；跟 m_GenericFRUC 一起清掉）
+    class SrvAssistFRUC* m_SrvFruc = nullptr;
+    uint32_t m_SrvLastFrameNumber = 0;
+    bool m_SrvHaveLast = false;
+    int m_SrvFramesSeen = 0;
     // §REVIEW-1119：上面兩個指標只給繪製執行緒用。解碼執行緒的統計浮層（isFRUCActive／getFRUCBackendName）
     // 不拿繪製鎖，改讀這兩份原子副本：初始化完全成功才寫入，解構時先清掉再 delete。
     std::atomic<class NvOFRUCWrapper*> m_FRUCPub{nullptr};

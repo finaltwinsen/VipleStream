@@ -24,6 +24,7 @@ extern "C" {
 // local includes
 #include "display.h"
 #include "display_vram.h"
+#include "flat_fruc_mv.h"
 #include "misc.h"
 #include "src/config.h"
 #include "src/logging.h"
@@ -384,6 +385,20 @@ namespace platf::dxgi {
 
         // Draw captured frame
         draw(img_ctx.encoder_input_res, out_Y_or_YUV_viewports, out_UV_viewport);
+
+        // §FLAT-FRUC-SRV：協商了 server 協力補幀的平面場次，用這張原始畫面（還沒壓縮）算動態向量
+        if (flat_mv_codec >= 0) {
+          if (!flat_mv_tried) {
+            flat_mv_tried = true;
+            flat_mv.configure(flat_mv_codec, flat_mv_cell_log2);
+            flat_mv.init(device.get(), device_ctx.get());
+          }
+          if (flat_mv.ok()) {
+            ID3D11ShaderResourceView *empty_ps = nullptr;
+            device_ctx->PSSetShaderResources(0, 1, &empty_ps);
+            flat_mv.run(img_ctx.encoder_input_res.get(), img.width, img.height, img.format == DXGI_FORMAT_R16G16B16A16_FLOAT);
+          }
+        }
 
         // No release needed — fence-based sync is unidirectional (capture signals, encoder waits)
 
@@ -928,6 +943,12 @@ namespace platf::dxgi {
     device_ctx_t device_ctx;
 
     texture2d_t output_texture;
+
+    // §FLAT-FRUC-SRV：-1＝這個場次沒有協商（不做事）；0＝H.264、1＝HEVC
+    int flat_mv_codec = -1;
+    int flat_mv_cell_log2 = 4;
+    bool flat_mv_tried = false;
+    flat_mv_estimator_t flat_mv;
   };
 
   class d3d_avcodec_encode_device_t: public avcodec_encode_device_t {
@@ -939,7 +960,13 @@ namespace platf::dxgi {
     }
 
     int convert(platf::img_t &img_base) override {
+      base.flat_mv_codec = flat_mv_codec;
+      base.flat_mv_cell_log2 = flat_mv_cell_log2;
       return base.convert(img_base);
+    }
+
+    bool flat_mv_take(std::vector<uint8_t> &nal) override {
+      return base.flat_mv.take(nal);
     }
 
     void apply_colorspace() override {
@@ -1062,7 +1089,13 @@ namespace platf::dxgi {
     }
 
     int convert(platf::img_t &img_base) override {
+      base.flat_mv_codec = flat_mv_codec;
+      base.flat_mv_cell_log2 = flat_mv_cell_log2;
       return base.convert(img_base);
+    }
+
+    bool flat_mv_take(std::vector<uint8_t> &nal) override {
+      return base.flat_mv.take(nal);
     }
 
   private:

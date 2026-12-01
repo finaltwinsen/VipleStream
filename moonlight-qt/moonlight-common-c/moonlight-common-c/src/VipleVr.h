@@ -53,6 +53,7 @@ extern "C" {
 #define VIPLE_VR_SERVER_CAP_HOTSPOT_FLAT    0x200 // §HOTSPOT-FLAT：不是 VR 的場次也收 C2S HOTSPOT_INFO（host 的無線網卡照樣連上頭盔熱點）
 #define VIPLE_VR_SERVER_CAP_HOTSPOT_STATUS  0x800 // §HOTSPOT-ADAPT：回報熱點加入狀態（S2C HOTSPOT_STATUS）、收 C2S HOTSPOT_STATE
 #define VIPLE_VR_SERVER_CAP_MIC             0x100 // §VR-MIC：收頭盔麥克風（C2S MIC），寫進 host 的虛擬麥克風（<VipleStreamVR> 是十進位整數，放得下）
+#define VIPLE_VR_SERVER_CAP_FLAT_FRUC_SRV   0x1000 // §FLAT-FRUC-SRV：平面串流 server 協力補幀（/launch 帶 flatFrucSrv=1，回應 <VipleStreamFlatFrucSrv>1；向量以 SEI 接在影像尾端）
 
 // /launch 的 vrCaps（十六進位）
 #define VIPLE_VR_CLIENT_CAP_RECOVERY_INTRA  0x01

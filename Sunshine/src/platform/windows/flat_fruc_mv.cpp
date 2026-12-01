@@ -1,0 +1,447 @@
+/**
+ * @file src/platform/windows/flat_fruc_mv.cpp
+ * @brief §FLAT-FRUC-SRV：server 端動態向量估計（見 flat_fruc_mv.h）。
+ */
+// standard includes
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+#include <string>
+
+// platform includes
+#include <d3dcompiler.h>
+
+// local includes
+#include "flat_fruc_mv.h"
+#include "src/flat_mv_wire.h"
+#include "src/logging.h"
+#include "src/utility.h"
+#include "utf_utils.h"
+
+#if !defined(SUNSHINE_SHADERS_DIR)
+  #define SUNSHINE_SHADERS_DIR SUNSHINE_ASSETS_DIR "/shaders/directx"
+#endif
+
+using namespace std::literals;
+
+namespace platf::dxgi {
+
+  namespace {
+    template<class T>
+    void rel(T *&p) {
+      if (p) {
+        p->Release();
+        p = nullptr;
+      }
+    }
+
+    struct alignas(16) cb_t {
+      uint32_t srcSize[2];
+      uint32_t dstSize[2];
+      uint32_t gridSize[2];
+      int32_t R3;
+      int32_t level;
+      float lam;
+      float step;
+      uint32_t linearIn;
+      uint32_t flags;  // cs_refine：b0＝鄰格候選、b1＝上一層網格是一半大小
+    };
+    static_assert(sizeof(cb_t) == 48, "flat_mv cbuffer layout");
+
+    ID3D11ComputeShader *compile_cs(ID3D11Device *dev, const char *entry) {
+      ID3DBlob *code = nullptr;
+      ID3DBlob *msg = nullptr;
+      const auto file = utf_utils::from_utf8(SUNSHINE_SHADERS_DIR "/flat_mv_cs.hlsl");
+      DWORD flags = D3DCOMPILE_ENABLE_STRICTNESS | D3DCOMPILE_OPTIMIZATION_LEVEL3;
+      const HRESULT hr = D3DCompileFromFile(file.c_str(), nullptr, D3D_COMPILE_STANDARD_FILE_INCLUDE, entry, "cs_5_0", flags, 0, &code, &msg);
+      if (msg) {
+        BOOST_LOG(warning) << "[VIPLE-FRUC-SRV] shader "sv << entry << ": "sv << std::string_view {(const char *) msg->GetBufferPointer(), msg->GetBufferSize() > 0 ? msg->GetBufferSize() - 1 : 0};
+        msg->Release();
+      }
+      if (FAILED(hr) || !code) {
+        BOOST_LOG(error) << "[VIPLE-FRUC-SRV] compile "sv << entry << " failed: 0x"sv << util::hex(hr).to_string_view();
+        rel(code);
+        return nullptr;
+      }
+      ID3D11ComputeShader *cs = nullptr;
+      if (FAILED(dev->CreateComputeShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, &cs))) {
+        cs = nullptr;
+      }
+      code->Release();
+      return cs;
+    }
+
+    bool make_tex(ID3D11Device *dev, int w, int h, DXGI_FORMAT fmt, bool srv, bool uav, ID3D11Texture2D **tex, ID3D11ShaderResourceView **s, ID3D11UnorderedAccessView **u) {
+      D3D11_TEXTURE2D_DESC d {};
+      d.Width = (UINT) std::max(1, w);
+      d.Height = (UINT) std::max(1, h);
+      d.MipLevels = 1;
+      d.ArraySize = 1;
+      d.Format = fmt;
+      d.SampleDesc.Count = 1;
+      d.Usage = D3D11_USAGE_DEFAULT;
+      d.BindFlags = (srv ? D3D11_BIND_SHADER_RESOURCE : 0) | (uav ? D3D11_BIND_UNORDERED_ACCESS : 0);
+      if (FAILED(dev->CreateTexture2D(&d, nullptr, tex))) {
+        return false;
+      }
+      if (srv && s && FAILED(dev->CreateShaderResourceView(*tex, nullptr, s))) {
+        return false;
+      }
+      if (uav && u && FAILED(dev->CreateUnorderedAccessView(*tex, nullptr, u))) {
+        return false;
+      }
+      return true;
+    }
+  }  // namespace
+
+  flat_mv_estimator_t::~flat_mv_estimator_t() {
+    release_sized();
+    rel(cs_luma_);
+    rel(cs_down_);
+    rel(cs_search_);
+    rel(cs_refine_);
+    rel(cs_final_);
+    rel(cs_pack_);
+    rel(cb_);
+    for (int i = 0; i < 3; ++i) {
+      rel(ts_disjoint_[i]);
+      rel(ts_begin_[i]);
+      rel(ts_end_[i]);
+    }
+  }
+
+  void flat_mv_estimator_t::release_sized() {
+    for (auto &l : lv_) {
+      for (int i = 0; i < 2; ++i) {
+        rel(l.uav[i]);
+        rel(l.srv[i]);
+        rel(l.tex[i]);
+      }
+      l.w = l.h = 0;
+    }
+    for (int i = 0; i < 5; ++i) {
+      rel(vec_uav_[i]);
+      rel(vec_srv_[i]);
+      rel(vec_tex_[i]);
+    }
+    rel(cost_uav_);
+    rel(cost_tex_);
+    rel(q_uav_);
+    rel(q_tex_);
+    rel(q_staging_);
+    src_w_ = src_h_ = 0;
+    have_prev_ = 0;
+  }
+
+  bool flat_mv_estimator_t::init(ID3D11Device *device, ID3D11DeviceContext *ctx) {
+    dev_ = device;
+    ctx_ = ctx;
+    const auto t0 = std::chrono::steady_clock::now();
+    cs_luma_ = compile_cs(dev_, "cs_luma");
+    cs_down_ = compile_cs(dev_, "cs_down");
+    cs_search_ = compile_cs(dev_, "cs_search");
+    cs_refine_ = compile_cs(dev_, "cs_refine");
+    cs_final_ = compile_cs(dev_, "cs_final");
+    cs_pack_ = compile_cs(dev_, "cs_pack");
+    if (!cs_luma_ || !cs_down_ || !cs_search_ || !cs_refine_ || !cs_final_ || !cs_pack_) {
+      BOOST_LOG(error) << "[VIPLE-FRUC-SRV] server motion estimation unavailable (shader); clients fall back to their own interpolation"sv;
+      return false;
+    }
+    D3D11_BUFFER_DESC bd {};
+    bd.ByteWidth = sizeof(cb_t);
+    bd.Usage = D3D11_USAGE_DYNAMIC;
+    bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+    bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+    if (FAILED(dev_->CreateBuffer(&bd, nullptr, &cb_))) {
+      return false;
+    }
+    D3D11_QUERY_DESC qd {};
+    for (int i = 0; i < 3; ++i) {
+      qd.Query = D3D11_QUERY_TIMESTAMP_DISJOINT;
+      dev_->CreateQuery(&qd, &ts_disjoint_[i]);
+      qd.Query = D3D11_QUERY_TIMESTAMP;
+      dev_->CreateQuery(&qd, &ts_begin_[i]);
+      dev_->CreateQuery(&qd, &ts_end_[i]);
+    }
+    ok_ = true;
+    stat_t0_ = std::chrono::steady_clock::now();
+    BOOST_LOG(info) << "[VIPLE-FRUC-SRV] server motion estimation ready: codec="sv << (codec_ == 1 ? "HEVC"sv : "H.264"sv)
+                    << " cell="sv << (1 << cell_log2_) << "px shaders compiled in "sv
+                    << std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count() << " ms"sv;
+    return true;
+  }
+
+  bool flat_mv_estimator_t::ensure_size(int src_w, int src_h) {
+    if (src_w == src_w_ && src_h == src_h_ && lv_[0].tex[0]) {
+      return true;
+    }
+    release_sized();
+    if (src_w < 64 || src_h < 64) {
+      return false;
+    }
+    int w = src_w / 2;
+    int h = src_h / 2;
+    for (auto &l : lv_) {
+      l.w = std::max(1, w);
+      l.h = std::max(1, h);
+      for (int i = 0; i < 2; ++i) {
+        if (!make_tex(dev_, l.w, l.h, DXGI_FORMAT_R16_FLOAT, true, true, &l.tex[i], &l.srv[i], &l.uav[i])) {
+          release_sized();
+          return false;
+        }
+      }
+      w = (w + 1) / 2;
+      h = (h + 1) / 2;
+    }
+    g8w_ = (src_w + 7) / 8;
+    g8h_ = (src_h + 7) / 8;
+    const int cell = 1 << cell_log2_;
+    gw_ = (src_w + cell - 1) / cell;
+    gh_ = (src_h + cell - 1) / cell;
+    g16w_ = (src_w + 15) / 16;
+    g16h_ = (src_h + 15) / 16;
+    for (int i = 0; i < 5; ++i) {
+      if (!make_tex(dev_, i == 0 ? g16w_ : g8w_, i == 0 ? g16h_ : g8h_, DXGI_FORMAT_R32G32_FLOAT, true, true, &vec_tex_[i], &vec_srv_[i], &vec_uav_[i])) {
+        release_sized();
+        return false;
+      }
+    }
+    if (!make_tex(dev_, g8w_, g8h_, DXGI_FORMAT_R32_FLOAT, false, true, &cost_tex_, nullptr, &cost_uav_) ||
+        !make_tex(dev_, gw_, gh_, DXGI_FORMAT_R16G16_SINT, false, true, &q_tex_, nullptr, &q_uav_)) {
+      release_sized();
+      return false;
+    }
+    D3D11_TEXTURE2D_DESC sd {};
+    q_tex_->GetDesc(&sd);
+    sd.BindFlags = 0;
+    sd.Usage = D3D11_USAGE_STAGING;
+    sd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    if (FAILED(dev_->CreateTexture2D(&sd, nullptr, &q_staging_))) {
+      release_sized();
+      return false;
+    }
+    src_w_ = src_w;
+    src_h_ = src_h;
+    have_prev_ = 0;
+    BOOST_LOG(info) << "[VIPLE-FRUC-SRV] server motion field "sv << src_w << 'x' << src_h << " -> grid "sv << gw_ << 'x' << gh_
+                    << " (cell "sv << cell << " px, search 1/8 grid "sv << g8w_ << 'x' << g8h_ << ')';
+    return true;
+  }
+
+  void flat_mv_estimator_t::run(ID3D11ShaderResourceView *capture_srv, int src_w, int src_h, bool linear_in) {
+    if (!ok_ || !capture_srv) {
+      return;
+    }
+    if (!ensure_size(src_w, src_h)) {
+      return;
+    }
+    const int c = cur_;
+    const int p = 1 - c;
+    auto set_cb = [&](uint32_t dw, uint32_t dh, uint32_t gw, uint32_t gh, int level, uint32_t flags = 0) {
+      D3D11_MAPPED_SUBRESOURCE m {};
+      if (FAILED(ctx_->Map(cb_, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) {
+        return false;
+      }
+      cb_t cb {};
+      cb.srcSize[0] = (uint32_t) src_w_;
+      cb.srcSize[1] = (uint32_t) src_h_;
+      cb.dstSize[0] = dw;
+      cb.dstSize[1] = dh;
+      cb.gridSize[0] = gw;
+      cb.gridSize[1] = gh;
+      cb.R3 = 8;
+      cb.level = level;
+      cb.lam = 0.0015f;
+      cb.step = 1.0f;
+      cb.linearIn = linear_in ? 1u : 0u;
+      cb.flags = flags;
+      std::memcpy(m.pData, &cb, sizeof(cb));
+      ctx_->Unmap(cb_, 0);
+      return true;
+    };
+    ID3D11ShaderResourceView *null_srv[3] = {};
+    ID3D11UnorderedAccessView *null_uav[2] = {};
+    auto dispatch = [&](ID3D11ComputeShader *cs, ID3D11ShaderResourceView *const *srvs, UINT nsrv, ID3D11UnorderedAccessView *const *uavs, UINT nuav, UINT gx, UINT gy) {
+      ctx_->CSSetShader(cs, nullptr, 0);
+      ctx_->CSSetConstantBuffers(0, 1, &cb_);
+      ctx_->CSSetShaderResources(0, nsrv, srvs);
+      ctx_->CSSetUnorderedAccessViews(0, nuav, uavs, nullptr);
+      ctx_->Dispatch(gx, gy, 1);
+      ctx_->CSSetShaderResources(0, 3, null_srv);
+      ctx_->CSSetUnorderedAccessViews(0, 2, null_uav, nullptr);
+    };
+    auto groups = [](int n) {
+      return (UINT) ((n + 7) / 8);
+    };
+
+    const int slot = ts_slot_;
+    const bool timed = ts_disjoint_[slot] && ts_pending_[slot] == 0;
+    if (timed) {
+      ctx_->Begin(ts_disjoint_[slot]);
+      ctx_->End(ts_begin_[slot]);
+    }
+
+    // 亮度金字塔（這一張）
+    if (!set_cb(lv_[0].w, lv_[0].h, 0, 0, 0)) {
+      return;
+    }
+    {
+      ID3D11ShaderResourceView *s[] = {capture_srv};
+      ID3D11UnorderedAccessView *u[] = {lv_[0].uav[c]};
+      dispatch(cs_luma_, s, 1, u, 1, groups(lv_[0].w), groups(lv_[0].h));
+    }
+    for (int l = 1; l < 4; ++l) {
+      set_cb(lv_[l].w, lv_[l].h, 0, 0, 0);
+      ID3D11ShaderResourceView *s[] = {lv_[l - 1].srv[c]};
+      ID3D11UnorderedAccessView *u[] = {lv_[l].uav[c]};
+      dispatch(cs_down_, s, 1, u, 1, groups(lv_[l].w), groups(lv_[l].h));
+    }
+
+    const bool had_prev = have_prev_ != 0;
+    if (had_prev) {
+      // L4 窮舉（1/16 網格）
+      set_cb(0, 0, g16w_, g16h_, 4);
+      {
+        ID3D11ShaderResourceView *s[] = {lv_[3].srv[c], lv_[3].srv[p]};
+        ID3D11UnorderedAccessView *u[] = {vec_uav_[0]};
+        dispatch(cs_search_, s, 2, u, 1, groups(g16w_), groups(g16h_));
+      }
+      // L3、L2 帶鄰格細化；L1 只在附近（1/8 網格）
+      set_cb(0, 0, g8w_, g8h_, 3, 3u);
+      {
+        ID3D11ShaderResourceView *s[] = {lv_[2].srv[c], lv_[2].srv[p], vec_srv_[0]};
+        ID3D11UnorderedAccessView *u[] = {vec_uav_[1], cost_uav_};
+        dispatch(cs_refine_, s, 3, u, 2, groups(g8w_), groups(g8h_));
+      }
+      set_cb(0, 0, g8w_, g8h_, 2, 1u);
+      {
+        ID3D11ShaderResourceView *s[] = {lv_[1].srv[c], lv_[1].srv[p], vec_srv_[1]};
+        ID3D11UnorderedAccessView *u[] = {vec_uav_[2], cost_uav_};
+        dispatch(cs_refine_, s, 3, u, 2, groups(g8w_), groups(g8h_));
+      }
+      set_cb(0, 0, g8w_, g8h_, 1, 0u);
+      {
+        ID3D11ShaderResourceView *s[] = {lv_[0].srv[c], lv_[0].srv[p], vec_srv_[2]};
+        ID3D11UnorderedAccessView *u[] = {vec_uav_[3], cost_uav_};
+        dispatch(cs_refine_, s, 3, u, 2, groups(g8w_), groups(g8h_));
+      }
+      // 次像素
+      {
+        ID3D11ShaderResourceView *s[] = {lv_[0].srv[c], lv_[0].srv[p], vec_srv_[3]};
+        ID3D11UnorderedAccessView *u[] = {vec_uav_[4]};
+        dispatch(cs_final_, s, 3, u, 1, groups(g8w_), groups(g8h_));
+      }
+      // 中位數＋併格＋量化
+      set_cb(g8w_, g8h_, gw_, gh_, 1 << (cell_log2_ - 3));
+      {
+        ID3D11ShaderResourceView *s[] = {nullptr, nullptr, vec_srv_[4]};
+        ID3D11UnorderedAccessView *u[] = {q_uav_};
+        dispatch(cs_pack_, s, 3, u, 1, groups(gw_), groups(gh_));
+      }
+      ctx_->CopyResource(q_staging_, q_tex_);
+    }
+
+    if (timed) {
+      ctx_->End(ts_end_[slot]);
+      ctx_->End(ts_disjoint_[slot]);
+      ts_pending_[slot] = 1;
+      ts_slot_ = (slot + 1) % 3;
+    }
+
+    fresh_ = true;
+    fresh_reset_ = !had_prev;
+    have_prev_ = 1;
+    cur_ = p;
+  }
+
+  bool flat_mv_estimator_t::take(std::vector<uint8_t> &nal) {
+    if (!ok_ || src_w_ == 0) {
+      return false;
+    }
+    const auto t0 = std::chrono::steady_clock::now();
+    flat_mv_wire::header_t h {};
+    h.version = flat_mv_wire::k_version;
+    h.cell_log2 = (uint8_t) cell_log2_;
+    h.step_q3 = 8;
+    h.grid_w = (uint16_t) gw_;
+    h.grid_h = (uint16_t) gh_;
+    h.src_w = (uint16_t) src_w_;
+    h.src_h = (uint16_t) src_h_;
+    bool have_field = false;
+    if (!fresh_) {
+      h.flags = flat_mv_wire::k_flag_static;
+      ++st_static_;
+    } else if (fresh_reset_) {
+      h.flags = flat_mv_wire::k_flag_reset;
+    } else {
+      D3D11_MAPPED_SUBRESOURCE m {};
+      if (SUCCEEDED(ctx_->Map(q_staging_, 0, D3D11_MAP_READ, 0, &m))) {
+        qx_.resize((size_t) gw_ * gh_);
+        qy_.resize((size_t) gw_ * gh_);
+        size_t zeros = 0;
+        for (int y = 0; y < gh_; ++y) {
+          const int16_t *row = reinterpret_cast<const int16_t *>(static_cast<const uint8_t *>(m.pData) + (size_t) y * m.RowPitch);
+          for (int x = 0; x < gw_; ++x) {
+            qx_[(size_t) y * gw_ + x] = row[2 * x];
+            qy_[(size_t) y * gw_ + x] = row[2 * x + 1];
+            zeros += (row[2 * x] == 0 && row[2 * x + 1] == 0) ? 1 : 0;
+          }
+        }
+        ctx_->Unmap(q_staging_, 0);
+        st_zero_ += (double) zeros / (double) std::max(1, gw_ * gh_);
+        have_field = true;
+      } else {
+        h.flags = flat_mv_wire::k_flag_reset;
+      }
+    }
+    fresh_ = false;
+    flat_mv_wire::encode(h, have_field ? qx_.data() : nullptr, have_field ? qy_.data() : nullptr, body_);
+    flat_mv_wire::wrap_sei(codec_, body_, nal);
+
+    // GPU 時間：讀兩格之前的（不等）
+    for (int i = 0; i < 3; ++i) {
+      if (!ts_pending_[i]) {
+        continue;
+      }
+      D3D11_QUERY_DATA_TIMESTAMP_DISJOINT dj {};
+      if (ctx_->GetData(ts_disjoint_[i], &dj, sizeof(dj), D3D11_ASYNC_GETDATA_DONOTFLUSH) != S_OK) {
+        continue;
+      }
+      UINT64 b = 0, e = 0;
+      if (ctx_->GetData(ts_begin_[i], &b, sizeof(b), D3D11_ASYNC_GETDATA_DONOTFLUSH) == S_OK &&
+          ctx_->GetData(ts_end_[i], &e, sizeof(e), D3D11_ASYNC_GETDATA_DONOTFLUSH) == S_OK && !dj.Disjoint && dj.Frequency > 0 && e >= b) {
+        st_gpu_ms_ += (double) (e - b) * 1000.0 / (double) dj.Frequency;
+        ++st_gpu_n_;
+      }
+      ts_pending_[i] = 0;
+    }
+
+    ++st_frames_;
+    st_bytes_ += nal.size();
+    st_cpu_ms_ += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    log_stats();
+    return true;
+  }
+
+  void flat_mv_estimator_t::log_stats() {
+    const auto now = std::chrono::steady_clock::now();
+    const double secs = std::chrono::duration<double>(now - stat_t0_).count();
+    if (secs < 10.0 || st_frames_ == 0) {
+      return;
+    }
+    const uint32_t moving = st_frames_ - st_static_;
+    BOOST_LOG(info) << "[VIPLE-FRUC-SRV] server 10s: frames="sv << st_frames_ << " static="sv << st_static_
+                    << " kbps="sv << (int) (st_bytes_ * 8.0 / 1000.0 / secs)
+                    << " bytes/frame="sv << (int) (st_bytes_ / st_frames_)
+                    << " gpu_ms="sv << (st_gpu_n_ ? st_gpu_ms_ / st_gpu_n_ : 0.0)
+                    << " cpu_ms="sv << st_cpu_ms_ / st_frames_
+                    << " zero_cells="sv << (moving ? (int) (100.0 * st_zero_ / moving) : 0) << '%'
+                    << " grid="sv << gw_ << 'x' << gh_;
+    stat_t0_ = now;
+    st_frames_ = st_static_ = 0;
+    st_bytes_ = 0;
+    st_gpu_ms_ = st_cpu_ms_ = st_zero_ = 0;
+    st_gpu_n_ = 0;
+  }
+
+}  // namespace platf::dxgi

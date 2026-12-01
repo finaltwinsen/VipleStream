@@ -83,7 +83,7 @@ win32 {
     # VipleStream: DirectML FRUC backend. d3d12.lib and directml.lib
     # both ship with the Windows 10 SDK; the runtime DirectML.dll is
     # part of Windows 10 1903+ (no redist needed on modern systems).
-    LIBS += d3d12.lib dxgi.lib directml.lib
+    LIBS += d3d12.lib dxgi.lib directml.lib d3dcompiler.lib
 
     # VipleStream: ONNX Runtime with DirectML EP (x64 only). Headers
     # + static-link lib are committed under libs/windows/onnxruntime
@@ -292,6 +292,7 @@ SOURCES += \
     backend/richpresencemanager.cpp \
     cli/commandlineparser.cpp \
     cli/frucoffline.cpp \
+    cli/frucofflined3d11.cpp \
     cli/listapps.cpp \
     cli/quitstream.cpp \
     cli/startstream.cpp \
@@ -326,6 +327,7 @@ SOURCES += \
     streaming/vr/vrframemeta.cpp \
     streaming/vr/vrgamemv.cpp \
     streaming/vr/lz4/lz4.c \
+    streaming/video/flatmvstore.cpp \
     backend/systemproperties.cpp \
     backend/hidprobe.cpp \
     backend/vrlauncher.cpp \
@@ -403,6 +405,7 @@ HEADERS += \
     backend/richpresencemanager.h \
     cli/commandlineparser.h \
     cli/frucoffline.h \
+    cli/frucofflined3d11.h \
     cli/listapps.h \
     cli/quitstream.h \
     cli/startstream.h \
@@ -436,6 +439,8 @@ HEADERS += \
     streaming/vr/vrtracking.h \
     streaming/vr/vrframemeta.h \
     streaming/vr/vrgamemv.h \
+    streaming/video/flatmvstore.h \
+    streaming/video/flatmvwire.h \
     streaming/vr/lz4/lz4.h \
     backend/systemproperties.h \
     backend/hidprobe.h \
@@ -654,6 +659,7 @@ win32:!winrt {
         streaming/video/ffmpeg-renderers/d3d11_vk_bridge.cpp \
         streaming/video/ffmpeg-renderers/nvofruc.cpp \
         streaming/video/ffmpeg-renderers/genericfruc.cpp \
+        streaming/video/ffmpeg-renderers/srvfruc.cpp \
         streaming/video/ffmpeg-renderers/directmlfruc.cpp \
         streaming/video/ffmpeg-renderers/ncnnfruc.cpp \
         streaming/video/ffmpeg-renderers/vulkanvideo.cpp \
@@ -665,6 +671,7 @@ win32:!winrt {
         streaming/video/ffmpeg-renderers/d3d11_vk_bridge.h \
         streaming/video/ffmpeg-renderers/nvofruc.h \
         streaming/video/ffmpeg-renderers/genericfruc.h \
+        streaming/video/ffmpeg-renderers/srvfruc.h \
         streaming/video/ffmpeg-renderers/directmlfruc.h \
         streaming/video/ffmpeg-renderers/ncnnfruc.h \
         streaming/video/ffmpeg-renderers/vulkanvideo.h \

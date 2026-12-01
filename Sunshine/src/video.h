@@ -62,6 +62,8 @@ namespace video {
     int packetSize = 1392;  // RTP packet size for PyroWave slot-aligned packetization
     /// §VR-NETBENCH（2026-11-08）：captureSource=1 時改由 display_vr_clip_t 播放預錄片段（VR 網路測試），不經過 SteamVR
     bool vrClip = false;
+    /// §FLAT-FRUC-SRV（2026-12-01）：client 要求、server 接受了 server 協力補幀（/launch 的 flatFrucSrv=1）
+    int flatFrucSrv = 0;
   };
 
   /**
@@ -315,6 +317,8 @@ namespace video {
     std::optional<std::chrono::steady_clock::time_point> encode_start;
     std::optional<std::chrono::steady_clock::time_point> encode_end;
     vr_frame_meta_t vr_meta {};  // VipleStream 2.0 §VR：只有 VR session 會填
+    /// §FLAT-FRUC-SRV：協商了 server 協力補幀的平面場次，這一張的向量 SEI NAL（含起始碼）；送出時接在影像位元流尾端
+    std::shared_ptr<const std::vector<uint8_t>> flat_mv;
   };
 
   struct packet_raw_avcodec: packet_raw_t {

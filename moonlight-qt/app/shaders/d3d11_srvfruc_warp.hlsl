@@ -1,0 +1,101 @@
+// VipleStream §FLAT-FRUC-SRV（2026-12-01）：server 協力補幀的 client 端——只做「照向量位移＋混合」。
+//
+// 向量是 server 在編碼前用原始畫面算好、隨影像幀送來的（每格 gridCell×gridCell 像素，單位：全解析度像素，
+// 方向＝上一張的位置 − 這一張的位置）。這裡不做任何比對搜尋，任何 D3D11 GPU（Intel／AMD 內顯）都跑得動。
+//
+// mode 0（內插，t=0.5）：每個像素取 6 個候選位移（雙線性內插的向量、最近 4 格各自的向量、零），各自從上一張與這一張
+//   取樣，以亮度差作誤差並用 exp(−err/sigma) 加權平均。靜止格（全零）與一致運動格（4 鄰格同向）先合併等價候選，
+//   大幅減少 Intel／AMD 內顯的記憶體頻寬與取樣次數（同時省去 GenerateMips）。對照：scripts/benchmark/srvfruc_proto.py。
+// mode 1（外推，k=0.5）：只用這一張往前推半個串流週期：out(p) = cur(p + k·v(p))。不必等下一張＝不加延遲，遮蔽邊緣較差。
+
+cbuffer SrvFrucCB : register(b0) {
+  uint2 size;       // 輸出（＝補幀貼圖）尺寸
+  uint2 gridSize;   // 向量網格尺寸
+  float gridCell;   // 每格像素數（8 或 16）
+  float t;          // 內插位置（0.5）／外推距離（0.5）
+  float sigma;      // 權重的溫度（亮度 0..1）
+  uint mode;        // 0＝內插、1＝外推
+};
+
+Texture2D<float4> prevTex : register(t0);  // 上一張
+Texture2D<float4> curTex : register(t1);   // 這一張
+Texture2D<float2> fieldTex : register(t2); // 向量（R32G32_FLOAT，全解析度像素）
+RWTexture2D<unorm float4> outTex : register(u0);
+SamplerState linSamp : register(s0);
+
+float lum(float3 c) {
+  return dot(c, float3(0.2126, 0.7152, 0.0722));
+}
+
+float2 cellVec(int2 c) {
+  return fieldTex.Load(int3(clamp(c, int2(0, 0), int2(gridSize) - 1), 0));
+}
+
+[numthreads(8, 8, 1)]
+void main(uint3 id : SV_DispatchThreadID) {
+  if (id.x >= size.x || id.y >= size.y) {
+    return;
+  }
+  float2 invSize = 1.0 / float2(size);
+  float2 p = float2(id.xy) + 0.5;           // 像素中心
+  float2 g = p / gridCell - 0.5;            // 網格座標（格中心在整數）
+  int2 g0 = int2(floor(g));
+  float2 f = g - float2(g0);
+  float2 v00 = cellVec(g0);
+  float2 v10 = cellVec(g0 + int2(1, 0));
+  float2 v01 = cellVec(g0 + int2(0, 1));
+  float2 v11 = cellVec(g0 + int2(1, 1));
+  float2 vb = lerp(lerp(v00, v10, f.x), lerp(v01, v11, f.x), f.y);
+
+  if (mode == 1) {
+    float2 uv = (p + t * vb) * invSize;
+    outTex[id.xy] = float4(curTex.SampleLevel(linSamp, uv, 0).rgb, 1.0);
+    return;
+  }
+
+  float2 d01 = v00 - v10;
+  float2 d02 = v00 - v01;
+  float2 d03 = v00 - v11;
+  float maxDiffSq = max(max(dot(d01, d01), dot(d02, d02)), dot(d03, d03));
+
+  // 靜止區（4 鄰格全為 0）：6 候選皆為 0，直接平均，省下 22 次取樣
+  if (maxDiffSq == 0.0 && dot(v00, v00) == 0.0) {
+    float2 u = p * invSize;
+    float3 a = prevTex.SampleLevel(linSamp, u, 0).rgb;
+    float3 b = curTex.SampleLevel(linSamp, u, 0).rgb;
+    outTex[id.xy] = float4(lerp(a, b, t), 1.0);
+    return;
+  }
+
+  // 一致運動區（4 鄰格差異極小）：5 個位移候選等價，合併成 vb×5 與 (0,0)×1
+  if (maxDiffSq < 0.25) {
+    float2 u1a = (p + t * vb) * invSize;
+    float2 u1b = (p - (1.0 - t) * vb) * invSize;
+    float3 a1 = prevTex.SampleLevel(linSamp, u1a, 0).rgb;
+    float3 b1 = curTex.SampleLevel(linSamp, u1b, 0).rgb;
+    float w1 = 5.0 * exp(-abs(lum(a1) - lum(b1)) / sigma);
+
+    float2 u0 = p * invSize;
+    float3 a0 = prevTex.SampleLevel(linSamp, u0, 0).rgb;
+    float3 b0 = curTex.SampleLevel(linSamp, u0, 0).rgb;
+    float w0 = exp(-abs(lum(a0) - lum(b0)) / sigma);
+
+    outTex[id.xy] = float4((w1 * lerp(a1, b1, t) + w0 * lerp(a0, b0, t)) / max(w1 + w0, 1e-6), 1.0);
+    return;
+  }
+
+  float2 cands[6] = { vb, v00, v10, v01, v11, float2(0, 0) };
+  float3 acc = 0;
+  float wsum = 0;
+  [unroll] for (int i = 0; i < 6; ++i) {
+    float2 m = cands[i];
+    float2 ua = (p + t * m) * invSize;
+    float2 ub = (p - (1.0 - t) * m) * invSize;
+    float3 a = prevTex.SampleLevel(linSamp, ua, 0).rgb;
+    float3 b = curTex.SampleLevel(linSamp, ub, 0).rgb;
+    float w = exp(-abs(lum(a) - lum(b)) / sigma);
+    acc += w * lerp(a, b, t);
+    wsum += w;
+  }
+  outTex[id.xy] = float4(acc / max(wsum, 1e-6), 1.0);
+}

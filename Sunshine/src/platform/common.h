@@ -448,7 +448,15 @@ namespace platf {
 
     virtual int convert(platf::img_t &img) = 0;
 
+    /// §FLAT-FRUC-SRV：取出這一張的向量 SEI NAL（含起始碼）。只有 Windows 的 D3D11 編碼裝置實作；其他回 false＝不附加
+    virtual bool flat_mv_take(std::vector<uint8_t> &nal) {
+      return false;
+    }
+
     video::sunshine_colorspace_t colorspace;
+    /// §FLAT-FRUC-SRV：-1＝不算向量；0＝H.264、1＝HEVC（make_encode_device 依場次設定）
+    int flat_mv_codec = -1;
+    int flat_mv_cell_log2 = 4;
   };
 
   struct avcodec_encode_device_t: encode_device_t {

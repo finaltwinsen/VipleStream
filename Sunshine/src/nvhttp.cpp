@@ -487,6 +487,9 @@ namespace nvhttp {
 #ifdef _WIN32
     launch_session->flat_ml = get_arg(args, "flatMl", "0") == "1" && get_arg(args, "vr", "0") != "1" &&
                               config::vr.multilink != config::vr_t::multilink_e::disabled;
+    // §FLAT-FRUC-SRV（2026-12-01）：client 要求 server 協力補幀。舊 client 不會送；VR 場次不理
+    launch_session->flat_fruc_srv = get_arg(args, "flatFrucSrv", "0") == "1" && get_arg(args, "vr", "0") != "1" &&
+                                    config::video.flat_fruc_srv;
 #endif
 
     // Encrypted RTSP is enabled with client reported corever >= 1
@@ -1389,6 +1392,10 @@ namespace nvhttp {
       // 只在 Windows 宣告：多連線 hub 至今只在 Windows host 跑過（VR 的 0x40 也只有 Windows 會設），Linux host 還沒驗
       if (config::vr.multilink != config::vr_t::multilink_e::disabled) {
         vr_caps |= VIPLE_VR_SERVER_CAP_FLAT_ML;
+      }
+      // §FLAT-FRUC-SRV（2026-12-01）：平面串流 server 協力補幀（host 編碼前算向量、隨影像送出）。只有 Windows 的 D3D11 擷取有實作
+      if (config::video.flat_fruc_srv) {
+        vr_caps |= VIPLE_VR_SERVER_CAP_FLAT_FRUC_SRV;
       }
       // §HOTSPOT-FLAT（2026-11-18）：平面（2D）場次也收頭盔的熱點資訊、讓無線網卡連上去，給 MP-QUIC 當第二條路徑。
       // 和 pcvr 無關；只有 Windows 有連熱點的實作
@@ -2428,8 +2435,12 @@ namespace nvhttp {
       tree.put("root.VipleStreamVRSession", ::vr::format_session_element(*launch_session->vr));
       ::vr::reserve(caller_uuid, vr_reservation_ttl());
       launch_session->flat_ml = false;
+      launch_session->flat_fruc_srv = false;
     } else if (launch_session->flat_ml) {
       tree.put("root.VipleStreamFlatMl", 1);  // §FLAT-ML：client 看到這個元素才啟用
+    }
+    if (launch_session->flat_fruc_srv) {
+      tree.put("root.VipleStreamFlatFrucSrv", 1);  // §FLAT-FRUC-SRV：client 看到這個元素才等向量
     }
 
     rtsp_stream::launch_session_raise(launch_session);
@@ -2714,8 +2725,12 @@ namespace nvhttp {
       tree.put("root.VipleStreamVRSession", ::vr::format_session_element(*launch_session->vr));
       ::vr::reserve(caller_uuid, vr_reservation_ttl());
       launch_session->flat_ml = false;
+      launch_session->flat_fruc_srv = false;
     } else if (launch_session->flat_ml) {
       tree.put("root.VipleStreamFlatMl", 1);  // §FLAT-ML：client 看到這個元素才啟用
+    }
+    if (launch_session->flat_fruc_srv) {
+      tree.put("root.VipleStreamFlatFrucSrv", 1);  // §FLAT-FRUC-SRV：client 看到這個元素才等向量
     }
 
     rtsp_stream::launch_session_raise(launch_session);

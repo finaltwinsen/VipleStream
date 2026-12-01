@@ -1,0 +1,266 @@
+// VipleStream §FLAT-FRUC-SRV（2026-12-01）：平面串流 server 協力補幀——編碼前在 host GPU 上算動態向量。
+//
+// 輸入是擷取到的原始畫面（還沒壓縮），輸出是每 8x8 像素一格（1/8 網格）的位移，方向跟 VR 的 m_Flow 一樣：
+//   v = 上一張的位置 − 這一張的位置（全解析度像素）。
+// 演算法（原型：scripts/benchmark/srvfruc_proto.py 的 srvbm；原型的 L3 窮舉在 host 上太慢，這裡改成先在 L4 窮舉）：
+//   cs_luma  ：擷取畫面 → 1/2 解析度亮度（L1）
+//   cs_down  ：L1 → L2（1/4）→ L3（1/8）→ L4（1/16），2x2 平均
+//   cs_search：L4 窮舉 ±R3（L4 像素，±8＝全解析度 ±128 px），3x3 視窗平均絕對差＋lam×|v|；一格＝16 px
+//   cs_refine：L3（5x5 視窗）、L2（6x6）帶鄰格候選；L1（8x8）只在自己附近 ±1。輸出 1/8 網格
+//   cs_final ：L1 拋物線次像素
+//   cs_pack  ：3x3 中位數、併成 cell 大小的格、量化
+// 每個 entry 都是 8x8 執行緒一組。
+//
+// 不依賴任何廠商 API：任何 D3D11（feature level 11.0）GPU 都跑得動（server 沒有 NVIDIA 也一樣）。
+
+cbuffer FlatMvCB : register(b0) {
+  uint2 srcSize;    // 擷取畫面尺寸
+  uint2 dstSize;    // 這一趟輸出貼圖尺寸（cs_luma／cs_down 用）
+  uint2 gridSize;   // 向量網格尺寸（ceil(src/8)）
+  int R3;           // L3 搜尋半徑（L3 像素）
+  int level;        // cs_refine：2＝L2（scale 4、視窗 6）、1＝L1（scale 2、視窗 8）
+  float lam;        // 位移懲罰（每 L3 像素；其他層按比例）
+  float step;       // cs_final 量化步距（全解析度像素）
+  uint linearIn;    // 1＝擷取畫面是線性 fp16（HDR／scRGB）：先 gamma 壓回感知空間
+  uint flags;       // cs_refine：b0＝帶 8 個鄰格的候選、b1＝上一層是一半大小的網格（L4→L3）
+};
+
+// ---------------------------------------------------------------- cs_luma
+Texture2D<float4> capTex : register(t0);
+RWTexture2D<float> lumaOut : register(u0);
+
+float toLuma(float3 c) {
+  float y = dot(c, float3(0.2126, 0.7152, 0.0722));
+  if (linearIn != 0) {
+    y = pow(saturate(y), 1.0 / 2.2);
+  }
+  return saturate(y);
+}
+
+[numthreads(8, 8, 1)]
+void cs_luma(uint3 id : SV_DispatchThreadID) {
+  if (id.x >= dstSize.x || id.y >= dstSize.y) {
+    return;
+  }
+  int2 s = int2(id.xy) * 2;
+  int2 m = int2(srcSize) - 1;
+  float a = toLuma(capTex.Load(int3(min(s, m), 0)).rgb);
+  float b = toLuma(capTex.Load(int3(min(s + int2(1, 0), m), 0)).rgb);
+  float c = toLuma(capTex.Load(int3(min(s + int2(0, 1), m), 0)).rgb);
+  float d = toLuma(capTex.Load(int3(min(s + int2(1, 1), m), 0)).rgb);
+  lumaOut[id.xy] = (a + b + c + d) * 0.25;
+}
+
+// ---------------------------------------------------------------- cs_down
+Texture2D<float> downIn : register(t0);
+
+[numthreads(8, 8, 1)]
+void cs_down(uint3 id : SV_DispatchThreadID) {
+  if (id.x >= dstSize.x || id.y >= dstSize.y) {
+    return;
+  }
+  uint w, h;
+  downIn.GetDimensions(w, h);
+  int2 s = int2(id.xy) * 2;
+  int2 m = int2(w, h) - 1;
+  float a = downIn.Load(int3(min(s, m), 0));
+  float b = downIn.Load(int3(min(s + int2(1, 0), m), 0));
+  float c = downIn.Load(int3(min(s + int2(0, 1), m), 0));
+  float d = downIn.Load(int3(min(s + int2(1, 1), m), 0));
+  lumaOut[id.xy] = (a + b + c + d) * 0.25;
+}
+
+// ---------------------------------------------------------------- 比對共用
+Texture2D<float> curL : register(t0);
+Texture2D<float> prevL : register(t1);
+Texture2D<float2> coarseIn : register(t2);  // cs_refine：上一層的結果（全解析度像素）
+RWTexture2D<float2> vecOut : register(u0);
+RWTexture2D<float> costOut : register(u1);
+
+float lv(Texture2D<float> t, int2 p, int2 m) {
+  return t.Load(int3(clamp(p, int2(0, 0), m), 0));
+}
+
+// 視窗 [lo, lo+k)（該層像素）的平均絕對差，候選位移 d（該層整數像素）
+float winCost(int2 lo, int k, int2 d, int2 m) {
+  float s = 0;
+  for (int y = 0; y < k; ++y) {
+    for (int x = 0; x < k; ++x) {
+      int2 p = lo + int2(x, y);
+      s += abs(lv(curL, p, m) - lv(prevL, p + d, m));
+    }
+  }
+  return s / (k * k);
+}
+
+// ---------------------------------------------------------------- cs_search（L3 窮舉；groupshared 磚）
+#define SR_MAX 8
+#define TILE_C (8 + 2)              // 8 格＋視窗邊 1+1
+#define TILE_P (8 + 2 + 2 * SR_MAX) // 再加搜尋範圍
+groupshared float gsCur[TILE_C * TILE_C];
+groupshared float gsPrev[TILE_P * TILE_P];
+
+[numthreads(8, 8, 1)]
+void cs_search(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThreadID, uint3 id : SV_DispatchThreadID) {
+  uint w, h;
+  curL.GetDimensions(w, h);
+  int2 m = int2(w, h) - 1;
+  int R = min(R3, SR_MAX);
+  int2 base = int2(gid.xy) * 8;  // 這一組第一格的 L4 像素（L4 一個像素＝一格）
+  uint t = tid.y * 8 + tid.x;
+  for (uint i = t; i < TILE_C * TILE_C; i += 64) {
+    int2 p = base - 1 + int2(i % TILE_C, i / TILE_C);
+    gsCur[i] = lv(curL, p, m);
+  }
+  for (uint j = t; j < TILE_P * TILE_P; j += 64) {
+    int2 p = base - 1 - SR_MAX + int2(j % TILE_P, j / TILE_P);
+    gsPrev[j] = lv(prevL, p, m);
+  }
+  GroupMemoryBarrierWithGroupSync();
+  if (id.x >= gridSize.x || id.y >= gridSize.y) {
+    return;
+  }
+  float best = 1e9;
+  int2 bv = int2(0, 0);
+  // 迴圈順序與原型的 argmin 一樣（dy 外層、dx 內層、由負到正、嚴格小於＝取第一個最小值）
+  for (int dy = -R; dy <= R; ++dy) {
+    for (int dx = -R; dx <= R; ++dx) {
+      float s = 0;
+      [unroll] for (int y = 0; y < 3; ++y) {
+        [unroll] for (int x = 0; x < 3; ++x) {
+          int2 c = int2(tid.xy) + int2(x, y);            // gsCur 座標（視窗左上＝格 −1）
+          int2 p = c + int2(dx, dy) + SR_MAX;            // gsPrev 座標
+          s += abs(gsCur[c.y * TILE_C + c.x] - gsPrev[p.y * TILE_P + p.x]);
+        }
+      }
+      s = s / 9.0 + lam * 2.0 * (abs(dx) + abs(dy));
+      if (s < best) {
+        best = s;
+        bv = int2(dx, dy);
+      }
+    }
+  }
+  vecOut[id.xy] = float2(bv) * 16.0;
+}
+
+// ---------------------------------------------------------------- cs_refine
+[numthreads(8, 8, 1)]
+void cs_refine(uint3 id : SV_DispatchThreadID) {
+  if (id.x >= gridSize.x || id.y >= gridSize.y) {
+    return;
+  }
+  uint w, h;
+  curL.GetDimensions(w, h);
+  int2 m = int2(w, h) - 1;
+  int scale = level == 3 ? 8 : (level == 2 ? 4 : 2);
+  int k = level == 3 ? 5 : (level == 2 ? 6 : 8);
+  // 格中心在該層＝(8j+4)/scale；視窗左上＝中心 − k/2（整數除法：奇數視窗以中心像素為中、偶數視窗以中心邊界為中）
+  int2 lo = (int2(id.xy) * 8 + 4) / scale - k / 2;
+  float lamL = lam * scale / 8.0;
+  const bool half = (flags & 2u) != 0;
+  int2 cg = half ? int2((gridSize + 1) / 2) - 1 : int2(gridSize) - 1;
+  int2 self = half ? int2(id.xy) / 2 : int2(id.xy);
+  int nbCount = (flags & 1u) != 0 ? 9 : 1;
+  float best = 1e9;
+  int2 bv = int2(0, 0);
+  // 候選順序跟原型一樣：自己、再 8 個鄰格（dy、dx 由 −1 到 1，跳過 0,0）；原型用 roll（邊界繞回），這裡夾在邊界
+  [loop] for (int n = 0; n < nbCount; ++n) {
+    int2 nb;
+    if (n == 0) {
+      nb = int2(0, 0);
+    } else {
+      int q = n - 1;
+      q += (q >= 4) ? 1 : 0;   // 跳過中心
+      nb = int2(q % 3 - 1, q / 3 - 1);
+    }
+    // roll(shifts=(dy,dx)) 之後 (i,j) 的值＝原本 (i−dy, j−dx)
+    float2 cv = coarseIn.Load(int3(clamp(self - nb, int2(0, 0), cg), 0));
+    int2 c = int2(round(cv / scale));
+    for (int oy = -1; oy <= 1; ++oy) {
+      for (int ox = -1; ox <= 1; ++ox) {
+        int2 d = c + int2(ox, oy);
+        float s = winCost(lo, k, d, m) + lamL * (abs(d.x) + abs(d.y));
+        if (s < best) {
+          best = s;
+          bv = d;
+        }
+      }
+    }
+  }
+  vecOut[id.xy] = float2(bv) * scale;
+  costOut[id.xy] = best;
+}
+
+// ---------------------------------------------------------------- cs_final（L1 次像素）
+
+float para(float cm, float c0, float cp) {
+  float den = cm - 2 * c0 + cp;
+  return den > 1e-6 ? clamp(0.5 * (cm - cp) / den, -0.5, 0.5) : 0.0;
+}
+
+[numthreads(8, 8, 1)]
+void cs_final(uint3 id : SV_DispatchThreadID) {
+  if (id.x >= gridSize.x || id.y >= gridSize.y) {
+    return;
+  }
+  uint w, h;
+  curL.GetDimensions(w, h);
+  int2 m = int2(w, h) - 1;
+  int2 lo = (int2(id.xy) * 8 + 4) / 2 - 4;
+  float2 v = coarseIn.Load(int3(id.xy, 0));
+  int2 d = int2(round(v / 2));
+  float c0 = winCost(lo, 8, d, m);
+  float fx = v.x + 2 * para(winCost(lo, 8, d + int2(-1, 0), m), c0, winCost(lo, 8, d + int2(1, 0), m));
+  float fy = v.y + 2 * para(winCost(lo, 8, d + int2(0, -1), m), c0, winCost(lo, 8, d + int2(0, 1), m));
+  vecOut[id.xy] = float2(fx, fy);
+}
+
+// ---------------------------------------------------------------- cs_pack（3x3 中位數＋併成 cell 大小的格＋量化）
+// 輸出每格＝packK×packK 個 1/8 格，各自先取 3x3 鄰域的中位數（分量各自），再平均；量化成 step 為單位的整數。
+// 離線研究（scripts/benchmark/srvfruc_wire.py、temp/fruc_srv/wire3.py）：中位數去掉單格雜訊後補幀 PSNR 不降反升、
+// 位元流小很多；16 px 一格跟 8 px 幾乎一樣好，32 px 在慢速平移少 0.3 dB。
+RWTexture2D<int2> qOut : register(u0);
+
+float med9(float v[9]) {
+  // 9 個數的中位數（部分排序：做 5 輪選最小）
+  [unroll] for (int i = 0; i < 5; ++i) {
+    [unroll] for (int j = i + 1; j < 9; ++j) {
+      float a = v[i];
+      float b = v[j];
+      v[i] = min(a, b);
+      v[j] = max(a, b);
+    }
+  }
+  return v[4];
+}
+
+[numthreads(8, 8, 1)]
+void cs_pack(uint3 id : SV_DispatchThreadID) {
+  // gridSize＝輸出格數；dstSize＝1/8 格數；level＝packK
+  if (id.x >= gridSize.x || id.y >= gridSize.y) {
+    return;
+  }
+  int K = max(level, 1);
+  int2 gm = int2(dstSize) - 1;
+  float2 acc = 0;
+  int n = 0;
+  for (int cy = 0; cy < K; ++cy) {
+    for (int cx = 0; cx < K; ++cx) {
+      int2 c = int2(id.xy) * K + int2(cx, cy);
+      if (c.x > gm.x || c.y > gm.y) {
+        continue;
+      }
+      float vx[9];
+      float vy[9];
+      [unroll] for (int k = 0; k < 9; ++k) {
+        float2 v = coarseIn.Load(int3(clamp(c + int2(k % 3 - 1, k / 3 - 1), int2(0, 0), gm), 0));
+        vx[k] = v.x;
+        vy[k] = v.y;
+      }
+      acc += float2(med9(vx), med9(vy));
+      ++n;
+    }
+  }
+  float2 v = n > 0 ? acc / n : float2(0, 0);
+  qOut[id.xy] = int2(round(v / step));
+}

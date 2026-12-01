@@ -1330,6 +1330,8 @@ namespace rtsp_stream {
 #ifdef _WIN32
     bool palvr_direct = false;
 #endif
+    // §FLAT-FRUC-SRV：/launch 協商過 server 協力補幀（只有平面場次會成立，VR 那邊會把它清掉）
+    config.monitor.flatFrucSrv = session.flat_fruc_srv ? 1 : 0;
     // VipleStream 2.0 §VR：/launch 協商過 VR 的 session 在這裡套上 VR encode profile。
     // 放在 intraRefresh 等 SDP 參數解析之後、session::alloc 之前。recovery=intra 時強制
     // enableIntraRefresh=1，不依賴 client SDP 的 x-ss-video[0].intraRefresh

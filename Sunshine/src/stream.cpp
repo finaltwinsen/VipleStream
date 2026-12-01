@@ -6422,6 +6422,17 @@ namespace stream {
         }
       }
 
+      // §FLAT-FRUC-SRV（2026-12-01）：協商了 server 協力補幀的平面場次，影像位元流尾端接一個向量 SEI NAL（client 解碼前剝掉）。
+      // 只有協商成功才會有 flat_mv，舊 client 收到的位元組與以前完全相同。放在 replacements 之後、切片與 FEC 之前，
+      // 所以向量跟影像一起受 FEC 保護、幀號天然對齊。
+      std::vector<uint8_t> payload_with_flat_mv;
+      if (packet->flat_mv && !packet->flat_mv->empty() && !session->vr) {
+        payload_with_flat_mv.reserve(payload.size() + packet->flat_mv->size());
+        payload_with_flat_mv.insert(payload_with_flat_mv.end(), payload.begin(), payload.end());
+        payload_with_flat_mv.insert(payload_with_flat_mv.end(), packet->flat_mv->begin(), packet->flat_mv->end());
+        payload = {(char *) payload_with_flat_mv.data(), payload_with_flat_mv.size()};
+      }
+
       // Frame processing latency（1/10 ms；沒有 timestamp 的重複幀為 0）。8 B short header 與
       // §VR 的 24 B header 共用同一個算法。
       uint16_t frame_latency = 0;
