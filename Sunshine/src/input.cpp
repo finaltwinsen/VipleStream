@@ -22,6 +22,7 @@ extern "C" {
 }
 
 // standard includes
+#include <algorithm>
 #include <atomic>
 #include <bitset>
 #include <chrono>
@@ -2327,8 +2328,12 @@ namespace input {
     // §INPUT-QUEUE-LAG 診斷（2026-09-21 鍵鼠斷續事故）：從 control 執行緒入佇列到
     // task_pool 取出的等待時間。task_pool 只有一條執行緒，被別的任務（SendInput 卡在
     // LL hook、SC-HID driver I/O、其他 pushDelayed 工作）擋住時這裡會看到。
+    const auto q_pick_ts = std::chrono::steady_clock::now();
+    int64_t q_wait_us = 0;
+    const size_t batch_sz = local_queue.size();
     if (!local_ts.empty()) {
-      auto lagMs = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - local_ts.front()).count();
+      q_wait_us = std::chrono::duration_cast<std::chrono::microseconds>(q_pick_ts - local_ts.front()).count();
+      const auto lagMs = q_wait_us / 1000;
       if (lagMs >= 50) {
         BOOST_LOG(info) << "[VIPLE-INPUT-QUEUE-LAG] oldest input waited " << lagMs << " ms in task_pool queue (batch of "
                         << local_queue.size() << ")";
@@ -2421,6 +2426,68 @@ namespace input {
           passthrough_sc_hid_feature(input, (PSS_SC_HID_FEATURE_PACKET) payload);
           break;
 #endif
+      }
+    }
+
+    if (batch_sz > 0) {
+      const auto exec_end = std::chrono::steady_clock::now();
+      const auto exec_us = std::chrono::duration_cast<std::chrono::microseconds>(exec_end - q_pick_ts).count();
+      static std::mutex s_in_mtx;
+      static std::vector<int64_t> s_q_samples, s_exec_samples;
+      static std::chrono::steady_clock::time_point s_win_start {};
+      static uint32_t s_q_over5ms = 0, s_q_over20ms = 0;
+      static int64_t s_q_max = 0, s_exec_max = 0;
+      static size_t s_batch_max = 0;
+      {
+        std::lock_guard lk {s_in_mtx};
+        if (s_win_start == std::chrono::steady_clock::time_point {}) {
+          s_win_start = exec_end;
+          s_q_samples.reserve(4096);
+          s_exec_samples.reserve(4096);
+        }
+        if (s_q_samples.size() < 8192) {
+          s_q_samples.push_back(q_wait_us);
+          s_exec_samples.push_back(exec_us);
+        }
+        if (q_wait_us > s_q_max) {
+          s_q_max = q_wait_us;
+        }
+        if (exec_us > s_exec_max) {
+          s_exec_max = exec_us;
+        }
+        if (batch_sz > s_batch_max) {
+          s_batch_max = batch_sz;
+        }
+        if (q_wait_us >= 5000) {
+          ++s_q_over5ms;
+        }
+        if (q_wait_us >= 20000) {
+          ++s_q_over20ms;
+        }
+        if (exec_end - s_win_start >= std::chrono::seconds(10) && !s_q_samples.empty()) {
+          std::sort(s_q_samples.begin(), s_q_samples.end());
+          std::sort(s_exec_samples.begin(), s_exec_samples.end());
+          const auto n = s_q_samples.size();
+          const auto qpct = [&](double p) -> int64_t { return s_q_samples[static_cast<size_t>((n - 1) * p)]; };
+          const auto epct = [&](double p) -> int64_t { return s_exec_samples[static_cast<size_t>((n - 1) * p)]; };
+          BOOST_LOG(info) << "[VIPLE-INPUT-LAT10] n=" << n
+                          << " q_p50=" << qpct(0.50) << "us"
+                          << " q_p95=" << qpct(0.95) << "us"
+                          << " q_p99=" << qpct(0.99) << "us"
+                          << " q_max=" << s_q_max << "us"
+                          << " q_over5ms=" << s_q_over5ms
+                          << " q_over20ms=" << s_q_over20ms
+                          << " exec_p50=" << epct(0.50) << "us"
+                          << " exec_p99=" << epct(0.99) << "us"
+                          << " exec_max=" << s_exec_max << "us"
+                          << " batch_max=" << s_batch_max;
+          s_q_samples.clear();
+          s_exec_samples.clear();
+          s_win_start = exec_end;
+          s_q_over5ms = s_q_over20ms = 0;
+          s_q_max = s_exec_max = 0;
+          s_batch_max = 0;
+        }
       }
     }
   }

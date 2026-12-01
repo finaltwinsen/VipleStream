@@ -11,7 +11,9 @@
 #include <Windows.h>
 
 // standard includes
+#include <algorithm>
 #include <cmath>
+#include <mutex>
 #include <thread>
 #include <vector>
 
@@ -487,21 +489,72 @@ namespace platf {
     int retries = 0;
   retry:
     auto send = SendInput(1, &i, sizeof(INPUT));
+    const auto t1 = std::chrono::steady_clock::now();
     {
-      auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+      const auto us = std::chrono::duration_cast<std::chrono::microseconds>(t1 - t0).count();
+      const auto ms = us / 1000;
       if (ms >= 20) {
         static std::chrono::steady_clock::time_point s_lastLog {};
         static uint32_t s_suppressed = 0;
-        auto now = std::chrono::steady_clock::now();
-        if (now - s_lastLog >= std::chrono::milliseconds(200)) {
+        if (t1 - s_lastLog >= std::chrono::milliseconds(200)) {
           BOOST_LOG(info) << "[VIPLE-INPUT-SENDINPUT-SLOW] SendInput took " << ms << " ms (type="
                           << (i.type == INPUT_MOUSE ? "mouse" : i.type == INPUT_KEYBOARD ? "keyboard" : "other")
                           << ", suppressed since last=" << s_suppressed << ")";
-          s_lastLog = now;
+          s_lastLog = t1;
           s_suppressed = 0;
         }
         else {
           s_suppressed++;
+        }
+      }
+
+      static std::mutex s_lat_mtx;
+      static std::vector<int64_t> s_samples;
+      static std::chrono::steady_clock::time_point s_win_start {};
+      static uint32_t s_over5ms = 0, s_over20ms = 0, s_over50ms = 0, s_retries_sum = 0;
+      static int64_t s_max_us = 0;
+      {
+        std::lock_guard lk {s_lat_mtx};
+        if (s_win_start == std::chrono::steady_clock::time_point {}) {
+          s_win_start = t1;
+          s_samples.reserve(4096);
+        }
+        if (s_samples.size() < 8192) {
+          s_samples.push_back(us);
+        }
+        if (us > s_max_us) {
+          s_max_us = us;
+        }
+        if (us >= 5000) {
+          ++s_over5ms;
+        }
+        if (us >= 20000) {
+          ++s_over20ms;
+        }
+        if (us >= 50000) {
+          ++s_over50ms;
+        }
+        s_retries_sum += static_cast<uint32_t>(retries);
+        if (t1 - s_win_start >= std::chrono::seconds(10) && !s_samples.empty()) {
+          std::sort(s_samples.begin(), s_samples.end());
+          const auto n = s_samples.size();
+          const auto pct = [&](double p) -> int64_t {
+            const auto idx = static_cast<size_t>((n - 1) * p);
+            return s_samples[idx];
+          };
+          BOOST_LOG(info) << "[VIPLE-SENDINPUT-LAT10] n=" << n
+                          << " p50=" << pct(0.50) << "us"
+                          << " p95=" << pct(0.95) << "us"
+                          << " p99=" << pct(0.99) << "us"
+                          << " max=" << s_max_us << "us"
+                          << " over5ms=" << s_over5ms
+                          << " over20ms=" << s_over20ms
+                          << " over50ms=" << s_over50ms
+                          << " retries=" << s_retries_sum;
+          s_samples.clear();
+          s_win_start = t1;
+          s_over5ms = s_over20ms = s_over50ms = s_retries_sum = 0;
+          s_max_us = 0;
         }
       }
     }

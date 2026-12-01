@@ -1347,10 +1347,31 @@ namespace platf {
     // "Games" for critical threads (video capture/encode, stream control),
     // "Capture" for high-priority threads (packet send, video dispatch).
     if (mmcss_task) {
+      // §K2：每條執行緒只持有一組 MMCSS handle 並在離開時 RAII 歸還；先取 GetLastError() 避免被 BOOST_LOG 覆寫，
+      // err=1552（同執行緒已加入例如 mic_wasapi_t 的 "Pro Audio" 任務）屬於預期共存，不印偽失敗警告。
+      struct mmcss_guard_t {
+        HANDLE h = nullptr;
+        ~mmcss_guard_t() {
+          if (h) {
+            AvRevertMmThreadCharacteristics(h);
+            h = nullptr;
+          }
+        }
+      };
+      static thread_local mmcss_guard_t tl_mmcss;
+      if (tl_mmcss.h) {
+        AvRevertMmThreadCharacteristics(tl_mmcss.h);
+        tl_mmcss.h = nullptr;
+      }
       DWORD task_index = 0;
       HANDLE handle = AvSetMmThreadCharacteristics(mmcss_task, &task_index);
-      if (!handle) {
-        BOOST_LOG(warning) << "AvSetMmThreadCharacteristics(\""sv << mmcss_task << "\") failed: "sv << GetLastError();
+      const DWORD mmerr = handle ? 0 : GetLastError();
+      if (handle) {
+        tl_mmcss.h = handle;
+      } else if (mmerr == 1552) {
+        BOOST_LOG(debug) << "AvSetMmThreadCharacteristics(\""sv << mmcss_task << "\") skipped: thread already joined MMCSS task (err=1552)"sv;
+      } else {
+        BOOST_LOG(warning) << "AvSetMmThreadCharacteristics(\""sv << mmcss_task << "\") failed: "sv << mmerr;
       }
     }
   }
