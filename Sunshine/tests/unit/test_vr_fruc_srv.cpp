@@ -56,6 +56,32 @@ TEST(VrFrucSrvTest, MvCodecPreservesHeadRotAndServerAssistFlags) {
   EXPECT_TRUE(dec.depth.empty());
 }
 
+TEST(VrFrucSrvTest, FineGrid1Over8CodecRoundTrip) {
+  constexpr uint16_t W = 360;
+  constexpr uint16_t H = 180;
+  std::vector<int16_t> vx(static_cast<size_t>(W) * H, 0);
+  std::vector<int16_t> vy(static_cast<size_t>(W) * H, 0);
+  vx[10 * W + 25] = 412;
+  vy[10 * W + 25] = -189;
+  vx[120 * W + 300] = -95;
+  vy[120 * W + 300] = 64;
+
+  std::vector<uint8_t> comp;
+  const uint8_t flags = vr::mv_codec::k_flag_server_assist | vr::mv_codec::k_flag_head_rot_subtracted;
+  ASSERT_TRUE(vr::mv_codec::encode_planes(W, H, flags, vx.data(), vy.data(), nullptr, comp));
+
+  vr::mv_codec::decoded_planes_t dec;
+  ASSERT_TRUE(vr::mv_codec::decode(comp.data(), comp.size(), dec));
+  EXPECT_EQ(dec.hdr.grid_w, W);
+  EXPECT_EQ(dec.hdr.grid_h, H);
+  EXPECT_EQ(dec.hdr.flags, flags);
+  EXPECT_TRUE(dec.depth.empty());
+  EXPECT_EQ(dec.vx[10 * W + 25], 412);
+  EXPECT_EQ(dec.vy[10 * W + 25], -189);
+  EXPECT_EQ(dec.vx[120 * W + 300], -95);
+  EXPECT_EQ(dec.vy[120 * W + 300], 64);
+}
+
 TEST(VrFrucSrvTest, HostOffMarkerFormat) {
   const auto m = vr::mv_codec::make_host_off_marker();
   vr::mv_codec::header_t hdr {};
@@ -106,6 +132,9 @@ TEST(VrFrucSrvTest, ConfidenceAndAutoOffThresholds) {
   using est = platf::dxgi::vr_mv_estimator_t;
   // 低於 24 格動態不觸發整幀退回（避免近靜止畫面雜訊誤判）
   EXPECT_FALSE(est::is_low_confidence_frame(16200, 10, 8, 10 * 256, 10 * 256));
+  // 1/8 細網格（64,800 格）下門檻等比放大至 96 格，50 格動態不誤觸退回
+  EXPECT_FALSE(est::is_low_confidence_frame(64800, 50, 40, 50 * 256, 50 * 256));
+  EXPECT_TRUE(est::is_low_confidence_frame(64800, 120, 45, 120 * 10, 120 * 256));
   // low_ratio >= 0.35 觸發
   EXPECT_TRUE(est::is_low_confidence_frame(16200, 100, 35, 100 * 10, 100 * 256));
   // avg_resid >= 0.06 && avg_speed >= 3.0 觸發

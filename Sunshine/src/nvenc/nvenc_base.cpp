@@ -903,7 +903,12 @@ namespace nvenc {
     native_structs = false;
   }
 
-  nvenc_encoded_frame nvenc_base::encode_frame(uint64_t frame_index, bool force_idr, uint32_t force_intra_refresh_frames) {
+  nvenc_encoded_frame nvenc_base::encode_frame(
+    uint64_t frame_index,
+    bool force_idr,
+    uint32_t force_intra_refresh_frames,
+    const std::function<void()> &on_submitted
+  ) {
     if (!encoder) {
       return {};
     }
@@ -971,6 +976,11 @@ namespace nvenc {
     if (nvenc_failed(nvenc->nvEncEncodePicture(encoder, &pic_params))) {
       BOOST_LOG(error) << "NvEnc: NvEncEncodePicture() failed: " << last_nvenc_error_string;
       return {};
+    }
+
+    // §VR-FRUC-SRV：NVENC 已非同步啟動硬體編碼，趁等待編碼完成的空檔並行派發＋讀回＋壓縮 VR MV
+    if (on_submitted) {
+      on_submitted();
     }
 
     NV_ENC_LOCK_BITSTREAM lock_bitstream = {min_struct_version(NV_ENC_LOCK_BITSTREAM_VER, sdk12_ver::lock_bitstream, 1, 2)};

@@ -7,6 +7,7 @@
 // lib includes
 #include <chrono>
 #include <cstdint>
+#include <functional>
 #include <vector>
 #include <ffnvcodec/nvEncodeAPI.h>
 
@@ -90,9 +91,16 @@ namespace nvenc {
      * @param force_intra_refresh_frames VipleStream 2.0 §VR：非 0 時這一幀開始一波長度 N 的
      *        intra refresh（forceIntraRefreshWithFrameCnt）。只有 vr_intra_refresh_enabled()
      *        成立時有效；force_idr 優先。
+     * @param on_submitted §VR-FRUC-SRV：NvEncEncodePicture 非同步送出硬體編碼後、等待完成前呼叫，
+     *        供 D3D11 向量計算與讀回和硬體編碼並行執行。
      * @return Encoded frame.
      */
-    nvenc_encoded_frame encode_frame(uint64_t frame_index, bool force_idr, uint32_t force_intra_refresh_frames = 0);
+    nvenc_encoded_frame encode_frame(
+      uint64_t frame_index,
+      bool force_idr,
+      uint32_t force_intra_refresh_frames = 0,
+      const std::function<void()> &on_submitted = {}
+    );
 
     /**
      * @brief VipleStream 2.0 §VR：encoder 是否以 VR profile 建立、且 GPU 支援 intra refresh

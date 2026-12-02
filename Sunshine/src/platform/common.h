@@ -458,6 +458,10 @@ namespace platf {
       return false;
     }
 
+    /// §VR-FRUC-SRV：在硬體編碼送出後的並行視窗內派發並完成已暫存的 VR MV 計算
+    virtual void vr_mv_run_staged() {
+    }
+
     video::sunshine_colorspace_t colorspace;
     /// §FLAT-FRUC-SRV：-1＝不算向量；0＝H.264、1＝HEVC（make_encode_device 依場次設定）
     int flat_mv_codec = -1;

@@ -257,8 +257,8 @@ void cs_search_l4(uint3 tid : SV_DispatchThreadID) {
     float best = c_zero;
     float2 bd = float2(0.0f, 0.0f);
 
-    // 靜止區早停：略寬於雜訊門檻以保留未壓縮圖上微弱前景運動，同時過濾靜區波動
-    if (c_zero > 0.10f) {
+    // 靜止區早停：抑制無損圖上微弱雜訊，保留真正前景運動
+    if (c_zero > 0.125f) {
         // HUD 保護：頭部明顯轉動時，若完全不動於螢幕位置(off=0)反而高度吻合 → 固定 HUD 歸零
         bool is_hud = false;
         if (dot(g, g) > 0.25f) {
@@ -276,7 +276,7 @@ void cs_search_l4(uint3 tid : SV_DispatchThreadID) {
                 for (int dx = -6; dx <= 6; dx += 2) {
                     if (dx == 0 && dy == 0) continue;
                     float2 d = float2((float)dx, (float)dy);
-                    float c = cost_3x3(prev_l4, cur_patch, uv, g + d, px, xmin, xmax, ymin, ymax) + 0.0036f * length(d);
+                    float c = cost_3x3(prev_l4, cur_patch, uv, g + d, px, xmin, xmax, ymin, ymax) + 0.0038f * length(d);
                     if (c < cbest) {
                         cbest = c;
                         cbest_d = d;
@@ -290,7 +290,7 @@ void cs_search_l4(uint3 tid : SV_DispatchThreadID) {
             for (int dy = -1; dy <= 1; dy++) {
                 for (int dx = -1; dx <= 1; dx++) {
                     float2 d = cbest_d + float2((float)dx, (float)dy);
-                    float c = cost_3x3(prev_l4, cur_patch, uv, g + d, px, xmin, xmax, ymin, ymax) + 0.0036f * length(d);
+                    float c = cost_3x3(prev_l4, cur_patch, uv, g + d, px, xmin, xmax, ymin, ymax) + 0.0038f * length(d);
                     if (c < best) {
                         best = c;
                         bd = d;
@@ -301,7 +301,7 @@ void cs_search_l4(uint3 tid : SV_DispatchThreadID) {
                 for (int dx = -3; dx <= 3; dx++) {
                     if (dx == 0 && dy == 0) continue;
                     float2 d = float2((float)dx, (float)dy);
-                    float c = cost_3x3(prev_l4, cur_patch, uv, g + d, px, xmin, xmax, ymin, ymax) + 0.0036f * length(d);
+                    float c = cost_3x3(prev_l4, cur_patch, uv, g + d, px, xmin, xmax, ymin, ymax) + 0.0038f * length(d);
                     if (c < best) {
                         best = c;
                         bd = d;
@@ -309,7 +309,7 @@ void cs_search_l4(uint3 tid : SV_DispatchThreadID) {
                 }
             }
 
-            if (c_zero - best > max(0.36f * c_zero + 0.06f, 0.07f)) {
+            if (c_zero - best > max(0.40f * c_zero + 0.08f, 0.08f)) {
                 // 亞像素拋物線細化
                 float cxm = cost_3x3(prev_l4, cur_patch, uv, g + bd + float2(-1.0f, 0.0f), px, xmin, xmax, ymin, ymax);
                 float cxp = cost_3x3(prev_l4, cur_patch, uv, g + bd + float2( 1.0f, 0.0f), px, xmin, xmax, ymin, ymax);
@@ -364,16 +364,18 @@ void cs_refine_l3(uint3 tid : SV_DispatchThreadID) {
     float2 slope;
     float2 g = head_rot_px(uv, sz, slope);
 
-    // 取樣對應 L4 粗層位移（不可跨越左右眼）
-    uint l4x = min(tid.x / 2u, l4_w - 1u);
-    uint l4y = min(tid.y / 2u, l4_h - 1u);
-    float2 init = coarse_l4[uint2(l4x, l4y)].xy * 2.0f;
+    // 雙線性取樣對應 L4 粗層位移（夾在各自單眼半寬內，避免跨越左右眼）
+    float2 l4_px = 1.0f / float2((float)l4_w, (float)l4_h);
+    float l4_xmin = (is_right ? 0.5f : 0.0f) + 0.5f * l4_px.x;
+    float l4_xmax = (is_right ? 1.0f : 0.5f) - 0.5f * l4_px.x;
+    float2 l4_uv = float2(clamp(uv.x, l4_xmin, l4_xmax), clamp(uv.y, 0.5f * l4_px.y, 1.0f - 0.5f * l4_px.y));
+    float2 init = coarse_l4.SampleLevel(samp_linear, l4_uv, 0).xy * 2.0f;
 
     float c_zero = cost_3x3(prev_l3, cur_patch, uv, g, px, xmin, xmax, ymin, ymax);
     float best = c_zero;
     float2 bd = float2(0.0f, 0.0f);
 
-    if (c_zero > 0.10f) {
+    if (c_zero > 0.125f) {
         bool is_hud = false;
         if (dot(g, g) > 1.0f) {
             float c_still = cost_3x3(prev_l3, cur_patch, uv, float2(0.0f, 0.0f), px, xmin, xmax, ymin, ymax);
@@ -386,7 +388,7 @@ void cs_refine_l3(uint3 tid : SV_DispatchThreadID) {
             for (int dy = -rad; dy <= rad; dy++) {
                 for (int dx = -rad; dx <= rad; dx++) {
                     float2 d = init + float2((float)dx, (float)dy);
-                    float c = cost_3x3(prev_l3, cur_patch, uv, g + d, px, xmin, xmax, ymin, ymax) + 0.0033f * length(d);
+                    float c = cost_3x3(prev_l3, cur_patch, uv, g + d, px, xmin, xmax, ymin, ymax) + 0.0038f * length(d);
                     if (c < best) {
                         best = c;
                         bd = d;
@@ -394,7 +396,7 @@ void cs_refine_l3(uint3 tid : SV_DispatchThreadID) {
                 }
             }
             // 若粗層誤零但細層在 ±3 找不到，檢查是否 L3 上其實跟零不同
-            if (c_zero - best > max(0.36f * c_zero + 0.06f, 0.075f)) {
+            if (c_zero - best > max(0.40f * c_zero + 0.08f, 0.08f)) {
                 float cxm = cost_3x3(prev_l3, cur_patch, uv, g + bd + float2(-1.0f, 0.0f), px, xmin, xmax, ymin, ymax);
                 float cxp = cost_3x3(prev_l3, cur_patch, uv, g + bd + float2( 1.0f, 0.0f), px, xmin, xmax, ymin, ymax);
                 float cym = cost_3x3(prev_l3, cur_patch, uv, g + bd + float2( 0.0f,-1.0f), px, xmin, xmax, ymin, ymax);
@@ -523,6 +525,8 @@ void cs_filter_pack(uint3 tid : SV_DispatchThreadID) {
 
     int qx = clamp((int)round(uv_sbs.x * 4096.0f), -32767, 32767);
     int qy = clamp((int)round(uv_sbs.y * 4096.0f), -32767, 32767);
+    if (abs(qx) <= 1) qx = 0;
+    if (abs(qy) <= 1) qy = 0;
 
     uint packed = (uint)(qx & 0xFFFF) | ((uint)(qy & 0xFFFF) << 16);
     out_mv[idx] = packed;
@@ -536,5 +540,67 @@ void cs_filter_pack(uint3 tid : SV_DispatchThreadID) {
         InterlockedAdd(out_stat[2], (uint)round(resid_norm * 256.0f));
         float spd_l4 = length(v_l3) * 0.5f;
         InterlockedAdd(out_stat[3], (uint)round(clamp(spd_l4, 0.0f, 32.0f) * 256.0f));
+    }
+}
+
+// Pass 5 (1/8 細網格主輸出): L3 細化結果直接過濾孤立雜訊並打包，無需合併回 L4
+[numthreads(16, 16, 1)]
+void cs_filter_pack_l3(uint3 tid : SV_DispatchThreadID) {
+    if (tid.x >= l3_w || tid.y >= l3_h) return;
+    uint idx = tid.y * l3_w + tid.x;
+    if ((flags & 2u) == 0u) {
+        out_mv[idx] = 0u;
+        return;
+    }
+
+    float2 po3 = (float2(tid.xy) + 0.5f) / float2((float)l3_w, (float)l3_h);
+    float2 enc_uv = fovea_unwarp_uv(po3);
+    bool is_right = (tid.x >= l3_w / 2u);
+    uint eye_l3_min = is_right ? (l3_w / 2u) : 0u;
+    uint eye_l3_max = is_right ? (l3_w - 1u) : (l3_w / 2u - 1u);
+    uint gx = (uint)clamp((int)round(enc_uv.x * (float)l3_w - 0.5f), (int)eye_l3_min, (int)eye_l3_max);
+    uint gy = (uint)clamp((int)round(enc_uv.y * (float)l3_h - 0.5f), 0, (int)(l3_h - 1u));
+
+    float4 f = fine_l3[uint2(gx, gy)];
+    float2 v_l3 = f.xy;
+    // 消除孤立 1 格雜訊（若周圍 8 鄰格皆靜止且本格位移小於 1.5 L3 px 則歸零）
+    if (dot(v_l3, v_l3) > 0.04f) {
+        int nb = 0;
+        for (int dy = -1; dy <= 1; dy++) {
+            for (int dx = -1; dx <= 1; dx++) {
+                if (dx == 0 && dy == 0) continue;
+                int nx = clamp((int)gx + dx, (int)eye_l3_min, (int)eye_l3_max);
+                int ny = clamp((int)gy + dy, 0, (int)l3_h - 1);
+                float2 fv2 = fine_l3[uint2(nx, ny)].xy;
+                if (dot(fv2, fv2) > 0.04f) nb++;
+            }
+        }
+        if (nb == 0 && dot(v_l3, v_l3) < 2.25f) {
+            v_l3 = float2(0.0f, 0.0f);
+        }
+    }
+
+    float2 sz3 = float2((float)l3_w, (float)l3_h);
+    float2 txy, slope;
+    fovea_ray_and_slope(enc_uv, txy, slope);
+    float2 uv_sbs = (v_l3 / sz3) * slope;
+    if (!(dot(uv_sbs, uv_sbs) <= 0.0625f)) {
+        uv_sbs = float2(0.0f, 0.0f);
+    }
+
+    int qx = clamp((int)round(uv_sbs.x * 4096.0f), -32767, 32767);
+    int qy = clamp((int)round(uv_sbs.y * 4096.0f), -32767, 32767);
+    if (abs(qx) <= 1) qx = 0;
+    if (abs(qy) <= 1) qy = 0;
+    out_mv[idx] = (uint)(qx & 0xFFFF) | ((uint)(qy & 0xFFFF) << 16);
+
+    if (qx != 0 || qy != 0) {
+        InterlockedAdd(out_stat[0], 1u);
+        float resid_norm = clamp(f.w / 9.0f, 0.0f, 1.0f);
+        if (resid_norm > 0.10f) {
+            InterlockedAdd(out_stat[1], 1u);
+        }
+        InterlockedAdd(out_stat[2], (uint)round(resid_norm * 256.0f));
+        InterlockedAdd(out_stat[3], (uint)round(clamp(length(v_l3) * 0.5f, 0.0f, 32.0f) * 256.0f));
     }
 }

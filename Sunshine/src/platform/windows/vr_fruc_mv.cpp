@@ -93,14 +93,16 @@ namespace platf::dxgi {
   }  // namespace
 
   bool vr_mv_estimator_t::is_low_confidence_frame(
-    uint32_t /*total_cells*/,
+    uint32_t total_cells,
     uint32_t active_cells,
     uint32_t low_conf_cells,
     uint32_t sum_resid_q8,
     uint32_t sum_speed_q8
   ) noexcept {
-    if (active_cells < 24u) {
-      return false;  // 近靜止畫面避免零星雜訊誤觸整幀退回
+    // 近靜止畫面避免零星雜訊誤觸整幀退回（1/16 約 16,200 格時為 24；1/8 約 64,800 格時為 96）
+    const uint32_t min_active = std::max<uint32_t>(24u, total_cells / 675u);
+    if (active_cells < min_active) {
+      return false;
     }
     const double low_ratio = static_cast<double>(low_conf_cells) / static_cast<double>(active_cells);
     const double avg_resid = static_cast<double>(sum_resid_q8) / (256.0 * static_cast<double>(active_cells));
@@ -134,7 +136,8 @@ namespace platf::dxgi {
         !compile_vr_cs(dev_, "cs_down2", cs_down2_) ||
         !compile_vr_cs(dev_, "cs_search_l4", cs_search_l4_) ||
         !compile_vr_cs(dev_, "cs_refine_l3", cs_refine_l3_) ||
-        !compile_vr_cs(dev_, "cs_filter_pack", cs_filter_pack_)) {
+        !compile_vr_cs(dev_, "cs_filter_pack", cs_filter_pack_) ||
+        !compile_vr_cs(dev_, "cs_filter_pack_l3", cs_filter_pack_l3_)) {
       shutdown();
       return false;
     }
@@ -191,6 +194,17 @@ namespace platf::dxgi {
       return false;
     }
 
+    for (int i = 0; i < 3; ++i) {
+      D3D11_QUERY_DESC qd {};
+      qd.Query = D3D11_QUERY_TIMESTAMP_DISJOINT;
+      (void) dev_->CreateQuery(&qd, &ts_disjoint_[i]);
+      qd.Query = D3D11_QUERY_TIMESTAMP;
+      (void) dev_->CreateQuery(&qd, &ts_begin_[i]);
+      (void) dev_->CreateQuery(&qd, &ts_end_[i]);
+      ts_pending_[i] = 0;
+    }
+    ts_slot_ = 0;
+
     first_run_tp_ = {};
     last_log_tp_ = {};
     ready_ = true;
@@ -204,15 +218,27 @@ namespace platf::dxgi {
   void vr_mv_estimator_t::shutdown() {
     ready_ = false;
     have_prev_ = false;
+    staged_ = false;
+    dispatched_ = false;
+    safe_release(staged_srv_);
     cur_src_w_ = cur_src_h_ = cur_roi_h_ = 0;
+    out_w_ = out_h_ = 0;
+    use_l3_ = false;
     safe_release(cs_luma_down4_);
     safe_release(cs_down2_);
     safe_release(cs_search_l4_);
     safe_release(cs_refine_l3_);
     safe_release(cs_filter_pack_);
+    safe_release(cs_filter_pack_l3_);
     safe_release(samp_linear_);
     safe_release(cb_);
     safe_release(down2_cb_);
+    for (int i = 0; i < 3; ++i) {
+      safe_release(ts_disjoint_[i]);
+      safe_release(ts_begin_[i]);
+      safe_release(ts_end_[i]);
+      ts_pending_[i] = 0;
+    }
     safe_release(l2_tex_); safe_release(l2_srv_); safe_release(l2_uav_);
     for (int i = 0; i < 2; ++i) {
       safe_release(l3_tex_[i]); safe_release(l3_srv_[i]); safe_release(l3_uav_[i]);
@@ -239,7 +265,18 @@ namespace platf::dxgi {
     const uint32_t l3_h = l4_h * 2u;
     const uint32_t l2_w = l3_w * 2u;
     const uint32_t l2_h = l3_h * 2u;
-    if (l4_w > VRMV_MAX_GRID_W || l4_h > VRMV_MAX_GRID_H) {
+    // 優先使用 1/8 細網格 (l3)；若來源過大超過 vr_mv_codec 上限才自動回退 1/16 (l4)
+    bool use_l3 = false;
+    uint32_t out_w = 0, out_h = 0;
+    if (l3_w <= VRMV_MAX_GRID_W && l3_h <= VRMV_MAX_GRID_H) {
+      use_l3 = true;
+      out_w = l3_w;
+      out_h = l3_h;
+    } else if (l4_w <= VRMV_MAX_GRID_W && l4_h <= VRMV_MAX_GRID_H) {
+      use_l3 = false;
+      out_w = l4_w;
+      out_h = l4_h;
+    } else {
       BOOST_LOG(warning) << "[VIPLE-VR-FRUC-SRV] grid " << l4_w << "x" << l4_h << " exceeds codec limit";
       return false;
     }
@@ -258,7 +295,7 @@ namespace platf::dxgi {
     safe_release(out_mv_uav_);
     safe_release(out_mv_staging_);
 
-    const uint32_t n_cells = l4_w * l4_h;
+    const uint32_t n_cells = out_w * out_h;
     D3D11_BUFFER_DESC mb {};
     mb.ByteWidth = n_cells * sizeof(uint32_t);
     mb.Usage = D3D11_USAGE_DEFAULT;
@@ -289,11 +326,16 @@ namespace platf::dxgi {
     l2_w_ = l2_w; l2_h_ = l2_h;
     l3_w_ = l3_w; l3_h_ = l3_h;
     l4_w_ = l4_w; l4_h_ = l4_h;
+    out_w_ = out_w;
+    out_h_ = out_h;
+    use_l3_ = use_l3;
     have_prev_ = false;
+    BOOST_LOG(info) << "[VIPLE-VR-FRUC-SRV] grid configured: " << out_w_ << "x" << out_h_
+                    << (use_l3_ ? " (1/8)" : " (1/16 fallback)");
     return true;
   }
 
-  void vr_mv_estimator_t::run(
+  void vr_mv_estimator_t::stage(
     ID3D11ShaderResourceView *src_srv,
     int width,
     int height,
@@ -302,6 +344,10 @@ namespace platf::dxgi {
     int enc_div,
     bool has_game_mv
   ) {
+    safe_release(staged_srv_);
+    staged_ = false;
+    dispatched_ = false;
+
     if (!ready_ || !src_srv || cfg_.mode <= 0) {
       return;
     }
@@ -329,13 +375,44 @@ namespace platf::dxgi {
       BOOST_LOG(info) << "[VIPLE-VR-FRUC-SRV] retrying after cooldown (streak=" << fail_streak_ << ")";
     }
 
+    src_srv->AddRef();
+    staged_srv_ = src_srv;
+    staged_w_ = width;
+    staged_h_ = height;
+    staged_is_fp16_ = is_fp16;
+    staged_meta_ = meta;
+    staged_enc_div_ = enc_div;
+    staged_has_game_mv_ = has_game_mv;
+    staged_now_ = now;
+    staged_ = true;
+  }
+
+  void vr_mv_estimator_t::dispatch_staged() {
+    if (!staged_ || !ready_ || !staged_srv_) {
+      safe_release(staged_srv_);
+      staged_ = false;
+      return;
+    }
+    ID3D11ShaderResourceView *src_srv = staged_srv_;
+    staged_srv_ = nullptr;
+    staged_ = false;
+
+    const int width = staged_w_;
+    const int height = staged_h_;
+    const bool is_fp16 = staged_is_fp16_;
+    const ::video::vr_frame_meta_t meta = staged_meta_;
+    const int enc_div = staged_enc_div_;
+    const auto now = staged_now_;
+
+    const auto srv_guard = std::unique_ptr<ID3D11ShaderResourceView, void (*)(ID3D11ShaderResourceView *)>(
+      src_srv, [](ID3D11ShaderResourceView *p) { if (p) p->Release(); }
+    );
+
     const bool is_tiles = (cfg_.tile_w > 0 && cfg_.tile_h > 0 && height >= cfg_.tile_h * 2);
     const int roi_h = is_tiles ? cfg_.tile_h : height;
     if (!ensure_targets(width, height, roi_h)) {
       return;
     }
-
-    const auto t0 = std::chrono::steady_clock::now();
 
     bool pair_ok = false;
     float wvec[4] {0.0f, 0.0f, 0.0f, 0.0f};
@@ -392,6 +469,13 @@ namespace platf::dxgi {
       ctx_->Unmap(cb_, 0);
     }
 
+    const int qslot = ts_slot_;
+    const bool timed = ts_disjoint_[qslot] && ts_begin_[qslot] && ts_end_[qslot] && ts_pending_[qslot] == 0;
+    if (timed) {
+      ctx_->Begin(ts_disjoint_[qslot]);
+      ctx_->End(ts_begin_[qslot]);
+    }
+
     ID3D11Buffer *cbs[2] = {cb_, down2_cb_};
     ID3D11SamplerState *samps[1] = {samp_linear_};
     ctx_->CSSetConstantBuffers(0, 2, cbs);
@@ -446,14 +530,6 @@ namespace platf::dxgi {
       ctx_->CSSetUnorderedAccessViews(0, 1, null_uavs, nullptr);
     }
 
-    const auto finish_prev = [&]() {
-      cur_pair_ ^= 1;
-      have_prev_ = meta.valid;
-      prev_frame_id_ = meta.frame_id;
-      std::memcpy(prev_rot_, meta.rot, sizeof(prev_rot_));
-      prev_tp_ = now;
-    };
-
     // Pass 3: search L4
     {
       ID3D11ShaderResourceView *srvs[2] = {l4_srv_[cur], l4_srv_[pair_ok ? prev : cur]};
@@ -478,28 +554,58 @@ namespace platf::dxgi {
       ctx_->CSSetUnorderedAccessViews(0, 1, null_uavs, nullptr);
     }
 
-    // Clear stat buffer & Pass 5: filter & pack
+    // Clear stat buffer & Pass 5: filter & pack (1/8 or 1/16 fallback)
     const UINT zeros[4] = {0, 0, 0, 0};
     ctx_->ClearUnorderedAccessViewUint(stat_uav_, zeros);
     {
-      ID3D11ShaderResourceView *srvs[1] = {flow_l3_srv_};
+      ID3D11ShaderResourceView *srvs[3] = {flow_l3_srv_, nullptr, use_l3_ ? nullptr : flow_l4_srv_};
       ID3D11UnorderedAccessView *uavs[2] = {out_mv_uav_, stat_uav_};
-      ctx_->CSSetShader(cs_filter_pack_, nullptr, 0);
-      ctx_->CSSetShaderResources(0, 1, srvs);
+      ctx_->CSSetShader(use_l3_ ? cs_filter_pack_l3_ : cs_filter_pack_, nullptr, 0);
+      ctx_->CSSetShaderResources(0, 3, srvs);
       ctx_->CSSetUnorderedAccessViews(0, 2, uavs, nullptr);
-      ctx_->Dispatch(div_ceil_16(l4_w_), div_ceil_16(l4_h_), 1);
-      ctx_->CSSetShaderResources(0, 1, null_srvs);
+      ctx_->Dispatch(div_ceil_16(out_w_), div_ceil_16(out_h_), 1);
+      ctx_->CSSetShaderResources(0, 3, null_srvs);
       ctx_->CSSetUnorderedAccessViews(0, 2, null_uavs, nullptr);
     }
 
     ctx_->CSSetShader(nullptr, nullptr, 0);
+    if (timed) {
+      ctx_->End(ts_end_[qslot]);
+      ctx_->End(ts_disjoint_[qslot]);
+      ts_pending_[qslot] = 1;
+      ts_slot_ = (qslot + 1) % 3;
+    }
+
     ctx_->CopyResource(out_mv_staging_, out_mv_buf_);
     ctx_->CopyResource(stat_staging_, stat_buf_);
+    // 立即推給 GPU 排程，讓 D3D11 compute 與硬體 NVENC 同步並行
+    ctx_->Flush();
 
-    const uint32_t n_cells = l4_w_ * l4_h_;
+    dispatched_pair_ok_ = pair_ok;
+    dispatched_meta_ = meta;
+    dispatched_enc_div_ = enc_div;
+    dispatched_now_ = now;
+    dispatched_ = true;
+  }
+
+  void vr_mv_estimator_t::finish_staged() {
+    if (!dispatched_ || !ready_) {
+      dispatched_ = false;
+      return;
+    }
+    dispatched_ = false;
+
+    const bool pair_ok = dispatched_pair_ok_;
+    const ::video::vr_frame_meta_t meta = dispatched_meta_;
+    const int enc_div = dispatched_enc_div_;
+    const auto now = dispatched_now_;
+
+    const auto t_cpu0 = std::chrono::steady_clock::now();
+    const uint32_t n_cells = out_w_ * out_h_;
     vx_scratch_.resize(n_cells);
     vy_scratch_.resize(n_cells);
 
+    D3D11_MAPPED_SUBRESOURCE mapped {};
     uint32_t stats[4] {0, 0, 0, 0};
     if (SUCCEEDED(ctx_->Map(stat_staging_, 0, D3D11_MAP_READ, 0, &mapped))) {
       std::memcpy(stats, mapped.pData, sizeof(stats));
@@ -542,8 +648,8 @@ namespace platf::dxgi {
     if (mapped_mv) {
       std::vector<uint8_t> comp;
       if (::vr::mv_codec::encode_planes(
-            static_cast<uint16_t>(l4_w_),
-            static_cast<uint16_t>(l4_h_),
+            static_cast<uint16_t>(out_w_),
+            static_cast<uint16_t>(out_h_),
             codec_flags,
             vx_scratch_.data(),
             vy_scratch_.data(),
@@ -553,25 +659,46 @@ namespace platf::dxgi {
           )) {
         std::lock_guard lk {out_mtx_};
         pending_compressed_ = std::move(comp);
-        pending_grid_w_ = static_cast<uint16_t>(l4_w_);
-        pending_grid_h_ = static_cast<uint16_t>(l4_h_);
+        pending_grid_w_ = static_cast<uint16_t>(out_w_);
+        pending_grid_h_ = static_cast<uint16_t>(out_h_);
         has_pending_ = true;
         stat_bytes_ += pending_compressed_.size();
       }
     }
 
-    const double gpu_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    // 非阻塞收割已完成的 GPU timestamp 查詢，純觀測 GPU 計算本身耗時
+    for (int i = 0; i < 3; ++i) {
+      if (!ts_pending_[i]) {
+        continue;
+      }
+      D3D11_QUERY_DATA_TIMESTAMP_DISJOINT dj {};
+      if (ctx_->GetData(ts_disjoint_[i], &dj, sizeof(dj), D3D11_ASYNC_GETDATA_DONOTFLUSH) != S_OK) {
+        continue;
+      }
+      UINT64 b = 0, e = 0;
+      if (ctx_->GetData(ts_begin_[i], &b, sizeof(b), D3D11_ASYNC_GETDATA_DONOTFLUSH) == S_OK &&
+          ctx_->GetData(ts_end_[i], &e, sizeof(e), D3D11_ASYNC_GETDATA_DONOTFLUSH) == S_OK &&
+          !dj.Disjoint && dj.Frequency > 0 && e >= b) {
+        const double q_ms = static_cast<double>(e - b) * 1000.0 / static_cast<double>(dj.Frequency);
+        stat_gpu_q_ms_sum_ += q_ms;
+        stat_gpu_q_ms_max_ = std::max(stat_gpu_q_ms_max_, q_ms);
+        ++stat_gpu_q_n_;
+      }
+      ts_pending_[i] = 0;
+    }
+
+    const double cpu_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_cpu0).count();
     const double dt_ms = (prev_tp_ != std::chrono::steady_clock::time_point {})
                          ? std::chrono::duration<double, std::milli>(now - prev_tp_).count()
                          : 0.0;
 
     ++stat_frames_;
-    stat_gpu_ms_sum_ += gpu_ms;
-    stat_gpu_ms_max_ = std::max(stat_gpu_ms_max_, gpu_ms);
+    stat_cpu_ms_sum_ += cpu_ms;
+    stat_cpu_ms_max_ = std::max(stat_cpu_ms_max_, cpu_ms);
 
     const int eff_fps = std::max(15, cfg_.fps / std::max(1, enc_div));
     const double interval_ms = 1000.0 / static_cast<double>(eff_fps);
-    const bool over_budget = (gpu_ms > 0.40 * interval_ms) || (dt_ms > 1.25 * interval_ms && dt_ms < 250.0);
+    const bool over_budget = (cpu_ms > 0.40 * interval_ms) || (dt_ms > 1.25 * interval_ms && dt_ms < 250.0);
     if (over_budget) {
       if (slow_since_ == std::chrono::steady_clock::time_point {}) {
         slow_since_ = now;
@@ -581,7 +708,7 @@ namespace platf::dxgi {
         const double cool = retry_cooldown_secs(fail_streak_);
         auto_off_until_ = now + std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double>(cool));
         host_off_notice_pending_ = true;
-        BOOST_LOG(warning) << "[VIPLE-VR-FRUC-SRV] auto_off triggered (gpu=" << gpu_ms
+        BOOST_LOG(warning) << "[VIPLE-VR-FRUC-SRV] auto_off triggered (cpu=" << cpu_ms
                            << "ms, dt=" << dt_ms << "ms, budget=" << (0.40 * interval_ms)
                            << "ms, streak=" << fail_streak_ << ", cooldown=" << cool << "s)";
       }
@@ -592,8 +719,26 @@ namespace platf::dxgi {
       }
     }
 
-    finish_prev();
+    cur_pair_ ^= 1;
+    have_prev_ = meta.valid;
+    prev_frame_id_ = meta.frame_id;
+    std::memcpy(prev_rot_, meta.rot, sizeof(prev_rot_));
+    prev_tp_ = now;
     log_stats_if_due(now);
+  }
+
+  void vr_mv_estimator_t::run(
+    ID3D11ShaderResourceView *src_srv,
+    int width,
+    int height,
+    bool is_fp16,
+    const ::video::vr_frame_meta_t &meta,
+    int enc_div,
+    bool has_game_mv
+  ) {
+    stage(src_srv, width, height, is_fp16, meta, enc_div, has_game_mv);
+    dispatch_staged();
+    finish_staged();
   }
 
   void vr_mv_estimator_t::log_stats_if_due(std::chrono::steady_clock::time_point now) {
@@ -605,14 +750,17 @@ namespace platf::dxgi {
     if (secs < 10.0) {
       return;
     }
-    const double avg_gpu = stat_frames_ > 0 ? (stat_gpu_ms_sum_ / static_cast<double>(stat_frames_)) : 0.0;
+    const double avg_cpu = stat_frames_ > 0 ? (stat_cpu_ms_sum_ / static_cast<double>(stat_frames_)) : 0.0;
+    const double avg_gpu_q = stat_gpu_q_n_ > 0 ? (stat_gpu_q_ms_sum_ / static_cast<double>(stat_gpu_q_n_)) : 0.0;
     const double avg_kbps = secs > 0.0 ? (static_cast<double>(stat_bytes_) * 8.0 / 1000.0 / secs) : 0.0;
     BOOST_LOG(info) << "[VIPLE-VR-FRUC-SRV] server 10s: frames=" << stat_frames_
+                    << " grid=" << out_w_ << "x" << out_h_
                     << " auto_off=" << (auto_off_ ? 1 : 0)
                     << " low_conf=" << stat_low_conf_
                     << " rot_skip=" << stat_rot_skip_
                     << " gamemv_skip=" << stat_gamemv_skip_
-                    << " gpu_avg=" << avg_gpu << "ms gpu_max=" << stat_gpu_ms_max_ << "ms"
+                    << " gpu_q_avg=" << avg_gpu_q << "ms gpu_q_max=" << stat_gpu_q_ms_max_ << "ms"
+                    << " cpu_avg=" << avg_cpu << "ms cpu_max=" << stat_cpu_ms_max_ << "ms"
                     << " mv_kbps=" << avg_kbps;
     last_log_tp_ = now;
     stat_frames_ = 0;
@@ -620,11 +768,20 @@ namespace platf::dxgi {
     stat_bytes_ = 0;
     stat_rot_skip_ = 0;
     stat_gamemv_skip_ = 0;
-    stat_gpu_ms_sum_ = 0.0;
-    stat_gpu_ms_max_ = 0.0;
+    stat_cpu_ms_sum_ = 0.0;
+    stat_cpu_ms_max_ = 0.0;
+    stat_gpu_q_ms_sum_ = 0.0;
+    stat_gpu_q_ms_max_ = 0.0;
+    stat_gpu_q_n_ = 0;
   }
 
   bool vr_mv_estimator_t::take(std::vector<uint8_t> &out_compressed, uint16_t &out_grid_w, uint16_t &out_grid_h, bool &out_host_off) {
+    if (staged_) {
+      dispatch_staged();
+    }
+    if (dispatched_) {
+      finish_staged();
+    }
     std::lock_guard lk {out_mtx_};
     if (host_off_notice_pending_) {
       host_off_notice_pending_ = false;

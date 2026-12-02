@@ -508,7 +508,13 @@ namespace video {
         return {};
       }
 
-      auto result = device->nvenc->encode_frame(frame_index, force_idr, force_intra_refresh_frames);
+      std::function<void()> on_submitted;
+      if (device->vr_mv_mode > 0) {
+        on_submitted = [dev = device.get()]() {
+          dev->vr_mv_run_staged();
+        };
+      }
+      auto result = device->nvenc->encode_frame(frame_index, force_idr, force_intra_refresh_frames, on_submitted);
       // §REVIEW-1111：這一張沒有編出來時，要求的 IDR／intra refresh 留給下一張
       if (!result.data.empty()) {
         force_idr = false;
@@ -3344,6 +3350,7 @@ namespace video {
       std::optional<std::chrono::steady_clock::time_point> frame_timestamp;
       bool vr_repeated = true;  // M1b S1-08（§C.4）：這一幀沒有 pop 到新影像（逾時重編上一張）
       bool enc_dup_this = false;  // §ENC-DUP：這一張是等到逾時才重編的（要了 IDR 而不等影像的那種不算）
+      std::shared_ptr<platf::img_t> active_img;  // §VR-FRUC-SRV：持有至 encode() 返回，避免並行 MV 讀取期間 capture_texture 歸還被覆寫
 
       // Encode at a minimum FPS to avoid image quality issues with static content
       if (!requested_idr_frame || images->peek()) {
@@ -3424,6 +3431,7 @@ namespace video {
             ++cap_copied;
           }
           session->set_vr_mv_enc_div(vr_enc_div);
+          active_img = img;
           const auto convert_t0 = std::chrono::steady_clock::now();
           if (session->convert(*img)) {
             BOOST_LOG(error) << "Could not convert image"sv;
@@ -3521,6 +3529,7 @@ namespace video {
         BOOST_LOG(error) << "Could not encode video packet"sv;
         return;
       }
+      active_img.reset();
       if (cap_track) {
         cap_encode_ms.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - encode_t0).count());
         ++cap_encoded;

@@ -2469,7 +2469,7 @@ if (!bottom && !(vs_k0 > 0.0)) {
 }
 )GLSL";
 
-// §VR-FRUC-SRV：均勻空間 RG16F 單次雙線性查詢（跳過 kSynthMvSelect 4 點取樣與深度檢查），大幅減輕頭盔 fragment 負擔
+// §VR-FRUC-SRV：均勻空間 RG16F 無深度輕量 4-tap 前景選格（對齊離線 warp_server_snap_bgra，靜止區跳過分支）
 static const std::string kCombineFastBody = R"GLSL(
 vec2 tsz = vec2(textureSize(vs_full, 0));
 vec2 fc = gl_FragCoord.xy;
@@ -2482,10 +2482,29 @@ if (!bottom && !(vs_k0 > 0.0)) {
 } else if (!(k > 0.0)) {
     color = texture(vs_full, uv);
 } else {
-    vec2 fpx = 0.5 / vec2(textureSize(vs_flow, 0));
+    vec2 fpx = 0.75 / vec2(textureSize(vs_flow, 0));
     float fmin = (po.x < 0.5 ? 0.0 : 0.5) + fpx.x;
-    vec2 fq = vec2(clamp(po.x, fmin, fmin + 0.5 - 2.0 * fpx.x), clamp(po.y, fpx.y, 1.0 - fpx.y));
-    vec2 mv = texture(vs_flow, fq).xy;
+    float fmax = fmin + 0.5 - 2.0 * fpx.x;
+    vec2 mv = vec2(0.0);
+    vec2 mvMax = vec2(0.0);
+    float maxD2 = 0.0;
+    for (int j = -1; j <= 1; j += 2) {
+        for (int i = -1; i <= 1; i += 2) {
+            vec2 fq = vec2(clamp(po.x + float(i) * fpx.x, fmin, fmax), clamp(po.y + float(j) * fpx.y, fpx.y, 1.0 - fpx.y));
+            vec2 f = texture(vs_flow, fq).xy;
+            mv += f;
+            float d2 = dot(f, f);
+            if (d2 > maxD2) { maxD2 = d2; mvMax = f; }
+        }
+    }
+    mv *= 0.25;
+    if (maxD2 > 0.0 && length(mvMax * vs_osz) > 1.5 * length(mv * vs_osz) + 1.0) {
+        vec2 sq = vec2(clamp(po.x + k * mvMax.x, fmin, fmax), clamp(po.y + k * mvMax.y, fpx.y, 1.0 - fpx.y));
+        vec2 cq = vec2(clamp(po.x, fmin, fmax), clamp(po.y, fpx.y, 1.0 - fpx.y));
+        vec2 ms = texture(vs_flow, sq).xy;
+        vec2 mc = texture(vs_flow, cq).xy;
+        mv = (dot(ms, ms) > 0.25 * maxD2 || dot(mc, mc) > 0.25 * maxD2) ? mvMax : vec2(0.0);
+    }
     float xmin = (uv.x < 0.5 ? 0.0 : 0.5) + 0.5 / tsz.x;
     float pmin = po.x < 0.5 ? 0.0 : 0.5;
     vec2 dsp = k * mv;
@@ -3117,8 +3136,15 @@ bool XrVideo::uploadServerMv(const vrgamemv::Frame& f)
     const float scale = (1.0f / static_cast<float>(1u << vrgamemv::kUvScaleLog2)) *
                         static_cast<float>(std::clamp<int>(f.frameStep, 1, 4));
     for (size_t i = 0; i < cells; ++i) {
-        m_SrvMvStage[i * 2 + 0] = vrgamemv::floatToHalf(static_cast<float>(f.vx[i]) * scale);
-        m_SrvMvStage[i * 2 + 1] = vrgamemv::floatToHalf(static_cast<float>(f.vy[i]) * scale);
+        const int16_t vx = f.vx[i];
+        const int16_t vy = f.vy[i];
+        if (vx == 0 && vy == 0) {
+            m_SrvMvStage[i * 2 + 0] = 0;
+            m_SrvMvStage[i * 2 + 1] = 0;
+        } else {
+            m_SrvMvStage[i * 2 + 0] = vrgamemv::floatToHalf(static_cast<float>(vx) * scale);
+            m_SrvMvStage[i * 2 + 1] = vrgamemv::floatToHalf(static_cast<float>(vy) * scale);
+        }
     }
     pl_tex_transfer_params xfer = {};
     xfer.tex = m_SrvMvTex;
@@ -4728,18 +4754,38 @@ static const std::string kTilesSynthBody[2] = {
     kTilesSynthHead + kTilesLumaOffset + "float yk = gaze ? vs_cwg : vs_cww;\n" + kTilesCasCore + kTilesTail,
     kTilesSynthHead + kTilesLumaPlain + kTilesTail};
 
-// §VR-FRUC-SRV：tiles 模式均勻 RG16F 單雙線性極速版（跳過 kSynthMvSelect 4 點取樣）
+// §VR-FRUC-SRV：tiles 模式均勻 RG16F 無深度輕量 4-tap 前景選格（對齊離線 warp_server_snap_bgra，靜止區跳過分支）
 static const std::string kTilesSynthFastHead = R"GLSL(
 vec2 fc = gl_FragCoord.xy - vec2(0.0, vs_stop);
 bool gaze = fc.y >= vs_stile.y;
 bool right = fc.x >= vs_stile.x;
 vec2 tp = vec2(right ? fc.x - vs_stile.x : fc.x, gaze ? fc.y - vs_stile.y : fc.y);
 vec2 ev = gaze ? ((right ? vs_org.zw : vs_org.xy) + tp) / vs_rsz : tp / vs_stile;
-vec2 fpx = 0.5 / vec2(textureSize(vs_flow, 0));
-float fmin = (right ? 0.5 : 0.0) + fpx.x;
-vec2 fq = vec2(clamp((right ? 0.5 : 0.0) + 0.5 * ev.x, fmin, fmin + 0.5 - 2.0 * fpx.x), clamp(ev.y, fpx.y, 1.0 - fpx.y));
-vec2 mv = texture(vs_flow, fq).xy;
+vec2 uv = vec2((right ? 0.5 : 0.0) + 0.5 * clamp(ev.x, 0.0, 1.0), clamp(ev.y, 0.0, 1.0));
 vec2 tsz = vec2(2.0 * vs_stile.x, vs_stile.y);
+vec2 fpx = 0.75 / vec2(textureSize(vs_flow, 0));
+float fmin = (right ? 0.5 : 0.0) + fpx.x;
+float fmax = fmin + 0.5 - 2.0 * fpx.x;
+vec2 mv = vec2(0.0);
+vec2 mvMax = vec2(0.0);
+float maxD2 = 0.0;
+for (int j = -1; j <= 1; j += 2) {
+    for (int i = -1; i <= 1; i += 2) {
+        vec2 fq = vec2(clamp(uv.x + float(i) * fpx.x, fmin, fmax), clamp(uv.y + float(j) * fpx.y, fpx.y, 1.0 - fpx.y));
+        vec2 f = texture(vs_flow, fq).xy;
+        mv += f;
+        float d2 = dot(f, f);
+        if (d2 > maxD2) { maxD2 = d2; mvMax = f; }
+    }
+}
+mv *= 0.25;
+if (maxD2 > 0.0 && length(mvMax * tsz) > 1.5 * length(mv * tsz) + 1.0) {
+    vec2 sq = vec2(clamp(uv.x + vs_k * mvMax.x, fmin, fmax), clamp(uv.y + vs_k * mvMax.y, fpx.y, 1.0 - fpx.y));
+    vec2 cq = vec2(clamp(uv.x, fmin, fmax), clamp(uv.y, fpx.y, 1.0 - fpx.y));
+    vec2 ms = texture(vs_flow, sq).xy;
+    vec2 mc = texture(vs_flow, cq).xy;
+    mv = (dot(ms, ms) > 0.25 * maxD2 || dot(mc, mc) > 0.25 * maxD2) ? mvMax : vec2(0.0);
+}
 vec2 dpx = vs_k * mv * (gaze ? vec2(2.0 * vs_rsz.x, vs_rsz.y) : tsz);
 vec2 sp = clamp(tp + dpx, vec2(0.5), vs_stile - 0.5);
 vec2 lp = vs_crop.xy + vec2(right ? vs_stile.x : 0.0, gaze ? vs_stile.y : 0.0) + sp;

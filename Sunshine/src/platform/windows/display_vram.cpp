@@ -325,7 +325,7 @@ namespace platf::dxgi {
 
   class d3d_base_encode_device final {
   public:
-    int convert(platf::img_t &img_base) {
+    int convert(platf::img_t &img_base, bool defer_vr_mv = false) {
       // Garbage collect mapped capture images whose weak references have expired
       for (auto it = img_ctx_map.begin(); it != img_ctx_map.end();) {
         if (it->second.img_weak.expired()) {
@@ -426,7 +426,11 @@ namespace platf::dxgi {
             ID3D11ShaderResourceView *empty_ps = nullptr;
             device_ctx->PSSetShaderResources(0, 1, &empty_ps);
             const bool has_game_mv = static_cast<bool>(img.vr->game_mv);
-            vr_mv.run(
+            if (defer_vr_mv) {
+              // §VR-FRUC-SRV：先 Flush 色彩轉換讓 NVENC 不必等向量計算；向量計算延後到 nvEncEncodePicture 送出後並行執行
+              device_ctx->Flush();
+            }
+            vr_mv.stage(
               img_ctx.encoder_input_res.get(),
               img.width,
               img.height,
@@ -435,6 +439,9 @@ namespace platf::dxgi {
               vr_mv_enc_div,
               has_game_mv
             );
+            if (!defer_vr_mv) {
+              vr_mv.dispatch_staged();
+            }
           }
         }
 
@@ -1040,7 +1047,7 @@ namespace platf::dxgi {
       base.vr_mv_enc_div = vr_mv_enc_div;
       base.vr_mv_test_delay_ms = vr_mv_test_delay_ms;
       base.vr_mv_test_delay_secs = vr_mv_test_delay_secs;
-      return base.convert(img_base);
+      return base.convert(img_base, /*defer_vr_mv=*/false);
     }
 
     bool flat_mv_take(std::vector<uint8_t> &nal) override {
@@ -1191,7 +1198,7 @@ namespace platf::dxgi {
       base.vr_mv_enc_div = vr_mv_enc_div;
       base.vr_mv_test_delay_ms = vr_mv_test_delay_ms;
       base.vr_mv_test_delay_secs = vr_mv_test_delay_secs;
-      return base.convert(img_base);
+      return base.convert(img_base, /*defer_vr_mv=*/true);
     }
 
     bool flat_mv_take(std::vector<uint8_t> &nal) override {
@@ -1200,6 +1207,11 @@ namespace platf::dxgi {
 
     bool vr_mv_take(std::vector<uint8_t> &compressed, uint16_t &grid_w, uint16_t &grid_h, bool &host_off) override {
       return base.vr_mv.take(compressed, grid_w, grid_h, host_off);
+    }
+
+    void vr_mv_run_staged() override {
+      base.vr_mv.dispatch_staged();
+      base.vr_mv.finish_staged();
     }
 
   private:

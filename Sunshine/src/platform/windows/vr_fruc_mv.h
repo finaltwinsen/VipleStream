@@ -56,7 +56,30 @@ namespace platf::dxgi {
     }
 
     /**
-     * @brief 在 convert() 上計算這一幀的 server 協力殘差 MV，並編碼成 vr::mv_codec 格式暫存待 take()。
+     * @brief 在 convert() 上僅暫存這一幀的幾何／姿態／SRV 指標，不立即做 compute 或 readback（待 NVENC 送出後並行執行）。
+     */
+    void stage(
+      ID3D11ShaderResourceView *src_srv,
+      int width,
+      int height,
+      bool is_fp16,
+      const ::video::vr_frame_meta_t &meta,
+      int enc_div,
+      bool has_game_mv
+    );
+
+    /**
+     * @brief 派發先前 stage() 暫存的 D3D11 compute Pass 1..5 與 staging CopyResource，並立即 Flush 推給 GPU 並行執行。
+     */
+    void dispatch_staged();
+
+    /**
+     * @brief 讀回已派發之 staging 結果、檢查信心門檻、LZ4 編碼成 vr::mv_codec 並更新統計。
+     */
+    void finish_staged();
+
+    /**
+     * @brief 同步一次執行 stage + dispatch_staged + finish_staged（供測試或非並行路徑使用）。
      */
     void run(
       ID3D11ShaderResourceView *src_srv,
@@ -69,7 +92,7 @@ namespace platf::dxgi {
     );
 
     /**
-     * @brief 取出最新計算完成之 vr::mv_codec 壓縮封包（含標頭；若觸發 auto_off 則為 12B host_off 標記）。
+     * @brief 取出最新計算完成之 vr::mv_codec 壓縮封包（若尚有已暫存或已派發之工作會先收尾）。
      */
     bool take(std::vector<uint8_t> &out_compressed, uint16_t &out_grid_w, uint16_t &out_grid_h, bool &out_host_off);
 
@@ -110,13 +133,37 @@ namespace platf::dxgi {
     ID3D11ComputeShader *cs_search_l4_ = nullptr;
     ID3D11ComputeShader *cs_refine_l3_ = nullptr;
     ID3D11ComputeShader *cs_filter_pack_ = nullptr;
+    ID3D11ComputeShader *cs_filter_pack_l3_ = nullptr;
     ID3D11SamplerState *samp_linear_ = nullptr;
     ID3D11Buffer *cb_ = nullptr;
     ID3D11Buffer *down2_cb_ = nullptr;
 
+    ID3D11Query *ts_disjoint_[3] = {};
+    ID3D11Query *ts_begin_[3] = {};
+    ID3D11Query *ts_end_[3] = {};
+    uint8_t ts_pending_[3] = {};
+    int ts_slot_ = 0;
+
     int cur_src_w_ = 0, cur_src_h_ = 0, cur_roi_h_ = 0;
     uint32_t l2_w_ = 0, l2_h_ = 0, l3_w_ = 0, l3_h_ = 0, l4_w_ = 0, l4_h_ = 0;
+    uint32_t out_w_ = 0, out_h_ = 0;
+    bool use_l3_ = false;
     int cur_pair_ = 0;
+
+    bool staged_ = false;
+    bool dispatched_ = false;
+    ID3D11ShaderResourceView *staged_srv_ = nullptr;
+    int staged_w_ = 0;
+    int staged_h_ = 0;
+    bool staged_is_fp16_ = false;
+    ::video::vr_frame_meta_t staged_meta_ {};
+    int staged_enc_div_ = 1;
+    bool staged_has_game_mv_ = false;
+    std::chrono::steady_clock::time_point staged_now_ {};
+    bool dispatched_pair_ok_ = false;
+    ::video::vr_frame_meta_t dispatched_meta_ {};
+    int dispatched_enc_div_ = 1;
+    std::chrono::steady_clock::time_point dispatched_now_ {};
 
     ID3D11Texture2D *l2_tex_ = nullptr;
     ID3D11ShaderResourceView *l2_srv_ = nullptr;
@@ -163,8 +210,11 @@ namespace platf::dxgi {
     uint64_t stat_bytes_ = 0;
     uint64_t stat_rot_skip_ = 0;
     uint64_t stat_gamemv_skip_ = 0;
-    double stat_gpu_ms_sum_ = 0.0;
-    double stat_gpu_ms_max_ = 0.0;
+    double stat_cpu_ms_sum_ = 0.0;
+    double stat_cpu_ms_max_ = 0.0;
+    double stat_gpu_q_ms_sum_ = 0.0;
+    double stat_gpu_q_ms_max_ = 0.0;
+    uint64_t stat_gpu_q_n_ = 0;
   };
 
 }  // namespace platf::dxgi
