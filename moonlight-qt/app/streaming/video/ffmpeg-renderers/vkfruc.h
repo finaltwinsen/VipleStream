@@ -126,6 +126,8 @@ public:
     bool lastFrameHadFRUCInterp() const override;
     int  lastFrameInterpolatedCount() const override;
     const char* getFRUCBackendName() const override;
+    // §UPSCALE-2D：效能浮層顯示目前放大方式。
+    const char* getUpscalerName() const override;
 
     // VipleStream: Ctrl+Alt+Shift+F runtime toggle.  D3D11VARenderer 走
     // 這條 (d3d11va.cpp:2324) 用 m_FRUCPaused atomically gate dual-present.

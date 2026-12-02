@@ -658,6 +658,19 @@ int VkFrucRenderer::lastFrameInterpolatedCount() const
     return (eff == 3) ? 2 : 1;  // 2x → 1 interp, 3x → 2 interp
 }
 
+const char* VkFrucRenderer::getUpscalerName() const
+{
+    // §UPSCALE-2D：只有來源比 swapchain 小才真的用高品質放大器。
+    const bool upscaling = m_FrucSrcWidth > 0 && m_FrucSrcHeight > 0 &&
+        m_SwapchainExtent.width > 0 && m_SwapchainExtent.height > 0 &&
+        ((uint32_t)m_FrucSrcWidth < m_SwapchainExtent.width ||
+         (uint32_t)m_FrucSrcHeight < m_SwapchainExtent.height);
+    if (!upscaling || m_UpscaleMode == 0) {
+        return "bilinear";
+    }
+    return m_UpscaleMode == 1 ? "Catmull-Rom" : "Catmull-Rom + CAS";
+}
+
 const char* VkFrucRenderer::getFRUCBackendName() const
 {
     if (m_SrvAssistActive) {
@@ -3644,6 +3657,11 @@ bool VkFrucRenderer::initialize(PDECODER_PARAMETERS params)
     if (auto* upsPrefs = StreamingPreferences::get()) {
         m_UpscaleMode = static_cast<int>(upsPrefs->upscalingMode);
     }
+    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                "[VIPLE-UPSCALE] Vulkan FRUC present: mode=%d (%s), only when stream < swapchain",
+                m_UpscaleMode,
+                m_UpscaleMode == 0 ? "bilinear" :
+                m_UpscaleMode == 1 ? "Catmull-Rom" : "Catmull-Rom + CAS");
     // §J.3.e.2.i.56 (v1.4.121) — capture server stream fps for chainBusy threshold.
     // params->frameRate 是 server fps (Sunshine 端推流速率), autotier 用
     // 1000/m_StreamFps 算 frame budget, chainBusy > budget*0.72 視為 chain 太重.
