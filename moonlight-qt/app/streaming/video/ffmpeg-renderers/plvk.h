@@ -186,6 +186,7 @@ private:
     // m_RenderParams 是「品質模式」參數；等比或縮小仍走 pl_render_fast_params
     // （雙線性），不多花任何 GPU 成本。
     pl_render_params m_RenderParams = {};
+    bool m_IsIntegratedGpu = false;  // §UPSCALE-2D：內顯用便宜的 built-in bicubic
     StreamingPreferences::UpscalingMode m_UpscalingMode = StreamingPreferences::US_QUALITY;
     const char* m_UpscalerName = "bilinear";
     bool m_LoggedUpscaler = false;

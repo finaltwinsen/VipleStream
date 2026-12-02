@@ -404,9 +404,11 @@ bool PlVkRenderer::tryInitializeDevice(VkPhysicalDevice device, VkPhysicalDevice
         return false;
     }
 
+    m_IsIntegratedGpu = (deviceProps->deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU);
     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                "Vulkan rendering device chosen: %s",
-                deviceProps->deviceName);
+                "Vulkan rendering device chosen: %s (%s)",
+                deviceProps->deviceName,
+                m_IsIntegratedGpu ? "integrated GPU" : "discrete/other GPU");
     return true;
 }
 
@@ -566,13 +568,22 @@ bool PlVkRenderer::initialize(PDECODER_PARAMETERS params)
         m_UpscalingMode = prefs ? prefs->upscalingMode : StreamingPreferences::US_QUALITY;
         m_RenderParams = pl_render_fast_params;
         if (m_UpscalingMode == StreamingPreferences::US_QUALITY) {
-            // ewa_lanczossharp 是 jinc-jinc Lanczos 的銳化變體；抗振鈴 0.8
-            // 壓住文字邊緣的負瓣過衝，避免白字周圍出現黑邊。再掛一個
-            // 對比自適應 CAS（AMD FidelityFX 的做法）補高頻；它只在低對比
-            // 區加強，所以不會把文字白邊放大成振鈴。
-            m_RenderParams.upscaler = &pl_filter_ewa_lanczossharp;
-            m_RenderParams.antiringing_strength = 0.8f;
-            m_UpscalerName = "EWA Lanczos (sharp) + CAS";
+            if (m_IsIntegratedGpu) {
+                // 內顯跑 EWA Lanczos 在 1440p 實測約 17 ms/frame（Intel UHD），
+                // 一般 Lanczos／spline36 也要 4.5 ms，不能當預設。改用
+                // Catmull-Rom＋CAS：1440p 實測 2.65 ms/frame，仍是可接受的
+                // 60 fps 成本，而且 VMAF 與 Lanczos+CAS 只差 0.4。
+                m_RenderParams.upscaler = &pl_filter_catmull_rom;
+                m_UpscalerName = "Catmull-Rom + CAS, integrated GPU";
+            }
+            else {
+                // 獨立顯卡用 3-tap spline36＋對比自適應 CAS。離線 VMAF 63.99
+                // 比 Lanczos+CAS（63.32）略好，1440p 成本相同（GTX 1660 Ti
+                // 實測 +0.44 ms/frame）。
+                m_RenderParams.upscaler = &pl_filter_spline36;
+                m_RenderParams.antiringing_strength = 0.8f;
+                m_UpscalerName = "Spline36 + CAS";
+            }
 
             static const char kCasShader[] = R"(
 //!DESC VipleStream CAS 0.5 (contrast adaptive sharpen)
@@ -600,16 +611,18 @@ vec4 hook() {
                 m_RenderParams.num_hooks = 1;
             }
             else {
-                // shader 解析失敗不擋串流：仍用銳化 Lanczos，只是少了 CAS。
-                m_UpscalerName = "EWA Lanczos (sharp) + anti-ringing";
+                // shader 解析失敗不擋串流：仍用 Lanczos／bicubic，只是少了 CAS。
+                m_UpscalerName = m_IsIntegratedGpu
+                    ? "Catmull-Rom, integrated GPU"
+                    : "Spline36 + anti-ringing";
                 SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
-                            "[VIPLE-UPSCALE] CAS hook parse failed; using sharpened Lanczos without CAS");
+                            "[VIPLE-UPSCALE] CAS hook parse failed; using the base upscaler without CAS");
             }
         }
         else if (m_UpscalingMode == StreamingPreferences::US_BALANCED) {
-            m_RenderParams.upscaler = &pl_filter_ewa_lanczos;
-            m_RenderParams.antiringing_strength = 0.8f;
-            m_UpscalerName = "EWA Lanczos + anti-ringing";
+            // 平衡模式：Catmull-Rom、不掛 CAS。獨立顯卡 0.35 ms、內顯 2.4 ms。
+            m_RenderParams.upscaler = &pl_filter_catmull_rom;
+            m_UpscalerName = "Catmull-Rom";
         }
         else {
             m_UpscalerName = "bilinear";

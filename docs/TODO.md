@@ -1041,6 +1041,12 @@ lazy fetch 兩條路徑都已接 ModelFetcher（見總覽 §SLIM）。還沒做�
 - （2026-11-18 深夜，§MEDIA-FILEOPS）檔案管理（host 端 `/viple/media/op`、`opstatus`、`opcancel`，要 server 設定 `media_write`（預設關）才可寫）。**沒驗**：外接儲存裝置、跨磁碟區移動、Linux server。
 - （2026-11-18 深夜，§VIDEO-LASTPLAYED）對使用者一律稱「播放項目的選取狀態」。
 
+### §UPSCALE-2D client 端空間放大（2026-12-02，2.0.386）
+
+- **做了什麼**：串流解析度低於視窗／螢幕時，Linux Vulkan（`plvk.cpp`）品質模式改用 3-tap Spline36＋對比自適應 CAS（獨立顯卡）或 Catmull-Rom＋CAS（內顯）；平衡模式用 Catmull-Rom、不掛 CAS；關閉＝原本雙線性。Windows D3D11 未開補幀時用 Catmull-Rom YUV shader，FRUC 最終 blit 用 Catmull-Rom（品質再加 CAS）。只有來源 < 目標才啟用，等比／縮小仍走 `pl_render_fast_params`／線性 shader。設定頁「放大品質：品質／平衡／關閉」（預設品質），效能浮層多一行「放大: …」。
+- **量測**（本機、`temp/u4/`）：REMNANT 720p→1080p @8 Mbps，離線 VMAF 雙線性 51.40 → Spline36+CAS 63.99、Catmull-Rom+CAS 62.96。每幀 GPU 成本（libplacebo 同參數、1440p）：CachyOS GTX 1660 Ti 雙線性 0.082 → Spline36+CAS 0.525 ms（+0.44，達 <1 ms 目標）；開發機 Intel UHD 雙線性 0.55 → Catmull-Rom+CAS 2.65 ms（+2.1，未達 <1 ms，但仍在 60 fps 預算內）。EWA Lanczos 在 Intel 要 16.8 ms、Spline36 4.8 ms，因此內顯改用 Catmull-Rom。
+- **還沒做**：CachyOS／Windows 實機全螢幕截圖比對、EGL／DRM（非 Vulkan fallback）仍為雙線性、Android client 未做、macOS 未做。VR 的 `xrvideo.cpp` 原本就是 Catmull-Rom（注視點路徑另有 CAS），這次沒有改。
+
 ### 已排除（驗證後不再重查）
 
 - **串流底部撕裂（最下一排像素重複好幾排、間歇）** — 2026-06-18 雙來源讀碼確認 **HEAD（6f2411f9）無此機制**。FRUC 整條（NV12→RGB buffer／warp `frameHeight`／interp 輸出 buffer／libplacebo override 貼圖／present crop／原生 `vkfruc_interp.frag`）高度全鎖同一個 `frame->height`（`vkfruc.cpp:6972-73 / 11394 / 8556`，`plvk.cpp:5421 / 6300-02 / 6331`）；warp `clamp(y,0,frameHeight-1)`（`plvk.cpp:2522-39`）+ interp.frag 正規化 UV 取樣 + `clamp(y,0,srcH-1)`→ 顯示高度永不超過 buffer 高度，無從複製。y-clamp 自 **v1.3.113** 就在；FRUC renderer 無任何 commit 在修此 artifact（「23X 後變少」非 code fix，推測係 §FRUC-XPLAT 後 block-match 不再是主力引擎）。唯一理論殘餘（某解碼器把 `frame->height` 報成 coded 1088）會是**每幀穩定**、非間歇，與症狀不符故排除。實修代價：無（不需改）。
