@@ -790,6 +790,8 @@ VR 的 [VIPLE-VR-LAT10] 與 §ABR-SHORTFALL 只在 VR session 生效；2D 走另
 - **平台**：SteamOS 0.5.11（BUILD 20261201、kernel 7.2.0）起 iris `/dev/video-dec0` 有 `AV01` stateful（Main、level 6.1），
   但 Flatpak 的上游 FFmpeg 沒有 `av1_v4l2m2m`。manifest 已加 `ffmpeg-v4l2m2m-av1.patch` 與
   `--enable-decoder=av1_v4l2m2m`；頭盔實測 2880x1440@90 約 488 fps、4320x2160@90 約 265 fps（`-benchmark`，含輸出）。
+  Flatpak `decode-bench --fps 90`：AV1 2880x1440 p50 1.97／p99 5.05 ms、4320x2160 p50 3.39／p99 8.67 ms；
+  同解析度 HEVC 2880x1440 p50 1.44／p99 5.57 ms（不同編碼器樣本，只當量級）。
 - **協商**：client 有 AV1 硬解且 host 宣告 AV1 時，VR「自動」優先 AV1（`vrCodecs` 帶 `0x4`），否則 HEVC、最後 H.264；
   server 端 `vr_session` 新增 `codec_e::av1`（videoFormat 2）並沿用 AV1 的 intra refresh／forced IR。
 - **待驗**：Eleven Table Tennis 的 HEVC／AV1 對照（解碼時間、MTP、功耗、掉幀）；AV1 的 NVENC level／tier 還沒像 HEVC

@@ -2241,7 +2241,10 @@ PHY 1.7 Gbps。同樣 200 Mbps、90 Hz、30 s：
   SVT-AV1 的一般 B-frame 串流有零星 driver decode error；VR 走 NVENC 的 low-delay P，不受影響。
 - **client/server 行為**：VR 的「自動」在頭盔有 AV1 硬解時優先 AV1，沒有就 HEVC（再沒有才 H.264）；AV1 只接受硬解，
   不讓 2880x1440@90 落到軟體。舊 client／舊 server 的 `vrCodecs` 沒有 AV1 位元，協商照舊走 HEVC。
-- **量測待辦**：Eleven Table Tennis 的 HEVC／AV1 對照（解碼時間、MTP、功耗、掉幀）在 `temp/agents/1201/STATUS_AV1.md`；
+- **同解析度解碼對照（2880x1440@90、low-delay P、同一段 testsrc2）**：HEVC `hevc_v4l2m2m` p50 1.44／p95 1.77／p99 5.57 ms；
+  AV1 `av1_v4l2m2m` p50 1.97／p95 2.41／p99 5.05 ms。兩者都遠低於 90 Hz 的 11.1 ms 預算；AV1 的 p50 約慢 0.5 ms，
+  樣本由不同編碼器產生，只當量級參考。端到端 MTP／功耗／掉幀的 HEVC 對照仍待 Eleven Table Tennis 實機場次。
+- **量測待辦**：Eleven Table Tennis 的 HEVC／AV1 對照（MTP、功耗、掉幀）在 `temp/agents/1201/STATUS_AV1.md`；
   頭盔是 12-02 更新後的版本，之前 10-08 的「Frame 沒有 AV1」結論已過期。
 
 **VR 設定進 GUI 設定頁（2026-10-08）**
