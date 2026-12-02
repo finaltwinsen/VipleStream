@@ -464,7 +464,7 @@ namespace platf::flat_mv_vk {
             !make_pipe(search, k_search_spv, sizeof(k_search_spv), {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE}) ||
             !make_pipe(refine, k_refine_spv, sizeof(k_refine_spv), {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE}) ||
             !make_pipe(final_p, k_final_spv, sizeof(k_final_spv), {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE}) ||
-            !make_pipe(pack, k_pack_spv, sizeof(k_pack_spv), {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE})) {
+            !make_pipe(pack, k_pack_spv, sizeof(k_pack_spv), {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE})) {
           return false;
         }
         // 降採樣跟細化每層一組 descriptor，管線共用。
@@ -1337,8 +1337,10 @@ namespace platf::flat_mv_vk {
           bind_dispatch(final_p, final_p.set, groups_of(g8w), groups_of(g8h));
           barrier_images({vec[4].image}, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
 
-          write_desc(pack.set, 0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, vec[4].view, VK_IMAGE_LAYOUT_GENERAL);
-          write_desc(pack.set, 1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, quant.view, VK_IMAGE_LAYOUT_GENERAL);
+          write_desc(pack.set, 0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, lv[0][c].view, VK_IMAGE_LAYOUT_GENERAL);
+          write_desc(pack.set, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, lv[0][p].view, VK_IMAGE_LAYOUT_GENERAL);
+          write_desc(pack.set, 2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, vec[4].view, VK_IMAGE_LAYOUT_GENERAL);
+          write_desc(pack.set, 3, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, quant.view, VK_IMAGE_LAYOUT_GENERAL);
           push(pack, g8w, g8h, gw, gh, 1 << (cell_log2 - 3), 0);
           bind_dispatch(pack, pack.set, groups_of(gw), groups_of(gh));
 

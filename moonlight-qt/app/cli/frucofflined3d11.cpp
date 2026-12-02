@@ -187,7 +187,7 @@ struct ServerMv {
             setCb(0, 0, g8w, g8h, 2, 1u); disp(csRefine.Get(), {lv[1].s[c].Get(), lv[1].s[p].Get(), vs[1].Get()}, {vu[2].Get(), costU.Get()}, g8w, g8h);
             setCb(0, 0, g8w, g8h, 1, 0u); disp(csRefine.Get(), {lv[0].s[c].Get(), lv[0].s[p].Get(), vs[2].Get()}, {vu[3].Get(), costU.Get()}, g8w, g8h);
             disp(csFinal.Get(), {lv[0].s[c].Get(), lv[0].s[p].Get(), vs[3].Get()}, {vu[4].Get()}, g8w, g8h);
-            setCb(g8w, g8h, gw, gh, 1 << (cellLog2 - 3)); disp(csPack.Get(), {nullptr, nullptr, vs[4].Get()}, {qU.Get()}, gw, gh);
+            setCb(g8w, g8h, gw, gh, 1 << (cellLog2 - 3)); disp(csPack.Get(), {lv[0].s[c].Get(), lv[0].s[p].Get(), vs[4].Get()}, {qU.Get()}, gw, gh);
             ctx->CopyResource(qst.Get(), q.Get());
             ctx->CopyResource(costSt.Get(), cost.Get());
         }

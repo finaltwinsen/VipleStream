@@ -8,7 +8,7 @@
 //   cs_search：L4 窮舉 ±R3（L4 像素，±8＝全解析度 ±128 px），3x3 視窗平均絕對差＋lam×|v|；一格＝16 px
 //   cs_refine：L3（5x5 視窗）、L2（6x6）帶鄰格候選；L1（8x8）只在自己附近 ±1。輸出 1/8 網格
 //   cs_final ：L1 拋物線次像素
-//   cs_pack  ：3x3 中位數、併成 cell 大小的格、量化
+//   cs_pack  ：3x3 中位數、併成 cell 大小的格、鄰格重評分、量化
 // 每個 entry 都是 8x8 執行緒一組。
 //
 // 不依賴任何廠商 API：任何 D3D11（feature level 11.0）GPU 都跑得動（server 沒有 NVIDIA 也一樣）。
@@ -215,7 +215,7 @@ void cs_final(uint3 id : SV_DispatchThreadID) {
   vecOut[id.xy] = float2(fx, fy);
 }
 
-// ---------------------------------------------------------------- cs_pack（3x3 中位數＋併成 cell 大小的格＋量化）
+// ---------------------------------------------------------------- cs_pack（3x3 中位數＋併成 cell 大小的格＋鄰格重評分＋量化）
 // 輸出每格＝packK×packK 個 1/8 格，各自先取 3x3 鄰域的中位數（分量各自），再平均；量化成 step 為單位的整數。
 // 離線研究（scripts/benchmark/srvfruc_wire.py、temp/fruc_srv/wire3.py）：中位數去掉單格雜訊後補幀 PSNR 不降反升、
 // 位元流小很多；16 px 一格跟 8 px 幾乎一樣好，32 px 在慢速平移少 0.3 dB。
@@ -234,6 +234,65 @@ float med9(float v[9]) {
   return v[4];
 }
 
+float2 nb1Load(int2 c, int2 gm) {
+  return coarseIn.Load(int3(clamp(c, int2(0, 0), gm), 0));
+}
+
+// 既有的 3x3 分量中位數＋packK 平均，不含量化。
+float2 nb1Packed(int2 id, int K, int2 gm) {
+  float2 acc = 0;
+  int n = 0;
+  for (int cy = 0; cy < K; ++cy) {
+    for (int cx = 0; cx < K; ++cx) {
+      int2 c = id * K + int2(cx, cy);
+      if (c.x > gm.x || c.y > gm.y) {
+        continue;
+      }
+      float vx[9];
+      float vy[9];
+      [unroll] for (int k = 0; k < 9; ++k) {
+        float2 s = nb1Load(c + int2(k % 3 - 1, k / 3 - 1), gm);
+        vx[k] = s.x;
+        vy[k] = s.y;
+      }
+      acc += float2(med9(vx), med9(vy));
+      ++n;
+    }
+  }
+  return n > 0 ? acc / n : float2(0, 0);
+}
+
+// NB1（2026-12-02 採用）：中位數之後，把鄰輸出格的向量套到本格的 L1 視窗。
+// 代價是整數 winCost（k＝8、沒有 lam）。先嚴格 argmin，再只跟自己比，好超過 0.002 才換。
+// K＝2 時格中心是 id*16+8，視窗左上 lo＝id*8。邊界一圈不換；越界鄰格跳過。
+float2 nb1Post(int2 id, int2 gOut, int K, int2 gm, int2 whm) {
+  float2 own = nb1Packed(id, K, gm);
+  if (id.x <= 0 || id.y <= 0 || id.x >= gOut.x || id.y >= gOut.y) {
+    return own;
+  }
+  int cell = K * 8;
+  int2 center = id * cell + cell / 2;
+  int2 lo = center / 2 - 4;
+  float ownC = winCost(lo, 8, int2(round(own / 2.0)), whm);
+  float bestC = ownC;
+  float2 bestV = own;
+  [loop] for (int n = 0; n < 8; ++n) {
+    int q = n + ((n >= 4) ? 1 : 0);
+    int2 nb = int2(q % 3 - 1, q / 3 - 1);
+    int2 nid = id + nb;
+    if (nid.x < 0 || nid.y < 0 || nid.x > gOut.x || nid.y > gOut.y) {
+      continue;
+    }
+    float2 candV = nb1Packed(nid, K, gm);
+    float candC = winCost(lo, 8, int2(round(candV / 2.0)), whm);
+    if (candC < bestC) {
+      bestC = candC;
+      bestV = candV;
+    }
+  }
+  return (bestC + 0.002 < ownC) ? bestV : own;
+}
+
 [numthreads(8, 8, 1)]
 void cs_pack(uint3 id : SV_DispatchThreadID) {
   // gridSize＝輸出格數；dstSize＝1/8 格數；level＝packK
@@ -242,25 +301,9 @@ void cs_pack(uint3 id : SV_DispatchThreadID) {
   }
   int K = max(level, 1);
   int2 gm = int2(dstSize) - 1;
-  float2 acc = 0;
-  int n = 0;
-  for (int cy = 0; cy < K; ++cy) {
-    for (int cx = 0; cx < K; ++cx) {
-      int2 c = int2(id.xy) * K + int2(cx, cy);
-      if (c.x > gm.x || c.y > gm.y) {
-        continue;
-      }
-      float vx[9];
-      float vy[9];
-      [unroll] for (int k = 0; k < 9; ++k) {
-        float2 v = coarseIn.Load(int3(clamp(c + int2(k % 3 - 1, k / 3 - 1), int2(0, 0), gm), 0));
-        vx[k] = v.x;
-        vy[k] = v.y;
-      }
-      acc += float2(med9(vx), med9(vy));
-      ++n;
-    }
-  }
-  float2 v = n > 0 ? acc / n : float2(0, 0);
+  uint lw, lh;
+  curL.GetDimensions(lw, lh);
+  int2 whm = int2((int)lw, (int)lh) - 1;
+  float2 v = nb1Post(int2(id.xy), int2(gridSize) - 1, K, gm, whm);
   qOut[id.xy] = int2(round(v / step));
 }

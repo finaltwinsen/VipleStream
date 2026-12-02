@@ -1,6 +1,7 @@
 #version 450
-// §FLAT-FRUC-SRV：對應 cs_pack。3x3 中位數、併成 cell、量化。roundEven＝HLSL round。
+// §FLAT-FRUC-SRV：對應 cs_pack。3x3 中位數、併成 cell、鄰格重評分、量化。roundEven＝HLSL round。
 // level＝packK，dstSize＝1/8 格數，gridSize＝輸出格數。
+// NB1（2026-12-02 採用）：中位數之後重評分。代價對齊 flat_mv_final.comp 的整數 winCost。
 
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 
@@ -20,8 +21,10 @@ layout(push_constant) uniform PC {
   uint pad;
 } pc;
 
-layout(set = 0, binding = 0) uniform sampler2D coarseIn;
-layout(set = 0, binding = 1, rg32i) uniform writeonly iimage2D qOut;
+layout(set = 0, binding = 0) uniform sampler2D curL;
+layout(set = 0, binding = 1) uniform sampler2D prevL;
+layout(set = 0, binding = 2) uniform sampler2D coarseIn;
+layout(set = 0, binding = 3, rg32i) uniform writeonly iimage2D qOut;
 
 float med9(float v[9]) {
   for (int i = 0; i < 5; ++i) {
@@ -35,13 +38,26 @@ float med9(float v[9]) {
   return v[4];
 }
 
-void main() {
-  ivec2 id = ivec2(gl_GlobalInvocationID.xy);
-  if (id.x >= int(pc.gridSize.x) || id.y >= int(pc.gridSize.y)) {
-    return;
+float lv(sampler2D t, ivec2 p, ivec2 m) {
+  return texelFetch(t, clamp(p, ivec2(0), m), 0).r;
+}
+
+float winCost(ivec2 lo, int k, ivec2 d, ivec2 m) {
+  float s = 0.0;
+  for (int y = 0; y < k; ++y) {
+    for (int x = 0; x < k; ++x) {
+      ivec2 p = lo + ivec2(x, y);
+      s += abs(lv(curL, p, m) - lv(prevL, p + d, m));
+    }
   }
-  int K = max(pc.level, 1);
-  ivec2 gm = max(ivec2(pc.dstSize) - ivec2(1), ivec2(0));
+  return s / float(k * k);
+}
+
+vec2 nb1Load(ivec2 c, ivec2 gm) {
+  return texelFetch(coarseIn, clamp(c, ivec2(0), gm), 0).rg;
+}
+
+vec2 nb1Packed(ivec2 id, int K, ivec2 gm) {
   vec2 acc = vec2(0.0);
   int n = 0;
   for (int cy = 0; cy < K; ++cy) {
@@ -53,15 +69,55 @@ void main() {
       float vx[9];
       float vy[9];
       for (int k = 0; k < 9; ++k) {
-        vec2 v = texelFetch(coarseIn, clamp(c + ivec2(k % 3 - 1, k / 3 - 1), ivec2(0), gm), 0).rg;
-        vx[k] = v.x;
-        vy[k] = v.y;
+        vec2 s = nb1Load(c + ivec2(k % 3 - 1, k / 3 - 1), gm);
+        vx[k] = s.x;
+        vy[k] = s.y;
       }
       acc += vec2(med9(vx), med9(vy));
       ++n;
     }
   }
-  vec2 v = n > 0 ? acc / float(n) : vec2(0.0);
+  return n > 0 ? acc / float(n) : vec2(0.0);
+}
+
+vec2 nb1Post(ivec2 id, ivec2 gOut, int K, ivec2 gm, ivec2 whm) {
+  vec2 own = nb1Packed(id, K, gm);
+  if (id.x <= 0 || id.y <= 0 || id.x >= gOut.x || id.y >= gOut.y) {
+    return own;
+  }
+  int cell = K * 8;
+  ivec2 center = id * cell + ivec2(cell / 2);
+  ivec2 lo = center / 2 - ivec2(4);
+  float ownC = winCost(lo, 8, ivec2(roundEven(own / 2.0)), whm);
+  float bestC = ownC;
+  vec2 bestV = own;
+  for (int n = 0; n < 8; ++n) {
+    int q = n + ((n >= 4) ? 1 : 0);
+    ivec2 nb = ivec2(q % 3 - 1, q / 3 - 1);
+    ivec2 nid = id + nb;
+    if (nid.x < 0 || nid.y < 0 || nid.x > gOut.x || nid.y > gOut.y) {
+      continue;
+    }
+    vec2 candV = nb1Packed(nid, K, gm);
+    float candC = winCost(lo, 8, ivec2(roundEven(candV / 2.0)), whm);
+    if (candC < bestC) {
+      bestC = candC;
+      bestV = candV;
+    }
+  }
+  return (bestC + 0.002 < ownC) ? bestV : own;
+}
+
+void main() {
+  ivec2 id = ivec2(gl_GlobalInvocationID.xy);
+  if (id.x >= int(pc.gridSize.x) || id.y >= int(pc.gridSize.y)) {
+    return;
+  }
+  int K = max(pc.level, 1);
+  ivec2 gm = max(ivec2(pc.dstSize) - ivec2(1), ivec2(0));
+  ivec2 dim = textureSize(curL, 0);
+  ivec2 whm = max(dim - ivec2(1), ivec2(0));
+  vec2 v = nb1Post(id, ivec2(pc.gridSize) - ivec2(1), K, gm, whm);
   vec2 q = roundEven(v / pc.step);
   imageStore(qOut, id, ivec4(int(q.x), int(q.y), 0, 0));
 }

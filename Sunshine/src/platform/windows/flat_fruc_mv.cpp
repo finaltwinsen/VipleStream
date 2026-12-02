@@ -344,10 +344,10 @@ namespace platf::dxgi {
         ID3D11UnorderedAccessView *u[] = {vec_uav_[4]};
         dispatch(cs_final_, s, 3, u, 1, groups(g8w_), groups(g8h_));
       }
-      // 中位數＋併格＋量化
+      // 中位數＋併格＋鄰格重評分＋量化。t0／t1 是 L1 亮度，重評分要讀。
       set_cb(g8w_, g8h_, gw_, gh_, 1 << (cell_log2_ - 3));
       {
-        ID3D11ShaderResourceView *s[] = {nullptr, nullptr, vec_srv_[4]};
+        ID3D11ShaderResourceView *s[] = {lv_[0].srv[c], lv_[0].srv[p], vec_srv_[4]};
         ID3D11UnorderedAccessView *u[] = {q_uav_};
         dispatch(cs_pack_, s, 3, u, 1, groups(gw_), groups(gh_));
       }

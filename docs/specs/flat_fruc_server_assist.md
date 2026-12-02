@@ -74,10 +74,10 @@ client 在送進解碼器前剝掉、解碼成向量，補幀時只做「照向�
 
 | 端 | 檔案 | 內容 |
 |---|---|---|
-| server | `Sunshine/src/platform/windows/flat_fruc_mv.{h,cpp}` | 向量估計（D3D11 compute，在編碼裝置的 context 上）、讀回、編碼、10 秒統計 `[VIPLE-FRUC-SRV] server 10s` |
+| server | `Sunshine/src/platform/windows/flat_fruc_mv.{h,cpp}`、`flat_mv_cs.hlsl` | 向量估計（D3D11 compute，在編碼裝置的 context 上）、讀回、編碼、10 秒統計 `[VIPLE-FRUC-SRV] server 10s`。`cs_pack` 綁 L1 亮度，3×3 中位數之後做鄰格重評分（§6.9） |
 | server | `display_vram.cpp`、`video.{h,cpp}`、`stream.cpp` | convert 之後跑、編碼之後取、送出時接在位元流尾端 |
 | server | `nvhttp.cpp`、`rtsp.{h,cpp}`、`config.{h,cpp}` | 能力位元、`flatFrucSrv` 協商、`sunshine.conf` 的 `flat_fruc_srv`（預設開；只有 client 要求的場次才做事） |
-| server | `platform/linux/flat_fruc_mv_vk.{h,cpp}`、`src_assets/linux/assets/shaders/vulkan/flat_mv_*.comp` | **Linux server（2.0.395）** 自己的 Vulkan 1.1 compute 裝置（不綁 NVIDIA）。六段 GLSL 對齊已提交的 `flat_mv_cs.hlsl`（L4 起、16 或 32 px、`flat_mv_wire` v1）。優先把擷取 dmabuf 匯入後取樣；匯入失敗或沒有 fd 時，把 BGRA CPU 像素上傳（`path=dmabuf`／`path=upload`）。submit 與編碼重疊，`take()` 等 fence。沒有 Vulkan 裝置就不宣告能力位元 |
+| server | `platform/linux/flat_fruc_mv_vk.{h,cpp}`、`src_assets/linux/assets/shaders/vulkan/flat_mv_*.comp` | **Linux server（2.0.395）** 自己的 Vulkan 1.1 compute 裝置（不綁 NVIDIA）。六段 GLSL 對齊 `flat_mv_cs.hlsl`（L4 起、16 或 32 px、`flat_mv_wire` v1）。`flat_mv_pack.comp` 另綁 L1，與 Windows 一樣在中位數之後重評分（§6.9；CachyOS 已安裝的 2.0.395 二進位還沒含這段）。優先把擷取 dmabuf 匯入後取樣；匯入失敗或沒有 fd 時，把 BGRA CPU 像素上傳（`path=dmabuf`／`path=upload`）。submit 與編碼重疊，`take()` 等 fence。沒有 Vulkan 裝置就不宣告能力位元 |
 | server | `platform/linux/portalgrab.cpp`、`video.cpp` | 沒編 `SUNSHINE_BUILD_CUDA` 時 portal 不優先要 DMA-BUF（軟體 sws 只讀 `img->data`，空指標會讓整路沒有畫面）。DMA-BUF 若已被 `MAP_BUFFERS` 對到可讀位址，另留一份 CPU 複本，fd 仍給 Vulkan。軟體編碼裝置換掉原本的 encode device 時，要複製 `flat_mv_*`，否則協商成功但 `codec` 仍是 −1、向量不算 |
 | client | `streaming/video/flatmvstore.{h,cpp}` | 解碼執行緒剝 SEI、解碼、以 rtpTimestamp 為鍵交給繪製端；統計與浮層文字 |
 | client | `streaming/video/ffmpeg-renderers/srvfruc.{h,cpp}`、`shaders/d3d11_srvfruc_warp.hlsl` | D3D11 後端：內插（6 候選加權）／外推 |
@@ -278,12 +278,49 @@ client 視窗截圖被本機其他視窗和 Windows 防火牆同意畫面的全�
 
 音訊與「有收到絕對滑鼠封包」有 log。滑鼠移動沒有證實：短串流裡 server 的 debug log 只有固定座標 `603 572`、範圍 `1464×823`，沒有跟著四個注入點改變。原因是本機防火牆同意 UI 的 `Shell_SystemDim` 蓋住整個畫面，串流視窗不是命中測試的對象；passthrough 的 evdev 節點是 `root:input` 模式 `0660`，登入帳號不在 `input` 群組，讀不到桌面指標（errno 13）。沒有點「允許」或「取消」。debug 的 `min_log_level` 測完已拿掉並重啟。沒有改輸入程式。
 
+### 6.9 鄰格重評分（NB1，2026-12-02）
+
+區塊比對與 3×3 分量中位數之後，每一個輸出格再比一次：把八個鄰輸出格的向量套到本格的 L1 亮度視窗，整數 `winCost`（k＝8、平均絕對差、沒有 lam）比自己的向量好超過 0.002 才換。位移是 `round(v/2)`。越界鄰格跳過。輸出格邊界一圈不換。量化仍是 `round(v/step)`，線上格式沒改。沒有執行期開關，也沒有用環境變數。
+
+代價沿用正式 shader 的整數視窗，不是研究原型的雙線性取樣。原型在沒有 3×3 中位數的 torch 路徑上量到文字段約 +2 dB；那個數字不是這一節的結果，不能寫進版本說明。
+
+量測在開發機 RTX 3060 Laptop（vendor 0x10DE）。程式是獨立的 `nb1_flat_bench`：幀序、`flat_mv_wire`、client warp（sigma＝0.05、t＝0.5、6 候選）對齊 `fruc-offline d3d11` 的 srv 路徑。官方 `fruc-offline` 的 `cs_pack` 原本不綁 L1，也沒有位置開關，所以對照用這支 bench。評分窗與 `srvfruc_eval.py` 相同（奇數幀 3..n−2，n＝29；缺的 gt 59 用上一張重複，七段、三種做法都是 missing＝1）。VMAF 用整段 120 fps 重建，來源一律存成 8-bit RGB 再送 libvmaf（`vmaf_interp_n＝29`）。`server_gpu_ms` 是 timing 列的中位數，含 CopyResource。向量 kbps＝`mean(wire_bytes)×8×60/1000`。原始輸出在 `temp/agents/1201/nb1/off/`。
+
+兩種位置都量了。PRE 是每個 8 px 細格先重評分，再做中位數與併格。POST 是先算中位數加平均的 float，再對輸出格重評分。採用的是 POST，而且正式 shader 永遠做 POST，不再讀 flags。
+
+**POST 相對現況（m0＝改前的 pack 迴圈）**
+
+| 段 | 補幀幀 VMAF | 整段 VMAF | PSNR dB | host GPU ms | 向量 kbps @60 |
+|---|---|---|---|---|---|
+| particles | 42.57→42.78（+0.20） | 71.61→71.72（+0.11） | 11.264→11.265（+0.001） | 2.477→2.651（+0.174） | 1941→2038（+97） |
+| slowpan | 63.09→63.23（+0.14） | 81.58→81.66（+0.08） | 23.101→23.101（−0.001） | 2.468→2.617（+0.149） | 2157→2187（+30） |
+| pan | 42.87→43.21（+0.34） | 71.89→72.05（+0.16） | 15.142→15.141（−0.000） | 2.505→2.655（+0.150） | 2595→2606（+11） |
+| fastpan | 28.56→28.69（+0.13） | 65.15→65.23（+0.08） | 14.181→14.187（+0.006） | 2.707→2.879（+0.172） | 4729→4787（+58） |
+| flick | 36.11→36.13（+0.02） | 67.94→67.94（+0.01） | 16.230→16.230（−0.000） | 2.720→2.863（+0.143） | 4729→4807（+78） |
+| text | 50.36→69.87（+19.51） | 75.60→85.20（+9.60） | 20.081→23.186（+3.105） | 2.442→2.605（+0.162） | 1884→1517（−367） |
+| cut | 38.42→38.68（+0.26） | 69.74→69.87（+0.12） | 13.836→13.835（−0.000） | 2.470→2.631（+0.162） | 2312→2366（+54） |
+
+text 的 SSIM 0.9308→0.9625。其他段 SSIM 差在 ±0.002。client warp GPU 中位數約 0.13–0.19 ms，POST 與現況差在 0.01 ms 以內。
+
+**PRE（不採用）**：文字段補幀幀 VMAF 64.98（+14.62）、整段 82.78（+7.18）、PSNR 22.267（+2.186）、SSIM 0.9559、GPU 5.853（+3.411 ms）、向量 1582 kbps（−301）。其他六段的 PSNR 與現況差在 ±0.006 dB（fastpan +0.006，其餘 −0.003～0），GPU 多 2.75–3.37 ms。這六段沒有用修正後的 8-bit 管線重跑 VMAF；早先一份混了 16-bit PNG 的 VMAF 無效，沒有採用。
+
+對照：text 段上，改前 shader（repo）與 m0 的 29 幀 `wire_bytes` 相同；正式 shader（永遠 POST、忽略 flags）與實驗 m2 的 29 幀 `wire_bytes` 相同。
+
+**判定：平面採用 POST（Windows 建置 2.0.398）。** 文字段補幀幀 VMAF +19.51、PSNR +3.11 dB，其他六段補幀幀 VMAF 都是上升（+0.02～+0.34），PSNR 在 ±0.006 dB。host GPU 每段多 0.14–0.17 ms。向量在文字段少 367 kbps，其他段多 11–97 kbps。PRE 的文字段增益小於 POST，GPU 多約 3 ms，不留在正式 shader。
+
+推測（沒有另做實驗證明）：POST 比 PRE 好，是因為換掉的向量發生在中位數之後，不會再被 3×3 中位數洗掉。量到的是結果，不是這個機制。
+
+Linux：`flat_mv_pack.comp` 與 `flat_fruc_mv_vk.cpp` 的 pack descriptor 已改成四個 binding（L1 cur、L1 prev、coarse、quant）。本機 `glslc` 不加 `-O` 編成 SPIR-V（13560 bytes）。Windows 的 `build_sunshine.cmd` 不會編這支 shader。CachyOS 已安裝的 server 仍是 2.0.395，二進位不含這次重評分；這次沒有換那台。
+
+Windows host 已部署 2.0.398（服務 Running，部署當下 `SUNSHINE_SERVER_FREE`、`currentgame=0`，套件內的 `flat_mv_cs.hlsl` 含 `nb1Post`）。開發機 client 對這台 host 的 `list` 回未配對；host log 在 23:26–23:30 是 `[VIPLE-VERIFY] DENY chain_verify_fail`（self-signed certificate）。這與 F1 記的「開發機憑證不在配對清單」相同。沒有開 REMNANT 場次，沒有量到線上 gpu_ms 或向量。沒有改配對。
+
 ## 7. 弱點
 
 1. **host 要有獨立 GPU**（實測 RTX 3060 2.5 ms／幀、Intel UHD 71 ms／幀）。2.0.383 起會依量到的成本／出幀間隔
    自動停用並在條件解除後再試（§6.7）；但停用後該場就回到 client 自己的補幀，畫質是 Generic 等級。
 2. **快甩／大量新內容仍可能比不補幀差**。2.0.383 的單幀信心會處理殘差高／遮擋／轉場（cut +0.24 dB、其他段不變差）。
    flick 的運動快門幀前後兩張彼此一致，聚合訊號與逐像素光度門檻都分不出（F1：最好 25.488，仍低於 repeat 26.047）。
+   捲動文字是另一件事：NB1 在中位數之後換鄰格向量，文字段補幀幀 VMAF +19.51（§6.9）。
 3. **+1.9～4.7 Mbps** 向量頻寬；上傳吃緊的網路會有感。
 4. **Android client 沒有後端**；Linux client 2.0.382 起有後端，2.0.384 起優先 Vulkan 硬解（仍固定 8-bit；10-bit／4:4:4 未做）。**Linux server 2.0.395 起有 Vulkan compute**（§6.8）。沒有檔案權限時走 portal 記憶體緩衝而上傳，不走 dmabuf；portal 擷到的是整面虛擬桌面，和 client 要求的 16:9 解析度比例不同時，編碼會留黑邊，向量仍以擷取像素為準、client 再按 `src_w×src_h` 換算。
 5. **沒有主觀體感資料**（沒有人眼評分、沒有玻璃到玻璃延遲）；只有客觀指標與分段量測。
@@ -325,3 +362,4 @@ client 視窗截圖被本機其他視窗和 Windows 防火牆同意畫面的全�
 - Linux server 2.0.395 起用 Vulkan compute（§5、§6.8）。portal 那一場是記憶體緩衝＋CPU 上傳。KMS 權限裝上之後（§6.8.1）擷到單一 1920×1080 CRTC，向量路徑仍是 `path=upload`：這台沒有 CUDA，KMS 畫面在 RAM，沒有量到 `path=dmabuf`。沒有檔案權限時才退回 portal。
 - AV1 已支援以 `OBU_PADDING` 夾帶向量（2.0.380）；server GPU 太慢的自動停用與 cut／遮擋的單幀信心已於 2.0.383 完成（§6.7）。
   後續：Android client 後端、主觀體感與玻璃到玻璃延遲。flick 的逐像素雙向 warp 已於 F1 量過，不採用（見 §6.7）。
+- 鄰格重評分的 GLSL 已在 `flat_mv_pack.comp`（§6.9）。CachyOS 已安裝的 2.0.395 是移植前的二進位，這次沒有替換；下次 Linux 建置才會帶上。本機 glslc（不加 `-O`）已編成 SPIR-V。
