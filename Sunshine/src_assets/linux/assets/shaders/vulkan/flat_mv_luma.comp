@@ -1,0 +1,56 @@
+#version 450
+// §FLAT-FRUC-SRV：對應 flat_mv_cs.hlsl 的 cs_luma。擷取畫面 → 1/2 亮度。
+// 內容矩形用 origin；yInvert 跟 rgb2yuv.comp 一樣（GL 的畫面先翻成直立）。HLSL round 在別支 shader。
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(push_constant) uniform PC {
+  uvec2 srcSize;
+  uvec2 dstSize;
+  uvec2 gridSize;
+  int R3;
+  int level;
+  float lam;
+  float step;
+  uint linearIn;
+  uint flags;
+  ivec2 origin;
+  uvec2 capSize;
+  uint yInvert;
+  uint pad;
+} pc;
+
+layout(set = 0, binding = 0) uniform sampler2D capTex;
+layout(set = 0, binding = 1, r32f) uniform writeonly image2D lumaOut;
+
+float toLuma(vec3 c) {
+  float y = dot(c, vec3(0.2126, 0.7152, 0.0722));
+  if (pc.linearIn != 0u) {
+    y = pow(clamp(y, 0.0, 1.0), 1.0 / 2.2);
+  }
+  return clamp(y, 0.0, 1.0);
+}
+
+vec3 fetchCap(ivec2 regionPx) {
+  ivec2 p = pc.origin + regionPx;
+  if (pc.yInvert != 0u) {
+    p.y = int(pc.capSize.y) - 1 - p.y;
+  }
+  ivec2 capM = max(ivec2(pc.capSize) - ivec2(1), ivec2(0));
+  p = clamp(p, ivec2(0), capM);
+  return texelFetch(capTex, p, 0).rgb;
+}
+
+void main() {
+  ivec2 id = ivec2(gl_GlobalInvocationID.xy);
+  if (id.x >= int(pc.dstSize.x) || id.y >= int(pc.dstSize.y)) {
+    return;
+  }
+  ivec2 s = id * 2;
+  ivec2 m = max(ivec2(pc.srcSize) - ivec2(1), ivec2(0));
+  float a = toLuma(fetchCap(min(s, m)));
+  float b = toLuma(fetchCap(min(s + ivec2(1, 0), m)));
+  float c = toLuma(fetchCap(min(s + ivec2(0, 1), m)));
+  float d = toLuma(fetchCap(min(s + ivec2(1, 1), m)));
+  imageStore(lumaOut, id, vec4((a + b + c + d) * 0.25, 0.0, 0.0, 0.0));
+}

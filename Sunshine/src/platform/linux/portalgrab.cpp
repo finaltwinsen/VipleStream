@@ -965,12 +965,18 @@ namespace portal {
         std::array<const struct spa_pod *, MAX_PARAMS> params;
 
         // Add preferred parameters for DMA-BUF with modifiers
-        // Use DMA-BUF for VAAPI, or for CUDA when the display GPU is NVIDIA (pure NVIDIA system).
+        // Use DMA-BUF for VAAPI, Vulkan encode, or CUDA when the display GPU is NVIDIA.
         // On hybrid GPU systems (Intel+NVIDIA), DMA-BUFs come from the Intel GPU and cannot
         // be imported into CUDA, so we fall back to memory buffers in that case.
+        // NVENC 的 mem_type 仍是 cuda，但沒編 SUNSHINE_BUILD_CUDA 時編碼端是軟體 sws，只讀 img->data。
+        // 這時若協商成 DMA-BUF，data 是空的，sws_scale_frame 回 EINVAL，整路沒有畫面。
+        bool cuda_can_import = false;
+#ifdef SUNSHINE_BUILD_CUDA
+        cuda_can_import = mem_type == platf::mem_type_e::cuda && display_is_nvidia;
+#endif
         bool use_dmabuf = n_dmabuf_infos > 0 && (mem_type == platf::mem_type_e::vaapi ||
                                                  mem_type == platf::mem_type_e::vulkan ||
-                                                 (mem_type == platf::mem_type_e::cuda && display_is_nvidia));
+                                                 cuda_can_import);
         if (use_dmabuf) {
           for (int i = 0; i < n_dmabuf_infos; i++) {
             auto format_param = build_format_parameter(&pod_builder, width, height, refresh_rate, dmabuf_infos[i].format, dmabuf_infos[i].modifiers, dmabuf_infos[i].n_modifiers);
@@ -1071,6 +1077,10 @@ namespace portal {
           std::memcpy(storage.data(), stream_data.front_buffer->data(), n);
           img->data = storage.data();
           img->row_pitch = stream_data.local_stride;
+          if (stream_data.format.info.raw.size.width > 0 && stream_data.format.info.raw.size.height > 0) {
+            img->width = stream_data.format.info.raw.size.width;
+            img->height = stream_data.format.info.raw.size.height;
+          }
         }
         pw_thread_loop_unlock(loop);
         return;
@@ -1088,9 +1098,30 @@ namespace portal {
         fill_img_metadata(img_descriptor, buf);
         if (buf->datas[0].type == SPA_DATA_DmaBuf) {
           fill_img_dmabuf(img_descriptor, buf, stream_data);
+          // MAP_BUFFERS 對到可讀位址時留一份 CPU 複本。沒有 CUDA 的軟體編碼靠它；fd 仍給 Vulkan 向量匯入。
+          if (buf->datas[0].data != nullptr && buf->datas[0].chunk->size > 0) {
+            auto &storage = img_storage[img];
+            const size_t n = buf->datas[0].chunk->size;
+            if (storage.size() < n) {
+              storage.resize(n);
+            }
+            std::memcpy(storage.data(), buf->datas[0].data, n);
+            img->data = storage.data();
+            if (buf->datas[0].chunk->stride > 0) {
+              img->row_pitch = buf->datas[0].chunk->stride;
+            }
+          }
+          if (stream_data.format.info.raw.size.width > 0 && stream_data.format.info.raw.size.height > 0) {
+            img->width = stream_data.format.info.raw.size.width;
+            img->height = stream_data.format.info.raw.size.height;
+          }
         } else {
           img->data = stream_data.front_buffer->data();
           img->row_pitch = stream_data.local_stride;
+          if (stream_data.format.info.raw.size.width > 0 && stream_data.format.info.raw.size.height > 0) {
+            img->width = stream_data.format.info.raw.size.width;
+            img->height = stream_data.format.info.raw.size.height;
+          }
         }
       }
 

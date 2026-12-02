@@ -991,6 +991,10 @@ namespace vk {
     if (dev->init(w, h, offset_x, offset_y) < 0) {
       return nullptr;
     }
+    dev->flat_mv_origin_x = offset_x;
+    dev->flat_mv_origin_y = offset_y;
+    dev->flat_mv_region_w = w;
+    dev->flat_mv_region_h = h;
     return dev;
   }
 

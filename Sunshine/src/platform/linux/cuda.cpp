@@ -503,6 +503,10 @@ namespace cuda {
     if (cuda->init(width, height, offset_x, offset_y)) {
       return nullptr;
     }
+    cuda->flat_mv_origin_x = offset_x;
+    cuda->flat_mv_origin_y = offset_y;
+    cuda->flat_mv_region_w = width;
+    cuda->flat_mv_region_h = height;
 
     return cuda;
   }

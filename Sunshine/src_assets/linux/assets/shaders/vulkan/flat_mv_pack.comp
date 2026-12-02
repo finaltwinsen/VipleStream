@@ -1,0 +1,67 @@
+#version 450
+// §FLAT-FRUC-SRV：對應 cs_pack。3x3 中位數、併成 cell、量化。roundEven＝HLSL round。
+// level＝packK，dstSize＝1/8 格數，gridSize＝輸出格數。
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(push_constant) uniform PC {
+  uvec2 srcSize;
+  uvec2 dstSize;
+  uvec2 gridSize;
+  int R3;
+  int level;
+  float lam;
+  float step;
+  uint linearIn;
+  uint flags;
+  ivec2 origin;
+  uvec2 capSize;
+  uint yInvert;
+  uint pad;
+} pc;
+
+layout(set = 0, binding = 0) uniform sampler2D coarseIn;
+layout(set = 0, binding = 1, rg32i) uniform writeonly iimage2D qOut;
+
+float med9(float v[9]) {
+  for (int i = 0; i < 5; ++i) {
+    for (int j = i + 1; j < 9; ++j) {
+      float a = v[i];
+      float b = v[j];
+      v[i] = min(a, b);
+      v[j] = max(a, b);
+    }
+  }
+  return v[4];
+}
+
+void main() {
+  ivec2 id = ivec2(gl_GlobalInvocationID.xy);
+  if (id.x >= int(pc.gridSize.x) || id.y >= int(pc.gridSize.y)) {
+    return;
+  }
+  int K = max(pc.level, 1);
+  ivec2 gm = max(ivec2(pc.dstSize) - ivec2(1), ivec2(0));
+  vec2 acc = vec2(0.0);
+  int n = 0;
+  for (int cy = 0; cy < K; ++cy) {
+    for (int cx = 0; cx < K; ++cx) {
+      ivec2 c = id * K + ivec2(cx, cy);
+      if (c.x > gm.x || c.y > gm.y) {
+        continue;
+      }
+      float vx[9];
+      float vy[9];
+      for (int k = 0; k < 9; ++k) {
+        vec2 v = texelFetch(coarseIn, clamp(c + ivec2(k % 3 - 1, k / 3 - 1), ivec2(0), gm), 0).rg;
+        vx[k] = v.x;
+        vy[k] = v.y;
+      }
+      acc += vec2(med9(vx), med9(vy));
+      ++n;
+    }
+  }
+  vec2 v = n > 0 ? acc / float(n) : vec2(0.0);
+  vec2 q = roundEven(v / pc.step);
+  imageStore(qOut, id, ivec4(int(q.x), int(q.y), 0, 0));
+}

@@ -234,43 +234,60 @@ if(${SUNSHINE_ENABLE_VULKAN})
     list(APPEND PLATFORM_LIBRARIES ${VULKAN_LIBRARY})
     list(APPEND PLATFORM_TARGET_FILES
             "${CMAKE_SOURCE_DIR}/src/platform/linux/vulkan_encode.h"
-            "${CMAKE_SOURCE_DIR}/src/platform/linux/vulkan_encode.cpp")
+            "${CMAKE_SOURCE_DIR}/src/platform/linux/vulkan_encode.cpp"
+            "${CMAKE_SOURCE_DIR}/src/platform/linux/flat_fruc_mv_vk.h"
+            "${CMAKE_SOURCE_DIR}/src/platform/linux/flat_fruc_mv_vk.cpp")
 
     # compile GLSL -> SPIR-V -> C include at build time
+    # flat_mv_* 不加 -O：六支 shader 的 push constant 布局必須逐欄相同，spirv-opt 會刪掉沒讀到的成員。
     set(VULKAN_SHADER_DIR "${CMAKE_BINARY_DIR}/generated-src/shaders")
-    set(VULKAN_SHADER_SOURCE "${SUNSHINE_SOURCE_ASSETS_DIR}/linux/assets/shaders/vulkan/rgb2yuv.comp")
-    set(VULKAN_SHADER_SPV "${VULKAN_SHADER_DIR}/rgb2yuv.spv")
-    set(VULKAN_SHADER_DATA "${VULKAN_SHADER_DIR}/rgb2yuv.spv.inc")
-
     file(MAKE_DIRECTORY "${VULKAN_SHADER_DIR}")
-
-    if(GLSLC_EXECUTABLE)
+    set(VULKAN_SHADER_NAMES
+            rgb2yuv
+            flat_mv_luma
+            flat_mv_down
+            flat_mv_search
+            flat_mv_refine
+            flat_mv_final
+            flat_mv_pack)
+    set(VULKAN_SHADER_INCS "")
+    foreach(_vk_shader IN LISTS VULKAN_SHADER_NAMES)
+        set(_vk_src "${SUNSHINE_SOURCE_ASSETS_DIR}/linux/assets/shaders/vulkan/${_vk_shader}.comp")
+        set(_vk_spv "${VULKAN_SHADER_DIR}/${_vk_shader}.spv")
+        set(_vk_inc "${VULKAN_SHADER_DIR}/${_vk_shader}.spv.inc")
+        set(_vk_opt "")
+        if(_vk_shader STREQUAL "rgb2yuv" AND GLSLC_EXECUTABLE)
+            set(_vk_opt "-O")
+        endif()
+        if(GLSLC_EXECUTABLE)
+            add_custom_command(
+                    OUTPUT "${_vk_spv}"
+                    COMMAND ${GLSLC_EXECUTABLE} ${_vk_opt} "${_vk_src}" -o "${_vk_spv}"
+                    DEPENDS "${_vk_src}"
+                    COMMENT "Compiling Vulkan shader ${_vk_shader}.comp (glslc)"
+                    VERBATIM)
+        else()
+            add_custom_command(
+                    OUTPUT "${_vk_spv}"
+                    COMMAND ${GLSLANG_EXECUTABLE} -V -o "${_vk_spv}" "${_vk_src}"
+                    DEPENDS "${_vk_src}"
+                    COMMENT "Compiling Vulkan shader ${_vk_shader}.comp (glslangValidator)"
+                    VERBATIM)
+        endif()
         add_custom_command(
-                OUTPUT "${VULKAN_SHADER_SPV}"
-                COMMAND ${GLSLC_EXECUTABLE} -O "${VULKAN_SHADER_SOURCE}" -o "${VULKAN_SHADER_SPV}"
-                DEPENDS "${VULKAN_SHADER_SOURCE}"
-                COMMENT "Compiling Vulkan shader rgb2yuv.comp (glslc)"
+                OUTPUT "${_vk_inc}"
+                COMMAND ${CMAKE_COMMAND} -DSPV_FILE=${_vk_spv} -DOUT_FILE=${_vk_inc}
+                    -P "${CMAKE_SOURCE_DIR}/cmake/scripts/binary_to_c.cmake"
+                DEPENDS "${_vk_spv}"
+                COMMENT "Generating C include from ${_vk_shader}.spv"
                 VERBATIM)
-    else()
-        add_custom_command(
-                OUTPUT "${VULKAN_SHADER_SPV}"
-                COMMAND ${GLSLANG_EXECUTABLE} -V -o "${VULKAN_SHADER_SPV}" "${VULKAN_SHADER_SOURCE}"
-                DEPENDS "${VULKAN_SHADER_SOURCE}"
-                COMMENT "Compiling Vulkan shader rgb2yuv.comp (glslangValidator)"
-                VERBATIM)
-    endif()
-
-    add_custom_command(
-            OUTPUT "${VULKAN_SHADER_DATA}"
-            COMMAND ${CMAKE_COMMAND} -DSPV_FILE=${VULKAN_SHADER_SPV} -DOUT_FILE=${VULKAN_SHADER_DATA}
-                -P "${CMAKE_SOURCE_DIR}/cmake/scripts/binary_to_c.cmake"
-            DEPENDS "${VULKAN_SHADER_SPV}"
-            COMMENT "Generating C include from rgb2yuv.spv"
-            VERBATIM)
+        list(APPEND VULKAN_SHADER_INCS "${_vk_inc}")
+    endforeach()
 
     add_custom_target(vulkan_shaders
-            DEPENDS "${VULKAN_SHADER_DATA}"
+            DEPENDS ${VULKAN_SHADER_INCS}
             COMMENT "Vulkan shader compilation")
+    include_directories(${CMAKE_BINARY_DIR}/generated-src)
     set(SUNSHINE_TARGET_DEPENDENCIES ${SUNSHINE_TARGET_DEPENDENCIES} vulkan_shaders)
 endif()
 

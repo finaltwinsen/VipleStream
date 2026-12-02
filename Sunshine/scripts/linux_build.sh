@@ -48,7 +48,17 @@ function detect_nvcc_path() {
   return 1
 }
 
-# Reusable function to setup NVM environment
+# CachyOS 的 gcc 套件只提供 /usr/bin/gcc，沒有 gcc-14 這種版號檔名。有版號檔名就用它，否則用系統 gcc。
+function export_gcc() {
+  if [[ -n "${gcc_version}" ]] && command -v "gcc-${gcc_version}" >/dev/null 2>&1 && command -v "g++-${gcc_version}" >/dev/null 2>&1; then
+    export CC="gcc-${gcc_version}"
+    export CXX="g++-${gcc_version}"
+  else
+    export CC="${CC:-gcc}"
+    export CXX="${CXX:-g++}"
+  fi
+}
+
 function setup_nvm_environment() {
   # Only setup NVM if it should be used for this distro
   if [[ "$nvm_node" == 1 ]]; then
@@ -514,8 +524,7 @@ function run_step_deps() {
   source ~/.bashrc
 
   #set gcc version based on distros
-  export CC=gcc-${gcc_version}
-  export CXX=g++-${gcc_version}
+  export_gcc
 
   # compile cmake if the version is too low
   if ! check_version "cmake" "$cmake_min" "inf"; then
@@ -585,8 +594,7 @@ function run_step_cmake() {
   fi
 
   #set gcc version based on distros
-  export CC=gcc-${gcc_version}
-  export CXX=g++-${gcc_version}
+  export_gcc
 
   # prepare CMAKE args
   cmake_args=(
@@ -636,12 +644,18 @@ function run_step_cmake() {
     cmake_args+=("-DBUILD_DOCS=OFF")
   fi
 
+  # CachyOS 這類 PEP 668 系統不能對系統 Python 跑 pip。呼叫端給一個已裝 jinja2 的 venv 時，glad 就用它。
+  if [[ -n "${SUNSHINE_PYTHON:-}" ]]; then
+    cmake_args+=("-DGLAD_SKIP_PIP_INSTALL=ON")
+    cmake_args+=("-DPython_EXECUTABLE=${SUNSHINE_PYTHON}")
+  fi
+
   # Handle CUDA
   if [[ "$skip_cuda" == 0 ]]; then
     cmake_args+=("-DSUNSHINE_ENABLE_CUDA=ON")
     if [[ -n "$nvcc_path" ]]; then
       cmake_args+=("-DCMAKE_CUDA_COMPILER:PATH=$nvcc_path")
-      cmake_args+=("-DCMAKE_CUDA_HOST_COMPILER=gcc-${gcc_version}")
+      cmake_args+=("-DCMAKE_CUDA_HOST_COMPILER=${CC}")
     fi
   else
     cmake_args+=("-DSUNSHINE_ENABLE_CUDA=OFF")
@@ -674,8 +688,12 @@ function run_step_build() {
   # Setup NVM environment if needed (for web UI builds)
   setup_nvm_environment
 
-  # Build the project
-  ninja -C "build"
+  # Build the project. tests/linux_vr 目前有既有編譯錯誤（缺 viple_xr_proto.h、ptx 未宣告）。
+  # 那兩個失敗不該讓 server 二進位建不出來，所以 all 失敗時改只建 sunshine。
+  if ! ninja -C "build" -j"${num_processors}"; then
+    echo "ninja all failed; building the sunshine target so the server binary is still produced"
+    ninja -C "build" -j"${num_processors}" sunshine
+  fi
   return 0
 }
 
@@ -753,7 +771,8 @@ function run_install() {
 # Determine the OS and call the appropriate function
 cat /etc/os-release
 
-if grep -q "Arch Linux" /etc/os-release; then
+if grep -q "Arch Linux" /etc/os-release || grep -q '^ID=cachyos$' /etc/os-release; then
+  # CachyOS 的 os-release 沒有 "Arch Linux" 字樣，套件庫與 Arch 相同。gcc 版號檔名見 export_gcc。
   distro="arch"
   version=""
   package_update_command="${sudo_cmd} pacman -Syu --noconfirm"

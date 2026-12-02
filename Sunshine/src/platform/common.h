@@ -471,6 +471,11 @@ namespace platf {
     /// §FLAT-FRUC-SRV-AUTO：診斷用（模擬慢主機；正式設定為 0）
     int flat_mv_test_delay_ms = 0;
     int flat_mv_test_delay_secs = 0;
+    /// §FLAT-FRUC-SRV Linux：VRAM 的 dmabuf 是整張 framebuffer，向量只算這個內容矩形。寬或高為 0＝影像本身已是內容（RAM 路徑）。
+    int flat_mv_origin_x = 0;
+    int flat_mv_origin_y = 0;
+    int flat_mv_region_w = 0;
+    int flat_mv_region_h = 0;
 
     /// §VR-FRUC-SRV：0＝停用、1＝啟用（僅無遊戲 MV 時計算）、2＝強制覆寫遊戲 MV
     int vr_mv_mode = 0;

@@ -41,6 +41,9 @@ extern "C" {
 #include "vr/vr_session.h"
 #if defined(__linux__)
   #include "platform/linux/display_linux_vr.h"
+  #if defined(SUNSHINE_BUILD_VULKAN)
+    #include "platform/linux/flat_fruc_mv_vk.h"
+  #endif
 #endif
 
 #ifdef _WIN32
@@ -343,6 +346,38 @@ namespace video {
     FIXED_GOP_SIZE = 1 << 12,  ///< Use fixed small GOP size (encoder doesn't support on-demand IDR frames)
   };
 
+  inline void flat_mv_observe_linux(platf::encode_device_t *dev, platf::img_t &img) {
+#if defined(__linux__) && defined(SUNSHINE_BUILD_VULKAN)
+    if (dev && dev->flat_mv_codec >= 0) {
+      platf::flat_mv_vk::observe(*dev, img);
+    }
+#else
+    (void) dev;
+    (void) img;
+#endif
+  }
+
+  inline void flat_mv_release_linux(platf::encode_device_t *dev) {
+#if defined(__linux__) && defined(SUNSHINE_BUILD_VULKAN)
+    if (dev) {
+      platf::flat_mv_vk::release(*dev);
+    }
+#else
+    (void) dev;
+#endif
+  }
+
+  inline bool flat_mv_take_linux(platf::encode_device_t &dev, std::vector<uint8_t> &nal) {
+#if defined(__linux__) && defined(SUNSHINE_BUILD_VULKAN)
+    // codec 已交給 Vulkan 引擎時，take 回 false 代表這一張不附 SEI（匯入失敗或診斷抑制）。
+    // 不可再落到裝置的 virtual，否則會把「沒有向量」誤送成靜止、client 的 2 秒退回不會動。
+    if (dev.flat_mv_codec >= 0) {
+      return platf::flat_mv_vk::take(dev, nal);
+    }
+#endif
+    return dev.flat_mv_take(nal);
+  }
+
   class avcodec_encode_session_t: public encode_session_t {
   public:
     avcodec_encode_session_t() = default;
@@ -366,6 +401,7 @@ namespace video {
 
       // Order matters here because the context relies on the hwdevice still being valid
       avcodec_ctx.reset();
+      flat_mv_release_linux(device.get());
       device.reset();
     }
 
@@ -377,6 +413,7 @@ namespace video {
 
       // Order matters: reset avcodec_ctx while hwdevice is still valid
       avcodec_ctx.reset();
+      flat_mv_release_linux(device.get());
       device.reset();
       device = std::move(other.device);
       avcodec_ctx = std::move(other.avcodec_ctx);
@@ -395,6 +432,7 @@ namespace video {
       if (!device) {
         return -1;
       }
+      flat_mv_observe_linux(device.get(), img);
       return device->convert(img);
     }
 
@@ -452,10 +490,18 @@ namespace video {
         device(std::move(encode_device)) {
     }
 
+    ~nvenc_encode_session_t() {
+      flat_mv_release_linux(device.get());
+    }
+
+    nvenc_encode_session_t(nvenc_encode_session_t &&) noexcept = default;
+    nvenc_encode_session_t &operator=(nvenc_encode_session_t &&) noexcept = default;
+
     int convert(platf::img_t &img) override {
       if (!device) {
         return -1;
       }
+      flat_mv_observe_linux(device.get(), img);
       return device->convert(img);
     }
 
@@ -525,7 +571,7 @@ namespace video {
 
     /// §FLAT-FRUC-SRV
     bool flat_mv_take(std::vector<uint8_t> &nal) {
-      return device && device->flat_mv_codec >= 0 && device->flat_mv_take(nal);
+      return device && device->flat_mv_codec >= 0 && flat_mv_take_linux(*device, nal);
     }
 
     // VipleStream §ABR: expose for mid-stream bitrate reconfigure
@@ -2084,7 +2130,7 @@ namespace video {
         // §FLAT-FRUC-SRV：這一張的向量
         if (session.device && session.device->flat_mv_codec >= 0) {
           auto nal = std::make_shared<std::vector<uint8_t>>();
-          if (session.device->flat_mv_take(*nal)) {
+          if (flat_mv_take_linux(*session.device, *nal)) {
             packet->flat_mv = std::move(nal);
           }
         }
@@ -2567,6 +2613,18 @@ namespace video {
         return nullptr;
       }
       software_encode_device->colorspace = colorspace;
+      // 沒有 hwframe 時這個軟體裝置會換掉原本的 encode_device。平面向量的協商結果
+      // （codec、格子、fps、裁切）是設在原本那份上的，不複製過去 observe/take 會看到 codec=-1，
+      // 畫面有送、向量完全沒算。Windows 的硬體裝置走上面的 else，不會進這裡。
+      software_encode_device->flat_mv_codec = encode_device->flat_mv_codec;
+      software_encode_device->flat_mv_cell_log2 = encode_device->flat_mv_cell_log2;
+      software_encode_device->flat_mv_fps = encode_device->flat_mv_fps;
+      software_encode_device->flat_mv_test_delay_ms = encode_device->flat_mv_test_delay_ms;
+      software_encode_device->flat_mv_test_delay_secs = encode_device->flat_mv_test_delay_secs;
+      software_encode_device->flat_mv_origin_x = encode_device->flat_mv_origin_x;
+      software_encode_device->flat_mv_origin_y = encode_device->flat_mv_origin_y;
+      software_encode_device->flat_mv_region_w = encode_device->flat_mv_region_w;
+      software_encode_device->flat_mv_region_h = encode_device->flat_mv_region_h;
 
       encode_device_final = std::move(software_encode_device);
     } else {

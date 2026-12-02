@@ -656,6 +656,11 @@ namespace va {
       if (egl->init(width, height, std::move(card), offset_x, offset_y)) {
         return nullptr;
       }
+      // dmabuf 是整張 framebuffer；向量只算編碼器會裁的那塊。
+      egl->flat_mv_origin_x = offset_x;
+      egl->flat_mv_origin_y = offset_y;
+      egl->flat_mv_region_w = width;
+      egl->flat_mv_region_h = height;
 
       return egl;
     }

@@ -77,6 +77,8 @@ client 在送進解碼器前剝掉、解碼成向量，補幀時只做「照向�
 | server | `Sunshine/src/platform/windows/flat_fruc_mv.{h,cpp}` | 向量估計（D3D11 compute，在編碼裝置的 context 上）、讀回、編碼、10 秒統計 `[VIPLE-FRUC-SRV] server 10s` |
 | server | `display_vram.cpp`、`video.{h,cpp}`、`stream.cpp` | convert 之後跑、編碼之後取、送出時接在位元流尾端 |
 | server | `nvhttp.cpp`、`rtsp.{h,cpp}`、`config.{h,cpp}` | 能力位元、`flatFrucSrv` 協商、`sunshine.conf` 的 `flat_fruc_srv`（預設開；只有 client 要求的場次才做事） |
+| server | `platform/linux/flat_fruc_mv_vk.{h,cpp}`、`src_assets/linux/assets/shaders/vulkan/flat_mv_*.comp` | **Linux server（2.0.395）** 自己的 Vulkan 1.1 compute 裝置（不綁 NVIDIA）。六段 GLSL 對齊已提交的 `flat_mv_cs.hlsl`（L4 起、16 或 32 px、`flat_mv_wire` v1）。優先把擷取 dmabuf 匯入後取樣；匯入失敗或沒有 fd 時，把 BGRA CPU 像素上傳（`path=dmabuf`／`path=upload`）。submit 與編碼重疊，`take()` 等 fence。沒有 Vulkan 裝置就不宣告能力位元 |
+| server | `platform/linux/portalgrab.cpp`、`video.cpp` | 沒編 `SUNSHINE_BUILD_CUDA` 時 portal 不優先要 DMA-BUF（軟體 sws 只讀 `img->data`，空指標會讓整路沒有畫面）。DMA-BUF 若已被 `MAP_BUFFERS` 對到可讀位址，另留一份 CPU 複本，fd 仍給 Vulkan。軟體編碼裝置換掉原本的 encode device 時，要複製 `flat_mv_*`，否則協商成功但 `codec` 仍是 −1、向量不算 |
 | client | `streaming/video/flatmvstore.{h,cpp}` | 解碼執行緒剝 SEI、解碼、以 rtpTimestamp 為鍵交給繪製端；統計與浮層文字 |
 | client | `streaming/video/ffmpeg-renderers/srvfruc.{h,cpp}`、`shaders/d3d11_srvfruc_warp.hlsl` | D3D11 後端：內插（6 候選加權）／外推 |
 | client | `d3d11va.cpp` | 後端選擇、每張取向量（檢查幀號連續）、外推時先顯示真幀再顯示外推幀 |
@@ -209,6 +211,29 @@ flick 的災難幀（GT 中間幀幾乎等於上一張、但前後兩張差很�
 - **8 px 不改預設。** 16 px：flick 25.410、中位向量 2311 kbps（最大 4729）。8 px：flick 25.293（更差）、中位 7060 kbps（最大 12944）。text 多約 0.6 dB，不值得。碼率低於 15 Mbps 維持既有 32 px（flick 25.533、中位 696 kbps，text 比 16 px 少 1.4 dB）。
 - **向量與 NVENC 並行不採用。** 2.0.393 同步：`convertMs` p50 0.03、`encodeMs` p50 3.33、client 看到的 host p50 5.10～5.20／p95 5.50～5.70、0 drop、向量 300/300、host `cpu_ms` 0.27、`gpu_ms` 0.55。2.0.395 把 dispatch 挪到 `nvEncEncodePicture` 之後：`convertMs` 0.12、`encodeMs` 3.24、host p50 仍是 5.10～5.20、0 drop，但 `cpu_ms` 變成 2.58。加總沒有變小。程式已從原始碼拿掉；host 上的 2.0.395 仍含這次實驗（能看、0 drop），下一版建置才會沒有它。退回 host 二進位：改部署 `VipleStream-Server-2.0.394.zip`。
 
+### 6.8 Linux server（2.0.395，2026-12-02，CachyOS）
+
+主機是 一台 CachyOS 桌機（GTX 1660 Ti，KDE Wayland，三個螢幕合成 4560×1080）。測試二進位沒有檔案權限（`cap_sys_admin`），KMS 拿不到 framebuffer handle，落到 XDG portal。這次建置 `--skip-cuda`（機器上沒有 nvcc），FFmpeg `hevc_nvenc` 仍在，但編碼前的色彩轉換是 CPU `sws`。portal 因此用記憶體緩衝，向量路徑是 `path=upload`，不是 dmabuf 匯入。Vulkan 裝置有建立，log 是 `Linux Vulkan compute ready: NVIDIA GeForce GTX 1660 Ti dmabuf=1 modifier=1`（擴充功能在，這場沒有拿 dmabuf 畫面來匯入）。
+
+Client 是開發機 `VipleStream.exe` 2.0.393，`--resolution 1920x1080 --video-codec HEVC --fps 60 --frame-interpolation --fruc-backend server`。實測協商成 **1920×1080 HEVC @ 30 fps**（`--fps 60` 被當成 2× 補幀，server 出 30）。解碼器選到 NVIDIA GeForce RTX 3060 Laptop GPU（vendor 0x10de），不是 Intel 內顯。補幀貼圖 1465×824。
+
+Server 連續兩個 10 秒窗（`[VIPLE-FRUC-SRV] server 10s`，畫面 4560×1080、格子 32 px、grid 143×34、`pipe=overlap`）：
+
+| 窗 | frames | static | kbps | bytes/frame | gpu_ms | cpu_ms | prep_ms | zero_cells | low_conf | auto_off |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 300 | 0 | 302 | 1260 | 8.56 | 1.59 | 4.86 | 99% | 0% | 0 |
+| 2 | 301 | 0 | 302 | 1260 | 8.42 | 1.54 | 4.74 | 99% | 0% | 0 |
+
+同一場 client（`client 10s`）：vectors 305/305 然後 300/300，kbps 393 然後 378，interp_used 301 然後 300，interp_lowconf 0，interp_blend_fallback 2 然後 0，client gpu_ms 0.05，gap_p95 39 然後 38（expected 33），decode_err 0，static 0。沒有切回 Generic。
+
+桌面幾乎靜止（zero_cells 99%），所以這組數字是「靜態桌面仍每幀送向量、client 每幀拿去補」的成本，不是遊戲快甩的畫質。編碼執行緒上多出來的時間是量到的 prep_ms（上傳）加 cpu_ms（等 fence）；gpu_ms 與編碼重疊（`pipe=overlap`），cpu_ms 只有約 1.5 ms，代表大部分 GPU 工作在 `take()` 之前已經做完。把「使用者多等的時間 ≈ prep+cpu ≈ 6.4 ms」當成推論，不是另一支時鐘量到的玻璃到玻璃延遲。
+
+稍早同一支程式、同一台、30 fps 預算 33.3 ms：暖機後有 **1 秒** `over budget`（cost avg 18.33 ms、load 55%、frame_interval 33.30 ms），下一窗回到約 10 ms、`auto_off=0`。沒有連續 15 秒，所以沒有誤停用。
+
+2 秒退回：`sunshine.conf` 設 `flat_fruc_srv_test_suppress = true`（只讓 `take()` 不附 SEI，協商仍接受）後，client log：`no motion vectors received after 2000 ms (61 frames, codec=1, auWithout=62, reason=no_vectors_timeout)`，接著 `switched to GenericFRUC (1465x824)`。測完已拿掉這個鍵。
+
+AV1 NVENC 在這張 1660 Ti 上 `Codec not supported`，這場用 HEVC。
+
 ## 7. 弱點
 
 1. **host 要有獨立 GPU**（實測 RTX 3060 2.5 ms／幀、Intel UHD 71 ms／幀）。2.0.383 起會依量到的成本／出幀間隔
@@ -216,7 +241,7 @@ flick 的災難幀（GT 中間幀幾乎等於上一張、但前後兩張差很�
 2. **快甩／大量新內容仍可能比不補幀差**。2.0.383 的單幀信心會處理殘差高／遮擋／轉場（cut +0.24 dB、其他段不變差）。
    flick 的運動快門幀前後兩張彼此一致，聚合訊號與逐像素光度門檻都分不出（F1：最好 25.488，仍低於 repeat 26.047）。
 3. **+1.9～4.7 Mbps** 向量頻寬；上傳吃緊的網路會有感。
-4. **Android client 沒有後端**；Linux client 2.0.382 起有後端，2.0.384 起優先 Vulkan 硬解（仍固定 8-bit；10-bit／4:4:4 未做）；**Linux server 沒有實作**（能力位元只在 Windows 宣告）。
+4. **Android client 沒有後端**；Linux client 2.0.382 起有後端，2.0.384 起優先 Vulkan 硬解（仍固定 8-bit；10-bit／4:4:4 未做）。**Linux server 2.0.395 起有 Vulkan compute**（§6.8）。沒有檔案權限時走 portal 記憶體緩衝而上傳，不走 dmabuf；portal 擷到的是整面虛擬桌面，和 client 要求的 16:9 解析度比例不同時，編碼會留黑邊，向量仍以擷取像素為準、client 再按 `src_w×src_h` 換算。
 5. **沒有主觀體感資料**（沒有人眼評分、沒有玻璃到玻璃延遲）；只有客觀指標與分段量測。
 7. 外推（低延遲）在遮擋邊緣／轉場會破；`srvll` 的 VMAF 46.5 明顯低於內插 51.5。
 8. 「server 端開著對沒協商的 client 零成本」是設計與 log 驗證（沒有 dispatch、沒有附加 SEI），
@@ -251,8 +276,8 @@ flick 的災難幀（GT 中間幀幾乎等於上一張、但前後兩張差很�
 
 - Linux client 的 Vulkan compute 後端已於 2.0.382 完成（`vkfruc.cpp` 的 `kVkFrucSrvWarpShaderGlsl`，1:1 移植
   `d3d11_srvfruc_warp.hlsl`）；目前固定 8-bit／CPU 解碼，10-bit、4:4:4 與硬解（Vulkan video／VAAPI DMA-BUF）
-  尚未接通。2 秒「已協商但完全沒向量」的 timeout 尚缺一個會接受協商卻不送向量的 server 來獨立驗證。
+  尚未接通。2 秒「已協商但完全沒向量」的 timeout 已在 Linux server 用 `flat_fruc_srv_test_suppress` 驗過（§6.8：2000 ms、61 幀、`auWithout=62`，切到 Generic）。
 - Android client 還沒有後端：線上格式與 `flatmvstore` 都是可攜 C++，下一步是 GLES 版 warp。
-- Linux server 沒有實作（擷取路徑不是 D3D11）；能力位元只在 Windows 宣告。
+- Linux server 2.0.395 起用 Vulkan compute（§5、§6.8）。這次實機是 portal 記憶體緩衝＋CPU 上傳；dmabuf 匯入有程式與擴充功能，這台沒有 CUDA、也沒有 KMS 權限，沒有量到 `path=dmabuf`。KMS 要 `cap_sys_admin`（安裝時的 setcap）；沒有權限就退到 portal。
 - AV1 已支援以 `OBU_PADDING` 夾帶向量（2.0.380）；server GPU 太慢的自動停用與 cut／遮擋的單幀信心已於 2.0.383 完成（§6.7）。
   後續：Android client 後端、主觀體感與玻璃到玻璃延遲。flick 的逐像素雙向 warp 已於 F1 量過，不採用（見 §6.7）。

@@ -190,6 +190,8 @@ namespace config {
     /// 正式使用保持 0（關閉）。
     int flat_fruc_srv_test_delay_ms = 0;
     int flat_fruc_srv_test_delay_secs = 0;
+    /// §FLAT-FRUC-SRV Linux 診斷：協商成功但不送向量，用來驗證 client 超過 2 秒沒向量會退回。Windows 的估計器不讀這個值。
+    bool flat_fruc_srv_test_suppress = false;
   };
 
   struct audio_t {

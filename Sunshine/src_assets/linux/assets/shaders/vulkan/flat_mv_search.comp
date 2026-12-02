@@ -1,0 +1,78 @@
+#version 450
+// §FLAT-FRUC-SRV：對應 cs_search。L4 窮舉 ±R3（L4 像素），3x3 SAD。
+// HLSL 的 round 是 round-to-nearest-even；這支沒有 round。barrier 必須在越界 return 之前。
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(push_constant) uniform PC {
+  uvec2 srcSize;
+  uvec2 dstSize;
+  uvec2 gridSize;
+  int R3;
+  int level;
+  float lam;
+  float step;
+  uint linearIn;
+  uint flags;
+  ivec2 origin;
+  uvec2 capSize;
+  uint yInvert;
+  uint pad;
+} pc;
+
+layout(set = 0, binding = 0) uniform sampler2D curL;
+layout(set = 0, binding = 1) uniform sampler2D prevL;
+layout(set = 0, binding = 2, rg32f) uniform writeonly image2D vecOut;
+
+const int SR_MAX = 8;
+const int TILE_C = 8 + 2;
+const int TILE_P = 8 + 2 + 2 * SR_MAX;
+
+shared float gsCur[TILE_C * TILE_C];
+shared float gsPrev[TILE_P * TILE_P];
+
+float lv(sampler2D t, ivec2 p, ivec2 m) {
+  return texelFetch(t, clamp(p, ivec2(0), m), 0).r;
+}
+
+void main() {
+  ivec2 dim = textureSize(curL, 0);
+  ivec2 m = max(dim - ivec2(1), ivec2(0));
+  int R = min(pc.R3, SR_MAX);
+  ivec2 base = ivec2(gl_WorkGroupID.xy) * 8;
+  uint t = gl_LocalInvocationID.y * 8u + gl_LocalInvocationID.x;
+  for (uint i = t; i < uint(TILE_C * TILE_C); i += 64u) {
+    ivec2 p = base - ivec2(1) + ivec2(int(i) % TILE_C, int(i) / TILE_C);
+    gsCur[i] = lv(curL, p, m);
+  }
+  for (uint j = t; j < uint(TILE_P * TILE_P); j += 64u) {
+    ivec2 p = base - ivec2(1) - ivec2(SR_MAX) + ivec2(int(j) % TILE_P, int(j) / TILE_P);
+    gsPrev[j] = lv(prevL, p, m);
+  }
+  barrier();
+  ivec2 id = ivec2(gl_GlobalInvocationID.xy);
+  if (id.x >= int(pc.gridSize.x) || id.y >= int(pc.gridSize.y)) {
+    return;
+  }
+  float best = 1e9;
+  ivec2 bv = ivec2(0);
+  ivec2 tid = ivec2(gl_LocalInvocationID.xy);
+  for (int dy = -R; dy <= R; ++dy) {
+    for (int dx = -R; dx <= R; ++dx) {
+      float s = 0.0;
+      for (int y = 0; y < 3; ++y) {
+        for (int x = 0; x < 3; ++x) {
+          ivec2 c = tid + ivec2(x, y);
+          ivec2 p = c + ivec2(dx, dy) + ivec2(SR_MAX);
+          s += abs(gsCur[c.y * TILE_C + c.x] - gsPrev[p.y * TILE_P + p.x]);
+        }
+      }
+      s = s / 9.0 + pc.lam * 2.0 * float(abs(dx) + abs(dy));
+      if (s < best) {
+        best = s;
+        bv = ivec2(dx, dy);
+      }
+    }
+  }
+  imageStore(vecOut, id, vec4(vec2(bv) * 16.0, 0.0, 0.0));
+}

@@ -69,6 +69,10 @@
 #include "vr/vr_shortcuts.h"  // §PALVR-DIRECT
 #include "vr/vr_storecats.h"  // §VR-UNIFY：分類 54 的快取。applist 只讀，不在這條執行緒連網
 
+#if defined(__linux__) && defined(SUNSHINE_BUILD_VULKAN)
+  #include "platform/linux/flat_fruc_mv_vk.h"
+#endif
+
 #ifdef _WIN32
   #include "platform/windows/steam_scanner.h"
   #include "platform/windows/console_session.h"
@@ -495,6 +499,24 @@ namespace nvhttp {
     if (flat_fruc_asked) {
 #ifdef _WIN32
       if (get_arg(args, "vr", "0") == "1") {
+        launch_session->flat_fruc_srv = false;
+        launch_session->flat_fruc_srv_reason = "vr";
+      } else if (!config::video.flat_fruc_srv) {
+        launch_session->flat_fruc_srv = false;
+        launch_session->flat_fruc_srv_reason = "disabled";
+      } else if (!flat_fruc_codec.empty() && flat_fruc_codec != "0" && flat_fruc_codec != "1" && flat_fruc_codec != "2") {
+        launch_session->flat_fruc_srv = false;
+        launch_session->flat_fruc_srv_reason = "codec";
+      } else {
+        launch_session->flat_fruc_srv = true;
+        launch_session->flat_fruc_srv_reason.clear();
+      }
+#elif defined(__linux__) && defined(SUNSHINE_BUILD_VULKAN)
+      // 有 Vulkan compute 就接受。裝置暫時起不來時仍接受協商、這一場不送向量，client 走既有的 2 秒退回。
+      if (!platf::flat_mv_vk::available()) {
+        launch_session->flat_fruc_srv = false;
+        launch_session->flat_fruc_srv_reason = "platform";
+      } else if (get_arg(args, "vr", "0") == "1") {
         launch_session->flat_fruc_srv = false;
         launch_session->flat_fruc_srv_reason = "vr";
       } else if (!config::video.flat_fruc_srv) {
@@ -1422,6 +1444,12 @@ namespace nvhttp {
       // 和 pcvr 無關；只有 Windows 有連熱點的實作
       if (config::vr.hotspot_autoconnect) {
         vr_caps |= VIPLE_VR_SERVER_CAP_HOTSPOT_FLAT;
+      }
+#endif
+#if defined(__linux__) && defined(SUNSHINE_BUILD_VULKAN)
+      // §FLAT-FRUC-SRV：Linux 只用 Vulkan compute，不宣告 Windows 才有的 FLAT_ML。沒有可用裝置就不設這個位元。
+      if (config::video.flat_fruc_srv && platf::flat_mv_vk::available()) {
+        vr_caps |= VIPLE_VR_SERVER_CAP_FLAT_FRUC_SRV;
       }
 #endif
       // §HOTSPOT-ADAPT（2026-11-20）：回報熱點加入狀態（S2C HOTSPOT_STATUS）、收 C2S HOTSPOT_STATE。每個平台都宣告：

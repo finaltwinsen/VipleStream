@@ -1488,6 +1488,7 @@ namespace config {
     bool_f(vars, "flat_fruc_srv", video.flat_fruc_srv);  // §FLAT-FRUC-SRV
     int_f(vars, "flat_fruc_srv_test_delay_ms", video.flat_fruc_srv_test_delay_ms);   // §FLAT-FRUC-SRV-AUTO（診斷）
     int_f(vars, "flat_fruc_srv_test_delay_secs", video.flat_fruc_srv_test_delay_secs);  // §FLAT-FRUC-SRV-AUTO（診斷）
+    bool_f(vars, "flat_fruc_srv_test_suppress", video.flat_fruc_srv_test_suppress);  // §FLAT-FRUC-SRV Linux 診斷：不送向量
     bool_f(vars, "nvenc_opengl_vulkan_on_dxgi", video.nv_opengl_vulkan_on_dxgi);
     bool_f(vars, "nvenc_latency_over_power", video.nv_sunshine_high_power_mode);
 

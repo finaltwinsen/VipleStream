@@ -1,0 +1,1612 @@
+/**
+ * @file src/platform/linux/flat_fruc_mv_vk.cpp
+ * @brief §FLAT-FRUC-SRV：Linux server 用自己的 Vulkan compute 裝置算平面向量。
+ *
+ * 不跟 VAAPI／NVENC／Vulkan 編碼器共用佇列，所以每條桌面編碼路徑都能算。
+ * 優先把擷取 dmabuf 匯入成可採樣的影像；匯入失敗且 modifier 是 linear／invalid 時 mmap 上傳；
+ * RAM／X11 路徑本來就是 CPU 像素，直接上傳。掃瞄輸出是 tiled、又沒有 CPU 像素時這一張不附向量
+ * （client 既有的 2 秒退回）。游標是另一張平面，不進向量。
+ */
+#include "flat_fruc_mv_vk.h"
+
+#include "graphics.h"
+#include "src/config.h"
+#include "src/flat_mv_wire.h"
+#include "src/logging.h"
+#include "src/platform/common.h"
+
+#include <vulkan/vulkan.h>
+#include <drm_fourcc.h>
+
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <initializer_list>
+#include <thread>
+#include <fcntl.h>
+#include <mutex>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#include <unordered_map>
+#include <utility>
+#include <vector>
+
+using namespace std::literals;
+
+static const uint32_t k_luma_spv[] =
+#include "shaders/flat_mv_luma.spv.inc"
+  ;
+static const uint32_t k_down_spv[] =
+#include "shaders/flat_mv_down.spv.inc"
+  ;
+static const uint32_t k_search_spv[] =
+#include "shaders/flat_mv_search.spv.inc"
+  ;
+static const uint32_t k_refine_spv[] =
+#include "shaders/flat_mv_refine.spv.inc"
+  ;
+static const uint32_t k_final_spv[] =
+#include "shaders/flat_mv_final.spv.inc"
+  ;
+static const uint32_t k_pack_spv[] =
+#include "shaders/flat_mv_pack.spv.inc"
+  ;
+
+namespace platf::flat_mv_vk {
+  namespace {
+
+    struct pc_t {
+      uint32_t src_w, src_h;
+      uint32_t dst_w, dst_h;
+      uint32_t grid_w, grid_h;
+      int32_t r3;
+      int32_t level;
+      float lam;
+      float step;
+      uint32_t linear_in;
+      uint32_t flags;
+      int32_t origin_x, origin_y;
+      uint32_t cap_w, cap_h;
+      uint32_t y_invert;
+      uint32_t pad;
+    };
+    static_assert(sizeof(pc_t) == 72, "flat mv push constant must match the GLSL block");
+    static_assert(offsetof(pc_t, origin_x) == 48, "origin must sit at byte 48");
+    static_assert(offsetof(pc_t, y_invert) == 64, "yInvert must sit at byte 64");
+
+    struct gpu_t {
+      VkInstance instance = VK_NULL_HANDLE;
+      VkPhysicalDevice phys = VK_NULL_HANDLE;
+      VkDevice dev = VK_NULL_HANDLE;
+      VkQueue queue = VK_NULL_HANDLE;
+      uint32_t qf = 0;
+      float timestamp_period = 1.f;
+      bool timestamps = false;
+      bool modifier_ok = false;
+      VkPhysicalDeviceMemoryProperties mem {};
+      PFN_vkGetMemoryFdPropertiesKHR get_fd_props = nullptr;
+
+      ~gpu_t() {
+        if (dev) {
+          vkDestroyDevice(dev, nullptr);
+        }
+        if (instance) {
+          vkDestroyInstance(instance, nullptr);
+        }
+      }
+
+      gpu_t() = default;
+      gpu_t(const gpu_t &) = delete;
+      gpu_t &operator=(const gpu_t &) = delete;
+    };
+
+    struct img_res_t {
+      VkImage image = VK_NULL_HANDLE;
+      VkImageView view = VK_NULL_HANDLE;
+      VkDeviceMemory memory = VK_NULL_HANDLE;
+      VkImageLayout layout = VK_IMAGE_LAYOUT_UNDEFINED;
+    };
+
+    struct buf_res_t {
+      VkBuffer buffer = VK_NULL_HANDLE;
+      VkDeviceMemory memory = VK_NULL_HANDLE;
+      void *map = nullptr;
+      VkDeviceSize bytes = 0;
+    };
+
+    struct imported_t {
+      dev_t dev = 0;
+      ino_t ino = 0;
+      uint64_t modifier = 0;
+      VkFormat format = VK_FORMAT_UNDEFINED;
+      int width = 0;
+      int height = 0;
+      img_res_t img;
+      bool seen = false;
+    };
+
+    int groups_of(int n) {
+      return (n + 7) / 8;
+    }
+
+    uint32_t find_mem(const gpu_t &g, uint32_t bits, VkMemoryPropertyFlags want) {
+      for (uint32_t i = 0; i < g.mem.memoryTypeCount; ++i) {
+        if ((bits & (1u << i)) && (g.mem.memoryTypes[i].propertyFlags & want) == want) {
+          return i;
+        }
+      }
+      for (uint32_t i = 0; i < g.mem.memoryTypeCount; ++i) {
+        if (bits & (1u << i)) {
+          return i;
+        }
+      }
+      return UINT32_MAX;
+    }
+
+    void destroy_img(VkDevice dev, img_res_t &img) {
+      if (img.view) {
+        vkDestroyImageView(dev, img.view, nullptr);
+      }
+      if (img.image) {
+        vkDestroyImage(dev, img.image, nullptr);
+      }
+      if (img.memory) {
+        vkFreeMemory(dev, img.memory, nullptr);
+      }
+      img = {};
+    }
+
+    void destroy_buf(VkDevice dev, buf_res_t &buf) {
+      if (buf.map && buf.memory) {
+        vkUnmapMemory(dev, buf.memory);
+      }
+      if (buf.buffer) {
+        vkDestroyBuffer(dev, buf.buffer, nullptr);
+      }
+      if (buf.memory) {
+        vkFreeMemory(dev, buf.memory, nullptr);
+      }
+      buf = {};
+    }
+
+    bool make_image(const gpu_t &g, img_res_t &out, int w, int h, VkFormat format, VkImageUsageFlags usage, VkImageTiling tiling, VkMemoryPropertyFlags mem_flags) {
+      VkImageCreateInfo ci {VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+      ci.imageType = VK_IMAGE_TYPE_2D;
+      ci.format = format;
+      ci.extent = {static_cast<uint32_t>(w), static_cast<uint32_t>(h), 1};
+      ci.mipLevels = 1;
+      ci.arrayLayers = 1;
+      ci.samples = VK_SAMPLE_COUNT_1_BIT;
+      ci.tiling = tiling;
+      ci.usage = usage;
+      ci.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+      if (vkCreateImage(g.dev, &ci, nullptr, &out.image) != VK_SUCCESS) {
+        return false;
+      }
+      VkMemoryRequirements req {};
+      vkGetImageMemoryRequirements(g.dev, out.image, &req);
+      VkMemoryAllocateInfo ai {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+      ai.allocationSize = req.size;
+      ai.memoryTypeIndex = find_mem(g, req.memoryTypeBits, mem_flags);
+      if (ai.memoryTypeIndex == UINT32_MAX || vkAllocateMemory(g.dev, &ai, nullptr, &out.memory) != VK_SUCCESS ||
+          vkBindImageMemory(g.dev, out.image, out.memory, 0) != VK_SUCCESS) {
+        destroy_img(g.dev, out);
+        return false;
+      }
+      VkImageViewCreateInfo vi {VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+      vi.image = out.image;
+      vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
+      vi.format = format;
+      vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+      if (vkCreateImageView(g.dev, &vi, nullptr, &out.view) != VK_SUCCESS) {
+        destroy_img(g.dev, out);
+        return false;
+      }
+      out.layout = VK_IMAGE_LAYOUT_UNDEFINED;
+      return true;
+    }
+
+    bool make_buffer(const gpu_t &g, buf_res_t &out, VkDeviceSize bytes, VkBufferUsageFlags usage, VkMemoryPropertyFlags mem_flags, bool mapped) {
+      VkBufferCreateInfo ci {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+      ci.size = bytes;
+      ci.usage = usage;
+      if (vkCreateBuffer(g.dev, &ci, nullptr, &out.buffer) != VK_SUCCESS) {
+        return false;
+      }
+      VkMemoryRequirements req {};
+      vkGetBufferMemoryRequirements(g.dev, out.buffer, &req);
+      VkMemoryAllocateInfo ai {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+      ai.allocationSize = std::max(req.size, bytes);
+      ai.memoryTypeIndex = find_mem(g, req.memoryTypeBits, mem_flags);
+      if (ai.memoryTypeIndex == UINT32_MAX || vkAllocateMemory(g.dev, &ai, nullptr, &out.memory) != VK_SUCCESS ||
+          vkBindBufferMemory(g.dev, out.buffer, out.memory, 0) != VK_SUCCESS) {
+        destroy_buf(g.dev, out);
+        return false;
+      }
+      out.bytes = bytes;
+      if (mapped && vkMapMemory(g.dev, out.memory, 0, ai.allocationSize, 0, &out.map) != VK_SUCCESS) {
+        destroy_buf(g.dev, out);
+        return false;
+      }
+      return true;
+    }
+
+    VkFormat fourcc_format(uint32_t fourcc) {
+      switch (fourcc) {
+        case DRM_FORMAT_XRGB8888:
+        case DRM_FORMAT_ARGB8888:
+          return VK_FORMAT_B8G8R8A8_UNORM;
+        case DRM_FORMAT_XBGR8888:
+        case DRM_FORMAT_ABGR8888:
+          return VK_FORMAT_R8G8B8A8_UNORM;
+        case DRM_FORMAT_XRGB2101010:
+        case DRM_FORMAT_ARGB2101010:
+          return VK_FORMAT_A2R10G10B10_UNORM_PACK32;
+        case DRM_FORMAT_XBGR2101010:
+        case DRM_FORMAT_ABGR2101010:
+          return VK_FORMAT_A2B10G10R10_UNORM_PACK32;
+        default:
+          return VK_FORMAT_UNDEFINED;
+      }
+    }
+
+    bool format_ok(VkPhysicalDevice phys, VkFormat format, VkFormatFeatureFlags need) {
+      VkFormatProperties props {};
+      vkGetPhysicalDeviceFormatProperties(phys, format, &props);
+      return (props.optimalTilingFeatures & need) == need;
+    }
+
+    bool pick_device(gpu_t &g) {
+      VkApplicationInfo app {VK_STRUCTURE_TYPE_APPLICATION_INFO};
+      app.pApplicationName = "sunshine-flat-mv";
+      app.apiVersion = VK_API_VERSION_1_1;
+      const char *inst_ext[] = {VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME, VK_KHR_EXTERNAL_MEMORY_CAPABILITIES_EXTENSION_NAME};
+      uint32_t inst_n = 0;
+      vkEnumerateInstanceExtensionProperties(nullptr, &inst_n, nullptr);
+      std::vector<VkExtensionProperties> inst_have(inst_n);
+      if (inst_n) {
+        vkEnumerateInstanceExtensionProperties(nullptr, &inst_n, inst_have.data());
+      }
+      std::vector<const char *> inst_on;
+      for (const char *want : inst_ext) {
+        for (const auto &have : inst_have) {
+          if (std::strcmp(have.extensionName, want) == 0) {
+            inst_on.push_back(want);
+          }
+        }
+      }
+      VkInstanceCreateInfo ici {VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
+      ici.pApplicationInfo = &app;
+      ici.enabledExtensionCount = static_cast<uint32_t>(inst_on.size());
+      ici.ppEnabledExtensionNames = inst_on.data();
+      if (vkCreateInstance(&ici, nullptr, &g.instance) != VK_SUCCESS) {
+        return false;
+      }
+      uint32_t n = 0;
+      vkEnumeratePhysicalDevices(g.instance, &n, nullptr);
+      if (!n) {
+        return false;
+      }
+      std::vector<VkPhysicalDevice> devs(n);
+      vkEnumeratePhysicalDevices(g.instance, &n, devs.data());
+      int best_score = -1;
+      for (auto phys : devs) {
+        VkPhysicalDeviceProperties props {};
+        vkGetPhysicalDeviceProperties(phys, &props);
+        VkPhysicalDeviceFeatures feat {};
+        vkGetPhysicalDeviceFeatures(phys, &feat);
+        if (!feat.shaderStorageImageExtendedFormats) {
+          continue;
+        }
+        if (!format_ok(phys, VK_FORMAT_R32_SFLOAT, VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT) ||
+            !format_ok(phys, VK_FORMAT_R32G32_SFLOAT, VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT) ||
+            !format_ok(phys, VK_FORMAT_R32G32_SINT, VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT | VK_FORMAT_FEATURE_TRANSFER_SRC_BIT) ||
+            !format_ok(phys, VK_FORMAT_B8G8R8A8_UNORM, VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_TRANSFER_DST_BIT)) {
+          continue;
+        }
+        uint32_t qn = 0;
+        vkGetPhysicalDeviceQueueFamilyProperties(phys, &qn, nullptr);
+        std::vector<VkQueueFamilyProperties> qf(qn);
+        vkGetPhysicalDeviceQueueFamilyProperties(phys, &qn, qf.data());
+        int q_index = -1;
+        bool q_graphics = false;
+        bool q_ts = false;
+        for (uint32_t i = 0; i < qn; ++i) {
+          if ((qf[i].queueFlags & VK_QUEUE_COMPUTE_BIT) == 0) {
+            continue;
+          }
+          const bool graphics = (qf[i].queueFlags & VK_QUEUE_GRAPHICS_BIT) != 0;
+          const bool ts = qf[i].timestampValidBits != 0;
+          if (q_index < 0 || (graphics && !q_graphics) || (graphics == q_graphics && ts && !q_ts)) {
+            q_index = static_cast<int>(i);
+            q_graphics = graphics;
+            q_ts = ts;
+          }
+        }
+        if (q_index < 0) {
+          continue;
+        }
+        int score = props.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU ? 3 :
+                    props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU ? 2 :
+                                                                                  1;
+        if (score > best_score) {
+          best_score = score;
+          g.phys = phys;
+          g.qf = static_cast<uint32_t>(q_index);
+          g.timestamp_period = props.limits.timestampPeriod;
+          g.timestamps = q_ts;
+        }
+      }
+      if (!g.phys) {
+        return false;
+      }
+      uint32_t en = 0;
+      vkEnumerateDeviceExtensionProperties(g.phys, nullptr, &en, nullptr);
+      std::vector<VkExtensionProperties> have(en);
+      if (en) {
+        vkEnumerateDeviceExtensionProperties(g.phys, nullptr, &en, have.data());
+      }
+      auto has = [&](const char *name) {
+        for (const auto &e : have) {
+          if (std::strcmp(e.extensionName, name) == 0) {
+            return true;
+          }
+        }
+        return false;
+      };
+      std::vector<const char *> enable;
+      if (has(VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME)) {
+        enable.push_back(VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME);
+      }
+      if (has(VK_EXT_EXTERNAL_MEMORY_DMA_BUF_EXTENSION_NAME)) {
+        enable.push_back(VK_EXT_EXTERNAL_MEMORY_DMA_BUF_EXTENSION_NAME);
+      }
+      g.modifier_ok = has(VK_EXT_IMAGE_DRM_FORMAT_MODIFIER_EXTENSION_NAME);
+      if (g.modifier_ok) {
+        enable.push_back(VK_EXT_IMAGE_DRM_FORMAT_MODIFIER_EXTENSION_NAME);
+      }
+      float prio = 1.f;
+      VkDeviceQueueCreateInfo qci {VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
+      qci.queueFamilyIndex = g.qf;
+      qci.queueCount = 1;
+      qci.pQueuePriorities = &prio;
+      VkPhysicalDeviceFeatures feat {};
+      feat.shaderStorageImageExtendedFormats = VK_TRUE;
+      VkDeviceCreateInfo dci {VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
+      dci.queueCreateInfoCount = 1;
+      dci.pQueueCreateInfos = &qci;
+      dci.enabledExtensionCount = static_cast<uint32_t>(enable.size());
+      dci.ppEnabledExtensionNames = enable.data();
+      dci.pEnabledFeatures = &feat;
+      if (vkCreateDevice(g.phys, &dci, nullptr, &g.dev) != VK_SUCCESS) {
+        return false;
+      }
+      vkGetDeviceQueue(g.dev, g.qf, 0, &g.queue);
+      vkGetPhysicalDeviceMemoryProperties(g.phys, &g.mem);
+      g.get_fd_props = reinterpret_cast<PFN_vkGetMemoryFdPropertiesKHR>(vkGetDeviceProcAddr(g.dev, "vkGetMemoryFdPropertiesKHR"));
+      VkPhysicalDeviceProperties props {};
+      vkGetPhysicalDeviceProperties(g.phys, &props);
+      BOOST_LOG(info) << "[VIPLE-FRUC-SRV] Linux Vulkan compute ready: "sv << props.deviceName
+                      << " dmabuf="sv << (g.get_fd_props ? 1 : 0) << " modifier="sv << (g.modifier_ok ? 1 : 0);
+      return true;
+    }
+
+    struct pipe_t {
+      VkShaderModule module = VK_NULL_HANDLE;
+      VkDescriptorSetLayout set_layout = VK_NULL_HANDLE;
+      VkPipelineLayout layout = VK_NULL_HANDLE;
+      VkPipeline pipeline = VK_NULL_HANDLE;
+      VkDescriptorSet set = VK_NULL_HANDLE;
+    };
+
+    class engine_t {
+    public:
+      explicit engine_t(gpu_t &gpu):
+          gpu(gpu) {
+      }
+
+      ~engine_t() {
+        shutdown();
+      }
+
+      bool init() {
+        VkCommandPoolCreateInfo pool {VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
+        pool.queueFamilyIndex = gpu.qf;
+        pool.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
+        if (vkCreateCommandPool(gpu.dev, &pool, nullptr, &cmd_pool) != VK_SUCCESS) {
+          return false;
+        }
+        VkCommandBufferAllocateInfo alloc {VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
+        alloc.commandPool = cmd_pool;
+        alloc.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+        alloc.commandBufferCount = 1;
+        if (vkAllocateCommandBuffers(gpu.dev, &alloc, &cmd) != VK_SUCCESS) {
+          return false;
+        }
+        VkFenceCreateInfo fi {VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+        fi.flags = VK_FENCE_CREATE_SIGNALED_BIT;
+        if (vkCreateFence(gpu.dev, &fi, nullptr, &fence) != VK_SUCCESS) {
+          return false;
+        }
+        if (gpu.timestamps) {
+          VkQueryPoolCreateInfo qi {VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
+          qi.queryType = VK_QUERY_TYPE_TIMESTAMP;
+          qi.queryCount = 2;
+          if (vkCreateQueryPool(gpu.dev, &qi, nullptr, &query) != VK_SUCCESS) {
+            gpu.timestamps = false;
+          }
+        }
+        VkSamplerCreateInfo si {VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
+        si.magFilter = VK_FILTER_NEAREST;
+        si.minFilter = VK_FILTER_NEAREST;
+        si.addressModeU = si.addressModeV = si.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+        if (vkCreateSampler(gpu.dev, &si, nullptr, &sampler) != VK_SUCCESS) {
+          return false;
+        }
+        std::vector<VkDescriptorPoolSize> sizes = {
+          {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 64},
+          {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 64},
+        };
+        VkDescriptorPoolCreateInfo dpi {VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+        dpi.maxSets = 16;
+        dpi.poolSizeCount = static_cast<uint32_t>(sizes.size());
+        dpi.pPoolSizes = sizes.data();
+        if (vkCreateDescriptorPool(gpu.dev, &dpi, nullptr, &desc_pool) != VK_SUCCESS) {
+          return false;
+        }
+        if (!make_pipe(luma, k_luma_spv, sizeof(k_luma_spv), {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE}) ||
+            !make_pipe(down, k_down_spv, sizeof(k_down_spv), {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE}) ||
+            !make_pipe(search, k_search_spv, sizeof(k_search_spv), {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE}) ||
+            !make_pipe(refine, k_refine_spv, sizeof(k_refine_spv), {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE}) ||
+            !make_pipe(final_p, k_final_spv, sizeof(k_final_spv), {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE}) ||
+            !make_pipe(pack, k_pack_spv, sizeof(k_pack_spv), {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE})) {
+          return false;
+        }
+        // 降採樣跟細化每層一組 descriptor，管線共用。
+        if (!alloc_sets(down, down_sets, 3) || !alloc_sets(refine, refine_sets, 3)) {
+          return false;
+        }
+        ok = true;
+        stat_t0 = std::chrono::steady_clock::now();
+        return true;
+      }
+
+      void observe(encode_device_t &dev, img_t &img) {
+        frame_missed = false;
+        if (!ok || config::video.flat_fruc_srv_test_suppress || auto_off) {
+          return;
+        }
+        const auto t0 = std::chrono::steady_clock::now();
+        if (!wait_fence(200)) {
+          frame_missed = true;
+          return;
+        }
+        sync_config(dev);
+        if (!bind_source(dev, img) || !ensure_size(frame_w, frame_h) || !record_and_submit()) {
+          frame_missed = true;
+          return;
+        }
+        const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        prep_ms += ms;
+        ++prep_n;
+      }
+
+      bool take(std::vector<uint8_t> &nal) {
+        if (config::video.flat_fruc_srv_test_suppress || !ok || src_w == 0) {
+          return false;
+        }
+        const auto t0 = std::chrono::steady_clock::now();
+        const double interval_ms = have_last_take ? std::chrono::duration<double, std::milli>(t0 - last_take).count() : 0.0;
+        last_take = t0;
+        have_last_take = true;
+        overlapped = submitted;
+
+        if (auto_off) {
+          if (t0 < auto_retry_at) {
+            emit_host_off(nal);
+            ++st_frames;
+            st_bytes += nal.size();
+            log_stats();
+            return true;
+          }
+          auto_off = false;
+          have_prev = 0;
+          fresh = false;
+          prev_gw = prev_gh = 0;
+          prev_qx.clear();
+          prev_qy.clear();
+          auto_bad_secs = auto_good_secs = 0;
+          auto_warm_secs = 0;
+          mon_cost_sum = mon_interval_sum = 0;
+          mon_cost_n = mon_interval_n = 0;
+          mon_costs.clear();
+          mon_t0 = t0;
+          BOOST_LOG(info) << "[VIPLE-FRUC-SRV] server re-enabling vector work (retry #"sv << auto_retries << "): measuring again"sv;
+        }
+
+        if (test_delay_ms > 0 && (test_delay_secs <= 0 || t0 < test_delay_until)) {
+          std::this_thread::sleep_for(std::chrono::milliseconds(test_delay_ms));
+        }
+
+        // 這一張算不出向量（dmabuf 匯入失敗）就不要送「靜止」。連續這樣 client 才會在 2 秒後退回。
+        if (frame_missed && !fresh) {
+          frame_missed = false;
+          return false;
+        }
+        frame_missed = false;
+
+        if (submitted) {
+          wait_fence(500);
+          read_timestamps();
+          submitted = false;
+        }
+
+        flat_mv_wire::header_t h {};
+        h.version = flat_mv_wire::k_version;
+        h.cell_log2 = static_cast<uint8_t>(cell_log2);
+        h.step_q3 = 8;
+        h.grid_w = static_cast<uint16_t>(gw);
+        h.grid_h = static_cast<uint16_t>(gh);
+        h.src_w = static_cast<uint16_t>(src_w);
+        h.src_h = static_cast<uint16_t>(src_h);
+        bool have_field = false;
+        if (!fresh) {
+          h.flags = flat_mv_wire::k_flag_static;
+          ++st_static;
+        } else if (fresh_reset || !copy_ready) {
+          h.flags = flat_mv_wire::k_flag_reset;
+        } else if (q_buf.map && cost_buf.map) {
+          qx.resize(static_cast<size_t>(gw) * gh);
+          qy.resize(static_cast<size_t>(gw) * gh);
+          const auto *qsrc = static_cast<const int32_t *>(q_buf.map);
+          size_t zeros = 0;
+          double speed = 0;
+          for (int y = 0; y < gh; ++y) {
+            for (int x = 0; x < gw; ++x) {
+              const size_t i = static_cast<size_t>(y) * gw + x;
+              const int32_t vx = qsrc[2 * i];
+              const int32_t vy = qsrc[2 * i + 1];
+              const int16_t sx = static_cast<int16_t>(std::clamp(vx, -32768, 32767));
+              const int16_t sy = static_cast<int16_t>(std::clamp(vy, -32768, 32767));
+              qx[i] = sx;
+              qy[i] = sy;
+              zeros += (sx == 0 && sy == 0) ? 1 : 0;
+              speed += std::abs(static_cast<double>(sx)) + std::abs(static_cast<double>(sy));
+            }
+          }
+          st_zero += static_cast<double>(zeros) / static_cast<double>(std::max(1, gw * gh));
+          have_field = true;
+          float mean_resid = 0.f;
+          float low_ratio = 0.f;
+          const auto *cost = static_cast<const float *>(cost_buf.map);
+          double sum = 0;
+          size_t n = 0, low = 0;
+          for (int y = 0; y < g8h; y += 2) {
+            for (int x = 0; x < g8w; x += 2) {
+              const float v = cost[static_cast<size_t>(y) * g8w + x];
+              sum += v;
+              if (v > 0.05f) {
+                ++low;
+              }
+              ++n;
+            }
+          }
+          if (n) {
+            mean_resid = static_cast<float>(sum / static_cast<double>(n));
+            low_ratio = static_cast<float>(low) / static_cast<float>(n);
+          }
+          const float mean_speed = static_cast<float>(speed / static_cast<double>(std::max(1, gw * gh * 2)));
+          const float tdelta = flat_mv_wire::temporal_delta(qx.data(), qy.data(), gw, gh, prev_qx.data(), prev_qy.data(), prev_gw, prev_gh);
+          if (flat_mv_wire::low_confidence(mean_resid, low_ratio, mean_speed, tdelta)) {
+            h.flags |= flat_mv_wire::k_flag_low_confidence;
+            ++st_low_conf;
+          }
+          st_resid += mean_resid;
+          prev_qx = qx;
+          prev_qy = qy;
+          prev_gw = gw;
+          prev_gh = gh;
+        } else {
+          h.flags = flat_mv_wire::k_flag_reset;
+        }
+        fresh = false;
+        copy_ready = false;
+        flat_mv_wire::encode(h, have_field ? qx.data() : nullptr, have_field ? qy.data() : nullptr, body);
+        flat_mv_wire::wrap_sei(codec, body, nal);
+        ++st_frames;
+        ++stat_frames;
+        st_bytes += nal.size();
+        const double cpu_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        st_cpu_ms += cpu_ms;
+        monitor_after_take(cpu_ms, interval_ms);
+        log_stats();
+        return true;
+      }
+
+    private:
+      gpu_t &gpu;
+      bool ok = false;
+      VkCommandPool cmd_pool = VK_NULL_HANDLE;
+      VkCommandBuffer cmd = VK_NULL_HANDLE;
+      VkFence fence = VK_NULL_HANDLE;
+      VkQueryPool query = VK_NULL_HANDLE;
+      VkSampler sampler = VK_NULL_HANDLE;
+      VkDescriptorPool desc_pool = VK_NULL_HANDLE;
+      pipe_t luma, down, search, refine, final_p, pack;
+      VkDescriptorSet down_sets[3] = {};
+      VkDescriptorSet refine_sets[3] = {};
+
+      img_res_t lv[4][2];
+      img_res_t vec[5];
+      img_res_t cost;
+      img_res_t quant;
+      buf_res_t q_buf, cost_buf;
+      img_res_t upload;
+      buf_res_t upload_buf;
+      int upload_w = 0, upload_h = 0;
+      int frame_w = 0, frame_h = 0;
+      int level_w[4] = {};
+      int level_h[4] = {};
+      std::vector<imported_t> cache;
+      int import_index = -1;
+      bool import_is_dmabuf = false;
+
+      bool images_undefined = false;
+      bool submitted = false;
+      bool copy_ready = false;
+      bool frame_missed = false;
+      int codec = 1;
+      int cell_log2 = 4;
+      int fps = 60;
+      int src_w = 0, src_h = 0;
+      int g8w = 0, g8h = 0, g16w = 0, g16h = 0, gw = 0, gh = 0;
+      int cur = 0;
+      int have_prev = 0;
+      bool fresh = false;
+      bool fresh_reset = false;
+      bool overlapped = false;
+      bool configured = false;
+      int origin_x = 0, origin_y = 0;
+      int cap_w = 0, cap_h = 0;
+      int y_invert = 0;
+      int linear_in = 0;
+      std::string path = "none";
+      bool logged_fail = false;
+
+      std::vector<int16_t> qx, qy, prev_qx, prev_qy;
+      std::vector<uint8_t> body;
+      int prev_gw = 0, prev_gh = 0;
+
+      std::chrono::steady_clock::time_point stat_t0 {};
+      uint32_t st_frames = 0, st_static = 0, st_gpu_n = 0, st_low_conf = 0, prep_n = 0, stat_frames = 0;
+      uint64_t st_bytes = 0;
+      double st_gpu_ms = 0, st_cpu_ms = 0, st_zero = 0, st_resid = 0, prep_ms = 0;
+      double latest_gpu_ms = 0;
+      bool auto_off = false;
+      uint8_t auto_reason = 0;
+      double auto_gpu_ms = 0, auto_cpu_ms = 0, auto_budget_ms = 16.6667;
+      int auto_load_pct = 0, auto_bad_secs = 0, auto_good_secs = 0, auto_warm_secs = 0, auto_retries = 0;
+      std::chrono::steady_clock::time_point auto_retry_at {}, mon_t0 {}, last_take {}, test_delay_until {};
+      bool have_last_take = false;
+      double mon_cost_sum = 0, mon_interval_sum = 0;
+      uint32_t mon_cost_n = 0, mon_interval_n = 0;
+      std::vector<float> mon_costs;
+      int test_delay_ms = 0, test_delay_secs = 0;
+
+      void shutdown() {
+        if (gpu.dev && fence) {
+          vkWaitForFences(gpu.dev, 1, &fence, VK_TRUE, 500000000ull);
+        }
+        auto kill_pipe = [&](pipe_t &p) {
+          if (p.pipeline) vkDestroyPipeline(gpu.dev, p.pipeline, nullptr);
+          if (p.layout) vkDestroyPipelineLayout(gpu.dev, p.layout, nullptr);
+          if (p.set_layout) vkDestroyDescriptorSetLayout(gpu.dev, p.set_layout, nullptr);
+          if (p.module) vkDestroyShaderModule(gpu.dev, p.module, nullptr);
+          p = {};
+        };
+        if (gpu.dev) {
+          kill_pipe(luma);
+          kill_pipe(down);
+          kill_pipe(search);
+          kill_pipe(refine);
+          kill_pipe(final_p);
+          kill_pipe(pack);
+          if (desc_pool) vkDestroyDescriptorPool(gpu.dev, desc_pool, nullptr);
+          if (sampler) vkDestroySampler(gpu.dev, sampler, nullptr);
+          if (query) vkDestroyQueryPool(gpu.dev, query, nullptr);
+          for (auto &imp : cache) destroy_img(gpu.dev, imp.img);
+          for (auto &level : lv) {
+            destroy_img(gpu.dev, level[0]);
+            destroy_img(gpu.dev, level[1]);
+          }
+          for (auto &v : vec) destroy_img(gpu.dev, v);
+          destroy_img(gpu.dev, cost);
+          destroy_img(gpu.dev, quant);
+          destroy_img(gpu.dev, upload);
+          destroy_buf(gpu.dev, q_buf);
+          destroy_buf(gpu.dev, cost_buf);
+          destroy_buf(gpu.dev, upload_buf);
+          if (cmd_pool) vkDestroyCommandPool(gpu.dev, cmd_pool, nullptr);
+          if (fence) vkDestroyFence(gpu.dev, fence, nullptr);
+        }
+        cache.clear();
+        ok = false;
+      }
+
+      bool make_pipe(pipe_t &p, const uint32_t *spv, size_t bytes, std::initializer_list<VkDescriptorType> bindings) {
+        VkShaderModuleCreateInfo mi {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+        mi.codeSize = bytes;
+        mi.pCode = spv;
+        if (vkCreateShaderModule(gpu.dev, &mi, nullptr, &p.module) != VK_SUCCESS) {
+          return false;
+        }
+        std::vector<VkDescriptorSetLayoutBinding> b;
+        uint32_t i = 0;
+        for (auto type : bindings) {
+          VkDescriptorSetLayoutBinding one {};
+          one.binding = i++;
+          one.descriptorType = type;
+          one.descriptorCount = 1;
+          one.stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+          b.push_back(one);
+        }
+        VkDescriptorSetLayoutCreateInfo li {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+        li.bindingCount = static_cast<uint32_t>(b.size());
+        li.pBindings = b.data();
+        if (vkCreateDescriptorSetLayout(gpu.dev, &li, nullptr, &p.set_layout) != VK_SUCCESS) {
+          return false;
+        }
+        VkPushConstantRange range {VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc_t)};
+        VkPipelineLayoutCreateInfo pl {VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+        pl.setLayoutCount = 1;
+        pl.pSetLayouts = &p.set_layout;
+        pl.pushConstantRangeCount = 1;
+        pl.pPushConstantRanges = &range;
+        if (vkCreatePipelineLayout(gpu.dev, &pl, nullptr, &p.layout) != VK_SUCCESS) {
+          return false;
+        }
+        VkPipelineShaderStageCreateInfo stage {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
+        stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
+        stage.module = p.module;
+        stage.pName = "main";
+        VkComputePipelineCreateInfo ci {VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
+        ci.stage = stage;
+        ci.layout = p.layout;
+        if (vkCreateComputePipelines(gpu.dev, VK_NULL_HANDLE, 1, &ci, nullptr, &p.pipeline) != VK_SUCCESS) {
+          return false;
+        }
+        VkDescriptorSetAllocateInfo ai {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+        ai.descriptorPool = desc_pool;
+        ai.descriptorSetCount = 1;
+        ai.pSetLayouts = &p.set_layout;
+        return vkAllocateDescriptorSets(gpu.dev, &ai, &p.set) == VK_SUCCESS;
+      }
+
+      bool alloc_sets(pipe_t &p, VkDescriptorSet *out, int n) {
+        std::vector<VkDescriptorSetLayout> layouts(static_cast<size_t>(n), p.set_layout);
+        VkDescriptorSetAllocateInfo ai {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+        ai.descriptorPool = desc_pool;
+        ai.descriptorSetCount = static_cast<uint32_t>(n);
+        ai.pSetLayouts = layouts.data();
+        return vkAllocateDescriptorSets(gpu.dev, &ai, out) == VK_SUCCESS;
+      }
+
+      void write_desc(VkDescriptorSet set, uint32_t binding, VkDescriptorType type, VkImageView view, VkImageLayout layout) {
+        VkDescriptorImageInfo info {type == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER ? sampler : VK_NULL_HANDLE, view, layout};
+        VkWriteDescriptorSet w {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+        w.dstSet = set;
+        w.dstBinding = binding;
+        w.descriptorCount = 1;
+        w.descriptorType = type;
+        w.pImageInfo = &info;
+        vkUpdateDescriptorSets(gpu.dev, 1, &w, 0, nullptr);
+      }
+
+      void rescue_fence() {
+        // reset 之後如果沒送出工作，fence 會一直 unsignaled，下一張就卡住。送一個空的 command buffer 把它信號化。
+        vkResetCommandBuffer(cmd, 0);
+        VkCommandBufferBeginInfo begin {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+        if (vkBeginCommandBuffer(cmd, &begin) != VK_SUCCESS || vkEndCommandBuffer(cmd) != VK_SUCCESS) {
+          return;
+        }
+        VkSubmitInfo submit {VK_STRUCTURE_TYPE_SUBMIT_INFO};
+        submit.commandBufferCount = 1;
+        submit.pCommandBuffers = &cmd;
+        vkQueueSubmit(gpu.queue, 1, &submit, fence);
+      }
+
+      bool wait_fence(uint64_t timeout_ms) {
+        if (!fence) {
+          return false;
+        }
+        const VkResult r = vkWaitForFences(gpu.dev, 1, &fence, VK_TRUE, timeout_ms * 1000000ull);
+        return r == VK_SUCCESS;
+      }
+
+      void sync_config(encode_device_t &dev) {
+        if (configured) {
+          return;
+        }
+        codec = dev.flat_mv_codec;
+        cell_log2 = dev.flat_mv_cell_log2 >= 3 && dev.flat_mv_cell_log2 <= 5 ? dev.flat_mv_cell_log2 : 4;
+        fps = dev.flat_mv_fps > 0 ? dev.flat_mv_fps : 60;
+        test_delay_ms = std::max(0, dev.flat_mv_test_delay_ms);
+        test_delay_secs = dev.flat_mv_test_delay_secs;
+        test_delay_until = std::chrono::steady_clock::now() + std::chrono::seconds(test_delay_secs > 0 ? test_delay_secs : 0);
+        configured = true;
+      }
+
+      bool bind_source(encode_device_t &dev, img_t &img) {
+        import_index = -1;
+        import_is_dmabuf = false;
+        if (auto *desc = dynamic_cast<egl::img_descriptor_t *>(&img); desc && desc->sequence != 0 && desc->sd.fds[0] >= 0) {
+          int rw = dev.flat_mv_region_w > 0 ? dev.flat_mv_region_w : desc->sd.width;
+          int rh = dev.flat_mv_region_h > 0 ? dev.flat_mv_region_h : desc->sd.height;
+          int ox = dev.flat_mv_region_w > 0 ? dev.flat_mv_origin_x : 0;
+          int oy = dev.flat_mv_region_h > 0 ? dev.flat_mv_origin_y : 0;
+          if (desc->sd.width <= 0 || desc->sd.height <= 0) {
+            return false;
+          }
+          ox = std::clamp(ox, 0, desc->sd.width - 1);
+          oy = std::clamp(oy, 0, desc->sd.height - 1);
+          rw = std::min(rw, desc->sd.width - ox);
+          rh = std::min(rh, desc->sd.height - oy);
+          if (rw < 64 || rh < 64) {
+            return false;
+          }
+          if (!import_dmabuf(desc->sd)) {
+            if (upload_linear_dmabuf(desc->sd, ox, oy, rw, rh, desc->y_invert)) {
+              origin_x = origin_y = 0;
+              cap_w = frame_w = rw;
+              cap_h = frame_h = rh;
+              y_invert = 0;
+              path = "upload";
+              return true;
+            }
+            if (!img.data) {
+              if (!logged_fail) {
+                logged_fail = true;
+                BOOST_LOG(warning) << "[VIPLE-FRUC-SRV] dmabuf import failed; this frame has no CPU pixels (cursor is a separate plane). fourcc=0x"sv
+                                   << std::hex << desc->sd.fourcc << " modifier=0x"sv << desc->sd.modifier << std::dec
+                                   << ". Tiled scanout without a linear fallback sends no vectors; the client falls back after 2 s."sv;
+              }
+              return false;
+            }
+            // 匯入失敗但擷取端已複製 CPU 像素（portal MAP_BUFFERS）：改走上傳。
+          } else {
+          origin_x = ox;
+          origin_y = oy;
+          cap_w = desc->sd.width;
+          cap_h = desc->sd.height;
+          frame_w = rw;
+          frame_h = rh;
+          y_invert = desc->y_invert ? 1 : 0;
+          linear_in = 0;
+          path = "dmabuf";
+          import_is_dmabuf = true;
+          return true;
+          }
+        }
+        if (!img.data || reinterpret_cast<std::uintptr_t>(img.data) == static_cast<std::uintptr_t>(-1) || img.pixel_pitch != 4 || img.width < 64 || img.height < 64) {
+          return false;
+        }
+        const int pitch = img.row_pitch > 0 ? img.row_pitch : img.width * 4;
+        if (!upload_pixels(img.data, pitch, img.width, img.height)) {
+          return false;
+        }
+        origin_x = origin_y = 0;
+        cap_w = frame_w = img.width;
+        cap_h = frame_h = img.height;
+        y_invert = 0;
+        linear_in = 0;
+        path = "upload";
+        return true;
+      }
+
+      bool import_dmabuf(const egl::surface_descriptor_t &sd) {
+        if (!gpu.get_fd_props) {
+          return false;
+        }
+        const VkFormat format = fourcc_format(sd.fourcc);
+        if (format == VK_FORMAT_UNDEFINED || sd.width <= 0 || sd.height <= 0) {
+          return false;
+        }
+        struct stat st {};
+        if (fstat(sd.fds[0], &st) != 0) {
+          return false;
+        }
+        for (int i = 0; i < static_cast<int>(cache.size()); ++i) {
+          auto &slot = cache[static_cast<size_t>(i)];
+          if (slot.dev == st.st_dev && slot.ino == st.st_ino && slot.modifier == sd.modifier && slot.format == format && slot.width == sd.width && slot.height == sd.height && slot.img.view) {
+            import_index = i;
+            return true;
+          }
+        }
+        const bool linear_mod = sd.modifier == DRM_FORMAT_MOD_LINEAR || sd.modifier == DRM_FORMAT_MOD_INVALID;
+        img_res_t created;
+        if (!import_one(sd, format, sd.modifier != DRM_FORMAT_MOD_INVALID, created) && linear_mod) {
+          import_one(sd, format, false, created);
+        }
+        if (!created.image) {
+          return false;
+        }
+        if (cache.size() >= 4) {
+          destroy_img(gpu.dev, cache.front().img);
+          cache.erase(cache.begin());
+        }
+        imported_t slot;
+        slot.dev = st.st_dev;
+        slot.ino = st.st_ino;
+        slot.modifier = sd.modifier;
+        slot.format = format;
+        slot.width = sd.width;
+        slot.height = sd.height;
+        slot.img = created;
+        slot.seen = false;
+        cache.push_back(slot);
+        import_index = static_cast<int>(cache.size()) - 1;
+        if (!logged_fail) {
+          BOOST_LOG(info) << "[VIPLE-FRUC-SRV] dmabuf imported "sv << sd.width << 'x' << sd.height << " fourcc=0x"sv << std::hex << sd.fourcc
+                          << " modifier=0x"sv << sd.modifier << std::dec;
+        }
+        return true;
+      }
+
+      bool import_one(const egl::surface_descriptor_t &sd, VkFormat format, bool use_modifier, img_res_t &out) {
+        if (use_modifier && !gpu.modifier_ok) {
+          return false;
+        }
+        int fd = ::fcntl(sd.fds[0], F_DUPFD_CLOEXEC, 0);
+        if (fd < 0) {
+          return false;
+        }
+        VkMemoryFdPropertiesKHR fd_props {VK_STRUCTURE_TYPE_MEMORY_FD_PROPERTIES_KHR};
+        if (gpu.get_fd_props(gpu.dev, VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT, fd, &fd_props) != VK_SUCCESS) {
+          ::close(fd);
+          return false;
+        }
+        VkExternalMemoryImageCreateInfo ext {VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO};
+        ext.handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT;
+        std::array<VkSubresourceLayout, 4> layouts {};
+        VkImageDrmFormatModifierExplicitCreateInfoEXT drm {VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_EXPLICIT_CREATE_INFO_EXT};
+        VkImageTiling tiling = VK_IMAGE_TILING_LINEAR;
+        if (use_modifier) {
+          int planes = 0;
+          for (int i = 0; i < 4 && sd.fds[i] >= 0; ++i) {
+            layouts[static_cast<size_t>(i)].offset = sd.offsets[i];
+            layouts[static_cast<size_t>(i)].rowPitch = sd.pitches[i];
+            ++planes;
+          }
+          if (planes < 1) {
+            planes = 1;
+            layouts[0].offset = sd.offsets[0];
+            layouts[0].rowPitch = sd.pitches[0];
+          }
+          drm.drmFormatModifier = sd.modifier;
+          drm.drmFormatModifierPlaneCount = static_cast<uint32_t>(planes);
+          drm.pPlaneLayouts = layouts.data();
+          ext.pNext = &drm;
+          tiling = VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT;
+        }
+        VkImageCreateInfo ci {VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+        ci.pNext = &ext;
+        ci.imageType = VK_IMAGE_TYPE_2D;
+        ci.format = format;
+        ci.extent = {static_cast<uint32_t>(sd.width), static_cast<uint32_t>(sd.height), 1};
+        ci.mipLevels = 1;
+        ci.arrayLayers = 1;
+        ci.samples = VK_SAMPLE_COUNT_1_BIT;
+        ci.tiling = tiling;
+        ci.usage = VK_IMAGE_USAGE_SAMPLED_BIT;
+        if (vkCreateImage(gpu.dev, &ci, nullptr, &out.image) != VK_SUCCESS) {
+          ::close(fd);
+          out = {};
+          return false;
+        }
+        VkMemoryRequirements req {};
+        vkGetImageMemoryRequirements(gpu.dev, out.image, &req);
+        VkImportMemoryFdInfoKHR imp {VK_STRUCTURE_TYPE_IMPORT_MEMORY_FD_INFO_KHR};
+        imp.handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT;
+        imp.fd = fd;
+        VkMemoryAllocateInfo ai {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+        ai.pNext = &imp;
+        ai.allocationSize = req.size;
+        const uint32_t bits = fd_props.memoryTypeBits ? fd_props.memoryTypeBits : req.memoryTypeBits;
+        ai.memoryTypeIndex = find_mem(gpu, bits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+        if (ai.memoryTypeIndex == UINT32_MAX || vkAllocateMemory(gpu.dev, &ai, nullptr, &out.memory) != VK_SUCCESS) {
+          ::close(fd);
+          destroy_img(gpu.dev, out);
+          return false;
+        }
+        if (vkBindImageMemory(gpu.dev, out.image, out.memory, 0) != VK_SUCCESS) {
+          destroy_img(gpu.dev, out);
+          return false;
+        }
+        VkImageViewCreateInfo vi {VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+        vi.image = out.image;
+        vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
+        vi.format = format;
+        vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        if (vkCreateImageView(gpu.dev, &vi, nullptr, &out.view) != VK_SUCCESS) {
+          destroy_img(gpu.dev, out);
+          return false;
+        }
+        out.layout = VK_IMAGE_LAYOUT_UNDEFINED;
+        return true;
+      }
+
+      bool upload_linear_dmabuf(const egl::surface_descriptor_t &sd, int ox, int oy, int rw, int rh, bool invert) {
+        // 上傳緩衝固定當 BGRA。ABGR／10-bit 只走匯入，避免色序錯了還送向量。
+        if (fourcc_format(sd.fourcc) != VK_FORMAT_B8G8R8A8_UNORM) {
+          return false;
+        }
+        if (sd.modifier != DRM_FORMAT_MOD_LINEAR && sd.modifier != DRM_FORMAT_MOD_INVALID) {
+          return false;
+        }
+        if (sd.pitches[0] < static_cast<uint32_t>((ox + rw) * 4)) {
+          return false;
+        }
+        const size_t map_bytes = static_cast<size_t>(sd.pitches[0]) * static_cast<size_t>(sd.height);
+        void *mapped = ::mmap(nullptr, map_bytes, PROT_READ, MAP_SHARED, sd.fds[0], sd.offsets[0]);
+        if (mapped == MAP_FAILED) {
+          return false;
+        }
+        std::vector<uint8_t> packed(static_cast<size_t>(rw) * rh * 4);
+        const auto *base = static_cast<const uint8_t *>(mapped);
+        for (int y = 0; y < rh; ++y) {
+          const int sy = invert ? (sd.height - 1 - (oy + y)) : (oy + y);
+          if (sy < 0 || sy >= sd.height) {
+            continue;
+          }
+          std::memcpy(packed.data() + static_cast<size_t>(y) * rw * 4, base + static_cast<size_t>(sy) * sd.pitches[0] + static_cast<size_t>(ox) * 4, static_cast<size_t>(rw) * 4);
+        }
+        ::munmap(mapped, map_bytes);
+        return upload_pixels(packed.data(), rw * 4, rw, rh);
+      }
+
+      bool upload_pixels(const uint8_t *data, int pitch, int w, int h) {
+        const VkDeviceSize bytes = static_cast<VkDeviceSize>(w) * h * 4;
+        if (upload_w != w || upload_h != h || !upload.image || upload_buf.bytes < bytes) {
+          destroy_img(gpu.dev, upload);
+          destroy_buf(gpu.dev, upload_buf);
+          if (!make_image(gpu, upload, w, h, VK_FORMAT_B8G8R8A8_UNORM, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, VK_IMAGE_TILING_OPTIMAL, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)) {
+            return false;
+          }
+          if (!make_buffer(gpu, upload_buf, bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, true)) {
+            return false;
+          }
+          upload_w = w;
+          upload_h = h;
+        }
+        auto *dst = static_cast<uint8_t *>(upload_buf.map);
+        for (int y = 0; y < h; ++y) {
+          std::memcpy(dst + static_cast<size_t>(y) * w * 4, data + static_cast<size_t>(y) * pitch, static_cast<size_t>(w) * 4);
+        }
+        return true;
+      }
+
+      void release_sized() {
+        for (auto &level : lv) {
+          destroy_img(gpu.dev, level[0]);
+          destroy_img(gpu.dev, level[1]);
+        }
+        for (auto &v : vec) destroy_img(gpu.dev, v);
+        destroy_img(gpu.dev, cost);
+        destroy_img(gpu.dev, quant);
+        destroy_buf(gpu.dev, q_buf);
+        destroy_buf(gpu.dev, cost_buf);
+        src_w = src_h = 0;
+        have_prev = 0;
+        images_undefined = false;
+      }
+
+      bool ensure_size(int w, int h) {
+        if (w == src_w && h == src_h && lv[0][0].image) {
+          return true;
+        }
+        // src_w 已被 bind_source 寫成內容尺寸；這裡用呼叫端傳入的值重建。先清掉舊的。
+        const int want_w = w;
+        const int want_h = h;
+        release_sized();
+        if (want_w < 64 || want_h < 64) {
+          return false;
+        }
+        int lw = want_w / 2;
+        int lh = want_h / 2;
+        int level_i = 0;
+        for (auto &level : lv) {
+          const int ww = std::max(1, lw);
+          const int hh = std::max(1, lh);
+          level_w[level_i] = ww;
+          level_h[level_i] = hh;
+          ++level_i;
+          for (int i = 0; i < 2; ++i) {
+            if (!make_image(gpu, level[i], ww, hh, VK_FORMAT_R32_SFLOAT, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT, VK_IMAGE_TILING_OPTIMAL, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)) {
+              release_sized();
+              return false;
+            }
+          }
+          lw = (lw + 1) / 2;
+          lh = (lh + 1) / 2;
+        }
+        g8w = (want_w + 7) / 8;
+        g8h = (want_h + 7) / 8;
+        g16w = (want_w + 15) / 16;
+        g16h = (want_h + 15) / 16;
+        const int cell = 1 << cell_log2;
+        gw = (want_w + cell - 1) / cell;
+        gh = (want_h + cell - 1) / cell;
+        for (int i = 0; i < 5; ++i) {
+          const int vw = i == 0 ? g16w : g8w;
+          const int vh = i == 0 ? g16h : g8h;
+          if (!make_image(gpu, vec[i], vw, vh, VK_FORMAT_R32G32_SFLOAT, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT, VK_IMAGE_TILING_OPTIMAL, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)) {
+            release_sized();
+            return false;
+          }
+        }
+        if (!make_image(gpu, cost, g8w, g8h, VK_FORMAT_R32_SFLOAT, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT, VK_IMAGE_TILING_OPTIMAL, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) ||
+            !make_image(gpu, quant, gw, gh, VK_FORMAT_R32G32_SINT, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT, VK_IMAGE_TILING_OPTIMAL, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)) {
+          release_sized();
+          return false;
+        }
+        if (!make_buffer(gpu, q_buf, static_cast<VkDeviceSize>(gw) * gh * 8, VK_BUFFER_USAGE_TRANSFER_DST_BIT, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, true) ||
+            !make_buffer(gpu, cost_buf, static_cast<VkDeviceSize>(g8w) * g8h * 4, VK_BUFFER_USAGE_TRANSFER_DST_BIT, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, true)) {
+          release_sized();
+          return false;
+        }
+        src_w = want_w;
+        src_h = want_h;
+        have_prev = 0;
+        images_undefined = true;
+        BOOST_LOG(info) << "[VIPLE-FRUC-SRV] server motion field "sv << src_w << 'x' << src_h << " -> grid "sv << gw << 'x' << gh
+                        << " (cell "sv << cell << " px, search 1/16 grid "sv << g16w << 'x' << g16h << ", path="sv << path << ')';
+        return true;
+      }
+
+      void barrier_images(const std::vector<VkImage> &images, VkAccessFlags src_a, VkAccessFlags dst_a, VkImageLayout old_l, VkImageLayout new_l, VkPipelineStageFlags src_s, VkPipelineStageFlags dst_s) {
+        std::vector<VkImageMemoryBarrier> bars;
+        for (VkImage image : images) {
+          if (!image) continue;
+          VkImageMemoryBarrier b {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+          b.srcAccessMask = src_a;
+          b.dstAccessMask = dst_a;
+          b.oldLayout = old_l;
+          b.newLayout = new_l;
+          b.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+          b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+          b.image = image;
+          b.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+          bars.push_back(b);
+        }
+        if (!bars.empty()) {
+          vkCmdPipelineBarrier(cmd, src_s, dst_s, 0, 0, nullptr, 0, nullptr, static_cast<uint32_t>(bars.size()), bars.data());
+        }
+      }
+
+      void push(pipe_t &p, int dw, int dh, int gridw, int gridh, int level, uint32_t flags) {
+        pc_t pc {};
+        pc.src_w = static_cast<uint32_t>(src_w);
+        pc.src_h = static_cast<uint32_t>(src_h);
+        pc.dst_w = static_cast<uint32_t>(dw);
+        pc.dst_h = static_cast<uint32_t>(dh);
+        pc.grid_w = static_cast<uint32_t>(gridw);
+        pc.grid_h = static_cast<uint32_t>(gridh);
+        pc.r3 = 8;
+        pc.level = level;
+        pc.lam = 0.0015f;
+        pc.step = 1.f;
+        pc.linear_in = static_cast<uint32_t>(linear_in);
+        pc.flags = flags;
+        pc.origin_x = origin_x;
+        pc.origin_y = origin_y;
+        pc.cap_w = static_cast<uint32_t>(std::max(1, cap_w));
+        pc.cap_h = static_cast<uint32_t>(std::max(1, cap_h));
+        pc.y_invert = static_cast<uint32_t>(y_invert);
+        vkCmdPushConstants(cmd, p.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), &pc);
+      }
+
+      void bind_dispatch(pipe_t &p, VkDescriptorSet set, int gx, int gy) {
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, p.pipeline);
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, p.layout, 0, 1, &set, 0, nullptr);
+        vkCmdDispatch(cmd, static_cast<uint32_t>(std::max(1, gx)), static_cast<uint32_t>(std::max(1, gy)), 1);
+      }
+
+      bool record_and_submit() {
+        const int c = cur;
+        const int p = 1 - c;
+        vkResetFences(gpu.dev, 1, &fence);
+        vkResetCommandBuffer(cmd, 0);
+        VkCommandBufferBeginInfo begin {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+        begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+        if (vkBeginCommandBuffer(cmd, &begin) != VK_SUCCESS) {
+          rescue_fence();
+          return false;
+        }
+        if (images_undefined) {
+          std::vector<VkImage> all;
+          for (auto &level : lv) {
+            all.push_back(level[0].image);
+            all.push_back(level[1].image);
+          }
+          for (auto &v : vec) all.push_back(v.image);
+          all.push_back(cost.image);
+          all.push_back(quant.image);
+          barrier_images(all, 0, VK_ACCESS_SHADER_WRITE_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+          images_undefined = false;
+        }
+        VkImage cap_image = VK_NULL_HANDLE;
+        VkImageView cap_view = VK_NULL_HANDLE;
+        if (import_is_dmabuf && import_index >= 0) {
+          auto &slot = cache[static_cast<size_t>(import_index)];
+          cap_image = slot.img.image;
+          cap_view = slot.img.view;
+          VkImageMemoryBarrier b {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+          b.srcAccessMask = 0;
+          b.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+          b.oldLayout = slot.seen ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_UNDEFINED;
+          b.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+          b.srcQueueFamilyIndex = VK_QUEUE_FAMILY_EXTERNAL;
+          b.dstQueueFamilyIndex = gpu.qf;
+          b.image = cap_image;
+          b.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+          vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 0, nullptr, 0, nullptr, 1, &b);
+          slot.seen = true;
+          slot.img.layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        } else {
+          cap_image = upload.image;
+          cap_view = upload.view;
+          const bool first_upload = upload.layout == VK_IMAGE_LAYOUT_UNDEFINED;
+          VkImageMemoryBarrier b {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+          b.srcAccessMask = first_upload ? 0 : VK_ACCESS_SHADER_READ_BIT;
+          b.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+          b.oldLayout = first_upload ? VK_IMAGE_LAYOUT_UNDEFINED : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+          b.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+          b.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+          b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+          b.image = upload.image;
+          b.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+          vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 1, &b);
+          VkBufferImageCopy region {};
+          region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+          region.imageExtent = {static_cast<uint32_t>(upload_w), static_cast<uint32_t>(upload_h), 1};
+          vkCmdCopyBufferToImage(cmd, upload_buf.buffer, upload.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+          b.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+          b.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+          b.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+          b.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+          vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 0, nullptr, 0, nullptr, 1, &b);
+          upload.layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        }
+
+        if (query) {
+          vkCmdResetQueryPool(cmd, query, 0, 2);
+          vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, query, 0);
+        }
+
+        const int l0w = level_w[0];
+        const int l0h = level_h[0];
+        write_desc(luma.set, 0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, cap_view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        write_desc(luma.set, 1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, lv[0][c].view, VK_IMAGE_LAYOUT_GENERAL);
+        push(luma, l0w, l0h, 0, 0, 0, 0);
+        bind_dispatch(luma, luma.set, groups_of(l0w), groups_of(l0h));
+        barrier_images({lv[0][c].image}, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+
+        for (int level = 1; level < 4; ++level) {
+          const int dw = level_w[level];
+          const int dh = level_h[level];
+          write_desc(down_sets[level - 1], 0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, lv[level - 1][c].view, VK_IMAGE_LAYOUT_GENERAL);
+          write_desc(down_sets[level - 1], 1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, lv[level][c].view, VK_IMAGE_LAYOUT_GENERAL);
+          push(down, dw, dh, 0, 0, 0, 0);
+          bind_dispatch(down, down_sets[level - 1], groups_of(dw), groups_of(dh));
+          barrier_images({lv[level][c].image}, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+        }
+
+        const bool had_prev = have_prev != 0;
+        if (had_prev) {
+          write_desc(search.set, 0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, lv[3][c].view, VK_IMAGE_LAYOUT_GENERAL);
+          write_desc(search.set, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, lv[3][p].view, VK_IMAGE_LAYOUT_GENERAL);
+          write_desc(search.set, 2, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, vec[0].view, VK_IMAGE_LAYOUT_GENERAL);
+          push(search, 0, 0, g16w, g16h, 4, 0);
+          bind_dispatch(search, search.set, groups_of(g16w), groups_of(g16h));
+          barrier_images({vec[0].image}, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+
+          auto refine_pass = [&](int which, int level, uint32_t flags, int src_level, int vec_in, int vec_out) {
+            write_desc(refine_sets[which], 0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, lv[src_level][c].view, VK_IMAGE_LAYOUT_GENERAL);
+            write_desc(refine_sets[which], 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, lv[src_level][p].view, VK_IMAGE_LAYOUT_GENERAL);
+            write_desc(refine_sets[which], 2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, vec[vec_in].view, VK_IMAGE_LAYOUT_GENERAL);
+            write_desc(refine_sets[which], 3, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, vec[vec_out].view, VK_IMAGE_LAYOUT_GENERAL);
+            write_desc(refine_sets[which], 4, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, cost.view, VK_IMAGE_LAYOUT_GENERAL);
+            push(refine, 0, 0, g8w, g8h, level, flags);
+            bind_dispatch(refine, refine_sets[which], groups_of(g8w), groups_of(g8h));
+            barrier_images({vec[vec_out].image, cost.image}, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_TRANSFER_READ_BIT, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+          };
+          refine_pass(0, 3, 3u, 2, 0, 1);
+          refine_pass(1, 2, 1u, 1, 1, 2);
+          refine_pass(2, 1, 0u, 0, 2, 3);
+
+          write_desc(final_p.set, 0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, lv[0][c].view, VK_IMAGE_LAYOUT_GENERAL);
+          write_desc(final_p.set, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, lv[0][p].view, VK_IMAGE_LAYOUT_GENERAL);
+          write_desc(final_p.set, 2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, vec[3].view, VK_IMAGE_LAYOUT_GENERAL);
+          write_desc(final_p.set, 3, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, vec[4].view, VK_IMAGE_LAYOUT_GENERAL);
+          push(final_p, 0, 0, g8w, g8h, 1, 0);
+          bind_dispatch(final_p, final_p.set, groups_of(g8w), groups_of(g8h));
+          barrier_images({vec[4].image}, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+
+          write_desc(pack.set, 0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, vec[4].view, VK_IMAGE_LAYOUT_GENERAL);
+          write_desc(pack.set, 1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, quant.view, VK_IMAGE_LAYOUT_GENERAL);
+          push(pack, g8w, g8h, gw, gh, 1 << (cell_log2 - 3), 0);
+          bind_dispatch(pack, pack.set, groups_of(gw), groups_of(gh));
+
+          barrier_images({quant.image, cost.image}, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
+          VkBufferImageCopy copies[2] {};
+          copies[0].imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+          copies[0].imageExtent = {static_cast<uint32_t>(gw), static_cast<uint32_t>(gh), 1};
+          copies[1] = copies[0];
+          copies[1].imageExtent = {static_cast<uint32_t>(g8w), static_cast<uint32_t>(g8h), 1};
+          vkCmdCopyImageToBuffer(cmd, quant.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, q_buf.buffer, 1, &copies[0]);
+          vkCmdCopyImageToBuffer(cmd, cost.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, cost_buf.buffer, 1, &copies[1]);
+          VkBufferMemoryBarrier bb[2] {};
+          bb[0] = {VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};
+          bb[0].srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+          bb[0].dstAccessMask = VK_ACCESS_HOST_READ_BIT;
+          bb[0].srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+          bb[0].dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+          bb[0].buffer = q_buf.buffer;
+          bb[0].size = VK_WHOLE_SIZE;
+          bb[1] = bb[0];
+          bb[1].buffer = cost_buf.buffer;
+          vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 0, nullptr, 2, bb, 0, nullptr);
+          barrier_images({quant.image, cost.image}, VK_ACCESS_TRANSFER_READ_BIT, VK_ACCESS_SHADER_WRITE_BIT, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+          copy_ready = true;
+        } else {
+          copy_ready = false;
+        }
+
+        if (query) {
+          vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, query, 1);
+        }
+        if (vkEndCommandBuffer(cmd) != VK_SUCCESS) {
+          rescue_fence();
+          return false;
+        }
+        VkSubmitInfo submit {VK_STRUCTURE_TYPE_SUBMIT_INFO};
+        submit.commandBufferCount = 1;
+        submit.pCommandBuffers = &cmd;
+        if (vkQueueSubmit(gpu.queue, 1, &submit, fence) != VK_SUCCESS) {
+          rescue_fence();
+          return false;
+        }
+        submitted = true;
+        fresh = true;
+        fresh_reset = !had_prev;
+        have_prev = 1;
+        cur = p;
+        return true;
+      }
+
+      void read_timestamps() {
+        if (!query) {
+          return;
+        }
+        uint64_t ts[2] = {};
+        if (vkGetQueryPoolResults(gpu.dev, query, 0, 2, sizeof(ts), ts, sizeof(uint64_t), VK_QUERY_RESULT_64_BIT) != VK_SUCCESS) {
+          return;
+        }
+        if (ts[1] >= ts[0] && gpu.timestamp_period > 0.f) {
+          latest_gpu_ms = static_cast<double>(ts[1] - ts[0]) * static_cast<double>(gpu.timestamp_period) / 1.0e6;
+          st_gpu_ms += latest_gpu_ms;
+          ++st_gpu_n;
+        }
+      }
+
+      void emit_host_off(std::vector<uint8_t> &nal) {
+        flat_mv_wire::header_t h {};
+        h.version = flat_mv_wire::k_version;
+        h.flags = flat_mv_wire::k_flag_static | flat_mv_wire::k_flag_host_off;
+        h.cell_log2 = static_cast<uint8_t>(cell_log2);
+        h.step_q3 = 8;
+        h.grid_w = static_cast<uint16_t>(std::max(1, gw));
+        h.grid_h = static_cast<uint16_t>(std::max(1, gh));
+        h.src_w = static_cast<uint16_t>(std::max(1, src_w));
+        h.src_h = static_cast<uint16_t>(std::max(1, src_h));
+        body.clear();
+        flat_mv_wire::encode(h, nullptr, nullptr, body);
+        flat_mv_wire::status_t st {};
+        st.gpu_ms_x100 = static_cast<uint16_t>(std::clamp(auto_gpu_ms * 100.0, 0.0, 65535.0));
+        st.cpu_ms_x100 = static_cast<uint16_t>(std::clamp(auto_cpu_ms * 100.0, 0.0, 65535.0));
+        st.budget_ms_x100 = static_cast<uint16_t>(std::clamp(auto_budget_ms * 100.0, 0.0, 65535.0));
+        st.load_pct = static_cast<uint8_t>(std::clamp(auto_load_pct, 0, 255));
+        st.reason = auto_reason;
+        flat_mv_wire::append_status(body, st);
+        flat_mv_wire::wrap_sei(codec, body, nal);
+        ++st_static;
+      }
+
+      void set_auto_off(uint8_t reason, double gpu_ms, double cpu_ms, double budget_ms, int load_pct) {
+        auto_off = true;
+        auto_reason = reason;
+        auto_gpu_ms = gpu_ms;
+        auto_cpu_ms = cpu_ms;
+        auto_budget_ms = budget_ms;
+        auto_load_pct = load_pct;
+        const int delay_s = std::min(300, 60 * (1 << std::min(2, auto_retries)));
+        auto_retry_at = std::chrono::steady_clock::now() + std::chrono::seconds(delay_s);
+        ++auto_retries;
+        BOOST_LOG(warning) << "[VIPLE-FRUC-SRV] server auto-disabled: vector work "sv << static_cast<int>(cpu_ms + gpu_ms)
+                           << " ms/frame (gpu="sv << gpu_ms << " cpu="sv << cpu_ms << ", budget="sv << budget_ms
+                           << ", load="sv << load_pct << "%, reason="sv << (reason == flat_mv_wire::k_host_off_reason_fps ? "fps" : "cost")
+                           << "); client falls back to its own interpolation, retry in "sv << delay_s << " s"sv;
+      }
+
+      void monitor_after_take(double cpu_ms, double interval_ms) {
+        const auto now = std::chrono::steady_clock::now();
+        if (mon_t0.time_since_epoch().count() == 0) {
+          mon_t0 = now;
+        }
+        const double budget = 1000.0 / static_cast<double>(std::max(1, fps));
+        const double cost_now = cpu_ms + latest_gpu_ms;
+        mon_cost_sum += cost_now;
+        mon_costs.push_back(static_cast<float>(cost_now));
+        ++mon_cost_n;
+        if (interval_ms > 0.0 && interval_ms < 10000.0) {
+          mon_interval_sum += interval_ms;
+          ++mon_interval_n;
+        }
+        if (std::chrono::duration<double>(now - mon_t0).count() < 1.0 || mon_cost_n == 0) {
+          return;
+        }
+        const double avg_cost = mon_cost_sum / static_cast<double>(mon_cost_n);
+        const double avg_int = mon_interval_n ? mon_interval_sum / static_cast<double>(mon_interval_n) : budget;
+        std::vector<float> costs = mon_costs;
+        std::nth_element(costs.begin(), costs.begin() + static_cast<size_t>(costs.size() * 0.95), costs.end());
+        const size_t p95_i = static_cast<size_t>(costs.size() * 0.95) < costs.size() ? static_cast<size_t>(costs.size() * 0.95) : costs.size() - 1;
+        const double p95_cost = costs[p95_i];
+        const int load_pct = static_cast<int>(std::lround(avg_cost * 100.0 / budget));
+        ++auto_warm_secs;
+        const bool warm = auto_warm_secs > 3;
+        const bool bad = warm && (avg_cost > 0.40 * budget || avg_int > 1.25 * budget);
+        if (bad) {
+          ++auto_bad_secs;
+          auto_good_secs = 0;
+          if (auto_bad_secs == 1 || auto_bad_secs % 5 == 0) {
+            BOOST_LOG(warning) << "[VIPLE-FRUC-SRV] server vector work over budget for "sv << auto_bad_secs
+                               << " s: cost avg="sv << avg_cost << " ms p95="sv << p95_cost << " budget="sv << budget
+                               << " ms load="sv << load_pct << "% frame_interval="sv << avg_int << " ms"sv;
+          }
+          if (auto_bad_secs >= 15) {
+            set_auto_off(avg_int > 1.25 * budget ? flat_mv_wire::k_host_off_reason_fps : flat_mv_wire::k_host_off_reason_cost,
+              latest_gpu_ms, avg_cost - latest_gpu_ms, budget, load_pct);
+          }
+        } else {
+          ++auto_good_secs;
+          auto_bad_secs = 0;
+          if (auto_good_secs >= 60 && auto_retries > 0) {
+            auto_retries = 0;
+            BOOST_LOG(info) << "[VIPLE-FRUC-SRV] server vector work stable again for 60 s (cost avg="sv << avg_cost
+                            << " ms budget="sv << budget << " ms load="sv << load_pct << "%)"sv;
+          }
+        }
+        mon_t0 = now;
+        mon_cost_sum = mon_interval_sum = 0;
+        mon_cost_n = mon_interval_n = 0;
+        mon_costs.clear();
+      }
+
+      void log_stats() {
+        const auto now = std::chrono::steady_clock::now();
+        const double secs = std::chrono::duration<double>(now - stat_t0).count();
+        if (secs < 10.0 || st_frames == 0) {
+          return;
+        }
+        const uint32_t moving = st_frames - st_static;
+        BOOST_LOG(info) << "[VIPLE-FRUC-SRV] server 10s: frames="sv << st_frames << " static="sv << st_static
+                        << " kbps="sv << static_cast<int>(st_bytes * 8.0 / 1000.0 / secs)
+                        << " bytes/frame="sv << static_cast<int>(st_bytes / st_frames)
+                        << " gpu_ms="sv << (st_gpu_n ? st_gpu_ms / st_gpu_n : 0.0)
+                        << " cpu_ms="sv << st_cpu_ms / st_frames
+                        << " prep_ms="sv << (prep_n ? prep_ms / prep_n : 0.0)
+                        << " zero_cells="sv << (moving ? static_cast<int>(100.0 * st_zero / moving) : 0) << '%'
+                        << " low_conf="sv << (moving ? static_cast<int>(100.0 * st_low_conf / moving) : 0) << '%'
+                        << " resid="sv << (moving ? st_resid / moving : 0.0)
+                        << " budget_ms="sv << (1000.0 / static_cast<double>(std::max(1, fps)))
+                        << " auto_off="sv << (auto_off ? 1 : 0)
+                        << " grid="sv << gw << 'x' << gh
+                        << " pipe="sv << (overlapped ? "overlap"sv : "sync"sv)
+                        << " path="sv << path;
+        stat_t0 = now;
+        st_frames = st_static = st_gpu_n = st_low_conf = prep_n = 0;
+        st_bytes = 0;
+        st_gpu_ms = st_cpu_ms = st_zero = st_resid = prep_ms = 0;
+      }
+    };
+
+    struct state_t {
+      gpu_t gpu;
+      std::mutex mu;
+      std::unordered_map<encode_device_t *, std::unique_ptr<engine_t>> engines;
+      std::unordered_map<encode_device_t *, bool> failed;
+      std::once_flag once;
+      bool avail = false;
+    };
+
+    state_t &state() {
+      static state_t s;
+      return s;
+    }
+
+    void ensure_init() {
+      std::call_once(state().once, [] {
+        state().avail = pick_device(state().gpu);
+        if (!state().avail) {
+          BOOST_LOG(info) << "[VIPLE-FRUC-SRV] Linux Vulkan compute unavailable; flat server assist will not be advertised"sv;
+        }
+      });
+    }
+
+    engine_t *engine_for(encode_device_t &dev) {
+      ensure_init();
+      if (!state().avail) {
+        return nullptr;
+      }
+      std::lock_guard lock(state().mu);
+      if (state().failed.count(&dev)) {
+        return nullptr;
+      }
+      auto &slot = state().engines[&dev];
+      if (!slot) {
+        slot = std::make_unique<engine_t>(state().gpu);
+        if (!slot->init()) {
+          slot.reset();
+          state().engines.erase(&dev);
+          state().failed[&dev] = true;
+          BOOST_LOG(warning) << "[VIPLE-FRUC-SRV] Linux motion estimator init failed; this session sends no vectors"sv;
+          return nullptr;
+        }
+      }
+      return slot.get();
+    }
+
+  }  // namespace
+
+  bool available() {
+    ensure_init();
+    return state().avail;
+  }
+
+  void observe(encode_device_t &dev, img_t &img) {
+    if (dev.flat_mv_codec < 0) {
+      return;
+    }
+    if (auto *eng = engine_for(dev)) {
+      eng->observe(dev, img);
+    }
+  }
+
+  bool take(encode_device_t &dev, std::vector<uint8_t> &nal) {
+    if (dev.flat_mv_codec < 0) {
+      return false;
+    }
+    auto *eng = engine_for(dev);
+    return eng && eng->take(nal);
+  }
+
+  void release(encode_device_t &dev) {
+    std::unique_ptr<engine_t> dead;
+    {
+      std::lock_guard lock(state().mu);
+      auto it = state().engines.find(&dev);
+      if (it != state().engines.end()) {
+        dead = std::move(it->second);
+        state().engines.erase(it);
+      }
+      state().failed.erase(&dev);
+    }
+    dead.reset();
+  }
+
+}  // namespace platf::flat_mv_vk
