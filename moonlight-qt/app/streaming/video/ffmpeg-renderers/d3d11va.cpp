@@ -70,7 +70,8 @@ static const std::array<const char*, D3D11VARenderer::PixelShaders::_COUNT> k_Vi
     "d3d11_yuv420_pixel.fxc",
     "d3d11_ayuv_pixel.fxc",
     "d3d11_y410_pixel.fxc",
-    "d3d11_yuv420_bicubic_pixel.fxc",  // §UPSCALE-2D
+    "d3d11_yuv420_bicubic_pixel.fxc",      // §UPSCALE-2D
+    "d3d11_yuv420_bicubic_cas_pixel.fxc",  // §UPSCALE-AUTO
 };
 
 D3D11VARenderer::D3D11VARenderer(int decoderSelectionPass)
@@ -796,6 +797,96 @@ Exit:
         m_DecodeDevice.Reset();
     }
     return success;
+}
+
+// §UPSCALE-AUTO：3 組 timestamp query ring。每次放大 draw 前後各記一次，
+// 下一次輪到同一個 slot 時用 GetData(..., 0) 非阻塞讀回（資料還沒好就跳過）。
+void D3D11VARenderer::createUpscaleTimer()
+{
+    D3D11_QUERY_DESC dj = { D3D11_QUERY_TIMESTAMP_DISJOINT, 0 };
+    D3D11_QUERY_DESC ts = { D3D11_QUERY_TIMESTAMP, 0 };
+    for (int i = 0; i < kUsRing; i++) {
+        if (FAILED(m_RenderDevice->CreateQuery(&dj, &m_UsDisjoint[i])) ||
+            FAILED(m_RenderDevice->CreateQuery(&ts, &m_UsBegin[i])) ||
+            FAILED(m_RenderDevice->CreateQuery(&ts, &m_UsEnd[i]))) {
+            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                        "[VIPLE-UPSCALE] auto D3D11: CreateQuery failed; "
+                        "adaptive probing disabled");
+            for (int j = 0; j < kUsRing; j++) {
+                m_UsDisjoint[j].Reset();
+                m_UsBegin[j].Reset();
+                m_UsEnd[j].Reset();
+            }
+            m_UsReady = false;
+            return;
+        }
+    }
+    m_UsReady = true;
+    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                "[VIPLE-UPSCALE] auto D3D11: GPU timestamp timer ready");
+}
+
+void D3D11VARenderer::pollUpscaleTimer()
+{
+    if (!m_UsReady) {
+        return;
+    }
+    const int slot = m_UsSlot;
+    if (!m_UsPending[slot]) {
+        return;
+    }
+    D3D11_QUERY_DATA_TIMESTAMP_DISJOINT djData = {};
+    if (m_RenderDeviceContext->GetData(m_UsDisjoint[slot].Get(), &djData,
+                                       sizeof(djData), 0) != S_OK) {
+        return;  // 還沒好，下一次再讀
+    }
+    m_UsPending[slot] = false;
+    if (djData.Disjoint || djData.Frequency == 0 || !m_UsWasActive[slot] ||
+        m_UsTier[slot] != m_AutoUpscale.currentTier()) {
+        return;
+    }
+    UINT64 begin = 0, end = 0;
+    if (m_RenderDeviceContext->GetData(m_UsBegin[slot].Get(), &begin, sizeof(begin), 0) != S_OK ||
+        m_RenderDeviceContext->GetData(m_UsEnd[slot].Get(), &end, sizeof(end), 0) != S_OK ||
+        end <= begin) {
+        return;
+    }
+    const uint64_t ns = (uint64_t)((double)(end - begin) * (1e9 / (double)djData.Frequency));
+    m_AutoUpscale.reportCost(ns);
+}
+
+void D3D11VARenderer::beginUpscaleTimer()
+{
+    if (!m_UsReady) {
+        return;
+    }
+    m_UsSlot = (m_UsSlot + 1) % kUsRing;
+    pollUpscaleTimer();
+
+    const int slot = m_UsSlot;
+    m_RenderDeviceContext->Begin(m_UsDisjoint[slot].Get());
+    m_RenderDeviceContext->End(m_UsBegin[slot].Get());
+    m_UsWasActive[slot] = true;
+    m_UsTier[slot] = m_AutoUpscale.currentTier();
+}
+
+void D3D11VARenderer::endUpscaleTimer()
+{
+    if (!m_UsReady) {
+        return;
+    }
+    const int slot = m_UsSlot;
+    m_RenderDeviceContext->End(m_UsEnd[slot].Get());
+    m_RenderDeviceContext->End(m_UsDisjoint[slot].Get());
+    m_UsPending[slot] = true;
+}
+
+const char* D3D11VARenderer::getUpscalerName() const
+{
+    if (!m_UpscaleActive.load(std::memory_order_relaxed)) {
+        return "bilinear";
+    }
+    return m_AutoUpscale.displayText();
 }
 
 bool D3D11VARenderer::initialize(PDECODER_PARAMETERS params)
@@ -1942,8 +2033,8 @@ void D3D11VARenderer::bindColorConversion(bool frameChanged, AVFrame* frame)
         }
     }
     else {
-        // §UPSCALE-2D：串流比視窗／螢幕小時改用 Catmull-Rom；等比或放大
-        // 以外的情況（縮小）維持原本的雙線性 shader，不多花成本。
+        // §UPSCALE-2D／§UPSCALE-AUTO：串流比視窗／螢幕小時，用 Selector
+        // 依實測成本選到的檔位；等比或縮小維持原本的雙線性 shader。
         const int srcW = frame->width  > 0 ? frame->width  : m_DecoderParams.width;
         const int srcH = frame->height > 0 ? frame->height : m_DecoderParams.height;
         const int dstW = m_ViewportWidth  > 0 ? m_ViewportWidth  : m_DisplayWidth;
@@ -1951,22 +2042,34 @@ void D3D11VARenderer::bindColorConversion(bool frameChanged, AVFrame* frame)
         const bool upscaling = m_UpscalingMode != StreamingPreferences::US_OFF &&
                                dstW > 0 && dstH > 0 &&
                                (srcW < dstW || srcH < dstH);
+        m_UpscaleActive.store(upscaling, std::memory_order_relaxed);
 
         if (upscaling) {
-            m_RenderDeviceContext->PSSetShader(m_VideoPixelShaders[PixelShaders::GENERIC_YUV_420_BICUBIC].Get(), nullptr, 0);
-            m_UpscalerName = "Catmull-Rom (bicubic)";
+            m_AutoUpscale.notifyGeometry(srcW, srcH, dstW, dstH);
+            const int tier = m_AutoUpscale.currentTier();
+            if (tier == UpscaleAuto::TIER_CATMULL_ROM_CAS && m_BicubicYuvCasPixelShader) {
+                m_RenderDeviceContext->PSSetShader(
+                    m_VideoPixelShaders[PixelShaders::GENERIC_YUV_420_BICUBIC_CAS].Get(), nullptr, 0);
+            }
+            else if (tier <= UpscaleAuto::TIER_CATMULL_ROM) {
+                m_RenderDeviceContext->PSSetShader(
+                    m_VideoPixelShaders[PixelShaders::GENERIC_YUV_420_BICUBIC].Get(), nullptr, 0);
+            }
+            else {
+                m_RenderDeviceContext->PSSetShader(
+                    m_VideoPixelShaders[PixelShaders::GENERIC_YUV_420].Get(), nullptr, 0);
+            }
         }
         else {
             // We'll need to use the generic 4:2:0 shader for this colorspace and color range combo
             m_RenderDeviceContext->PSSetShader(m_VideoPixelShaders[PixelShaders::GENERIC_YUV_420].Get(), nullptr, 0);
-            m_UpscalerName = "bilinear";
         }
 
         if (!m_LoggedUpscaler) {
             m_LoggedUpscaler = true;
             SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                        "[VIPLE-UPSCALE] D3D11 direct blit: mode=%d upscaler=%s (only when stream < display)",
-                        (int)m_UpscalingMode, m_UpscalerName);
+                        "[VIPLE-UPSCALE] D3D11 direct blit: mode=%d auto tier=%s (only when stream < display)",
+                        (int)m_UpscalingMode, UpscaleAuto::tierName(m_AutoUpscale.currentTier()));
         }
     }
 
@@ -2114,8 +2217,15 @@ void D3D11VARenderer::renderVideo(AVFrame* frame)
         ID3D11ShaderResourceView* frameSrvs[] = { m_VideoTextureResourceViews[srvIndex][0].Get(), m_VideoTextureResourceViews[srvIndex][1].Get() };
         m_RenderDeviceContext->PSSetShaderResources(0, 2, frameSrvs);
 
-        // Draw the video
+        // Draw the video（§UPSCALE-AUTO：只有放大時才量，量化的是這個 draw）
+        const bool measure = m_UpscaleActive.load(std::memory_order_relaxed);
+        if (measure) {
+            beginUpscaleTimer();
+        }
         m_RenderDeviceContext->DrawIndexed(6, 0, 0);
+        if (measure) {
+            endUpscaleTimer();
+        }
 
         // Unbind SRVs for this frame
         ID3D11ShaderResourceView* nullSrvs[2] = {};
@@ -2167,11 +2277,13 @@ void D3D11VARenderer::blitFRUCTexture(ID3D11ShaderResourceView* srv)
         return;
     }
 
-    // §UPSCALE-2D：FRUC 在串流解析度運算，最後這一步才放大到顯示解析度。
-    // 原本固定用雙線性 overlay shader；現在依「來源 < 顯示」與使用者設定
-    // 換成 Catmull-Rom／Catmull-Rom+CAS。1:1 或縮小時仍用原本 shader。
+    // §UPSCALE-2D／§UPSCALE-AUTO：FRUC 在串流解析度運算，最後這一步才放大
+    // 到顯示解析度。檔位由 Selector 依實測成本選；1:1 或縮小仍用原本 shader。
     ID3D11PixelShader* pixelShader = m_OverlayPixelShader.Get();
     bool upscaling = false;
+    int srcW = 0, srcH = 0;
+    const int dstW = m_ViewportWidth > 0 ? m_ViewportWidth : m_DisplayWidth;
+    const int dstH = m_ViewportHeight > 0 ? m_ViewportHeight : m_DisplayHeight;
     if (srv != nullptr) {
         ComPtr<ID3D11Resource> resource;
         srv->GetResource(&resource);
@@ -2179,34 +2291,31 @@ void D3D11VARenderer::blitFRUCTexture(ID3D11ShaderResourceView* srv)
         if (resource && SUCCEEDED(resource.As(&texture))) {
             D3D11_TEXTURE2D_DESC desc = {};
             texture->GetDesc(&desc);
+            srcW = (int)desc.Width;
+            srcH = (int)desc.Height;
             upscaling = m_UpscalingMode != StreamingPreferences::US_OFF &&
-                        m_DisplayWidth > 0 && m_DisplayHeight > 0 &&
-                        (desc.Width < (UINT)m_DisplayWidth || desc.Height < (UINT)m_DisplayHeight);
+                        dstW > 0 && dstH > 0 &&
+                        (srcW < dstW || srcH < dstH);
         }
     }
+    m_UpscaleActive.store(upscaling, std::memory_order_relaxed);
 
     if (upscaling) {
-        if (m_UpscalingMode == StreamingPreferences::US_QUALITY && m_BicubicBlitCasPixelShader) {
+        m_AutoUpscale.notifyGeometry(srcW, srcH, dstW, dstH);
+        const int tier = m_AutoUpscale.currentTier();
+        if (tier == UpscaleAuto::TIER_CATMULL_ROM_CAS && m_BicubicBlitCasPixelShader) {
             pixelShader = m_BicubicBlitCasPixelShader.Get();
-            m_UpscalerName = "Catmull-Rom + CAS";
         }
-        else if (m_BicubicBlitPixelShader) {
+        else if (tier <= UpscaleAuto::TIER_CATMULL_ROM && m_BicubicBlitPixelShader) {
             pixelShader = m_BicubicBlitPixelShader.Get();
-            m_UpscalerName = "Catmull-Rom (bicubic)";
         }
-        else {
-            m_UpscalerName = "bilinear";
-        }
-    }
-    else {
-        m_UpscalerName = "bilinear";
     }
 
     if (!m_LoggedBlitUpscaler) {
         m_LoggedBlitUpscaler = true;
         SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                    "[VIPLE-UPSCALE] D3D11 FRUC blit: mode=%d upscaler=%s (only when stream < display)",
-                    (int)m_UpscalingMode, m_UpscalerName);
+                    "[VIPLE-UPSCALE] D3D11 FRUC blit: mode=%d auto tier=%s (only when stream < display)",
+                    (int)m_UpscalingMode, UpscaleAuto::tierName(m_AutoUpscale.currentTier()));
     }
 
     m_RenderDeviceContext->PSSetShader(pixelShader, nullptr, 0);
@@ -2214,7 +2323,13 @@ void D3D11VARenderer::blitFRUCTexture(ID3D11ShaderResourceView* srv)
     UINT offset = 0;
     m_RenderDeviceContext->IASetVertexBuffers(0, 1, m_FRUCBlitVertexBuffer.GetAddressOf(), &stride, &offset);
     m_RenderDeviceContext->PSSetShaderResources(0, 1, &srv);
+    if (upscaling) {
+        beginUpscaleTimer();
+    }
     m_RenderDeviceContext->DrawIndexed(6, 0, 0);
+    if (upscaling) {
+        endUpscaleTimer();
+    }
     ID3D11ShaderResourceView* nullSrv = nullptr;
     m_RenderDeviceContext->PSSetShaderResources(0, 1, &nullSrv);
 }
@@ -3361,6 +3476,36 @@ bool D3D11VARenderer::setupRenderingResources()
                         "[VIPLE-UPSCALE] d3d11_bicubic_blit_cas_pixel.fxc unavailable; quality mode uses plain Catmull-Rom");
             m_BicubicBlitCasPixelShader.Reset();
         }
+
+        // §UPSCALE-AUTO：YUV420 直繪路徑的 Catmull-Rom + CAS 變體。
+        QByteArray yuvCasBytecode = Path::readDataFile("d3d11_yuv420_bicubic_cas_pixel.fxc");
+        if (yuvCasBytecode.isEmpty() ||
+            FAILED(m_RenderDevice->CreatePixelShader(yuvCasBytecode.constData(), yuvCasBytecode.length(),
+                                                     nullptr, &m_BicubicYuvCasPixelShader))) {
+            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                        "[VIPLE-UPSCALE] d3d11_yuv420_bicubic_cas_pixel.fxc unavailable; "
+                        "direct path uses plain Catmull-Rom when the selected tier wants CAS");
+            m_BicubicYuvCasPixelShader.Reset();
+        }
+    }
+
+    // §UPSCALE-AUTO：量測資源與選擇器。frameRate 已在 initialize() 存進
+    // m_DecoderParams；設定頁決定上限（品質／平衡／關閉）。
+    createUpscaleTimer();
+    {
+        auto prefs = StreamingPreferences::get();
+        const int mode = prefs ? (int)prefs->upscalingMode : (int)StreamingPreferences::US_QUALITY;
+        m_StreamFps = m_DecoderParams.frameRate > 0 ? m_DecoderParams.frameRate : 60;
+        static const UpscaleAuto::Candidate kCands[] = {
+            { UpscaleAuto::TIER_CATMULL_ROM_CAS, "Catmull-Rom + CAS" },
+            { UpscaleAuto::TIER_CATMULL_ROM,     "Catmull-Rom" },
+            { UpscaleAuto::TIER_BILINEAR,        "bilinear" },
+        };
+        // D3D11 只量放大 draw 本身，不含其他固定成本，因此不需要基線。
+        m_AutoUpscale.configure(mode, m_StreamFps, kCands,
+                                (int)(sizeof(kCands) / sizeof(kCands[0])),
+                                "D3D11", m_UsReady, false);
+        m_AutoConfigured = true;
     }
 
     for (int i = 0; i < PixelShaders::_COUNT; i++)

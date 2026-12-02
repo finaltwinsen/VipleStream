@@ -2333,13 +2333,13 @@ Start with the default; if interpolated edges look blocky, lower it to 4-6.</sou
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="2168" />
-        <source>Quality — Lanczos + sharpening</source>
-        <translation>品質 — Lanczos ＋銳化</translation>
+        <source>Quality — automatic, best upscaler that fits the GPU budget</source>
+        <translation>品質 — 自動量測，選出仍在 GPU 預算內的最高畫質放大器</translation>
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="2172" />
-        <source>Balanced — Lanczos without extra sharpening</source>
-        <translation>平衡 — Lanczos，不加額外銳化</translation>
+        <source>Balanced — automatic, capped at Catmull-Rom</source>
+        <translation>平衡 — 自動量測，上限為 Catmull-Rom</translation>
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="2176" />
@@ -2348,8 +2348,8 @@ Start with the default; if interpolated edges look blocky, lower it to 4-6.</sou
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="2202" />
-        <source>Used only when the stream resolution is lower than the window or display. Quality gives the sharpest text and edges; Balanced avoids extra sharpening; Off keeps the old bilinear filter and the lowest GPU cost.</source>
-        <translation>只在串流解析度低於視窗或螢幕時使用。品質模式文字與邊緣最銳利；平衡模式不做額外銳化；關閉則維持舊的雙線性濾波，GPU 成本最低。</translation>
+        <source>Used only when the stream resolution is lower than the window or display. The client measures the real GPU cost of each upscaler when a stream starts and whenever the resolution changes, then keeps the sharpest one that fits 6% of the frame time (about 1 ms at 60 fps, 0.5 ms at 120 fps). Quality allows every tier up to EWA Lanczos + CAS; Balanced caps the search at Catmull-Rom; Off always uses bilinear. If the GPU cannot report timestamps, the client falls back to a conservative fixed tier instead of guessing from the GPU model.</source>
+        <translation>只在串流解析度低於視窗或螢幕時使用。串流開始與解析度改變時，client 會實際量測每個放大器的 GPU 成本，選出仍在幀時間 6% 預算內（60 fps 約 1 ms、120 fps 約 0.5 ms）的最高畫質檔位。品質模式允許到 EWA Lanczos + CAS；平衡模式上限為 Catmull-Rom；關閉一律用雙線性。若 GPU 無法回報 timestamp，會退回保守的固定檔位，不會用顯卡型號猜測。</translation>
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="2179" />

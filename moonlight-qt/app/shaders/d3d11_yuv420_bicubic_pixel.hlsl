@@ -1,6 +1,14 @@
 // VipleStream: Bicubic (Catmull-Rom) YUV420 -> RGB pixel shader
 // Uses screen-space derivatives to compute texel size, avoiding GetDimensions issues
 // with DXVA texture arrays that have alignment padding.
+//
+// §UPSCALE-AUTO（2026-12-02）：ENABLE_CAS=1 時在 YUV→RGB 之後加上與
+// d3d11_bicubic_blit_pixel.hlsl 相同的 CAS 0.5 對比自適應銳化。檔位由
+// 執行期量到的 GPU 成本選擇，不再依顯卡類型。
+
+#ifndef ENABLE_CAS
+#define ENABLE_CAS 0
+#endif
 
 Texture2D<min16float> luminancePlane : register(t0);
 Texture2D<min16float2> chrominancePlane : register(t1);
@@ -78,6 +86,19 @@ float2 bicubicChroma(Texture2D<min16float2> tex, SamplerState samp, float2 uv, f
          + (float2)tex.SampleLevel(samp, float2(t1.x, t1.y), 0) * s1.x * s1.y;
 }
 
+#if ENABLE_CAS
+// 取樣一個完整的 YUV→RGB 顏色（CAS 需要 4 個鄰居）。
+float3 sampleRGB(float2 uv, float2 lumaTexel, float2 chromaTexel)
+{
+    float y = bicubicLuma(luminancePlane, theSampler, uv, lumaTexel);
+    float2 c = bicubicChroma(chrominancePlane, theSampler,
+                             min(uv + chromaOffset, chromaTexMax.rg),
+                             chromaTexel);
+    float3 v = float3(y, c) - (float3)offsets;
+    return mul(v, (float3x3)cscMatrix);
+}
+#endif
+
 min16float4 main(ShaderInput input) : SV_TARGET
 {
     // Derive texel size from screen-space UV derivatives.
@@ -96,5 +117,31 @@ min16float4 main(ShaderInput input) : SV_TARGET
     yuv -= offsets;
     yuv = mul(yuv, cscMatrix);
 
+#if ENABLE_CAS
+    // CAS 在 RGB 空間做；重新取樣同一組 YUV 座標的鄰居，避免在 YUV 上
+    // 銳化造成色度溢色。
+    float2 mov = lumaTexelSize;
+    float2 uvN = input.tex + float2(0.0, -mov.y);
+    float2 uvS = input.tex + float2(0.0,  mov.y);
+    float2 uvL = input.tex + float2(-mov.x, 0.0);
+    float2 uvR = input.tex + float2( mov.x, 0.0);
+
+    float3 centerRGB = (float3)yuv;
+    float3 n = sampleRGB(uvN, lumaTexelSize, chromaTexelSize);
+    float3 s = sampleRGB(uvS, lumaTexelSize, chromaTexelSize);
+    float3 l = sampleRGB(uvL, lumaTexelSize, chromaTexelSize);
+    float3 r = sampleRGB(uvR, lumaTexelSize, chromaTexelSize);
+
+    float3 mnCross = min(min(n, s), min(l, r));
+    float3 mxCross = max(max(n, s), max(l, r));
+    float3 amp = saturate(min(mnCross, 2.0 - mxCross) / max(mxCross, 0.001));
+    const float sharpness = 0.5;
+    float peak = -1.0 / lerp(8.0, 5.0, sharpness);
+    float3 wt = amp * peak;
+    float3 sharpened = (n * wt + s * wt + l * wt + r * wt + centerRGB)
+                     / (1.0 + 4.0 * wt);
+    return min16float4(saturate(sharpened), 1.0);
+#else
     return min16float4(yuv, 1.0);
+#endif
 }

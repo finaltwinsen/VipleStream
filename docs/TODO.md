@@ -1072,6 +1072,15 @@ lazy fetch 兩條路徑都已接 ModelFetcher（見總覽 §SLIM）。還沒做�
 - **實機**：CachyOS 2.0.387 連 host，1280x720 串流到 1920x1080 全螢幕（REMNANT 主選單）；效能浮層顯示「放大: Catmull-Rom + CAS」，關閉模式顯示「bilinear」；client log 有 `[VIPLE-UPSCALE] Vulkan FRUC present: mode=2/0`。Windows 2.0.386 同一畫面顯示「Catmull-Rom + CAS」。截圖 `temp/u4/u4cachy3_full.png`、`u4cachy_off2_full.png`、`win_quality_menu_window.png`。
 - **還沒做**：Windows 2.0.387 的第二次實機（host 重啟後連線被舊 session 擋住）、EGL／DRM（非 Vulkan fallback）仍為雙線性、Android client、macOS。VR 的 `xrvideo.cpp` 原本就是 Catmull-Rom（注視點路徑另有 CAS），這次沒有改。
 
+### §UPSCALE-AUTO 依實測成本選放大檔位（2026-12-02，2.0.388）
+
+- **為什麼**：§UPSCALE-2D 的 `15afb724` 用「獨立顯卡／內顯」挑放大器，違反「功能依量到的訊號自動調整，不可用硬體類型判斷」的原則；而且 Intel 內顯的 Catmull-Rom＋CAS 實測 2.65 ms 未達 <1 ms 目標。
+- **做了什麼**：新增 `upscale_auto.h` 的共用 Selector。串流開始或解析度改變時，從最高畫質檔位往下，每檔實際跑 10 幀（丟掉前 2 幀暖機）並用 GPU timestamp 量成本，選「≤ 預算」的最高檔位。預算＝幀間隔 6%（60 fps 1.0 ms、120 fps 0.5 ms）；理由是放大只是一個後處理 pass，留 94% 給解碼／FRUC／present。之後持續監看：連續 90 幀超過預算 1.15 倍就往下調；連續 900 幀低於 55% 才試著往上，失敗退回並冷卻 60 秒。
+- **量測方式**：libplacebo（`plvk.cpp`）用 Vulkan timestamp 夾住 `pl_render_image`，因 render pass 含 tone map／dither 固定成本，先量雙線性基線再相減；VkFruc present（`vkfruc.cpp`）在每個放大 render pass 前後寫 timestamp 並加總；D3D11（`d3d11va.cpp`）用 `D3D11_QUERY_TIMESTAMP` 夾住放大 draw。量不到 timestamp 時不用顯卡型號猜，退回保守的 Catmull-Rom（無 CAS）並在 log 說明。
+- **檔位**：libplacebo EWA Lanczos＋CAS → Spline36＋CAS → Catmull-Rom＋CAS → Catmull-Rom → 雙線性；VkFruc 與 D3D11 這兩個後端只實作後三檔。設定頁「品質」＝自動（上限最高）、「平衡」＝上限 Catmull-Rom、「關閉」＝雙線性；效能浮層顯示檔位與「量到的成本／預算」。
+- **量測**：待兩台實機驗證後補（CachyOS GTX 1660 Ti、開發機 Intel UHD）。
+- **還沒做**：EGL／DRM fallback、Android client、macOS 仍固定雙線性；VkFruc 與 D3D11 沒有 EWA Lanczos／Spline36 檔位。
+
 ### 已排除（驗證後不再重查）
 
 - **串流底部撕裂（最下一排像素重複好幾排、間歇）** — 2026-06-18 雙來源讀碼確認 **HEAD（6f2411f9）無此機制**。FRUC 整條（NV12→RGB buffer／warp `frameHeight`／interp 輸出 buffer／libplacebo override 貼圖／present crop／原生 `vkfruc_interp.frag`）高度全鎖同一個 `frame->height`（`vkfruc.cpp:6972-73 / 11394 / 8556`，`plvk.cpp:5421 / 6300-02 / 6331`）；warp `clamp(y,0,frameHeight-1)`（`plvk.cpp:2522-39`）+ interp.frag 正規化 UV 取樣 + `clamp(y,0,srcH-1)`→ 顯示高度永不超過 buffer 高度，無從複製。y-clamp 自 **v1.3.113** 就在；FRUC renderer 無任何 commit 在修此 artifact（「23X 後變少」非 code fix，推測係 §FRUC-XPLAT 後 block-match 不再是主力引擎）。唯一理論殘餘（某解碼器把 `frame->height` 報成 coded 1088）會是**每幀穩定**、非間歇，與症狀不符故排除。實修代價：無（不需改）。

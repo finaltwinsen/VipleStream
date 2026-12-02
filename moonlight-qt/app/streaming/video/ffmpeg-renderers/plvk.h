@@ -19,6 +19,8 @@
 #include <thread>
 #include <vector>
 
+#include "upscale_auto.h"  // §UPSCALE-AUTO：依實測成本選放大檔位
+
 // §J.3.e.2.e2 — RIFE forward integration on the external ncnn instance.
 // ncnn::VkMat / ncnn::Net are needed as members.  ncnn is Windows-only
 // (prebuilt under libs/windows/ncnn/); §K.1 Linux build needs full
@@ -54,8 +56,9 @@ public:
     virtual bool isPixelFormatSupported(int videoFormat, enum AVPixelFormat pixelFormat) override;
     virtual AVPixelFormat getPreferredPixelFormat(int videoFormat) override;
 
-    // §UPSCALE-2D：回傳目前這一幀實際使用的放大方式（效能浮層顯示用）。
-    virtual const char* getUpscalerName() const override { return m_UpscalerName; }
+    // §UPSCALE-2D／§UPSCALE-AUTO：回傳目前這一幀實際使用的放大方式與量到的成本
+    //（效能浮層顯示用）。
+    virtual const char* getUpscalerName() const override;
 
     // §PYROWAVE-ZC：PyroWave 零複製。要在 initialize() 之前呼叫：建 device 時多開 PyroWave
     // 解碼器需要的功能，並建一個 FFmpeg Vulkan device context 給 bridge 配 AVVkFrame。
@@ -182,18 +185,55 @@ private:
     pl_tex m_Textures[PL_MAX_PLANES] = {};
     pl_color_space m_LastColorspace = {};
 
-    // §UPSCALE-2D（2026-12-02）：串流解析度 < 顯示解析度時的空間放大。
-    // m_RenderParams 是「品質模式」參數；等比或縮小仍走 pl_render_fast_params
-    // （雙線性），不多花任何 GPU 成本。
-    pl_render_params m_RenderParams = {};
-    bool m_IsIntegratedGpu = false;  // §UPSCALE-2D：內顯用便宜的 built-in bicubic
-    StreamingPreferences::UpscalingMode m_UpscalingMode = StreamingPreferences::US_QUALITY;
-    const char* m_UpscalerName = "bilinear";
+    // §UPSCALE-2D／§UPSCALE-AUTO（2026-12-02）：串流解析度 < 顯示解析度時的
+    // 空間放大。每個檔位一份 pl_render_params；要不要用、用哪一檔由
+    // m_AutoUpscale 依實際量到的 GPU 成本決定。等比或縮小仍走
+    // pl_render_fast_params（雙線性），不多花任何 GPU 成本。
+    pl_render_params m_TierParams[UpscaleAuto::TIER_COUNT] = {};
+    bool m_IsIntegratedGpu = false;  // 只用於初始化 log；選檔位不再看硬體類型
+    UpscaleAuto::Selector m_AutoUpscale;
+    bool m_AutoConfigured = false;
+    int m_StreamFps = 60;
+    int m_UpscalingMode = 2;  // StreamingPreferences::UpscalingMode 的數值（0/1/2）
     bool m_LoggedUpscaler = false;
-    // §UPSCALE-2D：品質模式的 CAS（mpv hook 格式，由 libplacebo 解析）。
-    // m_Hooks 必須在 m_RenderParams 的生命週期內有效，所以放在成員。
+    std::atomic<bool> m_UpscaleActive { false };
+    // §UPSCALE-2D：CAS（mpv hook 格式，由 libplacebo 解析）。所有含 CAS 的
+    // 檔位共用同一個 hook；hook 必須活得比 render params 久，所以放成員。
     const pl_hook* m_CasHook = nullptr;
-    const pl_hook* m_RenderHooks[1] = {};
+    const pl_hook* m_TierHooks[UpscaleAuto::TIER_COUNT] = {};
+
+    // §UPSCALE-AUTO：libplacebo 沒有把 pl_timer 接進 pl_render_image，因此
+    // 量測改用 Vulkan timestamp query，在 pl_render_image 前後各送一個
+    // 極小的 command buffer；同一條 graphics queue 的提交有順序性，兩個
+    // timestamp 之間就是這次 render pass 的 GPU 時間。
+    void createUpscaleTimer();
+    void destroyUpscaleTimer();
+    void beginUpscaleTimer();
+    void endUpscaleTimer();
+    void pollUpscaleTimer();
+    void prepareUpscaleTiers();
+    VkQueryPool m_UsQueryPool = VK_NULL_HANDLE;
+    VkCommandPool m_UsCmdPool = VK_NULL_HANDLE;
+    VkCommandBuffer m_UsBeginCmd[3] = {};
+    VkCommandBuffer m_UsEndCmd[3] = {};
+    VkFence m_UsFence[3] = {};
+    bool m_UsFencePending[3] = {};
+    bool m_UsWasActive[3] = {};
+    int m_UsTier[3] = { -1, -1, -1 };
+    VkQueue m_UsQueue = VK_NULL_HANDLE;
+    uint32_t m_UsSlot = 0;
+    double m_UsNsPerTick = 1.0;
+    bool m_UsReady = false;
+    bool m_UsActiveThisFrame = false;
+    PFN_vkCmdResetQueryPool m_UsCmdResetQueryPool = nullptr;
+    PFN_vkCmdWriteTimestamp m_UsCmdWriteTimestamp = nullptr;
+    PFN_vkBeginCommandBuffer m_UsBeginCommandBuffer = nullptr;
+    PFN_vkEndCommandBuffer m_UsEndCommandBuffer = nullptr;
+    PFN_vkResetCommandBuffer m_UsResetCommandBuffer = nullptr;
+    PFN_vkResetFences m_UsResetFences = nullptr;
+    PFN_vkQueueSubmit m_UsQueueSubmit = nullptr;
+    PFN_vkWaitForFences m_UsWaitForFences = nullptr;
+    PFN_vkGetQueryPoolResults m_UsGetQueryPoolResults = nullptr;
 
     // §SF-DRMSPLIT：第一張 DRM_PRIME 幀的描述子版面只記一次
     bool m_LoggedDrmPrimeLayout = false;

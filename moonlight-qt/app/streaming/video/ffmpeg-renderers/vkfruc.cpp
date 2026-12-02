@@ -660,15 +660,11 @@ int VkFrucRenderer::lastFrameInterpolatedCount() const
 
 const char* VkFrucRenderer::getUpscalerName() const
 {
-    // §UPSCALE-2D：只有來源比 swapchain 小才真的用高品質放大器。
-    const bool upscaling = m_FrucSrcWidth > 0 && m_FrucSrcHeight > 0 &&
-        m_SwapchainExtent.width > 0 && m_SwapchainExtent.height > 0 &&
-        ((uint32_t)m_FrucSrcWidth < m_SwapchainExtent.width ||
-         (uint32_t)m_FrucSrcHeight < m_SwapchainExtent.height);
-    if (!upscaling || m_UpscaleMode == 0) {
+    // §UPSCALE-AUTO：由 Selector 回報實際選到的檔位與量到的成本。
+    if (!m_UpscaleActive.load(std::memory_order_relaxed)) {
         return "bilinear";
     }
-    return m_UpscaleMode == 1 ? "Catmull-Rom" : "Catmull-Rom + CAS";
+    return m_AutoUpscale.displayText();
 }
 
 const char* VkFrucRenderer::getFRUCBackendName() const
@@ -3628,6 +3624,118 @@ void VkFrucRenderer::destroySwapchain()
     }
 }
 
+// §UPSCALE-AUTO：建立 present-draw 用的 timestamp query pool。
+// 每個 frame slot 8 個 timestamp（最多 4 對），失敗只關閉自適應、不影響串流。
+void VkFrucRenderer::createUpscaleTimer()
+{
+    auto instProc = (PFN_vkGetInstanceProcAddr)m_pfnGetInstanceProcAddr;
+    if (!instProc) {
+        return;
+    }
+    auto devProc = (PFN_vkGetDeviceProcAddr)instProc(m_Instance, "vkGetDeviceProcAddr");
+    if (!devProc) {
+        return;
+    }
+    auto pfnCreateQueryPool = (PFN_vkCreateQueryPool)devProc(m_Device, "vkCreateQueryPool");
+    auto pfnGetPhysProps = (PFN_vkGetPhysicalDeviceProperties)instProc(m_Instance, "vkGetPhysicalDeviceProperties");
+    if (!pfnCreateQueryPool || !pfnGetPhysProps) {
+        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                    "[VIPLE-UPSCALE] auto VkFruc-present: timestamp entry points missing; "
+                    "adaptive probing disabled");
+        return;
+    }
+
+    VkPhysicalDeviceProperties props = {};
+    pfnGetPhysProps(m_PhysicalDevice, &props);
+    m_UpsNsPerTick = (double)props.limits.timestampPeriod;
+    if (m_UpsNsPerTick <= 0.0) {
+        m_UpsNsPerTick = 1.0;
+    }
+
+    VkQueryPoolCreateInfo qpCi = {};
+    qpCi.sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO;
+    qpCi.queryType = VK_QUERY_TYPE_TIMESTAMP;
+    qpCi.queryCount = 8 * kFrucFramesInFlight;
+    if (pfnCreateQueryPool(m_Device, &qpCi, nullptr, &m_UpsTimerPool) != VK_SUCCESS) {
+        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                    "[VIPLE-UPSCALE] auto VkFruc-present: vkCreateQueryPool failed; "
+                    "adaptive probing disabled");
+        m_UpsTimerPool = VK_NULL_HANDLE;
+        return;
+    }
+    m_UpsTimerReady = true;
+    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                "[VIPLE-UPSCALE] auto VkFruc-present: GPU timestamp timer ready "
+                "(%.2f ns/tick, %u queries)",
+                m_UpsNsPerTick, qpCi.queryCount);
+}
+
+// 在放大 render pass 的前後各寫一個 timestamp。reset 只在每幀第一次寫之前
+// 做一次，避免同一幀有多個 present 時把前一個 timestamp 清掉。
+void VkFrucRenderer::writeUpscaleTimestamp(VkCommandBuffer cmd, bool begin)
+{
+    if (!m_UpsTimerReady || m_UpsTimerPool == VK_NULL_HANDLE ||
+        m_FrameFns.CmdWriteTimestamp == nullptr) {
+        return;
+    }
+    const uint32_t base = m_UpsTimerSlot * 8;
+    if (!m_UpsTimerResetThisFrame) {
+        if (m_FrameFns.CmdResetQueryPool) {
+            m_FrameFns.CmdResetQueryPool(cmd, m_UpsTimerPool, base, 8);
+        }
+        m_UpsTimerResetThisFrame = true;
+        m_UpsTimerIndex = 0;
+        m_UpsTimerActiveSlot[m_UpsTimerSlot] = true;
+        m_UpsTimerTier[m_UpsTimerSlot] = m_AutoUpscale.currentTier();
+    }
+    if (m_UpsTimerIndex + 1 >= 8) {
+        return;
+    }
+    const uint32_t q = base + m_UpsTimerIndex;
+    if (begin) {
+        m_FrameFns.CmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, m_UpsTimerPool, q);
+    }
+    else {
+        m_FrameFns.CmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, m_UpsTimerPool, q + 1);
+        m_UpsTimerIndex += 2;
+    }
+}
+
+// slot 的 fence 剛 signaled，表示上一個用到這個 slot 的 frame 已完成，
+// 把每一對 timestamp 的時間加總（一般 1～3 個放大 draw）。
+void VkFrucRenderer::pollUpscaleTimer(uint32_t slot)
+{
+    if (!m_UpsTimerReady || m_UpsTimerPool == VK_NULL_HANDLE || slot >= 4 ||
+        !m_UpsTimerActiveSlot[slot] ||
+        m_UpsTimerTier[slot] != m_AutoUpscale.currentTier()) {
+        return;
+    }
+    auto instProc = (PFN_vkGetInstanceProcAddr)m_pfnGetInstanceProcAddr;
+    auto devProc = instProc ? (PFN_vkGetDeviceProcAddr)instProc(m_Instance, "vkGetDeviceProcAddr") : nullptr;
+    auto pfnGetResults = devProc ? (PFN_vkGetQueryPoolResults)devProc(m_Device, "vkGetQueryPoolResults") : nullptr;
+    if (!pfnGetResults) {
+        return;
+    }
+    uint64_t data[8] = {};
+    const VkResult vr = pfnGetResults(m_Device, m_UpsTimerPool, slot * 8, 8,
+                                      sizeof(data), data, sizeof(uint64_t),
+                                      VK_QUERY_RESULT_64_BIT);
+    if (vr != VK_SUCCESS) {
+        return;
+    }
+    uint64_t totalTicks = 0;
+    int pairs = 0;
+    for (int i = 0; i < 8; i += 2) {
+        if (data[i + 1] > data[i]) {
+            totalTicks += data[i + 1] - data[i];
+            pairs++;
+        }
+    }
+    if (pairs > 0) {
+        m_AutoUpscale.reportCost((uint64_t)((double)totalTicks * m_UpsNsPerTick));
+    }
+}
+
 bool VkFrucRenderer::initialize(PDECODER_PARAMETERS params)
 {
     m_Window = params->window;
@@ -3653,21 +3761,13 @@ bool VkFrucRenderer::initialize(PDECODER_PARAMETERS params)
         return false;
     }
     m_VideoFormat = params->videoFormat;
-    // §UPSCALE-2D：讀取使用者的放大品質（0=關閉、1=平衡、2=品質）。
-    if (auto* upsPrefs = StreamingPreferences::get()) {
-        m_UpscaleMode = static_cast<int>(upsPrefs->upscalingMode);
-    }
-    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                "[VIPLE-UPSCALE] Vulkan FRUC present: mode=%d (%s), only when stream < swapchain",
-                m_UpscaleMode,
-                m_UpscaleMode == 0 ? "bilinear" :
-                m_UpscaleMode == 1 ? "Catmull-Rom" : "Catmull-Rom + CAS");
     // §J.3.e.2.i.56 (v1.4.121) — capture server stream fps for chainBusy threshold.
     // params->frameRate 是 server fps (Sunshine 端推流速率), autotier 用
     // 1000/m_StreamFps 算 frame budget, chainBusy > budget*0.72 視為 chain 太重.
     if (params->frameRate > 0) {
         m_StreamFps.store(params->frameRate, std::memory_order_relaxed);
     }
+
     // §J.3.e.2.i.3.e-SW — skip AVHWDeviceContext + AVVulkanDeviceContext
     // setup when in software-upload mode; we don't bridge ffmpeg to our
     // VkDevice in that path (frames come in CPU memory as AV_PIX_FMT_NV12).
@@ -3772,6 +3872,28 @@ bool VkFrucRenderer::initialize(PDECODER_PARAMETERS params)
         m_InitFailureReason = InitFailureReason::NoSoftwareSupport;
         teardown();
         return false;
+    }
+
+    // §UPSCALE-AUTO（2026-12-02）：這個 renderer 的 present 只實作雙線性／
+    // Catmull-Rom／Catmull-Rom+CAS 三檔，候選就這三檔。實際選哪一檔由
+    // present draw 的 timestamp 量測決定，不再依「是不是內顯」。
+    createUpscaleTimer();
+    {
+        const int fps = m_StreamFps.load(std::memory_order_relaxed);
+        static const UpscaleAuto::Candidate kCands[] = {
+            { UpscaleAuto::TIER_CATMULL_ROM_CAS, "Catmull-Rom + CAS" },
+            { UpscaleAuto::TIER_CATMULL_ROM,     "Catmull-Rom" },
+            { UpscaleAuto::TIER_BILINEAR,        "bilinear" },
+        };
+        const int mode = []() {
+            auto* p = StreamingPreferences::get();
+            return p ? (int)p->upscalingMode : (int)StreamingPreferences::US_QUALITY;
+        }();
+        m_AutoUpscale.configure(mode, fps, kCands,
+                                (int)(sizeof(kCands) / sizeof(kCands[0])),
+                                "VkFruc-present", m_UpsTimerReady, false);
+        m_AutoConfigured = true;
+        m_UpscaleMode = 0;
     }
 
     // §J.3.e.2.i — overlay 資源（pipeline/shader/sampler/desc pool/spinlock
@@ -11164,6 +11286,7 @@ void VkFrucRenderer::recordFrucPartC_InterpRenderPass(VkCommandBuffer postCmd,
     rpbi.renderArea.extent    = m_SwapchainExtent;
     rpbi.clearValueCount      = 1;
     rpbi.pClearValues         = &clearVal;
+    writeUpscaleTimestamp(postCmd, true);
     m_RtPfn.CmdBeginRenderPass(postCmd, &rpbi, VK_SUBPASS_CONTENTS_INLINE);
     m_RtPfn.CmdBindPipeline(postCmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_InterpPipeline);
     m_RtPfn.CmdBindDescriptorSets(postCmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
@@ -11178,6 +11301,7 @@ void VkFrucRenderer::recordFrucPartC_InterpRenderPass(VkCommandBuffer postCmd,
     m_RtPfn.CmdDraw(postCmd, 3, 1, 0, 0);
     drawOverlayInRenderPass(postCmd);
     m_RtPfn.CmdEndRenderPass(postCmd);
+    writeUpscaleTimestamp(postCmd, false);
 }
 
 // Real-frame render pass on imgIdx.  useCrgbForReal=true (HW §B-quality (d)
@@ -11203,6 +11327,7 @@ void VkFrucRenderer::recordFrucPartC_RealFrameRenderPass(VkCommandBuffer postCmd
     rpbi.renderArea.extent    = m_SwapchainExtent;
     rpbi.clearValueCount      = 1;
     rpbi.pClearValues         = &clearVal;
+    writeUpscaleTimestamp(postCmd, true);
     m_RtPfn.CmdBeginRenderPass(postCmd, &rpbi, VK_SUBPASS_CONTENTS_INLINE);
     if (useCrgbForReal) {
         auto getDevPaRF = (PFN_vkGetDeviceProcAddr)m_pfnGetInstanceProcAddr(
@@ -11234,6 +11359,7 @@ void VkFrucRenderer::recordFrucPartC_RealFrameRenderPass(VkCommandBuffer postCmd
     m_RtPfn.CmdDraw(postCmd, 3, 1, 0, 0);
     drawOverlayInRenderPass(postCmd);
     m_RtPfn.CmdEndRenderPass(postCmd);
+    writeUpscaleTimestamp(postCmd, false);
 }
 
 
@@ -12497,6 +12623,38 @@ void VkFrucRenderer::renderFrame(AVFrame* frame)
     m_RtPfn.WaitForFences(m_Device, 1, &m_SlotInFlightFence[slot],
                           VK_TRUE, UINT64_MAX);
     // §REVIEW-1104：fence 改在真正送出前才 reset——之前在函式開頭 reset，中途 acquire／建 view 失敗就 return，fence 永遠不會 signal，下一次輪到這個 slot 的 WaitForFences(UINT64_MAX) 會卡死（視窗縮放時 acquire 常回 OUT_OF_DATE）
+
+    // §UPSCALE-AUTO：slot 的 fence 已 signaled，先讀上一個用到這個 slot 的
+    // 放大 draw 成本，再依 Selector 決定這一幀要用哪一檔。
+    pollUpscaleTimer(slot);
+    {
+        const int usSrcW = frame->width > 0 ? frame->width : (int)m_FrucSrcWidth;
+        const int usSrcH = frame->height > 0 ? frame->height : (int)m_FrucSrcHeight;
+        const int usDstW = (int)m_SwapchainExtent.width;
+        const int usDstH = (int)m_SwapchainExtent.height;
+        const bool upscaling = usSrcW > 0 && usSrcH > 0 && usDstW > 0 && usDstH > 0 &&
+                               (usSrcW < usDstW || usSrcH < usDstH);
+        m_UpscaleActive.store(upscaling, std::memory_order_relaxed);
+        if (upscaling) {
+            m_AutoUpscale.notifyGeometry(usSrcW, usSrcH, usDstW, usDstH);
+        }
+        const int tier = m_AutoUpscale.currentTier();
+        m_UpscaleMode = !upscaling ? 0 :
+            (tier == UpscaleAuto::TIER_CATMULL_ROM_CAS ? 2 :
+             tier == UpscaleAuto::TIER_CATMULL_ROM ? 1 : 0);
+        m_UpsTimerSlot = slot;
+        m_UpsTimerIndex = 0;
+        m_UpsTimerResetThisFrame = false;
+        m_UpsTimerActiveSlot[slot] = false;  // writeUpscaleTimestamp() 真的寫了才設 true
+        m_UpsTimerTier[slot] = tier;
+        if (upscaling && !m_LoggedAutoUpscaler) {
+            m_LoggedAutoUpscaler = true;
+            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                        "[VIPLE-UPSCALE] Vulkan FRUC present: auto tier=%s "
+                        "(only when stream < swapchain)",
+                        UpscaleAuto::tierName(tier));
+        }
+    }
 
     // §B-DUMP — fence signaled = GPU finished writing m_DumpStaging*[slot]
     // for the prior use of this slot.  Convert + push to writer thread now,
@@ -15479,6 +15637,29 @@ void VkFrucRenderer::renderFrameSw(AVFrame* frame)
             return;
         }
         // §REVIEW-1104：fence 改在真正送出前才 reset——之前在函式開頭 reset，中途 acquire／建 view 失敗就 return，fence 永遠不會 signal，下一次輪到這個 slot 的 WaitForFences(UINT64_MAX) 會卡死（視窗縮放時 acquire 常回 OUT_OF_DATE）
+    }
+    // §UPSCALE-AUTO：讀上一個用到這個 slot 的放大成本，再決定這一幀的檔位。
+    pollUpscaleTimer(slot);
+    {
+        const int usSrcW = frame->width > 0 ? frame->width : m_SwImageWidth;
+        const int usSrcH = frame->height > 0 ? frame->height : m_SwImageHeight;
+        const int usDstW = (int)m_SwapchainExtent.width;
+        const int usDstH = (int)m_SwapchainExtent.height;
+        const bool upscaling = usSrcW > 0 && usSrcH > 0 && usDstW > 0 && usDstH > 0 &&
+                               (usSrcW < usDstW || usSrcH < usDstH);
+        m_UpscaleActive.store(upscaling, std::memory_order_relaxed);
+        if (upscaling) {
+            m_AutoUpscale.notifyGeometry(usSrcW, usSrcH, usDstW, usDstH);
+        }
+        const int tier = m_AutoUpscale.currentTier();
+        m_UpscaleMode = !upscaling ? 0 :
+            (tier == UpscaleAuto::TIER_CATMULL_ROM_CAS ? 2 :
+             tier == UpscaleAuto::TIER_CATMULL_ROM ? 1 : 0);
+        m_UpsTimerSlot = slot;
+        m_UpsTimerIndex = 0;
+        m_UpsTimerResetThisFrame = false;
+        m_UpsTimerActiveSlot[slot] = false;  // writeUpscaleTimestamp() 真的寫了才設 true
+        m_UpsTimerTier[slot] = tier;
     }
     // §B-DUMP — same fence-wait flush point as renderFrame (HW path).
     flushDumpSlotIfPending(slot);

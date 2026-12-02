@@ -5,7 +5,8 @@ fxc /T ps_5_0 /O3 /Fo d3d11_yuv420_pixel.fxc d3d11_yuv420_pixel.hlsl
 fxc /T ps_5_0 /O3 /Fo d3d11_ayuv_pixel.fxc d3d11_ayuv_pixel.hlsl
 fxc /T ps_5_0 /O3 /Fo d3d11_y410_pixel.fxc d3d11_y410_pixel.hlsl
 fxc /T ps_5_0 /O3 /Fo d3d11_bicubic_scale_pixel.fxc d3d11_bicubic_scale_pixel.hlsl
-fxc /T ps_5_0 /O3 /Fo d3d11_yuv420_bicubic_pixel.fxc d3d11_yuv420_bicubic_pixel.hlsl
+fxc /T ps_5_0 /O3 /D ENABLE_CAS=0 /Fo d3d11_yuv420_bicubic_pixel.fxc d3d11_yuv420_bicubic_pixel.hlsl
+fxc /T ps_5_0 /O3 /D ENABLE_CAS=1 /Fo d3d11_yuv420_bicubic_cas_pixel.fxc d3d11_yuv420_bicubic_pixel.hlsl
 fxc /T ps_5_0 /O3 /D ENABLE_CAS=0 /Fo d3d11_bicubic_blit_pixel.fxc d3d11_bicubic_blit_pixel.hlsl
 fxc /T ps_5_0 /O3 /D ENABLE_CAS=1 /Fo d3d11_bicubic_blit_cas_pixel.fxc d3d11_bicubic_blit_pixel.hlsl
 

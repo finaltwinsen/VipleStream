@@ -19,6 +19,8 @@ extern "C" {
 #include <wrl/client.h>
 #include <wrl/wrappers/corewrappers.h>
 
+#include "upscale_auto.h"  // §UPSCALE-AUTO：依實測成本選放大檔位
+
 class D3D11VARenderer : public IFFmpegRenderer
 {
 public:
@@ -39,15 +41,16 @@ public:
     virtual bool isFRUCActive() const override;
     virtual bool lastFrameHadFRUCInterp() const override;
     virtual const char* getFRUCBackendName() const override;
-    // §UPSCALE-2D：效能浮層顯示目前放大方式。
-    virtual const char* getUpscalerName() const override { return m_UpscalerName; }
+    // §UPSCALE-2D／§UPSCALE-AUTO：效能浮層顯示目前放大方式與量到的成本。
+    virtual const char* getUpscalerName() const override;
     virtual void toggleFRUC() override;
 
     enum PixelShaders {
         GENERIC_YUV_420,
         GENERIC_AYUV,
         GENERIC_Y410,
-        GENERIC_YUV_420_BICUBIC,  // §UPSCALE-2D：Catmull-Rom YUV420
+        GENERIC_YUV_420_BICUBIC,      // §UPSCALE-2D：Catmull-Rom YUV420
+        GENERIC_YUV_420_BICUBIC_CAS,  // §UPSCALE-AUTO：Catmull-Rom + CAS YUV420
         _COUNT
     };
 
@@ -222,10 +225,30 @@ private:
     // 的專用 shader；平衡＝Catmull-Rom、品質＝Catmull-Rom + CAS。
     Microsoft::WRL::ComPtr<ID3D11PixelShader> m_BicubicBlitPixelShader;
     Microsoft::WRL::ComPtr<ID3D11PixelShader> m_BicubicBlitCasPixelShader;
+    Microsoft::WRL::ComPtr<ID3D11PixelShader> m_BicubicYuvCasPixelShader;
     StreamingPreferences::UpscalingMode m_UpscalingMode = StreamingPreferences::US_QUALITY;
-    const char* m_UpscalerName = "bilinear";
     bool m_LoggedUpscaler = false;
     bool m_LoggedBlitUpscaler = false;
+
+    // §UPSCALE-AUTO：依實測 GPU 成本選檔位。D3D11 用 timestamp query 量
+    // 每一次放大 draw 的時間；量不到時 Selector 會用保守的固定檔位。
+    UpscaleAuto::Selector m_AutoUpscale;
+    bool m_AutoConfigured = false;
+    int m_StreamFps = 60;
+    std::atomic<bool> m_UpscaleActive { false };
+    static constexpr int kUsRing = 3;
+    Microsoft::WRL::ComPtr<ID3D11Query> m_UsDisjoint[kUsRing];
+    Microsoft::WRL::ComPtr<ID3D11Query> m_UsBegin[kUsRing];
+    Microsoft::WRL::ComPtr<ID3D11Query> m_UsEnd[kUsRing];
+    bool m_UsPending[kUsRing] = {};
+    bool m_UsWasActive[kUsRing] = {};
+    int m_UsTier[kUsRing] = { -1, -1, -1 };
+    int m_UsSlot = 0;
+    bool m_UsReady = false;
+    void createUpscaleTimer();
+    void beginUpscaleTimer();
+    void endUpscaleTimer();
+    void pollUpscaleTimer();
 
     AVBufferRef* m_HwDeviceContext;
 

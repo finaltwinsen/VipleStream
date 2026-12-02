@@ -31,6 +31,8 @@
 #include <unordered_map>
 #include <vector>
 
+#include "upscale_auto.h"  // §UPSCALE-AUTO：依實測成本選放大檔位
+
 // §B Phase B 重啟 — composite D3D11VA-decode + Vulkan-render bridge.
 // Forward-declared so vkfruc.h doesn't pull in d3d11_4.h / dxgi for
 // every translation unit that includes us; the actual impl is reached
@@ -1297,6 +1299,24 @@ private:
     // §UPSCALE-2D（2026-12-02）：swapchain 比串流大時的放大方式。
     // 0=關閉（雙線性）、1=Catmull-Rom、2=Catmull-Rom+CAS。
     int              m_UpscaleMode          = 2;
+    // §UPSCALE-AUTO：依量到的 present draw GPU 成本選檔位（不是依顯卡類型）。
+    UpscaleAuto::Selector m_AutoUpscale;
+    bool             m_AutoConfigured       = false;
+    std::atomic<bool> m_UpscaleActive       { false };
+    bool             m_LoggedAutoUpscaler   = false;
+    // 每次 present 的放大 draw 用一對 timestamp 夾住；每幀最多 3 個 render
+    // pass，所以每個 slot 留 8 個 timestamp（4 對）。
+    VkQueryPool      m_UpsTimerPool         = VK_NULL_HANDLE;
+    bool             m_UpsTimerReady        = false;
+    double           m_UpsNsPerTick         = 1.0;
+    uint32_t         m_UpsTimerSlot         = 0;
+    uint32_t         m_UpsTimerIndex        = 0;
+    bool             m_UpsTimerResetThisFrame = false;
+    int              m_UpsTimerTier[4]      = { -1, -1, -1, -1 };
+    bool             m_UpsTimerActiveSlot[4] = {};
+    void createUpscaleTimer();
+    void pollUpscaleTimer(uint32_t slot);
+    void writeUpscaleTimestamp(VkCommandBuffer cmd, bool begin);
     // §B2 2026-05-06 — TRIPLE 60→180. Strictly subset of m_DualMode (i.e.
     // m_TripleMode=true → m_DualMode=true). Enables 3-present (interp_1 at
     // 1/3 + interp_2 at 2/3 + real) instead of 2-present. Gated by env var

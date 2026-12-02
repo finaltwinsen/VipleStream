@@ -2166,11 +2166,11 @@ Flickable {
                     function createModel() {
                         var model = Qt.createQmlObject('import QtQuick 2.0; ListModel {}', parent, '')
                         model.append({
-                                         text: qsTr("Quality — Lanczos + sharpening"),
+                                         text: qsTr("Quality — automatic, best upscaler that fits the GPU budget"),
                                          val: StreamingPreferences.US_QUALITY
                                      })
                         model.append({
-                                         text: qsTr("Balanced — Lanczos without extra sharpening"),
+                                         text: qsTr("Balanced — automatic, capped at Catmull-Rom"),
                                          val: StreamingPreferences.US_BALANCED
                                      })
                         model.append({
@@ -2211,7 +2211,7 @@ Flickable {
                     ToolTip.delay: 1000
                     ToolTip.timeout: 5000
                     ToolTip.visible: hovered
-                    ToolTip.text: qsTr("Used only when the stream resolution is lower than the window or display. Quality gives the sharpest text and edges; Balanced avoids extra sharpening; Off keeps the old bilinear filter and the lowest GPU cost.")
+                    ToolTip.text: qsTr("Used only when the stream resolution is lower than the window or display. The client measures the real GPU cost of each upscaler when a stream starts and whenever the resolution changes, then keeps the sharpest one that fits 6% of the frame time (about 1 ms at 60 fps, 0.5 ms at 120 fps). Quality allows every tier up to EWA Lanczos + CAS; Balanced caps the search at Catmull-Rom; Off always uses bilinear. If the GPU cannot report timestamps, the client falls back to a conservative fixed tier instead of guessing from the GPU model.")
                 }
 
                 Label {

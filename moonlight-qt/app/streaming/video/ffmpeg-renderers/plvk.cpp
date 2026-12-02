@@ -166,10 +166,12 @@ PlVkRenderer::~PlVkRenderer()
 #endif
     }
 
+    // §UPSCALE-AUTO：timestamp 資源綁在 m_Vulkan 上，必須在 pl_vulkan_destroy 前放掉。
+    destroyUpscaleTimer();
+
     // §UPSCALE-2D：CAS hook 必須在 renderer 與 GPU 之前釋放。
     if (m_CasHook != nullptr) {
         pl_mpv_user_shader_destroy(&m_CasHook);
-        m_RenderHooks[0] = nullptr;
     }
     pl_renderer_destroy(&m_Renderer);
     pl_swapchain_destroy(&m_Swapchain);
@@ -560,76 +562,12 @@ bool PlVkRenderer::initialize(PDECODER_PARAMETERS params)
         return false;
     }
 
-    // §UPSCALE-2D（2026-12-02）：串流比顯示小時改用 Lanczos 類放大器，
-    // 取代原本 pl_render_fast_params 的雙線性取樣。這裡只准備參數，
-    // 真正要不要用由 renderFrame() 逐幀依「來源 < 目標」決定。
-    {
-        auto prefs = StreamingPreferences::get();
-        m_UpscalingMode = prefs ? prefs->upscalingMode : StreamingPreferences::US_QUALITY;
-        m_RenderParams = pl_render_fast_params;
-        if (m_UpscalingMode == StreamingPreferences::US_QUALITY) {
-            if (m_IsIntegratedGpu) {
-                // 內顯跑 EWA Lanczos 在 1440p 實測約 17 ms/frame（Intel UHD），
-                // 一般 Lanczos／spline36 也要 4.5 ms，不能當預設。改用
-                // Catmull-Rom＋CAS：1440p 實測 2.65 ms/frame，仍是可接受的
-                // 60 fps 成本，而且 VMAF 與 Lanczos+CAS 只差 0.4。
-                m_RenderParams.upscaler = &pl_filter_catmull_rom;
-                m_RenderParams.antiringing_strength = 0.8f;
-                m_UpscalerName = "Catmull-Rom + CAS, integrated GPU";
-            }
-            else {
-                // 獨立顯卡用 3-tap spline36＋對比自適應 CAS。離線 VMAF 63.99
-                // 比 Lanczos+CAS（63.32）略好，1440p 成本相同（GTX 1660 Ti
-                // 實測 +0.44 ms/frame）。
-                m_RenderParams.upscaler = &pl_filter_spline36;
-                m_RenderParams.antiringing_strength = 0.8f;
-                m_UpscalerName = "Spline36 + CAS";
-            }
-
-            static const char kCasShader[] = R"(
-//!DESC VipleStream CAS 0.5 (contrast adaptive sharpen)
-//!HOOK MAIN
-//!BIND HOOKED
-vec4 hook() {
-    vec4 e = HOOKED_texOff(0.0);
-    vec4 b = HOOKED_texOff(vec2(0.0, -1.0));
-    vec4 d = HOOKED_texOff(vec2(-1.0, 0.0));
-    vec4 f = HOOKED_texOff(vec2(1.0, 0.0));
-    vec4 h = HOOKED_texOff(vec2(0.0, 1.0));
-    vec3 mn = min(min(b.rgb, d.rgb), min(f.rgb, min(h.rgb, e.rgb)));
-    vec3 mx = max(max(b.rgb, d.rgb), max(f.rgb, max(h.rgb, e.rgb)));
-    vec3 amp = clamp(min(mn, vec3(2.0) - mx) / max(mx, vec3(0.001)), 0.0, 1.0);
-    float peak = -1.0 / mix(8.0, 5.0, 0.5);
-    vec3 wt = amp * peak;
-    vec3 outrgb = (b.rgb * wt + d.rgb * wt + f.rgb * wt + h.rgb * wt + e.rgb) / (1.0 + 4.0 * wt);
-    return vec4(clamp(outrgb, 0.0, 1.0), e.a);
-}
-)";
-            m_CasHook = pl_mpv_user_shader_parse(m_Vulkan->gpu, kCasShader, sizeof(kCasShader) - 1);
-            if (m_CasHook != nullptr) {
-                m_RenderHooks[0] = m_CasHook;
-                m_RenderParams.hooks = m_RenderHooks;
-                m_RenderParams.num_hooks = 1;
-            }
-            else {
-                // shader 解析失敗不擋串流：仍用 Lanczos／bicubic，只是少了 CAS。
-                m_UpscalerName = m_IsIntegratedGpu
-                    ? "Catmull-Rom, integrated GPU"
-                    : "Spline36 + anti-ringing";
-                SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
-                            "[VIPLE-UPSCALE] CAS hook parse failed; using the base upscaler without CAS");
-            }
-        }
-        else if (m_UpscalingMode == StreamingPreferences::US_BALANCED) {
-            // 平衡模式：Catmull-Rom、不掛 CAS。獨立顯卡 0.35 ms、內顯 2.4 ms。
-            m_RenderParams.upscaler = &pl_filter_catmull_rom;
-            m_RenderParams.antiringing_strength = 0.8f;
-            m_UpscalerName = "Catmull-Rom";
-        }
-        else {
-            m_UpscalerName = "bilinear";
-        }
-    }
+    // §UPSCALE-AUTO（2026-12-02）：先準備每個檔位的 render params，實際要用
+    // 哪一檔由 renderFrame() 的 Selector 依量到的 GPU 成本決定。這裡不再看
+    // 「獨立顯卡／內顯」——那是 U4 的舊做法，違反使用者「依訊號不依硬體類型」
+    // 的原則。設定頁只決定上限：品質＝全部、平衡＝Catmull-Rom、關閉＝雙線性。
+    m_StreamFps = params->frameRate > 0 ? params->frameRate : 60;
+    prepareUpscaleTiers();
 
     // We only need an hwaccel device context if we're going to act as the backend renderer too
     if (m_HwAccelBackend) {
@@ -689,7 +627,358 @@ vec4 hook() {
         }
     }
 
+    // §UPSCALE-AUTO：建立 GPU timestamp 量測資源並啟動選擇器。
+    createUpscaleTimer();
+    {
+        auto prefs = StreamingPreferences::get();
+        const int mode = prefs ? (int)prefs->upscalingMode : (int)StreamingPreferences::US_QUALITY;
+        m_UpscalingMode = mode;
+        static const UpscaleAuto::Candidate kCands[] = {
+            { UpscaleAuto::TIER_EWA_LANCZOS_CAS, "EWA Lanczos + CAS" },
+            { UpscaleAuto::TIER_SPLINE36_CAS,    "Spline36 + CAS" },
+            { UpscaleAuto::TIER_CATMULL_ROM_CAS, "Catmull-Rom + CAS" },
+            { UpscaleAuto::TIER_CATMULL_ROM,     "Catmull-Rom" },
+            { UpscaleAuto::TIER_BILINEAR,        "bilinear" },
+        };
+        // libplacebo 的 render pass 含 tone mapping／dither 等固定成本，
+        // 先用雙線性量一次基線，候選成本＝總時間－基線。
+        m_AutoUpscale.configure(mode, m_StreamFps, kCands,
+                                (int)(sizeof(kCands) / sizeof(kCands[0])),
+                                "libplacebo", m_UsReady, true);
+        m_AutoConfigured = true;
+    }
+
     return true;
+}
+
+// §UPSCALE-AUTO：建立 timestamp query、command pool 與 3 組 command buffer／fence。
+// 失敗時 m_UsReady=false，Selector 會退回保守的固定檔位並在 log 說明。
+void PlVkRenderer::createUpscaleTimer()
+{
+    if (m_UsReady || m_Vulkan == nullptr) {
+        return;
+    }
+    auto pfnGetDeviceProcAddr = m_PlVkInstance
+        ? (PFN_vkGetDeviceProcAddr)m_PlVkInstance->get_proc_addr(m_PlVkInstance->instance, "vkGetDeviceProcAddr")
+        : nullptr;
+    auto getDevProc = [&](const char* name) -> PFN_vkVoidFunction {
+        return pfnGetDeviceProcAddr ? pfnGetDeviceProcAddr(m_Vulkan->device, name) : nullptr;
+    };
+    auto pfnCreateQueryPool   = (PFN_vkCreateQueryPool)getDevProc("vkCreateQueryPool");
+    auto pfnCreateCommandPool = (PFN_vkCreateCommandPool)getDevProc("vkCreateCommandPool");
+    auto pfnAllocateCmdBufs   = (PFN_vkAllocateCommandBuffers)getDevProc("vkAllocateCommandBuffers");
+    auto pfnCreateFence       = (PFN_vkCreateFence)getDevProc("vkCreateFence");
+    auto pfnGetQueue          = (PFN_vkGetDeviceQueue)getDevProc("vkGetDeviceQueue");
+    m_UsCmdResetQueryPool     = (PFN_vkCmdResetQueryPool)getDevProc("vkCmdResetQueryPool");
+    m_UsCmdWriteTimestamp     = (PFN_vkCmdWriteTimestamp)getDevProc("vkCmdWriteTimestamp");
+    m_UsBeginCommandBuffer    = (PFN_vkBeginCommandBuffer)getDevProc("vkBeginCommandBuffer");
+    m_UsEndCommandBuffer      = (PFN_vkEndCommandBuffer)getDevProc("vkEndCommandBuffer");
+    m_UsResetCommandBuffer    = (PFN_vkResetCommandBuffer)getDevProc("vkResetCommandBuffer");
+    m_UsResetFences           = (PFN_vkResetFences)getDevProc("vkResetFences");
+    m_UsQueueSubmit           = (PFN_vkQueueSubmit)getDevProc("vkQueueSubmit");
+    m_UsWaitForFences         = (PFN_vkWaitForFences)getDevProc("vkWaitForFences");
+    m_UsGetQueryPoolResults   = (PFN_vkGetQueryPoolResults)getDevProc("vkGetQueryPoolResults");
+    auto pfnGetPhysProps      = (PFN_vkGetPhysicalDeviceProperties)
+        (m_PlVkInstance ? m_PlVkInstance->get_proc_addr(m_PlVkInstance->instance,
+                                                       "vkGetPhysicalDeviceProperties") : nullptr);
+    if (!pfnCreateQueryPool || !pfnCreateCommandPool || !pfnAllocateCmdBufs ||
+        !pfnCreateFence || !pfnGetQueue || !pfnGetPhysProps ||
+        !m_UsCmdResetQueryPool || !m_UsCmdWriteTimestamp || !m_UsBeginCommandBuffer ||
+        !m_UsEndCommandBuffer || !m_UsResetCommandBuffer || !m_UsResetFences ||
+        !m_UsQueueSubmit || !m_UsWaitForFences || !m_UsGetQueryPoolResults) {
+        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                    "[VIPLE-UPSCALE] auto libplacebo: Vulkan timer entry points missing; "
+                    "adaptive probing disabled");
+        return;
+    }
+
+    VkPhysicalDeviceProperties props = {};
+    pfnGetPhysProps(m_Vulkan->phys_device, &props);
+    m_UsNsPerTick = (double)props.limits.timestampPeriod;
+    if (m_UsNsPerTick <= 0.0) {
+        m_UsNsPerTick = 1.0;
+    }
+
+    VkQueryPoolCreateInfo qpCi = {};
+    qpCi.sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO;
+    qpCi.queryType = VK_QUERY_TYPE_TIMESTAMP;
+    qpCi.queryCount = 2 * 3;
+    if (pfnCreateQueryPool(m_Vulkan->device, &qpCi, nullptr, &m_UsQueryPool) != VK_SUCCESS) {
+        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                    "[VIPLE-UPSCALE] auto libplacebo: vkCreateQueryPool failed; "
+                    "adaptive probing disabled");
+        m_UsQueryPool = VK_NULL_HANDLE;
+        return;
+    }
+
+    VkCommandPoolCreateInfo cpCi = {};
+    cpCi.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
+    cpCi.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
+    cpCi.queueFamilyIndex = m_Vulkan->queue_graphics.index;
+    if (pfnCreateCommandPool(m_Vulkan->device, &cpCi, nullptr, &m_UsCmdPool) != VK_SUCCESS) {
+        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                    "[VIPLE-UPSCALE] auto libplacebo: vkCreateCommandPool failed; "
+                    "adaptive probing disabled");
+        destroyUpscaleTimer();
+        return;
+    }
+
+    for (int i = 0; i < 3; i++) {
+        VkCommandBufferAllocateInfo cbAi = {};
+        cbAi.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+        cbAi.commandPool = m_UsCmdPool;
+        cbAi.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+        cbAi.commandBufferCount = 2;
+        VkCommandBuffer cbs[2] = {};
+        if (pfnAllocateCmdBufs(m_Vulkan->device, &cbAi, cbs) != VK_SUCCESS) {
+            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                        "[VIPLE-UPSCALE] auto libplacebo: vkAllocateCommandBuffers failed; "
+                        "adaptive probing disabled");
+            destroyUpscaleTimer();
+            return;
+        }
+        m_UsBeginCmd[i] = cbs[0];
+        m_UsEndCmd[i] = cbs[1];
+
+        VkFenceCreateInfo fCi = {};
+        fCi.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
+        if (pfnCreateFence(m_Vulkan->device, &fCi, nullptr, &m_UsFence[i]) != VK_SUCCESS) {
+            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                        "[VIPLE-UPSCALE] auto libplacebo: vkCreateFence failed; "
+                        "adaptive probing disabled");
+            destroyUpscaleTimer();
+            return;
+        }
+        m_UsFencePending[i] = false;
+    }
+
+    pfnGetQueue(m_Vulkan->device, m_Vulkan->queue_graphics.index, 0, &m_UsQueue);
+    if (m_UsQueue == VK_NULL_HANDLE) {
+        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                    "[VIPLE-UPSCALE] auto libplacebo: vkGetDeviceQueue failed; "
+                    "adaptive probing disabled");
+        destroyUpscaleTimer();
+        return;
+    }
+
+    m_UsReady = true;
+    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                "[VIPLE-UPSCALE] auto libplacebo: GPU timestamp timer ready (%.2f ns/tick)",
+                (double)m_UsNsPerTick);
+}
+
+void PlVkRenderer::destroyUpscaleTimer()
+{
+    if (m_Vulkan == nullptr) {
+        return;
+    }
+    auto pfnGetDeviceProcAddr = m_PlVkInstance
+        ? (PFN_vkGetDeviceProcAddr)m_PlVkInstance->get_proc_addr(m_PlVkInstance->instance, "vkGetDeviceProcAddr")
+        : nullptr;
+    auto getDevProc = [&](const char* name) -> PFN_vkVoidFunction {
+        return pfnGetDeviceProcAddr ? pfnGetDeviceProcAddr(m_Vulkan->device, name) : nullptr;
+    };
+    auto pfnDestroyQueryPool = (PFN_vkDestroyQueryPool)getDevProc("vkDestroyQueryPool");
+    auto pfnDestroyCommandPool = (PFN_vkDestroyCommandPool)getDevProc("vkDestroyCommandPool");
+    auto pfnDestroyFence = (PFN_vkDestroyFence)getDevProc("vkDestroyFence");
+    auto pfnWaitFences = (PFN_vkWaitForFences)getDevProc("vkWaitForFences");
+    if (pfnWaitFences) {
+        for (int i = 0; i < 3; i++) {
+            if (m_UsFence[i] && m_UsFencePending[i]) {
+                pfnWaitFences(m_Vulkan->device, 1, &m_UsFence[i], VK_TRUE, UINT64_MAX);
+                m_UsFencePending[i] = false;
+            }
+        }
+    }
+    if (pfnDestroyFence) {
+        for (int i = 0; i < 3; i++) {
+            if (m_UsFence[i]) {
+                pfnDestroyFence(m_Vulkan->device, m_UsFence[i], nullptr);
+                m_UsFence[i] = VK_NULL_HANDLE;
+            }
+        }
+    }
+    if (pfnDestroyQueryPool && m_UsQueryPool) {
+        pfnDestroyQueryPool(m_Vulkan->device, m_UsQueryPool, nullptr);
+        m_UsQueryPool = VK_NULL_HANDLE;
+    }
+    if (pfnDestroyCommandPool && m_UsCmdPool) {
+        pfnDestroyCommandPool(m_Vulkan->device, m_UsCmdPool, nullptr);
+        m_UsCmdPool = VK_NULL_HANDLE;
+    }
+    m_UsReady = false;
+}
+
+void PlVkRenderer::pollUpscaleTimer()
+{
+    if (!m_UsReady) {
+        return;
+    }
+    const uint32_t slot = m_UsSlot;
+    if (m_UsFencePending[slot]) {
+        if (m_UsWaitForFences(m_Vulkan->device, 1, &m_UsFence[slot],
+                              VK_TRUE, UINT64_MAX) != VK_SUCCESS) {
+            return;
+        }
+        m_UsFencePending[slot] = false;
+        m_UsResetFences(m_Vulkan->device, 1, &m_UsFence[slot]);
+    }
+    if (!m_UsWasActive[slot] || m_UsTier[slot] != m_AutoUpscale.currentTier()) {
+        return;
+    }
+    uint64_t data[2] = {};
+    const VkResult vr = m_UsGetQueryPoolResults(
+        m_Vulkan->device, m_UsQueryPool, slot * 2, 2,
+        sizeof(data), data, sizeof(uint64_t),
+        VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT);
+    if (vr == VK_SUCCESS && data[1] > data[0]) {
+        m_AutoUpscale.reportCost((uint64_t)((double)(data[1] - data[0]) * m_UsNsPerTick));
+    }
+}
+
+void PlVkRenderer::beginUpscaleTimer()
+{
+    m_UsActiveThisFrame = false;
+    if (!m_UsReady) {
+        return;
+    }
+    m_UsSlot = (m_UsSlot + 1) % 3;
+    pollUpscaleTimer();
+
+    const uint32_t slot = m_UsSlot;
+    VkCommandBuffer cmd = m_UsBeginCmd[slot];
+    m_UsResetCommandBuffer(cmd, 0);
+    VkCommandBufferBeginInfo bi = {};
+    bi.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+    bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    if (m_UsBeginCommandBuffer(cmd, &bi) != VK_SUCCESS) {
+        return;
+    }
+    m_UsCmdResetQueryPool(cmd, m_UsQueryPool, slot * 2, 2);
+    m_UsCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, m_UsQueryPool, slot * 2);
+    if (m_UsEndCommandBuffer(cmd) != VK_SUCCESS) {
+        return;
+    }
+
+    // 先把 libplacebo 先前排入的命令送出去，後面的 timestamp 才會落在
+    // 這一幀 render pass 的前面。
+    pl_gpu_flush(m_Vulkan->gpu);
+    VkSubmitInfo si = {};
+    si.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+    si.commandBufferCount = 1;
+    si.pCommandBuffers = &cmd;
+    m_Vulkan->lock_queue(m_Vulkan, m_Vulkan->queue_graphics.index, 0);
+    const VkResult vr = m_UsQueueSubmit(m_UsQueue, 1, &si, VK_NULL_HANDLE);
+    m_Vulkan->unlock_queue(m_Vulkan, m_Vulkan->queue_graphics.index, 0);
+    if (vr != VK_SUCCESS) {
+        return;
+    }
+    m_UsWasActive[slot] = true;
+    m_UsTier[slot] = m_AutoUpscale.currentTier();
+    m_UsActiveThisFrame = true;
+}
+
+void PlVkRenderer::endUpscaleTimer()
+{
+    if (!m_UsReady || !m_UsActiveThisFrame) {
+        return;
+    }
+    const uint32_t slot = m_UsSlot;
+    VkCommandBuffer cmd = m_UsEndCmd[slot];
+    m_UsResetCommandBuffer(cmd, 0);
+    VkCommandBufferBeginInfo bi = {};
+    bi.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+    bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    if (m_UsBeginCommandBuffer(cmd, &bi) != VK_SUCCESS) {
+        return;
+    }
+    m_UsCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, m_UsQueryPool, slot * 2 + 1);
+    if (m_UsEndCommandBuffer(cmd) != VK_SUCCESS) {
+        return;
+    }
+
+    // render pass 的 commands 還在 libplacebo 的 buffer 裡，先 flush 再送
+    // 結束 timestamp，兩個 timestamp 之間才會包含這一幀的畫面工作。
+    pl_gpu_flush(m_Vulkan->gpu);
+    VkSubmitInfo si = {};
+    si.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+    si.commandBufferCount = 1;
+    si.pCommandBuffers = &cmd;
+    m_UsResetFences(m_Vulkan->device, 1, &m_UsFence[slot]);
+    m_Vulkan->lock_queue(m_Vulkan, m_Vulkan->queue_graphics.index, 0);
+    const VkResult vr = m_UsQueueSubmit(m_UsQueue, 1, &si, m_UsFence[slot]);
+    m_Vulkan->unlock_queue(m_Vulkan, m_Vulkan->queue_graphics.index, 0);
+    if (vr == VK_SUCCESS) {
+        m_UsFencePending[slot] = true;
+    }
+    m_UsActiveThisFrame = false;
+}
+
+const char* PlVkRenderer::getUpscalerName() const
+{
+    // 非放大時走雙線性快路徑，浮層照實顯示。
+    if (!m_UpscaleActive.load(std::memory_order_relaxed)) {
+        return "bilinear";
+    }
+    return m_AutoUpscale.displayText();
+}
+
+void PlVkRenderer::prepareUpscaleTiers()
+{
+    static const char kCasShader[] = R"(
+//!DESC VipleStream CAS 0.5 (contrast adaptive sharpen)
+//!HOOK MAIN
+//!BIND HOOKED
+vec4 hook() {
+    vec4 e = HOOKED_texOff(0.0);
+    vec4 b = HOOKED_texOff(vec2(0.0, -1.0));
+    vec4 d = HOOKED_texOff(vec2(-1.0, 0.0));
+    vec4 f = HOOKED_texOff(vec2(1.0, 0.0));
+    vec4 h = HOOKED_texOff(vec2(0.0, 1.0));
+    vec3 mn = min(min(b.rgb, d.rgb), min(f.rgb, min(h.rgb, e.rgb)));
+    vec3 mx = max(max(b.rgb, d.rgb), max(f.rgb, max(h.rgb, e.rgb)));
+    vec3 amp = clamp(min(mn, vec3(2.0) - mx) / max(mx, vec3(0.001)), 0.0, 1.0);
+    float peak = -1.0 / mix(8.0, 5.0, 0.5);
+    vec3 wt = amp * peak;
+    vec3 outrgb = (b.rgb * wt + d.rgb * wt + f.rgb * wt + h.rgb * wt + e.rgb) / (1.0 + 4.0 * wt);
+    return vec4(clamp(outrgb, 0.0, 1.0), e.a);
+}
+)";
+    m_CasHook = pl_mpv_user_shader_parse(m_Vulkan->gpu, kCasShader, sizeof(kCasShader) - 1);
+    if (m_CasHook == nullptr) {
+        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                    "[VIPLE-UPSCALE] CAS hook parse failed; CAS tiers fall back to the base upscaler");
+    }
+
+    for (int t = 0; t < UpscaleAuto::TIER_COUNT; t++) {
+        m_TierParams[t] = pl_render_fast_params;
+        m_TierHooks[t] = nullptr;
+        const bool cas = (t == UpscaleAuto::TIER_EWA_LANCZOS_CAS ||
+                          t == UpscaleAuto::TIER_SPLINE36_CAS ||
+                          t == UpscaleAuto::TIER_CATMULL_ROM_CAS) && m_CasHook != nullptr;
+        if (cas) {
+            m_TierHooks[t] = m_CasHook;
+            m_TierParams[t].hooks = &m_TierHooks[t];
+            m_TierParams[t].num_hooks = 1;
+        }
+        switch (t) {
+        case UpscaleAuto::TIER_EWA_LANCZOS_CAS:
+            m_TierParams[t].upscaler = &pl_filter_ewa_lanczos;
+            m_TierParams[t].antiringing_strength = 0.8f;
+            break;
+        case UpscaleAuto::TIER_SPLINE36_CAS:
+            m_TierParams[t].upscaler = &pl_filter_spline36;
+            m_TierParams[t].antiringing_strength = 0.8f;
+            break;
+        case UpscaleAuto::TIER_CATMULL_ROM_CAS:
+        case UpscaleAuto::TIER_CATMULL_ROM:
+            m_TierParams[t].upscaler = &pl_filter_catmull_rom;
+            m_TierParams[t].antiringing_strength = 0.8f;
+            break;
+        default:
+            break;  // 雙線性：維持 pl_render_fast_params
+        }
+    }
 }
 
 bool PlVkRenderer::initializeNcnnExternalHandoff()
@@ -6675,31 +6964,45 @@ void PlVkRenderer::renderFrame(AVFrame *frame)
 
     const pl_frame* renderSrc = useOverride ? &ourFrame : &mappedFrame;
 
-    // §UPSCALE-2D：只有「來源比目標小」才用高品質放大器；等比／縮小維持
-    // 原本的快速雙線性路徑，不增加成本。維度以實際 pl_tex 與目標裁切框為準，
-    // 視窗拉大／縮小或黑邊比例改變時也能即時切換。
+    // §UPSCALE-2D／§UPSCALE-AUTO：只有「來源比目標小」才需要放大檔位；
+    // 等比／縮小維持原本的快速雙線性路徑，不增加成本。維度以實際 pl_tex
+    // 與目標裁切框為準，視窗拉大／縮小或黑邊比例改變時也能即時切換。
     bool useQualityUpscaler = false;
+    int usSrcW = 0, usSrcH = 0, usDstW = 0, usDstH = 0;
     if (m_UpscalingMode != StreamingPreferences::US_OFF &&
         renderSrc->num_planes > 0 && renderSrc->planes[0].texture != nullptr) {
-        const int srcW = (int)renderSrc->planes[0].texture->params.w;
-        const int srcH = (int)renderSrc->planes[0].texture->params.h;
-        const int dstW = (int)(targetFrame.crop.x1 - targetFrame.crop.x0);
-        const int dstH = (int)(targetFrame.crop.y1 - targetFrame.crop.y0);
-        useQualityUpscaler = (srcW < dstW || srcH < dstH);
+        usSrcW = (int)renderSrc->planes[0].texture->params.w;
+        usSrcH = (int)renderSrc->planes[0].texture->params.h;
+        usDstW = (int)(targetFrame.crop.x1 - targetFrame.crop.x0);
+        usDstH = (int)(targetFrame.crop.y1 - targetFrame.crop.y0);
+        useQualityUpscaler = (usSrcW < usDstW || usSrcH < usDstH);
+    }
+    m_UpscaleActive.store(useQualityUpscaler, std::memory_order_relaxed);
+
+    const pl_render_params* renderParams = &pl_render_fast_params;
+    if (useQualityUpscaler) {
+        m_AutoUpscale.notifyGeometry(usSrcW, usSrcH, usDstW, usDstH);
+        const int tier = m_AutoUpscale.currentTier();
+        if (tier >= 0 && tier < UpscaleAuto::TIER_COUNT && tier != UpscaleAuto::TIER_BILINEAR) {
+            renderParams = &m_TierParams[tier];
+        }
+        beginUpscaleTimer();
+        if (!m_LoggedUpscaler) {
+            m_LoggedUpscaler = true;
+            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                        "[VIPLE-UPSCALE] Vulkan/libplacebo: mode=%d auto tier=%s "
+                        "(only when stream < display)",
+                        m_UpscalingMode, UpscaleAuto::tierName(tier));
+        }
     }
 
-    if (!m_LoggedUpscaler) {
-        m_LoggedUpscaler = true;
-        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                    "[VIPLE-UPSCALE] Vulkan/libplacebo: mode=%d upscaler=%s (only when stream < display)",
-                    (int)m_UpscalingMode, m_UpscalerName);
-    }
-
-    const pl_render_params* renderParams = useQualityUpscaler ? &m_RenderParams : &pl_render_fast_params;
     if (!pl_render_image(m_Renderer, renderSrc, &targetFrame, renderParams)) {
         SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
                      "pl_render_image() failed");
         // NB: We must fallthrough to call pl_swapchain_submit_frame()
+    }
+    if (useQualityUpscaler) {
+        endUpscaleTimer();
     }
 
     // §J.3.e.2.g.C v2 — REMOVED pl_vulkan_hold_ex entirely.
