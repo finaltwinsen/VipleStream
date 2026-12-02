@@ -110,7 +110,16 @@
 - 平面採用：`cs_pack` 在 3×3 中位數與併格之後，用鄰輸出格的向量重算本格 L1 亮度誤差，好超過 0.002 才換。沒有執行期開關。Windows HLSL 與 Linux GLSL 都改了。中位數之前的做法不採用（文字段增益較小，host GPU 多 2.7–3.4 ms）。
 - 離線（RTX 3060 Laptop，7 段，補幀幀 n＝29）：文字段 VMAF 50.36→69.87、PSNR +3.11 dB、向量 1884→1517 kbps、GPU +0.16 ms。其他 6 段補幀幀 VMAF +0.02～+0.34、PSNR 在 ±0.006 dB、GPU +0.14～+0.17 ms。
 - VR 不採用。`tt_still` 加 0.21 VMAF／0.26 dB，向量頻寬多 8.5%～17%，轉頭段 VMAF 差在 0.02 以內。`vr_mv_cs.hlsl` 沒改。
-- 數字：`docs/specs/flat_fruc_server_assist.md` §6.9、`docs/specs/vr_fruc_server_assist.md` §7.4。CachyOS 已安裝的 2.0.395 二進位還沒含這次 GLSL。
+- 數字：`docs/specs/flat_fruc_server_assist.md` §6.9、`docs/specs/vr_fruc_server_assist.md` §7.4。當夜 CachyOS 安裝的仍是 2.0.395。隔天 UP1 換成 2.0.398，見下一節。
+
+### 2026-12-03：CachyOS server 2.0.398 與開發機配對（UP1）
+
+- CachyOS 的 system unit 仍是 `viplestream-server-kms.service`。新二進位在 `<依版號命名的目錄>/`，symlink `viplestream-server-current` 改指它。2.0.395 目錄留著。沒有 sudo，也沒有 `pkill`。
+- 啟動 log：`VipleStream-Server version: 2.0.398`、`output_name = 0`、`capture = kms`、`Screencasting with KMS`、connector 781、cursor plane 195。Wayland 把 DP-2 認成 Acer KG241Y，原點 0,0、1920×1080。`CapPrm`／`CapAmb`＝`0xa00000`，`CapEff`＝0。KMS 與 Wayland 的 monitor 對照清單仍是空的。
+- 開發機已安裝的 client 永久配對 host 與 CachyOS，名稱都是 Dev-Laptop。兩邊 `list` 都看得到 Desktop。沒有刪除原本的裝置。host 與 CachyOS 的 `sunshine_state.json` 都先備份。
+- host 60 秒 Desktop、HEVC、1920×1080、server 協力：`cs_refine`、`cs_final`、`cs_pack` 都編成。9 個 10 秒窗 `gpu_ms` 0.584887–0.589343、`cpu_ms` 0.0813452–0.114715、格子 16 px、120×68、`auto_off=0`、`zero_cells` 98–99%。client 向量 300/300 或 301/301，`decode_err=0`，client warp `gpu_ms` 0.08–0.09。這組 server log 沒有 `prep_ms`。畫面幾乎靜止，不能拿來代替離線文字段的 VMAF。
+- CachyOS 短場（同一支 client、Desktop、HEVC、server 協力）：協商成功，第一個影像封包 300 ms，client 端 1920×1080。server 兩個 10 秒窗 `gpu_ms` 5.43519 與 4.69515、`prep_ms` 1.17542 與 1.13178、`cpu_ms` 0.447329 與 0.427401、格子 32 px、60×34、`path=upload`、`zero_cells` 99%、`auto_off=0`。client 第一個 10 秒窗向量 311/311、warp `gpu_ms` 0.09。啟動時有 `Linux Vulkan compute ready`（GTX 1660 Ti，`dmabuf=1`）。
+- 這次 Linux 建置在 CMake 4.5 碰到 Boost 1.89 locale 的 `source_group`：目錄 `locale` 被當成 `locale.hpp` 的前綴。只在解壓後的 build tree 把該行註解，沒有改 repo。
 
 ### 2026-12-02 晚：CachyOS KMS 擷取只設定一次（KMS1）
 
