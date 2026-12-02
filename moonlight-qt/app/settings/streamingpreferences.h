@@ -557,6 +557,9 @@ public:
     int  vrGameMv = 1;
     // §VR-GAMEMV-HOLD（dev）：--vr-game-mv-hold auto|off（預設 auto＝開），重送的舊遊戲幀沿用上一筆外部遊戲 MV 續推；不寫入設定檔
     bool vrGameMvHold = true;
+    // §VR-FRUC-SRV：--vr-synth-mode auto|server|local|game（單次 CLI 覆寫，不寫入設定檔）
+    // 0=auto（server 協力優先＋遊戲 MV 優先＋退回 local/ATW）, 1=server（只用或優先用 server MV）, 2=local（不送 vrSrvFruc=1 測試對照）, 3=game
+    int  vrSynthMode = 0;
     // §VR-WHEEL（2026-11-05）：Xbox 手把模式時，兩支手把像握方向盤一樣轉動＝左搖桿 X。串流中兩支搖桿同時按住 1.5 秒切換，
     // 切換結果也寫回這裡（vrwheel）。vrWheelRange＝左打到底到右打到底的總角度（度，90–900，vrwheelrange）
     bool vrWheel = false;

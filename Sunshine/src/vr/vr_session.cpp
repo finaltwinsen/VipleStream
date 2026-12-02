@@ -328,6 +328,15 @@ namespace vr {
       p.force = (*v == "1");
     }
 
+    // vrSrvFruc（選填，預設 0）：§VR-FRUC-SRV，client 要求 server 協力向量補幀
+    if (auto v = lookup("vrSrvFruc")) {
+      int64_t sf = 0;
+      if (!parse_int_field("vrSrvFruc", *v, false, 0, 1, sf, error)) {
+        return fail(error);
+      }
+      p.srv_fruc = (sf != 0);
+    }
+
     // §VR-PLAYAREA（選填）：vrPlayArea=<寬mm>x<深mm>
     bool play_area_ok = false;
     if (auto v = lookup("vrPlayArea")) {
@@ -394,7 +403,7 @@ namespace vr {
 
   std::string format_launch_params(const launch_params_t &p) {
     return std::format(
-      "vr=1&vrEye={}x{}&vrHz={}&vrPeriodNs={}&vrFov={}&vrIpd={}&vrEyeToHead={}&vrCaps={:x}&vrCodecs={}&vrCtrl={}&vrOverscan={}&vrForce={}{}{}{}{}{}",
+      "vr=1&vrEye={}x{}&vrHz={}&vrPeriodNs={}&vrFov={}&vrIpd={}&vrEyeToHead={}&vrCaps={:x}&vrCodecs={}&vrCtrl={}&vrOverscan={}&vrForce={}{}{}{}{}{}{}",
       p.eye_width,
       p.eye_height,
       p.hz,
@@ -416,7 +425,8 @@ namespace vr {
       // §VR-PLAYAREA：有指定遊玩區時帶上
       p.has_play_area ? std::format("&vrPlayArea={}x{}", p.play_area_w_mm, p.play_area_d_mm) : std::string(),
       // §VR-PLAYAREA：有指定坐姿零點時帶上
-      p.has_seated ? std::format("&vrSeated={},{},{},{}", p.seated_pos_mm[0], p.seated_pos_mm[1], p.seated_pos_mm[2], p.seated_yaw_mdeg) : std::string()
+      p.has_seated ? std::format("&vrSeated={},{},{},{}", p.seated_pos_mm[0], p.seated_pos_mm[1], p.seated_pos_mm[2], p.seated_yaw_mdeg) : std::string(),
+      p.srv_fruc ? "&vrSrvFruc=1" : ""
     );
   }
 
@@ -426,7 +436,7 @@ namespace vr {
 
   std::string format_session_element(const negotiated_t &neg) {
     return std::format(
-      "proto={};packed={}x{};hz={};codec={};layout=sbs;overscan={};recovery={};irFrames={};transport=rtp;universeId={};session={};mode={}{}{}{}{}{}",
+      "proto={};packed={}x{};hz={};codec={};layout=sbs;overscan={};recovery={};irFrames={};transport=rtp;universeId={};session={};mode={}{}{}{}{}{}{}",
       VIPLE_VR_PROTO_VERSION,
       neg.packed_width(),
       neg.packed_height(),
@@ -450,7 +460,8 @@ namespace vr {
       neg.pcvr && neg.tiles() ? std::format(";foveaTiles={}x{};foveaRender={}x{}", neg.params.tile_w, neg.params.tile_h, neg.params.tile_render_w, neg.params.tile_render_h) : std::string(),
       // §VR-GAZE-FOVEA：注視點動態中心協商成功時標註
       // 11-10：加 foveaInset 時漏了一個 {}，std::format 會丟掉多的參數 → gazeFovea=1 沒送、眼動沒作用；新增項目時佔位符要一起加
-      neg.gaze_fovea ? ";gazeFovea=1" : ""
+      neg.gaze_fovea ? ";gazeFovea=1" : "",
+      neg.srv_fruc ? ";vrSrvFruc=1" : ""
     );
   }
 

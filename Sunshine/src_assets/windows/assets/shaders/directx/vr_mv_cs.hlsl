@@ -1,0 +1,540 @@
+// VipleStream §VR-FRUC-SRV：VR server 協力動態向量計算著色器（D3D11 SM5.0）
+// 輸出語意與 moonlight-qt xrvideo.cpp (kFlowBody / kExtFlowBody) 及 vr_mv_codec 完全一致：
+// - 向量定義：mv = uv_prev - uv_cur（反向追蹤上一張位置 − 這一張位置），已扣除已知頭部旋轉 g
+// - 座標單位：均勻（線性算圖）空間整張 SBS UV（左眼 x ∈ [0, 0.5)、右眼 x ∈ [0.5, 1.0]、y ∈ [0, 1.0]）
+// - 量化輸出：int16 = clamp(round(uv_sbs * 4096.0), -32767, 32767)，±1 deadzone 歸零提升 LZ4 壓縮率
+
+cbuffer VrMvCb : register(b0) {
+    uint  src_w;
+    uint  src_h;
+    uint  roi_h;   // tiles 模式為 tile_h（僅上排全視野），非 tiles 為 src_h
+    uint  l2_w;
+
+    uint  l2_h;
+    uint  l3_w;
+    uint  l3_h;
+    uint  l4_w;
+
+    uint  l4_h;
+    uint  flags;   // bit0: hdr_fp16, bit1: have_prev, bit2: foveated
+    uint  pad0;
+    uint  pad1;
+
+    float4 fv;     // (a = 100/fovea, cxL, cxR, cyL)
+    float  cyR;
+    float  fu;     // inset u0 (0..0.9, 0 = 三次曲線)
+    float  tan_w;  // 一眼水平視角 tan(|L|)+tan(|R|)
+    float  tan_h;  // 一眼垂直視角 tan(|D|)+tan(|U|)
+
+    float4 wvec;   // (wx, wy, wz, 0) = 2 * (q_prev^-1 * q_cur).xyz
+};
+
+SamplerState samp_linear : register(s0);
+
+// Pass 1: src_tex -> L2 (W/4 x roi_h/4) 灰階亮度，嚴格左右眼隔離
+Texture2D<float4>               src_tex  : register(t0);
+RWTexture2D<float>              l2_uav   : register(u0);
+
+// Pass 2: down2 (L2 -> L3 -> L4)
+Texture2D<float>                down_src : register(t0);
+RWTexture2D<float>              down_dst : register(u0);
+
+// Pass 3: search L4 (1/16) -> raw L4 flow (x_px, y_px, c_zero, c_best)
+Texture2D<float>                cur_l4   : register(t0);
+Texture2D<float>                prev_l4  : register(t1);
+RWTexture2D<float4>             flow_l4  : register(u0);
+
+// Pass 4: refine L3 (1/8) -> refined L3 flow (x_px_L3, y_px_L3, c_zero, c_best)
+Texture2D<float>                cur_l3   : register(t0);
+Texture2D<float>                prev_l3  : register(t1);
+Texture2D<float4>             coarse_l4: register(t2);
+RWTexture2D<float4>             flow_l3  : register(u0);
+
+// Pass 5: filter & pack on L4 grid -> packed int16 (vx | (vy << 16)) + stats[4]
+Texture2D<float4>             fine_l3  : register(t0);
+RWStructuredBuffer<uint>        out_mv   : register(u0);
+// stats[0] = active_cells, stats[1] = low_conf_cells, stats[2] = sum_resid_q8, stats[3] = sum_speed_q8
+RWStructuredBuffer<uint>        out_stat : register(u1);
+
+float rgb_to_luma(float3 c) {
+    if ((flags & 1u) != 0u) {
+        // 線性 FP16 → tone-map 後轉 gamma 空間再取亮度，避免亮部過飽和影響 SAD
+        c = max(c, 0.0f);
+        c = c / (1.0f + c);
+        c = pow(c, 1.0f / 2.2f);
+    }
+    return dot(c, float3(0.299f, 0.587f, 0.114f));
+}
+
+// 注視點壓縮座標 uv (整張 SBS 0..1) 對應視線方向 (tx, ty) 與當地斜率 slope
+void fovea_ray_and_slope(float2 uv, out float2 txy, out float2 slope) {
+    bool is_right = (uv.x >= 0.5f);
+    float ex = (is_right ? (uv.x - 0.5f) : uv.x) * 2.0f;
+    float cx = is_right ? fv.z : fv.y;
+    float cy = is_right ? cyR : fv.w;
+    float extx = (ex < cx) ? max(cx, 1e-4f) : max(1.0f - cx, 1e-4f);
+    float exty = (uv.y < cy) ? max(cy, 1e-4f) : max(1.0f - cy, 1e-4f);
+    float ux = (ex - cx) / extx;
+    float uy = (uv.y - cy) / exty;
+
+    if ((flags & 4u) == 0u || fv.x >= 0.9999f) {
+        txy   = float2(ux * extx * tan_w, -uy * exty * tan_h);
+        slope = float2(1.0f, 1.0f);
+        return;
+    }
+
+    float fb = 1.0f - fv.x;
+    if (fu > 0.0f) {
+        float ik2 = (1.0f - fv.x * fu) / max(1.0f - fu, 1e-4f);
+        float fx = (abs(ux) <= fu) ? fv.x * abs(ux) : fv.x * fu + ik2 * (abs(ux) - fu);
+        float fy = (abs(uy) <= fu) ? fv.x * abs(uy) : fv.x * fu + ik2 * (abs(uy) - fu);
+        txy = float2(
+            ((ux >= 0.0f) ? fx : -fx) * extx * tan_w,
+            -((uy >= 0.0f) ? fy : -fy) * exty * tan_h
+        );
+        slope = float2(
+            (abs(ux) <= fu) ? fv.x : ik2,
+            (abs(uy) <= fu) ? fv.x : ik2
+        );
+    } else {
+        txy = float2(
+            (fv.x * ux + fb * ux * ux * ux) * extx * tan_w,
+            -(fv.x * uy + fb * uy * uy * uy) * exty * tan_h
+        );
+        slope = float2(
+            fv.x + 3.0f * fb * ux * ux,
+            fv.x + 3.0f * fb * uy * uy
+        );
+    }
+    slope = max(slope, float2(0.05f, 0.05f));
+}
+
+// 均勻空間 (0..1) -> 壓縮空間 (0..1)，單軸反函數（對應 xrvideo.cpp vs_inv1s）
+float fovea_inv1(float x, float c, float a, float u0) {
+    float ext = (x < c) ? max(c, 1e-4f) : max(1.0f - c, 1e-4f);
+    float t = (x - c) / ext;
+    if (u0 > 0.0f) {
+        float at = abs(t);
+        float t0 = a * u0;
+        float k2 = (1.0f - t0) / max(1.0f - u0, 1e-4f);
+        float ae = (at <= t0) ? (at / max(a, 1e-4f)) : (u0 + (at - t0) / max(k2, 1e-4f));
+        float sg = (t >= 0.0f) ? 1.0f : -1.0f;
+        return c + sg * clamp(ae, 0.0f, 1.0f) * ext;
+    }
+    float b = 1.0f - a;
+    if (abs(b) < 1e-5f) return x;
+    float p = a / b;
+    float q = t / b;
+    float d = sqrt(max(0.0f, q * q * 0.25f + p * p * p / 27.0f));
+    float u = q * 0.5f + d;
+    float v = q * 0.5f - d;
+    float s_u = (u >= 0.0f) ? 1.0f : -1.0f;
+    float s_v = (v >= 0.0f) ? 1.0f : -1.0f;
+    float e = s_u * pow(abs(u), 1.0f / 3.0f) + s_v * pow(abs(v), 1.0f / 3.0f);
+    e -= (b * e * e * e + a * e - t) / max(3.0f * b * e * e + a, 1e-5f);
+    return c + clamp(e, -1.0f, 1.0f) * ext;
+}
+
+float2 fovea_unwarp_uv(float2 po_uv) {
+    if ((flags & 4u) == 0u || fv.x >= 0.9999f) return po_uv;
+    bool is_right = (po_uv.x >= 0.5f);
+    float ex = (is_right ? (po_uv.x - 0.5f) : po_uv.x) * 2.0f;
+    float cx = is_right ? fv.z : fv.y;
+    float cy = is_right ? cyR : fv.w;
+    float ix = fovea_inv1(ex, cx, fv.x, fu);
+    float iy = fovea_inv1(po_uv.y, cy, fv.x, fu);
+    return float2((is_right ? 0.5f : 0.0f) + 0.5f * ix, iy);
+}
+
+// 計算該 UV 位置因頭部轉動造成的「壓縮空間像素位移」
+float2 head_rot_px(float2 uv, float2 grid_sz, out float2 out_slope) {
+    float2 txy;
+    fovea_ray_and_slope(uv, txy, out_slope);
+    float dtx =  wvec.y * (1.0f + txy.x * txy.x) + wvec.z * txy.y - wvec.x * txy.x * txy.y;
+    float dty = -wvec.x * (1.0f + txy.y * txy.y) - wvec.z * txy.x + wvec.y * txy.x * txy.y;
+    return float2(-0.5f * dtx / tan_w, dty / tan_h) / out_slope * grid_sz;
+}
+
+float cost_3x3(Texture2D<float> prev_tex, float cur_patch[9], float2 uv, float2 off_px, float2 px, float xmin, float xmax, float ymin, float ymax) {
+    float c = 0.0f;
+    [unroll]
+    for (int j = -1; j <= 1; j++) {
+        [unroll]
+        for (int i = -1; i <= 1; i++) {
+            float2 p = uv + (float2((float)i, (float)j) * 1.5f + off_px) * px;
+            p.x = clamp(p.x, xmin, xmax);
+            p.y = clamp(p.y, ymin, ymax);
+            c += abs(cur_patch[(j + 1) * 3 + (i + 1)] - prev_tex.SampleLevel(samp_linear, p, 0).r);
+        }
+    }
+    return c;
+}
+
+[numthreads(16, 16, 1)]
+void cs_luma_down4(uint3 tid : SV_DispatchThreadID) {
+    if (tid.x >= l2_w || tid.y >= l2_h) return;
+    bool is_right = (tid.x >= l2_w / 2u);
+    float eye_w = (float)(src_w / 2u);
+    float eye_x0 = is_right ? eye_w : 0.0f;
+    float eye_x1 = eye_x0 + eye_w - 0.5f;
+    float max_y = (float)roi_h - 0.5f;
+
+    float bx = (float)tid.x * 4.0f;
+    float by = (float)tid.y * 4.0f;
+    float2 inv_src = float2(1.0f / (float)src_w, 1.0f / (float)src_h);
+
+    float sum = 0.0f;
+    float2 offs[4] = { float2(1.0f, 1.0f), float2(3.0f, 1.0f), float2(1.0f, 3.0f), float2(3.0f, 3.0f) };
+    [unroll]
+    for (int k = 0; k < 4; k++) {
+        float sx = clamp(bx + offs[k].x, eye_x0 + 0.5f, eye_x1);
+        float sy = clamp(by + offs[k].y, 0.5f, max_y);
+        sum += rgb_to_luma(src_tex.SampleLevel(samp_linear, float2(sx, sy) * inv_src, 0).rgb);
+    }
+    l2_uav[tid.xy] = sum * 0.25f;
+}
+
+// 通用 2x2 降採樣（嚴格隔離左右眼）
+cbuffer Down2Cb : register(b1) {
+    uint d_src_w;
+    uint d_src_h;
+    uint d_dst_w;
+    uint d_dst_h;
+};
+
+[numthreads(16, 16, 1)]
+void cs_down2(uint3 tid : SV_DispatchThreadID) {
+    if (tid.x >= d_dst_w || tid.y >= d_dst_h) return;
+    uint half_src_w = d_src_w / 2u;
+    bool is_right = (tid.x >= d_dst_w / 2u);
+    uint min_x = is_right ? half_src_w : 0u;
+    uint max_x = is_right ? (d_src_w - 1u) : (half_src_w - 1u);
+    uint max_y = d_src_h - 1u;
+
+    uint x0 = clamp(tid.x * 2u, min_x, max_x);
+    uint x1 = clamp(tid.x * 2u + 1u, min_x, max_x);
+    uint y0 = clamp(tid.y * 2u, 0u, max_y);
+    uint y1 = clamp(tid.y * 2u + 1u, 0u, max_y);
+
+    float s = down_src[uint2(x0, y0)] + down_src[uint2(x1, y0)]
+            + down_src[uint2(x0, y1)] + down_src[uint2(x1, y1)];
+    down_dst[tid.xy] = s * 0.25f;
+}
+
+[numthreads(16, 16, 1)]
+void cs_search_l4(uint3 tid : SV_DispatchThreadID) {
+    if (tid.x >= l4_w || tid.y >= l4_h) return;
+    if ((flags & 2u) == 0u) {
+        flow_l4[tid.xy] = float4(0.0f, 0.0f, 0.0f, 0.0f);
+        return;
+    }
+
+    float2 sz = float2((float)l4_w, (float)l4_h);
+    float2 px = 1.0f / sz;
+    float2 uv = (float2(tid.xy) + 0.5f) * px;
+    bool is_right = (tid.x >= l4_w / 2u);
+    float xmin = (is_right ? 0.5f : 0.0f) + 0.5f * px.x;
+    float xmax = (is_right ? 1.0f : 0.5f) - 0.5f * px.x;
+    float ymin = 0.5f * px.y;
+    float ymax = 1.0f - 0.5f * px.y;
+
+    float cur_patch[9];
+    [unroll]
+    for (int j = -1; j <= 1; j++) {
+        [unroll]
+        for (int i = -1; i <= 1; i++) {
+            float2 p = uv + float2((float)i, (float)j) * 1.5f * px;
+            p.x = clamp(p.x, xmin, xmax);
+            p.y = clamp(p.y, ymin, ymax);
+            cur_patch[(j + 1) * 3 + (i + 1)] = cur_l4.SampleLevel(samp_linear, p, 0).r;
+        }
+    }
+
+    float2 slope;
+    float2 g = head_rot_px(uv, sz, slope);
+
+    float c_zero = cost_3x3(prev_l4, cur_patch, uv, g, px, xmin, xmax, ymin, ymax);
+    float best = c_zero;
+    float2 bd = float2(0.0f, 0.0f);
+
+    // 靜止區早停：略寬於雜訊門檻以保留未壓縮圖上微弱前景運動，同時過濾靜區波動
+    if (c_zero > 0.10f) {
+        // HUD 保護：頭部明顯轉動時，若完全不動於螢幕位置(off=0)反而高度吻合 → 固定 HUD 歸零
+        bool is_hud = false;
+        if (dot(g, g) > 0.25f) {
+            float c_still = cost_3x3(prev_l4, cur_patch, uv, float2(0.0f, 0.0f), px, xmin, xmax, ymin, ymax);
+            if (c_still < 0.025f && c_still * 2.0f < c_zero) {
+                is_hud = true;
+            }
+        }
+
+        if (!is_hud) {
+            // 第一段粗掃：步長 2、半徑 6 (±96 全圖像素)
+            float2 cbest_d = float2(0.0f, 0.0f);
+            float cbest = c_zero;
+            for (int dy = -6; dy <= 6; dy += 2) {
+                for (int dx = -6; dx <= 6; dx += 2) {
+                    if (dx == 0 && dy == 0) continue;
+                    float2 d = float2((float)dx, (float)dy);
+                    float c = cost_3x3(prev_l4, cur_patch, uv, g + d, px, xmin, xmax, ymin, ymax) + 0.0036f * length(d);
+                    if (c < cbest) {
+                        cbest = c;
+                        cbest_d = d;
+                    }
+                }
+            }
+            best = cbest;
+            bd = cbest_d;
+
+            // 第二段局部微調：圍繞粗掃勝出點 ±1 格，並對小移動半徑 ±3 全搜避免細球拍跳格漏網
+            for (int dy = -1; dy <= 1; dy++) {
+                for (int dx = -1; dx <= 1; dx++) {
+                    float2 d = cbest_d + float2((float)dx, (float)dy);
+                    float c = cost_3x3(prev_l4, cur_patch, uv, g + d, px, xmin, xmax, ymin, ymax) + 0.0036f * length(d);
+                    if (c < best) {
+                        best = c;
+                        bd = d;
+                    }
+                }
+            }
+            for (int dy = -3; dy <= 3; dy++) {
+                for (int dx = -3; dx <= 3; dx++) {
+                    if (dx == 0 && dy == 0) continue;
+                    float2 d = float2((float)dx, (float)dy);
+                    float c = cost_3x3(prev_l4, cur_patch, uv, g + d, px, xmin, xmax, ymin, ymax) + 0.0036f * length(d);
+                    if (c < best) {
+                        best = c;
+                        bd = d;
+                    }
+                }
+            }
+
+            if (c_zero - best > max(0.36f * c_zero + 0.06f, 0.07f)) {
+                // 亞像素拋物線細化
+                float cxm = cost_3x3(prev_l4, cur_patch, uv, g + bd + float2(-1.0f, 0.0f), px, xmin, xmax, ymin, ymax);
+                float cxp = cost_3x3(prev_l4, cur_patch, uv, g + bd + float2( 1.0f, 0.0f), px, xmin, xmax, ymin, ymax);
+                float cym = cost_3x3(prev_l4, cur_patch, uv, g + bd + float2( 0.0f,-1.0f), px, xmin, xmax, ymin, ymax);
+                float cyp = cost_3x3(prev_l4, cur_patch, uv, g + bd + float2( 0.0f, 1.0f), px, xmin, xmax, ymin, ymax);
+                float bc  = cost_3x3(prev_l4, cur_patch, uv, g + bd, px, xmin, xmax, ymin, ymax);
+                float denx = cxm - 2.0f * bc + cxp;
+                float deny = cym - 2.0f * bc + cyp;
+                float2 sub = float2(0.0f, 0.0f);
+                if (denx > 1e-5f) sub.x = clamp(0.5f * (cxm - cxp) / denx, -0.5f, 0.5f);
+                if (deny > 1e-5f) sub.y = clamp(0.5f * (cym - cyp) / deny, -0.5f, 0.5f);
+                bd += sub;
+            } else {
+                bd = float2(0.0f, 0.0f);
+                best = c_zero;
+            }
+        }
+    }
+
+    flow_l4[tid.xy] = float4(bd.x, bd.y, c_zero, best);
+}
+
+[numthreads(16, 16, 1)]
+void cs_refine_l3(uint3 tid : SV_DispatchThreadID) {
+    if (tid.x >= l3_w || tid.y >= l3_h) return;
+    if ((flags & 2u) == 0u) {
+        flow_l3[tid.xy] = float4(0.0f, 0.0f, 0.0f, 0.0f);
+        return;
+    }
+
+    float2 sz = float2((float)l3_w, (float)l3_h);
+    float2 px = 1.0f / sz;
+    float2 uv = (float2(tid.xy) + 0.5f) * px;
+    bool is_right = (tid.x >= l3_w / 2u);
+    float xmin = (is_right ? 0.5f : 0.0f) + 0.5f * px.x;
+    float xmax = (is_right ? 1.0f : 0.5f) - 0.5f * px.x;
+    float ymin = 0.5f * px.y;
+    float ymax = 1.0f - 0.5f * px.y;
+
+    float cur_patch[9];
+    [unroll]
+    for (int j = -1; j <= 1; j++) {
+        [unroll]
+        for (int i = -1; i <= 1; i++) {
+            float2 p = uv + float2((float)i, (float)j) * 1.5f * px;
+            p.x = clamp(p.x, xmin, xmax);
+            p.y = clamp(p.y, ymin, ymax);
+            cur_patch[(j + 1) * 3 + (i + 1)] = cur_l3.SampleLevel(samp_linear, p, 0).r;
+        }
+    }
+
+    float2 slope;
+    float2 g = head_rot_px(uv, sz, slope);
+
+    // 取樣對應 L4 粗層位移（不可跨越左右眼）
+    uint l4x = min(tid.x / 2u, l4_w - 1u);
+    uint l4y = min(tid.y / 2u, l4_h - 1u);
+    float2 init = coarse_l4[uint2(l4x, l4y)].xy * 2.0f;
+
+    float c_zero = cost_3x3(prev_l3, cur_patch, uv, g, px, xmin, xmax, ymin, ymax);
+    float best = c_zero;
+    float2 bd = float2(0.0f, 0.0f);
+
+    if (c_zero > 0.10f) {
+        bool is_hud = false;
+        if (dot(g, g) > 1.0f) {
+            float c_still = cost_3x3(prev_l3, cur_patch, uv, float2(0.0f, 0.0f), px, xmin, xmax, ymin, ymax);
+            if (c_still < 0.025f && c_still * 2.0f < c_zero) {
+                is_hud = true;
+            }
+        }
+        if (!is_hud) {
+            int rad = (dot(init, init) > 0.01f) ? 2 : 3;
+            for (int dy = -rad; dy <= rad; dy++) {
+                for (int dx = -rad; dx <= rad; dx++) {
+                    float2 d = init + float2((float)dx, (float)dy);
+                    float c = cost_3x3(prev_l3, cur_patch, uv, g + d, px, xmin, xmax, ymin, ymax) + 0.0033f * length(d);
+                    if (c < best) {
+                        best = c;
+                        bd = d;
+                    }
+                }
+            }
+            // 若粗層誤零但細層在 ±3 找不到，檢查是否 L3 上其實跟零不同
+            if (c_zero - best > max(0.36f * c_zero + 0.06f, 0.075f)) {
+                float cxm = cost_3x3(prev_l3, cur_patch, uv, g + bd + float2(-1.0f, 0.0f), px, xmin, xmax, ymin, ymax);
+                float cxp = cost_3x3(prev_l3, cur_patch, uv, g + bd + float2( 1.0f, 0.0f), px, xmin, xmax, ymin, ymax);
+                float cym = cost_3x3(prev_l3, cur_patch, uv, g + bd + float2( 0.0f,-1.0f), px, xmin, xmax, ymin, ymax);
+                float cyp = cost_3x3(prev_l3, cur_patch, uv, g + bd + float2( 0.0f, 1.0f), px, xmin, xmax, ymin, ymax);
+                float bc  = cost_3x3(prev_l3, cur_patch, uv, g + bd, px, xmin, xmax, ymin, ymax);
+                float denx = cxm - 2.0f * bc + cxp;
+                float deny = cym - 2.0f * bc + cyp;
+                float2 sub = float2(0.0f, 0.0f);
+                if (denx > 1e-5f) sub.x = clamp(0.5f * (cxm - cxp) / denx, -0.5f, 0.5f);
+                if (deny > 1e-5f) sub.y = clamp(0.5f * (cym - cyp) / deny, -0.5f, 0.5f);
+                bd += sub;
+            } else {
+                bd = float2(0.0f, 0.0f);
+                best = c_zero;
+            }
+        }
+    }
+
+    flow_l3[tid.xy] = float4(bd.x, bd.y, c_zero, best);
+}
+
+[numthreads(16, 16, 1)]
+void cs_filter_pack(uint3 tid : SV_DispatchThreadID) {
+    if (tid.x >= l4_w || tid.y >= l4_h) return;
+    uint idx = tid.y * l4_w + tid.x;
+
+    if ((flags & 2u) == 0u) {
+        out_mv[idx] = 0u;
+        return;
+    }
+
+    // tid 視為「均勻空間」L4 網格座標。若非 tiles 且有 foveated，先把 po4 映回壓縮座標 enc_uv 再讀取 flow
+    float2 po4 = (float2(tid.xy) + 0.5f) / float2((float)l4_w, (float)l4_h);
+    float2 enc_uv = fovea_unwarp_uv(po4);
+    bool is_right = (tid.x >= l4_w / 2u);
+    uint eye_l3_min = is_right ? (l3_w / 2u) : 0u;
+    uint eye_l3_max = is_right ? (l3_w - 1u) : (l3_w / 2u - 1u);
+    uint eye_l4_min = is_right ? (l4_w / 2u) : 0u;
+    uint eye_l4_max = is_right ? (l4_w - 1u) : (l4_w / 2u - 1u);
+
+    float2 enc_l3_f = clamp(enc_uv * float2((float)l3_w, (float)l3_h) - 0.5f,
+                            float2((float)eye_l3_min, 0.0f),
+                            float2((float)eye_l3_max, (float)(l3_h - 1u)));
+    uint l3_x0 = (uint)clamp((int)floor(enc_l3_f.x), (int)eye_l3_min, (int)(eye_l3_max - 1u));
+    uint l3_y0 = (uint)clamp((int)floor(enc_l3_f.y), 0, (int)(l3_h - 2u));
+
+    float2 sum_active = float2(0.0f, 0.0f);
+    float2 max_v = float2(0.0f, 0.0f);
+    float max_d2 = 0.0f;
+    float min_best = 9.9f;
+    int active_n = 0;
+
+    [unroll]
+    for (uint j = 0; j < 2u; j++) {
+        [unroll]
+        for (uint i = 0; i < 2u; i++) {
+            float4 f = fine_l3[uint2(l3_x0 + i, l3_y0 + j)];
+            float d2 = dot(f.xy, f.xy);
+            if (d2 > 0.04f) {
+                sum_active += f.xy;
+                active_n++;
+                if (d2 > max_d2) {
+                    max_d2 = d2;
+                    max_v = f.xy;
+                }
+            }
+            min_best = min(min_best, f.w);
+        }
+    }
+
+    float2 v_l3 = float2(0.0f, 0.0f);
+    if (active_n >= 2) {
+        v_l3 = sum_active / (float)active_n;
+    } else if (active_n == 1 && max_d2 > 0.5f) {
+        // 小物件（例如細球拍或飛近桌球佔 1 個 L3 格且 >0.7 L3 px）：保留以避免被 2x2 平均淹沒
+        v_l3 = max_v;
+    }
+
+    uint c4_x = (uint)clamp((int)round(enc_uv.x * (float)l4_w - 0.5f), (int)eye_l4_min, (int)eye_l4_max);
+    uint c4_y = (uint)clamp((int)round(enc_uv.y * (float)l4_h - 0.5f), 0, (int)(l4_h - 1u));
+
+    if (dot(v_l3, v_l3) <= 0.04f) {
+        float2 nb_sum = float2(0.0f, 0.0f);
+        int nb_act = 0;
+        for (int dy = -1; dy <= 1; dy++) {
+            for (int dx = -1; dx <= 1; dx++) {
+                if (dx == 0 && dy == 0) continue;
+                int nx = clamp((int)c4_x + dx, (int)eye_l4_min, (int)eye_l4_max);
+                int ny = clamp((int)c4_y + dy, 0, (int)l4_h - 1);
+                float2 c = coarse_l4[uint2(nx, ny)].xy * 2.0f;
+                if (dot(c, c) > 0.25f) {
+                    nb_sum += c;
+                    nb_act++;
+                }
+            }
+        }
+        if (nb_act >= 4) {
+            v_l3 = nb_sum / (float)nb_act;
+        }
+    } else if (active_n == 1 && max_d2 < 1.2f) {
+        int nb_act = 0;
+        for (int dy = -1; dy <= 1; dy++) {
+            for (int dx = -1; dx <= 1; dx++) {
+                if (dx == 0 && dy == 0) continue;
+                int nx = clamp((int)c4_x + dx, (int)eye_l4_min, (int)eye_l4_max);
+                int ny = clamp((int)c4_y + dy, 0, (int)l4_h - 1);
+                float2 c = coarse_l4[uint2(nx, ny)].xy;
+                if (dot(c, c) > 0.04f) nb_act++;
+            }
+        }
+        if (nb_act == 0) {
+            v_l3 = float2(0.0f, 0.0f);
+        }
+    }
+
+    // 換算到均勻空間整張 SBS UV（壓縮位置 enc_uv -> 均勻位移：uv_delta = r_compressed_uv * slope）
+    float2 sz3 = float2((float)l3_w, (float)l3_h);
+    float2 txy, slope;
+    fovea_ray_and_slope(enc_uv, txy, slope);
+
+    float2 uv_sbs = (v_l3 / sz3) * slope;
+    // 夾限 |r| <= 0.25 SBS UV（與 kExtFlowBody 相同防錯安全網）
+    if (!(dot(uv_sbs, uv_sbs) <= 0.0625f)) {
+        uv_sbs = float2(0.0f, 0.0f);
+    }
+
+    int qx = clamp((int)round(uv_sbs.x * 4096.0f), -32767, 32767);
+    int qy = clamp((int)round(uv_sbs.y * 4096.0f), -32767, 32767);
+
+    uint packed = (uint)(qx & 0xFFFF) | ((uint)(qy & 0xFFFF) << 16);
+    out_mv[idx] = packed;
+
+    if (qx != 0 || qy != 0) {
+        InterlockedAdd(out_stat[0], 1u);
+        float resid_norm = clamp(min_best / 9.0f, 0.0f, 1.0f);
+        if (resid_norm > 0.10f) {
+            InterlockedAdd(out_stat[1], 1u);
+        }
+        InterlockedAdd(out_stat[2], (uint)round(resid_norm * 256.0f));
+        float spd_l4 = length(v_l3) * 0.5f;
+        InterlockedAdd(out_stat[3], (uint)round(clamp(spd_l4, 0.0f, 32.0f) * 256.0f));
+    }
+}

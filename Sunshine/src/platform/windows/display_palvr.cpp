@@ -23,6 +23,7 @@
 #include <condition_variable>
 #include <cstdint>
 #include <cstring>
+#include <fstream>
 #include <deque>
 #include <format>
 #include <memory>
@@ -760,6 +761,90 @@ float4 main_ps(VSOut i) : SV_Target {
                       << " ("sv << xr << ",0)="sv << bgra(pr0)
                       << " (0,"sv << yb << ")="sv << bgra(p0b)
                       << " ("sv << xc << ',' << yc << ")="sv << bgra(pcc);
+    }
+
+    // §VR-RAWDUMP（dev，比照 display_vr_t）：讓 direct 模式（如帕魯）也能傾印 144 Hz 未壓縮 BGRA 序列供離線 VMAF 基準使用
+    void palvr_rawdump_step(ID3D11Device *dev, ID3D11DeviceContext *ctx, ID3D11Texture2D *tex, uint64_t frame_id) {
+      if (config::vr.dev_rawdump.empty() || !dev || !ctx || !tex) {
+        return;
+      }
+      static std::atomic<bool> done {false};
+      if (done.load(std::memory_order_relaxed)) {
+        return;
+      }
+      int start_sec = 0, frames = 0;
+      if (std::sscanf(config::vr.dev_rawdump.c_str(), "%d:%d", &start_sec, &frames) != 2 ||
+          start_sec < 0 || frames <= 0 || frames > 2000) {
+        return;
+      }
+      static struct raw_st_t {
+        std::chrono::steady_clock::time_point armed_tp {};
+        texture2d_t staging;
+        UINT w = 0, h = 0;
+        uint64_t first_id = 0, last_id = 0;
+        int captured = 0;
+        std::vector<uint8_t> buf;
+      } st;
+
+      const auto now = std::chrono::steady_clock::now();
+      if (st.armed_tp == std::chrono::steady_clock::time_point {}) {
+        st.armed_tp = now;
+      }
+      if (std::chrono::duration<double>(now - st.armed_tp).count() < static_cast<double>(start_sec)) {
+        return;
+      }
+
+      D3D11_TEXTURE2D_DESC td {};
+      tex->GetDesc(&td);
+      if (td.Width == 0 || td.Height == 0 || (td.Format != DXGI_FORMAT_B8G8R8A8_UNORM && td.Format != DXGI_FORMAT_R8G8B8A8_UNORM)) {
+        return;
+      }
+      if (!st.staging || st.w != td.Width || st.h != td.Height) {
+        D3D11_TEXTURE2D_DESC std_desc = td;
+        std_desc.Usage = D3D11_USAGE_STAGING;
+        std_desc.BindFlags = 0;
+        std_desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        std_desc.MiscFlags = 0;
+        if (FAILED(dev->CreateTexture2D(&std_desc, nullptr, &st.staging))) {
+          done = true;
+          return;
+        }
+        st.w = td.Width;
+        st.h = td.Height;
+        st.captured = 0;
+        st.buf.resize(static_cast<size_t>(frames) * st.w * st.h * 4u);
+      }
+
+      ctx->CopyResource(st.staging.get(), tex);
+      D3D11_MAPPED_SUBRESOURCE m {};
+      if (SUCCEEDED(ctx->Map(st.staging.get(), 0, D3D11_MAP_READ, 0, &m)) && m.pData) {
+        const size_t row_bytes = static_cast<size_t>(st.w) * 4u;
+        uint8_t *dst = st.buf.data() + static_cast<size_t>(st.captured) * st.h * row_bytes;
+        for (UINT y = 0; y < st.h; ++y) {
+          std::memcpy(dst + static_cast<size_t>(y) * row_bytes, static_cast<const uint8_t *>(m.pData) + static_cast<size_t>(y) * m.RowPitch, row_bytes);
+        }
+        ctx->Unmap(st.staging.get(), 0);
+        if (st.captured == 0) {
+          st.first_id = frame_id;
+        }
+        st.last_id = frame_id;
+        ++st.captured;
+      }
+
+      if (st.captured >= frames) {
+        done = true;
+        const auto path = platf::appdata() / std::format("rawdump_{}x{}_{}f.bgra", st.w, st.h, frames);
+        const auto t0 = std::chrono::steady_clock::now();
+        std::ofstream ofs(path, std::ios::binary | std::ios::trunc);
+        const bool ok = ofs.good() && ofs.write(reinterpret_cast<const char *>(st.buf.data()), static_cast<std::streamsize>(st.buf.size())).good();
+        const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+        BOOST_LOG(info) << "[VIPLE-VR-RAWDUMP] "sv << (ok ? "wrote "sv : "FAILED writing "sv) << frames << " frames "sv
+                        << st.w << 'x' << st.h << " BGRA frame_id "sv << st.first_id << ".."sv << st.last_id
+                        << " (palvr) to "sv << path.string() << " in "sv << ms << " ms"sv;
+        st.buf.clear();
+        st.buf.shrink_to_fit();
+        st.staging.reset();
+      }
     }
   }
 
@@ -1843,6 +1928,7 @@ float4 main_ps(VSOut i) : SV_Target {
         palvr_log_scale_readback(device.get(), device_ctx.get(), scale_pipe.mid.get(), static_cast<UINT>(width), static_cast<UINT>(height), "mid");
       }
       img->blank = false;
+      palvr_rawdump_step(device.get(), device_ctx.get(), img->capture_texture.get(), desc.frame_seq);
 
       ::video::vr_frame_meta_t meta {};
       // POSE_NONE 不複製對方的位移與旋轉。0x81 的四元數解不回「沒有姿態」，封包端看到 pose_none 會改走 short header。

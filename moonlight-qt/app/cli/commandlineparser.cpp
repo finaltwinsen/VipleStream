@@ -863,6 +863,10 @@ void StreamCommandLineParser::parse(const QStringList &args, StreamingPreference
                            "adopted game motion vectors when the game runs slower than the stream (default auto = on; off = disable for A/B; "
                            "this run only, the saved setting is not changed)",
                            {"auto", "off"});
+    parser.addChoiceOption("vr-synth-mode", "PCVR with --vr-synth: select interpolation source (auto = server-assist "
+                           "and game MV when available, server = prefer server-assist MV, local = client block search "
+                           "only for A/B, game = game MV only; this run only, the saved setting is not changed)",
+                           {"auto", "server", "local", "game"});
     parser.addValueOption("vr-foveation", "PCVR: foveated encoding - pixel density straight ahead as a percentage of uniform sampling "
                           "(100 = off, up to 250; the edges get fewer pixels, the stream size stays the same)");
     parser.addValueOption("vr-latch-delay", "PCVR: wait this many milliseconds (0-20) after the XR runtime wakes the frame loop before picking the "
@@ -1418,6 +1422,10 @@ void StreamCommandLineParser::parse(const QStringList &args, StreamingPreference
     if (parser.isSet("vr-game-mv-hold")) {
         // §VR-GAMEMV-HOLD（dev）：只覆寫這一次（不寫入設定檔）
         preferences->vrGameMvHold = parser.getChoiceOptionValue("vr-game-mv-hold").compare("off", Qt::CaseInsensitive) != 0;
+    }
+    if (parser.isSet("vr-synth-mode")) {
+        const QString sm = parser.getChoiceOptionValue("vr-synth-mode").toLower();
+        preferences->vrSynthMode = (sm == "server") ? 1 : (sm == "local" ? 2 : (sm == "game" ? 3 : 0));
     }
     if (parser.isSet("vr-foveation")) {
         bool ok = false;

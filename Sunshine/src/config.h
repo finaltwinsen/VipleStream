@@ -517,6 +517,20 @@ namespace config {
     game_mv_e game_mv = game_mv_e::automatic;
     /// §VR-GAME-MV（dev，M-MV1）：vr_dev_mvdump = <開始秒>:<幀數>（比照 vr_dev_rawdump，預設空＝關）。
     std::string dev_mvdump;
+
+    /// §VR-FRUC-SRV：vr_fruc_srv = enabled|disabled|force_image（預設 enabled）
+    /// - enabled：client 要求 vrSrvFruc=1 且該幀無遊戲內深度 MV 時，由 host GPU 算扣旋轉殘差 MV 送至頭盔
+    /// - force_image：即使有遊戲 MV 也強制以 server 影像 MV 覆寫（對照驗測／除錯用）
+    enum class fruc_srv_e {
+      disabled,
+      enabled,
+      force_image,
+    };
+
+    fruc_srv_e fruc_srv = fruc_srv_e::enabled;
+    /// §VR-FRUC-SRV-AUTO：診斷用（人工加入延遲 ms 與持續秒數以便測試 15s 自動停用與冷卻回復）
+    int fruc_srv_test_delay_ms = 0;
+    int fruc_srv_test_delay_secs = 0;
   };
 
   struct nvhttp_t {

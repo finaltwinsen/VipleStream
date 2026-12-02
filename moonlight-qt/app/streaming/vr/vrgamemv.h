@@ -16,6 +16,7 @@
  */
 #pragma once
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -34,8 +35,10 @@ constexpr uint16_t kMaxGridW = 640;   ///< 雙眼並排 1/16 網格總寬上限
 constexpr uint16_t kMaxGridH = 360;
 constexpr uint8_t kFlagHasDepth = 0x01;
 constexpr uint8_t kFlagReset = 0x02;  ///< 遊戲切鏡頭／重建超解析度：這一幀禁止外插
-constexpr uint8_t kFlagHeadRotSubtracted = 0x04;  ///< M-MV1 一律為 0（頭盔端自己扣）
+constexpr uint8_t kFlagHeadRotSubtracted = 0x04;  ///< M-MV1 為 0；§VR-FRUC-SRV 為 1（host 已扣已知頭部旋轉）
 constexpr uint8_t kFlagRepeat = 0x08;  ///< §VR-GAMEMV-HOLD：這一張串流幀是重送的舊遊戲幀，沒有資料，只有 12 B 標頭
+constexpr uint8_t kFlagServerAssist = 0x10;  ///< §VR-FRUC-SRV：向量來自 host 影像計算（非遊戲引擎 hook）
+constexpr uint8_t kFlagHostOff = 0x20;  ///< §VR-FRUC-SRV：host GPU 過載自動停用通知
 
 constexpr int kRingFrames = 8;  ///< 以 videoFrameIndex 為 key 保留最近幾幀
 
@@ -49,6 +52,9 @@ struct Frame {
     uint16_t gridH = 0;
     bool hasDepth = false;
     bool repeatMarker = false;   ///< §VR-GAMEMV-HOLD：重送標記封包（沒有平面資料）
+    bool hostOffMarker = false;  ///< §VR-FRUC-SRV：host GPU 過載自動停用標記（無平面資料）
+    bool serverAssist = false;   ///< §VR-FRUC-SRV：此幀為 server 協力影像殘差 MV
+    bool headRotSubtracted = false;  ///< 此幀 MV 已在 server 端扣除頭部旋轉
     std::vector<int16_t> vx;     ///< 長度 gridW*gridH，SBS UV × 2^12，方向＝uv_prev − uv_cur
     std::vector<int16_t> vy;     ///< 同上（y 由上往下為正）
     std::vector<uint8_t> depth;  ///< hasDepth 時長度 gridW*gridH，0..63（sqrt 量化的正規化逆深度）
@@ -97,6 +103,8 @@ public:
     std::shared_ptr<const Frame> lookup(uint32_t videoFrameIndex);
     // 換場：清掉所有資料與統計（在 LiStartConnection 之前呼叫）
     void reset();
+    // dev：--vr-emulate 下無 XR render thread，sink 收到後直接解碼驗證並每 10 秒印統計
+    void setEmulateVerify(bool on) { m_EmulateVerify.store(on, std::memory_order_relaxed); }
 
     // ── 統計 ──
     void noteLookup(bool hit);
@@ -143,6 +151,7 @@ private:
     uint64_t m_LastLogUs = 0;
     // 累計（不歸零；log 行尾帶總數）
     uint64_t m_TotalRx = 0, m_TotalUse = 0, m_TotalDecFail = 0;
+    std::atomic<bool> m_EmulateVerify{false};
 };
 
 /// IEEE 754 binary16 轉換（與 Sunshine/src/vr/vr_mv_codec.cpp 的 float_to_half 同一套捨入）

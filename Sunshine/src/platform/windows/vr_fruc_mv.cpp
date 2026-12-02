@@ -1,0 +1,649 @@
+/**
+ * @file src/platform/windows/vr_fruc_mv.cpp
+ * @brief §VR-FRUC-SRV：VR server 協力向量計算實作（Windows D3D11 compute + vr_mv_codec）。
+ */
+
+#include "vr_fruc_mv.h"
+
+#include <d3dcompiler.h>
+
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+#include <thread>
+
+#include "src/logging.h"
+#include "src/platform/windows/utf_utils.h"
+#include "src/vr/vr_mv_codec.h"
+
+#if !defined(SUNSHINE_SHADERS_DIR)
+  #define SUNSHINE_SHADERS_DIR SUNSHINE_ASSETS_DIR "/shaders/directx"
+#endif
+
+namespace platf::dxgi {
+  namespace {
+    template <typename T>
+    void safe_release(T *&p) noexcept {
+      if (p) {
+        p->Release();
+        p = nullptr;
+      }
+    }
+
+    bool compile_vr_cs(ID3D11Device *dev, const char *entry, ID3D11ComputeShader *&out) {
+      ID3DBlob *code = nullptr;
+      ID3DBlob *msg = nullptr;
+      const auto file = utf_utils::from_utf8(SUNSHINE_SHADERS_DIR "/vr_mv_cs.hlsl");
+      const DWORD flags = D3DCOMPILE_ENABLE_STRICTNESS | D3DCOMPILE_OPTIMIZATION_LEVEL3;
+      const HRESULT hr = D3DCompileFromFile(file.c_str(), nullptr, D3D_COMPILE_STANDARD_FILE_INCLUDE, entry, "cs_5_0", flags, 0, &code, &msg);
+      if (FAILED(hr) || !code) {
+        BOOST_LOG(error) << "[VIPLE-VR-FRUC-SRV] D3DCompileFromFile(" << entry << ") failed hr=0x"
+                         << std::hex << static_cast<uint32_t>(hr) << std::dec << ": "
+                         << (msg ? std::string_view(static_cast<const char *>(msg->GetBufferPointer()), msg->GetBufferSize()) : std::string_view {});
+        safe_release(code);
+        safe_release(msg);
+        return false;
+      }
+      const HRESULT hr2 = dev->CreateComputeShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, &out);
+      safe_release(code);
+      safe_release(msg);
+      if (FAILED(hr2)) {
+        BOOST_LOG(error) << "[VIPLE-VR-FRUC-SRV] CreateComputeShader(" << entry << ") failed hr=0x" << std::hex << static_cast<uint32_t>(hr2) << std::dec;
+        return false;
+      }
+      return true;
+    }
+
+    bool make_r_tex(
+      ID3D11Device *dev,
+      uint32_t w,
+      uint32_t h,
+      DXGI_FORMAT fmt,
+      ID3D11Texture2D *&tex,
+      ID3D11ShaderResourceView *&srv,
+      ID3D11UnorderedAccessView *&uav
+    ) {
+      safe_release(tex);
+      safe_release(srv);
+      safe_release(uav);
+      D3D11_TEXTURE2D_DESC td {};
+      td.Width = w;
+      td.Height = h;
+      td.MipLevels = 1;
+      td.ArraySize = 1;
+      td.Format = fmt;
+      td.SampleDesc.Count = 1;
+      td.Usage = D3D11_USAGE_DEFAULT;
+      td.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
+      if (FAILED(dev->CreateTexture2D(&td, nullptr, &tex))) {
+        return false;
+      }
+      if (FAILED(dev->CreateShaderResourceView(tex, nullptr, &srv))) {
+        return false;
+      }
+      if (FAILED(dev->CreateUnorderedAccessView(tex, nullptr, &uav))) {
+        return false;
+      }
+      return true;
+    }
+
+    constexpr uint32_t div_ceil_16(uint32_t v) noexcept {
+      return (v + 15u) / 16u;
+    }
+  }  // namespace
+
+  bool vr_mv_estimator_t::is_low_confidence_frame(
+    uint32_t /*total_cells*/,
+    uint32_t active_cells,
+    uint32_t low_conf_cells,
+    uint32_t sum_resid_q8,
+    uint32_t sum_speed_q8
+  ) noexcept {
+    if (active_cells < 24u) {
+      return false;  // 近靜止畫面避免零星雜訊誤觸整幀退回
+    }
+    const double low_ratio = static_cast<double>(low_conf_cells) / static_cast<double>(active_cells);
+    const double avg_resid = static_cast<double>(sum_resid_q8) / (256.0 * static_cast<double>(active_cells));
+    const double avg_speed = static_cast<double>(sum_speed_q8) / (256.0 * static_cast<double>(active_cells));
+    return low_ratio >= 0.35 || (avg_resid >= 0.06 && avg_speed >= 3.0);
+  }
+
+  double vr_mv_estimator_t::retry_cooldown_secs(int fail_streak) noexcept {
+    if (fail_streak <= 1) {
+      return 60.0;
+    }
+    if (fail_streak == 2) {
+      return 180.0;
+    }
+    return 300.0;
+  }
+
+  void vr_mv_estimator_t::configure(const vr_mv_session_cfg_t &cfg) {
+    cfg_ = cfg;
+  }
+
+  bool vr_mv_estimator_t::init(ID3D11Device *dev, ID3D11DeviceContext *ctx) {
+    shutdown();
+    if (!dev || !ctx || cfg_.mode <= 0) {
+      return false;
+    }
+    dev_ = dev;
+    ctx_ = ctx;
+
+    if (!compile_vr_cs(dev_, "cs_luma_down4", cs_luma_down4_) ||
+        !compile_vr_cs(dev_, "cs_down2", cs_down2_) ||
+        !compile_vr_cs(dev_, "cs_search_l4", cs_search_l4_) ||
+        !compile_vr_cs(dev_, "cs_refine_l3", cs_refine_l3_) ||
+        !compile_vr_cs(dev_, "cs_filter_pack", cs_filter_pack_)) {
+      shutdown();
+      return false;
+    }
+
+    D3D11_SAMPLER_DESC sd {};
+    sd.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+    sd.AddressU = D3D11_TEXTURE_ADDRESS_CLAMP;
+    sd.AddressV = D3D11_TEXTURE_ADDRESS_CLAMP;
+    sd.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
+    if (FAILED(dev_->CreateSamplerState(&sd, &samp_linear_))) {
+      shutdown();
+      return false;
+    }
+
+    D3D11_BUFFER_DESC bd {};
+    bd.Usage = D3D11_USAGE_DYNAMIC;
+    bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+    bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+    bd.ByteWidth = sizeof(cb_t);
+    if (FAILED(dev_->CreateBuffer(&bd, nullptr, &cb_))) {
+      shutdown();
+      return false;
+    }
+    bd.ByteWidth = sizeof(down2_cb_t);
+    if (FAILED(dev_->CreateBuffer(&bd, nullptr, &down2_cb_))) {
+      shutdown();
+      return false;
+    }
+
+    D3D11_BUFFER_DESC sb {};
+    sb.ByteWidth = 4u * sizeof(uint32_t);
+    sb.Usage = D3D11_USAGE_DEFAULT;
+    sb.BindFlags = D3D11_BIND_UNORDERED_ACCESS;
+    sb.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
+    sb.StructureByteStride = sizeof(uint32_t);
+    if (FAILED(dev_->CreateBuffer(&sb, nullptr, &stat_buf_))) {
+      shutdown();
+      return false;
+    }
+    D3D11_UNORDERED_ACCESS_VIEW_DESC uavd {};
+    uavd.Format = DXGI_FORMAT_UNKNOWN;
+    uavd.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
+    uavd.Buffer.NumElements = 4u;
+    if (FAILED(dev_->CreateUnorderedAccessView(stat_buf_, &uavd, &stat_uav_))) {
+      shutdown();
+      return false;
+    }
+    D3D11_BUFFER_DESC stb {};
+    stb.ByteWidth = 4u * sizeof(uint32_t);
+    stb.Usage = D3D11_USAGE_STAGING;
+    stb.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    if (FAILED(dev_->CreateBuffer(&stb, nullptr, &stat_staging_))) {
+      shutdown();
+      return false;
+    }
+
+    first_run_tp_ = {};
+    last_log_tp_ = {};
+    ready_ = true;
+    BOOST_LOG(info) << "[VIPLE-VR-FRUC-SRV] initialized (mode=" << cfg_.mode
+                    << " fps=" << cfg_.fps
+                    << " tiles=" << cfg_.tile_w << "x" << cfg_.tile_h
+                    << " fovea=" << cfg_.fovea_pct << "%)";
+    return true;
+  }
+
+  void vr_mv_estimator_t::shutdown() {
+    ready_ = false;
+    have_prev_ = false;
+    cur_src_w_ = cur_src_h_ = cur_roi_h_ = 0;
+    safe_release(cs_luma_down4_);
+    safe_release(cs_down2_);
+    safe_release(cs_search_l4_);
+    safe_release(cs_refine_l3_);
+    safe_release(cs_filter_pack_);
+    safe_release(samp_linear_);
+    safe_release(cb_);
+    safe_release(down2_cb_);
+    safe_release(l2_tex_); safe_release(l2_srv_); safe_release(l2_uav_);
+    for (int i = 0; i < 2; ++i) {
+      safe_release(l3_tex_[i]); safe_release(l3_srv_[i]); safe_release(l3_uav_[i]);
+      safe_release(l4_tex_[i]); safe_release(l4_srv_[i]); safe_release(l4_uav_[i]);
+    }
+    safe_release(flow_l4_tex_); safe_release(flow_l4_srv_); safe_release(flow_l4_uav_);
+    safe_release(flow_l3_tex_); safe_release(flow_l3_srv_); safe_release(flow_l3_uav_);
+    safe_release(out_mv_buf_); safe_release(out_mv_uav_); safe_release(out_mv_staging_);
+    safe_release(stat_buf_); safe_release(stat_uav_); safe_release(stat_staging_);
+    dev_ = nullptr;
+    ctx_ = nullptr;
+  }
+
+  bool vr_mv_estimator_t::ensure_targets(int src_w, int src_h, int roi_h) {
+    if (cur_src_w_ == src_w && cur_src_h_ == src_h && cur_roi_h_ == roi_h && out_mv_buf_) {
+      return true;
+    }
+    if (src_w < 64 || src_h < 32 || roi_h < 32) {
+      return false;
+    }
+    const uint32_t l4_w = std::max<uint32_t>(8u, (static_cast<uint32_t>(src_w) / 16u) & ~1u);
+    const uint32_t l4_h = std::max<uint32_t>(4u, static_cast<uint32_t>(roi_h) / 16u);
+    const uint32_t l3_w = l4_w * 2u;
+    const uint32_t l3_h = l4_h * 2u;
+    const uint32_t l2_w = l3_w * 2u;
+    const uint32_t l2_h = l3_h * 2u;
+    if (l4_w > VRMV_MAX_GRID_W || l4_h > VRMV_MAX_GRID_H) {
+      BOOST_LOG(warning) << "[VIPLE-VR-FRUC-SRV] grid " << l4_w << "x" << l4_h << " exceeds codec limit";
+      return false;
+    }
+
+    if (!make_r_tex(dev_, l2_w, l2_h, DXGI_FORMAT_R16_FLOAT, l2_tex_, l2_srv_, l2_uav_) ||
+        !make_r_tex(dev_, l3_w, l3_h, DXGI_FORMAT_R16_FLOAT, l3_tex_[0], l3_srv_[0], l3_uav_[0]) ||
+        !make_r_tex(dev_, l3_w, l3_h, DXGI_FORMAT_R16_FLOAT, l3_tex_[1], l3_srv_[1], l3_uav_[1]) ||
+        !make_r_tex(dev_, l4_w, l4_h, DXGI_FORMAT_R16_FLOAT, l4_tex_[0], l4_srv_[0], l4_uav_[0]) ||
+        !make_r_tex(dev_, l4_w, l4_h, DXGI_FORMAT_R16_FLOAT, l4_tex_[1], l4_srv_[1], l4_uav_[1]) ||
+        !make_r_tex(dev_, l4_w, l4_h, DXGI_FORMAT_R16G16B16A16_FLOAT, flow_l4_tex_, flow_l4_srv_, flow_l4_uav_) ||
+        !make_r_tex(dev_, l3_w, l3_h, DXGI_FORMAT_R16G16B16A16_FLOAT, flow_l3_tex_, flow_l3_srv_, flow_l3_uav_)) {
+      return false;
+    }
+
+    safe_release(out_mv_buf_);
+    safe_release(out_mv_uav_);
+    safe_release(out_mv_staging_);
+
+    const uint32_t n_cells = l4_w * l4_h;
+    D3D11_BUFFER_DESC mb {};
+    mb.ByteWidth = n_cells * sizeof(uint32_t);
+    mb.Usage = D3D11_USAGE_DEFAULT;
+    mb.BindFlags = D3D11_BIND_UNORDERED_ACCESS;
+    mb.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
+    mb.StructureByteStride = sizeof(uint32_t);
+    if (FAILED(dev_->CreateBuffer(&mb, nullptr, &out_mv_buf_))) {
+      return false;
+    }
+    D3D11_UNORDERED_ACCESS_VIEW_DESC uavd {};
+    uavd.Format = DXGI_FORMAT_UNKNOWN;
+    uavd.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
+    uavd.Buffer.NumElements = n_cells;
+    if (FAILED(dev_->CreateUnorderedAccessView(out_mv_buf_, &uavd, &out_mv_uav_))) {
+      return false;
+    }
+    D3D11_BUFFER_DESC msb {};
+    msb.ByteWidth = n_cells * sizeof(uint32_t);
+    msb.Usage = D3D11_USAGE_STAGING;
+    msb.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    if (FAILED(dev_->CreateBuffer(&msb, nullptr, &out_mv_staging_))) {
+      return false;
+    }
+
+    cur_src_w_ = src_w;
+    cur_src_h_ = src_h;
+    cur_roi_h_ = roi_h;
+    l2_w_ = l2_w; l2_h_ = l2_h;
+    l3_w_ = l3_w; l3_h_ = l3_h;
+    l4_w_ = l4_w; l4_h_ = l4_h;
+    have_prev_ = false;
+    return true;
+  }
+
+  void vr_mv_estimator_t::run(
+    ID3D11ShaderResourceView *src_srv,
+    int width,
+    int height,
+    bool is_fp16,
+    const ::video::vr_frame_meta_t &meta,
+    int enc_div,
+    bool has_game_mv
+  ) {
+    if (!ready_ || !src_srv || cfg_.mode <= 0) {
+      return;
+    }
+    const auto now = std::chrono::steady_clock::now();
+    if (first_run_tp_ == std::chrono::steady_clock::time_point {}) {
+      first_run_tp_ = now;
+      last_log_tp_ = now;
+    }
+
+    if (has_game_mv && cfg_.mode != 2) {
+      ++stat_gamemv_skip_;
+      have_prev_ = false;
+      log_stats_if_due(now);
+      return;
+    }
+
+    if (auto_off_) {
+      if (now < auto_off_until_) {
+        log_stats_if_due(now);
+        return;
+      }
+      auto_off_ = false;
+      slow_since_ = {};
+      have_prev_ = false;
+      BOOST_LOG(info) << "[VIPLE-VR-FRUC-SRV] retrying after cooldown (streak=" << fail_streak_ << ")";
+    }
+
+    const bool is_tiles = (cfg_.tile_w > 0 && cfg_.tile_h > 0 && height >= cfg_.tile_h * 2);
+    const int roi_h = is_tiles ? cfg_.tile_h : height;
+    if (!ensure_targets(width, height, roi_h)) {
+      return;
+    }
+
+    const auto t0 = std::chrono::steady_clock::now();
+
+    bool pair_ok = false;
+    float wvec[4] {0.0f, 0.0f, 0.0f, 0.0f};
+    if (have_prev_ && meta.valid) {
+      const bool frame_contiguous = (meta.frame_id == 0 || prev_frame_id_ == 0 || (meta.frame_id >= prev_frame_id_ && meta.frame_id - prev_frame_id_ <= 3));
+      if (frame_contiguous) {
+        const float *a = prev_rot_;
+        const float *b = meta.rot;
+        const float ax = -a[0], ay = -a[1], az = -a[2], aw = a[3];
+        float d0 = aw * b[0] + ax * b[3] + ay * b[2] - az * b[1];
+        float d1 = aw * b[1] - ax * b[2] + ay * b[3] + az * b[0];
+        float d2 = aw * b[2] + ax * b[1] - ay * b[0] + az * b[3];
+        float d3 = aw * b[3] - ax * b[0] - ay * b[1] - az * b[2];
+        if (d3 < 0.0f) {
+          d0 = -d0; d1 = -d1; d2 = -d2; d3 = -d3;
+        }
+        if (d3 > 0.9962f) {
+          wvec[0] = 2.0f * d0;
+          wvec[1] = 2.0f * d1;
+          wvec[2] = 2.0f * d2;
+          pair_ok = true;
+        } else {
+          ++stat_rot_skip_;
+        }
+      }
+    }
+
+    const int cur = cur_pair_;
+    const int prev = cur ^ 1;
+    const bool foveated = !is_tiles && meta.foveated && cfg_.fovea_pct > 100 && cfg_.fovea_pct <= 250;
+    const float fov_a = foveated ? (100.0f / static_cast<float>(cfg_.fovea_pct)) : 1.0f;
+    const float fov_u0 = (foveated && cfg_.fovea_inset_u0 >= 1000 && cfg_.fovea_inset_u0 <= 9000) ? (static_cast<float>(cfg_.fovea_inset_u0) / 10000.0f) : 0.0f;
+    const float cx_l = (meta.fovea_centre[0][0] > 0.05f && meta.fovea_centre[0][0] < 0.95f) ? meta.fovea_centre[0][0] : cfg_.cx_l;
+    const float cx_r = (meta.fovea_centre[1][0] > 0.05f && meta.fovea_centre[1][0] < 0.95f) ? meta.fovea_centre[1][0] : cfg_.cx_r;
+    const float cy_l = (meta.fovea_centre[0][1] > 0.05f && meta.fovea_centre[0][1] < 0.95f) ? meta.fovea_centre[0][1] : cfg_.cy_l;
+    const float cy_r = (meta.fovea_centre[1][1] > 0.05f && meta.fovea_centre[1][1] < 0.95f) ? meta.fovea_centre[1][1] : cfg_.cy_r;
+
+    D3D11_MAPPED_SUBRESOURCE mapped {};
+    if (SUCCEEDED(ctx_->Map(cb_, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
+      cb_t cb {};
+      cb.src_w = static_cast<uint32_t>(width);
+      cb.src_h = static_cast<uint32_t>(height);
+      cb.roi_h = static_cast<uint32_t>(roi_h);
+      cb.l2_w = l2_w_; cb.l2_h = l2_h_;
+      cb.l3_w = l3_w_; cb.l3_h = l3_h_;
+      cb.l4_w = l4_w_; cb.l4_h = l4_h_;
+      cb.flags = (is_fp16 ? 1u : 0u) | (pair_ok ? 2u : 0u) | (foveated ? 4u : 0u);
+      cb.fv[0] = fov_a; cb.fv[1] = cx_l; cb.fv[2] = cx_r; cb.fv[3] = cy_l;
+      cb.cyR = cy_r; cb.fu = fov_u0;
+      cb.tan_w = std::max(0.5f, cfg_.tan_w);
+      cb.tan_h = std::max(0.5f, cfg_.tan_h);
+      std::memcpy(cb.wvec, wvec, sizeof(wvec));
+      std::memcpy(mapped.pData, &cb, sizeof(cb));
+      ctx_->Unmap(cb_, 0);
+    }
+
+    ID3D11Buffer *cbs[2] = {cb_, down2_cb_};
+    ID3D11SamplerState *samps[1] = {samp_linear_};
+    ctx_->CSSetConstantBuffers(0, 2, cbs);
+    ctx_->CSSetSamplers(0, 1, samps);
+
+    ID3D11ShaderResourceView *null_srvs[3] = {nullptr, nullptr, nullptr};
+    ID3D11UnorderedAccessView *null_uavs[2] = {nullptr, nullptr};
+
+    // Pass 1: src_tex -> L2
+    {
+      ID3D11ShaderResourceView *srvs[1] = {src_srv};
+      ID3D11UnorderedAccessView *uavs[1] = {l2_uav_};
+      ctx_->CSSetShader(cs_luma_down4_, nullptr, 0);
+      ctx_->CSSetShaderResources(0, 1, srvs);
+      ctx_->CSSetUnorderedAccessViews(0, 1, uavs, nullptr);
+      ctx_->Dispatch(div_ceil_16(l2_w_), div_ceil_16(l2_h_), 1);
+      ctx_->CSSetShaderResources(0, 1, null_srvs);
+      ctx_->CSSetUnorderedAccessViews(0, 1, null_uavs, nullptr);
+    }
+
+    // Pass 2a: L2 -> L3
+    {
+      if (SUCCEEDED(ctx_->Map(down2_cb_, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
+        down2_cb_t dcb {l2_w_, l2_h_, l3_w_, l3_h_};
+        std::memcpy(mapped.pData, &dcb, sizeof(dcb));
+        ctx_->Unmap(down2_cb_, 0);
+      }
+      ID3D11ShaderResourceView *srvs[1] = {l2_srv_};
+      ID3D11UnorderedAccessView *uavs[1] = {l3_uav_[cur]};
+      ctx_->CSSetShader(cs_down2_, nullptr, 0);
+      ctx_->CSSetShaderResources(0, 1, srvs);
+      ctx_->CSSetUnorderedAccessViews(0, 1, uavs, nullptr);
+      ctx_->Dispatch(div_ceil_16(l3_w_), div_ceil_16(l3_h_), 1);
+      ctx_->CSSetShaderResources(0, 1, null_srvs);
+      ctx_->CSSetUnorderedAccessViews(0, 1, null_uavs, nullptr);
+    }
+
+    // Pass 2b: L3 -> L4
+    {
+      if (SUCCEEDED(ctx_->Map(down2_cb_, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
+        down2_cb_t dcb {l3_w_, l3_h_, l4_w_, l4_h_};
+        std::memcpy(mapped.pData, &dcb, sizeof(dcb));
+        ctx_->Unmap(down2_cb_, 0);
+      }
+      ID3D11ShaderResourceView *srvs[1] = {l3_srv_[cur]};
+      ID3D11UnorderedAccessView *uavs[1] = {l4_uav_[cur]};
+      ctx_->CSSetShader(cs_down2_, nullptr, 0);
+      ctx_->CSSetShaderResources(0, 1, srvs);
+      ctx_->CSSetUnorderedAccessViews(0, 1, uavs, nullptr);
+      ctx_->Dispatch(div_ceil_16(l4_w_), div_ceil_16(l4_h_), 1);
+      ctx_->CSSetShaderResources(0, 1, null_srvs);
+      ctx_->CSSetUnorderedAccessViews(0, 1, null_uavs, nullptr);
+    }
+
+    const auto finish_prev = [&]() {
+      cur_pair_ ^= 1;
+      have_prev_ = meta.valid;
+      prev_frame_id_ = meta.frame_id;
+      std::memcpy(prev_rot_, meta.rot, sizeof(prev_rot_));
+      prev_tp_ = now;
+    };
+
+    // Pass 3: search L4
+    {
+      ID3D11ShaderResourceView *srvs[2] = {l4_srv_[cur], l4_srv_[pair_ok ? prev : cur]};
+      ID3D11UnorderedAccessView *uavs[1] = {flow_l4_uav_};
+      ctx_->CSSetShader(cs_search_l4_, nullptr, 0);
+      ctx_->CSSetShaderResources(0, 2, srvs);
+      ctx_->CSSetUnorderedAccessViews(0, 1, uavs, nullptr);
+      ctx_->Dispatch(div_ceil_16(l4_w_), div_ceil_16(l4_h_), 1);
+      ctx_->CSSetShaderResources(0, 2, null_srvs);
+      ctx_->CSSetUnorderedAccessViews(0, 1, null_uavs, nullptr);
+    }
+
+    // Pass 4: refine L3
+    {
+      ID3D11ShaderResourceView *srvs[3] = {l3_srv_[cur], l3_srv_[pair_ok ? prev : cur], flow_l4_srv_};
+      ID3D11UnorderedAccessView *uavs[1] = {flow_l3_uav_};
+      ctx_->CSSetShader(cs_refine_l3_, nullptr, 0);
+      ctx_->CSSetShaderResources(0, 3, srvs);
+      ctx_->CSSetUnorderedAccessViews(0, 1, uavs, nullptr);
+      ctx_->Dispatch(div_ceil_16(l3_w_), div_ceil_16(l3_h_), 1);
+      ctx_->CSSetShaderResources(0, 3, null_srvs);
+      ctx_->CSSetUnorderedAccessViews(0, 1, null_uavs, nullptr);
+    }
+
+    // Clear stat buffer & Pass 5: filter & pack
+    const UINT zeros[4] = {0, 0, 0, 0};
+    ctx_->ClearUnorderedAccessViewUint(stat_uav_, zeros);
+    {
+      ID3D11ShaderResourceView *srvs[1] = {flow_l3_srv_};
+      ID3D11UnorderedAccessView *uavs[2] = {out_mv_uav_, stat_uav_};
+      ctx_->CSSetShader(cs_filter_pack_, nullptr, 0);
+      ctx_->CSSetShaderResources(0, 1, srvs);
+      ctx_->CSSetUnorderedAccessViews(0, 2, uavs, nullptr);
+      ctx_->Dispatch(div_ceil_16(l4_w_), div_ceil_16(l4_h_), 1);
+      ctx_->CSSetShaderResources(0, 1, null_srvs);
+      ctx_->CSSetUnorderedAccessViews(0, 2, null_uavs, nullptr);
+    }
+
+    ctx_->CSSetShader(nullptr, nullptr, 0);
+    ctx_->CopyResource(out_mv_staging_, out_mv_buf_);
+    ctx_->CopyResource(stat_staging_, stat_buf_);
+
+    const uint32_t n_cells = l4_w_ * l4_h_;
+    vx_scratch_.resize(n_cells);
+    vy_scratch_.resize(n_cells);
+
+    uint32_t stats[4] {0, 0, 0, 0};
+    if (SUCCEEDED(ctx_->Map(stat_staging_, 0, D3D11_MAP_READ, 0, &mapped))) {
+      std::memcpy(stats, mapped.pData, sizeof(stats));
+      ctx_->Unmap(stat_staging_, 0);
+    }
+
+    bool mapped_mv = false;
+    if (SUCCEEDED(ctx_->Map(out_mv_staging_, 0, D3D11_MAP_READ, 0, &mapped))) {
+      const auto *src_u32 = static_cast<const uint32_t *>(mapped.pData);
+      for (uint32_t i = 0; i < n_cells; ++i) {
+        const uint32_t p = src_u32[i];
+        vx_scratch_[i] = static_cast<int16_t>(static_cast<uint16_t>(p & 0xFFFFu));
+        vy_scratch_[i] = static_cast<int16_t>(static_cast<uint16_t>((p >> 16) & 0xFFFFu));
+      }
+      ctx_->Unmap(out_mv_staging_, 0);
+      mapped_mv = true;
+    }
+
+    if (cfg_.test_delay_ms > 0) {
+      const double elapsed_s = std::chrono::duration<double>(now - first_run_tp_).count();
+      if (cfg_.test_delay_secs <= 0 || elapsed_s < static_cast<double>(cfg_.test_delay_secs)) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(cfg_.test_delay_ms));
+      }
+    }
+
+    const bool low_conf = pair_ok && is_low_confidence_frame(n_cells, stats[0], stats[1], stats[2], stats[3]);
+    if (low_conf || !pair_ok) {
+      std::fill(vx_scratch_.begin(), vx_scratch_.end(), static_cast<int16_t>(0));
+      std::fill(vy_scratch_.begin(), vy_scratch_.end(), static_cast<int16_t>(0));
+      if (low_conf) {
+        ++stat_low_conf_;
+      }
+    }
+
+    uint8_t codec_flags = ::vr::mv_codec::k_flag_server_assist | ::vr::mv_codec::k_flag_head_rot_subtracted;
+    if (!pair_ok || low_conf) {
+      codec_flags |= ::vr::mv_codec::k_flag_reset;
+    }
+
+    if (mapped_mv) {
+      std::vector<uint8_t> comp;
+      if (::vr::mv_codec::encode_planes(
+            static_cast<uint16_t>(l4_w_),
+            static_cast<uint16_t>(l4_h_),
+            codec_flags,
+            vx_scratch_.data(),
+            vy_scratch_.data(),
+            nullptr,
+            comp,
+            &lz4_scratch_
+          )) {
+        std::lock_guard lk {out_mtx_};
+        pending_compressed_ = std::move(comp);
+        pending_grid_w_ = static_cast<uint16_t>(l4_w_);
+        pending_grid_h_ = static_cast<uint16_t>(l4_h_);
+        has_pending_ = true;
+        stat_bytes_ += pending_compressed_.size();
+      }
+    }
+
+    const double gpu_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    const double dt_ms = (prev_tp_ != std::chrono::steady_clock::time_point {})
+                         ? std::chrono::duration<double, std::milli>(now - prev_tp_).count()
+                         : 0.0;
+
+    ++stat_frames_;
+    stat_gpu_ms_sum_ += gpu_ms;
+    stat_gpu_ms_max_ = std::max(stat_gpu_ms_max_, gpu_ms);
+
+    const int eff_fps = std::max(15, cfg_.fps / std::max(1, enc_div));
+    const double interval_ms = 1000.0 / static_cast<double>(eff_fps);
+    const bool over_budget = (gpu_ms > 0.40 * interval_ms) || (dt_ms > 1.25 * interval_ms && dt_ms < 250.0);
+    if (over_budget) {
+      if (slow_since_ == std::chrono::steady_clock::time_point {}) {
+        slow_since_ = now;
+      } else if (std::chrono::duration<double>(now - slow_since_).count() >= 15.0) {
+        auto_off_ = true;
+        ++fail_streak_;
+        const double cool = retry_cooldown_secs(fail_streak_);
+        auto_off_until_ = now + std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double>(cool));
+        host_off_notice_pending_ = true;
+        BOOST_LOG(warning) << "[VIPLE-VR-FRUC-SRV] auto_off triggered (gpu=" << gpu_ms
+                           << "ms, dt=" << dt_ms << "ms, budget=" << (0.40 * interval_ms)
+                           << "ms, streak=" << fail_streak_ << ", cooldown=" << cool << "s)";
+      }
+    } else {
+      slow_since_ = {};
+      if (fail_streak_ > 0 && std::chrono::duration<double>(now - first_run_tp_).count() > 15.0) {
+        fail_streak_ = 0;
+      }
+    }
+
+    finish_prev();
+    log_stats_if_due(now);
+  }
+
+  void vr_mv_estimator_t::log_stats_if_due(std::chrono::steady_clock::time_point now) {
+    if (last_log_tp_ == std::chrono::steady_clock::time_point {}) {
+      last_log_tp_ = now;
+      return;
+    }
+    const double secs = std::chrono::duration<double>(now - last_log_tp_).count();
+    if (secs < 10.0) {
+      return;
+    }
+    const double avg_gpu = stat_frames_ > 0 ? (stat_gpu_ms_sum_ / static_cast<double>(stat_frames_)) : 0.0;
+    const double avg_kbps = secs > 0.0 ? (static_cast<double>(stat_bytes_) * 8.0 / 1000.0 / secs) : 0.0;
+    BOOST_LOG(info) << "[VIPLE-VR-FRUC-SRV] server 10s: frames=" << stat_frames_
+                    << " auto_off=" << (auto_off_ ? 1 : 0)
+                    << " low_conf=" << stat_low_conf_
+                    << " rot_skip=" << stat_rot_skip_
+                    << " gamemv_skip=" << stat_gamemv_skip_
+                    << " gpu_avg=" << avg_gpu << "ms gpu_max=" << stat_gpu_ms_max_ << "ms"
+                    << " mv_kbps=" << avg_kbps;
+    last_log_tp_ = now;
+    stat_frames_ = 0;
+    stat_low_conf_ = 0;
+    stat_bytes_ = 0;
+    stat_rot_skip_ = 0;
+    stat_gamemv_skip_ = 0;
+    stat_gpu_ms_sum_ = 0.0;
+    stat_gpu_ms_max_ = 0.0;
+  }
+
+  bool vr_mv_estimator_t::take(std::vector<uint8_t> &out_compressed, uint16_t &out_grid_w, uint16_t &out_grid_h, bool &out_host_off) {
+    std::lock_guard lk {out_mtx_};
+    if (host_off_notice_pending_) {
+      host_off_notice_pending_ = false;
+      auto m = ::vr::mv_codec::make_host_off_marker();
+      out_compressed.assign(m.begin(), m.end());
+      out_grid_w = 0;
+      out_grid_h = 0;
+      out_host_off = true;
+      return true;
+    }
+    if (!has_pending_) {
+      return false;
+    }
+    out_compressed = std::move(pending_compressed_);
+    out_grid_w = pending_grid_w_;
+    out_grid_h = pending_grid_h_;
+    out_host_off = false;
+    has_pending_ = false;
+    return true;
+  }
+
+}  // namespace platf::dxgi

@@ -446,6 +446,7 @@ void XrVideo::destroy(bool gpuWedged)
         pl_tex_destroy(m_Vulkan->gpu, &m_Mid[1]);
         pl_tex_destroy(m_Vulkan->gpu, &m_FlowC);
         pl_tex_destroy(m_Vulkan->gpu, &m_ExtMvTex);  // §VR-GAME-MV
+        pl_tex_destroy(m_Vulkan->gpu, &m_SrvMvTex);  // §VR-FRUC-SRV
         pl_tex_destroy(m_Vulkan->gpu, &m_ExtMvDummy[0]);
         pl_tex_destroy(m_Vulkan->gpu, &m_ExtMvDummy[1]);
         pl_tex_destroy(m_Vulkan->gpu, &m_BurstAbTex);  // dev 同幀 A/B
@@ -2468,6 +2469,38 @@ if (!bottom && !(vs_k0 > 0.0)) {
 }
 )GLSL";
 
+// §VR-FRUC-SRV：均勻空間 RG16F 單次雙線性查詢（跳過 kSynthMvSelect 4 點取樣與深度檢查），大幅減輕頭盔 fragment 負擔
+static const std::string kCombineFastBody = R"GLSL(
+vec2 tsz = vec2(textureSize(vs_full, 0));
+vec2 fc = gl_FragCoord.xy;
+bool bottom = fc.y >= vs_osz.y;
+vec2 po = vec2(fc.x, bottom ? fc.y - vs_osz.y : fc.y) / vs_osz;
+vec2 uv = vs_unwarp(po, vs_fv, vs_cyr, vs_fu);
+float k = bottom ? vs_k : vs_k0;
+if (!bottom && !(vs_k0 > 0.0)) {
+    color = texture(vs_full, uv);
+} else if (!(k > 0.0)) {
+    color = texture(vs_full, uv);
+} else {
+    vec2 fpx = 0.5 / vec2(textureSize(vs_flow, 0));
+    float fmin = (po.x < 0.5 ? 0.0 : 0.5) + fpx.x;
+    vec2 fq = vec2(clamp(po.x, fmin, fmin + 0.5 - 2.0 * fpx.x), clamp(po.y, fpx.y, 1.0 - fpx.y));
+    vec2 mv = texture(vs_flow, fq).xy;
+    float xmin = (uv.x < 0.5 ? 0.0 : 0.5) + 0.5 / tsz.x;
+    float pmin = po.x < 0.5 ? 0.0 : 0.5;
+    vec2 dsp = k * mv;
+    float dlen = length(dsp * vs_osz);
+    float dcap = 0.011 * vs_osz.y;
+    if (dlen > dcap) { dsp *= dcap / dlen; }
+    vec2 ps = po + dsp;
+    ps = vec2(clamp(ps.x, pmin, pmin + 0.4999), clamp(ps.y, 0.0, 1.0));
+    vec2 s = vs_unwarp(ps, vs_fv, vs_cyr, vs_fu);
+    s.x = clamp(s.x, xmin, xmin + 0.5 - 1.0 / tsz.x);
+    s.y = clamp(s.y, 0.5 / tsz.y, 1.0 - 0.5 / tsz.y);
+    color = texture(vs_full, s);
+}
+)GLSL";
+
 // §VR-GAME-MV（M-MV2）：把外部遊戲 MV 轉成 m_Flow（與 kFlowBody 的輸出格式、符號、單位完全相同）。
 //
 // 輸入 vs_mv 是遊戲端 1/16 網格：x/y＝SBS UV 位移（uv_prev − uv_cur）、z＝正規化逆深度（0＝沒有）、w＝1。
@@ -2823,6 +2856,9 @@ void XrVideo::extMvTryLookup()
         return;
     }
     const auto& f = *m_CurExtMv;
+    if (f.hostOffMarker) {
+        return;
+    }
     if (f.reset()) {
         m_ExtMvRun = 0;
     }
@@ -2987,10 +3023,24 @@ bool XrVideo::synthFlowForFrame(bool smallOk, bool hasMeta, const VIPLE_VR_FRAME
     extMvTryLookup();
     if (m_ExtMvFailed) {
         // 這個 session 已經確定用不了（格式／上傳／shader 失敗過，失敗當下已印過警告）：不再每幀重試
+        if (m_Config.synthServerOnly) {
+            return false;
+        }
         return synthFlow(smallOk, hasMeta, meta, pts, fv, fvCyR, fvU0, grayThumbs);
     }
     if (!m_CurExtMv) {
         stats.noteFallback(vrgamemv::Fallback::NoData);
+        if (m_Config.synthServerOnly) {
+            return false;
+        }
+        return synthFlow(smallOk, hasMeta, meta, pts, fv, fvCyR, fvU0, grayThumbs);
+    }
+    if (m_CurExtMv->hostOffMarker) {
+        stats.noteFallback(vrgamemv::Fallback::NoData);
+        if (m_Config.synthServerOnly) {
+            m_PrevThumbsGray = grayThumbs;
+            return false;
+        }
         return synthFlow(smallOk, hasMeta, meta, pts, fv, fvCyR, fvU0, grayThumbs);
     }
     if (m_CurExtMv->reset()) {
@@ -2998,8 +3048,11 @@ bool XrVideo::synthFlowForFrame(bool smallOk, bool hasMeta, const VIPLE_VR_FRAME
         m_PrevThumbsGray = grayThumbs;
         return false;
     }
-    if (m_ExtMvRun < kExtMvWarmup) {
+    if (!m_CurExtMv->serverAssist && m_ExtMvRun < kExtMvWarmup) {
         stats.noteFallback(vrgamemv::Fallback::Warmup);
+        if (m_Config.synthServerOnly) {
+            return false;
+        }
         return synthFlow(smallOk, hasMeta, meta, pts, fv, fvCyR, fvU0, grayThumbs);
     }
     float d[4];
@@ -3010,9 +3063,12 @@ bool XrVideo::synthFlowForFrame(bool smallOk, bool hasMeta, const VIPLE_VR_FRAME
         return false;
     }
     vrgamemv::Fallback fail = vrgamemv::Fallback::Upload;
-    m_ExtHudGuard = !grayThumbs;  // F6 只在不分塊時開（分塊版的縮圖是灰階、版面不同）
+    m_ExtHudGuard = !grayThumbs && !m_CurExtMv->serverAssist;
     if (!extFlowToTexture(d, fv, fvCyR, fvU0, &fail)) {
         stats.noteFallback(fail);
+        if (m_Config.synthServerOnly) {
+            return false;
+        }
         return synthFlow(smallOk, hasMeta, meta, pts, fv, fvCyR, fvU0, grayThumbs);
     }
     stats.noteAdopted();
@@ -3027,6 +3083,113 @@ bool XrVideo::synthFlowForFrame(bool smallOk, bool hasMeta, const VIPLE_VR_FRAME
         std::memcpy(m_LastExtMvRot, meta.renderRot, sizeof(m_LastExtMvRot));
         m_ExtMvHoldCount = 0;
     }
+    return true;
+}
+
+bool XrVideo::uploadServerMv(const vrgamemv::Frame& f)
+{
+    if (m_ExtMvFailed || m_Vulkan == nullptr || m_Vulkan->gpu == nullptr) {
+        return false;
+    }
+    const int gw = f.gridW;
+    const int gh = f.gridH;
+    if (gw < 2 || gh < 1 || f.vx.size() < static_cast<size_t>(gw) * static_cast<size_t>(gh) ||
+        f.vy.size() < static_cast<size_t>(gw) * static_cast<size_t>(gh)) {
+        return false;
+    }
+    pl_gpu g = m_Vulkan->gpu;
+    const auto caps = static_cast<pl_fmt_caps>(PL_FMT_CAP_SAMPLEABLE | PL_FMT_CAP_LINEAR);
+    pl_fmt fmt = pl_find_fmt(g, PL_FMT_FLOAT, 2, 16, 16, caps);
+    pl_tex_params tp = {};
+    tp.w = gw;
+    tp.h = gh;
+    tp.format = fmt;
+    tp.sampleable = true;
+    tp.host_writable = true;
+    if (fmt == nullptr || !pl_tex_recreate(g, &m_SrvMvTex, &tp)) {
+        m_ExtMvFailed = true;
+        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VR-FRUC-SRV] RG16F MV texture (%dx%d) unavailable", gw, gh);
+        vrgamemv::Ring::instance().noteUpload(false);
+        return false;
+    }
+    const size_t cells = static_cast<size_t>(gw) * static_cast<size_t>(gh);
+    m_SrvMvStage.resize(cells * 2);
+    const float scale = (1.0f / static_cast<float>(1u << vrgamemv::kUvScaleLog2)) *
+                        static_cast<float>(std::clamp<int>(f.frameStep, 1, 4));
+    for (size_t i = 0; i < cells; ++i) {
+        m_SrvMvStage[i * 2 + 0] = vrgamemv::floatToHalf(static_cast<float>(f.vx[i]) * scale);
+        m_SrvMvStage[i * 2 + 1] = vrgamemv::floatToHalf(static_cast<float>(f.vy[i]) * scale);
+    }
+    pl_tex_transfer_params xfer = {};
+    xfer.tex = m_SrvMvTex;
+    xfer.ptr = m_SrvMvStage.data();
+    xfer.row_pitch = static_cast<size_t>(gw) * 2u * sizeof(uint16_t);
+    const bool upOk = pl_tex_upload(g, &xfer);
+    vrgamemv::Ring::instance().noteUpload(upOk);
+    if (!upOk) {
+        m_ExtMvFailed = true;
+        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VR-FRUC-SRV] RG16F MV upload failed (%dx%d)", gw, gh);
+        return false;
+    }
+    return true;
+}
+
+bool XrVideo::tryFastServerMv(bool hasMeta, const VIPLE_VR_FRAME_META& meta, int64_t pts, bool grayThumbs, bool* skipLocal)
+{
+    *skipLocal = false;
+    if (!m_Config.gameMv || !m_Config.dumpPath.isEmpty()) {
+        return false;
+    }
+    extMvTryLookup();
+    auto& stats = vrgamemv::Ring::instance();
+    if (m_ExtMvFailed) {
+        if (m_Config.synthServerOnly) {
+            *skipLocal = true;
+        }
+        return false;
+    }
+    if (!m_CurExtMv) {
+        if (m_Config.synthServerOnly) {
+            if (!m_CurIsRepeat) {
+                stats.noteFallback(vrgamemv::Fallback::NoData);
+            }
+            *skipLocal = true;
+        }
+        return false;
+    }
+    if (m_CurExtMv->hostOffMarker) {
+        stats.noteFallback(vrgamemv::Fallback::NoData);
+        if (m_Config.synthServerOnly) {
+            *skipLocal = true;
+        }
+        return false;
+    }
+    if (!m_CurExtMv->serverAssist || !m_CurExtMv->headRotSubtracted || m_CurExtMv->hasDepth) {
+        return false;
+    }
+    if (m_CurExtMv->reset()) {
+        stats.noteFallback(vrgamemv::Fallback::Reset);
+        *skipLocal = true;
+        return false;
+    }
+    float d[4];
+    const PairVerdict pv = synthPair(hasMeta, meta, pts, d);
+    if (pv != PairVerdict::Ok) {
+        stats.noteFallback(pv == PairVerdict::HeadTurn ? vrgamemv::Fallback::HeadTurn : vrgamemv::Fallback::Cadence);
+        *skipLocal = true;
+        return false;
+    }
+    if (!uploadServerMv(*m_CurExtMv)) {
+        stats.noteFallback(vrgamemv::Fallback::Upload);
+        if (m_Config.synthServerOnly) {
+            *skipLocal = true;
+        }
+        return false;
+    }
+    stats.noteAdopted();
+    stats.noteShader(true);
+    m_PrevThumbsGray = grayThumbs;
+    m_FlowExternal = true;
     return true;
 }
 
@@ -3119,7 +3282,8 @@ bool XrVideo::extFlowToTexture(const float d[4], const float fv[4], float fvCyR,
         m_DbgMv[4] = f.gain;
         m_DbgMv[5] = gs;
     }
-    float wvec[3] = {2.0f * d[0], 2.0f * d[1], 2.0f * d[2]};
+    const float rotScale = f.headRotSubtracted ? 0.0f : 2.0f;
+    float wvec[3] = {rotScale * d[0], rotScale * d[1], rotScale * d[2]};
     float tvec[2] = {tanW, tanH};
     float fsz[2] = {static_cast<float>(m_Flow->params.w), static_cast<float>(m_Flow->params.h)};
     float gsz[2] = {static_cast<float>(gw), static_cast<float>(gh)};
@@ -3322,58 +3486,70 @@ bool XrVideo::renderSynth(pl_frame* mapped, const pl_frame* targetProto, pl_tex 
         return pl_render_image(m_Renderer, mapped, &t, &m_RenderParams);
     }
     const int cur = m_SmallCur, prev = cur ^ 1;
-    // §SYNTH-PREV-KEEP：這一格整張重寫的兩張先作廢（舊內容不必載入）；prev 那兩張保留給光流讀
-    pl_tex_invalidate(g, m_Small[cur]);
-    pl_tex_invalidate(g, m_Mid[cur]);
+    // §VR-FRUC-SRV：先檢查是否可用極速 server-assist RG16F 路徑（或 --vr-synth-mode server 下退回 ATW）；
+    // 成立時完全跳過 m_Small／m_Mid 降採樣與 kFlowToUniformBody
+    bool skipLocal = false;
+    bool fastSrvMv = (holdN == 0) && tryFastServerMv(hasMeta, meta, pts, false, &skipLocal);
     bool smallOk = false;
-    {
-        // vs_ref 只用來取輸出尺寸（另一張縮圖，尺寸相同）
-        pl_shader shd = pl_dispatch_begin(m_Dp);
-        pl_shader_desc dd[2] = {sampledTex("vs_full", m_Full), sampledTex("vs_ref", m_Small[prev])};
-        pl_custom_shader cs = {};
-        cs.description = "viple vr synth downscale";
-        cs.body = kDownBody;
-        cs.input = PL_SHADER_SIG_NONE;
-        cs.output = PL_SHADER_SIG_COLOR;
-        cs.descriptors = dd;
-        cs.num_descriptors = 2;
-        if (pl_shader_custom(shd, &cs)) {
-            pl_dispatch_params dpar = {};
-            dpar.shader = &shd;
-            dpar.target = m_Small[cur];
-            smallOk = pl_dispatch_finish(m_Dp, &dpar);
+    if (!fastSrvMv && !skipLocal) {
+        // §SYNTH-PREV-KEEP：這一格整張重寫的兩張先作廢（舊內容不必載入）；prev 那兩張保留給光流讀
+        pl_tex_invalidate(g, m_Small[cur]);
+        pl_tex_invalidate(g, m_Mid[cur]);
+        {
+            // vs_ref 只用來取輸出尺寸（另一張縮圖，尺寸相同）
+            pl_shader shd = pl_dispatch_begin(m_Dp);
+            pl_shader_desc dd[2] = {sampledTex("vs_full", m_Full), sampledTex("vs_ref", m_Small[prev])};
+            pl_custom_shader cs = {};
+            cs.description = "viple vr synth downscale";
+            cs.body = kDownBody;
+            cs.input = PL_SHADER_SIG_NONE;
+            cs.output = PL_SHADER_SIG_COLOR;
+            cs.descriptors = dd;
+            cs.num_descriptors = 2;
+            if (pl_shader_custom(shd, &cs)) {
+                pl_dispatch_params dpar = {};
+                dpar.shader = &shd;
+                dpar.target = m_Small[cur];
+                smallOk = pl_dispatch_finish(m_Dp, &dpar);
+            }
+            else {
+                pl_dispatch_abort(m_Dp, &shd);
+            }
         }
-        else {
-            pl_dispatch_abort(m_Dp, &shd);
-        }
-    }
-    if (smallOk) {
-        // 1/16：1/8 那一張再縮一半（雙線性取樣點落在 2x2 的中心＝四個像素的平均）
-        pl_shader shd = pl_dispatch_begin(m_Dp);
-        pl_shader_desc dd[2] = {sampledTex("vs_full", m_Small[cur]), sampledTex("vs_ref", m_Mid[prev])};
-        pl_custom_shader cs = {};
-        cs.description = "viple vr synth downscale 16";
-        cs.body = "color = vec4(texture(vs_full, gl_FragCoord.xy / vec2(textureSize(vs_ref, 0))).rgb, 1.0);";
-        cs.input = PL_SHADER_SIG_NONE;
-        cs.output = PL_SHADER_SIG_COLOR;
-        cs.descriptors = dd;
-        cs.num_descriptors = 2;
-        smallOk = false;
-        if (pl_shader_custom(shd, &cs)) {
-            pl_dispatch_params dpar = {};
-            dpar.shader = &shd;
-            dpar.target = m_Mid[cur];
-            smallOk = pl_dispatch_finish(m_Dp, &dpar);
-        }
-        else {
-            pl_dispatch_abort(m_Dp, &shd);
+        if (smallOk) {
+            // 1/16：1/8 那一張再縮一半（雙線性取樣點落在 2x2 的中心＝四個像素的平均）
+            pl_shader shd = pl_dispatch_begin(m_Dp);
+            pl_shader_desc dd[2] = {sampledTex("vs_full", m_Small[cur]), sampledTex("vs_ref", m_Mid[prev])};
+            pl_custom_shader cs = {};
+            cs.description = "viple vr synth downscale 16";
+            cs.body = "color = vec4(texture(vs_full, gl_FragCoord.xy / vec2(textureSize(vs_ref, 0))).rgb, 1.0);";
+            cs.input = PL_SHADER_SIG_NONE;
+            cs.output = PL_SHADER_SIG_COLOR;
+            cs.descriptors = dd;
+            cs.num_descriptors = 2;
+            smallOk = false;
+            if (pl_shader_custom(shd, &cs)) {
+                pl_dispatch_params dpar = {};
+                dpar.shader = &shd;
+                dpar.target = m_Mid[cur];
+                smallOk = pl_dispatch_finish(m_Dp, &dpar);
+            }
+            else {
+                pl_dispatch_abort(m_Dp, &shd);
+            }
         }
     }
 
     // §VR-GAME-MV／§VR-GAMEMV-HOLD：續推時保留 m_Flow 不呼叫 synthFlowForFrame／synthFlow；
     // 一般幀先試外部遊戲 MV，不成立才走原本的區塊比對（縮圖是彩色的）
     bool flowOk = false;
-    if (holdN > 0) {
+    if (fastSrvMv) {
+        flowOk = true;
+    }
+    else if (skipLocal) {
+        flowOk = false;
+    }
+    else if (holdN > 0) {
         flowOk = true;
         m_FlowExternal = true;
     }
@@ -3386,7 +3562,8 @@ bool XrVideo::renderSynth(pl_frame* mapped, const pl_frame* targetProto, pl_tex 
     float k0 = (holdN > 0 && flowOk) ? static_cast<float>(holdN) : 0.0f;
     float k = (holdN > 0 && flowOk) ? (static_cast<float>(holdN) + 0.5f) : (flowOk ? 0.5f : 0.0f);
     auto combine = [&](pl_tex target, bool depthOn, float* oszOverride = nullptr) {
-        // §SYNTH-FOV-FOLD：m_Flow（壓縮空間）逐格換成均勻空間的量寫進 m_FlowU，合成讀 m_FlowU（1/8 小圖，這一步很便宜）
+        // §SYNTH-FOV-FOLD：m_Flow（壓縮空間）逐格換成均勻空間的量寫進 m_FlowU；fastSrvMv 已在 server 轉成均勻空間 RG16F
+        if (!fastSrvMv)
         {
             pl_shader shu = pl_dispatch_begin(m_Dp);
             pl_shader_desc ud[1] = {sampledTex("vs_flow", m_Flow)};
@@ -3425,7 +3602,7 @@ bool XrVideo::renderSynth(pl_frame* mapped, const pl_frame* targetProto, pl_tex 
             }
         }
         pl_shader shc = pl_dispatch_begin(m_Dp);
-        pl_shader_desc cd[2] = {sampledTex("vs_full", m_Full), sampledTex("vs_flow", m_FlowU)};
+        pl_shader_desc cd[2] = {sampledTex("vs_full", m_Full), sampledTex("vs_flow", fastSrvMv ? m_SrvMvTex : m_FlowU)};
         float zedge = depthOn ? 1.0f : 0.0f;  // §VR-GAME-MV（M-MV3）：m_Flow 是區塊比對（.w＝1）時 shader 自己不走深度
         pl_shader_var kv[7] = {};
         kv[0].var = pl_var_float("vs_k");
@@ -3453,7 +3630,7 @@ bool XrVideo::renderSynth(pl_frame* mapped, const pl_frame* targetProto, pl_tex 
         cs.description = "viple vr synth combine";
         static const std::string s_CombineHeader = std::string(kFovHeader) + kFovSlopeHeader;  // §SYNTH-FOV-FOLD 要斜率
         cs.header = s_CombineHeader.c_str();
-        cs.body = kCombineBody.c_str();
+        cs.body = fastSrvMv ? kCombineFastBody.c_str() : kCombineBody.c_str();
         cs.input = PL_SHADER_SIG_NONE;
         cs.output = PL_SHADER_SIG_COLOR;
         cs.descriptors = cd;
@@ -4551,6 +4728,27 @@ static const std::string kTilesSynthBody[2] = {
     kTilesSynthHead + kTilesLumaOffset + "float yk = gaze ? vs_cwg : vs_cww;\n" + kTilesCasCore + kTilesTail,
     kTilesSynthHead + kTilesLumaPlain + kTilesTail};
 
+// §VR-FRUC-SRV：tiles 模式均勻 RG16F 單雙線性極速版（跳過 kSynthMvSelect 4 點取樣）
+static const std::string kTilesSynthFastHead = R"GLSL(
+vec2 fc = gl_FragCoord.xy - vec2(0.0, vs_stop);
+bool gaze = fc.y >= vs_stile.y;
+bool right = fc.x >= vs_stile.x;
+vec2 tp = vec2(right ? fc.x - vs_stile.x : fc.x, gaze ? fc.y - vs_stile.y : fc.y);
+vec2 ev = gaze ? ((right ? vs_org.zw : vs_org.xy) + tp) / vs_rsz : tp / vs_stile;
+vec2 fpx = 0.5 / vec2(textureSize(vs_flow, 0));
+float fmin = (right ? 0.5 : 0.0) + fpx.x;
+vec2 fq = vec2(clamp((right ? 0.5 : 0.0) + 0.5 * ev.x, fmin, fmin + 0.5 - 2.0 * fpx.x), clamp(ev.y, fpx.y, 1.0 - fpx.y));
+vec2 mv = texture(vs_flow, fq).xy;
+vec2 tsz = vec2(2.0 * vs_stile.x, vs_stile.y);
+vec2 dpx = vs_k * mv * (gaze ? vec2(2.0 * vs_rsz.x, vs_rsz.y) : tsz);
+vec2 sp = clamp(tp + dpx, vec2(0.5), vs_stile - 0.5);
+vec2 lp = vs_crop.xy + vec2(right ? vs_stile.x : 0.0, gaze ? vs_stile.y : 0.0) + sp;
+vec2 yuv_pos = lp / vs_ysz;
+)GLSL";
+static const std::string kTilesSynthFastBody[2] = {
+    kTilesSynthFastHead + kTilesLumaOffset + "float yk = gaze ? vs_cwg : vs_cww;\n" + kTilesCasCore + kTilesTail,
+    kTilesSynthFastHead + kTilesLumaPlain + kTilesTail};
+
 // swapchain 是兩倍高：上半再畫一次真的（renderTiles），下半畫合成的。org＝兩眼注視點那塊左上角的算圖像素
 // （Lx, Ly, Rx, Ry）。回傳 false＝真的那一半也沒畫成功；*synthOk＝下半可以拿來顯示。
 bool XrVideo::renderTilesSynth(pl_frame* mapped, const pl_frame* targetProto, pl_tex swTex, int tw, int th, int rw, int rh,
@@ -4632,58 +4830,64 @@ bool XrVideo::renderTilesSynth(pl_frame* mapped, const pl_frame* targetProto, pl
     float topCrop[4] = {crop[0], crop[1], 2.0f * tile[0], tile[1]};  // 上排（兩眼的全視野）在亮度平面裡的範圍
 
     const int cur = m_SmallCur, prev = cur ^ 1;
-    // §SYNTH-PREV-KEEP：這一格整張重寫的兩張先作廢（舊內容不必載入）；prev 那兩張保留給光流讀
-    pl_tex_invalidate(g, m_Small[cur]);
-    pl_tex_invalidate(g, m_Mid[cur]);
+    // §VR-FRUC-SRV：先檢查是否可用極速 server-assist RG16F 路徑（或 --vr-synth-mode server 退回 ATW）；
+    // 成立時完全跳過 m_Small[cur]／m_Mid[cur] 與 synthFlowForFrame
+    bool skipLocal = false;
+    const bool fastSrvMv = tryFastServerMv(hasMeta, meta, pts, true, &skipLocal);
     bool smallOk = false;
-    {
-        pl_shader shd = pl_dispatch_begin(m_Dp);
-        pl_shader_desc dd[2] = {sampledTex("vs_y", ty), sampledTex("vs_ref", m_Small[prev])};
-        pl_shader_var dv[2] = {};
-        dv[0].var = pl_var_vec4("vs_crop");
-        dv[0].data = topCrop;
-        dv[0].dynamic = true;
-        dv[1].var = pl_var_vec2("vs_ysz");
-        dv[1].data = ysz;
-        dv[1].dynamic = true;
-        pl_custom_shader cs = {};
-        cs.description = "viple vr synth downscale";
-        cs.body = kTilesDownBody;
-        cs.input = PL_SHADER_SIG_NONE;
-        cs.output = PL_SHADER_SIG_COLOR;
-        cs.descriptors = dd;
-        cs.num_descriptors = 2;
-        cs.variables = dv;
-        cs.num_variables = 2;
-        if (pl_shader_custom(shd, &cs)) {
-            pl_dispatch_params dpar = {};
-            dpar.shader = &shd;
-            dpar.target = m_Small[cur];
-            smallOk = pl_dispatch_finish(m_Dp, &dpar);
+    if (!fastSrvMv && !skipLocal) {
+        // §SYNTH-PREV-KEEP：這一格整張重寫的兩張先作廢（舊內容不必載入）；prev 那兩張保留給光流讀
+        pl_tex_invalidate(g, m_Small[cur]);
+        pl_tex_invalidate(g, m_Mid[cur]);
+        {
+            pl_shader shd = pl_dispatch_begin(m_Dp);
+            pl_shader_desc dd[2] = {sampledTex("vs_y", ty), sampledTex("vs_ref", m_Small[prev])};
+            pl_shader_var dv[2] = {};
+            dv[0].var = pl_var_vec4("vs_crop");
+            dv[0].data = topCrop;
+            dv[0].dynamic = true;
+            dv[1].var = pl_var_vec2("vs_ysz");
+            dv[1].data = ysz;
+            dv[1].dynamic = true;
+            pl_custom_shader cs = {};
+            cs.description = "viple vr synth downscale";
+            cs.body = kTilesDownBody;
+            cs.input = PL_SHADER_SIG_NONE;
+            cs.output = PL_SHADER_SIG_COLOR;
+            cs.descriptors = dd;
+            cs.num_descriptors = 2;
+            cs.variables = dv;
+            cs.num_variables = 2;
+            if (pl_shader_custom(shd, &cs)) {
+                pl_dispatch_params dpar = {};
+                dpar.shader = &shd;
+                dpar.target = m_Small[cur];
+                smallOk = pl_dispatch_finish(m_Dp, &dpar);
+            }
+            else {
+                pl_dispatch_abort(m_Dp, &shd);
+            }
         }
-        else {
-            pl_dispatch_abort(m_Dp, &shd);
-        }
-    }
-    if (smallOk) {
-        pl_shader shd = pl_dispatch_begin(m_Dp);
-        pl_shader_desc dd[2] = {sampledTex("vs_full", m_Small[cur]), sampledTex("vs_ref", m_Mid[prev])};
-        pl_custom_shader cs = {};
-        cs.description = "viple vr synth downscale 16";
-        cs.body = "color = vec4(texture(vs_full, gl_FragCoord.xy / vec2(textureSize(vs_ref, 0))).rgb, 1.0);";
-        cs.input = PL_SHADER_SIG_NONE;
-        cs.output = PL_SHADER_SIG_COLOR;
-        cs.descriptors = dd;
-        cs.num_descriptors = 2;
-        smallOk = false;
-        if (pl_shader_custom(shd, &cs)) {
-            pl_dispatch_params dpar = {};
-            dpar.shader = &shd;
-            dpar.target = m_Mid[cur];
-            smallOk = pl_dispatch_finish(m_Dp, &dpar);
-        }
-        else {
-            pl_dispatch_abort(m_Dp, &shd);
+        if (smallOk) {
+            pl_shader shd = pl_dispatch_begin(m_Dp);
+            pl_shader_desc dd[2] = {sampledTex("vs_full", m_Small[cur]), sampledTex("vs_ref", m_Mid[prev])};
+            pl_custom_shader cs = {};
+            cs.description = "viple vr synth downscale 16";
+            cs.body = "color = vec4(texture(vs_full, gl_FragCoord.xy / vec2(textureSize(vs_ref, 0))).rgb, 1.0);";
+            cs.input = PL_SHADER_SIG_NONE;
+            cs.output = PL_SHADER_SIG_COLOR;
+            cs.descriptors = dd;
+            cs.num_descriptors = 2;
+            smallOk = false;
+            if (pl_shader_custom(shd, &cs)) {
+                pl_dispatch_params dpar = {};
+                dpar.shader = &shd;
+                dpar.target = m_Mid[cur];
+                smallOk = pl_dispatch_finish(m_Dp, &dpar);
+            }
+            else {
+                pl_dispatch_abort(m_Dp, &shd);
+            }
         }
     }
 
@@ -4695,7 +4899,7 @@ bool XrVideo::renderTilesSynth(pl_frame* mapped, const pl_frame* targetProto, pl
     fv[0] = 1.0f;
     fvU0 = 0.0f;
     // 縮圖是 kTilesDownBody 從亮度平面縮的（再縮一半那一張也是）：灰階。§VR-GAME-MV 也接在同一個入口
-    const bool flowOk = synthFlowForFrame(smallOk, hasMeta, meta, pts, fv, fvCyR, fvU0, true);
+    const bool flowOk = fastSrvMv ? true : (skipLocal ? false : synthFlowForFrame(smallOk, hasMeta, meta, pts, fv, fvCyR, fvU0, true));
     if (m_SynthFailed) {
         return true;
     }
@@ -4716,7 +4920,7 @@ bool XrVideo::renderTilesSynth(pl_frame* mapped, const pl_frame* targetProto, pl
     float orgv[4] = {org[0], org[1], org[2], org[3]};
     float enc = m_Mode == TargetMode::SrgbMutable ? 1.0f : 0.0f;
     pl_shader shs = pl_dispatch_begin(m_Dp);
-    pl_shader_desc dd[3] = {sampledTex("vs_y", ty), sampledTex("vs_uv", tc), sampledTex("vs_flow", m_Flow)};
+    pl_shader_desc dd[3] = {sampledTex("vs_y", ty), sampledTex("vs_uv", tc), sampledTex("vs_flow", fastSrvMv ? m_SrvMvTex : m_Flow)};
     const TilesCas cas = tilesCasParams(mapped);  // §REVIEW-1120：和 renderTiles 同一組，兩種幀的銳化才會一樣
     pl_shader_const casConst[5];
     tilesCasConsts(cas, casConst);
@@ -4750,7 +4954,7 @@ bool XrVideo::renderTilesSynth(pl_frame* mapped, const pl_frame* targetProto, pl
     }
     pl_custom_shader cs = {};
     cs.description = "viple vr synth combine";
-    cs.body = kTilesSynthBody[sharpen ? 0 : 1].c_str();
+    cs.body = (fastSrvMv ? kTilesSynthFastBody : kTilesSynthBody)[sharpen ? 0 : 1].c_str();
     cs.input = PL_SHADER_SIG_NONE;
     cs.output = PL_SHADER_SIG_COLOR;
     cs.descriptors = dd;

@@ -134,6 +134,8 @@ public:
         // §VR-GAME-MV（M-MV2）：合成那一格改用 host 送來的遊戲內動態向量與深度（--vr-game-mv off 關掉）。
         // 只跟著 pcvrSynth 生效；關著時整條路徑（ring 查詢、貼圖、shader）都不執行
         bool pcvrGameMv = false;
+        // §VR-FRUC-SRV：--vr-synth-mode server 時停用耗電的本地 synthFlow 退回，若無 server MV 則僅靠 runtime ATW 重投影
+        bool pcvrSynthServerOnly = false;
         // §VR-GAME-MV（M-MV3）：物體邊緣用遊戲的深度選前景／背景（--vr-game-mv nodepth 關掉，A/B 用）
         bool pcvrGameMvDepth = true;
         // §VR-GAMEMV-HOLD：重送的舊遊戲幀沿用上一筆外部遊戲 MV 續推（--vr-game-mv-hold off 關掉，A/B 用）

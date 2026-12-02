@@ -30,7 +30,9 @@ namespace vr::mv_codec {
   constexpr uint8_t k_flag_has_depth = 0x01u;
   constexpr uint8_t k_flag_reset = 0x02u;
   constexpr uint8_t k_flag_head_rot_subtracted = 0x04u;
-  constexpr uint8_t k_flag_repeat = 0x08u;  ///< §VR-GAMEMV-HOLD：這一張串流幀是重送的舊遊戲幀，沒有資料，只有標頭
+  constexpr uint8_t k_flag_repeat = 0x08u;              ///< §VR-GAMEMV-HOLD：這一張串流幀是重送的舊遊戲幀，沒有資料，只有標頭
+  constexpr uint8_t k_flag_server_assist = 0x10u;       ///< §VR-FRUC-SRV：向量來自 host 影像計算（非遊戲引擎 hook）
+  constexpr uint8_t k_flag_host_off = 0x20u;            ///< §VR-FRUC-SRV：host GPU 逾時自動停用，通知 client 退回純重投影
 
   /**
    * @brief 壓縮流開頭的固定 12 B 小標頭（純 POD、little-endian）。
@@ -55,6 +57,23 @@ namespace vr::mv_codec {
     header_t hdr {};
     hdr.version = k_version;
     hdr.flags = k_flag_repeat;
+    hdr.grid_w = 0;
+    hdr.grid_h = 0;
+    hdr.uv_scale_log2 = k_uv_scale_log2;
+    hdr.depth_bits = k_depth_bits;
+    hdr.uncompressed_len = 0;
+    std::array<uint8_t, sizeof(header_t)> out {};
+    std::memcpy(out.data(), &hdr, sizeof(header_t));
+    return out;
+  }
+
+  /**
+   * @brief §VR-FRUC-SRV：產生 host 因 GPU 過載而自動停用的 12 位元組標記。
+   */
+  inline std::array<uint8_t, sizeof(header_t)> make_host_off_marker() noexcept {
+    header_t hdr {};
+    hdr.version = k_version;
+    hdr.flags = k_flag_server_assist | k_flag_host_off;
     hdr.grid_w = 0;
     hdr.grid_h = 0;
     hdr.uv_scale_log2 = k_uv_scale_log2;

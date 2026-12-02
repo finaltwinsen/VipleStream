@@ -247,6 +247,14 @@ namespace video {
 
     virtual int convert(platf::img_t &img) = 0;
 
+    /// §VR-FRUC-SRV：更新 VR 半速分頻數（供計算預算）及取回本幀計算之殘差 MV
+    virtual void set_vr_mv_enc_div(int /*enc_div*/) {
+    }
+
+    virtual bool vr_mv_take(std::vector<uint8_t> & /*compressed*/, uint16_t & /*grid_w*/, uint16_t & /*grid_h*/, bool & /*host_off*/) {
+      return false;
+    }
+
     virtual void request_idr_frame() = 0;
 
     virtual void request_normal_frame() = 0;

@@ -37,6 +37,7 @@ extern "C" {
 #include "video.h"
 #include "pyrowave_encode.h"
 #include "vr/vr_bridge.h"
+#include "vr/vr_game_mv_job.h"
 #include "vr/vr_session.h"
 #if defined(__linux__)
   #include "platform/linux/display_linux_vr.h"
@@ -397,6 +398,16 @@ namespace video {
       return device->convert(img);
     }
 
+    void set_vr_mv_enc_div(int enc_div) override {
+      if (device) {
+        device->vr_mv_enc_div = enc_div;
+      }
+    }
+
+    bool vr_mv_take(std::vector<uint8_t> &compressed, uint16_t &grid_w, uint16_t &grid_h, bool &host_off) override {
+      return device && device->vr_mv_mode > 0 && device->vr_mv_take(compressed, grid_w, grid_h, host_off);
+    }
+
     void request_idr_frame() override {
       if (device && device->frame) {
         auto &frame = device->frame;
@@ -446,6 +457,16 @@ namespace video {
         return -1;
       }
       return device->convert(img);
+    }
+
+    void set_vr_mv_enc_div(int enc_div) override {
+      if (device) {
+        device->vr_mv_enc_div = enc_div;
+      }
+    }
+
+    bool vr_mv_take(std::vector<uint8_t> &compressed, uint16_t &grid_w, uint16_t &grid_h, bool &host_off) override {
+      return device && device->vr_mv_mode > 0 && device->vr_mv_take(compressed, grid_w, grid_h, host_off);
     }
 
     void request_idr_frame() override {
@@ -2059,6 +2080,22 @@ namespace video {
             packet->flat_mv = std::move(nal);
           }
         }
+        // §VR-FRUC-SRV：這一張的 VR server 協力殘差 MV（無遊戲深度 MV 或 force_image 時附掛）
+        if (vr_meta && packet->vr_meta.valid && (packet->vr_meta.flags & VIPLE_VR_FF_REPEATED) == 0 &&
+            (!packet->vr_meta.game_mv || config::vr.fruc_srv == config::vr_t::fruc_srv_e::force_image)) {
+          std::vector<uint8_t> comp;
+          uint16_t gw = 0, gh = 0;
+          bool host_off = false;
+          if (session.vr_mv_take(comp, gw, gh, host_off) && !comp.empty()) {
+            auto job = std::make_shared<vr_game_mv_job_t>();
+            job->compressed = std::move(comp);
+            job->state.store(vr_game_mv_job_t::ready, std::memory_order_release);
+            packet->vr_meta.game_mv = std::move(job);
+            packet->vr_meta.game_mv_meta.k_step = 1;
+            packet->vr_meta.game_mv_meta.gain_q10 = 1024;
+            packet->vr_meta.game_mv_meta.repeat_marker = false;
+          }
+        }
       }
 
       packet->replacements = session.replacements_shared;
@@ -2106,6 +2143,22 @@ namespace video {
       auto nal = std::make_shared<std::vector<uint8_t>>();
       if (session.flat_mv_take(*nal)) {
         packet->flat_mv = std::move(nal);
+      }
+    }
+    // §VR-FRUC-SRV：NVENC 路徑附掛 VR server 協力殘差 MV
+    if (vr_meta && packet->vr_meta.valid && (packet->vr_meta.flags & VIPLE_VR_FF_REPEATED) == 0 &&
+        (!packet->vr_meta.game_mv || config::vr.fruc_srv == config::vr_t::fruc_srv_e::force_image)) {
+      std::vector<uint8_t> comp;
+      uint16_t gw = 0, gh = 0;
+      bool host_off = false;
+      if (session.vr_mv_take(comp, gw, gh, host_off) && !comp.empty()) {
+        auto job = std::make_shared<vr_game_mv_job_t>();
+        job->compressed = std::move(comp);
+        job->state.store(vr_game_mv_job_t::ready, std::memory_order_release);
+        packet->vr_meta.game_mv = std::move(job);
+        packet->vr_meta.game_mv_meta.k_step = 1;
+        packet->vr_meta.game_mv_meta.gain_q10 = 1024;
+        packet->vr_meta.game_mv_meta.repeat_marker = false;
       }
     }
     packets->raise(std::move(packet));
@@ -3368,6 +3421,7 @@ namespace video {
           if (cap_track) {
             ++cap_copied;
           }
+          session->set_vr_mv_enc_div(vr_enc_div);
           const auto convert_t0 = std::chrono::steady_clock::now();
           if (session->convert(*img)) {
             BOOST_LOG(error) << "Could not convert image"sv;
@@ -3668,6 +3722,34 @@ namespace video {
       } else if (config.flatFrucSrv) {
         BOOST_LOG(info) << "[VIPLE-FRUC-SRV] requested but not available for this session (codec="sv << config.videoFormat
                         << " captureSource="sv << config.captureSource << "); the client falls back to its own interpolation"sv;
+      }
+      // §VR-FRUC-SRV：VR 場次且 client 協商了 vrSrvFruc=1 時於 Windows GPU 計算扣旋轉殘差 MV
+      if ((config.captureSource == 1 || config.captureSource == 2) &&
+          config::vr.fruc_srv != config::vr_t::fruc_srv_e::disabled) {
+        if (auto vr_state = ::vr::active(); vr_state && vr_state->negotiated().srv_fruc) {
+          const auto &np = vr_state->negotiated().params;
+          result->vr_mv_mode = (config::vr.fruc_srv == config::vr_t::fruc_srv_e::force_image) ? 2 : 1;
+          result->vr_mv_fps = np.hz > 0 ? np.hz : config.framerate;
+          result->vr_mv_tile_w = np.tile_w;
+          result->vr_mv_tile_h = np.tile_h;
+          result->vr_mv_fovea_pct = vr_state->negotiated().tiles() ? 100 : np.fovea;
+          result->vr_mv_fovea_inset_u0 = np.fovea_inset_u0;
+          result->vr_mv_tan_w = std::max(0.5f, (static_cast<float>(std::abs(np.fov[0]) + std::abs(np.fov[1]))) / 10000.0f);
+          result->vr_mv_tan_h = std::max(0.5f, (static_cast<float>(std::abs(np.fov[2]) + std::abs(np.fov[3]))) / 10000.0f);
+          const auto fov_ctr = [](float a, float b) {
+            return (a + b) > 1e-6f ? std::clamp(a / (a + b), 0.05f, 0.95f) : 0.5f;
+          };
+          result->vr_mv_cx_l = fov_ctr(static_cast<float>(std::abs(np.fov[0])), static_cast<float>(std::abs(np.fov[1])));
+          result->vr_mv_cy_l = fov_ctr(static_cast<float>(std::abs(np.fov[2])), static_cast<float>(std::abs(np.fov[3])));
+          result->vr_mv_cx_r = fov_ctr(static_cast<float>(std::abs(np.fov[4])), static_cast<float>(std::abs(np.fov[5])));
+          result->vr_mv_cy_r = fov_ctr(static_cast<float>(std::abs(np.fov[6])), static_cast<float>(std::abs(np.fov[7])));
+          result->vr_mv_test_delay_ms = config::vr.fruc_srv_test_delay_ms;
+          result->vr_mv_test_delay_secs = config::vr.fruc_srv_test_delay_secs;
+          BOOST_LOG(info) << "[VIPLE-VR-FRUC-SRV] session enabled (mode=" << result->vr_mv_mode
+                          << " fps=" << result->vr_mv_fps
+                          << " tiles=" << result->vr_mv_tile_w << "x" << result->vr_mv_tile_h
+                          << " fovTan=" << result->vr_mv_tan_w << "x" << result->vr_mv_tan_h << ")";
+        }
       }
     }
 

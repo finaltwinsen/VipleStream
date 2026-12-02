@@ -453,6 +453,11 @@ namespace platf {
       return false;
     }
 
+    /// §VR-FRUC-SRV：取出這一張 VR 幀的壓縮殘差 MV（vr::mv_codec 格式，含 12B 標頭）。只有 Windows D3D11 編碼裝置實作
+    virtual bool vr_mv_take(std::vector<uint8_t> &compressed, uint16_t &grid_w, uint16_t &grid_h, bool &host_off) {
+      return false;
+    }
+
     video::sunshine_colorspace_t colorspace;
     /// §FLAT-FRUC-SRV：-1＝不算向量；0＝H.264、1＝HEVC（make_encode_device 依場次設定）
     int flat_mv_codec = -1;
@@ -462,6 +467,23 @@ namespace platf {
     /// §FLAT-FRUC-SRV-AUTO：診斷用（模擬慢主機；正式設定為 0）
     int flat_mv_test_delay_ms = 0;
     int flat_mv_test_delay_secs = 0;
+
+    /// §VR-FRUC-SRV：0＝停用、1＝啟用（僅無遊戲 MV 時計算）、2＝強制覆寫遊戲 MV
+    int vr_mv_mode = 0;
+    int vr_mv_fps = 90;
+    int vr_mv_tile_w = 0;
+    int vr_mv_tile_h = 0;
+    int vr_mv_fovea_pct = 100;
+    int vr_mv_fovea_inset_u0 = 0;
+    float vr_mv_tan_w = 3.2f;
+    float vr_mv_tan_h = 3.2f;
+    float vr_mv_cx_l = 0.5f;
+    float vr_mv_cx_r = 0.5f;
+    float vr_mv_cy_l = 0.5f;
+    float vr_mv_cy_r = 0.5f;
+    int vr_mv_enc_div = 1;
+    int vr_mv_test_delay_ms = 0;
+    int vr_mv_test_delay_secs = 0;
   };
 
   struct avcodec_encode_device_t: encode_device_t {

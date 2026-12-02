@@ -282,6 +282,21 @@ namespace config {
       return vr_t::game_mv_e::automatic;
     }
 
+    /// §VR-FRUC-SRV：vr_fruc_srv＝enabled｜disabled｜force_image（值寫錯警告並維持 enabled）
+    vr_t::fruc_srv_e fruc_srv_from_view(const std::string_view value, const std::string_view key) {
+      if (value == "disabled"sv) {
+        return vr_t::fruc_srv_e::disabled;
+      }
+      if (value == "enabled"sv) {
+        return vr_t::fruc_srv_e::enabled;
+      }
+      if (value == "force_image"sv) {
+        return vr_t::fruc_srv_e::force_image;
+      }
+      warn_config(std::format("config: invalid value for '{}': '{}' -- accepted values: enabled, disabled, force_image. Falling back to 'enabled'", key, value));
+      return vr_t::fruc_srv_e::enabled;
+    }
+
     /**
      * @brief 嚴格解析 vr_* 的整數設定項：不是十進位整數、或不在允許範圍就警告並保留預設值。
      *
@@ -1781,6 +1796,10 @@ namespace config {
     // §VR-GAME-MV（M-MV1）：遊戲行程內動態向量擷取開關（auto｜disabled，預設 auto）與開發傾印（<開始秒>:<幀數>）
     generic_f(vars, "vr_game_mv", vr.game_mv, vr_opt::game_mv_from_view);
     string_f(vars, "vr_dev_mvdump", vr.dev_mvdump);
+    // §VR-FRUC-SRV：VR server 協力向量補幀（enabled｜disabled｜force_image，預設 enabled）
+    generic_f(vars, "vr_fruc_srv", vr.fruc_srv, vr_opt::fruc_srv_from_view);
+    vr_opt::int_strict_f(vars, "vr_fruc_srv_test_delay_ms", vr.fruc_srv_test_delay_ms, 0, 500, true);
+    vr_opt::int_strict_f(vars, "vr_fruc_srv_test_delay_secs", vr.fruc_srv_test_delay_secs, 0, 600, true);
 
     map_int_int_f(vars, "keybindings"s, input.keybindings);
 

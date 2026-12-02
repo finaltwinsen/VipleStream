@@ -245,8 +245,7 @@ namespace vr::mv_codec {
     } else {
       codec_flags &= static_cast<uint8_t>(~k_flag_has_depth);
     }
-    // M-MV1 不扣頭部旋轉
-    codec_flags &= static_cast<uint8_t>(~k_flag_head_rot_subtracted);
+    // §VR-FRUC-SRV：server 協力影像搜尋已先扣除頭部旋轉，依呼叫端傳入之 codec_flags 保留 k_flag_head_rot_subtracted。
 
     const size_t n_cells = static_cast<size_t>(grid_w) * static_cast<size_t>(grid_h);
     const size_t uncompressed_len = n_cells * (has_depth ? 5u : 4u);

@@ -172,6 +172,9 @@ bool decode(const uint8_t* data, size_t len, Frame& out, std::string* why)
     out.gridW = gw;
     out.gridH = gh;
     out.hasDepth = hasDepth;
+    out.serverAssist = (flags & kFlagServerAssist) != 0;
+    out.headRotSubtracted = (flags & kFlagHeadRotSubtracted) != 0;
+    out.hostOffMarker = (flags & kFlagHostOff) != 0;
 
     const uint8_t* pVxLo = planar.data();
     const uint8_t* pVxHi = pVxLo + cells;
@@ -224,9 +227,10 @@ Ring& Ring::instance()
 void Ring::pushRaw(uint32_t videoFrameIndex, uint8_t frameStep, uint16_t gainQ10, const uint8_t* data, size_t len)
 {
     noteReceived();
-    // §VR-GAMEMV-HOLD：len == 12 且標頭帶 kFlagRepeat、version 相符時為重送標記，存進環並另記 m_Rep（不算解碼失敗）
+    // §VR-GAMEMV-HOLD／§VR-FRUC-SRV：len == 12 且標頭帶 kFlagRepeat 或 kFlagHostOff 時為 12B 控制標記
     const bool isRepeatMarker = (data != nullptr && len == 12 && data[0] == kVersion && (data[1] & kFlagRepeat) != 0);
-    if (!isRepeatMarker && (data == nullptr || len <= 12)) {
+    const bool isHostOffMarker = (data != nullptr && len == 12 && data[0] == kVersion && (data[1] & kFlagHostOff) != 0);
+    if (!isRepeatMarker && !isHostOffMarker && (data == nullptr || len <= 12)) {
         noteDecode(0, false);
         return;
     }
@@ -235,12 +239,29 @@ void Ring::pushRaw(uint32_t videoFrameIndex, uint8_t frameStep, uint16_t gainQ10
         m_Rep++;
     }
     {
+        static std::atomic<bool> s_hostAutoOff{false};
+        if (isHostOffMarker) {
+            if (!s_hostAutoOff.exchange(true)) {
+                SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VR-FRUC-SRV] host auto-off -> fallback");
+            }
+        } else if (data != nullptr && len > 12 && data[0] == kVersion && (data[1] & kFlagServerAssist) != 0) {
+            if (s_hostAutoOff.exchange(false)) {
+                SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VR-FRUC-SRV] host re-enabled -> server-assist active");
+            }
+        }
+    }
+    {
         std::lock_guard<std::mutex> lk(m_Lock);
         Raw& slot = m_Slots[m_Write++ % kRingFrames];
         slot.videoFrameIndex = videoFrameIndex;
         slot.frameStep = frameStep == 0 ? 1 : std::min<uint8_t>(frameStep, 4);  // 伺服器端 K_step 夾在 1..4
         slot.gainQ10 = gainQ10;
         slot.data.assign(data, data + len);
+    }
+    // 讓 --vr-emulate 無 XrVideo 呼叫時也能解碼驗證並在 log 印 10s 統計
+    if (m_EmulateVerify.load(std::memory_order_relaxed)) {
+        lookup(videoFrameIndex);
+        logIfDue(steadyUs());
     }
 }
 
@@ -268,13 +289,15 @@ std::shared_ptr<const Frame> Ring::lookup(uint32_t videoFrameIndex)
     }
 
     auto f = std::make_shared<Frame>();
-    // §VR-GAMEMV-HOLD：取到的是重送標記時不解壓、不計入 decode 統計，只回傳 repeatMarker = true 的 Frame
-    if (raw.size() == 12 && raw[0] == kVersion && (raw[1] & kFlagRepeat) != 0) {
+    // §VR-GAMEMV-HOLD／§VR-FRUC-SRV：取到的是重送標記或 hostOff 標記時不解壓、不計入 decode 統計
+    if (raw.size() == 12 && raw[0] == kVersion && ((raw[1] & kFlagRepeat) != 0 || (raw[1] & kFlagHostOff) != 0)) {
         f->videoFrameIndex = videoFrameIndex;
         f->frameStep = step;
         f->gain = static_cast<float>(gainQ10) / 1024.0f;
         f->flags = raw[1];
-        f->repeatMarker = true;
+        f->repeatMarker = (raw[1] & kFlagRepeat) != 0;
+        f->hostOffMarker = (raw[1] & kFlagHostOff) != 0;
+        f->serverAssist = (raw[1] & kFlagServerAssist) != 0;
         return f;
     }
     const uint64_t t0 = steadyUs();

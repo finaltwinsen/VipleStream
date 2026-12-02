@@ -148,6 +148,8 @@ set(PLATFORM_TARGET_FILES
         "${CMAKE_SOURCE_DIR}/src/platform/windows/display_vram.cpp"
         "${CMAKE_SOURCE_DIR}/src/platform/windows/flat_fruc_mv.h"
         "${CMAKE_SOURCE_DIR}/src/platform/windows/flat_fruc_mv.cpp"
+        "${CMAKE_SOURCE_DIR}/src/platform/windows/vr_fruc_mv.h"
+        "${CMAKE_SOURCE_DIR}/src/platform/windows/vr_fruc_mv.cpp"
         "${CMAKE_SOURCE_DIR}/src/platform/windows/display_ram.cpp"
         "${CMAKE_SOURCE_DIR}/src/platform/windows/display_wgc.cpp"
         # §VR M1b V3（S1-08）：display_vr_t（VR bridge frame ring 擷取）

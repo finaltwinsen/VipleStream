@@ -83,6 +83,8 @@ public:
         // §VR-GAME-MV（M-MV2）：合成那一格改用遊戲自己的動態向量與深度（host 有送時），拿不到或不可信就
         // 原封不動退回 synthFlow 的區塊比對。只在 synth 開著時有意義；關著時整條路徑（含 ring 查詢）都不執行
         bool gameMv = false;
+        // §VR-FRUC-SRV：只用 server 協力 MV／遊戲 MV，不退回本地光流 synthFlow（失敗或 auto-off 時保留 runtime ATW）
+        bool synthServerOnly = false;
         // §VR-GAME-MV（M-MV3）：外部 MV 帶深度時，物體邊緣用深度決定跟前景還是背景走（false＝M-MV2 的位移大小判斷）
         bool gameMvDepth = true;
         // §VR-GAMEMV-HOLD：重送的舊遊戲幀沿用上一筆外部遊戲 MV 續推（--vr-game-mv-hold off 關掉，A/B 用）
@@ -390,6 +392,9 @@ private:
     // 回傳 true＝m_Flow 可以用（外部 MV 或區塊比對算出來的都算）。
     bool synthFlowForFrame(bool smallOk, bool hasMeta, const VIPLE_VR_FRAME_META& meta, int64_t pts, float fv[4],
                            float fvCyR, float fvU0, bool grayThumbs);
+    // §VR-FRUC-SRV：server 協力無深度殘差 MV 直接上傳 RG16F（跳過 m_Small／m_Mid／synthFlow／kExtFlowBody／kFlowToUniformBody）
+    bool uploadServerMv(const vrgamemv::Frame& f);
+    bool tryFastServerMv(bool hasMeta, const VIPLE_VR_FRAME_META& meta, int64_t pts, bool grayThumbs, bool* skipLocal);
     // 兩張編碼幀之間能不能外插：連續幀（§5.3 F3）與轉頭角度（F4）。會更新 m_NominalDelta（和原本 synthFlow 同一段）。
     enum class PairVerdict { Ok, NotConsecutive, HeadTurn };
     PairVerdict synthPair(bool hasMeta, const VIPLE_VR_FRAME_META& meta, int64_t pts, float d[4]);
@@ -437,6 +442,8 @@ private:
     // §VR-GAME-MV（M-MV2，都只在影像 render thread 用）
     pl_tex m_ExtMvDummy[2] = {nullptr, nullptr};  // F6 關著時 vs_cur／vs_prev 的佔位（一個 pass 綁的物件要兩兩不同）
     pl_tex m_ExtMvTex = nullptr;    // gridW×gridH RGBA16F：x/y＝SBS UV 位移、z＝正規化逆深度、w＝1
+    pl_tex m_SrvMvTex = nullptr;    // §VR-FRUC-SRV：gridW×gridH RG16F 均勻空間殘差 MV（跳過 kExtFlowBody／m_FlowU）
+    std::vector<uint16_t> m_SrvMvStage;
     std::shared_ptr<const vrgamemv::Frame> m_CurExtMv;  // 這一張查到的外部 MV（renderNewFrame 查一次，這一張用完就換）
     uint32_t m_ExtMvFrameIndex = 0;       // 這一張的 videoFrameIndex
     bool m_HaveExtMvFrameIndex = false;   // 拿得到幀號嗎（PyroWave 等拿不到）

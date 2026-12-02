@@ -1990,6 +1990,16 @@ namespace nvhttp {
                       config::vr.gaze_fovea &&
                       neg->pcvr &&
                       (params.fovea > 100);
+    // §VR-FRUC-SRV：Windows host 開啟 vr_fruc_srv 且 client 要求 vrSrvFruc=1 時成立（PyroWave 以外、有 multilink）
+#ifdef _WIN32
+    neg->srv_fruc = params.srv_fruc &&
+                    config::vr.fruc_srv != config::vr_t::fruc_srv_e::disabled &&
+                    neg->pcvr &&
+                    neg->multilink &&
+                    neg->codec != ::vr::codec_e::pyrowave;
+#else
+    neg->srv_fruc = false;
+#endif
     // §VR-FOVEA-TILES：client 懂分塊、真的 driver、要注視點、算圖比一塊大得夠多 → 每眼兩塊影像（不做幾何變形）。
     // 大小照 client 選的（vrFoveaTiles），沒帶才用 vr_fovea_tiles。/resume 沿用進行中編排的值（/resume 那段照抄）
     if (!is_resume) {

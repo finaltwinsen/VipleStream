@@ -80,6 +80,7 @@ namespace vr {
     int seated_yaw_mdeg = VIPLE_VR_SEATED_DEFAULT_YAW_MDEG;  ///< vrSeated yaw（毫度，deg×1000，預設 0）
     bool has_play_area = false;  ///< 請求是否帶有有效的 vrPlayArea
     bool has_seated = false;     ///< 請求是否帶有有效的 vrSeated
+    bool srv_fruc = false;       ///< §VR-FRUC-SRV：client 帶 vrSrvFruc=1 要求 server 協力向量補幀
 
     bool operator==(const launch_params_t &) const = default;
   };
@@ -149,6 +150,8 @@ namespace vr {
     bool haptic_redundancy = true;
     /// §VR-GAZE-FOVEA：眼動追蹤驅動注視點渲染協商結果。
     bool gaze_fovea = false;
+    /// §VR-FRUC-SRV：VR server 協力向量補幀協商結果（雙方皆支援且 Windows encoder 可計算）。
+    bool srv_fruc = false;
     /// §VR-NETBENCH：「VR Network Test」——不經過 SteamVR，host 播放預錄片段（只在 host 內部用，不上線）
     bool bench = false;
 

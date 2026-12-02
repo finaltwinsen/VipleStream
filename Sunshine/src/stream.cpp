@@ -8441,8 +8441,9 @@ namespace stream {
           // §VR-MULTILINK-HOTADD：串流中途插上適配器／主機後連熱點（client 也要支援才會啟用）
           opt.hotadd = config::vr.multilink_hotadd;
 #ifdef _WIN32
-          // §VR-GAME-MV：Windows 且設定未關閉時，若 client 也在 LINK_HELLO 提出 F_GAME_MV，則在 hubCaps 同意啟用
-          opt.game_mv = config::vr.game_mv != config::vr_t::game_mv_e::disabled;
+          // §VR-GAME-MV／§VR-FRUC-SRV：任一啟用時，Windows 且設定未關閉則在 hubCaps 同意啟用 F_GAME_MV 通道
+          opt.game_mv = (config::vr.game_mv != config::vr_t::game_mv_e::disabled) ||
+                        (config::vr.fruc_srv != config::vr_t::fruc_srv_e::disabled);
 #endif
           opt.video_uso = config::vr.multilink_uso;  // §PERF-1113：預設關
           opt.pace_spread_pct = std::max(config::vr.pace_spread_pct, 0);  // §VR-PACE：auto（−1）從「一次送完」開始，之後由 10 秒統計決定

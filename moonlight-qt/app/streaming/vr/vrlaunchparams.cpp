@@ -67,7 +67,9 @@ QString VrLaunchConfig::toQuery() const
            // §VR-FOVEA-TILES：有指定大小時才帶（server 的 format_launch_params 同一個位置）
            (foveaTilesReq >= 0 ? "&vrFoveaTiles=" + QString::number(foveaTilesReq) : QString()) +
            // §VR-HALF-RATE：和 vrHz 不同才帶（其他情況字串和以前一樣；舊 server 不認得的 key 會略過）
-           (displayHz > 0 && displayHz != refreshHz ? "&vrDispHz=" + QString::number(displayHz) : QString());
+           (displayHz > 0 && displayHz != refreshHz ? "&vrDispHz=" + QString::number(displayHz) : QString()) +
+           // §VR-FRUC-SRV：向 host 要求 server 協力殘差 MV
+           (srvFruc ? "&vrSrvFruc=1" : QString());
 
     // §VR-PLAYAREA：遊玩區已知時加 &vrPlayArea=<寬mm>x<深mm>
     if (playAreaWidthMm > 0 && playAreaDepthMm > 0) {
@@ -144,6 +146,9 @@ VrSessionInfo VrSessionInfo::parse(const QString& text)
         else if (key == "gazeFovea") {
             info.gazeFovea = (value == "1");
         }
+        else if (key == "vrSrvFruc") {
+            info.srvFruc = (value == "1");
+        }
         else if (key == "foveaInset") {
             const int v = value.toInt();
             info.foveaInsetU0 = (v >= 1000 && v <= 9000) ? v : 0;
@@ -195,6 +200,7 @@ QString VrSessionInfo::describe() const
         .arg(fovea > 100 ? QString(" fovea=%1%2").arg(fovea).arg(foveaInsetU0 > 0 ? QString(" foveaInset=%1").arg(foveaInsetU0) : QString())
                          : QString())
         .arg(gazeFovea ? " gazeFovea=1" : "")
+        .arg(srvFruc ? " vrSrvFruc=1" : "")
         .arg(tileW > 0 ? QString(" foveaTiles=%1x%2 foveaRender=%3x%4").arg(tileW).arg(tileH).arg(tileRenderW).arg(tileRenderH)
                        : QString());
 }

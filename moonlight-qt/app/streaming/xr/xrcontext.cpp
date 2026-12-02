@@ -514,6 +514,7 @@ bool XrContext::bringUp(int timeoutMs, QString* error)
         vc.synth = m_Options.pcvr && m_Options.pcvrSynth;  // §VR-SYNTH
         // §VR-GAME-MV（M-MV2）：只有補幀開著才需要外部 MV；關著時 XrVideo 連 ring 都不查（零成本）
         vc.gameMv = m_Options.pcvrSynth && m_Options.pcvrGameMv;
+        vc.synthServerOnly = m_Options.pcvrSynthServerOnly;
         vc.gameMvDepth = m_Options.pcvrGameMvDepth;  // §VR-GAME-MV（M-MV3）
         vc.gameMvHold = m_Options.pcvrGameMvHold;    // §VR-GAMEMV-HOLD
         vc.buffer = m_Options.pcvr && !vc.synth ? m_Options.pcvrBufferFrames : 0;  // §VR-BUFFER：和補幀互斥（都用 swapchain 的配置）

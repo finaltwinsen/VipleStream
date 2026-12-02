@@ -1314,6 +1314,9 @@ void Session::decideVrRequest()
     // 注視點關著就不帶。舊 host 不認得這個參數（略過），照它原本的注視點做法
     m_VrLaunch.foveaTilesReq = m_Preferences->vrFoveaTilesReq >= 0 ? m_Preferences->vrFoveaTilesReq
                                : (m_Preferences->vrFoveation > 100 ? qBound(1, m_Preferences->vrFoveaTiles, 3) : -1);
+    // §VR-FRUC-SRV：半速＋補幀且未指定 local/game 時，向 host 提出 server 協力殘差 MV
+    m_VrLaunch.srvFruc = (m_Preferences->vrHalfRate && m_Preferences->vrSynth &&
+                          m_Preferences->vrSynthMode != 2 && m_Preferences->vrSynthMode != 3);
 #ifdef HAVE_OPENXR
     if (!m_Preferences->vrEmulate && !setupXrPcvr()) {
         return;  // 已記原因；不變式 5（/launch 前）→ 平面
@@ -3983,8 +3986,15 @@ bool Session::createXrContext(bool isRebuild, QString* error)
     xo.preferredRefreshHz = m_XrPcvr ? static_cast<float>(m_Preferences->vrRefreshHz) : 0.0f;
     xo.testVrInput = m_Preferences->vrTestInput;  // M4a R2（dev）：--vr-test-input
     xo.pcvrSynth = m_XrPcvr && m_Preferences->vrHalfRate && m_Preferences->vrSynth;  // §VR-SYNTH：只在半速串流時有意義
-    // §VR-GAME-MV（M-MV2）：--vr-game-mv off 關掉；auto（預設）＝跟著補幀。實際要不要向 host 要由 pcvrSynth 決定
-    xo.pcvrGameMv = m_XrPcvr && m_Preferences->vrGameMv != 0;
+    // §VR-GAME-MV／§VR-FRUC-SRV：--vr-synth-mode local 時不查外部 MV；server/auto 時啟用外部 MV 接收
+    xo.pcvrGameMv = m_XrPcvr && (m_Preferences->vrSynthMode != 2) && (m_Preferences->vrGameMv != 0 || m_VrLaunch.srvFruc);
+    // §VR-FRUC-SRV（2026-12-02 定案）：auto（預設）與 server 都只走 server 協力／遊戲 MV；
+    // server 沒送或自動停用時只保留 runtime ATW 重投影，不再退回耗電的本地光流（唯一補幀方式）。
+    xo.pcvrSynthServerOnly = m_XrPcvr && (m_Preferences->vrSynthMode == 0 || m_Preferences->vrSynthMode == 1);
+    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                "[VIPLE-VR-FRUC-SRV] synth source: %s (mode=%d srvAsked=%d)",
+                xo.pcvrSynthServerOnly ? "server/game MV only, ATW fallback" : "local fallback allowed",
+                m_Preferences->vrSynthMode, m_VrLaunch.srvFruc ? 1 : 0);
     xo.pcvrGameMvDepth = m_Preferences->vrGameMv != 2;  // §VR-GAME-MV（M-MV3）：nodepth＝A/B 對照組
     xo.pcvrGameMvHold = m_Preferences->vrGameMvHold;    // §VR-GAMEMV-HOLD（dev）：--vr-game-mv-hold off＝A/B 對照組
     // §VR-RATE-AUTO（2026-11-08）：全速串流時網路不穩就要求 host 中途改半速（開場就選半速時不作用）
@@ -5756,18 +5766,19 @@ bool Session::startConnectionAsync()
     // §VR-GAME-MV（M-MV2）：這一場會用到遊戲內 MV 才向 host 提出（補幀開著＋PCVR＋--vr-game-mv 沒關）。
     // 一定要在 LiStartConnection 之前設：common-c 在 LINK_HELLO 依 sink 是否為 NULL 決定提不提出 F_GAME_MV，
     // 沒提出這一場就不會有任何 T_MV 資料報（零成本）。ring 先清掉，免得上一個場次的幀號剛好撞上
-    const bool wantGameMv = m_XrPcvr && m_Preferences->vrHalfRate && m_Preferences->vrSynth &&
-                            m_Preferences->vrGameMv != 0;
+    const bool wantGameMv = (m_XrPcvr || m_Preferences->vrEmulate) && m_Preferences->vrHalfRate && m_Preferences->vrSynth &&
+                            (m_Preferences->vrGameMv != 0 || m_VrLaunch.srvFruc);
     {
         vrgamemv::Ring::instance().reset();
+        vrgamemv::Ring::instance().setEmulateVerify(!m_XrPcvr && m_Preferences->vrEmulate && wantGameMv);
         if (wantGameMv) {
             LiSetVrGameMvSink(&vrgamemv::sinkEntry, nullptr);
         }
         else {
             LiSetVrGameMvSink(nullptr, nullptr);
         }
-        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VR-GAMEMV] host game motion vectors: %s",
-                    wantGameMv ? "requested (PCVR half-rate + synth)" : "not requested");
+        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VR-GAMEMV] host motion vectors: %s (srvFrucAsked=%d)",
+                    wantGameMv ? "requested (PCVR half-rate + synth)" : "not requested", m_VrLaunch.srvFruc ? 1 : 0);
     }
     // §LAT-2D：host 宣告 <VipleStreamInput> bit 0 才送累計位移滑鼠（舊 host、上游 Sunshine 照舊可靠傳送）；--input-test-unreliable 的 A/B 量測時不用
     LiSetRelativeMouseCumulative((m_Computer->vipleStreamInput & 1) != 0 && !m_Preferences->inputTestUnreliable);

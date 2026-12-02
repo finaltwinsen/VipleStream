@@ -25,6 +25,7 @@ extern "C" {
 #include "display.h"
 #include "display_vram.h"
 #include "flat_fruc_mv.h"
+#include "vr_fruc_mv.h"
 #include "misc.h"
 #include "src/config.h"
 #include "src/logging.h"
@@ -397,6 +398,43 @@ namespace platf::dxgi {
             ID3D11ShaderResourceView *empty_ps = nullptr;
             device_ctx->PSSetShaderResources(0, 1, &empty_ps);
             flat_mv.run(img_ctx.encoder_input_res.get(), img.width, img.height, img.format == DXGI_FORMAT_R16G16B16A16_FLOAT);
+          }
+        }
+        // §VR-FRUC-SRV：VR server 協力計算扣旋轉殘差 MV（遊戲沒有精準深度 MV 時計算，或 force_image 強制覆寫）
+        if (vr_mv_mode > 0 && img.vr) {
+          if (!vr_mv_tried) {
+            vr_mv_tried = true;
+            vr_mv_session_cfg_t vcfg {};
+            vcfg.mode = vr_mv_mode;
+            vcfg.fps = vr_mv_fps;
+            vcfg.tile_w = vr_mv_tile_w;
+            vcfg.tile_h = vr_mv_tile_h;
+            vcfg.fovea_pct = vr_mv_fovea_pct;
+            vcfg.fovea_inset_u0 = vr_mv_fovea_inset_u0;
+            vcfg.tan_w = vr_mv_tan_w;
+            vcfg.tan_h = vr_mv_tan_h;
+            vcfg.cx_l = vr_mv_cx_l;
+            vcfg.cx_r = vr_mv_cx_r;
+            vcfg.cy_l = vr_mv_cy_l;
+            vcfg.cy_r = vr_mv_cy_r;
+            vcfg.test_delay_ms = vr_mv_test_delay_ms;
+            vcfg.test_delay_secs = vr_mv_test_delay_secs;
+            vr_mv.configure(vcfg);
+            vr_mv.init(device.get(), device_ctx.get());
+          }
+          if (vr_mv.ok()) {
+            ID3D11ShaderResourceView *empty_ps = nullptr;
+            device_ctx->PSSetShaderResources(0, 1, &empty_ps);
+            const bool has_game_mv = static_cast<bool>(img.vr->game_mv);
+            vr_mv.run(
+              img_ctx.encoder_input_res.get(),
+              img.width,
+              img.height,
+              img.format == DXGI_FORMAT_R16G16B16A16_FLOAT,
+              *img.vr,
+              vr_mv_enc_div,
+              has_game_mv
+            );
           }
         }
 
@@ -953,6 +991,24 @@ namespace platf::dxgi {
     int flat_mv_test_delay_secs = 0;
     bool flat_mv_tried = false;
     flat_mv_estimator_t flat_mv;
+    // §VR-FRUC-SRV
+    int vr_mv_mode = 0;
+    int vr_mv_fps = 90;
+    int vr_mv_tile_w = 0;
+    int vr_mv_tile_h = 0;
+    int vr_mv_fovea_pct = 100;
+    int vr_mv_fovea_inset_u0 = 0;
+    float vr_mv_tan_w = 3.2f;
+    float vr_mv_tan_h = 3.2f;
+    float vr_mv_cx_l = 0.5f;
+    float vr_mv_cx_r = 0.5f;
+    float vr_mv_cy_l = 0.5f;
+    float vr_mv_cy_r = 0.5f;
+    int vr_mv_enc_div = 1;
+    int vr_mv_test_delay_ms = 0;
+    int vr_mv_test_delay_secs = 0;
+    bool vr_mv_tried = false;
+    vr_mv_estimator_t vr_mv;
   };
 
   class d3d_avcodec_encode_device_t: public avcodec_encode_device_t {
@@ -969,11 +1025,30 @@ namespace platf::dxgi {
       base.flat_mv_fps = flat_mv_fps;
       base.flat_mv_test_delay_ms = flat_mv_test_delay_ms;
       base.flat_mv_test_delay_secs = flat_mv_test_delay_secs;
+      base.vr_mv_mode = vr_mv_mode;
+      base.vr_mv_fps = vr_mv_fps;
+      base.vr_mv_tile_w = vr_mv_tile_w;
+      base.vr_mv_tile_h = vr_mv_tile_h;
+      base.vr_mv_fovea_pct = vr_mv_fovea_pct;
+      base.vr_mv_fovea_inset_u0 = vr_mv_fovea_inset_u0;
+      base.vr_mv_tan_w = vr_mv_tan_w;
+      base.vr_mv_tan_h = vr_mv_tan_h;
+      base.vr_mv_cx_l = vr_mv_cx_l;
+      base.vr_mv_cx_r = vr_mv_cx_r;
+      base.vr_mv_cy_l = vr_mv_cy_l;
+      base.vr_mv_cy_r = vr_mv_cy_r;
+      base.vr_mv_enc_div = vr_mv_enc_div;
+      base.vr_mv_test_delay_ms = vr_mv_test_delay_ms;
+      base.vr_mv_test_delay_secs = vr_mv_test_delay_secs;
       return base.convert(img_base);
     }
 
     bool flat_mv_take(std::vector<uint8_t> &nal) override {
       return base.flat_mv.take(nal);
+    }
+
+    bool vr_mv_take(std::vector<uint8_t> &compressed, uint16_t &grid_w, uint16_t &grid_h, bool &host_off) override {
+      return base.vr_mv.take(compressed, grid_w, grid_h, host_off);
     }
 
     void apply_colorspace() override {
@@ -1101,11 +1176,30 @@ namespace platf::dxgi {
       base.flat_mv_fps = flat_mv_fps;
       base.flat_mv_test_delay_ms = flat_mv_test_delay_ms;
       base.flat_mv_test_delay_secs = flat_mv_test_delay_secs;
+      base.vr_mv_mode = vr_mv_mode;
+      base.vr_mv_fps = vr_mv_fps;
+      base.vr_mv_tile_w = vr_mv_tile_w;
+      base.vr_mv_tile_h = vr_mv_tile_h;
+      base.vr_mv_fovea_pct = vr_mv_fovea_pct;
+      base.vr_mv_fovea_inset_u0 = vr_mv_fovea_inset_u0;
+      base.vr_mv_tan_w = vr_mv_tan_w;
+      base.vr_mv_tan_h = vr_mv_tan_h;
+      base.vr_mv_cx_l = vr_mv_cx_l;
+      base.vr_mv_cx_r = vr_mv_cx_r;
+      base.vr_mv_cy_l = vr_mv_cy_l;
+      base.vr_mv_cy_r = vr_mv_cy_r;
+      base.vr_mv_enc_div = vr_mv_enc_div;
+      base.vr_mv_test_delay_ms = vr_mv_test_delay_ms;
+      base.vr_mv_test_delay_secs = vr_mv_test_delay_secs;
       return base.convert(img_base);
     }
 
     bool flat_mv_take(std::vector<uint8_t> &nal) override {
       return base.flat_mv.take(nal);
+    }
+
+    bool vr_mv_take(std::vector<uint8_t> &compressed, uint16_t &grid_w, uint16_t &grid_h, bool &host_off) override {
+      return base.vr_mv.take(compressed, grid_w, grid_h, host_off);
     }
 
   private:

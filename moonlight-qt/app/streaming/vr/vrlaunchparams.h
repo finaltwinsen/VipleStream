@@ -30,6 +30,8 @@ struct VrLaunchConfig {
     // §VR-FOVEA-TILES：「每眼兩塊影像」的大小（1 small、2 medium、3 large＝設定頁的小／中／大；0＝這一場不分塊，
     // dev 的 --vr-fovea-tiles off）；-1＝不帶 vrFoveaTiles（注視點關著），host 照它自己的 vr_fovea_tiles
     int foveaTilesReq = -1;
+    // §VR-FRUC-SRV：是否向 host 要求 server 協力向量補幀（vrSrvFruc=1）
+    bool srvFruc = false;
     // §VR-HALF-RATE：頭盔的顯示更新率（Hz）。半速串流時 refreshHz 是串流的更新率（顯示的一半），host 光看
     // vrHz 分不出「60 Hz 的顯示器」和「120 Hz 顯示器跑半速」。0 或等於 refreshHz＝不帶 vrDispHz
     int displayHz = 0;
@@ -78,6 +80,7 @@ struct VrSessionInfo {
     bool recoveryIntra = false;
     bool multilink = false;   // §VR-MULTILINK：server 回了 multilink=1（雙方都支援）
     bool gazeFovea = false;   // §VR-GAZE-FOVEA：server 回了 gazeFovea=1
+    bool srvFruc = false;     // §VR-FRUC-SRV：server 回了 vrSrvFruc=1（同意送殘差 MV）
     int irFrames = 0;
     QString transport;
     QString universeId;
