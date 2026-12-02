@@ -39,12 +39,15 @@ public:
     virtual bool isFRUCActive() const override;
     virtual bool lastFrameHadFRUCInterp() const override;
     virtual const char* getFRUCBackendName() const override;
+    // §UPSCALE-2D：效能浮層顯示目前放大方式。
+    virtual const char* getUpscalerName() const override { return m_UpscalerName; }
     virtual void toggleFRUC() override;
 
     enum PixelShaders {
         GENERIC_YUV_420,
         GENERIC_AYUV,
         GENERIC_Y410,
+        GENERIC_YUV_420_BICUBIC,  // §UPSCALE-2D：Catmull-Rom YUV420
         _COUNT
     };
 
@@ -210,6 +213,14 @@ private:
     std::array<Microsoft::WRL::ComPtr<ID3D11Texture2D>, Overlay::OverlayMax> m_OverlayTextures;
     std::array<Microsoft::WRL::ComPtr<ID3D11ShaderResourceView>, Overlay::OverlayMax> m_OverlayTextureResourceViews;
     Microsoft::WRL::ComPtr<ID3D11PixelShader> m_OverlayPixelShader;
+    // §UPSCALE-2D（2026-12-02）：FRUC 輸出（串流解析度）放大到顯示解析度
+    // 的專用 shader；平衡＝Catmull-Rom、品質＝Catmull-Rom + CAS。
+    Microsoft::WRL::ComPtr<ID3D11PixelShader> m_BicubicBlitPixelShader;
+    Microsoft::WRL::ComPtr<ID3D11PixelShader> m_BicubicBlitCasPixelShader;
+    StreamingPreferences::UpscalingMode m_UpscalingMode = StreamingPreferences::US_QUALITY;
+    const char* m_UpscalerName = "bilinear";
+    bool m_LoggedUpscaler = false;
+    bool m_LoggedBlitUpscaler = false;
 
     AVBufferRef* m_HwDeviceContext;
 

@@ -166,6 +166,11 @@ PlVkRenderer::~PlVkRenderer()
 #endif
     }
 
+    // §UPSCALE-2D：CAS hook 必須在 renderer 與 GPU 之前釋放。
+    if (m_CasHook != nullptr) {
+        pl_mpv_user_shader_destroy(&m_CasHook);
+        m_RenderHooks[0] = nullptr;
+    }
     pl_renderer_destroy(&m_Renderer);
     pl_swapchain_destroy(&m_Swapchain);
     // §PYROWAVE-ZC：綁同一個 VkDevice 的 FFmpeg device context 在 device 還活著時釋放。
@@ -551,6 +556,64 @@ bool PlVkRenderer::initialize(PDECODER_PARAMETERS params)
         SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
                      "pl_renderer_create() failed");
         return false;
+    }
+
+    // §UPSCALE-2D（2026-12-02）：串流比顯示小時改用 Lanczos 類放大器，
+    // 取代原本 pl_render_fast_params 的雙線性取樣。這裡只准備參數，
+    // 真正要不要用由 renderFrame() 逐幀依「來源 < 目標」決定。
+    {
+        auto prefs = StreamingPreferences::get();
+        m_UpscalingMode = prefs ? prefs->upscalingMode : StreamingPreferences::US_QUALITY;
+        m_RenderParams = pl_render_fast_params;
+        if (m_UpscalingMode == StreamingPreferences::US_QUALITY) {
+            // ewa_lanczossharp 是 jinc-jinc Lanczos 的銳化變體；抗振鈴 0.8
+            // 壓住文字邊緣的負瓣過衝，避免白字周圍出現黑邊。再掛一個
+            // 對比自適應 CAS（AMD FidelityFX 的做法）補高頻；它只在低對比
+            // 區加強，所以不會把文字白邊放大成振鈴。
+            m_RenderParams.upscaler = &pl_filter_ewa_lanczossharp;
+            m_RenderParams.antiringing_strength = 0.8f;
+            m_UpscalerName = "EWA Lanczos (sharp) + CAS";
+
+            static const char kCasShader[] = R"(
+//!DESC VipleStream CAS 0.5 (contrast adaptive sharpen)
+//!HOOK MAIN
+//!BIND HOOKED
+vec4 hook() {
+    vec4 e = HOOKED_texOff(0.0);
+    vec4 b = HOOKED_texOff(vec2(0.0, -1.0));
+    vec4 d = HOOKED_texOff(vec2(-1.0, 0.0));
+    vec4 f = HOOKED_texOff(vec2(1.0, 0.0));
+    vec4 h = HOOKED_texOff(vec2(0.0, 1.0));
+    vec3 mn = min(min(b.rgb, d.rgb), min(f.rgb, min(h.rgb, e.rgb)));
+    vec3 mx = max(max(b.rgb, d.rgb), max(f.rgb, max(h.rgb, e.rgb)));
+    vec3 amp = clamp(min(mn, vec3(2.0) - mx) / max(mx, vec3(0.001)), 0.0, 1.0);
+    float peak = -1.0 / mix(8.0, 5.0, 0.5);
+    vec3 wt = amp * peak;
+    vec3 outrgb = (b.rgb * wt + d.rgb * wt + f.rgb * wt + h.rgb * wt + e.rgb) / (1.0 + 4.0 * wt);
+    return vec4(clamp(outrgb, 0.0, 1.0), e.a);
+}
+)";
+            m_CasHook = pl_mpv_user_shader_parse(m_Vulkan->gpu, kCasShader, sizeof(kCasShader) - 1);
+            if (m_CasHook != nullptr) {
+                m_RenderHooks[0] = m_CasHook;
+                m_RenderParams.hooks = m_RenderHooks;
+                m_RenderParams.num_hooks = 1;
+            }
+            else {
+                // shader 解析失敗不擋串流：仍用銳化 Lanczos，只是少了 CAS。
+                m_UpscalerName = "EWA Lanczos (sharp) + anti-ringing";
+                SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                            "[VIPLE-UPSCALE] CAS hook parse failed; using sharpened Lanczos without CAS");
+            }
+        }
+        else if (m_UpscalingMode == StreamingPreferences::US_BALANCED) {
+            m_RenderParams.upscaler = &pl_filter_ewa_lanczos;
+            m_RenderParams.antiringing_strength = 0.8f;
+            m_UpscalerName = "EWA Lanczos + anti-ringing";
+        }
+        else {
+            m_UpscalerName = "bilinear";
+        }
     }
 
     // We only need an hwaccel device context if we're going to act as the backend renderer too
@@ -6596,7 +6659,29 @@ void PlVkRenderer::renderFrame(AVFrame *frame)
     }
 
     const pl_frame* renderSrc = useOverride ? &ourFrame : &mappedFrame;
-    if (!pl_render_image(m_Renderer, renderSrc, &targetFrame, &pl_render_fast_params)) {
+
+    // §UPSCALE-2D：只有「來源比目標小」才用高品質放大器；等比／縮小維持
+    // 原本的快速雙線性路徑，不增加成本。維度以實際 pl_tex 與目標裁切框為準，
+    // 視窗拉大／縮小或黑邊比例改變時也能即時切換。
+    bool useQualityUpscaler = false;
+    if (m_UpscalingMode != StreamingPreferences::US_OFF &&
+        renderSrc->num_planes > 0 && renderSrc->planes[0].texture != nullptr) {
+        const int srcW = (int)renderSrc->planes[0].texture->params.w;
+        const int srcH = (int)renderSrc->planes[0].texture->params.h;
+        const int dstW = (int)(targetFrame.crop.x1 - targetFrame.crop.x0);
+        const int dstH = (int)(targetFrame.crop.y1 - targetFrame.crop.y0);
+        useQualityUpscaler = (srcW < dstW || srcH < dstH);
+    }
+
+    if (!m_LoggedUpscaler) {
+        m_LoggedUpscaler = true;
+        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                    "[VIPLE-UPSCALE] Vulkan/libplacebo: mode=%d upscaler=%s (only when stream < display)",
+                    (int)m_UpscalingMode, m_UpscalerName);
+    }
+
+    const pl_render_params* renderParams = useQualityUpscaler ? &m_RenderParams : &pl_render_fast_params;
+    if (!pl_render_image(m_Renderer, renderSrc, &targetFrame, renderParams)) {
         SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
                      "pl_render_image() failed");
         // NB: We must fallthrough to call pl_swapchain_submit_frame()

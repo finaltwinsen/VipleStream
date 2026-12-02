@@ -10,6 +10,7 @@
 #include <libplacebo/log.h>
 #include <libplacebo/renderer.h>
 #include <libplacebo/vulkan.h>
+#include <libplacebo/shaders/custom.h>  // §UPSCALE-2D：CAS 使用者 shader hook
 
 // 放在 VK_USE_PLATFORM_WIN32_KHR 與 libplacebo 之後，vulkan.h 才會帶平台定義
 #include "../pyrowave_decoder_bridge.h"  // §PYROWAVE-ZC：PyroWaveVkInterop
@@ -52,6 +53,9 @@ public:
     virtual int getDecoderCapabilities() override;
     virtual bool isPixelFormatSupported(int videoFormat, enum AVPixelFormat pixelFormat) override;
     virtual AVPixelFormat getPreferredPixelFormat(int videoFormat) override;
+
+    // §UPSCALE-2D：回傳目前這一幀實際使用的放大方式（效能浮層顯示用）。
+    virtual const char* getUpscalerName() const override { return m_UpscalerName; }
 
     // §PYROWAVE-ZC：PyroWave 零複製。要在 initialize() 之前呼叫：建 device 時多開 PyroWave
     // 解碼器需要的功能，並建一個 FFmpeg Vulkan device context 給 bridge 配 AVVkFrame。
@@ -177,6 +181,18 @@ private:
     pl_renderer m_Renderer = nullptr;
     pl_tex m_Textures[PL_MAX_PLANES] = {};
     pl_color_space m_LastColorspace = {};
+
+    // §UPSCALE-2D（2026-12-02）：串流解析度 < 顯示解析度時的空間放大。
+    // m_RenderParams 是「品質模式」參數；等比或縮小仍走 pl_render_fast_params
+    // （雙線性），不多花任何 GPU 成本。
+    pl_render_params m_RenderParams = {};
+    StreamingPreferences::UpscalingMode m_UpscalingMode = StreamingPreferences::US_QUALITY;
+    const char* m_UpscalerName = "bilinear";
+    bool m_LoggedUpscaler = false;
+    // §UPSCALE-2D：品質模式的 CAS（mpv hook 格式，由 libplacebo 解析）。
+    // m_Hooks 必須在 m_RenderParams 的生命週期內有效，所以放在成員。
+    const pl_hook* m_CasHook = nullptr;
+    const pl_hook* m_RenderHooks[1] = {};
 
     // §SF-DRMSPLIT：第一張 DRM_PRIME 幀的描述子版面只記一次
     bool m_LoggedDrmPrimeLayout = false;

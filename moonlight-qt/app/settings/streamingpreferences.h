@@ -182,6 +182,21 @@ public:
     };
     Q_ENUM(FrucQuality);
 
+    // §UPSCALE-2D（2026-12-02）— 串流解析度低於視窗／螢幕時的空間放大方式。
+    // 只有真的在放大（來源 < 目標）才會有額外成本；等比或縮小一律走原本的
+    // 雙線性快路徑，不受這個設定影響。
+    //   US_OFF      — 雙線性（舊行為，最省 GPU）
+    //   US_BALANCED — Catmull-Rom／Lanczos（無銳化，文字較不易振鈴）
+    //   US_QUALITY  — EWA Lanczos（sharp）＋抗振鈴（預設；Windows 為
+    //                 Catmull-Rom YUV + CAS 銳化）
+    enum UpscalingMode
+    {
+        US_OFF = 0,
+        US_BALANCED = 1,
+        US_QUALITY = 2,
+    };
+    Q_ENUM(UpscalingMode);
+
     // §J.3.e.2.i.11 (v1.4.66) — cross-hardware FRUC auto-tier 分級。
     // VkFrucRenderer 啟動時根據 GPU 強度自動選 path + inferDim，避免
     // 使用者手動 tune 不同 HW 的 setting。Tier 由兩階段偵測決定：
@@ -277,6 +292,8 @@ public:
     // §F6 — Linux 視訊 frontend（只決定 frontend，不影響 decoder cascade）
     Q_PROPERTY(LinuxVideoFrontend linuxVideoFrontend MEMBER linuxVideoFrontend NOTIFY linuxVideoFrontendChanged)
     Q_PROPERTY(FrucQuality frucQuality MEMBER frucQuality NOTIFY frucQualityChanged)
+    // §UPSCALE-2D — 串流解析度低於顯示時的空間放大品質（見 UpscalingMode）
+    Q_PROPERTY(UpscalingMode upscalingMode MEMBER upscalingMode NOTIFY upscalingModeChanged)
     // §B-NVOF UI 整合 2026-05-07 — Vulkan-only 補幀進階開關，跟既有的
     // VIPLE_VKFRUC_NV_OF / VIPLE_VKFRUC_TRIPLE env var 平行：env var 優先
     // (escape hatch / dev override)，沒設 env var 才看 settings.
@@ -407,6 +424,7 @@ public:
     RendererSelection rendererSelection;  // §J.3.e.2.i — D3D11 vs Vulkan renderer
     LinuxVideoFrontend linuxVideoFrontend; // §F6 — Linux frontend（auto/vulkan/egl）
     FrucQuality frucQuality;
+    UpscalingMode upscalingMode; // §UPSCALE-2D — 低於顯示解析度時的空間放大品質
     bool vkfrucEnableNvOf;     // §B-NVOF — VK_NV_optical_flow 取代 software block-match ME
     bool vkfrucEnableTriple;   // §B2 — TRIPLE 60→180 (兩 interp / server frame)
     bool vkfrucPassiveMode;    // §R2-γ — false=主動補幀, true=被動補幀 (依 recv% 動態 ratio)
@@ -628,6 +646,7 @@ signals:
     void rendererSelectionChanged();
     void linuxVideoFrontendChanged();
     void frucQualityChanged();
+    void upscalingModeChanged();
     void vkfrucEnableNvOfChanged();
     void vkfrucEnableTripleChanged();
     void vkfrucPassiveModeChanged();

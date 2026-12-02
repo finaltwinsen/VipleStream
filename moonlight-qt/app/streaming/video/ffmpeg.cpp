@@ -2228,6 +2228,17 @@ void FFmpegVideoDecoder::stringifyVideoStats(VIDEO_STATS& stats, char* output, i
             if (!appendStats(ret)) {
                 return;
             }
+
+            // §UPSCALE-2D：讓使用者直接看到目前這一幀的放大方式（bilinear／
+            // EWA Lanczos／Catmull-Rom ...），不用翻 log。
+            if (m_FrontendRenderer != nullptr && m_FrontendRenderer->getUpscalerName() != nullptr) {
+                ret = snprintf(&output[offset], length - offset,
+                               u8"\u653E\u5927: %s\n",
+                               m_FrontendRenderer->getUpscalerName());
+                if (!appendStats(ret)) {
+                    return;
+                }
+            }
         }
 
         ret = snprintf(&output[offset],

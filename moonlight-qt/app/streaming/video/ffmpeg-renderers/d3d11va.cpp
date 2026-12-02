@@ -70,6 +70,7 @@ static const std::array<const char*, D3D11VARenderer::PixelShaders::_COUNT> k_Vi
     "d3d11_yuv420_pixel.fxc",
     "d3d11_ayuv_pixel.fxc",
     "d3d11_y410_pixel.fxc",
+    "d3d11_yuv420_bicubic_pixel.fxc",  // §UPSCALE-2D
 };
 
 D3D11VARenderer::D3D11VARenderer(int decoderSelectionPass)
@@ -1941,8 +1942,30 @@ void D3D11VARenderer::bindColorConversion(bool frameChanged, AVFrame* frame)
         }
     }
     else {
-        // We'll need to use the generic 4:2:0 shader for this colorspace and color range combo
-        m_RenderDeviceContext->PSSetShader(m_VideoPixelShaders[PixelShaders::GENERIC_YUV_420].Get(), nullptr, 0);
+        // §UPSCALE-2D：串流比視窗／螢幕小時改用 Catmull-Rom；等比或放大
+        // 以外的情況（縮小）維持原本的雙線性 shader，不多花成本。
+        const int srcW = frame->width  > 0 ? frame->width  : m_DecoderParams.width;
+        const int srcH = frame->height > 0 ? frame->height : m_DecoderParams.height;
+        const bool upscaling = m_UpscalingMode != StreamingPreferences::US_OFF &&
+                               m_DisplayWidth > 0 && m_DisplayHeight > 0 &&
+                               (srcW < m_DisplayWidth || srcH < m_DisplayHeight);
+
+        if (upscaling) {
+            m_RenderDeviceContext->PSSetShader(m_VideoPixelShaders[PixelShaders::GENERIC_YUV_420_BICUBIC].Get(), nullptr, 0);
+            m_UpscalerName = "Catmull-Rom (bicubic)";
+        }
+        else {
+            // We'll need to use the generic 4:2:0 shader for this colorspace and color range combo
+            m_RenderDeviceContext->PSSetShader(m_VideoPixelShaders[PixelShaders::GENERIC_YUV_420].Get(), nullptr, 0);
+            m_UpscalerName = "bilinear";
+        }
+
+        if (!m_LoggedUpscaler) {
+            m_LoggedUpscaler = true;
+            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                        "[VIPLE-UPSCALE] D3D11 direct blit: mode=%d upscaler=%s (only when stream < display)",
+                        (int)m_UpscalingMode, m_UpscalerName);
+        }
     }
 
     // If nothing has changed since last frame, we're done
@@ -2139,7 +2162,50 @@ void D3D11VARenderer::blitFRUCTexture(ID3D11ShaderResourceView* srv)
     if (!m_FRUCBlitVertexBuffer) {
         return;
     }
-    m_RenderDeviceContext->PSSetShader(m_OverlayPixelShader.Get(), nullptr, 0);
+
+    // §UPSCALE-2D：FRUC 在串流解析度運算，最後這一步才放大到顯示解析度。
+    // 原本固定用雙線性 overlay shader；現在依「來源 < 顯示」與使用者設定
+    // 換成 Catmull-Rom／Catmull-Rom+CAS。1:1 或縮小時仍用原本 shader。
+    ID3D11PixelShader* pixelShader = m_OverlayPixelShader.Get();
+    bool upscaling = false;
+    if (srv != nullptr) {
+        ComPtr<ID3D11Resource> resource;
+        srv->GetResource(&resource);
+        ComPtr<ID3D11Texture2D> texture;
+        if (resource && SUCCEEDED(resource.As(&texture))) {
+            D3D11_TEXTURE2D_DESC desc = {};
+            texture->GetDesc(&desc);
+            upscaling = m_UpscalingMode != StreamingPreferences::US_OFF &&
+                        m_DisplayWidth > 0 && m_DisplayHeight > 0 &&
+                        (desc.Width < (UINT)m_DisplayWidth || desc.Height < (UINT)m_DisplayHeight);
+        }
+    }
+
+    if (upscaling) {
+        if (m_UpscalingMode == StreamingPreferences::US_QUALITY && m_BicubicBlitCasPixelShader) {
+            pixelShader = m_BicubicBlitCasPixelShader.Get();
+            m_UpscalerName = "Catmull-Rom + CAS";
+        }
+        else if (m_BicubicBlitPixelShader) {
+            pixelShader = m_BicubicBlitPixelShader.Get();
+            m_UpscalerName = "Catmull-Rom (bicubic)";
+        }
+        else {
+            m_UpscalerName = "bilinear";
+        }
+    }
+    else {
+        m_UpscalerName = "bilinear";
+    }
+
+    if (!m_LoggedBlitUpscaler) {
+        m_LoggedBlitUpscaler = true;
+        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                    "[VIPLE-UPSCALE] D3D11 FRUC blit: mode=%d upscaler=%s (only when stream < display)",
+                    (int)m_UpscalingMode, m_UpscalerName);
+    }
+
+    m_RenderDeviceContext->PSSetShader(pixelShader, nullptr, 0);
     UINT stride = sizeof(VERTEX);
     UINT offset = 0;
     m_RenderDeviceContext->IASetVertexBuffers(0, 1, m_FRUCBlitVertexBuffer.GetAddressOf(), &stride, &offset);
@@ -3216,6 +3282,12 @@ bool D3D11VARenderer::setupRenderingResources()
 {
     HRESULT hr;
 
+    // §UPSCALE-2D：放大方式在使用者設定頁選擇，預設品質模式。
+    {
+        auto prefs = StreamingPreferences::get();
+        m_UpscalingMode = prefs ? prefs->upscalingMode : StreamingPreferences::US_QUALITY;
+    }
+
     m_RenderDeviceContext->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
 
     // We use a common vertex shader for all pixel shaders
@@ -3261,6 +3333,29 @@ bool D3D11VARenderer::setupRenderingResources()
                          "ID3D11Device::CreatePixelShader() failed: %x",
                          hr);
             return false;
+        }
+    }
+
+    // §UPSCALE-2D：FRUC 路徑的最終放大（串流解析度 → 顯示解析度）。
+    // 這兩個 shader 是選用資源；缺少時退回 m_OverlayPixelShader（雙線性），
+    // 不讓舊版安裝目錄或半套打包直接壞掉。
+    {
+        QByteArray bicubicBytecode = Path::readDataFile("d3d11_bicubic_blit_pixel.fxc");
+        if (bicubicBytecode.isEmpty() ||
+            FAILED(m_RenderDevice->CreatePixelShader(bicubicBytecode.constData(), bicubicBytecode.length(),
+                                                     nullptr, &m_BicubicBlitPixelShader))) {
+            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                        "[VIPLE-UPSCALE] d3d11_bicubic_blit_pixel.fxc unavailable; FRUC path stays bilinear");
+            m_BicubicBlitPixelShader.Reset();
+        }
+
+        QByteArray casBytecode = Path::readDataFile("d3d11_bicubic_blit_cas_pixel.fxc");
+        if (casBytecode.isEmpty() ||
+            FAILED(m_RenderDevice->CreatePixelShader(casBytecode.constData(), casBytecode.length(),
+                                                     nullptr, &m_BicubicBlitCasPixelShader))) {
+            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                        "[VIPLE-UPSCALE] d3d11_bicubic_blit_cas_pixel.fxc unavailable; quality mode uses plain Catmull-Rom");
+            m_BicubicBlitCasPixelShader.Reset();
         }
     }
 

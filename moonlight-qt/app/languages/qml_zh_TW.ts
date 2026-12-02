@@ -2327,6 +2327,31 @@ Start with the default; if interpolated edges look blocky, lower it to 4-6.</sou
         <translation>網路掉封包時降低位元速率，網路恢復後再調回。上方設定的位元速率為最大值。</translation>
     </message>
     <message>
+        <location filename="../gui/SettingsView.qml" line="2159" />
+        <source>Upscaling quality</source>
+        <translation>放大品質</translation>
+    </message>
+    <message>
+        <location filename="../gui/SettingsView.qml" line="2168" />
+        <source>Quality — Lanczos + sharpening</source>
+        <translation>品質 — Lanczos ＋銳化</translation>
+    </message>
+    <message>
+        <location filename="../gui/SettingsView.qml" line="2172" />
+        <source>Balanced — Lanczos without extra sharpening</source>
+        <translation>平衡 — Lanczos，不加額外銳化</translation>
+    </message>
+    <message>
+        <location filename="../gui/SettingsView.qml" line="2176" />
+        <source>Off — bilinear (old behaviour)</source>
+        <translation>關閉 — 雙線性（舊行為）</translation>
+    </message>
+    <message>
+        <location filename="../gui/SettingsView.qml" line="2202" />
+        <source>Used only when the stream resolution is lower than the window or display. Quality gives the sharpest text and edges; Balanced avoids extra sharpening; Off keeps the old bilinear filter and the lowest GPU cost.</source>
+        <translation>只在串流解析度低於視窗或螢幕時使用。品質模式文字與邊緣最銳利；平衡模式不做額外銳化；關閉則維持舊的雙線性濾波，GPU 成本最低。</translation>
+    </message>
+    <message>
         <location filename="../gui/SettingsView.qml" line="2179" />
         <location filename="../gui/SettingsView.qml" line="2730" />
         <source>Windowed</source>

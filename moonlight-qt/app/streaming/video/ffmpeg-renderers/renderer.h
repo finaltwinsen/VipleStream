@@ -312,6 +312,8 @@ public:
         return lastFrameHadFRUCInterp() ? 1 : 0;
     }
     virtual const char* getFRUCBackendName() const { return "None"; }
+    // §UPSCALE-2D：目前這一幀實際使用的空間放大方式；nullptr＝不支援／未知。
+    virtual const char* getUpscalerName() const { return nullptr; }
     virtual void toggleFRUC() {}
     std::atomic<bool> m_FRUCPaused{false};
 

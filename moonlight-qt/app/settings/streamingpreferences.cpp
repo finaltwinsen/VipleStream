@@ -41,6 +41,7 @@
 #define SER_RENDERERSEL "rendererSelection"
 #define SER_LINUXVIDEOFRONTEND "linuxVideoFrontend"  // §F6
 #define SER_FRUCQUALITY "frucQuality"
+#define SER_UPSCALINGMODE "upscalingMode"  // §UPSCALE-2D
 #define SER_VKFRUCNVOF  "vkfrucEnableNvOf"   // §B-NVOF UI 整合
 #define SER_VKFRUCTRIPLE "vkfrucEnableTriple" // §B2 UI 整合
 #define SER_VKFRUCPASSIVE "vkfrucPassiveMode" // §R2-γ 主動/被動補幀切換
@@ -260,6 +261,14 @@ void StreamingPreferences::reload()
         linuxVideoFrontend = static_cast<LinuxVideoFrontend>(lvf);
     }
     frucQuality = static_cast<FrucQuality>(settings.value(SER_FRUCQUALITY, static_cast<int>(FQ_BALANCED)).toInt());
+    // §UPSCALE-2D — 超出已知範圍（舊版／損毀設定）一律退回預設「品質」。
+    {
+        int um = settings.value(SER_UPSCALINGMODE, static_cast<int>(US_QUALITY)).toInt();
+        if (um < static_cast<int>(US_OFF) || um > static_cast<int>(US_QUALITY)) {
+            um = static_cast<int>(US_QUALITY);
+        }
+        upscalingMode = static_cast<UpscalingMode>(um);
+    }
     // §B-NVOF / §B2 — Vulkan-renderer-only 補幀進階開關.
     //   - NVOF (HW optical flow) 量化 testufo 三指標贏 software block-match
     //     (commit 71d1592, c82196e). §J.3.e.2.i.44 (v1.4.108) 預設改 ON
@@ -669,6 +678,7 @@ void StreamingPreferences::save()
     settings.setValue(SER_RENDERERSEL, static_cast<int>(rendererSelection));
     settings.setValue(SER_LINUXVIDEOFRONTEND, static_cast<int>(linuxVideoFrontend));
     settings.setValue(SER_FRUCQUALITY, static_cast<int>(frucQuality));
+    settings.setValue(SER_UPSCALINGMODE, static_cast<int>(upscalingMode));
     settings.setValue(SER_VKFRUCNVOF, vkfrucEnableNvOf);
     settings.setValue(SER_VKFRUCTRIPLE, vkfrucEnableTriple);
     settings.setValue(SER_VKFRUCPASSIVE, vkfrucPassiveMode);

@@ -2153,6 +2153,67 @@ Flickable {
                     ToolTip.text: qsTr("Lowers the bitrate when the network drops packets and raises it back when the network recovers. The bitrate above is the maximum.")
                 }
 
+                // §UPSCALE-2D（2026-12-02）：串流解析度低於顯示時的放大方式。
+                // 只在真的放大時才有效果；等比或縮小仍走原本的雙線性快路徑。
+                Label {
+                    width: parent.width
+                    text: qsTr("Upscaling quality")
+                    font.pointSize: 12
+                    wrapMode: Text.Wrap
+                }
+
+                AutoResizingComboBox {
+                    function createModel() {
+                        var model = Qt.createQmlObject('import QtQuick 2.0; ListModel {}', parent, '')
+                        model.append({
+                                         text: qsTr("Quality — Lanczos + sharpening"),
+                                         val: StreamingPreferences.US_QUALITY
+                                     })
+                        model.append({
+                                         text: qsTr("Balanced — Lanczos without extra sharpening"),
+                                         val: StreamingPreferences.US_BALANCED
+                                     })
+                        model.append({
+                                         text: qsTr("Off — bilinear (old behaviour)"),
+                                         val: StreamingPreferences.US_OFF
+                                     })
+                        return model
+                    }
+
+                    function reinitialize() {
+                        if (!visible) {
+                            return
+                        }
+                        model = createModel()
+                        currentIndex = 0
+                        var saved = StreamingPreferences.upscalingMode
+                        for (var i = 0; i < model.count; i++) {
+                            if (model.get(i).val === saved) {
+                                currentIndex = i
+                                break
+                            }
+                        }
+                        activated(currentIndex)
+                    }
+
+                    Component.onCompleted: {
+                        reinitialize()
+                        languageChanged.connect(reinitialize)
+                    }
+
+                    id: upscalingModeComboBox
+                    hoverEnabled: true
+                    textRole: "text"
+                    onActivated: {
+                        StreamingPreferences.upscalingMode = model.get(currentIndex).val
+                    }
+
+                    ToolTip.delay: 1000
+                    ToolTip.timeout: 5000
+                    ToolTip.visible: hovered
+                    ToolTip.text: qsTr("Used only when the stream resolution is lower than the window or display. Quality gives the sharpest text and edges; Balanced avoids extra sharpening; Off keeps the old bilinear filter and the lowest GPU cost.")
+                }
+
                 Label {
                     width: parent.width
                     id: windowModeTitle
