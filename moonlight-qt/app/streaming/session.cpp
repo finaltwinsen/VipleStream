@@ -1369,14 +1369,9 @@ void Session::decideVrRequest()
                              .arg(m_Computer->name));
         return;
     }
-    if (m_Preferences->videoCodecConfig == StreamingPreferences::VCC_FORCE_AV1) {
-        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
-                    "[VIPLE-VR-SESSION] video codec preference forces AV1; PCVR needs HEVC or H.264 "
-                    "(AV1 waits for L1) — streaming flat");
-        vrFallBackToFlat(tr("The video codec setting forces AV1, but VR streaming needs HEVC or H.264. "
-                            "Change the video codec in Settings."));
-        return;
-    }
+    // §VR-AV1（2026-12-02）：以前 AV1 還沒有 VR 解碼路徑，這裡直接把「強制 AV1＋PCVR」退回平面。
+    // 現在頭盔的 iris 有 AV1 硬解、VR 也完成協商；強制 AV1 交給下面 initialize() 的硬解探測
+    // （沒有硬解就移除 AV1、照使用者原則退回 HEVC），不再於 /launch 前擋掉。
 
     m_VrLaunch = VrLaunchConfig();
     m_VrLaunch.eyeWidth = m_Preferences->vrEyeWidth;
