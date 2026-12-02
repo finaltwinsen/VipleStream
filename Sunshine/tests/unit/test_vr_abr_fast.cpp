@@ -9,6 +9,7 @@
 #include <string>
 #include <vector>
 
+#include <src/abr_signals.h>
 #include <src/vr/vr_abr_fast.h>
 
 namespace fast = vr::abr;
@@ -2683,4 +2684,52 @@ TEST_F(VrAbrFastTest, RepairLoadDoesNotBlockQualityRestore) {
   EXPECT_GE(c.applied_kbps(), 30000);
   EXPECT_LE(c.applied_kbps(), 50000);
   EXPECT_EQ(c.cuts(), 0);
+}
+
+// §VR-AV1-CBR：qindex 換成 HEVC 閘門尺度。55→10（飽和）、33→6（trim）、80→14（繼續爬）。
+TEST(Av1QpGate, QindexMapsOntoHevcScale) {
+  EXPECT_EQ(abr_signals::av1_qindex_to_gate_qp(55), 10);
+  EXPECT_EQ(abr_signals::av1_qindex_to_gate_qp(33), 6);
+  EXPECT_EQ(abr_signals::av1_qindex_to_gate_qp(80), 14);
+  EXPECT_EQ(abr_signals::av1_qindex_to_gate_qp(7), 1);
+  EXPECT_EQ(abr_signals::av1_qindex_to_gate_qp(63), 11);
+  EXPECT_EQ(abr_signals::av1_qindex_to_gate_qp(255), 46);
+  EXPECT_EQ(abr_signals::av1_qindex_to_gate_qp(0), 0);
+  EXPECT_EQ(abr_signals::av1_qindex_to_gate_qp(-3), -3);
+}
+
+// 閘門吃的是已經換成 HEVC 尺度的 QP（×100），codec 2 不再被排除。
+TEST_F(VrAbrFastTest, Av1MappedQpUsesTheSameSaturationGate) {
+  fast::fast_controller_t c(150000);
+  c.on_quality(1000, 2, t0);  // qindex 55 → QP 10
+  EXPECT_TRUE(c.quality_saturated(t0));
+  EXPECT_STREQ(c.ramp_block_reason(t0), "quality");
+  c.on_quality(1200, 2, t0 + 100ms);  // 換成 QP 12，未飽和
+  EXPECT_FALSE(c.quality_saturated(t0 + 100ms));
+  EXPECT_STREQ(c.ramp_block_reason(t0 + 100ms), "none");
+}
+
+// codec 2、QP 6（qindex 33 換算後）走跟 HEVC 同一條 quality-trim。
+TEST_F(VrAbrFastTest, Av1MappedQpTrimsLikeHevc) {
+  fast::fast_controller_t c(kConfigured50Mbps);
+  c.on_quality(600, 2, t0);
+  for (int i = 1; i < 100; ++i) {
+    const auto t = t0 + i * 100ms;
+    if (i % 5 == 0) {
+      c.on_quality(600, 2, t);
+    }
+    EXPECT_FALSE(c.tick(t).has_value());
+  }
+  EXPECT_EQ(c.trims(), 0);
+  EXPECT_EQ(c.applied_kbps(), 50000);
+
+  const auto t_10s = t0 + 10000ms;
+  c.on_quality(600, 2, t_10s);
+  auto trim1 = c.tick(t_10s);
+  ASSERT_TRUE(trim1.has_value());
+  EXPECT_EQ(*trim1, 47500);
+  EXPECT_STREQ(c.last_reason(), "quality-trim");
+  EXPECT_EQ(c.trims(), 1);
+  EXPECT_EQ(c.cuts(), 0);
+  EXPECT_EQ(c.state(), fast::fast_state_e::healthy);
 }

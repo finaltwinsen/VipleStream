@@ -3716,6 +3716,8 @@ namespace stream {
         const bool owd = f.owd_active(now);
         const auto ot = f.owd_trend().snapshot();
         const int qp = abr_signals::avg_qp_x100.load(std::memory_order_relaxed);
+        const int qp_raw = abr_signals::avg_qp_raw_x100.load(std::memory_order_relaxed);
+        const int qp_codec = abr_signals::codec.load(std::memory_order_relaxed);
         // 行尾的 applied／enc：已套用的碼率與編碼器回報實際在用的碼率（- ＝編碼器不回報）。兩個對不上＝決定沒有進編碼器
         const int encKbps = abr_signals::enc_kbps.load(std::memory_order_relaxed);
         BOOST_LOG(info) << "[VIPLE-VR-ABR-FAST] 10s: cuts=" << f.cuts()
@@ -3746,6 +3748,7 @@ namespace stream {
                         << " recv/send=" << f.recv_kbps() << '/' << f.send_kbps() << "kbps"
                         << vr_outage_diag(session->video.vrOutage, now)
                         << " qp=" << (qp >= 0 ? std::format("{:.1f}", qp / 100.0) : std::string("-"))
+                        << (qp_codec == 2 && qp_raw >= 0 ? std::format(" raw={:.1f}", qp_raw / 100.0) : std::string())
                         << " fb=" << session->video.abrFeedbackRecs << '/' << session->video.abrFeedbackMiss
                         << " applied=" << f.applied_kbps()
                         << " enc=" << (encKbps >= 0 ? std::to_string(encKbps) : std::string("-"));

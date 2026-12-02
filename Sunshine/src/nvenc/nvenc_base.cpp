@@ -217,6 +217,15 @@ namespace {
     return "Unknown";
   }
 
+  // §VR-AV1-CBR：AV1 的 CBR 實測比要求多送約 9%（83.3 Mbps 上限送出 90.6）。
+  // averageBitRate 乘 1000/1090，讓線上碼率對齊控制器要求。HEVC 同條件少送，不縮。
+  constexpr uint32_t kAv1CbrNumer = 1000;
+  constexpr uint32_t kAv1CbrDenom = 1090;
+
+  uint32_t av1_cbr_average_bps(uint32_t requested_bps) {
+    return static_cast<uint32_t>(static_cast<uint64_t>(requested_bps) * kAv1CbrNumer / kAv1CbrDenom);
+  }
+
 }  // namespace
 
 namespace nvenc {
@@ -518,17 +527,25 @@ namespace nvenc {
       BOOST_LOG(info) << "[VIPLE-VR-ENC] periphery qp delta=+" << (int) delta << " rows=" << periph_rows << '/' << bh
                       << " block=" << blk << " map=" << bw << 'x' << bh << " avgShift=" << encoder_params.qp_map_avg_x100 / 100.0;
     }
-    enc_config.rcParams.averageBitRate = client_config.bitrate * 1000;
+    // §VR-AV1-CBR：AV1 實測 CBR 比要求多送約 9%。average 乘 1000/1090，VBV 用縮放後的 1 幀、不再 +20%。HEVC 維持原式。
+    const bool av1_cbr = client_config.videoFormat == 2;
+    const uint32_t requested_bps = static_cast<uint32_t>(static_cast<uint64_t>(client_config.bitrate) * 1000);
+    enc_config.rcParams.averageBitRate = av1_cbr ? av1_cbr_average_bps(requested_bps) : requested_bps;
+    if (av1_cbr) {
+      // 文件寫 CBR 忽略 maxBitRate。設成未縮放的要求值，驅動若當成硬頂就不會把平均再拉高。
+      enc_config.rcParams.maxBitRate = requested_bps;
+    }
 
-    // §REVIEW-1118B：記下來給 reconfigure_framerate 用同一條式子。下面的式子本身不變。
+    // §REVIEW-1118B：記下來給 reconfigure_framerate 用同一條式子。HEVC 的式子不變；AV1 不加 20%。
     custom_vbv_buffer = false;
     vbv_percentage_increase = 0;
     if (get_encoder_cap(NV_ENC_CAPS_SUPPORT_CUSTOM_VBV_BUF_SIZE)) {
       custom_vbv_buffer = true;
-      vbv_percentage_increase = config.vbv_percentage_increase;
+      vbv_percentage_increase = av1_cbr ? 0 : config.vbv_percentage_increase;
       const auto safe_framerate = std::max(1, client_config.framerate);
-      enc_config.rcParams.vbvBufferSize = static_cast<uint32_t>(static_cast<uint64_t>(client_config.bitrate) * 1000 / safe_framerate);
-      if (config.vbv_percentage_increase > 0) {
+      const uint32_t vbv_bps = av1_cbr ? enc_config.rcParams.averageBitRate : requested_bps;
+      enc_config.rcParams.vbvBufferSize = static_cast<uint32_t>(static_cast<uint64_t>(vbv_bps) / static_cast<uint32_t>(safe_framerate));
+      if (!av1_cbr && config.vbv_percentage_increase > 0) {
         enc_config.rcParams.vbvBufferSize += static_cast<uint32_t>(static_cast<uint64_t>(enc_config.rcParams.vbvBufferSize) * config.vbv_percentage_increase / 100);
       }
       // §K.nvenc.vbvinit v1.5.201 (Fix Q.4)：vbvInitialDelay 預設 0 → VBV buffer
@@ -537,6 +554,13 @@ namespace nvenc {
       // GOP 拿到完整配額 → 一開始就銳利。額外啟動延遲僅 ~1.2 frame（可忽略），
       // 驅動不支援自訂 initial delay 會自動 clamp。
       enc_config.rcParams.vbvInitialDelay = enc_config.rcParams.vbvBufferSize;
+    }
+    if (av1_cbr) {
+      BOOST_LOG(info) << "[VIPLE-NVENC] AV1 CBR target " << client_config.bitrate
+                      << " kbps -> encoder average " << (enc_config.rcParams.averageBitRate / 1000)
+                      << " kbps max " << (enc_config.rcParams.maxBitRate / 1000)
+                      << " kbps vbv " << enc_config.rcParams.vbvBufferSize
+                      << " bits (1 frame, no +20%)";
     }
 
     auto set_h264_hevc_common_format_config = [&](auto &format_config) {
@@ -787,8 +811,9 @@ namespace nvenc {
     stored_init_params = init_params;
     stored_init_params.encodeConfig = &stored_enc_config;
     pin_level_for_reconfigure(client_config.videoFormat);
-    // §ABR-ADAPT：0=H.264、1=HEVC、2=AV1；第二個參數＝這個編碼器初始化用的碼率（10 秒行的 enc=）
-    abr_signals::reset(client_config.videoFormat, static_cast<int>(stored_enc_config.rcParams.averageBitRate / 1000));
+    // §ABR-ADAPT：0=H.264、1=HEVC、2=AV1。enc 記控制器要求的 kbps，不記 AV1 縮放後的 average，
+    // 否則 10 秒行的 enc 會比 applied 少一截，被看成決定沒進編碼器。
+    abr_signals::reset(client_config.videoFormat, client_config.bitrate);
 
     if (async_event_handle) {
       NV_ENC_EVENT_PARAMS event_params = {min_struct_version(NV_ENC_EVENT_PARAMS_VER, sdk12_ver::event_params)};
@@ -1266,9 +1291,16 @@ namespace nvenc {
 
     uint32_t old_avg = stored_enc_config.rcParams.averageBitRate;
     uint32_t old_vbv = stored_enc_config.rcParams.vbvBufferSize;
-    uint32_t new_avg = static_cast<uint32_t>(bitrate_kbps) * 1000;
+    uint32_t old_max = stored_enc_config.rcParams.maxBitRate;
+    // 跟建立時同一條 AV1 縮放。只縮 average、max 維持要求值；VBV 下面照新舊 average 的比例縮，比例與控制器一致。
+    const bool av1_cbr = encoder_params.video_format == 2;
+    const uint32_t requested_bps = static_cast<uint32_t>(static_cast<uint64_t>(bitrate_kbps) * 1000);
+    uint32_t new_avg = av1_cbr ? av1_cbr_average_bps(requested_bps) : requested_bps;
 
     stored_enc_config.rcParams.averageBitRate = new_avg;
+    if (av1_cbr) {
+      stored_enc_config.rcParams.maxBitRate = requested_bps;
+    }
     if (old_avg > 0 && old_vbv > 0) {
       stored_enc_config.rcParams.vbvBufferSize = static_cast<uint32_t>(
         static_cast<uint64_t>(new_avg) * old_vbv / old_avg);
@@ -1288,6 +1320,7 @@ namespace nvenc {
       stored_enc_config.rcParams.averageBitRate = old_avg;
       stored_enc_config.rcParams.vbvBufferSize = old_vbv;
       stored_enc_config.rcParams.vbvInitialDelay = old_vbv;
+      stored_enc_config.rcParams.maxBitRate = old_max;
       return false;
     }
 
