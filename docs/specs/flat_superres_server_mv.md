@@ -206,6 +206,9 @@ S1 建議的「先升級 client 空間放大」已實作：
 - **Linux Vulkan／libplacebo（`plvk.cpp`）**：只有來源小於目標時才切換放大器。
   品質模式在獨立顯卡用 Spline36＋CAS，內顯用 Catmull-Rom＋CAS（避開 EWA
   Lanczos 在 Intel UHD 的 16.8 ms）；平衡模式用 Catmull-Rom；關閉維持雙線性。
+- **Linux Vulkan FRUC present（`vkfruc.frag`／`vkfruc_interp.frag`）**：開補幀時
+  畫面不經 `plvk`，因此這兩個 shader 也依同一個 `upscaleMode` push constant
+  改用 Catmull-Rom／Catmull-Rom＋CAS。
 - **Windows D3D11（`d3d11va.cpp`）**：未開補幀時用 Catmull-Rom YUV shader；
   FRUC 路徑的最終 blit 用 Catmull-Rom，品質模式再加 CAS。等比／縮小時仍用
   原本的線性 shader，不多花成本。

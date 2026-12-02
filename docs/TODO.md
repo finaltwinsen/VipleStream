@@ -11,6 +11,7 @@
 |---|---|---|
 | **Active（M0～M4a 與 2.0.x 已發佈；剩下列尾項）** | **§VR** 2.0 Steam Frame（桌面模式 + PCVR） | 設計見 `docs/vr_architecture.md`、`docs/vr_protocol.md`、`docs/steam_frame_client.md`、`docs/steamvr_driver.md`；完成史在 git log。近期待辦見下方各日期章節與「§VR 補充」。**早期留下、還沒收掉的（多數要核對是否仍成立）**：(1) V4／V5 未解——9 次中 3 次 vrcompositor 自己重畫第 0 層（T4 圖案解不出）；消費端停止／standby 時 vrcompositor `AcquireSync` 逾時、`ReleaseSync 0x887a0001`，根因未明；維護 tick 每 60 s 建 D3D11 device 對串流的影響未量；RTSP dynamicRange 覆寫在現行 client 下觸發不到。(2) V5／V6 延後——註銷 hook／`--steamvr-driver uninstall`、T5／T7、PoC-10、PoC-5a（selftest `--preset` 未實作）；G-DRV 2（T4 不經 manual 的 1 h hold、`reproj` 獨立量測、Present 間隔 p99 要逐幀 log）、3／3'／3''（要 `--probe space` 與 `gdrv:chaperone-offset` preset）、4b／4c、5（空白注入）、6（T7）；`--attach-session`、`--only cleanup`；stub 模式下 guard 不還原；session 結束後 SteamVR 不會自動關（待核對）；上行 tracking 在下行斷線後改走 QUIC 且不回 ENet；GPU copy timestamp 抽樣；S3-09 重定值待確認（vr_architecture §8.2）。(3) XR 桌面——XR 模式平面 backend 仍建 swapchain、開場 shader 預熱；VAAPI 比軟解 R +3 的固定偏移（Frame iris 待實機比對）；Frame 左手面鍵幾何與左 view 開關實機確認。(4) 配戴 A/B——A4 overscan 0 vs 3；錯配若真的發生，再把 release 與 publish 併進同一段 queueMutex；§VR-REARM 的 Frame 實機驗證。(5) Windows CLI 串流行程被強制結束後可能停在結束階段（剩 1 條執行緒、`taskkill` 殺不掉、鎖住 `temp\moonlight`；打包腳本已改成把鎖住的檔案移到 `temp\moonlight.locked-*`），根因未查。(6) 實機 PoC-2b／G-β、PoC-F-pre（要使用者在場）。見下方「§VR 補充」 |
 | **Active (已建置，逐項驗證大多還沒做)** | **§PERF-R2** 第二輪效率審查（2026-11-13～14） | A 節 49 項（不需實機就能改的）：47 項完成、2 項做了一半（A15 的 AVCodec／PyroWave 那一半、A21 的設定頁 VR 區 Loader），沒有略過或撤回的。Windows client／server、Android、頭盔 aarch64 都建得出來，Windows client `--help` 連跑兩次 rc=0；頭盔 11-14 兩場無人、三場配戴整場正常（注視點分塊走頂點屬性那條路）。**還沒做**：macOS server 的建置、依總表逐項驗、A25／A39 的畫面逐像素比對。B 節 32 項（要實機量測或配戴才能決定）還沒動。細節見下方「§PERF-R2」一節與本機 `temp/perf_review_1113/r2fix_00_summary.md` |
+| **Active (Windows 已實作、驗測中)** | **§VR-RSCALE-AUTO** 依實測自動調整遊戲算圖解析度 | 2026-12-02：driver 的 `GetRecommendedRenderTargetSize`（既有 `vr_render_scale_pct`，下限開到 50）加上每款遊戲的記憶。server 只量 driver timing 的虛擬 vsync：`late ≥5%` 且 `missed ≥3%`（或 `submit/present <97%`）連續 20 秒降一階；乾淨 60 秒升一階；試升 40 秒內失敗退回並把等待加倍（60→600 秒）；下限 50%、上限是使用者設定。**順序：先降算圖（幀率與延遲不變），到下限才交給 client 的 §VR-RATE-AUTO 降幀率。** 每 app 記憶在 `vr_render_scale.json`，下一次遊戲啟動生效；server 也會即時送給 driver。設定頁 VR 分頁多了「自動／固定」與上限；client 有提示與 VR 說明面板的 `Render N%`。設計與量測 `docs/specs/vr_render_scale_auto.md`。**剩**：host 端到端驗測（正常不誤降／人為加大算圖會降／降了撐得住／解除後升回）、Linux VR server 接上同一組樣本（目前沒有 driver／timing 來源）。 |
 | **Active (Windows 已實作、已量測並定案；Linux server 待做)** | **§VR-FRUC-SRV** VR server 協力向量補幀 | Windows host 在編碼前對每眼原始 VR 影像（含注視點分塊）做 D3D11 階層區塊比對，先扣已知頭部旋轉再留殘差；沿用 §VR-GAME-MV 的 `T_MV` 通道（新增 `server_assist`／`host_off`／`head_rot_subtracted` 旗標），頭盔只做一次 RG16F 雙線性位移＋混合，不再跑本地光流。`/launch` 帶 `vrSrvFruc=1`、`vr_fruc_srv` 預設 enabled；`--vr-synth-mode auto`（預設）與 `server` 都只走 server／遊戲 MV，server 不支援或自動停用時安全退回 runtime ATW。實測（Eleven Table Tennis、144 Hz 半速、tiles）：頭盔 video GPU 2.45→1.34 ms、synth GPU 6.10→3.10 ms、功耗 17.30→15.47 W、MTP +0.70 ms（誤差內）、向量 160 kbps；離線 VMAF 轉頭 +1.04、靜止 −0.46（誤差內）；600 秒 0 當機、auto_off=0。設計與量測 `docs/specs/vr_fruc_server_assist.md`。**剩**：Linux VR server（CachyOS，預估 2～3 天）、單路徑（非 multilink）通道、靜止畫面柔化調校、非同步向量讀回。 |
 | **Active (Windows／Linux 已實作、已量測；Android 未做)** | **§FLAT-FRUC-SRV** 平面串流 server 協力補幀 | 2.0.379（`4c24a68d`）＋ 2.0.380 支援 AV1：host 在編碼前用原始畫面算 1/8 網格向量（MED＋Exp-Golomb，60 fps 約 1.9～4.7 Mbps；AV1 桌面動態實測 668～680 kbps）包成 SEI（H.264/HEVC）或 `OBU_PADDING`（AV1）隨影像送出；client D3D11 只做位移＋混合（Intel 內顯 2.12～3.54 ms／幀、NVIDIA 0.20 ms）。**Linux 2.0.382 起**以 Vulkan 1.1 compute 後端支援（CPU 解碼 → 8-bit YUV420P/NV12 上傳，GTX 1660 Ti 實測 0.35～0.39 ms／幀、向量 100%，HEVC／AV1／H.264 都通）。設定頁兩個模式（內插／外推）＋CLI `--fruc-backend server\\|server-ll`、能力位元 0x1000、可選 `<VipleStreamFlatFrucSrvReason>`、`sunshine.conf` 的 `flat_fruc_srv`（預設開）；自動選碼維持 AV1 優先、無向量或主機不支援時自動退回 Generic 並顯示原因。離線 VMAF（補幀幀）51.5 對 Generic 40.9；端到端 H.264/HEVC/AV1 皆 120 fps、0 dropped、向量 100%。**2.0.383**：新安裝預設改「主機協力（內插）」；host 依量到的向量成本／出幀間隔自動停用（15 秒遲滯、60/180/300 秒再試，實測模擬 90 ms／幀於 25 秒停用、85 秒恢復並切回），client 另有兩窗口體驗門檻；單幀殘差信心讓 cut +0.24 dB、其他 6 段不變差。**剩**：Android client 後端、Linux server、flick（運動快門）的逐像素信心、主觀體感與玻璃到玻璃延遲；Linux 後端 2.0.384 起優先用 Vulkan 硬解（失敗才退回 CPU），仍固定 8-bit（10-bit／4:4:4 待後續）。設計與量測 `docs/specs/flat_fruc_server_assist.md`、`temp/agents/1201/J_compare.md`、`temp/agents/1201/STATUS_V1.md` |
 | **Active (已實作並驗證 Windows；XR 桌面待 Frame 實測)** | **§H.4-AUTO／§H.4-SWITCH** client 解析度／更新率「自動（本機螢幕最佳）」＋host VDD 跟著切 | 2026-10-01：server `/serverinfo` 在 dd 開啟且 `output_name` 對得到已啟用裝置時回報該裝置**可切換的最高模式**＋`<DisplayModeSwitchable>1`（`EnumDisplaySettingsW` 列舉、快取 10 秒；否則退回 primary 目前模式）；client 解析度與 FPS 各加「自動」（新安裝預設；既有設定保留原值），串流時取串流視窗所在螢幕的桌面模式，與 host 可切換最高模式取小，預設位元率跟著重算；CLI `--resolution auto`／`--fps auto`。**已驗**（`<host>` VDD 閒置 1080p180）：serverinfo 回 3840x2160@244；1440p120、4K120 host 都切到要求模式、結束回 1080p180；自動在 1080p180 client 串 1920x1080@180、位元率 35 Mbps。S1（linux-builder x86_64 Flatpak＋無頭 Monado，runtime 20 Hz）：XR 桌面自動解析成 2560x1440@20、位元率 13 Mbps；順帶發現要求的 Hz 不在 VDD 模式表時 Windows 設模式整個失敗（1610）→ 加 §H.4-SNAP（顯示器改設 ≥ 要求值的最小可用 Hz），重測 host 切到 2560x1440@60。設定頁「自動」兩個項目已目視確認並補 zh_TW 翻譯（2026-10-02）。**待做**：XR 桌面自動在 Frame 實測（Frame 實際 72 Hz，預期 host 顯示器 snap 到 90 Hz、串流 72 fps）。 |
@@ -47,6 +48,27 @@
 ---
 
 ## 各章節待辦補充
+
+### 2026-12-02：VR 依實測自動調整算圖解析度（§VR-RSCALE-AUTO）
+
+- **做了什麼**：host 只量 driver timing ring 的虛擬 vsync（`late`＝這一張用掉 >1 格的次數、`missed`＝總共跳過的格數）
+  與 `SubmitLayer` 次數，10 秒一個視窗、開場 20 秒不判斷。連續 2 個視窗 `late ≥5%` 且 `missed ≥3%`（或
+  `submit/present <97%`）就把「這款遊戲的建議算圖比例」降一階並記住；乾淨 60 秒升一階；試升 40 秒內又撐不住就退回，
+  等待加倍（60→120→240→480→600 秒）；下限 50%、上限是 `vr_render_scale_pct`（50–250，經 `vr_render_target_max` 夾住）。
+  **先降算圖再降幀率**：算圖不改幀率、延遲、位元率，只讓畫面變柔；到 50% 還撐不住才由 client 的 §VR-RATE-AUTO 降半速。
+- **控制點**：SteamVR driver 的 `GetRecommendedRenderTargetSize`（既有 §VR-RENDER-SCALE 放大路徑，下限開到 50）。
+  遊戲多半在啟動時讀一次，所以是「記住，下一次啟動生效」；server 也用新的 `VRIPC_ST_SET_RENDER_SCALE` 即時送給
+  driver，同一場裡遊戲自己重開就吃得到。SteamVR 的 `resolutionScale` 只能往上、要改使用者設定，不採用。
+- **檔案**：`Sunshine/src/vr/vr_render_scale_auto.h`（純判斷）、`vr_render_scale.{h,cpp}`（每 app 記憶、log、S→C 通知）、
+  `Sunshine/src/vr/vr_fovea_profile.h`（下限 50）、`Sunshine/src/{config.h,config.cpp,nvhttp.cpp,stream.cpp}`、
+  `Sunshine/src/vr/vr_orchestrator.cpp`、`Sunshine/src/vr/vr_ipc_abi.h`、`Sunshine/src/vr/vr_bridge.h`、
+  `Sunshine/src/platform/windows/vr_bridge_win.cpp`、`.../steamvr_driver/{driver_context.h,driver_main.cpp,ipc_client.cpp,hmd_device.h,hmd_device.cpp}`、
+  `Sunshine/src/platform/linux/vr_stub.cpp`、`VipleVr.h`（兩份）、client `streaming/session.{h,cpp}` 與
+  `streaming/xr/{xrhotkeys.cpp,xrhotkeyspanel.h}`、設定頁 `config.html`／`configs/tabs/Vr.vue`／locale、單元測試
+  `test_vr_render_scale_auto.cpp`。設定檔與 log 標籤在 `Sunshine/docs/configuration.md`、`docs/log_tags.md`；
+  設計在 `docs/specs/vr_render_scale_auto.md`。
+- **剩**：host 端到端驗測（正常不誤降／人為加大建議尺寸會降／降了撐得住／解除後升回）；Linux VR server 目前沒有
+  driver／timing 樣本，等 §B6 有來源再接上（判斷與記憶都不用改）。
 
 ### 2026-12-01 夜：平面串流 server 協力補幀（§FLAT-FRUC-SRV，2.0.379）
 
@@ -1045,9 +1067,10 @@ lazy fetch 兩條路徑都已接 ModelFetcher（見總覽 §SLIM）。還沒做�
 
 ### §UPSCALE-2D client 端空間放大（2026-12-02，2.0.386）
 
-- **做了什麼**：串流解析度低於視窗／螢幕時，Linux Vulkan（`plvk.cpp`）品質模式改用 3-tap Spline36＋對比自適應 CAS（獨立顯卡）或 Catmull-Rom＋CAS（內顯）；平衡模式用 Catmull-Rom、不掛 CAS；關閉＝原本雙線性。Windows D3D11 未開補幀時用 Catmull-Rom YUV shader，FRUC 最終 blit 用 Catmull-Rom（品質再加 CAS）。只有來源 < 目標才啟用，等比／縮小仍走 `pl_render_fast_params`／線性 shader。設定頁「放大品質：品質／平衡／關閉」（預設品質），效能浮層多一行「放大: …」。
+- **做了什麼**：串流解析度低於視窗／螢幕時，Linux Vulkan（`plvk.cpp`）品質模式改用 3-tap Spline36＋對比自適應 CAS（獨立顯卡）或 Catmull-Rom＋CAS（內顯）；平衡模式用 Catmull-Rom、不掛 CAS；關閉＝原本雙線性。**開補幀時 Linux 走 VkFrucRenderer 自己的 present**，因此 `vkfruc.frag`／`vkfruc_interp.frag` 也依同一個設定改成 Catmull-Rom／Catmull-Rom+CAS（push constant 第三格）。Windows D3D11 未開補幀時用 Catmull-Rom YUV shader，FRUC 最終 blit 用 Catmull-Rom（品質再加 CAS）。只有來源 < 目標才啟用，等比／縮小仍走原本線性路徑。設定頁「放大品質：品質／平衡／關閉」（預設品質），效能浮層多一行「放大: …」。
 - **量測**（本機、`temp/u4/`）：REMNANT 720p→1080p @8 Mbps，離線 VMAF 雙線性 51.40 → Spline36+CAS（抗振鈴 0.8）62.99、Catmull-Rom+CAS 62.29。每幀 GPU 成本（libplacebo 同參數、1440p）：CachyOS GTX 1660 Ti 雙線性 0.082 → Spline36+CAS 0.525 ms（+0.44，達 <1 ms 目標）；開發機 Intel UHD 雙線性 0.55 → Catmull-Rom+CAS 2.65 ms（+2.1，未達 <1 ms，但仍在 60 fps 預算內）。EWA Lanczos 在 Intel 要 16.8 ms、Spline36 4.8 ms，因此內顯改用 Catmull-Rom。
-- **還沒做**：CachyOS／Windows 實機全螢幕截圖比對、EGL／DRM（非 Vulkan fallback）仍為雙線性、Android client 未做、macOS 未做。VR 的 `xrvideo.cpp` 原本就是 Catmull-Rom（注視點路徑另有 CAS），這次沒有改。
+- **實機**：CachyOS 2.0.387 連 host，1280x720 串流到 1920x1080 全螢幕（REMNANT 主選單）；效能浮層顯示「放大: Catmull-Rom + CAS」，關閉模式顯示「bilinear」；client log 有 `[VIPLE-UPSCALE] Vulkan FRUC present: mode=2/0`。Windows 2.0.386 同一畫面顯示「Catmull-Rom + CAS」。截圖 `temp/u4/u4cachy3_full.png`、`u4cachy_off2_full.png`、`win_quality_menu_window.png`。
+- **還沒做**：Windows 2.0.387 的第二次實機（host 重啟後連線被舊 session 擋住）、EGL／DRM（非 Vulkan fallback）仍為雙線性、Android client、macOS。VR 的 `xrvideo.cpp` 原本就是 Catmull-Rom（注視點路徑另有 CAS），這次沒有改。
 
 ### 已排除（驗證後不再重查）
 
