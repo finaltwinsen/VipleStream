@@ -3640,6 +3640,10 @@ bool VkFrucRenderer::initialize(PDECODER_PARAMETERS params)
         return false;
     }
     m_VideoFormat = params->videoFormat;
+    // §UPSCALE-2D：讀取使用者的放大品質（0=關閉、1=平衡、2=品質）。
+    if (auto* upsPrefs = StreamingPreferences::get()) {
+        m_UpscaleMode = static_cast<int>(upsPrefs->upscalingMode);
+    }
     // §J.3.e.2.i.56 (v1.4.121) — capture server stream fps for chainBusy threshold.
     // params->frameRate 是 server fps (Sunshine 端推流速率), autotier 用
     // 1000/m_StreamFps 算 frame budget, chainBusy > budget*0.72 視為 chain 太重.
@@ -5476,10 +5480,16 @@ bool VkFrucRenderer::createYcbcrSamplerAndLayouts()
         return false;
     }
 
+    // §UPSCALE-2D：real-frame shader 需要 {srcW, srcH, upscaleMode, pad}。
+    VkPushConstantRange pcRealRange = {};
+    pcRealRange.stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+    pcRealRange.size = 16;
     VkPipelineLayoutCreateInfo plCi = {};
     plCi.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
     plCi.setLayoutCount = 1;
     plCi.pSetLayouts = &m_DescSetLayout;
+    plCi.pushConstantRangeCount = 1;
+    plCi.pPushConstantRanges = &pcRealRange;
     if (pfnCreatePL(m_Device, &plCi, nullptr, &m_GraphicsPipelineLayout) != VK_SUCCESS) {
         SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
                      "[VIPLE-VKFRUC] §J.3.e.2.i.3.b vkCreatePipelineLayout failed");
@@ -7409,7 +7419,7 @@ void VkFrucRenderer::renderFrameVAAPIImport(AVFrame* frame)
     auto pfnCmdPushConst = pfnGDPA2
         ? (PFN_vkCmdPushConstants)pfnGDPA2(m_Device, "vkCmdPushConstants")
         : nullptr;
-    struct { int srcW, srcH, _pad0, _pad1; } pcInterp = { (int)W, (int)H, 0, 0 };
+    struct { int srcW, srcH, upscaleMode, _pad; } pcInterp = { (int)W, (int)H, m_UpscaleMode, 0 };
 
     // Interp 幀（imgIdxA）— dual + frucActive + pipeline 存在才 render。
     if (dualPresentThisFrame && frucActive
@@ -11141,7 +11151,7 @@ void VkFrucRenderer::recordFrucPartC_InterpRenderPass(VkCommandBuffer postCmd,
     m_RtPfn.CmdBindDescriptorSets(postCmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
                                   m_InterpPipelineLayout, 0,
                                   1, &descSet, 0, nullptr);
-    struct { int srcW, srcH, _pad0, _pad1; } pcInterp = { srcW, srcH, 0, 0 };
+    struct { int srcW, srcH, upscaleMode, _pad; } pcInterp = { srcW, srcH, m_UpscaleMode, 0 };
     if (pfnCmdPushConst) {
         pfnCmdPushConst(postCmd, m_InterpPipelineLayout,
                          VK_SHADER_STAGE_FRAGMENT_BIT,
@@ -11185,7 +11195,7 @@ void VkFrucRenderer::recordFrucPartC_RealFrameRenderPass(VkCommandBuffer postCmd
         m_RtPfn.CmdBindDescriptorSets(postCmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
                                       m_InterpPipelineLayout, 0,
                                       1, &m_RealCurrRgbDescSet, 0, nullptr);
-        struct { int srcW, srcH, _pad0, _pad1; } pcReal = { srcW, srcH, 0, 0 };
+        struct { int srcW, srcH, upscaleMode, _pad; } pcReal = { srcW, srcH, m_UpscaleMode, 0 };
         if (pfnCmdPushConst) {
             pfnCmdPushConst(postCmd, m_InterpPipelineLayout,
                              VK_SHADER_STAGE_FRAGMENT_BIT,
@@ -11196,6 +11206,12 @@ void VkFrucRenderer::recordFrucPartC_RealFrameRenderPass(VkCommandBuffer postCmd
         m_RtPfn.CmdBindDescriptorSets(postCmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
                                       m_GraphicsPipelineLayout, 0,
                                       1, &m_SlotDescSet[slot], 0, nullptr);
+        if (m_FrameFns.CmdPushConstants) {
+            struct { int srcW, srcH, upscaleMode, _pad; } pcReal = { srcW, srcH, m_UpscaleMode, 0 };
+            m_FrameFns.CmdPushConstants(postCmd, m_GraphicsPipelineLayout,
+                                        VK_SHADER_STAGE_FRAGMENT_BIT,
+                                        0, sizeof(pcReal), &pcReal);
+        }
     }
     m_RtPfn.CmdDraw(postCmd, 3, 1, 0, 0);
     drawOverlayInRenderPass(postCmd);
@@ -13248,8 +13264,8 @@ void VkFrucRenderer::renderFrame(AVFrame* frame)
             m_RtPfn.CmdBindDescriptorSets(postCmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
                                           m_InterpPipelineLayout, 0,
                                           1, &m_InterpDescSet, 0, nullptr);
-            struct { int srcW, srcH, _pad0, _pad1; } pcInterp = {
-                (int)hwW, (int)hwH, 0, 0
+            struct { int srcW, srcH, upscaleMode, _pad; } pcInterp = {
+                (int)hwW, (int)hwH, m_UpscaleMode, 0
             };
             pfnCmdPushConst_p2b(postCmd, m_InterpPipelineLayout,
                                 VK_SHADER_STAGE_FRAGMENT_BIT,
@@ -13274,8 +13290,8 @@ void VkFrucRenderer::renderFrame(AVFrame* frame)
             m_RtPfn.CmdBindDescriptorSets(postCmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
                                           m_InterpPipelineLayout, 0,
                                           1, &m_RealCurrRgbDescSet, 0, nullptr);
-            struct { int srcW, srcH, _pad0, _pad1; } pcReal = {
-                (int)hwW, (int)hwH, 0, 0
+            struct { int srcW, srcH, upscaleMode, _pad; } pcReal = {
+                (int)hwW, (int)hwH, m_UpscaleMode, 0
             };
             pfnCmdPushConst_p2b(postCmd, m_InterpPipelineLayout,
                                 VK_SHADER_STAGE_FRAGMENT_BIT,
@@ -14659,8 +14675,8 @@ void VkFrucRenderer::renderFrame(AVFrame* frame)
         m_RtPfn.CmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
                                       m_InterpPipelineLayout, 0,
                                       1, &m_InterpDescSet, 0, nullptr);
-        struct { int srcW, srcH, _pad0, _pad1; } pcInterp = {
-            frame ? frame->width : 0, frame ? frame->height : 0, 0, 0
+        struct { int srcW, srcH, upscaleMode, _pad; } pcInterp = {
+            frame ? frame->width : 0, frame ? frame->height : 0, m_UpscaleMode, 0
         };
         if (pfnCmdPushConst) {
             pfnCmdPushConst(cmd, m_InterpPipelineLayout, VK_SHADER_STAGE_FRAGMENT_BIT,
@@ -14696,8 +14712,8 @@ void VkFrucRenderer::renderFrame(AVFrame* frame)
         m_RtPfn.CmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
                                       m_InterpPipelineLayout, 0,
                                       1, &m_InterpDescSet2, 0, nullptr);
-        struct { int srcW, srcH, _pad0, _pad1; } pcInterp2 = {
-            frame ? frame->width : 0, frame ? frame->height : 0, 0, 0
+        struct { int srcW, srcH, upscaleMode, _pad; } pcInterp2 = {
+            frame ? frame->width : 0, frame ? frame->height : 0, m_UpscaleMode, 0
         };
         if (pfnCmdPushConst2) {
             pfnCmdPushConst2(cmd, m_InterpPipelineLayout, VK_SHADER_STAGE_FRAGMENT_BIT,
@@ -14745,8 +14761,8 @@ void VkFrucRenderer::renderFrame(AVFrame* frame)
         m_RtPfn.CmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
                                       m_InterpPipelineLayout, 0,
                                       1, &m_RealCurrRgbDescSet, 0, nullptr);
-        struct { int srcW, srcH, _pad0, _pad1; } pcReal = {
-            frame ? frame->width : 0, frame ? frame->height : 0, 0, 0
+        struct { int srcW, srcH, upscaleMode, _pad; } pcReal = {
+            frame ? frame->width : 0, frame ? frame->height : 0, m_UpscaleMode, 0
         };
         auto getDevPa3 = (PFN_vkGetDeviceProcAddr)m_pfnGetInstanceProcAddr(
             m_Instance, "vkGetDeviceProcAddr");
@@ -14766,6 +14782,14 @@ void VkFrucRenderer::renderFrame(AVFrame* frame)
         m_RtPfn.CmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
                                       m_GraphicsPipelineLayout, 0,
                                       1, &m_SlotDescSet[slot], 0, nullptr);
+        if (m_FrameFns.CmdPushConstants) {
+            struct { int srcW, srcH, upscaleMode, _pad; } pcReal = {
+                frame ? frame->width : 0, frame ? frame->height : 0, m_UpscaleMode, 0
+            };
+            m_FrameFns.CmdPushConstants(cmd, m_GraphicsPipelineLayout,
+                                        VK_SHADER_STAGE_FRAGMENT_BIT,
+                                        0, sizeof(pcReal), &pcReal);
+        }
         bool expected = false;
         if (dualPresentThisFrame &&
             s_realPathLogged.compare_exchange_strong(expected, true)) {
@@ -16337,8 +16361,8 @@ void VkFrucRenderer::renderFrameSw(AVFrame* frame)
         m_RtPfn.CmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
                                       m_InterpPipelineLayout, 0,
                                       1, &m_InterpDescSet, 0, nullptr);
-        struct { int srcW, srcH, _pad0, _pad1; } pcInterp = {
-            (int)m_SwImageWidth, (int)m_SwImageHeight, 0, 0
+        struct { int srcW, srcH, upscaleMode, _pad; } pcInterp = {
+            (int)m_SwImageWidth, (int)m_SwImageHeight, m_UpscaleMode, 0
         };
         if (pfnCmdPushConst) {
             pfnCmdPushConst(cmd, m_InterpPipelineLayout, VK_SHADER_STAGE_FRAGMENT_BIT,
@@ -16366,6 +16390,14 @@ void VkFrucRenderer::renderFrameSw(AVFrame* frame)
     m_RtPfn.CmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
                                   m_GraphicsPipelineLayout, 0,
                                   1, &m_SlotDescSet[slot], 0, nullptr);
+    if (m_FrameFns.CmdPushConstants) {
+        struct { int srcW, srcH, upscaleMode, _pad; } pcReal = {
+            (int)m_SwImageWidth, (int)m_SwImageHeight, m_UpscaleMode, 0
+        };
+        m_FrameFns.CmdPushConstants(cmd, m_GraphicsPipelineLayout,
+                                    VK_SHADER_STAGE_FRAGMENT_BIT,
+                                    0, sizeof(pcReal), &pcReal);
+    }
     m_RtPfn.CmdDraw(cmd, 3, 1, 0, 0);
     drawOverlayInRenderPass(cmd);  // overlay 疊在 real frame pass 上.
     m_RtPfn.CmdEndRenderPass(cmd);

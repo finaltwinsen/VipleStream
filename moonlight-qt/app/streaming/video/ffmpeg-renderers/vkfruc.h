@@ -1292,6 +1292,9 @@ private:
     //   5. end cmd, submit (waits both acquireSems, signals both renderDones)
     //   6. present imgA, present imgB
     bool             m_DualMode             = false;
+    // §UPSCALE-2D（2026-12-02）：swapchain 比串流大時的放大方式。
+    // 0=關閉（雙線性）、1=Catmull-Rom、2=Catmull-Rom+CAS。
+    int              m_UpscaleMode          = 2;
     // §B2 2026-05-06 — TRIPLE 60→180. Strictly subset of m_DualMode (i.e.
     // m_TripleMode=true → m_DualMode=true). Enables 3-present (interp_1 at
     // 1/3 + interp_2 at 2/3 + real) instead of 2-present. Gated by env var
