@@ -1946,9 +1946,11 @@ void D3D11VARenderer::bindColorConversion(bool frameChanged, AVFrame* frame)
         // 以外的情況（縮小）維持原本的雙線性 shader，不多花成本。
         const int srcW = frame->width  > 0 ? frame->width  : m_DecoderParams.width;
         const int srcH = frame->height > 0 ? frame->height : m_DecoderParams.height;
+        const int dstW = m_ViewportWidth  > 0 ? m_ViewportWidth  : m_DisplayWidth;
+        const int dstH = m_ViewportHeight > 0 ? m_ViewportHeight : m_DisplayHeight;
         const bool upscaling = m_UpscalingMode != StreamingPreferences::US_OFF &&
-                               m_DisplayWidth > 0 && m_DisplayHeight > 0 &&
-                               (srcW < m_DisplayWidth || srcH < m_DisplayHeight);
+                               dstW > 0 && dstH > 0 &&
+                               (srcW < dstW || srcH < dstH);
 
         if (upscaling) {
             m_RenderDeviceContext->PSSetShader(m_VideoPixelShaders[PixelShaders::GENERIC_YUV_420_BICUBIC].Get(), nullptr, 0);
@@ -2153,6 +2155,8 @@ void D3D11VARenderer::setViewport(int width, int height)
     vp.MinDepth = 0;
     vp.MaxDepth = 1;
     m_RenderDeviceContext->RSSetViewports(1, &vp);
+    m_ViewportWidth = width;
+    m_ViewportHeight = height;
 }
 
 // VipleStream: Blit a BGRA SRV full-screen using the overlay shader + FRUC blit vertex buffer.

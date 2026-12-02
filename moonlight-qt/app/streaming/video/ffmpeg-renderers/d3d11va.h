@@ -111,6 +111,11 @@ private:
     DXGI_FORMAT m_TextureFormat;
     int m_DisplayWidth;
     int m_DisplayHeight;
+    // §UPSCALE-2D：目前 viewport 的大小（FRUC 中間 RT 是串流解析度，
+    // 直接輸出才是顯示解析度）。判斷要不要用高品質 shader 時要看這個，
+    // 不能只看 m_DisplayWidth，否則 FRUC 的 1:1 中繼渲染會被多濾一次。
+    int m_ViewportWidth = 0;
+    int m_ViewportHeight = 0;
     // VipleStream: FRUC render targets live at stream resolution (fruW x fruH).
     // When rendering video into them, the D3D viewport must match the RT size —
     // otherwise D3D clips the vertex-shader output to the RT bounds and only
