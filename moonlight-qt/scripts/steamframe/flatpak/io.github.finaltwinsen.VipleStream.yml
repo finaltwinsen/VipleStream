@@ -231,6 +231,9 @@ modules:
       - --enable-hwaccel=av1_vulkan
       - --enable-decoder=h264_v4l2m2m
       - --enable-decoder=hevc_v4l2m2m
+      # §VR-AV1（2026-12-02）：上游 FFmpeg 的 v4l2m2m 沒有 AV1 decoder；頭盔 0.5.11（kernel 7.2）的 iris
+      # 已列 AV01 stateful。用 ffmpeg-v4l2m2m-av1.patch 補上格式對應與 decoder 註冊，這一行才會生效。
+      - --enable-decoder=av1_v4l2m2m
       - --enable-libdav1d
       - --enable-decoder=libdav1d
       - --enable-v4l2-request
@@ -247,6 +250,10 @@ modules:
       # 頭盔 iris 偶發整場沒畫面時的現象（開場多一張 pts=0 的空影格、之後驅動不再吃輸入）對得上這個順序問題。
       - type: patch
         path: ffmpeg-v4l2m2m-last-buffer.patch
+      # §VR-AV1：FFmpeg 的 v4l2m2m 只註冊 h263/h264/hevc/mpegx/vc1/vp8/vp9，沒有 AV1。iris（Steam Frame
+      # 0.5.11 起）是 stateful AV1，這個 patch 只加格式對應與 decoder 註冊，不改封包流程。
+      - type: patch
+        path: ffmpeg-v4l2m2m-av1.patch
 
   # libplacebo 選 B（v7.360.1）。若和 FFmpeg 9 的 libav helper 編不過，退回 A：
   # Flathub 的 4d82c689 加 libplacebo-disable-internally-synchronized-queues.patch

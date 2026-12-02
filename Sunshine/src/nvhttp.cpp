@@ -1961,18 +1961,22 @@ namespace nvhttp {
    */
   std::shared_ptr<const ::vr::negotiated_t> vr_negotiate(pt::ptree &tree, const ::vr::launch_params_t &params, const std::string &caller_uuid, bool is_resume, int render_scale_pct = 0) {
     const bool server_hevc = video::active_hevc_mode >= 2;
+    // §VR-AV1（2026-12-02）：NVENC 的 AV1 有 VR intra refresh；client 只在頭盔 AV1 硬解可用時才會送這一位。
+    const bool server_av1 = video::active_av1_mode >= 2;
 
     auto neg = std::make_shared<::vr::negotiated_t>();
     neg->params = params;
     // §PYROWAVE-VR：client 只在使用者選了 PyroWave 時才送這一位，所以放最前面
     if ((params.codecs & VIPLE_VR_CODEC_PYROWAVE) && pyrowave::is_available()) {
       neg->codec = ::vr::codec_e::pyrowave;
+    } else if ((params.codecs & VIPLE_VR_CODEC_AV1) && server_av1) {
+      neg->codec = ::vr::codec_e::av1;
     } else if ((params.codecs & VIPLE_VR_CODEC_HEVC) && server_hevc) {
       neg->codec = ::vr::codec_e::hevc;
     } else if (params.codecs & VIPLE_VR_CODEC_H264) {
       neg->codec = ::vr::codec_e::h264;
     } else {
-      put_vr_error(tree, is_resume, 400, VIPLE_VR_ERR_CODEC_LIMIT, std::format("no common codec (client vrCodecs=0x{:x}, server supports {}; AV1 is not accepted yet)", params.codecs, server_hevc ? "hevc,h264"sv : "h264"sv));
+      put_vr_error(tree, is_resume, 400, VIPLE_VR_ERR_CODEC_LIMIT, std::format("no common codec (client vrCodecs=0x{:x}, server supports {}; av1={})", params.codecs, server_hevc ? "hevc,h264"sv : "h264"sv, server_av1));
       return nullptr;
     }
 

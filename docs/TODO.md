@@ -560,7 +560,7 @@ P0～P3 已完成並提交（2026-11-29，`39204f02`「通用 Linux server 安�
 4. **A2 主機畫面節拍對齊頭盔顯示＋A4 依實測動態調整延後挑影像**。**狀態：調查完（11-05），全部要頭盔驗**——`--vr-emulate` 不跑 OpenXR 迴圈、不送 LATCH，模擬頭盔量不到。候選（依序）：① 延後挑影像依顯示週期比例縮放（144 Hz 一格 6.94 ms，固定延後佔比太大）；② 依實測 GPU 完成時間（tail max、heldMiss）在 3～6 ms 間動態調。死路（不要重做）：host 目標餘裕 40%（撞頭盔合成器 GPU 忙碌段，重複幀 3.39%）、依晚到比例自動調餘裕（底噪讓積分器一路推到上限）、延後挑影像 > 6.5 ms（`kLatchSpanMaxUs`，7 ms 時 runtime 重投影 71 格）。調查報告：`temp/lat_a2/survey_out.md`。
 5. **A5 送深度圖層讓頭盔做位置修正＋D1 依實測延遲與頭部動作調整預測量**。**狀態：未開始**
 6. **A1 分片編碼與傳輸、A3 研究讓 SteamVR 少排一格**。**狀態：未開始**
-其他候選（排在後面、依量測決定）：B3 AV1（先確認 Frame 的 AV1 解碼延遲）、B4 影像封包 Wi-Fi 優先權、B5 批次收送（USO／RIO、sendmmsg）、
+其他候選（排在後面、依量測決定）：B3 AV1（**2026-12-02 已支援：頭盔 0.5.11 起 iris 有 AV1 stateful 硬解，見 §VR-AV1；剩實機對照**）、B4 影像封包 Wi-Fi 優先權、B5 批次收送（USO／RIO、sendmmsg）、
 E1 頭盔效能等級（注意電池保護斷電）、E2 熱路徑即時優先權、E3 熱路徑去鎖去配置。
 
 ### §LAT-2D 2D 串流延遲與體驗（Windows／Linux／Android 用戶端，2026-11-05 使用者：不是只有頭盔）
@@ -784,6 +784,17 @@ VR 的 [VIPLE-VR-LAT10] 與 §ABR-SHORTFALL 只在 VR session 生效；2D 走另
 - **§PKG-SYSTEMD 待做**：使用者撤銷授權後重登入，目視對話框顯示「VipleStream-Server」。setcap 改由通用安裝包負責，實機見 §LINUX-PORTABLE P5。
 - **字型**：串流 overlay 先用 AppImage 內建 Noto CJK、補 Arch 路徑——待串流中目視。
 - **§UPDATE-NOTES**：電腦版 client 更新對話框的摘要實際流程要等下一版發佈才看得到；host 常駐圖示的更新檢查還沒有摘要。
+
+### §VR-AV1 VR 串流 AV1 硬體解碼（2026-12-02）
+
+- **平台**：SteamOS 0.5.11（BUILD 20261201、kernel 7.2.0）起 iris `/dev/video-dec0` 有 `AV01` stateful（Main、level 6.1），
+  但 Flatpak 的上游 FFmpeg 沒有 `av1_v4l2m2m`。manifest 已加 `ffmpeg-v4l2m2m-av1.patch` 與
+  `--enable-decoder=av1_v4l2m2m`；頭盔實測 2880x1440@90 約 488 fps、4320x2160@90 約 265 fps（`-benchmark`，含輸出）。
+- **協商**：client 有 AV1 硬解且 host 宣告 AV1 時，VR「自動」優先 AV1（`vrCodecs` 帶 `0x4`），否則 HEVC、最後 H.264；
+  server 端 `vr_session` 新增 `codec_e::av1`（videoFormat 2）並沿用 AV1 的 intra refresh／forced IR。
+- **待驗**：Eleven Table Tennis 的 HEVC／AV1 對照（解碼時間、MTP、功耗、掉幀）；AV1 的 NVENC level／tier 還沒像 HEVC
+  那樣 `pin_level_for_reconfigure`，ABR 降碼若讓 seq header 改變，iris 可能發 source change（先靠 FFmpeg 的 source-change
+  處理，若凍結再補 pin）。舊頭盔（0.5.11 以前）仍只有 HEVC。
 
 ### §PYROWAVE 小波編碼（2.0.23 起；只能手動選，不進 Auto）
 - **Steam Frame（2026-10-28，2.0.23，2D 桌面模式 1080p60 80 Mbps、家用 Wi-Fi）待查**：頭盔上主機處理延遲只在暖機回報一次、之後都是 n/a（Linux 有持續回報，所以是頭盔端的問題）。

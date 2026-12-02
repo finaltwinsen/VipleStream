@@ -1041,6 +1041,12 @@ static const char* vrRscaleReasonName(uint8_t reason)
     }
 }
 
+#ifdef HAVE_OPENXR
+// §VR-RSCALE-AUTO：XrHelpState 定義在檔案後段（§XR-HOTKEYS 區），但 handleVrMessage 會先用到它。
+// 用一個小 setter 宣告在這裡，定義在 s_XrHelp 之後，避免把整個說明面板狀態搬上來。
+void xrHelpSetRenderPct(int pct);
+#endif
+
 void Session::handleVrMessage(const uint8_t* tlv, int length)
 {
     int off = 0;
@@ -1136,7 +1142,7 @@ void Session::handleVrMessage(const uint8_t* tlv, int length)
                             "[VIPLE-VR-RSCALE] server applied=%u%% next=%u%% base=%u%% mode=%s reason=%s",
                             r.appliedPct, r.nextPct, r.basePct, r.mode == 0 ? "auto" : "fixed", vrRscaleReasonName(r.reason));
 #ifdef HAVE_OPENXR
-                s_XrHelp.renderPct = r.appliedPct;
+                xrHelpSetRenderPct(r.appliedPct);
                 const auto reasonText = [this](uint8_t reason) -> QString {
                     switch (reason) {
                     case VIPLE_VR_RSCALE_REASON_REMEMBERED:
@@ -2536,7 +2542,7 @@ bool Session::initialize(QQuickWindow* qtWindow)
         const int reqAv1Scm = wants10Bit(m_Preferences)
             ? (m_Preferences->enableYUV444 ? SCM_AV1_HIGH10_444 : SCM_AV1_MAIN10)
             : (m_Preferences->enableYUV444 ? SCM_AV1_HIGH8_444 : SCM_AV1_MAIN8);
-        const bool hostSupportsAv1 = !m_VrRequested && ((hostCodecModes & reqAv1Scm) != 0);
+        const bool hostSupportsAv1 = (hostCodecModes & reqAv1Scm) != 0;
         if (!hostSupportsAv1) {
             m_SupportedVideoFormats.deprioritizeByMask(VIDEO_FORMAT_MASK_AV1);
         }
@@ -2701,9 +2707,11 @@ bool Session::initialize(QQuickWindow* qtWindow)
                 WMUtils::isGpuSlow() ? 1 : 0);
 #endif
 
-    // §VR：VR profile 是 SDR 4:2:0，AV1 要等 L1（vr_architecture.md §3.4）。§VR-10BIT：開了 vr10bit 才留 10-bit 的格式
+    // §VR：VR profile 是 SDR 4:2:0。§VR-AV1（2026-12-02）：頭盔 0.5.11 起 iris 有 AV1 stateful 硬解，
+    // Flatpak 的 FFmpeg 也補了 av1_v4l2m2m；AV1 與 HEVC 一樣留著，由上面的 VCC_AUTO／硬解探測決定。
+    // 只拿掉 4:4:4 與（沒開 vr10bit 時的）10-bit；AV1 Main8 不在此列。
     if (m_VrRequested) {
-        m_SupportedVideoFormats.removeByMask(VIDEO_FORMAT_MASK_AV1 | VIDEO_FORMAT_MASK_YUV444 |
+        m_SupportedVideoFormats.removeByMask(VIDEO_FORMAT_MASK_YUV444 |
                                              (wants10Bit(m_Preferences) ? 0 : VIDEO_FORMAT_MASK_10BIT));
         if (m_Preferences->vr10Bit && !wants10Bit(m_Preferences)) {
             SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
@@ -2711,13 +2719,13 @@ bool Session::initialize(QQuickWindow* qtWindow)
         }
         if (m_SupportedVideoFormats.isEmpty()) {
             SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
-                        "[VIPLE-VR-SESSION] no 8-bit HEVC/H.264 decoder available — streaming flat");
+                        "[VIPLE-VR-SESSION] no 8-bit AV1/HEVC/H.264 decoder available — streaming flat");
             m_VrRequested = false;
             if (m_XrPcvr) {
                 destroyXrContext();  // M4a R1：平面串流不留 PCVR 的 XR session
                 m_XrPcvr = false;
             }
-            vrFallBackToFlat(tr("This device has no 8-bit HEVC or H.264 video decoder for VR streaming."));
+            vrFallBackToFlat(tr("This device has no 8-bit AV1, HEVC, or H.264 video decoder for VR streaming."));
             if (!m_VrNoFlatError.isEmpty()) {
                 emit displayLaunchError(m_VrNoFlatError);
                 // §REVIEW-1119：上面拆了 context，owner 還沒還。
@@ -2737,10 +2745,22 @@ bool Session::initialize(QQuickWindow* qtWindow)
         // Video format is now locked in
         m_StreamConfig.supportedVideoFormats = m_SupportedVideoFormats.front();
 
-        // §VR：vrCodecs 告訴 server 這次實際會用的 codec
+        // §VR：vrCodecs 告訴 server 這次實際會用的 codec（AV1 優先的結果由上面的格式選擇決定）
         if (m_VrRequested) {
-            m_VrLaunch.codecs = (m_StreamConfig.supportedVideoFormats & VIDEO_FORMAT_MASK_H265)
-                                    ? VIPLE_VR_CODEC_HEVC : VIPLE_VR_CODEC_H264;
+            if (m_StreamConfig.supportedVideoFormats & VIDEO_FORMAT_MASK_AV1) {
+                m_VrLaunch.codecs = VIPLE_VR_CODEC_AV1;
+            }
+            else if (m_StreamConfig.supportedVideoFormats & VIDEO_FORMAT_MASK_H265) {
+                m_VrLaunch.codecs = VIPLE_VR_CODEC_HEVC;
+            }
+            else {
+                m_VrLaunch.codecs = VIPLE_VR_CODEC_H264;
+            }
+            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VR-SESSION] requested codec mask=0x%x (av1=%d hevc=%d h264=%d)",
+                        m_VrLaunch.codecs,
+                        (m_VrLaunch.codecs & VIPLE_VR_CODEC_AV1) ? 1 : 0,
+                        (m_VrLaunch.codecs & VIPLE_VR_CODEC_HEVC) ? 1 : 0,
+                        (m_VrLaunch.codecs & VIPLE_VR_CODEC_H264) ? 1 : 0);
         }
 
         // Populate decoder-dependent properties.
@@ -2862,7 +2882,24 @@ bool Session::validateLaunch(SDL_Window* testWindow)
                 emitLaunchWarning(tr("Using software decoding due to your selection to force AV1 without GPU support. This may cause poor streaming performance."));
             }
 
-            if (m_Preferences->videoCodecConfig == StreamingPreferences::VCC_FORCE_AV1) {
+            // §VR-AV1：VR 只接受 AV1 硬解；退回軟體 dav1d 在 2880x1440@90 跟不上（實測 720p 也只有約 1/3 的餘裕）。
+            if (m_VrRequested) {
+                auto vrAv1DA = getDecoderAvailability(testWindow,
+                                                      m_Preferences->videoDecoderSelection,
+                                                      VIDEO_FORMAT_AV1_MAIN8,
+                                                      m_StreamConfig.width,
+                                                      m_StreamConfig.height,
+                                                      m_StreamConfig.fps);
+                if (vrAv1DA != DecoderAvailability::Hardware) {
+                    SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                                "[VIPLE-VR-SESSION] AV1 is not hardware-decoded here (%s) - keeping HEVC/H.264 for VR",
+                                vrAv1DA == DecoderAvailability::None ? "no decoder" : "software only");
+                    m_SupportedVideoFormats.removeByMask(VIDEO_FORMAT_MASK_AV1);
+                }
+            }
+
+            if ((m_SupportedVideoFormats & VIDEO_FORMAT_MASK_AV1) &&
+                m_Preferences->videoCodecConfig == StreamingPreferences::VCC_FORCE_AV1) {
                 m_SupportedVideoFormats.removeByMask(~VIDEO_FORMAT_MASK_AV1);
             }
         }
@@ -4454,6 +4491,11 @@ struct XrHelpState {
 };
 XrHelpState s_XrHelp;
 }  // namespace
+
+// §VR-RSCALE-AUTO：handleVrMessage 在檔案前段就要把 server 回報的算圖比例交給說明面板。
+void xrHelpSetRenderPct(int pct) {
+    s_XrHelp.renderPct = pct;
+}
 #endif
 
 void Session::xrHelpStart(bool isRebuild)

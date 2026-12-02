@@ -390,6 +390,12 @@ TEST(VrParamsTest, SessionElement) {
   EXPECT_EQ(vr::format_session_element(neg),
             "proto=1;packed=3456x1728;hz=90;codec=h264;layout=sbs;overscan=0;recovery=idr;irFrames=0;"
             "transport=rtp;universeId=0;session=0000-guid;mode=stub");
+  // §VR-AV1（2026-12-02）：AV1 是 videoFormat 2，session 元素寫 codec=av1
+  neg.codec = vr::codec_e::av1;
+  EXPECT_EQ(neg.video_format(), 2);
+  EXPECT_EQ(vr::format_session_element(neg),
+            "proto=1;packed=3456x1728;hz=90;codec=av1;layout=sbs;overscan=0;recovery=idr;irFrames=0;"
+            "transport=rtp;universeId=0;session=0000-guid;mode=stub");
 }
 
 TEST(VrSessionStateTest, LossWaveStateMachine) {

@@ -1,0 +1,43 @@
+--- a/libavcodec/v4l2_fmt.c
++++ b/libavcodec/v4l2_fmt.c
+@@ -29,6 +29,12 @@
+ #define AV_CODEC(x) AV_CODEC_ID_##x
+ #define AV_FMT(x)   AV_PIX_FMT_##x
+ 
++/* §VR-AV1：Flatpak 的 KDE 6.11 SDK 用的 kernel headers 比頭盔的 7.2 舊，沒有 V4L2_PIX_FMT_AV1。
++ * 這個 fourcc 從 kernel 6.8 起就固定是 'AV01'，直接補定義，讓 mapping 不必依賴 SDK 的 header。 */
++#ifndef V4L2_PIX_FMT_AV1
++#define V4L2_PIX_FMT_AV1 v4l2_fourcc('A', 'V', '0', '1')
++#endif
++
+ static const struct fmt_conversion {
+     enum AVPixelFormat avfmt;
+     enum AVCodecID avcodec;
+@@ -107,6 +113,7 @@
+ #ifdef V4L2_PIX_FMT_VC1_ANNEX_G
+     { AV_FMT(NONE),        AV_CODEC(VC1),         V4L2_FMT(VC1_ANNEX_G) },
+ #endif
++    { AV_FMT(NONE),        AV_CODEC(AV1),         V4L2_FMT(AV1) },
+ };
+ 
+ uint32_t ff_v4l2_format_avcodec_to_v4l2(enum AVCodecID avcodec)
+--- a/libavcodec/v4l2_m2m_dec.c
++++ b/libavcodec/v4l2_m2m_dec.c
+@@ -343,6 +343,7 @@
+ 
+ M2MDEC(h264,  "H.264", AV_CODEC_ID_H264,       "h264_mp4toannexb");
+ M2MDEC(hevc,  "HEVC",  AV_CODEC_ID_HEVC,       "hevc_mp4toannexb");
++M2MDEC(av1,   "AV1",   AV_CODEC_ID_AV1,        NULL);
+ M2MDEC(mpeg1, "MPEG1", AV_CODEC_ID_MPEG1VIDEO, NULL);
+ M2MDEC(mpeg2, "MPEG2", AV_CODEC_ID_MPEG2VIDEO, NULL);
+ M2MDEC(mpeg4, "MPEG4", AV_CODEC_ID_MPEG4,      NULL);
+--- a/libavcodec/allcodecs.c
++++ b/libavcodec/allcodecs.c
+@@ -162,6 +162,7 @@
+ extern const FFCodec ff_hevc_rkmpp_decoder;
+ extern const FFCodec ff_hevc_rkmpp_encoder;
+ extern const FFCodec ff_hevc_v4l2m2m_decoder;
++extern const FFCodec ff_av1_v4l2m2m_decoder;
+ extern const FFCodec ff_hnm4_video_decoder;
+ extern const FFCodec ff_hq_hqa_decoder;
+ extern const FFCodec ff_hqx_decoder;

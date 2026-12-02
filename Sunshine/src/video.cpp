@@ -1422,6 +1422,7 @@ namespace video {
       int32_t luid_high = 0;
       std::string encoder;  ///< config::video.encoder：指定的編碼器不同，選到的結果就不同
       int hevc_mode = 0;  ///< config::video.hevc_mode
+      int av1_mode = 0;  ///< config::video.av1_mode
 
       bool operator==(const vr_probe_cache_key_t &) const = default;
     };
@@ -1454,6 +1455,7 @@ namespace video {
       k.luid_high = luid->high;
       k.encoder = config::video.encoder;
       k.hevc_mode = config::video.hevc_mode;
+      k.av1_mode = config::video.av1_mode;
       return k;
 #else
       (void) shape;
@@ -4189,14 +4191,30 @@ namespace video {
 
   namespace {
     /// VR 形狀驗證用的編碼設定（1:1、slices=4、intra refresh 開）。完整探測與 §VR-PROBE-CACHE 命中後的複驗共用同一份，
-    /// 兩邊驗的才是同一件事。
-    config_t vr_probe_shape_config(const vr_probe_shape_t &shape, bool want_hevc) {
-      config_t vr_cfg {shape.packed_w, shape.packed_h, shape.hz, 0, 50000, 4, 0, 1, want_hevc ? 1 : 0, 0, 0};
+    /// 兩邊驗的才是同一件事。video_format：0=H.264、1=HEVC、2=AV1（§VR-AV1）。
+    config_t vr_probe_shape_config(const vr_probe_shape_t &shape, int video_format) {
+      config_t vr_cfg {shape.packed_w, shape.packed_h, shape.hz, 0, 50000, 4, 0, 1, video_format, 0, 0};
       vr_cfg.enableIntraRefresh = 1;
       vr_cfg.vrProfile = 1;
       vr_cfg.vrIntraRefreshFrames = shape.ir_frames;
       vr_cfg.captureSource = 1;
       return vr_cfg;
+    }
+
+    /// §VR-AV1：client 送來的 codec mask 與這台編碼器實際可用的格式，決定 VR 探測／驗證要用哪一種。
+    /// AV1 優先（client 只在頭盔硬解可用時才送 0x4），其次 HEVC，最後 H.264。
+    int vr_probe_video_format(const vr_probe_shape_t &shape, const encoder_t &encoder) {
+      if ((shape.codec_mask & 0x4) && encoder.av1[encoder_t::PASSED]) {
+        return 2;
+      }
+      if ((shape.codec_mask & 0x2) && encoder.hevc[encoder_t::PASSED]) {
+        return 1;
+      }
+      return 0;
+    }
+
+    const char *vr_probe_codec_name(int video_format) {
+      return video_format == 2 ? "av1" : video_format == 1 ? "hevc" : "h264";
     }
   }  // namespace
 
@@ -4411,11 +4429,11 @@ namespace video {
     // 成功與否記在 vr_shape_ok，由 probe_encoders 決定 last_encoder_probe_supported_vr_intra_refresh。
     encoder_vr_shape_ok = false;
     if (vr_probe && shape && shape->packed_w > 0 && shape->packed_h > 0) {
-      const bool want_hevc = (shape->codec_mask & 0x2) && encoder.hevc[encoder_t::PASSED];
-      config_t vr_cfg = vr_probe_shape_config(*shape, want_hevc);
+      const int vr_format = vr_probe_video_format(*shape, encoder);
+      config_t vr_cfg = vr_probe_shape_config(*shape, vr_format);
       // C27：H.264 3456×1728@90 超過 level 5.2（MaxMBPS 2073600）；只接受 72 Hz 或每眼 1440²
       const int64_t mbps = (int64_t) ((shape->packed_w + 15) / 16) * ((shape->packed_h + 15) / 16) * shape->hz;
-      if (!want_hevc && mbps > 2073600) {
+      if (vr_format == 0 && mbps > 2073600) {
         BOOST_LOG(warning) << "[VIPLE-VR-ENC] probe shape " << shape->packed_w << 'x' << shape->packed_h << '@' << shape->hz
                            << " exceeds H.264 level 5.2 (MB/s=" << mbps << "); VR shape not supported on ["sv << encoder.name << ']';
       } else {
@@ -4424,7 +4442,7 @@ namespace video {
           encoder_vr_shape_ok = disp->is_codec_supported(encoder.codec_from_config(vr_cfg).name, vr_cfg) &&
                                 validate_config(disp, encoder, vr_cfg) >= 0;
         }
-        BOOST_LOG(info) << "[VIPLE-VR-ENC] probe shape codec=" << (want_hevc ? "hevc"sv : "h264"sv) << ' '
+        BOOST_LOG(info) << "[VIPLE-VR-ENC] probe shape codec=" << vr_probe_codec_name(vr_format) << ' '
                         << shape->packed_w << 'x' << shape->packed_h << '@' << shape->hz << " slices=4 irFrames=" << shape->ir_frames
                         << " -> " << (encoder_vr_shape_ok ? "ok"sv : "failed"sv) << " ["sv << encoder.name << ']';
       }
@@ -4482,8 +4500,8 @@ namespace video {
       auto *const chosen_before = chosen_encoder;
       apply_probe_globals(*hit);
       auto &encoder = *chosen_encoder;
-      const bool want_hevc = (shape.codec_mask & 0x2) && encoder.hevc[encoder_t::PASSED];
-      config_t vr_cfg = vr_probe_shape_config(shape, want_hevc);
+      const int vr_format = vr_probe_video_format(shape, encoder);
+      config_t vr_cfg = vr_probe_shape_config(shape, vr_format);
       std::shared_ptr<platf::display_t> disp;
       reset_display(disp, encoder.platform_formats->dev_type, std::string {}, vr_cfg);
       const bool ok = disp && disp->is_codec_supported(encoder.codec_from_config(vr_cfg).name, vr_cfg) &&
@@ -4505,7 +4523,7 @@ namespace video {
 
       encoder_vr_shape_ok = true;
       BOOST_LOG(info) << "[VIPLE-VR-ENC] probe cache hit encoder="sv << encoder.name
-                      << " codec="sv << (want_hevc ? "hevc"sv : "h264"sv)
+                      << " codec="sv << vr_probe_codec_name(vr_format)
                       << " intraRefresh="sv << (last_encoder_probe_supported_vr_intra_refresh ? 1 : 0)
                       << " hevc10bit="sv << (encoder.hevc[encoder_t::PASSED] && encoder.hevc[encoder_t::DYNAMIC_RANGE] ? 1 : 0)
                       << " ms="sv << ms << ' ' << shape_str;
@@ -4573,9 +4591,9 @@ namespace video {
     auto previous_encoder = chosen_encoder;
     chosen_encoder = nullptr;
     active_hevc_mode = config::video.hevc_mode;
-    // VR 用不到 AV1（client 對 VR 一律拿掉），不測。設成 1（不提供）而不是只跳過測試：av1_mode >= 2 時下面
-    // 「要特定 codec」那一輪會因為 AV1 沒過而略過每一個編碼器，最後再整個重驗一次。VR session 結束時連同其他探測狀態還原。
-    active_av1_mode = vr_probe ? 1 : config::video.av1_mode;
+    // VR 也用 AV1：頭盔 0.5.11（kernel 7.2）的 iris 已列 AV01 stateful，client 只在硬解可用時才送 AV1；
+    // 編碼器不支援時 active_av1_mode 會在下面被降成 1，協商自然退回 HEVC。
+    active_av1_mode = config::video.av1_mode;
     last_encoder_probe_supported_ref_frames_invalidation = false;
     last_encoder_probe_supported_vr_intra_refresh = false;
 
@@ -4711,7 +4729,7 @@ namespace video {
     // 的 validate_config 真的過了才算，不再只看「是不是 NVENC」。桌面探測維持舊的判斷。
     if (vr_probe) {
       last_encoder_probe_supported_vr_intra_refresh = (&encoder == &nvenc) && encoder_vr_shape_ok;
-      BOOST_LOG(info) << "[VIPLE-VR-ENC] intra refresh: codec="sv << ((shape->codec_mask & 0x2) && encoder.hevc[encoder_t::PASSED] ? "hevc"sv : "h264"sv)
+      BOOST_LOG(info) << "[VIPLE-VR-ENC] intra refresh: codec="sv << vr_probe_codec_name(vr_probe_video_format(*shape, encoder))
                       << " cnt="sv << shape->ir_frames << " encoder="sv << encoder.name
                       << " shape="sv << shape->packed_w << 'x' << shape->packed_h << '@' << shape->hz
                       << " supported="sv << (last_encoder_probe_supported_vr_intra_refresh ? 1 : 0);
@@ -4721,7 +4739,7 @@ namespace video {
 #elif defined(__linux__)
     if (vr_probe) {
       last_encoder_probe_supported_vr_intra_refresh = platf::linux_vr::encoder_supports_intra_refresh() && (&encoder == &nvenc) && encoder_vr_shape_ok;
-      BOOST_LOG(info) << "[VIPLE-VR-ENC] intra refresh: codec="sv << ((shape->codec_mask & 0x2) && encoder.hevc[encoder_t::PASSED] ? "hevc"sv : "h264"sv)
+      BOOST_LOG(info) << "[VIPLE-VR-ENC] intra refresh: codec="sv << vr_probe_codec_name(vr_probe_video_format(*shape, encoder))
                       << " cnt="sv << shape->ir_frames << " encoder="sv << encoder.name
                       << " shape="sv << shape->packed_w << 'x' << shape->packed_h << '@' << shape->hz
                       << " supported="sv << (last_encoder_probe_supported_vr_intra_refresh ? 1 : 0);

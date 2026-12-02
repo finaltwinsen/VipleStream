@@ -431,7 +431,7 @@ namespace vr {
   }
 
   const char *codec_name(codec_e codec) {
-    return codec == codec_e::hevc ? "hevc" : codec == codec_e::pyrowave ? "pyrowave" : "h264";
+    return codec == codec_e::hevc ? "hevc" : codec == codec_e::av1 ? "av1" : codec == codec_e::pyrowave ? "pyrowave" : "h264";
   }
 
   std::string format_session_element(const negotiated_t &neg) {

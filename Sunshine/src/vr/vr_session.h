@@ -123,6 +123,7 @@ namespace vr {
   enum class codec_e {
     h264,  ///< H.264
     hevc,  ///< HEVC
+    av1,   ///< §VR-AV1：AV1 Main 8-bit（Steam Frame 0.5.11 起 iris 有硬解）
     pyrowave,  ///< §PYROWAVE-VR：PyroWave 小波（每幀 intra）
   };
 
@@ -168,9 +169,9 @@ namespace vr {
       return tiles() ? params.tile_h * 2 : params.eye_height;
     }
 
-    /// video::config_t::videoFormat 的編號（0 = H.264、1 = HEVC、3 = PyroWave）
+    /// video::config_t::videoFormat 的編號（0 = H.264、1 = HEVC、2 = AV1、3 = PyroWave）
     int video_format() const {
-      return codec == codec_e::hevc ? 1 : codec == codec_e::pyrowave ? 3 : 0;
+      return codec == codec_e::hevc ? 1 : codec == codec_e::av1 ? 2 : codec == codec_e::pyrowave ? 3 : 0;
     }
   };
 

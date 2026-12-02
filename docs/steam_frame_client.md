@@ -806,7 +806,7 @@ bash ~/frame-poc-collect.sh --with-app-probes --samples ~/samples
 | 項目 | 結果 |
 |---|---|
 | 平台 | SteamOS 0.3.0（variant vr）、kernel 6.18 aarch64、帳號 `steamos`（群組 video、render、input）；Turnip Adreno 750（Mesa 26.x）；gamescope 3.16.28，socket `gamescope-0`；面板 4320×2160，SteamVR 預設 120 Hz（另有 108／96／90／80／72） |
-| PoC-0 | **通過**。iris stateful 解碼器 `/dev/video-dec0`（→ video22），沙箱內（`--device=all`）可用。H.264（到 level 6.0）、HEVC、VP9；**沒有 AV1**（L1 的 AV1 選項在 Frame 上不存在）。capture 格式 NV12、NV21、Q08C（UBWC）、AB24。編碼器在 `/dev/video-enc0` |
+| PoC-0 | **通過**。iris stateful 解碼器 `/dev/video-dec0`（→ video22），沙箱內（`--device=all`）可用。H.264（到 level 6.0）、HEVC、VP9；**沒有 AV1**（L1 的 AV1 選項在 Frame 上不存在；2026-12-02 更新：SteamOS 0.5.11／kernel 7.2 起已列 `AV01`，見 §VR-AV1）。capture 格式 NV12、NV21、Q08C（UBWC）、AB24。編碼器在 `/dev/video-enc0` |
 | decode-bench（`hevc_v4l2m2m`，`--fps 90`） | 輸出 DRM_PRIME、線性 NV12（modifier 0）。VR 3456×1728：p50 4.50、p95 4.96、**p99 5.60 ms**、0 錯誤、`ptsMismatch=0`（G-rc 門檻 < 11 ms；靜態桌面樣本）。1080p：p99 約 3.2 ms。軟體解碼 3456×1728 只有 49 fps，PCVR 一定要硬解 |
 | v4l2-probe header-test | H.264／HEVC `out=immediate`，首幀約 1.6–1.8 ms，EXPBUF 可用 |
 | iris 對破損的反應（PoC-3b 一部分） | 掉參考幀、送破損幀、連發 IDR（最密 0.2 s）、扣住 8/10 張 capture buffer：iris 只把受影響的幀標 `errFlag`、繼續出幀，**從不卡住**。唯一會卡的是參數集改變的 IDR（§7.5） |
@@ -2220,6 +2220,29 @@ PHY 1.7 Gbps。同樣 200 Mbps、90 Hz、30 s：
 - 要讓 Frame 用 10-bit，得先弄清楚 iris 在 10-bit 串流的 source change 之後給哪些輸出格式（P010 或 Qualcomm 的
   壓縮 10-bit 格式），再改 FFmpeg 的 v4l2m2m 與 dmabuf 匯入——是自寫 V4L2 解碼器（L1）等級的工作，排在後面。
   另外，dmabuf 匯入失敗不該讓 client 崩潰，這個要另外修。
+
+**AV1 硬體解碼（§VR-AV1，2026-12-02）**
+
+- **平台事實**：頭盔 2026-12-02 更新到 SteamOS 0.5.11（BUILD 20261201、kernel 7.2.0）之後，iris 解碼器
+  `/dev/video-dec0` 的 OUTPUT 格式多了 `AV01`（stateful、Main、level 6.1、capture NV12/Q08C/P010/Q10C）；
+  `v4l2-probe` 的 `statefulVideo` 變成 `[H264,HEVC,VP9,AV1]`。`vulkaninfo` 仍然沒有 `VK_KHR_video_decode_av1`，
+  所以走的是 V4L2，不是 Vulkan Video。
+- **FFmpeg 要補 decoder**：上游 `v4l2_m2m_dec.c` 只註冊 h263/h264/hevc/mpegx/vc1/vp8/vp9，沒有 AV1。
+  Flatpak manifest 用 `ffmpeg-v4l2m2m-av1.patch` 加 `V4L2_PIX_FMT_AV1` 對應、`M2MDEC(av1…)` 與 `allcodecs.c` 的
+  宣告，再開 `--enable-decoder=av1_v4l2m2m`。**升級 FFmpeg pin 時這個 patch 要跟著確認**，否則 AV1 會退回軟解。
+- **實測（頭盔、修補後的同 pin FFmpeg）**：用 `-benchmark` 解完整檔（含寫入 `/dev/null`）：
+
+  | 樣本 | 解碼器 | 幀數 | 時間 | 等效吞吐 |
+  |---|---|---|---|---|
+  | 1280x720@120 NVENC AV1 | `av1_v4l2m2m` | 150 | 0.105 s | 1428 fps |
+  | 2880x1440@90 SVT-AV1 low-delay P | `av1_v4l2m2m` | 150 | 0.307 s | 488 fps |
+  | 4320x2160@90 SVT-AV1 low-delay P | `av1_v4l2m2m` | 120 | 0.453 s | 265 fps |
+
+  SVT-AV1 的一般 B-frame 串流有零星 driver decode error；VR 走 NVENC 的 low-delay P，不受影響。
+- **client/server 行為**：VR 的「自動」在頭盔有 AV1 硬解時優先 AV1，沒有就 HEVC（再沒有才 H.264）；AV1 只接受硬解，
+  不讓 2880x1440@90 落到軟體。舊 client／舊 server 的 `vrCodecs` 沒有 AV1 位元，協商照舊走 HEVC。
+- **量測待辦**：Eleven Table Tennis 的 HEVC／AV1 對照（解碼時間、MTP、功耗、掉幀）在 `temp/agents/1201/STATUS_AV1.md`；
+  頭盔是 12-02 更新後的版本，之前 10-08 的「Frame 沒有 AV1」結論已過期。
 
 **VR 設定進 GUI 設定頁（2026-10-08）**
 
