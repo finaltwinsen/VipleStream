@@ -574,6 +574,7 @@ bool PlVkRenderer::initialize(PDECODER_PARAMETERS params)
                 // Catmull-Rom＋CAS：1440p 實測 2.65 ms/frame，仍是可接受的
                 // 60 fps 成本，而且 VMAF 與 Lanczos+CAS 只差 0.4。
                 m_RenderParams.upscaler = &pl_filter_catmull_rom;
+                m_RenderParams.antiringing_strength = 0.8f;
                 m_UpscalerName = "Catmull-Rom + CAS, integrated GPU";
             }
             else {
@@ -622,6 +623,7 @@ vec4 hook() {
         else if (m_UpscalingMode == StreamingPreferences::US_BALANCED) {
             // 平衡模式：Catmull-Rom、不掛 CAS。獨立顯卡 0.35 ms、內顯 2.4 ms。
             m_RenderParams.upscaler = &pl_filter_catmull_rom;
+            m_RenderParams.antiringing_strength = 0.8f;
             m_UpscalerName = "Catmull-Rom";
         }
         else {

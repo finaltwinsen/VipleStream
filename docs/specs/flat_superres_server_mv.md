@@ -212,7 +212,7 @@ S1 建議的「先升級 client 空間放大」已實作：
 - **設定頁**：「放大品質：品質／平衡／關閉」（預設品質）；效能浮層顯示目前
   實際使用的放大方式。
 - **量測**：REMNANT 720p→1080p @8 Mbps，離線 VMAF 雙線性 51.40 →
-  Spline36+CAS 63.99（+12.6）。1440p 每幀成本：GTX 1660 Ti 雙線性 0.08 →
+  Spline36+CAS 62.99（+11.6）。1440p 每幀成本：GTX 1660 Ti 雙線性 0.08 →
   Spline36+CAS 0.53 ms（+0.44）；Intel UHD 雙線性 0.55 → Catmull-Rom+CAS
   2.65 ms（+2.1，內顯未達 <1 ms，但仍在 60 fps 預算內）。
 - **未做**：EGL／DRM（非 Vulkan fallback）仍為雙線性、Android client、macOS。
