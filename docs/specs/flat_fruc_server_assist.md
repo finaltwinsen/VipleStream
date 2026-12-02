@@ -213,7 +213,7 @@ flick 的災難幀（GT 中間幀幾乎等於上一張、但前後兩張差很�
 
 ### 6.8 Linux server（2.0.395，2026-12-02，CachyOS）
 
-主機是 一台 CachyOS 桌機（GTX 1660 Ti，KDE Wayland，三個螢幕合成 4560×1080）。測試二進位沒有檔案權限（`cap_sys_admin`），KMS 拿不到 framebuffer handle，落到 XDG portal。這次建置 `--skip-cuda`（機器上沒有 nvcc），FFmpeg `hevc_nvenc` 仍在，但編碼前的色彩轉換是 CPU `sws`。portal 因此用記憶體緩衝，向量路徑是 `path=upload`，不是 dmabuf 匯入。Vulkan 裝置有建立，log 是 `Linux Vulkan compute ready: NVIDIA GeForce GTX 1660 Ti dmabuf=1 modifier=1`（擴充功能在，這場沒有拿 dmabuf 畫面來匯入）。
+主機是 一台 CachyOS 桌機（GTX 1660 Ti，KDE Wayland，三個螢幕合成 4560×1080）。這一節先記 portal 那一場：測試二進位沒有檔案權限（`cap_sys_admin`），KMS 拿不到 framebuffer handle，落到 XDG portal。同日稍晚使用者跑完一次性設定，system unit 帶著 `CAP_SYS_ADMIN`，擷取改走 KMS，數字在 §6.8.1。這次建置 `--skip-cuda`（機器上沒有 nvcc），FFmpeg `hevc_nvenc` 仍在，但編碼前的色彩轉換是 CPU `sws`。portal 因此用記憶體緩衝，向量路徑是 `path=upload`，不是 dmabuf 匯入。Vulkan 裝置有建立，log 是 `Linux Vulkan compute ready: NVIDIA GeForce GTX 1660 Ti dmabuf=1 modifier=1`（擴充功能在，這場沒有拿 dmabuf 畫面來匯入）。
 
 Client 是開發機 `VipleStream.exe` 2.0.393，`--resolution 1920x1080 --video-codec HEVC --fps 60 --frame-interpolation --fruc-backend server`。實測協商成 **1920×1080 HEVC @ 30 fps**（`--fps 60` 被當成 2× 補幀，server 出 30）。解碼器選到 NVIDIA GeForce RTX 3060 Laptop GPU（vendor 0x10de），不是 Intel 內顯。補幀貼圖 1465×824。
 
@@ -233,6 +233,50 @@ Server 連續兩個 10 秒窗（`[VIPLE-FRUC-SRV] server 10s`，畫面 4560×108
 2 秒退回：`sunshine.conf` 設 `flat_fruc_srv_test_suppress = true`（只讓 `take()` 不附 SEI，協商仍接受）後，client log：`no motion vectors received after 2000 ms (61 frames, codec=1, auWithout=62, reason=no_vectors_timeout)`，接著 `switched to GenericFRUC (1465x824)`。測完已拿掉這個鍵。
 
 AV1 NVENC 在這張 1660 Ti 上 `Codec not supported`，這場用 HEVC。
+
+### 6.8.1 KMS 單螢幕（同日，一次性設定之後）
+
+已安裝的 server 仍是 2.0.395，沒有換二進位。system unit `viplestream-server-kms.service` 在跑，user unit 沒在跑。MainPID 的 `CapPrm`／`CapAmb` 是 `0xa00000`（`CAP_SYS_ADMIN|CAP_SYS_NICE`），`CapEff` 在 ioctl 之後是 0。`sunshine.conf` 是 `capture = kms`。服務重啟不用 sudo。
+
+`output_name` 是「有 framebuffer、而且不是游標」的 DRM plane，依 `/dev/dri` 的 readdir 順序編號，不是 Wayland 的 connector 編號。現場兩張 NVIDIA 卡，順序是 card2 然後 card1。量到的對應：
+
+| output_name | card | connector | 螢幕 | 模式 |
+|---:|---|---|---|---|
+| 0 | card2 plane 65 | 781 DP-2 | Acer KG241Y P3 | 1920×1080@180 |
+| 1 | card2 plane 242 | 785 HDMI-A-4 | Philips PHILIPSHT3120 | 720×480@60 |
+| 2 | card1 plane 65 | 776 HDMI-A-1 | MSI MP251 E2 | 1920×1080@120 |
+
+設定原本是 `output_name = 1`，啟動 log 是 connector 785，擷到的是 Philips。已改成 `0` 再重啟。之後每一場（含下面兩場）都是 `Screencasting with KMS`、connector 781、cursor plane 195。沒有 `Probably not permitted`。KMS 的 monitor 清單仍然是空的：Wayland 的 connector 名稱是每張卡自己編的，程式用的是跨卡的出現次數，對不起來。這沒有擋住單一 CRTC 擷取，這次沒有改對應程式。
+
+協力補幀那場的 server log：`server motion field 1920x1080 -> grid 120x68 (cell 16 px, ... path=upload)`，RTSP viewport `1920x1080 @ 30 fps`。client 是開發機已安裝的 2.0.392（RTX 3060 Laptop），參數與 portal 基準相同：`--resolution 1920x1080 --video-codec HEVC --fps 60 --frame-interpolation --fruc-backend server`。格子是 16 px 不是 portal 的 32 px，因為這台 client 存著 28000 kbps（高於 15 Mbps 的 32 px 門檻）。畫面內容是 Acer 上一個置頂、靜音、循環的 mpv 視窗（ffmpeg `testsrc2`，720×405，位置 +80+80），桌面其餘部分是使用者本來開著的東西。`zero_cells` 97%，所以這是小塊動態，不是整畫面在動。
+
+Server 協力補幀，暖機後 7 個 10 秒窗（第一窗 gpu_ms 5.35 不算進這個範圍）：frames 300–301、static 0、向量 kbps 534–536、bytes/frame 2228–2234、gpu_ms 4.38–4.50、cpu_ms 0.70–0.74、prep_ms 1.08–1.40、zero_cells 97%、low_conf 0%、auto_off 0、`pipe=overlap`、`path=upload`。同一場 `[VIPLE-CAP]`：encodeMs p50/p95 2.79–2.85／2.95–3.04，convertMs p50 10.83–11.15，fps 30.0，dup 0，popTimeout 0。行程 CPU 用 `/proc/pid/stat` 的 utime+stime 差（CLK_TCK 100）除以牆鐘：82.81 秒 CPU／82 秒＝一個核心的 101%。convertMs 約 11 ms，比向量的 gpu+cpu+prep 大。
+
+同一場 client：vectors 300/300–301/301、向量 kbps 690–699、gap_p95 36–37、gpu_ms 0.06、interp_lowconf 0。`[VIPLE-2D-PERF]` 穩態 host p50 18.3–20.0／p95 20.5–20.8，decode p50 0.67–0.69，render p50 0.79–0.82，netDrop 0，暖機後 pacerDrop 0。`total(recv->present)` 印出來是 `n/a`：這支 client 的程式在 FFmpeg 7 拿掉 `AVFrame.reordered_opaque` 之後沒有填這個欄位，不是這場沒量到。音訊：client `Received first audio packet after 300 ms`，server 第一個音訊封包 320 bytes。沒有播測試音。
+
+接著同一解析度、同一 HEVC、`--fps 60 --no-frame-interpolation`，內容同一個 mpv 視窗。client log 是 `FRUC disabled — requesting 60 FPS`。server 沒有 `server 10s`。8 個 10 秒窗：copied 600–602、fps 60.0–60.2、encodeMs p50/p95 2.05–2.08／2.15–2.27、convertMs p50 大多 9.37–9.67（兩窗 6.70 與 7.19）、dup 0、popTimeout 0。client 穩態 host p50 17.7–17.9（一窗 15.2）、decode p50 0.44–0.46，`total` 仍是 `n/a`。音訊同樣是 300 ms 收到第一個封包。行程 CPU 149.0 秒／83 秒牆鐘＝一個核心的 180%。
+
+和 portal 基準並排時，像素、格子、動態都不一樣，不能把 gpu_ms 變小讀成「KMS 比較快」：
+
+| | portal 基準 | KMS 協力補幀 | KMS 不補幀 |
+|---|---|---|---|
+| 擷取 | portal 記憶體，4560×1080 | KMS connector 781，1920×1080 | 同左 |
+| 出幀 | 30 fps | 30 fps | 60 fps |
+| 格子 | 32 px，143×34 | 16 px，120×68 | 不算向量 |
+| path | upload | upload | — |
+| gpu_ms | 8.42–8.56 | 4.38–4.50 | — |
+| cpu_ms | 1.54–1.59 | 0.70–0.74 | — |
+| prep_ms | 4.74–4.86 | 1.08–1.40 | — |
+| server 向量 kbps | 302 | 534–536 | — |
+| encodeMs p50／p95 | 這場沒記 | 2.79–2.85／2.95–3.04 | 2.05–2.08／2.15–2.27 |
+| 行程 CPU | 這場沒記 | 101% × 1 核心 | 180% × 1 核心 |
+| client total | 未記 | n/a（程式沒填） | n/a（程式沒填） |
+
+推論，不是另一支時鐘：KMS 這場使用者多等的編碼執行緒時間大約是 prep+cpu ≈ 1.8–2.1 ms；gpu_ms 與編碼重疊。portal 那次的對應推論是約 6.4 ms，但是 4560×1080、32 px、幾乎全靜止。不補幀的行程 CPU 比較高，是因為 60 fps 的擷取與編碼張數約是補幀那場的兩倍，不是「補幀比較省 CPU」的測量。沒有玻璃到玻璃延遲。
+
+client 視窗截圖被本機其他視窗和 Windows 防火牆同意畫面的全螢幕遮罩蓋住，沒有拿來當擷取證明。擷取證明是 connector 781 與 1920×1080 的 motion field。
+
+音訊與「有收到絕對滑鼠封包」有 log。滑鼠移動沒有證實：短串流裡 server 的 debug log 只有固定座標 `603 572`、範圍 `1464×823`，沒有跟著四個注入點改變。原因是本機防火牆同意 UI 的 `Shell_SystemDim` 蓋住整個畫面，串流視窗不是命中測試的對象；passthrough 的 evdev 節點是 `root:input` 模式 `0660`，登入帳號不在 `input` 群組，讀不到桌面指標（errno 13）。沒有點「允許」或「取消」。debug 的 `min_log_level` 測完已拿掉並重啟。沒有改輸入程式。
 
 ## 7. 弱點
 
@@ -278,6 +322,6 @@ AV1 NVENC 在這張 1660 Ti 上 `Codec not supported`，這場用 HEVC。
   `d3d11_srvfruc_warp.hlsl`）；目前固定 8-bit／CPU 解碼，10-bit、4:4:4 與硬解（Vulkan video／VAAPI DMA-BUF）
   尚未接通。2 秒「已協商但完全沒向量」的 timeout 已在 Linux server 用 `flat_fruc_srv_test_suppress` 驗過（§6.8：2000 ms、61 幀、`auWithout=62`，切到 Generic）。
 - Android client 還沒有後端：線上格式與 `flatmvstore` 都是可攜 C++，下一步是 GLES 版 warp。
-- Linux server 2.0.395 起用 Vulkan compute（§5、§6.8）。這次實機是 portal 記憶體緩衝＋CPU 上傳；dmabuf 匯入有程式與擴充功能，這台沒有 CUDA、也沒有 KMS 權限，沒有量到 `path=dmabuf`。KMS 要 `cap_sys_admin`（安裝時的 setcap）；沒有權限就退到 portal。
+- Linux server 2.0.395 起用 Vulkan compute（§5、§6.8）。portal 那一場是記憶體緩衝＋CPU 上傳。KMS 權限裝上之後（§6.8.1）擷到單一 1920×1080 CRTC，向量路徑仍是 `path=upload`：這台沒有 CUDA，KMS 畫面在 RAM，沒有量到 `path=dmabuf`。沒有檔案權限時才退回 portal。
 - AV1 已支援以 `OBU_PADDING` 夾帶向量（2.0.380）；server GPU 太慢的自動停用與 cut／遮擋的單幀信心已於 2.0.383 完成（§6.7）。
   後續：Android client 後端、主觀體感與玻璃到玻璃延遲。flick 的逐像素雙向 warp 已於 F1 量過，不採用（見 §6.7）。
