@@ -199,6 +199,24 @@
   - 在本次 720p→1080p 實測中，光將空間放大從 `720p_bilinear` 換成 `720p_lancas`（Lanczos + CAS 0.5），在 4～15 Mbps 下 VMAF 直接躍升 **+10.2～+19.2 分**（且在 `remnant60` 15M 下達 VMAF 81.91，超越需動用 server MV 的 `taau_halton_sharedmv` 75.35）。
   - Linux client（CachyOS 主力桌機）本就使用 `libplacebo`，只需透過設定項在 `pl_render_params` 切換 `pl_filter_ewa_lanczos`／`spline36` 與可調強度對比銳化（或利用 `plvk` 已有之現成管線），不需改動任何串流協定或增加 server 負擔，即可大幅提升任何低於螢幕解析度串流時的顯示清晰度。
 
+### 5.2.1 落地結果（2.0.386，2026-12-02）
+
+S1 建議的「先升級 client 空間放大」已實作：
+
+- **Linux Vulkan／libplacebo（`plvk.cpp`）**：只有來源小於目標時才切換放大器。
+  品質模式在獨立顯卡用 Spline36＋CAS，內顯用 Catmull-Rom＋CAS（避開 EWA
+  Lanczos 在 Intel UHD 的 16.8 ms）；平衡模式用 Catmull-Rom；關閉維持雙線性。
+- **Windows D3D11（`d3d11va.cpp`）**：未開補幀時用 Catmull-Rom YUV shader；
+  FRUC 路徑的最終 blit 用 Catmull-Rom，品質模式再加 CAS。等比／縮小時仍用
+  原本的線性 shader，不多花成本。
+- **設定頁**：「放大品質：品質／平衡／關閉」（預設品質）；效能浮層顯示目前
+  實際使用的放大方式。
+- **量測**：REMNANT 720p→1080p @8 Mbps，離線 VMAF 雙線性 51.40 →
+  Spline36+CAS 63.99（+12.6）。1440p 每幀成本：GTX 1660 Ti 雙線性 0.08 →
+  Spline36+CAS 0.53 ms（+0.44）；Intel UHD 雙線性 0.55 → Catmull-Rom+CAS
+  2.65 ms（+2.1，內顯未達 <1 ms，但仍在 60 fps 預算內）。
+- **未做**：EGL／DRM（非 Vulkan fallback）仍為雙線性、Android client、macOS。
+
 ### 5.3 （備案）若未來在「高解析度顯示＋client 硬解受限」情境仍決定實驗性實作之分期設計草案
 
 > **前提建議**：基於本報告實測數據，**不建議排入開發排程**。僅將協定與跨平台擴充路徑記錄備查：
