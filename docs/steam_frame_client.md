@@ -2243,9 +2243,41 @@ PHY 1.7 Gbps。同樣 200 Mbps、90 Hz、30 s：
   不讓 2880x1440@90 落到軟體。舊 client／舊 server 的 `vrCodecs` 沒有 AV1 位元，協商照舊走 HEVC。
 - **同解析度解碼對照（2880x1440@90、low-delay P、同一段 testsrc2）**：HEVC `hevc_v4l2m2m` p50 1.44／p95 1.77／p99 5.57 ms；
   AV1 `av1_v4l2m2m` p50 1.97／p95 2.41／p99 5.05 ms。兩者都遠低於 90 Hz 的 11.1 ms 預算；AV1 的 p50 約慢 0.5 ms，
-  樣本由不同編碼器產生，只當量級參考。端到端 MTP／功耗／掉幀的 HEVC 對照仍待 Eleven Table Tennis 實機場次。
-- **量測待辦**：Eleven Table Tennis 的 HEVC／AV1 對照（MTP、功耗、掉幀）在 `temp/agents/1201/STATUS_AV1.md`；
-  頭盔是 12-02 更新後的版本，之前 10-08 的「Frame 沒有 AV1」結論已過期。
+  樣本由不同編碼器產生，只當量級參考。
+- **NVENC level／tier 固定（2.0.393，`857de2da`）**：HEVC 原本就有 `pin_level_for_reconfigure()`，AV1 補上
+  seq header 的 `seq_level_idx`／`seq_tier` 解析（`Sunshine/src/nvenc/av1_seq_header.h`）。實測 Eleven Table Tennis
+  2880x1440@72 時 ABR 從 83.3 Mbps 降到 42.45 Mbps 再拉回，頭盔的 `av1_v4l2m2m` **沒有重建解碼器**、0 decode error；
+  host 每次 session 只印一次 `pinned AV1 seq_level_idx=14 tier=high`（該場 5.2）。單元測試在
+  `Sunshine/tests/unit/test_nvenc_av1_level.cpp`。
+- **強制 AV1 也能進 VR（2.0.393，`6add725f`）**：舊 `session.cpp` 在 `/launch` 前把「設定頁／CLI 明確選 AV1＋PCVR」
+  直接退回平面（訊息還寫 AV1 waits for L1）。現在改由既有的硬解探測決定：頭盔沒有 AV1 硬解就移除 AV1、退回 HEVC。
+- **Eleven Table Tennis 實機對照（2.0.393，2026-12-02）**：2880x1440@72 半速、144 Hz 顯示、`--bitrate 83333
+  --no-auto-bitrate`、host `vr_abr_ceiling_kbps=83333` 固定上限，各 120 秒（同一天、同一台頭盔／host Wi-Fi 路徑）：
+
+  | | HEVC | AV1 |
+  |---|---|---|
+  | 解碼器 | `hevc_v4l2m2m` | `av1_v4l2m2m` |
+  | pinned level/tier | 156（5.1）high | 14（5.2）high |
+  | ABR target／cap | 76,976／83,333 kbps | 83,333／83,333 kbps |
+  | 實測 link | 72.5 Mbps | 90.6 Mbps（AV1 的 CBR 超目標約 9%） |
+  | MTP p50／p95 | 46.6／53.5 ms | 47.8／54.8 ms（+1.2／+1.3） |
+  | chain decode p50 | 3.85 ms | 4.74 ms（+0.89） |
+  | XR video GPU p50 | 1.61 ms | 1.62 ms |
+  | dropped／missed／errors | 0／0／0 | overwritten 0／missed 2／0 |
+  | 功耗 P_VPH | 10.65 W | 10.77 W（+0.12） |
+  | repeat／skip | 50.000%／0% | 50.035%／0% |
+
+  同碼率下 AV1 的 MTP 多 1.2 ms、解碼多 0.89 ms，都在門檻（+1.5 ms）內、掉幀相同。**判定：維持頭盔有 AV1 硬解
+  就優先 AV1**。另一次「ABR 上限放 150 Mbps」的對照，AV1 被品質閘門允許一路爬到 cap，實際 168 Mbps、decode 7.1 ms、
+  MTP 52.5 ms（HEVC 停在 47.4 Mbps、46.6 ms、decode 3.9 ms）；解碼仍在 72 Hz 的 13.9 ms 預算內、0 error，
+  但這是「用更多碼率換畫質」的 ABR 行為，不是 AV1 解碼變慢。要最低延遲可把 `vr_abr_ceiling_kbps` 調低或強制 HEVC。
+- **同畫質碼率（離線 VMAF，2880x1440、144 Hz rawdump、hevc_nvenc／av1_nvenc p5 ull CBR）**：
+  `tt_still` 在 VMAF 95／97／97.5 時 AV1 省 38.8%／19.7%／30.4%；`tt_sine2` 在 VMAF 97／97.5／98 時省
+  64.5%／57.1%／36.3%，VMAF 98.4 時兩者持平（AV1 −6.5%，在內插誤差內）。VR 實際的 83 Mbps 附近兩者 VMAF
+  都在 97.7～98.6，畫質幾乎相同；AV1 的優勢主要在低～中碼率。原始資料在 `temp/agents/1201/av1b/offline/`。
+- **量測與退回**：完整時間軸、證據路徑、退回 commit 在 `temp/agents/1201/STATUS_AV1.md`。頭盔退回 2.0.393 之前的
+  2.0.392 用 `flatpak update --user -y --commit=2e17bb78…`；host 退回 2.0.392 用 `release/VipleStream-Server-2.0.392.zip`。
+
 
 **VR 設定進 GUI 設定頁（2026-10-08）**
 

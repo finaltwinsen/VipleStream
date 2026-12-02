@@ -793,10 +793,19 @@ VR 的 [VIPLE-VR-LAT10] 與 §ABR-SHORTFALL 只在 VR session 生效；2D 走另
   Flatpak `decode-bench --fps 90`：AV1 2880x1440 p50 1.97／p99 5.05 ms、4320x2160 p50 3.39／p99 8.67 ms；
   同解析度 HEVC 2880x1440 p50 1.44／p99 5.57 ms（不同編碼器樣本，只當量級）。
 - **協商**：client 有 AV1 硬解且 host 宣告 AV1 時，VR「自動」優先 AV1（`vrCodecs` 帶 `0x4`），否則 HEVC、最後 H.264；
-  server 端 `vr_session` 新增 `codec_e::av1`（videoFormat 2）並沿用 AV1 的 intra refresh／forced IR。
-- **待驗**：Eleven Table Tennis 的 HEVC／AV1 對照（解碼時間、MTP、功耗、掉幀）；AV1 的 NVENC level／tier 還沒像 HEVC
-  那樣 `pin_level_for_reconfigure`，ABR 降碼若讓 seq header 改變，iris 可能發 source change（先靠 FFmpeg 的 source-change
-  處理，若凍結再補 pin）。舊頭盔（0.5.11 以前）仍只有 HEVC。
+  server 端 `vr_session` 新增 `codec_e::av1`（videoFormat 2）並沿用 AV1 的 intra refresh／forced IR。明確選 AV1
+  （設定頁或 `--video-codec AV1`）也會進 VR，沒有硬解才退回 HEVC。
+- **level／tier 固定（2.0.393）**：AV1 比照 HEVC 在 encoder 初始化後讀回 sequence header，把 `seq_level_idx`／
+  `seq_tier` 寫進 reconfigure 設定（`av1_seq_header.h`＋單元測試）。實機 ABR 83.3→42.45 Mbps 再拉回，頭盔
+  `av1_v4l2m2m` 沒有重建解碼器、0 error。
+- **Eleven Table Tennis 對照（2.0.393，2026-12-02）**：同為 2880x1440@72、cap 83.3 Mbps 時，AV1 MTP 47.8／54.8 ms、
+  decode 4.74 ms、10.77 W；HEVC 46.6／53.5 ms、decode 3.85 ms、10.65 W；兩邊 0 dropped／0 error。判定**維持 AV1
+  優先**。離線 VMAF：VMAF 95～98 區間 AV1 省約 20～65% 碼率（靜止畫面 20～39%、快速移動 36～65%），83 Mbps
+  附近兩者畫質幾乎相同。細節與證據在 `temp/agents/1201/STATUS_AV1.md`。
+- **已知限制**：AV1 NVENC 的 CBR 在 83.3 Mbps 上限實測送 90.6 Mbps（+9%），且 ABR 上限 150 Mbps 時會讓 AV1
+  爬到 168 Mbps（decode 7.1 ms 仍低於 72 Hz 預算、0 error，但 MTP 比停在 47 Mbps 的 HEVC 多約 6 ms）。這是
+  「用碼率換畫質」的 ABR 行為；要最低延遲可調低 `vr_abr_ceiling_kbps` 或強制 HEVC。舊頭盔（0.5.11 以前）
+  仍只有 HEVC。
 
 ### §PYROWAVE 小波編碼（2.0.23 起；只能手動選，不進 Auto）
 - **Steam Frame（2026-10-28，2.0.23，2D 桌面模式 1080p60 80 Mbps、家用 Wi-Fi）待查**：頭盔上主機處理延遲只在暖機回報一次、之後都是 n/a（Linux 有持續回報，所以是頭盔端的問題）。
