@@ -1031,6 +1031,11 @@ lazy fetch 兩條路徑都已接 ModelFetcher（見總覽 §SLIM）。還沒做�
 - **原有行為，要不要改另議**：client 異常斷線後，閒置看門狗 60 秒只釋放 server 狀態、不關遊戲（/cancel 才關）；log 遮罩對 3 字以上的名稱會遮到含有該名稱的較長單字的一部分（多遮、不外洩）。
 - **沒做（要協定兩端或實機）**：配對 PIN 位數／明文、密碼雜湊升級、relay PSK challenge 與 client 驗 relay 憑證、經 relay 的 /serverinfo 收斂、QUIC 收包改通知、頭盔補幀拆兩段、DirectML 補幀同步。
 
+### §VK-MULTIQ client 端多條解碼佇列＋多顆 NVDEC 平行解碼（2026-12-02 記，暫緩）
+- 現況：VkFrucRenderer 每個 queue family 只建 1 條佇列並照實回報 `qf[i].num=1`（2.0.384 修 FFmpeg 9.x 輪替佇列取到 NULL 的當機）。
+- 想法：client 同時要解兩路影像時（例如一卡一眼若改成每眼一路送出），在有 2 顆 NVDEC 的卡（RTX 5080／5090；5070 Ti／5070 只有 1 顆）上建出多條解碼佇列、正確回報條數並處理鎖，讓兩路平行解碼縮短延遲。
+- 待確認：一個 VkDevice 開多條解碼佇列時驅動是否真的分到兩顆 NVDEC（需 5080 以上實機量）；一卡一眼目前兩眼是否合成一路送出。單路串流沒有收益，不做。
+
 ## 舊小節的剩餘項目
 
 - （2026-11-18 深夜，§MEDIA-FILEOPS）檔案管理（host 端 `/viple/media/op`、`opstatus`、`opcancel`，要 server 設定 `media_write`（預設關）才可寫）。**沒驗**：外接儲存裝置、跨磁碟區移動、Linux server。
