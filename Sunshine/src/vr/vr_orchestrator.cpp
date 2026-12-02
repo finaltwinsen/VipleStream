@@ -25,6 +25,7 @@
 #include "vr_orchestrator.h"
 #include "vr_platform.h"
 #include "vr_predict.h"
+#include "vr_render_scale.h"
 #include "vr_shortcuts.h"  // §VR-LAUNCH-HOOK
 #if defined(__linux__)
   #include "src/platform/linux/linux_vr_pose.h"
@@ -281,6 +282,7 @@ namespace vr::orchestrator {
     /// 失敗：ERROR(code)；disarm；STATE 保留 10 s
     void fail(uint16_t code, const std::string &why) {
       BOOST_LOG(error) << "[VIPLE-VR-ORCH] error code=" << code << " reason=" << why;
+      ::vr::rscale::end_session();
       bridge::set_armed(false);
 #ifdef _WIN32
       if (!::vr::active()) {
@@ -292,7 +294,7 @@ namespace vr::orchestrator {
     }
 
 #if VIPLE_VR_BRIDGE_HAS_ABI
-    vripc_session_config_t make_config(const negotiated_t &neg, const platform::env_t &env) {
+    vripc_session_config_t make_config(const negotiated_t &neg, const platform::env_t &env, const app_ref_t &app) {
       const auto &p = neg.params;
       vripc_session_config_t c {};
       c.eye_width = static_cast<uint32_t>(p.eye_width);
@@ -400,12 +402,14 @@ namespace vr::orchestrator {
       c.ctrl_keep_ms_p1 = config::vr.ctrl_extrap_ms == -1 ? (uint8_t) 0 :
                           config::vr.ctrl_extrap_ms < 0 ? (uint8_t) (k_ctrl_extrap_auto_ms + 1) :
                                                           (uint8_t) (std::min(config::vr.ctrl_extrap_ms, 50) + 1);
-      // §VR-RENDER-SCALE：算圖尺寸與串流尺寸分開（100＝相同）
-      c.render_scale_pct = (uint16_t) (config::vr.render_scale_pct < 100 ? 100 : config::vr.render_scale_pct > 250 ? 250 : config::vr.render_scale_pct);
-      // §VR-RENDER-CAP（2026-10-30）：算圖尺寸上限 vr_render_target_max（不低於串流尺寸）——倍率固定時每眼 2160 會要遊戲算 4060
-      if (const int cap = std::max<int>(config::vr.render_target_max, (int) c.eye_width);
-          c.eye_width > 0 && (int) c.eye_width * c.render_scale_pct / 100 > cap) {
-        c.render_scale_pct = (uint16_t) std::max(100, cap * 100 / (int) c.eye_width);
+      // §VR-RENDER-SCALE：算圖尺寸與串流尺寸分開（100＝相同）。§VR-RSCALE-AUTO：上限與夾住的規則集中在
+      // vr::rscale::base_pct_for()，nvhttp 的注視點分塊用同一個值。
+      c.render_scale_pct = (uint16_t) ::vr::rscale::base_pct_for((int) c.eye_width);
+      // §VR-RSCALE-AUTO（2026-12-02）：每款遊戲記住的建議算圖比例。這裡只決定「這一場用多少」；之後量到撐不住
+      // 會由 bridge 的時序樣本自動調整並記住，下一次啟動生效（同一場的遊戲自己重開也會即時收到新值）。
+      {
+        const std::string app_key = !app.steam_app_id.empty() ? app.steam_app_id : app.name;
+        c.render_scale_pct = (uint16_t) ::vr::rscale::begin_session(app_key, c.render_scale_pct, (int) p.hz, config::vr.render_scale_auto);
       }
       // §VR-FOVEA：client 要求、而且是真的 driver 才開（協商回應裡的 fovea= 用同一個條件）
       // §VR-FOVEA-TILES：分塊時不做幾何變形（fovea_pct 維持 100），改帶每塊尺寸
@@ -791,7 +795,7 @@ namespace vr::orchestrator {
         }
       }
 
-      auto cfg = make_config(neg, env);
+      auto cfg = make_config(neg, env, job.app);
       // vr_shortcuts 的 pad=touch：這款遊戲的手把以 Oculus Touch 型別出現（見 vr_shortcuts.h）。driver 在新增手把裝置時看這一欄
       if (!job.app.steam_app_id.empty()) {
         for (const auto &e : shortcuts::parse_warned(config::vr.shortcuts, {})) {
@@ -1502,6 +1506,9 @@ namespace vr::orchestrator {
             } session_id_clear;
             set_session_steam_app_id(job->app.steam_app_id);
             run_session(*job);
+            // §VR-RSCALE-AUTO：run_session 返回＝這一場結束（成功、失敗或 client 斷線都一樣）。記住的值已經在
+            // 決策時更新，這裡只停止判斷並把檔案寫回去；重複呼叫無害。
+            ::vr::rscale::end_session();
           }
           if (cur() != state_e::error) {
             // 14 STOPPING → 15 RESTORE_PENDING（先清 stop 要求，wait_for 才會真的等 HMD_STANDBY）
@@ -1653,6 +1660,7 @@ namespace vr::orchestrator {
                                                            reason == stop_reason_e::selftest   ? "selftest" :
                                                                                                  "shutdown")
                     << " state=" << state_name(s);
+    ::vr::rscale::end_session();
     {
       std::lock_guard lk(g_mtx);
       g_stop_req = true;

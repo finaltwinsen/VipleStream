@@ -25,5 +25,20 @@ const config = ref(props.config)
              v-model="config.vr_launch_hooks" />
       <div class="form-text">{{ $t('config.vr_launch_hooks_desc') }}</div>
     </div>
+    <!-- §VR-RSCALE-AUTO：依量到的幀時間自動調整每款遊戲的建議算圖比例 -->
+    <div class="mb-3">
+      <label for="vr_render_scale_auto" class="form-label">{{ $t('config.vr_render_scale_auto') }}</label>
+      <select id="vr_render_scale_auto" class="form-select" v-model="config.vr_render_scale_auto">
+        <option value="enabled">{{ $t('config.vr_render_scale_auto_enabled') }}</option>
+        <option value="disabled">{{ $t('config.vr_render_scale_auto_disabled') }}</option>
+      </select>
+      <div class="form-text">{{ $t('config.vr_render_scale_auto_desc') }}</div>
+    </div>
+    <div class="mb-3">
+      <label for="vr_render_scale_pct" class="form-label">{{ $t('config.vr_render_scale_pct') }}</label>
+      <input type="number" min="50" max="250" step="5" class="form-control" id="vr_render_scale_pct"
+             v-model="config.vr_render_scale_pct" />
+      <div class="form-text">{{ $t('config.vr_render_scale_pct_desc') }}</div>
+    </div>
   </div>
 </template>

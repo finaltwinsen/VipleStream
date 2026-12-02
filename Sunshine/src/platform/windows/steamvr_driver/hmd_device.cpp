@@ -39,7 +39,8 @@ namespace vrdrv {
   hmd_device_t::hmd_device_t(driver_ctx_t &ctx, direct_mode_t &dm, const vripc_session_config_t &cfg):
       ctx_(ctx),
       dm_(dm),
-      cfg_(cfg) {
+      cfg_(cfg),
+      render_scale_pct_(cfg.render_scale_pct >= 50 && cfg.render_scale_pct <= 250 ? cfg.render_scale_pct : 100) {
     last_pose_.qWorldFromDriverRotation.w = 1.0;
     last_pose_.qDriverFromHeadRotation.w = 1.0;
     last_pose_.qRotation.w = 1.0;
@@ -320,10 +321,23 @@ namespace vrdrv {
     return false;
   }
 
+  void hmd_device_t::set_render_scale(uint32_t pct) {
+    if (pct < 50 || pct > 250) {
+      VRDRV_LOG_WARN("set-render-scale ignored pct=%u (range 50-250)", pct);
+      return;
+    }
+    const uint32_t old = render_scale_pct_.exchange(pct);
+    if (old != pct) {
+      VRDRV_LOG_INFO("set-render-scale %u%% -> %u%% (recommended %ux%u per eye; games pick this up the next time they start)",
+                     old, pct, (cfg_.eye_width * pct / 100) & ~1u, (cfg_.eye_height * pct / 100) & ~1u);
+    }
+  }
+
   void hmd_device_t::GetRecommendedRenderTargetSize(uint32_t *pnWidth, uint32_t *pnHeight) {
     // §VR-RENDER-SCALE（2026-10-08）：算圖尺寸可以大於串流尺寸（合成時縮小）。0 或超出範圍＝100%（舊行為）
-    uint32_t pct = cfg_.render_scale_pct;
-    if (pct < 100 || pct > 250) {
+    // §VR-RSCALE-AUTO（2026-12-02）：下限開到 50，server 可以在場次中降下來（下一次遊戲啟動生效）
+    uint32_t pct = render_scale_pct_.load(std::memory_order_relaxed);
+    if (pct < 50 || pct > 250) {
       pct = 100;
     }
     *pnWidth = (cfg_.eye_width * pct / 100) & ~1u;

@@ -56,6 +56,7 @@
 #include "src/vr/viple_build_id.h"  // §VRDUAL-7A
 #include "src/vr/vr_edge_hold.h"
 #include "src/vr/vr_echo_handoff.h"
+#include "src/vr/vr_render_scale.h"  // §VR-RSCALE-AUTO
 
 using namespace std::literals;
 
@@ -690,6 +691,8 @@ namespace vr::bridge {
       bool startup_grace_logged = false;
       int64_t ready_deadline = 0;
       bool armed_sent = false;
+      // §VR-RSCALE-AUTO：這個 generation 已經送給 driver 的比例（0＝還沒送）
+      uint32_t render_scale_sent = 0;
       uint64_t pacing_seq = 0;  ///< 單格 seqlock 的本地 seq（偶數 = 完成）
       int64_t next_heartbeat = 0;
       // SPSC 消費端（以本地 tail 為準，不信 shm 的 tail）
@@ -809,6 +812,7 @@ namespace vr::bridge {
       void set_pacing_step(int32_t base_ppm, int32_t burst_ppm, uint32_t burst_us);
       void set_dev_mode(bool on);
       bool send_v2p(uint32_t us);
+      bool send_render_scale(uint32_t pct);
       void user_changed();
       bool allow_peer(std::uintptr_t child, const FILETIME *expected_created = nullptr);
       void revoke_peer();
@@ -916,6 +920,8 @@ namespace vr::bridge {
       std::optional<vripc_session_config_t> desired_config_;
       bool desired_armed_ = false;
       bool dev_mode_ = false;
+      // §VR-RSCALE-AUTO：最近一次要求的建議算圖比例（0＝沒有）；沒連線時也記著，下一個 generation 建成後補送
+      uint32_t desired_render_scale_ = 0;
       std::optional<vripc_pacing_t> explicit_pacing_;
       uint32_t last_refresh_mhz_ = 0;
       std::optional<peer_allow_t> peer_allow_;
@@ -1182,6 +1188,20 @@ namespace vr::bridge {
         cmds_.v2p = us;
       }
       SetEvent(ev_cmd_.get());
+      return true;
+    }
+
+    bool bridge_t::send_render_scale(uint32_t pct) {
+      if (pct < 50 || pct > 250) {
+        return false;
+      }
+      {
+        std::lock_guard lk(mtx_);
+        desired_render_scale_ = pct;
+      }
+      if (ev_cmd_) {
+        SetEvent(ev_cmd_.get());
+      }
       return true;
     }
 
@@ -2824,9 +2844,11 @@ namespace vr::bridge {
       commands_t cmd;
       std::optional<vripc_session_config_t> cfg;
       bool armed = false;
+      uint32_t want_render_scale = 0;
       {
         std::lock_guard lk(mtx_);
         cmd = std::exchange(cmds_, commands_t {});
+        want_render_scale = desired_render_scale_;
         if (cmd.config_changed) {
           cfg = desired_config_;
         }
@@ -2867,6 +2889,14 @@ namespace vr::bridge {
         if (!conn_) {
           return;
         }
+      }
+      // §VR-RSCALE-AUTO：新的 generation 建成後補送一次；同一個 generation 只在值變了才送
+      if (want_render_scale != 0 && conn_->render_scale_sent != want_render_scale) {
+        send_state(VRIPC_ST_SET_RENDER_SCALE, want_render_scale);
+        if (!conn_) {
+          return;
+        }
+        conn_->render_scale_sent = want_render_scale;
       }
       if (cmd.pacing && conn_->kick_active && !cmd.pacing_after) {
         // §VR-A-KICK 的實驗進行中：新的週期等它結束再寫（不然 LATCH 每次修正都會把這一小段提前結束）
@@ -3054,6 +3084,13 @@ namespace vr::bridge {
         // §VR-CADENCE：每一筆都交給偵測器（它自己把同一幀的紀錄配起來；紀錄不可信，怎麼處理都在那個純標頭裡、有單元測試）
         if (c.cadence_on) {
           c.cadence.on_record(now_ns, r.event, r.frame_id, r.arg0, r.arg1, r.qpc);
+        }
+        // §VR-RSCALE-AUTO：量遊戲撐不撐得住目標幀率。時間用紀錄自己的 QPC（drain 可能晚了好幾毫秒）；
+        // 只收這兩種，別的事件不影響判斷。
+        if (r.event == VRIPC_TE_VSYNC_VIRTUAL) {
+          ::vr::rscale::observe_present(platf::qpc_ticks_to_ns(r.qpc), r.arg1);
+        } else if (r.event == VRIPC_TE_SUBMIT_LAYER) {
+          ::vr::rscale::observe_submit(platf::qpc_ticks_to_ns(r.qpc));
         }
         // 2026-10-08：只統計、不影響任何行為。紀錄是 driver 寫的（不可信）：數值只拿來算有上限的統計量
         if (r.event == VRIPC_TE_VSYNC_VIRTUAL && r.arg0 > 0) {
@@ -3244,6 +3281,9 @@ namespace vr::bridge {
         c.bursts_done = 0;
         c.kicks_done = 0;
       }
+
+      // §VR-RSCALE-AUTO：收窗、決策、印 log 並把新比例送給 driver（這裡是 bridge 執行緒；寫檔留給控制執行緒的 persist）
+      ::vr::rscale::poll(now_ns);
 
       if (c.ring_corrupt >= kRingCorruptLimit) {
         protocol_error(std::format("ring-corrupt count={}", c.ring_corrupt), 0);
@@ -3949,6 +3989,10 @@ namespace vr::bridge {
 
   bool send_set_v2p(uint32_t vsync_to_photons_us) {
     return bridge().send_v2p(vsync_to_photons_us);
+  }
+
+  bool send_set_render_scale(uint32_t pct) {
+    return bridge().send_render_scale(pct);
   }
 
   void on_user_session_changed() {

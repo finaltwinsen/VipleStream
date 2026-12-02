@@ -11,7 +11,7 @@
 
 namespace xrhotkeys {
 
-QImage renderPanel(Kind kind, int scalePct, QImage::Format format)
+QImage renderPanel(Kind kind, int scalePct, QImage::Format format, int renderPct)
 {
     QImage img(kPanelW, kPanelH, format);
     img.fill(Qt::transparent);
@@ -47,10 +47,12 @@ QImage renderPanel(Kind kind, int scalePct, QImage::Format format)
     QFont descFont;
     descFont.setPixelSize(26);
 
-    // 標題列：輸入工具＋目前螢幕大小
+    // 標題列：輸入工具＋目前螢幕大小（以及 server 的建議算圖比例，§VR-RSCALE-AUTO）
     p.setFont(titleFont);
     p.setPen(QColor(200, 230, 120));
-    const QString size = QCoreApplication::translate("XrHotkeys", "Screen size %1%").arg(scalePct);
+    const QString size = renderPct > 0
+                             ? QCoreApplication::translate("XrHotkeys", "Render %1% · Screen %2%").arg(renderPct).arg(scalePct)
+                             : QCoreApplication::translate("XrHotkeys", "Screen size %1%").arg(scalePct);
     QFontMetrics tfm(titleFont, &img);  // 依貼圖的 DPI 量（螢幕 DPI 和 QImage 不同時，量出來比畫出來窄，字會被省略）
     const int sizeW = tfm.horizontalAdvance(size);
     p.drawText(QRect(margin, 14, kPanelW - 2 * margin - sizeW - 24, 52), Qt::AlignLeft | Qt::AlignVCenter,

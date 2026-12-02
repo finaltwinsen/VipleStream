@@ -120,6 +120,9 @@ static inline void vripc_seq_write_begin(uint64_t *p, uint64_t v) {
 #define VRIPC_ST_DEV_SET_V2P 0x04u /* 只在 VRIPC_WF_DEV_PACING：arg = vsync_to_photons µs，driver 不重連直接改屬性（PoC-10 E7） */
 #define VRIPC_ST_SET_V2P 0x05u /* §VR-PREDICT（2.0.0）：arg = vsync_to_photons µs（1000–200000，超出範圍 driver 忽略），不需 dev mode、
                                   driver 不重連直接改 HMD 屬性。舊 driver 當未知 kind 忽略 */
+#define VRIPC_ST_SET_RENDER_SCALE 0x06u /* §VR-RSCALE-AUTO（2026-12-02）：arg = 建議算圖比例 %（50–250，超出範圍 driver 忽略），
+                                           driver 不重連直接改 HMD 的 GetRecommendedRenderTargetSize。遊戲下一次啟動（或同一場自己重開）
+                                           才讀得到；舊 driver 當未知 kind 忽略。 */
 #define VRIPC_ST_HMD_ADDED 0x81u /* TrackedDeviceAdded(HMD) 回 true */
 #define VRIPC_ST_HMD_ADD_REJECTED 0x82u /* TrackedDeviceAdded(HMD) 回 false */
 #define VRIPC_ST_HMD_ACTIVATED 0x83u /* Activate() 被呼叫；driver_status.act_* 此時已寫好 */

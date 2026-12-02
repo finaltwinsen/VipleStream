@@ -1026,6 +1026,21 @@ void Session::clVrMessage(const uint8_t* tlv, int length)
     }
 }
 
+// §VR-RSCALE-AUTO：server 送來的 reason 代碼 → 短名稱（log 用；顯示文字在 handleVrMessage 裡翻）
+static const char* vrRscaleReasonName(uint8_t reason)
+{
+    switch (reason) {
+    case VIPLE_VR_RSCALE_REASON_REMEMBERED: return "remembered";
+    case VIPLE_VR_RSCALE_REASON_DOWN: return "down";
+    case VIPLE_VR_RSCALE_REASON_UP: return "up";
+    case VIPLE_VR_RSCALE_REASON_AT_MIN: return "at-min";
+    case VIPLE_VR_RSCALE_REASON_FIXED: return "fixed";
+    case VIPLE_VR_RSCALE_REASON_CLAMPED: return "clamped";
+    case VIPLE_VR_RSCALE_REASON_REVERT: return "revert";
+    default: return "none";
+    }
+}
+
 void Session::handleVrMessage(const uint8_t* tlv, int length)
 {
     int off = 0;
@@ -1106,6 +1121,58 @@ void Session::handleVrMessage(const uint8_t* tlv, int length)
             }
 #endif
             break;
+        case VIPLE_VR_S2C_RSCALE: {
+            // §VR-RSCALE-AUTO：server 這一場的建議算圖比例與原因。比例只影響遊戲算圖（下一次啟動生效），
+            // 不改串流尺寸；使用者可在 server 設定頁改成固定比例。
+            if (len >= sizeof(VIPLE_VR_TLV_RSCALE)) {
+                VIPLE_VR_TLV_RSCALE r;
+                memcpy(&r, payload, sizeof(r));
+                m_VrRscaleApplied = r.appliedPct;
+                m_VrRscaleNext = r.nextPct;
+                m_VrRscaleBase = r.basePct;
+                m_VrRscaleMode = r.mode;
+                m_VrRscaleReason = r.reason;
+                SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                            "[VIPLE-VR-RSCALE] server applied=%u%% next=%u%% base=%u%% mode=%s reason=%s",
+                            r.appliedPct, r.nextPct, r.basePct, r.mode == 0 ? "auto" : "fixed", vrRscaleReasonName(r.reason));
+#ifdef HAVE_OPENXR
+                s_XrHelp.renderPct = r.appliedPct;
+                const auto reasonText = [this](uint8_t reason) -> QString {
+                    switch (reason) {
+                    case VIPLE_VR_RSCALE_REASON_REMEMBERED:
+                        return tr("auto: kept from the previous session");
+                    case VIPLE_VR_RSCALE_REASON_DOWN:
+                        return tr("auto: the host measured dropped frames");
+                    case VIPLE_VR_RSCALE_REASON_UP:
+                        return tr("auto: the host had headroom again");
+                    case VIPLE_VR_RSCALE_REASON_AT_MIN:
+                        return tr("auto: already at the minimum");
+                    case VIPLE_VR_RSCALE_REASON_CLAMPED:
+                        return tr("auto: limited by the configured maximum");
+                    case VIPLE_VR_RSCALE_REASON_REVERT:
+                        return tr("auto: the higher scale did not hold");
+                    case VIPLE_VR_RSCALE_REASON_FIXED:
+                        return tr("fixed by the host setting");
+                    default:
+                        return QString();
+                    }
+                };
+                if (m_XrContext != nullptr && !m_VrRscaleToasted) {
+                    m_VrRscaleToasted = true;
+                    QString text;
+                    if (r.appliedPct != r.nextPct) {
+                        text = tr("Render scale: %1% now, %2% next time (%3)").arg(r.appliedPct).arg(r.nextPct).arg(reasonText(r.reason));
+                    } else if (r.mode == 0 && r.reason != VIPLE_VR_RSCALE_REASON_NONE) {
+                        text = tr("Render scale: %1% (%2)").arg(r.appliedPct).arg(reasonText(r.reason));
+                    }
+                    if (!text.isEmpty()) {
+                        m_XrContext->showToast(text, 5000);
+                    }
+                }
+#endif
+            }
+            break;
+        }
         case VIPLE_VR_S2C_STATS: {
             // 欄位只往後加：依 len 能讀多少算多少。計數欄位是 session 累計值
             //（STATS 走 UNSEQUENCED，掉一筆不會漏算），區間值 = 兩個快照相減
@@ -4371,6 +4438,7 @@ namespace {
 struct XrHelpState {
     bool active = false;
     int scalePct = xrhotkeys::kScaleDefaultPct;
+    int renderPct = 0;          // §VR-RSCALE-AUTO：server 回報的建議算圖比例（0＝還不知道）
     int mode = 0;
     xrhotkeys::Tracker tracker;
     int manual = -1;            // -1＝沒有手動、0＝收起、1＝常駐
@@ -4381,6 +4449,7 @@ struct XrHelpState {
     bool sentVisible = false;
     int shownKind = -1;
     int shownPct = -1;
+    int shownRenderPct = -1;
     bool kbPrefix = false;
 };
 XrHelpState s_XrHelp;
@@ -4407,6 +4476,7 @@ void Session::xrHelpStart(bool isRebuild)
     s_XrHelp.sentVisible = false;
     s_XrHelp.shownKind = -1;
     s_XrHelp.shownPct = -1;
+    s_XrHelp.shownRenderPct = -1;
     if (s_XrHelp.scalePct != xrhotkeys::kScaleDefaultPct || rebuild) {
         m_XrContext->setDesktopScreenScale(s_XrHelp.scalePct);
     }
@@ -4574,9 +4644,10 @@ void Session::xrHelpTick()
                   (s_XrHelp.manual != 0 && s_XrHelp.untilMs != 0 && !SDL_TICKS_PASSED(now, s_XrHelp.untilMs));
         break;
     }
-    const bool contentChanged = static_cast<int>(kind) != s_XrHelp.shownKind || s_XrHelp.scalePct != s_XrHelp.shownPct;
+    const bool contentChanged = static_cast<int>(kind) != s_XrHelp.shownKind || s_XrHelp.scalePct != s_XrHelp.shownPct ||
+                                s_XrHelp.renderPct != s_XrHelp.shownRenderPct;
     if (visible && contentChanged) {
-        const QImage img = xrhotkeys::renderPanel(kind, s_XrHelp.scalePct, m_XrContext->shellImageFormat());
+        const QImage img = xrhotkeys::renderPanel(kind, s_XrHelp.scalePct, m_XrContext->shellImageFormat(), s_XrHelp.renderPct);
         m_XrContext->setHelpPanel(img, true);
         // dev（--xr-dump-keyboard <png>）：說明面板的貼圖也存一張（每一種輸入工具第一次出現時），無人驗看得到內容
         if (!m_Preferences->xrDumpKeyboardPath.isEmpty()) {
@@ -4594,6 +4665,7 @@ void Session::xrHelpTick()
                     s_XrHelp.scalePct);
         s_XrHelp.shownKind = static_cast<int>(kind);
         s_XrHelp.shownPct = s_XrHelp.scalePct;
+        s_XrHelp.shownRenderPct = s_XrHelp.renderPct;
     }
     else if (!visible && s_XrHelp.shownKind != static_cast<int>(kind)) {
         // 收著的時候也記下目前的種類（下一次出現時不會把「換了工具」誤判成要自動顯示）

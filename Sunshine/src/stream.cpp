@@ -70,6 +70,7 @@ extern "C" {
 #include "vr/vr_mv_codec.h"
 #include "vr/vr_mv_late.h"
 #include "vr/vr_predict.h"
+#include "vr/vr_render_scale.h"
 #include "vr/vr_session.h"
 #ifdef _WIN32
   #include "platform/windows/vr_mv_bridge_win.h"
@@ -956,6 +957,8 @@ namespace stream {
     struct {
       net::peer_t statePeer = nullptr;  // STATE 已送給這個 peer（§Q-ENET-RECONNECT 換 peer 後重送）
       uint64_t stateSeq = UINT64_MAX;  // M1b V5：pcvr 最近一次送出的編排器快照 seq
+      uint64_t rscaleSeq = UINT64_MAX;  // §VR-RSCALE-AUTO：最近一次送出的算圖比例快照 seq（換 peer 也重送）
+      std::chrono::steady_clock::time_point lastRscalePersist {};  // §VR-RSCALE-AUTO：上一次寫檔的時間
       std::chrono::steady_clock::time_point lastStats {};  // 上次排 STATS 的時間（1 Hz）
       std::chrono::steady_clock::time_point lastLog {};  // 上次印 10 秒統計的時間
       ::vr::stats_snapshot_t lastLogStats {};  // 上次 10 秒統計時的累計值（算區間差）
@@ -3368,6 +3371,7 @@ namespace stream {
       ctl.lastLog = now;
       ctl.lastStats = now;
       ctl.lastLogStats = vr_state.stats();
+      ctl.lastRscalePersist = now;
     }
 
     // control 連上（或 §Q-ENET-RECONNECT 換了 peer）之後送一次 STATE（reliable）
@@ -3380,6 +3384,7 @@ namespace stream {
                         << ::vr::log_guid(vr_state.negotiated().guid) << ')';
       } else {
         ctl.stateSeq = UINT64_MAX;  // 換 peer：重送目前的編排狀態
+        ctl.rscaleSeq = UINT64_MAX;  // §VR-RSCALE-AUTO：算圖比例也重送
       }
     }
     // §VR-NETBENCH：網路測試不經過編排器，直接回報 HMD_ACTIVE（client 等這個才開始顯示）
@@ -3399,6 +3404,25 @@ namespace stream {
         BOOST_LOG(info) << "[VIPLE-VR-SESSION] STATE state=" << (int) snap.stream_state << " progress=" << (int) snap.progress << " code=" << snap.code
                         << " orch=" << ::vr::orchestrator::state_name(snap.state) << " (session=" << ::vr::log_guid(vr_state.negotiated().guid) << ')';
       }
+    }
+
+    // §VR-RSCALE-AUTO：目前這一場的建議算圖比例（開始時送一次；中途調整會遞增 seq）。
+    // 寫檔（persist）搬到這裡：bridge 執行緒只做判斷，不在 hot path 上碰檔案。
+    if (now - ctl.lastRscalePersist >= 1s) {
+      ctl.lastRscalePersist = now;
+      ::vr::rscale::persist();
+    }
+    if (const auto rs = ::vr::rscale::snapshot(); rs.active && rs.seq != ctl.rscaleSeq) {
+      ctl.rscaleSeq = rs.seq;
+      VIPLE_VR_TLV_RSCALE t {};
+      t.appliedPct = rs.applied_pct;
+      t.nextPct = rs.next_pct;
+      t.basePct = rs.base_pct;
+      t.mode = rs.mode;
+      t.reason = rs.reason;
+      vr_state.queue_render_scale(t);
+      BOOST_LOG(info) << "[VIPLE-VR-RSCALE] session info applied=" << t.appliedPct << "% next=" << t.nextPct << "% base=" << t.basePct
+                      << "% mode=" << (t.mode == 0 ? "auto" : "fixed") << " reason=" << ::vr::rscale::reason_name(t.reason);
     }
 
     if (now - ctl.lastStats >= 1s) {

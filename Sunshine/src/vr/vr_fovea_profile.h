@@ -24,14 +24,15 @@ namespace vr::fovea {
   constexpr float kMinDensity = 1.1f;  ///< 算圖沒有比串流大到這個倍數就不用分段曲線（沒有細節可保留）
 
   /// 每眼建議算圖寬度（和 orchestrator 給 driver 的同一套規則：vr_render_scale_pct，夾在 vr_render_target_max）
+  /// §VR-RSCALE-AUTO：下限 50（自動調降會低於串流尺寸，注視點分塊的尺寸要跟著一致）
   inline int render_width(int eye_w, int render_scale_pct, int render_target_max) {
     if (eye_w <= 0) {
       return 0;
     }
-    int pct = std::clamp(render_scale_pct, 100, 250);
+    int pct = std::clamp(render_scale_pct, 50, 250);
     const int cap = std::max(render_target_max, eye_w);
     if (eye_w * pct / 100 > cap) {
-      pct = std::max(100, cap * 100 / eye_w);
+      pct = std::max(50, cap * 100 / eye_w);
     }
     return (eye_w * pct / 100) & ~1;
   }

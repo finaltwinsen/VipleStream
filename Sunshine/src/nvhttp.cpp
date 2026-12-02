@@ -63,6 +63,7 @@
 #include "vr/vr_mic.h"
 #include "vr/vr_orchestrator.h"
 #include "vr/vr_platform.h"
+#include "vr/vr_render_scale.h"  // §VR-RSCALE-AUTO
 #include "vr/vr_selftest.h"
 #include "vr/vr_session.h"
 #include "vr/vr_shortcuts.h"  // §PALVR-DIRECT
@@ -1927,9 +1928,10 @@ namespace nvhttp {
    * @brief §VR-FOVEA-TILES：這組 /launch 參數會不會改成每眼兩塊影像，以及每塊多大。協商（vr_negotiate）與
    *        encoder 探測（vr_shape_of）用同一個判斷：client 懂分塊、真的 driver、要注視點、算圖比一塊大得夠多。
    *        大小照 client 帶的 vrFoveaTiles（設定頁的小／中／大），沒帶才用 vr_fovea_tiles；vr_fovea_tiles＝disabled 時
-   *        一律不分塊。tier_out：實際用的檔位（給 log）。
+   *        一律不分塊。tier_out：實際用的檔位（給 log）。render_scale_pct：這一場實際要用的算圖比例（0＝用設定檔的
+   *        §VR-RSCALE-AUTO 值；自動調降過時要和 driver 回給遊戲的尺寸一致，否則注視點那塊的密度會對不上）。
    */
-  ::vr::fovea::tiles_t vr_tiles_of(const ::vr::launch_params_t &params, int *tier_out = nullptr, int *render_w_out = nullptr, int *render_h_out = nullptr) {
+  ::vr::fovea::tiles_t vr_tiles_of(const ::vr::launch_params_t &params, int *tier_out = nullptr, int *render_w_out = nullptr, int *render_h_out = nullptr, int render_scale_pct = 0) {
     // host 設成 disabled＝一律不分塊（總開關）；否則照 client 選的大小，client 沒帶才用 host 的值
     const int tier = config::vr.fovea_tiles <= 0 ? 0 : (params.fovea_tiles_req >= 0 ? params.fovea_tiles_req : config::vr.fovea_tiles);
     if (tier_out) {
@@ -1938,7 +1940,8 @@ namespace nvhttp {
     if (!(params.caps & VIPLE_VR_CLIENT_CAP_FOVEA_TILES) || config::vr.pcvr != config::vr_t::pcvr_e::enabled || params.fovea <= 100 || tier <= 0) {
       return {};
     }
-    const int render_w = ::vr::fovea::render_width(params.eye_width, config::vr.render_scale_pct, config::vr.render_target_max);
+    const int pct = render_scale_pct > 0 ? render_scale_pct : ::vr::rscale::base_pct_for(params.eye_width);
+    const int render_w = ::vr::fovea::render_width(params.eye_width, pct, config::vr.render_target_max);
     // §REVIEW-1111：高度用和寬度同一個倍率。driver 回報給遊戲的建議算圖尺寸是用寬度算出的單一倍率；原本這裡兩軸各自封頂，
     // 每眼不是正方形、只有一軸碰到上限時，協商出去的 tile_render_h 和遊戲實際交出的貼圖高度不一樣，注視點那塊的垂直密度就不是 1:1。
     const int render_h = params.eye_width > 0 ? (int) ((int64_t) params.eye_height * render_w / params.eye_width) & ~1 : 0;
@@ -1956,7 +1959,7 @@ namespace nvhttp {
    *        session GUID。必須在 probe_encoders 之後呼叫（codec 與 intra refresh 能力看這次探測）。
    * @return 協商結果；失敗時已寫好錯誤回應並回傳 nullptr。
    */
-  std::shared_ptr<const ::vr::negotiated_t> vr_negotiate(pt::ptree &tree, const ::vr::launch_params_t &params, const std::string &caller_uuid, bool is_resume) {
+  std::shared_ptr<const ::vr::negotiated_t> vr_negotiate(pt::ptree &tree, const ::vr::launch_params_t &params, const std::string &caller_uuid, bool is_resume, int render_scale_pct = 0) {
     const bool server_hevc = video::active_hevc_mode >= 2;
 
     auto neg = std::make_shared<::vr::negotiated_t>();
@@ -2005,7 +2008,7 @@ namespace nvhttp {
     if (!is_resume) {
       neg->params.tile_w = neg->params.tile_h = neg->params.tile_render_w = neg->params.tile_render_h = 0;
       int tier = 0, renderW = 0, renderH = 0;
-      const auto tiles = vr_tiles_of(params, &tier, &renderW, &renderH);
+      const auto tiles = vr_tiles_of(params, &tier, &renderW, &renderH, render_scale_pct);
       if (renderW > 0) {  // 條件都成立、算過尺寸了（＝0 表示根本不考慮分塊：client 不懂、沒要注視點、檔位關著）
         if (tiles.on) {
           neg->params.tile_w = tiles.tile_w;
@@ -2027,7 +2030,8 @@ namespace nvhttp {
     if (!is_resume) {
       neg->params.fovea_inset_u0 = 0;
       if (!neg->tiles() && (params.caps & VIPLE_VR_CLIENT_CAP_FOVEA_INSET) && neg->pcvr && params.fovea > 100) {
-        const int renderW = ::vr::fovea::render_width(params.eye_width, config::vr.render_scale_pct, config::vr.render_target_max);
+        const int pct = render_scale_pct > 0 ? render_scale_pct : ::vr::rscale::base_pct_for(params.eye_width);
+        const int renderW = ::vr::fovea::render_width(params.eye_width, pct, config::vr.render_target_max);
         const auto inset = ::vr::fovea::compute_inset(params.eye_width, renderW, params.fovea);
         if (inset.on) {
           neg->params.fovea = inset.fovea_pct;
@@ -2123,7 +2127,7 @@ namespace nvhttp {
   }
 
   /// §C.6：pcvr 的 encoder 探測形狀
-  video::vr_probe_shape_t vr_shape_of(const ::vr::launch_params_t &params) {
+  video::vr_probe_shape_t vr_shape_of(const ::vr::launch_params_t &params, int render_scale_pct = 0) {
     video::vr_probe_shape_t shape;
     shape.packed_w = params.eye_width * 2;
     shape.packed_h = params.eye_height;
@@ -2132,7 +2136,7 @@ namespace nvhttp {
     if (params.tile_w > 0 && params.tile_h > 0) {
       shape.packed_w = params.tile_w * 2;
       shape.packed_h = params.tile_h * 2;
-    } else if (const auto tiles = vr_tiles_of(params); tiles.on) {
+    } else if (const auto tiles = vr_tiles_of(params, nullptr, nullptr, nullptr, render_scale_pct); tiles.on) {
       shape.packed_w = tiles.tile_w * 2;
       shape.packed_h = tiles.tile_h * 2;
     }
@@ -2249,6 +2253,14 @@ namespace nvhttp {
         put_vr_error(tree, false, 400, VIPLE_VR_ERR_NEEDS_VR_CLIENT, "\"" + a->name + "\" needs a VR client (launch with vr=1)");
         return;
       }
+    }
+
+    // §VR-RSCALE-AUTO：這一場的算圖比例（每款遊戲記住的値；協商注視點分塊與 encoder 探測要先知道）。
+    // 實際套用與 log 在編排器的 make_config()（begin_session），這裡只讀。
+    int vr_render_pct = 0;
+    if (vr_app) {
+      const std::string app_key = !vr_app->steam_app_id.empty() ? vr_app->steam_app_id : vr_app->name;
+      vr_render_pct = ::vr::rscale::preview_pct_for(app_key, vr_params->eye_width);
     }
 
     // VipleStream §M.1 — multi-user ownership guard.  Identify the caller from
@@ -2374,7 +2386,7 @@ namespace nvhttp {
           vr_prewarm_token = ::vr::orchestrator::prewarm();
         }
         vr_scope.emplace();
-        const auto shape = vr_shape_of(*vr_params);
+        const auto shape = vr_shape_of(*vr_params, vr_render_pct);
         if (video::probe_encoders(1, &shape)) {
           put_vr_error(tree, false, 503, VIPLE_VR_ERR_BUSY, probe_failure_status_message());
           return;
@@ -2390,7 +2402,7 @@ namespace nvhttp {
 
     // VipleStream 2.0 §VR 步驟 5–7：codec 交集、recovery 模式、GUID（要看這次 probe 的結果）
     if (vr_params) {
-      launch_session->vr = vr_negotiate(tree, *vr_params, caller_uuid, false);
+      launch_session->vr = vr_negotiate(tree, *vr_params, caller_uuid, false, vr_render_pct);
       if (!launch_session->vr) {
         return;
       }

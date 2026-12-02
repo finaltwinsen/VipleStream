@@ -393,7 +393,13 @@
     "wan_encryption_mode": "公网加密模式",
     "wan_encryption_mode_1": "为支持的客户端启用（默认）",
     "wan_encryption_mode_2": "强制所有客户端使用",
-    "wan_encryption_mode_desc": "这决定了在公网串流时是否加密。加密会降低串流性能，尤其是在性能较弱的主机和客户端上。"
+    "wan_encryption_mode_desc": "这决定了在公网串流时是否加密。加密会降低串流性能，尤其是在性能较弱的主机和客户端上。",
+    "vr_render_scale_auto": "Automatic render scale",
+    "vr_render_scale_auto_enabled": "Automatic (recommended)",
+    "vr_render_scale_auto_disabled": "Fixed",
+    "vr_render_scale_auto_desc": "Measure this game's frame times on the host and lower its render scale when it cannot hold the stream's frame rate, then raise it again when there is headroom. Only the game's render resolution changes: streaming resolution, bitrate and latency stay the same. Each game remembers its own value and uses it the next time it starts. Turn this off to always use the fixed percentage below.",
+    "vr_render_scale_pct": "Render scale (%)",
+    "vr_render_scale_pct_desc": "How large the game renders each eye, as a percentage of the streamed per-eye size (50-250). With automatic scale on, this is the maximum it may use. 100 renders at the streamed size; lower values are softer but cheaper for the GPU."
   },
   "index": {
     "description": "VipleStream-Server 是供 VipleStream 使用的自建游戏串流服务。",

@@ -1,0 +1,328 @@
+/**
+ * @file src/vr/vr_render_scale.cpp
+ * @brief VipleStream 2.0 §VR-RSCALE-AUTO：每 app 的算圖比例記憶與 session 黏著層（見 vr_render_scale.h）。
+ */
+// standard includes
+#include <algorithm>
+#include <chrono>
+#include <cstdio>
+#include <ctime>
+#include <filesystem>
+#include <fstream>
+#include <map>
+#include <mutex>
+#include <string>
+
+// lib includes
+#include <boost/property_tree/json_parser.hpp>
+#include <boost/property_tree/ptree.hpp>
+
+// local includes
+#include "src/config.h"
+#include "src/logging.h"
+#include "vr_bridge.h"
+#include "vr_render_scale.h"
+
+namespace fs = std::filesystem;
+namespace pt = boost::property_tree;
+
+namespace vr::rscale {
+  namespace {
+    struct entry_t {
+      int pct = 100;
+      int base = 100;
+      std::string reason;
+      std::string updated;
+    };
+
+    struct state_t {
+      std::mutex mtx;
+      bool loaded = false;
+      std::map<std::string, entry_t> apps;
+      bool dirty = false;
+
+      std::string key;
+      int base_pct = 100;
+      int applied_pct = 100;
+      int next_pct = 100;
+      bool auto_mode = true;
+      bool active = false;
+      uint8_t reason = reason_none;
+      uint64_t seq = 0;
+      controller_t ctl;
+    };
+
+    state_t g;
+
+    std::string state_path() {
+      const std::string &conf = config::sunshine.config_file;
+      if (conf.empty()) {
+        return {};
+      }
+      return (fs::path {conf}.parent_path() / "vr_render_scale.json").string();
+    }
+
+    std::string timestamp_text() {
+      const std::time_t t = std::time(nullptr);
+      std::tm tm {};
+#if defined(_WIN32)
+      localtime_s(&tm, &t);
+#else
+      localtime_r(&t, &tm);
+#endif
+      char buf[32];
+      std::strftime(buf, sizeof buf, "%Y-%m-%d %H:%M", &tm);
+      return buf;
+    }
+
+    /// 上限一定先夾到允許範圍；呼叫端傳進來的 base 已經套過 vr_render_target_max
+    int clamp_to_base(int pct, int base) {
+      base = normalize_pct(base);
+      return std::clamp(pct, k_min_pct, base);
+    }
+
+    void load_locked() {
+      if (g.loaded) {
+        return;
+      }
+      g.loaded = true;
+      const std::string path = state_path();
+      if (path.empty() || !fs::exists(path)) {
+        return;
+      }
+      try {
+        pt::ptree root;
+        pt::read_json(path, root);
+        for (const auto &[key, child] : root.get_child("apps")) {
+          entry_t e;
+          e.pct = child.get<int>("pct", 100);
+          e.base = child.get<int>("base", 100);
+          e.reason = child.get<std::string>("reason", "");
+          e.updated = child.get<std::string>("updated", "");
+          if (e.pct >= k_min_pct && e.pct <= k_max_pct && e.base >= k_min_pct && e.base <= k_max_pct) {
+            g.apps[key] = e;
+          }
+        }
+      } catch (const std::exception &e) {
+        BOOST_LOG(warning) << "[VIPLE-VR-RSCALE] could not read " << path << ": " << e.what() << " (starting from the configured scale)";
+      }
+    }
+
+    void save_locked() {
+      if (!g.dirty) {
+        return;
+      }
+      const std::string path = state_path();
+      if (path.empty()) {
+        g.dirty = false;
+        return;
+      }
+      pt::ptree root;
+      root.put("version", 1);
+      pt::ptree apps;
+      for (const auto &[key, e] : g.apps) {
+        pt::ptree child;
+        child.put("pct", e.pct);
+        child.put("base", e.base);
+        child.put("reason", e.reason);
+        child.put("updated", e.updated);
+        apps.push_back(std::make_pair(key, child));
+      }
+      root.add_child("apps", apps);
+      const std::string tmp = path + ".tmp";
+      try {
+        pt::write_json(tmp, root);
+        std::error_code ec;
+        fs::remove(path, ec);  // Windows 的 rename 不覆蓋既有檔
+        fs::rename(tmp, path, ec);
+        if (ec) {
+          BOOST_LOG(warning) << "[VIPLE-VR-RSCALE] could not write " << path << ": " << ec.message();
+        } else {
+          g.dirty = false;
+        }
+      } catch (const std::exception &e) {
+        BOOST_LOG(warning) << "[VIPLE-VR-RSCALE] could not write " << path << ": " << e.what();
+      }
+    }
+
+    /// 給 log 的比例：permille → 一位小數的百分比
+    double pct1(int permille) {
+      return (double) permille / 10.0;
+    }
+  }  // namespace
+
+  int preview_pct(const std::string &app_key, int base_pct) {
+    std::lock_guard lk(g.mtx);
+    load_locked();
+    const int base = clamp_to_base(base_pct, base_pct);
+    if (!config::vr.render_scale_auto || app_key.empty()) {
+      return base;
+    }
+    const auto it = g.apps.find(app_key);
+    if (it == g.apps.end() || it->second.base != base) {
+      return base;
+    }
+    return clamp_to_base(it->second.pct, base);
+  }
+
+  int base_pct_for(int eye_width) {
+    int pct = std::clamp(config::vr.render_scale_pct, k_min_pct, k_max_pct);
+    if (eye_width > 0) {
+      const int cap = std::max<int>(config::vr.render_target_max, eye_width);
+      if (eye_width * pct / 100 > cap) {
+        pct = std::max(k_min_pct, cap * 100 / eye_width);
+      }
+    }
+    return pct;
+  }
+
+  int preview_pct_for(const std::string &app_key, int eye_width) {
+    return preview_pct(app_key, base_pct_for(eye_width));
+  }
+
+  int begin_session(const std::string &app_key, int base_pct, int target_hz, bool auto_mode) {
+    std::lock_guard lk(g.mtx);
+    load_locked();
+
+    int base = normalize_pct(base_pct);
+    base = std::clamp(base, k_min_pct, k_max_pct);
+    g.key = app_key.empty() ? std::string {"unknown"} : app_key;
+    g.base_pct = base;
+    g.auto_mode = auto_mode;
+
+    int start = base;
+    uint8_t why = auto_mode ? reason_none : reason_fixed;
+    if (auto_mode) {
+      auto it = g.apps.find(g.key);
+      if (it != g.apps.end()) {
+        if (it->second.base != base) {
+          // 使用者改了基準（vr_render_scale_pct）：這款遊戲重新學，避免舊的記憶和新上限打架
+          it->second = entry_t {base, base, "", timestamp_text()};
+          g.dirty = true;
+        } else {
+          start = clamp_to_base(it->second.pct, base);
+          if (start != base) {
+            why = start != it->second.pct ? reason_clamped : reason_remembered;
+          }
+        }
+      }
+    }
+
+    g.applied_pct = start;
+    g.next_pct = start;
+    g.reason = why;
+    g.active = true;
+    ++g.seq;
+    g.ctl.reset(start, base, target_hz, 0);
+    g.ctl.set_auto_enabled(auto_mode);
+
+    BOOST_LOG(info) << "[VIPLE-VR-RSCALE] session app=" << g.key << " base=" << base << "% start=" << start << "% target=" << target_hz
+                    << "Hz mode=" << (auto_mode ? "auto" : "fixed") << " reason=" << reason_name(why);
+    bridge::send_set_render_scale((uint32_t) start);
+    return start;
+  }
+
+  void end_session() {
+    std::lock_guard lk(g.mtx);
+    if (!g.active) {
+      return;
+    }
+    g.active = false;
+    g.ctl.stop();
+    ++g.seq;
+    save_locked();
+    BOOST_LOG(info) << "[VIPLE-VR-RSCALE] session end app=" << g.key << " applied=" << g.applied_pct << "% next=" << g.next_pct << "%";
+  }
+
+  void observe_present(int64_t now_ns, int64_t missed_slots) {
+    std::lock_guard lk(g.mtx);
+    if (!g.active) {
+      return;
+    }
+    g.ctl.on_present(now_ns, missed_slots);
+  }
+
+  void observe_submit(int64_t now_ns) {
+    std::lock_guard lk(g.mtx);
+    if (!g.active) {
+      return;
+    }
+    g.ctl.on_submit(now_ns);
+  }
+
+  bool poll(int64_t now_ns) {
+    std::lock_guard lk(g.mtx);
+    if (!g.active) {
+      return false;
+    }
+    const auto d = g.ctl.tick(now_ns);
+    if (!d) {
+      return false;
+    }
+    g.next_pct = d->pct;
+    g.reason = d->action == action_e::lower   ? reason_down :
+               d->action == action_e::raise_  ? reason_up :
+               d->action == action_e::revert  ? reason_revert :
+               d->action == action_e::at_min  ? reason_at_min :
+                                                reason_none;
+    ++g.seq;
+
+    const auto &w = d->window;
+    const char *tag = action_name(d->action);
+    if (d->action == action_e::at_min) {
+      BOOST_LOG(warning) << "[VIPLE-VR-RSCALE] " << tag << " " << d->pct << "% (window: late " << pct1(w.late_permille) << "% missed "
+                         << pct1(w.missed_permille) << "% submit " << pct1(w.submit_permille)
+                         << "%) - the server cannot hold the target; the client frame-rate auto is the next lever";
+      return true;
+    }
+
+    BOOST_LOG(info) << "[VIPLE-VR-RSCALE] " << tag << " " << d->prev_pct << "% -> " << d->pct << "% (window: late " << pct1(w.late_permille)
+                    << "% missed " << pct1(w.missed_permille) << "% submit " << pct1(w.submit_permille) << "%, target " << g.ctl.target_hz()
+                    << "Hz) next launch" << (d->action == action_e::revert ? std::string {"; next raise waits "} + std::to_string(g.ctl.up_wait_ns() / k_ns_per_s) + "s" : std::string {});
+
+    if (d->action != action_e::none) {
+      auto &e = g.apps[g.key];
+      e.pct = d->pct;
+      e.base = g.base_pct;
+      e.reason = tag;
+      e.updated = timestamp_text();
+      g.dirty = true;
+    }
+    bridge::send_set_render_scale((uint32_t) d->pct);
+    return true;
+  }
+
+  void persist() {
+    std::lock_guard lk(g.mtx);
+    save_locked();
+  }
+
+  snapshot_t snapshot() {
+    std::lock_guard lk(g.mtx);
+    snapshot_t s;
+    s.applied_pct = (uint16_t) g.applied_pct;
+    s.next_pct = (uint16_t) g.next_pct;
+    s.base_pct = (uint16_t) g.base_pct;
+    s.mode = g.auto_mode ? 0 : 1;
+    s.reason = g.reason;
+    s.seq = g.seq;
+    s.active = g.active;
+    return s;
+  }
+
+  void reset_for_test() {
+    std::lock_guard lk(g.mtx);
+    g.loaded = true;
+    g.apps.clear();
+    g.dirty = false;
+    g.active = false;
+    g.key.clear();
+    g.base_pct = 100;
+    g.applied_pct = 100;
+    g.next_pct = 100;
+    g.auto_mode = true;
+    g.reason = reason_none;
+    g.seq = 0;
+  }
+
+}  // namespace vr::rscale

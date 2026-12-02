@@ -5,6 +5,7 @@
 // 不寫任何使用者設定；不冒用其他廠牌名稱。
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 #include <string>
 
@@ -30,6 +31,8 @@ namespace vrdrv {
     void update_proximity(bool present);
     // RunFrame：DEV_SET_V2P
     void set_vsync_to_photons(uint32_t us);
+    // §VR-RSCALE-AUTO：server 在場次中調整建議算圖比例（%）。只影響之後才啟動的遊戲；回呼在 RunFrame 執行緒
+    void set_render_scale(uint32_t pct);
 
     // ── ITrackedDeviceServerDriver_005 ──
     vr::EVRInitError Activate(uint32_t unObjectId) override;
@@ -59,6 +62,9 @@ namespace vrdrv {
     driver_ctx_t &ctx_;
     direct_mode_t &dm_;
     const vripc_session_config_t cfg_;
+    // §VR-RSCALE-AUTO：建議算圖比例（%）。建構時取自這場的 session config；server 可以經 STATE SET_RENDER_SCALE 即時改，
+    // GetRecommendedRenderTargetSize 每次被問都讀這一個值（遊戲多半只在啟動時問一次，所以是「下一次啟動生效」）。
+    std::atomic<uint32_t> render_scale_pct_;
     vr::PropertyContainerHandle_t container_ = vr::k_ulInvalidPropertyContainer;
     vr::VRInputComponentHandle_t proximity_ = vr::k_ulInvalidInputComponentHandle;
     vr::VRInputComponentHandle_t system_click_ = vr::k_ulInvalidInputComponentHandle;

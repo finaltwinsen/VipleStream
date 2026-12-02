@@ -425,12 +425,12 @@ protected:
     "vr_edge_hold_ms",
     "vr_haptic_redundancy",
 
-    // vr_fovea_*、vr_gaze_fovea、vr_render_*：注視點編碼與算圖解析度的上限與調校
+    // vr_fovea_*、vr_gaze_fovea、vr_render_target_max：注視點編碼與算圖解析度的上限與調校
+    // （vr_render_scale_pct 與 vr_render_scale_auto 在設定頁的 VR 分頁）
     "vr_fovea_gaze_slew_dps",
     "vr_fovea_periph_qp",
     "vr_fovea_tiles",
     "vr_gaze_fovea",
-    "vr_render_scale_pct",
     "vr_render_target_max",
 
     // vr_intra_refresh_*：畫面修復（intra refresh）的週期與保險時間

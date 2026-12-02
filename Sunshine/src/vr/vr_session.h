@@ -612,6 +612,11 @@ namespace vr {
       queue_s2c(make_tlv(VIPLE_VR_S2C_NOTICE, &code, 1), true);
     }
 
+    /// §VR-RSCALE-AUTO：這一場的建議算圖比例與原因（reliable）。client 顯示在提示與 VR 說明面板
+    void queue_render_scale(const VIPLE_VR_TLV_RSCALE &r) {
+      queue_s2c(make_tlv(VIPLE_VR_S2C_RSCALE, &r, sizeof r), true);
+    }
+
     /// §VR-PADMODE：手把模式控制器（只有 pcvr；stream.cpp 建 session 時設、結束時清掉）
     void set_padmode(std::shared_ptr<padmode::controller_t> p) {
       std::lock_guard lk(padmode_mtx_);

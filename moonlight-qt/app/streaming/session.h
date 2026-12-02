@@ -524,6 +524,13 @@ private:
     uint32_t m_VrServerStatsCount = 0;
     uint32_t m_VrServerStatsLastLogMs = 0;
     uint32_t m_VrRefreshStartRx = 0;
+    // §VR-RSCALE-AUTO（2026-12-02）：server 最近一次送來的建議算圖比例與原因（顯示在提示與 VR 說明面板）
+    uint16_t m_VrRscaleApplied = 100;
+    uint16_t m_VrRscaleNext = 100;
+    uint16_t m_VrRscaleBase = 100;
+    uint8_t m_VrRscaleMode = 0;
+    uint8_t m_VrRscaleReason = 0;
+    bool m_VrRscaleToasted = false;
     // M4a R2：HAPTIC 接收／交給 XrContext 的計數；--vr-test-haptic（dev）的注入計時器與序號
     uint32_t m_VrHapticRx = 0;
     uint32_t m_VrHapticQueued = 0;

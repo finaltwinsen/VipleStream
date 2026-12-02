@@ -41,7 +41,7 @@ namespace vripc_abi_table {
 #define VRIPC_ABI_ROW_OFF(s, f) row_t {"off." #s "." #f, static_cast<unsigned long long>(offsetof(s, f))}
 
   // §VRDUAL-4A：scripts/gen_vr_ipc_abi_table.py 由 vr_ipc_abi.h 產生。26 個 struct。不要手改 k_rows；
-  // 加了整數巨集或欄位卻沒重跑 --write，cmake／Build-SteamVRDriver.ps1 的 --check 會讓建置失敗。
+  // §VRDUAL-4A：scripts/gen_vr_ipc_abi_table.py 由 vr_ipc_abi.h 產生。26 個 struct、425 列。不要手改；加欄位或整數巨集後執行 --write，建置的 --check 會擋下漏列。
   inline constexpr row_t k_rows[] = {
       VRIPC_ABI_ROW_CONST(VRIPC_ABI_VERSION),
       VRIPC_ABI_ROW_CONST(VRIPC_MAGIC_PIPE),
@@ -84,6 +84,7 @@ namespace vripc_abi_table {
       VRIPC_ABI_ROW_CONST(VRIPC_ST_REQUEST_QUIT),
       VRIPC_ABI_ROW_CONST(VRIPC_ST_DEV_SET_V2P),
       VRIPC_ABI_ROW_CONST(VRIPC_ST_SET_V2P),
+      VRIPC_ABI_ROW_CONST(VRIPC_ST_SET_RENDER_SCALE),
       VRIPC_ABI_ROW_CONST(VRIPC_ST_HMD_ADDED),
       VRIPC_ABI_ROW_CONST(VRIPC_ST_HMD_ADD_REJECTED),
       VRIPC_ABI_ROW_CONST(VRIPC_ST_HMD_ACTIVATED),
@@ -305,7 +306,6 @@ namespace vripc_abi_table {
       VRIPC_ABI_ROW_OFF(vripc_session_config_t, pose_flags),
       VRIPC_ABI_ROW_OFF(vripc_session_config_t, render_scale_pct),
       VRIPC_ABI_ROW_OFF(vripc_session_config_t, fovea_pct),
-      // §REVIEW-1103（B040-4）：2.0.25 加的這三欄與結尾 reserved 原本漏列，selftest 比對不到
       VRIPC_ABI_ROW_OFF(vripc_session_config_t, play_area_m),
       VRIPC_ABI_ROW_OFF(vripc_session_config_t, seated_pos_m),
       VRIPC_ABI_ROW_OFF(vripc_session_config_t, seated_yaw_rad),
@@ -313,12 +313,12 @@ namespace vripc_abi_table {
       VRIPC_ABI_ROW_OFF(vripc_session_config_t, fovea_slew_dps),
       VRIPC_ABI_ROW_OFF(vripc_session_config_t, fovea_max_mdeg),
       VRIPC_ABI_ROW_OFF(vripc_session_config_t, fovea_deadband_mdeg),
-      VRIPC_ABI_ROW_OFF(vripc_session_config_t, fovea_inset_u0),  // §VR-FOVEA-INSET（2026-11-09）：reserved 前 2 位元組
-      VRIPC_ABI_ROW_OFF(vripc_session_config_t, tile_w),  // §VR-FOVEA-TILES（2026-11-10）：reserved 的第 3～10 位元組
+      VRIPC_ABI_ROW_OFF(vripc_session_config_t, fovea_inset_u0),
+      VRIPC_ABI_ROW_OFF(vripc_session_config_t, tile_w),
       VRIPC_ABI_ROW_OFF(vripc_session_config_t, tile_h),
       VRIPC_ABI_ROW_OFF(vripc_session_config_t, tile_render_w),
       VRIPC_ABI_ROW_OFF(vripc_session_config_t, tile_render_h),
-      VRIPC_ABI_ROW_OFF(vripc_session_config_t, ctrl_keep_ms_p1),  // §VR-CTRL-EXTRAP（2026-11-13）：reserved 的第 11 位元組
+      VRIPC_ABI_ROW_OFF(vripc_session_config_t, ctrl_keep_ms_p1),
       VRIPC_ABI_ROW_OFF(vripc_session_config_t, reserved),
       VRIPC_ABI_ROW_SIZE(vripc_pacing_t),
       VRIPC_ABI_ROW_ALIGN(vripc_pacing_t),

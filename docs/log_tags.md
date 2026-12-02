@@ -575,6 +575,23 @@ VR 相關 tag 只在 VR session 出現：client 帶 `--display-target pcvr`，�
     降到 22 格以下、而且有 3 個新視窗後印 `host is producing frames again (…)`。
   - 已知限制：跨 5 秒視窗邊界的那一段分不出是不是 host，照舊算網路（可能記一次斷流，只影響試升）。
 
+#### `[VIPLE-VR-RSCALE]` —— 依實測自動調整算圖比例（§VR-RSCALE-AUTO，2026-12-02）
+
+server 量到遊戲撐不住這一場的目標幀率（落後格數、沒交新畫格的比例）時，把「這款遊戲的建議算圖比例」降一階並記住；
+有餘裕再慢慢升回。只改遊戲算圖尺寸，串流尺寸／位元率／延遲不變。設定 `vr_render_scale_auto`（預設 enabled）與
+`vr_render_scale_pct`（50–250，自動模式的上限），每款遊戲的記憶在設定目錄的 `vr_render_scale.json`。
+
+- server：`session app=<app id> base=<%> start=<%> target=<Hz> mode=auto|fixed reason=none|remembered|fixed|clamped`（場次開始）；
+  `down <舊>% -> <新>% (window: late <a>% missed <b>% submit <c>%, target <Hz>) next launch`、
+  `up <舊>% -> <新>% (...)`、`revert <舊>% -> <新>% (...); next raise waits <秒>s`、
+  `at-min 50% (...): the server cannot hold the target; the client frame-rate auto is the next lever`（每 120 秒最多一次）；
+  `session end app=<id> applied=<%> next=<%>`；`session info applied=<%> next=<%> base=<%> mode=... reason=...`（送給 client 的那一筆）。
+- 判斷（`src/vr/vr_render_scale_auto.h`）：10 秒一個視窗，開場 20 秒不判斷；有效視窗要有預期張數的四分之一以上。
+  降＝連續 2 個視窗 late ≥ 5% 且 missed ≥ 3%，或 submit/present < 97%；升＝連續 6 個視窗 late ≤ 1%、missed ≤ 0.5%、
+  submit ≥ 99.5%。試升後 40 秒內又撐不住就退回，下一次等待加倍（60→120→240→480→600 秒）。下限 50%。
+- client：`applied=<%> next=<%> base=<%> mode=auto|fixed reason=...`；場次開始顯示一次提示，VR 說明面板的標題列
+  顯示 `Render <a>% · Screen <b>%`。
+
 #### `[VIPLE-VR-NETBENCH]`（client）—— 設定頁「測試網路」（§VR-NETBENCH，2026-11-09）
 
 - GUI：`start: host=<位址> loc=<地點雜湊>`、`state B|C: pausing home Wi-Fi|giving home Wi-Fi back|no switch needed`、

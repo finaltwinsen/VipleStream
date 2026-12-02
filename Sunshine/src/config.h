@@ -311,9 +311,14 @@ namespace config {
     /// 遊戲或 Discord 選「Microphone (Steam Streaming Microphone)」就收得到。disabled＝不宣告、收到也丟
     bool mic = true;
     /// §VR-RENDER-SCALE（2026-10-08）：vr_render_scale_pct。告訴 SteamVR 的建議算圖尺寸＝串流的每眼尺寸 × 這個百分比
-    /// （100–250）。串流尺寸決定編碼、傳輸、解碼的負擔（也就是延遲），算圖尺寸決定畫面細節；Steam 內建串流是
-    /// 算圖 2160、編碼寬度 1152。100＝舊行為（兩者相同）。改了要等 SteamVR 重啟才生效。
+    /// （50–250）。串流尺寸決定編碼、傳輸、解碼的負擔（也就是延遲），算圖尺寸決定畫面細節；Steam 內建串流是
+    /// 算圖 2160、編碼寬度 1152。100＝舊行為（兩者相同）。§VR-RSCALE-AUTO 開著時這是「上限」：server 只會在這以下
+    /// 依量到的幀時間自動調整（見 vr_render_scale.h）。
     int render_scale_pct = 100;
+    /// §VR-RSCALE-AUTO（2026-12-02）：vr_render_scale_auto（auto 預設）。auto＝每款遊戲各自記住一個建議算圖比例，
+    /// 依 server 量到的幀時間與掉幀自動升降（下降優先於降幀率：幀率與延遲不變，只犧牲清晰度）；fixed＝一律用
+    /// vr_render_scale_pct，不自動調整。判斷在 src/vr/vr_render_scale_auto.h，記憶在設定目錄的 vr_render_scale.json。
+    bool render_scale_auto = true;
     /// §VR-RENDER-CAP（2026-10-30）：vr_render_target_max。上面倍率算出來的每眼算圖尺寸上限（像素，不低於串流尺寸）。
     /// 倍率固定時串流尺寸一大算圖跟著暴增（每眼 2160 × 188%＝4060），較重的遊戲撐不住 144 fps；2700 約等於 Steam 內建串流的算圖。
     int render_target_max = 2700;

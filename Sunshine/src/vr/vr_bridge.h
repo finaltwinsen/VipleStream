@@ -348,6 +348,10 @@ namespace vr::bridge {
   /// §VR-PREDICT：STATE SET_V2P（連線中才送；不需 dev mode）。@return 有排入送出為 true
   bool send_set_v2p(uint32_t vsync_to_photons_us);
 
+  /// §VR-RSCALE-AUTO：STATE SET_RENDER_SCALE（50–250）。連線中立刻送；沒連線時記住、下一個 generation 建成後補送。
+  /// @return 值在範圍內（有記住）為 true
+  bool send_set_render_scale(uint32_t pct);
+
   /// 登入／登出／解鎖／換人：立刻重查主控台使用者並以 SetSecurityInfo 換掉 pipe 的使用者 ACE（平時每 5／30 s 輪詢）
   void on_user_session_changed();
 

@@ -1728,7 +1728,8 @@ namespace config {
       warn_config(message);
     });
     vr_opt::bool_strict_f(vars, "vr_mic", vr.mic);  // §VR-MIC
-    vr_opt::int_strict_f(vars, "vr_render_scale_pct", vr.render_scale_pct, 100, 250, false);
+    vr_opt::int_strict_f(vars, "vr_render_scale_pct", vr.render_scale_pct, 50, 250, false);
+    vr_opt::bool_strict_f(vars, "vr_render_scale_auto", vr.render_scale_auto);  // §VR-RSCALE-AUTO
     vr_opt::int_strict_f(vars, "vr_render_target_max", vr.render_target_max, 1000, 8192, false);
     // §VR-DIRECT-KICK：兩個平台都認得這個 key（Linux 沒有 PCVR，設了沒有作用，但不會被當成不認得的選項）
     vr_opt::bool_strict_f(vars, "vr_direct_kick", vr.direct_kick);

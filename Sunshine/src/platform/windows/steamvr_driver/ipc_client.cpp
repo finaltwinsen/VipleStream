@@ -1334,6 +1334,14 @@ namespace vrdrv {
                       cb_.on_server_state(m.kind, m.arg);
                     }
                     break;
+                  case VRIPC_ST_SET_RENDER_SCALE:
+                    // §VR-RSCALE-AUTO：建議算圖比例；值域外不套用（0 代表「沒有」，不能拿來除以 100）
+                    if (m.arg < 50u || m.arg > 250u) {
+                      VRDRV_LOG_WARN("ipc state-ignored reason=range kind=0x%x arg=%u", m.kind, m.arg);
+                    } else if (cb_.on_server_state) {
+                      cb_.on_server_state(m.kind, m.arg);
+                    }
+                    break;
                   default:
                     VRDRV_LOG_WARN("ipc state-ignored reason=unknown kind=0x%x", m.kind);
                     break;

@@ -197,6 +197,9 @@ namespace vrdrv {
             case VRIPC_ST_SET_V2P:
               ctx->v2p_pending.store(arg);
               break;
+            case VRIPC_ST_SET_RENDER_SCALE:
+              ctx->rscale_pending.store(arg);
+              break;
             default:
               break;
           }
@@ -369,6 +372,9 @@ namespace vrdrv {
       }
       if (const uint32_t v2p = ctx_->v2p_pending.exchange(0); v2p != 0 && hmd_) {
         hmd_->set_vsync_to_photons(v2p);
+      }
+      if (const uint32_t pct = ctx_->rscale_pending.exchange(0); pct != 0 && hmd_) {
+        hmd_->set_render_scale(pct);
       }
       update_other_hmd();
     }

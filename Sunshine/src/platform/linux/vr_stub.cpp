@@ -287,6 +287,10 @@ namespace vr::bridge {
     return false;
   }
 
+  bool send_set_render_scale(uint32_t) {
+    return false;
+  }
+
   void on_user_session_changed() {
   }
 

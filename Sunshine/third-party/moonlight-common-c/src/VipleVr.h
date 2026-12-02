@@ -339,6 +339,7 @@ typedef struct _VIPLE_VR_FRAME_HEADER_GAZE {
 #define VIPLE_VR_S2C_RATE              0x0B  // reliable，§VR-RATE-AUTO：host 已套用的分頻（VIPLE_VR_TLV_RATE_APPLIED）
 #define VIPLE_VR_S2C_HOTSPOT_STATUS    0x0C  // reliable，§HOTSPOT-ADAPT：host 這一端的熱點加入狀態（VIPLE_VR_TLV_HOTSPOT_STATUS）；VR 與平面場次都送
 #define VIPLE_VR_S2C_NOTICE            0x0A  // reliable，§VR-PADMODE：要在頭盔裡短暫顯示的提示，payload {u8 code}（VIPLE_VR_NOTICE_*）
+#define VIPLE_VR_S2C_RSCALE            0x0D  // reliable，§VR-RSCALE-AUTO：server 這一場的建議算圖比例與原因（VIPLE_VR_TLV_RSCALE）
 
 // NOTICE.code（不認得的代碼略過）
 #define VIPLE_VR_NOTICE_PAD_ON_AUTO      1  // 這款遊戲不使用 VR 手把，已切成 Xbox 手把模式
@@ -414,6 +415,24 @@ typedef struct _VIPLE_VR_TLV_RATE_APPLIED {
     uint16_t seq;         // 對應的要求序號
     uint32_t firstFrame;  // 從這個幀號（NV_VIDEO_PACKET.frameIndex）起照新的分頻送
 } VIPLE_VR_TLV_RATE_APPLIED;
+
+// §VR-RSCALE-AUTO（2026-12-02）：server 依量到的遊戲幀時間自動調整的「建議算圖比例」（每眼算圖尺寸／串流尺寸）。
+// 比例只影響遊戲算圖，不改串流尺寸與位元率；下一次啟動遊戲生效。client 拿它顯示在提示與 VR 說明面板。
+#define VIPLE_VR_RSCALE_REASON_NONE        0  // 沒有特別原因（第一次玩、或就是設定值）
+#define VIPLE_VR_RSCALE_REASON_REMEMBERED  1  // 用上次記住的比例
+#define VIPLE_VR_RSCALE_REASON_DOWN        2  // 剛剛量到撐不住，已降一階
+#define VIPLE_VR_RSCALE_REASON_UP          3  // 剛剛有餘裕，已升一階
+#define VIPLE_VR_RSCALE_REASON_AT_MIN      4  // 已經到下限還撐不住
+#define VIPLE_VR_RSCALE_REASON_FIXED       5  // 使用者選固定比例
+#define VIPLE_VR_RSCALE_REASON_CLAMPED     6  // 記住的值被目前的上限夾住
+#define VIPLE_VR_RSCALE_REASON_REVERT      7  // 試升失敗，退回原本的比例
+typedef struct _VIPLE_VR_TLV_RSCALE {
+    uint16_t appliedPct;  // 這一場 driver 回給遊戲的比例（%）
+    uint16_t nextPct;     // 記住給下一次啟動的比例（%）
+    uint16_t basePct;     // 使用者設定的上限（%）
+    uint8_t  mode;        // 0＝auto、1＝fixed
+    uint8_t  reason;      // VIPLE_VR_RSCALE_REASON_*
+} VIPLE_VR_TLV_RSCALE;
 
 // §VR-NETSEL-HOLD（2026-11-08）：頭盔的自動網路選擇要暫停／接回家用 Wi-Fi 了。頭盔只有一個無線電，切換的那幾秒熱點也會
 // 大量掉包；那不是塞車，host 在 holdMs 內不因丟包或延遲降碼（11-08 實測：接回家用 Wi-Fi 時一路降到 2 Mbps、90 秒才回到 60）。
@@ -771,6 +790,7 @@ VIPLE_VR_STATIC_ASSERT(sizeof(VIPLE_VR_TLV_CLIENT_TIMING) == 44, tlv_client_timi
 VIPLE_VR_STATIC_ASSERT(sizeof(VIPLE_VR_TLV_STATE) == 4, tlv_state_4);
 VIPLE_VR_STATIC_ASSERT(sizeof(VIPLE_VR_TLV_HAPTIC) == 28, tlv_haptic_28);
 VIPLE_VR_STATIC_ASSERT(sizeof(VIPLE_VR_TLV_STATS) == 40, tlv_stats_40);
+VIPLE_VR_STATIC_ASSERT(sizeof(VIPLE_VR_TLV_RSCALE) == 8, tlv_rscale_8);
 VIPLE_VR_STATIC_ASSERT(sizeof(VIPLE_VR_LINK_DESC) == 14, link_desc_14);
 VIPLE_VR_STATIC_ASSERT(sizeof(VIPLE_VR_LINK_PORTS) == 6, link_ports_6);
 VIPLE_VR_STATIC_ASSERT(sizeof(VIPLE_VR_LINK_HDR) == 12, link_hdr_12);
