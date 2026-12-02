@@ -3693,11 +3693,12 @@ void VkFrucRenderer::writeUpscaleTimestamp(VkCommandBuffer cmd, bool begin)
     }
     const uint32_t q = base + m_UpsTimerIndex;
     if (begin) {
-        m_FrameFns.CmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, m_UpsTimerPool, q);
+        m_FrameFns.CmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, m_UpsTimerPool, q);
     }
     else {
         m_FrameFns.CmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, m_UpsTimerPool, q + 1);
         m_UpsTimerIndex += 2;
+        m_UpsTimerCount[m_UpsTimerSlot] = (int)m_UpsTimerIndex;
     }
 }
 
@@ -3716,8 +3717,12 @@ void VkFrucRenderer::pollUpscaleTimer(uint32_t slot)
     if (!pfnGetResults) {
         return;
     }
+    const int count = m_UpsTimerCount[slot];
+    if (count <= 0) {
+        return;
+    }
     uint64_t data[8] = {};
-    const VkResult vr = pfnGetResults(m_Device, m_UpsTimerPool, slot * 8, 8,
+    const VkResult vr = pfnGetResults(m_Device, m_UpsTimerPool, slot * 8, (uint32_t)count,
                                       sizeof(data), data, sizeof(uint64_t),
                                       VK_QUERY_RESULT_64_BIT);
     if (vr != VK_SUCCESS) {
@@ -7263,6 +7268,38 @@ void VkFrucRenderer::renderFrameVAAPIImport(AVFrame* frame)
         // §REVIEW-1104：fence 改在真正送出前才 reset——之前在函式開頭 reset，中途 acquire／建 view 失敗就 return，fence 永遠不會 signal，下一次輪到這個 slot 的 WaitForFences(UINT64_MAX) 會卡死（視窗縮放時 acquire 常回 OUT_OF_DATE）
     }
 
+    // §UPSCALE-AUTO：VAAPI→Vulkan import 這條 present 路徑（CachyOS 預設）
+    // 有自己的一組 render pass，和 recordFrucPartC_* 不同；量測要一起接上。
+    pollUpscaleTimer(slot);
+    {
+        const int usSrcW = (int)W;
+        const int usSrcH = (int)H;
+        const int usDstW = (int)m_SwapchainExtent.width;
+        const int usDstH = (int)m_SwapchainExtent.height;
+        const bool upscaling = usSrcW > 0 && usSrcH > 0 && usDstW > 0 && usDstH > 0 &&
+                               (usSrcW < usDstW || usSrcH < usDstH);
+        m_UpscaleActive.store(upscaling, std::memory_order_relaxed);
+        if (upscaling) {
+            m_AutoUpscale.notifyGeometry(usSrcW, usSrcH, usDstW, usDstH);
+        }
+        const int tier = m_AutoUpscale.currentTier();
+        m_UpscaleMode = !upscaling ? 0 :
+            (tier == UpscaleAuto::TIER_CATMULL_ROM_CAS ? 2 :
+             tier == UpscaleAuto::TIER_CATMULL_ROM ? 1 : 0);
+        m_UpsTimerSlot = slot;
+        m_UpsTimerIndex = 0;
+        m_UpsTimerCount[slot] = 0;
+        m_UpsTimerResetThisFrame = false;
+        m_UpsTimerActiveSlot[slot] = false;
+        m_UpsTimerTier[slot] = tier;
+        if (upscaling && !m_LoggedAutoUpscaler) {
+            m_LoggedAutoUpscaler = true;
+            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                        "[VIPLE-UPSCALE] Vulkan FRUC present (VAAPI import): auto tier=%s",
+                        UpscaleAuto::tierName(tier));
+        }
+    }
+
     // §K.3 — 釋放上一輪同 slot 的 VAAPI import（GPU 已完成 CopyImageToBuffer）。
     {
         VAAPISlotImport& prev = m_VAAPISlotImport[slot];
@@ -7593,6 +7630,7 @@ void VkFrucRenderer::renderFrameVAAPIImport(AVFrame* frame)
     rpbi.renderArea.extent = m_SwapchainExtent;
     rpbi.clearValueCount   = 1;
     rpbi.pClearValues      = &clearVal;
+    writeUpscaleTimestamp(cmd, true);
     m_RtPfn.CmdBeginRenderPass(cmd, &rpbi, VK_SUBPASS_CONTENTS_INLINE);
     if (frucActive && m_InterpPipeline != VK_NULL_HANDLE
         && m_RealCurrRgbDescSet != VK_NULL_HANDLE) {
@@ -7605,6 +7643,7 @@ void VkFrucRenderer::renderFrameVAAPIImport(AVFrame* frame)
         }
         m_RtPfn.CmdDraw(cmd, 3, 1, 0, 0);
     }
+    writeUpscaleTimestamp(cmd, false);  // 只量放大 draw，不含 overlay
     drawOverlayInRenderPass(cmd);
     m_RtPfn.CmdEndRenderPass(cmd);
     m_RtPfn.EndCommandBuffer(cmd);
@@ -12644,6 +12683,7 @@ void VkFrucRenderer::renderFrame(AVFrame* frame)
              tier == UpscaleAuto::TIER_CATMULL_ROM ? 1 : 0);
         m_UpsTimerSlot = slot;
         m_UpsTimerIndex = 0;
+        m_UpsTimerCount[slot] = 0;
         m_UpsTimerResetThisFrame = false;
         m_UpsTimerActiveSlot[slot] = false;  // writeUpscaleTimestamp() 真的寫了才設 true
         m_UpsTimerTier[slot] = tier;
@@ -14914,6 +14954,7 @@ void VkFrucRenderer::renderFrame(AVFrame* frame)
     rpbi.renderArea.extent    = m_SwapchainExtent;
     rpbi.clearValueCount      = 1;
     rpbi.pClearValues         = &clearVal;
+    writeUpscaleTimestamp(cmd, true);
     m_RtPfn.CmdBeginRenderPass(cmd, &rpbi, VK_SUBPASS_CONTENTS_INLINE);
     if (firstFrame) SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VKFRUC] frame#0 CmdBeginRenderPass OK");
 
@@ -14984,6 +15025,7 @@ void VkFrucRenderer::renderFrame(AVFrame* frame)
     // Ctrl+Alt+Shift+S to toggle the perf overlay does nothing visible
     // when running m_SwMode=0 + FRUC + HW decode (notifyOverlayUpdated
     // stashes the surface but no consumer in HW renderFrame).
+    writeUpscaleTimestamp(cmd, false);  // 只量放大 draw，不含 overlay
     drawOverlayInRenderPass(cmd);
 
     m_RtPfn.CmdEndRenderPass(cmd);
@@ -15657,6 +15699,7 @@ void VkFrucRenderer::renderFrameSw(AVFrame* frame)
              tier == UpscaleAuto::TIER_CATMULL_ROM ? 1 : 0);
         m_UpsTimerSlot = slot;
         m_UpsTimerIndex = 0;
+        m_UpsTimerCount[slot] = 0;
         m_UpsTimerResetThisFrame = false;
         m_UpsTimerActiveSlot[slot] = false;  // writeUpscaleTimestamp() 真的寫了才設 true
         m_UpsTimerTier[slot] = tier;

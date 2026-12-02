@@ -1313,6 +1313,7 @@ private:
     uint32_t         m_UpsTimerIndex        = 0;
     bool             m_UpsTimerResetThisFrame = false;
     int              m_UpsTimerTier[4]      = { -1, -1, -1, -1 };
+    int              m_UpsTimerCount[4]     = {};
     bool             m_UpsTimerActiveSlot[4] = {};
     void createUpscaleTimer();
     void pollUpscaleTimer(uint32_t slot);
