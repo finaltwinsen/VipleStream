@@ -816,10 +816,15 @@ VR 的 [VIPLE-VR-LAT10] 與 §ABR-SHORTFALL 只在 VR session 生效；2D 走另
   decode 4.74 ms、10.77 W；HEVC 46.6／53.5 ms、decode 3.85 ms、10.65 W；兩邊 0 dropped／0 error。判定**維持 AV1
   優先**。離線 VMAF：VMAF 95～98 區間 AV1 省約 20～65% 碼率（靜止畫面 20～39%、快速移動 36～65%），83 Mbps
   附近兩者畫質幾乎相同。細節與證據在 `temp/agents/1201/STATUS_AV1.md`。
-- **已知限制**：AV1 NVENC 的 CBR 在 83.3 Mbps 上限實測送 90.6 Mbps（+9%），且 ABR 上限 150 Mbps 時會讓 AV1
-  爬到 168 Mbps（decode 7.1 ms 仍低於 72 Hz 預算、0 error，但 MTP 比停在 47 Mbps 的 HEVC 多約 6 ms）。這是
-  「用碼率換畫質」的 ABR 行為；要最低延遲可調低 `vr_abr_ceiling_kbps` 或強制 HEVC。舊頭盔（0.5.11 以前）
-  仍只有 HEVC。
+- **碼率控制（2.0.394 `aefe590f`，2.0.396 再校準）**：畫質閘不再跳過 AV1。qindex 換成 HEVC QP
+  （2.0.396 起 `* 4 / 31`：62→8、47→6）。AV1 CBR 的 average 乘 1000/1090、VBV 不加 20%。
+  Eleven Table Tennis、2.0.396、預設天花板 150 Mbps：AV1 停在 target 75 Mbps、link 76.1、閘門 QP 7.75、
+  raw qindex 62.3（block=quality），MTP 47.1／54.0 ms、decode 4.30 ms、missed 0；同場 HEVC link 81.0、
+  MTP 47.6／53.65、decode 3.90、missed 2。天花板釘在 83.3 Mbps 時畫質閘先綁住，AV1 link 81.1（低於上限；
+  2.0.393 的 +9%／90.6 Mbps 與預設爬到 168 Mbps 都不再出現）、MTP +0.4 ms、decode +0.44 ms、功耗 +0.23 W。
+  離線 VMAF 曲線在這個碼率內插後 AV1 不低於 HEVC（`av1b/offline` 的舊擷取，不是這次重編）。
+  **維持 AV1 優先**。解碼差約 0.4 ms，不做 tile／佇列微調。細節 `temp/agents/1201/STATUS_AV1c.md`。
+  舊頭盔（0.5.11 以前）仍只有 HEVC。
 
 ### §PYROWAVE 小波編碼（2.0.23 起；只能手動選，不進 Auto）
 - **Steam Frame（2026-10-28，2.0.23，2D 桌面模式 1080p60 80 Mbps、家用 Wi-Fi）待查**：頭盔上主機處理延遲只在暖機回報一次、之後都是 n/a（Linux 有持續回報，所以是頭盔端的問題）。

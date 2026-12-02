@@ -2268,15 +2268,46 @@ PHY 1.7 Gbps。同樣 200 Mbps、90 Hz、30 s：
   | repeat／skip | 50.000%／0% | 50.035%／0% |
 
   同碼率下 AV1 的 MTP 多 1.2 ms、解碼多 0.89 ms，都在門檻（+1.5 ms）內、掉幀相同。**判定：維持頭盔有 AV1 硬解
-  就優先 AV1**。另一次「ABR 上限放 150 Mbps」的對照，AV1 被品質閘門允許一路爬到 cap，實際 168 Mbps、decode 7.1 ms、
-  MTP 52.5 ms（HEVC 停在 47.4 Mbps、46.6 ms、decode 3.9 ms）；解碼仍在 72 Hz 的 13.9 ms 預算內、0 error，
-  但這是「用更多碼率換畫質」的 ABR 行為，不是 AV1 解碼變慢。要最低延遲可把 `vr_abr_ceiling_kbps` 調低或強制 HEVC。
+  就優先 AV1**。這組是 2.0.393、畫質閘還把 AV1 排除在外時的數字。當時把 ABR 上限放到 150 Mbps，AV1 一路爬到
+  實際 168 Mbps、decode 7.1 ms、MTP 52.5 ms（HEVC 停在約 47–75 Mbps、MTP 46.6 ms、decode 3.9 ms）。
+- **碼率控制（2.0.394 `aefe590f`，換算在 2.0.396 再校準）**：畫質閘不再跳過 AV1。qindex 在進 EMA 前換成 HEVC 的
+  QP 尺度，跟 HEVC 用同一組飽和（QP≤10 停）與回收（QP≤6 砍）門檻。2.0.394 的換算是 `qindex * 2 / 11`。
+  AV1 CBR 的 `averageBitRate` 乘 `1000/1090`，`maxBitRate` 維持要求值，VBV 用縮放後的一幀、不再 +20%。
+  2.0.395 實測（換算仍是 2/11，CBR 已在）：天花板 83.3 Mbps 時 AV1 link **83.4 Mbps**（2.0.393 是 90.6，+9% 超送
+  已消失），MTP 47.8／54.8、decode 4.48 ms（HEVC 47.3／53.6、4.17 ms）。但 2/11 把 qindex 62（約 83 Mbps、
+  send 80.7 Mbps、`raw=61.8`）換成 QP 11，高過飽和門檻，預設場繼續爬，停在 target 112–117 Mbps、link 116.8、
+  閘門 QP 約 7.9、MTP 50.1（HEVC 46.8、link 72.7）。
+  2.0.396 改成 `qindex * 4 / 31`（62→QP 8、47→QP 6、78→QP 10）。Eleven Table Tennis、2880×1440 半速、144 Hz 顯示、
+  各約 200 秒、預設天花板 150 Mbps、不固定碼率：
+
+  | | HEVC | AV1 |
+  |---|---|---|
+  | 解碼器 | `hevc_v4l2m2m` | `av1_v4l2m2m` |
+  | 閘門 | block=quality，QP 中位 7.40 | block=quality，QP 中位 7.75，raw qindex 末值 62.3 |
+  | ABR target 中位 | 76,500 kbps（末值 84,463） | 75,000 kbps（21:53 之後鎖住，沒碰到 150 Mbps） |
+  | 實測 link | 81.0 Mbps | 76.1 Mbps |
+  | MTP p50／p95 | 47.6／53.65 ms | 47.1／54.0 ms |
+  | chain decode p50 | 3.90 ms | 4.30 ms（+0.40） |
+  | missed／overwritten／errors／skip | 2／1／0／0% | 0／2／0／0% |
+  | 功耗 P_VPH | 10.39 W | 10.83 W（+0.44） |
+
+  同場再把天花板釘在 83,333 kbps（client `--bitrate 83333 --no-auto-bitrate`，再加上 host `vr_abr_ceiling_kbps`；
+  只加 `--no-auto-bitrate` 停不住 VR ABR）。畫質閘在兩邊都先於天花板綁住：HEVC link 74.8 Mbps、MTP 46.9／53.2、
+  decode 3.94 ms、10.67 W、missed 1；AV1 link 81.1 Mbps（仍低於 83.3，沒有回到 +9%）、MTP 47.3／54.3（+0.4／+1.1）、
+  decode 4.38 ms（+0.44）、10.90 W（+0.23）、missed 2。解碼差約 0.4 ms，低於 72 Hz 的 13.9 ms 預算，不再做
+  tile／OBU／解碼佇列微調。
+
+  **判定維持 AV1 優先**，預設不改回 HEVC。離線 VMAF 曲線（下一節，不是這次 bitstream 重編）在約 75–81 Mbps
+  內插：`tt_still` HEVC 約 97.6、AV1 約 97.9；`tt_sine2` 兩邊都約 98.5。AV1 不低於 HEVC。
 - **同畫質碼率（離線 VMAF，2880x1440、144 Hz rawdump、hevc_nvenc／av1_nvenc p5 ull CBR）**：
   `tt_still` 在 VMAF 95／97／97.5 時 AV1 省 38.8%／19.7%／30.4%；`tt_sine2` 在 VMAF 97／97.5／98 時省
   64.5%／57.1%／36.3%，VMAF 98.4 時兩者持平（AV1 −6.5%，在內插誤差內）。VR 實際的 83 Mbps 附近兩者 VMAF
   都在 97.7～98.6，畫質幾乎相同；AV1 的優勢主要在低～中碼率。原始資料在 `temp/agents/1201/av1b/offline/`。
-- **量測與退回**：完整時間軸、證據路徑、退回 commit 在 `temp/agents/1201/STATUS_AV1.md`。頭盔退回 2.0.393 之前的
-  2.0.392 用 `flatpak update --user -y --commit=2e17bb78…`；host 退回 2.0.392 用 `release/VipleStream-Server-2.0.392.zip`。
+- **量測與退回**：2.0.393 的時間軸在 `temp/agents/1201/STATUS_AV1.md`，2.0.394–396 在
+  `temp/agents/1201/STATUS_AV1c.md`。頭盔仍是驗過的 2.0.393（ostree `432fdb7c…`）。退回頭盔到 2.0.392：
+  `flatpak update --user -y --commit=2e17bb788beb0cba3e8e3e69454b01d470127169bab2d10a9dd9b1c9cb51eaac`。
+  host 留 2.0.396。退回上一版 server 二進位（含 CBR 修正、換算仍是 2/11）：
+  `pwsh scripts\deploy_server_to_host.ps1 -RemoteHost <user>@<host> -Version 2.0.395`。
 
 
 **VR 設定進 GUI 設定頁（2026-10-08）**

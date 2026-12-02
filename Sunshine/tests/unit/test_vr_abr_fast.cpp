@@ -2686,14 +2686,14 @@ TEST_F(VrAbrFastTest, RepairLoadDoesNotBlockQualityRestore) {
   EXPECT_EQ(c.cuts(), 0);
 }
 
-// §VR-AV1-CBR：qindex 換成 HEVC 閘門尺度。55→10（飽和）、33→6（trim）、80→14（繼續爬）。
+// §VR-AV1-CBR：qindex 換成 HEVC 閘門尺度。62→8（維持）、47→6（trim）、78→10（飽和邊緣）。
 TEST(Av1QpGate, QindexMapsOntoHevcScale) {
-  EXPECT_EQ(abr_signals::av1_qindex_to_gate_qp(55), 10);
-  EXPECT_EQ(abr_signals::av1_qindex_to_gate_qp(33), 6);
-  EXPECT_EQ(abr_signals::av1_qindex_to_gate_qp(80), 14);
+  EXPECT_EQ(abr_signals::av1_qindex_to_gate_qp(62), 8);
+  EXPECT_EQ(abr_signals::av1_qindex_to_gate_qp(47), 6);
+  EXPECT_EQ(abr_signals::av1_qindex_to_gate_qp(78), 10);
   EXPECT_EQ(abr_signals::av1_qindex_to_gate_qp(7), 1);
-  EXPECT_EQ(abr_signals::av1_qindex_to_gate_qp(63), 11);
-  EXPECT_EQ(abr_signals::av1_qindex_to_gate_qp(255), 46);
+  EXPECT_EQ(abr_signals::av1_qindex_to_gate_qp(31), 4);
+  EXPECT_EQ(abr_signals::av1_qindex_to_gate_qp(255), 32);
   EXPECT_EQ(abr_signals::av1_qindex_to_gate_qp(0), 0);
   EXPECT_EQ(abr_signals::av1_qindex_to_gate_qp(-3), -3);
 }
@@ -2701,7 +2701,7 @@ TEST(Av1QpGate, QindexMapsOntoHevcScale) {
 // 閘門吃的是已經換成 HEVC 尺度的 QP（×100），codec 2 不再被排除。
 TEST_F(VrAbrFastTest, Av1MappedQpUsesTheSameSaturationGate) {
   fast::fast_controller_t c(150000);
-  c.on_quality(1000, 2, t0);  // qindex 55 → QP 10
+  c.on_quality(1000, 2, t0);  // 已換成 QP 10（qindex 78）
   EXPECT_TRUE(c.quality_saturated(t0));
   EXPECT_STREQ(c.ramp_block_reason(t0), "quality");
   c.on_quality(1200, 2, t0 + 100ms);  // 換成 QP 12，未飽和

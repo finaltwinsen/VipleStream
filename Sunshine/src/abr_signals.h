@@ -21,14 +21,15 @@ namespace abr_signals {
   inline std::atomic<int> enc_kbps {-1};
 
   /// AV1 的 frameAvgQP 是 qindex，不是 HEVC 的 0–51。畫質閘只認 HEVC 那把尺，所以在進 EMA 前換一次。
-  /// 校準（Eleven Table Tennis、2880×1440 半速，AV1b）：扣完周邊後 qindex 約 55、線上約 90 Mbps，
-  /// 對上 HEVC 約 75 Mbps、QP 約 7.5，兩邊 VMAF 都約 98。2/11 讓 55 落在飽和門檻 QP 10，不會一進場就 trim；
-  /// 33 落在回收門檻 QP 6。qindex ≤ 0 原樣回傳（呼叫端會把它當成沒資料丟掉）。
+  /// 校準（Eleven Table Tennis、2880×1440 半速，2.0.395 預設場）：HEVC 停在閘門 QP 7.8、約 73 Mbps。
+  /// AV1 在約 83 Mbps 時 raw qindex 約 62，VMAF 已經不低於那個 HEVC 點；2/11 會把 62 換成 QP 11，
+  /// 高於飽和門檻 10，於是繼續爬到 qindex 約 47（QP 8）才停，實際約 115 Mbps，MTP 多約 3 ms。
+  /// 4/31 讓 62 落在 QP 8（跟 HEVC 同一段維持帶），47 落在回收門檻 QP 6。qindex ≤ 0 原樣回傳。
   inline int av1_qindex_to_gate_qp(int qindex) {
     if (qindex <= 0) {
       return qindex;
     }
-    const int mapped = (qindex * 2) / 11;
+    const int mapped = (qindex * 4) / 31;
     if (mapped < 1) return 1;
     if (mapped > 51) return 51;
     return mapped;
