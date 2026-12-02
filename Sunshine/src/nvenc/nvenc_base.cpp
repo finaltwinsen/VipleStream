@@ -15,6 +15,7 @@
 #include <vector>
 
 // local includes
+#include "av1_seq_header.h"
 #include "src/abr_signals.h"
 #include "src/config.h"
 #include "src/logging.h"
@@ -1130,18 +1131,21 @@ namespace nvenc {
   // ABR reconfigure 降碼會讓它依新碼率重選（實測 HEVC level 4.1：26 Mbps 的 High tier 在降到 18 Mbps
   // 後變成 Main tier），下一個 IDR 的 VPS/SPS 就跟著變。Qualcomm iris（Steam Frame 的硬體解碼器）
   // 看到參數集改變就發 source change，FFmpeg v4l2m2m 處理不了而永久卡住。這裡在初始化後讀回
-  // NVENC 實際寫出的 SPS，把 level（HEVC 另加 tier）寫死進 reconfigure 用的設定，讓整個 session
-  // 的參數集維持不變。ABR 只在初始碼率以下調整，初始選出的 level／tier 一定夠用。
-  // AV1（seq_level_idx／seq_tier）尚未處理：Frame 沒有 AV1 硬解，列 TODO。
+  // NVENC 實際寫出的 SPS／sequence header，把 level（HEVC 另加 tier）寫死進 reconfigure 用的設定，
+  // 讓整個 session 的參數集維持不變。ABR 只在初始碼率以下調整，初始選出的 level／tier 一定夠用。
+  // AV1（2026-12-02，§VR-AV1）：對應欄位是 sequence header 的 seq_level_idx／seq_tier，
+  // NVENC 的 av1Config.level 列舉值與 seq_level_idx 相同（NV_ENC_LEVEL_AV1_2=0 … 7.3=23），直接寫回。
   void nvenc_base::pin_level_for_reconfigure(int video_format) {
     const bool hevc = video_format == 1;
     const bool h264 = video_format == 0;
+    const bool av1 = video_format == 2;
     pinned_video_format = video_format;
-    if (!hevc && !h264) {
+    if (!hevc && !h264 && !av1) {
       return;
     }
     if ((hevc && stored_enc_config.encodeCodecConfig.hevcConfig.level != NV_ENC_LEVEL_AUTOSELECT) ||
-        (h264 && stored_enc_config.encodeCodecConfig.h264Config.level != NV_ENC_LEVEL_AUTOSELECT)) {
+        (h264 && stored_enc_config.encodeCodecConfig.h264Config.level != NV_ENC_LEVEL_AUTOSELECT) ||
+        (av1 && stored_enc_config.encodeCodecConfig.av1Config.level != NV_ENC_LEVEL_AV1_AUTOSELECT)) {
       return;  // level 已經明確指定，本來就不會變
     }
 
@@ -1156,6 +1160,25 @@ namespace nvenc {
       return;
     }
     header.resize(std::min<size_t>(header_size, header.size()));
+
+    if (av1) {
+      // AV1 的 sequence params 直接是 OBU（沒有 Annex-B 起始碼／防偽位元組），不需要 SPS 抽取。
+      nvenc_av1::seq_header_info parsed;
+      if (nvenc_av1::parse_sequence_params(header.data(), header.size(), parsed) && parsed.seq_level_idx > 0) {
+        unpinned_level = stored_enc_config.encodeCodecConfig.av1Config.level;
+        unpinned_tier = stored_enc_config.encodeCodecConfig.av1Config.tier;
+        stored_enc_config.encodeCodecConfig.av1Config.level = parsed.seq_level_idx;
+        stored_enc_config.encodeCodecConfig.av1Config.tier = parsed.seq_tier ? NV_ENC_TIER_AV1_1 : NV_ENC_TIER_AV1_0;
+        level_pinned = true;
+        BOOST_LOG(info) << "[VIPLE-ABR] NvEnc: pinned AV1 seq_level_idx=" << parsed.seq_level_idx
+                        << " tier=" << (parsed.seq_tier ? "high" : "main") << " for mid-stream reconfigure";
+      }
+      else {
+        BOOST_LOG(warning) << "[VIPLE-ABR] NvEnc: AV1 sequence header not found (" << header_size
+                           << " bytes), level not pinned";
+      }
+      return;
+    }
 
     // 在 Annex-B 裡找 SPS（HEVC nal_unit_type 33、H.264 7），去掉 emulation prevention 後取前 16 bytes
     std::vector<uint8_t> rbsp;
@@ -1224,6 +1247,10 @@ namespace nvenc {
     }
     else if (pinned_video_format == 0) {
       stored_enc_config.encodeCodecConfig.h264Config.level = unpinned_level;
+    }
+    else if (pinned_video_format == 2) {
+      stored_enc_config.encodeCodecConfig.av1Config.level = unpinned_level;
+      stored_enc_config.encodeCodecConfig.av1Config.tier = unpinned_tier;
     }
     level_pinned = false;
   }
