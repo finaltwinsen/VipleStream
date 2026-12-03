@@ -2133,7 +2133,7 @@ static bool mvHandle(const VRML_LINK* L, const char* buffer, int len) {
     const LiVrGameMvSink sink = mvSink;
     void* const sinkCtx = mvSinkCtx;
 
-    if (!(hubCaps & VIPLE_VR_LINK_F_GAME_MV) || sink == NULL || s2cCrypto == NULL) {
+    if (!(hubCaps & VIPLE_VR_LINK_F_GAME_MV) || s2cCrypto == NULL) {
         return false;
     }
     if (len < (int)sizeof(hdr) + 16 + (int)sizeof(ch) || len > VIPLE_VR_MV_DGRAM_MAX) {
@@ -2167,6 +2167,9 @@ static bool mvHandle(const VRML_LINK* L, const char* buffer, int len) {
     }
 
     // 到這裡已經通過 GCM：確定是 server 送的 T_MV，之後的檢查不通過就只能丟掉這一塊，不再交給影像路徑
+    if (sink == NULL) {
+        return true;  // 收尾時 app 先拿掉 sink，server 還在送：丟掉就好。交給影像路徑會被當成亂數幀號的封包，多送一次丟幀回報
+    }
     if (plainLen < (int)sizeof(ch)) {
         mvRxBad++;
         return true;

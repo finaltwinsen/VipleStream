@@ -2091,7 +2091,6 @@ void FFmpegVideoDecoder::stringifyVideoStats(VIDEO_STATS& stats, char* output, i
             bool connPoor = session->isConnectionPoor();
 
             const char* connTypeStr = u8"\u672A\u77E5"; // 未知
-            const char* connIcon = u8"\u2753"; // ❓
 
             if (computer) {
                 // §REVIEW-1111：getActiveAddressReachability 會對主機做一次 TCP 連線（最多等 3 秒）再列舉網卡，而這裡是
@@ -2132,30 +2131,26 @@ void FFmpegVideoDecoder::stringifyVideoStats(VIDEO_STATS& stats, char* output, i
 
                 if (reach == NvComputer::RI_LAN) {
                     connTypeStr = u8"\u5340\u7DB2\u76F4\u9023"; // 區網直連
-                    connIcon = u8"\u2705"; // ✅
                 } else if (reach == NvComputer::RI_VPN) {
                     connTypeStr = u8"VPN \u901A\u9053"; // VPN 通道
-                    connIcon = u8"\U0001F6E1"; // 🛡
                 } else if (isStunAddr) {
                     connTypeStr = u8"STUN \u7A7F\u900F"; // STUN 穿透
-                    connIcon = u8"\U0001F310"; // 🌐
                 } else {
                     connTypeStr = u8"\u516C\u7DB2\u9023\u7DDA"; // 公網連線
-                    connIcon = u8"\u2601"; // ☁
                 }
 
                 ret = snprintf(&output[offset], length - offset,
                     u8"--- \u9023\u7DDA\u72C0\u614B ---\n"          // --- 連線狀態 ---
-                    u8"%s %s | %s | %s\n",                           // icon 類型 | addr | 品質
-                    connIcon, connTypeStr,
+                    u8"%s | %s | %s\n",                              // 類型 | addr | 品質（面板字型沒有表情符號）
+                    connTypeStr,
                     qPrintable(activeAddr),
-                    connPoor ? u8"\u2757 \u4E0D\u7A69\u5B9A" :      // ❗ 不穩定
-                               u8"\u2714 \u6B63\u5E38");             // ✔ 正常
+                    connPoor ? u8"\u4E0D\u7A69\u5B9A" :             // 不穩定
+                               u8"\u6B63\u5E38");                    // 正常
             } else {
                 ret = snprintf(&output[offset], length - offset,
                     u8"--- \u9023\u7DDA\u72C0\u614B ---\n"
-                    u8"%s %s\n",
-                    connIcon, connTypeStr);
+                    u8"%s\n",
+                    connTypeStr);
             }
 
             if (!appendStats(ret)) {
@@ -2345,7 +2340,7 @@ void FFmpegVideoDecoder::stringifyVideoStats(VIDEO_STATS& stats, char* output, i
             const int  curRatio = m_FrontendRenderer ? m_FrontendRenderer->effectiveFrucRatio() : 2;
             const int  curTier = m_FrontendRenderer ? m_FrontendRenderer->frucCurrentTier() : -2;
             const double recvRatio = (m_StreamFps > 0)
-                ? ((double)stats.receivedFrames / (double)m_StreamFps) * 100.0
+                ? (stats.receivedFps / (double)m_StreamFps) * 100.0
                 : 0.0;
             // tier label: T-1=DISABLED, T0..T5 = \u5C0D\u61C9\u6578\u5B57; -2 = N/A (\u975E Vulkan renderer).
             char tierLabel[16] = {0};
@@ -2358,13 +2353,13 @@ void FFmpegVideoDecoder::stringifyVideoStats(VIDEO_STATS& stats, char* output, i
                 u8"\u6A21\u5F0F: %s (current %dx, autotier %s)\n"
                 u8"\u88DC\u5E40\u6578: %u / %u (\u6BD4\u4F8B: %.0f%%)\n"
                 u8"\u6709\u6548\u8F38\u51FA\u5E40\u7387: %.1f FPS\n"
-                u8"\u4F3A\u670D\u5668 fps: %d (\u5BE6\u6536 %u, %.0f%%)\n"
+                u8"\u4F3A\u670D\u5668 fps: %d (\u5BE6\u6536 %.0f, %.0f%%)\n"
                 u8"(Ctrl+Alt+Shift+F \u5207\u63DB)\n",
                 backendName,
                 passive ? u8"\u88AB\u52D5" : u8"\u4E3B\u52D5",
                 curRatio, tierLabel,
                 stats.frucInterpolatedFrames, stats.renderedFrames,
-                interpRatio, effectiveFps, m_StreamFps, stats.receivedFrames, recvRatio);
+                interpRatio, effectiveFps, m_StreamFps, stats.receivedFps, recvRatio);
         } else {
             ret = snprintf(&output[offset], length - offset,
                 u8"--- \u88DC\u5E40 (FRUC) ---\n"

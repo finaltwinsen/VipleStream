@@ -1404,8 +1404,8 @@ Als het langer blijft hangen, controleer dan de host — mogelijk vraagt Steam G
     </message>
     <message>
         <location filename="../gui/ReportProblemDialog.qml" line="151" />
-        <source>What happened? Steps to reproduce (optional)</source>
-        <translation>Wat is er gebeurd? Stappen om te reproduceren (optioneel)</translation>
+        <source>What happened? Steps to reproduce (at least 10 characters)</source>
+        <translation>Wat is er gebeurd? Stappen om te reproduceren (minimaal 10 tekens)</translation>
     </message>
     <message>
         <location filename="../gui/ReportProblemDialog.qml" line="161" />

@@ -73,6 +73,9 @@ TEST(LogdropRedact, Ipv6) {
   EXPECT_EQ(redacted("fe80::1"), "<ipv6>");
   EXPECT_EQ(redacted("FE80::ABCD%eth0"), "<ipv6>");
   EXPECT_EQ(redacted("fe80::1."), "<ipv6>.");
+  EXPECT_EQ(redacted("from 2001:db8::7. Next"), "from <ipv6>. Next");
+  EXPECT_EQ(redacted("took 01:56:09.694 s"), "took 01:56:09.694 s");
+  EXPECT_EQ(redacted("::ffff:10.1.2.3"), "<ipv6>");
   EXPECT_EQ(redacted("2001:db8::1"), "<ipv6>");
   EXPECT_EQ(redacted("2001:db8:85a3:0000:0000:8a2e:0370:7334"), "<ipv6>");
   EXPECT_EQ(redacted("::ffff:192.168.1.50"), "<ipv6>");
@@ -95,7 +98,7 @@ TEST(LogdropRedact, Mac) {
   EXPECT_EQ(redacted("Ab:Cd:Ef:01:02:03"), "Ab:Cd:Ef:xx:xx:xx");
   EXPECT_EQ(redacted("12:34:56:78:90:12"), "12:34:56:xx:xx:xx");
   EXPECT_EQ(redacted("12:34:56"), "12:34:56");
-  EXPECT_EQ(redacted("AA:BB:CC:DD:EE:FF:11"), "AA:BB:CC:DD:EE:FF:11");
+  EXPECT_EQ(redacted("AA:BB:CC:DD:EE:FF:11"), "AA:BB:CC:DD:xx:xx:xx");  // 寧可多遮
   EXPECT_EQ(redacted("AA:BB-CC:DD:EE:FF"), "AA:BB-CC:DD:EE:FF");
   EXPECT_EQ(redacted("mac AA:BB:CC:DD:EE:FF."), "mac AA:BB:CC:xx:xx:xx.");
 }

@@ -1404,8 +1404,8 @@ Ha tovább elakad, nézd meg a gazdagépet — lehet, hogy a Steam Guard kétlé
     </message>
     <message>
         <location filename="../gui/ReportProblemDialog.qml" line="151" />
-        <source>What happened? Steps to reproduce (optional)</source>
-        <translation>Mi történt? A hiba reprodukálása (nem kötelező)</translation>
+        <source>What happened? Steps to reproduce (at least 10 characters)</source>
+        <translation>Mi történt? A hiba reprodukálása (legalább 10 karakter)</translation>
     </message>
     <message>
         <location filename="../gui/ReportProblemDialog.qml" line="161" />

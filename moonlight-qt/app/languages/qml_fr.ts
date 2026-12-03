@@ -1404,8 +1404,8 @@ Si cela dure plus longtemps, vérifiez l'hôte : Steam Guard demande peut-être 
     </message>
     <message>
         <location filename="../gui/ReportProblemDialog.qml" line="151" />
-        <source>What happened? Steps to reproduce (optional)</source>
-        <translation>Que s'est-il passé ? Étapes pour reproduire (facultatif)</translation>
+        <source>What happened? Steps to reproduce (at least 10 characters)</source>
+        <translation>Que s'est-il passé ? Étapes pour reproduire (au moins 10 caractères)</translation>
     </message>
     <message>
         <location filename="../gui/ReportProblemDialog.qml" line="161" />

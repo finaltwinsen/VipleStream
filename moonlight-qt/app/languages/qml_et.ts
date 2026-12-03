@@ -1404,8 +1404,8 @@ Kui see venib kauem, kontrollige hosti — võimalik, et Steam Guardi 2FA ootab 
     </message>
     <message>
         <location filename="../gui/ReportProblemDialog.qml" line="151" />
-        <source>What happened? Steps to reproduce (optional)</source>
-        <translation>Mis juhtus? Sammud taasesitamiseks (valikuline)</translation>
+        <source>What happened? Steps to reproduce (at least 10 characters)</source>
+        <translation>Mis juhtus? Sammud taasesitamiseks (vähemalt 10 tähemärki)</translation>
     </message>
     <message>
         <location filename="../gui/ReportProblemDialog.qml" line="161" />

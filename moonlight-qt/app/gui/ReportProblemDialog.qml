@@ -164,7 +164,7 @@ NavigableDialog {
                 width: parent.width
                 enabled: !reportDialog.uploading
                 wrapMode: TextArea.Wrap
-                placeholderText: qsTr("What happened? Steps to reproduce (optional)")
+                placeholderText: qsTr("What happened? Steps to reproduce (at least 10 characters)")
                 onTextChanged: reportDialog.refreshPreview()
             }
         }

@@ -1432,6 +1432,15 @@ namespace platf {
     if (::vr::platform_supported() && config::vr.pcvr == config::vr_t::pcvr_e::enabled && config::vr.linux_capture) {
       ::vr::orchestrator::init();
       BOOST_LOG(info) << "[VIPLE-VR-LINUX] orchestrator init"sv;
+
+      // 編排器有自己的執行緒：行程結束時還沒 join，整個 server 會以 SIGABRT 結束
+      struct vr_deinit_t: public deinit_t {
+        ~vr_deinit_t() override {
+          ::vr::orchestrator::shutdown();
+        }
+      };
+
+      return std::make_unique<vr_deinit_t>();
     }
 
     return std::make_unique<deinit_t>();

@@ -1404,8 +1404,8 @@ Pokud to trvá déle, zkontrolujte hostitele — může se ptát Steam Guard 2FA
     </message>
     <message>
         <location filename="../gui/ReportProblemDialog.qml" line="151" />
-        <source>What happened? Steps to reproduce (optional)</source>
-        <translation>Co se stalo? Kroky k reprodukci (volitelné)</translation>
+        <source>What happened? Steps to reproduce (at least 10 characters)</source>
+        <translation>Co se stalo? Kroky k reprodukci (alespoň 10 znaků)</translation>
     </message>
     <message>
         <location filename="../gui/ReportProblemDialog.qml" line="161" />

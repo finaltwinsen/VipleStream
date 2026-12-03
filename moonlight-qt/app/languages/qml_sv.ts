@@ -1404,8 +1404,8 @@ Om det står still längre, kontrollera värden — Steam Guard kanske ber om tv
     </message>
     <message>
         <location filename="../gui/ReportProblemDialog.qml" line="151" />
-        <source>What happened? Steps to reproduce (optional)</source>
-        <translation>Vad hände? Steg för att återskapa (valfritt)</translation>
+        <source>What happened? Steps to reproduce (at least 10 characters)</source>
+        <translation>Vad hände? Steg för att återskapa (minst 10 tecken)</translation>
     </message>
     <message>
         <location filename="../gui/ReportProblemDialog.qml" line="161" />

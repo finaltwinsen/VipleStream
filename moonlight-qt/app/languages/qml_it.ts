@@ -1404,8 +1404,8 @@ Se si blocca più a lungo, controlla l'host: Steam Guard potrebbe richiedere l'a
     </message>
     <message>
         <location filename="../gui/ReportProblemDialog.qml" line="151" />
-        <source>What happened? Steps to reproduce (optional)</source>
-        <translation>Cosa è successo? Passaggi per riprodurre (facoltativo)</translation>
+        <source>What happened? Steps to reproduce (at least 10 characters)</source>
+        <translation>Cosa è successo? Passaggi per riprodurre (almeno 10 caratteri)</translation>
     </message>
     <message>
         <location filename="../gui/ReportProblemDialog.qml" line="161" />

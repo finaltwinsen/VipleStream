@@ -1404,8 +1404,8 @@ Hvis det tar lenger tid, sjekk verten — Steam Guard 2FA kan be om bekreftelse.
     </message>
     <message>
         <location filename="../gui/ReportProblemDialog.qml" line="151" />
-        <source>What happened? Steps to reproduce (optional)</source>
-        <translation>Hva skjedde? Trinn for å gjenskape (valgfritt)</translation>
+        <source>What happened? Steps to reproduce (at least 10 characters)</source>
+        <translation>Hva skjedde? Trinn for å gjenskape (minst 10 tegn)</translation>
     </message>
     <message>
         <location filename="../gui/ReportProblemDialog.qml" line="161" />

@@ -1404,8 +1404,8 @@ If it stalls longer, check the host — Steam Guard 2FA may be prompting.</sourc
     </message>
     <message>
         <location filename="../gui/ReportProblemDialog.qml" line="151" />
-        <source>What happened? Steps to reproduce (optional)</source>
-        <translation>என்ன நடந்தது? மீண்டும் உருவாக்கும் படிகள் (விருப்பத்தேர்வு)</translation>
+        <source>What happened? Steps to reproduce (at least 10 characters)</source>
+        <translation>என்ன நடந்தது? மீண்டும் உருவாக்கும் படிகள் (குறைந்தது 10 எழுத்துகள்)</translation>
     </message>
     <message>
         <location filename="../gui/ReportProblemDialog.qml" line="161" />

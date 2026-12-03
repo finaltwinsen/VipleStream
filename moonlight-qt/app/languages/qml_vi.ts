@@ -1404,8 +1404,8 @@ Nếu lâu hơn, hãy kiểm tra máy chủ — có thể Steam Guard 2FA đang 
     </message>
     <message>
         <location filename="../gui/ReportProblemDialog.qml" line="151" />
-        <source>What happened? Steps to reproduce (optional)</source>
-        <translation>Chuyện gì đã xảy ra? Các bước tái hiện (tùy chọn)</translation>
+        <source>What happened? Steps to reproduce (at least 10 characters)</source>
+        <translation>Chuyện gì đã xảy ra? Các bước tái hiện (ít nhất 10 ký tự)</translation>
     </message>
     <message>
         <location filename="../gui/ReportProblemDialog.qml" line="161" />

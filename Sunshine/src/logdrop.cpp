@@ -329,12 +329,12 @@ namespace logdrop {
             // 四段只用來確認長度並算成兩組；整段會變成 <ipv6>，數字不再另遮。
             (void) oct;
             (void) third;
-            if (after == std::string_view::npos) {
-              return 0;
+            // 不是內嵌的 IPv4（例如句尾的 fe80::1.）就照一般的十六進位組往下判斷，不可以整段放棄
+            if (after != std::string_view::npos) {
+              groups += 2;
+              i = after;
+              break;
             }
-            groups += 2;
-            i = after;
-            break;
           }
         }
 

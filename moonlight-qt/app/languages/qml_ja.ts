@@ -1404,8 +1404,8 @@ If it stalls longer, check the host — Steam Guard 2FA may be prompting.</sourc
     </message>
     <message>
         <location filename="../gui/ReportProblemDialog.qml" line="151" />
-        <source>What happened? Steps to reproduce (optional)</source>
-        <translation>発生した問題と再現手順（任意）</translation>
+        <source>What happened? Steps to reproduce (at least 10 characters)</source>
+        <translation>発生した問題と再現手順（10 文字以上）</translation>
     </message>
     <message>
         <location filename="../gui/ReportProblemDialog.qml" line="161" />

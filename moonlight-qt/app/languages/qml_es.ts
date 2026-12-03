@@ -1404,8 +1404,8 @@ Si tarda más, revise el host: puede que Steam Guard esté pidiendo la verificac
     </message>
     <message>
         <location filename="../gui/ReportProblemDialog.qml" line="151" />
-        <source>What happened? Steps to reproduce (optional)</source>
-        <translation>¿Qué ocurrió? Pasos para reproducirlo (opcional)</translation>
+        <source>What happened? Steps to reproduce (at least 10 characters)</source>
+        <translation>¿Qué ocurrió? Pasos para reproducirlo (al menos 10 caracteres)</translation>
     </message>
     <message>
         <location filename="../gui/ReportProblemDialog.qml" line="161" />

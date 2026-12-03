@@ -1404,8 +1404,8 @@ Wenn es länger hängt, prüfen Sie den Host — möglicherweise wartet Steam Gu
     </message>
     <message>
         <location filename="../gui/ReportProblemDialog.qml" line="151" />
-        <source>What happened? Steps to reproduce (optional)</source>
-        <translation>Was ist passiert? Schritte zur Reproduktion (optional)</translation>
+        <source>What happened? Steps to reproduce (at least 10 characters)</source>
+        <translation>Was ist passiert? Schritte zur Reproduktion (mindestens 10 Zeichen)</translation>
     </message>
     <message>
         <location filename="../gui/ReportProblemDialog.qml" line="161" />

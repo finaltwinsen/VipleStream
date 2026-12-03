@@ -1404,8 +1404,8 @@ Daha uzun sürerse ana bilgisayarı kontrol edin — Steam Guard 2FA onay istiyo
     </message>
     <message>
         <location filename="../gui/ReportProblemDialog.qml" line="151" />
-        <source>What happened? Steps to reproduce (optional)</source>
-        <translation>Ne oldu? Yeniden oluşturma adımları (isteğe bağlı)</translation>
+        <source>What happened? Steps to reproduce (at least 10 characters)</source>
+        <translation>Ne oldu? Yeniden oluşturma adımları (en az 10 karakter)</translation>
     </message>
     <message>
         <location filename="../gui/ReportProblemDialog.qml" line="161" />

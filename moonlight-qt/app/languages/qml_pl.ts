@@ -1404,8 +1404,8 @@ Jeśli trwa to dłużej, sprawdź hosta — może pojawić się monit Steam Guar
     </message>
     <message>
         <location filename="../gui/ReportProblemDialog.qml" line="151" />
-        <source>What happened? Steps to reproduce (optional)</source>
-        <translation>Co się stało? Kroki odtworzenia (opcjonalnie)</translation>
+        <source>What happened? Steps to reproduce (at least 10 characters)</source>
+        <translation>Co się stało? Kroki odtworzenia (co najmniej 10 znaków)</translation>
     </message>
     <message>
         <location filename="../gui/ReportProblemDialog.qml" line="161" />

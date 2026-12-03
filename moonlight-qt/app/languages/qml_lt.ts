@@ -1404,8 +1404,8 @@ Jei užtrunka ilgiau, patikrinkite pagrindinį kompiuterį — galbūt Steam Gua
     </message>
     <message>
         <location filename="../gui/ReportProblemDialog.qml" line="151" />
-        <source>What happened? Steps to reproduce (optional)</source>
-        <translation>Kas nutiko? Atkūrimo žingsniai (neprivaloma)</translation>
+        <source>What happened? Steps to reproduce (at least 10 characters)</source>
+        <translation>Kas nutiko? Atkūrimo žingsniai (bent 10 simbolių)</translation>
     </message>
     <message>
         <location filename="../gui/ReportProblemDialog.qml" line="161" />
