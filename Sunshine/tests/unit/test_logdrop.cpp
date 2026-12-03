@@ -200,11 +200,25 @@ TEST(LogdropPolicy, PermanentErrorsMatchReceiver) {
     EXPECT_TRUE(logdrop_policy::permanent_error(error)) << error;
   }
   const char *retryable[] = {
-    "daily_limit", "rate_limit", "install_limit", "quota", "server_error", "network", "http_500", "http_404", "bad_response", "busy", "internal", "",
+    "daily_limit", "rate_limit", "install_limit", "source_limit", "global_limit", "quota", "server_error", "network", "http_500", "http_404", "bad_response", "busy", "internal", "",
   };
   for (const char *error : retryable) {
     EXPECT_FALSE(logdrop_policy::permanent_error(error)) << error;
   }
+}
+
+TEST(LogdropPolicy, QuotaErrorsWaitForNextStart) {
+  const char *hold[] = {
+    "rate_limit", "daily_limit", "install_limit", "source_limit", "global_limit", "quota",
+  };
+  for (const char *error : hold) {
+    EXPECT_TRUE(logdrop_policy::hold_until_restart(error)) << error;
+    EXPECT_FALSE(logdrop_policy::permanent_error(error)) << error;
+  }
+  EXPECT_FALSE(logdrop_policy::hold_until_restart("too_large"));
+  EXPECT_FALSE(logdrop_policy::hold_until_restart("server_error"));
+  EXPECT_FALSE(logdrop_policy::hold_until_restart("network"));
+  EXPECT_FALSE(logdrop_policy::hold_until_restart(""));
 }
 
 TEST(LogdropPolicy, SpoolDropsOldestNormalBeforeCrash) {

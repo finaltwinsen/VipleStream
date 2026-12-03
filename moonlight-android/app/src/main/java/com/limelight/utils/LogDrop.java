@@ -158,6 +158,7 @@ public final class LogDrop {
         } else {
             synchronized (SPOOL_LOCK) {
                 reclaim(app, true);
+                clearHolds(app);
             }
         }
         ensureScheduler(app);
@@ -1303,6 +1304,7 @@ public final class LogDrop {
         String note = "";
         int attempts;
         long nextMs;
+        boolean hold;
         String source = "";
         String device = "";
         String installId = "";
@@ -1572,6 +1574,7 @@ public final class LogDrop {
         obj.put("note", meta.note);
         obj.put("attempts", meta.attempts);
         obj.put("next_ms", meta.nextMs);
+        obj.put("hold", meta.hold);
         obj.put("source", meta.source);
         obj.put("device", meta.device);
         obj.put("install_id", meta.installId);
@@ -1601,6 +1604,7 @@ public final class LogDrop {
                 meta.attempts = 0;
             }
             meta.nextMs = obj.optLong("next_ms", 0L);
+            meta.hold = obj.optBoolean("hold", false);
             meta.source = obj.optString("source", "");
             meta.device = obj.optString("device", "");
             meta.installId = obj.optString("install_id", "");
@@ -1758,6 +1762,17 @@ public final class LogDrop {
             Log.i(TAG, LOG + "spool dropped reason=" + logToken(error));
             return;
         }
+        if (LogDropPolicy.holdUntilRestart(error)) {
+            // 配額要等收件端恢復。這個行程不再每 30 分鐘打一次，下次啟動才再送。
+            meta.attempts = meta.attempts + 1;
+            meta.hold = true;
+            meta.nextMs = System.currentTimeMillis() + LogDropPolicy.BACKOFF_CAP_MS;
+            if (!releaseSpool(ctx, stored, meta)) {
+                return;
+            }
+            Log.i(TAG, LOG + "spool held reason=" + logToken(error));
+            return;
+        }
         int tried = meta.attempts;
         int failures = tried + 1;
         meta.attempts = failures;
@@ -1877,6 +1892,45 @@ public final class LogDrop {
         }
     }
 
+    // 呼叫端已持有 SPOOL_LOCK。下次啟動把配額暫停的報告放回可送。
+    private static void clearHolds(Context ctx) {
+        ArrayList<ListedSpool> files = listReadyAndClaims(ctx);
+        long pid = ownPid();
+        for (int i = 0; i < files.size(); i++) {
+            ListedSpool file = files.get(i);
+            if (file.parsed.claim || file.parsed.tmp) {
+                continue;
+            }
+            String text = readSpoolText(file.file);
+            SpoolMeta meta = text == null ? null : parseRecord(text);
+            if (meta == null || !meta.hold) {
+                continue;
+            }
+            meta.hold = false;
+            meta.nextMs = 0L;
+            byte[] bytes;
+            try {
+                bytes = recordJson(meta).getBytes(StandardCharsets.UTF_8);
+            } catch (JSONException error) {
+                continue;
+            }
+            File tmp = new File(file.file.getParentFile(), file.parsed.stem + ".spool.tmp." + pid);
+            if (!writeSynced(tmp, bytes)) {
+                tmp.delete();
+                continue;
+            }
+            if (!file.file.delete()) {
+                tmp.delete();
+                continue;
+            }
+            if (!tmp.renameTo(file.file)) {
+                tmp.delete();
+                continue;
+            }
+            Log.i(TAG, LOG + "spool released reason=hold");
+        }
+    }
+
     // 呼叫端已持有 SPOOL_LOCK。startup 時自己的 pid 出現在認領檔，是 pid 被重用。
     private static void reclaim(Context ctx, boolean startup) {
         long self = ownPid();
@@ -1938,6 +1992,9 @@ public final class LogDrop {
                     if (file.file.delete()) {
                         Log.i(TAG, LOG + "spool dropped reason=corrupt");
                     }
+                    continue;
+                }
+                if (meta.hold) {
                     continue;
                 }
                 if (meta.nextMs > now) {

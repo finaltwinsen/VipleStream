@@ -1903,6 +1903,7 @@ namespace logdrop {
       std::string note;
       int attempts = 0;
       std::int64_t next_ms = 0;
+      bool hold = false;
       std::string source;
       std::string device;
       std::string install_id;
@@ -2012,6 +2013,7 @@ namespace logdrop {
         {"note", rec.note},
         {"attempts", rec.attempts},
         {"next_ms", rec.next_ms},
+        {"hold", rec.hold},
         {"source", rec.source},
         {"device", rec.device},
         {"install_id", rec.install_id},
@@ -2054,6 +2056,7 @@ namespace logdrop {
         rec.attempts = 0;
       }
       rec.next_ms = num_of("next_ms");
+      rec.hold = parsed.contains("hold") && parsed["hold"].is_boolean() && parsed["hold"].get<bool>();
       rec.source = text_of("source");
       rec.device = text_of("device");
       rec.install_id = text_of("install_id");
@@ -2301,6 +2304,17 @@ namespace logdrop {
       if (logdrop_policy::permanent_error(result.error)) {
         delete_stored(*stored);
         BOOST_LOG(info) << "[VIPLE-LOGDROP] spool dropped reason=" << clip_log_text(result.error);
+        return;
+      }
+      if (logdrop_policy::hold_until_restart(result.error)) {
+        // 配額要等收件端恢復。這個行程不再每 30 分鐘打一次，下次啟動才再送。
+        rec.attempts = rec.attempts + 1;
+        rec.hold = true;
+        rec.next_ms = wall_now_ms() + logdrop_policy::kBackoffCapMs;
+        if (!release_record(*stored, rec)) {
+          return;
+        }
+        BOOST_LOG(info) << "[VIPLE-LOGDROP] spool held reason=" << clip_log_text(result.error);
         return;
       }
       const int tried = rec.attempts;
@@ -2581,6 +2595,9 @@ namespace logdrop {
             }
             continue;
           }
+          if (rec.hold) {
+            continue;
+          }
           if (rec.next_ms > now) {
             continue;
           }
@@ -2773,6 +2790,44 @@ namespace logdrop {
         std::this_thread::sleep_for(std::chrono::seconds {1});
       }
       return !g_shutdown.load();
+    }
+
+    // 呼叫端已持有 g_spool_mu。下次啟動把配額暫停的報告放回可送。
+    void clear_holds_locked() {
+      const auto listed = list_spool_files();
+      for (const auto &file : listed) {
+        if (!file.name.ok || file.name.claim || file.name.tmp) {
+          continue;
+        }
+        std::ifstream in {file.path, std::ios::binary};
+        const std::string bytes {std::istreambuf_iterator<char> {in}, std::istreambuf_iterator<char> {}};
+        spool_record rec;
+        if (!parse_record(bytes, rec) || !rec.hold) {
+          continue;
+        }
+        rec.hold = false;
+        rec.next_ms = 0;
+        const auto rewritten = record_json(rec);
+        const auto tmp = file.path.parent_path() / (file.name.stem + ".spool.tmp." + std::to_string(own_pid()));
+        std::error_code ec;
+        if (!write_all(tmp, rewritten)) {
+          std::filesystem::remove(tmp, ec);
+          continue;
+        }
+        ec.clear();
+        std::filesystem::remove(file.path, ec);
+        if (ec) {
+          std::filesystem::remove(tmp, ec);
+          continue;
+        }
+        ec.clear();
+        std::filesystem::rename(tmp, file.path, ec);
+        if (ec) {
+          std::filesystem::remove(tmp, ec);
+          continue;
+        }
+        BOOST_LOG(info) << "[VIPLE-LOGDROP] spool released reason=hold";
+      }
     }
 
   }  // namespace
@@ -3084,6 +3139,7 @@ namespace logdrop {
         // 同步收回：排程執行緒要等 60 秒，這之前當機報告可能已經在認領。自己的 pid 若出現，是上次的行程把 pid 用過了。
         std::lock_guard lock {g_spool_mu};
         reclaim_locked(true);
+        clear_holds_locked();
       }
       start_retry_scheduler();
     }

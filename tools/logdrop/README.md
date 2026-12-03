@@ -1,7 +1,8 @@
 # VipleStream logdrop
 
 測試者在 app 或 server 網頁按「上傳給開發者」時，報告會送到這支 Google Apps Script，存進部署者自己的
-Google 雲端硬碟（資料夾「VipleStream logs」）。上傳成功後畫面會顯示一組 6 碼代碼，測試者把代碼傳給開發者即可。
+Google 雲端硬碟（資料夾「VipleStream logs」）。上傳成功後畫面會顯示一組 10 碼代碼，測試者把代碼傳給開發者即可。
+舊版收件端發出的 6 碼仍可讀（`op=get` 接受 4–12 碼）。
 
 - **同意制**：Android 第一次開 app、server 第一次進網頁時詢問一次「是否自動傳送匿名 log」，之後在設定頁可改。
   同意後在特定時機自動上傳，不用每次按按鈕：
@@ -10,7 +11,7 @@ Google 雲端硬碟（資料夾「VipleStream logs」）。上傳成功後畫面
 - **異常報告**：三個上傳端都一樣。同一個安裝 10 分鐘內第 4 次起的異常報告先放進本機補送佇列（不丟），避免一啟動就當掉的迴圈連續猛送。佇列之後仍會送出。
 - **補送**：上傳失敗（連不上、逾時、HTTP 非 200、`ok:false` 且不是永久性錯誤、回應不是 JSON、code 是空的）會留在本機，啟動約 60 秒、每次串流結束、以及之後每 30 分鐘再試。收件端回 `ok:true` 且帶 code 才算成功。
 - **匿名安裝 ID**：每個安裝隨機產生 8 碼，跟裝置與帳號無關，顯示在設定頁。測試者回報問題時報這個 ID，
-  開發者用 `op=list&id=<ID>` 就能找到他的所有報告。手動上傳另外會顯示單份報告的 6 碼代碼。
+  開發者用 `op=list&id=<ID>` 就能找到他的所有報告。手動上傳另外會顯示單份報告的 10 碼代碼。
 - 送出前兩端都會先遮掉 IP、MAC、電子郵件、電腦名稱、使用者名稱。
 - 報告本文最前面可能由 client 帶 `# summary:`（場次、解析度、編碼、平均 fps、loss、音訊）與
   `# exit:`（crash 的實際原因：`unclean-exit`／`exception`）兩行。內容像 API 錯誤 JSON 或空白的上傳，
@@ -83,10 +84,19 @@ curl -sL "$URL?op=delete&key=$READ_KEY&codes=K7Q2MX,ABC234"
 
 ## 限制
 
-- 單次請求 20 MB、解壓後 40 MB。
-- 一般報告：每分鐘 20 份、每天 300 份（全部上傳者合計），每個安裝每天 20 份。
-- 異常報告（`trigger=crash`）：不計入每個安裝的額度，也不佔用一般報告的每分鐘／每天名額。全體另外計算，每分鐘 20 份、每天 1000 份。
-- 配額不足時 `error` 仍是 `daily_limit`、`rate_limit` 或 `install_limit`，並多 `retry: true`。上傳端看到就晚點再送。舊版上傳端會忽略 `retry`。
-- 同一份重送也不會成功的錯誤（`empty`、`too_large`、`bad_install_id`、`bad_trigger`、`bad_version`、`bad_source`、`bad_payload`）上傳端會直接丟掉，不再補送。
+Apps Script 拿不到客戶端 IP，所以不依 IP 計次，改依安裝代碼與 `source`。不把 IP 寫進檔案。
+
+- 單次請求 8 MB、解壓後 40 MB。8 MB 的依據：三個上傳端的 log 尾端上限是 4 MB（串流結束 512 KB），gzip 後再 base64，壓不下去時約 5.4 MB，再留診斷報告與 JSON 外殼的空間。超過回 `too_large`（永久性，上傳端丟掉、不重試）。
+- 一般報告（全體合計）：每分鐘 20 份、每小時 60 份、每天 300 份。
+- 每個安裝：每小時 12 份、每天 20 份。沒有安裝代碼的上傳共用 `anon` 這一桶。每天最多單獨追蹤 80 個安裝，多出來的共用溢位桶（同一組每小時／每天上限）。
+- 已知來源（`qt-windows`、`qt-linux`、`qt-macos`、`qt-steamframe`、`qt-other`、`server-windows`、`server-linux`、`android`、`android-quest`、`android-glasses`）：每個來源每小時 40 份、每天 200 份。其他 `source` 共用一桶，每小時 6 份、每天 20 份。
+- 異常報告（`trigger=crash`）不佔用上面的一般配額。全體另計每分鐘 20、每小時 60、每天 1000。每個安裝每小時 15、每天 40。已知來源每小時 40、每天 400。未知來源仍是每小時 6、每天 20。
+- 配額不足的 `error` 是 `rate_limit`（每分鐘）、`global_limit`（每小時全體）、`daily_limit`（每天全體）、`install_limit`、`source_limit`。回應帶 `retry: true` 與 `hold: "next_launch"`，並寫進執行紀錄。新上傳端這個行程不再重試，下次啟動再送。舊上傳端不認得 `hold`，仍會晚點再試。
+- 同一個內容（略過 `# retry:` 行之後的 SHA-256）6 小時內重送：回原本的 `code` 與 `duplicate: true`，不寫第二個檔，也不扣配額。
+- 上傳代碼 10 碼。有效期是 `RETENTION_DAYS`（沒設就是 60 天）：`purgeOld` 把過期檔案丟進垃圾桶，之後 `op=get` 回 `not_found`。檔案還在時讀取端照常讀得到。
+- 同一份重送也不會成功的錯誤（`empty`、`too_large`、`bad_install_id`、`bad_trigger`、`bad_version`、`bad_source`、`bad_payload`、`bad_request`）上傳端會直接丟掉，不再補送。
+- 每小時全體額度滿了只拒上傳。`ping`、`list`、`get`、`delete` 不受這個額度影響。沒有金鑰或代碼不存在時另外計次，每小時滿 100 次記一筆告警，回應不變。
 - POST 的回應會先 302 轉到 `script.googleusercontent.com`，client 要跟隨轉址並改用 GET 取回 JSON
   （OkHttp 與 libcurl 預設就是這樣）。
+
+這些上限要「管理部署作業」→ 新版本之後才會在線上生效。本機用 `node tools/logdrop/test_code.mjs` 模擬 Apps Script 服務來測，不會打到真正的收件端。

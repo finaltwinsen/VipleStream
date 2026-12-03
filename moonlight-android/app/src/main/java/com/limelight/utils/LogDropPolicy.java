@@ -96,6 +96,16 @@ final class LogDropPolicy {
                 || "bad_request".equals(error);
     }
 
+    // 配額類錯誤：留在 spool，這個行程不再重試，下次啟動再送。與兩份 C++ logdrop_policy.h 相同。
+    static boolean holdUntilRestart(String error) {
+        return "rate_limit".equals(error)
+                || "daily_limit".equals(error)
+                || "install_limit".equals(error)
+                || "source_limit".equals(error)
+                || "global_limit".equals(error)
+                || "quota".equals(error);
+    }
+
     static final class Entry {
         int id;
         long createdMs;

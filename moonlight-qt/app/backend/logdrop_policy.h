@@ -110,10 +110,16 @@ namespace logdrop_policy {
     return ms > kBackoffCapMs ? kBackoffCapMs : ms;
   }
 
-  // Code.gs doPost 裡重送同一份也不會成功的錯誤。配額（daily_limit／rate_limit／install_limit／quota）
-  // 與 server_error、連線失敗都不在這裡：那些要留在 spool。
+  // Code.gs doPost 裡重送同一份也不會成功的錯誤。配額與連線失敗都不在這裡。
   inline bool permanent_error(std::string_view error) {
     return error == "empty" || error == "too_large" || error == "bad_install_id" || error == "bad_trigger" || error == "bad_version" || error == "bad_source" || error == "bad_payload" || error == "bad_request";
+  }
+
+  // 配額類錯誤：這份留在 spool，但這個行程不再重試，下次啟動再送一次。
+  // 收件端同時回 retry:true 與 hold:"next_launch"。舊版只看錯誤碼，所以用錯誤碼判斷。
+  // quota 是舊文件列過、收件端目前不產生的同義字，一併暫停。
+  inline bool hold_until_restart(std::string_view error) {
+    return error == "rate_limit" || error == "daily_limit" || error == "install_limit" || error == "source_limit" || error == "global_limit" || error == "quota";
   }
 
   struct spool_entry {

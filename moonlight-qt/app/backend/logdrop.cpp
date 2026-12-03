@@ -810,6 +810,7 @@ struct SpoolMeta {
     QString note;
     int attempts = 0;
     qint64 nextMs = 0;
+    bool hold = false;
     QString source;
     QString device;
     QString installId;
@@ -866,6 +867,7 @@ QByteArray packRecord(const SpoolMeta& meta)
     obj.insert(QStringLiteral("note"), meta.note);
     obj.insert(QStringLiteral("attempts"), meta.attempts);
     obj.insert(QStringLiteral("next_ms"), static_cast<double>(meta.nextMs));
+    obj.insert(QStringLiteral("hold"), meta.hold);
     obj.insert(QStringLiteral("source"), meta.source);
     obj.insert(QStringLiteral("device"), meta.device);
     obj.insert(QStringLiteral("install_id"), meta.installId);
@@ -913,6 +915,7 @@ bool unpackRecord(const QByteArray& packed, SpoolMeta& meta)
         meta.attempts = 0;
     }
     meta.nextMs = static_cast<qint64>(obj.value(QStringLiteral("next_ms")).toDouble());
+    meta.hold = obj.value(QStringLiteral("hold")).toBool(false);
     meta.source = obj.value(QStringLiteral("source")).toString();
     meta.device = obj.value(QStringLiteral("device")).toString();
     meta.installId = obj.value(QStringLiteral("install_id")).toString();
@@ -1028,6 +1031,45 @@ void reclaimFilesUnlocked(bool startup)
                 qInfo().nospace() << "[VIPLE-LOGDROP] spool dropped reason=claim";
             }
         }
+    }
+}
+
+// 呼叫端已持有 g_SpoolMu。下次啟動把配額暫停的報告放回可送，這個行程則跳過 hold。
+void clearHoldsUnlocked()
+{
+    const qint64 pid = QCoreApplication::applicationPid();
+    for (const auto& file : listSpoolFiles()) {
+        if (!file.name.ok || file.name.claim || file.name.tmp) {
+            continue;
+        }
+        QFile in(file.path);
+        if (!in.open(QIODevice::ReadOnly)) {
+            continue;
+        }
+        const QByteArray packed = in.readAll();
+        in.close();
+        SpoolMeta meta;
+        if (!unpackRecord(packed, meta) || !meta.hold) {
+            continue;
+        }
+        meta.hold = false;
+        meta.nextMs = 0;
+        const QByteArray updated = packRecord(meta);
+        const QString stem = QString::fromLatin1(file.name.stem.data(), static_cast<int>(file.name.stem.size()));
+        const QString tmp = QFileInfo(file.path).dir().filePath(stem + QStringLiteral(".spool.tmp.") + QString::number(pid));
+        if (updated.isEmpty() || !writeBytes(tmp, updated)) {
+            QFile::remove(tmp);
+            continue;
+        }
+        if (!QFile::remove(file.path)) {
+            QFile::remove(tmp);
+            continue;
+        }
+        if (!QFile::rename(tmp, file.path)) {
+            QFile::remove(tmp);
+            continue;
+        }
+        qInfo().nospace() << "[VIPLE-LOGDROP] spool released reason=hold";
     }
 }
 
@@ -1187,6 +1229,17 @@ void finishDelivery(LogDrop* owner, const StoredSpool& stored, SpoolMeta meta, c
         qInfo().nospace() << "[VIPLE-LOGDROP] spool dropped reason=" << logLabel(result.error);
         return;
     }
+    if (logdrop_policy::hold_until_restart(std::string_view(errorUtf8.constData(), static_cast<std::size_t>(errorUtf8.size())))) {
+        // 配額要等收件端恢復。這個行程不再每 30 分鐘打一次，下次啟動才再送。
+        meta.attempts = meta.attempts + 1;
+        meta.hold = true;
+        meta.nextMs = QDateTime::currentMSecsSinceEpoch() + logdrop_policy::kBackoffCapMs;
+        if (!releaseSpool(owner, stored, meta)) {
+            return;
+        }
+        qInfo().nospace() << "[VIPLE-LOGDROP] spool held reason=" << logLabel(result.error);
+        return;
+    }
     const int tried = meta.attempts;
     const int failures = tried + 1;
     meta.attempts = failures;
@@ -1276,6 +1329,9 @@ void flushSpool(LogDrop* owner)
                 if (QFile::remove(file.path)) {
                     qInfo().nospace() << "[VIPLE-LOGDROP] spool dropped reason=corrupt";
                 }
+                continue;
+            }
+            if (meta.hold) {
                 continue;
             }
             if (meta.nextMs > now) {
@@ -2098,6 +2154,7 @@ void LogDrop::ensureRetryTimers()
     else {
         QMutexLocker lock(&g_SpoolMu);
         reclaimFilesUnlocked(true);
+        clearHoldsUnlocked();
     }
     if (m_RetryArmed) {
         return;
