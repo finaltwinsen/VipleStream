@@ -33,6 +33,11 @@ public class StreamConfiguration {
     private int mpQuicScheduler;
     private int mpQuicPort = 48010;
     private boolean autoAdjustBitrate = true;
+
+    // §FLAT-FRUC-SRV：enableFruc 且使用者勾了 server 協力補幀（/launch 帶 flatFrucSrv=1）
+    private boolean frucServerAssist;
+    // 這一場預期的編碼：0＝H.264、1＝HEVC、2＝AV1。server 只拒絕不在這三個值裡的數字；實際包裝看協商出來的格式。
+    private int frucServerAssistCodec;
     // §QUEST-VR：null 才是一般 session。非 null 就會把 vr* 接到 /launch，沒有 session 回應就失敗，不降成平面。
     private VrLaunchConfig vrLaunch;
 
@@ -146,6 +151,17 @@ public class StreamConfiguration {
             return this;
         }
 
+        // §FLAT-FRUC-SRV：enableFruc 且使用者勾了 server 協力補幀時為 true（/launch 會帶 flatFrucSrv=1）
+        public StreamConfiguration.Builder setFrucServerAssist(boolean enable) {
+            config.frucServerAssist = enable;
+            return this;
+        }
+
+        public StreamConfiguration.Builder setFrucServerAssistCodec(int codec) {
+            config.frucServerAssistCodec = codec;
+            return this;
+        }
+
         // §QUEST-VR
         public StreamConfiguration.Builder setVrLaunch(VrLaunchConfig vrLaunch) {
             config.vrLaunch = vrLaunch;
@@ -248,6 +264,15 @@ public class StreamConfiguration {
 
     public boolean getMpQuicEnabled() {
         return enableMpQuic;
+    }
+
+    // §FLAT-FRUC-SRV：/launch 要不要要求 server 協力補幀（enableFruc && frucServerAssist）
+    public boolean getFrucServerAssist() {
+        return frucServerAssist;
+    }
+
+    public int getFrucServerAssistCodec() {
+        return frucServerAssistCodec;
     }
 
     public boolean getAutoAdjustBitrate() {

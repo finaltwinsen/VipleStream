@@ -81,6 +81,9 @@ public class PreferenceConfiguration {
     // resolves the dual-present + waitIdle thermal/throttle regression.
     private static final String FRUC_BACKEND_VULKAN_PREF_STRING = "checkbox_fruc_backend_vulkan";
     private static final boolean DEFAULT_FRUC_BACKEND_VULKAN = false;
+    // §FLAT-FRUC-SRV（2026-12-01）：server 協力補幀——主機算動態向量、隨影像送來，這台只做位移＋混合。
+    private static final String FRUC_SERVER_ASSIST_PREF_STRING = "checkbox_fruc_server_assist";
+    private static final boolean DEFAULT_FRUC_SERVER_ASSIST = false;
     // VipleStream editorial design variant toggle. false = Safe (quieter
     // editorial grid, smaller masthead), true = Bold (magazine-cover
     // energy, oversized display type). Mirrors the Qt-side
@@ -219,6 +222,7 @@ public class PreferenceConfiguration {
     public boolean enableFruc;
     public int frucQuality;  // 0=Quality, 1=Balanced, 2=Performance
     public boolean frucBackendVulkan;
+    public boolean frucServerAssist;  // §FLAT-FRUC-SRV：server 協力補幀（只有補幀開著時才有意義）
     public boolean enableMpQuic;
     public int mpQuicScheduler;  // 0=Auto, 1=MinRTT, 2=Aggregate, 3=Redundant, 4=ECF  // §I.C.7 — false = GLES (default), true = Vulkan (experimental)
     public boolean designBold; // false = Safe, true = Bold editorial
@@ -755,6 +759,7 @@ public class PreferenceConfiguration {
         config.enableFruc = prefs.getBoolean(ENABLE_FRUC_PREF_STRING, DEFAULT_ENABLE_FRUC);
         config.frucQuality = Integer.parseInt(prefs.getString(FRUC_QUALITY_PREF_STRING, DEFAULT_FRUC_QUALITY));
         config.frucBackendVulkan = prefs.getBoolean(FRUC_BACKEND_VULKAN_PREF_STRING, DEFAULT_FRUC_BACKEND_VULKAN);
+        config.frucServerAssist = prefs.getBoolean(FRUC_SERVER_ASSIST_PREF_STRING, DEFAULT_FRUC_SERVER_ASSIST);
         config.enableMpQuic = prefs.getBoolean(ENABLE_MPQUIC_PREF_STRING, DEFAULT_ENABLE_MPQUIC);
         config.mpQuicScheduler = Integer.parseInt(prefs.getString(MPQUIC_SCHEDULER_PREF_STRING, DEFAULT_MPQUIC_SCHEDULER));
         config.designBold = prefs.getBoolean(DESIGN_BOLD_PREF_STRING, DEFAULT_DESIGN_BOLD);

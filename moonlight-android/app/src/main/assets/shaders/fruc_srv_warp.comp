@@ -1,0 +1,124 @@
+#version 310 es
+// VipleStream §FLAT-FRUC-SRV：server 協力補幀的 client 端——只做「照向量位移＋混合」。
+//
+// 對齊 moonlight-qt/app/shaders/d3d11_srvfruc_warp.hlsl（2.0.398，含靜止／一致運動快路徑與
+// mode 2＝信心不足時重複上一張）。compute shader 沒有 fragment 的隱含微分，取樣一律 textureLod(..., 0.0)，
+// 對應 HLSL 的 SampleLevel(..., 0)。畫面貼圖只有一層，沒有 HLSL 的 mip 1。
+//
+// 鄰格重評分在主機的 pack shader，線上格式沒改；這裡只吃解出來的向量。
+// 座標跟既有 warp_compute.glsl 相同：像素中心 (px+0.5, py+0.5)。垂直方向反了就改 FrucRenderer 的 SRV_FIELD_FLIP_Y。
+
+precision highp float;
+precision highp int;
+precision highp image2D;
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+uniform sampler2D prevFrame;
+uniform sampler2D currFrame;
+uniform sampler2D fieldTex;
+
+layout(rgba8, binding = 0) writeonly uniform highp image2D interpFrame;
+
+uniform uint frameWidth;
+uniform uint frameHeight;
+uniform uint gridW;
+uniform uint gridH;
+uniform float gridCell;
+uniform float t;
+uniform float sigma;
+uniform uint mode; // 0＝內插、2＝重複上一張（低信心）
+
+float lum(vec3 c) {
+    return dot(c, vec3(0.2126, 0.7152, 0.0722));
+}
+
+vec2 cellVec(ivec2 c) {
+    ivec2 g = clamp(c, ivec2(0, 0), ivec2(int(gridW), int(gridH)) - 1);
+    return texelFetch(fieldTex, g, 0).rg;
+}
+
+vec3 samp(sampler2D tex, vec2 uv) {
+    return textureLod(tex, uv, 0.0).rgb;
+}
+
+void main() {
+    uint px = gl_GlobalInvocationID.x;
+    uint py = gl_GlobalInvocationID.y;
+    if (px >= frameWidth || py >= frameHeight) {
+        return;
+    }
+
+    vec2 dims = vec2(float(frameWidth), float(frameHeight));
+    vec2 invSize = 1.0 / dims;
+    vec2 p = vec2(float(px), float(py)) + 0.5;
+    vec2 u0 = p * invSize;
+
+    // 信心不足：重複上一張，不做位移。
+    if (mode == 2u) {
+        imageStore(interpFrame, ivec2(int(px), int(py)), vec4(samp(prevFrame, u0), 1.0));
+        return;
+    }
+
+    vec2 g = p / gridCell - 0.5;
+    ivec2 g0 = ivec2(floor(g));
+    vec2 f = g - vec2(g0);
+    vec2 v00 = cellVec(g0);
+    vec2 v10 = cellVec(g0 + ivec2(1, 0));
+    vec2 v01 = cellVec(g0 + ivec2(0, 1));
+    vec2 v11 = cellVec(g0 + ivec2(1, 1));
+    vec2 vb = mix(mix(v00, v10, f.x), mix(v01, v11, f.x), f.y);
+
+    vec2 d01 = v00 - v10;
+    vec2 d02 = v00 - v01;
+    vec2 d03 = v00 - v11;
+    float maxDiffSq = max(max(dot(d01, d01), dot(d02, d02)), dot(d03, d03));
+
+    // 靜止：6 個候選都是 0，直接平均。
+    if (maxDiffSq == 0.0 && dot(v00, v00) == 0.0) {
+        vec3 a = samp(prevFrame, u0);
+        vec3 b = samp(currFrame, u0);
+        imageStore(interpFrame, ivec2(int(px), int(py)), vec4(mix(a, b, t), 1.0));
+        return;
+    }
+
+    // 一致運動：5 個位移候選併成 vb×5，零向量×1。
+    if (maxDiffSq < 0.25) {
+        vec2 u1a = (p + t * vb) * invSize;
+        vec2 u1b = (p - (1.0 - t) * vb) * invSize;
+        vec3 a1 = samp(prevFrame, u1a);
+        vec3 b1 = samp(currFrame, u1b);
+        float w1 = 5.0 * exp(-abs(lum(a1) - lum(b1)) / sigma);
+        vec3 a0 = samp(prevFrame, u0);
+        vec3 b0 = samp(currFrame, u0);
+        float w0 = exp(-abs(lum(a0) - lum(b0)) / sigma);
+        vec3 col = (w1 * mix(a1, b1, t) + w0 * mix(a0, b0, t)) / max(w1 + w0, 1e-6);
+        imageStore(interpFrame, ivec2(int(px), int(py)), vec4(col, 1.0));
+        return;
+    }
+
+    vec3 acc = vec3(0.0);
+    float wsum = 0.0;
+    vec2 c0 = vb;
+    vec2 c1 = v00;
+    vec2 c2 = v10;
+    vec2 c3 = v01;
+    vec2 c4 = v11;
+    vec2 c5 = vec2(0.0);
+    for (int i = 0; i < 6; ++i) {
+        vec2 m = c0;
+        if (i == 1) m = c1;
+        else if (i == 2) m = c2;
+        else if (i == 3) m = c3;
+        else if (i == 4) m = c4;
+        else if (i == 5) m = c5;
+        vec2 ua = (p + t * m) * invSize;
+        vec2 ub = (p - (1.0 - t) * m) * invSize;
+        vec3 a = samp(prevFrame, ua);
+        vec3 b = samp(currFrame, ub);
+        float w = exp(-abs(lum(a) - lum(b)) / sigma);
+        acc += w * mix(a, b, t);
+        wsum += w;
+    }
+    imageStore(interpFrame, ivec2(int(px), int(py)), vec4(acc / max(wsum, 1e-6), 1.0));
+}

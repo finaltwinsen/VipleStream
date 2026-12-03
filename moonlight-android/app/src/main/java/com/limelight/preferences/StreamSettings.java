@@ -754,6 +754,7 @@ public class StreamSettings extends Activity {
                 "checkbox_unlock_fps",
                 "list_fruc_quality",
                 "checkbox_fruc_backend_vulkan",
+                "checkbox_fruc_server_assist",
                 "checkbox_full_range",
                 "checkbox_enable_yuv444",
                 "seekbar_packet_size",

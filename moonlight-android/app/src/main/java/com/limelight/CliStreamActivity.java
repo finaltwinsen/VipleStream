@@ -247,6 +247,8 @@ public class CliStreamActivity extends Activity {
             gameIntent.putExtra("qxr_video_test_srgb", in.getBooleanExtra("qxr_video_test_srgb", false));
         if (in.hasExtra("enableFruc"))
             gameIntent.putExtra("cli_enableFruc", in.getBooleanExtra("enableFruc", false));
+        if (in.hasExtra("enableFrucServerAssist"))
+            gameIntent.putExtra("cli_enableFrucServerAssist", in.getBooleanExtra("enableFrucServerAssist", false));
         if (in.hasExtra("perfOverlay"))
             gameIntent.putExtra("cli_perfOverlay", in.getBooleanExtra("perfOverlay", false));
         if (in.hasExtra("external_display"))

@@ -72,6 +72,38 @@ public class FrucRenderer implements IFrucBackend {
     private int mvMedianProgram;   // v1.1.136: 3x3 median on the MV field
     private int blitProgram;
 
+    // §FLAT-FRUC-SRV（2026-12-01）：server 協力補幀——不跑 ME/median，只照 server 送來的向量位移＋混合。
+    // srvWarpProgram 編譯失敗時 srvAvailable 保持 false，整條流程退回原本的 ME。
+    private int srvWarpProgram;
+    private boolean srvAvailable = false;
+    private int srvU_FrameW, srvU_FrameH, srvU_GridW, srvU_GridH, srvU_GridCell, srvU_T, srvU_Sigma, srvU_Mode;
+    private int srvWarpMode = 0;            // 0＝照向量內插、2＝低信心，重複上一張
+    private boolean srvLowConf = false;
+    private boolean srvFieldBroken = false;
+    private boolean srvUploadProved = false;
+    private int srvTimerQuery = 0;
+    private boolean srvTimerSupported = false;
+    private boolean srvTimerPending = false;
+    private int srvTimerMisses = 0;
+    private int srvTimerZeros = 0;
+    private boolean srvTimerBeginChecked = false;
+    private boolean srvTimerRawLogged = false;
+    private static final int GL_TIME_ELAPSED_EXT = 0x88BF;
+    private static final int GL_QUERY_RESULT_AVAILABLE = 0x8867;
+    private static final int GL_QUERY_RESULT = 0x8866;
+    private static final int GL_GPU_DISJOINT_EXT = 0x8FBB;
+    private int srvFieldTex = 0;
+    private int srvFieldTexW = 0, srvFieldTexH = 0;
+    private int srvFieldW = 1, srvFieldH = 1;   // 目前上傳的向量網格尺寸
+    private float srvGridCell = 16.0f;          // 目前上傳的每格輸出像素
+    private boolean srvUseVector = false;       // 這一張有沒有用到 server 向量
+    private boolean srvHaveLast = false;        // 上一張取到的向量序號（連續性判斷）
+    private long srvLastSeq = 0;
+    private FloatBuffer srvFieldBuf;
+    // 畫面貼圖相對 server 擷取座標是否上下顛倒。預設 false；實機若看到垂直方向反了改成 true
+    // （上傳向量時把 y 反向、列順序反轉）。詳見 fruc_srv_warp.comp 檔頭。
+    private static final boolean SRV_FIELD_FLIP_Y = false;
+
     // Cached uniform / attribute locations.
     // glGetUniformLocation does a string→int hash on every call; with the
     // double-swap pattern we used to do ~28 lookups per input frame at
@@ -347,6 +379,10 @@ public class FrucRenderer implements IFrucBackend {
         // Interpolated output
         interpFrameTex = createRgbaTexture(width, height);
 
+        // §FLAT-FRUC-SRV：向量貼圖（RG32F）。先配 1×1 的零向量，實際尺寸由每幀上傳時決定。
+        ensureSrvFieldTexture(1, 1);
+        uploadZeroField();
+
         // FBO for OES → RGBA conversion.
         // §PERF-1113：原本另外兩個給 copyTexture / copyMVTexture 用的 FBO 已隨每幀複製一起拿掉
         int[] fbos = new int[1];
@@ -388,6 +424,22 @@ public class FrucRenderer implements IFrucBackend {
         // (deterministic, no quality tiers).
         mvMedianProgram = loadComputeProgram("shaders/mv_median.glsl");
         Log.i(TAG, "Shader mv_median compiled OK");
+
+        // §FLAT-FRUC-SRV：server 協力補幀的 warp。編譯／連結失敗時只印一行、整條流程退回 ME。
+        try {
+            srvWarpProgram = loadComputeProgram("shaders/fruc_srv_warp.comp");
+            int[] linked = new int[1];
+            GLES31.glGetProgramiv(srvWarpProgram, GLES31.GL_LINK_STATUS, linked, 0);
+            if (linked[0] == 0) {
+                throw new RuntimeException("link failed: " + GLES31.glGetProgramInfoLog(srvWarpProgram));
+            }
+            srvAvailable = true;
+            Log.i(TAG, "Shader fruc_srv_warp compiled OK");
+        } catch (Throwable t) {
+            srvWarpProgram = 0;
+            srvAvailable = false;
+            Log.w(TAG, "[VIPLE-FRUC-SRV] fruc_srv_warp init failed, falling back to client ME: " + t);
+        }
 
         cacheUniformLocations();
     }
@@ -434,6 +486,32 @@ public class FrucRenderer implements IFrucBackend {
             warpU_FrameH[q]      = GLES31.glGetUniformLocation(wp, "frameHeight");
             warpU_MvBlockSize[q] = GLES31.glGetUniformLocation(wp, "mvBlockSize");
             warpU_BlendFactor[q] = GLES31.glGetUniformLocation(wp, "blendFactor");
+        }
+
+        // §FLAT-FRUC-SRV：server 協力補幀的 warp program（sampler 單位同既有 warp）
+        if (srvAvailable) {
+            GLES31.glUseProgram(srvWarpProgram);
+            GLES31.glUniform1i(GLES31.glGetUniformLocation(srvWarpProgram, "prevFrame"), 0);
+            GLES31.glUniform1i(GLES31.glGetUniformLocation(srvWarpProgram, "currFrame"), 1);
+            GLES31.glUniform1i(GLES31.glGetUniformLocation(srvWarpProgram, "fieldTex"), 2);
+            srvU_FrameW   = GLES31.glGetUniformLocation(srvWarpProgram, "frameWidth");
+            srvU_FrameH   = GLES31.glGetUniformLocation(srvWarpProgram, "frameHeight");
+            srvU_GridW    = GLES31.glGetUniformLocation(srvWarpProgram, "gridW");
+            srvU_GridH    = GLES31.glGetUniformLocation(srvWarpProgram, "gridH");
+            srvU_GridCell = GLES31.glGetUniformLocation(srvWarpProgram, "gridCell");
+            srvU_T        = GLES31.glGetUniformLocation(srvWarpProgram, "t");
+            srvU_Sigma    = GLES31.glGetUniformLocation(srvWarpProgram, "sigma");
+            srvU_Mode     = GLES31.glGetUniformLocation(srvWarpProgram, "mode");
+            final String ext = GLES31.glGetString(GLES31.GL_EXTENSIONS);
+            srvTimerSupported = ext != null && ext.contains("GL_EXT_disjoint_timer_query");
+            if (srvTimerSupported) {
+                int[] q = new int[1];
+                GLES30.glGenQueries(1, q, 0);
+                srvTimerQuery = q[0];
+                Log.i(TAG, "[VIPLE-FRUC-SRV] GL_EXT_disjoint_timer_query available");
+            } else {
+                Log.i(TAG, "[VIPLE-FRUC-SRV] no disjoint timer query; GPU time will be a glFinish sample");
+            }
         }
         GLES31.glUseProgram(0);
     }
@@ -491,6 +569,24 @@ public class FrucRenderer implements IFrucBackend {
 
         // Convert OES → RGBA into currFrameTex
         convertOesToRgba(currFrameTex);
+
+        // §FLAT-FRUC-SRV：take 每一張都做，環狀緩衝才不會積著舊的。
+        // useServerWarp 在向量還沒到、2 秒沒向量、主機停用、或本機 warp 太慢時為 false，維持原本的 ME。
+        boolean srvMode = FlatMvStore.useServerWarp() && srvAvailable && !srvFieldBroken;
+        if (FlatMvStore.negotiated) {
+            long ptsUs = FlatMvStore.consumeRenderPts();
+            if (ptsUs == Long.MIN_VALUE) {
+                // 沒人交 PTS（例如 balanced 節奏的呼叫端）：退回 SurfaceTexture 時間戳
+                ptsUs = surfaceTexture.getTimestamp() / 1000L;
+            }
+            final FlatMvStore.Field srvField = FlatMvStore.take(ptsUs);
+            if (srvMode) {
+                srvPrepare(srvField);
+                if (srvFieldBroken) {
+                    srvMode = false;
+                }
+            }
+        }
 
         // §B-DUMP-ANDROID: latch dump-active state once per cycle so all
         // hooks below see a consistent answer. Caller must always pair
@@ -550,37 +646,54 @@ public class FrucRenderer implements IFrucBackend {
             }
         }
 
-        // Motion estimation (v17: with temporal predictor)
-        runMotionEstimation();
+        if (srvMode) {
+            // §FLAT-FRUC-SRV：不跑 ME/median，只照 server 向量位移＋混合（向量已在 srvPrepare 上傳好）
+            runSrvWarp();
 
-        if (checkGlErrors) {
-            int glErr = GLES31.glGetError();
-            if (glErr != GLES31.GL_NO_ERROR) {
-                logToFile("frame=" + frameCount + " GL error after motionEst: 0x" + Integer.toHexString(glErr));
+            if (checkGlErrors) {
+                int glErr = GLES31.glGetError();
+                if (glErr != GLES31.GL_NO_ERROR) {
+                    logToFile("frame=" + frameCount + " GL error after srvWarp: 0x" + Integer.toHexString(glErr));
+                }
             }
-        }
-
-        // VipleStream v1.1.136: 3x3 median filter on the MV field
-        // before warp consumes it.
-        runMvMedian();
-
-        if (checkGlErrors) {
-            int glErr = GLES31.glGetError();
-            if (glErr != GLES31.GL_NO_ERROR) {
-                logToFile("frame=" + frameCount + " GL error after mvMedian: 0x" + Integer.toHexString(glErr));
+            if (srvLowConf) {
+                FlatMvStore.noteLowConf();
+            } else {
+                FlatMvStore.noteInterp(srvUseVector);
             }
-        }
+        } else {
+            // Motion estimation (v17: with temporal predictor)
+            runMotionEstimation();
 
-        // §B-DUMP-ANDROID: snapshot the MV field warp will consume.
-        if (shouldDump) frucDump.kickReadbackMv(filteredMotionFieldTex);
+            if (checkGlErrors) {
+                int glErr = GLES31.glGetError();
+                if (glErr != GLES31.GL_NO_ERROR) {
+                    logToFile("frame=" + frameCount + " GL error after motionEst: 0x" + Integer.toHexString(glErr));
+                }
+            }
 
-        // Warp + blend → interpFrameTex (v17: adaptive blend)
-        runWarp();
+            // VipleStream v1.1.136: 3x3 median filter on the MV field
+            // before warp consumes it.
+            runMvMedian();
 
-        if (checkGlErrors) {
-            int glErr = GLES31.glGetError();
-            if (glErr != GLES31.GL_NO_ERROR) {
-                logToFile("frame=" + frameCount + " GL error after warp: 0x" + Integer.toHexString(glErr));
+            if (checkGlErrors) {
+                int glErr = GLES31.glGetError();
+                if (glErr != GLES31.GL_NO_ERROR) {
+                    logToFile("frame=" + frameCount + " GL error after mvMedian: 0x" + Integer.toHexString(glErr));
+                }
+            }
+
+            // §B-DUMP-ANDROID: snapshot the MV field warp will consume.
+            if (shouldDump) frucDump.kickReadbackMv(filteredMotionFieldTex);
+
+            // Warp + blend → interpFrameTex (v17: adaptive blend)
+            runWarp();
+
+            if (checkGlErrors) {
+                int glErr = GLES31.glGetError();
+                if (glErr != GLES31.GL_NO_ERROR) {
+                    logToFile("frame=" + frameCount + " GL error after warp: 0x" + Integer.toHexString(glErr));
+                }
             }
         }
 
@@ -631,6 +744,11 @@ public class FrucRenderer implements IFrucBackend {
 
         // §B-DUMP-ANDROID: cycle complete — fence + drain ready slots.
         if (shouldDump) frucDump.commitCycleAndDrainReady();
+
+        // §FLAT-FRUC-SRV：每 10 秒一行統計。預算用這一台螢幕的一幀時間（輸出節拍）。
+        if (FlatMvStore.negotiated) {
+            FlatMvStore.maybeLog(vsyncPeriodNs / 1_000_000.0);
+        }
 
         return true;
     }
@@ -722,6 +840,264 @@ public class FrucRenderer implements IFrucBackend {
         GLES31.glDispatchCompute((width + 7) / 8, (height + 7) / 8, 1);
         // §REVIEW-1104：後續階段使用 sampler 讀取紋理，需加入 GL_TEXTURE_FETCH_BARRIER_BIT 同步
         GLES31.glMemoryBarrier(GLES31.GL_SHADER_IMAGE_ACCESS_BARRIER_BIT | GLES31.GL_TEXTURE_FETCH_BARRIER_BIT);
+    }
+
+    // ---------------------------------------------------------------- §FLAT-FRUC-SRV
+
+    /**
+     * 決定這一張有沒有可用的 server 向量、並把對應的向量貼圖上傳好。
+     * 連續性：上一張取到的序號必須剛好是前一張，否則當作沒有向量（退回平均）。
+     * static（qx 為 null、位移全 0）與 reset 都當作沒有向量；解碼失敗也是。
+     */
+    private void srvPrepare(FlatMvStore.Field f) {
+        srvUseVector = false;
+        srvLowConf = false;
+        srvWarpMode = 0;
+        if (f == null) {
+            srvHaveLast = false;
+            uploadZeroField();
+            return;
+        }
+        final boolean contiguous = srvHaveLast && (f.seq == srvLastSeq + 1);
+        srvLastSeq = f.seq;
+        srvHaveLast = true;
+        final boolean reset = (f.flags & FlatMvWire.FLAG_RESET) != 0;
+        final boolean hostOff = (f.flags & FlatMvWire.FLAG_HOST_OFF) != 0;
+        final boolean lowConf = (f.flags & FlatMvWire.FLAG_LOW_CONFIDENCE) != 0;
+        final boolean stat = (f.flags & FlatMvWire.FLAG_STATIC) != 0;
+        if (!contiguous || reset || hostOff) {
+            uploadZeroField();
+            return;
+        }
+        // 信心不足：重複上一張。跟桌面 mode 2 相同，不把錯誤的位移畫出來。
+        if (lowConf) {
+            srvLowConf = true;
+            srvWarpMode = 2;
+            // mode 2 不讀向量，但 sampler 仍要是完整貼圖，否則部分驅動在 uniform 分支下會報錯。
+            uploadZeroField();
+            return;
+        }
+        if (stat || !f.hasField()) {
+            uploadZeroField();
+            // 靜止的零向量本來就對，算「有用到向量」。
+            srvUseVector = stat;
+            return;
+        }
+        if (f.srcW > 0 && f.srcH > 0 && uploadSrvField(f)) {
+            srvUseVector = true;
+        } else {
+            uploadZeroField();
+        }
+    }
+
+    /** 建立／重建向量貼圖（RG32F）。尺寸沒變就沿用，避免每幀重建。 */
+    private void ensureSrvFieldTexture(int gw, int gh) {
+        if (srvFieldTex != 0 && srvFieldTexW == gw && srvFieldTexH == gh) {
+            return;
+        }
+        if (srvFieldTex != 0) {
+            GLES31.glDeleteTextures(1, new int[] { srvFieldTex }, 0);
+        }
+        int[] tex = new int[1];
+        GLES31.glGenTextures(1, tex, 0);
+        srvFieldTex = tex[0];
+        GLES31.glBindTexture(GLES31.GL_TEXTURE_2D, srvFieldTex);
+        GLES31.glTexImage2D(GLES31.GL_TEXTURE_2D, 0, GLES31.GL_RG32F, gw, gh, 0,
+                GLES31.GL_RG, GLES31.GL_FLOAT, null);
+        GLES31.glTexParameteri(GLES31.GL_TEXTURE_2D, GLES31.GL_TEXTURE_MIN_FILTER, GLES31.GL_NEAREST);
+        GLES31.glTexParameteri(GLES31.GL_TEXTURE_2D, GLES31.GL_TEXTURE_MAG_FILTER, GLES31.GL_NEAREST);
+        GLES31.glTexParameteri(GLES31.GL_TEXTURE_2D, GLES31.GL_TEXTURE_WRAP_S, GLES31.GL_CLAMP_TO_EDGE);
+        GLES31.glTexParameteri(GLES31.GL_TEXTURE_2D, GLES31.GL_TEXTURE_WRAP_T, GLES31.GL_CLAMP_TO_EDGE);
+        srvFieldTexW = gw;
+        srvFieldTexH = gh;
+    }
+
+    /** 確保浮點暫存夠大（直接緩衝；只在網格尺寸變大時重配）。 */
+    private void ensureSrvFieldBuffer(int floats) {
+        if (srvFieldBuf == null || srvFieldBuf.capacity() < floats) {
+            srvFieldBuf = ByteBuffer.allocateDirect(floats * 4)
+                    .order(ByteOrder.nativeOrder()).asFloatBuffer();
+        }
+    }
+
+    /** 沒有向量：上傳 1×1 的 (0,0)。shader 的靜止快路徑會前後平均。 */
+    private void uploadZeroField() {
+        final boolean check = !srvUploadProved;
+        if (check) {
+            drainGlErrors();
+        }
+        ensureSrvFieldTexture(1, 1);
+        ensureSrvFieldBuffer(2);
+        srvFieldBuf.clear();  // 絕對位置寫入前先把 limit 放回 capacity（見 uploadSrvField 的說明）
+        srvFieldBuf.put(0, 0f);
+        srvFieldBuf.put(1, 0f);
+        srvFieldBuf.position(0).limit(2);
+        GLES31.glBindTexture(GLES31.GL_TEXTURE_2D, srvFieldTex);
+        GLES31.glTexSubImage2D(GLES31.GL_TEXTURE_2D, 0, 0, 0, 1, 1, GLES31.GL_RG, GLES31.GL_FLOAT, srvFieldBuf);
+        if (check && !srvTexOk()) {
+            return;
+        }
+        srvFieldW = 1;
+        srvFieldH = 1;
+        srvGridCell = 16.0f;
+    }
+
+    private void drainGlErrors() {
+        for (int i = 0; i < 8 && GLES31.glGetError() != GLES31.GL_NO_ERROR; i++) {
+            // 清掉前面留下的錯誤，避免第一次上傳被誤判。
+        }
+    }
+
+    /** 第一次上傳（或貼圖重建）才查 GL 錯誤。查過一次就不再每幀同步。 */
+    private boolean srvTexOk() {
+        final int err = GLES31.glGetError();
+        if (err != GLES31.GL_NO_ERROR) {
+            srvFieldBroken = true;
+            Log.w(TAG, "[VIPLE-FRUC-SRV] vector texture failed (GL 0x" + Integer.toHexString(err)
+                    + ") - falling back to client ME");
+            return false;
+        }
+        srvUploadProved = true;
+        return true;
+    }
+
+    /**
+     * 把向量上傳到 RG32F 貼圖。數值＝q × step_q3/8（server 擷取解析度的像素）× (FRUC 貼圖 / src)，
+     * 換算到補幀貼圖的像素座標；gridCell 同步乘上 x 比例（跟 srvfruc.cpp／d3d11va.cpp 一致）。
+     * 上傳失敗（例如這顆 GPU 不吃 RG32F）就關掉 server warp，之後改走原本的 ME。
+     */
+    private boolean uploadSrvField(FlatMvStore.Field f) {
+        final float sx = (float) width / (float) f.srcW;
+        final float sy = (float) height / (float) f.srcH;
+        final int gw = f.gridW;
+        final int gh = f.gridH;
+        final int n = gw * gh;
+        final boolean check = !srvUploadProved || srvFieldTexW != gw || srvFieldTexH != gh;
+        if (check) {
+            drainGlErrors();
+        }
+        ensureSrvFieldTexture(gw, gh);
+        ensureSrvFieldBuffer(n * 2);
+        // 絕對位置 put 是對 limit 檢查的；上一次可能把 limit 設成較小的 n*2，網格變大時要先放回 capacity。
+        srvFieldBuf.clear();
+
+        final float step = f.stepQ3 / 8.0f;
+        final float ySign = SRV_FIELD_FLIP_Y ? -1.0f : 1.0f;
+        for (int gy = 0; gy < gh; gy++) {
+            final int dstRow = SRV_FIELD_FLIP_Y ? (gh - 1 - gy) : gy;
+            final int srcBase = gy * gw;
+            final int dstBase = dstRow * gw;
+            for (int gx = 0; gx < gw; gx++) {
+                final float vx = f.qx[srcBase + gx] * step * sx;
+                final float vy = f.qy[srcBase + gx] * step * sy * ySign;
+                srvFieldBuf.put((dstBase + gx) * 2, vx);
+                srvFieldBuf.put((dstBase + gx) * 2 + 1, vy);
+            }
+        }
+        srvFieldBuf.position(0).limit(n * 2);
+        GLES31.glBindTexture(GLES31.GL_TEXTURE_2D, srvFieldTex);
+        GLES31.glTexSubImage2D(GLES31.GL_TEXTURE_2D, 0, 0, 0, gw, gh, GLES31.GL_RG, GLES31.GL_FLOAT, srvFieldBuf);
+        if (check && !srvTexOk()) {
+            return false;
+        }
+        srvFieldW = gw;
+        srvFieldH = gh;
+        srvGridCell = f.cell * sx;
+        return true;
+    }
+
+    private void runSrvWarp() {
+        GLES31.glUseProgram(srvWarpProgram);
+
+        GLES31.glActiveTexture(GLES31.GL_TEXTURE0);
+        GLES31.glBindTexture(GLES31.GL_TEXTURE_2D, prevFrameTex);
+        GLES31.glActiveTexture(GLES31.GL_TEXTURE1);
+        GLES31.glBindTexture(GLES31.GL_TEXTURE_2D, currFrameTex);
+        GLES31.glActiveTexture(GLES31.GL_TEXTURE2);
+        GLES31.glBindTexture(GLES31.GL_TEXTURE_2D, srvFieldTex);
+
+        GLES31.glBindImageTexture(0, interpFrameTex, 0, false, 0, GLES31.GL_WRITE_ONLY, GLES31.GL_RGBA8);
+
+        GLES31.glUniform1ui(srvU_FrameW, width);
+        GLES31.glUniform1ui(srvU_FrameH, height);
+        GLES31.glUniform1ui(srvU_GridW, srvFieldW);
+        GLES31.glUniform1ui(srvU_GridH, srvFieldH);
+        GLES31.glUniform1f(srvU_GridCell, srvGridCell);
+        GLES31.glUniform1f(srvU_T, 0.5f);
+        GLES31.glUniform1f(srvU_Sigma, 0.05f);
+        GLES31.glUniform1ui(srvU_Mode, srvWarpMode);
+
+        pollSrvTimer();
+        final boolean timeThis = srvTimerSupported && srvTimerQuery != 0 && !srvTimerPending && srvWarpMode == 0;
+        final boolean finishSample = !timeThis && srvWarpMode == 0 && (frameCount % 300 == 0);
+        long finishT0 = 0;
+        if (finishSample) {
+            GLES31.glFinish();
+            finishT0 = System.nanoTime();
+        }
+        if (timeThis) {
+            GLES30.glBeginQuery(GL_TIME_ELAPSED_EXT, srvTimerQuery);
+            if (!srvTimerBeginChecked) {
+                srvTimerBeginChecked = true;
+                final int beginErr = GLES31.glGetError();
+                if (beginErr != GLES31.GL_NO_ERROR) {
+                    srvTimerSupported = false;
+                    Log.w(TAG, "[VIPLE-FRUC-SRV] timer query begin failed (GL 0x"
+                            + Integer.toHexString(beginErr) + ") - using glFinish samples");
+                }
+            }
+        }
+
+        GLES31.glDispatchCompute((width + 7) / 8, (height + 7) / 8, 1);
+        GLES31.glMemoryBarrier(GLES31.GL_SHADER_IMAGE_ACCESS_BARRIER_BIT | GLES31.GL_TEXTURE_FETCH_BARRIER_BIT);
+
+        if (timeThis && srvTimerSupported) {
+            GLES30.glEndQuery(GL_TIME_ELAPSED_EXT);
+            srvTimerPending = true;
+        }
+        if (finishSample) {
+            GLES31.glFinish();
+            final double ms = (System.nanoTime() - finishT0) / 1_000_000.0;
+            FlatMvStore.noteGpuMs(ms, true);
+        }
+    }
+
+    /** 上一筆 TIME_ELAPSED 好了就收進來。連續讀到 0 代表這顆驅動的 32-bit 查詢沒有把奈秒交出來。 */
+    private void pollSrvTimer() {
+        if (!srvTimerPending || srvTimerQuery == 0) {
+            return;
+        }
+        int[] avail = new int[1];
+        GLES30.glGetQueryObjectuiv(srvTimerQuery, GL_QUERY_RESULT_AVAILABLE, avail, 0);
+        if (avail[0] == 0) {
+            if (++srvTimerMisses > 90) {
+                srvTimerPending = false;
+                srvTimerSupported = false;
+                Log.w(TAG, "[VIPLE-FRUC-SRV] timer query never completed - using glFinish samples");
+            }
+            return;
+        }
+        srvTimerMisses = 0;
+        int[] result = new int[1];
+        GLES30.glGetQueryObjectuiv(srvTimerQuery, GL_QUERY_RESULT, result, 0);
+        srvTimerPending = false;
+        final long rawTicks = result[0] & 0xFFFFFFFFL;
+        if (!srvTimerRawLogged) {
+            srvTimerRawLogged = true;
+            Log.i(TAG, "[VIPLE-FRUC-SRV] timer query raw ticks=" + rawTicks + " (GL_TIME_ELAPSED_EXT, expect nanoseconds)");
+        }
+        final double ms = rawTicks / 1_000_000.0;
+        // 1080p 整張 warp 低於 0.05 ms 代表這顆驅動的查詢單位不是奈秒，或結果在工作完成前就回來。
+        // 連續這樣就改用 glFinish 取樣（上限，含同步），不要把 0.00 寫進統計。
+        if (!(ms >= 0.05) || ms >= 1000.0) {
+            if (++srvTimerZeros > 30) {
+                srvTimerSupported = false;
+                Log.w(TAG, "[VIPLE-FRUC-SRV] timer query returned no usable time - using glFinish samples");
+            }
+            return;
+        }
+        srvTimerZeros = 0;
+        FlatMvStore.noteGpuMs(ms, false);
     }
 
     private void blitToScreen(int texId) {

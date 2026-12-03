@@ -49,6 +49,7 @@ import org.xmlpull.v1.XmlPullParserFactory;
 
 import com.limelight.BuildConfig;
 import com.limelight.LimeLog;
+import com.limelight.binding.video.FlatMvStore;
 import com.limelight.nvstream.ConnectionContext;
 import com.limelight.nvstream.http.PairingManager.PairState;
 import com.limelight.nvstream.jni.MoonBridge;
@@ -1116,6 +1117,14 @@ public class NvHTTP {
         // §QUEST-VR：vrLaunch == null 時尾端是空字串，query 與改動前逐字相同。
         String vrQuery = vrLaunch != null ? vrLaunch.toQuery() : "";
 
+        // §FLAT-FRUC-SRV（2026-12-01）：平面場次、補幀開著且勾了 server 協力補幀、server 宣告支援（0x1000）才要求。
+        // 每次 /launch、/resume 前先清掉上一個場次的狀態；回應有 <VipleStreamFlatFrucSrv>1 才算成立。
+        FlatMvStore.reset();
+        final boolean flatFrucSrvAsked = vrLaunch == null
+                && context.streamConfig.getFrucServerAssist()
+                && (context.serverVipleStreamVr & FlatMvStore.SERVER_CAP_FLAT_FRUC_SRV) != 0;
+        final int flatFrucCodec = context.streamConfig.getFrucServerAssistCodec();
+
         String xmlStr = openHttpConnectionToString(httpClientLongConnectNoReadTimeout, getHttpsUrl(true), verb,
             "appid=" + appId +
             "&mode=" + context.negotiatedWidth + "x" + context.negotiatedHeight + "x" + fps +
@@ -1130,12 +1139,22 @@ public class NvHTTP {
             "&gcpersist="+(context.streamConfig.getPersistGamepadsAfterDisconnect() ? 1 : 0) +
             MoonBridge.getLaunchUrlQueryParameters() +
             vrQuery +
-            vipleStreamQuery(context));  // §STREAM-ID：字元集不含保留字，不必再編碼
+            vipleStreamQuery(context) +  // §STREAM-ID：字元集不含保留字，不必再編碼
+            (flatFrucSrvAsked ? "&flatFrucSrv=1&flatFrucSrvCodec=" + flatFrucCodec : ""));
         // §QUEST-VR：為什麼只在 VR 檢查——Sunshine 的錯誤是 HTTP 200，status_code 寫在 root。
         // 不檢查的話 VRLINK_ACTIVE 只會讓 launchApp 回 false，vrForce 重試不會發生。
         // 一般 session 不走這裡，成敗仍只看 gamesession／resume 是不是 0。
         if (vrLaunch != null) {
             throwIfVrHostError(xmlStr);
+        }
+        // §FLAT-FRUC-SRV：要求了才讀回應元素；server 沒回（舊 server）或回不是 1 都維持 false，client 自己補幀。
+        if (flatFrucSrvAsked) {
+            final boolean accepted = "1".equals(getXmlString(xmlStr, "VipleStreamFlatFrucSrv", false));
+            final String reason = getXmlString(xmlStr, "VipleStreamFlatFrucSrvReason", false);
+            FlatMvStore.markNegotiated(accepted, reason);
+            LimeLog.info("[VIPLE-FRUC-SRV] negotiated=" + accepted + " codec=" + flatFrucCodec
+                    + " caps=0x" + Integer.toHexString(context.serverVipleStreamVr)
+                    + (reason == null || reason.isEmpty() ? "" : " reason=" + reason));
         }
         if ((verb.equals("launch") && !getXmlString(xmlStr, "gamesession", true).equals("0") ||
                 (verb.equals("resume") && !getXmlString(xmlStr, "resume", true).equals("0")))) {

@@ -433,6 +433,8 @@ public class NvConnection {
 
         ComputerDetails details = h.getComputerDetails(serverInfo);
         context.isNvidiaServerSoftware = details.nvidiaServer;
+        // §FLAT-FRUC-SRV：server 宣告的能力 bit（/launch 決定要不要要求 server 協力補幀）
+        context.serverVipleStreamVr = details.vipleStreamVr;
 
         // May be missing for older servers
         context.serverGfeVersion = h.getGfeVersion(serverInfo);

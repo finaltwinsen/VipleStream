@@ -967,12 +967,21 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                 .setRemoteConfiguration(StreamConfiguration.STREAM_CFG_AUTO) // NvConnection will perform LAN and VPN detection
                 .setSupportedVideoFormats(supportedVideoFormats)
                 .setAttachedGamepadMask(gamepadMask)
-                .setClientRefreshRateX100((int)(displayRefreshRate * 100))
+                // 主機向量預算用 clientRefreshRateX100（見 Sunshine video.cpp flat_mv_fps），不是整數 fps。
+                // 補幀把主機出幀砍半。若這裡仍送面板更新率，預算是面板的一幀、實際間隔約兩倍，
+                // 主機會在約 18 秒後以 host_fps 停用協力補幀。開補幀時改送實際要求的出幀率。
+                .setClientRefreshRateX100(prefConfig.enableFruc && chosenFrameRate > 0
+                        ? chosenFrameRate * 100
+                        : (int) (displayRefreshRate * 100))
                 .setAudioConfiguration(prefConfig.audioConfiguration)
                 .setColorSpace(decoderRenderer.getPreferredColorSpace())
                 .setColorRange(decoderRenderer.getPreferredColorRange())
                 .setPersistGamepadsAfterDisconnect(!prefConfig.multiController)
                 .setMpQuic(prefConfig.enableMpQuic, prefConfig.mpQuicScheduler)
+                // §FLAT-FRUC-SRV：只有補幀開著、且勾了 server 協力補幀才在 /launch 要求。
+                // codec 跟這一場真正會選的編碼走（Android 的自動不會選 AV1，除非使用者強制）。
+                .setFrucServerAssist(prefConfig.enableFruc && prefConfig.frucServerAssist)
+                .setFrucServerAssistCodec(flatFrucServerCodec(prefConfig, supportedVideoFormats))
                 .setAutoAdjustBitrate(cliAutoAdjustBitrate != null ? cliAutoAdjustBitrate : true);
         if (vrEmulate) {
             streamConfigBuilder.setVrLaunch(vrLaunch);
@@ -6890,6 +6899,20 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         }
     }
 
+    // §FLAT-FRUC-SRV：跟桌面一樣把預期編碼告訴主機。自動模式在 Android 不會選 AV1。
+    private static int flatFrucServerCodec(PreferenceConfiguration pref, int supportedVideoFormats) {
+        if (pref.videoFormat == PreferenceConfiguration.FormatOption.FORCE_AV1) {
+            return 2;
+        }
+        if (pref.videoFormat == PreferenceConfiguration.FormatOption.FORCE_H264) {
+            return 0;
+        }
+        if ((supportedVideoFormats & MoonBridge.VIDEO_FORMAT_MASK_H265) != 0) {
+            return 1;
+        }
+        return 0;
+    }
+
     // VipleStream CLI mode: override stream preferences with intent extras
     private Boolean cliAutoAdjustBitrate = null;
 
@@ -6928,6 +6951,10 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         if (intent.hasExtra("cli_enableFruc")) {
             pref.enableFruc = intent.getBooleanExtra("cli_enableFruc", false);
             LimeLog.info("[VIPLE-CLI] enableFruc=" + pref.enableFruc);
+        }
+        if (intent.hasExtra("cli_enableFrucServerAssist")) {
+            pref.frucServerAssist = intent.getBooleanExtra("cli_enableFrucServerAssist", false);
+            LimeLog.info("[VIPLE-CLI] enableFrucServerAssist=" + pref.frucServerAssist);
         }
         if (intent.hasExtra("cli_perfOverlay")) {
             pref.enablePerfOverlay = intent.getBooleanExtra("cli_perfOverlay", false);

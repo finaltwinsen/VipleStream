@@ -7,6 +7,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -171,6 +172,8 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
     private PreferenceConfiguration prefs;
 
     private LinkedBlockingQueue<Integer> outputBufferQueue = new LinkedBlockingQueue<>();
+    /** 平衡節奏把輸出緩衝排進佇列時，一併記下 queueInputBuffer 的 PTS，繪製端才能對上向量。 */
+    private final ConcurrentHashMap<Integer, Long> outputBufferPtsUs = new ConcurrentHashMap<>();
     private static final int OUTPUT_BUFFER_QUEUE_LIMIT = 2;
     private long lastRenderedFrameTimeNanos;
     private HandlerThread choreographerHandlerThread;
@@ -1204,6 +1207,11 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
             boolean vkSetting = prefs.frucBackendVulkan;
             boolean vkOverride = VkBackend.isOptedIn();
             boolean vkOptIn = vkSetting || vkOverride;
+            // §FLAT-FRUC-SRV：協商成立時這一場一律走 GLES（Vulkan 後端沒有 server 協力補幀的實作）
+            if (vkOptIn && FlatMvStore.negotiated) {
+                vkOptIn = false;
+                LimeLog.info("[VIPLE-FRUC-SRV] server-assisted interpolation negotiated: using the GLES FRUC backend (Vulkan not supported for this)");
+            }
             LimeLog.info("FRUC backend selection: prefs.frucBackendVulkan="
                     + vkSetting + " vkprobe-override=" + vkOverride
                     + " → Vulkan=" + vkOptIn);
@@ -1525,6 +1533,7 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
                 nextInputBuffer = null;
                 nextInputBufferIndex = -1;
                 outputBufferQueue.clear();
+                outputBufferPtsUs.clear();
                 synchronized (perfLock) {
                     inFlightHead = 0;
                     Arrays.fill(inFlightPts, 0);
@@ -1865,7 +1874,16 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
 
                     // VipleStream: Run FRUC interpolation after frame is sent to SurfaceTexture
                     if (frucEnabled && frucRenderer != null && frucRenderer.isInitialized()) {
+                        // 這條路徑用 releaseOutputBuffer(index, frameTimeNanos)，SurfaceTexture 時間戳不是 PTS。
+                        if (FlatMvStore.negotiated) {
+                            Long pts = outputBufferPtsUs.remove(nextOutputBuffer);
+                            FlatMvStore.setRenderPts(pts != null ? pts : Long.MIN_VALUE);
+                        } else {
+                            outputBufferPtsUs.remove(nextOutputBuffer);
+                        }
                         frucRenderer.onFrameAvailable();
+                    } else {
+                        outputBufferPtsUs.remove(nextOutputBuffer);
                     }
 
                     onOutputBufferReleased(nextOutputBuffer, true);
@@ -1994,6 +2012,11 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
 
                                 // VipleStream: Run FRUC interpolation after frame is sent to SurfaceTexture
                                 if (frucEnabled && frucRenderer != null && frucRenderer.isInitialized()) {
+                                    // §FLAT-FRUC-SRV：這條路徑用 releaseOutputBuffer(index, System.nanoTime())，
+                                    // SurfaceTexture 的時間戳會是釋放時刻而不是 PTS；把真正的 PTS 直接交給補幀端。
+                                    if (FlatMvStore.negotiated) {
+                                        FlatMvStore.setRenderPts(presentationTimeUs);
+                                    }
                                     frucRenderer.onFrameAvailable();
                                 }
 
@@ -2012,6 +2035,7 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
                                 if (outputBufferQueue.size() == OUTPUT_BUFFER_QUEUE_LIMIT) {
                                     try {
                                         int droppedBuffer = outputBufferQueue.take();
+                                        outputBufferPtsUs.remove(droppedBuffer);
                                         onOutputBufferReleased(droppedBuffer, false);
                                         releaseOutputBufferSync(droppedBuffer, false);
                                     } catch (InterruptedException e) {
@@ -2021,7 +2045,8 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
                                     }
                                 }
 
-                                // Add this buffer
+                                // Add this buffer. PTS 要先放進 map，繪製端 poll 到時才對得到。
+                                outputBufferPtsUs.put(lastIndex, presentationTimeUs);
                                 outputBufferQueue.add(lastIndex);
                             }
 
@@ -2908,6 +2933,18 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
                 timestampUs = lastTimestampUs + 1;
             }
             lastTimestampUs = timestampUs;
+        }
+
+        // §FLAT-FRUC-SRV：協商成立時，server 在每張影像 AU 的尾端接向量（H.264／HEVC 是 SEI，AV1 是 OBU_PADDING）。
+        // 在把 AU 交給 MediaCodec 之前剝掉——縮短送進去的長度，不另外複製整張 AU。只有 PICDATA 尾端才有。
+        // 沒協商或已退回一般補幀時，strip 立刻返回。解碼器本來就會跳過這兩種附加資料，剝失敗不會讓畫面解不出來。
+        if (FlatMvStore.negotiated && decodeUnitType == MoonBridge.BUFFER_TYPE_PICDATA) {
+            final int srvCodec = (videoFormat & MoonBridge.VIDEO_FORMAT_MASK_H264) != 0 ? 0
+                    : (videoFormat & MoonBridge.VIDEO_FORMAT_MASK_H265) != 0 ? 1
+                    : (videoFormat & MoonBridge.VIDEO_FORMAT_MASK_AV1) != 0 ? 2 : -1;
+            if (srvCodec >= 0) {
+                decodeUnitLength = FlatMvStore.stripAccessUnit(decodeUnitData, decodeUnitLength, srvCodec, timestampUs);
+            }
         }
 
         numFramesIn++;

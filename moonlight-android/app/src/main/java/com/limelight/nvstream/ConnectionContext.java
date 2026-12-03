@@ -22,6 +22,10 @@ public class ConnectionContext {
     public String serverGfeVersion;
     public int serverCodecModeSupport;
 
+    // §FLAT-FRUC-SRV：/serverinfo 的 <VipleStreamVR> 能力 bit（VIPLE_VR_SERVER_CAP_FLAT_FRUC_SRV = 0x1000）。
+    // /launch 要不要帶 flatFrucSrv=1 看它。
+    public int serverVipleStreamVr;
+
     // This is the sessionUrl0 tag from /resume and /launch
     public String rtspSessionUrl;
     

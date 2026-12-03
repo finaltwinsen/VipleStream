@@ -298,6 +298,8 @@
     <string name="summary_fruc_quality">在 motion 追踪准确度与 GPU 负担之间取得平衡。默认：标准。</string>
     <string name="title_fruc_backend_vulkan">使用 Vulkan 补帧后端（实验性）</string>
     <string name="summary_fruc_backend_vulkan">关闭（默认）：使用 OpenGL ES，已广泛验证。开启：改用 Vulkan compute pipeline — 实验性，部分设备可能 thermal throttle。</string>
+    <string name="title_fruc_server_assist">主机协力补帧</string>
+    <string name="summary_fruc_server_assist">主机在编码前用原始画面算出动态向量，随影像一起送来（约 1-5 Mbps）；这台设备只做位移与混合。需要支持此功能的 VipleStream 主机，否则改用内置补帧。</string>
     <string-array name="fruc_quality_names">
         <item>高质量 — 最大 motion 搜索范围，需要强力 GPU</item>
         <item>标准 — 建议</item>
