@@ -3284,7 +3284,7 @@ SteamVR 的合成器手上有沒有一張「遊戲上一格已經交、還沒送
     FFmpeg 7.1 起的魚眼與立方體（`AV_SPHERICAL_FISHEYE`／`CUBEMAP`）、H.264／HEVC frame packing SEI（解碼時才看得到，畫面探測時收）。
     MV-HEVC（Apple 空間影片）＝解碼器只給左眼，當成 2D 播並記一行 log。讀法在 `formatprobe.cpp` 的 `readHints()`（MediaPipeline 也改用它）。
   - 檔名標記（±3.5）：表在 `playerformat.h` 的 `nameTags()`（大小寫、分隔符號不拘）：`_360`、`360x180`、`MONO_360`、`erp`、`_180`、
-    `180x180`、`VR180`、`LR`／`SBS`／`3dh`／`HSBS`、`TB`／`OU`／`3dv`／`TAB`、`fisheye`／`fish`／`fe190`、`mkx200`／`mkx220`、`vrca220`、`rf52`（190°）…
+    `180x180`、`VR180`、`LR`／`SBS`／`3dh`／`HSBS`、`TB`／`OU`／`3dv`／`TAB`、`fisheye`／`fisheyes`／`dualfisheye`／`fe190`（`fe` 後面要接視角；單獨的 `fish`、`fe` 不算）、`mkx200`／`mkx220`、`vrca220`、`rf52`（190°）…
   - 同一個資料夾手動選過的格式（+2.5，弱的偏好，不是直接套用）。
   - 畫面內容（只在「自動」而且選片頁的「從畫面判斷格式」開著時）：另開一次同一個來源（同樣的連線設定、host 分享的配對憑證），
     在 8%～85% 之間取 5 個時間點各解一張關鍵幀（**軟體解碼**，不碰播放用的硬體解碼器——在 CPU 讀頭盔解碼器的 DMA-BUF 會踩 msm 的

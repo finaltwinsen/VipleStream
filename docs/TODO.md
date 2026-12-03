@@ -3,6 +3,25 @@
 只列**尚待 / 進行中 / 等硬體 / 等驅動**的條目。
 已完成項目 → git log。歷史背景 → git log 與 docs/。
 
+## 2026-12-03 §VR-AV1-LOSS 頭盔 VR 用 AV1 時丟一張就整場花掉（這一版的 VR 停用 AV1）
+
+- **現象（配戴）**：12-03 晚上桌球與拳擊各一場，AV1、2880×2880@144、全速。兩場都在第一次「整張畫面救不回來」之後畫面花到場次結束（分別在開場後 78 秒與 165 秒），使用者 8～9 秒後用組合鍵退出。
+- **證據**：client log 在 `[VIPLE-VR-LOSS] frame N unrecoverable` 的同一秒起，`av1_v4l2m2m` 每秒吐出數十個空的 capture buffer（`outside draining: last=0 bytesused=0`），一路到結束；`[VIPLE-VR-FRAME]` 的 decoded 從每 10 秒 1440 掉到 938、`fifoSkipped` 453。host 有送 `refresh wave … reason=loss`，client 的恢復狀態機也記成 recovered（83 ms），但畫面沒有回來。client 沒有當掉。同樣的丟幀在 HEVC 下靠 intra refresh 波恢復，沒有這個問題。
+- **根因（由紀錄推論，還沒做對照實驗）**：AV1 的 inter 幀缺參考時，頭盔的硬體解碼器整張放棄；intra refresh 波裡的每一張仍是 inter 幀，鏈斷了就接不回來，要到完整畫面才行。恢復狀態機只看「wave 送完」，不看解碼器有沒有真的出畫面，所以不會改要 IDR。
+- **這一版的處置**：
+  - server 不宣告 `VIPLE_VR_SERVER_CAP_VR_AV1`（`nvhttp.cpp` 有註解），新版 client 的 VR 一律走 HEVC，設定選了 AV1 也一樣（log：`host does not advertise VR AV1`）。
+  - server 對 AV1 的 VR 場次，LOSS 改用 IDR 當恢復點（`video.cpp` §VR-AV1-LOSS）。這是給還在用舊開發版 client、會自動選 AV1 的頭盔；解碼器收到 IDR 能不能恢復還沒實測。
+- **下一步（做完才恢復 VR 的 AV1）**：AV1 的丟幀恢復改用參考幀失效（RFI），或丟幀後停送到完整畫面為止；恢復狀態機加上「解碼器真的恢復出畫面」的確認，沒有就要 IDR；用真頭盔加丟幀注入（client 的 `injectLossSec`／`injectDropEvery`）對 AV1 與 HEVC 各驗一輪；通過後才宣告能力位元。
+- **檢討**：12-02 啟用 VR 的 AV1 時只量了碼率、延遲、畫質，沒有做丟幀恢復測試。之後換編碼格式或恢復機制，丟幀注入是必驗項目。
+
+## 2026-12-03 §FIX2 發佈前審查修正波 2
+
+- **已做**：
+  - `video.cpp`：`flat_mv_content_paced` 也複製到軟體編碼的備援裝置（portal 走軟體編碼時才有差）。
+  - §VR-FRUC-SRV-COMPAT（審查 #48）：VR 補幀在 auto 模式下，host 協商時沒同意送協力向量（v2.0.338、沒有向量的 host、host 關掉、沒有多連線）就允許本地補幀；host 有同意時維持只用 server 向量（自動停用時只留時間扭曲）。`XrVideo::setServerMvAgreed()`，由 `session.cpp` 在 `/launch` 回應後設。
+  - `docs/steam_frame_client.md` 的檔名標記清單照 #43 更新；`docs/specs/vr_render_scale_auto.md`（一場只做一次決策）與 `docs/specs/flat_fruc_server_assist.md` §6.7（自動停用只算連續的新畫面）補上 §FIX1 之後的行為。
+- **還沒驗**：§VR-FRUC-SRV-COMPAT 只在帶 OpenXR 的建置才會編到（頭盔 arm64；Windows 一般建置不含），要在頭盔建置時確認編得過，並用新 client 對 v2.0.338 的 host 跑一場半速確認有補幀。Windows 的 `build_moonlight.cmd --openxr` 目前編不過，和這次改動無關：`xrbufferauto.h` 與 `xrvideo.h` 的 `std::min`／`std::max` 被 Windows 標頭的同名巨集蓋掉（加括號或定義 `NOMINMAX` 即可），所以這個組態暫時不能拿來驗頭盔相關的程式。
+- **這一版不做**：#22（`fps_change` 後平面向量估計器還用舊幀率，要開被動模式才會遇到）、#26（DRM 關閉的建置組合用到 libcap 卻沒連結，發佈建置不受影響）、Linux `vr_fruc_mv_vk.cpp` 的退避與「上一幀的向量可能掛到這一幀」（Linux VR 擷取是預設關閉的實驗功能）。
 ## 2026-12-03 §FIX1 發佈前審查修正波 1（2.0.414）
 
 來源：靜態審查 v2.0.338..f4d70ace 的驗證後發現（`temp/agents/1203/review_full/findings.md`，編號照該檔）。七個本地 commit（主旨都是 `v2.0.414: …`）：client 補幀與放大（Fix FRUC grid aspect…）、VR AV1 相容（Gate VR AV1…）、問題回報與其他 client（Fix problem report…）、server 平面協力補幀（Stop flat FRUC auto-off…）、server VR（One render-scale decision…）、server log 上傳與其他（Fix prev-log upload…）、設定項文件與網頁（Document FRUC assist options…）。
@@ -20,14 +39,12 @@
   - §VR-RSCALE-AUTO 新行為（一場一次決策、下一場確認試升）在頭盔上跑兩場以上。
   - 網頁設定頁的兩個新開關、問題回報被擋彈出視窗時的提示；Android 問題回報擋下時保留輸入；DesktopLaunchSegue 結束舊 app 再串流後頁面有被銷毀。
 - **留給波 2**：
-  - server 宣告 VR AV1：`nvhttp.cpp` serverinfo 組 `vr_caps` 處，`vr_caps |= VIPLE_VR_SERVER_CAP_HOTSPOT_STATUS;` 之後加 `if (video::active_av1_mode >= 2) { vr_caps |= VIPLE_VR_SERVER_CAP_VR_AV1; }`（條件與 `vr_negotiate` 的 `server_av1` 一致）。沒加之前新 client 對任何 server 的 VR 都用 HEVC（log：`host does not advertise VR AV1`）。
-  - `video.cpp` 複製 flat_mv 欄位到 `software_encode_device` 那段補 `flat_mv_content_paced`（portal 走軟體編碼備援時才有差）。
+  - server 宣告 VR AV1：**改成這一版不宣告**，原因與重新啟用的條件見上面的 §VR-AV1-LOSS。
   - Linux `vr_fruc_mv_vk.cpp` 有和 #44 一樣的退避問題（`now - first_run > 15 s` 歸零、重試沒清 `prev_tp`），照 Windows 這次的改法。
   - #22（`fps_change` 後平面向量估計器還用舊幀率）、#26（DRM 關閉時 `misc.cpp` 用到 libcap 卻沒連結，`linux.cmake`）。
   - #41 只處理 VAAPI_VK；Vulkan HW／SW 路徑 FRUC 初始化失敗時仍用一般 ycbcr pipeline 畫（不黑），要不要退回別的 renderer 另案。
   - #21 讓平面場次的 FIFO 對齊真的會丟項目，之後改解碼迴圈或吞幀處理要考慮。
-  - 規格文件：`docs/specs/vr_render_scale_auto.md` 的決策段落與「一場連降 13 階」的實測描述已不適用；`docs/specs/flat_fruc_server_assist.md` 的自動停用段落要補「只算連續新畫面、事件驅動擷取不看間隔」。
-- **這一版不改**（統籌裁決）：#48（VR 補幀在不提供協力向量的 server 只剩時間扭曲；使用者已同意改成退回本地補幀，排在波 2）、#28～#34、#47（Linux 可攜安裝與 Linux VR 擷取的安全強化，這一版不附可攜包）、#35（palvr 的 rawdump 配置失敗）、#46（server 安裝包匯入自簽憑證）。文件類 #15～#18 由發佈流程處理。
+- **這一版不改**（統籌裁決）：#28～#34、#47（Linux 可攜安裝與 Linux VR 擷取的安全強化，這一版不附可攜包）、#35（palvr 的 rawdump 配置失敗）、#46（server 安裝包匯入自簽憑證）。文件類 #15～#18 由發佈流程處理。
 - **已知弱點**：player_format 的 `cflathtb_A`（平面半高上下）固定種子後判對，但信心 0.65、simTB 0.57，只比門檻 0.5 高一點；`cflathtb_B` 是 0.91。偵測規則沒改。
 
 ## 2026-12-03 §LOGFIX 匿名 log 分析後的發佈前修正（client）
