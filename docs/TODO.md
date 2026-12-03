@@ -3,6 +3,33 @@
 只列**尚待 / 進行中 / 等硬體 / 等驅動**的條目。
 已完成項目 → git log。歷史背景 → git log 與 docs/。
 
+## 2026-12-03 §FIX1 發佈前審查修正波 1（2.0.414）
+
+來源：靜態審查 v2.0.338..f4d70ace 的驗證後發現（`temp/agents/1203/review_full/findings.md`，編號照該檔）。七個本地 commit（主旨都是 `v2.0.414: …`）：client 補幀與放大（Fix FRUC grid aspect…）、VR AV1 相容（Gate VR AV1…）、問題回報與其他 client（Fix problem report…）、server 平面協力補幀（Stop flat FRUC auto-off…）、server VR（One render-scale decision…）、server log 上傳與其他（Fix prev-log upload…）、設定項文件與網頁（Document FRUC assist options…）。
+
+- **已修**：client #4（協力補幀格寬分水平／垂直，D3D11、Linux Vulkan、Android GLES）、#19（yuv420 bicubic 用真的 texel 大小）、#39、#40＋§VKFIX 三項（放大成本各路徑統一成「一個來源幀內所有放大 draw 加總、不含 overlay 與 Stage 0」；暫停補幀時的 Stage 0 不算；Stage 0 前補 barrier）、#41（VAAPI_VK 暫停補幀不再黑畫面、FRUC 初始化失敗退回純 VAAPI）、#10、#21（平面場次封包也帶 pts，FIFO 對齊開始生效）、LOGFIX-H（收幀間隔用 decode unit 到達時間）；#1／#9（新增 `VIPLE_VR_SERVER_CAP_VR_AV1`，server 沒宣告就不送 VR AV1）、#2、#11～#14、#20、#42、#43、player_format 語料固定種子、LOGFIX-B（當機處理先寫 dump 再寫 log）、無號時間相減（INPUT-STALL 看門狗、common-c 的 vrRec）；server #5（自動停用只算連續新畫面的間隔，portal 事件驅動擷取不看間隔）、#23、#24、F1（portal DMA-BUF 改成協力補幀要 CPU 像素時才懶複製）、#6、#7（§VR-RSCALE-AUTO 一場只做一次決策、試升在下一場確認）、#44、#45（2D 的 AV1 不再套 §VR-AV1-CBR 縮放）、#25＋§VIPLE-WAKE 審查後待修三項（「啟動時也叫醒」維持，理由見 `misc.cpp` 的 `init()`）、#27、#36、#37、#38、設定項文件與網頁（`flat_fruc_srv`、`vr_fruc_srv` 上設定頁，其餘登記成只放設定檔）、`test_vr_fruc_srv` 的 Windows 保護。
+- **整合時調整**：`display_vram.cpp` 的 `d3d_base_encode_device` 自己有一份 flat_mv 欄位，補上 `flat_mv_content_paced` 並在兩個 wrapper 的 `convert()` 複製（原本 Windows server 編不過）。本機的 `build-tools/compile_d3d11_shaders.ps1` 補編 `d3d11_yuv420_bicubic_cas_pixel`（`ENABLE_CAS=1`，原本漏編；不入 git）。
+- **驗證**：Windows client／server、Android 2.0.414 都用 build script 編過；`--help` 兩次 rc=0；`--viple-test-crash` 與 `=thread` 都產生 `.dmp`，`[VIPLE-CRASH]` 診斷行在 `Minidump written to: VipleStream-<id>.dmp` 之前。單元測試：`test_logdrop_prevlog` 10、`test_vr_render_scale_auto` 13、`test_flat_mv_wire` 10、`test_logdrop_policy` 8、`test_config_consistency` 6（單檔編譯）、desktop_mode QML 13、update_assets 249、xr_hotkeys、player_format（只看畫面 28/30，錯的兩支只差魚眼視角；檔名 90/90；selftest 0；語料兩次產生 40 支逐位元相同）、Android `ReleaseAssetNamesTest`、`xr_guard_scan`（0）全過。`test_logdrop`、`test_vr_fruc_srv` 要 boost，獨立編譯環境編不起來（完整建置的 server 有編到受影響的原始檔）。
+- **還沒編過**：Linux client（`vkfruc.cpp` 的 `renderFrameVAAPIImport`、`ffmpeg.cpp` 的 `m_VaapiVkCompositeFailed` 段、`problemreporter.cpp` 的 Linux static_assert）、Linux server（`flat_fruc_mv_vk.cpp`、`portalgrab.cpp`、`misc.cpp`、`graphics.h`；`display_wake.cpp`、`nvenc_cuda.cpp` 只做過 WSL `-fsyntax-only`）、頭盔 arm64。發佈的 Linux 建置要特別看這幾檔。
+- **還沒實機驗**（動態驗證階段要做）：
+  - 協力補幀在補幀貼圖長寬比和擷取不同時（例如被夾成 1920x1080、串流 16:10）畫面下緣的位移，三個後端都要看。
+  - D3D11 串流小於螢幕時 Catmull-Rom／CAS 是否變銳利、`[VIPLE-UPSCALE]` 量到的成本；Linux VkFruc 在 dual／triple 時成本約變原本 2～3 倍，確認開場不會直接降到雙線性。
+  - VAAPI_VK（AMD RADV）按 Ctrl+Alt+Shift+F 暫停補幀不黑畫面；FRUC 初始化失敗退回純 VAAPI。
+  - 平面 FIFO 對齊生效後 `[VIPLE-FRUC-SRV]` 命中率與延遲不變差。
+  - Linux portal＋45 fps 遊戲或靜止桌面不再 `reason=fps` 自動停用；混合 GPU＋螢幕休眠時 `[VIPLE-WAKE]` 2 秒內放棄；Windows VR 用 `vr_fruc_srv_test_delay_ms` 觸發兩次 auto_off，冷卻依序 60 → 180 秒。
+  - §VR-RSCALE-AUTO 新行為（一場一次決策、下一場確認試升）在頭盔上跑兩場以上。
+  - 網頁設定頁的兩個新開關、問題回報被擋彈出視窗時的提示；Android 問題回報擋下時保留輸入；DesktopLaunchSegue 結束舊 app 再串流後頁面有被銷毀。
+- **留給波 2**：
+  - server 宣告 VR AV1：`nvhttp.cpp` serverinfo 組 `vr_caps` 處，`vr_caps |= VIPLE_VR_SERVER_CAP_HOTSPOT_STATUS;` 之後加 `if (video::active_av1_mode >= 2) { vr_caps |= VIPLE_VR_SERVER_CAP_VR_AV1; }`（條件與 `vr_negotiate` 的 `server_av1` 一致）。沒加之前新 client 對任何 server 的 VR 都用 HEVC（log：`host does not advertise VR AV1`）。
+  - `video.cpp` 複製 flat_mv 欄位到 `software_encode_device` 那段補 `flat_mv_content_paced`（portal 走軟體編碼備援時才有差）。
+  - Linux `vr_fruc_mv_vk.cpp` 有和 #44 一樣的退避問題（`now - first_run > 15 s` 歸零、重試沒清 `prev_tp`），照 Windows 這次的改法。
+  - #22（`fps_change` 後平面向量估計器還用舊幀率）、#26（DRM 關閉時 `misc.cpp` 用到 libcap 卻沒連結，`linux.cmake`）。
+  - #41 只處理 VAAPI_VK；Vulkan HW／SW 路徑 FRUC 初始化失敗時仍用一般 ycbcr pipeline 畫（不黑），要不要退回別的 renderer 另案。
+  - #21 讓平面場次的 FIFO 對齊真的會丟項目，之後改解碼迴圈或吞幀處理要考慮。
+  - 規格文件：`docs/specs/vr_render_scale_auto.md` 的決策段落與「一場連降 13 階」的實測描述已不適用；`docs/specs/flat_fruc_server_assist.md` 的自動停用段落要補「只算連續新畫面、事件驅動擷取不看間隔」。
+- **這一版不改**（統籌裁決）：#48（VR 補幀在不提供協力向量的 server 只剩時間扭曲；使用者已同意改成退回本地補幀，排在波 2）、#28～#34、#47（Linux 可攜安裝與 Linux VR 擷取的安全強化，這一版不附可攜包）、#35（palvr 的 rawdump 配置失敗）、#46（server 安裝包匯入自簽憑證）。文件類 #15～#18 由發佈流程處理。
+- **已知弱點**：player_format 的 `cflathtb_A`（平面半高上下）固定種子後判對，但信心 0.65、simTB 0.57，只比門檻 0.5 高一點；`cflathtb_B` 是 0.91。偵測規則沒改。
+
 ## 2026-12-03 §LOGFIX 匿名 log 分析後的發佈前修正（client）
 
 來源：`temp/agents/1203/LOGDROP_1203_ANALYSIS.md`（26 份匿名 log）。
