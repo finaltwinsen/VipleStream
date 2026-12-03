@@ -24,9 +24,11 @@
 //                          （-unpublished、安裝腳本 .sh 不是這個規則的 asset）
 //   其他架構／其他 OS                                                         不選
 //
-// 過渡期：Windows zip 與 arm64 .run 新舊名都認。同一動作等級時正規名贏過舊名，
+// Windows zip 與 arm64 .run 新舊名都認。同一動作等級時正規名贏過舊名，
 // 不看 GitHub assets 陣列的順序。多一段字（-evil-、-debug）或大小寫不同都對不上。
 // 兩個 .deb、AppImage、arm64 flatpak 的檔名沒有另一個舊名。
+// 已發佈的 v2.0.338 只認舊名，所以這一版兩個名字都會上傳。舊名比對何時可刪見
+// docs/building.md §3.1：要等「只上傳正規名的那一版」也發佈之後的再下一版。
 //
 // 架構看的是「這支 binary 的建置架構」（QSysInfo::buildCpuArchitecture），
 // 因為 asset 是要拿來覆蓋自己這支 binary 的：x64 build 在 arm64 上模擬執行

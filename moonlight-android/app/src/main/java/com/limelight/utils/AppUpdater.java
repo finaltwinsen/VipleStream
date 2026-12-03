@@ -766,27 +766,26 @@ public class AppUpdater {
                 return;
             }
 
-            // 過渡期：先整串 equals 正規名，沒有才 equals 舊名。不看 assets 陣列順序。
-            // 多一段字（-debug、-evil）兩條都對不上。
-            final String canonicalAssetName = "VipleStream-Android-" + remoteVersion + "-android-arm.apk";
-            final String legacyAssetName = "VipleStream-Android-" + remoteVersion + ".apk";
+            // 先正規名，沒有才舊名。整串相等，多一段字對不上，也不看 assets 順序。
+            // 舊名比對留到「只上傳正規名的那一版」已發佈之後的再下一版（docs/building.md §3.1）。
+            // 已發佈的 v2.0.338 只認舊名，所以這一版兩個名字都會在 release 上。
+            final String canonicalAssetName = ReleaseAssetNames.canonicalApk(remoteVersion);
+            final String legacyAssetName = ReleaseAssetNames.legacyApk(remoteVersion);
             String targetAssetName = null;
             String downloadUrl = null;
             long expectedSize = -1;
             String digest = null;
 
-            JSONObject chosen = null;
+            final java.util.ArrayList<String> assetNames = new java.util.ArrayList<>();
             for (int i = 0; i < assets.length(); i++) {
-                JSONObject asset = assets.getJSONObject(i);
-                if (canonicalAssetName.equals(asset.optString("name"))) {
-                    chosen = asset;
-                    break;
-                }
+                assetNames.add(assets.getJSONObject(i).optString("name"));
             }
-            if (chosen == null) {
+            final String chosenName = ReleaseAssetNames.chooseApk(remoteVersion, assetNames);
+            JSONObject chosen = null;
+            if (chosenName != null) {
                 for (int i = 0; i < assets.length(); i++) {
                     JSONObject asset = assets.getJSONObject(i);
-                    if (legacyAssetName.equals(asset.optString("name"))) {
+                    if (chosenName.equals(asset.optString("name"))) {
                         chosen = asset;
                         break;
                     }

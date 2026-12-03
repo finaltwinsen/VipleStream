@@ -24,8 +24,9 @@ is not yet shipped (see [`docs/TODO.md`](./TODO.md) §J.4 for status).
 
 ### Server (Windows, the host PC)
 
-1. Download `VipleStream-Server-<version>.zip` from the GitHub Releases
-   page.
+1. Download `VipleStream-Server-<version>-windows-x64.zip` from the GitHub
+   Releases page. The same bytes are also attached as
+   `VipleStream-Server-<version>.zip`.
 2. Extract to `C:\Program Files\VipleStream-Server\` (any path works as
    long as the service can read it; this is the canonical location).
 3. From an **Administrator** PowerShell. The service wrapper treats the
@@ -52,7 +53,9 @@ is not yet shipped (see [`docs/TODO.md`](./TODO.md) §J.4 for status).
 
 ### Client — Desktop (Windows)
 
-1. Download `VipleStream-Client-<version>.zip` from GitHub Releases.
+1. Download `VipleStream-Client-<version>-windows-x64.zip` from GitHub
+   Releases. The same bytes are also attached as
+   `VipleStream-Client-<version>.zip`.
 2. Extract anywhere (e.g. `C:\Tools\VipleStream\`).
 3. Run `VipleStream.exe` — first launch creates per-user settings under
    `HKCU\Software\VipleStream\VipleStream`; no installer / admin
@@ -60,8 +63,9 @@ is not yet shipped (see [`docs/TODO.md`](./TODO.md) §J.4 for status).
 
 ### Client — Android
 
-1. Install `VipleStream-Android-<version>.apk` via `adb install -r ...`
-   or sideload through your phone's file manager.
+1. Install `VipleStream-Android-<version>-android-arm.apk` via
+   `adb install -r ...` or sideload through your phone's file manager.
+   The same bytes are also attached as `VipleStream-Android-<version>.apk`.
 2. The first launch needs network and microphone permission; mic is
    only used during in-stream voice chat.
 

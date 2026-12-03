@@ -9,6 +9,7 @@
 #   - 把啟動器加進 Steam 收藏庫，並蓋掉選單裡 Flatpak 匯出的捷徑，兩個入口開的都是同一個啟動器；
 #   - §AUTO-UPDATE：裝一個 systemd user timer（viplestream-update.timer），開機 10 分鐘後、之後每 6 小時檢查 GitHub
 #     最新版；先找 VipleStream-SteamFrame-<版>-linux-arm64.run，沒有再找 VipleStream-SteamFrame-<版>.run，有就只下載那個（驗 sha256 後執行）。兩個都沒有才退回 .flatpak，安裝腳本先找 …-linux-arm64-install.sh，沒有再找 VipleStream-SteamFrame-Install-<版>.sh。沒開著才裝。
+#     已發佈的 v2.0.338 只認舊名，所以這一版兩個名字都會在 release 上。舊名比對留到 docs/building.md §3.1 寫的那一版。
 #     依 app 設定頁的「App updates」（updatemode：0 不檢查、1 只通知、2 自動安裝，預設 2）決定要不要裝；
 #     開發可執行 auto-update.sh --api-url <url>（本機 http 或 https 的 release JSON，只這次，不讀環境變數）；
 #   - §VR-NETSEL：裝 viplestream-netmode.service。VipleStream 串流 VR 時可以要求「只用轉接器」：服務把 wlan0 暫時交出

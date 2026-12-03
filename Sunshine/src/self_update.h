@@ -62,7 +62,9 @@ namespace self_update {
     return "VipleStream-Server-" + version + "-linux-x64.deb";
   }
 
-  /// Windows 過渡期的舊檔名 `VipleStream-Server-<version>.zip`。Linux 回傳空字串。
+  /// Windows 的舊檔名 `VipleStream-Server-<version>.zip`。Linux 回傳空字串。
+  /// 已發佈的 v2.0.338 只認這個名字。舊名比對留到「只上傳正規名的那一版」已發佈之後的再下一版
+  /// （docs/building.md §3.1）。這一版 release 兩個名字都會在。
   inline std::string legacy_server_asset_name(bool windows, const std::string &version) {
     if (!windows) return {};
     return "VipleStream-Server-" + version + ".zip";

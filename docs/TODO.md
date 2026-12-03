@@ -57,7 +57,7 @@
 | **Medium** | **§LINUX-PORTABLE** 通用 Linux server 安裝包 | P0～P2 與托盤 dlopen、可攜自我更新（指定容器）已做。還沒做：§8.1 其餘映像、CachyOS／linux-builder 實機、P4、P5。見下方同名一節 |
 | **Low** | **§D** HelpLauncher URL | docs/ 已寫；等 doc site 立起來再換 URL |
 | **Done (2.0.376)** | **§VIPLE-REPORT** 全平台問題回報按鈕 | 桌面/VR `AppContent.qml`+`ReportProblemDialog.qml`（含離線 QR 與複製網址）、Android `PcView`+`ProblemReporter.java`、Server Web UI `Navbar.vue`/`ResourceCard.vue`+`ReportProblemModal.vue`、托盤選單、`.github/ISSUE_TEMPLATE/bug_report.yml`。見下方同名一節 |
-| **下一版** | **§RELEASE-NAMES** 發行檔名只留正規名 | 這一版（過渡）已讓更新程式同時認新舊名，並把兩個 Setup exe 與 Drivers zip 改成正規名。下一版要改的產生處與文件見下方同名一節，規則在 `docs/building.md` §3.1 |
+| **進行中** | **§RELEASE-NAMES** 五個檔兩種名字都上傳 | 已發佈的 v2.0.338 只認舊名，雙名辨識在未發佈的 2.0.339。這一版正規名與舊名都產生。再下一版才能只留正規名。規則在 `docs/building.md` §3.1 |
 | **Active** | **§PALVR-DIRECT** 帕魯直接提交 | 第 0～3 期的無人部分做完（2.0.345）：帕魯經代理 `version.dll` 直接把畫面交給 server、頭盔姿態進引擎，模擬頭盔驗過。剩配戴驗與第 4 期。通過條件與第 2、3 期檔案見下方同名一節，設計在 `docs/specs/palvr_direct_submit.md` |
 
 ---
@@ -275,16 +275,17 @@
 - [ ] **帕魯 direct 真頭盔三個問題（2026-11-30 晚，模擬頭盔帶真頭盔 FOV 的替代驗證，沒人戴過）**：(1) **右眼用了左眼的非對稱視野**——已修（2.0.359：`palvr_submit_d3d12.cpp` 把右眼 tan 放進 `head_quat`＋旗標 0x8，palvr B1130al 起認得），轉頭擬合每眼 tan 誤差 <1％、兩眼垂直差≈0；client 加 dev 參數 `--vr-fov frame|八個 tan×10000`（只給 `--vr-emulate`）。(2) **介面同像素複製到右眼＋切左半**＝選單兩眼無法融合、世界選單「開始遊戲」在視野外——palvr B1130ao 改成整個視窗版面＋兩眼各自用自己的 tan 把介面縮成正前方 2 m 的平面（`hud_scale` 預設 ±30°、`hud_depth_m`），沒快照時選單模式／重送；虛擬手把從標題一路進 Palpagos Islands 驗過，host 已常駐。(3) **約 1～4％ 的幀閃全尺寸介面**（縮放模式兩眼、舊模式右眼缺介面）——已修（palvr B1130ax，host 已常駐）：真正的原因是快照點用的 bind 計數在 Present 歸零，而 host 每遊戲幀兩次 Present、在別的執行緒，歸零落在一幀的 bind 之間就把快照推到介面畫完之後（介面層是空的）；改成在遊戲側 bb 的 final 歸零、快照一幀一份。順帶：合成 list 接在遊戲那批 ECL 一起送、Streamline 另一條 queue 的複製先 Wait 合成的 fence、沒快照時重用上一張介面層。量測（模擬頭盔帶真頭盔 FOV、144 Hz）：`F_flicker2.py` 兩種判準在縮放 3445 幀、舊模式 3409 幀都是 0（ar 時 160／3759）；整場沒有 device removed／堆疊溢位；介面處理約耗 8％ 幀率（縮放 82 vs 關閉 89.5 幀/秒）。(4) 介面預設改 ±40°（ring 每眼 960×1200 中央約 5.2 px/°，17 px 的中文在 ±30° 只剩 3.8 ring px、±40° 5.5），縮小改面積平均。(5) 載入畫面最前段（遊戲直接畫進原生 swapchain）由 `version.dll` 在複製時整張縮成平面（§PALVR-PANEL，看 palvr 匯出的 final 序號連續 8 個 Present 沒前進才做；2.0.360）。CachyOS（vkd3d）舊模式／縮放模式回歸 599/600、1199/1200。剩：戴頭盔確認融合、焦距感、±40° 字夠不夠大（要更清楚只能加大每眼渲染解析度）。細節在 帕魯 VR mod 專案 `tools/own/REPORT7.md` 的 E1130／F1130 節
 - [ ] 第 4 期（不擋）：HUD 平面、等幀、Linux memfd／eventfd／dma-buf
 
-### §RELEASE-NAMES 下一版只留正規發行檔名
+### §RELEASE-NAMES 發行檔名：這一版兩種名字都上傳
 
-這一版是過渡：兩個 Windows 安裝程式與 Drivers zip 已用正規名；桌面 client、Windows server、Android、頭盔的更新程式同時認新舊名，兩個都在時選新名。Linux 的兩個 `.deb`、AppImage、arm64 flatpak 檔名本來就符合規則，沒有改。
+2026-12-03 核對：GitHub 最新是 v2.0.338，那個 tag 的 client／server／Android／頭盔腳本只認舊名。同時認新舊名的程式在 v2.0.339（`39204f02`）進 git，沒有發佈。所以不能只上傳正規名。
 
-下一版不再上傳舊名。要做的事與產生處清單在 `docs/building.md` §3.1「下一版要改的產生處」。摘要：
+這一版（第一個會發佈的雙名版本）：五個檔正規名與舊名都產生，內容相同。更新程式先正規名、沒有才舊名。Linux 四個檔名不變。細則在 `docs/building.md` §3.1。
 
-- [ ] Server zip、Client zip、Android apk、頭盔 `.run`、頭盔安裝腳本的產生處改成只寫正規名（`build_sunshine.cmd`、`build-tools/build_moonlight_package.cmd`、`build_android.cmd`、`moonlight-qt/scripts/steamframe/make-frame-run.sh`、`moonlight-qt/scripts/build-steamframe.sh`、`scripts/make_release_extras.py`）。
-- [ ] `scripts/release/update_e2e.sh` 的 Windows client zip 與 Server zip，以及 `scripts/deploy_server_to_host.ps1`、`scripts/deploy_server_local_elevated.ps1` 裡寫死的 Server zip，改成正規名。Server `.deb` 的檔名不用改。
-- [ ] README（英、中）、CLAUDE.md 必備 asset 表、`docs/building.md` 的輸出清單、`docs/steam_frame_client.md` 改成正規名。`docs/vr_architecture.md` 約第 670 行改成與 `updateassetrules.h` 一致。不要改已發佈的 `docs/releases/` 與 `release-notes.md` 歷史段落。
-- [ ] 驗法：假 release 只有正規名時，這一版的 client、server、Android、頭盔腳本都要選得到。再用只認舊名的更舊程式對同一份清單跑一次，確認它停在舊版、安裝目錄的版號沒有變。舊程式失敗是預期。
+- [x] 產生處寫正規名並複製舊名（Server／Client zip、Android apk、頭盔 `.run`、頭盔安裝腳本）。`-debug` 與 `-unpublished` 不改成會被更新程式接受的名字。
+- [x] `update_e2e.sh` 與兩個 deploy 腳本先找正規名，沒有才用舊名。
+- [x] README、CLAUDE.md、`docs/building.md`、`docs/steam_frame_client.md`、`docs/vr_architecture.md` 改成與現況一致。已發佈的 `docs/releases/` 與 `release-notes.md` 歷史段落沒有改。
+- [ ] **再下一版**（這一版已是 GitHub latest 之後）：停止產生與上傳舊名。沒裝過這一版、仍停在 v2.0.338 或更早的人要手動裝一次。
+- [ ] **再再下一版**：刪掉程式裡的舊名比對。在「只上傳正規名」的那一版也發佈之前不要刪，否則新程式讀不到只有舊名的 release。
 
 ### 2026-12-01 夜（V 軌）：影片格式自動判斷、虛擬螢幕大小、快捷鍵說明、從主機進影片模式（說明在 steam_frame_client.md §13）
 - **待使用者配戴確認**：①2D 串流的螢幕大小（按住選單鍵＋搖桿上下、虛擬鍵盤 Ctrl+Alt+Shift＋「+」／「-」、設定頁的滑桿）與提示；

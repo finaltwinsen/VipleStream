@@ -13,7 +13,7 @@ G-BUILD 結果、probe 用法、Day 0／Day 1 清單）在 **`docs/steam_frame_c
 | `flatpak/build-viplestream.sh` | viplestream 模組在沙箱內的建置步驟（picoquic／picotls 離線建置 → qmake → make → 授權） |
 | `flatpak/gamescope-wsi/*.json` | gamescope WSI implicit layer（x86_64、aarch64 各一；aarch64 版 UNVERIFIED） |
 | `s3/` | S3／PoC-F-pre 前置：gamescope openvr backend 偵測、SteamVR null driver 設定、沙箱內 `xr-probe` 對 SteamVR runtime（見 `s3/README.md`） |
-| `install-steamframe.sh` | 頭盔上的安裝腳本。release 把它跟該版 `.flatpak` 包成 `VipleStream-SteamFrame-X.Y.Z.run`（自動更新優先下載這個檔）；沒有 `.run` 才退回舊的兩檔 `VipleStream-SteamFrame-Install-X.Y.Z.sh` 與 `.flatpak`。只裝 `.flatpak` 會讓 VR 與影片模式停用（`docs/steam_frame_client.md` §5.1） |
+| `install-steamframe.sh` | 頭盔上的安裝腳本。release 把它跟該版 `.flatpak` 包成 `VipleStream-SteamFrame-X.Y.Z-linux-arm64.run`，並另附同一份舊檔名 `VipleStream-SteamFrame-X.Y.Z.run`（v2.0.338 與更早只認舊名）。自動更新先下載正規名。兩個 `.run` 都沒有才退回 `.flatpak` 與安裝腳本（先 `…-linux-arm64-install.sh`，沒有才 `VipleStream-SteamFrame-Install-X.Y.Z.sh`）。只裝 `.flatpak` 會讓 VR 與影片模式停用（`docs/steam_frame_client.md` §5.1） |
 | `make-frame-run.sh` | 把上面的腳本與 `.flatpak` 組成單一 `.run`（`build-steamframe.sh --flavor release` 在產出 bundle 之後呼叫） |
 | `../build-steamframe.sh` | 建置入口（`--arch x86_64|aarch64 --flavor dev|release`） |
 | `../frame-poc-collect.sh` | Frame 實機證據收集（Day 0／Day 1），只在本機產生 tarball |

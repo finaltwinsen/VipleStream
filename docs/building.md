@@ -91,8 +91,8 @@ build_all.cmd --no-bump    :: 沿用 version.json 目前的版號
 `build_all.cmd` 本身不編譯也不打包，只決定一次版號，然後依序呼叫單支 script：
 
 1. 版號：預設 `version.json` patch +1 並同步到子專案；`--no-bump` 只同步
-2. `build_sunshine.cmd --no-bump` → `release\VipleStream-Server-X.Y.Z.zip`
-3. `build_moonlight.cmd --no-bump` → `release\VipleStream-Client-X.Y.Z.zip`
+2. `build_sunshine.cmd --no-bump` → `release\VipleStream-Server-X.Y.Z-windows-x64.zip`（另複製舊檔名 `.zip`）
+3. `build_moonlight.cmd --no-bump` → `release\VipleStream-Client-X.Y.Z-windows-x64.zip`（另複製舊檔名 `.zip`）
    （`--no-bump` 以外的旗標原樣轉給 `build_moonlight.cmd`）
 4. （可選）本機有 WSL、而且 repo 位在 WSL 包裝腳本寫死的路徑時，順便用本機的
    `scripts\wsl_build_moonlight.sh` 建 Linux Client AppImage；這一步失敗只警告，不影響結果
@@ -156,7 +156,7 @@ build_android.cmd
 **做的事：**
 1. `version.ps1 propagate`（**不**自動 bump — 版號跟著 `version.json` 目前的值）
 2. Gradle `assembleRelease` 建 APK（package `com.piinsta`，以 release keystore 簽章）
-3. 複製到 `release\VipleStream-Android-X.Y.Z.apk`，再用 `apksigner verify` 確認簽章；
+3. 複製到 `release\VipleStream-Android-X.Y.Z-android-arm.apk`（另複製舊檔名 `.apk`），再用 `apksigner verify` 確認簽章；
    沒簽好就刪掉輸出並 `exit 1`，不會留下 unsigned APK
 
 **release 與 debug**（2026-09-23 起）：出貨版改用 release 建置。native 以 `NDK_DEBUG=0` 編譯，
@@ -232,10 +232,13 @@ service → 覆蓋 → 確認 SC-HID driver 版號 → 啟 service；預設挑 `
 ```
 <repo>\
 ├── release\
-│   ├── VipleStream-Server-X.Y.Z.zip                  ← Windows Server（可直接解壓安裝）
-│   ├── VipleStream-Client-X.Y.Z.zip                  ← Windows Client
-│   ├── VipleStream-Client-X.Y.Z-debug.zip            ← Client 的 PDB（當機分析用）
-│   ├── VipleStream-Android-X.Y.Z.apk                 ← Android
+│   ├── VipleStream-Server-X.Y.Z-windows-x64.zip      ← Windows Server（正規名；可直接解壓安裝）
+│   ├── VipleStream-Server-X.Y.Z.zip                  ← 同一份，給 v2.0.338 與更早的自我更新
+│   ├── VipleStream-Client-X.Y.Z-windows-x64.zip      ← Windows Client（正規名）
+│   ├── VipleStream-Client-X.Y.Z.zip                  ← 同一份，給 v2.0.338 與更早的自我更新
+│   ├── VipleStream-Client-X.Y.Z-debug.zip            ← Client 的 PDB（當機分析用，不上 release）
+│   ├── VipleStream-Android-X.Y.Z-android-arm.apk     ← Android（正規名）
+│   ├── VipleStream-Android-X.Y.Z.apk                 ← 同一份，給 v2.0.338 與更早的自我更新
 │   ├── VipleStream-Client-X.Y.Z-linux-x64.AppImage   ← Linux Client（build_all 的 WSL 步驟，或從 Linux 機 scp 回來）
 │   ├── VipleStream-Client-X.Y.Z-linux-x64.deb        ← Linux Client 安裝包（由 AppImage 再包，見 §7）
 │   ├── VipleStream-Client-X.Y.Z-linux-arm64.flatpak  ← Steam Frame Client（2.0.0 起；從 Linux 機 scp 回來，見 §8）
@@ -258,26 +261,28 @@ service → 覆蓋 → 確認 SC-HID driver 版號 → 啟 service；預設挑 `
 
 目標形是 `VipleStream-<元件>-<版號>-<作業系統>-<架構>[-<型式>].<副檔名>`。版號是 `X.Y.Z`。比對一律整串相等、大小寫敏感；多一段字（`-evil-`、`-debug`、`-unpublished`）不是發行檔，更新程式不收。
 
-這一版是過渡。兩個 Windows 安裝程式與 Drivers zip 沒有舊程式在等，已經改成正規名。其餘仍被自我更新讀取的五個檔，這一版仍用舊名產生；這一版的程式同時認得新舊名，兩個都在時選新名，而且不看 GitHub assets 陣列的順序。下一版只上傳正規名。
+兩個 Windows 安裝程式與 Drivers zip 沒有舊程式在等，已經只用正規名。桌面 client、Windows server、Android、頭盔的更新程式先選正規名，名單裡沒有才用舊名，而且不看 GitHub assets 陣列的順序。
 
-四個 Linux 檔（Client／Server 的 `.deb`、Client AppImage、arm64 `.flatpak`）本來就符合規則，兩版都不改名。
+**2026-12-03 對過已發佈的程式：** GitHub 最新 release 是 v2.0.338。那個 tag 的 client、Windows server、Android、頭盔安裝腳本都只認舊名。同時認兩種名字的程式在 v2.0.339（commit `39204f02`）才進 git，而且沒有發佈。若這一版只上傳正規名，停在 v2.0.338 或更早的人會更新失敗，安裝目錄維持舊版。所以下面五個檔這一版**兩種名字都上傳**，兩份是同一份內容。
+
+四個 Linux 檔（Client／Server 的 `.deb`、Client AppImage、arm64 `.flatpak`）本來就符合規則，不改名。
 
 | 舊名 | 正規名 | 這一版上傳 |
 |---|---|---|
 | `VipleStream-Server-Setup-X.Y.Z.exe` | `VipleStream-Server-X.Y.Z-windows-x64-setup.exe` | 正規名 |
 | `VipleStream-Client-Setup-X.Y.Z.exe` | `VipleStream-Client-X.Y.Z-windows-x64-setup.exe` | 正規名 |
 | `VipleStream-Drivers-X.Y.Z-windows.zip` | `VipleStream-Drivers-X.Y.Z-windows-x64.zip` | 正規名 |
-| `VipleStream-Server-X.Y.Z.zip` | `VipleStream-Server-X.Y.Z-windows-x64.zip` | 舊名 |
-| `VipleStream-Client-X.Y.Z.zip` | `VipleStream-Client-X.Y.Z-windows-x64.zip` | 舊名 |
-| `VipleStream-Android-X.Y.Z.apk` | `VipleStream-Android-X.Y.Z-android-arm.apk` | 舊名 |
-| `VipleStream-SteamFrame-X.Y.Z.run` | `VipleStream-SteamFrame-X.Y.Z-linux-arm64.run` | 舊名 |
-| `VipleStream-SteamFrame-Install-X.Y.Z.sh` | `VipleStream-SteamFrame-X.Y.Z-linux-arm64-install.sh` | 舊名 |
+| `VipleStream-Server-X.Y.Z.zip` | `VipleStream-Server-X.Y.Z-windows-x64.zip` | 兩種都傳 |
+| `VipleStream-Client-X.Y.Z.zip` | `VipleStream-Client-X.Y.Z-windows-x64.zip` | 兩種都傳 |
+| `VipleStream-Android-X.Y.Z.apk` | `VipleStream-Android-X.Y.Z-android-arm.apk` | 兩種都傳 |
+| `VipleStream-SteamFrame-X.Y.Z.run` | `VipleStream-SteamFrame-X.Y.Z-linux-arm64.run` | 兩種都傳 |
+| `VipleStream-SteamFrame-Install-X.Y.Z.sh` | `VipleStream-SteamFrame-X.Y.Z-linux-arm64-install.sh` | 兩種都傳 |
 | `VipleStream-Server-X.Y.Z-linux-x64.deb` | 同左 | 這個名字 |
 | `VipleStream-Client-X.Y.Z-linux-x64.deb` | 同左 | 這個名字 |
 | `VipleStream-Client-X.Y.Z-linux-x64.AppImage` | 同左 | 這個名字 |
 | `VipleStream-Client-X.Y.Z-linux-arm64.flatpak` | 同左 | 這個名字 |
 
-同一包不要傳兩次。`-debug.zip`、`-debug.apk`、`-unpublished`、`-dev`、`-snapshot` 不上 release。
+上面五列的舊名是同一份檔案的別名，不是另一個套件。除此之外不要把同一個套件再傳一次。`-debug.zip`、`-debug.apk`、`-unpublished`、`-dev`、`-snapshot` 不上 release。
 
 兩個都在時，各平台選：
 
@@ -290,21 +295,24 @@ service → 覆蓋 → 確認 SC-HID driver 版號 → 啟 service；預設挑 `
 - Android：先 `VipleStream-Android-X.Y.Z-android-arm.apk`，沒有才 `VipleStream-Android-X.Y.Z.apk`。
 - 頭盔：先正規名 `.run`，沒有才舊名 `.run`。兩個都沒有才下載 flatpak（檔名不變）與安裝腳本；安裝腳本先 `VipleStream-SteamFrame-X.Y.Z-linux-arm64-install.sh`，沒有才 `VipleStream-SteamFrame-Install-X.Y.Z.sh`。
 
-沒裝到這一版的舊程式，到下一版只剩正規名時會停在舊版，不會把安裝目錄蓋壞。桌面 client 會看到「沒有這個平台的安裝包」，Windows server 會說這個平台沒有套件，Android 自動模式只寫 log，頭盔只寫 log。手動裝一次下一版之後就跟得上。
+**什麼時候可以拿掉舊名**（從這一版發佈算起，不是從 v2.0.339 的 commit 算起）：
 
-**下一版要改的產生處**（這一版不要動；行號是寫這節時對過的）：
+1. **再下一版**（這一版已經是 GitHub latest 之後的第一個 release）可以停止產生、停止上傳舊名，只留正規名。停在 v2.0.338 或更早、又沒裝過這一版的人不會自動跟上（桌面 client 會看到「沒有這個平台的安裝包」，Windows server 會說這個平台沒有套件，Android 自動模式只寫 log，頭盔只寫 log），要手動裝一次。裝過這一版的人已經會先找正規名。不要在這一版還沒發佈之前就只產正規名。
+2. **程式裡的舊名比對再留一版。** 這一版的更新程式仍要讀得到只有舊名的 release（這一版之前的每一個 release，以及萬一下一版沒發成功）。舊名比對在「只上傳正規名的那一版」也已經發佈之後的再下一版才能刪。在那之前刪，新程式對上只有舊名的 release 會停住。
 
-1. `build_sunshine.cmd` 約第 227 行：Server zip 從 `VipleStream-Server-%VER%.zip` 改成 `VipleStream-Server-%VER%-windows-x64.zip`。同檔的 Setup exe 這一版已經是正規名。
-2. `build-tools/build_moonlight_package.cmd` 約第 374 行：Client zip 從 `VipleStream-Client-%VER%.zip` 改成 `VipleStream-Client-%VER%-windows-x64.zip`。同檔的 Setup exe 這一版已經是正規名。
-3. `build_android.cmd` 約第 157 行：`VipleStream-Android-%VER%.apk` 改成 `VipleStream-Android-%VER%-android-arm.apk`（`-debug` 後綴維持只給開發用）。
-4. `moonlight-qt/scripts/steamframe/make-frame-run.sh` 約第 68 行：輸出從 `VipleStream-SteamFrame-${version}.run` 改成 `VipleStream-SteamFrame-${version}-linux-arm64.run`。輸入的 flatpak 必須是 `VipleStream-Client-<版>-linux-*.flatpak`，這個檢查已經接受現行的正規 flatpak 檔名，不用為了檔名再放寬。`-unpublished` 的輸出規則保留。
-5. `moonlight-qt/scripts/build-steamframe.sh` 約第 1054 行：安裝腳本從 `VipleStream-SteamFrame-Install-$VERSION.sh` 改成 `VipleStream-SteamFrame-$VERSION-linux-arm64-install.sh`。同檔約第 106 行的 flatpak 檔名已經是 `VipleStream-Client-$VERSION-linux-arm64.flatpak`，不用改。
-6. `scripts/make_release_extras.py` 約第 19 行：安裝腳本從 `VipleStream-SteamFrame-Install-<版>.sh` 改成正規名。Drivers zip 的輸出檔名這一版已經改成正規名。
-7. Server `.deb` 的 cpack 可以繼續產出沒有版號的 `VipleStream-Server.deb`。上 release 前改名的那一步（`scripts/cachy_ctr/wsl_collect.sh`、本文件 §7）繼續用已經符合規則的 `VipleStream-Server-X.Y.Z-linux-x64.deb`。
-8. `scripts/release/update_e2e.sh` 約第 73–74 行的 Windows client zip、約第 147 行的 Server zip，改成正規名。約第 173 行的 Server `.deb` 已經是正規名，不用改。開發機部署腳本裡寫死的 Server zip（`scripts/deploy_server_to_host.ps1`、`scripts/deploy_server_local_elevated.ps1`）一併改，否則部署會找不到檔。
-9. 文件改成只寫正規名：README（英、中兩段）、CLAUDE.md 的必備 asset 表、本文件的輸出清單、`docs/steam_frame_client.md`。`docs/vr_architecture.md` 約第 670 行仍寫「Windows 只選不含 linux 的 zip、x64 Linux 只選 AppImage」，改成與 `moonlight-qt/app/backend/updateassetrules.h` 一致。不要改 `docs/releases/` 裡已發佈版本的紀錄，也不要改 `release-notes.md` 的歷史段落。
+產生處：正規名是主檔，旁邊再複製一份位元組相同的舊名。`-debug.zip`、`-debug.apk` 不上 release，檔名維持現狀，不另做正規名。`-unpublished` 仍只產不會被更新程式接受的名字。
 
-下一版的待辦也記在 `docs/TODO.md` 的 §RELEASE-NAMES。
+1. `build_sunshine.cmd`：Server zip 主檔 `VipleStream-Server-%VER%-windows-x64.zip`，再複製 `VipleStream-Server-%VER%.zip`。Setup exe 已經是正規名。`-debug.zip` 不改。
+2. `build-tools/build_moonlight_package.cmd`：Client zip 主檔 `VipleStream-Client-%VER%-windows-x64.zip`，再複製舊名。Setup exe 已經是正規名。`-debug.zip` 不改。
+3. `build_android.cmd`：release 主檔 `VipleStream-Android-%VER%-android-arm.apk`，再複製舊名。`--debug` 仍是 `-debug.apk`，不複製。
+4. `moonlight-qt/scripts/steamframe/make-frame-run.sh`：正式輸出 `VipleStream-SteamFrame-${version}-linux-arm64.run`，再複製舊的 `.run`。輸入的 flatpak 必須是 `VipleStream-Client-<版>-linux-*.flatpak`。`-unpublished` 只產 `…-unpublished.run`。
+5. `moonlight-qt/scripts/build-steamframe.sh`：正式安裝腳本主檔 `VipleStream-SteamFrame-$VERSION-linux-arm64-install.sh`，再複製 `VipleStream-SteamFrame-Install-$VERSION.sh`。flatpak 檔名本來就是 `VipleStream-Client-$VERSION-linux-arm64.flatpak`。unpublished 規則保留。
+6. `scripts/make_release_extras.py`：安裝腳本兩個名字都寫。Drivers zip 先讀正規名的 Server zip，沒有才讀舊名。
+7. Server `.deb` 的 cpack 可以繼續產出沒有版號的 `VipleStream-Server.deb`。上 release 前改名的那一步繼續用 `VipleStream-Server-X.Y.Z-linux-x64.deb`。Linux 四個檔名不變。
+8. `scripts/release/update_e2e.sh`、`scripts/deploy_server_to_host.ps1`、`scripts/deploy_server_local_elevated.ps1` 先找正規名，沒有才用舊名。
+9. 自我更新挑檔（client `updateassetrules.h`、server `self_update.h`、Android `ReleaseAssetNames`、頭盔 `install-steamframe.sh`）維持先正規名、沒有才舊名。不要在這一版刪掉舊名比對。
+
+`build_*.cmd`、`build-tools/`、頂層 `scripts/` 不入 git。進 git 的是頭盔腳本、更新程式與這份文件。待辦也記在 `docs/TODO.md` 的 §RELEASE-NAMES。不要改 `docs/releases/` 裡已發佈版本的紀錄，也不要改 `release-notes.md` 的歷史段落。
 
 ## 4. 常見情境
 
@@ -497,6 +505,8 @@ bash moonlight-qt/scripts/build-steamframe.sh --arch aarch64 --flavor release   
 | 產物 | 腳本（在 git 裡） | 輸出 | 上 release 的檔名 |
 |---|---|---|---|
 | Client Flatpak（arm64） | `moonlight-qt/scripts/build-steamframe.sh --arch aarch64 --flavor release` | `~/viple-steamframe/out/VipleStream-Client-X.Y.Z-linux-arm64.flatpak`（附 `.sha256`；`--work` 可改工作目錄） | 同左（2.0.0 起必備） |
+| Steam Frame `.run` | 同腳本在 bundle 之後呼叫 `steamframe/make-frame-run.sh` | `…/VipleStream-SteamFrame-X.Y.Z-linux-arm64.run`，並複製 `…/VipleStream-SteamFrame-X.Y.Z.run` | 兩個都上（內容相同） |
+| Steam Frame 安裝腳本 | 同腳本複製 `install-steamframe.sh` | `…-linux-arm64-install.sh`，並複製 `VipleStream-SteamFrame-Install-X.Y.Z.sh` | 兩個都上（內容相同） |
 
 - **完整說明在 [`steam_frame_client.md`](steam_frame_client.md)**：builder 前置（flatpak、flatpak-builder、
   qemu-user-binfmt、兩種 arch 的 KDE 6.11 runtime）、dev 與 release 的差異、結束碼、原始碼同步、G-BUILD 量法、

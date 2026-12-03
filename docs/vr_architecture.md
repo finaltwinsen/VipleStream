@@ -667,7 +667,7 @@ SDL 視窗：有 Wayland 時照常建立；沒有時用 SDL offscreen driver（�
   - **從 2.0.0 起六件為強制**：Win Client zip、Win Server zip、Android apk、`-linux-x64.AppImage`、`-linux-x64.deb`、`VipleStream-Client-X.Y.Z-linux-arm64.flatpak`（G-PKG 改 P2 時是 `-linux-arm64.zip`）。
   - 本機 CLAUDE.md 的 Release 規範、必備 asset 表、「同版號」條款同步改成六件。
   - **builder 失效規則**：任何一件建置失敗，整個 release 暫停，不得用舊版 asset 頂替；例外必須由使用者明確同意，並記在 release notes。
-  - Windows updater 只選不含 linux 的 `.zip`，x64 Linux 只選 `.AppImage`。
+  - 桌面 client 的選檔與 `moonlight-qt/app/backend/updateassetrules.h` 相同：Windows x64 先 `VipleStream-Client-X.Y.Z-windows-x64.zip`，沒有才 `VipleStream-Client-X.Y.Z.zip`；x64 AppImage 只選 `VipleStream-Client-X.Y.Z-linux-x64.AppImage`；裝在 `/opt/viplestream/` 的 deb 只選 `VipleStream-Client-X.Y.Z-linux-x64.deb`；arm64 先 `VipleStream-SteamFrame-X.Y.Z-linux-arm64.run`，沒有才 `VipleStream-SteamFrame-X.Y.Z.run`。多一段字或大小寫不同都不收。
 - **arm64 builder**
   - 第一階段：linux-builder 用 qemu-user 跑 `flatpak-builder --arch=aarch64`，一律在 flatpak sandbox 內建置。**Monado 和 SteamVR 用 Flatpak 或容器隔離，不裝進 `/usr/local`**，避免污染 x64 AppImage 的 ldd 收集。
   - source 同步：已 push 時 `git pull`。未 push 時：dev 在 <dev-client> 用 `git add -N`（新檔）＋`git diff --binary HEAD` 出 patch、scp 過去 `git apply`；**release 要 commit SHA 完全一致，用 `git bundle`**（<dev-client> `git bundle create` → scp → builder `git fetch <bundle>` 後 `git merge --ff-only`）。寫在 `build-steamframe.sh --help` 與 [`steam_frame_client.md`](steam_frame_client.md) §3.5。

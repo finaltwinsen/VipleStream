@@ -46,11 +46,13 @@ How VipleStream compares with Steam's built-in streaming (Steam Link / Remote Pl
 | | | Linux x64 (Ubuntu 26.04) | `VipleStream-Server-X.Y.Z-linux-x64.deb` | `/usr/bin/viplestream-server` (systemd user service) |
 | **VipleStream** (PC client) | Moonlight-Qt | Windows x64 | `VipleStream-Client-X.Y.Z-windows-x64-setup.exe` | `C:\Program Files\VipleStream\` |
 | | | Linux x64 | `VipleStream-Client-X.Y.Z-linux-x64.deb` | `/opt/viplestream` |
-| **VipleStream Android** | Moonlight-Android | Android 9+ | `VipleStream-Android-X.Y.Z.apk` (`com.piinsta`) | sideload |
-| **VipleStream for Steam Frame** | — | Steam Frame (Linux arm64) | `VipleStream-SteamFrame-X.Y.Z.run` | per-user Flatpak |
+| **VipleStream Android** | Moonlight-Android | Android 9+ | `VipleStream-Android-X.Y.Z-android-arm.apk` (`com.piinsta`) | sideload |
+| **VipleStream for Steam Frame** | — | Steam Frame (Linux arm64) | `VipleStream-SteamFrame-X.Y.Z-linux-arm64.run` | per-user Flatpak |
 | **viplestream-relay** | — | any, Python 3.7+ | `tools/viplestream-relay/relay_server.py` (source only) | an always-on machine |
 
 Each row is **one file** from the [latest release](https://github.com/finaltwinsen/VipleStream/releases/latest). The release page also carries portable builds and separate parts (`.zip`, `.AppImage`, `.flatpak`, the Steam Frame install script, the Windows drivers); self-update uses those, and they are there if you prefer to install by hand — see [Installing by hand](#manual-en).
+
+This release also ships the previous shorter names for the Windows portable zips, the Android apk, and the Steam Frame `.run` and install script. Those copies are the same bytes. Installs from v2.0.338 or earlier only look up the shorter names, so they can still update themselves.
 
 The protocol (`_nvstream._tcp` mDNS, `/serverinfo`, `/launch`, `/applist`, RTSP, client certificates) is unchanged from upstream. VipleStream-only features are hidden automatically when the other side is plain Sunshine or Moonlight.
 
@@ -87,24 +89,24 @@ The package enables a systemd user service for the installing user, and enables 
 |---|---|
 | Windows | Run `VipleStream-Client-X.Y.Z-windows-x64-setup.exe`. |
 | Linux x64 | `sudo apt install ./VipleStream-Client-X.Y.Z-linux-x64.deb` |
-| Android 9+ | Open `VipleStream-Android-X.Y.Z.apk` on the device and allow the install (or `adb install -r`). |
+| Android 9+ | Open `VipleStream-Android-X.Y.Z-android-arm.apk` on the device and allow the install (or `adb install -r`). |
 | Steam Frame | One file, see below. |
 
 Clients update themselves by default: Windows and the Linux AppImage download, verify and install a new version when they start (never during a stream); Android downloads it on an unmetered network and asks you to tap **Install** (the first time, allow VipleStream to install apps). Change this under **App updates** in the settings.
 
 ### Steam Frame headset
 
-1. Copy `VipleStream-SteamFrame-X.Y.Z.run` to the headset and open a terminal in that folder (desktop mode, or SSH with Developer Mode on).
+1. Copy `VipleStream-SteamFrame-X.Y.Z-linux-arm64.run` to the headset and open a terminal in that folder (desktop mode, or SSH with Developer Mode on).
 2. Run it as your normal user (no `sudo`), with Steam running:
    ```bash
-   bash VipleStream-SteamFrame-X.Y.Z.run
+   bash VipleStream-SteamFrame-X.Y.Z-linux-arm64.run
    ```
    It installs the client, sets up and checks the launcher, and adds **VipleStream** to your Steam library. The first install also downloads the KDE runtime from Flathub.
 3. Launch **VipleStream** from your Steam library inside the headset.
 
 Do not install the `.flatpak` with `flatpak install` alone. That only gives you the virtual screen: Flatpak always runs apps in their own process-ID sandbox, and the headset's SteamVR cannot work with an app inside one, so VipleStream turns VR and Video off. The installer adds a launcher that drops only that one isolation (the rest of the Flatpak sandbox stays) and gives access to SteamVR.
 
-**Updating:** automatic. The installer sets up a background check (every 6 hours) that downloads the new release, verifies it, and installs it while VipleStream is closed. To update right away, run the new release's `.run` file the same way. Choose **App updates** in VipleStream's settings to turn this off. **Removing:** `bash VipleStream-SteamFrame-X.Y.Z.run --uninstall`, then delete the shortcut from your Steam library.
+**Updating:** automatic. The installer sets up a background check (every 6 hours) that downloads the new release, verifies it, and installs it while VipleStream is closed. To update right away, run the new release's `.run` file the same way. Choose **App updates** in VipleStream's settings to turn this off. **Removing:** `bash VipleStream-SteamFrame-X.Y.Z-linux-arm64.run --uninstall`, then delete the shortcut from your Steam library.
 
 <a id="manual-en"></a>
 ### Installing by hand
@@ -114,7 +116,7 @@ You only need this if you cannot or do not want to use the installers.
 <details>
 <summary>Windows host from the zip</summary>
 
-1. Extract `VipleStream-Server-X.Y.Z.zip` to `C:\Program Files\VipleStream-Server\`.
+1. Extract `VipleStream-Server-X.Y.Z-windows-x64.zip` to `C:\Program Files\VipleStream-Server\`.
 2. In an **Administrator** PowerShell, register the service and allow it through the firewall:
    ```powershell
    cd "C:\Program Files\VipleStream-Server"
@@ -135,7 +137,7 @@ You only need this if you cannot or do not want to use the installers.
 <details>
 <summary>Portable clients</summary>
 
-- Windows: extract `VipleStream-Client-X.Y.Z.zip` anywhere and run `VipleStream.exe` (no admin rights).
+- Windows: extract `VipleStream-Client-X.Y.Z-windows-x64.zip` anywhere and run `VipleStream.exe` (no admin rights).
 - Linux x64: `chmod +x VipleStream-Client-X.Y.Z-linux-x64.AppImage` and run it.
 
 </details>
@@ -143,7 +145,7 @@ You only need this if you cannot or do not want to use the installers.
 <details>
 <summary>Steam Frame from the two separate files</summary>
 
-Put `VipleStream-Client-X.Y.Z-linux-arm64.flatpak` and `VipleStream-SteamFrame-Install-X.Y.Z.sh` in the same folder on the headset and run `bash VipleStream-SteamFrame-Install-X.Y.Z.sh` as your normal user. This is what the `.run` file does for you.
+Put `VipleStream-Client-X.Y.Z-linux-arm64.flatpak` and `VipleStream-SteamFrame-X.Y.Z-linux-arm64-install.sh` in the same folder on the headset and run `bash VipleStream-SteamFrame-X.Y.Z-linux-arm64-install.sh` as your normal user. This is what the `.run` file does for you. The same script is also attached as `VipleStream-SteamFrame-Install-X.Y.Z.sh`.
 
 </details>
 
@@ -338,11 +340,13 @@ VipleStream 與 Steam 內建串流（Steam Link／遠端暢玩，含串流到 St
 | | | Linux x64（Ubuntu 26.04） | `VipleStream-Server-X.Y.Z-linux-x64.deb` | `/usr/bin/viplestream-server`（systemd 使用者服務） |
 | **VipleStream**（電腦版用戶端） | Moonlight-Qt | Windows x64 | `VipleStream-Client-X.Y.Z-windows-x64-setup.exe` | `C:\Program Files\VipleStream\` |
 | | | Linux x64 | `VipleStream-Client-X.Y.Z-linux-x64.deb` | `/opt/viplestream` |
-| **VipleStream Android** | Moonlight-Android | Android 9 以上 | `VipleStream-Android-X.Y.Z.apk`（`com.piinsta`） | 側載 |
-| **VipleStream for Steam Frame** | — | Steam Frame（Linux arm64） | `VipleStream-SteamFrame-X.Y.Z.run` | 個人 Flatpak |
+| **VipleStream Android** | Moonlight-Android | Android 9 以上 | `VipleStream-Android-X.Y.Z-android-arm.apk`（`com.piinsta`） | 側載 |
+| **VipleStream for Steam Frame** | — | Steam Frame（Linux arm64） | `VipleStream-SteamFrame-X.Y.Z-linux-arm64.run` | 個人 Flatpak |
 | **viplestream-relay** | — | 任何系統，Python 3.7 以上 | `tools/viplestream-relay/relay_server.py`（只有原始碼） | 一台常開的機器 |
 
 每一列都是[最新 release](https://github.com/finaltwinsen/VipleStream/releases/latest) 裡的**一個檔案**。release 頁面上另外還有免安裝版與拆開的元件（`.zip`、`.AppImage`、`.flatpak`、Steam Frame 安裝腳本、Windows 驅動程式）：自動更新會用到它們，想手動安裝也可以用，見[手動安裝](#manual-zh)。
+
+這一版也附上 Windows 免安裝 zip、Android apk、Steam Frame 的 `.run` 與安裝腳本的舊短檔名，內容與正規名相同。v2.0.338 與更早的已安裝程式只會找那些短檔名，所以仍能自動更新。
 
 通訊協定（`_nvstream._tcp` mDNS、`/serverinfo`、`/launch`、`/applist`、RTSP、用戶端憑證）與上游相同。對方是原版 Sunshine 或 Moonlight 時，VipleStream 專屬功能會自動隱藏。
 
@@ -379,24 +383,24 @@ sudo apt install ./VipleStream-Server-X.Y.Z-linux-x64.deb
 |---|---|
 | Windows | 執行 `VipleStream-Client-X.Y.Z-windows-x64-setup.exe`。 |
 | Linux x64 | `sudo apt install ./VipleStream-Client-X.Y.Z-linux-x64.deb` |
-| Android 9 以上 | 在裝置上開啟 `VipleStream-Android-X.Y.Z.apk` 並允許安裝（或用 `adb install -r`）。 |
+| Android 9 以上 | 在裝置上開啟 `VipleStream-Android-X.Y.Z-android-arm.apk` 並允許安裝（或用 `adb install -r`）。 |
 | Steam Frame | 一個檔案，見下方。 |
 
 用戶端預設會自動更新：Windows 與 Linux AppImage 啟動時下載、驗證並安裝新版（串流中不會）；Android 在不計流量的網路下載好之後，請你按「**安裝**」（第一次要允許 VipleStream 安裝應用程式）。可以在設定的「**軟體更新**」修改。
 
 ### Steam Frame 頭盔
 
-1. 把 `VipleStream-SteamFrame-X.Y.Z.run` 放到頭盔上，在那個資料夾開終端機（桌面模式，或開啟開發者模式後用 SSH）。
+1. 把 `VipleStream-SteamFrame-X.Y.Z-linux-arm64.run` 放到頭盔上，在那個資料夾開終端機（桌面模式，或開啟開發者模式後用 SSH）。
 2. Steam 開著的情況下，以一般使用者執行（不要 `sudo`）：
    ```bash
-   bash VipleStream-SteamFrame-X.Y.Z.run
+   bash VipleStream-SteamFrame-X.Y.Z-linux-arm64.run
    ```
    它會安裝用戶端、設定並檢查啟動器，然後把 **VipleStream** 加進 Steam 收藏庫。第一次安裝會從 Flathub 下載 KDE runtime。
 3. 在頭盔裡從 Steam 收藏庫開啟 **VipleStream**。
 
 不要只用 `flatpak install` 裝 `.flatpak`。那樣只能用虛擬螢幕：Flatpak 一定會把程式放進獨立的行程 ID 沙盒，頭盔的 SteamVR 無法跟沙盒裡的程式合作，VipleStream 就會停用 VR 與影片。安裝程式會加一個啟動器，只拿掉這一項隔離（Flatpak 其他隔離不變），並開放 SteamVR 的存取。
 
-**更新：** 自動更新。安裝程式會設定一個背景檢查（每 6 小時），在 VipleStream 關著時下載新版、驗證後安裝。想馬上更新就用同樣方式執行新版的 `.run`。在 VipleStream 的設定裡「**軟體更新**」可以關掉。**移除：** 執行 `bash VipleStream-SteamFrame-X.Y.Z.run --uninstall`，再從 Steam 收藏庫刪掉捷徑。
+**更新：** 自動更新。安裝程式會設定一個背景檢查（每 6 小時），在 VipleStream 關著時下載新版、驗證後安裝。想馬上更新就用同樣方式執行新版的 `.run`。在 VipleStream 的設定裡「**軟體更新**」可以關掉。**移除：** 執行 `bash VipleStream-SteamFrame-X.Y.Z-linux-arm64.run --uninstall`，再從 Steam 收藏庫刪掉捷徑。
 
 <a id="manual-zh"></a>
 ### 手動安裝
@@ -406,7 +410,7 @@ sudo apt install ./VipleStream-Server-X.Y.Z-linux-x64.deb
 <details>
 <summary>用 zip 安裝 Windows 主機</summary>
 
-1. 把 `VipleStream-Server-X.Y.Z.zip` 解壓縮到 `C:\Program Files\VipleStream-Server\`。
+1. 把 `VipleStream-Server-X.Y.Z-windows-x64.zip` 解壓縮到 `C:\Program Files\VipleStream-Server\`。
 2. 用**系統管理員**身分開 PowerShell，註冊服務並允許通過防火牆：
    ```powershell
    cd "C:\Program Files\VipleStream-Server"
@@ -427,7 +431,7 @@ sudo apt install ./VipleStream-Server-X.Y.Z-linux-x64.deb
 <details>
 <summary>免安裝的用戶端</summary>
 
-- Windows：把 `VipleStream-Client-X.Y.Z.zip` 解壓縮到任何資料夾，執行 `VipleStream.exe`（不需要系統管理員權限）。
+- Windows：把 `VipleStream-Client-X.Y.Z-windows-x64.zip` 解壓縮到任何資料夾，執行 `VipleStream.exe`（不需要系統管理員權限）。
 - Linux x64：`chmod +x VipleStream-Client-X.Y.Z-linux-x64.AppImage` 後直接執行。
 
 </details>
@@ -435,7 +439,7 @@ sudo apt install ./VipleStream-Server-X.Y.Z-linux-x64.deb
 <details>
 <summary>用拆開的兩個檔案安裝 Steam Frame</summary>
 
-把 `VipleStream-Client-X.Y.Z-linux-arm64.flatpak` 和 `VipleStream-SteamFrame-Install-X.Y.Z.sh` 放在頭盔上的同一個資料夾，以一般使用者執行 `bash VipleStream-SteamFrame-Install-X.Y.Z.sh`。`.run` 做的就是這件事。
+把 `VipleStream-Client-X.Y.Z-linux-arm64.flatpak` 和 `VipleStream-SteamFrame-X.Y.Z-linux-arm64-install.sh` 放在頭盔上的同一個資料夾，以一般使用者執行 `bash VipleStream-SteamFrame-X.Y.Z-linux-arm64-install.sh`。`.run` 做的就是這件事。同一份腳本也以 `VipleStream-SteamFrame-Install-X.Y.Z.sh` 再附一次。
 
 </details>
 
