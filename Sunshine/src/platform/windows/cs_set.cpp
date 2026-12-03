@@ -14,6 +14,7 @@
 
 // local includes
 #include "cs_set.h"
+#include "src/config.h"
 #include "src/logging.h"
 #include "src/utility.h"
 #include "utf_utils.h"
@@ -49,7 +50,12 @@ namespace platf::dxgi {
         while (!text.empty() && (text.back() == '\0' || text.back() == '\n')) {
           text.remove_suffix(1);
         }
-        BOOST_LOG(warning) << tag_ << " shader "sv << entry << ": "sv << text;
+        // 編譯成功時的訊息只是編譯器的提醒（每次啟動都一樣），放 debug；失敗時才是使用者要看的
+        if (FAILED(hr) || !code) {
+          BOOST_LOG(warning) << tag_ << " shader "sv << entry << ": "sv << text;
+        } else {
+          BOOST_LOG(debug) << tag_ << " shader "sv << entry << ": "sv << text;
+        }
         msg->Release();
       }
       if (FAILED(hr) || !code) {
@@ -119,11 +125,21 @@ namespace platf::dxgi {
   }
 
   void prewarm_cs_sets() {
+    // 設定關掉的那一組不必先編；之後真的有場次要用，done() 會在第一次被問到時補編
+    const bool flat = config::video.flat_fruc_srv;
+    const bool vr = config::vr.fruc_srv != config::vr_t::fruc_srv_e::disabled;
+    if (!flat && !vr) {
+      return;
+    }
     try {
-      std::thread([]() {
+      std::thread([flat, vr]() {
         SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
-        flat_mv_shaders().compile();
-        vr_mv_shaders().compile();
+        if (flat) {
+          flat_mv_shaders().compile();
+        }
+        if (vr) {
+          vr_mv_shaders().compile();
+        }
       }).detach();
     } catch (const std::system_error &e) {
       BOOST_LOG(warning) << "[VIPLE-FRUC-SRV] could not start compiling shaders: "sv << e.what();
