@@ -152,13 +152,12 @@ R2 針對靜止畫質落差（R1 server 1/16 較本地光流少 0.46 VMAF）對�
 | client | `moonlight-qt/app/streaming/vr/vrgamemv.{h,cpp}` | 解析 `k_flag_server_assist`／`k_flag_host_off`／`k_flag_head_rot_subtracted` |
 | client | `moonlight-qt/app/streaming/xr/xrvideo.{h,cpp}` | `tryFastServerMv()`、RG16F 上傳（含零向量快速路徑）、`kCombineFastBody`／`kTilesSynthFastHead` 無深度 4-tap RG16F 前景選格、ATW 退回 |
 | client | `moonlight-qt/app/streaming/vr/vrlaunchparams.{h,cpp}`、`session.cpp`、`cli/commandlineparser.cpp`、`settings/streamingpreferences.h` | `vrSrvFruc=1`、`--vr-synth-mode auto\|server\|local\|game`、預設唯一化 |
+| server（Linux） | `Sunshine/src/platform/linux/vr_fruc_mv_vk.{h,cpp}`、`src_assets/linux/assets/shaders/vulkan/vr_mv_*`、`display_linux_vr.cpp`、`linux_vr_pose.{h,cpp}`、`tools/linux_vr/runtime/viple_openxr.cpp`、`vr/vr_multilink.cpp`（§VR-LINK-PUNCH） | 見 §10 |
 | 單元測試 | `Sunshine/tests/unit/test_vr_fruc_srv.cpp` | 低信心判定（含 1/8 網格）、冷卻、標頭旗標（含 1/8 codec round-trip） |
 
 ## 9. 已知限制與後續
 
-- **Windows host only**：Linux VR server（CachyOS 的 `vr_linux_capture`）尚未實作。工作量評估：需要把
-  `vr_mv_cs.hlsl` 移植成 Vulkan compute（或重用 §FLAT-FRUC-SRV 的 Linux 後端）、接上 Linux VR ring／
-  tile 擷取與 `vr_linux_capture` 的姿態資料，預估 2～3 個工作天；使用者主力在 Linux，列為下一步。
+- **Linux host**：2026-12-03 已移植（見 §10）。還沒有真頭盔與真遊戲的量測。
 - **需要 multilink**：目前 server 只在 `multilink=1` 的場次協商，單路徑舊流程不送。這是沿用 §VR-GAME-MV
   的通道；若未來要支援單路徑，要另開資料通道。
 - **R2 真頭盔 GPU 時脈未採樣**：300 秒穩態測試期間 sysfs 時脈路徑未成功讀到數值（90s／300s 功耗、GPU 毫秒數、MTP 與頻寬皆已實測取得）。
@@ -166,3 +165,80 @@ R2 針對靜止畫質落差（R1 server 1/16 較本地光流少 0.46 VMAF）對�
 - **auto 模式下 server 不支援**：只做 runtime ATW，不再跑本地光流。這是刻意的安全退回；畫面會像「半速＋
   重投影」，不會破圖，但快速物件不會被補出中間位置。介面目前仍以「Half with synthesized in-between frames」
   表示，文件與 release notes 會說明主機需 2.0.386 以上才有 server 向量。
+
+## 10. Linux host（2026-12-03，VRL1 起頭、VRL2 收尾）
+
+### 10.1 做法
+
+- **向量計算**：`Sunshine/src/platform/linux/vr_fruc_mv_vk.{h,cpp}` 與 `src_assets/linux/assets/shaders/vulkan/vr_mv_*.comp`
+  （`vr_mv_common.glsl` 共用）。演算法逐段對應 `vr_mv_cs.hlsl`：亮度 1/4 → 1/8 → 1/16、L4 搜尋、L3 細修、
+  1/8 細網格打包（超過編碼上限時退回 1/16）、扣頭部旋轉、低信心整幀歸零、15 秒超出預算自動停用與冷卻。
+  Vulkan compute，不綁 NVIDIA（不用 CUDA）；裝置挑擷取那張 GPU 的 UUID。shader 不加 `-O`（push constant 布局要一致）。
+- **接到擷取**：`display_linux_vr.cpp` 匯入 capture ring 時 dup 一份 fd 給向量的 Vulkan 裝置；`convert()` 先做第一段
+  （亮度，要讀 ring 的影像），ring 槽位放回去之後才送其餘各段，編碼完 `take()` 把結果掛到 `packet->vr_meta.game_mv`。
+  順序與 Windows 的 `stage`／`dispatch_staged`／`finish_staged` 一樣。
+- **姿態**：扣旋轉要的是遊戲這一幀真的拿去算圖的那顆四元數。in-tree OpenXR runtime（`tools/linux_vr/runtime`）在
+  `xrEndFrame` 用這一幀的 tick 把 `xrLocateViews` 給遊戲的頭部姿態蓋章寫到 `/dev/shm/viple-openxr-stamp`，server 依 tick 對到
+  才標成 `POSE_VALID`；對不到（例如帕魯走 present layer）就照舊 `valid=false`，向量那一幀標 reset。runtime 的頭部姿態改讀
+  server 寫的原始 OpenXR 姿態（`/dev/shm/viple-openxr-head`，不經帕魯的軸轉換）；沒有這份檔才用原本的 `yaw_deg` 測試擺動。
+- **協商**：`nvhttp.cpp` 在 Linux 只有 Vulkan compute 建得起來時才回 `srv_fruc`；`stream.cpp` 同條件才在 hubCaps 同意 `F_GAME_MV`。
+  格式、旗標、client 端完全不變，已發佈的 client 直接可用。
+
+### 10.2 向量送不出去的原因：多連線被 Linux 主機的防火牆擋掉（§VR-LINK-PUNCH）
+
+VRL1 做到「每 10 秒編碼端掛上約 720 次向量、`MV-TX` 卻是 0」就停了。量測：
+
+- CachyOS 的 ufw 是 active，`/etc/ufw/user.rules` 只放行 TCP 47984／47989／47990／48010 與 UDP 47998-48000／48002／48010（限區網），
+  其餘入站預設丟掉。多連線每條連線的影像／音訊 socket 是臨時埠（bind 0）。
+- 同一天四場 VR 場次，server log 的 `link 1 created ... video:<埠>` 與 kernel log 的 `[UFW BLOCK] ... DPT=<同一個埠>`
+  一一對得上（例：一場 74 筆、一場 33 筆，ufw 記錄有每分鐘 3 筆的上限，實際丟的更多）；同時 `10s full` 的 `rx ping=0`、
+  連線從沒確認過，影像退回主通道，補包與 `T_MV` 無路可送。所以 Linux server 的 VR 多連線（以及 §FLAT-ML）在開了狀態防火牆的機器上
+  **從來沒有建立過**，不是這次移植造成的。
+
+做法比較：
+
+| 做法 | 取捨 | 判定 |
+|---|---|---|
+| 請使用者開埠 | 多連線的埠是臨時的，只能整段開放；每台 Linux host 都要做 | 不採用 |
+| 多連線改綁已放行的固定埠 | 要改協定或撞到既有串流埠；一台 host 多條連線不夠分 | 不採用 |
+| 不用多連線、改走既有通道送 `T_MV` | 單路徑通道要另開協定，已發佈的 client 不認得 | 不採用（列為後續） |
+| **server 先從同一個 socket 朝 client 的連線端點送一個短封包** | conntrack 把之後 client 的 PING 當成已建立的流量；不用改 client、不用改防火牆 | **採用** |
+
+細節：只在 Linux 做（Windows 安裝程式是對執行檔開例外，臨時埠本來就收得到）；連線還沒確認（或確認過期）時每 200 ms 打一次，
+確認之後 PING 持續進來、狀態一直是新的，不再打；封包是 4 個 0 位元組，比連線標頭短，client（含已發佈版）的 `onVideoCtrl` 直接丟掉；
+不打音訊 socket（client 那邊收到的資料報會直接交去解碼）。打了 5 秒還一個 PING 都沒有，log 印一次
+`[VIPLE-VR-LINK] link N no client ping after 5 s ...`，場次照常（影像走主通道，client 收不到 `T_MV` 會退回 ATW，§6）。
+
+### 10.3 量測（CachyOS GTX 1660 Ti ＋ 開發機模擬頭盔，2026-12-03）
+
+設定：`--vr-emulate --vr-half-rate --vr-synth --vr-fov frame --vr-eye 960x960 --vr-hz 72 --video-codec HEVC`，
+畫面是不開視窗的 OpenXR 測試程式（每眼 960×960、白色直條每幀右移 8 px），經 in-tree runtime 進 server。
+**沒用 Eleven Table Tennis**：Linux 這條擷取要遊戲走 in-tree OpenXR runtime（Proton＋wineopenxr），等於要在使用者主力桌機的 Steam
+改 OpenXR runtime 並開一場遊戲，這次不做。
+
+| 項目 | A：`--vr-synth-mode server` | B：`--vr-synth-mode local`（不算向量） |
+|---|---|---|
+| link 確認 | 開始後 553 ms（打洞後） | 511 ms |
+| server `MV-TX`／10 s | 721 幀、917 塊、0 錯誤 | 0 |
+| client `MV-RX`／10 s | 730 幀、`dup=0 bad=0 dropped=0`；`GAMEMV dec=721 fail=0` | — |
+| 向量 GPU（timestamp，全部各段） | `gpu_q_avg` 0.18 ms、max 0.21 ms | — |
+| 向量 CPU（讀回＋LZ4） | 平均 0.61～0.63 ms、max 1.5 ms | — |
+| 向量頻寬 | 554～556 kbps | — |
+| `auto_off`／低信心 | 0／0 | — |
+| 編碼幀率 | 724／10 s | 724／10 s |
+| present→enc p50 | 0.38 ms | 0.14 ms |
+| enc p50 | 1.88 ms | 1.59 ms |
+| enc→send p50 | 0.61 ms | 0.04 ms |
+| host 合計 p50（p95） | 2.94（3.2～3.4） ms | 1.81（2.0） ms |
+
+判讀：幀率不受影響；host 端每幀多約 1.1 ms，主要是 `take()` 等其餘各段完成再做讀回與 LZ4（enc→send +0.57 ms）、
+第一段在 convert 裡同步等待（+0.24 ms）以及與 NVENC 搶 GPU（+0.29 ms）。結構和 Windows 一樣（Windows R2 是 `gpu_q_avg` 0.047 ms），
+差在 1660 Ti 與 CPU 讀回。
+**沒量到**：client 端補幀實際用到向量（`GAMEMV use`）——那一段只在頭盔的 OpenXR 渲染路徑（`xrvideo.cpp`），模擬頭盔不走；
+向量畫質（§7.1 的離線 VMAF 要同場景的真值錄影，Linux 這邊還沒有）；防火牆擋到打洞也不通時的退回路徑。
+
+### 10.4 Linux 的限制
+
+- 只支援並排（SBS）擷取；分眼擷取（`sbs=0`）時向量關閉並在 log 說一次。
+- runtime 讀的原始姿態檔沒有時間戳：server 停掉之後檔案還在，runtime 會一直用最後一顆姿態而不是測試擺動（只影響測試用法）。
+- Linux VR 擷取本身仍是預設關閉的實驗功能（`vr_linux_capture`）。沒開時這些程式不會跑；平面場次只多了 §VR-LINK-PUNCH 對 §FLAT-ML 的作用。

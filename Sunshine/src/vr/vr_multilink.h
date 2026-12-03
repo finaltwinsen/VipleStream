@@ -69,7 +69,7 @@ namespace vr::multilink {
     bool flat_repair = false;
     /// §VR-MULTILINK-HOTADD（vr_multilink_hotadd）：client 也支援時，允許同 id 重綁與死亡 slot 回收
     bool hotadd = false;
-    /// §VR-GAME-MV（vr_game_mv）：Windows 且未設為 disabled 時，client 也提出 F_GAME_MV 就協商啟用 S→C T_MV 分片傳送
+    /// §VR-GAME-MV（vr_game_mv）：Windows 或 Linux Vulkan 建置、且 vr_game_mv／vr_fruc_srv 未設為 disabled 時，client 也提出 F_GAME_MV 就協商啟用 S→C T_MV 分片傳送
     bool game_mv = false;
     /// §PERF-1113（審查 05 第 1 項）：影像批次改成一次 WSASendMsg＋UDP_SEND_MSG_SIZE（USO）交給系統，不再逐包 send_to。
     /// 預設 false＝行為和之前完全一樣（逐包）；線上的封包位元組不變。只有 Windows 有這條路，其他平台忽略這個旗標。

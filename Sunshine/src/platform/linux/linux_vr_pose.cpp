@@ -26,7 +26,76 @@ namespace platf::linux_vr {
     constexpr uint32_t kFlagValid = 1u;
     constexpr uint32_t kFlagQuat = 2u;
     constexpr char kPosePath[] = "/dev/shm/viple-palvr-pose";
+    constexpr char kRawPath[] = "/dev/shm/viple-openxr-head";
+    constexpr char kStampPath[] = "/dev/shm/viple-openxr-stamp";
+    constexpr uint32_t kRawMagic = 0x31484F56u;    // 'VOH1'
+    constexpr uint32_t kStampMagic = 0x31534F56u;  // 'VOS1'
     constexpr size_t kMapBytes = 4096;
+
+    struct RawHead {
+      uint32_t magic;
+      uint32_t seq;
+      float pos[3];
+      float rot[4];
+      uint32_t sample_id;
+      uint32_t pad;
+    };
+    struct Stamp {
+      uint32_t magic;
+      uint32_t seq;
+      uint32_t sample_id;
+      uint32_t pad;
+      uint64_t tick;
+      float pos[3];
+      float rot[4];
+    };
+    RawHead *g_raw = nullptr;
+    Stamp *g_stamp = nullptr;
+    bool g_raw_failed = false;
+
+    template <typename T>
+    T *map_file(const char *path, T *&slot, bool &failed) {
+      if (slot != nullptr) {
+        return slot;
+      }
+      if (failed) {
+        return nullptr;
+      }
+      int fd = ::open(path, O_RDWR | O_CREAT, 0600);
+      if (fd < 0) {
+        failed = true;
+        return nullptr;
+      }
+      if (::ftruncate(fd, static_cast<off_t>(kMapBytes)) != 0) {
+        ::close(fd);
+        failed = true;
+        return nullptr;
+      }
+      void *mapped = ::mmap(nullptr, kMapBytes, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+      ::close(fd);
+      if (mapped == MAP_FAILED) {
+        failed = true;
+        return nullptr;
+      }
+      slot = static_cast<T *>(mapped);
+      return slot;
+    }
+
+    void write_raw_head(const float pos[3], const float rot[4], uint32_t sample_id) {
+      if (!map_file(kRawPath, g_raw, g_raw_failed)) {
+        return;
+      }
+      std::atomic_ref<uint32_t> seq(g_raw->seq);
+      seq.fetch_add(1, std::memory_order_relaxed);
+      std::atomic_thread_fence(std::memory_order_release);
+      g_raw->magic = kRawMagic;
+      std::memcpy(g_raw->pos, pos, sizeof(g_raw->pos));
+      std::memcpy(g_raw->rot, rot, sizeof(g_raw->rot));
+      g_raw->sample_id = sample_id;
+      g_raw->pad = 0;
+      std::atomic_thread_fence(std::memory_order_release);
+      seq.fetch_add(1, std::memory_order_release);
+    }
 
 #pragma pack(push, 8)
     struct PoseV1 {
@@ -127,6 +196,7 @@ namespace platf::linux_vr {
     if (!finite3(pos) || !finite4(rot)) {
       return;
     }
+    write_raw_head(pos, rot, frame_hint);
 
     const double px = -static_cast<double>(pos[2]);
     const double py = static_cast<double>(pos[0]);
@@ -184,5 +254,38 @@ namespace platf::linux_vr {
     if (g_writes == 1 || (g_writes % 512) == 0) {
       BOOST_LOG(info) << "[VIPLE-VR-LINUX] pose write n=" << g_writes << " hint=" << frame_hint << " yaw_deg=" << yaw;
     }
+  }
+
+  bool read_stamped_pose(uint64_t tick, float pos[3], float rot[4], uint32_t &sample_id) {
+    bool failed = false;
+    Stamp *stamp = map_file(kStampPath, g_stamp, failed);
+    if (stamp == nullptr || pos == nullptr || rot == nullptr) {
+      return false;
+    }
+    for (int attempt = 0; attempt < 4; ++attempt) {
+      const uint32_t s1 = std::atomic_ref<uint32_t>(stamp->seq).load(std::memory_order_acquire);
+      if (s1 & 1u) {
+        continue;
+      }
+      const uint32_t magic = stamp->magic;
+      const uint32_t sid = stamp->sample_id;
+      const uint64_t got = stamp->tick;
+      float p[3], r[4];
+      std::memcpy(p, stamp->pos, sizeof(p));
+      std::memcpy(r, stamp->rot, sizeof(r));
+      std::atomic_thread_fence(std::memory_order_acquire);
+      const uint32_t s2 = std::atomic_ref<uint32_t>(stamp->seq).load(std::memory_order_acquire);
+      if (s1 != s2 || magic != kStampMagic || got != tick) {
+        continue;
+      }
+      if (!std::isfinite(r[0]) || !std::isfinite(r[1]) || !std::isfinite(r[2]) || !std::isfinite(r[3])) {
+        return false;
+      }
+      std::memcpy(pos, p, sizeof(p));
+      std::memcpy(rot, r, sizeof(r));
+      sample_id = sid;
+      return true;
+    }
+    return false;
   }
 }  // namespace platf::linux_vr

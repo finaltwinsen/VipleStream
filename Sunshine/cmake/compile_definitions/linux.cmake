@@ -236,7 +236,13 @@ if(${SUNSHINE_ENABLE_VULKAN})
             "${CMAKE_SOURCE_DIR}/src/platform/linux/vulkan_encode.h"
             "${CMAKE_SOURCE_DIR}/src/platform/linux/vulkan_encode.cpp"
             "${CMAKE_SOURCE_DIR}/src/platform/linux/flat_fruc_mv_vk.h"
-            "${CMAKE_SOURCE_DIR}/src/platform/linux/flat_fruc_mv_vk.cpp")
+            "${CMAKE_SOURCE_DIR}/src/platform/linux/flat_fruc_mv_vk.cpp"
+            "${CMAKE_SOURCE_DIR}/src/platform/linux/vr_fruc_mv_vk.h"
+            "${CMAKE_SOURCE_DIR}/src/platform/linux/vr_fruc_mv_vk.cpp"
+            "${CMAKE_SOURCE_DIR}/src/vr/vr_mv_codec.h"
+            "${CMAKE_SOURCE_DIR}/src/vr/vr_mv_codec.cpp"
+            "${CMAKE_SOURCE_DIR}/third-party/lz4/lz4.h"
+            "${CMAKE_SOURCE_DIR}/third-party/lz4/lz4.c")
 
     # compile GLSL -> SPIR-V -> C include at build time
     # flat_mv_* 不加 -O：六支 shader 的 push constant 布局必須逐欄相同，spirv-opt 會刪掉沒讀到的成員。
@@ -249,28 +255,39 @@ if(${SUNSHINE_ENABLE_VULKAN})
             flat_mv_search
             flat_mv_refine
             flat_mv_final
-            flat_mv_pack)
+            flat_mv_pack
+            vr_mv_luma
+            vr_mv_down
+            vr_mv_search
+            vr_mv_refine
+            vr_mv_pack
+            vr_mv_pack_l3)
     set(VULKAN_SHADER_INCS "")
     foreach(_vk_shader IN LISTS VULKAN_SHADER_NAMES)
         set(_vk_src "${SUNSHINE_SOURCE_ASSETS_DIR}/linux/assets/shaders/vulkan/${_vk_shader}.comp")
         set(_vk_spv "${VULKAN_SHADER_DIR}/${_vk_shader}.spv")
         set(_vk_inc "${VULKAN_SHADER_DIR}/${_vk_shader}.spv.inc")
         set(_vk_opt "")
+        set(_vk_deps "${_vk_src}")
+        # flat_mv_* 與 vr_mv_* 都不加 -O。vr_mv_* 還 include 同一目錄的 vr_mv_common.glsl。
         if(_vk_shader STREQUAL "rgb2yuv" AND GLSLC_EXECUTABLE)
             set(_vk_opt "-O")
+        endif()
+        if(_vk_shader MATCHES "^vr_mv_")
+            list(APPEND _vk_deps "${SUNSHINE_SOURCE_ASSETS_DIR}/linux/assets/shaders/vulkan/vr_mv_common.glsl")
         endif()
         if(GLSLC_EXECUTABLE)
             add_custom_command(
                     OUTPUT "${_vk_spv}"
-                    COMMAND ${GLSLC_EXECUTABLE} ${_vk_opt} "${_vk_src}" -o "${_vk_spv}"
-                    DEPENDS "${_vk_src}"
+                    COMMAND ${GLSLC_EXECUTABLE} ${_vk_opt} -I "${SUNSHINE_SOURCE_ASSETS_DIR}/linux/assets/shaders/vulkan" "${_vk_src}" -o "${_vk_spv}"
+                    DEPENDS ${_vk_deps}
                     COMMENT "Compiling Vulkan shader ${_vk_shader}.comp (glslc)"
                     VERBATIM)
         else()
             add_custom_command(
                     OUTPUT "${_vk_spv}"
-                    COMMAND ${GLSLANG_EXECUTABLE} -V -o "${_vk_spv}" "${_vk_src}"
-                    DEPENDS "${_vk_src}"
+                    COMMAND ${GLSLANG_EXECUTABLE} -V -I"${SUNSHINE_SOURCE_ASSETS_DIR}/linux/assets/shaders/vulkan" -o "${_vk_spv}" "${_vk_src}"
+                    DEPENDS ${_vk_deps}
                     COMMENT "Compiling Vulkan shader ${_vk_shader}.comp (glslangValidator)"
                     VERBATIM)
         endif()

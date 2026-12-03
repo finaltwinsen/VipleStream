@@ -77,6 +77,9 @@ extern "C" {
   #include "platform/windows/palvr_bridge_win.h"
   #include "vr/vr_palvr_hands.h"
 #endif
+#if defined(__linux__) && defined(SUNSHINE_BUILD_VULKAN)
+  #include "platform/linux/vr_fruc_mv_vk.h"
+#endif
 
 #ifdef VIPLE_MPQUIC
 #include "quic_server.h"
@@ -8471,6 +8474,10 @@ namespace stream {
           // §VR-GAME-MV／§VR-FRUC-SRV：任一啟用時，Windows 且設定未關閉則在 hubCaps 同意啟用 F_GAME_MV 通道
           opt.game_mv = (config::vr.game_mv != config::vr_t::game_mv_e::disabled) ||
                         (config::vr.fruc_srv != config::vr_t::fruc_srv_e::disabled);
+#elif defined(__linux__) && defined(SUNSHINE_BUILD_VULKAN)
+          // §VR-FRUC-SRV（Linux）：Linux 沒有遊戲內 MV 來源，只有協力補幀向量會走 T_MV。
+          // 跟 nvhttp 的 srv_fruc 同一組條件：設定未關閉、這台機器的 Vulkan compute 建得起來。
+          opt.game_mv = config::vr.fruc_srv != config::vr_t::fruc_srv_e::disabled && platf::vr_mv_vk::available();
 #endif
           opt.video_uso = config::vr.multilink_uso;  // §PERF-1113：預設關
           opt.pace_spread_pct = std::max(config::vr.pace_spread_pct, 0);  // §VR-PACE：auto（−1）從「一次送完」開始，之後由 10 秒統計決定

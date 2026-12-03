@@ -8,9 +8,15 @@
  */
 #include "src/platform/linux/display_linux_vr.h"
 
+#include "src/config.h"
 #include "src/logging.h"
+#include "src/platform/linux/linux_vr_pose.h"
 #include "src/platform/linux/nvenc_cuda.h"
 #include "src/platform/linux/vr_linux_capture.h"
+#include "src/vr/vr_game_mv_job.h"
+#if defined(SUNSHINE_BUILD_VULKAN)
+  #include "src/platform/linux/vr_fruc_mv_vk.h"
+#endif
 
 #include <algorithm>
 #include <atomic>
@@ -21,6 +27,7 @@
 #include <mutex>
 #include <vector>
 
+#include <fcntl.h>
 #include <unistd.h>
 
 using namespace std::literals;
@@ -52,6 +59,7 @@ namespace platf::linux_vr {
       uint32_t width = 0;
       uint32_t height = 0;
       uint32_t vk_format = 0;
+      int layout = 0;
       bool pending = false;
       bool size_ok = false;
       bool slots_live = false;
@@ -142,11 +150,38 @@ namespace platf::linux_vr {
       int device_index = -1;
 
       ~linux_vr_encode_device_t() override {
+#if defined(SUNSHINE_BUILD_VULKAN)
+        mv_.shutdown();
+#endif
         enc.close();
         if (g_open_device.load() == device_index) {
           g_open_device.store(-1);
         }
       }
+
+#if defined(SUNSHINE_BUILD_VULKAN)
+      vr_mv_vk::estimator_t mv_;
+      bool mv_prepared_ = false;
+
+      void sync_mv_cfg() {
+        vr_mv_vk::cfg_t cfg;
+        cfg.mode = vr_mv_mode;
+        cfg.fps = vr_mv_fps;
+        cfg.tile_w = vr_mv_tile_w;
+        cfg.tile_h = vr_mv_tile_h;
+        cfg.fovea_pct = vr_mv_fovea_pct;
+        cfg.fovea_inset_u0 = vr_mv_fovea_inset_u0;
+        cfg.tan_w = vr_mv_tan_w;
+        cfg.tan_h = vr_mv_tan_h;
+        cfg.cx_l = vr_mv_cx_l;
+        cfg.cx_r = vr_mv_cx_r;
+        cfg.cy_l = vr_mv_cy_l;
+        cfg.cy_r = vr_mv_cy_r;
+        cfg.test_delay_ms = vr_mv_test_delay_ms;
+        cfg.test_delay_secs = vr_mv_test_delay_secs;
+        mv_.configure(cfg);
+      }
+#endif
 
       bool try_import() {
         SharedRing &ring = shared_ring();
@@ -184,6 +219,27 @@ namespace platf::linux_vr {
           }
         }
         enc.set_source_bgr(bgr);
+#if defined(SUNSHINE_BUILD_VULKAN)
+        if (vr_mv_mode > 0) {
+          int dups[3] = {-1, -1, -1};
+          for (int i = 0; i < 3; ++i) {
+            if (ring.fds[i] >= 0) {
+              dups[i] = ::fcntl(ring.fds[i], F_DUPFD_CLOEXEC, 0);
+            }
+          }
+          uint8_t uuid[16] {};
+          {
+            std::lock_guard wl(wanted_gpu().mu);
+            if (wanted_gpu().have_uuid) {
+              std::memcpy(uuid, wanted_gpu().uuid, 16);
+            }
+          }
+          sync_mv_cfg();
+          if (!mv_.import_ring(dups, ring.sizes, ring.width, ring.height, ring.vk_format, ring.layout, uuid)) {
+            BOOST_LOG(warning) << "[VIPLE-VR-FRUC-SRV] capture import failed; this session will not attach vectors";
+          }
+        }
+#endif
         const bool ok = enc.import_ring(ring.fds, ring.sizes, ring.width, ring.height);
         ring.pending = false;
         imported = ok;
@@ -198,9 +254,22 @@ namespace platf::linux_vr {
       int convert(img_t &img) override {
         auto *vr = dynamic_cast<linux_vr_img_t *>(&img);
         const bool live = try_import();
+#if defined(SUNSHINE_BUILD_VULKAN)
+        mv_prepared_ = false;
+        if (vr != nullptr && vr->hold && live && imported && vr_mv_mode > 0) {
+          sync_mv_cfg();
+          const video::vr_frame_meta_t meta = img.vr ? *img.vr : video::vr_frame_meta_t {};
+          mv_prepared_ = mv_.prepare_source(vr->slot, meta, std::max(1, vr_mv_enc_div), meta.game_mv != nullptr, static_cast<int>(enc.params().width), static_cast<int>(enc.params().height));
+        }
+#endif
         if (vr != nullptr && vr->hold && live && imported) {
           const ConvertResult converted = enc.convert_slot(static_cast<int>(vr->slot));
           vr->release_slot();
+#if defined(SUNSHINE_BUILD_VULKAN)
+          if (mv_prepared_) {
+            mv_.dispatch_rest();
+          }
+#endif
           if (converted.ok) {
             pattern = false;
             last_convert_ms = converted.convert_ms;
@@ -226,6 +295,12 @@ namespace platf::linux_vr {
           return -1;
         }
         return device_->convert(img);
+      }
+
+      void set_vr_mv_enc_div(int enc_div) override {
+        if (device_) {
+          device_->vr_mv_enc_div = std::max(1, enc_div);
+        }
       }
 
       void request_idr_frame() override {
@@ -298,6 +373,31 @@ namespace platf::linux_vr {
         if (vr_meta) {
           packet->vr_meta = *vr_meta;
         }
+#if defined(SUNSHINE_BUILD_VULKAN)
+        // 重複幀不重算、不重送。已有遊戲內 MV 時只有 force_image 才改掛影像向量。
+        // 不拿 packet.valid 當閘：向量是 convert 時用同一份 meta 算出來的，valid 只表示姿態回聲。
+        {
+          const bool repeated = (packet->vr_meta.flags & VIPLE_VR_FF_REPEATED) != 0;
+          const bool have_game = packet->vr_meta.game_mv != nullptr;
+          const bool force_image = config::vr.fruc_srv == config::vr_t::fruc_srv_e::force_image;
+          if (vr_meta && !repeated && (!have_game || force_image)) {
+            std::vector<uint8_t> comp;
+            uint16_t gw = 0, gh = 0;
+            bool host_off = false;
+            if (device_->mv_.take(comp, gw, gh, host_off) && !comp.empty()) {
+              auto job = std::make_shared<video::vr_game_mv_job_t>();
+              job->compressed = std::move(comp);
+              job->state.store(video::vr_game_mv_job_t::ready, std::memory_order_release);
+              packet->vr_meta.game_mv = std::move(job);
+              packet->vr_meta.game_mv_meta.grid_w = gw;
+              packet->vr_meta.game_mv_meta.grid_h = gh;
+              packet->vr_meta.game_mv_meta.k_step = 1;
+              packet->vr_meta.game_mv_meta.gain_q10 = 1024;
+              packet->vr_meta.game_mv_meta.repeat_marker = false;
+            }
+          }
+        }
+#endif
         packets->raise(std::move(packet));
         return 0;
       }
@@ -486,6 +586,7 @@ namespace platf::linux_vr {
             shared_ring().width = ring.msg.width;
             shared_ring().height = ring.msg.height;
             shared_ring().vk_format = ring.msg.vk_format;
+            shared_ring().layout = static_cast<int>(ring.layout);
             shared_ring().pending = true;
             shared_ring().size_ok = true;
           } else {
@@ -538,6 +639,19 @@ namespace platf::linux_vr {
         meta.valid = false;
         meta.frame_id = frame.tick;
         meta.present_qpc = frame.display_time_ns != 0 ? frame.display_time_ns : platf::vr_clock_ticks();
+        float pos[3] {};
+        float rot[4] {0.0f, 0.0f, 0.0f, 1.0f};
+        uint32_t sample_id = 0;
+        // 只認 in-tree OpenXR runtime 依 tick 蓋章的姿態（遊戲這一幀真的用的那顆）。對不到就維持 valid=false，
+        // 不拿最新的追蹤樣本頂替：那不是這一幀的算圖姿態，會讓 client 的重投影與向量扣旋轉都算錯。
+        // 帕魯走 present layer，沒有戳記，行為跟之前一樣。
+        if (read_stamped_pose(frame.tick, pos, rot, sample_id)) {
+          meta.valid = true;
+          meta.echoSampleId = sample_id;
+          std::memcpy(meta.pos, pos, sizeof(pos));
+          std::memcpy(meta.rot, rot, sizeof(rot));
+          meta.flags = VIPLE_VR_FF_POSE_VALID | VIPLE_VR_FF_ECHO_MATCHED;
+        }
         img->vr = meta;
         img->frame_timestamp = std::chrono::steady_clock::now();
         img->width = width;

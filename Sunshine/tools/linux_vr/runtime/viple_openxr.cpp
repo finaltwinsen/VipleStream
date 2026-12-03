@@ -34,6 +34,8 @@
 
 #include <time.h>
 #include <unistd.h>
+#include <fcntl.h>
+#include <sys/mman.h>
 
 #include "viple_xr_capture.h"
 
@@ -227,6 +229,12 @@ namespace {
     int64_t next_frame_ns = 0;
     int64_t start_ns = 0;
     uint64_t frames_waited = 0, frames_ended = 0;
+    // §VR-FRUC-SRV（Linux）：最近一次 xrLocateViews 給遊戲的頭部姿態。xrEndFrame 用同一個 displayTime 對到它，
+    // 蓋章的就是遊戲這一幀真的拿去算圖的那顆，不是 EndFrame 當下又讀到的新姿態。
+    bool located = false;
+    XrTime located_time = 0;
+    XrPosef located_head = kIdentity;
+    uint32_t located_sample = 0;
     int64_t last_stat_ns = 0;
     uint64_t last_stat_frames = 0;
     uint32_t swapchain_count = 0;
@@ -252,15 +260,128 @@ namespace {
     inst->events.push_back(buf);
   }
 
+  // 跟 server linux_vr_pose.cpp 的 RawHead／Stamp 同一份版面。帕魯那份 shm 是轉過軸的，這裡不讀。
+  constexpr uint32_t kRawMagic = 0x31484F56u;
+  constexpr uint32_t kStampMagic = 0x31534F56u;
+
+  struct RawHead {
+    uint32_t magic;
+    uint32_t seq;
+    float pos[3];
+    float rot[4];
+    uint32_t sample_id;
+    uint32_t pad;
+  };
+  struct PoseStamp {
+    uint32_t magic;
+    uint32_t seq;
+    uint32_t sample_id;
+    uint32_t pad;
+    uint64_t tick;
+    float pos[3];
+    float rot[4];
+  };
+
+  RawHead *raw_head() {
+    static RawHead *mapped = nullptr;
+    static int failed = 0;
+    if (mapped || failed) return mapped;
+    int fd = ::open("/dev/shm/viple-openxr-head", O_RDONLY);
+    if (fd < 0) {
+      return nullptr;
+    }
+    void *p = ::mmap(nullptr, 4096, PROT_READ, MAP_SHARED, fd, 0);
+    ::close(fd);
+    if (p == MAP_FAILED) {
+      failed = 1;
+      return nullptr;
+    }
+    mapped = (RawHead *) p;
+    return mapped;
+  }
+
+  uint32_t g_head_sample = 0;
+
+  bool read_raw_head(float pos[3], float rot[4]) {
+    RawHead *raw = raw_head();
+    if (!raw) return false;
+    for (int n = 0; n < 4; n++) {
+      uint32_t s1 = __atomic_load_n(&raw->seq, __ATOMIC_ACQUIRE);
+      if (s1 & 1u) continue;
+      uint32_t magic = raw->magic;
+      float p[3], r[4];
+      std::memcpy(p, raw->pos, sizeof(p));
+      std::memcpy(r, raw->rot, sizeof(r));
+      uint32_t sid = raw->sample_id;
+      __atomic_thread_fence(__ATOMIC_ACQUIRE);
+      uint32_t s2 = __atomic_load_n(&raw->seq, __ATOMIC_ACQUIRE);
+      if (s1 != s2 || magic != kRawMagic) continue;
+      if (!std::isfinite(r[0]) || !std::isfinite(r[1]) || !std::isfinite(r[2]) || !std::isfinite(r[3])) return false;
+      std::memcpy(pos, p, sizeof(p));
+      std::memcpy(rot, r, sizeof(r));
+      g_head_sample = sid;
+      return true;
+    }
+    return false;
+  }
+
+  void publish_stamp(uint64_t tick, const XrPosef &pose, uint32_t sample_id) {
+    static PoseStamp *mapped = nullptr;
+    static int failed = 0;
+    if (!mapped && !failed) {
+      int fd = ::open("/dev/shm/viple-openxr-stamp", O_RDWR | O_CREAT, 0600);
+      if (fd < 0) {
+        failed = 1;
+        return;
+      }
+      if (ftruncate(fd, 4096) != 0) {
+        ::close(fd);
+        failed = 1;
+        return;
+      }
+      void *p = ::mmap(nullptr, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+      ::close(fd);
+      if (p == MAP_FAILED) {
+        failed = 1;
+        return;
+      }
+      mapped = (PoseStamp *) p;
+    }
+    if (!mapped) return;
+    __atomic_fetch_add(&mapped->seq, 1u, __ATOMIC_RELAXED);
+    __atomic_thread_fence(__ATOMIC_RELEASE);
+    mapped->magic = kStampMagic;
+    mapped->sample_id = sample_id;
+    mapped->pad = 0;
+    mapped->tick = tick;
+    mapped->pos[0] = pose.position.x;
+    mapped->pos[1] = pose.position.y;
+    mapped->pos[2] = pose.position.z;
+    mapped->rot[0] = pose.orientation.x;
+    mapped->rot[1] = pose.orientation.y;
+    mapped->rot[2] = pose.orientation.z;
+    mapped->rot[3] = pose.orientation.w;
+    __atomic_thread_fence(__ATOMIC_RELEASE);
+    __atomic_fetch_add(&mapped->seq, 1u, __ATOMIC_RELEASE);
+  }
+
   // 頭部在世界座標的姿態。世界＝STAGE（地板在 y=0）。
+  // 有 client 回送的原始 OpenXR 姿態就用它（跟 server 扣的是同一顆四元數）；沒有才用 yaw_deg 的測試擺動。
   XrPosef head_world(Session *s, XrTime t) {
     XrPosef p = kIdentity;
+    float pos[3], rot[4];
+    if (read_raw_head(pos, rot)) {
+      p.position = {pos[0], pos[1], pos[2]};
+      p.orientation = {rot[0], rot[1], rot[2], rot[3]};
+      return p;
+    }
     p.position = {0, kHeadHeight, 0};
     const double amp = s->inst->cfg.yaw_deg * M_PI / 180.0;
     if (amp > 0) {
       const double yaw = amp * std::sin((double) (t - s->start_ns) * 1e-9 * 2.0 * M_PI / 4.0);  // 4 秒一個來回
       p.orientation = {0, (float) std::sin(yaw / 2), 0, (float) std::cos(yaw / 2)};
     }
+    g_head_sample = 0;
     return p;
   }
 
@@ -694,7 +815,15 @@ namespace {
     if (!bs) return XR_ERROR_HANDLE_INVALID;
     vs->viewStateFlags = XR_VIEW_STATE_ORIENTATION_VALID_BIT | XR_VIEW_STATE_POSITION_VALID_BIT |
                          XR_VIEW_STATE_ORIENTATION_TRACKED_BIT | XR_VIEW_STATE_POSITION_TRACKED_BIT;
-    const XrPosef head = bs->is_action ? kIdentity : pmul(pinv(space_world(bs, li->displayTime)), head_world(s, li->displayTime));
+    XrPosef head = kIdentity;
+    if (!bs->is_action) {
+      const XrPosef hw = head_world(s, li->displayTime);
+      s->located = true;
+      s->located_time = li->displayTime;
+      s->located_head = hw;
+      s->located_sample = g_head_sample;
+      head = pmul(pinv(space_world(bs, li->displayTime)), hw);
+    }
     const float half_ipd = (float) (inst->cfg.ipd_mm * 0.0005);
     const float half_fov = (float) (inst->cfg.fov_deg * M_PI / 360.0);
     for (int e = 0; e < 2; e++) {
@@ -936,6 +1065,13 @@ namespace {
         memcpy(d.mvp[e], mvp.m, sizeof(mvp.m));
       }
       quads.push_back(d);
+    }
+    // 蓋章用這一幀 LocateViews 給遊戲的姿態；遊戲沒呼叫（或 displayTime 對不上）才退回當下的 head_world。
+    if (s->located && s->located_time == fe->displayTime) {
+      publish_stamp(s->capture.next_tick(), s->located_head, s->located_sample);
+    } else {
+      const XrPosef stamped = head_world(s, fe->displayTime);
+      publish_stamp(s->capture.next_tick(), stamped, g_head_sample);
     }
     s->capture.on_end_frame(eyes, quads, fe->displayTime);
 

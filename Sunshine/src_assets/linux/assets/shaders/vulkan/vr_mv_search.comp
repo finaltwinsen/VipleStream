@@ -1,0 +1,93 @@
+#version 450
+// Pass 3：L4 搜尋。輸出 (dx, dy, c_zero, c_best)，位移已扣頭部旋轉。
+#include "vr_mv_common.glsl"
+
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+layout(set = 0, binding = 0) uniform sampler2D cur_l4;
+layout(set = 0, binding = 1) uniform sampler2D prev_l4;
+layout(set = 0, binding = 2, rgba16f) uniform writeonly image2D flow_l4;
+
+void main() {
+    uvec2 tid = gl_GlobalInvocationID.xy;
+    if (tid.x >= pc.l4_w || tid.y >= pc.l4_h) return;
+    if ((pc.flags & 2u) == 0u) {
+        imageStore(flow_l4, ivec2(tid), vec4(pc_anchor()));
+        return;
+    }
+    vec2 sz = vec2(float(pc.l4_w), float(pc.l4_h));
+    vec2 px = 1.0 / sz;
+    vec2 uv = (vec2(tid) + 0.5) * px;
+    bool is_right = tid.x >= pc.l4_w / 2u;
+    float xmin = (is_right ? 0.5 : 0.0) + 0.5 * px.x;
+    float xmax = (is_right ? 1.0 : 0.5) - 0.5 * px.x;
+    float ymin = 0.5 * px.y;
+    float ymax = 1.0 - 0.5 * px.y;
+
+    float cur_patch[9];
+    for (int j = -1; j <= 1; j++) {
+        for (int i = -1; i <= 1; i++) {
+            vec2 p = uv + vec2(float(i), float(j)) * 1.5 * px;
+            p.x = clamp(p.x, xmin, xmax);
+            p.y = clamp(p.y, ymin, ymax);
+            cur_patch[(j + 1) * 3 + (i + 1)] = textureLod(cur_l4, p, 0.0).r;
+        }
+    }
+    vec2 slope;
+    vec2 g = head_rot_px(uv, sz, slope);
+    float c_zero = cost_3x3(prev_l4, cur_patch, uv, g, px, xmin, xmax, ymin, ymax);
+    float best = c_zero;
+    vec2 bd = vec2(0.0);
+    if (c_zero > 0.125) {
+        bool is_hud = false;
+        if (dot(g, g) > 0.25) {
+            float c_still = cost_3x3(prev_l4, cur_patch, uv, vec2(0.0), px, xmin, xmax, ymin, ymax);
+            if (c_still < 0.025 && c_still * 2.0 < c_zero) is_hud = true;
+        }
+        if (!is_hud) {
+            vec2 cbest_d = vec2(0.0);
+            float cbest = c_zero;
+            for (int dy = -6; dy <= 6; dy += 2) {
+                for (int dx = -6; dx <= 6; dx += 2) {
+                    if (dx == 0 && dy == 0) continue;
+                    vec2 d = vec2(float(dx), float(dy));
+                    float c = cost_3x3(prev_l4, cur_patch, uv, g + d, px, xmin, xmax, ymin, ymax) + 0.0038 * length(d);
+                    if (c < cbest) { cbest = c; cbest_d = d; }
+                }
+            }
+            best = cbest;
+            bd = cbest_d;
+            for (int dy = -1; dy <= 1; dy++) {
+                for (int dx = -1; dx <= 1; dx++) {
+                    vec2 d = cbest_d + vec2(float(dx), float(dy));
+                    float c = cost_3x3(prev_l4, cur_patch, uv, g + d, px, xmin, xmax, ymin, ymax) + 0.0038 * length(d);
+                    if (c < best) { best = c; bd = d; }
+                }
+            }
+            for (int dy = -3; dy <= 3; dy++) {
+                for (int dx = -3; dx <= 3; dx++) {
+                    if (dx == 0 && dy == 0) continue;
+                    vec2 d = vec2(float(dx), float(dy));
+                    float c = cost_3x3(prev_l4, cur_patch, uv, g + d, px, xmin, xmax, ymin, ymax) + 0.0038 * length(d);
+                    if (c < best) { best = c; bd = d; }
+                }
+            }
+            if (c_zero - best > max(0.40 * c_zero + 0.08, 0.08)) {
+                float cxm = cost_3x3(prev_l4, cur_patch, uv, g + bd + vec2(-1.0, 0.0), px, xmin, xmax, ymin, ymax);
+                float cxp = cost_3x3(prev_l4, cur_patch, uv, g + bd + vec2(1.0, 0.0), px, xmin, xmax, ymin, ymax);
+                float cym = cost_3x3(prev_l4, cur_patch, uv, g + bd + vec2(0.0, -1.0), px, xmin, xmax, ymin, ymax);
+                float cyp = cost_3x3(prev_l4, cur_patch, uv, g + bd + vec2(0.0, 1.0), px, xmin, xmax, ymin, ymax);
+                float bc = cost_3x3(prev_l4, cur_patch, uv, g + bd, px, xmin, xmax, ymin, ymax);
+                float denx = cxm - 2.0 * bc + cxp;
+                float deny = cym - 2.0 * bc + cyp;
+                vec2 sub = vec2(0.0);
+                if (denx > 1e-5) sub.x = clamp(0.5 * (cxm - cxp) / denx, -0.5, 0.5);
+                if (deny > 1e-5) sub.y = clamp(0.5 * (cym - cyp) / deny, -0.5, 0.5);
+                bd += sub;
+            } else {
+                bd = vec2(0.0);
+                best = c_zero;
+            }
+        }
+    }
+    imageStore(flow_l4, ivec2(tid), vec4(bd.x, bd.y, c_zero, best) + vec4(pc_anchor()));
+}

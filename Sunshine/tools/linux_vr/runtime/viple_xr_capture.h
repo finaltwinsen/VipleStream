@@ -129,6 +129,10 @@ namespace viple_xr {
       views_.erase(it);
     }
 
+    // on_end_frame 開頭會把 tick 加一。呼叫前先蓋章，server 才不會在戳記寫完前看到這一幀。
+    uint64_t next_tick() const { return tick_ + 1; }
+    uint64_t last_tick() const { return tick_; }
+
     // 呼叫時 wineopenxr 已鎖住 DXVK 的送出佇列，可以直接用遊戲的 VkQueue
     void on_end_frame(const EyeSource eyes[2], const std::vector<QuadDraw> &quads_in, int64_t display_time_ns) {
       tick_++;

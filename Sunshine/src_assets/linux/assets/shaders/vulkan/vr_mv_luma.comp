@@ -1,0 +1,28 @@
+#version 450
+// Pass 1：來源 → L2（寬/4 × roi_h/4）亮度。左右眼嚴格分開。
+#include "vr_mv_common.glsl"
+
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+layout(set = 0, binding = 0) uniform sampler2D src_tex;
+layout(set = 0, binding = 1, r16f) uniform writeonly image2D l2_img;
+
+void main() {
+    uvec2 tid = gl_GlobalInvocationID.xy;
+    if (tid.x >= pc.l2_w || tid.y >= pc.l2_h) return;
+    bool is_right = tid.x >= pc.l2_w / 2u;
+    float eye_w = float(pc.src_w / 2u);
+    float eye_x0 = is_right ? eye_w : 0.0;
+    float eye_x1 = eye_x0 + eye_w - 0.5;
+    float max_y = float(pc.roi_h) - 0.5;
+    float bx = float(tid.x) * 4.0;
+    float by = float(tid.y) * 4.0;
+    vec2 inv_src = vec2(1.0 / float(pc.src_w), 1.0 / float(pc.src_h));
+    float sum = 0.0;
+    vec2 offs[4] = vec2[4](vec2(1.0, 1.0), vec2(3.0, 1.0), vec2(1.0, 3.0), vec2(3.0, 3.0));
+    for (int k = 0; k < 4; k++) {
+        float sx = clamp(bx + offs[k].x, eye_x0 + 0.5, eye_x1);
+        float sy = clamp(by + offs[k].y, 0.5, max_y);
+        sum += rgb_to_luma(textureLod(src_tex, vec2(sx, sy) * inv_src, 0.0).rgb);
+    }
+    imageStore(l2_img, ivec2(tid), vec4(sum * 0.25 + pc_anchor(), 0.0, 0.0, 0.0));
+}

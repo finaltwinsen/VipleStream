@@ -1,0 +1,24 @@
+#version 450
+// Pass 2：2×2 降採樣，左右眼不跨界。尺寸在 d_src_*／d_dst_*。
+#include "vr_mv_common.glsl"
+
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+layout(set = 0, binding = 0) uniform sampler2D down_src;
+layout(set = 0, binding = 1, r16f) uniform writeonly image2D down_dst;
+
+void main() {
+    uvec2 tid = gl_GlobalInvocationID.xy;
+    if (tid.x >= pc.d_dst_w || tid.y >= pc.d_dst_h) return;
+    uint half_src_w = pc.d_src_w / 2u;
+    bool is_right = tid.x >= pc.d_dst_w / 2u;
+    uint min_x = is_right ? half_src_w : 0u;
+    uint max_x = is_right ? (pc.d_src_w - 1u) : (half_src_w - 1u);
+    uint max_y = pc.d_src_h - 1u;
+    uint x0 = clamp(tid.x * 2u, min_x, max_x);
+    uint x1 = clamp(tid.x * 2u + 1u, min_x, max_x);
+    uint y0 = clamp(tid.y * 2u, 0u, max_y);
+    uint y1 = clamp(tid.y * 2u + 1u, 0u, max_y);
+    float s = texelFetch(down_src, ivec2(x0, y0), 0).r + texelFetch(down_src, ivec2(x1, y0), 0).r
+            + texelFetch(down_src, ivec2(x0, y1), 0).r + texelFetch(down_src, ivec2(x1, y1), 0).r;
+    imageStore(down_dst, ivec2(tid), vec4(s * 0.25 + pc_anchor(), 0.0, 0.0, 0.0));
+}

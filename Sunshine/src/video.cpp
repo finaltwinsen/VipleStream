@@ -3760,13 +3760,11 @@ namespace video {
     }
 
 #if defined(__linux__)
+    // Linux VR 編碼裝置不是 avcodec／NVENC 工廠建的。不要在這裡 return：下面的 if (result) 還要寫 colorspace
+    // 與已協商的 vr_mv_*（§VR-FRUC-SRV）。平面向量那段只看 captureSource == 0，VR 場次不會進去。
     if (platf::linux_vr::is_linux_vr_display(disp)) {
       result = platf::linux_vr::try_make_encode_device(disp, config);
-      if (result) {
-        result->colorspace = colorspace;
-      }
-      return result;
-    }
+    } else
 #endif
     if (dynamic_cast<const encoder_platform_formats_avcodec *>(encoder.platform_formats.get())) {
       result = disp.make_avcodec_encode_device(pix_fmt);

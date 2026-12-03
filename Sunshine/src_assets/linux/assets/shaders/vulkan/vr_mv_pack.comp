@@ -1,0 +1,98 @@
+#version 450
+// Pass 5（1/16 退路）：L3 細格濾完再打包成 L4 網格。
+#include "vr_mv_common.glsl"
+
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+layout(set = 0, binding = 0) uniform sampler2D fine_l3;
+layout(set = 0, binding = 1) uniform sampler2D coarse_l4;
+layout(std430, set = 0, binding = 2) buffer MvBuf { uint out_mv[]; };
+layout(std430, set = 0, binding = 3) buffer StatBuf { uint out_stat[]; };
+
+void main() {
+    uvec2 tid = gl_GlobalInvocationID.xy;
+    if (tid.x >= pc.l4_w || tid.y >= pc.l4_h) return;
+    uint idx = tid.y * pc.l4_w + tid.x;
+    if ((pc.flags & 2u) == 0u) {
+        out_mv[idx] = uint(pc_anchor());
+        return;
+    }
+    vec2 po4 = (vec2(tid) + 0.5) / vec2(float(pc.l4_w), float(pc.l4_h));
+    vec2 enc_uv = fovea_unwarp_uv(po4);
+    bool is_right = tid.x >= pc.l4_w / 2u;
+    uint eye_l3_min = is_right ? (pc.l3_w / 2u) : 0u;
+    uint eye_l3_max = is_right ? (pc.l3_w - 1u) : (pc.l3_w / 2u - 1u);
+    uint eye_l4_min = is_right ? (pc.l4_w / 2u) : 0u;
+    uint eye_l4_max = is_right ? (pc.l4_w - 1u) : (pc.l4_w / 2u - 1u);
+    vec2 enc_l3_f = clamp(enc_uv * vec2(float(pc.l3_w), float(pc.l3_h)) - 0.5,
+                          vec2(float(eye_l3_min), 0.0),
+                          vec2(float(eye_l3_max), float(pc.l3_h - 1u)));
+    uint l3_x0 = uint(clamp(int(floor(enc_l3_f.x)), int(eye_l3_min), int(eye_l3_max - 1u)));
+    uint l3_y0 = uint(clamp(int(floor(enc_l3_f.y)), 0, int(pc.l3_h - 2u)));
+    vec2 sum_active = vec2(0.0);
+    vec2 max_v = vec2(0.0);
+    float max_d2 = 0.0;
+    float min_best = 9.9;
+    int active_n = 0;
+    for (uint j = 0u; j < 2u; j++) {
+        for (uint i = 0u; i < 2u; i++) {
+            vec4 f = texelFetch(fine_l3, ivec2(l3_x0 + i, l3_y0 + j), 0);
+            float d2 = dot(f.xy, f.xy);
+            if (d2 > 0.04) {
+                sum_active += f.xy;
+                active_n++;
+                if (d2 > max_d2) { max_d2 = d2; max_v = f.xy; }
+            }
+            min_best = min(min_best, f.w);
+        }
+    }
+    vec2 v_l3 = vec2(0.0);
+    if (active_n >= 2) v_l3 = sum_active / float(active_n);
+    else if (active_n == 1 && max_d2 > 0.5) v_l3 = max_v;
+    uint c4_x = uint(clamp(int(roundEven(enc_uv.x * float(pc.l4_w) - 0.5)), int(eye_l4_min), int(eye_l4_max)));
+    uint c4_y = uint(clamp(int(roundEven(enc_uv.y * float(pc.l4_h) - 0.5)), 0, int(pc.l4_h - 1u)));
+    if (dot(v_l3, v_l3) <= 0.04) {
+        vec2 nb_sum = vec2(0.0);
+        int nb_act = 0;
+        for (int dy = -1; dy <= 1; dy++) {
+            for (int dx = -1; dx <= 1; dx++) {
+                if (dx == 0 && dy == 0) continue;
+                int nx = clamp(int(c4_x) + dx, int(eye_l4_min), int(eye_l4_max));
+                int ny = clamp(int(c4_y) + dy, 0, int(pc.l4_h) - 1);
+                vec2 c = texelFetch(coarse_l4, ivec2(nx, ny), 0).xy * 2.0;
+                if (dot(c, c) > 0.25) { nb_sum += c; nb_act++; }
+            }
+        }
+        if (nb_act >= 4) v_l3 = nb_sum / float(nb_act);
+    } else if (active_n == 1 && max_d2 < 1.2) {
+        int nb_act = 0;
+        for (int dy = -1; dy <= 1; dy++) {
+            for (int dx = -1; dx <= 1; dx++) {
+                if (dx == 0 && dy == 0) continue;
+                int nx = clamp(int(c4_x) + dx, int(eye_l4_min), int(eye_l4_max));
+                int ny = clamp(int(c4_y) + dy, 0, int(pc.l4_h) - 1);
+                vec2 c = texelFetch(coarse_l4, ivec2(nx, ny), 0).xy;
+                if (dot(c, c) > 0.04) nb_act++;
+            }
+        }
+        if (nb_act == 0) v_l3 = vec2(0.0);
+    }
+    vec2 sz3 = vec2(float(pc.l3_w), float(pc.l3_h));
+    vec2 txy, slope;
+    fovea_ray_and_slope(enc_uv, txy, slope);
+    vec2 uv_sbs = (v_l3 / sz3) * slope;
+    if (!(dot(uv_sbs, uv_sbs) <= 0.0625)) uv_sbs = vec2(0.0);
+    int qx = clamp(int(roundEven(uv_sbs.x * 4096.0)), -32767, 32767);
+    int qy = clamp(int(roundEven(uv_sbs.y * 4096.0)), -32767, 32767);
+    if (abs(qx) <= 1) qx = 0;
+    if (abs(qy) <= 1) qy = 0;
+    out_mv[idx] = uint(qx & 0xFFFF) | (uint(qy & 0xFFFF) << 16);
+    if (qx != 0 || qy != 0) {
+        atomicAdd(out_stat[0], 1u);
+        float resid_norm = clamp(min_best / 9.0, 0.0, 1.0);
+        if (resid_norm > 0.10) atomicAdd(out_stat[1], 1u);
+        atomicAdd(out_stat[2], uint(roundEven(resid_norm * 256.0)));
+        float spd_l4 = length(v_l3) * 0.5;
+        atomicAdd(out_stat[3], uint(roundEven(clamp(spd_l4, 0.0, 32.0) * 256.0)));
+    }
+    if (pc_anchor() != 0.0) out_mv[idx] ^= 1u;
+}

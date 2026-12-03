@@ -71,6 +71,7 @@
 
 #if defined(__linux__) && defined(SUNSHINE_BUILD_VULKAN)
   #include "platform/linux/flat_fruc_mv_vk.h"
+  #include "platform/linux/vr_fruc_mv_vk.h"
 #endif
 
 #ifdef _WIN32
@@ -2025,13 +2026,21 @@ namespace nvhttp {
                       config::vr.gaze_fovea &&
                       neg->pcvr &&
                       (params.fovea > 100);
-    // §VR-FRUC-SRV：Windows host 開啟 vr_fruc_srv 且 client 要求 vrSrvFruc=1 時成立（PyroWave 以外、有 multilink）
-#ifdef _WIN32
+    // §VR-FRUC-SRV：host 開啟 vr_fruc_srv 且 client 要求 vrSrvFruc=1 時成立（PyroWave 以外、有 multilink）。
+    // Linux 還要這台機器的 Vulkan compute 真的建得起來，否則不要宣告能力位元。
+#if defined(_WIN32)
     neg->srv_fruc = params.srv_fruc &&
                     config::vr.fruc_srv != config::vr_t::fruc_srv_e::disabled &&
                     neg->pcvr &&
                     neg->multilink &&
                     neg->codec != ::vr::codec_e::pyrowave;
+#elif defined(__linux__) && defined(SUNSHINE_BUILD_VULKAN)
+    neg->srv_fruc = params.srv_fruc &&
+                    config::vr.fruc_srv != config::vr_t::fruc_srv_e::disabled &&
+                    neg->pcvr &&
+                    neg->multilink &&
+                    neg->codec != ::vr::codec_e::pyrowave &&
+                    platf::vr_mv_vk::available();
 #else
     neg->srv_fruc = false;
 #endif
