@@ -192,6 +192,8 @@ export default {
       uploadFailed: false,
       statusMessage: '',
       copied: false,
+      // §REVIEW-1203 #37：上一次按下時瀏覽器擋了新分頁；再按一次不再扣回報次數
+      popupRetry: false,
       info: {
         platform: 'Server Web UI',
         server_version: 'unknown',
@@ -277,6 +279,7 @@ export default {
       this.uploadFailed = false
       this.statusMessage = ''
       this.copied = false
+      this.popupRetry = false
       this.isOpen = true
       console.info('[VIPLE-REPORT] web dialog opened')
       try {
@@ -374,12 +377,23 @@ export default {
         return
       }
       const needsUpload = this.attachLog && !this.uploadCode && !this.uploadAttempted
-      const gate = this.consumeRateLimit(needsUpload ? 'upload' : 'open')
-      if (!gate.allowed) {
-        this.statusMessage = this.$t('report_problem.rate_limited', { seconds: gate.retrySeconds })
-        this.uploadFailed = true
-        console.info(`[VIPLE-REPORT] blocked rate limit kind=${needsUpload ? 'upload' : 'open'}`)
-        return
+      if (!this.popupRetry || needsUpload) {
+        const gate = this.consumeRateLimit(needsUpload ? 'upload' : 'open')
+        if (!gate.allowed) {
+          this.statusMessage = this.$t('report_problem.rate_limited', { seconds: gate.retrySeconds })
+          this.uploadFailed = true
+          console.info(`[VIPLE-REPORT] blocked rate limit kind=${needsUpload ? 'upload' : 'open'}`)
+          return
+        }
+      }
+      this.popupRetry = false
+      // §REVIEW-1203 #37：新分頁要在點擊的同步路徑上先開（上傳可能超過瀏覽器的使用者手勢時限，之後才開會被擋）。
+      // 先開 about:blank（不帶 noopener 才拿得到視窗、知道有沒有被擋），上傳完再切斷 opener、導向 GitHub。
+      let win = null
+      try {
+        win = window.open('about:blank', '_blank')
+      } catch (e) {
+        win = null
       }
       if (this.attachLog && !this.uploadCode && !this.uploadAttempted) {
         this.uploading = true
@@ -422,8 +436,20 @@ export default {
       }
 
       const url = this.issueUrl
+      if (!win || win.closed) {
+        // 被擋：不要關掉對話框（輸入與上傳代碼都留著），請使用者再按一次（那一次有新的手勢）
+        this.popupRetry = true
+        this.uploadFailed = true
+        this.statusMessage = this.$t('report_problem.popup_blocked')
+        console.warn(`[VIPLE-REPORT] popup blocked urlLen=${url.length}`)
+        return
+      }
       console.info(`[VIPLE-REPORT] open browser urlLen=${url.length}`)
-      window.open(url, '_blank', 'noopener')
+      try {
+        win.opener = null
+      } catch (e) {
+      }
+      win.location.href = url
       this.close()
     },
   },

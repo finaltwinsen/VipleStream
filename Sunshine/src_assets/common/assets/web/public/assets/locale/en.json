@@ -267,6 +267,8 @@
     "max_bitrate_desc": "The maximum bitrate (in Kbps) that VipleStream-Server will encode the stream at. If set to 0, it will always use the bitrate requested by VipleStream.",
     "minimum_fps_target": "Minimum FPS Target",
     "minimum_fps_target_desc": "The lowest effective FPS a stream can reach. A value of 0 uses the FPS requested by the client (the full rate, not half), so a static screen is still sent at close to the full stream FPS (VR streams use 10). A setting of 20 is recommended if you stream 24 or 30fps content.",
+    "flat_fruc_srv": "Server-assisted frame interpolation",
+    "flat_fruc_srv_desc": "When a client asks for server-assisted frame interpolation, compute motion vectors from the original picture on this host and send them with the video. Only sessions that ask for it do any work. The host turns it off by itself for a while when the work is too slow, and the client then uses its own interpolation.",
     "min_log_level": "Log Level",
     "min_log_level_0": "Verbose",
     "min_log_level_1": "Debug",
@@ -432,6 +434,11 @@
     "vr_render_scale_auto_desc": "Measure this game's frame times on the host and lower its render scale when it cannot hold the stream's frame rate, then raise it again when there is headroom. Only the game's render resolution changes: streaming resolution, bitrate and latency stay the same. Each game remembers its own value and uses it the next time it starts. Turn this off to always use the fixed percentage below.",
     "vr_render_scale_pct": "Render scale (%)",
     "vr_render_scale_pct_desc": "How large the game renders each eye, as a percentage of the streamed per-eye size (50-250). With automatic scale on, this is the maximum it may use. 100 renders at the streamed size; lower values are softer but cheaper for the GPU.",
+    "vr_fruc_srv": "Server-assisted VR motion vectors",
+    "vr_fruc_srv_enabled": "Enabled (recommended)",
+    "vr_fruc_srv_disabled": "Disabled",
+    "vr_fruc_srv_force_image": "Always from the picture (testing)",
+    "vr_fruc_srv_desc": "When the headset asks for it, compute motion vectors on this host's GPU from each eye's picture (head rotation removed) for frames that have no motion vectors from the game, and send them with the video for frame synthesis on the headset. Only sessions that ask for it do any work, and the host turns it off by itself for a while when the work is too slow. \"Always from the picture\" replaces game motion vectors too; use it only for comparisons.",
     "vr_shortcuts": "VR shortcuts",
     "vr_shortcuts_desc": "Steam games to treat as VR even when they are not in Steam's VR list. Separate entries with semicolons: <app id>[,auto|vr|xbox|touch] [arguments]. auto (the default) follows the existing controller check; vr always uses VR controllers; xbox always uses the virtual Xbox pad; touch presents the VR controllers to the game as Oculus Touch (for injectors such as UEVR that have no Steam Frame bindings). Example: 593600,vr -pixarkvr. Arguments are passed only when a VR session launches the game through Steam (steam.exe -applaunch). The game's normal 2D launch is unchanged.",
     "vt_coder": "VideoToolbox Coder",
@@ -533,7 +540,8 @@
     "upload_and_open": "Upload log & open GitHub",
     "open_github": "Open GitHub Issue",
     "desc_too_short": "Please describe the problem first (at least 10 characters).",
-    "rate_limited": "Report limit reached. Try again in {seconds} seconds."
+    "rate_limited": "Report limit reached. Try again in {seconds} seconds.",
+    "popup_blocked": "The browser blocked the new tab. Click the button again to open the GitHub issue."
   },
   "troubleshooting": {
     "dd_reset": "Reset Persistent Display Device Settings",

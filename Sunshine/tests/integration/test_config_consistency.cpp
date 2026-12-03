@@ -454,7 +454,22 @@ protected:
     // vr_dev_*：開發與驗測用，不給一般使用者
     "vr_dev_kick_every_s",
     "vr_dev_kick_ms",
+    "vr_dev_mvdump",
     "vr_dev_rawdump",
+
+    // §REVIEW-1203：協力補幀的診斷值（模擬慢主機、不送向量），正式使用保持預設；開關本身（flat_fruc_srv、vr_fruc_srv）在設定頁
+    "flat_fruc_srv_test_delay_ms",
+    "flat_fruc_srv_test_delay_secs",
+    "flat_fruc_srv_test_suppress",
+    "vr_fruc_srv_test_delay_ms",
+    "vr_fruc_srv_test_delay_secs",
+
+    // vr_game_mv：遊戲外掛的向量通道，只有裝了外掛的人用得到，預設 auto 就好
+    "vr_game_mv",
+    // vr_linux_capture：Linux PCVR 擷取，實驗功能，預設關
+    "vr_linux_capture",
+    // nvenc_split_encode：NVENC 分割編碼，實驗選項，預設 disabled
+    "nvenc_split_encode",
     // §PALVR-DIRECT：說明在 docs/specs/palvr_direct_submit.md，不進設定頁。
     "vr_dev_palvr_barcode",
   };

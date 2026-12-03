@@ -96,6 +96,14 @@ const config = ref(props.config)
         :config="config"
     />
 
+    <!-- §FLAT-FRUC-SRV：平面串流的主機協力補幀（client 要求時才做事） -->
+    <Checkbox class="mb-3"
+              id="flat_fruc_srv"
+              locale-prefix="config"
+              v-model="config.flat_fruc_srv"
+              default="true"
+    ></Checkbox>
+
   </div>
 </template>
 

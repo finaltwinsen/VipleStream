@@ -1609,6 +1609,119 @@ editing the `conf` file in a text editor. Use the examples as reference.
     </tr>
 </table>
 
+### flat_fruc_srv
+
+<table>
+    <tr>
+        <td>Description</td>
+        <td colspan="2">
+            Server-assisted frame interpolation for regular (non-VR) streams. When a client asks for it (the
+            frame interpolation setting on the client), the host computes motion vectors from the original
+            picture before encoding and sends them with the video (H.264, HEVC and AV1). Sessions that do not
+            ask for it do no extra work. When the vector work takes more than 40% of the frame interval for
+            15 seconds (or, with capture that delivers frames at a fixed rate, consecutive new frames arrive
+            more than 25% late), the host stops for a while and the client uses its own interpolation; it
+            tries again after 60 seconds, then 120 and 240 seconds.
+            @note{Windows uses Direct3D 11; Linux uses Vulkan compute.}
+        </td>
+    </tr>
+    <tr>
+        <td>Default</td>
+        <td colspan="2">@code{}
+            enabled
+            @endcode</td>
+    </tr>
+    <tr>
+        <td>Example</td>
+        <td colspan="2">@code{}
+            flat_fruc_srv = disabled
+            @endcode</td>
+    </tr>
+    <tr>
+        <td rowspan="2">Choices</td>
+        <td>disabled</td>
+        <td>Never compute vectors; clients that ask for it use their own interpolation.</td>
+    </tr>
+    <tr>
+        <td>enabled</td>
+        <td>Compute vectors for sessions that ask for them.</td>
+    </tr>
+</table>
+
+### flat_fruc_srv_test_delay_ms
+
+<table>
+    <tr>
+        <td>Description</td>
+        <td colspan="2">
+            Diagnostics only: add this many milliseconds after the motion vector work of every frame to
+            simulate a slow host and check that [flat_fruc_srv](#flat_fruc_srv) turns itself off and back on.
+            Keep it at 0 for normal use.
+        </td>
+    </tr>
+    <tr>
+        <td>Default</td>
+        <td colspan="2">@code{}
+            0
+            @endcode</td>
+    </tr>
+    <tr>
+        <td>Example</td>
+        <td colspan="2">@code{}
+            flat_fruc_srv_test_delay_ms = 20
+            @endcode</td>
+    </tr>
+</table>
+
+### flat_fruc_srv_test_delay_secs
+
+<table>
+    <tr>
+        <td>Description</td>
+        <td colspan="2">
+            Diagnostics only: how long [flat_fruc_srv_test_delay_ms](#flat_fruc_srv_test_delay_ms) applies.
+            0 adds the delay for the whole session; a positive value adds it only for the first that many
+            seconds, so one session shows the automatic stop and the later successful retry.
+        </td>
+    </tr>
+    <tr>
+        <td>Default</td>
+        <td colspan="2">@code{}
+            0
+            @endcode</td>
+    </tr>
+    <tr>
+        <td>Example</td>
+        <td colspan="2">@code{}
+            flat_fruc_srv_test_delay_secs = 30
+            @endcode</td>
+    </tr>
+</table>
+
+### flat_fruc_srv_test_suppress
+
+<table>
+    <tr>
+        <td>Description</td>
+        <td colspan="2">
+            Diagnostics only (Linux): negotiate server-assisted interpolation but send no vectors, to check that
+            the client falls back to its own interpolation after 2 seconds without vectors. Windows ignores it.
+        </td>
+    </tr>
+    <tr>
+        <td>Default</td>
+        <td colspan="2">@code{}
+            disabled
+            @endcode</td>
+    </tr>
+    <tr>
+        <td>Example</td>
+        <td colspan="2">@code{}
+            flat_fruc_srv_test_suppress = enabled
+            @endcode</td>
+    </tr>
+</table>
+
 ## Network
 
 ### upnp
@@ -3070,6 +3183,158 @@ not matter). Any other value is reported in the log as an invalid value and the 
         <td>Example</td>
         <td colspan="2">@code{}
             vr_render_scale_pct = 188
+            @endcode</td>
+    </tr>
+</table>
+
+### vr_fruc_srv
+
+<table>
+    <tr>
+        <td>Description</td>
+        <td colspan="2">
+            VipleStream 2.0: server-assisted motion vectors for VR frame synthesis. When the headset asks for it,
+            the host computes motion vectors on its GPU from each eye's picture (with the known head rotation
+            removed) for frames that carry no motion vectors from the game, and sends them with the video. When
+            the work takes more than 40% of the frame interval for 15 seconds the host stops for 60 seconds
+            (then 180 and 300 seconds after repeated failures) and the headset falls back to its own
+            reprojection.
+            @note{Applies to VR sessions only.}
+        </td>
+    </tr>
+    <tr>
+        <td>Default</td>
+        <td colspan="2">@code{}
+            enabled
+            @endcode</td>
+    </tr>
+    <tr>
+        <td>Example</td>
+        <td colspan="2">@code{}
+            vr_fruc_srv = disabled
+            @endcode</td>
+    </tr>
+    <tr>
+        <td rowspan="3">Choices</td>
+        <td>disabled</td>
+        <td>Never compute vectors.</td>
+    </tr>
+    <tr>
+        <td>enabled</td>
+        <td>Compute vectors for frames without game motion vectors, for sessions that ask for them.</td>
+    </tr>
+    <tr>
+        <td>force_image</td>
+        <td>Always use vectors computed from the picture, even when the game provides its own. For comparisons and debugging.</td>
+    </tr>
+</table>
+
+### vr_fruc_srv_test_delay_ms
+
+<table>
+    <tr>
+        <td>Description</td>
+        <td colspan="2">
+            Diagnostics only: add this many milliseconds (0 to 500) to the motion vector work of every VR frame
+            to simulate a slow host and check that [vr_fruc_srv](#vr_fruc_srv) turns itself off and back on.
+            Keep it at 0 for normal use.
+        </td>
+    </tr>
+    <tr>
+        <td>Default</td>
+        <td colspan="2">@code{}
+            0
+            @endcode</td>
+    </tr>
+    <tr>
+        <td>Example</td>
+        <td colspan="2">@code{}
+            vr_fruc_srv_test_delay_ms = 10
+            @endcode</td>
+    </tr>
+</table>
+
+### vr_fruc_srv_test_delay_secs
+
+<table>
+    <tr>
+        <td>Description</td>
+        <td colspan="2">
+            Diagnostics only: how long [vr_fruc_srv_test_delay_ms](#vr_fruc_srv_test_delay_ms) applies (0 to 600).
+            0 adds the delay for the whole session; a positive value adds it only for the first that many seconds.
+        </td>
+    </tr>
+    <tr>
+        <td>Default</td>
+        <td colspan="2">@code{}
+            0
+            @endcode</td>
+    </tr>
+    <tr>
+        <td>Example</td>
+        <td colspan="2">@code{}
+            vr_fruc_srv_test_delay_secs = 30
+            @endcode</td>
+    </tr>
+</table>
+
+### vr_game_mv
+
+<table>
+    <tr>
+        <td>Description</td>
+        <td colspan="2">
+            VipleStream 2.0: accept motion vectors and depth from a game plugin. With `auto` the host opens the
+            local pipe that plugins connect to while a VR session is running, and sends the game's vectors to
+            the headset for frame synthesis. `disabled` does not open the pipe.
+        </td>
+    </tr>
+    <tr>
+        <td>Default</td>
+        <td colspan="2">@code{}
+            auto
+            @endcode</td>
+    </tr>
+    <tr>
+        <td>Example</td>
+        <td colspan="2">@code{}
+            vr_game_mv = disabled
+            @endcode</td>
+    </tr>
+    <tr>
+        <td rowspan="2">Choices</td>
+        <td>auto</td>
+        <td>Open the pipe during VR sessions.</td>
+    </tr>
+    <tr>
+        <td>disabled</td>
+        <td>Do not accept game motion vectors.</td>
+    </tr>
+</table>
+
+### vr_dev_mvdump
+
+<table>
+    <tr>
+        <td>Description</td>
+        <td colspan="2">
+            Development only: write the game motion vectors of some VR frames to files for offline checks. The value
+            is `<startSec>:<frames>` (frames 1 to 2000): starting that many seconds after the first VR frame, the
+            next `<frames>` frames that carry game motion vectors are decoded in the background and written as
+            `mvpair_<frame id>.json` and `mvpair_<frame id>.bin` in the config directory. Only one dump is made
+            per server process.
+        </td>
+    </tr>
+    <tr>
+        <td>Default</td>
+        <td colspan="2">@code{}
+            (empty: off)
+            @endcode</td>
+    </tr>
+    <tr>
+        <td>Example</td>
+        <td colspan="2">@code{}
+            vr_dev_mvdump = 40:60
             @endcode</td>
     </tr>
 </table>

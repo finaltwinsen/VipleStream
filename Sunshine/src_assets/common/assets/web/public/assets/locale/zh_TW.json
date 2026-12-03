@@ -264,6 +264,8 @@
     "max_bitrate_desc": "VipleStream-Server 會以最大位元率（單位為 Kbps）來編碼串流。如果設為0，則會使用VipleStream所要求的位元率。",
     "minimum_fps_target": "最低 FPS 目標",
     "minimum_fps_target_desc": "串流可達到的最低有效 FPS。0 表示使用用戶端要求的 FPS（完整幀率，不是一半），所以畫面靜止時仍以接近完整幀率送出重複的畫面（VR 串流是 10 FPS）。如果您串流 24 或 30fps 的內容，建議設定為 20。",
+    "flat_fruc_srv": "主機協力補幀",
+    "flat_fruc_srv_desc": "用戶端要求主機協力補幀時，在這台主機上用原始畫面算動態向量，隨影像一起送出。只有提出要求的場次才會做事。主機算得太慢時會自動暫停一段時間，用戶端改用自己的補幀。",
     "min_log_level": "日誌層級",
     "min_log_level_0": "繁體",
     "min_log_level_1": "除錯",
@@ -419,6 +421,11 @@
     "vr_render_scale_auto_desc": "在主機上量這款遊戲的每幀時間：撐不住串流的幀率時自動調降它的算圖比例，有餘裕時再慢慢升回。只有遊戲的算圖解析度改變，串流解析度、位元率與延遲都不變。每款遊戲各自記住自己的值，下一次啟動生效。關掉就一律用下面的固定比例。",
     "vr_render_scale_pct": "算圖比例（%）",
     "vr_render_scale_pct_desc": "遊戲每一眼要算多大的畫面，佔串流每眼尺寸的百分比（50–250）。開著自動調整時這是上限。100 表示和串流一樣大；越低越柔但 GPU 越輕鬆。",
+    "vr_fruc_srv": "VR 主機協力向量",
+    "vr_fruc_srv_enabled": "開啟（建議）",
+    "vr_fruc_srv_disabled": "關閉",
+    "vr_fruc_srv_force_image": "一律用畫面計算（測試用）",
+    "vr_fruc_srv_desc": "頭盔要求時，遊戲沒有提供動態向量的畫面由這台主機的 GPU 從每一眼的畫面算（扣掉頭部轉動），隨影像送到頭盔補幀。只有提出要求的場次才會做事，主機算得太慢時會自動暫停一段時間。「一律用畫面計算」連遊戲提供的向量也取代，只給比對用。",
     "vr_shortcuts": "VR 捷徑",
     "vr_shortcuts_desc": "不在 Steam VR 清單裡、仍要當成 VR 遊戲的 Steam 遊戲。用分號分隔，每項是 <app id>[,auto|vr|xbox|touch] [參數]。auto（預設）照既有的手把判斷；vr 一律用 VR 手把；xbox 一律用虛擬 Xbox 手把；touch 把 VR 手把以 Oculus Touch 的型別交給遊戲（給沒有 Steam Frame 手把綁定的注入器，例如 UEVR）。例如：593600,vr -pixarkvr。參數只在 VR 開遊戲、經 Steam（steam.exe -applaunch）啟動時帶上。這個遊戲的一般 2D 啟動不受影響。",
     "vt_coder": "VideoToolbox 編碼器",
@@ -520,7 +527,8 @@
     "upload_and_open": "上傳 log 並開啟 GitHub",
     "open_github": "開啟 GitHub Issue",
     "desc_too_short": "請先描述問題（至少 10 個字）。",
-    "rate_limited": "已達回報上限，請在 {seconds} 秒後再試。"
+    "rate_limited": "已達回報上限，請在 {seconds} 秒後再試。",
+    "popup_blocked": "瀏覽器擋下了新分頁，請再按一次按鈕開啟 GitHub Issue。"
   },
   "troubleshooting": {
     "dd_reset": "重置為既存的顯示裝置設定",

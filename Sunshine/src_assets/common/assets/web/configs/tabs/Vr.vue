@@ -40,5 +40,15 @@ const config = ref(props.config)
              v-model="config.vr_render_scale_pct" />
       <div class="form-text">{{ $t('config.vr_render_scale_pct_desc') }}</div>
     </div>
+    <!-- §VR-FRUC-SRV：VR 的主機協力向量（client 要求時才做事） -->
+    <div class="mb-3">
+      <label for="vr_fruc_srv" class="form-label">{{ $t('config.vr_fruc_srv') }}</label>
+      <select id="vr_fruc_srv" class="form-select" v-model="config.vr_fruc_srv">
+        <option value="enabled">{{ $t('config.vr_fruc_srv_enabled') }}</option>
+        <option value="disabled">{{ $t('config.vr_fruc_srv_disabled') }}</option>
+        <option value="force_image">{{ $t('config.vr_fruc_srv_force_image') }}</option>
+      </select>
+      <div class="form-text">{{ $t('config.vr_fruc_srv_desc') }}</div>
+    </div>
   </div>
 </template>

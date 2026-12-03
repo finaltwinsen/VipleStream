@@ -264,6 +264,8 @@
     "max_bitrate_desc": "VipleStream-Server 的最大比特率(Kbps) 将编码流。如果设置为 0，它将始终使用月亮请求的比特率。",
     "minimum_fps_target": "最低FPS 目标",
     "minimum_fps_target_desc": "一个流可以达到的最低有效的FPS值。0 表示使用客户端请求的 FPS（完整帧率，不是一半）。 如果您流 24 或 30 fps 内容，建议设置为 20。",
+    "flat_fruc_srv": "主机协助补帧",
+    "flat_fruc_srv_desc": "客户端请求主机协助补帧时，在这台主机上用原始画面计算运动向量，随视频一起发送。只有发出请求的会话才会工作。主机计算太慢时会自动暂停一段时间，客户端改用自己的补帧。",
     "min_log_level": "日志级别",
     "min_log_level_0": "详细 (Verbose)",
     "min_log_level_1": "调试 (Debug)",
@@ -399,7 +401,12 @@
     "vr_render_scale_auto_disabled": "Fixed",
     "vr_render_scale_auto_desc": "Measure this game's frame times on the host and lower its render scale when it cannot hold the stream's frame rate, then raise it again when there is headroom. Only the game's render resolution changes: streaming resolution, bitrate and latency stay the same. Each game remembers its own value and uses it the next time it starts. Turn this off to always use the fixed percentage below.",
     "vr_render_scale_pct": "Render scale (%)",
-    "vr_render_scale_pct_desc": "How large the game renders each eye, as a percentage of the streamed per-eye size (50-250). With automatic scale on, this is the maximum it may use. 100 renders at the streamed size; lower values are softer but cheaper for the GPU."
+    "vr_render_scale_pct_desc": "How large the game renders each eye, as a percentage of the streamed per-eye size (50-250). With automatic scale on, this is the maximum it may use. 100 renders at the streamed size; lower values are softer but cheaper for the GPU.",
+    "vr_fruc_srv": "VR 主机协助向量",
+    "vr_fruc_srv_enabled": "开启（推荐）",
+    "vr_fruc_srv_disabled": "关闭",
+    "vr_fruc_srv_force_image": "始终从画面计算（测试用）",
+    "vr_fruc_srv_desc": "头显请求时，游戏没有提供运动向量的画面由这台主机的 GPU 从每只眼睛的画面计算（扣除头部转动），随视频发送到头显补帧。只有发出请求的会话才会工作，主机计算太慢时会自动暂停一段时间。“始终从画面计算”连游戏提供的向量也会替换，仅用于对比。"
   },
   "index": {
     "description": "VipleStream-Server 是供 VipleStream 使用的自建游戏串流服务。",
@@ -486,7 +493,8 @@
     "upload_and_open": "上传 log 并打开 GitHub",
     "open_github": "打开 GitHub Issue",
     "desc_too_short": "请先描述问题（至少 10 个字）。",
-    "rate_limited": "已达回报上限，请在 {seconds} 秒后重试。"
+    "rate_limited": "已达回报上限，请在 {seconds} 秒后重试。",
+    "popup_blocked": "浏览器拦截了新标签页，请再按一次按钮打开 GitHub Issue。"
   },
   "troubleshooting": {
     "dd_reset": "重置持久显示设备设置",
