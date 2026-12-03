@@ -18,6 +18,8 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <sstream>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <utility>
@@ -52,6 +54,7 @@
 #include "platform/common.h"
 #include "process.h"
 #include "rtsp.h"
+#include "state_file.h"
 #include "stun.h"
 #include "system_tray.h"
 #include "utility.h"
@@ -304,12 +307,22 @@ namespace nvhttp {
     std::lock_guard<std::recursive_mutex> lg(client_root_mtx);  // §REVIEW-1103
     pt::ptree root;
 
-    if (fs::exists(config::nvhttp.file_state)) {
-      try {
-        pt::read_json(config::nvhttp.file_state, root);
-      } catch (std::exception &e) {
-        BOOST_LOG(error) << "Couldn't read "sv << config::nvhttp.file_state << ": "sv << e.what();
-        return;
+    // §STATE-FILE（2026-12-04）：帳密也寫在這個檔，讀出到寫回整段持有同一把鎖。主檔讀不懂時用 .bak；連 .bak 也沒有才用
+    // 記憶體裡的資料重建——舊行為是讀不懂就放棄寫入，配對清單壞一次之後，重新配對永遠存不進去。
+    std::lock_guard<std::mutex> io(state_file::rmw_mutex());
+    const auto loaded = state_file::load(config::nvhttp.file_state, http::is_json);
+    if (loaded.from != state_file::source_e::none) {
+      std::istringstream in(loaded.text);
+      pt::read_json(in, root);
+      if (loaded.from == state_file::source_e::backup) {
+        BOOST_LOG(warning) << "[VIPLE-STATE] "sv << config::nvhttp.file_state << " was damaged; continuing from its backup copy"sv;
+      }
+    } else if (loaded.existed) {
+      BOOST_LOG(error) << "[VIPLE-STATE] "sv << config::nvhttp.file_state << " is damaged and has no usable backup; rebuilding it from the running server"sv;
+      if (config::sunshine.credentials_file == config::nvhttp.file_state && !config::sunshine.username.empty()) {
+        root.put("username"s, config::sunshine.username);
+        root.put("salt"s, config::sunshine.salt);
+        root.put("password"s, config::sunshine.password);
       }
     }
 
@@ -332,29 +345,49 @@ namespace nvhttp {
     }
     root.add_child("root.named_devices"s, named_cert_nodes);
 
+    std::string why;
     try {
-      pt::write_json(config::nvhttp.file_state, root);
+      std::ostringstream text;
+      pt::write_json(text, root);
+      if (!state_file::store(config::nvhttp.file_state, text.str(), http::is_json, why)) {
+        throw std::runtime_error(why);
+      }
     } catch (std::exception &e) {
       BOOST_LOG(error) << "Couldn't write "sv << config::nvhttp.file_state << ": "sv << e.what();
       return;
+    }
+    if (!why.empty()) {
+      BOOST_LOG(warning) << "[VIPLE-STATE] "sv << why;
     }
   }
 
   void load_state() {
     std::lock_guard<std::recursive_mutex> lg(client_root_mtx);  // §REVIEW-1103
-    if (!fs::exists(config::nvhttp.file_state)) {
-      BOOST_LOG(info) << "File "sv << config::nvhttp.file_state << " doesn't exist"sv;
-      http::unique_id = uuid_util::uuid_t::generate().string();
-      return;
-    }
-
     pt::ptree tree;
-    try {
-      pt::read_json(config::nvhttp.file_state, tree);
-    } catch (std::exception &e) {
-      BOOST_LOG(error) << "Couldn't read "sv << config::nvhttp.file_state << ": "sv << e.what();
-
-      return;
+    {
+      // §STATE-FILE：主檔壞了就用 .bak，並順手把主檔寫好（下次啟動不必再走這條路）
+      std::lock_guard<std::mutex> io(state_file::rmw_mutex());
+      const auto loaded = state_file::load(config::nvhttp.file_state, http::is_json);
+      if (loaded.from == state_file::source_e::none) {
+        if (!loaded.existed) {
+          BOOST_LOG(info) << "File "sv << config::nvhttp.file_state << " doesn't exist"sv;
+        } else {
+          BOOST_LOG(error) << "[VIPLE-STATE] "sv << config::nvhttp.file_state << " is damaged and has no usable backup: no device is paired until you pair again"sv;
+        }
+        http::unique_id = uuid_util::uuid_t::generate().string();
+        return;
+      }
+      std::istringstream in(loaded.text);
+      pt::read_json(in, tree);
+      if (loaded.from == state_file::source_e::backup) {
+        BOOST_LOG(warning) << "[VIPLE-STATE] "sv << config::nvhttp.file_state << " was damaged; paired devices restored from its backup copy"sv;
+        std::string why;
+        if (!state_file::store(config::nvhttp.file_state, loaded.text, http::is_json, why)) {
+          BOOST_LOG(warning) << "[VIPLE-STATE] could not repair the file: "sv << why;
+        }
+      } else if (std::string why; !state_file::ensure_backup(config::nvhttp.file_state, loaded.text, http::is_json, why)) {
+        BOOST_LOG(warning) << "[VIPLE-STATE] could not write the backup copy: "sv << why;
+      }
     }
 
     auto unique_id_p = tree.get_optional<std::string>("root.uniqueid");

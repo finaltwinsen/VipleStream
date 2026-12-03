@@ -6,6 +6,9 @@
 
 // standard includes
 #include <filesystem>
+#include <mutex>
+#include <sstream>
+#include <stdexcept>
 #include <utility>
 
 // lib includes
@@ -34,6 +37,7 @@
 #endif
 #include "process.h"
 #include "rtsp.h"
+#include "state_file.h"
 #include "utility.h"
 #include "uuid.h"
 
@@ -71,27 +75,51 @@ namespace http {
     return 0;
   }
 
+  bool is_json(const std::string &text) {
+    pt::ptree tree;
+    std::istringstream in(text);
+    try {
+      pt::read_json(in, tree);
+      return true;
+    } catch (const std::exception &) {
+      return false;
+    }
+  }
+
+  // §STATE-FILE（2026-12-04）：帳密和配對清單是同一個檔，讀寫都走 state_file（主檔壞了用 .bak，寫入是原子的）。
+  // 原本讀不懂舊檔就放棄寫入，改密碼會永遠失敗；帳密讀不到時 Web UI 還會退回「第一次設定」。
   int save_user_creds(const std::string &file, const std::string &username, const std::string &password, bool run_our_mouth) {
+    std::lock_guard<std::mutex> io(state_file::rmw_mutex());
     pt::ptree outputTree;
 
-    if (fs::exists(file)) {
-      try {
-        pt::read_json(file, outputTree);
-      } catch (std::exception &e) {
-        BOOST_LOG(error) << "Couldn't read user credentials: "sv << e.what();
-        return -1;
+    const auto loaded = state_file::load(file, is_json);
+    if (loaded.from != state_file::source_e::none) {
+      std::istringstream in(loaded.text);
+      pt::read_json(in, outputTree);
+      if (loaded.from == state_file::source_e::backup) {
+        BOOST_LOG(warning) << "[VIPLE-STATE] the credentials file was damaged; continuing from its backup copy"sv;
       }
+    } else if (loaded.existed) {
+      BOOST_LOG(error) << "[VIPLE-STATE] the credentials file is damaged and has no usable backup; writing a new one"sv;
     }
 
     auto salt = crypto::rand_alphabet(16);
     outputTree.put("username", username);
     outputTree.put("salt", salt);
     outputTree.put("password", util::hex(crypto::hash(password + salt)).to_string());
+    std::ostringstream text;
+    std::string why;
     try {
-      pt::write_json(file, outputTree);
+      pt::write_json(text, outputTree);
+      if (!state_file::store(file, text.str(), is_json, why)) {
+        throw std::runtime_error(why);
+      }
     } catch (std::exception &e) {
       BOOST_LOG(error) << "error writing to the credentials file, perhaps try this again as an administrator? Details: "sv << e.what();
       return -1;
+    }
+    if (!why.empty()) {
+      BOOST_LOG(warning) << "[VIPLE-STATE] "sv << why;
     }
 
     BOOST_LOG(info) << "New credentials have been created"sv;
@@ -99,27 +127,34 @@ namespace http {
   }
 
   bool user_creds_exist(const std::string &file) {
-    if (!fs::exists(file)) {
+    std::lock_guard<std::mutex> io(state_file::rmw_mutex());
+    const auto loaded = state_file::load(file, is_json);
+    if (loaded.from == state_file::source_e::none) {
+      if (loaded.existed) {
+        BOOST_LOG(error) << "[VIPLE-STATE] validating user credentials: the file is damaged and has no usable backup"sv;
+      }
       return false;
     }
 
     pt::ptree inputTree;
-    try {
-      pt::read_json(file, inputTree);
-      return inputTree.find("username") != inputTree.not_found() &&
-             inputTree.find("password") != inputTree.not_found() &&
-             inputTree.find("salt") != inputTree.not_found();
-    } catch (std::exception &e) {
-      BOOST_LOG(error) << "validating user credentials: "sv << e.what();
-    }
-
-    return false;
+    std::istringstream in(loaded.text);
+    pt::read_json(in, inputTree);
+    return inputTree.find("username") != inputTree.not_found() &&
+           inputTree.find("password") != inputTree.not_found() &&
+           inputTree.find("salt") != inputTree.not_found();
   }
 
   int reload_user_creds(const std::string &file) {
+    std::lock_guard<std::mutex> io(state_file::rmw_mutex());
+    const auto loaded = state_file::load(file, is_json);
+    if (loaded.from == state_file::source_e::none) {
+      BOOST_LOG(error) << "loading user credentials: the file is missing or damaged"sv;
+      return -1;
+    }
     pt::ptree inputTree;
     try {
-      pt::read_json(file, inputTree);
+      std::istringstream in(loaded.text);
+      pt::read_json(in, inputTree);
       config::sunshine.username = inputTree.get<std::string>("username");
       config::sunshine.password = inputTree.get<std::string>("password");
       config::sunshine.salt = inputTree.get<std::string>("salt");

@@ -367,7 +367,12 @@ namespace platf::config_acl {
         return true;
       }
       // Web UI 帳號、salt、密碼雜湊（單次 SHA-256，可離線暴力破解）與配對狀態；只有 SYSTEM server 讀寫
-      if (lower == L"sunshine_state.json"sv || std::find(state_names.begin(), state_names.end(), lower) != state_names.end()) {
+      // §STATE-FILE：sunshine_state.json.bak／.tmp（以及人工備份 sunshine_state.json.<任何後綴>）內容相同，一起收緊
+      const auto is_state_file = [&lower](std::wstring_view name) {
+        return lower == name || (lower.size() > name.size() && lower.starts_with(name) && lower[name.size()] == L'.');
+      };
+      if (is_state_file(L"sunshine_state.json"sv) ||
+          std::any_of(state_names.begin(), state_names.end(), [&](const std::wstring &n) { return is_state_file(n); })) {
         kind = kind_e::state;
         return true;
       }

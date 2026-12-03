@@ -24,7 +24,7 @@
  *     截斷式開檔之前先以同一個 SD 建立，沒有「先繼承 Users:RX、再收緊」的窗口；
  *   - `viplestream-svc.log` 由 viplestream-svc.exe 以同一個 SD 建立（tools/sunshinesvc.cpp）；
  *   - `sunshine_state.json` 第一次由 `--creds`／配對建立之前不存在，建立後在下一次 server 啟動時收緊；
- *     之後 save_user_creds／nvhttp save_state 以 pt::write_json 截斷寫入，SD 會保留；
+ *     之後的寫入走 state_file：暫存檔帶同樣的 DACL、再原子替換，`.bak` 也帶同樣的 DACL，權限不會變鬆；
  *   - 其他人（管理員以 Copy-Item 做的 conf 備份等）建立的檔案，在下一次 server 啟動時收緊。
  */
 #pragma once

@@ -1,0 +1,61 @@
+/**
+ * @file src/state_file.h
+ * @brief 配對清單與 Web UI 帳密檔（sunshine_state.json）的安全讀寫。
+ *
+ * 原本用 pt::write_json 直接截斷寫入，而且讀不懂舊檔就放棄：檔案只要壞一次（寫到一半被中止、磁碟滿、被別的程式改壞），
+ * 所有裝置的配對全部失效，之後重新配對、改密碼也永遠存不進去，Web UI 還會退回「第一次設定」。
+ * 這裡改成：
+ *   - 寫入：先寫暫存檔、讀回驗證、再原子替換，並把同樣的內容寫成 `<檔名>.bak`。
+ *   - 讀取：主檔**存在但讀不懂**時用 `.bak`。主檔不存在時不看 `.bak`（刪檔重設配對是使用者明確的動作）。
+ *   - `.bak` 永遠是最後一次已知正常的內容（不是上一份），所以已經取消配對的裝置不會因為還原而復活。
+ *
+ * 不依賴 boost 與 logging：純文字進、純文字出，內容是否有效由呼叫端的 valid 判斷，單元測試可以單獨編。
+ */
+#pragma once
+
+// standard includes
+#include <filesystem>
+#include <functional>
+#include <mutex>
+#include <string>
+#include <string_view>
+
+namespace state_file {
+  /// 內容是不是有效的狀態檔（例如能不能解析成 JSON）
+  using validator_t = std::function<bool(const std::string &)>;
+
+  enum class source_e {
+    none,  ///< 沒有可用的內容
+    main,  ///< 主檔
+    backup  ///< 主檔壞了，用 .bak
+  };
+
+  struct loaded_t {
+    source_e from = source_e::none;
+    bool existed = false;  ///< 主檔存在（可能是壞的）
+    std::string text;
+  };
+
+  /// 「讀出、修改、寫回」整段都要持有：配對（nvhttp）與帳密（Web UI）寫的是同一個檔
+  std::mutex &rmw_mutex();
+
+  /// `<file>.bak`
+  std::filesystem::path backup_path(const std::filesystem::path &file);
+
+  loaded_t load(const std::filesystem::path &file, const validator_t &valid);
+
+  /**
+   * @brief 原子寫入 text，並把同樣的內容寫到 `.bak`。
+   * @param error 失敗時的原因（不含檔案內容）
+   * @return 主檔寫成功就回 true；改用直接覆寫、或只有 `.bak` 寫失敗時仍回 true，error 帶說明
+   */
+  bool store(const std::filesystem::path &file, std::string_view text, const validator_t &valid, std::string &error);
+
+  /**
+   * @brief 主檔剛讀成功（內容是 text）時呼叫：`.bak` 不存在或內容不同就補上。
+   *
+   * 從舊版升級上來的安裝沒有 `.bak`，不補的話要等下一次配對或改密碼才受保護；手動改過主檔時也要跟上。
+   * @return `.bak` 已經相同，或補成功
+   */
+  bool ensure_backup(const std::filesystem::path &file, std::string_view text, const validator_t &valid, std::string &error);
+}  // namespace state_file
