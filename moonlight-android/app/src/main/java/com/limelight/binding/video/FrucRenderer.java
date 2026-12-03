@@ -157,6 +157,12 @@ public class FrucRenderer implements IFrucBackend {
     // interpolated frame, OR at least reduces the V-sync block penalty.
     private long vsyncPeriodNs = 11_111_111L;  // 1e9 / 90
 
+    // §FRUC-RATE：向主機要的幀率（輸出是它的兩倍）。0＝不知道，節拍沿用面板最高更新率。
+    private int sourceFps = 0;
+    // §FRUC-RATE：每 300 張印一次串流中的實際更新率；低於輸出時多印一行警告（只印一次）。
+    private android.view.Display display;
+    private boolean slowDisplayLogged = false;
+
     // VipleStream v17: frame gap detection + connection quality
     private long lastRenderTimeMs = 0;
     private int renderFrameCount = 0;
@@ -186,6 +192,9 @@ public class FrucRenderer implements IFrucBackend {
     @Override public void setConnectionPoor(boolean poor) { this.connectionPoor = poor; }
     @Override public void setQualityLevel(int level) { this.qualityLevel = Math.max(0, Math.min(2, level)); }
 
+    /** §FRUC-RATE：主機的出幀率，要在 initialize() 之前設。 */
+    public void setSourceFrameRate(int fps) { this.sourceFps = Math.max(0, fps); }
+
     /**
      * §I.A1 spike: derive the per-vsync period from the Context's default
      * Display so the eglPresentationTimeANDROID hint between the dual
@@ -197,6 +206,9 @@ public class FrucRenderer implements IFrucBackend {
      * Don't try to read this from MediaCodecDecoderRenderer.refreshRate:
      * that field is the stream/redraw rate (e.g. 22 for FRUC requesting
      * 45fps from server), not the Display's actual refresh.
+     *
+     * §FRUC-RATE（2026-12-04）：呼叫端用 setSourceFrameRate() 交了主機幀率時，節拍改用它的兩倍
+     * （補幀的輸出幀），不是面板更新率；沒交才照上面用面板最高更新率。原因見下面 sourceFps 那段。
      */
     private void initVsyncPeriod() {
         try {
@@ -222,6 +234,19 @@ public class FrucRenderer implements IFrucBackend {
                     if (hz < 1f) {
                         android.view.Display.Mode mode = d.getMode();
                         hz = (mode != null) ? mode.getRefreshRate() : d.getRefreshRate();
+                    }
+                    display = d;
+                    if (sourceFps > 0) {
+                        // §FRUC-RATE：真影像排在補出來那張的下一個「輸出幀」，不是面板最高更新率的下一格。
+                        // 指定了呈現時間的影像不受「一個 vsync 只收一張」的背壓限制（SurfaceFlinger 只對沒指定時間的
+                        // 交易套用），兩張落在同一個 vsync 時，先到的補幀影像會被真影像取代。舊算法在主機 30 fps、
+                        // 面板 60 Hz（Pixel 5 設 60）時用 90 Hz 的 11.1 ms，約三分之一的相位整段丟掉補幀影像；
+                        // 120 Hz 面板則是補幀影像只停 8.3 ms、真影像停 25 ms。主機 45 fps 配 90 Hz 時兩種算法相同。
+                        this.vsyncPeriodNs = 1_000_000_000L / (2L * sourceFps);
+                        Log.i(TAG, "[VIPLE-REFRESH] interpolation output " + (2 * sourceFps) + " fps (host " + sourceFps
+                                + "): present period " + vsyncPeriodNs + "ns; display now " + d.getRefreshRate()
+                                + " Hz, panel max " + hz + " Hz");
+                        return;
                     }
                     if (hz > 1f) {
                         this.vsyncPeriodNs = (long)(1_000_000_000.0 / hz);
@@ -742,6 +767,9 @@ public class FrucRenderer implements IFrucBackend {
         if (frameCount <= 5 || frameCount % 300 == 0) {
             logToFile("frame=" + frameCount + " interpolated (total=" + interpolatedCount + ") fps=" + currentOutputFps);
         }
+        if (frameCount % 300 == 0) {
+            logDisplayRate();
+        }
 
         // §B-DUMP-ANDROID: cycle complete — fence + drain ready slots.
         if (shouldDump) frucDump.commitCycleAndDrainReady();
@@ -752,6 +780,25 @@ public class FrucRenderer implements IFrucBackend {
         }
 
         return true;
+    }
+
+    /**
+     * §FRUC-RATE：串流中這個 app 實際被允許的更新率（含省電模式、遊戲模式等系統限制），跟補幀輸出比對。
+     * 低於輸出就表示補出來的影像有一部分會被系統丟掉。Display 的方法可以在別的執行緒呼叫，300 張才讀一次。
+     */
+    private void logDisplayRate() {
+        if (display == null || sourceFps <= 0) {
+            return;
+        }
+        final float displayHz = display.getRefreshRate();
+        final int outputFps = 2 * sourceFps;
+        Log.i(TAG, "[VIPLE-REFRESH] streaming: display " + displayHz + " Hz, interpolation output " + outputFps
+                + " fps, measured " + currentOutputFps + " fps");
+        if (!slowDisplayLogged && displayHz > 1f && displayHz < outputFps * 0.9f) {
+            slowDisplayLogged = true;
+            Log.w(TAG, "[VIPLE-REFRESH] display runs at " + displayHz + " Hz, below the " + outputFps
+                    + " fps interpolation output: some interpolated frames are dropped (battery saver or a system limit changed after the stream started?)");
+        }
     }
 
     private void convertOesToRgba(int targetTex) {

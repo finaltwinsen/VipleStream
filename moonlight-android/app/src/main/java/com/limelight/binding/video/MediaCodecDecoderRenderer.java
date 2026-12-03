@@ -1273,6 +1273,8 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
                 try {
                     FrucRenderer gles = new FrucRenderer(context);
                     gles.setQualityLevel(prefs.frucQuality);
+                    // §FRUC-RATE：refreshRate 是向主機要的幀率（setup 先設好才會走到這裡），輸出是它的兩倍
+                    gles.setSourceFrameRate(refreshRate);
                     Surface frucInput = gles.initialize(renderTarget.getSurface(), w, h);
                     if (frucInput != null) {
                         frucRenderer = gles;

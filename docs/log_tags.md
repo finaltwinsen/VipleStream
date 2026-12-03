@@ -2833,3 +2833,18 @@ host `Sunshine/src/tailscale_path.cpp`；client `backend/tailscalepath.cpp`
 - client `Loaded N new gamepad mappings` 的行數：GUI 啟動 1 行（原 2 行）、平面 CLI 串流 3 行（原 4 行）、頭盔 VR 子行程 2 行（原 4 行）、VR 介面 1 行（原 2 行）。命令列的 `stream`／`quit` 不檢查更新、不另外輪詢已知主機（每台主機只會有一次 `is now online`）。
 - Android `[VIPLE-PCLIST] shortcut confirmed for <主機名稱>`：主機清單輪詢確認這台主機的啟動器捷徑存在、名稱正確，並記進行程內的表；之後同名同主機的輪詢不再呼叫 ShortcutManager。每台主機每個行程正常只出現一次（改名、刪除後重加、重新配對、捷徑被擠掉後補回時會再出現）；每輪都出現＝有東西一直在清表。`[VIPLE-PCLIST] saved <主機名稱> (persisted fields changed)`：輪詢結果讓要存進資料庫的欄位（名稱、各位址與埠、MAC、釘選的憑證）有變才寫一次資料庫；靜置時不該出現，一直出現＝某個欄位每輪在變。
 - Android `[VIPLE-VK-PROBE]`：app 啟動時不再出現（原本每次開 app 約 90～160 行）；只在 Vulkan 補幀後端初始化（`VkBackend.initialize()`）時出現。
+
+### `[VIPLE-REFRESH]` —— Android：串流時螢幕實際會用的更新率（client，§FRUC-RATE，2026-12-04）
+
+```
+[VIPLE-REFRESH] selected=<挑的模式> panel=<面板現在> app=<本 app 被允許的> powerSave=<bool> userPeak=<Hz|0> sdk=<n> -> <採用的 Hz> (selected|current|game-default|locked|battery-saver|user-peak)
+[VIPLE-REFRESH] display limited to <Hz> Hz (below 50): interpolation off for this session, requesting <fps> FPS directly
+[VIPLE-REFRESH] setFrameRate <Hz> for interpolation output <fps> FPS
+[VIPLE-REFRESH] interpolation output <fps> fps (host <fps>): present period <ns>ns; display now <Hz> Hz, panel max <Hz> Hz
+[VIPLE-REFRESH] streaming: display <Hz> Hz, interpolation output <fps> fps, measured <fps> fps          ← 每 300 張一次
+[VIPLE-REFRESH] display runs at <Hz> Hz, below the <fps> fps interpolation output: …                    ← 只印一次的警告
+```
+- 起因：Android 15 起系統對遊戲類 app 預設限 60 fps，串流畫面出現之前 `Display.getRefreshRate()` 在 90 Hz 面板讀到 45
+  （120 Hz 讀到 60）。舊版拿這個值當上限，開補幀再砍半，只向主機要 22 fps；不開補幀時這個值也會送給主機當擷取節拍。
+- `game-default`＝讀值只是遊戲預設，串流畫面投票後會回到挑的模式；`locked`＝比遊戲預設還低，真的被系統鎖住；
+  `battery-saver`／`user-peak`＝省電模式或使用者關掉高更新率，而且面板現在確實沒有跑得更快。

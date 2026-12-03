@@ -49,6 +49,7 @@ import com.limelight.utils.QuestSupport;
 import com.limelight.utils.ServerHelper;
 import com.limelight.utils.ShortcutHelper;
 import com.limelight.utils.SpinnerDialog;
+import com.limelight.utils.StreamRefreshRate;
 import com.limelight.utils.UiHelper;
 import com.limelight.vr.QxrNative;
 import com.limelight.vr.QxrVideoTest;
@@ -70,6 +71,7 @@ import android.content.SharedPreferences;
 import android.content.pm.ActivityInfo;
 import android.content.pm.PackageManager;
 import android.content.res.Configuration;
+import android.content.res.Resources;
 import android.graphics.Color;
 import android.graphics.Point;
 import android.graphics.Rect;
@@ -87,7 +89,9 @@ import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.IBinder;
 import android.os.Looper;
+import android.os.PowerManager;
 import android.os.SystemClock;
+import android.provider.Settings;
 import android.util.DisplayMetrics;
 import android.util.Rational;
 import android.util.TypedValue;
@@ -199,6 +203,8 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     private String appName;
     private NvApp app;
     private float desiredRefreshRate;
+    // §FRUC-RATE：補幀時畫面每秒實際送出的張數（主機幀率的兩倍）；沒補幀是 0。surfaceCreated 投票用。
+    private int frucOutputFps;
 
     private InputCaptureProvider inputCaptureProvider;
     private int modifierFlags = 0;
@@ -891,18 +897,33 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         // which is exactly what FRUC wants — better source frame quality means better
         // motion vectors and warps. Do NOT scale prefConfig.bitrate here without re-deriving
         // strategy (a/b/c) from docs/TODO.md §F? — see logged effective per-frame bitrate.
+        // §FRUC-RATE：螢幕把目標壓到 50 以下時改成不補幀。/launch 的幀率要跟著實際要的幀率（見 setLaunchRefreshRate）。
+        boolean frucDirectFallback = false;
         if (prefConfig.enableFruc) {
             // Auto-cap to display refresh rate (FRUC will double it locally)
             int frucTargetFps = Math.min(prefConfig.fps, roundedRefreshRate);
-            // Server gets half — FRUC doubles it back
-            chosenFrameRate = frucTargetFps / 2;
-            int perFrameKbits = chosenFrameRate > 0 ? prefConfig.bitrate / chosenFrameRate : 0;
-            int vanillaPerFrameKbits = frucTargetFps > 0 ? prefConfig.bitrate / frucTargetFps : 0;
-            LimeLog.info("[FRUC] Display=" + roundedRefreshRate + "Hz, target=" + frucTargetFps
-                         + "FPS, requesting " + chosenFrameRate + "FPS from server (FRUC 2x)");
-            LimeLog.info("[FRUC] bitrate strategy (a): total=" + prefConfig.bitrate + "kbps unchanged, "
-                         + "effective per-frame=" + perFrameKbits + "kbits "
-                         + "(2x vanilla " + vanillaPerFrameKbits + "kbits @ " + frucTargetFps + "FPS)");
+            if (StreamRefreshRate.tooSlowToInterpolate(prefConfig.fps, roundedRefreshRate)) {
+                // §FRUC-RATE：系統真的把畫面鎖在這麼低時，補幀只會向主機要不到一半、畫面更抖。
+                // 這一場不補幀，直接要螢幕跑得到的幀率。prefConfig 是這個 Activity 自己的副本，不會寫回設定。
+                prefConfig.enableFruc = false;
+                frucDirectFallback = true;
+                chosenFrameRate = frucTargetFps;
+                LimeLog.info("[VIPLE-REFRESH] display limited to " + roundedRefreshRate + " Hz (below "
+                        + StreamRefreshRate.MIN_INTERPOLATED_HZ + "): interpolation off for this session, requesting "
+                        + chosenFrameRate + " FPS directly");
+            }
+            else {
+                // Server gets half — FRUC doubles it back
+                chosenFrameRate = frucTargetFps / 2;
+                frucOutputFps = frucTargetFps;
+                int perFrameKbits = chosenFrameRate > 0 ? prefConfig.bitrate / chosenFrameRate : 0;
+                int vanillaPerFrameKbits = frucTargetFps > 0 ? prefConfig.bitrate / frucTargetFps : 0;
+                LimeLog.info("[FRUC] Display=" + roundedRefreshRate + "Hz, target=" + frucTargetFps
+                             + "FPS, requesting " + chosenFrameRate + "FPS from server (FRUC 2x)");
+                LimeLog.info("[FRUC] bitrate strategy (a): total=" + prefConfig.bitrate + "kbps unchanged, "
+                             + "effective per-frame=" + perFrameKbits + "kbits "
+                             + "(2x vanilla " + vanillaPerFrameKbits + "kbits @ " + frucTargetFps + "FPS)");
+            }
         }
         if (prefConfig.framePacing == PreferenceConfiguration.FRAME_PACING_CAP_FPS) {
             if (prefConfig.fps >= roundedRefreshRate) {
@@ -957,7 +978,8 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                 .setResolution(prefConfig.width, prefConfig.height)
                 // §REVIEW-1104（使用者決策 B）：開補幀時 host 顯示器／遊戲跟實際串流幀率（半幀）對齊，與 Qt 一致——
                 // 全幀時 host 從 120 張挑 60 張，間隔不均會讓補出來的動作抖，GPU 也白畫一半
-                .setLaunchRefreshRate(prefConfig.enableFruc ? chosenFrameRate : prefConfig.fps)
+                // §FRUC-RATE：螢幕太慢而改成不補幀時，也用這一場實際要的幀率
+                .setLaunchRefreshRate(prefConfig.enableFruc || frucDirectFallback ? chosenFrameRate : prefConfig.fps)
                 .setRefreshRate(chosenFrameRate)
                 .setApp(app)
                 .setBitrate(prefConfig.bitrate)
@@ -970,9 +992,9 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                 // 主機向量預算用 clientRefreshRateX100（見 Sunshine video.cpp flat_mv_fps），不是整數 fps。
                 // 補幀把主機出幀砍半。若這裡仍送面板更新率，預算是面板的一幀、實際間隔約兩倍，
                 // 主機會在約 18 秒後以 host_fps 停用協力補幀。開補幀時改送實際要求的出幀率。
-                .setClientRefreshRateX100(prefConfig.enableFruc && chosenFrameRate > 0
-                        ? chosenFrameRate * 100
-                        : (int) (displayRefreshRate * 100))
+                // §FRUC-RATE：主機也拿這個值當精確的擷取節拍。不補幀時跟要求的幀率對不上（例如 60 fps 配 45），
+                // 主機只擷取 45 張、其餘補重複畫面，所以只有差不到 0.3%（59.94 配 60）才送螢幕更新率。
+                .setClientRefreshRateX100(StreamRefreshRate.clientRefreshRateX100(chosenFrameRate, displayRefreshRate))
                 .setAudioConfiguration(prefConfig.audioConfiguration)
                 .setColorSpace(decoderRenderer.getPreferredColorSpace())
                 .setColorRange(decoderRenderer.getPreferredColorRange())
@@ -1606,7 +1628,45 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         else {
             // Use the lower of the current refresh rate and the selected refresh rate.
             // The preferred refresh rate may not actually be applied (ex: Battery Saver mode).
-            return Math.min(getWindowManager().getDefaultDisplay().getRefreshRate(), displayRefreshRate);
+            // §FRUC-RATE：Android 15 起「目前的更新率」含遊戲預設的 60 fps 限制（90 Hz 面板讀到 45），
+            // 串流 Surface 的 setFrameRate 會蓋過它。Android 14 以前照舊取小，規則見 StreamRefreshRate.expected()。
+            return expectedPhoneRefreshRate(displayRefreshRate);
+        }
+    }
+
+    // §FRUC-RATE：串流畫面出現之後手機螢幕實際會用的更新率。讀值在這裡收齊並印成一行，判斷在 StreamRefreshRate。
+    private float expectedPhoneRefreshRate(float selectedHz) {
+        Display display = getWindowManager().getDefaultDisplay();
+        float appHz = display.getRefreshRate();
+        // targetSdk 31 起 getMode() 回面板的實體更新率，getRefreshRate() 回本 app 被允許的更新率
+        float panelHz = display.getMode().getRefreshRate();
+        PowerManager powerManager = (PowerManager) getSystemService(Context.POWER_SERVICE);
+        boolean powerSave = powerManager != null && powerManager.isPowerSaveMode();
+        float userPeak = readUserPeakRefreshRate();
+        StreamRefreshRate.Result expected = StreamRefreshRate.expected(
+                Build.VERSION.SDK_INT, selectedHz, panelHz, appHz, powerSave, userPeak);
+        LimeLog.info("[VIPLE-REFRESH] selected=" + selectedHz + " panel=" + panelHz + " app=" + appHz
+                + " powerSave=" + powerSave + " userPeak=" + userPeak + " sdk=" + Build.VERSION.SDK_INT
+                + " -> " + expected.hz + " (" + expected.reason + ")");
+        return expected.hz;
+    }
+
+    // §FRUC-RATE：使用者的高更新率設定。系統用 max(min_refresh_rate, peak_refresh_rate) 當上限，peak 沒寫過時用裝置預設。
+    // 兩個鍵在 AOSP 標了 @Readable，一般 app 讀得到；廠商拿掉或讀不到就當沒有上限（0）。
+    private float readUserPeakRefreshRate() {
+        try {
+            float deviceDefault = 0f;
+            Resources system = Resources.getSystem();
+            int id = system.getIdentifier("config_defaultPeakRefreshRate", "integer", "android");
+            if (id != 0) {
+                deviceDefault = system.getInteger(id);
+            }
+            float peak = Settings.System.getFloat(getContentResolver(), "peak_refresh_rate", deviceDefault);
+            float min = Settings.System.getFloat(getContentResolver(), "min_refresh_rate", 0f);
+            return StreamRefreshRate.userPeakHz(min, peak);
+        } catch (RuntimeException e) {
+            LimeLog.warning("[VIPLE-REFRESH] cannot read the refresh rate setting: " + e);
+            return 0f;
         }
     }
 
@@ -4945,6 +5005,16 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             // prepareDisplayForRendering(). This will usually be the highest refresh rate that our
             // frame rate evenly divides into, which ensures the lowest possible display latency.
             desiredFrameRate = desiredRefreshRate;
+        }
+
+        // §FRUC-RATE：補幀時畫面每秒實際送出 frucOutputFps 張。使用者設定高過面板（例如 90 Hz 面板設 120）、
+        // 或省電模式把輸出壓到 60 時，投的值不是輸出的整數倍，系統會自己挑（Android 15 還可能被遊戲預設拉到 60）。
+        // 這時改投實際輸出的張數；是整數倍（120 Hz 配 60）就照舊，延遲較低。
+        if (frucOutputFps > 0 && Math.round(desiredFrameRate) % frucOutputFps != 0) {
+            desiredFrameRate = frucOutputFps;
+        }
+        if (frucOutputFps > 0) {
+            LimeLog.info("[VIPLE-REFRESH] setFrameRate " + desiredFrameRate + " for interpolation output " + frucOutputFps + " FPS");
         }
 
         // Tell the OS about our frame rate to allow it to adapt the display refresh rate appropriately
