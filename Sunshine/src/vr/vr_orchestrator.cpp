@@ -21,6 +21,7 @@
 #include "src/logging.h"
 #include "src/platform/common.h"
 #include "src/rtsp.h"  // §PALVR-DESKTOP-RESTORE：rtsp_stream::session_count()
+#include "src/steam_relaunch.h"  // §STEAM-RELAUNCH：proc::steam_game_closing()
 #include "vr_bridge.h"
 #include "vr_orchestrator.h"
 #include "vr_platform.h"
@@ -710,6 +711,20 @@ namespace vr::orchestrator {
       }
 #endif
 #ifdef _WIN32
+      // §STEAM-RELAUNCH：使用者剛結束同一款遊戲、它還沒關完就又啟動。現在就往下走的話，CONFLICT 會把快要關掉的那一個
+      // 當成「留著給斷線後接回的遊戲」（rearm），送出的啟動也多半被 Steam 放棄（舊的還在），啟動後指令（注入器）也可能
+      // 找到舊的那一個。先等它過去（最久十幾秒，狀態停在 PRECHECK；/launch 早就回應了）
+      if (::proc::steam_game_closing(job.app.steam_app_id)) {
+        const auto closing_t0 = steady::now();
+        BOOST_LOG(info) << "[VIPLE-STEAM-RELAUNCH] " << job.app.name << ": the previous run is still closing - VR startup waits for it";
+        const bool gone = wait_for(30s, [&job]() {
+          return !::proc::steam_game_closing(job.app.steam_app_id);
+        });
+        if (stop_requested()) {
+          return;
+        }
+        step("previous-run-closed", gone, gone ? ""s : "timeout"s, closing_t0);
+      }
       // 跟 rtsp.cpp 同一個判斷：pcvr、不是網路測試、捷徑有 direct。沒有就整段維持原流程。
       if (job.neg.pcvr && !job.neg.bench && !job.app.steam_app_id.empty() && shortcuts::direct_for(config::vr.shortcuts, job.app.steam_app_id)) {
         run_direct_session(job);

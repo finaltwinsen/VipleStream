@@ -2415,6 +2415,20 @@ action 的數字：1 結束串流、2 重新置中、3 放大、4 縮小、5 開
 ```
 - 只在 /cancel（使用者按「結束 APP」）觸發；斷線、快捷鍵中斷串流、閒置收尾都不會關遊戲。
 
+### `[VIPLE-STEAM-RELAUNCH]` —— 結束 Steam 遊戲後馬上又開同一款（server，§STEAM-RELAUNCH，2026-12-04）
+
+```
+[VIPLE-STEAM-RELAUNCH] <遊戲>: the previous run is still closing - the game starts once it is gone   ← 平面：/launch 照常回應、串流照常開，啟動指令先不跑
+[VIPLE-STEAM-RELAUNCH] app=<appid>: the previous run has closed - starting the game now (waited <ms> ms)   ← 看門狗在舊的行程消失後才跑啟動指令（下一行是 Executing: [steam://…]）
+[VIPLE-STEAM-RELAUNCH] <遊戲>: the previous run is still closing - VR startup waits for it        ← VR：編排器停在 PRECHECK 等，等完印下一行
+[VIPLE-VR-ORCH] step=previous-run-closed result=ok|fail reason=timeout ms=<等了多久>
+```
+- 起因：上面的「結束 APP」最多要等 10 秒才強制結束，而且在背景做。舊的還活著時請 Steam 啟動同一款，Steam 只等舊的一下子
+  （約 1.4 秒內消失才會開），等不到就放棄；看門狗又把舊的那一個當成這一場的遊戲，它一結束就把新場次收掉（client 收到 0x80030023）。
+- 舊的消失之後 Steam 的「執行中」旗標還會停 2～3 秒；這段時間（關完後 5 秒內）看門狗不把「執行中」算成這一場的遊戲，
+  所以快速重開時 `[steam-watchdog <appid>] game running` 會比啟動晚幾秒才出現。
+- 只有 /cancel（或串流控制選單的「結束 App」）關過的 Steam 遊戲會這樣；斷線重連、接手還開著的遊戲、Desktop、非 Steam 的 app 都不受影響。
+
 ### `[VIPLE-VR-SHORTCUT]` —— 不在 Steam VR 清單的遊戲當成 VR，並帶啟動參數（server，§VR-SHORTCUT，2026-11-23）
 
 `src/vr/vr_shortcuts.h` 解析 `vr_shortcuts`；`process.cpp` 的 Steam 自動匯入套到遊戲清單；`vr_platform_win.cpp` 的 `launch_vr_app` 負責啟動。

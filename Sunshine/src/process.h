@@ -174,6 +174,8 @@ namespace proc {
      * 目前的 app 是 Steam 遊戲時，在背景先請它安裝資料夾底下的程式正常關閉
      *（以登入使用者身分跑 taskkill），10 秒內沒關的才強制結束。不會阻塞呼叫端。
      * 只能從 /cancel 呼叫：terminate() 也會在啟動器結束、換 app 等時機被呼叫。
+     * §STEAM-RELAUNCH：同時把這款遊戲登記成「關閉中」（steam_relaunch.h），關完之前同一款的下一次啟動
+     *（平面由看門狗、VR 由編排器）會先等它，看門狗也不會把它當成新的那一次。
      */
     void quit_steam_game();
 
@@ -281,7 +283,7 @@ namespace proc {
     // and gets assigned to the singleton).  Functionally identical
     // since `proc` is a singleton anyway.
     static std::atomic<uint64_t> _steam_watchdog_gen;
-    void start_steam_watchdog_(uint32_t app_id);
+    void start_steam_watchdog_(uint32_t app_id, bool launch_later);
     void stop_steam_watchdog_();
 
     // §M.1.f.2 idle reconcile (2026-05-14) — owner activity bookkeeping

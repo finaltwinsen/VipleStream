@@ -39,6 +39,7 @@
 #include "vr/vr_padmode.h"
 #include "vr/vr_platform.h"
 #include "vr/vr_shortcuts.h"
+#include "steam_relaunch.h"
 #include "system_tray.h"
 #include "utility.h"
 
@@ -319,7 +320,35 @@ namespace proc {
     }
     return result;
   }
+
+  // §STEAM-RELAUNCH：正在關閉的 Steam 遊戲（見 steam_relaunch.h）。故意不解構：關閉流程與看門狗都是 detached 執行緒，
+  // 行程結束、靜態物件解構的時候可能還在用。
+  static steam_closing_t &steam_closing() {
+    static auto &closing = *new steam_closing_t;
+    return closing;
+  }
+
+  /// 不是數字就回 0（0 不會有紀錄）
+  static uint32_t parse_steam_app_id(const std::string &steam_app_id) {
+    try {
+      return static_cast<uint32_t>(std::stoul(steam_app_id));
+    } catch (const std::exception &) {
+      return 0;
+    }
+  }
 #endif  // _WIN32
+
+  bool steam_game_closing(const std::string &steam_app_id) {
+#ifdef _WIN32
+    const uint32_t app_id = parse_steam_app_id(steam_app_id);
+    const auto now = std::chrono::steady_clock::now();
+    return steam_closing().closing(app_id, now) ||
+           (steam_closing().flag_may_be_old(app_id, now) && read_steam_app_running(app_id) == 1);
+#else
+    (void) steam_app_id;
+    return false;
+#endif
+  }
 
   // VipleStream H Phase 2.4: when the Steam game we launched exits,
   // tear down the streaming session instead of falling back to the
@@ -336,23 +365,41 @@ namespace proc {
   //     launch in Steam UI or owned-but-not-installed dialog.
   //   - Phase B (waiting for game to exit) has no timeout — games
   //     can run for hours.
-  void proc_t::start_steam_watchdog_(uint32_t app_id) {
+  //   - §STEAM-RELAUNCH：launch_later＝同一款遊戲上一次的還沒關完，execute() 沒有跑啟動指令，
+  //     由這條執行緒在它關完之後跑（見 execute()）。
+  void proc_t::start_steam_watchdog_(uint32_t app_id, bool launch_later) {
 #ifdef _WIN32
     // Bump generation; any watchdog still running for the previous
     // launch will see the mismatch and exit at its next poll tick.
     uint64_t my_gen = ++_steam_watchdog_gen;
 
+    std::function<void()> launch;
+    if (launch_later) {
+      launch = [cmd = _app.cmd, elevated = _app.elevated, env = _env]() {
+        boost::filesystem::path working_dir;  // steam:// 網址沒有工作目錄（同 find_working_directory()）
+        std::error_code ec;
+        BOOST_LOG(info) << "Executing: ["sv << cmd << ']';
+        auto child = platf::run_command(elevated, true, cmd, working_dir, env, nullptr, ec, nullptr);
+        if (ec) {
+          BOOST_LOG(warning) << "Couldn't run ["sv << cmd << "]: System: "sv << ec.message();
+        } else {
+          child.detach();
+        }
+      };
+    }
+
     // Capture `this` so we can read `_steam_watchdog_gen` directly.
     // `proc` is a global singleton with static lifetime so the
     // capture is safe even though the thread is detached and may
     // outlive any call frame.
-    std::thread([this, app_id, my_gen]() {
+    std::thread([this, app_id, my_gen, launch = std::move(launch)]() mutable {
       // 250 ms poll: balances "snappy detection of game exit" against
       // CPU cost (registry read is ~µs but we only need sub-second
       // detection). Shorter = less time the host desktop is visible
       // to the client between game-window-closes and stream-disconnect.
       const auto poll_interval = std::chrono::milliseconds(250);
-      const auto start_deadline = std::chrono::steady_clock::now() + std::chrono::minutes(5);
+      const auto watch_t0 = std::chrono::steady_clock::now();
+      const auto start_deadline = watch_t0 + std::chrono::minutes(5);
 
       BOOST_LOG(info) << "[steam-watchdog "sv << app_id << "] started, waiting for game to launch"sv;
 
@@ -381,11 +428,26 @@ namespace proc {
       });
 #endif
       while (_steam_watchdog_gen.load() == my_gen) {
+        if (launch && !steam_closing().closing(app_id, std::chrono::steady_clock::now())) {
+          // 和 execute()／terminate() 同一把鎖：拿到之後世代沒變，才代表這一場還在（沒有被結束、也沒有被新的一場取代）
+          std::lock_guard<std::recursive_mutex> state_lk(_state_mutex);
+          if (_steam_watchdog_gen.load() != my_gen) {
+            break;
+          }
+          BOOST_LOG(info) << "[VIPLE-STEAM-RELAUNCH] app="sv << app_id << ": the previous run has closed - starting the game now (waited "sv
+                          << std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - watch_t0).count() << " ms)"sv;
+          launch();
+          launch = nullptr;
+        }
+
         const uint32_t cur = read_steam_running_app_id();
         const int app_running = read_steam_app_running(app_id);
 
         if (!game_started) {
-          if (cur == app_id || app_running == 1) {
+          // §STEAM-RELAUNCH：上一次的還在關、或剛關完（Steam 的旗標晚 2～3 秒才清）時，「執行中」說的可能是上一次。
+          // 把它當成這一場的遊戲，它一結束就會把這一場收掉
+          const bool old_run = steam_closing().flag_may_be_old(app_id, std::chrono::steady_clock::now());
+          if (!old_run && (cur == app_id || app_running == 1)) {
             game_started = true;
             BOOST_LOG(info) << "[steam-watchdog "sv << app_id << "] game running"sv
                             << (app_running < 0 ? " (no Apps\\Running flag; using RunningAppID only)"sv : ""sv);
@@ -495,6 +557,7 @@ namespace proc {
     }).detach();
 #else
     (void) app_id;
+    (void) launch_later;
 #endif
   }
 
@@ -685,8 +748,20 @@ namespace proc {
       }
     }
 
+    // §STEAM-RELAUNCH：使用者剛結束同一款 Steam 遊戲、它還沒關完就又啟動。Steam 這時多半會放棄這次啟動，所以等它關完才跑
+    // 啟動指令。等待放在看門狗、不放在這裡：最久要十幾秒，HTTPS 只有一條執行緒，擋住它會讓 client 的輪詢以為 host 離線
+    //（甚至改走中繼、換掉這一場要用的位址）。
+    bool launch_later = false;
+#ifdef _WIN32
+    launch_later = _app.source == "steam" && !_app.cmd.empty() &&
+                   steam_closing().closing(parse_steam_app_id(_app.steam_app_id), std::chrono::steady_clock::now());
+#endif
+
     if (_app.cmd.empty()) {
       BOOST_LOG(info) << "Executing [Desktop]"sv;
+      placebo = true;
+    } else if (launch_later) {
+      BOOST_LOG(info) << "[VIPLE-STEAM-RELAUNCH] "sv << _app.name << ": the previous run is still closing - the game starts once it is gone"sv;
       placebo = true;
     } else {
       boost::filesystem::path working_dir = _app.working_dir.empty() ?
@@ -721,7 +796,7 @@ namespace proc {
       try {
         uint32_t aid = static_cast<uint32_t>(std::stoul(_app.steam_app_id));
         if (aid > 0) {
-          start_steam_watchdog_(aid);
+          start_steam_watchdog_(aid, launch_later);
         }
       } catch (const std::exception &e) {
         BOOST_LOG(warning) << "Bad steam_app_id ["sv << _app.steam_app_id
@@ -958,7 +1033,25 @@ namespace proc {
     }
     const std::string name = _app.name;
     const auto env = _env;
-    std::thread([dir, name, env]() {
+    // §STEAM-RELAUNCH：在這裡就登記，不等執行緒跑起來——這個函式一回去，client 就能送同一款的 /launch
+    const uint64_t ticket = steam_closing().begin(parse_steam_app_id(_app.steam_app_id), std::chrono::steady_clock::now());
+    std::thread([dir, name, env, ticket]() {
+      // §STEAM-RELAUNCH：開不成 handle 的行程（例如受保護的遊戲本體）下面的等待看不到。關完之前改用列舉確認它們
+      // 已經從安裝資料夾消失，最多等到請它關閉後 14 秒（強制結束加上消失的時間），不然會在舊的還活著時放行下一次啟動
+      std::vector<DWORD> unopened;
+      const auto quit_t0 = std::chrono::steady_clock::now();
+      auto closing_done = util::fail_guard([ticket, &unopened, &dir, quit_t0]() {
+        while (!unopened.empty() && std::chrono::steady_clock::now() < quit_t0 + 14s) {
+          const auto still = pids_under_dir(dir);
+          if (std::none_of(unopened.begin(), unopened.end(), [&still](DWORD pid) {
+                return std::find(still.begin(), still.end(), pid) != still.end();
+              })) {
+            break;
+          }
+          std::this_thread::sleep_for(250ms);
+        }
+        steam_closing().finish(ticket, std::chrono::steady_clock::now());
+      });
       auto pids = pids_under_dir(dir);
       if (pids.empty()) {
         BOOST_LOG(info) << "[VIPLE-STEAM-QUIT] "sv << name << ": no running process under install dir"sv;
@@ -970,6 +1063,8 @@ namespace proc {
       for (auto pid : pids) {
         if (HANDLE h = OpenProcess(SYNCHRONIZE | PROCESS_TERMINATE, FALSE, pid)) {
           procs.emplace_back(pid, h);
+        } else {
+          unopened.push_back(pid);
         }
       }
       auto close_procs = util::fail_guard([&procs]() {
@@ -1026,6 +1121,13 @@ namespace proc {
       }
       BOOST_LOG(warning) << "[VIPLE-STEAM-QUIT] "sv << name << ": graceful close timed out — force-terminated "sv
                          << forced << " process(es)"sv;
+      // §STEAM-RELAUNCH：TerminateProcess 只是送出要求，行程真的消失還要一下子。消失了才算關完，同一款的下一次啟動才放行
+      const auto gone_by = std::chrono::steady_clock::now() + 3s;
+      for (auto &p : procs) {
+        while (handle_alive(p.second) && std::chrono::steady_clock::now() < gone_by) {
+          std::this_thread::sleep_for(50ms);
+        }
+      }
     }).detach();
 #endif
   }
