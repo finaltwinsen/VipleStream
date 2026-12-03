@@ -2424,8 +2424,9 @@ void FFmpegVideoDecoder::stringifyVideoStats(VIDEO_STATS& stats, char* output, i
                 const char* displayName = sfStats[i].interfaceName[0]
                     ? sfStats[i].interfaceName
                     : lcNetIfTypeName(sfStats[i].interfaceType);
+                // §OVL-RXLOSS：這個百分比是本機送出（多半是 ACK）的遺失，標成「上行」；下行見下方
                 ret = snprintf(&output[offset], length - offset,
-                    u8"%s %s: %.1fms / %.1fMbps / %.1f%%\n",
+                    u8"%s %s: %.1fms / %.1fMbps / 上行 %.1f%%\n",
                     stateStr, displayName,
                     sfStats[i].rttMs,
                     sfStats[i].throughputMbps,
@@ -2439,6 +2440,22 @@ void FFmpegVideoDecoder::stringifyVideoStats(VIDEO_STATS& stats, char* output, i
                 quicGetActiveSubflowCount(), sfCount);
             if (!appendStats(ret))
                 return;
+
+            // §OVL-RXLOSS（12-03）：影像下行的遺失（網路上掉的／FEC 之後仍遺失的）
+            {
+                static float s_RxRawPct = 0.0f, s_RxResidualPct = 0.0f;
+                static bool s_RxHave = false;
+                if (quicGetVideoRxLoss(&s_RxRawPct, &s_RxResidualPct) > 0) {
+                    s_RxHave = true;
+                }
+                if (s_RxHave) {
+                    ret = snprintf(&output[offset], length - offset,
+                        u8"影像下行遺失: %.1f%%（FEC 後 %.1f%%）\n",
+                        s_RxRawPct, s_RxResidualPct);
+                    if (!appendStats(ret))
+                        return;
+                }
+            }
         }
     }
 #endif

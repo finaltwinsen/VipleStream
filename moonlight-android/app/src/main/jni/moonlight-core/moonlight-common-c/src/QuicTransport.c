@@ -3432,6 +3432,39 @@ int quicGetActiveSubflowCount(void) {
     return count;
 }
 
+// §OVL-RXLOSS（12-03）：匿名 log 裡統計浮層顯示的「丟包」是每條路徑上 client 送出的封包
+// （幾乎都是 ACK）被判遺失的比例，不是使用者關心的下行。這裡用影像 jitter buffer 的計數
+// 算下行：交付＋逾時跳過＝這段期間該收到的封包，FEC 重建回來的與跳過的＝網路上掉的。
+// 計數由 IO 執行緒寫、這裡（繪製執行緒）讀，只做統計顯示，不加鎖。
+int quicGetVideoRxLoss(float* rawPct, float* residualPct) {
+    static uint64_t prevDelivered, prevTimedOut, prevRecovered;
+    const QUIC_JITTER_BUF* jb = &g_jitterBufs[QUIC_FLOW_VIDEO];
+    const uint64_t delivered = jb->delivered;
+    const uint64_t timedOut = jb->timedOut;
+    const uint64_t recovered = g_fecRecovered;
+    if (delivered < prevDelivered || timedOut < prevTimedOut || recovered < prevRecovered) {
+        // 新的一場（quicTransportCleanup 清掉了 jitter 計數）：只重設基準
+        prevDelivered = delivered;
+        prevTimedOut = timedOut;
+        prevRecovered = recovered;
+        return 0;
+    }
+    const uint64_t dDelivered = delivered - prevDelivered;
+    const uint64_t dTimedOut = timedOut - prevTimedOut;
+    const uint64_t dRecovered = recovered - prevRecovered;
+    prevDelivered = delivered;
+    prevTimedOut = timedOut;
+    prevRecovered = recovered;
+    const uint64_t total = dDelivered + dTimedOut;
+    if (total == 0)
+        return 0;
+    if (rawPct)
+        *rawPct = (float)((double)(dTimedOut + dRecovered) * 100.0 / (double)total);
+    if (residualPct)
+        *residualPct = (float)((double)dTimedOut * 100.0 / (double)total);
+    return total > 0x7fffffff ? 0x7fffffff : (int)total;
+}
+
 // ── Failover status ──────────────────────────────────────────
 
 int quicIsFailoverActive(void) {

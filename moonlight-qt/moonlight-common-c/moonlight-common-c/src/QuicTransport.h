@@ -236,6 +236,11 @@ int quicGetSubflowStats(PQUIC_SUBFLOW_STATS out, int maxCount);
 // Return the number of currently active subflows.
 int quicGetActiveSubflowCount(void);
 
+// §OVL-RXLOSS（12-03）：影像下行的遺失率，從 jitter buffer 的計數推算（兩次呼叫之間的差）。
+// rawPct＝網路上掉的（FEC 重建回來的＋最後仍被跳過的）；residualPct＝FEC 之後仍遺失的。
+// 回傳這段期間的影像封包數（0＝沒有樣本，兩個輸出不動）。只給一個呼叫端（統計浮層）用。
+int quicGetVideoRxLoss(float* rawPct, float* residualPct);
+
 // ── Video ring buffer diagnostics ────────────────────────────
 // Called by IO thread's §K.10 diagnostic to report ring depth/drops.
 void quicVideoGetRingStats(int* depth, int* capacity, uint64_t* drops);
