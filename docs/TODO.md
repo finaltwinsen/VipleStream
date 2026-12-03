@@ -11,6 +11,15 @@
 - **捷徑**：`run-client.sh` 的 `libviple-nvicd-pin.so` 預載留著。2.0.399 起的 client 自己會釘，不需要預載；同一個目錄裡較舊的 AppImage 沒有這段，腳本若退回舊版仍需要。
 - **不是這次的範圍**：RIFE native 在這台 1660 Ti 上 `blob alloc failed` 退回 block-match（2.0.399 短串又看到一次，原有現象）。
 
+## 2026-12-03 §VIPLE-WAKE Linux server 螢幕休眠時先叫醒再擷取
+
+2.0.404：KMS 找不到點亮的螢幕時（啟動、client 連線、串流中 plane 失去 framebuffer 超過 500 ms），先用一顆暫時的 uinput 滑鼠左右各移 1 px 叫醒螢幕，1.5 秒還沒好再補 D-Bus（`org.freedesktop.ScreenSaver`、GNOME 的 `PowerSaveMode`）與 KDE 的 `kscreen-doctor --dpms on`，最多等 6 秒，叫不醒就冷卻 15 秒。啟動時找不到螢幕不再是永久失敗，連線時會再探測。原本 output_name 的索引不在時改擷取第一台點亮的螢幕。不會讓螢幕常亮：喚醒只算一次使用者活動，之後照桌面的電源管理休眠。程式在 `Sunshine/src/platform/linux/display_wake.{h,cpp}`、`misc.cpp`、`kmsgrab.cpp`。
+
+- **已在 CachyOS（KDE 6.8.3）實測**：啟動、連線、串流中關螢幕三條路徑都是 uinput 約 0.4～0.65 秒叫醒；`SimulateUserActivity` 在 KDE 叫不醒。
+- **還沒做**：GNOME（`PowerSaveMode` 與 uinput）沒有實機驗。實體關機的螢幕（DP 會變成 disconnected）軟體叫不醒；全部螢幕都實體關掉時仍無法串流，要留一台螢幕通電（休眠沒關係）或插 HDMI／DP 假負載。portal／wlr 擷取沒有接喚醒（只有 KMS 與「啟動時沒有任何來源」兩種情況會叫）。
+- **已知**：使用者在串流中自己按掉螢幕，0.5 秒後會被叫回來（擷取需要它亮著）。
+- **§LX1 的「12:41 起 KMS 起不來」**：當時兩台 HDMI 是 `enabled=disabled`、`dpms=Off`（PowerDevil 關螢幕），Acer DP-2 實體關機；2.0.404 叫醒後 connector 776（HDMI-A-3）可擷取。所以 §LX1 待補的實機項目現在可以做了。
+
 ## 2026-12-03 §LX1 斷線時虛擬輸入放開
 
 2.0.400：Linux 在拆 uinput／uhid 之前先送全部放開（滑鼠的相對與絕對兩顆都涵蓋）。Windows 只放開這個行程用 SendInput 按下的按鍵，ViGEm 拔除前送中立。macOS 同一個入口已寫，這次沒編。啟動後清掉 ambient capability，permitted 留給 KMS。

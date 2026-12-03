@@ -9,6 +9,7 @@
 #endif
 
 // standard includes
+#include <algorithm>
 #include <cstring>
 #include <ctime>  // clock_gettime：§VR vr_clock_ticks()
 #include <fstream>
@@ -56,6 +57,7 @@
 #endif
 
 // local includes
+#include "display_wake.h"
 #include "graphics.h"
 #include "misc.h"
 #include "src/config.h"
@@ -1192,6 +1194,10 @@ namespace platf {
 
   static std::bitset<source::MAX_FLAGS> sources;
 
+  // §VIPLE-WAKE：定義在 init() 之後
+  static bool detect_capture_sources();
+  static void ensure_capture_sources(std::string_view why);
+
 #ifdef SUNSHINE_BUILD_CUDA
   std::vector<std::string> nvfbc_display_names();
   std::shared_ptr<display_t> nvfbc_display(mem_type_e hwdevice_type, const std::string &display_name, const video::config_t &config);
@@ -1238,6 +1244,7 @@ namespace platf {
 #endif
 
   std::vector<std::string> display_names(mem_type_e hwdevice_type) {
+    ensure_capture_sources("enumerate");
 #ifdef SUNSHINE_BUILD_CUDA
     // display using NvFBC only supports mem_type_e::cuda
     if (sources[source::NVFBC] && hwdevice_type == mem_type_e::cuda) {
@@ -1251,7 +1258,15 @@ namespace platf {
 #endif
 #ifdef SUNSHINE_BUILD_DRM
     if (sources[source::KMS]) {
-      return kms_display_names(hwdevice_type);
+      auto names = kms_display_names(hwdevice_type);
+      if (names.empty()) {
+        // §VIPLE-WAKE：串流中途螢幕被電源管理關掉時，擷取重建會走到這裡
+        display_wake::wake_and_wait("enumerate", [&]() {
+          names = kms_display_names(hwdevice_type);
+          return !names.empty();
+        });
+      }
+      return names;
     }
 #endif
 #ifdef SUNSHINE_BUILD_X11
@@ -1292,6 +1307,7 @@ namespace platf {
       BOOST_LOG(error) << "[VIPLE-VR-CAP] captureSource="sv << config.captureSource << " is not supported on this platform"sv;
       return nullptr;
     }
+    ensure_capture_sources("capture");
 #ifdef SUNSHINE_BUILD_CUDA
     if (sources[source::NVFBC] && hwdevice_type == mem_type_e::cuda) {
       BOOST_LOG(info) << "Screencasting with NvFBC"sv;
@@ -1307,7 +1323,28 @@ namespace platf {
 #ifdef SUNSHINE_BUILD_DRM
     if (sources[source::KMS]) {
       BOOST_LOG(info) << "Screencasting with KMS"sv;
-      return kms_display(hwdevice_type, display_name, config);
+      auto disp = kms_display(hwdevice_type, display_name, config);
+      if (disp) {
+        return disp;
+      }
+      // §VIPLE-WAKE：螢幕休眠（沒有點亮的 CRTC）→ 叫醒後重列、重試。
+      // 已經有點亮的螢幕時 wake_and_wait 一開始的 ready() 就成立，不會送喚醒。
+      std::vector<std::string> names;
+      if (!display_wake::wake_and_wait("capture", [&]() {
+            names = kms_display_names(hwdevice_type);
+            return !names.empty();
+          })) {
+        return nullptr;
+      }
+      disp = kms_display(hwdevice_type, display_name, config);
+      if (!disp && std::find(names.begin(), names.end(), display_name) == names.end()) {
+        // output_name 是 KMS 平面順序。實體關掉的螢幕不在清單裡時，原本的索引可能已經不存在；
+        // 改擷取目前第一台點亮的螢幕，總比整場開不起來好。
+        BOOST_LOG(warning) << "[VIPLE-WAKE] KMS monitor ["sv << display_name << "] not found after wake ("sv << names.size()
+                           << " lit); capturing monitor ["sv << names.front() << "] instead"sv;
+        disp = kms_display(hwdevice_type, names.front(), config);
+      }
+      return disp;
     }
 #endif
 #ifdef SUNSHINE_BUILD_X11
@@ -1353,6 +1390,47 @@ namespace platf {
     }
 #endif
 
+    detect_capture_sources();
+
+    // §VIPLE-WAKE：螢幕休眠時 KMS 沒有任何點亮的 CRTC，列舉是空的。先叫醒再列一次。
+    if (sources.none()) {
+      display_wake::wake_and_wait("startup", []() {
+        return detect_capture_sources();
+      });
+    }
+
+    if (sources.none()) {
+      BOOST_LOG(error) << "Unable to initialize capture method"sv;
+      // 不再當成永久失敗：EGL、VR 編排器照常初始化，client 連線時 display()／display_names() 會再叫醒、再探測。
+      BOOST_LOG(warning) << "[VIPLE-WAKE] no capture source at startup; will wake displays and probe again when a client connects"sv;
+    }
+
+    if (!gladLoaderLoadEGL(NULL)) {
+      BOOST_LOG(error) << "Failed to load EGL library symbols"sv;
+      return nullptr;
+    }
+
+    // vr_linux_capture 預設關。沒開就不要啟動編排器，否則每個 Linux server 都會進 VR 路徑。
+    if (::vr::platform_supported() && config::vr.pcvr == config::vr_t::pcvr_e::enabled && config::vr.linux_capture) {
+      ::vr::orchestrator::init();
+      BOOST_LOG(info) << "[VIPLE-VR-LINUX] orchestrator init"sv;
+    }
+
+    return std::make_unique<deinit_t>();
+  }
+
+  /// §VIPLE-WAKE：啟動時沒有任何擷取來源（例如螢幕休眠中），連線時再叫醒一次並重新挑來源。
+  static void ensure_capture_sources(std::string_view why) {
+    if (!sources.none()) {
+      return;
+    }
+    display_wake::wake_and_wait(why, []() {
+      return sources.any() || detect_capture_sources();
+    });
+  }
+
+  /// 依 config::video.capture 挑擷取來源（原本寫在 init() 裡）。只在 sources 全空時呼叫。
+  static bool detect_capture_sources() {
 #ifdef SUNSHINE_BUILD_CUDA
     if (((config::video.capture.empty() && sources.none()) || config::video.capture == "nvfbc") && verify_nvfbc()) {
       sources[source::NVFBC] = true;
@@ -1380,24 +1458,7 @@ namespace platf {
       sources[source::PORTAL] = true;
     }
 #endif
-
-    if (sources.none()) {
-      BOOST_LOG(error) << "Unable to initialize capture method"sv;
-      return nullptr;
-    }
-
-    if (!gladLoaderLoadEGL(NULL)) {
-      BOOST_LOG(error) << "Failed to load EGL library symbols"sv;
-      return nullptr;
-    }
-
-    // vr_linux_capture 預設關。沒開就不要啟動編排器，否則每個 Linux server 都會進 VR 路徑。
-    if (::vr::platform_supported() && config::vr.pcvr == config::vr_t::pcvr_e::enabled && config::vr.linux_capture) {
-      ::vr::orchestrator::init();
-      BOOST_LOG(info) << "[VIPLE-VR-LINUX] orchestrator init"sv;
-    }
-
-    return std::make_unique<deinit_t>();
+    return sources.any();
   }
 
   class linux_high_precision_timer: public high_precision_timer {

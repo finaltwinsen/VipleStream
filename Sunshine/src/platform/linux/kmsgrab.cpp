@@ -1099,6 +1099,23 @@ namespace platf {
         }
         frame_timestamp = std::chrono::steady_clock::now();
 
+        // §VIPLE-WAKE：串流中螢幕被電源管理關掉時，compositor 把 CRTC 關掉、plane 不再掛 framebuffer
+        // （fb_id 為 0）。原本這裡每格回 timeout、每 33 ms 寫一行 warning，畫面停在最後一張，永遠不會恢復。
+        // 持續 500 ms 就改回 reinit：擷取重建會走 display_names()，在那裡叫醒螢幕再重列。
+        if (!plane->fb_id) {
+          const auto now = *frame_timestamp;
+          if (!fb_lost_since) {
+            fb_lost_since = now;
+            BOOST_LOG(info) << "[VIPLE-WAKE] KMS plane ["sv << plane_id << "] has no framebuffer (display turned off?)"sv;
+          } else if (now - *fb_lost_since >= 500ms) {
+            fb_lost_since.reset();
+            BOOST_LOG(info) << "[VIPLE-WAKE] KMS plane still has no framebuffer; reinitializing capture"sv;
+            return capture_e::reinit;
+          }
+          return capture_e::timeout;
+        }
+        fb_lost_since.reset();
+
         auto fb = card.fb(plane.get());
         if (!fb) {
           // This can happen if the display is being reconfigured while streaming
@@ -1165,6 +1182,9 @@ namespace platf {
 
       std::optional<uint32_t> connector_id;
       std::optional<uint64_t> hdr_metadata_blob_id;
+
+      /// §VIPLE-WAKE：plane 失去 framebuffer 的起點（螢幕被關掉）
+      std::optional<std::chrono::steady_clock::time_point> fb_lost_since;
 
       int cursor_plane_id;
       cursor_t captured_cursor {};

@@ -441,6 +441,8 @@ list(APPEND PLATFORM_TARGET_FILES
         "${CMAKE_SOURCE_DIR}/src/platform/linux/graphics.cpp"
         "${CMAKE_SOURCE_DIR}/src/platform/linux/misc.h"
         "${CMAKE_SOURCE_DIR}/src/platform/linux/misc.cpp"
+        "${CMAKE_SOURCE_DIR}/src/platform/linux/display_wake.h"
+        "${CMAKE_SOURCE_DIR}/src/platform/linux/display_wake.cpp"
         "${CMAKE_SOURCE_DIR}/src/platform/linux/audio.cpp")
 if(SUNSHINE_BUILD_PORTABLE)
     list(APPEND PLATFORM_TARGET_FILES
