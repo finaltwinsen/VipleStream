@@ -886,6 +886,14 @@ typedef struct {
     uint32_t recoverAvgMs, recoverMaxMs;
 } VR_LOSS_STATS_SNAPSHOT;
 
+// §REVIEW-1203（同 §Q-JITTER-CLOCK）：vrRec 的時間戳由好幾條執行緒（VideoRecv／decoder、VrSend、控制接收）
+// 在鎖裡寫，各自的 now 卻是在拿鎖之前讀的。後拿到鎖的那條用比較早的 now 去減別人剛寫進去、比較晚的時間戳，
+// 無號相減下溢成約 1.8e19 ms：VrSend 會把剛登記的 LOSS 當成「早就沒回應」立刻退回 IDR、或馬上重送，
+// 剛收到的 REFRESH_START 也被當成逾時。時間差一律用這個飽和相減（還沒到＝0）。
+static uint64_t vrElapsedMs(uint64_t now, uint64_t then) {
+    return now > then ? now - then : 0;
+}
+
 // 持 vrRecMutex 呼叫：每 10 秒（有動靜時）把區間統計抄進 snap（snap->due）並歸零
 static void vrTakeStatsLocked(uint64_t now, VR_LOSS_STATS_SNAPSHOT* snap) {
     snap->due = false;
@@ -893,7 +901,7 @@ static void vrTakeStatsLocked(uint64_t now, VR_LOSS_STATS_SNAPSHOT* snap) {
         vrRec.lastStatsLogMs = now;
         return;
     }
-    if (now - vrRec.lastStatsLogMs < VR_STATS_LOG_INTERVAL_MS) {
+    if (vrElapsedMs(now, vrRec.lastStatsLogMs) < VR_STATS_LOG_INTERVAL_MS) {
         return;
     }
     if (vrRec.lossEvents || vrRec.refreshRx || vrRec.idrFallbacks || vrRec.degraded) {
@@ -956,7 +964,7 @@ static VR_RECOVERY_ACTION vrEvaluateTimersLocked(uint64_t now, uint32_t rttMs,
             return VR_ACTION_RESEND_LOSS;
         }
 #endif
-        if (now - vrRec.idrRequestedMs >= VR_IDR_RETRY_MS) {
+        if (vrElapsedMs(now, vrRec.idrRequestedMs) >= VR_IDR_RETRY_MS) {
             vrRec.idrRequestedMs = now;
             return VR_ACTION_REQUEST_IDR;
         }
@@ -966,7 +974,7 @@ static VR_RECOVERY_ACTION vrEvaluateTimersLocked(uint64_t now, uint32_t rttMs,
     if (vrRec.refreshSeen) {
         // 已收到 REFRESH_START，但這一波的 REFRESH_DONE 遲遲沒到（那一幀可能也掉了
         // 卻沒被偵測到）：當成沒回應，重新要一波
-        if (now - vrRec.refreshSeenMs < VR_WAVE_TIMEOUT_MS) {
+        if (vrElapsedMs(now, vrRec.refreshSeenMs) < VR_WAVE_TIMEOUT_MS) {
             return VR_ACTION_NONE;
         }
         vrRec.refreshSeen = false;
@@ -974,7 +982,7 @@ static VR_RECOVERY_ACTION vrEvaluateTimersLocked(uint64_t now, uint32_t rttMs,
         vrRec.resendCount = 0;
     }
 
-    if (vrRec.resendCount >= VR_LOSS_RESEND_MAX || now - vrRec.pendingSinceMs >= VR_UNANSWERED_IDR_MS) {
+    if (vrRec.resendCount >= VR_LOSS_RESEND_MAX || vrElapsedMs(now, vrRec.pendingSinceMs) >= VR_UNANSWERED_IDR_MS) {
 #ifdef VIPLE_MPQUIC
         // §VR-LOSS-NO-IDR-PATH (ultrareview #5)：ENet 斷、QUIC 不能當控制通道、只剩多連線
         // 活著（§VR-LINK-GRACE）時，IDR 請求一定被 requestIdrFrame 丟掉；照舊鎖進
@@ -1001,7 +1009,7 @@ static VR_RECOVERY_ACTION vrEvaluateTimersLocked(uint64_t now, uint32_t rttMs,
         return VR_ACTION_REQUEST_IDR;
     }
 
-    if (now - vrRec.lastLossSendMs >= 2 * (uint64_t)rttMs + VR_LOSS_RESEND_BASE_MS) {
+    if (vrElapsedMs(now, vrRec.lastLossSendMs) >= 2 * (uint64_t)rttMs + VR_LOSS_RESEND_BASE_MS) {
         vrRec.resendCount++;
         vrRec.lossResends++;
         vrRec.lastLossSendMs = now;
@@ -1075,7 +1083,7 @@ static void vrRecoveryReportLoss(uint32_t firstLost, uint32_t lastLost, uint8_t 
         // 反轉範圍只可能來自幀號狀態倒帶（見 queueFrameInvalidationTuple 的 §F1-DBG-ASSERT），
         // 只回報比較晚的那一端
         static uint64_t lastInvalidLogMs;
-        if (lastInvalidLogMs == 0 || now - lastInvalidLogMs >= 1000) {
+        if (lastInvalidLogMs == 0 || vrElapsedMs(now, lastInvalidLogMs) >= 1000) {
             Limelog("[VIPLE-VR-LOSS] invalid loss range %u..%u — using %u\n", firstLost, lastLost, firstLost);
             lastInvalidLogMs = now;
         }
@@ -1148,7 +1156,7 @@ static void vrRecoveryOnRefreshStart(uint32_t startFrame, uint8_t frameCnt) {
     PltLockMutex(&vrRecMutex);
     if (vrRec.degraded && !vrRec.refreshSeen && !vrRec.idrRequested &&
             isBefore32(vrRec.lastLost, startFrame)) {
-        uint32_t waitMs = (uint32_t)(now - vrRec.pendingSinceMs);
+        uint32_t waitMs = (uint32_t)vrElapsedMs(now, vrRec.pendingSinceMs);
         vrRec.refreshSeen = true;
         vrRec.waveStart = startFrame;
         vrRec.waveEnd = startFrame + (frameCnt ? frameCnt : 1) - 1;
@@ -1202,7 +1210,7 @@ void vrRecoveryOnFrame(uint32_t frameIndex, uint8_t vrFrameFlags, bool isIdr) {
         }
 
         if (recovered) {
-            uint32_t tookMs = (uint32_t)(now - vrRec.degradedSinceMs);
+            uint32_t tookMs = (uint32_t)vrElapsedMs(now, vrRec.degradedSinceMs);
             vrRec.degraded = false;
             vrRec.refreshSeen = false;
             vrRec.idrRequested = false;

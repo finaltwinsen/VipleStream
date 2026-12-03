@@ -559,7 +559,9 @@ static int inputStallWatchdogProc(void*)
             // 只有「節拍停滯後仍有使用者輸入且已等 ≥50 ms」才算鍵鼠受影響
             // 嚴格晚於節拍停滯起點（GetTickCount 15.6 ms 粒度下 >=0 會把「最後一筆
             // 輸入剛處理完就閒置」誤判成停頓——首輪合成測試結尾就出現過一次）
-            inputPending = ((int32_t)(lii.dwTime - lastBeatChangeMs) > 0) && (now - lii.dwTime) >= 50;
+            // §REVIEW-1203：now 是這一輪開頭讀的，GetLastInputInfo 在那之後才呼叫，剛進來的輸入 dwTime 可能比 now 晚；
+            // 無號相減會下溢成約 4.29e9、被當成「已經等了很久」而誤報停頓。用有號差（同上一個條件，也照顧 49.7 天的繞回）
+            inputPending = ((int32_t)(lii.dwTime - lastBeatChangeMs) > 0) && (int32_t)(now - lii.dwTime) >= 50;
             if ((int32_t)(lii.dwTime - lastBeatChangeMs) > 0 && firstInputAfterStallMs == 0) {
                 firstInputAfterStallMs = lii.dwTime;
             }
@@ -2914,8 +2916,16 @@ bool Session::validateLaunch(SDL_Window* testWindow)
                 emitLaunchWarning(tr("Using software decoding due to your selection to force AV1 without GPU support. This may cause poor streaming performance."));
             }
 
+            // §VR-AV1-CAP：server 沒宣告 VIPLE_VR_SERVER_CAP_VR_AV1（v2.0.338 等舊版）時 VR 的 vrCodecs 不可帶 AV1，
+            // 舊 server 對 AV1 一律回 400 CODEC_LIMIT 且 client 不會改送 HEVC 重試；這裡拿掉 AV1，退回舊版的 HEVC／H.264。
+            if (m_VrRequested && !(m_Computer->vipleStreamVr & VIPLE_VR_SERVER_CAP_VR_AV1)) {
+                SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                            "[VIPLE-VR-SESSION] host does not advertise VR AV1 (vr caps=0x%x) - keeping HEVC/H.264 for VR",
+                            (unsigned)m_Computer->vipleStreamVr);
+                m_SupportedVideoFormats.removeByMask(VIDEO_FORMAT_MASK_AV1);
+            }
             // §VR-AV1：VR 只接受 AV1 硬解；退回軟體 dav1d 在 2880x1440@90 跟不上（實測 720p 也只有約 1/3 的餘裕）。
-            if (m_VrRequested) {
+            else if (m_VrRequested) {
                 auto vrAv1DA = getDecoderAvailability(testWindow,
                                                       m_Preferences->videoDecoderSelection,
                                                       VIDEO_FORMAT_AV1_MAIN8,
@@ -5048,6 +5058,9 @@ bool Session::startConnectionAsync()
                     "[VIPLE-NAT] Taking relay path (onlineViaRelay=%d forceRelayStream=%d)",
                     m_Computer->onlineViaRelay ? 1 : 0,
                     m_Preferences->forceRelayStream ? 1 : 0);
+        // §REVIEW-1203：relay 路徑不協商主機協力補幀；清掉同一個行程上一場留下的「已協商」狀態（direct 分支在 /launch 前也會清）
+        FlatMv::setExpected(false, -1);
+        FlatMv::setRequestedButUnavailable(false);
         if (!tryRelayLaunch()) {
             emit displayLaunchError(tr("Failed to launch via relay proxy"));
             return false;
