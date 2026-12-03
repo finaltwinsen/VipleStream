@@ -167,10 +167,45 @@ TEST(VrRenderScaleAuto, StartupGraceIgnoresEarlyStruggle)
   EXPECT_EQ(s.ctl.pct(), 100);
 }
 
-TEST(VrRenderScaleAuto, StopsAtTheMinimumAndReportsItOccasionally)
+// §REVIEW-1203 #7：改建議尺寸要等遊戲下一次啟動才生效，一場之內只降一階，之後凍結到這一場結束
+TEST(VrRenderScaleAuto, OnlyOneDecisionPerSession)
 {
   sim_t s;
   s.start(100, 100);
+  s.grace();
+
+  int decisions = 0;
+  for (int i = 0; i < 40; ++i) {
+    s.window(720, 60);
+    if (s.last) {
+      ++decisions;
+    }
+  }
+  EXPECT_EQ(decisions, 1);
+  EXPECT_EQ(s.ctl.pct(), 90);
+  EXPECT_TRUE(s.ctl.decided());
+
+  // 好的方向一樣：升一階之後這一場不再升
+  sim_t u;
+  u.start(50, 100);
+  u.grace();
+  decisions = 0;
+  for (int i = 0; i < 40; ++i) {
+    u.window(720);
+    if (u.last) {
+      ++decisions;
+    }
+  }
+  EXPECT_EQ(decisions, 1);
+  EXPECT_EQ(u.ctl.pct(), 60);
+  // 試升留給下一場確認
+  EXPECT_EQ(u.ctl.pending_probe_prev_pct(), 50);
+}
+
+TEST(VrRenderScaleAuto, StopsAtTheMinimumAndReportsItOccasionally)
+{
+  sim_t s;
+  s.start(50, 100);
   s.grace();
 
   int at_min = 0;
@@ -213,23 +248,66 @@ TEST(VrRenderScaleAuto, FailedRaiseRevertsAndDoublesTheWait)
   }
   ASSERT_EQ(s.ctl.pct(), 100);
   EXPECT_EQ(s.ctl.up_wait_ns(), 60 * k_ns_per_s);
+  const int probe_prev = s.ctl.pending_probe_prev_pct();
+  ASSERT_EQ(probe_prev, 90);
 
-  // 試升後 20 秒就撐不住：退回 90，等待時間加倍
+  // 同一場之後再壞也不動（遊戲還在用 90 的尺寸算圖）
+  s.window(720, 60);
   s.window(720, 60);
   s.expect_none();
-  s.window(720, 60);
-  const auto d = s.expect_action(action_e::revert);
-  EXPECT_EQ(d.pct, 90);
-  EXPECT_EQ(s.ctl.pct(), 90);
-  EXPECT_EQ(s.ctl.up_wait_ns(), 120 * k_ns_per_s);
 
-  // 120 秒的好視窗（12 個）之後才再試一次
+  // 下一場以 100 啟動：寬限後 20 秒就撐不住＝試升失敗，退回 90，等待時間加倍
+  sim_t n;
+  n.start(100, 100);
+  n.ctl.carry_over(probe_prev, s.ctl.up_wait_ns());
+  n.grace();
+  n.window(720, 60);
+  n.expect_none();
+  n.window(720, 60);
+  const auto d = n.expect_action(action_e::revert);
+  EXPECT_EQ(d.pct, 90);
+  EXPECT_EQ(n.ctl.pct(), 90);
+  EXPECT_EQ(n.ctl.up_wait_ns(), 120 * k_ns_per_s);
+  EXPECT_EQ(n.ctl.pending_probe_prev_pct(), 0);
+
+  // 再下一場（90）：帶著 120 秒的等待，12 個好視窗之後才再試一次
+  sim_t m;
+  m.start(90, 100);
+  m.ctl.carry_over(0, n.ctl.up_wait_ns());
+  m.grace();
   for (int i = 0; i < 11; ++i) {
+    m.window(720);
+    m.expect_none();
+  }
+  m.window(720);
+  m.expect_action(action_e::raise_);
+}
+
+TEST(VrRenderScaleAuto, RaiseConfirmedInTheNextSessionResetsTheWait)
+{
+  // 上一場從 90 升到 100、等待時間已經退避到 240 秒；這一場撐過 40 秒就確認
+  sim_t s;
+  s.start(100, 100);
+  s.ctl.carry_over(90, 240 * k_ns_per_s);
+  EXPECT_EQ(s.ctl.pending_probe_prev_pct(), 90);
+  EXPECT_EQ(s.ctl.up_wait_ns(), 240 * k_ns_per_s);
+  s.grace();
+  for (int i = 0; i < 4; ++i) {
     s.window(720);
     s.expect_none();
   }
-  s.window(720);
-  s.expect_action(action_e::raise_);
+  EXPECT_EQ(s.ctl.pending_probe_prev_pct(), 0);
+  EXPECT_EQ(s.ctl.up_wait_ns(), 60 * k_ns_per_s);
+  // 確認之後再壞就是一般的降一階，不是退回
+  s.window(720, 60);
+  s.window(720, 60);
+  s.expect_action(action_e::lower);
+
+  // 帶進來的試升比例不合理（不低於起始比例）就忽略
+  sim_t b;
+  b.start(90, 100);
+  b.ctl.carry_over(90, 0);
+  EXPECT_EQ(b.ctl.pending_probe_prev_pct(), 0);
 }
 
 TEST(VrRenderScaleAuto, FixedModeNeverMoves)

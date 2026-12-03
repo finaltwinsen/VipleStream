@@ -28,8 +28,11 @@
  * 決策（全部有遲滯）：
  *   - 降：連續 2 個有效視窗（20 秒）都 late ≥ 5% 且 missed ≥ 3%，或 submit/present < 97% → 降一階。
  *   - 升：連續 6 個有效視窗（60 秒）都 late ≤ 1%、missed ≤ 0.5%、submit/present ≥ 99.5% → 升一階。
- *   - 升完 40 秒內又量到撐不住＝試升失敗：退回原本的比例，下一次試升的等待時間加倍（60→120→240→480→600 秒）。
- *     撐過 40 秒就確認成功，等待時間回到 60 秒。
+ *   - 一場之內只做一次決策（§REVIEW-1203 #7）：改建議尺寸要等遊戲下一次啟動才生效，這一場的負載不會因此改變，
+ *     繼續判斷只會連降或連升到底。降、升或退回之後就凍結到這一場結束（視窗照收、不再決策），下一場才再評估。
+ *   - 試升的確認在下一場（以升上去的比例開始的那一場）：開場寬限之後的 40 秒內又量到撐不住＝試升失敗，退回原本的
+ *     比例，下一次試升的等待時間加倍（60→120→240→480→600 秒）；撐過 40 秒就確認成功，等待時間回到 60 秒。
+ *     試升狀態與等待時間由呼叫端每 app 記住（carry_over() 帶進下一場）。
  *   - 已經到下限（50%）還撐不住：不再往下，回報一次 at_min（每 120 秒最多一次）。下一個手段是 client 的
  *     §VR-RATE-AUTO（半速）；server 不直接改 client 的選擇。
  *   - 上限是使用者設定的 `vr_render_scale_pct`（再經 `vr_render_target_max` 夾住）：自動只會往使用者给的上限以内調整，
@@ -171,7 +174,34 @@ namespace vr::rscale {
       probe_prev_pct_ = pct_;
       probe_at_ns_ = 0;
       last_at_min_ns_ = 0;
+      decided_ = false;
       active_ = true;
+    }
+
+    /// §REVIEW-1203 #7：reset() 之後呼叫，把上一場留下的狀態帶進這一場。probe_prev_pct > 0＝上一場升了一階（從
+    /// probe_prev_pct 升到這一場的起始比例），這一場負責確認；up_wait_ns > 0＝目前的試升等待時間（退避）。
+    void carry_over(int probe_prev_pct, int64_t up_wait_ns) {
+      if (up_wait_ns > 0) {
+        up_wait_ns_ = std::clamp(up_wait_ns, cfg_.up_wait_ns, cfg_.max_up_wait_ns);
+      }
+      if (probe_prev_pct > 0) {
+        const int prev = std::clamp(normalize_pct(probe_prev_pct), k_min_pct, max_pct_);
+        if (prev < pct_) {
+          probe_ = true;
+          probe_prev_pct_ = prev;
+          probe_at_ns_ = 0;  // 開場寬限過後的第一個有效視窗才開始計 40 秒
+        }
+      }
+    }
+
+    /// 還沒確認的試升（呼叫端存起來，下一場 carry_over）；沒有回 0
+    int pending_probe_prev_pct() const {
+      return probe_ ? probe_prev_pct_ : 0;
+    }
+
+    /// 這一場已經做過決策、凍結中
+    bool decided() const {
+      return decided_;
     }
 
     /// 結束這一場（之後的樣本全部忽略，直到下一次 reset）
@@ -283,6 +313,16 @@ namespace vr::rscale {
         good_windows_ = 0;
         return std::nullopt;
       }
+      // §REVIEW-1203 #7：這一場已經決策過，遊戲要下一次啟動才吃到新比例，負載不會變：不再判斷，留給下一場
+      if (decided_) {
+        bad_windows_ = 0;
+        good_windows_ = 0;
+        return std::nullopt;
+      }
+      if (probe_ && probe_at_ns_ == 0) {
+        // 上一場帶進來的試升：從第一個有效視窗結束時起算觀察期
+        probe_at_ns_ = now_ns - window_ns;
+      }
 
       const bool bad = (w.late_permille >= cfg_.down_late_permille && w.missed_permille >= cfg_.down_missed_permille) || w.submit_permille < cfg_.down_submit_permille;
       const bool good = w.late_permille <= cfg_.up_late_permille && w.missed_permille <= cfg_.up_missed_permille && w.submit_permille >= cfg_.up_submit_permille;
@@ -304,6 +344,7 @@ namespace vr::rscale {
           pct_ = probe_prev_pct_;
           up_wait_ns_ = std::min(cfg_.max_up_wait_ns, up_wait_ns_ * 2);
           d.action = action_e::revert;
+          decided_ = true;
         } else if (pct_ <= k_min_pct) {
           if (last_at_min_ns_ == 0 || now_ns - last_at_min_ns_ >= cfg_.at_min_log_ns) {
             last_at_min_ns_ = now_ns;
@@ -314,6 +355,7 @@ namespace vr::rscale {
         } else {
           pct_ = lower_step(pct_);
           d.action = action_e::lower;
+          decided_ = true;
           // 降完之後先維持目前的等待時間（不要在連續下降時把退避縮短）
         }
         d.pct = pct_;
@@ -342,6 +384,7 @@ namespace vr::rscale {
           probe_prev_pct_ = d.prev_pct;
           probe_at_ns_ = now_ns;
           good_windows_ = 0;
+          decided_ = true;  // 試升的確認在下一場（以新比例啟動的那一場）
           return d;
         }
         return std::nullopt;
@@ -399,6 +442,7 @@ namespace vr::rscale {
     int probe_prev_pct_ = 100;
     int64_t probe_at_ns_ = 0;
     int64_t last_at_min_ns_ = 0;
+    bool decided_ = false;
   };
 
 }  // namespace vr::rscale

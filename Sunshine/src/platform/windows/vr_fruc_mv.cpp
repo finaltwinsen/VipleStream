@@ -372,6 +372,10 @@ namespace platf::dxgi {
       auto_off_ = false;
       slow_since_ = {};
       have_prev_ = false;
+      // §REVIEW-1203 #44：冷卻期間 prev_tp_ 沒更新，重試後第一張的 dt 會等於整段冷卻時間，不能算進去；
+      // 連續 15 秒沒有變慢才把 fail_streak_ 歸零，從這次重試起算（不是從第一次執行起算）。
+      retry_tp_ = now;
+      prev_tp_ = {};
       BOOST_LOG(info) << "[VIPLE-VR-FRUC-SRV] retrying after cooldown (streak=" << fail_streak_ << ")";
     }
 
@@ -700,6 +704,7 @@ namespace platf::dxgi {
     const double interval_ms = 1000.0 / static_cast<double>(eff_fps);
     const bool over_budget = (cpu_ms > 0.40 * interval_ms) || (dt_ms > 1.25 * interval_ms && dt_ms < 250.0);
     if (over_budget) {
+      last_slow_tp_ = now;
       if (slow_since_ == std::chrono::steady_clock::time_point {}) {
         slow_since_ = now;
       } else if (std::chrono::duration<double>(now - slow_since_).count() >= 15.0) {
@@ -714,7 +719,7 @@ namespace platf::dxgi {
       }
     } else {
       slow_since_ = {};
-      if (fail_streak_ > 0 && std::chrono::duration<double>(now - first_run_tp_).count() > 15.0) {
+      if (fail_streak_ > 0 && std::chrono::duration<double>(now - std::max(retry_tp_, last_slow_tp_)).count() > 15.0) {
         fail_streak_ = 0;
       }
     }

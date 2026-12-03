@@ -220,6 +220,7 @@ namespace nvenc {
       bool rfi = false;
       int video_format = 0;  // §VR：0 H.264、1 HEVC、2 AV1（選 codecPicParams 的哪一個）
       bool vr_intra_refresh = false;  // §VR：VR profile 下已開 intra refresh
+      bool av1_cbr_scaled = false;  // §REVIEW-1203 #45：建立時套用了 §VR-AV1-CBR 縮放（AV1 且 VR 場次）；reconfigure 照用
       int qp_map_avg_x100 = 0;  // §VR-FOVEA-QP：qp_delta_map 的平均值 ×100（回報給 ABR 的平均 QP 要扣掉）
     } encoder_params;
 

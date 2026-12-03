@@ -126,6 +126,8 @@ namespace platf::dxgi {
     std::chrono::steady_clock::time_point auto_off_until_ {};
     std::chrono::steady_clock::time_point slow_since_ {};
     std::chrono::steady_clock::time_point first_run_tp_ {};
+    std::chrono::steady_clock::time_point retry_tp_ {};  ///< §REVIEW-1203 #44：最近一次冷卻後重試的時間
+    std::chrono::steady_clock::time_point last_slow_tp_ {};  ///< §REVIEW-1203 #44：最近一張超出預算的時間
     std::chrono::steady_clock::time_point last_log_tp_ {};
 
     ID3D11ComputeShader *cs_luma_down4_ = nullptr;

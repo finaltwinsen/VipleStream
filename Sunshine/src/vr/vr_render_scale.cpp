@@ -33,6 +33,10 @@ namespace vr::rscale {
       int base = 100;
       std::string reason;
       std::string updated;
+      /// §REVIEW-1203 #7：上一場試升前的比例（0＝沒有待確認的試升）；下一場以 pct 開始並負責確認
+      int probe_prev = 0;
+      /// §REVIEW-1203 #7：目前的試升等待時間（秒；0＝預設 60 秒）。試升失敗會加倍，跨場次保留
+      int up_wait_s = 0;
     };
 
     struct state_t {
@@ -99,6 +103,12 @@ namespace vr::rscale {
           e.base = child.get<int>("base", 100);
           e.reason = child.get<std::string>("reason", "");
           e.updated = child.get<std::string>("updated", "");
+          e.probe_prev = child.get<int>("probe_prev", 0);
+          e.up_wait_s = child.get<int>("up_wait_s", 0);
+          if (e.probe_prev != 0 && (e.probe_prev < k_min_pct || e.probe_prev >= e.pct)) {
+            e.probe_prev = 0;
+          }
+          e.up_wait_s = std::clamp(e.up_wait_s, 0, 3600);
           if (e.pct >= k_min_pct && e.pct <= k_max_pct && e.base >= k_min_pct && e.base <= k_max_pct) {
             g.apps[key] = e;
           }
@@ -126,6 +136,12 @@ namespace vr::rscale {
         child.put("base", e.base);
         child.put("reason", e.reason);
         child.put("updated", e.updated);
+        if (e.probe_prev > 0) {
+          child.put("probe_prev", e.probe_prev);
+        }
+        if (e.up_wait_s > 0) {
+          child.put("up_wait_s", e.up_wait_s);
+        }
         apps.push_back(std::make_pair(key, child));
       }
       root.add_child("apps", apps);
@@ -142,6 +158,29 @@ namespace vr::rscale {
         }
       } catch (const std::exception &e) {
         BOOST_LOG(warning) << "[VIPLE-VR-RSCALE] could not write " << path << ": " << e.what();
+      }
+    }
+
+    /// §REVIEW-1203 #7：把控制器的試升狀態與等待時間寫回這款遊戲的紀錄（有變才標 dirty）。
+    /// 沒有紀錄、也沒有要記的狀態時不建立新紀錄。
+    void sync_probe_locked() {
+      if (!g.auto_mode) {
+        return;
+      }
+      const int probe_prev = g.ctl.pending_probe_prev_pct();
+      const int64_t wait_s = g.ctl.up_wait_ns() / k_ns_per_s;
+      const int up_wait_s = wait_s == g.ctl.config().up_wait_ns / k_ns_per_s ? 0 : (int) wait_s;
+      auto it = g.apps.find(g.key);
+      if (it == g.apps.end()) {
+        if (probe_prev == 0 && up_wait_s == 0) {
+          return;
+        }
+        it = g.apps.emplace(g.key, entry_t {g.ctl.pct(), g.base_pct, "", timestamp_text()}).first;
+      }
+      if (it->second.probe_prev != probe_prev || it->second.up_wait_s != up_wait_s) {
+        it->second.probe_prev = probe_prev;
+        it->second.up_wait_s = up_wait_s;
+        g.dirty = true;
       }
     }
 
@@ -192,6 +231,8 @@ namespace vr::rscale {
 
     int start = base;
     uint8_t why = auto_mode ? reason_none : reason_fixed;
+    int probe_prev = 0;
+    int64_t up_wait_ns = 0;
     if (auto_mode) {
       auto it = g.apps.find(g.key);
       if (it != g.apps.end()) {
@@ -204,6 +245,8 @@ namespace vr::rscale {
           if (start != base) {
             why = start != it->second.pct ? reason_clamped : reason_remembered;
           }
+          probe_prev = it->second.probe_prev;
+          up_wait_ns = (int64_t) it->second.up_wait_s * k_ns_per_s;
         }
       }
     }
@@ -215,9 +258,12 @@ namespace vr::rscale {
     ++g.seq;
     g.ctl.reset(start, base, target_hz, 0);
     g.ctl.set_auto_enabled(auto_mode);
+    // §REVIEW-1203 #7：上一場升了一階的話，這一場（以新比例啟動）負責確認；退避的等待時間也跨場次保留
+    g.ctl.carry_over(probe_prev, up_wait_ns);
 
     BOOST_LOG(info) << "[VIPLE-VR-RSCALE] session app=" << g.key << " base=" << base << "% start=" << start << "% target=" << target_hz
-                    << "Hz mode=" << (auto_mode ? "auto" : "fixed") << " reason=" << reason_name(why);
+                    << "Hz mode=" << (auto_mode ? "auto" : "fixed") << " reason=" << reason_name(why)
+                    << (g.ctl.pending_probe_prev_pct() ? std::string {" probe_from="} + std::to_string(g.ctl.pending_probe_prev_pct()) + "%" : std::string {});
     bridge::send_set_render_scale((uint32_t) start);
     return start;
   }
@@ -228,6 +274,7 @@ namespace vr::rscale {
       return;
     }
     g.active = false;
+    sync_probe_locked();
     g.ctl.stop();
     ++g.seq;
     save_locked();
@@ -287,6 +334,7 @@ namespace vr::rscale {
       e.reason = tag;
       e.updated = timestamp_text();
       g.dirty = true;
+      sync_probe_locked();
     }
     bridge::send_set_render_scale((uint32_t) d->pct);
     return true;

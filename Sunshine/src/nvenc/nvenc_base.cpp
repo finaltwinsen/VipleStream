@@ -528,7 +528,9 @@ namespace nvenc {
                       << " block=" << blk << " map=" << bw << 'x' << bh << " avgShift=" << encoder_params.qp_map_avg_x100 / 100.0;
     }
     // §VR-AV1-CBR：AV1 實測 CBR 比要求多送約 9%。average 乘 1000/1090，VBV 用縮放後的 1 幀、不再 +20%。HEVC 維持原式。
-    const bool av1_cbr = client_config.videoFormat == 2;
+    // §REVIEW-1203 #45：校準只在 VR 的 ABR 做過，只套用在 VR 場次；2D 的 AV1 維持原本的碼率與 VBV（含 vbv_percentage_increase）。
+    const bool av1_cbr = client_config.videoFormat == 2 && client_config.vrProfile;
+    encoder_params.av1_cbr_scaled = av1_cbr;
     const uint32_t requested_bps = static_cast<uint32_t>(static_cast<uint64_t>(client_config.bitrate) * 1000);
     enc_config.rcParams.averageBitRate = av1_cbr ? av1_cbr_average_bps(requested_bps) : requested_bps;
     if (av1_cbr) {
@@ -1293,7 +1295,7 @@ namespace nvenc {
     uint32_t old_vbv = stored_enc_config.rcParams.vbvBufferSize;
     uint32_t old_max = stored_enc_config.rcParams.maxBitRate;
     // 跟建立時同一條 AV1 縮放。只縮 average、max 維持要求值；VBV 下面照新舊 average 的比例縮，比例與控制器一致。
-    const bool av1_cbr = encoder_params.video_format == 2;
+    const bool av1_cbr = encoder_params.av1_cbr_scaled;
     const uint32_t requested_bps = static_cast<uint32_t>(static_cast<uint64_t>(bitrate_kbps) * 1000);
     uint32_t new_avg = av1_cbr ? av1_cbr_average_bps(requested_bps) : requested_bps;
 

@@ -12,7 +12,10 @@
 #include <string_view>
 #include <vector>
 
-#include <src/platform/windows/vr_fruc_mv.h>
+#ifdef _WIN32
+  // §REVIEW-1203：vr_fruc_mv.h 要 d3d11.h，只在 Windows 編；codec 與 /launch 協商的測試各平台都跑
+  #include <src/platform/windows/vr_fruc_mv.h>
+#endif
 #include <src/vr/vr_mv_codec.h>
 #include <src/vr/vr_session.h>
 
@@ -128,6 +131,7 @@ TEST(VrFrucSrvTest, LaunchParamsSrvFrucRoundTrip) {
   EXPECT_NE(elem.find(";vrSrvFruc=1"), std::string::npos);
 }
 
+#ifdef _WIN32
 TEST(VrFrucSrvTest, ConfidenceAndAutoOffThresholds) {
   using est = platf::dxgi::vr_mv_estimator_t;
   // 低於 24 格動態不觸發整幀退回（避免近靜止畫面雜訊誤判）
@@ -147,3 +151,4 @@ TEST(VrFrucSrvTest, ConfidenceAndAutoOffThresholds) {
   EXPECT_DOUBLE_EQ(est::retry_cooldown_secs(3), 300.0);
   EXPECT_DOUBLE_EQ(est::retry_cooldown_secs(5), 300.0);
 }
+#endif  // _WIN32
