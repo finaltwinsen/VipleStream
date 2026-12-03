@@ -286,7 +286,7 @@ if(${SUNSHINE_ENABLE_VULKAN})
         else()
             add_custom_command(
                     OUTPUT "${_vk_spv}"
-                    COMMAND ${GLSLANG_EXECUTABLE} -V -I"${SUNSHINE_SOURCE_ASSETS_DIR}/linux/assets/shaders/vulkan" -o "${_vk_spv}" "${_vk_src}"
+                    COMMAND ${GLSLANG_EXECUTABLE} -V "-I${SUNSHINE_SOURCE_ASSETS_DIR}/linux/assets/shaders/vulkan" -o "${_vk_spv}" "${_vk_src}"
                     DEPENDS ${_vk_deps}
                     COMMENT "Compiling Vulkan shader ${_vk_shader}.comp (glslangValidator)"
                     VERBATIM)

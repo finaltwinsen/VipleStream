@@ -1,4 +1,5 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
 // Pass 2：2×2 降採樣，左右眼不跨界。尺寸在 d_src_*／d_dst_*。
 #include "vr_mv_common.glsl"
 

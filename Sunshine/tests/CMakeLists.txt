@@ -95,6 +95,8 @@ endif()
 file(GLOB_RECURSE TEST_SOURCES CONFIGURE_DEPENDS
         ${CMAKE_SOURCE_DIR}/tests/*.h
         ${CMAKE_SOURCE_DIR}/tests/*.cpp)
+# tests/linux_vr 是獨立的專案（自己的 CMakeLists.txt、自己的 include 路徑與巨集），收進來會編不過
+list(FILTER TEST_SOURCES EXCLUDE REGEX "/tests/linux_vr/")
 # Add macOS-specific test files only when building tests for macOS
 if (APPLE)
     file(GLOB_RECURSE MACOS_TEST_SOURCES CONFIGURE_DEPENDS

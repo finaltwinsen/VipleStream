@@ -1,4 +1,5 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
 // Pass 5（1/16 退路）：L3 細格濾完再打包成 L4 網格。
 #include "vr_mv_common.glsl"
 

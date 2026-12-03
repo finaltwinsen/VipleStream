@@ -602,6 +602,7 @@ function run_step_cmake() {
     "-G=Ninja"
     "-S=."
     "-DBUILD_WERROR=OFF"
+    "-DBUILD_TESTS=OFF"  # 發佈用的建置不編測試（和 Windows 的建置腳本一致）；要跑測試自己建一個目錄
     "-DCMAKE_BUILD_TYPE=Release"
     "-DCMAKE_INSTALL_PREFIX=/usr"
     "-DSUNSHINE_ASSETS_DIR=share/sunshine"
@@ -688,11 +689,11 @@ function run_step_build() {
   # Setup NVM environment if needed (for web UI builds)
   setup_nvm_environment
 
-  # Build the project. tests/linux_vr 目前有既有編譯錯誤（缺 viple_xr_proto.h、ptx 未宣告）。
-  # 那兩個失敗不該讓 server 二進位建不出來，所以 all 失敗時改只建 sunshine。
+  # Build the project. 測試目標編不過不該讓 server 二進位建不出來，所以 all 失敗時改只建 server。
+  # web-ui 不是 sunshine 的相依，要明講，否則安裝包可能缺網頁介面；這兩個再失敗就真的失敗。
   if ! ninja -C "build" -j"${num_processors}"; then
-    echo "ninja all failed; building the sunshine target so the server binary is still produced"
-    ninja -C "build" -j"${num_processors}" sunshine
+    echo "ninja all failed; building the sunshine and web-ui targets so the server and its web interface are still produced"
+    ninja -C "build" -j"${num_processors}" sunshine web-ui || return 1
   fi
   return 0
 }

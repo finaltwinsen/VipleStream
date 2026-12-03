@@ -1,4 +1,5 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
 // Pass 4：用 L4 粗位移當起點，在 L3 細化。
 #include "vr_mv_common.glsl"
 

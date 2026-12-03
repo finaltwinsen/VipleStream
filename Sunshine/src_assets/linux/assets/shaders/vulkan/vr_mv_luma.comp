@@ -1,4 +1,5 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
 // Pass 1：來源 → L2（寬/4 × roi_h/4）亮度。左右眼嚴格分開。
 #include "vr_mv_common.glsl"
 

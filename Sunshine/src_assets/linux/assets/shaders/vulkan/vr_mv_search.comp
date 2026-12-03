@@ -1,4 +1,5 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
 // Pass 3：L4 搜尋。輸出 (dx, dy, c_zero, c_best)，位移已扣頭部旋轉。
 #include "vr_mv_common.glsl"
 
