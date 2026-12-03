@@ -18,7 +18,7 @@
 
 - **已做**：
   - `video.cpp`：`flat_mv_content_paced` 也複製到軟體編碼的備援裝置（portal 走軟體編碼時才有差）。
-  - §VR-FRUC-SRV-COMPAT（審查 #48）：VR 補幀在 auto 模式下，host 協商時沒同意送協力向量（v2.0.338、沒有向量的 host、host 關掉、沒有多連線）就允許本地補幀；host 有同意時維持只用 server 向量（自動停用時只留時間扭曲）。`XrVideo::setServerMvAgreed()`，由 `session.cpp` 在 `/launch` 回應後設。
+  - §VR-FRUC-SRV-COMPAT（審查 #48）：VR 補幀在 auto 模式下，host 協商時沒同意送協力向量（v2.0.338、沒有向量的 host、host 關掉、沒有多連線）就允許本地補幀；host 有同意時，**真的收過第一筆向量之後**才只用 server 向量（自動停用時只留時間扭曲）；同意了卻一直送不到（例如在外面不走 VPN、沒有多連線可走）也照舊有本地補幀。`XrVideo::setServerMvAgreed()`，由 `session.cpp` 在 `/launch` 回應後設。
   - `docs/steam_frame_client.md` 的檔名標記清單照 #43 更新；`docs/specs/vr_render_scale_auto.md`（一場只做一次決策）與 `docs/specs/flat_fruc_server_assist.md` §6.7（自動停用只算連續的新畫面）補上 §FIX1 之後的行為。
 - **還沒驗**：§VR-FRUC-SRV-COMPAT 只在帶 OpenXR 的建置才會編到（頭盔 arm64；Windows 一般建置不含），要在頭盔建置時確認編得過，並用新 client 對 v2.0.338 的 host 跑一場半速確認有補幀。Windows 的 `build_moonlight.cmd --openxr` 目前編不過，和這次改動無關：`xrbufferauto.h` 與 `xrvideo.h` 的 `std::min`／`std::max` 被 Windows 標頭的同名巨集蓋掉（加括號或定義 `NOMINMAX` 即可），所以這個組態暫時不能拿來驗頭盔相關的程式。
 - **這一版不做**：#22（`fps_change` 後平面向量估計器還用舊幀率，要開被動模式才會遇到）、#26（DRM 關閉的建置組合用到 libcap 卻沒連結，發佈建置不受影響）、Linux `vr_fruc_mv_vk.cpp` 的退避與「上一幀的向量可能掛到這一幀」（Linux VR 擷取是預設關閉的實驗功能）。
@@ -914,6 +914,8 @@ VR 的 [VIPLE-VR-LAT10] 與 §ABR-SHORTFALL 只在 VR session 生效；2D 走另
 - **§UPDATE-NOTES**：電腦版 client 更新對話框的摘要實際流程要等下一版發佈才看得到；host 常駐圖示的更新檢查還沒有摘要。
 
 ### §VR-AV1 VR 串流 AV1 硬體解碼（2026-12-02）
+
+> **2.0.415 起 VR 停用 AV1**：丟一張救不回來的畫面之後，頭盔的 AV1 解碼器恢復不了，畫面會一直花到場次結束（見上面的 §VR-AV1-LOSS）。這一節記錄的是 AV1 解碼與碼率的量測，重新啟用前 VR 一律用 HEVC；下面寫「VR 優先 AV1」的地方都以這一段為準。
 
 - **平台**：SteamOS 0.5.11（BUILD 20261201、kernel 7.2.0）起 iris `/dev/video-dec0` 有 `AV01` stateful（Main、level 6.1），
   但 Flatpak 的上游 FFmpeg 沒有 `av1_v4l2m2m`。manifest 已加 `ffmpeg-v4l2m2m-av1.patch` 與

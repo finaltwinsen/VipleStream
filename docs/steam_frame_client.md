@@ -2227,6 +2227,8 @@ PHY 1.7 Gbps。同樣 200 Mbps、90 Hz、30 s：
 
 **AV1 硬體解碼（§VR-AV1，2026-12-02）**
 
+> **2.0.415 起 VR 停用 AV1**：丟一張救不回來的畫面之後，頭盔的 AV1 解碼器恢復不了，畫面會一直花到場次結束（`docs/TODO.md` §VR-AV1-LOSS）。這一節記錄的是 AV1 解碼與碼率的量測，重新啟用前 VR 一律用 HEVC；下面寫「VR 優先 AV1」的地方都以這一段為準。
+
 - **平台事實**：頭盔 2026-12-02 更新到 SteamOS 0.5.11（BUILD 20261201、kernel 7.2.0）之後，iris 解碼器
   `/dev/video-dec0` 的 OUTPUT 格式多了 `AV01`（stateful、Main、level 6.1、capture NV12/Q08C/P010/Q10C）；
   `v4l2-probe` 的 `statefulVideo` 變成 `[H264,HEVC,VP9,AV1]`。`vulkaninfo` 仍然沒有 `VK_KHR_video_decode_av1`，
