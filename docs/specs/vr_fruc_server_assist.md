@@ -234,6 +234,8 @@ VRL1 做到「每 10 秒編碼端掛上約 720 次向量、`MV-TX` 卻是 0」�
 判讀：幀率不受影響；host 端每幀多約 1.1 ms，主要是 `take()` 等其餘各段完成再做讀回與 LZ4（enc→send +0.57 ms）、
 第一段在 convert 裡同步等待（+0.24 ms）以及與 NVENC 搶 GPU（+0.29 ms）。結構和 Windows 一樣（Windows R2 是 `gpu_q_avg` 0.047 ms），
 差在 1660 Ti 與 CPU 讀回。
+**已提交版本複驗（2.0.412，同設定 A）**：link 開始後 554 ms 確認（打洞）、server `MV-TX` 720～721 幀／10 s、`sockErr=0`；`FRUC-SRV` `auto_off=0 low_conf=0`、`gpu_q_avg` 0.196～0.199 ms（max 0.52 ms）、`cpu_avg` 0.76～0.77 ms、向量 509～565 kbps；client `MV-RX` 722～732 幀／10 s `dup=0 bad=0 dropped=0`、`GAMEMV rx=721 dec=721 fail=0`（`use=0`：模擬頭盔不走補幀）。關掉 `vr_linux_capture` 後同一台平面 Desktop 場次：client 0 網路遺失、server 擷取約 70 fps、編碼 p50 2.08 ms，沒有 VR 相關 log。
+
 **沒量到**：client 端補幀實際用到向量（`GAMEMV use`）——那一段只在頭盔的 OpenXR 渲染路徑（`xrvideo.cpp`），模擬頭盔不走；
 向量畫質（§7.1 的離線 VMAF 要同場景的真值錄影，Linux 這邊還沒有）；防火牆擋到打洞也不通時的退回路徑。
 
