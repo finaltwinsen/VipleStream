@@ -1,9 +1,12 @@
 #include "startstream.h"
 #include "backend/computermanager.h"
 #include "backend/computerseeker.h"
+#include "backend/nvhttp.h"
 #include "streaming/session.h"
+#include "settings/streamingpreferences.h"
 
 #include <QCoreApplication>
+#include <QReadWriteLock>
 #include <QTimer>
 
 #define COMPUTER_SEEK_TIMEOUT 30000
@@ -51,8 +54,6 @@ public:
     void handleEvent(Event event)
     {
         Q_Q(Launcher);
-        Session* session;
-        NvApp app;
 
         switch (event.type) {
         // Occurs when CliStartStreamSegue becomes visible and the UI calls launcher's execute()
@@ -84,6 +85,18 @@ public:
                     m_Computer = event.computer;
                     m_TimeoutTimer->start(APP_SEEK_TIMEOUT);
                     emit q->searchingApp();
+                    // PCVR 目標：快取的 app 清單常是平面清單（host 的 VR 能力位元還沒進這份物件時，
+                    // 輪詢不會帶 vr=1），只在 /applist?vr=1 才有的 app（例如 Linux VR Capture）會一直找不到。
+                    // 補抓一次 vr=1。不要在這則 signal 裡直接打（巢狀 QEventLoop 會得到 UnknownNetworkError），
+                    // 等這輪事件結束再做。非 PCVR 目標完全照舊，只等 ComputerUpdated。
+                    if (isPcvrTarget()) {
+                        QTimer::singleShot(0, q, [this]() {
+                            if (m_State == StateSeekApp) {
+                                refreshVrAppList();
+                                tryStartSession();
+                            }
+                        });
+                    }
                 } else {
                     m_State = StateFailure;
                     QString msg = QObject::tr("Computer %1 has not been paired. "
@@ -96,18 +109,7 @@ public:
         // Occurs when a computer is updated
         case Event::ComputerUpdated:
             if (m_State == StateSeekApp) {
-                int index = getAppIndex();
-                if (-1 != index) {
-                    app = m_Computer->appList[index];
-                    m_TimeoutTimer->stop();
-                    if (isNotStreaming() || isStreamingApp(app) || m_Takeover) {
-                        m_State = StateStartSession;
-                        session = new Session(m_Computer, app, m_Preferences, m_Takeover);
-                        emit q->sessionCreated(app.name, session);
-                    } else {
-                        emit q->appQuitRequired(getCurrentAppName());
-                    }
-                }
+                tryStartSession();
             }
             break;
         // Occurs when there was another app running on computer and user accepted quit
@@ -138,6 +140,64 @@ public:
             }
             break;
         }
+    }
+
+    bool isPcvrTarget() const
+    {
+        return m_Preferences != nullptr && m_Preferences->displayTarget == StreamingPreferences::DT_PCVR;
+    }
+
+    // 抓 /applist?vr=1 覆寫這台主機的 app 清單（updateAppList 是 private，這裡只寫公開的 appList）。
+    // 抓不到或是空清單就不動快取，照舊等輪詢。
+    void refreshVrAppList()
+    {
+        if (m_Computer == nullptr) {
+            return;
+        }
+        NvAddress addr;
+        uint16_t httpsPort = 0;
+        QSslCertificate cert;
+        {
+            QReadLocker lock(&m_Computer->lock);
+            addr = m_Computer->activeAddress;
+            httpsPort = m_Computer->activeHttpsPort;
+            cert = m_Computer->serverCert;
+        }
+        try {
+            NvHTTP http(addr, httpsPort, cert);
+            QVector<NvApp> list = http.getAppList(true);
+            if (list.isEmpty()) {
+                return;
+            }
+            QWriteLocker lock(&m_Computer->lock);
+            m_Computer->appList = list;
+        } catch (...) {
+            // 抓不到就算了：之後的輪詢還會送 ComputerUpdated，逾時前仍有機會找到
+        }
+    }
+
+    bool tryStartSession()
+    {
+        Q_Q(Launcher);
+        // refreshVrAppList 的網路請求會巢狀跑事件迴圈，期間 ComputerUpdated 可能已經把這場開起來：
+        // 只在 StateSeekApp 才動作，避免同一個 app 開兩個 Session。
+        if (m_State != StateSeekApp) {
+            return m_State == StateStartSession;
+        }
+        const int index = getAppIndex();
+        if (index == -1) {
+            return false;
+        }
+        NvApp app = m_Computer->appList[index];
+        m_TimeoutTimer->stop();
+        if (isNotStreaming() || isStreamingApp(app) || m_Takeover) {
+            m_State = StateStartSession;
+            Session* session = new Session(m_Computer, app, m_Preferences, m_Takeover);
+            emit q->sessionCreated(app.name, session);
+        } else {
+            emit q->appQuitRequired(getCurrentAppName());
+        }
+        return true;
     }
 
     int getAppIndex() const
