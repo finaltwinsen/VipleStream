@@ -27,6 +27,17 @@ std::atomic<uint32_t> g_HostGpuX100{0}, g_HostCpuX100{0}, g_HostBudgetX100{0};
 std::atomic<int> g_HostLoad{0}, g_HostReason{0};
 std::atomic<uint64_t> g_HostOffAtMs{0};
 std::atomic<bool> g_ClientAutoOff{false};
+// §FLAT-FRUC-SRV-AUTO-WHY（12-03）：client 端停用的原因。舊版一律標 client_overload，
+// 但匿名 log（FMJH8Q）裡觸發的是「出幀間隔 p95 52 ms／目標 33 ms」，而補幀 GPU 只用了
+// 1.77 ms／預算 16.5 ms，收到的幀率本來就只有約 22 fps＝主機（或網路）送得慢，不是本機。
+// 依量到的訊號分開：
+enum ClientOffReason {
+    kClientOffNone = 0,
+    kClientOffWarpCost = 1,     // 補幀 GPU 成本超過預算＝本機做不完
+    kClientOffSourceSlow = 2,   // 收到的幀間隔本來就超標＝主機出幀或網路送達太慢
+    kClientOffRenderSlow = 3,   // 收到的幀準時、但出幀間隔超標＝本機解碼／繪製跟不上
+    kClientOffVectorsMissing = 4, // 帶向量的幀不到 60%＝主機沒送向量
+};
 std::atomic<int> g_ClientReason{0};
 std::mutex g_AutoLock;
 char g_AutoDetail[256] = {};
@@ -43,6 +54,11 @@ int g_WarpIdx = 0, g_WarpN = 0;
 double g_ExpectedGapMs = 16.6667;
 int g_BadWindows = 0;
 int g_GoodWindows = 0;
+// §FLAT-FRUC-SRV-AUTO-WHY：收到 AU 的間隔（解碼執行緒在 stripAccessUnit 寫、繪製執行緒
+// 在 maybeLog 讀；用 atomic 避免跨執行緒的資料競爭）。單位 0.01 ms。
+std::atomic<uint32_t> g_ArrGapRing[kGapRing];
+std::atomic<int> g_ArrGapIdx{0}, g_ArrGapN{0};
+std::atomic<uint64_t> g_LastArrivalUs{0};
 uint32_t g_WinUsed = 0, g_WinBlend = 0, g_WinLowConf = 0;
 
 const char* codecLabel(int codec)
@@ -105,6 +121,9 @@ void setExpected(bool expected, int codec)
     g_HostOffAtMs = 0;
     g_ClientAutoOff = false;
     g_ClientReason = 0;
+    g_ArrGapIdx = 0;
+    g_ArrGapN = 0;
+    g_LastArrivalUs = 0;
     g_RetryAtMs = 0;
     g_RetryCount = 0;
     g_BadWindows = g_GoodWindows = 0;
@@ -196,6 +215,19 @@ int stripAccessUnit(const uint8_t* data, int len, uint32_t frameNumber, uint32_t
     const int c = g_Codec.load(std::memory_order_relaxed);
     if (!g_Expected.load(std::memory_order_relaxed) || data == nullptr || len <= 0) {
         return len;
+    }
+    // §FLAT-FRUC-SRV-AUTO-WHY：記錄收到 AU 的間隔（主機出幀＋網路送達），用來和本機出幀間隔對照
+    {
+        const uint64_t nowUs = SDL_GetPerformanceCounter() * 1000000ull / SDL_GetPerformanceFrequency();
+        const uint64_t last = g_LastArrivalUs.exchange(nowUs);
+        if (last != 0 && nowUs > last && nowUs - last < 10000000ull) {
+            const int i = g_ArrGapIdx.load(std::memory_order_relaxed);
+            g_ArrGapRing[i].store((uint32_t)((nowUs - last) / 10), std::memory_order_relaxed);
+            g_ArrGapIdx.store((i + 1) % kGapRing, std::memory_order_relaxed);
+            if (g_ArrGapN.load(std::memory_order_relaxed) < kGapRing) {
+                g_ArrGapN.fetch_add(1, std::memory_order_relaxed);
+            }
+        }
     }
     if (c != 0 && c != 1 && c != 2) {
         g_Stats.auWithout++;
@@ -330,7 +362,12 @@ const char* autoOffReasonCode()
         return g_HostReason.load() == flat_mv_wire::k_host_off_reason_fps ? "host_fps" : "host_cost";
     }
     if (g_ClientAutoOff.load()) {
-        return "client_overload";
+        switch (g_ClientReason.load()) {
+        case kClientOffSourceSlow:     return "host_frames_slow";
+        case kClientOffRenderSlow:     return "client_render_slow";
+        case kClientOffVectorsMissing: return "host_vectors_missing";
+        default:                       return "client_overload";
+        }
     }
     return "none";
 }
@@ -340,7 +377,12 @@ const char* autoOffReasonTextZh()
         return u8"主機向量計算太慢（已自動停用，稍後再試）";
     }
     if (g_ClientAutoOff.load()) {
-        return u8"本機補幀成本／出幀間隔超標（已自動停用，稍後再試）";
+        switch (g_ClientReason.load()) {
+        case kClientOffSourceSlow:     return u8"收到的幀率低於目標（主機出幀或網路送達太慢；已自動停用，稍後再試）";
+        case kClientOffRenderSlow:     return u8"本機解碼／繪製跟不上目標幀率（已自動停用，稍後再試）";
+        case kClientOffVectorsMissing: return u8"主機送來的幀大多沒有向量（已自動停用，稍後再試）";
+        default:                       return u8"本機補幀成本過高（已自動停用，稍後再試）";
+        }
     }
     return u8"未啟用";
 }
@@ -417,9 +459,10 @@ void formatOverlay(char* out, int len)
         }
         else {
             snprintf(out, len,
-                     u8"主機協力: 已自動停用（本機量到補幀成本／出幀間隔超標，已平順改用一般補幀）\n"
-                     u8"  %s；%d 秒後再試\n",
-                     detail[0] ? detail : u8"本機量到的體驗指標超過門檻", 60);
+                     u8"主機協力: 已自動停用（%s，已平順改用一般補幀）\n"
+                     u8"  %s\n",
+                     autoOffReasonTextZh(),
+                     detail[0] ? detail : u8"本機量到的體驗指標超過門檻");
         }
         return;
     }
@@ -470,36 +513,58 @@ void maybeLog()
         const uint32_t active = dUsed + dBlend;
         const double availability = (dWith + dWithout) ? (double)dWith / (double)(dWith + dWithout) : 1.0;
         const double outBudgetMs = g_ExpectedGapMs / 2.0;  // 2x 輸出時的每幀預算
+        // §FLAT-FRUC-SRV-AUTO-WHY：收到 AU 的間隔 p95 與這 10 秒收到的幀率（主機出幀＋網路）
+        double arrRing[kGapRing];
+        const int arrN = std::min(g_ArrGapN.load(std::memory_order_relaxed), kGapRing);
+        for (int i = 0; i < arrN; i++) {
+            arrRing[i] = g_ArrGapRing[i].load(std::memory_order_relaxed) / 100.0;
+        }
+        const double arrP95 = percentile(arrRing, arrN, 0.95);
+        const double rxFps = (double)(dWith + dWithout) / secs;
+        const double targetFps = g_ExpectedGapMs > 0.0 ? 1000.0 / g_ExpectedGapMs : 0.0;
+        // 收到的就已經慢：間隔 p95 超過目標 1.5 倍（和出幀判斷同一個門檻）或幀率不到目標 80%
+        const bool sourceSlow = (arrN >= 30 && arrP95 > g_ExpectedGapMs * 1.5) ||
+                                (targetFps > 0.0 && rxFps < targetFps * 0.80);
         const char* why = nullptr;
+        int whyCode = kClientOffNone;
         if (active >= 30 && gapP95 > g_ExpectedGapMs * 1.5) {
-            why = "real frame interval p95 over 1.5x target";
+            if (sourceSlow) {
+                why = "real frame interval p95 over 1.5x target because frames arrive late from the host/network";
+                whyCode = kClientOffSourceSlow;
+            }
+            else {
+                why = "real frame interval p95 over 1.5x target while frames arrive on time (client decode/render too slow)";
+                whyCode = kClientOffRenderSlow;
+            }
         }
         else if (active >= 30 && warpP95 > outBudgetMs * 0.60) {
             why = "client warp GPU time over 60% of output frame budget";
+            whyCode = kClientOffWarpCost;
         }
         else if (dWith + dWithout >= 100 && availability < 0.60) {
             why = "less than 60% of frames carried motion vectors";
+            whyCode = kClientOffVectorsMissing;
         }
         if (why) {
             ++g_BadWindows;
             g_GoodWindows = 0;
             if (g_BadWindows >= 2) {
+                g_ClientReason.store(whyCode);
                 g_ClientAutoOff.store(true);
-                g_ClientReason.store(1);
                 const int delayS = std::min(300, 60 * (1 << std::min(2, g_RetryCount)));
                 ++g_RetryCount;
                 g_RetryAtMs.store(now + (uint64_t)delayS * 1000);
-                char detail[220];
+                char detail[256];
                 snprintf(detail, sizeof(detail),
-                         u8"出幀間隔 p95 %.1f ms／目標 %.1f ms、補幀 GPU p95 %.2f ms／預算 %.2f ms、向量可用 %.0f%%、用向量 %u／退回 %u",
-                         gapP95, g_ExpectedGapMs, warpP95, outBudgetMs, availability * 100.0, dUsed, dBlend);
+                         u8"出幀間隔 p95 %.1f ms／目標 %.1f ms、收幀間隔 p95 %.1f ms（%.1f fps）、補幀 GPU p95 %.2f ms／預算 %.2f ms、向量可用 %.0f%%、用向量 %u／退回 %u",
+                         gapP95, g_ExpectedGapMs, arrP95, rxFps, warpP95, outBudgetMs, availability * 100.0, dUsed, dBlend);
                 {
                     std::lock_guard<std::mutex> lk(g_AutoLock);
                     snprintf(g_AutoDetail, sizeof(g_AutoDetail), "%s", detail);
                 }
                 SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
-                            "[VIPLE-FRUC-SRV] client auto-disabled server-assisted interpolation after 2 bad 10s windows (%s) - switching to Generic smoothly, retry in %d s",
-                            detail, delayS);
+                            "[VIPLE-FRUC-SRV] client auto-disabled server-assisted interpolation after 2 bad 10s windows (reason=%s: %s; %s) - switching to Generic smoothly, retry in %d s",
+                            autoOffReasonCode(), why, detail, delayS);
             }
         }
         else {
