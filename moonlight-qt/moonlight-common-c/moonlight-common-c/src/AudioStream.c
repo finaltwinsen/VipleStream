@@ -24,6 +24,35 @@ static bool pingThreadStarted;
 static bool receivedDataFromPeer;
 static uint64_t firstReceiveTime;
 
+// §AUD-OVFL-RATE（12-03）：「Audio packet queue overflow」限流。client 的
+// 音訊裝置打不開（解碼執行緒不消化）時每包都會溢位一次，匿名 log 裡一場
+// 洗出 6555 行、把 500 KB log 的前 6 分鐘擠掉。改成每秒最多一行並附上
+// 這段期間的次數；只在接收執行緒寫入，init／destroy 時執行緒不在跑。
+static uint64_t audioOvflWindowStartMs;
+static uint32_t audioOvflWindowCount;
+static uint64_t audioOvflTotal;
+
+static void noteAudioQueueOverflow(void) {
+    uint64_t nowMs = PltGetMillis();
+
+    audioOvflTotal++;
+    audioOvflWindowCount++;
+    if (audioOvflWindowStartMs == 0) {
+        // 第一次溢位立刻印，之後每秒最多一行
+        Limelog("Audio packet queue overflow\n");
+        audioOvflWindowStartMs = nowMs;
+        audioOvflWindowCount = 0;
+    }
+    else if (nowMs - audioOvflWindowStartMs >= 1000) {
+        Limelog("Audio packet queue overflow x%u in last %llu ms (total %llu)\n",
+                audioOvflWindowCount,
+                (unsigned long long)(nowMs - audioOvflWindowStartMs),
+                (unsigned long long)audioOvflTotal);
+        audioOvflWindowStartMs = nowMs;
+        audioOvflWindowCount = 0;
+    }
+}
+
 #ifdef LC_DEBUG
 #define INVALID_OPUS_HEADER 0x00
 static uint8_t opusHeaderByte;
@@ -140,6 +169,9 @@ int initializeAudioStream(void) {
     receivedDataFromPeer = false;
     pingThreadStarted = false;
     firstReceiveTime = 0;
+    audioOvflWindowStartMs = 0;
+    audioOvflWindowCount = 0;
+    audioOvflTotal = 0;
 
 #ifdef VIPLE_MPQUIC
     // §Q-AUDIO-RING: 防禦性清空 — 排除 process 存活跨 session 時
@@ -219,6 +251,12 @@ void destroyAudioStream(void) {
         rtpSocket = INVALID_SOCKET;
     }
 
+    // §AUD-OVFL-RATE：限流窗裡還沒印出的次數在收尾時補一行
+    if (audioOvflTotal > 0) {
+        Limelog("Audio packet queue overflow x%u in last window (session total %llu)\n",
+                audioOvflWindowCount, (unsigned long long)audioOvflTotal);
+    }
+
     PltDestroyCryptoContext(audioDecryptionCtx);
     freePacketList(LbqDestroyLinkedBlockingQueue(&packetQueue));
     RtpaCleanupQueue(&rtpAudioQueue);
@@ -236,7 +274,7 @@ static bool queuePacketToLbq(PQUEUED_AUDIO_PACKET* packet) {
         else if (err == LBQ_BOUND_EXCEEDED) {
             void* oldestPacket;
 
-            Limelog("Audio packet queue overflow\n");
+            noteAudioQueueOverflow();
 
             // §AUD-OVFL-POP1 2026-07-16：舊行為是 LbqFlushQueueItems 整隊
             // 傾倒——30 包 = 150ms 音訊一次全丟（07-15 事故 259 次 overflow
