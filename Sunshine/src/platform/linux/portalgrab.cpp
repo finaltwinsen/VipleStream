@@ -1098,17 +1098,23 @@ namespace portal {
         fill_img_metadata(img_descriptor, buf);
         if (buf->datas[0].type == SPA_DATA_DmaBuf) {
           fill_img_dmabuf(img_descriptor, buf, stream_data);
-          // MAP_BUFFERS 對到可讀位址時留一份 CPU 複本。沒有 CUDA 的軟體編碼靠它；fd 仍給 Vulkan 向量匯入。
-          if (buf->datas[0].data != nullptr && buf->datas[0].chunk->size > 0) {
+          // §REVIEW-1203 F1：DMA-BUF 只在 VAAPI／Vulkan／可匯入的 CUDA 時協商，這些編碼端都直接用 fd，不讀 data。
+          // 原本 MAP_BUFFERS 對到可讀位址時每一幀都整張複製（從 GPU 映射記憶體讀，很慢）；改成只有平面協力補幀
+          // 匯入失敗、要過 CPU 像素（want_cpu_pixels）時才複製。複製要從 chunk->offset 開始。
+          img_descriptor->cpu_pixels = false;
+          const auto &d0 = buf->datas[0];
+          const size_t off = d0.chunk->offset;
+          const size_t n = d0.chunk->size;
+          if (img_descriptor->want_cpu_pixels && d0.data != nullptr && n > 0 && off <= d0.maxsize && n <= d0.maxsize - off) {
             auto &storage = img_storage[img];
-            const size_t n = buf->datas[0].chunk->size;
             if (storage.size() < n) {
               storage.resize(n);
             }
-            std::memcpy(storage.data(), buf->datas[0].data, n);
+            std::memcpy(storage.data(), static_cast<const uint8_t *>(d0.data) + off, n);
             img->data = storage.data();
-            if (buf->datas[0].chunk->stride > 0) {
-              img->row_pitch = buf->datas[0].chunk->stride;
+            img_descriptor->cpu_pixels = true;
+            if (d0.chunk->stride > 0) {
+              img->row_pitch = d0.chunk->stride;
             }
           }
           if (stream_data.format.info.raw.size.width > 0 && stream_data.format.info.raw.size.height > 0) {
@@ -1601,6 +1607,15 @@ namespace portal {
     }
 
     std::unique_ptr<platf::avcodec_encode_device_t> make_avcodec_encode_device(platf::pix_fmt_e pix_fmt) override {
+      // §REVIEW-1203 #5：portal 擷取是事件驅動，畫面靜止或內容幀率低時本來就出得慢；告訴協力補幀的自動停用不要看出幀間隔。
+      auto dev = make_avcodec_encode_device_impl(pix_fmt);
+      if (dev) {
+        dev->flat_mv_content_paced = true;
+      }
+      return dev;
+    }
+
+    std::unique_ptr<platf::avcodec_encode_device_t> make_avcodec_encode_device_impl(platf::pix_fmt_e pix_fmt) {
 #ifdef SUNSHINE_BUILD_VAAPI
       if (mem_type == platf::mem_type_e::vaapi) {
         return va::make_avcodec_encode_device(width, height, n_dmabuf_infos > 0);

@@ -471,6 +471,9 @@ namespace platf {
     /// §FLAT-FRUC-SRV-AUTO：診斷用（模擬慢主機；正式設定為 0）
     int flat_mv_test_delay_ms = 0;
     int flat_mv_test_delay_secs = 0;
+    /// §REVIEW-1203 #5：擷取是事件驅動（節拍由內容決定，例如 Linux portal）時為 true，
+    /// 自動停用不看「出幀間隔」，只看成本。由建立編碼裝置的擷取端設定。
+    bool flat_mv_content_paced = false;
     /// §FLAT-FRUC-SRV Linux：VRAM 的 dmabuf 是整張 framebuffer，向量只算這個內容矩形。寬或高為 0＝影像本身已是內容（RAM 路徑）。
     int flat_mv_origin_x = 0;
     int flat_mv_origin_y = 0;

@@ -467,9 +467,15 @@ namespace platf::dxgi {
       return false;
     }
     const auto t0 = std::chrono::steady_clock::now();
-    const double interval_ms = have_last_take_ ?
-      std::chrono::duration<double, std::milli>(t0 - last_take_).count() : 0.0;
+    // §REVIEW-1203 #5：「出幀間隔」只算連續兩張都是新畫面的間隔；重複幀（畫面靜止、內容幀率低於場次幀率）
+    // 與它前後的等待都不算。事件驅動擷取的節拍由內容決定，間隔量不出主機快慢，完全不用這個條件，只看成本。
+    // 與 Linux flat_fruc_mv_vk.cpp 的 take() 行為一致。
+    const bool fresh_now = fresh_;
+    const double interval_ms = (have_last_take_ && last_take_fresh_ && fresh_now && !content_paced_) ?
+                                 std::chrono::duration<double, std::milli>(t0 - last_take_).count() :
+                                 0.0;
     last_take_ = t0;
+    last_take_fresh_ = fresh_now;
     have_last_take_ = true;
 
     if (auto_off_) {

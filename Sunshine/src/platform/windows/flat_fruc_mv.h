@@ -25,10 +25,12 @@ namespace platf::dxgi {
     /// codec：0＝H.264、1＝HEVC、2＝AV1；cell_log2：4＝16 px、5＝32 px；
     /// fps：這一場主機的目標出幀率（自動停用的每幀預算＝1000/fps）；
     /// test_delay_ms／test_delay_secs：診斷用（模擬慢主機；0＝關閉，secs>0＝只在前 N 秒加延遲）。
-    void configure(int codec, int cell_log2, int fps = 60, int test_delay_ms = 0, int test_delay_secs = 0) {
+    /// content_paced：擷取是事件驅動（節拍由內容決定）時為 true，自動停用不看出幀間隔（§REVIEW-1203 #5）。
+    void configure(int codec, int cell_log2, int fps = 60, int test_delay_ms = 0, int test_delay_secs = 0, bool content_paced = false) {
       codec_ = codec;
       cell_log2_ = cell_log2;
       fps_ = fps > 0 ? fps : 60;
+      content_paced_ = content_paced;
       test_delay_ms_ = test_delay_ms > 0 ? test_delay_ms : 0;
       test_delay_until_ = std::chrono::steady_clock::now() + std::chrono::seconds(test_delay_secs > 0 ? test_delay_secs : 0);
       test_delay_secs_ = test_delay_secs;
@@ -145,6 +147,8 @@ namespace platf::dxgi {
     std::chrono::steady_clock::time_point mon_t0_ {};
     std::chrono::steady_clock::time_point last_take_ {};
     bool have_last_take_ = false;
+    bool last_take_fresh_ = false;
+    bool content_paced_ = false;
     double mon_cost_sum_ = 0;
     uint32_t mon_cost_n_ = 0;
     double mon_interval_sum_ = 0;

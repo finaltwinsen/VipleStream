@@ -313,6 +313,12 @@ namespace egl {
     std::optional<uint64_t> seq;
     std::optional<bool> pw_damage;
     std::optional<uint32_t> pw_flags;
+
+    /// §REVIEW-1203 F1：DMA-BUF 幀要不要另外留一份 CPU 複本。編碼端都直接用 fd，只有平面協力補幀在 Vulkan
+    /// 匯入失敗時才要 CPU 像素；由它設成 true（跟著這張池裡的 img，之後每次取用都複製）。
+    bool want_cpu_pixels {false};
+    /// §REVIEW-1203 F1：這一幀的 data 是不是這一幀的像素（擷取端每次填幀時重設）
+    bool cpu_pixels {false};
   };
 
   class sws_t {

@@ -391,7 +391,7 @@ namespace platf::dxgi {
         if (flat_mv_codec >= 0) {
           if (!flat_mv_tried) {
             flat_mv_tried = true;
-            flat_mv.configure(flat_mv_codec, flat_mv_cell_log2, flat_mv_fps, flat_mv_test_delay_ms, flat_mv_test_delay_secs);
+            flat_mv.configure(flat_mv_codec, flat_mv_cell_log2, flat_mv_fps, flat_mv_test_delay_ms, flat_mv_test_delay_secs, flat_mv_content_paced);
             flat_mv.init(device.get(), device_ctx.get());
           }
           if (flat_mv.ok()) {
@@ -996,6 +996,8 @@ namespace platf::dxgi {
     int flat_mv_fps = 60;
     int flat_mv_test_delay_ms = 0;
     int flat_mv_test_delay_secs = 0;
+    // §REVIEW-1203 #5：由 encode_device_t 帶進來；Windows 平面擷取目前都不是事件驅動，實際一律 false
+    bool flat_mv_content_paced = false;
     bool flat_mv_tried = false;
     flat_mv_estimator_t flat_mv;
     // §VR-FRUC-SRV
@@ -1032,6 +1034,7 @@ namespace platf::dxgi {
       base.flat_mv_fps = flat_mv_fps;
       base.flat_mv_test_delay_ms = flat_mv_test_delay_ms;
       base.flat_mv_test_delay_secs = flat_mv_test_delay_secs;
+      base.flat_mv_content_paced = flat_mv_content_paced;
       base.vr_mv_mode = vr_mv_mode;
       base.vr_mv_fps = vr_mv_fps;
       base.vr_mv_tile_w = vr_mv_tile_w;
@@ -1183,6 +1186,7 @@ namespace platf::dxgi {
       base.flat_mv_fps = flat_mv_fps;
       base.flat_mv_test_delay_ms = flat_mv_test_delay_ms;
       base.flat_mv_test_delay_secs = flat_mv_test_delay_secs;
+      base.flat_mv_content_paced = flat_mv_content_paced;
       base.vr_mv_mode = vr_mv_mode;
       base.vr_mv_fps = vr_mv_fps;
       base.vr_mv_tile_w = vr_mv_tile_w;

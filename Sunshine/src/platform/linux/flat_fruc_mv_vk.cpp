@@ -90,6 +90,9 @@ namespace platf::flat_mv_vk {
       bool modifier_ok = false;
       VkPhysicalDeviceMemoryProperties mem {};
       PFN_vkGetMemoryFdPropertiesKHR get_fd_props = nullptr;
+      // §REVIEW-1203 #24：多個平面場次各有一條編碼執行緒，共用這一個 queue；Vulkan 要求 queue 由呼叫端外部同步。
+      // 只鎖 vkQueueSubmit 本身，不鎖等 fence。
+      std::mutex queue_mu;
 
       ~gpu_t() {
         if (dev) {
@@ -494,6 +497,9 @@ namespace platf::flat_mv_vk {
         const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
         prep_ms += ms;
         ++prep_n;
+        // §REVIEW-1203 #23：observe() 在編碼執行緒同步等 fence、上傳（匯入失敗時整張複製）並送出，
+        // 這段也是協力補幀加在編碼路徑上的成本，下一次 take() 一起算進自動停用的成本。
+        pending_prep_ms += ms;
       }
 
       bool take(std::vector<uint8_t> &nal) {
@@ -501,8 +507,14 @@ namespace platf::flat_mv_vk {
           return false;
         }
         const auto t0 = std::chrono::steady_clock::now();
-        const double interval_ms = have_last_take ? std::chrono::duration<double, std::milli>(t0 - last_take).count() : 0.0;
+        // §REVIEW-1203 #5：「出幀間隔」只算連續兩張都是新畫面的間隔；重複幀（畫面靜止、內容幀率低於場次幀率）
+        // 與它前後的等待都不算。事件驅動擷取（portal）的節拍由內容決定，間隔量不出主機快慢，完全不用這個條件，只看成本。
+        const bool fresh_now = fresh;
+        const double interval_ms = (have_last_take && last_take_fresh && fresh_now && !content_paced) ?
+                                     std::chrono::duration<double, std::milli>(t0 - last_take).count() :
+                                     0.0;
         last_take = t0;
+        last_take_fresh = fresh_now;
         have_last_take = true;
         overlapped = submitted;
 
@@ -522,6 +534,7 @@ namespace platf::flat_mv_vk {
           prev_qy.clear();
           auto_bad_secs = auto_good_secs = 0;
           auto_warm_secs = 0;
+          pending_prep_ms = 0;
           mon_cost_sum = mon_interval_sum = 0;
           mon_cost_n = mon_interval_n = 0;
           mon_costs.clear();
@@ -623,7 +636,9 @@ namespace platf::flat_mv_vk {
         st_bytes += nal.size();
         const double cpu_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
         st_cpu_ms += cpu_ms;
-        monitor_after_take(cpu_ms, interval_ms);
+        const double enc_thread_ms = cpu_ms + pending_prep_ms;
+        pending_prep_ms = 0;
+        monitor_after_take(enc_thread_ms, interval_ms);
         log_stats();
         return true;
       }
@@ -693,6 +708,9 @@ namespace platf::flat_mv_vk {
       int auto_load_pct = 0, auto_bad_secs = 0, auto_good_secs = 0, auto_warm_secs = 0, auto_retries = 0;
       std::chrono::steady_clock::time_point auto_retry_at {}, mon_t0 {}, last_take {}, test_delay_until {};
       bool have_last_take = false;
+      bool last_take_fresh = false;
+      bool content_paced = false;
+      double pending_prep_ms = 0;
       double mon_cost_sum = 0, mon_interval_sum = 0;
       uint32_t mon_cost_n = 0, mon_interval_n = 0;
       std::vector<float> mon_costs;
@@ -817,6 +835,7 @@ namespace platf::flat_mv_vk {
         VkSubmitInfo submit {VK_STRUCTURE_TYPE_SUBMIT_INFO};
         submit.commandBufferCount = 1;
         submit.pCommandBuffers = &cmd;
+        std::lock_guard<std::mutex> lk(gpu.queue_mu);
         vkQueueSubmit(gpu.queue, 1, &submit, fence);
       }
 
@@ -835,6 +854,7 @@ namespace platf::flat_mv_vk {
         codec = dev.flat_mv_codec;
         cell_log2 = dev.flat_mv_cell_log2 >= 3 && dev.flat_mv_cell_log2 <= 5 ? dev.flat_mv_cell_log2 : 4;
         fps = dev.flat_mv_fps > 0 ? dev.flat_mv_fps : 60;
+        content_paced = dev.flat_mv_content_paced;
         test_delay_ms = std::max(0, dev.flat_mv_test_delay_ms);
         test_delay_secs = dev.flat_mv_test_delay_secs;
         test_delay_until = std::chrono::steady_clock::now() + std::chrono::seconds(test_delay_secs > 0 ? test_delay_secs : 0);
@@ -868,8 +888,12 @@ namespace platf::flat_mv_vk {
               path = "upload";
               return true;
             }
-            if (!img.data) {
-              if (!logged_fail) {
+            // §REVIEW-1203 F1：portal 的 DMA-BUF 幀預設不再留 CPU 複本；要過一次之後，這張池裡的 img 之後都會附上。
+            const bool asked_before = desc->want_cpu_pixels;
+            desc->want_cpu_pixels = true;
+            if (!img.data || !desc->cpu_pixels) {
+              // 第一次要（這張 img 還沒附複本）是預期中的，不寫警告
+              if (asked_before && !logged_fail) {
                 logged_fail = true;
                 BOOST_LOG(warning) << "[VIPLE-FRUC-SRV] dmabuf import failed; this frame has no CPU pixels (cursor is a separate plane). fourcc=0x"sv
                                    << std::hex << desc->sd.fourcc << " modifier=0x"sv << desc->sd.modifier << std::dec
@@ -1379,7 +1403,12 @@ namespace platf::flat_mv_vk {
         VkSubmitInfo submit {VK_STRUCTURE_TYPE_SUBMIT_INFO};
         submit.commandBufferCount = 1;
         submit.pCommandBuffers = &cmd;
-        if (vkQueueSubmit(gpu.queue, 1, &submit, fence) != VK_SUCCESS) {
+        VkResult submit_rc;
+        {
+          std::lock_guard<std::mutex> lk(gpu.queue_mu);
+          submit_rc = vkQueueSubmit(gpu.queue, 1, &submit, fence);
+        }
+        if (submit_rc != VK_SUCCESS) {
           rescue_fence();
           return false;
         }
