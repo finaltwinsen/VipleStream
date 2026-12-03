@@ -348,6 +348,7 @@ SOURCES += \
 # bitstreamdump.cpp 也放這裡：StreamCommandLineParser 的 --dump-bitstream 在每個平台
 # 都會呼叫 BitstreamDump::setPath()，實際寫檔只在 ffmpeg.cpp 呼叫。
 SOURCES += \
+    backend/nvicd_pin.cpp \
     backend/sfenv.cpp \
     cli/probeutil.cpp \
     cli/v4l2probe.cpp \

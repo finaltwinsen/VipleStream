@@ -75,6 +75,7 @@
 #include "streaming/xr/xrcontext.h"  // §VR-SHELL：子行程的 --xr-handback
 #endif
 #include "backend/sfenv.h"      // §SF-ENV（M2a）
+#include "backend/nvicd_pin.h"  // §CC1
 #include "path.h"
 #include "streaming/video/ffmpeg-renderers/rife_native_vk.h"
 #include "utils.h"
@@ -857,6 +858,19 @@ int main(int argc, char *argv[])
         }
 
 #if defined(Q_OS_LINUX) && !defined(STEAM_LINK)
+        // §CC1：NVIDIA 620 的 vk_icdNegotiateLoaderICDInterfaceVersion 一進初始化就把
+        // 旗標設成 1，函式指標要等 XOpenDisplay 回來才寫。空窗裡另一條執行緒會 jmp 到
+        // NULL（SIGSEGV, rip=0）。Qt 場景圖與 SDL 探測都會在啟動時碰 Vulkan，所以在
+        // 它們起執行緒之前，由主執行緒先做完一次。這條路徑只在有 DISPLAY 時才呼叫：
+        // 初始化本身會 XOpenDisplay，沒有 X 連線時硬叫可能把旗標設成 1、指標仍是
+        // NULL。無頭 PCVR 上面已經清掉 DISPLAY，--help 與探測動作也不碰。
+        if (!isInfoOnly && s_ProbeAction == nullptr &&
+                !qEnvironmentVariableIsEmpty("DISPLAY")) {
+            viplePinNvidiaIcd();
+        }
+#endif
+
+#if defined(Q_OS_LINUX) && !defined(STEAM_LINK)
         // §SF-PROBE（M2a R2）：--help／--version 仍走完整的 QGuiApplication 路徑（smoke test
         // 就是要抓早期 init 的崩潰），但經 SSH 執行（沒有 Wayland／X11）時，下面的 EGLFS
         // 預設會去做 KMS modeset——qemu 下必定失敗、Frame 上會和 gamescope 搶 DRM master。
@@ -1193,6 +1207,11 @@ int main(int argc, char *argv[])
     SDL_LogSetOutputFunction(sdlLogToDiskHandler, nullptr);
 #endif
     qInstallMessageHandler(qtLogToDiskHandler);
+#if defined(Q_OS_LINUX)
+    if (const char* pinStatus = vipleNvidiaIcdPinStatus()) {
+        qInfo("%s", pinStatus);
+    }
+#endif
 #ifdef HAVE_FFMPEG
     av_log_set_callback(ffmpegLogToDiskHandler);
 #endif

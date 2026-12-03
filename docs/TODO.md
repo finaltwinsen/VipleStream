@@ -3,6 +3,14 @@
 只列**尚待 / 進行中 / 等硬體 / 等驅動**的條目。
 已完成項目 → git log。歷史背景 → git log 與 docs/。
 
+## 2026-12-03 §CC1 CachyOS client 開機後 Vulkan SIGSEGV
+
+2.0.399 起，Linux client 在 `main()` 裡、Qt／SDL 起執行緒之前，由主執行緒做完 NVIDIA ICD 的 negotiate，並用 `RTLD_NODELETE` 釘住映射（`nvicd_pin.cpp`）。失敗只記日誌，不擋啟動。Windows 這段是空的。
+
+- **還沒做**：重開機後的冷啟動沒有再量（這次驅動已經暖機）。
+- **捷徑**：`run-client.sh` 的 `libviple-nvicd-pin.so` 預載留著。2.0.399 起的 client 自己會釘，不需要預載；同一個目錄裡較舊的 AppImage 沒有這段，腳本若退回舊版仍需要。
+- **不是這次的範圍**：RIFE native 在這台 1660 Ti 上 `blob alloc failed` 退回 block-match（2.0.399 短串又看到一次，原有現象）。
+
 ---
 
 ## 優先級總覽
