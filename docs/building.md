@@ -242,6 +242,10 @@ service → 覆蓋 → 確認 SC-HID driver 版號 → 啟 service；預設挑 `
 │   ├── VipleStream-Client-X.Y.Z-linux-x64.AppImage   ← Linux Client（build_all 的 WSL 步驟，或從 Linux 機 scp 回來）
 │   ├── VipleStream-Client-X.Y.Z-linux-x64.deb        ← Linux Client 安裝包（由 AppImage 再包，見 §7）
 │   ├── VipleStream-Client-X.Y.Z-linux-arm64.flatpak  ← Steam Frame Client（2.0.0 起；從 Linux 機 scp 回來，見 §8）
+│   ├── VipleStream-SteamFrame-X.Y.Z-linux-arm64.run  ← Steam Frame 單一檔安裝包（正規名；樹莓派建完 scp 回來，見 §8）
+│   ├── VipleStream-SteamFrame-X.Y.Z.run              ← 同一份，給 v2.0.338 與更早的自動更新
+│   ├── VipleStream-SteamFrame-X.Y.Z-linux-arm64-install.sh ← Steam Frame 安裝腳本（正規名；scripts/make_release_extras.py 產生）
+│   ├── VipleStream-SteamFrame-Install-X.Y.Z.sh       ← 同一份，給 v2.0.338 與更早的自動更新
 │   ├── VipleStream-Server-X.Y.Z-linux-x64.deb        ← Linux Server（從 Linux 機 scp 回來，見 §7）
 │   ├── VipleStream-Server-X.Y.Z-windows-x64-setup.exe ← Windows Server 安裝程式
 │   ├── VipleStream-Client-X.Y.Z-windows-x64-setup.exe ← Windows Client 安裝程式

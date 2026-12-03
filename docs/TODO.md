@@ -18,6 +18,10 @@
 - **已在 CachyOS（KDE 6.8.3）實測**：啟動、連線、串流中關螢幕三條路徑都是 uinput 約 0.4～0.65 秒叫醒；`SimulateUserActivity` 在 KDE 叫不醒。
 - **還沒做**：GNOME（`PowerSaveMode` 與 uinput）沒有實機驗。實體關機的螢幕（DP 會變成 disconnected）軟體叫不醒；全部螢幕都實體關掉時仍無法串流，要留一台螢幕通電（休眠沒關係）或插 HDMI／DP 假負載。portal／wlr 擷取沒有接喚醒（只有 KMS 與「啟動時沒有任何來源」兩種情況會叫）。
 - **已知**：使用者在串流中自己按掉螢幕，0.5 秒後會被叫回來（擷取需要它亮著）。
+- **審查後待修（都是小問題，12-03）**：
+  - server 啟動時也會叫醒螢幕，所以每次重啟服務（更新、當掉後自動重啟）都會把關著的螢幕點亮一次。啟動時找不到螢幕不是永久失敗（client 連線時會再探測），可以改成只在連線與串流中叫醒；改之前要確認螢幕關著啟動時 `/serverinfo` 回報的編碼能力不會變空。
+  - `display_wake.cpp` 的 `kBudget` 寫 6 秒，但備援路徑的 D-Bus 逾時（各 1 秒）與 `kscreen-doctor`（最多 3 秒）不從剩餘預算扣，最壞約 11 秒，而且是握著鎖、卡在 client 連線路徑上。
+  - `misc.cpp` 的擷取來源 bitset 在鎖內寫、鎖外讀（`ensure_capture_sources()`、`display()`、`display_names()`），讀取端要拿同一把鎖或改成 atomic 快照。
 - **§LX1 的「12:41 起 KMS 起不來」**：當時兩台 HDMI 是 `enabled=disabled`、`dpms=Off`（PowerDevil 關螢幕），Acer DP-2 實體關機；2.0.404 叫醒後 connector 776（HDMI-A-3）可擷取。所以 §LX1 待補的實機項目現在可以做了。
 
 ## 2026-12-03 §LX1 斷線時虛擬輸入放開
