@@ -1,6 +1,13 @@
 // VipleStream: Bicubic (Catmull-Rom) YUV420 -> RGB pixel shader
-// Uses screen-space derivatives to compute texel size, avoiding GetDimensions issues
-// with DXVA texture arrays that have alignment padding.
+//
+// §REVIEW-1203 #19：來源 texel 大小改用貼圖真正的尺寸（由 d3d11va.cpp 的
+// bindColorConversion 以 1／解碼貼圖寬高填進 lumaTexel），不再用 ddx/ddy(uv)。
+// 後者是「每個目的像素」的 UV 變化，放大時剛好讓 Catmull-Rom 的小數部分恆為 0、
+// 退化成一次雙線性，CAS 的鄰點間距也只剩一個目的像素。DXVA 的對齊 padding 只影響
+// UV 範圍（UV 本來就以含 padding 的貼圖正規化，色度邊界由 chromaTexMax 夾住），
+// 不影響 texel 大小。不用 GetDimensions：解碼池的 SRV 是 Texture2DArray 切片、
+// shader 宣告的是 Texture2D，維度不符時 resinfo 的結果沒有保證。
+// 行為與 d3d11_bicubic_blit_pixel.hlsl 一致（CAS 鄰點間距＝一個來源 texel）。
 //
 // §UPSCALE-AUTO（2026-12-02）：ENABLE_CAS=1 時在 YUV→RGB 之後加上與
 // d3d11_bicubic_blit_pixel.hlsl 相同的 CAS 0.5 對比自適應銳化。檔位由
@@ -26,6 +33,7 @@ cbuffer CSC_CONST_BUF : register(b0)
     min16float3 offsets;
     min16float2 chromaOffset;
     min16float2 chromaTexMax;
+    float2 lumaTexel;       // 1／亮度貼圖寬高（含對齊 padding）；其他 YUV shader 不讀這一欄
 };
 
 // Catmull-Rom spline weights
@@ -41,7 +49,7 @@ float4 cubicWeights(float t) {
 }
 
 // Bicubic sample: 4 bilinear taps combined with Catmull-Rom weights
-// texelSize = 1.0 / actual_texture_resolution (derived from UV derivatives)
+// texelSize = 1.0 / actual_texture_resolution (lumaTexel from the constant buffer)
 float bicubicLuma(Texture2D<min16float> tex, SamplerState samp, float2 uv, float2 texelSize) {
     float2 iTc = uv / texelSize - 0.5;
     float2 f = frac(iTc);
@@ -101,11 +109,8 @@ float3 sampleRGB(float2 uv, float2 lumaTexel, float2 chromaTexel)
 
 min16float4 main(ShaderInput input) : SV_TARGET
 {
-    // Derive texel size from screen-space UV derivatives.
-    // ddx/ddy of texcoord gives us the UV change per screen pixel,
-    // which equals 1/source_resolution when the texture fills the quad.
-    float2 lumaTexelSize = abs(float2(ddx(input.tex.x), ddy(input.tex.y)));
-    // Chroma plane is half resolution for YUV420
+    // 來源 texel 大小＝1／貼圖尺寸；YUV420 的色度平面是半解析度
+    float2 lumaTexelSize = lumaTexel;
     float2 chromaTexelSize = lumaTexelSize * 2.0;
 
     float lumaY = bicubicLuma(luminancePlane, theSampler, input.tex, lumaTexelSize);
@@ -119,7 +124,7 @@ min16float4 main(ShaderInput input) : SV_TARGET
 
 #if ENABLE_CAS
     // CAS 在 RGB 空間做；重新取樣同一組 YUV 座標的鄰居，避免在 YUV 上
-    // 銳化造成色度溢色。
+    // 銳化造成色度溢色。鄰點間距＝一個來源 texel（與 d3d11_bicubic_blit_pixel 相同）。
     float2 mov = lumaTexelSize;
     float2 uvN = input.tex + float2(0.0, -mov.y);
     float2 uvS = input.tex + float2(0.0,  mov.y);

@@ -1,6 +1,6 @@
 // VipleStream §FLAT-FRUC-SRV（2026-12-01）：server 協力補幀的 client 端——只做「照向量位移＋混合」。
 //
-// 向量是 server 在編碼前用原始畫面算好、隨影像幀送來的（每格 gridCell×gridCell 像素，單位：全解析度像素，
+// 向量是 server 在編碼前用原始畫面算好、隨影像幀送來的（每格 gridCell.x×gridCell.y 像素，單位：全解析度像素，
 // 方向＝上一張的位置 − 這一張的位置）。這裡不做任何比對搜尋，任何 D3D11 GPU（Intel／AMD 內顯）都跑得動。
 //
 // mode 0（內插，t=0.5）：每個像素取 6 個候選位移（雙線性內插的向量、最近 4 格各自的向量、零），各自從上一張與這一張
@@ -11,9 +11,9 @@
 cbuffer SrvFrucCB : register(b0) {
   uint2 size;       // 輸出（＝補幀貼圖）尺寸
   uint2 gridSize;   // 向量網格尺寸
-  float gridCell;   // 每格像素數（8 或 16）
   float t;          // 內插位置（0.5）／外推距離（0.5）
   float sigma;      // 權重的溫度（亮度 0..1）
+  float2 gridCell;  // 每格在補幀貼圖上的像素數（x、y 分開：§REVIEW-1203 #4，貼圖與 server 擷取的長寬比可能不同）
   uint mode;        // 0＝內插、1＝外推
 };
 
@@ -38,7 +38,7 @@ void main(uint3 id : SV_DispatchThreadID) {
   }
   float2 invSize = 1.0 / float2(size);
   float2 p = float2(id.xy) + 0.5;           // 像素中心
-  float2 g = p / gridCell - 0.5;            // 網格座標（格中心在整數）
+  float2 g = p / gridCell - 0.5;            // 網格座標（格中心在整數；兩軸各自換算）
   int2 g0 = int2(floor(g));
   float2 f = g - float2(g0);
   float2 v00 = cellVec(g0);

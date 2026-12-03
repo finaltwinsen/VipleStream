@@ -27,7 +27,9 @@ public:
 
     // 下一次 submitFrame 用的向量（全解析度像素，srcW×srcH 座標；呼叫端換算到 FRUC 貼圖尺寸）。
     // xy＝nullptr 表示這一張沒有可用的向量（用零向量）。
-    void setField(const float* xy, int gridW, int gridH, float cellPx);
+    // cellPxY < 0＝與 cellPxX 相同（離線工具 frucofflined3d11 的貼圖與向量同解析度）。
+    // §REVIEW-1203 #4：串流時補幀貼圖與 server 擷取的長寬比可能不同，兩軸要分開換算。
+    void setField(const float* xy, int gridW, int gridH, float cellPxX, float cellPxY = -1.0f);
     /// §FLAT-FRUC-SRV-AUTO：這一張信心不足 → 不照向量位移，直接重複上一張（內插）／這一張（外推）。
     /// mode：0＝正常、2＝重複上一張、3＝重複這一張（轉場）。
     void setRepeat(bool repeat) { m_RepeatMode = repeat ? (m_Mode == Mode::Extrap ? 3 : 2) : 0; }
@@ -81,6 +83,7 @@ private:
     Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> m_FieldSRV;
     int m_FieldW = 0, m_FieldH = 0;
     float m_CellPx = 16.0f;
+    float m_CellPxY = 16.0f;
     std::vector<float> m_Pending;
     int m_PendingW = 0, m_PendingH = 0;
     bool m_PendingValid = false;
@@ -96,11 +99,12 @@ private:
     struct alignas(16) CB {
         uint32_t size[2];
         uint32_t gridSize[2];
-        float gridCell;
         float t;
         float sigma;
+        float gridCell[2];  // §REVIEW-1203 #4：x、y 分開（HLSL 的 float2 不可跨 16 位元組邊界，所以放在 t、sigma 之後）
         uint32_t mode;
     };
+    static_assert(sizeof(CB) % 16 == 0, "Constant buffer sizes must be a multiple of 16");
 
     bool ensureField(int gw, int gh);
 };

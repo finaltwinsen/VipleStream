@@ -174,6 +174,9 @@ private:
     // §SF-PARAMSETS：v4l2m2m decoder 目前這個實例吃過的 VPS/SPS/PPS（見 submitDecodeUnit）
     QByteArray m_V4l2ParamSets;
     const AVCodecHWConfig* m_HwDecodeCfg;
+    // §REVIEW-1203 #41：VkFrucRenderer(VAAPI_VK) 這次初始化失敗（FRUC 資源沒建起來）→
+    // 之後同一個解碼器實例的 VAAPI hwaccel 改用純 VAAPIRenderer，不再選會黑畫面的 VAAPI_VK。
+    bool m_VaapiVkCompositeFailed = false;
     IFFmpegRenderer* m_BackendRenderer;
     IFFmpegRenderer* m_FrontendRenderer;
     int m_ConsecutiveFailedDecodes;

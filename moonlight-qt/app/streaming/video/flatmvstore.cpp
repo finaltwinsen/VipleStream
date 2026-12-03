@@ -210,15 +210,20 @@ void setCodec(int codec)
 int codec() { return g_Codec.load(std::memory_order_relaxed); }
 Stats& stats() { return g_Stats; }
 
-int stripAccessUnit(const uint8_t* data, int len, uint32_t frameNumber, uint32_t rtpTimestamp)
+int stripAccessUnit(const uint8_t* data, int len, uint32_t frameNumber, uint32_t rtpTimestamp,
+                    uint64_t arrivalUs)
 {
     const int c = g_Codec.load(std::memory_order_relaxed);
     if (!g_Expected.load(std::memory_order_relaxed) || data == nullptr || len <= 0) {
         return len;
     }
-    // §FLAT-FRUC-SRV-AUTO-WHY：記錄收到 AU 的間隔（主機出幀＋網路送達），用來和本機出幀間隔對照
+    // §FLAT-FRUC-SRV-AUTO-WHY：記錄收到 AU 的間隔（主機出幀＋網路送達），用來和本機出幀間隔對照。
+    // §REVIEW-1203（LOGFIX-H）：用 decode unit 在網路端組好的時間，不用解碼執行緒取出的時間——
+    // 後者在本機解碼跟不上時會跟著變慢，把 client_render_slow 誤標成 host_frames_slow。
     {
-        const uint64_t nowUs = SDL_GetPerformanceCounter() * 1000000ull / SDL_GetPerformanceFrequency();
+        const uint64_t nowUs = arrivalUs != 0
+            ? arrivalUs
+            : SDL_GetPerformanceCounter() * 1000000ull / SDL_GetPerformanceFrequency();
         const uint64_t last = g_LastArrivalUs.exchange(nowUs);
         if (last != 0 && nowUs > last && nowUs - last < 10000000ull) {
             const int i = g_ArrGapIdx.load(std::memory_order_relaxed);

@@ -62,6 +62,11 @@ typedef struct _CSC_CONST_BUF
 
     // Max UV coordinates to avoid sampling alignment padding
     float chromaUVMax[2];
+
+    // §REVIEW-1203 #19：1／解碼貼圖寬高（含對齊 padding），給 YUV420 Catmull-Rom／CAS
+    // 當來源 texel 大小；其他 shader 的 cbuffer 沒宣告這一欄，不受影響。
+    float lumaTexel[2];
+    float padding2[2];
 } CSC_CONST_BUF, *PCSC_CONST_BUF;
 static_assert(sizeof(CSC_CONST_BUF) % 16 == 0, "Constant buffer sizes must be a multiple of 16");
 
@@ -1378,7 +1383,8 @@ void D3D11VARenderer::renderFrame(AVFrame* frame)
                     f.xy[i] *= sx;
                     f.xy[i + 1] *= sy;
                 }
-                m_SrvFruc->setField(f.xy.data(), f.gridW, f.gridH, f.cell * sx);
+                // §REVIEW-1203 #4：格寬兩軸分開換算（補幀貼圖可能被夾成和擷取不同的長寬比）
+                m_SrvFruc->setField(f.xy.data(), f.gridW, f.gridH, f.cell * sx, f.cell * sy);
             }
             else if (use && (f.flags & 0x01)) {
                 ok = true;  // 靜止：零向量本來就對（算「用向量」，因為結果正確）
@@ -2110,6 +2116,9 @@ void D3D11VARenderer::bindColorConversion(bool frameChanged, AVFrame* frame)
                                   ((float)(frame->width - 1) / framesContext->width) : 1.0f;
     constBuf.chromaUVMax[1] = frame->height != (int)framesContext->height ?
                                   ((float)(frame->height - 1) / framesContext->height) : 1.0f;
+
+    constBuf.lumaTexel[0] = framesContext->width > 0 ? 1.0f / (float)framesContext->width : 0.0f;
+    constBuf.lumaTexel[1] = framesContext->height > 0 ? 1.0f / (float)framesContext->height : 0.0f;
 
     D3D11_SUBRESOURCE_DATA constData = {};
     constData.pSysMem = &constBuf;

@@ -95,7 +95,8 @@ public class FrucRenderer implements IFrucBackend {
     private int srvFieldTex = 0;
     private int srvFieldTexW = 0, srvFieldTexH = 0;
     private int srvFieldW = 1, srvFieldH = 1;   // 目前上傳的向量網格尺寸
-    private float srvGridCell = 16.0f;          // 目前上傳的每格輸出像素
+    private float srvGridCell = 16.0f;          // 目前上傳的每格輸出像素（x）
+    private float srvGridCellY = 16.0f;         // §REVIEW-1203 #4：每格輸出像素（y），兩軸比例可能不同
     private boolean srvUseVector = false;       // 這一張有沒有用到 server 向量
     private boolean srvHaveLast = false;        // 上一張取到的向量序號（連續性判斷）
     private long srvLastSeq = 0;
@@ -940,6 +941,7 @@ public class FrucRenderer implements IFrucBackend {
         srvFieldW = 1;
         srvFieldH = 1;
         srvGridCell = 16.0f;
+        srvGridCellY = 16.0f;
     }
 
     private void drainGlErrors() {
@@ -963,7 +965,7 @@ public class FrucRenderer implements IFrucBackend {
 
     /**
      * 把向量上傳到 RG32F 貼圖。數值＝q × step_q3/8（server 擷取解析度的像素）× (FRUC 貼圖 / src)，
-     * 換算到補幀貼圖的像素座標；gridCell 同步乘上 x 比例（跟 srvfruc.cpp／d3d11va.cpp 一致）。
+     * 換算到補幀貼圖的像素座標；gridCell 的 x、y 各自乘上對應的比例（§REVIEW-1203 #4，跟 srvfruc.cpp／d3d11va.cpp 一致）。
      * 上傳失敗（例如這顆 GPU 不吃 RG32F）就關掉 server warp，之後改走原本的 ME。
      */
     private boolean uploadSrvField(FlatMvStore.Field f) {
@@ -1003,6 +1005,7 @@ public class FrucRenderer implements IFrucBackend {
         srvFieldW = gw;
         srvFieldH = gh;
         srvGridCell = f.cell * sx;
+        srvGridCellY = f.cell * sy;
         return true;
     }
 
@@ -1022,7 +1025,7 @@ public class FrucRenderer implements IFrucBackend {
         GLES31.glUniform1ui(srvU_FrameH, height);
         GLES31.glUniform1ui(srvU_GridW, srvFieldW);
         GLES31.glUniform1ui(srvU_GridH, srvFieldH);
-        GLES31.glUniform1f(srvU_GridCell, srvGridCell);
+        GLES31.glUniform2f(srvU_GridCell, srvGridCell, srvGridCellY);
         GLES31.glUniform1f(srvU_T, 0.5f);
         GLES31.glUniform1f(srvU_Sigma, 0.05f);
         GLES31.glUniform1ui(srvU_Mode, srvWarpMode);

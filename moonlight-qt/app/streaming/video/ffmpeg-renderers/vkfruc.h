@@ -1387,7 +1387,8 @@ private:
     bool fastUpscaleUsable(int srcW, int srcH) const;
     // §VKFIX：SW 路徑補幀暫停時只跑 NV12→RGB（Stage 0）寫 m_FrucCurrRgbBuf，
     // 讓真實幀仍能走同一套 compute 放大。
-    bool recordNv12ToCurrRgbOnly(VkCommandBuffer cmd, uint32_t width, uint32_t height);
+    bool recordNv12ToCurrRgbOnly(VkCommandBuffer cmd, uint32_t width, uint32_t height,
+                                 bool useNativeSrc = false);
     // §VKFIX：[VIPLE-UPSCALE-PATH] 每 5 秒的路徑統計。
     void noteUpscalePaths(int interpCompute, int interpFragment, bool realCompute);
     uint32_t         m_PathStatRealCompute    = 0;
@@ -1916,6 +1917,8 @@ private:
     int                   m_SrvCurGridW        = 1;
     int                   m_SrvCurGridH        = 1;
     float                 m_SrvCurCellPx       = 16.0f;
+    float                 m_SrvCurCellPxY      = 16.0f;   // §REVIEW-1203 #4：格寬兩軸分開
+    bool                  m_FrucChainRecordingOnCompute = false;  // §REVIEW-1203：runFrucComputeChain 正錄在 compute queue 的 cmpCmd
     bool                  m_SrvCurHadVectors   = false;
     uint64_t              m_SrvInitTimeMs      = 0;
     bool                  m_SrvGotAnyVector    = false;

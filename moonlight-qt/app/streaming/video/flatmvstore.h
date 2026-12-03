@@ -68,7 +68,10 @@ int codec();
 void setCodec(int codec);
 
 // 解碼執行緒：data／len 是整張 AU。回傳新的長度（剝掉向量之後）；沒有向量時原樣回傳 len。
-int stripAccessUnit(const uint8_t* data, int len, uint32_t frameNumber, uint32_t rtpTimestamp);
+// arrivalUs：這張 AU 在網路端組好的時間（DECODE_UNIT.enqueueTimeUs，沒有就 receiveTimeUs；微秒，只取差值）。
+// 0＝不知道，退回用呼叫當下的時間（解碼執行緒取出的時間會把本機解碼慢算成主機送得慢）。
+int stripAccessUnit(const uint8_t* data, int len, uint32_t frameNumber, uint32_t rtpTimestamp,
+                    uint64_t arrivalUs = 0);
 
 // 繪製執行緒：取 pts（＝rtpTimestamp）那一張的向量；同時丟掉比它舊的。
 bool take(int64_t pts, Field& out);

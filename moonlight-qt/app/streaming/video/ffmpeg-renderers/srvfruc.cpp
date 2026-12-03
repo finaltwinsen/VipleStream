@@ -132,14 +132,15 @@ bool SrvAssistFRUC::ensureField(int gw, int gh)
     return true;
 }
 
-void SrvAssistFRUC::setField(const float* xy, int gridW, int gridH, float cellPx)
+void SrvAssistFRUC::setField(const float* xy, int gridW, int gridH, float cellPxX, float cellPxY)
 {
     if (xy == nullptr || gridW <= 0 || gridH <= 0) {
         m_PendingValid = false;
         return;
     }
     m_Pending.assign(xy, xy + (size_t)gridW * gridH * 2);
-    m_CellPx = cellPx;
+    m_CellPx = cellPxX;
+    m_CellPxY = cellPxY > 0.0f ? cellPxY : cellPxX;
     m_PendingValid = true;
     m_PendingW = gridW;
     m_PendingH = gridH;
@@ -172,6 +173,7 @@ bool SrvAssistFRUC::submitFrame(ID3D11DeviceContext* ctx, double /*timestamp*/)
         const float zero[2] = {0.0f, 0.0f};
         ctx->UpdateSubresource(m_FieldTex.Get(), 0, nullptr, zero, 8, 0);
         m_CellPx = 16.0f;
+        m_CellPxY = 16.0f;
     }
     m_PendingValid = false;
     m_LastHadVectors = haveVec;
@@ -186,7 +188,8 @@ bool SrvAssistFRUC::submitFrame(ID3D11DeviceContext* ctx, double /*timestamp*/)
     cb->size[1] = m_Height;
     cb->gridSize[0] = (uint32_t)m_FieldW;
     cb->gridSize[1] = (uint32_t)m_FieldH;
-    cb->gridCell = m_CellPx;
+    cb->gridCell[0] = m_CellPx;
+    cb->gridCell[1] = m_CellPxY;
     cb->t = 0.5f;
     cb->sigma = 0.05f;
     // §FLAT-FRUC-SRV-AUTO：mode 2/3＝重複（2＝內插時重複上一張、3＝外推時重複這一張）；

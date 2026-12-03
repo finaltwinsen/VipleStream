@@ -24,7 +24,7 @@ uniform uint frameWidth;
 uniform uint frameHeight;
 uniform uint gridW;
 uniform uint gridH;
-uniform float gridCell;
+uniform vec2 gridCell;   // §REVIEW-1203 #4：每格在補幀貼圖上的像素數，x、y 分開（貼圖與 server 擷取的長寬比可能不同）
 uniform float t;
 uniform float sigma;
 uniform uint mode; // 0＝內插、2＝重複上一張（低信心）

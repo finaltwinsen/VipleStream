@@ -2550,7 +2550,8 @@ IFFmpegRenderer* FFmpegVideoDecoder::createHwAccelRenderer(const AVCodecHWConfig
                 const bool frucOn  = frucPrefs && frucPrefs->enableFrameInterpolation
                                      && !(LiGetVrFlags() & VIPLE_VR_SF_ENABLED);  // §VR
                 const bool is10bit = (videoFormat & VIDEO_FORMAT_MASK_10BIT) != 0;
-                if (shouldUseVkFrucRendererForVulkanHwaccel() && !is10bit && frucOn) {
+                if (shouldUseVkFrucRendererForVulkanHwaccel() && !is10bit && frucOn &&
+                    !m_VaapiVkCompositeFailed) {
                     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                                 "[VIPLE-VAAPI-VK] §K cascade: VAAPI → "
                                 "VkFrucRenderer(VAAPI_VK) composite (pass=%d)", pass);
@@ -2559,9 +2560,10 @@ IFFmpegRenderer* FFmpegVideoDecoder::createHwAccelRenderer(const AVCodecHWConfig
                 if (shouldUseVkFrucRendererForVulkanHwaccel()) {
                     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                                 "[VIPLE-VAAPI-VK] §K.3c: VAAPI_VK 跳過 (10bit=%d frucOff=%d "
-                                "videoFormat=0x%x) → 純 VAAPIRenderer（避免 P010 crash / 無 "
+                                "initFailed=%d videoFormat=0x%x) → 純 VAAPIRenderer（避免 P010 crash / 無 "
                                 "NV12 buffer 黑畫面）",
-                                is10bit ? 1 : 0, frucOn ? 0 : 1, videoFormat);
+                                is10bit ? 1 : 0, frucOn ? 0 : 1,
+                                m_VaapiVkCompositeFailed ? 1 : 0, videoFormat);
                 }
             }
             return new VAAPIRenderer(pass);
@@ -2830,6 +2832,14 @@ bool FFmpegVideoDecoder::tryInitializeRenderer(const AVCodec* decoder,
                         "[VIPLE-DIAG] tryInitializeRenderer: initializeRendererInternal FAILED for %s (pass i=%d)",
                         decoder->name, i);
             backendInitFailure = true;
+#if defined(HAVE_LIBVA) && defined(HAVE_LIBPLACEBO_VULKAN) && !defined(Q_OS_WIN32)
+            // §REVIEW-1203 #41：VAAPI hwaccel 只會建 VkFrucRenderer(VAAPI_VK)（Vulkan 型別）或
+            // VAAPIRenderer。前者初始化失敗時記住，下一個 decoder pass 改建純 VAAPIRenderer。
+            if (hwConfig != nullptr && hwConfig->device_type == AV_HWDEVICE_TYPE_VAAPI &&
+                m_BackendRenderer->getRendererType() == IFFmpegRenderer::RendererType::Vulkan) {
+                m_VaapiVkCompositeFailed = true;
+            }
+#endif
         }
 
         auto backendFailureReason = m_BackendRenderer->getInitFailureReason();
@@ -5615,7 +5625,10 @@ int FFmpegVideoDecoder::submitDecodeUnit(PDECODE_UNIT du)
     // §FLAT-FRUC-SRV（2026-12-01）：協商了 server 協力補幀時，AU 尾端有一個向量 SEI：剝掉（不送進解碼器）、解碼後存起來給繪製端。
     // 沒協商時 FlatMv::expected() 是 false，只多一次 relaxed load。
     if (FlatMv::expected() && !m_TestOnly) {
-        const int newLen = FlatMv::stripAccessUnit(m_Pkt->data, m_Pkt->size, (uint32_t)du->frameNumber, du->rtpTimestamp);
+        // §REVIEW-1203（LOGFIX-H）：收幀間隔用網路端組好的時間（enqueueTimeUs；沒有時 receiveTimeUs）
+        const uint64_t arrivalUs = du->enqueueTimeUs != 0 ? du->enqueueTimeUs : du->receiveTimeUs;
+        const int newLen = FlatMv::stripAccessUnit(m_Pkt->data, m_Pkt->size, (uint32_t)du->frameNumber, du->rtpTimestamp,
+                                                   arrivalUs);
         if (newLen != m_Pkt->size && newLen > 0) {
             m_Pkt->size = newLen;
             memset(&m_Pkt->buf->data[newLen], 0, AV_INPUT_BUFFER_PADDING_SIZE);
@@ -5641,8 +5654,12 @@ int FFmpegVideoDecoder::submitDecodeUnit(PDECODE_UNIT du)
     }
 
     // §VR：pts 帶 frameNumber，解出來後用它查 0x81 metadata（不靠 FIFO）
+    // §REVIEW-1203 #21：平面串流也帶。以前只有 VR 設，平面場次解出來的 frame->pts 一律是
+    // AV_NOPTS_VALUE，§REVIEW-1119 的 FIFO 對齊永遠不觸發：解碼器吞掉一張之後，之後每一張都配到
+    // 前一張 AU 的資訊，§FLAT-FRUC-SRV 的向量（以 rtpTimestamp 為 key）也一路錯一張。
+    // 解碼器沒原樣帶回 pts 時對齊碼本來就不動；對齊之後 frame->pts 仍會被改寫成 rtpTimestamp，下游不受影響。
+    m_Pkt->pts = du->frameNumber;
     if (m_VrTracker) {
-        m_Pkt->pts = du->frameNumber;
         m_VrTracker->onSubmit(du);
         NetBench::Collector::get().addBytes(static_cast<uint32_t>(du->fullLength));  // §VR-NETBENCH：收包碼率（不是網路測試時不做事）
     }

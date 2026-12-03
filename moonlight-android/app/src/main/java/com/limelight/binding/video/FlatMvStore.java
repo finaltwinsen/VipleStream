@@ -129,8 +129,14 @@ public final class FlatMvStore {
     private FlatMvStore() {
     }
 
-    /** 每次 /launch、/resume 前呼叫：清掉上一個場次的狀態（不碰 negotiated，由呼叫端設定）。 */
+    /**
+     * 每次 /launch、/resume 前呼叫：清掉上一個場次的狀態，negotiated 也清成 false。
+     * §REVIEW-1203 #10：以前不碰 negotiated，這一場沒提出要求（關掉協力、主機沒有能力位元、VR 場次）時
+     * 會沿用上一場的 true——Vulkan 後端被改成 GLES、每張 AU 都去剝向量、2 秒逾時也永遠不觸發。
+     * 要求成立時由 NvHTTP 在讀完回應後呼叫 {@link #markNegotiated} 設回 true。
+     */
     public static void reset() {
+        negotiated = false;
         synchronized (LOCK) {
             for (int i = 0; i < RING; i++) {
                 sValid[i] = false;
