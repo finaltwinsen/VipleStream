@@ -21,7 +21,7 @@
 不在範圍：
 
 - 這一期不改任何程式。標頭裡的結構是契約草案，要等拍板後才寫進 `palvr_abi.h`。
-- 不移動 Pawn、不做房間尺度移動、不改角色移動速度。`<帕魯 VR mod 專案>\docs\own_vr_injector_research.md` 第 6.1 節已寫：第一版只改本地視圖。
+- 不移動 Pawn、不做房間尺度移動、不改角色移動速度。另一個專案（帕魯 VR mod）的 `docs\own_vr_injector_research.md` 第 6.1 節已寫：第一版只改本地視圖。
 - 不處理官方線上伺服器，也不寫任何繞過、關閉或偵測規避。允許的範圍只有單機與自架伺服器。見 §2.5。
 - 不改 `0x5506` 的前 232 位元組。那則訊息已經帶兩手的 grip 姿態；塞不下的 aim 姿態用遊戲內的固定修正或另議，見 §1.4。
 - 震動。ViGEm 的 XInput 回授已存在，頭盔端有沒有轉成 OpenXR haptic 仍是 `palvr_direct_submit.md` 標成未確認的那一段，本文件不排進四期。
@@ -125,7 +125,7 @@ Frame 的面鍵（`xrvrcontrollers.cpp` 的 `frame_controller_valve` 綁定）�
   → palvr.dll 掛上假立體裝置的 slot 11
 ```
 
-`palvr.dll` 的能力（`<帕魯 VR mod 專案>\tools\own\REPORT.md`、`REPORT2.md`，對象是 2026-09-11 的 shipping 執行檔，ImageBase `0x140000000`）：
+`palvr.dll` 的能力（帕魯 VR mod 專案的 `tools\own\REPORT.md`、`REPORT2.md`，對象是 2026-09-11 的 shipping 執行檔，ImageBase `0x140000000`）：
 
 - 假立體裝置是 `FFakeStereoRendering`，掛在 `GEngine+0xD50`。`-emulatestereo` 讓引擎畫左右並排。
 - slot 11（VA `0x145814EE0`，`CalculateStereoViewOffset`）原本 **只改 `ViewLocation`、不改 `ViewRotation`**。DLL 在呼叫原函式之後，把頭部旋轉疊進這一幀的 `FRotator`，並用頭部位置與眼距改 `ViewLocation`。

@@ -213,7 +213,7 @@ flick 的災難幀（GT 中間幀幾乎等於上一張、但前後兩張差很�
 
 ### 6.8 Linux server（2.0.395，2026-12-02，CachyOS）
 
-主機是 一台 CachyOS 桌機（GTX 1660 Ti，KDE Wayland，三個螢幕合成 4560×1080）。這一節先記 portal 那一場：測試二進位沒有檔案權限（`cap_sys_admin`），KMS 拿不到 framebuffer handle，落到 XDG portal。同日稍晚使用者跑完一次性設定，system unit 帶著 `CAP_SYS_ADMIN`，擷取改走 KMS，數字在 §6.8.1。這次建置 `--skip-cuda`（機器上沒有 nvcc），FFmpeg `hevc_nvenc` 仍在，但編碼前的色彩轉換是 CPU `sws`。portal 因此用記憶體緩衝，向量路徑是 `path=upload`，不是 dmabuf 匯入。Vulkan 裝置有建立，log 是 `Linux Vulkan compute ready: NVIDIA GeForce GTX 1660 Ti dmabuf=1 modifier=1`（擴充功能在，這場沒有拿 dmabuf 畫面來匯入）。
+主機是一台 CachyOS 桌機（GTX 1660 Ti，KDE Wayland，三個螢幕合成 4560×1080）。這一節先記 portal 那一場：測試二進位沒有檔案權限（`cap_sys_admin`），KMS 拿不到 framebuffer handle，落到 XDG portal。同日稍晚使用者跑完一次性設定，system unit 帶著 `CAP_SYS_ADMIN`，擷取改走 KMS，數字在 §6.8.1。這次建置 `--skip-cuda`（機器上沒有 nvcc），FFmpeg `hevc_nvenc` 仍在，但編碼前的色彩轉換是 CPU `sws`。portal 因此用記憶體緩衝，向量路徑是 `path=upload`，不是 dmabuf 匯入。Vulkan 裝置有建立，log 是 `Linux Vulkan compute ready: NVIDIA GeForce GTX 1660 Ti dmabuf=1 modifier=1`（擴充功能在，這場沒有拿 dmabuf 畫面來匯入）。
 
 Client 是開發機 `VipleStream.exe` 2.0.393，`--resolution 1920x1080 --video-codec HEVC --fps 60 --frame-interpolation --fruc-backend server`。實測協商成 **1920×1080 HEVC @ 30 fps**（`--fps 60` 被當成 2× 補幀，server 出 30）。解碼器選到 NVIDIA GeForce RTX 3060 Laptop GPU（vendor 0x10de），不是 Intel 內顯。補幀貼圖 1465×824。
 

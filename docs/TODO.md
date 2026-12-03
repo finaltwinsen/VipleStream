@@ -161,7 +161,7 @@
 
 ### 2026-12-03：CachyOS server 2.0.398 與開發機配對（UP1）
 
-- CachyOS 的 system unit 仍是 `viplestream-server-kms.service`。新二進位在 `<依版號命名的目錄>/`，symlink `viplestream-server-current` 改指它。2.0.395 目錄留著。沒有 sudo，也沒有 `pkill`。
+- CachyOS 的 system unit 仍是 `viplestream-server-kms.service`。新二進位放在資料碟上依版號命名的目錄，「目前版本」的 symlink 改指它。2.0.395 目錄留著。沒有 sudo，也沒有 `pkill`。
 - 啟動 log：`VipleStream-Server version: 2.0.398`、`output_name = 0`、`capture = kms`、`Screencasting with KMS`、connector 781、cursor plane 195。Wayland 把 DP-2 認成 Acer KG241Y，原點 0,0、1920×1080。`CapPrm`／`CapAmb`＝`0xa00000`，`CapEff`＝0。KMS 與 Wayland 的 monitor 對照清單仍是空的。
 - 開發機已安裝的 client 永久配對 host 與 CachyOS，名稱都是 Dev-Laptop。兩邊 `list` 都看得到 Desktop。沒有刪除原本的裝置。host 與 CachyOS 的 `sunshine_state.json` 都先備份。
 - host 60 秒 Desktop、HEVC、1920×1080、server 協力：`cs_refine`、`cs_final`、`cs_pack` 都編成。9 個 10 秒窗 `gpu_ms` 0.584887–0.589343、`cpu_ms` 0.0813452–0.114715、格子 16 px、120×68、`auto_off=0`、`zero_cells` 98–99%。client 向量 300/300 或 301/301，`decode_err=0`，client warp `gpu_ms` 0.08–0.09。這組 server log 沒有 `prep_ms`。畫面幾乎靜止，不能拿來代替離線文字段的 VMAF。
@@ -170,7 +170,7 @@
 
 ### 2026-12-02 晚：CachyOS KMS 擷取只設定一次（KMS1）
 
-- **選法**：system unit `viplestream-server-kms.service`（`User=<user>`、`AmbientCapabilities=CAP_SYS_ADMIN CAP_SYS_NICE`）。`ExecStart` 指使用者可改的 `<啟動腳本>`，再 exec symlink `<目前版本的 symlink>`。換二進位只改 symlink 再 `systemctl restart`，不用再 `setcap`。polkit 只允許那位使用者對這一個 unit 做 start/stop/restart。
+- **選法**：system unit `viplestream-server-kms.service`（以登入的使用者執行、`AmbientCapabilities=CAP_SYS_ADMIN CAP_SYS_NICE`）。`ExecStart` 指一支使用者可改的啟動腳本，再 exec 一個指向目前版本的 symlink。換二進位只改 symlink 再 `systemctl restart`，不用再 `setcap`。polkit 只允許那位使用者對這一個 unit 做 start/stop/restart。
 - **不選**：每次換檔 `setcap`（權限綁 inode）；user unit 的 `AmbientCapabilities`（systemd 不允許，上游 issue 5170）；世界可執行的特權 launcher（誰 exec 誰就有 cap）；pacman hook（正在跑的 2.0.395 不是套件）。只傳 DRM fd 的 helper 不夠：`DRM_IOCTL` 檢查的是呼叫行程的 `CAP_SYS_ADMIN`。
 - **主螢幕**：KDE 設定裡 DP-2（Acer KG241Y P3，1920×1080，原點 0,0，priority 1）。KMS1 當時把 `output_name = 1` 寫進 `sunshine.conf`（沿用 2026-11 單卡時 Monitor 1 是 Acer 的紀錄）。portal 不理這個鍵。`capture = kms` 放在一次性腳本裡。KMS2 量到這個索引在兩張 NVIDIA 卡上是 Philips 720×480，已改成 `0`（Acer）。見下一節。
 - **使用者已執行**一次性腳本。portal 的 60 秒基準仍然沒有另量：§6.8 的兩個 10 秒窗是 LS1 的紀錄。nvidia-drm modeset 與 fbdev 已是 Y，不用為這個重開機。
@@ -219,7 +219,7 @@
   `libavutil/vulkan.c` `ff_vk_exec_submit`；FFmpeg issue #23368（Vulkan hwaccel + internally
   synchronized queues 的 segfault）、Vulkan-ValidationLayers #12151（NV QueueSubmit2 崩潰）、
   gamescope #2261（libplacebo/Mesa 26.1 的 queue flag 崩潰，另一條路徑）。
-- **限制**：AMD 測試機 `<lan-ip>` 連線逾時，未實機驗 AMD；但 qf->num 與跨 device 快取
+- **限制**：AMD 測試機連線逾時，未實機驗 AMD；但 qf->num 與跨 device 快取
   兩個修正都是廠商中立。Linux server 協力仍只要求 8-bit 4:2:0（10-bit／4:4:4 未驗）。
 
 
