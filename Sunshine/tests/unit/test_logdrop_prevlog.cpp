@@ -123,6 +123,62 @@ TEST(LogdropPrevlog, MarkerMustMatchRun) {
   EXPECT_TRUE(c.ok) << c.reason;
 }
 
+// §REVIEW-1203 #6：上一輪超過讀取的尾端長度（4 MB），尾端截掉了啟動版本行
+TEST(LogdropPrevlog, MarkerStartWithTruncatedTail) {
+  const std::string head = start("2026-11-30 10:00:00.000", "2.0.356") + line("2026-11-30 10:00:02.000", "Info", "boot");
+  const std::string tail = line("2026-11-30 11:37:00.000", "Info", "x") + line("2026-11-30 11:38:00.000", "Error", "crash");
+  candidate_t c1;
+  c1.present = true;
+  c1.mtime = 1;
+  c1.text = tail;
+  c1.head = head;
+  marker_t m;
+  m.pid = 1234;
+  m.version = "2.0.356";
+  m.start = "2026-11-30 10:00:01";
+  m.phase = "running";
+  auto c = choose_previous(cand("", 0), c1, "2026-11-30 12:00:00.000", m, kTag);
+  EXPECT_TRUE(c.ok) << c.reason;
+  EXPECT_EQ(c.version, "2.0.356");
+
+  // 標記是別的行程留的（比檔頭的啟動早一小時）：照樣擋下
+  m.start = "2026-11-30 09:00:00";
+  c = choose_previous(cand("", 0), c1, "2026-11-30 12:00:00.000", m, kTag);
+  EXPECT_EQ(c.reason, "marker-start");
+
+  // 檔頭也沒有啟動行、也不是續檔：不比啟動時間
+  candidate_t bare = c1;
+  bare.head = line("2026-11-30 10:30:00.000", "Info", "no start line");
+  m.start = "2026-11-30 10:00:01";
+  c = choose_previous(cand("", 0), bare, "2026-11-30 12:00:00.000", m, kTag);
+  EXPECT_TRUE(c.ok) << c.reason;
+}
+
+// §REVIEW-1203 #6：32 MB 輪替出來的續檔超過 4 MB，尾端看不到輪替標記，要看檔頭
+TEST(LogdropPrevlog, MarkerStartWithTruncatedContinuation) {
+  const std::string head = start("2026-11-30 14:00:00.000", "2.0.356") +
+                           line("2026-11-30 14:00:00.000", "Info", "[VIPLE-LOG] rotated after 33554432 bytes; the previous log is now sunshine.log.1") +
+                           line("2026-11-30 14:00:01.000", "Info", "y");
+  const std::string tail = line("2026-11-30 15:37:00.000", "Info", "x") + line("2026-11-30 15:38:00.000", "Error", "crash");
+  candidate_t c1;
+  c1.present = true;
+  c1.mtime = 1;
+  c1.text = tail;
+  c1.head = head;
+  marker_t m;
+  m.pid = 1234;
+  m.version = "2.0.356";
+  m.start = "2026-11-30 10:00:01";
+  m.phase = "running";
+  auto c = choose_previous(cand("", 0), c1, "2026-11-30 16:00:00.000", m, kTag);
+  EXPECT_TRUE(c.ok) << c.reason;
+
+  // 標記比續檔開頭還晚：不是這個行程留的
+  m.start = "2026-11-30 14:30:00";
+  c = choose_previous(cand("", 0), c1, "2026-11-30 16:00:00.000", m, kTag);
+  EXPECT_EQ(c.reason, "marker-start");
+}
+
 TEST(LogdropPrevlog, MarkerRoundTrip) {
   marker_t m;
   m.pid = 4242;

@@ -966,6 +966,8 @@ try {
                 $p = Start-Process -FilePath $ps51 -ArgumentList @(
                         '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ('"' + $hidScript + '"')
                     ) -PassThru -WindowStyle Hidden -RedirectStandardOutput $hidOut -RedirectStandardError $hidErr
+                # 先讓 Process 物件快取 handle，否則 5.1 的 ExitCode 讀出來是空的（§REVIEW-1203 #38）
+                $null = $p.Handle
                 if (-not $p.WaitForExit(180000)) {
                     try { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue } catch { }
                     Log 'WARN: Install-VipleSCHid.ps1 timed out after 180s'

@@ -36,6 +36,8 @@ typedef CUresult CUDAAPI viple_tcuMemsetD2D8Async(CUdeviceptr dstDevice, size_t 
 typedef unsigned long long CUsurfObject;
 typedef CUresult CUDAAPI tcuSurfObjectCreate(CUsurfObject *, const CUDA_RESOURCE_DESC *);
 typedef CUresult CUDAAPI tcuSurfObjectDestroy(CUsurfObject);
+// §REVIEW-1203 #27：自己宣告，不依賴 ffnvcodec 的版本（符號在 libcuda.so.1）。
+typedef CUresult CUDAAPI viple_tcuMipmappedArrayDestroy(CUmipmappedArray);
 
 namespace platf::linux_vr {
   namespace {
@@ -69,6 +71,7 @@ namespace platf::linux_vr {
       tcuSurfObjectCreate *cuSurfObjectCreate = nullptr;
       tcuSurfObjectDestroy *cuSurfObjectDestroy = nullptr;
       viple_tcuMemsetD2D8Async *cuMemsetD2D8Async = nullptr;
+      viple_tcuMipmappedArrayDestroy *cuMipmappedArrayDestroy = nullptr;
 
       template<class Fn>
       bool bind(Fn &fn, const char *symbol) {
@@ -90,6 +93,11 @@ namespace platf::linux_vr {
           return false;
         }
         bool ok = bind(cuInit, "cuInit") && bind(cuDeviceGetCount, "cuDeviceGetCount") && bind(cuDeviceGet, "cuDeviceGet") && bind(cuDeviceGetName, "cuDeviceGetName") && bind(cuDeviceGetUuid, "cuDeviceGetUuid") && bind(cuCtxCreate, "cuCtxCreate_v2") && bind(cuCtxDestroy, "cuCtxDestroy_v2") && bind(cuCtxPushCurrent, "cuCtxPushCurrent_v2") && bind(cuCtxPopCurrent, "cuCtxPopCurrent_v2") && bind(cuMemAllocPitch, "cuMemAllocPitch_v2") && bind(cuMemFree, "cuMemFree_v2") && bind(cuStreamCreate, "cuStreamCreate") && bind(cuStreamDestroy, "cuStreamDestroy_v2") && bind(cuStreamSynchronize, "cuStreamSynchronize") && bind(cuModuleLoadData, "cuModuleLoadData") && bind(cuModuleUnload, "cuModuleUnload") && bind(cuModuleGetFunction, "cuModuleGetFunction") && bind(cuLaunchKernel, "cuLaunchKernel") && bind(cuImportExternalMemory, "cuImportExternalMemory") && bind(cuDestroyExternalMemory, "cuDestroyExternalMemory") && bind(cuExternalMemoryGetMappedMipmappedArray, "cuExternalMemoryGetMappedMipmappedArray") && bind(cuMipmappedArrayGetLevel, "cuMipmappedArrayGetLevel") && bind(cuSurfObjectCreate, "cuSurfObjectCreate") && bind(cuSurfObjectDestroy, "cuSurfObjectDestroy") && bind(cuMemsetD2D8Async, "cuMemsetD2D8Async");
+        // §REVIEW-1203 #27：映射到 external memory 上的 mipmapped array 要另外釋放（cuDestroyExternalMemory 不會代為釋放）。
+        // 找不到也不擋（只是回到原本的洩漏）。
+        if (ok) {
+          cuMipmappedArrayDestroy = reinterpret_cast<viple_tcuMipmappedArrayDestroy *>(dlsym(lib, "cuMipmappedArrayDestroy"));
+        }
         ready = ok;
         return ok;
       }
@@ -335,6 +343,7 @@ namespace platf::linux_vr {
 
     struct Slot {
       CUexternalMemory memory = nullptr;
+      CUmipmappedArray mip = nullptr;  ///< §REVIEW-1203 #27：要在 cuDestroyExternalMemory 之前釋放
       CUsurfObject surf = 0;
     };
 
@@ -382,6 +391,10 @@ namespace platf::linux_vr {
           cu.cuSurfObjectDestroy(slot.surf);
           slot.surf = 0;
         }
+        if (slot.mip != nullptr && cu.cuMipmappedArrayDestroy != nullptr) {
+          cu.cuMipmappedArrayDestroy(slot.mip);
+        }
+        slot.mip = nullptr;
         if (slot.memory != nullptr && cu.cuDestroyExternalMemory != nullptr) {
           cu.cuDestroyExternalMemory(slot.memory);
           slot.memory = nullptr;
@@ -741,6 +754,9 @@ namespace platf::linux_vr {
       }
       CUarray array = nullptr;
       if (cu.cuMipmappedArrayGetLevel(&array, mip, 0) != CUDA_SUCCESS) {
+        if (cu.cuMipmappedArrayDestroy != nullptr) {
+          cu.cuMipmappedArrayDestroy(mip);
+        }
         cu.cuDestroyExternalMemory(memory);
         impl_->set_error("cuMipmappedArrayGetLevel failed");
         ok = false;
@@ -752,6 +768,9 @@ namespace platf::linux_vr {
       resource.res.array.hArray = array;
       CUsurfObject surf = 0;
       if (cu.cuSurfObjectCreate(&surf, &resource) != CUDA_SUCCESS) {
+        if (cu.cuMipmappedArrayDestroy != nullptr) {
+          cu.cuMipmappedArrayDestroy(mip);
+        }
         cu.cuDestroyExternalMemory(memory);
         impl_->set_error("cuSurfObjectCreate failed");
         ok = false;
@@ -759,6 +778,7 @@ namespace platf::linux_vr {
         break;
       }
       impl_->slots[index].memory = memory;
+      impl_->slots[index].mip = mip;
       impl_->slots[index].surf = surf;
     }
     if (!ok) {

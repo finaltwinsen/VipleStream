@@ -10,11 +10,13 @@
 
 // standard includes
 #include <algorithm>
+#include <bitset>
 #include <cstring>
 #include <ctime>  // clock_gettime：§VR vr_clock_ticks()
 #include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <mutex>
 #include <sstream>
 
 // platform includes
@@ -1192,11 +1194,19 @@ namespace platf {
     };
   }  // namespace source
 
-  static std::bitset<source::MAX_FLAGS> sources;
+  using sources_t = std::bitset<source::MAX_FLAGS>;
+  // §REVIEW-1203：連線時（encode／HTTP 執行緒）可能重新偵測擷取來源，讀寫都經過這把鎖；讀取端拿快照。
+  static sources_t sources;
+  static std::mutex sources_mtx;
+
+  static sources_t sources_snapshot() {
+    std::lock_guard lk {sources_mtx};
+    return sources;
+  }
 
   // §VIPLE-WAKE：定義在 init() 之後
   static bool detect_capture_sources();
-  static void ensure_capture_sources(std::string_view why);
+  static sources_t ensure_capture_sources(std::string_view why);
 
 #ifdef SUNSHINE_BUILD_CUDA
   std::vector<std::string> nvfbc_display_names();
@@ -1244,38 +1254,40 @@ namespace platf {
 #endif
 
   std::vector<std::string> display_names(mem_type_e hwdevice_type) {
-    ensure_capture_sources("enumerate");
+    const auto src = ensure_capture_sources("enumerate");
 #ifdef SUNSHINE_BUILD_CUDA
     // display using NvFBC only supports mem_type_e::cuda
-    if (sources[source::NVFBC] && hwdevice_type == mem_type_e::cuda) {
+    if (src[source::NVFBC] && hwdevice_type == mem_type_e::cuda) {
       return nvfbc_display_names();
     }
 #endif
 #ifdef SUNSHINE_BUILD_WAYLAND
-    if (sources[source::WAYLAND]) {
+    if (src[source::WAYLAND]) {
       return wl_display_names();
     }
 #endif
 #ifdef SUNSHINE_BUILD_DRM
-    if (sources[source::KMS]) {
+    if (src[source::KMS]) {
       auto names = kms_display_names(hwdevice_type);
       if (names.empty()) {
-        // §VIPLE-WAKE：串流中途螢幕被電源管理關掉時，擷取重建會走到這裡
-        display_wake::wake_and_wait("enumerate", [&]() {
+        // §VIPLE-WAKE：串流中途螢幕被電源管理關掉時，擷取重建會走到這裡。
+        // §REVIEW-1203 #25：「醒了沒」不依裝置類型過濾（混合 GPU 時螢幕可能接在另一張卡上）；醒了之後再依類型重列。
+        if (display_wake::wake_and_wait("enumerate", []() {
+              return !kms_display_names(mem_type_e::unknown).empty();
+            })) {
           names = kms_display_names(hwdevice_type);
-          return !names.empty();
-        });
+        }
       }
       return names;
     }
 #endif
 #ifdef SUNSHINE_BUILD_X11
-    if (sources[source::X11]) {
+    if (src[source::X11]) {
       return x11_display_names();
     }
 #endif
 #ifdef SUNSHINE_BUILD_PORTAL
-    if (sources[source::PORTAL]) {
+    if (src[source::PORTAL]) {
       return portal_display_names();
     }
 #endif
@@ -1307,21 +1319,21 @@ namespace platf {
       BOOST_LOG(error) << "[VIPLE-VR-CAP] captureSource="sv << config.captureSource << " is not supported on this platform"sv;
       return nullptr;
     }
-    ensure_capture_sources("capture");
+    const auto src = ensure_capture_sources("capture");
 #ifdef SUNSHINE_BUILD_CUDA
-    if (sources[source::NVFBC] && hwdevice_type == mem_type_e::cuda) {
+    if (src[source::NVFBC] && hwdevice_type == mem_type_e::cuda) {
       BOOST_LOG(info) << "Screencasting with NvFBC"sv;
       return nvfbc_display(hwdevice_type, display_name, config);
     }
 #endif
 #ifdef SUNSHINE_BUILD_WAYLAND
-    if (sources[source::WAYLAND]) {
+    if (src[source::WAYLAND]) {
       BOOST_LOG(info) << "Screencasting with Wayland's protocol"sv;
       return wl_display(hwdevice_type, display_name, config);
     }
 #endif
 #ifdef SUNSHINE_BUILD_DRM
-    if (sources[source::KMS]) {
+    if (src[source::KMS]) {
       BOOST_LOG(info) << "Screencasting with KMS"sv;
       auto disp = kms_display(hwdevice_type, display_name, config);
       if (disp) {
@@ -1329,11 +1341,14 @@ namespace platf {
       }
       // §VIPLE-WAKE：螢幕休眠（沒有點亮的 CRTC）→ 叫醒後重列、重試。
       // 已經有點亮的螢幕時 wake_and_wait 一開始的 ready() 就成立，不會送喚醒。
-      std::vector<std::string> names;
-      if (!display_wake::wake_and_wait("capture", [&]() {
-            names = kms_display_names(hwdevice_type);
-            return !names.empty();
+      // §REVIEW-1203 #25：「醒了沒」不依裝置類型過濾；醒了之後再依類型重列。
+      if (!display_wake::wake_and_wait("capture", []() {
+            return !kms_display_names(mem_type_e::unknown).empty();
           })) {
+        return nullptr;
+      }
+      const auto names = kms_display_names(hwdevice_type);
+      if (names.empty()) {
         return nullptr;
       }
       disp = kms_display(hwdevice_type, display_name, config);
@@ -1348,13 +1363,13 @@ namespace platf {
     }
 #endif
 #ifdef SUNSHINE_BUILD_X11
-    if (sources[source::X11]) {
+    if (src[source::X11]) {
       BOOST_LOG(info) << "Screencasting with X11"sv;
       return x11_display(hwdevice_type, display_name, config);
     }
 #endif
 #ifdef SUNSHINE_BUILD_PORTAL
-    if (sources[source::PORTAL]) {
+    if (src[source::PORTAL]) {
       BOOST_LOG(info) << "Screencasting with XDG portal"sv;
       return portal_display(hwdevice_type, display_name, config);
     }
@@ -1393,13 +1408,16 @@ namespace platf {
     detect_capture_sources();
 
     // §VIPLE-WAKE：螢幕休眠時 KMS 沒有任何點亮的 CRTC，列舉是空的。先叫醒再列一次。
-    if (sources.none()) {
+    // §REVIEW-1203：啟動時這次喚醒要保留。main() 接著跑的 video::probe_encoders() 也要擷取得到螢幕，
+    // 探測失敗時 /serverinfo 的 ServerCodecModeSupport 只剩 H.264（HEVC／AV1 模式沒有設），要等 /launch 重新探測；
+    // 而且就算這裡不叫，probe_encoders() 經過 display_names()／display() 的 ensure_capture_sources() 一樣會叫。
+    if (sources_snapshot().none()) {
       display_wake::wake_and_wait("startup", []() {
         return detect_capture_sources();
       });
     }
 
-    if (sources.none()) {
+    if (sources_snapshot().none()) {
       BOOST_LOG(error) << "Unable to initialize capture method"sv;
       // 不再當成永久失敗：EGL、VR 編排器照常初始化，client 連線時 display()／display_names() 會再叫醒、再探測。
       BOOST_LOG(warning) << "[VIPLE-WAKE] no capture source at startup; will wake displays and probe again when a client connects"sv;
@@ -1419,45 +1437,49 @@ namespace platf {
     return std::make_unique<deinit_t>();
   }
 
-  /// §VIPLE-WAKE：啟動時沒有任何擷取來源（例如螢幕休眠中），連線時再叫醒一次並重新挑來源。
-  static void ensure_capture_sources(std::string_view why) {
-    if (!sources.none()) {
-      return;
+  /// §VIPLE-WAKE：啟動時沒有任何擷取來源（例如螢幕休眠中），連線時再叫醒一次並重新挑來源。回傳之後的來源快照。
+  static sources_t ensure_capture_sources(std::string_view why) {
+    if (sources_snapshot().none()) {
+      display_wake::wake_and_wait(why, []() {
+        return sources_snapshot().any() || detect_capture_sources();
+      });
     }
-    display_wake::wake_and_wait(why, []() {
-      return sources.any() || detect_capture_sources();
-    });
+    return sources_snapshot();
   }
 
   /// 依 config::video.capture 挑擷取來源（原本寫在 init() 裡）。只在 sources 全空時呼叫。
+  /// §REVIEW-1203：探測（verify_*）在鎖外做，在本地的副本上決定，最後在鎖內併回去。
   static bool detect_capture_sources() {
+    sources_t found = sources_snapshot();
 #ifdef SUNSHINE_BUILD_CUDA
-    if (((config::video.capture.empty() && sources.none()) || config::video.capture == "nvfbc") && verify_nvfbc()) {
-      sources[source::NVFBC] = true;
+    if (((config::video.capture.empty() && found.none()) || config::video.capture == "nvfbc") && verify_nvfbc()) {
+      found[source::NVFBC] = true;
     }
 #endif
 #ifdef SUNSHINE_BUILD_WAYLAND
-    if (((config::video.capture.empty() && sources.none()) || config::video.capture == "wlr") && verify_wl()) {
-      sources[source::WAYLAND] = true;
+    if (((config::video.capture.empty() && found.none()) || config::video.capture == "wlr") && verify_wl()) {
+      found[source::WAYLAND] = true;
     }
 #endif
 #ifdef SUNSHINE_BUILD_DRM
-    if (((config::video.capture.empty() && sources.none()) || config::video.capture == "kms") && verify_kms()) {
-      sources[source::KMS] = true;
+    if (((config::video.capture.empty() && found.none()) || config::video.capture == "kms") && verify_kms()) {
+      found[source::KMS] = true;
     }
 #endif
 #ifdef SUNSHINE_BUILD_X11
     // We enumerate this capture backend regardless of other suitable sources,
     // since it may be needed as a NvFBC fallback for software encoding on X11.
     if ((config::video.capture.empty() || config::video.capture == "x11") && verify_x11()) {
-      sources[source::X11] = true;
+      found[source::X11] = true;
     }
 #endif
 #ifdef SUNSHINE_BUILD_PORTAL
     if ((config::video.capture.empty() || config::video.capture == "portal") && verify_portal()) {
-      sources[source::PORTAL] = true;
+      found[source::PORTAL] = true;
     }
 #endif
+    std::lock_guard lk {sources_mtx};
+    sources |= found;
     return sources.any();
   }
 

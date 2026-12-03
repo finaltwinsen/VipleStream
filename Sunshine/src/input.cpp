@@ -2539,17 +2539,22 @@ namespace input {
     // 斷線若剛好落在這 10ms，取消延遲之後舊的迴圈看不到還按著的鍵。
     // 平台自己記實際注入過的鍵，這裡一律請它放開，並等輸入執行緒做完再拆觸控裝置。
     // join() 不在輸入執行緒上，等這次工作不會把自己卡住。
-    auto *client = input->client_context.get();
-    task_pool.push([client]() {
+    // §REVIEW-1203 #36：task_pool 是單執行緒，hang 看門狗（force_kill）也排在同一個池上；池被長工作卡住時
+    // 不能無限等，否則場次收尾停住、看門狗也救不了。最多等 2 秒，逾時記 log 照樣收尾。工作持有 input 的
+    // shared_ptr，觸控裝置（client_context）會在放開之後、最後一個參照放掉時才拆，沒等到也安全。
+    auto fut = task_pool.push([input]() {
       platf::release_all_buttons(platf_input);
-      platf::release_client_buttons(client);
+      platf::release_client_buttons(input->client_context.get());
       for (auto &pressed : mouse_press) {
         pressed = 0;
       }
       for (auto &kp : key_press) {
         kp.second = false;
       }
-    }).get();
+    });
+    if (fut.wait_for(2s) != std::future_status::ready) {
+      BOOST_LOG(warning) << "[VIPLE-INPUT] reset: input thread busy for 2 s, not waiting for the button release"sv;
+    }
   }
 
   class deinit_t: public platf::deinit_t {

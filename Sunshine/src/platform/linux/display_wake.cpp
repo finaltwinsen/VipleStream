@@ -53,6 +53,7 @@ namespace platf::display_wake {
     constexpr auto kPoll = 100ms;
     constexpr auto kReadyEvery = 300ms;  ///< ready() 通常是整套 KMS 列舉（會寫 log），不要每 100 ms 叫一次
     constexpr auto kCooldown = 15s;
+    constexpr auto kLitGrace = 2s;  ///< 接頭已點亮、ready() 仍不成立這麼久就不再等（問題不在休眠）。實測點亮到可擷取約 0.4～0.65 秒，留餘裕
 
     std::mutex g_mtx;
     clock::time_point g_cooldown_until {};
@@ -166,8 +167,18 @@ namespace platf::display_wake {
       return s.find(n) != std::string::npos;
     }
 
+    /// 到 deadline 還剩幾毫秒（下限 0）
+    int remaining_ms(clock::time_point deadline) {
+      const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - clock::now()).count();
+      return left > 0 ? static_cast<int>(left) : 0;
+    }
+
     /// D-Bus 盡力而為：每一個呼叫失敗都只記 debug。回傳有幾個呼叫成功送達。
-    int dbus_wake() {
+    /// §REVIEW-1203：每個呼叫的逾時從喚醒的剩餘預算扣（最多 1 秒），預算用完就不再送。
+    int dbus_wake(clock::time_point deadline) {
+      if (remaining_ms(deadline) < 100) {
+        return 0;
+      }
       GError *err = nullptr;
       GDBusConnection *bus = g_bus_get_sync(G_BUS_TYPE_SESSION, nullptr, &err);
       if (!bus) {
@@ -179,8 +190,16 @@ namespace platf::display_wake {
       }
       int sent = 0;
       auto call = [&](const char *dest, const char *path, const char *iface, const char *method, GVariant *params) {
+        const int timeout_ms = std::min(1000, remaining_ms(deadline));
+        if (timeout_ms < 100) {
+          if (params) {
+            // 浮動參照的 GVariant 沒送出去要自己釋放
+            g_variant_unref(g_variant_ref_sink(params));
+          }
+          return;
+        }
         GError *e = nullptr;
-        GVariant *r = g_dbus_connection_call_sync(bus, dest, path, iface, method, params, nullptr, G_DBUS_CALL_FLAGS_NONE, 1000, nullptr, &e);
+        GVariant *r = g_dbus_connection_call_sync(bus, dest, path, iface, method, params, nullptr, G_DBUS_CALL_FLAGS_NONE, timeout_ms, nullptr, &e);
         if (r) {
           g_variant_unref(r);
           ++sent;
@@ -203,8 +222,9 @@ namespace platf::display_wake {
     }
 
     /// KDE：kscreen-doctor --dpms on（走 kde_output_dpms 協定）。找不到程式或逾時就算了。
-    bool kscreen_dpms_on() {
-      if (!desktop_is("KDE")) {
+    /// §REVIEW-1203：等待上限是 3 秒與喚醒剩餘預算取小。
+    bool kscreen_dpms_on(clock::time_point budget_deadline) {
+      if (!desktop_is("KDE") || remaining_ms(budget_deadline) < 100) {
         return false;
       }
       posix_spawn_file_actions_t fa;
@@ -223,7 +243,7 @@ namespace platf::display_wake {
         BOOST_LOG(info) << "[VIPLE-WAKE] kscreen-doctor not started: "sv << std::strerror(rc);
         return false;
       }
-      const auto deadline = clock::now() + 3s;
+      const auto deadline = std::min(clock::now() + 3s, budget_deadline);
       while (clock::now() < deadline) {
         int status = 0;
         const pid_t w = waitpid(pid, &status, WNOHANG);
@@ -306,9 +326,14 @@ namespace platf::display_wake {
     bool fallback_done = false;
     auto last_nudge = clock::time_point {};
     auto last_ready = clock::time_point {};
+    // §REVIEW-1203 #25：接頭已經點亮、ready() 卻一直不成立（例如螢幕接在內顯、這次要的是 NVIDIA 的 CUDA 擷取）：
+    // 問題不在休眠，再等也沒用，不要等滿預算、也不要寫 dummy plug 的警告與冷卻。
+    auto lit_since = clock::time_point {};
+    bool lit_not_ready = false;
     bool ok = false;
     int checks = 0;
-    while (clock::now() - start < kBudget) {
+    const auto deadline = start + kBudget;
+    while (clock::now() < deadline) {
       const auto now = clock::now();
       if (mouse.ok() && now - last_nudge >= kNudgeEvery) {
         mouse.nudge();
@@ -316,8 +341,8 @@ namespace platf::display_wake {
       }
       if (!fallback_done && (!mouse.ok() || now - start >= kFallbackAfter)) {
         fallback_done = true;
-        const int sent = dbus_wake();
-        const bool ks = kscreen_dpms_on();
+        const int sent = dbus_wake(deadline);
+        const bool ks = kscreen_dpms_on(deadline);
         if (sent && mouse.ok()) {
           method += "+dbus";
         }
@@ -326,10 +351,17 @@ namespace platf::display_wake {
         }
       }
       if (any_connector_enabled() && now - last_ready >= kReadyEvery) {
+        if (lit_since == clock::time_point {}) {
+          lit_since = now;
+        }
         last_ready = now;
         ++checks;
         if (ready()) {
           ok = true;
+          break;
+        }
+        if (clock::now() - lit_since >= kLitGrace) {
+          lit_not_ready = true;
           break;
         }
       }
@@ -341,6 +373,12 @@ namespace platf::display_wake {
       g_cooldown_until = {};
       BOOST_LOG(info) << "[VIPLE-WAKE] display ready after "sv << ms << " ms via "sv << method << " ("sv << why << "): "sv << connector_summary();
       return true;
+    }
+
+    if (lit_not_ready) {
+      BOOST_LOG(info) << "[VIPLE-WAKE] displays are lit after "sv << ms << " ms via "sv << method << " ("sv << why
+                      << "), but none is usable for this capture: "sv << connector_summary();
+      return false;
     }
 
     g_cooldown_until = clock::now() + kCooldown;

@@ -380,12 +380,26 @@ namespace logdrop_prevlog {
       return out;
     }
     if (!marker.start.empty()) {
-      const auto run_start = stamp_seconds(first_stamp(out.run));
+      // §REVIEW-1203 #6：檔案超過讀取的尾端長度（4 MB）時，text 只是檔尾，可能截掉了啟動版本行；這時 run 的第一個時間戳
+      // 不是啟動時間。只有 run 真的從啟動版本行開始才拿它比；否則看檔頭：檔頭是輪替出來的續檔就照續檔規則比檔頭的第一個時間，
+      // 檔頭有啟動版本行就拿（最後）那一行的時間做非續檔比對，兩者都沒有就不比（版本已經靠 run_version 的檔頭備援比過）。
+      const bool has_start = last_start_line(out.run, start_tag) == 0;
+      std::string_view start_stamp;
+      bool cont = false;
+      if (has_start || is_continuation(out.run)) {
+        start_stamp = first_stamp(out.run);
+        cont = is_continuation(out.run);
+      } else if (is_continuation(pick->head)) {
+        start_stamp = first_stamp(pick->head);
+        cont = true;
+      } else if (const auto at = last_start_line(pick->head, start_tag); at != std::string_view::npos) {
+        start_stamp = stamp_of_line(pick->head.substr(at));
+      }
+      const auto run_start = stamp_seconds(start_stamp);
       const auto mark_start = stamp_seconds(marker.start);
       if (run_start && mark_start) {
         // 啟動版本行在 logging::init() 之後馬上寫，標記在幾行之後才寫：標記時間不早於版本行（容許 5 秒時鐘誤差）、
         // 也不會晚太多。執行中輪替出來的後半段開頭不是啟動時間，只要求標記不晚於它。
-        const bool cont = is_continuation(out.run);
         const bool ok = cont ? *mark_start <= *run_start + 5 :
                                (*mark_start >= *run_start - 5 && *mark_start <= *run_start + 300);
         if (!ok) {
