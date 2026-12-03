@@ -115,11 +115,13 @@ namespace logdrop_policy {
     return error == "empty" || error == "too_large" || error == "bad_install_id" || error == "bad_trigger" || error == "bad_version" || error == "bad_source" || error == "bad_payload" || error == "bad_request";
   }
 
-  // 配額類錯誤：這份留在 spool，但這個行程不再重試，下次啟動再送一次。
-  // 收件端同時回 retry:true 與 hold:"next_launch"。舊版只看錯誤碼，所以用錯誤碼判斷。
-  // quota 是舊文件列過、收件端目前不產生的同義字，一併暫停。
-  inline bool hold_until_restart(std::string_view error) {
-    return error == "rate_limit" || error == "daily_limit" || error == "install_limit" || error == "source_limit" || error == "global_limit" || error == "quota";
+  // 這個安裝自己的額度用完（收件端只對 install_limit 回 hold）：這份留在 spool，直接等到退避上限
+  // （kBackoffCapMs，6 小時）再送，不照 2、4、8 分鐘一路撞。等的是 next_ms，不是行程重啟，
+  // 常駐的 server 不會被凍結；行程重啟時 hold 清掉、提早再試。
+  // 其他配額錯誤（rate_limit、global_limit、daily_limit、source_limit、overflow_limit、quota）是全體或共用的額度，
+  // 照一般退避（backoff_ms），攻擊或尖峰過去就自己恢復。舊版收件端只看錯誤碼，所以也用錯誤碼判斷。
+  inline bool hold_for_backoff_cap(std::string_view error) {
+    return error == "install_limit";
   }
 
   struct spool_entry {

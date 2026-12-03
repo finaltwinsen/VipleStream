@@ -2306,8 +2306,8 @@ namespace logdrop {
         BOOST_LOG(info) << "[VIPLE-LOGDROP] spool dropped reason=" << clip_log_text(result.error);
         return;
       }
-      if (logdrop_policy::hold_until_restart(result.error)) {
-        // 配額要等收件端恢復。這個行程不再每 30 分鐘打一次，下次啟動才再送。
+      if (logdrop_policy::hold_for_backoff_cap(result.error)) {
+        // 這個安裝自己的額度用完：直接等到退避上限再送（next_ms），不必等服務重啟。
         rec.attempts = rec.attempts + 1;
         rec.hold = true;
         rec.next_ms = wall_now_ms() + logdrop_policy::kBackoffCapMs;
@@ -2320,6 +2320,7 @@ namespace logdrop {
       const int tried = rec.attempts;
       const int failures = tried + 1;
       rec.attempts = failures;
+      rec.hold = false;
       const auto wait = logdrop_policy::backoff_ms(failures);
       rec.next_ms = wall_now_ms() + wait;
       if (!release_record(*stored, rec)) {
@@ -2595,9 +2596,7 @@ namespace logdrop {
             }
             continue;
           }
-          if (rec.hold) {
-            continue;
-          }
+          // hold 只是「等到退避上限」：next_ms 到了就照常送，不跳過到行程重啟。
           if (rec.next_ms > now) {
             continue;
           }
@@ -2792,7 +2791,7 @@ namespace logdrop {
       return !g_shutdown.load();
     }
 
-    // 呼叫端已持有 g_spool_mu。下次啟動把配額暫停的報告放回可送。
+    // 呼叫端已持有 g_spool_mu。行程啟動時把 install_limit 延後的報告放回可送（提早再試一次）。
     void clear_holds_locked() {
       const auto listed = list_spool_files();
       for (const auto &file : listed) {

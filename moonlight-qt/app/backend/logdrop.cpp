@@ -1034,7 +1034,7 @@ void reclaimFilesUnlocked(bool startup)
     }
 }
 
-// 呼叫端已持有 g_SpoolMu。下次啟動把配額暫停的報告放回可送，這個行程則跳過 hold。
+// 呼叫端已持有 g_SpoolMu。行程啟動時把 install_limit 延後的報告放回可送（提早再試一次）。
 void clearHoldsUnlocked()
 {
     const qint64 pid = QCoreApplication::applicationPid();
@@ -1229,8 +1229,8 @@ void finishDelivery(LogDrop* owner, const StoredSpool& stored, SpoolMeta meta, c
         qInfo().nospace() << "[VIPLE-LOGDROP] spool dropped reason=" << logLabel(result.error);
         return;
     }
-    if (logdrop_policy::hold_until_restart(std::string_view(errorUtf8.constData(), static_cast<std::size_t>(errorUtf8.size())))) {
-        // 配額要等收件端恢復。這個行程不再每 30 分鐘打一次，下次啟動才再送。
+    if (logdrop_policy::hold_for_backoff_cap(std::string_view(errorUtf8.constData(), static_cast<std::size_t>(errorUtf8.size())))) {
+        // 這個安裝自己的額度用完：直接等到退避上限再送（nextMs），不必等行程重啟。
         meta.attempts = meta.attempts + 1;
         meta.hold = true;
         meta.nextMs = QDateTime::currentMSecsSinceEpoch() + logdrop_policy::kBackoffCapMs;
@@ -1243,6 +1243,7 @@ void finishDelivery(LogDrop* owner, const StoredSpool& stored, SpoolMeta meta, c
     const int tried = meta.attempts;
     const int failures = tried + 1;
     meta.attempts = failures;
+    meta.hold = false;
     const qint64 waitMs = logdrop_policy::backoff_ms(failures);
     meta.nextMs = QDateTime::currentMSecsSinceEpoch() + waitMs;
     if (!releaseSpool(owner, stored, meta)) {
@@ -1331,9 +1332,7 @@ void flushSpool(LogDrop* owner)
                 }
                 continue;
             }
-            if (meta.hold) {
-                continue;
-            }
+            // hold 只是「等到退避上限」：nextMs 到了就照常送，不跳過到行程重啟。
             if (meta.nextMs > now) {
                 continue;
             }

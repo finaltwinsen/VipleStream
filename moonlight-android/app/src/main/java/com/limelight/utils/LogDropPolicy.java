@@ -96,14 +96,11 @@ final class LogDropPolicy {
                 || "bad_request".equals(error);
     }
 
-    // 配額類錯誤：留在 spool，這個行程不再重試，下次啟動再送。與兩份 C++ logdrop_policy.h 相同。
-    static boolean holdUntilRestart(String error) {
-        return "rate_limit".equals(error)
-                || "daily_limit".equals(error)
-                || "install_limit".equals(error)
-                || "source_limit".equals(error)
-                || "global_limit".equals(error)
-                || "quota".equals(error);
+    // 這個安裝自己的額度用完（收件端只對 install_limit 回 hold）：留在 spool，直接等到退避上限
+    // （BACKOFF_CAP_MS）再送。等的是 nextMs，不是行程重啟。其他配額錯誤照一般退避。
+    // 與兩份 C++ logdrop_policy.h 的 hold_for_backoff_cap 相同。
+    static boolean holdForBackoffCap(String error) {
+        return "install_limit".equals(error);
     }
 
     static final class Entry {

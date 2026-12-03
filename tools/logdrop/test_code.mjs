@@ -40,6 +40,9 @@ let forceSearchEmpty = false;
 let createFileThrows = 0;
 let tryLockFails = false;
 let lockHeld = false;
+// 觀察用計數：Properties 讀寫次數、解壓次數、在鎖裡算過的大雜湊、purge 每丟一個檔推進的時間。
+const stats = {propReads: 0, propWrites: 0, ungzip: 0, digests: 0, digestInLock: 0};
+let trashAdvanceMs = 0;
 
 function pad(n) {
   return String(n).padStart(2, '0');
@@ -88,7 +91,10 @@ function makeFile(name, content, createdMs) {
     getName() { return file.name; },
     getId() { return file.id; },
     isTrashed() { return file.trashed; },
-    setTrashed(v) { file.trashed = !!v; },
+    setTrashed(v) {
+      file.trashed = !!v;
+      world.ms += trashAdvanceMs;
+    },
     getDateCreated() { return file.created; },
     getSize() { return Buffer.byteLength(file.content, 'utf8'); },
     getBlob() {
@@ -122,7 +128,14 @@ const folder = {
     if (forceSearchEmpty) {
       return iter([]);
     }
+    const created = /^createdDate < '([^']*)' and trashed = false$/.exec(String(query));
+    if (created) {
+      const cutoff = Date.parse(created[1]);
+      assert(!isNaN(cutoff), 'bad createdDate ' + created[1]);
+      return iter(files.filter(function (f) { return !f.trashed && f.created.getTime() < cutoff; }));
+    }
     const m = /title contains '([^']*)'/.exec(String(query));
+    assert(m, 'unexpected query ' + query);
     const needle = m ? m[1] : '';
     return iter(files.filter(function (f) { return f.name.indexOf(needle) !== -1; }));
   },
@@ -133,12 +146,21 @@ const folder = {
 
 const propsApi = {
   getProperty(k) {
+    stats.propReads++;
     return propStore.has(k) ? propStore.get(k) : null;
   },
+  getProperties() {
+    stats.propReads++;
+    const out = {};
+    propStore.forEach(function (v, k) { out[k] = v; });
+    return out;
+  },
   setProperty(k, v) {
+    stats.propWrites++;
     propStore.set(k, String(v));
   },
   setProperties(obj) {
+    stats.propWrites++;
     const keys = Object.keys(obj);
     for (let i = 0; i < keys.length; i++) {
       propStore.set(String(keys[i]), String(obj[keys[i]]));
@@ -180,7 +202,13 @@ const lockApi = {
 
 const Utilities = {
   formatDate: formatDate,
-  computeDigest: function (_alg, text) { return signedDigest(text); },
+  computeDigest: function (_alg, text) {
+    stats.digests++;
+    if (lockHeld && String(text).length > 200) {
+      stats.digestInLock++;
+    }
+    return signedDigest(text);
+  },
   DigestAlgorithm: {SHA_256: 'SHA_256'},
   Charset: {UTF_8: 'UTF_8'},
   getUuid: function () { return randomUUID(); },
@@ -196,6 +224,7 @@ const Utilities = {
     return {bytes: buf, mime: mime, name: name};
   },
   ungzip: function (blob) {
+    stats.ungzip++;
     const data = zlib.gunzipSync(blob.bytes);
     return {getDataAsString() { return data.toString('utf8'); }};
   }
@@ -275,7 +304,14 @@ const sandbox = {
       }
       return folder;
     },
-    createFolder() { return folder; }
+    createFolder() { return folder; },
+    getFileById(id) {
+      const f = files.find(function (x) { return x.id === id; });
+      if (!f) {
+        throw new Error('no file ' + id);
+      }
+      return f;
+    }
   },
   LockService: {getScriptLock() { return lockApi; }},
   Utilities: Utilities,
@@ -321,6 +357,10 @@ function reset() {
   createFileThrows = 0;
   tryLockFails = false;
   lockHeld = false;
+  trashAdvanceMs = 0;
+  for (const k of Object.keys(stats)) {
+    stats[k] = 0;
+  }
 }
 
 function advance(ms) {
@@ -373,11 +413,16 @@ function get(params) {
   return {text: text, json: json, mime: resp._mime};
 }
 
+// 配額拒收：一律 retry:true；只有 install_limit 帶 hold（新上傳端延到退避上限）。
 function assertHold(r, error) {
   assert(r.ok === false, JSON.stringify(r));
   assert(r.error === error, JSON.stringify(r));
   assert(r.retry === true, JSON.stringify(r));
-  assert(r.hold === 'next_launch', JSON.stringify(r));
+  if (error === 'install_limit') {
+    assert(r.hold === 'backoff_cap', 'install_limit hold ' + JSON.stringify(r));
+  } else {
+    assert(r.hold === undefined, error + ' must not hold ' + JSON.stringify(r));
+  }
   assert(errors.some(function (line) { return line.indexOf('[VIPLE-LOGDROP] reject error=' + error) === 0; }), error + ' log');
   assert(!lockHeld, 'lock leaked');
 }
@@ -559,18 +604,57 @@ check('API 錯誤 JSON 仍收下並標 invalid', function () {
   assert(liveFiles()[1].content.indexOf('# invalid: missing-app-version') >= 0, 'missing version');
 });
 
-check('同內容含 retry 行去重：回原代碼、不寫第二檔、不扣配額', function () {
+check('同一安裝同內容含 retry 行去重：回原代碼、不寫第二檔、不扣配額', function () {
   reset();
   const first = post({payload: 'line1\nline2\n', install_id: 'DUP00001', source: 'server-windows'});
   assert(first.ok === true, JSON.stringify(first));
-  const again = post({payload: 'line1\n# retry: 3\nline2\n', install_id: 'DUP00002', source: 'android'});
+  const again = post({payload: 'line1\n# retry: 3 first_attempt=2026-12-03T02:00:00Z\nline2\n', install_id: 'DUP00001', source: 'server-windows'});
   assert(again.ok === true && again.duplicate === true && again.code === first.code, JSON.stringify(again));
   assert(liveFiles().length === 1, 'no second file');
   assert(propStore.get('Q_DAY_N') === '1', 'quota ' + propStore.get('Q_DAY_N'));
-  assert(bucket('Q_INST', 'DUP00001').d === 1, 'first install counted once');
-  assert(bucket('Q_INST', 'DUP00002') === null, 'duplicate did not count the other install');
+  assert(bucket('Q_INST', 'DUP00001').d === 1, 'install counted once');
   const row = bucket('Q_SRC', 'server-windows');
   assert(row && row.d === 1, 'source counted once');
+});
+
+check('跨安裝同內容各存一檔、各自計次', function () {
+  reset();
+  // 舊版 Sunshine 找不到上一份 log 時，本文是固定字串；不同安裝送出的內容完全相同。
+  const body = '# exit: unclean-exit\n[VIPLE-LOGDROP] previous log unavailable\n';
+  const a = post({payload: body, install_id: 'XIN00001', source: 'server-windows', trigger: 'crash'});
+  const b = post({payload: body, install_id: 'XIN00002', source: 'server-windows', trigger: 'crash'});
+  const anon = post({payload: body, install_id: '', source: 'server-windows', trigger: 'crash'});
+  for (const r of [a, b, anon]) {
+    assert(r.ok === true && r.duplicate !== true, JSON.stringify(r));
+  }
+  assert(a.code !== b.code && b.code !== anon.code, 'distinct codes');
+  assert(liveFiles().length === 3, 'three files');
+  assert(bucket('Q_CINST', 'XIN00001').d === 1 && bucket('Q_CINST', 'XIN00002').d === 1 && bucket('Q_CINST', 'anon').d === 1, 'each counted');
+  // 同內容、同安裝，但 source 或 trigger 不同也各自存。
+  const otherSource = post({payload: body, install_id: 'XIN00001', source: 'server-linux', trigger: 'crash'});
+  const otherTrigger = post({payload: body, install_id: 'XIN00001', source: 'server-windows', trigger: 'manual'});
+  assert(otherSource.ok === true && otherSource.duplicate !== true, JSON.stringify(otherSource));
+  assert(otherTrigger.ok === true && otherTrigger.duplicate !== true, JSON.stringify(otherTrigger));
+  assert(liveFiles().length === 5, 'five files');
+  // 同一安裝、同 source、同 trigger 的重送才是重複。
+  const replay = post({payload: body, install_id: 'XIN00002', source: 'server-windows', trigger: 'crash'});
+  assert(replay.ok === true && replay.duplicate === true && replay.code === b.code, JSON.stringify(replay));
+});
+
+check('帶不同 note 不去重，note 寫進各自的檔頭', function () {
+  reset();
+  const body = 'idle server log\n';
+  const plain = post({payload: body, install_id: 'NOTE0001'});
+  const noted = post({payload: body, install_id: 'NOTE0001', note: '第二次：畫面卡住'});
+  const noted2 = post({payload: body, install_id: 'NOTE0001', note: '第三次：聲音斷'});
+  for (const r of [plain, noted, noted2]) {
+    assert(r.ok === true && r.duplicate !== true, JSON.stringify(r));
+  }
+  assert(liveFiles().length === 3, 'three files');
+  assert(liveFiles()[1].content.indexOf('# note: 第二次：畫面卡住') >= 0, 'note 2 kept');
+  assert(liveFiles()[2].content.indexOf('# note: 第三次：聲音斷') >= 0, 'note 3 kept');
+  const sameNote = post({payload: body, install_id: 'NOTE0001', note: '第二次：畫面卡住'});
+  assert(sameNote.ok === true && sameNote.duplicate === true && sameNote.code === noted.code, JSON.stringify(sameNote));
 });
 
 check('去重在配額之前：安裝額滿後重送仍成功', function () {
@@ -605,14 +689,73 @@ check('寫檔失敗清掉去重鍵，同一份可以再送', function () {
   const failed = post({payload: payload, install_id: 'DRV00001'});
   assert(failed.error === 'server_error' && failed.ok === false, JSON.stringify(failed));
   assert(failed.retry === undefined, 'server_error is not a hold');
-  const key = 'DH_' + sandbox.sha256Hex_(sandbox.canonicalText_(payload));
-  assert(cacheApi.get(key) === null, 'dedup key removed');
+  assert(!Array.from(cacheStore.keys()).some(function (k) { return k.indexOf('DK_') === 0; }), 'dedup key removed');
   assert(liveFiles().length === 0, 'no file');
   const retry = post({payload: payload, install_id: 'DRV00001'});
   assert(retry.ok === true && retry.duplicate !== true, JSON.stringify(retry));
   assert(liveFiles().length === 1, 'stored on retry');
   assert(propStore.get('Q_DAY_N') === '2', 'both attempts counted');
   assert(lockHeld === false, 'lock');
+});
+
+function dedupKeyOf(fields) {
+  const f = Object.assign({install_id: 'T00001', source: 'qt-windows', trigger: 'manual', note: ''}, fields);
+  return 'DK_' + sandbox.sha256Hex_(sandbox.dedupMaterial_(f.install_id, f.source, f.trigger, f.note) + sandbox.canonicalText_(f.payload));
+}
+
+check('去重鍵先寫 pending、寫檔成功才改正式；命中 pending 回可重試的 busy', function () {
+  reset();
+  const payload = 'pending-body\n';
+  const key = dedupKeyOf({payload: payload, install_id: 'PEN00001'});
+  // 模擬第一個請求剛在鎖裡登記、還在寫檔（或寫到一半被終止）。
+  cacheApi.put(key, 'P:ABCDEFGHJK', sandbox.PENDING_SECONDS);
+  const second = post({payload: payload, install_id: 'PEN00001'});
+  assert(second.ok === false && second.error === 'busy' && second.retry === true && second.hold === undefined, JSON.stringify(second));
+  assert(liveFiles().length === 0, 'no file while pending');
+  assert(propStore.get('Q_DAY_N') == null, 'pending hit not counted');
+  // 寫到一半被終止：pending 過期後就當新的一份。
+  advance(sandbox.PENDING_SECONDS * 1000 + 1);
+  const later = post({payload: payload, install_id: 'PEN00001'});
+  assert(later.ok === true && later.duplicate !== true, JSON.stringify(later));
+  assert(liveFiles().length === 1, 'stored after pending expired');
+  const stored = cacheApi.get(key);
+  assert(stored === 'C:' + later.code + ':' + liveFiles()[0].id, 'official value ' + stored);
+  // 鎖裡寫的是 pending：在 createFile 時看快取。
+  reset();
+  let seen = null;
+  const origCreate = folder.createFile;
+  folder.createFile = function (name, content) {
+    seen = cacheApi.get(dedupKeyOf({payload: 'inflight', install_id: 'PEN00002'}));
+    return origCreate.call(folder, name, content);
+  };
+  try {
+    const r = post({payload: 'inflight', install_id: 'PEN00002'});
+    assert(r.ok === true, JSON.stringify(r));
+    assert(seen === 'P:' + r.code, 'pending during write ' + seen);
+  } finally {
+    folder.createFile = origCreate;
+  }
+});
+
+check('去重命中但檔案被刪或進垃圾桶：重送會重存', function () {
+  reset();
+  const payload = 'deleted-then-resent\n';
+  const first = post({payload: payload, install_id: 'DEL00001'});
+  assert(first.ok === true, JSON.stringify(first));
+  const removed = get({op: 'delete', key: READ_KEY, codes: first.code});
+  assert(removed.json.ok === true && removed.json.deleted[0] === first.code, JSON.stringify(removed.json));
+  const again = post({payload: payload, install_id: 'DEL00001'});
+  assert(again.ok === true && again.duplicate !== true && again.code !== first.code, JSON.stringify(again));
+  assert(liveFiles().length === 1, 'restored');
+  assert(get({op: 'get', key: READ_KEY, code: again.code}).text.indexOf(payload) >= 0, 'readable');
+  // 檔案整個不見（getFileById 丟例外）也一樣。
+  files.length = 0;
+  const third = post({payload: payload, install_id: 'DEL00001'});
+  assert(third.ok === true && third.duplicate !== true && third.code !== again.code, JSON.stringify(third));
+  assert(liveFiles().length === 1, 'stored again');
+  // 檔案還在時才回 duplicate。
+  const dup = post({payload: payload, install_id: 'DEL00001'});
+  assert(dup.ok === true && dup.duplicate === true && dup.code === third.code, JSON.stringify(dup));
 });
 
 check('每分鐘 20、第 21 筆 rate_limit，下一分鐘恢復', function () {
@@ -755,24 +898,32 @@ check('全體每日上限用暫時調低的常數，讀取仍可用', function (
   }
 });
 
-check('超過追蹤上限的安裝進溢位桶', function () {
+check('追蹤表滿時溢位桶用獨立較大的上限，滿了回 overflow_limit 不 hold', function () {
   reset();
   const prev = sandbox.MAX_TRACKED_INSTALLS;
   sandbox.MAX_TRACKED_INSTALLS = 2;
   try {
     assert(post({install_id: 'T80001', payload: 'tracked-a'}).ok === true);
     assert(post({install_id: 'T80002', payload: 'tracked-b'}).ok === true);
-    for (let i = 0; i < 12; i++) {
+    // 單一安裝每小時 12；溢位桶要能收超過 12 份（正式上限每小時 40）。
+    let sent = 2;
+    for (let i = 0; i < sandbox.MAX_OVERFLOW_PER_HOUR; i++) {
       const id = 'T9' + String(i).padStart(4, '0');
-      const r = post({install_id: id, payload: 'overflow-' + i});
+      const r = post({install_id: id, payload: 'overflow-' + i, source: i % 2 ? 'qt-windows' : 'qt-linux'});
       assert(r.ok === true, id + ' ' + JSON.stringify(r));
+      sent++;
+      if (sent % 20 === 0) {
+        advance(60 * 1000);
+      }
     }
     const state = JSON.parse(propStore.get('Q_INST'));
-    assert(state.ovH === 12 && state.ovD === 12, JSON.stringify(state));
+    assert(state.ovH === sandbox.MAX_OVERFLOW_PER_HOUR && state.ovD === sandbox.MAX_OVERFLOW_PER_HOUR, JSON.stringify({ovH: state.ovH, ovD: state.ovD}));
     assert(Object.keys(state.rows).length === 2, 'only two tracked');
-    const blocked = post({install_id: 'T90099', payload: 'overflow-full'});
-    assertHold(blocked, 'install_limit');
-    const trackedAgain = post({install_id: 'T80001', payload: 'tracked-a2'});
+    assert(sandbox.MAX_OVERFLOW_PER_HOUR > sandbox.MAX_PER_INSTALL_PER_HOUR, 'overflow larger than one install');
+    assert(sandbox.MAX_OVERFLOW_PER_DAY > sandbox.MAX_PER_INSTALL_PER_DAY, 'overflow day larger than one install');
+    const blocked = post({install_id: 'T90099', payload: 'overflow-full', source: 'android'});
+    assertHold(blocked, 'overflow_limit');
+    const trackedAgain = post({install_id: 'T80001', payload: 'tracked-a2', source: 'android'});
     assert(trackedAgain.ok === true, JSON.stringify(trackedAgain));
   } finally {
     sandbox.MAX_TRACKED_INSTALLS = prev;
@@ -845,60 +996,259 @@ check('自訂保存天數寫進檔頭，purge 依這個天數', function () {
   assert(get({op: 'get', key: READ_KEY, code: r.code}).text.indexOf('week') >= 0, 'new file kept');
 });
 
-check('錯誤金鑰與不存在的代碼每小時滿 100 次只告警一次', function () {
+check('錯誤金鑰與不存在的代碼用 cache 計次：不拿鎖、不寫 Properties，每小時告警一次', function () {
   reset();
-  for (let i = 0; i < 100; i++) {
-    const r = get({op: 'list', key: i % 2 === 0 ? 'wrong' : ''});
-    assert(r.json.error === 'forbidden', JSON.stringify(r.json));
+  let locks = 0;
+  const origTry = lockApi.tryLock;
+  const origWait = lockApi.waitLock;
+  lockApi.tryLock = function () { locks++; return origTry.call(lockApi); };
+  lockApi.waitLock = function () { locks++; return origWait.call(lockApi); };
+  try {
+    for (let i = 0; i < 99; i++) {
+      const r = get({op: 'list', key: i % 2 === 0 ? 'wrong' : ''});
+      assert(r.json.error === 'forbidden', JSON.stringify(r.json));
+    }
+    assert(stats.propWrites === 0, 'no property writes: ' + stats.propWrites);
+    assert(locks === 0, 'no lock: ' + locks);
+    assert(propStore.get('Q_PROBE_N') == null && propStore.get('Q_ALERT') == null, 'no probe properties');
+    assert(get({op: 'list', key: 'wrong'}).json.error === 'forbidden');
+    const probeErrors = errors.filter(function (line) { return line.indexOf('read_probe') >= 0; });
+    assert(probeErrors.length === 1, probeErrors.join('\n'));
+    assert(propStore.get('Q_ALERT').indexOf('read_probe') >= 0, propStore.get('Q_ALERT'));
+    assert(stats.propWrites === 1, 'alert written once: ' + stats.propWrites);
+    const listed = get({op: 'list', key: READ_KEY});
+    assert(listed.json.ok === true && listed.json.total === 0, JSON.stringify(listed.json));
+    for (let i = 0; i < 20; i++) {
+      assert(get({op: 'get', key: READ_KEY, code: 'NOSUCH1'}).json.error === 'not_found');
+    }
+    assert(errors.filter(function (line) { return line.indexOf('read_probe') >= 0; }).length === 1, 'no second alert');
+    assert(stats.propWrites === 1, 'no more writes: ' + stats.propWrites);
+    assert(locks === 0, 'still no lock');
+    // 下一小時重新計次。
+    advance(60 * 60 * 1000);
+    assert(get({op: 'list', key: 'wrong'}).json.error === 'forbidden');
+    assert(cacheApi.get('PROBE_2026120311') === '1', String(cacheApi.get('PROBE_2026120311')));
+  } finally {
+    lockApi.tryLock = origTry;
+    lockApi.waitLock = origWait;
   }
-  const probeErrors = errors.filter(function (line) { return line.indexOf('read_probe') >= 0; });
-  assert(probeErrors.length === 1, probeErrors.join('\n'));
-  assert(propStore.get('Q_PROBE_N') === '100', propStore.get('Q_PROBE_N'));
-  assert(propStore.get('Q_ALERT').indexOf('read_probe') >= 0, propStore.get('Q_ALERT'));
-  const listed = get({op: 'list', key: READ_KEY});
-  assert(listed.json.ok === true && listed.json.total === 0, JSON.stringify(listed.json));
-  const extra = get({op: 'get', key: READ_KEY, code: 'NOSUCH1'});
-  assert(extra.json.error === 'not_found', JSON.stringify(extra.json));
-  assert(errors.filter(function (line) { return line.indexOf('read_probe') >= 0; }).length === 1, 'no second alert');
-  assert(propStore.get('Q_PROBE_N') === '101', propStore.get('Q_PROBE_N'));
-
-  const before = propStore.get('Q_PROBE_N');
-  tryLockFails = true;
-  const skipped = get({op: 'list', key: 'wrong'});
-  assert(skipped.json.error === 'forbidden', JSON.stringify(skipped.json));
-  assert(propStore.get('Q_PROBE_N') === before, 'tryLock miss does not count');
-  tryLockFails = false;
   assert(get({op: 'ping'}).json.ok === true, 'ping');
-  assert(get({op: 'list', key: READ_KEY}).json.ok === true, 'list after lock miss');
 });
 
-check('三個上傳端把配額錯誤留到下次啟動', function () {
+check('doGet 讀 READ_KEY 失敗回 server_error JSON', function () {
+  reset();
+  const orig = propsApi.getProperty;
+  propsApi.getProperty = function () { throw new Error('properties quota'); };
+  try {
+    const r = get({op: 'list', key: READ_KEY});
+    assert(r.json && r.json.ok === false && r.json.error === 'server_error', r.text);
+    assert(get({op: 'ping'}).json.ok === true, 'ping does not read properties');
+  } finally {
+    propsApi.getProperty = orig;
+  }
+});
+
+check('雜湊在鎖外算；canonicalText_ 只處理開頭', function () {
+  reset();
+  const big = 'x'.repeat(300) + '\n' + 'log line\n'.repeat(20000);
+  const r = post({payload: big, install_id: 'HSH00001'});
+  assert(r.ok === true, JSON.stringify(r));
+  assert(stats.digests >= 2, 'digest ran');
+  assert(stats.digestInLock === 0, 'large digest inside lock: ' + stats.digestInLock);
+  // 開頭的 retry 行會去掉；超過開頭範圍的同字樣行原樣保留（client 只插在最前面）。
+  const head = sandbox.CANONICAL_HEAD_CHARS;
+  const pre = '# summary: s\n# retry: 2 first_attempt=x\nbody\n';
+  assert(sandbox.canonicalText_(pre) === '# summary: s\nbody\n', sandbox.canonicalText_(pre));
+  const filler = 'a'.repeat(head) + '\n';
+  const late = pre + filler + '# retry: 9\ntail\n';
+  assert(sandbox.canonicalText_(late) === '# summary: s\nbody\n' + filler + '# retry: 9\ntail\n', 'late retry kept');
+  // 開頭範圍內沒有換行：不動。
+  const noNl = 'b'.repeat(head + 10);
+  assert(sandbox.canonicalText_(noNl) === noNl, 'no newline in head');
+  // 切點落在開頭範圍內最後一個換行：那一行之後的內容原樣接上。
+  const edge = '# retry: 1\n' + 'c'.repeat(head) + '\nrest';
+  assert(sandbox.canonicalText_(edge) === 'c'.repeat(head) + '\nrest', 'edge');
+  // 不對整份 split：8 Mi 個換行也很快（舊版 40 Mi 換行在鎖裡跑了約 5 秒）。
+  const lines = '\n'.repeat(sandbox.MAX_TEXT_CHARS);
+  const t0 = process.hrtime.bigint();
+  const out = sandbox.canonicalText_(lines);
+  const ms = Number(process.hrtime.bigint() - t0) / 1e6;
+  assert(out.length === lines.length, 'unchanged length');
+  assert(ms < 200, 'canonicalText_ took ' + ms + ' ms');
+});
+
+function fillGlobalHour(crash) {
+  const hour = sandbox.Utilities.formatDate(new sandbox.Date(world.ms), 'Asia/Taipei', 'yyyyMMddHH');
+  propStore.set(crash ? 'Q_CHOUR' : 'Q_HOUR', hour);
+  propStore.set(crash ? 'Q_CHOUR_N' : 'Q_HOUR_N', String(crash ? sandbox.MAX_CRASH_PER_HOUR : sandbox.MAX_PER_HOUR));
+}
+
+check('全體額度已滿：不解壓、不雜湊、不拿鎖就拒絕（含 gzip 炸彈）', function () {
+  reset();
+  fillGlobalHour(false);
+  let waits = 0;
+  const origWait = lockApi.waitLock;
+  lockApi.waitLock = function () { waits++; return origWait.call(lockApi); };
+  try {
+    const bomb = zlib.gzipSync(Buffer.alloc(32 * 1024 * 1024, 10)).toString('base64');
+    assert(bomb.length < 100 * 1024, 'bomb is small: ' + bomb.length);
+    const r = post({encoding: 'gzip-base64', payload: bomb, install_id: 'BOMB0001'});
+    assertHold(r, 'global_limit');
+    assert(stats.ungzip === 0, 'ungzip ran ' + stats.ungzip);
+    assert(stats.digests === 0, 'digest ran ' + stats.digests);
+    assert(waits === 0, 'lock taken ' + waits);
+    assert(errors.some(function (l) { return l.indexOf('stage=early') >= 0; }), 'early log');
+    // crash 有自己的額度，不受一般額度影響。
+    const crash = post({trigger: 'crash', payload: 'crash-ok', install_id: 'BOMB0001'});
+    assert(crash.ok === true, JSON.stringify(crash));
+  } finally {
+    lockApi.waitLock = origWait;
+  }
+});
+
+check('gzip 宣告長度超過上限不解壓；多 member 繞過宣告的解完比字數、不雜湊', function () {
+  reset();
+  const bomb = zlib.gzipSync(Buffer.alloc(sandbox.MAX_GZIP_ISIZE + 1, 10)).toString('base64');
+  const r = post({encoding: 'gzip-base64', payload: bomb, install_id: 'BOMB0002'});
+  assert(r.ok === false && r.error === 'too_large' && r.retry === undefined, JSON.stringify(r));
+  assert(stats.ungzip === 0, 'not decompressed');
+  assert(stats.digests === 0, 'not hashed');
+  // 第一個 member 很大、最後一個 member 很小：尾端宣告騙過檢查，解完仍依字數拒絕。
+  const big = zlib.gzipSync(Buffer.alloc(sandbox.MAX_TEXT_CHARS + 1, 65));
+  const tiny = zlib.gzipSync(Buffer.from('x'));
+  const multi = Buffer.concat([big, tiny]).toString('base64');
+  const r2 = post({encoding: 'gzip-base64', payload: multi, install_id: 'BOMB0002'});
+  assert(r2.ok === false && r2.error === 'too_large', JSON.stringify(r2));
+  assert(stats.ungzip === 1, 'decompressed once');
+  assert(stats.digests === 0, 'too large is not hashed');
+  assert(liveFiles().length === 0 && propStore.get('Q_DAY_N') == null, 'nothing stored or counted');
+  // 4 MiB 的正常 log 照收（client 的實際上限）。
+  const log = Buffer.alloc(4 * 1024 * 1024, 'log line 資料\n');
+  const ok = post({encoding: 'gzip-base64', payload: zlib.gzipSync(log).toString('base64'), install_id: 'BOMB0002'});
+  assert(ok.ok === true, JSON.stringify(ok));
+});
+
+check('MAX_TEXT_CHARS 依 client 上限：4 MiB log 的兩倍', function () {
+  assert(sandbox.MAX_TEXT_CHARS === 8 * 1024 * 1024, String(sandbox.MAX_TEXT_CHARS));
+  assert(sandbox.MAX_REQUEST_BYTES === 8 * 1024 * 1024, String(sandbox.MAX_REQUEST_BYTES));
+  assert(sandbox.MAX_GZIP_ISIZE >= sandbox.MAX_TEXT_CHARS, 'isize >= chars');
+  const qt = fs.readFileSync(path.join(root, 'moonlight-qt', 'app', 'backend', 'logdrop.cpp'), 'utf8');
+  const sun = fs.readFileSync(path.join(root, 'Sunshine', 'src', 'logdrop.cpp'), 'utf8');
+  const java = fs.readFileSync(path.join(root, 'moonlight-android', 'app', 'src', 'main', 'java', 'com', 'limelight', 'utils', 'LogDrop.java'), 'utf8');
+  assert(/kLogTailBytes = 4LL \* 1024LL \* 1024LL;/.test(qt), 'qt 4 MiB');
+  assert(/kCurrentTailBytes = 4ull \* 1024ull \* 1024ull;/.test(sun), 'sunshine 4 MiB');
+  assert(/kPreviousTailBytes = 2ull \* 1024ull \* 1024ull;/.test(sun), 'sunshine previous 2 MiB');
+  assert(/kSmallCurrentBytes = 256ull \* 1024ull;/.test(sun), 'sunshine small current');
+  assert(/LOGCAT_LIMIT = 4 \* 1024 \* 1024;/.test(java), 'android 4 MiB');
+});
+
+check('拒收時 Q_ALERT 每小時最多寫一次；只有 install_limit 帶 hold', function () {
+  reset();
+  fillGlobalHour(false);
+  const writesBefore = stats.propWrites;
+  for (let i = 0; i < 5; i++) {
+    assertHold(post({payload: 'r' + i, install_id: 'ALR00001'}), 'global_limit');
+  }
+  assert(stats.propWrites - writesBefore === 1, 'alert writes ' + (stats.propWrites - writesBefore));
+  assert(/ global_limit$/.test(propStore.get('Q_ALERT')), propStore.get('Q_ALERT'));
+  assert(errors.filter(function (l) { return l.indexOf('reject error=global_limit') >= 0; }).length === 5, 'each reject logged');
+  advance(60 * 60 * 1000);
+  fillGlobalHour(false);
+  assertHold(post({payload: 'next-hour', install_id: 'ALR00001'}), 'global_limit');
+  assert(stats.propWrites - writesBefore === 2, 'next hour writes again');
+  // install_limit 才 hold。
+  reset();
+  burst('qt-windows', 'ALR00002', 12);
+  const inst = post({install_id: 'ALR00002', payload: 'inst-over'});
+  assert(inst.error === 'install_limit' && inst.retry === true && inst.hold === 'backoff_cap', JSON.stringify(inst));
+});
+
+check('purgeOld 用 createdDate 只列過期檔，並有時間預算', function () {
+  reset();
+  const day = 24 * 60 * 60 * 1000;
+  for (let i = 0; i < 30; i++) {
+    files.push(makeFile('2026090' + (i % 9) + '-000000_qt-windows_PUR' + String(i).padStart(5, '0') + '_OLD' + String(i).padStart(5, '0') + '.txt', 'old\n', world.ms - 70 * day - i * 1000));
+  }
+  const fresh = post({payload: 'fresh', install_id: 'PUR00099'});
+  assert(fresh.ok === true, JSON.stringify(fresh));
+  let scanned = 0;
+  const origGet = folder.getFiles;
+  folder.getFiles = function () { scanned++; return origGet.call(folder); };
+  // 每丟一個檔推進 20 秒：預算 4 分鐘，第 13 個之前就要收手。
+  trashAdvanceMs = 20 * 1000;
+  try {
+    const n = sandbox.purgeOld();
+    assert(n > 0 && n < 30, 'partial ' + n);
+    assert(n <= Math.ceil(sandbox.PURGE_BUDGET_MS / trashAdvanceMs) + 1, 'budget respected ' + n);
+    assert(scanned === 0, 'used query, not a folder scan');
+    assert(logs.some(function (l) { return l.indexOf('stopped=time') >= 0 && l.indexOf('mode=query') >= 0; }), logs.join('\n'));
+    trashAdvanceMs = 0;
+    const rest = sandbox.purgeOld();
+    assert(n + rest === 30, 'rest next run ' + rest);
+    assert(get({op: 'get', key: READ_KEY, code: fresh.code}).text.indexOf('fresh') >= 0, 'fresh kept');
+  } finally {
+    folder.getFiles = origGet;
+    trashAdvanceMs = 0;
+  }
+  // 查詢失敗就退回掃整個資料夾。
+  reset();
+  files.push(makeFile('20200101-000000_qt-windows_PUR00001_OLDQ0001.txt', 'old\n', world.ms - 70 * day));
+  const origSearch = folder.searchFiles;
+  folder.searchFiles = function (q) {
+    if (String(q).indexOf('createdDate') >= 0) {
+      throw new Error('unsupported query');
+    }
+    return origSearch.call(folder, q);
+  };
+  try {
+    assert(sandbox.purgeOld() === 1, 'fallback scan');
+    assert(logs.some(function (l) { return l.indexOf('mode=scan') >= 0; }), 'scan mode logged');
+  } finally {
+    folder.searchFiles = origSearch;
+  }
+});
+
+check('三個上傳端只對 install_limit 延到退避上限，且只等 next_ms、不等重啟', function () {
   const qtPolicy = fs.readFileSync(path.join(root, 'moonlight-qt', 'app', 'backend', 'logdrop_policy.h'), 'utf8');
   const sunPolicy = fs.readFileSync(path.join(root, 'Sunshine', 'src', 'logdrop_policy.h'), 'utf8');
   const javaPolicy = fs.readFileSync(path.join(root, 'moonlight-android', 'app', 'src', 'main', 'java', 'com', 'limelight', 'utils', 'LogDropPolicy.java'), 'utf8');
   const qt = fs.readFileSync(path.join(root, 'moonlight-qt', 'app', 'backend', 'logdrop.cpp'), 'utf8');
   const sun = fs.readFileSync(path.join(root, 'Sunshine', 'src', 'logdrop.cpp'), 'utf8');
   const java = fs.readFileSync(path.join(root, 'moonlight-android', 'app', 'src', 'main', 'java', 'com', 'limelight', 'utils', 'LogDrop.java'), 'utf8');
-  const sunTest = fs.readFileSync(path.join(root, 'Sunshine', 'tests', 'unit', 'test_logdrop.cpp'), 'utf8');
-  const holds = ['rate_limit', 'daily_limit', 'install_limit', 'source_limit', 'global_limit', 'quota'];
-  for (const error of holds) {
-    assert(qtPolicy.indexOf('"' + error + '"') >= 0, 'qt policy ' + error);
-    assert(sunPolicy.indexOf('"' + error + '"') >= 0, 'sun policy ' + error);
-    assert(javaPolicy.indexOf('"' + error + '"') >= 0, 'java policy ' + error);
+  const sunTest = fs.readFileSync(path.join(root, 'Sunshine', 'tests', 'unit', 'test_logdrop_policy.cpp'), 'utf8');
+  function body(src, sig) {
+    const at = src.indexOf(sig);
+    assert(at >= 0, 'missing ' + sig);
+    const open = src.indexOf('{', at);
+    const close = src.indexOf('}', open);
+    return src.substring(open + 1, close).replace(/\s+/g, ' ').trim();
   }
-  assert(qtPolicy.indexOf('hold_until_restart') >= 0, 'qt hold fn');
-  assert(sunPolicy.indexOf('hold_until_restart') >= 0, 'sun hold fn');
-  assert(javaPolicy.indexOf('holdUntilRestart') >= 0, 'java hold fn');
+  const cpp = 'return error == "install_limit";';
+  assert(body(qtPolicy, 'inline bool hold_for_backoff_cap(') === cpp, 'qt ' + body(qtPolicy, 'inline bool hold_for_backoff_cap('));
+  assert(body(sunPolicy, 'inline bool hold_for_backoff_cap(') === cpp, 'sun policy');
+  assert(body(javaPolicy, 'static boolean holdForBackoffCap(') === 'return "install_limit".equals(error);', 'java policy');
+  for (const src of [qtPolicy, sunPolicy, javaPolicy, qt, sun, java]) {
+    assert(src.indexOf('hold_until_restart') < 0 && src.indexOf('holdUntilRestart') < 0, 'old hold fn left');
+  }
+  // 延後的那份照 next_ms 排程：補送掃描不能因為 hold 就跳過。
+  assert(!/if \(meta\.hold\)\s*\{\s*continue;/.test(qt), 'qt skips hold');
+  assert(!/if \(rec\.hold\)\s*\{\s*continue;/.test(sun), 'sun skips hold');
+  assert(!/if \(meta\.hold\)\s*\{\s*continue;/.test(java), 'java skips hold');
+  assert(/hold_for_backoff_cap\([^]*?meta\.nextMs = QDateTime::currentMSecsSinceEpoch\(\) \+ logdrop_policy::kBackoffCapMs;/.test(qt), 'qt waits cap');
+  assert(/hold_for_backoff_cap\(result\.error\)[^]*?rec\.next_ms = wall_now_ms\(\) \+ logdrop_policy::kBackoffCapMs;/.test(sun), 'sun waits cap');
+  assert(/holdForBackoffCap\(error\)[^]*?meta\.nextMs = System\.currentTimeMillis\(\) \+ LogDropPolicy\.BACKOFF_CAP_MS;/.test(java), 'java waits cap');
   assert(qt.indexOf('spool held reason=') >= 0 && qt.indexOf('clearHoldsUnlocked') >= 0, 'qt spool');
-  assert(qt.indexOf('if (meta.hold)') >= 0, 'qt skip');
   assert(sun.indexOf('spool held reason=') >= 0 && sun.indexOf('clear_holds_locked') >= 0, 'sun spool');
-  assert(sun.indexOf('if (rec.hold)') >= 0, 'sun skip');
   assert(java.indexOf('spool held reason=') >= 0 && java.indexOf('clearHolds(') >= 0, 'java spool');
-  assert(java.indexOf('if (meta.hold)') >= 0, 'java skip');
-  assert(sunTest.indexOf('QuotaErrorsWaitForNextStart') >= 0, 'sunshine unit');
+  assert(sunTest.indexOf('OnlyInstallLimitWaitsForBackoffCap') >= 0, 'sunshine unit');
   for (const permanent of ['empty', 'too_large', 'bad_install_id', 'bad_trigger', 'bad_version', 'bad_source', 'bad_payload', 'bad_request']) {
     assert(qtPolicy.indexOf('"' + permanent + '"') >= 0, permanent);
+    assert(sunPolicy.indexOf('"' + permanent + '"') >= 0, permanent);
     assert(javaPolicy.indexOf('"' + permanent + '"') >= 0, permanent);
+  }
+  // 收件端新增的可重試錯誤不可被上傳端當成永久性（舊版也一樣：永久性是白名單）。
+  for (const retryable of ['busy', 'overflow_limit']) {
+    assert(sunPolicy.indexOf('"' + retryable + '"') < 0 && qtPolicy.indexOf('"' + retryable + '"') < 0 && javaPolicy.indexOf('"' + retryable + '"') < 0, retryable);
   }
 });
 

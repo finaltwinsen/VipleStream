@@ -1762,8 +1762,8 @@ public final class LogDrop {
             Log.i(TAG, LOG + "spool dropped reason=" + logToken(error));
             return;
         }
-        if (LogDropPolicy.holdUntilRestart(error)) {
-            // 配額要等收件端恢復。這個行程不再每 30 分鐘打一次，下次啟動才再送。
+        if (LogDropPolicy.holdForBackoffCap(error)) {
+            // 這個安裝自己的額度用完：直接等到退避上限再送（nextMs），不必等行程重啟。
             meta.attempts = meta.attempts + 1;
             meta.hold = true;
             meta.nextMs = System.currentTimeMillis() + LogDropPolicy.BACKOFF_CAP_MS;
@@ -1776,6 +1776,7 @@ public final class LogDrop {
         int tried = meta.attempts;
         int failures = tried + 1;
         meta.attempts = failures;
+        meta.hold = false;
         long wait = LogDropPolicy.backoffMs(failures);
         meta.nextMs = System.currentTimeMillis() + wait;
         if (!releaseSpool(ctx, stored, meta)) {
@@ -1892,7 +1893,7 @@ public final class LogDrop {
         }
     }
 
-    // 呼叫端已持有 SPOOL_LOCK。下次啟動把配額暫停的報告放回可送。
+    // 呼叫端已持有 SPOOL_LOCK。行程啟動時把 install_limit 延後的報告放回可送（提早再試一次）。
     private static void clearHolds(Context ctx) {
         ArrayList<ListedSpool> files = listReadyAndClaims(ctx);
         long pid = ownPid();
@@ -1994,9 +1995,7 @@ public final class LogDrop {
                     }
                     continue;
                 }
-                if (meta.hold) {
-                    continue;
-                }
+                // hold 只是「等到退避上限」：nextMs 到了就照常送，不跳過到行程重啟。
                 if (meta.nextMs > now) {
                     continue;
                 }
