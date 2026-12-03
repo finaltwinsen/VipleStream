@@ -1647,11 +1647,11 @@ pollListing();
 
     print_req(request);
 
-    nvhttp::erase_all_clients();
+    const bool saved = nvhttp::erase_all_clients();
     proc::proc.terminate();
 
     nlohmann::json output_tree;
-    output_tree["status"] = true;
+    output_tree["status"] = saved;  // 沒存進檔案就要回報失敗：重啟後那些裝置又會是已配對
     send_response(response, output_tree);
   }
 

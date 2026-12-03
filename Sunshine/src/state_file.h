@@ -5,9 +5,10 @@
  * 原本用 pt::write_json 直接截斷寫入，而且讀不懂舊檔就放棄：檔案只要壞一次（寫到一半被中止、磁碟滿、被別的程式改壞），
  * 所有裝置的配對全部失效，之後重新配對、改密碼也永遠存不進去，Web UI 還會退回「第一次設定」。
  * 這裡改成：
- *   - 寫入：先寫暫存檔、讀回驗證、再原子替換，並把同樣的內容寫成 `<檔名>.bak`。
- *   - 讀取：主檔**存在但讀不懂**時用 `.bak`。主檔不存在時不看 `.bak`（刪檔重設配對是使用者明確的動作）。
- *   - `.bak` 永遠是最後一次已知正常的內容（不是上一份），所以已經取消配對的裝置不會因為還原而復活。
+ *   - 寫入：先寫暫存檔、讀回驗證、再一次改名換上，並把同樣的內容寫成 `<檔名>.bak`。
+ *   - 讀取：主檔**讀得到但內容壞了**時用 `.bak`。主檔不存在時不看 `.bak`（刪檔重設配對是使用者明確的動作）。
+ *   - 主檔存在但**讀不到**（權限、被鎖住、磁碟錯誤）時內容可能是好的：可以先用 `.bak` 頂著，但呼叫端不可以覆寫主檔。
+ *   - `.bak` 永遠是最後一次已知正常的內容（不是上一份）；更新不了就刪掉，所以已經取消配對的裝置不會因為還原而復活。
  *
  * 不依賴 boost 與 logging：純文字進、純文字出，內容是否有效由呼叫端的 valid 判斷，單元測試可以單獨編。
  */
@@ -21,18 +22,19 @@
 #include <string_view>
 
 namespace state_file {
-  /// 內容是不是有效的狀態檔（例如能不能解析成 JSON）
+  /// 內容是不是有效的狀態檔（例如能不能解析成 JSON 物件）
   using validator_t = std::function<bool(const std::string &)>;
 
   enum class source_e {
     none,  ///< 沒有可用的內容
     main,  ///< 主檔
-    backup  ///< 主檔壞了，用 .bak
+    backup  ///< 主檔壞了或讀不到，用 .bak
   };
 
   struct loaded_t {
     source_e from = source_e::none;
     bool existed = false;  ///< 主檔存在（可能是壞的）
+    bool unreadable = false;  ///< 主檔存在但讀不到（權限、被鎖住、磁碟錯誤）。內容可能是好的，不可以覆寫它
     std::string text;
   };
 
@@ -42,10 +44,11 @@ namespace state_file {
   /// `<file>.bak`
   std::filesystem::path backup_path(const std::filesystem::path &file);
 
+  /// 讀不到時會短暫重試（最多約 0.2 秒），避開防毒或備份程式暫時鎖住檔案
   loaded_t load(const std::filesystem::path &file, const validator_t &valid);
 
   /**
-   * @brief 原子寫入 text，並把同樣的內容寫到 `.bak`。
+   * @brief 寫入 text，並把同樣的內容寫到 `.bak`。主檔原本的內容看不懂時，先另存成 `<file>.damaged`。
    * @param error 失敗時的原因（不含檔案內容）
    * @return 主檔寫成功就回 true；改用直接覆寫、或只有 `.bak` 寫失敗時仍回 true，error 帶說明
    */

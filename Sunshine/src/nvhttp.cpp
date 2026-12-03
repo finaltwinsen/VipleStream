@@ -207,7 +207,7 @@ namespace nvhttp {
   }
   // §REVIEW-1103：client_root 與 cert_chain 會被 confighttp 執行緒（unpair／enable／admin）
   // 改動，同時 nvhttp HTTPS 執行緒在握手驗證時遍歷 → 一把鎖保護兩者。用 recursive_mutex，
-  // 因為 unpair_client → save_state／load_state、add_authorized_client → save_state 會重入。
+  // 因為 unpair_client → save_state、add_authorized_client → save_state 會重入。
   std::recursive_mutex client_root_mtx;
   std::atomic<uint32_t> session_id_counter;
 
@@ -303,14 +303,28 @@ namespace nvhttp {
     return {};
   }
 
-  void save_state() {
+  // §STATE-FILE：啟動時主檔讀不到、也沒有備份，所以從來沒有載入過。這時存檔會用空的清單蓋掉可能是好的檔案
+  static bool state_never_loaded = false;
+
+  /**
+   * @brief 把配對清單寫進檔案。
+   * @return 有沒有真的存進去。失敗時記憶體裡的清單已經更新，但重啟後會回到檔案裡的舊內容，所以呼叫端要回報失敗。
+   */
+  bool save_state() {
     std::lock_guard<std::recursive_mutex> lg(client_root_mtx);  // §REVIEW-1103
+    if (config::sunshine.flags[config::flag::FRESH_STATE]) {
+      return true;  // -1：這次執行不使用也不改動真正的配對清單
+    }
     pt::ptree root;
 
     // §STATE-FILE（2026-12-04）：帳密也寫在這個檔，讀出到寫回整段持有同一把鎖。主檔讀不懂時用 .bak；連 .bak 也沒有才用
     // 記憶體裡的資料重建——舊行為是讀不懂就放棄寫入，配對清單壞一次之後，重新配對永遠存不進去。
     std::lock_guard<std::mutex> io(state_file::rmw_mutex());
     const auto loaded = state_file::load(config::nvhttp.file_state, http::is_json);
+    if (loaded.unreadable || (state_never_loaded && loaded.existed)) {
+      BOOST_LOG(error) << "[VIPLE-STATE] "sv << config::nvhttp.file_state << " exists but could not be read (permissions, or locked by another program); not overwriting it"sv;
+      return false;
+    }
     if (loaded.from != state_file::source_e::none) {
       std::istringstream in(loaded.text);
       pt::read_json(in, root);
@@ -354,10 +368,19 @@ namespace nvhttp {
       }
     } catch (std::exception &e) {
       BOOST_LOG(error) << "Couldn't write "sv << config::nvhttp.file_state << ": "sv << e.what();
-      return;
+      return false;
     }
     if (!why.empty()) {
       BOOST_LOG(warning) << "[VIPLE-STATE] "sv << why;
+    }
+    state_never_loaded = false;
+    return true;
+  }
+
+  static void rebuild_cert_chain(const client_t &client) {
+    cert_chain.clear();
+    for (auto &named_cert : client.named_devices) {
+      cert_chain.add(crypto::x509(named_cert.cert));
     }
   }
 
@@ -368,9 +391,12 @@ namespace nvhttp {
       // §STATE-FILE：主檔壞了就用 .bak，並順手把主檔寫好（下次啟動不必再走這條路）
       std::lock_guard<std::mutex> io(state_file::rmw_mutex());
       const auto loaded = state_file::load(config::nvhttp.file_state, http::is_json);
+      state_never_loaded = loaded.unreadable && loaded.from == state_file::source_e::none;
       if (loaded.from == state_file::source_e::none) {
         if (!loaded.existed) {
           BOOST_LOG(info) << "File "sv << config::nvhttp.file_state << " doesn't exist"sv;
+        } else if (loaded.unreadable) {
+          BOOST_LOG(error) << "[VIPLE-STATE] "sv << config::nvhttp.file_state << " exists but cannot be read (permissions, or locked by another program): no device is paired until it can be read and the server is restarted"sv;
         } else {
           BOOST_LOG(error) << "[VIPLE-STATE] "sv << config::nvhttp.file_state << " is damaged and has no usable backup: no device is paired until you pair again"sv;
         }
@@ -380,13 +406,13 @@ namespace nvhttp {
       std::istringstream in(loaded.text);
       pt::read_json(in, tree);
       if (loaded.from == state_file::source_e::backup) {
-        BOOST_LOG(warning) << "[VIPLE-STATE] "sv << config::nvhttp.file_state << " was damaged; paired devices restored from its backup copy"sv;
+        BOOST_LOG(warning) << "[VIPLE-STATE] "sv << config::nvhttp.file_state << (loaded.unreadable ? " cannot be read"sv : " was damaged"sv) << "; paired devices restored from its backup copy"sv;
         std::string why;
-        if (!state_file::store(config::nvhttp.file_state, loaded.text, http::is_json, why)) {
+        if (!loaded.unreadable && !state_file::store(config::nvhttp.file_state, loaded.text, http::is_json, why)) {
           BOOST_LOG(warning) << "[VIPLE-STATE] could not repair the file: "sv << why;
         }
       } else if (std::string why; !state_file::ensure_backup(config::nvhttp.file_state, loaded.text, http::is_json, why)) {
-        BOOST_LOG(warning) << "[VIPLE-STATE] could not write the backup copy: "sv << why;
+        BOOST_LOG(warning) << "[VIPLE-STATE] "sv << why;
       }
     }
 
@@ -443,10 +469,7 @@ namespace nvhttp {
     }
 
     // Empty certificate chain and import certs from file
-    cert_chain.clear();
-    for (auto &named_cert : client.named_devices) {
-      cert_chain.add(crypto::x509(named_cert.cert));
-    }
+    rebuild_cert_chain(client);
 
     client_root = client;
   }
@@ -4655,12 +4678,12 @@ namespace nvhttp {
     tcp.join();
   }
 
-  void erase_all_clients() {
+  bool erase_all_clients() {
     std::lock_guard<std::recursive_mutex> lg(client_root_mtx);  // §REVIEW-1103
     client_t client;
     client_root = client;
     cert_chain.clear();
-    save_state();
+    return save_state();
   }
 
   bool unpair_client(const std::string_view uuid) {
@@ -4676,9 +4699,10 @@ namespace nvhttp {
       }
     }
 
-    save_state();
-    load_state();
-    return removed;
+    const bool saved = save_state();
+    // 不重新讀檔：存檔失敗時，舊檔會把剛移除的裝置讀回來
+    rebuild_cert_chain(client);
+    return removed && saved;
   }
 
   bool set_client_enabled(const std::string_view uuid, bool enabled) {
@@ -4687,8 +4711,7 @@ namespace nvhttp {
     for (auto &named_cert : client.named_devices) {
       if (named_cert.uuid == uuid) {
         named_cert.enabled = enabled;
-        save_state();
-        return true;
+        return save_state();
       }
     }
     return false;
@@ -4702,8 +4725,7 @@ namespace nvhttp {
         named_cert.is_admin = is_admin;
         BOOST_LOG(info) << "[VIPLE-MULTI] device "sv << named_cert.name
                         << " (uuid="sv << uuid << ") is_admin -> "sv << is_admin;
-        save_state();
-        return true;
+        return save_state();
       }
     }
     return false;

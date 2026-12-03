@@ -637,8 +637,16 @@
               'Content-Type': 'application/json'
             },
             body: JSON.stringify({ uuid })
-          }).then(() => {
-            this.showApplyMessage = true;
+          }).then((r) => r.json()).then((r) => {
+            if (r.status) {
+              this.showApplyMessage = true;
+            } else {
+              // not saved to disk: the device would be paired again after a restart
+              this.unpairAllStatus = false;
+              setTimeout(() => {
+                this.unpairAllStatus = null;
+              }, 5000);
+            }
             this.refreshClients();
           });
         },

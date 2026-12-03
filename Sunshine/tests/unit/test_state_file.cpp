@@ -11,7 +11,12 @@
 #include <fstream>
 #include <string>
 
-#ifndef _WIN32
+#ifdef _WIN32
+  #ifndef NOMINMAX
+    #define NOMINMAX
+  #endif
+  #include <windows.h>
+#else
   #include <unistd.h>
 #endif
 
@@ -47,6 +52,15 @@ namespace {
       return {(std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>()};
     }
 
+    // 存檔之後不可以留下暫存檔（檔名帶行程編號）
+    int leftovers() const {
+      int n = 0;
+      for (const auto &entry : fs::directory_iterator(dir)) {
+        n += entry.path().filename().string().find(".tmp") != std::string::npos;
+      }
+      return n;
+    }
+
     static void write(const fs::path &p, const std::string &text) {
       std::ofstream out(p, std::ios::binary | std::ios::trunc);
       out << text;
@@ -63,8 +77,7 @@ TEST_F(StateFileTest, RoundTripWritesMainAndBackup) {
   EXPECT_TRUE(error.empty()) << error;
   EXPECT_EQ(read(file), R"({"a":1})");
   EXPECT_EQ(read(state_file::backup_path(file)), R"({"a":1})");
-  EXPECT_FALSE(fs::exists(dir / "sunshine_state.json.tmp"));
-  EXPECT_FALSE(fs::exists(dir / "sunshine_state.json.bak.tmp"));
+  EXPECT_EQ(leftovers(), 0);
 
   const auto loaded = state_file::load(file, valid);
   EXPECT_EQ(loaded.from, state_file::source_e::main);
@@ -140,6 +153,84 @@ TEST_F(StateFileTest, InvalidNewContentIsRefusedAndNothingChanges) {
   EXPECT_EQ(read(file), R"({"v":1})");
 }
 
+// 手改時少打一個符號：覆寫之前把使用者的內容另存一份
+TEST_F(StateFileTest, UnparsableContentIsKeptAside) {
+  write(file, R"({"edited by hand":)");
+  std::string error;
+  ASSERT_TRUE(state_file::store(file, R"({"v":2})", valid, error)) << error;
+  EXPECT_EQ(read(file), R"({"v":2})");
+  EXPECT_EQ(read(dir / "sunshine_state.json.damaged"), R"({"edited by hand":)");
+
+  fs::remove(dir / "sunshine_state.json.damaged");
+  ASSERT_TRUE(state_file::store(file, R"({"v":3})", valid, error)) << error;
+  EXPECT_FALSE(fs::exists(dir / "sunshine_state.json.damaged"));  // 正常的內容不必留
+}
+
+// 路徑是目錄：讀取會出錯，不可以丟例外，也不可以當成「內容壞了」去覆寫
+TEST_F(StateFileTest, ReadErrorsAreNotDamage) {
+  fs::create_directories(file);
+  state_file::loaded_t loaded;
+  ASSERT_NO_THROW(loaded = state_file::load(file, valid));
+  EXPECT_TRUE(loaded.existed);
+  EXPECT_TRUE(loaded.unreadable);
+  EXPECT_EQ(loaded.from, state_file::source_e::none);
+}
+
+// .bak 更新不了時舊的不可以留著（裡面可能有剛取消配對的裝置）；刪不掉要講出來，主檔照樣存成功
+TEST_F(StateFileTest, OutdatedBackupIsReportedWhenItCannotBeReplaced) {
+  std::string error;
+  fs::create_directories(state_file::backup_path(file) / "not empty");
+  EXPECT_TRUE(state_file::store(file, R"({"v":1})", valid, error));
+  EXPECT_EQ(read(file), R"({"v":1})");
+  EXPECT_NE(error.find("could not be removed"), std::string::npos) << error;
+  EXPECT_EQ(leftovers(), 0);
+}
+
+#ifdef _WIN32
+// 主檔被別的程式獨占開著：內容是好的，先用 .bak 頂著，但要標成讀不到，呼叫端才不會覆寫
+TEST_F(StateFileTest, LockedMainIsUnreadableNotDamaged) {
+  std::string error;
+  ASSERT_TRUE(state_file::store(file, R"({"v":1})", valid, error)) << error;
+  HANDLE h = CreateFileW(file.c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+  ASSERT_NE(h, INVALID_HANDLE_VALUE);
+  const auto loaded = state_file::load(file, valid);
+  EXPECT_TRUE(loaded.unreadable);
+  EXPECT_EQ(loaded.from, state_file::source_e::backup);
+  CloseHandle(h);
+  EXPECT_FALSE(state_file::load(file, valid).unreadable);
+}
+
+// 部分範圍被鎖住：開得起來、讀到一半出錯。不可以把讀到的半份當成壞掉的內容
+TEST_F(StateFileTest, ReadErrorInTheMiddleIsUnreadable) {
+  std::string error;
+  std::string big = R"({"x":")" + std::string(100000, 'a') + R"("})";
+  ASSERT_TRUE(state_file::store(file, big, valid, error)) << error;
+  HANDLE h = CreateFileW(file.c_str(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
+  ASSERT_NE(h, INVALID_HANDLE_VALUE);
+  OVERLAPPED at {};
+  at.Offset = 50000;
+  ASSERT_TRUE(LockFileEx(h, LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY, 0, 1000, 0, &at));
+  state_file::loaded_t loaded;
+  ASSERT_NO_THROW(loaded = state_file::load(file, valid));
+  EXPECT_TRUE(loaded.unreadable);
+  EXPECT_EQ(loaded.from, state_file::source_e::backup);
+  UnlockFileEx(h, 0, 1000, 0, &at);
+  CloseHandle(h);
+}
+
+// 有人以允許刪除的方式開著主檔（防毒、備份軟體）：照樣存得進去
+TEST_F(StateFileTest, SavesWhileAnotherProgramReadsTheFile) {
+  std::string error;
+  ASSERT_TRUE(state_file::store(file, R"({"v":1})", valid, error)) << error;
+  HANDLE h = CreateFileW(file.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
+  ASSERT_NE(h, INVALID_HANDLE_VALUE);
+  EXPECT_TRUE(state_file::store(file, R"({"v":2})", valid, error)) << error;
+  CloseHandle(h);
+  EXPECT_EQ(read(file), R"({"v":2})");
+  EXPECT_EQ(leftovers(), 0);
+}
+#endif
+
 TEST_F(StateFileTest, NonAsciiPathAndLargeContent) {
   const fs::path unicode_file = dir / fs::path(std::u8string(u8"配對狀態") + u8".json");
   std::string big = "{\"x\":\"";
@@ -176,6 +267,20 @@ TEST_F(StateFileTest, KeepsFilePermissions) {
   ASSERT_TRUE(state_file::store(file, R"({"v":2})", valid, error));
   EXPECT_EQ(fs::status(file).permissions() & fs::perms::mask, fs::perms(0640));
   EXPECT_EQ(fs::status(state_file::backup_path(file)).permissions() & fs::perms::mask, fs::perms(0640));
+}
+
+// 沒有讀取權限（例如 root 搬回來的備份）：內容是好的，不可以當成壞掉
+TEST_F(StateFileTest, PermissionDeniedIsUnreadable) {
+  if (::geteuid() == 0) {
+    GTEST_SKIP() << "root ignores file permissions";
+  }
+  std::string error;
+  ASSERT_TRUE(state_file::store(file, R"({"v":1})", valid, error)) << error;
+  fs::permissions(file, fs::perms(0));
+  const auto loaded = state_file::load(file, valid);
+  fs::permissions(file, fs::perms(0600));
+  EXPECT_TRUE(loaded.unreadable);
+  EXPECT_EQ(loaded.from, state_file::source_e::backup);
 }
 
 TEST_F(StateFileTest, SymlinkedFileStaysASymlink) {

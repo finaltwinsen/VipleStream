@@ -28,7 +28,7 @@ namespace http {
 
   int reload_user_creds(const std::string &file);
 
-  /// 能不能解析成 JSON（state_file 判斷狀態檔有沒有壞掉用）
+  /// 是不是有效的 JSON 物件（state_file 判斷狀態檔有沒有壞掉用）
   bool is_json(const std::string &text);
 
   bool download_file(const std::string &url, const std::string &file, long ssl_version = CURL_SSLVERSION_TLSv1_2);

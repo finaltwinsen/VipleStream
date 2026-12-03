@@ -245,9 +245,10 @@ namespace nvhttp {
 
   /**
    * @brief Remove all paired clients.
+   * @return `true` if the change was saved. Otherwise the devices are paired again after a restart.
    * @examples
    * nvhttp::erase_all_clients();
    * @examples_end
    */
-  void erase_all_clients();
+  bool erase_all_clients();
 }  // namespace nvhttp

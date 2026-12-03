@@ -80,10 +80,12 @@ namespace http {
     std::istringstream in(text);
     try {
       pt::read_json(in, tree);
-      return true;
     } catch (const std::exception &) {
       return false;
     }
+    // 最上層一定要是物件：null、0、"x" 也解析得過，但 write_json 寫不回去，等於永遠存不了檔
+    const auto first = text.find_first_not_of(" \t\r\n\xEF\xBB\xBF");
+    return first != std::string::npos && text[first] == '{';
   }
 
   // §STATE-FILE（2026-12-04）：帳密和配對清單是同一個檔，讀寫都走 state_file（主檔壞了用 .bak，寫入是原子的）。
@@ -93,6 +95,10 @@ namespace http {
     pt::ptree outputTree;
 
     const auto loaded = state_file::load(file, is_json);
+    if (loaded.unreadable) {
+      BOOST_LOG(error) << "[VIPLE-STATE] the credentials file exists but cannot be read (permissions, or locked by another program); not overwriting it"sv;
+      return -1;
+    }
     if (loaded.from != state_file::source_e::none) {
       std::istringstream in(loaded.text);
       pt::read_json(in, outputTree);
@@ -148,8 +154,12 @@ namespace http {
     std::lock_guard<std::mutex> io(state_file::rmw_mutex());
     const auto loaded = state_file::load(file, is_json);
     if (loaded.from == state_file::source_e::none) {
-      BOOST_LOG(error) << "loading user credentials: the file is missing or damaged"sv;
+      BOOST_LOG(error) << "loading user credentials: the file is missing, damaged or cannot be read"sv;
       return -1;
+    }
+    // 帳密放在另一個檔（credentials_file）時也要有備份；和配對清單同一個檔時內容相同，什麼都不做
+    if (std::string why; loaded.from == state_file::source_e::main && !state_file::ensure_backup(file, loaded.text, is_json, why)) {
+      BOOST_LOG(warning) << "[VIPLE-STATE] "sv << why;
     }
     pt::ptree inputTree;
     try {

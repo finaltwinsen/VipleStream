@@ -71,3 +71,13 @@ INSTANTIATE_TEST_SUITE_P(
     std::make_tuple(URL_2, "hello-redirect.txt")
   )
 );
+
+// §STATE-FILE：狀態檔最上層一定是物件。純量也解析得過，但寫不回去，等於永遠存不了檔
+TEST(StateFileJsonTest, OnlyObjectsAreValid) {
+  EXPECT_TRUE(http::is_json("{}"));
+  EXPECT_TRUE(http::is_json(" \r\n{\"a\": {\"b\": [1, 2]}}\n"));
+  EXPECT_TRUE(http::is_json("\xEF\xBB\xBF{\"saved by\": \"PowerShell\"}"));
+  for (const char *bad : {"", "null", "0", "\"x\"", "[1]", "{", "{\"a\":", "{\"a\": 1} trailing"}) {
+    EXPECT_FALSE(http::is_json(bad)) << bad;
+  }
+}
