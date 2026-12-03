@@ -225,6 +225,17 @@ void XrContext::requestRecenter()
     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-XR] recenter requested");
 }
 
+void XrContext::setPcvrServerMvAgreed(bool agreed)
+{
+#ifdef HAVE_XR_VIDEO
+    if (m_Video != nullptr) {
+        m_Video->setServerMvAgreed(agreed);
+    }
+#else
+    (void) agreed;
+#endif
+}
+
 void XrContext::setPlayerLayout(int projection, int stereo, float frameAspect)
 {
     m_PlayerProj.store(projection, std::memory_order_relaxed);

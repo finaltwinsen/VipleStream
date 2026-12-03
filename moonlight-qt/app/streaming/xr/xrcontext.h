@@ -291,6 +291,8 @@ public:
     void setPcvrFoveaInset(int u0x10000) { m_PcvrFoveaInsetU0.store(u0x10000, std::memory_order_relaxed); }
     void setPcvrGazeFovea(bool enabled) { m_PcvrGazeFovea.store(enabled, std::memory_order_relaxed); }
     bool pcvrGazeFovea() const { return m_PcvrGazeFovea.load(std::memory_order_relaxed); }
+    // §VR-FRUC-SRV-COMPAT：host 在協商回應裡有沒有同意送協力向量（main thread 在 /launch 之後設；轉給 XrVideo）
+    void setPcvrServerMvAgreed(bool agreed);
     // §VR-FOVEA-TILES：server 回的 foveaTiles／foveaRender（每塊尺寸、每眼算圖尺寸；tw＝0＝沒有分塊）
     void setPcvrFoveaTiles(int tw, int th, int rw, int rh)
     {

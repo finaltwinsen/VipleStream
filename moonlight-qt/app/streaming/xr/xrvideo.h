@@ -186,6 +186,10 @@ public:
     bool bufferTotals(uint32_t* lag1, uint32_t* lag0) const;
     // §VR-RATE-AUTO：host 改了「每幾張送一張」（main thread 收到 S2C_RATE 時設）
     void setStreamDiv(int div) { m_StreamDiv.store(div >= 2 ? 2 : 1, std::memory_order_relaxed); }
+    // §VR-FRUC-SRV-COMPAT（2026-12-03）：host 有沒有同意送協力向量（main thread 在 /launch 回應之後設）。auto 模式下
+    // host 沒同意（v2.0.338、沒有向量的 host、host 關掉這個功能、沒有多連線）時整場都不會有向量，「只用 server 向量」
+    // 會變成完全沒有補幀，所以這時照舊允許本地補幀。預設 true＝還不知道時維持「只用 server 向量」。
+    void setServerMvAgreed(bool agreed) { m_SrvMvAgreed.store(agreed, std::memory_order_relaxed); }
     // §VR-RATE-CAUSE-HOST：顯示週期（µs；frame thread 每格設）。影像 render thread 用它把兩張影像的 Present 間隔換成格數；
     // 還沒設（0）之前不會有任何一格算成 host
     void setRatePeriodUs(uint32_t periodUs) { m_RatePeriodUs.store(periodUs, std::memory_order_relaxed); }
@@ -428,6 +432,9 @@ private:
 
     XrContext* m_Ctx;
     Config m_Config;
+    std::atomic<bool> m_SrvMvAgreed{true};  // §VR-FRUC-SRV-COMPAT（見 setServerMvAgreed）
+    // 「只用 server／遊戲向量、不退回本地補幀」是否成立：模式允許，而且 host 同意送
+    bool serverMvOnly() const { return m_Config.synthServerOnly && m_SrvMvAgreed.load(std::memory_order_relaxed); }
     std::atomic<bool> m_Usable{false};
 
     pl_log m_Log = nullptr;

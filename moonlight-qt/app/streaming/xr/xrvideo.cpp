@@ -3042,21 +3042,21 @@ bool XrVideo::synthFlowForFrame(bool smallOk, bool hasMeta, const VIPLE_VR_FRAME
     extMvTryLookup();
     if (m_ExtMvFailed) {
         // 這個 session 已經確定用不了（格式／上傳／shader 失敗過，失敗當下已印過警告）：不再每幀重試
-        if (m_Config.synthServerOnly) {
+        if (serverMvOnly()) {
             return false;
         }
         return synthFlow(smallOk, hasMeta, meta, pts, fv, fvCyR, fvU0, grayThumbs);
     }
     if (!m_CurExtMv) {
         stats.noteFallback(vrgamemv::Fallback::NoData);
-        if (m_Config.synthServerOnly) {
+        if (serverMvOnly()) {
             return false;
         }
         return synthFlow(smallOk, hasMeta, meta, pts, fv, fvCyR, fvU0, grayThumbs);
     }
     if (m_CurExtMv->hostOffMarker) {
         stats.noteFallback(vrgamemv::Fallback::NoData);
-        if (m_Config.synthServerOnly) {
+        if (serverMvOnly()) {
             m_PrevThumbsGray = grayThumbs;
             return false;
         }
@@ -3069,7 +3069,7 @@ bool XrVideo::synthFlowForFrame(bool smallOk, bool hasMeta, const VIPLE_VR_FRAME
     }
     if (!m_CurExtMv->serverAssist && m_ExtMvRun < kExtMvWarmup) {
         stats.noteFallback(vrgamemv::Fallback::Warmup);
-        if (m_Config.synthServerOnly) {
+        if (serverMvOnly()) {
             return false;
         }
         return synthFlow(smallOk, hasMeta, meta, pts, fv, fvCyR, fvU0, grayThumbs);
@@ -3085,7 +3085,7 @@ bool XrVideo::synthFlowForFrame(bool smallOk, bool hasMeta, const VIPLE_VR_FRAME
     m_ExtHudGuard = !grayThumbs && !m_CurExtMv->serverAssist;
     if (!extFlowToTexture(d, fv, fvCyR, fvU0, &fail)) {
         stats.noteFallback(fail);
-        if (m_Config.synthServerOnly) {
+        if (serverMvOnly()) {
             return false;
         }
         return synthFlow(smallOk, hasMeta, meta, pts, fv, fvCyR, fvU0, grayThumbs);
@@ -3169,13 +3169,13 @@ bool XrVideo::tryFastServerMv(bool hasMeta, const VIPLE_VR_FRAME_META& meta, int
     extMvTryLookup();
     auto& stats = vrgamemv::Ring::instance();
     if (m_ExtMvFailed) {
-        if (m_Config.synthServerOnly) {
+        if (serverMvOnly()) {
             *skipLocal = true;
         }
         return false;
     }
     if (!m_CurExtMv) {
-        if (m_Config.synthServerOnly) {
+        if (serverMvOnly()) {
             if (!m_CurIsRepeat) {
                 stats.noteFallback(vrgamemv::Fallback::NoData);
             }
@@ -3185,7 +3185,7 @@ bool XrVideo::tryFastServerMv(bool hasMeta, const VIPLE_VR_FRAME_META& meta, int
     }
     if (m_CurExtMv->hostOffMarker) {
         stats.noteFallback(vrgamemv::Fallback::NoData);
-        if (m_Config.synthServerOnly) {
+        if (serverMvOnly()) {
             *skipLocal = true;
         }
         return false;
@@ -3207,7 +3207,7 @@ bool XrVideo::tryFastServerMv(bool hasMeta, const VIPLE_VR_FRAME_META& meta, int
     }
     if (!uploadServerMv(*m_CurExtMv)) {
         stats.noteFallback(vrgamemv::Fallback::Upload);
-        if (m_Config.synthServerOnly) {
+        if (serverMvOnly()) {
             *skipLocal = true;
         }
         return false;

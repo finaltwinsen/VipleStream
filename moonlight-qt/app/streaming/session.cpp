@@ -4135,7 +4135,9 @@ bool Session::createXrContext(bool isRebuild, QString* error)
     // §VR-GAME-MV／§VR-FRUC-SRV：--vr-synth-mode local 時不查外部 MV；server/auto 時啟用外部 MV 接收
     xo.pcvrGameMv = m_XrPcvr && (m_Preferences->vrSynthMode != 2) && (m_Preferences->vrGameMv != 0 || m_VrLaunch.srvFruc);
     // §VR-FRUC-SRV（2026-12-02 定案）：auto（預設）與 server 都只走 server 協力／遊戲 MV；
-    // server 沒送或自動停用時只保留 runtime ATW 重投影，不再退回耗電的本地光流（唯一補幀方式）。
+    // server 自動停用時只保留 runtime ATW 重投影，不再退回耗電的本地光流（唯一補幀方式）。
+    // §VR-FRUC-SRV-COMPAT（2026-12-03）：auto 模式下 host 在協商時沒同意送向量的話，/launch 之後會放寬成
+    // 允許本地補幀（見 setPcvrServerMvAgreed）；這裡是協商結果出來之前的初值。
     xo.pcvrSynthServerOnly = m_XrPcvr && (m_Preferences->vrSynthMode == 0 || m_Preferences->vrSynthMode == 1);
     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                 "[VIPLE-VR-FRUC-SRV] synth source: %s (mode=%d srvAsked=%d)",
@@ -5305,6 +5307,18 @@ bool Session::startConnectionAsync()
                         m_XrContext->setPcvrFoveation(m_VrSession.fovea);  // §VR-FOVEA：server 確認了才還原
                         m_XrContext->setPcvrFoveaInset(m_VrSession.foveaInsetU0);  // §VR-FOVEA-INSET
                         m_XrContext->setPcvrGazeFovea(m_VrSession.gazeFovea);
+                        // §VR-FRUC-SRV-COMPAT（2026-12-03）：auto 模式只有 host 同意送協力向量時才「只用 server 向量」。
+                        // host 沒同意（v2.0.338、沒有向量的 host、host 關掉、沒有多連線）就照舊允許本地補幀，
+                        // 不然半速串流會變成完全沒有補幀。明確選 server 模式（--vr-synth-mode server）時不放寬。
+                        if (m_Preferences->vrSynthMode == 0) {
+                            m_XrContext->setPcvrServerMvAgreed(m_VrSession.srvFruc);
+                            if (m_VrLaunch.srvFruc) {
+                                SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                                            "[VIPLE-VR-FRUC-SRV] host %s server-assisted vectors%s",
+                                            m_VrSession.srvFruc ? "agreed to send" : "does not send",
+                                            m_VrSession.srvFruc ? "" : " - local interpolation stays available");
+                            }
+                        }
                         // §VR-FOVEA-TILES：每眼兩塊影像（tileW＝0＝沒有分塊）
                         m_XrContext->setPcvrFoveaTiles(m_VrSession.tileW, m_VrSession.tileH, m_VrSession.tileRenderW, m_VrSession.tileRenderH);
                     }
