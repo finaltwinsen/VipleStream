@@ -5065,10 +5065,17 @@ bool VkFrucRenderer::createFastUpscale()
     return true;
 }
 
-bool VkFrucRenderer::dispatchFastUpscale(VkCommandBuffer cmd, int which, int srcW, int srcH)
+// §VKFIX（2026-12-03）：這一幀（一個 present 週期）能不能走 compute 放大。
+// 只看與「哪一張 buffer」無關的條件，呼叫端在週期開頭算一次，補幀幀與
+// 真實幀都用同一個結果，避免 [補幀, 真實] 一張 compute、一張 fragment
+// 交替造成銳／軟閃爍。which 專屬的 descriptor 在 createFastUpscale 一次建齊，
+// 這裡也一併檢查，所以 dispatchFastUpscale 在這裡回 true 之後不會再失敗。
+bool VkFrucRenderer::fastUpscaleUsable(int srcW, int srcH) const
 {
-    if (!m_FastUpscaleReady || cmd == VK_NULL_HANDLE) return false;
-    if (which < 0 || which > 2) return false;
+    if (!m_FastUpscaleReady) return false;
+    // 1:1、縮小、雙線性檔、使用者關閉放大時 m_UpscaleMode<=0：fragment 的單次
+    // 雙線性就是正確結果，compute＋RGBA16F 讀寫＋blit 是白做（審查問題 2）。
+    if (m_UpscaleMode <= 0) return false;
     const int dstW = (int)m_SwapchainExtent.width;
     const int dstH = (int)m_SwapchainExtent.height;
     if (dstW != m_FastExtentW || dstH != m_FastExtentH) return false;
@@ -5080,13 +5087,65 @@ bool VkFrucRenderer::dispatchFastUpscale(VkCommandBuffer cmd, int which, int src
         || !m_FrameFns.CmdPushConstants) {
         return false;
     }
+    if (!m_RtPfn.CmdBindPipeline || !m_RtPfn.CmdBindDescriptorSets || !m_RtPfn.CmdDraw) return false;
+    if (m_FastCompPipeline == VK_NULL_HANDLE || m_FastBlitPipeline == VK_NULL_HANDLE
+        || m_FastBlitDs[slot] == VK_NULL_HANDLE || m_FastImage[slot] == VK_NULL_HANDLE) {
+        return false;
+    }
+    if (m_FrucInterpRgbBuf == VK_NULL_HANDLE || m_FrucInterpRgbBuf2 == VK_NULL_HANDLE
+        || m_FrucCurrRgbBuf == VK_NULL_HANDLE) {
+        return false;
+    }
+    for (int w = 0; w < 3; ++w) {
+        if (m_FastCompDs[w][slot] == VK_NULL_HANDLE) return false;
+    }
+    return true;
+}
+
+// §VKFIX：每個 present 週期記一次「補幀幀／真實幀各走哪條放大」，每 5 秒印一行
+// [VIPLE-UPSCALE-PATH]。mixed＝同一週期裡補幀與真實走了不同路（不變式被破壞）。
+void VkFrucRenderer::noteUpscalePaths(int interpCompute, int interpFragment, bool realCompute)
+{
+    m_PathStatInterpCompute += (uint32_t)interpCompute;
+    m_PathStatInterpFragment += (uint32_t)interpFragment;
+    if (realCompute) m_PathStatRealCompute++;
+    else m_PathStatRealFragment++;
+    if ((interpCompute > 0 && !realCompute) || (interpFragment > 0 && realCompute)
+        || (interpCompute > 0 && interpFragment > 0)) {
+        m_PathStatMixed++;
+    }
+    const uint64_t now = SDL_GetTicks64();
+    if (m_PathStatSinceMs == 0) {
+        m_PathStatSinceMs = now;
+        return;
+    }
+    if (now - m_PathStatSinceMs < 5000) return;
+    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                "[VIPLE-UPSCALE-PATH] %.1fs real compute=%u fragment=%u | interp compute=%u "
+                "fragment=%u | mixed_cycles=%u | mode=%d tier=%s fast_ready=%d dst=%ux%u",
+                (double)(now - m_PathStatSinceMs) / 1000.0,
+                m_PathStatRealCompute, m_PathStatRealFragment,
+                m_PathStatInterpCompute, m_PathStatInterpFragment, m_PathStatMixed,
+                m_UpscaleMode, UpscaleAuto::tierName(m_AutoUpscale.currentTier()),
+                (int)m_FastUpscaleReady,
+                (unsigned)m_SwapchainExtent.width, (unsigned)m_SwapchainExtent.height);
+    m_PathStatSinceMs = now;
+    m_PathStatRealCompute = m_PathStatRealFragment = 0;
+    m_PathStatInterpCompute = m_PathStatInterpFragment = 0;
+    m_PathStatMixed = 0;
+}
+
+bool VkFrucRenderer::dispatchFastUpscale(VkCommandBuffer cmd, int which, int srcW, int srcH)
+{
+    if (cmd == VK_NULL_HANDLE) return false;
+    if (which < 0 || which > 2) return false;
+    if (!fastUpscaleUsable(srcW, srcH)) return false;
+    const int dstW = (int)m_SwapchainExtent.width;
+    const int dstH = (int)m_SwapchainExtent.height;
+    const uint32_t slot = m_UpsTimerSlot;
     VkBuffer src = (which == 0) ? m_FrucInterpRgbBuf
                  : (which == 1) ? m_FrucInterpRgbBuf2
                                 : m_FrucCurrRgbBuf;
-    if (src == VK_NULL_HANDLE || m_FastCompDs[which][slot] == VK_NULL_HANDLE
-        || m_FastImage[slot] == VK_NULL_HANDLE) {
-        return false;
-    }
 
     VkBufferMemoryBarrier bb = {};
     bb.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
@@ -5159,6 +5218,60 @@ void VkFrucRenderer::drawFastUpscaleBlit(VkCommandBuffer cmd)
     m_RtPfn.CmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
                                   m_FastBlitPipeLayout, 0, 1, &m_FastBlitDs[slot], 0, nullptr);
     m_RtPfn.CmdDraw(cmd, 3, 1, 0, 0);
+}
+
+// §VKFIX：補幀暫停時 compute chain 不跑，m_FrucCurrRgbBuf 不會更新。這裡只錄
+// chain 的 Stage 0（NV12→RGB，BT.709 narrow，與 chain 完全同一支 shader／同一個
+// descriptor：來源是 m_SwStagingBuffer 的 slot 0 區，FRUC 模式下 memcpy 本來就寫
+// 那裡），讓真實幀能走跟補幀開著時同一套 compute 放大。只給非 native decode 的
+// SW single-cmd 用；m_FrucPrevRgbBuf 不動，恢復補幀後 chain 照舊從自己的 Stage 0 開始。
+bool VkFrucRenderer::recordNv12ToCurrRgbOnly(VkCommandBuffer cmd, uint32_t width, uint32_t height)
+{
+    if (cmd == VK_NULL_HANDLE || !m_FrucReady || width == 0 || height == 0
+        || m_FrucNv12RgbPipeline == VK_NULL_HANDLE || m_FrucNv12RgbPipeLay == VK_NULL_HANDLE
+        || m_FrucNv12RgbDescSet == VK_NULL_HANDLE || m_FrucCurrRgbBuf == VK_NULL_HANDLE) {
+        return false;
+    }
+    if (!m_FrameFns.CmdBindPipeline || !m_FrameFns.CmdBindDescriptorSets
+        || !m_FrameFns.CmdPushConstants || !m_FrameFns.CmdDispatch
+        || !m_FrameFns.CmdPipelineBarrier) {
+        return false;
+    }
+    // WAR／WAW：上一次讀寫 m_FrucCurrRgbBuf 的 compute／fragment／copy 要先結束。
+    VkBufferMemoryBarrier pre = {};
+    pre.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
+    pre.srcAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT
+                      | VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
+    pre.dstAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+    pre.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    pre.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    pre.buffer = m_FrucCurrRgbBuf;
+    pre.offset = 0;
+    pre.size = VK_WHOLE_SIZE;
+    m_FrameFns.CmdPipelineBarrier(cmd,
+        VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT
+            | VK_PIPELINE_STAGE_TRANSFER_BIT,
+        VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+        0, 0, nullptr, 1, &pre, 0, nullptr);
+    m_FrameFns.CmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_FrucNv12RgbPipeline);
+    m_FrameFns.CmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_FrucNv12RgbPipeLay,
+                                     0, 1, &m_FrucNv12RgbDescSet, 0, nullptr);
+    struct { int w, h, uvByteOffset, _pad; } pcN = {
+        (int)width, (int)height, (int)(width * height), 0
+    };
+    m_FrameFns.CmdPushConstants(cmd, m_FrucNv12RgbPipeLay, VK_SHADER_STAGE_COMPUTE_BIT,
+                                0, sizeof(pcN), &pcN);
+    m_FrameFns.CmdDispatch(cmd, (width + 7) / 8, (height + 7) / 8, 1);
+    // 寫入對後面的 compute 讀可見：dispatchFastUpscale 開頭的 buffer barrier
+    // （src 含 COMPUTE／SHADER_WRITE）已涵蓋，這裡不再重複。
+    static std::atomic<bool> s_logged{false};
+    bool expected = false;
+    if (s_logged.compare_exchange_strong(expected, true)) {
+        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                    "[VIPLE-UPSCALE] VkFruc paused real frame: NV12->RGB only, compute upscale kept (%ux%u)",
+                    width, height);
+    }
+    return true;
 }
 
 // =====================================================================
@@ -8208,11 +8321,16 @@ void VkFrucRenderer::renderFrameVAAPIImport(AVFrame* frame)
         : nullptr;
     struct { int srcW, srcH, upscaleMode, _pad; } pcInterp = { (int)W, (int)H, m_UpscaleMode, 0 };
 
+    // §VKFIX：補幀幀與真實幀用同一個放大決定（真實幀能讀 m_FrucCurrRgbBuf 才可 compute）。
+    const bool fastCycleV = frucActive && m_InterpPipeline != VK_NULL_HANDLE
+        && m_RealCurrRgbDescSet != VK_NULL_HANDLE && fastUpscaleUsable((int)W, (int)H);
+    int pathInterpFastV = 0, pathInterpFragV = 0;
     // Interp 幀（imgIdxA）— dual + frucActive + pipeline 存在才 render。
     // §VK2：compute 在 render pass 外。這張不在 upscale timestamp 裡（量的是後面的 real draw）。
     if (dualPresentThisFrame && frucActive
         && m_InterpPipeline != VK_NULL_HANDLE && m_InterpDescSet != VK_NULL_HANDLE) {
-        const bool fastInterp = dispatchFastUpscale(cmd, 0, (int)W, (int)H);
+        const bool fastInterp = fastCycleV && dispatchFastUpscale(cmd, 0, (int)W, (int)H);
+        if (fastInterp) pathInterpFastV++; else pathInterpFragV++;
         VkRenderPassBeginInfo rpbiA = {};
         rpbiA.sType             = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
         rpbiA.renderPass        = m_RenderPass;
@@ -8249,9 +8367,8 @@ void VkFrucRenderer::renderFrameVAAPIImport(AVFrame* frame)
     writeUpscaleTimestamp(cmd, true);
     // §VK2：dispatch 放在 timestamp 與 render pass 之間，BOTTOM_OF_PIPE 的 end
     // 會算進 compute。範圍與 U5 的「單一 real draw」相同。
-    const bool fastReal = frucActive && m_InterpPipeline != VK_NULL_HANDLE
-        && m_RealCurrRgbDescSet != VK_NULL_HANDLE
-        && dispatchFastUpscale(cmd, 2, (int)W, (int)H);
+    const bool fastReal = fastCycleV && dispatchFastUpscale(cmd, 2, (int)W, (int)H);
+    noteUpscalePaths(pathInterpFastV, pathInterpFragV, fastReal);
     m_RtPfn.CmdBeginRenderPass(cmd, &rpbi, VK_SUBPASS_CONTENTS_INLINE);
     if (fastReal) {
         drawFastUpscaleBlit(cmd);
@@ -11929,10 +12046,11 @@ void VkFrucRenderer::recordFrucPartC_AcquireOutputs(VkCommandBuffer postCmd)
 //   Dual mode caller: imgIdx=imgIdxA, descSet=m_InterpDescSet (interp_1).
 //   Triple mode caller (HW only): imgIdx=imgIdxC, descSet=m_InterpDescSet2
 //                                  (interp_2 @ §B2 2026-05-06).
-void VkFrucRenderer::recordFrucPartC_InterpRenderPass(VkCommandBuffer postCmd,
+bool VkFrucRenderer::recordFrucPartC_InterpRenderPass(VkCommandBuffer postCmd,
                                                         uint32_t imgIdx,
                                                         VkDescriptorSet descSet,
-                                                        int srcW, int srcH)
+                                                        int srcW, int srcH,
+                                                        bool allowFast)
 {
     VkClearValue clearVal = {};
     clearVal.color.float32[3] = 1.0f;
@@ -11950,7 +12068,7 @@ void VkFrucRenderer::recordFrucPartC_InterpRenderPass(VkCommandBuffer postCmd,
     rpbi.pClearValues         = &clearVal;
     writeUpscaleTimestamp(postCmd, true);
     const int fastWhich = (descSet == m_InterpDescSet2) ? 1 : 0;
-    const bool fastInterp = dispatchFastUpscale(postCmd, fastWhich, srcW, srcH);
+    const bool fastInterp = allowFast && dispatchFastUpscale(postCmd, fastWhich, srcW, srcH);
     m_RtPfn.CmdBeginRenderPass(postCmd, &rpbi, VK_SUBPASS_CONTENTS_INLINE);
     if (fastInterp) {
         drawFastUpscaleBlit(postCmd);
@@ -11970,6 +12088,7 @@ void VkFrucRenderer::recordFrucPartC_InterpRenderPass(VkCommandBuffer postCmd,
     drawOverlayInRenderPass(postCmd);
     m_RtPfn.CmdEndRenderPass(postCmd);
     writeUpscaleTimestamp(postCmd, false);
+    return fastInterp;
 }
 
 // Real-frame render pass on imgIdx.  useCrgbForReal=true (HW §B-quality (d)
@@ -11978,11 +12097,15 @@ void VkFrucRenderer::recordFrucPartC_InterpRenderPass(VkCommandBuffer postCmd,
 // m_SlotDescSet[slot] (sample vkf->img[0] / m_SwUploadImage via ycbcr sampler).
 //   SW caller: useCrgbForReal=false 永遠 (SW path 沒 §B-quality (d) 路徑).
 //   HW caller: useCrgbForReal 跟 useCrgbForReal var (env 控制) 一致.
-void VkFrucRenderer::recordFrucPartC_RealFrameRenderPass(VkCommandBuffer postCmd,
+// §VKFIX：allowFast＝這個週期補幀幀也走 compute。SW 的 compute chain 每幀都在
+// cmpCmd 寫好並 release m_FrucCurrRgbBuf（AcquireOutputs 已接手），所以 SW 不必
+// useCrgbForReal 也能讓真實幀走同一套 compute 放大；fragment 退路維持原樣。
+bool VkFrucRenderer::recordFrucPartC_RealFrameRenderPass(VkCommandBuffer postCmd,
                                                            uint32_t imgIdx,
                                                            int srcW, int srcH,
                                                            bool useCrgbForReal,
-                                                           uint32_t slot)
+                                                           uint32_t slot,
+                                                           bool allowFast)
 {
     VkClearValue clearVal = {};
     clearVal.color.float32[3] = 1.0f;
@@ -11996,7 +12119,7 @@ void VkFrucRenderer::recordFrucPartC_RealFrameRenderPass(VkCommandBuffer postCmd
     rpbi.clearValueCount      = 1;
     rpbi.pClearValues         = &clearVal;
     writeUpscaleTimestamp(postCmd, true);
-    const bool fastReal = useCrgbForReal && dispatchFastUpscale(postCmd, 2, srcW, srcH);
+    const bool fastReal = allowFast && dispatchFastUpscale(postCmd, 2, srcW, srcH);
     m_RtPfn.CmdBeginRenderPass(postCmd, &rpbi, VK_SUBPASS_CONTENTS_INLINE);
     if (fastReal) {
         drawFastUpscaleBlit(postCmd);
@@ -12033,6 +12156,7 @@ void VkFrucRenderer::recordFrucPartC_RealFrameRenderPass(VkCommandBuffer postCmd
     drawOverlayInRenderPass(postCmd);
     m_RtPfn.CmdEndRenderPass(postCmd);
     writeUpscaleTimestamp(postCmd, false);
+    return fastReal;
 }
 
 
@@ -14099,6 +14223,9 @@ void VkFrucRenderer::renderFrame(AVFrame* frame)
 
         VkClearValue clearVal_p2b = {};
         clearVal_p2b.color.float32[3] = 1.0f;
+        // §VKFIX：Path D 兩張都讀 RGB buffer，同一個週期共用一個放大決定。
+        const bool fastCycleD = fastUpscaleUsable((int)hwW, (int)hwH);
+        bool pathInterpFastD = false;
 
         // Interp render pass on imgIdxA (DUAL midpoint).
         {
@@ -14109,7 +14236,8 @@ void VkFrucRenderer::renderFrame(AVFrame* frame)
             rpbiA.renderArea.extent    = m_SwapchainExtent;
             rpbiA.clearValueCount      = 1;
             rpbiA.pClearValues         = &clearVal_p2b;
-            const bool fastInterp = dispatchFastUpscale(postCmd, 0, (int)hwW, (int)hwH);
+            const bool fastInterp = fastCycleD && dispatchFastUpscale(postCmd, 0, (int)hwW, (int)hwH);
+            pathInterpFastD = fastInterp;
             m_RtPfn.CmdBeginRenderPass(postCmd, &rpbiA, VK_SUBPASS_CONTENTS_INLINE);
             if (fastInterp) {
                 drawFastUpscaleBlit(postCmd);
@@ -14140,7 +14268,8 @@ void VkFrucRenderer::renderFrame(AVFrame* frame)
             rpbiB.renderArea.extent    = m_SwapchainExtent;
             rpbiB.clearValueCount      = 1;
             rpbiB.pClearValues         = &clearVal_p2b;
-            const bool fastReal = dispatchFastUpscale(postCmd, 2, (int)hwW, (int)hwH);
+            const bool fastReal = fastCycleD && dispatchFastUpscale(postCmd, 2, (int)hwW, (int)hwH);
+            noteUpscalePaths(pathInterpFastD ? 1 : 0, pathInterpFastD ? 0 : 1, fastReal);
             m_RtPfn.CmdBeginRenderPass(postCmd, &rpbiB, VK_SUBPASS_CONTENTS_INLINE);
             if (fastReal) {
                 drawFastUpscaleBlit(postCmd);
@@ -14793,22 +14922,29 @@ void VkFrucRenderer::renderFrame(AVFrame* frame)
         drainOverlayStash();
         uploadPendingOverlay(postCmd);
 
+        // §VKFIX：這個週期的補幀幀與真實幀用同一個放大決定。HW 真實幀只有
+        // useCrgbForReal 時才有 m_FrucCurrRgbBuf 可放大，否則兩張都走 fragment。
+        const bool fastCycleHwA = useCrgbForReal && fastUpscaleUsable((int)hwW, (int)hwH);
+        int pathInterpFastA = 0, pathInterpFragA = 0;
         // dual interp render pass on imgIdxA (m_InterpDescSet sample
         // m_FrucInterpRgbBuf).
         if (dualPresentThisFrame) {
-            recordFrucPartC_InterpRenderPass(postCmd, imgIdxA, m_InterpDescSet,
-                                              (int)hwW, (int)hwH);
+            if (recordFrucPartC_InterpRenderPass(postCmd, imgIdxA, m_InterpDescSet,
+                                                  (int)hwW, (int)hwH, fastCycleHwA)) pathInterpFastA++;
+            else pathInterpFragA++;
         }
         // §J.3.e.2.i.31 (v1.4.93) — TRIPLE 第 2 張 interp render pass on
         // imgIdxC (m_InterpDescSet2 sample m_FrucInterpRgbBuf2).
         if (triplePresentThisFrame) {
-            recordFrucPartC_InterpRenderPass(postCmd, imgIdxC, m_InterpDescSet2,
-                                              (int)hwW, (int)hwH);
+            if (recordFrucPartC_InterpRenderPass(postCmd, imgIdxC, m_InterpDescSet2,
+                                                  (int)hwW, (int)hwH, fastCycleHwA)) pathInterpFastA++;
+            else pathInterpFragA++;
         }
         // real-frame render pass (useCrgbForReal 分支由 helper handle).
-        recordFrucPartC_RealFrameRenderPass(postCmd, imgIdx,
+        const bool pathRealFastA = recordFrucPartC_RealFrameRenderPass(postCmd, imgIdx,
                                               (int)hwW, (int)hwH,
-                                              useCrgbForReal, slot);
+                                              useCrgbForReal, slot, fastCycleHwA);
+        noteUpscalePaths(pathInterpFastA, pathInterpFragA, pathRealFastA);
 
         // releaseBar (vkf->img[0] GENERAL→GENERAL cache flush, mirror line
         // 10564-10581).  給 ffmpeg next decode reuse vkf 前先 cache flush.
@@ -15485,6 +15621,13 @@ void VkFrucRenderer::renderFrame(AVFrame* frame)
     clearVal.color.float32[2] = 0.0f;
     clearVal.color.float32[3] = 1.0f;
 
+    // §VKFIX：這個週期的補幀幀與真實幀共用一個放大決定。真實幀只有 useCrgbForReal
+    // （讀 m_FrucCurrRgbBuf）時能走 compute；否則補幀幀也走 fragment。
+    // 補幀暫停／單張 present 的真實幀走 ycbcr fragment（見 docs/TODO.md §VKFIX）。
+    const bool fastCycleHw = useCrgbForReal
+        && fastUpscaleUsable(frame ? frame->width : 0, frame ? frame->height : 0);
+    int pathInterpFastHw = 0, pathInterpFragHw = 0;
+
     // §B1b 2026-05-06 — interp render pass (only in dual mode).
     //
     // FRUC compute chain above wrote m_FrucInterpRgbBuf via storage-buffer
@@ -15530,8 +15673,9 @@ void VkFrucRenderer::renderFrame(AVFrame* frame)
         rpbiA.renderArea.extent    = m_SwapchainExtent;
         rpbiA.clearValueCount      = 1;
         rpbiA.pClearValues         = &clearVal;
-        const bool fastInterp = dispatchFastUpscale(cmd, 0,
+        const bool fastInterp = fastCycleHw && dispatchFastUpscale(cmd, 0,
             frame ? frame->width : 0, frame ? frame->height : 0);
+        if (fastInterp) pathInterpFastHw++; else pathInterpFragHw++;
         m_RtPfn.CmdBeginRenderPass(cmd, &rpbiA, VK_SUBPASS_CONTENTS_INLINE);
         if (fastInterp) {
             drawFastUpscaleBlit(cmd);
@@ -15573,8 +15717,9 @@ void VkFrucRenderer::renderFrame(AVFrame* frame)
         rpbiC.renderArea.extent    = m_SwapchainExtent;
         rpbiC.clearValueCount      = 1;
         rpbiC.pClearValues         = &clearVal;
-        const bool fastInterp2 = dispatchFastUpscale(cmd, 1,
+        const bool fastInterp2 = fastCycleHw && dispatchFastUpscale(cmd, 1,
             frame ? frame->width : 0, frame ? frame->height : 0);
+        if (fastInterp2) pathInterpFastHw++; else pathInterpFragHw++;
         m_RtPfn.CmdBeginRenderPass(cmd, &rpbiC, VK_SUBPASS_CONTENTS_INLINE);
         if (fastInterp2) {
             drawFastUpscaleBlit(cmd);
@@ -15611,8 +15756,9 @@ void VkFrucRenderer::renderFrame(AVFrame* frame)
     rpbi.clearValueCount      = 1;
     rpbi.pClearValues         = &clearVal;
     writeUpscaleTimestamp(cmd, true);
-    const bool fastRealHw = useCrgbForReal && dispatchFastUpscale(cmd, 2,
+    const bool fastRealHw = fastCycleHw && dispatchFastUpscale(cmd, 2,
         frame ? frame->width : 0, frame ? frame->height : 0);
+    noteUpscalePaths(pathInterpFastHw, pathInterpFragHw, fastRealHw);
     m_RtPfn.CmdBeginRenderPass(cmd, &rpbi, VK_SUBPASS_CONTENTS_INLINE);
     if (firstFrame) SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VKFRUC] frame#0 CmdBeginRenderPass OK");
 
@@ -16774,16 +16920,22 @@ void VkFrucRenderer::renderFrameSw(AVFrame* frame)
         // §J.3.e.2.i.37 (v1.4.99) — refactored: 抽 3 個 partC helper.
         recordFrucPartC_AcquireOutputs(postCmd);
 
+        // §VKFIX：SW async chain 每幀都寫 m_FrucCurrRgbBuf，補幀與真實幀共用一個決定。
+        const bool fastCycleSwA = fastUpscaleUsable((int)m_SwImageWidth, (int)m_SwImageHeight);
+        int pathInterpFastSwA = 0, pathInterpFragSwA = 0;
         // dual-present render pass (interp_1 on imgIdxA via m_InterpDescSet).
         if (dualPresentThisFrame) {
-            recordFrucPartC_InterpRenderPass(postCmd, imgIdxA, m_InterpDescSet,
-                                              (int)m_SwImageWidth, (int)m_SwImageHeight);
+            if (recordFrucPartC_InterpRenderPass(postCmd, imgIdxA, m_InterpDescSet,
+                                                  (int)m_SwImageWidth, (int)m_SwImageHeight,
+                                                  fastCycleSwA)) pathInterpFastSwA++;
+            else pathInterpFragSwA++;
         }
         // real-frame render pass.  SW path 永遠 useCrgbForReal=false (沒
-        // §B-quality (d) 路徑).
-        recordFrucPartC_RealFrameRenderPass(postCmd, imgIdx,
+        // §B-quality (d) 路徑)；compute 放大則照 fastCycleSwA。
+        const bool pathRealFastSwA = recordFrucPartC_RealFrameRenderPass(postCmd, imgIdx,
                                               (int)m_SwImageWidth, (int)m_SwImageHeight,
-                                              /*useCrgbForReal*/false, slot);
+                                              /*useCrgbForReal*/false, slot, fastCycleSwA);
+        noteUpscalePaths(pathInterpFastSwA, pathInterpFragSwA, pathRealFastSwA);
 
         // §J.3.e.2.i.35 — partC ts[5] end.
         if (m_FrucChainAsyncTimerPool && pfnCmdWriteTimestamp_swt) {
@@ -17227,10 +17379,11 @@ void VkFrucRenderer::renderFrameSw(AVFrame* frame)
                               m_FrucMode && m_FrucReady && !frucPausedThisFrame);
     }
 
+    bool frucCurrRgbFresh = false;  // §VKFIX：這個 cmd 有沒有寫好 m_FrucCurrRgbBuf
     if (m_FrucMode && m_FrucReady && !frucPausedThisFrame) {
         // §J.3.e.2.i.8 Phase 2.5 — useNativeDecode gates FRUC's NV12 source.
-        runFrucComputeChain(cmd, (uint32_t)m_SwImageWidth, (uint32_t)m_SwImageHeight,
-                            useNativeDecode, slot);
+        frucCurrRgbFresh = runFrucComputeChain(cmd, (uint32_t)m_SwImageWidth, (uint32_t)m_SwImageHeight,
+                                               useNativeDecode, slot);
         if (firstFrame) {
             SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                         "[VIPLE-VKFRUC-SW] frame#%llu FRUC compute chain dispatched (%ux%u "
@@ -17243,6 +17396,27 @@ void VkFrucRenderer::renderFrameSw(AVFrame* frame)
 
     VkClearValue clearVal = {};
     clearVal.color.float32[3] = 1.0f;
+
+    // §VKFIX（2026-12-03）：審查問題 1——這條（主機協力補幀固定走的 SW single-cmd）
+    // 之前補幀幀走 compute 真 Catmull-Rom＋CAS，真實幀卻固定走 vkfruc.frag，[補幀, 真實]
+    // 一銳一軟交替。改成週期開頭決定一次：
+    //   - compute chain 這幀寫好了 m_FrucCurrRgbBuf → 兩張都走 compute；
+    //   - 補幀暫停（chain 沒跑、單張 present）→ 自己補做 NV12→RGB（Stage 0）再走
+    //     compute，開關補幀時清晰度不變；native decode（env 才開）時沒有 NV12 鏡像，
+    //     退回 fragment；
+    //   - compute 不可用、縮放比超限、檔位 <=0 → 兩張都走 fragment。
+    const int swSrcW = (int)m_SwImageWidth;
+    const int swSrcH = (int)m_SwImageHeight;
+    bool fastCycleSw = fastUpscaleUsable(swSrcW, swSrcH);
+    bool swNeedStage0Only = false;
+    if (fastCycleSw && !frucCurrRgbFresh) {
+        swNeedStage0Only = !dualPresentThisFrame && !useNativeDecode
+                        && m_FrucMode && m_FrucReady
+                        && m_FrucNv12RgbPipeline != VK_NULL_HANDLE
+                        && m_FrucNv12RgbDescSet != VK_NULL_HANDLE;
+        fastCycleSw = swNeedStage0Only;
+    }
+    int pathInterpFastSw = 0, pathInterpFragSw = 0;
 
     // §J.3.e.2.i.4.2 dual-present: first render pass writes interp via
     // m_InterpPipeline (samples bufInterpRGB) into framebuffer[imgIdxA].
@@ -17260,7 +17434,12 @@ void VkFrucRenderer::renderFrameSw(AVFrame* frame)
         rpbiA.renderArea.extent    = m_SwapchainExtent;
         rpbiA.clearValueCount      = 1;
         rpbiA.pClearValues         = &clearVal;
-        const bool fastInterp = dispatchFastUpscale(cmd, 0, (int)m_SwImageWidth, (int)m_SwImageHeight);
+        // §VKFIX：SW single-cmd 之前完全沒寫放大 timestamp，選檔器永遠停在試探、
+        // 量不到成本。dual 時一個來源幀有兩次放大，兩張都量（同 partC 的做法），
+        // 加總才是預算（來源幀間隔的 6%）真正要比的成本。
+        writeUpscaleTimestamp(cmd, true);
+        const bool fastInterp = fastCycleSw && dispatchFastUpscale(cmd, 0, swSrcW, swSrcH);
+        if (fastInterp) pathInterpFastSw++; else pathInterpFragSw++;
         m_RtPfn.CmdBeginRenderPass(cmd, &rpbiA, VK_SUBPASS_CONTENTS_INLINE);
         if (fastInterp) {
             drawFastUpscaleBlit(cmd);
@@ -17278,6 +17457,7 @@ void VkFrucRenderer::renderFrameSw(AVFrame* frame)
             }
             m_RtPfn.CmdDraw(cmd, 3, 1, 0, 0);
         }
+        writeUpscaleTimestamp(cmd, false);  // 只量放大，不含 overlay
         // overlay 疊在 interp pass 上（dual mode 下兩 pass 都疊，跟 D3D11VA
         // dual-FRUC 一樣 d3d11va.cpp:1107、1139）。
         drawOverlayInRenderPass(cmd);
@@ -17294,20 +17474,34 @@ void VkFrucRenderer::renderFrameSw(AVFrame* frame)
     rpbi.renderArea.extent    = m_SwapchainExtent;
     rpbi.clearValueCount      = 1;
     rpbi.pClearValues         = &clearVal;
-    m_RtPfn.CmdBeginRenderPass(cmd, &rpbi, VK_SUBPASS_CONTENTS_INLINE);
-    m_RtPfn.CmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_GraphicsPipeline);
-    m_RtPfn.CmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
-                                  m_GraphicsPipelineLayout, 0,
-                                  1, &m_SlotDescSet[slot], 0, nullptr);
-    if (m_FrameFns.CmdPushConstants) {
-        struct { int srcW, srcH, upscaleMode, _pad; } pcReal = {
-            (int)m_SwImageWidth, (int)m_SwImageHeight, m_UpscaleMode, 0
-        };
-        m_FrameFns.CmdPushConstants(cmd, m_GraphicsPipelineLayout,
-                                    VK_SHADER_STAGE_FRAGMENT_BIT,
-                                    0, sizeof(pcReal), &pcReal);
+    writeUpscaleTimestamp(cmd, true);
+    bool fastRealSw = false;
+    if (fastCycleSw) {
+        // 暫停時 Stage 0 也在 timestamp 範圍內：走 compute 的額外成本要算進選檔器。
+        const bool srcReady = !swNeedStage0Only
+            || recordNv12ToCurrRgbOnly(cmd, (uint32_t)swSrcW, (uint32_t)swSrcH);
+        fastRealSw = srcReady && dispatchFastUpscale(cmd, 2, swSrcW, swSrcH);
     }
-    m_RtPfn.CmdDraw(cmd, 3, 1, 0, 0);
+    m_RtPfn.CmdBeginRenderPass(cmd, &rpbi, VK_SUBPASS_CONTENTS_INLINE);
+    if (fastRealSw) {
+        drawFastUpscaleBlit(cmd);
+    } else {
+        m_RtPfn.CmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_GraphicsPipeline);
+        m_RtPfn.CmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                                      m_GraphicsPipelineLayout, 0,
+                                      1, &m_SlotDescSet[slot], 0, nullptr);
+        if (m_FrameFns.CmdPushConstants) {
+            struct { int srcW, srcH, upscaleMode, _pad; } pcReal = {
+                (int)m_SwImageWidth, (int)m_SwImageHeight, m_UpscaleMode, 0
+            };
+            m_FrameFns.CmdPushConstants(cmd, m_GraphicsPipelineLayout,
+                                        VK_SHADER_STAGE_FRAGMENT_BIT,
+                                        0, sizeof(pcReal), &pcReal);
+        }
+        m_RtPfn.CmdDraw(cmd, 3, 1, 0, 0);
+    }
+    writeUpscaleTimestamp(cmd, false);  // 只量放大，不含 overlay
+    noteUpscalePaths(pathInterpFastSw, pathInterpFragSw, fastRealSw);
     drawOverlayInRenderPass(cmd);  // overlay 疊在 real frame pass 上.
     m_RtPfn.CmdEndRenderPass(cmd);
     m_RtPfn.EndCommandBuffer(cmd);

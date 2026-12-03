@@ -1383,6 +1383,19 @@ private:
     // 必須在 render pass 外面呼叫。true 表示這張 pass 要改 blit。
     bool dispatchFastUpscale(VkCommandBuffer cmd, int which, int srcW, int srcH);
     void drawFastUpscaleBlit(VkCommandBuffer cmd);
+    // §VKFIX：週期開頭判斷一次，補幀幀與真實幀共用（見 vkfruc.cpp）。
+    bool fastUpscaleUsable(int srcW, int srcH) const;
+    // §VKFIX：SW 路徑補幀暫停時只跑 NV12→RGB（Stage 0）寫 m_FrucCurrRgbBuf，
+    // 讓真實幀仍能走同一套 compute 放大。
+    bool recordNv12ToCurrRgbOnly(VkCommandBuffer cmd, uint32_t width, uint32_t height);
+    // §VKFIX：[VIPLE-UPSCALE-PATH] 每 5 秒的路徑統計。
+    void noteUpscalePaths(int interpCompute, int interpFragment, bool realCompute);
+    uint32_t         m_PathStatRealCompute    = 0;
+    uint32_t         m_PathStatRealFragment   = 0;
+    uint32_t         m_PathStatInterpCompute  = 0;
+    uint32_t         m_PathStatInterpFragment = 0;
+    uint32_t         m_PathStatMixed          = 0;
+    uint64_t         m_PathStatSinceMs        = 0;
 
     // §J.3.e.2.i.4 — FRUC compute pipeline (port from PlVkRenderer
     // §J.3.e.2.h.c).  Gated on VIPLE_VKFRUC_FRUC=1.  Allocates prev/curr/
@@ -1417,15 +1430,19 @@ private:
     // 兩 caller 共用同一份邏輯, future feature (例 v1.4.93 triple, v1.4.96
     // PROF) 改 helper 一次兩 path 同時 benefit.
     void recordFrucPartC_AcquireOutputs(VkCommandBuffer postCmd);
-    void recordFrucPartC_InterpRenderPass(VkCommandBuffer postCmd,
+    // §VKFIX：allowFast 由呼叫端每個 present 週期算一次（fastUpscaleUsable），
+    // 回傳這張實際有沒有走 compute 放大。
+    bool recordFrucPartC_InterpRenderPass(VkCommandBuffer postCmd,
                                             uint32_t imgIdx,
                                             VkDescriptorSet descSet,
-                                            int srcW, int srcH);
-    void recordFrucPartC_RealFrameRenderPass(VkCommandBuffer postCmd,
+                                            int srcW, int srcH,
+                                            bool allowFast);
+    bool recordFrucPartC_RealFrameRenderPass(VkCommandBuffer postCmd,
                                                uint32_t imgIdx,
                                                int srcW, int srcH,
                                                bool useCrgbForReal,
-                                               uint32_t slot);
+                                               uint32_t slot,
+                                               bool allowFast);
 
     bool     m_FrucMode      = false;
     bool     m_FrucReady     = false;

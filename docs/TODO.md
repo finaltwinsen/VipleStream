@@ -1186,6 +1186,22 @@ lazy fetch 兩條路徑都已接 ModelFetcher（見總覽 §SLIM）。還沒做�
 - **Windows**：`--no-bump` 編成 2.0.406，`VipleStream.exe --help` 兩次結束碼 0。這台預設 D3D11，這次沒有在 Windows 上量 VkFruc。
 - **還沒做**：沒有實機畫面可做 PSNR。EGL／DRM、Android、macOS 不走這條 compute。
 
+### §VKFIX 補幀幀與真實幀放大一致（2026-12-03，2.0.408）
+
+- **為什麼**：§VK2 審查。SW single-cmd（`renderFrameSw`）補幀幀走 compute 真 Catmull-Rom＋CAS，真實幀固定走 `vkfruc.frag`（CAS 塌成近似雙線性），串流小於視窗、檔位 ≥ Catmull-Rom 時 [補幀, 真實] 一銳一軟交替；SW async（partC）同樣真實幀固定 fragment。另外 `m_UpscaleMode<=0`（1:1、縮小、雙線性檔、關閉放大）時 compute 照跑，白做一次 RGBA16F 讀寫＋blit。SW single-cmd 也完全沒寫放大 timestamp，選檔器停在試探、量不到成本（2.0.404 實測 log 只有 `probing tier=Catmull-Rom + CAS`，沒有 `selected`）。
+- **做了什麼**：`fastUpscaleUsable()` 每個 present 週期開頭算一次（含 `m_UpscaleMode<=0` 直接 false），補幀幀與真實幀共用。SW（single-cmd 與 async）真實幀在 chain 寫好 `m_FrucCurrRgbBuf` 時改走同一套 compute；HW 維持「`useCrgbForReal` 才可 compute，否則兩張都 fragment」。SW 補幀暫停時另錄 chain 的 Stage 0（NV12→RGB）再走 compute，開關補幀時放大數學不變。SW single-cmd 補上放大 timestamp（dual 時兩張都量，加總才是一個來源幀間隔內的放大成本；暫停時 Stage 0 也算進去）。新 log `[VIPLE-UPSCALE-PATH]` 每 5 秒印真實／補幀各走 compute、fragment 幾次與 `mixed_cycles`（同週期走不同路的次數）。shader 沒改；既有 .spv 與 Vulkan SDK 1.4.341.1 `glslc -O` 重編逐位元相同、.spv.h 內容相同。
+- **實機**（CachyOS GTX 1660 Ti，AppImage 2.0.408，REMNANT，1280×720→borderless 1920×1080，主機協力補幀，host 2.0.398）：
+  - HW 路徑（HEVC 硬解，使用者目前設定 `videodec=1` 走這條）：`real compute=150 | interp compute=150 | mixed_cycles=0`，持續 55 秒；選到 Catmull-Rom + CAS，probe 0.600 ms，steady 0.77～2.26 ms（只量真實幀那一張）。
+  - SW 路徑（`--video-decoder software`）：`real compute=150～153 | interp compute=同數 | mixed_cycles=0`；選檔器現在量得到：一次 probe 1.201 ms 選 CAS（steady 1.23～1.98 ms，兩張加總），另一次開場 probe 14.48 ms（開場尖峰）退到 Catmull-Rom 0.873 ms。舊版 2.0.404 同條件沒有任何 `selected`。
+  - 補幀暫停（Ctrl+Alt+Shift+F）：`VkFruc paused real frame: NV12->RGB only, compute upscale kept`；暫停後量到 2.49 ms（Stage 0＋compute，GPU 在低負載時降頻，雙線性 fragment 也量到 0.64～1.40 ms）超過 2.00 ms 預算 → 選檔器自動退到雙線性，之後 `real fragment=151, mode=0`。
+  - 1:1（1920×1080→1920×1080）：`mode=0`，`real fragment=151 | interp fragment=151 | mixed_cycles=0`，compute 被略過，浮層「放大 bilinear」。
+  - 補幀關閉（`--no-frame-interpolation`）：仍是 VkFruc SW、`frucMode=0`，沒有 FRUC buffer → `fast_ready=0`，全部 fragment；CAS 0.76～0.86 ms（預算 1.00 ms）。
+- **已知差異（沒改）**：
+  - 補幀關閉（`frucMode=0`）與 HW 路徑補幀暫停／單張 present 時，真實幀走 fragment（`vkfruc.frag` 的 5 次雙線性 CAS），開補幀時是 compute 真 Catmull-Rom＋CAS，所以開關補幀時清晰度會不同。前者沒有 RGB buffer 可讀；後者要在 HW 單張 present 也跑 NV12→RGB，牽動 VAAPI／ffmpeg Vulkan frame 的 layout 與 queue 交接，風險較高，這次沒做。SW 路徑暫停已一致。
+  - SW 暫停＋native decode（只有 `VIPLE_VKFRUC_NATIVE_DECODE` 環境變數開才會走）時沒有 NV12 鏡像，真實幀退回 fragment。
+  - 選檔器開場的 probe 會碰到尖峰（量到 14.48 ms），可能先退一檔，要等 900 幀＋60 秒冷卻才往上試；這是 §UPSCALE-AUTO 既有規則，HW 路徑也一樣。
+- **沒驗**：呈現幀逐張畫質比對（client 沒有 swapchain 傾印；spectacle 截圖在 REMNANT 動態選單上被內容變化蓋過，高頻能量不能分出補幀／真實）；Steam Frame arm64（讀碼：裝置不支援時 `createFastUpscale` 失敗、`fastUpscaleUsable` 回 false，全部走原本 fragment）。
+
 ### 已排除（驗證後不再重查）
 
 - **串流底部撕裂（最下一排像素重複好幾排、間歇）** — 2026-06-18 雙來源讀碼確認 **HEAD（6f2411f9）無此機制**。FRUC 整條（NV12→RGB buffer／warp `frameHeight`／interp 輸出 buffer／libplacebo override 貼圖／present crop／原生 `vkfruc_interp.frag`）高度全鎖同一個 `frame->height`（`vkfruc.cpp:6972-73 / 11394 / 8556`，`plvk.cpp:5421 / 6300-02 / 6331`）；warp `clamp(y,0,frameHeight-1)`（`plvk.cpp:2522-39`）+ interp.frag 正規化 UV 取樣 + `clamp(y,0,srcH-1)`→ 顯示高度永不超過 buffer 高度，無從複製。y-clamp 自 **v1.3.113** 就在；FRUC renderer 無任何 commit 在修此 artifact（「23X 後變少」非 code fix，推測係 §FRUC-XPLAT 後 block-match 不再是主力引擎）。唯一理論殘餘（某解碼器把 `frame->height` 報成 coded 1088）會是**每幀穩定**、非間歇，與症狀不符故排除。實修代價：無（不需改）。
