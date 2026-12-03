@@ -3,6 +3,25 @@
 只列**尚待 / 進行中 / 等硬體 / 等驅動**的條目。
 已完成項目 → git log。歷史背景 → git log 與 docs/。
 
+## 2026-12-03 §LOGFIX 匿名 log 分析後的發佈前修正（client）
+
+來源：`temp/agents/1203/LOGDROP_1203_ANALYSIS.md`（26 份匿名 log）。
+
+- **A §Q-JITTER-CLOCK（QUIC jitter buffer 時間戳下溢）**：`quicJitterInsert()` 先取 now、投遞時把 `lastDeliverUs` 設成更晚，再用舊 now 檢查逾時，無號相減下溢，重排等待變 0（匿名 log：`sinceDeliver=18446744073709551613us`、`timedOut==lateAfterSkip`）。改成飽和相減（`quicElapsedUs`）、檢查開頭把 now 夾到 `lastDeliverUs`；FEC 群組過期窗、resync、`lateAfterSkip` 的 100 ms 窗一併改。另外缺口的等待改成只從「缺口後第一包到達」起算、拿掉「距上次投遞滿 maxWait」的外層閘門：只修下溢時連續丟包會把等待串成一列（模擬丟包 3% 的交付延遲 p99 37 ms，修前 36 ms），改完 14 ms。Qt 與 Android 兩份 `QuicTransport.c` 相同。server 端沒有接收用的 jitter buffer。
+  - **量測證實**：把原始碼的插入／投遞／逾時段落抽出來編成獨立測試（`temp/agents/1203/logfix_jbtest/`，`harness.c`＋`sim.c`）。「亂序但都會到」：修前 1000 包跳過 200、`lateAfterSkip=200`，修後 0；真的遺失仍在約 10 ms 後跳過；時鐘倒退 2 ms 不再下溢。
+  - **還沒驗**：真實串流裡的 QUIC jitter buffer。開發機有兩張網卡和 host 同網段，平面場次一律走 §FLAT-ML 多連線（log：`MP-QUIC stays off for this session`），根本不經過這段程式；Windows client 對 host 也沒有現成的亂序注入工具（頭盔的 `frame_inject.sh` 只有延遲／丟包）。要在單一路徑的 client（只有 Wi-Fi 的筆電、Android 手機、外部測試者）上看新版的 `§5a Jitter[...]` 10 秒統計：`lateAfterSkip` 應接近 0、`§Q-ACCT skip` 的 `sinceDeliver` 不再是 1.8e19。§FLAT-ML 自己的重排／補包路徑有沒有同類的無號相減沒有查。
+- **B §VIPLE-CRASH（結束串流時當掉，根因未知）**：Windows 當機處理常式補上例外碼、出錯位址（模組＋RVA）、執行緒（主／其他）、前 16 格堆疊，同步寫到 `VipleStream-<id>.crash.txt`，下次啟動補進上一輪的 log（logdrop 的 crash 上傳讀那份）。另外修掉 `Minidump written to:` 那行被 QDebug 加引號、logdrop 的 `crashDumpName()` 認不出、三次當機全被標成 `unclean-exit` 的問題。驗證入口：`VipleStream.exe --viple-test-crash`（`=thread` 在別的執行緒當）。
+  - **量測證實**：`--viple-test-crash`（主執行緒）與 `=thread` 都印出例外碼、`VipleStream.exe+RVA`、`thread=…(main|other)`、5～6 格堆疊（到 ntdll），旁邊的 `.crash.txt` 有寫；下次啟動補進上一輪 log 與這一輪 log 的兩條路徑都驗過（證據 `temp/agents/1203/logfix_crashtest/`）。
+  - **重現沒有成功**：開發機 2.0.410 對 host（2.0.398）開「Remnant: From the Ashes」，用 SendInput 送 Ctrl+Alt+Shift+Q 結束，HEVC／AV1 × 補幀開／關各 5 次，共 20 場：19 場偵測到退出組合鍵、1 場在送鍵前被 host 結束（0x80030023），**0 次當機**，結束碼都是 0（`temp/agents/1203/logfix_runs/`）。開發機的平面場次走 §FLAT-ML，不經過 MP-QUIC 收尾；外部三次當機的安裝都是單一路徑、走 MP-QUIC，所以這裡沒有重現到同一條收尾路徑。
+  - 三次當機裡兩次正好在 QUIC 收尾（`§Q.path-recovery: thread exiting` 與 `Transport subsystem cleaned up` 之間），而且當掉的不是主執行緒（主執行緒的收尾 log 還在繼續）；第三次在收尾 3 秒後的設定頁。讀碼沒有找到確定的缺陷（影像／音訊的 QUIC 回呼寫的是靜態 ring，不會 use-after-free）。**根因仍未確認**，要等新版的 `[VIPLE-CRASH]` 堆疊。
+- **C §INPUT-STALL-WAKE（止血，根因未確認）**：Windows 串流時主迴圈的 `SDL_WaitEventTimeout` 上限 1000 → 16 ms（其他平台維持 1 秒）。迴圈開頭的定期工作都有自己的計時，不受影響。`recovered` 行補上 `wake=event|timeout`、這次等了多久、SDL 佇列裡的鍵鼠事件數與最舊一筆等了多久、停頓期間第一筆輸入等了多久、relative mouse。**根因（輸入進來了但 SDL 的等待沒被叫醒）仍未確認**；縮短等待只是讓漏叫最多晚 16 ms。
+  - **量測**：同一台開發機、同一個遊戲、串流中 30 秒的 client 行程 CPU：2.0.405 13.8%、2.0.410 13.7%（單核百分比，各一場）。串流中畫面每秒 30～60 幀本來就會叫醒主迴圈，16 ms 上限沒有多出可量到的負擔。20 場重複測試都沒有出現 INPUT-STALL，所以新加的 `wake=…` 欄位還沒在真的停頓裡看過。純閒置（沒有影像進來）時的 CPU 沒有另外量。
+- **E §AUD-OVFL-RATE**：`Audio packet queue overflow` 每秒最多一行、附這段期間的次數，收尾補一行總數。Qt 與 Android 兩份 `AudioStream.c` 相同。
+- **H §FLAT-FRUC-SRV-AUTO-WHY**：client 自動停用協力補幀的原因分成 `host_frames_slow`（收到的幀間隔 p95 超過目標 1.5 倍或幀率不到 80%）、`client_render_slow`（收幀準時但出幀間隔超標）、`client_overload`（補幀 GPU 成本超標）、`host_vectors_missing`；log 與統計浮層用字照原因。匿名 log FMJH8Q（收到約 22 fps／目標 30）以後會標成 `host_frames_slow`。行為（仍會停用、60／180／300 秒再試）沒改；主機送得慢時停用協力其實沒有幫助，要不要改成不停用另案決定。Android 的 `FlatMvStore.java` 沒有改。
+- **次要**：`[VIPLE-SRV-VER]` 另印 server 的 VipleStream 版號（GFE 版號的點換成底線，不會被匿名化當 IP 遮掉）；`testAudio` 失敗時印 SDL 錯誤字串、輸出裝置數與預設裝置名稱（`'s` 結尾的字遮掉）。I §OVL-RXLOSS（2.0.410）：統計浮層每條路徑的百分比標成「上行」（那是 client 送出的 ACK 遺失），另加一行「影像下行遺失: x%（FEC 後 y%）」，由 jitter buffer 的計數算（只有走 MP-QUIC 的場次才有這一行；§FLAT-ML 場次沒有）。浮層實際畫面沒有截圖確認。
+- **建置**：Windows client 2.0.410（`--help` 兩次 rc=0）、Android 2.0.410 都編過。Linux client 與頭盔這次沒編：改動裡 Windows 專用的 API（當機處理、watchdog 欄位、16 ms 上限）都在 `Q_OS_WIN32` 裡；共用部分只用 SDL2／C 標準函式（`SDL_GetDefaultAudioInfo` 有 2.24 版的條件編譯）。
+- **審查要注意**：測試時 CLI 的 `--video-codec`／`--frame-interpolation` 會被 `Session` 的 §K.15 存回設定；這次測完已把開發機的 `videocfg` 與 `frameInterpolation` 改回測前的 2／true。
+
 ## 2026-12-03 §CC1 CachyOS client 開機後 Vulkan SIGSEGV
 
 2.0.399 起，Linux client 在 `main()` 裡、Qt／SDL 起執行緒之前，由主執行緒做完 NVIDIA ICD 的 negotiate，並用 `RTLD_NODELETE` 釘住映射（`nvicd_pin.cpp`）。失敗只記日誌，不擋啟動。Windows 這段是空的。
