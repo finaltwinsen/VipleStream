@@ -3488,6 +3488,17 @@ int quicGetSessionTicket(unsigned char* buf, int bufLen) {
 
 // ── §5a Jitter buffer implementation ────────────────────────
 
+// §Q-JITTER-CLOCK：jitter buffer／FEC 的時間差一律用這個飽和相減。
+// picoquic_current_time() 在 Windows 是 GetSystemTimePreciseAsFileTime
+// （牆鐘，校時會倒退），而且呼叫端常拿「先取的 now」去減「之後才寫入
+// 的時間戳」（例如 quicJitterDeliver 把 lastDeliverUs 設成更晚的時間）。
+// 無號相減下溢會變成 1.8e19 µs，讓所有「還沒等夠」的檢查一律判成
+// 「早就逾時」。12-03 匿名 log：sinceDeliver=18446744073709551613us、
+// timedOut==lateAfterSkip（每個被跳過的封包後來都到了）。
+static uint64_t quicElapsedUs(uint64_t now, uint64_t then) {
+    return now > then ? now - then : 0;
+}
+
 static void quicJitterDeliver(QUIC_TRANSPORT_CTX* ctx,
                               QUIC_JITTER_BUF* jb,
                               unsigned char ft) {
@@ -3571,10 +3582,10 @@ static void quicJitterInsert(QUIC_TRANSPORT_CTX* ctx,
     // 遲到封包只會落在最近交付附近；距離超過整個 buffer、且已經
     // QUIC_JITTER_MAX_WAIT_CAP_US 沒交付任何東西，就視為中斷後重新對齊。
     if (diff <= -QUIC_JITTER_BUF_SIZE &&
-        now - jb->lastDeliverUs >= (uint64_t)QUIC_JITTER_MAX_WAIT_CAP_US) {
+        quicElapsedUs(now, jb->lastDeliverUs) >= (uint64_t)QUIC_JITTER_MAX_WAIT_CAP_US) {
         Limelog("[VIPLE-MPQUIC] jitter resync flow=%u expected=%u got=%u idle=%llums\n",
                 (unsigned)ft, (unsigned)jb->deliverNextSeq, (unsigned)seq,
-                (unsigned long long)((now - jb->lastDeliverUs) / 1000));
+                (unsigned long long)(quicElapsedUs(now, jb->lastDeliverUs) / 1000));
         quicJitterFlush(ctx, jb, ft);
         jb->deliverNextSeq = seq;
         jb->lastSkipCount = 0;
@@ -3599,7 +3610,7 @@ static void quicJitterInsert(QUIC_TRANSPORT_CTX* ctx,
         int16_t sinceFrom = (int16_t)(seq - jb->lastSkipFrom);
         if (jb->lastSkipCount > 0 &&
             sinceFrom >= 0 && sinceFrom < jb->lastSkipCount &&
-            now - jb->lastSkipUs < 100000 /* 100ms */) {
+            quicElapsedUs(now, jb->lastSkipUs) < 100000 /* 100ms */) {
             jb->lateAfterSkip++;
         } else if (diff > -32) {
             jb->fecRedundantLate++;
@@ -3656,58 +3667,72 @@ static void quicJitterCheckTimeout(QUIC_TRANSPORT_CTX* ctx, QUIC_JITTER_BUF* jb,
     jb->lastJitterMaxWait = (uint32_t)jitterMaxWait; // §5a.r3 診斷
     if (jb->bufferedCount == 0)
         return;
-    if (now - jb->lastDeliverUs >= (uint64_t)jitterMaxWait) {
-        for (int i = 0; i < QUIC_JITTER_BUF_SIZE; i++) {
-            uint16_t trySeq = (uint16_t)(jb->deliverNextSeq + i);
-            int tidx = trySeq & QUIC_JITTER_BUF_MASK;
-            if (jb->slots[tidx].len > 0) {
-                // §Q-JITTER-GAP-AGE (ultrareview #4)：等待從缺口後第一個
-                // 封包到達（＝缺口被看見）起算。只看 lastDeliverUs 的話，
-                // 幀間空檔（60 fps 16.7 ms）已超過 10 ms floor，下一幀頭兩包
-                // 只要在兩條路徑間亂序就立刻被跳過，晚 1 ms 到的那包變遺失。
-                uint64_t gapBase = jb->slots[tidx].arrivalUs > jb->lastDeliverUs ?
-                                   jb->slots[tidx].arrivalUs : jb->lastDeliverUs;
-                if (now - gapBase < (uint64_t)jitterMaxWait)
-                    return;
-                // §Q-PERF.7: 跳過前先看缺口是否屬於「仍有機會重建」的
-                // FEC 群組——是的話讓一拍（quicJitterPoll 每 ~1ms 再來），
-                // 否則 timeout 把馬上能重建的封包跳掉，重建變 late 插入
-                // 白做工（T2 實測 8% 丟包下 906 次輸給 10ms floor）。
-                // 絕對上限 3×maxWait 防止 parity 也全丟時卡住交付。
-                if (ft == QUIC_FLOW_VIDEO &&
-                    now - gapBase < (uint64_t)jitterMaxWait * 3 &&
-                    quicFecGapStillCompletable(jb->deliverNextSeq, i, now,
-                                               jitterMaxWait)) {
-                    jb->fecDeferred++;
-                    return;
-                }
-                // §5a.fix: i 是正確的跳過距離（uint16_t 模加法保證正）。
-                // 舊寫法 (uint64_t)(trySeq - deliverNextSeq) 在 uint16_t
-                // 邊界繞回時，int 升型導致負值轉 uint64_t 造成溢位。
-                // §Q-ACCT：跳過的序號範圍（和 server 端送出紀錄對帳用；每行程最多 30 行）
-                {
-                    static int acctSkipLogs = 0;
-                    if (ft == QUIC_FLOW_VIDEO && acctSkipLogs < 30) {
-                        acctSkipLogs++;
-                        Limelog("[VIPLE-MPQUIC] §Q-ACCT skip seq=%u count=%d sinceDeliver=%lluus buffered=%d\n",
-                                (unsigned)jb->deliverNextSeq, i,
-                                (unsigned long long)(now - jb->lastDeliverUs),
-                                jb->bufferedCount);
-                    }
-                }
-                jb->timedOut += (uint64_t)i;
-                jb->timeoutEvents++; // §5a.r3 診斷：timeout 事件次數
-                // §5a.r4 Fix Q.5：記錄這次 timeout 跳過的 seq 範圍
-                // [deliverNextSeq, +i)，供 diff<0 分支判定遲到封包是否真的
-                // 被 timeout 跳過（vs FEC 冗餘遲到）。i 必 >=1（slot 空才會
-                // 進到 timeout 跳過）。
-                jb->lastSkipFrom = jb->deliverNextSeq;
-                jb->lastSkipCount = i;
-                jb->lastSkipUs = now;
-                jb->deliverNextSeq = (uint16_t)(jb->deliverNextSeq + i);
-                quicJitterDeliver(ctx, jb, ft);
-                break;
+    // §Q-JITTER-CLOCK：quicJitterInsert 先取 now、接著 quicJitterDeliver
+    // 把 lastDeliverUs 設成更晚的時間，再用舊的 now 呼叫這裡。舊版拿舊的
+    // now 去減更晚的時間戳，無號下溢讓外層閘門、缺口年齡、FEC 延後三個
+    // 檢查全部判成「早就逾時」→ 只要有亂序就立刻跳過（重排等待＝0）。
+    // 把 now 夾到不早於 lastDeliverUs，下面的相減就不會下溢。
+    if (now < jb->lastDeliverUs)
+        now = jb->lastDeliverUs;
+    for (int i = 0; i < QUIC_JITTER_BUF_SIZE; i++) {
+        uint16_t trySeq = (uint16_t)(jb->deliverNextSeq + i);
+        int tidx = trySeq & QUIC_JITTER_BUF_MASK;
+        if (jb->slots[tidx].len > 0) {
+            // §Q-JITTER-GAP-AGE (ultrareview #4)：等待從缺口後第一個
+            // 封包到達（＝缺口被看見）起算。只看 lastDeliverUs 的話，
+            // 幀間空檔（60 fps 16.7 ms）已超過 10 ms floor，下一幀頭兩包
+            // 只要在兩條路徑間亂序就立刻被跳過，晚 1 ms 到的那包變遺失。
+            // §Q-JITTER-CLOCK（12-03）：不再取 max(arrivalUs, lastDeliverUs)，
+            // 也拿掉「距上次投遞滿 jitterMaxWait」的外層閘門。那兩者讓每個
+            // 缺口都要等「上一個缺口被跳過之後」再一整段 maxWait——連續
+            // 丟包時等待串成一列、延遲一路累積。用實際的插入／投遞／逾時
+            // 程式碼模擬（60 fps、每幀 30 包、5～10% 亂序 0.5～3 ms），只修
+            // 下溢、保留這兩者時丟包 3% 交付延遲 p99＝37 ms；改成這樣＝14 ms
+            // （修前 36 ms）；丟包 5% 時 114 → 15 ms，遲到被跳過的封包都是 0。
+            // 每個缺口仍各自有一整段 jitterMaxWait 的等待。
+            uint64_t gapBase = jb->slots[tidx].arrivalUs;
+            uint64_t gapAge = quicElapsedUs(now, gapBase);
+            if (gapAge < (uint64_t)jitterMaxWait)
+                return;
+            // §Q-PERF.7: 跳過前先看缺口是否屬於「仍有機會重建」的
+            // FEC 群組——是的話讓一拍（quicJitterPoll 每 ~1ms 再來），
+            // 否則 timeout 把馬上能重建的封包跳掉，重建變 late 插入
+            // 白做工（T2 實測 8% 丟包下 906 次輸給 10ms floor）。
+            // 絕對上限 3×maxWait 防止 parity 也全丟時卡住交付。
+            if (ft == QUIC_FLOW_VIDEO &&
+                gapAge < (uint64_t)jitterMaxWait * 3 &&
+                quicFecGapStillCompletable(jb->deliverNextSeq, i, now,
+                                           jitterMaxWait)) {
+                jb->fecDeferred++;
+                return;
             }
+            // §5a.fix: i 是正確的跳過距離（uint16_t 模加法保證正）。
+            // 舊寫法 (uint64_t)(trySeq - deliverNextSeq) 在 uint16_t
+            // 邊界繞回時，int 升型導致負值轉 uint64_t 造成溢位。
+            // §Q-ACCT：跳過的序號範圍（和 server 端送出紀錄對帳用；每行程最多 30 行）
+            {
+                static int acctSkipLogs = 0;
+                if (ft == QUIC_FLOW_VIDEO && acctSkipLogs < 30) {
+                    acctSkipLogs++;
+                    Limelog("[VIPLE-MPQUIC] §Q-ACCT skip seq=%u count=%d sinceDeliver=%lluus gapAge=%lluus buffered=%d\n",
+                            (unsigned)jb->deliverNextSeq, i,
+                            (unsigned long long)quicElapsedUs(now, jb->lastDeliverUs),
+                            (unsigned long long)gapAge,
+                            jb->bufferedCount);
+                }
+            }
+            jb->timedOut += (uint64_t)i;
+            jb->timeoutEvents++; // §5a.r3 診斷：timeout 事件次數
+            // §5a.r4 Fix Q.5：記錄這次 timeout 跳過的 seq 範圍
+            // [deliverNextSeq, +i)，供 diff<0 分支判定遲到封包是否真的
+            // 被 timeout 跳過（vs FEC 冗餘遲到）。i 必 >=1（slot 空才會
+            // 進到 timeout 跳過）。
+            jb->lastSkipFrom = jb->deliverNextSeq;
+            jb->lastSkipCount = i;
+            jb->lastSkipUs = now;
+            jb->deliverNextSeq = (uint16_t)(jb->deliverNextSeq + i);
+            quicJitterDeliver(ctx, jb, ft);
+            break;
         }
     }
 }
@@ -3740,7 +3765,7 @@ static int quicFecGapStillCompletable(uint16_t startSeq, int count,
     uint64_t ageCap = (uint64_t)jitterMaxWaitUs * 2;
     for (int g = 0; g < QUIC_FEC_MAX_GROUPS; g++) {
         QUIC_FEC_GROUP* grp = &g_fecGroups[g];
-        if (!grp->active || now - grp->createTimeUs > ageCap)
+        if (!grp->active || quicElapsedUs(now, grp->createTimeUs) > ageCap)
             continue;
         int have = 0;
         for (int b = 0; b < QUIC_FEC_DATA_SHARDS; b++)
@@ -3861,7 +3886,7 @@ static void quicFecOnShard(QUIC_TRANSPORT_CTX* ctx, unsigned char ft,
         uint64_t expiryUs = (uint64_t)quicJitterComputeMaxWait(ctx) * 2;
         if (expiryUs < 50000) expiryUs = 50000;
         if (grp->active && (grp->baseSeq != baseSeq ||
-                            now - grp->createTimeUs > expiryUs)) {
+                            quicElapsedUs(now, grp->createTimeUs) > expiryUs)) {
             if ((grp->dataPresent & 0x0F) != 0x0F)
                 g_fecEvictedIncomplete++; // §Q-PERF.3 診斷
             grp->active = 0;
