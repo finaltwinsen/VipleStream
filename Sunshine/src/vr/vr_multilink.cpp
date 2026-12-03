@@ -837,6 +837,25 @@ namespace vr::multilink {
       }
     }
 
+    /// §VR-LINK-PUNCH：Linux 主機的狀態防火牆（ufw／firewalld／nftables 的 ct state established）會丟掉
+    /// 沒有連線狀態的入站 UDP。多連線的埠是臨時綁的（bind 0），不在一般放行的串流埠裡，client 的 PING 到不了，
+    /// 於是永遠沒有 PONG、連線不確認，影像退回主通道、補包與 T_MV（協力補幀向量）無路可送。
+    /// 2026-12-03 CachyOS 實測（ufw 預設 DROP、只放行 47998-48000/48002/48010）：kernel log 的 [UFW BLOCK]
+    /// 正好是 client → 這幾顆臨時埠，link 的 rx ping=0。先從同一顆 socket 朝 client 的影像端點送一個短封包，
+    /// conntrack 就會把 client 回來的 PING 當成已建立的流量。封包只有 4 個 0：比連線標頭短，
+    /// client（含已發佈版）的 onVideoCtrl 直接丟掉。不要打音訊 socket：那邊收到的資料報會直接交去解碼。
+    /// 只在 Linux 做：Windows 的安裝程式是對執行檔開防火牆例外，臨時埠本來就收得到。
+    void punch_return_path(link_t &L) {
+#if defined(__linux__)
+      static constexpr uint8_t kPunch[4] = {0, 0, 0, 0};
+      boost::system::error_code ec;
+      std::lock_guard sk {L.sock_mtx};
+      L.video_sock.send_to(asio::buffer(kPunch), L.client_video, 0, ec);
+#else
+      (void) L;
+#endif
+    }
+
     /// 補包佇列裡有東西就全部送掉（tx 執行緒）
     void flush_repairs(link_t &L) {
       for (;;) {
@@ -867,7 +886,38 @@ namespace vr::multilink {
       // 多連線這條路的影像與補包會排在後面。
       platf::adjust_thread_priority(platf::thread_priority_e::high);
       L.hp = platf::create_high_precision_timer();
+#if defined(__linux__)
+      const int64_t punch_start_ns = to_ns(clock::now());
+      int64_t last_punch_ns = 0;
+      bool punch_confirmed_logged = false;
+      bool punch_warned = false;
+#endif
       while (!stop.load(std::memory_order_relaxed) && !L.retire.load(std::memory_order_relaxed)) {
+#if defined(__linux__)
+        // §VR-LINK-PUNCH：還沒確認（或確認已過期）就每 200 ms 打一次。client 每 250 ms 送 PING，洞一開下一發就進得來。
+        // 確認之後 PING 持續進來，conntrack 的狀態一直是新的，不必再打。
+        {
+          const int64_t now_ns = to_ns(clock::now());
+          if (!alive(L, now_ns)) {
+            if (now_ns - last_punch_ns >= 200'000'000) {
+              punch_return_path(L);
+              last_punch_ns = now_ns;
+            }
+            // 打了 5 秒還一個 PING 都沒收到＝這條路不通（打洞擋不住的防火牆、或 client 端擋了）。
+            // 場次照常：影像走主通道，這條連線的補包與 T_MV 不會有；client 收不到 T_MV 會自己退回本機補幀。
+            if (!punch_warned && L.last_ping_ns.load(std::memory_order_relaxed) == 0 && now_ns - punch_start_ns >= 5'000'000'000) {
+              punch_warned = true;
+              BOOST_LOG(warning) << "[VIPLE-VR-LINK] link " << (int) L.id << " no client ping after 5 s on UDP port " << L.server_video_port
+                                 << "; the host firewall probably drops it. This link stays down: video uses the main channel,"
+                                 << " no repair or server-assisted vectors on it. Allow inbound UDP from the client to this process to fix it";
+            }
+          } else if (!punch_confirmed_logged) {
+            punch_confirmed_logged = true;
+            BOOST_LOG(info) << "[VIPLE-VR-LINK] link " << (int) L.id << " confirmed "
+                            << (now_ns - punch_start_ns) / 1'000'000 << " ms after start (return-path punch on)";
+          }
+        }
+#endif
         batch_t b;
         {
           std::unique_lock lk {L.mtx};
