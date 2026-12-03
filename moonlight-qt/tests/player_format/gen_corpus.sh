@@ -12,6 +12,7 @@
 # 中繼資料版本：mp4 的 Google Spherical V1（XMP）／V2（st3d＋sv3d，inject_sv.py）、mkv 的 StereoMode、H.264 frame packing SEI。
 #
 # 用法：bash gen_corpus.sh <輸出目錄> [holdout]（約 2 分鐘、120 MB）。輸出 manifest.tsv：檔名<TAB>正確格式<TAB>中繼資料種類
+# 會用亂數的來源（perlin、life、cellauto、sierpinski、gradients）都固定種子（gradients 的顏色與方向預設是另一個不吃 seed 的亂數，所以明寫），同一台機器、同一版 FFmpeg 重產的語料一致，判斷結果可重現。
 # holdout＝另一組沒有拿來調參數的片段：換圖樣、換視差（1°／4°）、換解析度，檢查判斷規則是不是只對調參數的那一組有效
 set -euo pipefail
 OUT=${1:?output dir}
@@ -35,15 +36,15 @@ mkpano() {  # $1 名稱 $2..$7 六個來源（立方體貼圖）
       -map "[o]" -r 10 $ENC "pano_$n.mp4"
 }
 if [ "$SET" = holdout ]; then
-mkpano A "rgbtestsrc=s=512x512:r=10" "perlin=s=512x512:r=10:octaves=2:persistence=0.7" "gradients=s=512x512:r=10:n=5" \
-         "mandelbrot=s=512x512:r=10:start_scale=1.5:inner=period" "life=s=512x512:r=10:ratio=0.5:mold=30" "pal100bars=s=512x512:r=10"
-mkpano B "zoneplate=s=512x512:r=10:kx2=40:ky2=40" "yuvtestsrc=s=512x512:r=10" "perlin=s=512x512:r=10:octaves=7:persistence=0.4" \
-         "cellauto=s=512x512:r=10:rule=30" "testsrc2=s=512x512:r=10" "allyuv"
+mkpano A "rgbtestsrc=s=512x512:r=10" "perlin=s=512x512:r=10:octaves=2:persistence=0.7:random_mode=seed:random_seed=101" "gradients=s=512x512:r=10:n=5:c0=red:c1=yellow:c2=green:c3=blue:c4=white:x0=0:y0=0:x1=511:y1=511:seed=102" \
+         "mandelbrot=s=512x512:r=10:start_scale=1.5:inner=period" "life=s=512x512:r=10:ratio=0.5:mold=30:seed=103" "pal100bars=s=512x512:r=10"
+mkpano B "zoneplate=s=512x512:r=10:kx2=40:ky2=40" "yuvtestsrc=s=512x512:r=10" "perlin=s=512x512:r=10:octaves=7:persistence=0.4:random_mode=seed:random_seed=104" \
+         "cellauto=s=512x512:r=10:rule=30:seed=105" "testsrc2=s=512x512:r=10" "allyuv"
 YAW_A=1.0; YAW_B=4.0
 else
-mkpano A "testsrc2=s=512x512:r=10" "mandelbrot=s=512x512:r=10" "perlin=s=512x512:r=10" "life=s=512x512:r=10:mold=10:ratio=0.3" \
-         "cellauto=s=512x512:r=10:rule=110" "sierpinski=s=512x512:r=10"
-mkpano B "perlin=s=512x512:r=10:octaves=5" "smptehdbars=s=512x512:r=10" "zoneplate=s=512x512:r=10" "testsrc=s=512x512:r=10" \
+mkpano A "testsrc2=s=512x512:r=10" "mandelbrot=s=512x512:r=10" "perlin=s=512x512:r=10:random_mode=seed:random_seed=106" "life=s=512x512:r=10:mold=10:ratio=0.3:seed=107" \
+         "cellauto=s=512x512:r=10:rule=110:seed=108" "sierpinski=s=512x512:r=10:seed=109"
+mkpano B "perlin=s=512x512:r=10:octaves=5:random_mode=seed:random_seed=110" "smptehdbars=s=512x512:r=10" "zoneplate=s=512x512:r=10" "testsrc=s=512x512:r=10" \
          "mandelbrot=s=512x512:r=10:start_scale=0.5" "colorspectrum=s=512x512:r=10"
 YAW_A=2.5; YAW_B=2.5
 fi
@@ -105,14 +106,14 @@ done
 # 一般的平面片：16:9 測試圖樣、2.39:1 加黑邊、4:3、1:1
 $FF -f lavfi -t $DUR -i "testsrc2=s=1920x1080:r=10" $ENC cplain_169.mp4; emit cplain_169.mp4 flat none
 $FF -f lavfi -t $DUR -i "mandelbrot=s=1920x804:r=10" -vf "pad=1920:1080:0:138:black" $ENC cplain_239lb.mp4; emit cplain_239lb.mp4 flat none
-$FF -f lavfi -t $DUR -i "perlin=s=1440x1080:r=10:octaves=4" $ENC cplain_43.mp4; emit cplain_43.mp4 flat none
-$FF -f lavfi -t $DUR -i "life=s=1080x1080:r=10:mold=10:ratio=0.2" $ENC cplain_square.mp4; emit cplain_square.mp4 flat none
+$FF -f lavfi -t $DUR -i "perlin=s=1440x1080:r=10:octaves=4:random_mode=seed:random_seed=111" $ENC cplain_43.mp4; emit cplain_43.mp4 flat none
+$FF -f lavfi -t $DUR -i "life=s=1080x1080:r=10:mold=10:ratio=0.2:seed=112" $ENC cplain_square.mp4; emit cplain_square.mp4 flat none
 $FF -f lavfi -t $DUR -i "smptehdbars=s=1920x1080:r=10" $ENC cplain_bars.mp4; emit cplain_bars.mp4 flat none
 
 # ── 中繼資料版本 ──
 # mkv StereoMode（matroska 的 stereo_mode 標籤）
-$FF -i cflathsbs_A.mp4 -c copy -metadata:s:v:0 stereo_mode=left_right mflathsbs_A.mkv; emit mflathsbs_A.mkv flat-sbs mkv-stereo
-$FF -i c360tb_S.mp4 -c copy -metadata:s:v:0 stereo_mode=top_bottom m360tb_S.mkv; emit m360tb_S.mkv 360-tb mkv-stereo
+$FF -i cflathsbs_A.mp4 -c copy -fflags +bitexact -metadata:s:v:0 stereo_mode=left_right mflathsbs_A.mkv; emit mflathsbs_A.mkv flat-sbs mkv-stereo
+$FF -i c360tb_S.mp4 -c copy -fflags +bitexact -metadata:s:v:0 stereo_mode=top_bottom m360tb_S.mkv; emit m360tb_S.mkv 360-tb mkv-stereo
 # H.264 frame packing SEI（3＝左右、4＝上下）
 $FF -i cflathsbs_B.mp4 -c:v libx264 -preset veryfast -crf 26 -g 5 -pix_fmt yuv420p -x264-params frame-packing=3 -an sflathsbs_B.mp4
 emit sflathsbs_B.mp4 flat-sbs sei

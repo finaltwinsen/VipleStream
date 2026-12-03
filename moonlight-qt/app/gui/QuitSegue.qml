@@ -5,6 +5,7 @@ import ComputerManager 1.0
 import Session 1.0
 
 Item {
+    id: quitSegue
     property string appName
     property var quitRunningAppFn
     property Session nextSession : null
@@ -15,6 +16,9 @@ Item {
     property string stageText : qsTr("Quitting %1...").arg(appName)
     // §REVIEW-1104：失敗時先留在這一頁，等錯誤對話框關掉才 pop
     property bool popAfterErrorDialog : false
+    // §REVIEW-1203：離開 StackView 後要做的收尾（DesktopLaunchSegue 用它銷毀自己與它的 AppModel）。
+    // 設了這個的建立者也要求這一頁自己銷毀（createObject 建的頁 StackView 不會銷毀）。
+    property var cleanupFn : null
 
     function quitAppCompleted(error)
     {
@@ -62,6 +66,17 @@ Item {
 
         // Disconnect the signal
         ComputerManager.quitAppCompleted.disconnect(quitAppCompleted)
+    }
+
+    StackView.onRemoved: {
+        if (cleanupFn) {
+            var fn = cleanupFn
+            cleanupFn = null
+            Qt.callLater(function() {
+                fn()
+                quitSegue.destroy()
+            })
+        }
     }
 
     Row {

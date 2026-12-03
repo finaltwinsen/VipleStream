@@ -198,9 +198,11 @@ inline bool fromFileName(const std::string& fileName, Format* out)
 // 標記表（2026-12-01 擴充；大小寫與分隔符號不拘，以非英數字元切開）：
 //   360：360、360vr、vr360、360x180、equirect、erp、mono360（＝360 單眼）、360mono、360tb／360ou／360sbs／360lr（黏在一起）
 //   180：180、vr180、180vr、180x180、half360、180mono、180sbs／180lr／180tb、180_3dh 這類分開寫的也行
-//   魚眼：fisheye、fish、fe、dualfisheye、fisheye180／fisheye190／fisheye200…、mkx200／mkx220（視角 200／220）、vrca220（220）、
-//         rf52（Canon RF 5.2 mm 雙魚眼，190）
-//   左右：sbs、lr、3dh、hsbs、fsbs、halfsbs、fullsbs、sidebyside、leftright、stereo、rl（右左也當左右，畫面不交換）
+//   魚眼：fisheye、fisheyes、dualfisheye、fisheye180／fisheye190／fisheye200…、fe190（fe 後面接視角）、mkx200／mkx220（視角 200／220）、
+//         vrca220（220）、rf52（Canon RF 5.2 mm 雙魚眼，190）
+//         §REVIEW-1203：單獨的「fish」「fe」不算（「Fish tank」「Santa Fe」會被判成魚眼）。
+//   左右：sbs、lr、3dh、hsbs、fsbs、halfsbs、fullsbs、sidebyside、leftright、stereo；
+//         rl（右左也當左右，畫面不交換）只在同一個檔名也有 180／360／魚眼這類投影標記時才採用（「rl_vs_bots」不算）
 //   上下：tb、ou、3dv、tab、htab、hou、overunder、topbottom、halftab、fulltab
 //   單眼：mono、2d
 //   等角立方體：eac
@@ -237,6 +239,7 @@ inline NameTags nameTags(const std::string& fileName)
         tokens.push_back(cur);
     }
     bool is180 = false, is360 = false, lr = false, tb = false, mono = false, eac = false, fish = false;
+    bool rl = false;
     int fov = 0;
     for (const std::string& k : tokens) {
         if (k == "360" || k == "360vr" || k == "vr360" || k == "360x180" || k == "equirect" || k == "erp" || k == "mono360") {
@@ -248,7 +251,7 @@ inline NameTags nameTags(const std::string& fileName)
         else if (k == "180" || k == "vr180" || k == "180vr" || k == "180x180" || k == "half360") {
             is180 = true;
         }
-        else if (k == "fisheye" || k == "fish" || k == "fe" || k == "dualfisheye" || k == "fisheyes") {
+        else if (k == "fisheye" || k == "dualfisheye" || k == "fisheyes") {
             fish = true;
         }
         else if ((k.compare(0, 7, "fisheye") == 0 && k.size() > 7 && std::isdigit(static_cast<unsigned char>(k[7]))) ||
@@ -268,7 +271,10 @@ inline NameTags nameTags(const std::string& fileName)
             fish = true;
             fov = k == "dualfish" ? 0 : 190;
         }
-        else if (k == "sbs" || k == "lr" || k == "rl" || k == "3dh" || k == "hsbs" || k == "fsbs" || k == "halfsbs" ||
+        else if (k == "rl") {
+            rl = true;  // 迴圈後看有沒有投影標記才決定
+        }
+        else if (k == "sbs" || k == "lr" || k == "3dh" || k == "hsbs" || k == "fsbs" || k == "halfsbs" ||
                  k == "fullsbs" || k == "sidebyside" || k == "leftright" || k == "stereo") {
             lr = true;
         }
@@ -304,6 +310,9 @@ inline NameTags nameTags(const std::string& fileName)
                 }
             }
         }
+    }
+    if (rl && (fish || is360 || is180)) {
+        lr = true;
     }
     if (fish) {
         out.projection = static_cast<int>(Projection::Fisheye);
@@ -441,6 +450,13 @@ inline int selfTest(const std::function<void(const char* name, bool ok, const st
         {"raw_RF52.mp4", "fisheye190-sbs"},
         {"drone-360x180.mp4", "360-mono"},
         {"Coffee.mp4", nullptr},
+        // §REVIEW-1203：太常見的短字不當標記；rl 只在有投影標記時才算左右
+        {"Santa Fe road trip.mp4", nullptr},
+        {"Fish tank.mp4", nullptr},
+        {"rl_vs_bots.mp4", nullptr},
+        {"beach_180_RL.mp4", "180-sbs"},
+        {"cam_fe190_rl.mp4", "fisheye190-sbs"},
+        {"dual_FISHEYE_LR.mp4", "fisheye-sbs"},
     };
     int idx = 0;
     for (const NameCase& c : kNames) {

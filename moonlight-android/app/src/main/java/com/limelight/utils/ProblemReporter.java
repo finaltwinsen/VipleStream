@@ -16,6 +16,7 @@ import android.text.Editable;
 import android.text.InputType;
 import android.text.TextWatcher;
 import android.util.Log;
+import android.view.View;
 import android.view.ViewGroup;
 import android.widget.CheckBox;
 import android.widget.CompoundButton;
@@ -522,9 +523,16 @@ public final class ProblemReporter {
                         }
                     }
                 })
-                .setPositiveButton(R.string.report_problem_open_github, new DialogInterface.OnClickListener() {
+                // §REVIEW-1203：listener 先給 null，顯示後才換成不會自動關閉的 View listener（標準 AlertDialog 的按鈕
+                // 在 listener 之後一定 dismiss，描述太短或被頻率限制擋下時使用者打的字會跟著不見）
+                .setPositiveButton(R.string.report_problem_open_github, null);
+        final AlertDialog dlg = builder.create();
+        dlg.setOnShowListener(new DialogInterface.OnShowListener() {
+            @Override
+            public void onShow(DialogInterface shown) {
+                dlg.getButton(DialogInterface.BUTTON_POSITIVE).setOnClickListener(new View.OnClickListener() {
                     @Override
-                    public void onClick(DialogInterface dialog, int which) {
+                    public void onClick(View v) {
                         final String rawTitle = titleInput.getText().toString();
                         final String rawDesc = descInput.getText().toString();
                         // §VIPLE-REPORT-ABUSE：描述太短先擋下（issue form 也要求必填）。
@@ -546,6 +554,7 @@ public final class ProblemReporter {
                                     + (needsUpload ? "upload" : "open"));
                             return;
                         }
+                        dlg.dismiss();
                         if (!needsUpload) {
                             String url = encodeGithubIssueUrl(
                                     buildTitle(activity, rawTitle),
@@ -557,7 +566,9 @@ public final class ProblemReporter {
                         uploadThenOpen(activity, diag, rawTitle, rawDesc);
                     }
                 });
-        builder.show();
+            }
+        });
+        dlg.show();
     }
 
     private static void uploadThenOpen(final Activity activity, final Diagnostics diag,

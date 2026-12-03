@@ -131,6 +131,7 @@ private:
     bool m_DetectPending = false;   // 播放器執行緒：在等畫面分析
     bool m_FormatTouched = false;   // 使用者在這一場換過格式（畫面分析的結果就不套用）
     std::vector<std::string> m_FormatOrder;
+    void keepFormatInOrder();      // 目前套用的格式排到 m_FormatOrder 第 0 名（只在播放器執行緒）
     QString m_FolderKey;            // 同一個資料夾手動選過的格式存在這裡（設定的鍵）
     std::thread m_ProbeThread;
     std::mutex m_ProbeMutex;

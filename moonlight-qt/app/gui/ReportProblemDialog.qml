@@ -36,6 +36,8 @@ NavigableDialog {
     closePolicy: uploading ? Popup.NoAutoClose : (Popup.CloseOnEscape | Popup.CloseOnPressOutside)
 
     function openDialog() {
+        // 先清快取：下面清空輸入框會觸發 refreshPreview，從這裡起到關閉都用同一份 GPU／OS／主機名稱
+        ProblemReporter.resetDiagnosticsCache()
         titleInput.text = ""
         descInput.text = ""
         // 每次開啟預設必為不勾選，不沿用上次狀態，也不更動常駐設定

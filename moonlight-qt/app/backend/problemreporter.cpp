@@ -30,6 +30,7 @@
 #include <dxgi.h>
 #elif defined(Q_OS_LINUX)
 #include <dlfcn.h>
+#include <cstddef>
 #include <cstdint>
 #include <vector>
 #endif
@@ -174,7 +175,9 @@ QString detectGpuString()
             uint32_t enabledExtensionCount;
             const char* const* ppEnabledExtensionNames;
         };
-        struct VkPhysicalDeviceLimits { uint8_t pad[504]; };
+        // §REVIEW-1203：真正的 VkPhysicalDeviceLimits 含 VkDeviceSize，要 8-byte 對齊；少了 alignas 時整個
+        // struct 只有 816 bytes，driver 寫滿 824 bytes 會寫出堆疊變數的範圍。下面的 static_assert 鎖住官方版面。
+        struct alignas(8) VkPhysicalDeviceLimits { uint8_t pad[504]; };
         struct VkPhysicalDeviceSparseProperties { uint32_t pad[5]; };
         struct VkPhysicalDeviceProperties {
             uint32_t apiVersion;
@@ -187,6 +190,10 @@ QString detectGpuString()
             VkPhysicalDeviceLimits limits;
             VkPhysicalDeviceSparseProperties sparseProperties;
         };
+        // 64-bit（x64／aarch64）的官方版面；32-bit 的官方 limits 比較小，這個自訂 struct 只會更大、不會寫出界。
+        static_assert(offsetof(VkPhysicalDeviceProperties, deviceName) == 20, "VkPhysicalDeviceProperties layout");
+        static_assert(sizeof(void*) != 8 || offsetof(VkPhysicalDeviceProperties, limits) == 296, "VkPhysicalDeviceProperties layout");
+        static_assert(sizeof(void*) != 8 || sizeof(VkPhysicalDeviceProperties) == 824, "VkPhysicalDeviceProperties layout");
         using PFN_vkGetInstanceProcAddr = void* (*)(VkInstance, const char*);
         using PFN_vkCreateInstance = int (*)(const VkInstanceCreateInfo*, const void*, VkInstance*);
         using PFN_vkDestroyInstance = void (*)(VkInstance, const void*);
@@ -360,6 +367,40 @@ ProblemReporter::ProblemReporter(QObject* parent)
 {
 }
 
+void ProblemReporter::resetDiagnosticsCache()
+{
+    m_HaveSecrets = false;
+    m_HaveSystemInfo = false;
+    m_CachedSecrets.clear();
+    m_CachedOs.clear();
+    m_CachedGpu.clear();
+}
+
+const QStringList& ProblemReporter::cachedSecrets() const
+{
+    if (!m_HaveSecrets) {
+        m_CachedSecrets = collectKnownSecrets();
+        m_HaveSecrets = true;
+    }
+    return m_CachedSecrets;
+}
+
+const QString& ProblemReporter::cachedOsString() const
+{
+    if (!m_HaveSystemInfo) {
+        m_CachedOs = detectOsString();
+        m_CachedGpu = detectGpuString();
+        m_HaveSystemInfo = true;
+    }
+    return m_CachedOs;
+}
+
+const QString& ProblemReporter::cachedGpuString() const
+{
+    cachedOsString();
+    return m_CachedGpu;
+}
+
 QString ProblemReporter::sanitizeForIssue(const QString& text, const QStringList& extraSecrets)
 {
     QString s = LogRedactor::redact(text, extraSecrets);
@@ -459,6 +500,38 @@ QString ProblemReporter::encodeGithubIssueUrl(const QString& title, const QVaria
     if (encoded.size() <= maxUrlLength) {
         return encoded;
     }
+    // §REVIEW-1203：剩下的是平台、版本、LogDrop 代碼這些短欄位；中文標題每字 percent-encode 成 9 字元，
+    // 先二分截短標題（必要時整個拿掉），不要直接退回連平台與代碼都沒有的空白表單。
+    {
+        const QString original = t;
+        auto clipTitle = [&original](int n) -> QString {
+            if (n <= 0) {
+                return QString();
+            }
+            if (n >= original.size()) {
+                return original;
+            }
+            QString clipped = clipUtf16Safe(original, n);
+            clipped += QStringLiteral("...");
+            return clipped;
+        };
+        int lo = 0;
+        int hi = original.size();
+        int bestLen = -1;
+        while (lo <= hi) {
+            const int mid = lo + (hi - lo) / 2;
+            if (buildIssueFormUrl(clipTitle(mid), f).size() <= maxUrlLength) {
+                bestLen = mid;
+                lo = mid + 1;
+            }
+            else {
+                hi = mid - 1;
+            }
+        }
+        if (bestLen >= 0) {
+            return buildIssueFormUrl(clipTitle(bestLen), f);
+        }
+    }
     return buildIssueFormUrl(QString(), QVariantMap {});
 }
 
@@ -517,7 +590,7 @@ QVariantMap ProblemReporter::checkRateLimit(const QString& kind, bool consume)
 QVariantMap ProblemReporter::collectDiagnostics(bool vrActive, const QString& serverVersion) const
 {
     const StreamingPreferences* prefs = StreamingPreferences::get();
-    const QStringList secrets = collectKnownSecrets();
+    const QStringList& secrets = cachedSecrets();
 
     QString platform;
 #if defined(Q_OS_WIN32)
@@ -537,8 +610,8 @@ QVariantMap ProblemReporter::collectDiagnostics(bool vrActive, const QString& se
 
     const QString clientVer = QString::fromLatin1(VERSION_STR);
     const QString srvVer = serverVersion.trimmed().isEmpty() ? QStringLiteral("unknown") : serverVersion.trimmed();
-    const QString osStr = sanitizeForIssue(detectOsString(), secrets);
-    const QString gpuStr = sanitizeForIssue(detectGpuString(), secrets);
+    const QString osStr = sanitizeForIssue(cachedOsString(), secrets);
+    const QString gpuStr = sanitizeForIssue(cachedGpuString(), secrets);
 
     const QString resStr = prefs->autoResolution
             ? QStringLiteral("auto")
@@ -581,7 +654,7 @@ QVariantMap ProblemReporter::prepareIssueUrls(const QString& userTitle,
                                               bool logUploadAttempted,
                                               const QString& logError) const
 {
-    const QStringList secrets = collectKnownSecrets();
+    const QStringList& secrets = cachedSecrets();
     const QVariantMap diag = collectDiagnostics(vrActive, serverVersion);
 
     const QString platform = diag.value(QStringLiteral("platform")).toString();

@@ -29,6 +29,9 @@ public:
     Q_INVOKABLE bool openIssueUrl(const QString& url);
     Q_INVOKABLE void copyToClipboard(const QString& text) const;
     Q_INVOKABLE void logAction(const QString& action) const;
+    // §REVIEW-1203：對話框每打一個字就會重組網址；偵測 GPU（DXGI factory／Vulkan instance）、OS 字串與
+    // 讀 QSettings 的已知主機名稱只在開啟對話框時做一次。openDialog 先呼叫這個清掉上一次的快取。
+    Q_INVOKABLE void resetDiagnosticsCache();
     // §VIPLE-REPORT-ABUSE：本機節流。kind = "open"（開啟 issue 頁）或 "upload"（附 log）。
     // consume=true 且允許時才記下這次；回傳 allowed／reason／retryAfterSeconds／dailyRemaining。
     Q_INVOKABLE QVariantMap checkRateLimit(const QString& kind, bool consume);
@@ -46,5 +49,15 @@ signals:
     void lastOpenedUrlChanged();
 
 private:
+    // 快取的去識別化輸入（清掉後下一次 collectDiagnostics／prepareIssueUrls 重新取得）
+    const QStringList& cachedSecrets() const;
+    const QString& cachedOsString() const;
+    const QString& cachedGpuString() const;
+
     QString m_LastOpenedUrl;
+    mutable bool m_HaveSecrets = false;
+    mutable bool m_HaveSystemInfo = false;
+    mutable QStringList m_CachedSecrets;
+    mutable QString m_CachedOs;
+    mutable QString m_CachedGpu;
 };

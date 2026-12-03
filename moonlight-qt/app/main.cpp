@@ -885,26 +885,33 @@ LONG WINAPI UnhandledExceptionHandler(struct _EXCEPTION_POINTERS *ExceptionInfo)
     crashWriteSidecar(crashId);
 
     // §REVIEW-1119：swprintf_s 寫進固定的 MAX_PATH。log 目錄太深時路徑放不下，會直接中止例外處理，WER 接手不到。
-    // 改用 QString 組路徑。CreateFileW 放不下就走下面的失敗分支，仍然回 EXCEPTION_CONTINUE_SEARCH。
-    const QString qDmpFileName = QDir::toNativeSeparators(Path::getLogDir())
-            + QStringLiteral("\\VipleStream-")
-            + QString::number(crashId)
-            + QStringLiteral(".dmp");
-
-    // §VIPLE-CRASH：診斷行先進 log（在 Minidump 那行之前：logdrop 認得 dump 行時，這幾行一定也已落地）
-    {
-        char* line = s_CrashDiag;
-        while (line != nullptr && *line != '\0') {
-            char* nl = strchr(line, '\n');
-            if (nl != nullptr) {
-                *nl = '\0';
-            }
-            qCritical("%s", line);
-            line = nl != nullptr ? nl + 1 : nullptr;
+    // CreateFileW 放不下就走下面的失敗分支，仍然回 EXCEPTION_CONTINUE_SEARCH。
+    // §REVIEW-1203（LOGFIX-B）：傾印檔寫好之前不配置記憶體、不碰 log（當機的執行緒可能正持有 heap 鎖或 log 鎖，
+    // 這時再 new／qCritical 會死結，連傾印檔都寫不出來）。路徑用安裝處理常式時記好的 log 目錄、組在靜態緩衝區；
+    // 沒記到目錄（不該發生）才退回 QString。診斷內容已經由 crashWriteSidecar() 同步寫進 .crash.txt。
+    static wchar_t dmpPath[1200];
+    static char dmpName[64];
+    _snprintf_s(dmpName, sizeof(dmpName), _TRUNCATE, "VipleStream-%llu.dmp", crashId);
+    bool dmpPathOk = false;
+    if (s_CrashLogDirW[0] != L'\0') {
+        dmpPathOk = _snwprintf_s(dmpPath, _countof(dmpPath), _TRUNCATE, L"%s\\VipleStream-%llu.dmp", s_CrashLogDirW, crashId) > 0;
+    }
+    else {
+        const QString qDmpFileName = QDir::toNativeSeparators(Path::getLogDir())
+                + QStringLiteral("\\VipleStream-")
+                + QString::number(crashId)
+                + QStringLiteral(".dmp");
+        if (qDmpFileName.size() < (int)_countof(dmpPath)) {
+            memcpy(dmpPath, qDmpFileName.utf16(), (size_t)qDmpFileName.size() * sizeof(wchar_t));
+            dmpPath[qDmpFileName.size()] = L'\0';
+            dmpPathOk = true;
         }
     }
-    HANDLE dumpHandle = CreateFileW(reinterpret_cast<LPCWSTR>(qDmpFileName.utf16()),
-                                    GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+
+    enum { DumpNotOpened, DumpWritten, DumpFailed } dumpResult = DumpNotOpened;
+    DWORD dumpError = 0;
+    HANDLE dumpHandle = dmpPathOk ? CreateFileW(dmpPath, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr)
+                                  : INVALID_HANDLE_VALUE;
     if (dumpHandle != INVALID_HANDLE_VALUE) {
         MINIDUMP_EXCEPTION_INFORMATION info;
 
@@ -924,19 +931,43 @@ LONG WINAPI UnhandledExceptionHandler(struct _EXCEPTION_POINTERS *ExceptionInfo)
                                &info,
                                nullptr,
                                nullptr)) {
-            // §LOGDROP-1127：log 會被匿名上傳，只寫檔名（目錄是固定的 log 目錄，帶著使用者名稱沒有幫助）。
-            // §VIPLE-CRASH：不可用 qCritical() << QString——QDebug 會替字串加引號，logdrop 的 crashDumpName() 因此
-            // 認不出 `"VipleStream-<id>.dmp"`（結尾是引號），12-03 匿名 log 三次當機全被標成 unclean-exit。
-            qCritical("Unhandled exception! Minidump written to: %s", QFileInfo(qDmpFileName).fileName().toUtf8().constData());
+            dumpResult = DumpWritten;
         }
         else {
-            qCritical() << "Unhandled exception! Failed to write dump:" << GetLastError();
+            dumpResult = DumpFailed;
+            dumpError = GetLastError();
         }
 
         CloseHandle(dumpHandle);
     }
     else {
-        qCritical() << "Unhandled exception! Failed to open dump file:" << QFileInfo(qDmpFileName).fileName() << "with error" << GetLastError();
+        dumpError = dmpPathOk ? GetLastError() : ERROR_FILENAME_EXCED_RANGE;
+    }
+
+    // §VIPLE-CRASH：診斷行進 log 要在 Minidump 那行之前（logdrop 認得 dump 行時，這幾行一定也已落地）；
+    // 傾印檔已經寫完，這裡就算卡在 log 鎖上，dump 與 .crash.txt 都已經在磁碟上。
+    {
+        char* line = s_CrashDiag;
+        while (line != nullptr && *line != '\0') {
+            char* nl = strchr(line, '\n');
+            if (nl != nullptr) {
+                *nl = '\0';
+            }
+            qCritical("%s", line);
+            line = nl != nullptr ? nl + 1 : nullptr;
+        }
+    }
+    if (dumpResult == DumpWritten) {
+        // §LOGDROP-1127：log 會被匿名上傳，只寫檔名（目錄是固定的 log 目錄，帶著使用者名稱沒有幫助）。
+        // §VIPLE-CRASH：不可用 qCritical() << QString——QDebug 會替字串加引號，logdrop 的 crashDumpName() 因此
+        // 認不出 `"VipleStream-<id>.dmp"`（結尾是引號），12-03 匿名 log 三次當機全被標成 unclean-exit。
+        qCritical("Unhandled exception! Minidump written to: %s", dmpName);
+    }
+    else if (dumpResult == DumpFailed) {
+        qCritical() << "Unhandled exception! Failed to write dump:" << dumpError;
+    }
+    else {
+        qCritical() << "Unhandled exception! Failed to open dump file:" << dmpName << "with error" << dumpError;
     }
 
     // §LOGDROP-1127：上面那幾行還在非同步佇列裡；刷完才睡，下一次啟動的 crash 上傳才看得到 .dmp 檔名。

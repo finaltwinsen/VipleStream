@@ -377,6 +377,7 @@ int PlayerSession::run(QString* error)
             m_FormatSource = playerfmt::Source::Metadata;
         }
     }
+    keepFormatInOrder();
     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-PLAYER] format %s (from %s)", playerfmt::name(m_Format).c_str(),
                 playerfmt::sourceName(m_FormatSource));
     // §VR-PLAYER-DETECT：另一條執行緒解幾張分散的畫面（軟體解碼、不碰播放用的硬體解碼器），做完由 pollDetect() 收
@@ -905,18 +906,39 @@ void PlayerSession::pollDetect()
     else if (!changed) {
         m_DetectConf = std::max(m_DetectConf, d.confidence);
     }
+    keepFormatInOrder();
     // 提示：換了格式，或沒有把握（不論換了沒有）。控制列的格式鈕下一個就是第二可能的。一般的平面片判成平面、沒有換的話不提示
     // （大部分的片子都是這種，每次都跳「不確定」很煩）
     const bool plainFlat = m_Format.projection == playerfmt::Projection::Flat && m_Format.stereo == playerfmt::Stereo::Mono;
     if (m_Xr != nullptr && (changed || (d.confidence < playerdetect::kConfidentAt && !plainFlat))) {
         const QString label = formatLabel(m_Format);
-        const QString next = d.ranked.size() > 1 ? formatLabel(d.ranked[1].format) : QString();
+        // 格式鈕的下一個（keepFormatInOrder 之後 m_FormatOrder[0] 是目前格式）
+        playerfmt::Format nextFmt;
+        const QString next = m_FormatOrder.size() > 1 && playerfmt::parse(m_FormatOrder[1], &nextFmt) ? formatLabel(nextFmt)
+                             : d.ranked.size() > 1 ? formatLabel(d.ranked[1].format) : QString();
         m_Xr->showToast(d.confidence >= playerdetect::kConfidentAt
                             ? tr("Picture format: %1 (detected)").arg(label)
                             : tr("Picture format: %1? Not sure - the Format button switches to %2").arg(label, next),
                         5000);
     }
     updatePanel(true);
+}
+
+void PlayerSession::keepFormatInOrder()
+{
+    // §REVIEW-1203：目前套用的格式（webProjection 改過、或分析結果沒把握而沿用的）排到第 0 名，格式鈕繞一圈還回得來
+    if (m_FormatOrder.empty()) {
+        return;
+    }
+    const std::string cur = playerfmt::name(m_Format);
+    const auto it = std::find(m_FormatOrder.begin(), m_FormatOrder.end(), cur);
+    if (it == m_FormatOrder.begin()) {
+        return;
+    }
+    if (it != m_FormatOrder.end()) {
+        m_FormatOrder.erase(it);
+    }
+    m_FormatOrder.insert(m_FormatOrder.begin(), cur);
 }
 
 void PlayerSession::applyScreen()
@@ -974,14 +996,23 @@ void PlayerSession::handleCommands()
             const int n = static_cast<int>(sizeof(kFormatCycle) / sizeof(kFormatCycle[0]));
             std::string nextName;
             if (c.value < 0.0 && m_FormatOrder.size() > 1) {
-                const size_t top = std::min<size_t>(m_FormatOrder.size(), 6);
-                size_t at = top;
-                for (size_t i = 0; i < top; i++) {
-                    if (m_FormatOrder[i] == cur) {
-                        at = i;
+                // §REVIEW-1203：判斷的前 6 名之後接固定清單裡還沒出現的格式，整輪都按得到（只在前 6 名裡循環時，
+                // 不在前 6 名的格式——例如 webProjection 套用的 360eac-mono——一按就回不去）。目前格式不在清單裡時從第 0 名開始。
+                std::vector<std::string> cycle;
+                auto addOnce = [&cycle](const std::string& s) {
+                    if (std::find(cycle.begin(), cycle.end(), s) == cycle.end()) {
+                        cycle.push_back(s);
                     }
+                };
+                const size_t top = std::min<size_t>(m_FormatOrder.size(), 6);
+                for (size_t i = 0; i < top; i++) {
+                    addOnce(m_FormatOrder[i]);
                 }
-                nextName = m_FormatOrder[(at + 1) % top];
+                for (const char* f : kFormatCycle) {
+                    addOnce(f);
+                }
+                const auto it = std::find(cycle.begin(), cycle.end(), cur);
+                nextName = it == cycle.end() ? cycle.front() : cycle[(static_cast<size_t>(it - cycle.begin()) + 1) % cycle.size()];
             }
             if (c.value < 0.0) {
                 for (int i = 0; i < n; i++) {

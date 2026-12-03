@@ -186,5 +186,19 @@ int main(int argc, char** argv)
         if (!ok) std::printf("selftest FAIL %s: %s\n", name, detail.c_str());
     });
     std::printf("playerfmt selftest failures: %d\n", selfFail);
-    return (lenientTotal - lenientOk) + (mFull.total - mFull.ok) + selfFail;
+    // §REVIEW-1203：一般 2D 影片的檔名剛好含常見短字（Santa Fe、Fish、rl）時，不看畫面也要判成平面
+    int plainNameFail = 0;
+    for (const char* nm : {"Santa Fe road trip.mp4", "Fish tank.mp4", "rl_vs_bots.mp4", "FE fan meetup.mp4"}) {
+        playerdetect::Inputs in;
+        in.fileName = nm;
+        in.frameAspect = 16.0f / 9.0f;
+        const playerdetect::Decision d = playerdetect::decide(in);
+        const std::string got = playerfmt::name(d.format);
+        if (got != "flat") {
+            plainNameFail++;
+            std::printf("plain-name FAIL %s -> %s conf=%.2f (%s)\n", nm, got.c_str(), d.confidence, d.why.c_str());
+        }
+    }
+    std::printf("plain-name failures: %d\n", plainNameFail);
+    return (lenientTotal - lenientOk) + (mFull.total - mFull.ok) + selfFail + plainNameFail;
 }

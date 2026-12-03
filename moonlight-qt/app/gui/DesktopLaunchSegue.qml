@@ -213,7 +213,9 @@ Item {
                                            "appName": runningName,
                                            "quitRunningAppFn": function() { model.quitRunningApp() },
                                            "nextAppName": model.nameAt(idx),
-                                           "nextSession": model.createSessionForApp(idx)
+                                           "nextSession": model.createSessionForApp(idx),
+                                           // §REVIEW-1203：QuitSegue 離開 StackView 後才銷毀這一頁（連同 appModel），不然 keepAlive 讓它一直留著
+                                           "cleanupFn": function() { segue.destroy() }
                                        })
         stackView.replace(segue, q, StackView.Immediate)
     }
