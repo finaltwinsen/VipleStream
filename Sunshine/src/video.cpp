@@ -2619,6 +2619,8 @@ namespace video {
       software_encode_device->flat_mv_codec = encode_device->flat_mv_codec;
       software_encode_device->flat_mv_cell_log2 = encode_device->flat_mv_cell_log2;
       software_encode_device->flat_mv_fps = encode_device->flat_mv_fps;
+      // 事件驅動擷取（portal）走軟體編碼備援時也要帶著，不然自動停用又回頭看出幀間隔
+      software_encode_device->flat_mv_content_paced = encode_device->flat_mv_content_paced;
       software_encode_device->flat_mv_test_delay_ms = encode_device->flat_mv_test_delay_ms;
       software_encode_device->flat_mv_test_delay_secs = encode_device->flat_mv_test_delay_secs;
       software_encode_device->flat_mv_origin_x = encode_device->flat_mv_origin_x;
@@ -3290,10 +3292,14 @@ namespace video {
       if (vr_state && vr_refresh_events->peek()) {
         if (auto wave_frames = vr_refresh_events->pop(0ms)) {
           const int frames = std::clamp(*wave_frames, 1, 255);
+          // §VR-AV1-LOSS（2026-12-03）：AV1 不能靠 intra refresh 波恢復。丟一張之後的幀在解碼端缺參考，
+          // 頭盔的 AV1 硬體解碼器會整張放棄（HEVC 照解，破圖被 wave 洗掉），wave 送完畫面仍然是壞的。
+          // 所以 AV1 的 LOSS 一律用 IDR 當恢復點，照樣套下面的 VR cooldown。
+          const bool wave_needs_idr = config.videoFormat == 2;
           if (requested_idr_frame) {
             // 這一幀本來就要送 IDR：IDR 本身就是完整的恢復點，當成長度 1 的 wave
             vr_wave.start(1, VIPLE_VR_REFRESH_IDR);
-          } else if (session->request_intra_refresh(frames)) {
+          } else if (!wave_needs_idr && session->request_intra_refresh(frames)) {
             vr_wave.start(frames, VIPLE_VR_REFRESH_LOSS);
           } else {
             auto now = std::chrono::steady_clock::now();
@@ -3303,7 +3309,8 @@ namespace video {
               last_idr_emit = now;
               idr_emitted_once = true;  // 審查 11-21：非開場 IDR 已送出
               vr_wave.start(1, VIPLE_VR_REFRESH_IDR);
-              BOOST_LOG(info) << "[VIPLE-VR-ENC] idr reason=refresh-fallback f=" << frame_nr << " (encoder has no intra refresh)";
+              BOOST_LOG(info) << "[VIPLE-VR-ENC] idr reason=refresh-fallback f=" << frame_nr
+                              << (wave_needs_idr ? " (AV1 recovers with an IDR)"sv : " (encoder has no intra refresh)"sv);
             } else {
               // LOSS handler 已經回過 REFRESH_START，放棄會讓 client 空等 1 秒：cooldown 一到就補送
               // IDR（wave 維持 pending，期間的 LOSS 一律吸收）

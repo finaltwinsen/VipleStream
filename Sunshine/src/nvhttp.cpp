@@ -1456,6 +1456,12 @@ namespace nvhttp {
       // §HOTSPOT-ADAPT（2026-11-20）：回報熱點加入狀態（S2C HOTSPOT_STATUS）、收 C2S HOTSPOT_STATE。每個平台都宣告：
       // 沒有連熱點功能的平台回 UNSUPPORTED，頭盔不必空等
       vr_caps |= VIPLE_VR_SERVER_CAP_HOTSPOT_STATUS;
+      // §VR-AV1（2026-12-03）：VIPLE_VR_SERVER_CAP_VR_AV1 這一版刻意不宣告，新版 client 的 VR 因此一律走 HEVC。
+      // 原因：AV1 的 VR 場次只要有一張畫面救不回來，頭盔的 AV1 硬體解碼器之後每一張都放棄（缺參考就不解），
+      // intra refresh 波洗不掉，畫面一路花到場次結束（12-03 配戴的桌球與拳擊各發生一次）。
+      // 等 AV1 的丟幀恢復做好（參考幀失效，或丟幀後停送到完整畫面為止）、用真頭盔加丟包注入驗過，再在這裡加：
+      //   if (video::active_av1_mode >= 2) { vr_caps |= VIPLE_VR_SERVER_CAP_VR_AV1; }
+      // 條件要和下面 vr_negotiate 的 server_av1 一致。
       tree.put("root.VipleStreamVR", vr_caps);
       tree.put("root.VipleStreamVRProto", VIPLE_VR_PROTO_VERSION);
     }
