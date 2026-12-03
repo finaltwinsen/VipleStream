@@ -187,6 +187,13 @@ namespace nvhttp {
    */
   bool pin(std::string pin, std::string name, std::string *error = nullptr);
 
+  /// Result of changing a paired client.
+  enum class client_change_e {
+    not_found,  ///< There is no such client.
+    not_saved,  ///< In effect now, but not written to disk: it is undone by a restart.
+    saved  ///< In effect and written to disk.
+  };
+
   /**
    * @brief Remove single client.
    * @param uuid The UUID of the client to remove.
@@ -194,15 +201,15 @@ namespace nvhttp {
    * nvhttp::unpair_client("4D7BB2DD-5704-A405-B41C-891A022932E1");
    * @examples_end
    */
-  bool unpair_client(std::string_view uuid);
+  client_change_e unpair_client(std::string_view uuid);
 
   /**
    * @brief Enable or disable a client.
    * @param uuid The UUID of the client.
    * @param enabled Whether the client should be enabled.
-   * @return true if the client was found and updated.
+   * @return Whether the client was found and the change was saved.
    */
-  bool set_client_enabled(std::string_view uuid, bool enabled);
+  client_change_e set_client_enabled(std::string_view uuid, bool enabled);
 
   /**
    * @brief Grant or revoke admin privileges on a paired client.
@@ -210,9 +217,9 @@ namespace nvhttp {
    * device.  Used by the Web UI multi-user dashboard.
    * @param uuid The UUID of the client.
    * @param is_admin Whether the client should be admin.
-   * @return true if the client was found and updated.
+   * @return Whether the client was found and the change was saved.
    */
-  bool set_client_admin(std::string_view uuid, bool is_admin);
+  client_change_e set_client_admin(std::string_view uuid, bool is_admin);
 
   /**
    * @brief Get information about the currently running app, if any.

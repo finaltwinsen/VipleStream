@@ -167,6 +167,11 @@ namespace state_file {
       return std::string {what} + " failed: " + std::strerror(code);
     }
 
+    bool is_link(const fs::path &file) {  // 這裡是「不是一般檔案」：裝置節點（連到 /dev/null）換掉就壞了
+      struct stat st {};
+      return ::stat(file.c_str(), &st) == 0 && !S_ISREG(st.st_mode);
+    }
+
     // 檔案是符號連結時（設定放在別處再連過來）改寫它指到的檔案；直接替換會把連結本身換成一般檔案
     fs::path real_path(const fs::path &file) {
       std::error_code ec;
@@ -198,7 +203,8 @@ namespace state_file {
       if (have_owner && (st.st_uid != ::geteuid() || st.st_gid != ::getegid()) && ::fchown(fd, st.st_uid, st.st_gid) != 0) {
         errno = 0;  // 不是 root 時改不了，維持自己的
       }
-      int code = ::fchmod(fd, mode) == 0 ? 0 : errno;
+      ::fchmod(fd, mode);  // 擁有者固定不是自己的掛載（NTFS／exFAT 資料碟）改不了，不影響存檔；建檔時已經是 0600
+      int code = 0;
       const char *p = text.data();
       std::size_t left = text.size();
       while (code == 0 && left > 0) {
@@ -249,11 +255,9 @@ namespace state_file {
     }
 
     bool put(const fs::path &file, const fs::path &like, std::string_view text, const validator_t &valid, std::string &error) {
-#ifdef _WIN32
       if (is_link(file)) {
-        return write_in_place(file, text, "the file is a link", error);
+        return write_in_place(file, text, "the file is a link or not a regular file", error);
       }
-#endif
       // 檔名帶行程編號：server 和 --creds 同時寫時不會互相踩到暫存檔
       const fs::path tmp = with_suffix(file, ".tmp" + std::to_string(process_id()));
       std::string why;
@@ -366,5 +370,22 @@ namespace state_file {
       return true;
     }
     return refresh_backup(file, real_path(file), text, valid, error);
+  }
+
+  void remove_leftovers(const fs::path &file) {
+    const fs::path::string_type base = file.filename().native();
+    const fs::path::string_type mark = fs::path(".tmp").native();
+    std::error_code ec;
+    for (fs::directory_iterator it(file.parent_path(), ec), end; !ec && it != end; it.increment(ec)) {
+      const fs::path::string_type name = it->path().filename().native();
+      if (name.size() <= base.size() || name.compare(0, base.size(), base) != 0 || name.find(mark, base.size()) == fs::path::string_type::npos) {
+        continue;
+      }
+      std::error_code ignored;
+      const auto written = fs::last_write_time(it->path(), ignored);
+      if (!ignored && fs::file_time_type::clock::now() - written > std::chrono::minutes(1)) {
+        fs::remove(it->path(), ignored);
+      }
+    }
   }
 }  // namespace state_file

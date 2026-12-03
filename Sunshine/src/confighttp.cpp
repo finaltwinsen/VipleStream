@@ -1068,7 +1068,8 @@ namespace confighttp {
       nlohmann::json output_tree;
       std::string uuid = input_tree.value("uuid", "");
       bool enabled = input_tree.value("enabled", true);
-      bool ok = nvhttp::set_client_enabled(uuid, enabled);
+      const auto changed = nvhttp::set_client_enabled(uuid, enabled);
+      bool ok = changed == nvhttp::client_change_e::saved;
 
       // VipleStream §M.1 — optionally also update is_admin in the same call.
       // The Web UI clients page sends both fields together when the admin
@@ -1076,12 +1077,13 @@ namespace confighttp {
       // their existing behaviour.
       if (input_tree.contains("is_admin")) {
         bool is_admin = input_tree.value("is_admin", false);
-        ok = nvhttp::set_client_admin(uuid, is_admin) && ok;
+        ok = nvhttp::set_client_admin(uuid, is_admin) == nvhttp::client_change_e::saved && ok;
       }
 
       output_tree["status"] = ok;
 
-      if (!enabled && ok) {
+      // 沒存進檔案時也已經停用（回報失敗是因為重啟後會恢復），正在進行的串流一樣要中斷
+      if (!enabled && changed != nvhttp::client_change_e::not_found) {
         rtsp_stream::terminate_sessions();
 
         if (rtsp_stream::session_count() == 0 && proc::proc.running() > 0) {
@@ -1614,10 +1616,10 @@ pollListing();
       nlohmann::json output_tree;
       const nlohmann::json input_tree = nlohmann::json::parse(ss);
       const std::string uuid = input_tree.value("uuid", "");
-      const bool removed = nvhttp::unpair_client(uuid);
-      output_tree["status"] = removed;
+      const auto changed = nvhttp::unpair_client(uuid);
+      output_tree["status"] = changed == nvhttp::client_change_e::saved;
 
-      if (removed && nvhttp::get_all_clients().empty()) {
+      if (changed != nvhttp::client_change_e::not_found && nvhttp::get_all_clients().empty()) {
         proc::proc.terminate();
       }
 
@@ -2277,6 +2279,10 @@ pollListing();
   void savePassword(const resp_https_t &response, const req_https_t &request) {
     if (!check_content_type(response, request, "application/json")) {
       return;
+    }
+    // §STATE-FILE：啟動時讀不到帳密檔、現在讀得到了，就先載入；不可以當成第一次設定，讓人換掉原本的帳密
+    if (config::sunshine.username.empty() && http::user_creds_exist(config::sunshine.credentials_file)) {
+      http::reload_user_creds(config::sunshine.credentials_file);
     }
     // §REVIEW-1127 web_sec #24：還沒有帳密時原本整段跳過 authenticate()，連來源檢查也一起跳過，
     // 預設 `pc` 下 LAN 上的裝置也能搶先設定管理員帳密。首次設定也要先過 origin_web_ui_allowed。

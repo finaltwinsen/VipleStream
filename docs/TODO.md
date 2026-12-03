@@ -3,10 +3,11 @@
 只列**尚待 / 進行中 / 等硬體 / 等驅動**的條目。
 已完成項目 → git log。歷史背景 → git log 與 docs/。
 
-## 2026-12-04 §STATE-FILE 配對清單的安全讀寫（還沒做整機驗證）
+## 2026-12-04 §STATE-FILE 配對清單的安全讀寫（Windows 的整機驗證待做）
 
-- `sunshine_state.json` 改成原子寫入並留 `.bak`，主檔壞掉時自動還原（`Sunshine/src/state_file.*`；單元測試 Windows 10 項、Linux 13 項）。
-- **還沒驗**：在測試用的 server 實例上，把主檔截成 0 位元組後重啟，確認已配對的裝置還連得上、log 有 `[VIPLE-STATE] … restored from its backup copy`；再驗一次「刪掉主檔＝重設配對」不會還原。
+- `sunshine_state.json` 改成原子寫入並留 `.bak`，主檔壞掉時自動還原（`Sunshine/src/state_file.*`）。單元測試 Linux 17 項、Windows 16 項；Linux 測試實例端到端 22 項全過（截成 0 位元組後重啟、還原後已取消的裝置不復活、寫不進去時回報失敗、讀不到時不覆寫、刪檔重設不還原）。
+- **待做**：Windows 測試實例跑同一組（重點是服務身分下 `.bak`／暫存檔的權限）。
+- **維持原本行為**：主檔與 `.bak` 都壞時，網頁介面會回到「第一次設定」，`origin_web_ui_allowed` 允許的來源都能設第一組帳密。要不要改成只准本機設定，之後再評估（沒有螢幕的主機會被鎖在外面）。
 
 ## 2026-12-03 §VR-AV1-LOSS 頭盔 VR 用 AV1 時丟一張就整場花掉（這一版的 VR 停用 AV1）
 

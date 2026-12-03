@@ -6,6 +6,7 @@
 #include "../tests_common.h"
 
 // standard includes
+#include <chrono>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
@@ -230,6 +231,23 @@ TEST_F(StateFileTest, SavesWhileAnotherProgramReadsTheFile) {
   EXPECT_EQ(leftovers(), 0);
 }
 #endif
+
+// 存檔途中被砍掉留下的暫存檔：舊的清掉，剛寫的（可能是別的行程正在存）不動，不相干的檔案不碰
+TEST_F(StateFileTest, RemovesOldLeftoversOnly) {
+  const auto old = fs::file_time_type::clock::now() - std::chrono::minutes(10);
+  for (const char *name : {"sunshine_state.json.tmp123", "sunshine_state.json.bak.tmp123", "sunshine_state.json.bak", "other.tmp1", "sunshine_state.json2.txt"}) {
+    write(dir / name, "x");
+    fs::last_write_time(dir / name, old);
+  }
+  write(dir / "sunshine_state.json.tmp999", "x");
+  state_file::remove_leftovers(file);
+  EXPECT_FALSE(fs::exists(dir / "sunshine_state.json.tmp123"));
+  EXPECT_FALSE(fs::exists(dir / "sunshine_state.json.bak.tmp123"));
+  EXPECT_TRUE(fs::exists(dir / "sunshine_state.json.tmp999"));
+  EXPECT_TRUE(fs::exists(dir / "sunshine_state.json.bak"));
+  EXPECT_TRUE(fs::exists(dir / "other.tmp1"));
+  EXPECT_TRUE(fs::exists(dir / "sunshine_state.json2.txt"));
+}
 
 TEST_F(StateFileTest, NonAsciiPathAndLargeContent) {
   const fs::path unicode_file = dir / fs::path(std::u8string(u8"配對狀態") + u8".json");

@@ -61,4 +61,7 @@ namespace state_file {
    * @return `.bak` 已經相同，或補成功
    */
   bool ensure_backup(const std::filesystem::path &file, std::string_view text, const validator_t &valid, std::string &error);
+
+  /// 存檔途中被中止會留下暫存檔（內容和主檔一樣敏感）。啟動時呼叫；一分鐘內的不動，別的行程可能正在寫
+  void remove_leftovers(const std::filesystem::path &file);
 }  // namespace state_file

@@ -303,8 +303,9 @@ namespace nvhttp {
     return {};
   }
 
-  // §STATE-FILE：啟動時主檔讀不到、也沒有備份，所以從來沒有載入過。這時存檔會用空的清單蓋掉可能是好的檔案
-  static bool state_never_loaded = false;
+  // §STATE-FILE：啟動時主檔讀不到，記憶體裡的清單改用 .bak（沒有就是空的），這裡記著那份清單。之後主檔變得可讀、
+  // 裡面的清單又不是這一份，代表有沒載入過的裝置，存檔會把它們蓋掉
+  static std::optional<pt::ptree> loaded_instead_of_main;
 
   /**
    * @brief 把配對清單寫進檔案。
@@ -321,7 +322,7 @@ namespace nvhttp {
     // 記憶體裡的資料重建——舊行為是讀不懂就放棄寫入，配對清單壞一次之後，重新配對永遠存不進去。
     std::lock_guard<std::mutex> io(state_file::rmw_mutex());
     const auto loaded = state_file::load(config::nvhttp.file_state, http::is_json);
-    if (loaded.unreadable || (state_never_loaded && loaded.existed)) {
+    if (loaded.unreadable) {
       BOOST_LOG(error) << "[VIPLE-STATE] "sv << config::nvhttp.file_state << " exists but could not be read (permissions, or locked by another program); not overwriting it"sv;
       return false;
     }
@@ -338,6 +339,11 @@ namespace nvhttp {
         root.put("salt"s, config::sunshine.salt);
         root.put("password"s, config::sunshine.password);
       }
+    }
+
+    if (const auto listed = root.get_child_optional("root"); loaded_instead_of_main && loaded.from == state_file::source_e::main && listed && *listed != *loaded_instead_of_main) {
+      BOOST_LOG(error) << "[VIPLE-STATE] "sv << config::nvhttp.file_state << " could not be read when the server started and lists devices that were never loaded; not overwriting it, restart the server to load them"sv;
+      return false;
     }
 
     root.erase("root"s);
@@ -373,7 +379,7 @@ namespace nvhttp {
     if (!why.empty()) {
       BOOST_LOG(warning) << "[VIPLE-STATE] "sv << why;
     }
-    state_never_loaded = false;
+    loaded_instead_of_main.reset();
     return true;
   }
 
@@ -390,8 +396,9 @@ namespace nvhttp {
     {
       // §STATE-FILE：主檔壞了就用 .bak，並順手把主檔寫好（下次啟動不必再走這條路）
       std::lock_guard<std::mutex> io(state_file::rmw_mutex());
+      state_file::remove_leftovers(config::nvhttp.file_state);
       const auto loaded = state_file::load(config::nvhttp.file_state, http::is_json);
-      state_never_loaded = loaded.unreadable && loaded.from == state_file::source_e::none;
+      loaded_instead_of_main = loaded.unreadable ? std::optional {pt::ptree {}} : std::nullopt;
       if (loaded.from == state_file::source_e::none) {
         if (!loaded.existed) {
           BOOST_LOG(info) << "File "sv << config::nvhttp.file_state << " doesn't exist"sv;
@@ -405,6 +412,9 @@ namespace nvhttp {
       }
       std::istringstream in(loaded.text);
       pt::read_json(in, tree);
+      if (const auto listed = tree.get_child_optional("root"); loaded_instead_of_main && listed) {
+        *loaded_instead_of_main = *listed;
+      }
       if (loaded.from == state_file::source_e::backup) {
         BOOST_LOG(warning) << "[VIPLE-STATE] "sv << config::nvhttp.file_state << (loaded.unreadable ? " cannot be read"sv : " was damaged"sv) << "; paired devices restored from its backup copy"sv;
         std::string why;
@@ -4686,7 +4696,7 @@ namespace nvhttp {
     return save_state();
   }
 
-  bool unpair_client(const std::string_view uuid) {
+  client_change_e unpair_client(const std::string_view uuid) {
     std::lock_guard<std::recursive_mutex> lg(client_root_mtx);  // §REVIEW-1103
     bool removed = false;
     client_t &client = client_root;
@@ -4699,25 +4709,28 @@ namespace nvhttp {
       }
     }
 
+    if (!removed) {
+      return client_change_e::not_found;
+    }
     const bool saved = save_state();
     // 不重新讀檔：存檔失敗時，舊檔會把剛移除的裝置讀回來
     rebuild_cert_chain(client);
-    return removed && saved;
+    return saved ? client_change_e::saved : client_change_e::not_saved;
   }
 
-  bool set_client_enabled(const std::string_view uuid, bool enabled) {
+  client_change_e set_client_enabled(const std::string_view uuid, bool enabled) {
     std::lock_guard<std::recursive_mutex> lg(client_root_mtx);  // §REVIEW-1103
     client_t &client = client_root;
     for (auto &named_cert : client.named_devices) {
       if (named_cert.uuid == uuid) {
         named_cert.enabled = enabled;
-        return save_state();
+        return save_state() ? client_change_e::saved : client_change_e::not_saved;
       }
     }
-    return false;
+    return client_change_e::not_found;
   }
 
-  bool set_client_admin(const std::string_view uuid, bool is_admin) {
+  client_change_e set_client_admin(const std::string_view uuid, bool is_admin) {
     std::lock_guard<std::recursive_mutex> lg(client_root_mtx);  // §REVIEW-1103
     client_t &client = client_root;
     for (auto &named_cert : client.named_devices) {
@@ -4725,10 +4738,10 @@ namespace nvhttp {
         named_cert.is_admin = is_admin;
         BOOST_LOG(info) << "[VIPLE-MULTI] device "sv << named_cert.name
                         << " (uuid="sv << uuid << ") is_admin -> "sv << is_admin;
-        return save_state();
+        return save_state() ? client_change_e::saved : client_change_e::not_saved;
       }
     }
-    return false;
+    return client_change_e::not_found;
   }
 
   nlohmann::json get_current_session() {

@@ -27,6 +27,7 @@ namespace http {
   );
 
   int reload_user_creds(const std::string &file);
+  bool user_creds_exist(const std::string &file);
 
   /// 是不是有效的 JSON 物件（state_file 判斷狀態檔有沒有壞掉用）
   bool is_json(const std::string &text);

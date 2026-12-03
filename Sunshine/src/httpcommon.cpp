@@ -46,9 +46,6 @@ namespace http {
   namespace fs = std::filesystem;
   namespace pt = boost::property_tree;
 
-  int reload_user_creds(const std::string &file);
-  bool user_creds_exist(const std::string &file);
-
   std::string unique_id;
   net::net_e origin_web_ui_allowed;
 
@@ -137,7 +134,7 @@ namespace http {
     const auto loaded = state_file::load(file, is_json);
     if (loaded.from == state_file::source_e::none) {
       if (loaded.existed) {
-        BOOST_LOG(error) << "[VIPLE-STATE] validating user credentials: the file is damaged and has no usable backup"sv;
+        BOOST_LOG(error) << "[VIPLE-STATE] validating user credentials: the file "sv << (loaded.unreadable ? "cannot be read (permissions, or locked by another program)"sv : "is damaged and has no usable backup"sv);
       }
       return false;
     }
