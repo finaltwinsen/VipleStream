@@ -90,6 +90,16 @@ namespace {
 std::atomic<uint32_t> s_LoopBeat {0};
 std::atomic<int32_t>  s_LoopPhase {-2};   // -3 迴圈開頭（等待之前的輪詢）, -2 未啟動, -1 wait, >=0 事件
 std::atomic<bool>     s_StallWatchdogRun {false};
+// §INPUT-STALL-WAKE（12-03）：主迴圈每次從 SDL 等待回來時記下的狀態（主執行緒寫、watchdog 的 recovered 行讀）。
+//   s_WakeKind：1＝被事件叫醒、2＝逾時；s_WakeWaitMs：這次等了多久；
+//   s_WakeQueuedInput：醒來當下 SDL 佇列裡還在排隊的鍵鼠事件數（含這次拿到的那筆）；
+//   s_WakeOldestQueuedMs：其中最舊一筆在 SDL 佇列裡等了多久（SDL 的時間戳＝推進佇列的時刻）；
+//   s_WakeRelMouse：relative mouse 狀態。
+std::atomic<int>      s_WakeKind {0};
+std::atomic<uint32_t> s_WakeWaitMs {0};
+std::atomic<int>      s_WakeQueuedInput {0};
+std::atomic<uint32_t> s_WakeOldestQueuedMs {0};
+std::atomic<int>      s_WakeRelMouse {-1};
 #ifdef Q_OS_WIN32
 HWND                  s_StallWatchdogHwnd = nullptr;
 DWORD                 s_StallMainThreadId = 0;
@@ -470,6 +480,8 @@ static int inputStallWatchdogProc(void*)
     StallStack firstStack = {};
     int32_t reportedPhase = -2;
     uint32_t stallCount = 0;
+    // §INPUT-STALL-WAKE：停頓期間第一次看到的使用者輸入時刻（GetLastInputInfo；OS 層的「最舊一筆輸入」）
+    uint32_t firstInputAfterStallMs = 0;
     // §LOGHYG-STALL：完整堆疊（每次 20 幾行）只在這次執行第一次停頓、之後每 60 秒最多一筆。
     // 其餘停頓只印觸發行與 recovered 行（時間、時長、phase 都在裡面），單檔 454 行降到約 50 行。
     // 真正的證據仍有 input-stall.log；但只在真的抄堆疊的那幾次寫，避免同一個檔案也被洗版。
@@ -485,14 +497,23 @@ static int inputStallWatchdogProc(void*)
                 char pn[48]; stallPhaseName(reportedPhase, pn, sizeof(pn));
                 // 有抄過堆疊的停頓，把總長也寫進 input-stall.log，一筆紀錄才完整
                 std::string rec;
+                // §INPUT-STALL-WAKE：等待是被事件叫醒還是逾時、佇列裡的鍵鼠事件、最舊輸入等了多久、relative mouse
+                const int wk = s_WakeKind.load();
+                const int rel = s_WakeRelMouse.load();
                 stallEmit(captures > 0 ? &rec : nullptr,
-                          "recovered: main loop was unresponsive %u ms (phase=%s) #%u",
-                          now - lastBeatChangeMs, pn, stallCount);
+                          "recovered: main loop was unresponsive %u ms (phase=%s) #%u wake=%s waited=%u ms "
+                          "queuedInput=%d oldestQueued=%u ms firstInputWaited=%u ms relMouse=%s",
+                          now - lastBeatChangeMs, pn, stallCount,
+                          wk == 1 ? "event" : wk == 2 ? "timeout" : "none", s_WakeWaitMs.load(),
+                          s_WakeQueuedInput.load(), s_WakeOldestQueuedMs.load(),
+                          firstInputAfterStallMs != 0 ? now - firstInputAfterStallMs : 0u,
+                          rel < 0 ? "?" : rel ? "on" : "off");
                 stallAppendToFile(rec);
                 reported = false;
                 captures = 0;
                 captureStacks = false;
             }
+            firstInputAfterStallMs = 0;
             lastBeat = beat;
             lastBeatChangeMs = now;
             continue;
@@ -539,6 +560,9 @@ static int inputStallWatchdogProc(void*)
             // 嚴格晚於節拍停滯起點（GetTickCount 15.6 ms 粒度下 >=0 會把「最後一筆
             // 輸入剛處理完就閒置」誤判成停頓——首輪合成測試結尾就出現過一次）
             inputPending = ((int32_t)(lii.dwTime - lastBeatChangeMs) > 0) && (now - lii.dwTime) >= 50;
+            if ((int32_t)(lii.dwTime - lastBeatChangeMs) > 0 && firstInputAfterStallMs == 0) {
+                firstInputAfterStallMs = lii.dwTime;
+            }
         }
         if (inputPending && s_StallWatchdogHwnd != nullptr && GetForegroundWindow() != s_StallWatchdogHwnd) {
             inputPending = false;   // 使用者在別的視窗操作，主迴圈閒置是正常的
@@ -6856,7 +6880,38 @@ void Session::exec()
         // NB: This behavior was introduced in SDL 2.0.16, but had a few critical
         // issues that could cause indefinite timeouts, delayed joystick detection,
         // and other problems.
-        if (!SDL_WaitEventTimeout(&event, 1000)) {
+        //
+        // §INPUT-STALL-WAKE（12-03，止血）：Windows 串流時等待上限 1000 → 16 ms。匿名 log 的主迴圈停頓幾乎都停在這裡
+        // （堆疊在 NtUserMsgWaitForMultipleObjectsEx），時長上限正好約 1 秒＝輸入已經進來、SDL 的等待卻沒被叫醒，
+        // 逾時才處理。縮短上限讓這種漏叫最多晚 16 ms。迴圈開頭的定期工作都用自己的 SDL_TICKS_PASSED 計時
+        // （SC 熱插拔 1 秒、熱點 1／5 秒、心跳 60 秒等），醒得比較頻繁不改變它們的週期。根因（SDL 為什麼沒被叫醒）
+        // 仍未確認，見 docs/TODO.md §INPUT-STALL-WAKE。其他平台沒有這個現象，維持 1 秒（頭盔省電）。
+#ifdef Q_OS_WIN32
+        constexpr int kMainLoopWaitMs = 16;
+#else
+        constexpr int kMainLoopWaitMs = 1000;
+#endif
+        const Uint32 waitStartMs = SDL_GetTicks();
+        const int gotEvent = SDL_WaitEventTimeout(&event, kMainLoopWaitMs);
+        {
+            // §INPUT-STALL-WAKE：記下這次醒來的狀態，給 watchdog 的 recovered 行用（便宜：一次 peek、幾個 atomic）
+            const Uint32 wakeMs = SDL_GetTicks();
+            SDL_Event queued[32];
+            const int nQueued = SDL_PeepEvents(queued, 32, SDL_PEEKEVENT, SDL_KEYDOWN, SDL_MOUSEWHEEL);
+            const bool gotInput = gotEvent && event.type >= SDL_KEYDOWN && event.type <= SDL_MOUSEWHEEL;
+            Uint32 oldest = gotInput ? event.common.timestamp : wakeMs;
+            for (int i = 0; i < nQueued; i++) {
+                if (SDL_TICKS_PASSED(oldest, queued[i].common.timestamp)) {
+                    oldest = queued[i].common.timestamp;
+                }
+            }
+            s_WakeKind.store(gotEvent ? 1 : 2);
+            s_WakeWaitMs.store(wakeMs - waitStartMs);
+            s_WakeQueuedInput.store((nQueued > 0 ? nQueued : 0) + (gotInput ? 1 : 0));
+            s_WakeOldestQueuedMs.store(SDL_TICKS_PASSED(wakeMs, oldest) ? wakeMs - oldest : 0);
+            s_WakeRelMouse.store(SDL_GetRelativeMouseMode() ? 1 : 0);
+        }
+        if (!gotEvent) {
             presence.runCallbacks();
             continue;
         }
