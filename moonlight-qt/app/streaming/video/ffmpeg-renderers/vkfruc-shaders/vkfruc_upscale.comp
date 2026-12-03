@@ -1,0 +1,182 @@
+#version 450
+// §VK2 — planar fp32 RGB → swapchain-sized RGBA16F, one compute pass.
+//
+// The old vkfruc_interp.frag CAS called catmullRom() five times. Each
+// call is four bilinear taps, and on the buffer path every bilinear tap
+// is four scalar fetches (80 fetchRGB × 3 floats). On a GTX 1660 Ti that
+// measured 5.15 ms at 720p→1080p.
+//
+// Those four bilinear taps are not Catmull-Rom either: a negative cubic
+// weight pushes the hardware/software bilinear fraction above 1, the
+// fetch clamps, and the pair collapses to one bilinear. This shader
+// evaluates a real 4×4 Catmull-Rom (16 point fetches) from a shared-memory
+// tile, then runs the same CAS weights on the center and the ±1 source
+// texels. Workgroup 16×16, tile 32×32 (12 KB, under the 16 KB Vulkan
+// minimum). The CPU must not dispatch this when 15*(src/dst)+8 exceeds
+// the tile (strong downscale); that case stays on the fragment fallback.
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+layout(set = 0, binding = 0, std430) readonly buffer SrcRGB {
+    float rgb[];
+};
+
+layout(set = 0, binding = 1, rgba16f) uniform writeonly image2D dstImg;
+
+layout(push_constant) uniform PC {
+    int srcW;
+    int srcH;
+    int dstW;
+    int dstH;
+    int mode; // 0 bilinear, 1 Catmull-Rom, 2 Catmull-Rom + CAS
+    int _pad;
+} pc;
+
+const int TILE = 32;
+shared float tileR[TILE * TILE];
+shared float tileG[TILE * TILE];
+shared float tileB[TILE * TILE];
+
+// Per-invocation copies of the workgroup tile origin. Every thread writes
+// the same value, so these stay private (not shared).
+int gBaseX, gBaseY, gTileW, gTileH;
+
+vec3 fetchRGB(int x, int y) {
+    x = clamp(x, 0, pc.srcW - 1);
+    y = clamp(y, 0, pc.srcH - 1);
+    int plane = pc.srcW * pc.srcH;
+    int idx = y * pc.srcW + x;
+    return vec3(rgb[idx], rgb[idx + plane], rgb[idx + 2 * plane]);
+}
+
+vec3 fetchTile(int x, int y) {
+    x = clamp(x, 0, pc.srcW - 1);
+    y = clamp(y, 0, pc.srcH - 1);
+    int lx = clamp(x - gBaseX, 0, gTileW - 1);
+    int ly = clamp(y - gBaseY, 0, gTileH - 1);
+    int i = ly * gTileW + lx;
+    return vec3(tileR[i], tileG[i], tileB[i]);
+}
+
+vec4 cubicWeights(float t) {
+    float t2 = t * t;
+    float t3 = t2 * t;
+    return vec4(
+        (-0.5 * t3) + t2 - (0.5 * t),
+        ( 1.5 * t3) - (2.5 * t2) + 1.0,
+        (-1.5 * t3) + (2.0 * t2) + (0.5 * t),
+        ( 0.5 * t3) - (0.5 * t2));
+}
+
+// floorX/floorY is floor(fp). The five CAS samples share this fraction.
+vec3 sampleCRBase(int floorX, int floorY, vec4 wx, vec4 wy) {
+    vec3 acc = vec3(0.0);
+    acc += fetchTile(floorX - 1, floorY - 1) * (wx.x * wy.x);
+    acc += fetchTile(floorX    , floorY - 1) * (wx.y * wy.x);
+    acc += fetchTile(floorX + 1, floorY - 1) * (wx.z * wy.x);
+    acc += fetchTile(floorX + 2, floorY - 1) * (wx.w * wy.x);
+    acc += fetchTile(floorX - 1, floorY    ) * (wx.x * wy.y);
+    acc += fetchTile(floorX    , floorY    ) * (wx.y * wy.y);
+    acc += fetchTile(floorX + 1, floorY    ) * (wx.z * wy.y);
+    acc += fetchTile(floorX + 2, floorY    ) * (wx.w * wy.y);
+    acc += fetchTile(floorX - 1, floorY + 1) * (wx.x * wy.z);
+    acc += fetchTile(floorX    , floorY + 1) * (wx.y * wy.z);
+    acc += fetchTile(floorX + 1, floorY + 1) * (wx.z * wy.z);
+    acc += fetchTile(floorX + 2, floorY + 1) * (wx.w * wy.z);
+    acc += fetchTile(floorX - 1, floorY + 2) * (wx.x * wy.w);
+    acc += fetchTile(floorX    , floorY + 2) * (wx.y * wy.w);
+    acc += fetchTile(floorX + 1, floorY + 2) * (wx.z * wy.w);
+    acc += fetchTile(floorX + 2, floorY + 2) * (wx.w * wy.w);
+    return clamp(acc, 0.0, 1.0);
+}
+
+vec3 sampleBilinearFp(vec2 fp) {
+    int x0 = int(floor(fp.x));
+    int y0 = int(floor(fp.y));
+    float fx = fp.x - float(x0);
+    float fy = fp.y - float(y0);
+    vec3 c00 = fetchTile(x0,     y0);
+    vec3 c10 = fetchTile(x0 + 1, y0);
+    vec3 c01 = fetchTile(x0,     y0 + 1);
+    vec3 c11 = fetchTile(x0 + 1, y0 + 1);
+    return mix(mix(c00, c10, fx), mix(c01, c11, fx), fy);
+}
+
+vec3 casFromCR(int floorX, int floorY, vec4 wx, vec4 wy) {
+    vec3 e = sampleCRBase(floorX,     floorY,     wx, wy);
+    vec3 n = sampleCRBase(floorX,     floorY - 1, wx, wy);
+    vec3 s = sampleCRBase(floorX,     floorY + 1, wx, wy);
+    vec3 l = sampleCRBase(floorX - 1, floorY,     wx, wy);
+    vec3 r = sampleCRBase(floorX + 1, floorY,     wx, wy);
+    vec3 mn = min(min(n, s), min(l, min(r, e)));
+    vec3 mx = max(max(n, s), max(l, max(r, e)));
+    vec3 amp = clamp(min(mn, vec3(2.0) - mx) / max(mx, vec3(0.001)), 0.0, 1.0);
+    float peak = -1.0 / mix(8.0, 5.0, 0.5);
+    vec3 wt = amp * peak;
+    vec3 res = (n * wt + s * wt + l * wt + r * wt + e) / (1.0 + 4.0 * wt);
+    return clamp(res, 0.0, 1.0);
+}
+
+void main() {
+    if (pc.srcW <= 0 || pc.srcH <= 0 || pc.dstW <= 0 || pc.dstH <= 0) {
+        return;
+    }
+
+    int dx0 = int(gl_WorkGroupID.x) * 16;
+    int dy0 = int(gl_WorkGroupID.y) * 16;
+    int dx1 = min(dx0 + 15, pc.dstW - 1);
+    int dy1 = min(dy0 + 15, pc.dstH - 1);
+
+    float scaleX = float(pc.srcW) / float(pc.dstW);
+    float scaleY = float(pc.srcH) / float(pc.dstH);
+    float fpX0 = (float(dx0) + 0.5) * scaleX - 0.5;
+    float fpY0 = (float(dy0) + 0.5) * scaleY - 0.5;
+    float fpX1 = (float(dx1) + 0.5) * scaleX - 0.5;
+    float fpY1 = (float(dy1) + 0.5) * scaleY - 0.5;
+    // Halo: true 4×4 is floor-1..floor+2; CAS ±1 source texel widens that
+    // to floor-2..floor+3.
+    int baseX = int(floor(min(fpX0, fpX1))) - 2;
+    int baseY = int(floor(min(fpY0, fpY1))) - 2;
+    int endX  = int(floor(max(fpX0, fpX1))) + 3;
+    int endY  = int(floor(max(fpY0, fpY1))) + 3;
+    int spanX = max(endX - baseX + 1, 1);
+    int spanY = max(endY - baseY + 1, 1);
+    gBaseX = baseX;
+    gBaseY = baseY;
+    gTileW = min(spanX, TILE);
+    gTileH = min(spanY, TILE);
+
+    int n = gTileW * gTileH;
+    for (int i = int(gl_LocalInvocationIndex); i < n; i += 256) {
+        int lx = i % gTileW;
+        int ly = i / gTileW;
+        vec3 c = fetchRGB(baseX + lx, baseY + ly);
+        tileR[i] = c.r;
+        tileG[i] = c.g;
+        tileB[i] = c.b;
+    }
+    barrier();
+
+    ivec2 dst = ivec2(gl_GlobalInvocationID.xy);
+    if (dst.x >= pc.dstW || dst.y >= pc.dstH) {
+        return;
+    }
+
+    vec2 fp = (vec2(dst) + vec2(0.5)) * vec2(scaleX, scaleY) - vec2(0.5);
+    vec3 col;
+    if (pc.mode <= 0) {
+        col = sampleBilinearFp(fp);
+    } else {
+        int floorX = int(floor(fp.x));
+        int floorY = int(floor(fp.y));
+        float fx = fp.x - float(floorX);
+        float fy = fp.y - float(floorY);
+        vec4 wx = cubicWeights(fx);
+        vec4 wy = cubicWeights(fy);
+        if (pc.mode == 1) {
+            col = sampleCRBase(floorX, floorY, wx, wy);
+        } else {
+            col = casFromCR(floorX, floorY, wx, wy);
+        }
+    }
+    imageStore(dstImg, dst, vec4(col, 1.0));
+}

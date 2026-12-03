@@ -1355,6 +1355,35 @@ private:
     bool createInterpGraphicsPipeline();
     void destroyInterpGraphicsPipeline();
 
+    // §VK2：buffer present 的放大改走 compute。真 4×4 Catmull-Rom 從
+    // shared tile 取樣，CAS 沿用原本的中心＋上下左右公式，結果寫進
+    // 每 slot 一張 swapchain 尺寸的 RGBA16F，render pass 裡只做 nearest blit。
+    // 建不起來或這幀對不上尺寸就回 false，呼叫端維持 vkfruc_interp.frag。
+    bool             m_FastUpscaleReady     = false;
+    int              m_FastExtentW          = 0;
+    int              m_FastExtentH          = 0;
+    VkShaderModule   m_FastCompShader       = VK_NULL_HANDLE;
+    VkShaderModule   m_FastBlitShader       = VK_NULL_HANDLE;
+    VkDescriptorSetLayout m_FastCompDsl     = VK_NULL_HANDLE;
+    VkDescriptorSetLayout m_FastBlitDsl     = VK_NULL_HANDLE;
+    VkPipelineLayout m_FastCompPipeLayout   = VK_NULL_HANDLE;
+    VkPipelineLayout m_FastBlitPipeLayout   = VK_NULL_HANDLE;
+    VkPipeline       m_FastCompPipeline     = VK_NULL_HANDLE;
+    VkPipeline       m_FastBlitPipeline     = VK_NULL_HANDLE;
+    VkDescriptorPool m_FastDescPool         = VK_NULL_HANDLE;
+    VkSampler        m_FastBlitSampler      = VK_NULL_HANDLE;
+    VkDescriptorSet  m_FastCompDs[3][kFrucFramesInFlight] = {};
+    VkDescriptorSet  m_FastBlitDs[kFrucFramesInFlight] = {};
+    VkImage          m_FastImage[kFrucFramesInFlight] = {};
+    VkDeviceMemory   m_FastImageMem[kFrucFramesInFlight] = {};
+    VkImageView      m_FastImageView[kFrucFramesInFlight] = {};
+    bool createFastUpscale();
+    void destroyFastUpscale();
+    // which: 0=m_FrucInterpRgbBuf, 1=Buf2, 2=m_FrucCurrRgbBuf.
+    // 必須在 render pass 外面呼叫。true 表示這張 pass 要改 blit。
+    bool dispatchFastUpscale(VkCommandBuffer cmd, int which, int srcW, int srcH);
+    void drawFastUpscaleBlit(VkCommandBuffer cmd);
+
     // §J.3.e.2.i.4 — FRUC compute pipeline (port from PlVkRenderer
     // §J.3.e.2.h.c).  Gated on VIPLE_VKFRUC_FRUC=1.  Allocates prev/curr/
     // interp RGB buffers + MV buffers, builds 3 compute pipelines (ME,

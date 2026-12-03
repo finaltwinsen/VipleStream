@@ -4053,6 +4053,8 @@ bool VkFrucRenderer::initialize(PDECODER_PARAMETERS params)
 #include "vkfruc-shaders/vkfruc.frag.spv.h"
 #include "vkfruc-shaders/vkfruc_interp.frag.spv.h"
 #include "vkfruc-shaders/vkfruc_overlay.frag.spv.h"
+#include "vkfruc-shaders/vkfruc_upscale.comp.spv.h"
+#include "vkfruc-shaders/vkfruc_blit.frag.spv.h"
 
 #include "streaming/streamutils.h"  // not strictly needed, but for any utility
 #include "streaming/session.h"
@@ -4515,11 +4517,17 @@ bool VkFrucRenderer::createInterpGraphicsPipeline()
     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                 "[VIPLE-VKFRUC] §J.3.e.2.i.4.2 interp pipeline ready (frag=%u B SPIR-V)",
                 (unsigned)vkfruc_interp_frag_spv_len);
+    // §VK2：失敗不影響舊的 interp pipeline，present 會退回 fragment shader。
+    if (!createFastUpscale()) {
+        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                    "[VIPLE-UPSCALE] VkFruc fast present unavailable — buffer path stays on interp.frag");
+    }
     return true;
 }
 
 void VkFrucRenderer::destroyInterpGraphicsPipeline()
 {
+    destroyFastUpscale();
     if (m_Device == VK_NULL_HANDLE) return;
     auto getDevPa = (PFN_vkGetDeviceProcAddr)m_pfnGetInstanceProcAddr(
         m_Instance, "vkGetDeviceProcAddr");
@@ -4549,6 +4557,608 @@ void VkFrucRenderer::destroyInterpGraphicsPipeline()
         pfnDestroyShader(m_Device, m_InterpFragShaderMod, nullptr);
         m_InterpFragShaderMod = VK_NULL_HANDLE;
     }
+}
+
+// §VK2 — shared-memory Catmull-Rom + CAS. Tile edge is 32 in the shader.
+// 15 output pixels span 15*(src/dst) source texels, plus a 7-texel halo
+// (floor-2..floor+3) and one extra for the floor() bound.
+static bool fastUpscaleSpanFits(int srcW, int srcH, int dstW, int dstH)
+{
+    if (srcW <= 0 || srcH <= 0 || dstW <= 0 || dstH <= 0) return false;
+    const float scale = (std::max)((float)srcW / (float)dstW,
+                                   (float)srcH / (float)dstH);
+    return 15.0f * scale + 8.0f <= 32.0f;
+}
+
+void VkFrucRenderer::destroyFastUpscale()
+{
+    m_FastUpscaleReady = false;
+    m_FastExtentW = 0;
+    m_FastExtentH = 0;
+    if (m_Device == VK_NULL_HANDLE || !m_pfnGetInstanceProcAddr) {
+        return;
+    }
+    auto getDevPa = (PFN_vkGetDeviceProcAddr)m_pfnGetInstanceProcAddr(
+        m_Instance, "vkGetDeviceProcAddr");
+    if (!getDevPa) return;
+    auto pfnDestroyShader = (PFN_vkDestroyShaderModule)getDevPa(m_Device, "vkDestroyShaderModule");
+    auto pfnDestroyPipe   = (PFN_vkDestroyPipeline)getDevPa(m_Device, "vkDestroyPipeline");
+    auto pfnDestroyPL     = (PFN_vkDestroyPipelineLayout)getDevPa(m_Device, "vkDestroyPipelineLayout");
+    auto pfnDestroyDsl    = (PFN_vkDestroyDescriptorSetLayout)getDevPa(m_Device, "vkDestroyDescriptorSetLayout");
+    auto pfnDestroyPool   = (PFN_vkDestroyDescriptorPool)getDevPa(m_Device, "vkDestroyDescriptorPool");
+    auto pfnDestroySamp   = (PFN_vkDestroySampler)getDevPa(m_Device, "vkDestroySampler");
+    auto pfnDestroyView   = (PFN_vkDestroyImageView)getDevPa(m_Device, "vkDestroyImageView");
+    auto pfnDestroyImg    = (PFN_vkDestroyImage)getDevPa(m_Device, "vkDestroyImage");
+    auto pfnFreeMem       = (PFN_vkFreeMemory)getDevPa(m_Device, "vkFreeMemory");
+
+    if (m_FastCompPipeline && pfnDestroyPipe) pfnDestroyPipe(m_Device, m_FastCompPipeline, nullptr);
+    if (m_FastBlitPipeline && pfnDestroyPipe) pfnDestroyPipe(m_Device, m_FastBlitPipeline, nullptr);
+    m_FastCompPipeline = VK_NULL_HANDLE;
+    m_FastBlitPipeline = VK_NULL_HANDLE;
+    if (m_FastCompPipeLayout && pfnDestroyPL) pfnDestroyPL(m_Device, m_FastCompPipeLayout, nullptr);
+    if (m_FastBlitPipeLayout && pfnDestroyPL) pfnDestroyPL(m_Device, m_FastBlitPipeLayout, nullptr);
+    m_FastCompPipeLayout = VK_NULL_HANDLE;
+    m_FastBlitPipeLayout = VK_NULL_HANDLE;
+    if (m_FastDescPool && pfnDestroyPool) pfnDestroyPool(m_Device, m_FastDescPool, nullptr);
+    m_FastDescPool = VK_NULL_HANDLE;
+    for (int w = 0; w < 3; ++w) {
+        for (uint32_t s = 0; s < kFrucFramesInFlight; ++s) m_FastCompDs[w][s] = VK_NULL_HANDLE;
+    }
+    for (uint32_t s = 0; s < kFrucFramesInFlight; ++s) m_FastBlitDs[s] = VK_NULL_HANDLE;
+    if (m_FastCompDsl && pfnDestroyDsl) pfnDestroyDsl(m_Device, m_FastCompDsl, nullptr);
+    if (m_FastBlitDsl && pfnDestroyDsl) pfnDestroyDsl(m_Device, m_FastBlitDsl, nullptr);
+    m_FastCompDsl = VK_NULL_HANDLE;
+    m_FastBlitDsl = VK_NULL_HANDLE;
+    if (m_FastBlitSampler && pfnDestroySamp) pfnDestroySamp(m_Device, m_FastBlitSampler, nullptr);
+    m_FastBlitSampler = VK_NULL_HANDLE;
+    for (uint32_t s = 0; s < kFrucFramesInFlight; ++s) {
+        if (m_FastImageView[s] && pfnDestroyView) pfnDestroyView(m_Device, m_FastImageView[s], nullptr);
+        if (m_FastImage[s] && pfnDestroyImg) pfnDestroyImg(m_Device, m_FastImage[s], nullptr);
+        if (m_FastImageMem[s] && pfnFreeMem) pfnFreeMem(m_Device, m_FastImageMem[s], nullptr);
+        m_FastImageView[s] = VK_NULL_HANDLE;
+        m_FastImage[s] = VK_NULL_HANDLE;
+        m_FastImageMem[s] = VK_NULL_HANDLE;
+    }
+    if (m_FastCompShader && pfnDestroyShader) pfnDestroyShader(m_Device, m_FastCompShader, nullptr);
+    if (m_FastBlitShader && pfnDestroyShader) pfnDestroyShader(m_Device, m_FastBlitShader, nullptr);
+    m_FastCompShader = VK_NULL_HANDLE;
+    m_FastBlitShader = VK_NULL_HANDLE;
+}
+
+bool VkFrucRenderer::createFastUpscale()
+{
+    destroyFastUpscale();
+    if (m_Device == VK_NULL_HANDLE || m_CmdPool == VK_NULL_HANDLE
+        || m_VertShaderModule == VK_NULL_HANDLE || m_RenderPass == VK_NULL_HANDLE
+        || m_GraphicsQueue == VK_NULL_HANDLE) {
+        return false;
+    }
+    if (m_FrucInterpRgbBuf == VK_NULL_HANDLE || m_FrucInterpRgbBuf2 == VK_NULL_HANDLE
+        || m_FrucCurrRgbBuf == VK_NULL_HANDLE) {
+        return false;
+    }
+    const int dstW = (int)m_SwapchainExtent.width;
+    const int dstH = (int)m_SwapchainExtent.height;
+    if (dstW <= 0 || dstH <= 0) return false;
+
+    auto getDevPa = (PFN_vkGetDeviceProcAddr)m_pfnGetInstanceProcAddr(
+        m_Instance, "vkGetDeviceProcAddr");
+    auto pfnCreateShader = (PFN_vkCreateShaderModule)getDevPa(m_Device, "vkCreateShaderModule");
+    auto pfnCreateDsl    = (PFN_vkCreateDescriptorSetLayout)getDevPa(m_Device, "vkCreateDescriptorSetLayout");
+    auto pfnCreatePL     = (PFN_vkCreatePipelineLayout)getDevPa(m_Device, "vkCreatePipelineLayout");
+    auto pfnCreatePool   = (PFN_vkCreateDescriptorPool)getDevPa(m_Device, "vkCreateDescriptorPool");
+    auto pfnAllocSets    = (PFN_vkAllocateDescriptorSets)getDevPa(m_Device, "vkAllocateDescriptorSets");
+    auto pfnUpdateSets   = (PFN_vkUpdateDescriptorSets)getDevPa(m_Device, "vkUpdateDescriptorSets");
+    auto pfnCreateComp   = (PFN_vkCreateComputePipelines)getDevPa(m_Device, "vkCreateComputePipelines");
+    auto pfnCreateGfx    = (PFN_vkCreateGraphicsPipelines)getDevPa(m_Device, "vkCreateGraphicsPipelines");
+    auto pfnCreateSamp   = (PFN_vkCreateSampler)getDevPa(m_Device, "vkCreateSampler");
+    auto pfnCreateImage  = (PFN_vkCreateImage)getDevPa(m_Device, "vkCreateImage");
+    auto pfnGetImgReq    = (PFN_vkGetImageMemoryRequirements)getDevPa(m_Device, "vkGetImageMemoryRequirements");
+    auto pfnAllocMem     = (PFN_vkAllocateMemory)getDevPa(m_Device, "vkAllocateMemory");
+    auto pfnBindImg      = (PFN_vkBindImageMemory)getDevPa(m_Device, "vkBindImageMemory");
+    auto pfnCreateView   = (PFN_vkCreateImageView)getDevPa(m_Device, "vkCreateImageView");
+    auto pfnAllocCb      = (PFN_vkAllocateCommandBuffers)getDevPa(m_Device, "vkAllocateCommandBuffers");
+    auto pfnFreeCb       = (PFN_vkFreeCommandBuffers)getDevPa(m_Device, "vkFreeCommandBuffers");
+    auto pfnCreateFence  = (PFN_vkCreateFence)getDevPa(m_Device, "vkCreateFence");
+    auto pfnDestroyFence = (PFN_vkDestroyFence)getDevPa(m_Device, "vkDestroyFence");
+    auto pfnGetProps     = (PFN_vkGetPhysicalDeviceProperties)m_pfnGetInstanceProcAddr(
+        m_Instance, "vkGetPhysicalDeviceProperties");
+    auto pfnGetFmt       = (PFN_vkGetPhysicalDeviceFormatProperties)m_pfnGetInstanceProcAddr(
+        m_Instance, "vkGetPhysicalDeviceFormatProperties");
+    auto pfnGetMemProps  = (PFN_vkGetPhysicalDeviceMemoryProperties)m_pfnGetInstanceProcAddr(
+        m_Instance, "vkGetPhysicalDeviceMemoryProperties");
+    if (!pfnCreateShader || !pfnCreateDsl || !pfnCreatePL || !pfnCreatePool || !pfnAllocSets
+        || !pfnUpdateSets || !pfnCreateComp || !pfnCreateGfx || !pfnCreateSamp
+        || !pfnCreateImage || !pfnGetImgReq || !pfnAllocMem || !pfnBindImg || !pfnCreateView
+        || !pfnAllocCb || !pfnFreeCb || !pfnCreateFence || !pfnDestroyFence
+        || !pfnGetProps || !pfnGetFmt || !pfnGetMemProps
+        || !m_RtPfn.BeginCommandBuffer || !m_RtPfn.EndCommandBuffer
+        || !m_RtPfn.CmdPipelineBarrier || !m_RtPfn.QueueSubmit || !m_RtPfn.WaitForFences) {
+        return false;
+    }
+
+    VkPhysicalDeviceProperties props = {};
+    pfnGetProps(m_PhysicalDevice, &props);
+    const VkDeviceSize sharedNeed = 32u * 32u * 3u * 4u;
+    if (props.limits.maxComputeSharedMemorySize < sharedNeed
+        || props.limits.maxComputeWorkGroupInvocations < 256
+        || props.limits.maxComputeWorkGroupSize[0] < 16
+        || props.limits.maxComputeWorkGroupSize[1] < 16) {
+        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                    "[VIPLE-UPSCALE] VkFruc fast present: device limits too small "
+                    "(shared=%u invocations=%u)",
+                    (unsigned)props.limits.maxComputeSharedMemorySize,
+                    (unsigned)props.limits.maxComputeWorkGroupInvocations);
+        return false;
+    }
+    VkFormatProperties fmtProps = {};
+    pfnGetFmt(m_PhysicalDevice, VK_FORMAT_R16G16B16A16_SFLOAT, &fmtProps);
+    const VkFormatFeatureFlags needFeat =
+        VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT;
+    if ((fmtProps.optimalTilingFeatures & needFeat) != needFeat) {
+        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                    "[VIPLE-UPSCALE] VkFruc fast present: RGBA16F storage+sampled unsupported");
+        return false;
+    }
+
+    auto fail = [&](const char* why) -> bool {
+        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                    "[VIPLE-UPSCALE] VkFruc fast present: %s", why);
+        destroyFastUpscale();
+        return false;
+    };
+
+    {
+        VkShaderModuleCreateInfo sm = {};
+        sm.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
+        sm.codeSize = vkfruc_upscale_comp_spv_len;
+        sm.pCode = reinterpret_cast<const uint32_t*>(vkfruc_upscale_comp_spv);
+        if (pfnCreateShader(m_Device, &sm, nullptr, &m_FastCompShader) != VK_SUCCESS) {
+            return fail("compute shader module");
+        }
+        sm.codeSize = vkfruc_blit_frag_spv_len;
+        sm.pCode = reinterpret_cast<const uint32_t*>(vkfruc_blit_frag_spv);
+        if (pfnCreateShader(m_Device, &sm, nullptr, &m_FastBlitShader) != VK_SUCCESS) {
+            return fail("blit shader module");
+        }
+    }
+
+    VkDescriptorSetLayoutBinding compB[2] = {};
+    compB[0].binding = 0;
+    compB[0].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    compB[0].descriptorCount = 1;
+    compB[0].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+    compB[1].binding = 1;
+    compB[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+    compB[1].descriptorCount = 1;
+    compB[1].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+    VkDescriptorSetLayoutCreateInfo dslCi = {};
+    dslCi.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
+    dslCi.bindingCount = 2;
+    dslCi.pBindings = compB;
+    if (pfnCreateDsl(m_Device, &dslCi, nullptr, &m_FastCompDsl) != VK_SUCCESS) {
+        return fail("compute descriptor layout");
+    }
+
+    VkSamplerCreateInfo sci = {};
+    sci.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
+    sci.magFilter = VK_FILTER_NEAREST;
+    sci.minFilter = VK_FILTER_NEAREST;
+    sci.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
+    sci.addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+    sci.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+    sci.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+    if (pfnCreateSamp(m_Device, &sci, nullptr, &m_FastBlitSampler) != VK_SUCCESS) {
+        return fail("blit sampler");
+    }
+    VkDescriptorSetLayoutBinding blitB = {};
+    blitB.binding = 0;
+    blitB.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    blitB.descriptorCount = 1;
+    blitB.stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+    blitB.pImmutableSamplers = &m_FastBlitSampler;
+    dslCi.bindingCount = 1;
+    dslCi.pBindings = &blitB;
+    if (pfnCreateDsl(m_Device, &dslCi, nullptr, &m_FastBlitDsl) != VK_SUCCESS) {
+        return fail("blit descriptor layout");
+    }
+
+    VkPushConstantRange pcRange = {};
+    pcRange.stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+    pcRange.size = 24;
+    VkPipelineLayoutCreateInfo plCi = {};
+    plCi.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
+    plCi.setLayoutCount = 1;
+    plCi.pSetLayouts = &m_FastCompDsl;
+    plCi.pushConstantRangeCount = 1;
+    plCi.pPushConstantRanges = &pcRange;
+    if (pfnCreatePL(m_Device, &plCi, nullptr, &m_FastCompPipeLayout) != VK_SUCCESS) {
+        return fail("compute pipeline layout");
+    }
+    plCi.pSetLayouts = &m_FastBlitDsl;
+    plCi.pushConstantRangeCount = 0;
+    plCi.pPushConstantRanges = nullptr;
+    if (pfnCreatePL(m_Device, &plCi, nullptr, &m_FastBlitPipeLayout) != VK_SUCCESS) {
+        return fail("blit pipeline layout");
+    }
+
+    {
+        VkPipelineShaderStageCreateInfo stage = {};
+        stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+        stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
+        stage.module = m_FastCompShader;
+        stage.pName = "main";
+        VkComputePipelineCreateInfo cp = {};
+        cp.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO;
+        cp.stage = stage;
+        cp.layout = m_FastCompPipeLayout;
+        if (pfnCreateComp(m_Device, VK_NULL_HANDLE, 1, &cp, nullptr, &m_FastCompPipeline) != VK_SUCCESS) {
+            return fail("compute pipeline");
+        }
+    }
+
+    {
+        VkPipelineShaderStageCreateInfo stages[2] = {};
+        stages[0].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+        stages[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
+        stages[0].module = m_VertShaderModule;
+        stages[0].pName = "main";
+        stages[1].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+        stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
+        stages[1].module = m_FastBlitShader;
+        stages[1].pName = "main";
+        VkPipelineVertexInputStateCreateInfo vi = {};
+        vi.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
+        VkPipelineInputAssemblyStateCreateInfo ia = {};
+        ia.sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO;
+        ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+        VkViewport viewport = {};
+        viewport.width = (float)dstW;
+        viewport.height = (float)dstH;
+        viewport.maxDepth = 1.0f;
+        VkRect2D scissor = { {0, 0}, { (uint32_t)dstW, (uint32_t)dstH } };
+        VkPipelineViewportStateCreateInfo vp = {};
+        vp.sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO;
+        vp.viewportCount = 1;
+        vp.pViewports = &viewport;
+        vp.scissorCount = 1;
+        vp.pScissors = &scissor;
+        VkPipelineRasterizationStateCreateInfo rs = {};
+        rs.sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO;
+        rs.polygonMode = VK_POLYGON_MODE_FILL;
+        rs.cullMode = VK_CULL_MODE_NONE;
+        rs.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
+        rs.lineWidth = 1.0f;
+        VkPipelineMultisampleStateCreateInfo ms = {};
+        ms.sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO;
+        ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+        VkPipelineColorBlendAttachmentState cba = {};
+        cba.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT
+                           | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
+        VkPipelineColorBlendStateCreateInfo cb = {};
+        cb.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO;
+        cb.attachmentCount = 1;
+        cb.pAttachments = &cba;
+        VkGraphicsPipelineCreateInfo gp = {};
+        gp.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
+        gp.stageCount = 2;
+        gp.pStages = stages;
+        gp.pVertexInputState = &vi;
+        gp.pInputAssemblyState = &ia;
+        gp.pViewportState = &vp;
+        gp.pRasterizationState = &rs;
+        gp.pMultisampleState = &ms;
+        gp.pColorBlendState = &cb;
+        gp.layout = m_FastBlitPipeLayout;
+        gp.renderPass = m_RenderPass;
+        gp.subpass = 0;
+        if (pfnCreateGfx(m_Device, VK_NULL_HANDLE, 1, &gp, nullptr, &m_FastBlitPipeline) != VK_SUCCESS) {
+            return fail("blit pipeline");
+        }
+    }
+
+    VkPhysicalDeviceMemoryProperties memProps = {};
+    pfnGetMemProps(m_PhysicalDevice, &memProps);
+    auto findMem = [&](uint32_t typeBits) -> int {
+        for (uint32_t i = 0; i < memProps.memoryTypeCount; ++i) {
+            if ((typeBits & (1u << i)) &&
+                (memProps.memoryTypes[i].propertyFlags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)) {
+                return (int)i;
+            }
+        }
+        return -1;
+    };
+    for (uint32_t s = 0; s < kFrucFramesInFlight; ++s) {
+        VkImageCreateInfo ici = {};
+        ici.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+        ici.imageType = VK_IMAGE_TYPE_2D;
+        ici.format = VK_FORMAT_R16G16B16A16_SFLOAT;
+        ici.extent = { (uint32_t)dstW, (uint32_t)dstH, 1 };
+        ici.mipLevels = 1;
+        ici.arrayLayers = 1;
+        ici.samples = VK_SAMPLE_COUNT_1_BIT;
+        ici.tiling = VK_IMAGE_TILING_OPTIMAL;
+        ici.usage = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+        ici.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+        ici.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+        if (pfnCreateImage(m_Device, &ici, nullptr, &m_FastImage[s]) != VK_SUCCESS) {
+            return fail("upscale image");
+        }
+        VkMemoryRequirements mr = {};
+        pfnGetImgReq(m_Device, m_FastImage[s], &mr);
+        const int mti = findMem(mr.memoryTypeBits);
+        if (mti < 0) return fail("device-local memory type");
+        VkMemoryAllocateInfo mai = {};
+        mai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+        mai.allocationSize = mr.size;
+        mai.memoryTypeIndex = (uint32_t)mti;
+        if (pfnAllocMem(m_Device, &mai, nullptr, &m_FastImageMem[s]) != VK_SUCCESS) {
+            return fail("upscale image memory");
+        }
+        if (pfnBindImg(m_Device, m_FastImage[s], m_FastImageMem[s], 0) != VK_SUCCESS) {
+            return fail("bind upscale image");
+        }
+        VkImageViewCreateInfo vci = {};
+        vci.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+        vci.image = m_FastImage[s];
+        vci.viewType = VK_IMAGE_VIEW_TYPE_2D;
+        vci.format = VK_FORMAT_R16G16B16A16_SFLOAT;
+        vci.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+        vci.subresourceRange.levelCount = 1;
+        vci.subresourceRange.layerCount = 1;
+        if (pfnCreateView(m_Device, &vci, nullptr, &m_FastImageView[s]) != VK_SUCCESS) {
+            return fail("upscale image view");
+        }
+    }
+
+    VkDescriptorPoolSize ps[3] = {};
+    ps[0].type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    ps[0].descriptorCount = 3 * kFrucFramesInFlight;
+    ps[1].type = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+    ps[1].descriptorCount = 3 * kFrucFramesInFlight;
+    ps[2].type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    ps[2].descriptorCount = kFrucFramesInFlight;
+    VkDescriptorPoolCreateInfo dpCi = {};
+    dpCi.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
+    dpCi.maxSets = 4 * kFrucFramesInFlight;
+    dpCi.poolSizeCount = 3;
+    dpCi.pPoolSizes = ps;
+    if (pfnCreatePool(m_Device, &dpCi, nullptr, &m_FastDescPool) != VK_SUCCESS) {
+        return fail("descriptor pool");
+    }
+    VkDescriptorSetLayout compLayouts[kFrucFramesInFlight];
+    for (uint32_t s = 0; s < kFrucFramesInFlight; ++s) compLayouts[s] = m_FastCompDsl;
+    VkBuffer srcBuf[3] = { m_FrucInterpRgbBuf, m_FrucInterpRgbBuf2, m_FrucCurrRgbBuf };
+    for (int w = 0; w < 3; ++w) {
+        VkDescriptorSetAllocateInfo asi = {};
+        asi.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+        asi.descriptorPool = m_FastDescPool;
+        asi.descriptorSetCount = kFrucFramesInFlight;
+        asi.pSetLayouts = compLayouts;
+        if (pfnAllocSets(m_Device, &asi, m_FastCompDs[w]) != VK_SUCCESS) {
+            return fail("compute descriptor sets");
+        }
+        for (uint32_t s = 0; s < kFrucFramesInFlight; ++s) {
+            VkDescriptorBufferInfo bi = {};
+            bi.buffer = srcBuf[w];
+            bi.offset = 0;
+            bi.range = VK_WHOLE_SIZE;
+            VkDescriptorImageInfo ii = {};
+            ii.imageView = m_FastImageView[s];
+            ii.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+            VkWriteDescriptorSet wr[2] = {};
+            wr[0].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+            wr[0].dstSet = m_FastCompDs[w][s];
+            wr[0].dstBinding = 0;
+            wr[0].descriptorCount = 1;
+            wr[0].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+            wr[0].pBufferInfo = &bi;
+            wr[1].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+            wr[1].dstSet = m_FastCompDs[w][s];
+            wr[1].dstBinding = 1;
+            wr[1].descriptorCount = 1;
+            wr[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+            wr[1].pImageInfo = &ii;
+            pfnUpdateSets(m_Device, 2, wr, 0, nullptr);
+        }
+    }
+    {
+        VkDescriptorSetAllocateInfo asi = {};
+        asi.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+        asi.descriptorPool = m_FastDescPool;
+        asi.descriptorSetCount = kFrucFramesInFlight;
+        VkDescriptorSetLayout blitLayouts[kFrucFramesInFlight];
+        for (uint32_t s = 0; s < kFrucFramesInFlight; ++s) blitLayouts[s] = m_FastBlitDsl;
+        asi.pSetLayouts = blitLayouts;
+        if (pfnAllocSets(m_Device, &asi, m_FastBlitDs) != VK_SUCCESS) {
+            return fail("blit descriptor sets");
+        }
+        for (uint32_t s = 0; s < kFrucFramesInFlight; ++s) {
+            VkDescriptorImageInfo ii = {};
+            ii.sampler = m_FastBlitSampler;
+            ii.imageView = m_FastImageView[s];
+            ii.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+            VkWriteDescriptorSet wr = {};
+            wr.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+            wr.dstSet = m_FastBlitDs[s];
+            wr.dstBinding = 0;
+            wr.descriptorCount = 1;
+            wr.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+            wr.pImageInfo = &ii;
+            pfnUpdateSets(m_Device, 1, &wr, 0, nullptr);
+        }
+    }
+
+    // UNDEFINED → GENERAL once, so per-frame barriers stay same-layout.
+    VkCommandBuffer setupCmd = VK_NULL_HANDLE;
+    VkFence setupFence = VK_NULL_HANDLE;
+    {
+        VkCommandBufferAllocateInfo cbai = {};
+        cbai.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+        cbai.commandPool = m_CmdPool;
+        cbai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+        cbai.commandBufferCount = 1;
+        if (pfnAllocCb(m_Device, &cbai, &setupCmd) != VK_SUCCESS) {
+            return fail("setup command buffer");
+        }
+        VkCommandBufferBeginInfo bi = {};
+        bi.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+        bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+        if (m_RtPfn.BeginCommandBuffer(setupCmd, &bi) != VK_SUCCESS) {
+            pfnFreeCb(m_Device, m_CmdPool, 1, &setupCmd);
+            return fail("begin setup command buffer");
+        }
+        VkImageMemoryBarrier bars[kFrucFramesInFlight] = {};
+        for (uint32_t s = 0; s < kFrucFramesInFlight; ++s) {
+            bars[s].sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+            bars[s].srcAccessMask = 0;
+            bars[s].dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+            bars[s].oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+            bars[s].newLayout = VK_IMAGE_LAYOUT_GENERAL;
+            bars[s].srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            bars[s].dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            bars[s].image = m_FastImage[s];
+            bars[s].subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+            bars[s].subresourceRange.levelCount = 1;
+            bars[s].subresourceRange.layerCount = 1;
+        }
+        m_RtPfn.CmdPipelineBarrier(setupCmd,
+            VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+            VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+            0, 0, nullptr, 0, nullptr, kFrucFramesInFlight, bars);
+        if (m_RtPfn.EndCommandBuffer(setupCmd) != VK_SUCCESS) {
+            pfnFreeCb(m_Device, m_CmdPool, 1, &setupCmd);
+            return fail("end setup command buffer");
+        }
+        VkFenceCreateInfo fci = {};
+        fci.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
+        if (pfnCreateFence(m_Device, &fci, nullptr, &setupFence) != VK_SUCCESS) {
+            pfnFreeCb(m_Device, m_CmdPool, 1, &setupCmd);
+            return fail("setup fence");
+        }
+        VkSubmitInfo si = {};
+        si.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+        si.commandBufferCount = 1;
+        si.pCommandBuffers = &setupCmd;
+        VkResult vr;
+        {
+            std::lock_guard<std::recursive_mutex> lk(s_VkFrucQueueLock);
+            vr = m_RtPfn.QueueSubmit(m_GraphicsQueue, 1, &si, setupFence);
+        }
+        if (vr != VK_SUCCESS ||
+            m_RtPfn.WaitForFences(m_Device, 1, &setupFence, VK_TRUE, UINT64_MAX) != VK_SUCCESS) {
+            pfnDestroyFence(m_Device, setupFence, nullptr);
+            pfnFreeCb(m_Device, m_CmdPool, 1, &setupCmd);
+            return fail("submit image layout transition");
+        }
+        pfnDestroyFence(m_Device, setupFence, nullptr);
+        pfnFreeCb(m_Device, m_CmdPool, 1, &setupCmd);
+    }
+
+    m_FastExtentW = dstW;
+    m_FastExtentH = dstH;
+    m_FastUpscaleReady = true;
+    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                "[VIPLE-UPSCALE] VkFruc fast present ready: compute Catmull-Rom+CAS "
+                "%dx%d rgba16f (comp=%u B)",
+                dstW, dstH, (unsigned)vkfruc_upscale_comp_spv_len);
+    return true;
+}
+
+bool VkFrucRenderer::dispatchFastUpscale(VkCommandBuffer cmd, int which, int srcW, int srcH)
+{
+    if (!m_FastUpscaleReady || cmd == VK_NULL_HANDLE) return false;
+    if (which < 0 || which > 2) return false;
+    const int dstW = (int)m_SwapchainExtent.width;
+    const int dstH = (int)m_SwapchainExtent.height;
+    if (dstW != m_FastExtentW || dstH != m_FastExtentH) return false;
+    if (!fastUpscaleSpanFits(srcW, srcH, dstW, dstH)) return false;
+    const uint32_t slot = m_UpsTimerSlot;
+    if (slot >= kFrucFramesInFlight) return false;
+    if (!m_FrameFns.CmdBindPipeline || !m_FrameFns.CmdBindDescriptorSets
+        || !m_FrameFns.CmdDispatch || !m_FrameFns.CmdPipelineBarrier
+        || !m_FrameFns.CmdPushConstants) {
+        return false;
+    }
+    VkBuffer src = (which == 0) ? m_FrucInterpRgbBuf
+                 : (which == 1) ? m_FrucInterpRgbBuf2
+                                : m_FrucCurrRgbBuf;
+    if (src == VK_NULL_HANDLE || m_FastCompDs[which][slot] == VK_NULL_HANDLE
+        || m_FastImage[slot] == VK_NULL_HANDLE) {
+        return false;
+    }
+
+    VkBufferMemoryBarrier bb = {};
+    bb.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
+    bb.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_SHADER_READ_BIT
+                     | VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_TRANSFER_READ_BIT;
+    bb.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+    bb.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    bb.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    bb.buffer = src;
+    bb.offset = 0;
+    bb.size = VK_WHOLE_SIZE;
+
+    VkImageMemoryBarrier ib = {};
+    ib.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+    ib.srcAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+    ib.dstAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+    ib.oldLayout = VK_IMAGE_LAYOUT_GENERAL;
+    ib.newLayout = VK_IMAGE_LAYOUT_GENERAL;
+    ib.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    ib.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    ib.image = m_FastImage[slot];
+    ib.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+    ib.subresourceRange.levelCount = 1;
+    ib.subresourceRange.layerCount = 1;
+
+    m_FrameFns.CmdPipelineBarrier(cmd,
+        VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT
+            | VK_PIPELINE_STAGE_TRANSFER_BIT,
+        VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+        0, 0, nullptr, 1, &bb, 1, &ib);
+
+    m_FrameFns.CmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_FastCompPipeline);
+    m_FrameFns.CmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE,
+        m_FastCompPipeLayout, 0, 1, &m_FastCompDs[which][slot], 0, nullptr);
+    struct { int srcW, srcH, dstW, dstH, mode, pad; } pc = {
+        srcW, srcH, dstW, dstH, m_UpscaleMode, 0
+    };
+    m_FrameFns.CmdPushConstants(cmd, m_FastCompPipeLayout, VK_SHADER_STAGE_COMPUTE_BIT,
+                                0, sizeof(pc), &pc);
+    m_FrameFns.CmdDispatch(cmd,
+                           (uint32_t)((dstW + 15) / 16),
+                           (uint32_t)((dstH + 15) / 16),
+                           1);
+
+    VkImageMemoryBarrier after = ib;
+    after.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+    after.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+    m_FrameFns.CmdPipelineBarrier(cmd,
+        VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+        VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+        0, 0, nullptr, 0, nullptr, 1, &after);
+
+    static std::atomic<bool> s_logged{false};
+    bool expected = false;
+    if (s_logged.compare_exchange_strong(expected, true)) {
+        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                    "[VIPLE-UPSCALE] VkFruc fast present dispatched: which=%d %dx%d -> %dx%d mode=%d",
+                    which, srcW, srcH, dstW, dstH, m_UpscaleMode);
+    }
+    return true;
+}
+
+void VkFrucRenderer::drawFastUpscaleBlit(VkCommandBuffer cmd)
+{
+    const uint32_t slot = m_UpsTimerSlot;
+    if (!m_FastUpscaleReady || cmd == VK_NULL_HANDLE || slot >= kFrucFramesInFlight) return;
+    if (!m_RtPfn.CmdBindPipeline || !m_RtPfn.CmdBindDescriptorSets || !m_RtPfn.CmdDraw) return;
+    if (m_FastBlitPipeline == VK_NULL_HANDLE || m_FastBlitDs[slot] == VK_NULL_HANDLE) return;
+    m_RtPfn.CmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_FastBlitPipeline);
+    m_RtPfn.CmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                                  m_FastBlitPipeLayout, 0, 1, &m_FastBlitDs[slot], 0, nullptr);
+    m_RtPfn.CmdDraw(cmd, 3, 1, 0, 0);
 }
 
 // =====================================================================
@@ -7599,8 +8209,10 @@ void VkFrucRenderer::renderFrameVAAPIImport(AVFrame* frame)
     struct { int srcW, srcH, upscaleMode, _pad; } pcInterp = { (int)W, (int)H, m_UpscaleMode, 0 };
 
     // Interp 幀（imgIdxA）— dual + frucActive + pipeline 存在才 render。
+    // §VK2：compute 在 render pass 外。這張不在 upscale timestamp 裡（量的是後面的 real draw）。
     if (dualPresentThisFrame && frucActive
         && m_InterpPipeline != VK_NULL_HANDLE && m_InterpDescSet != VK_NULL_HANDLE) {
+        const bool fastInterp = dispatchFastUpscale(cmd, 0, (int)W, (int)H);
         VkRenderPassBeginInfo rpbiA = {};
         rpbiA.sType             = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
         rpbiA.renderPass        = m_RenderPass;
@@ -7609,14 +8221,18 @@ void VkFrucRenderer::renderFrameVAAPIImport(AVFrame* frame)
         rpbiA.clearValueCount   = 1;
         rpbiA.pClearValues      = &clearVal;
         m_RtPfn.CmdBeginRenderPass(cmd, &rpbiA, VK_SUBPASS_CONTENTS_INLINE);
-        m_RtPfn.CmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_InterpPipeline);
-        m_RtPfn.CmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
-                                      m_InterpPipelineLayout, 0, 1, &m_InterpDescSet, 0, nullptr);
-        if (pfnCmdPushConst) {
-            pfnCmdPushConst(cmd, m_InterpPipelineLayout, VK_SHADER_STAGE_FRAGMENT_BIT,
-                            0, sizeof(pcInterp), &pcInterp);
+        if (fastInterp) {
+            drawFastUpscaleBlit(cmd);
+        } else {
+            m_RtPfn.CmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_InterpPipeline);
+            m_RtPfn.CmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                                          m_InterpPipelineLayout, 0, 1, &m_InterpDescSet, 0, nullptr);
+            if (pfnCmdPushConst) {
+                pfnCmdPushConst(cmd, m_InterpPipelineLayout, VK_SHADER_STAGE_FRAGMENT_BIT,
+                                0, sizeof(pcInterp), &pcInterp);
+            }
+            m_RtPfn.CmdDraw(cmd, 3, 1, 0, 0);
         }
-        m_RtPfn.CmdDraw(cmd, 3, 1, 0, 0);
         drawOverlayInRenderPass(cmd);
         m_RtPfn.CmdEndRenderPass(cmd);
     }
@@ -7631,8 +8247,15 @@ void VkFrucRenderer::renderFrameVAAPIImport(AVFrame* frame)
     rpbi.clearValueCount   = 1;
     rpbi.pClearValues      = &clearVal;
     writeUpscaleTimestamp(cmd, true);
+    // §VK2：dispatch 放在 timestamp 與 render pass 之間，BOTTOM_OF_PIPE 的 end
+    // 會算進 compute。範圍與 U5 的「單一 real draw」相同。
+    const bool fastReal = frucActive && m_InterpPipeline != VK_NULL_HANDLE
+        && m_RealCurrRgbDescSet != VK_NULL_HANDLE
+        && dispatchFastUpscale(cmd, 2, (int)W, (int)H);
     m_RtPfn.CmdBeginRenderPass(cmd, &rpbi, VK_SUBPASS_CONTENTS_INLINE);
-    if (frucActive && m_InterpPipeline != VK_NULL_HANDLE
+    if (fastReal) {
+        drawFastUpscaleBlit(cmd);
+    } else if (frucActive && m_InterpPipeline != VK_NULL_HANDLE
         && m_RealCurrRgbDescSet != VK_NULL_HANDLE) {
         m_RtPfn.CmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_InterpPipeline);
         m_RtPfn.CmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
@@ -11326,18 +11949,24 @@ void VkFrucRenderer::recordFrucPartC_InterpRenderPass(VkCommandBuffer postCmd,
     rpbi.clearValueCount      = 1;
     rpbi.pClearValues         = &clearVal;
     writeUpscaleTimestamp(postCmd, true);
+    const int fastWhich = (descSet == m_InterpDescSet2) ? 1 : 0;
+    const bool fastInterp = dispatchFastUpscale(postCmd, fastWhich, srcW, srcH);
     m_RtPfn.CmdBeginRenderPass(postCmd, &rpbi, VK_SUBPASS_CONTENTS_INLINE);
-    m_RtPfn.CmdBindPipeline(postCmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_InterpPipeline);
-    m_RtPfn.CmdBindDescriptorSets(postCmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
-                                  m_InterpPipelineLayout, 0,
-                                  1, &descSet, 0, nullptr);
-    struct { int srcW, srcH, upscaleMode, _pad; } pcInterp = { srcW, srcH, m_UpscaleMode, 0 };
-    if (pfnCmdPushConst) {
-        pfnCmdPushConst(postCmd, m_InterpPipelineLayout,
-                         VK_SHADER_STAGE_FRAGMENT_BIT,
-                         0, sizeof(pcInterp), &pcInterp);
+    if (fastInterp) {
+        drawFastUpscaleBlit(postCmd);
+    } else {
+        m_RtPfn.CmdBindPipeline(postCmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_InterpPipeline);
+        m_RtPfn.CmdBindDescriptorSets(postCmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                                      m_InterpPipelineLayout, 0,
+                                      1, &descSet, 0, nullptr);
+        struct { int srcW, srcH, upscaleMode, _pad; } pcInterp = { srcW, srcH, m_UpscaleMode, 0 };
+        if (pfnCmdPushConst) {
+            pfnCmdPushConst(postCmd, m_InterpPipelineLayout,
+                             VK_SHADER_STAGE_FRAGMENT_BIT,
+                             0, sizeof(pcInterp), &pcInterp);
+        }
+        m_RtPfn.CmdDraw(postCmd, 3, 1, 0, 0);
     }
-    m_RtPfn.CmdDraw(postCmd, 3, 1, 0, 0);
     drawOverlayInRenderPass(postCmd);
     m_RtPfn.CmdEndRenderPass(postCmd);
     writeUpscaleTimestamp(postCmd, false);
@@ -11367,8 +11996,11 @@ void VkFrucRenderer::recordFrucPartC_RealFrameRenderPass(VkCommandBuffer postCmd
     rpbi.clearValueCount      = 1;
     rpbi.pClearValues         = &clearVal;
     writeUpscaleTimestamp(postCmd, true);
+    const bool fastReal = useCrgbForReal && dispatchFastUpscale(postCmd, 2, srcW, srcH);
     m_RtPfn.CmdBeginRenderPass(postCmd, &rpbi, VK_SUBPASS_CONTENTS_INLINE);
-    if (useCrgbForReal) {
+    if (fastReal) {
+        drawFastUpscaleBlit(postCmd);
+    } else if (useCrgbForReal) {
         auto getDevPaRF = (PFN_vkGetDeviceProcAddr)m_pfnGetInstanceProcAddr(
             m_Instance, "vkGetDeviceProcAddr");
         auto pfnCmdPushConst = (PFN_vkCmdPushConstants)getDevPaRF(m_Device, "vkCmdPushConstants");
@@ -11395,7 +12027,9 @@ void VkFrucRenderer::recordFrucPartC_RealFrameRenderPass(VkCommandBuffer postCmd
                                         0, sizeof(pcReal), &pcReal);
         }
     }
-    m_RtPfn.CmdDraw(postCmd, 3, 1, 0, 0);
+    if (!fastReal) {
+        m_RtPfn.CmdDraw(postCmd, 3, 1, 0, 0);
+    }
     drawOverlayInRenderPass(postCmd);
     m_RtPfn.CmdEndRenderPass(postCmd);
     writeUpscaleTimestamp(postCmd, false);
@@ -13475,18 +14109,23 @@ void VkFrucRenderer::renderFrame(AVFrame* frame)
             rpbiA.renderArea.extent    = m_SwapchainExtent;
             rpbiA.clearValueCount      = 1;
             rpbiA.pClearValues         = &clearVal_p2b;
+            const bool fastInterp = dispatchFastUpscale(postCmd, 0, (int)hwW, (int)hwH);
             m_RtPfn.CmdBeginRenderPass(postCmd, &rpbiA, VK_SUBPASS_CONTENTS_INLINE);
-            m_RtPfn.CmdBindPipeline(postCmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_InterpPipeline);
-            m_RtPfn.CmdBindDescriptorSets(postCmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
-                                          m_InterpPipelineLayout, 0,
-                                          1, &m_InterpDescSet, 0, nullptr);
-            struct { int srcW, srcH, upscaleMode, _pad; } pcInterp = {
-                (int)hwW, (int)hwH, m_UpscaleMode, 0
-            };
-            pfnCmdPushConst_p2b(postCmd, m_InterpPipelineLayout,
-                                VK_SHADER_STAGE_FRAGMENT_BIT,
-                                0, sizeof(pcInterp), &pcInterp);
-            m_RtPfn.CmdDraw(postCmd, 3, 1, 0, 0);
+            if (fastInterp) {
+                drawFastUpscaleBlit(postCmd);
+            } else {
+                m_RtPfn.CmdBindPipeline(postCmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_InterpPipeline);
+                m_RtPfn.CmdBindDescriptorSets(postCmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                                              m_InterpPipelineLayout, 0,
+                                              1, &m_InterpDescSet, 0, nullptr);
+                struct { int srcW, srcH, upscaleMode, _pad; } pcInterp = {
+                    (int)hwW, (int)hwH, m_UpscaleMode, 0
+                };
+                pfnCmdPushConst_p2b(postCmd, m_InterpPipelineLayout,
+                                    VK_SHADER_STAGE_FRAGMENT_BIT,
+                                    0, sizeof(pcInterp), &pcInterp);
+                m_RtPfn.CmdDraw(postCmd, 3, 1, 0, 0);
+            }
             drawOverlayInRenderPass(postCmd);
             m_RtPfn.CmdEndRenderPass(postCmd);
         }
@@ -13501,18 +14140,23 @@ void VkFrucRenderer::renderFrame(AVFrame* frame)
             rpbiB.renderArea.extent    = m_SwapchainExtent;
             rpbiB.clearValueCount      = 1;
             rpbiB.pClearValues         = &clearVal_p2b;
+            const bool fastReal = dispatchFastUpscale(postCmd, 2, (int)hwW, (int)hwH);
             m_RtPfn.CmdBeginRenderPass(postCmd, &rpbiB, VK_SUBPASS_CONTENTS_INLINE);
-            m_RtPfn.CmdBindPipeline(postCmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_InterpPipeline);
-            m_RtPfn.CmdBindDescriptorSets(postCmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
-                                          m_InterpPipelineLayout, 0,
-                                          1, &m_RealCurrRgbDescSet, 0, nullptr);
-            struct { int srcW, srcH, upscaleMode, _pad; } pcReal = {
-                (int)hwW, (int)hwH, m_UpscaleMode, 0
-            };
-            pfnCmdPushConst_p2b(postCmd, m_InterpPipelineLayout,
-                                VK_SHADER_STAGE_FRAGMENT_BIT,
-                                0, sizeof(pcReal), &pcReal);
-            m_RtPfn.CmdDraw(postCmd, 3, 1, 0, 0);
+            if (fastReal) {
+                drawFastUpscaleBlit(postCmd);
+            } else {
+                m_RtPfn.CmdBindPipeline(postCmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_InterpPipeline);
+                m_RtPfn.CmdBindDescriptorSets(postCmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                                              m_InterpPipelineLayout, 0,
+                                              1, &m_RealCurrRgbDescSet, 0, nullptr);
+                struct { int srcW, srcH, upscaleMode, _pad; } pcReal = {
+                    (int)hwW, (int)hwH, m_UpscaleMode, 0
+                };
+                pfnCmdPushConst_p2b(postCmd, m_InterpPipelineLayout,
+                                    VK_SHADER_STAGE_FRAGMENT_BIT,
+                                    0, sizeof(pcReal), &pcReal);
+                m_RtPfn.CmdDraw(postCmd, 3, 1, 0, 0);
+            }
             drawOverlayInRenderPass(postCmd);
             m_RtPfn.CmdEndRenderPass(postCmd);
         }
@@ -14886,19 +15530,25 @@ void VkFrucRenderer::renderFrame(AVFrame* frame)
         rpbiA.renderArea.extent    = m_SwapchainExtent;
         rpbiA.clearValueCount      = 1;
         rpbiA.pClearValues         = &clearVal;
+        const bool fastInterp = dispatchFastUpscale(cmd, 0,
+            frame ? frame->width : 0, frame ? frame->height : 0);
         m_RtPfn.CmdBeginRenderPass(cmd, &rpbiA, VK_SUBPASS_CONTENTS_INLINE);
-        m_RtPfn.CmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_InterpPipeline);
-        m_RtPfn.CmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
-                                      m_InterpPipelineLayout, 0,
-                                      1, &m_InterpDescSet, 0, nullptr);
-        struct { int srcW, srcH, upscaleMode, _pad; } pcInterp = {
-            frame ? frame->width : 0, frame ? frame->height : 0, m_UpscaleMode, 0
-        };
-        if (pfnCmdPushConst) {
-            pfnCmdPushConst(cmd, m_InterpPipelineLayout, VK_SHADER_STAGE_FRAGMENT_BIT,
-                            0, sizeof(pcInterp), &pcInterp);
+        if (fastInterp) {
+            drawFastUpscaleBlit(cmd);
+        } else {
+            m_RtPfn.CmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_InterpPipeline);
+            m_RtPfn.CmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                                          m_InterpPipelineLayout, 0,
+                                          1, &m_InterpDescSet, 0, nullptr);
+            struct { int srcW, srcH, upscaleMode, _pad; } pcInterp = {
+                frame ? frame->width : 0, frame ? frame->height : 0, m_UpscaleMode, 0
+            };
+            if (pfnCmdPushConst) {
+                pfnCmdPushConst(cmd, m_InterpPipelineLayout, VK_SHADER_STAGE_FRAGMENT_BIT,
+                                0, sizeof(pcInterp), &pcInterp);
+            }
+            m_RtPfn.CmdDraw(cmd, 3, 1, 0, 0);
         }
-        m_RtPfn.CmdDraw(cmd, 3, 1, 0, 0);
         drawOverlayInRenderPass(cmd);
         m_RtPfn.CmdEndRenderPass(cmd);
         if (firstFrame) {
@@ -14923,19 +15573,25 @@ void VkFrucRenderer::renderFrame(AVFrame* frame)
         rpbiC.renderArea.extent    = m_SwapchainExtent;
         rpbiC.clearValueCount      = 1;
         rpbiC.pClearValues         = &clearVal;
+        const bool fastInterp2 = dispatchFastUpscale(cmd, 1,
+            frame ? frame->width : 0, frame ? frame->height : 0);
         m_RtPfn.CmdBeginRenderPass(cmd, &rpbiC, VK_SUBPASS_CONTENTS_INLINE);
-        m_RtPfn.CmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_InterpPipeline);
-        m_RtPfn.CmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
-                                      m_InterpPipelineLayout, 0,
-                                      1, &m_InterpDescSet2, 0, nullptr);
-        struct { int srcW, srcH, upscaleMode, _pad; } pcInterp2 = {
-            frame ? frame->width : 0, frame ? frame->height : 0, m_UpscaleMode, 0
-        };
-        if (pfnCmdPushConst2) {
-            pfnCmdPushConst2(cmd, m_InterpPipelineLayout, VK_SHADER_STAGE_FRAGMENT_BIT,
-                             0, sizeof(pcInterp2), &pcInterp2);
+        if (fastInterp2) {
+            drawFastUpscaleBlit(cmd);
+        } else {
+            m_RtPfn.CmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_InterpPipeline);
+            m_RtPfn.CmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                                          m_InterpPipelineLayout, 0,
+                                          1, &m_InterpDescSet2, 0, nullptr);
+            struct { int srcW, srcH, upscaleMode, _pad; } pcInterp2 = {
+                frame ? frame->width : 0, frame ? frame->height : 0, m_UpscaleMode, 0
+            };
+            if (pfnCmdPushConst2) {
+                pfnCmdPushConst2(cmd, m_InterpPipelineLayout, VK_SHADER_STAGE_FRAGMENT_BIT,
+                                 0, sizeof(pcInterp2), &pcInterp2);
+            }
+            m_RtPfn.CmdDraw(cmd, 3, 1, 0, 0);
         }
-        m_RtPfn.CmdDraw(cmd, 3, 1, 0, 0);
         drawOverlayInRenderPass(cmd);
         m_RtPfn.CmdEndRenderPass(cmd);
         if (firstFrame) {
@@ -14955,6 +15611,8 @@ void VkFrucRenderer::renderFrame(AVFrame* frame)
     rpbi.clearValueCount      = 1;
     rpbi.pClearValues         = &clearVal;
     writeUpscaleTimestamp(cmd, true);
+    const bool fastRealHw = useCrgbForReal && dispatchFastUpscale(cmd, 2,
+        frame ? frame->width : 0, frame ? frame->height : 0);
     m_RtPfn.CmdBeginRenderPass(cmd, &rpbi, VK_SUBPASS_CONTENTS_INLINE);
     if (firstFrame) SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VKFRUC] frame#0 CmdBeginRenderPass OK");
 
@@ -14973,7 +15631,9 @@ void VkFrucRenderer::renderFrame(AVFrame* frame)
     // §B-quality (d) 2026-05-06 — VIPLE_VKFRUC_REAL_USE_CRGB env reads now
     // hoisted to top of renderFrame (line ~7757) for use by Path D too.
     // Local `useCrgbForReal` const inherited from outer scope.
-    if (useCrgbForReal) {
+    if (fastRealHw) {
+        drawFastUpscaleBlit(cmd);
+    } else if (useCrgbForReal) {
         m_RtPfn.CmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_InterpPipeline);
         m_RtPfn.CmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
                                       m_InterpPipelineLayout, 0,
@@ -15017,7 +15677,9 @@ void VkFrucRenderer::renderFrame(AVFrame* frame)
     }
     if (firstFrame) SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VKFRUC] frame#0 CmdBindPipeline OK");
     if (firstFrame) SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VKFRUC] frame#0 CmdBindDescriptorSets OK");
-    m_RtPfn.CmdDraw(cmd, 3, 1, 0, 0);
+    if (!fastRealHw) {
+        m_RtPfn.CmdDraw(cmd, 3, 1, 0, 0);
+    }
     if (firstFrame) SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VKFRUC] frame#0 CmdDraw OK");
 
     // §J.3.f bug fix (2026-05-04) — HW path was missing the overlay draw
@@ -16598,19 +17260,24 @@ void VkFrucRenderer::renderFrameSw(AVFrame* frame)
         rpbiA.renderArea.extent    = m_SwapchainExtent;
         rpbiA.clearValueCount      = 1;
         rpbiA.pClearValues         = &clearVal;
+        const bool fastInterp = dispatchFastUpscale(cmd, 0, (int)m_SwImageWidth, (int)m_SwImageHeight);
         m_RtPfn.CmdBeginRenderPass(cmd, &rpbiA, VK_SUBPASS_CONTENTS_INLINE);
-        m_RtPfn.CmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_InterpPipeline);
-        m_RtPfn.CmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
-                                      m_InterpPipelineLayout, 0,
-                                      1, &m_InterpDescSet, 0, nullptr);
-        struct { int srcW, srcH, upscaleMode, _pad; } pcInterp = {
-            (int)m_SwImageWidth, (int)m_SwImageHeight, m_UpscaleMode, 0
-        };
-        if (pfnCmdPushConst) {
-            pfnCmdPushConst(cmd, m_InterpPipelineLayout, VK_SHADER_STAGE_FRAGMENT_BIT,
-                            0, sizeof(pcInterp), &pcInterp);
+        if (fastInterp) {
+            drawFastUpscaleBlit(cmd);
+        } else {
+            m_RtPfn.CmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_InterpPipeline);
+            m_RtPfn.CmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                                          m_InterpPipelineLayout, 0,
+                                          1, &m_InterpDescSet, 0, nullptr);
+            struct { int srcW, srcH, upscaleMode, _pad; } pcInterp = {
+                (int)m_SwImageWidth, (int)m_SwImageHeight, m_UpscaleMode, 0
+            };
+            if (pfnCmdPushConst) {
+                pfnCmdPushConst(cmd, m_InterpPipelineLayout, VK_SHADER_STAGE_FRAGMENT_BIT,
+                                0, sizeof(pcInterp), &pcInterp);
+            }
+            m_RtPfn.CmdDraw(cmd, 3, 1, 0, 0);
         }
-        m_RtPfn.CmdDraw(cmd, 3, 1, 0, 0);
         // overlay 疊在 interp pass 上（dual mode 下兩 pass 都疊，跟 D3D11VA
         // dual-FRUC 一樣 d3d11va.cpp:1107、1139）。
         drawOverlayInRenderPass(cmd);

@@ -82,13 +82,16 @@ vec3 catmullRom(vec2 uv, vec2 texel) {
     return clamp(outCol, 0.0, 1.0);
 }
 
-// AMD FidelityFX CAS（MIT）＋Catmull-Rom；只在低對比區加強，避免文字振鈴。
+// §VK2：5 次 catmullRom × 4 次軟體 bilinear = 80 次 fetchRGB（1660 Ti
+// 實測 5.15 ms）。負權重讓 4-tap 塌成單次雙線性，所以這 5 次與
+// sampleBilinear 像素相同。compute fast path 沒建起來時走這裡。
+// 真 4×4 Catmull-Rom + CAS 在 vkfruc_upscale.comp。
 vec3 cas(vec2 uv, vec2 texel) {
-    vec3 e = catmullRom(uv, texel);
-    vec3 n = catmullRom(uv + vec2(0.0, -texel.y), texel);
-    vec3 s = catmullRom(uv + vec2(0.0,  texel.y), texel);
-    vec3 l = catmullRom(uv + vec2(-texel.x, 0.0), texel);
-    vec3 r = catmullRom(uv + vec2( texel.x, 0.0), texel);
+    vec3 e = sampleBilinear(uv);
+    vec3 n = sampleBilinear(uv + vec2(0.0, -texel.y));
+    vec3 s = sampleBilinear(uv + vec2(0.0,  texel.y));
+    vec3 l = sampleBilinear(uv + vec2(-texel.x, 0.0));
+    vec3 r = sampleBilinear(uv + vec2( texel.x, 0.0));
 
     vec3 mn = min(min(n, s), min(l, min(r, e)));
     vec3 mx = max(max(n, s), max(l, max(r, e)));

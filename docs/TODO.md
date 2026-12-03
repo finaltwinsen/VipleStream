@@ -1173,6 +1173,15 @@ lazy fetch 兩條路徑都已接 ModelFetcher（見總覽 §SLIM）。還沒做�
 - **沒實機走到的分支**：libplacebo（`plvk.cpp`）的 Vulkan timestamp 量測只驗到編譯與共用選擇邏輯，CachyOS 與開發機的預設 renderer 都沒走這條；D3D11 FRUC blit 也因 Intel 內顯自動停用 FRUC 而未實測。
 - **還沒做**：EGL／DRM fallback、Android client、macOS 仍固定雙線性；VkFruc 與 D3D11 沒有 EWA Lanczos／Spline36 檔位。
 
+### §VK2 VkFruc present 的放大＋CAS 改成 compute（2026-12-03，2.0.406）
+
+- **為什麼**：開補幀時 Linux 走 VkFruc 自己的 present。U5 在 GTX 1660 Ti、720p→1080p、補幀開，Catmull-Rom＋CAS 量到 5.15 ms，選檔器退到 Catmull-Rom 0.992 ms。`cas()` 呼叫 5 次 `catmullRom()`，buffer 路徑每次又是 4 次軟體雙線性。負權重會讓那組 4-tap 塌成雙線性，並不是 4×4 Catmull-Rom。
+- **做了什麼**：新增 `vkfruc_upscale.comp`。workgroup 16×16，32×32 shared tile 做真的 4×4 Catmull-Rom；CAS 的中心與上下左右各算一次，五次共用同一組小數權重，寫進 RGBA16F，再用 `vkfruc_blit.frag` nearest 貼上 swapchain。tile 蓋不住或裝置不支援時退回原本的 fragment shader。fragment 的 `cas()` 改成 5 次 `sampleBilinear`，與塌掉的舊公式像素相同。D3D11 shader 沒改。
+- **畫質**（合成圖 160×90→240×135，numpy，不是實機截圖）：舊 4-tap 與雙線性像素相同（PSNR 99 dB）。fallback 的 5 次雙線性 CAS 與舊 5 次 4-tap CAS 像素相同。compute 的真 CR＋CAS 對舊畫面：高頻圖 PSNR 29.99 dB、SSIM 0.989、平均絕對差 0.023；柔化後 PSNR 33.14 dB、SSIM 0.991。RGBA16F 相對 fp32：PSNR 79.73 dB。分數 0.3 的單點：一維立方權重 0.8155；二維真 CR 0.665，舊 shader 與雙線性都是 0.490。
+- **實機**（CachyOS GTX 1660 Ti，AppImage 2.0.404，borderless，1280×720→swapchain 1920×1080，補幀開，預算 4.00 ms）：選到 Catmull-Rom + CAS。probe 0.492 ms，steady 0.600 ms。浮層同一行。第一輪 exclusive fullscreen 的 swapchain 是 1280×720，沒有放大，不算。桌面截圖寬 2640，串流視窗在左側；遠端 Desktop 畫面是黑的，不能拿來比畫質。
+- **Windows**：`--no-bump` 編成 2.0.406，`VipleStream.exe --help` 兩次結束碼 0。這台預設 D3D11，這次沒有在 Windows 上量 VkFruc。
+- **還沒做**：沒有實機畫面可做 PSNR。EGL／DRM、Android、macOS 不走這條 compute。
+
 ### 已排除（驗證後不再重查）
 
 - **串流底部撕裂（最下一排像素重複好幾排、間歇）** — 2026-06-18 雙來源讀碼確認 **HEAD（6f2411f9）無此機制**。FRUC 整條（NV12→RGB buffer／warp `frameHeight`／interp 輸出 buffer／libplacebo override 貼圖／present crop／原生 `vkfruc_interp.frag`）高度全鎖同一個 `frame->height`（`vkfruc.cpp:6972-73 / 11394 / 8556`，`plvk.cpp:5421 / 6300-02 / 6331`）；warp `clamp(y,0,frameHeight-1)`（`plvk.cpp:2522-39`）+ interp.frag 正規化 UV 取樣 + `clamp(y,0,srcH-1)`→ 顯示高度永不超過 buffer 高度，無從複製。y-clamp 自 **v1.3.113** 就在；FRUC renderer 無任何 commit 在修此 artifact（「23X 後變少」非 code fix，推測係 §FRUC-XPLAT 後 block-match 不再是主力引擎）。唯一理論殘餘（某解碼器把 `frame->height` 報成 coded 1088）會是**每幀穩定**、非間歇，與症狀不符故排除。實修代價：無（不需改）。
