@@ -515,8 +515,338 @@ void ffmpegLogToDiskHandler(void* ptr, int level, const char* fmt, va_list vl)
 #define WIN32_LEAN_AND_MEAN
 #include <Windows.h>
 #include <DbgHelp.h>
+#include <cstdarg>
 
 static UINT s_HitUnhandledException = 0;
+LONG WINAPI UnhandledExceptionHandler(struct _EXCEPTION_POINTERS *ExceptionInfo);
+
+// ── §VIPLE-CRASH（12-03）當機診斷 ─────────────────────────────────────────────
+// 匿名 log 裡三次「按退出組合鍵後當掉」只有 minidump 檔名，看不出例外碼、位址、執行緒、堆疊。
+// 處理常式裡要保守：
+//   - 不配置記憶體、不拿鎖：所有緩衝區都是靜態的；模組名稱用 RtlPcToFileHeader（無鎖）找映像基底，
+//     再從 PE 匯出表讀名稱（主程式事先記好），不呼叫會拿 loader lock 的 GetModuleFileName。
+//   - 堆疊用 RtlLookupFunctionEntry＋RtlVirtualUnwind 從例外的 CONTEXT 往回展開（不需要 dbghelp 的符號初始化）。
+//   - 先用 WriteFile 同步寫一份到 minidump 旁邊的 VipleStream-<id>.crash.txt，再丟進 log（非同步佇列，可能來不及落地）；
+//     下次啟動時 vipleMergePreviousCrashDiag() 把旁邊這份補進上一輪的 log（logdrop 的 crash 上傳讀的就是那份）與這一輪的 log。
+static DWORD s_CrashMainThreadId = 0;
+static PVOID s_CrashExeBase = nullptr;
+static char s_CrashExeName[64] = "VipleStream.exe";
+static wchar_t s_CrashLogDirW[1024] = L"";
+static char s_CrashLogFileName[128] = "";
+static char s_CrashDiag[8192];
+static int s_CrashDiagLen = 0;
+static CONTEXT s_CrashCtx;  // 靜態：堆疊溢位時處理常式能用的堆疊很少
+static constexpr int k_CrashMaxFrames = 16;
+
+static void crashDiagAppend(const char* fmt, ...)
+{
+    const int cap = (int)sizeof(s_CrashDiag);
+    if (s_CrashDiagLen >= cap - 2) {
+        return;
+    }
+    va_list ap;
+    va_start(ap, fmt);
+    int n = _vsnprintf_s(s_CrashDiag + s_CrashDiagLen, (size_t)(cap - s_CrashDiagLen - 1), _TRUNCATE, fmt, ap);
+    va_end(ap);
+    if (n < 0) {
+        n = (int)strlen(s_CrashDiag + s_CrashDiagLen);
+    }
+    s_CrashDiagLen += n;
+    s_CrashDiag[s_CrashDiagLen++] = '\n';
+    s_CrashDiag[s_CrashDiagLen] = '\0';
+}
+
+// 位址 → 模組名稱＋基底。不拿 loader lock（見上方說明）。
+static void crashModuleOf(ULONG_PTR pc, char* name, size_t cap, ULONG_PTR* base)
+{
+    *base = 0;
+    strcpy_s(name, cap, "?");
+    PVOID b = nullptr;
+    if (RtlPcToFileHeader((PVOID)pc, &b) == nullptr || b == nullptr) {
+        return;
+    }
+    *base = (ULONG_PTR)b;
+    if (b == s_CrashExeBase) {
+        strcpy_s(name, cap, s_CrashExeName);
+        return;
+    }
+    __try {
+        const BYTE* img = (const BYTE*)b;
+        const IMAGE_DOS_HEADER* dos = (const IMAGE_DOS_HEADER*)img;
+        if (dos->e_magic == IMAGE_DOS_SIGNATURE) {
+            const IMAGE_NT_HEADERS* nt = (const IMAGE_NT_HEADERS*)(img + dos->e_lfanew);
+            const IMAGE_DATA_DIRECTORY* dir = &nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXPORT];
+            if (nt->Signature == IMAGE_NT_SIGNATURE && dir->VirtualAddress != 0 && dir->Size != 0) {
+                const IMAGE_EXPORT_DIRECTORY* exp = (const IMAGE_EXPORT_DIRECTORY*)(img + dir->VirtualAddress);
+                const char* src = (const char*)(img + exp->Name);
+                size_t i = 0;
+                for (; i + 1 < cap && src[i] != '\0' && i < 63; i++) {
+                    const char c = src[i];
+                    name[i] = (c >= 0x20 && c < 0x7f) ? c : '_';
+                }
+                name[i] = '\0';
+                if (i == 0) {
+                    strcpy_s(name, cap, "?");
+                }
+            }
+        }
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) {
+        strcpy_s(name, cap, "?");
+    }
+    if (name[0] == '?') {
+        _snprintf_s(name, cap, _TRUNCATE, "mod@%p", b);
+    }
+}
+
+// 從例外當下的 CONTEXT 往回展開，最多 maxFrames 格。壞掉的堆疊由 __except 擋下，回傳已拿到的格數。
+static int crashWalkStack(const CONTEXT* start, ULONG_PTR* pcs, int maxFrames)
+{
+    int n = 0;
+    s_CrashCtx = *start;
+#if defined(_M_X64) || defined(_M_ARM64)
+    __try {
+        while (n < maxFrames) {
+#if defined(_M_X64)
+            const DWORD64 pc = s_CrashCtx.Rip;
+#else
+            const DWORD64 pc = s_CrashCtx.Pc;
+#endif
+            if (pc == 0) {
+                break;
+            }
+            pcs[n++] = (ULONG_PTR)pc;
+            DWORD64 imageBase = 0;
+            PRUNTIME_FUNCTION fn = RtlLookupFunctionEntry(pc, &imageBase, nullptr);
+            if (fn == nullptr) {
+                // 葉函式（或呼叫到無效位址）：返回位址就在堆疊頂端／LR
+#if defined(_M_X64)
+                s_CrashCtx.Rip = *(const DWORD64*)s_CrashCtx.Rsp;
+                s_CrashCtx.Rsp += 8;
+#else
+                if (s_CrashCtx.Pc == s_CrashCtx.Lr) {
+                    break;
+                }
+                s_CrashCtx.Pc = s_CrashCtx.Lr;
+#endif
+            }
+            else {
+                PVOID handlerData = nullptr;
+                DWORD64 establisher = 0;
+                RtlVirtualUnwind(UNW_FLAG_NHANDLER, imageBase, pc, fn, &s_CrashCtx, &handlerData, &establisher, nullptr);
+            }
+        }
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+#else
+    if (maxFrames > 0) {
+        pcs[n++] = (ULONG_PTR)start->Eip;
+    }
+#endif
+    return n;
+}
+
+static const char* crashCodeName(DWORD code)
+{
+    switch (code) {
+    case EXCEPTION_ACCESS_VIOLATION:      return "ACCESS_VIOLATION";
+    case EXCEPTION_IN_PAGE_ERROR:         return "IN_PAGE_ERROR";
+    case EXCEPTION_ILLEGAL_INSTRUCTION:   return "ILLEGAL_INSTRUCTION";
+    case EXCEPTION_PRIV_INSTRUCTION:      return "PRIV_INSTRUCTION";
+    case EXCEPTION_INT_DIVIDE_BY_ZERO:    return "INT_DIVIDE_BY_ZERO";
+    case EXCEPTION_STACK_OVERFLOW:        return "STACK_OVERFLOW";
+    case EXCEPTION_BREAKPOINT:            return "BREAKPOINT";
+    case EXCEPTION_DATATYPE_MISALIGNMENT: return "DATATYPE_MISALIGNMENT";
+    case 0xC0000374:                      return "HEAP_CORRUPTION";
+    case 0xC0000409:                      return "STACK_BUFFER_OVERRUN";
+    case 0xE06D7363:                      return "CPP_EXCEPTION";
+    default:                              return "other";
+    }
+}
+
+static void crashBuildDiag(EXCEPTION_POINTERS* ep, unsigned long long id)
+{
+    s_CrashDiagLen = 0;
+    s_CrashDiag[0] = '\0';
+    const EXCEPTION_RECORD* er = ep ? ep->ExceptionRecord : nullptr;
+    const DWORD tid = GetCurrentThreadId();
+    const char* threadKind = tid == s_CrashMainThreadId ? "main" : "other";
+    if (er == nullptr) {
+        crashDiagAppend("[VIPLE-CRASH] id=%llu version=%s no exception record thread=%lu(%s)", id, VERSION_STR,
+                        (unsigned long)tid, threadKind);
+        return;
+    }
+    char mod[64];
+    ULONG_PTR base = 0;
+    const ULONG_PTR addr = (ULONG_PTR)er->ExceptionAddress;
+    crashModuleOf(addr, mod, sizeof(mod), &base);
+    crashDiagAppend("[VIPLE-CRASH] id=%llu version=%s code=0x%08lx (%s) flags=0x%lx addr=%s+0x%llx thread=%lu(%s)",
+                    id, VERSION_STR, (unsigned long)er->ExceptionCode, crashCodeName(er->ExceptionCode),
+                    (unsigned long)er->ExceptionFlags, mod,
+                    (unsigned long long)(base ? addr - base : addr), (unsigned long)tid, threadKind);
+    if ((er->ExceptionCode == EXCEPTION_ACCESS_VIOLATION || er->ExceptionCode == EXCEPTION_IN_PAGE_ERROR) &&
+            er->NumberParameters >= 2) {
+        const ULONG_PTR op = er->ExceptionInformation[0];
+        crashDiagAppend("[VIPLE-CRASH] access=%s target=0x%llx", op == 0 ? "read" : op == 1 ? "write" : op == 8 ? "execute(DEP)" : "?",
+                        (unsigned long long)er->ExceptionInformation[1]);
+    }
+    if (ep->ContextRecord != nullptr) {
+        ULONG_PTR pcs[k_CrashMaxFrames];
+        const int n = crashWalkStack(ep->ContextRecord, pcs, k_CrashMaxFrames);
+        crashDiagAppend("[VIPLE-CRASH] stack (%d frames, module+RVA):", n);
+        for (int i = 0; i < n; i++) {
+            ULONG_PTR b = 0;
+            crashModuleOf(pcs[i], mod, sizeof(mod), &b);
+            crashDiagAppend("[VIPLE-CRASH]   #%02d %s+0x%llx", i, mod, (unsigned long long)(b ? pcs[i] - b : pcs[i]));
+        }
+    }
+}
+
+// 同步寫到 log 目錄的 VipleStream-<id>.crash.txt（第一行是對應的 log 與 dump 檔名，下次啟動合併用）
+static void crashWriteSidecar(unsigned long long id)
+{
+    if (s_CrashLogDirW[0] == L'\0') {
+        return;
+    }
+    static wchar_t path[1200];
+    _snwprintf_s(path, _countof(path), _TRUNCATE, L"%s\\VipleStream-%llu.crash.txt", s_CrashLogDirW, id);
+    HANDLE h = CreateFileW(path, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) {
+        return;
+    }
+    static char header[320];
+    const int hn = _snprintf_s(header, sizeof(header), _TRUNCATE, "# log=%s dump=VipleStream-%llu.dmp\n", s_CrashLogFileName, id);
+    DWORD written = 0;
+    if (hn > 0) {
+        WriteFile(h, header, (DWORD)hn, &written, nullptr);
+    }
+    WriteFile(h, s_CrashDiag, (DWORD)s_CrashDiagLen, &written, nullptr);
+    FlushFileBuffers(h);
+    CloseHandle(h);
+}
+
+// 主執行緒在裝處理常式時呼叫：先把處理常式裡要用、但當機時不宜再查的東西記下來
+static void vipleInstallCrashHandler()
+{
+    s_CrashMainThreadId = GetCurrentThreadId();
+    s_CrashExeBase = (PVOID)GetModuleHandleW(nullptr);
+    {
+        char full[MAX_PATH];
+        const DWORD n = GetModuleFileNameA(nullptr, full, MAX_PATH);
+        if (n > 0 && n < MAX_PATH) {
+            const char* slash = strrchr(full, '\\');
+            strncpy_s(s_CrashExeName, sizeof(s_CrashExeName), slash ? slash + 1 : full, _TRUNCATE);
+        }
+    }
+    const QString dir = QDir::toNativeSeparators(Path::getLogDir());
+    if (!dir.isEmpty() && dir.size() < (int)_countof(s_CrashLogDirW) - 1) {
+        memcpy(s_CrashLogDirW, dir.utf16(), (size_t)dir.size() * sizeof(wchar_t));
+        s_CrashLogDirW[dir.size()] = L'\0';
+    }
+#ifdef LOG_TO_FILE
+    if (!s_LoggerFilePath.isEmpty()) {
+        const QByteArray fn = QFileInfo(s_LoggerFilePath).fileName().toUtf8();
+        strncpy_s(s_CrashLogFileName, sizeof(s_CrashLogFileName), fn.constData(), _TRUNCATE);
+    }
+#endif
+    SetUnhandledExceptionFilter(UnhandledExceptionHandler);
+}
+
+// §VIPLE-CRASH：上一輪留下的 VipleStream-<id>.crash.txt 補進 log。
+//   1) 上一輪的 log 裡沒有這段（非同步佇列沒來得及落地）→ 接在那份 log 的檔尾，並補上沒有引號的
+//      「Minidump written to:」行，下次 logdrop 的 crash 上傳（讀上一輪的 log）才帶得到。
+//   2) 這一輪的 log 也印一份（之後的手動回報看得到）。
+//   處理完改名成 .crash.merged.txt，只留最新 10 份。
+static void vipleMergePreviousCrashDiag()
+{
+    QDir dir(Path::getLogDir());
+    const QStringList pending = dir.entryList(QStringList(QStringLiteral("VipleStream-*.crash.txt")),
+                                              QDir::Files | QDir::NoSymLinks, QDir::SortFlag::Time);
+    for (const QString& name : pending) {
+        QFile f(dir.filePath(name));
+        if (!f.open(QIODevice::ReadOnly)) {
+            continue;
+        }
+        const QByteArray raw = f.read(32 * 1024);
+        f.close();
+        QList<QByteArray> lines = raw.split('\n');
+        QByteArray logName, dumpName;
+        if (!lines.isEmpty() && lines.first().startsWith("# log=")) {
+            const QByteArray head = lines.takeFirst();
+            const int d = head.indexOf(" dump=");
+            logName = head.mid(6, d > 6 ? d - 6 : -1).trimmed();
+            if (d > 0) {
+                dumpName = head.mid(d + 6).trimmed();
+            }
+        }
+        QByteArray body;
+        for (const QByteArray& l : lines) {
+            if (!l.trimmed().isEmpty()) {
+                body += l.trimmed() + '\n';
+                qWarning("[VIPLE-CRASH] previous run (%s): %s", name.toUtf8().constData(), l.trimmed().constData());
+            }
+        }
+        // 只接受單純檔名，避免第一行被竄改時寫到別的地方
+        const bool safeLogName = !logName.isEmpty() && logName.startsWith("VipleStream-") && logName.endsWith(".log") &&
+                logName.indexOf('/') < 0 && logName.indexOf('\\') < 0 && logName.indexOf("..") < 0;
+        if (safeLogName && !body.isEmpty()) {
+            QFile prev(dir.filePath(QString::fromUtf8(logName)));
+            if (prev.exists() && prev.open(QIODevice::ReadWrite | QIODevice::Text)) {
+                const qint64 size = prev.size();
+                prev.seek(size > 256 * 1024 ? size - 256 * 1024 : 0);
+                const QByteArray tail = prev.read(256 * 1024);
+                const QByteArray firstLine = body.left(body.indexOf('\n'));
+                QByteArray add;
+                if (!tail.contains(firstLine)) {
+                    add += "--:--:-- - Qt Critical: [VIPLE-CRASH] recovered from crash side file at next launch\n";
+                    for (const QByteArray& l : body.split('\n')) {
+                        if (!l.isEmpty()) {
+                            add += "--:--:-- - Qt Critical: " + l + '\n';
+                        }
+                    }
+                }
+                if (!dumpName.isEmpty() && !tail.contains("Minidump written to: " + dumpName)) {
+                    add += "--:--:-- - Qt Critical: Unhandled exception! Minidump written to: " + dumpName + '\n';
+                }
+                if (!add.isEmpty()) {
+                    prev.seek(prev.size());
+                    prev.write(add);
+                }
+                prev.close();
+            }
+        }
+        QString merged = name;
+        merged.replace(QStringLiteral(".crash.txt"), QStringLiteral(".crash.merged.txt"));
+        dir.remove(merged);
+        dir.rename(name, merged);
+    }
+    const QStringList done = dir.entryList(QStringList(QStringLiteral("VipleStream-*.crash.merged.txt")),
+                                           QDir::Files | QDir::NoSymLinks, QDir::SortFlag::Time);
+    for (int i = 10; i < done.size(); i++) {
+        dir.remove(done.at(i));
+    }
+}
+
+// §VIPLE-CRASH：只在命令列帶 --viple-test-crash 時才會呼叫，用來驗證上面的診斷印得出來。
+// 帶 =thread 時在另一條執行緒當掉。關掉 WER 的對話框，避免在使用者的桌面跳視窗。
+static __declspec(noinline) void vipleTestCrashWrite(volatile int* p)
+{
+    *p = 0x5A;
+}
+static __declspec(noinline) void vipleTestCrash(bool otherThread)
+{
+    SetErrorMode(SetErrorMode(0) | SEM_NOGPFAULTERRORBOX);
+    qWarning("[VIPLE-CRASH] --viple-test-crash: crashing on purpose (%s thread)", otherThread ? "other" : "main");
+    volatile int* volatile target = nullptr;
+    if (otherThread) {
+        std::thread t(vipleTestCrashWrite, (volatile int*)target);
+        t.join();
+    }
+    else {
+        vipleTestCrashWrite(target);
+    }
+}
 
 // §LOGDROP-1127：當機處理常式寫完 dump 後要把最後幾行刷進檔，下次啟動才讀得到 `.dmp` 檔名。
 // 不能用 vipleFlushLogFile()：它會無限期等寫入鎖；當掉的就是日誌執行緒時會永遠卡住，WER 收不到 dump。
@@ -543,12 +873,36 @@ LONG WINAPI UnhandledExceptionHandler(struct _EXCEPTION_POINTERS *ExceptionInfo)
         return EXCEPTION_CONTINUE_SEARCH;
     }
 
+    // §VIPLE-CRASH：dump、旁邊的 .crash.txt 用同一個編號（UNIX 秒），先算好、先寫旁邊那份
+    unsigned long long crashId = 0;
+    {
+        FILETIME ft;
+        GetSystemTimeAsFileTime(&ft);
+        const unsigned long long t100ns = ((unsigned long long)ft.dwHighDateTime << 32) | ft.dwLowDateTime;
+        crashId = (t100ns - 116444736000000000ULL) / 10000000ULL;
+    }
+    crashBuildDiag(ExceptionInfo, crashId);
+    crashWriteSidecar(crashId);
+
     // §REVIEW-1119：swprintf_s 寫進固定的 MAX_PATH。log 目錄太深時路徑放不下，會直接中止例外處理，WER 接手不到。
     // 改用 QString 組路徑。CreateFileW 放不下就走下面的失敗分支，仍然回 EXCEPTION_CONTINUE_SEARCH。
     const QString qDmpFileName = QDir::toNativeSeparators(Path::getLogDir())
             + QStringLiteral("\\VipleStream-")
-            + QString::number(QDateTime::currentSecsSinceEpoch())
+            + QString::number(crashId)
             + QStringLiteral(".dmp");
+
+    // §VIPLE-CRASH：診斷行先進 log（在 Minidump 那行之前：logdrop 認得 dump 行時，這幾行一定也已落地）
+    {
+        char* line = s_CrashDiag;
+        while (line != nullptr && *line != '\0') {
+            char* nl = strchr(line, '\n');
+            if (nl != nullptr) {
+                *nl = '\0';
+            }
+            qCritical("%s", line);
+            line = nl != nullptr ? nl + 1 : nullptr;
+        }
+    }
     HANDLE dumpHandle = CreateFileW(reinterpret_cast<LPCWSTR>(qDmpFileName.utf16()),
                                     GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (dumpHandle != INVALID_HANDLE_VALUE) {
@@ -571,7 +925,9 @@ LONG WINAPI UnhandledExceptionHandler(struct _EXCEPTION_POINTERS *ExceptionInfo)
                                nullptr,
                                nullptr)) {
             // §LOGDROP-1127：log 會被匿名上傳，只寫檔名（目錄是固定的 log 目錄，帶著使用者名稱沒有幫助）。
-            qCritical() << "Unhandled exception! Minidump written to:" << QFileInfo(qDmpFileName).fileName();
+            // §VIPLE-CRASH：不可用 qCritical() << QString——QDebug 會替字串加引號，logdrop 的 crashDumpName() 因此
+            // 認不出 `"VipleStream-<id>.dmp"`（結尾是引號），12-03 匿名 log 三次當機全被標成 unclean-exit。
+            qCritical("Unhandled exception! Minidump written to: %s", QFileInfo(qDmpFileName).fileName().toUtf8().constData());
         }
         else {
             qCritical() << "Unhandled exception! Failed to write dump:" << GetLastError();
@@ -1218,7 +1574,17 @@ int main(int argc, char *argv[])
 
 #ifdef Q_OS_WIN32
     // Create a crash dump when we crash on Windows
-    SetUnhandledExceptionFilter(UnhandledExceptionHandler);
+    // §VIPLE-CRASH：裝處理常式前先記下處理常式要用的東西，並把上一輪留下的當機診斷補進 log
+    vipleInstallCrashHandler();
+    if (s_ProbeAction == nullptr) {
+        vipleMergePreviousCrashDiag();
+    }
+    // §VIPLE-CRASH：只給驗證用的刻意當機（命令列參數，不用環境變數）
+    for (int i = 1; i < argc; i++) {
+        if (strcmp(argv[i], "--viple-test-crash") == 0 || strcmp(argv[i], "--viple-test-crash=thread") == 0) {
+            vipleTestCrash(strcmp(argv[i], "--viple-test-crash=thread") == 0);
+        }
+    }
 #endif
 
     // §J.3.e.1.c — opt-in early probe of ncnn::create_gpu_instance_external.
