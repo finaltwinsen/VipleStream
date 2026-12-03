@@ -2225,6 +2225,19 @@ bool Session::initialize(QQuickWindow* qtWindow)
     };
     qInfo() << "Server GPU:" << scrubServerLog(hostGpuModel);
     qInfo() << "Server GFE version:" << scrubServerLog(hostGfeVersion);
+    {
+        // §VIPLE-SRV-VER（12-03）：上面那行的四段版號（7.1.431.-1 這類）會被 log 匿名化當成 IPv4 遮成 <ip>，
+        // 匿名 log 看不出 server 版本。另印一行：VipleStream 版號（三段，不會被遮）與點換成底線的 GFE 版號。
+        QString vipleVer;
+        {
+            QReadLocker computerLock(&m_Computer->lock);
+            vipleVer = m_Computer->vipleStreamVersion;
+        }
+        QString gfeSafe = scrubServerLog(hostGfeVersion);
+        gfeSafe.replace(QLatin1Char('.'), QLatin1Char('_'));
+        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-SRV-VER] viplestream=%s gfe=%s",
+                    vipleVer.isEmpty() ? "none" : qPrintable(scrubServerLog(vipleVer)), qPrintable(gfeSafe));
+    }
 
     LiInitializeVideoCallbacks(&m_VideoCallbacks);
     m_VideoCallbacks.setup = drSetup;

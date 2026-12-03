@@ -123,6 +123,42 @@ bool Session::testAudio(int audioConfiguration)
 
     IAudioRenderer* audioRenderer = createAudioRenderer(&opusConfig);
     if (audioRenderer == nullptr) {
+        // §AUD-TEST-DIAG（12-03）：匿名 log 裡音訊裝置打不開時看不出是哪個裝置、錯在哪。印出 SDL 的錯誤字串
+        // （WASAPI 失敗時含 HRESULT）、輸出裝置數與預設輸出裝置名稱。名稱可能含使用者自己取的藍牙裝置名
+        // （「某某's AirPods」），以 's 結尾的字遮掉。
+        const QString sdlErr = QString::fromUtf8(SDL_GetError());
+        const bool needInit = SDL_WasInit(SDL_INIT_AUDIO) == 0;
+        if (!needInit || SDL_InitSubSystem(SDL_INIT_AUDIO) == 0) {
+            QString defName = QStringLiteral("unknown");
+#if SDL_VERSION_ATLEAST(2, 24, 0)
+            char* name = nullptr;
+            SDL_AudioSpec spec;
+            if (SDL_GetDefaultAudioInfo(&name, &spec, 0) == 0) {
+                QStringList words = QString::fromUtf8(name ? name : "").split(QLatin1Char(' '));
+                for (QString& w : words) {
+                    if (w.endsWith(QStringLiteral("'s")) || w.endsWith(QStringLiteral("’s"))) {
+                        w = QStringLiteral("<name>'s");
+                    }
+                }
+                defName = QStringLiteral("\"%1\" %2ch %3Hz").arg(words.join(QLatin1Char(' '))).arg(spec.channels).arg(spec.freq);
+                SDL_free(name);
+            }
+            else {
+                defName = QStringLiteral("none (%1)").arg(QString::fromUtf8(SDL_GetError()));
+            }
+#endif
+            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                        "[VIPLE-AUD-TEST] audio renderer test failed (channels=%d): error=\"%s\" outputDevices=%d default=%s",
+                        opusConfig.channelCount, qPrintable(sdlErr), SDL_GetNumAudioDevices(0), qPrintable(defName));
+            if (needInit) {
+                SDL_QuitSubSystem(SDL_INIT_AUDIO);
+            }
+        }
+        else {
+            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                        "[VIPLE-AUD-TEST] audio renderer test failed (channels=%d): error=\"%s\"; SDL audio init also failed: %s",
+                        opusConfig.channelCount, qPrintable(sdlErr), SDL_GetError());
+        }
         return false;
     }
 
