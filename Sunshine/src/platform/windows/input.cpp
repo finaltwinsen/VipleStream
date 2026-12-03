@@ -13,8 +13,10 @@
 // standard includes
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <mutex>
 #include <thread>
+#include <unordered_set>
 #include <vector>
 
 // lib includes
@@ -293,6 +295,33 @@ namespace platf {
     }
 
     /**
+     * @brief 拔掉之前先送一筆全鬆開。ViGEm 移除目標不會補鍵。
+     */
+    void neutralize_gamepad(gamepad_context_t &gamepad) {
+      if (gamepad.repeat_task) {
+        task_pool.cancel(gamepad.repeat_task);
+        gamepad.repeat_task = nullptr;
+      }
+      if (!client || !gamepad.gp || !vigem_target_is_attached(gamepad.gp.get())) {
+        return;
+      }
+
+      if (vigem_target_get_type(gamepad.gp.get()) == Xbox360Wired) {
+        XUSB_REPORT_INIT(&gamepad.report.x360);
+        auto status = vigem_target_x360_update(client.get(), gamepad.gp.get(), gamepad.report.x360);
+        if (!VIGEM_SUCCESS(status)) {
+          BOOST_LOG(warning) << "[VIPLE-INPUT] ViGEm neutral X360 failed ["sv << util::hex(status).to_string_view() << ']';
+        }
+      } else {
+        gamepad.report.ds4 = ds4_report_init_ex;
+        auto status = vigem_target_ds4_update_ex(client.get(), gamepad.gp.get(), gamepad.report.ds4);
+        if (!VIGEM_SUCCESS(status)) {
+          BOOST_LOG(warning) << "[VIPLE-INPUT] ViGEm neutral DS4 failed ["sv << util::hex(status).to_string_view() << ']';
+        }
+      }
+    }
+
+    /**
      * @brief Detaches the specified gamepad
      * @param nr The gamepad.
      */
@@ -308,6 +337,7 @@ namespace platf {
       }
 
       if (gamepad.gp && vigem_target_is_attached(gamepad.gp.get())) {
+        neutralize_gamepad(gamepad);
         auto status = vigem_target_remove(client.get(), gamepad.gp.get());
         if (!VIGEM_SUCCESS(status)) {
           BOOST_LOG(warning) << "Couldn't detach gamepad from ViGEm ["sv << util::hex(status).to_string_view() << ']';
@@ -396,6 +426,7 @@ namespace platf {
       if (client) {
         for (auto &gamepad : gamepads) {
           if (gamepad.gp && vigem_target_is_attached(gamepad.gp.get())) {
+            neutralize_gamepad(gamepad);
             auto status = vigem_target_remove(client.get(), gamepad.gp.get());
             if (!VIGEM_SUCCESS(status)) {
               BOOST_LOG(warning) << "Couldn't detach gamepad from ViGEm ["sv << util::hex(status).to_string_view() << ']';
@@ -452,6 +483,10 @@ namespace platf {
     }
 
     vigem_t *vigem;
+
+    // SendInput 是系統層的，只能放開這個行程真的注入過的鍵。
+    bool mouse_down[6] {};
+    std::unordered_set<std::uint32_t> keys_down;
 
     decltype(CreateSyntheticPointerDevice) *fnCreateSyntheticPointerDevice;
     decltype(InjectSyntheticPointerInput) *fnInjectSyntheticPointerInput;
@@ -648,13 +683,7 @@ namespace platf {
     };
   }
 
-  void button_mouse(input_t &input, int button, bool release) {
-    // §STREAM-MENU：2D 串流期間，左鍵按在開始選單的電源圖示上時不注入，改顯示串流控制選單
-    // （那一下的放開也吞掉）。一般點擊只多一次 WindowFromPoint 與行程比對；認不出來就照原樣注入。
-    if (stream_menu::on_mouse_button(button, release)) {
-      return;
-    }
-
+  void inject_mouse_button(int button, bool release) {
     INPUT i {};
 
     i.type = INPUT_MOUSE;
@@ -679,6 +708,19 @@ namespace platf {
     }
 
     send_input(i);
+  }
+
+  void button_mouse(input_t &input, int button, bool release) {
+    // §STREAM-MENU：2D 串流期間，左鍵按在開始選單的電源圖示上時不注入，改顯示串流控制選單
+    // （那一下的放開也吞掉）。一般點擊只多一次 WindowFromPoint 與行程比對；認不出來就照原樣注入。
+    if (stream_menu::on_mouse_button(button, release)) {
+      return;
+    }
+
+    if (auto *raw = (input_raw_t *) input.get(); raw && button >= 1 && button <= 5) {
+      raw->mouse_down[button] = !release;
+    }
+    inject_mouse_button(button, release);
   }
 
   void scroll(input_t &input, int distance) {
@@ -734,22 +776,7 @@ namespace platf {
     return swallow;
   }
 
-  void keyboard_update(input_t &input, uint16_t modcode, bool release, uint8_t flags) {
-    // §KBD-IME-STATE：螢幕鍵盤「中/英」。切成功就吞掉；失敗則清掉位元，退回下面原本的注入。
-    // VR session 不另做判斷。位元要在 SS_KBE_FLAG_NON_NORMALIZED 的判斷之前清掉。
-    if ((flags & VIPLE_KBE_FLAG_IME_TOGGLE) != 0) {
-      flags = static_cast<uint8_t>(flags & static_cast<uint8_t>(~VIPLE_KBE_FLAG_IME_TOGGLE));
-      if (take_ime_toggle(release)) {
-        return;
-      }
-    }
-
-    // §STREAM-MENU：2D 串流期間，在桌面按 Alt+F4 的那個 F4 不注入（Windows 會跳「關閉 Windows」），
-    // 改顯示串流控制選單。放在這裡而不是上層：按鍵重複與 session 結束時補送的放開也都經過這個函式。
-    if (stream_menu::on_key(modcode, release)) {
-      return;
-    }
-
+  void inject_key_event(uint16_t modcode, bool release, uint8_t flags) {
     INPUT i {};
     i.type = INPUT_KEYBOARD;
     auto &ki = i.ki;
@@ -833,24 +860,95 @@ namespace platf {
     send_input(i);
   }
 
+  void keyboard_update(input_t &input, uint16_t modcode, bool release, uint8_t flags) {
+    // §KBD-IME-STATE：螢幕鍵盤「中/英」。切成功就吞掉；失敗則清掉位元，退回下面原本的注入。
+    // VR session 不另做判斷。位元要在 SS_KBE_FLAG_NON_NORMALIZED 的判斷之前清掉。
+    if ((flags & VIPLE_KBE_FLAG_IME_TOGGLE) != 0) {
+      flags = static_cast<uint8_t>(flags & static_cast<uint8_t>(~VIPLE_KBE_FLAG_IME_TOGGLE));
+      if (take_ime_toggle(release)) {
+        return;
+      }
+    }
+
+    // §STREAM-MENU：2D 串流期間，在桌面按 Alt+F4 的那個 F4 不注入（Windows 會跳「關閉 Windows」），
+    // 改顯示串流控制選單。放在這裡而不是上層：按鍵重複與 session 結束時補送的放開也都經過這個函式。
+    if (stream_menu::on_key(modcode, release)) {
+      return;
+    }
+
+    if (auto *raw = (input_raw_t *) input.get()) {
+      const auto packed = static_cast<std::uint32_t>(modcode) | (static_cast<std::uint32_t>(flags) << 16);
+      if (release) {
+        raw->keys_down.erase(packed);
+      } else {
+        raw->keys_down.insert(packed);
+      }
+    }
+    inject_key_event(modcode, release, flags);
+  }
+
+  void release_all_buttons(input_t &input) {
+    auto *raw = (input_raw_t *) input.get();
+    if (!raw) {
+      return;
+    }
+
+    int mice = 0;
+    for (int button = 1; button <= 5; ++button) {
+      if (!raw->mouse_down[button]) {
+        continue;
+      }
+      raw->mouse_down[button] = false;
+      // 不走 button_mouse：選單可能把放開吞掉，桌面就一直按著。
+      inject_mouse_button(button, true);
+      ++mice;
+    }
+
+    const auto keys = raw->keys_down;
+    raw->keys_down.clear();
+    // 旗標在注入前就清掉了，追蹤裡不會留著。斷線時直接把「這一輪中/英」的決定清成沒有。
+    take_ime_toggle(true);
+    for (const auto packed : keys) {
+      const auto modcode = static_cast<std::uint16_t>(packed & 0xFFFFu);
+      const auto flags = static_cast<std::uint8_t>((packed >> 16) & 0xFFu);
+      inject_key_event(modcode, true, flags);
+      // 清 Alt 遮罩。放開已經送出，這裡就算回傳 true 也不再吞。
+      stream_menu::on_key(modcode, true);
+    }
+
+    int pads = 0;
+    if (raw->vigem) {
+      for (auto &gamepad : raw->vigem->gamepads) {
+        if (!gamepad.gp || !vigem_target_is_attached(gamepad.gp.get())) {
+          continue;
+        }
+        raw->vigem->neutralize_gamepad(gamepad);
+        ++pads;
+      }
+    }
+
+    BOOST_LOG(info) << "[VIPLE-INPUT] release-all mouse="sv << mice << " keys="sv << keys.size() << " pads="sv << pads;
+  }
+
+  struct client_input_raw_t;
+
+  void release_synthetic_contacts(client_input_raw_t *raw);
+
   struct client_input_raw_t: public client_input_t {
     client_input_raw_t(input_t &input) {
       global = (input_raw_t *) input.get();
     }
 
     ~client_input_raw_t() override {
-      if (penRepeatTask) {
-        task_pool.cancel(penRepeatTask);
-      }
-      if (touchRepeatTask) {
-        task_pool.cancel(touchRepeatTask);
-      }
+      release_synthetic_contacts(this);
 
-      if (pen) {
+      if (pen && global && global->fnDestroySyntheticPointerDevice) {
         global->fnDestroySyntheticPointerDevice(pen);
+        pen = nullptr;
       }
-      if (touch) {
+      if (touch && global && global->fnDestroySyntheticPointerDevice) {
         global->fnDestroySyntheticPointerDevice(touch);
+        touch = nullptr;
       }
     }
 
@@ -1067,6 +1165,39 @@ namespace platf {
     // Zero all touch state
     std::memset(raw->touchInfo, 0, sizeof(raw->touchInfo));
     raw->activeTouchSlots = 0;
+  }
+
+  void release_synthetic_contacts(client_input_raw_t *raw) {
+    if (!raw) {
+      return;
+    }
+
+    if (raw->touch) {
+      cancel_all_active_touches(raw);
+    } else if (raw->touchRepeatTask) {
+      task_pool.cancel(raw->touchRepeatTask);
+      raw->touchRepeatTask = nullptr;
+    }
+
+    if (raw->penRepeatTask) {
+      task_pool.cancel(raw->penRepeatTask);
+      raw->penRepeatTask = nullptr;
+    }
+
+    if (raw->pen && raw->global && (raw->penInfo.penInfo.pointerInfo.pointerFlags != POINTER_FLAG_NONE)) {
+      raw->penInfo.type = PT_PEN;
+      raw->penInfo.penInfo.pointerInfo.pointerType = PT_PEN;
+      populate_common_pointer_info(raw->penInfo.penInfo.pointerInfo, {}, LI_TOUCH_EVENT_CANCEL_ALL, 0.0f, 0.0f);
+      if (!inject_synthetic_pointer_input(raw->global, raw->pen, &raw->penInfo, 1)) {
+        BOOST_LOG(warning) << "[VIPLE-INPUT] failed to lift virtual pen before destroy: "sv << GetLastError();
+      }
+      raw->penInfo.penInfo.pointerInfo.pointerFlags = POINTER_FLAG_NONE;
+      raw->penInfo.penInfo.penFlags = 0;
+    }
+  }
+
+  void release_client_buttons(client_input_t *input) {
+    release_synthetic_contacts((client_input_raw_t *) input);
   }
 
   // These are edge-triggered pointer state flags that should always be cleared next frame

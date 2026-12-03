@@ -21,6 +21,9 @@ namespace platf::mouse {
 
   void button(input_raw_t *raw, int button, bool release);
 
+  /// 兩顆虛擬滑鼠都放開。拆裝置或斷線前呼叫。
+  void release_all(input_raw_t *raw);
+
   void scroll(input_raw_t *raw, int high_res_distance);
 
   void hscroll(input_raw_t *raw, int high_res_distance);

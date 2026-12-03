@@ -9,10 +9,13 @@
 #include <inputtino/input.hpp>
 #include <libevdev/libevdev.h>
 
+#include <unordered_set>
+
 // local includes
 #include "src/config.h"
 #include "src/logging.h"
 #include "src/platform/common.h"
+#include "src/platform/mouse_button_plan.h"
 #include "src/utility.h"
 
 using namespace std::literals;
@@ -25,6 +28,8 @@ namespace platf {
     std::unique_ptr<joypads_t> joypad;
     gamepad_feedback_msg_t last_rumble;
     gamepad_feedback_msg_t last_rgb_led;
+    // PS5 觸控點。拆裝置前要先 release_finger，否則桌面收不到放開。
+    std::unordered_set<std::uint32_t> ps5_fingers;
   };
 
   struct input_raw_t {
@@ -50,11 +55,20 @@ namespace platf {
       }
     }
 
-    ~input_raw_t() = default;
+    // 成員解構會拆掉 uinput。本體先把按鍵放開，再讓成員拆裝置。
+    ~input_raw_t();
 
     // All devices are wrapped in Result because it might be that we aren't able to create them (ex: udev permission denied)
     inputtino::Result<inputtino::Mouse> mouse;
     inputtino::Result<inputtino::Keyboard> keyboard;
+
+    // 兩顆虛擬滑鼠各自的按下狀態，加上鍵盤目前按著的 VK。
+    mouse_plan::state_t mouse_buttons;
+    int abs_x = 0;
+    int abs_y = 0;
+    int abs_w = 0;
+    int abs_h = 0;
+    std::unordered_set<std::uint16_t> keys_down;
 
     /**
      * A list of gamepads that are currently connected.
@@ -86,7 +100,18 @@ namespace platf {
       }
     }
 
+    ~client_input_raw_t();
+
     input_raw_t *global;
+
+    std::unordered_set<std::uint32_t> touch_ids;
+    bool pen_seen = false;
+    bool pen_contact = false;
+    float pen_x = 0.f;
+    float pen_y = 0.f;
+    bool pen_primary = false;
+    bool pen_secondary = false;
+    bool pen_tertiary = false;
 
     // Device state and handles for pen and touch input must be stored in the per-client
     // input context, because each connected client may be sending their own independent

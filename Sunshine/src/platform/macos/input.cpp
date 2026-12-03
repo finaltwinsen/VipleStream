@@ -6,6 +6,7 @@
 #include <chrono>
 #include <iostream>
 #include <thread>
+#include <unordered_set>
 
 // platform includes
 #include <ApplicationServices/ApplicationServices.h>
@@ -43,6 +44,9 @@ namespace platf {
     CGEventRef mouse_event {};  // mouse event source
     bool mouse_down[3] {};  // mouse button status
     std::chrono::steady_clock::steady_clock::time_point last_mouse_event[3][2];  // timestamp of last mouse events
+
+    // 這個行程注入過、還沒放開的 Mac keycode。
+    std::unordered_set<CGKeyCode> keys_down;
   };
 
   // A struct to hold a Windows keycode to Mac virtual keycode mapping.
@@ -260,6 +264,12 @@ const KeyCodeMap kKeyCodesMap[] = {
     }
 
     auto macos_input = ((macos_input_t *) input.get());
+    const auto mac_key = static_cast<CGKeyCode>(key);
+    if (release) {
+      macos_input->keys_down.erase(mac_key);
+    } else {
+      macos_input->keys_down.insert(mac_key);
+    }
     auto event = macos_input->kb_event;
 
     if (key == kVK_Shift || key == kVK_RightShift ||
@@ -453,6 +463,40 @@ const KeyCodeMap kKeyCodesMap[] = {
     }
 
     macos_input->last_mouse_event[mac_button][release] = now;
+  }
+
+  void release_all_buttons(input_t &input) {
+    auto *macos_input = static_cast<macos_input_t *>(input.get());
+    if (!macos_input) {
+      return;
+    }
+
+    const auto location = get_mouse_loc(input);
+    if (macos_input->mouse_down[0]) {
+      macos_input->mouse_down[0] = false;
+      post_mouse(input, kCGMouseButtonLeft, kCGEventLeftMouseUp, location, location, 1);
+    }
+    if (macos_input->mouse_down[1]) {
+      macos_input->mouse_down[1] = false;
+      post_mouse(input, kCGMouseButtonRight, kCGEventRightMouseUp, location, location, 1);
+    }
+    if (macos_input->mouse_down[2]) {
+      macos_input->mouse_down[2] = false;
+      post_mouse(input, kCGMouseButtonCenter, kCGEventOtherMouseUp, location, location, 1);
+    }
+
+    const auto keys = macos_input->keys_down;
+    macos_input->keys_down.clear();
+    macos_input->kb_flags = 0;
+    for (const auto key : keys) {
+      CGEventSetIntegerValueField(macos_input->kb_event, kCGKeyboardEventKeycode, key);
+      CGEventSetType(macos_input->kb_event, kCGEventKeyUp);
+      CGEventSetFlags(macos_input->kb_event, 0);
+      CGEventPost(kCGHIDEventTap, macos_input->kb_event);
+    }
+  }
+
+  void release_client_buttons(client_input_t *) {
   }
 
   void scroll(input_t &input, const int high_res_distance) {

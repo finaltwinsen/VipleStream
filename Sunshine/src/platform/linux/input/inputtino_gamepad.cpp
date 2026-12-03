@@ -182,8 +182,52 @@ namespace platf::gamepad {
     return -1;
   }
 
+  namespace {
+
+    void release_state(joypad_state &state) {
+      if (!state.joypad) {
+        return;
+      }
+      if (std::holds_alternative<inputtino::PS5Joypad>(*state.joypad)) {
+        auto &ps5 = std::get<inputtino::PS5Joypad>(*state.joypad);
+        for (const auto finger : state.ps5_fingers) {
+          ps5.release_finger(finger);
+        }
+        state.ps5_fingers.clear();
+      }
+      std::visit([](inputtino::Joypad &gc) {
+        gc.set_pressed_buttons(0);
+        gc.set_stick(inputtino::Joypad::LS, 0, 0);
+        gc.set_stick(inputtino::Joypad::RS, 0, 0);
+        gc.set_triggers(0, 0);
+      },
+                 *state.joypad);
+    }
+
+  }  // namespace
+
+  void release_all(input_raw_t *raw) {
+    if (!raw) {
+      return;
+    }
+    int pads = 0;
+    for (auto &gamepad : raw->gamepads) {
+      if (!gamepad || !gamepad->joypad) {
+        continue;
+      }
+      release_state(*gamepad);
+      ++pads;
+    }
+    if (pads > 0) {
+      BOOST_LOG(info) << "[VIPLE-INPUT] virtual gamepad release-all pads="sv << pads;
+    }
+  }
+
   void free(input_raw_t *raw, int nr) {
-    // This will call the destructor which in turn will stop the background threads for rumble and LED (and ultimately remove the joypad device)
+    // 先歸零再拆。解構只會停 rumble／LED 執行緒並關掉 uinput／uhid，不會補送放開。
+    if (raw && nr >= 0 && static_cast<std::size_t>(nr) < raw->gamepads.size() && raw->gamepads[nr]) {
+      release_state(*raw->gamepads[nr]);
+    }
     raw->gamepads[nr]->joypad.reset();
     raw->gamepads[nr].reset();
   }
@@ -227,8 +271,10 @@ namespace platf::gamepad {
           break;
       }
       if (down) {
+        gamepad->ps5_fingers.insert(touch.pointerId);
         std::get<inputtino::PS5Joypad>(*gamepad->joypad).place_finger(touch.pointerId, touch.x * inputtino::PS5Joypad::touchpad_width, touch.y * inputtino::PS5Joypad::touchpad_height);
       } else {
+        gamepad->ps5_fingers.erase(touch.pointerId);
         std::get<inputtino::PS5Joypad>(*gamepad->joypad).release_finger(touch.pointerId);
       }
     }

@@ -27,6 +27,9 @@ namespace platf::gamepad {
 
   void free(input_raw_t *raw, int nr);
 
+  /// 手把按鈕、搖桿、扳機、PS5 觸控歸零。不拆裝置。
+  void release_all(input_raw_t *raw);
+
   void update(input_raw_t *raw, int nr, const gamepad_state_t &gamepad_state);
 
   void touch(input_raw_t *raw, const gamepad_touch_t &touch);

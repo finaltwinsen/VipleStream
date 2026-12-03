@@ -17,4 +17,6 @@ using namespace std::literals;
 
 namespace platf::pen {
   void update(client_input_raw_t *raw, const touch_port_t &touch_port, const pen_input_t &pen);
+
+  void release_all(client_input_raw_t *raw);
 }

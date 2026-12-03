@@ -11,6 +11,13 @@
 - **捷徑**：`run-client.sh` 的 `libviple-nvicd-pin.so` 預載留著。2.0.399 起的 client 自己會釘，不需要預載；同一個目錄裡較舊的 AppImage 沒有這段，腳本若退回舊版仍需要。
 - **不是這次的範圍**：RIFE native 在這台 1660 Ti 上 `blob alloc failed` 退回 block-match（2.0.399 短串又看到一次，原有現象）。
 
+## 2026-12-03 §LX1 斷線時虛擬輸入放開
+
+2.0.400：Linux 在拆 uinput／uhid 之前先送全部放開（滑鼠的相對與絕對兩顆都涵蓋）。Windows 只放開這個行程用 SendInput 按下的按鍵，ViGEm 拔除前送中立。macOS 同一個入口已寫，這次沒編。啟動後清掉 ambient capability，permitted 留給 KMS。
+
+- **還沒做**：CachyOS 現在 HDMI-A-3（connector 776）沒有 encoder，2.0.400 與 2.0.398 都起不了 KMS，所以沒做「按住左鍵後斷線、桌面不卡住」。Acer DP-2 是 disconnected，1920×1080 沒量到。有 CRTC 之後補：`Screencasting with KMS`、左鍵斷線、Windows SendInput 實機。`/dev/input/event*` 的 EVIOCGKEY 這次沒有讀取權限。
+- **已知**：子程式 CapPrm／CapEff／CapAmb 已是 0。CapInh 仍是 `0000000000a00000`（父行程 inheritable 的複本）。沒有 permitted 時這組 inheritable 給不了權限。這次沒有再清 CapInh。
+
 ---
 
 ## 優先級總覽

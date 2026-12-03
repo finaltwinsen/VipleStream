@@ -21,6 +21,19 @@ using namespace std::literals;
 
 namespace platf {
 
+  input_raw_t::~input_raw_t() {
+    // 成員解構才會關掉 uinput／uhid。先放開，桌面才收得到。
+    // 這裡要寫完整名稱：mouse／keyboard／gamepad 也是成員。
+    platf::mouse::release_all(this);
+    platf::keyboard::release_all(this);
+    platf::gamepad::release_all(this);
+  }
+
+  client_input_raw_t::~client_input_raw_t() {
+    platf::touch::release_all(this);
+    platf::pen::release_all(this);
+  }
+
   input_t input() {
     return {new input_raw_t()};
   }
@@ -47,6 +60,25 @@ namespace platf {
   void button_mouse(input_t &input, int button, bool release) {
     auto raw = (input_raw_t *) input.get();
     platf::mouse::button(raw, button, release);
+  }
+
+  void release_all_buttons(input_t &input) {
+    auto raw = (input_raw_t *) input.get();
+    if (!raw) {
+      return;
+    }
+    platf::mouse::release_all(raw);
+    platf::keyboard::release_all(raw);
+    platf::gamepad::release_all(raw);
+  }
+
+  void release_client_buttons(client_input_t *input) {
+    auto raw = (client_input_raw_t *) input;
+    if (!raw) {
+      return;
+    }
+    platf::touch::release_all(raw);
+    platf::pen::release_all(raw);
   }
 
   void scroll(input_t &input, int high_res_distance) {

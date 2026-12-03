@@ -40,6 +40,9 @@
 #if defined(__linux__) && defined(SUNSHINE_BUILD_PORTABLE)
   #include "src/platform/linux/portable.h"
 #endif
+#ifdef __linux__
+  #include "src/platform/linux/misc.h"
+#endif
 
 extern "C" {
 #include "rswrapper.h"
@@ -279,6 +282,12 @@ int main(int argc, char *argv[]) {
   // if anything is logged prior to this point, it will appear in stdout, but not in the log viewer in the UI
   // the version should be printed to the log before anything else
   BOOST_LOG(info) << PROJECT_NAME << " version: " << PROJECT_VERSION << " commit: " << PROJECT_VERSION_COMMIT;
+
+#ifdef __linux__
+  // systemd 的 AmbientCapabilities 會穿過 exec。子程式（xdg-open、prep／undo、遊戲）不該帶著。
+  // permitted 留在這個行程，KMS 與 setpriority 仍在 ioctl／自己身上暫時拉 effective。
+  platf::clear_ambient_caps();
+#endif
 
 #if defined(__linux__) && defined(SUNSHINE_BUILD_PORTABLE)
   // 版本行先寫。資源目錄與 CA 路徑才進 sunshine.log；config 解析時 logging 還沒起來。

@@ -1086,6 +1086,14 @@ namespace platf {
   void move_mouse(input_t &input, int deltaX, int deltaY);
   void abs_mouse(input_t &input, const touch_port_t &touch_port, float x, float y);
   void button_mouse(input_t &input, int button, bool release);
+
+  /**
+   * @brief 放開這個行程注入、目前還按著的滑鼠、鍵盤與手把。
+   * @details 串流結束、client 斷線、關閉或重建虛擬裝置之前先呼叫。
+   * 只放開我們注入過的；Windows 的 SendInput 是系統層，多送的放開會鬆開使用者實體按著的鍵。
+   */
+  void release_all_buttons(input_t &input);
+
   void scroll(input_t &input, int distance);
   void hscroll(input_t &input, int distance);
   void keyboard_update(input_t &input, uint16_t modcode, bool release, uint8_t flags);
@@ -1093,6 +1101,11 @@ namespace platf {
   void unicode(input_t &input, char *utf8, int size);
 
   typedef deinit_t client_input_t;
+
+  /**
+   * @brief 放開這個 client 的觸控與筆。裝置還在，呼叫端稍後才拆除。
+   */
+  void release_client_buttons(client_input_t *input);
 
   /**
    * @brief Allocate a context to store per-client input data.

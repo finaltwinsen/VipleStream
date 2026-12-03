@@ -19,6 +19,20 @@ using namespace std::literals;
 
 namespace platf::keyboard {
 
+  namespace {
+
+    void press_key(input_raw_t *raw, std::uint16_t code) {
+      raw->keys_down.insert(code);
+      (*raw->keyboard).press(code);
+    }
+
+    void release_key(input_raw_t *raw, std::uint16_t code) {
+      raw->keys_down.erase(code);
+      (*raw->keyboard).release(code);
+    }
+
+  }  // namespace
+
   /**
    * Takes an UTF-32 encoded string and returns a hex string representation of the bytes (uppercase)
    *
@@ -161,12 +175,26 @@ namespace platf::keyboard {
   };
 
   void update(input_raw_t *raw, uint16_t modcode, bool release, uint8_t flags) {
-    if (raw->keyboard) {
+    (void) flags;
+    if (raw && raw->keyboard) {
       if (release) {
-        (*raw->keyboard).release(modcode);
+        release_key(raw, modcode);
       } else {
-        (*raw->keyboard).press(modcode);
+        press_key(raw, modcode);
       }
+    }
+  }
+
+  void release_all(input_raw_t *raw) {
+    if (!raw || !raw->keyboard) {
+      return;
+    }
+    const auto down = raw->keys_down;
+    for (const auto code : down) {
+      release_key(raw, code);
+    }
+    if (!down.empty()) {
+      BOOST_LOG(info) << "[VIPLE-INPUT] virtual keyboard release-all keys="sv << down.size();
     }
   }
 
@@ -184,10 +212,10 @@ namespace platf::keyboard {
         BOOST_LOG(debug) << "Unicode, typing U+"sv << hex_unicode;
 
         /* pressing <CTRL> + <SHIFT> + U */
-        (*raw->keyboard).press(0xA2);  // LEFTCTRL
-        (*raw->keyboard).press(0xA0);  // LEFTSHIFT
-        (*raw->keyboard).press(0x55);  // U
-        (*raw->keyboard).release(0x55);  // U
+        press_key(raw, 0xA2);  // LEFTCTRL
+        press_key(raw, 0xA0);  // LEFTSHIFT
+        press_key(raw, 0x55);  // U
+        release_key(raw, 0x55);  // U
 
         /* input each HEX character */
         for (auto &ch : hex_unicode) {
@@ -197,14 +225,14 @@ namespace platf::keyboard {
           if (keycode == -1 || wincode == key_mappings.end()) {
             BOOST_LOG(warning) << "Unicode, unable to find keycode for: "sv << ch;
           } else {
-            (*raw->keyboard).press(wincode->second);
-            (*raw->keyboard).release(wincode->second);
+            press_key(raw, static_cast<std::uint16_t>(wincode->second));
+            release_key(raw, static_cast<std::uint16_t>(wincode->second));
           }
         }
 
         /* releasing <SHIFT> and <CTRL> */
-        (*raw->keyboard).release(0xA0);  // LEFTSHIFT
-        (*raw->keyboard).release(0xA2);  // LEFTCTRL
+        release_key(raw, 0xA0);  // LEFTSHIFT
+        release_key(raw, 0xA2);  // LEFTCTRL
       }
     }
   }

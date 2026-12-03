@@ -41,6 +41,20 @@
 #include <fcntl.h>
 #include <unistd.h>
 
+#ifdef __linux__
+  #include <sys/capability.h>
+  #include <sys/prctl.h>
+  #ifndef PR_CAP_AMBIENT
+    #define PR_CAP_AMBIENT 47
+  #endif
+  #ifndef PR_CAP_AMBIENT_RAISE
+    #define PR_CAP_AMBIENT_RAISE 2
+  #endif
+  #ifndef PR_CAP_AMBIENT_CLEAR_ALL
+    #define PR_CAP_AMBIENT_CLEAR_ALL 4
+  #endif
+#endif
+
 // local includes
 #include "graphics.h"
 #include "misc.h"
@@ -129,6 +143,87 @@ namespace dyn {
 }  // namespace dyn
 
 namespace platf {
+
+#ifdef __linux__
+  namespace {
+    std::string cap_status_field(const char *key) {
+      std::ifstream in("/proc/self/status");
+      std::string line;
+      const std::string prefix = std::string(key) + ":";
+      while (std::getline(in, line)) {
+        if (line.compare(0, prefix.size(), prefix) != 0) {
+          continue;
+        }
+        auto pos = line.find_first_not_of(" \t", prefix.size());
+        if (pos == std::string::npos) {
+          return "?"s;
+        }
+        return line.substr(pos);
+      }
+      return "?"s;
+    }
+
+    void log_cap_sets(const char *where) {
+      BOOST_LOG(info) << "[VIPLE-CAP] "sv << where
+                      << " CapPrm="sv << cap_status_field("CapPrm")
+                      << " CapEff="sv << cap_status_field("CapEff")
+                      << " CapAmb="sv << cap_status_field("CapAmb")
+                      << " CapInh="sv << cap_status_field("CapInh");
+    }
+  }  // namespace
+
+  void clear_ambient_caps() {
+    // 只清 ambient。permitted／inheritable 留著：KMS 與 EGL 在行程內拉 CAP_EFFECTIVE，
+    // setpriority／RTKit 也是對自己，子程式不需要 CAP_SYS_NICE。
+    // 沒有 file capability 的 exec 只會繼承 ambient，清掉之後子程式的 CapPrm／CapEff／CapAmb 都是 0。
+    if (prctl(PR_CAP_AMBIENT, PR_CAP_AMBIENT_CLEAR_ALL, 0, 0, 0) != 0) {
+      BOOST_LOG(error) << "[VIPLE-CAP] PR_CAP_AMBIENT_CLEAR_ALL failed: "sv << strerror(errno);
+    }
+    log_cap_sets("ambient cleared");
+  }
+
+  void raise_ambient_for_reexec() {
+    // exec 自己（自我更新、restart）之前才做。xdg-open、prep／undo、遊戲不要走這裡。
+    // cap_set_proc 改 inheritable 會把 ambient 清掉，所以 RAISE 必須在那之後。
+    cap_t caps = cap_get_proc();
+    if (!caps) {
+      BOOST_LOG(error) << "[VIPLE-CAP] cap_get_proc failed before re-exec: "sv << strerror(errno);
+      return;
+    }
+
+    cap_value_t keep[2];
+    int keep_n = 0;
+    const cap_value_t want[2] = {CAP_SYS_ADMIN, CAP_SYS_NICE};
+    for (cap_value_t cap : want) {
+      cap_flag_value_t permitted = CAP_CLEAR;
+      if (cap_get_flag(caps, cap, CAP_PERMITTED, &permitted) != 0 || permitted != CAP_SET) {
+        continue;
+      }
+      keep[keep_n++] = cap;
+    }
+
+    if (keep_n == 0) {
+      BOOST_LOG(warning) << "[VIPLE-CAP] re-exec: no permitted CAP_SYS_ADMIN/CAP_SYS_NICE to raise"sv;
+      cap_free(caps);
+      log_cap_sets("re-exec unchanged");
+      return;
+    }
+
+    if (cap_set_flag(caps, CAP_INHERITABLE, keep_n, keep, CAP_SET) != 0 || cap_set_proc(caps) != 0) {
+      BOOST_LOG(error) << "[VIPLE-CAP] failed to set inheritable before re-exec: "sv << strerror(errno);
+      cap_free(caps);
+      return;
+    }
+    cap_free(caps);
+
+    for (int i = 0; i < keep_n; ++i) {
+      if (prctl(PR_CAP_AMBIENT, PR_CAP_AMBIENT_RAISE, keep[i], 0, 0) != 0) {
+        BOOST_LOG(error) << "[VIPLE-CAP] PR_CAP_AMBIENT_RAISE "sv << keep[i] << " failed: "sv << strerror(errno);
+      }
+    }
+    log_cap_sets("ambient raised for re-exec");
+  }
+#endif
   using ifaddr_t = util::safe_ptr<ifaddrs, freeifaddrs>;
 
   ifaddr_t get_ifaddrs() {
@@ -493,6 +588,13 @@ namespace platf {
   }
 
   void restart_on_exit() {
+#ifdef __linux__
+    // main 的區域物件（含虛擬輸入）在 std::exit 跑 atexit 之前就拆掉了。
+    // 這裡只把 ambient 補回去，讓下一個行程啟動時還有 KMS 要用的 permitted；
+    // 那個行程一進 main 會再清掉 ambient。
+    raise_ambient_for_reexec();
+#endif
+
     char executable[PATH_MAX];
     ssize_t len = readlink("/proc/self/exe", executable, PATH_MAX - 1);
     if (len == -1) {

@@ -53,6 +53,7 @@ namespace platf::touch {
           }
 
           (*raw->touch).place_finger(touch.pointerId, touch.x, touch.y, touch.pressureOrDistance, adjusted_angle);
+          raw->touch_ids.insert(touch.pointerId);
           break;
         }
       case LI_TOUCH_EVENT_CANCEL:
@@ -60,9 +61,22 @@ namespace platf::touch {
       case LI_TOUCH_EVENT_HOVER_LEAVE:
         {
           (*raw->touch).release_finger(touch.pointerId);
+          raw->touch_ids.erase(touch.pointerId);
           break;
         }
         // TODO: LI_TOUCH_EVENT_CANCEL_ALL
     }
+  }
+
+  void release_all(client_input_raw_t *raw) {
+    if (!raw || !raw->touch || raw->touch_ids.empty()) {
+      return;
+    }
+    const auto ids = raw->touch_ids;
+    for (const auto id : ids) {
+      (*raw->touch).release_finger(id);
+    }
+    raw->touch_ids.clear();
+    BOOST_LOG(info) << "[VIPLE-INPUT] virtual touch release-all contacts="sv << ids.size();
   }
 }  // namespace platf::touch

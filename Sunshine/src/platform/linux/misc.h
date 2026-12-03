@@ -25,6 +25,16 @@ enum class window_system_e {
 
 extern window_system_e window_system;
 
+#ifdef __linux__
+namespace platf {
+  /// 清掉 ambient capabilities。permitted 留著，KMS／優先權仍可在行程內暫時拉起 effective。
+  void clear_ambient_caps();
+
+  /// 只給 exec 自己之前用。ambient 清掉之後，沒有 file capability 的 exec 會丟掉 permitted。
+  void raise_ambient_for_reexec();
+}  // namespace platf
+#endif
+
 namespace dyn {
   typedef void (*apiproc)(void);
 

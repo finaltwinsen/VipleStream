@@ -2533,25 +2533,23 @@ namespace input {
   void reset(std::shared_ptr<input_t> &input) {
     task_pool.cancel(key_press_repeat_id);
     task_pool.cancel(input->mouse_left_button_timeout);
+    input->mouse_left_button_timeout = nullptr;
 
-    // Ensure input is synchronous, by using the task_pool
-    task_pool.push([]() {
-      for (int x = 0; x < mouse_press.size(); ++x) {
-        if (mouse_press[x]) {
-          platf::button_mouse(platf_input, x, true);
-          mouse_press[x] = false;
-        }
+    // 左鍵在絕對座標下會延 10ms 才注入放開，而且 mouse_press 在排程當下就清成 0。
+    // 斷線若剛好落在這 10ms，取消延遲之後舊的迴圈看不到還按著的鍵。
+    // 平台自己記實際注入過的鍵，這裡一律請它放開，並等輸入執行緒做完再拆觸控裝置。
+    // join() 不在輸入執行緒上，等這次工作不會把自己卡住。
+    auto *client = input->client_context.get();
+    task_pool.push([client]() {
+      platf::release_all_buttons(platf_input);
+      platf::release_client_buttons(client);
+      for (auto &pressed : mouse_press) {
+        pressed = 0;
       }
-
       for (auto &kp : key_press) {
-        if (!kp.second) {
-          // already released
-          continue;
-        }
-        platf::keyboard_update(platf_input, vk_from_kpid(kp.first) & 0x00FF, true, flags_from_kpid(kp.first));
-        key_press[kp.first] = false;
+        kp.second = false;
       }
-    });
+    }).get();
   }
 
   class deinit_t: public platf::deinit_t {
