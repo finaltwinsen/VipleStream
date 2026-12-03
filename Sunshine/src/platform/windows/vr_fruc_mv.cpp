@@ -5,20 +5,14 @@
 
 #include "vr_fruc_mv.h"
 
-#include <d3dcompiler.h>
-
 #include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <thread>
 
 #include "src/logging.h"
-#include "src/platform/windows/utf_utils.h"
+#include "src/platform/windows/cs_set.h"
 #include "src/vr/vr_mv_codec.h"
-
-#if !defined(SUNSHINE_SHADERS_DIR)
-  #define SUNSHINE_SHADERS_DIR SUNSHINE_ASSETS_DIR "/shaders/directx"
-#endif
 
 namespace platf::dxgi {
   namespace {
@@ -30,28 +24,9 @@ namespace platf::dxgi {
       }
     }
 
-    bool compile_vr_cs(ID3D11Device *dev, const char *entry, ID3D11ComputeShader *&out) {
-      ID3DBlob *code = nullptr;
-      ID3DBlob *msg = nullptr;
-      const auto file = utf_utils::from_utf8(SUNSHINE_SHADERS_DIR "/vr_mv_cs.hlsl");
-      const DWORD flags = D3DCOMPILE_ENABLE_STRICTNESS | D3DCOMPILE_OPTIMIZATION_LEVEL3;
-      const HRESULT hr = D3DCompileFromFile(file.c_str(), nullptr, D3D_COMPILE_STANDARD_FILE_INCLUDE, entry, "cs_5_0", flags, 0, &code, &msg);
-      if (FAILED(hr) || !code) {
-        BOOST_LOG(error) << "[VIPLE-VR-FRUC-SRV] D3DCompileFromFile(" << entry << ") failed hr=0x"
-                         << std::hex << static_cast<uint32_t>(hr) << std::dec << ": "
-                         << (msg ? std::string_view(static_cast<const char *>(msg->GetBufferPointer()), msg->GetBufferSize()) : std::string_view {});
-        safe_release(code);
-        safe_release(msg);
-        return false;
-      }
-      const HRESULT hr2 = dev->CreateComputeShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, &out);
-      safe_release(code);
-      safe_release(msg);
-      if (FAILED(hr2)) {
-        BOOST_LOG(error) << "[VIPLE-VR-FRUC-SRV] CreateComputeShader(" << entry << ") failed hr=0x" << std::hex << static_cast<uint32_t>(hr2) << std::dec;
-        return false;
-      }
-      return true;
+    bool create_vr_cs(ID3D11Device *dev, const char *entry, ID3D11ComputeShader *&out) {
+      out = vr_mv_shaders().create(dev, entry);
+      return out != nullptr;
     }
 
     bool make_r_tex(
@@ -132,12 +107,12 @@ namespace platf::dxgi {
     dev_ = dev;
     ctx_ = ctx;
 
-    if (!compile_vr_cs(dev_, "cs_luma_down4", cs_luma_down4_) ||
-        !compile_vr_cs(dev_, "cs_down2", cs_down2_) ||
-        !compile_vr_cs(dev_, "cs_search_l4", cs_search_l4_) ||
-        !compile_vr_cs(dev_, "cs_refine_l3", cs_refine_l3_) ||
-        !compile_vr_cs(dev_, "cs_filter_pack", cs_filter_pack_) ||
-        !compile_vr_cs(dev_, "cs_filter_pack_l3", cs_filter_pack_l3_)) {
+    if (!create_vr_cs(dev_, "cs_luma_down4", cs_luma_down4_) ||
+        !create_vr_cs(dev_, "cs_down2", cs_down2_) ||
+        !create_vr_cs(dev_, "cs_search_l4", cs_search_l4_) ||
+        !create_vr_cs(dev_, "cs_refine_l3", cs_refine_l3_) ||
+        !create_vr_cs(dev_, "cs_filter_pack", cs_filter_pack_) ||
+        !create_vr_cs(dev_, "cs_filter_pack_l3", cs_filter_pack_l3_)) {
       shutdown();
       return false;
     }
@@ -790,6 +765,7 @@ namespace platf::dxgi {
     std::lock_guard lk {out_mtx_};
     if (host_off_notice_pending_) {
       host_off_notice_pending_ = false;
+      has_pending_ = false;  // 停用前算好的最後一筆不要再送：client 看到向量會以為又恢復了
       auto m = ::vr::mv_codec::make_host_off_marker();
       out_compressed.assign(m.begin(), m.end());
       out_grid_w = 0;

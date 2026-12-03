@@ -146,6 +146,8 @@ set(PLATFORM_TARGET_FILES
         "${CMAKE_SOURCE_DIR}/src/platform/windows/display_base.cpp"
         "${CMAKE_SOURCE_DIR}/src/platform/windows/display_vram.h"
         "${CMAKE_SOURCE_DIR}/src/platform/windows/display_vram.cpp"
+        "${CMAKE_SOURCE_DIR}/src/platform/windows/cs_set.h"
+        "${CMAKE_SOURCE_DIR}/src/platform/windows/cs_set.cpp"
         "${CMAKE_SOURCE_DIR}/src/platform/windows/flat_fruc_mv.h"
         "${CMAKE_SOURCE_DIR}/src/platform/windows/flat_fruc_mv.cpp"
         "${CMAKE_SOURCE_DIR}/src/platform/windows/vr_fruc_mv.h"

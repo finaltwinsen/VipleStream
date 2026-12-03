@@ -1437,6 +1437,7 @@ namespace platf::vr_mv_vk {
     }
     if (e.host_off_notice) {
       e.host_off_notice = false;
+      e.has_pending = false;  // 停用前算好的最後一筆不要再送：client 看到向量會以為又恢復了
       auto marker = ::vr::mv_codec::make_host_off_marker();
       out_compressed.assign(marker.begin(), marker.end());
       out_grid_w = 0;

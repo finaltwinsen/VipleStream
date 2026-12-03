@@ -22,6 +22,7 @@ extern "C" {
 #include <boost/algorithm/string/predicate.hpp>
 
 // local includes
+#include "cs_set.h"
 #include "display.h"
 #include "display_vram.h"
 #include "flat_fruc_mv.h"
@@ -389,7 +390,7 @@ namespace platf::dxgi {
 
         // §FLAT-FRUC-SRV：協商了 server 協力補幀的平面場次，用這張原始畫面（還沒壓縮）算動態向量
         if (flat_mv_codec >= 0) {
-          if (!flat_mv_tried) {
+          if (!flat_mv_tried && flat_mv_shaders().done()) {  // shader 還在背景編時這幾張先不附向量，不等
             flat_mv_tried = true;
             flat_mv.configure(flat_mv_codec, flat_mv_cell_log2, flat_mv_fps, flat_mv_test_delay_ms, flat_mv_test_delay_secs, flat_mv_content_paced);
             flat_mv.init(device.get(), device_ctx.get());
@@ -402,7 +403,7 @@ namespace platf::dxgi {
         }
         // §VR-FRUC-SRV：VR server 協力計算扣旋轉殘差 MV（遊戲沒有精準深度 MV 時計算，或 force_image 強制覆寫）
         if (vr_mv_mode > 0 && img.vr) {
-          if (!vr_mv_tried) {
+          if (!vr_mv_tried && vr_mv_shaders().done()) {  // 同上
             vr_mv_tried = true;
             vr_mv_session_cfg_t vcfg {};
             vcfg.mode = vr_mv_mode;
@@ -2502,6 +2503,7 @@ namespace platf::dxgi {
     compile_vertex_shader_helper(cursor_vs);
 
     BOOST_LOG(info) << "Compiled shaders"sv;
+    prewarm_cs_sets();  // 協力補幀用的要 2～5 秒，在背景編
 
 #undef compile_vertex_shader_helper
 #undef compile_pixel_shader_helper

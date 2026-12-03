@@ -10,18 +10,14 @@
 #include <thread>
 
 // platform includes
-#include <d3dcompiler.h>
+#include <d3d11.h>
 
 // local includes
+#include "cs_set.h"
 #include "flat_fruc_mv.h"
 #include "src/flat_mv_wire.h"
 #include "src/logging.h"
 #include "src/utility.h"
-#include "utf_utils.h"
-
-#if !defined(SUNSHINE_SHADERS_DIR)
-  #define SUNSHINE_SHADERS_DIR SUNSHINE_ASSETS_DIR "/shaders/directx"
-#endif
 
 using namespace std::literals;
 
@@ -48,29 +44,6 @@ namespace platf::dxgi {
       uint32_t flags;  // cs_refine：b0＝鄰格候選、b1＝上一層網格是一半大小
     };
     static_assert(sizeof(cb_t) == 48, "flat_mv cbuffer layout");
-
-    ID3D11ComputeShader *compile_cs(ID3D11Device *dev, const char *entry) {
-      ID3DBlob *code = nullptr;
-      ID3DBlob *msg = nullptr;
-      const auto file = utf_utils::from_utf8(SUNSHINE_SHADERS_DIR "/flat_mv_cs.hlsl");
-      DWORD flags = D3DCOMPILE_ENABLE_STRICTNESS | D3DCOMPILE_OPTIMIZATION_LEVEL3;
-      const HRESULT hr = D3DCompileFromFile(file.c_str(), nullptr, D3D_COMPILE_STANDARD_FILE_INCLUDE, entry, "cs_5_0", flags, 0, &code, &msg);
-      if (msg) {
-        BOOST_LOG(warning) << "[VIPLE-FRUC-SRV] shader "sv << entry << ": "sv << std::string_view {(const char *) msg->GetBufferPointer(), msg->GetBufferSize() > 0 ? msg->GetBufferSize() - 1 : 0};
-        msg->Release();
-      }
-      if (FAILED(hr) || !code) {
-        BOOST_LOG(error) << "[VIPLE-FRUC-SRV] compile "sv << entry << " failed: 0x"sv << util::hex(hr).to_string_view();
-        rel(code);
-        return nullptr;
-      }
-      ID3D11ComputeShader *cs = nullptr;
-      if (FAILED(dev->CreateComputeShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, &cs))) {
-        cs = nullptr;
-      }
-      code->Release();
-      return cs;
-    }
 
     bool make_tex(ID3D11Device *dev, int w, int h, DXGI_FORMAT fmt, bool srv, bool uav, ID3D11Texture2D **tex, ID3D11ShaderResourceView **s, ID3D11UnorderedAccessView **u) {
       D3D11_TEXTURE2D_DESC d {};
@@ -139,12 +112,13 @@ namespace platf::dxgi {
     dev_ = device;
     ctx_ = ctx;
     const auto t0 = std::chrono::steady_clock::now();
-    cs_luma_ = compile_cs(dev_, "cs_luma");
-    cs_down_ = compile_cs(dev_, "cs_down");
-    cs_search_ = compile_cs(dev_, "cs_search");
-    cs_refine_ = compile_cs(dev_, "cs_refine");
-    cs_final_ = compile_cs(dev_, "cs_final");
-    cs_pack_ = compile_cs(dev_, "cs_pack");
+    const auto &shaders = flat_mv_shaders();
+    cs_luma_ = shaders.create(dev_, "cs_luma");
+    cs_down_ = shaders.create(dev_, "cs_down");
+    cs_search_ = shaders.create(dev_, "cs_search");
+    cs_refine_ = shaders.create(dev_, "cs_refine");
+    cs_final_ = shaders.create(dev_, "cs_final");
+    cs_pack_ = shaders.create(dev_, "cs_pack");
     if (!cs_luma_ || !cs_down_ || !cs_search_ || !cs_refine_ || !cs_final_ || !cs_pack_) {
       BOOST_LOG(error) << "[VIPLE-FRUC-SRV] server motion estimation unavailable (shader); clients fall back to their own interpolation"sv;
       return false;
@@ -169,7 +143,7 @@ namespace platf::dxgi {
     stat_t0_ = std::chrono::steady_clock::now();
     const char *codec_name = codec_ == 2 ? "AV1" : (codec_ == 1 ? "HEVC" : "H.264");
     BOOST_LOG(info) << "[VIPLE-FRUC-SRV] server motion estimation ready: codec="sv << codec_name
-                    << " cell="sv << (1 << cell_log2_) << "px shaders compiled in "sv
+                    << " cell="sv << (1 << cell_log2_) << "px, ready in "sv
                     << std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count() << " ms"sv;
     return true;
   }
