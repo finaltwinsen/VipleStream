@@ -62,6 +62,8 @@ namespace video {
     int packetSize = 1392;  // RTP packet size for PyroWave slot-aligned packetization
     /// §VR-NETBENCH（2026-11-08）：captureSource=1 時改由 display_vr_clip_t 播放預錄片段（VR 網路測試），不經過 SteamVR
     bool vrClip = false;
+    /// §VR-DUAL-EYE（2026-12-05）：左右眼各編一段位元流，接在同一幀裡送（協商結果 negotiated_t::dual_eye）
+    bool vrDualEye = false;
     /// §FLAT-FRUC-SRV（2026-12-01）：client 要求、server 接受了 server 協力補幀（/launch 的 flatFrucSrv=1）
     int flatFrucSrv = 0;
   };

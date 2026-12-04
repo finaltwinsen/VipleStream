@@ -2124,6 +2124,14 @@ namespace nvhttp {
                       config::vr.gaze_fovea &&
                       neg->pcvr &&
                       (params.fovea > 100);
+    // §VR-DUAL-EYE（開發用，預設關）：左右眼各一段位元流。只用 HEVC，不和注視點、分塊、協力向量並用
+    neg->dual_eye = params.dual && config::vr.dual_eye && neg->pcvr && neg->codec == ::vr::codec_e::hevc;
+    if (neg->dual_eye) {
+      neg->params.fovea = 100;
+      neg->gaze_fovea = false;
+      BOOST_LOG(info) << "[VIPLE-VR-DUAL] two pictures per frame: "sv << params.eye_width << 'x' << params.eye_height
+                      << " per eye (development switch vr_dual_eye is on)"sv;
+    }
     // §VR-FRUC-SRV：host 開啟 vr_fruc_srv 且 client 要求 vrSrvFruc=1 時成立（PyroWave 以外、有 multilink）。
     // Linux 還要這台機器的 Vulkan compute 真的建得起來，否則不要宣告能力位元。
 #if defined(_WIN32)
@@ -2142,12 +2150,15 @@ namespace nvhttp {
 #else
     neg->srv_fruc = false;
 #endif
+    if (neg->dual_eye) {
+      neg->srv_fruc = false;
+    }
     // §VR-FOVEA-TILES：client 懂分塊、真的 driver、要注視點、算圖比一塊大得夠多 → 每眼兩塊影像（不做幾何變形）。
     // 大小照 client 選的（vrFoveaTiles），沒帶才用 vr_fovea_tiles。/resume 沿用進行中編排的值（/resume 那段照抄）
     if (!is_resume) {
       neg->params.tile_w = neg->params.tile_h = neg->params.tile_render_w = neg->params.tile_render_h = 0;
       int tier = 0, renderW = 0, renderH = 0;
-      const auto tiles = vr_tiles_of(params, &tier, &renderW, &renderH, render_scale_pct);
+      const auto tiles = vr_tiles_of(neg->params, &tier, &renderW, &renderH, render_scale_pct);  // §VR-DUAL-EYE：fovea 可能已改成 100
       if (renderW > 0) {  // 條件都成立、算過尺寸了（＝0 表示根本不考慮分塊：client 不懂、沒要注視點、檔位關著）
         if (tiles.on) {
           neg->params.tile_w = tiles.tile_w;
@@ -2168,7 +2179,7 @@ namespace nvhttp {
     // /resume 的 params 已經是進行中編排的值（下面 /resume 那段照抄），不重算。分塊成立時不用曲線
     if (!is_resume) {
       neg->params.fovea_inset_u0 = 0;
-      if (!neg->tiles() && (params.caps & VIPLE_VR_CLIENT_CAP_FOVEA_INSET) && neg->pcvr && params.fovea > 100) {
+      if (!neg->tiles() && (params.caps & VIPLE_VR_CLIENT_CAP_FOVEA_INSET) && neg->pcvr && neg->params.fovea > 100) {
         const int pct = render_scale_pct > 0 ? render_scale_pct : ::vr::rscale::base_pct_for(params.eye_width);
         const int renderW = ::vr::fovea::render_width(params.eye_width, pct, config::vr.render_target_max);
         const auto inset = ::vr::fovea::compute_inset(params.eye_width, renderW, params.fovea);

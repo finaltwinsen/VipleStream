@@ -1393,6 +1393,7 @@ namespace rtsp_stream {
         };
         config.monitor.captureSource = 1;
         config.monitor.vrClip = neg.bench;  // §VR-NETBENCH
+        config.monitor.vrDualEye = neg.dual_eye;
 #ifdef _WIN32
         // §PALVR-DIRECT：捷徑標了 direct 的這一場改走 palvr。網路測試（vrClip）維持 captureSource=1。
         if (!neg.bench) {

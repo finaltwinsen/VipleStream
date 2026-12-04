@@ -32,6 +32,7 @@ struct VrLaunchConfig {
     int foveaTilesReq = -1;
     // §VR-FRUC-SRV：是否向 host 要求 server 協力向量補幀（vrSrvFruc=1）
     bool srvFruc = false;
+    bool dual = false;        // §VR-DUAL-EYE：這個 client 解得了一幀兩張影像（&vrDual=1）
     // §VR-HALF-RATE：頭盔的顯示更新率（Hz）。半速串流時 refreshHz 是串流的更新率（顯示的一半），host 光看
     // vrHz 分不出「60 Hz 的顯示器」和「120 Hz 顯示器跑半速」。0 或等於 refreshHz＝不帶 vrDispHz
     int displayHz = 0;
@@ -81,6 +82,7 @@ struct VrSessionInfo {
     bool multilink = false;   // §VR-MULTILINK：server 回了 multilink=1（雙方都支援）
     bool gazeFovea = false;   // §VR-GAZE-FOVEA：server 回了 gazeFovea=1
     bool srvFruc = false;     // §VR-FRUC-SRV：server 回了 vrSrvFruc=1（同意送殘差 MV）
+    bool dualEye = false;     // §VR-DUAL-EYE：server 回了 dual=1（一幀兩張影像，格式見 VipleVr.h）
     bool lossHold = false;    // §VR-AV1-LOSS：server 回了 lossHold=1（掉幀照樣送 LOSS，但 IDR 到之前不把幀送進 decoder）
     int irFrames = 0;
     QString transport;

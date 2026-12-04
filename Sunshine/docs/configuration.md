@@ -3854,6 +3854,32 @@ not matter). Any other value is reported in the log as an invalid value and the 
     </tr>
 </table>
 
+### vr_dual_eye
+
+<table>
+    <tr>
+        <td>Description</td>
+        <td colspan="2">
+            Development only: encode the left and the right eye of a VR session as two separate pictures that travel
+            in one frame, so that two graphics cards can each render and encode one eye (Linux hosts), or to test a
+            client that decodes them (Windows hosts). Needs a client that asked for it and HEVC; foveation and host
+            motion vectors are off in such a session.
+        </td>
+    </tr>
+    <tr>
+        <td>Default</td>
+        <td colspan="2">@code{}
+            disabled
+            @endcode</td>
+    </tr>
+    <tr>
+        <td>Example</td>
+        <td colspan="2">@code{}
+            vr_dual_eye = enabled
+            @endcode</td>
+    </tr>
+</table>
+
 ### vr_multilink_uso
 
 <table>

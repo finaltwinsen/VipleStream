@@ -478,6 +478,10 @@ namespace config {
     /// 開發用：vr_av1_recovery = idr_wait｜idr_feed（預設）｜idr_hold｜wave，AV1 的 VR 場次丟幀後怎麼恢復（見 vr/vr_av1_policy.h）。
     ::vr::av1_recovery_e av1_recovery = ::vr::av1_recovery_e::idr_feed;
 
+    /// §VR-DUAL-EYE（2026-12-05）開發用：vr_dual_eye = disabled（預設）｜enabled。enabled 而且 client 解得了時，左右眼各編一段
+    /// 位元流、接在同一幀裡送（格式見 VipleVr.h）。Linux：兩張顯示卡各畫、各編一隻眼；Windows：同一張卡編兩次，只用來驗 client。
+    bool dual_eye = false;
+
     /// §VR-FENCE-LATE（2026-10-09）：vr_capture_late（2.0.30 起 enabled 預設）。enabled＝擷取端等 driver 的 fence 逾時後不丟這一張，
     /// 繼續等到它到值或超過等待預算（晚到照收）；拆線改由「完成值 3 s 不動」「5 s 沒有一張複製成功」判定並有退避，
     /// 不再用「連續逾時滿 1 s」。disabled＝行為與之前相同（只多 log）。只有 Windows 的 PCVR 擷取會用到。

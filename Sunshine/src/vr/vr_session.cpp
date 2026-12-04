@@ -337,6 +337,15 @@ namespace vr {
       p.srv_fruc = (sf != 0);
     }
 
+    // vrDual（選填，預設 0）：§VR-DUAL-EYE，client 解得了一幀兩張影像
+    if (auto v = lookup("vrDual")) {
+      int64_t d = 0;
+      if (!parse_int_field("vrDual", *v, false, 0, 1, d, error)) {
+        return fail(error);
+      }
+      p.dual = (d != 0);
+    }
+
     // §VR-PLAYAREA（選填）：vrPlayArea=<寬mm>x<深mm>
     bool play_area_ok = false;
     if (auto v = lookup("vrPlayArea")) {
@@ -403,7 +412,7 @@ namespace vr {
 
   std::string format_launch_params(const launch_params_t &p) {
     return std::format(
-      "vr=1&vrEye={}x{}&vrHz={}&vrPeriodNs={}&vrFov={}&vrIpd={}&vrEyeToHead={}&vrCaps={:x}&vrCodecs={}&vrCtrl={}&vrOverscan={}&vrForce={}{}{}{}{}{}{}",
+      "vr=1&vrEye={}x{}&vrHz={}&vrPeriodNs={}&vrFov={}&vrIpd={}&vrEyeToHead={}&vrCaps={:x}&vrCodecs={}&vrCtrl={}&vrOverscan={}&vrForce={}{}{}{}{}{}{}{}",
       p.eye_width,
       p.eye_height,
       p.hz,
@@ -426,7 +435,8 @@ namespace vr {
       p.has_play_area ? std::format("&vrPlayArea={}x{}", p.play_area_w_mm, p.play_area_d_mm) : std::string(),
       // §VR-PLAYAREA：有指定坐姿零點時帶上
       p.has_seated ? std::format("&vrSeated={},{},{},{}", p.seated_pos_mm[0], p.seated_pos_mm[1], p.seated_pos_mm[2], p.seated_yaw_mdeg) : std::string(),
-      p.srv_fruc ? "&vrSrvFruc=1" : ""
+      p.srv_fruc ? "&vrSrvFruc=1" : "",
+      p.dual ? "&vrDual=1" : ""
     );
   }
 
@@ -436,7 +446,7 @@ namespace vr {
 
   std::string format_session_element(const negotiated_t &neg) {
     return std::format(
-      "proto={};packed={}x{};hz={};codec={};layout=sbs;overscan={};recovery={};irFrames={};transport=rtp;universeId={};session={};mode={}{}{}{}{}{}{}{}",
+      "proto={};packed={}x{};hz={};codec={};layout=sbs;overscan={};recovery={};irFrames={};transport=rtp;universeId={};session={};mode={}{}{}{}{}{}{}{}{}",
       VIPLE_VR_PROTO_VERSION,
       neg.packed_width(),
       neg.packed_height(),
@@ -463,7 +473,9 @@ namespace vr {
       neg.gaze_fovea ? ";gazeFovea=1" : "",
       neg.srv_fruc ? ";vrSrvFruc=1" : "",
       // §VR-AV1-LOSS：丟幀後停送到 IDR（舊 client 不認得這個 key，照送幀）
-      neg.loss_hold ? ";lossHold=1" : ""
+      neg.loss_hold ? ";lossHold=1" : "",
+      // §VR-DUAL-EYE：一幀兩張影像（只回給帶了 vrDual=1 的 client）
+      neg.dual_eye ? ";dual=1" : ""
     );
   }
 

@@ -82,6 +82,7 @@ namespace vr {
     bool has_play_area = false;  ///< 請求是否帶有有效的 vrPlayArea
     bool has_seated = false;     ///< 請求是否帶有有效的 vrSeated
     bool srv_fruc = false;       ///< §VR-FRUC-SRV：client 帶 vrSrvFruc=1 要求 server 協力向量補幀
+    bool dual = false;           ///< §VR-DUAL-EYE：client 帶 vrDual=1（解得了一幀兩張影像，格式見 VipleVr.h）
 
     bool operator==(const launch_params_t &) const = default;
   };
@@ -154,6 +155,8 @@ namespace vr {
     bool gaze_fovea = false;
     /// §VR-FRUC-SRV：VR server 協力向量補幀協商結果（雙方皆支援且 Windows encoder 可計算）。
     bool srv_fruc = false;
+    /// §VR-DUAL-EYE：兩隻眼各一段位元流，接在同一幀裡送（VipleVr.h 的 VIPLE_VR_DUAL_*）。兩端都支援、vr_dual_eye 開著才成立
+    bool dual_eye = false;
     /// §VR-AV1-LOSS：true 時 <VipleStreamVRSession> 多一個 lossHold=1——client 丟幀後照樣回報 LOSS，但 IDR 到達之前
     /// 不把幀送進解碼器。只在 recovery_intra 為 true 時有意義（vr/vr_av1_policy.h 的 loss_hold_for）。
     bool loss_hold = false;

@@ -474,6 +474,8 @@ protected:
     // 頭盔上驗過之前 VR 一律不用 AV1，不給一般使用者開
     "vr_av1",
     "vr_av1_recovery",
+    // §VR-DUAL-EYE：一張顯示卡畫一隻眼的開發開關，預設關
+    "vr_dual_eye",
     // nvenc_split_encode：NVENC 分割編碼，實驗選項，預設 disabled
     "nvenc_split_encode",
     // §PALVR-DIRECT：說明在 docs/specs/palvr_direct_submit.md，不進設定頁。

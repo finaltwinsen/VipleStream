@@ -1784,6 +1784,7 @@ namespace config {
     // §VR-AV1-LOSS：開發用，預設關（見 vr/vr_av1_policy.h）
     vr_opt::bool_strict_f(vars, "vr_av1", vr.av1);
     generic_f(vars, "vr_av1_recovery", vr.av1_recovery, vr_opt::av1_recovery_from_view);
+    vr_opt::bool_strict_f(vars, "vr_dual_eye", vr.dual_eye);  // §VR-DUAL-EYE：開發用，預設關
     vr_opt::bool_strict_f(vars, "vr_multilink_ctrl", vr.multilink_ctrl);
     vr_opt::bool_strict_f(vars, "vr_multilink_repair", vr.multilink_repair);
     // §VR-REPAIR-RTT：要 vr_multilink_repair（與 vr_multilink_ctrl）也開；只設這一個時在多連線的 VR session 建立時警告、
