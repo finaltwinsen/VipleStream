@@ -120,6 +120,49 @@ extern "C" {
 #define VIPLE_VR_SF_REPAIR_RTT      0x10  // §VR-REPAIR-RTT：client 願意用（只在本機用：決定 LINK_HELLO 帶不帶 VIPLE_VR_LINK_F_REPAIR_RTT）
 #define VIPLE_VR_SF_LOSS_HOLD       0x20  // §VR-AV1-LOSS：server 在 <VipleStreamVRSession> 回了 lossHold=1：掉幀照樣送 LOSS，但 IDR 到之前不把幀送進 decoder
 
+// §VR-DUAL-EYE（一張顯示卡畫一隻眼睛，2026-12-05）：兩張卡各編一隻眼，兩張影像接在同一幀裡送——左眼在前、右眼在後，各是
+// (packedW/2) x packedH、各自獨立的 HEVC 位元流（各有 VPS／SPS／PPS；IDR 與 intra refresh 波一起開始）。幀號、FEC、丟幀恢復、
+// 0x81 標頭都照一張算。整幀最後接 VIPLE_VR_DUAL_TRAILER_SIZE 個位元組：8 B 標記＋5 B 左眼那一段的長度（每個位元組 7 bit、
+// 低位在前、最高位固定是 1，所以不會出現 start code）。這個尾巴不屬於任何一段位元流，送進解碼器之前要拿掉。
+// 協商：client 在 /launch 帶 vrDual=1（解得了兩路）；server 在 <VipleStreamVRSession> 回 dual=1 才這樣送，這時固定是
+// layout=sbs、沒有注視點分塊、不帶動態向量、只用 HEVC。
+#define VIPLE_VR_DUAL_MAGIC         "VPLDUAL1"
+#define VIPLE_VR_DUAL_MAGIC_SIZE    8
+#define VIPLE_VR_DUAL_TRAILER_SIZE  13
+
+// p 要有 VIPLE_VR_DUAL_TRAILER_SIZE 個位元組的空間
+static inline void viple_vr_dual_put_trailer(unsigned char* p, uint32_t leftLen) {
+    const char* m = VIPLE_VR_DUAL_MAGIC;
+    int i;
+    for (i = 0; i < VIPLE_VR_DUAL_MAGIC_SIZE; i++) {
+        p[i] = (unsigned char)m[i];
+    }
+    for (i = 0; i < 5; i++) {
+        p[VIPLE_VR_DUAL_MAGIC_SIZE + i] = (unsigned char)(0x80u | ((leftLen >> (7 * i)) & 0x7Fu));
+    }
+}
+
+// 回傳左眼那一段的長度（frame 的開頭起算）；沒有尾巴或長度不合理回 0。右眼那一段＝剩下的部分扣掉尾巴
+static inline uint32_t viple_vr_dual_left_len(const unsigned char* frame, uint32_t len) {
+    const char* m = VIPLE_VR_DUAL_MAGIC;
+    const unsigned char* t;
+    uint32_t n = 0;
+    int i;
+    if (len <= VIPLE_VR_DUAL_TRAILER_SIZE) {
+        return 0;
+    }
+    t = frame + len - VIPLE_VR_DUAL_TRAILER_SIZE;
+    for (i = 0; i < VIPLE_VR_DUAL_MAGIC_SIZE; i++) {
+        if (t[i] != (unsigned char)m[i]) {
+            return 0;
+        }
+    }
+    for (i = 0; i < 5; i++) {
+        n |= (uint32_t)(t[VIPLE_VR_DUAL_MAGIC_SIZE + i] & 0x7Fu) << (7 * i);
+    }
+    return n > 0 && n < len - VIPLE_VR_DUAL_TRAILER_SIZE ? n : 0;
+}
+
 // ── 控制通道（§4.1、§4.3）──────────────────────────────────────────
 
 #define VIPLE_VR_PTYPE_TRACKING  0x5506  // C→S，232 B
