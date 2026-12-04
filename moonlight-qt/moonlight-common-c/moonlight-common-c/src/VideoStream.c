@@ -395,7 +395,7 @@ static void VideoPingThreadProc(void* context) {
 // Receive thread proc
 static void VideoReceiveThreadProc(void* context) {
     int err;
-    int bufferSize, receiveSize, decryptedSize, minSize;
+    int bufferSize, receiveSize, decryptedSize, minSize, maxVideoSize;
     char* buffer;
     char* encryptedBuffer;
     int queueStatus;
@@ -472,6 +472,13 @@ static void VideoReceiveThreadProc(void* context) {
 
     encrypted = !!(EncryptionFeaturesEnabled & SS_ENC_VIDEO);
     decryptedSize = StreamConfig.packetSize + MAX_RTP_HEADER_SIZE;
+    // §VR-MV-TRUNC（2026-12-05）：VR 的動態向量資料報最多 VIPLE_VR_MV_DGRAM_MAX，影像封包較小時（外地連線會縮到 1024）
+    // 收進來會被切掉、解不開，接著被當成影像（亂數幀號），整場被 LOSS／IDR 打爛
+    // 影像封包本身的上限不變：佇列與 FEC 都以「影像封包大小＋標頭」為準，緩衝區變大之後，過長的資料報要在這裡就擋下來
+    maxVideoSize = decryptedSize + ((EncryptionFeaturesEnabled & SS_ENC_VIDEO) ? (int)sizeof(ENC_VIDEO_HEADER) : 0);
+    if (decryptedSize < VIPLE_VR_MV_DGRAM_MAX) {
+        decryptedSize = VIPLE_VR_MV_DGRAM_MAX;
+    }
     minSize = sizeof(RTP_PACKET) + ((EncryptionFeaturesEnabled & SS_ENC_VIDEO) ? sizeof(ENC_VIDEO_HEADER) : 0);
     receiveSize = decryptedSize + ((EncryptionFeaturesEnabled & SS_ENC_VIDEO) ? sizeof(ENC_VIDEO_HEADER) : 0);
     bufferSize = decryptedSize + sizeof(RTPV_QUEUE_ENTRY);
@@ -888,6 +895,9 @@ static void VideoReceiveThreadProc(void* context) {
         if (err < minSize) {
             // Runt packet
             continue;
+        }
+        if (err > maxVideoSize) {
+            continue;  // §VR-MV-TRUNC：不可能是影像封包（向量與控制資料報在連線層就收走了）
         }
 
         // Decrypt the packet into the buffer if encryption is enabled

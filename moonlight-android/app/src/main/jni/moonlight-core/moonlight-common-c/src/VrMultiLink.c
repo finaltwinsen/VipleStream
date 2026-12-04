@@ -2169,7 +2169,10 @@ static bool mvHandle(const VRML_LINK* L, const char* buffer, int len) {
                            (unsigned char*)buffer + sizeof(hdr) + 16, cipherLen,
                            plain, &plainLen)) {
         mvRxBad++;
-        return false;  // 驗證失敗：不是 MV（例如剛好前 4 B 撞值的影像封包），照原本當影像處理
+        // §VR-MV-TRUNC（2026-12-05）：表頭對得上（magic、類型、連線編號共 4 B）但驗證失敗＝幾乎一定是切斷的向量封包。未加密的
+        // 影像封包第一個位元組是 0x80／0x90，不可能長這樣；加密的影像封包是計數器，約四十億包才會撞一次（FEC 補得回來）。
+        // 交給影像路徑會被當成亂數幀號，後果遠比少一包嚴重
+        return true;
     }
 
     // 到這裡已經通過 GCM：確定是 server 送的 T_MV，之後的檢查不通過就只能丟掉這一塊，不再交給影像路徑

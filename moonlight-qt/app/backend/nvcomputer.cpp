@@ -788,10 +788,29 @@ NvComputer::ReachabilityType NvComputer::getActiveAddressReachability(int* mtuOu
     s.connectToHost(copyOfActiveAddress.address(), copyOfActiveAddress.port());
     // §REVIEW-1111：這個探測在每次開串流、每次結束串流時都會做。對方的 TCP 埠連不上（只靠 relay、路由黑洞）時
     // 原本各等滿 3 秒。區網與一般 VPN 一個往返內就會連上；等不到就當成「不知道」（串流設定用自動）。
+    QHostAddress routeLocal;
+    QHostAddress routePeer;
     if (s.waitForConnected(800)) {
-        Q_ASSERT(!s.localAddress().isNull());
-        Q_ASSERT(!s.peerAddress().isNull());
-
+        routeLocal = s.localAddress();
+        routePeer = s.peerAddress();
+    }
+    else {
+        // §REACH-ROUTE（2026-12-05）：外地網路的往返偶爾超過 0.8 秒，探測等不到就被當成「不知道走哪裡」，影像封包跟著縮成 1024。
+        // 這裡要的只是「到這個位址走哪張網卡」：UDP 的 connect 不送任何封包，直接問系統路由，立刻就有答案。
+        // 位址是主機名稱時不做（會去查 DNS）。
+        const QHostAddress literal(copyOfActiveAddress.address());
+        if (!literal.isNull()) {
+            QUdpSocket u;
+            u.setProxy(QNetworkProxy::NoProxy);
+            u.connectToHost(literal, copyOfActiveAddress.port());
+            if (u.state() == QAbstractSocket::ConnectedState) {
+                routeLocal = u.localAddress();
+                routePeer = u.peerAddress();
+                qInfo() << "Reachability check timed out, using the system route instead";
+            }
+        }
+    }
+    if (!routeLocal.isNull() && !routePeer.isNull()) {
         const auto allInterfaces = QNetworkInterface::allInterfaces();
         for (const QNetworkInterface& nic : allInterfaces) {
             // Ensure the interface is up
@@ -801,7 +820,7 @@ NvComputer::ReachabilityType NvComputer::getActiveAddressReachability(int* mtuOu
 
             const auto allInterfaceAddresses = nic.addressEntries();
             for (const QNetworkAddressEntry& addr : allInterfaceAddresses) {
-                if (addr.ip() == s.localAddress()) {
+                if (addr.ip() == routeLocal) {
                     // 每次可達性檢查都會走到這裡；介面資訊同值不重印
                     QString nicSig = nic.humanReadableName() + QLatin1Char('|') + nic.hardwareAddress()
                                    + QLatin1Char('|') + QString::number(int(nic.flags()));
@@ -816,7 +835,7 @@ NvComputer::ReachabilityType NvComputer::getActiveAddressReachability(int* mtuOu
 
                     // §PERF-1113 A22：對端位址與這張介面的 MTU 交給呼叫端（在下面任何一個 return 之前填）
                     if (peerOut != nullptr) {
-                        *peerOut = s.peerAddress();
+                        *peerOut = routePeer;
                     }
 
 #if QT_VERSION >= QT_VERSION_CHECK(5, 11, 0)
@@ -877,7 +896,7 @@ NvComputer::ReachabilityType NvComputer::getActiveAddressReachability(int* mtuOu
 
                     // Didn't meet any of our VPN heuristics. Let's see if the peer address is on-link.
                     Q_ASSERT(addr.prefixLength() >= 0);
-                    if (addr.prefixLength() >= 0 && s.localAddress().isInSubnet(s.peerAddress(), addr.prefixLength())) {
+                    if (addr.prefixLength() >= 0 && routeLocal.isInSubnet(routePeer, addr.prefixLength())) {
                         return ReachabilityType::RI_LAN;
                     }
 
@@ -887,12 +906,12 @@ NvComputer::ReachabilityType NvComputer::getActiveAddressReachability(int* mtuOu
             }
         }
 
-        qWarning() << "No match found for address:" << s.localAddress();
+        qWarning() << "No match found for address:" << routeLocal;
         return ReachabilityType::RI_UNKNOWN;
     }
     else {
         // If we fail to connect, just pretend that it's not a VPN
-        qWarning() << "Unable to check for reachability within 3 seconds";
+        qWarning() << "Unable to check for reachability within 0.8 seconds";
         return ReachabilityType::RI_UNKNOWN;
     }
 }
