@@ -4141,7 +4141,11 @@ bool Session::createXrContext(bool isRebuild, QString* error)
     xo.pcvrSynthServerOnly = m_XrPcvr && (m_Preferences->vrSynthMode == 0 || m_Preferences->vrSynthMode == 1);
     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                 "[VIPLE-VR-FRUC-SRV] synth source: %s (mode=%d srvAsked=%d)",
-                xo.pcvrSynthServerOnly ? "server/game MV only, ATW fallback" : "local fallback allowed",
+                !xo.pcvrSynthServerOnly ? "local fallback allowed" :
+                    (m_Preferences->vrSynthMode == 0 ?
+                        // auto：沒收到向量之前照舊用本地光流；收過之後主機自己停用，才只剩重投影
+                        "server/game MV once it arrives (local flow until then; reprojection only after the host turns it off)" :
+                        "server/game MV only, ATW fallback"),
                 m_Preferences->vrSynthMode, m_VrLaunch.srvFruc ? 1 : 0);
     xo.pcvrGameMvDepth = m_Preferences->vrGameMv != 2;  // §VR-GAME-MV（M-MV3）：nodepth＝A/B 對照組
     xo.pcvrGameMvHold = m_Preferences->vrGameMvHold;    // §VR-GAMEMV-HOLD（dev）：--vr-game-mv-hold off＝A/B 對照組

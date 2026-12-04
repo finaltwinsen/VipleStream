@@ -169,6 +169,12 @@ void XrVideo::renderInfoCb(void* priv, const pl_render_info* info)
 
 bool XrVideo::init(QString* error)
 {
+    if (m_Config.gameMv && !m_Config.dumpPath.isEmpty()) {
+        // 2026-12-04：兩輪實機檢查都拿帶傾印的場次比 GPU 時間，結論是錯的。先講清楚
+        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                    "[VIPLE-VR-FRUC-SRV] frame dump is on: the direct server-MV path is off for this session and dumps stall the "
+                    "render thread, so GPU times and overwritten counts are not representative");
+    }
     pl_log_params lp = {};
     lp.log_cb = PlvkCommon::logCallback;
     lp.log_level = PL_LOG_WARN;
