@@ -408,7 +408,6 @@
   "navbar": {
     "applications": "Applicazioni",
     "configuration": "Configurazione",
-    "featured": "Applicazioni In Evidenza",
     "home": "Home",
     "password": "Modifica Password",
     "pin": "Pin",
@@ -490,25 +489,6 @@
     "vigembus_install_success": "Driver ViGEmBus installato con successo! Potrebbe essere necessario riavviare il computer.",
     "vigembus_force_reinstall_button": "Forza la reinstallazione ViGEmBus v{version}",
     "vigembus_not_installed": "ViGEmBus non è installato."
-  },
-  "featured": {
-    "categories": {
-      "client": "Clienti",
-      "tool": "Strumenti"
-    },
-    "description": "Scopri clienti, strumenti e integrazioni che migliorano la tua esperienza di streaming VipleStream-Server.",
-    "docs": "Documenti",
-    "documentation": "Documentazione",
-    "get": "Ottieni",
-    "github": "GitHub Repository",
-    "github_forks": "Forks",
-    "github_issues": "Problemi Aperti",
-    "github_stars": "Stelle",
-    "last_updated": "Ultimo Aggiornamento",
-    "no_apps": "Nessuna app trovata in questa categoria.",
-    "official": "Ufficiale",
-    "title": "Applicazioni In Evidenza",
-    "website": "Sito"
   },
   "welcome": {
     "confirm_password": "Conferma password",

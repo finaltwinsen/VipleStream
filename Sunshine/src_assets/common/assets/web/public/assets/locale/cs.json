@@ -408,7 +408,6 @@
   "navbar": {
     "applications": "Aplikace",
     "configuration": "Konfigurace",
-    "featured": "Doporučené aplikace",
     "home": "Domů",
     "password": "Změnit heslo",
     "pin": "PIN",
@@ -490,25 +489,6 @@
     "vigembus_install_success": "Ovladač ViGEmBus byl úspěšně nainstalován! Možná budete muset restartovat počítač.",
     "vigembus_force_reinstall_button": "Vynutit přeinstalování ViGEmBus v{version}",
     "vigembus_not_installed": "ViGEmBus není nainstalován."
-  },
-  "featured": {
-    "categories": {
-      "client": "Klienti",
-      "tool": "Nástroje"
-    },
-    "description": "Objevte klienty, nástroje a integrace, které vylepšují váš zážitek ze streamování VipleStream-Server.",
-    "docs": "Dokumentace",
-    "documentation": "Dokumentace",
-    "get": "Získat",
-    "github": "GitHub repozitář",
-    "github_forks": "Forky",
-    "github_issues": "Nevyřešené problémy",
-    "github_stars": "Hvězdy",
-    "last_updated": "Naposledy aktualizováno",
-    "no_apps": "V této kategorii nebyly nalezeny žádné aplikace.",
-    "official": "Oficiální",
-    "title": "Doporučené aplikace",
-    "website": "Webová stránka"
   },
   "welcome": {
     "confirm_password": "Potvrdit heslo",

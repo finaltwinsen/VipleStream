@@ -30,12 +30,6 @@
               </a>
             </li>
             <li class="nav-item">
-              <a class="nav-link" href="./featured">
-                <Star :size="18" class="icon"></Star>
-                {{ $t('navbar.featured') }}
-              </a>
-            </li>
-            <li class="nav-item">
               <a class="nav-link" href="./config">
                 <Settings :size="18" class="icon"></Settings>
                 {{ $t('navbar.configuration') }}
@@ -72,7 +66,7 @@
 </template>
 
 <script>
-import { Home, Lock, Layers, Star, Settings, Shield, Info, Bug } from 'lucide-vue-next'
+import { Home, Lock, Layers, Settings, Shield, Info, Bug } from 'lucide-vue-next'
 import ThemeToggle from './ThemeToggle.vue'
 import Notification from './Notification.vue'
 import ReportProblemModal from './ReportProblemModal.vue'
@@ -85,7 +79,6 @@ export default {
     Home,
     Lock,
     Layers,
-    Star,
     Settings,
     Shield,
     Info,

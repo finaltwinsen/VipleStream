@@ -408,7 +408,6 @@
   "navbar": {
     "applications": "Aplicaciones",
     "configuration": "Configuración",
-    "featured": "Apps destacadas",
     "home": "Inicio",
     "password": "Cambiar contraseña",
     "pin": "Pin",
@@ -490,25 +489,6 @@
     "vigembus_install_success": "¡Controlador ViGEmBus instalado correctamente! Es posible que necesite reiniciar su equipo.",
     "vigembus_force_reinstall_button": "Forzar reinstalación de ViGEmBus v{version}",
     "vigembus_not_installed": "ViGEmBus no está instalado."
-  },
-  "featured": {
-    "categories": {
-      "client": "Clientes",
-      "tool": "Herramientas"
-    },
-    "description": "Descubra clientes, herramientas e integraciones que realzan su experiencia de transmisión solar.",
-    "docs": "Documentos",
-    "documentation": "Documentación",
-    "get": "Obtener",
-    "github": "GitHub Repository",
-    "github_forks": "Forks",
-    "github_issues": "Problemas abiertos",
-    "github_stars": "Estrellas",
-    "last_updated": "Última actualización",
-    "no_apps": "No hay aplicaciones en esta categoría.",
-    "official": "Oficial",
-    "title": "Apps destacadas",
-    "website": "Sitio web"
   },
   "welcome": {
     "confirm_password": "Confirmar contraseña",

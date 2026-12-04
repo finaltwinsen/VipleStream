@@ -408,7 +408,6 @@
   "navbar": {
     "applications": "Uygulamalar",
     "configuration": "Yapılandırma",
-    "featured": "Öne Çıkan Uygulamalar",
     "home": "Ana Sayfa",
     "password": "Şifre Değiştir",
     "pin": "PIN",
@@ -490,25 +489,6 @@
     "vigembus_install_success": "ViGEmBus sürücüsü başarıyla yüklendi! Bilgisayarınızı yeniden başlatmanız gerekebilir.",
     "vigembus_force_reinstall_button": "ViGEmBus v'yi Yeniden Yüklemeye Zorla{version}",
     "vigembus_not_installed": "ViGEmBus yüklü değil."
-  },
-  "featured": {
-    "categories": {
-      "client": "Müşteriler",
-      "tool": "Araçlar"
-    },
-    "description": "VipleStream-Server yayın deneyiminizi geliştiren istemcileri, araçları ve entegrasyonları keşfedin.",
-    "docs": "Dokümanlar",
-    "documentation": "Dokümantasyon",
-    "get": "Almak",
-    "github": "GitHub Deposu",
-    "github_forks": "Çatallar",
-    "github_issues": "Açık Sorunlar",
-    "github_stars": "Yıldızlar",
-    "last_updated": "Son Güncelleme",
-    "no_apps": "Bu kategoride uygulama bulunamadı.",
-    "official": "Resmi",
-    "title": "Öne Çıkan Uygulamalar",
-    "website": "Web sitesi"
   },
   "welcome": {
     "confirm_password": "Şifreyi onayla",

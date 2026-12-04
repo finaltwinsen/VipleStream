@@ -462,7 +462,6 @@
   "navbar": {
     "applications": "應用程式",
     "configuration": "組態",
-    "featured": "精選應用程式",
     "home": "首頁",
     "password": "變更密碼",
     "pin": "Pin 碼",
@@ -584,25 +583,6 @@
     "vigembus_install_success": "ViGEmBus 驅動程式安裝成功！您可能需要重新啟動電腦。",
     "vigembus_force_reinstall_button": "強制重新安裝 ViGEmBus v{version}",
     "vigembus_not_installed": "未安裝 ViGEmBus。"
-  },
-  "featured": {
-    "categories": {
-      "client": "客戶",
-      "tool": "工具"
-    },
-    "description": "探索用戶端、工具和整合，提升您的陽光串流體驗。",
-    "docs": "文件",
-    "documentation": "文件",
-    "get": "取得",
-    "github": "GitHub 儲存庫",
-    "github_forks": "叉子",
-    "github_issues": "公開議題",
-    "github_stars": "星級",
-    "last_updated": "最後更新",
-    "no_apps": "此類別中未找到任何應用程式。",
-    "official": "官方",
-    "title": "精選應用程式",
-    "website": "網站"
   },
   "welcome": {
     "confirm_password": "確認密碼",

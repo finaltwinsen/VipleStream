@@ -408,7 +408,6 @@
   "navbar": {
     "applications": "Приложения",
     "configuration": "Настройки",
-    "featured": "Препоръчани приложения",
     "home": "Начало",
     "password": "Промяна на паролата",
     "pin": "ПИН",
@@ -490,25 +489,6 @@
     "vigembus_install_success": "Драйверът ViGEmBus е инсталиран успешно! Може да се наложи да рестартирате компютъра си.",
     "vigembus_force_reinstall_button": "Принудително преинсталиране на ViGEmBus v{version}",
     "vigembus_not_installed": "Драйверът ViGEmBus не е инсталиран."
-  },
-  "featured": {
-    "categories": {
-      "client": "Клиенти",
-      "tool": "Инструменти"
-    },
-    "description": "Открийте клиентите, инструментите и интеграциите, които подобряват взаимодействието със VipleStream-Server.",
-    "docs": "Документация",
-    "documentation": "Документация",
-    "get": "Получаване",
-    "github": "Хранилище в GitHub",
-    "github_forks": "Отделени проекти",
-    "github_issues": "Отворени проблеми",
-    "github_stars": "Звезди",
-    "last_updated": "Последно обновяване",
-    "no_apps": "Няма намерени приложения в тази категория.",
-    "official": "Официално",
-    "title": "Препоръчани приложения",
-    "website": "Уеб сайт"
   },
   "welcome": {
     "confirm_password": "Потвърждаване на паролата",

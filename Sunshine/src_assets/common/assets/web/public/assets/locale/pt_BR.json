@@ -408,7 +408,6 @@
   "navbar": {
     "applications": "Aplicativos",
     "configuration": "Configuração",
-    "featured": "Aplicativos em destaque",
     "home": "Início",
     "password": "Alterar senha",
     "pin": "Pino",
@@ -490,25 +489,6 @@
     "vigembus_install_success": "ViGEmBus foi instalado com sucesso! Talvez seja necessário reiniciar seu computador.",
     "vigembus_force_reinstall_button": "Forçar Reinstalação ViGEmBus v{version}",
     "vigembus_not_installed": "O ViGEmBus não está instalado."
-  },
-  "featured": {
-    "categories": {
-      "client": "Clientes",
-      "tool": "Ferramentas"
-    },
-    "description": "Descubra clientes, ferramentas e integrações que melhoram sua experiência de streaming VipleStream-Server.",
-    "docs": "Documentação",
-    "documentation": "Documentação",
-    "get": "Receber",
-    "github": "GitHub Repository",
-    "github_forks": "Forks",
-    "github_issues": "Problemas em Aberto",
-    "github_stars": "Favoritos",
-    "last_updated": "Última atualização",
-    "no_apps": "Nenhum aplicativo encontrado nesta categoria.",
-    "official": "Oficial",
-    "title": "Aplicativos em destaque",
-    "website": "site"
   },
   "welcome": {
     "confirm_password": "Confirmar senha",

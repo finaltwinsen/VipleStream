@@ -408,7 +408,6 @@
   "navbar": {
     "applications": "アプリケーション",
     "configuration": "設定",
-    "featured": "注目のアプリ",
     "home": "ホーム",
     "password": "パスワードの変更",
     "pin": "Pin",
@@ -490,25 +489,6 @@
     "vigembus_install_success": "ViGEmBusドライバが正常にインストールされました! コンピュータを再起動する必要がある場合があります。",
     "vigembus_force_reinstall_button": "ViGEmBus v{version} を強制的に再インストールする",
     "vigembus_not_installed": "ViGEmBusがインストールされていません。"
-  },
-  "featured": {
-    "categories": {
-      "client": "クライアント",
-      "tool": "ツール"
-    },
-    "description": "あなたのサンシャインストリーミング体験を向上させるクライアント、ツール、および統合を発見してください。",
-    "docs": "ドキュメント",
-    "documentation": "ドキュメント",
-    "get": "取得",
-    "github": "GitHub Repository",
-    "github_forks": "Forks",
-    "github_issues": "未解決の課題",
-    "github_stars": "星",
-    "last_updated": "最終更新",
-    "no_apps": "このカテゴリにはアプリが見つかりませんでした。",
-    "official": "オフィシャル",
-    "title": "注目のアプリ",
-    "website": "ウェブサイト"
   },
   "welcome": {
     "confirm_password": "パスワードの確認",

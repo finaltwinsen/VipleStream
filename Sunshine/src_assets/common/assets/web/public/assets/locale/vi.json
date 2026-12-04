@@ -408,7 +408,6 @@
   "navbar": {
     "applications": "Ứng dụng",
     "configuration": "Cấu hình",
-    "featured": "Ứng dụng nổi bật",
     "home": "Trang chủ",
     "password": "Thay đổi mật khẩu",
     "pin": "Mã PIN",
@@ -490,25 +489,6 @@
     "vigembus_install_success": "ViGEmBus đã được cài đặt thành công! Bạn có thể cần khởi động lại máy tính.",
     "vigembus_force_reinstall_button": "Buộc cài đặt lại ViGEmBus phiên bản{version}",
     "vigembus_not_installed": "ViGEmBus chưa được cài đặt."
-  },
-  "featured": {
-    "categories": {
-      "client": "Khách hàng",
-      "tool": "Công cụ"
-    },
-    "description": "Khám phá các khách hàng, công cụ và tích hợp giúp nâng cao trải nghiệm streaming VipleStream-Server của bạn.",
-    "docs": "Tài liệu",
-    "documentation": "Tài liệu",
-    "get": "Nhận",
-    "github": "Kho lưu trữ GitHub",
-    "github_forks": "Dĩa",
-    "github_issues": "Các vấn đề chưa được giải quyết",
-    "github_stars": "Các ngôi sao",
-    "last_updated": "Cập nhật lần cuối",
-    "no_apps": "Không tìm thấy ứng dụng nào trong danh mục này.",
-    "official": "Chính thức",
-    "title": "Ứng dụng nổi bật",
-    "website": "Trang web"
   },
   "welcome": {
     "confirm_password": "Xác nhận mật khẩu",

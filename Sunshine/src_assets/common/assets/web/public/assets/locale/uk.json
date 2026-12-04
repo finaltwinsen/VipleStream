@@ -408,7 +408,6 @@
   "navbar": {
     "applications": "Застосунки",
     "configuration": "Конфігурація",
-    "featured": "Популярні програми",
     "home": "Головна",
     "password": "Змінити Пароль",
     "pin": "Закріпити",
@@ -490,25 +489,6 @@
     "vigembus_install_success": "ViGEmBus успішно встановлений! Перезапустіть комп'ютер.",
     "vigembus_force_reinstall_button": "Примусово перевстановити ViGEmBus v{version}",
     "vigembus_not_installed": "ViGEmBus не встановлено."
-  },
-  "featured": {
-    "categories": {
-      "client": "Клієнти",
-      "tool": "Інструменти"
-    },
-    "description": "Відкрийте для себе клієнти, інструменти та інтеграції, що підвищують досвід трансляції сонячності.",
-    "docs": "Документація",
-    "documentation": "Документація",
-    "get": "Отримати",
-    "github": "GitHub Repository",
-    "github_forks": "Forks",
-    "github_issues": "Відкриті питання",
-    "github_stars": "Зірочки",
-    "last_updated": "Востаннє оновлено",
-    "no_apps": "В цій категорії додатків не знайдено.",
-    "official": "Офіційний",
-    "title": "Популярні програми",
-    "website": "Вебсайт"
   },
   "welcome": {
     "confirm_password": "Підтвердити пароль",

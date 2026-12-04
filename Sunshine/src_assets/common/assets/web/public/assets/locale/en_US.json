@@ -408,7 +408,6 @@
   "navbar": {
     "applications": "Applications",
     "configuration": "Configuration",
-    "featured": "Featured Apps",
     "home": "Home",
     "password": "Change Password",
     "pin": "PIN",
@@ -490,25 +489,6 @@
     "vigembus_install_success": "ViGEmBus driver installed successfully! You may need to restart your computer.",
     "vigembus_force_reinstall_button": "Force Reinstall ViGEmBus v{version}",
     "vigembus_not_installed": "ViGEmBus is not installed."
-  },
-  "featured": {
-    "categories": {
-      "client": "Clients",
-      "tool": "Tools"
-    },
-    "description": "Discover clients, tools, and integrations that enhance your Sunshine streaming experience.",
-    "docs": "Docs",
-    "documentation": "Documentation",
-    "get": "Get",
-    "github": "GitHub Repository",
-    "github_forks": "Forks",
-    "github_issues": "Open Issues",
-    "github_stars": "Stars",
-    "last_updated": "Last Updated",
-    "no_apps": "No apps found in this category.",
-    "official": "Official",
-    "title": "Featured Apps",
-    "website": "Website"
   },
   "welcome": {
     "confirm_password": "Confirm password",

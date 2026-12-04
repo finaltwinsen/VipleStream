@@ -408,7 +408,6 @@
   "navbar": {
     "applications": "애플리케이션",
     "configuration": "설정",
-    "featured": "추천 앱",
     "home": "홈",
     "password": "비밀번호 변경",
     "pin": "새 기기 연결",
@@ -490,25 +489,6 @@
     "vigembus_install_success": "ViGEmBus 드라이버가 성공적으로 설치되었습니다! 컴퓨터를 다시 시작해야 할 수 있습니다.",
     "vigembus_force_reinstall_button": "ViGEmBus 강제 재설치 v{version}",
     "vigembus_not_installed": "ViGEmBus가 설치되어 있지 않습니다."
-  },
-  "featured": {
-    "categories": {
-      "client": "클라이언트",
-      "tool": "도구"
-    },
-    "description": "VipleStream-Server 스트리밍 경험을 향상시키는 클라이언트, 도구, 통합 기능을 살펴보세요.",
-    "docs": "문서",
-    "documentation": "문서",
-    "get": "Get",
-    "github": "GitHub 리포지토리",
-    "github_forks": "포크",
-    "github_issues": "미결 이슈",
-    "github_stars": "별",
-    "last_updated": "마지막 업데이트",
-    "no_apps": "이 카테고리에서 앱을 찾을 수 없습니다.",
-    "official": "공식",
-    "title": "추천 앱",
-    "website": "웹사이트"
   },
   "welcome": {
     "confirm_password": "비밀번호 확인",

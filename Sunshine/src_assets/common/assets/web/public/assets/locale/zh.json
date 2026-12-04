@@ -428,7 +428,6 @@
   "navbar": {
     "applications": "应用程序",
     "configuration": "配置",
-    "featured": "精选应用",
     "home": "首页",
     "password": "更改密码",
     "pin": "Pin 码",
@@ -530,25 +529,6 @@
     "vigembus_install_success": "ViGEmBus 驱动安装成功！您可能需要重新启动您的计算机。",
     "vigembus_force_reinstall_button": "强制重装 ViGEmBus v{version}",
     "vigembus_not_installed": "ViGEmBus 未安装。"
-  },
-  "featured": {
-    "categories": {
-      "client": "客户端",
-      "tool": "工具"
-    },
-    "description": "发现可以增强您 VipleStream-Server 串流体验的客户端、工具和集成。",
-    "docs": "文档",
-    "documentation": "文档",
-    "get": "获取",
-    "github": "GitHub 代码仓库",
-    "github_forks": "Forks",
-    "github_issues": "待处理问题",
-    "github_stars": "Stars",
-    "last_updated": "最后更新",
-    "no_apps": "未找到此类别中的应用。",
-    "official": "官方",
-    "title": "精选应用",
-    "website": "官网"
   },
   "welcome": {
     "confirm_password": "确认密码",

@@ -408,7 +408,6 @@
   "navbar": {
     "applications": "Applikationer",
     "configuration": "Konfiguration",
-    "featured": "Utvalda appar",
     "home": "Hem",
     "password": "Ändra lösenord",
     "pin": "Fäst",
@@ -490,25 +489,6 @@
     "vigembus_install_success": "ViGEmBus drivrutin installerad! Du kan behöva starta om datorn.",
     "vigembus_force_reinstall_button": "Tvinga ominstallation av ViGEmBus v{version}",
     "vigembus_not_installed": "ViGEmBus är inte installerat."
-  },
-  "featured": {
-    "categories": {
-      "client": "Klienter",
-      "tool": "Verktyg"
-    },
-    "description": "Upptäck kunder, verktyg och integrationer som förbättrar din upplevelse av VipleStream-Server streaming.",
-    "docs": "Dokument",
-    "documentation": "Dokumentation",
-    "get": "Hämta",
-    "github": "GitHub Repository",
-    "github_forks": "Forks",
-    "github_issues": "Öppna ärenden",
-    "github_stars": "Stjärnor",
-    "last_updated": "Senast uppdaterad",
-    "no_apps": "Inga appar hittades i denna kategori.",
-    "official": "Officiell",
-    "title": "Utvalda appar",
-    "website": "Webbplats"
   },
   "welcome": {
     "confirm_password": "Bekräfta lösenord",

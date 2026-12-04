@@ -408,7 +408,6 @@
   "navbar": {
     "applications": "Приложения",
     "configuration": "Настройки",
-    "featured": "Рекомендуемые приложения",
     "home": "Главная",
     "password": "Изменить пароль",
     "pin": "PIN",
@@ -490,25 +489,6 @@
     "vigembus_install_success": "Драйвер ViGEmBus успешно установлен! Вам может потребоваться перезагрузить компьютер.",
     "vigembus_force_reinstall_button": "Принудительно переустановить ViGEmBus v{version}",
     "vigembus_not_installed": "ViGEmBus не установлен."
-  },
-  "featured": {
-    "categories": {
-      "client": "Клиенты",
-      "tool": "Инструменты"
-    },
-    "description": "Узнайте о клиентах, инструментах и интеграциях, которые сделают ваш стриминг на VipleStream-Server ещё удобнее.",
-    "docs": "Документация",
-    "documentation": "Документация",
-    "get": "Приобрести",
-    "github": "GitHub Repository",
-    "github_forks": "Forks",
-    "github_issues": "Открытые задачи",
-    "github_stars": "Звезды",
-    "last_updated": "Последнее обновление",
-    "no_apps": "В этой категории не найдено приложений.",
-    "official": "Официальный",
-    "title": "Рекомендуемые приложения",
-    "website": "Сайт"
   },
   "welcome": {
     "confirm_password": "Подтвердите пароль",
