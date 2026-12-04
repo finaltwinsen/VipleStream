@@ -36,6 +36,7 @@ extern "C" {
 #include "sync.h"
 #include "video.h"
 #include "pyrowave_encode.h"
+#include "vr/vr_av1_policy.h"
 #include "vr/vr_bridge.h"
 #include "vr/vr_game_mv_job.h"
 #include "vr/vr_session.h"
@@ -3292,10 +3293,10 @@ namespace video {
       if (vr_state && vr_refresh_events->peek()) {
         if (auto wave_frames = vr_refresh_events->pop(0ms)) {
           const int frames = std::clamp(*wave_frames, 1, 255);
-          // §VR-AV1-LOSS（2026-12-03）：AV1 不能靠 intra refresh 波恢復。丟一張之後的幀在解碼端缺參考，
-          // 頭盔的 AV1 硬體解碼器會整張放棄（HEVC 照解，破圖被 wave 洗掉），wave 送完畫面仍然是壞的。
-          // 所以 AV1 的 LOSS 一律用 IDR 當恢復點，照樣套下面的 VR cooldown。
-          const bool wave_needs_idr = config.videoFormat == 2;
+          // §VR-AV1-LOSS（2026-12-03）：頭盔上 AV1 的 VR 場次靠 intra refresh 波恢復不了（12-03 配戴，畫面一路花到結束），
+          // 所以 AV1 的 LOSS 用 IDR 當恢復點，照樣套下面的 VR cooldown。開發用設定 vr_av1_recovery = wave 可以退回用波，
+          // 只給真頭盔的對照實驗（vr/vr_av1_policy.h）。
+          const bool wave_needs_idr = ::vr::loss_wave_needs_idr(config.videoFormat == 2, ::config::vr.av1_recovery);
           if (requested_idr_frame) {
             // 這一幀本來就要送 IDR：IDR 本身就是完整的恢復點，當成長度 1 的 wave
             vr_wave.start(1, VIPLE_VR_REFRESH_IDR);

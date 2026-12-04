@@ -61,6 +61,7 @@
 #include "uuid.h"
 #include "video.h"
 #include "pyrowave_encode.h"
+#include "vr/vr_av1_policy.h"
 #include "vr/vr_fovea_profile.h"  // §VR-FOVEA-INSET
 #include "vr/vr_kind.h"  // §VR-UNIFY
 #include "vr/vr_mic.h"
@@ -1522,12 +1523,14 @@ namespace nvhttp {
       // §HOTSPOT-ADAPT（2026-11-20）：回報熱點加入狀態（S2C HOTSPOT_STATUS）、收 C2S HOTSPOT_STATE。每個平台都宣告：
       // 沒有連熱點功能的平台回 UNSUPPORTED，頭盔不必空等
       vr_caps |= VIPLE_VR_SERVER_CAP_HOTSPOT_STATUS;
-      // §VR-AV1（2026-12-03）：VIPLE_VR_SERVER_CAP_VR_AV1 這一版刻意不宣告，新版 client 的 VR 因此一律走 HEVC。
-      // 原因：AV1 的 VR 場次只要有一張畫面救不回來，頭盔的 AV1 硬體解碼器之後每一張都放棄（缺參考就不解），
-      // intra refresh 波洗不掉，畫面一路花到場次結束（12-03 配戴的桌球與拳擊各發生一次）。
-      // 等 AV1 的丟幀恢復做好（參考幀失效，或丟幀後停送到完整畫面為止）、用真頭盔加丟包注入驗過，再在這裡加：
-      //   if (video::active_av1_mode >= 2) { vr_caps |= VIPLE_VR_SERVER_CAP_VR_AV1; }
-      // 條件要和下面 vr_negotiate 的 server_av1 一致。
+      // §VR-AV1（2026-12-03）：VIPLE_VR_SERVER_CAP_VR_AV1 預設不宣告，新版 client 的 VR 因此一律走 HEVC。
+      // 原因：AV1 的 VR 場次只要有一張畫面救不回來，頭盔上的畫面就一路花到場次結束（12-03 配戴的桌球與拳擊各發生一次），
+      // intra refresh 波洗不掉。
+      // §VR-AV1-LOSS（2026-12-04）：開發用設定 vr_av1 = enabled 才宣告，用來在真頭盔上比較幾種恢復方式；
+      // 條件和下面 vr_negotiate 的 server_av1 是同一個函式（vr/vr_av1_policy.h），兩邊不會說不一樣的話。
+      if (::vr::av1_allowed(config::vr.av1, video::active_av1_mode)) {
+        vr_caps |= VIPLE_VR_SERVER_CAP_VR_AV1;
+      }
       tree.put("root.VipleStreamVR", vr_caps);
       tree.put("root.VipleStreamVRProto", VIPLE_VR_PROTO_VERSION);
     }
@@ -2063,7 +2066,8 @@ namespace nvhttp {
   std::shared_ptr<const ::vr::negotiated_t> vr_negotiate(pt::ptree &tree, const ::vr::launch_params_t &params, const std::string &caller_uuid, bool is_resume, int render_scale_pct = 0) {
     const bool server_hevc = video::active_hevc_mode >= 2;
     // §VR-AV1（2026-12-02）：NVENC 的 AV1 有 VR intra refresh；client 只在頭盔 AV1 硬解可用時才會送這一位。
-    const bool server_av1 = video::active_av1_mode >= 2;
+    // §VR-AV1-LOSS（2026-12-04）：設定 vr_av1 沒開就不接受 AV1 的 VR 場次，硬送 AV1 的舊開發版 client 也改走 HEVC。
+    const bool server_av1 = ::vr::av1_allowed(config::vr.av1, video::active_av1_mode);
 
     auto neg = std::make_shared<::vr::negotiated_t>();
     neg->params = params;
@@ -2083,7 +2087,13 @@ namespace nvhttp {
 
     const bool server_intra = video::last_encoder_probe_supported_vr_intra_refresh;
     // PyroWave 每幀都是 intra，沒有 intra-refresh wave 可做（LOSS 照 IDR 路徑走，encoder 本來就每幀 IDR）
-    neg->recovery_intra = (params.caps & VIPLE_VR_CLIENT_CAP_RECOVERY_INTRA) && server_intra && neg->codec != ::vr::codec_e::pyrowave;
+    // §VR-AV1-LOSS：AV1 在 idr_wait 政策下協商成 recovery=idr（client 丟幀後停送到 IDR）
+    neg->recovery_intra = ::vr::recovery_intra_for(neg->codec == ::vr::codec_e::av1, neg->codec == ::vr::codec_e::pyrowave,
+                                                   (params.caps & VIPLE_VR_CLIENT_CAP_RECOVERY_INTRA) != 0, server_intra, config::vr.av1_recovery);
+    if (neg->codec == ::vr::codec_e::av1) {
+      BOOST_LOG(info) << "[VIPLE-VR-SESSION] av1 policy="sv << ::vr::av1_recovery_name(config::vr.av1_recovery)
+                      << " recovery="sv << (neg->recovery_intra ? "intra"sv : "idr"sv) << " (development switch vr_av1 is on)"sv;
+    }
     neg->ir_frames = config::vr.intra_refresh_frames;
     neg->safety_ms = config::vr.intra_refresh_safety_ms;
     neg->guid = uuid_util::uuid_t::generate().string();

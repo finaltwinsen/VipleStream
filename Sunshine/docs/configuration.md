@@ -3752,6 +3752,72 @@ not matter). Any other value is reported in the log as an invalid value and the 
     </tr>
 </table>
 
+### vr_av1
+
+<table>
+    <tr>
+        <td>Description</td>
+        <td colspan="2">
+            Development only: let VR sessions use AV1. While this is off (the default) the host does not offer AV1
+            for VR and VR sessions use HEVC or H.264; flat streams are not affected. It exists to compare ways of
+            recovering from a lost frame on the headset's AV1 decoder, see
+            [vr_av1_recovery](#vr_av1_recovery).
+            @note{Leave it off outside of testing: with AV1 the picture on the headset can stay broken after a
+            lost frame.}
+        </td>
+    </tr>
+    <tr>
+        <td>Default</td>
+        <td colspan="2">@code{}
+            disabled
+            @endcode</td>
+    </tr>
+    <tr>
+        <td>Example</td>
+        <td colspan="2">@code{}
+            vr_av1 = enabled
+            @endcode</td>
+    </tr>
+</table>
+
+### vr_av1_recovery
+
+<table>
+    <tr>
+        <td>Description</td>
+        <td colspan="2">
+            Development only, used with [vr_av1](#vr_av1): how an AV1 VR session recovers after a frame that
+            could not be repaired.
+        </td>
+    </tr>
+    <tr>
+        <td>Default</td>
+        <td colspan="2">@code{}
+            idr_feed
+            @endcode</td>
+    </tr>
+    <tr>
+        <td>Example</td>
+        <td colspan="2">@code{}
+            vr_av1_recovery = idr_wait
+            @endcode</td>
+    </tr>
+    <tr>
+        <td rowspan="3">Choices</td>
+        <td>idr_wait</td>
+        <td>The host sends a key frame and the client feeds nothing to its decoder until that key frame arrives.</td>
+    </tr>
+    <tr>
+        <td>idr_feed</td>
+        <td>The host sends a key frame; the client keeps feeding the frames in between to its decoder.</td>
+    </tr>
+    <tr>
+        <td>wave</td>
+        <td>The host sends an intra refresh wave, as it does for HEVC. Known to leave the picture broken on the
+            headset; kept as the baseline of the comparison.</td>
+    </tr>
+</table>
+
 ### vr_multilink_uso
 
 <table>

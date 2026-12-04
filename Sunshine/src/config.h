@@ -15,6 +15,7 @@
 
 // local includes
 #include "nvenc/nvenc_config.h"
+#include "vr/vr_av1_policy.h"
 
 namespace config {
   // track modified config options
@@ -467,6 +468,12 @@ namespace config {
     /// 開發用：vr_multilink_fault = <linkId>:<on_ms>:<off_ms>[:<phase_ms>][,…]，在指定連線上週期性丟掉全部收送，
     /// 用來在單一網卡上模擬鏈路空檔。空字串＝關閉。
     std::string multilink_fault;
+
+    /// §VR-AV1-LOSS（2026-12-04）開發用：vr_av1 = disabled（預設）｜enabled。enabled 時 server 才宣告 VR 的 AV1、
+    /// 也才接受 AV1 的 VR 場次；預設關，頭盔的 AV1 丟幀恢復在真頭盔驗過之前 VR 一律 HEVC（或 H.264）。
+    bool av1 = false;
+    /// 開發用：vr_av1_recovery = idr_wait｜idr_feed（預設）｜wave，AV1 的 VR 場次丟幀後怎麼恢復（見 vr/vr_av1_policy.h）。
+    ::vr::av1_recovery_e av1_recovery = ::vr::av1_recovery_e::idr_feed;
 
     /// §VR-FENCE-LATE（2026-10-09）：vr_capture_late（2.0.30 起 enabled 預設）。enabled＝擷取端等 driver 的 fence 逾時後不丟這一張，
     /// 繼續等到它到值或超過等待預算（晚到照收）；拆線改由「完成值 3 s 不動」「5 s 沒有一張複製成功」判定並有退避，

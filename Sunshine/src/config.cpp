@@ -282,6 +282,21 @@ namespace config {
       return vr_t::game_mv_e::automatic;
     }
 
+    /// §VR-AV1-LOSS：vr_av1_recovery＝idr_wait｜idr_feed｜wave（值寫錯警告並維持 idr_feed）
+    ::vr::av1_recovery_e av1_recovery_from_view(const std::string_view value, const std::string_view key) {
+      if (value == "idr_wait"sv) {
+        return ::vr::av1_recovery_e::idr_wait;
+      }
+      if (value == "idr_feed"sv) {
+        return ::vr::av1_recovery_e::idr_feed;
+      }
+      if (value == "wave"sv) {
+        return ::vr::av1_recovery_e::wave;
+      }
+      warn_config(std::format("config: invalid value for '{}': '{}' -- accepted values: idr_wait, idr_feed, wave. Falling back to 'idr_feed'", key, value));
+      return ::vr::av1_recovery_e::idr_feed;
+    }
+
     /// §VR-FRUC-SRV：vr_fruc_srv＝enabled｜disabled｜force_image（值寫錯警告並維持 enabled）
     vr_t::fruc_srv_e fruc_srv_from_view(const std::string_view value, const std::string_view key) {
       if (value == "disabled"sv) {
@@ -1757,6 +1772,9 @@ namespace config {
     vr_opt::int_strict_f(vars, "vr_edge_hold_ms", vr.edge_hold_ms, 4, 30, true);  // §VR-EDGE-HOLD（0＝關）
     generic_f(vars, "vr_multilink", vr.multilink, vr_opt::multilink_from_view);
     string_f(vars, "vr_multilink_fault", vr.multilink_fault);
+    // §VR-AV1-LOSS：開發用，預設關（見 vr/vr_av1_policy.h）
+    vr_opt::bool_strict_f(vars, "vr_av1", vr.av1);
+    generic_f(vars, "vr_av1_recovery", vr.av1_recovery, vr_opt::av1_recovery_from_view);
     vr_opt::bool_strict_f(vars, "vr_multilink_ctrl", vr.multilink_ctrl);
     vr_opt::bool_strict_f(vars, "vr_multilink_repair", vr.multilink_repair);
     // §VR-REPAIR-RTT：要 vr_multilink_repair（與 vr_multilink_ctrl）也開；只設這一個時在多連線的 VR session 建立時警告、
