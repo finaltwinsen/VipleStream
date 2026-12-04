@@ -32,6 +32,15 @@
 - 主機端可以比照上游：`clientRefreshRateX100` 與 `maxFPS` 差超過 1% 就不採用，已發佈的舊 Android client 才不會被擷取成 45 張。還沒做，
   做之前要先確認我們自己的 client 沒有刻意送不一致的值（舊版 Android 開補幀時送的是面板更新率）。
 
+### 介面翻譯缺口（發佈當天才發現，這一版沒補）
+
+- 最近一次補翻譯之後才加或改過原文的字串，在所有語系（含繁中）都顯示英文：補幀方式選單的 `Generic Compute (fallback — …)` 與
+  `Server-assisted (recommended — …)` 兩項和整段說明、VR 算圖比例的提示（`Render scale: …` 與七種原因）、
+  `This device has no 8-bit AV1, HEVC, or H.264 video decoder for VR streaming.`。做法：`lupdate` → 補翻 30 個語系 → `lrelease`
+  （`.qm` 入 git）→ 重建三個 Qt client。
+- 影片瀏覽器的「Play in VR」繁中是「在 VR 中遊玩」（和遊戲清單同一句原文、被沿用），應該是「在 VR 中播放」；README 目前照介面上的字寫。
+- 發佈前的檢查要加一步：比對程式裡 `qsTr()`／`tr()` 的原文與 `.ts`，有缺就先補再做最後一次建置。
+
 ### 已確認、這一版沒修的問題
 
 - **平面多連線**：兩條連線都被判成不通（1 秒內沒有 PONG）時，一次 IDR 請求送不出去就結束整場（`ControlStream.c` 的 `requestIdrFrame()`／`vrLinksAlive()`）。
@@ -42,6 +51,10 @@
   Windows 上有程式一直開著主檔超過 0.2 秒時會退回 `ReplaceFileW`，仍有約 1 ms 的空窗；網頁上停用裝置／管理員開關存檔失敗時頁面不顯示。
 - **建置編號**：`write_viple_build_id.cmake` 與 `Build-SteamVRDriver.ps1` 各自在自己的建置時刻取整個 repo 的 HEAD 與 dirty。建置途中有別的提交或未提交的檔案，
   server 與 SteamVR driver 的編號就對不上，每場 VR 印兩行 `[VIPLE-VR-BUILDID] mismatch`。發佈建置要在乾淨的工作樹上做；之後改成只看 `Sunshine/` 子樹，或 dirty 時直接中止。
+  另外 Windows server 的編號文字固定帶 `-dirty`：cmake 在 MSYS2 環境取編號，那裡的 git 沒有換行轉換設定，把 picoquic 子模組的檔案全看成有修改
+  （driver 用 Git for Windows 取，是乾淨的）。比對不看 dirty 位元，所以同一個提交建出來的兩邊不會印 mismatch；要修就讓兩邊都忽略子模組。
+- **遊戲切換顯示模式後的畫面空檔**：擷取重建要 0.5～1.2 秒才有新畫面（顯示器初始化失敗時每次睡 200 ms 再試，`display_base.cpp`；上游就有）。
+  12-04 的 REMNANT 開場兩場都是 1.2 秒，前一輪是 0.55～0.73 秒，差別來自模式切換本身。可以縮短重試間隔。
 - **host 顯示模式**：要求 1280x720@30 時切換失敗（錯誤碼 1610），之後照桌面解析度串流。應退回同解析度、最接近的更新率並記一行。
 - **平面協力的 over budget 警告**：來源幀間隔超過目標 1.25 倍時也會報（成本只有 2%），措辭應分成「成本超標」與「來源比目標慢」（`flat_fruc_mv.cpp`）。
 - **Linux server 的發佈建置沒有 CUDA**（`--skip-cuda`）：NVIDIA 主機的影像轉換約 11～14 ms，1080p60 的主機延遲約 25～40 ms。評估容器建置帶 CUDA。
@@ -52,7 +65,7 @@
 
 ### 還沒驗到的行為
 
-- 頭盔半速 VR：主機**同意**送向量、向量卻到不了時退回本地光流（提交 `Allow local VR interpolation when no host vectors arrive`）。協商被拒的那條路已在真頭盔驗過。
+- 頭盔半速 VR：主機送了一陣子向量之後**中途停送**的情況沒有驗（依設計只剩重投影）。協商被拒、主機同意但向量從頭都到不了（退回本地光流）兩條路已在真頭盔驗過。
 - 頭盔平面串流用 AV1 的丟幀恢復只在低動態畫面（主選單、製作人員名單）驗過。
 - 協力補幀在貼圖長寬比和擷取不同時（#4）只看過截圖；自動算圖比例「一場一次決策、下一場確認試升」（#7）沒有做出壞視窗，也沒有在頭盔上連跑兩場；
   VAAPI_VK（AMD RADV）暫停補幀不黑畫面、FRUC 初始化失敗退回純 VAAPI；網頁設定頁的兩個新開關與問題回報被擋彈出視窗時的提示；

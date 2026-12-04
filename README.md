@@ -21,7 +21,7 @@ How VipleStream compares with Steam's built-in streaming (Steam Link / Remote Pl
 | **Eye-tracked foveated encoding** | ✓ | ✓ | — |
 | **Streams any app or the whole desktop** | ✓ | ✓ | ✓ |
 | **Internet play without port forwarding or VPN** | ✓ relay + UDP hole punching; Tailscale-aware | ✓ 2D (Remote Play); VR: home network only (no official internet VR) | Needs port forwarding, UPnP or a VPN |
-| **Several network paths at once** | ✓ 2D: MP-QUIC over every interface; VR: one full copy per link | ✓ VR: adapter + Wi-Fi | — |
+| **Several network paths at once** | ✓ 2D: one full copy per link on the local network (automatic; Windows host, PC and Steam Frame clients), otherwise MP-QUIC multi-path when "Enable MP-QUIC multipath transport" is on; VR: one full copy per link | ✓ VR: adapter + Wi-Fi | — |
 | **Adaptive bitrate** | ✓ delay trend + loss type | ✓ automatic bitrate selection | — (fixed bitrate) |
 | **Frame interpolation on 2D clients** | ✓ Windows (D3D11 / Vulkan), Linux (Vulkan), Android | — | — |
 | **Steam library auto-import, account switching** | ✓ | (native) | Manual app list |
@@ -45,7 +45,7 @@ How VipleStream compares with Steam's built-in streaming (Steam Link / Remote Pl
 | **VipleStream-Server** | Sunshine | Windows x64 | `VipleStream-Server-X.Y.Z-windows-x64-setup.exe` | `C:\Program Files\VipleStream-Server\` (service `VipleStreamServer`) |
 | | | Linux x64 (Ubuntu 26.04) | `VipleStream-Server-X.Y.Z-linux-x64.deb` | `/usr/bin/viplestream-server` (systemd user service) |
 | **VipleStream** (PC client) | Moonlight-Qt | Windows x64 | `VipleStream-Client-X.Y.Z-windows-x64-setup.exe` | `C:\Program Files\VipleStream\` |
-| | | Linux x64 | `VipleStream-Client-X.Y.Z-linux-x64.deb` | `/opt/viplestream` |
+| | | Linux x64 (Ubuntu 26.04 or newer) | `VipleStream-Client-X.Y.Z-linux-x64.deb` | `/opt/viplestream` |
 | **VipleStream Android** | Moonlight-Android | Android 9+ | `VipleStream-Android-X.Y.Z-android-arm.apk` (`com.piinsta`) | sideload |
 | **VipleStream for Steam Frame** | — | Steam Frame (Linux arm64) | `VipleStream-SteamFrame-X.Y.Z-linux-arm64.run` | per-user Flatpak |
 | **viplestream-relay** | — | any, Python 3.7+ | `tools/viplestream-relay/relay_server.py` (source only) | an always-on machine |
@@ -64,7 +64,7 @@ The **host** is the PC that runs your games; every device you play on is a **cli
 
 Windows 10/11 with an NVIDIA, AMD or Intel GPU that has a hardware video encoder.
 
-1. Run `VipleStream-Server-X.Y.Z-windows-x64-setup.exe`. It registers the service, adds firewall rules, installs ViGEmBus (for the Xbox controller mode) and the Steam Controller passthrough driver, and asks once about anonymous logs. Clear the Steam Controller checkbox during setup if you do not want that driver.
+1. Run `VipleStream-Server-X.Y.Z-windows-x64-setup.exe`. It registers the service, adds firewall rules, installs ViGEmBus (for the Xbox controller mode) and the Steam Controller passthrough driver, and asks once about anonymous logs. Clearing the Steam Controller checkbox only skips it during setup: the server still installs the driver the first time a client forwards a Steam Controller.
 2. Open `https://localhost:47990`, accept the self-signed certificate warning, and create the Web UI login.
 
 Optional extras:
@@ -88,11 +88,11 @@ The package enables a systemd user service for the installing user, and enables 
 | Device | Install |
 |---|---|
 | Windows | Run `VipleStream-Client-X.Y.Z-windows-x64-setup.exe`. |
-| Linux x64 | `sudo apt install ./VipleStream-Client-X.Y.Z-linux-x64.deb` |
+| Linux x64 (Ubuntu 26.04 or newer) | `sudo apt install ./VipleStream-Client-X.Y.Z-linux-x64.deb` |
 | Android 9+ | Open `VipleStream-Android-X.Y.Z-android-arm.apk` on the device and allow the install (or `adb install -r`). |
 | Steam Frame | One file, see below. |
 
-Clients update themselves by default: Windows and the Linux AppImage download, verify and install a new version when they start (never during a stream); Android downloads it on an unmetered network and asks you to tap **Install** (the first time, allow VipleStream to install apps). Change this under **App updates** in the settings.
+Clients update themselves by default: on Windows and Linux (the `.deb` and the AppImage) they download, verify and install a new version when they start (never during a stream; the `.deb` asks for an administrator password to install it); Android downloads it on an unmetered network and asks you to tap **Install** (the first time, allow VipleStream to install apps). Change this under **App updates** in the settings.
 
 ### Steam Frame headset
 
@@ -204,7 +204,7 @@ More: [`docs/setup_guide.md`](docs/setup_guide.md) (configuration and troublesho
 ## Playing from outside
 
 - **Tailscale (recommended):** install Tailscale on the host and the client. The host advertises its Tailscale address, and clients remember it as a fallback, so the same pairing works at home and away. If the connection falls back to a Tailscale relay (DERP), VipleStream keeps streaming and switches back to a direct path when one becomes available.
-- **Relay server (no VPN):** run `tools/viplestream-relay/relay_server.py` on an always-on machine (TLS can be terminated by Cloudflare Tunnel or nginx). The client finds the host through the relay, tunnels the RTSP handshake over one WebSocket, then punches a direct UDP path for video, audio and input. Start it with a pre-shared key (`--psk`) and set the same `relay_psk` on the host; without one the relay accepts anyone who knows the host's UUID, and the host will not launch apps through it.
+- **Relay server (no VPN):** run `tools/viplestream-relay/relay_server.py` on an always-on machine with a public address (TLS can be terminated by Cloudflare Tunnel or nginx). Enter its address on the host (`relay_url`, web UI Network tab: *Signaling Relay URL*) and in the client's settings (desktop: *NAT Traversal (Signaling Relay)*; Android: *Relay Server URL*). The client then finds the host through the relay, tunnels the RTSP handshake over one WebSocket, and punches a direct UDP path for video, audio and input. Start the relay with a pre-shared key (`--psk`) and enter the same key on the host (`relay_psk`) and in the client (*Relay PSK*); without one the relay accepts anyone who knows the host's UUID, and the host will not launch apps through it.
 - **VR over the internet:** works, but a relayed path adds latency; the client measures the round trip before entering VR and tells you when it is too slow.
 
 ## Features beyond upstream
@@ -217,12 +217,12 @@ More: [`docs/setup_guide.md`](docs/setup_guide.md) (configuration and troublesho
 
 **Networking**
 - NAT traversal without port forwarding (STUN, relay signalling, RTSP-over-WebSocket, UDP hole punching, PSK).
-- MP-QUIC multi-path for 2D streams with failover and path regain; falls back to ENet against upstream peers.
+- 2D streams on the local network use the same multi-link automatically (Windows host, PC and Steam Frame clients). MP-QUIC multi-path with failover and path regain is an option for the other cases (off by default); it falls back to ENet against upstream peers.
 - Adaptive bitrate driven by delay trend and loss classification; Tailscale relay-to-direct recovery.
 
 **Image**
-- Frame interpolation (FRUC) on Windows (D3D11: generic compute, NVIDIA Optical Flow, DirectML / NCNN RIFE; Vulkan renderer), Linux (Vulkan) and Android (Vulkan, zero-copy).
-- HDR on Android; PyroWave wavelet codec (Windows, manual selection).
+- Frame interpolation (FRUC): "Server-assisted" (the host computes motion before encoding, light on any client GPU; the default interpolation method on Windows and Linux clients, an option on Android), plus the client's own engines on Windows (D3D11: generic compute, NVIDIA Optical Flow, DirectML / NCNN RIFE; Vulkan renderer), Linux (Vulkan) and Android (OpenGL ES; Vulkan is experimental).
+- HDR on Android; PyroWave wavelet codec for very low latency on a local network (chosen by hand, never picked automatically; Windows, Linux and Steam Frame clients).
 
 **Steam & host**
 - Steam library auto-import with playtime and last-played sorting; switch the host's Steam account from the client.
@@ -261,7 +261,7 @@ More: [`docs/setup_guide.md`](docs/setup_guide.md) (configuration and troublesho
 
 | Version | Highlights |
 |---|---|
-| **2.0.417** | Server-assisted frame interpolation for flat streams (the host computes motion before encoding, so any client GPU, integrated ones included, can interpolate; Windows, Linux and Android clients, Windows and Linux hosts; now the default, turns itself off when the host or client is too slow); server-assisted motion vectors for half-rate VR on the Steam Frame (lower headset GPU load and power); automatic per-game VR render scale; sharper upscaling of low-resolution streams chosen by measured GPU cost; resizable virtual screen and an on-screen shortcut list in headset 2D streaming; video mode detects the VR format from the picture; "Desktop mode" and "Report a problem" in the clients; the Linux host wakes sleeping screens before capture; fewer needless frame drops on connections that deliver packets out of order; release files switch to one naming pattern (old names uploaded once more) |
+| **2.0.417** | Server-assisted frame interpolation for flat streams (the host computes motion before encoding, so any client GPU, integrated ones included, can interpolate; Windows, Linux and Android clients, Windows and Linux hosts; the default interpolation method on Windows and Linux clients and an option on Android; turns itself off when the host or client is too slow); server-assisted motion vectors for half-rate VR on the Steam Frame (lower headset GPU load and power); automatic per-game VR render scale; sharper upscaling of low-resolution streams chosen by measured GPU cost; resizable virtual screen and an on-screen shortcut list in headset 2D streaming; video mode detects the VR format from the picture; "Desktop mode" and "Report a problem" in the clients; the Linux host wakes sleeping screens before capture; fewer needless frame drops on connections that deliver packets out of order; release files switch to one naming pattern (old names uploaded once more) |
 | **2.0.338** | One game list on the Steam Frame (no mode to pick first: VR-only games go into VR, games that work both ways ask once, the rest open on the virtual screen); flat games that become VR through an injector such as UEVR can be started from the headset (`vr_launch_hooks`, Touch-style controllers, the desktop game theater kept closed); VR frame synthesis with game motion vectors uses depth and keeps moving when the game is slower than the stream; flat-screen streams no longer send more frames than requested; both ends of a stream share an id in anonymous logs, and failed uploads are sent later |
 | **2.0.318** | Game motion vectors for VR frame synthesis (the headset can use the game's own motion vectors for its in-between frames and keeps HUDs from smearing; needs the UEVR plugin built from `Sunshine/tools/uevr_mv_plugin`, not included in the release yet); flat-screen static pictures now reach the requested frame rate (64 → 144 fps); precise timers for delayed input work; a full security and robustness review (web UI first-time setup, login lockout, PIN with two pending pairings, launch only via relay token, relay PSK required to launch, encoder teardown and capture-error recovery, idle power use); **desktop client self-update was broken in 2.0.285 — update it by hand once**; anonymous logs mask user and device names more thoroughly. |
 | **2.0.285** | VITURE Beast glasses on Android: SteamVR games in 3D side by side with head tracking from the glasses (no VRto3D needed), adaptive gyro drift and noise handling remembered per pair of glasses, head-pose prediction plus rotational timewarp on the phone, an on-screen trigger button; Meta Quest client groundwork; optional anonymous log upload (the host, Android and desktop clients ask once at first start); installers for the Windows server (registers the service, firewall rules and ViGEmBus), the Windows client and a Linux client .deb, and a single-file Steam Frame installer; automatic updates checked end to end; streaming after Remote Desktop was closed (the disconnected session is moved back to the console and locked); Intel QSV bitrate changes fixed; Steam Streaming Speakers installed automatically again. |
@@ -285,9 +285,9 @@ VipleStream is licensed under **GPL-3.0** ([LICENSE](LICENSE)), the same license
 
 - [Sunshine](https://github.com/LizardByte/Sunshine) — GPL-3.0
 - [Moonlight](https://github.com/moonlight-stream/moonlight-qt) — GPL-3.0
-- [moonlight-common-c](https://github.com/moonlight-stream/moonlight-common-c) — LGPL-3.0
+- [moonlight-common-c](https://github.com/moonlight-stream/moonlight-common-c) — GPL-3.0
 
-The `moonlight-common-c` portions remain under LGPL-3.0; everything else (server, Qt client, Android client, build scripts, relay server) is GPL-3.0. The SteamVR driver's hand-skeleton code is adapted from Valve's OpenVR SDK sample (BSD-3-Clause).
+The server, Qt client, Android client, build scripts, relay server and the bundled `moonlight-common-c` are all GPL-3.0; other bundled third-party libraries keep their own licenses. The SteamVR driver's hand-skeleton code is adapted from Valve's OpenVR SDK sample (BSD-3-Clause).
 
 ---
 
@@ -316,7 +316,7 @@ VipleStream 與 Steam 內建串流（Steam Link／遠端暢玩，含串流到 St
 | **眼動注視點編碼** | ✓ | ✓ | — |
 | **串流任何程式或整個桌面** | ✓ | ✓ | ✓ |
 | **外網免轉送連接埠、免 VPN** | ✓ 中繼＋UDP 打洞，認得 Tailscale | ✓ 2D（遠端暢玩）；VR 只在家用網路（官方沒有外網 VR） | 要轉送連接埠、UPnP 或 VPN |
-| **同時走多條網路** | ✓ 2D：MP-QUIC 走所有網卡；VR：每條連線各送一份 | ✓ VR：串流轉接器＋Wi-Fi | — |
+| **同時走多條網路** | ✓ 2D：區域網路內自動每條連線各送一份（Windows 主機、電腦版與 Steam Frame 用戶端），其他情況可開啟「啟用 MP-QUIC 多路徑傳輸」走 MP-QUIC 多路徑；VR：每條連線各送一份 | ✓ VR：串流轉接器＋Wi-Fi | — |
 | **自適應碼率** | ✓ 看延遲趨勢與丟包類型 | ✓ 自動選擇碼率 | —（固定碼率） |
 | **2D 用戶端補幀** | ✓ Windows（D3D11／Vulkan）、Linux（Vulkan）、Android | — | — |
 | **自動匯入 Steam 遊戲、切換 Steam 帳號** | ✓ | （本來就是 Steam） | 手動加入程式 |
@@ -340,7 +340,7 @@ VipleStream 與 Steam 內建串流（Steam Link／遠端暢玩，含串流到 St
 | **VipleStream-Server** | Sunshine | Windows x64 | `VipleStream-Server-X.Y.Z-windows-x64-setup.exe` | `C:\Program Files\VipleStream-Server\`（服務 `VipleStreamServer`） |
 | | | Linux x64（Ubuntu 26.04） | `VipleStream-Server-X.Y.Z-linux-x64.deb` | `/usr/bin/viplestream-server`（systemd 使用者服務） |
 | **VipleStream**（電腦版用戶端） | Moonlight-Qt | Windows x64 | `VipleStream-Client-X.Y.Z-windows-x64-setup.exe` | `C:\Program Files\VipleStream\` |
-| | | Linux x64 | `VipleStream-Client-X.Y.Z-linux-x64.deb` | `/opt/viplestream` |
+| | | Linux x64（Ubuntu 26.04 以上） | `VipleStream-Client-X.Y.Z-linux-x64.deb` | `/opt/viplestream` |
 | **VipleStream Android** | Moonlight-Android | Android 9 以上 | `VipleStream-Android-X.Y.Z-android-arm.apk`（`com.piinsta`） | 側載 |
 | **VipleStream for Steam Frame** | — | Steam Frame（Linux arm64） | `VipleStream-SteamFrame-X.Y.Z-linux-arm64.run` | 個人 Flatpak |
 | **viplestream-relay** | — | 任何系統，Python 3.7 以上 | `tools/viplestream-relay/relay_server.py`（只有原始碼） | 一台常開的機器 |
@@ -359,7 +359,7 @@ VipleStream 與 Steam 內建串流（Steam Link／遠端暢玩，含串流到 St
 
 Windows 10／11，顯示卡（NVIDIA、AMD 或 Intel）要有硬體影像編碼器。
 
-1. 執行 `VipleStream-Server-X.Y.Z-windows-x64-setup.exe`。它會註冊服務、加防火牆規則、安裝 ViGEmBus（Xbox 手把模式要用）與 Steam Controller 轉發驅動，並詢問一次是否提供匿名 log。安裝時可以取消勾選 Steam Controller 轉發驅動。
+1. 執行 `VipleStream-Server-X.Y.Z-windows-x64-setup.exe`。它會註冊服務、加防火牆規則、安裝 ViGEmBus（Xbox 手把模式要用）與 Steam Controller 轉發驅動，並詢問一次是否提供匿名 log。取消勾選 Steam Controller 轉發驅動只是安裝時先不裝；之後第一次有用戶端轉發 Steam Controller 時，server 仍會自己安裝。
 2. 開啟 `https://localhost:47990`，接受自簽憑證的警告，建立 Web UI 的帳號密碼。
 
 選用項目：
@@ -383,11 +383,11 @@ sudo apt install ./VipleStream-Server-X.Y.Z-linux-x64.deb
 | 裝置 | 安裝 |
 |---|---|
 | Windows | 執行 `VipleStream-Client-X.Y.Z-windows-x64-setup.exe`。 |
-| Linux x64 | `sudo apt install ./VipleStream-Client-X.Y.Z-linux-x64.deb` |
+| Linux x64（Ubuntu 26.04 以上） | `sudo apt install ./VipleStream-Client-X.Y.Z-linux-x64.deb` |
 | Android 9 以上 | 在裝置上開啟 `VipleStream-Android-X.Y.Z-android-arm.apk` 並允許安裝（或用 `adb install -r`）。 |
 | Steam Frame | 一個檔案，見下方。 |
 
-用戶端預設會自動更新：Windows 與 Linux AppImage 啟動時下載、驗證並安裝新版（串流中不會）；Android 在不計流量的網路下載好之後，請你按「**安裝**」（第一次要允許 VipleStream 安裝應用程式）。可以在設定的「**軟體更新**」修改。
+用戶端預設會自動更新：Windows 與 Linux（`.deb` 與 AppImage）啟動時下載、驗證並安裝新版（串流中不會；`.deb` 安裝時會要求輸入系統管理員密碼）；Android 在不計流量的網路下載好之後，請你按「**安裝**」（第一次要允許 VipleStream 安裝應用程式）。可以在設定的「**軟體更新**」修改。
 
 ### Steam Frame 頭盔
 
@@ -448,7 +448,7 @@ sudo apt install ./VipleStream-Server-X.Y.Z-linux-x64.deb
 
 ### 第一次配對
 
-1. 在用戶端加入主機。同一個網路通常會自動出現；沒有的話按 **+**（手動加入電腦）輸入主機位址。
+1. 在用戶端加入主機。同一個網路通常會自動出現；沒有的話按 **+**（手動新增電腦）輸入主機位址。
 2. 用戶端會顯示 4 位數 PIN 碼，到主機的 Web UI（`https://<主機>:47990`）的 **PIN** 頁輸入。
 3. 主機和它的程式會出現，已安裝的 Steam 遊戲會自動列出。每台裝置只要配對一次。
 
@@ -471,7 +471,7 @@ VipleStream 會開在自己的 VR 介面裡（雷射指標：扳機＝點選、�
 | 只能 VR 的遊戲，或 **SteamVR Home** | 直接進 VR：主機會啟動 SteamVR 和遊戲。開始前會先量往返時間，連線太慢時會先等。主機當下不能串 VR 時會顯示原因，不會啟動遊戲。 |
 | 平面與 VR 都能玩的遊戲 | 問一次要「**在 VR 中遊玩**」還是「**在虛擬螢幕上遊玩**」，並記住這款遊戲的選擇。 |
 | 其他遊戲，或 **Desktop** | 開在大型虛擬螢幕上。 |
-| **影片** | 播放平面、3D 左右／上下、180°、360° 影片；來源可以是頭盔本機、網址、配對 PC 分享的資料夾（`media_share = disabled` 可關閉），或內建瀏覽器的「**在 VR 中播放**」（YouTube 等）。內建檔案管理：頭盔本機可新增資料夾、複製、移動、刪除；PC 允許時（`media_write = enabled`）分享的資料夾也可以（用 `media_dirs = *` 分享的磁碟機仍是唯讀）。 |
+| **影片** | 播放平面、3D 左右／上下、180°、360° 影片；來源可以是頭盔本機、網址、配對 PC 分享的資料夾（`media_share = disabled` 可關閉），或內建瀏覽器的「**在 VR 中遊玩**」（YouTube 等）。內建檔案管理：頭盔本機可新增資料夾、複製、移動、刪除；PC 允許時（`media_write = enabled`）分享的資料夾也可以（用 `media_dirs = *` 分享的磁碟機仍是唯讀）。 |
 
 **影片的操作：** A 播放／暫停 · B 離開 · 扳機叫出控制列 · 握把重新置中 · 搖桿左右快轉 ±10 秒 · 搖桿上下調遠近。
 
@@ -499,7 +499,7 @@ VipleStream 會開在自己的 VR 介面裡（雷射指標：扳機＝點選、�
 ## 從外面連回家
 
 - **Tailscale（建議）：** 主機和用戶端都裝 Tailscale。主機會公告自己的 Tailscale 位址，用戶端記下來當備用，在家和出門用同一組配對。連線退到 Tailscale 中繼（DERP）時，串流不中斷，有直連路徑時會自動換回直連。
-- **中繼伺服器（不用 VPN）：** 在一台常開的機器跑 `tools/viplestream-relay/relay_server.py`（TLS 可交給 Cloudflare Tunnel 或 nginx）。用戶端經中繼找到主機，RTSP 握手走一條 WebSocket，影音與輸入再用 UDP 打洞直連。請用預先共享的金鑰啟動（`--psk`），主機設定相同的 `relay_psk`；沒有金鑰時，知道主機 UUID 的人都能連上中繼，主機也不會經它啟動 App。
+- **中繼伺服器（不用 VPN）：** 在一台有公網位址、常開的機器跑 `tools/viplestream-relay/relay_server.py`（TLS 可交給 Cloudflare Tunnel 或 nginx）。把它的位址填到主機（`relay_url`，網頁設定 Network 頁的「Signaling Relay URL」）和用戶端的設定（電腦版：「NAT 穿透 (訊令中繼)」；Android：「中繼伺服器 URL」）。之後用戶端經中繼找到主機，RTSP 握手走一條 WebSocket，影音與輸入再用 UDP 打洞直連。請用預先共享的金鑰啟動中繼（`--psk`），主機（`relay_psk`）和用戶端（「中繼 PSK」）都填同一把；沒有金鑰時，知道主機 UUID 的人都能連上中繼，主機也不會經它啟動 App。
 - **外網玩 VR：** 可以，但走中繼會增加延遲；進 VR 前用戶端會先量往返時間，太慢時會明確告訴你。
 
 ## 比上游多的功能
@@ -512,12 +512,12 @@ VipleStream 會開在自己的 VR 介面裡（雷射指標：扳機＝點選、�
 
 **網路**
 - 免轉送連接埠的 NAT 穿越（STUN、中繼信令、RTSP 經 WebSocket、UDP 打洞、PSK 驗證）。
-- 2D 串流的 MP-QUIC 多路徑，含故障轉移與路徑回歸；對方是上游版本時退回 ENet。
+- 區域網路內的 2D 串流自動用同一套多連線（Windows 主機、電腦版與 Steam Frame 用戶端）；其他情況可開啟 MP-QUIC 多路徑（預設關閉），含故障轉移與路徑回歸，對方是上游版本時退回 ENet。
 - 依延遲趨勢與丟包分類的自適應碼率；Tailscale 中繼自動恢復直連。
 
 **畫面**
-- 補幀：Windows（D3D11：通用運算、NVIDIA Optical Flow、DirectML／NCNN RIFE；Vulkan 繪製器）、Linux（Vulkan）與 Android（Vulkan、零複製）。
-- Android HDR；PyroWave 小波編碼（Windows，需手動選）。
+- 補幀：「主機協力」（主機在編碼前算動態向量，對任何用戶端 GPU 都很輕；Windows 與 Linux 用戶端預設的補幀方式，Android 可另外勾「主機協力補幀」），以及用戶端自己算的引擎：Windows（D3D11：通用運算、NVIDIA Optical Flow、DirectML／NCNN RIFE；Vulkan 繪製器）、Linux（Vulkan）與 Android（OpenGL ES；Vulkan 是實驗性選項）。
+- Android HDR；PyroWave 小波編碼，給區域網路的超低延遲用（只能手動選，「自動」不會選它；Windows、Linux 與 Steam Frame 用戶端）。
 
 **Steam 與主機**
 - 自動匯入 Steam 遊戲庫，可依遊玩時間、最近遊玩排序；從用戶端切換主機的 Steam 帳號。
@@ -556,7 +556,7 @@ VipleStream 會開在自己的 VR 介面裡（雷射指標：扳機＝點選、�
 
 | 版本 | 重點 |
 |---|---|
-| **2.0.417** | 2D 串流的主機協力補幀（主機在編碼前先算動態，任何 client GPU 含內顯都補得動；Windows、Linux、Android client，Windows 與 Linux 主機；改成預設，主機或 client 太慢時自動停用）；Steam Frame 半速 VR 改用主機算的動態向量（頭盔 GPU 負擔與耗電降低）；VR 依遊戲自動調整算圖比例；低解析度串流依實測 GPU 成本選更清楚的放大器；頭盔 2D 串流的虛擬螢幕可調大小、螢幕下方列出快捷鍵；影片模式從畫面判斷 VR 格式；client 加「桌面模式」與「問題回報」；Linux 主機擷取前會叫醒休眠的螢幕；封包會亂序到達的連線上，不必要的掉幀變少；發行檔名統一（舊名再傳最後一次） |
+| **2.0.417** | 2D 串流的主機協力補幀（主機在編碼前先算動態，任何 client GPU 含內顯都補得動；Windows、Linux、Android client，Windows 與 Linux 主機；Windows 與 Linux client 預設的補幀方式改成它，Android 可另外勾選；主機或 client 太慢時自動停用）；Steam Frame 半速 VR 改用主機算的動態向量（頭盔 GPU 負擔與耗電降低）；VR 依遊戲自動調整算圖比例；低解析度串流依實測 GPU 成本選更清楚的放大器；頭盔 2D 串流的虛擬螢幕可調大小、螢幕下方列出快捷鍵；影片模式從畫面判斷 VR 格式；client 加「桌面模式」與「問題回報」；Linux 主機擷取前會叫醒休眠的螢幕；封包會亂序到達的連線上，不必要的掉幀變少；發行檔名統一（舊名再傳最後一次） |
 | **2.0.338** | Steam Frame 只有一份遊戲清單（不用先選模式：只能 VR 的直接進 VR、兩種都能玩的問一次、其餘開虛擬螢幕）；靠 UEVR 這類注入器變成 VR 的平面遊戲可以從頭盔開（`vr_launch_hooks`、Touch 型別手把、關掉桌面遊戲劇院）；用遊戲動態向量的 VR 補幀加入深度判斷，遊戲比串流慢時會繼續往前推；2D 串流不再送出超過設定的幀數；匿名 log 兩端有共用的串流編號，上傳失敗會補送 |
 | **2.0.318** | VR 補幀可用遊戲自己的動態向量（頭盔補出的中間幀更準、HUD 不再被拖花；要自行從 `Sunshine/tools/uevr_mv_plugin` 建 UEVR 外掛，發佈檔還沒附）；2D 靜態畫面達到要求的幀率（64 → 144 fps）；延遲輸入改用精確計時；完整的安全與穩健性審查（網頁首次設定、登入鎖定、兩台同時等 PIN、啟動只認中繼憑證、中繼要 PSK 才能啟動、編碼器拆除與擷取錯誤的恢復、閒置耗電）；**2.0.285 的桌面 client 自動更新壞了，請手動更新一次**；匿名 log 更徹底遮掉使用者與裝置名稱。 |
 | **2.0.285** | Android 支援 VITURE Beast 眼鏡：SteamVR 遊戲以左右並排 3D 顯示、頭部追蹤用眼鏡的感測器（不需要 VRto3D），陀螺儀零偏與雜訊自動適應並依眼鏡記住，手機端姿態預測與時間扭曲，畫面上有扳機按鈕；Meta Quest client 骨架；可選擇匿名上傳 log（主機、Android 與桌面 client 第一次啟動時詢問）；Windows server（註冊服務、防火牆、ViGEmBus）、Windows client、Linux client .deb 安裝包，Steam Frame 單檔安裝；自動更新端到端驗過；關掉遠端桌面後也能串流（已中斷的工作階段接回主控台並鎖定）；修正 Intel QSV 改碼率；Steam Streaming Speakers 恢復自動安裝。 |
@@ -580,6 +580,6 @@ VipleStream 採用 **GPL-3.0**（[LICENSE](LICENSE)），與上游元件相同�
 
 - [Sunshine](https://github.com/LizardByte/Sunshine) — GPL-3.0
 - [Moonlight](https://github.com/moonlight-stream/moonlight-qt) — GPL-3.0
-- [moonlight-common-c](https://github.com/moonlight-stream/moonlight-common-c) — LGPL-3.0
+- [moonlight-common-c](https://github.com/moonlight-stream/moonlight-common-c) — GPL-3.0
 
-`moonlight-common-c` 的部分維持 LGPL-3.0，其餘（server、Qt 用戶端、Android 用戶端、建置腳本、中繼伺服器）是 GPL-3.0。SteamVR driver 的手部骨架程式改寫自 Valve OpenVR SDK 範例（BSD-3-Clause）。
+server、Qt 用戶端、Android 用戶端、建置腳本、中繼伺服器與內附的 `moonlight-common-c` 都是 GPL-3.0；其他內附的第三方函式庫維持各自的授權。SteamVR driver 的手部骨架程式改寫自 Valve OpenVR SDK 範例（BSD-3-Clause）。
