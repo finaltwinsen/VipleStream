@@ -194,6 +194,42 @@ int64_t MsToQpc(int64_t qpf, int64_t ms) {
     return (qpf / 1000ll) * ms + ((qpf % 1000ll) * ms) / 1000ll;
 }
 
+// §REVIEW-1204（U037）：在 timeout_ms 內等 fence 到 value，真的完成才回 true（與 native_d3d12_main.cpp 同一套）。
+// 只有等待前的 ResetEvent 不夠：之前逾時留下的 SetEventOnCompletion 登記可能在 Reset 之後才點亮事件，
+// 所以每次醒來都重查完成值，被舊訊號叫醒就再等剩下的時間。事件為空或登記失敗一律當成沒等到。
+bool WaitFenceValueWithin(ID3D11Fence* fence, uint64_t value, HANDLE evt, DWORD timeout_ms) {
+    if (fence == nullptr) {
+        return false;
+    }
+    if (fence->GetCompletedValue() >= value) {
+        return true;
+    }
+    if (evt == nullptr) {
+        return false;
+    }
+    const int64_t qpf      = QueryQpcFreq();
+    const int64_t deadline = QueryQpcNow() + MsToQpc(qpf, static_cast<int64_t>(timeout_ms));
+    ResetEvent(evt);
+    if (FAILED(fence->SetEventOnCompletion(value, evt))) {
+        return false;
+    }
+    for (;;) {
+        if (fence->GetCompletedValue() >= value) {
+            return true;
+        }
+        const int64_t now = QueryQpcNow();
+        if (now >= deadline) {
+            return false;
+        }
+        // 剩餘時間無條件進位成毫秒，剩不到 1 ms 時才不會變成 0 而空轉。
+        const int64_t left_ms = std::min<int64_t>(((deadline - now) * 1000ll + qpf - 1) / qpf, timeout_ms);
+        const DWORD w = WaitForSingleObject(evt, static_cast<DWORD>(left_ms));
+        if (w != WAIT_OBJECT_0 && w != WAIT_TIMEOUT) {
+            return false;
+        }
+    }
+}
+
 void WideToUtf8Buf(const wchar_t* wstr, int wlen, char* out_buf, size_t out_size) {
     if (out_buf == nullptr || out_size == 0) {
         return;
@@ -2109,7 +2145,9 @@ private:
             m_paired_handle_ids[1]   = best_right->handle_id;
         } else if (active.size() == 1) {
             // 僅有 1 個 Handle 時（可能是單 Handle 雙次評估，或首幀左眼剛建立）
-            active[0]->assigned_eye = (active[0]->last_observed_base_x > 0) ? 1 : 0;
+            // §REVIEW-1204（U429）：一律暫設左眼，右眼由 Evaluate 的 Base.X > 0 認定。以前依最後看到的 Base.X 設成右眼，
+            // 同一個 Handle 的左眼（Base.X == 0）之後就一直被略過，而且只剩一個 Handle 時不會再重新配對。
+            active[0]->assigned_eye = 0;
             m_paired_handle_ids[0]  = active[0]->handle_id;
         } else {
             // 有多個尺寸皆不相同的 Handle（例如首幀 Id=1 1281x801 已在場、Id=2 1436x1436 剛建立、Id=3 尚未建立）：
@@ -5154,22 +5192,13 @@ private:
                 return;
             }
             // 等的是外掛 device 上 OpenSharedFence 得到的物件，不是遊戲的 context。等待期間不持有 m_plugin_ctx_mutex。
-            // 上次 50 ms 逾時後，事件可能被補發成有訊號。先 Reset，避免這次 Wait 立刻返回。
-            if (task.plugin_fence->GetCompletedValue() < task.fence_value) {
-                ResetEvent(m_ipc_fence_event);
-                if (FAILED(task.plugin_fence->SetEventOnCompletion(task.fence_value, m_ipc_fence_event))) {
-                    m_ipc_frames_dropped_gpu_late.fetch_add(1, std::memory_order_relaxed);
-                    m_ipc_window_dropped_gpu_late.fetch_add(1, std::memory_order_relaxed);
-                    release_rb_slot();
-                    return;
-                }
-                const DWORD w = WaitForSingleObject(m_ipc_fence_event, kIpcFenceWaitTimeoutMs);
-                if (w != WAIT_OBJECT_0 || task.plugin_fence->GetCompletedValue() < task.fence_value) {
-                    m_ipc_frames_dropped_gpu_late.fetch_add(1, std::memory_order_relaxed);
-                    m_ipc_window_dropped_gpu_late.fetch_add(1, std::memory_order_relaxed);
-                    release_rb_slot();
-                    return;
-                }
+            // §REVIEW-1204（U037）：上次 50 ms 逾時後補發的訊號不能讓這次提早放棄，見 WaitFenceValueWithin。
+            if (!WaitFenceValueWithin(
+                    task.plugin_fence.Get(), task.fence_value, m_ipc_fence_event, kIpcFenceWaitTimeoutMs)) {
+                m_ipc_frames_dropped_gpu_late.fetch_add(1, std::memory_order_relaxed);
+                m_ipc_window_dropped_gpu_late.fetch_add(1, std::memory_order_relaxed);
+                release_rb_slot();
+                return;
             }
             gpu_done_qpc = QueryQpcNow();
         }
@@ -5393,16 +5422,11 @@ private:
             color8_ok      = !tight_rgba.empty();
             raw_ok         = !tight_raw_mv4.empty();
         } else {
+            // §REVIEW-1204（U037）：與 IPC 相同的等待。
             if (task.plugin_fence && task.fence_value > 0 &&
-                task.plugin_fence->GetCompletedValue() < task.fence_value) {
-                // 與 IPC 相同：逾時後事件可能仍是有訊號，先 Reset 再等這一筆。
-                ResetEvent(m_fence_event);
-                const HRESULT armed = task.plugin_fence->SetEventOnCompletion(task.fence_value, m_fence_event);
-                if (FAILED(armed) || WaitForSingleObject(m_fence_event, 2000) != WAIT_OBJECT_0 ||
-                    task.plugin_fence->GetCompletedValue() < task.fence_value) {
-                    LogWarn("[VIPLE-GAME-MV] 傾印 fence 等待失敗 seq=%u", task.dump_seq_index);
-                    return;
-                }
+                !WaitFenceValueWithin(task.plugin_fence.Get(), task.fence_value, m_fence_event, 2000u)) {
+                LogWarn("[VIPLE-GAME-MV] 傾印 fence 等待失敗 seq=%u", task.dump_seq_index);
+                return;
             }
             if (m_abandon_d3d.load(std::memory_order_acquire)) {
                 return;

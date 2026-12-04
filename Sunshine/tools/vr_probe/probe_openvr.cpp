@@ -309,7 +309,8 @@ namespace probe {
         line("timing frametimings n=%u clientIntervalMs p50=%.3f p99=%.3f reprojFrames=%llu dropped=%llu", (unsigned) client_interval_ms.size(), pct(client_interval_ms, 0.5),
              pct(client_interval_ms, 0.99), (unsigned long long) reproj_frames, (unsigned long long) dropped_total);
       }
-      return frames > 0 ? rc_ok : rc_failed;
+      // §REVIEW-1204 U436#1：frames 連提交失敗的格也算，只看它的話整場都沒交出畫面也會回成功（selftest T4.probe 看這個碼）
+      return frames > 0 && submit_errors == 0 ? rc_ok : rc_failed;
     }
   }  // namespace
 

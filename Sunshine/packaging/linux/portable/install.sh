@@ -80,6 +80,7 @@ IS_OSTREE=0
 USR_READONLY=0
 TARGET_USER=
 TARGET_HOME=
+CROSS_USER=0
 VERSION=
 SCRIPT_DIR=
 SAVED_CMD=
@@ -194,7 +195,30 @@ place() {
     as_root "$@" || return $?
     return 0
   fi
+  as_home_owner "$@" || return $?
+  return 0
+}
+
+# §REVIEW-1204 U027#1：root 替別的帳號安裝時（CROSS_USER=1），他家目錄裡的檔案操作一律以他的身分執行。
+# 用 root 做的話，他可以把路徑換成符號連結，讓 root 寫到、chown 到或刪到別的地方。
+# 其他情況（包含使用者自己 sudo 替自己安裝）直接執行，和以前一樣。
+as_home_owner() {
+  if [ "$CROSS_USER" = 1 ]; then
+    # 目前的目錄可能是他進不去的（例如 /root）。傳進來的路徑都是絕對路徑。
+    (cd / && as_target_user "$@") || return $?
+    return 0
+  fi
   "$@" || return $?
+  return 0
+}
+
+# 把 stdin 寫進家目錄裡的檔案。`>` 是由目前的 shell 開檔，跨帳號時就是 root，所以改由他自己的 tee 開檔。
+write_home_file() {
+  if [ "$CROSS_USER" = 1 ]; then
+    as_home_owner tee -- "$1" > /dev/null || return $?
+    return 0
+  fi
+  cat > "$1" || return $?
   return 0
 }
 
@@ -387,6 +411,14 @@ usr_mount_readonly() {
 resolve_target_user() {
   if [ -n "$FOR_USER" ]; then
     TARGET_USER=$FOR_USER
+    case "$FOR_USER" in
+      *[!0-9]*) ;;
+      *)
+        # 數字 uid 換成帳號名：跨帳號時要用 runuser 換身分，它只認名稱（0 會變成 root，由下面擋掉）。
+        TARGET_USER=$(getent passwd "$FOR_USER" 2>/dev/null | cut -d: -f1 || true)
+        TARGET_USER=${TARGET_USER:-$FOR_USER}
+        ;;
+    esac
   elif is_root; then
     if [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != root ]; then
       TARGET_USER=$SUDO_USER
@@ -431,6 +463,11 @@ resolve_target_user() {
         die "home directory contains whitespace or quotes: $TARGET_HOME"
         ;;
     esac
+    # §REVIEW-1204 U027#1：使用者自己 sudo／pkexec 替自己裝不算跨帳號（沒有跨過權限邊界），行為不變。
+    if is_root && [ "$TARGET_USER" != "${SUDO_USER:-}" ] \
+      && [ "$(id -u "$TARGET_USER")" != "${SUDO_UID:-${PKEXEC_UID:-}}" ]; then
+      CROSS_USER=1
+    fi
   fi
 }
 
@@ -742,7 +779,7 @@ safe_rm_install_path() {
   if [ "$PREFIX_NEEDS_ROOT" = 1 ]; then
     as_root rm -rf -- "$real_t" || return 1
   else
-    rm -rf -- "$real_t" || return 1
+    as_home_owner rm -rf -- "$real_t" || return 1
   fi
   return 0
 }
@@ -782,7 +819,7 @@ safe_rm_config() {
       return 1
       ;;
   esac
-  rm -rf -- "$real_c" || return 1
+  as_home_owner rm -rf -- "$real_c" || return 1
   info "Removed $real_c."
   return 0
 }
@@ -1022,8 +1059,13 @@ copy_payload() {
     as_root chmod -R -- u=rwX,go=rX "$partial" || die "chmod failed"
     as_root chmod -- 755 "$partial/bin/viplestream-server" || die "chmod on the binary failed"
   else
-    cp -a -- "$SCRIPT_DIR"/. "$partial"/ || die "copy failed"
-    chmod -- 755 "$partial/bin/viplestream-server" || die "chmod on the binary failed"
+    if [ "$CROSS_USER" = 1 ]; then
+      # 套件目錄可能只有 root 讀得到，所以由 root 讀、目標使用者寫。漏檔或截斷由下面的 verify_manifest 擋。
+      (cd "$SCRIPT_DIR" && tar -cf - .) | as_home_owner tar -C "$partial" -xpf - || die "copy failed"
+    else
+      cp -a -- "$SCRIPT_DIR"/. "$partial"/ || die "copy failed"
+    fi
+    as_home_owner chmod -- 755 "$partial/bin/viplestream-server" || die "chmod on the binary failed"
   fi
   verify_manifest "$partial" || die "copied tree failed the manifest check"
   if [ -e "$DEST" ]; then
@@ -1106,7 +1148,7 @@ install_cli_link() {
     return 0
   fi
   dest=$TARGET_HOME/.local/bin
-  mkdir -p -- "$dest" || {
+  as_home_owner mkdir -p -- "$dest" || {
     warn "could not create $dest"
     return 0
   }
@@ -1128,6 +1170,13 @@ try_cli_dir() {
     return 1
   fi
   tmp=$dir/.viplestream-server.new.$$
+  # §REVIEW-1204 U027#1：跨帳號時，家目錄裡的連結、以及指向他家目錄的連結都以他的身分建。
+  # 這樣 /usr/local/bin 不會出現別人會執行、內容卻由他決定的指令。
+  if [ "$CROSS_USER" = 1 ] && { [ "$PREFIX_NEEDS_ROOT" != 1 ] || [ "$dir" != /usr/local/bin ]; }; then
+    as_home_owner test -w "$dir" || return 1
+    as_home_owner ln -sfn -- "$target" "$link" || return 1
+    return 0
+  fi
   if [ -w "$dir" ] || is_root; then
     rm -f -- "$tmp" || true
     ln -s -- "$target" "$tmp" || return 1
@@ -1183,6 +1232,14 @@ have_udevadm() {
 }
 
 apply_setcap() {
+  # §REVIEW-1204 U027#1：執行檔在別人的家目錄，他隨時可以換成自己的程式，這時代做 setcap 等於把 CAP_SYS_ADMIN 交給他。
+  # 只印出指令，由管理員決定。
+  if [ "$CROSS_USER" = 1 ] && [ "$PREFIX_NEEDS_ROOT" != 1 ]; then
+    warn "not setting file capabilities: $TARGET_USER owns this install and could replace the binary. KMS capture will be unavailable; other capture methods still work."
+    info "If you trust $TARGET_USER with CAP_SYS_ADMIN, run this yourself (again after every update):"
+    info "  setcap cap_sys_admin,cap_sys_nice+p $DEST/bin/viplestream-server"
+    return 0
+  fi
   if [ "$IS_OSTREE" = 1 ]; then
     info "rpm-ostree environment detected. Setting file capabilities anyway; the deb postinst skips this."
   fi
@@ -1334,7 +1391,8 @@ own_user_path() {
     warn "not changing ownership of a symlink: $path"
     return 0
   fi
-  if is_root && [ -n "$TARGET_USER" ]; then
+  # 跨帳號時檔案本來就是他自己建的，不需要（也不可以）由 root 去 chown 他能改的路徑。
+  if is_root && [ -n "$TARGET_USER" ] && [ "$CROSS_USER" != 1 ]; then
     group=$(id -gn "$TARGET_USER")
     chown -- "$TARGET_USER:$group" "$path" || warn "chown failed: $path"
   fi
@@ -1355,7 +1413,7 @@ ensure_user_dirs() {
     if [ -d "$udir" ]; then
       continue
     fi
-    mkdir -- "$udir" || die "cannot create $udir"
+    as_home_owner mkdir -- "$udir" || die "cannot create $udir"
     own_user_path "$udir"
   done
 }
@@ -1387,7 +1445,7 @@ install_unit() {
   exec_path=$PREFIX/current/bin/viplestream-server
   # 內容對齊 packaging/linux/app-app.viplestream.server.service.in 套用後的 .deb unit。
   # ExecStart 改指可攜版的 current，不指 /usr/bin。ExecStop 在 .deb 裡是空的，這裡不寫。
-  cat > "$unit_path" <<EOF
+  write_home_file "$unit_path" <<EOF || die "cannot write $unit_path"
 [Unit]
 Description=Self-hosted game stream host for VipleStream
 # VipleStream §K.1: Wayland XDG portal session can break after client
@@ -1412,7 +1470,7 @@ RestartSec=2s
 WantedBy=graphical-session.target
 Alias=sunshine.service
 EOF
-  chmod -- 644 "$unit_path" || die "chmod on the unit failed"
+  as_home_owner chmod -- 644 "$unit_path" || die "chmod on the unit failed"
   own_user_path "$unit_path"
   # 別名或 wants 若已是一般檔案就不要蓋掉。符號連結用 mv -T 換掉，不跟著連結寫入。
   alias_path=$unit_dir/$UNIT_ALIAS
@@ -1420,10 +1478,10 @@ EOF
     warn "$alias_path exists and is not a symlink; not replacing it"
   else
     alias_tmp=$unit_dir/.${UNIT_ALIAS}.new.$$
-    rm -f -- "$alias_tmp" || true
-    ln -s -- "$unit_path" "$alias_tmp" || die "cannot enable $UNIT_ALIAS"
-    mv -Tf -- "$alias_tmp" "$alias_path" || {
-      rm -f -- "$alias_tmp" || true
+    as_home_owner rm -f -- "$alias_tmp" || true
+    as_home_owner ln -s -- "$unit_path" "$alias_tmp" || die "cannot enable $UNIT_ALIAS"
+    as_home_owner mv -Tf -- "$alias_tmp" "$alias_path" || {
+      as_home_owner rm -f -- "$alias_tmp" || true
       die "cannot enable $UNIT_ALIAS"
     }
   fi
@@ -1432,10 +1490,10 @@ EOF
     warn "$wants_link exists and is not a symlink; not replacing it"
   else
     wants_tmp=$wants_dir/.wants-new.$$
-    rm -f -- "$wants_tmp" || true
-    ln -s -- "$unit_path" "$wants_tmp" || die "cannot enable $UNIT_NAME"
-    mv -Tf -- "$wants_tmp" "$wants_link" || {
-      rm -f -- "$wants_tmp" || true
+    as_home_owner rm -f -- "$wants_tmp" || true
+    as_home_owner ln -s -- "$unit_path" "$wants_tmp" || die "cannot enable $UNIT_NAME"
+    as_home_owner mv -Tf -- "$wants_tmp" "$wants_link" || {
+      as_home_owner rm -f -- "$wants_tmp" || true
       die "cannot enable $UNIT_NAME"
     }
   fi
@@ -1498,7 +1556,7 @@ install_desktop() {
     die "refusing to write a desktop file through a symlink"
   fi
   # 失敗只讓這個函式回傳，不觸發整次安裝回滾（呼叫端只警告）。
-  cat > "$desktop" <<EOF || return 1
+  write_home_file "$desktop" <<EOF || return 1
 [Desktop Entry]
 Actions=RunInTerminal;
 Categories=RemoteAccess;Network;
@@ -1516,7 +1574,7 @@ Exec=gio launch "$apps/app.viplestream.server.terminal.desktop"
 Icon=application-x-executable
 Name=Run in Terminal
 EOF
-  cat > "$terminal" <<EOF || return 1
+  write_home_file "$terminal" <<EOF || return 1
 [Desktop Entry]
 Name=VipleStream-Server
 Exec=$PREFIX/current/bin/viplestream-server
@@ -1524,7 +1582,7 @@ Terminal=true
 Type=Application
 NoDisplay=true
 EOF
-  chmod -- 644 "$desktop" "$terminal" || return 1
+  as_home_owner chmod -- 644 "$desktop" "$terminal" || return 1
   own_user_path "$desktop"
   own_user_path "$terminal"
   info "Installed desktop files under $apps/."
@@ -1538,8 +1596,8 @@ EOF
   if [ -L "$icon_dest" ]; then
     warn "not replacing symlink $icon_dest"
   elif [ -n "$icon" ]; then
-    if cp -- "$icon" "$icon_dest"; then
-      chmod -- 644 "$icon_dest" || warn "chmod failed: $icon_dest"
+    if write_home_file "$icon_dest" < "$icon"; then
+      as_home_owner chmod -- 644 "$icon_dest" || warn "chmod failed: $icon_dest"
       own_user_path "$icon_dest"
       info "Installed icon $icon_dest."
     else
@@ -1560,8 +1618,8 @@ EOF
       dest_path=$status_dir/$dest_name
       if [ -L "$dest_path" ]; then
         warn "not replacing symlink $dest_path"
-      elif cp -- "$src" "$dest_path"; then
-        chmod -- 644 "$dest_path" || warn "chmod failed: $dest_path"
+      elif write_home_file "$dest_path" < "$src"; then
+        as_home_owner chmod -- 644 "$dest_path" || warn "chmod failed: $dest_path"
         own_user_path "$dest_path"
       else
         warn "could not copy $dest_name"
@@ -1588,7 +1646,9 @@ remove_our_symlink() {
   real_root=$(readlink -f -- "$PREFIX" 2>/dev/null || true)
   case "$real" in
     "$real_root"/*)
-      if [ -w "$(dirname -- "$link")" ] || is_root; then
+      if [ "$CROSS_USER" = 1 ] && [ "$link" != /usr/local/bin/viplestream-server ]; then
+        as_home_owner rm -f -- "$link" || return 1
+      elif [ -w "$(dirname -- "$link")" ] || is_root; then
         rm -f -- "$link" || return 1
       elif [ "$HAVE_SUDO" = 1 ]; then
         as_root rm -f -- "$link" || return 1
@@ -1611,7 +1671,7 @@ remove_user_files() {
   unit_path=$unit_dir/$UNIT_NAME
   if [ -f "$unit_path" ] && [ ! -L "$unit_path" ]; then
     if grep -F -q -- "$PREFIX/current/bin/viplestream-server" "$unit_path" 2>/dev/null; then
-      rm -f -- "$unit_path" || return 1
+      as_home_owner rm -f -- "$unit_path" || return 1
       info "Removed $unit_path."
     fi
   fi
@@ -1623,16 +1683,16 @@ remove_user_files() {
       raw=$(readlink -- "$link" || true)
       case "$raw" in
         *app-app.viplestream.server.service)
-          rm -f -- "$link" || return 1
+          as_home_owner rm -f -- "$link" || return 1
           info "Removed $link."
           ;;
       esac
     fi
   done
   apps=$TARGET_HOME/.local/share/applications
-  rm -f -- "$apps/app.viplestream.server.desktop" "$apps/app.viplestream.server.terminal.desktop" || return 1
+  as_home_owner rm -f -- "$apps/app.viplestream.server.desktop" "$apps/app.viplestream.server.terminal.desktop" || return 1
   icon_dir=$TARGET_HOME/.local/share/icons/hicolor/scalable
-  rm -f -- \
+  as_home_owner rm -f -- \
     "$icon_dir/apps/app.viplestream.server.svg" \
     "$icon_dir/status/app.viplestream.server-tray.svg" \
     "$icon_dir/status/app.viplestream.server-playing.svg" \
@@ -1752,7 +1812,7 @@ do_uninstall() {
   remove_our_symlink /usr/local/bin/viplestream-server || UNINSTALL_PROBLEM=1
   if [ -d "$PREFIX" ]; then
     if [ -L "$PREFIX/current" ]; then
-      if ! rm -f -- "$PREFIX/current"; then
+      if [ "$CROSS_USER" = 1 ] || ! rm -f -- "$PREFIX/current"; then
         if ! place rm -f -- "$PREFIX/current"; then
           warn "could not remove $PREFIX/current"
           UNINSTALL_PROBLEM=1
@@ -1835,6 +1895,9 @@ do_install() {
   else
     DEST=$PREFIX/$VERSION
     place mkdir -p -- "$PREFIX"
+    if [ "$CROSS_USER" = 1 ] && [ "$PREFIX_NEEDS_ROOT" != 1 ] && ! as_home_owner test -w "$PREFIX"; then
+      die "$TARGET_USER cannot write to $PREFIX (an earlier install may have left it owned by root). Remove it, or run install.sh with sudo from that account."
+    fi
     copy_payload
   fi
   switch_current

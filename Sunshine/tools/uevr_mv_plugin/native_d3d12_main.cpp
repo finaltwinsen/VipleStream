@@ -189,6 +189,43 @@ int64_t MsToQpc(int64_t qpf, int64_t ms) {
     return (qpf / 1000ll) * ms + ((qpf % 1000ll) * ms) / 1000ll;
 }
 
+// §REVIEW-1204（U037／U036）：在 timeout_ms 內等 fence 到 value，真的完成才回 true。
+// 事件是 auto-reset；之前逾時留下的 SetEventOnCompletion 登記不會被取消，fence 之後完成時照樣會點亮事件。
+// 所以先 Reset 再登記，而且每次醒來都重查完成值，被舊訊號叫醒就再等剩下的時間。
+// 事件為空或登記失敗一律當成沒等到。裝置移除時完成值是 UINT64_MAX，會當成完成，呼叫端接下來的 Map 自己會失敗。
+bool WaitFenceValueWithin(ID3D12Fence* fence, uint64_t value, HANDLE evt, DWORD timeout_ms) {
+    if (fence == nullptr) {
+        return false;
+    }
+    if (fence->GetCompletedValue() >= value) {
+        return true;
+    }
+    if (evt == nullptr) {
+        return false;
+    }
+    const int64_t qpf      = QueryQpcFreq();
+    const int64_t deadline = QueryQpcNow() + MsToQpc(qpf, static_cast<int64_t>(timeout_ms));
+    ResetEvent(evt);
+    if (FAILED(fence->SetEventOnCompletion(value, evt))) {
+        return false;
+    }
+    for (;;) {
+        if (fence->GetCompletedValue() >= value) {
+            return true;
+        }
+        const int64_t now = QueryQpcNow();
+        if (now >= deadline) {
+            return false;
+        }
+        // 剩餘時間無條件進位成毫秒，剩不到 1 ms 時才不會變成 0 而空轉。
+        const int64_t left_ms = std::min<int64_t>(((deadline - now) * 1000ll + qpf - 1) / qpf, timeout_ms);
+        const DWORD w = WaitForSingleObject(evt, static_cast<DWORD>(left_ms));
+        if (w != WAIT_OBJECT_0 && w != WAIT_TIMEOUT) {
+            return false;
+        }
+    }
+}
+
 // C++20 的 path::u8string() 可能是 std::u8string。轉成 std::string 再拿 char*，兩種標準庫都能過。
 std::string PathToUtf8(const fs::path& path) {
     const auto u8 = path.u8string();
@@ -1025,6 +1062,10 @@ static_assert(sizeof(DownsampleRootConstants) == 96, "DownsampleRootConstants mu
 constexpr uint32_t kDescRingSlots = 64u;
 constexpr uint32_t kDescsPerSlot  = 8u;
 constexpr uint32_t kReadbackSlots = 8u;
+// §REVIEW-1204（U035）：退役物件至少隔幾次 Present 才 Signal（見 SignalRetiredGpuObjectsLocked），
+// 以及一直拿不到 queue／fence 時，隔幾次 Present 才直接放掉（遊戲在途的幀遠少於這個數）。
+constexpr uint64_t kRetireMinPresents      = 3u;
+constexpr uint64_t kRetireFallbackPresents = 64u;
 
 struct ReadbackSlotResources {
     ComPtr<ID3D12Resource> mv8_buf;
@@ -1033,6 +1074,9 @@ struct ReadbackSlotResources {
     uint64_t allocated_mv8_bytes{0};
     uint64_t allocated_color8_bytes{0};
     uint64_t allocated_raw_mv4_bytes{0};
+    // §REVIEW-1204（U036）：最後一次複製的 fence 值，Signal 成功時記下（與 IpcReadbackSlot 同一套）。GPU 到這個值之前不能
+    // 再選這個 slot：dump worker 等到逾時會先放掉 in_use，複製可能還在寫，要更大的緩衝時還會把它換掉。只在 m_mutex 底下讀寫。
+    uint64_t pending_fence_value{0};
     std::atomic<bool> in_use{false};
 };
 
@@ -1410,6 +1454,9 @@ private:
     void CreateTexture2DUavLocked(ID3D12Resource* res, DXGI_FORMAT fmt, D3D12_CPU_DESCRIPTOR_HANDLE base_cpu, uint32_t offset_slots);
     void ReleaseD3D12ResourcesLocked();
     void AbandonAllD3DNoRelease();
+    void RetireGpuObjectLocked(IUnknown* obj);
+    void SignalRetiredGpuObjectsLocked(bool force);
+    void ReleaseRetiredGpuObjectsLocked();
 
     void CheckDumpTriggerFileLocked();
     bool EnsureReadbackSlotBuffersLocked(
@@ -1522,6 +1569,19 @@ private:
     D3D12_RESOURCE_STATES m_assumed_mv_state{D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE};
     D3D12_RESOURCE_STATES m_assumed_depth_state{D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE};
     D3D12_RESOURCE_STATES m_assumed_color_state{D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE};
+
+    // §REVIEW-1204（U035）：退役中的 GPU 物件（見 RetireGpuObjectLocked）。用裸指標自己管參照：
+    // 行程結束時這個佇列整個丟著不碰，解構時也不會去呼叫 Release。只在 m_mutex 底下存取。
+    struct RetiredGpuObject {
+        IUnknown*           obj{nullptr};         // 擁有一個參照
+        ID3D12Fence*        fence{nullptr};       // Signal 之後才有，擁有一個參照
+        uint64_t            fence_value{0};
+        uint64_t            retire_present{0};    // 退役當時的 m_present_count
+        const ID3D12Device* device{nullptr};      // 只拿來比對；obj 本身讓裝置活著，這裡不持有參照
+    };
+    std::deque<RetiredGpuObject>      m_retired_gpu;
+    ComPtr<ID3D12Fence>               m_retire_fence;
+    uint64_t                          m_retire_fence_counter{0};
 
     ComPtr<ID3D12Fence>               m_readback_fence;
     uint64_t                          m_fence_counter{0};
@@ -1652,6 +1712,7 @@ void VipleNativeD3D12MvPlugin::AbandonAllD3DNoRelease() {
     m_out_raw_mv4_tex.Detach();
     m_readback_fence.Detach();
     m_ipc_fence.Detach();
+    m_retire_fence.Detach();  // §REVIEW-1204（U035）：m_retired_gpu 存的是裸指標，解構不會 Release，這裡不用碰它
     for (auto& slot : m_readback_slots) {
         slot.mv8_buf.Detach();
         slot.color8_buf.Detach();
@@ -1744,6 +1805,14 @@ void VipleNativeD3D12MvPlugin::ShutdownWorkers(bool process_terminating) {
     if (!m_abandon_d3d.load(std::memory_order_acquire)) {
         std::lock_guard<std::mutex> lock(m_mutex);
         ReleaseD3D12ResourcesLocked();
+        // §REVIEW-1204（U035）：卸載之後不會再有 Present 來處理退役佇列。已完成的放掉；GPU 可能還在用的
+        // 寧可不放（只漏幾個物件，行程結束時回收），也不在這裡等 GPU（這裡可能在 DllMain 裡）。
+        ReleaseRetiredGpuObjectsLocked();
+        if (!m_retired_gpu.empty()) {
+            LogWarn("[VIPLE-GAME-MV] unloading with %zu retired GPU objects that may still be in use; not releasing them",
+                    m_retired_gpu.size());
+            m_retired_gpu.clear();  // 裸指標，不會呼叫 Release
+        }
     }
 }
 
@@ -1837,6 +1906,10 @@ void VipleNativeD3D12MvPlugin::OnPresent(IDXGISwapChain* swap, uint64_t engine_f
     }
     if (!m_staged_dump_tasks.empty()) {
         SubmitAsyncDumpOnPresentLocked();
+    }
+    if (!m_retired_gpu.empty()) {  // §REVIEW-1204（U035）
+        SignalRetiredGpuObjectsLocked(false);
+        ReleaseRetiredGpuObjectsLocked();
     }
 
     if (m_stats_window_game_frames >= 600) {
@@ -2772,8 +2845,9 @@ bool VipleNativeD3D12MvPlugin::EnsureD3D12PipelineLocked(
         }
     }
     if (!m_out_mv8_tex || !m_out_color8_tex || m_eye_grid_w != eye_grid_w || m_eye_grid_h != eye_grid_h) {
-        m_out_mv8_tex.Reset();
-        m_out_color8_tex.Reset();
+        // §REVIEW-1204（U035）：前幾幀的 command list 可能還在 GPU 上讀寫這兩張（動態解析度會一直走到這裡），不能直接 Reset。
+        RetireGpuObjectLocked(m_out_mv8_tex.Detach());
+        RetireGpuObjectLocked(m_out_color8_tex.Detach());
         const uint32_t sbs_w = eye_grid_w * 2u;
         const uint32_t sbs_h = eye_grid_h;
         D3D12_HEAP_PROPERTIES default_heap{};
@@ -2808,7 +2882,7 @@ bool VipleNativeD3D12MvPlugin::EnsureD3D12PipelineLocked(
     }
     if (want_raw_mv4 && raw_mv4_eye_w > 0 && raw_mv4_eye_h > 0) {
         if (!m_out_raw_mv4_tex || m_raw_mv4_eye_w != raw_mv4_eye_w || m_raw_mv4_eye_h != raw_mv4_eye_h) {
-            m_out_raw_mv4_tex.Reset();
+            RetireGpuObjectLocked(m_out_raw_mv4_tex.Detach());  // §REVIEW-1204（U035）：同上
             const uint32_t raw_sbs_w = raw_mv4_eye_w * 2u;
             const uint32_t raw_sbs_h = raw_mv4_eye_h;
             D3D12_HEAP_PROPERTIES default_heap{};
@@ -2977,32 +3051,106 @@ void VipleNativeD3D12MvPlugin::CreateTexture2DUavLocked(
     m_device->CreateUnorderedAccessView(res, nullptr, &uav_desc, dst);
 }
 
+// §REVIEW-1204（U035）：遊戲的 command list 不替我們錄進去的物件加參照，物件要活到 GPU 做完。換尺寸、換裝置時改交到這裡
+// （接手 Detach 出來的那個參照），等遊戲佇列上的 fence 過了才 Release。obj 可以是空的。
+void VipleNativeD3D12MvPlugin::RetireGpuObjectLocked(IUnknown* obj) {
+    if (obj == nullptr) {
+        return;
+    }
+    RetiredGpuObject r{};
+    r.obj            = obj;
+    r.retire_present = m_present_count;
+    r.device         = m_device.Get();
+    m_retired_gpu.push_back(r);
+}
+
+// 在遊戲佇列上替退役物件補一個 Signal。IPC／dump 的 fence 只在有讀回時才 Signal，沒連上 server 也會 Dispatch，所以另外用一支。
+// 平常隔 kRetireMinPresents 次 Present 才 Signal，讓退役前已錄好、還沒送出的 command list 先送出，Signal 才排在它們後面。
+// force＝不等，換裝置與卸載用（之後就拿不到這條佇列）。
+void VipleNativeD3D12MvPlugin::SignalRetiredGpuObjectsLocked(bool force) {
+    const auto due = [this, force](const RetiredGpuObject& r) {
+        return r.fence == nullptr && r.device == m_device.Get() &&
+               (force || m_present_count - r.retire_present >= kRetireMinPresents);
+    };
+    if (std::none_of(m_retired_gpu.begin(), m_retired_gpu.end(), due)) {
+        return;
+    }
+    ComPtr<ID3D12CommandQueue> cmd_queue;
+    {
+        std::lock_guard<std::mutex> qlock(m_queue_mutex);
+        cmd_queue = m_game_queue;
+    }
+    if (!cmd_queue || !m_device) {
+        return;
+    }
+    if (!m_retire_fence) {
+        if (FAILED(m_device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&m_retire_fence)))) {
+            return;
+        }
+        m_retire_fence_counter = 0;
+    }
+    const uint64_t fv = m_retire_fence_counter + 1u;
+    if (FAILED(cmd_queue->Signal(m_retire_fence.Get(), fv))) {
+        return;
+    }
+    m_retire_fence_counter = fv;
+    for (auto& r : m_retired_gpu) {
+        if (due(r)) {
+            r.fence = m_retire_fence.Get();
+            r.fence->AddRef();
+            r.fence_value = fv;
+        }
+    }
+}
+
+// 放掉 GPU 已經用完的。裝置移除時完成值是 UINT64_MAX，會直接放掉。
+void VipleNativeD3D12MvPlugin::ReleaseRetiredGpuObjectsLocked() {
+    for (auto it = m_retired_gpu.begin(); it != m_retired_gpu.end();) {
+        const bool done = (it->fence != nullptr)
+                              ? (it->fence->GetCompletedValue() >= it->fence_value)
+                              : (m_present_count - it->retire_present >= kRetireFallbackPresents);
+        if (!done) {
+            ++it;
+            continue;
+        }
+        it->obj->Release();
+        if (it->fence != nullptr) {
+            it->fence->Release();
+        }
+        it = m_retired_gpu.erase(it);
+    }
+}
+
 void VipleNativeD3D12MvPlugin::ReleaseD3D12ResourcesLocked() {
-    m_pso.Reset();
-    m_pso_raw_mv4.Reset();
-    m_root_sig.Reset();
-    m_srv_uav_heap.Reset();
-    m_dummy_tex.Reset();
-    m_out_mv8_tex.Reset();
-    m_out_color8_tex.Reset();
-    m_out_raw_mv4_tex.Reset();
-    m_readback_fence.Reset();
-    m_ipc_fence.Reset();
+    // §REVIEW-1204（U035）：在途的 command list 與 Signal 可能還用著這些物件，全部走退役佇列。
+    RetireGpuObjectLocked(m_pso.Detach());
+    RetireGpuObjectLocked(m_pso_raw_mv4.Detach());
+    RetireGpuObjectLocked(m_root_sig.Detach());
+    RetireGpuObjectLocked(m_srv_uav_heap.Detach());
+    RetireGpuObjectLocked(m_dummy_tex.Detach());
+    RetireGpuObjectLocked(m_out_mv8_tex.Detach());
+    RetireGpuObjectLocked(m_out_color8_tex.Detach());
+    RetireGpuObjectLocked(m_out_raw_mv4_tex.Detach());
+    RetireGpuObjectLocked(m_readback_fence.Detach());
+    RetireGpuObjectLocked(m_ipc_fence.Detach());
     for (auto& slot : m_readback_slots) {
-        slot.mv8_buf.Reset();
-        slot.color8_buf.Reset();
-        slot.raw_mv4_buf.Reset();
+        RetireGpuObjectLocked(slot.mv8_buf.Detach());
+        RetireGpuObjectLocked(slot.color8_buf.Detach());
+        RetireGpuObjectLocked(slot.raw_mv4_buf.Detach());
         slot.allocated_mv8_bytes = 0;
         slot.allocated_color8_bytes = 0;
         slot.allocated_raw_mv4_bytes = 0;
+        slot.pending_fence_value = 0;
         slot.in_use.store(false, std::memory_order_release);
     }
     for (auto& slot : m_ipc_rb_slots) {
-        slot.mv8_buf.Reset();
+        RetireGpuObjectLocked(slot.mv8_buf.Detach());
         slot.allocated_bytes = 0;
         slot.pending_fence_value = 0;
         slot.in_use.store(false, std::memory_order_release);
     }
+    SignalRetiredGpuObjectsLocked(true);  // 要在下面放掉 m_game_queue 與 m_device 之前
+    m_retire_fence.Reset();               // 下一個裝置要自己的 fence；退役佇列裡的每一筆各有參照
     m_staged_dump_tasks.clear();
     m_staged_ipc_tasks.clear();
     {
@@ -3138,10 +3286,12 @@ void VipleNativeD3D12MvPlugin::RecordCompleteStereoDumpToReadbackLocked(ID3D12Gr
         return;
     }
     const bool copy_raw_mv4 = (m_dump_raw_mv4 && m_out_raw_mv4_tex && m_raw_mv4_eye_w > 0 && m_raw_mv4_eye_h > 0);
+    const uint64_t completed_fv = m_readback_fence ? m_readback_fence->GetCompletedValue() : 0u;
     uint32_t chosen = UINT32_MAX;
     for (uint32_t i = 0; i < kReadbackSlots; ++i) {
         uint32_t candidate = (m_readback_cursor + i) % kReadbackSlots;
-        if (!m_readback_slots[candidate].in_use.load(std::memory_order_acquire)) {
+        if (!m_readback_slots[candidate].in_use.load(std::memory_order_acquire) &&
+            completed_fv >= m_readback_slots[candidate].pending_fence_value) {  // §REVIEW-1204（U036）
             chosen = candidate;
             m_readback_cursor = (candidate + 1u) % kReadbackSlots;
             break;
@@ -3245,11 +3395,12 @@ void VipleNativeD3D12MvPlugin::SubmitAsyncDumpOnPresentLocked() {
         LogWarn("[VIPLE-GAME-MV] no command queue at present; dump readback not signaled");
         return;
     }
-    const uint64_t fv = ++m_fence_counter;
+    const uint64_t fv = m_fence_counter + 1u;
     if (FAILED(cmd_queue->Signal(m_readback_fence.Get(), fv))) {
         LogError("[VIPLE-GAME-MV] CommandQueue::Signal failed on present");
         return;
     }
+    m_fence_counter = fv;  // §REVIEW-1204（U036）：Signal 成功才算數
     {
         std::lock_guard<std::mutex> qlock(m_dump_queue_mutex);
         while (!m_staged_dump_tasks.empty()) {
@@ -3257,6 +3408,9 @@ void VipleNativeD3D12MvPlugin::SubmitAsyncDumpOnPresentLocked() {
             m_staged_dump_tasks.pop_front();
             task.fence_value = fv;
             task.present_frame_index = m_present_count;
+            if (task.readback_slot < kReadbackSlots) {
+                m_readback_slots[task.readback_slot].pending_fence_value = fv;
+            }
             m_dump_queue.push_back(std::move(task));
         }
     }
@@ -3326,11 +3480,11 @@ void VipleNativeD3D12MvPlugin::ProcessDumpTaskOnWorker(const FrameDumpMetadata& 
         return;
     }
 
-    if (fence->GetCompletedValue() < task.fence_value) {
-        if (m_fence_event != nullptr &&
-            SUCCEEDED(fence->SetEventOnCompletion(task.fence_value, m_fence_event))) {
-            WaitForSingleObject(m_fence_event, 2000);
-        }
+    // §REVIEW-1204（U036）：GPU 還沒寫完就不讀、不寫檔。slot 可以先放掉，pending_fence_value 會擋到 GPU 做完才重用。
+    if (!WaitFenceValueWithin(fence.Get(), task.fence_value, m_fence_event, 2000u)) {
+        LogWarn("[VIPLE-GAME-MV] dump readback fence not reached within 2000 ms; skipping seq=%u", task.dump_seq_index);
+        release_slot();
+        return;
     }
 
     const fs::path dump_dir = m_plugin_dir / L"dump";
@@ -4403,21 +4557,12 @@ void VipleNativeD3D12MvPlugin::ProcessIpcPublishTaskOnWorker(IpcPublishTask& tas
         release_rb_slot();
         return;
     }
-    if (task.fence->GetCompletedValue() < task.fence_value) {
-        if (m_ipc_fence_event == nullptr ||
-            FAILED(task.fence->SetEventOnCompletion(task.fence_value, m_ipc_fence_event))) {
-            m_ipc_frames_dropped_gpu_late.fetch_add(1, std::memory_order_relaxed);
-            m_ipc_window_dropped_gpu_late.fetch_add(1, std::memory_order_relaxed);
-            release_rb_slot();
-            return;
-        }
-        const DWORD w = WaitForSingleObject(m_ipc_fence_event, kIpcFenceWaitTimeoutMs);
-        if (w != WAIT_OBJECT_0 || task.fence->GetCompletedValue() < task.fence_value) {
-            m_ipc_frames_dropped_gpu_late.fetch_add(1, std::memory_order_relaxed);
-            m_ipc_window_dropped_gpu_late.fetch_add(1, std::memory_order_relaxed);
-            release_rb_slot();
-            return;
-        }
+    // §REVIEW-1204（U037）：以前等到一次逾時之後，留在事件上的舊訊號會讓後面每一幀的等待立刻醒來、被當成 GPU 太慢丟掉。
+    if (!WaitFenceValueWithin(task.fence.Get(), task.fence_value, m_ipc_fence_event, kIpcFenceWaitTimeoutMs)) {
+        m_ipc_frames_dropped_gpu_late.fetch_add(1, std::memory_order_relaxed);
+        m_ipc_window_dropped_gpu_late.fetch_add(1, std::memory_order_relaxed);
+        release_rb_slot();
+        return;
     }
     const int64_t gpu_done_qpc = QueryQpcNow();
     std::shared_ptr<IpcMappedSession> sess = GetActiveIpcSession();

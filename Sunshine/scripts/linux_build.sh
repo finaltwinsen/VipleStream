@@ -44,6 +44,12 @@ function detect_nvcc_path() {
     return 0
   fi
 
+  # §REVIEW-1204 U438#3：Arch／CachyOS 的 cuda 套件裝在 /opt/cuda，重新登入之前不在 PATH 裡。
+  if [[ -x "/opt/cuda/bin/nvcc" ]]; then
+    echo "/opt/cuda/bin/nvcc"
+    return 0
+  fi
+
   # No CUDA found
   return 1
 }
@@ -378,6 +384,12 @@ function install_cuda() {
     return
   fi
 
+  # §REVIEW-1204 U438#3：Arch／CachyOS 沒有定義安裝器版號（CUDA 由 pacman 裝）。硬組網址會抓空版號，wget 失敗就中止整個建置。
+  if [[ -z "${cuda_version}" ]] || [[ -z "${cuda_build}" ]]; then
+    echo "No CUDA installer version is defined for ${distro}; skipping the CUDA toolkit download."
+    return 0
+  fi
+
   local cuda_override_arg=""
   if [[ "$distro" == "fedora" ]]; then
     cuda_override_arg="--override"
@@ -590,7 +602,13 @@ function run_step_cmake() {
   # Detect CUDA path using the reusable function
   nvcc_path=""
   if [[ "$skip_cuda" == 0 ]]; then
-    nvcc_path=$(detect_nvcc_path)
+    # §REVIEW-1204 U438#3：沒有 || true 時，找不到 nvcc 會被 set -e 無聲中止。沒有安裝器可用的發行版改成不帶 CUDA 建置，
+    # 其他發行版照舊失敗（由 CMake 說明找不到 CUDA）。
+    nvcc_path=$(detect_nvcc_path) || true
+    if [[ -z "$nvcc_path" ]] && [[ -z "${cuda_version}" ]]; then
+      echo "nvcc not found (checked PATH, ${build_dir}/cuda and /opt/cuda); building without CUDA. Install the ${distro} cuda package to enable it."
+      skip_cuda=1
+    fi
   fi
 
   #set gcc version based on distros
@@ -624,7 +642,13 @@ function run_step_cmake() {
   # 2.23 from intel/libva source build into /usr/local/lib.  Force the linker
   # to look there first so the symbol resolves.
   cmake_args+=("-DCMAKE_PREFIX_PATH=/usr/local")
-  cmake_args+=("-DCMAKE_EXE_LINKER_FLAGS=-L/usr/local/lib -Wl,-rpath,/usr/local/lib")
+  # §REVIEW-1204 U438#1：只有這台真的自備那份 libva 時才加。無條件加的話，發佈的 server 會帶 RUNPATH /usr/local/lib，
+  # 先載入使用者機器上那裡的同名函式庫。不加時也要明講空值：既有建置目錄的 CMakeCache 會留著舊旗標。
+  local exe_linker_flags=""
+  if [[ -e "/usr/local/lib/libva.so.2" ]]; then
+    exe_linker_flags="-L/usr/local/lib -Wl,-rpath,/usr/local/lib"
+  fi
+  cmake_args+=("-DCMAKE_EXE_LINKER_FLAGS=${exe_linker_flags}")
   if [[ "$skip_libva" == 1 ]]; then
     cmake_args+=("-DSUNSHINE_ENABLE_VAAPI=OFF")
   fi
