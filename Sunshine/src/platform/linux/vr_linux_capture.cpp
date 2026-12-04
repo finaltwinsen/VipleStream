@@ -182,6 +182,9 @@ namespace platf::linux_vr {
 
   struct CaptureServer::Impl {
     std::string path;
+    /// 這個 server 真的把 socket 綁在 path 上了（listen 成功）。stop() 只在這時才刪 path：路徑可以由設定指定
+    /// （vr_linux_capture_socket），指到一個既有的普通檔時 start() 會拒絕，結束時不能把別人的檔刪掉。
+    bool bound = false;
     std::string error;
     int listen_fd = -1;
     int client_fd = -1;
@@ -505,6 +508,7 @@ namespace platf::linux_vr {
       return false;
     }
     impl_->listen_fd = fd;
+    impl_->bound = true;
     impl_->thread = std::thread([this] {
       impl_->thread_main();
     });
@@ -539,9 +543,10 @@ namespace platf::linux_vr {
       ::close(impl_->listen_fd);
       impl_->listen_fd = -1;
     }
-    if (!impl_->path.empty()) {
+    if (impl_->bound && !impl_->path.empty()) {
       ::unlink(impl_->path.c_str());
     }
+    impl_->bound = false;
   }
 
   bool CaptureServer::wait_event(Event &event, std::chrono::milliseconds timeout) {

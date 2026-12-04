@@ -321,6 +321,48 @@ namespace platf::linux_vr {
     return pic;
   }
 
+  // §REVIEW-1204 U002#2：與 nvenc_base.cpp 的 pin_level_for_reconfigure 同一套抽取（HEVC 部分）。
+  // 找 nal_unit_type 33（SPS），跳過 2 bytes NAL 標頭，去掉 emulation prevention（00 00 03 的 03）後取前 13 bytes：
+  // [0] vps_id／max_sub_layers／nesting，[1] profile_space(2) tier(1) profile_idc(5)，[2..5] compatibility flags，
+  // [6..11] constraint flags，[12] general_level_idc。
+  HevcLevelTier parse_hevc_sps_level_tier(const uint8_t *data, size_t size) {
+    HevcLevelTier result;
+    if (data == nullptr) {
+      return result;
+    }
+    for (size_t i = 0; i + 3 < size; ++i) {
+      if (data[i] != 0 || data[i + 1] != 0 || data[i + 2] != 1) {
+        continue;
+      }
+      const size_t nal = i + 3;
+      if (((data[nal] >> 1) & 0x3Fu) != 33u) {
+        continue;
+      }
+      uint8_t rbsp[13] {};
+      size_t got = 0;
+      int zeros = 0;
+      for (size_t k = nal + 2; k < size && got < sizeof(rbsp); ++k) {
+        if (zeros >= 2 && data[k] <= 1) {
+          break;  // 下一個 NAL 的 start code（00 00 00／00 00 01）
+        }
+        if (zeros >= 2 && data[k] == 3) {
+          zeros = 0;
+          continue;
+        }
+        zeros = data[k] == 0 ? zeros + 1 : 0;
+        rbsp[got++] = data[k];
+      }
+      if (got < sizeof(rbsp)) {
+        return result;
+      }
+      result.high_tier = ((rbsp[1] >> 5) & 1u) != 0;
+      result.level_idc = rbsp[12];
+      result.ok = result.level_idc > 0;
+      return result;
+    }
+    return result;
+  }
+
   struct NvencCuda::Impl {
     std::string error;
     HevcParams params;
@@ -340,6 +382,15 @@ namespace platf::linux_vr {
     NV_ENC_REGISTER_RESOURCE registered {};
     bool bitstream_live = false;
     bool registered_live = false;
+
+    // §REVIEW-1204 U002#2：nvEncReconfigureEncoder 要整份初始化參數，open() 成功時留一份（只在 reconfigure 成功時更新）。
+    // stored_init.encodeConfig 指向 stored_cfg；Impl 在 heap 上，位址在整個生命期不變。
+    NV_ENC_CONFIG stored_cfg {};
+    NV_ENC_INITIALIZE_PARAMS stored_init {};
+    bool level_pinned = false;
+    uint32_t unpinned_level = 0;
+    uint32_t unpinned_tier = 0;
+    uint64_t reconfigures = 0;  ///< 這個編碼器成功改過幾次碼率（第一次印 info，之後 debug）
 
     struct Slot {
       CUexternalMemory memory = nullptr;
@@ -400,6 +451,46 @@ namespace platf::linux_vr {
           slot.memory = nullptr;
         }
       }
+    }
+
+    // §REVIEW-1204 U002#2（比照 nvenc_base.cpp 的 §SF-PARAMSETS）：level／tier 交給 NVENC 自動選時，中途改碼率會讓它照新碼率
+    // 重選，下一張 IDR 的 VPS／SPS 就跟著變；Steam Frame 的硬體解碼器（iris＋v4l2m2m）看到參數集改變會永久卡住。
+    // 初始化之後讀回實際寫出的 SPS，把 level／tier 寫死進 reconfigure 用的設定。碼率只在建立值（vr_abr_ceiling_kbps）以下調，
+    // 建立時選出的 level／tier 夠用。讀不到就不固定（照舊自動選），只記 warning。呼叫時 CUDA context 要在目前執行緒上。
+    void pin_level_for_reconfigure() {
+      level_pinned = false;
+      NV_ENC_CONFIG_HEVC &hevc = stored_cfg.encodeCodecConfig.hevcConfig;
+      if (hevc.level != NV_ENC_LEVEL_AUTOSELECT) {
+        return;  // 已經明確指定，本來就不會變
+      }
+      NvencApi &nv = nvenc_api();
+      if (nv.fn.nvEncGetSequenceParams == nullptr) {
+        BOOST_LOG(warning) << "[VIPLE-VR-LINUX] nvEncGetSequenceParams missing; HEVC level not pinned (a bitrate change may change the SPS)";
+        return;
+      }
+      std::vector<uint8_t> header(1024);
+      uint32_t header_size = 0;
+      NV_ENC_SEQUENCE_PARAM_PAYLOAD payload {};
+      payload.version = NV_ENC_SEQUENCE_PARAM_PAYLOAD_VER;
+      payload.inBufferSize = static_cast<uint32_t>(header.size());
+      payload.spsppsBuffer = header.data();
+      payload.outSPSPPSPayloadSize = &header_size;
+      if (nv.fn.nvEncGetSequenceParams(encoder, &payload) != NV_ENC_SUCCESS) {
+        BOOST_LOG(warning) << "[VIPLE-VR-LINUX] nvEncGetSequenceParams failed; HEVC level not pinned (a bitrate change may change the SPS)";
+        return;
+      }
+      const HevcLevelTier parsed = parse_hevc_sps_level_tier(header.data(), std::min<size_t>(header_size, header.size()));
+      if (!parsed.ok) {
+        BOOST_LOG(warning) << "[VIPLE-VR-LINUX] SPS not found in the sequence header (" << header_size << " bytes); HEVC level not pinned";
+        return;
+      }
+      unpinned_level = hevc.level;
+      unpinned_tier = hevc.tier;
+      hevc.level = parsed.level_idc;
+      hevc.tier = parsed.high_tier ? NV_ENC_TIER_HEVC_HIGH : NV_ENC_TIER_HEVC_MAIN;
+      level_pinned = true;
+      BOOST_LOG(info) << "[VIPLE-VR-LINUX] pinned HEVC level_idc=" << parsed.level_idc << " tier=" << (parsed.high_tier ? "high" : "main")
+                      << " for mid-stream bitrate changes";
     }
   };
 
@@ -636,6 +727,10 @@ namespace platf::linux_vr {
       apply_hevc(cfg, ip, attempts[attempt]);
       if (nv.fn.nvEncInitializeEncoder(impl_->encoder, &ip) == NV_ENC_SUCCESS) {
         impl_->params = attempts[attempt];
+        // §REVIEW-1204 U002#2：cfg／ip 是這一圈的區域變數，reconfigure_bitrate 要用同一份，抄進 Impl
+        impl_->stored_cfg = cfg;
+        impl_->stored_init = ip;
+        impl_->stored_init.encodeConfig = &impl_->stored_cfg;
         initialized = true;
         break;
       }
@@ -645,6 +740,8 @@ namespace platf::linux_vr {
     if (!initialized) {
       return fail("nvEncInitializeEncoder failed");
     }
+    // §REVIEW-1204 U002#2：中途改碼率不可讓參數集變（見 pin_level_for_reconfigure）。context 這時還在目前執行緒上
+    impl_->pin_level_for_reconfigure();
 
     impl_->bitstream = {};
     impl_->bitstream.version = NV_ENC_CREATE_BITSTREAM_BUFFER_VER;
@@ -947,6 +1044,87 @@ namespace platf::linux_vr {
     return frame;
   }
 
+  // §REVIEW-1204 U002#2：以前沒有這個入口，碼率整場停在 open() 的值（VR 是 vr_abr_ceiling_kbps＝150 Mbps 的 CBR），
+  // ABR、client 改碼率、半速換算全都沒進編碼器。做法比照 Windows 的 nvenc_base::reconfigure_bitrate（VR 走平滑過渡）。
+  bool NvencCuda::reconfigure_bitrate(uint32_t bitrate_kbps) {
+    if (impl_->encoder == nullptr || impl_->stored_init.encodeConfig == nullptr) {
+      impl_->set_error("reconfigure_bitrate: encoder is not open");
+      return false;
+    }
+    // 範圍與式子跟 assemble_hevc_params 相同：CBR、average＝max、VBV＝一張（照編碼器建立時的幀率）
+    if (bitrate_kbps == 0 || bitrate_kbps > 800000u) {
+      impl_->set_error("reconfigure_bitrate: bitrate_kbps out of range (" + std::to_string(bitrate_kbps) + ")");
+      return false;
+    }
+    NvencApi &nv = nvenc_api();
+    if (nv.fn.nvEncReconfigureEncoder == nullptr) {
+      impl_->set_error("reconfigure_bitrate: nvEncReconfigureEncoder is missing");
+      return false;
+    }
+    const uint32_t fps = std::max<uint32_t>(1u, impl_->stored_init.frameRateNum);
+    const uint32_t average = bitrate_kbps * 1000u;
+    const uint32_t vbv = average / fps;
+    NV_ENC_CONFIG cfg = impl_->stored_cfg;
+    if (cfg.rcParams.averageBitRate == average && cfg.rcParams.maxBitRate == average && cfg.rcParams.vbvBufferSize == vbv) {
+      return true;  // 編碼器已經是這個值（例如半速換算後重送同一個值），不必再叫驅動
+    }
+    const uint32_t old_kbps = cfg.rcParams.averageBitRate / 1000u;
+    cfg.rcParams.averageBitRate = average;
+    cfg.rcParams.maxBitRate = average;
+    cfg.rcParams.vbvBufferSize = vbv;
+    cfg.rcParams.vbvInitialDelay = vbv;
+
+    if (!impl_->push()) {
+      return false;
+    }
+    const auto send_reconfigure = [&]() {
+      NV_ENC_RECONFIGURE_PARAMS reconfigure {};
+      reconfigure.version = NV_ENC_RECONFIGURE_PARAMS_VER;
+      reconfigure.reInitEncodeParams = impl_->stored_init;
+      reconfigure.reInitEncodeParams.encodeConfig = &cfg;
+      // resetEncoder：標頭寫 enablePTD=1（這裡是）時驅動會把這一張強制成 IDR；forceIDR：直接插 IDR。兩個都不開——
+      // VR 降碼平滑過渡，恢復交給 intra refresh（Windows video.cpp 的 VR 分支同樣 cut_idr=false）。
+      reconfigure.resetEncoder = 0;
+      reconfigure.forceIDR = 0;
+      return nv.fn.nvEncReconfigureEncoder(impl_->encoder, &reconfigure);
+    };
+    NVENCSTATUS status = send_reconfigure();
+    bool unpinned = false;
+    if (status != NV_ENC_SUCCESS && impl_->level_pinned) {
+      // §SF-PARAMSETS 同一條退路：固定的 level／tier 被拒時改回自動選擇再送一次，碼率控制不因固定而失效
+      BOOST_LOG(warning) << "[VIPLE-VR-LINUX] bitrate reconfigure to " << bitrate_kbps << " kbps rejected with pinned level/tier (status="
+                         << static_cast<int>(status) << "), retrying with auto-selected level";
+      cfg.encodeCodecConfig.hevcConfig.level = impl_->unpinned_level;
+      cfg.encodeCodecConfig.hevcConfig.tier = impl_->unpinned_tier;
+      status = send_reconfigure();
+      unpinned = status == NV_ENC_SUCCESS;
+    }
+    const char *detail = status != NV_ENC_SUCCESS && nv.fn.nvEncGetLastErrorString != nullptr ? nv.fn.nvEncGetLastErrorString(impl_->encoder) : nullptr;
+    impl_->pop();
+    if (status != NV_ENC_SUCCESS) {
+      // 本機的 stored_cfg／params 沒動：編碼器仍是原本的碼率，呼叫端不可記成已套用
+      impl_->set_error("nvEncReconfigureEncoder failed for " + std::to_string(bitrate_kbps) + " kbps (status=" +
+                       std::to_string(static_cast<int>(status)) + ") " + (detail != nullptr ? detail : ""));
+      return false;
+    }
+    impl_->stored_cfg = cfg;
+    if (unpinned) {
+      impl_->level_pinned = false;
+    }
+    impl_->params.average_bitrate_bps = average;
+    impl_->params.max_bitrate_bps = average;
+    impl_->params.vbv_buffer_size = vbv;
+    impl_->params.vbv_initial_delay = vbv;
+    // 平滑過渡在 VR 一秒可能好幾次：第一次印 info（實機驗證看得到這條路有作用），之後 debug（同 Windows）
+    if (impl_->reconfigures++ == 0) {
+      BOOST_LOG(info) << "[VIPLE-VR-LINUX] bitrate reconfigured " << old_kbps << " -> " << bitrate_kbps << " kbps (vbv=" << vbv
+                      << ", smooth, level " << (impl_->level_pinned ? "pinned" : "auto") << "); later changes log at debug";
+    } else {
+      BOOST_LOG(debug) << "[VIPLE-VR-LINUX] bitrate reconfigured " << old_kbps << " -> " << bitrate_kbps << " kbps (vbv=" << vbv << ", smooth)";
+    }
+    return true;
+  }
+
   void NvencCuda::close() {
     if (impl_ == nullptr) {
       return;
@@ -973,6 +1151,11 @@ namespace platf::linux_vr {
     impl_->encoder = nullptr;
     impl_->registered = {};
     impl_->bitstream = {};
+    // §REVIEW-1204 U002#2：reconfigure 用的那份跟著編碼器一起作廢
+    impl_->stored_cfg = {};
+    impl_->stored_init = {};
+    impl_->level_pinned = false;
+    impl_->reconfigures = 0;
     if (impl_->nv12 != 0 && cu.cuMemFree != nullptr) {
       cu.cuMemFree(impl_->nv12);
       impl_->nv12 = 0;

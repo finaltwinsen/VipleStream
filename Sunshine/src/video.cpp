@@ -2835,7 +2835,8 @@ namespace video {
     safe::signal_t &reinit_event,
     const encoder_t &encoder,
     void *channel_data,
-    int *qsv_rebuild_kbps = nullptr
+    int *qsv_rebuild_kbps = nullptr,
+    int *applied_kbps = nullptr
   ) {
     // §QSV-ABR：上一輪因為碼率改變而重建時，用那個碼率建立，不要回到 session 起始碼率又被調降一次。
     if (qsv_rebuild_kbps && *qsv_rebuild_kbps > 0) {
@@ -3111,12 +3112,34 @@ namespace video {
         }
         return false;
       }
+#if defined(__linux__)
+      // §REVIEW-1204 U002#2：Linux VR 擷取的 session（NvencCuda）上面三個 dynamic_cast 都落空，以前直接走到最後的 return true：
+      // 編碼器整場停在建立時的碼率（vr_abr_fast 時是 vr_abr_ceiling_kbps），last_applied_bitrate_kbps 卻記成新值。
+      // 跟 Windows 的 VR NVENC 一樣平滑過渡（不 reset、不 IDR），半速時同樣交乘過分頻的 enc_kbps；驅動接受才回 true。
+      if (const int linux_vr = platf::linux_vr::reconfigure_bitrate_if_ours(*session, enc_kbps); linux_vr != 1) {
+        if (linux_vr != 0) {
+          return false;  // NvencCuda 已印 [VIPLE-VR-LINUX] 失敗原因；呼叫端會留住上一個已套用的值
+        }
+        abr_signals::enc_kbps.store(enc_kbps, std::memory_order_relaxed);
+        return true;
+      }
+#endif
       if (auto pyro_session = dynamic_cast<pyrowave::pyrowave_encode_session_t *>(session.get())) {
         pyro_session->reconfigure_bitrate(kbps, config.framerate / div);
         abr_signals::enc_kbps.store(kbps, std::memory_order_relaxed);
       }
       return true;
     };
+    // §REVIEW-1204：編碼器在場次中途重建（解析度、HDR、擷取裝置改變）時，新的編碼器從場次建立時的碼率起跑；控制器的值沒變就
+    // 不會重送，經 Tailscale 這類窄路徑等於突然跳回上限（VR 是 150 Mbps）。把上一個編碼器實際套用的值先套回去。
+    // QuickSync 有自己的重建路徑（上面的 qsv_rebuild_kbps）。
+    if (applied_kbps && *applied_kbps > 0 && *applied_kbps != last_applied_bitrate_kbps && !qsv_rebuild_mode) {
+      const int carry_kbps = *applied_kbps;
+      if (apply_encoder_bitrate(carry_kbps, carry_kbps < last_applied_bitrate_kbps)) {
+        BOOST_LOG(info) << "[VIPLE-ABR] rebuilt encoder continues at " << carry_kbps << " kbps (session start was " << last_applied_bitrate_kbps << ')';
+        last_applied_bitrate_kbps = carry_kbps;
+      }
+    }
     // 編碼器在半速期間重建（解析度／格式變更）時，新的編碼器是照全速建立的：一開始就換算一次
     if (vr_state && (config.captureSource == 1 || config.captureSource == 2) && vr_state->rate_div() > 1) {
       vr_enc_div = vr_state->rate_div();
@@ -3352,6 +3375,9 @@ namespace video {
           bool isDecrease = *newBitrateKbps < last_applied_bitrate_kbps;
           if (apply_encoder_bitrate(*newBitrateKbps, isDecrease)) {
             last_applied_bitrate_kbps = *newBitrateKbps;
+            if (applied_kbps) {
+              *applied_kbps = last_applied_bitrate_kbps;  // 編碼器重建時從這裡接著跑
+            }
           } else {
             BOOST_LOG(warning) << "[VIPLE-ABR] encoder did not take " << *newBitrateKbps << " kbps - keeping "
                                << last_applied_bitrate_kbps << " kbps as the applied value";
@@ -4107,6 +4133,7 @@ namespace video {
     // 很快就返回、又不是顯示器重新初始化造成的，算一次快速失敗：之後每次多等一點，連續 30 次就結束這條串流。
     int fast_failures = 0;
     int qsv_rebuild_kbps = 0;  // §QSV-ABR：QuickSync 因碼率改變而重建時，下一個編碼器用的碼率
+    int applied_kbps = 0;  // §REVIEW-1204：最後一次真的套用的碼率（0＝還沒改過），編碼器重建時沿用
 
     while (!shutdown_event->peek() && images->running()) {
       // Wait for the main capture event when the display is being reinitialized
@@ -4160,7 +4187,8 @@ namespace video {
         ref->reinit_event,
         *ref->encoder_p,
         channel_data,
-        &qsv_rebuild_kbps
+        &qsv_rebuild_kbps,
+        &applied_kbps
       );
       if (shutdown_event->peek() || !images->running()) {
         break;

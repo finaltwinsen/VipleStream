@@ -323,6 +323,14 @@ namespace platf::linux_vr {
         return true;
       }
 
+      // §REVIEW-1204 U002#2：apply_encoder_bitrate 在 encode_run 的編碼執行緒呼叫（跟 encode_one 同一條），不需要鎖
+      bool reconfigure_bitrate(int kbps) {
+        if (!device_ || !device_->enc.is_open() || kbps <= 0) {
+          return false;
+        }
+        return device_->enc.reconfigure_bitrate(static_cast<uint32_t>(kbps));
+      }
+
       int encode_one(
         int64_t frame_nr,
         safe::mail_raw_t::queue_t<video::packet_t> &packets,
@@ -752,6 +760,14 @@ namespace platf::linux_vr {
       return 1;
     }
     return ours->encode_one(frame_nr, packets, channel_data, frame_timestamp, vr_meta);
+  }
+
+  int reconfigure_bitrate_if_ours(video::encode_session_t &session, int bitrate_kbps) {
+    auto *ours = dynamic_cast<linux_vr_session_t *>(&session);
+    if (ours == nullptr) {
+      return 1;
+    }
+    return ours->reconfigure_bitrate(bitrate_kbps) ? 0 : -1;
   }
 
   bool encoder_supports_intra_refresh() {

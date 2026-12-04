@@ -1426,7 +1426,7 @@ float4 main_ps(VSOut i) : SV_Target {
       }
     };
 
-    // 回傳 1＝到值，0＝逾時，-1＝裝置遺失。只在 CPU 等，不呼叫 ID3D11DeviceContext4::Wait。
+    // 回傳 1＝到值，0＝還沒到（逾時，或被舊登記提早叫醒），-1＝裝置遺失。只在 CPU 等，不呼叫 ID3D11DeviceContext4::Wait。
     auto wait_fence = [&](ID3D11Fence *fence, uint64_t value, uint32_t ms, uint64_t &observed) -> int {
       observed = 0;
       if (!fence) {
@@ -1447,15 +1447,15 @@ float4 main_ps(VSOut i) : SV_Target {
         }
         return observed >= value ? 1 : 0;
       }
-      const DWORD w = WaitForSingleObject(fence_evt, ms);
+      WaitForSingleObject(fence_evt, ms);
       observed = fence->GetCompletedValue();
       if (observed == UINT64_MAX) {
         return -1;
       }
-      if (w == WAIT_OBJECT_0 || observed >= value) {
-        return 1;
-      }
-      return 0;
+      // §REVIEW-1204 U040#1：只認完成值，不認事件。SetEventOnCompletion 的登記取消不了：上一幀逾時（或同一幀前面的切片）
+      // 留下的登記，會在較小的值完成時把這個 auto-reset 事件設起來，這時 observed 還不到 value；以前當成到值，
+      // 就去複製、編碼 GPU 還沒寫完的畫面。被舊登記叫醒就回 0，下面的迴圈在預算內重新登記再等。
+      return observed >= value ? 1 : 0;
     };
 
     auto consider_black = [&]() -> capture_e {

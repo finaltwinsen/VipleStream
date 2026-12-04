@@ -52,6 +52,7 @@ namespace vr::palvr {
     constexpr int kReadyTimeoutMs = 5000;
     constexpr int kMaxEye = 8192;
     constexpr uint32_t kRecentCap = 64;
+    constexpr int kVerifyHandoffMaxMs = 3000; /* §REVIEW-1204 U033#1：擷取開始時等條碼驗證緒交還的上限 */
 
     int64_t qpf() {
       static const int64_t f = platf::qpc_frequency();
@@ -1065,8 +1066,17 @@ namespace vr::palvr {
     }
 
     void bridge_t::begin_capture_consumer() {
-      capture_consumer_.store(true, std::memory_order_release);
-      for (int i = 0; i < 200 && verify_busy_.load(std::memory_order_acquire); ++i) {
+      // §REVIEW-1204 U033#1：這組旗標是 Dekker 式交接（各自先寫自己的旗標、再讀對方的），要 seq_cst；release／acquire
+      // 允許「寫後讀」重排，兩邊可能同時讀到舊值。驗證緒讀走一幀之後，要等它把那一幀還掉（Signal consumed）、
+      // busy 落下才開始擷取：忙碌區間最長是 fence 等待（vr_capture_late_max_ms，最多 250 ms）加讀條碼。
+      // 以前只等 200 ms，交接撞上 fence 等待時，驗證緒手上那一幀就沒人還。上限只防驗證緒卡在驅動裡，正常碰不到。
+      capture_consumer_.store(true, std::memory_order_seq_cst);
+      const int64_t give_up = now_qpc() + ms_to_qpc(kVerifyHandoffMaxMs);
+      while (verify_busy_.load(std::memory_order_seq_cst)) {
+        if (now_qpc() >= give_up) {
+          BOOST_LOG(warning) << "[VIPLE-PALVR] barcode verify still busy after "sv << kVerifyHandoffMaxMs << " ms; capture starts anyway"sv;
+          break;
+        }
         Sleep(1);
       }
     }
@@ -1286,24 +1296,41 @@ namespace vr::palvr {
       if (!fence || !fence_evt_) {
         return false;
       }
-      observed = fence->GetCompletedValue();
-      if (observed == UINT64_MAX) {
-        return false;
-      }
-      if (observed >= value) {
-        return true;
-      }
-      ResetEvent(fence_evt_.get());
-      if (FAILED(fence->SetEventOnCompletion(value, fence_evt_.get()))) {
+      // §REVIEW-1204 U032#1：只認完成值，等到期限為止。SetEventOnCompletion 的登記取消不了：上一幀逾時留下的登記會在
+      // 較小的值完成時把這個 auto-reset 事件設起來；以前把 WAIT_OBJECT_0 當成到值，會去讀還在寫的貼圖、提早 Signal consumed。
+      const int64_t deadline = now_qpc() + ms_to_qpc(total_ms);
+      for (;;) {
         observed = fence->GetCompletedValue();
-        return false;
+        if (observed == UINT64_MAX) {
+          return false;
+        }
+        if (observed >= value) {
+          return true;
+        }
+        const int64_t rem = deadline - now_qpc();
+        if (rem <= 0) {
+          return false;
+        }
+        ResetEvent(fence_evt_.get());
+        if (FAILED(fence->SetEventOnCompletion(value, fence_evt_.get()))) {
+          observed = fence->GetCompletedValue();
+          return false;
+        }
+        // 登記前剛好到值時，前一次登記的訊號可能已被上面的 ResetEvent 清掉：登記後先重讀一次，不白等到期限
+        observed = fence->GetCompletedValue();
+        if (observed == UINT64_MAX) {
+          return false;
+        }
+        if (observed >= value) {
+          return true;
+        }
+        const DWORD wait_ms = static_cast<DWORD>(std::max<int64_t>(1, (rem * 1000 + qpf() - 1) / qpf()));
+        if (WaitForSingleObject(fence_evt_.get(), wait_ms) != WAIT_OBJECT_0) {
+          observed = fence->GetCompletedValue();
+          return observed != UINT64_MAX && observed >= value;
+        }
+        // WAIT_OBJECT_0 也可能是舊登記：回到開頭重讀完成值，不夠就以剩餘時間再登記
       }
-      const DWORD w = WaitForSingleObject(fence_evt_.get(), total_ms);
-      observed = fence->GetCompletedValue();
-      if (observed == UINT64_MAX) {
-        return false;
-      }
-      return w == WAIT_OBJECT_0 || observed >= value;
     }
 
     void bridge_t::signal_consumed(gen_t &g, uint64_t value) {
@@ -2258,8 +2285,9 @@ namespace vr::palvr {
           last_signaled = 0;
           signaled_gen = g->generation;
         }
-        verify_busy_.store(true, std::memory_order_release);
-        if (capture_consumer_.load(std::memory_order_acquire)) {
+        // §REVIEW-1204 U033#1：與 begin_capture_consumer 成對的交接（先寫自己的旗標、再讀對方的），兩步都要 seq_cst
+        verify_busy_.store(true, std::memory_order_seq_cst);
+        if (capture_consumer_.load(std::memory_order_seq_cst)) {
           verify_busy_.store(false, std::memory_order_release);
           continue;
         }
@@ -2301,6 +2329,14 @@ namespace vr::palvr {
           continue;
         }
         if (capture_consumer_.load(std::memory_order_acquire)) {
+          // §REVIEW-1204 U033#1：read_latest 已把 cursor 推過這一幀，擷取緒不會再讀到它；不在這裡還，遊戲端的槽就卡在
+          // 這一筆（三個槽都比上次 Signal 的值新時遊戲端停止送幀）。擷取緒在 begin_capture_consumer 等 busy 落下才開始，
+          // 所以這個 Signal 在擷取緒送出任何 Signal 之前就已送出（Flush）。不讀條碼，盡快交出去。
+          if (observed >= desc.fence_value && desc.fence_value > last_signaled) {
+            signal_consumed(*g, desc.fence_value);
+            last_signaled = desc.fence_value;
+          }
+          note_consume(desc.fence_value, desc.frame_seq, 0, skipped, 0, 0);
           verify_busy_.store(false, std::memory_order_release);
           continue;
         }

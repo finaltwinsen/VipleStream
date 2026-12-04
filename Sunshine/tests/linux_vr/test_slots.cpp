@@ -346,3 +346,36 @@ TEST(CaptureSocket, LongerInitIsAccepted) {
   ::close(sock);
   server.stop();
 }
+
+// vr_linux_capture_socket 可以由設定指定路徑（2026-12-04）。指到一個既有的普通檔時 start() 要拒絕，
+// 而且結束時不可以把那個檔刪掉（原本 stop() 不管有沒有綁上都會 unlink 設定的路徑）。
+TEST(CaptureSocket, ConfiguredPathOnARegularFileIsLeftAlone) {
+  const std::string path = temp_socket();
+  ASSERT_FALSE(path.empty());
+  {
+    std::FILE *f = std::fopen(path.c_str(), "w");
+    ASSERT_NE(f, nullptr);
+    std::fputs("not a socket\n", f);
+    std::fclose(f);
+  }
+  CaptureServer server;
+  CaptureServer::Options options;
+  options.socket_path = path;
+  EXPECT_FALSE(server.start(options));
+  server.stop();
+  EXPECT_TRUE(std::filesystem::exists(path)) << "stop() removed a file this server never bound";
+  std::filesystem::remove(path);
+}
+
+// 綁上過的 socket，結束時照舊刪掉（下一個 server 才能用同一個路徑）
+TEST(CaptureSocket, BoundSocketIsRemovedOnStop) {
+  const std::string path = temp_socket();
+  ASSERT_FALSE(path.empty());
+  CaptureServer server;
+  CaptureServer::Options options;
+  options.socket_path = path;
+  ASSERT_TRUE(server.start(options)) << server.last_error();
+  EXPECT_TRUE(std::filesystem::exists(path));
+  server.stop();
+  EXPECT_FALSE(std::filesystem::exists(path));
+}

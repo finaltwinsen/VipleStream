@@ -107,6 +107,16 @@ namespace platf::linux_vr {
   HevcParams assemble_hevc_params(const EncoderRequest &request);
   PicParams assemble_pic_params(const HevcParams &session, bool force_idr, uint32_t force_intra_refresh_frames);
 
+  // §REVIEW-1204 U002#2：nvEncGetSequenceParams 讀回的 VPS／SPS／PPS（Annex-B）裡 HEVC SPS 的 tier 與 level。
+  struct HevcLevelTier {
+    bool ok = false;
+    uint32_t level_idc = 0;  // general_level_idc，數值與 NV_ENC_LEVEL_HEVC_*（例如 5.1＝153）相同
+    bool high_tier = false;  // general_tier_flag
+  };
+
+  // 不碰 GPU（給單元測試）。找不到 SPS、或去掉 emulation prevention 後不到 13 bytes 時 ok=false。
+  HevcLevelTier parse_hevc_sps_level_tier(const uint8_t *data, size_t size);
+
   struct ConvertResult {
     bool ok = false;
     double convert_ms = 0;
@@ -163,6 +173,14 @@ namespace platf::linux_vr {
 
     // convert 加 encode，不送 ack。process_ms 是兩段加總。slot 在整段結束前都不能還。
     EncodedFrame encode_slot(int slot, uint64_t frame_index, bool force_idr, uint32_t force_intra_refresh_frames);
+
+    // §REVIEW-1204 U002#2：場次中途改碼率（nvEncReconfigureEncoder，resetEncoder=0：不清碼率控制與內部狀態；
+    // forceIDR=0：不插 IDR；intra refresh 的設定照建立時，跟 Windows VR 的平滑過渡同一種做法）。
+    // CBR 的 average＝max＝kbps×1000、VBV＝建立時幀率的一張，跟 assemble_hevc_params 同一條式子。
+    // level／tier 用 open() 時讀回 SPS 固定住的值（參數集不變）。
+    // 驅動接受才回 true 並更新 params()；失敗時印 [VIPLE-VR-LINUX] 並回 false，編碼器維持原本的碼率。
+    // 要跟 encode_copied() 在同一條執行緒（encode_run）呼叫。
+    bool reconfigure_bitrate(uint32_t bitrate_kbps);
 
     void close();
 

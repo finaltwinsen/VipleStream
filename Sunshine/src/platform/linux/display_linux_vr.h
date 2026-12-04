@@ -32,5 +32,10 @@ namespace platf::linux_vr {
     const video::vr_frame_meta_t *vr_meta
   );
 
+  // §REVIEW-1204 U002#2：場次中途改碼率（NvencCuda::reconfigure_bitrate，不插 IDR）。慣例同 encode_if_ours：
+  // 不是我們的 session 回 1；驅動接受回 0；失敗回 -1（編碼器維持原本的碼率，呼叫端不可記成已套用）。
+  // 只能在 encode_run 的編碼執行緒呼叫（跟 encode_if_ours 同一條，不加鎖）。
+  int reconfigure_bitrate_if_ours(video::encode_session_t &session, int bitrate_kbps);
+
   bool encoder_supports_intra_refresh();
 }  // namespace platf::linux_vr
