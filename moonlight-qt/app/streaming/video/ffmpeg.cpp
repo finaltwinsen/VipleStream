@@ -3477,6 +3477,7 @@ bool FFmpegVideoDecoder::initialize(PDECODER_PARAMETERS params)
     vrLogVerifyFinal();
     m_VrTracker.reset();
     m_VrVerify.reset();
+    m_VrNeedIdr = false;
     m_VrConsecutiveDecodeErrors = 0;
     m_VrDropOnMetaMiss = false;
     m_VrMetaMissDropped = 0;
@@ -4905,9 +4906,15 @@ void FFmpegVideoDecoder::vrApplyVerifyAction(VrDecodeVerify::Action action, uint
     }
     if (action == VrDecodeVerify::Action::RequestIdr) {
         SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
-                    "[VIPLE-VR-LOSS] decoder output check: still failing after %d recovery points (%s, frames %u..%u) — requesting IDR",
+                    "[VIPLE-VR-LOSS] decoder output check: still failing after %d recovery points (%s, frames %u..%u) — "
+                    "holding the decoder until an IDR",
                     VrDecodeVerify::kStrikesBeforeIdr, why, first, last);
-        LiRequestIdrFrame();
+        // 只呼叫 LiRequestIdrFrame 不夠（2026-12-04 審查）：那個請求只走 ENet，只剩多連線時會丟；而且不會停送，
+        // 壞掉的 decoder 在 IDR 到之前照樣吃缺參考的幀。所以：
+        // (1) 照樣報一次 LOSS：走每條連線、有重送與退回 IDR 的機制；lossHold 的場次也會因此停送。
+        // (2) 這一次 submitDecodeUnit 結束時回 DR_NEED_IDR：common-c 清掉佇列、停送到 IDR、發 IDR 請求，不分恢復模式。
+        LiReportVrLoss(first, last, VIPLE_VR_LOSS_DECODE_ERROR);
+        m_VrNeedIdr = true;
         return;
     }
     SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
@@ -5849,6 +5856,12 @@ int FFmpegVideoDecoder::submitDecodeUnit(PDECODE_UNIT du)
     m_FrameInfoQueue.enqueue(*du);
 
     m_FramesIn++;
+    // §VR-AV1-LOSS：輸出核對要求停送到 IDR（vrApplyVerifyAction）。這一幀已經送進去了，照常記帳；
+    // 回 DR_NEED_IDR 讓 common-c 從下一幀起丟掉、等 IDR
+    if (m_VrNeedIdr) {
+        m_VrNeedIdr = false;
+        return DR_NEED_IDR;
+    }
     return DR_OK;
 }
 

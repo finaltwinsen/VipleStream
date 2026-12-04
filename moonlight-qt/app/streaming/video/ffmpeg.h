@@ -313,6 +313,9 @@ private:
     int m_VrConsecutiveDecodeErrors;
     // §VR-AV1-LOSS：恢復之後 decoder 有沒有真的出畫面（只在有 m_VrTracker 的 decoder 上用；decoder 執行緒專用）
     VrDecodeVerify m_VrVerify;
+    // §VR-AV1-LOSS：輸出核對升級成「要 IDR」了，下一次 submitDecodeUnit 結束時回 DR_NEED_IDR（common-c 清掉佇列、停送到 IDR、
+    // 發 IDR 請求）。只在 decoder 執行緒讀寫
+    bool m_VrNeedIdr = false;
     // M4a R1：PCVR 走 XR projection 時，查不到 0x81 meta 的幀要丟（沒有 render pose 就無法正確投影）
     bool m_VrDropOnMetaMiss = false;
     uint32_t m_VrMetaMissDropped = 0;
