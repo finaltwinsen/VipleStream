@@ -182,6 +182,9 @@ bool isEnetConnected(void);
 // §M01-C：ENet 控制平面的 QUIC fallback 是否可用（failover 進行中 或 QUIC
 // 傳輸活著）；InputStream 用它決定送失敗時要不要壓制 connectionTerminated。
 bool isQuicControlFallbackAvailable(void);
+// §REVIEW-1204 U089#1：上面那個條件，或 VR／平面多連線還有連線活著。控制連線重連期間送輸入失敗時，
+// 這個成立就等重連，不結束整場。
+bool isControlGraceAvailable(void);
 #endif
 
 int performRtspHandshake(PSERVER_INFORMATION serverInfo);

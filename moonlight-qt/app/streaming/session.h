@@ -282,15 +282,32 @@ private:
         Hardware
     };
 
-    // 不是 static：真的建過解碼器時要把它的屬性記在這個 Session 上（見 m_ProbedDecoderProps）
+    // 不是 static：探測結果與真的建過解碼器時的屬性都記在這個 Session 上（見 m_ProbeCache、m_ProbedDecoderProps）
     DecoderAvailability getDecoderAvailability(SDL_Window* window,
                                                StreamingPreferences::VideoDecoderSelection vds,
                                                int videoFormat, int width, int height, int frameRate);
 
+    // §REVIEW-1204 U015#1：getDecoderAvailability() 的結果只記在這個 Session 的這一次 initialize()（開頭清掉）。
+    // 鍵是同一場裡各次探測之間會不同的 chooseDecoder() 參數：格式（已分出 codec、10-bit／HDR、4:4:4）、解碼器選擇、
+    // 寬、高、fps。其他會影響結果的東西（偏好裡的 renderer／補幀設定、測試視窗、上一場協商留下的 FlatMv 等全域狀態）在一次
+    // initialize() 裡不變，但場與場之間會變，所以不能跨場。原本是行程層級的 static、鍵只有格式與解碼器選擇：同一個行程的
+    // 下一場沿用上一場的結果——平面 1080p 探到的硬解被 VR 打包解析度的 AV1 閘門拿去用、一次暫時性的失敗留到程式結束、
+    // 換過 renderer／補幀設定也照舊回答。同一場裡重複的探測仍然只建一次測試解碼器（§STARTUP-PERF 要省的是這個）；
+    // 代價是同一個行程的第二場起要和第一場一樣重新探測
+    struct ProbeCacheEntry {
+        int videoFormat;
+        int vds;
+        int width;
+        int height;
+        int frameRate;
+        DecoderAvailability result;
+    };
+    std::vector<ProbeCacheEntry> m_ProbeCache;
+
     // §PERF-1113 A5：這一次 initialize() 的探測真的建過解碼器時記下它的屬性，populateDecoderProperties() 的
     // 五項（格式、解碼器選擇、寬、高、fps）都相同就沿用，不再為了讀這四個值多建一次完整的測試解碼器。
-    // 只活在這個 Session 的這一次 initialize()：不可以搬進行程層級的探測快取——同一個行程的下一場若換過 renderer
-    // 設定，會沿用上一場 renderer 的 RFI 能力與色彩範圍（破圖、黑位偏移）
+    // 和 m_ProbeCache 一樣只活在這個 Session 的這一次 initialize()，不可以做成行程層級——同一個行程的下一場若換過
+    // renderer 設定，會沿用上一場 renderer 的 RFI 能力與色彩範圍（破圖、黑位偏移）
     struct ProbedDecoderProps {
         int videoFormat;
         int vds;

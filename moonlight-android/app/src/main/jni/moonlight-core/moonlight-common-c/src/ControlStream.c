@@ -230,6 +230,12 @@ bool isQuicControlFallbackAvailable(void) {
     return quicControlFallbackAvailable();
 }
 
+// §REVIEW-1204 U089#1：給 InputStream.c 用，與其他控制訊息同一個條件（見 controlGraceAvailable 的註解）。
+// 多連線沒有 QUIC，原本這時送一筆輸入失敗就直接結束整場，影像還在別的連線上好好地播。
+bool isControlGraceAvailable(void) {
+    return controlGraceAvailable();
+}
+
 // §M01-C：LiGetEstimatedRttInfo() 的無鎖快照。上游「peer 永不消失」的
 // 假設已被 §Q-ENET-RECONNECT 打破（重連會 enet_host_destroy 舊 client），
 // 無鎖讀 peer 是 use-after-free 窗口（TODO Q.r16 ③）；但也不能改成加

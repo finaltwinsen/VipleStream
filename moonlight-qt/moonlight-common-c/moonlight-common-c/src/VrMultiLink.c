@@ -498,6 +498,12 @@ int vrmlPrepare(void) {
     scanFailBe = 0;
     hotaddGen = 0;
     hotaddScans = hotaddRebinds = hotaddRefusals = 0;
+    // §REVIEW-1204 U088#1：host 每場的幀號都從 1 開始；同一個行程開第二場（頭盔的 VR 介面）時，上一場記住的
+    // 「已交付到第幾張」會讓新場次的動態向量全部被當成過期丟掉，直到幀號追上上一場為止
+    mvHaveDelivered = false;
+    mvLastDelivered = 0;
+    mvDeliveredMask = 0;
+    memset(mvSlots, 0, sizeof(mvSlots));
 
     // §FLAT-ML：VR 協商了多連線，或平面場次協商了多連線
     if (!((StreamConfig.vrFlags & VIPLE_VR_SF_ENABLED) && (StreamConfig.vrFlags & VIPLE_VR_SF_MULTILINK)) &&

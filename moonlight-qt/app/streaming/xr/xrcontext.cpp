@@ -4630,7 +4630,8 @@ void XrContext::pcvrRateSlot(bool newFrame, uint64_t nowUs, uint32_t periodUs, u
         const int rc = LiSendVrMessage(tlv, sizeof(tlv), true);
         const char* why = r.reason == xrrate::AutoRate::Reason::Up ? "network stable, trying full rate"
                         : r.reason == xrrate::AutoRate::Reason::ProbeFail ? "full rate did not hold, back to half"
-                        : r.reason == xrrate::AutoRate::Reason::HeadsetDown ? "headset cannot keep up (frames arrive but decode late)"
+                        // 數的是「影像到了、但趕不上自己那一格顯示」，解碼之後卡住也算（12-04：量測場次存圖就被算進來）
+                        : r.reason == xrrate::AutoRate::Reason::HeadsetDown ? "headset cannot keep up (frames arrive but are shown late)"
                                                                             : "network unstable";
         // §PERF-1113（A33）：pcvrRateSlot 在 frame thread 每個顯示格都跑；這一行交給 log 執行緒印
         m_AsyncLog.postf(
@@ -4638,7 +4639,7 @@ void XrContext::pcvrRateSlot(bool newFrame, uint64_t nowUs, uint32_t periodUs, u
                     r.div, req.seq, r.retry ? " (resend)" : "", why, m_RateAuto.recentSum(3), m_RateAuto.recentHeadsetSum(3),
                     m_RateAuto.lastWindow().shortRep,
                     m_RateAuto.lastWindow().stalls, m_RateAuto.recentHostSum(3),
-                    static_cast<unsigned long long>(m_RateAuto.upDwellUs() / 1000000ull),
+                    static_cast<unsigned long long>(m_RateAuto.upDwellAfter(r.reason) / 1000000ull),
                     rc == 0 ? "" : " - send failed");
     }
     if (m_RateAuto.disabled() && !m_RateDisabledLogged) {

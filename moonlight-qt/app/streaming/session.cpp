@@ -1722,26 +1722,20 @@ Session::getDecoderAvailability(SDL_Window* window,
                                 StreamingPreferences::VideoDecoderSelection vds,
                                 int videoFormat, int width, int height, int frameRate)
 {
-    // §STARTUP-PERF: cache probe results to avoid redundant VkFrucRenderer
-    // init/teardown cycles. Key = {videoFormat, vds} — resolution/fps don't
-    // change decoder availability within a session.
-    struct ProbeKey {
-        int format; int vds;
-        bool operator<(const ProbeKey& o) const {
-            return std::tie(format, vds) < std::tie(o.format, o.vds);
+    // §STARTUP-PERF：同一次 initialize() 裡同樣的探測會問好幾次（VCC_AUTO、validateLaunch 的各項檢查、VR 的 AV1 閘門），
+    // 記下結果，不要每問一次就建一個測試解碼器（VkFrucRenderer 的建立與拆除）。
+    // §REVIEW-1204 U015#1：記在這個 Session 的 m_ProbeCache（initialize() 開頭清掉），鍵含寬、高、fps。原本是行程層級的
+    // static、鍵只有格式與解碼器選擇，上一場的結果（包括暫時性的失敗）會套到下一場、平面解析度的結果會給 VR 用（見 session.h）
+    for (const ProbeCacheEntry& e : m_ProbeCache) {
+        if (e.videoFormat == videoFormat && e.vds == (int)vds &&
+                e.width == width && e.height == height && e.frameRate == frameRate) {
+            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                        "[VIPLE-CACHE] decoder probe cache hit format=0x%x %dx%d@%dfps vds=%d -> %s",
+                        videoFormat, width, height, frameRate, (int)vds,
+                        e.result == DecoderAvailability::Hardware ? "HARDWARE" :
+                        e.result == DecoderAvailability::Software ? "SOFTWARE" : "None");
+            return e.result;
         }
-    };
-    static std::map<ProbeKey, DecoderAvailability> s_probeCache;
-
-    ProbeKey key{videoFormat, (int)vds};
-    auto it = s_probeCache.find(key);
-    if (it != s_probeCache.end()) {
-        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                    "[VIPLE-CACHE] decoder probe cache hit format=0x%x vds=%d -> %s",
-                    videoFormat, (int)vds,
-                    it->second == DecoderAvailability::Hardware ? "HARDWARE" :
-                    it->second == DecoderAvailability::Software ? "SOFTWARE" : "None");
-        return it->second;
     }
 
     IVideoDecoder* decoder;
@@ -1754,7 +1748,9 @@ Session::getDecoderAvailability(SDL_Window* window,
         SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
                     "[VIPLE-DIAG] getDecoderAvailability: chooseDecoder returned FALSE for format=0x%x -> None",
                     videoFormat);
-        s_probeCache[key] = DecoderAvailability::None;
+        // §REVIEW-1204 U015#1：失敗也記（只到這一場結束）：這一場後面的檢查看到同一個答案，不會前面照「沒有」刪掉格式、
+        // 後面又照「有」留下；也不會每問一次就再付一次建立失敗的時間。下一場是新的 Session，會重新探測
+        m_ProbeCache.push_back({videoFormat, (int)vds, width, height, frameRate, DecoderAvailability::None});
         return DecoderAvailability::None;
     }
 
@@ -1765,7 +1761,7 @@ Session::getDecoderAvailability(SDL_Window* window,
                 videoFormat, hw ? "HARDWARE" : "SOFTWARE");
 
     // §PERF-1113 A5：趁這個測試解碼器還在，把 populateDecoderProperties() 要讀的屬性記在這個 Session 上
-    // （不放進上面行程層級的 s_probeCache，理由見 session.h 的 m_ProbedDecoderProps）
+    // （m_ProbeCache 只記可用性；屬性另外記，理由見 session.h 的 m_ProbedDecoderProps）
     {
         ProbedDecoderProps props;
         props.videoFormat = videoFormat;
@@ -1783,7 +1779,7 @@ Session::getDecoderAvailability(SDL_Window* window,
     delete decoder;
 
     auto result = hw ? DecoderAvailability::Hardware : DecoderAvailability::Software;
-    s_probeCache[key] = result;
+    m_ProbeCache.push_back({videoFormat, (int)vds, width, height, frameRate, result});  // §REVIEW-1204 U015#1
     return result;
 }
 
@@ -1793,8 +1789,8 @@ bool Session::populateDecoderProperties(SDL_Window* window)
     const int vds = (int)m_Preferences->videoDecoderSelection;
 
     // §PERF-1113 A5：這一次 initialize() 的探測若已經用一模一樣的參數建過測試解碼器（同樣是 testOnly、沒有 V-sync、
-    // 沒有節拍），就沿用它的屬性。沒有的情況照舊建一次：探測命中行程層級的快取（同行程的第二場起）、
-    // 或驗證時改過解析度
+    // 沒有節拍），就沿用它的屬性。沒有的情況照舊建一次：這個格式沒經過探測、或驗證時改過解析度
+    // （§REVIEW-1204 U015#1 起探測快取也只在這一場內有效，不再有「命中上一場的快取、這一場沒建過」的情況）
     ProbedDecoderProps props {};
     bool reused = false;
     for (const ProbedDecoderProps& p : m_ProbedDecoderProps) {
@@ -2022,6 +2018,8 @@ bool Session::initialize(QQuickWindow* qtWindow)
 
     // §PERF-1113 A5：探測到的解碼器屬性只在這一次 initialize() 裡有效
     m_ProbedDecoderProps.clear();
+    // §REVIEW-1204 U015#1：探測結果也一樣（原本是行程層級的快取，會把上一場的結果套到這一場）
+    m_ProbeCache.clear();
 
 #ifdef Q_OS_DARWIN
     if (qEnvironmentVariableIntValue("I_WANT_BUGGY_FULLSCREEN") == 0) {
@@ -4974,12 +4972,14 @@ bool Session::startConnectionAsync()
             return false;
         }
 
-        // §VR：rc 以前 VR 視訊強制 RTP/UDP，server 對 relay 路徑回 VR_TRANSPORT_UNSUPPORTED；
-        // 這裡直接不要求 VR，以平面串流（GA 的 QUIC VR 政策完成後再開放）
+        // §VR：relay 只能平面串流（rc 以前 VR 視訊強制 RTP/UDP，server 對 relay 路徑回 VR_TRANSPORT_UNSUPPORTED）。
+        // §REVIEW-1204 U017#1：以前這裡清掉 vrFlags 改播平面，但串流尺寸已經是 VR 的左右並排、XR 也建好了——host 送平面
+        // 畫面、XR 等不到姿態，無頭的頭盔什麼都看不到也不報錯。兩個呼叫點（relay 分支、直連例外後的備援）都已經先擋掉
+        // m_VrRequested，這裡只是防線：以後有新的呼叫點漏擋時拒絕走 relay，不要再改播平面
         if (m_VrRequested) {
-            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
-                        "[VIPLE-VR-SESSION] relay path — VR not requested (transport unsupported before GA), streaming flat");
-            m_StreamConfig.vrFlags = 0;
+            SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
+                         "[VIPLE-VR-SESSION] relay launch refused for a VR session (the relay can only stream flat)");
+            return false;
         }
 
         int riKeyId;
@@ -5057,16 +5057,37 @@ bool Session::startConnectionAsync()
     // `forceRelayStream` is a testing knob that always takes the relay path even
     // when direct is reachable — used to exercise the UDP tunnel when a VPN like
     // Cloudflare WARP would otherwise make the direct /launch succeed.
-    const bool wantRelayPath = m_Computer->onlineViaRelay ||
+    // §REVIEW-1204 U017#1：onlineViaRelay 由輪詢執行緒在寫鎖裡更新，這裡在讀鎖裡讀一次，判斷與 log 都用這一份；
+    // 主機名稱（QString，同樣會被整份換掉）給下面的錯誤訊息用，一起複製
+    bool hostOnlineViaRelay = false;
+    QString hostNameCopy;
+    {
+        QReadLocker computerLock(&m_Computer->lock);
+        hostOnlineViaRelay = m_Computer->onlineViaRelay;
+        hostNameCopy = m_Computer->name;
+    }
+    const bool wantRelayPath = hostOnlineViaRelay ||
                                m_Preferences->forceRelayStream;
     if (wantRelayPath) {
         SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                     "[VIPLE-NAT] Taking relay path (onlineViaRelay=%d forceRelayStream=%d)",
-                    m_Computer->onlineViaRelay ? 1 : 0,
+                    hostOnlineViaRelay ? 1 : 0,
                     m_Preferences->forceRelayStream ? 1 : 0);
         // §REVIEW-1203：relay 路徑不協商主機協力補幀；清掉同一個行程上一場留下的「已協商」狀態（direct 分支在 /launch 前也會清）
         FlatMv::setExpected(false, -1);
         FlatMv::setRequestedButUnavailable(false);
+        // §REVIEW-1204 U017#1：decideVrRequest() 在 initialize() 時已經把只能走 relay 的主機擋在 VR 之外；這裡補的是
+        // initialize() 之後、這裡之前輪詢才改判成只剩 relay 的窗口。這時串流尺寸已經是 VR 的左右並排、XR 也建好了，
+        // relay 只能平面串流，有沒有桌面都不能改播平面（同直連例外那一條的 §REVIEW-1111），以啟動錯誤結束。
+        // XR 由 exec() 的失敗路徑在主執行緒拆掉並歸還（這條連線執行緒一結束就跑），這裡不碰
+        if (m_VrRequested) {
+            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                        "[VIPLE-VR-SESSION] host became reachable only via relay after the VR session was set up - "
+                        "VR needs a direct connection, failing the launch");
+            emit displayLaunchError(tr("%1 is only reachable through the relay. VR streaming needs a direct connection.")
+                                        .arg(hostNameCopy));
+            return false;
+        }
         if (!tryRelayLaunch()) {
             emit displayLaunchError(tr("Failed to launch via relay proxy"));
             return false;

@@ -326,6 +326,17 @@ namespace xrrate {
         bool pending() const { return m_PendingDiv != 0; }
         bool probing(uint64_t nowUs) const { return m_Div == 1 && m_ProbeUntilUs != 0 && nowUs < m_ProbeUntilUs; }
         uint64_t upDwellUs() const { return m_UpDwellUs; }
+        // 送出這個原因的要求、host 也照做之後，要等多久才試升（規則在 setDiv；送出當下 m_UpDwellUs 還是舊值，只給 log 用）
+        uint64_t upDwellAfter(Reason reason) const
+        {
+            if (reason == Reason::HeadsetDown) {
+                return (std::max)(m_UpDwellUs, kUpDwellHeadsetUs);
+            }
+            if (reason == Reason::ProbeFail) {
+                return (std::min)(m_UpDwellUs * 2, kUpDwellMaxUs);
+            }
+            return m_UpDwellUs;
+        }
         uint32_t downs() const { return m_Downs; }
         uint32_t ups() const { return m_Ups; }
         uint32_t probeFails() const { return m_ProbeFails; }

@@ -336,7 +336,8 @@ static int sendInputPacket(PPACKET_HOLDER holder, bool moreData) {
             // failover（failoverPromotedSlot 恆 -1），任何一次送失敗都會殺掉
             // session。上游那行 failed log 併入節流過的壓制 log。
             // §REVIEW-1118B：壓制與否只在這一次決定，用回傳值交給呼叫端。
-            if (isQuicControlFallbackAvailable()) {
+            // §REVIEW-1204 U089#1：多連線還活著時也等重連（原本只看 QUIC，多連線的場次一送輸入就被結束）。
+            if (isControlGraceAvailable()) {
                 logInputSendFailSuppressed("control stream", (int)err);
                 return INPUT_SEND_WAIT_RECONNECT;
             }
@@ -373,7 +374,7 @@ static int sendInputPacket(PPACKET_HOLDER holder, bool moreData) {
 #ifdef VIPLE_MPQUIC
                 // §M01-C：同上（Gen < 5 的 GFE 不會有 QUIC，實務上不會走進壓制分支）
                 // §REVIEW-1118B：壓制與否只在這一次決定，用回傳值交給呼叫端。
-                if (isQuicControlFallbackAvailable()) {
+                if (isControlGraceAvailable()) {
                     logInputSendFailSuppressed("TCP", (int)err);
                     return INPUT_SEND_WAIT_RECONNECT;
                 }
@@ -403,7 +404,7 @@ static int sendInputPacket(PPACKET_HOLDER holder, bool moreData) {
 #ifdef VIPLE_MPQUIC
                 // §M01-C：同上（failover 進行中 或 QUIC 活著就壓制）
                 // §REVIEW-1118B：壓制與否只在這一次決定，用回傳值交給呼叫端。
-                if (isQuicControlFallbackAvailable()) {
+                if (isControlGraceAvailable()) {
                     logInputSendFailSuppressed("control stream", (int)err);
                     return INPUT_SEND_WAIT_RECONNECT;
                 }
@@ -438,6 +439,10 @@ static void inputSendThreadProc(void* context) {
     uint32_t multiControllerMagicLE;
     uint32_t relMouseMagicLE;
     int sendResult;
+#ifdef VIPLE_MPQUIC
+    // §REVIEW-1204 U089#1：控制連線斷掉那一刻正要送的可靠輸入（按鍵、手把狀態），重連之後先補送，免得放開的按鍵在主機上卡住
+    PPACKET_HOLDER resendHolder = NULL;
+#endif
 
     if (AppVersionQuad[0] >= 5) {
         multiControllerMagicLE = LE32(MULTI_CONTROLLER_MAGIC_GEN5);
@@ -452,9 +457,18 @@ static void inputSendThreadProc(void* context) {
     uint64_t lastPenPacketTime = 0;
 
     while (!PltIsThreadInterrupted(&inputSendThread)) {
-        err = LbqWaitForQueueElement(&packetQueue, (void**)&holder);
-        if (err != LBQ_SUCCESS) {
-            return;
+#ifdef VIPLE_MPQUIC
+        if (resendHolder != NULL) {
+            holder = resendHolder;
+            resendHolder = NULL;
+        }
+        else
+#endif
+        {
+            err = LbqWaitForQueueElement(&packetQueue, (void**)&holder);
+            if (err != LBQ_SUCCESS) {
+                return;
+            }
         }
 
         // If it's a multi-controller packet, latch it by clearing currentQueuedControllerPacket.
@@ -825,10 +839,18 @@ static void inputSendThreadProc(void* context) {
         // §REVIEW-1118B：成敗只看 sendInputPacket 的回傳，不再重問 QUIC fallback。
         sendResult = sendInputPacket(holder, LbqGetItemCount(&packetQueue) > 0);
         if (sendResult != INPUT_SEND_OK) {
-            freePacketHolder(holder);
 #ifdef VIPLE_MPQUIC
-            if (sendResult == INPUT_SEND_WAIT_RECONNECT) goto enet_input_reconnect_wait; // §M01-C
+            if (sendResult == INPUT_SEND_WAIT_RECONNECT) {
+                if (holder->enetPacketFlags & ENET_PACKET_FLAG_RELIABLE) {
+                    resendHolder = holder;  // 重連後先送這一筆（§REVIEW-1204 U089#1）
+                }
+                else {
+                    freePacketHolder(holder);
+                }
+                goto enet_input_reconnect_wait; // §M01-C
+            }
 #endif
+            freePacketHolder(holder);
             return;
         }
 
@@ -861,6 +883,9 @@ static void inputSendThreadProc(void* context) {
                     if (waitLogged) {
                         Limelog("[VIPLE-MPQUIC] §Q-ENET-RECONNECT: inputSendThread "
                                 "stopping during reconnect wait\n");
+                    }
+                    if (resendHolder != NULL) {
+                        freePacketHolder(resendHolder);
                     }
                     return;
                 }
