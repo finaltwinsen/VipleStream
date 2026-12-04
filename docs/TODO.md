@@ -3,74 +3,63 @@
 只列**尚待 / 進行中 / 等硬體 / 等驅動**的條目。
 已完成項目 → git log。歷史背景 → git log 與 docs/。
 
-## 2026-12-04 §STATE-FILE 配對清單的安全讀寫（Windows 的整機驗證待做）
+## 2026-12-04 發佈前檢查留下的待辦（v2.0.338 之後的這一版）
 
-- `sunshine_state.json` 改成原子寫入並留 `.bak`，主檔壞掉時自動還原（`Sunshine/src/state_file.*`）。單元測試 Linux 18 項、Windows 17 項；Linux 測試實例端到端 29 項全過（`scripts/ut/state_file_e2e.sh`）（截成 0 位元組後重啟、還原後已取消的裝置不復活、寫不進去時回報失敗、讀不到時不覆寫、刪檔重設不還原）。
-- **待做**：Windows 測試實例跑同一組（重點是服務身分下 `.bak`／暫存檔的權限）。
-- **維持原本行為**：主檔與 `.bak` 都壞時，網頁介面會回到「第一次設定」，`origin_web_ui_allowed` 允許的來源都能設第一組帳密。要不要改成只准本機設定，之後再評估（沒有螢幕的主機會被鎖在外面）。
+這一版發佈前做了靜態審查（48 項）、兩輪實機檢查與獨立稽核，修掉的項目見 git log（主旨含 `Fix …`、`Keep pairings …`、
+`Compile the motion shaders ahead of time`、`Wait for a closing Steam game …`、`Stop Android 15 from halving …`）。這裡只留還沒做完的。
 
-## 2026-12-03 §VR-AV1-LOSS 頭盔 VR 用 AV1 時丟一張就整場花掉（這一版的 VR 停用 AV1）
+### 下一版首要：§VR-AV1-LOSS 頭盔 VR 的 AV1 丟幀恢復（這一版 VR 停用 AV1）
 
-- **現象（配戴）**：12-03 晚上桌球與拳擊各一場，AV1、2880×2880@144、全速。兩場都在第一次「整張畫面救不回來」之後畫面花到場次結束（分別在開場後 78 秒與 165 秒），使用者 8～9 秒後用組合鍵退出。
-- **證據**：client log 在 `[VIPLE-VR-LOSS] frame N unrecoverable` 的同一秒起，`av1_v4l2m2m` 每秒吐出數十個空的 capture buffer（`outside draining: last=0 bytesused=0`），一路到結束；`[VIPLE-VR-FRAME]` 的 decoded 從每 10 秒 1440 掉到 938、`fifoSkipped` 453。host 有送 `refresh wave … reason=loss`，client 的恢復狀態機也記成 recovered（83 ms），但畫面沒有回來。client 沒有當掉。同樣的丟幀在 HEVC 下靠 intra refresh 波恢復，沒有這個問題。
-- **根因（由紀錄推論，還沒做對照實驗）**：AV1 的 inter 幀缺參考時，頭盔的硬體解碼器整張放棄；intra refresh 波裡的每一張仍是 inter 幀，鏈斷了就接不回來，要到完整畫面才行。恢復狀態機只看「wave 送完」，不看解碼器有沒有真的出畫面，所以不會改要 IDR。
-- **這一版的處置**：
-  - server 不宣告 `VIPLE_VR_SERVER_CAP_VR_AV1`（`nvhttp.cpp` 有註解），新版 client 的 VR 一律走 HEVC，設定選了 AV1 也一樣（log：`host does not advertise VR AV1`）。
-  - server 對 AV1 的 VR 場次，LOSS 改用 IDR 當恢復點（`video.cpp` §VR-AV1-LOSS）。這是給還在用舊開發版 client、會自動選 AV1 的頭盔；解碼器收到 IDR 能不能恢復還沒實測。
-- **下一步（做完才恢復 VR 的 AV1）**：AV1 的丟幀恢復改用參考幀失效（RFI），或丟幀後停送到完整畫面為止；恢復狀態機加上「解碼器真的恢復出畫面」的確認，沒有就要 IDR；用真頭盔加丟幀注入（client 的 `injectLossSec`／`injectDropEvery`）對 AV1 與 HEVC 各驗一輪；通過後才宣告能力位元。
-- **檢討**：12-02 啟用 VR 的 AV1 時只量了碼率、延遲、畫質，沒有做丟幀恢復測試。之後換編碼格式或恢復機制，丟幀注入是必驗項目。
+- **現象（配戴，12-03）**：桌球與拳擊各一場，AV1、2880×2880@144、全速。第一次「整張畫面救不回來」之後畫面一路花到場次結束。
+  client log 在 `[VIPLE-VR-LOSS] frame N unrecoverable` 同一秒起，`av1_v4l2m2m` 每秒吐出數十個空的 capture buffer
+  （`outside draining: last=0 bytesused=0`）；恢復狀態機記成 recovered，畫面沒有回來。HEVC 同樣情況靠 intra refresh 波恢復。
+- **根因（由紀錄推論，還沒做對照實驗）**：AV1 的 inter 幀缺參考時，頭盔的硬體解碼器整張放棄；intra refresh 波裡每一張仍是 inter 幀，
+  鏈斷了就接不回來。恢復狀態機只看「wave 送完」，不看解碼器有沒有真的出畫面。
+- **這一版的處置**：server 不宣告 `VIPLE_VR_SERVER_CAP_VR_AV1`（`nvhttp.cpp` 有註解），新版 client 的 VR 一律 HEVC；
+  server 對 AV1 的 VR 場次（舊開發版 client）把 LOSS 改用 IDR 當恢復點（`video.cpp`）。
+- **要做完才恢復 VR 的 AV1**：丟幀恢復改用參考幀失效（RFI）或丟幀後停送到完整畫面；恢復狀態機確認解碼器真的出畫面，沒有就要 IDR；
+  用真頭盔加丟幀注入對 AV1 與 HEVC 各驗至少 5 次；通過後 server 才宣告能力位元。
+- **檢討**：換編碼格式或恢復機制時，丟幀注入是必驗項目（12-02 啟用 VR 的 AV1 時只量了碼率、延遲、畫質）。
 
-## 2026-12-03 §FIX2 發佈前審查修正波 2
+### Android：§FRUC-RATE 還沒在實體手機驗
 
-- **已做**：
-  - `video.cpp`：`flat_mv_content_paced` 也複製到軟體編碼的備援裝置（portal 走軟體編碼時才有差）。
-  - §VR-FRUC-SRV-COMPAT（審查 #48）：VR 補幀在 auto 模式下，host 協商時沒同意送協力向量（v2.0.338、沒有向量的 host、host 關掉、沒有多連線）就允許本地補幀；host 有同意時，**真的收過第一筆向量之後**才只用 server 向量（自動停用時只留時間扭曲）；同意了卻一直送不到（例如在外面不走 VPN、沒有多連線可走）也照舊有本地補幀。`XrVideo::setServerMvAgreed()`，由 `session.cpp` 在 `/launch` 回應後設。
-  - `docs/steam_frame_client.md` 的檔名標記清單照 #43 更新；`docs/specs/vr_render_scale_auto.md`（一場只做一次決策）與 `docs/specs/flat_fruc_server_assist.md` §6.7（自動停用只算連續的新畫面）補上 §FIX1 之後的行為。
-- **還沒驗**：§VR-FRUC-SRV-COMPAT 只在帶 OpenXR 的建置才會編到（頭盔 arm64；Windows 一般建置不含），要在頭盔建置時確認編得過，並用新 client 對 v2.0.338 的 host 跑一場半速確認有補幀。Windows 的 `build_moonlight.cmd --openxr` 目前編不過，和這次改動無關：`xrbufferauto.h` 與 `xrvideo.h` 的 `std::min`／`std::max` 被 Windows 標頭的同名巨集蓋掉（加括號或定義 `NOMINMAX` 即可），所以這個組態暫時不能拿來驗頭盔相關的程式。
-- **這一版不做**：#22（`fps_change` 後平面向量估計器還用舊幀率，要開被動模式才會遇到）、#26（DRM 關閉的建置組合用到 libcap 卻沒連結，發佈建置不受影響）、Linux `vr_fruc_mv_vk.cpp` 的退避與「上一幀的向量可能掛到這一幀」（Linux VR 擷取是預設關閉的實驗功能）。
-## 2026-12-03 §FIX1 發佈前審查修正波 1（2.0.414）
+- 修正（`StreamRefreshRate.java`）只過了單元測試與 Android 16 模擬器（舊版重現要 22 fps、新版要 45／30／60／90，主機擷取節拍一致）。
+  實機要看：串流中本 app 的實際更新率（`dumpsys display` 的 `mFrameRateOverrides`／`renderFrameRate`、`dumpsys SurfaceFlinger` 的
+  `renderRate`）、補幀的 `present period` 與 `streaming: display` 兩行、不補幀時主機的不重複擷取數。腳本：`temp/agents/1203/android_refresh_check.sh`（本機）。
+- **已知的洞**：系統自己把畫面上限壓在 60（例如只有 90 Hz 模式的面板＋`config_defaultRefreshRate=60`，模擬器就是這樣）時，讀值 45 和遊戲預設
+  一模一樣，會被判成 `game-default` 而向主機要比螢幕顯示得出來更多的畫面。靜態判斷分不出來；要做就得在串流畫面投票之後再量一次。
+  注意 `Display.getRefreshRate()` 在部分裝置（Pixel 5／LineageOS 22.1）串流中的讀值不可靠（見 `FrucRenderer.initVsyncPeriod()` 的註解）。
+- 主機端可以比照上游：`clientRefreshRateX100` 與 `maxFPS` 差超過 1% 就不採用，已發佈的舊 Android client 才不會被擷取成 45 張。還沒做，
+  做之前要先確認我們自己的 client 沒有刻意送不一致的值（舊版 Android 開補幀時送的是面板更新率）。
 
-來源：靜態審查 v2.0.338..f4d70ace 的驗證後發現（`temp/agents/1203/review_full/findings.md`，編號照該檔）。七個本地 commit（主旨都是 `v2.0.414: …`）：client 補幀與放大（Fix FRUC grid aspect…）、VR AV1 相容（Gate VR AV1…）、問題回報與其他 client（Fix problem report…）、server 平面協力補幀（Stop flat FRUC auto-off…）、server VR（One render-scale decision…）、server log 上傳與其他（Fix prev-log upload…）、設定項文件與網頁（Document FRUC assist options…）。
+### 已確認、這一版沒修的問題
 
-- **已修**：client #4（協力補幀格寬分水平／垂直，D3D11、Linux Vulkan、Android GLES）、#19（yuv420 bicubic 用真的 texel 大小）、#39、#40＋§VKFIX 三項（放大成本各路徑統一成「一個來源幀內所有放大 draw 加總、不含 overlay 與 Stage 0」；暫停補幀時的 Stage 0 不算；Stage 0 前補 barrier）、#41（VAAPI_VK 暫停補幀不再黑畫面、FRUC 初始化失敗退回純 VAAPI）、#10、#21（平面場次封包也帶 pts，FIFO 對齊開始生效）、LOGFIX-H（收幀間隔用 decode unit 到達時間）；#1／#9（新增 `VIPLE_VR_SERVER_CAP_VR_AV1`，server 沒宣告就不送 VR AV1）、#2、#11～#14、#20、#42、#43、player_format 語料固定種子、LOGFIX-B（當機處理先寫 dump 再寫 log）、無號時間相減（INPUT-STALL 看門狗、common-c 的 vrRec）；server #5（自動停用只算連續新畫面的間隔，portal 事件驅動擷取不看間隔）、#23、#24、F1（portal DMA-BUF 改成協力補幀要 CPU 像素時才懶複製）、#6、#7（§VR-RSCALE-AUTO 一場只做一次決策、試升在下一場確認）、#44、#45（2D 的 AV1 不再套 §VR-AV1-CBR 縮放）、#25＋§VIPLE-WAKE 審查後待修三項（「啟動時也叫醒」維持，理由見 `misc.cpp` 的 `init()`）、#27、#36、#37、#38、設定項文件與網頁（`flat_fruc_srv`、`vr_fruc_srv` 上設定頁，其餘登記成只放設定檔）、`test_vr_fruc_srv` 的 Windows 保護。
-- **整合時調整**：`display_vram.cpp` 的 `d3d_base_encode_device` 自己有一份 flat_mv 欄位，補上 `flat_mv_content_paced` 並在兩個 wrapper 的 `convert()` 複製（原本 Windows server 編不過）。本機的 `build-tools/compile_d3d11_shaders.ps1` 補編 `d3d11_yuv420_bicubic_cas_pixel`（`ENABLE_CAS=1`，原本漏編；不入 git）。
-- **驗證**：Windows client／server、Android 2.0.414 都用 build script 編過；`--help` 兩次 rc=0；`--viple-test-crash` 與 `=thread` 都產生 `.dmp`，`[VIPLE-CRASH]` 診斷行在 `Minidump written to: VipleStream-<id>.dmp` 之前。單元測試：`test_logdrop_prevlog` 10、`test_vr_render_scale_auto` 13、`test_flat_mv_wire` 10、`test_logdrop_policy` 8、`test_config_consistency` 6（單檔編譯）、desktop_mode QML 13、update_assets 249、xr_hotkeys、player_format（只看畫面 28/30，錯的兩支只差魚眼視角；檔名 90/90；selftest 0；語料兩次產生 40 支逐位元相同）、Android `ReleaseAssetNamesTest`、`xr_guard_scan`（0）全過。`test_logdrop`、`test_vr_fruc_srv` 要 boost，獨立編譯環境編不起來（完整建置的 server 有編到受影響的原始檔）。
-- **還沒編過**：Linux client（`vkfruc.cpp` 的 `renderFrameVAAPIImport`、`ffmpeg.cpp` 的 `m_VaapiVkCompositeFailed` 段、`problemreporter.cpp` 的 Linux static_assert）、Linux server（`flat_fruc_mv_vk.cpp`、`portalgrab.cpp`、`misc.cpp`、`graphics.h`；`display_wake.cpp`、`nvenc_cuda.cpp` 只做過 WSL `-fsyntax-only`）、頭盔 arm64。發佈的 Linux 建置要特別看這幾檔。
-- **還沒實機驗**（動態驗證階段要做）：
-  - 協力補幀在補幀貼圖長寬比和擷取不同時（例如被夾成 1920x1080、串流 16:10）畫面下緣的位移，三個後端都要看。
-  - D3D11 串流小於螢幕時 Catmull-Rom／CAS 是否變銳利、`[VIPLE-UPSCALE]` 量到的成本；Linux VkFruc 在 dual／triple 時成本約變原本 2～3 倍，確認開場不會直接降到雙線性。
-  - VAAPI_VK（AMD RADV）按 Ctrl+Alt+Shift+F 暫停補幀不黑畫面；FRUC 初始化失敗退回純 VAAPI。
-  - 平面 FIFO 對齊生效後 `[VIPLE-FRUC-SRV]` 命中率與延遲不變差。
-  - Linux portal＋45 fps 遊戲或靜止桌面不再 `reason=fps` 自動停用；混合 GPU＋螢幕休眠時 `[VIPLE-WAKE]` 2 秒內放棄；Windows VR 用 `vr_fruc_srv_test_delay_ms` 觸發兩次 auto_off，冷卻依序 60 → 180 秒。
-  - §VR-RSCALE-AUTO 新行為（一場一次決策、下一場確認試升）在頭盔上跑兩場以上。
-  - 網頁設定頁的兩個新開關、問題回報被擋彈出視窗時的提示；Android 問題回報擋下時保留輸入；DesktopLaunchSegue 結束舊 app 再串流後頁面有被銷毀。
-- **留給波 2**：
-  - server 宣告 VR AV1：**改成這一版不宣告**，原因與重新啟用的條件見上面的 §VR-AV1-LOSS。
-  - Linux `vr_fruc_mv_vk.cpp` 有和 #44 一樣的退避問題（`now - first_run > 15 s` 歸零、重試沒清 `prev_tp`），照 Windows 這次的改法。
-  - #22（`fps_change` 後平面向量估計器還用舊幀率）、#26（DRM 關閉時 `misc.cpp` 用到 libcap 卻沒連結，`linux.cmake`）。
-  - #41 只處理 VAAPI_VK；Vulkan HW／SW 路徑 FRUC 初始化失敗時仍用一般 ycbcr pipeline 畫（不黑），要不要退回別的 renderer 另案。
-  - #21 讓平面場次的 FIFO 對齊真的會丟項目，之後改解碼迴圈或吞幀處理要考慮。
-- **這一版不改**（統籌裁決）：#28～#34、#47（Linux 可攜安裝與 Linux VR 擷取的安全強化，這一版不附可攜包）、#35（palvr 的 rawdump 配置失敗）、#46（server 安裝包匯入自簽憑證）。文件類 #15～#18 由發佈流程處理。
-- **已知弱點**：player_format 的 `cflathtb_A`（平面半高上下）固定種子後判對，但信心 0.65、simTB 0.57，只比門檻 0.5 高一點；`cflathtb_B` 是 0.91。偵測規則沒改。
+- **平面多連線**：兩條連線都被判成不通（1 秒內沒有 PONG）時，一次 IDR 請求送不出去就結束整場（`ControlStream.c` 的 `requestIdrFrame()`／`vrLinksAlive()`）。
+  存活判斷要採計最近收到的影像封包；控制連線重連期間這則請求應該丟掉，由重連逾時決定是否結束。
+- **§STEAM-RELAUNCH 的後續**：延後的啟動失敗時只留 warning、client 看到桌面；等很久時黑幕可能比遊戲畫面先結束；新遊戲在舊的關完後 5 秒內就自己崩潰時看門狗不會收串流；
+  遊戲自己結束（不是「結束 App」）後 2～3 秒內重開仍可能吃到舊旗標；沒測「等待中 client 就退出」與「舊行程開不了 handle」兩條路徑。
+- **§STATE-FILE 的後續**：主檔與 `.bak` 都壞時，網頁介面回到「第一次設定」，`origin_web_ui_allowed` 允許的來源都能設第一組帳密（維持原本行為，沒有螢幕的主機才不會被鎖在外面）；
+  Windows 上有程式一直開著主檔超過 0.2 秒時會退回 `ReplaceFileW`，仍有約 1 ms 的空窗；網頁上停用裝置／管理員開關存檔失敗時頁面不顯示。
+- **建置編號**：`write_viple_build_id.cmake` 與 `Build-SteamVRDriver.ps1` 各自在自己的建置時刻取整個 repo 的 HEAD 與 dirty。建置途中有別的提交或未提交的檔案，
+  server 與 SteamVR driver 的編號就對不上，每場 VR 印兩行 `[VIPLE-VR-BUILDID] mismatch`。發佈建置要在乾淨的工作樹上做；之後改成只看 `Sunshine/` 子樹，或 dirty 時直接中止。
+- **host 顯示模式**：要求 1280x720@30 時切換失敗（錯誤碼 1610），之後照桌面解析度串流。應退回同解析度、最接近的更新率並記一行。
+- **平面協力的 over budget 警告**：來源幀間隔超過目標 1.25 倍時也會報（成本只有 2%），措辭應分成「成本超標」與「來源比目標慢」（`flat_fruc_mv.cpp`）。
+- **Linux server 的發佈建置沒有 CUDA**（`--skip-cuda`）：NVIDIA 主機的影像轉換約 11～14 ms，1080p60 的主機延遲約 25～40 ms。評估容器建置帶 CUDA。
+- **Windows client 的接收緩衝**：`SO_RCVBUF` 被系統夾住時，大幀突發會掉封包（模擬頭盔 VR 在遊戲載入後約 12 秒常有 1～3 張救不回來，靠 refresh 恢復）。
+- **靜態審查留下的**：#22（`fps_change` 後平面向量估計器還用舊幀率）、#26（DRM 關閉的建置組合用到 libcap 卻沒連結）、#28～#34、#47（Linux 可攜安裝與 Linux VR 擷取的安全強化）、
+  #35（palvr 的 rawdump 配置失敗）、#46（server 安裝包匯入自簽憑證）；Linux `vr_fruc_mv_vk.cpp` 的退避與 pending 清除；Windows `build_moonlight.cmd --openxr` 的 `std::min/max` 巨集衝突。
+- **當機與輸入停頓**：結束串流時當掉（匿名 log 三次）根因未知，20 次沒重現，已加 `[VIPLE-CRASH]` 診斷等下一次；主迴圈停頓（INPUT-STALL）只把等待上限改成 16 ms，根因未確認。
 
-## 2026-12-03 §LOGFIX 匿名 log 分析後的發佈前修正（client）
+### 還沒驗到的行為
 
-來源：`temp/agents/1203/LOGDROP_1203_ANALYSIS.md`（26 份匿名 log）。
-
-- **A §Q-JITTER-CLOCK（QUIC jitter buffer 時間戳下溢）**：`quicJitterInsert()` 先取 now、投遞時把 `lastDeliverUs` 設成更晚，再用舊 now 檢查逾時，無號相減下溢，重排等待變 0（匿名 log：`sinceDeliver=18446744073709551613us`、`timedOut==lateAfterSkip`）。改成飽和相減（`quicElapsedUs`）、檢查開頭把 now 夾到 `lastDeliverUs`；FEC 群組過期窗、resync、`lateAfterSkip` 的 100 ms 窗一併改。另外缺口的等待改成只從「缺口後第一包到達」起算、拿掉「距上次投遞滿 maxWait」的外層閘門：只修下溢時連續丟包會把等待串成一列（模擬丟包 3% 的交付延遲 p99 37 ms，修前 36 ms），改完 14 ms。Qt 與 Android 兩份 `QuicTransport.c` 相同。server 端沒有接收用的 jitter buffer。
-  - **量測證實**：把原始碼的插入／投遞／逾時段落抽出來編成獨立測試（`temp/agents/1203/logfix_jbtest/`，`harness.c`＋`sim.c`）。「亂序但都會到」：修前 1000 包跳過 200、`lateAfterSkip=200`，修後 0；真的遺失仍在約 10 ms 後跳過；時鐘倒退 2 ms 不再下溢。
-  - **還沒驗**：真實串流裡的 QUIC jitter buffer。開發機有兩張網卡和 host 同網段，平面場次一律走 §FLAT-ML 多連線（log：`MP-QUIC stays off for this session`），根本不經過這段程式；Windows client 對 host 也沒有現成的亂序注入工具（頭盔的 `frame_inject.sh` 只有延遲／丟包）。要在單一路徑的 client（只有 Wi-Fi 的筆電、Android 手機、外部測試者）上看新版的 `§5a Jitter[...]` 10 秒統計：`lateAfterSkip` 應接近 0、`§Q-ACCT skip` 的 `sinceDeliver` 不再是 1.8e19。§FLAT-ML 自己的重排／補包路徑有沒有同類的無號相減沒有查。
-- **B §VIPLE-CRASH（結束串流時當掉，根因未知）**：Windows 當機處理常式補上例外碼、出錯位址（模組＋RVA）、執行緒（主／其他）、前 16 格堆疊，同步寫到 `VipleStream-<id>.crash.txt`，下次啟動補進上一輪的 log（logdrop 的 crash 上傳讀那份）。另外修掉 `Minidump written to:` 那行被 QDebug 加引號、logdrop 的 `crashDumpName()` 認不出、三次當機全被標成 `unclean-exit` 的問題。驗證入口：`VipleStream.exe --viple-test-crash`（`=thread` 在別的執行緒當）。
-  - **量測證實**：`--viple-test-crash`（主執行緒）與 `=thread` 都印出例外碼、`VipleStream.exe+RVA`、`thread=…(main|other)`、5～6 格堆疊（到 ntdll），旁邊的 `.crash.txt` 有寫；下次啟動補進上一輪 log 與這一輪 log 的兩條路徑都驗過（證據 `temp/agents/1203/logfix_crashtest/`）。
-  - **重現沒有成功**：開發機 2.0.410 對 host（2.0.398）開「Remnant: From the Ashes」，用 SendInput 送 Ctrl+Alt+Shift+Q 結束，HEVC／AV1 × 補幀開／關各 5 次，共 20 場：19 場偵測到退出組合鍵、1 場在送鍵前被 host 結束（0x80030023），**0 次當機**，結束碼都是 0（`temp/agents/1203/logfix_runs/`）。開發機的平面場次走 §FLAT-ML，不經過 MP-QUIC 收尾；外部三次當機的安裝都是單一路徑、走 MP-QUIC，所以這裡沒有重現到同一條收尾路徑。
-  - 三次當機裡兩次正好在 QUIC 收尾（`§Q.path-recovery: thread exiting` 與 `Transport subsystem cleaned up` 之間），而且當掉的不是主執行緒（主執行緒的收尾 log 還在繼續）；第三次在收尾 3 秒後的設定頁。讀碼沒有找到確定的缺陷（影像／音訊的 QUIC 回呼寫的是靜態 ring，不會 use-after-free）。**根因仍未確認**，要等新版的 `[VIPLE-CRASH]` 堆疊。
-- **C §INPUT-STALL-WAKE（止血，根因未確認）**：Windows 串流時主迴圈的 `SDL_WaitEventTimeout` 上限 1000 → 16 ms（其他平台維持 1 秒）。迴圈開頭的定期工作都有自己的計時，不受影響。`recovered` 行補上 `wake=event|timeout`、這次等了多久、SDL 佇列裡的鍵鼠事件數與最舊一筆等了多久、停頓期間第一筆輸入等了多久、relative mouse。**根因（輸入進來了但 SDL 的等待沒被叫醒）仍未確認**；縮短等待只是讓漏叫最多晚 16 ms。
-  - **量測**：同一台開發機、同一個遊戲、串流中 30 秒的 client 行程 CPU：2.0.405 13.8%、2.0.410 13.7%（單核百分比，各一場）。串流中畫面每秒 30～60 幀本來就會叫醒主迴圈，16 ms 上限沒有多出可量到的負擔。20 場重複測試都沒有出現 INPUT-STALL，所以新加的 `wake=…` 欄位還沒在真的停頓裡看過。純閒置（沒有影像進來）時的 CPU 沒有另外量。
-- **E §AUD-OVFL-RATE**：`Audio packet queue overflow` 每秒最多一行、附這段期間的次數，收尾補一行總數。Qt 與 Android 兩份 `AudioStream.c` 相同。
-- **H §FLAT-FRUC-SRV-AUTO-WHY**：client 自動停用協力補幀的原因分成 `host_frames_slow`（收到的幀間隔 p95 超過目標 1.5 倍或幀率不到 80%）、`client_render_slow`（收幀準時但出幀間隔超標）、`client_overload`（補幀 GPU 成本超標）、`host_vectors_missing`；log 與統計浮層用字照原因。匿名 log FMJH8Q（收到約 22 fps／目標 30）以後會標成 `host_frames_slow`。行為（仍會停用、60／180／300 秒再試）沒改；主機送得慢時停用協力其實沒有幫助，要不要改成不停用另案決定。Android 的 `FlatMvStore.java` 沒有改。
-- **次要**：`[VIPLE-SRV-VER]` 另印 server 的 VipleStream 版號（GFE 版號的點換成底線，不會被匿名化當 IP 遮掉）；`testAudio` 失敗時印 SDL 錯誤字串、輸出裝置數與預設裝置名稱（`'s` 結尾的字遮掉）。I §OVL-RXLOSS（2.0.410）：統計浮層每條路徑的百分比標成「上行」（那是 client 送出的 ACK 遺失），另加一行「影像下行遺失: x%（FEC 後 y%）」，由 jitter buffer 的計數算（只有走 MP-QUIC 的場次才有這一行；§FLAT-ML 場次沒有）。浮層實際畫面沒有截圖確認。
-- **建置**：Windows client 2.0.410（`--help` 兩次 rc=0）、Android 2.0.410 都編過。Linux client 與頭盔這次沒編：改動裡 Windows 專用的 API（當機處理、watchdog 欄位、16 ms 上限）都在 `Q_OS_WIN32` 裡；共用部分只用 SDL2／C 標準函式（`SDL_GetDefaultAudioInfo` 有 2.24 版的條件編譯）。
-- **審查要注意**：測試時 CLI 的 `--video-codec`／`--frame-interpolation` 會被 `Session` 的 §K.15 存回設定；這次測完已把開發機的 `videocfg` 與 `frameInterpolation` 改回測前的 2／true。
+- 頭盔半速 VR：主機**同意**送向量、向量卻到不了時退回本地光流（提交 `Allow local VR interpolation when no host vectors arrive`）。協商被拒的那條路已在真頭盔驗過。
+- 頭盔平面串流用 AV1 的丟幀恢復只在低動態畫面（主選單、製作人員名單）驗過。
+- 協力補幀在貼圖長寬比和擷取不同時（#4）只看過截圖；自動算圖比例「一場一次決策、下一場確認試升」（#7）沒有做出壞視窗，也沒有在頭盔上連跑兩場；
+  VAAPI_VK（AMD RADV）暫停補幀不黑畫面、FRUC 初始化失敗退回純 VAAPI；網頁設定頁的兩個新開關與問題回報被擋彈出視窗時的提示；
+  Android 問題回報擋下時保留輸入；DesktopLaunchSegue 結束舊 app 再串流後頁面有被銷毀。
+- 影片模式的格式偵測：`cflathtb_A`（平面半高上下）固定種子後判對，但信心 0.65、simTB 0.57，只比門檻 0.5 高一點。
+- 網路回歸框架只跑了 31 案中的 7 案：頭盔系統 0.5.11 起 `sudo -n` 要密碼，`tc` 注入不能用，改用 host 端的 `vr_multilink_fault`（測完要確認服務已用還原後的設定重啟）。
+- VR 的量測不要帶 `--xr-dump-frame`：它會停用直接用主機向量的快速路徑（`tryFastServerMv()`），傾印期間也會讓真實畫面被蓋掉。要傾印就另外跑一場。
 
 ## 2026-12-03 §CC1 CachyOS client 開機後 Vulkan SIGSEGV
 

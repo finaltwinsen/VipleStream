@@ -124,6 +124,30 @@ R2 針對靜止畫質落差（R1 server 1/16 較本地光流少 0.46 VMAF）對�
 3. **頭盔資源與網路成本**：4-tap RG16F 選格僅增加約 0.54 ms synthGpu，仍比 Local 省下 **40% synthGpu（3.64 vs 6.07 ms）、42% video GPU（1.34 vs 2.32 ms）與 1.17 W 功耗**；1/8 細網格實機 72 fps 向量頻寬為 **620–633 kbps**（< 0.9% VR 總碼率，遠低於 3.5 Mbps／5% 門檻）。
 因此 server 協力向量補幀維持為唯一預設 VR 補幀路徑，僅保留 `--vr-synth-mode local` 供開發者手動 A/B。
 
+### 7.3a 發佈前複驗（2.0.416，2026-12-04）
+
+真頭盔、Eleven Table Tennis、144 Hz 半速、HEVC、注視點分塊 1440、`--vr-synthetic-hmd sine`、`--vr-track-lock`、**不帶任何傾印參數**，
+四場交替（auto／local／auto／local，每場 125 秒，全程 `state=FOCUSED`），穩定段中位數：
+
+| 項目 | auto（主機向量） | local（`vr_fruc_srv = disabled`） | 差 |
+|---|---|---|---|
+| 頭盔 video GPU p50 | 1.34／1.34 ms | 2.34／2.35 ms | −1.0 ms（−43%） |
+| 頭盔 synthGpu p50 | 3.45／3.64 ms | 6.28／6.28 ms | −2.6～−2.8 ms（−42～−45%） |
+| 功耗 `P_VPH` | 15.74／16.04 W | 17.12／17.33 W | 約 −1.3 W |
+| MTP p50 | 50.8／50.3 ms | 51.5／51.3 ms | −0.7～−1.0 ms |
+| chain sum | 32.40／31.82 ms | 33.28／32.69 ms | −0.9 ms |
+| drawn／synth drawn（每 10 秒） | 720～721 | 720～721 | 相同 |
+| overwritten（穩定段） | 0 | 0 | 相同 |
+
+- 向量頻寬這次是約 1.15～1.19 Mbps（開場第一個視窗約 0.62 Mbps）。7.2 的 620～633 kbps 是另一種頭部動作下的數字。
+- 兩種模式的 MTP 絕對值都比 7.2 高約 4 ms：chain 的 dec 項在場次中從約 4.4 ms 爬到 6.5～6.8 ms，和協力向量無關，原因待查
+  （擋掉全部多連線的那一場 dec 停在約 4.1 ms）。
+- **主機同意送向量、但一筆都到不了**（用 `vr_multilink_fault` 擋掉全部多連線）：`negotiated` 有 `vrSrvFruc=1`、`GAMEMV rx=0`，
+  `[VIPLE-VR-PASS]` 出現 `flow`，補幀照常——auto 模式退回本地光流（§6 的相容規則）。
+- **量測陷阱**：帶 `--xr-dump-frame` 的場次不能拿來比。`XrVideo::tryFastServerMv()` 在設了傾印路徑時直接停用快速路徑
+  （`[VIPLE-VR-PASS]` 會多出 `down8`／`down16`，synthGpu 回到約 6.1 ms），每次傾印還會讓 render thread 停住，那幾秒的真實畫面被蓋掉
+  （`overwritten` 每 10 秒 55～116）。2.0.416 起這種場次開場會印一行 `frame dump is on: the direct server-MV path is off …`。
+
 ### 7.4 鄰格重評分（NB1，2026-12-02，不採用）
 
 在 R2 的 `l3_dz_snap` 上，於 `cs_filter_pack_l3` 試了兩種位置：孤立格歸零之前（place 1）、之後（place 2）。代價是 `cost_3x3/9`，位移含本格頭部旋轉。門檻 0.002，只跟自己比。左右眼不跨界，眼睛邊界與 y 邊界不換。1/16 的 `cs_filter_pack` 這輪沒有加重評分。實驗 shader 在 `temp/agents/1201/nb1/shaders/vr_mv_cs.hlsl`，正式 `vr_mv_cs.hlsl` 沒有改。
