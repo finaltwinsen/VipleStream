@@ -21,6 +21,7 @@
 // local includes
 #include "config_acl.h"
 #include "src/logging.h"
+#include "src/state_file.h"
 
 using namespace std::literals;
 
@@ -518,6 +519,55 @@ namespace platf::config_acl {
     }
   }
 
+  std::vector<unsigned char> new_secret_file_sd(const std::filesystem::path &file) {
+    // §REVIEW-1204 U012#1：這條執行緒正在模擬別的使用者時不給。檔案存取看的是模擬 token，下面的身分判斷看行程 token，
+    // 給了可能讓自己讀不回剛寫的暫存檔（state_file 會因此存不了檔）。
+    HANDLE thread_token = nullptr;
+    if (OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, TRUE, &thread_token)) {
+      CloseHandle(thread_token);
+      return {};
+    }
+
+    // config 目錄＝platf::appdata()（<exe 目錄>\config，misc.cpp）。這裡不 include platform/common.h（會拉進 asio），照同一個算法取。
+    // 只處理 config 頂層：file_state 設到別處是使用者自選的位置，與 tighten_config_dir 一樣不動。
+    WCHAR module_path[MAX_PATH] {};
+    const DWORD module_length = GetModuleFileNameW(nullptr, module_path, MAX_PATH);
+    if (module_length == 0 || module_length >= MAX_PATH) {
+      return {};
+    }
+    const std::wstring dir = normalized(std::filesystem::path {module_path}.remove_filename() / L"config");
+    if (ascii_lower(normalized(file.parent_path())) != ascii_lower(dir)) {
+      return {};
+    }
+
+    // 身分規則與 prepare_log_file 相同
+    bool full = false;
+    switch (current_identity()) {
+      case identity_e::system:
+        full = true;
+        break;
+      case identity_e::elevated_admin:
+        if (!conf_is_protected(dir)) {
+          return {};
+        }
+        break;
+      case identity_e::other:
+        return {};
+    }
+
+    const target_sd_t target {full};
+    if (!target.valid()) {
+      return {};
+    }
+    // ConvertStringSecurityDescriptorToSecurityDescriptorW 給的是 self-relative SD，整塊複製就能直接當 SECURITY_ATTRIBUTES 用
+    const DWORD sd_length = GetSecurityDescriptorLength(target.sd());
+    if (sd_length == 0) {
+      return {};
+    }
+    const auto *bytes = static_cast<const unsigned char *>(target.sd());
+    return std::vector<unsigned char>(bytes, bytes + sd_length);
+  }
+
   void tighten_config_dir(const std::filesystem::path &config_dir, std::span<const std::filesystem::path> extra_secret_files) {
     if (current_identity() != identity_e::system) {
       // console 模式（管理員或一般使用者）不改既有安裝的 ACL：非 SYSTEM 的 server 可能要靠 Users 讀這些檔
@@ -663,4 +713,13 @@ namespace platf::config_acl {
     }
     return port;
   }
+
+  namespace {
+    // §REVIEW-1204 U012#1：state_file 不依賴平台層（單元測試要能單獨編），所以由這裡在程式啟動的靜態初始化期間登記。
+    // state_file 那邊存提供者的變數是常數初始化，跟兩個檔案誰先初始化無關；CLI（--creds）與 server 模式都涵蓋。
+    [[maybe_unused]] const bool g_state_file_sd_registered = [] {
+      state_file::set_new_file_sd(&new_secret_file_sd);
+      return true;
+    }();
+  }  // namespace
 }  // namespace platf::config_acl

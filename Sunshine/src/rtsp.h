@@ -101,9 +101,10 @@ namespace rtsp_stream {
    *
    * @param uuid 呼叫者的 TLS 憑證 UUID；空字串（身分未知）時不做任何事。
    * @param via  呼叫端（"/resume" 或 "/launch"），只用於 log。
+   * @param include_unknown 連身分不明的場次（例如經中繼連進來的，沒有憑證）一起終止；停用裝置時用。
    * @return 被終止的 session 數。
    */
-  int terminate_sessions_for_client(const std::string &uuid, const char *via);
+  int terminate_sessions_for_client(const std::string &uuid, const char *via, bool include_unknown = false);
 
   /**
    * @brief Runs the RTSP server loop.

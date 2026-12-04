@@ -56,6 +56,7 @@
   #include "src/platform/linux/portable.h"
 #endif
 #include "rtsp.h"
+#include "state_file.h"
 #include "utility.h"
 #include "uuid.h"
 
@@ -596,6 +597,19 @@ namespace confighttp {
    * @param request The HTTP request object.
    * @param index The application index/id.
    */
+  // §REVIEW-1204 U091#2：原本先把 apps.json 截斷再寫、也不看結果；磁碟滿或當機時變成半截，重啟後整份遊戲清單消失，網頁也存不回去。
+  // 先寫暫存檔、讀回確認、再換上（會多一份 apps.json.bak）。
+  bool store_apps_file(const nlohmann::json &tree) {
+    std::string detail;
+    const bool stored = state_file::store(config::stream.file_apps, tree.dump(4), [](const std::string &text) {
+      return nlohmann::json::accept(text);
+    }, detail);
+    if (!stored || !detail.empty()) {
+      BOOST_LOG(stored ? warning : error) << "[VIPLE-WEBCFG] apps.json: "sv << detail;
+    }
+    return stored;
+  }
+
   bool check_app_index(const resp_https_t &response, const req_https_t &request, int index) {
     std::string file = file_handler::read_file(config::stream.file_apps.c_str());
     nlohmann::json file_tree = nlohmann::json::parse(file);
@@ -923,7 +937,10 @@ namespace confighttp {
         return a["name"].get<std::string>() < b["name"].get<std::string>();
       });
 
-      file_handler::write_file(config::stream.file_apps.c_str(), file_tree.dump(4));
+      if (!store_apps_file(file_tree)) {
+        bad_request(response, request, "Failed to write the application list");
+        return;
+      }
       proc::refresh(config::stream.file_apps);
 
       output_tree["status"] = true;
@@ -999,7 +1016,10 @@ namespace confighttp {
       }
       file_tree["apps"] = new_apps;
 
-      file_handler::write_file(config::stream.file_apps.c_str(), file_tree.dump(4));
+      if (!store_apps_file(file_tree)) {
+        bad_request(response, request, "Failed to write the application list");
+        return;
+      }
       proc::refresh(config::stream.file_apps);
 
       output_tree["status"] = true;
@@ -1067,8 +1087,13 @@ namespace confighttp {
       nlohmann::json input_tree = nlohmann::json::parse(ss.str());
       nlohmann::json output_tree;
       std::string uuid = input_tree.value("uuid", "");
-      bool enabled = input_tree.value("enabled", true);
-      const auto changed = nvhttp::set_client_enabled(uuid, enabled);
+      const auto was_enabled = nvhttp::client_enabled(uuid);
+      // §REVIEW-1204 U059#1：切 Admin 開關時網頁也會帶 enabled；沒帶就維持原狀（原本預設 true，等於把停用的裝置打開）
+      const bool enabled = input_tree.value("enabled", was_enabled.value_or(true));
+      auto changed = was_enabled ? nvhttp::client_change_e::saved : nvhttp::client_change_e::not_found;
+      if (input_tree.contains("enabled")) {
+        changed = nvhttp::set_client_enabled(uuid, enabled);
+      }
       bool ok = changed == nvhttp::client_change_e::saved;
 
       // VipleStream §M.1 — optionally also update is_admin in the same call.
@@ -1082,11 +1107,13 @@ namespace confighttp {
 
       output_tree["status"] = ok;
 
-      // 沒存進檔案時也已經停用（回報失敗是因為重啟後會恢復），正在進行的串流一樣要中斷
-      if (!enabled && changed != nvhttp::client_change_e::not_found) {
-        rtsp_stream::terminate_sessions();
+      // 沒存進檔案時也已經停用（回報失敗是因為重啟後會恢復），正在進行的串流一樣要中斷。
+      // §REVIEW-1204 U081#1：只在「由啟用變成停用」時、只中斷這一台（加上身分不明、可能就是它的場次）。原本每次都切斷所有人的
+      // 串流，還把正在跑或暫停中的遊戲關掉；遊戲是這一台開的才結束。
+      if (was_enabled.value_or(false) && !enabled && changed != nvhttp::client_change_e::not_found) {
+        rtsp_stream::terminate_sessions_for_client(uuid, "client disabled", true);
 
-        if (rtsp_stream::session_count() == 0 && proc::proc.running() > 0) {
+        if (rtsp_stream::session_count() == 0 && proc::proc.running() > 0 && proc::proc.running_owner_uuid() == uuid) {
           proc::proc.terminate();
         }
       }
@@ -1756,8 +1783,12 @@ pollListing();
         config_stream << k << " = " << value << std::endl;
       }
       // §REVIEW-1127 web_sec #5(b)：寫檔失敗原本仍回報成功。
-      if (file_handler::write_file(config::sunshine.config_file.c_str(), config_stream.str()) != 0) {
-        BOOST_LOG(error) << "[VIPLE-WEBCFG] saveConfig: failed to open config file for writing"sv;
+      // §REVIEW-1204 U091#2：同 apps.json，先寫暫存檔再換上，寫到一半失敗不會把設定檔毀掉
+      std::string store_detail;
+      if (!state_file::store(config::sunshine.config_file, config_stream.str(), [](const std::string &) {
+            return true;  // 全部用預設值時內容可以是空的
+          }, store_detail)) {
+        BOOST_LOG(error) << "[VIPLE-WEBCFG] saveConfig: failed to write the config file: "sv << store_detail;
         nlohmann::json err_tree;
         err_tree["status_code"] = 500;
         err_tree["status"] = false;
@@ -2750,6 +2781,11 @@ pollListing();
       nlohmann::json output_tree;
 
 #ifdef _WIN32
+      // §REVIEW-1204 U082#2：服務（SYSTEM）去連 UNC 路徑會送出機器帳號、也會卡住網頁執行緒，這裡只瀏覽本機磁碟
+      if (path_str.size() >= 2 && (path_str[0] == '/' || path_str[0] == '\\') && (path_str[1] == '/' || path_str[1] == '\\')) {
+        bad_request(response, request, "Network paths are not supported here");
+        return;
+      }
       // On Windows with an empty or root path, return the list of available drive letters
       if (path_str.empty() || path_str == "/" || path_str == "\\") {
         output_tree["path"] = "";
@@ -2887,8 +2923,14 @@ pollListing();
     server.resource["^/assets\\/.+$"]["GET"] = getAsset;
 
     server.config.reuse_address = true;
+    // §REVIEW-1204：請求本體在驗登入之前就整段讀進記憶體，原本沒有上限；最大的正常請求是封面上傳（約 14 MB）。
+    server.config.max_request_streambuf_size = 32 * 1024 * 1024;
     server.config.address = net::get_bind_address(address_family);
     server.config.port = port_https;
+    // §REVIEW-1204：處理常式丟出沒接住的例外，原本整個行程結束；現在記下來繼續服務。
+    server.on_exception = [](const char *what) {
+      BOOST_LOG(error) << "[VIPLE-HTTP] config UI request handler threw: "sv << what;
+    };
 
     auto accept_and_run = [&](auto *server) {
       try {

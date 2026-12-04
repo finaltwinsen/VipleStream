@@ -2084,6 +2084,18 @@ namespace nvhttp {
       put_vr_error(tree, is_resume, 400, VIPLE_VR_ERR_CODEC_LIMIT, std::format("no common codec (client vrCodecs=0x{:x}, server supports {}; av1={})", params.codecs, server_hevc ? "hevc,h264"sv : "h264"sv, server_av1));
       return nullptr;
     }
+#if defined(__linux__)
+    // §REVIEW-1204 U002#1：Linux 的 PCVR 場次（pcvr＝enabled 且 vr_linux_capture 開著）一律走 VXR1 擷取＋NvencCuda
+    // （platform/linux/misc.cpp 的 display()），那支編碼器只出 HEVC。協商成 H.264（client 只帶 H.264，或 hevc_mode 關掉）
+    // 時以前照收，整場送 HEVC 給 H.264 解碼器＝黑畫面、server 沒有錯誤 log；PyroWave 同樣接不到擷取的畫面。這裡明確拒絕。
+    // 不改 display_linux_vr 的 is_codec_supported：探測會把「H.264 不支援」當成整顆編碼器失敗，HEVC 也一起被判掉。
+    // pcvr 用設定值判斷（neg->pcvr 在下面才填，條件相同）；網路測試（bench）只在 Windows 合成，Linux 不會走到這裡；
+    // AV1 在 Linux 已被上面的 av1_capture_supported 擋掉。
+    if (config::vr.pcvr == config::vr_t::pcvr_e::enabled && config::vr.linux_capture && neg->codec != ::vr::codec_e::hevc) {
+      put_vr_error(tree, is_resume, 400, VIPLE_VR_ERR_CODEC_LIMIT, std::format("Linux VR capture encodes HEVC only (negotiated {}; client vrCodecs=0x{:x}, server hevc={})", ::vr::codec_name(neg->codec), params.codecs, server_hevc));
+      return nullptr;
+    }
+#endif
 
     const bool server_intra = video::last_encoder_probe_supported_vr_intra_refresh;
     // PyroWave 每幀都是 intra，沒有 intra-refresh wave 可做（LOSS 照 IDR 路徑走，encoder 本來就每幀 IDR）
@@ -4673,6 +4685,12 @@ namespace nvhttp {
     http_server.config.address = net::get_bind_address(address_family);
     http_server.config.port = port_http;
 
+    // §REVIEW-1204：沒配對的裝置送一個沒送完的請求就能讓整個行程結束（函式庫呼叫了沒設定的回呼）。函式庫已修，
+    // 這裡再記下任何沒被接住的例外，伺服器繼續服務。
+    http_server.on_exception = https_server.on_exception = [](const char *what) {
+      BOOST_LOG(error) << "[VIPLE-HTTP] request handler threw: "sv << what;
+    };
+
     auto accept_and_run = [&](auto *http_server) {
       try {
         std::string name = "nvhttp::" + std::to_string(http_server->config.port);
@@ -4742,6 +4760,16 @@ namespace nvhttp {
       }
     }
     return client_change_e::not_found;
+  }
+
+  std::optional<bool> client_enabled(const std::string_view uuid) {
+    std::lock_guard<std::recursive_mutex> lg(client_root_mtx);
+    for (const auto &named_cert : client_root.named_devices) {
+      if (named_cert.uuid == uuid) {
+        return named_cert.enabled;
+      }
+    }
+    return std::nullopt;
   }
 
   client_change_e set_client_admin(const std::string_view uuid, bool is_admin) {

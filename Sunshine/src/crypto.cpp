@@ -151,6 +151,11 @@ namespace crypto {
         return -1;
       }
 
+      // §REVIEW-1204 U086#1：比標籤還短的密文，下面的 substr 會丟例外；控制執行緒沒有接，整個行程結束
+      if (tagged_cipher.size() < tag_size) {
+        return -1;
+      }
+
       // Calling with cipher == nullptr results in a parameter change
       // without requiring a reallocation of the internal cipher ctx.
       if (EVP_DecryptInit_ex(decrypt_ctx.get(), nullptr, nullptr, nullptr, iv->data()) != 1) {

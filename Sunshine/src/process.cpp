@@ -570,10 +570,8 @@ namespace proc {
   int proc_t::execute(int app_id, std::shared_ptr<rtsp_stream::launch_session_t> launch_session,
                        std::string owner_uuid, std::string owner_name) {
     std::lock_guard<std::recursive_mutex> state_lk(_state_mutex);  // §REVIEW-1103
-    // Ensure starting from a clean slate
-    terminate();
-
-    auto iter = std::find_if(_apps.begin(), _apps.end(), [&app_id](const auto app) {
+    // §REVIEW-1204 U079#1：先查這個 app 存不存在再結束目前在跑的。原本先 terminate()，client 送來不存在的 id 就把正在玩的遊戲關掉
+    auto iter = std::find_if(_apps.begin(), _apps.end(), [&app_id](const auto &app) {
       return app.id == std::to_string(app_id);
     });
 
@@ -581,9 +579,13 @@ namespace proc {
       BOOST_LOG(error) << "Couldn't find app with ID ["sv << app_id << ']';
       return 404;
     }
+    const auto selected_app = *iter;
+
+    // Ensure starting from a clean slate
+    terminate();
 
     _app_id = app_id;
-    _app = *iter;
+    _app = selected_app;
     // VipleStream 2.0 §VR M1b V5（§D.12）：pcvr 不跑 cmd、prep_cmd（含全域，避免切顯示器解析度）、detached，
     // 也不啟 Steam 遊戲 watchdog；SteamVR 與 VR 遊戲由 nvhttp 在 execute 成功後交給 vr_orchestrator 啟動
     _vr_pcvr = launch_session && launch_session->vr && launch_session->vr->pcvr;

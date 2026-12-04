@@ -3,6 +3,7 @@
  * @brief 配對清單與 Web UI 帳密檔的安全讀寫（說明見 state_file.h）。
  */
 // standard includes
+#include <atomic>
 #include <cerrno>
 #include <chrono>
 #include <cstring>
@@ -77,6 +78,10 @@ namespace state_file {
     }
 
 #ifdef _WIN32
+    // §REVIEW-1204 U012#1：新建檔案的權限提供者（見 state_file.h）。常數初始化：config_acl.cpp 在靜態初始化期間登記時，
+    // 不論兩個檔案誰先初始化，這裡都已經是 nullptr
+    constinit std::atomic<new_file_sd_t> g_new_file_sd {nullptr};
+
     unsigned long process_id() {
       return GetCurrentProcessId();
     }
@@ -108,16 +113,35 @@ namespace state_file {
       return file;  // Windows 的連結在 put() 裡改成直接覆寫
     }
 
-    step_e write_new(const fs::path &tmp, const fs::path &like, std::string_view text, std::string &error) {
+    // use_secret：沒有既有檔的權限可沿用時，要不要套用收緊的權限；restricted：這次有沒有真的套用
+    step_e write_new(const fs::path &tmp, const fs::path &like, std::string_view text, std::string &error, bool use_secret, bool &restricted) {
+      restricted = false;
       DeleteFileW(tmp.c_str());  // CREATE_ALWAYS 開到既有檔案時不會套用新的權限
       auto sd = dacl_of(like);
+      // §REVIEW-1204 U012#1：like 還不存在（第一次配對或設帳密、刪檔重設配對之後）時原本給 nullptr，新檔繼承 config 目錄的
+      // Users:(RX)，到下一次服務啟動收緊之前一般使用者讀得到密碼雜湊與配對清單。改問 config_acl（同一套身分規則）；
+      // 身分不符或不在 config 目錄頂層時它回空，照舊繼承。
+      bool secret_sd = false;
+      if (sd.empty() && use_secret) {
+        if (const auto provider = g_new_file_sd.load(std::memory_order_acquire)) {
+          sd = provider(tmp);
+          secret_sd = !sd.empty();
+        }
+      }
       SECURITY_ATTRIBUTES sa {sizeof(sa), sd.empty() ? nullptr : sd.data(), FALSE};
       HANDLE h = CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, &sa, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+      if (h == INVALID_HANDLE_VALUE && secret_sd) {
+        // 套不上（例如 owner 設不了）就退回原本的繼承權限：不可以因為收緊失敗就存不了配對
+        sa.lpSecurityDescriptor = nullptr;
+        h = CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, &sa, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        secret_sd = false;
+      }
       if (h == INVALID_HANDLE_VALUE) {
         const DWORD code = GetLastError();
         error = win_error("creating the temporary file", code);
         return code == ERROR_ACCESS_DENIED || code == ERROR_WRITE_PROTECT ? step_e::blocked : step_e::failed;
       }
+      restricted = secret_sd;
       DWORD written = 0;
       bool ok = WriteFile(h, text.data(), (DWORD) text.size(), &written, nullptr) && written == text.size();
       if (ok) {
@@ -182,7 +206,8 @@ namespace state_file {
       return ec ? file : target;
     }
 
-    step_e write_new(const fs::path &tmp, const fs::path &like, std::string_view text, std::string &error) {
+    step_e write_new(const fs::path &tmp, const fs::path &like, std::string_view text, std::string &error, bool, bool &restricted) {
+      restricted = false;  // 這裡的權限規則只照既有檔案，沒有可退回的另一套（參數只給 Windows 用）
       // 權限與擁有者照既有的檔案；第一次建檔時只有擁有者可讀寫，擁有者跟著所在目錄。用 root 執行 --creds 時才不會留下
       // 以使用者身分跑的 server 讀不到的檔案
       mode_t mode = 0600;
@@ -261,7 +286,8 @@ namespace state_file {
       // 檔名帶行程編號：server 和 --creds 同時寫時不會互相踩到暫存檔
       const fs::path tmp = with_suffix(file, ".tmp" + std::to_string(process_id()));
       std::string why;
-      switch (write_new(tmp, like, text, why)) {
+      bool restricted = false;
+      switch (write_new(tmp, like, text, why, true, restricted)) {
         case step_e::failed:
           error = why;
           return false;
@@ -271,7 +297,14 @@ namespace state_file {
           break;
       }
       std::error_code ec;
-      const auto check = slurp(tmp);
+      auto check = slurp(tmp);
+      if (restricted && (!check || *check != text || !valid(*check))) {
+        // §REVIEW-1204：收緊的權限讓這個行程自己讀不回來時，用繼承的權限重寫一次。任何情況都不可以因為權限存不了配對
+        fs::remove(tmp, ec);
+        if (write_new(tmp, like, text, why, false, restricted) == step_e::ok) {
+          check = slurp(tmp);
+        }
+      }
       if (!check || *check != text || !valid(*check)) {
         fs::remove(tmp, ec);
         error = "the temporary file did not read back correctly";
@@ -310,6 +343,12 @@ namespace state_file {
     static std::mutex mutex;
     return mutex;
   }
+
+#ifdef _WIN32
+  void set_new_file_sd(new_file_sd_t provider) {
+    g_new_file_sd.store(provider, std::memory_order_release);
+  }
+#endif
 
   fs::path backup_path(const fs::path &file) {
     return with_suffix(file, ".bak");

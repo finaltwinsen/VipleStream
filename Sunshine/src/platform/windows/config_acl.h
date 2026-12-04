@@ -23,7 +23,8 @@
  *   - server 自己的 log（`sunshine.log`／`sunshine-cli.log`）由 prepare_log_file 在 logging::init()
  *     截斷式開檔之前先以同一個 SD 建立，沒有「先繼承 Users:RX、再收緊」的窗口；
  *   - `viplestream-svc.log` 由 viplestream-svc.exe 以同一個 SD 建立（tools/sunshinesvc.cpp）；
- *   - `sunshine_state.json` 第一次由 `--creds`／配對建立之前不存在，建立後在下一次 server 啟動時收緊；
+ *   - `sunshine_state.json` 第一次由 `--creds`／配對建立時（§REVIEW-1204 U012#1），state_file 向 new_secret_file_sd
+ *     要安全描述元、直接以它建立；身分不符時照舊繼承，到下一次 server 啟動才收緊。
  *     之後的寫入走 state_file：暫存檔帶同樣的 DACL、再原子替換，`.bak` 也帶同樣的 DACL，權限不會變鬆；
  *   - 其他人（管理員以 Copy-Item 做的 conf 備份等）建立的檔案，在下一次 server 啟動時收緊。
  */
@@ -34,6 +35,7 @@
 #include <filesystem>
 #include <optional>
 #include <span>
+#include <vector>
 
 namespace platf::config_acl {
   /// SYSTEM server 發佈 Web UI 基準 port 的檔名（位於 config 目錄頂層、Users 可讀）
@@ -56,6 +58,21 @@ namespace platf::config_acl {
    * @param log_file 即將交給 logging::init() 的 log 檔路徑。
    */
   void prepare_log_file(const std::filesystem::path &config_dir, const std::filesystem::path &log_file);
+
+  /**
+   * @brief §REVIEW-1204 U012#1：state_file 新建機密檔（sunshine_state.json 與它的暫存檔），又沒有既有檔的權限可沿用時，
+   *        要帶的安全描述元。
+   *
+   * 規則與 prepare_log_file 相同：只處理位於 config 目錄（platf::appdata()＝`<exe 目錄>\config`）頂層的檔案；
+   *   - SYSTEM：完整 SD（owner/group = SYSTEM）；
+   *   - 提升的管理員：`sunshine.conf` 已經被收緊過時，只給 protected DACL；
+   *   - 其他身分、檔案在別處、或這條執行緒正在模擬別的使用者：回空，呼叫端照舊沿用目錄繼承的權限。
+   * 回傳 self-relative SD 的位元組。不寫 log（可能在 logging 起來之前、在任何執行緒呼叫）。
+   * config_acl.cpp 在程式啟動時把它登記給 state_file::set_new_file_sd（state_file 本身不依賴平台層）。
+   *
+   * @param file 即將建立的檔案（state_file 的暫存檔）完整路徑。
+   */
+  std::vector<unsigned char> new_secret_file_sd(const std::filesystem::path &file);
 
   /**
    * @brief server 啟動時收緊 config 目錄內機密檔案的 DACL；只有以 SYSTEM 執行時才動作（冪等）。

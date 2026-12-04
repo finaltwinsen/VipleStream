@@ -441,15 +441,19 @@ namespace rtsp_stream {
         return -1;
       }
 
+      queue_accept();
+
+      return 0;
+    }
+
+    // 排下一個連入連線（bind、處理完一個連線、接受失敗後重試共用）
+    void queue_accept() {
       next_socket = std::make_shared<socket_t>(io_context, [this](tcp::socket &sock, launch_session_t &session, msg_t &&msg) {
         handle_msg(sock, session, std::move(msg));
       });
-
       acceptor.async_accept(next_socket->sock, [this](const auto &ec) {
         handle_accept(ec);
       });
-
-      return 0;
     }
 
     void handle_msg(tcp::socket &sock, launch_session_t &session, msg_t &&req) {
@@ -471,18 +475,52 @@ namespace rtsp_stream {
     }
 
     void handle_accept(const boost::system::error_code &ec) {
+      if (ec == boost::asio::error::operation_aborted) {
+        return;  // stop() 關掉 acceptor，收尾由 stop() 做
+      }
       if (ec) {
-        BOOST_LOG(error) << "Couldn't accept incoming connections: "sv << util::error_message_utf8(ec);
-
-        // Stop server
-        clear();
+        // §REVIEW-1204 U083#3：原本任何錯誤都切斷全部串流、也不再接受新連線。Linux 的檔案描述元用完時（未配對的裝置就能做到）
+        // accept 會一直立刻失敗，隔一下再試；已經在串流的場次不受影響。
+        BOOST_LOG(error) << "Couldn't accept an incoming RTSP connection, retrying: "sv << util::error_message_utf8(ec);
+        accept_retry_timer.expires_after(500ms);
+        accept_retry_timer.async_wait([this](const boost::system::error_code &retry_ec) {
+          if (!retry_ec) {
+            queue_accept();
+          }
+        });
         return;
       }
 
       auto socket = std::move(next_socket);
+      // 先排下一個連線再處理這一個：下面任何一步丟例外，也不會讓這個埠從此不再接受連線（§REVIEW-1204）
+      queue_accept();
 
       // VipleStream: Wait up to 5 seconds for pending session (relay tunnel may arrive slightly early)
-      auto launch_session {launch_event.view(5s)};
+      assign_session(std::move(socket), std::chrono::steady_clock::now() + 5s);
+    }
+
+    /**
+     * @brief 把連進來的連線配給等待中的串流場次；還沒有場次就過一下再看，最多到 deadline。
+     *
+     * §REVIEW-1204：原本在這條（唯一的）執行緒上同步等 5 秒，沒配對的裝置一直開連線，真正的 client 就要排在後面、握不了手。
+     * 改用計時器輪詢；等待的連線互不影響。
+     */
+    void assign_session(std::shared_ptr<socket_t> socket, std::chrono::steady_clock::time_point deadline) {
+      // 先 peek：MinGW 的 wait_for(0) 也會睡滿一個計時週期（約 16 ms），等待的連線一多就會把這條執行緒睡死
+      std::shared_ptr<launch_session_t> launch_session;
+      if (launch_event.peek()) {
+        launch_session = launch_event.view(0s);
+      }
+      if (!launch_session && std::chrono::steady_clock::now() < deadline) {
+        auto retry = std::make_shared<boost::asio::steady_timer>(io_context, 20ms);
+        retry->async_wait([this, socket = std::move(socket), deadline, retry](const boost::system::error_code &ec) mutable {
+          if (!ec) {
+            assign_session(std::move(socket), deadline);
+          }
+        });
+        return;
+      }
+
       if (launch_session) {
         // Associate the current RTSP session with this socket and start reading
         BOOST_LOG(info) << "RTSP session assigned to incoming connection";
@@ -503,14 +541,6 @@ namespace rtsp_stream {
         boost::system::error_code ec;
         socket->sock.close(ec);
       }
-
-      // Queue another asynchronous accept for the next incoming connection
-      next_socket = std::make_shared<socket_t>(io_context, [this](tcp::socket &sock, launch_session_t &session, msg_t &&msg) {
-        handle_msg(sock, session, std::move(msg));
-      });
-      acceptor.async_accept(next_socket->sock, [this](const auto &ec) {
-        handle_accept(ec);
-      });
     }
 
     void map(const std::string_view &type, cmd_func_t cb) {
@@ -656,7 +686,7 @@ namespace rtsp_stream {
      *
      * @return 被終止（已 join、移出清單）的 session 數。
      */
-    int clear_for_client(const std::string &uuid, const char *via) {
+    int clear_for_client(const std::string &uuid, const char *via, bool include_unknown = false) {
       if (uuid.empty()) {
         return 0;
       }
@@ -667,7 +697,8 @@ namespace rtsp_stream {
       std::vector<std::shared_ptr<stream::session_t>> stopped;
       for (const auto &slot_p : *_session_slots) {
         auto &slot = *slot_p;
-        if (stream::session::client_cert_uuid(slot) != uuid) {
+        const auto &slot_uuid = stream::session::client_cert_uuid(slot);
+        if (slot_uuid != uuid && !(include_unknown && slot_uuid.empty())) {
           continue;
         }
 
@@ -767,6 +798,7 @@ namespace rtsp_stream {
     boost::asio::io_context io_context;
     tcp::acceptor acceptor {io_context};
     boost::asio::steady_timer raised_timer {io_context};
+    boost::asio::steady_timer accept_retry_timer {io_context};  // §REVIEW-1204 U083#3：接受連線失敗後的重試
 
     std::shared_ptr<socket_t> next_socket;
   };
@@ -793,8 +825,8 @@ namespace rtsp_stream {
     server.drop_pending_launch();
   }
 
-  int terminate_sessions_for_client(const std::string &uuid, const char *via) {
-    return server.clear_for_client(uuid, via);
+  int terminate_sessions_for_client(const std::string &uuid, const char *via, bool include_unknown) {
+    return server.clear_for_client(uuid, via, include_unknown);
   }
 
   int send(tcp::socket &sock, const std::string_view &sv) {
@@ -1210,7 +1242,9 @@ namespace rtsp_stream {
     }
     if (config.packetsize < 128 || config.packetsize > 4096 ||
         config.minRequiredFecPackets < 0 || config.minRequiredFecPackets > 255 ||
-        config.audio.packetDuration < 1 || config.audio.packetDuration > 120) {
+        // §REVIEW-1204 U093#1：只收 Opus 支援的幀長；其他值編碼器會拒絕，音訊執行緒結束、所有串流的聲音一起重建
+        (config.audio.packetDuration != 5 && config.audio.packetDuration != 10 && config.audio.packetDuration != 20 &&
+         config.audio.packetDuration != 40 && config.audio.packetDuration != 60)) {
       BOOST_LOG(warning) << "RTSP ANNOUNCE rejected: packetSize="sv << config.packetsize << " minRequiredFecPackets="sv
                          << config.minRequiredFecPackets << " audio packetDuration="sv << config.audio.packetDuration;
       respond(sock, session, &option, 400, "BAD REQUEST", req->sequenceNumber, {});
@@ -1289,7 +1323,8 @@ namespace rtsp_stream {
       configuredBitrateKbps -= std::min((std::int64_t) 500, configuredBitrateKbps / 10);
 
       BOOST_LOG(debug) << "Final adjusted video encoding bitrate is "sv << configuredBitrateKbps << " Kbps"sv;
-      config.monitor.bitrate = (int) configuredBitrateKbps;
+      // §REVIEW-1204 U083#1：上面檢查過的上下限在這裡又被 client 給的值覆寫，再夾一次
+      config.monitor.bitrate = (int) std::clamp<std::int64_t>(configuredBitrateKbps, 1, 2000000);
     }
 
     BOOST_LOG(info) << "[VIPLE-DIAG] RTSP ANNOUNCE: client requested videoFormat=" << config.monitor.videoFormat
@@ -1447,7 +1482,15 @@ namespace rtsp_stream {
     auto stream_session = stream::session::alloc(config, session);
     server->insert(stream_session);
 
-    if (stream::session::start(*stream_session, sock.remote_endpoint().address().to_string())) {
+    // §REVIEW-1204：client 剛好在這裡斷線時 remote_endpoint() 會丟例外。場次已經放進清單、卻沒有啟動的話沒有人會收它，
+    // 之後每次 VR /launch 都會回忙碌（以前是整個行程結束再由服務重啟，現在例外不會結束行程了）。丟例外就當成啟動失敗。
+    int start_failed = 1;
+    try {
+      start_failed = stream::session::start(*stream_session, sock.remote_endpoint().address().to_string());
+    } catch (const std::exception &e) {
+      BOOST_LOG(error) << "[VIPLE-RTSP] starting the session threw: "sv << e.what();
+    }
+    if (start_failed) {
       BOOST_LOG(error) << "Failed to start a streaming session"sv;
 #ifdef _WIN32
       if (palvr_direct) {
@@ -1501,7 +1544,12 @@ namespace rtsp_stream {
       auto broadcast_shutdown_event = mail::man->event<bool>(mail::broadcast_shutdown);
 
       while (!shutdown_event->peek()) {
-        server.iterate();
+        // §REVIEW-1204：這個埠沒配對就連得到；處理常式丟出的例外原本會讓整個行程結束
+        try {
+          server.iterate();
+        } catch (const std::exception &e) {
+          BOOST_LOG(error) << "[VIPLE-RTSP] request handler threw: "sv << e.what();
+        }
 
         if (broadcast_shutdown_event->peek()) {
           server.clear();

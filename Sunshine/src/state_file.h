@@ -20,6 +20,7 @@
 #include <mutex>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace state_file {
   /// 內容是不是有效的狀態檔（例如能不能解析成 JSON 物件）
@@ -64,4 +65,19 @@ namespace state_file {
 
   /// 存檔途中被中止會留下暫存檔（內容和主檔一樣敏感）。啟動時呼叫；一分鐘內的不動，別的行程可能正在寫
   void remove_leftovers(const std::filesystem::path &file);
+
+#ifdef _WIN32
+  /**
+   * @brief §REVIEW-1204 U012#1：Windows 上新建的檔案拿不到既有檔的權限可沿用時（主檔還不存在、或讀不到它的 DACL），
+   *        要帶的安全描述元。
+   *
+   * 參數是即將建立的檔案（暫存檔）路徑；回傳 self-relative 安全描述元的位元組，空的就沿用所在目錄的繼承權限（原本的行為）。
+   * 這個模組不依賴平台層（單元測試要能單獨編），由 platform/windows/config_acl.cpp 在程式啟動時登記
+   * config_acl::new_secret_file_sd；沒有登記時照舊繼承。
+   */
+  using new_file_sd_t = std::vector<unsigned char> (*)(const std::filesystem::path &file);
+
+  /// 登記上面的提供者（nullptr＝取消）。可以在任何執行緒、程式啟動的靜態初始化期間呼叫。
+  void set_new_file_sd(new_file_sd_t provider);
+#endif
 }  // namespace state_file

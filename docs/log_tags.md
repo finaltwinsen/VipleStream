@@ -436,7 +436,7 @@ Control message took over 10 ms to send (net latency: %u ms | packet loss: %f%%)
 | `[VIPLE-XFER]` | `filetransferclient.cpp` | 檔案傳輸（poll / download / upload）。`FileTransferClient start — host <位址> port <埠> interval=<N>ms` 帶輪詢間隔（2026-11-14）；`poll firing url=…` 是 debug，`viple.xfer` 分類的預設等級是 Info，所以預設不寫進 log。host 端同名 tag 的取樣規則見文末「2026-11-13～14 新增」 |
 | `[VIPLE-OVERLAY]` | `overlaymanager.cpp:344` | CJK 字型載入 |
 | `[VIPLE-INPUT]` | `input.cpp:421` / `mouse.cpp:311` | 滑鼠擷取狀態、指標區域鎖定 |
-| `[VIPLE-CACHE]` | `session.cpp:602` | 解碼器探測快取命中 |
+| `[VIPLE-CACHE]` | `session.cpp:1733` | 同一場內的解碼器探測快取命中（`format=0x… WxH@Nfps vds=…`；§REVIEW-1204 起不跨場、鍵含寬高與幀率） |
 | `[VIPLE-VK-VIDEO]` | `vulkanvideo.cpp` | Vulkan Video 解碼路徑 |
 | `[VIPLE-PREFS]` | 多處 | 設定載入／存檔 |
 | `AutoUpdateChecker` / `[AutoUpdateChecker]` | `backend/autoupdatechecker.cpp` | §UPDATE-HEAD 自動更新檢查（每次啟動、5 分鐘 debounce）：`HEAD https://github.com/…/releases/latest` → `HEAD 302 → …/releases/tag/vX`（免 API 配額）→ `up to date` / `update available (head)`；HEAD 失敗才退回 REST API：`GET … (If-None-Match)` → `API 200 OK` / `API 304 Not Modified`（**匿名 304 仍計入 60 次/小時/IP 配額**）/ `API rate limited … back-off until <epoch>`；不打網路時（`debounce`／`back-off`／`error`）用上次快取判斷。發佈當天第一次啟動就該看到 `update available`；沒有就看是哪一行。`--dev-update-url <base>`（只這次執行、不寫設定、不讀環境變數）改打 `<base>/releases/latest`，log：`dev GET …`、`[VIPLE-UPDATE] dev update url …`；不走 debounce、不寫 `autoupdate/*`、失敗不退回 GitHub 快取 |
@@ -550,7 +550,7 @@ VR 相關 tag 只在 VR session 出現：client 帶 `--display-target pcvr`，�
   降＝最近 3 個視窗合計 ≥ 45 且至少 2 個視窗各 ≥ 10、而且 3 個都不是中斷（斷流 ≥ 3 次的視窗＝網路中斷，不觸發降速；試升失敗也不看它）；升＝半速滿 60 秒（試升失敗後加倍，上限 10 分鐘）且最近 30 秒每個視窗 ≤ 10、每 15 秒合計 ≤ 22、沒有斷流；
   升回後 30 秒內最新視窗 ≥ 12 且和前一個合計 ≥ 22 就退回半速。半速且自動緩衝 2 格時鎖住每張顯示兩格（節奏鎖）。開場 15 秒、每次切換後 4 秒不判斷。
 - §VR-RATE-CAUSE（2026-11-09）：每個預期外的重複格分成網路（影格還沒到）與頭盔端（解碼器裡有一張收齊超過兩格還沒解出、或解出後超過一格還沒發布）。
-  降速時頭盔端佔最近 3 個視窗 ≥ 70% 就記成 `(headset cannot keep up (frames arrive but decode late))`、試升等 5 分鐘起算；
+  降速時頭盔端佔最近 3 個視窗 ≥ 70% 就記成 `(headset cannot keep up (frames arrive but are shown late))`、試升等 5 分鐘起算；
   `request` 行多 `(headset <格>)`；`[VIPLE-VR-MTP10]` 尾端多 `lateNet=<累計> lateHeadset=<累計>`。
 - server：`[VIPLE-VR-RATE] request div=<n> seq=<n> reason=auto-down|auto-up|manual (was <n>)`、`refused ...`、
   `applied div=<n> from f=<幀號> (stream <fps> fps, skipped so far <n>)`；`[VIPLE-VR-TX] 10s` 尾端 `rateDiv=<n> skipped=<累計>`。
@@ -617,7 +617,8 @@ server 量到遊戲撐不住這一場的目標幀率（落後格數、沒交新�
 - `needs an XR runtime`：沒帶 `--vr-emulate`；
 - `host does not offer PCVR`：server 沒有 PCVR bit，也就是 `vr_pcvr=disabled`、Linux server 或舊 server；
 - `server did not confirm a VR session`：舊 server 忽略了 `vr=1`；
-- `relay path — VR not requested`；
+- WARN `host became reachable only via relay after the VR session was set up`：開場後才變成只剩中繼，VR 需要直接連線，啟動失敗（不會退回平面串流）；
+- ERROR `relay launch refused for a VR session (the relay can only stream flat)`：不該出現，出現代表有新的呼叫點漏擋；
 - `no 8-bit HEVC/H.264 decoder`。
 
 server 拒絕時，launch 會以「Host returned error: VR_BUSY: …」之類的錯誤結束，錯誤碼見 `VipleVr.h`。
@@ -2713,7 +2714,7 @@ pwsh scripts\benchmark\analyze_client_log.ps1 -Path C:\Users\me\Downloads -Json 
 - 一場約 25～30 行；GUI 啟動時的解碼器探測另外約 7 行，串流中每次重建 renderer 3 行。沒有涵蓋「第一張影像解出／顯示」的時間點，
   那一段先看 `[VIPLE-DEC-DEPTH]` 的 `frameLatencyUs`。
 - `decoder props`（沒有 `t=`）：每次 `initialize()` 一行。`src=probe`＝沿用同一次 `initialize()` 探測時建的解碼器的屬性（少建一次）；
-  `src=built`＝照舊為了讀屬性建了一次（同行程第二場起、或驗證時改過解析度）。兩種的數值應該相同。`src=probe` 的場次
+  `src=built`＝照舊為了讀屬性建了一次（這個格式這一場沒有探測過，或驗證時改過解析度）。兩種的數值應該相同。`src=probe` 的場次
   `chooseDecoder testOnly=1` 會比以前少一行。
 
 ### `[VIPLE-PKTSIZE]` —— 經 VPN 串流時的影像封包大小（client，2026-11-14）
@@ -2862,3 +2863,14 @@ host `Sunshine/src/tailscale_path.cpp`；client `backend/tailscalepath.cpp`
   （120 Hz 讀到 60）。舊版拿這個值當上限，開補幀再砍半，只向主機要 22 fps；不開補幀時這個值也會送給主機當擷取節拍。
 - `game-default`＝讀值只是遊戲預設，串流畫面投票後會回到挑的模式；`locked`＝比遊戲預設還低，真的被系統鎖住；
   `battery-saver`／`user-peak`＝省電模式或使用者關掉高更新率，而且面板現在確實沒有跑得更快。
+
+### 2.0.423 新增（§REVIEW-1204）
+- `[VIPLE-HTTP] (config UI) request handler threw: …`（host，Error）：沒配對、沒登入的請求讓處理常式丟出例外。**記下來就沒事，伺服器繼續服務**（以前整個行程結束）。
+  出現時附上那一段 log 就能找到是哪個請求。
+- `[VIPLE-RTSP] request handler threw: …`／`starting the session threw: …`（host，Error）：同上，RTSP 埠；後者代表開場中途斷線，那一場當成啟動失敗。
+- `Couldn't accept an incoming RTSP connection, retrying: …`（host，Error）：接受連線失敗（例如檔案描述元用完），500 ms 後重試；已經在串流的場次不受影響。
+- `[VIPLE-ABR] rebuilt encoder continues at N kbps (session start was M)`（host，Info）：編碼器中途重建時沿用最後一次套用的碼率，不跳回場次起始值。
+- `[VIPLE-WEBCFG] apps.json: …`（host）：遊戲清單改成先寫暫存檔再換上（旁邊多一份 `apps.json.bak`）；寫失敗時網頁會回錯誤。
+- `[VIPLE-VR-LINUX] bitrate reconfigured A -> B kbps`／`pinned HEVC level_idc=…`（Linux host，Info）：Linux VR 的碼率改變真的送進編碼器了。
+- `[VIPLE-VR-RATE] request … headset cannot keep up (frames arrive but are shown late)`（client）：數的是「影像到了、但趕不上自己那一格顯示」，
+  解碼之後才卡住也算；行尾的 `next try after N s` 是這個原因真正的等待時間（頭盔端跟不上是 300 秒）。

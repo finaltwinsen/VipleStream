@@ -7,6 +7,7 @@
 
 // standard includes
 #include <chrono>
+#include <optional>
 #include <string>
 
 // lib includes
@@ -220,6 +221,13 @@ namespace nvhttp {
    * @return Whether the client was found and the change was saved.
    */
   client_change_e set_client_admin(std::string_view uuid, bool is_admin);
+
+  /**
+   * @brief Whether a paired client is enabled.
+   * @param uuid The UUID of the client.
+   * @return The current state, or nullopt when there is no such client.
+   */
+  std::optional<bool> client_enabled(std::string_view uuid);
 
   /**
    * @brief Get information about the currently running app, if any.

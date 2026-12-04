@@ -66,6 +66,19 @@
 
 ### 已確認、這一版沒修的問題
 
+- **檔案傳輸的上傳整段先進記憶體**（12-04 靜態審查 U005#1，查核成立）：HTTPS 的 POST 本體在進 handler 之前就整段讀進 RAM
+  （Simple-Web-Server 有 Content-Length 時用 `transfer_exactly`；`https_server` 沒設 `max_request_streambuf_size`），`xfer_blob_post` 的大小檢查在那之後。
+  上傳數 GB 的檔會吃同樣大小的記憶體，記憶體不夠時 io 執行緒丟例外；傳超過 300 秒（`timeout_content`）直接失敗。只有已配對的裝置能觸發。
+  修法：分段上傳（`offset=`＋`final=1`，約 8 MiB 一段；server、Qt、Android 三邊；用能力位元讓舊 client 照舊整檔上傳），同時給 `https_server` 設上限。
+- **12-04 靜態審查剩下的項目**（外部模型唯讀審查 141 個單位、634 項；兩批共查核 59 項，成立的大多已在 2.0.423 修掉，其餘 575 項「中、低」還沒查）：
+  - **relay 沒有驗證 TLS 憑證**（高；前提是 host 設了 `relay_url`）：冒充 relay 的人不必配對就能啟動串流、操作 host。server（`relay.cpp`）與 Qt client
+    （`relaylookup.cpp`、`relaytcptunnel.cpp`、`relayudptunnel.cpp`）都沒驗。要加系統憑證＋主機名稱驗證；自架 relay 用自簽憑證的要有釘選指紋的設定。
+  - 同一個 relay：讀與寫共用同一條 SSL 連線沒有鎖，對方中途送 KeyUpdate 會壞（`relay.cpp:219/227`）。
+  - 自我更新：提權重跑的腳本與 zip 放在一般使用者可寫的目錄（`self_update.cpp:194`）；更新逾時只關 handle、不結束已啟動的腳本（`:1129`、`:1148`）。
+  - 網頁存 app 清單的瞬間，`_apps` 沒有鎖（`process.cpp:1374`、`nvhttp.cpp:1855／2207`）；Steam 遊戲在行程出現前就被判定「已關掉」（`process.cpp:1055`）。
+  - client：音訊序號可以被假封包快轉（區網、未配對；`RtpAudioQueue.c:650`）；第一張關鍵幀收齊前影像停住時沒有逾時出口（`VideoStream.c`）；
+    ENet 空回應時的重複釋放（`Misc.c:106`）；Android 開「遠端桌面滑鼠模式」時游標貼邊離不開（`InputStream.c:1136`）。
+  - Linux：`layout-common.sh` 自我更新時以 root 對使用者家目錄的檔案 chown／setcap（靠 polkit 把關）；可攜版在 Ubuntu 26.04 因為 `sha256sum` 是 uutils 而被自己的檢查擋下（`install.sh:859`）。
 - **平面多連線**：兩條連線都被判成不通（1 秒內沒有 PONG）時，一次 IDR 請求送不出去就結束整場（`ControlStream.c` 的 `requestIdrFrame()`／`vrLinksAlive()`）。
   存活判斷要採計最近收到的影像封包；控制連線重連期間這則請求應該丟掉，由重連逾時決定是否結束。
 - **§STEAM-RELAUNCH 的後續**：延後的啟動失敗時只留 warning、client 看到桌面；等很久時黑幕可能比遊戲畫面先結束；新遊戲在舊的關完後 5 秒內就自己崩潰時看門狗不會收串流；
