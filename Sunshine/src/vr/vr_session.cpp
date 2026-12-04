@@ -436,7 +436,7 @@ namespace vr {
 
   std::string format_session_element(const negotiated_t &neg) {
     return std::format(
-      "proto={};packed={}x{};hz={};codec={};layout=sbs;overscan={};recovery={};irFrames={};transport=rtp;universeId={};session={};mode={}{}{}{}{}{}{}",
+      "proto={};packed={}x{};hz={};codec={};layout=sbs;overscan={};recovery={};irFrames={};transport=rtp;universeId={};session={};mode={}{}{}{}{}{}{}{}",
       VIPLE_VR_PROTO_VERSION,
       neg.packed_width(),
       neg.packed_height(),
@@ -461,7 +461,9 @@ namespace vr {
       // §VR-GAZE-FOVEA：注視點動態中心協商成功時標註
       // 11-10：加 foveaInset 時漏了一個 {}，std::format 會丟掉多的參數 → gazeFovea=1 沒送、眼動沒作用；新增項目時佔位符要一起加
       neg.gaze_fovea ? ";gazeFovea=1" : "",
-      neg.srv_fruc ? ";vrSrvFruc=1" : ""
+      neg.srv_fruc ? ";vrSrvFruc=1" : "",
+      // §VR-AV1-LOSS：丟幀後停送到 IDR（舊 client 不認得這個 key，照送幀）
+      neg.loss_hold ? ";lossHold=1" : ""
     );
   }
 

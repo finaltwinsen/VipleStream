@@ -433,6 +433,8 @@ namespace platf::linux_vr {
         if (!server_) {
           server_ = std::make_shared<CaptureServer>();
           CaptureServer::Options options;
+          // vr_linux_capture_socket：測試用的 server 聽自己的路徑，不和常駐的 server 搶預設路徑（空＝預設）
+          options.socket_path = config::vr.linux_capture_socket;
           if (!server_->start(options)) {
             BOOST_LOG(error) << "[VIPLE-VR-LINUX] capture socket failed: " << server_->last_error();
             return capture_e::error;

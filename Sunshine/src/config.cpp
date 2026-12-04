@@ -282,7 +282,7 @@ namespace config {
       return vr_t::game_mv_e::automatic;
     }
 
-    /// §VR-AV1-LOSS：vr_av1_recovery＝idr_wait｜idr_feed｜wave（值寫錯警告並維持 idr_feed）
+    /// §VR-AV1-LOSS：vr_av1_recovery＝idr_wait｜idr_feed｜idr_hold｜wave（值寫錯警告並維持 idr_feed）
     ::vr::av1_recovery_e av1_recovery_from_view(const std::string_view value, const std::string_view key) {
       if (value == "idr_wait"sv) {
         return ::vr::av1_recovery_e::idr_wait;
@@ -290,10 +290,13 @@ namespace config {
       if (value == "idr_feed"sv) {
         return ::vr::av1_recovery_e::idr_feed;
       }
+      if (value == "idr_hold"sv) {
+        return ::vr::av1_recovery_e::idr_hold;
+      }
       if (value == "wave"sv) {
         return ::vr::av1_recovery_e::wave;
       }
-      warn_config(std::format("config: invalid value for '{}': '{}' -- accepted values: idr_wait, idr_feed, wave. Falling back to 'idr_feed'", key, value));
+      warn_config(std::format("config: invalid value for '{}': '{}' -- accepted values: idr_wait, idr_feed, idr_hold, wave. Falling back to 'idr_feed'", key, value));
       return ::vr::av1_recovery_e::idr_feed;
     }
 
@@ -1723,6 +1726,12 @@ namespace config {
     generic_f(vars, "vr_pcvr", vr.pcvr, vr_opt::pcvr_from_view);
     // 實驗性 Linux PCVR。所有平台都解析；只有 Linux 會讀。預設 disabled。寫錯就維持預設（關）。
     vr_opt::bool_strict_f(vars, "vr_linux_capture", vr.linux_capture);
+    // 擷取 socket 的路徑（空＝預設）。要是絕對路徑：相對路徑會跟著 server 的工作目錄變，擷取端找不到。
+    string_f(vars, "vr_linux_capture_socket", vr.linux_capture_socket);
+    if (!vr.linux_capture_socket.empty() && vr.linux_capture_socket.front() != '/') {
+      warn_config(std::format("config: 'vr_linux_capture_socket' must be an absolute path, got '{}' -- using the default socket path", vr.linux_capture_socket));
+      vr.linux_capture_socket.clear();
+    }
     vr_opt::int_strict_f(vars, "vr_intra_refresh_frames", vr.intra_refresh_frames, 2, 60, false);
     vr_opt::int_strict_f(vars, "vr_intra_refresh_safety_ms", vr.intra_refresh_safety_ms, 500, 10000, true);
     vr_opt::int_strict_f(vars, "vr_vsync_to_photons_us", vr.vsync_to_photons_us, 1000, 200000, true);

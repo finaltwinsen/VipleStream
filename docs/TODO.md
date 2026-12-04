@@ -13,12 +13,20 @@
 - **現象（配戴，12-03）**：桌球與拳擊各一場，AV1、2880×2880@144、全速。第一次「整張畫面救不回來」之後畫面一路花到場次結束。
   client log 在 `[VIPLE-VR-LOSS] frame N unrecoverable` 同一秒起，`av1_v4l2m2m` 每秒吐出數十個空的 capture buffer
   （`outside draining: last=0 bytesused=0`）；恢復狀態機記成 recovered，畫面沒有回來。HEVC 同樣情況靠 intra refresh 波恢復。
-- **根因（由紀錄推論，還沒做對照實驗）**：AV1 的 inter 幀缺參考時，頭盔的硬體解碼器整張放棄；intra refresh 波裡每一張仍是 inter 幀，
-  鏈斷了就接不回來。恢復狀態機只看「wave 送完」，不看解碼器有沒有真的出畫面。
-- **這一版的處置**：server 不宣告 `VIPLE_VR_SERVER_CAP_VR_AV1`（`nvhttp.cpp` 有註解），新版 client 的 VR 一律 HEVC；
-  server 對 AV1 的 VR 場次（舊開發版 client）把 LOSS 改用 IDR 當恢復點（`video.cpp`）。
-- **要做完才恢復 VR 的 AV1**：丟幀恢復改用參考幀失效（RFI）或丟幀後停送到完整畫面；恢復狀態機確認解碼器真的出畫面，沒有就要 IDR；
-  用真頭盔加丟幀注入對 AV1 與 HEVC 各驗至少 5 次；通過後 server 才宣告能力位元。
+- **根因（12-04 離線重現確認）**：用模擬頭盔錄下真正的 VR NVENC AV1 位元流，在頭盔解碼器上重放：丟一張之後照送，後面每一張都不輸出，
+  直到下一張關鍵幀（丟第 150／300／600／900 張都一樣，中間的週期性 intra refresh 波沒有用）；關鍵幀一到立刻恢復。
+  語法分析：每一張 INTER 都是 `error_resilient_mode=0`、`primary_ref_frame=LAST`，機率表跟著參考一張接一張沿用，丟一張整條鏈就斷了，
+  依語法推導的「受影響的幀」和頭盔實測「不輸出的幀」逐張相同。HEVC 每個 slice 重設機率模型，所以波洗得掉。
+- **這一版的處置**：server 不宣告 `VIPLE_VR_SERVER_CAP_VR_AV1`（`nvhttp.cpp` 有註解），新版 client 的 VR 一律 HEVC。
+- **12-04 做好的（開發開關，預設關）**：`vr_av1 = enabled` 才宣告並接受 VR 的 AV1（Linux 主機永遠不宣告）；
+  `vr_av1_recovery = idr_hold` 時協商回應帶 `lossHold=1`，client 丟幀照樣走 LOSS 協定，但關鍵幀到之前不把幀送進解碼器（`VideoDepacketizer.c`）；
+  Qt client 另外核對解碼器輸出（`vrdecodeverify.h`）：恢復點之後還吞幀或不出畫面就再要一次，連三次就要 IDR。
+  開發機模擬頭盔驗過：停送每次在關鍵幀結束、吞幀注入每次都被抓到並恢復；HEVC 丟幀注入 25 次全部恢復、輸出核對沒有誤判。
+  Steam 內建的 VR 串流（vrlink）現在沒有 AV1（host 的 driver_vrlink.dll 只有 H.264／HEVC），它的 HEVC 做法也是「只把完整、按順序的幀送進解碼器」、
+  300 ms 沒進展要關鍵幀、800 ms 沒進展重建解碼器。
+- **還沒做、做完才恢復 VR 的 AV1**：真頭盔加丟幀注入對 AV1（idr_hold）與 HEVC 各驗至少 5 次；使用者配戴確認；
+  再決定 `vr_av1_recovery` 的預設值，並用新的能力位元宣告（不能讓已發佈的 client 協商到 AV1）。
+  之後可以評估：參考幀失效真的交給 NVENC＋`errorResilientModeFlag`（不必送關鍵幀的恢復幀）、解碼器長時間沒進展時重建解碼器。
 - **檢討**：換編碼格式或恢復機制時，丟幀注入是必驗項目（12-02 啟用 VR 的 AV1 時只量了碼率、延遲、畫質）。
 
 ### Android：§FRUC-RATE 還沒在實體手機驗

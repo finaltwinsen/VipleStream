@@ -146,6 +146,9 @@ VrSessionInfo VrSessionInfo::parse(const QString& text)
         else if (key == "gazeFovea") {
             info.gazeFovea = (value == "1");
         }
+        else if (key == "lossHold") {
+            info.lossHold = (value == "1");
+        }
         else if (key == "vrSrvFruc") {
             info.srvFruc = (value == "1");
         }
@@ -191,7 +194,7 @@ VrSessionInfo VrSessionInfo::parse(const QString& text)
 QString VrSessionInfo::describe() const
 {
     return QString("proto=%1 packed=%2x%3 hz=%4 codec=%5 layout=%6 overscan=%7 recovery=%8 "
-                   "irFrames=%9 transport=%10 mode=%11 session=%12%13%14%15%16%17")
+                   "irFrames=%9 transport=%10 mode=%11 session=%12%13%14%15%16%17%18")
         .arg(proto).arg(packedWidth).arg(packedHeight).arg(refreshHz)
         .arg(codec, layout).arg(overscan)
         .arg(recoveryIntra ? "intra" : "idr").arg(irFrames)
@@ -202,5 +205,6 @@ QString VrSessionInfo::describe() const
         .arg(gazeFovea ? " gazeFovea=1" : "")
         .arg(srvFruc ? " vrSrvFruc=1" : "")
         .arg(tileW > 0 ? QString(" foveaTiles=%1x%2 foveaRender=%3x%4").arg(tileW).arg(tileH).arg(tileRenderW).arg(tileRenderH)
-                       : QString());
+                       : QString())
+        .arg(lossHold ? " lossHold=1" : "");
 }

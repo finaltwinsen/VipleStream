@@ -195,6 +195,8 @@ void notifyFrameLost(unsigned int frameNumber, bool speculative);
 // §FRZ-WATCHDOG: VideoStream 斷糧 watchdog 用（皆 VideoRecv 執行緒）
 uint64_t videoDepacketizerLastFrameTimeUs(void);
 void videoDepacketizerRequestResync(void);
+// §VR-AV1-LOSS：lossHold 的場次（VIPLE_VR_SF_LOSS_HOLD）從下一個幀邊界起停送到 IDR；其他場次不做事
+void videoDepacketizerHoldForIdr(void);
 // §PERF-1113 A32（RtpVideoQueue.c）：VideoDepacketizer 的「Network dropped」行和 RtpVideoQueue 的 Unrecoverable 行共用
 // 同一組限流與 10 秒彙總（[VIPLE-VIDEO] loss 10s）。frames＝這一次跳過幾幀；nowUs＝這一幀第一個封包到達的時刻。
 // 回傳 true＝這一行可以印。原型只放這裡：原本兩個 .c 各寫一份，改簽章時編譯器抓不到兩邊不一致

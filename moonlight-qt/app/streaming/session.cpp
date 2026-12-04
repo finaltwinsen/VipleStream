@@ -5282,6 +5282,8 @@ bool Session::startConnectionAsync()
                 if (m_VrSession.valid) {
                     m_StreamConfig.vrFlags = VIPLE_VR_SF_ENABLED |
                                              (m_VrSession.recoveryIntra ? VIPLE_VR_SF_RECOVERY_INTRA : 0) |
+                                             // §VR-AV1-LOSS：server 回了 lossHold=1（只在 recovery=intra 時有意義）
+                                             (m_VrSession.recoveryIntra && m_VrSession.lossHold ? VIPLE_VR_SF_LOSS_HOLD : 0) |
                                              // §VR-MULTILINK：server 回了 multilink=1 才啟用（selftest 是 dev 選項）
                                              (m_VrSession.multilink ? VIPLE_VR_SF_MULTILINK : 0) |
                                              (m_VrSession.multilink && m_Preferences->vrLinkSelftest ? VIPLE_VR_SF_MULTILINK_SELFTEST : 0) |

@@ -1608,6 +1608,9 @@ void LiReportVrLoss(uint32_t firstLost, uint32_t lastLost, uint8_t reason) {
         LiRequestIdrFrame();
         return;
     }
+    // §VR-AV1-LOSS：lossHold 的場次，decoder 回報錯誤之後的幀也不再送進去（它們參考的是壞掉的畫面），
+    // 等 host 回應這則 LOSS 的那張 IDR
+    videoDepacketizerHoldForIdr();
     vrRecoveryReportLoss(firstLost, lastLost, reason);
 }
 

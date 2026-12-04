@@ -1528,7 +1528,7 @@ namespace nvhttp {
       // intra refresh 波洗不掉。
       // §VR-AV1-LOSS（2026-12-04）：開發用設定 vr_av1 = enabled 才宣告，用來在真頭盔上比較幾種恢復方式；
       // 條件和下面 vr_negotiate 的 server_av1 是同一個函式（vr/vr_av1_policy.h），兩邊不會說不一樣的話。
-      if (::vr::av1_allowed(config::vr.av1, video::active_av1_mode)) {
+      if (::vr::av1_allowed(config::vr.av1, video::active_av1_mode, ::vr::av1_capture_supported)) {
         vr_caps |= VIPLE_VR_SERVER_CAP_VR_AV1;
       }
       tree.put("root.VipleStreamVR", vr_caps);
@@ -2067,7 +2067,7 @@ namespace nvhttp {
     const bool server_hevc = video::active_hevc_mode >= 2;
     // §VR-AV1（2026-12-02）：NVENC 的 AV1 有 VR intra refresh；client 只在頭盔 AV1 硬解可用時才會送這一位。
     // §VR-AV1-LOSS（2026-12-04）：設定 vr_av1 沒開就不接受 AV1 的 VR 場次，硬送 AV1 的舊開發版 client 也改走 HEVC。
-    const bool server_av1 = ::vr::av1_allowed(config::vr.av1, video::active_av1_mode);
+    const bool server_av1 = ::vr::av1_allowed(config::vr.av1, video::active_av1_mode, ::vr::av1_capture_supported);
 
     auto neg = std::make_shared<::vr::negotiated_t>();
     neg->params = params;
@@ -2088,11 +2088,15 @@ namespace nvhttp {
     const bool server_intra = video::last_encoder_probe_supported_vr_intra_refresh;
     // PyroWave 每幀都是 intra，沒有 intra-refresh wave 可做（LOSS 照 IDR 路徑走，encoder 本來就每幀 IDR）
     // §VR-AV1-LOSS：AV1 在 idr_wait 政策下協商成 recovery=idr（client 丟幀後停送到 IDR）
+    // 政策只在這裡讀一次，這一場從協商到編碼都用同一個值（場次進行中改設定，下一場才生效）
+    neg->av1_recovery = config::vr.av1_recovery;
     neg->recovery_intra = ::vr::recovery_intra_for(neg->codec == ::vr::codec_e::av1, neg->codec == ::vr::codec_e::pyrowave,
-                                                   (params.caps & VIPLE_VR_CLIENT_CAP_RECOVERY_INTRA) != 0, server_intra, config::vr.av1_recovery);
+                                                   (params.caps & VIPLE_VR_CLIENT_CAP_RECOVERY_INTRA) != 0, server_intra, neg->av1_recovery);
+    neg->loss_hold = ::vr::loss_hold_for(neg->codec == ::vr::codec_e::av1, neg->recovery_intra, neg->av1_recovery);
     if (neg->codec == ::vr::codec_e::av1) {
-      BOOST_LOG(info) << "[VIPLE-VR-SESSION] av1 policy="sv << ::vr::av1_recovery_name(config::vr.av1_recovery)
-                      << " recovery="sv << (neg->recovery_intra ? "intra"sv : "idr"sv) << " (development switch vr_av1 is on)"sv;
+      BOOST_LOG(info) << "[VIPLE-VR-SESSION] av1 policy="sv << ::vr::av1_recovery_name(neg->av1_recovery)
+                      << " recovery="sv << (neg->recovery_intra ? "intra"sv : "idr"sv) << (neg->loss_hold ? " lossHold=1"sv : ""sv)
+                      << " (development switch vr_av1 is on)"sv;
     }
     neg->ir_frames = config::vr.intra_refresh_frames;
     neg->safety_ms = config::vr.intra_refresh_safety_ms;

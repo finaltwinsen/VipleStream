@@ -10,32 +10,44 @@ using vr::av1_recovery_e;
 
 TEST(VrAv1PolicyTest, OffByDefaultMeansNoAv1ForVr) {
   // 已發佈的行為：開關沒開，編碼器再怎麼支援 AV1 也不提供給 VR
-  EXPECT_FALSE(vr::av1_allowed(false, 0));
-  EXPECT_FALSE(vr::av1_allowed(false, 2));
-  EXPECT_FALSE(vr::av1_allowed(false, 3));
+  EXPECT_FALSE(vr::av1_allowed(false, 0, true));
+  EXPECT_FALSE(vr::av1_allowed(false, 2, true));
+  EXPECT_FALSE(vr::av1_allowed(false, 3, true));
 }
 
 TEST(VrAv1PolicyTest, EnabledStillNeedsAWorkingEncoder) {
-  EXPECT_FALSE(vr::av1_allowed(true, 0));
-  EXPECT_FALSE(vr::av1_allowed(true, 1));
-  EXPECT_TRUE(vr::av1_allowed(true, 2));
-  EXPECT_TRUE(vr::av1_allowed(true, 3));
+  EXPECT_FALSE(vr::av1_allowed(true, 0, true));
+  EXPECT_FALSE(vr::av1_allowed(true, 1, true));
+  EXPECT_TRUE(vr::av1_allowed(true, 2, true));
+  EXPECT_TRUE(vr::av1_allowed(true, 3, true));
+}
+
+TEST(VrAv1PolicyTest, NeverOfferedWhereTheVrCaptureCannotTakeAv1) {
+  // Linux 的 VR 擷取只收 H.264 與 HEVC：開關開了、顯示卡也編得出 AV1，一樣不宣告、不協商
+  EXPECT_FALSE(vr::av1_allowed(true, 2, false));
+  EXPECT_FALSE(vr::av1_allowed(true, 3, false));
+#ifdef _WIN32
+  EXPECT_TRUE(vr::av1_capture_supported);
+#else
+  EXPECT_FALSE(vr::av1_capture_supported);
+#endif
 }
 
 TEST(VrAv1PolicyTest, HevcAndH264KeepTheirRecoveryWhateverTheAv1Policy) {
-  for (auto policy : {av1_recovery_e::idr_wait, av1_recovery_e::idr_feed, av1_recovery_e::wave}) {
+  for (auto policy : {av1_recovery_e::idr_wait, av1_recovery_e::idr_feed, av1_recovery_e::idr_hold, av1_recovery_e::wave}) {
     // 兩邊都支援 intra → 用波
     EXPECT_TRUE(vr::recovery_intra_for(false, false, true, true, policy));
     // 任一邊不支援 → IDR
     EXPECT_FALSE(vr::recovery_intra_for(false, false, false, true, policy));
     EXPECT_FALSE(vr::recovery_intra_for(false, false, true, false, policy));
-    // 不是 AV1 的場次，LOSS 觸發的波不會被換成 IDR
+    // 不是 AV1 的場次，LOSS 觸發的波不會被換成 IDR，也不要 client 停送
     EXPECT_FALSE(vr::loss_wave_needs_idr(false, policy));
+    EXPECT_FALSE(vr::loss_hold_for(false, true, policy));
   }
 }
 
 TEST(VrAv1PolicyTest, PyroWaveNeverUsesWaves) {
-  for (auto policy : {av1_recovery_e::idr_wait, av1_recovery_e::idr_feed, av1_recovery_e::wave}) {
+  for (auto policy : {av1_recovery_e::idr_wait, av1_recovery_e::idr_feed, av1_recovery_e::idr_hold, av1_recovery_e::wave}) {
     EXPECT_FALSE(vr::recovery_intra_for(false, true, true, true, policy));
   }
 }
@@ -56,6 +68,19 @@ TEST(VrAv1PolicyTest, IdrFeedKeepsIntraNegotiationButSendsAnIdr) {
   EXPECT_FALSE(vr::recovery_intra_for(true, false, true, false, av1_recovery_e::idr_feed));
 }
 
+TEST(VrAv1PolicyTest, IdrHoldKeepsTheLossProtocolAndTellsTheClientToHold) {
+  // LOSS 協定照用（recovery=intra）、LOSS 換成 IDR，協商回應另帶 lossHold=1
+  EXPECT_TRUE(vr::recovery_intra_for(true, false, true, true, av1_recovery_e::idr_hold));
+  EXPECT_TRUE(vr::loss_wave_needs_idr(true, av1_recovery_e::idr_hold));
+  EXPECT_TRUE(vr::loss_hold_for(true, true, av1_recovery_e::idr_hold));
+  // 這一場沒有協商成 recovery=intra（client 或編碼器不支援）：本來就是等 IDR，不必再帶
+  EXPECT_FALSE(vr::loss_hold_for(true, false, av1_recovery_e::idr_hold));
+  // 其他政策都不帶
+  EXPECT_FALSE(vr::loss_hold_for(true, true, av1_recovery_e::idr_feed));
+  EXPECT_FALSE(vr::loss_hold_for(true, true, av1_recovery_e::wave));
+  EXPECT_FALSE(vr::loss_hold_for(true, false, av1_recovery_e::idr_wait));
+}
+
 TEST(VrAv1PolicyTest, WaveIsTheOldBehaviourKeptForComparison) {
   EXPECT_TRUE(vr::recovery_intra_for(true, false, true, true, av1_recovery_e::wave));
   EXPECT_FALSE(vr::loss_wave_needs_idr(true, av1_recovery_e::wave));
@@ -64,5 +89,6 @@ TEST(VrAv1PolicyTest, WaveIsTheOldBehaviourKeptForComparison) {
 TEST(VrAv1PolicyTest, Names) {
   EXPECT_STREQ(vr::av1_recovery_name(av1_recovery_e::idr_wait), "idr_wait");
   EXPECT_STREQ(vr::av1_recovery_name(av1_recovery_e::idr_feed), "idr_feed");
+  EXPECT_STREQ(vr::av1_recovery_name(av1_recovery_e::idr_hold), "idr_hold");
   EXPECT_STREQ(vr::av1_recovery_name(av1_recovery_e::wave), "wave");
 }

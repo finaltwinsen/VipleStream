@@ -962,6 +962,7 @@ FFmpegVideoDecoder::~FFmpegVideoDecoder()
     // 放生時它可能還在寫，不要碰。
     const bool abandoned = reset();
     if (!abandoned) {
+        vrLogVerifyFinal();
         // §LOGHYG-NET10 — teardown flush：凍結中退出（quit-during-freeze）時
         // 視窗不再 flip，ring 內「進入凍結前」的秒級樣本不 flush 就永遠消失
         // ——那正是事故屍檢最需要的斜坡。testOnly decoder 無 ring 資料不印。
@@ -3473,7 +3474,9 @@ bool FFmpegVideoDecoder::initialize(PDECODER_PARAMETERS params)
     // §VR（M1a）：VR session 的串流 decoder 改用 pts 配對 0x81 metadata。
     // 串流 decoder 在 LiStartConnection 內的 drSetup 建立，那時 VrFlags 已經生效；
     // test decoder（codec 探測）一律不啟用。vrFlags==0 時行為完全不變（不變式 5）。
+    vrLogVerifyFinal();
     m_VrTracker.reset();
+    m_VrVerify.reset();
     m_VrConsecutiveDecodeErrors = 0;
     m_VrDropOnMetaMiss = false;
     m_VrMetaMissDropped = 0;
@@ -4841,6 +4844,7 @@ bool FFmpegVideoDecoder::vrPairDecodedFrame(AVFrame* frame)
     if (frame->pts == AV_NOPTS_VALUE) {
         // decoder 沒帶回 pts：只能退回原本的 FIFO（下面照舊 dequeue）
         m_VrTracker->notePtsMissing();
+        m_VrVerify.onOutputWithoutFrameNumber();
         return true;
     }
 
@@ -4848,14 +4852,25 @@ bool FFmpegVideoDecoder::vrPairDecodedFrame(AVFrame* frame)
     // 讓 m_FrameInfoQueue.size() == m_FramesIn - m_FramesOut 的不變式維持成立。
     // 至少留一項（這一幀自己的），交給下面原本的 dequeue。
     int skipped = 0;
+    uint32_t skippedFirst = 0, skippedLast = 0;
     while (m_FrameInfoQueue.size() > 1 && (int64_t)m_FrameInfoQueue.head().frameNumber < frame->pts) {
+        skippedLast = (uint32_t)m_FrameInfoQueue.head().frameNumber;
+        if (skipped == 0) {
+            skippedFirst = skippedLast;
+        }
         m_FrameInfoQueue.dequeue();
         m_FramesOut++;
         skipped++;
     }
     if (skipped > 0) {
         m_VrTracker->noteFifoSkipped(skipped);
+        // §VR-AV1-LOSS：恢復點之後才被吞的幀＝恢復狀態機以為好了、decoder 其實還沒。
+        // 先取結果再呼叫：寫在同一個呼叫式裡，引數的求值順序沒有規定，範圍會在填好之前就被讀走（變成 0..0）
+        uint32_t lossFirst = 0, lossLast = 0;
+        const VrDecodeVerify::Action verifyAction = m_VrVerify.onSwallowed(skippedFirst, skippedLast, &lossFirst, &lossLast);
+        vrApplyVerifyAction(verifyAction, lossFirst, lossLast, "frames swallowed after the recovery point");
     }
+    m_VrVerify.onDecoded((uint32_t)frame->pts);
 
     // M1a 只統計；M4a R1：XR projection 用 meta 的 render pose，以 pts 交給 XrVideo（VrRenderMetaRing）
     VIPLE_VR_FRAME_META meta;
@@ -4878,6 +4893,38 @@ bool FFmpegVideoDecoder::vrPairDecodedFrame(AVFrame* frame)
         m_VrPendingMetaValid = true;
     }
     return true;
+}
+
+// §VR-AV1-LOSS：恢復狀態機（common-c）在「組好」恢復點時就算恢復，不看 decoder。這裡是補上的那一段：
+// VrDecodeVerify 發現恢復點之後 decoder 還在吞幀或不出畫面時，回報 LOSS（host 再給一個恢復點；lossHold 的場次
+// LiReportVrLoss 會順便讓 depacketizer 停送到 IDR），連續幾次都沒用就直接要 IDR。
+void FFmpegVideoDecoder::vrApplyVerifyAction(VrDecodeVerify::Action action, uint32_t first, uint32_t last, const char* why)
+{
+    if (action == VrDecodeVerify::Action::None) {
+        return;
+    }
+    if (action == VrDecodeVerify::Action::RequestIdr) {
+        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                    "[VIPLE-VR-LOSS] decoder output check: still failing after %d recovery points (%s, frames %u..%u) — requesting IDR",
+                    VrDecodeVerify::kStrikesBeforeIdr, why, first, last);
+        LiRequestIdrFrame();
+        return;
+    }
+    SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                "[VIPLE-VR-LOSS] decoder output check: %s (frames %u..%u, recovery point %u) — reporting LOSS",
+                why, first, last, m_VrVerify.recoveryPoint());
+    LiReportVrLoss(first, last, VIPLE_VR_LOSS_DECODE_ERROR);
+}
+
+void FFmpegVideoDecoder::vrLogVerifyFinal()
+{
+    if (!m_VrTracker) {
+        return;
+    }
+    const VrDecodeVerify::Stats& vs = m_VrVerify.stats();
+    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                "[VIPLE-VR-LOSS] (final) decoder output check: swallowed=%u unexpected=%u stalls=%u lossReports=%u idrRequests=%u",
+                vs.swallowed, vs.unexpected, vs.stalls, vs.lossReports, vs.idrRequests);
 }
 
 bool FFmpegVideoDecoder::vrHandleDecodeError(int frameNumber)
@@ -5657,6 +5704,16 @@ int FFmpegVideoDecoder::submitDecodeUnit(PDECODE_UNIT du)
     if (m_VrTracker) {
         m_VrTracker->onSubmit(du);
         NetBench::Collector::get().addBytes(static_cast<uint32_t>(du->fullLength));  // §VR-NETBENCH：收包碼率（不是網路測試時不做事）
+        // §VR-AV1-LOSS：恢復點＝IDR，或 intra refresh 波的最後一張。它送進 decoder 之後連續好幾張都沒有輸出＝沒有恢復
+        {
+            uint32_t lossFirst = 0, lossLast = 0;
+            const bool recoveryPoint = du->frameType == FRAME_TYPE_IDR ||
+                                       (du->vrMeta.present && (du->vrMeta.vrFlags & VIPLE_VR_FF_REFRESH_DONE) != 0);
+            // 先取結果再呼叫（引數的求值順序沒有規定，見 vrPairDecodedFrame 的同一處）
+            const VrDecodeVerify::Action verifyAction =
+                m_VrVerify.onSubmit((uint32_t)du->frameNumber, recoveryPoint, &lossFirst, &lossLast);
+            vrApplyVerifyAction(verifyAction, lossFirst, lossLast, "no output after the recovery point");
+        }
     }
 
     m_ActiveWndVideoStats.totalReassemblyTimeUs += (du->enqueueTimeUs - du->receiveTimeUs);

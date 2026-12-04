@@ -2292,6 +2292,34 @@ editing the `conf` file in a text editor. Use the examples as reference.
     </tr>
 </table>
 
+### vr_linux_capture_socket
+
+<table>
+    <tr>
+        <td>Description</td>
+        <td colspan="2">
+            Path of the socket the experimental Linux PCVR capture listens on. Leave it empty for the default,
+            `$XDG_RUNTIME_DIR/viple-vr/capture.sock`. Set it when a second server runs on the same machine, for
+            example a test server next to the installed one: two servers on the same path take the socket from
+            each other. The capture side (the Vulkan layer or the compositor) must be pointed at the same path.
+            Must be an absolute path that fits in a Unix socket address (107 bytes).
+            @note{Linux only. Experimental.}
+        </td>
+    </tr>
+    <tr>
+        <td>Default</td>
+        <td colspan="2">@code{}
+            (empty)
+            @endcode</td>
+    </tr>
+    <tr>
+        <td>Example</td>
+        <td colspan="2">@code{}
+            vr_linux_capture_socket = /run/user/1000/viple-vr-test/capture.sock
+            @endcode</td>
+    </tr>
+</table>
+
 ### vr_intra_refresh_frames
 
 <table>
@@ -3758,8 +3786,9 @@ not matter). Any other value is reported in the log as an invalid value and the 
     <tr>
         <td>Description</td>
         <td colspan="2">
-            Development only: let VR sessions use AV1. While this is off (the default) the host does not offer AV1
-            for VR and VR sessions use HEVC or H.264; flat streams are not affected. It exists to compare ways of
+            Development only, Windows hosts only: let VR sessions use AV1. While this is off (the default) the host
+            does not offer AV1 for VR and VR sessions use HEVC or H.264; flat streams are not affected. A Linux host
+            never offers AV1 for VR, whatever this is set to. It exists to compare ways of
             recovering from a lost frame on the headset's AV1 decoder, see
             [vr_av1_recovery](#vr_av1_recovery).
             @note{Leave it off outside of testing: with AV1 the picture on the headset can stay broken after a
@@ -3803,13 +3832,20 @@ not matter). Any other value is reported in the log as an invalid value and the 
             @endcode</td>
     </tr>
     <tr>
-        <td rowspan="3">Choices</td>
+        <td rowspan="4">Choices</td>
         <td>idr_wait</td>
-        <td>The host sends a key frame and the client feeds nothing to its decoder until that key frame arrives.</td>
+        <td>The host sends a key frame and the client feeds nothing to its decoder until that key frame arrives.
+            Loss reports use the plain key frame request, not the VR loss reports.</td>
     </tr>
     <tr>
         <td>idr_feed</td>
         <td>The host sends a key frame; the client keeps feeding the frames in between to its decoder.</td>
+    </tr>
+    <tr>
+        <td>idr_hold</td>
+        <td>The host sends a key frame and tells the client to feed nothing to its decoder until it arrives, while
+            keeping the VR loss reports (sent on every link, and they raise the error correction). A client that
+            does not know this behaves as with idr_feed.</td>
     </tr>
     <tr>
         <td>wave</td>

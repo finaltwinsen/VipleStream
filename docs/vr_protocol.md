@@ -329,7 +329,8 @@ server 的檢查順序：relay 路徑、停用、參數解析，這三項在任�
 session（§M01-D）、`session_count()==0`、codec 交集（放在 `probe_encoders` 之後）。VR session 進行中，
 **任何**其他 client 的 launch 或 resume，不論有沒有帶 VR，都會拿到 503 `VR_BUSY`。
 
-**`STREAM_CONFIGURATION.vrFlags`（`VIPLE_VR_SF_*`）**：b0 `ENABLED`、b1 `RECOVERY_INTRA`。client 只在
+**`STREAM_CONFIGURATION.vrFlags`（`VIPLE_VR_SF_*`）**：b0 `ENABLED`、b1 `RECOVERY_INTRA`（之後加的位元見各節：
+0x04／0x08 多連線、0x10 `REPAIR_RTT`、0x20 `LOSS_HOLD`）。client 只在
 收到 `<VipleStreamVRSession>` 時才設（不變式 1）。common-c 在 `LiStartConnection` 把它存成全域
 `VrFlags`，`LiStopConnection` 結束時清零。大端平台一律 0。
 
@@ -381,6 +382,20 @@ stream #0 送一個 `'P'`，靠它的 ACK 讓路徑保持活躍；server 端只�
 - **depacketizer**：recovery=intra 時不等 RFI 幀；網路掉幀之後不丟棄下一個完整幀，交給 intra refresh 自癒。
   第一個 IDR 之前仍然嚴格等 IDR。
 - Qt decoder 的解碼錯誤改報 LOSS（`LiReportVrLoss`），連續 3 次才要 IDR。
+- **§VR-AV1-LOSS：確認 decoder 真的出畫面（2026-12-04，Qt client，`MQ/streaming/vr/vrdecodeverify.h`）**：上面的狀態機在
+  「組好」恢復點（IDR，或帶 `REFRESH_DONE` 的那一幀）時就結束 degraded，不看 decoder。Qt decoder 另外拿輸出核對：
+  恢復點送進 decoder 之後，還有送進去的幀被吞（後面的幀出來了、它沒有），或連續 12 張一張都沒出來，就以
+  `reason=DECODE_ERROR` 再報一次 LOSS（host 再給一個恢復點）；同一個恢復點只報一次，連續 3 個恢復點都沒用就直接要 IDR。
+  丟幀之後、恢復點之前被吞的幀是預期內的（HEVC 每次丟幀 1 張），不算。協定沒有新增訊息。
+- **§VR-AV1-LOSS：`lossHold=1`（2026-12-04，開發中）**：只在 host 設了 `vr_av1 = enabled`、`vr_av1_recovery = idr_hold`
+  的 AV1 場次出現。`<VipleStreamVRSession>` 多一項 `lossHold=1`，client 據此設 `VIPLE_VR_SF_LOSS_HOLD`（0x20，只在本機用）。
+  LOSS 的回報、重送、逾時完全照上面的協定（每條連線各送一份、host 丟幀時調高 FEC 都保留），差別只在 depacketizer：
+  第一張 IDR 之後只要丟幀（網路掉幀、傳輸層通知救不回來、`LiReportVrLoss` 回報的解碼錯誤），之後收齊的幀一律扣下、
+  不送進 decoder，直到一張 IDR 到達；停送期間又丟幀（丟的可能就是那張 IDR）再回報一次 LOSS。host 對 AV1 場次的 LOSS
+  以 IDR 回應：照樣先回一則 `reason=LOSS` 的 REFRESH_START，IDR 那一幀再補一則 `reason=IDR`、同時帶 `REFRESH_DONE`；
+  client 以「晚於 lastLost 的 IDR」結束 degraded。背景：2026-12-03 配戴時，AV1 的 VR 場次丟一張之後畫面一路花到場次結束，
+  之後幾輪 intra refresh 波都洗不掉。不認得這個 key 的 client 照常送幀（等同 `vr_av1_recovery = idr_feed`）。
+  log：`[VIPLE-VR-LOSS] hold begin f=…`、`hold end: IDR f=… after … ms, … frames withheld`、`(final) hold events=…`。
 
 **幀與 metadata 配對**（`MQ/streaming/vr/vrframemeta.*`）：
 - 設 `m_Pkt->pts = frameNumber`、`pkt_timebase = 1/1000000`。

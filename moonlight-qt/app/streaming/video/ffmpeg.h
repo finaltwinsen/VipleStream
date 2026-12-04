@@ -10,6 +10,7 @@
 #include "../bandwidth.h"
 #include "decoder.h"
 #include "../vr/vrframemeta.h"
+#include "../vr/vrdecodeverify.h"
 
 #include <memory>
 #include "ffmpeg-renderers/renderer.h"
@@ -142,6 +143,9 @@ private:
     // §VR：recovery=intra 時解碼錯誤先送 LOSS（連續 3 次才退回 IDR）。回傳 true
     // 表示已送 LOSS、呼叫端不必要 IDR。
     bool vrHandleDecodeError(int frameNumber);
+    // §VR-AV1-LOSS：恢復點送進 decoder 之後還吞幀／不出畫面時，照 VrDecodeVerify 的決定回報 LOSS 或要 IDR
+    void vrApplyVerifyAction(VrDecodeVerify::Action action, uint32_t first, uint32_t last, const char* why);
+    void vrLogVerifyFinal();
 
     // §DEC-NOMEM：硬體解碼器這一輪第一次 ENOMEM 印一行，並記下「出現過 ENOMEM」。
     void noteHardwareDecodeEnomem(int frameNumber);
@@ -307,6 +311,8 @@ private:
     // §VR（M1a）：VR session 的串流 decoder 才建立（test decoder 永遠是 nullptr）
     std::unique_ptr<VrFrameMetaTracker> m_VrTracker;
     int m_VrConsecutiveDecodeErrors;
+    // §VR-AV1-LOSS：恢復之後 decoder 有沒有真的出畫面（只在有 m_VrTracker 的 decoder 上用；decoder 執行緒專用）
+    VrDecodeVerify m_VrVerify;
     // M4a R1：PCVR 走 XR projection 時，查不到 0x81 meta 的幀要丟（沒有 render pose 就無法正確投影）
     bool m_VrDropOnMetaMiss = false;
     uint32_t m_VrMetaMissDropped = 0;

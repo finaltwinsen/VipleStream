@@ -3296,7 +3296,8 @@ namespace video {
           // §VR-AV1-LOSS（2026-12-03）：頭盔上 AV1 的 VR 場次靠 intra refresh 波恢復不了（12-03 配戴，畫面一路花到結束），
           // 所以 AV1 的 LOSS 用 IDR 當恢復點，照樣套下面的 VR cooldown。開發用設定 vr_av1_recovery = wave 可以退回用波，
           // 只給真頭盔的對照實驗（vr/vr_av1_policy.h）。
-          const bool wave_needs_idr = ::vr::loss_wave_needs_idr(config.videoFormat == 2, ::config::vr.av1_recovery);
+          // 政策用這一場協商時的值（client 的 recovery 與 lossHold 也是那時定的），不重讀全域設定
+          const bool wave_needs_idr = ::vr::loss_wave_needs_idr(config.videoFormat == 2, vr_state->negotiated().av1_recovery);
           if (requested_idr_frame) {
             // 這一幀本來就要送 IDR：IDR 本身就是完整的恢復點，當成長度 1 的 wave
             vr_wave.start(1, VIPLE_VR_REFRESH_IDR);

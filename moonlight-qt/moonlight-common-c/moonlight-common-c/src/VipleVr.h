@@ -118,6 +118,7 @@ extern "C" {
 #define VIPLE_VR_SF_MULTILINK       0x04  // §VR-MULTILINK：server 在 <VipleStreamVRSession> 回了 multilink=1
 #define VIPLE_VR_SF_MULTILINK_SELFTEST 0x08  // dev：同一張網卡再開一條連線，用單一網卡驗複製與去重
 #define VIPLE_VR_SF_REPAIR_RTT      0x10  // §VR-REPAIR-RTT：client 願意用（只在本機用：決定 LINK_HELLO 帶不帶 VIPLE_VR_LINK_F_REPAIR_RTT）
+#define VIPLE_VR_SF_LOSS_HOLD       0x20  // §VR-AV1-LOSS：server 在 <VipleStreamVRSession> 回了 lossHold=1：掉幀照樣送 LOSS，但 IDR 到之前不把幀送進 decoder
 
 // ── 控制通道（§4.1、§4.3）──────────────────────────────────────────
 

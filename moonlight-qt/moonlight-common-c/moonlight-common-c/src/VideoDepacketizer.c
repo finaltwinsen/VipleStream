@@ -33,6 +33,15 @@ static bool currentFrameIsPartial;
 // §VR：VR session 解析 0x81 header 的 VR 欄位；recovery=intra 時掉幀不等 IDR／RFI
 static bool vrSession;
 static bool vrIntraRecovery;
+// §VR-AV1-LOSS：server 回了 lossHold=1（VrFlags 帶 VIPLE_VR_SF_LOSS_HOLD）。掉幀照樣回報 LOSS，但在 IDR 到達之前
+// 不把幀送進 decoder：AV1 缺參考的幀解出來是壞的，還會留在 decoder 的參考裡（頭盔上會一路花到場次結束，
+// intra refresh 波洗不掉），host 對這種場次的 LOSS 一律以 IDR 回應。只在 VideoRecv 執行緒讀寫。
+static bool vrLossHold;
+static bool vrHoldActive;           // 正在停送（等 host 的 IDR）
+static uint64_t vrHoldSinceMs;
+static uint32_t vrHoldFirstFrame;   // 這一輪第一張被扣下的幀
+static uint32_t vrHoldWithheld;     // 這一輪扣下幾張
+static uint32_t vrHoldEvents, vrHoldTotalWithheld, vrHoldMaxMs;  // 整場統計（(final) 行）
 static VIPLE_VR_FRAME_META frameVrMeta;  // 目前這一幀（第一個封包解析、reassemble 時帶出）
 
 // §K.10 diag: dropFrameState 呼叫次數（移到頂部避免前向參照）
@@ -280,6 +289,12 @@ void initializeVideoDepacketizer(int pktSize) {
     idrFrameProcessed = false;
     vrSession = (VrFlags & VIPLE_VR_SF_ENABLED) != 0;
     vrIntraRecovery = vrSession && (VrFlags & VIPLE_VR_SF_RECOVERY_INTRA) != 0;
+    vrLossHold = vrIntraRecovery && (VrFlags & VIPLE_VR_SF_LOSS_HOLD) != 0;
+    vrHoldActive = false;
+    vrHoldSinceMs = 0;
+    vrHoldFirstFrame = 0;
+    vrHoldWithheld = 0;
+    vrHoldEvents = vrHoldTotalWithheld = vrHoldMaxMs = 0;
     memset(&frameVrMeta, 0, sizeof(frameVrMeta));
     // §VR：recovery=intra 時第一個 IDR 之後不再嚴格等 IDR（掉幀改送 LOSS）
     currentFrameIsPartial = false;
@@ -289,10 +304,49 @@ void initializeVideoDepacketizer(int pktSize) {
     resyncFrameNumberPending = false;   // §FRZ-WATCHDOG
     idrRetryReset();                    // §IDR-RETRY
     idrRetryLastRttMs = 0;              // §IDR-RETRY-RTT-FB：上一場的 rtt 不沿用
-    Limelog("[VIPLE-DEPACK] init: strictIdrFrameWait=%d (RFI %s%s)\n",
+    Limelog("[VIPLE-DEPACK] init: strictIdrFrameWait=%d (RFI %s%s%s)\n",
             (int)strictIdrFrameWait,
             isReferenceFrameInvalidationEnabled() ? "enabled" : "disabled",
-            vrIntraRecovery ? ", VR recovery=intra" : (vrSession ? ", VR recovery=idr" : ""));
+            vrIntraRecovery ? ", VR recovery=intra" : (vrSession ? ", VR recovery=idr" : ""),
+            vrLossHold ? ", loss hold" : "");
+}
+
+// §VR-AV1-LOSS：開始停送（已經在停送就沿用這一輪）。LOSS 由呼叫端回報。
+static void vrLossHoldBegin(uint32_t frameIndex) {
+    if (!vrLossHold || vrHoldActive) {
+        return;
+    }
+    vrHoldActive = true;
+    vrHoldSinceMs = PltGetMillis();
+    vrHoldFirstFrame = frameIndex;
+    vrHoldWithheld = 0;
+    vrHoldEvents++;
+    Limelog("[VIPLE-VR-LOSS] hold begin f=%u: nothing goes to the decoder until the next IDR\n", frameIndex);
+}
+
+// §VR-AV1-LOSS：這一幀可以送進 decoder 了（它就是等的那張 IDR）：停送結束
+static void vrLossHoldEnd(uint32_t idrFrame) {
+    uint32_t tookMs;
+
+    if (!vrHoldActive) {
+        return;
+    }
+    vrHoldActive = false;
+    tookMs = (uint32_t)(PltGetMillis() - vrHoldSinceMs);
+    vrHoldTotalWithheld += vrHoldWithheld;
+    if (tookMs > vrHoldMaxMs) {
+        vrHoldMaxMs = tookMs;
+    }
+    Limelog("[VIPLE-VR-LOSS] hold end: IDR f=%u after %u ms, %u frames withheld (from f=%u)\n",
+            idrFrame, tookMs, vrHoldWithheld, vrHoldFirstFrame);
+}
+
+// §VR-AV1-LOSS：decoder 回報錯誤（LiReportVrLoss）時由別的執行緒呼叫。和 requestDecoderRefresh 一樣只設旗標，
+// 由接收執行緒在下一個幀邊界處理（dropFrameState 會進入停送）；LOSS 由呼叫端回報。
+void videoDepacketizerHoldForIdr(void) {
+    if (vrLossHold) {
+        dropStatePending = true;
+    }
 }
 
 // Free the NAL chain
@@ -320,10 +374,17 @@ static void dropFrameStateFrom(int caller) {
     dropStatePending = false;
 
     bool wasWaiting = waitingForIdrFrame;
-    bool willWaitIdr = (strictIdrFrameWait || !idrFrameProcessed || waitingForIdrFrame);
+    // §VR-AV1-LOSS：lossHold 的場次，第一張 IDR 之後任何丟幀都等 IDR（回報仍走 LOSS，見 reportFrameLossToHost）
+    bool holdForIdr = vrLossHold && idrFrameProcessed;
+    bool willWaitIdr = (strictIdrFrameWait || !idrFrameProcessed || waitingForIdrFrame || holdForIdr);
 
     if (willWaitIdr) {
         waitingForIdrFrame = true;
+        // 本來就在等 IDR（開場、app 要求重新整理、解碼佇列溢位）的不算停送：那些等待和 lossHold 無關，
+        // 算進去的話 log 與統計分不出哪幾次是丟幀造成的
+        if (holdForIdr && !wasWaiting) {
+            vrLossHoldBegin(nextFrameNumber);
+        }
     }
     else if (!vrIntraRecovery && !(NegotiatedVideoFormat & VIDEO_FORMAT_MASK_PYROWAVE)) {
         waitingForRefInvalFrame = true;
@@ -370,6 +431,18 @@ static void dropFrameStateFrom(int caller) {
 }
 #define dropFrameState() dropFrameStateFrom(__LINE__)
 
+// 丟掉一幀之後向 host 要恢復點（呼叫前已經 dropFrameState）。
+// §VR-AV1-LOSS：lossHold 的場次雖然在等 IDR，仍然走 VR 的 LOSS（每條連線各送一份、host 調高 FEC、以 IDR 回應），
+// 不走一般的 IDR 請求——那只經 ENet，鏈路變弱時會掉。第一張 IDR 之前沒有東西可回報，照舊要 IDR。
+static void reportFrameLossToHost(uint32_t firstLost, uint32_t lastLost) {
+    if (waitingForIdrFrame && !(vrLossHold && idrFrameProcessed)) {
+        LiRequestIdrFrame();
+    }
+    else {
+        connectionDetectedFrameLoss(firstLost, lastLost);
+    }
+}
+
 // Cleanup the list of decode units
 static void freeDecodeUnitList(PLINKED_BLOCKING_QUEUE_ENTRY entry) {
     PLINKED_BLOCKING_QUEUE_ENTRY nextEntry;
@@ -390,6 +463,12 @@ void stopVideoDepacketizer(void) {
 
 // Cleanup video depacketizer and free malloced memory
 void destroyVideoDepacketizer(void) {
+    if (vrLossHold) {
+        // §VR-AV1-LOSS：整場停送了幾次、扣下幾張、最長一次多久
+        Limelog("[VIPLE-VR-LOSS] (final) hold events=%u withheld=%u maxMs=%u%s\n",
+                vrHoldEvents, vrHoldTotalWithheld + (vrHoldActive ? vrHoldWithheld : 0), vrHoldMaxMs,
+                vrHoldActive ? " (ended while holding)" : "");
+    }
     freeDecodeUnitList(LbqDestroyLinkedBlockingQueue(&decodeUnitQueue));
     cleanupFrameState();
 }
@@ -1078,12 +1157,7 @@ static void processRtpPayload(PNV_VIDEO_PACKET videoPacket, int length,
         decodingFrame = false;
         nextFrameNumber = frameIndex + 1;
         dropFrameState();
-        if (waitingForIdrFrame) {
-            LiRequestIdrFrame();
-        }
-        else {
-            connectionDetectedFrameLoss(startFrameNumber, frameIndex);
-        }
+        reportFrameLossToHost(startFrameNumber, frameIndex);
         return;
     }
 
@@ -1113,12 +1187,22 @@ static void processRtpPayload(PNV_VIDEO_PACKET videoPacket, int length,
                 }
             }
 
-            if ((vrIntraRecovery || (NegotiatedVideoFormat & VIDEO_FORMAT_MASK_PYROWAVE)) && idrFrameProcessed && !waitingForIdrFrame) {
+            if ((vrIntraRecovery || (NegotiatedVideoFormat & VIDEO_FORMAT_MASK_PYROWAVE)) && idrFrameProcessed &&
+                    (!waitingForIdrFrame || vrLossHold)) {
                 // §VR：recovery=intra 回報掉的範圍（送 LOSS）後照常組這一幀，
                 // 破圖由 intra refresh 自癒；不等下一個完整幀、也不丟棄這一幀。
                 uint32_t lostFirst = nextFrameNumber;
                 nextFrameNumber = frameIndex;
                 connectionDetectedFrameLoss(lostFirst, frameIndex - 1);
+                if (vrLossHold) {
+                    // §VR-AV1-LOSS：這一幀缺參考，和之後的幀一起扣下，等 host 回應 LOSS 的那張 IDR
+                    // （這一幀自己就是 IDR 的話，下面讀到幀標頭就解除）。已經在停送時又掉幀也走這裡——
+                    // 掉的可能就是那張 IDR，再回報一次，host 會再給一張。
+                    if (!waitingForIdrFrame) {
+                        vrLossHoldBegin(frameIndex);
+                    }
+                    waitingForIdrFrame = true;
+                }
             }
             else {
                 nextFrameNumber = frameIndex;
@@ -1410,12 +1494,7 @@ static void processRtpPayload(PNV_VIDEO_PACKET videoPacket, int length,
                 decodingFrame = false;
                 nextFrameNumber = frameIndex + 1;
                 dropFrameState();
-                if (waitingForIdrFrame) {
-                    LiRequestIdrFrame();
-                }
-                else {
-                    connectionDetectedFrameLoss(startFrameNumber, frameIndex);
-                }
+                reportFrameLossToHost(startFrameNumber, frameIndex);
 
                 return;
             }
@@ -1435,6 +1514,9 @@ static void processRtpPayload(PNV_VIDEO_PACKET videoPacket, int length,
         if (waitingForIdrFrame || waitingForRefInvalFrame) {
             // IDR wait takes priority over RFI wait (and an IDR frame will satisfy both)
             if (waitingForIdrFrame) {
+                if (vrHoldActive) {
+                    vrHoldWithheld++;  // §VR-AV1-LOSS：收齊了但扣下不送
+                }
                 // §LOG-IDR-AGG 2026-08-07：等待期內逐幀列印（單秒可 40+ 筆）
                 // 淹沒 log。只節流 log、不動行為：每秒最多一筆 + 累計計數。
                 static uint64_t lastIdrWaitLogMs;
@@ -1495,6 +1577,9 @@ static void processRtpPayload(PNV_VIDEO_PACKET videoPacket, int length,
         }
 
         LC_ASSERT(!waitingForNextSuccessfulFrame);
+
+        // §VR-AV1-LOSS：這一幀不必再等 IDR＝它就是那張 IDR，停送結束（沒有在停送時不做事）
+        vrLossHoldEnd(frameIndex);
 
         // Carry out any pending state drops. We can't just do this
         // arbitrarily in the middle of processing a frame because
@@ -1576,7 +1661,8 @@ void notifyFrameLost(unsigned int frameNumber, bool speculative) {
     // If dropFrameState() determined that RFI was usable, issue it now
     // （§VR：recovery=intra 時 dropFrameState 不設 RFI 等待，改由
     //  connectionDetectedFrameLoss 送 LOSS）
-    if (!waitingForIdrFrame) {
+    // §VR-AV1-LOSS：lossHold 的場次這時已經在等 IDR，LOSS 照樣要送（host 靠它送那張 IDR）
+    if (!waitingForIdrFrame || (vrLossHold && idrFrameProcessed)) {
         LC_ASSERT(waitingForRefInvalFrame || vrIntraRecovery);
 
         // §LOG-NFL-AGG：Sending RFI request 同法節流（speculative / 非

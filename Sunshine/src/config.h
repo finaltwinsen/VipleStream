@@ -266,6 +266,9 @@ namespace config {
     /// vr_linux_capture：實驗性 Linux PCVR 擷取（VXR1＋CUDA NVENC）。預設 disabled。
     /// 所有平台都解析這個鍵，只有 Linux 會讀。沒開就不要向頭盔宣告 PCVR，也不要列出 Linux VR Capture。
     bool linux_capture = false;
+    /// vr_linux_capture_socket：Linux VR 擷取聽的 socket 路徑（絕對路徑）。空的＝預設 $XDG_RUNTIME_DIR/viple-vr/capture.sock。
+    /// 同一台機器要另外開一個測試用的 server 時用：兩個 server 聽同一個路徑，後開的會把先開的那個 socket 檔換掉。
+    std::string linux_capture_socket;
     int intra_refresh_frames = 8;  ///< vr_intra_refresh_frames：LOSS 觸發的 intra-refresh wave 長度（2–60 幀）
     int intra_refresh_safety_ms = 2000;  ///< vr_intra_refresh_safety_ms：週期性 intra refresh 安全網（0 = 關閉；否則 500–10000 ms）
     /// vr_vsync_to_photons_us：HMD 的 Prop_SecondsFromVsyncToPhotons（µs）。SteamVR 依它決定遊戲的姿態要預測到多久之後。
@@ -472,7 +475,7 @@ namespace config {
     /// §VR-AV1-LOSS（2026-12-04）開發用：vr_av1 = disabled（預設）｜enabled。enabled 時 server 才宣告 VR 的 AV1、
     /// 也才接受 AV1 的 VR 場次；預設關，頭盔的 AV1 丟幀恢復在真頭盔驗過之前 VR 一律 HEVC（或 H.264）。
     bool av1 = false;
-    /// 開發用：vr_av1_recovery = idr_wait｜idr_feed（預設）｜wave，AV1 的 VR 場次丟幀後怎麼恢復（見 vr/vr_av1_policy.h）。
+    /// 開發用：vr_av1_recovery = idr_wait｜idr_feed（預設）｜idr_hold｜wave，AV1 的 VR 場次丟幀後怎麼恢復（見 vr/vr_av1_policy.h）。
     ::vr::av1_recovery_e av1_recovery = ::vr::av1_recovery_e::idr_feed;
 
     /// §VR-FENCE-LATE（2026-10-09）：vr_capture_late（2.0.30 起 enabled 預設）。enabled＝擷取端等 driver 的 fence 逾時後不丟這一張，

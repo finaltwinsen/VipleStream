@@ -81,6 +81,7 @@ struct VrSessionInfo {
     bool multilink = false;   // §VR-MULTILINK：server 回了 multilink=1（雙方都支援）
     bool gazeFovea = false;   // §VR-GAZE-FOVEA：server 回了 gazeFovea=1
     bool srvFruc = false;     // §VR-FRUC-SRV：server 回了 vrSrvFruc=1（同意送殘差 MV）
+    bool lossHold = false;    // §VR-AV1-LOSS：server 回了 lossHold=1（掉幀照樣送 LOSS，但 IDR 到之前不把幀送進 decoder）
     int irFrames = 0;
     QString transport;
     QString universeId;

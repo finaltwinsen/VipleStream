@@ -396,6 +396,15 @@ TEST(VrParamsTest, SessionElement) {
   EXPECT_EQ(vr::format_session_element(neg),
             "proto=1;packed=3456x1728;hz=90;codec=av1;layout=sbs;overscan=0;recovery=idr;irFrames=0;"
             "transport=rtp;universeId=0;session=0000-guid;mode=stub");
+  // §VR-AV1-LOSS：這一場的恢復政策存在協商結果裡（編碼端讀它，不讀全域設定），預設是 idr_feed
+  EXPECT_EQ(vr::negotiated_t {}.av1_recovery, vr::av1_recovery_e::idr_feed);
+  // lossHold 預設不出現（上面每一個比對都沒有它），設了才多這一項、放在最後面
+  neg.loss_hold = true;
+  const auto held = vr::format_session_element(neg);
+  EXPECT_NE(held.find(";lossHold=1"), std::string::npos);
+  EXPECT_EQ(held.rfind(";lossHold=1"), held.size() - std::string(";lossHold=1").size());
+  neg.loss_hold = false;
+  EXPECT_EQ(vr::format_session_element(neg).find("lossHold"), std::string::npos);
 }
 
 TEST(VrSessionStateTest, LossWaveStateMachine) {

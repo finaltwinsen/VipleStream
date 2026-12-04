@@ -671,10 +671,20 @@ server 拒絕時，launch 會以「Host returned error: VR_BUSY: …」之類的
 ```
 [VIPLE-VR-LOSS] 10s: lossEvents=… sends=… resends=… refreshRx=… stale=… recovered=… idrFallback=… lossToRefresh avg=…ms max=…ms recover avg=…ms max=…ms
 [VIPLE-VR-LOSS] (final) lossEvents=… recovered=… idrFallbacks=… refreshRx=… tracking sent=… dropped=…
+[VIPLE-VR-LOSS] hold begin f=<幀號>: nothing goes to the decoder until the next IDR     ← §VR-AV1-LOSS：協商回應帶 lossHold=1 的場次丟幀後開始停送
+[VIPLE-VR-LOSS] hold end: IDR f=<幀號> after <n> ms, <n> frames withheld (from f=<幀號>)  ← 等到 IDR，停送結束；ms＝畫面凍結多久
+[VIPLE-VR-LOSS] (final) hold events=<n> withheld=<n> maxMs=<n>[ (ended while holding)]  ← 只有 lossHold 的場次才印
 [VIPLE-VR-LOSS] no refresh response — falling back to IDR (lost a..b)
 [VIPLE-VR-LOSS] frame N unrecoverable — reporting LOSS (…)                ← depacketizer（取代 RFI 那一行）
 [VIPLE-VR-LOSS] injected LOSS for frame N (test)                            ← --vr-inject-loss
 [VIPLE-VR-LOSS] 3 consecutive decode errors — requesting IDR (frame N)       ← Qt decoder
+[VIPLE-VR-LOSS] decoder output check: frames swallowed after the recovery point (frames a..b, recovery point p) — reporting LOSS
+[VIPLE-VR-LOSS] decoder output check: no output after the recovery point (frames p..b, recovery point p) — reporting LOSS
+[VIPLE-VR-LOSS] decoder output check: still failing after 3 recovery points (<原因>, frames a..b) — requesting IDR
+                                                                            ← §VR-AV1-LOSS（Qt decoder）：恢復點（IDR 或 intra refresh 波的最後一張）送進 decoder 之後，
+                                                                              還有幀被吞、或連續 12 張沒有任何輸出＝狀態機以為恢復了、decoder 其實沒有。同一個恢復點只報一次
+[VIPLE-VR-LOSS] (final) decoder output check: swallowed=<n> unexpected=<n> stalls=<n> lossReports=<n> idrRequests=<n>
+                                                                            ← swallowed＝decoder 吞掉的幀（含丟幀後預期內的）；unexpected／stalls＝上面兩種事件的次數；正常場次後四項都是 0
 [VIPLE-VR-LOSS] failed to create VrSend thread — LOSS will be sent synchronously
 ```
 
@@ -703,6 +713,10 @@ server 的 STATS 計數欄位是累計值，這一行印的是兩筆之間的差
 [VIPLE-VR-SESSION] accepted /launch caller=… eye=1728x1728 hz=90 … -> proto=1;packed=…;mode=stub (serverIntra=true safetyMs=2000)[ dispHz=120]
                                                                                     ← 行尾的 dispHz=<n>：client 帶了 vrDispHz 才有（半速串流：頭盔的顯示更新率和 hz 不同）；沒帶時這一行和以前一樣
 [VIPLE-VR-SESSION] /launch: skipping configure_display (stub captures the current desktop)
+[VIPLE-VR-SESSION] av1 policy=idr_feed recovery=intra (development switch vr_av1 is on)
+                                                                                    ← §VR-AV1-LOSS：只有協商成 AV1 的場次才印（設定 vr_av1 = enabled 才可能）；policy＝vr_av1_recovery 的值，
+                                                                                      idr_wait 時 recovery=idr（client 丟幀後停送到 IDR），idr_feed／idr_hold／wave 時 recovery 照一般規則；
+                                                                                      idr_hold 時 recovery=intra 後面多 lossHold=1（協商回應也帶，client 丟幀後回報 LOSS 並停送到 IDR）
 [VIPLE-VR-SESSION] rejected /launch: 503 VR_BUSY: another device's VR session is active on this host (caller uuid=…)
 [VIPLE-VR-SESSION] RTSP ANNOUNCE session=… vrProfile=1 irFrames=8 irPeriodFrames=180 enableIntraRefresh=1 recovery=intra encode=3456x1728@90
 [VIPLE-VR-SESSION] stream session start session=… mode=stub codec=hevc recovery=intra loopTimeout=4ms

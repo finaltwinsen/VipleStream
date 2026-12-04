@@ -466,8 +466,14 @@ protected:
 
     // vr_game_mv：遊戲外掛的向量通道，只有裝了外掛的人用得到，預設 auto 就好
     "vr_game_mv",
-    // vr_linux_capture：Linux PCVR 擷取，實驗功能，預設關
+    // vr_linux_capture：Linux PCVR 擷取，實驗功能，預設關；vr_linux_capture_socket 是它聽的 socket 路徑
+    // （同一台機器另開測試用 server 時才要改）
     "vr_linux_capture",
+    "vr_linux_capture_socket",
+    // §VR-AV1-LOSS：vr_av1、vr_av1_recovery 是比較 AV1 丟幀恢復方式的開發開關，預設關；
+    // 頭盔上驗過之前 VR 一律不用 AV1，不給一般使用者開
+    "vr_av1",
+    "vr_av1_recovery",
     // nvenc_split_encode：NVENC 分割編碼，實驗選項，預設 disabled
     "nvenc_split_encode",
     // §PALVR-DIRECT：說明在 docs/specs/palvr_direct_submit.md，不進設定頁。

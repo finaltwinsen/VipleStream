@@ -36,6 +36,7 @@
 #include <moonlight-common-c/src/VipleVr.h>
 
 // local includes
+#include "vr_av1_policy.h"
 #include "vr_clock.h"
 #include "vr_latch.h"
 #include "vr_latch_coherence.h"
@@ -153,6 +154,12 @@ namespace vr {
     bool gaze_fovea = false;
     /// §VR-FRUC-SRV：VR server 協力向量補幀協商結果（雙方皆支援且 Windows encoder 可計算）。
     bool srv_fruc = false;
+    /// §VR-AV1-LOSS：true 時 <VipleStreamVRSession> 多一個 lossHold=1——client 丟幀後照樣回報 LOSS，但 IDR 到達之前
+    /// 不把幀送進解碼器。只在 recovery_intra 為 true 時有意義（vr/vr_av1_policy.h 的 loss_hold_for）。
+    bool loss_hold = false;
+    /// §VR-AV1-LOSS：協商當下的 vr_av1_recovery。編碼端丟幀後要送什麼，照這一場協商時的政策，不重讀全域設定：
+    /// 場次進行中改了設定的話，client 那邊（recovery、lossHold）還是照協商時的走，兩邊會對不上。
+    av1_recovery_e av1_recovery = av1_recovery_e::idr_feed;
     /// §VR-NETBENCH：「VR Network Test」——不經過 SteamVR，host 播放預錄片段（只在 host 內部用，不上線）
     bool bench = false;
 
