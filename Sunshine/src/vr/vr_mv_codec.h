@@ -16,6 +16,7 @@
 #include <cstring>
 #include <vector>
 
+#include "vr_mv_budget.h"
 #include "vr_mv_ipc_abi.h"
 
 namespace vr::mv_codec {
@@ -194,6 +195,50 @@ namespace vr::mv_codec {
     const int16_t *vy,
     const uint8_t *depth,
     std::vector<uint8_t> &out_compressed,
+    std::vector<uint8_t> *scratch_planar = nullptr
+  );
+
+  /**
+   * @brief §VR-MV-BUDGET：網格縮小（每眼各自）。輸出格＝視窗內有動的格夠多（≥ 2/5；彼此一致的 ≥ 1/5）時取它們的
+   *        分量中位數，否則 0。
+   *        中位數順便濾掉向量估算的雜點：離線量測 1/16 只有原本三成的流量，補出來的畫面反而略好。
+   * @param stride 每個方向幾格併一格；window 視窗邊長（≥ stride，≤ k_max_reduce_window），超出該眼的部分重複邊緣
+   */
+  constexpr uint32_t k_max_reduce_window = 10u;
+  bool reduce_grid(
+    uint16_t grid_w,
+    uint16_t grid_h,
+    const int16_t *vx,
+    const int16_t *vy,
+    uint32_t stride,
+    uint32_t window,
+    uint16_t &out_w,
+    uint16_t &out_h,
+    std::vector<int16_t> &out_vx,
+    std::vector<int16_t> &out_vy
+  );
+
+  /**
+   * @brief §VR-MV-BUDGET：近無損。每列往右走，把連續幾格換成同一個值，和原值的差都不超過 tolerance（LZ4 靠連續的 0 差分）。
+   *        兩個分量原本都是 0 的格（靜止的背景）維持 0。
+   */
+  void flatten_rows(uint16_t grid_w, uint16_t grid_h, int16_t *vx, int16_t *vy, int tolerance);
+
+  /**
+   * @brief §VR-MV-BUDGET：照預算選等級、編碼；單張超過上限就用更省的等級重編一次。Windows（D3D11）與 Linux（Vulkan）共用。
+   *        線上格式不變（標頭的格數變小），現有的頭盔照樣解得開。
+   */
+  bool encode_budgeted(
+    ::vr::mv_budget::controller_t &budget,
+    int64_t now_us,
+    uint16_t grid_w,
+    uint16_t grid_h,
+    uint8_t codec_flags,
+    const int16_t *vx,
+    const int16_t *vy,
+    std::vector<uint8_t> &out_compressed,
+    uint16_t &out_grid_w,
+    uint16_t &out_grid_h,
     std::vector<uint8_t> *scratch_planar = nullptr
   );
 

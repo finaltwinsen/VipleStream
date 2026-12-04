@@ -40,6 +40,9 @@ namespace platf::vr_mv_vk {
 
     void configure(const cfg_t &cfg);
 
+    /// §VR-MV-BUDGET：目前影像的目標碼率（kbps；≤0＝不知道，不限制向量流量）
+    void set_video_kbps(int kbps);
+
     /// 吃掉三個 dup 過的 opaque fd（成功或失敗都會關掉）。layout：0＝左右並排，其他＝不計算。
     bool import_ring(int fds[3], const uint64_t sizes[3], uint32_t width, uint32_t height, uint32_t vk_format, int layout, const uint8_t uuid[16]);
 

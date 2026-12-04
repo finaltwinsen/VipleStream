@@ -251,6 +251,10 @@ namespace video {
     virtual void set_vr_mv_enc_div(int /*enc_div*/) {
     }
 
+    /// §VR-MV-BUDGET：目前影像的目標碼率（kbps），向量的流量預算照它算
+    virtual void set_vr_mv_video_kbps(int /*kbps*/) {
+    }
+
     virtual bool vr_mv_take(std::vector<uint8_t> & /*compressed*/, uint16_t & /*grid_w*/, uint16_t & /*grid_h*/, bool & /*host_off*/) {
       return false;
     }

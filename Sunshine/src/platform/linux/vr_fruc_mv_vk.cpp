@@ -483,6 +483,9 @@ namespace platf::vr_mv_vk {
       std::chrono::steady_clock::time_point dispatched_now {};
       pc_t pending_pc {};
 
+      int video_kbps = 0;  ///< §VR-MV-BUDGET
+      ::vr::mv_budget::controller_t budget;
+      uint32_t stat_level_switches = 0;  ///< 上一次印 10 秒統計時的累計換級次數
       std::vector<int16_t> vx, vy;
       std::vector<uint8_t> lz4_scratch;
       std::vector<uint8_t> pending;
@@ -937,7 +940,12 @@ namespace platf::vr_mv_vk {
                         << " gamemv_skip=" << stat_game_skip
                         << " gpu_q_avg=" << avg_gpu << "ms gpu_q_max=" << stat_gpu_max << "ms"
                         << " cpu_avg=" << avg_cpu << "ms cpu_max=" << stat_cpu_max << "ms"
-                        << " mv_kbps=" << avg_kbps;
+                        << " mv_kbps=" << avg_kbps
+                        << " level=" << budget.level()
+                        << " budget_kbps=" << budget.budget()
+                        << " video_kbps=" << budget.video_kbps()
+                        << " level_switches=" << (budget.switches() - stat_level_switches);
+        stat_level_switches = budget.switches();
         last_log = now;
         stat_frames = stat_low = stat_bytes = stat_rot_skip = stat_game_skip = stat_gpu_n = 0;
         stat_cpu_sum = stat_cpu_max = stat_gpu_sum = stat_gpu_max = 0;
@@ -1018,12 +1026,21 @@ namespace platf::vr_mv_vk {
         if (!pair_ok || low_conf) {
           codec_flags |= ::vr::mv_codec::k_flag_reset;
         }
+        double reduce_ms = 0.0;  // §VR-MV-BUDGET：省流量多花的 CPU，不算進下面的自動停用（那是在看 GPU 跟不跟得上）
         if (mapped_mv) {
           std::vector<uint8_t> comp;
-          if (::vr::mv_codec::encode_planes(static_cast<uint16_t>(out_w), static_cast<uint16_t>(out_h), codec_flags, vx.data(), vy.data(), nullptr, comp, &lz4_scratch)) {
+          uint16_t gw = 0, gh = 0;
+          const auto t_enc0 = std::chrono::steady_clock::now();
+          const int64_t now_us = std::chrono::duration_cast<std::chrono::microseconds>(now.time_since_epoch()).count();
+          budget.set_rate(video_kbps, cfg.fps / std::max(1, enc_div), now_us);
+          const bool encoded = ::vr::mv_codec::encode_budgeted(budget, now_us, static_cast<uint16_t>(out_w), static_cast<uint16_t>(out_h), codec_flags, vx.data(), vy.data(), comp, gw, gh, &lz4_scratch);
+          if (budget.level() > 0) {
+            reduce_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_enc0).count();
+          }
+          if (encoded) {
             pending = std::move(comp);
-            pending_w = static_cast<uint16_t>(out_w);
-            pending_h = static_cast<uint16_t>(out_h);
+            pending_w = gw;
+            pending_h = gh;
             has_pending = true;
             stat_bytes += pending.size();
           }
@@ -1036,7 +1053,7 @@ namespace platf::vr_mv_vk {
         stat_cpu_max = std::max(stat_cpu_max, cpu_ms);
         const int eff_fps = std::max(15, cfg.fps / std::max(1, enc_div));
         const double interval_ms = 1000.0 / static_cast<double>(eff_fps);
-        const bool over_budget = (cpu_ms > 0.40 * interval_ms) || (dt_ms > 1.25 * interval_ms && dt_ms < 250.0);
+        const bool over_budget = (cpu_ms - reduce_ms > 0.40 * interval_ms) || (dt_ms > 1.25 * interval_ms && dt_ms < 250.0);
         if (over_budget) {
           if (slow_since == std::chrono::steady_clock::time_point {}) {
             slow_since = now;
@@ -1094,6 +1111,12 @@ namespace platf::vr_mv_vk {
   void estimator_t::configure(const cfg_t &cfg) {
     if (impl_) {
       impl_->cfg = cfg;
+    }
+  }
+
+  void estimator_t::set_video_kbps(int kbps) {
+    if (impl_) {
+      impl_->video_kbps = kbps;
     }
   }
 

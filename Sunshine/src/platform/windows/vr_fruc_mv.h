@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "src/video.h"
+#include "src/vr/vr_mv_budget.h"
 
 namespace platf::dxgi {
 
@@ -53,6 +54,11 @@ namespace platf::dxgi {
 
     bool auto_off() const noexcept {
       return auto_off_;
+    }
+
+    /// §VR-MV-BUDGET：目前影像的目標碼率（kbps；≤0＝不知道，不限制向量流量）。編碼執行緒每張呼叫
+    void set_video_kbps(int kbps) noexcept {
+      video_kbps_ = kbps;
     }
 
     /**
@@ -200,6 +206,9 @@ namespace platf::dxgi {
     float prev_rot_[4] {0.0f, 0.0f, 0.0f, 1.0f};
     std::chrono::steady_clock::time_point prev_tp_ {};
 
+    int video_kbps_ = 0;  ///< §VR-MV-BUDGET
+    ::vr::mv_budget::controller_t budget_;
+    uint32_t stat_level_switches_ = 0;  ///< 上一次印 10 秒統計時的累計換級次數
     std::vector<int16_t> vx_scratch_, vy_scratch_;
     std::vector<uint8_t> lz4_scratch_;
     std::vector<uint8_t> pending_compressed_;

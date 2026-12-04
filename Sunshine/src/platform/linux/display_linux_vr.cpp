@@ -258,6 +258,7 @@ namespace platf::linux_vr {
         mv_prepared_ = false;
         if (vr != nullptr && vr->hold && live && imported && vr_mv_mode > 0) {
           sync_mv_cfg();
+          mv_.set_video_kbps(vr_mv_video_kbps);
           const video::vr_frame_meta_t meta = img.vr ? *img.vr : video::vr_frame_meta_t {};
           mv_prepared_ = mv_.prepare_source(vr->slot, meta, std::max(1, vr_mv_enc_div), meta.game_mv != nullptr, static_cast<int>(enc.params().width), static_cast<int>(enc.params().height));
         }
@@ -300,6 +301,12 @@ namespace platf::linux_vr {
       void set_vr_mv_enc_div(int enc_div) override {
         if (device_) {
           device_->vr_mv_enc_div = std::max(1, enc_div);
+        }
+      }
+
+      void set_vr_mv_video_kbps(int kbps) override {
+        if (device_) {
+          device_->vr_mv_video_kbps = kbps;
         }
       }
 

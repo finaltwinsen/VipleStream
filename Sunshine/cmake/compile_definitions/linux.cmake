@@ -239,6 +239,7 @@ if(${SUNSHINE_ENABLE_VULKAN})
             "${CMAKE_SOURCE_DIR}/src/platform/linux/flat_fruc_mv_vk.cpp"
             "${CMAKE_SOURCE_DIR}/src/platform/linux/vr_fruc_mv_vk.h"
             "${CMAKE_SOURCE_DIR}/src/platform/linux/vr_fruc_mv_vk.cpp"
+            "${CMAKE_SOURCE_DIR}/src/vr/vr_mv_budget.h"
             "${CMAKE_SOURCE_DIR}/src/vr/vr_mv_codec.h"
             "${CMAKE_SOURCE_DIR}/src/vr/vr_mv_codec.cpp"
             "${CMAKE_SOURCE_DIR}/third-party/lz4/lz4.h"

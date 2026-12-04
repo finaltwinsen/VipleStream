@@ -494,6 +494,7 @@ namespace platf {
     float vr_mv_cy_l = 0.5f;
     float vr_mv_cy_r = 0.5f;
     int vr_mv_enc_div = 1;
+    int vr_mv_video_kbps = 0;  ///< §VR-MV-BUDGET：目前影像的目標碼率（0＝不知道）
     int vr_mv_test_delay_ms = 0;
     int vr_mv_test_delay_secs = 0;
   };

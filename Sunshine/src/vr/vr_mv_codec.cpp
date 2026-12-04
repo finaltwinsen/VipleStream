@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <utility>
 
 #include "third-party/lz4/lz4.h"
 
@@ -317,6 +318,243 @@ namespace vr::mv_codec {
       return false;
     }
     out_compressed.resize(sizeof(header_t) + static_cast<size_t>(comp_len));
+    return true;
+  }
+
+  namespace {
+    /// Batcher 奇偶合併排序網路（n 可以不是 2 的次方）：只有比較交換，整列一起做，編譯器能向量化
+    struct sort_net_t {
+      std::vector<std::pair<uint8_t, uint8_t>> ops;
+
+      explicit sort_net_t(uint32_t n) {
+        for (uint32_t p = 1; p < n; p *= 2) {
+          for (uint32_t k = p; k >= 1; k /= 2) {
+            for (uint32_t j = k % p; j + k < n; j += 2 * k) {
+              for (uint32_t i = 0; i < k && i + j + k < n; ++i) {
+                if ((i + j) / (p * 2) == (i + j + k) / (p * 2)) {
+                  ops.emplace_back(static_cast<uint8_t>(i + j), static_cast<uint8_t>(i + j + k));
+                }
+              }
+            }
+          }
+        }
+      }
+    };
+
+    constexpr int16_t k_still = 32767;  ///< 排序時代替「這一格沒動」，排到最後面（合法的向量最大約 1024）
+
+    constexpr int k_small_spread = 8;  ///< 小東西（例：桌球）的各格向量最多差這麼多（1/4096 SBS UV）；估錯的雜點彼此差很多
+    constexpr uint32_t k_lanes = 16;  ///< 一次處理的輸出格數（固定長度，編譯器會展開成 SIMD）
+
+    inline void compare_exchange(int16_t *__restrict a, int16_t *__restrict b) noexcept {
+      for (uint32_t i = 0; i < k_lanes; ++i) {
+        const int16_t lo = a[i] < b[i] ? a[i] : b[i];
+        const int16_t hi = a[i] < b[i] ? b[i] : a[i];
+        a[i] = lo;
+        b[i] = hi;
+      }
+    }
+  }  // namespace
+
+  bool reduce_grid(
+    uint16_t grid_w,
+    uint16_t grid_h,
+    const int16_t *vx,
+    const int16_t *vy,
+    uint32_t stride,
+    uint32_t window,
+    uint16_t &out_w,
+    uint16_t &out_h,
+    std::vector<int16_t> &out_vx,
+    std::vector<int16_t> &out_vy
+  ) {
+    if (!vx || !vy || grid_w < 2 || (grid_w & 1u) != 0 || grid_h < 1 || stride < 1 || window < stride || window > k_max_reduce_window) {
+      return false;
+    }
+    const uint32_t eye_w = grid_w / 2u;
+    const uint32_t oew = (eye_w + stride - 1u) / stride;
+    const uint32_t ow = oew * 2u;
+    const uint32_t oh = (grid_h + stride - 1u) / stride;
+    out_w = static_cast<uint16_t>(ow);
+    out_h = static_cast<uint16_t>(oh);
+    out_vx.resize(static_cast<size_t>(ow) * oh);
+    out_vy.resize(static_cast<size_t>(ow) * oh);
+
+    // 工作緩衝區重複使用。先取成參考：MinGW 的 thread_local 每次存取都是一次函式呼叫
+    struct scratch_t {
+      std::vector<int16_t> src[2];
+      std::vector<uint32_t> xs;
+      uint32_t net_n = 0;
+      sort_net_t net {0};
+    };
+    thread_local scratch_t tls;
+    scratch_t &t = tls;
+    const size_t cells = static_cast<size_t>(grid_w) * grid_h;
+    t.src[0].resize(cells);
+    t.src[1].resize(cells);
+    int16_t *const src[2] = {t.src[0].data(), t.src[1].data()};
+    for (size_t i = 0; i < cells; ++i) {
+      const bool still = (vx[i] | vy[i]) == 0;
+      src[0][i] = still ? k_still : vx[i];
+      src[1][i] = still ? k_still : vy[i];
+    }
+    const uint32_t n = window * window;
+    const uint32_t need = (n * 2u + 4u) / 5u;  // ≥ 2/5
+    const uint32_t need_small = std::max(3u, n / 5u);  // 不到 2/5，但彼此一致：靜止背景前的小東西，保留
+    if (t.net_n != n) {
+      t.net = sort_net_t {n};
+      t.net_n = n;
+    }
+    // 視窗中心對齊輸出格的中心。頭盔把整張網格均勻攤在影像上，格數除不盡時（例：180 → 23 格）照同樣的比例換算
+    const auto first = [](uint32_t o, uint32_t in, uint32_t out, uint32_t win) {
+      return static_cast<int32_t>((static_cast<int64_t>(2u * o + 1u) * in / out - static_cast<int64_t>(win) + 1) >> 1);
+    };
+    // 每眼的輸出格分成 k_lanes 一塊（不足的重複最後一格，不寫回）。xs[塊][視窗第 k 欄][格]＝來源欄
+    const uint32_t blocks = (oew + k_lanes - 1u) / k_lanes;
+    t.xs.resize(static_cast<size_t>(blocks) * window * k_lanes);
+    uint32_t *const xs = t.xs.data();
+    for (uint32_t x = 0; x < blocks * k_lanes; ++x) {
+      const int32_t x0 = first(std::min(x, oew - 1u), eye_w, oew, window);
+      uint32_t *const to = xs + static_cast<size_t>(x / k_lanes) * window * k_lanes + x % k_lanes;
+      for (uint32_t k = 0; k < window; ++k) {
+        to[k * k_lanes] = static_cast<uint32_t>(std::clamp<int32_t>(x0 + static_cast<int32_t>(k), 0, static_cast<int32_t>(eye_w) - 1));
+      }
+    }
+    alignas(64) int16_t v[k_max_reduce_window * k_max_reduce_window][k_lanes];
+    for (uint32_t y = 0; y < oh; ++y) {
+      const int32_t y0 = first(y, grid_h, oh, window);
+      for (uint32_t b = 0; b < blocks * 2u; ++b) {
+        const uint32_t eye = b / blocks;
+        const uint32_t bx = (b % blocks) * k_lanes;
+        const uint32_t len = std::min(k_lanes, oew - bx);
+        const uint32_t *const idx = xs + static_cast<size_t>(b % blocks) * window * k_lanes;
+        const size_t o = static_cast<size_t>(y) * ow + eye * oew + bx;
+        const auto load = [&](const int16_t *plane) {
+          for (uint32_t j = 0; j < window; ++j) {
+            const int32_t r = std::clamp<int32_t>(y0 + static_cast<int32_t>(j), 0, grid_h - 1);
+            const int16_t *const row = plane + static_cast<size_t>(r) * grid_w + eye * eye_w;
+            for (uint32_t k = 0; k < window; ++k) {
+              int16_t *const to = v[j * window + k];
+              const uint32_t *const from = idx + static_cast<size_t>(k) * k_lanes;
+              for (uint32_t x = 0; x < k_lanes; ++x) {
+                to[x] = row[from[x]];
+              }
+            }
+          }
+        };
+        int16_t med[2][k_lanes];
+        int spread[2][k_lanes];
+        uint16_t count[k_lanes] = {};  // 視窗裡有幾格在動
+        const auto sort_window = [&](uint32_t c) {
+          for (const auto &op : t.net.ops) {
+            compare_exchange(v[op.first], v[op.second]);
+          }
+          for (uint32_t x = 0; x < len; ++x) {
+            const uint32_t moving = count[x];
+            med[c][x] = moving > 0 ? v[moving / 2u][x] : static_cast<int16_t>(0);
+            spread[c][x] = moving > 0 ? v[moving - 1u][x] - v[0][x] : 0;
+          }
+        };
+        load(src[0]);
+        for (uint32_t i = 0; i < n; ++i) {
+          for (uint32_t x = 0; x < k_lanes; ++x) {
+            count[x] = static_cast<uint16_t>(count[x] + (v[i][x] != k_still ? 1 : 0));
+          }
+        }
+        if (*std::max_element(count, count + k_lanes) < need_small) {
+          std::fill_n(out_vx.data() + o, len, static_cast<int16_t>(0));
+          std::fill_n(out_vy.data() + o, len, static_cast<int16_t>(0));
+          continue;
+        }
+        sort_window(0);
+        load(src[1]);
+        sort_window(1);
+        for (uint32_t x = 0; x < len; ++x) {
+          const bool keep = count[x] >= need || (count[x] >= need_small && spread[0][x] <= k_small_spread && spread[1][x] <= k_small_spread);
+          out_vx[o + x] = keep ? med[0][x] : static_cast<int16_t>(0);
+          out_vy[o + x] = keep ? med[1][x] : static_cast<int16_t>(0);
+        }
+      }
+    }
+    return true;
+  }
+
+  void flatten_rows(uint16_t grid_w, uint16_t grid_h, int16_t *vx, int16_t *vy, int tolerance) {
+    if (!vx || !vy || tolerance <= 0 || grid_w > VRMV_MAX_GRID_W) {
+      return;
+    }
+    uint8_t tol[VRMV_MAX_GRID_W];
+    const uint8_t t = static_cast<uint8_t>(std::min(tolerance, 255));
+    for (uint16_t y = 0; y < grid_h; ++y) {
+      int16_t *rows[2] = {vx + static_cast<size_t>(y) * grid_w, vy + static_cast<size_t>(y) * grid_w};
+      for (uint16_t x = 0; x < grid_w; ++x) {
+        tol[x] = rows[0][x] == 0 && rows[1][x] == 0 ? 0 : t;
+      }
+      for (int16_t *v : rows) {
+        uint32_t i = 0;
+        while (i < grid_w) {
+          // [lo, hi]＝從 i 開始這一段每一格都能接受的值；放不下下一格時，這一段就換成其中一個值
+          int lo = v[i] - tol[i];
+          int hi = v[i] + tol[i];
+          uint32_t j = i + 1;
+          for (; j < grid_w; ++j) {
+            const int nlo = std::max(lo, v[j] - tol[j]);
+            const int nhi = std::min(hi, v[j] + tol[j]);
+            if (nlo > nhi) {
+              break;
+            }
+            lo = nlo;
+            hi = nhi;
+          }
+          const int pick = lo <= 0 && hi >= 0 ? 0 : std::clamp((lo + hi) / 2, -32767, 32767);
+          std::fill(v + i, v + j, static_cast<int16_t>(pick));
+          i = j;
+        }
+      }
+    }
+  }
+
+  bool encode_budgeted(
+    ::vr::mv_budget::controller_t &budget,
+    int64_t now_us,
+    uint16_t grid_w,
+    uint16_t grid_h,
+    uint8_t codec_flags,
+    const int16_t *vx,
+    const int16_t *vy,
+    std::vector<uint8_t> &out_compressed,
+    uint16_t &out_grid_w,
+    uint16_t &out_grid_h,
+    std::vector<uint8_t> *scratch_planar
+  ) {
+    thread_local std::vector<int16_t> tls_x, tls_y;
+    std::vector<int16_t> &rx = tls_x;
+    std::vector<int16_t> &ry = tls_y;
+    int lvl = budget.level();
+    for (;;) {
+      const auto &l = ::vr::mv_budget::k_levels[lvl];
+      out_grid_w = grid_w;
+      out_grid_h = grid_h;
+      const int16_t *sx = vx;
+      const int16_t *sy = vy;
+      if (l.stride > 1) {
+        if (!reduce_grid(grid_w, grid_h, vx, vy, l.stride, l.window, out_grid_w, out_grid_h, rx, ry)) {
+          return false;
+        }
+        flatten_rows(out_grid_w, out_grid_h, rx.data(), ry.data(), l.tolerance);
+        sx = rx.data();
+        sy = ry.data();
+      }
+      if (!encode_planes(out_grid_w, out_grid_h, codec_flags, sx, sy, nullptr, out_compressed, scratch_planar)) {
+        return false;
+      }
+      const int next = budget.fallback_level(lvl, out_compressed.size());
+      if (next < 0) {
+        break;
+      }
+      lvl = next;
+    }
+    budget.on_frame(lvl, out_compressed.size(), now_us);
     return true;
   }
 

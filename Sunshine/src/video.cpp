@@ -443,6 +443,12 @@ namespace video {
       }
     }
 
+    void set_vr_mv_video_kbps(int kbps) override {
+      if (device) {
+        device->vr_mv_video_kbps = kbps;
+      }
+    }
+
     bool vr_mv_take(std::vector<uint8_t> &compressed, uint16_t &grid_w, uint16_t &grid_h, bool &host_off) override {
       return device && device->vr_mv_mode > 0 && device->vr_mv_take(compressed, grid_w, grid_h, host_off);
     }
@@ -509,6 +515,12 @@ namespace video {
     void set_vr_mv_enc_div(int enc_div) override {
       if (device) {
         device->vr_mv_enc_div = enc_div;
+      }
+    }
+
+    void set_vr_mv_video_kbps(int kbps) override {
+      if (device) {
+        device->vr_mv_video_kbps = kbps;
       }
     }
 
@@ -3524,6 +3536,7 @@ namespace video {
             ++cap_copied;
           }
           session->set_vr_mv_enc_div(vr_enc_div);
+          session->set_vr_mv_video_kbps(last_applied_bitrate_kbps);
           active_img = img;
           const auto convert_t0 = std::chrono::steady_clock::now();
           if (session->convert(*img)) {

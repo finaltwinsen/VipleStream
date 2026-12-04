@@ -624,22 +624,34 @@ namespace platf::dxgi {
       codec_flags |= ::vr::mv_codec::k_flag_reset;
     }
 
+    double reduce_ms = 0.0;  // §VR-MV-BUDGET：省流量多花的 CPU，不算進下面的自動停用（那是在看 GPU 跟不跟得上）
     if (mapped_mv) {
       std::vector<uint8_t> comp;
-      if (::vr::mv_codec::encode_planes(
-            static_cast<uint16_t>(out_w_),
-            static_cast<uint16_t>(out_h_),
-            codec_flags,
-            vx_scratch_.data(),
-            vy_scratch_.data(),
-            nullptr,
-            comp,
-            &lz4_scratch_
-          )) {
+      uint16_t gw = 0, gh = 0;
+      const auto t_enc0 = std::chrono::steady_clock::now();
+      const int64_t now_us = std::chrono::duration_cast<std::chrono::microseconds>(now.time_since_epoch()).count();
+      budget_.set_rate(video_kbps_, cfg_.fps / std::max(1, enc_div), now_us);
+      const bool encoded = ::vr::mv_codec::encode_budgeted(
+        budget_,
+        now_us,
+        static_cast<uint16_t>(out_w_),
+        static_cast<uint16_t>(out_h_),
+        codec_flags,
+        vx_scratch_.data(),
+        vy_scratch_.data(),
+        comp,
+        gw,
+        gh,
+        &lz4_scratch_
+      );
+      if (budget_.level() > 0) {
+        reduce_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_enc0).count();
+      }
+      if (encoded) {
         std::lock_guard lk {out_mtx_};
         pending_compressed_ = std::move(comp);
-        pending_grid_w_ = static_cast<uint16_t>(out_w_);
-        pending_grid_h_ = static_cast<uint16_t>(out_h_);
+        pending_grid_w_ = gw;
+        pending_grid_h_ = gh;
         has_pending_ = true;
         stat_bytes_ += pending_compressed_.size();
       }
@@ -677,7 +689,7 @@ namespace platf::dxgi {
 
     const int eff_fps = std::max(15, cfg_.fps / std::max(1, enc_div));
     const double interval_ms = 1000.0 / static_cast<double>(eff_fps);
-    const bool over_budget = (cpu_ms > 0.40 * interval_ms) || (dt_ms > 1.25 * interval_ms && dt_ms < 250.0);
+    const bool over_budget = (cpu_ms - reduce_ms > 0.40 * interval_ms) || (dt_ms > 1.25 * interval_ms && dt_ms < 250.0);
     if (over_budget) {
       last_slow_tp_ = now;
       if (slow_since_ == std::chrono::steady_clock::time_point {}) {
@@ -741,7 +753,12 @@ namespace platf::dxgi {
                     << " gamemv_skip=" << stat_gamemv_skip_
                     << " gpu_q_avg=" << avg_gpu_q << "ms gpu_q_max=" << stat_gpu_q_ms_max_ << "ms"
                     << " cpu_avg=" << avg_cpu << "ms cpu_max=" << stat_cpu_ms_max_ << "ms"
-                    << " mv_kbps=" << avg_kbps;
+                    << " mv_kbps=" << avg_kbps
+                    << " level=" << budget_.level()
+                    << " budget_kbps=" << budget_.budget()
+                    << " video_kbps=" << budget_.video_kbps()
+                    << " level_switches=" << (budget_.switches() - stat_level_switches_);
+    stat_level_switches_ = budget_.switches();
     last_log_tp_ = now;
     stat_frames_ = 0;
     stat_low_conf_ = 0;

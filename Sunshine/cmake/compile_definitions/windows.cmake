@@ -182,6 +182,7 @@ set(PLATFORM_TARGET_FILES
         "${CMAKE_SOURCE_DIR}/src/platform/windows/vr_mv_bridge_win.cpp"
         "${CMAKE_SOURCE_DIR}/src/vr/vr_mv_pair.h"
         "${CMAKE_SOURCE_DIR}/src/vr/vr_mv_pair.cpp"
+        "${CMAKE_SOURCE_DIR}/src/vr/vr_mv_budget.h"
         "${CMAKE_SOURCE_DIR}/src/vr/vr_mv_codec.h"
         "${CMAKE_SOURCE_DIR}/src/vr/vr_mv_codec.cpp"
         "${CMAKE_SOURCE_DIR}/third-party/lz4/lz4.h"
