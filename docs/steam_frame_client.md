@@ -354,7 +354,7 @@ ccache 已暖的情況下完整重建一次。release 的 LTO 連結不吃 ccach
 - **LTO 其實沒有生效**：Flatpak（KDE SDK 的 qmake）與 Ubuntu 的 qmake 都開 `force_debug_info`，release 建置用的是
   `QMAKE_CXXFLAGS_RELEASE_WITH_DEBUGINFO`，app 實際編譯旗標是 `-O2 -g`，`app.pro` 的 `-O3 -flto` 從來沒套上（x64
   AppImage 也一樣，是既有問題）。所以 release flavor 與 dev flavor 的增量時間預期相同，`CONFIG+=disable-lto` 在 Linux
-  目前等於沒作用。要不要讓 Linux 真的吃到 `-O3 -flto` 會改變已出貨 AppImage 的程式碼產生，列在 `docs/TODO.md` 另案處理。
+  目前等於沒作用。要不要讓 Linux 真的吃到 `-O3 -flto` 會改變已出貨 AppImage 的程式碼產生，列在 `docs/TODO.md` 的「值得做、還沒排」另案處理。
 
 ---
 
@@ -2392,7 +2392,7 @@ host 管線延遲有關的無人驗測都要先停用儀表板；儀表板開著
 | 拆線 | 連續逾時、距第一次逾時滿 1 秒 | 卡死（完成值 3 秒沒有增加）或餓死（連續沒有一張複製成功、有影像在來的時間累計滿 5 秒），而且這段期間 driver 發布了至少 30 張 |
 | 拆線的退避 | 沒有（driver 0.5 秒後重連，可以每 1.5 秒一次） | 下一次最早 5、15、30 秒之後（之後都是 30 秒）；連續 10 秒健康才歸零；階梯跨得過 display 的重建與 60 秒內接著開的下一場 |
 | 過載旗標 | 恆為關 | 最近 1 秒「晚到＋放棄」≥ 30% 設起來、低於 5% 持續 2 秒才清；設著時 LATCH 樣本不進頻率鎖（輸出只留已經學到的時鐘差）、§VR-PREDICT 不取樣 |
-| 沒有影像可交的期間（每一張都放棄、過期…） | 連續逾時 1 秒就拆線，之後每 100 ms 檢查一次停止（每一張都過期、或 ring 開不起來時，舊路徑不會檢查停止——既有的洞，見 `docs/TODO.md`） | 最長可以到退避的 30 秒；每 100 ms 讓擷取執行緒檢查一次停止，session 才結束得了 |
+| 沒有影像可交的期間（每一張都放棄、過期…） | 連續逾時 1 秒就拆線，之後每 100 ms 檢查一次停止（每一張都過期、或 ring 開不起來時，舊路徑不會檢查停止——既有的洞，舊路徑預設不走，沒有排程要修） | 最長可以到退避的 30 秒；每 100 ms 讓擷取執行緒檢查一次停止，session 才結束得了 |
 
 - 全程在 CPU 端確認 fence（`GetCompletedValue()`／`SetEventOnCompletion`），到值之後才下 CopyResource——「不在 GPU 上等對方行程的
   fence」這條不變式沒有變。等待每 2 ms 醒來一次，generation 被換掉就不再等。
@@ -3347,3 +3347,15 @@ SteamVR 的合成器手上有沒有一張「遊戲上一格已經交、還沒送
   在最上層按「上一層」或 B＝回到那台主機的 app 清單。判斷方式：影片頁第一次出現時，StackView 的上一頁是 AppView 就用它的
   `appModel.vrLaunchTarget()`（多帶 uuid 與名稱）。主機清單工具列的全域影片鈕照舊（先選主機）。
 - 頭盔無人驗過（r4）：開發機 server 的 app 清單 → 影片磚 → 直接是它唯一的分享資料夾；B → 回到 app 清單。
+
+## 14. 頭盔熱點＋host 無線網卡的雙路徑：兩個注意事項
+
+區網場次會自動用頭盔的串流轉接器熱點當第二條路（§FRAME-HOTSPOT-AUTO、§VR-HOTSPOT-YIELD、§VR-HOTSPOT-PROFILE；log 標籤見
+`docs/log_tags.md` 的 `[VIPLE-VR-HOTSPOT]`）。設定與除錯時記得這兩件事：
+
+1. **host 上熱點的無線設定檔名稱要和熱點名稱（SSID）相同**（手動建立時自己取名的話要注意）。名稱對不上時，host 的 Steam 會把它
+   當成錯的設定檔而切斷連線，甚至整個停止連熱點。
+2. **不要用關掉 host 的 Steam 設定 `WifiAPEnabled` 當解法**：關掉之後 Steam 反而會切斷我們自己連上的那一條。
+
+家用 Wi-Fi 那條無故斷線時的查法：host 的 Steam 紀錄 `logs/remote_connections.txt`，以及 Windows 事件紀錄
+`Microsoft-Windows-WLAN-AutoConfig/Operational`（約 12 分鐘就會被洗掉，要馬上看）。

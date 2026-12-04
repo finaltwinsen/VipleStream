@@ -378,6 +378,14 @@ build_moonlight.cmd                         :: 重 build
   `build-tools\build_moonlight_package.cmd` 的 shader 清單（`[pkg 2/5]` 區段裡以
   `for %%F in (d3d11_vertex.fxc` 開頭那一行），**讓 script 記住**這個檔案，下次建置才會自動包進去
 
+### 5.1 鐵律（任何改動都不能破壞）
+
+1. **Fallback 機制保留** — renderer cascade 失敗不能讓使用者 crash。
+2. **D3D11 renderer 是 Windows 的穩定主線** — Vulkan 仍標實驗性，沒有明確決定前不改預設。
+3. **每個階段都要有 baseline 對比** — 改動前先量好基準，改完用同一組條件比。
+4. **build script 不能無聲帶舊 binary** — staging 步驟必須檢查 errorlevel，失敗就停。
+5. **版號唯一來源** — `version.json` + `build-tools/version.ps1`，不手改子專案。
+
 ## 6. Script 維護
 
 如果要新增 shader / DLL / data file 到打包清單（行號會隨改動漂移，所以下表用區段標記與清單
@@ -494,6 +502,21 @@ arm64 Flatpak 的 release 一定要，見 §8）。建完核對產物版號和 `
 - 長時間建置用 `nohup setsid … &` 背景跑再輪詢 log，避免 SSH 斷線把建置一起帶走。
 - 產物用 scp 拉回 Windows 開發機的 `release\`，核對 sha256；測試產物不上雲，只有正式 release 才上 GitHub。
 - **Linux arm64（Steam Frame client）**：見 §8。
+
+### 7.1 Linux server 用 KMS 擷取時的部署（設定一次，換版不用再 `setcap`）
+
+KMS 擷取要 `CAP_SYS_ADMIN`（`DRM_IOCTL` 檢查的是呼叫行程本身的權限）。開發與測試會常換二進位，做法是設定一次 system unit：
+
+- **unit**：system unit（例如 `viplestream-server-kms.service`），`User=` 設成登入桌面的那位使用者，
+  `AmbientCapabilities=CAP_SYS_ADMIN CAP_SYS_NICE`。`ExecStart` 指一支使用者可改的啟動腳本，腳本再 `exec` 一個指向
+  「目前版本」的 symlink。`sunshine.conf` 設 `capture = kms`，`output_name` 填 KMS 的螢幕索引（啟動 log 會列出每個
+  connector；多張顯示卡時索引和桌面環境的順序不一定相同，以 log 為準）。
+- **換版**：新二進位放進依版號命名的目錄，symlink 改指它，再 `systemctl restart` 那個 unit。不用 sudo、不用 `setcap`。
+  polkit 規則只允許那位使用者對這一個 unit 做 start／stop／restart。
+- **確認**：啟動 log 有 `Screencasting with KMS`；`/proc/<pid>/status` 的 `CapPrm`／`CapAmb` 是 `0xa00000`。
+- **不採用的做法與原因**：每次換檔 `setcap`（權限綁 inode，換檔就沒了）；user unit 的 `AmbientCapabilities`（systemd 不允許）；
+  世界可執行的特權 launcher（誰執行誰就有權限）；套件管理員的 hook（測試用的二進位不是套件）；只傳 DRM fd 的 helper（權限檢查
+  在呼叫行程，不夠）。
 
 ## 8. Steam Frame client（Linux arm64 Flatpak）
 
