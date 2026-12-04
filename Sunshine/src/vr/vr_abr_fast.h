@@ -78,6 +78,13 @@
  *     * 回升：塞車點的 85% 以下每秒 +20%；到了附近停 6 秒（同一點再塞就加倍，最多 24 秒，低於 15 Mbps 最多 10 秒），再越探越快。
  *     * 降了一刀、線上流量真的少了、延遲卻沒少＝換了較遠的路，把現在的延遲當成新基準，不再降。
  *     閉迴路模擬與舊新比較在 temp/agents/1204/wan_abr/（本機）。
+ *   - §VR-ABR-WAN-DROP（2026-12-05）：線路容量突然掉一大半時，佇列一滿每一幀的尾巴都被丟掉，整整一秒救不回任何一張。那段期間
+ *     收得齊的幀是 0，單向延遲沒有新樣本、收送速率也量不到，第一刀（×0.75）降不夠，要再等 0.9 秒才有第二刀。
+ *     但 client 對每一張救不回的幀都會回報「收到幾個封包」（FEC status），排隊滿了的時候那就是線路容量。連續四幀只收到一部分
+ *     （on_short_frame）就一刀降到「當時的碼率 × 收到的比例」的 65%，讓佇列排空，之後照外地規則幾秒內爬回塞車點附近。
+ *     * 只收到一部分的幀要連號、橫跨 35 ms 以上；收到六成以上而且缺的不集中在尾巴時（可能是一陣無線干擾）要看 170 ms。
+ *     * 估的是絕對容量（用那一幀送出時的碼率換算），降碼前送出、降碼後才回報的幀算出來是同一個值，不會重複降。
+ *     * 降了之後收到的比例沒有變好＝丟包跟碼率無關，10 秒內不再照這一條降。
  *
  * 純邏輯、無 I/O、無 log、無全域狀態，可單元測試。呼叫端（stream.cpp）持 abrMutex 加鎖呼叫並負責記錄 log。
  */
@@ -92,6 +99,7 @@
 #include <optional>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include "abr_delay_trend.h"
 
@@ -314,10 +322,119 @@ namespace vr::abr {
   constexpr auto k_wan_plateau_max = std::chrono::seconds(24);
   constexpr auto k_wan_plateau_max_low = std::chrono::seconds(10);  ///< 塞車點低於 k_wan_low_kbps 時的上限：畫質差，容量回來要早點發現
   constexpr int k_wan_low_kbps = 15000;
+  // §VR-ABR-WAN-DROP（2026-12-05）：見檔頭
+  constexpr int k_wan_short_frames = 4;                                       ///< 至少幾幀只收到一部分
+  constexpr int k_wan_short_run = 3;                                          ///< 其中至少幾幀是連號
+  constexpr auto k_wan_short_episode = std::chrono::milliseconds(700);        ///< 這麼久沒有收不齊的幀＝這一次結束
+  constexpr auto k_wan_short_span = std::chrono::milliseconds(35);            ///< 這些幀至少橫跨多久（單次成串丟包只有一兩幀）
+  constexpr double k_wan_short_deep = 0.60;                                   ///< 收到不到這個比例才可以這麼快判定
+  constexpr auto k_wan_short_span_mild = std::chrono::milliseconds(170);      ///< 只少一點：也可能是一陣無線干擾，看久一點
+  constexpr double k_wan_short_queue_ms = 12.0;                               ///< 收得齊的最後幾幀多花這麼久＝在排隊（容量掉了佇列會先長起來，無線干擾不會）
+  constexpr auto k_wan_short_span_noqueue = std::chrono::milliseconds(300);   ///< 沒有在排隊：無線干擾常有 100～250 ms，連續收不齊這麼久才算容量掉了
+  constexpr auto k_wan_short_gap = std::chrono::milliseconds(100);            ///< 兩張收不齊的幀隔這麼久＝中間有收得齊的
+  constexpr auto k_wan_short_window = std::chrono::milliseconds(250);         ///< 只看最近送出的這一段
+  constexpr auto k_wan_short_encode_lag = std::chrono::milliseconds(20);      ///< 改碼率到編碼器真的照新碼率出
+  constexpr double k_wan_short_target = 0.65;                                 ///< 降到估計容量的幾成（留一點讓佇列排空）
+  constexpr auto k_wan_drop_no_rebase = std::chrono::seconds(5);              ///< 這段時間內不把高延遲當成換了較遠的路
+  constexpr auto k_wan_short_judge = std::chrono::seconds(10);                ///< 降過之後這段時間內檢查有沒有用
 
   // §ABR-RESTORE-STABLE（11-08）
   constexpr auto k_fast_stable_window = std::chrono::seconds(10);          ///< 撐住多久才算穩定
   constexpr auto k_fast_restore_fail_window = std::chrono::seconds(5);     ///< 拉回後多久內又降碼算拉回失敗
+
+  // §VR-FEC-WAN（2026-12-05）：見 wan_fec_t
+  constexpr auto k_wan_fec_hold = std::chrono::seconds(10);       ///< 最後一張救不回的幀之後至少維持多久
+  constexpr auto k_wan_fec_hold_max = std::chrono::seconds(240);
+  constexpr auto k_wan_fec_every = std::chrono::seconds(5);       ///< 每隔多久降一階
+  constexpr int k_wan_fec_step = 5;
+  constexpr int k_wan_fec_quick = 10;                             ///< 很快降到「基準＋這麼多」；再往下要安靜更久
+  constexpr auto k_wan_fec_quiet = std::chrono::seconds(30);
+  constexpr auto k_wan_fec_need_window = std::chrono::seconds(10);
+  constexpr int k_wan_fec_needs_nack = 1;                         ///< 有補包：視窗內再低一階就要靠補包的 block 可以有幾個
+  constexpr auto k_wan_fec_congest = std::chrono::milliseconds(1500);
+  constexpr auto k_wan_fec_retry = std::chrono::seconds(120);     ///< 降了之後這麼快又救不回＝降太低（間歇的小成串丟包常隔半分鐘以上）
+
+  /**
+   * @brief §VR-FEC-WAN：外地線路的 FEC 回降規則。升高照舊（救不回的幀，每次 +10%，上限 40%），只有回降不同。
+   *
+   * 原本只要有補包、或缺包 ≥ 1%，30 秒的回降就重新計時。外地線路每秒都有零星掉包，FEC 一升到 40% 就整場不降
+   * （12-04 桌球 4 分鐘、12-05 模擬線路 95 秒），兩成頻寬拿去送備用資料；而 12-05 那場靠 FEC 還原的 541 個 block
+   * 每一個用基準 10% 也救得回。改成看「再低一階還夠不夠」：
+   *   - 10 秒內沒有救不回的幀，也沒有（有補包時最多一個）block 用掉「再低一階就沒有」的那些 parity → 每 5 秒降 5%。
+   *     真的成串丟包的線路（12-04 22:02 每 10 秒有 40 幾個 block 要靠升高的部分）自然停在高檔。
+   *   - 停在基準＋10%（20%）；再往下要 30 秒沒有救不回的幀。補包要多等一個往返，限速器也常只丟一兩成，20% 剛好蓋得住。
+   *   - 降了之後 30 秒內又有救不回的幀＝降太低，下次多等一倍（10 → 20 → 40 → 60 秒）。
+   *   - 升高的前後 1.5 秒內控制器因為塞車降過碼：佇列滿了、幀的尾巴連 parity 一起被丟掉，加 FEC 沒有用還更塞，
+   *     退回升高前的值（不低於基準＋10%），也不算「降太低」。
+   */
+  struct wan_fec_t {
+    /// 靠 FEC 還原的 block 缺的片數，再低一階的 parity 就不夠
+    void on_need(steady::time_point now) {
+      needs_.push_back(now);
+      drop_old_needs(now);  // 區網不會有人呼叫 next()，這裡也要清
+    }
+
+    /// 有救不回的幀；FEC 因此從 from_pct 改成 to_pct（沒有升就傳一樣的值）
+    void on_lost(int from_pct, int to_pct, steady::time_point now) {
+      if (to_pct > from_pct) {
+        if (raised_at_ == steady::time_point {} || now - raised_at_ > k_wan_fec_congest) {
+          raise_since_ = now;  // 新的一串（連續幾張救不回會一口氣升好幾階）
+          before_pct_ = from_pct;
+          hold_before_ = hold_;
+          if (lowered_at_ != steady::time_point {} && now - lowered_at_ <= k_wan_fec_retry) {
+            hold_ = std::min<std::chrono::seconds>(hold_ * 2, k_wan_fec_hold_max);
+          } else {
+            hold_ = k_wan_fec_hold;
+          }
+        }
+        raised_at_ = now;
+      }
+      lost_at_ = now;
+    }
+
+    /// 每約 500 ms 一次：這一刻該用多少（不變就回 cur）。nack＝有協商補包；congest_cut＝控制器最近一次因為塞車降碼
+    int next(int cur, int base, bool nack, steady::time_point congest_cut, steady::time_point now) {
+      drop_old_needs(now);
+      if (cur <= base) {
+        return cur;
+      }
+      const int quick = base + k_wan_fec_quick;
+      if (before_pct_ > 0 && congest_cut != steady::time_point {} && congest_cut >= raise_since_ - k_wan_fec_congest &&
+          congest_cut <= raised_at_ + k_wan_fec_congest) {
+        const int back = std::max(quick, before_pct_);
+        before_pct_ = 0;
+        hold_ = hold_before_;
+        return std::min(cur, back);
+      }
+      const auto quiet = now - lost_at_;
+      if (quiet < hold_ || (cur <= quick && quiet < k_wan_fec_quiet) || now - lowered_at_ < k_wan_fec_every ||
+          static_cast<int>(needs_.size()) > (nack ? k_wan_fec_needs_nack : 0)) {
+        return cur;
+      }
+      lowered_at_ = now;
+      return std::max(cur > quick ? quick : base, cur - k_wan_fec_step);
+    }
+
+    int hold_s() const {
+      return static_cast<int>(hold_.count());
+    }
+
+  private:
+    void drop_old_needs(steady::time_point now) {
+      while (!needs_.empty() && now - needs_.front() > k_wan_fec_need_window) {
+        needs_.pop_front();
+      }
+    }
+
+    std::deque<steady::time_point> needs_;
+    steady::time_point lost_at_ {};      ///< 最近一張救不回的幀
+    steady::time_point raise_since_ {};  ///< 這一串連續升高的第一次
+    steady::time_point raised_at_ {};
+    steady::time_point lowered_at_ {};
+    std::chrono::seconds hold_ = k_wan_fec_hold;
+    std::chrono::seconds hold_before_ = k_wan_fec_hold;
+    int before_pct_ = 0;  ///< 這一串升高之前的值（0＝沒有要退回的）
+  };
 
   class fast_controller_t {
   public:
@@ -372,6 +489,7 @@ namespace vr::abr {
     /// 外部砍到比第二刀還低時，由 trigger_cut 用現在的 applied 再乘同一個係數。
     void set_applied_kbps(int applied_kbps, steady::time_point now = {}) {
       if (applied_kbps > 0) {
+        note_wan_rate(applied_kbps, now);
         if (applied_kbps < applied_kbps_) {
           if (now != steady::time_point {}) {
             note_restore_step_cut(now);
@@ -547,6 +665,7 @@ namespace vr::abr {
     bool remote() const { return remote_; }
     int remote_rebases() const { return wan_rebases_; }
     int remote_ref_kbps() const { return wan_ref_kbps_; }
+    steady::time_point remote_cut_at() const { return wan_cut_at_; }
     /// §VR-ABR-WAN：外地規則排了一刀還沒套用。呼叫端看到就馬上跑一輪，不要等下一個 500 ms 的 tick（佇列這段時間還在長）
     bool remote_cut_pending() const { return remote_ && pending_target_.has_value(); }
     /// §VR-ABR-WAN：每輪 tick 之前交進這一場往返時間的基線，決定用哪一組規則
@@ -980,7 +1099,9 @@ namespace vr::abr {
           const bool delivered = last_rates_time_ != steady::time_point {} && now - last_rates_time_ <= k_fast_rates_fresh_window &&
                                  recv_kbps_ >= send_kbps_ * 0.97 &&
                                  send_kbps_ < wan_cut_recv_kbps_ * 0.93;  // FEC 可能同時升高：線上流量真的降了才算試過
-          if (wan_cut_queue_ms_ > 0.0 && now - wan_cut_at_ <= k_fast_congest_episode && queue_ms >= 0.8 * wan_cut_queue_ms_ && delivered) {
+          // 剛確認過佇列滿到在丟幀：延遲沒少是還沒排空（低碼率時每幀至少 2 個 parity，線上流量降得比影像少），不是換了路
+          const bool known_full = wan_drop_cut_at_ != steady::time_point {} && now - wan_drop_cut_at_ <= k_wan_drop_no_rebase;
+          if (!known_full && wan_cut_queue_ms_ > 0.0 && now - wan_cut_at_ <= k_fast_congest_episode && queue_ms >= 0.8 * wan_cut_queue_ms_ && delivered) {
             wan_owd_floor_ms_ += queue_ms;
             ++wan_rebases_;
             return;
@@ -1130,6 +1251,101 @@ namespace vr::abr {
       } else {
         consecutive_decode_overload_ = 0;
       }
+    }
+
+    /// §VR-ABR-WAN-DROP：一幀只收到一部分、救不回（FEC status 的 failed）。total／received＝這一幀送出與收到的封包數，
+    /// holes＝最後收到的那個封包之前缺了幾個（缺的都在後面＝佇列滿了，尾巴被丟掉），tx＝這一幀送出的時刻。
+    /// 要在同一份回報的 on_fec_failed 之前呼叫；區網規則下什麼都不做
+    void on_short_frame(uint32_t frame, int total, int received, int holes, steady::time_point tx, steady::time_point now) {
+      if (!remote_ || received <= 0 || received >= total || tx > now || now - tx > std::chrono::seconds(2)) {
+        return;
+      }
+      int sent_kbps = applied_kbps_;
+      for (auto it = wan_rate_hist_.rbegin(); it != wan_rate_hist_.rend(); ++it) {
+        sent_kbps = it->second;
+        if (it->first + k_wan_short_encode_lag <= tx) {
+          break;
+        }
+      }
+      const double share = static_cast<double>(received) / static_cast<double>(total);
+      if (now - wan_short_last_ > k_wan_short_episode) {
+        wan_short_cut_at_ = {};  // 中間乾淨過：上一刀有用，這是新的一次
+      }
+      wan_short_last_ = now;
+      if (wan_short_since_ == steady::time_point {} || tx - wan_short_tx_ > k_wan_short_gap) {
+        wan_short_since_ = tx;
+      }
+      wan_short_tx_ = std::max(wan_short_tx_, tx);
+      wan_short_.push_back({frame, tx, share, share * sent_kbps, 2 * holes < total - received});
+      auto newest = tx;
+      for (const auto &f : wan_short_) {
+        newest = std::max(newest, f.tx);
+      }
+      std::erase_if(wan_short_, [&](const short_frame_t &f) { return newest - f.tx > k_wan_short_window; });
+      if (static_cast<int>(wan_short_.size()) < k_wan_short_frames) {
+        return;
+      }
+      auto oldest = newest;
+      std::vector<double> caps, shares;
+      for (const auto &f : wan_short_) {
+        oldest = std::min(oldest, f.tx);
+        caps.push_back(f.cap_kbps);
+        shares.push_back(f.share);
+      }
+      // 容量不夠時每一幀都收不齊；隨機或成串丟包時中間會夾著收得齊的幀
+      int run = 0, tails = 0;
+      for (const auto &f : wan_short_) {
+        tails += f.tail ? 1 : 0;
+        int len = 1;
+        while (len < k_wan_short_run && std::any_of(wan_short_.begin(), wan_short_.end(), [&](const short_frame_t &g) { return g.frame == f.frame + len; })) {
+          ++len;
+        }
+        run = std::max(run, len);
+      }
+      const auto median = [](std::vector<double> &v) {
+        std::nth_element(v.begin(), v.begin() + v.size() / 2, v.end());
+        return v[v.size() / 2];
+      };
+      const double got = median(shares);
+      double queued = 0.0;
+      for (const auto &o : wan_owd_) {
+        queued = std::max(queued, o.second - wan_owd_floor_ms_);
+      }
+      // 短暫的無線干擾也會讓連續幾幀只收到一半。照那個比例砍，塞車點會跟著設低，下一次干擾再砍一刀，碼率卡在下限爬不回來。
+      // 容量真的掉了，佇列會先長起來；沒有在排隊就要連續收不齊更久才算
+      const bool queueing = queued >= k_wan_short_queue_ms;
+      const bool sure = got < k_wan_short_deep || 4 * tails >= 3 * static_cast<int>(wan_short_.size());
+      if (run < k_wan_short_run || newest - oldest < (sure ? k_wan_short_span : k_wan_short_span_mild) ||
+          (!queueing && wan_short_tx_ - wan_short_since_ < k_wan_short_span_noqueue)) {
+        return;
+      }
+      const double cap = median(caps);
+      const double cur = pending_target_.value_or(applied_kbps_);
+      if (k_wan_short_target * cap > 0.92 * cur) {
+        return;  // 已經降到這個容量以下：這些是降碼前送出的幀，不是新的證據
+      }
+      if (wan_short_cut_at_ != steady::time_point {} && now - wan_short_cut_at_ <= k_wan_short_judge && got < wan_short_share_ + 0.10) {
+        return;  // 照收到的量降過了，收到的比例卻沒有變好＝丟包跟碼率無關，交給原本的規則
+      }
+      wan_short_cap_kbps_ = std::max(1, static_cast<int>(cap));
+      const auto settle = std::exchange(wan_settle_until_, steady::time_point {});  // 估的是絕對容量，同一批證據不會重複降，不必等上一刀生效
+      const int before = cuts_count_;
+      const int ref_before = wan_ref_kbps_;
+      const auto plateau_before = wan_plateau_;
+      trigger_cut(severity_e::fast, "frame-drop+delay", now);
+      wan_short_cap_kbps_ = 0;
+      if (!queueing && pending_target_.has_value()) {
+        // 沒有排隊的證據：塞車點留在原本的地方，之後照每秒兩成爬回去
+        wan_ref_kbps_ = std::max(ref_before, static_cast<int>(0.9 * applied_kbps_));
+        wan_plateau_ = plateau_before;
+      }
+      if (cuts_count_ == before) {
+        wan_settle_until_ = settle;  // 正在切網路，沒有降
+        return;
+      }
+      wan_short_cut_at_ = wan_drop_cut_at_ = now;
+      wan_short_share_ = got;
+      wan_short_.clear();
     }
 
     /// FEC 救不回回報（丟包分類處理）
@@ -1589,6 +1805,17 @@ namespace vr::abr {
       return last_congested_kbps_ == 0 || applied_kbps_ < static_cast<int>(0.8 * last_congested_kbps_);
     }
 
+    /// §VR-ABR-WAN-DROP：什麼時候送的幀用的是哪個碼率
+    void note_wan_rate(int kbps, steady::time_point now) {
+      if (!remote_ || now == steady::time_point {} || (!wan_rate_hist_.empty() && wan_rate_hist_.back().second == kbps)) {
+        return;
+      }
+      wan_rate_hist_.emplace_back(now, kbps);
+      while (wan_rate_hist_.size() >= 2 && now - wan_rate_hist_[1].first > std::chrono::seconds(3)) {
+        wan_rate_hist_.pop_front();
+      }
+    }
+
     /// §VR-ABR-WAN：單向延遲的基準（往上只慢慢放寬）與最近一小段的樣本
     void note_remote_owd(double owd_ms, steady::time_point now) {
       if (wan_owd_.empty() && wan_owd_floor_ms_ <= 0.0) {
@@ -2036,9 +2263,17 @@ namespace vr::abr {
           capacity = std::min(applied_kbps_, static_cast<int>(recv_kbps_ / wan_overhead_));
           factor = 0.90 * (1.0 - std::min(0.20, queue_ms / 600.0)) * capacity / applied_kbps_;
         }
-        new_target = static_cast<int>(std::round(applied_kbps_ * std::clamp(factor, 0.40, 0.92)));
+        double lowest = 0.40;
+        if (wan_short_cap_kbps_ > 0) {  // §VR-ABR-WAN-DROP：每一幀實際收到幾成，比 500 ms 一次的收送速率早也準
+          capacity = std::min(applied_kbps_, wan_short_cap_kbps_);
+          factor = k_wan_short_target * wan_short_cap_kbps_ / applied_kbps_;
+          lowest = 0.10;
+          last_saturated_cut_ = now;  // 真的塞爆：之後 6 秒不可以當成斷訊拉回
+          delay_congestion_seen_ = true;
+        }
+        new_target = static_cast<int>(std::round(applied_kbps_ * std::clamp(factor, lowest, 0.92)));
         note_remote_cut(std::max(capacity, new_target), now);
-        wan_refined_ = false;
+        wan_refined_ = wan_short_cap_kbps_ > 0;  // 之後 500 ms 的收到量還包含剛才收不齊的幀，不可以拿來再補一刀
         wan_cut_queue_ms_ = queue_ms;
         wan_cut_recv_kbps_ = recv_kbps_;
         wan_settle_ = k_wan_settle + std::chrono::milliseconds(std::clamp(static_cast<int>(trend_.base_ms() + 4.0 * queue_ms), 0, 1000));
@@ -2244,6 +2479,23 @@ namespace vr::abr {
     std::chrono::milliseconds wan_settle_ {};   ///< 排好還沒套用的那一刀，套用後要等多久（0＝沒有）
     steady::time_point wan_ramp_at_ {};
     std::chrono::seconds wan_plateau_ = k_wan_plateau;
+    // §VR-ABR-WAN-DROP
+    struct short_frame_t {
+      uint32_t frame;
+      steady::time_point tx;  ///< 送出的時刻
+      double share;           ///< 收到幾成
+      double cap_kbps;        ///< 換算成影像碼率的線路容量
+      bool tail;              ///< 缺的大多在尾巴
+    };
+    std::vector<short_frame_t> wan_short_;
+    std::deque<std::pair<steady::time_point, int>> wan_rate_hist_;
+    steady::time_point wan_short_since_ {};     ///< 這一段連續收不齊從哪一幀開始（送出時刻）
+    steady::time_point wan_short_tx_ {};        ///< 最新一張收不齊的幀的送出時刻
+    int wan_short_cap_kbps_ = 0;                ///< 只在 on_short_frame 呼叫 trigger_cut 的期間 > 0
+    steady::time_point wan_short_last_ {};
+    steady::time_point wan_short_cut_at_ {};
+    steady::time_point wan_drop_cut_at_ {};     ///< 最近一次照收到的比例降碼（不會因為中間乾淨過而清掉）
+    double wan_short_share_ = 0.0;              ///< 那一刀當時收到幾成
 
     // §RATE-UNIFIED 第 0 期
     steady::time_point repair_tight_until_ {};  ///< 這之前補包量算大（停止回升）

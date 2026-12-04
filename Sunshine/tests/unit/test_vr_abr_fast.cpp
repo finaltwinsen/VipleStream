@@ -2975,3 +2975,215 @@ TEST_F(VrAbrFastTest, WanRulesCoverShortRoundTripsToAFarPeer) {
   far_c.update_remote(2, t0 + 11s);
   EXPECT_FALSE(far_c.remote());
 }
+
+// ==============================================================================
+// §VR-ABR-WAN-DROP（2026-12-05）：容量突然掉一大半
+// ==============================================================================
+namespace {
+  /// 72 fps 連續 n 幀各收到 recv/total；holes＝最後收到的封包之前缺幾個。第一幀在 l.t 送出，60 ms 後一起回報。
+  /// queue_ms＝收得齊的最後一幀已經排隊多久（容量掉了佇列會先長起來；0＝沒有在排隊，像一陣無線干擾）
+  void short_frames(wan_link_t &l, uint32_t first, int n, int total, int recv, int holes = 0, int every = 1, double queue_ms = 40.0) {
+    const auto begin = l.t;
+    if (queue_ms > 0.0) {
+      l.c.on_owd(10020.0 + queue_ms, begin);
+    }
+    l.t = begin + std::chrono::milliseconds(n * every * 14 + 60);
+    for (int i = 0; i < n; ++i) {
+      l.c.on_short_frame(first + i * every, total, recv, holes, begin + std::chrono::milliseconds(i * every * 14), l.t);
+      l.c.on_fec_failed(1, l.t);
+    }
+  }
+}  // namespace
+
+// 12-05 模擬線路 28→12 Mbps：每幀 40 個封包只收到 16 個左右。四幀（約 55 ms）就夠，一刀到容量以下；
+// 同一批降碼前送出的幀之後才回報，不可以再砍一次
+TEST_F(VrAbrFastTest, WanCapacityDropCutsFromTheReceivedShareOfAFewFrames) {
+  wan_link_t l(t0, 19000);
+  l.run(3.0, [](double) { return 0.0; });
+  const int before = l.c.applied_kbps();
+  const int cuts = l.c.cuts();
+  short_frames(l, 1000, 5, 40, 16);
+  EXPECT_TRUE(l.c.remote_cut_pending());
+  l.c.tick(l.t);
+  EXPECT_STREQ(l.c.last_reason(), "frame-drop+delay");
+  EXPECT_EQ(l.c.cuts(), cuts + 1);
+  const int after = l.c.applied_kbps();
+  EXPECT_LT(after, before * 0.40);
+  EXPECT_GT(after, before * 0.20);
+  for (int i = 0; i < 8; ++i) {  // 降碼前送出的，晚到的回報
+    l.c.on_short_frame(1005 + i, 40, 16, 0, l.t - 50ms + i * 1ms, l.t + 40ms);
+  }
+  EXPECT_FALSE(l.c.remote_cut_pending());
+  // 塞車造成的「斷訊」不可以一步拉回
+  EXPECT_EQ(l.c.on_outage_restored(before, l.t + 2s, l.t - 100ms), 0);
+}
+
+// 深佇列：降了一刀、送的都收得到、延遲卻還很高＝還沒排空，不可以當成換了較遠的路而整段停在滿的佇列後面
+TEST_F(VrAbrFastTest, WanFullQueueAfterACapacityDropIsDrainedNotTakenAsALongerRoute) {
+  wan_link_t l(t0, 20000);
+  l.run(3.0, [](double) { return 0.0; });
+  short_frames(l, 1000, 5, 40, 14);
+  l.c.tick(l.t);
+  const int first = l.c.applied_kbps();
+  l.run(3.0, [](double) { return 200.0; });
+  EXPECT_EQ(l.c.remote_rebases(), 0);
+  EXPECT_LT(l.c.applied_kbps(), first * 0.85);
+}
+
+// 降了之後新碼率送出的幀還是收不齊（容量又掉了）：不必等 0.9 秒
+TEST_F(VrAbrFastTest, WanSecondCapacityDropDoesNotWaitForTheSettleTime) {
+  wan_link_t l(t0, 30000);
+  l.run(3.0, [](double) { return 0.0; });
+  short_frames(l, 1000, 5, 60, 24);
+  l.c.tick(l.t);
+  const int first = l.c.applied_kbps();
+  l.c.set_applied_kbps(first, l.t);
+  l.t += 60ms;
+  short_frames(l, 1020, 5, 24, 14);
+  l.c.tick(l.t);
+  EXPECT_LT(l.c.applied_kbps(), first * 0.75);
+}
+
+// 一陣無線干擾（單次成串丟包、或中間夾著收得齊的幀）不是容量掉了
+TEST_F(VrAbrFastTest, WanShortBurstsAreNotACapacityDrop) {
+  wan_link_t l(t0, 19000);
+  l.run(3.0, [](double) { return 0.0; });
+  const int cuts = l.c.cuts();
+  for (int k = 0; k < 10; ++k) {
+    short_frames(l, 1000 + k * 100, 3, 40, 15, 0, 1, 0.0);  // 約 40 ms 的成串丟包
+    l.t += 500ms;
+    short_frames(l, 1050 + k * 100, 5, 40, 26, 14, 2, 0.0);  // 隔一幀壞一幀
+    l.t += 500ms;
+    short_frames(l, 1070 + k * 100, 6, 40, 27, 13, 1, 0.0);  // 80 ms 內隨機丟三成
+    EXPECT_STRNE(l.c.last_reason(), "frame-drop+delay");
+    l.t += 500ms;
+  }
+  EXPECT_LE(l.c.cuts(), cuts + 1);
+}
+
+// 丟包跟碼率無關（降了之後收到的比例沒有變好）：不可以一直砍到底
+TEST_F(VrAbrFastTest, WanLossUnrelatedToBitrateIsNotCutRepeatedlyByTheReceivedShare) {
+  wan_link_t l(t0, 30000);
+  l.run(3.0, [](double) { return 0.0; });
+  int drops = 0;
+  for (int k = 0; k < 20; ++k) {
+    const int before = l.c.cuts();
+    for (int i = 0; i < 6; ++i) {
+      l.t += 14ms;
+      l.c.on_short_frame(1000 + k * 6 + i, 40, 22, 18, l.t - 60ms, l.t);
+    }
+    if (l.c.cuts() != before) {
+      ++drops;
+    }
+    l.c.tick(l.t);
+    l.c.set_applied_kbps(l.c.applied_kbps(), l.t);
+  }
+  EXPECT_EQ(drops, 1);
+}
+
+// 區網規則完全不看它
+TEST_F(VrAbrFastTest, LanIgnoresShortFrames) {
+  fast::fast_controller_t c(150000);
+  c.set_applied_kbps(75000);
+  c.update_remote(1, t0);
+  c.tick(t0);
+  for (int i = 0; i < 30; ++i) {
+    c.on_short_frame(100 + i, 100, 30, 0, t0 + i * 14ms, t0 + i * 14ms + 20ms);
+  }
+  EXPECT_EQ(c.cuts(), 0);
+  EXPECT_FALSE(c.remote_cut_pending());
+}
+
+// ==============================================================================
+// §VR-FEC-WAN（2026-12-05）：外地線路的 FEC 回降
+// ==============================================================================
+namespace {
+  /// 每 500 ms 問一次，跑 secs 秒；needs_per_s＝每秒幾個 block 用掉「再低一階就沒有」的 parity
+  int run_fec(fast::wan_fec_t &f, int pct, fast::steady::time_point &t, double secs, double needs_per_s, bool nack = true) {
+    double acc = 0.0;
+    for (int i = 0; i < static_cast<int>(secs * 2); ++i) {
+      t += 500ms;
+      for (acc += needs_per_s / 2; acc >= 1.0; acc -= 1.0) {
+        f.on_need(t);
+      }
+      pct = f.next(pct, 10, nack, {}, t);
+    }
+    return pct;
+  }
+}  // namespace
+
+// 升到 40% 之後沒有救不回的幀、parity 也用不到：半分鐘內回到 20%，再安靜一段時間回到基準
+TEST_F(VrAbrFastTest, WanFecComesBackDownWhenTheExtraParityIsNotUsed) {
+  fast::wan_fec_t f;
+  auto t = t0;
+  f.on_lost(10, 20, t);
+  f.on_lost(20, 30, t + 200ms);
+  f.on_lost(30, 40, t + 400ms);
+  EXPECT_EQ(run_fec(f, 40, t, 9.0, 0.0), 40);
+  EXPECT_EQ(run_fec(f, 40, t, 18.0, 0.0), 20);
+  EXPECT_EQ(run_fec(f, 20, t, 20.0, 0.0), 10);
+}
+
+// 成串丟包的線路（12-04 22:02：每秒四個 block 靠升高的 parity 還原）停在高檔；沒有補包時一個都不行
+TEST_F(VrAbrFastTest, WanFecStaysUpWhileTheExtraParitySavesFrames) {
+  fast::wan_fec_t f, g;
+  auto t = t0;
+  f.on_lost(30, 40, t);
+  EXPECT_EQ(run_fec(f, 40, t, 120.0, 4.0), 40);
+  t = t0;
+  g.on_lost(30, 40, t);
+  EXPECT_EQ(run_fec(g, 40, t, 120.0, 0.12, false), 40);
+}
+
+// 降了之後很快又有救不回的幀：下次等久一點
+TEST_F(VrAbrFastTest, WanFecWaitsLongerAfterGoingTooLow) {
+  fast::wan_fec_t f;
+  auto t = t0;
+  f.on_lost(30, 40, t);
+  int pct = run_fec(f, 40, t, 11.0, 0.0);
+  EXPECT_EQ(pct, 35);
+  f.on_lost(35, 40, t);
+  EXPECT_EQ(f.hold_s(), 20);
+  EXPECT_EQ(run_fec(f, 40, t, 18.0, 0.0), 40);
+  EXPECT_LT(run_fec(f, 40, t, 5.0, 0.0), 40);
+}
+
+// 塞車時佇列把幀尾連 parity 一起丟掉：那次升高沒有用，退回去；也不算「降太低」
+TEST_F(VrAbrFastTest, WanFecRaisedByCongestionIsTakenBack) {
+  fast::wan_fec_t f;
+  auto t = t0;
+  f.on_lost(20, 30, t);
+  f.on_lost(30, 40, t + 100ms);
+  EXPECT_EQ(f.next(40, 10, true, t + 300ms, t + 500ms), 20);
+  EXPECT_EQ(f.hold_s(), 10);
+  fast::wan_fec_t g;  // 只升一階（10 → 20）的留著：限速器與單顆掉包靠它
+  g.on_lost(10, 20, t);
+  EXPECT_EQ(g.next(20, 10, true, t + 100ms, t + 500ms), 20);
+}
+
+// 每 8 秒一次 120 ms 的無線干擾（連續九幀只收到四成，沒有在排隊）：不是容量掉了。照收到的比例砍，塞車點會跟著設低，
+// 三次之後就卡在 2 Mbps 下限（12-05 查核時在模擬裡看到）
+TEST_F(VrAbrFastTest, WanRadioInterferenceDoesNotDragTheBitrateDown) {
+  wan_link_t l(t0, 19000);
+  l.run(3.0, [](double) { return 0.0; });
+  for (int k = 0; k < 6; ++k) {
+    short_frames(l, 1000 + k * 600, 9, 40, 16, 12, 1, 0.0);
+    l.c.tick(l.t);
+    EXPECT_STRNE(l.c.last_reason(), "frame-drop+delay") << k;
+    l.run(8.0, [](double) { return 0.0; });
+  }
+  EXPECT_GT(l.c.applied_kbps(), 10000);
+}
+
+// 沒有在排隊、但連續 400 ms 都只收到一半（限速器直接丟包）：還是要降
+TEST_F(VrAbrFastTest, WanPolicerWithoutAQueueIsStillFound) {
+  wan_link_t l(t0, 19000);
+  l.run(3.0, [](double) { return 0.0; });
+  const int before = l.c.applied_kbps();
+  short_frames(l, 1000, 14, 40, 18, 10, 1, 0.0);
+  l.c.tick(l.t);
+  l.t += 10ms;
+  short_frames(l, 1014, 16, 40, 18, 10, 1, 0.0);
+  l.c.tick(l.t);
+  EXPECT_LT(l.c.applied_kbps(), before * 0.75);
+}

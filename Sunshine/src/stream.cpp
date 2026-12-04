@@ -780,6 +780,7 @@ namespace stream {
       vr::abr::outage_state_t vrOutage;
       // §VR-ABR-FAST（2026-10-30）：VR 反應式快速降碼率控制器。abrMutex 保護。
       std::unique_ptr<vr::abr::fast_controller_t> vrAbrFast;
+      vr::abr::wan_fec_t vrWanFec;  // §VR-FEC-WAN：外地線路的 FEC 回降（握 abrMutex）
       // §VIPLE-VR-LAT10：PCVR 每幀延遲分解統計向量（握 abrMutex 保護）
       std::vector<double> latPresentToEnc;
       std::vector<double> latEnc;
@@ -2333,6 +2334,11 @@ namespace stream {
   /// 任何執行緒；內部取 abrMutex。
   void run_abr_aimd(session_t *session, int lossCount, long long elapsedMs, const char *src);
 
+  /// §VR-FEC-WAN：這一場目前用外地線路的 FEC 回降規則（區網恆為 false，走原本那一套）。呼叫者持 abrMutex
+  static bool vr_fec_wan_locked(const session_t *session) {
+    return session->vr && session->video.vrAbrFast && session->video.vrAbrFast->remote();
+  }
+
   static void vr_fec_on_loss(session_t *session, std::uint32_t lostFrames, bool resend) {
     std::lock_guard<std::mutex> lk(session->video.abrMutex);
     const auto now = std::chrono::steady_clock::now();
@@ -2355,6 +2361,7 @@ namespace stream {
     }
     }
     if (lostFrames > kVrFecLossMaxSpan) {
+      session->video.vrWanFec.on_lost(cur, cur, now);  // §VR-FEC-WAN
       BOOST_LOG(info) << "[VIPLE-FEC] VR outage (" << lostFrames << " frames lost), FEC stays " << cur << '%';
       // §VR-ABR-OUTAGE：client 看到的斷訊也開始／延長斷訊事件，恢復後 ABR 直接拉回斷訊前的位元率
       int applied = session->video.adaptiveBitrateKbps.load();
@@ -2365,6 +2372,7 @@ namespace stream {
       return;
     }
     const int next = cur >= kVrFecLossMax ? cur : std::min(cur + kVrFecLossStep, kVrFecLossMax);
+    session->video.vrWanFec.on_lost(cur, next, now);  // §VR-FEC-WAN
     if (next != cur) {
       session->video.adaptiveFecPercentage.store(next);
       BOOST_LOG(info) << "[VIPLE-FEC] VR unrecoverable frame, FEC: " << cur << "% -> " << next << '%';
@@ -2376,6 +2384,19 @@ namespace stream {
   static void vr_fec_decay_locked(session_t *session, std::chrono::steady_clock::time_point now) {
     int cur = session->video.adaptiveFecPercentage.load();
     const int base = config::stream.fec_percentage;
+    if (cur > base && vr_fec_wan_locked(session)) {
+      // §VR-FEC-WAN：看「再低一階還救不救得回」，不看有沒有補包（規則在 vr_abr_fast.h 的 wan_fec_t）
+      auto &v = session->video;
+      const bool nack = session->vrLinks && (session->vrLinks->features() & VIPLE_VR_LINK_F_REPAIR);
+      const int lower = v.vrWanFec.next(cur, base, nack, v.vrAbrFast->remote_cut_at(), now);
+      if (lower != cur) {
+        v.adaptiveFecPercentage.store(lower);
+        BOOST_LOG(info) << "[VIPLE-FEC] VR WAN: the extra parity is not what saves frames here, FEC: " << cur << "% -> " << lower
+                        << "% (hold " << v.vrWanFec.hold_s() << " s)";
+        vr_fec_episode_changed_locked(session, lower, now);
+      }
+      return;
+    }
     if (cur == 0 || cur <= base || now - session->video.lastLossTime < kVrFecHold) {
       return;
     }
@@ -3160,10 +3181,24 @@ namespace stream {
       session->video.vrFecStat.elevated_use += use.elevated_use ? 1 : 0;
       session->video.vrFecStat.near_miss += use.near_miss ? 1 : 0;
       session->video.vrFecEpisode.on_status(use, std::chrono::steady_clock::now());
+      // §VR-FEC-WAN：再低一階（−5%）的 parity 就不夠還原這個 block
+      if (use.st == ::vr::fecspread::status_e::recovered && cur > base &&
+          totalData - recvData > ::vr::fecspread::parity_for(totalData, std::max(cur - ::vr::abr::k_wan_fec_step, base),
+                                                             (unsigned) std::max(session->config.minRequiredFecPackets, 0))) {
+        session->video.vrWanFec.on_need(std::chrono::steady_clock::now());
+      }
     }
     if (session->video.vrAbrFast) {
       const auto st = ::vr::fecspread::classify_status(totalData, totalParity, recvData, recvParity);
       if (st == ::vr::fecspread::status_e::failed) {
+        // §VR-ABR-WAN-DROP：這一幀收到幾成。送出時刻查得到才用（幀號對得上）；區網規則下控制器不理會
+        const uint32_t frame = ((uint32_t) be16(0) << 16) | be16(2);
+        const auto &slot = session->video.abrTx[frame & 2047];
+        if (slot.frame.load(std::memory_order_acquire) == frame) {
+          const std::chrono::steady_clock::time_point tx {std::chrono::microseconds(slot.us.load(std::memory_order_relaxed))};
+          session->video.vrAbrFast->on_short_frame(frame, (int) (totalData + totalParity), (int) (recvData + recvParity), (int) be16(8), tx,
+                                                   std::chrono::steady_clock::now());
+        }
         session->video.vrAbrFast->on_fec_failed(1, std::chrono::steady_clock::now());
       }
     }
@@ -4945,6 +4980,9 @@ namespace stream {
       const bool lossSignificant = count > 0 && !(vrLossPct >= 0.0f && vrLossPct < kVrAbrIgnorePct);
       if (lossSignificant && session->vr) {
         vr_fec_hold_locked(session, now);  // §VR-FEC-LOSS：VR 的 FEC 只跟著 LOSS 升，這裡只延後回降
+        if (vr_fec_wan_locked(session)) {
+          vr_fec_decay_locked(session, now);  // §VR-FEC-WAN：外地線路不看缺包比例
+        }
       } else if (lossSignificant) {
         int newFec = desktop_fec::raised(currentFec, config::stream.fec_percentage);
         if (newFec != currentFec) {
@@ -4964,6 +5002,10 @@ namespace stream {
 
       // AIMD bitrate adjustment — 共用 §ABR-RAMP 邏輯
       run_abr_aimd(session, count, elapsed, src);
+    }
+    // §VR-ABR-WAN-DROP：外地線路剛看出容量掉了，馬上降，不等這 500 ms 滿（區網恆為 false）
+    if (session->video.vrAbrFast && session->video.vrAbrFast->remote_cut_pending()) {
+      run_abr_aimd(session, 0, 0, "fast-loss");
     }
   }
 
