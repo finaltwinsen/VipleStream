@@ -55,9 +55,10 @@ void main() {
         for (int dx = -1; dx <= 1; dx++) {
             ivec2 p = clamp(ivec2(int(gx) + dx, int(gy) + dy),
                             ivec2(0), dims - 1);
-            int packed = texelFetch(mvIn, p, 0).r;
-            int xv = packed >> 16;
-            int yv = (packed << 16) >> 16;   // sign-extend
+            // §REVIEW-1204 U074：不可以叫 packed（NVIDIA／Intel 的 ES 編譯器當保留字）
+            int packedMv = texelFetch(mvIn, p, 0).r;
+            int xv = packedMv >> 16;
+            int yv = (packedMv << 16) >> 16;   // sign-extend
             sx[n] = xv; sy[n] = yv;
             minX = min(minX, xv); maxX = max(maxX, xv);
             minY = min(minY, yv); maxY = max(maxY, yv);

@@ -59,6 +59,9 @@ vec2 sampleMV(vec2 pixelPos) {
     int p10 = texelFetch(motionField, mv10, 0).r;
     int p01 = texelFetch(motionField, mv01, 0).r;
     int p11 = texelFetch(motionField, mv11, 0).r;
+    // §REVIEW-1204 U074：四塊向量相同（大片平移或全靜止）不用做邊界判斷，抵掉運動估計多搜的時間
+    if (p00 == p10 && p00 == p01 && p00 == p11)
+        return vec2(float(p00 >> 16), float((p00 << 16) >> 16)) * 0.5;
     vec2 v00 = vec2(float(p00 >> 16), float((p00 << 16) >> 16)) * 0.5;
     vec2 v10 = vec2(float(p10 >> 16), float((p10 << 16) >> 16)) * 0.5;
     vec2 v01 = vec2(float(p01 >> 16), float((p01 << 16) >> 16)) * 0.5;
@@ -97,15 +100,21 @@ vec2 sampleMV(vec2 pixelPos) {
     return mix(bilinear, pick, t);
 }
 
+// §REVIEW-1204 U074：同位置的兩張平均，位移後的兩個樣本對不起來時退回這個
+vec4 sameAvg(ivec2 p) {
+    return mix(texelFetch(prevFrame, p, 0), texelFetch(currFrame, p, 0), 0.5);
+}
+
 #if ENABLE_ADAPTIVE_BLEND
 float computeAdaptiveWeight(vec2 pixelPos, vec2 mv) {
     vec2 prevPos = pixelPos - mv * 0.5;
-    vec2 mvAtPrev = sampleMV(prevPos);
+    // §REVIEW-1204 U074：main 已經把向量取負，這裡拿到的 sampleMV 還是後向的，也要取負
+    vec2 mvAtPrev = -sampleMV(prevPos);
     vec2 backFromPrev = prevPos + mvAtPrev * 0.5;
     float fwdError = length(backFromPrev - pixelPos);
 
     vec2 currPos = pixelPos + mv * 0.5;
-    vec2 mvAtCurr = sampleMV(currPos);
+    vec2 mvAtCurr = -sampleMV(currPos);
     vec2 backFromCurr = currPos - mvAtCurr * 0.5;
     float bwdError = length(backFromCurr - pixelPos);
 
@@ -150,6 +159,8 @@ void main() {
     // tighter than ±64 avoids bilinear MV overshoots on motion
     // boundaries pulling stray pixels from far across the frame.
     mv = clamp(mv, vec2(-48.0), vec2(48.0));
+    // §REVIEW-1204 U074：運動估計寫的是後向向量，下面的取樣照前向寫；不取負，補出來的物體會往反方向拉
+    mv = -mv;
 
     // §A'-port (2026-05-08): small-MV fast-path now blends prev + curr
     // 50/50 instead of copying curr verbatim. Previous behaviour (just
@@ -196,28 +207,27 @@ void main() {
         // D2 iter 8: apply luma-gap catastrophic check on top of
         // adaptive blend — catches occlusion ghosts that slip past
         // the forward-backward consistency check.
-        // §A'-port (2026-05-08): cap bias at 0.5 — high-contrast edges
-        // shouldn't fully collapse to currSample (interp == real_N) which
-        // verify_dump_interp judges as "no interpolation". Half-strength
-        // ghost is more useful than a full curr-copy.
+        // §REVIEW-1204 U074：對不起來時退回同位置平均。原本偏向 currSample，向量一錯就是明顯的錯位殘影。
         {
             const vec3 YC = vec3(0.299, 0.587, 0.114);
             float lg = abs(dot(prevSample.rgb, YC) - dot(currSample.rgb, YC));
-            float b = smoothstep(0.05, 0.25, lg) * 0.5;
-            result = mix(result, currSample, b);
+            float b = smoothstep(0.05, 0.25, lg);
+            if (b > 0.0)
+                result = mix(result, sameAvg(ivec2(px, py)), b);
         }
 #else
         // D2 iters 6+7: luma-weighted catastrophic-disagreement
         // fallback with smoothstep response curve. More perceptually
         // sensitive than RGB Euclidean, smoother ramp than linear.
-        // §A'-port (2026-05-08): bias capped at 0.5 — see ADAPTIVE branch
-        // above. Same rationale: avoid full collapse to currSample.
+        // §REVIEW-1204 U074：同上，對不起來時退回同位置平均。
         const vec3 YC = vec3(0.299, 0.587, 0.114);
         float prevY = dot(prevSample.rgb, YC);
         float currY = dot(currSample.rgb, YC);
         float lumaDiff = abs(prevY - currY);
-        float bias = smoothstep(0.05, 0.25, lumaDiff) * 0.5;
-        result = mix(mix(prevSample, currSample, 0.5), currSample, bias);
+        float bias = smoothstep(0.05, 0.25, lumaDiff);
+        result = mix(prevSample, currSample, 0.5);
+        if (bias > 0.0)
+            result = mix(result, sameAvg(ivec2(px, py)), bias);
 #endif
     } else {
         // D3 iter 5: branchless single-valid fallback. The old 3-way

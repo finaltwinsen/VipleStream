@@ -27,18 +27,11 @@ android {
         minSdk 28  // 2026-11-04：最低支援 Android 9（使用者指示）
         targetSdk 34
 
-        versionName "2.0.422"
-        versionCode = 20422
+        versionName "2.0.423"
+        versionCode = 20423
 
         // Generate native debug symbols to allow Google Play to symbolicate our native crashes
         ndk.debugSymbolLevel = 'FULL'
-
-        // VipleStream: root flavor removed — only non-root build remains.
-        externalNativeBuild {
-            ndkBuild {
-                arguments "PRODUCT_FLAVOR=nonRoot"
-            }
-        }
 
         // VipleStream: x86/x86_64 Android is effectively dead hardware
         // and nanors rswrapper.c hits a target-multiversioning bug in

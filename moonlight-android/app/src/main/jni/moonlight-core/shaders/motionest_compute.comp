@@ -4,10 +4,8 @@
 // the binding model and uniform delivery changed.
 //
 // QUALITY_LEVEL injected at compile time: 0=Quality, 1=Balanced, 2=Performance
-// (matches the GLES build).
-//
-// Round-2 ME optimizations preserved verbatim (I1..I10 / D2 iters /
-// D3 iters). See the GLES source for the rationale of each.
+// (matches the GLES build). See the GLES source for the rationale of each step.
+// §REVIEW-1204 U074：2026-12-04 依 GLES 現況重新同步（GLES 在 2026-05 之後的改動這裡一直沒跟上）。
 
 #ifndef QUALITY_LEVEL
 #define QUALITY_LEVEL 0
@@ -17,7 +15,8 @@
   #define SEARCH_NEIGHBORS 4
   #define SAMPLE_COUNT 3
   #define ENABLE_SUBPIXEL 0
-  #define ENABLE_TEMPORAL 0
+  // §REVIEW-1204 U074：效能等級也要時間預測，沒有它位移超過 12 px 就只剩兩張平均
+  #define ENABLE_TEMPORAL 1
 #elif QUALITY_LEVEL == 1
   #define SEARCH_NEIGHBORS 8
   #define SAMPLE_COUNT 3
@@ -51,19 +50,27 @@ layout(push_constant) uniform PC {
 
 uint currCensusCache[SAMPLE_COUNT_SQ];
 
+const vec3 LUMA_RGB = vec3(0.299, 0.587, 0.114);
+
 uint censusDesc(sampler2D tex, ivec2 pos) {
-    float center = texelFetch(tex, clamp(pos, ivec2(0), ivec2(int(pc.frameWidth)-1, int(pc.frameHeight)-1)), 0).r;
+    ivec2 lo = ivec2(0);
+    ivec2 hi = ivec2(int(pc.frameWidth)-1, int(pc.frameHeight)-1);
+    float center = dot(texelFetch(tex, clamp(pos, lo, hi), 0).rgb, LUMA_RGB);
     uint bits = 0u;
     int bit = 0;
     for (int dy = -CENSUS_RADIUS; dy <= CENSUS_RADIUS; dy++) {
         for (int dx = -CENSUS_RADIUS; dx <= CENSUS_RADIUS; dx++) {
             if (dx == 0 && dy == 0) continue;
-            float nb = texelFetch(tex, clamp(pos + ivec2(dx,dy), ivec2(0), ivec2(int(pc.frameWidth)-1, int(pc.frameHeight)-1)), 0).r;
+            float nb = dot(texelFetch(tex, clamp(pos + ivec2(dx,dy), lo, hi), 0).rgb, LUMA_RGB);
             if (nb < center) bits |= (1u << uint(bit));
             bit++;
         }
     }
     return bits;
+}
+
+float lumaAt(sampler2D tex, ivec2 pos) {
+    return dot(texelFetch(tex, clamp(pos, ivec2(0), ivec2(int(pc.frameWidth)-1, int(pc.frameHeight)-1)), 0).rgb, LUMA_RGB);
 }
 
 uint hammingDist(uint a, uint b) {
@@ -124,8 +131,36 @@ void main() {
 
     ivec2 bestMV = ivec2(0, 0);
     float bestCost = computeCensusCost(blockCenter, blockCenter, 1e9);
+    float zeroCost = bestCost;
 
-    if (bestCost < float(SAMPLE_COUNT_SQ) * 0.5) {
+    if (bestCost < float(SAMPLE_COUNT_SQ) * 0.3) {
+        imageStore(motionField, ivec2(blockX, blockY), ivec4(0));
+        return;
+    }
+
+    // §REVIEW-1204 U074：塊裡疊著固定介面（彈藥數字、準心）就不位移，否則會跟著背景被拉走、缺筆畫。看 8×8 個點，
+    // 至少 2 個是「有對比、前後兩張沒變的邊」就算；畫面除不盡 64 的最後一條沿用邊緣那塊的向量，所以一起看。
+    ivec2 org = ivec2(blockX, blockY) * int(pc.blockSize);
+    ivec2 area = ivec2(int(blockX) + 1 == mvDims.x ? int(pc.frameWidth) - org.x : int(pc.blockSize),
+                       int(blockY) + 1 == mvDims.y ? int(pc.frameHeight) - org.y : int(pc.blockSize));
+    int fixedEdges = 0;
+    bool moving = false;
+    for (int i = 0; i < 64 && fixedEdges < 2; i++) {
+        ivec2 fp = org + ivec2(i & 7, i >> 3) * area / 8 + area / 16;
+        float p0 = lumaAt(prevFrame, fp);
+        if (abs(p0 - lumaAt(currFrame, fp)) > 3.5 / 255.0) {
+            moving = true;
+            continue;
+        }
+        for (int s = -2; s <= 2; s += 4) {
+            float p1 = lumaAt(prevFrame, fp + ivec2(s, 2));
+            if (abs(p0 - p1) > 12.0 / 255.0 && abs(p1 - lumaAt(currFrame, fp + ivec2(s, 2))) < 3.5 / 255.0) {
+                fixedEdges++;
+                break;
+            }
+        }
+    }
+    if (fixedEdges >= 2) {
         imageStore(motionField, ivec2(blockX, blockY), ivec4(0));
         return;
     }
@@ -146,24 +181,38 @@ void main() {
             if (tmpCost < bestCost) { bestCost = tmpCost; bestMV = temporalMV; }
         }
     }
+    // §REVIEW-1204 U074：再試上一張鄰塊的向量，找對的才會往外擴散；只看同一塊，每塊都要自己碰巧找到大位移
+    for (int n = 0; n < SEARCH_NEIGHBORS; n++) {
+        int nbPacked = texelFetch(prevMotionField,
+                                  clamp(ivec2(blockX, blockY) + searchPattern[n], ivec2(0), mvDims - 1), 0).r;
+        ivec2 nbQ1 = clamp(ivec2(nbPacked >> 16, (nbPacked << 16) >> 16), ivec2(-96), ivec2(96));
+        ivec2 nbMV = (nbQ1 + sign(nbQ1)) / 2;
+        ivec2 refCenterNb = blockCenter + nbMV;
+        if (nbMV == bestMV ||
+            any(lessThan(refCenterNb, ivec2(halfSample))) ||
+            any(greaterThanEqual(refCenterNb, ivec2(int(pc.frameWidth) - halfSample, int(pc.frameHeight) - halfSample))))
+            continue;
+        float nbCost = computeCensusCost(refCenterNb, blockCenter, bestCost);
+        if (nbCost < bestCost) { bestCost = nbCost; bestMV = nbMV; }
+    }
     bool temporalConverged = (bestCost < float(SAMPLE_COUNT_SQ));
 #else
     bool temporalConverged = false;
 #endif
 
     if (!temporalConverged) {
-        const int MAX_CANDIDATES = 16;
+        const int MAX_CANDIDATES = 48;
         int candidateCount = 0;
-        float prevStepBestCost = bestCost;
 #if QUALITY_LEVEL == 1
-        const int DIAMOND_STEPS[2] = int[2](3, 1);
-        const int DIAMOND_STEP_COUNT = 2;
+        const int DIAMOND_STEPS[5] = int[5](16, 8, 4, 2, 1);
+        const int DIAMOND_STEP_COUNT = 5;
 #elif QUALITY_LEVEL == 2
-        const int DIAMOND_STEPS[2] = int[2](2, 1);
-        const int DIAMOND_STEP_COUNT = 2;
+        // §REVIEW-1204 U074：原本 (8,4,1) 只到 ±13 px
+        const int DIAMOND_STEPS[5] = int[5](16, 8, 4, 2, 1);
+        const int DIAMOND_STEP_COUNT = 5;
 #else
-        const int DIAMOND_STEPS[3] = int[3](4, 2, 1);
-        const int DIAMOND_STEP_COUNT = 3;
+        const int DIAMOND_STEPS[6] = int[6](32, 16, 8, 4, 2, 1);
+        const int DIAMOND_STEP_COUNT = 6;
 #endif
         for (int ds = 0; ds < DIAMOND_STEP_COUNT; ds++) {
             int step = DIAMOND_STEPS[ds];
@@ -180,8 +229,7 @@ void main() {
                 if (cost < bestCost) { bestCost = cost; bestMV = candidate; }
             }
             if (candidateCount >= MAX_CANDIDATES) break;
-            if (bestCost >= prevStepBestCost) break;
-            prevStepBestCost = bestCost;
+            // §REVIEW-1204 U074：這一階沒改善也要往更小的步長走，在這裡跳出等於小位移幾乎都找不到
         }
     }
 
@@ -209,7 +257,9 @@ void main() {
     ivec2 bestMV_Q1 = bestMV * 2;
 #endif
 
-    if (bestCost > float(SAMPLE_COUNT_SQ) * 3.0) {
+    // §REVIEW-1204 U074：要明顯比「不動」好才採用（0.7 倍；8×8 個點都沒看到變化的塊要 0.3 倍）：幾十個候選裡
+    // 總有一個碰巧低一點，會把火花、暗部雜訊拉出空心的輪廓。
+    if (bestCost > float(SAMPLE_COUNT_SQ) * 3.0 || bestCost > zeroCost * (moving ? 0.7 : 0.3)) {
         imageStore(motionField, ivec2(blockX, blockY), ivec4(0));
         return;
     }
@@ -218,17 +268,19 @@ void main() {
     ivec2 smoothedMV_Q1;
     if (bestMV_Q1.x == 0 && bestMV_Q1.y == 0 && prevMV_Q1.x == 0 && prevMV_Q1.y == 0) {
         smoothedMV_Q1 = ivec2(0);
+    } else if (any(greaterThan(abs(bestMV_Q1 - prevMV_Q1), ivec2(4)))) {
+        // §REVIEW-1204 U074：跟上一張差超過 2 px 就直接用新值；平滑會把剛找到的向量打成六成，下一張就從錯的位置找
+        smoothedMV_Q1 = clamp(bestMV_Q1, ivec2(-96), ivec2(96));
     } else {
-        smoothedMV_Q1 = ivec2(
-            (bestMV_Q1.x * 6 + prevMV_Q1.x * 4 + 5) / 10,
-            (bestMV_Q1.y * 6 + prevMV_Q1.y * 4 + 5) / 10
-        );
+        // §REVIEW-1204 U074：整數除法向零截斷，負數會少 1 px（往右、往下的移動偏掉），先取絕對值再四捨五入
+        ivec2 weightedQ1 = bestMV_Q1 * 6 + prevMV_Q1 * 4;
+        smoothedMV_Q1 = sign(weightedQ1) * ((abs(weightedQ1) + 5) / 10);
         smoothedMV_Q1 = clamp(smoothedMV_Q1, ivec2(-96), ivec2(96));
     }
-    int packed = (smoothedMV_Q1.x << 16) | (smoothedMV_Q1.y & 0xFFFF);
+    int packedMv = (smoothedMV_Q1.x << 16) | (smoothedMV_Q1.y & 0xFFFF);
 #else
     bestMV_Q1 = clamp(bestMV_Q1, ivec2(-96), ivec2(96));
-    int packed = (bestMV_Q1.x << 16) | (bestMV_Q1.y & 0xFFFF);
+    int packedMv = (bestMV_Q1.x << 16) | (bestMV_Q1.y & 0xFFFF);
 #endif
-    imageStore(motionField, ivec2(blockX, blockY), ivec4(packed, 0, 0, 0));
+    imageStore(motionField, ivec2(blockX, blockY), ivec4(packedMv, 0, 0, 0));
 }

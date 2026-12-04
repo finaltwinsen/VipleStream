@@ -8,7 +8,7 @@
 //   I3  sub-pixel confidence gate
 //   I4  bitCount() intrinsic for Hamming distance
 //   I5  per-block cache of curr-frame census descriptors
-//   I6  diamond convergence check (break if a step didn't improve)
+//   I6  (removed) breaking out when a step didn't improve lost small motion — see U074
 //   I7  partial-SAD early termination via abortAbove param
 //   I8  Balanced: SAMPLE_COUNT 4 -> 3
 //   I9  cardinal-first search pattern (enables I7 sooner)
@@ -22,7 +22,8 @@
   #define SEARCH_NEIGHBORS 4
   #define SAMPLE_COUNT 3
   #define ENABLE_SUBPIXEL 0
-  #define ENABLE_TEMPORAL 0
+  // §REVIEW-1204 U074：效能等級也要時間預測，沒有它位移超過 12 px 就只剩兩張平均
+  #define ENABLE_TEMPORAL 1
 #elif QUALITY_LEVEL == 1
   #define SEARCH_NEIGHBORS 8
   // 3x3 sample (9 points) on Balanced — was 4x4. Stride=4 preserves
@@ -86,6 +87,10 @@ uint censusDesc(sampler2D tex, ivec2 pos) {
         }
     }
     return bits;
+}
+
+float lumaAt(sampler2D tex, ivec2 pos) {
+    return dot(texelFetch(tex, clamp(pos, ivec2(0), ivec2(int(frameWidth)-1, int(frameHeight)-1)), 0).rgb, LUMA_RGB);
 }
 
 // I4: GLSL 4.0+'s bitCount() intrinsic maps to popcnt on hw that has
@@ -155,6 +160,7 @@ void main() {
 
     ivec2 bestMV = ivec2(0, 0);
     float bestCost = computeCensusCost(blockCenter, blockCenter, 1e9);
+    float zeroCost = bestCost;
 
     // I1: raised static early-exit threshold. Catches the large
     // majority of background blocks, skips their whole search.
@@ -165,6 +171,33 @@ void main() {
     // skip for genuinely low-detail blocks where census descriptors are
     // ambiguous regardless.
     if (bestCost < float(SAMPLE_COUNT_SQ) * 0.3) {
+        imageStore(motionField, ivec2(blockX, blockY), ivec4(0));
+        return;
+    }
+
+    // §REVIEW-1204 U074：塊裡疊著固定介面（彈藥數字、準心）就不位移，否則會跟著背景被拉走、缺筆畫。看 8×8 個點，
+    // 至少 2 個是「有對比、前後兩張沒變的邊」就算；畫面除不盡 64 的最後一條沿用邊緣那塊的向量，所以一起看。
+    ivec2 org = ivec2(blockX, blockY) * int(blockSize);
+    ivec2 area = ivec2(int(blockX) + 1 == mvDims.x ? int(frameWidth) - org.x : int(blockSize),
+                       int(blockY) + 1 == mvDims.y ? int(frameHeight) - org.y : int(blockSize));
+    int fixedEdges = 0;
+    bool moving = false;
+    for (int i = 0; i < 64 && fixedEdges < 2; i++) {
+        ivec2 fp = org + ivec2(i & 7, i >> 3) * area / 8 + area / 16;
+        float p0 = lumaAt(prevFrame, fp);
+        if (abs(p0 - lumaAt(currFrame, fp)) > 3.5 / 255.0) {
+            moving = true;
+            continue;
+        }
+        for (int s = -2; s <= 2; s += 4) {
+            float p1 = lumaAt(prevFrame, fp + ivec2(s, 2));
+            if (abs(p0 - p1) > 12.0 / 255.0 && abs(p1 - lumaAt(currFrame, fp + ivec2(s, 2))) < 3.5 / 255.0) {
+                fixedEdges++;
+                break;
+            }
+        }
+    }
+    if (fixedEdges >= 2) {
         imageStore(motionField, ivec2(blockX, blockY), ivec4(0));
         return;
     }
@@ -187,6 +220,20 @@ void main() {
             if (tmpCost < bestCost) { bestCost = tmpCost; bestMV = temporalMV; }
         }
     }
+    // §REVIEW-1204 U074：再試上一張鄰塊的向量，找對的才會往外擴散；只看同一塊，每塊都要自己碰巧找到大位移
+    for (int n = 0; n < SEARCH_NEIGHBORS; n++) {
+        int nbPacked = texelFetch(prevMotionField,
+                                  clamp(ivec2(blockX, blockY) + searchPattern[n], ivec2(0), mvDims - 1), 0).r;
+        ivec2 nbQ1 = clamp(ivec2(nbPacked >> 16, (nbPacked << 16) >> 16), ivec2(-96), ivec2(96));
+        ivec2 nbMV = (nbQ1 + sign(nbQ1)) / 2;
+        ivec2 refCenterNb = blockCenter + nbMV;
+        if (nbMV == bestMV ||
+            any(lessThan(refCenterNb, ivec2(halfSample))) ||
+            any(greaterThanEqual(refCenterNb, ivec2(int(frameWidth) - halfSample, int(frameHeight) - halfSample))))
+            continue;
+        float nbCost = computeCensusCost(refCenterNb, blockCenter, bestCost);
+        if (nbCost < bestCost) { bestCost = nbCost; bestMV = nbMV; }
+    }
     // I2: skip diamond if temporal predictor already found a good match.
     bool temporalConverged = (bestCost < float(SAMPLE_COUNT_SQ));
 #else
@@ -194,19 +241,16 @@ void main() {
 #endif
 
     if (!temporalConverged) {
-        // I6: diamond convergence check.
         // D3 iter 2: hard workload cap — prevents worst-case blocks
         // (texture-less / ambiguous) from consuming the full search.
         // §A'-port (2026-05-08): hierarchical pyramid search ports
         // PC commit b0999ae's range expansion. Old (3,1) covered ±3 px
         // which missed any motion above 1.5 px / frame — the dump
         // baseline confirmed mean MV magnitude was 0.05 px, way below
-        // real motion of 14 luma diff. Coarse-to-fine schedule with
-        // abort-on-no-improvement keeps amortised cost manageable
-        // since most blocks converge in 2-3 stages.
+        // real motion of 14 luma diff. Every stage of the coarse-to-fine
+        // schedule runs; the temporal predictor skips most blocks.
         const int MAX_CANDIDATES = 48;
         int candidateCount = 0;
-        float prevStepBestCost = bestCost;
 #if QUALITY_LEVEL == 1
         // Balanced: ±31 px range, 5 stages.
         // §A'-port: hierarchical pyramid restored to full [16,8,4,2,1].
@@ -218,9 +262,10 @@ void main() {
         const int DIAMOND_STEPS[5] = int[5](16, 8, 4, 2, 1);
         const int DIAMOND_STEP_COUNT = 5;
 #elif QUALITY_LEVEL == 2
-        // Performance: ±13 px range, 3 stages (perf-friendly)
-        const int DIAMOND_STEPS[3] = int[3](8, 4, 1);
-        const int DIAMOND_STEP_COUNT = 3;
+        // Performance: same 5 stages as Balanced, 4 directions instead of 8
+        // §REVIEW-1204 U074：原本 (8,4,1) 只到 ±13 px
+        const int DIAMOND_STEPS[5] = int[5](16, 8, 4, 2, 1);
+        const int DIAMOND_STEP_COUNT = 5;
 #else
         // Quality: ±63 px range, 6 stages (matches PC §A')
         const int DIAMOND_STEPS[6] = int[6](32, 16, 8, 4, 2, 1);
@@ -241,8 +286,7 @@ void main() {
                 if (cost < bestCost) { bestCost = cost; bestMV = candidate; }
             }
             if (candidateCount >= MAX_CANDIDATES) break;
-            if (bestCost >= prevStepBestCost) break;
-            prevStepBestCost = bestCost;
+            // §REVIEW-1204 U074：這一階沒改善也要往更小的步長走，在這裡跳出等於小位移幾乎都找不到
         }
     }
 
@@ -278,7 +322,9 @@ void main() {
 
     // D2 iter 1: reject high-cost matches. Write MV=0 instead of
     // propagating a random direction into warp.
-    if (bestCost > float(SAMPLE_COUNT_SQ) * 3.0) {
+    // §REVIEW-1204 U074：要明顯比「不動」好才採用（0.7 倍；8×8 個點都沒看到變化的塊要 0.3 倍）：幾十個候選裡
+    // 總有一個碰巧低一點，會把火花、暗部雜訊拉出空心的輪廓。
+    if (bestCost > float(SAMPLE_COUNT_SQ) * 3.0 || bestCost > zeroCost * (moving ? 0.7 : 0.3)) {
         imageStore(motionField, ivec2(blockX, blockY), ivec4(0));
         return;
     }
@@ -290,19 +336,22 @@ void main() {
     ivec2 smoothedMV_Q1;
     if (bestMV_Q1.x == 0 && bestMV_Q1.y == 0 && prevMV_Q1.x == 0 && prevMV_Q1.y == 0) {
         smoothedMV_Q1 = ivec2(0);
+    } else if (any(greaterThan(abs(bestMV_Q1 - prevMV_Q1), ivec2(4)))) {
+        // §REVIEW-1204 U074：跟上一張差超過 2 px 就直接用新值；平滑會把剛找到的向量打成六成，下一張就從錯的位置找
+        smoothedMV_Q1 = clamp(bestMV_Q1, ivec2(-96), ivec2(96));
     } else {
         // D2 iter 2: 60/40 current/prev (was 70/30) — heavier prev
         // weighting reduces per-block MV flicker on small motion.
-        smoothedMV_Q1 = ivec2(
-            (bestMV_Q1.x * 6 + prevMV_Q1.x * 4 + 5) / 10,
-            (bestMV_Q1.y * 6 + prevMV_Q1.y * 4 + 5) / 10
-        );
+        // §REVIEW-1204 U074：整數除法向零截斷，負數會少 1 px（往右、往下的移動偏掉），先取絕對值再四捨五入
+        ivec2 weightedQ1 = bestMV_Q1 * 6 + prevMV_Q1 * 4;
+        smoothedMV_Q1 = sign(weightedQ1) * ((abs(weightedQ1) + 5) / 10);
         smoothedMV_Q1 = clamp(smoothedMV_Q1, ivec2(-96), ivec2(96));
     }
-    int packed = (smoothedMV_Q1.x << 16) | (smoothedMV_Q1.y & 0xFFFF);
+    // §REVIEW-1204 U074：不可以叫 packed（NVIDIA／Intel 的 ES 編譯器當保留字，整個補幀會初始化失敗）
+    int packedMv = (smoothedMV_Q1.x << 16) | (smoothedMV_Q1.y & 0xFFFF);
 #else
     bestMV_Q1 = clamp(bestMV_Q1, ivec2(-96), ivec2(96));
-    int packed = (bestMV_Q1.x << 16) | (bestMV_Q1.y & 0xFFFF);
+    int packedMv = (bestMV_Q1.x << 16) | (bestMV_Q1.y & 0xFFFF);
 #endif
-    imageStore(motionField, ivec2(blockX, blockY), ivec4(packed, 0, 0, 0));
+    imageStore(motionField, ivec2(blockX, blockY), ivec4(packedMv, 0, 0, 0));
 }
