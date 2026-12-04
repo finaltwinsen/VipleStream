@@ -67,6 +67,18 @@
  *     各種暫壓的上限、延遲基準都作廢，之後 30 秒內回升加快（每秒 +25%，原本 +8%），第一次降碼就結束加速。
  *     實測：開場在中繼上被壓到 2 Mbps，30 秒後轉直連，因為塞車點記的是 2.1 Mbps，只能每秒 +0.5% 慢爬，兩分鐘後還在 3 Mbps。
  *
+ *   - §VR-ABR-WAN（2026-12-04）：外出經 VPN 玩桌球，線路收得到二三十 Mbps，整場卻只用 3～6 Mbps。三個原因疊在一起：
+ *     (1) 開場 75 Mbps 塞爆之後，0.84 秒內拿「同一筆」收送速率連砍四刀（75 → 9 Mbps）；(2) 低碼率時誤判的刀一直把碼率往下帶
+ *     ——decode-overload 把「封包成批到達、解碼前排隊」算成解碼跟不上，rate-shortfall 把「上行丟了一則收包報告」算成收得少；
+ *     (3) 每一刀都把塞車點記成當下的低碼率，之後每秒只加 50 kbps。
+ *     往返時間的基線 ≥ 12 ms（update_remote）時改用另一組規則；區網與家用 Wi-Fi 的決定不變（解碼中位數那一條除外，兩邊都用）：
+ *     * 起始 20 Mbps（容量未知），每秒 +25% 探上去；畫面沒有內容（送出不到目標的六成）時不往上加。
+ *     * 塞車看「常駐佇列」：最近 0.45 秒單向延遲的最低值比基準高出多少。停頓後封包一次湧到會回到 0，真的排隊不會。
+ *     * 一刀直接降到實際送達量的九成（佇列深再多降一點），之後等 0.9 秒＋往返時間＋排空時間才採信下一個訊號。
+ *     * 回升：塞車點的 85% 以下每秒 +20%；到了附近停 6 秒（同一點再塞就加倍，最多 24 秒，低於 15 Mbps 最多 10 秒），再越探越快。
+ *     * 降了一刀、線上流量真的少了、延遲卻沒少＝換了較遠的路，把現在的延遲當成新基準，不再降。
+ *     閉迴路模擬與舊新比較在 temp/agents/1204/wan_abr/（本機）。
+ *
  * 純邏輯、無 I/O、無 log、無全域狀態，可單元測試。呼叫端（stream.cpp）持 abrMutex 加鎖呼叫並負責記錄 log。
  */
 #pragma once
@@ -174,6 +186,7 @@ namespace vr::abr {
   constexpr auto k_fast_roomy_ceiling_probe_window = std::chrono::seconds(120);
   constexpr double k_fast_roomy_ceiling_same_lo = 0.85;
   constexpr double k_fast_roomy_ceiling_same_hi = 1.15;
+  constexpr double k_fast_decode_p50_ratio = 0.65;  ///< §VR-ABR-WAN：中位數不到週期的這個比例＝解碼器有餘裕，p95 只是排隊
   constexpr auto k_fast_decode_tight_duration = std::chrono::seconds(3);       ///< 解碼吃緊有效時間 3 秒
 
   // §RATE-UNIFIED 第 0 期（2026-11-20，設計在 temp/specs/2026-11-20/rate_unified.md）：一個 VR session 只有一個碼率決策者。
@@ -284,6 +297,24 @@ namespace vr::abr {
   // §ABR-PATH-UPGRADE（11-13）
   constexpr auto k_fast_path_boost = std::chrono::seconds(30);   ///< 換到更好的路之後加速回升多久
   constexpr double k_fast_path_boost_rate = 0.25;                ///< 加速期間每秒回升的比例
+  // §VR-ABR-WAN（2026-12-04）：往返時間長的路徑（外出、經 VPN）用另一組規則，區網與家用 Wi-Fi 完全不變。說明見檔頭
+  constexpr int k_wan_enter_rtt_ms = 12;             ///< 往返時間下限到這裡才算外地
+  constexpr int k_wan_leave_rtt_ms = 8;              ///< 降到這以下就恢復區網規則（遲滯）
+  constexpr int k_wan_enter_rtt_far_ms = 7;          ///< 對方是公網或 Tailscale 位址時的門檻：同城光纖只有 8～11 ms，一樣會塞
+  constexpr int k_wan_leave_rtt_far_ms = 4;          ///< 在家用 Tailscale 位址連、實際走區網是 1～2 ms，不會誤認
+  constexpr auto k_wan_confirm = std::chrono::seconds(3);  ///< 對方不是外地位址時要觀察這麼久（區網第一筆 RTT 常因計時器粒度是 16 ms）
+  constexpr auto k_wan_undo = std::chrono::seconds(5);     ///< 開場這段時間內發現其實是區網，起始碼率直接還原；之後才換回區網就照常回升
+  constexpr int k_wan_start_kbps = 20000;            ///< 外地路徑的起始碼率：容量未知，從這裡探上去
+  constexpr double k_wan_queue_cut_ms = 18.0;        ///< 常駐佇列（視窗內最低的多餘延遲）到這裡就降碼
+  constexpr double k_wan_queue_busy_ms = 8.0;       ///< 常駐佇列到這裡：丟包算塞車、暫停回升
+  constexpr auto k_wan_queue_window = std::chrono::milliseconds(450);
+  constexpr double k_wan_floor_leak_ms_per_s = 1.0;  ///< 單向延遲基準往上放寬的速度（換路、時鐘漂移）
+  constexpr auto k_wan_settle = std::chrono::milliseconds(900);  ///< 降碼後至少隔這麼久（再加往返時間）才採信下一個訊號
+  constexpr auto k_wan_plateau = std::chrono::seconds(6);        ///< 降碼後在塞車點附近停留多久才再往上探
+  constexpr auto k_wan_plateau_max = std::chrono::seconds(24);
+  constexpr auto k_wan_plateau_max_low = std::chrono::seconds(10);  ///< 塞車點低於 k_wan_low_kbps 時的上限：畫質差，容量回來要早點發現
+  constexpr int k_wan_low_kbps = 15000;
+
   // §ABR-RESTORE-STABLE（11-08）
   constexpr auto k_fast_stable_window = std::chrono::seconds(10);          ///< 撐住多久才算穩定
   constexpr auto k_fast_restore_fail_window = std::chrono::seconds(5);     ///< 拉回後多久內又降碼算拉回失敗
@@ -440,7 +471,9 @@ namespace vr::abr {
       int ref = stable_kbps_;
       half_restore_ = false;
       if (ref <= 0) {
-        if (delay_congestion_seen_ || half_restore_blocked_) return 0;
+        // §VR-ABR-WAN：外地線路沒有穩定值就不拉回。起始碼率刻意壓低時，呼叫端會把壓低前的值當成「降碼前」，
+        // 開場一次短斷訊就會一步拉回一半（約 74 Mbps），又塞爆線路；外地規則自己每秒加兩成，不需要這一步
+        if (remote_ || delay_congestion_seen_ || half_restore_blocked_) return 0;
         ref = kbps / 2;
         half_restore_ = true;
       }
@@ -509,6 +542,49 @@ namespace vr::abr {
       restore_step_block_logged_ = true;
       return true;
     }
+    /// §VR-ABR-WAN：對方位址是外地（公網或 Tailscale）。單看第一筆往返時間會把區網誤認（計時器粒度 16 ms）
+    void set_far_peer(bool far_peer) { far_peer_ = far_peer; }
+    bool remote() const { return remote_; }
+    int remote_rebases() const { return wan_rebases_; }
+    int remote_ref_kbps() const { return wan_ref_kbps_; }
+    /// §VR-ABR-WAN：外地規則排了一刀還沒套用。呼叫端看到就馬上跑一輪，不要等下一個 500 ms 的 tick（佇列這段時間還在長）
+    bool remote_cut_pending() const { return remote_ && pending_target_.has_value(); }
+    /// §VR-ABR-WAN：每輪 tick 之前交進這一場往返時間的基線，決定用哪一組規則
+    void update_remote(int rtt_min_ms, steady::time_point now) {
+      if (remote_seen_ == steady::time_point {}) {
+        remote_seen_ = now;
+      }
+      if (!remote_) {
+        if (rtt_min_ms < (far_peer_ ? k_wan_enter_rtt_far_ms : k_wan_enter_rtt_ms) || !(far_peer_ || now - remote_seen_ >= k_wan_confirm)) {
+          return;
+        }
+        remote_ = true;
+        // 還沒送過影像（第一個 tick 之前）才壓低起始碼率；半路才判定的不動
+        if (first_tick_ == steady::time_point {} && applied_kbps_ > k_wan_start_kbps) {
+          wan_start_from_kbps_ = applied_kbps_;
+          wan_start_ = k_wan_start_kbps;
+        }
+      } else if (rtt_min_ms < (far_peer_ ? k_wan_leave_rtt_far_ms : k_wan_leave_rtt_ms)) {
+        remote_ = false;
+        if (wan_start_from_kbps_ > 0 && cuts_count_ == 0 && now - remote_seen_ <= k_wan_undo) {
+          wan_start_ = wan_start_from_kbps_;  // 其實是區網（第一筆往返時間不準）：還原起始碼率
+        }
+        wan_start_from_kbps_ = 0;
+      }
+    }
+    /// §VR-ABR-WAN：常駐佇列（ms）＝最近 k_wan_queue_window 內最低的多餘單向延遲。無線停頓後封包一次湧到時它會回到 0，
+    /// 真的排隊時才一直大於 0；沒有滿一個視窗的資料回 0
+    double remote_queue_ms(steady::time_point now) const {
+      if (wan_owd_.size() < 2 || !owd_active(now) || now - wan_owd_.front().first < k_wan_queue_window * 3 / 4) {
+        return 0.0;
+      }
+      double lowest = wan_owd_.front().second;
+      for (const auto &o : wan_owd_) {
+        lowest = std::min(lowest, o.second);
+      }
+      return std::max(0.0, lowest - wan_owd_floor_ms_);
+    }
+
     /// 11-13 當天加的四組規則的總開關（見檔頭 ※）。預設關
     void set_experimental_rules(bool on) { experimental_rules_ = on; }
     bool experimental_rules() const { return experimental_rules_; }
@@ -541,6 +617,7 @@ namespace vr::abr {
     /// §ABR-PATH-UPGRADE：傳輸路徑換成更好的（例如 Tailscale 中繼 → 直連）。舊路徑上學到的東西全部作廢，
     /// 之後一段時間加速回升；碼率本身不跳（新路徑的容量還不知道），由回升去探
     void on_path_upgraded(steady::time_point now) {
+      wan_ref_kbps_ = 0;  // §VR-ABR-WAN：外地規則的塞車點是中繼的，直連要重新快速探頂（區網規則不看這個值）
       if (!experimental_rules_) {
         return;
       }
@@ -634,7 +711,8 @@ namespace vr::abr {
       const bool fresh = last_rates_time_ != steady::time_point {} && now >= last_rates_time_ && now - last_rates_time_ <= k_fast_rates_fresh_window &&
                          send_kbps_ > 0;
       if (!fresh) {
-        return true;
+        // §VR-ABR-WAN：外地線路有過收送速率、現在卻沒有回報＝斷訊（回報也過不來），不是送不動
+        return !(remote_ && last_rates_time_ != steady::time_point {});
       }
       return static_cast<double>(send_kbps_) >= static_cast<double>(recv_kbps_) * k_fast_rates_saturated_ratio;
     }
@@ -687,9 +765,17 @@ namespace vr::abr {
 
     const char *ramp_block_reason(steady::time_point now) const {
       const auto &t = owd_active(now) ? owd_trend_ : trend_;
+      // §VR-ABR-WAN：趨勢門檻在抖動大的外地線路上常擋住回升，改看常駐佇列
+      const bool wan = remote_ && owd_active(now);
       // §ABR-ADAPT（審查）：underuse＝佇列正在排空，也要等它回到 normal 再加碼（設計第 5 節「排空中維持」）
-      if (t.state() == trend_state_e::overuse || t.state() == trend_state_e::underuse || t.trend_ms() > 0.5 * t.gamma_ms()) {
+      if (wan ? remote_queue_ms(now) >= k_wan_queue_busy_ms :
+                (t.state() == trend_state_e::overuse || t.state() == trend_state_e::underuse || t.trend_ms() > 0.5 * t.gamma_ms())) {
         return "delay";
+      }
+      // §VR-ABR-WAN：畫面還沒有內容（載入中）時送出量遠低於目標，這時往上加等於沒探過，一進遊戲就把線路塞爆
+      if (remote_ && last_rates_time_ != steady::time_point {} && now - last_rates_time_ <= k_fast_rates_fresh_window &&
+          send_kbps_ < 0.6 * applied_kbps_) {
+        return "idle";
       }
       if (decode_tight_until_ != steady::time_point{} && now <= decode_tight_until_) {
         return "decode";
@@ -885,6 +971,25 @@ namespace vr::abr {
         owd_overuse_since_ = now;  // §ABR-OUTAGE-HOLD
       }
 
+      note_remote_owd(rel_owd_ms, now);
+      if (remote_) {
+        // §VR-ABR-WAN：外地線路看常駐佇列，不看趨勢（停頓與抖動會讓趨勢誤判）
+        if (const double queue_ms = remote_queue_ms(now); queue_ms >= k_wan_queue_cut_ms && now >= wan_settle_until_) {
+          // 已經降過一刀、也等它生效了，延遲卻一點都沒少，而且送出的都收得到：不是我們排的隊（換了較遠的路，或別人的流量），
+          // 再降沒有用，把現在的延遲當成新的基準
+          const bool delivered = last_rates_time_ != steady::time_point {} && now - last_rates_time_ <= k_fast_rates_fresh_window &&
+                                 recv_kbps_ >= send_kbps_ * 0.97 &&
+                                 send_kbps_ < wan_cut_recv_kbps_ * 0.93;  // FEC 可能同時升高：線上流量真的降了才算試過
+          if (wan_cut_queue_ms_ > 0.0 && now - wan_cut_at_ <= k_fast_congest_episode && queue_ms >= 0.8 * wan_cut_queue_ms_ && delivered) {
+            wan_owd_floor_ms_ += queue_ms;
+            ++wan_rebases_;
+            return;
+          }
+          trigger_cut(severity_e::fast, "owd-queue", now);
+        }
+        return;
+      }
+
       if (cur_state == trend_state_e::overuse) {
         const bool first = prev_state != trend_state_e::overuse;
         if (first || last_owd_trend_cut_time_ == steady::time_point{} ||
@@ -923,7 +1028,12 @@ namespace vr::abr {
     int net_switch_skips() const { return net_switch_skips_; }
 
     /// 接收實際送達速率回報（每 500 ms 一次，單位 kbps）
-    void on_rates(int recv_kbps, int send_kbps, steady::time_point now) {
+    /// frames_expected／frames_reported：這段時間的收包報告應涵蓋幾幀、實際有幾幀（0＝呼叫端不知道）
+    void on_rates(int recv_kbps, int send_kbps, steady::time_point now, int frames_expected = 0, int frames_reported = 0) {
+      // §VR-ABR-WAN：一則收包報告涵蓋 100 ms，在上行丟掉一則就少算 20% 的收到量，連兩次就被當成送不動。補回沒有報告的那些幀
+      if (remote_ && frames_reported > 0 && frames_expected > frames_reported) {
+        recv_kbps = std::min<int64_t>(send_kbps, static_cast<int64_t>(recv_kbps) * frames_expected / frames_reported);
+      }
       if (first_rates_time_ == steady::time_point {}) {
         first_rates_time_ = now;  // §VR-ABR-SATURATED-NO-RESTORE：開場起點
       }
@@ -932,8 +1042,20 @@ namespace vr::abr {
       last_rates_time_ = now;
       // §ABR-PERSIST-VERIFY：留最近幾秒的收／送，判定「降碼有沒有讓丟的比例變小」用
       rates_hist_.push_back({now, send_kbps_, recv_kbps_});
+      if (remote_ && send_kbps_ > 0 && now - wan_cut_at_ >= std::chrono::seconds(1)) {
+        // §VR-ABR-WAN：線上流量（含 FEC）是影像碼率的幾倍；剛降碼時視窗裡新舊碼率混在一起，不更新
+        wan_overhead_ = std::clamp(static_cast<double>(send_kbps_) / static_cast<double>(std::max(1, applied_kbps_)), 0.7, 1.8);
+      }
       while (!rates_hist_.empty() && now - rates_hist_.front().at > k_fast_persist_rates_keep) {
         rates_hist_.pop_front();
+      }
+      // §VR-ABR-WAN：第一刀常發生在收送速率還沒反映容量驟降的時候，降得不夠。還在排隊時「收到多少」就是線路容量，和送出多少
+      // 無關，所以等待期內也可以照它補正一次（每一刀最多一次，不會同一件事算好幾次）
+      if (remote_ && !wan_refined_ && now < wan_settle_until_ && !pending_target_.has_value() && recv_kbps_ > 0 &&
+          remote_queue_ms(now) >= k_wan_queue_busy_ms && recv_kbps_ / wan_overhead_ < 0.80 * applied_kbps_) {
+        wan_settle_until_ = {};
+        trigger_cut(severity_e::fast, "owd-queue", now);
+        wan_refined_ = true;
       }
       if (send_kbps_ > 0 && static_cast<double>(send_kbps_) >= static_cast<double>(recv_kbps_) * k_fast_rates_saturated_ratio) {
         ++sat_run_;
@@ -982,9 +1104,14 @@ namespace vr::abr {
       }
     }
 
-    /// 接收 client 解碼負載回報（每 1 s 一次）
-    void on_decode(int decode_p95_us, int frame_period_us, steady::time_point now) {
+    /// 接收 client 解碼負載回報（每 1 s 一次）。decode_p50_us <= 0＝client 沒給中位數
+    void on_decode(int decode_p95_us, int frame_period_us, steady::time_point now, int decode_p50_us = 0) {
       if (frame_period_us <= 0) return;
+      // §VR-ABR-WAN：client 量的是「進佇列到解出」，封包成批到達時後面幾張要排隊，p95 會衝過一個週期但解碼器其實很閒
+      // （12-04：p50 3.0 ms、p95 14.2 ms，佇列等待就佔 11.9 ms）。真的跟不上時佇列一直積著，中位數也會高
+      if (decode_p50_us > 0 && static_cast<double>(decode_p50_us) < k_fast_decode_p50_ratio * static_cast<double>(frame_period_us)) {
+        decode_p95_us = std::min(decode_p95_us, decode_p50_us);
+      }
 
       // p95 > 0.85 × period 視為解碼吃緊，有效 3 秒
       if (static_cast<double>(decode_p95_us) > 0.85 * static_cast<double>(frame_period_us)) {
@@ -1136,6 +1263,10 @@ namespace vr::abr {
         if (target < applied_kbps_) {
           note_restore_step_cut(now);  // §VR-ABR-RESTORE-STEP：這一刀真的把碼率降下來了
         }
+        if (wan_settle_.count() > 0) {  // §VR-ABR-WAN：新碼率從這一刻起才送出去
+          wan_settle_until_ = now + wan_settle_;
+          wan_settle_ = {};
+        }
         applied_kbps_ = target;
         state_ = fast_state_e::hold;
         return target;
@@ -1151,6 +1282,19 @@ namespace vr::abr {
           state_ = fast_state_e::healthy;
           hold_until_ = now;
           last_reason_ = "persistent-revert";
+          return target;
+        }
+      }
+
+      // 1''. §VR-ABR-WAN：外地路徑的起始碼率（或發現其實是區網，還原）
+      if (wan_start_ > 0) {
+        const int target = std::min(wan_start_, effective_cap_kbps(now));
+        wan_start_ = 0;
+        // 起始碼率只往下壓、還原只往上拉：第一個 tick 之前若已經排過一刀，不可以再把它抬回來
+        if (remote_ ? target < applied_kbps_ : target > applied_kbps_) {
+          applied_kbps_ = target;
+          current_target_kbps_ = target;
+          last_reason_ = remote_ ? "wan-start" : "wan-start-undo";
           return target;
         }
       }
@@ -1241,6 +1385,7 @@ namespace vr::abr {
 
           const auto interval = get_ramp_interval();
           const int step = calculate_ramp_step(interval);
+          wan_ramp_at_ = now;
           int new_target = applied_kbps_ + step;
           const char *reason = "ramp-clean";
           // §VR-ABR-TRIM-PROP（回程）：這個碼率是 quality-trim 收下來的（不是網路塞車降的），畫面一變複雜、QP 回到飽和門檻
@@ -1287,6 +1432,9 @@ namespace vr::abr {
 
     bool is_congested(steady::time_point now) const {
       const bool owd = owd_active(now);
+      if (remote_ && owd) {
+        return remote_queue_ms(now) >= k_wan_queue_busy_ms;  // §VR-ABR-WAN
+      }
       const auto &t = owd ? owd_trend_ : trend_;
       if (!(t.state() == trend_state_e::overuse || t.overuse_recently(now, k_fast_delay_overuse_recent_window))) {
         return false;
@@ -1441,7 +1589,51 @@ namespace vr::abr {
       return last_congested_kbps_ == 0 || applied_kbps_ < static_cast<int>(0.8 * last_congested_kbps_);
     }
 
+    /// §VR-ABR-WAN：單向延遲的基準（往上只慢慢放寬）與最近一小段的樣本
+    void note_remote_owd(double owd_ms, steady::time_point now) {
+      if (wan_owd_.empty() && wan_owd_floor_ms_ <= 0.0) {
+        wan_owd_floor_ms_ = owd_ms;
+      } else if (!wan_owd_.empty() && now > wan_owd_.back().first) {
+        wan_owd_floor_ms_ += k_wan_floor_leak_ms_per_s * std::min(5.0, std::chrono::duration<double>(now - wan_owd_.back().first).count());
+      }
+      wan_owd_floor_ms_ = std::min(wan_owd_floor_ms_, owd_ms);
+      wan_owd_.emplace_back(now, owd_ms);
+      while (now - wan_owd_.front().first > k_wan_queue_window) {
+        wan_owd_.pop_front();
+      }
+    }
+
+    /// §VR-ABR-WAN：外地線路每秒回升的比例。還沒塞過：快速探頂；塞車點以下：很快回去；塞車點附近：停一段時間再越探越快
+    double remote_ramp_rate(steady::time_point now) const {
+      if (wan_ref_kbps_ <= 0) {
+        return 0.25;
+      }
+      if (applied_kbps_ < 0.85 * wan_ref_kbps_) {
+        return 0.20;
+      }
+      const double over = std::chrono::duration<double>(now - wan_cut_at_ - wan_plateau_).count();
+      return over <= 0.0 ? 0.005 : std::min(0.12, 0.03 * std::pow(1.2, over));
+    }
+
+    /// §VR-ABR-WAN：外地線路的一刀。同一點附近又塞＝這就是容量，下次探測隔更久
+    void note_remote_cut(int capacity_kbps, steady::time_point now) {
+      const bool same = wan_ref_kbps_ > 0 && capacity_kbps >= 0.8 * wan_ref_kbps_ && capacity_kbps <= 1.25 * wan_ref_kbps_;
+      if (!same) {
+        wan_plateau_ = k_wan_plateau;
+      } else if (now - wan_cut_at_ > k_fast_congest_episode) {  // 同一次塞車的後續刀不算「又塞一次」
+        wan_plateau_ = std::min<std::chrono::seconds>(wan_plateau_ * 2, k_wan_plateau_max);
+      }
+      if (capacity_kbps < k_wan_low_kbps) {
+        wan_plateau_ = std::min<std::chrono::seconds>(wan_plateau_, k_wan_plateau_max_low);
+      }
+      wan_ref_kbps_ = capacity_kbps;
+      wan_cut_at_ = now;
+    }
+
     std::chrono::milliseconds get_ramp_interval() const {
+      if (remote_) {
+        return std::chrono::milliseconds(remote_ramp_rate(last_tick_) >= 0.02 ? 250 : 1000);  // §VR-ABR-WAN
+      }
       double base = trend_.base_ms();
       int base_int = (base > 0.0) ? static_cast<int>(std::round(4.0 * base)) : 250;
       int interval_ms = std::clamp(base_int, 250, 1000);
@@ -1452,6 +1644,11 @@ namespace vr::abr {
     }
 
     int calculate_ramp_step(std::chrono::milliseconds interval) const {
+      if (remote_) {
+        // §VR-ABR-WAN：照實際經過的時間算（tick 約 500 ms 一次，用名目間隔會慢一半）
+        const double sec = wan_ramp_at_ == steady::time_point {} ? 0.25 : std::clamp(std::chrono::duration<double>(last_tick_ - wan_ramp_at_).count(), 0.1, 1.0);
+        return std::max(50, static_cast<int>(std::round(applied_kbps_ * remote_ramp_rate(last_tick_) * sec)));
+      }
       if (is_multiplicative_ramp()) {
         double sec = interval.count() / 1000.0;
         // §ABR-PATH-UPGRADE：剛換到更好的路，新容量還不知道，探快一點
@@ -1588,6 +1785,7 @@ namespace vr::abr {
         return;
       }
       if (now < lr_disabled_until_) return;
+      if (remote_) return;  // §VR-ABR-WAN：外地線路本來就有零星丟包，跟碼率有關時收送速率會看到
       if (now < persist_off_until_) return;  // §ABR-PERSIST-VERIFY：已判定丟包跟碼率無關，這條規則同樣不降
       if (static_cast<int>(loss_rate_events_.size()) < k_fast_loss_rate_threshold) return;
       // 要「持續」：最早一筆至少 10 秒前，短時間的密集丟包交給 persistent／延遲規則
@@ -1696,6 +1894,12 @@ namespace vr::abr {
       if (sev == severity_e::moderate && now < hold_until_) {
         return;
       }
+      // §VR-ABR-WAN：上一刀之後，佇列要排空、丟包與收送速率的回報也要時間才會反映新碼率。這段時間的訊號講的是舊碼率，
+      // 再砍就是同一件事算好幾次（12-04：0.84 秒內用同一筆收送速率連砍四刀，75 → 9 Mbps）
+      const bool local_reason = std::strcmp(reason, "decode-overload") == 0 || std::strcmp(reason, "latch-slack-late") == 0;
+      if (remote_ && !local_reason && now < wan_settle_until_) {
+        return;
+      }
       // §VR-NETSEL-HOLD：頭盔正在切網路——丟包、延遲、送達率都是切換本身造成的，不是塞車。解碼過載也擋：
       // 11-08 晚實測接回家用 Wi-Fi 時畫面一次湧進來，解碼 p95 跟著拉高，decode-overload 連降五刀 70→11 Mbps
       if (net_switch_active(now)) {
@@ -1741,7 +1945,7 @@ namespace vr::abr {
       }
 
       // 防振盪：RAMP 中 5 秒內又降碼 -> 上限暫時壓到 applied × 0.85 維持 30 秒
-      if (state_ == fast_state_e::ramp && ramp_start_ != steady::time_point {} &&
+      if (!remote_ && state_ == fast_state_e::ramp && ramp_start_ != steady::time_point {} &&  // §VR-ABR-WAN：外地改由停留時間管
           now - ramp_start_ <= k_fast_anti_osc_window) {
         penalty_cap_ = std::max(floor_kbps(), static_cast<int>(applied_kbps_ * k_fast_anti_osc_cap_factor));
         penalty_until_ = now + k_fast_anti_osc_duration;
@@ -1758,7 +1962,7 @@ namespace vr::abr {
 
       int new_target = applied_kbps_;
       bool is_delay_trend = (std::strcmp(reason, "delay-trend") == 0 || std::strcmp(reason, "owd-trend") == 0);
-      bool is_congestion_cut = (is_delay_trend ||
+      bool is_congestion_cut = (is_delay_trend || std::strcmp(reason, "owd-queue") == 0 ||
                                 std::strstr(reason, "+delay") != nullptr ||
                                 std::strstr(reason, "+persistent") != nullptr);
 
@@ -1821,6 +2025,24 @@ namespace vr::abr {
         } else {
           new_target = static_cast<int>(applied_kbps_ * 0.90f);
         }
+      }
+
+      // §VR-ABR-WAN：外地線路一刀降到「實際送達量的九成」，佇列越深再多降一點讓它排空；拿不到送達量才用固定比例
+      if (remote_ && !local_reason) {
+        const double queue_ms = remote_queue_ms(now);
+        int capacity = applied_kbps_;
+        double factor = 0.80;
+        if (last_rates_time_ != steady::time_point {} && now - last_rates_time_ <= k_fast_rates_fresh_window && recv_kbps_ > 0) {
+          capacity = std::min(applied_kbps_, static_cast<int>(recv_kbps_ / wan_overhead_));
+          factor = 0.90 * (1.0 - std::min(0.20, queue_ms / 600.0)) * capacity / applied_kbps_;
+        }
+        new_target = static_cast<int>(std::round(applied_kbps_ * std::clamp(factor, 0.40, 0.92)));
+        note_remote_cut(std::max(capacity, new_target), now);
+        wan_refined_ = false;
+        wan_cut_queue_ms_ = queue_ms;
+        wan_cut_recv_kbps_ = recv_kbps_;
+        wan_settle_ = k_wan_settle + std::chrono::milliseconds(std::clamp(static_cast<int>(trend_.base_ms() + 4.0 * queue_ms), 0, 1000));
+        wan_settle_until_ = now + std::chrono::seconds(2);  // 真正套用時（tick）才起算；這裡先擋住，免得還沒套用又排一刀
       }
 
       const int eff_cap = effective_cap_kbps(now);
@@ -2002,6 +2224,26 @@ namespace vr::abr {
 
     steady::time_point decode_tight_until_{};
     int consecutive_decode_overload_ = 0;
+
+    // §VR-ABR-WAN
+    bool far_peer_ = false;
+    bool remote_ = false;                       ///< 目前用外地規則
+    steady::time_point remote_seen_ {};
+    int wan_start_ = 0;                         ///< 下一個 tick 要套用的起始碼率（0＝沒有）
+    int wan_start_from_kbps_ = 0;               ///< 壓低之前的起始碼率
+    std::deque<std::pair<steady::time_point, double>> wan_owd_;  ///< 最近 k_wan_queue_window 的單向延遲
+    double wan_owd_floor_ms_ = 0.0;
+    int wan_ref_kbps_ = 0;                      ///< 上次塞車時的碼率（0＝還沒塞過）
+    bool wan_refined_ = false;                  ///< 上一刀已經照新的收到量補正過
+    double wan_cut_queue_ms_ = 0.0;             ///< 上一刀當時的常駐佇列
+    int wan_cut_recv_kbps_ = 0;                 ///< 上一刀當時收到的線上流量
+    int wan_rebases_ = 0;                       ///< 把較高的延遲當成新基準的次數
+    double wan_overhead_ = 1.2;                 ///< 線上流量 ÷ 影像碼率（FEC 與補包）
+    steady::time_point wan_cut_at_ {};
+    steady::time_point wan_settle_until_ {};
+    std::chrono::milliseconds wan_settle_ {};   ///< 排好還沒套用的那一刀，套用後要等多久（0＝沒有）
+    steady::time_point wan_ramp_at_ {};
+    std::chrono::seconds wan_plateau_ = k_wan_plateau;
 
     // §RATE-UNIFIED 第 0 期
     steady::time_point repair_tight_until_ {};  ///< 這之前補包量算大（停止回升）

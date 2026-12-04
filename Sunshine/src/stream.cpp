@@ -676,6 +676,9 @@ namespace stream {
       uint64_t abrRxBytesWin = 0;    ///< 這個速率視窗 client 回報收到的位元組
       uint64_t abrTxBytesWinStart = 0;
       std::chrono::steady_clock::time_point abrRateWinStart {};
+      uint32_t abrFbLastFrame = 0;   ///< §VR-ABR-WAN：收包報告涵蓋到哪一幀（0＝還沒有）
+      int abrFbFramesExpected = 0;   ///< §VR-ABR-WAN：這個速率視窗應該有報告的幀數／實際有報告的幀數
+      int abrFbFramesGot = 0;
       int abrFeedbackRecs = 0;       ///< 10 s 統計：收到幾筆幀紀錄
       int abrFeedbackMiss = 0;       ///< 10 s 統計：對不到送出紀錄的幀
       std::chrono::steady_clock::time_point vrRepairHoldLog{};  // 「補包量大、暫停回升」的 log 節流（握 abrMutex）
@@ -2416,7 +2419,16 @@ namespace stream {
   /**
    * @brief 處理一筆 0x5507/09 LOSS（control 執行緒、QUIC IO 執行緒，或 §VR-LINK-CTRL 的連線接收執行緒）。
    */
-  static void vr_handle_loss(session_t *session, ::vr::session_state_t &vr_state, const VIPLE_VR_TLV_LOSS &loss) {
+  static void vr_handle_loss(session_t *session, ::vr::session_state_t &vr_state, const VIPLE_VR_TLV_LOSS &rx) {
+    // §VR-LOSS-SANE（2026-12-05）：掉的幀不可能比已經編到的還新。client 把別的資料當成影像讀出亂數幀號時，會報出幾十億張，
+    // 夾成 10 萬張仍然被當成長斷訊、碼率一路砍到底。log 照印 client 送來的原始值
+    VIPLE_VR_TLV_LOSS loss = rx;
+    if (const uint32_t next = vr_state.next_frame(); next != 0 && static_cast<int32_t>(loss.lastLost - next) >= 0) {
+      loss.lastLost = next - 1;
+      if (static_cast<int32_t>(loss.lastLost - loss.firstLost) < 0) {
+        loss.firstLost = loss.lastLost;
+      }
+    }
     const auto action = vr_state.on_loss(loss.firstLost, loss.lastLost, loss.reason);
     switch (action) {
       case ::vr::loss_action_e::new_wave:
@@ -2464,8 +2476,8 @@ namespace stream {
 
     std::uint32_t suppressed = 0;
     if (vr_state.loss_log_gate(suppressed)) {
-      BOOST_LOG(info) << "[VIPLE-VR-LOSS] rx first=" << loss.firstLost
-                      << " last=" << loss.lastLost
+      BOOST_LOG(info) << "[VIPLE-VR-LOSS] rx first=" << rx.firstLost
+                      << " last=" << rx.lastLost
                       << " reason=" << (int) loss.reason
                       << " -> " << ::vr::loss_action_name(action)
                       << (t_ctrl_via_quic ? " viaQuic" : "")
@@ -2915,12 +2927,19 @@ namespace stream {
     const bool clk_ready = cs.has_value() && cs->ready;
     const int64_t clk_offset_us = clk_ready ? (cs->offset_ns / 1000) : 0;
 
+    // §VR-ABR-WAN：報告只列收齊的幀，救不回的幀另外給張數。那些是真的沒收到，不是報告在上行丟了，不可以拿來補回收到量
+    v.abrFbFramesGot += hdr.droppedFrames;
     for (std::size_t i = 0; i < n; ++i) {
       VIPLE_VR_FRAME_FEEDBACK_REC rec;
       std::memcpy(&rec, body + sizeof(hdr) + i * sizeof(rec), sizeof(rec));
       v.abrRxBytesWin += rec.bytes;
       ++v.abrFeedbackRecs;
       const uint32_t frame = hdr.baseFrame + rec.frameDelta;
+      if (frame > v.abrFbLastFrame) {  // §VR-ABR-WAN：報告在上行丟掉時幀號會跳，收送速率要知道漏了幾幀
+        v.abrFbFramesExpected += v.abrFbLastFrame != 0 ? (int) std::min<uint32_t>(frame - v.abrFbLastFrame, 1000) : 1;
+        v.abrFbLastFrame = frame;
+      }
+      ++v.abrFbFramesGot;
       const auto &slot = v.abrTx[frame & 2047];
       if (slot.frame.load(std::memory_order_acquire) != frame) {
         ++v.abrFeedbackMiss;
@@ -3030,15 +3049,21 @@ namespace stream {
         v.abrRateWinStart = now;
         v.abrTxBytesWinStart = v.abrTxBytes.load(std::memory_order_relaxed);
         v.abrRxBytesWin = 0;
+        v.abrFbFramesExpected = v.abrFbFramesGot = 0;
       } else if (now - v.abrRateWinStart >= std::chrono::milliseconds(500)) {
         const double sec = std::chrono::duration<double>(now - v.abrRateWinStart).count();
         const uint64_t tx = v.abrTxBytes.load(std::memory_order_relaxed);
         const int recvKbps = (int) (v.abrRxBytesWin * 8.0 / 1000.0 / sec);
         const int sendKbps = (int) ((tx - v.abrTxBytesWinStart) * 8.0 / 1000.0 / sec);
-        v.vrAbrFast->on_rates(recvKbps, sendKbps, now);
+        v.vrAbrFast->on_rates(recvKbps, sendKbps, now, v.abrFbFramesExpected, v.abrFbFramesGot);
         v.abrRateWinStart = now;
         v.abrTxBytesWinStart = tx;
         v.abrRxBytesWin = 0;
+        v.abrFbFramesExpected = v.abrFbFramesGot = 0;
+      }
+      // §VR-ABR-WAN：外地線路排了一刀就馬上套用，等下一個 500 ms 的 tick 佇列還會再長（區網恆為 false）
+      if (v.vrAbrFast->remote_cut_pending()) {
+        run_abr_aimd(session, 0, 0, "fast-loss");
       }
     }
 
@@ -3737,6 +3762,7 @@ namespace stream {
                         << (f.loss_rate_disabled(now) ? "(off)" : "")
                         << " persist=" << f.persistent_reverts() << '/' << f.persistent_skips() << (f.persistent_disabled(now) ? "(off)" : "") << " outageSkips=" << f.shortfall_outage_skips() << " outageHold=" << f.outage_holds() << '/' << f.outage_hold_skips()
                         << " lastCong=" << f.last_congested_kbps() << '/' << f.effective_congested_kbps()
+                        << (f.remote() ? std::format(" wan={}/{:.0f}ms/{}", f.remote_ref_kbps(), f.remote_queue_ms(now), f.remote_rebases()) : std::string {})  // §VR-ABR-WAN：塞車點／常駐佇列／改基準次數
                         << " owdStall=" << f.owd_stall_skips()
                         << " netSwitchSkips=" << f.net_switch_skips()
                         // §RATE-UNIFIED：rttSevere＝舊 RTT 絕對門檻交給控制器後「降了／判成只有上行塞而沒降」的累計次數；
@@ -4106,6 +4132,10 @@ namespace stream {
       // 半速時實際送出的量，線上流量不會一下翻倍，之後照 RAMP 往上爬。rate_div() 是編碼端已套用的分頻
       {
         auto &f = *session->video.vrAbrFast;
+        // §VR-ABR-WAN：往返時間的基線決定用區網還是外地的規則；要在 tick 之前（第一輪決定起始碼率）
+        if (session->video.abrRttSampled) {
+          f.update_remote((int) abr_rtt_baseline(session), abrNow);
+        }
         const int div = std::max(1, session->vr->rate_div());
         const int before = f.applied_kbps();
         f.set_cap_kbps(singleLink ? std::min(maxBr, kVrSingleLinkCapKbps) : maxBr);
@@ -4126,6 +4156,9 @@ namespace stream {
           // 複核 abr-3：vr_abr_experimental 關著時 on_path_upgraded 什麼都不做，log 不可以寫成已經清掉記憶、加速回升
           if (config::vr.abr_experimental) {
             BOOST_LOG(info) << "[VIPLE-VR-ABR-FAST] path upgraded (relay -> direct): congestion memory cleared, fast ramp for 30 s from "
+                            << session->video.vrAbrFast->applied_kbps() << " kbps";
+          } else if (session->video.vrAbrFast->remote()) {
+            BOOST_LOG(info) << "[VIPLE-VR-ABR-FAST] path upgraded (relay -> direct): WAN congestion point cleared, probing up again from "
                             << session->video.vrAbrFast->applied_kbps() << " kbps";
           } else {
             BOOST_LOG(info) << "[VIPLE-VR-ABR-FAST] path upgraded (relay -> direct) at " << session->video.vrAbrFast->applied_kbps()
@@ -4464,8 +4497,9 @@ namespace stream {
     // 丟到 8% 以上（斷訊級）照舊降；真的送不動但延遲沒漲（限速器直接丟）由控制器的 persistent 規則處理。
     // §ABR-ADAPT（審查）：VR 有控制器時舊 AIMD 的丟包降碼整個不走（> 8% 砍半會在無線空檔把碼率幾秒內打到底、和控制器的
     // RAMP 對砍）。塞車（延遲上升）或真的送不動由控制器自己降並進 HOLD；斷訊級（≥ 30%）仍照舊降，斷訊恢復邏輯靠它記下降碼前的值
+    // §VR-ABR-WAN：外地線路連斷訊級也只由控制器降。舊 AIMD 直接砍半不經過它的等待時間，會和控制器剛降的那一刀疊在一起
     const bool vrRandomLoss = session->vr && session->video.vrAbrFast && effectiveLoss > 0 &&
-                              !(lossPct >= vr::abr::k_outage_loss_pct);
+                              (session->video.vrAbrFast->remote() || !(lossPct >= vr::abr::k_outage_loss_pct));
 
     if (fastBitrateChanged) {
       // §VR-ABR-FAST：本輪由反應式快速降碼率控制器主導 target
@@ -5296,7 +5330,8 @@ namespace stream {
             if (session->video.vrAbrFast && session->config.monitor.framerate > 0) {
               std::lock_guard<std::mutex> lk(session->video.abrMutex);
               // §VR-RATE-AUTO：半速時每張有兩個 host 週期可以解碼
-              session->video.vrAbrFast->on_decode((int) ct.decodeP95Us, 1000000 / session->config.monitor.framerate * vr_state->rate_div(), now);
+              session->video.vrAbrFast->on_decode((int) ct.decodeP95Us, 1000000 / session->config.monitor.framerate * vr_state->rate_div(), now,
+                                                  (int) ct.decodeP50Us);
             }
             const auto ms = [](int32_t us) {
               return std::format("{:.1f}", us / 1000.0);
@@ -8262,6 +8297,16 @@ namespace stream {
         if (config::vr.abr_experimental) {
           BOOST_LOG(info) << "[VIPLE-VR-ABR-FAST] experimental rules are ON (vr_abr_experimental)"sv;
         }
+        {
+          // §VR-ABR-WAN：公網位址或 Tailscale（100.64.0.0/10，net::from_address 把它算成 LAN）＝可能在外地；真的是不是再看往返時間
+          boost::system::error_code ec;
+          const auto addr = boost::asio::ip::make_address(session.control.expected_peer_address, ec);
+          if (!ec) {
+            const auto norm = net::normalize_address(addr);
+            const bool cgnat = norm.is_v4() && (norm.to_v4().to_uint() & 0xFFC00000u) == 0x64400000u;
+            session.video.vrAbrFast->set_far_peer(cgnat || net::from_address(session.control.expected_peer_address) == net::net_e::WAN);
+          }
+        }
         session.video.vrAbrFast->set_applied_kbps(session.video.adaptiveBitrateKbps.load() > 0 ? session.video.adaptiveBitrateKbps.load() : session.video.configuredBitrateKbps);
         // 2026-10-30 實測：頭盔這場沒開「自動調整位元率」，run_abr_aimd 一進去就 return，控制器降了 4 次都沒套用、
         // 149 Mbps 硬塞家用 Wi-Fi（每 10 s 救不回 68 張）。使用者要「體驗第一、寧可糊不要卡」→ VR 開了快速降碼就一律啟用
@@ -8479,6 +8524,15 @@ namespace stream {
           // 跟 nvhttp 的 srv_fruc 同一組條件：設定未關閉、這台機器的 Vulkan compute 建得起來。
           opt.game_mv = config::vr.fruc_srv != config::vr_t::fruc_srv_e::disabled && platf::vr_mv_vk::available();
 #endif
+          // §VR-MV-TRUNC（2026-12-05）：動態向量的資料報最多 VIPLE_VR_MV_DGRAM_MAX（1200 B）。2.0.421 以前的 client 影像接收緩衝只有
+          // 「影像封包大小＋16（加密時＋32）」，外地連線把封包縮到 1024 時收不下，切掉的向量封包被當成影像（亂數幀號），整場被
+          // LOSS／IDR 打爛、碼率一路砍到底。裝不下就不送向量，client 自己算光流補幀
+          if (const int mv_room = config.packetsize + 16 + ((config.encryptionFlagsEnabled & SS_ENC_VIDEO) ? 32 : 0);
+              opt.game_mv && mv_room < VIPLE_VR_MV_DGRAM_MAX) {
+            opt.game_mv = false;
+            BOOST_LOG(warning) << "[VIPLE-VR-MV-TX] client video buffer holds "sv << mv_room << " B (packet size "sv << config.packetsize
+                               << "), motion vector packets need "sv << VIPLE_VR_MV_DGRAM_MAX << " B: not sending them this session"sv;
+          }
           opt.video_uso = config::vr.multilink_uso;  // §PERF-1113：預設關
           opt.pace_spread_pct = std::max(config::vr.pace_spread_pct, 0);  // §VR-PACE：auto（−1）從「一次送完」開始，之後由 10 秒統計決定
           if (config::vr.pace_spread_pct < 0) {

@@ -2733,3 +2733,245 @@ TEST_F(VrAbrFastTest, Av1MappedQpTrimsLikeHevc) {
   EXPECT_EQ(c.cuts(), 0);
   EXPECT_EQ(c.state(), fast::fast_state_e::healthy);
 }
+
+// ==============================================================================
+// §VR-ABR-WAN（2026-12-04）：外地線路的規則
+// ==============================================================================
+namespace {
+  /// 一條外地連線：往返 20 ms、單向延遲 20 ms ＋ queue_ms，每 100 ms 一批收包報告、每 500 ms 一次收送速率與 tick
+  struct wan_link_t {
+    fast::fast_controller_t c{150000};
+    fast::steady::time_point t;
+    int cap = 75000;
+
+    explicit wan_link_t(fast::steady::time_point t0, int start_kbps = 148988, int rtt_ms = 20): t(t0) {
+      c.set_far_peer(true);
+      c.set_applied_kbps(start_kbps);
+      c.set_cap_kbps(cap);
+      c.on_rtt(rtt_ms, t);
+      c.update_remote(rtt_ms, t);
+      c.tick(t);
+    }
+
+    /// 跑 secs 秒；queue_ms(經過秒數) 是排隊延遲；recv 是收到／送出的比例
+    template<class Q>
+    void run(double secs, Q &&queue_ms, double recv = 1.0, int rtt_ms = 20) {
+      const auto begin = t;
+      for (int i = 0; i < static_cast<int>(secs * 10); ++i) {
+        t += 100ms;
+        c.on_rtt(rtt_ms, t);
+        for (int k = 0; k < 14; ++k) {
+          c.on_owd(10020.0 + queue_ms(std::chrono::duration<double>(t - begin).count()), t);
+        }
+        if (i % 5 == 4) {
+          const int send = static_cast<int>(c.applied_kbps() * 1.2);
+          c.on_rates(static_cast<int>(send * recv), send, t, 72, 72);
+        }
+        c.set_cap_kbps(cap);
+        c.update_remote(rtt_ms, t);
+        if (i % 5 == 4 || c.remote_cut_pending()) {
+          c.tick(t);
+        }
+      }
+    }
+  };
+}  // namespace
+
+// 開場 75 Mbps 塞爆：0.84 秒內四次嚴重丟包用的是同一筆收送速率。舊規則連砍四刀到 9 Mbps，外地規則只算一刀
+TEST_F(VrAbrFastTest, WanBurstOfLossReportsFromOneOverloadCutsOnce) {
+  auto replay = [&](bool remote) {
+    fast::fast_controller_t c(150000);
+    c.set_far_peer(remote);
+    c.set_cap_kbps(75000);
+    c.set_applied_kbps(75000);
+    c.on_rtt(20, t0);
+    c.tick(t0);  // 起始碼率已經決定（這裡要的就是在 75 Mbps 時塞爆）
+    c.update_remote(remote ? 20 : 1, t0 + 100ms);
+    c.on_rates(50000, 81000, t0 + 2300ms);  // 送 81、收 50（實際紀錄的比例 0.62）
+    for (const auto &[at, lost] : {std::pair {2370, 28}, {2600, 13}, {2615, 13}, {3000, 13}}) {
+      c.on_loss(lost, t0 + std::chrono::milliseconds(at));
+      c.tick(t0 + std::chrono::milliseconds(at));
+    }
+    return c.applied_kbps();
+  };
+  EXPECT_LT(replay(false), 16000);  // 區網規則（這一版不改）：同一件事算了好幾次
+  EXPECT_GT(replay(true), 30000);   // 實際送達 50 Mbps（含 FEC）的等級，不會掉到個位數
+}
+
+// 外地線路從 20 Mbps 起步，乾淨時幾秒內探到上限
+TEST_F(VrAbrFastTest, WanStartsLowAndProbesUpQuickly) {
+  wan_link_t l(t0);
+  EXPECT_TRUE(l.c.remote());
+  EXPECT_EQ(l.c.applied_kbps(), fast::k_wan_start_kbps);
+  EXPECT_STREQ(l.c.last_reason(), "wan-start");
+  l.run(9.0, [](double) { return 0.0; });
+  EXPECT_EQ(l.c.applied_kbps(), 75000);
+  EXPECT_EQ(l.c.cuts(), 0);
+}
+
+// 區網第一筆往返時間常是 16 ms（計時器粒度）：很快看到真正的值就還原起始碼率；換回區網規則
+TEST_F(VrAbrFastTest, WanStartIsUndoneWhenThePathTurnsOutToBeLan) {
+  wan_link_t l(t0, 148988, 16);
+  EXPECT_EQ(l.c.applied_kbps(), fast::k_wan_start_kbps);
+  l.c.update_remote(1, t0 + 600ms);
+  const auto r = l.c.tick(t0 + 600ms);
+  ASSERT_TRUE(r.has_value());
+  EXPECT_EQ(*r, 75000);
+  EXPECT_FALSE(l.c.remote());
+  // 位址是區網時，第一筆 16 ms 根本不會進外地規則
+  fast::fast_controller_t lan(150000);
+  lan.set_applied_kbps(148988);
+  lan.update_remote(16, t0);
+  EXPECT_FALSE(lan.remote());
+}
+
+// 畫面還在載入（幾乎沒有流量）：不往上加，不然一進遊戲就用沒驗證過的碼率塞爆線路
+TEST_F(VrAbrFastTest, WanDoesNotProbeWhileTheStreamIsIdle) {
+  wan_link_t l(t0);
+  for (int i = 1; i <= 40; ++i) {
+    const auto t = t0 + i * 250ms;
+    l.c.on_owd(10020.0, t);
+    l.c.on_rates(2000, 2000, t);
+    l.c.tick(t);
+  }
+  EXPECT_LE(l.c.applied_kbps(), 22000);
+  EXPECT_STREQ(l.c.ramp_block_reason(t0 + 10s), "idle");
+}
+
+// 常駐佇列（一直排著隊）降到實際送達量附近，排空後很快回到塞車點的八成以上；100 ms 停頓（會自己消）不降
+TEST_F(VrAbrFastTest, WanStandingQueueCutsToDeliveredRateButStallsDoNot) {
+  wan_link_t l(t0, 30000);
+  l.run(3.0, [](double) { return 0.0; });
+  const int before = l.c.applied_kbps();
+  l.run(6.0, [](double s) { return std::fmod(s, 1.0) < 0.2 ? 100.0 : 0.0; });  // 每秒一次停頓
+  EXPECT_EQ(l.c.cuts(), 0);
+  EXPECT_GE(l.c.applied_kbps(), before);
+
+  const int full = l.c.applied_kbps();
+  l.run(0.8, [](double s) { return 100.0 * s; }, 0.8);  // 佇列一直長、收到八成
+  EXPECT_EQ(l.c.cuts(), 1);
+  EXPECT_STREQ(l.c.last_reason(), "owd-queue");
+  EXPECT_LT(l.c.applied_kbps(), full * 0.80);
+  EXPECT_GT(l.c.applied_kbps(), full * 0.50);
+  const int capacity = l.c.remote_ref_kbps();
+  l.run(5.0, [](double) { return 0.0; });
+  EXPECT_GT(l.c.applied_kbps(), capacity * 0.80);
+  EXPECT_LT(l.c.applied_kbps(), capacity * 1.10);  // 停在塞車點附近，不會馬上衝回去
+}
+
+// 低碼率時塞過一次，線路變好之後不可以再一次只加 50 kbps 慢慢爬（12-04：2.6 → 5.9 Mbps 爬了三分半）
+TEST_F(VrAbrFastTest, WanRecoversFromALowCongestionPointWithinSeconds) {
+  wan_link_t l(t0, 5000);
+  l.run(0.8, [](double s) { return 100.0 * s; }, 0.7);
+  EXPECT_LT(l.c.applied_kbps(), 5000);
+  l.run(35.0, [](double) { return 0.0; });
+  EXPECT_GT(l.c.applied_kbps(), 20000);
+}
+
+// 上行丟掉收包報告（一則涵蓋 100 ms）不是送不動；真的收得少照樣降
+TEST_F(VrAbrFastTest, WanLostFeedbackReportIsNotAShortfall) {
+  wan_link_t l(t0, 15000);
+  l.run(2.0, [](double) { return 0.0; });
+  const int before = l.c.cuts();
+  for (int i = 1; i <= 8; ++i) {
+    l.t += 500ms;
+    l.c.on_rates(14400, 18000, l.t, 72, 57);  // 少了一則報告：只算到八成的幀
+    l.c.tick(l.t);
+  }
+  EXPECT_EQ(l.c.cuts(), before);
+  for (int i = 1; i <= 3; ++i) {
+    l.t += 500ms;
+    l.c.on_rates(14400, 18000, l.t, 72, 72);  // 報告都到了，真的少收兩成
+    l.c.tick(l.t);
+  }
+  EXPECT_EQ(l.c.cuts(), before + 1);
+}
+
+// 換到較遠的路（延遲多 40 ms、送的都收得到）：降過一次沒有用就把它當成新基準，不可以一路砍下去
+TEST_F(VrAbrFastTest, WanLongerRouteIsNotCutRepeatedly) {
+  wan_link_t l(t0, 30000);
+  l.run(3.0, [](double) { return 0.0; });
+  const int before = l.c.applied_kbps();
+  l.run(20.0, [](double) { return 40.0; });
+  EXPECT_LE(l.c.cuts(), 2);
+  EXPECT_GE(l.c.remote_rebases(), 1);
+  EXPECT_GT(l.c.applied_kbps(), before * 0.75);
+}
+
+// 解碼 p95 含排隊等待：中位數很低＝封包成批到達，不是解碼跟不上（區網也適用）；中位數也高才降
+TEST_F(VrAbrFastTest, DecodeQueueWaitWithLowMedianIsNotOverload) {
+  fast::fast_controller_t c(kConfigured100Mbps);
+  for (int i = 0; i < 5; ++i) {
+    c.on_decode(14203, 6944, t0 + i * 1s, 3017);  // 12-04 的實際數字
+  }
+  EXPECT_EQ(c.cuts(), 0);
+  EXPECT_STREQ(c.ramp_block_reason(t0 + 5s), "none");
+  c.on_decode(14203, 6944, t0 + 6s, 9000);
+  c.on_decode(14203, 6944, t0 + 7s, 9000);
+  EXPECT_EQ(c.cuts(), 1);
+  EXPECT_STREQ(c.last_reason(), "decode-overload");
+}
+
+// 區網：交不交往返時間基線，控制器的每一步都一樣
+TEST_F(VrAbrFastTest, LanDecisionsAreUnchangedByTheWanRules) {
+  fast::fast_controller_t a(150000), b(150000);
+  b.set_far_peer(true);  // 在家用 Tailscale 位址連、實際走區網
+  for (auto *c : {&a, &b}) {
+    c->set_cap_kbps(150000);
+    c->set_applied_kbps(148988);
+  }
+  for (int i = 0; i < 600; ++i) {
+    const auto t = t0 + i * 100ms;
+    b.update_remote(1, t);
+    for (auto *c : {&a, &b}) {
+      c->on_rtt(1 + i % 3, t);
+      c->on_owd(10002.0 + (i > 200 && i < 220 ? (i - 200) * 8.0 : 0.0), t);
+      if (i % 5 == 0) {
+        c->on_rates(i > 200 && i < 220 ? 120000 : 160000, 160000, t, 72, i == 300 ? 40 : 72);
+      }
+      if (i == 210 || i == 212) {
+        c->on_loss(13, t);
+      }
+    }
+    EXPECT_EQ(a.tick(t), b.tick(t)) << "step " << i;
+    ASSERT_EQ(a.applied_kbps(), b.applied_kbps()) << "step " << i;
+  }
+  EXPECT_GT(a.cuts(), 0);
+}
+
+// 開場的低起始碼率不可以被「斷訊恢復」推翻：呼叫端把壓低之前的 148988 當成降碼前的值，黑畫面期間一次短斷訊之後
+// 會要求拉回去，舊行為是一步拉到一半（74 Mbps），又把線路塞爆
+TEST_F(VrAbrFastTest, WanStartIsNotUndoneByAnOutageRestore) {
+  wan_link_t l(t0);
+  ASSERT_EQ(l.c.applied_kbps(), fast::k_wan_start_kbps);
+  l.run(1.6, [](double) { return 0.0; });
+  EXPECT_EQ(l.c.on_outage_restored(148988, l.t, t0 + 600ms), 0);
+  EXPECT_LT(l.c.applied_kbps(), 40000);
+}
+
+// 下行塞車而救不回的幀會出現在報告的張數裡（呼叫端把它算成有報告）：收到量不可以被補回去，照樣要降
+TEST_F(VrAbrFastTest, WanFramesLostOnTheDownlinkAreStillAShortfall) {
+  wan_link_t l(t0, 15000);
+  l.run(2.0, [](double) { return 0.0; });
+  const int before = l.c.cuts();
+  for (int i = 1; i <= 3; ++i) {
+    l.t += 500ms;
+    l.c.on_rates(12600, 18000, l.t, 72, 72);  // 72 張裡有 20 張救不回：張數齊全，收到量少三成
+    l.c.tick(l.t);
+  }
+  EXPECT_GT(l.c.cuts(), before);
+}
+
+// 同城光纖（往返 9 ms）也會塞；只有對方是公網或 Tailscale 位址時才用較低的門檻
+TEST_F(VrAbrFastTest, WanRulesCoverShortRoundTripsToAFarPeer) {
+  fast::fast_controller_t far_c(150000), near_c(150000);
+  far_c.set_far_peer(true);
+  for (int i = 0; i < 100; ++i) {
+    far_c.update_remote(9, t0 + i * 100ms);
+    near_c.update_remote(9, t0 + i * 100ms);
+  }
+  EXPECT_TRUE(far_c.remote());
+  EXPECT_FALSE(near_c.remote());
+  far_c.update_remote(2, t0 + 11s);
+  EXPECT_FALSE(far_c.remote());
+}
