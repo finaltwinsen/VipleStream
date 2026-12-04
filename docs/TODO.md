@@ -55,14 +55,10 @@
 - **要做**：更新流程改成不經 PowerShell 編碼指令（例如執行中的 exe 先改名，由程式自己解壓覆蓋，再啟動新版）；程式碼簽章；
   每次被判就向 Microsoft 送誤判（一個雜湊送一次）；README 的安裝段加一句「被防毒移走時怎麼辦」。
 
-### 介面翻譯缺口（發佈當天才發現，這一版沒補）
+### 發佈前的翻譯檢查
 
-- 最近一次補翻譯之後才加或改過原文的字串，在所有語系（含繁中）都顯示英文：補幀方式選單的 `Generic Compute (fallback — …)` 與
-  `Server-assisted (recommended — …)` 兩項和整段說明、VR 算圖比例的提示（`Render scale: …` 與七種原因）、
-  `This device has no 8-bit AV1, HEVC, or H.264 video decoder for VR streaming.`。做法：`lupdate` → 補翻 30 個語系 → `lrelease`
-  （`.qm` 入 git）→ 重建三個 Qt client。
-- 影片瀏覽器的「Play in VR」繁中是「在 VR 中遊玩」（和遊戲清單同一句原文、被沿用），應該是「在 VR 中播放」；README 目前照介面上的字寫。
-- 發佈前的檢查要加一步：比對程式裡 `qsTr()`／`tr()` 的原文與 `.ts`，有缺就先補再做最後一次建置。
+- 2.0.417 發佈時有 18 句介面文字在所有語系都是英文；2.0.423 已補齊（30 個語系 883 句全滿，影片瀏覽器的「Play in VR」也改成「播放」）。
+- 還沒自動化：發佈前要比對程式裡 `qsTr()`／`tr()` 的原文與 `.ts`（`lupdate` 跑完 `Found … (N new …)` 的 N 要是 0），有缺就先補再做最後一次建置。
 
 ### 已確認、這一版沒修的問題
 
