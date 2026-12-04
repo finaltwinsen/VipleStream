@@ -23,7 +23,7 @@ How VipleStream compares with Steam's built-in streaming (Steam Link / Remote Pl
 | **Internet play without port forwarding or VPN** | ✓ relay + UDP hole punching; Tailscale-aware | ✓ 2D (Remote Play); VR: home network only (no official internet VR) | Needs port forwarding, UPnP or a VPN |
 | **Several network paths at once** | ✓ 2D: one full copy per link on the local network (automatic; Windows host, PC and Steam Frame clients), otherwise MP-QUIC multi-path when "Enable MP-QUIC multipath transport" is on; VR: one full copy per link | ✓ VR: adapter + Wi-Fi | — |
 | **Adaptive bitrate** | ✓ delay trend + loss type | ✓ automatic bitrate selection | — (fixed bitrate) |
-| **Frame interpolation on 2D clients** | ✓ Windows (D3D11 / Vulkan), Linux (Vulkan), Android | — | — |
+| **Frame interpolation** | ✓ 2D: Windows (D3D11 / Vulkan), Linux (Vulkan), Android<br>✓ VR: half-rate stream with the in-between frames synthesized on the headset | 2D: —<br>VR: not stated for streaming (SteamVR has Motion Smoothing; Valve does not say whether it applies when streaming to the Frame) | — |
 | **Steam library auto-import, account switching** | ✓ | (native) | Manual app list |
 | **Frame controllers as a gamepad in VR games that ignore VR controllers** | ✓ virtual Xbox 360 pad, chosen from the game's Steam store category, 2.0.68+ | ✓ generic gamepad, SteamVR 2.18+ (Oct 2026); Valve has not said how games are detected | — |
 | **Video player in the headset (files, PC folders, URLs, YouTube; 2D/3D/180°/360°)** | ✓ | No built-in player documented for the Frame (SteamVR Media Player is a PC feature); third-party apps exist | — |
@@ -35,7 +35,7 @@ How VipleStream compares with Steam's built-in streaming (Steam Link / Remote Pl
 ### Which one should I use?
 
 - **Steam built-in** is the zero-setup choice when you only play Steam games at home and are happy with what it offers.
-- **VipleStream** fits when you want to play from outside without opening ports, use several networks at once, stream to Android or Linux devices with frame interpolation, or watch videos in the headset. It also helps when you want to see and tune everything yourself (logs, host settings, source).
+- **VipleStream** fits when you want to play from outside without opening ports, use several networks at once, stream to Android or Linux devices, get frame interpolation in 2D and in VR, or watch videos in the headset. It also helps when you want to see and tune everything yourself (logs, host settings, source).
 - **Sunshine + Moonlight** is the choice for the widest range of client devices (iOS, Apple TV, smart TVs). VipleStream clients and hosts interoperate with them.
 
 ## Components
@@ -210,7 +210,7 @@ More: [`docs/setup_guide.md`](docs/setup_guide.md) (configuration and troublesho
 ## Features beyond upstream
 
 **Steam Frame / VR**
-- PC VR streaming with its own SteamVR driver; pose prediction, latency-aware pacing, adaptive buffer (1 or 2 frames), eye-tracked foveated streaming (two pictures per eye, selectable size), automatic half rate on an unstable network, half-rate streaming with frame synthesis.
+- PC VR streaming with its own SteamVR driver; pose prediction, latency-aware pacing, adaptive buffer (1 or 2 frames), eye-tracked foveated streaming (two pictures per eye, selectable size), automatic half rate on an unstable network, and frame interpolation in VR: at half rate the headset synthesizes the in-between frames from motion vectors computed by the host (Windows host, 2.0.417+), from the game's own motion vectors (UEVR plugin, built from source), or from its own optical flow.
 - Multi-link: one full copy of the stream per network link (home Wi-Fi, the headset hotspot to the host's adapter, Ethernet), with repair requests that follow the measured round trip.
 - Full VR interface on the headset with one game list (no mode to pick), a video player, Frame controllers exposed as Frame controllers (with hand skeleton, 2.0.68+), Xbox controller mode with steering-wheel emulation, headset microphone, a network test that chooses between home Wi-Fi and the adapter, low-battery icon.
 - Coexists with Steam's own streaming: when Steam Link asks for SteamVR, the host hands it over.
@@ -221,7 +221,7 @@ More: [`docs/setup_guide.md`](docs/setup_guide.md) (configuration and troublesho
 - Adaptive bitrate driven by delay trend and loss classification; Tailscale relay-to-direct recovery.
 
 **Image**
-- Frame interpolation (FRUC): "Server-assisted" (the host computes motion before encoding, light on any client GPU; the default interpolation method on Windows and Linux clients, an option on Android), plus the client's own engines on Windows (D3D11: generic compute, NVIDIA Optical Flow, DirectML / NCNN RIFE; Vulkan renderer), Linux (Vulkan) and Android (OpenGL ES; Vulkan is experimental).
+- Frame interpolation for 2D streams (FRUC): "Server-assisted" (the host computes motion before encoding, light on any client GPU; the default interpolation method on Windows and Linux clients, an option on Android), plus the client's own engines on Windows (D3D11: generic compute, NVIDIA Optical Flow, DirectML / NCNN RIFE; Vulkan renderer), Linux (Vulkan) and Android (OpenGL ES; Vulkan is experimental).
 - HDR on Android; PyroWave wavelet codec for very low latency on a local network (chosen by hand, never picked automatically; Windows, Linux and Steam Frame clients).
 
 **Steam & host**
@@ -318,7 +318,7 @@ VipleStream 與 Steam 內建串流（Steam Link／遠端暢玩，含串流到 St
 | **外網免轉送連接埠、免 VPN** | ✓ 中繼＋UDP 打洞，認得 Tailscale | ✓ 2D（遠端暢玩）；VR 只在家用網路（官方沒有外網 VR） | 要轉送連接埠、UPnP 或 VPN |
 | **同時走多條網路** | ✓ 2D：區域網路內自動每條連線各送一份（Windows 主機、電腦版與 Steam Frame 用戶端），其他情況可開啟「啟用 MP-QUIC 多路徑傳輸」走 MP-QUIC 多路徑；VR：每條連線各送一份 | ✓ VR：串流轉接器＋Wi-Fi | — |
 | **自適應碼率** | ✓ 看延遲趨勢與丟包類型 | ✓ 自動選擇碼率 | —（固定碼率） |
-| **2D 用戶端補幀** | ✓ Windows（D3D11／Vulkan）、Linux（Vulkan）、Android | — | — |
+| **補幀** | ✓ 2D：Windows（D3D11／Vulkan）、Linux（Vulkan）、Android<br>✓ VR：半速串流，由頭盔補出中間的畫面 | 2D：—<br>VR：官方資料沒有提到（SteamVR 有 Motion Smoothing，Valve 沒有說明串流到 Frame 時是否生效） | — |
 | **自動匯入 Steam 遊戲、切換 Steam 帳號** | ✓ | （本來就是 Steam） | 手動加入程式 |
 | **不用 VR 手把的 VR 遊戲把 Frame 手把當一般手把** | ✓ 虛擬 Xbox 360 手把，依遊戲的 Steam 商店分類自動判斷，2.0.68 起 | ✓ 通用手把，SteamVR 2.18 起（2026-10）；Valve 沒說明怎麼判斷遊戲 | — |
 | **頭盔影片播放（本機、PC 資料夾、網址、YouTube；2D／3D／180°／360°）** | ✓ | 沒有 Frame 內建播放器的官方資料（SteamVR Media Player 是 PC 端功能）；有第三方 app | — |
@@ -330,7 +330,7 @@ VipleStream 與 Steam 內建串流（Steam Link／遠端暢玩，含串流到 St
 ### 該用哪一個？
 
 - **Steam 內建串流**：只在家玩 Steam 遊戲、現有功能就夠用時，免設定最省事。
-- **VipleStream**：想從外面連回家又不想開連接埠、想同時用多條網路、要串流到 Android 或 Linux 裝置並補幀，或要在頭盔看影片時適合；想自己看 log、調主機設定、讀原始碼的也適合。
+- **VipleStream**：想從外面連回家又不想開連接埠、想同時用多條網路、要串流到 Android 或 Linux 裝置、2D 與 VR 都要補幀，或要在頭盔看影片時適合；想自己看 log、調主機設定、讀原始碼的也適合。
 - **Sunshine＋Moonlight**：需要最多種用戶端（iOS、Apple TV、智慧電視）時。VipleStream 的主機與用戶端都能和它們互通。
 
 ## 元件
@@ -505,7 +505,7 @@ VipleStream 會開在自己的 VR 介面裡（雷射指標：扳機＝點選、�
 ## 比上游多的功能
 
 **Steam Frame／VR**
-- 自帶 SteamVR driver 的 PC VR 串流；姿態預測、依延遲調整的節拍、自動 1／2 格緩衝、眼動注視點串流（每眼兩張畫面，大小可選）、網路不穩時自動半速、半速串流加補幀。
+- 自帶 SteamVR driver 的 PC VR 串流；姿態預測、依延遲調整的節拍、自動 1／2 格緩衝、眼動注視點串流（每眼兩張畫面，大小可選）、網路不穩時自動半速，以及 VR 補幀：半速串流時由頭盔補出中間的畫面，動態向量來自主機（Windows 主機，2.0.417 起）、遊戲本身（UEVR 外掛，要自行建置）或頭盔自己的光流。
 - 多連線：每條網路連線（家用 Wi-Fi、頭盔熱點到主機網卡、有線）各送一份完整串流，補包時機跟著實測往返時間走。
 - 頭盔全 VR 介面、單一遊戲清單（不用選模式）、影片播放、Frame 手把以 Frame 手把身分出現（含手部骨架，2.0.68 起）、Xbox 手把模式（含方向盤模擬）、頭盔麥克風、在家用 Wi-Fi 與轉接器之間選擇的網路測試、低電量圖示。
 - 與 Steam 內建串流共存：Steam Link 要用 SteamVR 時，主機會讓出來。
@@ -516,7 +516,7 @@ VipleStream 會開在自己的 VR 介面裡（雷射指標：扳機＝點選、�
 - 依延遲趨勢與丟包分類的自適應碼率；Tailscale 中繼自動恢復直連。
 
 **畫面**
-- 補幀：「主機協力」（主機在編碼前算動態向量，對任何用戶端 GPU 都很輕；Windows 與 Linux 用戶端預設的補幀方式，Android 可另外勾「主機協力補幀」），以及用戶端自己算的引擎：Windows（D3D11：通用運算、NVIDIA Optical Flow、DirectML／NCNN RIFE；Vulkan 繪製器）、Linux（Vulkan）與 Android（OpenGL ES；Vulkan 是實驗性選項）。
+- 2D 串流的補幀：「主機協力」（主機在編碼前算動態向量，對任何用戶端 GPU 都很輕；Windows 與 Linux 用戶端預設的補幀方式，Android 可另外勾「主機協力補幀」），以及用戶端自己算的引擎：Windows（D3D11：通用運算、NVIDIA Optical Flow、DirectML／NCNN RIFE；Vulkan 繪製器）、Linux（Vulkan）與 Android（OpenGL ES；Vulkan 是實驗性選項）。
 - Android HDR；PyroWave 小波編碼，給區域網路的超低延遲用（只能手動選，「自動」不會選它；Windows、Linux 與 Steam Frame 用戶端）。
 
 **Steam 與主機**
