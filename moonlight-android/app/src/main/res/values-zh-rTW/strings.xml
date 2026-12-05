@@ -6,6 +6,9 @@
     <string name="scut_pc_not_found"> 電腦未找到 </string>
     <string name="scut_invalid_uuid"> 提供的電腦無效 </string>
     <string name="scut_invalid_app_id">提供的應用程式無效</string>
+    <string name="scut_confirm_title">要從捷徑開啟嗎？</string>
+    <string name="scut_confirm_app">要在「%2$s」上啟動「%1$s」嗎？\n\n這個要求來自舊版建立的捷徑或其他 App。如果你剛才沒有開啟 VipleStream 的捷徑，請選「取消」。</string>
+    <string name="scut_confirm_pc">要連線到「%1$s」嗎？它在睡眠中的話會被喚醒。\n\n這個要求來自舊版建立的捷徑或其他 App。如果你剛才沒有開啟 VipleStream 的捷徑，請選「取消」。</string>
     <!-- Help strings -->
     <string name="help_loading_title">說明檢視器</string>
     <string name="help_loading_msg">正在載入說明頁面…</string>
@@ -431,7 +434,7 @@
     <string name="title_checkbox_gamepad_motion_fallback">模擬手把動態感測器支援</string>
     <!-- FRUC Settings (preferences.xml) -->
     <string name="title_enable_fruc">補幀（FRUC 2×）</string>
-    <string name="summary_enable_fruc">在裝置端補出中間幀，把顯示幀率翻倍。同樣的順暢度只需一半的網路頻寬。\n\n建議：把 host 的 FPS 設為螢幕更新率的一半（例如 90 Hz 螢幕設 45 FPS、120 Hz 螢幕設 60 FPS）。</string>
+    <string name="summary_enable_fruc">在裝置端補出中間幀，把顯示幀率翻倍。同樣的順暢度只需一半的網路頻寬。會增加一點延遲。\n\n建議：把 host 的 FPS 設為螢幕更新率的一半（例如 90 Hz 螢幕設 45 FPS、120 Hz 螢幕設 60 FPS）。</string>
     <string name="title_fruc_quality">補幀品質</string>
     <string name="summary_fruc_quality">在 motion 追蹤準確度與 GPU 負擔之間取得平衡。預設：標準。</string>
     <string name="title_fruc_backend_vulkan">使用 Vulkan 補幀後端（實驗性）</string>

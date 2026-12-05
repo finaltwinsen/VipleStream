@@ -43,6 +43,8 @@ public class ServerHelper {
         Intent i = new Intent(parent, ShortcutTrampoline.class);
         i.putExtra(AppView.NAME_EXTRA, computer.name);
         i.putExtra(AppView.UUID_EXTRA, computer.uuid);
+        // §SCUT-TOKEN：捷徑入口靠這個碼分辨是不是我們自己發的捷徑（見 ShortcutToken）
+        i.putExtra(ShortcutToken.EXTRA, ShortcutToken.forShortcut(parent, computer.uuid, null));
         i.setAction(Intent.ACTION_DEFAULT);
         return i;
     }
@@ -54,6 +56,7 @@ public class ServerHelper {
         i.putExtra(Game.EXTRA_APP_NAME, app.getAppName());
         i.putExtra(Game.EXTRA_APP_ID, ""+app.getAppId());
         i.putExtra(Game.EXTRA_APP_HDR, app.isHdrSupported());
+        i.putExtra(ShortcutToken.EXTRA, ShortcutToken.forShortcut(parent, computer.uuid, ""+app.getAppId()));
         i.setAction(Intent.ACTION_DEFAULT);
         return i;
     }

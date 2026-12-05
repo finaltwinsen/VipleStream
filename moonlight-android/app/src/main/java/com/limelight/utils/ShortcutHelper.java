@@ -210,6 +210,56 @@ public class ShortcutHelper {
         }
     }
 
+    // §SCUT-TOKEN：使用者在捷徑入口按了確認之後呼叫。把這台主機（以及這個 app）已經存在的捷徑
+    // 換成帶碼的 intent，下次從同一個捷徑進來就不再詢問。只更新已經存在的，不新增；
+    // 只帶 intent 的 ShortcutInfo 交給 updateShortcuts 時，名稱與圖示維持原樣。
+    // 回傳送去更新的捷徑數（系統限流沒收下時是 0）。
+    public int reissueAfterConfirmation(ComputerDetails computer, NvApp app) {
+        int updated = 0;
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N_MR1 && sm != null) {
+            HashSet<String> existingIds = new HashSet<>();
+            for (ShortcutInfo info : getAllShortcuts()) {
+                // 寫在 manifest 裡的捷徑不能改
+                if (!info.isImmutable()) {
+                    existingIds.add(info.getId());
+                }
+            }
+
+            ArrayList<ShortcutInfo> updates = new ArrayList<>();
+            if (existingIds.contains(computer.uuid)) {
+                updates.add(new ShortcutInfo.Builder(context, computer.uuid)
+                        .setIntent(ServerHelper.createPcShortcutIntent(context, computer))
+                        .build());
+            }
+            if (app != null) {
+                String gameId = getShortcutIdForGame(computer, app);
+                if (existingIds.contains(gameId)) {
+                    updates.add(new ShortcutInfo.Builder(context, gameId)
+                            .setIntent(ServerHelper.createAppShortcutIntent(context, computer, app))
+                            .build());
+                }
+            }
+
+            if (!updates.isEmpty()) {
+                try {
+                    if (sm.updateShortcuts(updates)) {
+                        updated = updates.size();
+                    }
+                } catch (RuntimeException e) {
+                    // 補發失敗不影響這一次啟動；下次從舊捷徑進來會再問一次
+                    LimeLog.warning("[VIPLE-SCUT] could not reissue shortcuts: " + e);
+                }
+            }
+        }
+
+        // 電視首頁的頻道連結也是同一種 intent。節目（遊戲）那一筆在遊戲啟動時由
+        // reportGameLaunched 重寫，這裡不必處理。
+        tvChannelHelper.updateTvChannelIfExists(computer);
+
+        return updated;
+    }
+
     private String getShortcutIdForGame(ComputerDetails computer, NvApp app) {
         return computer.uuid + app.getAppId();
     }

@@ -6,6 +6,9 @@
     <string name="scut_pc_not_found">PC not found</string>
     <string name="scut_invalid_uuid">Provided PC is not valid</string>
     <string name="scut_invalid_app_id">Provided App is not valid</string>
+    <string name="scut_confirm_title">Open from a shortcut?</string>
+    <string name="scut_confirm_app">Start %1$s on %2$s?\n\nThis request came from a shortcut made by an older version or from another app. If you did not just open a VipleStream shortcut, choose No.</string>
+    <string name="scut_confirm_pc">Connect to %1$s? It will be woken up if it is asleep.\n\nThis request came from a shortcut made by an older version or from another app. If you did not just open a VipleStream shortcut, choose No.</string>
 
     <!-- Help strings -->
     <string name="help_loading_title">Help Viewer</string>
@@ -129,7 +132,7 @@
 
     <!-- FRUC Settings (preferences.xml) -->
     <string name="title_enable_fruc">Frame interpolation (FRUC 2×)</string>
-    <string name="summary_enable_fruc">Doubles displayed frame rate by interpolating between server frames on-device. Same smoothness with half the bandwidth.\n\nRecommended: set host FPS to half your display refresh rate (e.g. 45 for a 90 Hz screen, 60 for 120 Hz).</string>
+    <string name="summary_enable_fruc">Doubles displayed frame rate by interpolating between server frames on-device. Same smoothness with half the bandwidth. Adds a little latency.\n\nRecommended: set host FPS to half your display refresh rate (e.g. 45 for a 90 Hz screen, 60 for 120 Hz).</string>
     <string name="title_fruc_quality">FRUC quality preset</string>
     <string name="summary_fruc_quality">Tradeoff between motion-tracking accuracy and GPU load. Default: Balanced.</string>
     <string name="title_fruc_backend_vulkan">Use Vulkan FRUC backend (experimental)</string>

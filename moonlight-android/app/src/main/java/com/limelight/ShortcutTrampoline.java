@@ -1,8 +1,10 @@
 package com.limelight;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.app.Service;
 import android.content.ComponentName;
+import android.content.DialogInterface;
 import android.content.Intent;
 import android.content.ServiceConnection;
 import android.os.Bundle;
@@ -19,6 +21,8 @@ import com.limelight.nvstream.wol.WakeOnLanSender;
 import com.limelight.utils.CacheHelper;
 import com.limelight.utils.Dialog;
 import com.limelight.utils.ServerHelper;
+import com.limelight.utils.ShortcutHelper;
+import com.limelight.utils.ShortcutToken;
 import com.limelight.utils.SpinnerDialog;
 import com.limelight.utils.UiHelper;
 
@@ -44,6 +48,9 @@ public class ShortcutTrampoline extends Activity {
     private boolean serviceBound;
     // §REVIEW-1104：追蹤 Activity 是否在前景，供背景執行緒呼叫 startPolling 前確認
     private volatile boolean inForeground;
+    // §SCUT-TOKEN：進來的 intent 沒有有效的碼時先問使用者；按了確認才補發帶碼的捷徑
+    private AlertDialog confirmDialog;
+    private volatile boolean reissueShortcuts;
 
     private final ServiceConnection serviceConnection = new ServiceConnection() {
         public void onServiceConnected(ComponentName className, IBinder binder) {
@@ -89,6 +96,17 @@ public class ShortcutTrampoline extends Activity {
                         }
 
                         return;
+                    }
+
+                    // §SCUT-TOKEN：使用者剛確認過這個舊捷徑，換成帶碼的版本（每次啟動只做一次）
+                    if (reissueShortcuts) {
+                        reissueShortcuts = false;
+                        try {
+                            int updated = new ShortcutHelper(ShortcutTrampoline.this).reissueAfterConfirmation(computer, app);
+                            LimeLog.info("[VIPLE-SCUT] reissued shortcuts with a token: updated=" + updated);
+                        } catch (RuntimeException e) {
+                            LimeLog.warning("[VIPLE-SCUT] reissue failed: " + e);
+                        }
                     }
 
                     // Force CMS to repoll this machine
@@ -400,6 +418,102 @@ public class ShortcutTrampoline extends Activity {
             }
         }
 
+        // §SCUT-TOKEN：這個入口對所有 App 匯出（啟動器、電視首頁要能叫它），接下來會喚醒主機、
+        // 甚至直接開遊戲。只有我們自己發的捷徑帶著對得上的碼；碼是對「解析後」的主機與 app 算的，
+        // 拿主機捷徑的碼另外塞一個 app 名稱進來也對不上。
+        final String resolvedAppId = app != null ? Integer.toString(app.getAppId()) : null;
+        if (ShortcutToken.isValid(this, uuidString, resolvedAppId, getIntent().getStringExtra(ShortcutToken.EXTRA))) {
+            LimeLog.info("[VIPLE-SCUT] token ok (app=" + (app != null) + ")");
+            startConnecting();
+            return;
+        }
+
+        // 沒有碼（舊版建立的捷徑）或碼不對（別的 App 自己組的 intent）：先問。
+        // 顯示的名稱一律用我們自己存的，不用 intent 帶進來的字。
+        if (_computer == null) {
+            ComputerDatabaseManager dbManager = new ComputerDatabaseManager(this);
+            try {
+                _computer = dbManager.getComputerByUUID(uuidString);
+            } finally {
+                dbManager.close();
+            }
+        }
+        if (_computer == null) {
+            Dialog.displayDialog(ShortcutTrampoline.this,
+                    getResources().getString(R.string.conn_error_title),
+                    getResources().getString(R.string.scut_pc_not_found),
+                    true);
+            return;
+        }
+
+        String message;
+        if (app != null) {
+            String appLabel = lookupCachedAppName(uuidString, app.getAppId());
+            if (appLabel == null) {
+                appLabel = "ID " + app.getAppId();
+            }
+            message = getResources().getString(R.string.scut_confirm_app, appLabel, _computer.name);
+        } else {
+            message = getResources().getString(R.string.scut_confirm_pc, _computer.name);
+        }
+
+        LimeLog.info("[VIPLE-SCUT] no valid token (present=" + (getIntent().getStringExtra(ShortcutToken.EXTRA) != null)
+                + " app=" + (app != null) + "): asking the user");
+
+        confirmDialog = new AlertDialog.Builder(this)
+                .setTitle(R.string.scut_confirm_title)
+                .setMessage(message)
+                .setPositiveButton(R.string.yes, new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        confirmDialog = null;
+                        LimeLog.info("[VIPLE-SCUT] confirmed by the user");
+                        reissueShortcuts = true;
+                        startConnecting();
+                    }
+                })
+                .setNegativeButton(R.string.no, new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        confirmDialog = null;
+                        LimeLog.info("[VIPLE-SCUT] declined by the user");
+                        finish();
+                    }
+                })
+                .setOnCancelListener(new DialogInterface.OnCancelListener() {
+                    @Override
+                    public void onCancel(DialogInterface dialog) {
+                        confirmDialog = null;
+                        LimeLog.info("[VIPLE-SCUT] dismissed without an answer");
+                        finish();
+                    }
+                })
+                .show();
+    }
+
+    // §SCUT-TOKEN：從 app 清單快取找這個 ID 的名稱；找不到回 null
+    private String lookupCachedAppName(String uuid, int appId) {
+        try {
+            String rawAppList = CacheHelper.readInputStreamToString(CacheHelper.openCacheFileForInput(getCacheDir(), "applist", uuid));
+            if (rawAppList.isEmpty()) {
+                return null;
+            }
+            for (NvApp cached : NvHTTP.getAppListByReader(new StringReader(rawAppList))) {
+                if (cached.getAppId() == appId) {
+                    return cached.getAppName();
+                }
+            }
+        } catch (IOException | XmlPullParserException | RuntimeException e) {
+            // 沒有快取或讀不懂：呼叫端改顯示 ID
+        }
+        return null;
+    }
+
+    private void startConnecting() {
+        if (isFinishing() || serviceBound) {
+            return;
+        }
+
         // Bind to the computer manager service
         // §REVIEW-1104：記錄 serviceBound 狀態，避免取消時 managerBinder 尚未賦值導致漏解綁
         serviceBound = bindService(new Intent(this, ComputerManagerService.class), serviceConnection,
@@ -421,6 +535,14 @@ public class ShortcutTrampoline extends Activity {
         }
 
         Dialog.closeDialogs();
+
+        // §SCUT-TOKEN：確認對話框還開著就收掉（不算同意）
+        if (confirmDialog != null) {
+            // dismiss() 不會觸發 onCancel，這裡自己留一行，log 才看得出是離開畫面收掉的
+            LimeLog.info("[VIPLE-SCUT] dismissed without an answer (left the screen)");
+            confirmDialog.dismiss();
+            confirmDialog = null;
+        }
 
         // §REVIEW-1104：依 serviceBound 解綁，避免 waitForReady 期間取消時漏解綁
         if (managerBinder != null) {

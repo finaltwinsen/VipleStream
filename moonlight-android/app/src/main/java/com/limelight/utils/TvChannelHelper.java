@@ -62,6 +62,19 @@ public class TvChannelHelper {
         }
     }
 
+    // §SCUT-TOKEN：只在頻道已經存在時重寫它（連結的 intent 會換成帶碼的新版），不存在就不建
+    void updateTvChannelIfExists(ComputerDetails computer) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            if (!isAndroidTV()) {
+                return;
+            }
+
+            if (getChannelId(computer.uuid) != null) {
+                createTvChannel(computer);
+            }
+        }
+    }
+
     void createTvChannel(ComputerDetails computer) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             if (!isAndroidTV()) {

@@ -100,6 +100,8 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
     // §REVIEW-1104：保存 FRUC backend 回傳的 input Surface 供解碼器重啟時沿用
     private Surface frucInputSurface;
     private boolean frucEnabled = false;
+    // §FRUC-PACE：這一場是不是由 Choreographer 回呼送出影像。start() 設定，之後兩條執行緒只讀。
+    private volatile boolean choreographerPacing;
     private boolean pyroWaveActive = false;
 
     // VipleStream v17: pass connection quality to FRUC renderer
@@ -1914,7 +1916,7 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
     }
 
     private void startChoreographerThread() {
-        if (prefs.framePacing != PreferenceConfiguration.FRAME_PACING_BALANCED) {
+        if (!choreographerPacing) {
             // Not using Choreographer in this pacing mode
             return;
         }
@@ -1973,7 +1975,8 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
                             numFramesOut++;
 
                             // Render the latest frame now if frame pacing isn't in balanced mode
-                            if (prefs.framePacing != PreferenceConfiguration.FRAME_PACING_BALANCED) {
+                            // §FRUC-PACE：「平衡」加補幀也走這裡（見 FramePacingPolicy）
+                            if (!choreographerPacing) {
                                 // Get the last output buffer in the queue
                                 while ((outIndex = dequeueOutputBufferSync(info, 0)) >= 0) {
                                     onOutputBufferReleased(lastIndex, false);
@@ -2183,6 +2186,11 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
     public void start() {
         if (pyroWaveActive) {
             return;
+        }
+        // §FRUC-PACE：兩條執行緒啟動前定好，這一場不再變（frucEnabled 在 setup 階段就決定了）
+        choreographerPacing = FramePacingPolicy.usesChoreographer(prefs.framePacing, frucEnabled);
+        if (frucEnabled && prefs.framePacing == PreferenceConfiguration.FRAME_PACING_BALANCED) {
+            LimeLog.info("[VIPLE-FRUC-PACE] balanced pacing with frame interpolation: presenting from the decoder output thread (no Choreographer wait)");
         }
         startRendererThread();
         startChoreographerThread();
