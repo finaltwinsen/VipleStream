@@ -446,6 +446,10 @@ public class MoonBridge {
     // Pass null or empty to disable 0-RTT. Must be called BEFORE startConnection.
     public static native void setQuicTicketStorePath(String path);
 
+    // §LAT-2D：相對滑鼠改送累計位移封包（SS_MOUSE_MOVE_REL_CUM_MAGIC）。只有 host 的 <VipleStreamInput> bit 0
+    // 有設才可以開；要在 startConnection 之前呼叫，而且每一場都要設（開或關）。
+    public static native void setRelativeMouseCumulative(boolean cumulative);
+
     public static native int startConnection(String address, String appVersion, String gfeVersion,
                                               String rtspSessionUrl, int serverCodecModeSupport,
                                               int width, int height, int fps,

@@ -435,6 +435,8 @@ public class NvConnection {
         context.isNvidiaServerSoftware = details.nvidiaServer;
         // §FLAT-FRUC-SRV：server 宣告的能力 bit（/launch 決定要不要要求 server 協力補幀）
         context.serverVipleStreamVr = details.vipleStreamVr;
+        // §LAT-2D：host 收不收累計位移的相對滑鼠封包
+        context.serverVipleStreamInput = h.getVipleStreamInput(serverInfo);
 
         // May be missing for older servers
         context.serverGfeVersion = h.getGfeVersion(serverInfo);
@@ -1095,6 +1097,13 @@ public class NvConnection {
                             context.negotiatedPacketSize = tailscaleSize;
                         }
                     }
+
+                    // §LAT-2D：host 宣告支援時，相對滑鼠改送累計位移封包（不等 ACK、每筆送兩份），
+                    // 影像方向塞車時游標不會跟著卡。common-c 的開關是行程內的靜態值，每一場都要明確設一次。
+                    boolean relMouseCumulative = RelativeMousePolicy.useCumulativePackets(context.serverVipleStreamInput);
+                    MoonBridge.setRelativeMouseCumulative(relMouseCumulative);
+                    LimeLog.info("[VIPLE-INPUT] relative mouse: " + (relMouseCumulative ? "cumulative packets" : "legacy reliable packets")
+                            + " (host VipleStreamInput=" + context.serverVipleStreamInput + ")");
 
                     int ret = MoonBridge.startConnection(context.serverAddress.address,
                             context.serverAppVersion, context.serverGfeVersion, context.rtspSessionUrl,

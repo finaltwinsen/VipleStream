@@ -891,3 +891,12 @@ Java_com_limelight_nvstream_jni_MoonBridge_setQuicTicketStorePath(JNIEnv *env, j
     (void)env; (void)clazz; (void)path;
 #endif
 }
+
+// §LAT-2D：相對滑鼠改送累計位移封包。Java 端依 host 的 <VipleStreamInput> bit 0 決定，
+// 每一場在 startConnection() 之前設一次。
+JNIEXPORT void JNICALL
+Java_com_limelight_nvstream_jni_MoonBridge_setRelativeMouseCumulative(JNIEnv *env, jclass clazz,
+                                                                       jboolean cumulative) {
+    (void)env; (void)clazz;
+    LiSetRelativeMouseCumulative(cumulative ? true : false);
+}

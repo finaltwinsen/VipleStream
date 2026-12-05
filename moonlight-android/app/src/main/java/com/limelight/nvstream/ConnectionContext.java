@@ -26,6 +26,9 @@ public class ConnectionContext {
     // /launch 要不要帶 flatFrucSrv=1 看它。
     public int serverVipleStreamVr;
 
+    // §LAT-2D：/serverinfo 的 <VipleStreamInput>（bit 0＝host 收累計位移的相對滑鼠封包）。沒有這個元素是 0。
+    public int serverVipleStreamInput;
+
     // This is the sessionUrl0 tag from /resume and /launch
     public String rtspSessionUrl;
     

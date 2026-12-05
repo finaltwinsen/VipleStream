@@ -632,6 +632,11 @@ public class NvHTTP {
         return parseDecimalOrZero(getXmlString(serverInfo, "VipleStreamVRProto", false));
     }
 
+    // §LAT-2D：<VipleStreamInput>，十進位 bitmask。沒有元素（舊 host、上游 Sunshine）回 0。
+    public int getVipleStreamInput(String serverInfo) throws XmlPullParserException, IOException {
+        return parseDecimalOrZero(getXmlString(serverInfo, "VipleStreamInput", false));
+    }
+
     private static int parseDecimalOrZero(String text) {
         if (text == null) {
             return 0;
