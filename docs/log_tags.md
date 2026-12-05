@@ -606,7 +606,7 @@ VR 相關 tag 只在 VR session 出現：client 帶 `--display-target pcvr`，�
 [VIPLE-VR-MODE] at the lowest mode <mode> and it is still not holding (…): nothing below, staying (<N> times this session)   ← 在底還撐不住；每分鐘最多一行
 [VIPLE-VR-MODE] the panel refresh rate was changed on the headset to <Hz> Hz: keeping it for this session   ← 使用者自己在頭盔上改了更新率：這一場不再換面板
 [VIPLE-VR-MODE] dev schedule step <i>/<n> at <s> s: <Hz> Hz div=<n> -> started|skipped (already there) (…)   ← --vr-test-panel-hz
-[VIPLE-VR-MODE] 10s mode=<mode> (<i> of <n>)[ (switching)] actual=<Hz> Hz div=<n> qp5s=<QP> win5s rep=N holds=N bare=N stalls=N | downs=N ups=N probeFails=N bottomHolds=N panelSwitches=N cheapSwitches=N stepFails=N lastSwitch=<ms> ms probing=0|1 | bareBy10s vectors=N pending=N skipped=N other=N | panelSkips=N qualityDown=on|checking|off qualityReverts=N
+[VIPLE-VR-MODE] 10s mode=<mode> (<i> of <n>)[ (switching)] actual=<Hz> Hz div=<n> qp5s=<QP> win5s rep=N holds=N bare=N stalls=N | downs=N ups=N probeFails=N bottomHolds=N panelSwitches=N cheapSwitches=N stepFails=N lastSwitch=<ms> ms probing=0|1 | bareBy10s vectors=N pending=N skipped=N other=N | panelSkips=N qualityDown=on|checking|off qualityReverts=N | reuse=N bareReuse5s=N
 ```
 
 每 10 秒那一行的欄位：
@@ -618,15 +618,29 @@ VR 相關 tag 只在 VR session 出現：client 帶 `--display-target pcvr`，�
 | `qp5s` | 模式表最近一個視窗的編碼器平均 QP（host 每秒回報；剛切換完的 5 秒不算，那時印 0.0） |
 | `win5s rep` | 最近一個 5 秒視窗的晚到的格（預期外的重複格）。1:1 的模式用它判斷；補幀的模式不看 |
 | `win5s holds` | 同一個視窗裡一張影像多停 ≥ 4 格的段數。補幀的模式用它判斷（15 秒 15 段） |
-| `win5s bare` | 同一個視窗裡正在補幀、卻沒有補出來的影像可顯示的格（真的畫面多停一格）。補幀的模式用它判斷（15 秒 45 格）。長停頓裡只數前幾格 |
+| `win5s bare` | 同一個視窗裡正在補幀、卻沒有補出來的影像可顯示的格（真的畫面多停一格）。補幀的模式用它判斷（15 秒 45 格）。長停頓裡只數前幾格。2.0.437 起不含 §VR-SWAP-REUSE 的格（那些在 `bareReuse5s`） |
 | `win5s stalls` | 同一個視窗的斷流次數（≥ 3 次的視窗不拿來判斷） |
 | `downs`／`ups`／`probeFails`／`bottomHolds` | 這一場往下、試升、試升失敗、在底仍撐不住的次數 |
 | `panelSwitches`／`cheapSwitches`／`stepFails`／`lastSwitch` | 換面板的切換、不換面板的切換、沒走完的切換、最近一次切換花多久 |
 | `probing` | 1＝在試升期內 |
-| `bareBy10s`（12-06） | 最近 **10 秒**沒有補幀可顯示的格，分原因。`vectors`＝host 的協力向量沒到（這一張的沒收到，或前一張的沒收到所以這一張沒得核對）；`pending`＝補幀那一批還沒做完（影像到得晚、或運算趕不上這一格）；`skipped`＝影像擠在一起到所以這一張決定不補（`[VIPLE-XR] 10s video` 的 `busySkip`／`reuseSkip`）；`other`＝其餘（兩張不連續、轉頭太多、暖機、host 表示這一張不給向量、上傳或 shader 失敗）。`pending`＋`skipped`＝因影像晚到。**只給人看、不進判斷**。每一格都數，所以和 `win5s bare`（只有最近 5 秒、長停頓只數前幾格）不會相同 |
+| `bareBy10s`（12-06） | 最近 **10 秒**沒有補幀可顯示的格，分原因。`vectors`＝host 的協力向量沒到（這一張的沒收到，或前一張的沒收到所以這一張沒得核對）；`pending`＝補幀那一批還沒做完（影像到得晚、或運算趕不上這一格）；`skipped`＝影像擠在一起到所以這一張決定不補（`[VIPLE-XR] 10s video` 的 `busySkip`／`reuseSkip`）；`other`＝其餘（兩張不連續、轉頭太多、暖機、host 表示這一張不給向量、上傳或 shader 失敗）。`pending`＋`skipped`＝因影像晚到。2.0.437 起四欄的格都進模式表判斷（不分原因），只有行尾的 `reuse` 不進；2.0.436 是只給人看、不進判斷。每一格都數，所以和 `win5s bare`（只有最近 5 秒、長停頓只數前幾格）不會相同 |
 | `panelSkips`（12-06） | 換面板後沒拿來判斷的視窗數（累計） |
 | `qualityDown`（12-06） | `on`＝畫質可以讓模式往下；`checking`＝剛因畫質往下、正在等核對；`off`＝核對不過，這一場不再因畫質往下 |
 | `qualityReverts`（12-06） | 畫質往下沒有用而回原模式的次數 |
+| `reuse`（2.0.437） | 最近 **10 秒**沒有補幀可顯示的格裡，原因是 §VR-SWAP-REUSE 的那些（補幀那一半要用的 swapchain 影像剛被送出去，這一張決定不補；`[VIPLE-XR] 10s video` 的 `reuseSkip` 是張數，這裡是格數）。和 `bareBy10s` 的四欄同一個算法（每一格都數）、互不重疊：10 秒內沒有補幀可顯示的格總數＝`vectors`＋`pending`＋`skipped`＋`other`＋`reuse`。**唯一不進模式表判斷的原因**：往下、往上的平靜、試升失敗都不看它 |
+| `bareReuse5s`（2.0.437） | 同一種格在最近一個 5 秒視窗裡的數字（和 `win5s bare` 同一個算法：長停頓裡只數前幾格）。`win5s bare`＋`bareReuse5s`＝2.0.436 以前的 `win5s bare` |
+
+2.0.437 的語意變更（client 端，來源 `xrcontext.cpp`、`xrmodes.h`）：
+- `bareBy10s` 的 `skipped` 只剩「下一張已經在等所以這一張決定不補」（§VR-SYNTH-BUSY，`busySkip`）；2.0.436 的 log 裡它是 `busySkip` 與 `reuseSkip` 兩種的合計。
+  `bareBy10s` 四欄的格都進判斷（不分原因），只有行尾的 `reuse` 不進。
+- 補幀模式的訊號文字（往下、試升、在底撐不住三種行）多一段：
+  `last 15 s: long holds=N, slots with no synthesized frame=N (late repeats N, not judged; own swapchain skips N, not judged)`。
+  `slots with no synthesized frame` 不含 §VR-SWAP-REUSE 的格（判斷用的數字）；`own swapchain skips`＝同一段 15 秒裡 §VR-SWAP-REUSE 自己決定不補的格，
+  只印出來、不進判斷。照 `long holds=`、`slots with no synthesized frame=` 找的解析不受影響；照整段括號比對的要改。
+- 判讀：2.0.436 的場次，144/72＋補幀的 `bareBy10s skipped` 大半是 §VR-SWAP-REUSE（同一段 `[VIPLE-XR] 10s video` 的 `reuseSkip` 18～88 張、`busySkip` 0～20 張）；
+  要把舊 log 的 `skipped` 拆開，用同一個 10 秒的 `busySkip`：`reuseSkip` 比例估。2.0.437 起 `reuse` 很大、`win5s bare` 不大而模式留在 144/72＋補幀＝這次修正
+  在作用；`reuse` 大表示影像常常擠在一起到（兩張間隔不到一個顯示週期），使用者看到的仍是真的畫面多停一格，要減少它得從影像到達的節拍下手，不是模式表。
+  沒有 `reuse=` 的每 10 秒行＝2.0.436 或更早的 client。
 
 注意：`win5s` 的三個數字是 AutoRate 最近結算的那個視窗，切換途中或剛切換完時是切換前（或切換中）的視窗——模式表不拿那幾個判斷。
 `(switching)` 那一行與緊接在 `switched to` 之後的那一行不要拿來算各模式的平均。
@@ -2987,9 +3001,10 @@ host `Sunshine/src/tailscale_path.cpp`；client `backend/tailscalepath.cpp`
 client 早問、重問的補包也會被算進去（`pacing auto: on` 的視窗會偏高）。
 - `[VIPLE-VR-ABR-FAST] 10s: … feel=… hitch=<r>+<own>/s lossFloor=…`：`r`＝最近 8 秒平均每秒幾張幀要等補包或救不回；`own`＝已經判定成
   「這條線路本來就有、跟碼率無關」的每秒次數（以 300 秒的時間常數衰減；之後有一刀靠次數判成有效就歸零）。停止回升的門檻是 `own + 2.5`、
-  回到 `own + 2.0` 以下解除；到 `own + 1.25` 起回升放慢到每秒 0.5%（`own` 不是 0、次數仍超過 1.25 時每秒 2%）。
+  回到 `own + 2.0` 以下解除。放慢回升的門檻 2.0.437 起改了（不扣 `own`、依幀率換算、有遲滯），見下面 §VR-ABR-WAN-CEIL 的 `hitchSlow=`；
+  2.0.436 是「到 `own + 1.25` 起每秒 0.5%，`own` 不是 0、次數仍超過 1.25 時每秒 2%」。
   12-05 一晚的數字：半速 72 Hz 0.8～1.9、全速 12.5 Mbps 2.0～3.4、19 Mbps 以上 4～7。
-- 同一行的 `block=hitch`：現在是這個量擋著回升（`block=` 原有的值是 `delay|decode|repair|quality|none`）。在保底（`lossFloor=`）以下、
+- 同一行的 `block=hitch`：現在是這個量擋著回升（`block=` 原有的值是 `delay|idle|rtt|loss|decode|repair|quality|none`；2.0.437 起沒有被擋但被放慢時是 `slow-*`，見下一段）。在保底（`lossFloor=`）以下、
   沒有排隊證據時不擋。擋了 20 秒仍然沒緩和（擋之前碼率剛加過的話是 90 秒），會照 loss-feel 的做法試降一刀。
 - `[VIPLE-VR-ABR-FAST] feel trial kept|reverted (not bitrate-related): before=… after=…, now N kbps, cuts/reverts=a/b, line's own loss=x.xx%, hitches/s before=<p> after=<q> own=<o>`：
   loss-feel 那一刀的判定多看次數。`before`／`after`（行尾那一組）＝降前／降後每秒的次數，`-1.0`＝沒有量到（視窗還沒滿、或這一刀不是因為缺包）。
@@ -2998,6 +3013,35 @@ client 早問、重問的補包也會被算進去（`pacing auto: on` 的視窗�
 - 判讀：`hitch=` 長時間高於 2.5 而 `block=hitch`、`target=` 停在 `lossFloor` 附近＝這條線路的頓挫次數跟碼率成正比，控制器正在用畫質換次數；
   `own=` 升高之後碼率回升＝兩次試驗都量不出差別，判定跟碼率無關而放行。跟頭盔端對照看 `[VIPLE-VR-LINK] hold 10s: waits=`（真正停下來等的次數，
   不含早問）與 `[VIPLE-VR-MTP10] repeat=／ge3=／ge5=`。
+
+### 2026-12-06 新增（2.0.437）：§VR-ABR-WAN-CEIL（外地場：回升不可以在十秒左右把碼率加到兩三倍再斷訊）
+只在外地規則（`remote`）的 PCVR 場次有；區網場次這些欄位不出現、決定和以前相同。沒有新 tag，`[VIPLE-VR-ABR-FAST] 10s:` 多兩個欄位、`block=` 多四個值：
+```
+[VIPLE-VR-ABR-FAST] 10s: … block=<原因> … hitch=<r>+<own>/s hitchSlow=<門檻>[*]@<N>fps ceil=<上界>/<開始放慢>/<p>%/<次數>/<安靜期>s lossFloor=…
+```
+- `hitchSlow=<門檻>[*]@<N>fps`：放慢回升的門檻（每秒幾張幀要等補包或救不回）＝1.25 × 每秒實際送出的幀數 ÷ 144（更新率 ÷ 分頻；120 → 1.04、
+  72 → 0.62、45 → 0.39，最低算 0.3 倍，`@0fps`＝不知道、照 144 算）。`*`＝放慢中：`hitch=` 的 `r` 到門檻就開始、回到門檻的七成以下才解除。
+  放慢一律是每秒 0.5%，不扣 `own`（`own` 只從擋回升的 2.5／2.0 裡扣）。擋回升與試驗判定的門檻（2.5、2.0、2.0）不依幀率換算。
+  碼率在 15 Mbps 以下時，`r` 要到沒換算的 1.25 才放慢（`*` 照樣印、`block=` 不印 `slow-hitch`）：低幀率的線路每秒 0.6～1.9 次是常態，
+  換算後的門檻在低碼率會讓一刀之後的回升拖上好幾分鐘。
+- `ceil=<上界>/<開始放慢>/<p>%/<次數>/<安靜期>s`：`上界`＝這一場出過事的碼率（kbps，0＝還沒出過事，後面四個數字這時沒有意義）。
+  「出事」＝外地規則下任何一刀網路類的降碼（frame-drop、fec-failed、loss-ge-2、owd-queue、rate-shortfall、rtt-severe；decode-overload、latch、
+  quality-trim、loss-feel／rtt-feel 不算），或 client 回報一次掉三張以上（同一刻的 `[VIPLE-FEC] VR outage`）。有排隊證據的刀直接記成當時的碼率，
+  沒有排隊證據的只往上記。`開始放慢`＝上界的七成（最低 15000）：碼率到這裡之後每秒只能加 `p`%——出事後 `安靜期`（60 秒）內 0.5%，
+  之後每過一個安靜期加倍、最多 2%。同一點附近（0.8～1.25 倍）再出事，安靜期加倍（最多 240 秒）。`次數`＝這一場出過幾次事（5 秒內的連刀算一次；
+  連刀的後續刀用這一次出事開始時的碼率來記——它自己看到的是第一刀降過的碼率）。
+  斷訊後的拉回（`outage-restore`）也不超過 `開始放慢`。為體感試的那一刀撤銷（`ramp reason=loss-feel-revert`／`rtt-feel-revert`）時，
+  中間又被別的刀降過（要回去的值超過現在的 1.3 倍）的話，一步同樣不超過 `開始放慢`。換路（Tailscale 中繼 → 直連）時歸零。
+  回升的一步（`ramp reason=ramp-clean`）也不跨過 `開始放慢` 與 `slow-guard` 的起點（`proven`，最低 15000）：被擋或放慢一陣子之後的第一步是
+  一整秒的量（+20～25%），這一步最多到那個碼率（log 上是 `to=` 剛好等於 `開始放慢` 或 `proven` 的一行），下一步起才是限速後的速度。
+- `block=slow-feel|slow-hitch|slow-ceil|slow-guard`：沒有被擋（原本會印 `none`），但回升被放慢。`slow-feel`＝為體感降過、接近那個碼率（每秒 0.5%，
+  2.0.436 就有這條規則、當時印 `none`）；`slow-hitch`＝`hitchSlow` 放慢中（0.5%）；`slow-ceil`＝在上界的七成以上（`ceil=` 的 `p`%）；
+  `slow-guard`＝探頂結束之後（出過事、或為體感降過一刀）超過 `lossFloor=` 的 `proven`（沒有就用 `wan=` 的塞車點），每秒最多 2%。
+  後兩個在 15 Mbps 以下不作用。解析 `block=(\S+)` 的工具不受影響；把 `none` 當成「正在全速回升」的要改成也看 `slow-`。
+- 判讀：`ramp reason=ramp-clean` 連續幾行每行 +6～12%、而 `ceil=` 不是 0＝碼率還在 `開始放慢` 以下（降碼後回到七成的那一段），到了就會變成每行
+  +0.5%。同一個上界附近 `次數` 一直加、`安靜期` 到 240＝這條線路在那個碼率就是會出事，碼率會停在它的七成到九成。乾淨的外地線路（`ceil=0`、
+  `hitch=0.0`）開場 20 → 75 Mbps 仍是 6～7 秒；只出過一次事的乾淨線路約 70 秒回到出事的碼率（單元測試固定在 45～90 秒）。
+  線路模型對 2.0.436 的比較在本機 `temp/agents/1205/pkg/INT437/sim/compare.txt`。
 
 ### 2026-12-05 新增：§VR-GAME-CRASH（遊戲在 host 上自己當掉時讓使用者知道）
 - host `[steam-watchdog <appid>] game exited (VR scene process <pid> ended, exit code 0x<碼> = <說明>: the game crashed; …); ending stream`：

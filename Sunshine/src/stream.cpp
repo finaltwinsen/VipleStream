@@ -2372,6 +2372,11 @@ namespace stream {
         const int fps = session->vr->live_hz() > 0 ? session->vr->live_hz() : 90;
         session->video.vrAbrFast->on_outage(static_cast<int>(lostFrames * 1000u / static_cast<unsigned>(fps)), now);
       }
+      if (lostFrames > kVrFecLossMaxSpan) {
+        // §VR-ABR-WAN-CEIL：一次掉好幾張（下面印 VR outage 的同一個條件）＝這個碼率出過事。要在 on_loss 之前：
+        // 那一刀可能被保底或等待期擋掉，這裡照樣要記。區網規則下控制器不理會
+        session->video.vrAbrFast->on_wan_outage(session->video.vrAbrFast->applied_kbps(), now);
+      }
       session->video.vrAbrFast->on_loss(lostFrames, now);
       if (lostFrames >= 2) {
         run_abr_aimd(session, 0, 0, "fast-loss");
@@ -3939,7 +3944,8 @@ namespace stream {
                         << " cap=" << f.effective_cap_kbps(now)
                         << " floor=" << f.floor_kbps()
                         << " state=" << f.state_str()
-                        << " block=" << f.ramp_block_reason(now)
+                        // block=：擋著回升的原因；沒有被擋但被放慢時是 slow-feel／slow-hitch／slow-ceil／slow-guard（§VR-ABR-WAN-CEIL）
+                        << " block=" << (std::strcmp(f.ramp_block_reason(now), "none") == 0 ? f.ramp_limit_reason(now) : f.ramp_block_reason(now))
                         << " qpGate=" << f.qp_saturated_x100(now) / 100 << '/' << f.qp_trim_x100(now) / 100 << (f.link_roomy(now) ? "(roomy)" : "")
                         << " randomLoss=" << f.random_losses()
                         << " lossRateCuts=" << f.loss_rate_cuts() << '/' << f.loss_rate_reverts()
@@ -3954,6 +3960,13 @@ namespace stream {
                                          std::string {})
                         // §VR-ABR-WAN-HITCH：最近 8 秒每秒幾張幀要等補包或救不回（＋判定成線路本來就有的）
                         << (f.remote() ? std::format(" hitch={:.1f}+{:.1f}/s", f.hitch_rate(), f.hitch_base()) : std::string {})
+                        // §VR-ABR-WAN-CEIL：hitchSlow＝放慢回升的門檻（每秒幾次，依幀率換算；後面的 *＝放慢中）@每秒實際送出幾幀；
+                        // ceil＝這一場出過事的碼率（0＝還沒有）／從哪個碼率開始慢慢試探／現在每秒可以試探的 %／出過幾次事／
+                        // 出事後多久才開始加快試探（秒；同一點附近再出事會加倍）
+                        << (f.remote() ? std::format(" hitchSlow={:.2f}{}@{}fps ceil={}/{}/{:.2f}%/{}/{}s", f.hitch_slow_per_s(), f.hitch_slow() ? "*" : "",
+                                                     f.stream_fps(), f.wan_trouble_kbps(), f.wan_trouble_kbps() > 0 ? f.wan_trouble_near_kbps() : 0,
+                                                     f.wan_trouble_probe_pct(now), f.wan_troubles(), f.wan_trouble_quiet_s()) :
+                                         std::string {})
                         // §VR-ABR-WAN-LOSS：沒有排隊證據的降碼最低到哪裡（kbps；後面的 q＝現在有排隊的證據）／已經在保底以下而沒降的次數／
                         // 在保底把缺包記成線路本來就有的次數／確認過送得動的碼率／解碼負載回報因為同時有丟包而不採用的次數
                         << (f.remote() ? std::format(" lossFloor={}{}/{}/{}/proven{}/dec{}", f.wan_loss_floor_kbps(now), f.wan_queue_evidence(now) ? "q" : "",
@@ -4418,6 +4431,8 @@ namespace stream {
         }
         const int div = std::max(1, session->vr->rate_div());
         const int before = f.applied_kbps();
+        // §VR-ABR-WAN-CEIL：每秒實際送出幾幀（更新率 ÷ 分頻）。放慢回升的門檻依它換算
+        f.set_stream_fps(session->vr->live_hz() > 0 ? session->vr->live_hz() / div : 0);
         f.set_cap_kbps(singleLink ? std::min(maxBr, kVrSingleLinkCapKbps) : maxBr);
         if (f.set_rate_div(div)) {
           BOOST_LOG(info) << "[VIPLE-VR-RATE] bitrate controller cap " << f.cap_kbps() << " kbps for 1/" << div << " rate"

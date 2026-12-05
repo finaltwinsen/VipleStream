@@ -2864,7 +2864,10 @@ TEST_F(VrAbrFastTest, WanRecoversFromALowCongestionPointWithinSeconds) {
   wan_link_t l(t0, 5000);
   l.run(0.8, [](double s) { return 100.0 * s; }, 0.7);
   EXPECT_LT(l.c.applied_kbps(), 5000);
+  // §VR-ABR-WAN-CEIL：15 Mbps 以下不受上界與探頂後的限速管，幾秒內回到那裡；再往上是慢慢試探（用分鐘計）
   l.run(35.0, [](double) { return 0.0; });
+  EXPECT_GT(l.c.applied_kbps(), 14500);
+  l.run(120.0, [](double) { return 0.0; });
   EXPECT_GT(l.c.applied_kbps(), 20000);
 }
 
@@ -3363,6 +3366,40 @@ TEST_F(VrAbrFastTest, WanFeelJitteryRttIsNotTakenForAQueue) {
   EXPECT_EQ(l.c.applied_kbps(), 75000);
 }
 
+// 12-06 實測（兩場）：為體感降的那一刀判成有效之後，碼率又被別的刀降下去、上界也記了；之後那個判定被推翻、撤銷，
+// 一步 15.5 → 33.4 Mbps（另一場 10.0 → 25.3 Mbps，高過上界本身）。撤銷只還那一刀：中間有別的刀時一步最多到上界的七成
+TEST_F(VrAbrFastTest, WanCeilFeelRevertAfterAnotherCutDoesNotJumpPastWhereItBroke) {
+  wan_link_t l(t0, 19000);
+  int before = 0, low = 0, prev = 0;
+  auto quiet_until = l.t;
+  for (int i = 0; i < 800 && l.c.feel_reverts() == 0; ++i) {
+    const int cuts = l.c.feel_cuts();
+    const int was = l.c.applied_kbps();
+    prev = was;
+    feel_run(l, 0.5, [&](int) { return before == 0 ? 1.3 : l.t < quiet_until ? 0.3 : 3.0; }, feel_rtt_flat);
+    if (l.c.feel_cuts() > cuts) {
+      ASSERT_EQ(before, 0) << "second cut at " << l.c.applied_kbps();
+      before = was;
+      quiet_until = l.t + 16s;
+    }
+    if (before > 0 && low == 0 && l.t >= quiet_until) {
+      // 判成有效之後：在降後的碼率出事（沒有排隊證據），碼率被那一刀降到六成
+      const int kept = l.c.applied_kbps();
+      l.c.on_wan_outage(kept, l.t);
+      low = static_cast<int>(kept * 0.6);
+      l.c.set_applied_kbps(low, l.t);
+    }
+  }
+  ASSERT_GT(before, 0);
+  ASSERT_GT(low, 0);
+  ASSERT_EQ(l.c.feel_reverts(), 1);
+  ASSERT_GT(l.c.wan_trouble_kbps(), 0);
+  EXPECT_GT(before, static_cast<int>(fast::k_wan_feel_revert_jump * low));
+  // prev＝撤銷前半秒的碼率（中間 RAMP 可能已經慢慢加過）；撤銷那一步不可以超過它與上界七成的較大者（留半秒 RAMP 的量）
+  EXPECT_LE(l.c.applied_kbps(), static_cast<int>(1.01 * std::max(prev, l.c.wan_trouble_near_kbps())));
+  EXPECT_LT(l.c.applied_kbps(), before);
+}
+
 // 缺包跟碼率無關（1.3%）：降後剛好安靜了十幾秒，那一刀被判成有效；之後在降後的碼率量到的不比降前少（3%）。
 // 這代表判錯了：不可以接著再降（週期性短斷訊的線路會一刀接一刀降到 8 Mbps），要撤銷上一刀、把這個量記成線路本來就有的
 TEST_F(VrAbrFastTest, WanFeelKeptVerdictIsOverturnedWhenLossComesBackAtTheLowerBitrate) {
@@ -3525,8 +3562,10 @@ TEST_F(VrAbrFastTest, WanHitchNoisyCountUnrelatedToBitrateIsMostlyNotHeldDown) {
   int reached = 0;
   for (unsigned seed = 1; seed <= 6; ++seed) {
     int highest = 0;
-    mean += hitch_noisy_run(t0, seed, 300.0, [](int) { return 3.5; }, highest) / 6.0;
-    reached += highest >= 60000;
+    // §VR-ABR-WAN-CEIL：次數仍多時一律每秒 0.5%（記成線路本來就有的也一樣），往上是用分鐘計的：看 8 分鐘、
+    // 多數種子要到起點（19 Mbps）的兩倍以上（原本是 5 分鐘內到 60 Mbps，靠的是記了之後每秒 2% 的大步）
+    mean += hitch_noisy_run(t0, seed, 480.0, [](int) { return 3.5; }, highest) / 6.0;
+    reached += highest >= 45000;
   }
   EXPECT_GT(mean, 30000.0);
   EXPECT_GE(reached, 4);
@@ -3710,8 +3749,14 @@ TEST_F(VrAbrFastTest, WanLossOnlyCutKeepsHalfOfTheProvenRateAndTheCongestionPoin
   EXPECT_STREQ(l.c.last_reason(), "loss-ge-2+persistent");
   EXPECT_EQ(l.c.applied_kbps(), 15000);
   EXPECT_GE(l.c.remote_ref_kbps(), 27000);
+  // §VR-ABR-WAN-CEIL：幾秒內回到出事那個碼率的七成，再往上慢慢試探，約一分鐘多回到原本的碼率
   l.run(5.0, [](double) { return 0.0; });
-  EXPECT_GT(l.c.applied_kbps(), 22000);
+  EXPECT_GE(l.c.applied_kbps(), 21000);
+  EXPECT_LT(l.c.applied_kbps(), 23000);
+  EXPECT_EQ(l.c.wan_trouble_kbps(), 30000);
+  EXPECT_STREQ(l.c.ramp_limit_reason(l.t), "slow-ceil");
+  l.run(85.0, [](double) { return 0.0; });
+  EXPECT_EQ(l.c.applied_kbps(), 30000);
   // 真的塞車（常駐佇列 40 ms、只收到六成）：照舊降到容量，確認過的碼率也跟著壓回來
   l.run(12.0, [](double) { return 0.0; });
   l.run(3.0, [](double) { return 40.0; }, 0.60);
@@ -3886,4 +3931,431 @@ TEST_F(VrAbrFastTest, WanRttWanderIsNotQueueEvidenceWhenOwdSaysNoQueue) {
     }
   }
   EXPECT_TRUE(c.wan_queue_evidence(t));
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// §VR-ABR-WAN-CEIL（2026-12-06）：回升不可以在十秒左右把碼率加到兩三倍再斷訊，不論幀率
+namespace {
+  /// 12-06 凌晨真頭盔場次的線路模型（參數取自 host log 的 10 秒行與事件行；同一個模型對 2.0.436 的結果見各測試的註解）：
+  /// 每秒等補包的次數＝hitch_per_mbps × 碼率（Mbps）＋hitch_flat，帶卜瓦松雜訊；缺包比例平均 loss_pct；
+  /// 碼率超過 cliff 1.5 秒就掉一串（那 500 ms 只收到一半、on_loss 13 張、client 回報斷訊），超過時缺包與次數也變多
+  struct ceil_line_t {
+    int fps;
+    double hitch_per_mbps;
+    double hitch_flat;
+    double loss_pct;
+    int cliff;
+  };
+  struct ceil_result_t {
+    int outages = 0;
+    double max_growth = 0.0;  ///< 15 秒之後，任一時刻的碼率 ÷ 10 秒前的碼率，最大值
+    double mean = 0.0;
+    int highest = 0;
+    double to_cap = -1.0;     ///< 第一次到上限（75 Mbps）的時刻（秒）
+    double back = -1.0;       ///< 最後一次斷訊之後多久回到斷訊時的碼率（秒）
+  };
+  /// outage_at_cap_after＞0：那個時刻之後第一次在上限時掉一串（只一次）
+  ceil_result_t ceil_run(fast::steady::time_point t0, const ceil_line_t &L, unsigned seed, double secs, int rtt_ms = 20, double outage_at_cap_after = 0.0) {
+    wan_link_t l(t0, 148988, rtt_ms);
+    l.c.set_stream_fps(L.fps);
+    noisy_rng_t g {0x9E3779B97F4A7C15ULL * (seed + 1)};
+    ceil_result_t r;
+    std::deque<int> hist;
+    double over_s = 0.0, sum = 0.0, outage_at = -1.0;
+    int n = 0, outage_kbps = 0;
+    bool did_one = false;
+    for (int i = 0; i < static_cast<int>(secs * 10); ++i) {
+      l.t += 100ms;
+      l.c.on_rtt(rtt_ms, l.t);
+      for (int k = 0; k < 7; ++k) {
+        l.c.on_owd(10020.0, l.t);
+      }
+      l.c.set_cap_kbps(l.cap);
+      l.c.update_remote(rtt_ms, l.t);
+      if (i % 5 != 4) {
+        continue;
+      }
+      const double s = std::chrono::duration<double>(l.t - t0).count();
+      const int kb = l.c.applied_kbps();
+      const bool over = L.cliff > 0 && kb > L.cliff;
+      double loss = L.loss_pct * g.poisson(3.0) / 3.0;
+      double hitch = L.hitch_per_mbps * kb / 1000.0 + L.hitch_flat;
+      if (over) {
+        loss += 2.0 + 4.0 * (kb - L.cliff) / L.cliff;
+        hitch += 4.0;
+      }
+      over_s = over ? over_s + 0.5 : 0.0;
+      bool outage = over_s >= 1.5;
+      if (outage_at_cap_after > 0.0 && !did_one && kb >= l.cap && s > outage_at_cap_after) {
+        outage = did_one = true;
+      }
+      const int send = static_cast<int>(kb * 1.2);
+      l.c.on_rates(outage ? send / 2 : send, send, l.t, 36, 36);
+      l.c.on_wan_loss(loss, 500, l.t);
+      l.c.on_wan_hitch(g.poisson(hitch * 0.5), 500, l.t);
+      if (outage) {
+        over_s = 0.0;
+        ++r.outages;
+        outage_at = s;
+        outage_kbps = kb;
+        r.back = -1.0;
+        l.c.on_wan_outage(kb, l.t);
+        l.c.on_loss(13, l.t);
+      }
+      l.c.tick(l.t);
+      const int now_kb = l.c.applied_kbps();
+      if (outage_at >= 0.0 && r.back < 0.0 && s > outage_at && now_kb >= outage_kbps) {
+        r.back = s - outage_at;
+      }
+      if (r.to_cap < 0.0 && now_kb >= l.cap) {
+        r.to_cap = s;
+      }
+      hist.push_back(now_kb);
+      if (hist.size() > 21) {
+        hist.pop_front();
+      }
+      if (s > 15.0) {  // 開場第一次探頂不算
+        r.max_growth = std::max(r.max_growth, static_cast<double>(now_kb) / hist.front());
+        sum += now_kb;
+        ++n;
+        r.highest = std::max(r.highest, now_kb);
+      }
+    }
+    r.mean = n > 0 ? sum / n : 0.0;
+    return r;
+  }
+  /// 四個種子：斷訊次數的總和、最大的 10 秒成長倍數、最高碼率、平均碼率
+  struct ceil_sum_t {
+    int outages = 0;
+    double max_growth = 0.0;
+    int highest = 0;
+    double mean = 0.0;
+  };
+  ceil_sum_t ceil_seeds(fast::steady::time_point t0, const ceil_line_t &L) {
+    ceil_sum_t a;
+    for (unsigned seed = 1; seed <= 4; ++seed) {
+      const auto r = ceil_run(t0, L, seed, 300.0);
+      a.outages += r.outages;
+      a.max_growth = std::max(a.max_growth, r.max_growth);
+      a.highest = std::max(a.highest, r.highest);
+      a.mean += r.mean / 4.0;
+    }
+    return a;
+  }
+}  // namespace
+
+// 120 Hz 那一場（t120）：每秒 1.1～1.5 次（到不了舊的 1.25／2.5）、35～41 Mbps 出事。2.0.436 同一個模型四個種子 5 分鐘
+// 共 37 次斷訊、10 秒最多 2.4 倍、最高衝到 48 Mbps；現在不超過 12 次、不超過 1.7 倍（降碼後回到上界七成的那一段）、
+// 不會衝過出事的碼率一成以上，平均碼率不比原本（約 22.7 Mbps）低
+TEST_F(VrAbrFastTest, WanCeilReplay120HzDoesNotShootPastWhereItBroke) {
+  const auto a = ceil_seeds(t0, {120, 0.055, 0.0, 1.2, 36000});
+  EXPECT_LE(a.outages, 12);
+  EXPECT_LE(a.max_growth, 1.7);
+  EXPECT_LE(a.highest, 39600);
+  EXPECT_GT(a.mean, 22000.0);
+}
+
+// 90/45＋補幀的查核場（v1）：每秒 0.2～1.8 次，20 秒 16.9 → 75 Mbps。2.0.436 同一個模型共 61 次斷訊、10 秒最多 3.6 倍、
+// 最高 62 Mbps
+TEST_F(VrAbrFastTest, WanCeilReplay45HzDoesNotShootPastWhereItBroke) {
+  const auto a = ceil_seeds(t0, {45, 0.030, 0.0, 1.1, 46000});
+  EXPECT_LE(a.outages, 10);
+  EXPECT_LE(a.max_growth, 2.2);  // 最大的一段是撤銷一刀＋回到上界七成，不是往上探
+  EXPECT_LE(a.highest, 50600);
+  EXPECT_GT(a.mean, 27000.0);
+}
+
+// 半速＋補幀每秒 72 張（使用者下一次配戴要測的）：2.0.436 同一個模型共 57 次斷訊、10 秒最多 2.5 倍、最高 49 Mbps
+TEST_F(VrAbrFastTest, WanCeilReplay72HzDoesNotShootPastWhereItBroke) {
+  const auto a = ceil_seeds(t0, {72, 0.045, 0.0, 1.2, 40000});
+  EXPECT_LE(a.outages, 12);
+  EXPECT_LE(a.max_growth, 1.7);
+  EXPECT_LE(a.highest, 44000);
+  EXPECT_GT(a.mean, 24000.0);
+}
+
+// 全速 144 Hz（t144、12-05 play5 的斜率）：次數本來就擋得住，結果不比 2.0.436 差（同一個模型：各 1 次斷訊、最高 17.6 Mbps；
+// play5 沒有斷訊、平均 13～14 Mbps，一個種子 39 Mbps）
+TEST_F(VrAbrFastTest, WanCeilReplay144HzIsNotWorseThanBefore) {
+  const auto a = ceil_seeds(t0, {144, 0.19, 0.0, 1.1, 34000});
+  EXPECT_LE(a.outages, 4);
+  EXPECT_LE(a.max_growth, 1.5);
+  EXPECT_GT(a.mean, 12000.0);
+  const auto b = ceil_seeds(t0, {144, 0.266, 0.0, 1.5, 0});
+  EXPECT_EQ(b.outages, 0);
+  EXPECT_LE(b.max_growth, 1.4);
+  EXPECT_GT(b.mean, 12000.0);
+}
+
+// 不退步 (1)：區網完全不受影響——幀率、斷訊回報都交進去，碼率照常在上限，不印 hitch、沒有上界
+TEST_F(VrAbrFastTest, WanCeilIsInertUnderLanRules) {
+  const auto r = ceil_run(t0, {72, 0.3, 2.0, 1.5, 0}, 1, 60.0, 1, 20.0);
+  EXPECT_EQ(r.outages, 1);
+  fast::fast_controller_t c(150000);
+  c.set_cap_kbps(75000);
+  c.set_applied_kbps(75000);
+  c.set_stream_fps(72);
+  c.on_rtt(1, t0);
+  c.update_remote(1, t0);
+  c.tick(t0);
+  for (int i = 1; i <= 40; ++i) {
+    const auto t = t0 + i * 500ms;
+    c.on_rtt(1, t);
+    c.update_remote(1, t);
+    c.on_wan_hitch(5, 500, t);
+    c.on_wan_outage(75000, t);
+    c.tick(t);
+  }
+  EXPECT_FALSE(c.remote());
+  EXPECT_EQ(c.applied_kbps(), 75000);
+  EXPECT_EQ(c.wan_trouble_kbps(), 0);
+  EXPECT_FALSE(c.wan_probe_done());
+  EXPECT_FALSE(c.hitch_slow());
+  EXPECT_DOUBLE_EQ(c.hitch_rate(), 0.0);
+  EXPECT_STREQ(c.ramp_limit_reason(t0 + 20s), "none");
+}
+
+// 不退步 (2)：外地線路乾淨（沒有補包、沒有斷訊）：開場 20 → 75 Mbps 仍在 10 秒內，之後沒有任何限制
+TEST_F(VrAbrFastTest, WanCeilCleanLineStillReachesTheCapWithinTenSeconds) {
+  for (int fps : {144, 120, 72, 45}) {
+    const auto r = ceil_run(t0, {fps, 0.0, 0.0, 0.0, 0}, 1, 60.0);
+    EXPECT_GT(r.to_cap, 0.0) << fps;
+    EXPECT_LE(r.to_cap, 10.0) << fps;
+    EXPECT_EQ(r.outages, 0);
+  }
+}
+
+// 不退步 (3)：乾淨的外地線路只出過一次事（在上限時掉一串）：幾秒內回到七成，90 秒內回到上限（「合理」定在這裡）；
+// 但不是幾秒內（2.0.436 是 10.5 秒，那就是「十秒加到兩倍」）
+TEST_F(VrAbrFastTest, WanCeilSingleOutageOnACleanLineComesBackWithinNinetySeconds) {
+  for (int fps : {144, 72}) {
+    const auto r = ceil_run(t0, {fps, 0.0, 0.0, 0.0, 0}, 1, 200.0, 20, 30.0);
+    EXPECT_EQ(r.outages, 1) << fps;
+    EXPECT_GE(r.back, 45.0) << fps;
+    EXPECT_LE(r.back, 90.0) << fps;
+    EXPECT_LE(r.max_growth, 1.6) << fps;
+  }
+}
+
+// 放慢的門檻依幀率換算（每秒 1.25 次 × 幀率 ÷ 144），有遲滯：到門檻才放慢、回到七成以下才解除
+TEST_F(VrAbrFastTest, WanCeilHitchSlowThresholdScalesWithFrameRateAndHasHysteresis) {
+  wan_link_t l(t0, 19000);
+  EXPECT_DOUBLE_EQ(l.c.hitch_slow_per_s(), 1.25);  // 不知道幀率：照 144 算
+  l.c.set_stream_fps(72);
+  EXPECT_DOUBLE_EQ(l.c.hitch_slow_per_s(), 0.625);
+  l.c.set_stream_fps(45);
+  EXPECT_NEAR(l.c.hitch_slow_per_s(), 0.39, 0.005);
+  l.c.set_stream_fps(20);
+  EXPECT_DOUBLE_EQ(l.c.hitch_slow_per_s(), 1.25 * 0.3);
+  l.c.set_stream_fps(240);
+  EXPECT_DOUBLE_EQ(l.c.hitch_slow_per_s(), 1.25);
+  l.c.set_stream_fps(72);
+  const auto feed = [&](double per_s, double secs) {
+    double carry = 0.0;
+    for (int i = 0; i < static_cast<int>(secs * 2); ++i) {
+      l.t += 500ms;
+      l.c.on_rtt(20, l.t);
+      l.c.update_remote(20, l.t);
+      carry += per_s * 0.5;
+      const int n = static_cast<int>(carry);
+      carry -= n;
+      l.c.on_wan_hitch(n, 500, l.t);
+    }
+  };
+  feed(0.5, 10.0);  // 72 Hz 的門檻 0.625：還沒到
+  EXPECT_FALSE(l.c.hitch_slow());
+  EXPECT_STREQ(l.c.ramp_limit_reason(l.t), "none");
+  feed(1.0, 10.0);  // 144 Hz 的門檻（1.25）到不了，72 Hz 的到了
+  EXPECT_TRUE(l.c.hitch_slow());
+  EXPECT_STREQ(l.c.ramp_limit_reason(l.t), "slow-hitch");
+  feed(0.5, 10.0);  // 回到 0.5：還在七成（0.44）以上，不解除
+  EXPECT_TRUE(l.c.hitch_slow());
+  feed(0.25, 10.0);
+  EXPECT_FALSE(l.c.hitch_slow());
+}
+
+// 記成「線路本來就有的次數」之後回升仍是每秒 0.5%（2.0.436 是每秒 2%：t144 那一場 60 秒 14.9 → 33.8 Mbps，當時每秒 7.9 次）
+TEST_F(VrAbrFastTest, WanCeilOwnHitchCountDoesNotBringBackTheBigSteps) {
+  wan_link_t l(t0, 19000);
+  double carry = 0.0;
+  hitch_run(l, 360.0, [](int) { return 2.0; }, [](int) { return 4.0; }, carry);
+  ASSERT_GT(l.c.hitch_base(), 1.0);  // 已經記了
+  EXPECT_STREQ(l.c.ramp_block_reason(l.t), "none");  // 不擋
+  int lowest = l.c.applied_kbps();
+  // 之後任何 60 秒都不超過 1.4 倍（每秒 0.5% 是 1.35 倍）
+  std::deque<int> hist;
+  double worst = 0.0;
+  for (int i = 0; i < 240; ++i) {
+    hitch_run(l, 0.5, [](int) { return 2.0; }, [](int) { return 4.0; }, carry);
+    hist.push_back(l.c.applied_kbps());
+    if (hist.size() > 121) {
+      hist.pop_front();
+    }
+    worst = std::max(worst, static_cast<double>(hist.back()) / hist.front());
+    lowest = std::min(lowest, l.c.applied_kbps());
+  }
+  EXPECT_LE(worst, 1.4);
+  EXPECT_GE(lowest, fast::k_wan_loss_floor_kbps);
+}
+
+// 上界的記法：有排隊證據的刀直接記成當時的碼率；沒有排隊證據的只往上記；同一點附近再出事安靜期加倍；換路就作廢
+TEST_F(VrAbrFastTest, WanCeilRemembersWhereItBrokeAndBacksOffOnRepeats) {
+  wan_link_t l(t0, 30000);
+  l.run(25.0, [](double) { return 0.0; });
+  ASSERT_EQ(l.c.applied_kbps(), 75000);
+  EXPECT_EQ(l.c.wan_trouble_kbps(), 0);
+  EXPECT_FALSE(l.c.wan_probe_done());
+  l.c.on_wan_outage(60000, l.t);  // 沒有降碼也要記
+  EXPECT_EQ(l.c.wan_trouble_kbps(), 60000);
+  EXPECT_EQ(l.c.wan_trouble_near_kbps(), 42000);
+  EXPECT_TRUE(l.c.wan_probe_done());
+  EXPECT_EQ(l.c.wan_trouble_quiet_s(), 60);
+  EXPECT_NEAR(l.c.wan_trouble_probe_pct(l.t + 30s), 0.5, 1e-9);
+  EXPECT_NEAR(l.c.wan_trouble_probe_pct(l.t + 120s), 1.0, 1e-9);
+  EXPECT_NEAR(l.c.wan_trouble_probe_pct(l.t + 600s), 2.0, 1e-9);
+  l.c.on_wan_outage(30000, l.t + 10s);  // 較低的碼率、沒有排隊證據：不往下記
+  EXPECT_EQ(l.c.wan_trouble_kbps(), 60000);
+  EXPECT_EQ(l.c.wan_trouble_quiet_s(), 60);
+  l.c.on_wan_outage(66000, l.t + 20s);  // 同一點附近又出事：往上記、安靜期加倍
+  EXPECT_EQ(l.c.wan_trouble_kbps(), 66000);
+  EXPECT_EQ(l.c.wan_trouble_quiet_s(), 120);
+  l.t += 30s;
+  // 真的塞車（常駐佇列）：上界記成那一刀之前的碼率
+  const int before = l.c.applied_kbps();
+  l.run(0.8, [](double s) { return 100.0 * s; }, 0.8);
+  EXPECT_STREQ(l.c.last_reason(), "owd-queue");
+  EXPECT_EQ(l.c.wan_trouble_kbps(), before);
+  // 同一次出事的後續刀（12-06 實測：owd-queue 把 30.7 降到 16.3 Mbps，150 ms 後又一刀 frame-drop+delay）：
+  // 上界不可以被改寫成已經降過的碼率
+  const int after_first = l.c.applied_kbps();
+  short_frames(l, 5000, 5, 40, 12);
+  l.c.tick(l.t);
+  EXPECT_STREQ(l.c.last_reason(), "frame-drop+delay");
+  EXPECT_LT(l.c.applied_kbps(), after_first);
+  EXPECT_EQ(l.c.wan_trouble_kbps(), before);
+  // 第一刀沒有排隊證據（不往下記）、同一次出事的後續刀有：上界記成這一次出事開始時的碼率，不是降過的碼率
+  l.run(12.0, [](double) { return 0.0; });
+  const int started = l.c.applied_kbps();
+  ASSERT_LT(started, l.c.wan_trouble_kbps());
+  l.c.on_wan_outage(started, l.t);
+  EXPECT_EQ(l.c.wan_trouble_kbps(), before);
+  l.c.set_applied_kbps(started * 8 / 10, l.t);
+  l.run(1.0, [](double) { return 0.0; });
+  short_frames(l, 6000, 5, 40, 12);
+  l.c.tick(l.t);
+  EXPECT_STREQ(l.c.last_reason(), "frame-drop+delay");
+  EXPECT_EQ(l.c.wan_trouble_kbps(), started);
+  // 斷訊後拉回不超過上界的七成
+  l.run(12.0, [](double) { return 0.0; });
+  EXPECT_LE(l.c.on_outage_restored(before, l.t), l.c.wan_trouble_near_kbps());
+  l.c.on_path_upgraded(l.t);
+  EXPECT_EQ(l.c.wan_trouble_kbps(), 0);
+  EXPECT_FALSE(l.c.wan_probe_done());
+}
+
+// 12-06 真頭盔（72 張）：回升被放慢了一陣子，解除後的第一步是一整秒的量（+25%），一步跨過「確認過送得動的碼率」
+// （23.7 → 29.6 Mbps，8 秒後掉 13 張）與上界的七成（23.1 → 27.7 Mbps）——限速只在已經到了那個碼率之後才生效。
+// 回升的一步最多到那個碼率。用 72 Hz 的線路模型跑四個種子，每一步 ramp-clean 都檢查；沒有夾住時這裡會看到
+// 一步越過好幾 Mbps
+TEST_F(VrAbrFastTest, WanCeilARampStepStopsWhereTheSlowProbingStarts) {
+  const ceil_line_t L {72, 0.045, 0.0, 1.2, 40000};
+  int reached = 0;
+  for (unsigned seed = 1; seed <= 4; ++seed) {
+    wan_link_t l(t0, 148988, 20);
+    l.c.set_stream_fps(L.fps);
+    noisy_rng_t g {0x9E3779B97F4A7C15ULL * (seed + 1)};
+    double over_s = 0.0;
+    for (int i = 0; i < 3000; ++i) {
+      l.t += 100ms;
+      l.c.on_rtt(20, l.t);
+      for (int k = 0; k < 7; ++k) {
+        l.c.on_owd(10020.0, l.t);
+      }
+      l.c.set_cap_kbps(l.cap);
+      l.c.update_remote(20, l.t);
+      if (i % 5 != 4) {
+        continue;
+      }
+      const int kb = l.c.applied_kbps();
+      const bool over = kb > L.cliff;
+      double loss = L.loss_pct * g.poisson(3.0) / 3.0;
+      double hitch = L.hitch_per_mbps * kb / 1000.0;
+      if (over) {
+        loss += 2.0 + 4.0 * (kb - L.cliff) / L.cliff;
+        hitch += 4.0;
+      }
+      over_s = over ? over_s + 0.5 : 0.0;
+      const bool outage = over_s >= 1.5;
+      const int send = static_cast<int>(kb * 1.2);
+      l.c.on_rates(outage ? send / 2 : send, send, l.t, 36, 36);
+      l.c.on_wan_loss(loss, 500, l.t);
+      l.c.on_wan_hitch(g.poisson(hitch * 0.5), 500, l.t);
+      if (outage) {
+        over_s = 0.0;
+        l.c.on_wan_outage(kb, l.t);
+        l.c.on_loss(13, l.t);
+      }
+      const int before = l.c.applied_kbps();
+      const int from = l.c.wan_slow_from_kbps(l.t);
+      const auto got = l.c.tick(l.t);
+      if (!got.has_value() || std::strcmp(l.c.last_reason(), "ramp-clean") != 0 || *got <= before) {
+        continue;
+      }
+      if (from > 0 && *got >= from) {
+        ++reached;
+        EXPECT_EQ(*got, from) << "seed " << seed << " step " << before << " -> " << *got << " over " << from;
+      }
+    }
+  }
+  EXPECT_GT(reached, 8);  // 這個情況真的有發生（不然上面什麼都沒檢查到）
+}
+
+// 12-06 真頭盔（72 張）：開場一刀把碼率降到 8.3 Mbps，之後每秒 0.6～1.9 次（換算後的門檻 0.62 以上、沒換算的 1.25
+// 以下）讓回升一直是每秒 0.5%，五分鐘沒回到 20 Mbps。15 Mbps 以下放慢的門檻用沒換算的 1.25；到了 15 Mbps 才用換算後的
+TEST_F(VrAbrFastTest, WanCeilScaledHitchThresholdDoesNotSlowTheClimbBelowTheLowRate) {
+  wan_link_t l(t0, 12000);
+  l.c.set_stream_fps(72);
+  const auto feed = [&](double per_s, double secs, bool tick) {
+    double carry = 0.0;
+    for (int i = 0; i < static_cast<int>(secs * 2); ++i) {
+      l.t += 500ms;
+      l.c.on_rtt(20, l.t);
+      l.c.set_cap_kbps(l.cap);
+      l.c.update_remote(20, l.t);
+      carry += per_s * 0.5;
+      const int n = static_cast<int>(carry);
+      carry -= n;
+      l.c.on_wan_hitch(n, 500, l.t);
+      if (tick) {
+        const int send = static_cast<int>(l.c.applied_kbps() * 1.2);
+        l.c.on_rates(send, send, l.t, 36, 36);
+        l.c.tick(l.t);
+      }
+    }
+  };
+  feed(1.0, 10.0, false);  // 72 Hz 換算後的門檻（0.625）到了
+  EXPECT_TRUE(l.c.hitch_slow());
+  EXPECT_STRNE(l.c.ramp_limit_reason(l.t), "slow-hitch");  // 12 Mbps（保底 10 Mbps 以上）：不放慢
+  feed(1.0, 20.0, true);
+  EXPECT_GE(l.c.applied_kbps(), 15000);  // 每秒 0.5% 的話 20 秒只到 13.3 Mbps
+  EXPECT_TRUE(l.c.hitch_slow());
+  EXPECT_STREQ(l.c.ramp_limit_reason(l.t), "slow-hitch");  // 到了 15 Mbps 照換算後的門檻放慢
+  const int at = l.c.applied_kbps();
+  feed(1.0, 10.0, true);
+  EXPECT_LE(l.c.applied_kbps(), static_cast<int>(at * 1.06));
+
+  wan_link_t m(t0, 12000);  // 沒換算的門檻（1.25）到了：15 Mbps 以下也放慢，和 2.0.436 相同
+  m.c.set_stream_fps(72);
+  double carry = 0.0;
+  for (int i = 0; i < 20; ++i) {
+    m.t += 500ms;
+    m.c.on_rtt(20, m.t);
+    m.c.update_remote(20, m.t);
+    carry += 0.75;
+    const int n = static_cast<int>(carry);
+    carry -= n;
+    m.c.on_wan_hitch(n, 500, m.t);
+  }
+  EXPECT_GE(m.c.hitch_rate(), 1.25);
+  EXPECT_STREQ(m.c.ramp_limit_reason(m.t), "slow-hitch");
 }
