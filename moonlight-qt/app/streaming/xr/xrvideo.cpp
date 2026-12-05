@@ -5,6 +5,7 @@
 #include "xrphase.h"  // §VR-XRLOOP：相位換算（header-only）
 #include "streaming/video/ffmpeg-renderers/plvk_common.h"
 #include "streaming/vr/vrframemeta.h"
+#include "streaming/vr/vrdualpair.h"  // §VR-DUAL-EYE：右眼掛在左眼那張 AVFrame 上（rightOf）
 #include "streaming/video/pyrowave_decoder_bridge.h"  // §PYROWAVE-XR-ZC：PyroWaveVkInterop
 #include "streaming/video/bitstreamdump.h"  // §VR-REC：開了 --dump-bitstream 時記下每一格顯示哪一張
 #include "settings/streamingpreferences.h"  // §SHARPEN-COST：--vr-sharpen（dev）
@@ -404,6 +405,7 @@ void XrVideo::destroy(bool gpuWedged)
         m_WedgedFrames.clear();  // 刻意不 free
 #ifdef HAVE_DRM
         m_DrmCache.abandon();    // 匯入的材質也可能還被 GPU 參照
+        m_DrmCacheR.abandon();
 #endif
         m_Vulkan = nullptr;
         m_Renderer = nullptr;
@@ -431,8 +433,12 @@ void XrVideo::destroy(bool gpuWedged)
     if (m_Vulkan != nullptr) {
 #ifdef HAVE_DRM
         m_DrmCache.clear(m_Vulkan->gpu, "video destroyed");
+        m_DrmCacheR.clear(m_Vulkan->gpu, "video destroyed");
 #endif
         for (pl_tex& t : m_Tex) {
+            pl_tex_destroy(m_Vulkan->gpu, &t);
+        }
+        for (pl_tex& t : m_TexR) {
             pl_tex_destroy(m_Vulkan->gpu, &t);
         }
         pl_tex_destroy(m_Vulkan->gpu, &m_Full);
@@ -578,7 +584,34 @@ void XrVideo::submit(const AVFrame* frame)
     }
 }
 
-bool XrVideo::mapFrame(const AVFrame* frame, pl_frame* out, pl_tex* texSet, bool useCache)
+bool XrVideo::drawVideo(const pl_frame* mapped, const pl_frame* target)
+{
+    if (m_DualRight == nullptr) {
+        return pl_render_image(m_Renderer, mapped, target, &m_RenderParams);
+    }
+    // §VR-DUAL-EYE：兩張影像各畫一半。範圍沒給＝整張材質（同 pl_render_image）
+    const pl_tex tex = target->planes[0].texture;
+    const float tw = static_cast<float>(tex->params.w), th = static_cast<float>(tex->params.h);
+    pl_rect2df rc = target->crop;
+    if (rc.x1 <= rc.x0 || rc.y1 <= rc.y0) {
+        rc = {0.0f, 0.0f, tw, th};
+    }
+    const float mid = 0.5f * (rc.x0 + rc.x1);
+    pl_render_params rp = m_RenderParams;
+    pl_frame t = *target;
+    t.crop = {rc.x0, rc.y0, mid, rc.y1};
+    if (rc.x0 <= 0.0f && rc.y0 <= 0.0f && rc.x1 >= tw && rc.y1 >= th) {
+        rp.border = PL_CLEAR_SKIP;  // 兩半合起來就是整張，不必先清底色
+    }
+    if (!pl_render_image(m_Renderer, mapped, &t, &rp)) {
+        return false;
+    }
+    t.crop = {mid, rc.y0, rc.x1, rc.y1};
+    rp.border = PL_CLEAR_SKIP;  // 清底色會把剛畫好的左眼蓋掉
+    return pl_render_image(m_Renderer, m_DualRight, &t, &rp);
+}
+
+bool XrVideo::mapFrame(const AVFrame* frame, pl_frame* out, pl_tex* texSet, bool useCache, bool right)
 {
     const AVFrame* src = frame;
     AVFrame* split = nullptr;
@@ -591,7 +624,7 @@ bool XrVideo::mapFrame(const AVFrame* frame, pl_frame* out, pl_tex* texSet, bool
             src = split;
         }
         if (useCache) {
-            ok = m_DrmCache.map(m_Vulkan->gpu, src, out);
+            ok = (right ? m_DrmCacheR : m_DrmCache).map(m_Vulkan->gpu, src, out);
             if (!ok && !m_LoggedCacheFallback) {
                 m_LoggedCacheFallback = true;
                 SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
@@ -601,6 +634,7 @@ bool XrVideo::mapFrame(const AVFrame* frame, pl_frame* out, pl_tex* texSet, bool
     }
 #else
     (void)useCache;
+    (void)right;
 #endif
     if (!ok) {
         pl_avframe_params mp = {};
@@ -1281,7 +1315,28 @@ bool XrVideo::renderNewFrame(AVFrame* frame, uint32_t mboxUs, bool immersive)
         }
         return no;
     };
+    // §VR-DUAL-EYE：右眼跟著 frame 一起來（掛在左眼上），和左眼一起 map、離開這個函式時放掉。平常 m_DualRight 是 nullptr、
+    // fw 就是 frame->width，下面每一條路都和以前一樣
+    const AVFrame* const rightFrame = VrDualEye::rightOf(frame);
+    const int fw = VrDualEye::packedWidth(frame);
+    struct RightMap {
+        pl_gpu g;
+        const pl_frame** slot;
+        pl_frame f = {};
+        bool on = false;
+        RightMap(pl_gpu gpu, const pl_frame** s) : g(gpu), slot(s) {}
+        ~RightMap()
+        {
+            *slot = nullptr;
+            if (on) {
+                pl_unmap_avframe(g, &f);
+            }
+        }
+        RightMap(const RightMap&) = delete;
+        RightMap& operator=(const RightMap&) = delete;
+    } rightMap(g, &m_DualRight);
     auto wedged = [&](const char* why) {
+        rightMap.on = false;  // GPU 可能還在讀，不 unmap（同左眼）
         if (m_Config.flightNotify) {
             // §VR-LATCH-FLIGHT：這一張不會發布了。先清在途的標記，frame thread 才不會繼續為它等（下面印 log 要時間）
             m_FlightSeq.store(0);
@@ -1296,7 +1351,17 @@ bool XrVideo::renderNewFrame(AVFrame* frame, uint32_t mboxUs, bool immersive)
 
     pl_frame mapped;
     std::memset(&mapped, 0, sizeof(mapped));
-    const bool mappedOk = mapFrame(frame, &mapped, m_Tex, true);
+    bool mappedOk = mapFrame(frame, &mapped, m_Tex, true);
+    if (mappedOk && rightFrame != nullptr) {
+        rightMap.on = mapFrame(rightFrame, &rightMap.f, m_TexR, true, true);
+        if (rightMap.on) {
+            m_DualRight = &rightMap.f;
+        }
+        else {
+            pl_unmap_avframe(g, &mapped);
+            mappedOk = false;
+        }
+    }
     if (!mappedOk) {
         // §REVIEW-1119：acquire 成功之後就必須 release。map 失敗時若已經取過影像，
         // 會把沒畫過的那張 release 出去，合成器改顯示殘留畫面，releaseNo 也和快照差 1。
@@ -1317,21 +1382,22 @@ bool XrVideo::renderNewFrame(AVFrame* frame, uint32_t mboxUs, bool immersive)
     int insetW = 0, insetH = 0;
     // §VR-FOVEA-LAYERS：swapchain 的高度＝影像＋中央區那一條（outputSize 用同一個條件算的）。高度對不上（條件剛變、
     // swapchain 還是舊的）就這張不畫中央區
-    const bool wantInset = insetSize(frame->width, frame->height, &insetW, &insetH) && m_Sw.height == frame->height + insetH &&
-                           m_Sw.width >= 2 * insetW;
+    // §VR-DUAL-EYE：一幀兩張影像時沒有注視點、沒有分塊（協商時就排除了）；這裡再擋一次，那幾條路只會讀左眼那一張
+    const bool wantInset = rightFrame == nullptr && insetSize(fw, frame->height, &insetW, &insetH) &&
+                           m_Sw.height == frame->height + insetH && m_Sw.width >= 2 * insetW;
     // §VR-FOVEA-TILES：解碼出來的是分塊的畫面（上排全視野、下排注視點）。swapchain 用同樣的排法、同樣的尺寸
     // （outputSize 這時不放大）；尺寸對不上（swapchain 還是舊的）就這張當一般影像畫，下一張就對了
     int tileW = 0, tileH = 0, tileRW = 0, tileRH = 0;
     // 開著補幀時 swapchain 是兩倍高：上半是這一張、下半是合成的那一張，兩半各自是同樣的分塊排法
-    const bool tiles = tilesFor(frame->width, frame->height, &tileW, &tileH, &tileRW, &tileRH) &&
-                       m_Sw.width == frame->width && m_Sw.height == frame->height * (m_Config.synth ? 2 : 1);
+    const bool tiles = rightFrame == nullptr && tilesFor(fw, frame->height, &tileW, &tileH, &tileRW, &tileRH) &&
+                       m_Sw.width == fw && m_Sw.height == frame->height * (m_Config.synth ? 2 : 1);
     // 合成的那一張在 swapchain 裡從哪一列開始（分塊時一張影像＝兩列塊）
     const int synthTop = tiles ? 2 * tileH : (m_Config.synth ? m_Sw.height / 2 : 0);
     float tileOrg[4] = {0.0f, 0.0f, 0.0f, 0.0f};  // 兩眼注視點那塊左上角的算圖像素（補幀要用）
     // swapchain 裡一張影像的高度（分塊時＝上排全視野那一列）
     const int frameH = tiles ? tileH : (m_Config.synth ? m_Sw.height / 2 : (wantInset ? m_Sw.height - insetH : m_Sw.height));
     m_PendInset = false;
-    const bool fovea = m_FvA.load(std::memory_order_relaxed) < 0.999f;
+    const bool fovea = m_FvA.load(std::memory_order_relaxed) < 0.999f && rightFrame == nullptr;  // 協商到雙眼時本來就沒有注視點
     pl_frame target;
     std::memset(&target, 0, sizeof(target));
     target.num_planes = 1;
@@ -1437,7 +1503,7 @@ bool XrVideo::renderNewFrame(AVFrame* frame, uint32_t mboxUs, bool immersive)
         t2.planes[0].texture = tex2;
         bool synthOk = false;
         VIPLE_VR_FRAME_META synthMeta = {};
-        const bool r2 = renderSynth(&mapped, &t2, tex2, frame->width, frame->height, hasMeta, meta, frame->pts,
+        const bool r2 = renderSynth(&mapped, &t2, tex2, fw, frame->height, hasMeta, meta, frame->pts,
                                     &synthOk, &synthMeta, holdN);
         if (r2 && synthOk) {
             vrgamemv::Ring::instance().noteHold();
@@ -1630,7 +1696,7 @@ bool XrVideo::renderNewFrame(AVFrame* frame, uint32_t mboxUs, bool immersive)
             }
         }
         else {
-            rendered = pl_render_image(m_Renderer, &mapped, &t1, &m_RenderParams);
+            rendered = drawVideo(&mapped, &t1);
         }
         if (!rendered) {
             static ThrottledFailLog s_RenderFail;  // §REVIEW-1127 qt_xr #12：原本每幀一行
@@ -1813,7 +1879,7 @@ bool XrVideo::renderNewFrame(AVFrame* frame, uint32_t mboxUs, bool immersive)
     t2.planes[0].texture = tex2;
     bool r2 = tiles ? renderTilesSynth(&mapped, &t2, tex2, tileW, tileH, tileRW, tileRH, tileOrg, hasMeta, meta, frame->pts,
                                        &synthOk, &synthMeta)
-                    : renderSynth(&mapped, &t2, tex2, frame->width, frame->height, hasMeta, meta, frame->pts, &synthOk, &synthMeta);
+                    : renderSynth(&mapped, &t2, tex2, fw, frame->height, hasMeta, meta, frame->pts, &synthOk, &synthMeta);
     if (!r2 && tiles) {
         // §REVIEW-1119：renderTilesSynth 在 renderTiles 失敗時直接回 false，沒把真幀畫進已經 acquire 的 tex2。
         // 下面仍會 release，合成器就改顯示這張沒畫過的影像，蓋掉上一張已經畫好的真幀。比照 renderSynth 的失敗退回先畫上半。
@@ -1998,8 +2064,9 @@ void XrVideo::renderThreadMain()
         if (const uint32_t jitUs = jitterNextUs()) {
             std::this_thread::sleep_for(std::chrono::microseconds(jitUs));
         }
-        int outW = f->width, outH = f->height;
-        outputSize(f->width, f->height, &outW, &outH);
+        const int packedW = VrDualEye::packedWidth(f);  // §VR-DUAL-EYE：掛著右眼時是兩倍寬，平常就是 f->width
+        int outW = packedW, outH = f->height;
+        outputSize(packedW, f->height, &outW, &outH);
         // §VR-BUFFER：這一張寫進下一條 swapchain（換進 m_Sw，畫完換回去；見 xrvideo.h 的 m_RingSets）
         const int slot = m_Config.buffer > 0 ? m_RingNext : -1;
         if (slot >= 0) {
@@ -3476,7 +3543,7 @@ bool XrVideo::renderSynth(pl_frame* mapped, const pl_frame* targetProto, pl_tex 
         t.crop.y0 = 0.0f;
         t.crop.x1 = ow;
         t.crop.y1 = oh;
-        return pl_render_image(m_Renderer, mapped, &t, &m_RenderParams);
+        return drawVideo(mapped, &t);
     }
     if (m_FrameH != fh) {
         m_FrameH = fh;
@@ -3501,7 +3568,7 @@ bool XrVideo::renderSynth(pl_frame* mapped, const pl_frame* targetProto, pl_tex 
     tFull.crop.y0 = 0.0f;
     tFull.crop.x1 = 0.0f;
     tFull.crop.y1 = 0.0f;
-    if (!pl_render_image(m_Renderer, mapped, &tFull, &m_RenderParams)) {
+    if (!drawVideo(mapped, &tFull)) {
         // §REVIEW-1104：畫進 m_Full 失敗也要關掉合成，並把真幀畫進已 acquire 的 swapchain，否則 release 的是沒畫過的影像
         SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VR-SYNTH] render to full failed - frame synthesis off for this session");
         m_LastExtMvValid = false;
@@ -3515,7 +3582,7 @@ bool XrVideo::renderSynth(pl_frame* mapped, const pl_frame* targetProto, pl_tex 
         t.crop.y0 = 0.0f;
         t.crop.x1 = ow;
         t.crop.y1 = oh;
-        return pl_render_image(m_Renderer, mapped, &t, &m_RenderParams);
+        return drawVideo(mapped, &t);
     }
     const int cur = m_SmallCur, prev = cur ^ 1;
     // §VR-FRUC-SRV：先檢查是否可用極速 server-assist RG16F 路徑（或 --vr-synth-mode server 下退回 ATW）；
@@ -3760,7 +3827,7 @@ bool XrVideo::renderSynth(pl_frame* mapped, const pl_frame* targetProto, pl_tex 
         t.crop.y0 = 0.0f;
         t.crop.x1 = ow;
         t.crop.y1 = oh;
-        return pl_render_image(m_Renderer, mapped, &t, &m_RenderParams);
+        return drawVideo(mapped, &t);
     }
 
     if (flowOk) {

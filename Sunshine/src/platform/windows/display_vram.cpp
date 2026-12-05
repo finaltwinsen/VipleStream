@@ -31,6 +31,7 @@ extern "C" {
 #include "src/config.h"
 #include "src/logging.h"
 #include "src/nvenc/nvenc_config.h"
+#include "src/nvenc/nvenc_d3d11_dual.h"
 #include "src/nvenc/nvenc_d3d11_native.h"
 #include "src/nvenc/nvenc_d3d11_on_cuda.h"
 #include "src/nvenc/nvenc_utils.h"
@@ -1173,6 +1174,12 @@ namespace platf::dxgi {
     bool init_encoder(const ::video::config_t &client_config, const ::video::sunshine_colorspace_t &colorspace) override {
       if (!nvenc_d3d) {
         return false;
+      }
+
+      // §VR-DUAL-EYE（開發用，vr_dual_eye 預設關）：左右眼各編一張影像，接在同一幀送
+      if (client_config.vrDualEye) {
+        nvenc_d3d = std::make_unique<nvenc::nvenc_d3d11_dual>(base.device.get());
+        nvenc = nvenc_d3d.get();
       }
 
       auto nvenc_colorspace = nvenc::nvenc_colorspace_from_sunshine_colorspace(colorspace);

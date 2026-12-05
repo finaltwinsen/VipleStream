@@ -407,6 +407,36 @@ TEST(VrParamsTest, SessionElement) {
   EXPECT_EQ(vr::format_session_element(neg).find("lossHold"), std::string::npos);
 }
 
+TEST(VrParamsTest, DualEyeIsOptional) {
+  // §VR-DUAL-EYE：沒帶 vrDual 的 client（所有已發佈的版本）：參數字串與協商回應都不可以多出這一項
+  const auto plain = parse_map(minimal_args());
+  ASSERT_TRUE(plain.params.has_value()) << plain.error;
+  EXPECT_FALSE(plain.params->dual);
+  EXPECT_EQ(vr::format_launch_params(*plain.params).find("vrDual"), std::string::npos);
+
+  const auto asked = parse_map(with(minimal_args(), "vrDual", "1"));
+  ASSERT_TRUE(asked.params.has_value()) << asked.error;
+  EXPECT_TRUE(asked.params->dual);
+  const auto query = vr::format_launch_params(*asked.params);
+  EXPECT_NE(query.find("&vrDual=1"), std::string::npos);
+  EXPECT_EQ(*parse_map(split_query(query)).params, *asked.params);
+  EXPECT_FALSE(parse_map(with(minimal_args(), "vrDual", "0")).params->dual);
+  expect_error(with(minimal_args(), "vrDual", "2"), "vrDual");
+  expect_error(with(minimal_args(), "vrDual", ""), "vrDual");
+
+  // client 要求了也不代表成立：只有協商結果 dual_eye 才回 dual=1
+  vr::negotiated_t neg;
+  neg.params = *asked.params;
+  neg.codec = vr::codec_e::hevc;
+  neg.guid = "0000-guid";
+  const auto off = vr::format_session_element(neg);
+  EXPECT_EQ(off.find("dual="), std::string::npos);
+  neg.dual_eye = true;
+  EXPECT_EQ(vr::format_session_element(neg), off + ";dual=1");
+  EXPECT_NE(off.find("packed=3456x1728;"), std::string::npos);
+  EXPECT_NE(off.find("layout=sbs;"), std::string::npos);
+}
+
 TEST(VrSessionStateTest, LossWaveStateMachine) {
   vr::negotiated_t neg;
   neg.params = *parse_map(minimal_args()).params;

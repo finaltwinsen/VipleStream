@@ -11,6 +11,7 @@
 #include "decoder.h"
 #include "../vr/vrframemeta.h"
 #include "../vr/vrdecodeverify.h"
+#include "../vr/vrdualpair.h"  // §VR-DUAL-EYE
 
 #include <memory>
 #include "ffmpeg-renderers/renderer.h"
@@ -146,6 +147,19 @@ private:
     // §VR-AV1-LOSS：恢復點送進 decoder 之後還吞幀／不出畫面時，照 VrDecodeVerify 的決定回報 LOSS 或要 IDR
     void vrApplyVerifyAction(VrDecodeVerify::Action action, uint32_t first, uint32_t last, const char* why);
     void vrLogVerifyFinal();
+
+    // ── §VR-DUAL-EYE（2026-12-05）：一幀兩張影像，左眼走 m_VideoDecoderCtx、右眼走 m_RightCtx。m_VrDual 是 false 時這一段都不執行 ──
+    // 照左眼的設定開第二個解碼器（completeInitialization 在左眼那個開好之後呼叫；options 是左眼那一份的副本）
+    bool vrDualOpenRight(const AVCodec* decoder, AVDictionary** options);
+    // 把 m_Pkt（整幀）切成兩段，各送進一個解碼器。回傳值同 avcodec_send_packet：任何一隻眼失敗就是失敗
+    int vrDualSend(PDECODE_UNIT du);
+    // 取代 avcodec_receive_frame：兩隻眼都出來了才回 0，frame＝左眼、右眼掛在它上面
+    int vrDualReceive(AVFrame* frame);
+    // 把一個解碼器裡已經好的輸出搬進 m_DualQueue；回傳最後的狀態（平常是 AVERROR(EAGAIN)）
+    int vrDualDrain(int eye);
+    void vrDualLogIfDue(uint64_t nowUs);
+    static
+    enum AVPixelFormat ffGetFormatRight(AVCodecContext* context, const enum AVPixelFormat* pixFmts);
 
     // §DEC-NOMEM：硬體解碼器這一輪第一次 ENOMEM 印一行，並記下「出現過 ENOMEM」。
     void noteHardwareDecodeEnomem(int frameNumber);
@@ -316,6 +330,22 @@ private:
     // §VR-AV1-LOSS：輸出核對升級成「要 IDR」了，下一次 submitDecodeUnit 結束時回 DR_NEED_IDR（common-c 清掉佇列、停送到 IDR、
     // 發 IDR 請求）。只在 decoder 執行緒讀寫
     bool m_VrNeedIdr = false;
+
+    // §VR-DUAL-EYE（除了建立與 reset()，都只在 decoder 執行緒用）
+    bool m_VrDual = false;                  // 這個 decoder 收的是一幀兩張影像
+    AVCodecContext* m_RightCtx = nullptr;
+    AVPacket* m_RightPkt = nullptr;
+    QByteArray m_RightParamSets;            // 同 m_V4l2ParamSets，右眼那一段的
+    VrDualEye::PairQueue m_DualQueue;
+    VrDualEye::Stats m_DualStats;           // 10 秒視窗
+    VrDualEye::Stats m_DualTotal;           // 整場
+    uint64_t m_DualLogUs = 0;
+    int m_DualPendingErr = 0;               // 送的途中就取到的錯誤，留給下一次 vrDualReceive 回報
+    int64_t m_DualLastSent = -1;            // 最後送進去的幀號
+    int m_DualOutstanding[2] = {};          // 每隻眼送進去、還沒出來的張數（0 就不問輸出）
+    struct DualSend { int64_t pts; uint64_t us[2]; };
+    DualSend m_DualSent[32] = {};           // 最近幾張送進去的時刻（以幀號為索引）
+    bool m_DualLoggedBad = false;
     // M4a R1：PCVR 走 XR projection 時，查不到 0x81 meta 的幀要丟（沒有 render pose 就無法正確投影）
     bool m_VrDropOnMetaMiss = false;
     uint32_t m_VrMetaMissDropped = 0;

@@ -54,6 +54,7 @@ namespace nvenc {
   /**
    * @brief Abstract platform-agnostic base of standalone NVENC encoder.
    *        Derived classes perform platform-specific operations.
+   *        標成 virtual 的公開函式只有 §VR-DUAL-EYE 的 nvenc_d3d11_dual 會覆寫（一幀兩張影像，轉交給兩個編碼器）。
    */
   class nvenc_base {
   public:
@@ -74,7 +75,7 @@ namespace nvenc {
      * @param buffer_format Platform-agnostic input surface format.
      * @return `true` on success, `false` on error
      */
-    bool create_encoder(const nvenc_config &config, const video::config_t &client_config, const nvenc_colorspace_t &colorspace, NV_ENC_BUFFER_FORMAT buffer_format);
+    virtual bool create_encoder(const nvenc_config &config, const video::config_t &client_config, const nvenc_colorspace_t &colorspace, NV_ENC_BUFFER_FORMAT buffer_format);
 
     /**
      * @brief Destroy the encoder.
@@ -95,7 +96,7 @@ namespace nvenc {
      *        供 D3D11 向量計算與讀回和硬體編碼並行執行。
      * @return Encoded frame.
      */
-    nvenc_encoded_frame encode_frame(
+    virtual nvenc_encoded_frame encode_frame(
       uint64_t frame_index,
       bool force_idr,
       uint32_t force_intra_refresh_frames = 0,
@@ -106,7 +107,7 @@ namespace nvenc {
      * @brief VipleStream 2.0 §VR：encoder 是否以 VR profile 建立、且 GPU 支援 intra refresh
      *        （可以接受 forceIntraRefreshWithFrameCnt）。
      */
-    bool vr_intra_refresh_enabled() const {
+    virtual bool vr_intra_refresh_enabled() const {
       return encoder_params.vr_intra_refresh;
     }
 
@@ -117,7 +118,7 @@ namespace nvenc {
      * @return `true` on success, `false` on error.
      *         After error next frame must be encoded with `force_idr = true`.
      */
-    bool invalidate_ref_frames(uint64_t first_frame, uint64_t last_frame);
+    virtual bool invalidate_ref_frames(uint64_t first_frame, uint64_t last_frame);
 
     /**
      * @brief Reconfigure encoder bitrate mid-stream without recreating the session.
@@ -127,7 +128,7 @@ namespace nvenc {
      *        快速收斂到新碼率）；false = 平滑過渡（回升，不打斷畫面）。
      * @return `true` on success, `false` on error.
      */
-    bool reconfigure_bitrate(int bitrate_kbps, int framerate, bool force_idr);
+    virtual bool reconfigure_bitrate(int bitrate_kbps, int framerate, bool force_idr);
 
     /**
      * @brief §REVIEW-1118B：中途只改幀率。不要塞進 reconfigure_bitrate——那支是 ABR 每一步都在叫的。

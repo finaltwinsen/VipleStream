@@ -370,7 +370,10 @@ private:
     void destroySwapchainSet(SwapchainSet& s);
     void destroyAllSwapchains();
     // useCache：DRM_PRIME 走 dmabuf 匯入快取（只有影像 render thread 可以用）
-    bool mapFrame(const AVFrame* frame, pl_frame* out, pl_tex* texSet, bool useCache);
+    // right＝§VR-DUAL-EYE 的右眼那一張（用它自己的匯入快取）
+    bool mapFrame(const AVFrame* frame, pl_frame* out, pl_tex* texSet, bool useCache, bool right = false);
+    // 把解碼幀轉換後畫進 target（pl_render_image）。§VR-DUAL-EYE 時 mapped 只有左眼，這裡把左右眼各畫進 target 的一半
+    bool drawVideo(const pl_frame* mapped, const pl_frame* target);
     bool renderSynth(pl_frame* mapped, const pl_frame* targetProto, pl_tex swTex, int fw, int fh,
                      bool hasMeta, const VIPLE_VR_FRAME_META& meta, int64_t pts, bool* synthOk,
                      VIPLE_VR_FRAME_META* synthMeta, int holdN = 0);
@@ -532,12 +535,18 @@ private:
     int m_SharpenMode = -1;       // --vr-sharpen（dev）：0 開（預設）、1 固定 textureOffset、2 關；−1＝還沒讀（renderTiles 第一次用到時讀）
     bool m_UnwarpFailed = false;     // 還原的 shader 或材質失敗過：這個 session 改回直接畫（影像會是壓縮過的樣子）
     pl_tex m_Tex[4] = {};       // XR thread 的 map 材質
+    // §VR-DUAL-EYE（只在影像 render thread 用）：這一張的右眼；renderNewFrame 期間有值，平常是 nullptr
+    const pl_frame* m_DualRight = nullptr;
+    pl_tex m_TexR[4] = {};
     pl_tex m_TestTex[4] = {};   // testMap 用（m_TestMutex）
 #ifdef HAVE_DRM
     // §SF-DMABUF-CACHE（2026-10-03）：影像 render thread 的 DRM_PRIME 匯入快取。原本每幀 pl_map_avframe_ex
     // 都重新匯入 dmabuf（4320x2160@120、兩平面＝每秒 240 次），PCVR 第三輪第 6 分鐘踩到 SteamOS msm 匯入
     // 失敗路徑的 kernel Oops，頭盔卡死、只能重開機（G-α 平面路徑同一個問題）。testMap 不用（另一條執行緒、一次性）。
     PlvkCommon::DrmTexCache m_DrmCache{"[VIPLE-XR]"};
+    // §VR-DUAL-EYE：右眼的解碼器有自己的緩衝區與 hw_frames_ctx。快取看到 hw_frames_ctx 換了就整批清掉，兩隻眼共用一個
+    // 會每一張都重新匯入，所以分開
+    PlvkCommon::DrmTexCache m_DrmCacheR{"[VIPLE-XR-R]"};
     bool m_LoggedCacheFallback = false;
 #endif
     std::mutex m_TestMutex;

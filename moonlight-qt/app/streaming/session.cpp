@@ -45,6 +45,7 @@
 #include "streaming/vr/vrnetmode.h"  // §VR-NETSEL
 #include "streaming/vr/vrnetbench.h"  // §VR-NETBENCH
 #include "streaming/vr/vrgamemv.h"  // §VR-GAME-MV（M-MV2）
+#include "streaming/vr/vrdualeye.h"  // §VR-DUAL-EYE
 #include "streaming/audio/miccapture.h"  // §VR-MIC
 #endif
 
@@ -1363,6 +1364,7 @@ QString Session::vrServerErrorText(unsigned code) const
 void Session::decideVrRequest()
 {
     m_VrRequested = false;
+    VrDualEye::setActive(false);  // §VR-DUAL-EYE：/launch 的回應確認了才打開
     if (m_Preferences->displayTarget != StreamingPreferences::DT_PCVR) {
         return;
     }
@@ -2784,6 +2786,24 @@ bool Session::initialize(QQuickWindow* qtWindow)
             }
             else if (m_StreamConfig.supportedVideoFormats & VIDEO_FORMAT_MASK_H265) {
                 m_VrLaunch.codecs = VIPLE_VR_CODEC_HEVC;
+                // §VR-DUAL-EYE：一幀兩張影像要兩個 HEVC 解碼器同時開著。這裡只表明「解得了」，用不用由 host 的
+                // vr_dual_eye 決定（預設關）。條件＝這一場選到 HEVC，而且這個尺寸的 HEVC 已經探測到是硬體解碼
+                // （只讀這一次 initialize() 已經做過的探測結果，不為了這個多建一個測試解碼器；使用者強制硬體解碼時不必探測）。
+                // 每隻眼的影像是半張寬，硬體解得了整張就解得了半張；「同時開兩個」沒有辦法事先確認，第二個開不起來時
+                // 解碼器建立失敗、log 有 [VIPLE-VR-DUAL] could not open the second decoder
+                bool hevcHw = m_Preferences->videoDecoderSelection == StreamingPreferences::VDS_FORCE_HARDWARE;
+                for (const ProbeCacheEntry& e : m_ProbeCache) {
+                    hevcHw = hevcHw || ((e.videoFormat & VIDEO_FORMAT_MASK_H265) != 0 &&
+                                        e.vds == (int)m_Preferences->videoDecoderSelection &&
+                                        e.width == m_StreamConfig.width && e.height == m_StreamConfig.height &&
+                                        e.frameRate == m_StreamConfig.fps && e.result == DecoderAvailability::Hardware);
+                }
+                m_VrLaunch.dual = hevcHw;
+                // 沒提的時候 host 不會回 dual=1，之後也就沒有任何 [VIPLE-VR-DUAL] 的行；留一行才看得出是這裡沒成立
+                // （例如強制 HEVC 加 10-bit 時這個尺寸沒有探測過）
+                SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VR-DUAL] offer=%d (HEVC %dx%d@%d hardware decode %s)",
+                            hevcHw ? 1 : 0, m_StreamConfig.width, m_StreamConfig.height, m_StreamConfig.fps,
+                            hevcHw ? "probed" : "not probed for this size");
             }
             else {
                 m_VrLaunch.codecs = VIPLE_VR_CODEC_H264;
@@ -5300,6 +5320,13 @@ bool Session::startConnectionAsync()
             // <VipleStreamVRSession> 才啟用；不看 IS_SUNSHINE／isVipleStreamPeer
             if (m_VrRequested) {
                 m_VrSession = VrSessionInfo::parse(NvHTTP::getXmlString(launchResponse, "VipleStreamVRSession"));
+                // §VR-DUAL-EYE：我們提了、host 也回 dual=1 才成立；解碼器建立時讀這個旗標（FFmpegVideoDecoder::initialize）
+                VrDualEye::setActive(m_VrSession.valid && m_VrSession.dualEye && m_VrLaunch.dual);
+                if (m_VrSession.valid && m_VrSession.dualEye) {
+                    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VR-DUAL] negotiated: two pictures per frame (asked=%d)%s",
+                                m_VrLaunch.dual ? 1 : 0,
+                                m_VrLaunch.dual ? "" : " - not asked for, the stream cannot be decoded");
+                }
                 if (m_VrSession.valid) {
                     m_StreamConfig.vrFlags = VIPLE_VR_SF_ENABLED |
                                              (m_VrSession.recoveryIntra ? VIPLE_VR_SF_RECOVERY_INTRA : 0) |
