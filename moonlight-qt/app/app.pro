@@ -279,6 +279,7 @@ SOURCES += \
     main.cpp \
     backend/computerseeker.cpp \
     backend/relaylookup.cpp \
+    backend/relaytls.cpp \
     backend/relaytcptunnel.cpp \
     backend/relayudptunnel.cpp \
     backend/identitymanager.cpp \
@@ -393,6 +394,7 @@ HEADERS += \
     utils.h \
     backend/computerseeker.h \
     backend/relaylookup.h \
+    backend/relaytls.h \
     backend/relaytcptunnel.h \
     backend/relayudptunnel.h \
     backend/identitymanager.h \

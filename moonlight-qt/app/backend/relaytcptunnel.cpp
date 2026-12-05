@@ -20,6 +20,7 @@
 
 #include "relaytcptunnel.h"
 #include "relaylookup.h"
+#include "relaytls.h"
 
 #include <QUrl>
 #include <QJsonDocument>
@@ -138,10 +139,11 @@ void RelayTcpTunnel::run() {
     QAbstractSocket *relaySock;
     if (useTls) {
         QSslSocket *ssl = new QSslSocket();
-        ssl->setPeerVerifyMode(QSslSocket::VerifyNone);
+        RelayTls::install(ssl, host, port);  // §RELAY-TLS：系統信任＋主機名稱；自簽釘選指紋
         ssl->connectToHostEncrypted(host, port);
         if (!ssl->waitForEncrypted(10000)) {
-            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-TUNNEL] TLS connect failed");
+            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-TUNNEL] TLS connect failed: %s",
+                        qPrintable(ssl->errorString()));
             delete ssl; return;
         }
         relaySock = ssl;

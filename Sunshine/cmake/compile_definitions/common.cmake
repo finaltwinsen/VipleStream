@@ -192,6 +192,7 @@ set(SUNSHINE_TARGET_FILES
         "${CMAKE_SOURCE_DIR}/src/stun.h"
         "${CMAKE_SOURCE_DIR}/src/relay.cpp"
         "${CMAKE_SOURCE_DIR}/src/relay.h"
+        "${CMAKE_SOURCE_DIR}/src/relay_tls.h"
         "${CMAKE_SOURCE_DIR}/src/udp_tunnel.cpp"
         "${CMAKE_SOURCE_DIR}/src/udp_tunnel.h"
         "${CMAKE_SOURCE_DIR}/src/tunnel_session.cpp"

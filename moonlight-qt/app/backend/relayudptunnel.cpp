@@ -3,6 +3,7 @@
  * See relayudptunnel.h for the design overview.
  */
 #include "relayudptunnel.h"
+#include "relaytls.h"
 
 #include <QCoreApplication>
 #include <QCryptographicHash>
@@ -244,12 +245,13 @@ void RelayUdpTunnel::run() {
     QAbstractSocket *ws = nullptr;
     if (useTls) {
         auto ssl = new QSslSocket();
-        ssl->setPeerVerifyMode(QSslSocket::VerifyNone);
+        RelayTls::install(ssl, host, wsPort);  // §RELAY-TLS：系統信任＋主機名稱；自簽釘選指紋
         ssl->connectToHostEncrypted(host, wsPort);
         publishWs(ssl);
         if (!ssl->waitForEncrypted(10000)) {
             SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
-                        "[VIPLE-UDPTUN] TLS connect failed");
+                        "[VIPLE-UDPTUN] TLS connect failed: %s",
+                        qPrintable(ssl->errorString()));
             releaseWs(ssl);
             m_AllocFailed = true;
             return;

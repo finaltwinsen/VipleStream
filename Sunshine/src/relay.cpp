@@ -7,6 +7,7 @@
  */
 
 #include "relay.h"
+#include "relay_tls.h"
 #include "config.h"
 #include "globals.h"
 #include "httpcommon.h"
@@ -175,77 +176,45 @@ namespace relay {
     }
   };
 
+  // §RELAY-TLS：TLS 與憑證驗證在 relay_tls.h（可獨立測試）。原本這裡用 SSL_VERIFY_NONE，而且 relay 執行緒的
+  // SSL_read 與串流執行緒的 SSL_write 沒有共用的鎖；現在兩件事都交給 relay_tls::Connection。
   class TlsTransport : public Transport {
     SOCKET _sock;
-    SSL_CTX *_ctx;
-    SSL *_ssl;
+    relay_tls::Connection _conn;
   public:
-    TlsTransport(SOCKET s) : _sock(s), _ctx(nullptr), _ssl(nullptr) {}
+    TlsTransport(SOCKET s) : _sock(s), _conn(s, RECV_TIMEOUT_MS) {}
 
-    bool handshake(const std::string &host) {
-      _ctx = SSL_CTX_new(TLS_client_method());
-      if (!_ctx) return false;
-
-      // Don't verify server cert (Cloudflare certs are valid, but for
-      // self-hosted relays we want to allow self-signed)
-      SSL_CTX_set_verify(_ctx, SSL_VERIFY_NONE, nullptr);
-
-      _ssl = SSL_new(_ctx);
-      if (!_ssl) { SSL_CTX_free(_ctx); _ctx = nullptr; return false; }
-
-      SSL_set_fd(_ssl, (int)_sock);
-      SSL_set_tlsext_host_name(_ssl, host.c_str());  // SNI for Cloudflare
-
-      const int connect_rc = SSL_connect(_ssl);
-      if (connect_rc <= 0) {
-        // §REVIEW-1103：對方直接斷線（SSL_ERROR_SYSCALL）時錯誤佇列是空的，ERR_reason_error_string 回 NULL，
-        // 直接 << 會 strlen(NULL) 讓整個 server 崩潰（11-03 relay 不穩時每 1～2 分鐘崩一次）。
-        const unsigned long ssl_err = ERR_get_error();
-        const char *reason = ssl_err ? ERR_reason_error_string(ssl_err) : nullptr;
-        BOOST_LOG(warning) << "[RELAY] TLS handshake failed: "
-          << (reason ? reason : "no OpenSSL error (peer closed or socket error)")
-          << " (ssl_error=" << SSL_get_error(_ssl, connect_rc) << ", err=0x" << std::hex << ssl_err << std::dec << ')';
-        SSL_free(_ssl); _ssl = nullptr;
-        SSL_CTX_free(_ctx); _ctx = nullptr;
-        return false;
-      }
-      return true;
+    bool handshake(const std::string &host, uint16_t port) {
+      relay_tls::options_t opt;
+      opt.host = host;
+      opt.port = port;
+      opt.label = loggable_host(host);
+      opt.pin_file = platf::appdata() / "relay_tls_pins.txt";
+      opt.log = [](bool warn, const std::string &msg) {
+        if (warn) {
+          BOOST_LOG(warning) << "[RELAY-TLS] " << msg;
+        } else {
+          BOOST_LOG(info) << "[RELAY-TLS] " << msg;
+        }
+      };
+      return _conn.handshake(opt);
     }
 
     int send(const void *data, int len) override {
-      const char *p = (const char *)data;
-      int remaining = len;
-      while (remaining > 0) {
-        int n = SSL_write(_ssl, p, remaining);
-        if (n <= 0) return (remaining == len) ? n : (len - remaining);
-        p += n;
-        remaining -= n;
-      }
-      return len;
+      return _conn.send(data, len);
     }
     int recv(void *buf, int len) override {
-      return SSL_read(_ssl, buf, len);
+      return _conn.recv(buf, len);
     }
-    bool recvTimedOut(int n) override {
-      const int err = SSL_get_error(_ssl, n);
-      if (err == SSL_ERROR_WANT_READ || err == SSL_ERROR_WANT_WRITE) return true;
-      // SO_RCVTIMEO 到期時 OpenSSL 可能回 SYSCALL（Windows 的 WSAETIMEDOUT 不在它的可重試清單），
-      // 這時看 socket 錯誤碼；其他（ZERO_RETURN、SSL、真的 socket 錯誤）都是連線斷了。
-      if (err == SSL_ERROR_SYSCALL) return socket_error_is_timeout();
-      return false;
+    bool recvTimedOut(int) override {
+      return _conn.last_recv_timed_out();
     }
     void setRecvTimeout(int ms) override {
-#ifdef _WIN32
-      DWORD tv = ms;
-      setsockopt(_sock, SOL_SOCKET, SO_RCVTIMEO, (const char *)&tv, sizeof(tv));
-#else
-      struct timeval tv = {ms / 1000, (ms % 1000) * 1000};
-      setsockopt(_sock, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
-#endif
+      // socket 在握手後是非阻塞的，逾時由 relay_tls::Connection 自己算（不再用 SO_RCVTIMEO）
+      _conn.set_recv_timeout(ms);
     }
     void close() override {
-      if (_ssl) { SSL_shutdown(_ssl); SSL_free(_ssl); _ssl = nullptr; }
-      if (_ctx) { SSL_CTX_free(_ctx); _ctx = nullptr; }
+      _conn.close();
       closesocket(_sock);
       _sock = INVALID_SOCKET;
     }
@@ -813,8 +782,8 @@ namespace relay {
       std::unique_ptr<Transport> transport;
       if (useTls) {
         auto tls = std::make_unique<TlsTransport>(sock);
-        if (!tls->handshake(host)) {
-          BOOST_LOG(warning) << "[RELAY] TLS handshake failed";
+        if (!tls->handshake(host, port)) {
+          BOOST_LOG(warning) << "[RELAY] TLS handshake or certificate check failed";
           closesocket(sock);
           if (shutdown_event->view(std::chrono::seconds(RECONNECT_INTERVAL_SEC))) break;
           continue;

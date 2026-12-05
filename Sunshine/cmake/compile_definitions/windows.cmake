@@ -205,11 +205,13 @@ endif()
 
 # §STREAM-MENU：gdi32（選單繪製）、oleaut32（UI Automation 回傳的 BSTR）、powrprof（SetSuspendState）
 # §KBD-IME-STATE：imm32（ImmGetDefaultIMEWnd）
+# §RELAY-TLS：crypt32（用 Windows 的憑證鏈引擎驗 relay 的憑證）
 if(MSVC)
     list(PREPEND PLATFORM_LIBRARIES
             ${CURL_STATIC_LIBRARIES}
             avrt
             cfgmgr32
+            crypt32
             d3d11
             D3DCompiler
             mfplat
@@ -243,6 +245,7 @@ else()
             ${CURL_STATIC_LIBRARIES}
             avrt
             cfgmgr32
+            crypt32
             d3d11
             D3DCompiler
             mfplat

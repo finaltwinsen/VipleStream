@@ -4,6 +4,7 @@
  */
 
 #include "relaylookup.h"
+#include "relaytls.h"
 
 #include <QTcpSocket>
 #include <QSslSocket>
@@ -106,7 +107,7 @@ RelayLookup::Result RelayLookup::lookup(const QString &relayUrl, const QString &
     QAbstractSocket *sock;
     if (useTls) {
         QSslSocket *sslSock = new QSslSocket();
-        sslSock->setPeerVerifyMode(QSslSocket::VerifyNone); // Allow self-signed
+        RelayTls::install(sslSock, host, port);  // §RELAY-TLS：系統信任＋主機名稱；自簽釘選指紋
         sslSock->connectToHostEncrypted(host, port);
         if (!sslSock->waitForEncrypted(timeoutMs)) {
             SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
@@ -290,9 +291,14 @@ QString RelayLookup::httpProxy(const QString &relayUrl, const QString &relayPsk,
     QAbstractSocket *sock;
     if (useTls) {
         QSslSocket *sslSock = new QSslSocket();
-        sslSock->setPeerVerifyMode(QSslSocket::VerifyNone);
+        RelayTls::install(sslSock, host, port);  // §RELAY-TLS
         sslSock->connectToHostEncrypted(host, port);
-        if (!sslSock->waitForEncrypted(timeoutMs)) { delete sslSock; return QString(); }
+        if (!sslSock->waitForEncrypted(timeoutMs)) {
+            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                        "[VIPLE-PROXY] TLS connect failed: %s", qPrintable(sslSock->errorString()));
+            delete sslSock;
+            return QString();
+        }
         sock = sslSock;
     } else {
         QTcpSocket *tcpSock = new QTcpSocket();
