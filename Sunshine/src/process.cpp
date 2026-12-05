@@ -81,6 +81,7 @@ namespace proc {
   // aren't move-constructible and proc_t needs default move ops.
   std::mutex proc_t::_owner_mutex;
   std::recursive_mutex proc_t::_state_mutex;  // §REVIEW-1103
+  std::mutex proc_t::_apps_mutex;  // §APPS-LOCK
   std::atomic<int> proc_t::_running_cache {0};  // §REVIEW-1103
   std::atomic<uint64_t> proc_t::_idle_watchdog_gen {0};
 
@@ -328,6 +329,12 @@ namespace proc {
     return closing;
   }
 
+  // §STEAM-QUIT-EARLY：最近一次送出的啟動要求（見 steam_relaunch.h）。不解構的理由同上
+  static steam_launch_mark_t &steam_launches() {
+    static auto &launches = *new steam_launch_mark_t;
+    return launches;
+  }
+
   /// 不是數字就回 0（0 不會有紀錄）
   static uint32_t parse_steam_app_id(const std::string &steam_app_id) {
     try {
@@ -392,7 +399,7 @@ namespace proc {
     // `proc` is a global singleton with static lifetime so the
     // capture is safe even though the thread is detached and may
     // outlive any call frame.
-    std::thread([this, app_id, my_gen, launch = std::move(launch)]() mutable {
+    std::thread([this, app_id, my_gen, launch = std::move(launch), vr_launch_pending = _vr_pcvr]() mutable {
       // 250 ms poll: balances "snappy detection of game exit" against
       // CPU cost (registry read is ~µs but we only need sub-second
       // detection). Shorter = less time the host desktop is visible
@@ -438,10 +445,21 @@ namespace proc {
                           << std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - watch_t0).count() << " ms)"sv;
           launch();
           launch = nullptr;
+          steam_launches().issued(app_id, std::chrono::steady_clock::now());  // §STEAM-QUIT-EARLY
         }
 
         const uint32_t cur = read_steam_running_app_id();
         const int app_running = read_steam_app_running(app_id);
+
+        if (vr_launch_pending) {
+          // §STEAM-QUIT-EARLY：PCVR 的遊戲由編排器在 SteamVR 備妥之後啟動（開場後十幾秒），這裡看到它走到 LAUNCH_APP
+          // 才算送出（最多晚一輪 250 ms）
+          const auto vr_state = ::vr::orchestrator::state().state;
+          if (vr_state >= ::vr::orchestrator::state_e::launch_app && vr_state <= ::vr::orchestrator::state_e::driver_lost) {
+            steam_launches().issued(app_id, std::chrono::steady_clock::now());
+            vr_launch_pending = false;
+          }
+        }
 
         if (!game_started) {
           // §STEAM-RELAUNCH：上一次的還在關、或剛關完（Steam 的旗標晚 2～3 秒才清）時，「執行中」說的可能是上一次。
@@ -570,6 +588,7 @@ namespace proc {
   int proc_t::execute(int app_id, std::shared_ptr<rtsp_stream::launch_session_t> launch_session,
                        std::string owner_uuid, std::string owner_name) {
     std::lock_guard<std::recursive_mutex> state_lk(_state_mutex);  // §REVIEW-1103
+    // §APPS-LOCK：這裡讀 _apps 不必拿 _apps_mutex——換清單的 adopt_app_list() 也要先拿上面這把狀態鎖。
     // §REVIEW-1204 U079#1：先查這個 app 存不存在再結束目前在跑的。原本先 terminate()，client 送來不存在的 id 就把正在玩的遊戲關掉
     auto iter = std::find_if(_apps.begin(), _apps.end(), [&app_id](const auto &app) {
       return app.id == std::to_string(app_id);
@@ -757,6 +776,8 @@ namespace proc {
 #ifdef _WIN32
     launch_later = _app.source == "steam" && !_app.cmd.empty() &&
                    steam_closing().closing(parse_steam_app_id(_app.steam_app_id), std::chrono::steady_clock::now());
+    // §STEAM-QUIT-EARLY：這一場的啟動要求還沒送出。下面直接跑啟動指令的馬上登記；延後的與 PCVR 的由看門狗登記
+    steam_launches().clear();
 #endif
 
     if (_app.cmd.empty()) {
@@ -780,6 +801,11 @@ namespace proc {
 #endif
         return -1;
       }
+#ifdef _WIN32
+      if (_app.source == "steam") {
+        steam_launches().issued(parse_steam_app_id(_app.steam_app_id), std::chrono::steady_clock::now());  // §STEAM-QUIT-EARLY
+      }
+#endif
     }
 
     _app_launch_time = std::chrono::steady_clock::now();
@@ -1035,14 +1061,27 @@ namespace proc {
     }
     const std::string name = _app.name;
     const auto env = _env;
+    const uint32_t steam_id = parse_steam_app_id(_app.steam_app_id);
+    const auto quit_at = std::chrono::steady_clock::now();
+    // §STEAM-QUIT-EARLY：啟動要求剛送出、遊戲的行程還沒出現時（Steam 要先檢查更新、同步存檔，幾秒後才有行程），
+    // 下面找不到行程不代表已經關了——不處理的話遊戲幾秒後照樣開起來、留在主機上，「正在關閉」的紀錄也已經結清。
+    // PCVR 的啟動由看門狗輪詢登記，最多晚一輪；編排器已經走到 LAUNCH_APP 而還沒登記到的，在這裡補上。
+    if (_vr_pcvr) {
+      const auto vr_state = ::vr::orchestrator::state().state;
+      if (vr_state >= ::vr::orchestrator::state_e::launch_app && vr_state <= ::vr::orchestrator::state_e::driver_lost) {
+        steam_launches().issued(steam_id, quit_at);
+      }
+    }
+    const auto recheck_until = quit_at + steam_launches().recheck_window(steam_id, quit_at);
     // §STEAM-RELAUNCH：在這裡就登記，不等執行緒跑起來——這個函式一回去，client 就能送同一款的 /launch
-    const uint64_t ticket = steam_closing().begin(parse_steam_app_id(_app.steam_app_id), std::chrono::steady_clock::now());
-    std::thread([dir, name, env, ticket]() {
+    const uint64_t first_ticket = steam_closing().begin(steam_id, quit_at);
+    std::thread([dir, name, env, first_ticket, steam_id, quit_at, recheck_until]() {
+      uint64_t ticket = first_ticket;
       // §STEAM-RELAUNCH：開不成 handle 的行程（例如受保護的遊戲本體）下面的等待看不到。關完之前改用列舉確認它們
       // 已經從安裝資料夾消失，最多等到請它關閉後 14 秒（強制結束加上消失的時間），不然會在舊的還活著時放行下一次啟動
       std::vector<DWORD> unopened;
-      const auto quit_t0 = std::chrono::steady_clock::now();
-      auto closing_done = util::fail_guard([ticket, &unopened, &dir, quit_t0]() {
+      auto quit_t0 = std::chrono::steady_clock::now();
+      auto closing_done = util::fail_guard([&ticket, &unopened, &dir, &quit_t0]() {
         while (!unopened.empty() && std::chrono::steady_clock::now() < quit_t0 + 14s) {
           const auto still = pids_under_dir(dir);
           if (std::none_of(unopened.begin(), unopened.end(), [&still](DWORD pid) {
@@ -1055,6 +1094,28 @@ namespace proc {
         steam_closing().finish(ticket, std::chrono::steady_clock::now());
       });
       auto pids = pids_under_dir(dir);
+      bool late = false;  // §STEAM-QUIT-EARLY：按結束時還沒有行程、之後才出現＝遊戲正在啟動
+      if (pids.empty() && std::chrono::steady_clock::now() < recheck_until) {
+        // §STEAM-QUIT-EARLY：再找到「啟動要求送出後 k_start_grace」為止。這段時間「正在關閉」的紀錄還在，
+        // 同一款的下一次啟動會等（它本來就要等這一次的行程被關掉；這一次的行程始終沒出現時，到期就放行）
+        BOOST_LOG(info) << "[VIPLE-STEAM-QUIT] "sv << name << ": launched moments ago and no process yet - checking again for up to "sv
+                        << std::chrono::duration_cast<std::chrono::milliseconds>(recheck_until - quit_at).count() << " ms"sv;
+        while (pids.empty() && std::chrono::steady_clock::now() < recheck_until) {
+          std::this_thread::sleep_for(250ms);
+          pids = pids_under_dir(dir);
+        }
+        if (!pids.empty()) {
+          // 關閉流程從現在才開始：重新登記（一次關閉的上限從這裡起算），原本那一筆結清
+          const auto now = std::chrono::steady_clock::now();
+          BOOST_LOG(info) << "[VIPLE-STEAM-QUIT] "sv << name << ": the game showed up "sv
+                          << std::chrono::duration_cast<std::chrono::milliseconds>(now - quit_at).count() << " ms after the quit request"sv;
+          const uint64_t fresh_ticket = steam_closing().begin(steam_id, now);
+          steam_closing().finish(ticket, now);
+          ticket = fresh_ticket;
+          quit_t0 = now;
+          late = true;
+        }
+      }
       if (pids.empty()) {
         BOOST_LOG(info) << "[VIPLE-STEAM-QUIT] "sv << name << ": no running process under install dir"sv;
         return;
@@ -1098,18 +1159,48 @@ namespace proc {
           BOOST_LOG(warning) << "[VIPLE-STEAM-QUIT] taskkill wait failed: "sv << wait_ec.message();
         }
       }
+      // §STEAM-QUIT-EARLY：遊戲正在啟動時，行程是陸續出現的（安裝腳本或啟動器先、本體後），上面只列舉到第一批；
+      // taskkill 不帶 /T，之後才出現的本體不會被關。只在「按結束時還沒有行程」的情況補收後來出現的，
+      // 到期時一起強制結束（剛啟動的遊戲沒有存檔要顧）。平常的結束流程不走這裡，行為不變。
+      int late_added = 0;
+      const auto adopt_newcomers = [&]() {
+        if (!late) {
+          return;
+        }
+        for (auto pid : pids_under_dir(dir)) {
+          const bool known = std::any_of(procs.begin(), procs.end(), [pid](const auto &p) {
+                               return p.first == pid;
+                             }) ||
+                             std::find(unopened.begin(), unopened.end(), pid) != unopened.end();
+          if (known) {
+            continue;
+          }
+          if (HANDLE h = OpenProcess(SYNCHRONIZE | PROCESS_TERMINATE, FALSE, pid)) {
+            procs.emplace_back(pid, h);
+          } else {
+            unopened.push_back(pid);
+          }
+          late_added++;
+        }
+      };
       // 2) 最多等 10 秒
       const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
       while (std::chrono::steady_clock::now() < deadline) {
+        adopt_newcomers();
         bool any = false;
         for (auto &p : procs) {
           any = any || handle_alive(p.second);
         }
-        if (!any) {
+        // 正在啟動的遊戲：第一批都關了也要看到「啟動要求送出後 k_start_grace」為止，本體可能還沒出現
+        if (!any && (!late || std::chrono::steady_clock::now() >= recheck_until)) {
           BOOST_LOG(info) << "[VIPLE-STEAM-QUIT] "sv << name << ": closed gracefully"sv;
           return;
         }
         std::this_thread::sleep_for(250ms);
+      }
+      adopt_newcomers();
+      if (late_added > 0) {
+        BOOST_LOG(info) << "[VIPLE-STEAM-QUIT] "sv << name << ": "sv << late_added << " more process(es) appeared while the game was starting"sv;
       }
       // 3) 還在的強制結束
       int forced = 0;
@@ -1355,17 +1446,17 @@ namespace proc {
     std::lock_guard<std::recursive_mutex> state_lk(_state_mutex);
     if (_app_id > 0 || placebo) {
       BOOST_LOG(info) << "App list reloaded while an app is running: replaced the list only ("sv << fresh._apps.size() << " apps)"sv;
+      // §APPS-LOCK：/applist、/appasset、/launch 的查找在別的執行緒讀 _apps（get_apps()、get_app_image()）
+      std::lock_guard<std::mutex> apps_lk(_apps_mutex);
       _apps = std::move(fresh._apps);
       return;
     }
+    std::lock_guard<std::mutex> apps_lk(_apps_mutex);  // §APPS-LOCK：整個換掉時 _apps 也跟著換
     *this = std::move(fresh);
   }
 
-  const std::vector<ctx_t> &proc_t::get_apps() const {
-    return _apps;
-  }
-
-  std::vector<ctx_t> &proc_t::get_apps() {
+  std::vector<ctx_t> proc_t::get_apps() const {
+    std::lock_guard<std::mutex> apps_lk(_apps_mutex);  // §APPS-LOCK
     return _apps;
   }
 
@@ -1374,10 +1465,18 @@ namespace proc {
   // Returns default image if image configuration is not set.
   // Returns http content-type header compatible image type.
   std::string proc_t::get_app_image(int app_id) {
-    auto iter = std::find_if(_apps.begin(), _apps.end(), [&app_id](const auto app) {
-      return app.id == std::to_string(app_id);
-    });
-    auto app_image_path = iter == _apps.end() ? std::string() : iter->image_path;
+    // §APPS-LOCK：只在鎖內找出路徑；驗證要讀檔，放到鎖外
+    std::string app_image_path;
+    {
+      const auto id = std::to_string(app_id);
+      std::lock_guard<std::mutex> apps_lk(_apps_mutex);
+      auto iter = std::find_if(_apps.begin(), _apps.end(), [&id](const auto &app) {
+        return app.id == id;
+      });
+      if (iter != _apps.end()) {
+        app_image_path = iter->image_path;
+      }
+    }
 
     return validate_app_image_path(app_image_path);
   }

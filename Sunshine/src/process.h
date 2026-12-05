@@ -133,8 +133,9 @@ namespace proc {
 
     ~proc_t();
 
-    const std::vector<ctx_t> &get_apps() const;
-    std::vector<ctx_t> &get_apps();
+    /// §APPS-LOCK（2026-12-05）：回傳清單的副本（持 _apps_mutex 複製），不是參考。網頁存 app 清單時 adopt_app_list()
+    /// 會在別的執行緒把 _apps 換掉；原本回傳參考，/applist 正在走訪就會讀到已釋放的記憶體。
+    std::vector<ctx_t> get_apps() const;
     std::string get_app_image(int app_id);
     std::string get_last_run_app_name();
     void terminate();
@@ -312,6 +313,10 @@ namespace proc {
     // _app_prep_it 被遞減兩次而越界。用一把 recursive mutex 序列化（execute→terminate、running→terminate
     // 會在同一條執行緒重入）。static 是因為 proc_t 會被 move 指派（refresh），和 _owner_mutex 同理。
     static std::recursive_mutex _state_mutex;
+    // §APPS-LOCK：只保護 _apps。/applist、/appasset 不可以等 _state_mutex（execute／terminate 會持有好幾秒），所以另外一把。
+    // 寫入（adopt_app_list）先拿 _state_mutex 再拿這把；已經持有 _state_mutex 的讀取（execute）不必再拿。
+    // 持有這把時不可以再去拿 _state_mutex。static 的理由同上。
+    static std::mutex _apps_mutex;
     // §REVIEW-1103：running() 每輪都會被串流控制執行緒呼叫，不能被 terminate()（undo 指令、等程式結束）
     // 或 execute()（prep 指令）持鎖擋住好幾秒；拿不到鎖時回傳上一次的結果。
     static std::atomic<int> _running_cache;

@@ -93,6 +93,51 @@ namespace proc {
   };
 
   /**
+   * §STEAM-QUIT-EARLY（2026-12-05）：最近一次「請 Steam 啟動遊戲」是哪一款、什麼時候送出的。
+   *
+   * 啟動要求送出之後，遊戲的行程要過幾秒才出現（Steam 先檢查更新、同步雲端存檔）。使用者在這段時間按「結束 App」時，
+   * 安裝資料夾底下一個行程都沒有，原本就當成「已經關了」——幾秒後遊戲照樣開起來，留在主機上沒人串流；
+   * 「正在關閉」的紀錄也馬上結清，同一款的下一次啟動會撞上它。這個紀錄讓結束流程知道「剛送出啟動、行程還沒出現」，
+   * 該再找一下。自己帶鎖；時間由呼叫端傳入。
+   */
+  class steam_launch_mark_t {
+  public:
+    using clock = std::chrono::steady_clock;
+
+    /// 啟動要求送出後這麼久還沒有行程，就當成這次啟動不會有行程了（Steam 放棄、或遊戲裝在別的資料夾）
+    static constexpr std::chrono::seconds k_start_grace {10};
+
+    /// 新的一場開始，啟動要求還沒送出（要等上一次關完、或 VR 要等 SteamVR 備妥）
+    void clear() {
+      std::lock_guard<std::mutex> lk(_mutex);
+      _app_id = 0;
+    }
+
+    /// 啟動要求送出了。同一款重複呼叫只算第一次（VR 是看門狗輪詢到編排器的狀態才知道，每一輪都會呼叫）
+    void issued(uint32_t app_id, clock::time_point now) {
+      std::lock_guard<std::mutex> lk(_mutex);
+      if (app_id != 0 && app_id != _app_id) {
+        _app_id = app_id;
+        _at = now;
+      }
+    }
+
+    /// 結束 app_id 時找不到它的行程：還要再找多久。0＝不必（沒有送出過啟動要求、不是這一款、或早就該出現了）
+    clock::duration recheck_window(uint32_t app_id, clock::time_point now) const {
+      std::lock_guard<std::mutex> lk(_mutex);
+      if (app_id == 0 || app_id != _app_id || now < _at || now - _at >= k_start_grace) {
+        return clock::duration::zero();
+      }
+      return k_start_grace - (now - _at);
+    }
+
+  private:
+    mutable std::mutex _mutex;
+    uint32_t _app_id = 0;  ///< 0＝沒有
+    clock::time_point _at {};
+  };
+
+  /**
    * @brief 這款 Steam 遊戲上一次的執行還沒收尾：行程還在關，或剛關完、Steam 還以為它在跑。
    *        VR 編排器在判斷「有沒有遊戲留著給斷線後接回」之前要先等它過去。
    * @param steam_app_id 空字串或不是數字時回 false；Windows 以外永遠回 false（那裡不會替使用者關 Steam 遊戲）。
