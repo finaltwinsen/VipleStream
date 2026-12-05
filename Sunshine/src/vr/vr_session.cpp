@@ -515,6 +515,7 @@ namespace vr {
     if (clock_frequency > 0) {
       clock_.emplace(clock_frequency);
     }
+    refresh_.reset(neg_.params.hz * 10);  // §VR-RATE-HZ：從協商的更新率開始
   }
 
   session_state_t::arrival_stats_t session_state_t::take_arrival_stats() {
@@ -750,8 +751,27 @@ namespace vr {
   void session_state_t::configure_latch(latch::mode_e mode, int target_pct, uint32_t host_period_ns, const latch::options_t &options) {
     std::lock_guard lk {latch_mtx_};
     latch_ctl_.configure(mode, target_pct, host_period_ns, options);
+    latch_target_pct_ = target_pct;  // §VR-RATE-HZ：retune_latch_period() 用
+    latch_options_ = options;
     latch_last_.mode = mode;
     // §VR-CADENCE：hold_latch() 要自己算 lockR 的模數，留一份 host 週期（可接受的範圍和控制器的 configure() 相同）
+    latch_host_period_ns_ = host_period_ns >= 5'000'000 && host_period_ns <= 50'000'000 ? host_period_ns : 0;
+  }
+
+  // §VR-RATE-HZ：host 的虛擬 vsync 週期在場次中途換了（144 → 90 Hz 之類）。舊週期收的間隔、積分、相位都不能沿用：
+  // 控制器整個重來，只留模式、目標與選項；上一個 session 在別的週期學到的積分也不帶
+  void session_state_t::retune_latch_period(uint32_t host_period_ns) {
+    std::lock_guard lk {latch_mtx_};
+    latch::options_t opt = latch_options_;
+    opt.have_seed = false;
+    opt.seed_integral_ppm = 0;
+    const auto mode = latch_last_.mode;
+    latch_ctl_ = latch::controller_t {};
+    latch_ctl_.configure(mode, latch_target_pct_, host_period_ns, opt);
+    latch_ctl_.set_stream_div(rate_div_.load(std::memory_order_relaxed));
+    latch_last_ = {};
+    latch_last_.mode = mode;
+    latch_coh_.reset();
     latch_host_period_ns_ = host_period_ns >= 5'000'000 && host_period_ns <= 50'000'000 ? host_period_ns : 0;
   }
 

@@ -321,6 +321,29 @@ namespace vrdrv {
     return false;
   }
 
+  uint32_t hmd_device_t::set_display_frequency(uint32_t mhz) {
+    if (container_ == vr::k_ulInvalidPropertyContainer) {
+      return 0;
+    }
+    if (mhz == 0) {
+      mhz = cfg_.refresh_mhz;
+    }
+    if (mhz < 60000 || mhz > 240000) {
+      VRDRV_LOG_WARN("set-refresh ignored mhz=%u (range 60000-240000)", mhz);
+      return 0;
+    }
+    vr::VRProperties()->SetFloatProperty(container_, vr::Prop_DisplayFrequency_Float, (float) mhz / 1000.0f);
+    const uint32_t idx = ctx_.hmd_index.load();
+    if (idx != k_invalid_index) {
+      vr::VREvent_Data_t d {};
+      d.property.container = container_;
+      d.property.prop = vr::Prop_DisplayFrequency_Float;
+      vr::VRServerDriverHost()->VendorSpecificEvent(idx, vr::VREvent_PropertyChanged, d, 0.0);
+    }
+    VRDRV_LOG_INFO("set-refresh hz=%u.%03u (activated at %u.%03u)", mhz / 1000, mhz % 1000, cfg_.refresh_mhz / 1000, cfg_.refresh_mhz % 1000);
+    return mhz;
+  }
+
   void hmd_device_t::set_render_scale(uint32_t pct) {
     if (pct < 50 || pct > 250) {
       VRDRV_LOG_WARN("set-render-scale ignored pct=%u (range 50-250)", pct);

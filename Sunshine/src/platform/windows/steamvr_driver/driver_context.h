@@ -18,6 +18,7 @@
 namespace vrdrv {
 
   constexpr uint32_t k_invalid_index = 0xFFFFFFFFu;
+  constexpr uint32_t k_refresh_restore = 0xFFFFFFFFu;  // §VR-RATE-HZ：refresh_pending 的特殊值
 
   // 0x5506 tracking flags（VipleVr.h 的 VIPLE_VR_TRK_*；driver 不 include common-c，只取這兩個值）
   constexpr uint8_t VIPLE_TRK_HMD_FLAG = 0x01;
@@ -34,6 +35,12 @@ namespace vrdrv {
     std::atomic<bool> quit_pending {false};  // STATE REQUEST_QUIT
     std::atomic<uint32_t> v2p_pending {0};  // STATE DEV_SET_V2P 的 µs（0 = 沒有）
     std::atomic<uint32_t> rscale_pending {0};  // §VR-RSCALE-AUTO：STATE SET_RENDER_SCALE 的 %（0 = 沒有）
+    // §VR-RATE-HZ：STATE SET_REFRESH 的 mHz（0 = 沒有；k_refresh_restore = 回到 Activate 時的值）。RunFrame 改 HMD 屬性後
+    // 把實際的值放進 refresh_vsync_pending，PostPresent 的執行緒下一格換虛擬 vsync 的標稱週期。
+    // refresh_changed：現在不是 Activate 時的值（DISARM 時要不要還原）
+    std::atomic<uint32_t> refresh_pending {0};
+    std::atomic<uint32_t> refresh_vsync_pending {0};
+    std::atomic<bool> refresh_changed {false};
     std::atomic<uint32_t> link_events {0};  // on_mapped／on_teardown 次數（RunFrame 偵測變化用）
     // §VR-STALE-COAST（2026-11-13）：SteamVR 最近幾幀替 app 預測姿態的時間（SubmitLayer 給的
     // flHmdPosePredictionTimeInSecondsFromNow，µs，1/8 平滑；0＝還沒有畫面）。tracking 用它估「SteamVR 會把我們回報的姿態

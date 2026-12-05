@@ -4608,8 +4608,10 @@ void XrContext::onPcvrRateApplied(int div, bool accepted, uint16_t seq)
                 accepted ? "applied" : "refused", div, seq, div == 2 ? "half rate, each frame shown twice" : "full rate");
 }
 
-void XrContext::resetPcvrRate()
+void XrContext::resetPcvrRate(float rateHzLaunch)
 {
+    // §VR-RATE-HZ：先放這一場的更新率、再設重設旗標（frame thread 看到旗標時值已經在）
+    m_RateHzArm.store(m_Options.pcvrRateHz ? rateHzLaunch : 0.0f, std::memory_order_relaxed);
     m_RateDiv.store(1, std::memory_order_relaxed);
     m_RateReply.store(0, std::memory_order_relaxed);
     m_RateResetReq.store(true, std::memory_order_release);
@@ -4629,6 +4631,20 @@ void XrContext::pcvrRateSlot(bool newFrame, uint64_t nowUs, uint32_t periodUs, u
         m_RateDisabledLogged = false;
         m_RateHostCumValid = false;
         m_RateHostEpisode = false;
+        // §VR-RATE-HZ：新的一場。階梯等顯示週期穩定後在 pcvrRateHzSlot() 設定
+        m_RateHz = xrrate::HzLadder();
+        m_RateHzStart = m_RateHzArm.load(std::memory_order_relaxed);
+        m_RateHzConfigured = false;
+        m_RateHzLastPeriodUs = 0;
+        m_RateHzStableSlots = 0;
+        m_RateHzOffLogged = 0;
+        m_RateHzHeld = 0;
+        m_RateHzAskUs = 0;
+        {
+            std::lock_guard<std::mutex> lk(m_RateHzMsgMutex);
+            m_RateHzMsgN = 0;
+            m_RateHzMsgPending.store(0, std::memory_order_relaxed);
+        }
         // §VR-SYNTH-AUTO：新的一場從全速、不補幀開始（上一場可能停在自動半速、正在補）
         m_SynthGate = xrrate::SynthGate();
         if (m_Options.pcvrSynthAuto && m_Video != nullptr) {
@@ -4700,6 +4716,8 @@ void XrContext::pcvrRateSlot(bool newFrame, uint64_t nowUs, uint32_t periodUs, u
                              static_cast<unsigned long long>(m_RateAuto.totalHostSlots()));
         }
     }
+    // §VR-RATE-HZ：還有更低的面板更新率可以降時，「該降半速」的決定在這裡被接手（那一筆不送）
+    pcvrRateHzSlot(nowUs, periodUs);
     const xrrate::AutoRate::Request r = m_RateAuto.poll(nowUs);
     if (r.div != 0) {
         VIPLE_VR_TLV_RATE req{};
@@ -4728,6 +4746,268 @@ void XrContext::pcvrRateSlot(bool newFrame, uint64_t nowUs, uint32_t periodUs, u
     if (m_RateAuto.disabled() && !m_RateDisabledLogged) {
         m_RateDisabledLogged = true;
         SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VR-RATE] host did not answer the rate request - automatic frame rate is off for this session (host too old?)");
+    }
+}
+
+// ── §VR-RATE-HZ（2026-12-05）：自動降頭盔面板的更新率（規則在 xrratehz.h 的 HzLadder）────────────────────────
+namespace {
+const char* rateHzReasonName(xrrate::HzLadder::Reason r)
+{
+    switch (r) {
+        case xrrate::HzLadder::Reason::Query: return "query";
+        case xrrate::HzLadder::Reason::QualityDown: return "picture quality too low at this frame rate";
+        case xrrate::HzLadder::Reason::Up: return "picture quality has headroom, trying a higher rate";
+        case xrrate::HzLadder::Reason::Follow: return "panel refresh rate was changed on the headset";
+        case xrrate::HzLadder::Reason::Revert: return "change did not go through, going back";
+        case xrrate::HzLadder::Reason::RepeatDown: return "repeated frames (network unstable or headset cannot keep up)";
+    }
+    return "?";
+}
+
+const char* rateHzStateName(xrrate::HzLadder::State s)
+{
+    switch (s) {
+        case xrrate::HzLadder::State::Idle: return "idle";
+        case xrrate::HzLadder::State::PanelPending: return "waiting-panel";
+        case xrrate::HzLadder::State::HostPending: return "waiting-host";
+        case xrrate::HzLadder::State::Reverting: return "reverting";
+    }
+    return "?";
+}
+}  // namespace
+
+// 任何執行緒：host 的 S2C_HZ。frame thread 沒在收（還沒有影像）時只留最近幾則
+void XrContext::onPcvrHzStatus(uint16_t hzX10, uint16_t seq, uint8_t result, uint8_t flags, uint8_t div, uint16_t qpX10,
+                               uint32_t targetKbps)
+{
+    std::lock_guard<std::mutex> lk(m_RateHzMsgMutex);
+    const uint32_t cap = static_cast<uint32_t>(sizeof(m_RateHzMsgs) / sizeof(m_RateHzMsgs[0]));
+    if (m_RateHzMsgN >= cap) {
+        // 滿了：丟掉最舊的「每秒狀態」，回覆（result≠0）留著；全是回覆時丟最舊的那一則
+        uint32_t drop = 0;
+        for (uint32_t i = 0; i < m_RateHzMsgN; ++i) {
+            if (m_RateHzMsgs[i].result == VIPLE_VR_HZ_RESULT_STATUS) {
+                drop = i;
+                break;
+            }
+        }
+        for (uint32_t i = drop; i + 1 < m_RateHzMsgN; ++i) {
+            m_RateHzMsgs[i] = m_RateHzMsgs[i + 1];
+        }
+        --m_RateHzMsgN;
+    }
+    RateHzMsg& m = m_RateHzMsgs[m_RateHzMsgN++];
+    m.hzX10 = hzX10;
+    m.seq = seq;
+    m.result = result;
+    m.flags = flags;
+    m.div = div;
+    m.qpX10 = qpX10;
+    m.targetKbps = targetKbps;
+    m_RateHzMsgPending.store(m_RateHzMsgN, std::memory_order_release);
+}
+
+bool XrContext::pcvrRequestPanelHz(float hz, const char* why)
+{
+    XrResult rr = XR_ERROR_FUNCTION_UNSUPPORTED;
+    if (m_HasRefreshRate) {
+        auto pfnReq = xrProc<PFN_xrRequestDisplayRefreshRateFB>(m_Instance, "xrRequestDisplayRefreshRateFB");
+        if (pfnReq) {
+            rr = pfnReq(m_Session, hz);
+        }
+    }
+    const bool ok = XR_SUCCEEDED(rr);
+    if (ok) {
+        // 面板不在開場的值上：結束時要換回去（shutdown()）
+        m_RateHzRestore.store(xrrate::HzLadder::sameHz(hz, m_RateHzStart) ? 0.0f : m_RateHzStart, std::memory_order_release);
+    }
+    m_AsyncLog.postf("[VIPLE-VR-HZ] panel: asked the headset runtime for %.1f Hz (%s): %s%s", static_cast<double>(hz), why,
+                     qUtf8Printable(xrResultStr(m_Instance, rr)),
+                     m_HasRefreshRate ? "" : " (runtime has no XR_FB_display_refresh_rate)");
+    return ok;
+}
+
+void XrContext::pcvrRateHzSlot(uint64_t nowUs, uint32_t periodUs)
+{
+    // 一幀兩張影像（§VR-DUAL-EYE）的場次不用：兩台編碼器、兩條節拍，host 那邊還沒有跟著更新率換的路徑
+    if (!(m_RateHzStart > 0.0f) || VrDualEye::active()) {
+        return;
+    }
+    // 面板現在的更新率：predictedDisplayPeriod 連續 20 格不變（±1%）才算數（切換的那幾格週期會跳）
+    if (periodUs > 0) {
+        const uint32_t last = m_RateHzLastPeriodUs;
+        const uint32_t d = periodUs > last ? periodUs - last : last - periodUs;
+        m_RateHzStableSlots = (last > 0 && d * 100u <= last) ? m_RateHzStableSlots + 1 : 0;
+        m_RateHzLastPeriodUs = periodUs;
+    }
+    const float panelHz = (periodUs > 0 && m_RateHzStableSlots >= 20) ? 1e6f / static_cast<float>(periodUs) : 0.0f;
+
+    if (!m_RateHzConfigured) {
+        if (!(panelHz > 0.0f)) {
+            return;
+        }
+        // runtime 列舉的更新率。Steam Frame 的 SteamVR 只列目前的那一個（2026-10-02 實測），那時階梯用面板的標準值、
+        // 第一次要求被拒絕就整場停用
+        float rates[16] = {};
+        uint32_t n = 0;
+        if (m_HasRefreshRate) {
+            auto pfnEnum = xrProc<PFN_xrEnumerateDisplayRefreshRatesFB>(m_Instance, "xrEnumerateDisplayRefreshRatesFB");
+            if (!pfnEnum || XR_FAILED(pfnEnum(m_Session, 16, &n, rates)) || n > 16) {
+                n = 0;
+            }
+        }
+        m_RateHz.configure(rates, static_cast<int>(n), m_RateHzStart, nowUs);
+        m_RateHz.onPanel(panelHz, nowUs);
+        m_RateHzConfigured = true;
+        m_RateHzLogUs = nowUs;
+        char rungs[96] = "";
+        char listed[160] = "";
+        size_t ro = 0, lo = 0;
+        for (int i = 0; i < m_RateHz.rungCount() && ro + 8 < sizeof(rungs); ++i) {
+            ro += static_cast<size_t>(std::snprintf(rungs + ro, sizeof(rungs) - ro, "%s%.0f", i ? "," : "", static_cast<double>(m_RateHz.rung(i))));
+        }
+        for (uint32_t i = 0; i < n && lo + 8 < sizeof(listed); ++i) {
+            lo += static_cast<size_t>(std::snprintf(listed + lo, sizeof(listed) - lo, "%s%.1f", i ? "," : "", static_cast<double>(rates[i])));
+        }
+        m_AsyncLog.postf("[VIPLE-VR-HZ] refresh-rate ladder armed: session %.1f Hz, panel measured %.1f Hz, steps=[%s] Hz "
+                         "(runtime lists [%s]%s); lower steps are tried before half rate, half rate only below the lowest step",
+                         static_cast<double>(m_RateHzStart), static_cast<double>(panelHz), rungs, listed,
+                         n <= 1 ? " - only the current rate, so the standard panel rates are assumed until the runtime refuses one" : "");
+    }
+
+    // host 的回覆與每秒的狀態
+    if (m_RateHzMsgPending.load(std::memory_order_acquire) != 0) {
+        RateHzMsg msgs[16];
+        uint32_t count = 0;
+        {
+            std::lock_guard<std::mutex> lk(m_RateHzMsgMutex);
+            count = m_RateHzMsgN;
+            for (uint32_t i = 0; i < count; ++i) {
+                msgs[i] = m_RateHzMsgs[i];
+            }
+            m_RateHzMsgN = 0;
+            m_RateHzMsgPending.store(0, std::memory_order_relaxed);
+        }
+        for (uint32_t i = 0; i < count; ++i) {
+            const RateHzMsg& m = msgs[i];
+            const bool capable = (m.flags & VIPLE_VR_HZ_F_CAPABLE) != 0;
+            const float hostHz = static_cast<float>(m.hzX10) / 10.0f;
+            if (m.result == VIPLE_VR_HZ_RESULT_STATUS) {
+                m_RateHz.onHostStatus(hostHz, capable, m.qpX10, nowUs);
+                m_RateHzTargetKbps = m.targetKbps;
+            }
+            else {
+                const bool applied = m.result == VIPLE_VR_HZ_RESULT_APPLIED;
+                m_RateHz.onHostReply(m.seq, applied, hostHz, capable, nowUs);
+                m_AsyncLog.postf("[VIPLE-VR-HZ] host %s seq=%u: host stream %.1f Hz div=%u, can change mid-session=%d",
+                                 applied ? "applied" : "refused", m.seq, static_cast<double>(hostHz), m.div, capable ? 1 : 0);
+            }
+        }
+    }
+
+    if (panelHz > 0.0f) {
+        m_RateHz.onPanel(panelHz, nowUs);
+    }
+    // 顯示端平不平靜：AutoRate 最近一個視窗（5 秒）的預期外重複不超過它升回全速的門檻、沒有斷流
+    const xrrate::Window& w = m_RateAuto.lastWindow();
+    m_RateHz.setStreamState(m_RateDiv.load(std::memory_order_relaxed), w.shortRep <= xrrate::AutoRate::kUpMax && w.stalls == 0);
+
+    // AutoRate 判定該降半速：還有更低的一階時改成降面板更新率（那一筆不送；停留時間還沒到就先不動，AutoRate 下一個視窗再判）
+    if (m_RateHz.ownsDown()) {
+        const xrrate::AutoRate::Reason why = m_RateAuto.takeDownDecision();
+        if (why != xrrate::AutoRate::Reason::None) {
+            if (m_RateHz.requestRepeatDown(nowUs)) {
+                m_AsyncLog.postf("[VIPLE-VR-HZ] repeated frames (%s; short repeats last 15 s=%u, headset %u): lowering the refresh rate "
+                                 "%.1f -> %.1f Hz instead of going to half rate",
+                                 why == xrrate::AutoRate::Reason::HeadsetDown ? "headset cannot keep up" : "network unstable",
+                                 m_RateAuto.recentSum(3), m_RateAuto.recentHeadsetSum(3), static_cast<double>(m_RateHz.hostHz()),
+                                 static_cast<double>(m_RateHz.targetHz()));
+            }
+            else {
+                ++m_RateHzHeld;
+            }
+        }
+    }
+
+    const uint32_t panelFailsBefore = m_RateHz.panelFails();
+    const uint32_t hostRefusalsBefore = m_RateHz.hostRefusals();
+    const xrrate::HzLadder::Action a = m_RateHz.poll(nowUs);
+    if (a.kind == xrrate::HzLadder::Action::Kind::SendHost) {
+        VIPLE_VR_TLV_HZ req{};
+        req.hzX10 = static_cast<uint16_t>(std::lround(static_cast<double>(a.hz) * 10.0));
+        req.reason = static_cast<uint8_t>(a.reason);
+        req.seq = a.seq;
+        uint8_t tlv[2 + sizeof(req)];
+        tlv[0] = VIPLE_VR_C2S_HZ;
+        tlv[1] = sizeof(req);
+        memcpy(tlv + 2, &req, sizeof(req));
+        const int rc = LiSendVrMessage(tlv, sizeof(tlv), true);
+        if (a.reason == xrrate::HzLadder::Reason::Query) {
+            m_AsyncLog.postf("[VIPLE-VR-HZ] asking the host whether it can change the refresh rate mid-session (seq=%u%s)%s", a.seq,
+                             a.retry ? ", resend" : "", rc == 0 ? "" : " - send failed");
+        }
+        else {
+            // 面板換好了（或本來就是這個值）：要 host 的 SteamVR 與串流跟上
+            // 「跟上面板」不是我們要求面板換的，沒有切換時間可以報
+            const bool timed = m_RateHzAskUs != 0 && nowUs > m_RateHzAskUs && a.reason != xrrate::HzLadder::Reason::Follow;
+            const unsigned long long panelMs = timed ? (nowUs - m_RateHzAskUs) / 1000ull : 0ull;
+            m_AsyncLog.postf("[VIPLE-VR-HZ] request host %.1f Hz seq=%u%s (%s): panel is at %.1f Hz%s%s", static_cast<double>(a.hz), a.seq,
+                             a.retry ? " (resend)" : "", rateHzReasonName(a.reason), static_cast<double>(m_RateHz.panelHz()),
+                             timed ? qUtf8Printable(QString(" (panel took %1 ms to settle)").arg(panelMs)) : "",
+                             rc == 0 ? "" : " - send failed");
+        }
+    }
+    else if (a.kind == xrrate::HzLadder::Action::Kind::RequestPanel) {
+        if (a.reason != xrrate::HzLadder::Reason::Revert) {
+            m_RateHzAskUs = nowUs;
+            m_AsyncLog.postf("[VIPLE-VR-HZ] switching %.1f -> %.1f Hz (%s): last 5 s encoder QP %.1f, bitrate target %u kbps",
+                             static_cast<double>(m_RateHz.hostHz()), static_cast<double>(a.hz), rateHzReasonName(a.reason),
+                             m_RateHz.lastWindowQpX10() / 10.0, m_RateHzTargetKbps);
+        }
+        m_RateHz.onPanelRequestResult(pcvrRequestPanelHz(a.hz, rateHzReasonName(a.reason)), nowUs);
+    }
+
+    if (m_RateHz.takeSwitched()) {
+        // 串流的更新率換了：AutoRate 在舊更新率量到的視窗不能拿來判斷新的
+        m_RateAuto.noteRateChanged(nowUs);
+        const bool timed = m_RateHzAskUs != 0 && nowUs > m_RateHzAskUs && m_RateHz.cause() != xrrate::HzLadder::Reason::Follow;
+        const unsigned long long totalMs = timed ? (nowUs - m_RateHzAskUs) / 1000ull : 0ull;
+        m_AsyncLog.postf("[VIPLE-VR-HZ] switched %.1f -> %.1f Hz (%s)%s: panel and host stream are 1:1 again; this session downs=%u "
+                         "ups=%u follows=%u upFails=%u; next try upward after %llu s",
+                         static_cast<double>(m_RateHz.fromHz()), static_cast<double>(m_RateHz.hostHz()), rateHzReasonName(m_RateHz.cause()),
+                         timed ? qUtf8Printable(QString(" in %1 ms").arg(totalMs)) : "", m_RateHz.downs(), m_RateHz.ups(),
+                         m_RateHz.follows(), m_RateHz.upFails(), static_cast<unsigned long long>(m_RateHz.upDwellUs() / 1000000ull));
+        m_RateHzAskUs = 0;
+    }
+
+    // 停用或換不了：每個原因只說一次（之後就是原本的 144／半速行為）
+    const auto offOnce = [this](uint32_t bit, const char* text) {
+        if ((m_RateHzOffLogged & bit) == 0) {
+            m_RateHzOffLogged |= bit;
+            m_AsyncLog.postf("[VIPLE-VR-HZ] %s - refresh rate stays as it is; automatic half rate works as before", text);
+        }
+    };
+    if (m_RateHz.disabled()) {
+        offOnce(1u, m_RateHz.queried() ? "host cannot change the refresh rate mid-session (its SteamVR driver is older, or it is not a Windows PCVR host)"
+                                       : "host did not answer the refresh-rate query (host too old?)");
+    }
+    if (m_RateHz.panelFails() != panelFailsBefore) {
+        offOnce(2u, "the headset runtime did not change the panel refresh rate (request refused, or the display period did not follow within 4 s)");
+    }
+    if (m_RateHz.hostRefusals() != hostRefusalsBefore && m_RateHz.hostRefused()) {
+        offOnce(4u, "host refused or did not confirm the new refresh rate; panel asked to go back");
+    }
+
+    // 每 10 秒一行現況（停用之後不印）
+    if (!m_RateHz.disabled() && nowUs - m_RateHzLogUs >= 10000000ull) {
+        m_RateHzLogUs = nowUs;
+        m_AsyncLog.postf("[VIPLE-VR-HZ] 10s panel=%.1f host=%.1f Hz (session %.1f) state=%s usable=%d qp5s=%.1f target=%u kbps div=%d | "
+                         "downs=%u ups=%u follows=%u upFails=%u panelFails=%u hostRefusals=%u heldDowns=%u upDwell=%llus",
+                         static_cast<double>(m_RateHz.panelHz()), static_cast<double>(m_RateHz.hostHz()), static_cast<double>(m_RateHzStart),
+                         rateHzStateName(m_RateHz.state()), m_RateHz.usable() ? 1 : 0, m_RateHz.lastWindowQpX10() / 10.0, m_RateHzTargetKbps,
+                         m_RateDiv.load(std::memory_order_relaxed), m_RateHz.downs(), m_RateHz.ups(), m_RateHz.follows(), m_RateHz.upFails(),
+                         m_RateHz.panelFails(), m_RateHz.hostRefusals(), m_RateHzHeld,
+                         static_cast<unsigned long long>(m_RateHz.upDwellUs() / 1000000ull));
     }
 }
 
@@ -6592,6 +6872,15 @@ void XrContext::shutdown()
 {
     // §VRDUAL-11A：先設，看門狗若在下面的等待期間才判定卡住，就不會再走一次 onEnded。不在這裡清 m_XrApiStuck。
     m_ShutdownStarted.store(true, std::memory_order_release);
+    // §VR-RATE-HZ：這一場把面板的更新率降過 → 結束前要求回開場的值（runtime 不理會也無妨；runtime 已經失效或卡住時不碰它）
+    if (const float backHz = m_RateHzRestore.exchange(0.0f, std::memory_order_acq_rel);
+        backHz > 0.0f && m_HasRefreshRate && m_Session != XR_NULL_HANDLE && !m_Lost.load() && !m_XrApiStuck.load() &&
+        m_FrameThreadRunning.load(std::memory_order_acquire)) {
+        auto pfnReq = xrProc<PFN_xrRequestDisplayRefreshRateFB>(m_Instance, "xrRequestDisplayRefreshRateFB");
+        const XrResult rr = pfnReq ? pfnReq(m_Session, backHz) : XR_ERROR_FUNCTION_UNSUPPORTED;
+        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VR-HZ] session ending: panel asked back to %.1f Hz: %s",
+                    static_cast<double>(backHz), qUtf8Printable(xrResultStr(m_Instance, rr)));
+    }
     if (m_FrameThread.joinable() && s_HandBackOnShutdown.load(std::memory_order_acquire) &&
         m_FrameThreadRunning.load(std::memory_order_acquire) && !m_Lost.load()) {
         // §VR-SHELL：先請 VR 介面開回它的 session；它一開，runtime 就把這邊的結束掉（frame thread 自己跑完 EXITING）

@@ -41,7 +41,7 @@ namespace vripc_abi_table {
 #define VRIPC_ABI_ROW_OFF(s, f) row_t {"off." #s "." #f, static_cast<unsigned long long>(offsetof(s, f))}
 
   // §VRDUAL-4A：scripts/gen_vr_ipc_abi_table.py 由 vr_ipc_abi.h 產生。26 個 struct。不要手改 k_rows；
-  // §VRDUAL-4A：scripts/gen_vr_ipc_abi_table.py 由 vr_ipc_abi.h 產生。26 個 struct、425 列。不要手改；加欄位或整數巨集後執行 --write，建置的 --check 會擋下漏列。
+  // §VRDUAL-4A：scripts/gen_vr_ipc_abi_table.py 由 vr_ipc_abi.h 產生。26 個 struct、428 列。不要手改；加欄位或整數巨集後執行 --write，建置的 --check 會擋下漏列。
   inline constexpr row_t k_rows[] = {
       VRIPC_ABI_ROW_CONST(VRIPC_ABI_VERSION),
       VRIPC_ABI_ROW_CONST(VRIPC_MAGIC_PIPE),
@@ -85,6 +85,7 @@ namespace vripc_abi_table {
       VRIPC_ABI_ROW_CONST(VRIPC_ST_DEV_SET_V2P),
       VRIPC_ABI_ROW_CONST(VRIPC_ST_SET_V2P),
       VRIPC_ABI_ROW_CONST(VRIPC_ST_SET_RENDER_SCALE),
+      VRIPC_ABI_ROW_CONST(VRIPC_ST_SET_REFRESH),
       VRIPC_ABI_ROW_CONST(VRIPC_ST_HMD_ADDED),
       VRIPC_ABI_ROW_CONST(VRIPC_ST_HMD_ADD_REJECTED),
       VRIPC_ABI_ROW_CONST(VRIPC_ST_HMD_ACTIVATED),
@@ -94,6 +95,7 @@ namespace vripc_abi_table {
       VRIPC_ABI_ROW_CONST(VRIPC_ST_EXITING),
       VRIPC_ABI_ROW_CONST(VRIPC_ST_IFACE_UNSUPPORTED),
       VRIPC_ABI_ROW_CONST(VRIPC_ST_DEGRADED),
+      VRIPC_ABI_ROW_CONST(VRIPC_ST_REFRESH_SET),
       VRIPC_ABI_ROW_CONST(VRIPC_SRV_INIT),
       VRIPC_ABI_ROW_CONST(VRIPC_SRV_READY),
       VRIPC_ABI_ROW_CONST(VRIPC_SRV_CLOSING),
@@ -110,6 +112,7 @@ namespace vripc_abi_table {
       VRIPC_ABI_ROW_CONST(VRIPC_OTHER_HMD_OURS),
       VRIPC_ABI_ROW_CONST(VRIPC_DCAP_VSYNC_EVENTS),
       VRIPC_ABI_ROW_CONST(VRIPC_DCAP_TIMING_RING),
+      VRIPC_ABI_ROW_CONST(VRIPC_DCAP_SET_REFRESH),
       VRIPC_ABI_ROW_CONST(VRIPC_DCAP_PEER),
       VRIPC_ABI_ROW_CONST(VRIPC_WF_DEV_PACING),
       VRIPC_ABI_ROW_CONST(VRIPC_DEV_SENDS_VSYNC_EVENTS),

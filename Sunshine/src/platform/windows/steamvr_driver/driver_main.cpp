@@ -179,6 +179,12 @@ namespace vrdrv {
           dm->on_teardown(generation);
           ctx->link_up.store(false);
           ctx->link_events.fetch_add(1);
+          // §VR-RATE-HZ：server 沒送 DISARM 就斷線（當掉、服務重啟）。中途換過更新率就回到 Activate 時的值，不然下一個
+          // server 行程以為還是設定檔的更新率，driver 卻一直照換過的值出圖，到 SteamVR 重啟為止。
+          // 同一場只是 pipe 重連時，server 會在新的連線補送 SET_REFRESH（比這個還原晚到，結果仍是它要的值）
+          if (ctx->refresh_changed.load()) {
+            ctx->refresh_pending.store(k_refresh_restore);
+          }
           // G-DRV-4 的判讀行：vrserver.txt 會出現「viplestream: [VIPLE-VR-DRV] pipe lost … standby」
           VRDRV_LOG_INFO("pipe lost gen=%llu reason=%s -> standby (hmd stays connected)", (unsigned long long) generation, reason ? reason : "?");
         };
@@ -189,6 +195,10 @@ namespace vrdrv {
               break;
             case VRIPC_ST_DISARM:
               ctx->armed.store(false);
+              // §VR-RATE-HZ：場次結束。中途換過更新率就回到 Activate 時的值（下一場的設定檔是照它比對的）
+              if (ctx->refresh_changed.load()) {
+                ctx->refresh_pending.store(k_refresh_restore);
+              }
               break;
             case VRIPC_ST_REQUEST_QUIT:
               ctx->quit_pending.store(true);
@@ -199,6 +209,9 @@ namespace vrdrv {
               break;
             case VRIPC_ST_SET_RENDER_SCALE:
               ctx->rscale_pending.store(arg);
+              break;
+            case VRIPC_ST_SET_REFRESH:
+              ctx->refresh_pending.store(arg);
               break;
             default:
               break;
@@ -213,7 +226,7 @@ namespace vrdrv {
 
         ipc_client_config_t cfg;
         cfg.driver_version_packed = VIPLE_DRIVER_VERSION_PACKED;
-        cfg.driver_caps = VRIPC_DCAP_TIMING_RING;
+        cfg.driver_caps = VRIPC_DCAP_TIMING_RING | VRIPC_DCAP_SET_REFRESH;  // §VR-RATE-HZ
         cfg.openvr_sdk_packed = proto::pack_sdk(vr::k_nSteamVRVersionMajor, vr::k_nSteamVRVersionMinor, vr::k_nSteamVRVersionBuild);
         cfg.iface_directmode = vr::IVRDriverDirectModeComponent_Version;
         HMODULE self = nullptr;
@@ -375,6 +388,18 @@ namespace vrdrv {
       }
       if (const uint32_t pct = ctx_->rscale_pending.exchange(0); pct != 0 && hmd_) {
         hmd_->set_render_scale(pct);
+      }
+      // §VR-RATE-HZ：場次中途換顯示更新率。先改 SteamVR 看到的屬性，再交給 PostPresent 的執行緒換虛擬 vsync 的週期，
+      // 然後回報 server（還原到 Activate 時的值不必回報：那時場次已經結束）
+      if (const uint32_t r = ctx_->refresh_pending.exchange(0); r != 0 && hmd_) {
+        const uint32_t mhz = hmd_->set_display_frequency(r == k_refresh_restore ? 0u : r);
+        if (mhz != 0) {
+          ctx_->refresh_changed.store(mhz != hmd_->config().refresh_mhz);
+          ctx_->refresh_vsync_pending.store(mhz);
+          if (r != k_refresh_restore) {
+            ipc_->send_state(VRIPC_ST_REFRESH_SET, mhz);
+          }
+        }
       }
       update_other_hmd();
     }

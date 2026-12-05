@@ -134,6 +134,9 @@ namespace vr::predict {
 
   std::optional<summary_t> take_summary(std::chrono::steady_clock::time_point now);
 
+  /// §VR-RATE-HZ：目前送給 driver 的值（µs；還沒有 session 時是 0）。場次中途換更新率時拿它換算
+  uint32_t current_us();
+
   /// 測試用：清掉行程內學到的值與控制狀態
   void reset_for_test();
 

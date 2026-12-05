@@ -3049,6 +3049,10 @@ namespace video {
     // 一張的份量）；PyroWave 自己用幀率算每張的上限，改傳實際的幀率。設定值不超過這個 session 建立時的碼率
     // （編碼器的 level 是照它選的）。
     int vr_enc_div = 1;
+    // §VR-RATE-HZ（2026-12-05）：場次中途換了更新率（144 → 90 Hz 之類）也是同一件事：編碼器照建立時的幀率分配位元，
+    // 實際每秒的張數少了，設定值要乘「建立時的幀率 ÷ 現在的更新率」（換算在 vr_refresh.h 的 enc_setting_kbps）。
+    // 0＝沒換過（和協商值相同）
+    int vr_enc_hz_x10 = 0;
     // §QSV-ABR（2026-11-25）：Intel QuickSync（hevc_qsv）不接受執行中改碼率：FFmpeg 改 bit_rate 後呼叫 MFX Reset，
     // 回「incompatible video parameters」，之後每張都編不出來、編碼器重建，重建又用 session 起始碼率（VR 是 150 Mbps 上限），
     // ABR 再調降又失敗——實機（UHD 770、眼鏡 VR）每秒只剩約 10 張，連續 30 次後整場結束。
@@ -3066,7 +3070,7 @@ namespace video {
     }
     const auto apply_encoder_bitrate = [&](int kbps, bool is_decrease) -> bool {
       const int div = std::max(1, vr_enc_div);
-      const int enc_kbps = div > 1 ? std::min(kbps * div, std::max(config.bitrate, kbps)) : kbps;
+      const int enc_kbps = ::vr::refresh::enc_setting_kbps(kbps, config.bitrate, config.framerate * 10, vr_enc_hz_x10, div);
       // 第二輪審查 C11：半速時每秒實際送出＝enc_kbps ÷ div。目標高過「建立時的碼率 ÷ div」的部分送不出去。
       // 第三輪審查 C13：這個提示不在這裡印（每次調碼率都會走這裡；沒開 vr_abr_fast 時沒有控制器夾上限，會整段半速洗版），
       // 改在分頻剛變動的那一次（下方 vr_rate_applied）照實印一行
@@ -3147,7 +3151,8 @@ namespace video {
       }
 #endif
       if (auto pyro_session = dynamic_cast<pyrowave::pyrowave_encode_session_t *>(session.get())) {
-        pyro_session->reconfigure_bitrate(kbps, config.framerate / div);
+        // §VR-RATE-HZ：PyroWave 用實際的幀率算每張的上限；場次中途換過更新率時用換過的值
+        pyro_session->reconfigure_bitrate(kbps, (vr_enc_hz_x10 > 0 ? (vr_enc_hz_x10 + 5) / 10 : config.framerate) / div);
         abr_signals::enc_kbps.store(kbps, std::memory_order_relaxed);
       }
       return true;
@@ -3504,7 +3509,17 @@ namespace video {
           if (vr_state && (config.captureSource == 1 || config.captureSource == 2)) {
             int vr_rate_applied = 0;
             const int64_t vr_img_ns = img->frame_timestamp ? std::chrono::duration_cast<std::chrono::nanoseconds>(img->frame_timestamp->time_since_epoch()).count() : 0;
-            const int64_t vr_cap_period_ns = config.framerate > 0 ? 1'000'000'000ll / config.framerate : 0;
+            // §VR-RATE-HZ：場次中途換過更新率時，driver 出幀的週期是換過的那個值（分頻的跳幀門檻與碼率換算都要跟著）
+            const int vr_live_hz = std::max(1, vr_state->live_hz());
+            const int64_t vr_cap_period_ns = config.framerate > 0 ? 1'000'000'000ll / vr_live_hz : 0;
+            if (const int hz_x10 = vr_state->refresh().changed() ? vr_state->refresh().live_hz_x10() : 0; hz_x10 != vr_enc_hz_x10) {
+              vr_enc_hz_x10 = hz_x10;
+              apply_encoder_bitrate(last_applied_bitrate_kbps, false);
+              BOOST_LOG(info) << "[VIPLE-VR-HZ] encoder bitrate setting rescaled for " << vr_live_hz << " Hz (encoder created at "
+                              << config.framerate << " fps; target " << last_applied_bitrate_kbps << " kbps, setting "
+                              << ::vr::refresh::enc_setting_kbps(last_applied_bitrate_kbps, config.bitrate, config.framerate * 10, vr_enc_hz_x10, vr_enc_div)
+                              << " kbps) from f=" << frame_nr;
+            }
             const bool vr_rate_skip = vr_state->rate_skip_image((uint32_t) frame_nr, vr_rate_applied, vr_img_ns, vr_cap_period_ns);
             // §PERF-1113：把這次的結果發布給擷取端（display_vr_t::capture 在複製之前先用同一條規則判斷）。
             // 先寫時間、再寫分頻：擷取端看到新的分頻時，時間一定已經是「套用當下那一張」或更新的值；
@@ -3515,7 +3530,7 @@ namespace video {
             vr_rate_pub_div.store(vr_state->rate_div(), std::memory_order_relaxed);
             if (vr_rate_applied != 0) {
               BOOST_LOG(info) << "[VIPLE-VR-RATE] applied div=" << vr_rate_applied << " from f=" << frame_nr
-                              << " (stream " << config.framerate / vr_rate_applied << " fps, skipped so far " << vr_state->rate_skipped() << ")";
+                              << " (stream " << vr_live_hz / vr_rate_applied << " fps, skipped so far " << vr_state->rate_skipped() << ")";
               if (vr_rate_applied != vr_enc_div) {
                 // §VR-RATE-ENC：分頻變了，編碼器的設定值跟著換算（平滑過渡，不重設、不要 IDR）
                 vr_enc_div = vr_rate_applied;

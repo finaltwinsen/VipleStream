@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# §VR-RATE-HZ 單元測試（不連 Qt／OpenXR／SteamVR）：開發機 msys2 ucrt64 或 Linux 的 g++。執行檔放 repo 的 temp（不入 git）
+#   ratehz_test        頭盔端的判斷（xrratehz.h 的 HzLadder，和 AutoRate 接在一起）
+#   hz_roundtrip_test  C2S_HZ／S2C_HZ 的協定往返：頭盔端的 HzLadder 對 host 端的 vr_refresh.h（只靠 TLV 位元組溝通）
+set -euo pipefail
+HERE=$(cd "$(dirname "$0")" && pwd)
+if [ -x /c/msys64/ucrt64/bin/g++.exe ]; then
+  export PATH=/c/msys64/ucrt64/bin:$PATH
+fi
+APP=${APPDIR:-$HERE/../../app}
+COMMONC=${COMMONCDIR:-$HERE/../../moonlight-common-c/moonlight-common-c/src}
+SUNSHINE=${SUNSHINEDIR:-$HERE/../../../Sunshine}
+OUTDIR=${OUTDIR:-$HERE/../../../temp/xr_rate_hz}
+mkdir -p "$OUTDIR"
+g++ -std=c++17 -O1 -Wall -Wextra -I"$APP" "$HERE/ratehz_test.cpp" -o "$OUTDIR/ratehz_test.exe"
+"$OUTDIR/ratehz_test.exe"
+g++ -std=c++17 -O1 -Wall -Wextra -I"$APP" -I"$COMMONC" -I"$SUNSHINE" "$HERE/hz_roundtrip_test.cpp" -o "$OUTDIR/hz_roundtrip_test.exe"
+"$OUTDIR/hz_roundtrip_test.exe"

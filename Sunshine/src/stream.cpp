@@ -995,6 +995,8 @@ namespace stream {
       uint32_t lastBufLag0 = 0;
       // §VR-LATCH-V3：LATCH 控制器用的 host 幀週期（alloc 時填；記住／取回積分的索引）
       uint32_t latchHostPeriodNs = 0;
+      // §VR-RATE-HZ：場次中途換更新率之前 driver 的 vsync_to_photons（µs；0＝沒換過）。換回協商的更新率時送回去
+      uint32_t hzBaseV2pUs = 0;
       // §VR-LATCH-V3：同場 A/B（config vr_latch_ab；latchAbSeconds == 0＝關）。A＝設定檔的模式與目標，B＝vr_latch_ab 指定的；
       // alloc 時填好，之後只有 control 執行緒的 1 s tick 讀寫
       int latchAbSeconds = 0;
@@ -2362,7 +2364,8 @@ namespace stream {
     if (session->vr && session->video.vrAbrFast && !resend) {
       // §ABR-OUTAGE-HOLD：一次掉 4 張以上（144 Hz 約 28 ms 以上的空檔）先問是不是斷訊；是的話這一筆與接下來 1.5 秒不降碼
       if (lostFrames >= 4) {
-        const int fps = session->config.monitor.framerate > 0 ? session->config.monitor.framerate : 90;
+        // §VR-RATE-HZ：場次中途換過更新率時，一張的時間是換過的那個值
+        const int fps = session->vr->live_hz() > 0 ? session->vr->live_hz() : 90;
         session->video.vrAbrFast->on_outage(static_cast<int>(lostFrames * 1000u / static_cast<unsigned>(fps)), now);
       }
       session->video.vrAbrFast->on_loss(lostFrames, now);
@@ -3437,6 +3440,135 @@ namespace stream {
     }
   }
 
+  // ── §VR-RATE-HZ（2026-12-05）：場次中途換更新率（規則在 vr/vr_refresh.h）──────────────────────────────
+  static ::vr::refresh::ctx_t vr_refresh_ctx(::vr::session_state_t &vr_state) {
+    ::vr::refresh::ctx_t c;
+    c.pcvr = vr_state.negotiated().pcvr;
+    c.driver_capable = c.pcvr && ::vr::bridge::refresh_capable();
+    c.session_hz_x10 = vr_state.refresh().session_hz_x10();
+    c.live_hz_x10 = vr_state.refresh().live_hz_x10();
+    c.pending = vr_state.refresh().pending();
+    c.div = vr_state.rate_div();  // 半速中不接受會讓串流低於 45 fps 的更新率
+    return c;
+  }
+
+  /// 排一則 S2C_HZ：現在的更新率、能不能換、編碼器的平均 QP 與碼率目標（頭盔拿 QP 判斷要不要降一階）
+  static void vr_refresh_status(session_t *session, ::vr::session_state_t &vr_state, uint8_t result, uint16_t seq, uint32_t first_frame, bool reliable) {
+    // 同時兩場以上時 QP 是「不知道」：全域值分不出是哪一場的
+    const auto sig = abr_signals::read(abr_running_sessions());
+    int target = session->video.configuredBitrateKbps;
+    if (session->video.vrAbrFast) {
+      std::lock_guard<std::mutex> lk(session->video.abrMutex);
+      target = session->video.vrAbrFast->applied_kbps();
+    }
+    vr_state.queue_hz_status(result, seq, ::vr::refresh::capable(vr_refresh_ctx(vr_state)), sig.avg_qp_x100, sig.codec, target, first_frame, reliable);
+  }
+
+  /// host 的更新率換好了（driver 已回報）：跟著週期走的東西一起換
+  static void vr_refresh_applied(session_t *session, ::vr::session_state_t &vr_state, int from_hz_x10) {
+    auto &ctl = session->vrCtrl;
+    const int hz_x10 = vr_state.refresh().live_hz_x10();
+    const int64_t period_ns = ::vr::refresh::period_ns(hz_x10);
+    // LATCH 控制器：模數與 pacing 的基準都是 host 的虛擬 vsync 週期
+    const auto period_u32 = (uint32_t) std::clamp<int64_t>(period_ns, 0, 50'000'000);
+    vr_state.retune_latch_period(period_u32);
+    ctl.latchHostPeriodNs = period_u32;
+    // 影像批次（與補包）的期限＝兩個送出週期
+    if (session->vrLinks) {
+      const int64_t period_us = period_ns / 1000 * std::max(1, vr_state.rate_div());
+      session->vrLinks->set_video_max_age(std::chrono::microseconds {std::clamp<int64_t>(2 * period_us, 8000, 40000)});
+    }
+    // 姿態預測的提前量（vsync_to_photons）：管線裡跟著顯示週期走的那一段照比例換算（和跨場次換算同一條式子）。
+    // 離開協商的更新率時記下當時的值，回來時送回去；中間那一段不讓控制器學（值會記到協商更新率的名下，見 CLIENT_TIMING）
+    const int session_hz_x10 = vr_state.refresh().session_hz_x10();
+    if (ctl.hzBaseV2pUs == 0 && vr_state.refresh().changed()) {
+      ctl.hzBaseV2pUs = vr::predict::current_us();
+    }
+    uint32_t v2p = 0;
+    if (ctl.hzBaseV2pUs != 0 && session_hz_x10 > 0 && hz_x10 > 0) {
+      v2p = vr_state.refresh().changed() ?
+              vr::predict::convert_for_period(ctl.hzBaseV2pUs, (uint32_t) (10'000'000 / session_hz_x10), (uint32_t) (10'000'000 / hz_x10)) :
+              ctl.hzBaseV2pUs;
+      vr::bridge::send_set_v2p(v2p);
+      if (!vr_state.refresh().changed()) {
+        ctl.hzBaseV2pUs = 0;
+      }
+    }
+    BOOST_LOG(info) << "[VIPLE-VR-HZ] applied " << std::format("{:.1f}", from_hz_x10 / 10.0) << " -> " << std::format("{:.1f}", hz_x10 / 10.0)
+                    << " Hz (negotiated " << std::format("{:.1f}", session_hz_x10 / 10.0) << " Hz): host vsync period "
+                    << std::format("{:.3f}", period_ns / 1e6) << " ms, latch controller restarted, vsync_to_photons_us="
+                    << (v2p != 0 ? std::to_string(v2p) : std::string {"unchanged"}) << ", rateDiv=" << vr_state.rate_div()
+                    << ", changes this session=" << vr_state.refresh().changes();
+  }
+
+  /// C2S_HZ：頭盔的面板更新率換了、要 host 跟上（或只是查詢）
+  static void vr_refresh_request(session_t *session, ::vr::session_state_t &vr_state, const std::uint8_t *body) {
+    VIPLE_VR_TLV_HZ req {};
+    std::memcpy(&req, body, sizeof(req));
+    auto &rf = vr_state.refresh();
+    rf.note_client();
+    const bool query = req.reason == VIPLE_VR_HZ_REASON_QUERY;
+    const auto ctx = vr_refresh_ctx(vr_state);
+    const auto verdict = ::vr::refresh::judge(req.hzX10, query, ctx);
+    const char *why = req.reason == VIPLE_VR_HZ_REASON_QUERY       ? "query" :
+                      req.reason == VIPLE_VR_HZ_REASON_AUTO_DOWN   ? "auto-down (picture quality)" :
+                      req.reason == VIPLE_VR_HZ_REASON_AUTO_UP     ? "auto-up" :
+                      req.reason == VIPLE_VR_HZ_REASON_FOLLOW      ? "follow the headset panel" :
+                      req.reason == VIPLE_VR_HZ_REASON_REVERT      ? "revert" :
+                      req.reason == VIPLE_VR_HZ_REASON_REPEAT_DOWN ? "auto-down (repeated frames)" :
+                                                                     "?";
+    BOOST_LOG(info) << "[VIPLE-VR-HZ] request " << std::format("{:.1f}", req.hzX10 / 10.0) << " Hz seq=" << req.seq << " reason=" << why
+                    << " (now " << std::format("{:.1f}", ctx.live_hz_x10 / 10.0) << " Hz, negotiated " << std::format("{:.1f}", ctx.session_hz_x10 / 10.0)
+                    << " Hz, driver capable=" << ctx.driver_capable << ") -> " << ::vr::refresh::verdict_name(verdict);
+    switch (verdict) {
+      case ::vr::refresh::verdict_e::apply:
+        {
+          const int64_t now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+          const uint32_t mhz = rf.begin(req.hzX10, req.seq, now_ms);
+          if (!::vr::bridge::send_set_refresh(mhz)) {
+            // driver 剛好斷線：當成逾時處理（下一輪 poll 不會等到回報），直接拒絕
+            (void) rf.poll(0, now_ms + ::vr::refresh::k_driver_timeout_ms);
+            BOOST_LOG(warning) << "[VIPLE-VR-HZ] driver not reachable; refresh stays " << std::format("{:.1f}", rf.live_hz_x10() / 10.0) << " Hz";
+            vr_refresh_status(session, vr_state, VIPLE_VR_HZ_RESULT_REFUSED, req.seq, 0, true);
+          }
+          break;
+        }
+      case ::vr::refresh::verdict_e::already:
+        vr_refresh_status(session, vr_state, VIPLE_VR_HZ_RESULT_APPLIED, req.seq, vr_state.next_frame(), true);
+        break;
+      default:
+        vr_refresh_status(session, vr_state, VIPLE_VR_HZ_RESULT_REFUSED, req.seq, 0, true);
+        break;
+    }
+  }
+
+  /// control 執行緒每輪：等 driver 回報、每秒的狀態
+  static void vr_refresh_tick(session_t *session, ::vr::session_state_t &vr_state, std::chrono::steady_clock::time_point now) {
+    auto &rf = vr_state.refresh();
+    if (!rf.client_seen()) {
+      return;  // 舊 client：什麼都不送
+    }
+    const int64_t now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count();
+    if (rf.pending()) {
+      const int from_hz_x10 = rf.live_hz_x10();
+      if (const auto o = rf.poll(::vr::bridge::live_refresh_mhz(), now_ms)) {
+        if (o->applied) {
+          vr_refresh_applied(session, vr_state, from_hz_x10);
+          vr_refresh_status(session, vr_state, VIPLE_VR_HZ_RESULT_APPLIED, o->seq, vr_state.next_frame(), true);
+        } else {
+          // driver 沒有在時限內套用：叫它回到原本的值（它可能晚一點才套用），拒絕這一筆
+          ::vr::bridge::send_set_refresh(o->revert_mhz);
+          BOOST_LOG(warning) << "[VIPLE-VR-HZ] driver did not confirm the new refresh rate within " << o->took_ms << " ms; staying at "
+                             << std::format("{:.1f}", o->hz_x10 / 10.0) << " Hz";
+          vr_refresh_status(session, vr_state, VIPLE_VR_HZ_RESULT_REFUSED, o->seq, 0, true);
+        }
+      }
+    }
+    if (rf.status_due(now_ms)) {
+      vr_refresh_status(session, vr_state, VIPLE_VR_HZ_RESULT_STATUS, 0, 0, false);
+    }
+  }
+
   static void vr_control_tick(session_t *session, std::chrono::steady_clock::time_point now) {
     auto &vr_state = *session->vr;
     auto &ctl = session->vrCtrl;
@@ -3556,6 +3688,7 @@ namespace stream {
       ctl.heldReliable.clear();
       ctl.heldDropped = ctl.downHaptics = ctl.downDropped = 0;
     }
+    vr_refresh_tick(session, vr_state, now);  // §VR-RATE-HZ：等 driver 回報、每秒的狀態（排進下面的 outbox）
     for (const auto &msg : vr_state.drain_s2c()) {
       if (!msg.reliable && session->vrLinks && session->vrLinks->fault_ctrl_blocked()) {
         continue;  // 開發用故障注入（c: 規則）：ENet 上的即時訊息在這段期間送不到
@@ -5477,7 +5610,8 @@ namespace stream {
             if (session->video.vrAbrFast && session->config.monitor.framerate > 0) {
               std::lock_guard<std::mutex> lk(session->video.abrMutex);
               // §VR-RATE-AUTO：半速時每張有兩個 host 週期可以解碼
-              session->video.vrAbrFast->on_decode((int) ct.decodeP95Us, 1000000 / session->config.monitor.framerate * vr_state->rate_div(), now,
+              // §VR-RATE-HZ：場次中途換過更新率時，host 的週期是換過的那個值
+              session->video.vrAbrFast->on_decode((int) ct.decodeP95Us, 1000000 / std::max(1, vr_state->live_hz()) * vr_state->rate_div(), now,
                                                   (int) ct.decodeP50Us);
             }
             const auto ms = [](int32_t us) {
@@ -5492,7 +5626,10 @@ namespace stream {
             // 是「過載旗標，或 Present 鎖不住虛擬 vsync」——和 LATCH 分開判：這裡要的是絕對延遲穩定，每一張都晚的時候
             // 送出時刻是差一格的雙峰，仍然不採樣。
             // 只有 `vr_capture_late = enabled` 時才會設，其他情況這一行的結果與之前相同。
-            const bool predict_hold = vr_state->latch_unsettled(vr_steady_ns()) || ::vr::bridge::capture_health().predict_hold;
+            // §VR-RATE-HZ：場次中途換到別的更新率的那一段也不採樣——控制器學到的值是記在這一場協商的更新率名下的，
+            // 這一段的提前量由 vr_refresh_applied() 照比例換算後直接送給 driver
+            const bool predict_hold = vr_state->latch_unsettled(vr_steady_ns()) || ::vr::bridge::capture_health().predict_hold ||
+                                      vr_state->refresh().changed();
             const uint16_t pose_lag_count = predict_hold ? uint16_t {0} : ct.poseLagCount;
             if (auto r = vr::predict::on_pose_lag(ct.poseLagP50_100us, pose_lag_count, now)) {
               switch (r->action) {
@@ -5540,7 +5677,8 @@ namespace stream {
           vr_state->count_c2s(type);
           VIPLE_VR_TLV_RATE req {};
           std::memcpy(&req, body, sizeof(req));
-          const int fps = session->config.monitor.framerate;
+          // §VR-RATE-HZ：場次中途換過更新率時，分頻是對換過的那個值算的（72 Hz 再半速＝36 fps，低於下限，拒絕）
+          const int fps = vr_state->negotiated().pcvr ? vr_state->live_hz() : session->config.monitor.framerate;
           const int div = req.div == 2 ? 2 : 1;
           const bool pcvr = vr_state->negotiated().pcvr;
           if (req.div < 1 || req.div > 2 || !pcvr || fps <= 0 || fps / div < 45) {
@@ -5557,6 +5695,10 @@ namespace stream {
             }
             vr_state->request_rate(div, req.seq);
           }
+        } else if (type == VIPLE_VR_C2S_HZ && len >= sizeof(VIPLE_VR_TLV_HZ)) {
+          // §VR-RATE-HZ（2026-12-05）：頭盔的面板更新率換了（144 → 90 Hz 之類），要 host 的 SteamVR 與串流跟上
+          vr_state->count_c2s(type);
+          vr_refresh_request(session, *vr_state, body);
         } else if (type == VIPLE_VR_C2S_MIC) {
           // §VR-MIC：頭盔麥克風（每 20 ms 一則），vr_mic 關掉時照樣丟掉
           vr_state->count_c2s(type);
@@ -8095,6 +8237,17 @@ namespace stream {
                         << " bad=" << s.pose_bad
                         << " resets=" << s.pose_resets
                         << " lastId=" << s.last_sample_id;
+        // §VR-RATE-HZ：場次中途換過更新率就還給 driver 原本的值（driver 在 DISARM 時也會自己還原；這裡讓 bridge 的
+        // pacing 基準一起回去），並把提前量送回換之前的值
+        if (session.vr->refresh().changed()) {
+          ::vr::bridge::send_set_refresh(0);
+          if (session.vrCtrl.hzBaseV2pUs != 0) {
+            ::vr::bridge::send_set_v2p(session.vrCtrl.hzBaseV2pUs);
+          }
+          BOOST_LOG(info) << "[VIPLE-VR-HZ] session ended at " << std::format("{:.1f}", session.vr->refresh().live_hz_x10() / 10.0)
+                          << " Hz: driver set back to " << std::format("{:.1f}", session.vr->refresh().session_hz_x10() / 10.0)
+                          << " Hz (changes this session=" << session.vr->refresh().changes() << ")";
+        }
         BOOST_LOG(info) << "[VIPLE-VR-SESSION] (final) session=" << ::vr::log_guid(session.vr->negotiated().guid)
                         << " frames tagged=" << s.frames_tagged
                         << " fallback=" << s.frames_fallback

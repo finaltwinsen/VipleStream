@@ -499,6 +499,8 @@ public:
     double vrSyntheticMenuAtSec = 0.0;
     double vrSyntheticPadTestSec = 0.0;  // dev（--vr-synthetic-pad-test）：不存檔
     QString vrPuppetFile;                // dev（--vr-puppet）：不存檔
+    // §VR-RATE-HZ（dev，--vr-test-hz，只在 --vr-emulate）：照時間表向 host 要求換更新率（"90@20,72@40,144@60"）；不存檔
+    QString vrTestHz;
     int vrFakeBatteryPct = -1;  // dev（--vr-fake-battery）：>= 0 時低電量提示改看這個電量；不存檔
     bool inputTest = false;
     bool inputTestUnreliable = false;  // §LAT-2D（dev，--input-test-unreliable）：相對滑鼠改不保證送達；不存檔  // §LAT-2D（dev，--input-test）：串流時每 4 ms 送一次 ±1 像素的滑鼠移動，量 host 端輸入封包間隔；不存檔

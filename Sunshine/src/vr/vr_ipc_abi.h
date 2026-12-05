@@ -123,6 +123,10 @@ static inline void vripc_seq_write_begin(uint64_t *p, uint64_t v) {
 #define VRIPC_ST_SET_RENDER_SCALE 0x06u /* §VR-RSCALE-AUTO（2026-12-02）：arg = 建議算圖比例 %（50–250，超出範圍 driver 忽略），
                                            driver 不重連直接改 HMD 的 GetRecommendedRenderTargetSize。遊戲下一次啟動（或同一場自己重開）
                                            才讀得到；舊 driver 當未知 kind 忽略。 */
+#define VRIPC_ST_SET_REFRESH 0x07u /* §VR-RATE-HZ（2026-12-05）：arg = 新的顯示更新率 mHz（60000–240000，超出範圍 driver 忽略）。driver 不重連：
+                                     改 Prop_DisplayFrequency_Float（送 PropertyChanged）、虛擬 vsync 的標稱週期換成新的值，套用後回
+                                     VRIPC_ST_REFRESH_SET。config.refresh_mhz 與 act_refresh_mhz 不變（那是 Activate 時的值）；DISARM
+                                     時 driver 自己回到 Activate 時的值。只送給 HELLO 帶 VRIPC_DCAP_SET_REFRESH 的 driver */
 #define VRIPC_ST_HMD_ADDED 0x81u /* TrackedDeviceAdded(HMD) 回 true */
 #define VRIPC_ST_HMD_ADD_REJECTED 0x82u /* TrackedDeviceAdded(HMD) 回 false */
 #define VRIPC_ST_HMD_ACTIVATED 0x83u /* Activate() 被呼叫；driver_status.act_* 此時已寫好 */
@@ -132,6 +136,8 @@ static inline void vripc_seq_write_begin(uint64_t *p, uint64_t v) {
 #define VRIPC_ST_EXITING 0x87u /* IsExiting() 或 Cleanup() */
 #define VRIPC_ST_IFACE_UNSUPPORTED 0x88u /* GetComponent 被要求未知版本；arg = 版本號（例 IVRDriverDirectModeComponent_010 → 10） */
 #define VRIPC_ST_DEGRADED 0x89u /* 回呼內攔到例外，driver 停止合成；arg = 例外碼低 32 bit */
+
+#define VRIPC_ST_REFRESH_SET 0x8Au /* §VR-RATE-HZ：VRIPC_ST_SET_REFRESH 已套用（虛擬 vsync 下一格起用新的週期）；arg = mHz */
 
 /* header.server_state */
 #define VRIPC_SRV_INIT 0u
@@ -156,6 +162,7 @@ static inline void vripc_seq_write_begin(uint64_t *p, uint64_t v) {
 /* HELLO.driver_caps */
 #define VRIPC_DCAP_VSYNC_EVENTS 0x1u
 #define VRIPC_DCAP_TIMING_RING 0x2u
+#define VRIPC_DCAP_SET_REFRESH 0x4u /* §VR-RATE-HZ：認得 VRIPC_ST_SET_REFRESH（場次中途換顯示更新率） */
 #define VRIPC_DCAP_PEER 0x80000000u /* vr_probe ipcpeer（不是 SteamVR driver）；只供 log 與 selftest 判讀 */
 
 /* WELCOME.welcome_flags */

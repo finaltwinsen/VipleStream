@@ -33,6 +33,9 @@ namespace vrdrv {
     void set_vsync_to_photons(uint32_t us);
     // §VR-RSCALE-AUTO：server 在場次中調整建議算圖比例（%）。只影響之後才啟動的遊戲；回呼在 RunFrame 執行緒
     void set_render_scale(uint32_t pct);
+    // §VR-RATE-HZ：場次中途換 SteamVR 看到的顯示更新率（Prop_DisplayFrequency_Float＋PropertyChanged）。mhz＝0：回到
+    // Activate 時的值。回傳套用的 mHz（還沒 Activate 時回 0，什麼都不做）；回呼在 RunFrame 執行緒
+    uint32_t set_display_frequency(uint32_t mhz);
 
     // ── ITrackedDeviceServerDriver_005 ──
     vr::EVRInitError Activate(uint32_t unObjectId) override;

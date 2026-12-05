@@ -135,6 +135,9 @@ namespace vrdrv {
     act_luid_ = luid;
     unlock();
     vsync_.activate(ctx_.qpf, cfg.refresh_mhz, now_qpc());
+    // §VR-RATE-HZ：重新 Activate＝回到設定檔的更新率，上一輪中途換過的不留
+    ctx_.refresh_vsync_pending.store(0);
+    ctx_.refresh_changed.store(false);
     if (!timer_) {
       timer_ = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
       if (!timer_) {
@@ -1077,6 +1080,10 @@ namespace vrdrv {
       auto gen = ctx_.ipc->current();
       vripc_pacing_t pc {};
       const bool ok = gen && gen->read_pacing(pc);
+      // §VR-RATE-HZ：場次中途換顯示更新率（RunFrame 已經改了 HMD 的屬性）：這一格起虛擬 vsync 照新的週期排
+      if (const uint32_t mhz = ctx_.refresh_vsync_pending.exchange(0); mhz != 0) {
+        vsync_.retarget(mhz);
+      }
       const auto r = vsync_.step(ok ? &pc : nullptr, gen && gen->dev_pacing(), now, thr);
       last_missed_ = r.missed;
       if (r.missed > 1) {

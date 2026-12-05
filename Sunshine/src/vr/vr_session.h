@@ -41,6 +41,7 @@
 #include "vr_latch.h"
 #include "vr_latch_coherence.h"
 #include "vr_mv_half.h"  // §VR-MV-HALF
+#include "vr_refresh.h"  // §VR-RATE-HZ
 
 namespace vr {
 
@@ -517,6 +518,34 @@ namespace vr {
       return rate_skipped_.load(std::memory_order_relaxed);
     }
 
+    // ── §VR-RATE-HZ（2026-12-05）：串流中途換「更新率」（頭盔的面板降一階，host 的 SteamVR 與串流跟著換）──────
+    /// 要求與套用的狀態（vr_refresh.h）。begin／poll／note_client／status_due 只在 control 執行緒呼叫
+    refresh::tracker_t &refresh() {
+      return refresh_;
+    }
+    /// 現在的串流更新率（整數 Hz，分頻之前；中途沒換過＝/launch 協商的值）。任何執行緒都可以讀
+    int live_hz() const {
+      const int hz = refresh_.live_hz();
+      return hz > 0 ? hz : neg_.params.hz;
+    }
+    /// control 執行緒：排一則 S2C_HZ（回覆走 reliable，每秒的狀態走 unsequenced）
+    void queue_hz_status(uint8_t result, uint16_t seq, bool capable, int avg_qp_x100, int codec, int target_kbps, uint32_t first_frame, bool reliable) {
+      VIPLE_VR_TLV_HZ_STATUS s {};
+      s.hzX10 = (uint16_t) refresh_.live_hz_x10();
+      s.seq = seq;
+      s.result = result;
+      s.flags = capable ? VIPLE_VR_HZ_F_CAPABLE : 0;
+      s.codec = codec >= 0 && codec <= 2 ? (uint8_t) codec : 0xFF;
+      s.div = (uint8_t) rate_div_.load(std::memory_order_relaxed);
+      s.qpX10 = refresh::status_qp_x10(avg_qp_x100);
+      s.targetKbps = target_kbps > 0 ? (uint32_t) target_kbps : 0u;
+      s.firstFrame = first_frame;
+      queue_s2c(make_tlv(VIPLE_VR_S2C_HZ, &s, sizeof(s)), reliable);
+    }
+    /// control 執行緒：host 的虛擬 vsync 週期換了。LATCH 控制器照新的週期重新開始（模式、目標、選項不變；上一個週期
+    /// 學到的積分不帶過來），分頻照舊
+    void retune_latch_period(uint32_t host_period_ns);
+
     // §VR-LATCH-V3：以下三個都在 latch_mtx_ 內轉呼叫控制器（LATCH 可能從 control、QUIC IO 或多連線的接收執行緒進來）
 
     /// v3 的相位還沒穩定（§VR-PREDICT 這時不採樣）。legacy／v2 恆為 false。
@@ -779,6 +808,9 @@ namespace vr {
     latch::controller_t latch_ctl_;
     latch::result_t latch_last_ {};
     latch::coherence_t latch_coh_;  ///< §VR-CADENCE：LATCH 樣本的相位一致性（診斷；latch_mtx_ 保護）
+    int latch_target_pct_ = 0;  ///< §VR-RATE-HZ：configure_latch() 給的目標與選項（retune_latch_period() 重設控制器用；latch_mtx_）
+    latch::options_t latch_options_ {};
+    refresh::tracker_t refresh_;  ///< §VR-RATE-HZ
     uint32_t latch_host_period_ns_ = 0;  ///< configure_latch() 給的 host 虛擬 vsync 週期（0＝不知道；hold_latch() 算 lockR 的模數用；latch_mtx_）
     mutable std::mutex timing_mtx_;
     std::optional<VIPLE_VR_TLV_CLIENT_TIMING> timing_last_;

@@ -840,6 +840,10 @@ void StreamCommandLineParser::parse(const QStringList &args, StreamingPreference
     parser.addValueOption("vr-synthetic-pad-test", "(dev) PCVR with --vr-emulate: starting this many seconds after tracking starts, play a fixed "
                           "button sequence for the host's Xbox controller mode (A, trigger + left stick, d-pad up + bumper, then both menu buttons "
                           "held 2.5 s, repeated three times over 20 s), to check the host's virtual pad unattended (0 = off). Not saved.");
+    parser.addValueOption("vr-test-hz", "(dev) PCVR with --vr-emulate: ask the host to change the stream refresh rate mid-session on a schedule, "
+                          "to check the host side of the automatic refresh-rate ladder without a headset. Comma-separated <Hz>@<seconds after "
+                          "tracking starts>, for example 90@20,72@40,144@60 (60-240 Hz; the host refuses rates above the one the session started "
+                          "with). The host's replies are logged as [VIPLE-VR-HZ]. Not saved.");
     parser.addValueOption("vr-puppet", "(dev) PCVR with --vr-emulate: the head and both controllers (pose, buttons, sticks) follow this text "
                           "file, re-read every 50 ms, to operate a VR game's menus unattended. See vrsynthetic.h for the format. Not saved.");
     parser.addValueOption("vr-fake-battery", "(dev) headset: pretend the battery is at this percentage (0-100) and not charging, to check the "
@@ -1404,6 +1408,24 @@ void StreamCommandLineParser::parse(const QStringList &args, StreamingPreference
     }
     if (parser.isSet("vr-puppet")) {
         preferences->vrPuppetFile = parser.value("vr-puppet");
+    }
+    if (parser.isSet("vr-test-hz")) {
+        // §VR-RATE-HZ（dev）：<Hz>@<秒>，逗號分隔
+        const QString plan = parser.value("vr-test-hz");
+        const QStringList items = plan.split(QLatin1Char(','), Qt::SkipEmptyParts);
+        bool planOk = !items.isEmpty() && items.size() <= 32;
+        for (const QString& item : items) {
+            const QStringList kv = item.split(QLatin1Char('@'));
+            bool hzOk = false, secOk = false;
+            const int hz = kv.size() == 2 ? kv[0].toInt(&hzOk) : 0;
+            const double sec = kv.size() == 2 ? kv[1].toDouble(&secOk) : -1.0;
+            planOk = planOk && hzOk && secOk && hz >= 60 && hz <= 240 && sec >= 3.0 && sec <= 3600.0;
+        }
+        if (!planOk) {
+            parser.showError(QString("vr-test-hz must be a comma-separated list of <Hz>@<seconds>, 60-240 Hz and 3-3600 s, "
+                                     "for example 90@20,72@40,144@60: %1").arg(plan));
+        }
+        preferences->vrTestHz = plan;
     }
     preferences->vrHalfRate = parser.getToggleOptionValue("vr-half-rate", preferences->vrHalfRate);
     preferences->vrRateAuto = parser.getToggleOptionValue("vr-rate-auto", preferences->vrRateAuto);

@@ -352,6 +352,15 @@ namespace vr::bridge {
   /// @return 值在範圍內（有記住）為 true
   bool send_set_render_scale(uint32_t pct);
 
+  /// §VR-RATE-HZ：STATE SET_REFRESH（mHz，60000–240000）：場次中途把 driver 的顯示更新率換成這個值；0＝回到這個 generation
+  /// 設定檔的值（場次結束時呼叫）。連線中、而且 driver 帶 VRIPC_DCAP_SET_REFRESH 才送。之後 pacing 的標稱週期、節拍偵測
+  /// 都改用新的值。@return 有排入送出為 true
+  bool send_set_refresh(uint32_t mhz);
+  /// §VR-RATE-HZ：連線中的 driver 認不認得 SET_REFRESH
+  bool refresh_capable();
+  /// §VR-RATE-HZ：driver 最近一次回報已套用的更新率（mHz）；0＝這條連線還沒回報過（或剛送出新的要求、還沒回）
+  uint32_t live_refresh_mhz();
+
   /// 登入／登出／解鎖／換人：立刻重查主控台使用者並以 SetSecurityInfo 換掉 pipe 的使用者 ACE（平時每 5／30 s 輪詢）
   void on_user_session_changed();
 

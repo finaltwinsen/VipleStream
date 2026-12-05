@@ -293,6 +293,19 @@ namespace vr::bridge {
     return false;
   }
 
+  // §VR-RATE-HZ：Linux host 沒有 SteamVR driver 可以換更新率，client 收到「不支援」就維持原本的行為
+  bool send_set_refresh(uint32_t) {
+    return false;
+  }
+
+  bool refresh_capable() {
+    return false;
+  }
+
+  uint32_t live_refresh_mhz() {
+    return 0;
+  }
+
   void on_user_session_changed() {
   }
 

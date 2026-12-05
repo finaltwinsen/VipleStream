@@ -34,6 +34,18 @@ namespace vrdrv {
     have_pacing_ = false;
   }
 
+  void virtual_vsync_t::retarget(uint32_t refresh_mhz) {
+    if (!active() || refresh_mhz < 1000) {
+      return;
+    }
+    const double p = (double) qpf_ * 1000.0 / (double) refresh_mhz * 4294967296.0;
+    p_nom_q32_ = (uint64_t) p;
+    last_period_q32_ = p_nom_q32_;
+    snapped_ = false;
+    epoch_valid_ = false;
+    have_pacing_ = false;
+  }
+
   void virtual_vsync_t::advance(uint64_t n, uint64_t period_q32) {
     // n × period：呼叫端保證 n ≤ 2 s 的 vsync 數，乘積不會溢位（見 step()）
     const uint64_t add = (uint64_t) next_frac_ + n * period_q32;

@@ -1129,6 +1129,46 @@ namespace probe {
         }
       }
       {
+        // §VR-RATE-HZ（2026-12-05）：場次中途換更新率（144 → 90 Hz）。下一個格點不動、之後每一格照新的週期往下排；
+        // server 在 driver 換之前就寫進來的新週期 pacing 相對舊標稱值超出 ±5%，被拒（照舊標稱值走），換了之後同一份
+        // 就被接受；舊週期的 pacing 在換了之後被拒、只跟新的標稱值。還沒 Activate 的 retarget() 什麼都不做。
+        vrdrv::virtual_vsync_t v;
+        const int64_t t0 = qpc();
+        v.activate(f, 144000, t0);
+        const double p144 = (double) f / 144.0;
+        const double p90hz = (double) f / 90.0;
+        const vripc_pacing_t pc144 = pacing(p144, 200, 0);
+        const vripc_pacing_t pc90 = pacing(p90hz, 200, 0);
+        auto r = v.step(&pc144, false, t0 + (int64_t) (p144 * 1.5), 0);
+        for (int i = 0; i < 10; ++i) {
+          r = v.step(&pc144, false, r.vsync_qpc + (int64_t) (p144 * 0.25), 0);
+        }
+        const bool before_ok = !r.pacing_rejected && std::fabs((double) r.period_ns / 1e6 - 1000.0 / 144.0) < 0.001;
+        const auto early = v.step(&pc90, false, r.vsync_qpc + (int64_t) (p144 * 0.25), 0);
+        const bool early_ok = early.pacing_rejected && early.missed == 1 && std::fabs((double) early.period_ns / 1e6 - 1000.0 / 144.0) < 0.001;
+        const int64_t next_before = early.vsync_qpc;
+        v.retarget(90000);
+        r = v.step(&pc90, false, next_before + (int64_t) (p144 * 0.25), 0);
+        const double first_gap = (double) (r.vsync_qpc - next_before);
+        const bool first_ok = !r.pacing_rejected && r.missed == 1 && !r.snapped && std::fabs(first_gap - p90hz) <= 2.0;
+        const int64_t start = r.vsync_qpc;
+        bool cadence_ok = true;
+        for (int i = 0; i < 90; ++i) {
+          r = v.step(&pc90, false, r.vsync_qpc + (int64_t) (p90hz * 0.25), 0);
+          cadence_ok = cadence_ok && r.missed == 1 && !r.pacing_rejected && !r.snapped;
+        }
+        const double moved = (double) (r.vsync_qpc - start);
+        const bool moved_ok = std::fabs(moved - 90.0 * p90hz) <= 2.0 && std::fabs((double) r.period_ns / 1e6 - 1000.0 / 90.0) < 0.001;
+        const auto stale = v.step(&pc144, false, r.vsync_qpc + (int64_t) (p90hz * 0.25), 0);
+        const bool stale_ok = stale.pacing_rejected && stale.missed == 1 && std::fabs((double) stale.period_ns / 1e6 - 1000.0 / 90.0) < 0.001;
+        vrdrv::virtual_vsync_t idle;
+        idle.retarget(90000);
+        t.check(before_ok && early_ok && first_ok && cadence_ok && moved_ok && stale_ok && !idle.active(), "vsync-retarget-144-90",
+                "before=%d early=%d first=%d(gap=%.1f want=%.1f) cadence=%d moved=%d(%.1f want=%.1f) stale=%d idleActive=%d", before_ok ? 1 : 0,
+                early_ok ? 1 : 0, first_ok ? 1 : 0, first_gap, p90hz, cadence_ok ? 1 : 0, moved_ok ? 1 : 0, moved, 90.0 * p90hz, stale_ok ? 1 : 0,
+                idle.active() ? 1 : 0);
+      }
+      {
         // 停頓 10 s 後：一次算出 missed、立即返回（不逐週期相加）、下一個 vsync 在 now 之後
         vrdrv::virtual_vsync_t v;
         const int64_t t0 = qpc();

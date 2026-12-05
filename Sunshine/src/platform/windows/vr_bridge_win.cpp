@@ -599,6 +599,8 @@ namespace vr::bridge {
           return "iface-unsupported";
         case VRIPC_ST_DEGRADED:
           return "degraded";
+        case VRIPC_ST_REFRESH_SET:
+          return "refresh-set";
         default:
           return "unknown";
       }
@@ -693,6 +695,8 @@ namespace vr::bridge {
       bool armed_sent = false;
       // §VR-RSCALE-AUTO：這個 generation 已經送給 driver 的比例（0＝還沒送）
       uint32_t render_scale_sent = 0;
+      // §VR-RATE-HZ：這個 generation 已經送給 driver 的更新率（mHz；0＝沒送過，driver 用 config 的值）
+      uint32_t refresh_sent = 0;
       uint64_t pacing_seq = 0;  ///< 單格 seqlock 的本地 seq（偶數 = 完成）
       int64_t next_heartbeat = 0;
       // SPSC 消費端（以本地 tail 為準，不信 shm 的 tail）
@@ -813,6 +817,11 @@ namespace vr::bridge {
       void set_dev_mode(bool on);
       bool send_v2p(uint32_t us);
       bool send_render_scale(uint32_t pct);
+      bool send_refresh(uint32_t mhz);
+      bool refresh_capable();
+      uint32_t live_refresh_mhz() const {
+        return refresh_ack_mhz_.load(std::memory_order_relaxed);
+      }
       void user_changed();
       bool allow_peer(std::uintptr_t child, const FILETIME *expected_created = nullptr);
       void revoke_peer();
@@ -924,6 +933,11 @@ namespace vr::bridge {
       uint32_t desired_render_scale_ = 0;
       std::optional<vripc_pacing_t> explicit_pacing_;
       uint32_t last_refresh_mhz_ = 0;
+      // §VR-RATE-HZ：場次中途要求的更新率（mHz；0＝用 config 的值）、config 的值（還原 last_refresh_mhz_ 用）、
+      // driver 最近回報已套用的值（0＝還沒回報）
+      uint32_t desired_refresh_mhz_ = 0;
+      uint32_t config_refresh_mhz_ = 0;
+      std::atomic<uint32_t> refresh_ack_mhz_ {0};
       std::optional<peer_allow_t> peer_allow_;
       std::wstring host_image_;
       // §VR-IPC-1126（2026-11-26）：宿主路徑還是空的時候，rejected 的 info 每個 generation 只印一次。~0＝這一段還沒印。
@@ -1073,6 +1087,10 @@ namespace vr::bridge {
         desired_config_ = cfg;
         explicit_pacing_.reset();
         last_refresh_mhz_ = cfg.refresh_mhz;
+        // §VR-RATE-HZ：新的設定＝新的場次，從設定檔的更新率開始
+        config_refresh_mhz_ = cfg.refresh_mhz;
+        desired_refresh_mhz_ = 0;
+        refresh_ack_mhz_.store(0, std::memory_order_relaxed);
         cmds_.config_changed = true;
       }
       SetEvent(ev_cmd_.get());
@@ -1203,6 +1221,36 @@ namespace vr::bridge {
         SetEvent(ev_cmd_.get());
       }
       return true;
+    }
+
+    // §VR-RATE-HZ：場次中途換 driver 的顯示更新率。mhz＝0：回到設定檔的值
+    bool bridge_t::send_refresh(uint32_t mhz) {
+      if (mhz != 0 && (mhz < 60000 || mhz > 240000)) {
+        return false;
+      }
+      {
+        std::lock_guard lk(mtx_);
+        if (!status_.connected || !(status_.driver_caps & VRIPC_DCAP_SET_REFRESH) || config_refresh_mhz_ == 0) {
+          return false;
+        }
+        if (mhz == 0 && desired_refresh_mhz_ == 0) {
+          return true;  // 沒換過，不必還原
+        }
+        desired_refresh_mhz_ = mhz == config_refresh_mhz_ ? 0 : mhz;
+        // pacing 的標稱週期（set_pacing_ppm／set_pacing_step）跟著換；舊週期的指令 driver 會拒收（±5%）
+        last_refresh_mhz_ = mhz != 0 ? mhz : config_refresh_mhz_;
+        explicit_pacing_.reset();
+        cmds_.pacing.reset();
+        cmds_.pacing_after.reset();
+        refresh_ack_mhz_.store(0, std::memory_order_relaxed);
+      }
+      SetEvent(ev_cmd_.get());
+      return true;
+    }
+
+    bool bridge_t::refresh_capable() {
+      std::lock_guard lk(mtx_);
+      return status_.connected && (status_.driver_caps & VRIPC_DCAP_SET_REFRESH) != 0;
     }
 
     void bridge_t::user_changed() {
@@ -2227,6 +2275,8 @@ namespace vr::bridge {
       if (mhz == 0) {
         std::lock_guard lk(mtx_);
         mhz = last_refresh_mhz_;
+      } else if (c.refresh_sent != 0) {
+        mhz = c.refresh_sent;  // §VR-RATE-HZ：這個 generation 中途換過更新率
       }
       vripc_pacing_t p {};
       p.period_q32 = period_q32_for(mhz);
@@ -2450,7 +2500,8 @@ namespace vr::bridge {
         status_.ring_corrupt = 0;
         status_.last_server_heartbeat_qpc = now;  // header 的第一個 heartbeat（WELCOME 之前寫）
         if (gen->has_config) {
-          last_refresh_mhz_ = gen->config.refresh_mhz;
+          // §VR-RATE-HZ：driver 在場次中途重連時，中途換過的更新率會在 process_commands() 補送給新的連線
+          last_refresh_mhz_ = desired_refresh_mhz_ != 0 ? desired_refresh_mhz_ : gen->config.refresh_mhz;
         }
       }
       if (gen->has_config) {
@@ -2722,6 +2773,12 @@ namespace vr::bridge {
             status_.degraded_code = s.arg;
             break;
           }
+        case VRIPC_ST_REFRESH_SET:
+          // §VR-RATE-HZ：driver 已經換到這個更新率（只認這個 generation 送過的那個值）
+          if (s.arg != 0 && s.arg == c.refresh_sent) {
+            refresh_ack_mhz_.store(s.arg, std::memory_order_relaxed);
+          }
+          break;
         case VRIPC_ST_HMD_ACTIVATED:
           snapshot_driver(now_qpc());  // act_* 此時已寫好
           if (!conn_) {
@@ -2845,10 +2902,14 @@ namespace vr::bridge {
       std::optional<vripc_session_config_t> cfg;
       bool armed = false;
       uint32_t want_render_scale = 0;
+      uint32_t want_refresh = 0;
+      uint32_t base_refresh = 0;
       {
         std::lock_guard lk(mtx_);
         cmd = std::exchange(cmds_, commands_t {});
         want_render_scale = desired_render_scale_;
+        want_refresh = desired_refresh_mhz_;
+        base_refresh = config_refresh_mhz_;
         if (cmd.config_changed) {
           cfg = desired_config_;
         }
@@ -2897,6 +2958,33 @@ namespace vr::bridge {
           return;
         }
         conn_->render_scale_sent = want_render_scale;
+      }
+      // §VR-RATE-HZ：場次中途換更新率。這個 generation 沒送過（refresh_sent＝0）而且也沒有要求＝driver 用 config 的值，不必送；
+      // 換過之後要求清掉（場次結束）＝送 config 的值回去。driver 沒有這個能力時 send_refresh() 就不會設 desired
+      if (const uint32_t target = want_refresh != 0 ? want_refresh : (conn_->refresh_sent != 0 ? base_refresh : 0u);
+          target != 0 && conn_->refresh_sent != target && conn_->gen->has_config && (conn_->driver_caps & VRIPC_DCAP_SET_REFRESH)) {
+        send_state(VRIPC_ST_SET_REFRESH, target);
+        if (!conn_) {
+          return;
+        }
+        conn_->refresh_sent = target;
+        BOOST_LOG(info) << "[VIPLE-VR-HZ] driver asked to run at " << std::format("{:.1f}", target / 1000.0) << " Hz (session config "
+                        << std::format("{:.1f}", conn_->gen->config.refresh_mhz / 1000.0) << " Hz) gen=" << conn_->gen->generation;
+        // 新週期的基準 pacing 先寫進去（driver 換了標稱週期之後，舊週期的 pacing 會被它拒收、只跟自己的標稱值）；
+        // LATCH 控制器之後照新的週期再修正
+        conn_->kick_active = false;
+        conn_->burst_until = 0;  // 還沒結束的 burst 是舊週期的，不寫回去
+        write_default_pacing(*conn_);
+        // 節拍與載入畫面的偵測器只認 server 自己知道的標稱週期：換成新的
+        const int64_t period_ns = (int64_t) (1'000'000'000'000LL / target);
+        const int64_t t_ns = platf::qpc_ticks_to_ns(now_qpc());
+        if (conn_->cadence_on) {
+          conn_->cadence.reset(period_ns, t_ns, qpf());
+          conn_->cadence.set_free_run(conn_->pacing_free);
+        }
+        if (config::vr.direct_kick && conn_->kick_det.active()) {
+          conn_->kick_det.reset(period_ns, t_ns);
+        }
       }
       if (cmd.pacing && conn_->kick_active && !cmd.pacing_after) {
         // §VR-A-KICK 的實驗進行中：新的週期等它結束再寫（不然 LATCH 每次修正都會把這一小段提前結束）
@@ -3210,7 +3298,8 @@ namespace vr::bridge {
           std::string tail;
           if (c.gen->has_config && c.gen->config.refresh_mhz != 0) {
             if (c.vs_period_max_ns > 0) {
-              const double nominal_ns = 1e12 / (double) c.gen->config.refresh_mhz;
+              // §VR-RATE-HZ：場次中途換過更新率時，標稱週期是換過的那個值
+              const double nominal_ns = 1e12 / (double) (c.refresh_sent != 0 ? c.refresh_sent : c.gen->config.refresh_mhz);
               const auto ppm = [nominal_ns](int64_t period_ns) {
                 return (int) std::lround(std::clamp(((double) period_ns - nominal_ns) / nominal_ns * 1e6, -999999.0, 999999.0));
               };
@@ -3993,6 +4082,18 @@ namespace vr::bridge {
 
   bool send_set_render_scale(uint32_t pct) {
     return bridge().send_render_scale(pct);
+  }
+
+  bool send_set_refresh(uint32_t mhz) {
+    return bridge().send_refresh(mhz);
+  }
+
+  bool refresh_capable() {
+    return bridge().refresh_capable();
+  }
+
+  uint32_t live_refresh_mhz() {
+    return bridge().live_refresh_mhz();
   }
 
   void on_user_session_changed() {

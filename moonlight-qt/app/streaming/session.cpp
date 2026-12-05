@@ -663,6 +663,68 @@ extern "C" void quicSetTicketStorePath(const char* path);
 // §VR-HALF-RATE：頭盔的顯示更新率（追蹤樣本的送出頻率用；半速串流時 m_StreamConfig.fps 是一半）
 static int s_VrTrackingHz = 0;
 
+// §VR-RATE-HZ（dev，--vr-test-hz，只在 --vr-emulate）：沒有面板可以換的模擬頭盔照時間表直接向 host 要求換更新率，用來在沒有
+// 頭盔的時候驗 host 那一段（C2S_HZ → SteamVR driver 換顯示頻率 → S2C_HZ，以及編碼碼率、LATCH、姿態預測跟著換）。
+// 開場 2 秒先送一筆查詢（和真的頭盔一樣），之後每一項在追蹤開始後的那一秒送出（原因＝「面板被換了」）。
+// 狀態只有計時器的執行緒在跑的時候讀寫；主執行緒在啟動前填、停止後才清。
+namespace {
+struct VrTestHzState {
+    SDL_TimerID timer = 0;
+    std::vector<std::pair<double, int>> plan;  // 追蹤開始後第幾秒、要求的更新率（Hz）
+    size_t next = 0;
+    uint16_t seq = 0;
+    bool queried = false;
+    int startHz = 0;
+    Uint32 startTicks = 0;
+};
+VrTestHzState s_VrTestHz;
+std::atomic<bool> s_VrTestHzStopped {false};
+
+void vrTestHzSend(int hz, uint8_t reason)
+{
+    VIPLE_VR_TLV_HZ req;
+    memset(&req, 0, sizeof(req));
+    req.hzX10 = static_cast<uint16_t>(hz * 10);
+    req.reason = reason;
+    req.seq = ++s_VrTestHz.seq;
+    uint8_t tlv[2 + sizeof(req)];
+    tlv[0] = VIPLE_VR_C2S_HZ;
+    tlv[1] = sizeof(req);
+    memcpy(tlv + 2, &req, sizeof(req));
+    const int rc = LiSendVrMessage(tlv, sizeof(tlv), true);
+    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VR-HZ] dev --vr-test-hz: %s %d Hz seq=%u%s",
+                reason == VIPLE_VR_HZ_REASON_QUERY ? "query, stream is at" : "asking the host for", hz, req.seq,
+                rc == 0 ? "" : " - send failed");
+}
+
+Uint32 vrTestHzTimer(Uint32 interval, void*)
+{
+    if (s_VrTestHzStopped.load(std::memory_order_acquire)) {
+        return 0;  // 場次結束了：不再送，計時器也停
+    }
+    const double elapsed = (SDL_GetTicks() - s_VrTestHz.startTicks) / 1000.0;
+    if (!s_VrTestHz.queried && elapsed >= 2.0) {
+        s_VrTestHz.queried = true;
+        vrTestHzSend(s_VrTestHz.startHz, VIPLE_VR_HZ_REASON_QUERY);
+    }
+    while (s_VrTestHz.queried && s_VrTestHz.next < s_VrTestHz.plan.size() && elapsed >= s_VrTestHz.plan[s_VrTestHz.next].first) {
+        vrTestHzSend(s_VrTestHz.plan[s_VrTestHz.next].second, VIPLE_VR_HZ_REASON_FOLLOW);
+        ++s_VrTestHz.next;
+    }
+    return interval;
+}
+
+void vrTestHzStop()
+{
+    // 只設旗標、移除計時器；時間表留著（最後一次回呼可能還在跑），下一場啟動時才重填
+    if (s_VrTestHz.timer != 0) {
+        s_VrTestHzStopped.store(true, std::memory_order_release);
+        SDL_RemoveTimer(s_VrTestHz.timer);
+        s_VrTestHz.timer = 0;
+    }
+}
+}  // namespace
+
 // §VR-10BIT：要不要向 host 要 10-bit 的格式。一般串流看「HDR」設定；PCVR 沒有 HDR，10-bit 只是編碼精度，
 // 由自己的設定（vr10bit）決定——HDR 開著不會讓 PCVR 變成 10-bit，反過來也不會。
 //
@@ -1162,6 +1224,27 @@ void Session::handleVrMessage(const uint8_t* tlv, int length)
                 m_XrContext->onPcvrRateApplied(a.div, a.accepted != 0, a.seq);
             }
 #endif
+            break;
+        case VIPLE_VR_S2C_HZ:
+            // §VR-RATE-HZ：host 的串流更新率與畫質狀態（C2S_HZ 的回覆，或每秒一則）。OpenXR 的 PCVR 交給 XrContext 的判斷器；
+            // --vr-emulate（dev，--vr-test-hz）沒有判斷器，只把 host 回的內容印出來
+            if (len >= sizeof(VIPLE_VR_TLV_HZ_STATUS)) {
+                VIPLE_VR_TLV_HZ_STATUS hs;
+                memcpy(&hs, payload, sizeof(hs));
+#ifdef HAVE_OPENXR
+                if (m_XrContext != nullptr) {
+                    m_XrContext->onPcvrHzStatus(hs.hzX10, hs.seq, hs.result, hs.flags, hs.div, hs.qpX10, hs.targetKbps);
+                }
+#endif
+                if (m_Preferences->vrEmulate) {
+                    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                                "[VIPLE-VR-HZ] dev: host %s seq=%u: stream %.1f Hz div=%u, can change mid-session=%d, encoder QP %.1f, "
+                                "bitrate target %u kbps, first frame %u",
+                                hs.result == VIPLE_VR_HZ_RESULT_STATUS ? "status" : (hs.result == VIPLE_VR_HZ_RESULT_APPLIED ? "applied" : "refused"),
+                                hs.seq, hs.hzX10 / 10.0, hs.div, (hs.flags & VIPLE_VR_HZ_F_CAPABLE) ? 1 : 0, hs.qpX10 / 10.0, hs.targetKbps,
+                                hs.firstFrame);
+                }
+            }
             break;
         case VIPLE_VR_S2C_RSCALE: {
             // §VR-RSCALE-AUTO：server 這一場的建議算圖比例與原因。比例只影響遊戲算圖（下一次啟動生效），
@@ -3427,6 +3510,7 @@ private:
         // §FRAME-HOTSPOT-PAUSE 的 resume() 移到 LiStopConnection() 之後（見下方）
         // §VR：tracking 執行緒會呼叫 LiSendVrTracking，必須在 LiStopConnection 之前停
         m_Session->m_VrTracking.stop();
+        vrTestHzStop();  // §VR-RATE-HZ（dev，--vr-test-hz）：計時器會呼叫 LiSendVrMessage，同理
         // §VR-GAME-MV：收包執行緒之後不會再交付 MV；sink 先拿掉，環也清掉（下一個場次在 LiStartConnection 前重設）
         LiSetVrGameMvSink(nullptr, nullptr);
         vrgamemv::Ring::instance().reset();
@@ -4200,6 +4284,9 @@ bool Session::createXrContext(bool isRebuild, QString* error)
     xo.pcvrGameMvHold = m_Preferences->vrGameMvHold;    // §VR-GAMEMV-HOLD（dev）：--vr-game-mv-hold off＝A/B 對照組
     // §VR-RATE-AUTO（2026-11-08）：全速串流時網路不穩就要求 host 中途改半速（開場就選半速時不作用）
     xo.pcvrRateAuto = m_XrPcvr && m_Preferences->vrRateAuto && !m_Preferences->vrHalfRate;
+    // §VR-RATE-HZ（2026-12-05）：「自動」的場次先降頭盔面板的更新率（host 的 SteamVR 與串流跟著換），降到最低一階才輪到
+    // 半速。固定全速、手動半速的場次不作用
+    xo.pcvrRateHz = xo.pcvrRateAuto;
     // §VR-BUFFER：頭盔端多緩衝一格吸收到達抖動（設定 vrbufferframes，預設 1）。2.0.25 加了設定與 XR 端，這裡一直漏接，
     // 緩衝實際上從沒開過——遠端（行動網路，到達抖動約 10 ms＞一格 8.3 ms）每 10 s 約 200 張重複＋200 張跳過（2026-11-04）
     // §VR-BUFFER-AUTO（11-04）：自動時 swapchain 照最多 2 格配置，實際深度由 XrVideo 依重複幀在 1、2 之間切換
@@ -4918,9 +5005,13 @@ bool Session::setupXrPcvr()
     else {
         // §VR-RATE-AUTO：每一場從全速開始（上一場可能停在自動半速）
         m_XrContext->setPcvrStreamDiv(1);
-        m_XrContext->resetPcvrRate();
+        // §VR-RATE-HZ：這一場的更新率交給「降面板更新率」的判斷器（XrContext 只在自動的場次用；量到的值被夾過時不用）
+        m_XrContext->resetPcvrRate(measuredHz == hz ? static_cast<float>(hz) : 0.0f);
         if (m_Preferences->vrRateAuto && !m_Preferences->vrHalfRate) {
-            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VR-RATE] automatic frame rate on: %d Hz, drops to %d Hz while the network is unstable", hz, hz / 2);
+            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                        "[VIPLE-VR-RATE] automatic frame rate on: %d Hz; lowers the panel refresh rate first when the headset and host "
+                        "allow it, and drops to half rate (%d Hz at this refresh rate) only after that",
+                        hz, hz / 2);
         }
         if (m_Preferences->vrHalfRate && m_Preferences->vrSynth &&
             !xrrate::SynthGate::manualOn(true, true, hz, (int)VIPLE_VR_HZ_MIN)) {
@@ -6320,6 +6411,25 @@ bool Session::startConnectionAsync()
                         "; on a real XR runtime the host ignores it unless the left controller is tracked - add --vr-synthetic-hands");
         }
         m_VrTracking.start(s_VrTrackingHz > 0 ? s_VrTrackingHz : m_StreamConfig.fps, motion);
+        if (m_Preferences->vrEmulate && !m_Preferences->vrTestHz.isEmpty() && s_VrTestHz.timer == 0) {
+            // §VR-RATE-HZ（dev）：--vr-test-hz 的時間表（格式在 commandlineparser.cpp 驗過：<Hz>@<秒>，逗號分隔）
+            s_VrTestHz = VrTestHzState();
+            const QStringList items = m_Preferences->vrTestHz.split(QLatin1Char(','), Qt::SkipEmptyParts);
+            for (const QString& item : items) {
+                const QStringList kv = item.split(QLatin1Char('@'));
+                if (kv.size() == 2) {
+                    s_VrTestHz.plan.emplace_back(kv[1].toDouble(), kv[0].toInt());
+                }
+            }
+            std::sort(s_VrTestHz.plan.begin(), s_VrTestHz.plan.end());
+            s_VrTestHz.startHz = m_StreamConfig.fps;
+            s_VrTestHz.startTicks = SDL_GetTicks();
+            s_VrTestHzStopped.store(false, std::memory_order_release);
+            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                        "[VIPLE-VR-HZ] dev: --vr-test-hz - %d refresh-rate change request(s) will be sent to the host (stream starts at %d Hz): %s",
+                        static_cast<int>(s_VrTestHz.plan.size()), s_VrTestHz.startHz, qUtf8Printable(m_Preferences->vrTestHz));
+            s_VrTestHz.timer = SDL_AddTimer(100, vrTestHzTimer, nullptr);
+        }
 #ifdef HAVE_OPENXR
         if (m_XrPcvr && m_Preferences->vrTestHaptic && m_VrTestHapticTimer == 0) {
             // M4a R2（dev）：每 3 s 本地注入一則 HAPTIC（左右交替），走與 server 訊息相同的

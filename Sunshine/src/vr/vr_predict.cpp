@@ -363,6 +363,11 @@ namespace vr::predict {
     return std::nullopt;
   }
 
+  uint32_t current_us() {
+    std::lock_guard lk(g_mtx);
+    return g_cur_us;
+  }
+
   void revert(const result_t &r) {
     if (r.action != action_e::update) {
       return;

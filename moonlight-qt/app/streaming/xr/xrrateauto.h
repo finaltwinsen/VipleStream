@@ -320,6 +320,35 @@ namespace xrrate {
             m_PendingCause = Reason::None;
         }
 
+        // §VR-RATE-HZ（2026-12-05）：「該降半速」的決定改由別的方式處理（降面板更新率，xrratehz.h 的 HzLadder）時，
+        // 呼叫端在 poll() 之前取走它，那一筆就不送。回傳取走的原因（None＝沒有待送的降半速）；升回全速的決定不受影響
+        Reason takeDownDecision()
+        {
+            if (m_PendingDiv != 0 || m_Decision.div != 2) {
+                return Reason::None;
+            }
+            const Reason r = m_Decision.reason;
+            m_Decision = Request();
+            return r;
+        }
+
+        // §VR-RATE-HZ：串流的更新率換了（分頻沒變）。舊更新率量到的視窗不能拿來判斷新的，切換那幾秒的重複也不算
+        //（和 setDiv 清視窗的那一段同一個道理）；升降的次數、試升的等待都不動
+        void noteRateChanged(uint64_t nowUs)
+        {
+            addTotals(m_RunUnexpected, m_RunHeadset);
+            m_RunUnexpected = 0;
+            m_RunHeadset = 0;
+            m_SinceNew = 0;
+            m_SettleUntilUs = (std::max)(m_SettleUntilUs, nowUs + kSwitchSettleUs);
+            m_HistN = 0;
+            m_Cur = Window();
+            m_WinStartUs = nowUs;
+            m_Decision = Request();
+            // host 拒絕半速是因為那個更新率的一半低於它的下限（72 Hz → 36 fps）；更新率換了，之後可以再問
+            m_DownRefused = false;
+        }
+
         int div() const { return m_Div; }
         uint16_t seq() const { return m_Seq; }
         bool disabled() const { return m_Disabled; }

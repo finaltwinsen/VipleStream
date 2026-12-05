@@ -369,6 +369,7 @@ typedef struct _VIPLE_VR_FRAME_HEADER_GAZE {
 #define VIPLE_VR_C2S_RATE              0x0E  // reliable，§VR-RATE-AUTO：要求 host 每幾張送一張（VIPLE_VR_TLV_RATE）
 #define VIPLE_VR_C2S_NET_SWITCH        0x0F  // reliable（另在連線上各送一份），§VR-NETSEL-HOLD：頭盔要切網路了（VIPLE_VR_TLV_NET_SWITCH）
 #define VIPLE_VR_C2S_HOTSPOT_STATE     0x10  // reliable，§HOTSPOT-ADAPT：頭盔的熱點關了／只問能不能連（VIPLE_VR_TLV_HOTSPOT_STATE）；server 有 CAP_HOTSPOT_STATUS 才送
+#define VIPLE_VR_C2S_HZ                0x11  // reliable，§VR-RATE-HZ：頭盔的面板更新率換了／查詢 host 能不能中途換（VIPLE_VR_TLV_HZ）
 #define VIPLE_VR_C2S_RESERVED_MIC      0x7F  // 舊保留值（未使用；新版改用 0x0D）
 
 // S→C subtype
@@ -385,6 +386,8 @@ typedef struct _VIPLE_VR_FRAME_HEADER_GAZE {
 #define VIPLE_VR_S2C_HOTSPOT_STATUS    0x0C  // reliable，§HOTSPOT-ADAPT：host 這一端的熱點加入狀態（VIPLE_VR_TLV_HOTSPOT_STATUS）；VR 與平面場次都送
 #define VIPLE_VR_S2C_NOTICE            0x0A  // reliable，§VR-PADMODE：要在頭盔裡短暫顯示的提示，payload {u8 code}（VIPLE_VR_NOTICE_*）
 #define VIPLE_VR_S2C_RSCALE            0x0D  // reliable，§VR-RSCALE-AUTO：server 這一場的建議算圖比例與原因（VIPLE_VR_TLV_RSCALE）
+#define VIPLE_VR_S2C_HZ                0x0E  // §VR-RATE-HZ：host 的串流更新率與畫質狀態（VIPLE_VR_TLV_HZ_STATUS）。回覆 C2S_HZ 走 reliable；
+                                             // 之後每秒一則走 VR channel unsequenced（client 送過 C2S_HZ 才開始送，舊 client 收不到）
 
 // NOTICE.code（不認得的代碼略過）
 #define VIPLE_VR_NOTICE_PAD_ON_AUTO      1  // 這款遊戲不使用 VR 手把，已切成 Xbox 手把模式
@@ -460,6 +463,43 @@ typedef struct _VIPLE_VR_TLV_RATE_APPLIED {
     uint16_t seq;         // 對應的要求序號
     uint32_t firstFrame;  // 從這個幀號（NV_VIDEO_PACKET.frameIndex）起照新的分頻送
 } VIPLE_VR_TLV_RATE_APPLIED;
+
+// §VR-RATE-HZ（2026-12-05）：串流中途換「更新率」。頭盔把面板的更新率換成 hzX10（例：144 → 90 Hz）之後要求 host 跟上：
+// host 的 SteamVR driver 把回報的顯示頻率與虛擬 vsync 的週期換成同一個值（遊戲跟著以新的頻率算圖），串流幀率＝面板
+// 更新率，每個顯示格一張新影像。和 C2S_RATE（分頻，host 照原本的頻率算圖、只送其中幾張）互相獨立，可以同時用。
+// host 只接受不高於 /launch 協商值、不低於 60 Hz 的更新率，而且 driver 要支援（VIPLE_VR_HZ_F_CAPABLE）。
+// 舊 host 不認得 C2S_HZ、不會回 S2C_HZ：client 重送幾次後這一場停用，維持原本的更新率與半速行為。
+// 舊 client 不送 C2S_HZ：host 不會送 S2C_HZ，行為不變。
+#define VIPLE_VR_HZ_REASON_QUERY      0  // 只問：hzX10＝client 認為的目前值，host 不改任何東西，回覆現況
+#define VIPLE_VR_HZ_REASON_AUTO_DOWN  1  // 自動：畫質撐不住目前的幀率，降
+#define VIPLE_VR_HZ_REASON_AUTO_UP    2  // 自動：試著升回
+#define VIPLE_VR_HZ_REASON_FOLLOW     3  // 面板的更新率被使用者／系統換了，host 跟上
+#define VIPLE_VR_HZ_REASON_REVERT     4  // 換不成（面板或 host），回到原本的值
+#define VIPLE_VR_HZ_REASON_REPEAT_DOWN 5 // 自動：顯示端重複格太多（網路不穩或頭盔跟不上），降
+typedef struct _VIPLE_VR_TLV_HZ {
+    uint16_t hzX10;     // 要求的更新率 ×10（900＝90.0 Hz）
+    uint8_t  reason;    // VIPLE_VR_HZ_REASON_*
+    uint8_t  reserved;  // 0
+    uint16_t seq;       // client 的要求序號（1 起；S2C 回帶）
+    uint16_t reserved2; // 0
+} VIPLE_VR_TLV_HZ;
+
+#define VIPLE_VR_HZ_RESULT_STATUS   0  // 每秒的狀態（不是回覆）
+#define VIPLE_VR_HZ_RESULT_APPLIED  1  // 照要求換了（或本來就是那個值）；查詢也回這個
+#define VIPLE_VR_HZ_RESULT_REFUSED  2  // 拒絕（超出範圍、driver 不支援、driver 沒有在時限內套用）；hzX10 是 host 現在的值
+#define VIPLE_VR_HZ_F_CAPABLE       0x01  // host 這一場可以中途換更新率（driver 支援、是 PCVR 場次）
+typedef struct _VIPLE_VR_TLV_HZ_STATUS {
+    uint16_t hzX10;       // host 現在的串流更新率 ×10（分頻之前的值）
+    uint16_t seq;         // 對應的要求序號（狀態＝0）
+    uint8_t  result;      // VIPLE_VR_HZ_RESULT_*
+    uint8_t  flags;       // VIPLE_VR_HZ_F_*
+    uint8_t  codec;       // 0＝H.264、1＝HEVC、2＝AV1（qpX10 已經換成 H.26x 的 0～51 尺度）；0xFF＝不知道
+    uint8_t  div;         // host 現在的分頻（C2S_RATE）
+    uint16_t qpX10;       // 編碼器最近的平均 QP ×10（0＝不知道）
+    uint16_t reserved;    // 0
+    uint32_t targetKbps;  // 碼率控制器現在的目標（0＝不知道）
+    uint32_t firstFrame;  // APPLIED：從這個幀號（NV_VIDEO_PACKET.frameIndex）起是新的更新率；其餘為 0
+} VIPLE_VR_TLV_HZ_STATUS;
 
 // §VR-RSCALE-AUTO（2026-12-02）：server 依量到的遊戲幀時間自動調整的「建議算圖比例」（每眼算圖尺寸／串流尺寸）。
 // 比例只影響遊戲算圖，不改串流尺寸與位元率；下一次啟動遊戲生效。client 拿它顯示在提示與 VR 說明面板。
@@ -829,6 +869,8 @@ VIPLE_VR_STATIC_ASSERT(sizeof(VIPLE_VR_TLV_LOSS) == 9, tlv_loss_9);
 VIPLE_VR_STATIC_ASSERT(sizeof(VIPLE_VR_TLV_LATCH) == 12, tlv_latch_12);
 VIPLE_VR_STATIC_ASSERT(sizeof(VIPLE_VR_TLV_RATE) == 4, tlv_rate_4);
 VIPLE_VR_STATIC_ASSERT(sizeof(VIPLE_VR_TLV_RATE_APPLIED) == 8, tlv_rate_applied_8);
+VIPLE_VR_STATIC_ASSERT(sizeof(VIPLE_VR_TLV_HZ) == 8, tlv_hz_8);
+VIPLE_VR_STATIC_ASSERT(sizeof(VIPLE_VR_TLV_HZ_STATUS) == 20, tlv_hz_status_20);
 VIPLE_VR_STATIC_ASSERT(sizeof(VIPLE_VR_TLV_NET_SWITCH) == 4, tlv_net_switch_4);
 VIPLE_VR_STATIC_ASSERT(sizeof(VIPLE_VR_TLV_REFRESH_START) == 6, tlv_refresh_6);
 VIPLE_VR_STATIC_ASSERT(sizeof(VIPLE_VR_TLV_CLIENT_TIMING) == 44, tlv_client_timing_44);

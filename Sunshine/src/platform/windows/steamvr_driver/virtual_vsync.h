@@ -33,6 +33,16 @@ namespace vrdrv {
       return p_nom_q32_ != 0;
     }
 
+    // §VR-RATE-HZ（2026-12-05）：場次中途換顯示更新率（STATE SET_REFRESH）。標稱週期換成新的值，下一個虛擬 vsync 的時刻
+    // 不動（之後每一格照新的週期往下排），相位重新對齊一次。舊週期的 pacing 丟掉——server 接著會寫新週期的；
+    // 在那之前讀到的舊 pacing 落在新標稱值的 ±5% 之外，step() 會照「不可信」處理、只跟標稱值。
+    // 只在 PostPresent 的執行緒呼叫（和 step() 同一條）。
+    void retarget(uint32_t refresh_mhz);
+
+    uint64_t nominal_period_q32() const {
+      return p_nom_q32_;
+    }
+
     // PostPresent 的計算部分。pacing 為 nullptr 表示讀不到（沿用上一份；第一次則用 P_nom）。
     // dev_pacing：WELCOME 帶 VRIPC_WF_DEV_PACING（只在 selftest）才接受 mode ≠ 0。
     // throttle_frames：Throttling_t.nFramesToThrottle（null 視為 0；上限 4）。

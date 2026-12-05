@@ -55,6 +55,7 @@
 #include "xrlatchstats.h"  // §VR-LDIAG：xrlatch::Classifier（header-only，不依賴 OpenXR）
 #include "xrphase.h"       // §VR-XRLOOP：相位換算、xrphase::RankScan（header-only，不依賴 OpenXR）
 #include "xrrateauto.h"    // §VR-RATE-AUTO：網路不穩時自動半速（header-only，不依賴 OpenXR）
+#include "xrratehz.h"      // §VR-RATE-HZ：自動降頭盔面板的更新率（header-only，不依賴 OpenXR）
 #include "xrvrcontrollers.h"
 
 class XrVideo;
@@ -118,6 +119,10 @@ public:
         int pcvrBufferFrames = 0;
         bool pcvrBufferAuto = false;  // §VR-BUFFER-AUTO：pcvrBufferFrames 是上限，深度在 1～上限之間自動切換
         bool pcvrRateAuto = false;    // §VR-RATE-AUTO：全速串流時網路不穩就要求 host 半速（xrrateauto.h）
+        // §VR-RATE-HZ（2026-12-05）：「自動」的場次先降頭盔面板的更新率（144 → 120 → 90 → 72 Hz，host 的 SteamVR 與
+        // 串流跟著換，每個顯示格仍是一張新影像），降到最低一階才輪到半速（xrratehz.h）。要 pcvrRateAuto；
+        // runtime 不肯換面板、或 host 不支援時自己停用，行為和沒有這個功能時相同
+        bool pcvrRateHz = false;
         // §VR-GPU-PRIO（2026-10-29，dev）：XR VkDevice 那條 queue 的全域優先權（0＝驅動預設、1＝high、2＝realtime）
         int gpuQueuePriority = 0;
         // 2026-10-08（§VR-LATE-LATCH）：PCVR 的 frame thread 在 xrWaitFrame 返回後先等這麼久，才挑最新的串流影像交給
@@ -318,7 +323,11 @@ public:
     void onPcvrRateApplied(int div, bool accepted, uint16_t seq);
     void pcvrRateSlot(bool newFrame, uint64_t nowUs, uint32_t periodUs, uint32_t hostGapCum = 0);
     // §VR-RATE-AUTO：新的一場從全速重新開始（main thread；判斷器由 frame thread 在下一格重設）
-    void resetPcvrRate();
+    // §VR-RATE-HZ：rateHzLaunch＞0＝這一場 /launch 協商的更新率（面板量到的值），啟用「降面板更新率」；0＝這一場不用
+    void resetPcvrRate(float rateHzLaunch = 0.0f);
+    // §VR-RATE-HZ：收到 host 的 S2C_HZ（要求的回覆，或每秒的狀態）。任何執行緒；frame thread 下一格處理
+    void onPcvrHzStatus(uint16_t hzX10, uint16_t seq, uint8_t result, uint8_t flags, uint8_t div, uint16_t qpX10,
+                        uint32_t targetKbps);
     bool trackingThreadMode() const { return m_TimeConv != nullptr; }
     // §VR-PLAYAREA（2026-10-30）：真實遊玩區範圍（公尺）；STAGE 且成功取得有效矩形（0.5～20 m）時回傳 true
     bool playAreaBounds(float* widthM, float* heightM) const {
@@ -462,6 +471,10 @@ private:
     bool maybeLogStats(uint64_t nowNs, bool deferPrint = false);
     // §XR-REFRESH-LATE：session 已在跑、量到的幀週期不是想要的更新率時，重新列舉並再要求一次（frame thread）
     void requestRefreshLate(double measuredHz);
+    // §VR-RATE-HZ（frame thread）：每個顯示格一次，在 AutoRate 送出決定之前（「該降半速」先改成降面板更新率）
+    void pcvrRateHzSlot(uint64_t nowUs, uint32_t periodUs);
+    // §VR-RATE-HZ（frame thread）：向 runtime 要求面板更新率（XR_FB_display_refresh_rate）；回傳 runtime 有沒有接受
+    bool pcvrRequestPanelHz(float hz, const char* why);
 
     Options m_Options;
 
@@ -695,6 +708,30 @@ private:
     std::atomic<bool> m_RateResetReq {false};
     // §VR-SYNTH-AUTO（frame thread）：自動半速時要不要補幀（pcvrSynthAuto 才用）
     xrrate::SynthGate m_SynthGate;
+    // §VR-RATE-HZ（2026-12-05）：自動降頭盔面板的更新率。判斷器（HzLadder）只在 frame thread 用；
+    // m_RateHzArm＝resetPcvrRate() 交過來的這一場協商更新率（0＝不用）；host 的 S2C_HZ 經 m_RateHzMsgs 交過來；
+    // m_RateHzRestore＞0＝面板被這個功能換過，shutdown() 要求回這個值
+    struct RateHzMsg {
+        uint32_t targetKbps;
+        uint16_t hzX10, seq, qpX10;
+        uint8_t result, flags, div;
+    };
+    xrrate::HzLadder m_RateHz;
+    std::atomic<float> m_RateHzArm {0.0f};
+    std::atomic<float> m_RateHzRestore {0.0f};
+    std::mutex m_RateHzMsgMutex;
+    RateHzMsg m_RateHzMsgs[16] = {};
+    uint32_t m_RateHzMsgN = 0;                    // m_RateHzMsgMutex
+    std::atomic<uint32_t> m_RateHzMsgPending {0}; // 有沒有訊息（frame thread 沒有訊息時不拿鎖）
+    float m_RateHzStart = 0.0f;                   // 以下都是 frame thread
+    bool m_RateHzConfigured = false;
+    uint32_t m_RateHzLastPeriodUs = 0;
+    uint32_t m_RateHzStableSlots = 0;
+    uint32_t m_RateHzOffLogged = 0;               // 已經印過的停用原因（bit）
+    uint32_t m_RateHzHeld = 0;                    // 「該降半速」被接手、但還在停留時間內沒有動作的次數
+    uint32_t m_RateHzTargetKbps = 0;
+    uint64_t m_RateHzAskUs = 0;                   // 向 runtime 要求面板更新率的時刻（量切換花多久）
+    uint64_t m_RateHzLogUs = 0;
 
     // §VR-LOGASYNC：10 s 彙總行（[VIPLE-XR] 10s、[VIPLE-VR-LDIAG]、[VIPLE-VR-XRLOOP]、[VIPLE-VR-MTP10] 等）frame thread 只組字串，
     // 由這條佇列的執行緒呼叫 SDL_LogInfo；shutdown() 在 frame thread 結束之後印完剩下的
