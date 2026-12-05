@@ -126,6 +126,25 @@
  *     * 「確認過送得動」＝10 秒沒有降碼、沒有排隊證據、收到 ≥ 送出的九成時，這 10 秒套用過的最低碼率；有排隊證據的刀
  *       把它壓回當時的容量，換路時作廢。
  *     * 解碼負載的回報：前 1.5 秒內有丟包、補包的那一筆不採用（不算過載、也不算吃緊）。
+ *   - §VR-ABR-WAN-HITCH（2026-12-05 晚）：外地直連、全速 144 Hz 的桌球「頓一下頓一下」。那條線路的缺包比例從 10 Mbps 到
+ *     40 Mbps 都在 1～2.5%，沒有排隊；但每一張被打到的幀都要等補包（約一個往返時間，四五格重複）或救不回（刷新波），
+ *     這種幀的數量跟送出的封包數成正比：線上 14 Mbps 每 10 秒 20～34 次補包，28 Mbps 56～63 次，40 Mbps 66～70 次
+ *     （每 Mbps 約 1.9 次，十個 10 秒視窗都在 1.4～2.4）。§VR-ABR-WAN-FEEL 的試驗比的是「比例」，降兩成比例不變
+ *     （1.7% → 1.6%）就判成跟碼率無關、撤銷，門檻再往上加 1.55 個百分點，7 秒內從 19 Mbps 加到 42 Mbps。
+ *     配戴的人感覺到的是「每秒頓幾次」，不是比例。外地規則下多看一個量：每秒要等補包或救不回的幀數（on_wan_hitch）。
+ *     * 最近 8 秒到每秒 2.5 次就停止回升（回到 2.0 以下才解除；在 10 Mbps 保底以下、沒有排隊證據時不擋）。
+ *     * loss-feel 那一刀的判定多一條：降前每秒 2 次以上、降後降到降前的九成以下也算有效（比例沒變、次數少了＝少的就是體感）。
+ *       靠這一條判成有效的那一刀，「降後又量到一樣的比例」不算判錯（比例本來就不會變），只要次數仍然比降前少。
+ *     * 比例與次數都沒有少＝真的跟碼率無關（固定時間間隔的短斷訊）：照舊撤銷，並把降後的次數記成線路本來就有的，
+ *       門檻往上加這麼多（跟缺包比例那一個一起衰減），不會一直擋著。
+ *     * 擋了 20 秒（擋之前碼率剛加過是 90 秒）還沒緩和，也照 loss-feel 試一刀。
+ *     * 審查補的三條（次數每 8～12 秒只有二三十次，起伏約兩成，一次判定約有三成機率判錯；模擬見單元測試的 Noisy 兩個）：
+ *       - 次數到門檻的一半（每秒 1.25 次，扣掉線路本來就有的）回升就放慢到每秒 0.5%：原本每秒兩成，8 秒的統計跟不上，
+ *         一解除就衝過頭。
+ *       - 降後的次數要有降前的 97% 以上才算「無關」，而且要連續兩次試驗都這樣才記成線路本來就有的；
+ *         第一次只撤銷、繼續擋著（下一次再試）。記了之後次數仍多時回升用每秒 2%，不用每秒兩成。
+ *       - 之後有一刀靠次數判成有效＝次數跟碼率有關，之前記的「線路本來就有的次數」作廢（不然判錯一次，門檻就一路墊高）。
+ *     沒有人餵這個量（舊的呼叫端、區網規則）時每秒 0 次，所有決定跟原本相同。
  *
  * 純邏輯、無 I/O、無 log、無全域狀態，可單元測試。呼叫端（stream.cpp）持 abrMutex 加鎖呼叫並負責記錄 log。
  */
@@ -421,6 +440,14 @@ namespace vr::abr {
   constexpr int k_wan_loss_deeper_reports = 2;                                ///< 這種只要連續兩筆
   constexpr auto k_wan_loss_queue_recent = std::chrono::milliseconds(1500);   ///< 常駐佇列剛消掉這麼久以內仍算有排隊證據
   constexpr auto k_wan_loss_decode_quiet = std::chrono::milliseconds(1500);   ///< 解碼負載的回報：這麼久以內有丟包、補包就不採用
+  // §VR-ABR-WAN-HITCH（規則見檔頭）
+  constexpr double k_wan_hitch_hold_per_s = 2.5;                              ///< 每秒這麼多張要等補包或救不回就停止回升（半速 72 Hz 那一場 0.8～1.9、全速 12.5 Mbps 2.0～3.4、19 Mbps 以上 4～7）
+  constexpr double k_wan_hitch_exit_per_s = 2.0;                              ///< 回到這裡以下才解除（遲滯）
+  constexpr double k_wan_hitch_effective = 0.90;                              ///< 降後的次數低於降前的這個比例＝有效（降兩成、次數應該少兩成）
+  constexpr double k_wan_hitch_min_per_s = 2.0;                               ///< 降前不到這麼多次就不拿次數判定（已經夠少，不必為了它再降）
+  constexpr double k_wan_hitch_unrelated = 0.97;                              ///< 降後的次數仍有降前的這個比例以上才記成線路本來就有的（8～12 秒只有二三十次，起伏約兩成；0.90～0.97 之間不下結論）
+  constexpr double k_wan_hitch_slow_per_s = 1.25;                             ///< 次數到這裡（門檻的一半）回升就放慢，8 秒的統計才跟得上
+  constexpr int k_wan_hitch_unrelated_trials = 2;                             ///< 連續這麼多次試驗都判成無關才記（一次判錯約一成半，兩次約 2%）
   constexpr double k_wan_loss_feel_step_min = 0.90;                           ///< loss-feel 降不到這個比例以下（已經貼著保底）就不試
 
   // §ABR-RESTORE-STABLE（11-08）
@@ -831,6 +858,42 @@ namespace vr::abr {
         feel_block_since_ = {};
       }
     }
+    /// §VR-ABR-WAN-HITCH：這個視窗（window_ms）裡要等補包或救不回的幀數（補包一輪算一次、一筆 LOSS 回報算一次）。
+    /// 0 也是有效的量測。要在 tick() 之前呼叫；區網規則下什麼都不做
+    void on_wan_hitch(int frames, long long window_ms, steady::time_point now) {
+      if (!remote_ || frames < 0 || window_ms <= 0 || net_switch_active(now) || outage_hold_active(now)) {
+        return;
+      }
+      hitch_.push_back({now, static_cast<int>(std::min<long long>(window_ms, 5000)), frames});
+      while (!hitch_.empty() && now - hitch_.front().at > k_wan_feel_trial) {
+        hitch_.pop_front();
+      }
+      hitch_rate_ = hitch_mean(now, std::chrono::seconds(0), k_wan_feel_window);
+      if (hitch_base_at_ != steady::time_point {} && now > hitch_base_at_) {
+        hitch_base_ *= std::exp(-std::min(60.0, std::chrono::duration<double>(now - hitch_base_at_).count()) / k_wan_feel_base_tau_s);
+      }
+      hitch_base_at_ = now;
+      if (hitch_block_since_ == steady::time_point {}) {
+        if (hitch_full(now) && hitch_rate_ >= hitch_base_ + k_wan_hitch_hold_per_s) {
+          hitch_block_since_ = now;
+          int lowest = applied_kbps_;
+          for (const auto &h : applied_hist_) {
+            lowest = std::min(lowest, h.second);
+          }
+          hitch_block_related_ = static_cast<double>(applied_kbps_) >= static_cast<double>(lowest) * k_fast_repair_related_rise;
+        }
+      } else if (hitch_rate_ < hitch_base_ + k_wan_hitch_exit_per_s) {
+        hitch_block_since_ = {};
+      }
+    }
+    /// §VR-ABR-WAN-HITCH：最近 8 秒每秒幾張（沒有樣本＝0）、判定成線路本來就有的量、現在是不是擋著回升
+    double hitch_rate() const { return std::max(0.0, hitch_rate_); }
+    double hitch_base() const { return hitch_base_; }
+    bool hitch_blocks(steady::time_point) const { return remote_ && hitch_block_since_ != steady::time_point {}; }
+    /// 最近一次 loss-feel 試驗降前／降後的每秒次數（給呼叫端印 log；沒有量到＝−1）
+    double hitch_trial_pre() const { return hitch_pre_; }
+    double hitch_trial_post() const { return hitch_post_; }
+
     /// §VR-ABR-WAN-FEEL：最近 8 秒的缺包比例（%）、判定成線路本來就有的量（%）、往返時間中位數比最低值高多少（ms）、降過／撤銷過幾次
     double feel_loss_pct() const { return feel_loss_pct_; }
     double feel_rtt_excess_ms() const { return feel_rtt_excess_ms_; }
@@ -1096,6 +1159,11 @@ namespace vr::abr {
       const bool below = wan_below_loss_floor(now);
       if (!below && feel_loss_blocks(now)) {
         return "loss";
+      }
+      // §VR-ABR-WAN-HITCH：每秒要等補包或救不回的幀已經夠多，再加碼只會更多。這一條的保底只看固定的 10 Mbps
+      // （同 loss-feel）：「確認過送得動的一半」是容量的說法，為了次數一刀一刀降下來的碼率不可以被它拉回去
+      if (hitch_blocks(now) && !(below && applied_kbps_ < wan_loss_floor_kbps(now, true))) {
+        return "hitch";
       }
       if (!below && decode_tight_until_ != steady::time_point{} && now <= decode_tight_until_) {
         return "decode";
@@ -2069,6 +2137,30 @@ namespace vr::abr {
       rtt,
     };
 
+    /// §VR-ABR-WAN-HITCH：[now − older, now − newer] 內每秒幾張要等補包或救不回；沒有樣本回 −1
+    double hitch_mean(steady::time_point now, std::chrono::milliseconds newer, std::chrono::milliseconds older) const {
+      double n = 0.0, ms = 0.0;
+      for (const auto &h : hitch_) {
+        const auto age = now - h.at;
+        if (age < newer || age > older) {
+          continue;
+        }
+        n += h.frames;
+        ms += h.ms;
+      }
+      return ms > 0.0 ? n * 1000.0 / ms : -1.0;
+    }
+    /// 視窗裡的樣本夠不夠（至少涵蓋 8 秒的六成）
+    bool hitch_full(steady::time_point now) const {
+      double ms = 0.0;
+      for (const auto &h : hitch_) {
+        if (now - h.at <= k_wan_feel_window) {
+          ms += h.ms;
+        }
+      }
+      return ms >= 0.6 * std::chrono::duration<double, std::milli>(k_wan_feel_window).count();
+    }
+
     /// [now − older, now − newer] 內各視窗依長度加權的缺包比例；沒有樣本回 −1
     double feel_loss_mean(steady::time_point now, std::chrono::milliseconds newer, std::chrono::milliseconds older) const {
       double sum = 0.0, ms = 0.0;
@@ -2135,6 +2227,11 @@ namespace vr::abr {
       feel_slow_seeded_ = false;
       feel_ref_kbps_ = 0;
       feel_kept_kbps_ = 0;
+      hitch_.clear();
+      hitch_rate_ = hitch_base_ = 0.0;
+      hitch_pre_ = hitch_post_ = feel_kept_hitch_pre_ = -1.0;
+      hitch_block_since_ = hitch_base_at_ = {};
+      hitch_unrelated_run_ = 0;
     }
 
     /// 撤銷一刀：回到 to_kbps（正在塞車、剛降過就不往上拉，之後由 RAMP 回升）
@@ -2160,7 +2257,11 @@ namespace vr::abr {
         feel_next_ = now + k_wan_feel_gap;
         const double post = kind == feel_e::loss ? feel_loss_mean(now, std::chrono::seconds(0), k_wan_feel_trial - k_wan_feel_settle) : feel_rtt_excess_ms_;
         // 缺包是成串的，8～12 秒的平均本來就會上下跳；只認「比降前明顯少」，不認「剛好落到門檻以下」
-        const bool better = kind == feel_e::loss ? post <= k_wan_feel_effective * feel_pre_ :
+        // §VR-ABR-WAN-HITCH：比例沒變、但每秒要等補包或救不回的幀少了一成以上，也算有效（少的就是體感）
+        hitch_post_ = kind == feel_e::loss ? hitch_mean(now, std::chrono::seconds(0), k_wan_feel_trial - k_wan_feel_settle) : -1.0;
+        const bool fewer = kind == feel_e::loss && hitch_pre_ >= k_wan_hitch_min_per_s && hitch_post_ >= 0.0 &&
+                           hitch_post_ <= k_wan_hitch_effective * hitch_pre_;
+        const bool better = kind == feel_e::loss ? (post <= k_wan_feel_effective * feel_pre_ || fewer) :
                                                    (post <= k_wan_feel_effective_rtt * feel_pre_ || post < k_wan_feel_rtt_exit_ms);
         feel_post_ = post;
         if (kind == feel_e::loss) {
@@ -2181,6 +2282,12 @@ namespace vr::abr {
             feel_kept_from_kbps_ = feel_pre_kbps_;
             feel_kept_pre_ = feel_pre_;
             feel_kept_until_ = now + k_wan_feel_ref_keep;
+            // 靠次數判成有效的：之後看「次數有沒有回到降前」，不看比例（比例本來就不會變）
+            feel_kept_hitch_pre_ = fewer && !(post <= k_wan_feel_effective * feel_pre_) ? hitch_pre_ : -1.0;
+            if (fewer) {
+              hitch_base_ = 0.0;  // 次數跟著碼率少了＝跟碼率有關：之前記成線路本來就有的作廢
+              hitch_unrelated_run_ = 0;
+            }
           }
         } else {
           ++feel_reverts_;
@@ -2190,6 +2297,11 @@ namespace vr::abr {
           if (kind == feel_e::loss) {
             feel_base_pct_ = std::max(feel_base_pct_, post);  // 降了兩成還是這麼多＝這條線路本來就有的
             feel_block_since_ = {};
+            // §VR-ABR-WAN-HITCH：次數也沒有少。連續兩次試驗都這樣才記成線路本來就有的（一次的量只有二三十次，會判錯）
+            if (hitch_pre_ >= 0.0 && hitch_post_ >= k_wan_hitch_unrelated * hitch_pre_ && ++hitch_unrelated_run_ >= k_wan_hitch_unrelated_trials) {
+              hitch_base_ = std::max(hitch_base_, hitch_post_);
+              hitch_block_since_ = {};
+            }
           } else {
             feel_rtt_floor_ms_ += post;  // 降了沒有少＝換了較遠的路：現在的值就是新的最低值
             feel_rtt_excess_ms_ = 0.0;
@@ -2226,7 +2338,10 @@ namespace vr::abr {
                                feel_loss_mean(now, half, k_wan_feel_window + std::chrono::seconds(1)) >= hold;
         const bool stuck = feel_block_since_ != steady::time_point {} && feel_loss_pct_ >= hold &&
                            now - feel_block_since_ >= (feel_block_related_ ? k_wan_feel_stuck_related : k_wan_feel_stuck);
-        if (sustained || stuck) {
+        // §VR-ABR-WAN-HITCH：次數偏高擋著回升這麼久也沒緩和，同樣試一刀（判定看比例與次數）
+        const bool stuck_hitch = hitch_block_since_ != steady::time_point {} && hitch_rate_ >= hitch_base_ + k_wan_hitch_hold_per_s &&
+                                 now - hitch_block_since_ >= (hitch_block_related_ ? k_wan_feel_stuck_related : k_wan_feel_stuck);
+        if (sustained || stuck || stuck_hitch) {
           why = feel_e::loss;
           pre = std::max(feel_slow_pct_, feel_loss_pct_);
         }
@@ -2239,14 +2354,19 @@ namespace vr::abr {
       // 本來就偏高，降後回到平均就會看起來變少）。不再往下降：把這個量記成線路本來就有的、撤銷上一刀。
       // 沒有這一條，週期性短斷訊的線路會一刀接一刀降到 8 Mbps（模擬 x4：四刀都判成有效）。
       // 丟包真的跟碼率有關的線路降後的量會比降前少（門檻同判定有效的 85%），不會走到這裡
+      const bool kept_by_hitch = feel_kept_hitch_pre_ >= 0.0 && hitch_rate_ < k_wan_hitch_unrelated * feel_kept_hitch_pre_;
       if (why == feel_e::loss && feel_kept_kbps_ > 0 && now < feel_kept_until_ && applied_kbps_ <= k_wan_feel_overturn_near * feel_kept_kbps_ &&
-          pre >= k_wan_feel_overturn * feel_kept_pre_) {
+          pre >= k_wan_feel_overturn * feel_kept_pre_ && !kept_by_hitch) {
         ++feel_reverts_;
         feel_event_ = -1;
         feel_post_ = pre;
         feel_pre_ = feel_kept_pre_;
         feel_base_pct_ = std::max(feel_base_pct_, std::min(pre, feel_kept_pre_));
         feel_block_since_ = {};
+        if (feel_kept_hitch_pre_ >= 0.0 && ++hitch_unrelated_run_ >= k_wan_hitch_unrelated_trials) {
+          hitch_base_ = std::max(hitch_base_, hitch_rate_);  // 次數也回到降前了（同樣要連續兩次）
+          hitch_block_since_ = {};
+        }
         feel_cap_until_ = {};
         feel_ref_kbps_ = 0;
         feel_kept_kbps_ = 0;
@@ -2274,6 +2394,9 @@ namespace vr::abr {
       feel_cap_kbps_ = target;
       feel_cap_until_ = now + k_wan_feel_cap;
       feel_block_since_ = {};  // 降後重新看：還偏高會再擋
+      hitch_pre_ = why == feel_e::loss && hitch_full(now) ? hitch_rate_ : -1.0;  // §VR-ABR-WAN-HITCH
+      hitch_post_ = -1.0;
+      hitch_block_since_ = {};
       ++feel_cuts_;
       last_cut_time_ = now;    // §ABR-RESTORE-STABLE：降碼前的值不算穩定值
       trim_origin_kbps_ = 0;
@@ -2329,6 +2452,12 @@ namespace vr::abr {
       if (feel_ref_kbps_ > 0 && now < feel_ref_until_ && applied_kbps_ >= 0.95 * k_wan_feel_step * feel_ref_kbps_ &&
           !wan_below_loss_floor(now)) {  // §VR-ABR-WAN-LOSS
         return 0.005;
+      }
+      // §VR-ABR-WAN-HITCH：要等補包或救不回的幀已經到門檻的一半。每秒兩成的回升 8 秒的統計跟不上（解除之後幾秒就加過頭）
+      // 已經記成線路本來就有的（門檻墊高了）而次數仍多：用每秒 2%，記錯的時候 8 秒內只多一成半
+      if (hitch_rate_ >= k_wan_hitch_slow_per_s && hitch_full(now) &&
+          !(wan_below_loss_floor(now) && applied_kbps_ < wan_loss_floor_kbps(now, true))) {
+        return hitch_rate_ >= hitch_base_ + k_wan_hitch_slow_per_s ? 0.005 : 0.02;
       }
       if (wan_ref_kbps_ <= 0) {
         return 0.25;
@@ -3078,6 +3207,22 @@ namespace vr::abr {
     int feel_cuts_ = 0;
     int feel_reverts_ = 0;
     int feel_event_ = 0;
+    // §VR-ABR-WAN-HITCH
+    struct hitch_t {
+      steady::time_point at;
+      int ms;      ///< 這個視窗多長
+      int frames;  ///< 要等補包或救不回的幀數
+    };
+    std::deque<hitch_t> hitch_;                 ///< 最近 k_wan_feel_trial 的各個視窗
+    double hitch_rate_ = 0.0;                   ///< 最近 k_wan_feel_window 每秒幾張（沒有樣本＝−1）
+    double hitch_base_ = 0.0;                   ///< 判定跟碼率無關的次數（門檻往上加這麼多；慢慢衰減）
+    steady::time_point hitch_base_at_ {};
+    steady::time_point hitch_block_since_ {};   ///< 從什麼時候起偏高（空＝沒有）
+    bool hitch_block_related_ = false;
+    double hitch_pre_ = -1.0;                   ///< 進行中／最近一次 loss-feel 試驗降前的次數（−1＝沒有量到）
+    double hitch_post_ = -1.0;
+    double feel_kept_hitch_pre_ = -1.0;         ///< 上一刀是靠次數判成有效的：降前的次數（−1＝不是）
+    int hitch_unrelated_run_ = 0;               ///< 連續幾次試驗判成「次數跟碼率無關」
 
     // §RATE-UNIFIED 第 0 期
     steady::time_point repair_tight_until_ {};  ///< 這之前補包量算大（停止回升）

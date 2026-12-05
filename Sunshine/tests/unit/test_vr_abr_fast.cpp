@@ -3388,6 +3388,192 @@ TEST_F(VrAbrFastTest, WanFeelKeptVerdictIsOverturnedWhenLossComesBackAtTheLowerB
 }
 
 // ==============================================================================
+// §VR-ABR-WAN-HITCH（2026-12-05 晚）：體感看「每秒幾張要等補包或救不回」，不是缺包比例
+// ==============================================================================
+namespace {
+  /// feel_run 再加一個量：hitch_per_s(kbps)＝每秒要等補包或救不回的幀數（每 500 ms 交一次，小數累計到整數才交）
+  template<class L, class H>
+  void hitch_run(wan_link_t &l, double secs, L &&loss_pct, H &&hitch_per_s, double &carry, int *highest = nullptr) {
+    for (int i = 0; i < static_cast<int>(secs * 10); ++i) {
+      l.t += 100ms;
+      l.c.on_rtt(20, l.t);
+      for (int k = 0; k < 7; ++k) {
+        l.c.on_owd(10020.0, l.t);
+      }
+      l.c.set_cap_kbps(l.cap);
+      l.c.update_remote(20, l.t);
+      if (i % 5 == 4) {
+        const int send = static_cast<int>(l.c.applied_kbps() * 1.2);
+        l.c.on_rates(send, send, l.t, 36, 36);
+        l.c.on_wan_loss(loss_pct(l.c.applied_kbps()), 500, l.t);
+        carry += hitch_per_s(l.c.applied_kbps()) * 0.5;
+        const int n = static_cast<int>(carry);
+        carry -= n;
+        l.c.on_wan_hitch(n, 500, l.t);
+        l.c.tick(l.t);
+        if (highest) {
+          *highest = std::max(*highest, l.c.applied_kbps());
+        }
+      }
+    }
+  }
+  // 12-05 晚全速 144 Hz 那一場量到的斜率：線上每 Mbps 每 10 秒約 1.9 次補包，線上流量約是目標的 1.4 倍（FEC 40%）
+  const auto hitch_1205 = [](int kbps) { return 0.19 * 1.4 * kbps / 1000.0; };
+}  // namespace
+
+// 那一場的形狀：缺包比例固定 1.5%（跟碼率無關），沒有排隊，但要等補包的幀數跟碼率成正比。原本的規則試一刀、比例沒變就撤銷、
+// 之後一路加到上限（那一場 7 秒內 19 → 42 Mbps）；現在每一刀次數都少兩成＝有效，停在保底附近
+TEST_F(VrAbrFastTest, WanHitchCountThatGrowsWithBitrateKeepsTheBitrateLow) {
+  wan_link_t l(t0, 19000);
+  double carry = 0.0;
+  hitch_run(l, 120.0, [](int) { return 1.5; }, hitch_1205, carry);
+  int highest = 0;
+  hitch_run(l, 180.0, [](int) { return 1.5; }, hitch_1205, carry, &highest);
+  EXPECT_GE(l.c.applied_kbps(), fast::k_wan_loss_floor_kbps);
+  EXPECT_LE(highest, 13000);
+  EXPECT_EQ(l.c.feel_reverts(), 0);
+  EXPECT_EQ(l.c.cuts(), 0);  // 不是塞車
+  EXPECT_LT(hitch_1205(l.c.applied_kbps()), 3.0);
+  // 對照：同一條線路、沒有人餵次數（原本的行為）會爬到上限
+  wan_link_t o(t0, 19000);
+  feel_run(o, 300.0, [](int) { return 1.5; }, feel_rtt_flat);
+  EXPECT_GT(o.c.applied_kbps(), 40000);
+}
+
+// 次數跟碼率無關（固定每秒 4 次的短斷訊、比例 2%）：試一刀、兩個量都沒有少就撤銷；連續兩次試驗都這樣才把次數記成
+// 線路本來就有的（一次的量只有二三十次，會判錯），之後不擋
+TEST_F(VrAbrFastTest, WanHitchCountUnrelatedToBitrateIsNotHeldDown) {
+  wan_link_t l(t0, 19000);
+  double carry = 0.0;
+  hitch_run(l, 60.0, [](int) { return 2.0; }, [](int) { return 4.0; }, carry);
+  EXPECT_LT(l.c.hitch_base(), 1.0);  // 第一次試驗之後還沒有記
+  hitch_run(l, 300.0, [](int) { return 2.0; }, [](int) { return 4.0; }, carry);
+  EXPECT_GE(l.c.feel_reverts(), 2);
+  EXPECT_NEAR(l.c.hitch_base(), 4.0, 2.5);
+  EXPECT_EQ(l.c.applied_kbps(), 75000);
+  EXPECT_LE(l.c.feel_cuts(), 3);
+}
+
+namespace {
+  /// 帶雜訊的版本：每 500 ms 的次數是卜瓦松分布（平均＝hitch_per_s × 0.5），缺包比例平均 1.5%、同樣起伏。
+  /// 亂數自己算（各平台的標準函式庫分布實作不同，結果要一樣）。回傳 60 秒之後的平均碼率，highest＝60 秒之後的最高碼率
+  struct noisy_rng_t {
+    std::uint64_t x;
+    double uniform() {
+      x = x * 6364136223846793005ULL + 1442695040888963407ULL;
+      return (static_cast<double>(x >> 11) + 0.5) / 9007199254740992.0;
+    }
+    int poisson(double mean) {
+      const double limit = std::exp(-mean);
+      int n = 0;
+      for (double prod = uniform(); prod > limit; prod *= uniform()) {
+        ++n;
+      }
+      return n;
+    }
+  };
+  template<class H>
+  double hitch_noisy_run(fast::steady::time_point t0, unsigned seed, double secs, H &&hitch_per_s, int &highest) {
+    wan_link_t l(t0, 19000);
+    noisy_rng_t g {0x9E3779B97F4A7C15ULL * (seed + 1)};
+    double sum = 0.0;
+    int n = 0;
+    highest = 0;
+    for (int i = 0; i < static_cast<int>(secs * 10); ++i) {
+      l.t += 100ms;
+      l.c.on_rtt(20, l.t);
+      for (int k = 0; k < 7; ++k) {
+        l.c.on_owd(10020.0, l.t);
+      }
+      l.c.set_cap_kbps(l.cap);
+      l.c.update_remote(20, l.t);
+      if (i % 5 == 4) {
+        const int send = static_cast<int>(l.c.applied_kbps() * 1.2);
+        l.c.on_rates(send, send, l.t, 36, 36);
+        l.c.on_wan_loss(1.5 * g.poisson(3.0) / 3.0, 500, l.t);
+        l.c.on_wan_hitch(g.poisson(hitch_per_s(l.c.applied_kbps()) * 0.5), 500, l.t);
+        l.c.tick(l.t);
+        if (i >= 600) {
+          sum += l.c.applied_kbps();
+          ++n;
+          highest = std::max(highest, l.c.applied_kbps());
+        }
+      }
+    }
+    return sum / n;
+  }
+}  // namespace
+
+// 12-05 晚那條線路加上雜訊（8～12 秒只有二三十次，起伏約兩成）：一次試驗有三成機率量不出「少了」。只判一次就把次數記成
+// 線路本來就有的，門檻會一路墊高、碼率照樣加到上限（沒有這三條時六個種子的平均是 40 Mbps 以上）。
+// 連續兩次才記、有效的一刀讓之前記的作廢、次數接近門檻時慢慢加：平均留在 20 Mbps 以下
+TEST_F(VrAbrFastTest, WanHitchNoisyCountThatGrowsWithBitrateStaysLow) {
+  double mean = 0.0;
+  int ran_away = 0;
+  for (unsigned seed = 1; seed <= 6; ++seed) {
+    int highest = 0;
+    mean += hitch_noisy_run(t0, seed, 300.0, hitch_1205, highest) / 6.0;
+    ran_away += highest >= 45000;
+  }
+  EXPECT_LT(mean, 20000.0);
+  EXPECT_LE(ran_away, 1);
+}
+
+// 次數跟碼率無關（平均每秒 3.5 次）加上雜訊：不可以因為雜訊一刀一刀降到保底。多數種子要回到上限附近
+TEST_F(VrAbrFastTest, WanHitchNoisyCountUnrelatedToBitrateIsMostlyNotHeldDown) {
+  double mean = 0.0;
+  int reached = 0;
+  for (unsigned seed = 1; seed <= 6; ++seed) {
+    int highest = 0;
+    mean += hitch_noisy_run(t0, seed, 300.0, [](int) { return 3.5; }, highest) / 6.0;
+    reached += highest >= 60000;
+  }
+  EXPECT_GT(mean, 30000.0);
+  EXPECT_GE(reached, 4);
+}
+
+// 次數偏高會擋回升；回到 2.0 以下才解除
+TEST_F(VrAbrFastTest, WanHitchCountBlocksTheRampWithHysteresis) {
+  wan_link_t l(t0, 19000);
+  double carry = 0.0;
+  double rate = 3.0;
+  hitch_run(l, 10.0, [](int) { return 0.2; }, [&](int) { return rate; }, carry);
+  EXPECT_TRUE(l.c.hitch_blocks(l.t));
+  EXPECT_STREQ(l.c.ramp_block_reason(l.t), "hitch");
+  const int held = l.c.applied_kbps();
+  rate = 2.2;  // 還在遲滯區間內
+  hitch_run(l, 10.0, [](int) { return 0.2; }, [&](int) { return rate; }, carry);
+  EXPECT_TRUE(l.c.hitch_blocks(l.t));
+  EXPECT_EQ(l.c.applied_kbps(), held);
+  rate = 1.0;
+  hitch_run(l, 12.0, [](int) { return 0.2; }, [&](int) { return rate; }, carry);
+  EXPECT_FALSE(l.c.hitch_blocks(l.t));
+  EXPECT_GT(l.c.applied_kbps(), held);
+}
+
+// 在保底以下、沒有排隊證據：次數再多也不擋（那不是碼率的問題），照樣爬回保底
+TEST_F(VrAbrFastTest, WanHitchCountDoesNotBlockBelowTheLossFloor) {
+  wan_link_t l(t0, 6000);
+  double carry = 0.0;
+  hitch_run(l, 20.0, [](int) { return 0.2; }, [](int) { return 5.0; }, carry);
+  EXPECT_GE(l.c.applied_kbps(), fast::k_wan_loss_floor_kbps);
+}
+
+// 區網規則下這個入口什麼都不做
+TEST_F(VrAbrFastTest, WanHitchCountIsInertUnderLanRules) {
+  fast::fast_controller_t c(150000);
+  c.set_applied_kbps(40000);
+  c.tick(t0);
+  for (int i = 1; i <= 40; ++i) {
+    c.on_wan_hitch(5, 500, t0 + i * 500ms);
+    c.tick(t0 + i * 500ms);
+  }
+  EXPECT_FALSE(c.hitch_blocks(t0 + 20s));
+  EXPECT_EQ(c.hitch_rate(), 0.0);
+  EXPECT_STRNE(c.ramp_block_reason(t0 + 20s), "hitch");
+}
+
+// ==============================================================================
 // §VR-ABR-WAN-LOSS（2026-12-05 午）：丟包跟碼率無關的外地線路不可以一路降到下限
 // ==============================================================================
 

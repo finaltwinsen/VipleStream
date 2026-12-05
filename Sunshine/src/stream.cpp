@@ -658,6 +658,10 @@ namespace stream {
       std::chrono::steady_clock::time_point fecAccumStart{std::chrono::steady_clock::now()};
       // §VR-LINK-REPAIR：補包救回來的缺包數（下一次 run_abr_aimd 取走）。不進 fecLossAccum，見 kVrAbrRepairHoldPct
       std::atomic<int> vrRepairAccum{0};
+      // §VR-ABR-WAN-HITCH：要等補包（一輪算一次）或救不回（一筆 LOSS 回報算一次）的幀數，下一次 run_abr_aimd 取走；
+      // vrHitchAt＝上一次取走的時刻（握 abrMutex）
+      std::atomic<int> vrHitchAccum{0};
+      std::chrono::steady_clock::time_point vrHitchAt{};
       // 第三輪審查 C07／C08：vrRepairAccum 上一次取走的時刻（補包比例的分母＝實際經過時間）。握 abrMutex
       ::vr::abr::repair_window_t vrRepairWin;
       // §ABR-ADAPT（第 2 期）：每幀送完的時間（server 單調時鐘 µs）與送出的位元組（影像＋FEC）。videoBroadcastThread 寫、
@@ -2385,6 +2389,9 @@ namespace stream {
       vr_abr_mark_outage_locked(session, applied, now, "client-loss", resend);
       return;
     }
+    if (!resend) {
+      session->video.vrHitchAccum.fetch_add(1);  // §VR-ABR-WAN-HITCH：救不回的幀（斷訊那種在上面就回去了，不算）
+    }
     const int next = cur >= kVrFecLossMax ? cur : std::min(cur + kVrFecLossStep, kVrFecLossMax);
     session->video.vrWanFec.on_lost(cur, next, now);  // §VR-FEC-WAN
     if (next != cur) {
@@ -3153,6 +3160,7 @@ namespace stream {
           // FEC 百分比仍然只跟「救不回的幀」（LOSS）調，這裡只延後它的回降。
           std::lock_guard<std::mutex> lk(session->video.abrMutex);
           session->video.vrRepairAccum.fetch_add((int) r.needed);
+          session->video.vrHitchAccum.fetch_add(1);  // §VR-ABR-WAN-HITCH：這一幀在 client 那邊停下來等了
           session->video.videoShardsSentAccum.fetch_add((int) r.resent);
           vr_fec_hold_locked(session, std::chrono::steady_clock::now());
           session->video.vrFecEpisode.on_nack_hold();  // 量測：升高期間有幾次是補包在延後回降
@@ -3944,6 +3952,8 @@ namespace stream {
                         << (f.remote() ? std::format(" feel={:.2f}%+{:.2f}/{:.0f}ms/{}/{}", f.feel_loss_pct(), f.feel_base_pct(), f.feel_rtt_excess_ms(),
                                                      f.feel_cuts(), f.feel_reverts()) :
                                          std::string {})
+                        // §VR-ABR-WAN-HITCH：最近 8 秒每秒幾張幀要等補包或救不回（＋判定成線路本來就有的）
+                        << (f.remote() ? std::format(" hitch={:.1f}+{:.1f}/s", f.hitch_rate(), f.hitch_base()) : std::string {})
                         // §VR-ABR-WAN-LOSS：沒有排隊證據的降碼最低到哪裡（kbps；後面的 q＝現在有排隊的證據）／已經在保底以下而沒降的次數／
                         // 在保底把缺包記成線路本來就有的次數／確認過送得動的碼率／解碼負載回報因為同時有丟包而不採用的次數
                         << (f.remote() ? std::format(" lossFloor={}{}/{}/{}/proven{}/dec{}", f.wan_loss_floor_kbps(now), f.wan_queue_evidence(now) ? "q" : "",
@@ -4363,6 +4373,15 @@ namespace stream {
             }
             f.on_wan_loss(100.0 * (double) std::max(lossCount, 0) / ((double) expected * (100.0 + fecPct) / 100.0), elapsedMs, abrNow);
           }
+          // §VR-ABR-WAN-HITCH：上一次取走到現在有幾張幀要等補包或救不回（0 也交）。視窗用實際經過的時間；
+          // 不到 200 ms 的留給下一輪。區網規則下控制器不理會
+          if (auto &v = session->video; v.vrHitchAt == std::chrono::steady_clock::time_point {}) {
+            v.vrHitchAccum.exchange(0);
+            v.vrHitchAt = abrNow;
+          } else if (const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(abrNow - v.vrHitchAt).count(); ms >= 200) {
+            f.on_wan_hitch(v.vrHitchAccum.exchange(0), ms, abrNow);
+            v.vrHitchAt = abrNow;
+          }
         }
         if (const int ev = f.take_repair_event(abrNow); ev != 0) {
           // C01／C13：判斷看的是 3 s 平均（mean=）；released＝擋了一段時間、碼率沒往上、補包量沒變少，判定跟碼率無關而放行
@@ -4447,7 +4466,9 @@ namespace stream {
         BOOST_LOG(info) << "[VIPLE-VR-ABR-FAST] feel trial " << (ev > 0 ? "kept" : "reverted (not bitrate-related)")
                         << std::format(": before={:.1f} after={:.1f}", f.feel_trial_pre(), f.feel_trial_post())
                         << ", now " << f.applied_kbps() << " kbps, cuts/reverts=" << f.feel_cuts() << '/' << f.feel_reverts()
-                        << std::format(", line's own loss={:.2f}%", f.feel_base_pct());
+                        << std::format(", line's own loss={:.2f}%", f.feel_base_pct())
+                        // §VR-ABR-WAN-HITCH：每秒要等補包或救不回的幀，降前／降後（−1＝沒有量到）
+                        << std::format(", hitches/s before={:.1f} after={:.1f} own={:.1f}", f.hitch_trial_pre(), f.hitch_trial_post(), f.hitch_base());
       }
       if (session->video.vrAbrFast->take_persistent_revert_event()) {
         // §ABR-PERSIST-VERIFY：+persistent 降了碼、丟的比例沒有變小 -> 丟包跟碼率無關，停止再降
