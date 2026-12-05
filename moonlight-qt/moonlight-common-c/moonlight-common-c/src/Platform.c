@@ -147,6 +147,17 @@ void PltDeleteMutex(PLT_MUTEX* mutex) {
 #endif
 }
 
+// §CTRL-LOCK-ONCE：行程期間只建一次、不刪的鎖（結束串流的瞬間別的執行緒可能還要上鎖）。
+// 和 PltCreateMutex 相同，只是不算進 activeMutexes：debug 建置（LC_DEBUG）的 cleanupPlatform 會斷言它是 0，
+// 算進去的話每一場結束都會在那裡中止。
+int PltCreatePersistentMutex(PLT_MUTEX* mutex) {
+    int err = PltCreateMutex(mutex);
+    if (err == 0) {
+        activeMutexes--;
+    }
+    return err;
+}
+
 void PltLockMutex(PLT_MUTEX* mutex) {
 #if defined(LC_WINDOWS)
     AcquireSRWLockExclusive(mutex);
@@ -412,6 +423,15 @@ void PltDeleteConditionVariable(PLT_COND* cond) {
 #else
     pthread_cond_destroy(cond);
 #endif
+}
+
+// §CTRL-LOCK-ONCE：配 PltCreatePersistentMutex 的條件變數，同樣不算進 activeCondVars
+int PltCreatePersistentConditionVariable(PLT_COND* cond, PLT_MUTEX* mutex) {
+    int err = PltCreateConditionVariable(cond, mutex);
+    if (err == 0) {
+        activeCondVars--;
+    }
+    return err;
 }
 
 void PltSignalConditionVariable(PLT_COND* cond) {

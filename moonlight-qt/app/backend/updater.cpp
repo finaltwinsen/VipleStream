@@ -18,6 +18,7 @@
 #ifdef Q_OS_WIN
 #include <windows.h>
 #include <shellapi.h>
+#include "updateapply_win.h"
 #endif
 
 // GitHub 對未認證 IP 限 60 req/hr；只在 startUpdate()（使用者點更新）內
@@ -161,8 +162,8 @@ void Updater::fail(const QString& errorMessage)
         delete m_DownloadFile;
         m_DownloadFile = nullptr;
     }
-    // §REVIEW-1119：spawnHelperAndQuit 失敗（找不到 powershell、UAC 取消）時下載檔已經先關掉，
-    // 這裡原本沒清暫存目錄，zip 和腳本會留在 %TEMP%。成功交給 helper 的那條不會進 fail()。
+    // §REVIEW-1119：spawnHelperAndQuit 失敗（UAC 取消）時下載檔已經先關掉，
+    // 這裡原本沒清暫存目錄，zip 會留在 %TEMP%。成功交給套用行程的那條不會進 fail()。
     if (!m_StageDir.isEmpty()) {
         QDir(m_StageDir).removeRecursively();
         m_StageDir.clear();
@@ -245,12 +246,21 @@ void Updater::fetchReleaseNotes(const QString& version)
     m_NotesState = QStringLiteral("loading");
     emit releaseNotesChanged();
 
-    QNetworkRequest request(QUrl(QStringLiteral(
-        "https://api.github.com/repos/finaltwinsen/VipleStream/releases/tags/v%1").arg(version)));
+    // §F9：--dev-update-url 時向測試來源要摘要。原本固定打 GitHub，測試用的版號在那裡沒有，
+    // 對話框只會顯示讀取失敗，驗不到「依介面語系顯示哪一段」。
+    QString notesUrl = QStringLiteral(
+        "https://api.github.com/repos/finaltwinsen/VipleStream/releases/tags/v%1").arg(version);
+    if (devUpdateActive()) {
+        notesUrl = GlobalCommandLineParser::devUpdateUrl() + QStringLiteral("/releases/tags/v%1").arg(version);
+    }
+    QNetworkRequest request{QUrl(notesUrl)};
     request.setRawHeader("Accept", "application/vnd.github+json");
     request.setRawHeader("X-GitHub-Api-Version", "2022-11-28");
     request.setRawHeader("User-Agent", "VipleStream-Qt-Updater/1.0");
     request.setTransferTimeout(15000);
+    if (devUpdateActive()) {
+        request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
+    }
     m_NotesReply = m_Nam->get(request);
     m_NotesReply->setProperty("notesVersion", version);
     connect(m_NotesReply, &QNetworkReply::readyRead, this, [this]() {
@@ -633,18 +643,12 @@ void Updater::handleDownloadFinished()
 }
 
 #ifdef Q_OS_WIN
-// Windows-only：寫 PowerShell helper、ShellExecuteEx 啟動（需要時帶 UAC）
+// §UPDATE-SELF（2026-12-05）：Windows 不再寫腳本、不再啟動 PowerShell。
+// 這裡只做一件事：用「--apply-update …」再啟動自己這支 exe（安裝目錄寫不進去時帶 UAC），
+// 之後的等待、解壓、核對 sha256、換檔、失敗還原、重開都在那個行程裡（updateapply_win.h）。
 //
-// Helper 職責：
-//   1. Wait-Process 等本 PID 結束（檔案鎖釋放）
-//   2. Expand-Archive 把 zip 直接覆蓋到 install dir
-//   3. 刪 zip
-//   4. Start-Process 啟動新版 exe
-//
-// 為什麼用 PowerShell 而非小型 helper exe：
-//   - 不污染 build pipeline（無新 binary target）
-//   - PS 5.1 內建 Expand-Archive；Windows 10+ 都有
-//   - Start-Process / Wait-Process 簡潔，錯誤訊息可以 echo 出來
+// 為什麼換掉 PowerShell：未簽章的程式用編碼指令啟動 PowerShell 去覆蓋自己的安裝目錄，
+// 防毒會把它當成木馬（已發佈的版本跑過一次更新後約一小時被移走）。
 static bool isPathWritable(const QString& dir)
 {
     // §REVIEW-1111（第二輪）：隨機檔名、只在不存在時建立。原本是固定檔名：那裡如果已經有一個同名的連結，
@@ -679,164 +683,35 @@ static bool shellExecuteRunas(const QString& exe, const QString& args, bool elev
 bool Updater::spawnHelperAndQuit()
 {
 #if defined(Q_OS_WIN)
-    QString installDir = QCoreApplication::applicationDirPath();
-    QString exePath    = QCoreApplication::applicationFilePath();
-    qint64  pid        = QCoreApplication::applicationPid();
+    const QString installDir = QCoreApplication::applicationDirPath();
+    const QString exePath    = QCoreApplication::applicationFilePath();
 
-    // 下面的腳本以 -EncodedCommand 執行（見 §UPDATE-NOFILE），不寫檔
-    // §REVIEW-1104：目錄要提權時，覆寫仍由已提高權限的 PowerShell 做；重開 exe 改經未提權的 explorer（Shell.Application），避免新行程維持系統管理員。COM 失敗才退回 Start-Process，避免更新好了卻沒有行程再開
-    QString script = QStringLiteral(
-        "param([int]$AppPid,[string]$ZipPath,[string]$InstallDir,[string]$ExePath,[int]$DropAdmin,[string]$Sha256,[string]$Version)\n"
-        "$ErrorActionPreference='Stop'\n"
-        // §REVIEW-1104：舊程式最多等 90 秒（自己收尾最多 30 秒，VR 收尾更久）；還沒結束就不要覆蓋——
-        // 檔案被鎖時 Expand-Archive 會解到一半中斷，留下新舊混雜、可能再也開不起來的安裝。改成放棄這次更新並提示
-        "try { Wait-Process -Id $AppPid -Timeout 90 -ErrorAction Stop } catch {}\n"
-        "if (Get-Process -Id $AppPid -ErrorAction SilentlyContinue) {\n"
-        "  try { Add-Type -AssemblyName PresentationFramework; [System.Windows.MessageBox]::Show('__FAIL_MSG__', 'VipleStream') | Out-Null } catch {}\n"
-        "  exit 2\n"
-        "}\n"
-        "Start-Sleep -Milliseconds 800\n"
-        // §REVIEW-1111：先解到暫存目錄，整包解得開才覆蓋安裝目錄。原本直接解進安裝目錄：下載到的 zip 壞掉、
-        // 解到一半磁碟滿時，安裝目錄已經新舊混雜，而且腳本就此結束、不會再把程式打開。
-        // 現在解壓失敗時安裝目錄沒有動過，照樣把（舊的）程式開回來。
-        "$ok = $true\n"
-        // §UPDATE-NOFILE（2026-11-26）：解壓暫存目錄與 zip 副本放在安裝目錄裡。原本 stage 在使用者的 %TEMP%、zip 驗完雜湊後
-        // 再從原處解壓：提權時這兩處同一個使用者的程式都改得到（驗完才換 zip、解壓後覆蓋前換檔），換進去的檔案會由
-        // 已提權的行程複製到 Program Files。需要提權＝安裝目錄只有系統管理員能寫，所以先把 zip 複製進來、對副本驗雜湊再解。
-        "$stage = Join-Path $InstallDir ('.viple_update_' + $AppPid)\n"
-        "$zipCopy = $stage + '.zip'\n"
-        "$ZipPathOrig = $ZipPath\n"
-        "try {\n"
-        "  Copy-Item -LiteralPath $ZipPathOrig -Destination $zipCopy -Force\n"
-        "  $ZipPath = $zipCopy\n"
-        // §UPDATE-DIGEST：解壓前再核對一次（對安裝目錄裡的副本）。
-        // 用 .NET 算，不用 Get-FileHash：模組路徑被別的 PowerShell 版本帶歪時，5.1 會找不到那個 cmdlet
-        "  if ($Sha256) {\n"
-        "    $fs = [IO.File]::OpenRead($ZipPath)\n"
-        "    try { $hb = [Security.Cryptography.SHA256]::Create().ComputeHash($fs) } finally { $fs.Close() }\n"
-        "    if (([BitConverter]::ToString($hb) -replace '-', '') -ne $Sha256) { throw 'sha256 mismatch' }\n"
-        "  }\n"
-        "  if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }\n"
-        // 用 .NET 解壓，不用 Expand-Archive：程式從 PowerShell 7 的終端機啟動時，繼承到的模組路徑會讓 5.1 載到
-        // 7 的 Archive 模組而失敗（2026-11-12 實測）
-        "  Add-Type -AssemblyName System.IO.Compression.FileSystem\n"
-        // §REVIEW-1118B：解壓前先看每一筆路徑。有些 .NET Framework 的 ExtractToDirectory 不擋項目名稱裡的 ..，
-        // 提權後會在覆蓋安裝目錄之前把檔案寫到 stage 外面。GetFullPath 之後必須落在 stage 底下，否則丟例外，
-        // 沿用下面的 catch（安裝目錄不動、把舊程式開回來）。
-        "  $zip = [IO.Compression.ZipFile]::OpenRead($ZipPath)\n"
-        "  try {\n"
-        "    $stageFull = [IO.Path]::GetFullPath($stage)\n"
-        "    $sep = [string]([IO.Path]::DirectorySeparatorChar)\n"
-        "    $stagePrefix = $stageFull\n"
-        "    if (-not $stagePrefix.EndsWith($sep)) { $stagePrefix += $sep }\n"
-        "    foreach ($entry in $zip.Entries) {\n"
-        "      $dest = [IO.Path]::GetFullPath([IO.Path]::Combine($stageFull, $entry.FullName))\n"
-        "      if ($dest.Length -lt $stagePrefix.Length -or $dest.Substring(0, $stagePrefix.Length) -ne $stagePrefix) { throw ('zip entry is outside the stage directory: ' + $entry.FullName) }\n"
-        "    }\n"
-        "  } finally {\n"
-        "    $zip.Dispose()\n"
-        "  }\n"
-        "  [IO.Compression.ZipFile]::ExtractToDirectory($ZipPath, $stage)\n"
-        "  Copy-Item -Path (Join-Path $stage '*') -Destination $InstallDir -Recurse -Force\n"
-        // §F9：檔案已經蓋上。沒提權寫不了 HKLM，失敗只記 log，不能把 $ok 改成 false（否則會把裝好的更新判成失敗）。
-        "  try {\n"
-        "    if ($Version) {\n"
-        "      $uninst = 'HKLM:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\VipleStreamClient'\n"
-        "      if (Test-Path -LiteralPath $uninst) {\n"
-        "        Set-ItemProperty -LiteralPath $uninst -Name DisplayVersion -Value $Version\n"
-        "      }\n"
-        "    }\n"
-        "  } catch {\n"
-        "    Write-Host ('DisplayVersion not updated: ' + $_)\n"
-        "    try {\n"
-        "      $logDir = Join-Path $env:LOCALAPPDATA 'VipleStream'\n"
-        "      New-Item -ItemType Directory -Force -Path $logDir | Out-Null\n"
-        "      Add-Content -LiteralPath (Join-Path $logDir 'update.log') -Value ('DisplayVersion not updated: ' + $_)\n"
-        "    } catch {}\n"
-        "  }\n"
-        "} catch {\n"
-        "  Write-Host \"VipleStream updater: extract failed: $_\"\n"
-        "  $ok = $false\n"
-        "}\n"
-        "Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue\n"
-        "Remove-Item -LiteralPath $zipCopy -Force -ErrorAction SilentlyContinue\n"
-        "$ZipPath = $ZipPathOrig\n"
-        "Remove-Item -LiteralPath $ZipPath -Force -ErrorAction SilentlyContinue\n"
-        "$sd = Split-Path -Parent $ZipPath\n"
-        "if ((Split-Path -Leaf $sd) -like 'viplestream-update-*') { Remove-Item -LiteralPath $sd -Recurse -Force -ErrorAction SilentlyContinue }\n"
-        "if ($DropAdmin -ne 0) {\n"
-        "  try {\n"
-        // §REVIEW-1119：New-Object -ComObject Shell.Application 是載進這個（已提權的）PowerShell 行程裡的 shell32，
-        // 它的 ShellExecute 開出來的程式一樣是系統管理員權限。改成向桌面的 explorer 要它的 Shell 物件
-        // （ShellWindows 由 explorer 行程提供；FindWindowSW 的 8＝SWC_DESKTOP、1＝SWFO_NEEDDISPATCH），
-        // 由 explorer 以一般權限啟動。11-19 在開發機實測開出來的行程是 Medium。explorer 沒在跑時才退回 Start-Process。
-        "    $sw = [Activator]::CreateInstance([Type]::GetTypeFromCLSID('9BA05972-F6A8-11CF-A442-00A0C90A8F39'))\n"
-        "    $hw = 0\n"
-        "    $desk = $sw.FindWindowSW(0, $null, 8, [ref]$hw, 1)\n"
-        "    $desk.Document.Application.ShellExecute($ExePath, '', $InstallDir, 'open', 1)\n"
-        "  } catch {\n"
-        "    Start-Process -FilePath $ExePath\n"
-        "  }\n"
-        "} else {\n"
-        "  Start-Process -FilePath $ExePath\n"
-        "}\n"
-        "if (-not $ok) { exit 1 }\n"
-    );
-
-    // §REVIEW-1104：放棄更新時的提示（PowerShell 單引號字串：' 要寫成 ''）
-    QString failMsg = tr("The update was not installed because VipleStream did not exit in time. "
-                         "Please close VipleStream and try updating again.");
-    failMsg.replace(QStringLiteral("'"), QStringLiteral("''"));
-    script.replace(QStringLiteral("__FAIL_MSG__"), failMsg);
-
-    bool needElevate = !isPathWritable(installDir);
+    const bool needElevate = !isPathWritable(installDir);
     qDebug() << "[VIPLE-UPDATE] install dir" << redactHomePath(installDir)
              << "writable =" << !needElevate;
 
-    // §UPDATE-NOFILE（2026-11-26）：腳本不再寫到 %TEMP% 再用 -File 執行。那個檔案在「寫完」到「提權後的 PowerShell 讀它」
-    // 之間，同一個使用者的任何程式都能把它換掉，換成的內容會以系統管理員權限執行。改成整段（連同參數）用
-    // -EncodedCommand（UTF-16LE＋base64）放在命令列：沒有落地的檔案可換，UTF-16 也不必再加 BOM 避免 5.1 讀成 ANSI。
-    // 參數一律用 PowerShell 單引號字串（' 寫成 ''），路徑裡的 $、`、空白都不會被解讀。
-    // 腳本約 6 千字元，編碼後約 1.6 萬，遠低於命令列 32767 字元的上限。
-    const auto psQuote = [](QString v) {
-        v = QDir::toNativeSeparators(v);
-        v.replace(QStringLiteral("'"), QStringLiteral("''"));
-        return QStringLiteral("'") + v + QStringLiteral("'");
-    };
-    const QString command = QStringLiteral("& {\n") + script + QStringLiteral("\n} -AppPid ") + QString::number(pid)
-            + QStringLiteral(" -ZipPath ") + psQuote(m_DownloadPath)
-            + QStringLiteral(" -InstallDir ") + psQuote(installDir)
-            + QStringLiteral(" -ExePath ") + psQuote(exePath)
-            + QStringLiteral(" -DropAdmin ") + QString::number(needElevate ? 1 : 0)
-            + QStringLiteral(" -Sha256 ") + psQuote(m_AssetSha256)
-            + QStringLiteral(" -Version ") + psQuote(m_Version);
-    const QByteArray utf16(reinterpret_cast<const char*>(command.utf16()), command.size() * 2);
-    const QString args = QStringLiteral("-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -EncodedCommand ")
-            + QString::fromLatin1(utf16.toBase64());
-    if (args.size() > 32000) {
+    // 參數全部放在命令列（沒有落地的腳本可以被換掉，同 §UPDATE-NOFILE）。套用行程只會更新它自己那支 exe
+    // 所在的目錄，所以不傳安裝目錄。zip 在使用者的暫存目錄：套用行程會先把它複製進安裝目錄、
+    // 對副本再核對一次 sha256 才解壓（提權時安裝目錄只有系統管理員能寫）。
+    UpdateApplyWin::ApplyArgs applyArgs;
+    applyArgs.appPid    = DWORD(QCoreApplication::applicationPid());
+    applyArgs.zipPath   = QDir::toNativeSeparators(m_DownloadPath).toStdWString();
+    applyArgs.sha256    = m_AssetSha256.toLatin1().toStdString();
+    applyArgs.version   = m_Version.toStdWString();
+    applyArgs.dropAdmin = needElevate;
+    // §REVIEW-1104：舊程式 90 秒內沒結束就不覆蓋。那時這個行程的翻譯已經不在，提示文字先傳過去。
+    applyArgs.timeoutMessage = tr("The update was not installed because VipleStream did not exit in time. "
+                                  "Please close VipleStream and try updating again.").toStdWString();
+    const QString args = QString::fromStdWString(UpdateApplyWin::buildApplyParameters(applyArgs));
+    if (args.size() > 30000) {
         fail(tr("Failed to launch updater (UAC denied or PowerShell missing)."));
         return false;
     }
 
-    // §REVIEW-1111（第二輪）：用系統目錄裡的 PowerShell 的完整路徑。只給檔名時會照 PATH 找，提權執行到的可能是別人放的同名程式。
-    // §REVIEW-1119：找不到完整路徑就放棄。退回 "powershell.exe" 仍會被目錄或 PATH 劫持。
-    QString psExe;
-    {
-        wchar_t sysDir[MAX_PATH];
-        const UINT n = GetSystemDirectoryW(sysDir, MAX_PATH);
-        if (n > 0 && n < MAX_PATH) {
-            const QString full = QString::fromWCharArray(sysDir, int(n)) + QStringLiteral("\\WindowsPowerShell\\v1.0\\powershell.exe");
-            if (QFileInfo::exists(full)) {
-                psExe = full;
-            }
-        }
-    }
-    if (psExe.isEmpty()) {
-        fail(tr("Failed to launch updater (UAC denied or PowerShell missing)."));
-        return false;
-    }
-    if (!shellExecuteRunas(psExe, args, needElevate)) {
-        // 使用者取消 UAC prompt 也會走這條
+    qDebug() << "[VIPLE-UPDATE] handing over to the apply process, elevate =" << needElevate;
+    if (!shellExecuteRunas(exePath, args, needElevate)) {
+        // 使用者取消 UAC prompt 也會走這條。
+        // 這句訊息還留著「PowerShell」是為了沿用 30 個語系已有的翻譯；下一次整理翻譯時再改字。
         fail(tr("Failed to launch updater (UAC denied or PowerShell missing)."));
         return false;
     }

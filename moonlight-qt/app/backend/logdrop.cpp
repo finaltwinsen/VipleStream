@@ -44,6 +44,7 @@
 #else
 #include <errno.h>
 #include <signal.h>
+#include <stdio.h>  // rename()
 #include <unistd.h>
 #endif
 
@@ -1034,6 +1035,19 @@ void reclaimFilesUnlocked(bool startup)
     }
 }
 
+// §REVIEW-1205 U104#1：把 from 改名成 to，to 已經存在就蓋掉（一步完成）。QFile::rename 遇到既有的檔會失敗，
+// 所以原本的做法是「先刪 to 再改名」——改名失敗或行程剛好在中間結束，to 那一份就沒了。失敗時兩個檔都維持原樣。
+bool replaceFile(const QString& from, const QString& to)
+{
+#if defined(Q_OS_WIN)
+    return MoveFileExW(reinterpret_cast<LPCWSTR>(QDir::toNativeSeparators(from).utf16()),
+                       reinterpret_cast<LPCWSTR>(QDir::toNativeSeparators(to).utf16()),
+                       MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
+#else
+    return ::rename(QFile::encodeName(from).constData(), QFile::encodeName(to).constData()) == 0;
+#endif
+}
+
 // 呼叫端已持有 g_SpoolMu。行程啟動時把 install_limit 延後的報告放回可送（提早再試一次）。
 void clearHoldsUnlocked()
 {
@@ -1061,11 +1075,8 @@ void clearHoldsUnlocked()
             QFile::remove(tmp);
             continue;
         }
-        if (!QFile::remove(file.path)) {
-            QFile::remove(tmp);
-            continue;
-        }
-        if (!QFile::rename(tmp, file.path)) {
+        // §REVIEW-1205 U104#1：不先刪原檔（那是這筆報告唯一的一份）；直接蓋過去，失敗就留著原檔下次再試
+        if (!replaceFile(tmp, file.path)) {
             QFile::remove(tmp);
             continue;
         }

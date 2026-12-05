@@ -7,6 +7,15 @@ void LiSetVrFeedbackClockOffsetUs(int64_t offsetUs) {
 }
 #include "VrMultiLink.h"
 #include "HolePunch.h"  // VipleStream: for LocalControlPort (NAT-pinhole preservation)
+#include "StreamGuards.h"
+
+// §CTRL-ALIVE-VIDEO：最近一次收到影像封包的時刻（VideoStream.c；0＝這一場還沒收過）
+uint32_t videoStreamLastRxMs(void);
+
+// §CTRL-LOCK-ONCE：只建一次、不刪的鎖與條件變數（Platform.c；不算進 debug 建置的 activeMutexes／activeCondVars）。
+// 宣告放這裡而不是 PlatformThreads.h：那個標頭要和 Sunshine 那份逐位元組相同（check_commonc_sync.ps1）。
+int PltCreatePersistentMutex(PLT_MUTEX* mutex);
+int PltCreatePersistentConditionVariable(PLT_COND* cond, PLT_MUTEX* mutex);
 
 #ifdef VIPLE_MPQUIC
 #include "QuicTransport.h"
@@ -114,6 +123,11 @@ static SOCKET ctlSock = INVALID_SOCKET;
 static ENetHost* client;
 static ENetPeer* peer;
 static PLT_MUTEX enetMutex;
+// §CTRL-LOCK-ONCE：enetMutex 在行程期間只建一次、不刪（用 PltCreatePersistentMutex 建，不算進 debug 的
+// activeMutexes）。公開 API（LiSendVrMessage、LiRequestFpsChange、輸入送出等）是別的執行緒在呼叫，結束串流的瞬間
+// 可能已經過了閘門、正要上鎖：鎖被刪掉再上鎖（pthread 是未定義行為），下一場重建時又可能把別人握著的鎖洗掉。
+// 鎖留著，晚到的人上得了鎖，接著看到 peer／encryptionCtx 是 NULL 就返回。
+static bool enetMutexCreated;
 static bool usePeriodicPing;
 
 static PLT_THREAD lossStatsThread;
@@ -180,7 +194,15 @@ static bool quicControlFallbackAvailable(void) {
 // 其他控制訊息（FEC 狀態、ping、server→client 的觸覺回饋等）就是不送，等 ENet 重連。
 static bool vrLinksAlive(void) {
     // §FLAT-ML：平面場次的多連線同樣算
-    return ((VrFlags & VIPLE_VR_SF_ENABLED) != 0 || StreamConfig.flatMultilink != 0) && vrmlAnyAlive() != 0;
+    // §CTRL-ALIVE-VIDEO（2026-12-05）：PONG 連掉幾個（1 秒）時每一條都會被判成不通，影像其實還在到。
+    // 最近 1 秒收過影像封包也算活著——有影像進來就表示還有路通到 host。完全沒有連線的場次不適用（維持原本的行為）。
+    const bool multilink = (VrFlags & VIPLE_VR_SF_ENABLED) != 0 || StreamConfig.flatMultilink != 0;
+    const int nLinks = multilink ? vrmlLinkCount() : 0;
+    if (nLinks <= 0) {
+        return false;  // 平常的單一路徑場次：不讀時鐘
+    }
+    return sgLinksAlive(multilink, nLinks, vrmlAnyAlive() != 0,
+                        sgVideoRecent(videoStreamLastRxMs(), (uint32_t)PltGetMillis(), SG_VIDEO_ALIVE_MS));
 }
 
 // 壓住 connectionTerminated、改進 ENet 重連的條件：QUIC 可當控制通道，或多連線還活著
@@ -221,6 +243,27 @@ static bool enetControlChannelDown(void) {
     return enetReconnectPending || enetReconnecting || peer == NULL;
 }
 
+// §CTRL-RECONNECT-DROP（2026-12-05）：IDR 請求、RFI、LTR ACK 從 ENet 送不出去之後怎麼辦（SG_SENDFAIL_*）。
+// 原本「沒有 QUIC、多連線又剛好都沒收到 PONG」就直接結束整場——兩條連線同時停頓一兩秒（換頻道、熱點搶無線電）
+// 而控制連線正在重連時，一則送不出去的 IDR 請求就把還救得回來的場次收掉。重連期間這一則丟掉：
+// 要不要結束由接收執行緒的重連迴圈決定（別的傳輸連續 2 秒不通才結束），影像那邊沒拿到關鍵幀會再要一次。
+static int ctrlSendFailAction(const char* what) {
+    const bool reconnecting = enetReconnectPending || enetReconnecting;
+    const bool linksAlive = vrLinksAlive();
+    const int action = sgCtrlSendFailAction(quicControlFallbackAvailable(), linksAlive, reconnecting);
+    if (action == SG_SENDFAIL_DROP && !linksAlive) {
+        // 只有新加的這條路印（每秒最多一行）：多連線活著時丟掉是原本就有的行為，沒有印
+        static uint32_t lastLogMs;
+        const uint32_t nowMs = sgStampMs(PltGetMillis());
+        if (lastLogMs == 0 || nowMs - lastLogMs >= 1000) {
+            lastLogMs = nowMs;
+            Limelog("[VIPLE-CTRL] %s dropped: control connection is reconnecting and no link answered in the last second "
+                    "(the reconnect loop decides whether the session ends)\n", what);
+        }
+    }
+    return action;
+}
+
 // §M01-C：給 InputStream.c 用，與本檔 quicControlFallbackAvailable() 同義
 //（failover 進行中 或 QUIC 傳輸活著）。舊版 InputStream 只看
 // quicIsFailoverActive()，Wi-Fi-only 單一路徑的 failoverPromotedSlot 恆為
@@ -232,8 +275,10 @@ bool isQuicControlFallbackAvailable(void) {
 
 // §REVIEW-1204 U089#1：給 InputStream.c 用，與其他控制訊息同一個條件（見 controlGraceAvailable 的註解）。
 // 多連線沒有 QUIC，原本這時送一筆輸入失敗就直接結束整場，影像還在別的連線上好好地播。
+// §CTRL-RECONNECT-DROP：控制連線正在重連時也一樣等（和 IDR 請求同一個道理：兩條連線剛好都停頓的那一兩秒，
+// 一筆輸入送不出去不該結束整場；真的全斷由重連迴圈在 2 秒後結束，輸入執行緒看到 initialized 清掉就離開）。
 bool isControlGraceAvailable(void) {
-    return controlGraceAvailable();
+    return controlGraceAvailable() || enetReconnectPending || enetReconnecting;
 }
 
 // §M01-C：LiGetEstimatedRttInfo() 的無鎖快照。上游「peer 永不消失」的
@@ -489,7 +534,11 @@ int initializeControlStream(void) {
     LbqInitializeLinkedBlockingQueue(&referenceFrameControlQueue, 20);
     LbqInitializeLinkedBlockingQueue(&frameFecStatusQueue, 8); // Limits number of frame status reports per periodic ping interval
     LbqInitializeLinkedBlockingQueue(&asyncCallbackQueue, 30);
-    PltCreateMutex(&enetMutex);
+    // §CTRL-LOCK-ONCE：只建一次（LiStartConnection 一次只有一條執行緒在跑，旗標不必加鎖）
+    if (!enetMutexCreated) {
+        PltCreatePersistentMutex(&enetMutex);
+        enetMutexCreated = true;
+    }
     vrRecoveryInit();
 
     encryptedControlStream = APP_VERSION_AT_LEAST(7, 1, 431);
@@ -577,13 +626,13 @@ void destroyControlStream(void) {
     enetRttValid = 0;
 #endif
     // §REVIEW-1119：packetTypes 斷線後仍指著靜態表。LiRequestFpsChange 只看它，
-    // 會在下面刪掉 enetMutex 之後上鎖。先清掉，這個公開 API 直接返回。
+    // 會在控制串流收掉之後上鎖。先清掉，這個公開 API 直接返回。
     packetTypes = NULL;
     payloadLengths = NULL;
     preconstructedPayloads = NULL;
     // §REVIEW-1118B：encryptControlMessage 只在已持 enetMutex 時使用 encryptionCtx。
     // 這裡先拿同一把鎖再銷毀，銷毀後立刻清成 NULL，後來的送出看到 NULL 就失敗，
-    // 不會拿到已釋放的 context。mutex 是本函式末尾才刪，這個時間點還在。
+    // 不會拿到已釋放的 context。mutex 不刪（§CTRL-LOCK-ONCE），這個時間點與之後都在。
     // 呼叫端是 LiStopConnection：stopControlStream 已 join 完控制、lossStats、
     // VrSend、IDR、async、RFI；啟動失敗時 startControlStream 也先 join 接收執行緒。
     // 這些路徑都先放鎖才返回。外部執行緒若還停在 sendMessageEnet，本鎖會等它放掉，
@@ -604,7 +653,7 @@ void destroyControlStream(void) {
     freeBasicLbqList(LbqDestroyLinkedBlockingQueue(&asyncCallbackQueue));
 
     vrRecoveryDestroy();
-    PltDeleteMutex(&enetMutex);
+    // §CTRL-LOCK-ONCE：enetMutex 不刪，見宣告處
 }
 
 static void queueFrameInvalidationTuple(uint32_t startFrame, uint32_t endFrame) {
@@ -747,6 +796,7 @@ typedef enum {
 } VR_RECOVERY_ACTION;
 
 static PLT_MUTEX vrRecMutex;
+static bool vrRecMutexCreated;  // §CTRL-LOCK-ONCE
 static bool vrSessionAtInit;  // initializeControlStream 當下是否為 VR session（final 統計用）
 static struct {
     bool degraded;
@@ -807,9 +857,17 @@ static int vrQuicKeepaliveTicks;
 #endif
 
 static void vrRecoveryInit(void) {
-    PltCreateMutex(&vrRecMutex);
-    PltCreateConditionVariable(&vrSendCond, &vrRecMutex);
+    // §CTRL-LOCK-ONCE：vrRecMutex 與配它的條件變數在行程期間只建一次、不刪（理由同 enetMutex）：
+    // 影像接收、解碼與 XR 執行緒都會進 vrRecovery*，結束串流的瞬間可能還有人正要上鎖。
+    if (!vrRecMutexCreated) {
+        PltCreatePersistentMutex(&vrRecMutex);
+        PltCreatePersistentConditionVariable(&vrSendCond, &vrRecMutex);
+        vrRecMutexCreated = true;
+    }
+    // 上一場可能還有晚到的人握著鎖在改 vrRec：歸零也要在鎖內
+    PltLockMutex(&vrRecMutex);
     memset(&vrRec, 0, sizeof(vrRec));
+    PltUnlockMutex(&vrRecMutex);
     vrSessionAtInit = (VrFlags & VIPLE_VR_SF_ENABLED) != 0;
     vrSendThreadStarted = false;
     vrSendFallbackBusy = 0;
@@ -831,8 +889,7 @@ static void vrRecoveryDestroy(void) {
                 vrRec.totalLossEvents, vrRec.totalRecovered, vrRec.totalIdrFallbacks,
                 vrRec.totalRefreshRx, vrTrackingSent, vrTrackingDropped);
     }
-    PltDeleteConditionVariable(&vrSendCond);
-    PltDeleteMutex(&vrRecMutex);
+    // §CTRL-LOCK-ONCE：vrRecMutex／vrSendCond 不刪，見 vrRecoveryInit
 }
 
 static bool vrIntraRecoveryActive(void) {
@@ -4081,15 +4138,17 @@ static void requestIdrFrame(void) {
                                         false)) {
             Limelog("Request IDR Frame: Transaction failed: %d\n", (int)LastSocketError());
 #ifdef VIPLE_MPQUIC
-            if (!quicControlFallbackAvailable() && vrLinksAlive()) {
-                return;  // §VR-LINK-GRACE：多連線還活著，這則丟掉、不結束 session
-            }
-            if (quicControlFallbackAvailable()) { // §Q-REMOTE Fix R.3
+            switch (ctrlSendFailAction("IDR request")) {
+            case SG_SENDFAIL_DROP:
+                return;  // §VR-LINK-GRACE：多連線還活著；§CTRL-RECONNECT-DROP：或控制連線正在重連——這則丟掉、不結束 session
+            case SG_SENDFAIL_QUIC: // §Q-REMOTE Fix R.3
                 // §Q-IDR-VIA-QUIC v1.5.177：ENet 死了但 QUIC 還活著。
                 // 改走 QUIC stream #0 送 IDR request 給 server，
                 // 不再靜默丟棄（根因 D 修正）。
                 quicSendIdrMarkerRateLimited("§Q-IDR-VIA-QUIC", "IDR");
                 return;
+            default:
+                break;
             }
 #endif
             ListenerCallbacks.connectionTerminated(LastSocketFail());
@@ -4106,13 +4165,15 @@ static void requestIdrFrame(void) {
                                         false)) {
             Limelog("Request IDR Frame: Transaction failed: %d\n", (int)LastSocketError());
 #ifdef VIPLE_MPQUIC
-            if (!quicControlFallbackAvailable() && vrLinksAlive()) {
-                return;  // §VR-LINK-GRACE：多連線還活著，這則丟掉、不結束 session
-            }
-            if (quicControlFallbackAvailable()) { // §Q-REMOTE Fix R.3
+            switch (ctrlSendFailAction("IDR request")) {
+            case SG_SENDFAIL_DROP:
+                return;  // §VR-LINK-GRACE／§CTRL-RECONNECT-DROP：同上，這則丟掉、不結束 session
+            case SG_SENDFAIL_QUIC: // §Q-REMOTE Fix R.3
                 // §Q-IDR-VIA-QUIC v1.5.177：同上，改走 QUIC stream #0
                 quicSendIdrMarkerRateLimited("§Q-IDR-VIA-QUIC", "IDR");
                 return;
+            default:
+                break;
             }
 #endif
             ListenerCallbacks.connectionTerminated(LastSocketFail());
@@ -4167,14 +4228,16 @@ static void requestInvalidateReferenceFrames(uint32_t startFrame, uint32_t endFr
                                     false)) {
         Limelog("Request Invalidate Reference Frames: Transaction failed: %d\n", (int)LastSocketError());
 #ifdef VIPLE_MPQUIC
-        if (!quicControlFallbackAvailable() && vrLinksAlive()) {
-            return;  // §VR-LINK-GRACE：多連線還活著，這則丟掉、不結束 session
-        }
-        if (quicControlFallbackAvailable()) { // §Q-REMOTE Fix R.3
+        switch (ctrlSendFailAction("RFI request")) {
+        case SG_SENDFAIL_DROP:
+            return;  // §VR-LINK-GRACE／§CTRL-RECONNECT-DROP：這則丟掉、不結束 session
+        case SG_SENDFAIL_QUIC: // §Q-REMOTE Fix R.3
             // §Q-IDR-VIA-QUIC v1.5.177：RFI 也走 QUIC fallback。
             // RFI 效果等同 IDR request，server 收到 0x49 就送 IDR。
             quicSendIdrMarkerRateLimited("§Q-IDR-VIA-QUIC", "RFI");
             return;
+        default:
+            break;
         }
 #endif
         ListenerCallbacks.connectionTerminated(LastSocketFail());
@@ -4225,14 +4288,16 @@ static void confirmLongtermReferenceFrame(uint32_t frameIndex) {
                               false)) {
         Limelog("LTR frame ACK: Transaction failed: %d\n", (int)LastSocketError());
 #ifdef VIPLE_MPQUIC
-        if (!quicControlFallbackAvailable() && vrLinksAlive()) {
-            return;  // §VR-LINK-GRACE：多連線還活著，這則丟掉、不結束 session
-        }
-        if (quicControlFallbackAvailable()) { // §Q-REMOTE Fix R.3
+        switch (ctrlSendFailAction("LTR frame ACK")) {
+        case SG_SENDFAIL_DROP:
+            return;  // §VR-LINK-GRACE／§CTRL-RECONNECT-DROP：這則丟掉、不結束 session
+        case SG_SENDFAIL_QUIC: // §Q-REMOTE Fix R.3
             Limelog("[VIPLE-MPQUIC] §Q-ENET-GRACE: LTR ACK send "
                     "failed while QUIC transport alive — ACK dropped "
                     "(suppressing connectionTerminated)\n");
             return;
+        default:
+            break;
         }
 #endif
         ListenerCallbacks.connectionTerminated(LastSocketFail());

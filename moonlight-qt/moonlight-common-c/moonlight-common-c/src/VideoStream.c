@@ -16,6 +16,15 @@ void quicSendIdrMarkerRateLimited(const char* tag, const char* what);
 static RTP_VIDEO_QUEUE rtpQueue;
 
 #include "VrMultiLink.h"
+#include "StreamGuards.h"
+
+// §CTRL-ALIVE-VIDEO：最近一次收到影像封包的時刻（sgStampMs；0＝這一場還沒收過）。影像接收執行緒寫，
+// ControlStream.c 的多連線存活判斷讀（一個 32 位元的字，不必加鎖）。
+static volatile uint32_t videoLastRxMs;
+
+uint32_t videoStreamLastRxMs(void) {
+    return videoLastRxMs;
+}
 
 // §VR-REPAIR-RTT ─────────────────────────────────────────────────────────────
 // 補包（§VR-LINK-REPAIR）每個封包的決定與量測。決定本身是純函式 vrrrDecide()（VrRepairRtt.h），這裡只負責把
@@ -333,6 +342,7 @@ void initializeVideoStream(void) {
     receivedDataFromPeer = false;
     firstDataTimeMs = 0;
     receivedFullFrame = false;
+    videoLastRxMs = 0;  // §CTRL-ALIVE-VIDEO：上一場的時刻不算
     // §VR-REPAIR-RTT：上一場留下來的不算
     rrDelayedAny = 0;
     rrDelayedReleaseMs = 0;
@@ -633,6 +643,27 @@ static void VideoReceiveThreadProc(void* context) {
                     break;
                 }
             }
+#ifndef LC_FUZZING
+            // §FIRST-FRAME-STALL（2026-12-05）：收過影像封包、還沒有任何一張完整畫面，影像就停住了。下面收到封包
+            // 那條路的 10 秒檢查這時不會再跑，原本就永遠等下去（黑畫面、沒有錯誤訊息）。逾時分支也用同一個期限。
+            // QUIC 空 ring 約 1 ms 一圈，每 64 圈才讀一次時鐘。
+#ifdef VIPLE_MPQUIC
+            else if (!receivedFullFrame &&
+                     (!(useQuicVideo && !quicVideoFellBack) || (++noVideoPolls & 63) == 0))
+#else
+            else if (!receivedFullFrame)
+#endif
+            {
+                const uint64_t stallNowMs = PltGetMillis();
+                if (sgFirstFrameTimedOut(receivedDataFromPeer, receivedFullFrame, firstDataTimeMs,
+                                         stallNowMs, FIRST_FRAME_TIMEOUT_SEC * 1000)) {
+                    Limelog("[VIPLE-VIDEO] no complete video frame %llu ms after the first packet and video has stopped arriving; terminating\n",
+                            (unsigned long long)(stallNowMs - firstDataTimeMs));
+                    ListenerCallbacks.connectionTerminated(ML_ERROR_NO_VIDEO_FRAME);
+                    break;
+                }
+            }
+#endif
 
             // §REVIEW-1118B：收過完整幀後，這次逾時表示中間沒有影像封包。約 2 秒要求一次 IDR
             // （每 2 秒最多一次），請還活著的控制通道讓 host 恢復。不在這裡結束連線：家用 Wi-Fi
@@ -678,6 +709,13 @@ static void VideoReceiveThreadProc(void* context) {
         }
 
         pktNowUs = PltGetMicroseconds();  // §PERF-1113：這個封包只讀這一次時鐘
+        {
+            // §CTRL-ALIVE-VIDEO：毫秒變了才寫（每秒最多一千次寫入，不是每個封包）
+            const uint32_t rxMs = sgStampMs(pktNowUs / 1000);
+            if (rxMs != videoLastRxMs) {
+                videoLastRxMs = rxMs;
+            }
+        }
 
 #ifndef LC_FUZZING
         // §FRZ-DIAG：此處 err > 0，計入所有收到的 datagram（含 runt / FEC /

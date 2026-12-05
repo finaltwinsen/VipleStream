@@ -11,6 +11,8 @@
 #include "playerformat.h"
 
 #include <atomic>
+#include <cmath>
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -33,6 +35,62 @@ struct Result {
     int decodedMs = 0;
     std::string note;              // log 用
 };
+
+// §REVIEW-1205 U038#1：小圖的尺寸（純計算，測試在 moonlight-qt/tests/player_format/probe_geom_test.cpp）。
+// 原本直接用「寬 × SAR ÷ 高」算顯示比例再除出高度：SAR 寫成 1/1000000 的檔會算出三千萬列、一次配置好幾 GB，
+// 寬或高是 0 時則是除以零。規則：
+//   - 寬高要在 1～32768，否則不取這一張（回傳 false）
+//   - 含 SAR 的顯示比例不是有限值、或超出 1:8～8:1，當成中繼資料壞掉，改用儲存尺寸的比例（SAR 當 1:1）
+//   - 小圖寬 32～maxWidth（maxWidth 夾在 32～4096）、高 16～4096
+// 正常的片子（比例在 1:8～8:1 之內）算出來的數字和原本完全一樣。
+struct StillSize {
+    int w = 0;
+    int h = 0;
+    double aspect = 0.0;  // 顯示比例（寬÷高，含採用的 SAR）
+};
+
+inline bool stillSize(int frameW, int frameH, int sarNum, int sarDen, int maxWidth, StillSize* out)
+{
+    constexpr int kMaxSide = 32768;
+    constexpr int kMaxStill = 4096;
+    if (out == nullptr || frameW <= 0 || frameH <= 0 || frameW > kMaxSide || frameH > kMaxSide) {
+        return false;
+    }
+    const int maxW = maxWidth < 32 ? 32 : (maxWidth > kMaxStill ? kMaxStill : maxWidth);
+    const double storage = static_cast<double>(frameW) / frameH;
+    double sar = (sarNum > 0 && sarDen > 0) ? static_cast<double>(sarNum) / sarDen : 1.0;
+    double aspect = storage * sar;
+    if (!std::isfinite(aspect) || aspect < 1.0 / 8.0 || aspect > 8.0) {
+        sar = 1.0;
+        aspect = storage;
+    }
+    // frameW ≤ 32768、sar 在這裡最多把它放大到 8 × 32768，轉整數不會溢位
+    const double wantW = frameW * sar < maxW ? frameW * sar : maxW;
+    int dw = static_cast<int>(std::lround(wantW));
+    dw = dw < 32 ? 32 : (dw > maxW ? maxW : dw);
+    const double wantH = dw / aspect;  // aspect > 0：寬高都是正的
+    int dh = wantH >= kMaxStill ? kMaxStill : static_cast<int>(std::lround(wantH));
+    dh = dh < 16 ? 16 : dh;
+    out->w = dw;
+    out->h = dh;
+    out->aspect = aspect;
+    return true;
+}
+
+// §REVIEW-1205 U038#2：秒 → 串流時間基底的時間戳。time_base 的分子是 0（壞檔）時原本是「除以零再轉整數」，
+// 結果未定義。time_base 不合法、秒數不是有限的非負值、或換算後放不進 int64 都回傳 false。
+inline bool seekTimestamp(double seconds, int tbNum, int tbDen, int64_t* ts)
+{
+    if (ts == nullptr || tbNum <= 0 || tbDen <= 0 || !std::isfinite(seconds) || seconds < 0.0) {
+        return false;
+    }
+    const double v = seconds * tbDen / tbNum;
+    if (!(v < 9.0e18)) {
+        return false;
+    }
+    *ts = static_cast<int64_t>(v);
+    return true;
+}
 
 // 串流層級的中繼資料
 void readHints(const AVStream* st, playerfmt::Hints* out);

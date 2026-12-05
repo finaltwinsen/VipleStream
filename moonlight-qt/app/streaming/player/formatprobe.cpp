@@ -109,6 +109,8 @@ bool probeStills(AVFormatContext* fmt, int videoStream, const Params& p, Result*
     ctx->thread_count = 2;
     // 只解關鍵幀：seek 之後第一張就是，不用把整個 GOP 解完
     ctx->skip_frame = AVDISCARD_NONKEY;
+    // §REVIEW-1205 U038#1：解碼器的影格大小上限（預設是 INT_MAX 個像素）。16384×16384 比任何實際的 VR 片都大
+    ctx->max_pixels = 16384LL * 16384LL;
     if (avcodec_open2(ctx, dec, nullptr) < 0) {
         avcodec_free_context(&ctx);
         out->note = "decoder open failed";
@@ -116,7 +118,9 @@ bool probeStills(AVFormatContext* fmt, int videoStream, const Params& p, Result*
     }
     const AVRational sar = vs->codecpar->sample_aspect_ratio.num > 0 ? vs->codecpar->sample_aspect_ratio : AVRational{1, 1};
     const double dur = fmt->duration > 0 ? static_cast<double>(fmt->duration) / AV_TIME_BASE : 0.0;
-    const bool seekable = dur > 4.0 && (fmt->pb == nullptr || (fmt->pb->seekable & AVIO_SEEKABLE_NORMAL) != 0);
+    // §REVIEW-1205 U038#2：time_base 不合法（壞檔）就算不出 seek 的時間戳，改走「從頭解」
+    const bool seekable = dur > 4.0 && vs->time_base.num > 0 && vs->time_base.den > 0 &&
+                          (fmt->pb == nullptr || (fmt->pb->seekable & AVIO_SEEKABLE_NORMAL) != 0);
     // 時間點：分散在 8%～85%（片頭片尾常是黑的或字卡）。不能 seek 的從頭一路解，每隔幾張關鍵幀取一張
     std::vector<double> at;
     if (seekable) {
@@ -146,10 +150,14 @@ bool probeStills(AVFormatContext* fmt, int videoStream, const Params& p, Result*
             }
         }
         const AVRational fsar = f->sample_aspect_ratio.num > 0 ? f->sample_aspect_ratio : sar;
-        const double aspect = f->height > 0 ? static_cast<double>(f->width) * av_q2d(fsar) / f->height : 16.0 / 9.0;
-        out->frameAspect = static_cast<float>(aspect);
-        const int dw = std::min(p.maxWidth, std::max(32, static_cast<int>(std::lround(std::min(1.0 * p.maxWidth, f->width * av_q2d(fsar))))));
-        const int dh = std::max(16, static_cast<int>(std::lround(dw / aspect)));
+        // §REVIEW-1205 U038#1：尺寸交給 stillSize()（擋掉 0 寬高與極端的 SAR；見 formatprobe.h）
+        StillSize size;
+        if (!stillSize(f->width, f->height, fsar.num, fsar.den, p.maxWidth, &size)) {
+            return;
+        }
+        out->frameAspect = static_cast<float>(size.aspect);
+        const int dw = size.w;
+        const int dh = size.h;
         sws = sws_getCachedContext(sws, f->width, f->height, static_cast<AVPixelFormat>(f->format), dw, dh, AV_PIX_FMT_GRAY8, SWS_AREA,
                                    nullptr, nullptr, nullptr);
         if (sws == nullptr) {
@@ -201,7 +209,10 @@ bool probeStills(AVFormatContext* fmt, int videoStream, const Params& p, Result*
     };
     if (seekable) {
         for (; nextAt < at.size() && !timeUp(); nextAt++) {
-            const int64_t ts = static_cast<int64_t>(at[nextAt] / av_q2d(vs->time_base));
+            int64_t ts = 0;
+            if (!seekTimestamp(at[nextAt], vs->time_base.num, vs->time_base.den, &ts)) {
+                continue;
+            }
             if (av_seek_frame(fmt, videoStream, ts, AVSEEK_FLAG_BACKWARD) < 0) {
                 continue;
             }

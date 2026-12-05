@@ -1,4 +1,5 @@
 #include "Limelight-internal.h"
+#include "StreamGuards.h"
 
 // §LAT-2D（dev）：見 Limelight.h 的 LiSetRelativeMouseUnreliable
 static volatile bool RelativeMouseUnreliable = false;
@@ -1158,8 +1159,8 @@ int LiSendMousePositionEvent(short x, short y, short referenceWidth, short refer
     // without synchronization (otherwise the state of the cursor on the host is
     // undefined anyway).
     // §REVIEW-1111（第二輪）：參考尺寸 ≤ 1 時不除以 0
-    absCurrentPosX = referenceWidth > 1 ? CLAMP(x, 0, referenceWidth - 1) / (float)(referenceWidth - 1) : 0.0f;
-    absCurrentPosY = referenceHeight > 1 ? CLAMP(y, 0, referenceHeight - 1) / (float)(referenceHeight - 1) : 0.0f;
+    absCurrentPosX = sgAbsToFraction(x, referenceWidth);
+    absCurrentPosY = sgAbsToFraction(y, referenceHeight);
 
     return err;
 }
@@ -1167,11 +1168,10 @@ int LiSendMousePositionEvent(short x, short y, short referenceWidth, short refer
 // Send a relative motion event using absolute position to the streaming machine
 int LiSendMouseMoveAsMousePositionEvent(short deltaX, short deltaY, short referenceWidth, short referenceHeight) {
     // Convert the current position to be relative to the provided reference dimensions
-    short oldPositionX = (short)(absCurrentPosX * referenceWidth);
-    short oldPositionY = (short)(absCurrentPosY * referenceHeight);
-
-    return LiSendMousePositionEvent(CLAMP(oldPositionX + deltaX, 0, referenceWidth),
-                                    CLAMP(oldPositionY + deltaY, 0, referenceHeight),
+    // §MOUSE-ABS-EDGE（§REVIEW-1204）：存入時除以「寬 - 1」，還原原本卻乘「寬」。游標貼右緣／下緣時還原成「寬」，
+    // 往回移 1 格又被夾回最後一格，慢慢移就離不開邊緣（Android 的遠端桌面滑鼠模式）。還原與上限都改用「寬 - 1」。
+    return LiSendMousePositionEvent((short)sgAbsMove(absCurrentPosX, deltaX, referenceWidth),
+                                    (short)sgAbsMove(absCurrentPosY, deltaY, referenceHeight),
                                     referenceWidth, referenceHeight);
 }
 

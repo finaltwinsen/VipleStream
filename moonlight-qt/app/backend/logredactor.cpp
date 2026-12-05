@@ -613,7 +613,13 @@ QString redactSecrets(const QString& text, const QStringList& extraSecrets)
 QString redactHomeDirNames(const QString& text)
 {
     static const QRegularExpression homeDir(
-            QStringLiteral("([\\\\/](?:Users|home)[\\\\/])([^\\\\/\\s\"'<>:|*?]+)"),
+            // §REVIEW-1205 U075#1：Windows 的目錄名稱可以有空白（C:/Users/John Doe/…），原本遇到空白就停，後半段照樣上傳。
+            // 名稱可以接著「空白＋下一個詞」，只要那個詞不是下一個 key=value 欄位的開頭；可能多遮同一行後面的幾個字，
+            // 寧可多遮。/home/ 的名稱不會有空白，照舊在空白結束（跟 server 的規則一樣；不然「/home/alice is here」、
+            // 網址裡的 /home/xyz 後面整行都會被遮掉）。(?|…) 讓兩個分支共用第 1、2 組的編號。
+            QStringLiteral("(?|([\\\\/]Users[\\\\/])"
+                           "([^\\\\/\\s\"'<>:|*?]+(?:[ \\t]+(?![A-Za-z_][A-Za-z0-9_]*=)[^\\\\/\\s\"'<>:|*?]+)*)"
+                           "|([\\\\/]home[\\\\/])([^\\\\/\\s\"'<>:|*?]+))"),
             QRegularExpression::CaseInsensitiveOption);
     QString out;
     out.reserve(text.size());

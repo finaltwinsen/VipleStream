@@ -10,12 +10,13 @@
 
 #include "updateassetrules.h"
 
-// VipleStream 自動更新器 — 從 GitHub Releases 抓 asset、下載、寫 helper
-// script 由外部 process 接手 swap + restart。流程：
+// VipleStream 自動更新器 — 從 GitHub Releases 抓 asset、下載，再交給另一個
+// 行程換檔並重開。流程：
 //   1. queryAssetList()  → GitHub /releases/latest，挑符合平台的 asset
 //   2. downloadAsset()    → 串流寫入 staging 檔，progressChanged 推進
-//   3. spawn<Platform>Helper() → PS1 (Win) / sh (Linux) 等本 PID 退出後
-//      解壓 / 覆蓋 + 啟動新版
+//   3. spawnHelperAndQuit() → Windows：用 --apply-update 再啟動自己（§UPDATE-SELF，
+//      updateapply_win.h，不經 PowerShell）；Linux：sh。等本 PID 退出後
+//      解壓 / 覆蓋（失敗還原）+ 啟動新版
 //   4. emit readyToRestart() → QML 端呼叫 Qt.quit()
 //
 // Windows 寫不到 install dir（Program Files）時自動 elevate 用 UAC；

@@ -50,6 +50,7 @@
 #define WIN32_LEAN_AND_MEAN
 #include <Windows.h>
 #include <shellapi.h>   // CommandLineToArgvW（檔尾 WinMain）
+#include "backend/updateapply_win.h"   // §UPDATE-SELF：--apply-update（檔尾 WinMain）
 #include <dxgi1_6.h>
 // §J.3.e.1.c — early probe entry point lives in NcnnFRUC's TU.
 #include "streaming/video/ffmpeg-renderers/ncnnfruc.h"
@@ -2789,6 +2790,16 @@ int main(int argc, char *argv[])
 // 就不看 argv（自己重讀 GetCommandLineW），main() 開頭的 strcmp 快速路徑只比 ASCII。
 extern "C" int APIENTRY WinMain(HINSTANCE, HINSTANCE, LPSTR, int)
 {
+    // §UPDATE-SELF（2026-12-05）：自動更新的套用與清理。這兩種啟動不進 main()：不拿單一實例鎖
+    // （它要等原本的行程結束、再把新版開起來）、不建立任何 Qt 物件、不寫一般的 log。
+    // 用 std::_Exit 結束，不跑靜態解構（同 --help 的快速路徑）。一般啟動只多一次字串比較。
+    {
+        const std::vector<std::wstring> updateArgs = UpdateApplyWin::commandLineArgs();
+        if (UpdateApplyWin::isUpdateCommandLine(updateArgs)) {
+            std::_Exit(UpdateApplyWin::runFromCommandLine(updateArgs));
+        }
+    }
+
     int argc = 0;
     LPWSTR* argvW = CommandLineToArgvW(GetCommandLineW(), &argc);
     if (argvW == nullptr) {

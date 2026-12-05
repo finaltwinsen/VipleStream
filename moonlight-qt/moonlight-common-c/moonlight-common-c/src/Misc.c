@@ -104,7 +104,16 @@ int extractVersionQuadFromString(const char* string, int* quad) {
 }
 
 void* extendBuffer(void* ptr, size_t newSize) {
-    void* newBuf = realloc(ptr, newSize);
+    void* newBuf;
+
+    // §REVIEW-1204：長度 0 時 realloc 在多數 C 函式庫會直接釋放 ptr 並回 NULL，下面再 free 一次就是重複釋放
+    //（RTSP 走 ENet 時 host 回兩個空封包就走得到）。長度 0 當成失敗：釋放一次、回 NULL，呼叫端本來就會收尾。
+    if (newSize == 0) {
+        free(ptr);
+        return NULL;
+    }
+
+    newBuf = realloc(ptr, newSize);
     if (newBuf == NULL && ptr != NULL) {
         free(ptr);
     }

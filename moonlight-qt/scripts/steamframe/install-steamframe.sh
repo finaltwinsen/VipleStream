@@ -586,11 +586,15 @@ loc=""
 err=""
 station=false; wl=""; next_probe=0; reconnecting_until=0  # §REVIEW-1118：閒置時沿用上一輪網卡狀態，不要每秒重查
 
+# §REVIEW-1205 U066#2：回傳 nmcli 的結果、錯誤文字印到 stdout。原本一律當成功，交還那一次失敗（NetworkManager
+# 正在重啟、D-Bus 逾時）之後狀態仍記成 normal，不再重試，wlan0 停在 unmanaged，頭盔要到服務重啟才能上網。
 give_back() {
-    nmcli device set wlan0 managed yes >/dev/null 2>&1 || true
+    nmcli device set wlan0 managed yes 2>&1
 }
-trap 'give_back; exit 0' TERM INT
-give_back  # 開機或服務重啟：一律從「交還」開始
+trap 'give_back >/dev/null; exit 0' TERM INT
+# 開機或服務重啟：一律從「交還」開始。這一次失敗（NetworkManager 還沒起來）就記著，主迴圈每圈再試。
+giveback_pending=0
+give_back >/dev/null || giveback_pending=1
 
 ap_iface() { iw dev 2>/dev/null | awk '/Interface/ {i=$2} /type AP/ {print i; exit}'; }
 
@@ -625,20 +629,31 @@ while :; do
     if [ "$want" != "$applied" ]; then
         if [ "$want" = adapter-only ]; then
             if out="$(nmcli device set wlan0 managed no 2>&1)"; then
-                applied=adapter-only; since=$now; err=""
+                applied=adapter-only; since=$now; err=""; giveback_pending=0
                 echo "[VIPLE-VR-NETSEL] home Wi-Fi paused (adapter only)"
             else
                 err="${out:0:200}"
                 echo "[VIPLE-VR-NETSEL] could not pause home Wi-Fi: $err"
             fi
-        else
-            give_back
-            applied=normal; err=""
+        elif out="$(give_back)"; then
+            applied=normal; err=""; giveback_pending=0
             next_probe=$now  # §REVIEW-1118：剛交還，下一圈就重查 wlan0，不要吃到 5 秒快取
             reconnecting_until=$((now + 20))
             echo "[VIPLE-VR-NETSEL] home Wi-Fi given back"
+        else
+            # §REVIEW-1205 U066#2：applied 留在 adapter-only，下一圈 want 仍不等於 applied，會再試一次。
+            # 同樣的錯誤只印一次，不要每秒寫一行 journal。
+            out="${out:0:200}"; [ -n "$out" ] || out="nmcli failed"
+            [ "$out" = "$err" ] || echo "[VIPLE-VR-NETSEL] could not give back home Wi-Fi (retrying every second): $out"
+            err="$out"
         fi
     elif [ "$want" = normal ]; then
+        # §REVIEW-1205 U066#2：啟動時那一次交還沒成功，補做到成功為止
+        if [ "$giveback_pending" = 1 ] && give_back >/dev/null; then
+            giveback_pending=0
+            next_probe=$now; reconnecting_until=$((now + 20))
+            echo "[VIPLE-VR-NETSEL] home Wi-Fi given back"
+        fi
         # §REVIEW-1119：暫停失敗時 applied 仍是 normal。之後要求回到 normal 進不了上面的分支，err 會一直留在狀態檔。
         # app 看到非空的 err 會當成這一次暫停失敗。已經停在 normal 就清掉。
         err=""
@@ -657,6 +672,9 @@ while :; do
     e_err=$err; e_err=${e_err//\\/\\\\}; e_err=${e_err//\"/\\\"}; e_err=${e_err//[[:cntrl:]]/ }
     if [ "$station" = true ]; then ap_json=true; else ap_json=false; fi
     printf -v now '%(%s)T' -1 2>/dev/null || now=$(date +%s)  # §REVIEW-1118：nmcli 之後再取時間，t 才不會把查詢耗掉的秒數算進 5 秒新鮮窗口
+    # §REVIEW-1205 U066#1：這個目錄 app（沙盒內）也寫得到。暫存檔若被換成符號連結，這個沙盒外的服務會跟著連結去
+    # 截斷別的檔；是連結就先拿掉（之後 mv 蓋掉的是連結本身，不會跟過去）。
+    [ -L "$STATUS.tmp" ] && rm -f "$STATUS.tmp"
     printf '{"t": %s, "applied": "%s", "ap_station": %s, "loc": "%s", "wlan0": "%s", "err": "%s"}\n' \
         "$now" "$applied" "$ap_json" "$loc" "$e_wl" "$e_err" > "$STATUS.tmp" && mv -f "$STATUS.tmp" "$STATUS"
     # §REVIEW-1118：沒有 VipleStream、也沒在切換時改 3 秒醒一次。t 超過 5 秒 app 會當成服務不在，所以不睡更久；暫停中仍 1 秒。

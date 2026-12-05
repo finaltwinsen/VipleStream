@@ -20,3 +20,7 @@ fi
 $CXX -std=c++17 -O2 -Wall -Wextra -I"$APP" "$HERE/detect_test.cpp" "$APP/streaming/player/formatprobe.cpp" \
   ${PKG:-} -lavformat -lavcodec -lswscale -lavutil -o "$OUTEXE"
 echo "built $OUTEXE"
+# §REVIEW-1205 U038：小圖尺寸與 seek 時間戳的純計算測試（只用標頭，不連 FFmpeg）；建完直接跑，結束碼＝失敗數
+GEOMEXE="$(dirname "$OUTEXE")/probe_geom_test.exe"
+$CXX -std=c++17 -O2 -Wall -Wextra -I"$APP" "$HERE/probe_geom_test.cpp" -o "$GEOMEXE"
+"$GEOMEXE"
