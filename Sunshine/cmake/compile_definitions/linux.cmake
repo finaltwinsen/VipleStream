@@ -105,19 +105,30 @@ if(LIBDRM_FOUND)
     list(APPEND PLATFORM_LIBRARIES ${LIBDRM_LIBRARIES})
 endif()
 
-# drm
-if(${SUNSHINE_ENABLE_DRM})
+# libcap
+# src/platform/linux/misc.cpp 在 Linux 一律用到 libcap（重新執行自己之前保留 capability，[VIPLE-CAP]），
+# 跟 KMS 開不開無關。以前只在 SUNSHINE_ENABLE_DRM 開啟時才找、才連結，關掉 DRM 就建不起來
+# （沒裝標頭時編譯失敗，有裝時連結失敗）。FreeBSD 沒有那段程式，只有開 DRM 時才需要。
+if(NOT FREEBSD OR ${SUNSHINE_ENABLE_DRM})
     find_package(LIBCAP REQUIRED)
 else()
     set(LIBCAP_FOUND OFF)
 endif()
-if(LIBDRM_FOUND AND LIBCAP_FOUND)
-    add_compile_definitions(SUNSHINE_BUILD_DRM)
+if(LIBCAP_FOUND)
     include_directories(SYSTEM ${LIBCAP_INCLUDE_DIRS})
     list(APPEND PLATFORM_LIBRARIES ${LIBCAP_LIBRARIES})
+endif()
+
+# drm（KMS 擷取）
+set(VIPLE_DRM_CAPTURE OFF)
+if(${SUNSHINE_ENABLE_DRM} AND LIBDRM_FOUND AND LIBCAP_FOUND)
+    set(VIPLE_DRM_CAPTURE ON)
+    add_compile_definitions(SUNSHINE_BUILD_DRM)
     list(APPEND PLATFORM_TARGET_FILES
             "${CMAKE_SOURCE_DIR}/src/platform/linux/kmsgrab.cpp")
     list(APPEND SUNSHINE_DEFINITIONS EGL_NO_X11=1)
+endif()
+if(LIBCAP_FOUND)
     # libcap ≥ 2.66 的靜態庫還要 libpsx。22.04 的 2.44 沒有，pkg-config 沒列就不找。
     if(SUNSHINE_BUILD_PORTABLE)
         if(LIBCAP_LIBRARIES MATCHES "\\.a$")
@@ -383,7 +394,7 @@ if(NOT ${CUDA_FOUND}
         AND NOT ${WAYLAND_FOUND}
         AND NOT ${X11_FOUND}
         AND NOT ${PIPEWIRE_FOUND}
-        AND NOT (${LIBDRM_FOUND} AND ${LIBCAP_FOUND})
+        AND NOT ${VIPLE_DRM_CAPTURE}
         AND NOT ${LIBVA_FOUND})
     message(FATAL_ERROR "Couldn't find either cuda, libva, pipewire, wayland, x11, or (libdrm and libcap)")
 endif()

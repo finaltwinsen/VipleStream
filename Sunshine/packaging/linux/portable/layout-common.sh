@@ -328,6 +328,48 @@ viple_switch_link() {
   mv -Tf -- "$tmp" "$root/current"
 }
 
+# 路徑本身、以及往上一路到 / 的每一層，都要是 root 擁有、群組與其他人不可寫、而且不是符號連結。
+# 任何一層不符合，那一層的擁有者就能在檢查之後把底下的檔案換掉，所以整條路徑都要看。
+# 失敗時 viple_chain_bad 是第一個不符合的路徑。
+viple_chain_bad=
+viple_root_owned_chain() {
+  roc_path=$1
+  viple_chain_bad=$roc_path
+  case "$roc_path" in
+    /*) ;;
+    *) return 1 ;;
+  esac
+  while :; do
+    viple_chain_bad=$roc_path
+    if [ -L "$roc_path" ]; then
+      return 1
+    fi
+    roc_st=$(stat -c '%u %a' -- "$roc_path" 2>/dev/null) || return 1
+    roc_uid=${roc_st%% *}
+    roc_mode=${roc_st#* }
+    [ "$roc_uid" = 0 ] || return 1
+    # %a 是八進位（例如 755、2755）。最後一位是其他人，倒數第二位是群組；含 2 就是可寫。
+    roc_other=${roc_mode#"${roc_mode%?}"}
+    roc_rest=${roc_mode%?}
+    roc_group=${roc_rest#"${roc_rest%?}"}
+    case "$roc_other" in
+      2|3|6|7) return 1 ;;
+    esac
+    case "$roc_group" in
+      2|3|6|7) return 1 ;;
+    esac
+    if [ "$roc_path" = / ]; then
+      viple_chain_bad=
+      return 0
+    fi
+    roc_path=$(dirname -- "$roc_path")
+    case "$roc_path" in
+      /*) ;;
+      *) return 1 ;;
+    esac
+  done
+}
+
 viple_try_setcap() {
   root=$1
   link=$2
@@ -353,6 +395,13 @@ viple_try_setcap() {
   esac
   if [ "$(id -u)" -ne 0 ]; then
     echo "WARN: no administrator rights, so setcap was not applied. KMS capture will be unavailable; other capture methods still work." >&2
+    return 0
+  fi
+  # 靜態審查 #28／#47：使用者換得掉的執行檔不可以由 root 給 CAP_SYS_ADMIN（換上去的程式會拿到它）。
+  # 使用者模式（~/.local/opt）的樹整棵是使用者的，所以這裡一律不做；系統安裝的樹是 root 的，照常。
+  if ! viple_root_owned_chain "$real_bin"; then
+    echo "WARN: not setting file capabilities: $viple_chain_bad is not owned by root, or others can write to it, so the binary could be replaced." >&2
+    echo "WARN: KMS capture will be unavailable; other capture methods still work. Use a system install (install.sh --system) if you need KMS capture." >&2
     return 0
   fi
   setcap_path=$(command -v setcap 2>/dev/null || true)
@@ -497,6 +546,30 @@ viple_maybe_restart() {
   return 0
 }
 
+# 靜態審查 #31：裝到一半失敗（啟動探測、服務重啟）的樹不可以留在版號目錄的名字上，否則同一版之後
+# 每次都回「version directory already exists」。只留最近一次失敗的那一份（<版號>.failed），搬不走就刪掉；
+# 同版重裝時再把搬開的舊樹放回來。用 viple_portable_apply 的 vp_root／vp_new／vp_backup。
+viple_park_failed() {
+  vp_failed_name=$vp_new.failed
+  vp_failed=$vp_root/$vp_failed_name
+  viple_rm_direct_child "$vp_root" "$vp_failed_name" || true
+  if mv -T -- "$vp_root/$vp_new" "$vp_failed"; then
+    echo "failed tree left at $vp_failed" >&2
+  elif viple_rm_direct_child "$vp_root" "$vp_new"; then
+    echo "failed tree removed" >&2
+  else
+    echo "could not move the failed tree away from $vp_root/$vp_new; remove it before trying again" >&2
+  fi
+  if [ -n "$vp_backup" ]; then
+    if mv -T -- "$vp_backup" "$vp_root/$vp_new"; then
+      echo "restored previous $vp_new from backup" >&2
+    else
+      echo "could not restore previous $vp_new from $vp_backup" >&2
+    fi
+  fi
+  return 0
+}
+
 viple_portable_apply() {
   vp_arc=$1
   vp_sha=$2
@@ -546,6 +619,15 @@ viple_portable_apply() {
       fi
       ;;
   esac
+  # root 不在別人擁有的安裝根裡搬檔：那個人可以在每一步之間把路徑換成符號連結，
+  # 讓 root 的解壓、chown、setcap 落到別的地方。使用者模式的安裝由他自己（不經 sudo）換版。
+  if [ "$(id -u)" -eq 0 ]; then
+    vp_root_uid=$(stat -c '%u' -- "$vp_root" 2>/dev/null || true)
+    if [ "$vp_root_uid" != 0 ]; then
+      echo "install root $vp_root belongs to uid ${vp_root_uid:-unknown}, not root. Run the update as that user, without sudo." >&2
+      return 4
+    fi
+  fi
   if ! command -v zstd >/dev/null 2>&1; then
     echo "zstd is required" >&2
     return 4
@@ -700,6 +782,18 @@ viple_portable_apply() {
   viple_scan_tree "$vp_partial" || return 4
   viple_hoist_wrapper "$vp_partial" || return 4
   viple_scan_tree "$vp_partial" || return 4
+  if [ "$(id -u)" -eq 0 ]; then
+    # root 解壓會照壓縮檔裡的擁有者與權限還原（建置機的 uid、可能的 setuid）。和 install.sh 的系統安裝一樣，
+    # 整棵改成 root 擁有、別人不可寫；安裝根是 root 的（上面檢查過），樹裡也沒有符號連結（剛掃過）。
+    chown -R -h -- 0:0 "$vp_partial" || {
+      echo "chown of the new tree failed" >&2
+      return 4
+    }
+    chmod -R -- u=rwX,go=rX "$vp_partial" || {
+      echo "chmod of the new tree failed" >&2
+      return 4
+    }
+  fi
   verify_manifest "$vp_partial" || return 4
   vp_file_line=$(head -n 1 "$vp_partial/VERSION" || true)
   vp_file_ver=${vp_file_line%% *}
@@ -732,30 +826,11 @@ viple_portable_apply() {
     return 4
   }
   vp_drop_partial=0
-  if [ "$(id -u)" -eq 0 ]; then
-    vp_owner=$(stat -c '%u:%g' "$vp_root" 2>/dev/null || true)
-    case "$vp_owner" in
-      ""|0:*) ;;
-      *)
-        chown -R -- "$vp_owner" "$vp_root/$vp_new" || {
-          echo "chown of the new tree failed" >&2
-          return 4
-        }
-        ;;
-    esac
-  fi
   # 先對新目錄裡的實體檔 setcap、再探測。current 仍指著舊版，探測失敗就不用切回去。
   viple_try_setcap "$vp_root" "$vp_root/$vp_new/bin/viplestream-server" || true
   if ! viple_probe_binary "$vp_root" "$vp_new"; then
     echo "start probe failed; leaving the previous current symlink in place" >&2
-    if [ -n "$vp_backup" ]; then
-      vp_failed=$vp_root/$vp_new.failed.$$
-      mv -T -- "$vp_root/$vp_new" "$vp_failed" || true
-      mv -T -- "$vp_backup" "$vp_root/$vp_new" || true
-      echo "restored previous $vp_new from backup; failed tree left at $vp_failed" >&2
-    else
-      echo "failed tree left at $vp_root/$vp_new" >&2
-    fi
+    viple_park_failed
     return 2
   fi
   viple_switch_link "$vp_root" "$vp_new" || return 4
@@ -764,7 +839,18 @@ viple_portable_apply() {
     if [ -n "$vp_old" ] && [ "$vp_old" != "$vp_new" ]; then
       viple_switch_link "$vp_root" "$vp_old" || true
     fi
+    # 和探測失敗一樣要把新樹移開，否則同一版再試會回「version directory already exists」。
+    # current 仍指著新版而且沒有備份可還原時（切不回去、或第一次安裝）不動，免得 current 懸空。
+    vp_cur_now=$(readlink -- "$vp_root/current" 2>/dev/null || true)
+    if [ -n "$vp_backup" ] || [ "$vp_cur_now" != "$vp_new" ]; then
+      viple_park_failed
+    fi
     return 2
+  fi
+  # 這一版裝成功了，以前失敗留下的那一份、以及同版重裝時搬開的舊樹都不用再留。
+  viple_rm_direct_child "$vp_root" "$vp_new.failed" || true
+  if [ -n "$vp_backup" ] && [ -d "$vp_backup" ] && [ ! -L "$vp_backup" ]; then
+    rm -rf -- "$vp_backup" || echo "WARN: could not remove $vp_backup" >&2
   fi
   echo "installed viplestream-server $vp_new (previous: ${vp_old:-none})"
   return 0

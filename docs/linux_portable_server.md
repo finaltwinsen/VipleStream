@@ -132,7 +132,21 @@ viplestream-server/
 - **安全限制照舊**（polkit 政策檔檔頭，2026-11-20 審查 F1／F3）：不加 sudoers NOPASSWD，也不放寬 auth_admin。
   背景自動更新沒有免密碼 sudo 時停在「待安裝」，跟現在一樣。可攜模式不執行套件裡的腳本，只搬檔案和 setcap，
   比 `.deb` 安全。之後若要做無人值守，前提是 helper 先在 root 那一側驗簽章（另立項目，不在這次範圍）。
-- 使用者模式（`~/.local/opt`）搬檔案不需要 root，但 setcap 仍要。沒有 setcap 時 KMS 不能用，其他擷取方式（PipeWire portal、wlroots、X11）照常。
+- 使用者模式（`~/.local/opt`）搬檔案不需要 root。沒有 setcap 時 KMS 不能用，其他擷取方式（PipeWire portal、wlroots、X11）照常。
+- **2026-12-05 起，root 端的 helper 只對「從執行檔一路到 `/` 每一層都是 root 擁有、別人不可寫」的執行檔做 setcap**
+  （`layout-common.sh` 的 `viple_root_owned_chain`）。使用者模式的樹整棵是使用者的，他可以在檢查之後換掉執行檔，
+  換上去的程式就會拿到 `CAP_SYS_ADMIN`，所以 `--portable-setcap` 對它只印原因、不設。使用者模式自我更新後要 KMS，
+  重新執行新版目錄裡的 `install.sh`（由使用者自己輸入 sudo 密碼），或改用系統安裝。
+  同一天起 helper 以 root 換版時：安裝根不是 root 擁有就拒絕（請那個使用者自己換版）；解出來的樹一律改成 root 擁有、別人不可寫
+  （以前照壓縮檔裡建置機的 uid）；啟動探測失敗、或切換後服務重啟失敗的樹改名成 `<版號>.failed`（只留一份），同一版可以再試；
+  同版重裝成功後不再留下 `.<版號>.backup.<pid>`。
+- `install.sh` 以 root 執行（`sudo ./install.sh`、`--for-user`、`.deb` 的 postinst）時，家目錄裡的檔案一律以那個使用者的身分建立，
+  不再由 root 寫完再 chown。舊版用 sudo 做使用者模式安裝會留下 root 擁有的 `~/.local/opt/viplestream-server`：
+  新版遇到會停下並請管理員移除（`sudo ./install.sh --user --uninstall` 可以清掉）。舊版在全新的家目錄還會把上層的
+  `~/.local`、`~/.local/opt` 建成 root 擁有：使用者自己 `sudo ./install.sh --user` 時會把這兩個目錄本身還給他
+  （不遞迴、不跟符號連結；`--for-user` 替別人裝時不修）。
+- 工具檢查不看 `--version` 的 GNU 字樣，改成實際執行 `sha256sum -c --quiet`、`mv -T`、`cp -a`、`readlink -f`
+  （Ubuntu 26.04 的 `sha256sum` 是 uutils）。容器測試在 `Sunshine/tests/portable/`。
 
 ## 8. 驗證
 

@@ -5,8 +5,9 @@
 # dash 的 set -e 在函式裡不會因為呼叫端寫了 `||` 就關掉，所以允許失敗的
 # 指令都寫成 `cmd || return`，避免移除或 setcap 失敗時整個腳本直接退出。
 #
-# 目標發行版都有 GNU coreutils，所以用了 POSIX 沒有、但那些系統都有的：
-#   readlink -f、cp -a、mv -T、sha256sum。BusyBox 的 mv 沒有 -T，本腳本會直接拒絕。
+# 用了 POSIX 沒有、但目標發行版都有的：readlink -f、cp -a、mv -T、sha256sum -c --quiet。
+# 不看 --version 印的名字（Ubuntu 25.10 起 coreutils 是 uutils，不印 GNU），而是在暫存目錄
+# 實際跑一次（probe_tools）。跑不出預期結果的實作（例如 BusyBox 的 mv 沒有 -T）才拒絕。
 #
 # 安裝根（一版一個目錄，再加上 current 符號連結）：
 #   系統模式          /opt/viplestream-server
@@ -61,6 +62,11 @@ PREVIOUS_SET=0
 PREVIOUS_CURRENT=
 PARTIAL=
 BACKUP=
+PROBE_DIR=
+PROBE_SHA=0
+PROBE_MV=0
+PROBE_CP=0
+PROBE_READLINK=0
 DEST=
 PREFIX=
 PREFIX_NEEDS_ROOT=0
@@ -81,6 +87,7 @@ USR_READONLY=0
 TARGET_USER=
 TARGET_HOME=
 CROSS_USER=0
+HOME_AS_USER=0
 VERSION=
 SCRIPT_DIR=
 SAVED_CMD=
@@ -151,6 +158,9 @@ cleanup() {
   if [ -n "$TMP_FILE" ]; then
     rm -f -- "$TMP_FILE" || true
   fi
+  if command -v probe_cleanup >/dev/null 2>&1; then
+    probe_cleanup || true
+  fi
   # 函式要等腳本讀到後面才存在。提早退出（例如參數錯誤）時不要呼叫。
   if command -v manifest_cleanup >/dev/null 2>&1; then
     manifest_cleanup || true
@@ -199,11 +209,12 @@ place() {
   return 0
 }
 
-# §REVIEW-1204 U027#1：root 替別的帳號安裝時（CROSS_USER=1），他家目錄裡的檔案操作一律以他的身分執行。
-# 用 root 做的話，他可以把路徑換成符號連結，讓 root 寫到、chown 到或刪到別的地方。
-# 其他情況（包含使用者自己 sudo 替自己安裝）直接執行，和以前一樣。
+# §REVIEW-1204 U027#1、靜態審查 #29／#30：以 root 執行、而且知道是替哪個帳號安裝時（HOME_AS_USER=1），
+# 他家目錄裡的檔案操作一律以他的身分執行。用 root 做的話，路徑可以被換成符號連結，讓 root 寫到、
+# chmod 到或刪到別的地方；建出來的目錄也會變成 root 擁有，之後他自己（自我更新）就寫不進去。
+# 使用者自己 `sudo ./install.sh` 也算（HOME_AS_USER=1、CROSS_USER=0）。不是 root 時直接執行。
 as_home_owner() {
-  if [ "$CROSS_USER" = 1 ]; then
+  if [ "$HOME_AS_USER" = 1 ]; then
     # 目前的目錄可能是他進不去的（例如 /root）。傳進來的路徑都是絕對路徑。
     (cd / && as_target_user "$@") || return $?
     return 0
@@ -212,13 +223,28 @@ as_home_owner() {
   return 0
 }
 
-# 把 stdin 寫進家目錄裡的檔案。`>` 是由目前的 shell 開檔，跨帳號時就是 root，所以改由他自己的 tee 開檔。
+# 把 stdin 寫進家目錄裡的檔案。`>` 是由目前的 shell 開檔，以 root 執行時就是 root，所以改由他自己的 tee 開檔。
 write_home_file() {
-  if [ "$CROSS_USER" = 1 ]; then
+  if [ "$HOME_AS_USER" = 1 ]; then
     as_home_owner tee -- "$1" > /dev/null || return $?
     return 0
   fi
   cat > "$1" || return $?
+  return 0
+}
+
+# 刪除家目錄安裝根裡的東西。平常以他的身分刪。舊版以 root 做使用者模式安裝會留下 root 擁有的樹，
+# 他自己刪不掉；只有他自己 sudo 執行（不是跨帳號）時才退回由 root 刪。跨帳號時不退回：
+# 那個帳號可以把上層目錄換成符號連結，讓 root 刪到別的地方。
+home_rm() {
+  if [ "$HOME_AS_USER" = 1 ] && [ "$CROSS_USER" != 1 ]; then
+    if as_home_owner rm "$@" 2>/dev/null; then
+      return 0
+    fi
+    rm "$@" || return $?
+    return 0
+  fi
+  as_home_owner rm "$@" || return $?
   return 0
 }
 
@@ -467,6 +493,9 @@ resolve_target_user() {
     if is_root && [ "$TARGET_USER" != "${SUDO_USER:-}" ] \
       && [ "$(id -u "$TARGET_USER")" != "${SUDO_UID:-${PKEXEC_UID:-}}" ]; then
       CROSS_USER=1
+    fi
+    if is_root; then
+      HOME_AS_USER=1
     fi
   fi
 }
@@ -779,7 +808,7 @@ safe_rm_install_path() {
   if [ "$PREFIX_NEEDS_ROOT" = 1 ]; then
     as_root rm -rf -- "$real_t" || return 1
   else
-    as_home_owner rm -rf -- "$real_t" || return 1
+    home_rm -rf -- "$real_t" || return 1
   fi
   return 0
 }
@@ -836,16 +865,76 @@ dpkg_installed() {
   [ "$status" = "install ok installed" ]
 }
 
-require_gnu_mv() {
-  if ! mv --version 2>/dev/null | head -n 1 | grep -q GNU; then
-    die "GNU coreutils mv is required (atomic symlink update uses mv -T)"
+probe_cleanup() {
+  if [ -z "$PROBE_DIR" ]; then
+    return 0
   fi
-  if ! readlink -f -- / >/dev/null 2>&1; then
-    die "readlink -f (GNU coreutils) is required"
+  # 只刪自己建的那幾個名字，不用 rm -rf。
+  rm -f -- "$PROBE_DIR/src/data" "$PROBE_DIR/src/sums" "$PROBE_DIR/src/link" \
+    "$PROBE_DIR/copy/data" "$PROBE_DIR/copy/sums" "$PROBE_DIR/copy/link" \
+    "$PROBE_DIR/cur" "$PROBE_DIR/cur.new" "$PROBE_DIR/out" || true
+  rmdir -- "$PROBE_DIR/src" "$PROBE_DIR/copy" "$PROBE_DIR/moved" "$PROBE_DIR/dir" 2>/dev/null || true
+  rmdir -- "$PROBE_DIR" 2>/dev/null || true
+  PROBE_DIR=
+}
+
+# 在暫存目錄實際跑一次本腳本與 layout-common.sh 會用到的非 POSIX 行為，結果放在 PROBE_*（1＝可用）。
+# 不看 --version 的字樣：GNU coreutils 與 uutils（Ubuntu 25.10 起的預設）都要能過，
+# 缺選項或行為不同的實作（BusyBox）則過不了。
+probe_tools() {
+  PROBE_SHA=0
+  PROBE_MV=0
+  PROBE_CP=0
+  PROBE_READLINK=0
+  probe_cleanup
+  PROBE_DIR=$(mktemp -d 2>/dev/null) || {
+    PROBE_DIR=
+    return 1
+  }
+  mkdir -- "$PROBE_DIR/src" "$PROBE_DIR/dir" || return 1
+  printf 'viple\n' > "$PROBE_DIR/src/data" || return 1
+
+  # sha256sum -c --quiet：內容相符時回 0 而且不印任何東西；內容被改過時回非 0。
+  if command -v sha256sum >/dev/null 2>&1; then
+    if (CDPATH= cd -P -- "$PROBE_DIR/src" && sha256sum -- data > sums) 2>/dev/null \
+      && (CDPATH= cd -P -- "$PROBE_DIR/src" && sha256sum -c --quiet sums) > "$PROBE_DIR/out" 2>&1 \
+      && [ ! -s "$PROBE_DIR/out" ]; then
+      printf 'changed\n' > "$PROBE_DIR/src/data"
+      if ! (CDPATH= cd -P -- "$PROBE_DIR/src" && sha256sum -c --quiet sums) >/dev/null 2>&1; then
+        PROBE_SHA=1
+      fi
+      printf 'viple\n' > "$PROBE_DIR/src/data"
+    fi
   fi
-  if ! cp --version 2>/dev/null | head -n 1 | grep -q GNU; then
-    die "GNU coreutils cp is required"
+
+  # readlink -f：解析出絕對路徑。
+  if [ "$(readlink -f -- / 2>/dev/null)" = / ] \
+    && ln -s data "$PROBE_DIR/src/link" 2>/dev/null \
+    && probe_real_dir=$(readlink -f -- "$PROBE_DIR/src" 2>/dev/null) \
+    && [ "$(readlink -f -- "$PROBE_DIR/src/link" 2>/dev/null)" = "$probe_real_dir/data" ]; then
+    PROBE_READLINK=1
   fi
+
+  # cp -a：遞迴複製，符號連結照原樣（不跟過去）。
+  if mkdir -- "$PROBE_DIR/copy" 2>/dev/null \
+    && cp -a -- "$PROBE_DIR/src"/. "$PROBE_DIR/copy"/ 2>/dev/null \
+    && [ -f "$PROBE_DIR/copy/data" ] && [ -L "$PROBE_DIR/copy/link" ]; then
+    PROBE_CP=1
+  fi
+
+  # mv -T：把符號連結本身換掉（不是搬進它指的目錄），以及目錄改名。current 的原子切換靠這個。
+  if ln -s dir "$PROBE_DIR/cur" 2>/dev/null \
+    && ln -s src "$PROBE_DIR/cur.new" 2>/dev/null \
+    && mv -Tf -- "$PROBE_DIR/cur.new" "$PROBE_DIR/cur" 2>/dev/null \
+    && [ -L "$PROBE_DIR/cur" ] && [ "$(readlink -- "$PROBE_DIR/cur" 2>/dev/null)" = src ] \
+    && [ ! -e "$PROBE_DIR/dir/cur.new" ] && [ ! -L "$PROBE_DIR/dir/cur.new" ] \
+    && mv -T -- "$PROBE_DIR/dir" "$PROBE_DIR/moved" 2>/dev/null \
+    && [ -d "$PROBE_DIR/moved" ] && [ ! -e "$PROBE_DIR/dir" ]; then
+    PROBE_MV=1
+  fi
+  rm -f -- "$PROBE_DIR/dir/cur.new" 2>/dev/null || true
+  probe_cleanup
+  return 0
 }
 
 run_checks() {
@@ -853,20 +942,24 @@ run_checks() {
   MISSES=0
   check_arch_libc
 
-  if command -v sha256sum >/dev/null 2>&1 && sha256sum --version 2>/dev/null | head -n 1 | grep -q GNU; then
-    note_ok "sha256sum: GNU coreutils"
+  probe_tools || true
+  if [ "$PROBE_SHA" = 1 ]; then
+    note_ok "sha256sum: sha256sum -c --quiet works"
   elif command -v sha256sum >/dev/null 2>&1; then
-    note_fail "sha256sum: found, but it is not GNU coreutils (this script uses sha256sum -c --quiet)"
+    note_fail "sha256sum: found, but 'sha256sum -c --quiet' did not behave as expected (cannot verify MANIFEST.sha256)"
   else
     note_fail "sha256sum: not found (cannot verify MANIFEST.sha256)"
   fi
 
-  if mv --version 2>/dev/null | head -n 1 | grep -q GNU \
-    && cp --version 2>/dev/null | head -n 1 | grep -q GNU \
-    && readlink -f -- / >/dev/null 2>&1; then
-    note_ok "coreutils: GNU mv, cp, and readlink -f"
+  if [ "$PROBE_MV" = 1 ] && [ "$PROBE_CP" = 1 ] && [ "$PROBE_READLINK" = 1 ]; then
+    note_ok "coreutils: mv -T, cp -a, and readlink -f work"
   else
-    note_fail "coreutils: GNU mv (mv -T), cp, and readlink -f are required"
+    probe_missing=
+    [ "$PROBE_MV" = 1 ] || probe_missing="$probe_missing mv -T"
+    [ "$PROBE_CP" = 1 ] || probe_missing="$probe_missing, cp -a"
+    [ "$PROBE_READLINK" = 1 ] || probe_missing="$probe_missing, readlink -f"
+    probe_missing=${probe_missing#,}
+    note_fail "coreutils: these did not behave as expected:${probe_missing} (BusyBox is not supported; install coreutils)"
   fi
 
   if [ -n "$VERSION" ]; then
@@ -1059,7 +1152,7 @@ copy_payload() {
     as_root chmod -R -- u=rwX,go=rX "$partial" || die "chmod failed"
     as_root chmod -- 755 "$partial/bin/viplestream-server" || die "chmod on the binary failed"
   else
-    if [ "$CROSS_USER" = 1 ]; then
+    if [ "$HOME_AS_USER" = 1 ]; then
       # 套件目錄可能只有 root 讀得到，所以由 root 讀、目標使用者寫。漏檔或截斷由下面的 verify_manifest 擋。
       (cd "$SCRIPT_DIR" && tar -cf - .) | as_home_owner tar -C "$partial" -xpf - || die "copy failed"
     else
@@ -1172,7 +1265,9 @@ try_cli_dir() {
   tmp=$dir/.viplestream-server.new.$$
   # §REVIEW-1204 U027#1：跨帳號時，家目錄裡的連結、以及指向他家目錄的連結都以他的身分建。
   # 這樣 /usr/local/bin 不會出現別人會執行、內容卻由他決定的指令。
-  if [ "$CROSS_USER" = 1 ] && { [ "$PREFIX_NEEDS_ROOT" != 1 ] || [ "$dir" != /usr/local/bin ]; }; then
+  # 自己 sudo 替自己裝時，/usr/local/bin 的連結照舊由 root 建，家目錄裡的連結以他的身分建。
+  if { [ "$CROSS_USER" = 1 ] && [ "$PREFIX_NEEDS_ROOT" != 1 ]; } \
+    || { [ "$HOME_AS_USER" = 1 ] && [ "$dir" != /usr/local/bin ]; }; then
     as_home_owner test -w "$dir" || return 1
     as_home_owner ln -sfn -- "$target" "$link" || return 1
     return 0
@@ -1385,21 +1480,8 @@ EOF
   fi
 }
 
-own_user_path() {
-  path=$1
-  if [ -L "$path" ]; then
-    warn "not changing ownership of a symlink: $path"
-    return 0
-  fi
-  # 跨帳號時檔案本來就是他自己建的，不需要（也不可以）由 root 去 chown 他能改的路徑。
-  if is_root && [ -n "$TARGET_USER" ] && [ "$CROSS_USER" != 1 ]; then
-    group=$(id -gn "$TARGET_USER")
-    chown -- "$TARGET_USER:$group" "$path" || warn "chown failed: $path"
-  fi
-}
-
-# 由外而內建立目錄。已存在的目錄不改擁有者。新建的目錄在以 root 執行時
-# 交給目標使用者。任一路徑若是符號連結就停下，避免寫入或 chown 跟著連結跑。
+# 由外而內建立目錄。已存在的目錄不改擁有者。以 root 執行時由目標使用者自己建（as_home_owner），
+# 所以不需要事後 chown。任一路徑若是符號連結就停下，避免寫入跟著連結跑。
 ensure_user_dirs() {
   for udir in "$@"; do
     if [ -L "$udir" ]; then
@@ -1414,7 +1496,6 @@ ensure_user_dirs() {
       continue
     fi
     as_home_owner mkdir -- "$udir" || die "cannot create $udir"
-    own_user_path "$udir"
   done
 }
 
@@ -1471,7 +1552,6 @@ WantedBy=graphical-session.target
 Alias=sunshine.service
 EOF
   as_home_owner chmod -- 644 "$unit_path" || die "chmod on the unit failed"
-  own_user_path "$unit_path"
   # 別名或 wants 若已是一般檔案就不要蓋掉。符號連結用 mv -T 換掉，不跟著連結寫入。
   alias_path=$unit_dir/$UNIT_ALIAS
   if [ -e "$alias_path" ] && [ ! -L "$alias_path" ]; then
@@ -1583,8 +1663,6 @@ Type=Application
 NoDisplay=true
 EOF
   as_home_owner chmod -- 644 "$desktop" "$terminal" || return 1
-  own_user_path "$desktop"
-  own_user_path "$terminal"
   info "Installed desktop files under $apps/."
 
   icon=$(find_first_file \
@@ -1598,7 +1676,6 @@ EOF
   elif [ -n "$icon" ]; then
     if write_home_file "$icon_dest" < "$icon"; then
       as_home_owner chmod -- 644 "$icon_dest" || warn "chmod failed: $icon_dest"
-      own_user_path "$icon_dest"
       info "Installed icon $icon_dest."
     else
       warn "could not copy the icon to $icon_dest"
@@ -1620,7 +1697,6 @@ EOF
         warn "not replacing symlink $dest_path"
       elif write_home_file "$dest_path" < "$src"; then
         as_home_owner chmod -- 644 "$dest_path" || warn "chmod failed: $dest_path"
-        own_user_path "$dest_path"
       else
         warn "could not copy $dest_name"
       fi
@@ -1646,7 +1722,7 @@ remove_our_symlink() {
   real_root=$(readlink -f -- "$PREFIX" 2>/dev/null || true)
   case "$real" in
     "$real_root"/*)
-      if [ "$CROSS_USER" = 1 ] && [ "$link" != /usr/local/bin/viplestream-server ]; then
+      if [ "$HOME_AS_USER" = 1 ] && [ "$link" != /usr/local/bin/viplestream-server ]; then
         as_home_owner rm -f -- "$link" || return 1
       elif [ -w "$(dirname -- "$link")" ] || is_root; then
         rm -f -- "$link" || return 1
@@ -1812,7 +1888,12 @@ do_uninstall() {
   remove_our_symlink /usr/local/bin/viplestream-server || UNINSTALL_PROBLEM=1
   if [ -d "$PREFIX" ]; then
     if [ -L "$PREFIX/current" ]; then
-      if [ "$CROSS_USER" = 1 ] || ! rm -f -- "$PREFIX/current"; then
+      if [ "$HOME_AS_USER" = 1 ] && [ "$PREFIX_NEEDS_ROOT" != 1 ]; then
+        if ! home_rm -f -- "$PREFIX/current"; then
+          warn "could not remove $PREFIX/current"
+          UNINSTALL_PROBLEM=1
+        fi
+      elif ! rm -f -- "$PREFIX/current"; then
         if ! place rm -f -- "$PREFIX/current"; then
           warn "could not remove $PREFIX/current"
           UNINSTALL_PROBLEM=1
@@ -1880,6 +1961,36 @@ do_uninstall() {
   return 0
 }
 
+# 舊版以 sudo 做使用者模式安裝時，全新的家目錄裡 ~/.local 與 ~/.local/opt 也會被建成 root 擁有
+# （mkdir -p 由 root 執行）。現在目錄改由使用者自己建，這兩層不修就永遠建不出安裝根，移除再裝也一樣。
+# 只在他自己 sudo 替自己裝時修（沒有跨過權限邊界）；只改這兩個目錄本身、不遞迴、不跟符號連結。
+repair_home_parents() {
+  if [ "$HOME_AS_USER" != 1 ] || [ "$CROSS_USER" = 1 ] || [ "$PREFIX_NEEDS_ROOT" = 1 ]; then
+    return 0
+  fi
+  if [ "$PREFIX" != "$TARGET_HOME/.local/opt/viplestream-server" ]; then
+    return 0
+  fi
+  rp_group=$(id -gn "$TARGET_USER" 2>/dev/null || true)
+  if [ -z "$rp_group" ]; then
+    return 0
+  fi
+  for rp_dir in "$TARGET_HOME/.local" "$TARGET_HOME/.local/opt"; do
+    if [ -L "$rp_dir" ] || [ ! -d "$rp_dir" ]; then
+      continue
+    fi
+    if [ "$(stat -c '%u' -- "$rp_dir" 2>/dev/null || true)" != 0 ]; then
+      continue
+    fi
+    if chown -h -- "$TARGET_USER:$rp_group" "$rp_dir"; then
+      info "$rp_dir was owned by root (left by an earlier install run with sudo); gave it back to $TARGET_USER."
+    else
+      warn "could not give $rp_dir back to $TARGET_USER"
+    fi
+  done
+  return 0
+}
+
 do_install() {
   if [ "$FROM_PACKAGE" != 1 ]; then
     migrate_dpkg
@@ -1894,9 +2005,17 @@ do_install() {
     DEST=$SCRIPT_DIR
   else
     DEST=$PREFIX/$VERSION
-    place mkdir -p -- "$PREFIX"
-    if [ "$CROSS_USER" = 1 ] && [ "$PREFIX_NEEDS_ROOT" != 1 ] && ! as_home_owner test -w "$PREFIX"; then
-      die "$TARGET_USER cannot write to $PREFIX (an earlier install may have left it owned by root). Remove it, or run install.sh with sudo from that account."
+    repair_home_parents
+    if ! place mkdir -p -- "$PREFIX"; then
+      if [ "$PREFIX_NEEDS_ROOT" != 1 ]; then
+        die "cannot create $PREFIX. If an earlier install was run with sudo, ~/.local or ~/.local/opt may be owned by root: run 'sudo ./install.sh --user' once from this account to repair them, or fix the ownership yourself."
+      fi
+      die "cannot create $PREFIX"
+    fi
+    if [ "$HOME_AS_USER" = 1 ] && [ "$PREFIX_NEEDS_ROOT" != 1 ] && ! as_home_owner test -w "$PREFIX"; then
+      # 靜態審查 #30：舊版以 root 做使用者模式安裝時，這個目錄會留成 root 擁有。這裡不代為 chown -R
+      # （那是 root 在他能動手腳的目錄裡遞迴改擁有者），請管理員自己移除後重跑。
+      die "$TARGET_USER cannot write to $PREFIX (an earlier install run as root may have left it owned by root). Remove that directory as root ('sudo ./install.sh --user --uninstall' from that account does it), then run install.sh again."
     fi
     copy_payload
   fi
@@ -1989,7 +2108,7 @@ main() {
 
   if [ "$ACTION" = uninstall ]; then
     if ! readlink -f -- / >/dev/null 2>&1; then
-      die "readlink -f (GNU coreutils) is required"
+      die "readlink -f is required"
     fi
     if do_uninstall; then
       SUCCESS=1
@@ -1997,8 +2116,6 @@ main() {
     fi
     exit 1
   fi
-
-  require_gnu_mv
 
   run_checks || true
   if [ "$FAILS" -gt 0 ]; then
