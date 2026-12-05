@@ -422,14 +422,25 @@ namespace xrsynth {
     // ---------------------------------------------------------------- §VR-MODES：這一格為什麼沒有補出來的影像
 
     // 正在補幀、同一張真的影像卻又顯示了一格（xrrate::Window::bareRep）時，這一張「沒有補出來的那一半」的原因。
-    // 影像 render thread 在每一張影像上記一個、frame thread 在那一格讀；只用在 [VIPLE-VR-MODE] 每 10 秒那一行的分項，
-    // 不進任何判斷（使用者看到的都是「真的畫面多停一格」，照樣算停頓）。
+    // 影像 render thread 在每一張影像上記一個、frame thread 在那一格讀；用在 [VIPLE-VR-MODE] 每 10 秒那一行的分項，
+    // 以及決定這一格算不算進模式表的判斷（bareJudged()：只有 Reuse 不算，其餘使用者看到的都是「真的畫面多停一格」、
+    // 照樣算停頓）。
     //   Pending：補幀那一批還沒做完（影像到得晚、或補幀運算趕不上這一格）
-    //   Skipped：這一張決定不補——下一張已經在等（§VR-SYNTH-BUSY）或要用的 swapchain 影像剛被送出去（§VR-SWAP-REUSE）。
-    //            兩種都是影像擠在一起到
+    //   Skipped：這一張決定不補——下一張已經在等（§VR-SYNTH-BUSY；補幀運算來不及）
     //   Vectors：要用 host 的協力向量，這一張的向量沒收到，或前一張的沒收到所以這一張沒得核對（§VR-SYNTH-SRVREF）
     //   Other  ：其餘（兩張不連續、轉頭太多、暖機、host 表示這一張不給向量、上傳或 shader 失敗、這一張根本不能補）
-    enum class NoSynth : uint8_t { None = 0, Pending, Skipped, Vectors, Other };
+    //   Reuse  ：這一張決定不補——要用的 swapchain 影像剛被送出去（§VR-SWAP-REUSE，2.0.437 從 Skipped 分出來）。
+    //            這是我們自己為了避開閃一格選擇不補的，不是線路撐不住的訊號
+    enum class NoSynth : uint8_t { None = 0, Pending, Skipped, Vectors, Other, Reuse };
+
+    // 這一格（沒有補幀可顯示）算不算進模式表的判斷（往下、平靜、試升失敗都用 Window::bareRep）。2.0.436 真頭盔：
+    // §VR-SWAP-REUSE 略過的格和 §VR-SYNTH-BUSY 的記成同一種，佔了 bare 的大半，144/72＋補幀三次往下與唯一一次試升
+    // 失敗全部是 bare 46～101（長停頓只有 4～11），那個模式只撐 30～45 秒。§VR-SWAP-REUSE 的格改記在
+    // Window::bareReuse（只給 log）
+    constexpr bool bareJudged(NoSynth why)
+    {
+        return why != NoSynth::Reuse;
+    }
 
     // 補幀那一批做完之後、沒有補成（synthOk＝false）時的原因。wantsHostVectors＝這一場用 host 的向量；
     // haveVectors＝這一張的向量查得到（不含 host 明說「這一張沒有」的標記）；repeatMarker＝這一張是 host 重送上一張
@@ -443,19 +454,22 @@ namespace xrsynth {
 
     // frame thread 的分項計數（每 10 秒印一次後歸零）
     struct BareBy {
-        uint32_t vectors = 0, pending = 0, skipped = 0, other = 0;
+        uint32_t vectors = 0, pending = 0, skipped = 0, other = 0, reuse = 0;
         void add(NoSynth why)
         {
             switch (why) {
                 case NoSynth::Vectors: ++vectors; break;
                 case NoSynth::Pending: ++pending; break;
                 case NoSynth::Skipped: ++skipped; break;
+                case NoSynth::Reuse: ++reuse; break;
                 default: ++other; break;
             }
         }
-        // 「影像晚到」＝還沒做完＋決定不補
-        uint32_t late() const { return pending + skipped; }
-        uint32_t total() const { return vectors + pending + skipped + other; }
+        // 「影像晚到」＝還沒做完＋決定不補（兩種）
+        uint32_t late() const { return pending + skipped + reuse; }
+        uint32_t total() const { return vectors + pending + skipped + other + reuse; }
+        // 進模式表判斷的那些（bareJudged()）
+        uint32_t judged() const { return total() - reuse; }
     };
 
 }  // namespace xrsynth

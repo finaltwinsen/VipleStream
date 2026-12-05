@@ -51,6 +51,9 @@ namespace xrrate {
         // §VR-MODES（2026-12-05 查核後）：補幀模式用的兩個訊號——使用者真的看得到的停頓。AutoRate 自己的判斷不看這兩個
         uint32_t holds = 0;      // 預期外的重複連續 ≥ kHoldRunSlots 格的段數（扣掉 host 沒出的；斷流、等補包的那幾段也算）
         uint32_t bareRep = 0;    // 正在補幀、這一格卻沒有補出來的影像可顯示（同一張真的影像再顯示一格）的格數
+        // 同樣是沒有補幀可顯示的格，但原因是 §VR-SWAP-REUSE 自己決定不補（xrsynth::NoSynth::Reuse）：不在 bareRep 裡、
+        // 不進任何判斷，只給 log
+        uint32_t bareReuse = 0;
     };
 
     // §VR-RATE-CAUSE-HOST：從每一張解出來的影像（依解碼順序，被跳過沒顯示的也要給）算「host 累計少出了幾個顯示格」。
@@ -244,9 +247,10 @@ namespace xrrate {
         //（§VR-RATE-CAUSE，只在預期外的重複格有意義）；repairReleased＝這一張新影像是被補包拖晚、剛放行的
         //（§VR-REPAIR-WAN，只在 newFrame 時有意義）；hostSlots＝這一張新影像與上一張顯示的影像之間 host 少出了幾格
         //（§VR-RATE-CAUSE-HOST，HostCadence 的累計值相減；只在 newFrame 時有意義）；bare＝正在補幀、這一格不是新影像、
-        // 也沒有補出來的影像可顯示（§VR-MODES；只在 !newFrame 時有意義）
+        // 也沒有補出來的影像可顯示（§VR-MODES；只在 !newFrame 時有意義）；bareReuse＝同樣是沒有補幀可顯示的格，但是
+        // §VR-SWAP-REUSE 自己決定不補的（呼叫端這時 bare 給 false：兩個不會同時成立；只計數、不進判斷）
         void onSlot(bool newFrame, uint64_t nowUs, bool headsetLate = false, bool repairReleased = false, uint32_t hostSlots = 0,
-                    bool bare = false)
+                    bool bare = false, bool bareReuse = false)
         {
             if (m_StartUs == 0) {
                 reset(nowUs);
@@ -268,6 +272,9 @@ namespace xrrate {
                 if (bare && m_RunUnexpected <= kShortRunSlots) {
                     // 長的停頓（斷流）裡只算前幾格：那一段已經記成一次 holds／stalls，不讓它把 bareRep 灌滿
                     ++m_Cur.bareRep;
+                }
+                else if (bareReuse && m_RunUnexpected <= kShortRunSlots) {
+                    ++m_Cur.bareReuse;
                 }
             }
             ++m_Cur.slotCount;

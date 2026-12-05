@@ -713,7 +713,8 @@ private:
     bool m_RateHostCumValid = false;
     bool m_RateHostEpisode = false;
     // §VR-MODES（frame thread）：這一格顯示的是不是補出來的那一半（XrVideo::Current::synthShown）。正在補幀、這一格
-    // 不是新影像、卻也沒有補出來的影像可顯示＝AutoRate 的 Window::bareRep（補幀模式「撐不住」的訊號之一）
+    // 不是新影像、卻也沒有補出來的影像可顯示＝AutoRate 的 Window::bareRep（補幀模式「撐不住」的訊號之一；
+    // §VR-SWAP-REUSE 自己決定不補的格除外，記在 Window::bareReuse）
     bool m_RateSynthShown = false;
     // §VR-MODES：這一格沒有補幀可顯示時的原因（XrVideo::Current::noSynthWhy），與每 10 秒的分項計數
     uint8_t m_RateNoSynthWhy = 0;

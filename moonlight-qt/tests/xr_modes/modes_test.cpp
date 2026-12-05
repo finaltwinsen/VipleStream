@@ -83,6 +83,8 @@ struct Sim {
     std::vector<ModeLadder::Step> steps;
     std::vector<std::string> msgs;
     int hzSteps = 0, divSteps = 0;
+    // window() 交出去的每個視窗另外帶這麼多「§VR-SWAP-REUSE 自己決定不補的格」（Window::bareReuse；不進判斷）
+    uint32_t reuseEach = 0;
 
     explicit Sim(const ModeLadder::Caps& caps_, bool manual = false, const ModeRow* table = xrrate::kModeTable,
                  int rows = xrrate::kModeRows)
@@ -149,7 +151,20 @@ struct Sim {
         w.headsetRep = headset;
         w.holds = holds;
         w.bareRep = bare;
+        w.bareReuse = reuseEach;
         w.slotCount = 700;
+        L.onWindow(w, nowUs);
+        tick();
+    }
+    // 過 5 秒並交一個 AutoRate 實際結算出來的視窗（端到端的案例用）
+    void windowFrom(const xrrate::Window& w, int qpX10)
+    {
+        for (int i = 0; i < 50; ++i) {
+            tick();
+            if (i % 10 == 9 && qpX10 > 0) {
+                L.onQp(qpX10, nowUs);
+            }
+        }
         L.onWindow(w, nowUs);
         tick();
     }
@@ -1228,6 +1243,172 @@ void testBareBy()
     by.add(NoSynth::None);  // 讀到的時候剛好換了一張：算其他
     CHECK(by.vectors == 2 && by.pending == 1 && by.skipped == 1 && by.other == 2 && by.late() == 2 && by.total() == 6,
           "vectors=%u pending=%u skipped=%u other=%u", by.vectors, by.pending, by.skipped, by.other);
+    // 2.0.437：§VR-SWAP-REUSE 自己決定不補的格另外一欄，只有它不進判斷
+    by.add(NoSynth::Reuse);
+    by.add(NoSynth::Reuse);
+    by.add(NoSynth::Reuse);
+    CHECK(by.reuse == 3 && by.skipped == 1 && by.late() == 5 && by.total() == 9 && by.judged() == 6, "reuse=%u skipped=%u judged=%u",
+          by.reuse, by.skipped, by.judged());
+    CHECK(!xrsynth::bareJudged(NoSynth::Reuse), "our own swapchain skip is not a sign of a line that cannot keep up");
+    CHECK(xrsynth::bareJudged(NoSynth::Skipped) && xrsynth::bareJudged(NoSynth::Vectors) && xrsynth::bareJudged(NoSynth::Pending) &&
+              xrsynth::bareJudged(NoSynth::Other) && xrsynth::bareJudged(NoSynth::None),
+          "everything else still counts (the user sees the real picture held for one more slot)");
+}
+
+// 2.0.437：§VR-SWAP-REUSE 自己略過補幀的格不算進模式表的判斷（往下、平靜、試升失敗三處）。
+// 2.0.436 真頭盔：144/72＋補幀三次往下與唯一一次試升失敗全部是沒有補幀的格 46～101／15 秒（長停頓 4～11），其中大半是
+// 這一種；那個模式只撐 30～45 秒。補幀運算來不及（Skipped）與向量沒到（Vectors）照舊算。
+
+// 半速＋補幀、144 Hz 的一段串流：每 perNoSynth 張有一張沒補成（原因 why），經過 XrContext 那兩行的分類餵給 AutoRate，
+// 結算出來的視窗交給 sink。每 10 張另有一張晚一格到（補出來的那一格多停一格：不是 bare）
+template <typename Sink>
+void feedSynthStream(AutoRate& a, uint64_t& now, int frames, int perNoSynth, xrsynth::NoSynth why, Sink&& sink)
+{
+    for (int f = 0; f < frames; ++f) {
+        const bool noSynth = perNoSynth > 0 && f % perNoSynth == perNoSynth / 2;
+        // xrcontext.cpp：bare＝不是新影像、正在補幀、沒有補出來的影像可顯示；算不算看原因
+        const bool bareCounts = noSynth && xrsynth::bareJudged(why);
+        const bool bareReuse = noSynth && !bareCounts;
+        now += 6944;
+        a.onSlot(true, now);
+        now += 6944;
+        a.onSlot(false, now, false, false, 0, bareCounts, bareReuse);
+        if (f % 10 == 9) {
+            now += 6944;
+            a.onSlot(false, now, false, false, 0, false, false);
+        }
+        xrrate::Window w;
+        if (a.takeWindow(&w)) {
+            sink(w);
+        }
+    }
+}
+
+AutoRate halfRateExternal(uint64_t now)
+{
+    AutoRate a;
+    a.reset(now);
+    a.setExternal(true);
+    a.forceDown(false);
+    a.poll(now);
+    a.onApplied(2, true, now);
+    return a;
+}
+
+void testReuseNotJudged()
+{
+    using xrsynth::NoSynth;
+    // 1. AutoRate 的計數：Reuse 進 bareReuse、不進 bareRep；其餘照舊進 bareRep
+    {
+        uint64_t now = 100 * kSec;
+        AutoRate a = halfRateExternal(now);
+        uint32_t bare = 0, reuse = 0, wins = 0;
+        feedSynthStream(a, now, 72 * 60, 12, NoSynth::Reuse, [&](const xrrate::Window& w) {
+            ++wins;
+            bare += w.bareRep;
+            reuse += w.bareReuse;
+        });
+        CHECK(wins >= 8 && bare == 0 && reuse >= wins * 25, "reuse skips: bareRep=%u bareReuse=%u in %u windows", bare, reuse, wins);
+        now = 100 * kSec;
+        AutoRate b = halfRateExternal(now);
+        bare = reuse = wins = 0;
+        feedSynthStream(b, now, 72 * 60, 12, NoSynth::Skipped, [&](const xrrate::Window& w) {
+            ++wins;
+            bare += w.bareRep;
+            reuse += w.bareReuse;
+        });
+        CHECK(wins >= 8 && reuse == 0 && bare >= wins * 25, "busy skips: bareRep=%u bareReuse=%u in %u windows", bare, reuse, wins);
+        // 長停頓裡 bareReuse 也只數前幾格（和 bareRep 同一個算法）
+        now = 100 * kSec;
+        AutoRate c = halfRateExternal(now);
+        uint32_t maxReuse = 0;
+        for (int f = 0; f < 72 * 60; ++f) {
+            now += 6944;
+            c.onSlot(true, now);
+            const int n = f % 200 == 199 ? 60 : 1;
+            for (int e = 0; e < n; ++e) {
+                now += 6944;
+                c.onSlot(false, now, false, false, 0, false, n > 1);
+            }
+            xrrate::Window w;
+            if (c.takeWindow(&w)) {
+                maxReuse = (std::max)(maxReuse, w.bareReuse);
+                CHECK(w.bareRep == 0, "nothing judged");
+            }
+        }
+        CHECK(maxReuse >= 1 && maxReuse <= 2 * (AutoRate::kShortRunSlots + 2), "a long stall adds at most a few: %u", maxReuse);
+    }
+    // 2. 往下（端到端）：144/72＋補幀、每 12 張有一張沒補成（每 5 秒約 30 格，15 秒約 90 格＝2.0.436 那幾次的量）。
+    //    原因是 §VR-SWAP-REUSE → 3 分鐘都不往下（平靜滿 60 秒之後還會往上試 120/120）；同樣的量原因是補幀運算來不及
+    //    或向量沒到 → 照舊往下
+    for (const NoSynth why : {NoSynth::Reuse, NoSynth::Skipped, NoSynth::Vectors, NoSynth::Pending, NoSynth::Other}) {
+        Sim s(caps(144));
+        s.startAt(144.0f, 2);
+        CHECK(s.cur() == "144/72+synth", "starts at %s", s.cur().c_str());
+        uint64_t now = 100 * kSec;
+        AutoRate a = halfRateExternal(now);
+        uint32_t maxBare = 0, maxReuse = 0;
+        feedSynthStream(a, now, 72 * 180, 12, why, [&](const xrrate::Window& w) {
+            maxBare = (std::max)(maxBare, w.bareRep);
+            maxReuse = (std::max)(maxReuse, w.bareReuse);
+            if (s.cur() == "144/72+synth") {
+                s.windowFrom(w, 260);
+            }
+        });
+        s.settle();
+        if (why == NoSynth::Reuse) {
+            CHECK(s.cur() == "120/120" && s.L.downs() == 0 && s.L.ups() == 1,
+                  "reuse skips (%u per window) do not move the mode down, and the line counts as calm: %s downs=%u ups=%u", maxReuse,
+                  s.cur().c_str(), s.L.downs(), s.L.ups());
+            CHECK(maxBare == 0 && maxReuse >= 25, "per window: bare=%u reuse=%u", maxBare, maxReuse);
+        }
+        else {
+            CHECK(s.cur() == "90/45+synth" && s.L.downs() == 1, "why=%d (%u bare per window) still moves the mode down: %s downs=%u",
+                  static_cast<int>(why), maxBare, s.cur().c_str(), s.L.downs());
+            CHECK(s.said("slots with no synthesized frame=") && s.said("own swapchain skips 0, not judged"), "the reason line names both counts");
+        }
+    }
+    // 3. 往下的那一行把兩種數字都印出來（reuse 很多、另外真的撐不住時）
+    {
+        Sim s(caps(144));
+        s.startAt(144.0f, 2);
+        s.reuseEach = 31;
+        s.until("90/45+synth", 10, 60, 260, 0, 16);
+        CHECK(s.cur() == "90/45+synth" && s.said("slots with no synthesized frame=48") && s.said("own swapchain skips 93, not judged"),
+              "both counts in the step line: %s", s.cur().c_str());
+    }
+    // 4. 試升：到位後每個視窗 reuse 30 格、其餘 6 格（長停頓 2 段）→ 不算失敗、撐過試升期；同樣 30 格是算數的那一種 → 失敗
+    {
+        Sim s(caps(144));
+        toProbeFromBottom(s);
+        CHECK(s.cur() == "144/72+synth" && s.L.probing(s.nowUs), "on trial: %s", s.cur().c_str());
+        s.reuseEach = 30;
+        s.windows(14, 60, 280, 2, 6);
+        CHECK(s.cur() == "144/72+synth" && s.L.probeFails() == 0 && !s.L.probing(s.nowUs),
+              "reuse skips do not fail the trial: %s probeFails=%u", s.cur().c_str(), s.L.probeFails());
+        Sim t(caps(144));
+        toProbeFromBottom(t);
+        t.window(60, 280, 0, 0, 0, 0);  // 換面板後的第一個視窗（不算）
+        t.windows(2, 60, 280, 2, 30);
+        t.settle();
+        CHECK(t.cur() == "90/45+synth" && t.L.probeFails() == 1, "the same count of judged slots does: %s probeFails=%u", t.cur().c_str(),
+              t.L.probeFails());
+    }
+    // 5. 平靜：在底（90/45＋補幀）每個視窗 reuse 30 格、其餘 4 格 → 照樣算平靜、會試升；30 格是算數的那一種 → 不試升
+    {
+        Sim s(caps(144));
+        s.reuseEach = 30;
+        toProbeFromBottom(s);
+        CHECK(s.cur() == "144/72+synth" && s.L.ups() == 1, "calm despite reuse skips: %s ups=%u", s.cur().c_str(), s.L.ups());
+        Sim t(caps(144));
+        t.windows(4, 2, 200);
+        t.bad(30, 200);
+        t.settle();
+        CHECK(t.cur() == "90/45+synth", "at the bottom: %s", t.cur().c_str());
+        const uint32_t upsBefore = t.L.ups();
+        t.windows(60, 12, 250, 0, 30);
+        CHECK(t.cur() == "90/45+synth" && t.L.ups() == upsBefore, "30 judged slots per window is not calm: %s", t.cur().c_str());
+    }
 }
 
 // AutoRate／HzLadder 的新入口
@@ -1340,6 +1521,7 @@ int main()
     testPanelSettleWindow();
     testQualityCheck();
     testBareBy();
+    testReuseNotJudged();
     testCapsChanges();
     testManual();
     testUserExampleOrder();

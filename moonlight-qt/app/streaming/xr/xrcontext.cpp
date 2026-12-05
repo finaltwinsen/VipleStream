@@ -4724,12 +4724,14 @@ void XrContext::pcvrRateSlot(bool newFrame, uint64_t nowUs, uint32_t periodUs, u
     // §VR-MODES：正在補幀（自動半速的那一段）、這一格不是新影像、也沒有補出來的影像可顯示（這一張沒補成、或補幀運算
     // 趕不上）＝同一張真的影像再顯示一格。補出來的那一格多停一格（影像晚一格到）不算在這裡
     const bool bare = !newFrame && m_SynthGate.on() && !m_RateSynthShown;
+    // §VR-SWAP-REUSE 自己決定不補的那一格不算進判斷（2.0.437；理由見 xrsynth::bareJudged），另外記在 Window::bareReuse
+    const bool bareCounts = bare && xrsynth::bareJudged(static_cast<xrsynth::NoSynth>(m_RateNoSynthWhy));
     if (bare) {
-        // 分原因只給 [VIPLE-VR-MODE] 每 10 秒那一行用；判斷照舊看 Window::bareRep（不分原因）。這裡每一格都數，
-        // 長停頓裡 bareRep 只數前幾格，所以兩個數字不會完全相同
+        // 分原因給 [VIPLE-VR-MODE] 每 10 秒那一行用；判斷看 Window::bareRep（reuse 以外的都算，不再細分）。這裡每一格
+        // 都數，長停頓裡 bareRep 只數前幾格，所以兩個數字不會完全相同
         m_ModesBareBy.add(static_cast<xrsynth::NoSynth>(m_RateNoSynthWhy));
     }
-    m_RateAuto.onSlot(newFrame, nowUs, headsetLate, repairReleased, hostSlots, bare);
+    m_RateAuto.onSlot(newFrame, nowUs, headsetLate, repairReleased, hostSlots, bareCounts, bare && !bareCounts);
     // §VR-RATE-CAUSE-HOST：host 持續沒出畫格的那一段，開始與結束各印一行（不降半速，只記錄）。
     // 開始：最近 15 秒 host 的格數達到降速門檻、而且佔預期外重複的七成以上；結束：降到門檻的一半以下（遲滯）
     if (newFrame) {
@@ -5092,21 +5094,24 @@ void XrContext::pcvrRateHzSlot(uint64_t nowUs, uint32_t periodUs)
             // bare＝沒有補幀可顯示的格（補幀的模式看後兩個）
             const xrrate::Window& w5 = m_RateAuto.lastWindow();
             // bareBy＝最近 10 秒沒有補幀可顯示的格，分原因：vectors＝host 的協力向量沒到（這一張的、或前一張的所以沒得核對）、
-            // pending＝補幀那一批還沒做完、skipped＝影像擠在一起到所以這一張決定不補、other＝其餘。後兩個加起來是「影像晚到」。
+            // pending＝補幀那一批還沒做完、skipped＝下一張已經在等所以這一張決定不補（§VR-SYNTH-BUSY）、other＝其餘。
+            // 行尾的 reuse＝§VR-SWAP-REUSE 自己決定不補的格（2.0.436 以前算在 skipped 裡）：不進模式表的判斷，win5s 的
+            // bare 與往下／試升那幾行的數字都不含它；bareReuse5s＝最近一個 5 秒視窗裡的那一種（和 win5s bare 同一個算法）。
             // 新欄位一律加在行尾（既有的解析工具照欄位名稱找）
             const xrsynth::BareBy by = m_ModesBareBy;
             m_ModesBareBy = xrsynth::BareBy();
             m_AsyncLog.postf("[VIPLE-VR-MODE] 10s mode=%s (%d of %d)%s actual=%.1f Hz div=%d qp5s=%.1f win5s rep=%u holds=%u bare=%u stalls=%u | "
                              "downs=%u ups=%u probeFails=%u "
                              "bottomHolds=%u panelSwitches=%u cheapSwitches=%u stepFails=%u lastSwitch=%u ms probing=%d | "
-                             "bareBy10s vectors=%u pending=%u skipped=%u other=%u | panelSkips=%u qualityDown=%s qualityReverts=%u",
+                             "bareBy10s vectors=%u pending=%u skipped=%u other=%u | panelSkips=%u qualityDown=%s qualityReverts=%u | "
+                             "reuse=%u bareReuse5s=%u",
                              xrrate::ModeLadder::name(m_Modes.target()).s, m_Modes.index() + 1, m_Modes.count(),
                              m_Modes.inFlight() ? " (switching)" : "", static_cast<double>(m_RateHz.hostHz()), appliedDiv,
                              m_Modes.lastWindowQpX10() / 10.0, w5.shortRep, w5.holds, w5.bareRep, w5.stalls, m_Modes.downs(), m_Modes.ups(), m_Modes.probeFails(), m_Modes.bottomHolds(),
                              m_Modes.panelSwitches(), m_Modes.cheapSwitches(), m_Modes.stepFails(), m_Modes.lastSwitchMs(),
                              m_Modes.probing(nowUs) ? 1 : 0, by.vectors, by.pending, by.skipped, by.other, m_Modes.panelSkips(),
                              m_Modes.qualityDownOff() ? "off" : (m_Modes.qualityCheckPending() ? "checking" : "on"),
-                             m_Modes.qualityReverts());
+                             m_Modes.qualityReverts(), by.reuse, w5.bareReuse);
         }
     }
     else if (m_ModesOn) {

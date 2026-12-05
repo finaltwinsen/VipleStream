@@ -2045,7 +2045,8 @@ bool XrVideo::renderNewFrame(AVFrame* frame, uint32_t mboxUs, bool immersive)
             pl_unmap_avframe(g, &mapped);
             av_frame_free(&frame);
             m_ReuseSkip.fetch_add(1, std::memory_order_relaxed);
-            m_NoSynthWhy.store(static_cast<uint8_t>(xrsynth::NoSynth::Skipped), std::memory_order_relaxed);
+            // 和 §VR-SYNTH-BUSY 分開記：這一格不算進模式表的判斷（xrsynth::bareJudged）
+            m_NoSynthWhy.store(static_cast<uint8_t>(xrsynth::NoSynth::Reuse), std::memory_order_relaxed);
             return true;
         }
     }

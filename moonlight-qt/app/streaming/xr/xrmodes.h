@@ -36,6 +36,10 @@
 //       2 個各 ≥ 4；或 (b) 沒有補出來的影像可顯示的格數（Window::bareRep，同一張真的影像再顯示一格，和 1:1 的重複格是
 //       同一種停頓）：合計 ≥ 45、至少 2 個各 ≥ 10。量測的線路每 15 秒 (a) 0～8、(b) 0～18；12-05 晚上線路差的幾場
 //       144/72＋補幀 (a) 22～70。
+//       (b) 不含 §VR-SWAP-REUSE 自己決定不補的格（2.0.437；Window::bareReuse，往下、平靜、試升失敗三處都不看）：那是
+//       我們為了避開閃一格選擇不補的，不是線路撐不住的訊號。2.0.436 真頭盔把它算進去，144/72＋補幀三次往下與唯一一次
+//       試升失敗全部是 (b) 46～101（(a) 只有 4～11），那個模式只撐 30～45 秒。補幀運算來不及（§VR-SYNTH-BUSY）、host 的
+//       向量沒到的格照樣算。
 //     兩種都一樣：3 個視窗裡有中斷（斷流 ≥ 3 次）就不判（降了也救不了）；重複格七成以上是影像到了來不及顯示＝頭盔
 //       跟不上，照樣往下，但那個模式 5 分鐘後才再試。
 //   畫質（最近 4 個視窗有 3 個 QP ≥ 31）——只有兩種情況才往下：
@@ -435,6 +439,7 @@ namespace xrrate {
             x.headsetRep = w.headsetRep;
             x.holds = w.holds;
             x.bare = w.bareRep;
+            x.bareReuse = w.bareReuse;
             x.qpX10 = m_QpCount >= static_cast<uint32_t>(kMinQpSamples) ? static_cast<int>(m_QpSum / m_QpCount) : 0;
             m_QpSum = 0;
             m_QpCount = 0;
@@ -665,6 +670,7 @@ namespace xrrate {
     private:
         struct Win {
             uint32_t shortRep = 0, stalls = 0, headsetRep = 0, holds = 0, bare = 0;
+            uint32_t bareReuse = 0;  // §VR-SWAP-REUSE 自己決定不補的格：只印在 log，任何判斷都不看
             int qpX10 = 0;
         };
         struct Fail {
@@ -772,7 +778,7 @@ namespace xrrate {
 
         // 最近 n 個視窗的合計
         struct Sums {
-            uint32_t shortRep = 0, headset = 0, holds = 0, bare = 0;
+            uint32_t shortRep = 0, headset = 0, holds = 0, bare = 0, bareReuse = 0;
         };
         Sums sums(int n) const
         {
@@ -782,6 +788,7 @@ namespace xrrate {
                 t.headset += hist(i).headsetRep;
                 t.holds += hist(i).holds;
                 t.bare += hist(i).bare;
+                t.bareReuse += hist(i).bareReuse;
             }
             return t;
         }
@@ -913,15 +920,18 @@ namespace xrrate {
 
         // log 用：最近 15 秒的訊號寫成一段
         struct Text {
-            char s[128];
+            char s[176];
         };
         Text signalText(const Mode& cur) const
         {
             Text t {};
             const Sums x = sums(3);
             if (cur.synth) {
-                std::snprintf(t.s, sizeof(t.s), "last 15 s: long holds=%u, slots with no synthesized frame=%u (late repeats %u, not judged)",
-                              x.holds, x.bare, x.shortRep);
+                // 行尾的 swapchain skips＝§VR-SWAP-REUSE 自己決定不補的格（不在前面那個數字裡）
+                std::snprintf(t.s, sizeof(t.s),
+                              "last 15 s: long holds=%u, slots with no synthesized frame=%u (late repeats %u, not judged; own swapchain "
+                              "skips %u, not judged)",
+                              x.holds, x.bare, x.shortRep, x.bareReuse);
             }
             else {
                 std::snprintf(t.s, sizeof(t.s), "short repeats last 15 s=%u (headset %u)", x.shortRep, x.headset);
