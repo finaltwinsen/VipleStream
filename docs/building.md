@@ -364,6 +364,49 @@ build_moonlight.cmd                         :: 重 build
 
 更詳細的除錯步驟見 `docs/versioning.md`。
 
+### 情境 F：發佈前檢查（介面翻譯、VC 執行元件）
+
+這兩項由 `bash scripts/release/update_e2e.sh pre <版號>` 一起檢查（結果檔裡的 `i18n` 與 `client-vcruntime` 兩行），
+有一項 FAIL 就不可以 `gh release`。也可以單獨跑。
+
+**介面翻譯**（2.0.417 帶著 18 句沒翻的字發佈之後加的）：
+
+```cmd
+python scripts\i18n\qstr_gap.py --gate
+```
+
+逐語系檢查三件事，任何一個語系有缺就印 `RESULT=FAIL`、結束碼 1：
+
+| 欄位 | 意思 | 怎麼補 |
+|---|---|---|
+| `missing` | 程式裡 `qsTr()`／`tr()`／`QT_TRANSLATE_NOOP()` 的原文，在 `languages/qml_<語系>.ts` 沒有條目 | 在 `moonlight-qt\app` 跑 `"%QT_DIR%\bin\lupdate.exe" -locations absolute -disable-heuristic similartext -no-obsolete app.pro`，再補翻 |
+| `unfinished` | `.ts` 的條目是 `type="unfinished"` 或譯文空白 | 補翻（`scripts/i18n/trtools.py` 的 `export`／`validate`／`import`） |
+| `stale-qm` | `.ts` 已翻好，但 `.qm` 裡沒有那句譯文 | 每個 `.ts` 跑 `"%QT_DIR%\bin\lrelease.exe" -silent qml_<語系>.ts -qm qml_<語系>.qm` |
+
+`.qm` 進 git、由 `resources.qrc` 嵌進執行檔，**建置不會自己產生**，所以補完翻譯一定要重跑 `lrelease` 再建置。
+`lupdate` 不認得 `ckb`：先把 `qml_ckb.ts` 的 `language="ckb"` 暫時改成 `"ar"`，跑完改回來。
+不帶 `--gate` 時只列出缺口、結束碼 0，開發中可以隨時看（預設只看 zh_TW，`--all` 看全部）。
+原文比對是字面掃描（認得相鄰字串與用 `+` 接起來的字串），組出來的字串掃不到，那部分仍然靠 `lupdate`。
+工具自己的測試：`python scripts\i18n\test_qstr_gap.py`。
+
+**VC 執行元件**：Windows client 的 zip 與安裝程式自帶 `vcruntime140*.dll`、`msvcp140*.dll` 等檔，沒裝過
+VC++ 可轉散發套件的 Windows 也開得起來。清單不是寫死的：`build-tools\build_moonlight_package.cmd` 的 `[pkg 4c/5]`
+呼叫 `build-tools\stage_vc_runtime.ps1`，讀 staging 目錄裡每個 exe／dll 的匯入表，需要哪幾個就從
+`%VCToolsRedistDir%x64\Microsoft.VC*.*\`（`vcvars64.bat` 設定）複製到 exe 旁邊；找不到來源或有檔案匯入偵錯版
+執行元件時建置失敗。Universal CRT（`ucrtbase.dll`）是 Windows 10 以上內建的，不複製。
+
+```cmd
+:: 建置輸出裡應該看到 [pkg 4c/5] 與每個 staged 的檔名、版本
+:: 驗證：只靠包內 DLL 啟動兩次，結束碼都要是 0
+temp\moonlight\VipleStream.exe --help
+temp\moonlight\VipleStream.exe --help
+:: 腳本自己的測試（要在 vcvars64 環境，或用 -RedistDir 指定）
+pwsh build-tools\test_stage_vc_runtime.ps1 -RealStage temp\moonlight
+```
+
+exe 旁邊的執行元件優先於 System32 的。包內的第三方 DLL 若是用比建置機更新的 MSVC 連結的，腳本會印
+`[WARN] VC runtime: … newer than the bundled runtime`；看到就把建置機的 MSVC 工具組升到至少那一版。
+
 ## 5. 千萬別做的事
 
 - ❌ 直接跑 `qmake moonlight-qt.pro && nmake` — 會漏 windeployqt、漏 shader、
@@ -397,6 +440,7 @@ build_moonlight.cmd                         :: 重 build
 | 新的 DLL（放在 `moonlight-qt\libs\windows\lib\x64\`） | 同檔 `[pkg 1/5]` 區段的 `for %%F in (SDL2.dll …)` |
 | 新的 DLL（其他來源，例如 onnxruntime、NvOFFRUC、ncnn、Aftermath） | 同檔 windeployqt（`[pkg 3/5]`）之後，比照既有的 `set "XXX_DLL=…"` 加一個獨立區塊 |
 | 新的 Sunshine 輸出檔 | `build_sunshine.cmd` 的 `[3/4]` 收集區段：`tools\` 下的 exe 加進 `for %%F in (viplestream-svc.exe …)`；主目錄的 exe 比照 `viple-splash.exe` 加 `if exist` 區塊；SC-HID driver 檔在 `for %%F in (VipleSCHid_Driver.dll …)` |
+| VC 執行元件（`vcruntime140*.dll`、`msvcp140*.dll`、`vcomp140.dll` 等） | **不用手動加**。同檔 `[pkg 4c/5]` 的 `stage_vc_runtime.ps1` 依匯入表自動複製（§4 情境 F）。新增 DLL 的區塊要放在 `[pkg 4c/5]` **之前**，它才掃得到 |
 | 新的、我們自己產出、要進 Windows 發行包的 exe／dll | 打包清單加完之後，把**檔名**加進 `build-tools\sign_artifacts.cmd` 的白名單。第三方、`vigembus_installer.exe`、`VipleSCHid_Driver.dll` 不要加。見 §10 |
 | 新的子專案要同步版號 | `build-tools\version.ps1` 的 `Propagate-Version` 新增 block，並更新 `docs/versioning.md` §2 的表格 |
 | 新的建置目標（如 iOS） | 建立 `build_ios.cmd`，呼叫 `build-tools\version.ps1 propagate` + 實際建置 |
