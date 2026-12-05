@@ -891,6 +891,8 @@ private:
         uint32_t relatch10s = 0;
         // §VR-SYNTH（2026-10-10）：要顯示合成那一半、但 xrEndFrame 之前 render thread 又 release 了一張，改顯示上半的次數
         uint32_t synthGuard10s = 0;
+        // §VR-SYNTH-RACE（2026-12-05）：補幀時這一格要顯示真的那一半、送出前卻換成了下一張影像，改用下一張的姿態的次數
+        uint32_t synthRaceFix10s = 0;
         bool lastWasRepeat = false;
         bool windowRolled = false;
         // §VR-LATCH A/B：目前是哪一邊（true＝開）、這一邊已經跑了幾秒

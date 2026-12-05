@@ -155,6 +155,16 @@ float2 head_rot_px(float2 uv, float2 grid_sz, out float2 out_slope) {
     return float2(-0.5f * dtx / tan_w, dty / tan_h) / out_slope * grid_sz;
 }
 
+// §VR-SYNTH-EDGE：扣掉頭部轉動之後，這一格在上一張裡的位置（uv + g）落在這一眼的影像外面＝頭轉動時從邊緣轉進來的
+// 那一條，上一張沒有這塊內容；比對只會對到被夾住的邊緣像素、得到假的位移（頭盔上是視野邊緣整條被拉歪）。這種格子不估。
+// 邊界往內縮 min(|g|, 1.5) 格（3x3 稀疏區塊的半徑）；頭不動時 g = 0，邊緣的格子照舊可以估。與 xrvideo.cpp kFlowBody 相同。
+bool head_rot_ref_outside(float2 uv, float2 g, float2 px) {
+    float2 gm = min(abs(g), float2(1.5f, 1.5f)) * px;
+    float2 rp = uv + g * px;
+    float e0 = (uv.x >= 0.5f) ? 0.5f : 0.0f;
+    return rp.x < e0 + gm.x || rp.x > e0 + 0.5f - gm.x || rp.y < gm.y || rp.y > 1.0f - gm.y;
+}
+
 float cost_3x3(Texture2D<float> prev_tex, float cur_patch[9], float2 uv, float2 off_px, float2 px, float xmin, float xmax, float ymin, float ymax) {
     float c = 0.0f;
     [unroll]
@@ -257,8 +267,8 @@ void cs_search_l4(uint3 tid : SV_DispatchThreadID) {
     float best = c_zero;
     float2 bd = float2(0.0f, 0.0f);
 
-    // 靜止區早停：抑制無損圖上微弱雜訊，保留真正前景運動
-    if (c_zero > 0.125f) {
+    // 靜止區早停：抑制無損圖上微弱雜訊，保留真正前景運動；§VR-SYNTH-EDGE：上一張沒有內容的邊緣格不估
+    if (c_zero > 0.125f && !head_rot_ref_outside(uv, g, px)) {
         // HUD 保護：頭部明顯轉動時，若完全不動於螢幕位置(off=0)反而高度吻合 → 固定 HUD 歸零
         bool is_hud = false;
         if (dot(g, g) > 0.25f) {
@@ -375,7 +385,7 @@ void cs_refine_l3(uint3 tid : SV_DispatchThreadID) {
     float best = c_zero;
     float2 bd = float2(0.0f, 0.0f);
 
-    if (c_zero > 0.125f) {
+    if (c_zero > 0.125f && !head_rot_ref_outside(uv, g, px)) {  // §VR-SYNTH-EDGE
         bool is_hud = false;
         if (dot(g, g) > 1.0f) {
             float c_still = cost_3x3(prev_l3, cur_patch, uv, float2(0.0f, 0.0f), px, xmin, xmax, ymin, ymax);

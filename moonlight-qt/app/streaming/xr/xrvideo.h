@@ -263,6 +263,12 @@ public:
     // §VR-LATCH-RELATCH（XR frame thread）：current() 的無副作用版——只看目前發布的是哪一張，不算成「顯示過一次」
     // （不動 §VR-SYNTH 的輪替，回傳的一律是真的那一半）。不可以持著 queueMutex 呼叫
     bool peek(Current* out);
+    // §VR-SYNTH-RACE（XR frame thread）：同 peek()，但先等「發布的快照」跟上最後一次 release（補幀時 release 與發布不在
+    // 同一段鎖內，中間有幾微秒）；最多等 maxWaitUs 微秒，等不到就回當下的快照。不可以持著 queueMutex 呼叫
+    bool peekSettled(Current* out, uint32_t maxWaitUs);
+    // §VR-SYNTH-RACE（XR frame thread）：seq 這一張已經以「真的那一半」顯示過一次（送出前才換成它的那一格）——
+    // 下一格輪到它補出來的那一半。seq 不是目前發布的那一張就不動
+    void markFirstShown(uint64_t seq);
     // §VR-LATCH-WAIT（XR frame thread）：目前發布的是哪一張、什麼時候發布的；還沒有影像回 false
     bool latest(uint64_t* seq, uint64_t* pubUs);
     // §VR-LATCH-WAIT（XR frame thread）：等到發布的影像不是 seq 這一張，或到了 deadlineUs（steady 時鐘，µs）。
@@ -432,8 +438,13 @@ private:
     bool synthFlowForFrame(bool smallOk, bool hasMeta, const VIPLE_VR_FRAME_META& meta, int64_t pts, float fv[4],
                            float fvCyR, float fvU0, bool grayThumbs);
     // §VR-FRUC-SRV：server 協力無深度殘差 MV 直接上傳 RG16F（跳過 m_Small／m_Mid／synthFlow／kExtFlowBody／kFlowToUniformBody）
-    bool uploadServerMv(const vrgamemv::Frame& f);
-    bool tryFastServerMv(bool hasMeta, const VIPLE_VR_FRAME_META& meta, int64_t pts, bool grayThumbs, bool* skipLocal);
+    // §VR-SYNTH-TEMPORAL：d＝q_prev⁻¹·q_cur、centre＝每眼正前方在影像裡的位置（cxL, cxR, cyL, cyR）、refW＝1/8 網格的寬度；
+    // 三個都給而且上一份向量就是上一張影像的，才和上一份核對（見 xrsynthguard.h）
+    bool uploadServerMv(const vrgamemv::Frame& f, const float d[4] = nullptr, const float centre[4] = nullptr, int refW = 0);
+    bool tryFastServerMv(bool hasMeta, const VIPLE_VR_FRAME_META& meta, int64_t pts, bool grayThumbs, bool* skipLocal,
+                         const float centre[4] = nullptr, int refW = 0);
+    // §VR-SYNTH-TEMPORAL：建立（或沿用）兩張未過濾的位移場 m_FlowRaw；false＝建不起來，這一張照舊不過濾
+    bool ensureFlowRaw();
     // 兩張編碼幀之間能不能外插：連續幀（§5.3 F3）與轉頭角度（F4）。會更新 m_NominalDelta（和原本 synthFlow 同一段）。
     enum class PairVerdict { Ok, NotConsecutive, HeadTurn };
     PairVerdict synthPair(bool hasMeta, const VIPLE_VR_FRAME_META& meta, int64_t pts, float d[4]);
@@ -456,7 +467,8 @@ private:
     QImage readbackTexture(pl_tex tex, bool forceRgba = false);
     void saveDump(const QImage& img, const QString& path, int srcW, int srcH);
     // dev（--xr-dump-frame，補幀開著時）：把這一張估位移用到的東西也存下來——上一張與這一張的 1/8 縮圖（PNG）和位移場
-    // （原始資料：寬×高×4 個 float16，xy＝剩餘位移（UV，上一張的位置 − 這一張的位置）、z＝比對成本；§VR-GAME-MV 用外部
+    // （原始資料：寬×高×4 個 float16，xy＝剩餘位移（UV，上一張的位置 − 這一張的位置）、z＝這一格過濾時怎麼處理的
+    // （§VR-SYNTH-TEMPORAL：0 原樣、0.25 和上一張不一致歸零、0.5 孤立歸零、0.75 補洞；2.0.430 以前是比對成本）；§VR-GAME-MV 用外部
     // 遊戲 MV 的那一張 z＝正規化逆深度、w＝2.0（區塊比對是 1.0），存下來的那一組
     // 影像只看得出「合成的那一張和真的差在哪」，看不出在動的東西是不是往對的方向、推了對的距離；有這三個檔才能離線核對。
     void dumpSynthInputs(const QString& prevPath, const QString& curPath, const QString& flowPath);
@@ -520,6 +532,25 @@ private:
     VIPLE_VR_FRAME_META m_PrevMeta = {};
     int64_t m_PrevPts = 0;
     int64_t m_NominalDelta = 0;  // §REVIEW-1104：補幀的幀間隔基準；原本是函式 static，換一場不會歸零
+    // §VR-SYNTH-GAP（都只在影像 render thread 用）：synthPair 算的——這一組跨幾個串流週期（0＝不能補、1＝相鄰、約 2＝少一張）
+    // 與它的 pts 差
+    float m_PairSpan = 0.0f;
+    int64_t m_PairPtsDelta = 0;
+    // §VR-SYNTH-TEMPORAL（都只在影像 render thread 用）：區塊比對未過濾的結果，這一張／上一張輪流（索引同 m_Small）
+    pl_tex m_FlowRaw[2] = {};
+    bool m_RawValid = false;      // m_FlowRaw[m_RawIdx] 是 pts＝m_RawPts 那一張估的，跨 m_RawSpanPts
+    int m_RawIdx = 0;
+    int64_t m_RawPts = 0;
+    int64_t m_RawSpanPts = 0;
+    // 主機協力向量的上一份（未過濾），核對這一份用
+    std::vector<int16_t> m_SrvPrevVx, m_SrvPrevVy;
+    std::vector<uint8_t> m_SrvDrop;
+    int m_SrvPrevW = 0, m_SrvPrevH = 0;
+    float m_SrvPrevUnit = 0.0f;
+    uint32_t m_SrvPrevIndex = 0;
+    bool m_SrvPrevValid = false;
+    // 統計（[VIPLE-XR] 10s video 行尾的 synth gap／gapNoRef／busySkip／tCheck／srvDrop）
+    std::atomic<uint32_t> m_SynthGap{0}, m_SynthGapUnchecked{0}, m_SynthBusySkip{0}, m_SynthTemporal{0}, m_SrvTemporalDrop{0};
     int m_FrameH = 0;                // 一張影像的高度（synth 時 swapchain 是它的兩倍）
     // shader 或材質建立失敗過：這個 session 不再試。
     // §REVIEW-1119：takeStatsDeferred 在 m_StatsMutex 裡讀。寫入（都在失敗路徑）也拿同一把鎖；

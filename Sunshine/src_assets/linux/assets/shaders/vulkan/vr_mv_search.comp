@@ -38,7 +38,7 @@ void main() {
     float c_zero = cost_3x3(prev_l4, cur_patch, uv, g, px, xmin, xmax, ymin, ymax);
     float best = c_zero;
     vec2 bd = vec2(0.0);
-    if (c_zero > 0.125) {
+    if (c_zero > 0.125 && !head_rot_ref_outside(uv, g, px)) {  // §VR-SYNTH-EDGE
         bool is_hud = false;
         if (dot(g, g) > 0.25) {
             float c_still = cost_3x3(prev_l4, cur_patch, uv, vec2(0.0), px, xmin, xmax, ymin, ymax);

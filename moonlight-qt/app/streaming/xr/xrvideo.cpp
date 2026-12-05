@@ -1,6 +1,7 @@
 // VipleStream 2.0 §VR M3a X2 — XrVideo 實作。設計見 xrvideo.h。
 
 #include "xrvideo.h"
+#include "xrsynthguard.h"  // §VR-SYNTH-GAP／BUSY／TEMPORAL：補幀的幾條純邏輯規則（header-only）
 
 #include "xrphase.h"  // §VR-XRLOOP：相位換算（header-only）
 #include "streaming/video/ffmpeg-renderers/plvk_common.h"
@@ -229,6 +230,9 @@ void XrVideo::applySynthMode()
     m_HavePrevSmall = false;
     m_HavePrevMeta = false;
     m_NominalDelta = 0;
+    m_PairSpan = 0.0f;
+    m_RawValid = false;      // §VR-SYNTH-TEMPORAL：上一張估的位移場也是另一段時間的
+    m_SrvPrevValid = false;
     m_LastExtMvValid = false;
     m_ExtMvHoldCount = 0;
     m_ExtMvRun = 0;
@@ -524,6 +528,7 @@ void XrVideo::destroy(bool gpuWedged)
         m_ProjSem = VK_NULL_HANDLE;
         m_Small[0] = m_Small[1] = nullptr;
         m_Mid[0] = m_Mid[1] = m_FlowC = nullptr;
+        m_FlowRaw[0] = m_FlowRaw[1] = nullptr;
         m_Sem = VK_NULL_HANDLE;
         m_PwHwDeviceCtx = nullptr;  // 刻意洩漏（同上）
         m_Log = nullptr;
@@ -564,6 +569,8 @@ void XrVideo::destroy(bool gpuWedged)
         pl_tex_destroy(m_Vulkan->gpu, &m_Mid[0]);
         pl_tex_destroy(m_Vulkan->gpu, &m_Mid[1]);
         pl_tex_destroy(m_Vulkan->gpu, &m_FlowC);
+        pl_tex_destroy(m_Vulkan->gpu, &m_FlowRaw[0]);  // §VR-SYNTH-TEMPORAL
+        pl_tex_destroy(m_Vulkan->gpu, &m_FlowRaw[1]);
         pl_tex_destroy(m_Vulkan->gpu, &m_ExtMvTex);  // §VR-GAME-MV
         pl_tex_destroy(m_Vulkan->gpu, &m_SrvMvTex);  // §VR-FRUC-SRV
         pl_tex_destroy(m_Vulkan->gpu, &m_ExtMvDummy[0]);
@@ -1968,6 +1975,23 @@ bool XrVideo::renderNewFrame(AVFrame* frame, uint32_t mboxUs, bool immersive)
     if (!doSynth) {
         return rendered && held;
     }
+    // §VR-SYNTH-BUSY（2026-12-05）：下一張影像已經在信箱裡等＝這一張補出來的那一半不會被顯示（下一格輪到的是那一張
+    // 真的），卻要讓這條執行緒再忙 3～7 ms，期間再到的影像會把等著的那張蓋掉（12-05 外地半速場次：不補幀時
+    // overwritten＝0，補幀後每 10 秒 36～89 張；被蓋掉一張＝畫面停一格再跳兩格，下一張又因為「不連續」不補）。
+    // 這一張就只留真的那一半；下一張和上一次估過的那一張差兩個週期，照 §VR-SYNTH-GAP 補。
+    {
+        bool newerPending = false;
+        {
+            std::lock_guard<std::mutex> lk(m_MailboxMutex);
+            newerPending = m_Pending != nullptr;
+        }
+        if (xrsynth::skipSynthHalf(newerPending, false)) {
+            pl_unmap_avframe(g, &mapped);
+            av_frame_free(&frame);
+            m_SynthBusySkip.fetch_add(1, std::memory_order_relaxed);
+            return true;
+        }
+    }
 
     // 第二張（§VR-SYNTH）：上半再畫一次真的、下半是合成的。做完後以同一個 seq 再發布一次——frame thread 在這張
     // 影像第二次被顯示時（半速串流的另一格）改用下半；來不及的話那一格照舊重送真的。
@@ -2370,6 +2394,34 @@ bool XrVideo::peek(Current* out)
     return true;
 }
 
+bool XrVideo::peekSettled(Current* out, uint32_t maxWaitUs)
+{
+    const uint64_t t0 = nowUs();
+    for (;;) {
+        {
+            std::lock_guard<std::mutex> lk(m_SwMutex);
+            if (!m_HavePublished || m_Published.aspect <= 0.0f) {
+                return false;
+            }
+            *out = m_Published;
+        }
+        // 快照的 releaseNo 等於最後一次 release 的序號＝這次 release 已經發布（或同一張的第二次發布已經寫回）。
+        // 沒畫成功的那一張不會發布，等到期限就照當下的快照處理
+        if (out->releaseNo == m_ReleaseNo.load(std::memory_order_relaxed) || nowUs() - t0 >= maxWaitUs) {
+            return true;
+        }
+        std::this_thread::yield();
+    }
+}
+
+void XrVideo::markFirstShown(uint64_t seq)
+{
+    std::lock_guard<std::mutex> lk(m_SwMutex);
+    if (m_Config.synth && m_HavePublished && m_Published.seq == seq) {
+        m_FirstShownSeq = seq;
+    }
+}
+
 bool XrVideo::latest(uint64_t* seq, uint64_t* pubUs)
 {
     std::lock_guard<std::mutex> lk(m_SwMutex);
@@ -2528,7 +2580,16 @@ vec2 init = vec2(0.0);
 // best ≥ 0（成本是絕對值的和加上非負的距離項），所以 czero ≤ 0.08/0.6 ≈ 0.1333 時永遠不成立、r 一定是 0。
 // 門檻取 0.13（比 0.1333 留 0.002 的餘裕，就算驅動用較低精度算也不會誤判），這時不必搜尋。
 // 輸出的 .xy（位移）完全不變；只有 .z（best）在提前結束時是 czero 而不是搜尋到的最小值，.z 只有 dev 的 flow.bin dump 會讀。
-bool vs_search = czero > 0.13;
+// §VR-SYNTH-EDGE（2026-12-05）：扣掉頭部轉動之後，這一格在上一張裡的位置（uv＋g）落在這一眼的影像外面——頭轉動時
+// 從邊緣轉進來的那一條，上一張沒有這塊內容。比對只會對到被夾住的邊緣像素：czero 很大、搜尋隨便找到一個「比較像」的
+// 位置就過門檻，得到假的位移，補出來的那一格在視野邊緣整條被拉歪（轉得越快越寬：120°/s 約 2.6 格、300°/s 約 6.5 格；
+// 離線模型 synth_model.py 的 turn120_static：靜止場景該是 0 的位移場有 0.43% 的格子在動、全在這一條）。這種格子不估。
+// 邊界往內縮 min(|g|, 1.5) 格（3×3 稀疏區塊的半徑）：頭不動時 g＝0，邊緣的格子照舊可以估。
+vec2 vs_gm = min(abs(g), vec2(1.5)) * px;
+vec2 vs_rp = uv + g * px;
+float vs_e0 = uv.x < 0.5 ? 0.0 : 0.5;
+bool vs_refout = vs_rp.x < vs_e0 + vs_gm.x || vs_rp.x > vs_e0 + 0.5 - vs_gm.x || vs_rp.y < vs_gm.y || vs_rp.y > 1.0 - vs_gm.y;
+bool vs_search = czero > 0.13 && !vs_refout;
 if (vs_search && vs_p.y > 0.5) {
     init = texture(vs_init, uv).xy * sz;  // 粗的一層給的剩餘位移（UV）換成這一層的格數
 }
@@ -2554,7 +2615,71 @@ if (vs_search && czero - best > 0.4 * czero + 0.08) {
     if (deny > 1e-5) { sub.y = clamp(0.5 * (cym - cyp) / deny, -0.5, 0.5); }
     r = bd + sub;
 }
-color = vec4(r * px, best, 1.0);
+// §VR-SYNTH-TEMPORAL：vs_p.z > 0.5（細的一層、後面接 kFlowFilterBody）時 .zw 改放「這一格的內容在上一張裡偏了多少」
+// （頭部轉動＋位移，UV），下一張拿它回頭查這一張的位移；.z 原本的 best 只有 dev 的 flow.bin 會讀，過濾後那一張不再帶。
+color = vs_p.z > 0.5 ? vec4(r * px, (g + r) * px) : vec4(r * px, best, 1.0);
+)GLSL";
+
+// §VR-SYNTH-TEMPORAL＋§VR-SYNTH-CLEAN（2026-12-05）：區塊比對的結果先過濾再拿去補幀。vs_raw＝這一張剛估的
+// （xy＝位移、zw＝內容在上一張的偏移，都是 UV）、vs_praw＝上一張估的；vs_tp＝(有沒有上一張可以核對, 兩組時間跨度的比)。
+// 規則與數字同 xrsynthguard.h 的說明與離線模型 synth_model.py（flow_temporal → flow_clean），單位是位移場的格：
+//   1. 時間一致：這一格的位移要和同一塊內容在上一張的位移差不多（差 ≤ 一半長度＋1 格），否則歸零。配錯的地方
+//      （物體移開後露出來的背景、重複的圖樣）每一張配到的都不一樣；真的在動的東西連續兩張相近。
+//   2. 孤立：自己有位移、同一眼的 8 個鄰格沒有任何一格往差不多的方向動（差 ≤ 一半長度＋半格）→ 歸零。
+//   3. 補洞：自己沒有位移、8 個鄰格至少 6 格有而且彼此一致 → 填它們的平均（物體中間紋理太淡沒過門檻的洞）。
+// 輸出寫進 m_Flow：xy＝過濾後的位移（UV）、z＝這一格怎麼處理的（0 原樣、0.25 時間不一致、0.5 孤立、0.75 補洞；
+// dev 的 flow.bin 看得到）、w＝1。
+const char* kFlowFilterBody = R"GLSL(
+vec2 sz = vec2(textureSize(vs_raw, 0));
+vec2 px = 1.0 / sz;
+ivec2 ic = ivec2(gl_FragCoord.xy);
+int hw = int(sz.x) / 2;
+int x0 = ic.x < hw ? 0 : hw;
+int x1 = x0 + hw - 1;
+int y1 = int(sz.y) - 1;
+float pmin = (ic.x < hw ? 0.0 : 0.5) + 0.5 * px.x;
+float pmax = pmin + 0.5 - px.x;
+vec2 vf[9];
+float code = 0.0;
+for (int j = -1; j <= 1; j++) {
+    for (int i = -1; i <= 1; i++) {
+        ivec2 t = ivec2(clamp(ic.x + i, x0, x1), clamp(ic.y + j, 0, y1));
+        vec4 f = texelFetch(vs_raw, t, 0);
+        vec2 r = f.xy * sz;
+        if (vs_tp.x > 0.5 && dot(r, r) > 0.0) {
+            vec2 p = (vec2(t) + 0.5) * px + f.zw;
+            p = vec2(clamp(p.x, pmin, pmax), clamp(p.y, 0.5 * px.y, 1.0 - 0.5 * px.y));
+            vec2 rp = texture(vs_praw, p).xy * sz * vs_tp.y;
+            if (length(rp - r) > 0.5 * length(r) + 1.0) {
+                r = vec2(0.0);
+                if (i == 0 && j == 0) { code = 0.25; }
+            }
+        }
+        vf[(j + 1) * 3 + (i + 1)] = r;
+    }
+}
+vec2 c = vf[4];
+float ln = length(c);
+int support = 0;
+int nact = 0;
+vec2 sum = vec2(0.0);
+for (int n = 0; n < 9; n++) {
+    if (n == 4) { continue; }
+    if (length(vf[n] - c) <= 0.5 * ln + 0.5) { support++; }
+    if (length(vf[n]) > 0.2) { nact++; sum += vf[n]; }
+}
+vec2 o = c;
+if (ln > 0.2) {
+    if (support == 0) { o = vec2(0.0); code = 0.5; }
+} else if (nact >= 6) {
+    vec2 mean = sum / float(nact);
+    float dev = 0.0;
+    for (int n = 0; n < 9; n++) {
+        if (n != 4 && length(vf[n]) > 0.2) { dev = max(dev, length(vf[n] - mean)); }
+    }
+    if (dev <= 0.5 * length(mean) + 0.5) { o = mean; code = 0.75; }
+}
+color = vec4(o * px, code, 1.0);
 )GLSL";
 
 // 合成那一格的位移（kCombineBody 與 kTilesSynthHead 共用）：在這一點周圍取 m_Flow 的四個點，輸出 mv。
@@ -3100,9 +3225,13 @@ XrVideo::PairVerdict XrVideo::synthPair(bool hasMeta, const VIPLE_VR_FRAME_META&
             m_NominalDelta = (m_NominalDelta * 7 + ptsDelta) / 8;
         }
     }
-    const bool consecutive = ptsDelta > 0 && m_NominalDelta > 0 && m_NominalDelta <= 1000000000 &&
-                             ptsDelta <= (m_NominalDelta * 16) / 10;
+    // §VR-SYNTH-GAP（2026-12-05）：原本超過 1.6 個週期就不補。只少一張（1.6～2.6 個週期）照樣補，
+    // 推的距離照時間差換算（m_PairSpan；規則與 12-05 的量測見 xrsynthguard.h）
+    m_PairSpan = xrsynth::pairSpan(ptsDelta, m_NominalDelta);
+    m_PairPtsDelta = ptsDelta;
+    const bool consecutive = m_PairSpan > 0.0f;
     if (!(hasMeta && m_HavePrevMeta && consecutive)) {
+        m_PairSpan = 0.0f;
         return PairVerdict::NotConsecutive;
     }
     // d＝q_prev⁻¹·q_cur（上一張到這一張的轉動，機體座標）
@@ -3120,6 +3249,31 @@ XrVideo::PairVerdict XrVideo::synthPair(bool hasMeta, const VIPLE_VR_FRAME_META&
     }
     // 兩張之間轉不到 10°（快速甩頭時小角度近似誤差變大，人眼在掃視時也對中間格不敏感）
     return d[3] > 0.9962f ? PairVerdict::Ok : PairVerdict::HeadTurn;
+}
+
+// §VR-SYNTH-TEMPORAL：未過濾的位移場兩張（這一張／上一張輪流，索引同 m_Small），尺寸與格式跟 m_Flow 一樣。
+// 參數沒變就原樣留著（pl_tex_recreate 會把內容作廢，上一張那一份還要讀，見 §SYNTH-PREV-KEEP）。
+bool XrVideo::ensureFlowRaw()
+{
+    if (m_Flow == nullptr || m_Vulkan == nullptr) {
+        return false;
+    }
+    bool ok = true;
+    for (pl_tex& t : m_FlowRaw) {
+        if (t != nullptr && t->params.w == m_Flow->params.w && t->params.h == m_Flow->params.h &&
+            t->params.format == m_Flow->params.format) {
+            continue;
+        }
+        pl_tex_params tp = {};
+        tp.w = m_Flow->params.w;
+        tp.h = m_Flow->params.h;
+        tp.format = m_Flow->params.format;
+        tp.sampleable = true;
+        tp.renderable = true;
+        m_RawValid = false;
+        ok = pl_tex_recreate(m_Vulkan->gpu, &t, &tp) && ok;
+    }
+    return ok;
 }
 
 // §VR-SYNTH：估「扣掉頭部轉動之後」的位移場（m_Small／m_Mid 的這一張對上一張 → m_Flow）。renderSynth 與分塊版
@@ -3152,8 +3306,8 @@ bool XrVideo::synthFlow(bool smallOk, bool hasMeta, const VIPLE_VR_FRAME_META& m
         float tvec[2] = {tanW, tanH};
         // 兩層：1/16 尺寸半徑 6（起點 0）→ 1/8 尺寸半徑 3（起點＝粗層的結果）。vs_init 一定要綁一張材質：
         // 粗層不用它（vs_p.y＝0），綁 m_Flow（這個 pass 不寫它）
-        auto runFlow = [&](pl_tex curT, pl_tex prevT, pl_tex initT, pl_tex target, float radius, float useInit) {
-            float pvec[2] = {radius, useInit};
+        auto runFlow = [&](pl_tex curT, pl_tex prevT, pl_tex initT, pl_tex target, float radius, float useInit, float rawOut) {
+            float pvec[3] = {radius, useInit, rawOut};
             pl_shader shf = pl_dispatch_begin(m_Dp);
             pl_shader_desc fd[3] = {sampledTex("vs_cur", curT), sampledTex("vs_prev", prevT), sampledTex("vs_init", initT)};
             pl_shader_var gv[6] = {};
@@ -3166,7 +3320,7 @@ bool XrVideo::synthFlow(bool smallOk, bool hasMeta, const VIPLE_VR_FRAME_META& m
             gv[1].var = pl_var_vec4("vs_fv");
             gv[1].data = fv;
             gv[1].dynamic = true;
-            gv[2].var = pl_var_vec2("vs_p");
+            gv[2].var = pl_var_vec3("vs_p");  // (搜尋半徑, 用不用起點, §VR-SYNTH-TEMPORAL：輸出未過濾的格式)
             gv[2].data = pvec;
             gv[2].dynamic = true;
             gv[4].var = pl_var_float("vs_cyr");
@@ -3194,8 +3348,60 @@ bool XrVideo::synthFlow(bool smallOk, bool hasMeta, const VIPLE_VR_FRAME_META& m
             dpar.target = target;
             return pl_dispatch_finish(m_Dp, &dpar);
         };
-        flowOk = runFlow(m_Mid[cur], m_Mid[prev], m_Flow, m_FlowC, 6.0f, 0.0f) &&
-                 runFlow(m_Small[cur], m_Small[prev], m_FlowC, m_Flow, 3.0f, 1.0f);
+        // §VR-SYNTH-TEMPORAL＋§VR-SYNTH-CLEAN（2026-12-05）：細的一層先寫進「未過濾」的那一張（m_FlowRaw[cur]），再和上一張
+        // 估的（m_FlowRaw[prev]）核對、清掉孤立的配錯，結果才寫進 m_Flow——後面的合成、傾印都照舊讀 m_Flow。
+        // m_FlowRaw 建不起來就照原本的做法直接寫 m_Flow（不過濾）。
+        const bool rawOk = ensureFlowRaw();
+        // 上一張估的能不能拿來核對：要是「這一組的上一張影像」估出來的（中間沒有跳過、沒有改走外部向量），兩組跨的時間
+        // 不同（少一張的那一組）就換算
+        float tpv[2] = {0.0f, 1.0f};
+        if (rawOk) {
+            tpv[1] = xrsynth::temporalScale(m_RawValid && m_RawIdx == prev, m_RawPts, m_PrevPts, m_RawSpanPts, m_PairPtsDelta);
+            tpv[0] = tpv[1] > 0.0f ? 1.0f : 0.0f;
+        }
+        auto runFilter = [&]() {
+            pl_shader shf = pl_dispatch_begin(m_Dp);
+            pl_shader_desc fd[2] = {sampledTex("vs_raw", m_FlowRaw[cur]), sampledTex("vs_praw", m_FlowRaw[prev])};
+            pl_shader_var fvv[1] = {};
+            fvv[0].var = pl_var_vec2("vs_tp");
+            fvv[0].data = tpv;
+            fvv[0].dynamic = true;
+            pl_custom_shader cs = {};
+            cs.description = "viple vr synth flow filter";
+            cs.body = kFlowFilterBody;
+            cs.input = PL_SHADER_SIG_NONE;
+            cs.output = PL_SHADER_SIG_COLOR;
+            cs.descriptors = fd;
+            cs.num_descriptors = 2;
+            cs.variables = fvv;
+            cs.num_variables = 1;
+            if (!pl_shader_custom(shf, &cs)) {
+                pl_dispatch_abort(m_Dp, &shf);
+                return false;
+            }
+            pl_dispatch_params dpar = {};
+            dpar.shader = &shf;
+            dpar.target = m_Flow;
+            return pl_dispatch_finish(m_Dp, &dpar);
+        };
+        if (rawOk) {
+            pl_tex_invalidate(m_Vulkan->gpu, m_FlowRaw[cur]);  // 整張重寫，舊內容不必載入（同 §SYNTH-PREV-KEEP）
+        }
+        m_RawValid = m_RawValid && m_RawIdx == prev;  // cur 那一張要被覆寫了
+        flowOk = runFlow(m_Mid[cur], m_Mid[prev], m_Flow, m_FlowC, 6.0f, 0.0f, 0.0f) &&
+                 (rawOk ? (runFlow(m_Small[cur], m_Small[prev], m_FlowC, m_FlowRaw[cur], 3.0f, 1.0f, 1.0f) && runFilter())
+                        : runFlow(m_Small[cur], m_Small[prev], m_FlowC, m_Flow, 3.0f, 1.0f, 0.0f));
+        if (flowOk && rawOk) {
+            // 這一張估的留給下一張核對
+            m_RawValid = true;
+            m_RawIdx = cur;
+            m_RawPts = pts;
+            m_RawSpanPts = m_PairPtsDelta;
+            m_SynthTemporal.fetch_add(tpv[0] > 0.5f ? 1u : 0u, std::memory_order_relaxed);
+        }
+        else {
+            m_RawValid = false;
+        }
         if (!flowOk) {
             SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VR-SYNTH] flow pass failed - frame synthesis off for this session");
             // §REVIEW-1119：和 takeStatsDeferred 的讀用同一把鎖，避免資料競爭。只在這條失敗路徑拿。
@@ -3203,6 +3409,12 @@ bool XrVideo::synthFlow(bool smallOk, bool hasMeta, const VIPLE_VR_FRAME_META& m
                 std::lock_guard<std::mutex> lk(m_StatsMutex);
                 m_SynthFailed = true;
             }
+        }
+        else if (m_PairSpan > 1.0f && tpv[0] < 0.5f) {
+            // §VR-SYNTH-GAP：跨兩個週期的位移場配錯比較多（快速轉頭時尤其，離線模型裡錯的像素比重複顯示還多），
+            // 要有上一張的可以核對才拿來補；沒有就照原本的規則這一張不補。位移場照樣估了、留著（下一張核對用）
+            m_SynthGapUnchecked.fetch_add(1, std::memory_order_relaxed);
+            return false;
         }
     }
     return flowOk;
@@ -3267,6 +3479,14 @@ bool XrVideo::synthFlowForFrame(bool smallOk, bool hasMeta, const VIPLE_VR_FRAME
         m_PrevThumbsGray = grayThumbs;
         return false;
     }
+    if (!xrsynth::gapUsableForVectors(m_PairSpan, !m_CurExtMv->headRotSubtracted)) {
+        // §VR-SYNTH-GAP：遊戲給的向量沒有扣頭部轉動，下面要用 d 扣。d 是 client 手上這兩張之間的轉動——中間少一張時
+        // 跨兩個週期，向量卻只有主機相鄰兩張的量：會多扣一個週期的轉動，轉頭時整張被推歪。照原本的規則這一張不補
+        stats.noteFallback(vrgamemv::Fallback::Cadence);
+        m_PairSpan = 0.0f;
+        m_PrevThumbsGray = grayThumbs;
+        return false;
+    }
     vrgamemv::Fallback fail = vrgamemv::Fallback::Upload;
     m_ExtHudGuard = !grayThumbs && !m_CurExtMv->serverAssist;
     if (!extFlowToTexture(d, fv, fvCyR, fvU0, &fail)) {
@@ -3291,7 +3511,7 @@ bool XrVideo::synthFlowForFrame(bool smallOk, bool hasMeta, const VIPLE_VR_FRAME
     return true;
 }
 
-bool XrVideo::uploadServerMv(const vrgamemv::Frame& f)
+bool XrVideo::uploadServerMv(const vrgamemv::Frame& f, const float d[4], const float centre[4], int refW)
 {
     if (m_ExtMvFailed || m_Vulkan == nullptr || m_Vulkan->gpu == nullptr) {
         return false;
@@ -3321,10 +3541,56 @@ bool XrVideo::uploadServerMv(const vrgamemv::Frame& f)
     m_SrvMvStage.resize(cells * 2);
     const float scale = (1.0f / static_cast<float>(1u << vrgamemv::kUvScaleLog2)) *
                         static_cast<float>(std::clamp<int>(f.frameStep, 1, 4));
+    // §VR-SYNTH-TEMPORAL（2026-12-05）：主機的向量也是區塊比對估的，配錯的樣子和頭盔自己估的一樣（物體移開後露出來的
+    // 背景、重複的圖樣）。和上一張收到的那一份核對（規則同 kFlowFilterBody，見 xrsynthguard.h），不一致的格當成 0。
+    // 只在「上一份就是上一張影像的」而且兩張影像相鄰時核對（頭部轉動 d 才對得上）；其餘情況照舊全部採用。
+    // 在 CPU 做：只有非零的格要算（通常幾個百分點），1/8 網格一張不到 0.2 ms。
+    bool check = false;
+    uint32_t dropped = 0;
+    if (d != nullptr && centre != nullptr && m_SrvPrevValid && m_HaveExtMvFrameIndex && m_PairSpan == 1.0f &&
+        m_ExtMvFrameIndex == m_SrvPrevIndex + 1u && m_SrvPrevW == gw && m_SrvPrevH == gh && m_SrvPrevVx.size() >= cells &&
+        m_SrvPrevVy.size() >= cells) {
+        xrsynth::MvGrid cg;
+        cg.vx = f.vx.data();
+        cg.vy = f.vy.data();
+        cg.w = gw;
+        cg.h = gh;
+        cg.unit = scale;
+        xrsynth::MvGrid pg = cg;
+        pg.vx = m_SrvPrevVx.data();
+        pg.vy = m_SrvPrevVy.data();
+        pg.unit = m_SrvPrevUnit;
+        xrsynth::HeadTurn turn;
+        turn.w[0] = 2.0f * d[0];
+        turn.w[1] = 2.0f * d[1];
+        turn.w[2] = 2.0f * d[2];
+        turn.tanW = std::max(0.5f, m_FovTanW.load(std::memory_order_relaxed));
+        turn.tanH = std::max(0.5f, m_FovTanH.load(std::memory_order_relaxed));
+        turn.cx[0] = centre[0];
+        turn.cx[1] = centre[1];
+        turn.cy[0] = centre[2];
+        turn.cy[1] = centre[3];
+        // 容許差：1/8 網格的 1 格（和頭盔自己估的那一條相同）；主機給 1/16 網格時就是半格
+        const float tol = refW > 0 ? std::clamp(static_cast<float>(gw) / static_cast<float>(refW), 0.5f, 1.0f) : 1.0f;
+        dropped = static_cast<uint32_t>(xrsynth::temporalDropMask(cg, pg, turn, 1.0f, tol, m_SrvDrop));
+        check = m_SrvDrop.size() >= cells;
+        if (check) {
+            m_SynthTemporal.fetch_add(1, std::memory_order_relaxed);
+            m_SrvTemporalDrop.fetch_add(dropped, std::memory_order_relaxed);
+        }
+    }
+    // 這一份（未過濾）留給下一張核對
+    m_SrvPrevVx.assign(f.vx.begin(), f.vx.begin() + static_cast<std::ptrdiff_t>(cells));
+    m_SrvPrevVy.assign(f.vy.begin(), f.vy.begin() + static_cast<std::ptrdiff_t>(cells));
+    m_SrvPrevW = gw;
+    m_SrvPrevH = gh;
+    m_SrvPrevUnit = scale;
+    m_SrvPrevIndex = m_ExtMvFrameIndex;
+    m_SrvPrevValid = m_HaveExtMvFrameIndex;
     for (size_t i = 0; i < cells; ++i) {
         const int16_t vx = f.vx[i];
         const int16_t vy = f.vy[i];
-        if (vx == 0 && vy == 0) {
+        if ((vx == 0 && vy == 0) || (check && m_SrvDrop[i] != 0)) {
             m_SrvMvStage[i * 2 + 0] = 0;
             m_SrvMvStage[i * 2 + 1] = 0;
         } else {
@@ -3346,7 +3612,8 @@ bool XrVideo::uploadServerMv(const vrgamemv::Frame& f)
     return true;
 }
 
-bool XrVideo::tryFastServerMv(bool hasMeta, const VIPLE_VR_FRAME_META& meta, int64_t pts, bool grayThumbs, bool* skipLocal)
+bool XrVideo::tryFastServerMv(bool hasMeta, const VIPLE_VR_FRAME_META& meta, int64_t pts, bool grayThumbs, bool* skipLocal,
+                              const float centre[4], int refW)
 {
     *skipLocal = false;
     if (!m_Config.gameMv || !m_Config.dumpPath.isEmpty()) {
@@ -3391,7 +3658,7 @@ bool XrVideo::tryFastServerMv(bool hasMeta, const VIPLE_VR_FRAME_META& meta, int
         *skipLocal = true;
         return false;
     }
-    if (!uploadServerMv(*m_CurExtMv)) {
+    if (!uploadServerMv(*m_CurExtMv, d, centre, refW)) {
         stats.noteFallback(vrgamemv::Fallback::Upload);
         if (serverMvOnly()) {
             *skipLocal = true;
@@ -3701,7 +3968,9 @@ bool XrVideo::renderSynth(pl_frame* mapped, const pl_frame* targetProto, pl_tex 
     // §VR-FRUC-SRV：先檢查是否可用極速 server-assist RG16F 路徑（或 --vr-synth-mode server 下退回 ATW）；
     // 成立時完全跳過 m_Small／m_Mid 降採樣與 kFlowToUniformBody
     bool skipLocal = false;
-    bool fastSrvMv = (holdN == 0) && tryFastServerMv(hasMeta, meta, pts, false, &skipLocal);
+    // §VR-SYNTH-TEMPORAL：每眼正前方在影像裡的位置（核對主機向量時算頭部轉動用）、1/8 網格的寬度
+    const float srvCentre[4] = {fv[1], fv[2], fv[3], fvCyR};
+    bool fastSrvMv = (holdN == 0) && tryFastServerMv(hasMeta, meta, pts, false, &skipLocal, srvCentre, sw);
     bool smallOk = false;
     if (!fastSrvMv && !skipLocal) {
         // §SYNTH-PREV-KEEP：這一格整張重寫的兩張先作廢（舊內容不必載入）；prev 那兩張保留給光流讀
@@ -3772,7 +4041,12 @@ bool XrVideo::renderSynth(pl_frame* mapped, const pl_frame* targetProto, pl_tex 
     // 一般幀：上半複製（k0＝0）、下半合成（k＝0.5；沒有位移場時 k＝0）；
     // §VR-GAMEMV-HOLD 續推第 n 張：上半外插 k0＝n、下半外插 k＝n＋0.5
     float k0 = (holdN > 0 && flowOk) ? static_cast<float>(holdN) : 0.0f;
-    float k = (holdN > 0 && flowOk) ? (static_cast<float>(holdN) + 0.5f) : (flowOk ? 0.5f : 0.0f);
+    // §VR-SYNTH-GAP：見 renderTilesSynth 同一段（續推那條不經過 synthPair，照舊）
+    const float kPair = m_PairSpan > 0.0f ? xrsynth::extrapolateK(m_PairSpan, m_FlowExternal) : 0.5f;
+    float k = (holdN > 0 && flowOk) ? (static_cast<float>(holdN) + 0.5f) : (flowOk ? kPair : 0.0f);
+    if (holdN == 0 && flowOk && m_PairSpan > 1.0f) {
+        m_SynthGap.fetch_add(1, std::memory_order_relaxed);
+    }
     auto combine = [&](pl_tex target, bool depthOn, float* oszOverride = nullptr) {
         // §SYNTH-FOV-FOLD：m_Flow（壓縮空間）逐格換成均勻空間的量寫進 m_FlowU；fastSrvMv 已在 server 轉成均勻空間 RG16F
         if (!fastSrvMv)
@@ -5065,7 +5339,15 @@ bool XrVideo::renderTilesSynth(pl_frame* mapped, const pl_frame* targetProto, pl
     // §VR-FRUC-SRV：先檢查是否可用極速 server-assist RG16F 路徑（或 --vr-synth-mode server 退回 ATW）；
     // 成立時完全跳過 m_Small[cur]／m_Mid[cur] 與 synthFlowForFrame
     bool skipLocal = false;
-    const bool fastSrvMv = tryFastServerMv(hasMeta, meta, pts, true, &skipLocal);
+    // 上排沒有幾何變形：a＝1、不用分段曲線；中心用每眼正前方在影像裡的位置（頭部轉動的補償要用）
+    float fv[4];
+    float fvCyR;
+    float fvU0;
+    loadFoveation(fv, &fvCyR, &fvU0);
+    fv[0] = 1.0f;
+    fvU0 = 0.0f;
+    const float srvCentre[4] = {fv[1], fv[2], fv[3], fvCyR};  // §VR-SYNTH-TEMPORAL：核對主機向量時算頭部轉動用
+    const bool fastSrvMv = tryFastServerMv(hasMeta, meta, pts, true, &skipLocal, srvCentre, sw);
     bool smallOk = false;
     if (!fastSrvMv && !skipLocal) {
         // §SYNTH-PREV-KEEP：這一格整張重寫的兩張先作廢（舊內容不必載入）；prev 那兩張保留給光流讀
@@ -5123,13 +5405,6 @@ bool XrVideo::renderTilesSynth(pl_frame* mapped, const pl_frame* targetProto, pl
         }
     }
 
-    // 上排沒有幾何變形：a＝1、不用分段曲線；中心用每眼正前方在影像裡的位置（頭部轉動的補償要用）
-    float fv[4];
-    float fvCyR;
-    float fvU0;
-    loadFoveation(fv, &fvCyR, &fvU0);
-    fv[0] = 1.0f;
-    fvU0 = 0.0f;
     // 縮圖是 kTilesDownBody 從亮度平面縮的（再縮一半那一張也是）：灰階。§VR-GAME-MV 也接在同一個入口
     const bool flowOk = fastSrvMv ? true : (skipLocal ? false : synthFlowForFrame(smallOk, hasMeta, meta, pts, fv, fvCyR, fvU0, true));
     if (m_SynthFailed) {
@@ -5146,7 +5421,12 @@ bool XrVideo::renderTilesSynth(pl_frame* mapped, const pl_frame* targetProto, pl
         return true;
     }
 
-    float k = flowOk ? 0.5f : 0.0f;
+    // §VR-SYNTH-GAP：位移場跨了 m_PairSpan 個串流週期（少一張時約 2），要推的仍是半個週期；主機／遊戲給的向量
+    // 是主機上相鄰兩張之間的量，照推 0.5
+    float k = flowOk ? (m_PairSpan > 0.0f ? xrsynth::extrapolateK(m_PairSpan, m_FlowExternal) : 0.5f) : 0.0f;
+    if (m_PairSpan > 1.0f) {
+        m_SynthGap.fetch_add(1, std::memory_order_relaxed);
+    }
     float ttop = 2.0f * tile[1];
     float rsz[2] = {static_cast<float>(rw), static_cast<float>(rh)};
     float orgv[4] = {org[0], org[1], org[2], org[3]};
@@ -5924,6 +6204,7 @@ std::function<std::string()> XrVideo::takeStatsDeferred()
     struct Snap {
         uint64_t received = 0, drawn = 0, overwritten = 0, renderErrors = 0, stallDropped = 0, noMetaDropped = 0;
         uint64_t synthDrawn = 0, synthShown = 0;
+        uint32_t synthGap = 0, synthGapUnchecked = 0, synthBusySkip = 0, synthTemporal = 0, srvTemporalDrop = 0;  // §VR-SYNTH-GAP／BUSY／TEMPORAL
         bool synth = false, synthFailed = false, jitter = false;
         const char* mode = "";
         uint32_t w = 0, h = 0;
@@ -5972,6 +6253,11 @@ std::function<std::string()> XrVideo::takeStatsDeferred()
             snap->synthFailed = m_SynthFailed;
             snap->synthGpu.swap(m_SynthGpuUs);
             m_SynthDrawn = 0;
+            snap->synthGap = m_SynthGap.exchange(0, std::memory_order_relaxed);
+            snap->synthGapUnchecked = m_SynthGapUnchecked.exchange(0, std::memory_order_relaxed);
+            snap->synthBusySkip = m_SynthBusySkip.exchange(0, std::memory_order_relaxed);
+            snap->synthTemporal = m_SynthTemporal.exchange(0, std::memory_order_relaxed);
+            snap->srvTemporalDrop = m_SrvTemporalDrop.exchange(0, std::memory_order_relaxed);
         }
         if (snap->jitter) {
             snap->jit.swap(m_JitUs);
@@ -6015,6 +6301,15 @@ std::function<std::string()> XrVideo::takeStatsDeferred()
             line += QStringLiteral(" jit n=%1 p95=%2 ms").arg(n).arg(j95, 0, 'f', 2);
         }
         d.diag.rank.prepare();  // 已經配過的話不會再配
-        return line.toStdString() + d.diag.statsTail(d.synth);
+        std::string out = line.toStdString() + d.diag.statsTail(d.synth);
+        if (d.synth) {
+            // 行尾新增（前面的欄位不動）：gap＝中間少一張仍然補了的張數、gapNoRef＝少一張但沒有上一張的位移場可以核對所以沒補、
+            // busySkip＝下一張已經在等所以沒畫補出來那一半的張數、tCheck＝位移場和上一張核對過的張數、
+            // srvDrop＝主機向量被核對掉的格數（頭盔自己估的在 shader 裡做，沒有格數）
+            out += QStringLiteral(" | synth gap=%1 gapNoRef=%2 busySkip=%3 tCheck=%4 srvDrop=%5")
+                       .arg(d.synthGap).arg(d.synthGapUnchecked).arg(d.synthBusySkip).arg(d.synthTemporal).arg(d.srvTemporalDrop)
+                       .toStdString();
+        }
+        return out;
     };
 }

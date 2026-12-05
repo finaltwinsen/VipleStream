@@ -122,6 +122,15 @@ vec2 head_rot_px(vec2 uv, vec2 grid_sz, out vec2 out_slope) {
     return vec2(-0.5 * dtx / pc.tan_w, dty / pc.tan_h) / out_slope * grid_sz;
 }
 
+// §VR-SYNTH-EDGE：扣掉頭部轉動之後，這一格在上一張裡的位置（uv + g）落在這一眼的影像外面＝頭轉動時從邊緣轉進來的
+// 那一條，上一張沒有這塊內容；比對只會對到被夾住的邊緣像素、得到假的位移。這種格子不估（同 vr_mv_cs.hlsl）。
+bool head_rot_ref_outside(vec2 uv, vec2 g, vec2 px) {
+    vec2 gm = min(abs(g), vec2(1.5)) * px;
+    vec2 rp = uv + g * px;
+    float e0 = (uv.x >= 0.5) ? 0.5 : 0.0;
+    return rp.x < e0 + gm.x || rp.x > e0 + 0.5 - gm.x || rp.y < gm.y || rp.y > 1.0 - gm.y;
+}
+
 float cost_3x3(sampler2D prev_tex, float cur_patch[9], vec2 uv, vec2 off_px, vec2 px, float xmin, float xmax, float ymin, float ymax) {
     float c = 0.0;
     for (int j = -1; j <= 1; j++) {
