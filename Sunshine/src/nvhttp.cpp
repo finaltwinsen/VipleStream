@@ -58,6 +58,7 @@
 #include "stun.h"
 #include "system_tray.h"
 #include "tailscale_path.h"  // §TS-RELAY
+#include "tls_resume.h"  // §TLS-RESUME
 #include "utility.h"
 #include "uuid.h"
 #include "video.h"
@@ -120,6 +121,13 @@ namespace nvhttp {
           // To respond with an error message, a connection must be established
           return 1;
         });
+        // §TLS-RESUME：要求 client 憑證又沒設 session id context 時，client 一重用 TLS session，握手就失敗
+        // （client 看到 TLSV1_ALERT_INTERNAL_ERROR；Android 檔案傳輸輪詢的 SSL 錯誤就是這個）。重用的握手照樣會走到
+        // 下面 accept() 裡的 verify()，憑證從 session 取回來重新對照配對清單，所以身分與權限不受影響。
+        // 只開 session ticket、server 端不留 session：握手完成時還沒對過配對清單，留在 server 的話未配對的人也塞得進來。
+        if (!tls_resume::allow_ticket_resumption(context.native_handle(), "viple-gamestream-https"sv)) {
+          BOOST_LOG(warning) << "[VIPLE-TLS] couldn't set the session id context; clients that resume TLS sessions will fail to connect"sv;
+        }
       }
     }
 
@@ -157,8 +165,12 @@ namespace nvhttp {
               } else {
                 this->read(session);
               }
-            } else if (this->on_error) {
-              this->on_error(session->request, ec);
+            } else {
+              // §TLS-RESUME：握手失敗以前完全沒有紀錄（沒有人設 on_error），這類問題只能從 client 端猜
+              BOOST_LOG(debug) << "[VIPLE-TLS] handshake failed: "sv << ec.message();
+              if (this->on_error) {
+                this->on_error(session->request, ec);
+              }
             }
           });
         } else if (this->on_error) {
