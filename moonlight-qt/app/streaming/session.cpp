@@ -49,6 +49,15 @@
 #include "streaming/audio/miccapture.h"  // §VR-MIC
 #endif
 
+#include "streaming/xr/xrrateauto.h"  // §VR-SYNTH-AUTO：xrrate::SynthGate（header-only，不依賴 OpenXR）
+
+// §VR-SYNTH-AUTO（2026-12-05）：設定是「自動」的場次，要不要一開場就向 host 要協力向量（vrSrvFruc）與遊戲向量的管道。
+// 這兩樣只能在開場協商，而 host 目前不分全速／半速：協商了就每一張都算、都送（向量的流量照影像碼率給預算，10～20 Mbps
+// 時約一成五，另外佔 host 的 GPU）。自動的場次大部分時間在全速，那一段用不到向量卻照付，外地線路上等於憑空多一成流量。
+// 所以先不提（false）：自動半速的那一段用頭盔自己估的位移補幀（補幀方式是 auto 或 local 時），全速的那一段在線路上
+// 和以前一個位元組都不差。等 host 能「只在半速時才算、才送」（例如 /launch 多一個鍵讓 client 說明只在半速時要）再改成 true。
+static constexpr bool k_VrSynthAutoAsksHostVectors = false;
+
 #ifdef HAVE_SLVIDEO
 #include "video/slvid.h"
 #endif
@@ -1411,7 +1420,12 @@ void Session::decideVrRequest()
     m_VrLaunch.foveaTilesReq = m_Preferences->vrFoveaTilesReq >= 0 ? m_Preferences->vrFoveaTilesReq
                                : (m_Preferences->vrFoveation > 100 ? qBound(1, m_Preferences->vrFoveaTiles, 3) : -1);
     // §VR-FRUC-SRV：半速＋補幀且未指定 local/game 時，向 host 提出 server 協力殘差 MV
-    m_VrLaunch.srvFruc = (m_Preferences->vrHalfRate && m_Preferences->vrSynth &&
+    // §VR-SYNTH-AUTO（2026-12-05）：設定是「自動」（全速、網路不穩時降半速）的場次，降到半速的那一段也會補幀
+    //（XrContext 的 xrrate::SynthGate）。協力向量只能在 /launch 協商，要用就得開場提——目前不提，原因見檔頭的
+    // k_VrSynthAutoAsksHostVectors。模擬頭盔（--vr-emulate）沒有自動半速，一律不提
+    const bool synthAutoArmed = k_VrSynthAutoAsksHostVectors && !m_Preferences->vrEmulate &&
+                                xrrate::SynthGate::armed(m_Preferences->vrRateAuto, m_Preferences->vrHalfRate);
+    m_VrLaunch.srvFruc = (((m_Preferences->vrHalfRate && m_Preferences->vrSynth) || synthAutoArmed) &&
                           m_Preferences->vrSynthMode != 2 && m_Preferences->vrSynthMode != 3);
 #ifdef HAVE_OPENXR
     if (!m_Preferences->vrEmulate && !setupXrPcvr()) {
@@ -4149,7 +4163,14 @@ bool Session::createXrContext(bool isRebuild, QString* error)
     // M4a 收尾：PCVR 明確要求更新率（偏好 vrRefreshHz，預設 90；取 runtime 可用值中最接近的）
     xo.preferredRefreshHz = m_XrPcvr ? static_cast<float>(m_Preferences->vrRefreshHz) : 0.0f;
     xo.testVrInput = m_Preferences->vrTestInput;  // M4a R2（dev）：--vr-test-input
-    xo.pcvrSynth = m_XrPcvr && m_Preferences->vrHalfRate && m_Preferences->vrSynth;  // §VR-SYNTH：只在半速串流時有意義
+    // §VR-SYNTH：只在半速串流時有意義。半速成不成立要等量到更新率（setupXrPcvr）才知道：第一次建立時先照設定開，
+    // 不成立的話 setupXrPcvr 會關掉（setPcvrSynthEnabled）；重建時已經知道了（displayHz 只有真的減半才有值）
+    xo.pcvrSynth = m_XrPcvr && m_Preferences->vrHalfRate && m_Preferences->vrSynth && (!isRebuild || m_VrLaunch.displayHz != 0);
+    // §VR-SYNTH-AUTO：設定是「自動」的場次備妥——降到半速的那一段才補幀，全速時和以前完全一樣
+    // 補幀方式（vrSynthMode）是 server 或 game 時只用 host 的向量；沒向 host 要的話半速那一段一張都補不出來，
+    // 換配置只會白白少掉緩衝——這種組合不備妥
+    xo.pcvrSynthAuto = m_XrPcvr && xrrate::SynthGate::armed(m_Preferences->vrRateAuto, m_Preferences->vrHalfRate) &&
+                       (k_VrSynthAutoAsksHostVectors || m_Preferences->vrSynthMode == 0 || m_Preferences->vrSynthMode == 2);
     // §VR-GAME-MV／§VR-FRUC-SRV：--vr-synth-mode local 時不查外部 MV；server/auto 時啟用外部 MV 接收
     xo.pcvrGameMv = m_XrPcvr && (m_Preferences->vrSynthMode != 2) && (m_Preferences->vrGameMv != 0 || m_VrLaunch.srvFruc);
     // §VR-FRUC-SRV（2026-12-02 定案）：auto（預設）與 server 都只走 server 協力／遊戲 MV；
@@ -4158,13 +4179,19 @@ bool Session::createXrContext(bool isRebuild, QString* error)
     // 允許本地補幀（見 setPcvrServerMvAgreed）；這裡是協商結果出來之前的初值。
     xo.pcvrSynthServerOnly = m_XrPcvr && (m_Preferences->vrSynthMode == 0 || m_Preferences->vrSynthMode == 1);
     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                "[VIPLE-VR-FRUC-SRV] synth source: %s (mode=%d srvAsked=%d)",
+                "[VIPLE-VR-FRUC-SRV] synth source: %s (mode=%d srvAsked=%d synth=%s)",
                 !xo.pcvrSynthServerOnly ? "local fallback allowed" :
                     (m_Preferences->vrSynthMode == 0 ?
                         // auto：沒收到向量之前照舊用本地光流；收過之後主機自己停用，才只剩重投影
                         "server/game MV once it arrives (local flow until then; reprojection only after the host turns it off)" :
                         "server/game MV only, ATW fallback"),
-                m_Preferences->vrSynthMode, m_VrLaunch.srvFruc ? 1 : 0);
+                m_Preferences->vrSynthMode, m_VrLaunch.srvFruc ? 1 : 0,
+                // §VR-SYNTH-AUTO：這一場補幀怎麼開——整場（開場就選半速並補幀）、只在自動半速的那一段、或不補
+                xo.pcvrSynth ? "always"
+                             : (xo.pcvrSynthAuto ? (k_VrSynthAutoAsksHostVectors
+                                                        ? "auto (only while the stream is at half rate)"
+                                                        : "auto (only while the stream is at half rate; host vectors not requested, the headset estimates motion)")
+                                                 : "off"));
     xo.pcvrGameMvDepth = m_Preferences->vrGameMv != 2;  // §VR-GAME-MV（M-MV3）：nodepth＝A/B 對照組
     xo.pcvrGameMvHold = m_Preferences->vrGameMvHold;    // §VR-GAMEMV-HOLD（dev）：--vr-game-mv-hold off＝A/B 對照組
     // §VR-RATE-AUTO（2026-11-08）：全速串流時網路不穩就要求 host 中途改半速（開場就選半速時不作用）
@@ -4890,6 +4917,16 @@ bool Session::setupXrPcvr()
         m_XrContext->resetPcvrRate();
         if (m_Preferences->vrRateAuto && !m_Preferences->vrHalfRate) {
             SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VR-RATE] automatic frame rate on: %d Hz, drops to %d Hz while the network is unstable", hz, hz / 2);
+        }
+        if (m_Preferences->vrHalfRate && m_Preferences->vrSynth &&
+            !xrrate::SynthGate::manualOn(true, true, hz, (int)VIPLE_VR_HZ_MIN)) {
+            // §VR-SYNTH-AUTO：選了「半速並補幀」，但半速不成立（顯示更新率的一半低於協定下限）——串流照全速跑、每張只顯示
+            // 一格，補出來的那一格永遠不會被顯示。補幀關掉（影像的配置、緩衝回到全速的樣子），也不向 host 要向量
+            m_XrContext->setPcvrSynthEnabled(false);
+            m_VrLaunch.srvFruc = false;
+            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                        "[VIPLE-VR-SYNTH] half rate is not possible at %d Hz (half would be %d Hz, minimum %d): streaming at full rate, frame synthesis off",
+                        hz, hz / 2, (int)VIPLE_VR_HZ_MIN);
         }
     }
     if (!vi.timeConversion) {
@@ -5993,7 +6030,13 @@ bool Session::startConnectionAsync()
     // §VR-GAME-MV（M-MV2）：這一場會用到遊戲內 MV 才向 host 提出（補幀開著＋PCVR＋--vr-game-mv 沒關）。
     // 一定要在 LiStartConnection 之前設：common-c 在 LINK_HELLO 依 sink 是否為 NULL 決定提不提出 F_GAME_MV，
     // 沒提出這一場就不會有任何 T_MV 資料報（零成本）。ring 先清掉，免得上一個場次的幀號剛好撞上
-    const bool wantGameMv = (m_XrPcvr || m_Preferences->vrEmulate) && m_Preferences->vrHalfRate && m_Preferences->vrSynth &&
+    // §VR-SYNTH-AUTO：(1) 開場選半速並補幀、半速卻不成立（XR 場次的 displayHz 只有真的減半才有值）→ 不補幀，也就不提；
+    // (2) 設定是「自動」的 XR 場次：降到半速時才用得到，而這個管道只能在開場協商、協商了全速時 host 也照送，
+    //     所以目前不提（k_VrSynthAutoAsksHostVectors，見檔頭）
+    const bool synthWholeSession = m_Preferences->vrHalfRate && m_Preferences->vrSynth && (!m_XrPcvr || m_VrLaunch.displayHz != 0);
+    const bool synthAutoArmed = k_VrSynthAutoAsksHostVectors && m_XrPcvr &&
+                                xrrate::SynthGate::armed(m_Preferences->vrRateAuto, m_Preferences->vrHalfRate);
+    const bool wantGameMv = (m_XrPcvr || m_Preferences->vrEmulate) && (synthWholeSession || synthAutoArmed) &&
                             (m_Preferences->vrGameMv != 0 || m_VrLaunch.srvFruc);
     {
         vrgamemv::Ring::instance().reset();
@@ -6005,7 +6048,10 @@ bool Session::startConnectionAsync()
             LiSetVrGameMvSink(nullptr, nullptr);
         }
         SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VR-GAMEMV] host motion vectors: %s (srvFrucAsked=%d)",
-                    wantGameMv ? "requested (PCVR half-rate + synth)" : "not requested", m_VrLaunch.srvFruc ? 1 : 0);
+                    !wantGameMv ? "not requested"
+                                : (synthWholeSession ? "requested (PCVR half-rate + synth)"
+                                                     : "requested (automatic frame rate: used only while the stream is at half rate)"),
+                    m_VrLaunch.srvFruc ? 1 : 0);
     }
     // §LAT-2D：host 宣告 <VipleStreamInput> bit 0 才送累計位移滑鼠（舊 host、上游 Sunshine 照舊可靠傳送）；--input-test-unreliable 的 A/B 量測時不用
     LiSetRelativeMouseCumulative((m_Computer->vipleStreamInput & 1) != 0 && !m_Preferences->inputTestUnreliable);

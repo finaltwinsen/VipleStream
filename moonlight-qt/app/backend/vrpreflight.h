@@ -16,6 +16,8 @@
 //     ・最小值 > kThresholdMs → Waiting
 //   Waiting（介面顯示對話框）：每 kProbeIntervalMs 量一次，連續 kGoodStreakToStart 次 ≤ 門檻就自動開始；
 //     中間有一次超過門檻或量不到，連續次數歸零。使用者可以隨時 startAnyway() 或 cancel()。
+//     §TS-RELAY（2026-12-05）：呼叫端知道太慢的原因是 VPN 走中繼、而且剛打回直連時呼叫 pathRecovered()：
+//     之後夠快一次就開始（原因已經排除，不必再等連續三次）。打洞本身在 tailscalepath.cpp，這裡不管。
 //
 // 已知的限制：
 //   - 量不到不等於連線好。往返超過 kSampleTimeoutMs 的路徑每一次都逾時，結果是「量不到 → 照常開始」。
@@ -220,7 +222,7 @@ public:
         if (logIt) {
             std::string line = detail::format("probe %d: %s", m_WaitProbes, detail::describe(s).c_str());
             if (fast) {
-                line += detail::format(" (fast enough %d/%d)", m_GoodStreak, kGoodStreakToStart);
+                line += detail::format(" (fast enough %d/%d)", m_GoodStreak, m_GoodNeeded);
             }
             if (m_NotLogged > 0) {
                 line += detail::format(" (%d similar probes not logged)", m_NotLogged);
@@ -232,15 +234,29 @@ public:
             m_NotLogged++;
         }
 
-        if (m_GoodStreak >= kGoodStreakToStart) {
+        if (m_GoodStreak >= m_GoodNeeded) {
             step.log.push_back(detail::format("auto-start after %lld s: %d ms or less on %d probes in a row (last %d ms)",
-                                              secondsSinceBegin(nowMs), kThresholdMs, kGoodStreakToStart, s.rttMs));
+                                              secondsSinceBegin(nowMs), kThresholdMs, m_GoodNeeded, s.rttMs));
             m_Phase = Phase::Idle;
             step.next = Next::Launch;
             return step;
         }
         step.next = Next::ProbeLater;
         step.delayMs = delayToNextProbe(nowMs);
+        return step;
+    }
+
+    // §TS-RELAY：太慢的原因（VPN 走中繼）剛排除——路徑回到直連了。Waiting 時之後夠快一次就開始；
+    // 其他時候不做事。回傳的 Step 只有 log（呼叫端自己決定要不要馬上再量一次）
+    Step pathRecovered(int64_t nowMs)
+    {
+        Step step;
+        if (m_Phase != Phase::Waiting || m_GoodNeeded == 1) {
+            return step;
+        }
+        m_GoodNeeded = 1;
+        step.log.push_back(detail::format("path: the VPN went from relay to direct after %lld s - starting on the next probe that is %d ms or less",
+                                          secondsSinceBegin(nowMs), kThresholdMs));
         return step;
     }
 
@@ -301,6 +317,7 @@ private:
     bool m_HaveLast = false;
     int m_MeasuredRttMs = -1;
     int m_GoodStreak = 0;
+    int m_GoodNeeded = kGoodStreakToStart;   // §TS-RELAY：pathRecovered() 之後是 1
     int m_WaitProbes = 0;             // Waiting 時量了幾次
     int m_PrevClass = -1;             // 上一次是哪一類（0 夠快、1 太慢、2 量不到）
     int m_NotLogged = 0;              // 上一行 log 之後省略了幾次

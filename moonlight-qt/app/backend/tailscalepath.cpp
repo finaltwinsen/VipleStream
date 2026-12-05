@@ -1,24 +1,30 @@
 // §TS-PATH：串流期間若 host 在 Tailscale CGNAT，背景看路徑是直連還是 DERP 中繼。
 //
-// 只在看到中繼時升級，而且每一段連續中繼各做一次（不是每 5 秒重做）：
+// 只在看到中繼時動作：
 //   第一次看到中繼的那一輪  restun，接著 disco ping（兩端閒置後直連路徑過期是常態，
 //                           不先等；restun 非同步、冪等。沒有 operator 時只 ping）
+//   §TS-RELAY（2026-12-05）之後還在中繼就一直重複 restun＋ping，直到回到直連：前 30 秒每 3 秒、
+//                           之後每 10 秒、5 分鐘後每 60 秒（ts_retry::Schedule）。host 那一端同時做一樣的事。
+//                           12-05 實測：只打一次、不等結果時場次十秒內就被中繼塞斷；兩端重複打，兩秒就回直連。
 //   ≥ 30 s  rebind，接著 ping（算第 1 次 rebind）
 //   之後距離上一次 rebind ≥ 90 s 再 rebind，整個串流最多 5 次。
 // rebind 不可提早或加密：tailscaled 會清掉所有 peer 已打通的直連位址，並 ping DERP、3 秒沒回就關掉重連。
 // 回到直連就清掉這一段的升級階段。rebind 次數與「沒有 operator」
 // 這個結論留到這次串流結束，不因中途恢復直連而重算。
 //
-// 另外把「目前是 DERP 中繼」公開成一個 atomic（TailscalePath::onDerpRelay），VR 的姿態上行用它降頻。
+// 另外把「目前是 DERP 中繼」公開成一個 atomic（TailscalePath::onDerpRelay），VR 的姿態上行用它降頻；
+// 路徑狀態（不知道／直連／中繼）與打了幾輪也各是一個 atomic（pathState／punchRounds），開場檢查的畫面用。
 // 連續兩輪讀不到狀態就當作不是中繼（不知道狀態時不降頻）。
 //
 // 輪詢週期從每一輪的起點算（和 host 一樣）：當輪做了 ping 等動作，下一次讀狀態不因此往後延，
-// 只在動作比週期久時留 1 秒。rebind 的門檻（≥ 30 s、間隔 ≥ 90 s）是下限，不受這個影響。
+// 只在動作比週期久時留 1 秒。在中繼上時週期縮短到下一輪打洞的時刻（最短 1 秒）。
+// rebind 的門檻（≥ 30 s、間隔 ≥ 90 s）是下限，不受這個影響。
 //
 // stop() 只設旗標、關掉正在用的 socket、叫醒等待，不 join。
 // 行程結束時才 join：每個請求自己有逾時，socket 被 shutdown 會立刻從 recv 回來。
 
 #include "tailscalepath.h"
+#include "tailscaleretry.h"
 
 #include "SDL_compat.h"
 
@@ -42,6 +48,7 @@
 #include <windows.h>
 #endif
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -67,9 +74,8 @@ constexpr int kPollSec = 5;
 constexpr int kMinWaitMs = 1000;
 // §PERF-1113 A35：連續這麼多輪讀不到狀態，就不再沿用上一次的「DERP 中繼」
 constexpr int kRelayStaleReads = 2;
-// §PERF-1113 A34：0＝第一次看到中繼的那一輪就做（見檔頭）。rebind 的兩個數字不要跟著縮
-constexpr int kPingSec = 0;
-constexpr int kRestunSec = 0;
+// §PERF-1113 A34：第一次看到中繼的那一輪就 restun＋ping，之後照 ts_retry::Schedule 重複（見檔頭）。
+// rebind 的兩個數字不要跟著縮
 constexpr int kRebindSec = 30;
 constexpr int kRebindGapSec = 90;
 constexpr int kMaxRebinds = 5;
@@ -85,6 +91,9 @@ std::atomic<bool> g_Log{true};
 
 // §PERF-1113 A35：TailscalePath::onDerpRelay() 讀的值。只由 Monitor 在 mu 內寫（publishRelay／start／stop／shutdownJoin）。
 std::atomic<bool> g_DerpRelay{false};
+// §TS-RELAY：TailscalePath::pathState()／punchRounds() 讀的值，和 g_DerpRelay 一樣只由 Monitor 在 mu 內寫
+std::atomic<int> g_PathState{0};
+std::atomic<int> g_PunchRounds{0};
 
 void tsLog(const QString& line)
 {
@@ -236,11 +245,13 @@ struct Monitor {
         return !quit.load() && generation.load() == gen;
     }
 
-    // 等到這一輪的起點（cycleStart）之後 kPollSec；這一輪已經花掉的時間不另外再等，但至少等 kMinWaitMs。
-    bool waitInterval(quint64 gen, clock::time_point cycleStart);
+    // 等到這一輪的起點（cycleStart）之後 periodMs；這一輪已經花掉的時間不另外再等，但至少等 kMinWaitMs。
+    bool waitInterval(quint64 gen, clock::time_point cycleStart, qint64 periodMs);
 
-    // 更新 g_DerpRelay。gen 已經不是目前這一次監看就不寫：stop／重新 start 清掉之後，還沒離開的舊迴圈寫不回來。
-    void publishRelay(quint64 gen, bool derp);
+    // 更新 g_DerpRelay／g_PathState。gen 已經不是目前這一次監看就不寫：stop／重新 start 清掉之後，還沒離開的舊迴圈寫不回來。
+    void publishRelay(quint64 gen, bool derp, ts_retry::Path path);
+    // §TS-RELAY：打了一輪洞（同樣只在 gen 還是目前這一次時才算）
+    void notePunch(quint64 gen);
 
 #if defined(Q_OS_LINUX)
     // 登記正在用的 socket，讓 stop()／解構能 shutdown 把它從 recv 叫醒。
@@ -300,6 +311,8 @@ void Monitor::shutdownJoin()
         active = false;
         generation.fetch_add(1);
         g_DerpRelay.store(false);
+        g_PathState.store(0);
+        g_PunchRounds.store(0);
 #if defined(Q_OS_LINUX)
         if (sockFd >= 0) {
             ::shutdown(sockFd, SHUT_RDWR);
@@ -331,6 +344,8 @@ void Monitor::start(const QString& hostAddress)
         active = true;
         generation.fetch_add(1);
         g_DerpRelay.store(false);  // 新的一次監看讀到狀態之前當作不是中繼
+        g_PathState.store(0);
+        g_PunchRounds.store(0);
 #if defined(Q_OS_LINUX)
         if (sockFd >= 0) {
             ::shutdown(sockFd, SHUT_RDWR);
@@ -353,6 +368,8 @@ void Monitor::stop()
         active = false;
         generation.fetch_add(1);
         g_DerpRelay.store(false);
+        g_PathState.store(0);
+        g_PunchRounds.store(0);
 #if defined(Q_OS_LINUX)
         if (sockFd >= 0) {
             ::shutdown(sockFd, SHUT_RDWR);
@@ -362,12 +379,12 @@ void Monitor::stop()
     cv.notify_all();
 }
 
-bool Monitor::waitInterval(quint64 gen, clock::time_point cycleStart)
+bool Monitor::waitInterval(quint64 gen, clock::time_point cycleStart, qint64 periodMs)
 {
     // §PERF-1113 A34／A35：和 host 的 watch_session 一樣從輪的起點算週期。看到中繼的那一輪做 restun＋ping
     // 可能花掉好幾秒，做完再等一整個週期的話，路徑已經回直連了 onDerpRelay 還要多拖那幾秒才變回 false
     auto wait = std::chrono::duration_cast<std::chrono::milliseconds>(
-        cycleStart + std::chrono::seconds(kPollSec) - clock::now());
+        cycleStart + std::chrono::milliseconds(periodMs) - clock::now());
     if (wait < std::chrono::milliseconds(kMinWaitMs)) {
         wait = std::chrono::milliseconds(kMinWaitMs);
     }
@@ -378,11 +395,20 @@ bool Monitor::waitInterval(quint64 gen, clock::time_point cycleStart)
     return !quit.load() && generation.load() == gen;
 }
 
-void Monitor::publishRelay(quint64 gen, bool derp)
+void Monitor::publishRelay(quint64 gen, bool derp, ts_retry::Path path)
 {
     std::lock_guard<std::mutex> lock(mu);
     if (!quit.load() && generation.load() == gen) {
         g_DerpRelay.store(derp);
+        g_PathState.store(static_cast<int>(path));
+    }
+}
+
+void Monitor::notePunch(quint64 gen)
+{
+    std::lock_guard<std::mutex> lock(mu);
+    if (!quit.load() && generation.load() == gen) {
+        g_PunchRounds.fetch_add(1);
     }
 }
 
@@ -877,8 +903,9 @@ ReadResult readStatus(Monitor& m, quint64 gen, const QString& host, Endpoint* ep
     return r;
 }
 
-ActionResult doPing(Monitor& m, quint64 gen, const QString& host, Endpoint* ep)
+ActionResult doPing(Monitor& m, quint64 gen, const QString& host, Endpoint* ep, bool quick)
 {
+    Q_UNUSED(quick);   // LocalAPI 的 disco ping 本來就只送一次
     const QByteArray target = QByteArrayLiteral("/localapi/v0/ping?ip=")
         + QUrl::toPercentEncoding(host)
         + QByteArrayLiteral("&type=disco");
@@ -1276,11 +1303,12 @@ ReadResult readStatus(Monitor& m, quint64 gen, const QString& host, Endpoint* ep
     return r;
 }
 
-ActionResult doPing(Monitor& m, quint64 gen, const QString& host, Endpoint* ep)
+ActionResult doPing(Monitor& m, quint64 gen, const QString& host, Endpoint* ep, bool quick)
 {
+    // §TS-RELAY：重複打洞的那幾輪只送一次、等 2 秒（--c 3 在打不通時要 9 秒，會把下一輪往後推）
     const ProcResult pr = runTailscale(m, gen, ep->exe,
-                                       {QStringLiteral("ping"), QStringLiteral("--c"), QStringLiteral("3"),
-                                        QStringLiteral("--timeout"), QStringLiteral("3s"), host});
+                                       {QStringLiteral("ping"), QStringLiteral("--c"), quick ? QStringLiteral("1") : QStringLiteral("3"),
+                                        QStringLiteral("--timeout"), quick ? QStringLiteral("2s") : QStringLiteral("3s"), host});
     ActionResult r;
     r.denied = false;
     r.issued = pr.launched && pr.kind != ProcResult::Kind::Stopped;
@@ -1313,12 +1341,13 @@ ReadResult readStatus(Monitor& m, quint64 gen, const QString& host, Endpoint* ep
     return r;
 }
 
-ActionResult doPing(Monitor& m, quint64 gen, const QString& host, Endpoint* ep)
+ActionResult doPing(Monitor& m, quint64 gen, const QString& host, Endpoint* ep, bool quick)
 {
     Q_UNUSED(m);
     Q_UNUSED(gen);
     Q_UNUSED(host);
     Q_UNUSED(ep);
+    Q_UNUSED(quick);
     ActionResult r;
     r.summary = QStringLiteral("not implemented");
     return r;
@@ -1355,10 +1384,14 @@ bool Monitor::watch(const QString& hostAddress, quint64 gen)
     enum class Seen { Unknown, Direct, Relay, Missing } seen = Seen::Unknown;
     struct Streak {
         clock::time_point since{};
-        bool didPing = false;
-        bool didRestun = false;
         bool didRebind = false;
     } streak;
+    // §TS-RELAY：這一段中繼的打洞排程（restun＋ping 重複到回直連）。時間用距離 t0 的毫秒
+    ts_retry::Schedule punch;
+    const auto t0 = clock::now();
+    auto msSinceT0 = [&]() -> qint64 {
+        return std::chrono::duration_cast<std::chrono::milliseconds>(clock::now() - t0).count();
+    };
     int rebindCount = 0;
     bool privDenied = false;
     bool capLogged = false;
@@ -1371,6 +1404,7 @@ bool Monitor::watch(const QString& hostAddress, quint64 gen)
 
     auto resetStreak = [&]() {
         streak = {};
+        punch.reset();
     };
 
     while (current(gen)) {
@@ -1383,7 +1417,7 @@ bool Monitor::watch(const QString& hostAddress, quint64 gen)
             if (!read.error.isEmpty()) {
                 tsLog(read.error);
             }
-            publishRelay(gen, false);  // 之後不再看了，不能把「中繼」留著
+            publishRelay(gen, false, ts_retry::Path::Unknown);  // 之後不再看了，不能把「中繼」留著
             return true;
         }
         if (read.kind == ReadKind::Transient) {
@@ -1398,7 +1432,7 @@ bool Monitor::watch(const QString& hostAddress, quint64 gen)
             }
             if (transientRun >= kRelayStaleReads && derpPublished) {
                 derpPublished = false;
-                publishRelay(gen, false);
+                publishRelay(gen, false, ts_retry::Path::Unknown);
                 tsLog(QStringLiteral("status unreadable for %1 polls; no longer reporting DERP relay until it reads again")
                           .arg(kRelayStaleReads));
             }
@@ -1408,7 +1442,9 @@ bool Monitor::watch(const QString& hostAddress, quint64 gen)
             const Snapshot& snap = read.snap;
             // 先公開再做下面的動作（ping 可能卡好幾秒）。只有 DERP 算：peer relay 的 CurAddr 也是空的，但那條是 UDP
             derpPublished = snap.kind == Snapshot::Kind::Relay && snap.peerRelay.isEmpty();
-            publishRelay(gen, derpPublished);
+            publishRelay(gen, derpPublished,
+                         snap.kind == Snapshot::Kind::Relay ? ts_retry::Path::Relay
+                         : snap.kind == Snapshot::Kind::Direct ? ts_retry::Path::Direct : ts_retry::Path::Unknown);
             if (snap.kind == Snapshot::Kind::Direct) {
                 if (seen == Seen::Relay) {
                     const auto sec = std::chrono::duration_cast<std::chrono::seconds>(clock::now() - streak.since).count();
@@ -1431,6 +1467,7 @@ bool Monitor::watch(const QString& hostAddress, quint64 gen)
                 if (seen != Seen::Relay) {
                     streak = {};
                     streak.since = now;
+                    punch.reset();
                     seen = Seen::Relay;
                     QString relayShown = snap.relay.isEmpty() ? QStringLiteral("-") : snap.relay;
                     if (!snap.peerRelay.isEmpty()) {
@@ -1444,12 +1481,12 @@ bool Monitor::watch(const QString& hostAddress, quint64 gen)
                                   .arg(hostAddress, snap.hostName, relayShown));
                     }
                 }
-                // 第一次看到中繼的那一輪也落到下面的動作判斷（kPingSec／kRestunSec 是 0），不先空等一個輪詢週期
+                // 第一次看到中繼的那一輪也落到下面的動作判斷，不先空等一個輪詢週期
                 {
                     const auto sec = std::chrono::duration_cast<std::chrono::seconds>(now - streak.since).count();
 
-                    auto ping = [&]() -> bool {
-                        const ActionResult r = doPing(*this, gen, hostAddress, &ep);
+                    auto ping = [&](bool quick) -> bool {
+                        const ActionResult r = doPing(*this, gen, hostAddress, &ep, quick);
                         if (!current(gen)) {
                             return false;
                         }
@@ -1488,49 +1525,44 @@ bool Monitor::watch(const QString& hostAddress, quint64 gen)
                         return true;
                     };
 
-                    // restun 那一段自己會接一次 ping；兩者同一輪到期時不要連 ping 兩次（一次 ping 可能卡好幾秒）
-                    const bool restunDue = !streak.didRestun && sec >= kRestunSec;
-                    if (!streak.didPing && sec >= kPingSec) {
-                        streak.didPing = true;
-                        if (!restunDue && !ping()) {
-                            break;
-                        }
-                    }
-                    if (!current(gen)) {
-                        break;
-                    }
-                    if (!streak.didRestun && sec >= kRestunSec) {
-                        streak.didRestun = true;
+                    // §TS-RELAY：這一輪要不要打洞。第一次看到中繼的那一輪一定打；之後照排程重複，直到回到直連。
+                    // restun 之後接一次 ping：restun 更新自己對外的位址，ping 讓兩端互送 disco 封包把洞打開
+                    // 打了洞的那一輪不 rebind：這一次的 ping 可能剛把洞打開，rebind 留給下一次讀完狀態之後再判斷
+                    bool punched = false;
+                    if (punch.relay_seen(msSinceT0())) {
+                        const int round = punch.attempts();
                         if (!privDenied) {
                             const ActionResult r = doDebug(*this, gen, "restun", &ep);
                             if (!current(gen)) {
                                 break;
                             }
-                            tsLog(QStringLiteral("restun (relay %1 s) -> %2").arg(sec).arg(withDenialHint(r)));
+                            tsLog(QStringLiteral("restun (relay %1 s, round %2) -> %3").arg(sec).arg(round).arg(withDenialHint(r)));
                             if (r.denied) {
                                 privDenied = true;
                             }
                         }
-                        if (!ping()) {
+                        if (!ping(round > 1)) {
                             break;
                         }
+                        notePunch(gen);
+                        punched = true;
                     }
                     if (!current(gen)) {
                         break;
                     }
-                    if (!streak.didRebind && sec >= kRebindSec) {
+                    if (!punched && !streak.didRebind && sec >= kRebindSec) {
                         streak.didRebind = true;
                         if (!rebind()) {
                             break;
                         }
-                        if (!ping()) {
+                        if (!ping(false)) {
                             break;
                         }
                     }
                     if (!current(gen)) {
                         break;
                     }
-                    if (streak.didRebind && !privDenied && haveLastRebind
+                    if (!punched && streak.didRebind && !privDenied && haveLastRebind
                         && clock::now() - lastRebind >= std::chrono::seconds(kRebindGapSec)) {
                         if (!rebind()) {
                             break;
@@ -1539,7 +1571,13 @@ bool Monitor::watch(const QString& hostAddress, quint64 gen)
                 }
             }
         }
-        if (!waitInterval(gen, cycleStart)) {
+        // §TS-RELAY：在中繼上就在下一輪打洞到期時醒來（先讀狀態：已經直連就不打了）
+        qint64 periodMs = kPollSec * 1000;
+        if (const qint64 next = punch.next_delay_ms(msSinceT0()); next >= 0) {
+            const qint64 spent = std::chrono::duration_cast<std::chrono::milliseconds>(clock::now() - cycleStart).count();
+            periodMs = std::min<qint64>(periodMs, spent + next);
+        }
+        if (!waitInterval(gen, cycleStart, periodMs)) {
             break;
         }
     }
@@ -1565,4 +1603,19 @@ void TailscalePath::stop()
 bool TailscalePath::onDerpRelay()
 {
     return g_DerpRelay.load(std::memory_order_relaxed);
+}
+
+bool TailscalePath::isTailscaleAddress(const QString& hostAddress)
+{
+    return !tailscaleHost(hostAddress).isEmpty();
+}
+
+int TailscalePath::pathState()
+{
+    return g_PathState.load(std::memory_order_relaxed);
+}
+
+int TailscalePath::punchRounds()
+{
+    return g_PunchRounds.load(std::memory_order_relaxed);
 }

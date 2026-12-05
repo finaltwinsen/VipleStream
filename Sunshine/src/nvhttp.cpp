@@ -57,6 +57,7 @@
 #include "state_file.h"
 #include "stun.h"
 #include "system_tray.h"
+#include "tailscale_path.h"  // §TS-RELAY
 #include "utility.h"
 #include "uuid.h"
 #include "video.h"
@@ -3386,6 +3387,20 @@ namespace nvhttp {
     media_xml_reply(response, tree);
   }
 
+  // §TS-RELAY（2026-12-05）：已配對的 client 在開串流之前發現 VPN 走中繼時，請這台 host 也對它打洞（restun＋disco ping）。
+  // 打洞要兩端同時做；還沒有場次時 host 不會自己打。只掛在 HTTPS（憑證驗過＝已配對）；對象只能是這條連線的來源位址
+  // （不收參數，叫不動 host 去打別人）；不是 Tailscale 位址就不做；頻率限制與「同時最多一輪」在 tailscale_path 裡。
+  void tspunch(resp_https_t response, req_https_t request) {
+    print_req<SunshineHTTPS>(request);
+    const auto remote = net::addr_to_normalized_string(request->remote_endpoint().address());
+    const auto reply = tailscale_path::request_punch(remote);
+    pt::ptree tree;
+    tree.put("root.<xmlattr>.status_code", 200);
+    tree.put("root.Result", tailscale_path::punch_name(reply.result));
+    tree.put("root.Path", reply.path < 0 ? "unknown" : (reply.path == 0 ? "direct" : "relay"));
+    media_xml_reply(response, tree);
+  }
+
   void appasset(resp_https_t response, req_https_t request) {
     print_req<SunshineHTTPS>(request);
 
@@ -4633,6 +4648,7 @@ namespace nvhttp {
     https_server.resource["^/viple/media/op$"]["GET"] = media_op;
     https_server.resource["^/viple/media/opstatus$"]["GET"] = media_opstatus;
     https_server.resource["^/viple/media/opcancel$"]["GET"] = media_opcancel;
+    https_server.resource["^/viple/tspunch$"]["GET"] = tspunch;  // §TS-RELAY
     https_server.resource["^/launch$"]["GET"] = [&host_audio](auto resp, auto req) {
       launch<SunshineHTTPS>(host_audio, resp, req);
     };

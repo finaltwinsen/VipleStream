@@ -67,6 +67,8 @@ class VrLauncher : public QObject
     Q_PROPERTY(int preflightMeasuredMs READ preflightMeasuredMs NOTIFY preflightChanged)   // 判定太慢時的往返時間（ms）；沒有＝-1
     Q_PROPERTY(int preflightRttMs READ preflightRttMs NOTIFY preflightChanged)             // 最近一次量到的（ms）；量不到或還沒量＝-1
     Q_PROPERTY(int preflightGoodStreak READ preflightGoodStreak NOTIFY preflightChanged)   // 目前連續幾次夠快
+    // §TS-RELAY：0＝不知道路徑、1＝VPN 走中繼而且正在打洞（顯示「正在建立直接連線」）、2＝打了一陣子還是中繼、3＝已經直連
+    Q_PROPERTY(int preflightPath READ preflightPath NOTIFY preflightChanged)
     Q_PROPERTY(int preflightThresholdMs READ preflightThresholdMs CONSTANT)
     Q_PROPERTY(int preflightGoodNeeded READ preflightGoodNeeded CONSTANT)                  // 連續幾次夠快就自己開
     Q_PROPERTY(int preflightIntervalSec READ preflightIntervalSec CONSTANT)                // 等待時多久量一次
@@ -111,6 +113,7 @@ public:
     int preflightMeasuredMs() const;
     int preflightRttMs() const;
     int preflightGoodStreak() const;
+    int preflightPath() const;
     int preflightThresholdMs() const;
     int preflightGoodNeeded() const;
     int preflightIntervalSec() const;

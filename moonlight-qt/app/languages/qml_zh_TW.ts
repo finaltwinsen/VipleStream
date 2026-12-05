@@ -4314,6 +4314,26 @@ Performance: 4-neighbor search + minimal processing (~6ms on iGPU)</source>
     </message>
     <message>
         <location filename="../gui/VrPreflightDialog.qml" line="42"/>
+        <source>Setting up a direct connection…</source>
+        <translation>正在建立直接連線…</translation>
+    </message>
+    <message>
+        <location filename="../gui/VrPreflightDialog.qml" line="241"/>
+        <source>The connection to the host is going through a VPN relay right now, which is too slow for VR. Trying to connect directly…</source>
+        <translation>到主機的連線目前經由 VPN 中繼，對 VR 來說太慢。正在嘗試改成直接連線…</translation>
+    </message>
+    <message>
+        <location filename="../gui/VrPreflightDialog.qml" line="265"/>
+        <source>The VPN is relaying this connection right now instead of connecting directly. Still trying to get a direct connection in the background.</source>
+        <translation>VPN 目前經由中繼轉送這條連線，沒有直接連線。背景仍在繼續嘗試建立直接連線。</translation>
+    </message>
+    <message>
+        <location filename="../gui/VrPreflightDialog.qml" line="291"/>
+        <source>Both ends try again every few seconds. VR starts automatically as soon as the direct connection is up.</source>
+        <translation>兩端每隔幾秒重試一次。直接連線建立後會自動開始 VR。</translation>
+    </message>
+    <message>
+        <location filename="../gui/VrPreflightDialog.qml" line="42"/>
         <source>Checking the connection</source>
         <translation>正在檢查連線</translation>
     </message>

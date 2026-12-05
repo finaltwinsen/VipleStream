@@ -232,6 +232,56 @@ void testAutoStart()
     CHECK(g.measuredRttMs() == 100);
 }
 
+// §TS-RELAY：路徑從中繼回到直連之後，夠快一次就開始
+void testPathRecovered()
+{
+    beginCase("pathRecovered: one good probe is enough after the VPN goes direct");
+    int64_t now = 0;
+    Gate g = waitingGate(&now);
+    CHECK(g.phase() == Phase::Waiting);
+
+    // 還在中繼上的那幾次照舊：慢的不算、連續次數不動
+    g.probeStarted(2200);
+    Step s = g.onSample(2281, Sample::measured(81));
+    CHECK(s.next == Next::ProbeLater);
+    CHECK(g.goodStreak() == 0);
+
+    s = g.pathRecovered(3000);
+    CHECK(s.next == Next::None);                            // 只有 log，不改流程
+    CHECK(hasLine(s.log, "path: the VPN went from relay to direct after 3 s - starting on the next probe that is 60 ms or less"));
+    CHECK(g.phase() == Phase::Waiting);
+    s = g.pathRecovered(3100);                              // 再叫一次不重複記
+    CHECK(s.log.empty());
+
+    // 直連了但這一次還是慢（剛換路）：不開始
+    g.probeStarted(3000);
+    s = g.onSample(3090, Sample::measured(90));
+    CHECK(s.next == Next::ProbeLater);
+    CHECK(g.phase() == Phase::Waiting);
+
+    g.probeStarted(5000);
+    s = g.onSample(5024, Sample::measured(24));
+    CHECK(s.next == Next::Launch);
+    CHECK(g.phase() == Phase::Idle);
+    CHECK(hasLine(s.log, "probe 3: 24 ms (fast enough 1/1)"));
+    CHECK(hasLine(s.log, "auto-start after 5 s: 60 ms or less on 1 probes in a row (last 24 ms)"));
+
+    // 不在 Waiting 時不做事；下一次檢查回到連續三次
+    Gate idle;
+    CHECK(idle.pathRecovered(10).log.empty());
+    Step b = g.begin(10000);
+    CHECK(b.next == Next::ProbeNow);
+    CHECK(g.pathRecovered(10001).log.empty());              // Checking：不做事
+    g.onSample(10100, Sample::measured(100));
+    g.onSample(10200, Sample::measured(100));
+    g.onSample(10300, Sample::measured(100));
+    CHECK(g.phase() == Phase::Waiting);
+    g.probeStarted(12000);
+    s = g.onSample(12010, Sample::measured(10));
+    CHECK(s.next == Next::ProbeLater);                      // 沒有 pathRecovered：一次不夠
+    CHECK(contains(s.log, "(fast enough 1/3)"));
+}
+
 void testStreakResets()
 {
     beginCase("streak resets on a slow or failed probe");
@@ -636,6 +686,7 @@ int main()
     testSlowWithFailures();
     testUnmeasured();
     testAutoStart();
+    testPathRecovered();
     testStreakResets();
     testOverride();
     testCancel();

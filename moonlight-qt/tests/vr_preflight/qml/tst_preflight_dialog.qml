@@ -649,5 +649,70 @@ Item {
             compare(behind.activations, 0)
             waitClosed()
         }
+
+        // §TS-RELAY：VPN 走中繼時的三種內容
+        function test_30_relay_punching_then_choices_then_direct() {
+            VrLauncher.preflightPath = 1                                // 在中繼上、正在打洞
+            openSlow(81, 81)
+            compare(dialog.punching, true)
+            compare(dialog.title, qsTr("Setting up a direct connection…"))
+            verify(part("headline").text.indexOf("relay") >= 0, part("headline").text)
+            compare(part("cause").visible, false)                       // 原因已經寫在上面那一行
+            verify(part("status").text.indexOf("direct connection") >= 0, part("status").text)
+            compare(part("startButton").visible, false)                 // 這一段只有「取消」
+            compare(part("cancelButton").visible, true)
+            compare(part("cancelButton").activeFocus, true)
+            keyClick(Qt.Key_Left)                                       // 左邊沒有按鈕：焦點留在「取消」
+            compare(part("cancelButton").activeFocus, true)
+            dialog.startAnyway()                                        // 就算被叫到也不開
+            compare(VrLauncher.startAnywayCalls, 0)
+            compare(dialog.visible, true)
+
+            VrLauncher.preflightPath = 2                                // 打了一陣子還是中繼：給選項，明講經由中繼
+            VrLauncher.preflightChanged()
+            compare(dialog.punching, false)
+            compare(dialog.title, qsTr("Connection too slow for VR"))
+            compare(part("startButton").visible, true)
+            compare(part("cause").visible, true)
+            verify(part("cause").text.indexOf("relaying this connection right now") >= 0, part("cause").text)
+            verify(part("status").text.indexOf("2") >= 0, part("status").text)
+
+            VrLauncher.preflightPath = 3                                // 已經直連但還是太慢：不再說是中繼
+            VrLauncher.preflightChanged()
+            compare(part("cause").visible, false)
+            compare(part("startButton").visible, true)
+
+            wait(100)                                                   // 按鈕剛重新出現：等版面排好再點
+            mouseClick(part("startButton"))
+            compare(VrLauncher.startAnywayCalls, 1)
+            waitClosed()
+        }
+
+        function test_31_direct_connection_closes_the_punching_dialog() {
+            VrLauncher.preflightPath = 1
+            openSlow(81, 81)
+            compare(dialog.punching, true)
+            VrLauncher.preflightPath = 3
+            VrLauncher.setPreflight(false, false, 81, 24, 1)            // 直連成立、量到夠快 → C++ 自己開始
+            waitClosed()
+            compare(VrLauncher.cancelCalls, 0)
+            compare(VrLauncher.startAnywayCalls, 0)
+        }
+
+        function test_32_start_button_focus_moves_to_cancel_when_punching_begins() {
+            openSlow(118, 118)                                          // 一開始還不知道路徑：兩個按鈕都在
+            var start = part("startButton")
+            var cancel = part("cancelButton")
+            keyClick(Qt.Key_Left)
+            tryCompare(start, "activeFocus", true, 2000)
+            VrLauncher.preflightPath = 1                                // 讀到是中繼：「仍要開始」收起來
+            VrLauncher.preflightChanged()
+            compare(start.visible, false)
+            tryCompare(cancel, "activeFocus", true, 2000)
+            keyClick(Qt.Key_Return)
+            compare(VrLauncher.cancelCalls, 1)
+            compare(VrLauncher.startAnywayCalls, 0)
+            waitClosed()
+        }
     }
 }

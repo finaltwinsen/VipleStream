@@ -527,6 +527,11 @@ int VrLauncher::preflightGoodStreak() const
     return m_Preflight->goodStreak();
 }
 
+int VrLauncher::preflightPath() const
+{
+    return m_Preflight->pathView();
+}
+
 int VrLauncher::preflightThresholdMs() const
 {
     return vrpreflight::kThresholdMs;

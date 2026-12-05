@@ -118,23 +118,126 @@ const char* modeName(int m)
 
 XrVideo::XrVideo(XrContext* ctx, const Config& config) : m_Ctx(ctx), m_Config(config)
 {
-    if (m_Config.synth) {
-        // §VR-SYNTH 的第二次發布（合成的那一半）不在 queue 鎖內，atomicPublish 的保證（queue 鎖內看到 releaseNo 變了，
-        // 快照就一定是新的那一張）對它不成立，它也不叫醒 waitNewerThan()。XrContext::bringUp 本來就不會兩個一起開，
-        // 這裡再擋一次，免得日後只改到其中一邊。
-        // flightNotify（§VR-LATCH-FLIGHT）不在這裡關：它只看第一次發布，補幀開著時照樣作用（見 xrvideo.h）
-        m_Config.atomicPublish = false;
-        m_Config.notifyPublish = false;
-        // §REVIEW-1119：補幀的第二次發布只改 m_Published，沒寫 m_RingPub。兩者同時開時
-        // current() 走緩衝分支，releaseNo 會一直和快照差 1。bringUp 已經互斥，這裡再擋一次。
-        m_Config.buffer = 0;
-        m_Config.bufferAuto = false;
-    }
     // §REVIEW-1119：ring 只有 kRing 條。深度超過 kRing-2 會覆寫還可能被顯示的那一條；
     // 負值會讓 ringSize() 變成負的，後面取餘數沒有定義。設定已經夾在 0..2，這裡再擋一次。
     if (m_Config.buffer < 0 || m_Config.buffer > kRing - 2) {
         m_Config.buffer = m_Config.buffer < 0 ? 0 : kRing - 2;
     }
+    // §VR-SYNTH-AUTO：補幀關著時這幾欄用的值先記下來（補幀可以在場次中途開關，見 applySynthMode）
+    m_BaseAtomicPublish = m_Config.atomicPublish;
+    m_BaseNotifyPublish = m_Config.notifyPublish;
+    m_BaseBuffer = m_Config.buffer;
+    m_BaseBufferAuto = m_Config.bufferAuto;
+    m_BaseGameMv = m_Config.gameMv;
+    m_SynthWant.store(m_Config.synth, std::memory_order_relaxed);
+    m_SynthOn.store(m_Config.synth, std::memory_order_relaxed);
+    setSynthConfig(m_Config.synth);
+}
+
+void XrVideo::setSynthConfig(bool on)
+{
+    m_Config.synth = on;
+    // §VR-SYNTH 的第二次發布（合成的那一半）不在 queue 鎖內，atomicPublish 的保證（queue 鎖內看到 releaseNo 變了，
+    // 快照就一定是新的那一張）對它不成立，它也不叫醒 waitNewerThan()。所以補幀開著時這兩個一律關。
+    // flightNotify（§VR-LATCH-FLIGHT）不在這裡關：它只看第一次發布，補幀開著時照樣作用（見 xrvideo.h）
+    m_Config.atomicPublish = !on && m_BaseAtomicPublish;
+    m_Config.notifyPublish = !on && m_BaseNotifyPublish;
+    // §REVIEW-1119：補幀的第二次發布只改 m_Published，沒寫 m_RingPub。兩者同時開時
+    // current() 走緩衝分支，releaseNo 會一直和快照差 1。
+    m_Config.buffer = on ? 0 : m_BaseBuffer;
+    m_Config.bufferAuto = !on && m_BaseBufferAuto;
+    // §VR-GAME-MV：外部 MV 只有補幀開著才查（關著時連 ring 都不查）
+    m_Config.gameMv = on && m_BaseGameMv;
+}
+
+void XrVideo::retireSetLocked(SwapchainSet& s)
+{
+    if (s.swapchain == XR_NULL_HANDLE) {
+        return;
+    }
+    // 同 ensureSwapchain 的退休：拉到目前最新的世代，等 XR thread 用更新的一代送出 xrEndFrame 才銷毀
+    //（frame thread 這一格可能正引用它，m_Published 也可能還指著它）
+    if (m_NextGeneration > 1 && s.generation < m_NextGeneration - 1) {
+        s.generation = m_NextGeneration - 1;
+    }
+    m_Retired.push_back(std::move(s));
+    s = SwapchainSet();
+}
+
+void XrVideo::applySynthMode()
+{
+    const bool want = m_SynthWant.load(std::memory_order_acquire);
+    if (want == m_Config.synth) {  // m_Config.synth 只有這條執行緒會改
+        return;
+    }
+    if (want) {
+        if (m_Dp == nullptr && !m_SynthUnavailable) {
+            m_Dp = pl_dispatch_create(m_Log, m_Vulkan->gpu);  // 開場沒開補幀時 init() 不會建
+            if (m_Dp == nullptr) {
+                m_SynthUnavailable = true;
+                SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VR-SYNTH] pl_dispatch_create failed - frame synthesis stays off");
+            }
+            else if (m_Config.passTimers) {
+                pl_dispatch_callback(m_Dp, this, &XrVideo::passInfoCb);  // §VR-PASS
+            }
+        }
+        if (m_SynthUnavailable || m_SynthFailed) {
+            // 這一場補不了（建不起來，或之前失敗過）：不換配置——換了只會少掉緩衝、relatch 與等待，卻沒有補出來的畫面。
+            // 把要求清掉，synthBusy() 才不會一直是 true（frame thread 會因此整場不用 relatch 與等待）
+            m_SynthWant.store(false, std::memory_order_release);
+            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                        "[VIPLE-VR-SYNTH] layout: frame synthesis was asked for but is not available in this session (%s) - layout unchanged",
+                        m_SynthUnavailable ? "no dispatch" : "it failed earlier");
+            return;
+        }
+    }
+    int retired = 0;
+    {
+        // 鎖的順序同 ensureSwapchain：先統計鎖再 m_SwMutex（current() 與 10 秒統計都讀這幾欄）
+        std::lock_guard<std::mutex> stats(m_StatsMutex);
+        std::lock_guard<std::mutex> lk(m_SwMutex);
+        // 兩種配置的 swapchain 不通用（補幀：一條、兩倍高；不補：原本的高度、開緩衝時 buffer＋2 條輪流）。全部退休：
+        // 不退休的話，換回緩衝時兩倍高的那一條會被換進 m_RingSets、再也沒有人銷毀
+        retired += m_Sw.swapchain != XR_NULL_HANDLE ? 1 : 0;
+        retireSetLocked(m_Sw);
+        for (int i = 0; i < kRing; i++) {
+            retired += m_RingSets[i].swapchain != XR_NULL_HANDLE ? 1 : 0;
+            retireSetLocked(m_RingSets[i]);
+        }
+        for (Current& c : m_RingPub) {
+            c = Current();  // 那幾條退休了，current() 不可以再挑到
+        }
+        // m_Published 留著：它指的那一條還沒銷毀，frame thread 繼續顯示它直到新配置的第一張發布（中間不會沒有畫面）。
+        // 它的下半（若有）是舊配置的合成畫面，不再用
+        m_Published.hasSynth = false;
+        m_FirstShownSeq = 0;
+        m_RingNext = 0;
+        m_BufLastShown = 0;
+        m_BufShownCount = 0;
+        m_BufDepth = 0;  // §VR-BUFFER-AUTO：換回緩衝時從 1 格重新開始
+        m_BufDepthLog.store(0, std::memory_order_relaxed);
+        if (want) {
+            // 上一段補幀留下的統計不算進這一段
+            m_SynthDrawn = 0;
+            m_SynthGpuUs.clear();
+            m_SynthShown.store(0, std::memory_order_relaxed);
+        }
+        setSynthConfig(want);
+        m_SynthOn.store(want, std::memory_order_release);
+    }
+    // 補幀自己的狀態從頭來：上一張的縮圖、姿態、幀間隔基準都是另一段時間（甚至另一個幀率）的
+    m_HavePrevSmall = false;
+    m_HavePrevMeta = false;
+    m_NominalDelta = 0;
+    m_LastExtMvValid = false;
+    m_ExtMvHoldCount = 0;
+    m_ExtMvRun = 0;
+    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                "[VIPLE-VR-SYNTH] layout: frame synthesis %s (%d video swapchain(s) retired; next frame builds %s; "
+                "buffer=%d%s atomicPublish=%d notifyPublish=%d externalMv=%d)",
+                want ? "on" : "off", retired,
+                want ? "one double-height swapchain" : "the full-rate layout", m_Config.buffer, m_Config.bufferAuto ? " auto" : "",
+                m_Config.atomicPublish ? 1 : 0, m_Config.notifyPublish ? 1 : 0, m_Config.gameMv ? 1 : 0);
 }
 
 XrVideo::~XrVideo()
@@ -227,7 +330,11 @@ bool XrVideo::init(QString* error)
         m_Dp = pl_dispatch_create(m_Log, m_Vulkan->gpu);
         if (m_Dp == nullptr) {
             SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VR-SYNTH] pl_dispatch_create failed - frame synthesis off");
-            m_Config.synth = false;
+            // §VR-SYNTH-AUTO：連同互斥的那幾欄一起還原（render thread 還沒起跑，不必拿鎖）
+            m_SynthUnavailable = true;
+            m_SynthWant.store(false, std::memory_order_relaxed);
+            m_SynthOn.store(false, std::memory_order_relaxed);
+            setSynthConfig(false);
         }
         else if (m_Config.passTimers) {
             pl_dispatch_callback(m_Dp, this, &XrVideo::passInfoCb);  // §VR-PASS：我們自己的 pass
@@ -1973,7 +2080,10 @@ bool XrVideo::renderNewFrame(AVFrame* frame, uint32_t mboxUs, bool immersive)
 
 bool XrVideo::bufferTotals(uint32_t* lag1, uint32_t* lag0) const
 {
-    if (m_Config.buffer <= 0) {
+    // §VR-SYNTH-AUTO：看這一場有沒有開緩衝（建構後不變），不看此刻的配置——frame thread 每秒讀，m_Config.buffer 會被
+    // 影像 render thread 中途改；而且累計值是給 host 相減用的，補幀那一段回 0 再跳回原值會被當成一大筆。
+    // 補幀開著的那一段兩個值不動＝這段沒有挑選，host 不會因此補送
+    if (m_BaseBuffer <= 0) {
         return false;
     }
     *lag1 = m_BufLag1Total.load(std::memory_order_relaxed);
@@ -2064,6 +2174,9 @@ void XrVideo::renderThreadMain()
         if (const uint32_t jitUs = jitterNextUs()) {
             std::this_thread::sleep_for(std::chrono::microseconds(jitUs));
         }
+        // §VR-SYNTH-AUTO：補幀的開關在兩張影像之間換（平常只比一個 atomic 就返回）。要排在算尺寸與挑 swapchain 之前——
+        // outputSize（中央區那一條）、緩衝輪到哪一條、swapchain 的高度都看它
+        applySynthMode();
         const int packedW = VrDualEye::packedWidth(f);  // §VR-DUAL-EYE：掛著右眼時是兩倍寬，平常就是 f->width
         int outW = packedW, outH = f->height;
         outputSize(packedW, f->height, &outW, &outH);

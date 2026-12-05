@@ -1,0 +1,113 @@
+#include "tailscalehostpunch.h"
+
+#include "nvhttp.h"
+#include "tailscalepath.h"
+#include "vrpreflightcheck.h"
+
+#include "SDL_compat.h"
+
+#include <QMutex>
+#include <QMutexLocker>
+#include <QThreadPool>
+
+#include <atomic>
+#include <exception>
+
+namespace {
+
+// 主機回應最多等多久。主機那一端是丟到背景做、馬上回，慢的只有中繼本身的往返
+constexpr int kRequestTimeoutMs = 4000;
+
+struct Target {
+    NvAddress address;
+    quint16 httpsPort = 0;
+    QSslCertificate serverCert;
+};
+
+QMutex s_Mu;
+Target s_Target;
+std::atomic<bool> s_Busy{false};
+// 舊版主機沒有這個端點：記一次就好，同一個目標不再送
+std::atomic<bool> s_Unsupported{false};
+
+void installPreflightHooks()
+{
+    static bool installed = false;
+    if (installed) {
+        return;
+    }
+    installed = true;
+
+    VrPreflightPunchHooks hooks;
+    hooks.start = [](const QString& host) {
+        if (!TailscalePath::isTailscaleAddress(host)) {
+            return false;
+        }
+        // 介面行程這時候沒有串流在跑（VR 串流是子行程，開之前這個監看就停了）
+        TailscalePath::start(host);
+        return true;
+    };
+    hooks.stop = []() { TailscalePath::stop(); };
+    hooks.path = []() { return TailscalePath::pathState(); };
+    hooks.hostPunch = [](const QString& host) { TailscaleHostPunch::request(host); };
+    VrPreflightCheck::setPunchHooks(hooks);
+}
+
+}  // namespace
+
+void TailscaleHostPunch::setTarget(const NvAddress& address, quint16 httpsPort, const QSslCertificate& serverCert)
+{
+    installPreflightHooks();
+    QMutexLocker lock(&s_Mu);
+    if (s_Target.address != address || s_Target.httpsPort != httpsPort) {
+        s_Unsupported.store(false);
+    }
+    s_Target.address = address;
+    s_Target.httpsPort = httpsPort;
+    s_Target.serverCert = serverCert;
+}
+
+void TailscaleHostPunch::request(const QString& host)
+{
+    Target target;
+    {
+        QMutexLocker lock(&s_Mu);
+        target = s_Target;
+    }
+    if (target.address.isNull() || target.httpsPort == 0 || target.serverCert.isNull() ||
+            target.address.address() != host || s_Unsupported.load()) {
+        return;
+    }
+    bool expected = false;
+    if (!s_Busy.compare_exchange_strong(expected, true)) {
+        return;   // 上一個還在路上（中繼很慢的時候）：不排隊
+    }
+
+    QThreadPool::globalInstance()->start([target]() {
+        try {
+            NvHTTP http(target.address, target.httpsPort, target.serverCert);
+            const QString response = http.openConnectionToString(http.httpsBaseUrl(), QStringLiteral("viple/tspunch"),
+                                                                 QString(), kRequestTimeoutMs, NvHTTP::NVLL_NONE);
+            NvHTTP::verifyResponseStatus(response);
+            const QByteArray result = NvHTTP::getXmlString(response, QStringLiteral("Result")).toUtf8();
+            const QByteArray path = NvHTTP::getXmlString(response, QStringLiteral("Path")).toUtf8();
+            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-TS-PATH] host punch requested -> %s (host sees: %s)",
+                        result.isEmpty() ? "ok" : result.constData(), path.isEmpty() ? "?" : path.constData());
+        } catch (const GfeHttpResponseException& e) {
+            if (e.getStatusCode() == 404) {
+                s_Unsupported.store(true);
+                SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                            "[VIPLE-TS-PATH] host punch: this host has no /viple/tspunch (older server) - only this end keeps trying");
+            }
+            else {
+                SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-TS-PATH] host punch failed: status %d %s",
+                            e.getStatusCode(), e.what());
+            }
+        } catch (const std::exception& e) {
+            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-TS-PATH] host punch failed: %s", e.what());
+        } catch (...) {
+            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-TS-PATH] host punch failed");
+        }
+        s_Busy.store(false);
+    });
+}

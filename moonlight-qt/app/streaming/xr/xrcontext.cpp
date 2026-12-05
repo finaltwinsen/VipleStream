@@ -10,6 +10,7 @@
 #include "streaming/vr/vrtracking.h"  // M4a R3：VrSampleHistory（MTP）
 #include "streaming/vr/vrframemeta.h"  // 2026-10-05：VrDecodeTiming（CLIENT_TIMING decode 欄位）
 #include "streaming/vr/vrnetbench.h"  // §VR-NETBENCH
+#include "streaming/vr/vrdualeye.h"   // §VR-SYNTH-AUTO：VrDualEye::active()（一幀兩張影像的場次不補幀）
 
 #ifdef HAVE_XR_VIDEO
 #include "xrvideo.h"
@@ -233,6 +234,30 @@ void XrContext::setPcvrServerMvAgreed(bool agreed)
     }
 #else
     (void) agreed;
+#endif
+}
+
+void XrContext::setPcvrSynthEnabled(bool on)
+{
+#ifdef HAVE_XR_VIDEO
+    if (m_Video != nullptr && m_Options.pcvrSynth) {
+        m_Video->setSynthWanted(on);
+    }
+#else
+    (void) on;
+#endif
+}
+
+bool XrContext::pcvrSynthNow() const
+{
+#ifdef HAVE_XR_VIDEO
+    if (!m_Options.pcvrSynth && !m_Options.pcvrSynthAuto) {
+        return false;  // 這一場不會補幀：不必問 XrVideo
+    }
+    // 沒有影像路徑時照設定回答（和原本直接看 pcvrSynth 一樣）
+    return m_Video != nullptr ? m_Video->synthBusy() : m_Options.pcvrSynth;
+#else
+    return m_Options.pcvrSynth;
 #endif
 }
 
@@ -523,12 +548,17 @@ bool XrContext::bringUp(int timeoutMs, QString* error)
         vc.testStallMs = m_Options.testStallMs;
         vc.requireMeta = m_Options.pcvr;  // M4a R4：PCVR 不發布無 render pose 的影像
         vc.synth = m_Options.pcvr && m_Options.pcvrSynth;  // §VR-SYNTH
-        // §VR-GAME-MV（M-MV2）：只有補幀開著才需要外部 MV；關著時 XrVideo 連 ring 都不查（零成本）
-        vc.gameMv = m_Options.pcvrSynth && m_Options.pcvrGameMv;
+        // §VR-SYNTH-AUTO：自動半速的場次中途才開（frame thread 經 setSynthWanted）；開場就選半速並補幀的不必
+        vc.synthAuto = m_Options.pcvr && m_Options.pcvrSynthAuto && !m_Options.pcvrSynth;
+        // §VR-GAME-MV（M-MV2）：只有補幀開著才需要外部 MV；關著時 XrVideo 連 ring 都不查（零成本）。
+        // 這裡給的是「補幀開著時用不用」，XrVideo 在補幀關著的時候自己當成不用
+        vc.gameMv = (vc.synth || vc.synthAuto) && m_Options.pcvrGameMv;
         vc.synthServerOnly = m_Options.pcvrSynthServerOnly;
         vc.gameMvDepth = m_Options.pcvrGameMvDepth;  // §VR-GAME-MV（M-MV3）
         vc.gameMvHold = m_Options.pcvrGameMvHold;    // §VR-GAMEMV-HOLD
-        vc.buffer = m_Options.pcvr && !vc.synth ? m_Options.pcvrBufferFrames : 0;  // §VR-BUFFER：和補幀互斥（都用 swapchain 的配置）
+        // §VR-BUFFER：和補幀互斥（都用 swapchain 的配置）。這裡給「補幀關著時」的值，補幀開著的時候 XrVideo 自己當成 0
+        //（§VR-SYNTH-AUTO：補幀會在場次中途開關；開場選了半速並補幀、半速卻不成立而關掉補幀時，緩衝也要回來）
+        vc.buffer = m_Options.pcvr ? m_Options.pcvrBufferFrames : 0;
         vc.bufferAuto = vc.buffer > 1 && m_Options.pcvrBufferAuto;                    // §VR-BUFFER-AUTO
         vc.testJitter = m_Options.testJitter;
         vc.unwarpMax = m_Options.unwarpMax;  // §VR-UNWARP-MAX（dev）
@@ -621,6 +651,7 @@ bool XrContext::bringUp(int timeoutMs, QString* error)
     m_LatchDiag = LatchDiag();  // §VR-LDIAG：XrVideo 是新的，發布序號從頭算
     m_LoopDiag = LoopDiag();    // §VR-XRLOOP
     m_Flight = FlightState();   // §VR-LATCH-FLIGHT：顯示紀錄跟著新的發布序號從頭算；防護的基準也重新量
+    m_SynthGate = xrrate::SynthGate();  // §VR-SYNTH-AUTO：XrVideo 是新的（補幀關著），判斷也從頭來
     m_Flight.guard.start(m_BringUpNs);
     if (m_Options.pcvr) {
         m_LoopDiag.reserveWindow();
@@ -2911,8 +2942,9 @@ void XrContext::frameThreadMain()
             // §VR-LATCH-WAIT：這一格該有的新影像還沒到就等它，最晚等到「xrWaitFrame 返回＋延後＋等待」。準時的影像
             // 照舊在延後那一點被挑，只有差一點沒趕上的才多等。這裡不持任何鎖——絕對不可以持 m_QueueMutex 等，
             // 影像 render thread 要它才 release 得出去。關著（預設）時 waitUs 是 0，整段跳過。
+            // §VR-SYNTH-AUTO：補幀的配置下（或正要換過去）不等——那時 XrVideo 不會叫醒 waitNewerThan()
             const uint32_t waitUs = pcvrLatchWaitEffUs();
-            if (waitUs > 0 && fs.shouldRender && m_Video != nullptr &&
+            if (waitUs > 0 && fs.shouldRender && m_Video != nullptr && !pcvrSynthNow() &&
                 (m_Options.pcvrLatchAbSec == 0 || m_PcvrTiming.abOn) && steadyNowNs() >= m_PcvrTiming.waitOffUntilNs) {
                 const uint64_t deadlineUs = wakeNs / 1000ull + m_Options.pcvrLatchDelayUs + waitUs;
                 uint64_t latestSeq = 0, latestPubUs = 0;
@@ -3106,7 +3138,7 @@ void XrContext::frameThreadMain()
                 m_Video->setFoveation(1.0f, 0.5f, 0.5f, 0.5f, 0.5f);
             }
         }
-        if (m_Video != nullptr && m_Options.pcvrSynth && m_Fov[0].angleRight - m_Fov[0].angleLeft > 1e-3f) {
+        if (m_Video != nullptr && (m_Options.pcvrSynth || m_Options.pcvrSynthAuto) && m_Fov[0].angleRight - m_Fov[0].angleLeft > 1e-3f) {
             // §VR-SYNTH：串流用的每眼視角（含 overscan），合成時把頭部轉動換算成影像位移用
             m_Video->setEyeFovTan(std::tan(-m_Fov[0].angleLeft) + std::tan(m_Fov[0].angleRight),
                                   std::tan(m_Fov[0].angleUp) + std::tan(-m_Fov[0].angleDown));
@@ -4214,7 +4246,7 @@ void XrContext::frameThreadMain()
                 // release 了一張。runtime 用的是最新 release 的那一張，而它如果是下一張影像「第一次發布」的那一張，
                 // 下半不是我們要的合成畫面（那一半沒有重畫，是更早的內容）。改成顯示上半——任何一張影像的上半都是真的；
                 // 姿態用新發布的那一張（快照已經換成它的話），還沒換就沿用原本的。放掉 queue 鎖再重建，做法同下面的 relatch。
-                if (m_Options.pcvrSynth && vcur.synthShown) {
+                if ((m_Options.pcvrSynth || m_Options.pcvrSynthAuto) && vcur.synthShown) {
                     lk.unlock();
                     XrVideo::Current v2;
                     const bool haveNew = m_Video->peek(&v2) && v2.seq != vcur.seq && v2.hasMeta && v2.generation == vcur.generation;
@@ -4237,7 +4269,7 @@ void XrContext::frameThreadMain()
                     }
                     lk.lock();
                 }
-                const bool relatchOn = m_Options.pcvrLatchRelatch && !m_Options.pcvrSynth &&
+                const bool relatchOn = m_Options.pcvrLatchRelatch && !m_Options.pcvrSynth && !pcvrSynthNow() &&
                                        (m_Options.pcvrLatchAbSec == 0 || m_PcvrTiming.abOn);
                 if (relatchOn) {
                     lk.unlock();
@@ -4563,6 +4595,11 @@ void XrContext::pcvrRateSlot(bool newFrame, uint64_t nowUs, uint32_t periodUs, u
         m_RateDisabledLogged = false;
         m_RateHostCumValid = false;
         m_RateHostEpisode = false;
+        // §VR-SYNTH-AUTO：新的一場從全速、不補幀開始（上一場可能停在自動半速、正在補）
+        m_SynthGate = xrrate::SynthGate();
+        if (m_Options.pcvrSynthAuto && m_Video != nullptr) {
+            m_Video->setSynthWanted(false);
+        }
     }
     // §VR-RATE-CAUSE-HOST：這一張新影像與上一張顯示的影像之間 host 少出了幾格（XrVideo 跟著影像發布的累計值相減；
     // 中間有影像被跳過也對得上）。第一張、或累計值倒退（影像路徑重建）時不算
@@ -4581,6 +4618,18 @@ void XrContext::pcvrRateSlot(bool newFrame, uint64_t nowUs, uint32_t periodUs, u
     const uint32_t reply = m_RateReply.exchange(0, std::memory_order_acquire);
     if (reply & 0x80000000u) {
         m_RateAuto.onApplied(static_cast<int>((reply >> 16) & 0xffu), (reply & 0x01000000u) != 0, nowUs);
+    }
+    // §VR-SYNTH-AUTO：半速的那一段補出中間那一格，升回全速就停（規則與遲滯在 xrrate::SynthGate）。看的是 host 實際套用的
+    // 分頻（m_RateDiv，onPcvrRateApplied 設），不是判斷器想要的。一幀兩張影像（§VR-DUAL-EYE）的場次不補，維持現狀。
+    // 只在這裡（frame thread）改要求：這一格後面的 relatch／等待判斷讀到的 pcvrSynthNow() 就已經是新的
+    if (m_Options.pcvrSynthAuto && m_Video != nullptr) {
+        const int appliedDiv = m_RateDiv.load(std::memory_order_relaxed);
+        if (m_SynthGate.update(!VrDualEye::active(), appliedDiv, nowUs)) {
+            m_Video->setSynthWanted(m_SynthGate.on());
+            m_AsyncLog.postf("[VIPLE-VR-SYNTH] auto: frame synthesis %s (stream div=%d, dual=%d; on %u / off %u this session)",
+                             m_SynthGate.on() ? "on - the stream is at half rate" : "off - the stream is back at full rate",
+                             appliedDiv, VrDualEye::active() ? 1 : 0, m_SynthGate.ons(), m_SynthGate.offs());
+        }
     }
     // §VR-RATE-CAUSE：沒有新影像的這一格，是影格還沒到（網路），還是到了卻卡在頭盔端：
     //   解碼器裡有一張已經收齊超過兩個顯示格還沒解出（正常解碼約 5～6 ms），或
@@ -5090,7 +5139,16 @@ void XrContext::pcvrTimingTick(uint64_t nowNs, uint64_t periodNs)
                                                   // 拿不到或不可信，lateHost 會一直是 0
                                                   .arg(m_RateAuto.totalHostSlots())
                                                   .arg(rateFnBreaks)
-                                                  .arg(static_cast<quint64>(rateFnPairs) + rateFnBreaks))
+                                                  .arg(static_cast<quint64>(rateFnPairs) + rateFnBreaks)
+                                                  // §VR-SYNTH-AUTO（行尾新增，前面的欄位不動）：現在有沒有在補幀、整場開關了幾次、
+                                                  // 這 10 s 要顯示合成那一半卻改顯示上半的次數（同手動補幀的 synthGuard）
+                                                  + (m_Options.pcvrSynthAuto
+                                                         ? QString(" synthAuto=%1 ons=%2 offs=%3 guard=%4")
+                                                               .arg(m_SynthGate.on() ? 1 : 0)
+                                                               .arg(m_SynthGate.ons())
+                                                               .arg(m_SynthGate.offs())
+                                                               .arg(t.synthGuard10s)
+                                                         : QString()))
                              : "");
         t.repRunMax10s = t.repRunGe3 = t.repRunGe5 = 0;
         t.latchSkip10s = 0;

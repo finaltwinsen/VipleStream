@@ -19,6 +19,8 @@ QtObject {
     property int preflightMeasuredMs: -1
     property int preflightRttMs: -1
     property int preflightGoodStreak: 0
+    // §TS-RELAY：0 不知道路徑、1 中繼＋正在打洞、2 還是中繼、3 已直連（測試直接設，再呼叫 preflightChanged()）
+    property int preflightPath: 0
     property int preflightThresholdMs: 60
     property int preflightGoodNeeded: 3
     property int preflightIntervalSec: 2
@@ -92,6 +94,7 @@ QtObject {
         slowOnLaunch = false
         vrMode = true
         running = false
+        preflightPath = 0
         setPreflight(false, false, -1, -1, 0)
     }
 }

@@ -131,8 +131,12 @@ public:
         bool pcvrTrackRelock = false;
         // 2026-10-08（§VR-SYNTH）：PCVR 半速串流時，沒有新影像的那一格顯示合成影像（見 XrVideo::renderSynth）
         bool pcvrSynth = false;
+        // §VR-SYNTH-AUTO（2026-12-05）：備妥——這一場是「自動」（全速、網路不穩時降半速，pcvrRateAuto），降到半速的那一段
+        // 自動補出中間那一格、升回全速就停（xrrate::SynthGate，frame thread 在 pcvrRateSlot 判斷）。全速時什麼都不多做：
+        // 影像的配置、緩衝、relatch、等待都和沒有這個選項時一樣。pcvrSynth（開場就選半速並補幀）開著時不用它
+        bool pcvrSynthAuto = false;
         // §VR-GAME-MV（M-MV2）：合成那一格改用 host 送來的遊戲內動態向量與深度（--vr-game-mv off 關掉）。
-        // 只跟著 pcvrSynth 生效；關著時整條路徑（ring 查詢、貼圖、shader）都不執行
+        // 只在補幀開著時（pcvrSynth，或 pcvrSynthAuto 正在補的那一段）生效；其餘時候整條路徑（ring 查詢、貼圖、shader）都不執行
         bool pcvrGameMv = false;
         // §VR-FRUC-SRV：--vr-synth-mode server 時停用耗電的本地 synthFlow 退回，若無 server MV 則僅靠 runtime ATW 重投影
         bool pcvrSynthServerOnly = false;
@@ -293,6 +297,12 @@ public:
     bool pcvrGazeFovea() const { return m_PcvrGazeFovea.load(std::memory_order_relaxed); }
     // §VR-FRUC-SRV-COMPAT：host 在協商回應裡有沒有同意送協力向量（main thread 在 /launch 之後設；轉給 XrVideo）
     void setPcvrServerMvAgreed(bool agreed);
+    // §VR-SYNTH-AUTO：開場選了「半速並補幀」（pcvrSynth），量到更新率才知道半速不成立（例如 90 Hz 的一半低於協定下限）時，
+    // Session 用它把補幀關掉——每張只顯示一格，補出來的那一格不會被顯示（main thread；轉給 XrVideo，下一張影像起生效）
+    void setPcvrSynthEnabled(bool on);
+    // §VR-SYNTH-AUTO（frame thread）：影像路徑此刻是不是補幀的配置（或正要換過去）。補幀的配置下不可以 relatch、
+    // 不可以等這一格的影像（XrVideo 那一側的 atomicPublish／notifyPublish 是關的）。pcvrSynth 的場次整場是 true
+    bool pcvrSynthNow() const;
     // §VR-FOVEA-TILES：server 回的 foveaTiles／foveaRender（每塊尺寸、每眼算圖尺寸；tw＝0＝沒有分塊）
     void setPcvrFoveaTiles(int tw, int th, int rw, int rh)
     {
@@ -683,6 +693,8 @@ private:
     bool m_RateHostCumValid = false;
     bool m_RateHostEpisode = false;
     std::atomic<bool> m_RateResetReq {false};
+    // §VR-SYNTH-AUTO（frame thread）：自動半速時要不要補幀（pcvrSynthAuto 才用）
+    xrrate::SynthGate m_SynthGate;
 
     // §VR-LOGASYNC：10 s 彙總行（[VIPLE-XR] 10s、[VIPLE-VR-LDIAG]、[VIPLE-VR-XRLOOP]、[VIPLE-VR-MTP10] 等）frame thread 只組字串，
     // 由這條佇列的執行緒呼叫 SDL_LogInfo；shutdown() 在 frame thread 結束之後印完剩下的

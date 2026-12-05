@@ -80,6 +80,10 @@ public:
         bool requireMeta = false;
         // §VR-SYNTH：合成中間格（只在 PCVR 半速串流時開）。swapchain 高度加倍，下半是合成影像
         bool synth = false;
+        // §VR-SYNTH-AUTO（2026-12-05）：synth 只是起始值，場次中途可以用 setSynthWanted() 開關（自動半速時開、升回全速時關）。
+        // 開著時 XrVideo 自己把互斥的幾樣（atomicPublish、notifyPublish、buffer、bufferAuto）關掉，關掉時還原成這裡給的值，
+        // 所以這幾欄一律填「補幀關著時」要用的值。gameMv 則是「補幀開著時」用不用外部 MV
+        bool synthAuto = false;
         // §VR-GAME-MV（M-MV2）：合成那一格改用遊戲自己的動態向量與深度（host 有送時），拿不到或不可信就
         // 原封不動退回 synthFlow 的區塊比對。只在 synth 開著時有意義；關著時整條路徑（含 ring 查詢）都不執行
         bool gameMv = false;
@@ -186,6 +190,19 @@ public:
     bool bufferTotals(uint32_t* lag1, uint32_t* lag0) const;
     // §VR-RATE-AUTO：host 改了「每幾張送一張」（main thread 收到 S2C_RATE 時設）
     void setStreamDiv(int div) { m_StreamDiv.store(div >= 2 ? 2 : 1, std::memory_order_relaxed); }
+    // §VR-SYNTH-AUTO（任何執行緒）：要不要補出中間那一格。只記下要求；影像 render thread 在下一張影像開始之前套用
+    //（換 swapchain 的配置：補幀＝一條兩倍高的；不補＝原本的高度、照 buffer 的條數）。沒有 Config::synthAuto 也可以呼叫：
+    // 開場選了「半速並補幀」、量到更新率才發現半速不成立時，Session 用它把補幀關掉
+    void setSynthWanted(bool on) { m_SynthWant.store(on, std::memory_order_release); }
+    // 補幀的配置還在用，或已經要求、還沒套用（XR frame thread 每格讀）。true 的期間 frame thread 不可以用
+    // §VR-LATCH-RELATCH 與 §VR-LATCH-WAIT：補幀的配置下 atomicPublish／notifyPublish 是關的。
+    // 要求是 frame thread 自己設的（setSynthWanted(true) 之後這裡馬上是 true）；關掉時要等 render thread 真的換回去才變 false
+    bool synthBusy() const
+    {
+        return m_SynthWant.load(std::memory_order_acquire) || m_SynthOn.load(std::memory_order_acquire);
+    }
+    // 補幀的配置是不是正在用（log 用）
+    bool synthOn() const { return m_SynthOn.load(std::memory_order_acquire); }
     // §VR-FRUC-SRV-COMPAT（2026-12-03）：host 有沒有同意送協力向量（main thread 在 /launch 回應之後設）。auto 模式下
     // host 沒同意（v2.0.338、沒有向量的 host、host 關掉這個功能、沒有多連線）時整場都不會有向量，「只用 server 向量」
     // 會變成完全沒有補幀，所以這時照舊允許本地補幀。預設 true＝還不知道時維持「只用 server 向量」。
@@ -369,6 +386,15 @@ private:
     bool ensureSwapchain(XrSession session, int width, int height);
     void destroySwapchainSet(SwapchainSet& s);
     void destroyAllSwapchains();
+    // §VR-SYNTH-AUTO：把 m_Config 換成補幀開／關的那一組（synth 與它互斥的幾欄）。建構子與 init 直接呼叫（還沒有別的
+    // 執行緒）；之後只有 applySynthMode 在 m_StatsMutex＋m_SwMutex 內呼叫
+    void setSynthConfig(bool on);
+    // §VR-SYNTH-AUTO（影像 render thread，兩張影像之間）：m_SynthWant 和目前的配置不同就換。swapchain 全部退休
+    //（兩種配置的高度、條數不同），下一張影像照新的配置重建；frame thread 手上那一張留到它用新的一代送出 xrEndFrame
+    // 之後才銷毀，中間不會沒有畫面（同解析度改變的做法）
+    void applySynthMode();
+    // 呼叫端持 m_StatsMutex 與 m_SwMutex。空的那一組不動
+    void retireSetLocked(SwapchainSet& s);
     // useCache：DRM_PRIME 走 dmabuf 匯入快取（只有影像 render thread 可以用）
     // right＝§VR-DUAL-EYE 的右眼那一張（用它自己的匯入快取）
     bool mapFrame(const AVFrame* frame, pl_frame* out, pl_tex* texSet, bool useCache, bool right = false);
@@ -499,6 +525,16 @@ private:
     // §REVIEW-1119：takeStatsDeferred 在 m_StatsMutex 裡讀。寫入（都在失敗路徑）也拿同一把鎖；
     // 影像 render thread 自己每幀讀，和寫入同一條執行緒，不必為了讀去拿鎖。
     bool m_SynthFailed = false;
+    // §VR-SYNTH-AUTO：m_SynthWant＝外面要不要補（任何執行緒設）；m_SynthOn＝補幀的配置是不是正在用（＝m_Config.synth，
+    // 給別的執行緒讀；只有影像 render thread 在 applySynthMode 改）。m_Base*＝補幀關著時那幾欄要還原成的值（建構後不變）
+    std::atomic<bool> m_SynthWant{false};
+    std::atomic<bool> m_SynthOn{false};
+    bool m_SynthUnavailable = false;  // pl_dispatch 建不起來：這一場開不了補幀（影像 render thread）
+    bool m_BaseAtomicPublish = false;
+    bool m_BaseNotifyPublish = false;
+    bool m_BaseBufferAuto = false;
+    bool m_BaseGameMv = false;
+    int m_BaseBuffer = 0;
     uint64_t m_FirstShownSeq = 0;    // XR thread（m_SwMutex 內）：已經顯示過一次的 seq
     uint64_t m_SynthDrawn = 0;       // m_StatsMutex
     std::atomic<uint64_t> m_SynthShown{0};

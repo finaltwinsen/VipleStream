@@ -51,6 +51,7 @@ extern "C" {
 #include "sync.h"
 #include "system_tray.h"
 #include "tailscale_path.h"
+#include "tailscale_relay_rate.h"
 #include "thread_safe.h"
 #include "tunnel_session.h"
 #include "udp_tunnel.h"
@@ -872,6 +873,7 @@ namespace stream {
     // stop 只拿這個代號去停，已經不是目前那一次就不動。
     std::uint64_t tsPathGen = 0;
     std::uint64_t tsPathUpgradesSeen = 0;  // §ABR-PATH-UPGRADE：上次看到的「中繼 → 直連」次數
+    ts_relay_rate::tracker_t tsRelayRate;  // §TS-RELAY-RATE：中繼期間壓低碼率的記帳（video.abrMutex 底下讀寫）
     // §VR-PACE-AB（vr_pace_ab_s）：同一場內輪流開關攤開送的下一個切換時刻與目前狀態（只在控制執行緒的 10 秒統計裡讀寫）
     std::chrono::steady_clock::time_point paceAbNext {};
     bool paceAbOn = true;
@@ -4054,11 +4056,83 @@ namespace stream {
                     << (pointSet ? std::format(" congestedAt={}kbps", applied) : std::string {});
   }
 
+  // §TS-RELAY-RATE（2026-12-05）：client 經 Tailscale 中繼連進來時把碼率壓到很低，讓控制連線活到打回直連（規則與
+  // 原因見 tailscale_relay_rate.h）。at_open＝場次剛開始、這一場的監看還沒讀到狀態：憑最近一次看到的結果先壓，
+  // 監看讀到其實是直連就還原。呼叫端持有 video.abrMutex。沒開自動碼率的場次也要做（run_abr_aimd 一進來就呼叫）。
+  static void ts_relay_rate_locked(session_t *session, bool at_open) {
+    const int cfg = session->video.configuredBitrateKbps;
+    if (session->tsPathGen == 0 || cfg <= 0) {
+      return;
+    }
+    auto &t = session->tsRelayRate;
+    const bool autoAdjust = session->video.autoAdjustBitrate;
+    const long long nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    const auto act = at_open ?
+                       (tailscale_path::recently_on_relay(session->control.expected_peer_address) ? ts_relay_rate::action_e::lower : ts_relay_rate::action_e::none) :
+                       t.step(tailscale_path::relay_entry_count(), tailscale_path::direct_upgrade_count(), tailscale_path::on_relay(session->tsPathGen), tailscale_path::on_direct(session->tsPathGen), autoAdjust, nowMs);
+    if (act == ts_relay_rate::action_e::none) {
+      return;
+    }
+    const bool isVr = (bool) session->vr;
+    int applied = session->video.adaptiveBitrateKbps.load();
+    if (applied <= 0) {
+      applied = cfg;
+    }
+    int to = 0;
+    if (act == ts_relay_rate::action_e::lower) {
+      const int floor = (isVr && session->video.vrAbrFast) ? session->video.vrAbrFast->floor_kbps() : abr_floor_kbps_for(cfg);
+      to = ts_relay_rate::start_kbps(isVr, cfg, floor);
+      if (to <= 0 || to >= applied) {
+        return;  // 已經比起始值低
+      }
+      if (at_open) {
+        t.lowered_at_open(applied, nowMs);
+      } else {
+        t.lowered(applied, autoAdjust, nowMs);
+      }
+    } else {
+      // VR 的外地路徑本來就不從設定值起步（k_wan_start_kbps）：還原時也不超過它
+      to = std::min(t.held_from_kbps, cfg);
+      if (isVr) {
+        to = std::min(to, std::max(::vr::abr::k_wan_start_kbps, applied));
+      }
+      t.restored();
+      if (to <= applied) {
+        return;
+      }
+    }
+    session->video.targetBitrateKbps.store(to);
+    session->video.adaptiveBitrateKbps.store(to);
+    auto ev = session->mail->event<int>(mail::bitrate_change);
+    if (at_open) {
+      session->video.vrStartBitrateEvent = ev;  // 編碼執行緒訂閱之前，沒人持有的事件會連同值一起消失
+    }
+    ev->raise(to);
+    if (session->video.vrAbrFast) {
+      session->video.vrAbrFast->set_applied_kbps(to, std::chrono::steady_clock::now());
+    }
+    if (act == ts_relay_rate::action_e::lower) {
+      BOOST_LOG(info) << "[VIPLE-TS-PATH] relay: bitrate " << applied << " -> " << to << " kbps ("
+                      << (at_open ? "seen on the relay just before this session" : "the watcher sees the relay")
+                      << (isVr ? std::format("; capped at {} kbps", ts_relay_rate::k_vr_cap_kbps) : std::string {})
+                      << " until the path goes direct)";
+    } else if (act == ts_relay_rate::action_e::expire) {
+      BOOST_LOG(info) << "[VIPLE-TS-PATH] relay: bitrate " << applied << " -> " << to << " kbps (fixed bitrate: still on the relay after "
+                      << ts_relay_rate::k_fixed_hold_ms / 1000 << " s, back to the requested bitrate)";
+    } else {
+      BOOST_LOG(info) << "[VIPLE-TS-PATH] direct: bitrate " << applied << " -> " << to << " kbps (the relay start is undone)";
+    }
+  }
+
   void run_abr_aimd(session_t *session, int lossCount, long long elapsedMs, const char *src) {
+    ts_relay_rate_locked(session, false);  // §TS-RELAY-RATE
     int maxBr = session->video.configuredBitrateKbps;
     if (maxBr <= 0 || !session->video.autoAdjustBitrate) {
       return;
     }
+    // §TS-RELAY-RATE：VR 在中繼期間的上限（平面與不在中繼上時原樣傳回）
+    maxBr = ts_relay_rate::cap_kbps((bool) session->vr, tailscale_path::on_relay(session->tsPathGen), maxBr,
+                                    session->video.vrAbrFast ? session->video.vrAbrFast->floor_kbps() : abr_floor_kbps_for(maxBr));
     if (session->vr) {
       // §VR-FEC-LOSS：configuredBitrateKbps 是照基準 FEC 算出的影像位元率；FEC 升高時把多佔的份額扣回來，
       // 線上總流量（影像＋FEC）維持不變。FEC 降回基準後上限恢復，靠零丟包回升爬回去。
@@ -8404,8 +8478,15 @@ namespace stream {
 
       // §TS-PATH：先記下監看代號，再以 release 標成 RUNNING。
       // stop() 的 CAS 看得到 RUNNING 時，也看得到這個代號（不是 Tailscale 就是 0）。
+      const auto tsRelayEntries = tailscale_path::relay_entry_count();  // §TS-RELAY-RATE：要在開始監看之前讀
       session.tsPathGen = tailscale_path::on_session_start(session.control.expected_peer_address);
       session.tsPathUpgradesSeen = tailscale_path::direct_upgrade_count();
+      {
+        // §TS-RELAY-RATE：開場檢查剛看到這個 client 在中繼上的話，第一幀就從低碼率起步
+        std::lock_guard<std::mutex> lk(session.video.abrMutex);
+        session.tsRelayRate.begin(tsRelayEntries, session.tsPathUpgradesSeen);
+        ts_relay_rate_locked(&session, true);
+      }
       // seq_cst：和結尾讀 superseded／stopRequested 配成一組（見 state() 的說明）
       session.state.store(state_e::RUNNING);
       // §STREAM-ID：連線已經在跑才印。broadcast_ref 失敗提前返回的場次不會到這裡，也不會印 end。

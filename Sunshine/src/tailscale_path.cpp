@@ -1,6 +1,10 @@
 /**
  * @file src/tailscale_path.cpp
- * @brief §TS-PATH：串流中若 Tailscale 路徑掉到中繼，依序 ping、restun、rebind 嘗試打回直連。
+ * @brief §TS-PATH：串流中若 Tailscale 路徑掉到中繼，重複 restun＋ping、久了再 rebind，嘗試打回直連。
+ *
+ * §TS-RELAY（2026-12-05）：在中繼上時 restun＋ping 一直重複到回直連（間隔見 tailscale_retry.h：前 30 秒每 3 秒、
+ * 之後每 10 秒、5 分鐘後每 60 秒）；client 那一端同時做一樣的事。12-05 實測只打一次不夠，兩端重複打兩秒就回直連。
+ * 沒有場次時，已配對的 client 也可以請這台 host 打一輪（request_punch；開 VR 串流前的往返時間檢查用）。
  *
  * rebind 不是沒有代價：tailscaled 除了重建 UDP socket，還會清掉「所有」peer 已經打通的直連位址（全部先退回
  * DERP 再重新打洞），並對 DERP 連線送 ping、3 秒沒回就關掉重連。所以它排在階梯最後、間隔 120 秒、每個 session
@@ -10,6 +14,7 @@
 #include "tailscale_path.h"
 
 #include "logging.h"
+#include "tailscale_retry.h"
 
 #include <algorithm>
 #include <atomic>
@@ -52,13 +57,16 @@ namespace bp = boost::process::v1;
 namespace tailscale_path {
   namespace {
     std::atomic<std::uint64_t> g_direct_upgrades {0};  // §ABR-PATH-UPGRADE
+    std::atomic<std::uint64_t> g_relay_entries {0};  // §TS-RELAY-RATE
+    std::atomic<std::uint64_t> g_relay_gen {0};  // §TS-RELAY-RATE：目前看到中繼的那一次監看的代號；0＝沒有
+    std::atomic<std::uint64_t> g_direct_gen {0};  // §TS-RELAY-RATE：目前看到直連的那一次監看的代號；0＝沒有
 
     constexpr auto k_poll = 5s;
     constexpr auto k_cmd_timeout = 10s;
     constexpr auto k_slice = 100ms;
-    constexpr auto k_stage1 = 10s;
-    constexpr auto k_stage2 = 25s;
-    constexpr auto k_stage3 = 45s;
+    constexpr auto k_stage3 = 45s;  // 這一段中繼持續這麼久才做第一次 rebind
+    constexpr auto k_min_wait = 500ms;  // 在中繼上時兩次讀狀態之間至少隔這麼久
+    constexpr auto k_hint_age = 30s;  // recently_on_relay 的有效期
     constexpr auto k_rebind_gap = 120s;
     constexpr int k_max_rebinds = 5;
     // Windows：TerminateProcess 不會卡，沿用短收屍。POSIX 不走這條。
@@ -95,9 +103,15 @@ namespace tailscale_path {
 
     struct owner {
       std::shared_ptr<engine> eng = std::make_shared<engine>();
+      /// §TS-RELAY：request_punch 用的那一組（代號固定是 0，只有關機會讓它停）。和場次的監看分開：場次開始、結束不會打斷它
+      std::shared_ptr<engine> punch = std::make_shared<engine>();
 
       ~owner();
     };
+
+    std::int64_t now_ms() {
+      return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    }
 
     owner &instance() {
       static owner o;
@@ -147,23 +161,30 @@ namespace tailscale_path {
     }
 
     owner::~owner() {
-      if (!eng) {
-        return;
-      }
       // 先讓還在跑的 worker 自己停（子行程會被立刻殺掉），再 join。不要 detach。
-      {
-        std::lock_guard lk(eng->mu);
-        eng->shutting_down.store(true, std::memory_order_release);
+      for (const auto &e : {eng, punch}) {
+        if (!e) {
+          continue;
+        }
+        {
+          std::lock_guard lk(e->mu);
+          e->shutting_down.store(true, std::memory_order_release);
+        }
+        e->cv.notify_all();
       }
-      eng->cv.notify_all();
-      std::vector<tracked_worker> pending;
-      {
-        std::lock_guard lk(eng->mu);
-        pending.swap(eng->workers);
-      }
-      for (auto &w : pending) {
-        if (w.thread.joinable()) {
-          w.thread.join();
+      for (const auto &e : {eng, punch}) {
+        if (!e) {
+          continue;
+        }
+        std::vector<tracked_worker> pending;
+        {
+          std::lock_guard lk(e->mu);
+          pending.swap(e->workers);
+        }
+        for (auto &w : pending) {
+          if (w.thread.joinable()) {
+            w.thread.join();
+          }
         }
       }
     }
@@ -567,8 +588,11 @@ namespace tailscale_path {
       bp::filesystem::path cli;
       path_kind path = path_kind::unknown;
       std::optional<steady::time_point> relay_since;
-      /// §PERF-1113 A34：這一段中繼是「第一次讀到狀態就在中繼」（開場），不是串流中途從直連掉下來的
-      bool relay_at_open = false;
+      /// §TS-RELAY：這一段中繼的 restun＋ping 排程（重複到回直連）
+      ts_retry::Schedule retry;
+      /// false＝request_punch 的一次性工作，不是場次的監看：不動 g_relay_gen／g_relay_entries／g_direct_upgrades
+      bool watcher = true;
+      /// 0＝這一段中繼還沒 rebind 過；3＝做過第一次（之後每 k_rebind_gap 最多一次）
       int stage = 0;
       int rebinds = 0;
       std::optional<steady::time_point> last_rebind;
@@ -626,8 +650,9 @@ namespace tailscale_path {
       return session_alive(s);
     }
 
-    bool do_ping(session &s) {
-      return run_logged(s, "ping", {"ping", "--c", "3", "--timeout", "3s", s.ip}, false, true);
+    /// quick：重複打洞的那幾輪只送一次、等 2 秒（--c 3 在打不通時要 9 秒，會把下一輪往後推）
+    bool do_ping(session &s, bool quick = false) {
+      return run_logged(s, "ping", {"ping", "--c", quick ? "1" : "3", "--timeout", quick ? "2s" : "3s", s.ip}, false, true);
     }
 
     bool do_restun(session &s) {
@@ -656,6 +681,20 @@ namespace tailscale_path {
       bool direct = false;
       std::string cur;
       std::string relay;
+      /// §TS-RELAY-RATE：經由 Tailscale 的 UDP peer relay（使用者自己的節點轉送，不是 DERP）。CurAddr 一樣是空的，
+      /// 打洞照做；但它不像 DERP 只有幾 Mbps，碼率不因此壓低
+      std::string peer_relay;
+
+      /// 給碼率用的路徑：-1 不知道（不在清單裡、或 peer relay）、0 直連、1 DERP 中繼
+      int rate_path() const {
+        if (!found) {
+          return -1;
+        }
+        if (direct) {
+          return 0;
+        }
+        return peer_relay.empty() ? 1 : -1;
+      }
     };
 
     std::string json_string(const nlohmann::json &obj, const char *key) {
@@ -707,6 +746,7 @@ namespace tailscale_path {
         obs.found = true;
         obs.cur = json_string(*it, "CurAddr");
         obs.relay = json_string(*it, "Relay");
+        obs.peer_relay = json_string(*it, "PeerRelay");
         obs.direct = !obs.cur.empty();
         return obs;
       }
@@ -732,9 +772,69 @@ namespace tailscale_path {
       return parsed;
     }
 
+    /// §TS-RELAY-RATE：最近一次看到某個對象的路徑（監看與 request_punch 都會寫）
+    struct hint_t {
+      std::mutex mu;
+      std::string ip;
+      int path = -1;  // -1 不知道、0 直連、1 中繼
+      steady::time_point at {};
+    };
+
+    hint_t &hint() {
+      static hint_t h;
+      return h;
+    }
+
+    void note_hint(const std::string &ip, int path) {
+      auto &h = hint();
+      std::lock_guard lk(h.mu);
+      h.ip = ip;
+      h.path = path;
+      h.at = steady::now();
+    }
+
+    /// 有效期內的那一筆：-1 不知道（沒有、過期、不是這個對象）、0 直連、1 中繼
+    int hint_path(const std::string &ip) {
+      auto &h = hint();
+      std::lock_guard lk(h.mu);
+      if (h.path < 0 || h.ip != ip || steady::now() - h.at > k_hint_age) {
+        return -1;
+      }
+      return h.path;
+    }
+
+    void clear_gen(std::atomic<std::uint64_t> &slot, std::uint64_t gen) {
+      auto expected = gen;
+      slot.compare_exchange_strong(expected, 0, std::memory_order_acq_rel);
+    }
+
+    void clear_relay_gen(std::uint64_t gen) {
+      clear_gen(g_relay_gen, gen);
+      clear_gen(g_direct_gen, gen);
+    }
+
     /// 回傳 false：關機中，呼叫端要立刻離開這次監看。
     bool note_path(session &s, const peer_obs &obs) {
+      const int rate_path = obs.rate_path();
+      note_hint(s.ip, rate_path);
+      if (s.watcher && s.eng) {
+        // 已經結束的監看不可以把狀態寫回去。握著 mu 檢查＋寫：on_session_end 是握著 mu 換代號、放開後才清，
+        // 所以這裡不是在它換代號之前寫完（之後會被清掉），就是看到代號已經換了（不寫）
+        std::lock_guard lk(s.eng->mu);
+        if (session_alive(s)) {
+          if (rate_path == 1) {
+            clear_gen(g_direct_gen, s.gen);
+            g_relay_gen.store(s.gen, std::memory_order_release);
+          } else if (rate_path == 0) {
+            clear_gen(g_relay_gen, s.gen);
+            g_direct_gen.store(s.gen, std::memory_order_release);
+          } else {
+            clear_relay_gen(s.gen);
+          }
+        }
+      }
       if (!obs.found) {
+        s.retry.reset();
         if (s.path != path_kind::missing) {
           if (!log_ok(*s.eng)) {
             return false;
@@ -749,7 +849,9 @@ namespace tailscale_path {
           if (!log_ok(*s.eng)) {
             return false;
           }
-          g_direct_upgrades.fetch_add(1, std::memory_order_relaxed);  // §ABR-PATH-UPGRADE
+          if (s.watcher) {
+            g_direct_upgrades.fetch_add(1, std::memory_order_relaxed);  // §ABR-PATH-UPGRADE
+          }
           BOOST_LOG(info) << "[VIPLE-TS-PATH] peer "sv << s.ip << " relay -> direct after "sv << relay_seconds(s) << "s cur="sv << obs.cur;
         } else if (s.path != path_kind::direct) {
           if (!log_ok(*s.eng)) {
@@ -760,6 +862,7 @@ namespace tailscale_path {
         s.path = path_kind::direct;
         // 回到直連就重走升級階梯；本 session 的 rebind 次數不重置。
         s.stage = 0;
+        s.retry.reset();
         s.relay_since.reset();
         return true;
       }
@@ -773,57 +876,39 @@ namespace tailscale_path {
         } else {
           BOOST_LOG(info) << "[VIPLE-TS-PATH] peer "sv << s.ip << " on relay region="sv << region;
         }
-        // 兩端閒置一陣子後直連路徑過期是常態，開場走中繼不代表網路變了：escalate 不必先等 k_stage1
-        s.relay_at_open = s.path == path_kind::unknown;
+        if (s.watcher) {
+          g_relay_entries.fetch_add(1, std::memory_order_relaxed);  // §TS-RELAY-RATE：碼率從低起步（stream.cpp）
+        }
         s.path = path_kind::relay;
         s.relay_since = steady::now();
         s.stage = 0;
+        s.retry.reset();
       }
       return true;
     }
 
-    /// 一次狀態輪詢只做一個階段，做完先再讀 status，避免 ping 還沒生效就 rebind。
+    /// §TS-RELAY：在中繼上時每到排程的時刻就 restun＋ping（重複到回直連）；rebind 的時間點、間隔與次數照原本的規則。
+    /// 一次狀態輪詢最多做一輪，做完先再讀 status，避免 ping 還沒生效就 rebind。
     bool escalate(session &s) {
       if (s.path != path_kind::relay || !s.relay_since) {
         return true;
       }
-      const auto elapsed = steady::now() - *s.relay_since;
-      if (s.stage <= 0) {
-        if (s.relay_at_open) {
-          // 開場就是中繼：當輪就 restun＋ping，取代 k_stage1 那次單獨的 ping。之後照原本的時間走
-          // （k_stage2 再 restun＋ping、k_stage3 才 rebind）；rebind 的時間點與次數不因此提早。
-          if (!s.privilege_blocked && !do_restun(s)) {
-            return false;
-          }
-          if (!session_alive(s) || !do_ping(s)) {
-            return false;
-          }
-          s.stage = 1;
-          return session_alive(s);
-        }
-        if (elapsed < k_stage1) {
-          return true;
-        }
-        if (!do_ping(s)) {
-          return false;
-        }
-        s.stage = 1;
-        return session_alive(s);
-      }
-      if (s.stage == 1) {
-        if (elapsed < k_stage2) {
-          return true;
-        }
+      if (s.retry.relay_seen(now_ms())) {
+        // 不管是開場就在中繼、還是串流中途掉下來，看到的那一輪就打：等 10 秒再打的話場次已經被中繼塞斷了
+        const bool first = s.retry.attempts() == 1;
         if (!s.privilege_blocked && !do_restun(s)) {
           return false;
         }
-        if (!session_alive(s) || !do_ping(s)) {
+        if (!session_alive(s) || !do_ping(s, !first)) {
           return false;
         }
-        s.stage = 2;
+        // 這一輪到此為止：rebind 留給下一次讀完狀態之後再判斷（這一次的 ping 可能剛把洞打開，
+        // 緊接著 rebind 會把它連同其他 peer 的直連一起清掉）。打洞最密也是每 3 秒一輪、狀態每 0.5～5 秒讀一次，
+        // 兩輪打洞之間一定有不打洞的輪詢，rebind 不會因此被餓死
         return session_alive(s);
       }
-      if (s.stage == 2) {
+      const auto elapsed = steady::now() - *s.relay_since;
+      if (s.stage < 3) {
         if (elapsed < k_stage3) {
           return true;
         }
@@ -836,7 +921,7 @@ namespace tailscale_path {
           if (!log_ok(*s.eng)) {
             return false;
           }
-          BOOST_LOG(info) << "[VIPLE-TS-PATH] rebind cap "sv << k_max_rebinds << " reached; ping only"sv;
+          BOOST_LOG(info) << "[VIPLE-TS-PATH] rebind cap "sv << k_max_rebinds << " reached; restun/ping only"sv;
         }
         if (!session_alive(s) || !do_ping(s)) {
           return false;
@@ -940,6 +1025,14 @@ namespace tailscale_path {
       s.gen = gen;
       s.ip = std::move(ip);
       s.cli = cli;
+      // 離開這次監看（場次結束、被新的取代、關機）時不可以把「在中繼上」留著
+      struct relay_gen_guard {
+        std::uint64_t gen;
+
+        ~relay_gen_guard() {
+          clear_relay_gen(gen);
+        }
+      } relay_guard {gen};
 
       while (session_alive(s)) {
         const auto cycle = steady::now();
@@ -948,13 +1041,201 @@ namespace tailscale_path {
         }
         const auto spent = std::chrono::duration_cast<std::chrono::milliseconds>(steady::now() - cycle);
         const auto period = std::chrono::duration_cast<std::chrono::milliseconds>(k_poll);
-        if (spent < period && !sleep_session(*s.eng, s.gen, period - spent)) {
+        auto wait = period - spent;
+        // §TS-RELAY：在中繼上就在下一輪打洞到期時醒來（先讀狀態：已經直連就不打了）
+        if (const auto next = s.retry.next_delay_ms(now_ms()); next >= 0) {
+          wait = std::max(std::chrono::milliseconds {k_min_wait}, std::min(wait, std::chrono::milliseconds {next}));
+        }
+        if (wait.count() > 0 && !sleep_session(*s.eng, s.gen, wait)) {
           return;
         }
       }
     }
 
+    // ---- §TS-RELAY：沒有場次時的單次打洞（request_punch）----
+
+    /// 以下三個都在 punch 引擎的 mu 底下讀寫
+    ts_retry::RateGate g_punch_gate {2000};
+    bool g_punch_no_privilege = false;
+    bool g_punch_no_cli_logged = false;
+
+    /// 讀一次 status，回傳對象的狀態；讀不到回 nullopt。被中斷（關機）時 *interrupted 設成 true
+    std::optional<peer_obs> read_peer(session &s, bool *interrupted) {
+      auto r = run_cmd(*s.eng, s.gen, s.cli, {"status", "--json"});
+      if (r.interrupted || !session_alive(s)) {
+        *interrupted = true;
+        return std::nullopt;
+      }
+      auto parsed = (r.launched && !r.timed_out && r.exit_code == 0) ? parse_status(r.stdout_text) : std::optional<nlohmann::json> {};
+      if (!parsed) {
+        return std::nullopt;
+      }
+      return find_peer(*parsed, s.ip);
+    }
+
+    void punch_once(std::shared_ptr<engine> eng, std::string ip) {
+      const std::uint64_t gen = 0;  // punch 引擎的代號不變
+      if (!alive(*eng, gen)) {
+        return;
+      }
+      const auto cli = find_cli();
+      if (cli.empty()) {
+        bool log_it = false;
+        {
+          std::lock_guard lk(eng->mu);
+          log_it = !g_punch_no_cli_logged;
+          g_punch_no_cli_logged = true;
+        }
+        if (log_it && log_ok(*eng)) {
+          BOOST_LOG(warning) << "[VIPLE-TS-PATH] punch for "sv << ip << ": tailscale CLI not found"sv;
+        }
+        return;
+      }
+      session s;
+      s.eng = std::move(eng);
+      s.gen = gen;
+      s.ip = std::move(ip);
+      s.cli = cli;
+      s.watcher = false;
+      {
+        std::lock_guard lk(s.eng->mu);
+        s.privilege_blocked = g_punch_no_privilege;
+      }
+
+      bool interrupted = false;
+      auto obs = read_peer(s, &interrupted);
+      if (interrupted || !log_ok(*s.eng)) {
+        return;
+      }
+      if (!obs || !obs->found) {
+        note_hint(s.ip, -1);
+        BOOST_LOG(info) << "[VIPLE-TS-PATH] punch for "sv << s.ip << ": peer not in status, nothing done"sv;
+        return;
+      }
+      if (obs->direct) {
+        note_hint(s.ip, 0);
+        BOOST_LOG(info) << "[VIPLE-TS-PATH] punch for "sv << s.ip << ": already direct cur="sv << obs->cur;
+        return;
+      }
+      note_hint(s.ip, obs->rate_path());
+      BOOST_LOG(info) << "[VIPLE-TS-PATH] punch for "sv << s.ip << " (asked by the paired client, no session yet): on relay region="sv
+                      << (obs->relay.empty() ? "?" : obs->relay.c_str()) << ", restun + ping"sv;
+      if (!s.privilege_blocked && !do_restun(s)) {
+        return;
+      }
+      if (!session_alive(s) || !do_ping(s, true)) {
+        return;
+      }
+      {
+        std::lock_guard lk(s.eng->mu);
+        g_punch_no_privilege = s.privilege_blocked;
+      }
+      // 再讀一次：下一個請求的回應、以及緊接著開始的場次（recently_on_relay）用的是這個結果
+      obs = read_peer(s, &interrupted);
+      if (interrupted || !log_ok(*s.eng) || !obs || !obs->found) {
+        return;
+      }
+      note_hint(s.ip, obs->rate_path());
+      if (obs->direct) {
+        BOOST_LOG(info) << "[VIPLE-TS-PATH] punch for "sv << s.ip << ": relay -> direct cur="sv << obs->cur;
+      }
+    }
+
   }  // namespace
+
+  std::uint64_t relay_entry_count() {
+    return g_relay_entries.load(std::memory_order_relaxed);
+  }
+
+  bool on_relay(std::uint64_t gen) {
+    return gen != 0 && g_relay_gen.load(std::memory_order_acquire) == gen;
+  }
+
+  bool on_direct(std::uint64_t gen) {
+    return gen != 0 && g_direct_gen.load(std::memory_order_acquire) == gen;
+  }
+
+  bool recently_on_relay(const std::string &client_ip) {
+    const auto ip = tailscale_cgnat_ipv4(client_ip);
+    return ip && hint_path(*ip) == 1;
+  }
+
+  const char *punch_name(punch_e result) {
+    switch (result) {
+      case punch_e::started:
+        return "started";
+      case punch_e::watching:
+        return "watching";
+      case punch_e::not_tailscale:
+        return "not-tailscale";
+      case punch_e::rate_limited:
+        return "rate-limited";
+      case punch_e::busy:
+        return "busy";
+      case punch_e::unavailable:
+        break;
+    }
+    return "unavailable";
+  }
+
+  punch_reply_t request_punch(const std::string &client_ip) {
+    punch_reply_t reply;
+    const auto ip = tailscale_cgnat_ipv4(client_ip);
+    if (!ip) {
+      reply.result = punch_e::not_tailscale;
+      return reply;
+    }
+    reply.path = hint_path(*ip);
+    auto &slot = instance();
+    auto main = slot.eng;
+    auto eng = slot.punch;
+    if (!eng || !main || eng->shutting_down.load(std::memory_order_acquire)) {
+      return reply;
+    }
+    {
+      // 這個對象正在串流：場次的監看自己會重複打，不要再多開一組
+      std::lock_guard lk(main->mu);
+      if (!main->client_ip.empty() && main->client_ip == *ip) {
+        reply.result = punch_e::watching;
+        return reply;
+      }
+    }
+
+    std::vector<std::thread> finished;
+    {
+      std::lock_guard lk(eng->mu);
+      if (eng->shutting_down.load(std::memory_order_acquire)) {
+        return reply;
+      }
+      finished = take_finished_workers(*eng);
+      if (!eng->workers.empty()) {
+        reply.result = punch_e::busy;  // 上一輪還沒做完：不排隊、也不算進頻率限制
+      } else if (!g_punch_gate.allow(now_ms())) {
+        reply.result = punch_e::rate_limited;
+      } else {
+        auto done = std::make_shared<std::atomic<bool>>(false);
+        try {
+          std::thread worker([eng, ip = *ip, done]() {
+            try {
+              punch_once(eng, ip);
+            } catch (const std::exception &e) {
+              if (log_ok(*eng)) {
+                BOOST_LOG(error) << "[VIPLE-TS-PATH] punch failed: "sv << e.what();
+              }
+            } catch (...) {
+            }
+            done->store(true, std::memory_order_release);
+          });
+          eng->workers.push_back(tracked_worker {std::move(worker), std::move(done)});
+          reply.result = punch_e::started;
+        } catch (const std::exception &) {
+          reply.result = punch_e::unavailable;
+        }
+      }
+    }
+    join_threads(finished);
+    return reply;
+  }
 
   std::uint64_t on_session_start(const std::string &client_ip) {
     const auto ip = tailscale_cgnat_ipv4(client_ip);
@@ -1044,6 +1325,7 @@ namespace tailscale_path {
       eng->generation.fetch_add(1, std::memory_order_acq_rel);
       eng->client_ip.clear();
     }
+    clear_relay_gen(gen);  // §TS-RELAY-RATE
     eng->cv.notify_all();
   }
 

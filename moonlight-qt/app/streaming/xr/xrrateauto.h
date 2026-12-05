@@ -589,4 +589,83 @@ namespace xrrate {
         uint32_t m_HeadsetDowns = 0;
     };
 
+    // §VR-SYNTH-AUTO（2026-12-05）：自動半速的那一段要不要補出中間那一格（§VR-SYNTH）。補幀原本開場就定死、只看
+    // 「一開場就選半速並補幀」；設定是「自動」的場次降到半速時每張影像重複顯示兩格，看起來像 60／72 Hz（12-05 使用者：
+    // 不跟手；12-04 手動選「半速並補幀」同一條線路明顯較好）。這裡把它拆成兩件事：
+    //   備妥（armed）＝這一場「可以」補幀：設定是自動（全速、網路不穩時降半速）。整場不變，/launch 時就要決定
+    //                 （向 host 要協力向量、留好接收的管道），但全速時什麼都不多做。
+    //   正在用（on） ＝現在真的在補：host 已經套用半速（S2C_RATE 的 div＝2）連續 kOnHoldUs 之後才開；升回全速的那一刻
+    //                 就關（全速時每張只顯示一格，補出來的那一格不會被顯示；而且補幀和多緩衝一格、relatch、等這一格的
+    //                 影像都互斥，試升的 30 秒內要把那幾樣還給全速，不然試升比平常容易失敗）。
+    // 遲滯：AutoRate 本身的升降已經有（降要 15 秒的證據、升要等 60 秒起跳、切換後 4 秒不判斷）；這裡再加兩條只管補幀的——
+    //   開：半速要連續維持 kOnHoldUs（host 換分頻的那幾張還在路上；也擋掉 host 套用後馬上又被改回去的情況）；
+    //   再開：上次關掉之後至少隔 kReOnMinUs（每切一次影像 swapchain 要重建，別讓它連著重建）。
+    // header-only、不依賴 OpenXR：XrContext 的 frame thread 每個顯示格餵一次，離線測試共用同一份。
+    class SynthGate {
+    public:
+        static constexpr uint64_t kOnHoldUs = 1000000ull;
+        static constexpr uint64_t kReOnMinUs = 5000000ull;
+
+        // 這一場備不備妥：設定是自動（rateAutoPref）而且不是開場就選半速（halfPref；那是手動，補不補照 synthPref）
+        static constexpr bool armed(bool rateAutoPref, bool halfPref) { return rateAutoPref && !halfPref; }
+
+        // 開場就選「半速並補幀」的場次補不補：半速要真的成立（顯示更新率的一半不低於協定下限 hzMin）。90 Hz 的頭盔
+        // 一半是 45 Hz、低於下限，串流照全速跑、每張只顯示一格——補出來的那一格永遠不會被顯示，不要白做
+        static constexpr bool manualOn(bool halfPref, bool synthPref, int displayHz, int hzMin)
+        {
+            return halfPref && synthPref && displayHz > 0 && displayHz / 2 >= hzMin;
+        }
+
+        // 每個顯示格（或更疏）呼叫一次。allowed＝現在可以補（備妥、不是一幀兩張影像的場次、影像路徑還在）；
+        // div＝host 已套用的分頻。回傳 true＝on() 變了
+        bool update(bool allowed, int div, uint64_t nowUs)
+        {
+            if (!allowed || div < 2) {
+                m_HalfSinceUs = 0;
+                m_HaveHalfSince = false;
+                if (m_On) {
+                    m_On = false;
+                    m_OffUs = nowUs;
+                    m_HaveOff = true;
+                    ++m_Offs;
+                    return true;
+                }
+                return false;
+            }
+            if (m_On) {
+                return false;
+            }
+            // 時刻比記下的還早（時鐘來源換了；正常不會發生）：從這一格重新起算。無號相減會變成很大的數，
+            // 不擋的話半速的第一格就開、5 秒的間隔也失效
+            if (!m_HaveHalfSince || nowUs < m_HalfSinceUs) {
+                m_HaveHalfSince = true;
+                m_HalfSinceUs = nowUs;
+            }
+            if (m_HaveOff && nowUs < m_OffUs) {
+                m_OffUs = nowUs;
+            }
+            if (nowUs - m_HalfSinceUs < kOnHoldUs) {
+                return false;
+            }
+            if (m_HaveOff && nowUs - m_OffUs < kReOnMinUs) {
+                return false;
+            }
+            m_On = true;
+            ++m_Ons;
+            return true;
+        }
+
+        bool on() const { return m_On; }
+        uint32_t ons() const { return m_Ons; }
+        uint32_t offs() const { return m_Offs; }
+
+    private:
+        bool m_On = false;
+        bool m_HaveHalfSince = false;
+        bool m_HaveOff = false;
+        uint64_t m_HalfSinceUs = 0;
+        uint64_t m_OffUs = 0;
+        uint32_t m_Ons = 0, m_Offs = 0;
+    };
+
 }  // namespace xrrate

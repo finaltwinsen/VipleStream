@@ -10,6 +10,31 @@ namespace {
 // dev（--vr-test-preflight）：行程內全域，絕不進 StreamingPreferences（那邊的值會被存回設定）
 vrpreflight::TestScript s_TestScript;
 
+// §TS-RELAY：打洞用的函式（產品由 TailscaleHostPunch::installPreflightHooks() 設）
+VrPreflightPunchHooks& punchHooks()
+{
+    static VrPreflightPunchHooks hooks;
+    return hooks;
+}
+
+// 多久讀一次路徑狀態（讀的是 atomic，很便宜；直連成立到畫面反應最多晚這麼久）
+constexpr int kPathPollMs = 250;
+
+const char* pathViewName(ts_retry::View view)
+{
+    switch (view) {
+    case ts_retry::View::Punching:
+        return "relay - trying to get a direct connection (this end and the host)";
+    case ts_retry::View::Relay:
+        return "still on the relay - showing the choices, still trying in the background";
+    case ts_retry::View::Direct:
+        return "direct";
+    case ts_retry::View::None:
+        break;
+    }
+    return "unknown";
+}
+
 QString describeSocketError(QAbstractSocket::SocketError error)
 {
     switch (error) {
@@ -113,10 +138,13 @@ VrPreflightCheck::VrPreflightCheck(QObject* parent)
     m_Clock.start();
     m_NextProbe.setSingleShot(true);
     connect(&m_NextProbe, &QTimer::timeout, this, &VrPreflightCheck::startProbe);
+    m_PathPoll.setInterval(kPathPollMs);
+    connect(&m_PathPoll, &QTimer::timeout, this, &VrPreflightCheck::pollPath);
 }
 
 VrPreflightCheck::~VrPreflightCheck()
 {
+    stopPunch();
     if (m_Thread.isRunning()) {
         // 量測是非同步的，事件迴圈馬上就能結束；m_Probe 由 QThread::finished 接的 deleteLater 刪掉
         m_Thread.quit();
@@ -144,11 +172,19 @@ bool VrPreflightCheck::setTestScript(const QString& spec, QString* error)
     return true;
 }
 
+void VrPreflightCheck::setPunchHooks(const VrPreflightPunchHooks& hooks)
+{
+    punchHooks() = hooks;
+}
+
 bool VrPreflightCheck::begin(const QString& host, int port)
 {
     if (m_Gate.busy()) {
         return false;
     }
+    m_Hooks = punchHooks();
+    m_PunchTried = false;
+    m_PathView = 0;
 
     m_Script = s_TestScript;
     m_Script.rewind();
@@ -204,16 +240,89 @@ void VrPreflightCheck::apply(const vrpreflight::Step& step)
         break;
     case vrpreflight::Next::Launch:
         stopProbing();
+        stopPunch();
         emit changed();   // 介面先收起對話框
         emit proceed();
         return;
     case vrpreflight::Next::Cancelled:
         stopProbing();
+        stopPunch();
         emit changed();
         emit cancelled();
         return;
     }
+    // §TS-RELAY：剛判定太慢——如果是 VPN 走中繼，現在就開始打洞（對話框出現的同一刻）
+    if (m_Gate.phase() == vrpreflight::Phase::Waiting && !m_PunchTried) {
+        startPunch();
+    }
     emit changed();
+}
+
+void VrPreflightCheck::startPunch()
+{
+    m_PunchTried = true;
+    if (!m_Hooks.start || !m_Hooks.path || m_Host.isEmpty()) {
+        return;
+    }
+    if (!m_Hooks.start(m_Host)) {
+        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                    "[VIPLE-VR-LAUNCHER] preflight: path: the host address is not a VPN address - nothing to recover, just waiting");
+        return;
+    }
+    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                "[VIPLE-VR-LAUNCHER] preflight: path: watching the VPN path to the host; on a relay both ends keep trying for a direct connection");
+    m_Punch.begin(nowMs());
+    m_PathPoll.start();
+}
+
+void VrPreflightCheck::stopPunch()
+{
+    m_PathPoll.stop();
+    if (!m_Punch.started()) {
+        return;
+    }
+    m_Punch.end();
+    if (m_Hooks.stop) {
+        m_Hooks.stop();
+    }
+}
+
+void VrPreflightCheck::pollPath()
+{
+    if (!m_Punch.started() || m_Gate.phase() != vrpreflight::Phase::Waiting) {
+        return;
+    }
+    const qint64 now = nowMs();
+    int raw = m_Hooks.path ? m_Hooks.path() : 0;
+    if (raw < 0 || raw > 2) {
+        raw = 0;
+    }
+    const bool recovered = m_Punch.on_path(now, static_cast<ts_retry::Path>(raw));
+    if (m_Punch.host_punch_due(now) && m_Hooks.hostPunch) {
+        m_Hooks.hostPunch(m_Host);
+    }
+
+    const int view = static_cast<int>(m_Punch.view(now));
+    const bool viewChanged = view != m_PathView;
+    if (viewChanged) {
+        m_PathView = view;
+        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VR-LAUNCHER] preflight: path: %s (host asked %d time(s))",
+                    pathViewName(static_cast<ts_retry::View>(view)), m_Punch.host_requests());
+    }
+    if (recovered) {
+        // 直連成立：不等下一個 2 秒，馬上重量一次；夠快一次就開始
+        const vrpreflight::Step step = m_Gate.pathRecovered(now);
+        for (const std::string& line : step.log) {
+            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VR-LAUNCHER] preflight: %s", line.c_str());
+        }
+        if (!m_ProbePending) {
+            m_NextProbe.stop();
+            startProbe();
+        }
+    }
+    if (viewChanged) {
+        emit changed();
+    }
 }
 
 void VrPreflightCheck::startProbe()

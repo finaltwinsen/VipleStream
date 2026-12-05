@@ -333,6 +333,7 @@ SOURCES += \
     backend/vrlauncher.cpp \
     backend/vrnetbenchrunner.cpp \
     backend/tailscalepath.cpp \
+    backend/tailscalehostpunch.cpp \
     backend/xrshell.cpp \
     backend/medialibrary.cpp \
     backend/videothumbs.cpp \
@@ -451,6 +452,8 @@ HEADERS += \
     backend/vrlauncher.h \
     backend/vrnetbenchrunner.h \
     backend/tailscalepath.h \
+    backend/tailscaleretry.h \
+    backend/tailscalehostpunch.h \
     backend/xrshell.h \
     backend/medialibrary.h \
     backend/videothumbs.h \

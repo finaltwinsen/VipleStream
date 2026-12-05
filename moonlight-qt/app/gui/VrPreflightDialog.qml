@@ -15,6 +15,11 @@ import VrLauncher 1.0
 //                                 （例如每一次都逾時）才顯示「正在檢查連線」，使用者不會對著沒反應的畫面等
 //   兩個都不是                     關閉（檢查通過、自動開始、使用者按了按鈕）
 //
+// §TS-RELAY（2026-12-05）：太慢的原因是 VPN 走中繼時（VrLauncher.preflightPath）內容不一樣：
+//   1  正在打洞（兩端重複嘗試直接連線）→ 標題「正在建立直接連線…」，只有「取消」；直連成立後自動開始
+//   2  打了一陣子還是中繼 → 原本的畫面與兩個按鈕，原因那一行明講「目前經由中繼」（背景仍繼續嘗試）
+//   0／3  不知道路徑、或已經直連但還是太慢 → 原本的畫面
+//
 // 操作：雷射＝滑鼠，點按鈕；手把的左右換按鈕、A（Return，設定頁的導覽模式下是 Space）按下、B（Escape）取消。
 // 點對話框外面不會關：雷射很容易點到外面。modal，所以後面那一頁點不到；VrLauncher.launch() 在檢查有結果之前
 // 也不接第二次。
@@ -23,6 +28,17 @@ NavigableDialog {
 
     // 顯示哪一種內容：true＝太慢，false＝還在量。關閉的過程中維持原樣，淡出時不換字
     property bool slow: false
+
+    // §TS-RELAY：VPN 走中繼、正在嘗試直接連線。屬性不存在（舊的替身）時是 false
+    readonly property bool punching: slow && VrLauncher.preflightPath === 1
+    readonly property bool onRelay: slow && VrLauncher.preflightPath === 2
+
+    // 「仍要開始」在打洞那一段不顯示；焦點剛好在它上面的話交還給「取消」
+    onPunchingChanged: {
+        if (punching && shown && lastFocusButton === startButton) {
+            focusDefault()
+        }
+    }
 
     // sync() 認為這個對話框現在該開著
     property bool shown: false
@@ -39,7 +55,8 @@ NavigableDialog {
 
     closePolicy: Popup.CloseOnEscape
     focus: true
-    title: slow ? qsTr("Connection too slow for VR") : qsTr("Checking the connection")
+    title: slow ? (punching ? qsTr("Setting up a direct connection…") : qsTr("Connection too slow for VR"))
+                : qsTr("Checking the connection")
 
     function sync() {
         if (VrLauncher.preflightWaiting) {
@@ -86,7 +103,7 @@ NavigableDialog {
     }
 
     function startAnyway() {
-        if (!armed) {
+        if (!armed || punching) {
             return
         }
         VrLauncher.preflightStartAnyway()
@@ -238,7 +255,9 @@ NavigableDialog {
             Layout.maximumWidth: content.textWidth
             wrapMode: Text.Wrap
             font.pixelSize: 16
-            text: qsTr("The connection to the host is too slow for VR right now. The picture would break up and lag far behind your head.")
+            text: dialog.punching
+                  ? qsTr("The connection to the host is going through a VPN relay right now, which is too slow for VR. Trying to connect directly…")
+                  : qsTr("The connection to the host is too slow for VR right now. The picture would break up and lag far behind your head.")
         }
 
         Label {
@@ -257,12 +276,15 @@ NavigableDialog {
         Label {
             id: cause
             objectName: "cause"
-            visible: dialog.slow
+            // 打洞中：上面那一行已經說了原因；已經直連（3）：原因不是中繼，不顯示
+            visible: dialog.slow && !dialog.punching && VrLauncher.preflightPath !== 3
             Layout.fillWidth: true
             Layout.maximumWidth: content.textWidth
             wrapMode: Text.Wrap
             opacity: 0.7
-            text: qsTr("This usually means the VPN is relaying the connection instead of connecting directly.")
+            text: dialog.onRelay
+                  ? qsTr("The VPN is relaying this connection right now instead of connecting directly. Still trying to get a direct connection in the background.")
+                  : qsTr("This usually means the VPN is relaying the connection instead of connecting directly.")
         }
 
         RowLayout {
@@ -287,7 +309,9 @@ NavigableDialog {
                     Layout.fillWidth: true
                     Layout.maximumWidth: content.textWidth - content.spinnerSize - live.spacing
                     wrapMode: Text.Wrap
-                    text: dialog.slow
+                    text: dialog.punching
+                          ? qsTr("Both ends try again every few seconds. VR starts automatically as soon as the direct connection is up.")
+                          : dialog.slow
                           ? qsTr("Checking again every %1 seconds. VR starts automatically as soon as the connection is fast enough.")
                                 .arg(VrLauncher.preflightIntervalSec)
                           : qsTr("Measuring the round trip to the host…")
@@ -337,6 +361,7 @@ NavigableDialog {
             Button {
                 id: startButton
                 objectName: "startButton"
+                visible: !dialog.punching
                 flat: true
                 focusPolicy: Qt.TabFocus
                 text: qsTr("Start anyway")
@@ -357,7 +382,7 @@ NavigableDialog {
                 onActiveFocusChanged: if (activeFocus) dialog.lastFocusButton = cancelButton
                 Keys.onReturnPressed: clicked()
                 Keys.onEnterPressed: clicked()
-                Keys.onLeftPressed: startButton.forceActiveFocus(Qt.TabFocus)
+                Keys.onLeftPressed: if (startButton.visible) startButton.forceActiveFocus(Qt.TabFocus)
             }
         }
     }

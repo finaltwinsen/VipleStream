@@ -19,4 +19,33 @@ namespace tailscale_path {
   /// §ABR-PATH-UPGRADE：到目前為止「中繼 → 直連」發生過幾次（行程累計，只增不減）。碼率控制用它知道路徑換了
   std::uint64_t direct_upgrade_count();
 
+  /// §TS-RELAY-RATE：到目前為止「進入中繼」發生過幾次（開場第一次讀到就在中繼、或從直連掉到中繼都算；行程累計，只增不減）
+  std::uint64_t relay_entry_count();
+  /// §TS-RELAY-RATE：代號 gen 的那一次監看目前看到的是不是 DERP 中繼。還沒讀到狀態、已經結束、gen==0、
+  /// 經由 UDP peer relay（不是 DERP，容量不受那個限制）都回 false。只讀 atomic
+  bool on_relay(std::uint64_t gen);
+  /// §TS-RELAY-RATE：同上，目前看到的是不是直連
+  bool on_direct(std::uint64_t gen);
+  /// §TS-RELAY-RATE：最近 30 秒內看到 client_ip 在中繼上（上一場的監看、或 request_punch 讀到的最後狀態）。
+  /// 場次剛開始、這一場的監看還沒讀到狀態時，用它決定要不要從低碼率起步
+  bool recently_on_relay(const std::string &client_ip);
+
+  /// §TS-RELAY：request_punch 的結果
+  enum class punch_e {
+    started,        ///< 已經丟到背景做（讀狀態；在中繼上就 restun＋ping）
+    watching,       ///< 這個對象已經有場次在監看，那邊自己會重複打
+    not_tailscale,  ///< 位址不在 100.64.0.0/10：什麼都不做
+    rate_limited,   ///< 距離上一次不到 2 秒
+    busy,           ///< 上一次還沒做完
+    unavailable,    ///< 關機中、或執行緒起不來
+  };
+  struct punch_reply_t {
+    punch_e result = punch_e::unavailable;
+    int path = -1;  ///< 最近一次看到的路徑：-1 不知道、0 直連、1 中繼（是上一輪的結果，這一輪還在背景做）
+  };
+  /// §TS-RELAY：沒有場次時，請這台 host 對 client_ip 打一輪洞（已配對的 client 在開串流之前呼叫，見 nvhttp 的 /viple/tspunch）。
+  /// 立刻返回；整個行程同時最多一輪、兩輪之間至少 2 秒。只做 status、restun、ping，不 rebind。
+  punch_reply_t request_punch(const std::string &client_ip);
+  const char *punch_name(punch_e result);
+
 }  // namespace tailscale_path

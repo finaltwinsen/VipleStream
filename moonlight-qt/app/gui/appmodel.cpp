@@ -1,5 +1,6 @@
 #include "appmodel.h"
 #include "backend/identitymanager.h"
+#include "backend/tailscalehostpunch.h"
 
 #include <Limelight.h>  // VipleVr.h：§VR-LAUNCHER 的 PCVR 能力位元
 
@@ -55,14 +56,20 @@ QVariantMap AppModel::vrLaunchTarget()
     // 先複製一份再放鎖（同 NvComputer::getActiveAddressReachability()）；不在線上時留著空的 NvAddress
     NvAddress active;
     QString uuid, name;
+    uint16_t httpsPort = 0;
+    QSslCertificate serverCert;
     {
         QReadLocker lock(&m_Computer->lock);
         if (m_Computer->state == NvComputer::CS_ONLINE) {
             active = m_Computer->activeAddress;
+            httpsPort = m_Computer->activeHttpsPort;
+            serverCert = m_Computer->serverCert;
         }
         uuid = m_Computer->uuid;
         name = m_Computer->name;
     }
+    // §TS-RELAY：開場檢查發現 VPN 走中繼時，要請這台主機也對我們打洞（已配對才打得到的 HTTPS 端點）
+    TailscaleHostPunch::setTarget(active, httpsPort, serverCert);
 
     QVariantMap target;
     target[QStringLiteral("address")] = active.isNull() ? QString() : active.toString();
