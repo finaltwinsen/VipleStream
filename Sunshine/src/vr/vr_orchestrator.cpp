@@ -108,6 +108,8 @@ namespace vr::orchestrator {
     std::atomic<uint8_t> g_progress {0};
     std::atomic<uint16_t> g_code {0};
     std::atomic<uint64_t> g_seq {0};
+    /// §VR-GAME-CRASH：這一場結束時 IDLE 要帶的 code（0＝沒有）。note_game_crashed() 設、start() 清
+    std::atomic<uint16_t> g_end_code {0};
     std::atomic<int64_t> g_error_until_ms {0};
     steady::time_point g_state_since = steady::now();
     /// §REVIEW-1103（B041-1）：編排執行緒取到新 job 時設 true，idle_quit_steamvr 看到就把等待計時歸零。
@@ -193,7 +195,8 @@ namespace vr::orchestrator {
       } else if (s >= 1 && s <= 11) {
         publish(VIPLE_VR_STATE_ORCHESTRATING, progress_of(to), code);
       } else {
-        publish(VIPLE_VR_STATE_IDLE, 0, 0);
+        // §VR-GAME-CRASH：遊戲當掉的那一場，STOPPING／RESTORE_PENDING／IDLE 都帶著原因（內容沒變就不會重送）
+        publish(VIPLE_VR_STATE_IDLE, 0, g_end_code.load());
       }
     }
 
@@ -1659,6 +1662,7 @@ namespace vr::orchestrator {
       g_pending->prewarm_seq = prewarm_token;
       g_cur_params = neg.params;
       g_stop_req = false;
+      g_end_code.store(0);  // §VR-GAME-CRASH：上一場的結束原因不帶到這一場
       // 從這裡起 active() 為 true（PRECHECK 由執行緒記轉換 log）
       // §REVIEW-1103（B041-2）：狀態跟 g_pending 一起在鎖內設定，編排執行緒才能在鎖內分辨「PRECHECK 但 job 已被取消」。
       g_error_until_ms.store(0);
@@ -1696,6 +1700,17 @@ namespace vr::orchestrator {
       g_error_until_ms.store(0);
     }
     g_cv.notify_all();
+  }
+
+  void note_game_crashed(uint32_t exit_code) {
+    if (!active()) {
+      return;
+    }
+    g_end_code.store(VIPLE_VR_STATE_CODE_GAME_CRASHED);
+    BOOST_LOG(warning) << "[VIPLE-VR-GAME-CRASH] the game crashed (exit code " << std::format("0x{:08X}", exit_code)
+                       << ") - telling the client why the stream is ending";
+    // 現在就送一次：收串流的那一刻（stop() → STOPPING）內容相同、不會重送，client 多一個控制迴圈的時間先收到
+    publish(VIPLE_VR_STATE_IDLE, 0, VIPLE_VR_STATE_CODE_GAME_CRASHED);
   }
 
   bool active() {

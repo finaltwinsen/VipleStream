@@ -180,6 +180,32 @@ TEST(VrListFresh, FlatListAndFlatLaunchBlockTheSameEntries) {
   EXPECT_FALSE(flat_blocked(entry_kind(false, "", "", cat54_e::yes)));
 }
 
+TEST(VrListFresh, FlatLaunchAndFlatResumeShareOneRule) {
+  // 2026-12-06：平面 /resume 接手一個還在跑的純 VR 遊戲，和平面 /launch 啟動它一樣要拒絕。nvhttp 兩處都呼叫這一個
+  using vr::list_fresh::flat_request_blocked;
+  const std::optional<bool> unknown;
+  // vrmanifest 的遊戲：商店快取說 VR Only 才擋；說不是、或還沒查到就放行
+  EXPECT_TRUE(flat_request_blocked(false, "steam://launch/488310/VR", "", true));
+  EXPECT_FALSE(flat_request_blocked(false, "steam://launch/494150/VR", "", false));
+  EXPECT_FALSE(flat_request_blocked(false, "steam://launch/494150/openxr", "", unknown));
+  // 只靠商店認出來的（還沒進 vrmanifest）：不管快取這時讀到什麼都擋
+  EXPECT_TRUE(flat_request_blocked(false, "steam://rungameid/2897700", "", unknown));
+  EXPECT_TRUE(flat_request_blocked(false, "steam://rungameid/2897700", "", false));
+  // 使用者的 vr_shortcuts（UEVR 之類的平面遊戲）：商店快取不看，不擋
+  EXPECT_FALSE(flat_request_blocked(false, "steam://rungameid/1623730", "auto", true));
+  // SteamVR Home、VR Network Test
+  EXPECT_TRUE(flat_request_blocked(true, "", "", unknown));
+  // 平面遊戲、手動加的 app、vr_pcvr 沒開時的每一筆（沒有 VR 網址）
+  EXPECT_FALSE(flat_request_blocked(false, "", "", unknown));
+  EXPECT_FALSE(flat_request_blocked(false, "", "", true));
+  // 和清單藏不藏的規則逐筆相同
+  using vr::kind::cat54_e;
+  using vr::list_fresh::entry_kind;
+  using vr::list_fresh::flat_blocked;
+  EXPECT_EQ(flat_request_blocked(false, "steam://launch/488310/VR", "xbox", true), flat_blocked(entry_kind(false, "steam://launch/488310/VR", "xbox", cat54_e::yes)));
+  EXPECT_EQ(flat_request_blocked(false, "steam://launch/488310/VR", "", unknown), flat_blocked(entry_kind(false, "steam://launch/488310/VR", "", cat54_e::unknown)));
+}
+
 TEST(VrListFresh, DescribeCountsAndNamesTheFirstChange) {
   auto now = at_server_start();
   now.vr_manifest["2897700"] = "VR";

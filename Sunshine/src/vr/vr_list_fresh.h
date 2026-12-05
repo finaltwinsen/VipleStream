@@ -18,6 +18,7 @@
 #pragma once
 
 #include <map>
+#include <optional>
 #include <set>
 #include <string>
 
@@ -125,6 +126,24 @@ namespace vr::list_fresh {
    */
   inline bool flat_blocked(vr::kind::result_e kind) {
     return kind == vr::kind::result_e::only;
+  }
+
+  /**
+   * @brief 平面的 /launch 與 /resume（沒帶 VR 參數、vr_pcvr=enabled）共用：這一筆要不要拒絕。
+   *
+   * 和 /applist 藏不藏是同一條規則（entry_kind → flat_blocked），多的只是商店分類從哪裡來：HTTP 執行緒只讀快取、不排查詢，
+   * 而且只有 vrmanifest 的遊戲（`steam://launch/…`）才看分類；還沒查到（nullopt）當 optional 放行，平面清單這時也還列著它。
+   * /resume 也要擋的理由：VR 場次斷線後遊戲還在跑，同一台裝置（或管理者、或擁有權已被閒置看門狗放掉時的任何人）用平面
+   * client 按「繼續」會走平面 /resume，接到的是桌面，遊戲仍然在等一個沒有人串流的頭盔。
+   *
+   * @param store_vr_only_cached vr::storecats::vr_only_cached() 的結果
+   */
+  inline bool flat_request_blocked(bool vr_class, const std::string &vr_launch_url, const std::string &vr_pad, std::optional<bool> store_vr_only_cached) {
+    auto cat54 = vr::kind::cat54_e::unknown;
+    if (vr_launch_url.rfind("steam://launch/", 0) == 0 && store_vr_only_cached) {
+      cat54 = *store_vr_only_cached ? vr::kind::cat54_e::yes : vr::kind::cat54_e::no;
+    }
+    return flat_blocked(entry_kind(vr_class, vr_launch_url, vr_pad, cat54));
   }
 
   /// log 用：兩份狀態差在哪裡，例如 `vrManifest +1/-0 installed +1/-0 storeVrOnly +0/-1 first=2897700`

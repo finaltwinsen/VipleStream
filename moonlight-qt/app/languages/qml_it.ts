@@ -451,46 +451,46 @@
 <context>
     <name>AppModel</name>
     <message>
-        <location filename="../gui/appmodel.cpp" line="82"/>
+        <location filename="../gui/appmodel.cpp" line="89"/>
         <source>%1 doesn&apos;t offer VR streaming. It needs VipleStream Server 2.0 or later with PCVR enabled.</source>
         <translation>%1 non offre lo streaming VR. Serve VipleStream Server 2.0 o successivo con PCVR attivato.</translation>
     </message>
     <message>
-        <location filename="../gui/appmodel.cpp" line="86"/>
+        <location filename="../gui/appmodel.cpp" line="93"/>
         <source>%1 is only reachable through the relay. VR streaming needs a direct connection.</source>
         <translation>%1 è raggiungibile solo tramite il relay. Lo streaming VR richiede una connessione diretta.</translation>
     </message>
     <message>
-        <location filename="../gui/appmodel.cpp" line="90"/>
+        <location filename="../gui/appmodel.cpp" line="97"/>
         <source>%1 is offline.</source>
         <translation>%1 non è in linea.</translation>
     </message>
     <message>
-        <location filename="../gui/appmodel.cpp" line="884"/>
-        <location filename="../gui/appmodel.cpp" line="892"/>
-        <location filename="../gui/appmodel.cpp" line="901"/>
-        <location filename="../gui/appmodel.cpp" line="915"/>
-        <location filename="../gui/appmodel.cpp" line="1045"/>
+        <location filename="../gui/appmodel.cpp" line="891"/>
+        <location filename="../gui/appmodel.cpp" line="899"/>
+        <location filename="../gui/appmodel.cpp" line="908"/>
+        <location filename="../gui/appmodel.cpp" line="922"/>
+        <location filename="../gui/appmodel.cpp" line="1052"/>
         <source>Switch cancelled</source>
         <translation>Cambio annullato</translation>
     </message>
     <message>
-        <location filename="../gui/appmodel.cpp" line="948"/>
+        <location filename="../gui/appmodel.cpp" line="955"/>
         <source>No host selected</source>
         <translation>Nessun host selezionato</translation>
     </message>
     <message>
-        <location filename="../gui/appmodel.cpp" line="984"/>
+        <location filename="../gui/appmodel.cpp" line="991"/>
         <source>Server returned no task id</source>
         <translation>Il server non ha restituito alcun ID attività</translation>
     </message>
     <message>
-        <location filename="../gui/appmodel.cpp" line="905"/>
+        <location filename="../gui/appmodel.cpp" line="912"/>
         <source>Switch task disappeared on host</source>
         <translation>L&apos;attività di cambio è scomparsa sull&apos;host</translation>
     </message>
     <message>
-        <location filename="../gui/appmodel.cpp" line="940"/>
+        <location filename="../gui/appmodel.cpp" line="947"/>
         <source>Switch timed out (&gt;150s without server reaching a terminal state)</source>
         <translation>Tempo scaduto per il cambio (&gt;150 s senza che il server raggiungesse uno stato finale)</translation>
     </message>
@@ -1342,27 +1342,27 @@ Se si blocca più a lungo, controlla l&apos;host: Steam Guard potrebbe richieder
 <context>
     <name>QPlatformTheme</name>
     <message>
-        <location filename="../main.cpp" line="2158"/>
+        <location filename="../main.cpp" line="2159"/>
         <source>&amp;Yes</source>
         <translation>&amp;Sì</translation>
     </message>
     <message>
-        <location filename="../main.cpp" line="2159"/>
+        <location filename="../main.cpp" line="2160"/>
         <source>&amp;No</source>
         <translation>&amp;No</translation>
     </message>
     <message>
-        <location filename="../main.cpp" line="2160"/>
+        <location filename="../main.cpp" line="2161"/>
         <source>OK</source>
         <translation>OK</translation>
     </message>
     <message>
-        <location filename="../main.cpp" line="2161"/>
+        <location filename="../main.cpp" line="2162"/>
         <source>Help</source>
         <translation>Aiuto</translation>
     </message>
     <message>
-        <location filename="../main.cpp" line="2162"/>
+        <location filename="../main.cpp" line="2163"/>
         <source>Cancel</source>
         <translation>Annulla</translation>
     </message>
@@ -1476,486 +1476,491 @@ Se si blocca più a lungo, controlla l&apos;host: Steam Guard potrebbe richieder
 <context>
     <name>Session</name>
     <message>
-        <location filename="../streaming/session.cpp" line="757"/>
+        <location filename="../streaming/session.cpp" line="829"/>
         <source>No video received from host.</source>
         <translation>Nessun video ricevuto dall&apos;host.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="758"/>
+        <location filename="../streaming/session.cpp" line="830"/>
         <source>Check your firewall and port forwarding rules for port(s): %1</source>
         <translation>Controlla le regole del firewall e inoltro porte per le porte: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="763"/>
+        <location filename="../streaming/session.cpp" line="835"/>
         <source>Your network connection isn&apos;t performing well. Reduce your video bitrate setting or try a faster connection.</source>
         <translation>La tua connessione di rete non funziona bene. Riduci il bitrate video o prova una connessione più veloce.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="769"/>
+        <location filename="../streaming/session.cpp" line="841"/>
         <source>Something went wrong on your host PC when starting the stream.</source>
         <translation>Qualcosa non ha funzionato sul tuo PC host all&apos;avvio dello streaming.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="770"/>
+        <location filename="../streaming/session.cpp" line="842"/>
         <source>Make sure you don&apos;t have any DRM-protected content open on your host PC. You can also try restarting your host PC.</source>
         <translation>Assicurati si non avere nessun contenuto protetto da DRM aperto sul tuo PC host. Puoi anche provare a riavviare il PC host.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="775"/>
+        <location filename="../streaming/session.cpp" line="847"/>
         <source>The host PC reported a fatal video encoding error.</source>
         <translation>Il PC host ha segnalato un errore fatale di codifica video.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="776"/>
+        <location filename="../streaming/session.cpp" line="848"/>
         <source>Try disabling HDR mode, changing the streaming resolution, or changing your host PC&apos;s display resolution.</source>
         <translation>Prova a disabilitare la modalità HDR, modificare la risoluzione dello streaming o la risoluzione del display del tuo PC host.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="783"/>
+        <location filename="../streaming/session.cpp" line="855"/>
         <source>The control connection to the host was lost. The network may have dropped briefly or the host went offline. You can try to resume the stream later.</source>
         <translation>La connessione di controllo con il server si è interrotta (forse un&apos;interruzione momentanea della rete o il server non è in linea). Puoi provare a riprendere lo streaming più tardi (resume).</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="792"/>
+        <location filename="../streaming/session.cpp" line="864"/>
         <source>Connection terminated</source>
         <translation>Conessione terminata</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="793"/>
+        <location filename="../streaming/session.cpp" line="865"/>
         <source>Error code: %1</source>
         <translation>Codice di errore: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2845"/>
+        <location filename="../streaming/session.cpp" line="2974"/>
         <source>The version of GeForce Experience on %1 is not supported by this build of Moonlight. You must update Moonlight to stream from %1.</source>
         <translation>La versione di GeForce Experience su %1 non è supportata da questa versione di Moonlight. Aggiorna Moonlight per fare streaming da %1.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2851"/>
+        <location filename="../streaming/session.cpp" line="2980"/>
         <source>Your selection to enable remote desktop mouse mode may cause problems in games.</source>
         <translation>La tua selezione di modalità del mouse su desktop remoto potrebbe provocare problemi nei giochi.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2855"/>
+        <location filename="../streaming/session.cpp" line="2984"/>
         <source>Your settings selection to force software decoding may cause poor streaming performance.</source>
         <translation>La selezione per forzare la decodifica software potrebbe provocare basse performance con lo streaming.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2951"/>
+        <location filename="../streaming/session.cpp" line="3080"/>
         <source>Your host PC doesn&apos;t support encoding HEVC.</source>
         <translation>Il tuo PC host non supporta la codifica HEVC.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2969"/>
+        <location filename="../streaming/session.cpp" line="3098"/>
         <source>Using software decoding due to your selection to force HEVC without GPU support. This may cause poor streaming performance.</source>
         <translation>Decodifica software in uso per la selezione dell&apos;uso forzato di HEVC senza supporto GPU. Questo potrebbe provocare performance scadenti di streaming.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2896"/>
+        <location filename="../streaming/session.cpp" line="3025"/>
         <source>Your host software or GPU doesn&apos;t support encoding AV1.</source>
         <translation>Il software host o GPU non supporta la codifica AV1.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2914"/>
+        <location filename="../streaming/session.cpp" line="3043"/>
         <source>Using software decoding due to your selection to force AV1 without GPU support. This may cause poor streaming performance.</source>
         <translation>Decodifica software in uso a causa della selezione dell&apos;uso forzato dell&apos;AV1 senza il supporto GPU. Questo può causare prestazioni di streaming scarse.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3016"/>
+        <location filename="../streaming/session.cpp" line="3145"/>
         <source>Your host PC doesn&apos;t support HDR streaming.</source>
         <translation>Il PC host non supporta lo streaming HDR.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3008"/>
+        <location filename="../streaming/session.cpp" line="3137"/>
         <source>HDR is not supported using the H.264 codec.</source>
         <translation>HDR non è supportato utilizzando il codec H.264.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3043"/>
+        <location filename="../streaming/session.cpp" line="3172"/>
         <source>This PC&apos;s GPU doesn&apos;t support AV1 Main10 decoding for HDR streaming.</source>
         <translation>La GPU di questo PC non supporta la decodifica AV1 Main10 per lo streaming HDR.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3012"/>
+        <location filename="../streaming/session.cpp" line="3141"/>
         <source>This PC&apos;s GPU doesn&apos;t support 10-bit HEVC or AV1 decoding for HDR streaming.</source>
         <translation>La GPU di questo PC non supporta la decodifica HEVC a 10 bit o AV1 per lo streaming HDR.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3076"/>
+        <location filename="../streaming/session.cpp" line="3205"/>
         <source>Your host PC and client PC don&apos;t support the same HDR video codecs.</source>
         <translation>Il PC host e il PC client non supportano gli stessi codec video HDR.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3180"/>
+        <location filename="../streaming/session.cpp" line="3309"/>
         <source>Video resolutions over 4K are not supported by the H.264 codec.</source>
         <translation>Le risoluzioni video oltre il 4K non sono supportate dal codec H.264.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5413"/>
+        <location filename="../streaming/session.cpp" line="5592"/>
         <source>Host returned error: %1</source>
         <translation>L&apos;host ha restituito un errore: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2988"/>
+        <location filename="../streaming/session.cpp" line="3117"/>
         <source>Using software decoding due to your selection to force H.264 without GPU support. This may cause poor streaming performance.</source>
         <translation>Decodifica software in uso per la selezione dell&apos;uso forzato di H.264 senza supporto GPU. Questo potrebbe provocare performance scadenti di streaming.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1097"/>
+        <location filename="../streaming/session.cpp" line="1169"/>
         <source>This game doesn&apos;t use VR controllers - switched to Xbox controller mode</source>
         <translation>Questo gioco non usa i controller VR: passato alla modalità controller Xbox</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1101"/>
+        <location filename="../streaming/session.cpp" line="1173"/>
         <source>Xbox controller mode: on</source>
         <translation>Modalità controller Xbox: attiva</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1105"/>
+        <location filename="../streaming/session.cpp" line="1177"/>
         <source>Xbox controller mode: off (VR controllers)</source>
         <translation>Modalità controller Xbox: disattivata (controller VR)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1109"/>
+        <location filename="../streaming/session.cpp" line="1181"/>
         <source>Xbox controller mode unavailable: install ViGEmBus on the host</source>
         <translation>Modalità controller Xbox non disponibile: installa ViGEmBus sull&apos;host</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1112"/>
+        <location filename="../streaming/session.cpp" line="1184"/>
         <source>Microphone not available on the host: Steam&apos;s &quot;Steam Streaming Microphone&quot; device was not found</source>
         <translation>Microfono non disponibile sull&apos;host: il dispositivo &quot;Steam Streaming Microphone&quot; di Steam non è stato trovato</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1339"/>
+        <location filename="../streaming/session.cpp" line="1442"/>
         <source>Another headset is using SteamVR on %1 (for example Steam Link). Disconnect it, then try again.</source>
         <translation>Un altro visore sta usando SteamVR su %1 (ad esempio Steam Link). Disconnettilo e riprova.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1341"/>
+        <location filename="../streaming/session.cpp" line="1444"/>
         <source>A VR game is already running on %1 without VipleStream. Quit it, then try again.</source>
         <translation>Un gioco VR è già in esecuzione su %1 senza VipleStream. Chiudilo e riprova.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1343"/>
+        <location filename="../streaming/session.cpp" line="1446"/>
         <source>SteamVR on %1 has to restart, but a VR game is still running there. Quit the game first (Quit Game in the app list), then try again.</source>
         <translation>SteamVR su %1 deve riavviarsi, ma lì è ancora in esecuzione un gioco VR. Chiudi prima il gioco (Esci dal Gioco nell&apos;elenco delle app) e riprova.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1346"/>
+        <location filename="../streaming/session.cpp" line="1449"/>
         <source>SteamVR on %1 started in safe mode and blocked the VipleStream driver. Restart SteamVR on the host, then try again.</source>
         <translation>SteamVR su %1 si è avviato in modalità provvisoria e ha bloccato il driver di VipleStream. Riavvia SteamVR sull&apos;host e riprova.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1348"/>
+        <location filename="../streaming/session.cpp" line="1451"/>
         <source>SteamVR is not installed on %1.</source>
         <translation>SteamVR non è installato su %1.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1350"/>
+        <location filename="../streaming/session.cpp" line="1453"/>
         <source>Steam is not signed in on %1. Sign in to Steam on the host (for example in desktop mode), then try again.</source>
         <translation>Steam non ha un accesso attivo su %1. Accedi a Steam sull&apos;host (ad esempio in modalità desktop) e riprova.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1352"/>
+        <location filename="../streaming/session.cpp" line="1455"/>
         <source>Nobody is signed in to Windows on %1.</source>
         <translation>Nessuno ha eseguito l&apos;accesso a Windows su %1.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1354"/>
+        <location filename="../streaming/session.cpp" line="1457"/>
         <source>%1 is on the Windows sign-in or lock screen. Sign in on the host, then try again.</source>
         <translation>%1 è nella schermata di accesso o di blocco di Windows. Accedi sull&apos;host e riprova.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1357"/>
+        <location filename="../streaming/session.cpp" line="1460"/>
         <source>SteamVR on %1 did not start in time. Try again.</source>
         <translation>SteamVR su %1 non si è avviato in tempo. Riprova.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1359"/>
+        <location filename="../streaming/session.cpp" line="1462"/>
         <source>%1 could not start VR (error %2).</source>
         <translation>%1 non è riuscito ad avviare la VR (errore %2).</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1384"/>
+        <location filename="../streaming/session.cpp" line="1488"/>
         <source>%1 doesn&apos;t offer VR streaming. It needs VipleStream Server 2.0 or later with PCVR enabled.</source>
         <translation>%1 non offre lo streaming VR. Serve VipleStream Server 2.0 o successivo con PCVR attivato.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1394"/>
-        <location filename="../streaming/session.cpp" line="5087"/>
+        <location filename="../streaming/session.cpp" line="1498"/>
+        <location filename="../streaming/session.cpp" line="5250"/>
         <source>%1 is only reachable through the relay. VR streaming needs a direct connection.</source>
         <translation>%1 è raggiungibile solo tramite il relay. Lo streaming VR richiede una connessione diretta.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2086"/>
+        <location filename="../streaming/session.cpp" line="2197"/>
         <source>Failed to initialize video subsystem: %1</source>
         <translation>Impossibile inizializzare il sottosistema video: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2207"/>
+        <location filename="../streaming/session.cpp" line="2318"/>
         <source>Failed to create window for hardware decode test: %1</source>
         <translation>Impossibile creare la finestra per il test di decodifica hardware: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2363"/>
+        <location filename="../streaming/session.cpp" line="2474"/>
         <source>Invalid stream frame rate (%1 FPS).</source>
         <translation>Frequenza fotogrammi dello streaming non valida (%1 FPS).</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2803"/>
+        <location filename="../streaming/session.cpp" line="2932"/>
         <source>Failed to initialize video decoder.</source>
         <translation>Impossibile inizializzare il decoder video.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2461"/>
+        <location filename="../streaming/session.cpp" line="2572"/>
         <source>Failed to generate input encryption key.</source>
         <translation>Impossibile generare la chiave di crittografia dell&apos;input.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1175"/>
+        <location filename="../streaming/session.cpp" line="1222"/>
+        <source>The game crashed on %1, so the stream ended. This came from the game itself, not from the connection.</source>
+        <translation>Il gioco si è arrestato in modo anomalo su %1, quindi lo streaming è terminato. Il problema dipende dal gioco stesso, non dalla connessione.</translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="1278"/>
         <source>auto: kept from the previous session</source>
         <translation>auto: mantenuto dalla sessione precedente</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1177"/>
+        <location filename="../streaming/session.cpp" line="1280"/>
         <source>auto: the host measured dropped frames</source>
         <translation>auto: l&apos;host ha misurato fotogrammi persi</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1179"/>
+        <location filename="../streaming/session.cpp" line="1282"/>
         <source>auto: the host had headroom again</source>
         <translation>auto: l&apos;host ha di nuovo margine</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1181"/>
+        <location filename="../streaming/session.cpp" line="1284"/>
         <source>auto: already at the minimum</source>
         <translation>auto: già al minimo</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1183"/>
+        <location filename="../streaming/session.cpp" line="1286"/>
         <source>auto: limited by the configured maximum</source>
         <translation>auto: limitato dal massimo configurato</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1185"/>
+        <location filename="../streaming/session.cpp" line="1288"/>
         <source>auto: the higher scale did not hold</source>
         <translation>auto: la scala più alta non ha retto</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1187"/>
+        <location filename="../streaming/session.cpp" line="1290"/>
         <source>fixed by the host setting</source>
         <translation>fissato dall&apos;impostazione dell&apos;host</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1196"/>
+        <location filename="../streaming/session.cpp" line="1299"/>
         <source>Render scale: %1% now, %2% next time (%3)</source>
         <translation>Scala di rendering: %1% ora, %2% la prossima volta (%3)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1198"/>
+        <location filename="../streaming/session.cpp" line="1301"/>
         <source>Render scale: %1% (%2)</source>
         <translation>Scala di rendering: %1% (%2)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2760"/>
+        <location filename="../streaming/session.cpp" line="2871"/>
         <source>This device has no 8-bit AV1, HEVC, or H.264 video decoder for VR streaming.</source>
         <translation>Questo dispositivo non ha un decoder video AV1, HEVC o H.264 a 8 bit per lo streaming VR.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2861"/>
+        <location filename="../streaming/session.cpp" line="2990"/>
         <source>Your host software or GPU doesn&apos;t support encoding PyroWave.</source>
         <translation>Il software host o GPU non supporta la codifica PyroWave.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2872"/>
+        <location filename="../streaming/session.cpp" line="3001"/>
         <source>Your client GPU doesn&apos;t support PyroWave Vulkan 1.3 decoding. Falling back to HEVC/H.264.</source>
         <translation>La GPU del tuo client non supporta la decodifica PyroWave con Vulkan 1.3. Verrà usato HEVC/H.264.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2886"/>
+        <location filename="../streaming/session.cpp" line="3015"/>
         <source>PyroWave needs a much higher bitrate than other codecs and is meant for a wired LAN. At %1 Mbps the picture will be blurry: raise the bitrate to at least %2 Mbps, or set the video codec to Automatic.</source>
         <translation>PyroWave richiede un bitrate molto più alto rispetto agli altri codec ed è pensato per una LAN cablata. A %1 Mbps l&apos;immagine sarà sfocata: aumenta il bitrate ad almeno %2 Mbps oppure imposta il codec video su Automatico.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2998"/>
+        <location filename="../streaming/session.cpp" line="3127"/>
         <source>Your host PC and client PC don&apos;t support the same video codecs. This may cause poor streaming performance.</source>
         <translation>Il tuo PC host e il PC client non supportano gli stessi codificatori video. Questo potrebbe provocare performance scadenti di streaming.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3001"/>
+        <location filename="../streaming/session.cpp" line="3130"/>
         <source>Your client GPU doesn&apos;t support H.264 decoding. This may cause poor streaming performance.</source>
         <translation>La tua scheda video non supporta la decodifica H.264. Questo potrebbe provocare performance scadenti di streaming.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3031"/>
+        <location filename="../streaming/session.cpp" line="3160"/>
         <source>This PC&apos;s GPU doesn&apos;t support PyroWave Main10 decoding for HDR streaming.</source>
         <translation>La GPU di questo PC non supporta la decodifica PyroWave Main10 per lo streaming HDR.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3049"/>
-        <location filename="../streaming/session.cpp" line="3067"/>
+        <location filename="../streaming/session.cpp" line="3178"/>
+        <location filename="../streaming/session.cpp" line="3196"/>
         <source>Using software decoding due to your selection to force HDR without GPU support. This may cause poor streaming performance.</source>
         <translation>Decoding software in uso secondo la tua preferenza del forzare HDR senza il supporto della GPU. Questo potrebbe causare prestazioni scadenti.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3061"/>
+        <location filename="../streaming/session.cpp" line="3190"/>
         <source>This PC&apos;s GPU doesn&apos;t support HEVC Main10 decoding for HDR streaming.</source>
         <translation>La scheda video di questo PC non supporta la decodifica HEVC Main10 per lo streaming in HDR.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3083"/>
+        <location filename="../streaming/session.cpp" line="3212"/>
         <source>Your host PC doesn&apos;t support YUV 4:4:4 streaming.</source>
         <translation>Il tuo PC host non supporta lo streaming YUV 4:4:4.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3091"/>
+        <location filename="../streaming/session.cpp" line="3220"/>
         <source>Your host PC doesn&apos;t support YUV 4:4:4 streaming for selected video codec.</source>
         <translation>Il tuo pc host non supporta lo streaming YUV 4:4:4 per il codec video selezionato.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3106"/>
+        <location filename="../streaming/session.cpp" line="3235"/>
         <source>Using software decoding due to your selection to force YUV 4:4:4 without GPU support. This may cause poor streaming performance.</source>
         <translation>Il decoding software è in uso in quanto hai scelto di forzare YUV 4:4:4 senza il supporto da parte della GPU. Questo potrebbe causare prestazioni di streaming scadenti.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3112"/>
+        <location filename="../streaming/session.cpp" line="3241"/>
         <source>This PC&apos;s GPU doesn&apos;t support YUV 4:4:4 decoding for selected video codec.</source>
         <translation>La GPU di questo PC non supporta il decoding YUV 4:4:4 per il codec video selezionato.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3121"/>
+        <location filename="../streaming/session.cpp" line="3250"/>
         <source>GeForce Experience 3.0 or higher is required for 4K streaming.</source>
         <translation>Per lo streaming in 4K è richiesta GeForce Experience 3.0 o superiore.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3139"/>
+        <location filename="../streaming/session.cpp" line="3268"/>
         <source>Your selected surround sound setting is not supported by the current audio device.</source>
         <translation>Il tipo di surround selezionato non è supportato dal dispositivo audio attuale.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3145"/>
+        <location filename="../streaming/session.cpp" line="3274"/>
         <source>Failed to open audio device. Audio will be unavailable during this session.</source>
         <translation>Impossibile aprire il dispositivo audio. Per questa sessione non sarà disponibile l&apos;audio.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3154"/>
+        <location filename="../streaming/session.cpp" line="3283"/>
         <source>A HID device is not responding (%1). Gamepad input and Steam Controller passthrough are disabled for this session. Unplug and replug the device, then start the stream again.</source>
         <translation>Un dispositivo HID non risponde (%1). L&apos;input dei controller e il passthrough dello Steam Controller sono disattivati per questa sessione. Scollega e ricollega il dispositivo, poi avvia di nuovo lo streaming.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3158"/>
+        <location filename="../streaming/session.cpp" line="3287"/>
         <source>An attached gamepad has no mapping and won&apos;t be usable. Visit the Moonlight help to resolve this.</source>
         <translation>Un controller connesso non ha mappatura e non sarà utilizzabile. Visita l&apos;aiuto di Moonlight per risolvere.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3176"/>
+        <location filename="../streaming/session.cpp" line="3305"/>
         <source>Your host PC&apos;s GPU doesn&apos;t support streaming video resolutions over 4K.</source>
         <translation>La scheda video del tuo PC host non supporta lo streaming di risoluzioni video oltre i 4K.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3194"/>
+        <location filename="../streaming/session.cpp" line="3323"/>
         <source>Your selection to force hardware decoding cannot be satisfied due to missing hardware decoding support on this PC&apos;s GPU.</source>
         <translation>La selezione di forzare la decodifica hardware non può essere applicata per via del mancato supporto alla decodifica hardare sulla scheda video di questo PC.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3197"/>
+        <location filename="../streaming/session.cpp" line="3326"/>
         <source>Your codec selection and force hardware decoding setting are not compatible. This PC&apos;s GPU lacks support for decoding your chosen codec.</source>
         <translation>La selezione del codec e della decodifica hardware non sono compatibili. La scheda video di questo PC non supporta la decodifica per il codec scelto.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4397"/>
+        <location filename="../streaming/session.cpp" line="4546"/>
         <source>The XR runtime %1 after the VR session started, so the stream was ended.</source>
         <translation>Il runtime XR %1 dopo l&apos;avvio della sessione VR, quindi lo streaming è stato terminato.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4398"/>
+        <location filename="../streaming/session.cpp" line="4547"/>
         <source>exited</source>
         <translation>si è chiuso</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4398"/>
+        <location filename="../streaming/session.cpp" line="4547"/>
         <source>stopped responding or was lost</source>
         <translation>ha smesso di rispondere o è stato perso</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4600"/>
+        <location filename="../streaming/session.cpp" line="4749"/>
         <source>Screen size: %1% (largest)</source>
         <translation>Dimensione schermo: %1% (massima)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4601"/>
+        <location filename="../streaming/session.cpp" line="4750"/>
         <source>Screen size: %1% (smallest)</source>
         <translation>Dimensione schermo: %1% (minima)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4602"/>
+        <location filename="../streaming/session.cpp" line="4751"/>
         <source>Screen size: %1%</source>
         <translation>Dimensione schermo: %1%</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4817"/>
+        <location filename="../streaming/session.cpp" line="4966"/>
         <source>Could not start VR on this headset (%1). Make sure SteamVR is running, then try again.</source>
         <translation>Impossibile avviare la VR su questo visore (%1). Assicurati che SteamVR sia in esecuzione e riprova.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4826"/>
+        <location filename="../streaming/session.cpp" line="4975"/>
         <source>The headset&apos;s VR runtime did not respond in time. Make sure SteamVR is running, then try again.</source>
         <translation>Il runtime VR del visore non ha risposto in tempo. Assicurati che SteamVR sia in esecuzione e riprova.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5092"/>
+        <location filename="../streaming/session.cpp" line="5255"/>
         <source>Failed to launch via relay proxy</source>
         <translation>Avvio tramite proxy relay non riuscito</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5382"/>
+        <location filename="../streaming/session.cpp" line="5561"/>
         <source>%1 did not start a VR session. Make sure PCVR is enabled on the host, then try again.</source>
         <translation>%1 non ha avviato una sessione VR. Assicurati che PCVR sia attivato sull&apos;host e riprova.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5394"/>
-        <location filename="../streaming/session.cpp" line="5401"/>
+        <location filename="../streaming/session.cpp" line="5573"/>
+        <location filename="../streaming/session.cpp" line="5580"/>
         <source>Connection to host failed</source>
         <translation>Connessione all&apos;host non riuscita</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="7090"/>
+        <location filename="../streaming/session.cpp" line="7298"/>
         <source>Steering wheel: off (left stick steers)</source>
         <translation>Volante: disattivato (la levetta sinistra sterza)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="7091"/>
+        <location filename="../streaming/session.cpp" line="7299"/>
         <source>Steering wheel: on - turn both controllers like a wheel</source>
         <translation>Volante: attivo - ruota entrambi i controller come un volante</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="7092"/>
+        <location filename="../streaming/session.cpp" line="7300"/>
         <source>Steering wheel: on (works in Xbox controller mode)</source>
         <translation>Volante: attivo (funziona in Modalità controller Xbox)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="7112"/>
+        <location filename="../streaming/session.cpp" line="7320"/>
         <source>Xbox controller mode: on (hold both menu buttons to switch back)</source>
         <translation>Modalità controller Xbox: attiva (tieni premuti entrambi i bottoni menu per tornare indietro)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="7113"/>
+        <location filename="../streaming/session.cpp" line="7321"/>
         <source>Xbox controller mode: off (laser pointer)</source>
         <translation>Modalità controller Xbox: disattivata (puntatore laser)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="7364"/>
+        <location filename="../streaming/session.cpp" line="7572"/>
         <source>Unable to initialize video decoder. Please check your streaming settings and try again.</source>
         <translation>Impossibile inizializzare il decoder video. Controlla le impostazioni di streaming e prova di nuovo.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="7263"/>
-        <location filename="../streaming/session.cpp" line="7359"/>
+        <location filename="../streaming/session.cpp" line="7471"/>
+        <location filename="../streaming/session.cpp" line="7567"/>
         <source>The hardware video decoder could not allocate memory. Restart this device and try again.</source>
         <translation>Il decoder video hardware non è riuscito ad allocare memoria. Riavvia questo dispositivo e prova di nuovo.</translation>
     </message>
     <message>
-        <location filename="../streaming/xr/xrcontext.cpp" line="2093"/>
+        <location filename="../streaming/xr/xrcontext.cpp" line="2130"/>
         <source>Waiting for video from the host</source>
         <translation>In attesa del video dall&apos;host</translation>
     </message>
@@ -3493,166 +3498,165 @@ Prestazioni: ricerca 4 vicini + elaborazione minima (~6 ms su iGPU)</translation
 <context>
     <name>Updater</name>
     <message>
-        <location filename="../backend/updater.cpp" line="81"/>
+        <location filename="../backend/updater.cpp" line="82"/>
         <source>On the Steam Frame, VipleStream updates itself in the background while it is closed (when installed with the installer script). To update right away, close VipleStream and run the new installer script from the release page.</source>
         <translation>Su Steam Frame, VipleStream si aggiorna in background mentre è chiuso (se installato con lo script di installazione). Per aggiornarlo subito, chiudi VipleStream ed esegui il nuovo script di installazione dalla pagina della release.</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="85"/>
+        <location filename="../backend/updater.cpp" line="86"/>
         <source>This copy of VipleStream is installed as a Flatpak. Download the new .flatpak from the release page and install it with &quot;flatpak install --bundle &lt;file&gt;&quot;. If you installed it from a Flatpak repository, run &quot;flatpak update&quot; instead.</source>
         <translation>Questa copia di VipleStream è installata come Flatpak. Scarica il nuovo .flatpak dalla pagina della release e installalo con &quot;flatpak install --bundle &lt;file&gt;&quot;. Se l&apos;hai installato da un repository Flatpak, esegui invece &quot;flatpak update&quot;.</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="91"/>
+        <location filename="../backend/updater.cpp" line="92"/>
         <source>VipleStream is not running from an AppImage, so it cannot replace itself. Download the new version from the release page.</source>
         <translation>VipleStream non è in esecuzione da un AppImage, quindi non può sostituirsi da solo. Scarica la nuova versione dalla pagina della release.</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="94"/>
+        <location filename="../backend/updater.cpp" line="95"/>
         <source>Automatic install is not available for Linux arm64 yet. Download the new version from the release page.</source>
         <translation>L&apos;installazione automatica non è ancora disponibile per Linux arm64. Scarica la nuova versione dalla pagina della release.</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="98"/>
+        <location filename="../backend/updater.cpp" line="99"/>
         <source>Automatic install is not available on this platform (%1). Download the new version from the release page.</source>
         <translation>L&apos;installazione automatica non è disponibile su questa piattaforma (%1). Scarica la nuova versione dalla pagina della release.</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="197"/>
+        <location filename="../backend/updater.cpp" line="198"/>
         <source>Querying release assets…</source>
         <translation>Recupero dei file della release…</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="353"/>
-        <location filename="../backend/updater.cpp" line="574"/>
+        <location filename="../backend/updater.cpp" line="363"/>
+        <location filename="../backend/updater.cpp" line="584"/>
         <source>Update cancelled.</source>
         <translation>Aggiornamento annullato.</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="358"/>
-        <location filename="../backend/updater.cpp" line="362"/>
+        <location filename="../backend/updater.cpp" line="368"/>
+        <location filename="../backend/updater.cpp" line="372"/>
         <source>Failed to query release info: %1</source>
         <translation>Impossibile recuperare le informazioni sulla release: %1</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="368"/>
-        <location filename="../backend/updater.cpp" line="374"/>
+        <location filename="../backend/updater.cpp" line="378"/>
+        <location filename="../backend/updater.cpp" line="384"/>
         <source>Release JSON malformed: %1</source>
         <translation>JSON della release non valido: %1</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="399"/>
+        <location filename="../backend/updater.cpp" line="409"/>
         <source>Release info from GitHub has no tag.</source>
         <translation>Le informazioni sulla release di GitHub non hanno un tag.</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="402"/>
+        <location filename="../backend/updater.cpp" line="412"/>
         <source>The latest release tag &quot;%1&quot; is not a version number.</source>
         <translation>Il tag dell&apos;ultima release &quot;%1&quot; non è un numero di versione.</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="407"/>
+        <location filename="../backend/updater.cpp" line="417"/>
         <source>GitHub&apos;s release information is not up to date yet: it still reports %1, which is not newer than this version (%2). Please try again in a few minutes.</source>
         <translation>Le informazioni sulle release di GitHub non sono ancora aggiornate: indicano ancora %1, che non è più recente di questa versione (%2). Riprova tra qualche minuto.</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="412"/>
+        <location filename="../backend/updater.cpp" line="422"/>
         <source>Release %1 has no files attached yet. Please try again in a few minutes.</source>
         <translation>La release %1 non ha ancora file allegati. Riprova tra qualche minuto.</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="419"/>
+        <location filename="../backend/updater.cpp" line="429"/>
         <source>Release %1 has no installable package for this platform (%2).</source>
         <translation>La release %1 non contiene alcun pacchetto installabile per questa piattaforma (%2).</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="429"/>
+        <location filename="../backend/updater.cpp" line="439"/>
         <source>VipleStream %1 is available as %2, but it has to be installed manually. %3</source>
         <translation>VipleStream %1 è disponibile come %2, ma deve essere installato manualmente. %3</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="485"/>
-        <location filename="../backend/updater.cpp" line="494"/>
+        <location filename="../backend/updater.cpp" line="495"/>
+        <location filename="../backend/updater.cpp" line="504"/>
         <source>Cannot open download file: %1</source>
         <translation>Impossibile aprire il file di download: %1</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="498"/>
+        <location filename="../backend/updater.cpp" line="508"/>
         <source>Downloading %1…</source>
         <translation>Download di %1…</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="467"/>
-        <location filename="../backend/updater.cpp" line="472"/>
-        <location filename="../backend/updater.cpp" line="594"/>
-        <location filename="../backend/updater.cpp" line="602"/>
-        <location filename="../backend/updater.cpp" line="614"/>
+        <location filename="../backend/updater.cpp" line="477"/>
+        <location filename="../backend/updater.cpp" line="482"/>
+        <location filename="../backend/updater.cpp" line="604"/>
+        <location filename="../backend/updater.cpp" line="612"/>
+        <location filename="../backend/updater.cpp" line="624"/>
         <source>Download failed: %1</source>
         <translation>Download non riuscito: %1</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="583"/>
+        <location filename="../backend/updater.cpp" line="593"/>
         <source>Could not save the downloaded update. The disk may be full.</source>
         <translation>Impossibile salvare l&apos;aggiornamento scaricato. Il disco potrebbe essere pieno.</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="625"/>
+        <location filename="../backend/updater.cpp" line="635"/>
         <source>Preparing installer…</source>
         <translation>Preparazione del programma di installazione…</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="631"/>
+        <location filename="../backend/updater.cpp" line="641"/>
         <source>Restarting to apply update…</source>
         <translation>Riavvio per applicare l&apos;aggiornamento…</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="787"/>
+        <location filename="../backend/updater.cpp" line="703"/>
         <source>The update was not installed because VipleStream did not exit in time. Please close VipleStream and try updating again.</source>
         <translation>L&apos;aggiornamento non è stato installato perché VipleStream non si è chiuso in tempo. Chiudi VipleStream e riprova ad aggiornare.</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="856"/>
+        <location filename="../backend/updater.cpp" line="731"/>
         <source>This install cannot update itself yet. Install the new .deb from the release page once, then try again.</source>
         <translation>Questa installazione non può ancora aggiornarsi da sola. Installa una volta il nuovo .deb dalla pagina delle release, poi riprova.</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="861"/>
+        <location filename="../backend/updater.cpp" line="736"/>
         <source>pkexec is not installed, so the update cannot be applied automatically.</source>
         <translation>pkexec non è installato, quindi l&apos;aggiornamento non può essere applicato automaticamente.</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="936"/>
-        <location filename="../backend/updater.cpp" line="944"/>
-        <location filename="../backend/updater.cpp" line="1009"/>
-        <location filename="../backend/updater.cpp" line="1018"/>
+        <location filename="../backend/updater.cpp" line="811"/>
+        <location filename="../backend/updater.cpp" line="819"/>
+        <location filename="../backend/updater.cpp" line="884"/>
+        <location filename="../backend/updater.cpp" line="893"/>
         <source>Cannot write helper script: %1</source>
         <translation>Impossibile scrivere lo script di supporto: %1</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="817"/>
-        <location filename="../backend/updater.cpp" line="835"/>
-        <location filename="../backend/updater.cpp" line="840"/>
+        <location filename="../backend/updater.cpp" line="707"/>
+        <location filename="../backend/updater.cpp" line="715"/>
         <source>Failed to launch updater (UAC denied or PowerShell missing).</source>
         <translation>Impossibile avviare il programma di aggiornamento (UAC negato o PowerShell mancante).</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="966"/>
+        <location filename="../backend/updater.cpp" line="841"/>
         <source>Not running from AppImage — APPIMAGE env not set. Please reinstall manually.</source>
         <translation>Non in esecuzione da AppImage — variabile d&apos;ambiente APPIMAGE non impostata. Reinstalla manualmente.</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="976"/>
+        <location filename="../backend/updater.cpp" line="851"/>
         <source>AppImage directory not writable: %1. Move VipleStream to a user-writable location (e.g. ~/Applications/) and retry.</source>
         <translation>Cartella dell&apos;AppImage non scrivibile: %1. Sposta VipleStream in una posizione scrivibile dall&apos;utente (ad es. ~/Applications/) e riprova.</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="955"/>
-        <location filename="../backend/updater.cpp" line="1030"/>
+        <location filename="../backend/updater.cpp" line="830"/>
+        <location filename="../backend/updater.cpp" line="905"/>
         <source>Failed to launch updater helper script.</source>
         <translation>Impossibile avviare lo script di supporto dell&apos;aggiornamento.</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="1036"/>
+        <location filename="../backend/updater.cpp" line="911"/>
         <source>Automatic update not supported on this platform.</source>
         <translation>Aggiornamento automatico non supportato su questa piattaforma.</translation>
     </message>
@@ -4068,42 +4072,42 @@ Prestazioni: ricerca 4 vicini + elaborazione minima (~6 ms su iGPU)</translation
         <translation>La modalità VR non è supportata su questa piattaforma.</translation>
     </message>
     <message>
-        <location filename="../backend/vrlauncher.cpp" line="736"/>
+        <location filename="../backend/vrlauncher.cpp" line="741"/>
         <source>Could not start the VR stream.</source>
         <translation>Impossibile avviare lo streaming VR.</translation>
     </message>
     <message>
-        <location filename="../backend/vrlauncher.cpp" line="792"/>
+        <location filename="../backend/vrlauncher.cpp" line="797"/>
         <source>The video player stopped unexpectedly.</source>
         <translation>Il lettore video si è interrotto inaspettatamente.</translation>
     </message>
     <message>
-        <location filename="../backend/vrlauncher.cpp" line="795"/>
+        <location filename="../backend/vrlauncher.cpp" line="800"/>
         <source>Could not start VR for the video player.</source>
         <translation>Impossibile avviare la VR per il lettore video.</translation>
     </message>
     <message>
-        <location filename="../backend/vrlauncher.cpp" line="798"/>
+        <location filename="../backend/vrlauncher.cpp" line="803"/>
         <source>Could not play this video.</source>
         <translation>Impossibile riprodurre questo video.</translation>
     </message>
     <message>
-        <location filename="../backend/vrlauncher.cpp" line="801"/>
+        <location filename="../backend/vrlauncher.cpp" line="806"/>
         <source>The video player ended with an error (code %1).</source>
         <translation>Il lettore video è terminato con un errore (codice %1).</translation>
     </message>
     <message>
-        <location filename="../backend/vrlauncher.cpp" line="861"/>
+        <location filename="../backend/vrlauncher.cpp" line="866"/>
         <source>The VR stream stopped unexpectedly.</source>
         <translation>Lo streaming VR si è interrotto inaspettatamente.</translation>
     </message>
     <message>
-        <location filename="../backend/vrlauncher.cpp" line="865"/>
+        <location filename="../backend/vrlauncher.cpp" line="870"/>
         <source>Another app is running on the host. Quit it first, then start the VR app again.</source>
         <translation>Un&apos;altra app è in esecuzione sull&apos;host. Chiudila prima, poi avvia di nuovo l&apos;app VR.</translation>
     </message>
     <message>
-        <location filename="../backend/vrlauncher.cpp" line="869"/>
+        <location filename="../backend/vrlauncher.cpp" line="874"/>
         <source>The VR stream ended with an error (code %1).</source>
         <translation>Lo streaming VR è terminato con un errore (codice %1).</translation>
     </message>
@@ -4308,62 +4312,82 @@ Prestazioni: ricerca 4 vicini + elaborazione minima (~6 ms su iGPU)</translation
 <context>
     <name>VrPreflightDialog</name>
     <message>
-        <location filename="../gui/VrPreflightDialog.qml" line="42"/>
+        <location filename="../gui/VrPreflightDialog.qml" line="58"/>
         <source>Connection too slow for VR</source>
         <translation>Connessione troppo lenta per la VR</translation>
     </message>
     <message>
-        <location filename="../gui/VrPreflightDialog.qml" line="42"/>
+        <location filename="../gui/VrPreflightDialog.qml" line="58"/>
+        <source>Setting up a direct connection…</source>
+        <translation>Creazione di una connessione diretta…</translation>
+    </message>
+    <message>
+        <location filename="../gui/VrPreflightDialog.qml" line="59"/>
         <source>Checking the connection</source>
         <translation>Verifica della connessione</translation>
     </message>
     <message>
-        <location filename="../gui/VrPreflightDialog.qml" line="241"/>
+        <location filename="../gui/VrPreflightDialog.qml" line="259"/>
+        <source>The connection to the host is going through a VPN relay right now, which is too slow for VR. Trying to connect directly…</source>
+        <translation>La connessione all&apos;host passa al momento attraverso un relay VPN, troppo lento per la VR. Tentativo di connessione diretta…</translation>
+    </message>
+    <message>
+        <location filename="../gui/VrPreflightDialog.qml" line="260"/>
         <source>The connection to the host is too slow for VR right now. The picture would break up and lag far behind your head.</source>
         <translation>Al momento la connessione all&apos;host è troppo lenta per la VR. L&apos;immagine si frammenterebbe e resterebbe molto indietro rispetto ai movimenti della testa.</translation>
     </message>
     <message>
-        <location filename="../gui/VrPreflightDialog.qml" line="253"/>
+        <location filename="../gui/VrPreflightDialog.qml" line="272"/>
         <source>Measured round trip: %1 ms. VR needs %2 ms or less.</source>
         <translation>Tempo di andata e ritorno misurato: %1 ms. La VR richiede %2 ms o meno.</translation>
     </message>
     <message>
-        <location filename="../gui/VrPreflightDialog.qml" line="265"/>
+        <location filename="../gui/VrPreflightDialog.qml" line="286"/>
+        <source>The VPN is relaying this connection right now instead of connecting directly. Still trying to get a direct connection in the background.</source>
+        <translation>Al momento la VPN sta inoltrando questa connessione tramite relay invece di connettersi direttamente. In background si continua a tentare una connessione diretta.</translation>
+    </message>
+    <message>
+        <location filename="../gui/VrPreflightDialog.qml" line="287"/>
         <source>This usually means the VPN is relaying the connection instead of connecting directly.</source>
         <translation>Di solito significa che la VPN sta inoltrando la connessione tramite relay invece di connettersi direttamente.</translation>
     </message>
     <message>
-        <location filename="../gui/VrPreflightDialog.qml" line="291"/>
+        <location filename="../gui/VrPreflightDialog.qml" line="313"/>
+        <source>Both ends try again every few seconds. VR starts automatically as soon as the direct connection is up.</source>
+        <translation>Entrambi i lati riprovano ogni pochi secondi. La VR si avvia automaticamente non appena la connessione diretta è attiva.</translation>
+    </message>
+    <message>
+        <location filename="../gui/VrPreflightDialog.qml" line="315"/>
         <source>Checking again every %1 seconds. VR starts automatically as soon as the connection is fast enough.</source>
         <translation>Nuovo controllo ogni %1 secondi. La VR si avvia automaticamente non appena la connessione è abbastanza veloce.</translation>
     </message>
     <message>
-        <location filename="../gui/VrPreflightDialog.qml" line="293"/>
+        <location filename="../gui/VrPreflightDialog.qml" line="317"/>
         <source>Measuring the round trip to the host…</source>
         <translation>Misurazione del tempo di andata e ritorno verso l&apos;host…</translation>
     </message>
     <message>
-        <location filename="../gui/VrPreflightDialog.qml" line="304"/>
+        <location filename="../gui/VrPreflightDialog.qml" line="328"/>
         <source>Latest: %1 ms</source>
         <translation>Ultima: %1 ms</translation>
     </message>
     <message>
-        <location filename="../gui/VrPreflightDialog.qml" line="305"/>
+        <location filename="../gui/VrPreflightDialog.qml" line="329"/>
         <source>Latest: no answer from the host</source>
         <translation>Ultima: nessuna risposta dall&apos;host</translation>
     </message>
     <message>
-        <location filename="../gui/VrPreflightDialog.qml" line="316"/>
+        <location filename="../gui/VrPreflightDialog.qml" line="340"/>
         <source>Fast enough %1 of %2 times in a row</source>
         <translation>Abbastanza veloce %1 volte su %2 di fila</translation>
     </message>
     <message>
-        <location filename="../gui/VrPreflightDialog.qml" line="342"/>
+        <location filename="../gui/VrPreflightDialog.qml" line="367"/>
         <source>Start anyway</source>
         <translation>Avvia comunque</translation>
     </message>
     <message>
-        <location filename="../gui/VrPreflightDialog.qml" line="355"/>
+        <location filename="../gui/VrPreflightDialog.qml" line="380"/>
         <source>Cancel</source>
         <translation>Annulla</translation>
     </message>

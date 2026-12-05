@@ -1212,6 +1212,16 @@ void Session::handleVrMessage(const uint8_t* tlv, int length)
                     quit.type = SDL_QUIT;
                     SDL_PushEvent(&quit);
                 }
+                // §VR-GAME-CRASH：遊戲在 host 上自己當掉，server 正常收串流、並用 IDLE 帶這個 code 說明。不顯示的話
+                // 使用者只看到串流自己退出（2026-12-05 配戴）。這裡只留訊息；結束由 server 接著送的結束通知處理
+                else if (st.state == VIPLE_VR_STATE_IDLE && st.code == VIPLE_VR_STATE_CODE_GAME_CRASHED &&
+                         !m_VrServerErrorHandled) {
+                    m_VrServerErrorHandled = true;
+                    SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                                "[VIPLE-VR-GAME-CRASH] the game crashed on the host - the stream is ending");
+                    emit displayLaunchError(tr("The game crashed on %1, so the stream ended. "
+                                               "This came from the game itself, not from the connection.").arg(m_Computer->name));
+                }
             }
             break;
         case VIPLE_VR_S2C_RATE:
@@ -5010,8 +5020,9 @@ bool Session::setupXrPcvr()
         m_XrContext->resetPcvrRate(measuredHz == hz ? static_cast<float>(hz) : 0.0f);
         if (m_Preferences->vrRateAuto && !m_Preferences->vrHalfRate) {
             SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                        "[VIPLE-VR-RATE] automatic frame rate on: %d Hz; moves on the mode table when the host allows it (half rate at "
-                        "%d fps first, a lower panel refresh rate after that; see [VIPLE-VR-MODE]), plain full/half rate otherwise",
+                        "[VIPLE-VR-RATE] automatic frame rate on: %d Hz; moves on the mode table when the host allows it (a lower panel refresh rate first, "
+                        "then half rate at %d fps with frame synthesis; the order for this session is in [VIPLE-VR-MODE]), "
+                        "plain full/half rate otherwise",
                         hz, hz / 2);
         }
         if (m_Preferences->vrHalfRate && m_Preferences->vrSynth &&

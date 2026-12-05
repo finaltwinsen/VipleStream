@@ -93,6 +93,13 @@ namespace vr::orchestrator {
   /// session 結束：STOPPING → RESTORE_PENDING（不關 SteamVR，§D.8）
   void stop(stop_reason_e reason);
 
+  /**
+   * @brief §VR-GAME-CRASH：這一場的遊戲行程自己當掉了（steam-watchdog 由結束碼判斷）。在收串流之前呼叫（任何執行緒）。
+   *        之後這一場送給 client 的 IDLE 會帶 `VIPLE_VR_STATE_CODE_GAME_CRASHED`，client 才能告訴使用者串流為什麼結束；
+   *        下一次 start() 清掉。沒有編排在進行時不做事。
+   */
+  void note_game_crashed(uint32_t exit_code);
+
   /// running() 用：狀態 1–13，或 ERROR 的前 10 s
   bool active();
 

@@ -35,6 +35,7 @@
 #endif
 #include "vr/vr_netbench.h"
 #include "vr/vr_bridge.h"
+#include "vr/vr_game_exit.h"
 #include "vr/vr_orchestrator.h"
 #include "vr/vr_padmode.h"
 #include "vr/vr_platform.h"
@@ -490,7 +491,11 @@ namespace proc {
                 if (vr_game) {
                   CloseHandle(vr_game);
                 }
-                vr_game = OpenProcess(SYNCHRONIZE, FALSE, spid);
+                // §VR-GAME-CRASH：多要「查詢」權限，結束時才讀得到結束碼；要不到就退回只等它結束
+                vr_game = OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, spid);
+                if (!vr_game) {
+                  vr_game = OpenProcess(SYNCHRONIZE, FALSE, spid);
+                }
                 vr_game_pid = vr_game ? spid : 0;
                 vr_dead_polls = 0;
               }
@@ -499,8 +504,18 @@ namespace proc {
               // 場景程式換成同一個遊戲的新行程（啟動器→本體）時上面已經改追新的；這裡是「追的那個結束了」
               const bool replaced = spid != 0 && spid != vr_game_pid;
               if (!replaced && ++vr_dead_polls >= k_vr_dead_polls) {
+                // §VR-GAME-CRASH：結束碼是沒被接住的例外＝遊戲自己當掉。串流照樣正常收，但先讓 client 知道原因
+                // （2026-12-05 配戴：遊戲進關卡時 0xC0000005，頭盔只看到串流自己退出）
+                DWORD exit_code = 0;
+                const bool have_code = GetExitCodeProcess(vr_game, &exit_code) && exit_code != STILL_ACTIVE;
+                const bool game_crashed = have_code && ::vr::game_exit::crashed(exit_code);
                 BOOST_LOG(info) << "[steam-watchdog "sv << app_id << "] game exited (VR scene process "sv << vr_game_pid
-                                << " ended; RunningAppID="sv << cur << ", Running="sv << app_running << "); ending stream"sv;
+                                << " ended"sv << (have_code ? std::format(", exit code 0x{:08X}", (uint32_t) exit_code) : std::string {})
+                                << (game_crashed ? std::format(" = {}: the game crashed", ::vr::game_exit::describe(exit_code)) : std::string {})
+                                << "; RunningAppID="sv << cur << ", Running="sv << app_running << "); ending stream"sv;
+                if (game_crashed) {
+                  ::vr::orchestrator::note_game_crashed(exit_code);
+                }
                 break;
               }
               if (replaced) {

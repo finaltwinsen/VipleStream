@@ -2445,13 +2445,7 @@ namespace nvhttp {
       // 純 VR 遊戲照舊當一般 Steam 遊戲啟動（頭盔直接接在主機上的人用得到）。
       // 已知的代價：vr_pcvr 開著、頭盔直接接在主機上、用平面 client 按開始的用法從此不行。
       if (a && !a->vr_launch_url.empty()) {
-        auto cat54 = ::vr::kind::cat54_e::unknown;
-        if (a->vr_launch_url.starts_with("steam://launch/")) {
-          if (const auto cat = ::vr::storecats::vr_only_cached(a->steam_app_id)) {
-            cat54 = *cat ? ::vr::kind::cat54_e::yes : ::vr::kind::cat54_e::no;
-          }
-        }
-        if (::vr::list_fresh::flat_blocked(::vr::list_fresh::entry_kind(false, a->vr_launch_url, a->vr_pad, cat54))) {
+        if (::vr::list_fresh::flat_request_blocked(false, a->vr_launch_url, a->vr_pad, ::vr::storecats::vr_only_cached(a->steam_app_id))) {
           BOOST_LOG(warning) << "[VIPLE-VR-LIST] refused flat launch of a VR-only game \""sv << a->name << "\" (Steam app "sv
                              << a->steam_app_id << "): the client's app list is probably out of date"sv;
           put_vr_error(tree, false, 400, VIPLE_VR_ERR_NEEDS_VR_CLIENT,
@@ -2796,6 +2790,23 @@ namespace nvhttp {
     if (is_vr_request(args)) {
       vr_params = vr_precheck<T>(tree, args, true);
       if (!vr_params) {
+        return;
+      }
+    }
+
+    // §VR-LIST-FRESH（2026-12-06 查核）：平面的 /resume 和平面的 /launch 用同一條規則。VR 場次斷線後遊戲還在跑
+    // （proc 仍然 running），同一台裝置、管理者、或擁有權被閒置看門狗放掉之後的任何人用平面 client 按「繼續」
+    // 就會走到這裡——放行的話接到的是桌面，純 VR 遊戲仍然在等沒有人串流的頭盔。別台裝置在 VR 場次進行中
+    // 已經被上面的 VR_BUSY 擋掉；這裡補的是「VR 場次已經不在、遊戲還在」的情況。
+    // 只在 vr_pcvr=enabled 時生效，理由同 /launch。SteamVR Home、VR Network Test（vr_class）同樣只能用 VR 接回。
+    if (!vr_params && config::vr.pcvr == config::vr_t::pcvr_e::enabled) {
+      if (const auto a = find_app(current_appid);
+          a && (a->vr_class || (!a->vr_launch_url.empty() &&
+                                ::vr::list_fresh::flat_request_blocked(false, a->vr_launch_url, a->vr_pad, ::vr::storecats::vr_only_cached(a->steam_app_id))))) {
+        BOOST_LOG(warning) << "[VIPLE-VR-LIST] refused flat resume of a VR-only "sv << (a->vr_class ? "entry"sv : "game"sv) << " \""sv << a->name
+                           << "\" (Steam app "sv << a->steam_app_id << ")"sv;
+        put_vr_error(tree, true, 400, VIPLE_VR_ERR_NEEDS_VR_CLIENT,
+                     "\"" + a->name + "\" is running as a VR-only game. Resume it in VR from a headset, or quit it first");
         return;
       }
     }

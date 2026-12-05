@@ -438,6 +438,9 @@ typedef struct _VIPLE_VR_FRAME_HEADER_GAZE {
 #define VIPLE_VR_STATE_CODE_ADAPTER_MISMATCH       20
 #define VIPLE_VR_STATE_CODE_DRIVER_DEGRADED        21
 #define VIPLE_VR_STATE_CODE_HOST_LOCKED            22  // host 停在 Windows 登入／鎖定畫面（2026-10-08；舊 client 顯示成一般錯誤）
+// §VR-GAME-CRASH：隨 IDLE 送，不是 ERROR——這一場的遊戲在 host 上自己當掉，串流跟著正常結束。
+// 不認得的 client 只把它記進 log（IDLE 的 code 原本沒有人看），行為和以前一樣
+#define VIPLE_VR_STATE_CODE_GAME_CRASHED           23
 
 typedef struct _VIPLE_VR_TLV_LOSS {
     uint32_t firstLost;  // 幀號（含）
