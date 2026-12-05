@@ -135,12 +135,14 @@ namespace proc {
 
     /// §APPS-LOCK（2026-12-05）：回傳清單的副本（持 _apps_mutex 複製），不是參考。網頁存 app 清單時 adopt_app_list()
     /// 會在別的執行緒把 _apps 換掉；原本回傳參考，/applist 正在走訪就會讀到已釋放的記憶體。
+    /// §VR-LIST-FRESH：清單也會在編排器執行緒被換掉（Steam 的狀態變了）。要逐筆看清單就用這個（唯一的取得方式）。
     std::vector<ctx_t> get_apps() const;
     std::string get_app_image(int app_id);
     std::string get_last_run_app_name();
     void terminate();
     /// §REVIEW-1111：換成重新讀進來的 app 清單；有 app 在跑時只換清單，不動執行中的狀態
-    void adopt_app_list(proc_t &&fresh);
+    /// @param list_only §VR-LIST-FRESH：沒有 app 在跑也只換清單（背景自動重建用；Web UI 存檔照舊整個換，環境變數才會更新）
+    void adopt_app_list(proc_t &&fresh, bool list_only = false);
     /// §REVIEW-1111：拿狀態鎖（可重入）。呼叫端要把「再看一次擁有者／是否在跑」和接下來的 terminate／detach 當成一個動作時用
     std::unique_lock<std::recursive_mutex> lock_state();
 
@@ -314,7 +316,8 @@ namespace proc {
     // 會在同一條執行緒重入）。static 是因為 proc_t 會被 move 指派（refresh），和 _owner_mutex 同理。
     static std::recursive_mutex _state_mutex;
     // §APPS-LOCK：只保護 _apps。/applist、/appasset 不可以等 _state_mutex（execute／terminate 會持有好幾秒），所以另外一把。
-    // 寫入（adopt_app_list）先拿 _state_mutex 再拿這把；已經持有 _state_mutex 的讀取（execute）不必再拿。
+    // 寫入只有 adopt_app_list 一處（Web UI 存檔、§VR-LIST-FRESH 的背景重建都走它，含 list_only），先拿 _state_mutex
+    // 再拿這把；已經持有 _state_mutex 的讀取（execute）不必再拿。
     // 持有這把時不可以再去拿 _state_mutex。static 的理由同上。
     static std::mutex _apps_mutex;
     // §REVIEW-1103：running() 每輪都會被串流控制執行緒呼叫，不能被 terminate()（undo 指令、等程式結束）

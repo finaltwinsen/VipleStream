@@ -39,6 +39,8 @@
 #include "vr/vr_padmode.h"
 #include "vr/vr_platform.h"
 #include "vr/vr_shortcuts.h"
+#include "vr/vr_list_fresh.h"
+#include "vr/vr_storecats.h"
 #include "steam_relaunch.h"
 #include "system_tray.h"
 #include "utility.h"
@@ -588,7 +590,8 @@ namespace proc {
   int proc_t::execute(int app_id, std::shared_ptr<rtsp_stream::launch_session_t> launch_session,
                        std::string owner_uuid, std::string owner_name) {
     std::lock_guard<std::recursive_mutex> state_lk(_state_mutex);  // §REVIEW-1103
-    // §APPS-LOCK：這裡讀 _apps 不必拿 _apps_mutex——換清單的 adopt_app_list() 也要先拿上面這把狀態鎖。
+    // §APPS-LOCK：這裡讀 _apps 不必拿 _apps_mutex——換清單的 adopt_app_list() 也要先拿上面這把狀態鎖
+    // （Web UI 存檔與 §VR-LIST-FRESH 的背景重建都只經過它，沒有別的地方寫 _apps）。
     // §REVIEW-1204 U079#1：先查這個 app 存不存在再結束目前在跑的。原本先 terminate()，client 送來不存在的 id 就把正在玩的遊戲關掉
     auto iter = std::find_if(_apps.begin(), _apps.end(), [&app_id](const auto &app) {
       return app.id == std::to_string(app_id);
@@ -1439,13 +1442,22 @@ namespace proc {
     return std::unique_lock<std::recursive_mutex>(_state_mutex);
   }
 
-  void proc_t::adopt_app_list(proc_t &&fresh) {
+  void proc_t::adopt_app_list(proc_t &&fresh, bool list_only) {
     // §REVIEW-1111：Web UI 存 app 清單時原本把整個 proc 換掉，沒有拿鎖。有 app 在跑（串流中）時這會把 _app_id、
     // placebo、_vr_pcvr、行程控制代碼一起清成新物件的空值：控制執行緒下一圈看到 running()==0 就把串流收掉，
     // 而且沒有經過 terminate()，VR 編排器停不下來，下一次 /launch 回 503。有東西在跑時只換清單。
+    //
+    // 鎖的順序（§APPS-LOCK，三條路徑都一樣）：先 _state_mutex 再 _apps_mutex。_state_mutex 讓 execute() 讀 _apps 時
+    // 清單不會被換掉（它不拿 _apps_mutex）；_apps_mutex 擋 get_apps()／get_app_image() 的複製。
+    // 持有 _apps_mutex 的區段只做搬移，不呼叫任何會再拿鎖的東西。
     std::lock_guard<std::recursive_mutex> state_lk(_state_mutex);
-    if (_app_id > 0 || placebo) {
-      BOOST_LOG(info) << "App list reloaded while an app is running: replaced the list only ("sv << fresh._apps.size() << " apps)"sv;
+    const bool running = _app_id > 0 || placebo;
+    if (running || list_only) {
+      if (running) {
+        BOOST_LOG(info) << "App list reloaded while an app is running: replaced the list only ("sv << fresh._apps.size() << " apps)"sv;
+      }
+      // §VR-LIST-FRESH（list_only）：背景自動重建（apps.json 沒有變，只有 Steam 那一部分變了）。整個物件換掉會連 _env、
+      // _app 一起換，而 HTTP、tray、看門狗執行緒讀那些成員時不一定拿著 _state_mutex；沒有人按存檔的時候不冒這個險。
       // §APPS-LOCK：/applist、/appasset、/launch 的查找在別的執行緒讀 _apps（get_apps()、get_app_image()）
       std::lock_guard<std::mutex> apps_lk(_apps_mutex);
       _apps = std::move(fresh._apps);
@@ -1764,8 +1776,58 @@ namespace proc {
     return std::make_tuple(id_no_index, id_with_index);
   }
 
+#ifdef _WIN32
+  namespace {
+    // §VR-LIST-FRESH：目前這份 app 清單是照哪一個 Steam 狀態建的（parse() 寫、refresh_steam_if_changed() 比）。
+    // 這把鎖只保護下面三個變數，持有時不拿 _state_mutex／_apps_mutex，也不呼叫 parse()／adopt_app_list()。
+    std::mutex g_list_inputs_mtx;
+    std::optional<::vr::list_fresh::inputs_t> g_list_inputs;
+    /// parse() 剛算出來、還沒有變成現行清單的那一份。清單真的換上去之後才由 commit_list_inputs() 記成 g_list_inputs：
+    /// parse() 在 Steam 那一段之後失敗的話，舊清單還在用，不能記成「已經照新狀態建過」
+    std::optional<::vr::list_fresh::inputs_t> g_list_inputs_parsed;
+    /// 照這個狀態重建過、但清單沒有變成它（parse 失敗）：同一個狀態不要每一輪都重試
+    std::optional<::vr::list_fresh::inputs_t> g_list_inputs_failed;
+    /// parse()＋adopt_app_list()＋commit_list_inputs() 當成一個動作：Web UI 存檔（HTTP 執行緒）和背景重建（編排器執行緒）
+    /// 同時跑的話，兩邊的「剛算出來的狀態」會互相蓋掉，而且比較舊的那一份清單可能後換上去。
+    /// 順序：這把最先拿，之後才是 _state_mutex → _apps_mutex；持有 _state_mutex 的路徑（execute／terminate）不會拿這把。
+    std::mutex g_list_rebuild_mtx;
+
+    /// @param enqueue true＝商店快取沒有的遊戲排進背景查詢（只在背景執行緒這樣叫）；false＝只讀快取
+    ::vr::list_fresh::inputs_t steam_list_inputs(const viple::steam::Result &scan, const std::map<std::string, std::string> &vr_ids, bool vr_apps, bool enqueue) {
+      ::vr::list_fresh::inputs_t in;
+      in.vr_manifest = vr_ids;
+      for (const auto &sa : scan.apps) {
+        in.installed.insert(sa.app_id);
+      }
+      if (vr_apps) {
+        for (const auto &id : ::vr::list_fresh::store_candidates(in.installed, in.vr_manifest)) {
+          const auto only = enqueue ? ::vr::storecats::vr_only(id, true) : ::vr::storecats::vr_only_cached(id);
+          if (only && *only) {
+            in.store_vr_only.insert(id);
+          }
+        }
+      }
+      return in;
+    }
+
+    void commit_list_inputs() {
+      std::lock_guard lk(g_list_inputs_mtx);
+      if (g_list_inputs_parsed) {
+        g_list_inputs = std::move(*g_list_inputs_parsed);
+        g_list_inputs_parsed.reset();
+      }
+    }
+  }  // namespace
+#endif
+
   std::optional<proc::proc_t> parse(const std::string &file_name) {
     pt::ptree tree;
+#ifdef _WIN32
+    {
+      std::lock_guard lk(g_list_inputs_mtx);
+      g_list_inputs_parsed.reset();  // §VR-LIST-FRESH：上一次沒有用掉的不留給這一次
+    }
+#endif
 
     try {
       pt::read_json(file_name, tree);
@@ -1918,6 +1980,9 @@ namespace proc {
         // §VR-SHORTCUT：vr_shortcuts 裡的 app 也視為 VR。2D 的 cmd 仍是 steam://rungameid/<id>。
         const bool vr_apps = config::vr.pcvr == config::vr_t::pcvr_e::enabled;
         const auto vr_ids = vr_apps ? ::vr::platform::vr_manifest_app_ids(true) : std::map<std::string, std::string> {};
+        // §VR-LIST-FRESH：這份清單照哪一個 Steam 狀態建的。這裡只讀商店快取、不排查詢（parse() 在啟動初期也會被呼叫）；
+        // 沒查過的遊戲由 refresh_steam_if_changed() 在背景排，查到 VR Only 之後它會再重建一次清單。
+        const auto list_inputs = steam_list_inputs(*steam_result, vr_ids, vr_apps, false);
         // 語法警告在 apply_config 印過；重掃不重印。pcvr 沒開就不解析、不套用。
         const auto vr_shortcuts = vr_apps ? ::vr::shortcuts::parse_warned(config::vr.shortcuts, {}) : std::vector<::vr::shortcuts::entry_t> {};
         const auto shortcut_for = [&](const std::string &app_id) -> const ::vr::shortcuts::entry_t * {
@@ -1987,6 +2052,15 @@ namespace proc {
             ctx.vr_pad = ::vr::shortcuts::pad_name(sc->pad);
             BOOST_LOG(info) << "[VIPLE-VR-SHORTCUT] app=" << sa.app_id << " \"" << sa.name << "\" pad=" << ctx.vr_pad
                             << " args=\"" << sc->args << '"';
+          } else if (ctx.vr_launch_url.empty() && list_inputs.store_vr_only.count(sa.app_id) != 0) {
+            // §VR-LIST-FRESH：商店分類是 VR Only、Steam 還沒把它寫進 vrmanifest（剛裝好，SteamVR 還沒啟動過）。
+            // 當成平面遊戲的話，頭盔點它會走平面啟動：遊戲自己帶起 SteamVR、找不到我們的頭盔。先列成 VR 遊戲，
+            // VR 啟動走 rungameid（不知道它登記的是 /VR 還是 /openxr）；SteamVR 與頭盔就緒後編排器才開遊戲。
+            // 這種項目的記號是「rungameid 網址＋vr_pad 是空的」（vr::list_fresh::store_only_entry）：/applist 列成
+            // <VrKind>only、平面清單不列，平面 /launch 會被拒絕。
+            ctx.vr_launch_url = "steam://rungameid/" + sa.app_id;
+            BOOST_LOG(info) << "[VIPLE-VR-LIST] app=" << sa.app_id << " \"" << sa.name
+                            << "\" is VR Only in the store but not in steamapps.vrmanifest yet: listed as a VR game";
           }
 
           // VipleStream H Phase 2.3: cover the "launching game" desktop
@@ -2051,6 +2125,10 @@ namespace proc {
         BOOST_LOG(info) << "[steam-import] merged " << steam_added
                         << " Steam apps (" << steam_skipped
                         << " skipped due to name collision with manual entries)";
+        {
+          std::lock_guard lk(g_list_inputs_mtx);
+          g_list_inputs_parsed = list_inputs;  // §VR-LIST-FRESH：adopt_app_list 之後才生效
+        }
       }
       // §VR-NETBENCH（2026-11-08）：片段檔存在時合成「VR Network Test」（只在 VR 清單；不啟動 SteamVR、不跑任何程式）
       if (config::vr.pcvr == config::vr_t::pcvr_e::enabled) {
@@ -2103,10 +2181,93 @@ namespace proc {
   }
 
   void refresh(const std::string &file_name) {
+#ifdef _WIN32
+    // §VR-LIST-FRESH：和背景重建互斥（見 g_list_rebuild_mtx）。呼叫端（main、Web UI 存檔）都沒有拿著 _state_mutex
+    std::lock_guard rebuild_lk(g_list_rebuild_mtx);
+#endif
     auto proc_opt = proc::parse(file_name);
 
     if (proc_opt) {
       proc.adopt_app_list(std::move(*proc_opt));
+#ifdef _WIN32
+      commit_list_inputs();  // §VR-LIST-FRESH
+#endif
     }
   }
+
+#ifdef _WIN32
+  static bool refresh_steam_if_changed_impl();
+#endif
+
+  bool refresh_steam_if_changed() {
+#ifdef _WIN32
+    if (config::vr.pcvr != config::vr_t::pcvr_e::enabled) {
+      return false;
+    }
+    // 這裡在編排器的執行緒上：讀檔、解析的例外沒有人接就是整個服務結束，一律在這裡接住、當成這一輪沒看
+    try {
+      return refresh_steam_if_changed_impl();
+    } catch (const std::exception &e) {
+      BOOST_LOG(warning) << "[VIPLE-VR-LIST] Steam library check failed: "sv << e.what();
+    } catch (...) {
+      BOOST_LOG(warning) << "[VIPLE-VR-LIST] Steam library check failed"sv;
+    }
+    return false;
+#else
+    return false;
+#endif
+  }
+
+#ifdef _WIN32
+  static bool refresh_steam_if_changed_impl() {
+    const auto scan = viple::steam::scan_cached();  // 5 分鐘內沿用上一次的掃描
+    if (!scan) {
+      return false;
+    }
+    const auto now_in = steam_list_inputs(*scan, ::vr::platform::vr_manifest_app_ids(true), true, true);
+    // 比較、重建、記錄當成一個動作：Web UI 存檔（refresh()）同時在跑的話等它做完再比，它剛照新狀態建過就不必再建一次
+    std::lock_guard rebuild_lk(g_list_rebuild_mtx);
+    std::string what;
+    {
+      std::lock_guard lk(g_list_inputs_mtx);
+      if (!g_list_inputs) {
+        return false;  // 清單還沒建過（啟動中），或建的時候 Steam 掃不到
+      }
+      switch (::vr::list_fresh::decide(*g_list_inputs, now_in)) {
+        case ::vr::list_fresh::decision_e::same:
+          g_list_inputs_failed.reset();
+          return false;
+        case ::vr::list_fresh::decision_e::unreadable:
+          return false;
+        case ::vr::list_fresh::decision_e::rebuild:
+          break;
+      }
+      if (g_list_inputs_failed && *g_list_inputs_failed == now_in) {
+        return false;
+      }
+      what = ::vr::list_fresh::describe(*g_list_inputs, now_in);
+    }
+    BOOST_LOG(info) << "[VIPLE-VR-LIST] Steam library changed ("sv << what << "): rebuilding the app list"sv;
+    // 只換清單（adopt_app_list 的 list_only）：apps.json 沒有變，執行中的狀態與環境變數都不動。
+    // adopt_app_list 會等 _state_mutex：execute()／terminate() 正拿著時（prep／undo 指令、等程式結束，最久幾秒）
+    // 編排器執行緒就停在這裡等。那兩個函式持鎖時不會等編排器執行緒（orchestrator::stop() 只設旗標），不會互鎖；
+    // 這段時間排進來的 VR 啟動晚幾秒開始——它自己的 execute() 本來也要等同一把鎖。
+    if (auto fresh = parse(config::stream.file_apps)) {
+      proc.adopt_app_list(std::move(*fresh), true);
+      commit_list_inputs();
+    }
+    {
+      std::lock_guard lk(g_list_inputs_mtx);
+      if (g_list_inputs && *g_list_inputs == now_in) {
+        g_list_inputs_failed.reset();
+      } else {
+        // parse() 失敗（清單沒換），或這中間狀態又變了（清單換了，但照的是更新的狀態）。
+        // 同一個狀態不再重試；又變了的話下一輪的 now_in 不同，會再比
+        g_list_inputs_failed = now_in;
+        BOOST_LOG(warning) << "[VIPLE-VR-LIST] the app list was not rebuilt from the Steam state seen a moment ago (parse failed or the state changed again)"sv;
+      }
+    }
+    return true;
+  }
+#endif
 }  // namespace proc

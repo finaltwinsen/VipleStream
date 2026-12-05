@@ -7,6 +7,8 @@
  * 舊檔沒有 vrOnly。tracked 照舊能讀；vr_only() 把它當未知，排進背景補查，下一次清單才用得到。
  *
  * 背景一次只查一款。失敗的 10 分鐘內不再排。/applist 的執行緒只讀快取、最多把 appid 放進佇列，不呼叫 curl。
+ * §VR-LIST-FRESH：佇列分兩條。一般的（VR 啟動時要知道手把種類、清單上的 VR 遊戲）先查；不急的（整個收藏庫逐款
+ * 補查是不是 VR Only）排後面，兩次之間至少隔 k_background_gap_ms。
  *
  * 分類 54 出處不確定，需要實測。依 Steam 商店 appdetails 的 categories：
  * 52＝Tracked Controller Support、53＝VR Supported、54＝VR Only。
@@ -38,9 +40,15 @@ namespace vr::storecats {
     bool g_loaded = false;
     nlohmann::json g_db = nlohmann::json::object();
     std::deque<std::string> g_queue;
+    std::deque<std::string> g_queue_bg;  ///< §VR-LIST-FRESH：不急的查詢
+    constexpr int k_background_gap_ms = 1500;  ///< 商店的上限大約是 5 分鐘 200 次；1.5 秒一次留有餘裕
     std::set<std::string> g_inflight;  ///< 已在佇列或正在查的 appid。applist 重複呼叫不會再排一次
     std::map<std::string, int64_t> g_retry_after;  ///< appid → 失敗後下一次可以重查的時間（unix 秒）
     bool g_worker_running = false;
+    /// §VR-LIST-FRESH：不急的查詢連不上商店之後，到這個時間（unix 秒）之前不再排。主機沒有網路時，整個收藏庫
+    /// 逐款等逾時、逐款印警告、10 分鐘後全部重來，log 會被洗掉
+    int64_t g_background_hold_until = 0;
+    constexpr int64_t k_background_hold_s = 1800;
 
     int64_t unix_now() {
       return std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
@@ -196,20 +204,32 @@ namespace vr::storecats {
     }
 
     void worker() {
+      auto last_background = std::chrono::steady_clock::time_point {};
       for (;;) {
         std::string appid;
+        bool from_background = false;
         {
           std::lock_guard lk(g_mtx);
-          if (g_queue.empty()) {
-            // 跟 enqueue 同一把鎖。先標成沒在跑，再看一次佇列，避免「看到空的、對方已排入、我們卻結束」把那一款留在佇列裡沒人查
+          if (g_queue.empty() && g_queue_bg.empty()) {
+            // 跟 enqueue 同一把鎖，所以這裡看到兩條都空就不會漏掉剛排進來的：對方拿到鎖時 g_worker_running 已經是 false，
+            // 會自己再開一條執行緒
             g_worker_running = false;
-            if (g_queue.empty()) {
-              return;
-            }
-            g_worker_running = true;
+            return;
           }
-          appid = std::move(g_queue.front());
-          g_queue.pop_front();
+          if (!g_queue.empty()) {
+            appid = std::move(g_queue.front());
+            g_queue.pop_front();
+          } else if (std::chrono::steady_clock::now() - last_background >= std::chrono::milliseconds {k_background_gap_ms}) {
+            appid = std::move(g_queue_bg.front());
+            g_queue_bg.pop_front();
+            last_background = std::chrono::steady_clock::now();
+            from_background = true;
+          }
+        }
+        if (appid.empty()) {
+          // 只剩不急的、而且間隔還沒到：短睡一下再看（中途排進來的一般查詢最多晚 100 ms）
+          std::this_thread::sleep_for(std::chrono::milliseconds {100});
+          continue;
         }
 
         std::string why;
@@ -223,6 +243,20 @@ namespace vr::storecats {
 
         std::lock_guard lk(g_mtx);
         g_inflight.erase(appid);
+        if (!fetched && from_background) {
+          // 不急的那一條：這一款失敗就把剩下的一起放掉，過一陣子由維護迴圈重新排
+          g_retry_after[appid] = unix_now() + 600;
+          const auto dropped = g_queue_bg.size();
+          for (const auto &id : g_queue_bg) {
+            g_inflight.erase(id);
+          }
+          g_queue_bg.clear();
+          g_background_hold_until = unix_now() + k_background_hold_s;
+          BOOST_LOG(warning) << "[VIPLE-VR-PADMODE] background store lookup for " << appid << " failed (" << why << "); "
+                             << dropped << " more queued lookups dropped, background lookups paused for "
+                             << (k_background_hold_s / 60) << " min";
+          continue;
+        }
         if (!fetched) {
           g_retry_after[appid] = unix_now() + 600;
           BOOST_LOG(warning) << "[VIPLE-VR-PADMODE] store lookup for " << appid << " failed (" << why << "), retry in 10 min";
@@ -245,16 +279,27 @@ namespace vr::storecats {
       }
     }
 
-    /// 呼叫端已持有 g_mtx。已在查、或還在失敗冷卻，就不排
-    void enqueue_locked(const std::string &appid) {
+    /// 呼叫端已持有 g_mtx。已在查、或還在失敗冷卻，就不排。
+    /// background＝不急的那一條；已經排在不急那一條的 appid 又被一般查詢要到時，搬到前面那一條
+    void enqueue_locked(const std::string &appid, bool background = false) {
       if (g_inflight.count(appid) != 0) {
+        if (!background) {
+          if (const auto it = std::find(g_queue_bg.begin(), g_queue_bg.end(), appid); it != g_queue_bg.end()) {
+            g_queue_bg.erase(it);
+            g_queue.push_back(appid);
+          }
+        }
+        return;
+      }
+      if (background && unix_now() < g_background_hold_until) {
         return;
       }
       if (const auto it = g_retry_after.find(appid); it != g_retry_after.end() && unix_now() < it->second) {
         return;
       }
       g_inflight.insert(appid);
-      g_queue.push_back(appid);
+      auto &queue = background ? g_queue_bg : g_queue;
+      queue.push_back(appid);
       if (!g_worker_running) {
         g_worker_running = true;
         try {
@@ -262,7 +307,7 @@ namespace vr::storecats {
         } catch (const std::exception &e) {
           // 建不出執行緒時不要把 appid 留在佇列裡、又標成已經有人在查
           g_worker_running = false;
-          g_queue.pop_back();
+          queue.pop_back();
           g_inflight.erase(appid);
           g_retry_after[appid] = unix_now() + 600;
           BOOST_LOG(warning) << "[VIPLE-VR-PADMODE] store lookup thread for " << appid << " was not started (" << e.what() << ")";
@@ -289,7 +334,7 @@ namespace vr::storecats {
     return std::nullopt;
   }
 
-  std::optional<bool> vr_only(const std::string &appid) {
+  std::optional<bool> vr_only(const std::string &appid, bool background) {
     if (!app_id_ok(appid)) {
       return false;
     }
@@ -301,7 +346,21 @@ namespace vr::storecats {
       }
       // 舊快取只有 tracked：不把缺欄位當成 false（那會把 VR Only 的遊戲一直當 optional，而且不再補查）
     }
-    enqueue_locked(appid);
+    enqueue_locked(appid, background);
+    return std::nullopt;
+  }
+
+  std::optional<bool> vr_only_cached(const std::string &appid) {
+    if (!app_id_ok(appid)) {
+      return false;
+    }
+    std::lock_guard lk(g_mtx);
+    load_locked();
+    if (const auto *e = store_entry_locked(appid)) {
+      if (e->contains("vrOnly") && (*e)["vrOnly"].is_boolean()) {
+        return (*e)["vrOnly"].get<bool>();
+      }
+    }
     return std::nullopt;
   }
 

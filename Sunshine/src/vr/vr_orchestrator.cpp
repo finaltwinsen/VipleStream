@@ -23,6 +23,7 @@
 #include "src/rtsp.h"  // §PALVR-DESKTOP-RESTORE：rtsp_stream::session_count()
 #include "src/steam_relaunch.h"  // §STEAM-RELAUNCH：proc::steam_game_closing()
 #include "vr_bridge.h"
+#include "vr_list_fresh.h"  // §VR-LIST-FRESH：proc::refresh_steam_if_changed()
 #include "vr_orchestrator.h"
 #include "vr_platform.h"
 #include "vr_predict.h"
@@ -1361,6 +1362,16 @@ namespace vr::orchestrator {
       }
       const auto bs = bridge::status();
       platform::detect_conflicts(bs.connected && !bs.peer_is_selftest, bs.other_hmd, procs);
+      // §VR-LIST-FRESH（2026-12-01 實測）：app 清單原本只在 server 啟動時建一次，之後才裝好的 VR 遊戲（Steam 要到
+      // SteamVR 下一次啟動才把它寫進 vrmanifest）一直被當成平面遊戲，頭盔點它就開出一個找不到頭盔的遊戲。
+      // 每 15 秒比一次 Steam 的狀態，變了才重建。VR 場次進行中不會跑到這裡，場次一結束的第一輪就會比。
+      {
+        static steady::time_point last_list_check {};
+        if (steady::now() - last_list_check >= 15s) {
+          last_list_check = steady::now();
+          proc::refresh_steam_if_changed();
+        }
+      }
       const auto st = cur();
       if (st == state_e::error && now_ms() < g_error_until_ms.load()) {
         return;

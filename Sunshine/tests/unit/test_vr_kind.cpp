@@ -76,6 +76,21 @@ TEST(VrKind, ManifestWinsOverShortcut) {
   EXPECT_EQ(vr::kind::classify(no), result_e::optional);
 }
 
+TEST(VrKind, StoreVrOnlyWithoutManifestIsOnly) {
+  // §VR-LIST-FRESH：剛裝好、還沒進 vrmanifest 的純 VR 遊戲。VR 網址是 rungameid，所以 vr_shortcut 也是 true
+  facts_t facts;
+  facts.vr_shortcut = true;
+  facts.vr_store_only = true;
+  EXPECT_EQ(vr::kind::classify(facts), result_e::only);
+
+  // 進了 manifest 之後照 manifest 的規則走（這時呼叫端不會再設 vr_store_only；設了也不影響）
+  facts_t listed;
+  listed.vr_manifest = true;
+  listed.vr_store_only = true;
+  listed.cat54 = cat54_e::no;
+  EXPECT_EQ(vr::kind::classify(listed), result_e::optional);
+}
+
 TEST(VrKind, NeitherIsFlat) {
   EXPECT_EQ(vr::kind::classify(facts_t {}), result_e::flat);
   EXPECT_STREQ(vr::kind::name(result_e::flat), "flat");

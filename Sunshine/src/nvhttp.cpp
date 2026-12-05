@@ -66,6 +66,7 @@
 #include "vr/vr_av1_policy.h"
 #include "vr/vr_fovea_profile.h"  // §VR-FOVEA-INSET
 #include "vr/vr_kind.h"  // §VR-UNIFY
+#include "vr/vr_list_fresh.h"  // §VR-LIST-FRESH
 #include "vr/vr_mic.h"
 #include "vr/vr_orchestrator.h"
 #include "vr/vr_platform.h"
@@ -1867,7 +1868,9 @@ namespace nvhttp {
     int unify_unknown_cats = 0;
     int unify_hidden_flat = 0;  // §VR-FLAT-HIDE
 
-    for (auto &proc : proc::proc.get_apps()) {
+    // §APPS-LOCK／§VR-LIST-FRESH：get_apps() 回傳副本。清單可能在別的執行緒被換掉（Web UI 存檔、Steam 的狀態變了）
+    const auto apps_now = proc::proc.get_apps();
+    for (auto &proc : apps_now) {
       if (proc.vr_class && !want_vr) {
         continue;
       }
@@ -1922,24 +1925,25 @@ namespace nvhttp {
       // manifest 的分類 54 沒有快取時先當 optional（classify 的 unknown），背景查完下次清單才會變成 only。
       // 這裡不呼叫 curl。
       {
-        vr::kind::facts_t facts;
-        facts.vr_class = proc.vr_class;
-        facts.vr_manifest = proc.vr_launch_url.starts_with("steam://launch/");
-        facts.vr_shortcut = !proc.vr_pad.empty() || proc.vr_launch_url.starts_with("steam://rungameid/");
-        if (!facts.vr_class && facts.vr_manifest) {
+        auto cat54 = vr::kind::cat54_e::unknown;
+        if (!proc.vr_class && proc.vr_launch_url.starts_with("steam://launch/")) {
           if (!vr::storecats::app_id_ok(proc.steam_app_id)) {
             ++unify_unknown_cats;
           } else if (const auto cat = vr::storecats::vr_only(proc.steam_app_id)) {
-            facts.cat54 = *cat ? vr::kind::cat54_e::yes : vr::kind::cat54_e::no;
+            cat54 = *cat ? vr::kind::cat54_e::yes : vr::kind::cat54_e::no;
           } else {
             ++unify_unknown_cats;
           }
         }
-        const auto kind = vr::kind::classify(facts);
+        // §VR-LIST-FRESH：商店說 VR Only、還沒進 vrmanifest 的遊戲（rungameid 網址、沒有手把覆寫；process.cpp 已經查過
+        // 商店快取才會列成這樣）也是 only。分類的規則在 vr::list_fresh::entry_kind()，平面 /launch 的拒絕用同一個。
+        const auto kind = vr::list_fresh::entry_kind(proc.vr_class, proc.vr_launch_url, proc.vr_pad, cat54);
         // §VR-FLAT-HIDE（使用者 2026-12-05：「平面的串流，在主機的遊戲選單不應該出現純VR遊戲」）：沒帶 vr=1 的清單
-        // （平面 client、原版 Moonlight，或這台 host 沒開 PCVR）不列只能用 VR 玩的遊戲。分類還沒查到時是 optional，照列，
-        // 背景查完後下一次清單才消失。只影響清單；用 app id 啟動的路徑不變。
-        if (kind == vr::kind::result_e::only && !want_vr) {
+        // （平面 client、原版 Moonlight，或頭盔連上來但這台 host 的 PCVR 現在不能用）不列只能用 VR 玩的遊戲——
+        // vrmanifest＋商店分類 54 認出來的、與只靠商店認出來的都算。分類還沒查到時是 optional，照列，
+        // 背景查完後下一次清單才消失。用 app id 直接啟動的路徑由 /launch 擋（同一個條件）。
+        // vr_pcvr 沒開時 process.cpp 不標任何 VR 欄位，這裡每一筆都是 flat：不藏、不擋，和沒有 VR 功能時一樣。
+        if (vr::list_fresh::flat_blocked(kind) && !want_vr) {
           ++unify_hidden_flat;
           continue;
         }
@@ -2242,8 +2246,9 @@ namespace nvhttp {
 
   /// appid 對應的 app（找不到回 nullopt）
   std::optional<proc::ctx_t> find_app(int64_t appid) {
-    for (const auto &a : proc::proc.get_apps()) {
-      if (a.id == std::to_string(appid)) {
+    const auto wanted = std::to_string(appid);
+    for (const auto &a : proc::proc.get_apps()) {  // §APPS-LOCK：副本，清單可能在別的執行緒被換掉
+      if (a.id == wanted) {
         return a;
       }
     }
@@ -2426,9 +2431,33 @@ namespace nvhttp {
         vr_params->fovea_tiles_req = 0;
       }
     } else if (pcvr_mode && !vr_params) {
-      if (const auto a = find_app(appid); a && a->vr_class) {
+      const auto a = find_app(appid);
+      if (a && a->vr_class) {
         put_vr_error(tree, false, 400, VIPLE_VR_ERR_NEEDS_VR_CLIENT, "\"" + a->name + "\" needs a VR client (launch with vr=1)");
         return;
+      }
+      // §VR-LIST-FRESH（使用者 2026-12-05：「純 VR 遊戲不應該被平面串流啟動」）：純 VR 遊戲用平面方式啟動一律拒絕。
+      // 放行的話遊戲會自己帶起 SteamVR、找不到串流的頭盔（12-01 的 Arizona Sunshine）。會走到這裡的情況：頭盔的清單還是舊的
+      // （這款剛被認出是 VR）、或平面 client 用記住的 app id／捷徑啟動。
+      // 條件和平面清單藏不藏（§VR-FLAT-HIDE）是同一個：vrmanifest 裡、商店分類 54 的，與只靠商店認出來的（還沒進
+      // vrmanifest）都擋。這裡只讀商店快取、不排查詢；分類還沒查到的 vrmanifest 遊戲是 optional，放行（平面清單這時也還列著它）。
+      // 只在 vr_pcvr=enabled 時生效（外層的 pcvr_mode）：沒開時 process.cpp 不標 VR 欄位，host 也沒有可以代替的 VR 啟動，
+      // 純 VR 遊戲照舊當一般 Steam 遊戲啟動（頭盔直接接在主機上的人用得到）。
+      // 已知的代價：vr_pcvr 開著、頭盔直接接在主機上、用平面 client 按開始的用法從此不行。
+      if (a && !a->vr_launch_url.empty()) {
+        auto cat54 = ::vr::kind::cat54_e::unknown;
+        if (a->vr_launch_url.starts_with("steam://launch/")) {
+          if (const auto cat = ::vr::storecats::vr_only_cached(a->steam_app_id)) {
+            cat54 = *cat ? ::vr::kind::cat54_e::yes : ::vr::kind::cat54_e::no;
+          }
+        }
+        if (::vr::list_fresh::flat_blocked(::vr::list_fresh::entry_kind(false, a->vr_launch_url, a->vr_pad, cat54))) {
+          BOOST_LOG(warning) << "[VIPLE-VR-LIST] refused flat launch of a VR-only game \""sv << a->name << "\" (Steam app "sv
+                             << a->steam_app_id << "): the client's app list is probably out of date"sv;
+          put_vr_error(tree, false, 400, VIPLE_VR_ERR_NEEDS_VR_CLIENT,
+                       "\"" + a->name + "\" is a VR-only game. Refresh the app list and start it in VR from a headset");
+          return;
+        }
       }
     }
 

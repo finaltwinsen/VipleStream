@@ -1,0 +1,184 @@
+/**
+ * @file src/vr/vr_list_fresh.h
+ * @brief §VR-LIST-FRESH：app 清單裡來自 Steam 的部分（裝了哪些遊戲、哪些是 VR）要不要重建。
+ *
+ * 背景（2026-12-01 實測）：app 清單只在 server 啟動時建一次。Steam 只在 SteamVR 啟動時重寫
+ * `steamapps.vrmanifest`，所以 server 啟動之後才裝好的 VR 遊戲不在那份檔案裡，清單把它當成平面遊戲；
+ * 頭盔點它就走平面啟動（`steam://rungameid/<id>`），遊戲自己把 SteamVR 帶起來、找不到我們的頭盔
+ * （`VRInitError_Init_HmdNotFoundPresenceFailed`），使用者看到的是進不了遊戲。
+ *
+ * 做法：
+ *   1. 編排器的維護迴圈定期比對「清單建立時看到的 Steam 狀態」與「現在的狀態」，不同就重建清單。
+ *   2. 不在 vrmanifest、但商店分類是 VR Only 的遊戲，先當成 VR 遊戲（VR 啟動走 `steam://rungameid/<id>`，
+ *      SteamVR 與我們的頭盔就緒後才開遊戲）。SteamVR 啟動過一次、vrmanifest 補上之後改用官方的 VR 網址。
+ *
+ * 這個檔只有純函式（不讀檔、不連網），單元測試直接呼叫。讀檔與重建在 process.cpp 的
+ * `proc::refresh_steam_if_changed()`。
+ */
+#pragma once
+
+#include <map>
+#include <set>
+#include <string>
+
+#include "vr_kind.h"
+
+namespace vr::list_fresh {
+
+  /// SteamVR 本身。清單把它合成「SteamVR Home」，不查商店
+  inline constexpr const char *k_steamvr_app_id = "250820";
+
+  /// 建清單時看到的 Steam 狀態。兩份相同＝清單不必重建
+  struct inputs_t {
+    std::map<std::string, std::string> vr_manifest;  ///< appid → "VR"／"openxr"（steamapps.vrmanifest）
+    std::set<std::string> installed;  ///< 掃到的 Steam 遊戲
+    std::set<std::string> store_vr_only;  ///< 不在 vrmanifest、商店分類是 VR Only 的遊戲
+
+    bool operator==(const inputs_t &) const = default;
+  };
+
+  enum class decision_e {
+    same,  ///< 沒變
+    rebuild,  ///< 重建清單
+    unreadable,  ///< 這一次讀不到（見 decide()），維持現在的清單
+  };
+
+  /**
+   * @brief 現在的狀態跟清單建立時的狀態比。
+   *
+   * vrmanifest 或遊戲清單「整份變成空的」當成這一次讀不到：Steam 正在重寫檔案、主控台沒有人登入、
+   * 遊戲碟暫時離線時都會這樣。照著重建會把所有 VR 遊戲變成平面遊戲（或整個清單清空），等下一次再看。
+   * 原本就是空的（沒裝 SteamVR、沒有 VR 遊戲）不算。
+   */
+  inline decision_e decide(const inputs_t &built, const inputs_t &now) {
+    if (built == now) {
+      return decision_e::same;
+    }
+    if (now.vr_manifest.empty() && !built.vr_manifest.empty()) {
+      return decision_e::unreadable;
+    }
+    if (now.installed.empty() && !built.installed.empty()) {
+      return decision_e::unreadable;
+    }
+    return decision_e::rebuild;
+  }
+
+  /// 1～10 位數字（跟 vr::storecats::app_id_ok 同一條規則；這裡不引用它，測試才不必連 curl）
+  inline bool numeric_app_id(const std::string &appid) {
+    if (appid.empty() || appid.size() > 10) {
+      return false;
+    }
+    for (const char c : appid) {
+      if (c < '0' || c > '9') {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /// 要問商店「是不是 VR Only」的遊戲：裝了、不在 vrmanifest、不是 SteamVR 本身
+  inline std::set<std::string> store_candidates(const std::set<std::string> &installed, const std::map<std::string, std::string> &vr_manifest) {
+    std::set<std::string> out;
+    for (const auto &id : installed) {
+      if (id == k_steamvr_app_id || !numeric_app_id(id) || vr_manifest.count(id) != 0) {
+        continue;
+      }
+      out.insert(id);
+    }
+    return out;
+  }
+
+  /**
+   * @brief applist 用：這一筆是不是「只因為商店說它是 VR Only 才列成 VR」。
+   *
+   * 這種項目的 VR 網址是 `steam://rungameid/<id>`、沒有手把覆寫（vr_pad 是空的）。使用者自己設的 vr_shortcuts
+   * 也用 rungameid，但 vr_pad 一定有值（"auto"／"vr"／"xbox"）。
+   */
+  inline bool store_only_entry(const std::string &vr_launch_url, const std::string &vr_pad) {
+    return vr_pad.empty() && vr_launch_url.rfind("steam://rungameid/", 0) == 0;
+  }
+
+  /**
+   * @brief 清單裡一筆項目的種類（only／optional／flat）。/applist 與平面 /launch 都用這一個，兩邊才不會各判各的。
+   *
+   * @param vr_class SteamVR Home、VR Network Test 之類只在 VR 清單出現的項目
+   * @param vr_launch_url `steam://launch/<id>/VR|openxr`（vrmanifest）、`steam://rungameid/<id>`（vr_shortcuts 或商店說 VR Only）、或空的
+   * @param vr_pad vr_shortcuts 的手把覆寫；不是 shortcut 時是空的
+   * @param cat54 vrmanifest 裡的遊戲在商店是不是 VR Only；其他來源不看
+   */
+  inline vr::kind::result_e entry_kind(bool vr_class, const std::string &vr_launch_url, const std::string &vr_pad, vr::kind::cat54_e cat54) {
+    vr::kind::facts_t facts;
+    facts.vr_class = vr_class;
+    facts.vr_manifest = vr_launch_url.rfind("steam://launch/", 0) == 0;
+    facts.vr_shortcut = !vr_pad.empty() || vr_launch_url.rfind("steam://rungameid/", 0) == 0;
+    facts.vr_store_only = !facts.vr_manifest && store_only_entry(vr_launch_url, vr_pad);
+    facts.cat54 = cat54;
+    return vr::kind::classify(facts);
+  }
+
+  /**
+   * @brief 平面清單（/applist 沒帶 vr=1）要不要把這一筆藏起來、平面 /launch（沒帶 VR 參數）要不要拒絕。
+   *
+   * 使用者 2026-12-05：「平面的串流，在主機的遊戲選單不應該出現純VR遊戲」「純 VR 遊戲不應該被平面串流啟動」。
+   * 兩件事用同一個條件：只能用 VR 玩（only）的就擋，不管它是從 vrmanifest＋商店分類 54 認出來的、
+   * 還是只靠商店認出來的（還沒進 vrmanifest）。optional（兩種都能玩、或分類還沒查到）照常。
+   */
+  inline bool flat_blocked(vr::kind::result_e kind) {
+    return kind == vr::kind::result_e::only;
+  }
+
+  /// log 用：兩份狀態差在哪裡，例如 `vrManifest +1/-0 installed +1/-0 storeVrOnly +0/-1 first=2897700`
+  inline std::string describe(const inputs_t &built, const inputs_t &now) {
+    std::string first;
+    const auto note = [&first](const std::string &id) {
+      if (first.empty()) {
+        first = id;
+      }
+    };
+    int m_add = 0;
+    int m_del = 0;
+    for (const auto &[id, type] : now.vr_manifest) {
+      const auto it = built.vr_manifest.find(id);
+      if (it == built.vr_manifest.end() || it->second != type) {
+        ++m_add;
+        note(id);
+      }
+    }
+    for (const auto &[id, type] : built.vr_manifest) {
+      if (now.vr_manifest.count(id) == 0) {
+        ++m_del;
+        note(id);
+      }
+    }
+    const auto set_diff = [&note](const std::set<std::string> &a, const std::set<std::string> &b) {
+      int n = 0;
+      for (const auto &id : a) {
+        if (b.count(id) == 0) {
+          ++n;
+          note(id);
+        }
+      }
+      return n;
+    };
+    const int i_add = set_diff(now.installed, built.installed);
+    const int i_del = set_diff(built.installed, now.installed);
+    const int s_add = set_diff(now.store_vr_only, built.store_vr_only);
+    const int s_del = set_diff(built.store_vr_only, now.store_vr_only);
+    return "vrManifest +" + std::to_string(m_add) + "/-" + std::to_string(m_del) +
+           " installed +" + std::to_string(i_add) + "/-" + std::to_string(i_del) +
+           " storeVrOnly +" + std::to_string(s_add) + "/-" + std::to_string(s_del) +
+           (first.empty() ? std::string() : " first=" + first);
+  }
+
+}  // namespace vr::list_fresh
+
+namespace proc {
+  /**
+   * @brief §VR-LIST-FRESH：Steam 的狀態跟清單建立時不同就重建 app 清單。實作在 process.cpp。
+   *
+   * 會讀使用者可寫的檔案（vrmanifest、appmanifest），只能在背景執行緒呼叫（編排器的維護迴圈），不可以在 HTTP 執行緒。
+   * vr_pcvr 沒開、不是 Windows、或 Steam 沒裝時什麼都不做。
+   * @return 這一次有沒有重建
+   */
+  bool refresh_steam_if_changed();
+}  // namespace proc

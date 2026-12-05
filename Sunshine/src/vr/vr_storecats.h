@@ -21,10 +21,15 @@ namespace vr::storecats {
 
   /**
    * @brief 分類 54（VR Only）。
+   * @param background §VR-LIST-FRESH：true＝不急（整個收藏庫逐款補查）。排在一般查詢後面，而且兩次之間至少隔
+   *        k_background_gap_ms，收藏庫很大時才不會撞到商店的請求上限。
    * @return true／false＝快取知道；nullopt＝未知（舊快取沒有這個欄位、或尚未查到），已排背景補查。
    *         非數字的 appid 回 false，不連網。
    */
-  std::optional<bool> vr_only(const std::string &appid);
+  std::optional<bool> vr_only(const std::string &appid, bool background = false);
+
+  /// §VR-LIST-FRESH：同 vr_only()，但只讀快取、不排查詢（建 app 清單時用）
+  std::optional<bool> vr_only_cached(const std::string &appid);
 
   /// 手動手把選擇（與商店快取同一個檔的 "manual"）
   std::optional<bool> manual_override(const std::string &key);
