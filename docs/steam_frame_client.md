@@ -3359,3 +3359,52 @@ SteamVR 的合成器手上有沒有一張「遊戲上一格已經交、還沒送
 
 家用 Wi-Fi 那條無故斷線時的查法：host 的 Steam 紀錄 `logs/remote_connections.txt`，以及 Windows 事件紀錄
 `Microsoft-Windows-WLAN-AutoConfig/Operational`（約 12 分鐘就會被洗掉，要馬上看）。
+
+## 15. 自動降面板更新率在 Steam Frame 上的途徑（§VR-RATE-HZ-SETTING，2026-12-05）
+
+「自動」的 VR 場次在線路撐不住時把頭盔面板的更新率降一階（144 → 120 → 90 → 72 Hz），host 的 SteamVR 與串流 1:1 跟上
+（判斷規則在 `app/streaming/xr/xrratehz.h` 的 `HzLadder`，協定在 `docs/vr_protocol.md` 的 0x5507／0x5508）。
+
+**面板怎麼換。** Steam Frame 的 OpenXR runtime 只列舉目前的更新率，`xrRequestDisplayRefreshRateFB` 要求別的值會被拒絕。
+SteamVR 的每個程式各有一筆「偏好的更新率」設定（`steam.app.<id>` 的 `preferredRefreshRate`，頭盔 SteamVR 設定頁改的那個）；
+程式執行中改掉它，合成器幾秒內就把面板換過去，場次維持 FOCUSED。client 用 SteamVR 自己附的 `vrcmd`
+（runtime 目錄的 `bin/linuxarm64/vrcmd`，位置從 `~/.config/openvr/openvrpaths.vrpath` 讀）改這一筆：
+
+```
+vrcmd --settings-float     steam.app.<id>.preferredRefreshRate        # 讀；這一筆不存在時什麼都不印
+vrcmd --set-settings-float steam.app.<id>.preferredRefreshRate 90     # 寫
+```
+
+- **不需要新的沙箱權限**：`vrcmd` 走 vrserver 的 IPC，用的是啟動器已經為 OpenXR 開的 `/opt/steamvr:ro`、`/tmp`、`--device=shm`
+  （§5.1）。沒有用 `flatpak-spawn --host`，沒有直接寫 `steamvr.vrsettings`（沙箱內唯讀，而且執行中的 vrserver 不重讀）。
+- **`<id>` 在執行時取得**：Steam 啟動時放在環境變數 `SteamGameId`（非 Steam 捷徑：高 32 位元是捷徑 id）。不是從 Steam
+  啟動（沒有這個變數）時這條途徑不可用，行為和沒有這個功能時相同（全速 ↔ 半速）。
+- **途徑的選擇**：runtime 列舉到開場值以外的更新率時先用 OpenXR 的要求；只列舉到目前值（Steam Frame）時直接改設定；
+  OpenXR 的要求被拒絕或 4 秒內面板沒動也改走設定。切換是否成功一律看量到的顯示週期（設定途徑等 20 秒）。
+- **還原**：這一筆是使用者頭盔上會留下來的設定。第一次改之前先讀原值，連同 pid 寫進資料目錄的 `panelhz-restore`；
+  場次結束（`XrContext::shutdown`）先寫回原值、XR session 結束後讀回確認才刪掉那個檔。行程被強制結束或當掉時檔案留著，
+  下一次啟動在建立 OpenXR instance 之前改回去（log：`[VIPLE-VR-HZ] the previous run ended without restoring …`）。
+  原本沒有這一筆（使用者沒設過）時還原成開場量到的面板更新率。
+
+**2026-12-05 頭盔實測（外地、經 Tailscale，無人場次）。**
+
+| 切換 | 從要求到面板生效 | 那一次掉的顯示格 |
+|---|---|---|
+| 144 → 90 Hz | 3.3～4.7 秒 | 23 |
+| 90 → 72 Hz | 2.7 秒 | 13 |
+| 72 → 144 Hz | 2.1 秒 | 23～25 |
+
+每次切換是合成器重設面板的一下（約 0.1～0.2 秒沒有新的顯示格），場次都維持 FOCUSED；host 在收到要求後 4～20 ms 套用。
+切一次有這個成本，所以走設定途徑的場次停留時間較長（切完 30 秒內不再降、60 秒內不升）。
+
+**最低一階之下。** host 不接受低於 45 fps 的串流，72 Hz 再半速（36 fps）不可行。已經在 72 Hz 1:1 還有重複格時，
+回到開場的更新率、串流半速並補幀（144 Hz 面板、72 fps 內容；順序是面板 → host 更新率 → host 分頻 2，中間全速的時間
+約 35 ms）。完整的決策表在 `xrratehz.h` 檔頭。
+
+**已知的代價：低更新率的延遲比較高。** 同一條線路上量到的內容年齡（`[VIPLE-VR-MTP10]` p50）：144 Hz 約 78 ms、90 Hz 約
+100 ms、72 Hz 約 112 ms、144 Hz 半速＋補幀約 71 ms。管線裡好幾段是以「一個顯示格」為單位（host 的算圖與擷取、頭盔端的
+緩衝一格、等下一格顯示、runtime 的提前量），更新率減半每一段都多 7 ms。頭部轉動有 runtime 的重投影補償，手把與畫面內容
+沒有。這一點還沒有配戴評估。
+
+**dev 參數。** `--vr-test-panel-hz 90@30,72@70,floor@110`：照時間表切（走同一條路徑，自動的判斷這一場不作用），
+`floor` 是「最低一階之下」的那一步。

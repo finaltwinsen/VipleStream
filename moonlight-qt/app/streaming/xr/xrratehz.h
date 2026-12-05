@@ -2,8 +2,8 @@
 // 更新率」連同 host 的算圖與串流幀率一起降一階（144 → 120 → 90 → 72 Hz），線路變好再升回去。每個顯示格仍然是一張新影像
 // （1:1），沒有半速那種「每張顯示兩格」的重複格；同碼率下 90 fps 每張影像的位元是 144 fps 的 1.6 倍。
 // 降到最低一階還不夠，才輪到原本的半速（§VR-RATE-AUTO，xrrateauto.h 的 AutoRate；半速的那一段照舊可以補幀）。
-// 注意 host 不接受低於 45 fps 的串流：最低一階是 72 Hz 時，再半速是 36 fps，host 會拒絕（AutoRate 記下後不再要求），
-// 那一場的底就是 72 Hz 1:1——和原本的半速同樣是每秒 72 張，但每個顯示格都是新影像。最低一階是 90 Hz 以上時才真的會到半速。
+// 注意 host 不接受低於 45 fps 的串流：最低一階是 72 Hz 時，再半速是 36 fps，host 會拒絕。所以在 72 Hz 1:1 還有重複格時
+// 走「底」：回開場的更新率、串流半速（下面的決策表；12-05 第二輪加的）。最低一階的一半不低於 45（例如 90 Hz）時照舊直接半速。
 // 面板或 host 換不了更新率的場次（見下面「停用」）完全是原本的行為：全速 ↔ 半速。
 // header-only、不依賴 OpenXR／Qt：XrContext（frame thread）與離線測試共用同一份邏輯。
 //
@@ -38,6 +38,29 @@
 //
 // 遲滯與最短停留：任何一次切換之後 kDownDwellUs 內不再降、upDwell（起始 kUpDwellStartUs）內不升；升上去之後
 // kProbeUs 內又降＝試升失敗，upDwell 加倍（上限 kUpDwellMaxUs），撐過就還原。開場 kStartSettleUs 內不判斷。
+//
+// §VR-RATE-HZ-SETTING（2026-12-05 第二輪）：面板的兩條途徑。
+//   Runtime ＝XR_FB_display_refresh_rate（xrRequestDisplayRefreshRateFB）。runtime 列舉到開場值以外的更新率時先走這條。
+//   Settings＝SteamVR 的「這個程式偏好的更新率」設定（steam.app.<id> 的 preferredRefreshRate；呼叫端在 xrpanelsetting.h）。
+//            Steam Frame 的 runtime 只列舉目前值、要求別的值會被拒絕，但這個設定一改，合成器幾秒內就把面板換過去
+//            （12-05 實測約 9 秒內，場次維持 FOCUSED）。只列舉到目前值時直接走這條；Runtime 被拒絕或逾時也改走這條。
+//   確認一律看量到的顯示週期。Settings 比較慢：逾時 kPanelSettingsTimeoutUs；每切一次有成本（面板重設的那一下掉約 20 格），
+//   所以走這條的場次停留時間拉長（kDownDwellSlowUs／kUpDwellSlowStartUs）。寫進去的是使用者頭盔上會留下來的設定，
+//   結束時還原由呼叫端負責（HzLadder 只管場次中的判斷）。
+//
+// 最低一階之下的底（決策表；流暢與跟手優先，畫質其次）：
+//   撐不住的原因      現在的位置            動作
+//   畫質（QP 高）     比最低一階高          降到預估 QP 夠低的最高一階（1:1，每格都是新影像）
+//   畫質（QP 高）     最低一階 1:1          不動。再往下只剩「開場更新率半速＋補幀」，每張的位元和 72 Hz 1:1 一樣，畫質不會變好
+//   重複格            比最低一階高          降一階以上（requestRepeatDown）
+//   重複格            最低一階 1:1          回到開場的更新率、串流半速（補幀照 §VR-SYNTH-AUTO）：FloorDown。
+//                     （72 Hz 的一半 36 fps     72 Hz 1:1 時晚到的影像只能整格（13.9 ms）重複；144 Hz 半速是同樣的 72 fps、
+//                       低於 host 的下限）      網路負載相同，但顯示端每 6.9 ms 就有一次機會換上晚到的那一張，中間那格是補出來的
+//                                           （使用者 12-04：這個模式體感不錯）。順序：面板 → host 更新率 → host 分頻 2
+//   重複格            最低一階的一半 ≥ 45   照舊由 AutoRate 降半速（例如 runtime 的階梯最低是 90 Hz）
+//   線路變好          底（開場更新率半速）   AutoRate 照舊試升回全速；升上去的那一刻用半速時的 QP 預估全速的 QP（＋6），
+//                                           不夠好就馬上降到預估夠好的那一階，不等 20 秒的畫質視窗
+//   從底出來 kFloorFlapUs 內又進底＝來回：告訴呼叫端（takeWantHalf 回 2），AutoRate 把試升的等待加倍。
 #pragma once
 
 #include <algorithm>
@@ -62,6 +85,14 @@ namespace xrrate {
         static constexpr uint64_t kReplyTimeoutUs = 3000000ull;
         static constexpr int kMaxRetries = 3;
         static constexpr uint64_t kPanelTimeoutUs = 4000000ull;
+        // §VR-RATE-HZ-SETTING：改 SteamVR 設定的那條途徑，合成器要幾秒才把面板換過去（12-05 Steam Frame 實測 9 秒內）
+        static constexpr uint64_t kPanelSettingsTimeoutUs = 20000000ull;
+        // 走設定途徑的場次每切一次面板重設一下（約 20 格沒畫面可換）：停留久一點
+        static constexpr uint64_t kDownDwellSlowUs = 30000000ull;
+        static constexpr uint64_t kUpDwellSlowStartUs = 60000000ull;
+        static constexpr int kMinStreamFps = 45;  // host 的串流幀率下限（Sunshine 的 vr::refresh::k_min_stream_fps）
+        static constexpr uint64_t kWantHalfUs = 10000000ull;   // 進底：host 換到開場更新率之後，等分頻變 2 最多這麼久
+        static constexpr uint64_t kFloorFlapUs = 180000000ull;  // 從底出來這麼久內又進底＝來回
         static constexpr uint64_t kFollowStableUs = 3000000ull;  // 不是我們換的面板更新率要穩定這麼久才要求 host 跟上
         // 任何一次切換之後這段時間內不「跟上」：runtime 暫時把這個程式節流（顯示週期短暫變成兩倍）時不跟著來回換
         static constexpr uint64_t kFollowMinGapUs = 10000000ull;
@@ -78,8 +109,10 @@ namespace xrrate {
         static constexpr double kRepeatStepRatio = 0.70;
         static constexpr int kHist = 8;
 
-        enum class Reason : uint8_t { Query = 0, QualityDown = 1, Up = 2, Follow = 3, Revert = 4, RepeatDown = 5 };
+        // FloorDown＝最低一階還有重複格：回開場的更新率、之後串流半速；Test＝dev 的時間表（--vr-test-panel-hz）
+        enum class Reason : uint8_t { Query = 0, QualityDown = 1, Up = 2, Follow = 3, Revert = 4, RepeatDown = 5, FloorDown = 6, Test = 7 };
         enum class State : uint8_t { Idle, PanelPending, HostPending, Reverting };
+        enum class PanelPath : uint8_t { Runtime = 0, Settings = 1 };
 
         struct Action {
             enum class Kind : uint8_t { None, SendHost, RequestPanel };
@@ -88,6 +121,7 @@ namespace xrrate {
             uint16_t seq = 0;
             Reason reason = Reason::Query;
             bool retry = false;
+            PanelPath path = PanelPath::Runtime;  // RequestPanel：走哪一條途徑
         };
 
         // ---- 純函式（測試直接用）----
@@ -146,10 +180,18 @@ namespace xrrate {
 
         // 開場（顯示週期穩定之後）呼叫一次。enumerated＝runtime 列舉的更新率（可以是 nullptr）；startHz＝這一場
         // /launch 協商的更新率（host 的 SteamVR 與串流現在跑的值，也是這一場的上限）
-        void configure(const float* enumerated, int n, float startHz, uint64_t nowUs)
+        // settingsPath＝呼叫端有「改 SteamVR 設定」那條途徑可用（xrpanelsetting.h）；manual＝dev 的時間表在控制，
+        // 自己不發起任何切換（只做 forceSwitch／forceFloor 要的）
+        void configure(const float* enumerated, int n, float startHz, uint64_t nowUs, bool settingsPath = false, bool manual = false)
         {
             *this = HzLadder();
             m_Configured = startHz > 0.0f;
+            m_SettingsAvail = settingsPath;
+            m_Manual = manual;
+            for (int i = 0; enumerated != nullptr && i < n; ++i) {
+                m_EnumUsable = m_EnumUsable || (enumerated[i] >= kMinHz && !sameHz(enumerated[i], startHz));
+            }
+            m_UpDwellUs = upDwellStart();
             m_StartUs = nowUs;
             m_SettleUntilUs = nowUs + kStartSettleUs;
             m_N = buildRungs(enumerated, n, startHz, m_Rungs);
@@ -224,15 +266,25 @@ namespace xrrate {
         }
 
         // 呼叫端執行 RequestPanel 的結果：runtime 當場接受（XR_SUCCESS）或拒絕
+        // 設定途徑是非同步的：呼叫端送出時先回 accepted＝true，寫入失敗時再用 accepted＝false 呼叫一次
         void onPanelRequestResult(bool accepted, uint64_t nowUs)
         {
             if (accepted) {
                 return;
             }
+            if (m_State != State::PanelPending && m_State != State::Reverting) {
+                return;
+            }
+            if (m_AskPath == PanelPath::Runtime && m_SettingsAvail && !m_PathProven) {
+                // runtime 不肯：改走設定途徑再問一次（下一輪 poll 送出，逾時從那時起算）
+                m_AskPath = PanelPath::Settings;
+                m_PanelAsked = false;
+                return;
+            }
             if (m_State == State::PanelPending) {
                 panelFailed(nowUs, false);  // 當場拒絕：面板沒動過，不必要求換回去
             }
-            else if (m_State == State::Reverting) {
+            else {
                 m_State = State::Idle;
             }
         }
@@ -250,14 +302,68 @@ namespace xrrate {
         // AutoRate 判定該降半速時先問這個：true＝這裡還有更低的一階可以降（那一筆降半速的決定由呼叫端取走、不送）
         bool ownsDown() const
         {
-            return usable() && m_Div == 1 && lowerRung(m_HostHz) > 0.0f;
+            return usable() && !m_Manual && m_Div == 1 && m_WantHalfUntilUs == 0 && lowerRung(m_HostHz) > 0.0f;
+        }
+
+        // 正在切換（或 dev 的時間表在控制）：AutoRate 這時候判定的「該降半速」不算數（面板與串流暫時不是 1:1，重複格是
+        // 切換造成的），呼叫端取走不送。進底的最後一步（等分頻變 2）不算在內——那一筆降半速就是我們要的
+        bool holdsDown() const
+        {
+            return m_Configured && !m_Disabled && m_WantHalfUntilUs == 0 && (m_State != State::Idle || (m_Manual && m_Div == 1));
+        }
+
+        // 已經在最低一階 1:1、它的一半低於 host 的下限、開場更新率的一半不低於：AutoRate 判定該降半速時改走「底」
+        bool floorWanted() const
+        {
+            return usable() && !m_Manual && floorPossible();
+        }
+
+        // AutoRate 該降半速、而且 floorWanted()：回開場的更新率，host 換好之後 takeWantHalf() 會要呼叫端送降半速。
+        // 回傳有沒有真的開始（停留時間還沒到回 false；呼叫端照樣不送那一筆降半速——host 會拒絕 36 fps）
+        bool requestFloor(uint64_t nowUs)
+        {
+            if (!floorWanted() || m_State != State::Idle || m_PendingSeq != 0 || nowUs - m_SwitchUs < downDwell()) {
+                return false;
+            }
+            beginSwitch(m_Rungs[0], Reason::FloorDown, nowUs);
+            return true;
+        }
+
+        // 進底的最後一步：host 已經換到開場的更新率，現在要 AutoRate 送降半速。0＝沒有；1＝要；2＝要，而且這是
+        // 從底出來沒多久又進底（AutoRate 把試升的等待加倍）。只回一次
+        int takeWantHalf()
+        {
+            const int w = m_WantHalf;
+            m_WantHalf = 0;
+            return w;
+        }
+
+        // dev（--vr-test-panel-hz）：照時間表直接切到 hz，走和自動切換完全相同的路徑。回傳有沒有開始
+        bool forceSwitch(float hz, uint64_t nowUs)
+        {
+            if (!m_Configured || m_Disabled || !m_Queried || !m_HostCapable || m_PanelUnavailable || m_HostRefused ||
+                m_State != State::Idle || m_PendingSeq != 0 || m_Div != 1 || !(hz >= kMinHz) || sameHz(hz, m_HostHz)) {
+                return false;
+            }
+            beginSwitch(hz, Reason::Test, nowUs);
+            return true;
+        }
+
+        // dev：照時間表進底（不看重複格）
+        bool forceFloor(uint64_t nowUs)
+        {
+            if (!usable() || !floorPossible() || m_State != State::Idle || m_PendingSeq != 0) {
+                return false;
+            }
+            beginSwitch(m_Rungs[0], Reason::FloorDown, nowUs);
+            return true;
         }
 
         // AutoRate 該降半速、而且 ownsDown()：改成降更新率。回傳有沒有真的開始切換（正在切、停留時間還沒到都回 false，
         // 呼叫端照樣不送降半速；AutoRate 下一個視窗還會再判一次）
         bool requestRepeatDown(uint64_t nowUs)
         {
-            if (!ownsDown() || m_State != State::Idle || m_PendingSeq != 0 || nowUs - m_SwitchUs < kDownDwellUs) {
+            if (!ownsDown() || m_State != State::Idle || m_PendingSeq != 0 || nowUs - m_SwitchUs < downDwell()) {
                 return false;
             }
             const float to = repeatTarget(m_HostHz);
@@ -274,6 +380,12 @@ namespace xrrate {
             Action a;
             if (!m_Configured || m_Disabled) {
                 return a;
+            }
+            if (m_Div != m_PrevDiv) {
+                onDivChanged(nowUs);
+            }
+            if (m_WantHalfUntilUs != 0 && nowUs >= m_WantHalfUntilUs) {
+                m_WantHalfUntilUs = 0;  // 分頻沒有變成 2（AutoRate 停用之類）：放棄，回一般的判斷
             }
             rollWindow(nowUs);
 
@@ -313,13 +425,22 @@ namespace xrrate {
                 case State::PanelPending:
                     if (!m_PanelAsked) {
                         m_PanelAsked = true;
-                        return Action {Action::Kind::RequestPanel, m_TargetHz, 0, m_Cause, false};
+                        m_StateSinceUs = nowUs;  // 逾時從真的送出要求起算（換途徑重問時也是）
+                        return Action {Action::Kind::RequestPanel, m_TargetHz, 0, m_Cause, false, m_AskPath};
                     }
                     if (sameHz(m_PanelHz, m_TargetHz)) {
+                        m_PathProven = true;
+                        m_PanelPath = m_AskPath;
                         m_State = State::HostPending;
                         return sendHost(m_TargetHz, m_Cause, nowUs);
                     }
-                    if (nowUs - m_StateSinceUs >= kPanelTimeoutUs) {
+                    if (nowUs - m_StateSinceUs >= panelTimeout(m_AskPath)) {
+                        if (m_AskPath == PanelPath::Runtime && m_SettingsAvail && !m_PathProven) {
+                            // runtime 接受了要求但面板沒動：改走設定途徑再問一次
+                            m_AskPath = PanelPath::Settings;
+                            m_PanelAsked = false;
+                            return a;
+                        }
                         panelFailed(nowUs, true);
                     }
                     return a;
@@ -327,9 +448,10 @@ namespace xrrate {
                     if (!m_PanelAsked) {
                         // 面板可能已經換過去、或晚一點才換：明確要回 host 現在的值（runtime 不理會也無妨）
                         m_PanelAsked = true;
-                        return Action {Action::Kind::RequestPanel, m_HostHz, 0, Reason::Revert, false};
+                        m_StateSinceUs = nowUs;
+                        return Action {Action::Kind::RequestPanel, m_HostHz, 0, Reason::Revert, false, m_AskPath};
                     }
-                    if (sameHz(m_PanelHz, m_HostHz) || nowUs - m_StateSinceUs >= kPanelTimeoutUs) {
+                    if (sameHz(m_PanelHz, m_HostHz) || nowUs - m_StateSinceUs >= panelTimeout(m_AskPath)) {
                         m_State = State::Idle;
                     }
                     return a;
@@ -358,10 +480,10 @@ namespace xrrate {
                 const float to = m_Decision;
                 const Reason why = m_DecisionReason;
                 m_Decision = 0.0f;
-                if (usable() && m_Div == 1 && !sameHz(to, m_HostHz)) {
+                if (usable() && !m_Manual && m_Div == 1 && !sameHz(to, m_HostHz)) {
                     beginSwitch(to, why, nowUs);
                     m_PanelAsked = true;
-                    return Action {Action::Kind::RequestPanel, m_TargetHz, 0, m_Cause, false};
+                    return Action {Action::Kind::RequestPanel, m_TargetHz, 0, m_Cause, false, m_AskPath};
                 }
             }
             return a;
@@ -379,6 +501,18 @@ namespace xrrate {
             return m_Configured && !m_Disabled && m_Queried && m_HostCapable && !m_PanelUnavailable && !m_HostRefused && m_N >= 2;
         }
         bool hostRefused() const { return m_HostRefused; }
+        bool manual() const { return m_Manual; }
+        bool settingsPathAvailable() const { return m_SettingsAvail; }
+        // 這一場的面板走（或會先走）哪一條途徑
+        PanelPath panelPath() const { return m_PathProven ? m_PanelPath : firstPath(); }
+        bool slowPanel() const { return panelPath() == PanelPath::Settings; }
+        uint64_t downDwell() const { return slowPanel() ? kDownDwellSlowUs : kDownDwellUs; }
+        uint64_t upDwellStart() const { return slowPanel() ? kUpDwellSlowStartUs : kUpDwellStartUs; }
+        static uint64_t panelTimeout(PanelPath p) { return p == PanelPath::Settings ? kPanelSettingsTimeoutUs : kPanelTimeoutUs; }
+        // 在底：開場的更新率、串流半速（進底完成之後到升回全速為止）
+        bool onFloor() const { return m_OnFloor; }
+        uint32_t floors() const { return m_Floors; }
+        uint32_t floorFlaps() const { return m_FloorFlaps; }
         State state() const { return m_State; }
         float hostHz() const { return m_HostHz; }
         float panelHz() const { return m_PanelHz; }
@@ -391,7 +525,7 @@ namespace xrrate {
         uint32_t upFails() const { return m_UpFails; }
         uint32_t panelFails() const { return m_PanelFails; }
         uint32_t hostRefusals() const { return m_HostRefusals; }
-        uint64_t upDwellUs() const { return m_UpDwellUs; }
+        uint64_t upDwellUs() const { return (std::max)(m_UpDwellUs, upDwellStart()); }
         int lastWindowQpX10() const { return m_HistN > 0 ? hist(0).qpX10 : 0; }
         // 這次（或最近一次）切換的起點與原因
         float fromHz() const { return m_FromHz; }
@@ -460,6 +594,51 @@ namespace xrrate {
 
         const Win& hist(int back) const { return m_Hist[static_cast<size_t>((m_HistHead + kHist - 1 - back) % kHist)]; }
 
+        PanelPath firstPath() const { return (m_EnumUsable || !m_SettingsAvail) ? PanelPath::Runtime : PanelPath::Settings; }
+
+        // 現在在最低一階 1:1（不是開場的那一階），它的一半低於 host 的下限、開場更新率的一半不低於
+        bool floorPossible() const
+        {
+            return m_N >= 2 && m_Div == 1 && m_WantHalfUntilUs == 0 && lowerRung(m_HostHz) <= 0.0f && !sameHz(m_HostHz, m_Rungs[0]) &&
+                   m_HostHz / 2.0f < static_cast<float>(kMinStreamFps) && m_Rungs[0] / 2.0f >= static_cast<float>(kMinStreamFps);
+        }
+
+        // AutoRate 的分頻變了
+        void onDivChanged(uint64_t nowUs)
+        {
+            const int before = m_PrevDiv;
+            m_PrevDiv = m_Div;
+            if (m_Div == 2) {
+                if (m_WantHalfUntilUs != 0) {
+                    m_WantHalfUntilUs = 0;
+                    m_OnFloor = true;
+                }
+                return;
+            }
+            if (before != 2) {
+                return;
+            }
+            // 半速 → 全速。半速時量到的 QP 是「每張的位元兩倍」的值：全速的預估＝＋6。不夠好就馬上降到預估夠好的那一階
+            //（不等 kDownWindows 個視窗；剛升上來的這一刻本來就是一次切換，停留時間也不擋）
+            const int qHalf = m_HistN > 0 ? hist(0).qpX10 : 0;
+            if (m_OnFloor) {
+                m_OnFloor = false;
+                m_FloorExitUs = nowUs;
+            }
+            clearWindows(nowUs);
+            m_SettleUntilUs = (std::max)(m_SettleUntilUs, nowUs + kSwitchSettleUs);
+            if (qHalf > 0 && usable() && !m_Manual && m_State == State::Idle) {
+                const int qFull = qHalf + 60;
+                if (qFull >= kQpDownX10) {
+                    const float to = qualityDownTarget(m_HostHz, qFull);
+                    if (to > 0.0f) {
+                        m_Decision = to;
+                        m_DecisionReason = Reason::QualityDown;
+                    }
+                }
+            }
+        }
+
         float lowerRung(float curHz) const
         {
             for (int i = 0; i < m_N; ++i) {
@@ -492,6 +671,7 @@ namespace xrrate {
             m_State = State::PanelPending;
             m_StateSinceUs = nowUs;
             m_PanelAsked = false;
+            m_AskPath = m_PathProven ? m_PanelPath : firstPath();
         }
 
         void finishSwitch(uint64_t nowUs)
@@ -500,12 +680,24 @@ namespace xrrate {
             if (m_Cause == Reason::Follow) {
                 ++m_Follows;
             }
+            else if (m_Cause == Reason::Test) {
+                ++m_Tests;  // dev 的時間表：不算升降，不動試升的等待
+            }
+            else if (m_Cause == Reason::FloorDown) {
+                // 進底的前半（面板與 host 回到開場的更新率）完成：接著要 AutoRate 送降半速
+                ++m_Floors;
+                const bool flap = m_FloorExitUs != 0 && nowUs - m_FloorExitUs < kFloorFlapUs;
+                m_FloorFlaps += flap ? 1u : 0u;
+                m_WantHalf = flap ? 2 : 1;
+                m_WantHalfUntilUs = nowUs + kWantHalfUs;
+                m_ProbeUntilUs = 0;
+            }
             else if (down) {
                 ++m_Downs;
                 // 升上去沒多久又降＝試升失敗：下一次等更久
                 if (m_ProbeUntilUs != 0 && nowUs < m_ProbeUntilUs) {
                     ++m_UpFails;
-                    m_UpDwellUs = (std::min)(m_UpDwellUs * 2, kUpDwellMaxUs);
+                    m_UpDwellUs = (std::min)((std::max)(m_UpDwellUs, upDwellStart()) * 2, kUpDwellMaxUs);
                 }
                 m_ProbeUntilUs = 0;
             }
@@ -579,13 +771,13 @@ namespace xrrate {
             // 撐過試升：下次從頭等
             if (m_ProbeUntilUs != 0 && nowUs >= m_ProbeUntilUs) {
                 m_ProbeUntilUs = 0;
-                m_UpDwellUs = kUpDwellStartUs;
+                m_UpDwellUs = upDwellStart();
             }
-            if (!usable() || m_State != State::Idle || m_Div != 1 || m_Decision > 0.0f) {
+            if (!usable() || m_Manual || m_State != State::Idle || m_Div != 1 || m_Decision > 0.0f || m_WantHalfUntilUs != 0) {
                 return;
             }
             // 降：最近 kDownWindows 個視窗裡至少 kDownBadWindows 個 QP ≥ 門檻（沒有 QP 的視窗不算壞）
-            if (m_HistN >= kDownWindows && nowUs - m_SwitchUs >= kDownDwellUs) {
+            if (m_HistN >= kDownWindows && nowUs - m_SwitchUs >= downDwell()) {
                 int bad = 0;
                 int sum = 0;
                 for (int i = 0; i < kDownWindows; ++i) {
@@ -604,7 +796,7 @@ namespace xrrate {
                 }
             }
             // 升：等滿 upDwell，最近 kUpWindows 個視窗都平靜；有 QP 時用最差的那個視窗預估
-            if (m_HistN >= kUpWindows && nowUs - m_SwitchUs >= m_UpDwellUs) {
+            if (m_HistN >= kUpWindows && nowUs - m_SwitchUs >= (std::max)(m_UpDwellUs, upDwellStart())) {
                 int worst = 0;
                 bool haveAll = true;
                 for (int i = 0; i < kUpWindows; ++i) {
@@ -633,6 +825,17 @@ namespace xrrate {
         bool m_HostRefused = false;
         bool m_PanelAsked = false;
         bool m_JustSwitched = false;
+        bool m_SettingsAvail = false;   // 呼叫端有設定途徑
+        bool m_EnumUsable = false;      // runtime 列舉到開場值以外的更新率
+        bool m_PathProven = false;      // m_PanelPath 這條途徑真的把面板換過
+        bool m_Manual = false;
+        bool m_OnFloor = false;
+        PanelPath m_PanelPath = PanelPath::Runtime;
+        PanelPath m_AskPath = PanelPath::Runtime;  // 這一次（或最近一次）要求走的途徑
+        int m_PrevDiv = 1;
+        int m_WantHalf = 0;
+        uint64_t m_WantHalfUntilUs = 0;
+        uint64_t m_FloorExitUs = 0;
         State m_State = State::Idle;
         std::array<float, kMaxRungs> m_Rungs {};
         int m_N = 0;
@@ -672,6 +875,7 @@ namespace xrrate {
         Reason m_DecisionReason = Reason::Query;
 
         uint32_t m_Downs = 0, m_Ups = 0, m_Follows = 0, m_UpFails = 0, m_PanelFails = 0, m_HostRefusals = 0;
+        uint32_t m_Floors = 0, m_FloorFlaps = 0, m_Tests = 0;
     };
 
 }  // namespace xrrate

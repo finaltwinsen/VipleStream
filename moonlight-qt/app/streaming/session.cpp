@@ -4287,6 +4287,7 @@ bool Session::createXrContext(bool isRebuild, QString* error)
     // §VR-RATE-HZ（2026-12-05）：「自動」的場次先降頭盔面板的更新率（host 的 SteamVR 與串流跟著換），降到最低一階才輪到
     // 半速。固定全速、手動半速的場次不作用
     xo.pcvrRateHz = xo.pcvrRateAuto;
+    xo.pcvrTestPanelHz = xo.pcvrRateHz ? m_Preferences->vrTestPanelHz : QString();  // §VR-RATE-HZ-SETTING（dev）
     // §VR-BUFFER：頭盔端多緩衝一格吸收到達抖動（設定 vrbufferframes，預設 1）。2.0.25 加了設定與 XR 端，這裡一直漏接，
     // 緩衝實際上從沒開過——遠端（行動網路，到達抖動約 10 ms＞一格 8.3 ms）每 10 s 約 200 張重複＋200 張跳過（2026-11-04）
     // §VR-BUFFER-AUTO（11-04）：自動時 swapchain 照最多 2 格配置，實際深度由 XrVideo 依重複幀在 1、2 之間切換

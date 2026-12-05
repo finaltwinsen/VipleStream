@@ -844,6 +844,11 @@ void StreamCommandLineParser::parse(const QStringList &args, StreamingPreference
                           "to check the host side of the automatic refresh-rate ladder without a headset. Comma-separated <Hz>@<seconds after "
                           "tracking starts>, for example 90@20,72@40,144@60 (60-240 Hz; the host refuses rates above the one the session started "
                           "with). The host's replies are logged as [VIPLE-VR-HZ]. Not saved.");
+    parser.addValueOption("vr-test-panel-hz", "(dev) PCVR on a headset, automatic frame rate only: switch the headset panel's refresh rate "
+                          "mid-session on a schedule, through the same path as the automatic refresh-rate ladder (panel first, then the host), "
+                          "with the ladder's own decisions turned off for the session. Comma-separated <Hz>@<seconds after the ladder is armed>, "
+                          "or floor@<seconds> for the step below the lowest rate (session rate at half rate), for example "
+                          "90@30,72@70,floor@110,144@160. Logged as [VIPLE-VR-HZ]. Not saved.");
     parser.addValueOption("vr-puppet", "(dev) PCVR with --vr-emulate: the head and both controllers (pose, buttons, sticks) follow this text "
                           "file, re-read every 50 ms, to operate a VR game's menus unattended. See vrsynthetic.h for the format. Not saved.");
     parser.addValueOption("vr-fake-battery", "(dev) headset: pretend the battery is at this percentage (0-100) and not charging, to check the "
@@ -1426,6 +1431,25 @@ void StreamCommandLineParser::parse(const QStringList &args, StreamingPreference
                                      "for example 90@20,72@40,144@60: %1").arg(plan));
         }
         preferences->vrTestHz = plan;
+    }
+    if (parser.isSet("vr-test-panel-hz")) {
+        // §VR-RATE-HZ-SETTING（dev）：<Hz>@<秒> 或 floor@<秒>，逗號分隔
+        const QString plan = parser.value("vr-test-panel-hz");
+        const QStringList items = plan.split(QLatin1Char(','), Qt::SkipEmptyParts);
+        bool planOk = !items.isEmpty() && items.size() <= 32;
+        for (const QString& item : items) {
+            const QStringList kv = item.split(QLatin1Char('@'));
+            bool hzOk = false, secOk = false;
+            const int hz = kv.size() == 2 ? kv[0].toInt(&hzOk) : 0;
+            const double sec = kv.size() == 2 ? kv[1].toDouble(&secOk) : -1.0;
+            const bool floorStep = kv.size() == 2 && kv[0] == QLatin1String("floor");
+            planOk = planOk && secOk && sec >= 5.0 && sec <= 3600.0 && (floorStep || (hzOk && hz >= 72 && hz <= 240));
+        }
+        if (!planOk) {
+            parser.showError(QString("vr-test-panel-hz must be a comma-separated list of <Hz>@<seconds> or floor@<seconds>, 72-240 Hz and "
+                                     "5-3600 s, for example 90@30,72@70,floor@110,144@160: %1").arg(plan));
+        }
+        preferences->vrTestPanelHz = plan;
     }
     preferences->vrHalfRate = parser.getToggleOptionValue("vr-half-rate", preferences->vrHalfRate);
     preferences->vrRateAuto = parser.getToggleOptionValue("vr-rate-auto", preferences->vrRateAuto);

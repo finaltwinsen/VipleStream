@@ -1,6 +1,7 @@
 // VipleStream 2.0 §VR-RATE-HZ（2026-12-05）：自動降面板更新率的純邏輯單元測試（不連 Qt、不連 OpenXR）。
 // 測 streaming/xr/xrratehz.h 的 xrrate::HzLadder，以及它和 xrrate::AutoRate（半速）接在一起時誰負責降。
 // 建置：g++ -std=c++17 -I../../app ratehz_test.cpp -o ratehz_test（見 build.sh）
+#include "streaming/xr/xrpanelsetting.h"
 #include "streaming/xr/xrrateauto.h"
 #include "streaming/xr/xrratehz.h"
 
@@ -10,6 +11,7 @@
 
 using xrrate::AutoRate;
 using xrrate::HzLadder;
+using xrrate::PanelSettingText;
 
 static int g_Fail = 0;
 static int g_Checks = 0;
@@ -35,6 +37,7 @@ struct Event {
     float hz;
     HzLadder::Reason reason;
     bool retry;
+    HzLadder::PanelPath path = HzLadder::PanelPath::Runtime;
 };
 
 // 模擬頭盔（面板）＋host：每 10 ms 跑一步
@@ -52,6 +55,14 @@ struct Sim {
     bool panelAccepts = true;     // runtime 當場接受要求
     bool panelSwitches = true;    // 接受之後面板真的會換
     uint64_t panelDelayUs = 300 * kMs;
+    // §VR-RATE-HZ-SETTING：第二條途徑（SteamVR 的每個程式設定）
+    bool settingsPath = false;       // 呼叫端有這條途徑
+    bool settingsWrites = true;      // 寫得進去（false＝稍後回報失敗）
+    bool settingsSwitches = true;    // 寫進去之後面板真的會換
+    uint64_t settingsDelayUs = 9 * kSec;
+    bool manual = false;
+    bool settingsFailPending = false;
+    uint64_t settingsFailAtUs = 0;
     uint64_t hostDelayUs = 60 * kMs;
     std::function<int(float)> qpAt = [](float) { return 200; };  // host 在某個更新率下回報的 QP×10
     bool calm = true;
@@ -73,12 +84,16 @@ struct Sim {
     void start(const float* rates, int n, float startHz)
     {
         panelHz = hostHz = hostMaxHz = startHz;
-        ladder.configure(rates, n, startHz, nowUs);
+        ladder.configure(rates, n, startHz, nowUs, settingsPath, manual);
     }
 
     void step()
     {
         nowUs += 10 * kMs;
+        if (settingsFailPending && nowUs >= settingsFailAtUs) {
+            settingsFailPending = false;
+            ladder.onPanelRequestResult(false, nowUs);
+        }
         if (panelPendingHz > 0.0f && nowUs >= panelAtUs) {
             panelHz = panelPendingHz;
             panelPendingHz = 0.0f;
@@ -102,8 +117,19 @@ struct Sim {
         if (a.kind == HzLadder::Action::Kind::None) {
             return;
         }
-        events.push_back(Event {nowUs, a.kind, a.hz, a.reason, a.retry});
-        if (a.kind == HzLadder::Action::Kind::RequestPanel) {
+        events.push_back(Event {nowUs, a.kind, a.hz, a.reason, a.retry, a.path});
+        if (a.kind == HzLadder::Action::Kind::RequestPanel && a.path == HzLadder::PanelPath::Settings) {
+            ladder.onPanelRequestResult(true, nowUs);  // 非同步：先算送出
+            if (!settingsWrites) {
+                settingsFailPending = true;
+                settingsFailAtUs = nowUs + 50 * kMs;
+            }
+            else if (settingsSwitches) {
+                panelPendingHz = a.hz;
+                panelAtUs = nowUs + settingsDelayUs;
+            }
+        }
+        else if (a.kind == HzLadder::Action::Kind::RequestPanel) {
             ladder.onPanelRequestResult(panelAccepts, nowUs);
             if (panelAccepts && panelSwitches) {
                 panelPendingHz = a.hz;
@@ -620,7 +646,8 @@ void testRepeatDownWithAutoRate()
     // 又變差：90 → 72（每 25 格掉一格：90 Hz 每 15 秒 54 格）
     runSlots(60 * kSec, 25);
     CHECK(s.ladder.hostHz() == 72.0f && rateRequests == 0, "90 -> 72 (host %.0f)", s.ladder.hostHz());
-    // 還是差：已經最低一階 → AutoRate 自己降半速（host 會不會接受是另一回事）
+    // 還是差：已經最低一階 → 這個測試的迴圈沒有接「底」（floorWanted／requestFloor，見 testFloor），降半速的要求照舊送出
+    //（host 會不會接受是另一回事）
     CHECK(!s.ladder.ownsDown(), "bottom rung");
     runSlots(60 * kSec, 20);
     CHECK(rateRequests == 1 && rate.div() == 2, "at the bottom the half-rate request goes out (requests %d div %d)", rateRequests, rate.div());
@@ -731,6 +758,321 @@ void testHalfRateRefusalClearedByRateChange()
 
 }  // namespace
 
+// ── §VR-RATE-HZ-SETTING（第二輪）──────────────────────────────────────────────────────────────────────────────
+
+int panelRequests(const Sim& s, HzLadder::PanelPath path)
+{
+    int n = 0;
+    for (const Event& e : s.events) {
+        n += (e.kind == HzLadder::Action::Kind::RequestPanel && e.path == path) ? 1 : 0;
+    }
+    return n;
+}
+
+// Steam Frame：runtime 只列舉目前值、有設定途徑 → 直接走設定途徑，不問 runtime；面板 9 秒後才換，照樣完成
+void testSettingsPathFirstWhenOnlyCurrentRateListed()
+{
+    Sim s;
+    const float listed[] = {144.0f};
+    s.settingsPath = true;
+    s.panelAccepts = false;  // runtime 會拒絕（不該被問到）
+    s.qpAt = [](float hz) { return hz > 130.0f ? 369 : hz > 100.0f ? 340 : hz > 80.0f ? 300 : 240; };
+    s.start(listed, 1, 144.0f);
+    CHECK(s.ladder.slowPanel() && s.ladder.panelPath() == HzLadder::PanelPath::Settings, "first choice is the setting path");
+    CHECK(s.ladder.downDwell() == HzLadder::kDownDwellSlowUs && s.ladder.upDwellUs() == HzLadder::kUpDwellSlowStartUs, "slow dwell");
+    s.run(90 * kSec);
+    CHECK(panelRequests(s, HzLadder::PanelPath::Runtime) == 0 && panelRequests(s, HzLadder::PanelPath::Settings) == 1,
+          "runtime %d setting %d", panelRequests(s, HzLadder::PanelPath::Runtime), panelRequests(s, HzLadder::PanelPath::Settings));
+    CHECK(s.ladder.hostHz() == 72.0f && s.hostHz == 72.0f && s.panelHz == 72.0f && s.ladder.downs() == 1, "144 -> 72 through the setting");
+    CHECK(!s.ladder.panelUnavailable() && s.ladder.usable(), "still usable");
+    // host 的要求在面板真的換了之後才送（9 秒）
+    uint64_t panelAt = 0, hostAt = 0;
+    for (const Event& e : s.events) {
+        if (e.kind == HzLadder::Action::Kind::RequestPanel && panelAt == 0) {
+            panelAt = e.atUs;
+        }
+        if (e.kind == HzLadder::Action::Kind::SendHost && e.reason != HzLadder::Reason::Query && hostAt == 0) {
+            hostAt = e.atUs;
+        }
+    }
+    CHECK(hostAt >= panelAt + s.settingsDelayUs, "host asked %llu ms after the panel request",
+          static_cast<unsigned long long>((hostAt - panelAt) / 1000));
+}
+
+// runtime 列舉到別的值但當場拒絕 → 改走設定途徑再問一次
+void testRuntimeRefusedFallsBackToSetting()
+{
+    Sim s;
+    const float listed[] = {144.0f, 90.0f, 72.0f};
+    s.settingsPath = true;
+    s.panelAccepts = false;
+    s.qpAt = [](float hz) { return hz > 130.0f ? 369 : 240; };
+    s.start(listed, 3, 144.0f);
+    CHECK(!s.ladder.slowPanel(), "runtime first when it lists other rates");
+    s.run(90 * kSec);
+    CHECK(panelRequests(s, HzLadder::PanelPath::Runtime) == 1 && panelRequests(s, HzLadder::PanelPath::Settings) == 1, "one of each");
+    CHECK(s.ladder.hostHz() == 72.0f && s.panelHz == 72.0f && s.ladder.slowPanel(), "switched through the setting; path remembered");
+    CHECK(s.ladder.panelFails() == 0, "not counted as a panel failure");
+}
+
+// runtime 接受了要求但面板沒動（4 秒）→ 改走設定途徑
+void testRuntimeIgnoredFallsBackToSetting()
+{
+    Sim s;
+    const float listed[] = {144.0f, 90.0f, 72.0f};
+    s.settingsPath = true;
+    s.panelSwitches = false;
+    s.qpAt = [](float hz) { return hz > 130.0f ? 369 : 240; };
+    s.start(listed, 3, 144.0f);
+    s.run(100 * kSec);
+    uint64_t rt = 0, st = 0;
+    for (const Event& e : s.events) {
+        if (e.kind == HzLadder::Action::Kind::RequestPanel) {
+            (e.path == HzLadder::PanelPath::Runtime ? rt : st) = e.atUs;
+        }
+    }
+    CHECK(rt != 0 && st != 0 && st - rt >= HzLadder::kPanelTimeoutUs && st - rt < HzLadder::kPanelTimeoutUs + kSec,
+          "setting asked %llu ms after the runtime request", static_cast<unsigned long long>((st - rt) / 1000));
+    CHECK(s.ladder.hostHz() == 72.0f && s.panelHz == 72.0f, "switched");
+}
+
+// 設定寫進去了但面板 20 秒沒換（id 對錯程式之類）→ 這一場的面板換不了：要求改回去，之後是原本的半速行為
+void testSettingTimeout()
+{
+    Sim s;
+    const float listed[] = {144.0f};
+    s.settingsPath = true;
+    s.settingsSwitches = false;
+    s.qpAt = [](float hz) { return hz > 130.0f ? 369 : 240; };
+    s.start(listed, 1, 144.0f);
+    s.run(120 * kSec);
+    CHECK(s.ladder.panelUnavailable() && s.ladder.panelFails() == 1 && !s.ladder.usable(), "panel unavailable after the timeout");
+    CHECK(s.hostChangeRequests() == 0, "host never asked");
+    // 兩筆設定途徑的要求：72、然後改回 144
+    int n = 0;
+    float last = 0.0f;
+    uint64_t first = 0, second = 0;
+    for (const Event& e : s.events) {
+        if (e.kind == HzLadder::Action::Kind::RequestPanel) {
+            ++n;
+            last = e.hz;
+            (n == 1 ? first : second) = e.atUs;
+        }
+    }
+    CHECK(n == 2 && last == 144.0f, "asked back to 144 through the setting (n=%d last=%.0f)", n, last);
+    CHECK(second - first >= HzLadder::kPanelSettingsTimeoutUs, "waited the long timeout (%llu ms)",
+          static_cast<unsigned long long>((second - first) / 1000));
+    CHECK(s.ladder.state() == HzLadder::State::Idle, "idle again");
+}
+
+// 設定寫不進去（vrcmd 失敗）→ 面板沒動過：停用，不要求 host
+void testSettingWriteFails()
+{
+    Sim s;
+    const float listed[] = {144.0f};
+    s.settingsPath = true;
+    s.settingsWrites = false;
+    s.qpAt = [](float hz) { return hz > 130.0f ? 369 : 240; };
+    s.start(listed, 1, 144.0f);
+    s.run(90 * kSec);
+    CHECK(s.ladder.panelUnavailable() && s.ladder.panelFails() == 1 && s.hostChangeRequests() == 0, "disabled after the failed write");
+    CHECK(s.ladder.state() == HzLadder::State::Idle && s.ladder.hostHz() == 144.0f, "nothing changed");
+}
+
+// 走設定途徑的場次停留久一點：切完 30 秒內不再降
+void testSlowPathDwell()
+{
+    Sim s;
+    const float listed[] = {144.0f};
+    s.settingsPath = true;
+    // 144 很糊、90 也還是糊（但預估 90 夠）→ 先到 90，再到 72
+    s.qpAt = [](float hz) { return hz > 130.0f ? 310 : hz > 80.0f ? 330 : 240; };
+    s.start(listed, 1, 144.0f);
+    s.run(200 * kSec);
+    std::vector<uint64_t> done;
+    std::vector<uint64_t> asked;
+    for (const Event& e : s.events) {
+        if (e.kind == HzLadder::Action::Kind::SendHost && e.reason == HzLadder::Reason::QualityDown && !e.retry) {
+            done.push_back(e.atUs);
+        }
+        if (e.kind == HzLadder::Action::Kind::RequestPanel) {
+            asked.push_back(e.atUs);
+        }
+    }
+    CHECK(done.size() == 2 && asked.size() == 2 && s.ladder.hostHz() == 72.0f, "two steps down (%zu), host %.0f", done.size(), s.ladder.hostHz());
+    if (done.size() == 2 && asked.size() == 2) {
+        CHECK(asked[1] - done[0] >= HzLadder::kDownDwellSlowUs, "second step %llu ms after the first finished",
+              static_cast<unsigned long long>((asked[1] - done[0]) / 1000));
+    }
+}
+
+// 底：72 Hz 1:1 還有重複格 → 回 144 Hz、host 換好之後降半速；線路好了 AutoRate 升回全速時用半速的 QP 預估，馬上降到合適的一階
+void testFloor()
+{
+    Sim s;
+    const float listed[] = {144.0f};
+    s.settingsPath = true;
+    s.settingsDelayUs = 3 * kSec;
+    s.qpAt = [&s](float hz) { return s.div == 2 ? 250 : hz > 130.0f ? 369 : hz > 100.0f ? 340 : hz > 80.0f ? 300 : 240; };
+    s.start(listed, 1, 144.0f);
+    s.run(90 * kSec);
+    CHECK(s.ladder.hostHz() == 72.0f, "quality: 144 -> 72 first");
+    CHECK(s.ladder.floorWanted() && !s.ladder.ownsDown(), "at the lowest step the floor is the next move");
+    AutoRate rate;
+    int rateDown = 0, rateUp = 0, hostRefusedHalf = 0;
+    uint64_t lastSlotUs = s.nowUs;
+    uint32_t slot = 0;
+    const auto runSlots = [&](uint64_t us, int badEvery) {
+        const uint64_t end = s.nowUs + us;
+        while (s.nowUs < end) {
+            s.step();
+            const uint64_t periodUs = static_cast<uint64_t>(1e6 / s.panelHz);
+            while (lastSlotUs + periodUs <= s.nowUs) {
+                lastSlotUs += periodUs;
+                ++slot;
+                // 半速、或面板比串流快（切換中）時每張顯示兩格是預期中的：只在 1:1 時照 badEvery 掉格
+                const bool oneToOne = s.div == 1 && HzLadder::sameHz(s.panelHz, s.hostHz);
+                const bool newFrame = oneToOne ? (badEvery == 0 || (slot % static_cast<uint32_t>(badEvery)) != 0) : (slot % 2u) == 0;
+                rate.onSlot(newFrame, lastSlotUs);
+                if (s.ladder.ownsDown()) {
+                    if (rate.takeDownDecision() != AutoRate::Reason::None) {
+                        s.ladder.requestRepeatDown(lastSlotUs);
+                    }
+                }
+                else if (s.ladder.floorWanted()) {
+                    if (rate.takeDownDecision() != AutoRate::Reason::None) {
+                        s.ladder.requestFloor(lastSlotUs);
+                    }
+                }
+                else if (s.ladder.holdsDown()) {
+                    (void) rate.takeDownDecision();
+                }
+                if (s.ladder.takeSwitched()) {
+                    rate.noteRateChanged(lastSlotUs);
+                }
+                if (const int w = s.ladder.takeWantHalf(); w != 0) {
+                    rate.forceDown(w == 2);
+                }
+                const AutoRate::Request r = rate.poll(lastSlotUs);
+                if (r.div != 0 && !r.retry) {
+                    // host：分頻後低於 45 fps 就拒絕
+                    const bool ok = s.hostHz / static_cast<float>(r.div) >= 45.0f;
+                    hostRefusedHalf += ok ? 0 : 1;
+                    rate.onApplied(r.div, ok, lastSlotUs);
+                    if (ok) {
+                        (r.div == 2 ? rateDown : rateUp)++;
+                        s.div = r.div;
+                    }
+                }
+            }
+        }
+    };
+    // 72 Hz 每 20 格掉一格（每 15 秒 54 格）
+    for (int i = 0; i < 80 && !s.ladder.onFloor(); ++i) {
+        runSlots(kSec, 20);
+    }
+    CHECK(s.ladder.floors() == 1 && s.ladder.hostHz() == 144.0f && s.panelHz == 144.0f && s.hostHz == 144.0f,
+          "floor: back at 144 (floors %u host %.0f panel %.0f)", s.ladder.floors(), s.ladder.hostHz(), s.panelHz);
+    CHECK(rateDown == 1 && rate.div() == 2 && hostRefusedHalf == 0, "then half rate, never refused (down %d refused %d)", rateDown, hostRefusedHalf);
+    CHECK(s.ladder.onFloor(), "on the floor");
+    // 在底：階梯不動（QP 25 的半速，預估全速 31）
+    const size_t n = s.events.size();
+    runSlots(30 * kSec, 0);
+    CHECK(s.events.size() == n && rate.div() == 2, "ladder idle on the floor");
+    // 線路乾淨一陣子 → AutoRate 升回全速 → 階梯用半速的 QP（25＋6＝31）馬上決定降到預估夠好的一階（90：31−4.1＝26.9）
+    runSlots(120 * kSec, 0);
+    CHECK(rateUp == 1 && rate.div() == 1 && !s.ladder.onFloor(), "left the floor (ups %d)", rateUp);
+    CHECK(s.ladder.hostHz() == 90.0f && s.panelHz == 90.0f, "straight to the step the half-rate QP predicts (host %.0f)", s.ladder.hostHz());
+}
+
+// 開場更新率的一半也低於下限（72 Hz 開場只有一階；90 Hz 開場：90／72，底＝90 Hz 半速 45 fps 可以）
+void testFloorConditions()
+{
+    {
+        Sim s;
+        s.settingsPath = true;
+        s.start(nullptr, 0, 90.0f);
+        s.qpAt = [](float hz) { return hz > 80.0f ? 369 : 240; };
+        s.run(90 * kSec);
+        CHECK(s.ladder.hostHz() == 72.0f && s.ladder.floorWanted(), "90 Hz session: floor is 90 Hz at half rate (45 fps)");
+    }
+    {
+        Sim s;
+        s.settingsPath = true;
+        s.start(nullptr, 0, 144.0f);
+        s.run(30 * kSec);
+        CHECK(!s.ladder.floorWanted() && s.ladder.ownsDown(), "not at the lowest step: normal step down");
+        s.div = 2;
+        s.run(kSec);
+        CHECK(!s.ladder.floorWanted() && !s.ladder.ownsDown(), "half rate: neither");
+    }
+}
+
+// dev 的時間表：自動的判斷不作用，forceSwitch／forceFloor 走同一條路徑
+void testManualSchedule()
+{
+    Sim s;
+    const float listed[] = {144.0f};
+    s.settingsPath = true;
+    s.manual = true;
+    s.settingsDelayUs = 2 * kSec;
+    s.qpAt = [](float) { return 369; };  // 畫質很差也不自己動
+    s.start(listed, 1, 144.0f);
+    s.run(120 * kSec);
+    CHECK(s.hostChangeRequests() == 0 && panelRequests(s, HzLadder::PanelPath::Settings) == 0, "no automatic switch");
+    CHECK(!s.ladder.ownsDown() && !s.ladder.floorWanted() && s.ladder.holdsDown(), "AutoRate's half-rate decisions are held");
+    CHECK(s.ladder.forceSwitch(90.0f, s.nowUs), "forced 90");
+    CHECK(!s.ladder.forceSwitch(72.0f, s.nowUs), "busy");
+    s.run(10 * kSec);
+    CHECK(s.ladder.hostHz() == 90.0f && s.panelHz == 90.0f, "at 90");
+    CHECK(s.ladder.downs() == 0 && s.ladder.ups() == 0, "not counted as an automatic step");
+    CHECK(!s.ladder.forceFloor(s.nowUs), "floor only from the lowest step");
+    CHECK(s.ladder.forceSwitch(72.0f, s.nowUs), "forced 72");
+    s.run(10 * kSec);
+    CHECK(s.ladder.forceFloor(s.nowUs), "forced floor");
+    s.run(10 * kSec);
+    CHECK(s.ladder.hostHz() == 144.0f && s.ladder.takeWantHalf() == 1 && !s.ladder.holdsDown(), "back at 144, half rate wanted");
+    s.div = 2;
+    s.run(kSec);
+    CHECK(s.ladder.onFloor(), "on the floor");
+}
+
+void testPanelSettingText()
+{
+    // 非 Steam 捷徑：高 32 位元是捷徑 id、種類 2
+    const unsigned long long shortcut = (3000000001ull << 32) | 0x02000000ull;
+    CHECK(PanelSettingText::appKeyFromEnv(std::to_string(shortcut).c_str(), "0") == "steam.app.3000000001", "shortcut id");
+    CHECK(PanelSettingText::appKeyFromEnv("620980", nullptr) == "steam.app.620980", "steam app id");
+    CHECK(PanelSettingText::appKeyFromEnv(nullptr, "620980") == "steam.app.620980", "SteamAppId fallback");
+    CHECK(PanelSettingText::appKeyFromEnv(nullptr, nullptr).empty() && PanelSettingText::appKeyFromEnv("0", "0").empty(), "none");
+    CHECK(PanelSettingText::appKeyFromEnv("abc", "x").empty() && PanelSettingText::appKeyFromEnv("12 34", nullptr).empty(), "garbage");
+    double v = 0.0;
+    CHECK(PanelSettingText::parseFloatReply("steam.app.5.preferredRefreshRate=144.000000\n", "steam.app.5.preferredRefreshRate", &v) && v == 144.0,
+          "reply parsed (%f)", v);
+    CHECK(PanelSettingText::parseFloatReply("noise\nsteam.app.5.preferredRefreshRate=90.000008\n", "steam.app.5.preferredRefreshRate", &v) &&
+              PanelSettingText::sameHz(v, 90.0),
+          "second line");
+    CHECK(!PanelSettingText::parseFloatReply("", "steam.app.5.preferredRefreshRate", &v), "missing setting prints nothing");
+    CHECK(!PanelSettingText::parseFloatReply("steam.app.55.preferredRefreshRate=90\n", "steam.app.5.preferredRefreshRate", &v), "other key");
+    CHECK(!PanelSettingText::parseFloatReply("xsteam.app.5.preferredRefreshRate=90\n", "steam.app.5.preferredRefreshRate", &v), "not at line start");
+    const char* vrpath = "{\n\t\"config\" : \n\t[\n\t\t\"/home/u/.config/openvr/config\"\n\t],\n\t\"runtime\" : \n\t[\n\t\t\"/opt/steamvr\"\n\t],\n\t\"version\" : 1\n}";
+    CHECK(PanelSettingText::runtimeDirFromVrpath(vrpath) == "/opt/steamvr", "runtime dir");
+    CHECK(PanelSettingText::runtimeDirFromVrpath("{\"runtime\" : null}").empty() && PanelSettingText::runtimeDirFromVrpath("{}").empty() &&
+              PanelSettingText::runtimeDirFromVrpath("{\"runtime\":[\"relative/dir\"]}").empty(),
+          "bad vrpath");
+    long pid = 0;
+    std::string key;
+    double hz = 0.0;
+    CHECK(PanelSettingText::decodeMarker(PanelSettingText::encodeMarker(4321, "steam.app.3000000001", 144.0), &pid, &key, &hz) && pid == 4321 &&
+              key == "steam.app.3000000001" && hz == 144.0,
+          "marker round trip");
+    CHECK(!PanelSettingText::decodeMarker("4321\nsteam.app.1\n", &pid, &key, &hz), "no value");
+    CHECK(!PanelSettingText::decodeMarker("4321\nsteamvr\n144\n", &pid, &key, &hz), "not an app key");
+    CHECK(!PanelSettingText::decodeMarker("4321\nsteam.app.1; rm\n144\n", &pid, &key, &hz), "key with other characters");
+    CHECK(!PanelSettingText::decodeMarker("4321\nsteam.app.1\n1000\n", &pid, &key, &hz), "value out of range");
+    CHECK(!PanelSettingText::decodeMarker("0\nsteam.app.1\n144\n", &pid, &key, &hz) && !PanelSettingText::decodeMarker("", &pid, &key, &hz), "bad pid");
+}
+
 int main()
 {
     testRungs();
@@ -755,6 +1097,16 @@ int main()
     testPanelLockedStillReachesHalfRate();
     testTakeDownDecision();
     testHalfRateRefusalClearedByRateChange();
+    testSettingsPathFirstWhenOnlyCurrentRateListed();
+    testRuntimeRefusedFallsBackToSetting();
+    testRuntimeIgnoredFallsBackToSetting();
+    testSettingTimeout();
+    testSettingWriteFails();
+    testSlowPathDwell();
+    testFloor();
+    testFloorConditions();
+    testManualSchedule();
+    testPanelSettingText();
     std::printf("%s: %d checks, %d failed\n", g_Fail == 0 ? "PASS" : "FAIL", g_Checks, g_Fail);
     return g_Fail == 0 ? 0 : 1;
 }

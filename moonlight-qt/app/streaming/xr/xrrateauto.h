@@ -332,6 +332,20 @@ namespace xrrate {
             return r;
         }
 
+        // §VR-RATE-HZ-SETTING（2026-12-05）：HzLadder 進「底」的最後一步——面板與 host 已經回到開場的更新率，現在直接降半速
+        // （不等重複格的視窗：降的理由是在最低一階量到的）。flap＝從底出來沒多久又回來：當成試升失敗，試升的等待加倍。
+        // 回傳有沒有排進去（停用、正在等回覆、已經半速、host 拒絕過都不排）
+        bool forceDown(bool flap)
+        {
+            if (m_Disabled || m_PendingDiv != 0 || m_Div != 1 || m_DownRefused) {
+                return false;
+            }
+            m_Decision.div = 2;
+            m_Decision.reason = flap ? Reason::ProbeFail : Reason::Down;
+            m_Decision.retry = false;
+            return true;
+        }
+
         // §VR-RATE-HZ：串流的更新率換了（分頻沒變）。舊更新率量到的視窗不能拿來判斷新的，切換那幾秒的重複也不算
         //（和 setDiv 清視窗的那一段同一個道理）；升降的次數、試升的等待都不動
         void noteRateChanged(uint64_t nowUs)

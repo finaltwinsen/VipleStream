@@ -55,6 +55,7 @@
 #include "xrlatchstats.h"  // §VR-LDIAG：xrlatch::Classifier（header-only，不依賴 OpenXR）
 #include "xrphase.h"       // §VR-XRLOOP：相位換算、xrphase::RankScan（header-only，不依賴 OpenXR）
 #include "xrrateauto.h"    // §VR-RATE-AUTO：網路不穩時自動半速（header-only，不依賴 OpenXR）
+#include "xrpanelsetting.h"  // §VR-RATE-HZ-SETTING：用 SteamVR 的每個程式設定換面板更新率（header-only）
 #include "xrratehz.h"      // §VR-RATE-HZ：自動降頭盔面板的更新率（header-only，不依賴 OpenXR）
 #include "xrvrcontrollers.h"
 
@@ -123,6 +124,9 @@ public:
         // 串流跟著換，每個顯示格仍是一張新影像），降到最低一階才輪到半速（xrratehz.h）。要 pcvrRateAuto；
         // runtime 不肯換面板、或 host 不支援時自己停用，行為和沒有這個功能時相同
         bool pcvrRateHz = false;
+        // §VR-RATE-HZ-SETTING（dev，--vr-test-panel-hz）：照時間表切面板更新率，走和自動切換相同的路徑（面板 → host），
+        // 自動的判斷這一場不作用。"90@30,72@70,floor@110,144@150"；要 pcvrRateHz
+        QString pcvrTestPanelHz;
         // §VR-GPU-PRIO（2026-10-29，dev）：XR VkDevice 那條 queue 的全域優先權（0＝驅動預設、1＝high、2＝realtime）
         int gpuQueuePriority = 0;
         // 2026-10-08（§VR-LATE-LATCH）：PCVR 的 frame thread 在 xrWaitFrame 返回後先等這麼久，才挑最新的串流影像交給
@@ -473,6 +477,7 @@ private:
     void requestRefreshLate(double measuredHz);
     // §VR-RATE-HZ（frame thread）：每個顯示格一次，在 AutoRate 送出決定之前（「該降半速」先改成降面板更新率）
     void pcvrRateHzSlot(uint64_t nowUs, uint32_t periodUs);
+    bool pcvrRequestPanelHz(float hz, const char* why, xrrate::HzLadder::PanelPath path);
     // §VR-RATE-HZ（frame thread）：向 runtime 要求面板更新率（XR_FB_display_refresh_rate）；回傳 runtime 有沒有接受
     bool pcvrRequestPanelHz(float hz, const char* why);
 
@@ -732,6 +737,16 @@ private:
     uint32_t m_RateHzTargetKbps = 0;
     uint64_t m_RateHzAskUs = 0;                   // 向 runtime 要求面板更新率的時刻（量切換花多久）
     uint64_t m_RateHzLogUs = 0;
+    // §VR-RATE-HZ-SETTING：改 SteamVR 設定的那條面板途徑（自己的執行緒執行 vrcmd；shutdown() 同步還原）
+    xrrate::PanelSetting m_PanelSetting;
+    uint32_t m_PanelSettingTicket = 0;            // 以下 frame thread
+    struct TestPanelStep {
+        double atSec;
+        float hz;  // 0＝floor（回開場的更新率＋半速）
+    };
+    std::vector<TestPanelStep> m_TestPanelPlan;   // dev 的時間表（configure 時解析）
+    size_t m_TestPanelNext = 0;
+    uint64_t m_TestPanelStartUs = 0;
 
     // §VR-LOGASYNC：10 s 彙總行（[VIPLE-XR] 10s、[VIPLE-VR-LDIAG]、[VIPLE-VR-XRLOOP]、[VIPLE-VR-MTP10] 等）frame thread 只組字串，
     // 由這條佇列的執行緒呼叫 SDL_LogInfo；shutdown() 在 frame thread 結束之後印完剩下的

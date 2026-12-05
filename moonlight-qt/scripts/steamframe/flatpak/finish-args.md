@@ -36,6 +36,11 @@
 | 22 | `--filesystem=/run/softapmanager.socket` | §FRAME-HOTSPOT-PAUSE：經 VPN 的場次，頭盔自己的串流轉接器熱點（wlanap）開著而上面沒有任何裝置時，串流開始送 `teardown` 暫停它、結束時把原來的 `create …` 送回去還原。熱點和外面的 Wi-Fi 共用一顆無線電，開著時每約 30 秒搶走幾秒（11-14 外地實測：碼率卡在 2～4 Mbps；關掉之後 9 Mbps、整場全速）。這是 Steam 設定頁「啟用串流轉接器」開關用的同一個控制通道 | 只暴露這一個 socket（權限 0777，本來任何使用者都能連）。能送的指令是 create／teardown／status／getcreds／streamon／streamoff；`status` 與 `getcreds` 的回覆含熱點的 SSID 與金鑰（沙箱外的任何程式本來就拿得到），程式不把回覆寫進 log | 新增（2026-11-14）；**Frame 已驗證**：沙盒內 connect＋`status` 成功 |
 | 23 | `--filesystem=/run/softapmanager.laststate:ro` | §FRAME-HOTSPOT-PAUSE：softapmanager 自己存的上一則指令（熱點開著時就是那一則 `create …`）。暫停之前讀出來，還原時原樣送回去，不必自己拼欄位。就地改寫、inode 不變，沙箱裡看得到更新 | 只讀；內容含熱點的金鑰（檔案本來就是 0644）。讀到的指令只放在記憶體與資料目錄的 `hotspot-paused`（0600），不寫進 log | 新增（2026-11-14）；**Frame 已驗證**：沙盒內讀得到 |
 
+§VR-RATE-HZ-SETTING（2026-12-05）沒有新增權限：自動降面板更新率在 Steam Frame 上是執行 SteamVR 自己的 `vrcmd`
+（runtime 目錄的 `bin/linuxarm64/`）改這個程式的 `preferredRefreshRate`，它連 vrserver 用的是啟動器為 OpenXR 加的那三條
+（`--filesystem=/opt/steamvr:ro`、`--filesystem=/tmp`、`--device=shm`，§6），不需要 `--talk-name=org.freedesktop.Flatpak`。
+**Frame 已驗證**（沙箱內讀寫都成功）。細節在 `docs/steam_frame_client.md` §15。
+
 `--env=` 原則上只用來**清掉** host 的變數（不變式 7：不以環境變數當使用者設定）。任何功能開關都走 Settings UI 或 CLI 旗標。
 唯一例外是 #19：它不是使用者設定，是 Qt WebEngine 在 Flatpak 內能跑起來的前提（固定值，沒有開關的意義）。
 

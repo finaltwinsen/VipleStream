@@ -534,6 +534,11 @@ bool XrContext::bringUp(int timeoutMs, QString* error)
         return static_cast<long long>(
             std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count());
     };
+    // §VR-RATE-HZ-SETTING：上一次沒還原就結束（被強制結束、當掉）留下的標記 → 先把 SteamVR 的設定改回去，
+    // 這一場才會用使用者原本的面板更新率開場。沒有標記時只是一次 stat
+    if (const std::string recovered = xrrate::PanelSetting::recoverStale(); !recovered.empty()) {
+        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VR-HZ] %s", recovered.c_str());
+    }
     bool ok = createInstance(&err);
     stageMs[0] = sinceMs();
     // §XR-HMD-WAIT：等頭盔的時間以呼叫端給的 timeoutMs 為限（Session 在 main thread 上給 5 s），和後面等 READY 各算各的
@@ -4640,6 +4645,8 @@ void XrContext::pcvrRateSlot(bool newFrame, uint64_t nowUs, uint32_t periodUs, u
         m_RateHzOffLogged = 0;
         m_RateHzHeld = 0;
         m_RateHzAskUs = 0;
+        m_TestPanelPlan.clear();
+        m_TestPanelNext = 0;
         {
             std::lock_guard<std::mutex> lk(m_RateHzMsgMutex);
             m_RateHzMsgN = 0;
@@ -4760,8 +4767,20 @@ const char* rateHzReasonName(xrrate::HzLadder::Reason r)
         case xrrate::HzLadder::Reason::Follow: return "panel refresh rate was changed on the headset";
         case xrrate::HzLadder::Reason::Revert: return "change did not go through, going back";
         case xrrate::HzLadder::Reason::RepeatDown: return "repeated frames (network unstable or headset cannot keep up)";
+        case xrrate::HzLadder::Reason::FloorDown: return "repeated frames at the lowest step: back to the session rate, then half rate";
+        case xrrate::HzLadder::Reason::Test: return "dev schedule";
     }
     return "?";
+}
+
+// host 只認得 VipleVr.h 的那幾個原因（只用來印 log）：新的兩個對到最接近的
+uint8_t rateHzWireReason(xrrate::HzLadder::Reason r)
+{
+    switch (r) {
+        case xrrate::HzLadder::Reason::FloorDown: return VIPLE_VR_HZ_REASON_REPEAT_DOWN;
+        case xrrate::HzLadder::Reason::Test: return VIPLE_VR_HZ_REASON_FOLLOW;
+        default: return static_cast<uint8_t>(r);
+    }
 }
 
 const char* rateHzStateName(xrrate::HzLadder::State s)
@@ -4807,8 +4826,16 @@ void XrContext::onPcvrHzStatus(uint16_t hzX10, uint16_t seq, uint8_t result, uin
     m_RateHzMsgPending.store(m_RateHzMsgN, std::memory_order_release);
 }
 
-bool XrContext::pcvrRequestPanelHz(float hz, const char* why)
+bool XrContext::pcvrRequestPanelHz(float hz, const char* why, xrrate::HzLadder::PanelPath path)
 {
+    if (path == xrrate::HzLadder::PanelPath::Settings) {
+        // §VR-RATE-HZ-SETTING：改 SteamVR 的每個程式設定（自己的執行緒執行，結果在 pcvrRateHzSlot 收）。合成器幾秒後才換面板
+        m_PanelSetting.request(hz, ++m_PanelSettingTicket);
+        m_AsyncLog.postf("[VIPLE-VR-HZ] panel: setting this app's preferred refresh rate in SteamVR to %.1f Hz (%s); "
+                         "the compositor switches the panel a few seconds later (ticket %u)",
+                         static_cast<double>(hz), why, m_PanelSettingTicket);
+        return true;
+    }
     XrResult rr = XR_ERROR_FUNCTION_UNSUPPORTED;
     if (m_HasRefreshRate) {
         auto pfnReq = xrProc<PFN_xrRequestDisplayRefreshRateFB>(m_Instance, "xrRequestDisplayRefreshRateFB");
@@ -4830,7 +4857,8 @@ bool XrContext::pcvrRequestPanelHz(float hz, const char* why)
 void XrContext::pcvrRateHzSlot(uint64_t nowUs, uint32_t periodUs)
 {
     // 一幀兩張影像（§VR-DUAL-EYE）的場次不用：兩台編碼器、兩條節拍，host 那邊還沒有跟著更新率換的路徑
-    if (!(m_RateHzStart > 0.0f) || VrDualEye::active()) {
+    // 結束中（shutdown 已經把面板的設定還原）不再判斷、不再切換
+    if (!(m_RateHzStart > 0.0f) || VrDualEye::active() || m_ShutdownStarted.load(std::memory_order_acquire)) {
         return;
     }
     // 面板現在的更新率：predictedDisplayPeriod 連續 20 格不變（±1%）才算數（切換的那幾格週期會跳）
@@ -4856,10 +4884,30 @@ void XrContext::pcvrRateHzSlot(uint64_t nowUs, uint32_t periodUs)
                 n = 0;
             }
         }
-        m_RateHz.configure(rates, static_cast<int>(n), m_RateHzStart, nowUs);
+        // §VR-RATE-HZ-SETTING：第二條面板途徑（SteamVR 的每個程式設定）可不可用；只查檔案與環境變數
+        std::string settingWhy;
+        const bool settingPath = m_PanelSetting.probe(panelHz, &settingWhy);
+        // dev 的時間表（格式在 commandlineparser.cpp 驗過）
+        m_TestPanelPlan.clear();
+        m_TestPanelNext = 0;
+        m_TestPanelStartUs = nowUs;
+        for (const QString& item : m_Options.pcvrTestPanelHz.split(QLatin1Char(','), Qt::SkipEmptyParts)) {
+            const QStringList kv = item.split(QLatin1Char('@'));
+            if (kv.size() == 2) {
+                m_TestPanelPlan.push_back(TestPanelStep {kv[1].toDouble(), kv[0] == QLatin1String("floor") ? 0.0f : kv[0].toFloat()});
+            }
+        }
+        std::sort(m_TestPanelPlan.begin(), m_TestPanelPlan.end(),
+                  [](const TestPanelStep& x, const TestPanelStep& y) { return x.atSec < y.atSec; });
+        m_RateHz.configure(rates, static_cast<int>(n), m_RateHzStart, nowUs, settingPath, !m_TestPanelPlan.empty());
         m_RateHz.onPanel(panelHz, nowUs);
         m_RateHzConfigured = true;
         m_RateHzLogUs = nowUs;
+        m_AsyncLog.postf("[VIPLE-VR-HZ] panel paths: runtime request %s; SteamVR per-app setting %s (%s); first choice: %s%s",
+                         m_HasRefreshRate ? "present" : "absent", settingPath ? "available" : "not available", settingWhy.c_str(),
+                         m_RateHz.panelPath() == xrrate::HzLadder::PanelPath::Settings ? "setting" : "runtime",
+                         m_TestPanelPlan.empty() ? "" : qUtf8Printable(QString("; dev schedule with %1 step(s) - automatic decisions are off")
+                                                                           .arg(m_TestPanelPlan.size())));
         char rungs[96] = "";
         char listed[160] = "";
         size_t ro = 0, lo = 0;
@@ -4872,7 +4920,40 @@ void XrContext::pcvrRateHzSlot(uint64_t nowUs, uint32_t periodUs)
         m_AsyncLog.postf("[VIPLE-VR-HZ] refresh-rate ladder armed: session %.1f Hz, panel measured %.1f Hz, steps=[%s] Hz "
                          "(runtime lists [%s]%s); lower steps are tried before half rate, half rate only below the lowest step",
                          static_cast<double>(m_RateHzStart), static_cast<double>(panelHz), rungs, listed,
-                         n <= 1 ? " - only the current rate, so the standard panel rates are assumed until the runtime refuses one" : "");
+                         n <= 1 ? " - only the current rate, so the standard panel rates are assumed" : "");
+    }
+
+    // §VR-RATE-HZ-SETTING：設定途徑的結果（另一條執行緒寫的）。寫不進去＝這一次面板不會換
+    {
+        xrrate::PanelSetting::Result pr;
+        if (m_PanelSetting.takeResult(&pr)) {
+            m_AsyncLog.postf("[VIPLE-VR-HZ] panel: SteamVR setting write %s for %.1f Hz in %d ms (ticket %u, reads back %.1f; value before "
+                             "this session %.1f Hz, restored when the session ends)",
+                             pr.ok ? "ok" : "FAILED", static_cast<double>(pr.hz), pr.tookMs, pr.ticket, pr.readBack,
+                             m_PanelSetting.originalHz());
+            if (!pr.ok && pr.ticket == m_PanelSettingTicket) {
+                m_RateHz.onPanelRequestResult(false, nowUs);
+            }
+        }
+    }
+
+    // dev 的時間表：到點就切（上一步還沒做完就等它做完）
+    if (m_TestPanelNext < m_TestPanelPlan.size() && m_RateHz.queried() &&
+        static_cast<double>(nowUs - m_TestPanelStartUs) / 1e6 >= m_TestPanelPlan[m_TestPanelNext].atSec &&
+        m_RateHz.state() == xrrate::HzLadder::State::Idle) {
+        const TestPanelStep step = m_TestPanelPlan[m_TestPanelNext];
+        const bool began = step.hz > 0.0f ? m_RateHz.forceSwitch(step.hz, nowUs) : m_RateHz.forceFloor(nowUs);
+        // 做不了的（已經是那個值、host 不支援、面板換不了、半速中）就跳過，不卡住後面的
+        const bool skip = !began && (m_RateDiv.load(std::memory_order_relaxed) == 1 || step.hz <= 0.0f ||
+                                     static_cast<double>(nowUs - m_TestPanelStartUs) / 1e6 >= step.atSec + 30.0);
+        if (began || skip) {
+            ++m_TestPanelNext;
+            m_AsyncLog.postf("[VIPLE-VR-HZ] dev schedule step %zu/%zu at %.0f s: %s -> %s (host %.1f Hz, panel %.1f Hz, div=%d, usable=%d)",
+                             m_TestPanelNext, m_TestPanelPlan.size(), step.atSec,
+                             step.hz > 0.0f ? qUtf8Printable(QString("%1 Hz").arg(static_cast<double>(step.hz), 0, 'f', 0)) : "floor",
+                             began ? "started" : "skipped", static_cast<double>(m_RateHz.hostHz()), static_cast<double>(m_RateHz.panelHz()),
+                             m_RateDiv.load(std::memory_order_relaxed), m_RateHz.usable() ? 1 : 0);
+        }
     }
 
     // host 的回覆與每秒的狀態
@@ -4928,6 +5009,28 @@ void XrContext::pcvrRateHzSlot(uint64_t nowUs, uint32_t periodUs)
             }
         }
     }
+    else if (m_RateHz.floorWanted()) {
+        // §VR-RATE-HZ-SETTING：已經在最低一階 1:1（它的一半低於 host 的下限）：回開場的更新率、之後串流半速
+        const xrrate::AutoRate::Reason why = m_RateAuto.takeDownDecision();
+        if (why != xrrate::AutoRate::Reason::None) {
+            if (m_RateHz.requestFloor(nowUs)) {
+                m_AsyncLog.postf("[VIPLE-VR-HZ] repeated frames at the lowest step (%s; short repeats last 15 s=%u, headset %u): "
+                                 "%.1f Hz 1:1 -> %.1f Hz at half rate (same frames per second, a late frame costs half as long)",
+                                 why == xrrate::AutoRate::Reason::HeadsetDown ? "headset cannot keep up" : "network unstable",
+                                 m_RateAuto.recentSum(3), m_RateAuto.recentHeadsetSum(3), static_cast<double>(m_RateHz.hostHz()),
+                                 static_cast<double>(m_RateHz.targetHz()));
+            }
+            else {
+                ++m_RateHzHeld;
+            }
+        }
+    }
+    else if (m_RateHz.holdsDown()) {
+        // 正在切換（面板與串流暫時不是 1:1）：這時候量到的重複格不拿來降半速
+        if (m_RateAuto.takeDownDecision() != xrrate::AutoRate::Reason::None) {
+            ++m_RateHzHeld;
+        }
+    }
 
     const uint32_t panelFailsBefore = m_RateHz.panelFails();
     const uint32_t hostRefusalsBefore = m_RateHz.hostRefusals();
@@ -4935,7 +5038,7 @@ void XrContext::pcvrRateHzSlot(uint64_t nowUs, uint32_t periodUs)
     if (a.kind == xrrate::HzLadder::Action::Kind::SendHost) {
         VIPLE_VR_TLV_HZ req{};
         req.hzX10 = static_cast<uint16_t>(std::lround(static_cast<double>(a.hz) * 10.0));
-        req.reason = static_cast<uint8_t>(a.reason);
+        req.reason = rateHzWireReason(a.reason);
         req.seq = a.seq;
         uint8_t tlv[2 + sizeof(req)];
         tlv[0] = VIPLE_VR_C2S_HZ;
@@ -4964,7 +5067,7 @@ void XrContext::pcvrRateHzSlot(uint64_t nowUs, uint32_t periodUs)
                              static_cast<double>(m_RateHz.hostHz()), static_cast<double>(a.hz), rateHzReasonName(a.reason),
                              m_RateHz.lastWindowQpX10() / 10.0, m_RateHzTargetKbps);
         }
-        m_RateHz.onPanelRequestResult(pcvrRequestPanelHz(a.hz, rateHzReasonName(a.reason)), nowUs);
+        m_RateHz.onPanelRequestResult(pcvrRequestPanelHz(a.hz, rateHzReasonName(a.reason), a.path), nowUs);
     }
 
     if (m_RateHz.takeSwitched()) {
@@ -4979,6 +5082,13 @@ void XrContext::pcvrRateHzSlot(uint64_t nowUs, uint32_t periodUs)
                          m_RateHz.follows(), m_RateHz.upFails(), static_cast<unsigned long long>(m_RateHz.upDwellUs() / 1000000ull));
         m_RateHzAskUs = 0;
     }
+    // 進底的最後一步：面板與 host 都回到開場的更新率了，現在降半速（補幀照 §VR-SYNTH-AUTO，分頻套用後才開）
+    if (const int wantHalf = m_RateHz.takeWantHalf(); wantHalf != 0) {
+        const bool queued = m_RateAuto.forceDown(wantHalf == 2);
+        m_AsyncLog.postf("[VIPLE-VR-HZ] floor: host is back at %.1f Hz, asking for half rate now%s%s", static_cast<double>(m_RateHz.hostHz()),
+                         wantHalf == 2 ? " (back at the floor soon after leaving it: the wait before the next try upward is doubled)" : "",
+                         queued ? "" : " - could not queue the request (automatic half rate is off or busy); stays at full rate");
+    }
 
     // 停用或換不了：每個原因只說一次（之後就是原本的 144／半速行為）
     const auto offOnce = [this](uint32_t bit, const char* text) {
@@ -4992,7 +5102,11 @@ void XrContext::pcvrRateHzSlot(uint64_t nowUs, uint32_t periodUs)
                                        : "host did not answer the refresh-rate query (host too old?)");
     }
     if (m_RateHz.panelFails() != panelFailsBefore) {
-        offOnce(2u, "the headset runtime did not change the panel refresh rate (request refused, or the display period did not follow within 4 s)");
+        offOnce(2u, m_RateHz.settingsPathAvailable()
+                        ? "the panel refresh rate did not change (runtime request refused or ignored, and the display period did not follow the "
+                          "SteamVR setting within 20 s)"
+                        : "the headset runtime did not change the panel refresh rate (request refused, or the display period did not follow "
+                          "within 4 s) and the SteamVR per-app setting is not available");
     }
     if (m_RateHz.hostRefusals() != hostRefusalsBefore && m_RateHz.hostRefused()) {
         offOnce(4u, "host refused or did not confirm the new refresh rate; panel asked to go back");
@@ -5002,12 +5116,15 @@ void XrContext::pcvrRateHzSlot(uint64_t nowUs, uint32_t periodUs)
     if (!m_RateHz.disabled() && nowUs - m_RateHzLogUs >= 10000000ull) {
         m_RateHzLogUs = nowUs;
         m_AsyncLog.postf("[VIPLE-VR-HZ] 10s panel=%.1f host=%.1f Hz (session %.1f) state=%s usable=%d qp5s=%.1f target=%u kbps div=%d | "
-                         "downs=%u ups=%u follows=%u upFails=%u panelFails=%u hostRefusals=%u heldDowns=%u upDwell=%llus",
+                         "downs=%u ups=%u follows=%u upFails=%u panelFails=%u hostRefusals=%u heldDowns=%u upDwell=%llus | path=%s floor=%d "
+                         "floors=%u flaps=%u",
                          static_cast<double>(m_RateHz.panelHz()), static_cast<double>(m_RateHz.hostHz()), static_cast<double>(m_RateHzStart),
                          rateHzStateName(m_RateHz.state()), m_RateHz.usable() ? 1 : 0, m_RateHz.lastWindowQpX10() / 10.0, m_RateHzTargetKbps,
                          m_RateDiv.load(std::memory_order_relaxed), m_RateHz.downs(), m_RateHz.ups(), m_RateHz.follows(), m_RateHz.upFails(),
                          m_RateHz.panelFails(), m_RateHz.hostRefusals(), m_RateHzHeld,
-                         static_cast<unsigned long long>(m_RateHz.upDwellUs() / 1000000ull));
+                         static_cast<unsigned long long>(m_RateHz.upDwellUs() / 1000000ull),
+                         m_RateHz.panelPath() == xrrate::HzLadder::PanelPath::Settings ? "setting" : "runtime", m_RateHz.onFloor() ? 1 : 0,
+                         m_RateHz.floors(), m_RateHz.floorFlaps());
     }
 }
 
@@ -6881,6 +6998,12 @@ void XrContext::shutdown()
         SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VR-HZ] session ending: panel asked back to %.1f Hz: %s",
                     static_cast<double>(backHz), qUtf8Printable(xrResultStr(m_Instance, rr)));
     }
+    // §VR-RATE-HZ-SETTING：這一場改過 SteamVR 的每個程式設定 → 馬上寫回開場前的值（不經 OpenXR，runtime 卡住也照做；
+    // 約 40 ms）。那是使用者頭盔上會留下來的設定；讀回確認放在 XR session 結束之後（下面），沒確認到（或行程在那之前
+    // 就沒了）時，資料目錄的標記讓下一次啟動補做
+    if (const std::string restored = m_PanelSetting.restoreWrite(); !restored.empty()) {
+        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VR-HZ] session ending: %s", restored.c_str());
+    }
     if (m_FrameThread.joinable() && s_HandBackOnShutdown.load(std::memory_order_acquire) &&
         m_FrameThreadRunning.load(std::memory_order_acquire) && !m_Lost.load()) {
         // §VR-SHELL：先請 VR 介面開回它的 session；它一開，runtime 就把這邊的結束掉（frame thread 自己跑完 EXITING）
@@ -6947,6 +7070,10 @@ void XrContext::shutdown()
         }
     }
     m_AsyncLog.stop();  // §VR-LOGASYNC：印完 frame thread 留下的 10 s 行
+    // §VR-RATE-HZ-SETTING：frame thread 已經結束（或已放掉）：讀回確認面板的設定回到開場前的值，對了才刪還原標記
+    if (const std::string confirmed = m_PanelSetting.restoreConfirm(); !confirmed.empty()) {
+        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VR-HZ] session ended: %s", confirmed.c_str());
+    }
     destroyAll();
     m_ExitRequested.store(false);
     m_StopRequested.store(false);
