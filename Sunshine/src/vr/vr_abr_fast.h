@@ -85,6 +85,27 @@
  *     * 只收到一部分的幀要連號、橫跨 35 ms 以上；收到六成以上而且缺的不集中在尾巴時（可能是一陣無線干擾）要看 170 ms。
  *     * 估的是絕對容量（用那一幀送出時的碼率換算），降碼前送出、降碼後才回報的幀算出來是同一個值，不會重複降。
  *     * 降了之後收到的比例沒有變好＝丟包跟碼率無關，10 秒內不再照這一條降。
+ *   - §VR-ABR-WAN-FEEL（2026-12-05）：外地規則只看排隊與容量，找到的是「線路撐得住的最高碼率」。同一條 Tailscale 直連線路，
+ *     12-04 晚 3～6 Mbps、12-05 早 28～48 Mbps：畫質好很多，但每幀變大之後被一陣掉包打到的幀變多（FEC status 回報的缺包佔
+ *     送出封包的比例 0.36% → 0.68%（20～28 Mbps）→ 0.95%（31）→ 1.07%（34～39）→ 1.43%（40）），等補包的幀、救不回的幀
+ *     跟著變多，往返時間中位數從
+ *     基線 16 ms 漂到 25～31 ms；配戴的感覺是卡、手不跟手。那段時間常駐佇列一直顯示 0：單向延遲的基準每秒往上放 1 ms，
+ *     慢慢長出來的排隊十幾秒就被當成新基準。這一組規則找「體感最好的碼率」，只在外地規則下生效：
+ *     * 缺包比例（on_wan_loss，最近 8 秒）到 0.85% 就停止回升；到 1.15% 而且前後兩半都偏高就降兩成。
+ *     * 往返時間的中位數（最近 3 秒）比這一場的最低值高 10 ms 以上、持續 3 秒＝在排隊，停止回升；持續 6 秒降兩成。
+ *       最低值跟的是 3 秒中位數的最低值（不是單筆：抖動大的線路單筆最低值比中位數低十幾毫秒是常態），每秒只往上放 0.02 ms
+ *       （主機自己的時鐘，沒有兩端時鐘漂移的問題）。
+ *     * 每一刀都是試驗（做法同 §ABR-LOSSRATE-VERIFY）：降後 2～14 秒的缺包（往返時間：2～10 秒）沒有降到降前的 85% 以下＝跟碼率
+ *       無關，撤銷這一刀；丟包那一條把降後的量記成「這條線路本來就有的」，兩個門檻都往上加這麼多（每 5 分鐘衰減到約三分之一，
+ *       之後會再試），往返時間那一條把現在的值當成新的最低值（換了較遠的路），下次要持續加倍的時間才再試。
+ *       有效就把上限留在降後的值 60 秒，之後從那裡每秒只加 0.5%（外地規則平常每秒加兩成，8 秒的缺包統計跟不上）。
+ *       線上流量沒有真的少一成（FEC 同時升高之類）就不判定，留在降後的值。
+ *     * 判成有效之後 180 秒內，在降後的碼率又量到不比那一刀降前少的缺包＝判錯了（成串的缺包「偏高才觸發」挑到的降前值
+ *       本來就偏高）：不再往下降，撤銷那一刀、把這個量記成線路本來就有的。週期性短斷訊的線路才不會一刀接一刀降到 8 Mbps。
+ *     * 擋著回升 20 秒（擋之前碼率剛加過是 90 秒）還沒緩和，也做一次同樣的試驗：跟碼率無關的線路不會一直被擋。
+ *     * 往返時間那一條只管「慢慢長出來、原本的規則看不到」的排隊：30 秒內因為塞車降過碼（容量不夠的線路，原本的規則在管）就不動作。
+ *       別的規則一降碼，「之後慢慢加」也取消，照原本的速度回升。
+ *     * 低於 8 Mbps 不照這一組降。區網規則下這些入口什麼都不做。
  *
  * 純邏輯、無 I/O、無 log、無全域狀態，可單元測試。呼叫端（stream.cpp）持 abrMutex 加鎖呼叫並負責記錄 log。
  */
@@ -337,6 +358,37 @@ namespace vr::abr {
   constexpr double k_wan_short_target = 0.65;                                 ///< 降到估計容量的幾成（留一點讓佇列排空）
   constexpr auto k_wan_drop_no_rebase = std::chrono::seconds(5);              ///< 這段時間內不把高延遲當成換了較遠的路
   constexpr auto k_wan_short_judge = std::chrono::seconds(10);                ///< 降過之後這段時間內檢查有沒有用
+  // §VR-ABR-WAN-FEEL（2026-12-05）：見檔頭。門檻來自 12-04 晚與 12-05 早同一條線路的兩場（缺包佔影像封包的比例，10 秒平均）
+  constexpr auto k_wan_feel_window = std::chrono::seconds(8);                 ///< 缺包比例看最近多久
+  constexpr double k_wan_feel_hold_pct = 0.85;                                ///< 到這裡停止回升（20～28 Mbps 時 0.68、31 Mbps 時 0.95）
+  constexpr double k_wan_feel_cut_pct = 1.15;                                 ///< 到這裡往回降（34～39 Mbps 時 1.07、40 Mbps 時 1.43）
+  constexpr double k_wan_feel_sample_max_pct = 25.0;                          ///< 單一視窗最多算這麼多：斷訊不是線路平常的丟包
+  constexpr double k_wan_feel_step = 0.80;                                    ///< 一次降到幾成：兩場的梯度是降兩成、缺包少約三成
+  constexpr int k_wan_feel_min_kbps = 8000;                                   ///< 低於這裡不照這一組降（12-04 晚 3～6 Mbps 仍有 0.5%）
+  constexpr auto k_wan_feel_settle = std::chrono::seconds(2);                 ///< 降後這段時間的量不算（還是舊碼率的）
+  constexpr auto k_wan_feel_trial = std::chrono::seconds(14);                 ///< 丟包那一條降後多久判定（成串丟包的 8 秒平均起伏很大，看 12 秒）
+  constexpr auto k_wan_feel_trial_rtt = std::chrono::seconds(10);             ///< 往返時間那一條
+  constexpr double k_wan_feel_effective = 0.85;                               ///< 降後的缺包低於降前的這個比例＝有效（兩場的梯度：降兩成約少三成）
+  constexpr double k_wan_feel_effective_rtt = 0.85;
+  constexpr double k_wan_feel_slow_tau_s = 20.0;                              ///< 「降前」用的慢速平均：只拿觸發當下那 8 秒會挑到偏高的一段
+  constexpr double k_wan_feel_steady = 0.97;                                  ///< 最近 8 秒碼率沒有加過這麼多才試（降前的量要是現在這個碼率的）
+  constexpr double k_wan_feel_hold_exit_pct = 0.70;                           ///< 回到這裡以下才算緩和（遲滯）
+  constexpr auto k_wan_feel_cap = std::chrono::seconds(60);                   ///< 有效時上限留在降後的值多久
+  constexpr auto k_wan_feel_gap = std::chrono::seconds(5);                    ///< 判定之後隔多久才可以再降
+  constexpr auto k_wan_feel_stuck = std::chrono::seconds(20);                 ///< 擋著回升這麼久沒緩和就試一刀
+  constexpr auto k_wan_feel_stuck_related = std::chrono::seconds(90);         ///< 擋之前碼率剛加過（多半就是加碼造成的）
+  constexpr double k_wan_feel_base_tau_s = 300.0;                             ///< 「線路本來就有的丟包」衰減的時間常數
+  constexpr double k_wan_feel_rtt_ms = 10.0;                                  ///< 往返時間中位數比最低值高這麼多＝在排隊
+  constexpr double k_wan_feel_rtt_exit_ms = 7.0;
+  constexpr auto k_wan_feel_rtt_window = std::chrono::seconds(3);
+  constexpr auto k_wan_feel_rtt_hold = std::chrono::seconds(3);               ///< 持續這麼久才停止回升
+  constexpr auto k_wan_feel_rtt_cut = std::chrono::seconds(6);                ///< 持續這麼久就降（判定無關一次加倍）
+  constexpr auto k_wan_feel_rtt_cut_max = std::chrono::seconds(60);
+  constexpr double k_wan_feel_rtt_leak_ms_per_s = 0.02;                       ///< 往返時間最低值每秒往上放寬
+  constexpr auto k_wan_feel_rtt_quiet = std::chrono::seconds(30);             ///< 這麼久沒有因為塞車降碼，往返時間那一條才動作
+  constexpr auto k_wan_feel_ref_keep = std::chrono::seconds(180);             ///< 「降後慢慢加」維持多久
+  constexpr double k_wan_feel_overturn = 1.0;                                ///< 降後的碼率又量到降前的這個比例以上＝上一刀的「有效」判錯了
+  constexpr double k_wan_feel_overturn_near = 1.05;                           ///< 離降後的碼率這麼近才算「在降後的碼率」
 
   // §ABR-RESTORE-STABLE（11-08）
   constexpr auto k_fast_stable_window = std::chrono::seconds(10);          ///< 撐住多久才算穩定
@@ -595,7 +647,10 @@ namespace vr::abr {
         ref = kbps / 2;
         half_restore_ = true;
       }
-      const int allowed = std::min({kbps, ref, std::max(floor_kbps(), cap_kbps_)});
+      int allowed = std::min({kbps, ref, std::max(floor_kbps(), cap_kbps_)});
+      if (remote_ && now < feel_cap_until_) {
+        allowed = std::min(allowed, std::max(floor_kbps(), feel_cap_kbps_));  // §VR-ABR-WAN-FEEL：剛為了體感降下來，不可以當成斷訊拉回去
+      }
       if (allowed <= applied_kbps_) return 0;
       int granted = allowed;
       bool stepped = false;
@@ -685,6 +740,7 @@ namespace vr::abr {
         }
       } else if (rtt_min_ms < (far_peer_ ? k_wan_leave_rtt_far_ms : k_wan_leave_rtt_ms)) {
         remote_ = false;
+        feel_reset();  // §VR-ABR-WAN-FEEL：為了體感壓的上限不帶進區網規則
         if (wan_start_from_kbps_ > 0 && cuts_count_ == 0 && now - remote_seen_ <= k_wan_undo) {
           wan_start_ = wan_start_from_kbps_;  // 其實是區網（第一筆往返時間不準）：還原起始碼率
         }
@@ -703,6 +759,56 @@ namespace vr::abr {
       }
       return std::max(0.0, lowest - wan_owd_floor_ms_);
     }
+
+    /// §VR-ABR-WAN-FEEL：這個視窗（window_ms）缺的封包佔送出封包（影像＋FEC）的比例（%）；0 也是有效的量測，< 0＝估不出來。
+    /// 要在 tick() 之前呼叫；區網規則下什麼都不做
+    void on_wan_loss(double pct, long long window_ms, steady::time_point now) {
+      if (!remote_ || !(pct >= 0.0) || window_ms <= 0 || net_switch_active(now) || outage_hold_active(now)) {
+        return;
+      }
+      feel_loss_.push_back({now, static_cast<int>(std::min<long long>(window_ms, 5000)), std::min(pct, k_wan_feel_sample_max_pct)});
+      while (!feel_loss_.empty() && now - feel_loss_.front().at > k_wan_feel_trial) {
+        feel_loss_.pop_front();
+      }
+      {
+        const double a = 1.0 - std::exp(-std::min<double>(window_ms, 5000) / 1000.0 / k_wan_feel_slow_tau_s);
+        feel_slow_pct_ = feel_slow_seeded_ ? feel_slow_pct_ + a * (feel_loss_.back().pct - feel_slow_pct_) : feel_loss_.back().pct;
+        feel_slow_seeded_ = true;
+      }
+      feel_loss_pct_ = feel_loss_mean(now, std::chrono::seconds(0), k_wan_feel_window);
+      if (feel_base_at_ != steady::time_point {} && now > feel_base_at_) {
+        feel_base_pct_ *= std::exp(-std::min(60.0, std::chrono::duration<double>(now - feel_base_at_).count()) / k_wan_feel_base_tau_s);
+      }
+      feel_base_at_ = now;
+      if (feel_block_since_ == steady::time_point {}) {
+        if (feel_loss_some(now) && feel_loss_pct_ >= feel_base_pct_ + k_wan_feel_hold_pct) {
+          feel_block_since_ = now;
+          // 擋之前 10 秒內碼率剛往上加過＝多半是加碼造成的，不急著試
+          int lowest = applied_kbps_;
+          for (const auto &h : applied_hist_) {
+            lowest = std::min(lowest, h.second);
+          }
+          feel_block_related_ = static_cast<double>(applied_kbps_) >= static_cast<double>(lowest) * k_fast_repair_related_rise;
+        }
+      } else if (feel_loss_pct_ < feel_base_pct_ + k_wan_feel_hold_exit_pct) {
+        feel_block_since_ = {};
+      }
+    }
+    /// §VR-ABR-WAN-FEEL：最近 8 秒的缺包比例（%）、判定成線路本來就有的量（%）、往返時間中位數比最低值高多少（ms）、降過／撤銷過幾次
+    double feel_loss_pct() const { return feel_loss_pct_; }
+    double feel_rtt_excess_ms() const { return feel_rtt_excess_ms_; }
+    int feel_cuts() const { return feel_cuts_; }
+    int feel_reverts() const { return feel_reverts_; }
+    double feel_base_pct() const { return feel_base_pct_; }
+    bool feel_loss_blocks(steady::time_point) const { return remote_ && feel_block_since_ != steady::time_point {}; }
+    bool feel_rtt_queue(steady::time_point now) const {
+      return remote_ && feel_rtt_since_ != steady::time_point {} && now - feel_rtt_since_ >= k_wan_feel_rtt_hold &&
+             (wan_cut_at_ == steady::time_point {} || now - wan_cut_at_ >= k_wan_feel_rtt_quiet);
+    }
+    /// 最近一次試驗的結果（給呼叫端印 log）：降前與降後的量；有新的判定還沒印過時回 +1（有效）或 −1（撤銷），其餘 0
+    double feel_trial_pre() const { return feel_pre_; }
+    double feel_trial_post() const { return feel_post_; }
+    int take_feel_event() { return std::exchange(feel_event_, 0); }
 
     /// 11-13 當天加的四組規則的總開關（見檔頭 ※）。預設關
     void set_experimental_rules(bool on) { experimental_rules_ = on; }
@@ -737,6 +843,7 @@ namespace vr::abr {
     /// 之後一段時間加速回升；碼率本身不跳（新路徑的容量還不知道），由回升去探
     void on_path_upgraded(steady::time_point now) {
       wan_ref_kbps_ = 0;  // §VR-ABR-WAN：外地規則的塞車點是中繼的，直連要重新快速探頂（區網規則不看這個值）
+      feel_reset();       // §VR-ABR-WAN-FEEL：缺包比例、往返時間的最低值、判定與上限都是舊路徑的（區網規則不看這些值）
       if (!experimental_rules_) {
         return;
       }
@@ -896,6 +1003,13 @@ namespace vr::abr {
           send_kbps_ < 0.6 * applied_kbps_) {
         return "idle";
       }
+      // §VR-ABR-WAN-FEEL：往返時間一直比最低值高＝慢慢長出來的排隊；缺包比例偏高＝再加碼被打到的幀更多
+      if (feel_rtt_queue(now)) {
+        return "rtt";
+      }
+      if (feel_loss_blocks(now)) {
+        return "loss";
+      }
       if (decode_tight_until_ != steady::time_point{} && now <= decode_tight_until_) {
         return "decode";
       }
@@ -1029,6 +1143,9 @@ namespace vr::abr {
       if (loss_cap_until_ != steady::time_point {} && now < loss_cap_until_) {
         cap = std::min(cap, loss_cap_);
       }
+      if (feel_cap_until_ != steady::time_point {} && now < feel_cap_until_) {
+        cap = std::min(cap, feel_cap_kbps_);  // §VR-ABR-WAN-FEEL（只有外地規則會設）
+      }
       return std::max(floor_kbps(), cap);
     }
 
@@ -1044,6 +1161,7 @@ namespace vr::abr {
       } else if (prev_state != trend_state_e::overuse) {
         rtt_overuse_since_ = now;  // §ABR-OUTAGE-HOLD
       }
+      note_feel_rtt(static_cast<double>(rtt_ms), now);  // §VR-ABR-WAN-FEEL（區網規則下不記）
 
       if (!owd_active(now)) {
         if (cur_state == trend_state_e::overuse) {
@@ -1515,6 +1633,11 @@ namespace vr::abr {
         }
       }
 
+      // 1'''. §VR-ABR-WAN-FEEL：試驗到期的判定、或新的一刀（區網規則下恆為空）
+      if (auto feel = feel_tick(now)) {
+        return feel;
+      }
+
       // 1a. §ABR-LOSSRATE-VERIFY：丟包率降碼的試驗到期 -> 判定有沒有效，沒效就撤銷
       if (auto revert = evaluate_loss_rate_trial(now)) {
         return revert;
@@ -1816,6 +1939,214 @@ namespace vr::abr {
       }
     }
 
+    // ---- §VR-ABR-WAN-FEEL ----
+    enum class feel_e {
+      none,
+      loss,
+      rtt,
+    };
+
+    /// [now − older, now − newer] 內各視窗依長度加權的缺包比例；沒有樣本回 −1
+    double feel_loss_mean(steady::time_point now, std::chrono::milliseconds newer, std::chrono::milliseconds older) const {
+      double sum = 0.0, ms = 0.0;
+      for (const auto &l : feel_loss_) {
+        if (l.at <= now && now - l.at >= newer && now - l.at < older) {
+          sum += l.pct * l.ms;
+          ms += l.ms;
+        }
+      }
+      return ms > 0.0 ? sum / ms : -1.0;
+    }
+    /// 樣本涵蓋了大半個視窗才可以降（開場、剛降過碼之後不判）；停止回升只要三秒（開場每秒加 25%，等滿就晚了）
+    bool feel_loss_full(steady::time_point now) const {
+      return !feel_loss_.empty() && now - feel_loss_.front().at >= k_wan_feel_window * 3 / 4;
+    }
+    bool feel_loss_some(steady::time_point now) const {
+      return !feel_loss_.empty() && now - feel_loss_.front().at >= k_wan_feel_window * 3 / 8;
+    }
+
+    void note_feel_rtt(double rtt_ms, steady::time_point now) {
+      if (!remote_) {
+        return;
+      }
+      if (feel_rtt_floor_ms_ > 0.0 && !feel_rtt_.empty() && now > feel_rtt_.back().first) {
+        feel_rtt_floor_ms_ += k_wan_feel_rtt_leak_ms_per_s * std::min(5.0, std::chrono::duration<double>(now - feel_rtt_.back().first).count());
+      }
+      feel_rtt_.emplace_back(now, rtt_ms);
+      while (now - feel_rtt_.front().first > k_wan_feel_rtt_window) {
+        feel_rtt_.pop_front();
+      }
+      if (now - feel_rtt_.front().first < k_wan_feel_rtt_window * 3 / 4 || feel_rtt_.size() < 8) {
+        feel_rtt_excess_ms_ = 0.0;  // 不滿一個視窗（開場、回報斷過）
+        feel_rtt_since_ = {};
+        return;
+      }
+      std::vector<double> v;
+      v.reserve(feel_rtt_.size());
+      for (const auto &r : feel_rtt_) {
+        v.push_back(r.second);
+      }
+      std::nth_element(v.begin(), v.begin() + v.size() / 2, v.end());
+      // 最低值跟的是「中位數」的最低值，不是單筆的最低值：抖動大的線路（行動網路、Wi-Fi）單筆最低值比中位數低十幾毫秒是常態，
+      // 拿單筆當基準會一直判成在排隊，而且撤銷時改的基準下一筆低的樣本就又拉回去（每分鐘白降一次、其餘時間擋著回升）
+      const double median = v[v.size() / 2];
+      feel_rtt_floor_ms_ = feel_rtt_floor_ms_ > 0.0 ? std::min(feel_rtt_floor_ms_, median) : median;
+      feel_rtt_excess_ms_ = std::max(0.0, median - feel_rtt_floor_ms_);
+      if (feel_rtt_excess_ms_ >= k_wan_feel_rtt_ms) {
+        if (feel_rtt_since_ == steady::time_point {}) {
+          feel_rtt_since_ = now;
+        }
+      } else if (feel_rtt_excess_ms_ < k_wan_feel_rtt_exit_ms) {
+        feel_rtt_since_ = {};
+      }
+    }
+
+    void feel_reset() {
+      feel_loss_.clear();
+      feel_rtt_.clear();
+      feel_loss_pct_ = feel_rtt_excess_ms_ = feel_rtt_floor_ms_ = 0.0;
+      feel_block_since_ = feel_rtt_since_ = feel_cap_until_ = feel_next_ = feel_base_at_ = {};
+      feel_trial_ = feel_e::none;
+      feel_rtt_wait_ = k_wan_feel_rtt_cut;
+      feel_base_pct_ = feel_slow_pct_ = 0.0;
+      feel_slow_seeded_ = false;
+      feel_ref_kbps_ = 0;
+      feel_kept_kbps_ = 0;
+    }
+
+    /// 撤銷一刀：回到 to_kbps（正在塞車、剛降過就不往上拉，之後由 RAMP 回升）
+    std::optional<int> feel_restore(int to_kbps, const char *reason, steady::time_point now) {
+      const int target = std::min(to_kbps, effective_cap_kbps(now));
+      if (!is_congested(now) && state_ != fast_state_e::cut && now >= hold_until_ && now >= wan_settle_until_ && !pending_target_.has_value() &&
+          target > applied_kbps_) {
+        applied_kbps_ = target;
+        current_target_kbps_ = target;
+        last_reason_ = reason;
+        return target;
+      }
+      return std::nullopt;
+    }
+
+    /// 試驗到期的判定與新的一刀。回傳要套用的碼率
+    std::optional<int> feel_tick(steady::time_point now) {
+      if (!remote_) {
+        return std::nullopt;
+      }
+      if (feel_trial_ != feel_e::none && now >= feel_trial_at_ + (feel_trial_ == feel_e::loss ? k_wan_feel_trial : k_wan_feel_trial_rtt)) {
+        const feel_e kind = std::exchange(feel_trial_, feel_e::none);
+        feel_next_ = now + k_wan_feel_gap;
+        const double post = kind == feel_e::loss ? feel_loss_mean(now, std::chrono::seconds(0), k_wan_feel_trial - k_wan_feel_settle) : feel_rtt_excess_ms_;
+        // 缺包是成串的，8～12 秒的平均本來就會上下跳；只認「比降前明顯少」，不認「剛好落到門檻以下」
+        const bool better = kind == feel_e::loss ? post <= k_wan_feel_effective * feel_pre_ :
+                                                   (post <= k_wan_feel_effective_rtt * feel_pre_ || post < k_wan_feel_rtt_exit_ms);
+        feel_post_ = post;
+        if (kind == feel_e::loss) {
+          feel_slow_pct_ = std::max(0.0, post);  // 慢速平均從降後的量重新起算
+        }
+        // 線上流量沒有真的少（FEC 剛好升高、畫面變複雜）＝沒試到；沒有樣本（回報斷了）也一樣。不判無效，留在降後的值
+        const bool tried = feel_pre_send_kbps_ <= 0 || last_rates_time_ == steady::time_point {} || now - last_rates_time_ > k_fast_rates_fresh_window ||
+                           send_kbps_ <= 0.9 * feel_pre_send_kbps_;
+        if (!tried || post < 0.0 || better) {
+          feel_event_ = tried && post >= 0.0 ? 1 : 0;
+          feel_ref_kbps_ = feel_pre_kbps_;  // 這個碼率的體感不好：之後接近它就慢慢加
+          feel_ref_until_ = now + k_wan_feel_ref_keep;
+          if (kind == feel_e::rtt) {
+            feel_rtt_wait_ = k_wan_feel_rtt_cut;
+          } else if (feel_event_ > 0) {
+            // 記下這次「有效」的判定：之後在降後的碼率又量到跟降前一樣多，代表判錯了（見下面 overturned）
+            feel_kept_kbps_ = feel_cap_kbps_;
+            feel_kept_from_kbps_ = feel_pre_kbps_;
+            feel_kept_pre_ = feel_pre_;
+            feel_kept_until_ = now + k_wan_feel_ref_keep;
+          }
+        } else {
+          ++feel_reverts_;
+          feel_event_ = -1;
+          feel_cap_until_ = {};
+          feel_ref_kbps_ = 0;
+          if (kind == feel_e::loss) {
+            feel_base_pct_ = std::max(feel_base_pct_, post);  // 降了兩成還是這麼多＝這條線路本來就有的
+            feel_block_since_ = {};
+          } else {
+            feel_rtt_floor_ms_ += post;  // 降了沒有少＝換了較遠的路：現在的值就是新的最低值
+            feel_rtt_excess_ms_ = 0.0;
+            feel_rtt_since_ = {};
+            feel_rtt_wait_ = std::min<std::chrono::seconds>(feel_rtt_wait_ * 2, k_wan_feel_rtt_cut_max);
+          }
+          feel_kept_kbps_ = 0;
+          return feel_restore(feel_pre_kbps_, kind == feel_e::loss ? "loss-feel-revert" : "rtt-feel-revert", now);
+        }
+        return std::nullopt;
+      }
+      if (feel_trial_ != feel_e::none || now < feel_next_ || pending_target_.has_value() || state_ == fast_state_e::cut || now < hold_until_ ||
+          now < wan_settle_until_ || net_switch_active(now) || outage_hold_active(now) || applied_kbps_ <= k_wan_feel_min_kbps) {
+        return std::nullopt;
+      }
+      feel_e why = feel_e::none;
+      double pre = 0.0;
+      int lowest = applied_kbps_;  // 最近 8 秒套用過的最低碼率（含視窗起點當下生效的那一筆）
+      for (auto it = applied_hist_.rbegin(); it != applied_hist_.rend(); ++it) {
+        lowest = std::min(lowest, it->second);
+        if (now - it->first >= k_wan_feel_window) {
+          break;
+        }
+      }
+      if (feel_loss_full(now) && lowest >= k_wan_feel_steady * applied_kbps_) {
+        const auto half = std::chrono::duration_cast<std::chrono::milliseconds>(k_wan_feel_window) / 2;
+        const double hold = feel_base_pct_ + k_wan_feel_hold_pct;
+        const double newer = feel_loss_mean(now, std::chrono::seconds(0), half);
+        const bool sustained = feel_loss_pct_ >= feel_base_pct_ + k_wan_feel_cut_pct && newer >= hold &&
+                               feel_loss_mean(now, half, k_wan_feel_window + std::chrono::seconds(1)) >= hold;
+        const bool stuck = feel_block_since_ != steady::time_point {} && feel_loss_pct_ >= hold &&
+                           now - feel_block_since_ >= (feel_block_related_ ? k_wan_feel_stuck_related : k_wan_feel_stuck);
+        if (sustained || stuck) {
+          why = feel_e::loss;
+          pre = std::max(feel_slow_pct_, feel_loss_pct_);
+        }
+      }
+      if (why == feel_e::none && feel_rtt_queue(now) && now - feel_rtt_since_ >= feel_rtt_wait_) {
+        why = feel_e::rtt;
+        pre = feel_rtt_excess_ms_;
+      }
+      // 上一刀判成有效，現在卻在降後的碼率又量到跟降前一樣多的缺包＝那次判定是錯的（缺包成串時，「偏高才觸發」挑到的降前值
+      // 本來就偏高，降後回到平均就會看起來變少）。不再往下降：把這個量記成線路本來就有的、撤銷上一刀。
+      // 沒有這一條，週期性短斷訊的線路會一刀接一刀降到 8 Mbps（模擬 x4：四刀都判成有效）。
+      // 丟包真的跟碼率有關的線路降後的量會比降前少（門檻同判定有效的 85%），不會走到這裡
+      if (why == feel_e::loss && feel_kept_kbps_ > 0 && now < feel_kept_until_ && applied_kbps_ <= k_wan_feel_overturn_near * feel_kept_kbps_ &&
+          pre >= k_wan_feel_overturn * feel_kept_pre_) {
+        ++feel_reverts_;
+        feel_event_ = -1;
+        feel_post_ = pre;
+        feel_pre_ = feel_kept_pre_;
+        feel_base_pct_ = std::max(feel_base_pct_, std::min(pre, feel_kept_pre_));
+        feel_block_since_ = {};
+        feel_cap_until_ = {};
+        feel_ref_kbps_ = 0;
+        feel_kept_kbps_ = 0;
+        feel_next_ = now + k_wan_feel_gap;
+        return feel_restore(feel_kept_from_kbps_, "loss-feel-revert", now);
+      }
+      const int target = std::max({floor_kbps(), k_wan_feel_min_kbps, static_cast<int>(std::lround(applied_kbps_ * k_wan_feel_step))});
+      if (why == feel_e::none || target >= applied_kbps_) {
+        return std::nullopt;
+      }
+      feel_trial_ = why;
+      feel_trial_at_ = now;
+      feel_pre_ = pre;
+      feel_pre_kbps_ = applied_kbps_;
+      feel_pre_send_kbps_ = last_rates_time_ != steady::time_point {} && now - last_rates_time_ <= k_fast_rates_fresh_window ? send_kbps_ : 0;
+      feel_cap_kbps_ = target;
+      feel_cap_until_ = now + k_wan_feel_cap;
+      feel_block_since_ = {};  // 降後重新看：還偏高會再擋
+      ++feel_cuts_;
+      last_cut_time_ = now;    // §ABR-RESTORE-STABLE：降碼前的值不算穩定值
+      trim_origin_kbps_ = 0;
+      applied_kbps_ = target;
+      current_target_kbps_ = target;
+      last_reason_ = why == feel_e::loss ? "loss-feel" : "rtt-feel";
+      return target;
+    }
+
     /// §VR-ABR-WAN：單向延遲的基準（往上只慢慢放寬）與最近一小段的樣本
     void note_remote_owd(double owd_ms, steady::time_point now) {
       if (wan_owd_.empty() && wan_owd_floor_ms_ <= 0.0) {
@@ -1832,6 +2163,10 @@ namespace vr::abr {
 
     /// §VR-ABR-WAN：外地線路每秒回升的比例。還沒塞過：快速探頂；塞車點以下：很快回去；塞車點附近：停一段時間再越探越快
     double remote_ramp_rate(steady::time_point now) const {
+      // §VR-ABR-WAN-FEEL：為了體感降過。降後的值以上慢慢加，缺包與往返時間的統計才跟得上
+      if (feel_ref_kbps_ > 0 && now < feel_ref_until_ && applied_kbps_ >= 0.95 * k_wan_feel_step * feel_ref_kbps_) {
+        return 0.005;
+      }
       if (wan_ref_kbps_ <= 0) {
         return 0.25;
       }
@@ -2137,6 +2472,16 @@ namespace vr::abr {
       if (outage_hold_active(now) && std::strcmp(reason, "decode-overload") != 0 && std::strcmp(reason, "latch-slack-late") != 0) {
         ++outage_hold_skips_;
         return;
+      }
+      // §VR-ABR-WAN-FEEL：別的規則降碼了。進行中的試驗作廢（比較基準被干擾，上限照留）；這之前的缺包講的是舊碼率
+      if (remote_) {
+        feel_trial_ = feel_e::none;
+        if (!local_reason) {
+          feel_loss_.clear();
+          feel_block_since_ = {};
+          feel_ref_kbps_ = 0;
+          feel_kept_kbps_ = 0;
+        }
       }
       // §ABR-PERSIST-VERIFY：真的要降了 → 還沒套用的「拉回一半」作廢（不然下一個 tick 會把這一刀蓋掉）
       pending_restore_.reset();
@@ -2496,6 +2841,43 @@ namespace vr::abr {
     steady::time_point wan_short_cut_at_ {};
     steady::time_point wan_drop_cut_at_ {};     ///< 最近一次照收到的比例降碼（不會因為中間乾淨過而清掉）
     double wan_short_share_ = 0.0;              ///< 那一刀當時收到幾成
+    // §VR-ABR-WAN-FEEL
+    struct feel_loss_t {
+      steady::time_point at;
+      int ms;      ///< 這個視窗多長
+      double pct;  ///< 缺的封包佔影像封包的比例
+    };
+    std::deque<feel_loss_t> feel_loss_;         ///< 最近 k_wan_feel_trial 的各個視窗
+    double feel_loss_pct_ = 0.0;                ///< 最近 k_wan_feel_window 的加權平均
+    double feel_slow_pct_ = 0.0;                ///< 慢速平均（時間常數 20 秒）
+    bool feel_slow_seeded_ = false;
+    steady::time_point feel_block_since_ {};    ///< 缺包比例從什麼時候起偏高（空＝沒有）
+    bool feel_block_related_ = false;           ///< 偏高之前碼率剛往上加過
+    std::deque<std::pair<steady::time_point, double>> feel_rtt_;  ///< 最近 k_wan_feel_rtt_window 的往返時間
+    double feel_rtt_floor_ms_ = 0.0;            ///< 這一場往返時間 3 秒中位數的最低值（每秒往上放 0.02 ms；0＝還沒有）
+    double feel_rtt_excess_ms_ = 0.0;           ///< 中位數比最低值高多少
+    steady::time_point feel_rtt_since_ {};      ///< 從什麼時候起一直高（空＝沒有）
+    std::chrono::seconds feel_rtt_wait_ = k_wan_feel_rtt_cut;
+    feel_e feel_trial_ = feel_e::none;          ///< 進行中的試驗是哪一條觸發的
+    steady::time_point feel_trial_at_ {};
+    double feel_pre_ = 0.0;                     ///< 降前的量（% 或 ms）
+    double feel_post_ = 0.0;
+    int feel_pre_kbps_ = 0;
+    int feel_pre_send_kbps_ = 0;                ///< 降前的線上流量（0＝不知道）
+    int feel_ref_kbps_ = 0;                     ///< 上一次有效的那一刀降前的碼率（0＝沒有）
+    steady::time_point feel_ref_until_ {};
+    int feel_cap_kbps_ = 0;
+    steady::time_point feel_cap_until_ {};
+    steady::time_point feel_next_ {};           ///< 這之前不再降
+    double feel_base_pct_ = 0.0;                ///< 判定跟碼率無關的缺包比例（門檻往上加這麼多；慢慢衰減）
+    steady::time_point feel_base_at_ {};
+    int feel_kept_kbps_ = 0;                    ///< 上一次判成有效的那一刀降到多少（0＝沒有）
+    int feel_kept_from_kbps_ = 0;               ///< 那一刀降前的碼率
+    double feel_kept_pre_ = 0.0;                ///< 那一刀降前的缺包比例
+    steady::time_point feel_kept_until_ {};
+    int feel_cuts_ = 0;
+    int feel_reverts_ = 0;
+    int feel_event_ = 0;
 
     // §RATE-UNIFIED 第 0 期
     steady::time_point repair_tight_until_ {};  ///< 這之前補包量算大（停止回升）

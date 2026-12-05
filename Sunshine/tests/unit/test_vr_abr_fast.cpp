@@ -3187,3 +3187,202 @@ TEST_F(VrAbrFastTest, WanPolicerWithoutAQueueIsStillFound) {
   l.c.tick(l.t);
   EXPECT_LT(l.c.applied_kbps(), before * 0.75);
 }
+
+// ==============================================================================
+// §VR-ABR-WAN-FEEL（2026-12-05）：外地線路找體感最好的碼率
+// ==============================================================================
+namespace {
+  /// 一條排隊不是限制的外地連線：loss_pct(kbps)＝缺包佔送出封包的比例，rtt_ms(kbps)＝往返時間。每 100 ms 一筆往返時間、
+  /// 每 500 ms 一次收送速率、缺包比例與 tick
+  template<class L, class R>
+  void feel_run(wan_link_t &l, double secs, L &&loss_pct, R &&rtt_ms) {
+    for (int i = 0; i < static_cast<int>(secs * 10); ++i) {
+      l.t += 100ms;
+      l.c.on_rtt(rtt_ms(l.c.applied_kbps()), l.t);
+      for (int k = 0; k < 7; ++k) {
+        l.c.on_owd(10020.0, l.t);
+      }
+      l.c.set_cap_kbps(l.cap);
+      l.c.update_remote(20, l.t);
+      if (i % 5 == 4) {
+        const int send = static_cast<int>(l.c.applied_kbps() * 1.2);
+        l.c.on_rates(send, send, l.t, 36, 36);
+        l.c.on_wan_loss(loss_pct(l.c.applied_kbps()), 500, l.t);
+        l.c.tick(l.t);
+      }
+    }
+  }
+  const auto feel_rtt_flat = [](int) { return 20; };
+}  // namespace
+
+// 12-05 早上那條線路的形狀：20 Mbps 缺 0.5%、30 Mbps 0.9%、40 Mbps 1.3%，沒有排隊。原本的規則一路加到上限；
+// 這一組要停在缺包 1% 上下的碼率
+TEST_F(VrAbrFastTest, WanFeelSettlesWhereLossIsAboutOnePercent) {
+  wan_link_t l(t0, 19000);
+  const auto loss = [](int kbps) { return 0.5 + std::max(0, kbps - 20000) * 0.4 / 10000.0; };
+  feel_run(l, 240.0, loss, feel_rtt_flat);
+  EXPECT_GT(l.c.applied_kbps(), 20000);
+  EXPECT_LT(l.c.applied_kbps(), 36000);
+  EXPECT_EQ(l.c.cuts(), 0);  // 不是塞車：沒有照塞車的規則降過
+  EXPECT_LT(loss(l.c.applied_kbps()), 1.2);
+}
+
+// 丟包跟碼率無關（固定 2%）：試一刀、沒有變少就撤銷，之後不再擋，照樣爬到上限
+TEST_F(VrAbrFastTest, WanFeelLossUnrelatedToBitrateIsNotHeldDown) {
+  wan_link_t l(t0, 19000);
+  feel_run(l, 150.0, [](int) { return 2.0; }, feel_rtt_flat);
+  EXPECT_GE(l.c.feel_reverts(), 1);
+  EXPECT_NEAR(l.c.feel_base_pct(), 2.0, 0.8);
+  EXPECT_EQ(l.c.applied_kbps(), 75000);
+  EXPECT_LE(l.c.feel_cuts(), 2);
+}
+
+// 撤銷的那一刀要回到降前的碼率
+TEST_F(VrAbrFastTest, WanFeelRevertGoesBackToTheBitrateBeforeTheCut) {
+  wan_link_t l(t0, 19000);
+  int before = 0, lowest = 1 << 30;
+  bool reverted = false;
+  for (int i = 0; i < 600 && !reverted; ++i) {
+    const int cuts = l.c.feel_cuts();
+    const int was = l.c.applied_kbps();
+    feel_run(l, 0.5, [](int) { return 2.0; }, feel_rtt_flat);
+    if (l.c.feel_cuts() > cuts) {
+      before = was;
+      EXPECT_STREQ(l.c.last_reason(), "loss-feel");
+      EXPECT_EQ(l.c.applied_kbps(), static_cast<int>(std::lround(was * fast::k_wan_feel_step)));
+    }
+    if (before > 0) {
+      lowest = std::min(lowest, l.c.applied_kbps());
+    }
+    reverted = l.c.feel_reverts() > 0;
+  }
+  ASSERT_TRUE(reverted);
+  EXPECT_STREQ(l.c.last_reason(), "loss-feel-revert");
+  EXPECT_EQ(l.c.applied_kbps(), before);
+  EXPECT_LT(lowest, before);
+}
+
+// 往返時間隨碼率慢慢變長（30 Mbps 以上每 3 Mbps 多 1 ms）：單向延遲的基準每秒往上放 1 ms，常駐佇列一直是 0，原本的規則看不到。
+// 這一組用往返時間的中位數看得到，降下來之後不再衝回去
+TEST_F(VrAbrFastTest, WanFeelSlowQueueSeenThroughRtt) {
+  wan_link_t l(t0, 19000);
+  const auto rtt = [](int kbps) { return 20 + std::max(0, kbps - 30000) / 3000; };
+  bool seen = false;
+  for (int i = 0; i < 300; ++i) {
+    feel_run(l, 0.5, [](int) { return 0.0; }, rtt);
+    seen = seen || l.c.feel_rtt_excess_ms() >= fast::k_wan_feel_rtt_ms;
+    EXPECT_LT(l.c.remote_queue_ms(l.t), fast::k_wan_queue_busy_ms);
+  }
+  EXPECT_TRUE(seen);
+  EXPECT_GE(l.c.feel_cuts(), 1);
+  EXPECT_EQ(l.c.feel_reverts(), 0);
+  EXPECT_EQ(l.c.cuts(), 0);
+  EXPECT_LT(l.c.applied_kbps(), 72000);  // 最低值每秒往上放 0.02 ms，所以會慢慢再往上一點，但回不到上限
+}
+
+// 換了較遠的路（往返時間多 30 ms，跟碼率無關）：降了沒有少，撤銷並把現在的值當成新的最低值，之後照常到上限
+TEST_F(VrAbrFastTest, WanFeelLongerRouteIsRebasedNotHeldDown) {
+  wan_link_t l(t0, 19000);
+  feel_run(l, 20.0, [](int) { return 0.0; }, feel_rtt_flat);
+  EXPECT_EQ(l.c.applied_kbps(), 75000);
+  feel_run(l, 60.0, [](int) { return 0.0; }, [](int) { return 50; });
+  EXPECT_EQ(l.c.feel_cuts(), 1);
+  EXPECT_EQ(l.c.feel_reverts(), 1);
+  EXPECT_LT(l.c.feel_rtt_excess_ms(), fast::k_wan_feel_rtt_exit_ms);
+  EXPECT_EQ(l.c.applied_kbps(), 75000);
+}
+
+// 8 Mbps 以下不照這一組降（12-04 晚 3～6 Mbps 時這條線路仍有約 0.4%，再降只有畫質變差）
+TEST_F(VrAbrFastTest, WanFeelDoesNotCutBelowItsFloor) {
+  wan_link_t l(t0, 19000);
+  l.cap = 7500;
+  feel_run(l, 90.0, [](int) { return 3.0; }, [](int) { return 40; });
+  EXPECT_EQ(l.c.feel_cuts(), 0);
+  EXPECT_EQ(l.c.applied_kbps(), 7500);
+}
+
+// 區網規則下這些入口什麼都不做：同樣的輸入，有沒有交缺包比例、往返時間高不高，決定都一樣
+TEST_F(VrAbrFastTest, WanFeelIsInertUnderLanRules) {
+  fast::fast_controller_t a(150000), b(150000);
+  for (auto *c : {&a, &b}) {
+    c->set_applied_kbps(60000);
+    c->set_cap_kbps(75000);
+  }
+  auto t = t0;
+  for (int i = 0; i < 1200; ++i) {
+    t += 100ms;
+    for (auto *c : {&a, &b}) {
+      c->on_rtt(i % 300 < 150 ? 2 : 3, t);
+      c->update_remote(2, t);
+    }
+    b.on_wan_loss(5.0, 500, t);
+    if (i % 100 == 50) {
+      a.on_loss(3, t);
+      b.on_loss(3, t);
+    }
+    EXPECT_EQ(a.tick(t), b.tick(t)) << i;
+    ASSERT_EQ(a.applied_kbps(), b.applied_kbps()) << i;
+  }
+  EXPECT_FALSE(b.remote());
+  EXPECT_EQ(b.feel_cuts(), 0);
+  EXPECT_STRNE(b.ramp_block_reason(t), "loss");
+}
+
+// 為了體感降下來之後，斷訊恢復不可以把碼率拉回降前的值
+TEST_F(VrAbrFastTest, WanFeelCutIsNotUndoneByOutageRestore) {
+  wan_link_t l(t0, 19000);
+  const auto loss = [](int kbps) { return kbps > 50000 ? 3.0 : 0.2; };
+  int cut_to = 0;
+  for (int i = 0; i < 200 && cut_to == 0; ++i) {
+    const int cuts = l.c.feel_cuts();
+    feel_run(l, 0.5, loss, feel_rtt_flat);
+    if (l.c.feel_cuts() > cuts) {
+      cut_to = l.c.applied_kbps();
+    }
+  }
+  ASSERT_GT(cut_to, 0);
+  EXPECT_LE(l.c.on_outage_restored(75000, l.t + 1s), cut_to);
+  EXPECT_LE(l.c.applied_kbps(), cut_to);
+}
+
+// 往返時間抖動大但跟碼率無關（行動網路、Wi-Fi：大多 32～44 ms，偶爾一筆 20 ms）：單筆最低值比中位數低十幾毫秒是這種線路的常態，
+// 不是排隊。基準跟的是中位數的最低值，所以不擋回升、不降碼
+TEST_F(VrAbrFastTest, WanFeelJitteryRttIsNotTakenForAQueue) {
+  wan_link_t l(t0, 19000);
+  int n = 0;
+  int blocked = 0;
+  for (int i = 0; i < 600; ++i) {
+    feel_run(l, 0.5, [](int) { return 0.0; }, [&n](int) {
+      ++n;
+      return n % 20 == 0 ? 20 : 32 + (n * 7) % 13;
+    });
+    blocked += std::string_view(l.c.ramp_block_reason(l.t)) == "rtt";
+  }
+  EXPECT_EQ(l.c.feel_cuts(), 0);
+  EXPECT_EQ(blocked, 0);
+  EXPECT_EQ(l.c.applied_kbps(), 75000);
+}
+
+// 缺包跟碼率無關（1.3%）：降後剛好安靜了十幾秒，那一刀被判成有效；之後在降後的碼率量到的不比降前少（3%）。
+// 這代表判錯了：不可以接著再降（週期性短斷訊的線路會一刀接一刀降到 8 Mbps），要撤銷上一刀、把這個量記成線路本來就有的
+TEST_F(VrAbrFastTest, WanFeelKeptVerdictIsOverturnedWhenLossComesBackAtTheLowerBitrate) {
+  wan_link_t l(t0, 19000);
+  int before = 0;
+  auto quiet_until = l.t;
+  for (int i = 0; i < 800 && l.c.feel_reverts() == 0; ++i) {
+    const int cuts = l.c.feel_cuts();
+    const int was = l.c.applied_kbps();
+    feel_run(l, 0.5, [&](int) { return before == 0 ? 1.3 : l.t < quiet_until ? 0.3 : 3.0; }, feel_rtt_flat);
+    if (l.c.feel_cuts() > cuts) {
+      ASSERT_EQ(before, 0) << "second cut at " << l.c.applied_kbps();  // 不可以有第二刀
+      before = was;
+      quiet_until = l.t + 16s;
+    }
+  }
+  ASSERT_GT(before, 0);
+  EXPECT_EQ(l.c.feel_cuts(), 1);
+  EXPECT_EQ(l.c.feel_reverts(), 1);
+  EXPECT_NEAR(l.c.feel_base_pct(), 1.3, 0.2);  // 之後的門檻往上加這麼多（不超過那一刀降前的量）
+  EXPECT_STREQ(l.c.last_reason(), "loss-feel-revert");
+  EXPECT_EQ(l.c.applied_kbps(), before);  // 回到第一刀之前的碼率
+}

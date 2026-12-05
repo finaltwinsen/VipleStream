@@ -471,6 +471,27 @@ namespace logdrop {
       return end;
     }
 
+    // §REVIEW-1205 U075#1：從 at 起連續的空白與 Tab 的結尾（at 不是空白就回傳 at）。
+    std::size_t skip_blanks(std::string_view text, std::size_t at) {
+      while (at < text.size() && (text[at] == ' ' || text[at] == '\t')) {
+        ++at;
+      }
+      return at;
+    }
+
+    // §REVIEW-1205 U075#1：text[p]（一段空白之後的第一個字）是不是「識別字=」的開頭——也就是同一行的下一個
+    // key=value 欄位從這裡開始。含空白的名稱（Living Room PC、John Doe）靠它找到結尾。
+    // 呼叫端一段空白只問一次（先用 skip_blanks 跳到結尾）：每個空白各掃一次的話，很長的一段空白會是平方時間。
+    bool field_starts_at(std::string_view text, std::size_t p) {
+      if (p >= text.size() || !(is_alpha(text[p]) || text[p] == '_')) {
+        return false;
+      }
+      while (p < text.size() && (is_alpha(text[p]) || is_digit(text[p]) || text[p] == '_')) {
+        ++p;
+      }
+      return p < text.size() && text[p] == '=';
+    }
+
     std::string redact_structural(std::string_view text) {
       std::string out;
       out.reserve(text.size());
@@ -506,15 +527,29 @@ namespace logdrop {
         }
         // §LOGDROP-NAME（2026-11-27）：配對裝置名稱也會出現在 owner=／prior_owner= 欄位。名稱另外會加進祕密字，
         // 但不到 3 個字的名稱不能當祕密字（會把 log 裡所有同樣的兩個字母都遮掉），匿名 log 實測就這樣漏了。
-        // 所以這兩個欄位的值不論長短一律換掉（到空白為止）。
+        // 所以這兩個欄位的值不論長短一律換掉。
+        // §REVIEW-1205 U075#1：原本只換到第一個空白，「Living Room PC」會留下「Room PC」（結構遮罩先跑，之後拿完整
+        // 名稱當祕密字也對不上了）。改成換到行尾，或同一行的下一個「空白＋識別字=」欄位之前。
         {
           bool hit_key = false;
           for (const std::string_view key : {std::string_view {"prior_owner="}, std::string_view {"owner="}}) {
             const bool boundary = i == 0 || !(std::isalnum(static_cast<unsigned char>(text[i - 1])) || text[i - 1] == '_');
             if (boundary && text.size() - i > key.size() && text.substr(i, key.size()) == key) {
               std::size_t end = i + key.size();
-              while (end < text.size() && text[end] != ' ' && text[end] != '\n' && text[end] != '\r' && text[end] != '\t') {
+              while (end < text.size() && text[end] != '\n' && text[end] != '\r') {
+                if (text[end] == ' ' || text[end] == '\t') {
+                  const auto after = skip_blanks(text, end);
+                  if (field_starts_at(text, after)) {
+                    break;
+                  }
+                  end = after;
+                  continue;
+                }
                 ++end;
+              }
+              // 行尾的空白不算名稱的一部分
+              while (end > i + key.size() && (text[end - 1] == ' ' || text[end - 1] == '\t')) {
+                --end;
               }
               out.append(key);
               if (end > i + key.size()) {
@@ -531,16 +566,40 @@ namespace logdrop {
         }
         // §REVIEW-1127 web_sec #20：路徑裡的使用者名稱（C:\Users\<名稱>\…、/home/<名稱>/…）。服務以 SYSTEM 執行時
         // 祕密字拿不到實際登入的使用者，這類路徑（例如檔案傳輸的 target=）就原樣上傳；這裡不論名稱長短都換成 <user>。
+        // §REVIEW-1205 U075#1：Windows 的使用者目錄名稱可以有空白（C:\Users\John Doe\…），原本遇到空白就停，「Doe」
+        // 照樣上傳。Users 底下的名稱改成只在路徑分隔符號、引號、換行，或下一個「空白＋識別字=」欄位之前結束；
+        // 緊接著空白的（"/Users/ "）不算有名稱。可能多遮同一行後面的幾個字，寧可多遮。/home/ 的名稱不會有空白，照舊。
+        // Users 底下的名稱遇到檔名不能用的字元（: * ? < > |）也結束：允許空白之後，「C:\Users\john: Permission denied」
+        // 會一路遮到行尾、錯誤說明就沒了（Qt 端的規則同樣在這些字元結束）。
         {
           bool hit_path = false;
           for (const std::string_view key : {std::string_view {"\\Users\\"}, std::string_view {"/Users/"}, std::string_view {"/home/"}}) {
             if (!ieq_at(text, i, key)) {
               continue;
             }
+            const bool spaces_allowed = key != "/home/";
             std::size_t end = i + key.size();
-            while (end < text.size() && text[end] != '\\' && text[end] != '/' && text[end] != ' ' && text[end] != '\n' && text[end] != '\r' &&
-                   text[end] != '\t' && text[end] != '"' && text[end] != '\'') {
+            while (end < text.size() && text[end] != '\\' && text[end] != '/' && text[end] != '\n' && text[end] != '\r' && text[end] != '"' &&
+                   text[end] != '\'') {
+              if (text[end] == ' ' || text[end] == '\t') {
+                if (!spaces_allowed || end == i + key.size()) {
+                  break;
+                }
+                const auto after = skip_blanks(text, end);
+                if (field_starts_at(text, after)) {
+                  break;
+                }
+                end = after;
+                continue;
+              }
+              if (spaces_allowed && (text[end] == ':' || text[end] == '*' || text[end] == '?' || text[end] == '<' || text[end] == '>' || text[end] == '|')) {
+                break;
+              }
               ++end;
+            }
+            // 名稱後面接著行尾或引號時，尾端的空白不算名稱
+            while (end > i + key.size() && (text[end - 1] == ' ' || text[end - 1] == '\t')) {
+              --end;
             }
             if (end == i + key.size()) {
               break;  // 後面沒有名稱（例如 "/home/" 結尾），照原字處理
@@ -2587,7 +2646,15 @@ namespace logdrop {
             continue;
           }
           std::ifstream in {file.path, std::ios::binary};
+          // §REVIEW-1205 U076#5：開不了（別的行程暫時鎖著、防毒正在掃）原本讀到空字串、解析失敗，就當成損壞刪掉。
+          // 開不了、或檔案有大小卻讀不到東西，都留到下一輪再試；真的讀到內容且解析不了才刪。
+          if (!in.is_open()) {
+            continue;
+          }
           const std::string bytes {std::istreambuf_iterator<char> {in}, std::istreambuf_iterator<char> {}};
+          if (bytes.empty() && file.bytes > 0) {
+            continue;
+          }
           spool_record rec;
           if (!parse_record(bytes, rec)) {
             std::error_code ec;
@@ -2813,12 +2880,8 @@ namespace logdrop {
           std::filesystem::remove(tmp, ec);
           continue;
         }
-        ec.clear();
-        std::filesystem::remove(file.path, ec);
-        if (ec) {
-          std::filesystem::remove(tmp, ec);
-          continue;
-        }
+        // §REVIEW-1205 U076#4：原本先刪原檔再改名，改名失敗（防毒或索引正開著檔）或行程剛好在中間結束，這一筆報告
+        // 就沒了。rename 本來就會蓋掉既有的檔（Windows 上是 MoveFileEx 的 REPLACE_EXISTING），失敗時原檔還在。
         ec.clear();
         std::filesystem::rename(tmp, file.path, ec);
         if (ec) {
@@ -3197,9 +3260,19 @@ namespace logdrop {
     // 先讓還在等的自動上傳停下來，再拿掉標記。順序反了的話，關機途中的串流結束仍會送出。
     g_shutdown.store(true);
     std::lock_guard lock {g_marker_mu};
+    const bool wrote = g_own_marker_written;
     g_own_marker_written = false;
+    const auto path = config_dir() / "logdrop_running";
+    // §REVIEW-1205 U076#3：標記檔只有一個固定的名字。兩個 server 行程重疊時（手動再開一次、服務重疊啟動）後開的
+    // 那個會把它蓋成自己的 pid；先結束的那個若照刪，還在跑的那個之後當掉就沒有標記、異常報告不會送。
+    // 我們寫過標記、而檔裡現在是別人的 pid：那是另一個行程的，留著。
+    if (const auto current = logdrop_prevlog::parse_marker(read_small_file(path, 1024)); wrote && current.pid != 0 && current.pid != own_pid()) {
+      BOOST_LOG(info) << "[VIPLE-LOGDROP] running marker belongs to pid=" << current.pid << "; left in place";
+      BOOST_LOG(info) << logdrop_prevlog::kCleanExitLine;
+      return;
+    }
     std::error_code ec;
-    std::filesystem::remove(config_dir() / "logdrop_running", ec);
+    std::filesystem::remove(path, ec);
     if (ec) {
       BOOST_LOG(warning) << "[VIPLE-LOGDROP] could not remove running marker";
       return;

@@ -2,8 +2,9 @@
  * @file src/abr_signals.h
  * @brief §ABR-ADAPT：編碼端給碼率控制器的訊號（行程內全域，跨執行緒用 atomic）。
  *
- * 只有一路編碼在跑（VR 或桌面串流同時只有一個 session 在編碼），所以用全域值就夠；
+ * 只有一路編碼在跑（VR 或桌面串流同時只有一個 session 在編碼）時用全域值就夠；
  * 沒有資料時是 -1，讀的一方要當成「不知道」。
+ * 同時有兩場以上時分不出值是哪一場的編碼器寫的：讀的一方一律經 read()，它在多場時全部回「不知道」。
  */
 #pragma once
 
@@ -58,5 +59,27 @@ namespace abr_signals {
     avg_qp_raw_x100.store(-1, std::memory_order_relaxed);
     codec.store(codec_id, std::memory_order_relaxed);
     enc_kbps.store(kbps, std::memory_order_relaxed);
+  }
+
+  /// 讀的一方拿到的一組值；欄位意義同上面的全域值，-1＝不知道
+  struct snapshot_t {
+    int avg_qp_x100 = -1;
+    int avg_qp_raw_x100 = -1;
+    int codec = -1;
+    int enc_kbps = -1;
+  };
+
+  /// 碼率控制器與 10 秒 log 一律從這裡讀。running_sessions＝行程內正在跑的場次數（2D 與 VR 都算）：
+  /// 兩場以上時這些值可能是別場的編碼器寫的，全部當成「不知道」，不拿別場的畫質來決定這一場的碼率。
+  inline snapshot_t read(unsigned running_sessions) {
+    snapshot_t s;
+    if (running_sessions > 1) {
+      return s;
+    }
+    s.avg_qp_x100 = avg_qp_x100.load(std::memory_order_relaxed);
+    s.avg_qp_raw_x100 = avg_qp_raw_x100.load(std::memory_order_relaxed);
+    s.codec = codec.load(std::memory_order_relaxed);
+    s.enc_kbps = enc_kbps.load(std::memory_order_relaxed);
+    return s;
   }
 }  // namespace abr_signals

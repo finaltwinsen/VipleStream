@@ -141,3 +141,64 @@ TEST(LogdropRedact, EmptyAndLongLine) {
   }
   EXPECT_EQ(redacted(messy), messy);
 }
+
+// §REVIEW-1205 U075#1：含空白的裝置名稱原本只遮第一個詞。
+TEST(LogdropRedact, OwnerNameWithSpaces) {
+  EXPECT_EQ(redacted("[VIPLE-MULTI] /launch denied - server in use by owner=Living Room PC caller_uuid=<unknown>"), "[VIPLE-MULTI] /launch denied - server in use by owner=<name> caller_uuid=<unknown>");
+  EXPECT_EQ(redacted("takeover_param=1 prior_owner=Living Room PC"), "takeover_param=1 prior_owner=<name>");
+  EXPECT_EQ(redacted("prior_owner=Living Room PC\nnext line owner=A B\r\nlast"), "prior_owner=<name>\nnext line owner=<name>\r\nlast");
+  EXPECT_EQ(redacted("releasing owner=My Pixel 5 uuid=ABCD"), "releasing owner=<name> uuid=ABCD");
+  EXPECT_EQ(redacted("queued token=t owner=Kid's iPad (2) file=a.txt"), "queued token=t owner=<name> file=a.txt");
+  EXPECT_EQ(redacted("owner=Pad\tadmin=1"), "owner=<name>\tadmin=1");
+  EXPECT_EQ(redacted("owner=Living Room   admin=1"), "owner=<name>   admin=1");
+  // 行尾的空白留在名稱外面
+  EXPECT_EQ(redacted("owner=Living Room  \nx"), "owner=<name>  \nx");
+  // 原本就對的情況不變
+  EXPECT_EQ(redacted("owner=PC admin=1"), "owner=<name> admin=1");
+  EXPECT_EQ(redacted("owner=AB"), "owner=<name>");
+  EXPECT_EQ(redacted("owner= admin=1"), "owner= admin=1");
+  EXPECT_EQ(redacted("owner="), "owner=");
+  EXPECT_EQ(redacted("coowner=Bob Lee x=1"), "coowner=Bob Lee x=1");
+  // 名稱裡的「=」前面不是識別字就不算下一個欄位
+  EXPECT_EQ(redacted("owner=a = b admin=1"), "owner=<name> admin=1");
+  // 名稱本身另外是祕密字時，結果裡不能留下任何一段
+  const auto out = redacted("owner=Living Room PC caller_uuid=x", {"Living Room PC"});
+  EXPECT_EQ(out.find("Room"), std::string::npos);
+  EXPECT_EQ(out.find("PC"), std::string::npos);
+}
+
+// §REVIEW-1205 U075#1：Windows 使用者目錄名稱含空白。
+TEST(LogdropRedact, UserDirWithSpaces) {
+  EXPECT_EQ(redacted(R"(target=C:\Users\John Doe\Downloads\a.zip)"), R"(target=C:\Users\<user>\Downloads\a.zip)");
+  EXPECT_EQ(redacted(R"(open "C:\Users\John Q Doe\AppData\x.log" failed)"), R"(open "C:\Users\<user>\AppData\x.log" failed)");
+  EXPECT_EQ(redacted("C:/Users/John Doe/x"), "C:/Users/<user>/x");
+  EXPECT_EQ(redacted(R"(profile C:\Users\John Doe)"), R"(profile C:\Users\<user>)");
+  EXPECT_EQ(redacted("profile C:\\Users\\John Doe\nnext"), "profile C:\\Users\\<user>\nnext");
+  EXPECT_EQ(redacted(R"(dir="C:\Users\John Doe" size=3)"), R"(dir="C:\Users\<user>" size=3)");
+  EXPECT_EQ(redacted(R"(dir=C:\Users\John Doe size=3)"), R"(dir=C:\Users\<user> size=3)");
+  // 沒有空白的名稱照舊
+  EXPECT_EQ(redacted(R"(C:\Users\john\AppData)"), R"(C:\Users\<user>\AppData)");
+  EXPECT_EQ(redacted(R"(c:\users\JOHN)"), R"(c:\users\<user>)");
+  EXPECT_EQ(redacted(R"(C:\Users\john size=3)"), R"(C:\Users\<user> size=3)");
+  EXPECT_EQ(redacted("/home/alice/.config/x"), "/home/<user>/.config/x");
+  // /home/ 的名稱不會有空白：後面的字留著
+  EXPECT_EQ(redacted("/home/alice is here"), "/home/<user> is here");
+  // 後面沒有名稱
+  EXPECT_EQ(redacted("/home/"), "/home/");
+  EXPECT_EQ(redacted("see /Users/ for details"), "see /Users/ for details");
+  EXPECT_EQ(redacted(R"(C:\Users\)"), R"(C:\Users\)");
+  EXPECT_EQ(redacted(R"(C:\Users\\x)"), R"(C:\Users\\x)");
+  // 檔名不能用的字元結束名稱：路徑後面的錯誤說明留著
+  EXPECT_EQ(redacted(R"(C:\Users\john: Permission denied)"), R"(C:\Users\<user>: Permission denied)");
+  EXPECT_EQ(redacted(R"(C:\Users\John Doe: Permission denied)"), R"(C:\Users\<user>: Permission denied)");
+  EXPECT_EQ(redacted(R"(cannot open C:\Users\John Doe | retry)"), R"(cannot open C:\Users\<user> | retry)");
+}
+
+// §REVIEW-1205 U075#1：名稱後面一長段空白不可以是平方時間（每個空白各往後掃一次的寫法，8 萬個空白要好幾秒）。
+TEST(LogdropRedact, LongBlankRunAfterName) {
+  const std::string blanks(400000, ' ');
+  EXPECT_EQ(redacted("owner=Pad" + blanks + "tail\nnext"), "owner=<name>\nnext");
+  EXPECT_EQ(redacted("owner=Pad" + blanks + "admin=1"), "owner=<name>" + blanks + "admin=1");
+  EXPECT_EQ(redacted(R"(C:\Users\john)" + blanks + "tail\nnext"), R"(C:\Users\<user>)" "\nnext");
+  EXPECT_EQ(redacted(R"(C:\Users\john)" + blanks + "\nnext"), R"(C:\Users\<user>)" + blanks + "\nnext");
+}

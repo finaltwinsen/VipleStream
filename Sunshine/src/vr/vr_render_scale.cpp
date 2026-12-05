@@ -114,7 +114,14 @@ namespace vr::rscale {
           }
         }
       } catch (const std::exception &e) {
-        BOOST_LOG(warning) << "[VIPLE-VR-RSCALE] could not read " << path << ": " << e.what() << " (starting from the configured scale)";
+        // §REVIEW-1205 U042#1：檔案解析不了（寫到一半、被改壞、少了 apps 區段）時表是空的，而這個函式仍算「已載入」，
+        // 下一次存檔就把磁碟上那份蓋掉。先複製成 .bad 留底（只留最近一份），壞檔還能人工救回來。
+        // （單一欄位的型別不對不會走到這裡：get<T>(key, 預設值) 轉不成時回預設值，不丟例外。）
+        g.apps.clear();
+        std::error_code ec;
+        fs::copy_file(fs::path {path}, fs::path {path + ".bad"}, fs::copy_options::overwrite_existing, ec);
+        BOOST_LOG(warning) << "[VIPLE-VR-RSCALE] could not read " << path << ": " << e.what() << " (starting from the configured scale"
+                           << (ec ? ")" : "; the damaged file was copied to vr_render_scale.json.bad)");
       }
     }
 

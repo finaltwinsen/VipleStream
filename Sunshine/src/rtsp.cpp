@@ -31,6 +31,7 @@ extern "C" {
 #include "network.h"
 #include "process.h"  // §M.1.f — proc::proc.clear_owner_uuid() on session count drop to 0
 #include "rtsp.h"
+#include "session_rules.h"
 #include "stream.h"
 #include "sync.h"
 #include "utility.h"
@@ -646,6 +647,10 @@ namespace rtsp_stream {
     safe::event_t<std::shared_ptr<launch_session_t>> launch_event;
     std::weak_ptr<launch_session_t> last_session;  // §S.5a VipleStream: weak ref — session lifetime tied to connection
 
+    // 「全部結束」（terminate_sessions）每次加一。cmd_announce 處理到一半（launch 已被 RTSP 連線取走、場次還沒放進
+    // 清單）時 clear(true) 與 drop_pending_launch 都看不到它；cmd_announce 進來時記下這個值，放進清單後再比一次。
+    std::atomic<std::uint64_t> terminate_epoch {0};
+
     /**
      * @brief Clear launch sessions.
      * @param all If true, clear all sessions. Otherwise, only clear timed out and stopped sessions.
@@ -658,12 +663,23 @@ namespace rtsp_stream {
 
       for (auto i = _session_slots->begin(); i != _session_slots->end();) {
         auto &slot = *(*i);
-        if (all || stream::session::state(slot) == stream::session::state_e::STOPPING) {
+        // 先留下停止要求、再讀狀態（順序不可反）：slot 可能還在 session::start 裡（cmd_announce 已 insert、
+        // 還沒標成 RUNNING）。這時 stop 沒有作用，join 會碰到還沒建立的執行緒（丟 std::system_error）或等到
+        // 10 秒看門狗把整個行程結束。只標記：start 標成 RUNNING 後自己停，下一輪例行清理收掉。
+        if (all) {
+          stream::session::request_stop(slot);
+        }
+        const auto st = stream::session::state(slot);
+        const auto action = session_rules::clear_action(all, st == stream::session::state_e::STOPPED, st == stream::session::state_e::STOPPING);
+        if (action == session_rules::clear_action_e::stop_and_join) {
           stream::session::stop(slot);
           stream::session::join(slot);
 
           i = _session_slots->erase(i);
         } else {
+          if (action == session_rules::clear_action_e::mark_only) {
+            BOOST_LOG(info) << "[VIPLE-SESSION-STOP] a session was still starting when asked to stop; it will stop once it is up"sv;
+          }
           i++;
         }
       }
@@ -702,16 +718,16 @@ namespace rtsp_stream {
           continue;
         }
 
+        // 先標記、再讀狀態（順序不可反，理由同 clear()）：先讀再標的話，start() 可以在兩者之間標成 RUNNING 並
+        // 讀到「沒被取代」，這一場就照樣跑到 ping 逾時。標記也要在 stop 之前：join 拆除 QUIC 閘門時要看得到（A2）。
+        stream::session::mark_superseded(slot);
         if (stream::session::state(slot) == stream::session::state_e::STOPPED) {
-          stream::session::mark_superseded(slot);
           BOOST_LOG(info) << "[VIPLE-MULTI] §M01-D stale session of uuid="sv << uuid
                           << " has not started yet — marked superseded, not joined (before "sv
                           << via << ')';
           continue;
         }
 
-        // 先標記再 stop：join 拆除 QUIC 閘門時要看得到 superseded（A2）。
-        stream::session::mark_superseded(slot);
         stream::session::stop(slot);
         stopped.push_back(slot_p);
       }
@@ -821,6 +837,7 @@ namespace rtsp_stream {
   }
 
   void terminate_sessions() {
+    server.terminate_epoch.fetch_add(1);  // 先加再清：見 terminate_epoch 的說明
     server.clear(true);
     server.drop_pending_launch();
   }
@@ -1093,6 +1110,7 @@ namespace rtsp_stream {
   }
 
   void cmd_announce(rtsp_server_t *server, tcp::socket &sock, launch_session_t &session, msg_t &&req) {
+    const auto terminate_epoch_at_entry = server->terminate_epoch.load();
     OPTION_ITEM option {};
 
     // I know these string literals will not be modified
@@ -1240,13 +1258,25 @@ namespace rtsp_stream {
       respond(sock, session, &option, 400, "BAD REQUEST", req->sequenceNumber, {});
       return;
     }
+    // clientRefreshRateX100 是給 59.94 配 60 這種更新率用的精確擷取節拍。和 maxFPS 差超過 1% 就不採用、照 maxFPS：
+    // 已發佈的舊 Android client 送的是面板更新率（60 fps 配 45 Hz 會只擷取 45 張，開補幀時 60 fps 配 120 Hz）。
+    if (const int accepted = session_rules::accepted_refresh_rate_x100(config.monitor.framerate, config.monitor.framerateX100);
+        accepted != config.monitor.framerateX100) {
+      BOOST_LOG(info) << "[VIPLE-RTSP] ignoring clientRefreshRateX100="sv << config.monitor.framerateX100
+                      << " (more than 1% away from maxFPS "sv << config.monitor.framerate << "); capturing at maxFPS"sv;
+      config.monitor.framerateX100 = accepted;
+    }
     if (config.packetsize < 128 || config.packetsize > 4096 ||
         config.minRequiredFecPackets < 0 || config.minRequiredFecPackets > 255 ||
+        // §REVIEW-1205 U083#5：聲道數只有 2／6／8 三種（stream_configs 與 surround-params 都只認這三種）。其他值原本
+        // 直接進下面的音訊碼率換算（int 乘法，很大的值會溢位）與音訊設定
+        (config.audio.channels != 2 && config.audio.channels != 6 && config.audio.channels != 8) ||
         // §REVIEW-1204 U093#1：只收 Opus 支援的幀長；其他值編碼器會拒絕，音訊執行緒結束、所有串流的聲音一起重建
         (config.audio.packetDuration != 5 && config.audio.packetDuration != 10 && config.audio.packetDuration != 20 &&
          config.audio.packetDuration != 40 && config.audio.packetDuration != 60)) {
       BOOST_LOG(warning) << "RTSP ANNOUNCE rejected: packetSize="sv << config.packetsize << " minRequiredFecPackets="sv
-                         << config.minRequiredFecPackets << " audio packetDuration="sv << config.audio.packetDuration;
+                         << config.minRequiredFecPackets << " audio packetDuration="sv << config.audio.packetDuration
+                         << " channels="sv << config.audio.channels;
       respond(sock, session, &option, 400, "BAD REQUEST", req->sequenceNumber, {});
       return;
     }
@@ -1486,13 +1516,21 @@ namespace rtsp_stream {
     // §REVIEW-1204：client 剛好在這裡斷線時 remote_endpoint() 會丟例外。場次已經放進清單、卻沒有啟動的話沒有人會收它，
     // 之後每次 VR /launch 都會回忙碌（以前是整個行程結束再由服務重啟，現在例外不會結束行程了）。丟例外就當成啟動失敗。
     int start_failed = 1;
-    try {
-      start_failed = stream::session::start(*stream_session, sock.remote_endpoint().address().to_string());
-    } catch (const std::exception &e) {
-      BOOST_LOG(error) << "[VIPLE-RTSP] starting the session threw: "sv << e.what();
+    // 這個 ANNOUNCE 處理到一半時來了 /cancel 或接管（場次那時還不在清單裡，沒有被標記）：不啟動，照啟動失敗收掉
+    const bool cancelled = server->terminate_epoch.load() != terminate_epoch_at_entry;
+    if (cancelled) {
+      BOOST_LOG(info) << "[VIPLE-SESSION-STOP] sessions were terminated while this ANNOUNCE was being handled; not starting it"sv;
+    } else {
+      try {
+        start_failed = stream::session::start(*stream_session, sock.remote_endpoint().address().to_string());
+      } catch (const std::exception &e) {
+        BOOST_LOG(error) << "[VIPLE-RTSP] starting the session threw: "sv << e.what();
+      }
     }
     if (start_failed) {
-      BOOST_LOG(error) << "Failed to start a streaming session"sv;
+      if (!cancelled) {
+        BOOST_LOG(error) << "Failed to start a streaming session"sv;
+      }
 #ifdef _WIN32
       if (palvr_direct) {
         ::vr::palvr::clear_session();

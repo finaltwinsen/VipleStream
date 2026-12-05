@@ -63,5 +63,9 @@ namespace stream {
     // 標記「被同一 client 的新 /resume、/launch 取代」。必須在 stop 之前
     // 呼叫；join 拆除時據此把它的 QUIC 連線一併從 listener map 退役。
     void mark_superseded(session_t &session);
+    // 留下「要結束」的要求。場次還在 start() 裡（state 仍是 STOPPED）時 stop() 沒有作用，也不可 join；
+    // 呼叫端先呼叫這個、再讀 state()：仍是 STOPPED 就不要 stop／join，start() 標成 RUNNING 之後會自己停，
+    // 由 RTSP 的例行清理收掉。已經 RUNNING 的照舊 stop → join。
+    void request_stop(session_t &session);
   }  // namespace session
 }  // namespace stream

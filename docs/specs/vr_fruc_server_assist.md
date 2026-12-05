@@ -202,9 +202,10 @@ R2 針對靜止畫質落差（R1 server 1/16 較本地光流少 0.46 VMAF）對�
   （亮度，要讀 ring 的影像），ring 槽位放回去之後才送其餘各段，編碼完 `take()` 把結果掛到 `packet->vr_meta.game_mv`。
   順序與 Windows 的 `stage`／`dispatch_staged`／`finish_staged` 一樣。
 - **姿態**：扣旋轉要的是遊戲這一幀真的拿去算圖的那顆四元數。in-tree OpenXR runtime（`tools/linux_vr/runtime`）在
-  `xrEndFrame` 用這一幀的 tick 把 `xrLocateViews` 給遊戲的頭部姿態蓋章寫到 `/dev/shm/viple-openxr-stamp`，server 依 tick 對到
+  `xrEndFrame` 用這一幀的 tick 把 `xrLocateViews` 給遊戲的頭部姿態蓋章寫到擷取 socket 目錄下的 `stamp`（預設 `$XDG_RUNTIME_DIR/viple-vr/stamp`，每個 server 實例各自一份），server 依 tick 對到
   才標成 `POSE_VALID`；對不到（例如帕魯走 present layer）就照舊 `valid=false`，向量那一幀標 reset。runtime 的頭部姿態改讀
-  server 寫的原始 OpenXR 姿態（`/dev/shm/viple-openxr-head`，不經帕魯的軸轉換）；沒有這份檔才用原本的 `yaw_deg` 測試擺動。
+  server 寫的整筆追蹤（同一個目錄的 `tracking`：頭與兩手的姿態、速度、按鍵，以及協商到的視角與眼距；版面見
+  `tools/linux_vr/runtime/viple_xr_track.h`，不經帕魯的軸轉換）；沒有場次時才用原本的 `yaw_deg` 測試擺動。
 - **協商**：`nvhttp.cpp` 在 Linux 只有 Vulkan compute 建得起來時才回 `srv_fruc`；`stream.cpp` 同條件才在 hubCaps 同意 `F_GAME_MV`。
   格式、旗標、client 端完全不變，已發佈的 client 直接可用。
 

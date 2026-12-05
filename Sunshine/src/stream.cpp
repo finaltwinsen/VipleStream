@@ -347,6 +347,15 @@ namespace stream {
     }
   }
 
+  namespace session {
+    extern std::atomic_uint running_sessions;  // 定義在本檔後段
+  }
+
+  /// 行程內正在跑的 session 數（2D 與 VR 都算）。獨立成函式：用到的地方參數也叫 session，不在那裡寫 session::
+  static unsigned abr_running_sessions() {
+    return session::running_sessions.load(std::memory_order_relaxed);
+  }
+
   // VipleStream: Hole punch magic for intercept detection
   static constexpr uint32_t HOLEPUNCH_MAGIC = 0x56504C50;
 
@@ -911,6 +920,8 @@ namespace stream {
     // 之前標記）。join 拆除時若為 true，就把這條 session 擁有的 QUIC 連線
     // 從 listener map 退役（見 quic_f3_on_session_end）。
     std::atomic<bool> superseded {false};
+    // 場次還在 start() 裡就收到結束（/cancel、接管）：session::request_stop 設定，start() 標成 RUNNING 之後補查
+    std::atomic<bool> stopRequested {false};
 
     safe::mail_raw_t::event_t<bool> shutdown_event;
     safe::signal_t controlEnd;
@@ -1000,8 +1011,6 @@ namespace stream {
       uint32_t heldDropped = 0;
       uint32_t downHaptics = 0;
       uint32_t downDropped = 0;
-      // §LOGDROP-1127：時鐘偏移過大（> 1 s）的 WARN 節流（每 60 秒最多一行）
-      std::chrono::steady_clock::time_point lastClkOffsetWarn {};
       // §LOGDROP-1127：VR-LINK 完整統計每 60 秒一次（其餘 10 秒只印短摘要）
       std::chrono::steady_clock::time_point lastLinkFullLog {};
       // §LOGDROP-1127：POSE-RX／UPLINK／CLK／TIMING 降到 30 秒一次
@@ -3701,13 +3710,8 @@ namespace stream {
       }
       // §M1b S1-12：時鐘對映 10 秒行（欄位順序見 clk::format_stats，F.10 分析腳本依賴）
       if (const auto cs = vr_state.clock_stats(true)) {
-        // §LOGDROP-1127：偏移超過 1 秒時，oneway／to-client 的絕對值不可用；這裡每 60 秒加一行 WARN
-        if ((cs->offset_ns > 1'000'000'000LL || cs->offset_ns < -1'000'000'000LL) &&
-            (ctl.lastClkOffsetWarn == std::chrono::steady_clock::time_point {} || now - ctl.lastClkOffsetWarn >= 60s)) {
-          ctl.lastClkOffsetWarn = now;
-          BOOST_LOG(warning) << "[VIPLE-VR-CLK] WARN offset=" << cs->offset_ns / 1000
-                             << "us exceeds 1 s - oneway/to-client are not usable for this session";
-        }
+        // offset 是兩台機器各自「開機到現在」的時鐘差，差幾小時是常態，不代表對映有問題（原本超過 1 秒就印 WARN，
+        // 每一場都會中）。對映好不好看這一行的 ready／steps／jitter95。
         if (slow_stats) {
           BOOST_LOG(info) << "[VIPLE-VR-CLK] 10s: " << ::vr::clk::format_stats(*cs);
         }
@@ -3778,11 +3782,13 @@ namespace stream {
         const auto rt = f.trend().snapshot();
         const bool owd = f.owd_active(now);
         const auto ot = f.owd_trend().snapshot();
-        const int qp = abr_signals::avg_qp_x100.load(std::memory_order_relaxed);
-        const int qp_raw = abr_signals::avg_qp_raw_x100.load(std::memory_order_relaxed);
-        const int qp_codec = abr_signals::codec.load(std::memory_order_relaxed);
+        // 同時兩場以上時全部是「不知道」（qp=- enc=-）：全域值分不出是哪一場的
+        const auto sig = abr_signals::read(abr_running_sessions());
+        const int qp = sig.avg_qp_x100;
+        const int qp_raw = sig.avg_qp_raw_x100;
+        const int qp_codec = sig.codec;
         // 行尾的 applied／enc：已套用的碼率與編碼器回報實際在用的碼率（- ＝編碼器不回報）。兩個對不上＝決定沒有進編碼器
-        const int encKbps = abr_signals::enc_kbps.load(std::memory_order_relaxed);
+        const int encKbps = sig.enc_kbps;
         BOOST_LOG(info) << "[VIPLE-VR-ABR-FAST] 10s: cuts=" << f.cuts()
                         << " ramps=" << f.ramps()
                         << " trims=" << f.trims()
@@ -3798,6 +3804,11 @@ namespace stream {
                         << " persist=" << f.persistent_reverts() << '/' << f.persistent_skips() << (f.persistent_disabled(now) ? "(off)" : "") << " outageSkips=" << f.shortfall_outage_skips() << " outageHold=" << f.outage_holds() << '/' << f.outage_hold_skips()
                         << " lastCong=" << f.last_congested_kbps() << '/' << f.effective_congested_kbps()
                         << (f.remote() ? std::format(" wan={}/{:.0f}ms/{}", f.remote_ref_kbps(), f.remote_queue_ms(now), f.remote_rebases()) : std::string {})  // §VR-ABR-WAN：塞車點／常駐佇列／改基準次數
+                        // §VR-ABR-WAN-FEEL：最近 8 秒缺包佔送出封包的 %（＋判定成線路本來就有的 %）／往返時間中位數比這一場最低值高多少 ms／
+                        // 為體感降過幾次／撤銷幾次。wan= 的佇列只看得到「長得快」的排隊（基準每秒往上放 1 ms），慢慢長出來的看這裡的 ms
+                        << (f.remote() ? std::format(" feel={:.2f}%+{:.2f}/{:.0f}ms/{}/{}", f.feel_loss_pct(), f.feel_base_pct(), f.feel_rtt_excess_ms(),
+                                                     f.feel_cuts(), f.feel_reverts()) :
+                                         std::string {})
                         << " owdStall=" << f.owd_stall_skips()
                         << " netSwitchSkips=" << f.net_switch_skips()
                         // §RATE-UNIFIED：rttSevere＝舊 RTT 絕對門檻交給控制器後「降了／判成只有上行塞而沒降」的累計次數；
@@ -3980,15 +3991,6 @@ namespace stream {
     return std::min(maxBr, std::max(config::stream.abr_floor_kbps, maxBr * 8 / 100));  // floor ≤ cap
   }
 
-  namespace session {
-    extern std::atomic_uint running_sessions;  // 定義在本檔後段
-  }
-
-  /// 行程內正在跑的 session 數（2D 與 VR 都算）。獨立成函式：下面的參數也叫 session，不在那裡寫 session::
-  static unsigned abr_running_sessions() {
-    return session::running_sessions.load(std::memory_order_relaxed);
-  }
-
   /// §P2：把目前壅塞等級對應的 IDR 最短間隔交給編碼迴圈（video.cpp 的 IDR 閘門）。只有 2D 呼叫；呼叫者持 abrMutex。
   /// 每輪都重寫（值裡帶寫入時刻），這一側停擺 2 秒提示就自動失效。
   /// 提示在行程內只有一份：同時超過一場 session（不論 2D 或 VR）時一律寫 0，每一場的閘門都回到原本的規則——
@@ -4138,6 +4140,18 @@ namespace stream {
         auto &f = *session->video.vrAbrFast;
         const double repairLoad = (double) repairPct;
         f.on_repair_load(repairLoad, abrNow);
+        // §VR-ABR-WAN-FEEL：這個視窗缺的封包佔送出封包的比例。client 回報的缺包含 parity，所以分母也把 FEC 算進去
+        // （不然 FEC 一升降，同樣的線路量出來就差三成）。沒有缺包的視窗（0）也要交，平均才不會只看到壞的那幾段；
+        // fast-loss（視窗長度 0）與估不出封包數的視窗不交。區網規則下控制器不理會
+        if (elapsedMs > 0) {
+          if (const int expected = abr_expected_packets(session, elapsedMs); expected >= kVrAbrMinExpected) {
+            int fecPct = session->video.adaptiveFecPercentage.load();
+            if (fecPct <= 0) {
+              fecPct = config::stream.fec_percentage;
+            }
+            f.on_wan_loss(100.0 * (double) std::max(lossCount, 0) / ((double) expected * (100.0 + fecPct) / 100.0), elapsedMs, abrNow);
+          }
+        }
         if (const int ev = f.take_repair_event(abrNow); ev != 0) {
           // C01／C13：判斷看的是 3 s 平均（mean=）；released＝擋了一段時間、碼率沒往上、補包量沒變少，判定跟碼率無關而放行
           const char *what = ev > 0                          ? "high: ramp held" :
@@ -4181,8 +4195,11 @@ namespace stream {
         }
       }
       // §ABR-ADAPT（第 3 期）：畫質飽和（編碼器平均 QP）——飽和時不再加碼，畫質多到用不完時小幅回收
-      session->video.vrAbrFast->on_quality(abr_signals::avg_qp_x100.load(std::memory_order_relaxed),
-                                           abr_signals::codec.load(std::memory_order_relaxed), abrNow);
+      // 同時兩場以上：不知道（on_quality 忽略 -1，飽和判斷過了有效期就自己失效），不拿別場的值
+      {
+        const auto sig = abr_signals::read(abr_running_sessions());
+        session->video.vrAbrFast->on_quality(sig.avg_qp_x100, sig.codec, abrNow);
+      }
       // §ABR-PATH-UPGRADE：這一場的對象走 Tailscale、而且剛從中繼轉成直連 -> 舊路徑上學到的塞車點與上限作廢，加速回升
       if (session->tsPathGen != 0) {
         if (const auto up = tailscale_path::direct_upgrade_count(); up != session->tsPathUpgradesSeen) {
@@ -4210,6 +4227,15 @@ namespace stream {
                         << " after=" << std::format("{:.1f}", session->video.vrAbrFast->loss_rate_post_per10s())
                         << " (not bitrate-related), restore=" << (fastTarget ? *fastTarget : 0)
                         << " kbps, rule off for 10 min";
+      }
+      if (const int ev = session->video.vrAbrFast->take_feel_event(); ev != 0) {
+        // §VR-ABR-WAN-FEEL：為了體感降的那一刀判定完了。kept＝降了之後缺包／往返時間有少，上限留在降後的值；
+        // reverted＝沒有少（跟碼率無關），撤銷。單位看 reason：loss-feel 是缺包佔影像封包的 %，rtt-feel 是往返時間多出的 ms
+        const auto &f = *session->video.vrAbrFast;
+        BOOST_LOG(info) << "[VIPLE-VR-ABR-FAST] feel trial " << (ev > 0 ? "kept" : "reverted (not bitrate-related)")
+                        << std::format(": before={:.1f} after={:.1f}", f.feel_trial_pre(), f.feel_trial_post())
+                        << ", now " << f.applied_kbps() << " kbps, cuts/reverts=" << f.feel_cuts() << '/' << f.feel_reverts()
+                        << std::format(", line's own loss={:.2f}%", f.feel_base_pct());
       }
       if (session->video.vrAbrFast->take_persistent_revert_event()) {
         // §ABR-PERSIST-VERIFY：+persistent 降了碼、丟的比例沒有變小 -> 丟包跟碼率無關，停止再降
@@ -7904,7 +7930,8 @@ namespace stream {
     std::mutex running_sessions_mtx;
 
     state_e state(session_t &session) {
-      return session.state.load(std::memory_order_relaxed);
+      // 預設順序（seq_cst）：清理端「先標記、再讀狀態」和 start() 的「先標 RUNNING、再讀標記」要互相看得到至少一邊
+      return session.state.load();
     }
 
     const std::string &client_cert_uuid(session_t &session) {
@@ -7912,7 +7939,11 @@ namespace stream {
     }
 
     void mark_superseded(session_t &session) {
-      session.superseded.store(true, std::memory_order_release);
+      session.superseded.store(true);  // seq_cst，理由見 state()
+    }
+
+    void request_stop(session_t &session) {
+      session.stopRequested.store(true);  // seq_cst，理由見 state()
     }
 
     void stop(session_t &session) {
@@ -8375,7 +8406,8 @@ namespace stream {
       // stop() 的 CAS 看得到 RUNNING 時，也看得到這個代號（不是 Tailscale 就是 0）。
       session.tsPathGen = tailscale_path::on_session_start(session.control.expected_peer_address);
       session.tsPathUpgradesSeen = tailscale_path::direct_upgrade_count();
-      session.state.store(state_e::RUNNING, std::memory_order_release);
+      // seq_cst：和結尾讀 superseded／stopRequested 配成一組（見 state() 的說明）
+      session.state.store(state_e::RUNNING);
       // §STREAM-ID：連線已經在跑才印。broadcast_ref 失敗提前返回的場次不會到這裡，也不會印 end。
       {
         const char *stream_id = session.viple_stream_id.empty() ? "-" : session.viple_stream_id.c_str();
@@ -8401,8 +8433,12 @@ namespace stream {
       // §REVIEW-1111：這條 session 還在 start() 裡的時候，同一個 client 已經又送了 /launch——清理那邊看到「還沒開始」
       // 只能標記、不能停。原本 start() 不看這個標記，照樣跑起來，新的 VR /launch 就一直被「還有 session」擋成 503，
       // 直到 ping 逾時（10 秒）。被取代的就在這裡停掉，交給 RTSP 的例行清理收。
-      if (session.superseded.load(std::memory_order_acquire)) {
-        BOOST_LOG(info) << "Session was superseded while it was starting; stopping it"sv;
+      // 同一段空檔裡的 /cancel、接管也一樣：那時 stop() 沒有作用（狀態還不是 RUNNING）、清理端不能 join，只留下
+      // stopRequested。這裡補停，否則這一場會一直跑到 ping 逾時。
+      const bool was_superseded = session.superseded.load();
+      if (was_superseded || session.stopRequested.load()) {
+        BOOST_LOG(info) << "[VIPLE-SESSION-STOP] "sv << (was_superseded ? "superseded"sv : "asked to stop"sv)
+                        << " while it was starting; stopping it"sv;
         stop(session);
       }
 

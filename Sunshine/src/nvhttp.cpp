@@ -442,8 +442,9 @@ namespace nvhttp {
     if (root.get_child_optional("devices")) {
       auto device_nodes = root.get_child("devices");
       for (auto &[_, device_node] : device_nodes) {
-        auto uniqID = device_node.get<std::string>("uniqueid");
-
+        // §REVIEW-1205 U003#3：這裡原本讀一次 uniqueid（值沒有用到），舊格式的紀錄少了這一欄就丟 ptree_bad_path。
+        // 這個函式跑在啟動執行緒上、外面沒有人接例外，服務會一啟動就結束、反覆重啟。
+        // （下面 enabled／is_admin 的 get<bool>(key, 預設值) 轉不成布林時回預設值，不丟例外，不用改。）
         if (device_node.count("certs")) {
           for (auto &[_, el] : device_node.get_child("certs")) {
             named_cert_t named_cert;
@@ -3178,7 +3179,21 @@ namespace nvhttp {
     // 縮圖可能要好幾秒：https_server 只有一條執行緒，不能在這裡等（code review 2026-10-23：會卡住 /serverinfo、/launch、
     // 影片的範圍請求）。改在自己的執行緒產生，做完再寫回應——Simple-Web-Server 的回應在最後一個 shared_ptr 釋放時才送出，
     // 支援從別的執行緒寫（官方範例的做法）；不是 Response::send() 的邊讀邊送（那個 10-19 曾讓整個 HTTPS 卡死）。
-    std::thread([response, p, root]() {
+    // §REVIEW-1205 U004#6：每個請求開一條執行緒、原本沒有上限：對大資料夾連發（或刻意連發）會同時跑幾十條解碼。
+    // 同時最多 4 條，超過回 503（我們的 client 一次最多要 2 張，非 404 的失敗會晚點再試）。
+    static std::atomic<int> thumbs_running {0};
+    constexpr int k_max_thumbs = 4;
+    if (thumbs_running.fetch_add(1) >= k_max_thumbs) {
+      thumbs_running.fetch_sub(1);
+      BOOST_LOG(debug) << "[VIPLE-MEDIA] thumb busy root="sv << root;
+      response->write(SimpleWeb::StatusCode::server_error_service_unavailable);
+      return;
+    }
+    // 名額跟著 lambda 走：執行緒結束、或執行緒根本開不起來（std::thread 丟例外）時都會還回去
+    const std::shared_ptr<void> slot {nullptr, [](void *) {
+                                        thumbs_running.fetch_sub(1);
+                                      }};
+    std::thread([response, p, root, slot]() {
       std::string data, type, err;
       const auto t0 = std::chrono::steady_clock::now();
       if (!media_share::thumbnail(p, &data, &type, &err)) {
@@ -4391,6 +4406,16 @@ namespace nvhttp {
         file_transfer::manager::instance().finalize(token, false, "canceled");
         response->write(SimpleWeb::StatusCode::client_error_gone, R"({"error":"canceled"})");
         BOOST_LOG(info) << "[VIPLE-XFER] blob_post EXIT 410_canceled_at_end bytes=" << total << " ssl="sv << ssl_ptr;
+        return;
+      }
+      // §REVIEW-1205 U005#2：有宣告大小、收到的卻比較少（連線提早結束、本體是空的）原本照樣標成完成，目的檔
+      // 已經被截短，兩端都顯示成功。比宣告多的在上面的迴圈就擋掉了；沒宣告大小（total_bytes＝0）的維持原樣。
+      if (t->total_bytes > 0 && total != t->total_bytes) {
+        std::error_code rm_ec;
+        std::filesystem::remove(t->local_path, rm_ec);
+        file_transfer::manager::instance().finalize(token, false, "short");
+        response->write(SimpleWeb::StatusCode::client_error_bad_request, R"({"error":"short"})");
+        BOOST_LOG(warning) << "[VIPLE-XFER] blob_post EXIT 400_short bytes=" << total << " declared=" << t->total_bytes << " ssl="sv << ssl_ptr;
         return;
       }
       file_transfer::manager::instance().finalize(token, true);

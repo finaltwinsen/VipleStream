@@ -88,6 +88,13 @@ namespace config {
         return true;
       }
     }
+    // §REVIEW-1205 U010#2：沒有底線前綴的寫法（password=、webpasswd=、salt=）原本不算，值會原樣進 log。
+    // 我們自己的設定沒有這種鍵（帳密在狀態檔），這是擋使用者自己加進設定檔的。
+    for (const auto suffix : {"password"sv, "passwd"sv, "salt"sv, "secret"sv, "token"sv, "psk"sv}) {
+      if (key.ends_with(suffix)) {
+        return true;
+      }
+    }
     return false;
   }
 
@@ -1467,12 +1474,18 @@ namespace config {
   }
 
   std::vector<std::string_view> &get_supported_gamepad_options() {
-    const auto options = platf::supported_gamepads(nullptr);
-    static std::vector<std::string_view> opts {};
-    opts.reserve(options.size());
-    for (auto &opt : options) {
-      opts.emplace_back(opt.name);
-    }
+    // §REVIEW-1205 U011#2：原本把 supported_gamepads() 回傳的清單複製一份，string_view 指進複本的字串，函式結束複本
+    // 就解構了（之後讀的是已釋放的記憶體），而且 static 清單每載入一次設定就再長一輪。supported_gamepads(nullptr)
+    // 回傳的是不會消失的 static 清單：直接指向它，只建一次。
+    static std::vector<std::string_view> opts = [] {
+      std::vector<std::string_view> built;
+      const auto &options = platf::supported_gamepads(nullptr);
+      built.reserve(options.size());
+      for (const auto &opt : options) {
+        built.emplace_back(opt.name);
+      }
+      return built;
+    }();
     return opts;
   }
 
