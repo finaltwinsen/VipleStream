@@ -7,10 +7,12 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <chrono>
 #include <exception>
 #include <mutex>
+#include <string>
 #include <system_error>
 #include <thread>
 #include <utility>
@@ -788,8 +790,12 @@ namespace media_share {
   }
 #endif
 
-  std::string count_bytes(const fs::path &root, std::uint64_t id, std::uint64_t *total) {
+  // *links（可省）＝樹裡被略過的連結數：複製不會帶著它們，跨磁碟區的移動靠它判斷能不能搬。
+  std::string count_bytes(const fs::path &root, std::uint64_t id, std::uint64_t *total, std::uint64_t *links = nullptr) {
     *total = 0;
+    if (links) {
+      *links = 0;
+    }
 #ifndef _WIN32
     walk_dev_t walk;
     if (const auto derr = load_walk_dev(root, &walk); !derr.empty()) {
@@ -810,6 +816,9 @@ namespace media_share {
         return err;
       }
       if (k.type == kind_e::reparse) {
+        if (links) {
+          ++*links;
+        }
         continue;  // 複製略過連結，大小也不算進去
       }
       if (k.type == kind_e::other) {
@@ -1133,6 +1142,12 @@ namespace media_share {
       }
       job_add_done(id, n);
     }
+    // 修改時間跟著檔案走（清單依時間排序）。以前跨磁碟區移動檔案是系統自己搬，時間本來就會留著。
+    // 設不上不算失敗：內容已經完整。
+    FILETIME written {};
+    if (GetFileTime(in.h, nullptr, nullptr, &written)) {
+      SetFileTime(out.h, nullptr, nullptr, &written);
+    }
     return {};
 #else
     const int raw_in = ::open(src.c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
@@ -1307,6 +1322,24 @@ namespace media_share {
     return false;
   }
 
+  // §MEDIA-FILEOPS：移動的第一步，只在同一個磁碟區內改名。
+  // Windows 不用 fs::rename：libstdc++ 的實作帶 MOVEFILE_COPY_ALLOWED｜MOVEFILE_REPLACE_EXISTING，結果是
+  // (1) 跨磁碟區的檔案由系統自己整個複製完才返回：沒有進度、不能取消、也不經過下面的空間檢查；
+  // (2) 跨磁碟區的資料夾回 ERROR_ACCESS_DENIED，看不出是跨磁碟區，整個移動直接失敗；
+  // (3) 目的地在受理之後才出現的檔案會被蓋掉。
+  // 不帶旗標時跨磁碟區的檔案與資料夾都回 ERROR_NOT_SAME_DEVICE（交給下面的複製再刪）、目的地已存在回
+  // ERROR_ALREADY_EXISTS（不覆蓋）。
+  void rename_in_place(const fs::path &src, const fs::path &dst, std::error_code &ec) {
+#ifdef _WIN32
+    ec.clear();
+    if (!MoveFileExW(src.c_str(), dst.c_str(), 0)) {
+      ec.assign(static_cast<int>(GetLastError()), std::system_category());
+    }
+#else
+    fs::rename(src, dst, ec);
+#endif
+  }
+
   std::string no_space(const fs::path &dest_dir, std::uint64_t bytes) {
     std::error_code ec;
     const auto sp = fs::space(dest_dir, ec);
@@ -1331,7 +1364,8 @@ namespace media_share {
       return erase_tree(src, id, true, true);
     }
     std::uint64_t n = 0;
-    auto err = count_bytes(src, id, &n);
+    std::uint64_t links = 0;
+    auto err = count_bytes(src, id, &n, &links);
     if (!err.empty()) {
       return err;
     }
@@ -1341,7 +1375,7 @@ namespace media_share {
     }
     if (op == "move") {
       std::error_code ec;
-      fs::rename(src, dst, ec);
+      rename_in_place(src, dst, ec);
       if (!ec) {
         job_set_done(id, n);
         return {};
@@ -1359,7 +1393,8 @@ namespace media_share {
         return failed_ec(ec);
       }
       // 跨磁碟區才複製再刪。連結沒辦法這樣搬：複製會略過它，接著刪來源就會把連結弄丟。
-      if (src_is_link || is_reparse_path(src)) {
+      // 資料夾裡面藏著連結也一樣（links 是上面走訪時數到的），整個不搬，來源原封不動。
+      if (src_is_link || is_reparse_path(src) || links != 0) {
         return "failed: cannot move a link across volumes";
       }
     }
@@ -1820,6 +1855,55 @@ int self_test() {
       config::nvhttp.media_write = true;
       check("write-on", root_writable(folder) && !root_writable(drive));
       config::nvhttp.media_write = saved;
+    }
+    {
+      // 移動的第一步：同一個磁碟區內改名；目的地已經有東西時不可蓋掉，錯誤要認得出是「已存在」而不是跨磁碟區
+      std::error_code ec;
+      const auto dir = fs::temp_directory_path(ec) / ("viple_media_selftest_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+      fs::create_directories(dir / "d1" / "sub", ec);
+      // 暫存資料夾的路徑可能有非 ASCII 字元（使用者名稱）：Windows 用寬字元開檔
+      auto open_for_test = [](const fs::path &p, bool write) -> FILE * {
+#ifdef _WIN32
+        return _wfopen(p.c_str(), write ? L"wb" : L"rb");
+#else
+        return std::fopen(p.c_str(), write ? "wb" : "rb");
+#endif
+      };
+      auto put = [open_for_test](const fs::path &p, const char *text) {
+        if (FILE *f = open_for_test(p, true)) {
+          std::fputs(text, f);
+          std::fclose(f);
+        }
+      };
+      auto get = [open_for_test](const fs::path &p) {
+        std::string out;
+        if (FILE *f = open_for_test(p, false)) {
+          char buf[16] = {};
+          out.assign(buf, std::fread(buf, 1, sizeof(buf), f));
+          std::fclose(f);
+        }
+        return out;
+      };
+      put(dir / "a", "A");
+      put(dir / "b", "B");
+      put(dir / "d1" / "sub" / "f", "F");
+      rename_in_place(dir / "a", dir / "a2", ec);
+      check("rename-file", !ec && get(dir / "a2") == "A" && !fs::exists(dir / "a"));
+      rename_in_place(dir / "d1", dir / "d2", ec);
+      check("rename-dir", !ec && get(dir / "d2" / "sub" / "f") == "F" && !fs::exists(dir / "d1"));
+      rename_in_place(dir / "missing", dir / "x", ec);
+      check("rename-missing", ec && !cross_device(ec) && !fs::exists(dir / "x"));
+#ifdef _WIN32
+      rename_in_place(dir / "a2", dir / "b", ec);
+      check("rename-no-overwrite", ec && ec.category() == std::system_category() &&
+                                     (ec.value() == ERROR_ALREADY_EXISTS || ec.value() == ERROR_FILE_EXISTS) && !cross_device(ec) &&
+                                     get(dir / "b") == "B" && get(dir / "a2") == "A");
+      check("cross-device-code", cross_device(std::error_code(ERROR_NOT_SAME_DEVICE, std::system_category())) &&
+                                   !cross_device(std::error_code(ERROR_ACCESS_DENIED, std::system_category())) &&
+                                   !cross_device(std::error_code(17, std::generic_category())));
+#endif
+      check("cross-device-errc", cross_device(std::make_error_code(std::errc::cross_device_link)));
+      fs::remove_all(dir, ec);
     }
     return failures;
   }
