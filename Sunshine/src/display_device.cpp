@@ -21,6 +21,7 @@
 
 // local includes
 #include "audio.h"
+#include "display_mode_pick.h"
 #include "platform/common.h"
 #include "rtsp.h"
 
@@ -812,10 +813,13 @@ namespace display_device {
         // 實際 72／20 Hz、VDD 只有 60/90/120/144/165/244）時，Windows 設定模式會整個失敗（1610），
         // 連解析度都不切。改成把「顯示器」更新率對到模式表裡 ≥ 要求值的最小者（沒有就取最高）；
         // 編碼 fps 仍照 client 要求（擷取端自己節拍），只有顯示器模式被調整。
+        // 2026-12-05：要求的「解析度」不在模式表裡時也一樣整個失敗（例：1280x720@30），之後照桌面原本的模式串流。
+        // 這時改設表裡最接近的解析度（更新率再照上面的規則挑），編碼的解析度仍照 client 要求。挑法在 display_mode_pick.h。
         for (const auto &d : devices) {
-          if (d.m_device_id == parsed_config->m_device_id && !d.m_display_name.empty() && parsed_config->m_refresh_rate) {
+          if (d.m_device_id == parsed_config->m_device_id && !d.m_display_name.empty() &&
+              (parsed_config->m_refresh_rate || parsed_config->m_resolution)) {
             SingleDisplayConfiguration adjusted {*parsed_config};
-            const double requested_hz = std::visit(
+            const double requested_hz = !adjusted.m_refresh_rate ? 0.0 : std::visit(
               [](auto &&val) -> double {
                 using V = std::decay_t<decltype(val)>;
                 if constexpr (std::is_same_v<V, Rational>) {
@@ -832,34 +836,39 @@ namespace display_device {
               want_h = d.m_info->m_resolution.m_height;
             }
             const std::wstring wname(d.m_display_name.begin(), d.m_display_name.end());  // \\.\DISPLAYn 是 ASCII
-            std::vector<unsigned int> rates;
+            std::vector<display_mode_pick::entry_t> modes;
             DEVMODEW dm {};
             dm.dmSize = sizeof(dm);
             for (DWORD i = 0; EnumDisplaySettingsW(wname.c_str(), i, &dm); ++i) {
-              if (dm.dmPelsWidth == want_w && dm.dmPelsHeight == want_h && dm.dmDisplayFrequency > 1 &&
+              if (dm.dmPelsWidth != 0 && dm.dmPelsHeight != 0 && dm.dmDisplayFrequency > 1 &&
                   !(dm.dmDisplayFlags & DM_INTERLACED)) {
-                rates.push_back(dm.dmDisplayFrequency);
+                modes.push_back({static_cast<unsigned int>(dm.dmPelsWidth), static_cast<unsigned int>(dm.dmPelsHeight), static_cast<unsigned int>(dm.dmDisplayFrequency)});
               }
               dm = {};
               dm.dmSize = sizeof(dm);
             }
-            bool exact = false;
-            unsigned int best_ge = 0;
-            unsigned int highest = 0;
-            for (const auto r : rates) {
-              if (std::abs(static_cast<double>(r) - requested_hz) < 1.0) {
-                exact = true;
+            const auto picked = display_mode_pick::pick(modes, want_w, want_h, requested_hz);
+            // 沒有要求解析度（照顯示器目前的解析度）時只處理更新率，跟原本一樣。
+            const bool snap_resolution = picked.found && picked.resolution_changed && adjusted.m_resolution;
+            const bool snap_refresh = picked.found && adjusted.m_refresh_rate && picked.refresh_changed &&
+                                      (!picked.resolution_changed || snap_resolution);
+            if (snap_resolution) {
+              adjusted.m_resolution = Resolution {picked.width, picked.height};
+              if (snap_refresh) {
+                adjusted.m_refresh_rate = Rational {picked.hz, 1};
               }
-              if (r >= requested_hz && (best_ge == 0 || r < best_ge)) {
-                best_ge = r;
-              }
-              highest = std::max(highest, r);
+              BOOST_LOG(info) << "[VIPLE-RES] dd mode snap: " << want_w << "x" << want_h << " @ " << requested_hz
+                              << "Hz not in " << d.m_display_name << " mode list (" << modes.size() << " modes); setting display to "
+                              << picked.width << "x" << picked.height << " @ "
+                              << (snap_refresh ? static_cast<double>(picked.hz) : requested_hz)
+                              << "Hz (0Hz = refresh rate not requested; encode size and fps unchanged)";
+              configure_display(adjusted);
+              return;
             }
-            if (!rates.empty() && !exact && requested_hz > 0.0) {
-              const unsigned int snapped = best_ge ? best_ge : highest;
-              adjusted.m_refresh_rate = Rational {snapped, 1};
+            if (snap_refresh) {
+              adjusted.m_refresh_rate = Rational {picked.hz, 1};
               BOOST_LOG(info) << "[VIPLE-RES] dd refresh snap: " << want_w << "x" << want_h << " @ " << requested_hz
-                              << "Hz not in " << d.m_display_name << " mode list; setting display to " << snapped
+                              << "Hz not in " << d.m_display_name << " mode list; setting display to " << picked.hz
                               << "Hz (encode fps unchanged)";
               configure_display(adjusted);
               return;

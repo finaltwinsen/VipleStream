@@ -1,11 +1,17 @@
 /**
  * @file src/vr/viple_build_id.h
- * @brief §VRDUAL-7A：編譯期 build id（git HEAD 前 12 hex，工作樹有追蹤變更則標 dirty）。
+ * @brief §VRDUAL-7A：編譯期 build id（最後一個動到 driver 來源的提交前 12 hex，那些路徑有追蹤變更則標 dirty）。
+ *
+ * 範圍是 src/vr、src/platform/windows/steamvr_driver、third-party/openvr（driver 的全部來源），不是整個 repo 的 HEAD：
+ * server 與 driver 各自在建置的不同時刻取值，取 HEAD 的話中間有任何提交就對不上（2026-12-05）。
+ * 每次升版號都會變的 driver_version.h 不算在內（版號在握手時另外交換）。
+ * 規則在 cmake/prep/write_viple_build_id.cmake 與 steamvr_driver/Get-VipleBuildId.ps1，兩份要一致
+ * （scripts/test_viple_build_id.py 會比）。
  *
  * 放在既有的 hello.reserved[0]／welcome.reserved[0]（uint64_t）。0＝對方這欄沒填（舊版）。
  * 不改結構大小、不改 ABI 表的鍵、不加巨集到 vr_ipc_abi.h。不一致只記 log，握手不中止。
  *
- * 編碼：bit 63＝有填、bit 62＝dirty、bits 0–47＝HEAD 前 12 個十六進位數字。
+ * 編碼：bit 63＝有填、bit 62＝dirty、bits 0–47＝該提交前 12 個十六進位數字。
  * 產生檔 viple_build_id_gen.h 由 cmake 或 Build-SteamVRDriver.ps1 寫入建置目錄。
  * 沒有產生檔（或 git 失敗）時本標頭自己定義 present＋hash 0，兩邊都這樣就視為相同。
  */

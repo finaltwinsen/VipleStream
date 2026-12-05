@@ -1,0 +1,140 @@
+/**
+ * @file src/display_mode_pick.h
+ * @brief §H.4-SNAP：從顯示器的模式表挑一個設得下去的模式（純函式，沒有平台相依，單元測試直接 include）。
+ *
+ * Windows 設定顯示模式時，要求的解析度或更新率只要不在目標顯示器的模式表裡就整個失敗（錯誤 1610），
+ * 連解析度都不切，場次只好照桌面原本的模式串流。這裡把要求對到表裡最接近的模式：
+ *   - 解析度在表裡：解析度不動；更新率差不到 1 Hz 視為有，否則取 ≥ 要求值的最小者，沒有就取最高。
+ *   - 解析度不在表裡：先看長寬比相同（差 1% 內）的，沒有才看全部；取寬高相對差距總和最小的解析度
+ *     （同分取面積大的），更新率再照上一條挑。
+ * 編碼的解析度與 fps 仍照 client 要求（擷取端自己縮放與節拍），被調整的只有顯示器模式。
+ */
+#pragma once
+
+#include <cmath>
+#include <vector>
+
+namespace display_mode_pick {
+  /// 長寬比差在這個比例以內算相同（1366x768 與 1360x768 都算 16:9）。
+  inline constexpr double k_aspect_tolerance = 0.01;
+
+  struct entry_t {
+    unsigned int width;
+    unsigned int height;
+    unsigned int hz;
+  };
+
+  struct pick_t {
+    bool found = false;  ///< false＝模式表是空的或沒有要求解析度，呼叫端照原本的要求去設
+    bool resolution_changed = false;
+    bool refresh_changed = false;
+    unsigned int width = 0;
+    unsigned int height = 0;
+    unsigned int hz = 0;  ///< 0＝沒有要求更新率（requested_hz <= 0），呼叫端不要改更新率
+  };
+
+  /// 更新率：差不到 1 Hz 的算符合（59.94 對 60）；否則 ≥ 要求值的最小者；都比要求低就取最高。
+  /// @return 0＝rates 是空的或沒有要求更新率；exact 回報表裡有沒有符合的。
+  inline unsigned int pick_refresh(const std::vector<unsigned int> &rates, double requested_hz, bool &exact) {
+    exact = false;
+    if (rates.empty() || !(requested_hz > 0.0)) {
+      return 0;
+    }
+    unsigned int best_ge = 0;
+    unsigned int highest = 0;
+    unsigned int nearest = 0;
+    for (const auto r : rates) {
+      if (std::abs(static_cast<double>(r) - requested_hz) < 1.0) {
+        if (!exact || std::abs(static_cast<double>(r) - requested_hz) < std::abs(static_cast<double>(nearest) - requested_hz)) {
+          nearest = r;
+        }
+        exact = true;
+      }
+      if (static_cast<double>(r) >= requested_hz && (best_ge == 0 || r < best_ge)) {
+        best_ge = r;
+      }
+      if (r > highest) {
+        highest = r;
+      }
+    }
+    if (exact) {
+      return nearest;
+    }
+    return best_ge ? best_ge : highest;
+  }
+
+  /**
+   * @param modes         目標顯示器的模式表（呼叫端先濾掉交錯與更新率 ≤ 1 的項目）。
+   * @param want_w,want_h 要求的解析度；任一為 0 時回傳 found=false。
+   * @param requested_hz  要求的更新率；≤ 0＝沒有要求，只處理解析度。
+   */
+  inline pick_t pick(const std::vector<entry_t> &modes, unsigned int want_w, unsigned int want_h, double requested_hz) {
+    pick_t out;
+    if (modes.empty() || want_w == 0 || want_h == 0) {
+      return out;
+    }
+
+    // 先找要用的解析度：表裡有就用它，沒有就取最接近的。
+    bool have_res = false;
+    for (const auto &m : modes) {
+      if (m.width == want_w && m.height == want_h) {
+        have_res = true;
+        break;
+      }
+    }
+    unsigned int use_w = want_w;
+    unsigned int use_h = want_h;
+    if (!have_res) {
+      double best_score = -1.0;
+      unsigned long long best_area = 0;
+      bool best_same_aspect = false;
+      const double want_aspect = static_cast<double>(want_w) / want_h;
+      for (const auto &m : modes) {
+        if (m.width == 0 || m.height == 0) {
+          continue;
+        }
+        const double dw = std::abs(static_cast<double>(m.width) - want_w) / want_w;
+        const double dh = std::abs(static_cast<double>(m.height) - want_h) / want_h;
+        const double score = dw + dh;
+        const unsigned long long area = static_cast<unsigned long long>(m.width) * m.height;
+        // 長寬比相同（差 1% 內，1366x768 算 16:9）的優先：比例不同的話擷取端縮放時會補黑邊，
+        // 桌面與遊戲也會照另一個比例排版；原本切換失敗時至少還是桌面自己的比例。
+        const bool same_aspect = std::abs(static_cast<double>(m.width) / m.height - want_aspect) <= want_aspect * k_aspect_tolerance;
+        if (same_aspect != best_same_aspect && best_score >= 0.0) {
+          if (!same_aspect) {
+            continue;
+          }
+          best_score = -1.0;  // 第一個比例相同的：前面比例不同的候選作廢
+        }
+        if (best_score < 0.0 || score < best_score || (score == best_score && area > best_area)) {
+          best_same_aspect = same_aspect;
+          best_score = score;
+          best_area = area;
+          use_w = m.width;
+          use_h = m.height;
+        }
+      }
+      if (best_score < 0.0) {
+        return out;
+      }
+    }
+
+    std::vector<unsigned int> rates;
+    for (const auto &m : modes) {
+      if (m.width == use_w && m.height == use_h) {
+        rates.push_back(m.hz);
+      }
+    }
+    bool exact = false;
+    const unsigned int hz = pick_refresh(rates, requested_hz, exact);
+
+    out.found = true;
+    out.width = use_w;
+    out.height = use_h;
+    out.resolution_changed = !have_res;
+    out.hz = hz;
+    // 表裡有差不到 1 Hz 的更新率時不動它（原本的行為：59.94 的要求照原值交給系統）。
+    out.refresh_changed = hz != 0 && !exact;
+    return out;
+  }
+}  // namespace display_mode_pick

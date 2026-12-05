@@ -32,6 +32,7 @@ typedef enum _D3DKMT_GPU_PREFERENCE_QUERY_STATE: DWORD {
 } D3DKMT_GPU_PREFERENCE_QUERY_STATE;
 
 #include "display.h"
+#include "dup_retry.h"
 #include "misc.h"
 #include "src/config.h"
 #include "src/display_device.h"
@@ -68,8 +69,9 @@ namespace platf::dxgi {
           return -1;
         }
 
-        // We try this twice, in case we still get an error on reinitialization
-        for (int x = 0; x < 2; ++x) {
+        // We retry a few times, in case we still get an error on reinitialization.
+        // 重試間隔看 dup_retry.h：前幾次 50 ms（模式切換一好就接上），最壞情況的總等待與原本的 2 x 200 ms 相同。
+        for (int x = 0; x < dup_retry::k_attempts; ++x) {
           // Ensure we can duplicate the current display
           syncThreadDesktop();
 
@@ -77,7 +79,7 @@ namespace platf::dxgi {
           if (SUCCEEDED(status)) {
             break;
           }
-          std::this_thread::sleep_for(200ms);
+          std::this_thread::sleep_for(std::chrono::milliseconds(dup_retry::delay_ms(x)));
         }
 
         // We don't retry with DuplicateOutput() because we can hit this codepath when we're racing
@@ -97,7 +99,7 @@ namespace platf::dxgi {
           return -1;
         }
 
-        for (int x = 0; x < 2; ++x) {
+        for (int x = 0; x < dup_retry::k_attempts; ++x) {
           // Ensure we can duplicate the current display
           syncThreadDesktop();
 
@@ -105,7 +107,7 @@ namespace platf::dxgi {
           if (SUCCEEDED(status)) {
             break;
           }
-          std::this_thread::sleep_for(200ms);
+          std::this_thread::sleep_for(std::chrono::milliseconds(dup_retry::delay_ms(x)));
         }
 
         if (FAILED(status)) {
@@ -528,7 +530,7 @@ namespace platf::dxgi {
     }
 
     // Check if we can use the Desktop Duplication API on this output
-    for (int x = 0; x < 2; ++x) {
+    for (int x = 0; x < dup_retry::k_attempts; ++x) {
       dup_t dup;
 
       // Only resynchronize the thread desktop when not enumerating displays.
@@ -548,7 +550,7 @@ namespace platf::dxgi {
       if (enumeration_only && status == E_ACCESSDENIED) {
         break;
       } else {
-        std::this_thread::sleep_for(200ms);
+        std::this_thread::sleep_for(std::chrono::milliseconds(dup_retry::delay_ms(x)));
       }
     }
 

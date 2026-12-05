@@ -1,0 +1,193 @@
+/**
+ * @file tests/unit/test_display_mode_pick.cpp
+ * @brief Test src/display_mode_pick.h（§H.4-SNAP：要求的模式不在顯示器的模式表時挑哪一個）
+ *        與 src/platform/windows/dup_retry.h（桌面複製的重試間隔）。兩個都是純標頭。
+ */
+#include "../tests_common.h"
+
+#include <src/display_mode_pick.h>
+#include <src/platform/windows/dup_retry.h>
+#include <vector>
+
+namespace {
+  using display_mode_pick::entry_t;
+  using display_mode_pick::pick;
+
+  // 虛擬顯示器常見的模式表：沒有 1280x720，更新率沒有 30 與 72。
+  std::vector<entry_t> vdd_modes() {
+    std::vector<entry_t> v;
+    for (const auto hz : {60u, 90u, 120u, 144u, 165u, 244u}) {
+      v.push_back({1920, 1080, hz});
+      v.push_back({2560, 1440, hz});
+      v.push_back({3840, 2160, hz});
+    }
+    v.push_back({1600, 900, 60});
+    v.push_back({1366, 768, 60});
+    v.push_back({1280, 800, 60});
+    v.push_back({1280, 800, 120});
+    return v;
+  }
+}  // namespace
+
+TEST(DisplayModePick, ExactModeIsLeftAlone) {
+  const auto p = pick(vdd_modes(), 2560, 1440, 120.0);
+  EXPECT_TRUE(p.found);
+  EXPECT_FALSE(p.resolution_changed);
+  EXPECT_FALSE(p.refresh_changed);
+  EXPECT_EQ(p.width, 2560u);
+  EXPECT_EQ(p.height, 1440u);
+}
+
+TEST(DisplayModePick, FractionalRefreshCountsAsPresent) {
+  // 59.94 對 60：差不到 1 Hz，不改（原值照舊交給系統）
+  const auto p = pick(vdd_modes(), 1920, 1080, 59.94);
+  EXPECT_TRUE(p.found);
+  EXPECT_FALSE(p.refresh_changed);
+  EXPECT_EQ(p.hz, 60u);
+}
+
+TEST(DisplayModePick, RefreshSnapsUpToNextAvailable) {
+  // 既有行為（§H.4-SNAP）：72 → 90、30 → 60、20 → 60
+  auto p = pick(vdd_modes(), 2560, 1440, 72.0);
+  EXPECT_FALSE(p.resolution_changed);
+  EXPECT_TRUE(p.refresh_changed);
+  EXPECT_EQ(p.hz, 90u);
+
+  p = pick(vdd_modes(), 2560, 1440, 30.0);
+  EXPECT_TRUE(p.refresh_changed);
+  EXPECT_EQ(p.hz, 60u);
+
+  p = pick(vdd_modes(), 2560, 1440, 20.0);
+  EXPECT_EQ(p.hz, 60u);
+}
+
+TEST(DisplayModePick, RefreshAboveTableTakesHighest) {
+  const auto p = pick(vdd_modes(), 1920, 1080, 360.0);
+  EXPECT_TRUE(p.refresh_changed);
+  EXPECT_EQ(p.hz, 244u);
+}
+
+TEST(DisplayModePick, MissingResolutionTakesNearestAndSnapsRefresh) {
+  // 待辦的案例：1280x720@30 不在表裡 → 1366x768（同樣 16:9 裡最接近的），更新率 30 → 60
+  const auto p = pick(vdd_modes(), 1280, 720, 30.0);
+  EXPECT_TRUE(p.found);
+  EXPECT_TRUE(p.resolution_changed);
+  EXPECT_EQ(p.width, 1366u);
+  EXPECT_EQ(p.height, 768u);
+  EXPECT_TRUE(p.refresh_changed);
+  EXPECT_EQ(p.hz, 60u);
+}
+
+TEST(DisplayModePick, SameAspectRatioBeatsACloserSize) {
+  // 1280x800 的寬高差距比較小（0.11 對 0.13），但它是 16:10：16:9 的要求會補黑邊。取 16:9 的 1366x768。
+  const std::vector<entry_t> modes {{1280, 800, 60}, {1366, 768, 60}, {1920, 1080, 60}};
+  auto p = pick(modes, 1280, 720, 60.0);
+  EXPECT_EQ(p.width, 1366u);
+  EXPECT_EQ(p.height, 768u);
+  // 順序不影響結果
+  const std::vector<entry_t> other_order {{1920, 1080, 60}, {1366, 768, 60}, {1280, 800, 60}};
+  p = pick(other_order, 1280, 720, 60.0);
+  EXPECT_EQ(p.width, 1366u);
+  const std::vector<entry_t> third_order {{1366, 768, 60}, {1280, 800, 60}, {1920, 1080, 60}};
+  EXPECT_EQ(pick(third_order, 1280, 720, 60.0).width, 1366u);
+  // 16:9 只有很大的也還是取它
+  const std::vector<entry_t> far {{1280, 800, 60}, {3840, 2160, 60}};
+  EXPECT_EQ(pick(far, 1280, 720, 60.0).width, 3840u);
+}
+
+TEST(DisplayModePick, NoSameAspectRatioFallsBackToNearestSize) {
+  // 21:9 的要求、表裡沒有 21:9 → 看全部，取寬高差距最小的 2560x1440
+  auto p = pick(vdd_modes(), 3440, 1440, 60.0);
+  EXPECT_TRUE(p.resolution_changed);
+  EXPECT_EQ(p.width, 2560u);
+  EXPECT_EQ(p.height, 1440u);
+  // 直式的要求也一樣（不會拿橫式當成同比例）：寬差 0.19、高差 0.58 的 1280x800 總和最小
+  p = pick(vdd_modes(), 1080, 1920, 60.0);
+  EXPECT_TRUE(p.found);
+  EXPECT_TRUE(p.resolution_changed);
+  EXPECT_EQ(p.width, 1280u);
+  EXPECT_EQ(p.height, 800u);
+}
+
+TEST(DisplayModePick, MissingResolutionUsesThatResolutionsOwnRates) {
+  // 1440x900（16:10）→ 1280x800，它只有 60 與 120：要求 90 → 120，不可拿別的解析度才有的 90
+  auto p = pick(vdd_modes(), 1440, 900, 90.0);
+  EXPECT_TRUE(p.resolution_changed);
+  EXPECT_EQ(p.width, 1280u);
+  EXPECT_EQ(p.height, 800u);
+  EXPECT_EQ(p.hz, 120u);
+  EXPECT_TRUE(p.refresh_changed);
+  // 1366x768 只有 60：要求 90 → 沒有更高的，取最高的 60
+  p = pick(vdd_modes(), 1280, 720, 90.0);
+  EXPECT_EQ(p.width, 1366u);
+  EXPECT_EQ(p.hz, 60u);
+  EXPECT_TRUE(p.refresh_changed);
+}
+
+TEST(DisplayModePick, MissingResolutionWithMatchingRefreshKeepsRefresh) {
+  const auto p = pick(vdd_modes(), 1280, 720, 60.0);
+  EXPECT_TRUE(p.resolution_changed);
+  EXPECT_FALSE(p.refresh_changed);
+  EXPECT_EQ(p.hz, 60u);
+}
+
+TEST(DisplayModePick, LargerThanAnythingTakesLargest) {
+  const auto p = pick(vdd_modes(), 7680, 4320, 60.0);
+  EXPECT_TRUE(p.resolution_changed);
+  EXPECT_EQ(p.width, 3840u);
+  EXPECT_EQ(p.height, 2160u);
+  EXPECT_FALSE(p.refresh_changed);
+}
+
+TEST(DisplayModePick, SmallerThanAnythingTakesSmallest) {
+  // 16:9 裡最小的
+  const auto p = pick(vdd_modes(), 640, 360, 60.0);
+  EXPECT_TRUE(p.resolution_changed);
+  EXPECT_EQ(p.width, 1366u);
+  EXPECT_EQ(p.height, 768u);
+}
+
+TEST(DisplayModePick, TieGoesToLargerArea) {
+  // 1000x1000 對 900x1000 與 1100x1000 的差距相同 → 取大的
+  const std::vector<entry_t> modes {{900, 1000, 60}, {1100, 1000, 60}};
+  const auto p = pick(modes, 1000, 1000, 60.0);
+  EXPECT_TRUE(p.resolution_changed);
+  EXPECT_EQ(p.width, 1100u);
+  // 順序反過來結果一樣
+  const std::vector<entry_t> reversed {{1100, 1000, 60}, {900, 1000, 60}};
+  EXPECT_EQ(pick(reversed, 1000, 1000, 60.0).width, 1100u);
+}
+
+TEST(DisplayModePick, NoRefreshRequestedOnlyTouchesResolution) {
+  auto p = pick(vdd_modes(), 1280, 720, 0.0);
+  EXPECT_TRUE(p.found);
+  EXPECT_TRUE(p.resolution_changed);
+  EXPECT_FALSE(p.refresh_changed);
+  EXPECT_EQ(p.hz, 0u);
+
+  p = pick(vdd_modes(), 1920, 1080, 0.0);
+  EXPECT_TRUE(p.found);
+  EXPECT_FALSE(p.resolution_changed);
+  EXPECT_FALSE(p.refresh_changed);
+}
+
+TEST(DisplayModePick, EmptyTableOrNoResolutionIsNotFound) {
+  EXPECT_FALSE(pick({}, 1280, 720, 30.0).found);
+  EXPECT_FALSE(pick(vdd_modes(), 0, 0, 30.0).found);
+  EXPECT_FALSE(pick(vdd_modes(), 1280, 0, 30.0).found);
+}
+
+TEST(DupRetry, FirstAttemptsAreShortAndTotalIsUnchanged) {
+  namespace r = platf::dxgi::dup_retry;
+  EXPECT_EQ(r::delay_ms(0), 50);
+  EXPECT_EQ(r::delay_ms(r::k_fast_attempts - 1), 50);
+  EXPECT_EQ(r::delay_ms(r::k_fast_attempts), 200);
+  int sum = 0;
+  for (int i = 0; i < r::k_attempts; ++i) {
+    sum += r::delay_ms(i);
+  }
+  // 原本是 2 次 x 200 ms：最壞情況的總等待不可變
+  EXPECT_EQ(sum, 400);
+  EXPECT_EQ(r::total_delay_ms(), 400);
+  EXPECT_GT(r::k_attempts, 2);
+}

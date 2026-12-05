@@ -1,17 +1,30 @@
-# §VRDUAL-7A：把 git HEAD 前 12 hex 與 dirty 寫進 viple_build_id_gen.h。
+# §VRDUAL-7A：把 build id（commit 前 12 hex 與 dirty）寫進 viple_build_id_gen.h。
 # 內容沒變就不覆寫，避免每次建置都讓翻譯單元重新編譯。
 # git 失敗時寫 present、hash 0（文字 unknown）。server 與 driver 都這樣就視為相同，不印警告。
 # 編碼：bit 63＝有填、bit 62＝dirty、bits 0–47＝前 12 hex。不改 IPC 結構。
+#
+# 範圍（2026-12-05）：commit 取「最後一個動到 VIPLE_BID_PATHS 的提交」，dirty 也只看這些路徑、不看子模組。
+# 這些路徑就是 driver 的全部來源（IPC 定義、driver 本身、OpenVR 標頭）；driver 的內容只由它們決定。
+# 原本取整個 repo 的 HEAD：server 與 driver 在同一次建置的不同時刻各取一次，中間只要有任何提交（改 client、
+# 改文件都算）兩邊就對不上，每一場 VR 都印 [VIPLE-VR-BUILDID] mismatch。只看 Sunshine/ 整棵也不夠
+# （bump 版號的提交之後接一個只改 Linux 檔的提交，兩邊一樣不同）。
+# driver_version.h 排除在外（「:!」是 git pathspec 的排除寫法）：它由 version.ps1 產生，每次升版號都會變。
+# 算進來的話，升版號後還沒提交就開始建置、建到一半才提交（server 已取值、driver 還沒），兩邊又對不上。
+# 版號本身在握手時另外交換，Stage-VipleSteamVR.ps1 也會比 DLL 的檔案版本。
+# 這份清單要與 src/platform/windows/steamvr_driver/Get-VipleBuildId.ps1 的 $VipleBuildIdPaths 相同
+# （路徑相對於 Sunshine 目錄）。
 
 if(NOT DEFINED OUT OR NOT DEFINED SOURCE_DIR)
     message(FATAL_ERROR "write_viple_build_id.cmake 需要 -DOUT 與 -DSOURCE_DIR")
 endif()
 
+set(VIPLE_BID_PATHS src/vr src/platform/windows/steamvr_driver third-party/openvr :!src/platform/windows/steamvr_driver/driver_version.h)
+
 set(VIPLE_BID_PACKED "0x8000000000000000")
 set(VIPLE_BID_TEXT "unknown")
 
 execute_process(
-        COMMAND git -C "${SOURCE_DIR}" rev-parse HEAD
+        COMMAND git -C "${SOURCE_DIR}" log -1 --format=%H -- ${VIPLE_BID_PATHS}
         OUTPUT_VARIABLE _viple_head
         ERROR_VARIABLE _viple_git_err
         RESULT_VARIABLE _viple_git_rc
@@ -21,8 +34,9 @@ if(_viple_git_rc EQUAL 0 AND _viple_head MATCHES "^[0-9A-Fa-f][0-9A-Fa-f][0-9A-F
     string(SUBSTRING "${_viple_head}" 0 12 _viple_hex12)
     string(TOLOWER "${_viple_hex12}" _viple_hex12)
     execute_process(
-            COMMAND git -C "${SOURCE_DIR}" status --porcelain --untracked-files=no
+            COMMAND git -C "${SOURCE_DIR}" status --porcelain --untracked-files=no --ignore-submodules=all -- ${VIPLE_BID_PATHS}
             OUTPUT_VARIABLE _viple_por
+            ERROR_VARIABLE _viple_git_err
             RESULT_VARIABLE _viple_st_rc
             OUTPUT_STRIP_TRAILING_WHITESPACE
     )

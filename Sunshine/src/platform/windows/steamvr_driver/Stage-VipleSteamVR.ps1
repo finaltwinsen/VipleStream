@@ -10,7 +10,8 @@
 #
 # 步驟：
 #   1. 刪掉並重建 OutDir
-#   2. 新鮮度：DLL 不存在、比任何來源舊、或 FileVersionRaw（VS_FIXEDFILEINFO）≠ <ExpectVersion>.0
+#   2. 新鮮度：DLL 不存在、比任何來源舊、FileVersionRaw（VS_FIXEDFILEINFO）≠ <ExpectVersion>.0、
+#      或 DLL 裡的 build id（只比 commit）與現在算出來的不同（server 這次建置會用現在的值，不重建就會印 BUILDID mismatch）
 #      → 呼叫 Build-SteamVRDriver.ps1 -Target driver；重建後仍不符 → exit 1
 #   3. dumpbin：machine (x64)、匯出只有 HmdDriverFactory、相依白名單 {KERNEL32, ADVAPI32, d3d11, dxgi}
 #   4. 版面；缺任何一個 → exit 1
@@ -69,7 +70,25 @@ if (Test-Path -LiteralPath $OutDir) { Remove-Item -LiteralPath $OutDir -Recurse 
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 
 # ── 2. 新鮮度 ─────────────────────────────────────────────────────────────
-function Get-Staleness {
+# DLL 內嵌的 build id（viple_build_id.h 的 embedded_tag()）；找不到回 'none'
+function Get-EmbeddedBuildId([string]$path) {
+    $ascii = [System.Text.Encoding]::GetEncoding(28591).GetString([System.IO.File]::ReadAllBytes($path))
+    $m = [regex]::Match($ascii, 'VIPLE_BID:([0-9a-f]{12}(?:-dirty)?|unknown)')
+    if ($m.Success) { return $m.Groups[1].Value }
+    return 'none'
+}
+
+# Build-SteamVRDriver.ps1 這次寫進 out\gen\viple_build_id_gen.h 的 build id；讀不到回 $null
+function Get-GeneratedBuildId {
+    $gen = Join-Path $DriverDir 'out\gen\viple_build_id_gen.h'
+    if (-not (Test-Path -LiteralPath $gen)) { return $null }
+    $m = [regex]::Match([System.IO.File]::ReadAllText($gen), '#define VIPLE_BUILD_ID_TEXT "([^"]*)"')
+    if ($m.Success) { return $m.Groups[1].Value }
+    return $null
+}
+
+# $want：DLL 應該帶的 build id；$null＝現在算一次（Get-VipleBuildId.ps1）
+function Get-Staleness([string]$want) {
     if (-not (Test-Path -LiteralPath $Dll)) { return '沒有 DLL' }
     $dllTime = (Get-Item -LiteralPath $Dll).LastWriteTimeUtc
     # -LiteralPath 與 -Include 在 PowerShell 5.1 不可靠（會把 .ps1 也算進來），副檔名一律自己比
@@ -84,15 +103,23 @@ function Get-Staleness {
     $vi = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($Dll)
     $raw = "$($vi.FileMajorPart).$($vi.FileMinorPart).$($vi.FileBuildPart).$($vi.FilePrivatePart)"
     if ($raw -ne "$ExpectVersion.0") { return "FileVersionRaw $raw ≠ $ExpectVersion.0" }
+    # §VRDUAL-7A（2026-12-05）：來源檔沒變、提交卻變了（例：先建置、再把改動提交、不升版號重建）時 DLL 不會重建，
+    # 裡面還是舊的 build id，server 卻拿到新的。讀 DLL 內嵌的 "VIPLE_BID:<id>" 字串來比。
+    # 只比 commit、不比 -dirty：握手時的比較（viple_build_id.h 的 same()）也不看 dirty，內容有變的話上面的檔案時間已經擋下。
+    if (-not $want) { $want = (& (Join-Path $DriverDir 'Get-VipleBuildId.ps1') -SunshineDir $SunshineDir).Text }
+    $have = Get-EmbeddedBuildId $Dll
+    if (($have -replace '-dirty$', '') -ne ($want -replace '-dirty$', '')) { return "build id $have ≠ $want" }
     return $null
 }
 
-$why = Get-Staleness
+$why = Get-Staleness $null
 if ($why) {
     Say "driver 需要重建（$why）"
     & (Join-Path $DriverDir 'Build-SteamVRDriver.ps1') -Target driver
     if ($LASTEXITCODE -ne 0) { Fail "Build-SteamVRDriver.ps1 -Target driver 失敗（exit $LASTEXITCODE）" }
-    $why = Get-Staleness
+    # 重建後對的是 Build 剛寫下的那個值，不重算：重算的話，建置途中剛好有動到 driver 來源的提交，
+    # 這裡就會把一次正常的建置判成失敗。
+    $why = Get-Staleness (Get-GeneratedBuildId)
     if ($why) { Fail "重建後仍不符：$why" }
 }
 Say "driver DLL OK（$ExpectVersion.0）"
