@@ -2130,9 +2130,10 @@ void XrVideo::bufferMaybeLog()
     const uint32_t lag1 = m_BufLag1.exchange(0), lag0 = m_BufLag0.exchange(0);
     const uint32_t rep = m_BufRepeat.exchange(0), skip = m_BufSkipped.exchange(0);
     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                "[VIPLE-VR-BUFFER] 10s buffer=%d%s depth=%d up=%u down=%u shown lag1=%u lag0=%u repeat=%u skipped=%u shed=%u",
+                "[VIPLE-VR-BUFFER] 10s buffer=%d%s depth=%d up=%u down=%u shown lag1=%u lag0=%u repeat=%u skipped=%u shed=%u cap=%d",
                 m_Config.buffer, m_Config.bufferAuto ? " auto" : "", m_BufDepthLog.load(std::memory_order_relaxed),
-                m_BufUp.exchange(0), m_BufDown.exchange(0), lag1, lag0, rep, skip, m_BufShed.exchange(0));
+                m_BufUp.exchange(0), m_BufDown.exchange(0), lag1, lag0, rep, skip, m_BufShed.exchange(0),
+                m_BufCap.load(std::memory_order_relaxed));
 }
 
 void XrVideo::renderThreadMain()
@@ -2285,6 +2286,24 @@ bool XrVideo::current(Current* out)
             m_BufAuto.reset(m_Config.buffer);
             m_BufDepth = m_Config.bufferAuto ? m_BufAuto.depth : m_Config.buffer;
             m_BufDepthLog.store(m_BufDepth, std::memory_order_relaxed);
+        }
+        // §VR-MODES：面板被自動階梯降到比開場低時，自動緩衝的上限照時間換算（見 setBufferDepthCap）。上限變小而現在的
+        // 深度超過它 → 馬上降（下面的 pick 會跳過多排的那一張，一次）；上限放寬後照原本的規則，缺貨夠多才再加
+        if (m_Config.bufferAuto) {
+            const int cap = m_BufCap.load(std::memory_order_relaxed);
+            const int maxD = cap > 0 ? (std::min)(m_Config.buffer, cap) : m_Config.buffer;
+            if (m_BufAuto.maxDepth != maxD) {
+                m_BufAuto.maxDepth = maxD;
+                if (m_BufAuto.depth > maxD) {
+                    m_BufAuto.depth = maxD;
+                    m_BufAuto.winUs = 0;
+                    m_BufAuto.starve = 0;
+                    m_BufAuto.lag2SinceUs = 0;
+                    m_BufDepth = maxD;
+                    m_BufDepthLog.store(m_BufDepth, std::memory_order_relaxed);
+                    m_BufDown.fetch_add(1, std::memory_order_relaxed);
+                }
+            }
         }
         // §VR-RATE-AUTO：半速時每張本來就佔兩格。11-08 第一版「緩衝少一格」實際等於沒有緩衝（每 10 秒 720 格裡 713 格
         // 顯示最新的那張），稍微晚到就變成「一張 3 格、下一張 1 格」的節奏抖動（每 10 秒 5～15 次）。改成：自動緩衝到

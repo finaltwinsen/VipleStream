@@ -443,6 +443,12 @@ namespace video {
       }
     }
 
+    void set_vr_mv_live_fps(int fps) override {
+      if (device) {
+        device->vr_mv_live_fps = fps;
+      }
+    }
+
     void set_vr_mv_video_kbps(int kbps) override {
       if (device) {
         device->vr_mv_video_kbps = kbps;
@@ -515,6 +521,12 @@ namespace video {
     void set_vr_mv_enc_div(int enc_div) override {
       if (device) {
         device->vr_mv_enc_div = enc_div;
+      }
+    }
+
+    void set_vr_mv_live_fps(int fps) override {
+      if (device) {
+        device->vr_mv_live_fps = fps;
       }
     }
 
@@ -3572,6 +3584,7 @@ namespace video {
             vr_mv_div = mv_div;
           }
           session->set_vr_mv_enc_div(vr_mv_div);
+          session->set_vr_mv_live_fps(vr_state ? vr_state->live_hz() : 0);  // §VR-MODES
           session->set_vr_mv_video_kbps(last_applied_bitrate_kbps);
           active_img = img;
           const auto convert_t0 = std::chrono::steady_clock::now();

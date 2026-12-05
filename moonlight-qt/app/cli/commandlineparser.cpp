@@ -845,10 +845,11 @@ void StreamCommandLineParser::parse(const QStringList &args, StreamingPreference
                           "tracking starts>, for example 90@20,72@40,144@60 (60-240 Hz; the host refuses rates above the one the session started "
                           "with). The host's replies are logged as [VIPLE-VR-HZ]. Not saved.");
     parser.addValueOption("vr-test-panel-hz", "(dev) PCVR on a headset, automatic frame rate only: switch the headset panel's refresh rate "
-                          "mid-session on a schedule, through the same path as the automatic refresh-rate ladder (panel first, then the host), "
-                          "with the ladder's own decisions turned off for the session. Comma-separated <Hz>@<seconds after the ladder is armed>, "
-                          "or floor@<seconds> for the step below the lowest rate (session rate at half rate), for example "
-                          "90@30,72@70,floor@110,144@160. Logged as [VIPLE-VR-HZ]. Not saved.");
+                          "mid-session on a schedule, through the same steps as the automatic mode table (xrmodes.h), "
+                          "with the table's own decisions turned off for the session. Comma-separated <Hz>@<seconds after the ladder is armed> "
+                          "for that panel rate with one new frame per refresh, <Hz>s@<seconds> for that panel rate with the stream at half of it "
+                          "(frame synthesis as in automatic mode), or floor@<seconds> for the session rate at half rate, for example "
+                          "144s@20,90s@50,90@80,72@110,144@140. Logged as [VIPLE-VR-MODE] and [VIPLE-VR-HZ]. Not saved.");
     parser.addValueOption("vr-puppet", "(dev) PCVR with --vr-emulate: the head and both controllers (pose, buttons, sticks) follow this text "
                           "file, re-read every 50 ms, to operate a VR game's menus unattended. See vrsynthetic.h for the format. Not saved.");
     parser.addValueOption("vr-fake-battery", "(dev) headset: pretend the battery is at this percentage (0-100) and not charging, to check the "
@@ -1443,7 +1444,14 @@ void StreamCommandLineParser::parse(const QStringList &args, StreamingPreference
             const int hz = kv.size() == 2 ? kv[0].toInt(&hzOk) : 0;
             const double sec = kv.size() == 2 ? kv[1].toDouble(&secOk) : -1.0;
             const bool floorStep = kv.size() == 2 && kv[0] == QLatin1String("floor");
-            planOk = planOk && secOk && sec >= 5.0 && sec <= 3600.0 && (floorStep || (hzOk && hz >= 72 && hz <= 240));
+            // §VR-MODES（dev）：<Hz>s＝面板換到這個更新率之後串流半速（補幀照自動的規則開），例如 120s＝面板 120／串流 60
+            int halfHz = 0;
+            bool halfOk = false;
+            if (kv.size() == 2 && kv[0].endsWith(QLatin1Char('s'))) {
+                halfHz = kv[0].left(kv[0].size() - 1).toInt(&halfOk);
+            }
+            planOk = planOk && secOk && sec >= 5.0 && sec <= 3600.0 &&
+                     (floorStep || (hzOk && hz >= 72 && hz <= 240) || (halfOk && halfHz >= 90 && halfHz <= 240));
         }
         if (!planOk) {
             parser.showError(QString("vr-test-panel-hz must be a comma-separated list of <Hz>@<seconds> or floor@<seconds>, 72-240 Hz and "

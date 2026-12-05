@@ -346,6 +346,47 @@ namespace xrrate {
             return true;
         }
 
+        // §VR-MODES（2026-12-05）：升降改由模式表（xrmodes.h 的 ModeLadder）決定時設成 true——這裡照樣數重複格、
+        // 結算視窗、收送要求，但自己不再做任何升降的決定（decide() 不跑）；視窗由 takeWindow() 交出去，
+        // 分頻由 forceDown()／forceUp() 指定
+        void setExternal(bool external)
+        {
+            m_External = external;
+            if (external) {
+                m_Decision = Request();
+                m_ProbeUntilUs = 0;
+            }
+        }
+        bool external() const { return m_External; }
+
+        // §VR-MODES：直接升回全速（模式表的決定）。回傳有沒有排進去
+        bool forceUp()
+        {
+            if (m_Disabled || m_PendingDiv != 0 || m_Div != 2) {
+                return false;
+            }
+            m_Decision.div = 1;
+            m_Decision.reason = Reason::Up;
+            m_Decision.retry = false;
+            return true;
+        }
+
+        // §VR-MODES：上次呼叫之後有沒有結算出一個有效的視窗（切換後穩定期內開始的不算）；有就複製出來，只回一次
+        bool takeWindow(Window* out)
+        {
+            if (!m_NewWindow) {
+                return false;
+            }
+            m_NewWindow = false;
+            if (out != nullptr) {
+                *out = lastWindow();
+            }
+            return true;
+        }
+
+        // host 拒絕過降半速（這一場不會再要求，到更新率換了為止）
+        bool downRefused() const { return m_DownRefused; }
+
         // §VR-RATE-HZ：串流的更新率換了（分頻沒變）。舊更新率量到的視窗不能拿來判斷新的，切換那幾秒的重複也不算
         //（和 setDiv 清視窗的那一段同一個道理）；升降的次數、試升的等待都不動
         void noteRateChanged(uint64_t nowUs)
@@ -358,7 +399,11 @@ namespace xrrate {
             m_HistN = 0;
             m_Cur = Window();
             m_WinStartUs = nowUs;
-            m_Decision = Request();
+            if (!m_External) {
+                // 模式表指定的分頻（forceDown／forceUp）不清：更新率剛換完的同一格它就排了下一步（12-05 頭盔實測：
+                // 120/60 → 144/144 的第二步被這裡清掉，5 秒後重送才生效）
+                m_Decision = Request();
+            }
             // host 拒絕半速是因為那個更新率的一半低於它的下限（72 Hz → 36 fps）；更新率換了，之後可以再問
             m_DownRefused = false;
         }
@@ -499,7 +544,7 @@ namespace xrrate {
             }
             else if (div == 1 && before == 2) {
                 ++m_Ups;
-                m_ProbeUntilUs = nowUs + kProbeUs;
+                m_ProbeUntilUs = m_External ? 0 : nowUs + kProbeUs;
             }
         }
 
@@ -531,7 +576,10 @@ namespace xrrate {
                 m_Hist[m_HistHead] = m_Cur;
                 m_HistHead = (m_HistHead + 1) % kHist;
                 m_HistN = (std::min)(m_HistN + 1, kHist);
-                decide(nowUs);
+                m_NewWindow = true;
+                if (!m_External) {
+                    decide(nowUs);
+                }
             }
             m_Cur = Window();
             m_WinStartUs = nowUs;
@@ -622,6 +670,8 @@ namespace xrrate {
         bool m_DownRefused = false;
 
         uint64_t m_UpDwellUs = kUpDwellStartUs;
+        bool m_External = false;   // §VR-MODES：升降由模式表決定（見 setExternal）
+        bool m_NewWindow = false;  // §VR-MODES：有一個還沒被 takeWindow() 取走的新視窗
         uint64_t m_ProbeUntilUs = 0;
         uint32_t m_Downs = 0, m_Ups = 0, m_ProbeFails = 0;
         uint32_t m_OutageSkips = 0;

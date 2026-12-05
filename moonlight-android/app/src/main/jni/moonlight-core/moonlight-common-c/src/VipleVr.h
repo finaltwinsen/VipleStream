@@ -488,6 +488,9 @@ typedef struct _VIPLE_VR_TLV_HZ {
 #define VIPLE_VR_HZ_RESULT_APPLIED  1  // 照要求換了（或本來就是那個值）；查詢也回這個
 #define VIPLE_VR_HZ_RESULT_REFUSED  2  // 拒絕（超出範圍、driver 不支援、driver 沒有在時限內套用）；hzX10 是 host 現在的值
 #define VIPLE_VR_HZ_F_CAPABLE       0x01  // host 這一場可以中途換更新率（driver 支援、是 PCVR 場次）
+// §VR-MODES（2026-12-05）：host 的協力向量（§VR-FRUC-MV）時間預算照「目前的」更新率算。沒有這個旗標的 host 照開場的
+// 更新率算，面板降到 90 Hz 再半速時向量 15 秒後自己停用，所以 client 看到它才用「降面板＋補幀」的模式
+#define VIPLE_VR_HZ_F_MV_LIVE       0x02
 typedef struct _VIPLE_VR_TLV_HZ_STATUS {
     uint16_t hzX10;       // host 現在的串流更新率 ×10（分頻之前的值）
     uint16_t seq;         // 對應的要求序號（狀態＝0）

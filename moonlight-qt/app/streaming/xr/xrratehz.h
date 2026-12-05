@@ -61,6 +61,11 @@
 //   線路變好          底（開場更新率半速）   AutoRate 照舊試升回全速；升上去的那一刻用半速時的 QP 預估全速的 QP（＋6），
 //                                           不夠好就馬上降到預估夠好的那一階，不等 20 秒的畫質視窗
 //   從底出來 kFloorFlapUs 內又進底＝來回：告訴呼叫端（takeWantHalf 回 2），AutoRate 把試升的等待加倍。
+//
+// §VR-MODES（2026-12-05 第三輪）：「什麼時候換、換到哪裡」改由模式表（xrmodes.h 的 ModeLadder）決定，XrContext 一律用
+// manual＝true 設定這個類別，只用它的執行部分：開場的查詢、面板先 host 後的切換（modeSwitch）、失敗時換回、跟上使用者
+// 在頭盔上改的更新率。下面「畫質／重複格的決定」「底」那幾段（decide、requestRepeatDown、requestFloor…）在 manual
+// 模式不會跑，留著是因為離線測試（tests/xr_rate_hz）還在驗它們；之後確定不回頭就可以刪。
 #pragma once
 
 #include <algorithm>
@@ -346,6 +351,20 @@ namespace xrrate {
                 return false;
             }
             beginSwitch(hz, Reason::Test, nowUs);
+            return true;
+        }
+
+        // §VR-MODES（2026-12-05）：模式表（xrmodes.h 的 ModeLadder）要換到 hz。和 forceSwitch 同一條路（面板先、host 後），
+        // 差別是串流半速中也可以換——只要換過去之後的串流幀率（hz ÷ 2）不低於 host 的下限（host 的 judge() 同一條規則）。
+        // why 只用在 log 與給 host 的原因。回傳有沒有開始
+        bool modeSwitch(float hz, uint64_t nowUs, Reason why)
+        {
+            if (!m_Configured || m_Disabled || !m_Queried || !m_HostCapable || m_PanelUnavailable || m_HostRefused ||
+                m_State != State::Idle || m_PendingSeq != 0 || !(hz >= kMinHz) || sameHz(hz, m_HostHz) ||
+                (m_Div == 2 && hz / 2.0f < static_cast<float>(kMinStreamFps) * (1.0f - kHzTolerance))) {
+                return false;
+            }
+            beginSwitch(hz, why, nowUs);
             return true;
         }
 

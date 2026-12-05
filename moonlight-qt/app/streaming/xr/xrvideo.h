@@ -216,6 +216,10 @@ public:
     // §VR-RATE-CAUSE-HOST：顯示週期（µs；frame thread 每格設）。影像 render thread 用它把兩張影像的 Present 間隔換成格數；
     // 還沒設（0）之前不會有任何一格算成 host
     void setRatePeriodUs(uint32_t periodUs) { m_RatePeriodUs.store(periodUs, std::memory_order_relaxed); }
+    // §VR-MODES（2026-12-05）：自動緩衝的深度上限（格；0＝照設定）。緩衝的格數是照開場的顯示週期定的（144 Hz 兩格＝13.9 ms）；
+    // 自動更新率階梯把面板降到 90／72 Hz 之後同樣兩格就是 22／28 ms，內容年齡白白多出一格（12-05 實測 72 Hz：兩格 112 ms、
+    // 一格 92 ms，重複格每 10 秒 3 → 14）。frame thread 每格設，只對自動緩衝（bufferAuto）有作用
+    void setBufferDepthCap(int cap) { m_BufCap.store(cap, std::memory_order_relaxed); }
     // 幀號連號／不連號的組數（累計；log 用——不連號的比例很高＝幀號拿不到或不可信）
     void hostFrameNoStats(uint32_t* pairs, uint32_t* breaks) const
     {
@@ -667,6 +671,7 @@ private:
     // §VR-RATE-CAUSE-HOST：m_HostCadence 只有影像 render thread 用；其餘是給別的執行緒讀寫的
     xrrate::HostCadence m_HostCadence;
     std::atomic<uint32_t> m_RatePeriodUs {0};
+    std::atomic<int> m_BufCap {0};         // §VR-MODES：見 setBufferDepthCap
     std::atomic<uint32_t> m_HostFnPairs {0}, m_HostFnBreaks {0};
     uint32_t m_BufShownCount = 0;          // §VR-RATE-AUTO：m_BufLastShown 那一張已經顯示了幾格（m_SwMutex）
     std::atomic<int> m_BufDepthLog{0};     // 給 10 s log 讀

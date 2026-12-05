@@ -655,7 +655,7 @@ namespace platf::dxgi {
       uint16_t gw = 0, gh = 0;
       const auto t_enc0 = std::chrono::steady_clock::now();
       const int64_t now_us = std::chrono::duration_cast<std::chrono::microseconds>(now.time_since_epoch()).count();
-      budget_.set_rate(video_kbps_, cfg_.fps / std::max(1, enc_div), now_us);
+      budget_.set_rate(video_kbps_, (live_fps_ > 0 ? live_fps_ : cfg_.fps) / std::max(1, enc_div), now_us);
       const bool encoded = ::vr::mv_codec::encode_budgeted(
         budget_,
         now_us,
@@ -712,7 +712,7 @@ namespace platf::dxgi {
     stat_cpu_ms_sum_ += cpu_ms;
     stat_cpu_ms_max_ = std::max(stat_cpu_ms_max_, cpu_ms);
 
-    const int eff_fps = std::max(15, cfg_.fps / std::max(1, enc_div));
+    const int eff_fps = std::max(15, (live_fps_ > 0 ? live_fps_ : cfg_.fps) / std::max(1, enc_div));
     const double interval_ms = 1000.0 / static_cast<double>(eff_fps);
     const bool over_budget = (cpu_ms - reduce_ms > 0.40 * interval_ms) || (dt_ms > 1.25 * interval_ms && dt_ms < 250.0);
     if (over_budget) {

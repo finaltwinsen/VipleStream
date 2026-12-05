@@ -61,6 +61,12 @@ namespace platf::dxgi {
       video_kbps_ = kbps;
     }
 
+    /// §VR-MODES（2026-12-05）：driver 現在的出幀率（Hz；≤0＝用開場的 cfg_.fps）。場次中途把更新率從 144 降到 90 再半速時，
+    /// 兩張之間本來就隔 22 ms；照開場的 144 Hz 算（一張 13.9 ms）會被當成「跟不上」，15 秒後自動停用。編碼執行緒每張呼叫
+    void set_live_fps(int fps) noexcept {
+      live_fps_ = fps;
+    }
+
     /**
      * @brief 在 convert() 上僅暫存這一幀的幾何／姿態／SRV 指標，不立即做 compute 或 readback（待 NVENC 送出後並行執行）。
      */
@@ -174,6 +180,7 @@ namespace platf::dxgi {
     bool staged_is_fp16_ = false;
     ::video::vr_frame_meta_t staged_meta_ {};
     int staged_enc_div_ = 1;
+    int live_fps_ = 0;  ///< §VR-MODES：見 set_live_fps
     bool staged_has_game_mv_ = false;
     std::chrono::steady_clock::time_point staged_now_ {};
     bool dispatched_pair_ok_ = false;

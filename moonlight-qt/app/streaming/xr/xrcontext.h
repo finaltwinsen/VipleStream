@@ -56,6 +56,7 @@
 #include "xrphase.h"       // §VR-XRLOOP：相位換算、xrphase::RankScan（header-only，不依賴 OpenXR）
 #include "xrrateauto.h"    // §VR-RATE-AUTO：網路不穩時自動半速（header-only，不依賴 OpenXR）
 #include "xrpanelsetting.h"  // §VR-RATE-HZ-SETTING：用 SteamVR 的每個程式設定換面板更新率（header-only）
+#include "xrmodes.h"       // §VR-MODES：自動場次在模式表上移動（header-only，不依賴 OpenXR）
 #include "xrratehz.h"      // §VR-RATE-HZ：自動降頭盔面板的更新率（header-only，不依賴 OpenXR）
 #include "xrvrcontrollers.h"
 
@@ -743,7 +744,15 @@ private:
     struct TestPanelStep {
         double atSec;
         float hz;  // 0＝floor（回開場的更新率＋半速）
+        bool half = false;  // §VR-MODES（dev）：面板換到 hz、串流半速（「120s」）
     };
+    // §VR-MODES（2026-12-05）：模式表（xrmodes.h）。frame thread；host 回了更新率的查詢之後才設定（m_ModesOn），
+    // 之後升降都由它決定，HzLadder／AutoRate 只執行
+    xrrate::ModeLadder m_Modes;
+    bool m_ModesOn = false;
+    bool m_ModesPinned = false;                   // 面板的更新率被使用者在頭盔上改過：這一場不再自己換面板
+    bool m_ModesMvLive = false;                   // host 回報 VIPLE_VR_HZ_F_MV_LIVE
+    uint64_t m_ModesLogUs = 0;
     std::vector<TestPanelStep> m_TestPanelPlan;   // dev 的時間表（configure 時解析）
     size_t m_TestPanelNext = 0;
     uint64_t m_TestPanelStartUs = 0;

@@ -253,6 +253,10 @@ namespace video {
     virtual void set_vr_mv_enc_div(int /*enc_div*/) {
     }
 
+    /// §VR-MODES：場次中途換過更新率之後 driver 實際的出幀率（Hz；0＝不知道，用開場的值）。向量模組的時間預算照它算
+    virtual void set_vr_mv_live_fps(int /*fps*/) {
+    }
+
     /// §VR-MV-BUDGET：目前影像的目標碼率（kbps），向量的流量預算照它算
     virtual void set_vr_mv_video_kbps(int /*kbps*/) {
     }

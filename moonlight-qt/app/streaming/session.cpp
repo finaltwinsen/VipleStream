@@ -5010,8 +5010,8 @@ bool Session::setupXrPcvr()
         m_XrContext->resetPcvrRate(measuredHz == hz ? static_cast<float>(hz) : 0.0f);
         if (m_Preferences->vrRateAuto && !m_Preferences->vrHalfRate) {
             SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                        "[VIPLE-VR-RATE] automatic frame rate on: %d Hz; lowers the panel refresh rate first when the headset and host "
-                        "allow it, and drops to half rate (%d Hz at this refresh rate) only after that",
+                        "[VIPLE-VR-RATE] automatic frame rate on: %d Hz; moves on the mode table when the host allows it (half rate at "
+                        "%d fps first, a lower panel refresh rate after that; see [VIPLE-VR-MODE]), plain full/half rate otherwise",
                         hz, hz / 2);
         }
         if (m_Preferences->vrHalfRate && m_Preferences->vrSynth &&

@@ -436,6 +436,7 @@ namespace platf::dxgi {
               device_ctx->Flush();
             }
             vr_mv.set_video_kbps(vr_mv_video_kbps);
+            vr_mv.set_live_fps(vr_mv_live_fps);
             vr_mv.stage(
               img_ctx.encoder_input_res.get(),
               img.width,
@@ -1020,6 +1021,7 @@ namespace platf::dxgi {
     float vr_mv_cy_l = 0.5f;
     float vr_mv_cy_r = 0.5f;
     int vr_mv_enc_div = 1;
+    int vr_mv_live_fps = 0;
     int vr_mv_video_kbps = 0;
     int vr_mv_test_delay_ms = 0;
     int vr_mv_test_delay_secs = 0;
@@ -1055,6 +1057,7 @@ namespace platf::dxgi {
       base.vr_mv_cy_l = vr_mv_cy_l;
       base.vr_mv_cy_r = vr_mv_cy_r;
       base.vr_mv_enc_div = vr_mv_enc_div;
+      base.vr_mv_live_fps = vr_mv_live_fps;
       base.vr_mv_video_kbps = vr_mv_video_kbps;
       base.vr_mv_test_delay_ms = vr_mv_test_delay_ms;
       base.vr_mv_test_delay_secs = vr_mv_test_delay_secs;
@@ -1214,6 +1217,7 @@ namespace platf::dxgi {
       base.vr_mv_cy_l = vr_mv_cy_l;
       base.vr_mv_cy_r = vr_mv_cy_r;
       base.vr_mv_enc_div = vr_mv_enc_div;
+      base.vr_mv_live_fps = vr_mv_live_fps;
       base.vr_mv_video_kbps = vr_mv_video_kbps;
       base.vr_mv_test_delay_ms = vr_mv_test_delay_ms;
       base.vr_mv_test_delay_secs = vr_mv_test_delay_secs;

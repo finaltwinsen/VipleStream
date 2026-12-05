@@ -4647,6 +4647,10 @@ void XrContext::pcvrRateSlot(bool newFrame, uint64_t nowUs, uint32_t periodUs, u
         m_RateHzAskUs = 0;
         m_TestPanelPlan.clear();
         m_TestPanelNext = 0;
+        m_Modes = xrrate::ModeLadder();
+        m_ModesOn = false;
+        m_ModesPinned = false;
+        m_ModesMvLive = false;
         {
             std::lock_guard<std::mutex> lk(m_RateHzMsgMutex);
             m_RateHzMsgN = 0;
@@ -4671,6 +4675,16 @@ void XrContext::pcvrRateSlot(bool newFrame, uint64_t nowUs, uint32_t periodUs, u
     }
     if (m_Video != nullptr) {
         m_Video->setRatePeriodUs(periodUs);  // 影像 render thread 把 Present 間隔換成格數要用
+        // §VR-MODES：自動階梯把面板降到比開場低時，自動緩衝的上限照時間換算——開場更新率的 N 格換成現在的幾格
+        // （四捨五入、至少 1：144 Hz 開場的 2 格在 120 Hz 還是 2、90／72 Hz 是 1）。沒有降（或不是自動階梯的場次）＝0，不設限
+        int bufCap = 0;
+        if (m_Options.pcvrRateHz && m_Options.pcvrBufferAuto && m_RateHzStart > 0.0f && periodUs > 0) {
+            const double startUs = 1e6 / static_cast<double>(m_RateHzStart);
+            if (static_cast<double>(periodUs) > startUs * 1.05) {
+                bufCap = (std::max)(1, static_cast<int>(std::lround(m_Options.pcvrBufferFrames * startUs / static_cast<double>(periodUs))));
+            }
+        }
+        m_Video->setBufferDepthCap(bufCap);
     }
     const uint32_t reply = m_RateReply.exchange(0, std::memory_order_acquire);
     if (reply & 0x80000000u) {
@@ -4736,7 +4750,8 @@ void XrContext::pcvrRateSlot(bool newFrame, uint64_t nowUs, uint32_t periodUs, u
         tlv[1] = sizeof(req);
         memcpy(tlv + 2, &req, sizeof(req));
         const int rc = LiSendVrMessage(tlv, sizeof(tlv), true);
-        const char* why = r.reason == xrrate::AutoRate::Reason::Up ? "network stable, trying full rate"
+        const char* why = m_ModesOn ? "mode table, see [VIPLE-VR-MODE]"
+                        : r.reason == xrrate::AutoRate::Reason::Up ? "network stable, trying full rate"
                         : r.reason == xrrate::AutoRate::Reason::ProbeFail ? "full rate did not hold, back to half"
                         // 數的是「影像到了、但趕不上自己那一格顯示」，解碼之後卡住也算（12-04：量測場次存圖就被算進來）
                         : r.reason == xrrate::AutoRate::Reason::HeadsetDown ? "headset cannot keep up (frames arrive but are shown late)"
@@ -4894,19 +4909,25 @@ void XrContext::pcvrRateHzSlot(uint64_t nowUs, uint32_t periodUs)
         for (const QString& item : m_Options.pcvrTestPanelHz.split(QLatin1Char(','), Qt::SkipEmptyParts)) {
             const QStringList kv = item.split(QLatin1Char('@'));
             if (kv.size() == 2) {
-                m_TestPanelPlan.push_back(TestPanelStep {kv[1].toDouble(), kv[0] == QLatin1String("floor") ? 0.0f : kv[0].toFloat()});
+                const bool halfStep = kv[0].endsWith(QLatin1Char('s'));
+                m_TestPanelPlan.push_back(TestPanelStep {kv[1].toDouble(),
+                                                         kv[0] == QLatin1String("floor") ? 0.0f
+                                                         : (halfStep ? kv[0].left(kv[0].size() - 1).toFloat() : kv[0].toFloat()),
+                                                         halfStep});
             }
         }
         std::sort(m_TestPanelPlan.begin(), m_TestPanelPlan.end(),
                   [](const TestPanelStep& x, const TestPanelStep& y) { return x.atSec < y.atSec; });
-        m_RateHz.configure(rates, static_cast<int>(n), m_RateHzStart, nowUs, settingPath, !m_TestPanelPlan.empty());
+        // §VR-MODES：什麼時候換、換到哪裡由模式表決定（下面 m_Modes）；HzLadder 一律 manual，只負責查詢與執行切換
+        m_RateHz.configure(rates, static_cast<int>(n), m_RateHzStart, nowUs, settingPath, true);
         m_RateHz.onPanel(panelHz, nowUs);
         m_RateHzConfigured = true;
         m_RateHzLogUs = nowUs;
         m_AsyncLog.postf("[VIPLE-VR-HZ] panel paths: runtime request %s; SteamVR per-app setting %s (%s); first choice: %s%s",
                          m_HasRefreshRate ? "present" : "absent", settingPath ? "available" : "not available", settingWhy.c_str(),
                          m_RateHz.panelPath() == xrrate::HzLadder::PanelPath::Settings ? "setting" : "runtime",
-                         m_TestPanelPlan.empty() ? "" : qUtf8Printable(QString("; dev schedule with %1 step(s) - automatic decisions are off")
+                         m_TestPanelPlan.empty() ? "; decisions come from the mode table ([VIPLE-VR-MODE])"
+                                                 : qUtf8Printable(QString("; dev schedule with %1 step(s) - automatic decisions are off")
                                                                            .arg(m_TestPanelPlan.size())));
         char rungs[96] = "";
         char listed[160] = "";
@@ -4918,7 +4939,7 @@ void XrContext::pcvrRateHzSlot(uint64_t nowUs, uint32_t periodUs)
             lo += static_cast<size_t>(std::snprintf(listed + lo, sizeof(listed) - lo, "%s%.1f", i ? "," : "", static_cast<double>(rates[i])));
         }
         m_AsyncLog.postf("[VIPLE-VR-HZ] refresh-rate ladder armed: session %.1f Hz, panel measured %.1f Hz, steps=[%s] Hz "
-                         "(runtime lists [%s]%s); lower steps are tried before half rate, half rate only below the lowest step",
+                         "(runtime lists [%s]%s)",
                          static_cast<double>(m_RateHzStart), static_cast<double>(panelHz), rungs, listed,
                          n <= 1 ? " - only the current rate, so the standard panel rates are assumed" : "");
     }
@@ -4934,25 +4955,6 @@ void XrContext::pcvrRateHzSlot(uint64_t nowUs, uint32_t periodUs)
             if (!pr.ok && pr.ticket == m_PanelSettingTicket) {
                 m_RateHz.onPanelRequestResult(false, nowUs);
             }
-        }
-    }
-
-    // dev 的時間表：到點就切（上一步還沒做完就等它做完）
-    if (m_TestPanelNext < m_TestPanelPlan.size() && m_RateHz.queried() &&
-        static_cast<double>(nowUs - m_TestPanelStartUs) / 1e6 >= m_TestPanelPlan[m_TestPanelNext].atSec &&
-        m_RateHz.state() == xrrate::HzLadder::State::Idle) {
-        const TestPanelStep step = m_TestPanelPlan[m_TestPanelNext];
-        const bool began = step.hz > 0.0f ? m_RateHz.forceSwitch(step.hz, nowUs) : m_RateHz.forceFloor(nowUs);
-        // 做不了的（已經是那個值、host 不支援、面板換不了、半速中）就跳過，不卡住後面的
-        const bool skip = !began && (m_RateDiv.load(std::memory_order_relaxed) == 1 || step.hz <= 0.0f ||
-                                     static_cast<double>(nowUs - m_TestPanelStartUs) / 1e6 >= step.atSec + 30.0);
-        if (began || skip) {
-            ++m_TestPanelNext;
-            m_AsyncLog.postf("[VIPLE-VR-HZ] dev schedule step %zu/%zu at %.0f s: %s -> %s (host %.1f Hz, panel %.1f Hz, div=%d, usable=%d)",
-                             m_TestPanelNext, m_TestPanelPlan.size(), step.atSec,
-                             step.hz > 0.0f ? qUtf8Printable(QString("%1 Hz").arg(static_cast<double>(step.hz), 0, 'f', 0)) : "floor",
-                             began ? "started" : "skipped", static_cast<double>(m_RateHz.hostHz()), static_cast<double>(m_RateHz.panelHz()),
-                             m_RateDiv.load(std::memory_order_relaxed), m_RateHz.usable() ? 1 : 0);
         }
     }
 
@@ -4976,6 +4978,8 @@ void XrContext::pcvrRateHzSlot(uint64_t nowUs, uint32_t periodUs)
             if (m.result == VIPLE_VR_HZ_RESULT_STATUS) {
                 m_RateHz.onHostStatus(hostHz, capable, m.qpX10, nowUs);
                 m_RateHzTargetKbps = m.targetKbps;
+                m_Modes.onQp(m.qpX10, nowUs);
+                m_ModesMvLive = (m.flags & VIPLE_VR_HZ_F_MV_LIVE) != 0;
             }
             else {
                 const bool applied = m.result == VIPLE_VR_HZ_RESULT_APPLIED;
@@ -4993,40 +4997,100 @@ void XrContext::pcvrRateHzSlot(uint64_t nowUs, uint32_t periodUs)
     const xrrate::Window& w = m_RateAuto.lastWindow();
     m_RateHz.setStreamState(m_RateDiv.load(std::memory_order_relaxed), w.shortRep <= xrrate::AutoRate::kUpMax && w.stalls == 0);
 
-    // AutoRate 判定該降半速：還有更低的一階時改成降面板更新率（那一筆不送；停留時間還沒到就先不動，AutoRate 下一個視窗再判）
-    if (m_RateHz.ownsDown()) {
-        const xrrate::AutoRate::Reason why = m_RateAuto.takeDownDecision();
-        if (why != xrrate::AutoRate::Reason::None) {
-            if (m_RateHz.requestRepeatDown(nowUs)) {
-                m_AsyncLog.postf("[VIPLE-VR-HZ] repeated frames (%s; short repeats last 15 s=%u, headset %u): lowering the refresh rate "
-                                 "%.1f -> %.1f Hz instead of going to half rate",
-                                 why == xrrate::AutoRate::Reason::HeadsetDown ? "headset cannot keep up" : "network unstable",
-                                 m_RateAuto.recentSum(3), m_RateAuto.recentHeadsetSum(3), static_cast<double>(m_RateHz.hostHz()),
-                                 static_cast<double>(m_RateHz.targetHz()));
-            }
-            else {
-                ++m_RateHzHeld;
-            }
+    // §VR-MODES：模式表。host 回了查詢、而且可以中途換更新率之後接手（舊 host、Linux host 不會走到這裡：HzLadder
+    // 停用，AutoRate 照原本的規則自己全速 ↔ 半速）
+    const int appliedDiv = m_RateDiv.load(std::memory_order_relaxed);
+    if (m_RateHz.queried() && !m_RateHz.disabled()) {
+        xrrate::ModeLadder::Caps caps;
+        caps.startHz = m_RateHzStart;
+        caps.nRungs = (std::min)(m_RateHz.rungCount(), static_cast<int>(xrrate::ModeLadder::kMaxRungs));
+        for (int i = 0; i < caps.nRungs; ++i) {
+            caps.rungs[static_cast<size_t>(i)] = m_RateHz.rung(i);
+        }
+        caps.panelSwitch = m_RateHz.usable() && !m_ModesPinned;
+        caps.fixedHz = m_RateHz.hostHz();
+        caps.synth = m_Options.pcvrSynthAuto;
+        caps.half = !m_RateAuto.disabled() && !m_RateAuto.downRefused();
+        caps.synthLow = m_ModesMvLive;
+        bool listModes = false;
+        // 先給實際的狀態（能力變了要重建時，以實際的更新率與分頻為準）
+        m_Modes.onActual(m_RateHz.hostHz(), appliedDiv, m_RateHz.state() != xrrate::HzLadder::State::Idle || m_RateAuto.pending(), nowUs);
+        if (!m_ModesOn) {
+            m_ModesOn = true;
+            m_ModesLogUs = nowUs;
+            m_Modes.configure(caps, m_RateHz.hostHz(), appliedDiv, nowUs, !m_TestPanelPlan.empty());
+            m_RateAuto.setExternal(true);
+            listModes = true;
+        }
+        else if (m_RateHz.state() == xrrate::HzLadder::State::Idle || !caps.panelSwitch) {
+            // 切換中 fixedHz 還在變；能力少了（面板換不了、host 拒絕）隨時重建
+            listModes = m_Modes.setCaps(caps, nowUs);
+        }
+        if (listModes) {
+            char chain[200];
+            m_Modes.describe(chain, sizeof(chain));
+            m_AsyncLog.postf("[VIPLE-VR-MODE] modes for this session (best first): %s | session %.1f Hz, panel can switch=%d, "
+                             "frame synthesis=%d, host half rate=%d, host vectors follow the refresh rate=%d%s",
+                             chain, static_cast<double>(m_RateHzStart), caps.panelSwitch ? 1 : 0, caps.synth ? 1 : 0, caps.half ? 1 : 0,
+                             caps.synthLow ? 1 : 0, m_Modes.manual() ? "; dev schedule - automatic decisions are off" : "");
+        }
+        xrrate::Window win;
+        if (m_RateAuto.takeWindow(&win)) {
+            m_Modes.onWindow(win, nowUs);
+        }
+        // dev 的時間表：到點就切（上一步還沒做完就等它做完）
+        if (m_TestPanelNext < m_TestPanelPlan.size() && !m_Modes.inFlight() &&
+            static_cast<double>(nowUs - m_TestPanelStartUs) / 1e6 >= m_TestPanelPlan[m_TestPanelNext].atSec) {
+            const TestPanelStep step = m_TestPanelPlan[m_TestPanelNext];
+            const float hz = step.hz > 0.0f ? step.hz : m_RateHzStart;
+            const int div = (step.half || step.hz <= 0.0f) ? 2 : 1;
+            const bool began = m_Modes.forceTarget(hz, div, nowUs);
+            ++m_TestPanelNext;
+            m_AsyncLog.postf("[VIPLE-VR-MODE] dev schedule step %zu/%zu at %.0f s: %.0f Hz div=%d -> %s (host %.1f Hz, panel %.1f Hz, div=%d)",
+                             m_TestPanelNext, m_TestPanelPlan.size(), step.atSec, static_cast<double>(hz), div,
+                             began ? "started" : "skipped (already there)", static_cast<double>(m_RateHz.hostHz()),
+                             static_cast<double>(m_RateHz.panelHz()), appliedDiv);
+        }
+        const xrrate::ModeLadder::Step st = m_Modes.poll(nowUs);
+        if (st.kind == xrrate::ModeLadder::Step::Kind::Hz) {
+            const xrrate::HzLadder::Reason why =
+                st.cause == xrrate::ModeLadder::Cause::Dev ? xrrate::HzLadder::Reason::Test
+                : !st.down ? xrrate::HzLadder::Reason::Up
+                : st.cause == xrrate::ModeLadder::Cause::Quality ? xrrate::HzLadder::Reason::QualityDown
+                                                                 : xrrate::HzLadder::Reason::RepeatDown;
+            const bool began = m_RateHz.modeSwitch(st.hz, nowUs, why);
+            m_AsyncLog.postf("[VIPLE-VR-MODE] step: refresh rate %.1f -> %.1f Hz at div=%d (towards %s)%s", static_cast<double>(m_RateHz.hostHz()),
+                             static_cast<double>(st.hz), appliedDiv, xrrate::ModeLadder::name(m_Modes.target()).s,
+                             began ? "" : " - not started (busy or not possible); will retry");
+        }
+        else if (st.kind == xrrate::ModeLadder::Step::Kind::Div) {
+            const bool queued = st.div == 2 ? m_RateAuto.forceDown(false) : m_RateAuto.forceUp();
+            m_AsyncLog.postf("[VIPLE-VR-MODE] step: stream divider %d -> %d at %.1f Hz (towards %s)%s", appliedDiv, st.div,
+                             static_cast<double>(m_RateHz.hostHz()), xrrate::ModeLadder::name(m_Modes.target()).s,
+                             queued ? "" : " - not queued (busy or refused); will retry");
+        }
+        while (const char* msg = m_Modes.takeMsg()) {
+            m_AsyncLog.postf("[VIPLE-VR-MODE] %s", msg);
+        }
+        if (nowUs - m_ModesLogUs >= 10000000ull) {
+            m_ModesLogUs = nowUs;
+            m_AsyncLog.postf("[VIPLE-VR-MODE] 10s mode=%s (%d of %d)%s actual=%.1f Hz div=%d qp5s=%.1f | downs=%u ups=%u probeFails=%u "
+                             "bottomHolds=%u panelSwitches=%u cheapSwitches=%u stepFails=%u lastSwitch=%u ms probing=%d",
+                             xrrate::ModeLadder::name(m_Modes.target()).s, m_Modes.index() + 1, m_Modes.count(),
+                             m_Modes.inFlight() ? " (switching)" : "", static_cast<double>(m_RateHz.hostHz()), appliedDiv,
+                             m_Modes.lastWindowQpX10() / 10.0, m_Modes.downs(), m_Modes.ups(), m_Modes.probeFails(), m_Modes.bottomHolds(),
+                             m_Modes.panelSwitches(), m_Modes.cheapSwitches(), m_Modes.stepFails(), m_Modes.lastSwitchMs(),
+                             m_Modes.probing(nowUs) ? 1 : 0);
         }
     }
-    else if (m_RateHz.floorWanted()) {
-        // §VR-RATE-HZ-SETTING：已經在最低一階 1:1（它的一半低於 host 的下限）：回開場的更新率、之後串流半速
-        const xrrate::AutoRate::Reason why = m_RateAuto.takeDownDecision();
-        if (why != xrrate::AutoRate::Reason::None) {
-            if (m_RateHz.requestFloor(nowUs)) {
-                m_AsyncLog.postf("[VIPLE-VR-HZ] repeated frames at the lowest step (%s; short repeats last 15 s=%u, headset %u): "
-                                 "%.1f Hz 1:1 -> %.1f Hz at half rate (same frames per second, a late frame costs half as long)",
-                                 why == xrrate::AutoRate::Reason::HeadsetDown ? "headset cannot keep up" : "network unstable",
-                                 m_RateAuto.recentSum(3), m_RateAuto.recentHeadsetSum(3), static_cast<double>(m_RateHz.hostHz()),
-                                 static_cast<double>(m_RateHz.targetHz()));
-            }
-            else {
-                ++m_RateHzHeld;
-            }
-        }
+    else if (m_ModesOn) {
+        // host 之後才被判定不支援（不會發生在查詢完成之後；保險）：交還給 AutoRate
+        m_ModesOn = false;
+        m_RateAuto.setExternal(false);
     }
-    else if (m_RateHz.holdsDown()) {
-        // 正在切換（面板與串流暫時不是 1:1）：這時候量到的重複格不拿來降半速
+    if (!m_ModesOn && m_RateHz.holdsDown()) {
+        // 模式表還沒接手的那幾秒：AutoRate 自己判的「該降半速」不送（接手之後 AutoRate 不再自己判，排著的是模式表
+        // 指定的分頻，不可以取走——12-05 第一次頭盔場次就是被這裡取走，分頻一直換不成）
         if (m_RateAuto.takeDownDecision() != xrrate::AutoRate::Reason::None) {
             ++m_RateHzHeld;
         }
@@ -5073,28 +5137,27 @@ void XrContext::pcvrRateHzSlot(uint64_t nowUs, uint32_t periodUs)
     if (m_RateHz.takeSwitched()) {
         // 串流的更新率換了：AutoRate 在舊更新率量到的視窗不能拿來判斷新的
         m_RateAuto.noteRateChanged(nowUs);
+        if (m_RateHz.cause() == xrrate::HzLadder::Reason::Follow && m_ModesOn && !m_ModesPinned) {
+            // 使用者在頭盔上改了這個程式的更新率：這一場照他的，不再自己換面板（只在這個更新率上全速 ↔ 半速）
+            m_ModesPinned = true;
+            m_Modes.onExternalChange(nowUs);
+            m_AsyncLog.postf("[VIPLE-VR-MODE] the panel refresh rate was changed on the headset to %.1f Hz: keeping it for this session",
+                             static_cast<double>(m_RateHz.hostHz()));
+        }
         const bool timed = m_RateHzAskUs != 0 && nowUs > m_RateHzAskUs && m_RateHz.cause() != xrrate::HzLadder::Reason::Follow;
         const unsigned long long totalMs = timed ? (nowUs - m_RateHzAskUs) / 1000ull : 0ull;
-        m_AsyncLog.postf("[VIPLE-VR-HZ] switched %.1f -> %.1f Hz (%s)%s: panel and host stream are 1:1 again; this session downs=%u "
+        m_AsyncLog.postf("[VIPLE-VR-HZ] switched %.1f -> %.1f Hz (%s)%s: panel and host refresh rate match again; this session downs=%u "
                          "ups=%u follows=%u upFails=%u; next try upward after %llu s",
                          static_cast<double>(m_RateHz.fromHz()), static_cast<double>(m_RateHz.hostHz()), rateHzReasonName(m_RateHz.cause()),
                          timed ? qUtf8Printable(QString(" in %1 ms").arg(totalMs)) : "", m_RateHz.downs(), m_RateHz.ups(),
                          m_RateHz.follows(), m_RateHz.upFails(), static_cast<unsigned long long>(m_RateHz.upDwellUs() / 1000000ull));
         m_RateHzAskUs = 0;
     }
-    // 進底的最後一步：面板與 host 都回到開場的更新率了，現在降半速（補幀照 §VR-SYNTH-AUTO，分頻套用後才開）
-    if (const int wantHalf = m_RateHz.takeWantHalf(); wantHalf != 0) {
-        const bool queued = m_RateAuto.forceDown(wantHalf == 2);
-        m_AsyncLog.postf("[VIPLE-VR-HZ] floor: host is back at %.1f Hz, asking for half rate now%s%s", static_cast<double>(m_RateHz.hostHz()),
-                         wantHalf == 2 ? " (back at the floor soon after leaving it: the wait before the next try upward is doubled)" : "",
-                         queued ? "" : " - could not queue the request (automatic half rate is off or busy); stays at full rate");
-    }
-
     // 停用或換不了：每個原因只說一次（之後就是原本的 144／半速行為）
     const auto offOnce = [this](uint32_t bit, const char* text) {
         if ((m_RateHzOffLogged & bit) == 0) {
             m_RateHzOffLogged |= bit;
-            m_AsyncLog.postf("[VIPLE-VR-HZ] %s - refresh rate stays as it is; automatic half rate works as before", text);
+            m_AsyncLog.postf("[VIPLE-VR-HZ] %s - refresh rate stays as it is; only full rate and half rate remain", text);
         }
     };
     if (m_RateHz.disabled()) {

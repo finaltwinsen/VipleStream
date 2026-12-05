@@ -534,7 +534,8 @@ namespace vr {
       s.hzX10 = (uint16_t) refresh_.live_hz_x10();
       s.seq = seq;
       s.result = result;
-      s.flags = capable ? VIPLE_VR_HZ_F_CAPABLE : 0;
+      // §VR-MODES：這一版的協力向量預算跟著目前的更新率（video.cpp 的 set_vr_mv_live_fps），讓 client 知道
+      s.flags = (uint8_t) ((capable ? VIPLE_VR_HZ_F_CAPABLE : 0) | VIPLE_VR_HZ_F_MV_LIVE);
       s.codec = codec >= 0 && codec <= 2 ? (uint8_t) codec : 0xFF;
       s.div = (uint8_t) rate_div_.load(std::memory_order_relaxed);
       s.qpX10 = refresh::status_qp_x10(avg_qp_x100);
