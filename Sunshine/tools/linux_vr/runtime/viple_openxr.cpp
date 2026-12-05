@@ -1,17 +1,20 @@
 // §LINUX-VR libviple_openxr.so —— 只給「Proton 裡的 UEVR」用的最小 OpenXR runtime（docs/specs/linux_vr_backend_v2.md §3）。
 //
-// 它不是合成器：不開視窗、不碰顯示器。做四件事——
-//   1. 幀時序（xrWaitFrame 依協商的更新率放行）
-//   2. 姿態（xrLocateViews／xrLocateSpace；目前是固定姿態，之後讀 server 寫進共享記憶體的 0x5506）
+// 它不是合成器：不開視窗、不碰顯示器。做五件事——
+//   1. 幀時序（xrWaitFrame 依設定的更新率放行）
+//   2. 姿態（xrLocateViews／xrLocateSpace）：讀 server 寫進 $XDG_RUNTIME_DIR/viple-vr/tracking 的整筆 0x5506
+//      （頭與兩手的姿態、速度），外插到呼叫端要的時刻；視角與眼距用這一場協商到的值（每眼四個 tan，不對稱）
 //   3. 視圖大小（遊戲照這個尺寸算圖）
-//   4. swapchain：在遊戲的 VkDevice 上建影像交給遊戲畫；xrEndFrame 收下之後不顯示
-//      （下一步在 xrReleaseSwapchainImage 把它複製到可匯出的擷取環，交給 viplestream-server 編碼）
+//   4. swapchain：在遊戲的 VkDevice 上建影像交給遊戲畫；xrEndFrame 把兩眼複製到可匯出的擷取環，交給 viplestream-server 編碼
+//   5. 動作系統：/interaction_profiles/oculus/touch_controller（沒有建議這一組的程式退到 khr/simple_controller）——
+//      grip／aim 姿態與速度、扳機、握把、搖桿、A／X、B／Y、選單鍵；震動寫進 viple-vr/haptic，由 server 送回 client
 //
-// 呼叫面只涵蓋 UEVR 經 wineopenxr 實際用到的函式（2026-11-29 用 Monado 當對照錄到的清單，共 37 個＋會查但沒呼叫的 24 個）。
+// 呼叫面涵蓋 UEVR 經 wineopenxr（2026-11-29 用 Monado 當對照錄到的清單）與 xrizer v0.6（OpenVR 遊戲）用到的函式。
 // wineopenxr 把遊戲的 XR_KHR_D3D11_enable 換成 XR_KHR_vulkan_enable，並強制要求 XR_KHR_convert_timespec_time。
 //
 // 設定檔（選用）：$XDG_RUNTIME_DIR/viple-vr/runtime.conf，每行 key=value：
-//   width、height（每眼像素）、hz、fov_deg（水平＝垂直的全視角）、ipd_mm、gpu_index、yaw_deg（測試用：頭部左右擺動的幅度）
+//   width、height（每眼像素）、hz、fov_deg（水平＝垂直的全視角；沒有場次時才用）、ipd_mm（同前）、gpu_index、
+//   yaw_deg（測試用：沒有頭盔資料時頭部左右擺動的幅度）、input_log（1＝每秒印一次兩手的姿態與按鍵）
 
 #define XR_USE_GRAPHICS_API_VULKAN
 #define XR_USE_TIMESPEC
@@ -21,6 +24,7 @@
 #include <openxr/openxr_loader_negotiation.h>
 #include <openxr/openxr_reflection.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <cstdarg>
@@ -36,8 +40,11 @@
 #include <unistd.h>
 #include <fcntl.h>
 #include <sys/mman.h>
+#include <sys/stat.h>
 
+#include "viple_eye_state.h"
 #include "viple_xr_capture.h"
+#include "viple_xr_track.h"
 
 namespace {
 
@@ -71,6 +78,7 @@ namespace {
     double ipd_mm = 64.0;
     uint32_t gpu_index = 0;
     double yaw_deg = 0.0;
+    bool input_log = false;
   };
 
   Config load_config() {
@@ -96,6 +104,7 @@ namespace {
       else if (k == "ipd_mm" && v >= 40 && v <= 90) c.ipd_mm = v;
       else if (k == "gpu_index" && v >= 0 && v <= 7) c.gpu_index = (uint32_t) v;
       else if (k == "yaw_deg" && v >= 0 && v <= 90) c.yaw_deg = v;
+      else if (k == "input_log") c.input_log = v != 0;
     }
     fclose(f);
     return c;
@@ -132,6 +141,31 @@ namespace {
   }
 
   const XrPosef kIdentity {{0, 0, 0, 1}, {0, 0, 0}};
+
+  XrVector3f vadd(const XrVector3f &a, const XrVector3f &b) {
+    return {a.x + b.x, a.y + b.y, a.z + b.z};
+  }
+  XrVector3f vsub(const XrVector3f &a, const XrVector3f &b) {
+    return {a.x - b.x, a.y - b.y, a.z - b.z};
+  }
+  XrVector3f vcross(const XrVector3f &a, const XrVector3f &b) {
+    return {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x};
+  }
+  XrQuaternionf qconj(const XrQuaternionf &q) {
+    return {-q.x, -q.y, -q.z, q.w};
+  }
+  XrQuaternionf qnorm(const XrQuaternionf &q) {
+    const float n = std::sqrt(q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w);
+    if (!(n > 1e-6f)) return {0, 0, 0, 1};
+    return {q.x / n, q.y / n, q.z / n, q.w / n};
+  }
+  // 旋轉向量（軸×弧度）→ 四元數
+  XrQuaternionf qexp(const XrVector3f &w) {
+    const float a = std::sqrt(w.x * w.x + w.y * w.y + w.z * w.z);
+    if (a < 1e-7f) return {w.x * 0.5f, w.y * 0.5f, w.z * 0.5f, 1.0f};
+    const float k = std::sin(a * 0.5f) / a;
+    return {w.x * k, w.y * k, w.z * k, std::cos(a * 0.5f)};
+  }
 
   // 4x4 矩陣，row-major（m[r*4+c]）
   struct Mat4 {
@@ -186,6 +220,8 @@ namespace {
     std::deque<XrEventDataBuffer> events;
     Session *session = nullptr;
     Config cfg;
+    std::vector<struct ActionSet *> sets;  // 到 xrDestroyInstance 才釋放（space 可能比 action 活得久）
+    std::vector<struct Action *> actions;
   };
 
   struct Swapchain {
@@ -198,6 +234,93 @@ namespace {
     int last_released = -1;
     uint64_t releases = 0;
     uint32_t id = 0;  // 建立順序
+    int eye_role = -1;  // 顏色 swapchain：0 左、1 右；深度為 -1（一卡一眼的 eye_state 用）
+  };
+
+  // ── 一卡一眼：給雙卡鏡像（Vulkan layer、測試程式）讀的眼別狀態，$XDG_RUNTIME_DIR/viple-vr/eye_state ──
+  VipleEyeState *g_eye = nullptr;
+
+  void eye_open() {
+    const char *xdg = getenv("XDG_RUNTIME_DIR");
+    std::string dir = std::string(xdg ? xdg : "/tmp") + "/viple-vr";
+    mkdir(dir.c_str(), 0700);
+    std::string path = dir + "/eye_state";
+    int fd = open(path.c_str(), O_RDWR | O_CREAT, 0600);
+    if (fd < 0) return;
+    if (ftruncate(fd, sizeof(VipleEyeState)) != 0) {
+      close(fd);
+      return;
+    }
+    void *p = mmap(nullptr, sizeof(VipleEyeState), PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    close(fd);
+    if (p == MAP_FAILED) return;
+    g_eye = (VipleEyeState *) p;
+    g_eye->magic = kVipleEyeMagic;
+    g_eye->flags = 0;
+    __atomic_store_n(&g_eye->active_eye, -1, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_eye->color_swapchains, 0u, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_eye->frame_tick, 0ull, __ATOMIC_RELEASE);
+  }
+
+  void eye_set(int e) {
+    if (g_eye) __atomic_store_n(&g_eye->active_eye, e, __ATOMIC_RELEASE);
+  }
+
+  // ── 動作系統 ──
+  // 手把上的一個輸入來源（touch_controller 的元件；simple_controller 的 select／menu 對到扳機與選單鍵）
+  enum Comp : uint8_t {
+    C_NONE,
+    C_GRIP_POSE,
+    C_AIM_POSE,
+    C_TRIGGER_VALUE,
+    C_TRIGGER_TOUCH,
+    C_SQUEEZE_VALUE,
+    C_STICK,  // 二維
+    C_STICK_X,
+    C_STICK_Y,
+    C_STICK_CLICK,
+    C_STICK_TOUCH,
+    C_A_CLICK,  // 右手 A、左手 X
+    C_A_TOUCH,
+    C_B_CLICK,  // 右手 B、左手 Y
+    C_B_TOUCH,
+    C_MENU_CLICK,
+    C_SYSTEM_CLICK,
+    C_THUMBREST_TOUCH,
+    C_HAPTIC,
+  };
+
+  struct Source {
+    int hand;  // 0 左、1 右
+    Comp comp;
+    XrPath path;
+  };
+
+  struct ActionSet {
+    Instance *inst;
+    std::string name;
+    bool attached = false;
+  };
+
+  struct ActionState {
+    bool active = false;
+    bool b = false;
+    float v[2] {0, 0};
+    bool changed = false;
+    XrTime last_change = 0;
+  };
+
+  struct Action {
+    ActionSet *set;
+    XrActionType type;
+    std::string name;
+    struct Suggested {
+      XrPath profile;
+      XrPath binding;
+    };
+    std::vector<Suggested> suggested;
+    std::vector<Source> sources;  // attach 時依選中的互動設定檔解出來
+    ActionState st[3];  // 0 左、1 右、2 不分手（兩手合併）
   };
 
   struct Space {
@@ -205,15 +328,8 @@ namespace {
     bool is_action = false;
     XrReferenceSpaceType type = XR_REFERENCE_SPACE_TYPE_LOCAL;
     XrPosef offset = kIdentity;
-  };
-
-  struct ActionSet {
-    Instance *inst;
-  };
-
-  struct Action {
-    ActionSet *set;
-    XrActionType type;
+    Action *action = nullptr;
+    int slot = 2;  // 動作空間的 subactionPath：0 左、1 右、2 沒指定
   };
 
   struct Session {
@@ -238,6 +354,17 @@ namespace {
     int64_t last_stat_ns = 0;
     uint64_t last_stat_frames = 0;
     uint32_t swapchain_count = 0;
+    uint32_t color_swapchain_count = 0;
+    uint64_t frame_seq = 0;  // 寫進 eye_state.frame_tick，與合成程式的 tick 對齊
+    // 動作系統
+    bool attached = false;
+    XrPath profile = XR_NULL_PATH;  // attach 時選中的互動設定檔（touch 或 simple）；沒有可用的就是 0
+    XrPath reported_profile[2] {XR_NULL_PATH, XR_NULL_PATH};  // 目前回報給程式的（手把沒在追蹤時是 0）
+    bool hand_active[2] {false, false};  // 最近一次 xrSyncActions 看到的
+    uint64_t syncs = 0;
+    int64_t last_input_log_ns = 0;
+    uint32_t cfg_gen_seen = 0;
+    uint64_t haptics = 0;
     std::vector<Swapchain *> swapchains;
     viple_xr::Capture capture;
   };
@@ -260,97 +387,125 @@ namespace {
     inst->events.push_back(buf);
   }
 
-  // 跟 server linux_vr_pose.cpp 的 RawHead／Stamp 同一份版面。帕魯那份 shm 是轉過軸的，這裡不讀。
-  constexpr uint32_t kRawMagic = 0x31484F56u;
-  constexpr uint32_t kStampMagic = 0x31534F56u;
+  // ── 共享檔（版面在 viple_xr_track.h；目錄＝$XDG_RUNTIME_DIR/viple-vr，跟 capture.sock 同一個）──
 
-  struct RawHead {
-    uint32_t magic;
-    uint32_t seq;
-    float pos[3];
-    float rot[4];
-    uint32_t sample_id;
-    uint32_t pad;
-  };
-  struct PoseStamp {
-    uint32_t magic;
-    uint32_t seq;
-    uint32_t sample_id;
-    uint32_t pad;
-    uint64_t tick;
-    float pos[3];
-    float rot[4];
-  };
+  std::string shm_path(const char *name) {
+    const char *xdg = getenv("XDG_RUNTIME_DIR");
+    const std::string dir = std::string(xdg ? xdg : "/tmp") + "/viple-vr";
+    mkdir(dir.c_str(), 0700);
+    return dir + "/" + name;
+  }
 
-  RawHead *raw_head() {
-    static RawHead *mapped = nullptr;
-    static int failed = 0;
-    if (mapped || failed) return mapped;
-    int fd = ::open("/dev/shm/viple-openxr-head", O_RDONLY);
-    if (fd < 0) {
+  // create=false：server 還沒建檔時回 nullptr，約每秒重試一次（程式可以比 server 的場次早啟動）
+  void *map_shm(const char *name, bool create, void *&slot, int64_t &retry_ns) {
+    if (slot) return slot;
+    const int64_t now = mono_ns();
+    if (now < retry_ns) return nullptr;
+    retry_ns = now + 1000000000ll;
+    int fd = ::open(shm_path(name).c_str(), create ? (O_RDWR | O_CREAT) : O_RDONLY, 0600);
+    if (fd < 0) return nullptr;
+    if (create && ftruncate(fd, viple_xr::kTrackMapBytes) != 0) {
+      ::close(fd);
       return nullptr;
     }
-    void *p = ::mmap(nullptr, 4096, PROT_READ, MAP_SHARED, fd, 0);
+    struct stat st {};
+    if (fstat(fd, &st) != 0 || (size_t) st.st_size < viple_xr::kTrackMapBytes) {
+      ::close(fd);
+      return nullptr;
+    }
+    void *p = ::mmap(nullptr, viple_xr::kTrackMapBytes, create ? (PROT_READ | PROT_WRITE) : PROT_READ, MAP_SHARED, fd, 0);
     ::close(fd);
-    if (p == MAP_FAILED) {
-      failed = 1;
-      return nullptr;
+    if (p == MAP_FAILED) return nullptr;
+    slot = p;
+    logf("共享檔 %s 已對映", shm_path(name).c_str());
+    return slot;
+  }
+
+  // 一次讀到的整筆追蹤。ok＝檔案在、有場次在跑、而且收過至少一筆。
+  struct Track {
+    bool ok = false;
+    bool cfg = false;  // 有這一場協商到的視角與眼距
+    bool hand[2] {false, false};  // 手把有在追蹤（旗標齊、資料沒過期）
+    viple_xr::TrackShm s {};
+  };
+
+  constexpr int64_t kHandStaleNs = 500000000ll;  // 這麼久沒收到新的追蹤＝手把當作離線（頭維持最後的姿態）
+
+  std::mutex g_shm_m;  // 只保護對映的建立（xrLocateSpace 可能從多條執行緒進來）
+
+  Track read_track() {
+    static void *slot = nullptr;
+    static int64_t retry = 0;
+    Track t;
+    const viple_xr::TrackShm *shm;
+    {
+      std::lock_guard lk(g_shm_m);
+      shm = (const viple_xr::TrackShm *) map_shm("tracking", false, slot, retry);
     }
-    mapped = (RawHead *) p;
-    return mapped;
+    if (!shm) return t;
+    for (int n = 0; n < 6; n++) {
+      const uint32_t s1 = __atomic_load_n(&shm->seq, __ATOMIC_ACQUIRE);
+      if (s1 & 1u) continue;
+      std::memcpy(&t.s, shm, sizeof(t.s));
+      __atomic_thread_fence(__ATOMIC_ACQUIRE);
+      const uint32_t s2 = __atomic_load_n(&shm->seq, __ATOMIC_ACQUIRE);
+      if (s1 != s2) continue;
+      if (t.s.magic != viple_xr::kTrackMagic || t.s.version != viple_xr::kTrackVersion || !t.s.session_open) return t;
+      t.cfg = t.s.cfg_gen != 0;
+      if (t.s.arrival_ns == 0) return t;
+      t.ok = true;
+      const bool fresh = mono_ns() - t.s.arrival_ns < kHandStaleNs;
+      t.hand[0] = fresh && (t.s.flags & viple_xr::kTrkLeft) && (t.s.input[0].flags & viple_xr::kCtrlActive);
+      t.hand[1] = fresh && (t.s.flags & viple_xr::kTrkRight) && (t.s.input[1].flags & viple_xr::kCtrlActive);
+      return t;
+    }
+    return t;
+  }
+
+  // 世界座標（STAGE）裡的一個姿態與它的速度。速度照 OpenXR 的定義：都在世界座標軸上。
+  struct Located {
+    XrPosef pose = kIdentity;
+    XrVector3f lin {0, 0, 0}, ang {0, 0, 0};
+    bool valid = true;
+  };
+
+  // server 給的姿態是預測到 pose_time_ns 的；外插到呼叫端要的時刻（線速度、角速度都當常數）。
+  // 外插量夾在 [-50, +100] ms：時鐘沒對好或資料停了的時候不會把手甩出去。
+  Located predict_pose(const viple_xr::TrackShm &s, int idx, XrTime t) {
+    const viple_xr::TrackPose &p = s.pose[idx];
+    Located l;
+    l.pose.position = {p.pos[0], p.pos[1], p.pos[2]};
+    l.pose.orientation = qnorm({p.rot[0], p.rot[1], p.rot[2], p.rot[3]});
+    l.lin = {p.lin_vel[0], p.lin_vel[1], p.lin_vel[2]};
+    l.ang = {p.ang_vel[0], p.ang_vel[1], p.ang_vel[2]};
+    if (t > 0 && s.pose_time_ns > 0) {
+      const float dt = std::clamp((float) ((double) (t - s.pose_time_ns) * 1e-9), -0.05f, 0.1f);
+      l.pose.position = {l.pose.position.x + l.lin.x * dt, l.pose.position.y + l.lin.y * dt, l.pose.position.z + l.lin.z * dt};
+      l.pose.orientation = qnorm(qmul(qexp({l.ang.x * dt, l.ang.y * dt, l.ang.z * dt}), l.pose.orientation));
+    }
+    return l;
   }
 
   uint32_t g_head_sample = 0;
 
-  bool read_raw_head(float pos[3], float rot[4]) {
-    RawHead *raw = raw_head();
-    if (!raw) return false;
-    for (int n = 0; n < 4; n++) {
-      uint32_t s1 = __atomic_load_n(&raw->seq, __ATOMIC_ACQUIRE);
-      if (s1 & 1u) continue;
-      uint32_t magic = raw->magic;
-      float p[3], r[4];
-      std::memcpy(p, raw->pos, sizeof(p));
-      std::memcpy(r, raw->rot, sizeof(r));
-      uint32_t sid = raw->sample_id;
-      __atomic_thread_fence(__ATOMIC_ACQUIRE);
-      uint32_t s2 = __atomic_load_n(&raw->seq, __ATOMIC_ACQUIRE);
-      if (s1 != s2 || magic != kRawMagic) continue;
-      if (!std::isfinite(r[0]) || !std::isfinite(r[1]) || !std::isfinite(r[2]) || !std::isfinite(r[3])) return false;
-      std::memcpy(pos, p, sizeof(p));
-      std::memcpy(rot, r, sizeof(r));
-      g_head_sample = sid;
-      return true;
-    }
-    return false;
-  }
-
   void publish_stamp(uint64_t tick, const XrPosef &pose, uint32_t sample_id) {
-    static PoseStamp *mapped = nullptr;
-    static int failed = 0;
-    if (!mapped && !failed) {
-      int fd = ::open("/dev/shm/viple-openxr-stamp", O_RDWR | O_CREAT, 0600);
-      if (fd < 0) {
-        failed = 1;
-        return;
-      }
-      if (ftruncate(fd, 4096) != 0) {
-        ::close(fd);
-        failed = 1;
-        return;
-      }
-      void *p = ::mmap(nullptr, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
-      ::close(fd);
-      if (p == MAP_FAILED) {
-        failed = 1;
-        return;
-      }
-      mapped = (PoseStamp *) p;
-    }
+    static void *slot = nullptr;
+    static int64_t retry = 0;
+    static bool repaired = false;
+    auto *mapped = (viple_xr::StampShm *) map_shm("stamp", true, slot, retry);
     if (!mapped) return;
+    if (!repaired) {
+      // 檔案跨行程沿用。上一個程式若在寫到一半時被收掉（遊戲常被直接結束），seq 會停在奇數；不修的話
+      // 這個行程每次寫完都落在奇數，server 每一幀都對不到姿態。接手時補成偶數（呼叫端持有 inst->m，單一寫入者）。
+      repaired = true;
+      if (__atomic_load_n(&mapped->seq, __ATOMIC_RELAXED) & 1u) {
+        __atomic_fetch_add(&mapped->seq, 1u, __ATOMIC_RELEASE);
+        logf("stamp 的 seqlock 停在奇數（上一個寫入者中途結束），已補正");
+      }
+    }
     __atomic_fetch_add(&mapped->seq, 1u, __ATOMIC_RELAXED);
     __atomic_thread_fence(__ATOMIC_RELEASE);
-    mapped->magic = kStampMagic;
+    mapped->magic = viple_xr::kStampMagic2;
     mapped->sample_id = sample_id;
     mapped->pad = 0;
     mapped->tick = tick;
@@ -365,39 +520,93 @@ namespace {
     __atomic_fetch_add(&mapped->seq, 1u, __ATOMIC_RELEASE);
   }
 
-  // 頭部在世界座標的姿態。世界＝STAGE（地板在 y=0）。
-  // 有 client 回送的原始 OpenXR 姿態就用它（跟 server 扣的是同一顆四元數）；沒有才用 yaw_deg 的測試擺動。
-  XrPosef head_world(Session *s, XrTime t) {
-    XrPosef p = kIdentity;
-    float pos[3], rot[4];
-    if (read_raw_head(pos, rot)) {
-      p.position = {pos[0], pos[1], pos[2]};
-      p.orientation = {rot[0], rot[1], rot[2], rot[3]};
-      return p;
+  // 呼叫端持有 inst->m（單一寫入者）
+  void push_haptic(uint32_t device, uint32_t duration_us, float frequency_hz, float amplitude) {
+    static void *slot = nullptr;
+    static int64_t retry = 0;
+    auto *ring = (viple_xr::HapticShm *) map_shm("haptic", true, slot, retry);
+    if (!ring) return;
+    ring->magic = viple_xr::kHapticMagic;
+    const uint64_t n = __atomic_load_n(&ring->head, __ATOMIC_RELAXED);
+    ring->evt[n % viple_xr::kHapticSlots] = {device, duration_us, frequency_hz, amplitude, mono_ns()};
+    __atomic_store_n(&ring->head, n + 1, __ATOMIC_RELEASE);
+  }
+
+  // 頭部在世界座標的姿態與速度。世界＝STAGE（地板在 y=0）。
+  // 有 client 回送的姿態就用它（外插到 t）；沒有才用 yaw_deg 的測試擺動。
+  Located head_located(Session *s, XrTime t, const Track &trk) {
+    if (trk.ok) {
+      g_head_sample = trk.s.sample_id;
+      return predict_pose(trk.s, 0, t);
     }
-    p.position = {0, kHeadHeight, 0};
+    Located l;
+    l.pose.position = {0, kHeadHeight, 0};
     const double amp = s->inst->cfg.yaw_deg * M_PI / 180.0;
     if (amp > 0) {
       const double yaw = amp * std::sin((double) (t - s->start_ns) * 1e-9 * 2.0 * M_PI / 4.0);  // 4 秒一個來回
-      p.orientation = {0, (float) std::sin(yaw / 2), 0, (float) std::cos(yaw / 2)};
+      l.pose.orientation = {0, (float) std::sin(yaw / 2), 0, (float) std::cos(yaw / 2)};
     }
     g_head_sample = 0;
-    return p;
+    return l;
   }
 
-  XrPosef space_world(Space *sp, XrTime t) {
-    XrPosef base = kIdentity;
+  XrPosef head_world(Session *s, XrTime t) {
+    return head_located(s, t, read_track()).pose;
+  }
+
+  // aim 相對 grip 的姿態。client 只送 grip；這裡先用同一個姿態（指向＝grip 的 -Z）。
+  // 真頭盔的手把 aim 與 grip 夾角因型號而異，要用實機量過再改。
+  const XrPosef kAimFromGrip = kIdentity;
+
+  // 剛體上偏移 off（本地座標）那一點的姿態與速度：線速度要加「角速度 × 力臂」。
+  Located offset_located(const Located &base, const XrPosef &off) {
+    Located l = base;
+    const XrVector3f arm = qrot(base.pose.orientation, off.position);
+    l.pose = pmul(base.pose, off);
+    l.lin = vadd(base.lin, vcross(base.ang, arm));
+    return l;
+  }
+
+  // 任何 space 在世界座標的姿態與速度。動作空間對應的手把沒在追蹤時 valid=false。
+  // 讀 sp->action->sources 沒有上鎖：它只在 xrAttachSessionActionSets 寫一次，程式不該在 attach 途中定位。
+  Located space_located(Space *sp, XrTime t, const Track &trk) {
+    Located l;
+    if (sp->is_action) {
+      int hand = -1;
+      Comp kind = C_NONE;
+      if (sp->action) {
+        for (const Source &src : sp->action->sources) {
+          if (src.comp != C_GRIP_POSE && src.comp != C_AIM_POSE) continue;
+          if (sp->slot != 2 && src.hand != sp->slot) continue;
+          if (hand < 0 || (!trk.hand[hand] && trk.hand[src.hand])) {
+            hand = src.hand;
+            kind = src.comp;
+          }
+        }
+      }
+      if (hand < 0 || !trk.ok || !trk.hand[hand]) {
+        l.valid = false;
+        return l;
+      }
+      l = predict_pose(trk.s, 1 + hand, t);
+      if (kind == C_AIM_POSE) l = offset_located(l, kAimFromGrip);
+      return offset_located(l, sp->offset);
+    }
     switch (sp->type) {
       case XR_REFERENCE_SPACE_TYPE_VIEW:
-        base = head_world(sp->session, t);
+        l = head_located(sp->session, t, trk);
         break;
       case XR_REFERENCE_SPACE_TYPE_LOCAL:
-        base.position = {0, kHeadHeight, 0};
+        l.pose.position = {0, kHeadHeight, 0};
         break;
       default:  // STAGE、LOCAL_FLOOR
         break;
     }
-    return pmul(base, sp->offset);
+    return offset_located(l, sp->offset);
+  }
+
+  XrPosef space_world(Space *sp, XrTime t) {
+    return space_located(sp, t, read_track()).pose;
   }
 
   template<class T>
@@ -456,6 +665,7 @@ namespace {
     auto *inst = new Instance();
     inst->cfg = load_config();
     g_instance = inst;
+    eye_open();
     *out = (XrInstance) inst;
     logf("xrCreateInstance app='%s' api=%u.%u ext=%u  eye=%ux%u hz=%.1f fov=%.0f ipd=%.1fmm gpu=%u pid=%d",
       ci->applicationInfo.applicationName, (unsigned) XR_VERSION_MAJOR(ci->applicationInfo.apiVersion), (unsigned) XR_VERSION_MINOR(ci->applicationInfo.apiVersion),
@@ -469,6 +679,8 @@ namespace {
     CHECK_INSTANCE(instance);
     if (inst->session) rt_xrDestroySession((XrSession) inst->session);
     g_instance = nullptr;
+    for (Action *a : inst->actions) delete a;
+    for (ActionSet *as : inst->sets) delete as;
     delete inst;
     logf("xrDestroyInstance");
     return XR_SUCCESS;
@@ -772,7 +984,17 @@ namespace {
     sp->session = s;
     sp->is_action = true;
     sp->offset = ci->poseInActionSpace;
+    sp->offset.orientation = qnorm(sp->offset.orientation);
+    sp->action = (Action *) ci->action;
+    sp->slot = 2;
+    if (ci->subactionPath != XR_NULL_PATH) {
+      std::lock_guard lk(inst->m);
+      const std::string p = ci->subactionPath <= inst->paths.size() ? inst->paths[ci->subactionPath - 1] : std::string();
+      sp->slot = p == "/user/hand/left" ? 0 : p == "/user/hand/right" ? 1 : 2;
+    }
     *out = (XrSpace) sp;
+    logf("xrCreateActionSpace action='%s' slot=%d offset=%.3f,%.3f,%.3f", sp->action ? sp->action->name.c_str() : "?", sp->slot, sp->offset.position.x, sp->offset.position.y,
+      sp->offset.position.z);
     return XR_SUCCESS;
   }
 
@@ -785,23 +1007,35 @@ namespace {
     auto *sp = (Space *) space;
     auto *bs = (Space *) base;
     if (!sp || !bs) return XR_ERROR_HANDLE_INVALID;
+    XrSpaceVelocity *vel = nullptr;
     for (auto *n = (XrBaseOutStructure *) loc->next; n; n = n->next) {
       if (n->type == XR_TYPE_SPACE_VELOCITY) {
-        auto *v = (XrSpaceVelocity *) n;
-        v->velocityFlags = 0;
-        v->linearVelocity = {0, 0, 0};
-        v->angularVelocity = {0, 0, 0};
+        vel = (XrSpaceVelocity *) n;
+        vel->velocityFlags = 0;
+        vel->linearVelocity = {0, 0, 0};
+        vel->angularVelocity = {0, 0, 0};
       }
     }
-    if (sp->is_action || bs->is_action) {
-      // 控制器還沒接上：回報「沒在追蹤」，UEVR 會當作手把不存在
+    const Track trk = read_track();
+    const Located S = space_located(sp, time, trk);
+    const Located B = space_located(bs, time, trk);
+    if (!S.valid || !B.valid) {
+      // 手把沒在追蹤：程式會當作手把不存在
       loc->locationFlags = 0;
       loc->pose = kIdentity;
       return XR_SUCCESS;
     }
-    loc->pose = pmul(pinv(space_world(bs, time)), space_world(sp, time));
+    loc->pose = pmul(pinv(B.pose), S.pose);
     loc->locationFlags = XR_SPACE_LOCATION_ORIENTATION_VALID_BIT | XR_SPACE_LOCATION_POSITION_VALID_BIT |
                          XR_SPACE_LOCATION_ORIENTATION_TRACKED_BIT | XR_SPACE_LOCATION_POSITION_TRACKED_BIT;
+    if (vel) {
+      // 相對 base 的速度，表示在 base 的座標軸上：v = R_B⁻¹ (v_S − v_B − ω_B × (p_S − p_B))，ω = R_B⁻¹ (ω_S − ω_B)
+      const XrQuaternionf bi = qconj(B.pose.orientation);
+      const XrVector3f rel = vsub(S.pose.position, B.pose.position);
+      vel->linearVelocity = qrot(bi, vsub(vsub(S.lin, B.lin), vcross(B.ang, rel)));
+      vel->angularVelocity = qrot(bi, vsub(S.ang, B.ang));
+      vel->velocityFlags = XR_SPACE_VELOCITY_LINEAR_VALID_BIT | XR_SPACE_VELOCITY_ANGULAR_VALID_BIT;
+    }
     return XR_SUCCESS;
   }
 
@@ -815,22 +1049,44 @@ namespace {
     if (!bs) return XR_ERROR_HANDLE_INVALID;
     vs->viewStateFlags = XR_VIEW_STATE_ORIENTATION_VALID_BIT | XR_VIEW_STATE_POSITION_VALID_BIT |
                          XR_VIEW_STATE_ORIENTATION_TRACKED_BIT | XR_VIEW_STATE_POSITION_TRACKED_BIT;
+    const Track trk = read_track();
     XrPosef head = kIdentity;
-    if (!bs->is_action) {
-      const XrPosef hw = head_world(s, li->displayTime);
+    {
+      const XrPosef hw = head_located(s, li->displayTime, trk).pose;
       s->located = true;
       s->located_time = li->displayTime;
       s->located_head = hw;
       s->located_sample = g_head_sample;
-      head = pmul(pinv(space_world(bs, li->displayTime)), hw);
+      const Located B = space_located(bs, li->displayTime, trk);
+      if (B.valid) head = pmul(pinv(B.pose), hw);
     }
-    const float half_ipd = (float) (inst->cfg.ipd_mm * 0.0005);
+    // 視角與眼距：有場次就用協商到的（每眼四個 tan，可以不對稱），沒有才用 runtime.conf 的對稱值
+    float half_ipd = (float) (inst->cfg.ipd_mm * 0.0005);
     const float half_fov = (float) (inst->cfg.fov_deg * M_PI / 360.0);
+    XrFovf fov[2] {{-half_fov, half_fov, half_fov, -half_fov}, {-half_fov, half_fov, half_fov, -half_fov}};
+    if (trk.cfg) {
+      bool sane = trk.s.ipd_m >= 0.04f && trk.s.ipd_m <= 0.09f;
+      for (int e = 0; e < 2; e++) {
+        for (int i = 0; i < 4; i++) sane = sane && trk.s.fov_tan[e][i] >= 0.01f && trk.s.fov_tan[e][i] <= 10.0f;
+      }
+      if (sane) {
+        half_ipd = trk.s.ipd_m * 0.5f;
+        for (int e = 0; e < 2; e++) {
+          fov[e] = {-std::atan(trk.s.fov_tan[e][0]), std::atan(trk.s.fov_tan[e][1]), std::atan(trk.s.fov_tan[e][2]), -std::atan(trk.s.fov_tan[e][3])};
+        }
+      }
+      if (s->cfg_gen_seen != trk.s.cfg_gen) {
+        s->cfg_gen_seen = trk.s.cfg_gen;
+        logf("協商的視角 gen=%u sane=%d tanL=[%.4f %.4f %.4f %.4f] tanR=[%.4f %.4f %.4f %.4f] ipd=%.1fmm（client 每眼 %ux%u、%u Hz）", trk.s.cfg_gen, (int) sane,
+          trk.s.fov_tan[0][0], trk.s.fov_tan[0][1], trk.s.fov_tan[0][2], trk.s.fov_tan[0][3], trk.s.fov_tan[1][0], trk.s.fov_tan[1][1], trk.s.fov_tan[1][2], trk.s.fov_tan[1][3],
+          trk.s.ipd_m * 1000.0f, trk.s.eye_width, trk.s.eye_height, trk.s.hz);
+      }
+    }
     for (int e = 0; e < 2; e++) {
       XrPosef eye = kIdentity;
       eye.position.x = e == 0 ? -half_ipd : half_ipd;
       views[e].pose = pmul(head, eye);
-      views[e].fov = {-half_fov, half_fov, half_fov, -half_fov};
+      views[e].fov = fov[e];
     }
     return XR_SUCCESS;
   }
@@ -922,7 +1178,9 @@ namespace {
     {
       std::lock_guard lk(inst->m);
       sc->id = s->swapchain_count++;
+      sc->eye_role = is_depth(ci->format) ? -1 : (int) s->color_swapchain_count++;
       s->swapchains.push_back(sc);
+      if (g_eye && sc->eye_role >= 0) __atomic_store_n(&g_eye->color_swapchains, s->color_swapchain_count, __ATOMIC_RELEASE);
     }
     logf("xrCreateSwapchain #%u %ux%u fmt=%lld xrUsage=0x%llx array=%u samples=%u mips=%u", sc->id, ci->width, ci->height,
       (long long) ci->format, (unsigned long long) ci->usageFlags, ci->arraySize, ci->sampleCount, ci->mipCount);
@@ -976,6 +1234,9 @@ namespace {
     sc->last_released = (int) sc->acquired.front();
     sc->acquired.pop_front();
     sc->releases++;
+    // 一卡一眼：左眼 release 之後，下一批繪圖是右眼。不看 present 次數。
+    if (sc->eye_role == 0) eye_set(1);
+    else if (sc->eye_role == 1) eye_set(-1);
     return XR_SUCCESS;
   }
 
@@ -1008,6 +1269,11 @@ namespace {
     const bool discarded = s->frame_begun;
     s->frame_begun = true;
     s->capture.on_begin_frame();
+    if (!discarded) {
+      s->frame_seq++;
+      if (g_eye) __atomic_store_n(&g_eye->frame_tick, s->frame_seq, __ATOMIC_RELEASE);
+    }
+    eye_set(0);  // 新的一幀從左眼開始。tick 先寫好，layer 在第一筆繪圖就讀得到
     return discarded ? XR_FRAME_DISCARDED : XR_SUCCESS;
   }
 
@@ -1035,7 +1301,7 @@ namespace {
         eyes[v].format = (VkFormat) sc->ci.format;
         eyes[v].rect = p->views[v].subImage.imageRect;
         eyes[v].array_index = p->views[v].subImage.imageArrayIndex;
-        const XrPosef eye_world = psp && !psp->is_action ? pmul(space_world(psp, fe->displayTime), p->views[v].pose) : p->views[v].pose;
+        const XrPosef eye_world = psp ? pmul(space_world(psp, fe->displayTime), p->views[v].pose) : p->views[v].pose;
         view_proj[v] = mmul(proj_matrix(p->views[v].fov), pose_matrix(pinv(eye_world)));
       }
       have_proj = true;
@@ -1107,107 +1373,432 @@ namespace {
     return XR_SUCCESS;
   }
 
-  // ---------------------------------------------------------------- 動作（控制器還沒接：全部回報沒有作用）
+  // ---------------------------------------------------------------- 動作
 
-  XRAPI_ATTR XrResult XRAPI_CALL rt_xrCreateActionSet(XrInstance instance, const XrActionSetCreateInfo *, XrActionSet *out) {
+  constexpr char kProfileTouch[] = "/interaction_profiles/oculus/touch_controller";
+  constexpr char kProfileSimple[] = "/interaction_profiles/khr/simple_controller";
+
+  // 呼叫端持有 inst->m
+  XrPath intern_locked(Instance *inst, const char *str) {
+    for (size_t i = 0; i < inst->paths.size(); i++) {
+      if (inst->paths[i] == str) return i + 1;
+    }
+    inst->paths.emplace_back(str);
+    return inst->paths.size();
+  }
+
+  std::string path_str_locked(Instance *inst, XrPath p) {
+    return p == 0 || p > inst->paths.size() ? std::string() : inst->paths[p - 1];
+  }
+
+  // "/user/hand/left/input/trigger/value" → 手與元件。沒寫元件（".../input/trigger"）時依動作型別挑。
+  bool parse_binding(const std::string &path, XrActionType type, bool simple, int *hand, Comp *comp) {
+    static const char kL[] = "/user/hand/left/", kR[] = "/user/hand/right/";
+    std::string rest;
+    if (path.compare(0, sizeof(kL) - 1, kL) == 0) {
+      *hand = 0;
+      rest = path.substr(sizeof(kL) - 1);
+    } else if (path.compare(0, sizeof(kR) - 1, kR) == 0) {
+      *hand = 1;
+      rest = path.substr(sizeof(kR) - 1);
+    } else {
+      return false;
+    }
+    if (rest == "output/haptic") {
+      *comp = C_HAPTIC;
+      return type == XR_ACTION_TYPE_VIBRATION_OUTPUT;
+    }
+    if (rest.compare(0, 6, "input/") != 0) return false;
+    rest = rest.substr(6);
+    std::string id = rest, sub;
+    const auto slash = rest.find('/');
+    if (slash != std::string::npos) {
+      id = rest.substr(0, slash);
+      sub = rest.substr(slash + 1);
+    }
+    Comp c = C_NONE;
+    if (id == "grip" || id == "grip_surface" || id == "palm_ext") c = C_GRIP_POSE;
+    else if (id == "aim") c = C_AIM_POSE;
+    else if (simple) {
+      if (id == "select") c = C_TRIGGER_VALUE;
+      else if (id == "menu") c = C_MENU_CLICK;
+    } else if (id == "trigger") c = sub == "touch" ? C_TRIGGER_TOUCH : C_TRIGGER_VALUE;
+    else if (id == "squeeze") c = C_SQUEEZE_VALUE;
+    else if (id == "thumbstick") {
+      if (sub == "x") c = C_STICK_X;
+      else if (sub == "y") c = C_STICK_Y;
+      else if (sub == "click") c = C_STICK_CLICK;
+      else if (sub == "touch") c = C_STICK_TOUCH;
+      else c = type == XR_ACTION_TYPE_VECTOR2F_INPUT ? C_STICK : C_STICK_CLICK;
+    } else if (id == "a" || id == "x") c = sub == "touch" ? C_A_TOUCH : C_A_CLICK;
+    else if (id == "b" || id == "y") c = sub == "touch" ? C_B_TOUCH : C_B_CLICK;
+    else if (id == "menu") c = C_MENU_CLICK;
+    else if (id == "system") c = C_SYSTEM_CLICK;
+    else if (id == "thumbrest") c = C_THUMBREST_TOUCH;
+    if (c == C_NONE) return false;
+    const bool pose = c == C_GRIP_POSE || c == C_AIM_POSE;
+    if (pose != (type == XR_ACTION_TYPE_POSE_INPUT)) return false;
+    if (type == XR_ACTION_TYPE_VIBRATION_OUTPUT) return false;
+    if ((c == C_STICK) != (type == XR_ACTION_TYPE_VECTOR2F_INPUT)) return false;
+    *comp = c;
+    return true;
+  }
+
+  bool comp_is_analog(Comp c) {
+    return c == C_TRIGGER_VALUE || c == C_SQUEEZE_VALUE || c == C_STICK_X || c == C_STICK_Y;
+  }
+
+  // 來源目前的值。布林來源回 0／1；二維來源寫進 x、y。
+  void source_value(const viple_xr::TrackInput &in, Comp c, float *x, float *y) {
+    using namespace viple_xr;
+    *x = *y = 0;
+    switch (c) {
+      case C_TRIGGER_VALUE:
+        *x = std::max((float) in.trigger / 65535.0f, (in.buttons & kBtnTrigger) ? 1.0f : 0.0f);
+        break;
+      case C_SQUEEZE_VALUE:
+        *x = std::max((float) in.grip / 65535.0f, (in.buttons & kBtnGrip) ? 1.0f : 0.0f);
+        break;
+      case C_TRIGGER_TOUCH:
+        *x = ((in.touches & kBtnTrigger) || in.trigger > 0) ? 1.0f : 0.0f;
+        break;
+      case C_STICK:
+        *x = std::clamp((float) in.stick_x / 32767.0f, -1.0f, 1.0f);
+        *y = std::clamp((float) in.stick_y / 32767.0f, -1.0f, 1.0f);
+        break;
+      case C_STICK_X:
+        *x = std::clamp((float) in.stick_x / 32767.0f, -1.0f, 1.0f);
+        break;
+      case C_STICK_Y:
+        *x = std::clamp((float) in.stick_y / 32767.0f, -1.0f, 1.0f);
+        break;
+      case C_STICK_CLICK:
+        *x = (in.buttons & kBtnThumbstick) ? 1.0f : 0.0f;
+        break;
+      case C_STICK_TOUCH:
+        *x = ((in.touches | in.buttons) & kBtnThumbstick) ? 1.0f : 0.0f;
+        break;
+      case C_A_CLICK:
+        *x = (in.buttons & kBtnA) ? 1.0f : 0.0f;
+        break;
+      case C_A_TOUCH:
+        *x = ((in.touches | in.buttons) & kBtnA) ? 1.0f : 0.0f;
+        break;
+      case C_B_CLICK:
+        *x = (in.buttons & kBtnB) ? 1.0f : 0.0f;
+        break;
+      case C_B_TOUCH:
+        *x = ((in.touches | in.buttons) & kBtnB) ? 1.0f : 0.0f;
+        break;
+      case C_MENU_CLICK:
+        *x = (in.buttons & kBtnMenu) ? 1.0f : 0.0f;
+        break;
+      case C_SYSTEM_CLICK:
+        *x = (in.buttons & kBtnSystem) ? 1.0f : 0.0f;
+        break;
+      case C_THUMBREST_TOUCH:
+        *x = (in.touches & kBtnThumbrest) ? 1.0f : 0.0f;
+        break;
+      default:
+        break;
+    }
+  }
+
+  // 類比值轉布林的門檻，帶遲滯（按下 ≥ 0.55、放開 < 0.45），值在門檻附近抖動時不會連發
+  constexpr float kPressOn = 0.55f, kPressOff = 0.45f;
+
+  XRAPI_ATTR XrResult XRAPI_CALL rt_xrCreateActionSet(XrInstance instance, const XrActionSetCreateInfo *ci, XrActionSet *out) {
     CHECK_INSTANCE(instance);
     auto *as = new ActionSet();
     as->inst = inst;
+    as->name = ci ? ci->actionSetName : "";
+    std::lock_guard lk(inst->m);
+    inst->sets.push_back(as);
     *out = (XrActionSet) as;
     return XR_SUCCESS;
   }
 
   XRAPI_ATTR XrResult XRAPI_CALL rt_xrDestroyActionSet(XrActionSet set) {
-    delete (ActionSet *) set;
-    return XR_SUCCESS;
+    return set ? XR_SUCCESS : XR_ERROR_HANDLE_INVALID;  // 物件留到 xrDestroyInstance
   }
 
   XRAPI_ATTR XrResult XRAPI_CALL rt_xrCreateAction(XrActionSet set, const XrActionCreateInfo *ci, XrAction *out) {
+    auto *as = (ActionSet *) set;
+    if (!as || !ci) return XR_ERROR_HANDLE_INVALID;
+    if (as->attached) return XR_ERROR_ACTIONSETS_ALREADY_ATTACHED;
     auto *a = new Action();
-    a->set = (ActionSet *) set;
+    a->set = as;
     a->type = ci->actionType;
+    a->name = ci->actionName;
+    std::lock_guard lk(as->inst->m);
+    as->inst->actions.push_back(a);
     *out = (XrAction) a;
     return XR_SUCCESS;
   }
 
   XRAPI_ATTR XrResult XRAPI_CALL rt_xrDestroyAction(XrAction action) {
-    delete (Action *) action;
-    return XR_SUCCESS;
+    return action ? XR_SUCCESS : XR_ERROR_HANDLE_INVALID;  // 同上
   }
 
-  XRAPI_ATTR XrResult XRAPI_CALL rt_xrSuggestInteractionProfileBindings(XrInstance instance, const XrInteractionProfileSuggestedBinding *) {
+  XRAPI_ATTR XrResult XRAPI_CALL rt_xrSuggestInteractionProfileBindings(XrInstance instance, const XrInteractionProfileSuggestedBinding *sb) {
     CHECK_INSTANCE(instance);
+    if (!sb) return XR_ERROR_VALIDATION_FAILURE;
+    std::lock_guard lk(inst->m);
+    if (inst->session && inst->session->attached) return XR_ERROR_ACTIONSETS_ALREADY_ATTACHED;
+    // 同一個設定檔再建議一次＝取代上一次的
+    for (Action *a : inst->actions) {
+      std::erase_if(a->suggested, [&](const Action::Suggested &x) {
+        return x.profile == sb->interactionProfile;
+      });
+    }
+    for (uint32_t i = 0; i < sb->countSuggestedBindings; i++) {
+      auto *a = (Action *) sb->suggestedBindings[i].action;
+      if (!a) continue;
+      a->suggested.push_back({sb->interactionProfile, sb->suggestedBindings[i].binding});
+    }
+    logf("xrSuggestInteractionProfileBindings %s：%u 筆", path_str_locked(inst, sb->interactionProfile).c_str(), sb->countSuggestedBindings);
     return XR_SUCCESS;
   }
 
-  XRAPI_ATTR XrResult XRAPI_CALL rt_xrAttachSessionActionSets(XrSession session, const XrSessionActionSetsAttachInfo *) {
+  XRAPI_ATTR XrResult XRAPI_CALL rt_xrAttachSessionActionSets(XrSession session, const XrSessionActionSetsAttachInfo *ai) {
     CHECK_SESSION(session);
+    if (!ai) return XR_ERROR_VALIDATION_FAILURE;
+    std::lock_guard lk(inst->m);
+    if (s->attached) return XR_ERROR_ACTIONSETS_ALREADY_ATTACHED;
+    s->attached = true;
+    // 選設定檔：程式有建議 touch 就用 touch，否則退到 simple；兩個都沒有＝這個程式用不到我們的手把
+    const XrPath touch = intern_locked(inst, kProfileTouch), simple = intern_locked(inst, kProfileSimple);
+    bool has_touch = false, has_simple = false;
+    for (ActionSet *as : inst->sets) as->attached = false;  // 上一個 session 留下的（xrizer 會重開 session 再 attach 一次）
+    for (uint32_t i = 0; i < ai->countActionSets; i++) {
+      auto *as = (ActionSet *) ai->actionSets[i];
+      if (!as) continue;
+      as->attached = true;
+      for (Action *a : inst->actions) {
+        if (a->set != as) continue;
+        for (const auto &sg : a->suggested) {
+          has_touch = has_touch || sg.profile == touch;
+          has_simple = has_simple || sg.profile == simple;
+        }
+      }
+    }
+    s->profile = has_touch ? touch : has_simple ? simple : XR_NULL_PATH;
+    uint32_t bound = 0, rejected = 0;
+    for (Action *a : inst->actions) {
+      a->sources.clear();
+      for (ActionState &st : a->st) st = {};
+      if (!a->set->attached || s->profile == XR_NULL_PATH) continue;
+      for (const auto &sg : a->suggested) {
+        if (sg.profile != s->profile) continue;
+        Source src {};
+        src.path = sg.binding;
+        if (parse_binding(path_str_locked(inst, sg.binding), a->type, s->profile == simple, &src.hand, &src.comp)) {
+          a->sources.push_back(src);
+          bound++;
+        } else {
+          rejected++;
+          logf("綁定沒有對應：action='%s' type=%d path=%s", a->name.c_str(), (int) a->type, path_str_locked(inst, sg.binding).c_str());
+        }
+      }
+    }
+    logf("xrAttachSessionActionSets sets=%u profile=%s 綁定=%u 沒對應=%u", ai->countActionSets, s->profile ? path_str_locked(inst, s->profile).c_str() : "(none)", bound, rejected);
     return XR_SUCCESS;
   }
 
-  XRAPI_ATTR XrResult XRAPI_CALL rt_xrGetCurrentInteractionProfile(XrSession session, XrPath, XrInteractionProfileState *st) {
+  int subaction_slot_locked(Instance *inst, XrPath p) {
+    if (p == XR_NULL_PATH) return 2;
+    const std::string str = path_str_locked(inst, p);
+    return str == "/user/hand/left" ? 0 : str == "/user/hand/right" ? 1 : -1;
+  }
+
+  XRAPI_ATTR XrResult XRAPI_CALL rt_xrGetCurrentInteractionProfile(XrSession session, XrPath top, XrInteractionProfileState *st) {
     CHECK_SESSION(session);
-    st->interactionProfile = XR_NULL_PATH;
+    std::lock_guard lk(inst->m);
+    if (!s->attached) return XR_ERROR_ACTIONSET_NOT_ATTACHED;
+    const int slot = subaction_slot_locked(inst, top);
+    st->interactionProfile = slot == 0 || slot == 1 ? s->reported_profile[slot] : XR_NULL_PATH;
     return XR_SUCCESS;
   }
 
-  XRAPI_ATTR XrResult XRAPI_CALL rt_xrGetActionStateBoolean(XrSession session, const XrActionStateGetInfo *, XrActionStateBoolean *st) {
+  XRAPI_ATTR XrResult XRAPI_CALL rt_xrSyncActions(XrSession session, const XrActionsSyncInfo *si) {
     CHECK_SESSION(session);
-    st->currentState = XR_FALSE;
-    st->changedSinceLastSync = XR_FALSE;
-    st->lastChangeTime = 0;
-    st->isActive = XR_FALSE;
+    const Track trk = read_track();
+    const XrTime now = mono_ns();
+    std::lock_guard lk(inst->m);
+    if (!s->attached) return XR_ERROR_ACTIONSET_NOT_ATTACHED;
+    s->syncs++;
+    // 手把接上或離線：目前的互動設定檔跟著變，並通知程式（xrizer 收到這個事件才會重新查手把）
+    bool profile_changed = false;
+    for (int h = 0; h < 2; h++) {
+      s->hand_active[h] = trk.hand[h];
+      const XrPath want = trk.hand[h] ? s->profile : XR_NULL_PATH;
+      if (want != s->reported_profile[h]) {
+        s->reported_profile[h] = want;
+        profile_changed = true;
+        logf("手把 %s：%s", h ? "右" : "左", want ? path_str_locked(inst, want).c_str() : "離線");
+      }
+    }
+    if (profile_changed) {
+      XrEventDataBuffer buf {XR_TYPE_EVENT_DATA_BUFFER};
+      auto *ev = (XrEventDataInteractionProfileChanged *) &buf;
+      ev->type = XR_TYPE_EVENT_DATA_INTERACTION_PROFILE_CHANGED;
+      ev->next = nullptr;
+      ev->session = (XrSession) s;
+      inst->events.push_back(buf);
+    }
+    for (Action *a : inst->actions) {
+      if (!a->set->attached) continue;
+      bool set_active = false;
+      for (uint32_t i = 0; si && i < si->countActiveActionSets; i++) set_active = set_active || (ActionSet *) si->activeActionSets[i].actionSet == a->set;
+      for (int slot = 0; slot < 3; slot++) {
+        ActionState &st = a->st[slot];
+        const ActionState prev = st;
+        bool active = false, b = false;
+        float v[2] {0, 0};
+        float best = -1;
+        for (const Source &src : a->sources) {
+          if (!set_active || (slot != 2 && src.hand != slot) || !trk.hand[src.hand]) continue;
+          active = true;
+          if (a->type == XR_ACTION_TYPE_POSE_INPUT || a->type == XR_ACTION_TYPE_VIBRATION_OUTPUT) continue;
+          float x, y;
+          source_value(trk.s.input[src.hand], src.comp, &x, &y);
+          if (a->type == XR_ACTION_TYPE_BOOLEAN_INPUT) {
+            // 類比來源用門檻轉布林（遲滯看這個 slot 上一次的結果）；布林來源直接用
+            b = b || (comp_is_analog(src.comp) ? x >= (prev.b ? kPressOff : kPressOn) : x > 0.5f);
+          } else {
+            // 多個來源：取幅度最大的那個
+            const float mag = a->type == XR_ACTION_TYPE_VECTOR2F_INPUT ? x * x + y * y : std::fabs(x);
+            if (mag > best) {
+              best = mag;
+              v[0] = x;
+              v[1] = y;
+            }
+          }
+        }
+        st.active = active;
+        st.b = active && b;
+        st.v[0] = active ? v[0] : 0;
+        st.v[1] = active ? v[1] : 0;
+        st.changed = prev.active && active && (st.b != prev.b || st.v[0] != prev.v[0] || st.v[1] != prev.v[1]);
+        if (st.changed) st.last_change = now;
+        if (!active) st.last_change = 0;
+      }
+    }
+    if (inst->cfg.input_log && now - s->last_input_log_ns >= 1000000000ll) {
+      s->last_input_log_ns = now;
+      for (int h = 0; h < 2; h++) {
+        const auto &p = trk.s.pose[1 + h];
+        const auto &in = trk.s.input[h];
+        logf("input %s active=%d pos=%.3f,%.3f,%.3f rot=%.3f,%.3f,%.3f,%.3f lin=%.3f,%.3f,%.3f btn=0x%x touch=0x%x trig=%u grip=%u stick=%d,%d age_ms=%.1f", h ? "R" : "L",
+          (int) trk.hand[h], p.pos[0], p.pos[1], p.pos[2], p.rot[0], p.rot[1], p.rot[2], p.rot[3], p.lin_vel[0], p.lin_vel[1], p.lin_vel[2], in.buttons, in.touches, in.trigger,
+          in.grip, in.stick_x, in.stick_y, trk.ok ? (double) (now - trk.s.arrival_ns) * 1e-6 : -1.0);
+      }
+    }
     return XR_SUCCESS;
   }
 
-  XRAPI_ATTR XrResult XRAPI_CALL rt_xrGetActionStateFloat(XrSession session, const XrActionStateGetInfo *, XrActionStateFloat *st) {
-    CHECK_SESSION(session);
-    st->currentState = 0;
-    st->changedSinceLastSync = XR_FALSE;
-    st->lastChangeTime = 0;
-    st->isActive = XR_FALSE;
+#define ACTION_STATE_PROLOGUE(want_type) \
+  CHECK_SESSION(session); \
+  auto *a = gi ? (Action *) gi->action : nullptr; \
+  if (!a) return XR_ERROR_HANDLE_INVALID; \
+  if (a->type != (want_type)) return XR_ERROR_ACTION_TYPE_MISMATCH; \
+  std::lock_guard lk(inst->m); \
+  const int slot = subaction_slot_locked(inst, gi->subactionPath); \
+  if (slot < 0) return XR_ERROR_PATH_UNSUPPORTED; \
+  const ActionState &as = a->st[slot]
+
+  XRAPI_ATTR XrResult XRAPI_CALL rt_xrGetActionStateBoolean(XrSession session, const XrActionStateGetInfo *gi, XrActionStateBoolean *st) {
+    ACTION_STATE_PROLOGUE(XR_ACTION_TYPE_BOOLEAN_INPUT);
+    st->currentState = as.b ? XR_TRUE : XR_FALSE;
+    st->changedSinceLastSync = as.changed ? XR_TRUE : XR_FALSE;
+    st->lastChangeTime = as.last_change;
+    st->isActive = as.active ? XR_TRUE : XR_FALSE;
     return XR_SUCCESS;
   }
 
-  XRAPI_ATTR XrResult XRAPI_CALL rt_xrGetActionStateVector2f(XrSession session, const XrActionStateGetInfo *, XrActionStateVector2f *st) {
-    CHECK_SESSION(session);
-    st->currentState = {0, 0};
-    st->changedSinceLastSync = XR_FALSE;
-    st->lastChangeTime = 0;
-    st->isActive = XR_FALSE;
+  XRAPI_ATTR XrResult XRAPI_CALL rt_xrGetActionStateFloat(XrSession session, const XrActionStateGetInfo *gi, XrActionStateFloat *st) {
+    ACTION_STATE_PROLOGUE(XR_ACTION_TYPE_FLOAT_INPUT);
+    st->currentState = as.v[0];
+    st->changedSinceLastSync = as.changed ? XR_TRUE : XR_FALSE;
+    st->lastChangeTime = as.last_change;
+    st->isActive = as.active ? XR_TRUE : XR_FALSE;
     return XR_SUCCESS;
   }
 
-  XRAPI_ATTR XrResult XRAPI_CALL rt_xrGetActionStatePose(XrSession session, const XrActionStateGetInfo *, XrActionStatePose *st) {
-    CHECK_SESSION(session);
-    st->isActive = XR_FALSE;
+  XRAPI_ATTR XrResult XRAPI_CALL rt_xrGetActionStateVector2f(XrSession session, const XrActionStateGetInfo *gi, XrActionStateVector2f *st) {
+    ACTION_STATE_PROLOGUE(XR_ACTION_TYPE_VECTOR2F_INPUT);
+    st->currentState = {as.v[0], as.v[1]};
+    st->changedSinceLastSync = as.changed ? XR_TRUE : XR_FALSE;
+    st->lastChangeTime = as.last_change;
+    st->isActive = as.active ? XR_TRUE : XR_FALSE;
     return XR_SUCCESS;
   }
 
-  XRAPI_ATTR XrResult XRAPI_CALL rt_xrSyncActions(XrSession session, const XrActionsSyncInfo *) {
+  XRAPI_ATTR XrResult XRAPI_CALL rt_xrGetActionStatePose(XrSession session, const XrActionStateGetInfo *gi, XrActionStatePose *st) {
+    ACTION_STATE_PROLOGUE(XR_ACTION_TYPE_POSE_INPUT);
+    st->isActive = as.active ? XR_TRUE : XR_FALSE;
+    return XR_SUCCESS;
+  }
+#undef ACTION_STATE_PROLOGUE
+
+  XRAPI_ATTR XrResult XRAPI_CALL rt_xrEnumerateBoundSourcesForAction(XrSession session, const XrBoundSourcesForActionEnumerateInfo *ei, uint32_t cap, uint32_t *count, XrPath *out) {
     CHECK_SESSION(session);
+    auto *a = ei ? (Action *) ei->action : nullptr;
+    if (!a || !count) return XR_ERROR_VALIDATION_FAILURE;
+    std::lock_guard lk(inst->m);
+    std::vector<XrPath> paths;
+    for (const Source &src : a->sources) paths.push_back(src.path);
+    *count = (uint32_t) paths.size();
+    if (cap == 0) return XR_SUCCESS;
+    if (cap < paths.size() || !out) return XR_ERROR_SIZE_INSUFFICIENT;
+    for (size_t i = 0; i < paths.size(); i++) out[i] = paths[i];
     return XR_SUCCESS;
   }
 
-  XRAPI_ATTR XrResult XRAPI_CALL rt_xrEnumerateBoundSourcesForAction(XrSession session, const XrBoundSourcesForActionEnumerateInfo *, uint32_t, uint32_t *count, XrPath *) {
+  XRAPI_ATTR XrResult XRAPI_CALL rt_xrGetInputSourceLocalizedName(XrSession session, const XrInputSourceLocalizedNameGetInfo *gi, uint32_t cap, uint32_t *count, char *buf) {
     CHECK_SESSION(session);
-    if (count) *count = 0;
+    std::string name;
+    {
+      std::lock_guard lk(inst->m);
+      const std::string p = gi ? path_str_locked(inst, gi->sourcePath) : std::string();
+      const bool left = p.find("/user/hand/left") == 0;
+      const auto in = p.find("/input/");
+      const std::string comp = in != std::string::npos ? p.substr(in + 7) : p.find("/output/") != std::string::npos ? "haptic" : "";
+      if (gi && (gi->whichComponents & XR_INPUT_SOURCE_LOCALIZED_NAME_USER_PATH_BIT)) name += left ? "Left Hand" : "Right Hand";
+      if (gi && (gi->whichComponents & XR_INPUT_SOURCE_LOCALIZED_NAME_INTERACTION_PROFILE_BIT)) name += std::string(name.empty() ? "" : " ") + "Touch Controller";
+      if (gi && (gi->whichComponents & XR_INPUT_SOURCE_LOCALIZED_NAME_COMPONENT_BIT)) name += std::string(name.empty() ? "" : " ") + comp;
+    }
+    return two_call_str(cap, count, buf, name.c_str());
+  }
+
+  XrResult haptic_out(XrSession session, const XrHapticActionInfo *hi, uint32_t duration_us, float frequency, float amplitude) {
+    CHECK_SESSION(session);
+    auto *a = hi ? (Action *) hi->action : nullptr;
+    if (!a) return XR_ERROR_HANDLE_INVALID;
+    if (a->type != XR_ACTION_TYPE_VIBRATION_OUTPUT) return XR_ERROR_ACTION_TYPE_MISMATCH;
+    std::lock_guard lk(inst->m);
+    const int slot = subaction_slot_locked(inst, hi->subactionPath);
+    if (slot < 0) return XR_ERROR_PATH_UNSUPPORTED;
+    bool sent[2] {false, false};
+    for (const Source &src : a->sources) {
+      if (src.comp != C_HAPTIC || (slot != 2 && src.hand != slot) || sent[src.hand] || !s->hand_active[src.hand]) continue;
+      sent[src.hand] = true;
+      push_haptic(1 + (uint32_t) src.hand, duration_us, frequency, amplitude);
+      if (++s->haptics == 1 || (s->haptics % 256) == 0) logf("haptic n=%llu hand=%d us=%u hz=%.0f amp=%.2f", (unsigned long long) s->haptics, src.hand, duration_us, frequency, amplitude);
+    }
     return XR_SUCCESS;
   }
 
-  XRAPI_ATTR XrResult XRAPI_CALL rt_xrGetInputSourceLocalizedName(XrSession session, const XrInputSourceLocalizedNameGetInfo *, uint32_t cap, uint32_t *count, char *buf) {
-    CHECK_SESSION(session);
-    return two_call_str(cap, count, buf, "");
+  XRAPI_ATTR XrResult XRAPI_CALL rt_xrApplyHapticFeedback(XrSession session, const XrHapticActionInfo *hi, const XrHapticBaseHeader *hb) {
+    if (!hb || hb->type != XR_TYPE_HAPTIC_VIBRATION) return XR_ERROR_VALIDATION_FAILURE;
+    auto *v = (const XrHapticVibration *) hb;
+    // XR_MIN_HAPTIC_DURATION（-1）＝裝置能做的最短一下：給 10 ms
+    const int64_t ns = v->duration < 0 ? 10000000ll : std::min<int64_t>(v->duration, 2000000000ll);
+    return haptic_out(session, hi, (uint32_t) (ns / 1000), v->frequency > 0 ? v->frequency : 0.0f, std::clamp(v->amplitude, 0.0f, 1.0f));
   }
 
-  XRAPI_ATTR XrResult XRAPI_CALL rt_xrApplyHapticFeedback(XrSession session, const XrHapticActionInfo *, const XrHapticBaseHeader *) {
-    CHECK_SESSION(session);
-    return XR_SUCCESS;
-  }
-
-  XRAPI_ATTR XrResult XRAPI_CALL rt_xrStopHapticFeedback(XrSession session, const XrHapticActionInfo *) {
-    CHECK_SESSION(session);
-    return XR_SUCCESS;
+  XRAPI_ATTR XrResult XRAPI_CALL rt_xrStopHapticFeedback(XrSession session, const XrHapticActionInfo *hi) {
+    return haptic_out(session, hi, 0, 0, 0);
   }
 
   // ---------------------------------------------------------------- 分派

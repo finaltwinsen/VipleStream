@@ -5,14 +5,20 @@
  * Socket 只在 capture() 裡聽。探測用 dummy_img，不佔 capture.sock。
  * 環的寬高跟 client 協商的尺寸不一樣時仍匯入，轉 NV12 時縮放到協商尺寸。
  * 寬高為 0、超過單邊 16384、配置比影像小，或編碼尺寸不是正偶數時不匯入，改送測試亮條。
+ *
+ * §VR-DUAL-EYE（video::config_t::vrDualEye）：左右眼各一個 NvencCuda、各一段 HEVC，接在同一幀裡送
+ * （格式見 VipleVr.h 的 VIPLE_VR_DUAL_*）。擷取端可以同時有兩條連線（左眼、右眼各在自己的顯示卡上），
+ * 依 tick 配對。細節寫在下面「§VR-DUAL-EYE」那一段。沒有協商 dual 時走原本的單一編碼器，行為不變。
  */
 #include "src/platform/linux/display_linux_vr.h"
 
 #include "src/config.h"
 #include "src/logging.h"
+#include "src/nvenc/nvenc_dual_frame.h"
 #include "src/platform/linux/linux_vr_pose.h"
 #include "src/platform/linux/nvenc_cuda.h"
 #include "src/platform/linux/vr_linux_capture.h"
+#include "src/platform/linux/vr_linux_pair.h"
 #include "src/vr/vr_game_mv_job.h"
 #if defined(SUNSHINE_BUILD_VULKAN)
   #include "src/platform/linux/vr_fruc_mv_vk.h"
@@ -21,10 +27,15 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <mutex>
+#include <thread>
 #include <vector>
 
 #include <fcntl.h>
@@ -121,9 +132,30 @@ namespace platf::linux_vr {
     class linux_vr_img_t: public img_t {
     public:
       std::shared_ptr<CaptureServer> server;
+      int conn = 0;  ///< 哪一條擷取連線（只有一條時是 0）
       uint32_t epoch = 0;
       uint32_t slot = 0;
       bool hold = false;
+
+      // §VR-DUAL-EYE：這張影像佔著的 slot。左右眼各一條連線時各佔一個（eye_hold＝{0,1}）；
+      // 兩隻眼讀同一個 slot（Sbs、Mono）時只用 holds[0]（eye_hold＝{0,0}、shared_hold）。
+      struct Hold {
+        int conn = 0;
+        uint32_t ring = 0;  ///< CaptureServer::Event::ring_id：這張影像可能在池子裡放很久，環換掉之後就不能再還
+        uint32_t epoch = 0;
+        uint32_t slot = 0;
+        bool active = false;
+      };
+
+      bool dual = false;
+      Hold holds[2];
+      int eye_hold[2] = {0, 1};
+      bool shared_hold = false;
+      uint64_t plan = 0;  ///< 擷取時的來源版本（SharedDual::plan）
+      uint64_t tick = 0;
+      int64_t t_submit_ns = 0;  ///< 兩眼裡較早的那個「佔到 slot」時刻
+      int64_t t_ready_ns = 0;  ///< 兩眼裡較晚的那個「畫面寫完」時刻
+      double pair_skew_ms = 0;
 
       void release_slot() {
         if (!hold) {
@@ -131,12 +163,41 @@ namespace platf::linux_vr {
         }
         hold = false;
         if (server) {
-          server->release(epoch, slot);
+          server->release(conn, epoch, slot);
         }
       }
 
-      ~linux_vr_img_t() override {
+      void release_hold(int index) {
+        Hold &h = holds[index];
+        if (!h.active) {
+          return;
+        }
+        h.active = false;
+        if (server) {
+          server->release(h.conn, h.ring, h.epoch, h.slot);
+        }
+      }
+
+      void release_all() {
         release_slot();
+        release_hold(0);
+        release_hold(1);
+      }
+
+      void reset_dual() {
+        dual = false;
+        holds[0] = holds[1] = Hold {};
+        eye_hold[0] = 0;
+        eye_hold[1] = 1;
+        shared_hold = false;
+        plan = 0;
+        tick = 0;
+        t_submit_ns = t_ready_ns = 0;
+        pair_skew_ms = 0;
+      }
+
+      ~linux_vr_img_t() override {
+        release_all();
       }
     };
 
@@ -424,9 +485,669 @@ namespace platf::linux_vr {
       uint64_t frames_ = 0;
     };
 
+    // ── §VR-DUAL-EYE：一張顯示卡畫一隻眼，兩張卡各編一段位元流，接在同一幀裡送 ─────────────────────────
+    //
+    // 來源有四種，擷取執行緒決定、編碼執行緒照做（兩邊只靠 shared_dual() 交接）：
+    //   Pattern  沒有可用的擷取環：兩個編碼器各畫測試亮條（不是黑畫面）。
+    //   Sbs      一條連線、一張並排影像（遊戲只用一張卡）：兩個編碼器都開在那張卡上，各取影像的一半。
+    //   Mono     只有一隻眼的連線，而且等過 kLoneEyeGrace 另一隻眼還是沒來：兩個編碼器都開在那張卡上、編同一張圖
+    //            （兩眼看到同一個畫面，沒有立體，但不黑、不停）。
+    //   Pair     左右眼各一條連線、各在自己的卡上：依 tick 配對，每張卡就地轉換與編碼，像素不跨卡。
+    //   Hold     原本有畫面、現在只剩一隻眼而且還在等另一隻（kLoneEyeGrace 之內）：兩眼都停在最後一張。
+    // 編碼器跟著來源所在的卡走：來源換卡時，那隻眼的 NvencCuda 在編碼執行緒就地關掉重開，兩眼一起從 IDR 開始。
+    // 這裡不回 capture_e::reinit，所以換卡不會拆掉擷取 socket、遊戲那邊不用重連。
+    enum class DualMode {
+      Pattern,
+      Sbs,
+      Mono,
+      Pair,
+      Hold,
+    };
+
+    const char *dual_mode_name(DualMode mode) {
+      switch (mode) {
+        case DualMode::Sbs:
+          return "sbs";
+        case DualMode::Mono:
+          return "mono";
+        case DualMode::Pair:
+          return "pair";
+        case DualMode::Hold:
+          return "hold";
+        default:
+          return "pattern";
+      }
+    }
+
+    // 只有一隻眼連著時先等這麼久，另一隻眼還沒來才改成 Mono。兩條連線通常只差幾毫秒；
+    // 不等的話每次開始與結束都要白白把一個編碼器搬到另一張卡再搬回來。
+    constexpr auto kLoneEyeGrace = 700ms;
+    // 一隻眼的幀等另一隻眼最久多久。超過就退回那個 slot（不編），擷取端的三個 slot 不會被佔死。
+    constexpr auto kPairMaxWait = 100ms;
+
+    struct DualEyeSource {
+      int fds[3] = {-1, -1, -1};  ///< 這隻眼自己的一份 fd（dup 出來的），編碼端匯入時吃掉
+      uint64_t sizes[3] {};
+      uint32_t tex_w = 0;  ///< 匯入的影像大小
+      uint32_t tex_h = 0;
+      uint32_t rect_x = 0;  ///< 只取橫向一段（Sbs）；rect_w＝0 表示整張
+      uint32_t rect_w = 0;
+      uint32_t vk_format = 0;
+      int cuda_device = -1;  ///< 這隻眼的像素在哪張卡；-1＝沒有來源
+      int last_device = -1;  ///< 上一次有來源時在哪張卡（編碼裝置重建時當預設，省一次搬家）
+    };
+
+    struct SharedDual {
+      std::mutex mu;
+      DualMode mode = DualMode::Pattern;
+      uint64_t plan = 1;  ///< 每換一次來源 +1。影像、編碼端都記著自己是哪一版
+      DualEyeSource eye[2];
+      uint64_t applied_plan = 0;  ///< 編碼端已經照做到哪一版
+      bool applied_ok = false;  ///< 那一版兩隻眼都匯入成功
+      bool republish = false;  ///< 編碼裝置重建了（舊的把 fd 吃掉了），請擷取端重發一版
+    };
+
+    SharedDual &shared_dual() {
+      static SharedDual dual;
+      return dual;
+    }
+
+    // 測試用的開關檔：擷取 socket 同一個目錄下的 dual-test.conf（那個目錄是 0700，只有自己能寫）。
+    // 沒有這個檔就全部關閉。每行「key = value」：
+    //   force = 1         client 沒協商 dual 也照樣送兩段（舊 client 解不了，只用來在主機端存檔驗證）
+    //   dump = <目錄>     把送出的每一幀與時間記錄存到這個目錄（每個編碼裝置一組 dual-<n>.bin、dual-<n>.csv）
+    //   idr_every = N     每 N 幀要一張 IDR（驗兩眼同步）
+    //   intra_every = N   每 N 幀要一次 intra refresh 波
+    //   ignore_right = 1  當作右眼那條連線沒來（驗「只有一隻眼」的處理）
+    struct DualTest {
+      bool present = false;
+      bool force = false;
+      std::string dump;
+      int idr_every = 0;
+      int intra_every = 0;
+      bool ignore_right = false;
+    };
+
+    DualTest read_dual_test() {
+      DualTest test;
+      std::string path = config::vr.linux_capture_socket.empty() ? default_capture_socket_path() : config::vr.linux_capture_socket;
+      const auto slash = path.rfind('/');
+      if (slash == std::string::npos) {
+        return test;
+      }
+      std::ifstream in(path.substr(0, slash) + "/dual-test.conf");
+      if (!in) {
+        return test;
+      }
+      test.present = true;
+      std::string line;
+      auto trim = [](std::string text) {
+        const auto first = text.find_first_not_of(" \t\r");
+        const auto last = text.find_last_not_of(" \t\r");
+        return first == std::string::npos ? std::string() : text.substr(first, last - first + 1);
+      };
+      while (std::getline(in, line)) {
+        const auto eq = line.find('=');
+        if (eq == std::string::npos || line[0] == '#') {
+          continue;
+        }
+        const std::string key = trim(line.substr(0, eq));
+        const std::string value = trim(line.substr(eq + 1));
+        if (key == "force") {
+          test.force = value == "1";
+        } else if (key == "dump") {
+          test.dump = value;
+        } else if (key == "idr_every") {
+          test.idr_every = std::atoi(value.c_str());
+        } else if (key == "intra_every") {
+          test.intra_every = std::atoi(value.c_str());
+        } else if (key == "ignore_right") {
+          test.ignore_right = value == "1";
+        }
+      }
+      return test;
+    }
+
+    // 右眼的工作在這條執行緒跑，左眼在呼叫端的執行緒跑，兩張卡同時動。
+    class EyeWorker {
+    public:
+      EyeWorker():
+          thread_([this] {
+            run();
+          }) {
+      }
+
+      ~EyeWorker() {
+        {
+          std::lock_guard lock(mu_);
+          quit_ = true;
+        }
+        cv_.notify_all();
+        thread_.join();
+      }
+
+      void start(std::function<void()> job) {
+        {
+          std::lock_guard lock(mu_);
+          job_ = std::move(job);
+          busy_ = true;
+        }
+        cv_.notify_all();
+      }
+
+      void wait() {
+        std::unique_lock lock(mu_);
+        cv_.wait(lock, [this] {
+          return !busy_;
+        });
+      }
+
+    private:
+      void run() {
+        std::unique_lock lock(mu_);
+        while (true) {
+          cv_.wait(lock, [this] {
+            return quit_ || job_;
+          });
+          if (quit_) {
+            return;
+          }
+          auto job = std::move(job_);
+          job_ = nullptr;
+          lock.unlock();
+          job();
+          lock.lock();
+          busy_ = false;
+          cv_.notify_all();
+        }
+      }
+
+      std::mutex mu_;
+      std::condition_variable cv_;
+      std::function<void()> job_;
+      bool busy_ = false;
+      bool quit_ = false;
+      std::thread thread_;
+    };
+
+    struct DualTimes {
+      double convert_ms[2] {};
+      double convert_wall_ms = 0;
+      double encode_ms[2] {};
+      double encode_wall_ms = 0;
+      double pair_skew_ms = 0;  ///< 兩隻眼的幀到達 server 的時間差
+      double submit_to_done_ms = -1;  ///< 擷取端佔到 slot → 兩段都編好、接好
+      double ready_to_done_ms = -1;  ///< 兩眼的畫面都寫完 → 兩段都編好、接好
+    };
+
+    class linux_vr_dual_device_t: public encode_device_t {
+    public:
+      struct Eye {
+        NvencCuda enc;
+        int device_index = -1;
+        bool imported = false;
+        bool has_picture = false;
+        uint32_t kbps = 0;
+        EncodedFrame out;
+      };
+
+      Eye eye[2];
+      EncoderRequest base;  ///< 單眼尺寸；cuda_device 與碼率每隻眼自己填
+      std::string ptx;
+      EyeWorker worker;
+      uint64_t plan_seen = 0;
+      DualMode mode = DualMode::Pattern;
+      bool pattern = true;  ///< 這一幀兩隻眼都畫測試亮條
+      DualTimes times;
+      int64_t frame_submit_ns = 0;
+      int64_t frame_ready_ns = 0;
+      uint64_t frame_tick = 0;
+      DualTest test;
+      std::ofstream dump_bin;
+      std::ofstream dump_csv;
+
+      linux_vr_dual_device_t() {
+        std::lock_guard lock(shared_dual().mu);
+        shared_dual().republish = true;
+        shared_dual().applied_ok = false;
+      }
+
+      ~linux_vr_dual_device_t() override {
+        eye[0].enc.close();
+        eye[1].enc.close();
+        std::lock_guard lock(shared_dual().mu);
+        shared_dual().applied_ok = false;
+      }
+
+      bool open_eye(int index, int cuda_device) {
+        Eye &e = eye[index];
+        e.enc.close();
+        e.imported = false;
+        e.has_picture = false;
+        EncoderRequest request = base;
+        request.cuda_device = cuda_device;
+        request.bitrate_kbps = std::max<uint32_t>(e.kbps, 1);
+        if (!e.enc.open(request, ptx)) {
+          BOOST_LOG(error) << "[VIPLE-VR-DUAL] eye " << index << " nvenc open failed on device " << cuda_device << ": " << e.enc.last_error();
+          e.device_index = -1;
+          return false;
+        }
+        e.device_index = e.enc.cuda_device();
+        BOOST_LOG(info) << "[VIPLE-VR-DUAL] eye " << index << " encoder ready device=" << e.device_index
+                        << " " << base.width << "x" << base.height
+                        << " kbps=" << e.kbps
+                        << " intra=" << (e.enc.params().enable_intra_refresh ? 1 : 0);
+        return true;
+      }
+
+      // 把這隻眼換到新的來源：需要時把編碼器搬到來源所在的卡，再匯入擷取環。spec 的 fd 一律吃掉。
+      void apply_eye(int index, DualEyeSource &spec, DualMode new_mode) {
+        Eye &e = eye[index];
+        e.imported = false;
+        if (new_mode == DualMode::Pattern || new_mode == DualMode::Hold || spec.cuda_device < 0) {
+          close_fds(spec.fds);
+          if (e.enc.is_open()) {
+            e.enc.release_ring();
+          }
+          return;
+        }
+        if (!e.enc.is_open() || spec.cuda_device != e.device_index) {
+          const int from = e.device_index;
+          if (!open_eye(index, spec.cuda_device)) {
+            close_fds(spec.fds);
+            return;
+          }
+          BOOST_LOG(info) << "[VIPLE-VR-DUAL] eye " << index << " encoder moved from device " << from << " to " << e.device_index
+                          << " to stay on the GPU that renders it";
+          need_idr_flag_.store(true);
+        }
+        if (spec.vk_format != 0 && spec.vk_format != kVkFormatB8G8R8A8Unorm && spec.vk_format != kVkFormatR8G8B8A8Unorm) {
+          BOOST_LOG(warning) << "[VIPLE-VR-DUAL] vk_format=" << spec.vk_format << " treated as RGBA";
+        }
+        e.enc.set_source_bgr(spec.vk_format == kVkFormatB8G8R8A8Unorm);
+        bool ok = e.enc.import_ring(spec.fds, spec.sizes, spec.tex_w, spec.tex_h);
+        if (ok && spec.rect_w > 0) {
+          ok = e.enc.set_source_rect(spec.rect_x, spec.rect_w);
+        }
+        if (!ok) {
+          BOOST_LOG(error) << "[VIPLE-VR-DUAL] eye " << index << " import failed: " << e.enc.last_error();
+          e.enc.release_ring();
+        }
+        e.imported = ok;
+      }
+
+      int convert(img_t &img) override {
+        auto *vr = dynamic_cast<linux_vr_img_t *>(&img);
+        const auto t0 = std::chrono::steady_clock::now();
+
+        // 兩隻眼一起換到同一版來源：不會出現一隻眼已經換、另一隻眼還是舊的。
+        DualEyeSource spec[2];
+        bool take = false;
+        {
+          SharedDual &shared = shared_dual();
+          std::lock_guard lock(shared.mu);
+          if (shared.plan != plan_seen) {
+            take = true;
+            plan_seen = shared.plan;
+            mode = shared.mode;
+            for (int i = 0; i < 2; ++i) {
+              spec[i] = shared.eye[i];
+              for (int &fd : shared.eye[i].fds) {
+                fd = -1;
+              }
+            }
+          }
+        }
+        if (take) {
+          worker.start([&] {
+            apply_eye(1, spec[1], mode);
+          });
+          apply_eye(0, spec[0], mode);
+          worker.wait();
+          BOOST_LOG(info) << "[VIPLE-VR-DUAL] source plan=" << plan_seen << " mode=" << dual_mode_name(mode)
+                          << " left=device " << eye[0].device_index << (eye[0].imported ? " imported" : " -")
+                          << " right=device " << eye[1].device_index << (eye[1].imported ? " imported" : " -");
+        }
+        const bool has_source = mode == DualMode::Sbs || mode == DualMode::Mono || mode == DualMode::Pair;
+        const bool sources_ok = has_source && eye[0].imported && eye[1].imported;
+        {
+          SharedDual &shared = shared_dual();
+          std::lock_guard lock(shared.mu);
+          if (shared.plan == plan_seen) {
+            shared.applied_plan = plan_seen;
+            shared.applied_ok = sources_ok;
+          }
+        }
+
+        times = DualTimes {};
+        bool failed = false;
+        // 這張影像是照目前這一版來源擷取的、而且兩隻眼都有 slot 可讀，才轉換；否則兩隻眼都沿用上一張（或測試亮條）。
+        // 兩眼一律同進退：不會一隻眼是新的、另一隻眼是舊的。
+        const bool usable = vr != nullptr && vr->dual && vr->plan == plan_seen && sources_ok &&
+                            vr->holds[vr->eye_hold[0]].active && vr->holds[vr->eye_hold[1]].active;
+        if (usable) {
+          bool ok[2] = {false, false};
+          auto one = [&](int index) {
+            const int hold = vr->eye_hold[index];
+            const ConvertResult converted = eye[index].enc.convert_slot(static_cast<int>(vr->holds[hold].slot));
+            // 各有各的 slot 時，這隻眼讀完就還，不等另一張卡。
+            if (!vr->shared_hold) {
+              vr->release_hold(hold);
+            }
+            ok[index] = converted.ok;
+            times.convert_ms[index] = converted.convert_ms;
+            if (!converted.ok) {
+              BOOST_LOG(error) << "[VIPLE-VR-DUAL] eye " << index << " convert failed: " << converted.error;
+            }
+          };
+          worker.start([&] {
+            one(1);
+          });
+          one(0);
+          worker.wait();
+          if (ok[0] && ok[1]) {
+            eye[0].has_picture = eye[1].has_picture = true;
+            frame_submit_ns = vr->t_submit_ns;
+            frame_ready_ns = vr->t_ready_ns;
+            frame_tick = vr->tick;
+            times.pair_skew_ms = vr->pair_skew_ms;
+          } else {
+            // 只有一隻眼換成新畫面：這一幀不能送，讓上層重建。
+            failed = true;
+          }
+        } else {
+          // 沿用上一張：frame_tick 留著（存檔時仍是畫面上那一張的 tick），時間不計
+          frame_submit_ns = 0;
+          frame_ready_ns = 0;
+        }
+        if (vr != nullptr) {
+          vr->release_all();
+        }
+        // Hold：沒有來源但留著最後一張。Pattern、匯入失敗、或編碼器剛重開還沒有畫面：測試亮條。
+        pattern = mode == DualMode::Pattern || (has_source && !sources_ok) || !eye[0].has_picture || !eye[1].has_picture;
+        times.convert_wall_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        return failed ? -1 : 0;
+      }
+
+      bool take_need_idr() {
+        return need_idr_flag_.exchange(false);
+      }
+
+    private:
+      std::atomic<bool> need_idr_flag_ {false};
+    };
+
+    class linux_vr_dual_session_t: public video::encode_session_t {
+    public:
+      explicit linux_vr_dual_session_t(std::unique_ptr<linux_vr_dual_device_t> device):
+          device_(std::move(device)) {
+      }
+
+      int convert(img_t &img) override {
+        if (!device_) {
+          return -1;
+        }
+        return device_->convert(img);
+      }
+
+      void request_idr_frame() override {
+        force_idr_ = true;
+      }
+
+      void request_normal_frame() override {
+        force_idr_ = false;
+      }
+
+      void invalidate_ref_frames(int64_t, int64_t) override {
+        force_idr_ = true;
+      }
+
+      bool request_intra_refresh(int frame_cnt) override {
+        if (!device_ || frame_cnt <= 0 || !both_intra()) {
+          return false;
+        }
+        intra_frames_ = static_cast<uint32_t>(frame_cnt);
+        return true;
+      }
+
+      // 兩隻眼各拿一半。有一邊沒改成，就把另一邊改回去，回報失敗（呼叫端不會記成已套用）。
+      bool reconfigure_bitrate(int kbps) {
+        if (!device_ || kbps <= 1 || !device_->eye[0].enc.is_open() || !device_->eye[1].enc.is_open()) {
+          return false;
+        }
+        const uint32_t want[2] = {
+          static_cast<uint32_t>(nvenc::dual_eye_kbps(kbps, true)),
+          static_cast<uint32_t>(nvenc::dual_eye_kbps(kbps, false)),
+        };
+        const uint32_t before[2] = {device_->eye[0].kbps, device_->eye[1].kbps};
+        if (!device_->eye[0].enc.reconfigure_bitrate(want[0])) {
+          return false;
+        }
+        if (!device_->eye[1].enc.reconfigure_bitrate(want[1])) {
+          if (!device_->eye[0].enc.reconfigure_bitrate(before[0])) {
+            BOOST_LOG(error) << "[VIPLE-VR-DUAL] the two eyes are now at different bitrates (" << want[0] << " and " << before[1] << " kbps)";
+            device_->eye[0].kbps = want[0];
+          }
+          return false;
+        }
+        device_->eye[0].kbps = want[0];
+        device_->eye[1].kbps = want[1];
+        return true;
+      }
+
+      int encode_one(
+        int64_t frame_nr,
+        safe::mail_raw_t::queue_t<video::packet_t> &packets,
+        void *channel_data,
+        std::optional<std::chrono::steady_clock::time_point> frame_timestamp,
+        const video::vr_frame_meta_t *vr_meta
+      ) {
+        if (!device_ || !device_->eye[0].enc.is_open() || !device_->eye[1].enc.is_open()) {
+          return -1;
+        }
+        linux_vr_dual_device_t &dev = *device_;
+        const DualTest &test = dev.test;
+        if (test.idr_every > 0 && frame_nr > 0 && (frame_nr % test.idr_every) == 0) {
+          force_idr_ = true;
+        }
+        if (test.intra_every > 0 && frame_nr > 0 && (frame_nr % test.intra_every) == 0 && both_intra()) {
+          intra_frames_ = std::max<uint32_t>(dev.eye[0].enc.params().intra_refresh_cnt, 2);
+        }
+        const auto enc_start = std::chrono::steady_clock::now();
+        // IDR 與 intra refresh 波兩隻眼用同一組旗標、同一個幀號。
+        const bool want_idr = force_idr_ || dev.take_need_idr();
+        const uint32_t want_intra = intra_frames_;
+        const bool pattern = dev.pattern;
+        auto one = [&](int index) {
+          linux_vr_dual_device_t::Eye &e = dev.eye[index];
+          const auto t0 = std::chrono::steady_clock::now();
+          if (pattern && !e.enc.fill_nv12(static_cast<uint64_t>(frame_nr))) {
+            e.out = EncodedFrame {};
+            e.out.error = "fill_nv12 failed: " + e.enc.last_error();
+          } else {
+            e.out = e.enc.encode_copied(static_cast<uint64_t>(frame_nr), want_idr, want_intra);
+          }
+          dev.times.encode_ms[index] = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        };
+        dev.worker.start([&] {
+          one(1);
+        });
+        one(0);
+        dev.worker.wait();
+        EncodedFrame &left = dev.eye[0].out;
+        EncodedFrame &right = dev.eye[1].out;
+        // 任一邊失敗整幀算失敗：下一次兩眼一起從 IDR 開始，並讓上層重建。
+        if (!left.ok || !right.ok || left.bitstream.empty() || right.bitstream.empty()) {
+          BOOST_LOG(error) << "[VIPLE-VR-DUAL] encode failed f=" << frame_nr
+                           << " left=" << (left.ok ? "ok" : left.error)
+                           << " right=" << (right.ok ? "ok" : right.error);
+          force_idr_ = true;
+          return -1;
+        }
+        const uint32_t pic[2] = {left.picture_type, right.picture_type};
+        const size_t bytes[2] = {left.bitstream.size(), right.bitstream.size()};
+        const bool idr_eye[2] = {want_idr || pic[0] == kPicTypeIdr, want_idr || pic[1] == kPicTypeIdr};
+        nvenc::nvenc_encoded_frame joined_left;
+        joined_left.data = std::move(left.bitstream);
+        joined_left.frame_index = static_cast<uint64_t>(frame_nr);
+        joined_left.idr = idr_eye[0];
+        nvenc::nvenc_encoded_frame joined_right;
+        joined_right.data = std::move(right.bitstream);
+        joined_right.frame_index = static_cast<uint64_t>(frame_nr);
+        joined_right.idr = idr_eye[1];
+        nvenc::nvenc_encoded_frame joined = nvenc::join_dual_frame(std::move(joined_left), joined_right);
+        if (joined.data.empty()) {
+          BOOST_LOG(error) << "[VIPLE-VR-DUAL] the two eyes disagree f=" << frame_nr
+                           << " picture=" << pic[0] << "/" << pic[1] << " bytes=" << bytes[0] << "/" << bytes[1];
+          force_idr_ = true;
+          return -1;
+        }
+        const auto enc_end = std::chrono::steady_clock::now();
+        force_idr_ = false;
+        intra_frames_ = 0;
+        const bool idr = joined.idr;
+
+        DualTimes &t = dev.times;
+        t.encode_wall_ms = std::chrono::duration<double, std::milli>(enc_end - enc_start).count();
+        const int64_t done_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(enc_end.time_since_epoch()).count();
+        if (!pattern && dev.frame_submit_ns > 0) {
+          t.submit_to_done_ms = static_cast<double>(done_ns - dev.frame_submit_ns) / 1e6;
+        }
+        if (!pattern && dev.frame_ready_ns > 0) {
+          t.ready_to_done_ms = static_cast<double>(done_ns - dev.frame_ready_ns) / 1e6;
+        }
+        if (idr) {
+          BOOST_LOG(info) << "[VIPLE-QLOG] f=" << frame_nr << " sz=" << joined.data.size() << " IDR";
+          BOOST_LOG(info) << "[VIPLE-VR-DUAL] f=" << frame_nr << " IDR on both eyes bytes=" << bytes[0] << "+" << bytes[1];
+        } else if (want_intra > 0) {
+          BOOST_LOG(info) << "[VIPLE-VR-DUAL] f=" << frame_nr << " intra refresh wave starts on both eyes frames=" << want_intra
+                          << " picture=" << pic[0] << "/" << pic[1];
+        }
+        note_times(frame_nr, t, pattern, bytes);
+        if (dev.dump_bin.is_open()) {
+          // 存檔在量完時間之後才寫，不算進上面的數字。內容就是送出去的那一幀（含尾巴）。
+          struct {
+            uint32_t magic;
+            uint32_t total;
+            uint32_t left_len;
+            uint8_t idr;
+            uint8_t pic_left;
+            uint8_t pic_right;
+            uint8_t pattern;
+            uint64_t frame_nr;
+            uint64_t tick;
+          } header {0x31464456u, static_cast<uint32_t>(joined.data.size()), static_cast<uint32_t>(bytes[0]), static_cast<uint8_t>(idr ? 1 : 0), static_cast<uint8_t>(pic[0]), static_cast<uint8_t>(pic[1]), static_cast<uint8_t>(pattern ? 1 : 0), static_cast<uint64_t>(frame_nr), dev.frame_tick};
+          dev.dump_bin.write(reinterpret_cast<const char *>(&header), sizeof(header));
+          dev.dump_bin.write(reinterpret_cast<const char *>(joined.data.data()), static_cast<std::streamsize>(joined.data.size()));
+          dev.dump_csv << frame_nr << ',' << dev.frame_tick << ',' << joined.data.size() << ',' << bytes[0] << ',' << bytes[1] << ','
+                       << (idr ? 1 : 0) << ',' << pic[0] << ',' << pic[1] << ',' << (pattern ? 1 : 0) << ',' << want_intra << ','
+                       << t.convert_ms[0] << ',' << t.convert_ms[1] << ',' << t.convert_wall_ms << ','
+                       << t.encode_ms[0] << ',' << t.encode_ms[1] << ',' << t.encode_wall_ms << ','
+                       << t.pair_skew_ms << ',' << t.submit_to_done_ms << ',' << t.ready_to_done_ms << ','
+                       << dev.eye[0].device_index << ',' << dev.eye[1].device_index << ',' << dual_mode_name(dev.mode) << '\n';
+        }
+
+        auto packet = std::make_unique<video::packet_raw_generic>(std::move(joined.data), frame_nr, idr);
+        packet->channel_data = channel_data;
+        packet->frame_timestamp = frame_timestamp;
+        packet->encode_start = enc_start;
+        packet->encode_end = enc_end;
+        if (vr_meta) {
+          packet->vr_meta = *vr_meta;
+        }
+        packets->raise(std::move(packet));
+        return 0;
+      }
+
+    private:
+      bool both_intra() const {
+        return device_ && device_->eye[0].enc.params().enable_intra_refresh && device_->eye[1].enc.params().enable_intra_refresh;
+      }
+
+      // 每 300 幀印一次這段期間的平均與最大值。
+      void note_times(int64_t frame_nr, const DualTimes &t, bool pattern, const size_t bytes[2]) {
+        auto add = [](Acc &acc, double value) {
+          if (value < 0) {
+            return;
+          }
+          acc.sum += value;
+          acc.max = std::max(acc.max, value);
+          ++acc.n;
+        };
+        add(conv_[0], t.convert_ms[0]);
+        add(conv_[1], t.convert_ms[1]);
+        add(conv_wall_, t.convert_wall_ms);
+        add(enc_[0], t.encode_ms[0]);
+        add(enc_[1], t.encode_ms[1]);
+        add(enc_wall_, t.encode_wall_ms);
+        add(skew_, pattern ? -1 : t.pair_skew_ms);
+        add(submit_, t.submit_to_done_ms);
+        add(ready_, t.ready_to_done_ms);
+        bytes_[0] += bytes[0];
+        bytes_[1] += bytes[1];
+        ++frames_;
+        if (frames_ != 1 && (frames_ % 300) != 0) {
+          return;
+        }
+        auto show = [](const Acc &acc) {
+          char text[48];
+          if (acc.n == 0) {
+            return std::string("-");
+          }
+          std::snprintf(text, sizeof(text), "%.2f/%.2f", acc.sum / static_cast<double>(acc.n), acc.max);
+          return std::string(text);
+        };
+        BOOST_LOG(info) << "[VIPLE-VR-DUAL] f=" << frame_nr << " mode=" << dual_mode_name(device_->mode)
+                        << " pattern=" << (pattern ? 1 : 0)
+                        << " gpu=" << device_->eye[0].device_index << "/" << device_->eye[1].device_index
+                        << " avg/max ms: convert L=" << show(conv_[0]) << " R=" << show(conv_[1]) << " both=" << show(conv_wall_)
+                        << " encode L=" << show(enc_[0]) << " R=" << show(enc_[1]) << " both=" << show(enc_wall_)
+                        << " pair_skew=" << show(skew_)
+                        << " submit_to_done=" << show(submit_) << " ready_to_done=" << show(ready_)
+                        << " bytes L=" << bytes_[0] << " R=" << bytes_[1];
+        conv_[0] = conv_[1] = conv_wall_ = enc_[0] = enc_[1] = enc_wall_ = skew_ = submit_ = ready_ = Acc {};
+        bytes_[0] = bytes_[1] = 0;
+      }
+
+      struct Acc {
+        double sum = 0;
+        double max = 0;
+        uint64_t n = 0;
+      };
+
+      std::unique_ptr<linux_vr_dual_device_t> device_;
+      bool force_idr_ = false;
+      uint32_t intra_frames_ = 0;
+      uint64_t frames_ = 0;
+      Acc conv_[2], conv_wall_, enc_[2], enc_wall_, skew_, submit_, ready_;
+      uint64_t bytes_[2] {};
+    };
+
     class display_linux_vr_t: public display_t {
     public:
       explicit display_linux_vr_t(const video::config_t &config) {
+        dual_test_ = read_dual_test();
+        dual_ = config.vrDualEye || dual_test_.force;
+        if (dual_test_.present) {
+          BOOST_LOG(warning) << "[VIPLE-VR-DUAL] test file dual-test.conf is in effect: force=" << (dual_test_.force ? 1 : 0)
+                             << " dump=" << (dual_test_.dump.empty() ? "-" : dual_test_.dump)
+                             << " idr_every=" << dual_test_.idr_every << " intra_every=" << dual_test_.intra_every
+                             << (dual_test_.force && !config.vrDualEye ? " (the client did not ask for two pictures per frame and cannot decode this)" : "");
+        }
+        if (dual_) {
+          // 新的 display 會開新的擷取 socket：上一個 display 留下的來源全部作廢。
+          SharedDual &shared = shared_dual();
+          std::lock_guard lock(shared.mu);
+          for (DualEyeSource &eye : shared.eye) {
+            close_fds(eye.fds);
+            eye = DualEyeSource {};
+          }
+          shared.mode = DualMode::Pattern;
+          ++shared.plan;
+          shared.applied_ok = false;
+          shared.republish = false;
+          dual_plan_ = shared.plan;
+        }
         width = config.width;
         height = config.height;
         logical_width = config.width;
@@ -441,6 +1162,9 @@ namespace platf::linux_vr {
       ~display_linux_vr_t() override {
         if (server_) {
           server_->stop();
+        }
+        for (DualConn &conn : dual_conn_) {
+          close_fds(conn.fds);
         }
       }
 
@@ -459,6 +1183,28 @@ namespace platf::linux_vr {
         }
 
         while (true) {
+          if (dual_) {
+            // §VR-DUAL-EYE：來源換卡由編碼端就地處理，這裡不 reinit（reinit 會拆掉擷取 socket）
+            dual_tick();
+            CaptureServer::Event event;
+            if (!server_->wait_event(event, 20ms)) {
+              if (!push_pattern_if_idle(push, pull)) {
+                return capture_e::ok;
+              }
+              continue;
+            }
+            dual_pushed_ = false;
+            if (!dual_event(event, push, pull)) {
+              return capture_e::ok;
+            }
+            // 這個事件沒有推出影像（用不到的連線的幀、還在等伴的幀、連線來去）。這類事件一直來的時候 wait_event
+            // 不會逾時，上面「沒有來源就照幀率送」那個分支輪不到，串流只剩上層每 100 ms 的重送，新的來源版本也
+            // 遲遲送不到編碼端。這裡補一次；有來源在用時它什麼都不做，沒有來源時自己照幀率節流。
+            if (!dual_pushed_ && !push_pattern_if_idle(push, pull)) {
+              return capture_e::ok;
+            }
+            continue;
+          }
           if (g_gpu_mismatch.exchange(false)) {
             return capture_e::reinit;
           }
@@ -469,7 +1215,30 @@ namespace platf::linux_vr {
             }
             continue;
           }
+          // 沒有協商 dual 的場次只編一張影像：兩眼分開的擷取（左右眼各一條連線、各在自己的卡上）只用得到一條。
+          // 右眼那條不匯入，它的幀直接還（擷取端要兩邊都還才會重用 slot）。只有一條連線時這幾行都不會成立。
+          if (event.kind == CaptureServer::Kind::Ring && role_of(event.ring) == ConnRole::Right) {
+            close_fds(event.fds);
+            if (!logged_right_) {
+              logged_right_ = true;
+              BOOST_LOG(warning) << "[VIPLE-VR-LINUX] a right-eye-only capture connected but this session sends one picture per frame; ignoring it";
+            }
+            if (event.conn != primary_conn_) {
+              continue;
+            }
+            // 我們正在用的那條連線改送右眼：當成它斷了
+            event.kind = CaptureServer::Kind::Disconnected;
+          }
+          if (event.kind == CaptureServer::Kind::Ring) {
+            primary_conn_ = event.conn;
+          } else if (event.conn != primary_conn_) {
+            if (event.kind == CaptureServer::Kind::Frame) {
+              server_->release(event.conn, event.frame.epoch, event.frame.slot);
+            }
+            continue;
+          }
           if (event.kind == CaptureServer::Kind::Disconnected) {
+            primary_conn_ = -1;
             BOOST_LOG(info) << "[VIPLE-VR-LINUX] capture disconnected";
             std::lock_guard lock(shared_ring().mu);
             close_fds(shared_ring().fds);
@@ -486,7 +1255,7 @@ namespace platf::linux_vr {
             continue;
           }
           if (event.kind == CaptureServer::Kind::Frame) {
-            if (!on_frame(event.frame, push, pull)) {
+            if (!on_frame(event.conn, event.frame, push, pull)) {
               return capture_e::ok;
             }
           }
@@ -524,6 +1293,65 @@ namespace platf::linux_vr {
 
       bool is_event_driven() override {
         return true;
+      }
+
+      bool dual() const {
+        return dual_;
+      }
+
+      // §VR-DUAL-EYE：兩個編碼器，各是單眼尺寸、碼率各半。一開始開在目前來源所在的卡；還沒有來源時
+      // 左眼開第 0 張、右眼開第 1 張（只有一張卡就都開在同一張）。之後來源在哪張卡，編碼器就地搬過去。
+      std::unique_ptr<linux_vr_dual_device_t> open_dual_device(const video::config_t &config) {
+        if (width <= 0 || height <= 0 || (width % 4) != 0 || (height % 2) != 0) {
+          BOOST_LOG(error) << "[VIPLE-VR-DUAL] packed size " << width << "x" << height << " cannot be split into two even-sized eyes";
+          return nullptr;
+        }
+        auto device = std::make_unique<linux_vr_dual_device_t>();
+        device->test = dual_test_;
+        device->ptx = ptx_beside_executable();
+        EncoderRequest &request = device->base;
+        request.width = static_cast<uint32_t>(width / 2);
+        request.height = static_cast<uint32_t>(height);
+        request.fps = static_cast<uint32_t>(std::max(config.framerate, 1));
+        request.vr_intra_refresh = config.vrProfile != 0 && config.enableIntraRefresh != 0;
+        request.intra_refresh_cnt = static_cast<uint32_t>(std::max(config.vrIntraRefreshFrames, 0));
+        request.intra_refresh_period = static_cast<uint32_t>(std::max(config.vrIntraRefreshPeriodFrames, 0));
+        request.pixel = PixelInput::Nv12;
+        request.source_bgr = false;
+        const int total_kbps = std::max(config.bitrate, 2);
+        const int count = NvencCuda::device_count();
+        int want[2] = {0, count >= 2 ? 1 : 0};
+        {
+          std::lock_guard lock(shared_dual().mu);
+          for (int i = 0; i < 2; ++i) {
+            if (shared_dual().eye[i].last_device >= 0) {
+              want[i] = shared_dual().eye[i].last_device;
+            }
+          }
+        }
+        for (int i = 0; i < 2; ++i) {
+          device->eye[i].kbps = static_cast<uint32_t>(nvenc::dual_eye_kbps(total_kbps, i == 0));
+          if (!device->open_eye(i, want[i])) {
+            return nullptr;
+          }
+        }
+        g_intra.store(device->eye[0].enc.params().enable_intra_refresh && device->eye[1].enc.params().enable_intra_refresh);
+        if (!dual_test_.dump.empty()) {
+          std::error_code ec;
+          std::filesystem::create_directories(dual_test_.dump, ec);
+          // 每個編碼裝置一組檔（啟動時探測編碼器也會開裝置，尺寸不同，不能混在一起）
+          static std::atomic<int> dump_index {0};
+          const std::string stem = dual_test_.dump + "/dual-" + std::to_string(++dump_index);
+          device->dump_bin.open(stem + ".bin", std::ios::binary | std::ios::trunc);
+          device->dump_csv.open(stem + ".csv", std::ios::trunc);
+          if (device->dump_csv.is_open()) {
+            device->dump_csv << "frame,tick,total,left,right,idr,pic_l,pic_r,pattern,want_intra,conv_l,conv_r,conv_both,enc_l,enc_r,enc_both,pair_skew,submit_to_done,ready_to_done,gpu_l,gpu_r,mode\n";
+          }
+        }
+        BOOST_LOG(info) << "[VIPLE-VR-DUAL] two encoders ready: " << request.width << "x" << request.height << " per eye, "
+                        << device->eye[0].kbps << "+" << device->eye[1].kbps << " kbps, devices "
+                        << device->eye[0].device_index << "/" << device->eye[1].device_index << " of " << count;
+        return device;
       }
 
       std::unique_ptr<linux_vr_encode_device_t> open_device(const video::config_t &config) {
@@ -621,33 +1449,35 @@ namespace platf::linux_vr {
         return capture_e::ok;
       }
 
-      bool on_frame(const FrameMsg &frame, const push_captured_image_cb_t &push, const pull_free_image_cb_t &pull) {
+      bool on_frame(int conn, const FrameMsg &frame, const push_captured_image_cb_t &push, const pull_free_image_cb_t &pull) {
         bool size_ok = false;
         {
           std::lock_guard lock(shared_ring().mu);
           size_ok = shared_ring().size_ok;
         }
         if (!size_ok) {
-          server_->release(frame.epoch, frame.slot);
+          server_->release(conn, frame.epoch, frame.slot);
         }
 
         std::shared_ptr<img_t> img;
         if (!pull(img) || !img) {
           if (size_ok) {
-            server_->release(frame.epoch, frame.slot);
+            server_->release(conn, frame.epoch, frame.slot);
           }
           return false;
         }
         auto *vr = dynamic_cast<linux_vr_img_t *>(img.get());
         if (vr == nullptr) {
           if (size_ok) {
-            server_->release(frame.epoch, frame.slot);
+            server_->release(conn, frame.epoch, frame.slot);
           }
           return push(std::move(img), false);
         }
-        vr->release_slot();
+        vr->release_all();
+        vr->reset_dual();
         vr->server = server_;
         if (size_ok) {
+          vr->conn = conn;
           vr->epoch = frame.epoch;
           vr->slot = frame.slot;
           vr->hold = true;
@@ -676,13 +1506,379 @@ namespace platf::linux_vr {
         return push(std::move(img), true);
       }
 
+      // ── §VR-DUAL-EYE：擷取端 ──────────────────────────────────────────────────────────────────────
+
+      struct DualConn {
+        bool have = false;  ///< 有一個通過檢查的擷取環
+        ParsedInit ring;
+        int fds[3] = {-1, -1, -1};  ///< 原始的 fd，留著；每次發布來源時 dup 給編碼端
+        int cuda_device = -1;
+        uint32_t ring_id = 0;  ///< 這個環在 CaptureServer 的流水號（還 slot 時帶著，環換掉之後的 ack 不會送錯對象）
+      };
+
+      void dual_forget(int conn) {
+        DualConn &c = dual_conn_[conn];
+        close_fds(c.fds);
+        c = DualConn {};
+      }
+
+      // 一條連線的環作廢了（斷線、或同一個編號來了新的環）：還在等伴的幀全部丟掉。
+      // 屬於作廢那條連線的不 ack：它的 slot 已經不存在，而同一個編號可能已經是新的連線、epoch 又常常一樣
+      // （擷取端每次啟動都從 1 開始），ack 會落到新連線還沒讀的 slot 上。另一條還活著的連線照常 ack。
+      void dual_drop_pending(int dead_conn) {
+        std::vector<EyePairer::Dropped> drops;
+        pairer_.clear(drops);
+        for (const EyePairer::Dropped &drop : drops) {
+          const int conn = dual_src_[drop.eye];
+          if (conn >= 0 && conn != dead_conn) {
+            server_->release(conn, dual_conn_[conn].ring_id, drop.frame.epoch, drop.frame.slot);
+          }
+        }
+      }
+
+      void dual_release(const std::vector<EyePairer::Dropped> &drops) {
+        for (const EyePairer::Dropped &drop : drops) {
+          const int conn = dual_src_[drop.eye];
+          if (conn >= 0) {
+            server_->release(conn, dual_conn_[conn].ring_id, drop.frame.epoch, drop.frame.slot);
+          }
+        }
+      }
+
+      // 每圈都跑：等太久的幀退回、只有一隻眼時的等待到期、編碼裝置重建後重發來源、定期印配對統計。
+      void dual_tick() {
+        const auto now = std::chrono::steady_clock::now();
+        if (dual_mode_ == DualMode::Pair) {
+          std::vector<EyePairer::Dropped> drops;
+          pairer_.expire(now, kPairMaxWait, drops);
+          dual_release(drops);
+        }
+        bool republish = false;
+        {
+          std::lock_guard lock(shared_dual().mu);
+          republish = shared_dual().republish;
+          shared_dual().republish = false;
+        }
+        if (republish || (lone_waiting_ && now >= lone_deadline_)) {
+          dual_replan(republish);
+        }
+        if (now - pair_log_at_ >= 10s) {
+          pair_log_at_ = now;
+          const EyePairer::Stats &st = pairer_.stats();
+          const uint64_t dropped = st.dropped_no_partner + st.dropped_timeout + st.dropped_reset + st.dropped_overflow;
+          if (st.pairs != pair_logged_pairs_ || dropped != pair_logged_dropped_) {
+            pair_logged_pairs_ = st.pairs;
+            pair_logged_dropped_ = dropped;
+            BOOST_LOG(info) << "[VIPLE-VR-DUAL] pairing: pairs=" << st.pairs
+                            << " dropped no_partner=" << st.dropped_no_partner
+                            << " timeout=" << st.dropped_timeout
+                            << " reset=" << st.dropped_reset
+                            << " overflow=" << st.dropped_overflow
+                            << " other_conn=" << dual_stray_;
+          }
+        }
+      }
+
+      // 這個環能不能用（跟單一編碼器那條路同一組檢查，編碼尺寸換成單眼）
+      bool dual_ring_ok(const ParsedInit &ring) const {
+        if (!ring.ok || ring.msg.width == 0 || ring.msg.height == 0 || ring.msg.width > NvencCuda::kMaxCaptureEdge || ring.msg.height > NvencCuda::kMaxCaptureEdge) {
+          return false;
+        }
+        const uint64_t need = static_cast<uint64_t>(ring.msg.width) * ring.msg.height * 4u;
+        for (int i = 0; i < kSlots; ++i) {
+          if (ring.msg.alloc_size[i] < need) {
+            return false;
+          }
+        }
+        return true;
+      }
+
+      bool dual_event(CaptureServer::Event &event, const push_captured_image_cb_t &push, const pull_free_image_cb_t &pull) {
+        const int conn = event.conn;
+        if (conn < 0 || conn >= kMaxConns) {
+          close_ring_fds(event);
+          return true;
+        }
+        if (event.kind == CaptureServer::Kind::Disconnected) {
+          BOOST_LOG(info) << "[VIPLE-VR-DUAL] capture conn=" << conn << " disconnected";
+          dual_drop_pending(conn);
+          dual_forget(conn);
+          dual_replan(false);
+          return true;
+        }
+        if (event.kind == CaptureServer::Kind::Ring) {
+          // 同一個編號的新環：之前的作廢。之前那個環如果正在用，就算新的環看起來一模一樣（同一個編號、
+          // 同一個角色、同一個 epoch：擷取端重開時它的 Disconnected 可能已被這個 Ring 清掉）也一定要重發來源，
+          // 否則編碼端會繼續讀已經作廢的那一份記憶體。
+          const bool replaced = dual_conn_[conn].have;
+          dual_drop_pending(conn);
+          dual_forget(conn);
+          DualConn &c = dual_conn_[conn];
+          const ParsedInit &ring = event.ring;
+          if (!dual_ring_ok(ring)) {
+            close_fds(event.fds);
+            BOOST_LOG(warning) << "[VIPLE-VR-DUAL] capture conn=" << conn << " ring " << ring.msg.width << "x" << ring.msg.height << " rejected";
+          } else if (dual_test_.ignore_right && role_of(ring) == ConnRole::Right) {
+            close_fds(event.fds);
+            BOOST_LOG(warning) << "[VIPLE-VR-DUAL] capture conn=" << conn << " (right eye) ignored by dual-test.conf";
+          } else {
+            std::string error;
+            c.cuda_device = NvencCuda::find_device_by_uuid(ring.msg.device_uuid, nullptr, 0, &error);
+            if (c.cuda_device < 0) {
+              close_fds(event.fds);
+              BOOST_LOG(warning) << "[VIPLE-VR-DUAL] capture conn=" << conn << " is on a GPU that CUDA cannot find (" << error << "); ignored";
+            } else {
+              c.have = true;
+              c.ring = ring;
+              c.ring_id = event.ring_id;
+              for (int i = 0; i < kSlots; ++i) {
+                c.fds[i] = event.fds[i];
+                event.fds[i] = -1;
+              }
+              const ConnRole role = role_of(ring);
+              BOOST_LOG(info) << "[VIPLE-VR-DUAL] capture conn=" << conn
+                              << " role=" << (role == ConnRole::Sbs ? "sbs" : role == ConnRole::Left ? "left" : "right")
+                              << " " << ring.msg.width << "x" << ring.msg.height
+                              << " epoch=" << ring.msg.epoch << " pid=" << ring.msg.pid
+                              << " device=" << c.cuda_device;
+            }
+          }
+          dual_replan(replaced);
+          return true;
+        }
+        // Frame
+        const FrameMsg &frame = event.frame;
+        const DualConn &c = dual_conn_[conn];
+        const auto now = std::chrono::steady_clock::now();
+        // event.ring_id 跟我們記著的不同＝這一幀屬於已經作廢的環（事件取出之後環才換掉）：不用，下面還的時候 server 也不會送 ack
+        const bool current = c.have && event.ring_id == c.ring_id;
+        if (dual_mode_ == DualMode::Pair && current && (conn == dual_src_[0] || conn == dual_src_[1]) && frame.epoch == c.ring.msg.epoch) {
+          const int eye = conn == dual_src_[0] ? 0 : 1;
+          EyeFrame mine;
+          mine.tick = frame.tick;
+          mine.epoch = frame.epoch;
+          mine.slot = frame.slot;
+          mine.t_submit_ns = frame.t_submit_ns;
+          mine.t_ready_ns = frame.t_ready_ns;
+          mine.display_time_ns = frame.display_time_ns;
+          mine.arrived = now;
+          EyeFrame left, right;
+          std::vector<EyePairer::Dropped> drops;
+          const bool paired = pairer_.on_frame(eye, mine, left, right, drops);
+          dual_release(drops);
+          if (!paired) {
+            return true;
+          }
+          return dual_push(left, &right, push, pull);
+        }
+        if ((dual_mode_ == DualMode::Sbs || dual_mode_ == DualMode::Mono) && current && conn == dual_src_[0] && frame.epoch == c.ring.msg.epoch) {
+          EyeFrame only;
+          only.tick = frame.tick;
+          only.epoch = frame.epoch;
+          only.slot = frame.slot;
+          only.t_submit_ns = frame.t_submit_ns;
+          only.t_ready_ns = frame.t_ready_ns;
+          only.display_time_ns = frame.display_time_ns;
+          only.arrived = now;
+          return dual_push(only, nullptr, push, pull);
+        }
+        // 目前用不到的連線（還在等另一隻眼、被忽略的環）：直接還，不佔擷取端的 slot。
+        ++dual_stray_;
+        server_->release(conn, event.ring_id, frame.epoch, frame.slot);
+        return true;
+      }
+
+      // 依現在連著的擷取決定來源，有變才發布一版給編碼端。force＝編碼裝置重建了，內容沒變也要重發。
+      void dual_replan(bool force) {
+        const auto now = std::chrono::steady_clock::now();
+        int sbs = -1;
+        int left = -1;
+        int right = -1;
+        for (int i = 0; i < kMaxConns; ++i) {
+          if (!dual_conn_[i].have) {
+            continue;
+          }
+          switch (role_of(dual_conn_[i].ring)) {
+            case ConnRole::Sbs:
+              sbs = i;
+              break;
+            case ConnRole::Left:
+              left = i;
+              break;
+            case ConnRole::Right:
+              right = i;
+              break;
+            default:
+              break;
+          }
+        }
+        const bool lone = sbs < 0 && ((left >= 0) != (right >= 0));
+        if (!lone) {
+          lone_waiting_ = false;
+        } else if (!lone_waiting_) {
+          lone_waiting_ = true;
+          lone_deadline_ = now + kLoneEyeGrace;
+        }
+        DualMode mode = DualMode::Pattern;
+        int src[2] = {-1, -1};
+        if (left >= 0 && right >= 0) {
+          const InitMsg &l = dual_conn_[left].ring.msg;
+          const InitMsg &r = dual_conn_[right].ring.msg;
+          // 同一個程式、同樣大小的兩隻眼才配對。不是的話不知道 tick 對不對得上，只用左眼。
+          if (l.pid == r.pid && l.width == r.width && l.height == r.height) {
+            mode = DualMode::Pair;
+            src[0] = left;
+            src[1] = right;
+          } else {
+            if (!logged_mismatch_) {
+              logged_mismatch_ = true;
+              BOOST_LOG(warning) << "[VIPLE-VR-DUAL] left and right captures do not belong together (pid " << l.pid << "/" << r.pid
+                                 << ", " << l.width << "x" << l.height << " vs " << r.width << "x" << r.height << "); showing the left eye to both";
+            }
+            mode = DualMode::Mono;
+            src[0] = src[1] = left;
+          }
+        } else if (sbs >= 0) {
+          mode = DualMode::Sbs;
+          src[0] = src[1] = sbs;
+        } else if (lone) {
+          if (now >= lone_deadline_) {
+            mode = DualMode::Mono;
+            src[0] = src[1] = left >= 0 ? left : right;
+          } else {
+            // 還在等另一隻眼：原本送測試亮條就繼續送；原本有畫面就停在最後一張（Hold）。這隻眼的幀先直接還。
+            mode = dual_mode_ == DualMode::Pattern ? DualMode::Pattern : DualMode::Hold;
+          }
+        }
+        char signature[160];
+        std::snprintf(signature, sizeof(signature), "%s:%d/%u:%d/%u", dual_mode_name(mode), src[0], src[0] >= 0 ? dual_conn_[src[0]].ring.msg.epoch : 0u, src[1], src[1] >= 0 ? dual_conn_[src[1]].ring.msg.epoch : 0u);
+        if (!force && dual_signature_ == signature) {
+          return;
+        }
+        {
+          // 來源要換了：還在等伴的幀退回（用舊的來源連線編號）
+          std::vector<EyePairer::Dropped> drops;
+          pairer_.clear(drops);
+          dual_release(drops);
+        }
+        dual_signature_ = signature;
+        dual_mode_ = mode;
+        dual_src_[0] = src[0];
+        dual_src_[1] = src[1];
+
+        SharedDual &shared = shared_dual();
+        std::lock_guard lock(shared.mu);
+        ++shared.plan;
+        dual_plan_ = shared.plan;
+        shared.mode = mode;
+        shared.applied_ok = false;
+        for (int eye = 0; eye < 2; ++eye) {
+          DualEyeSource &out = shared.eye[eye];
+          close_fds(out.fds);
+          const int keep_device = out.cuda_device >= 0 ? out.cuda_device : out.last_device;
+          out = DualEyeSource {};
+          out.last_device = keep_device;
+          if (src[eye] < 0) {
+            // 沒有來源（Pattern、Hold）：編碼器留在原地，不必搬。keep_device 留給之後重建的編碼裝置當預設
+            out.cuda_device = -1;
+            continue;
+          }
+          const DualConn &c = dual_conn_[src[eye]];
+          for (int i = 0; i < kSlots; ++i) {
+            out.fds[i] = ::fcntl(c.fds[i], F_DUPFD_CLOEXEC, 0);
+            out.sizes[i] = c.ring.msg.alloc_size[i];
+          }
+          out.tex_w = c.ring.msg.width;
+          out.tex_h = c.ring.msg.height;
+          out.vk_format = c.ring.msg.vk_format;
+          out.cuda_device = c.cuda_device;
+          out.last_device = c.cuda_device;
+          if (mode == DualMode::Sbs && c.ring.split.stereo) {
+            out.rect_x = eye == 0 ? c.ring.split.left_x : c.ring.split.right_x;
+            out.rect_w = eye == 0 ? c.ring.split.left_w : c.ring.split.right_w;
+          }
+        }
+        BOOST_LOG(info) << "[VIPLE-VR-DUAL] source plan=" << dual_plan_ << " -> " << dual_mode_name(mode)
+                        << " left=conn " << src[0] << " right=conn " << src[1];
+      }
+
+      // 把配好的一對（或兩隻眼共用的一張）交給編碼端。pull 不到影像時把 slot 還回去。
+      bool dual_push(const EyeFrame &first, const EyeFrame *second, const push_captured_image_cb_t &push, const pull_free_image_cb_t &pull) {
+        const int conn0 = dual_src_[0];
+        const int conn1 = dual_src_[1];
+        const uint32_t ring0 = dual_conn_[conn0].ring_id;
+        const uint32_t ring1 = dual_conn_[conn1].ring_id;
+        auto give_back = [&]() {
+          server_->release(conn0, ring0, first.epoch, first.slot);
+          if (second != nullptr) {
+            server_->release(conn1, ring1, second->epoch, second->slot);
+          }
+        };
+        std::shared_ptr<img_t> img;
+        if (!pull(img) || !img) {
+          give_back();
+          return false;
+        }
+        auto *vr = dynamic_cast<linux_vr_img_t *>(img.get());
+        if (vr == nullptr) {
+          give_back();
+          return push(std::move(img), false);
+        }
+        vr->release_all();
+        vr->reset_dual();
+        vr->server = server_;
+        vr->dual = true;
+        vr->plan = dual_plan_;
+        vr->tick = first.tick;
+        vr->holds[0] = {conn0, ring0, first.epoch, first.slot, true};
+        if (second != nullptr) {
+          vr->holds[1] = {conn1, ring1, second->epoch, second->slot, true};
+          vr->eye_hold[0] = 0;
+          vr->eye_hold[1] = 1;
+          vr->shared_hold = false;
+          vr->t_submit_ns = std::min(first.t_submit_ns, second->t_submit_ns);
+          vr->t_ready_ns = std::max(first.t_ready_ns, second->t_ready_ns);
+          vr->pair_skew_ms = std::abs(std::chrono::duration<double, std::milli>(first.arrived - second->arrived).count());
+        } else {
+          vr->eye_hold[0] = vr->eye_hold[1] = 0;
+          vr->shared_hold = true;
+          vr->t_submit_ns = first.t_submit_ns;
+          vr->t_ready_ns = first.t_ready_ns;
+        }
+        video::vr_frame_meta_t meta;
+        meta.valid = false;
+        meta.frame_id = first.tick;
+        meta.present_qpc = first.display_time_ns != 0 ? first.display_time_ns : platf::vr_clock_ticks();
+        float pos[3] {};
+        float rot[4] {0.0f, 0.0f, 0.0f, 1.0f};
+        uint32_t sample_id = 0;
+        if (read_stamped_pose(first.tick, pos, rot, sample_id)) {
+          meta.valid = true;
+          meta.echoSampleId = sample_id;
+          std::memcpy(meta.pos, pos, sizeof(pos));
+          std::memcpy(meta.rot, rot, sizeof(rot));
+          meta.flags = VIPLE_VR_FF_POSE_VALID | VIPLE_VR_FF_ECHO_MATCHED;
+        }
+        img->vr = meta;
+        img->frame_timestamp = std::chrono::steady_clock::now();
+        img->width = width;
+        img->height = height;
+        dual_pushed_ = true;
+        return push(std::move(img), true);
+      }
+
       // 還沒有相符的擷取環時，照協商幀率送測試亮條。有環之後不再插幀。
       bool push_pattern_if_idle(const push_captured_image_cb_t &push, const pull_free_image_cb_t &pull) {
         if (!push(nullptr, false)) {
           return false;
         }
         bool live = false;
-        {
+        if (dual_) {
+          SharedDual &shared = shared_dual();
+          std::lock_guard lock(shared.mu);
+          // Hold 也算不 live：照幀率推沒有 slot 的影像，編碼端重送最後一張，串流不會停
+          live = shared.applied_plan == shared.plan && shared.applied_ok;
+        } else {
           std::lock_guard lock(shared_ring().mu);
           live = shared_ring().slots_live;
         }
@@ -699,9 +1895,13 @@ namespace platf::linux_vr {
           return false;
         }
         if (auto *vr = dynamic_cast<linux_vr_img_t *>(img.get())) {
-          vr->release_slot();
+          vr->release_all();
+          vr->reset_dual();
           vr->server = server_;
           vr->hold = false;
+          // §VR-DUAL-EYE：沒有 slot 的影像也帶著來源版本，編碼端靠它換到新來源
+          vr->dual = dual_;
+          vr->plan = dual_plan_;
         }
         video::vr_frame_meta_t meta;
         meta.valid = false;
@@ -716,6 +1916,25 @@ namespace platf::linux_vr {
       }
 
       std::shared_ptr<CaptureServer> server_;
+      int primary_conn_ = -1;  ///< 單一編碼器那條路正在用的擷取連線
+      bool logged_right_ = false;
+      // §VR-DUAL-EYE
+      bool dual_ = false;
+      DualTest dual_test_;
+      DualConn dual_conn_[kMaxConns];
+      DualMode dual_mode_ = DualMode::Pattern;
+      int dual_src_[2] = {-1, -1};  ///< 左、右眼的來源連線（Sbs、Mono 時兩個相同）
+      uint64_t dual_plan_ = 0;
+      std::string dual_signature_;
+      EyePairer pairer_;
+      bool lone_waiting_ = false;
+      std::chrono::steady_clock::time_point lone_deadline_ {};
+      bool logged_mismatch_ = false;
+      uint64_t dual_stray_ = 0;
+      bool dual_pushed_ = false;  ///< 剛處理的那個事件有沒有推出影像
+      std::chrono::steady_clock::time_point pair_log_at_ {};
+      uint64_t pair_logged_pairs_ = 0;
+      uint64_t pair_logged_dropped_ = 0;
       bool logged_size_ = false;
       int fps_ = 60;
       uint64_t pattern_tick_ = 0;
@@ -742,10 +1961,17 @@ namespace platf::linux_vr {
     if (vr == nullptr) {
       return nullptr;
     }
+    if (vr->dual()) {
+      return vr->open_dual_device(config);
+    }
     return vr->open_device(config);
   }
 
   std::unique_ptr<video::encode_session_t> adopt_session(std::unique_ptr<encode_device_t> &device) {
+    if (auto *dual = dynamic_cast<linux_vr_dual_device_t *>(device.get())) {
+      device.release();
+      return std::make_unique<linux_vr_dual_session_t>(std::unique_ptr<linux_vr_dual_device_t>(dual));
+    }
     auto *vr = dynamic_cast<linux_vr_encode_device_t *>(device.get());
     if (vr == nullptr) {
       return nullptr;
@@ -762,6 +1988,9 @@ namespace platf::linux_vr {
     std::optional<std::chrono::steady_clock::time_point> frame_timestamp,
     const video::vr_frame_meta_t *vr_meta
   ) {
+    if (auto *dual = dynamic_cast<linux_vr_dual_session_t *>(&session)) {
+      return dual->encode_one(frame_nr, packets, channel_data, frame_timestamp, vr_meta);
+    }
     auto *ours = dynamic_cast<linux_vr_session_t *>(&session);
     if (ours == nullptr) {
       return 1;
@@ -770,6 +1999,9 @@ namespace platf::linux_vr {
   }
 
   int reconfigure_bitrate_if_ours(video::encode_session_t &session, int bitrate_kbps) {
+    if (auto *dual = dynamic_cast<linux_vr_dual_session_t *>(&session)) {
+      return dual->reconfigure_bitrate(bitrate_kbps) ? 0 : -1;
+    }
     auto *ours = dynamic_cast<linux_vr_session_t *>(&session);
     if (ours == nullptr) {
       return 1;

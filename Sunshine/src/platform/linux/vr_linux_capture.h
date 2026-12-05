@@ -208,6 +208,43 @@ namespace platf::linux_vr {
     bool held_[kSlots] {};
   };
 
+  // §VR-DUAL-EYE：同時最多接這麼多條連線。一張卡畫一隻眼時左右眼各一條（各在自己的顯示卡上），
+  // 其餘名額留給「角色衝突、先停著」的連線（見 CaptureServer 的說明）。超過的留在 listen 佇列，跟以前只收一條時一樣。
+  inline constexpr int kMaxConns = 4;
+
+  // 一條連線在這個擷取 socket 上的角色，由它的 InitMsg 決定。
+  enum class ConnRole {
+    None,  // 還沒送 InitMsg
+    Sbs,  // 一張圖裡有兩隻眼
+    Left,  // 兩眼分開，這條是左眼
+    Right,  // 兩眼分開，這條是右眼
+  };
+
+  inline ConnRole role_of(const ParsedInit &init) {
+    if (init.layout != CaptureLayout::SeparateEyes) {
+      return ConnRole::Sbs;
+    }
+    return init.right_eye ? ConnRole::Right : ConnRole::Left;
+  }
+
+  // 兩條連線能不能同時作用：只有「一左一右」可以。其他組合（兩條 SBS、SBS 加任一眼、同一眼兩條）都衝突。
+  inline bool roles_conflict(ConnRole a, ConnRole b) {
+    if (a == ConnRole::None || b == ConnRole::None) {
+      return false;
+    }
+    return !((a == ConnRole::Left && b == ConnRole::Right) || (a == ConnRole::Right && b == ConnRole::Left));
+  }
+
+  /**
+   * 多條連線（§VR-DUAL-EYE，2026-12-05）：
+   *   每條連線有自己的編號（Event::conn，0..kMaxConns-1，取最小的空號）、自己的 SlotBook、自己的 epoch。
+   *   只有一條連線時它一定是 0 號，事件與 release(epoch, slot) 的行為跟只收一條的舊版完全相同。
+   *   新的 InitMsg 的角色跟別條作用中的連線衝突時，這條連線「停著」：InitMsg 留著、之後的訊息不讀
+   *   （留在 socket 緩衝區），等衝突的那條斷線才把它的 Ring 事件交出去。這跟舊版「第二個程式排在 listen 佇列裡等」等價。
+   *   停著的連線自己先斷線時直接收掉，不產生事件。
+   *   同一個編號被新連線重用時，上層會先看到那個編號的新 Ring（舊的 Disconnected 可能已被清掉）：
+   *   Ring 一律代表「這個編號之前的環作廢」。
+   */
   class CaptureServer {
   public:
     struct Options {
@@ -222,6 +259,11 @@ namespace platf::linux_vr {
 
     struct Event {
       Kind kind = Kind::Disconnected;
+      int conn = 0;  // 哪一條連線。只有一條時永遠是 0
+      // 這個環的流水號：每個生效的 Ring 換一個新的，整個 server 不重複、不是 0。Ring 與它之後的 Frame 都帶同一個。
+      // 連線編號會被新的連線重用、擷取端的 epoch 每次啟動又常從 1 開始，所以「編號＋epoch＋slot」認不出是哪一個環；
+      // 要晚一點才還 slot 的呼叫端（影像還在佇列或池子裡）應該記這個號碼，用四個參數的 release()。
+      uint32_t ring_id = 0;
       ParsedInit ring;
       FrameMsg frame {};
       int fds[kSlots] = {-1, -1, -1};
@@ -235,6 +277,8 @@ namespace platf::linux_vr {
       uint64_t rejected_frames = 0;
       uint64_t acks = 0;
       uint64_t duplicate_releases = 0;
+      uint64_t stale_releases = 0;  // 還的是已經作廢的環（ring_id 不符），沒有送 ack
+      uint64_t parked = 0;  // 因為角色衝突而停著等的次數
     };
 
     CaptureServer();
@@ -250,7 +294,12 @@ namespace platf::linux_vr {
     bool wait_event(Event &event, std::chrono::milliseconds timeout);
 
     // 送出一則 AckMsg。slot 不是 Held（已經 ack、epoch 錯、斷線）回 false，而且不送第二次。
+    // 等同 release(0, epoch, slot)：只有一條連線時的舊介面。
     bool release(uint32_t epoch, uint32_t slot);
+    bool release(int conn, uint32_t epoch, uint32_t slot);
+    // 同上，但只有這條連線現在的環還是 ring_id 那一個才送。環已經換掉（斷線、重連、重送 InitMsg）就回 false、不送：
+    // 舊環的 slot 不會被當成新環同一個編號的 slot 還掉。
+    bool release(int conn, uint32_t ring_id, uint32_t epoch, uint32_t slot);
 
     Stats stats() const;
     const std::string &socket_path() const;

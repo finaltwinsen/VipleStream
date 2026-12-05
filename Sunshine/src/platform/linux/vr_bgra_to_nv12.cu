@@ -57,7 +57,9 @@ __attribute__((device)) static inline void viple_rgb(unsigned c0, unsigned c1, u
 }
 
 // 輸出像素中心對到來源的連續座標，雙線性，座標夾在影像內。鋪滿，不留邊。
-__attribute__((device)) static inline void viple_sample(viple_u64 surf, float sx, float sy, int src_w, int src_h, int bgr, float &r, float &g, float &b) {
+// off_x：來源範圍在整張影像裡的左緣（§VR-DUAL-EYE 只取一隻眼時用；整張時是 0）。sx 與 src_w 都以這個範圍為準，
+// 所以夾邊不會讀到範圍外（另一隻眼）的像素。
+__attribute__((device)) static inline void viple_sample(viple_u64 surf, float sx, float sy, int src_w, int src_h, int bgr, float &r, float &g, float &b, int off_x = 0) {
   if (sx < 0.f) {
     sx = 0.f;
   }
@@ -85,10 +87,10 @@ __attribute__((device)) static inline void viple_sample(viple_u64 surf, float sx
   float fx = sx - (float) x0;
   float fy = sy - (float) y0;
   unsigned c00, c01, c02, c10, c11, c12, c20, c21, c22, c30, c31, c32;
-  viple_load4(surf, x0, y0, c00, c01, c02);
-  viple_load4(surf, x1, y0, c10, c11, c12);
-  viple_load4(surf, x0, y1, c20, c21, c22);
-  viple_load4(surf, x1, y1, c30, c31, c32);
+  viple_load4(surf, x0 + off_x, y0, c00, c01, c02);
+  viple_load4(surf, x1 + off_x, y0, c10, c11, c12);
+  viple_load4(surf, x0 + off_x, y1, c20, c21, c22);
+  viple_load4(surf, x1 + off_x, y1, c30, c31, c32);
   float r00, g00, b00, r10, g10, b10, r01, g01, b01, r11, g11, b11;
   viple_rgb(c00, c01, c02, bgr, r00, g00, b00);
   viple_rgb(c10, c11, c12, bgr, r10, g10, b10);
@@ -149,6 +151,67 @@ extern "C" __attribute__((global)) void bgra_to_nv12(
     viple_sample(surf, sx1, sy0, src_width, src_height, bgr, r1, g1, b1);
     viple_sample(surf, sx0, sy1, src_width, src_height, bgr, r2, g2, b2);
     viple_sample(surf, sx1, sy1, src_width, src_height, bgr, r3, g3, b3);
+  }
+
+  y_plane[y * pitch + x] = viple_sat8(viple_luma(r0, g0, b0));
+  y_plane[y * pitch + x + 1] = viple_sat8(viple_luma(r1, g1, b1));
+  y_plane[(y + 1) * pitch + x] = viple_sat8(viple_luma(r2, g2, b2));
+  y_plane[(y + 1) * pitch + x + 1] = viple_sat8(viple_luma(r3, g3, b3));
+
+  float r = (r0 + r1 + r2 + r3) * 0.25f;
+  float g = (g0 + g1 + g2 + g3) * 0.25f;
+  float b = (b0 + b1 + b2 + b3) * 0.25f;
+  int uv_row = y / 2;
+  uv_plane[uv_row * pitch + x] = viple_sat8(viple_cb(r, g, b));
+  uv_plane[uv_row * pitch + x + 1] = viple_sat8(viple_cr(r, g, b));
+}
+
+// §VR-DUAL-EYE：跟 bgra_to_nv12 一樣，但只取來源橫向的一段 [src_x, src_x + src_width)（一張並排影像的其中一隻眼）。
+// 高度是整張。另開一個入口而不是改參數，舊的呼叫端與舊的 PTX 不受影響。
+extern "C" __attribute__((global)) void bgra_to_nv12_rect(
+  viple_u64 surf,
+  viple_u8 *y_plane,
+  viple_u8 *uv_plane,
+  int pitch,
+  int width,
+  int height,
+  int src_x,
+  int src_width,
+  int src_height,
+  int bgr
+) {
+  int x = (int) viple_gx() * 2;
+  int y = (int) viple_gy() * 2;
+  if (x >= width || y >= height) {
+    return;
+  }
+  if (src_width <= 0 || src_height <= 0) {
+    src_width = width;
+    src_height = height;
+  }
+
+  float r0, g0, b0, r1, g1, b1, r2, g2, b2, r3, g3, b3;
+  if (src_width == width && src_height == height) {
+    unsigned c00, c01, c02, c10, c11, c12, c20, c21, c22, c30, c31, c32;
+    viple_load4(surf, src_x + x, y, c00, c01, c02);
+    viple_load4(surf, src_x + x + 1, y, c10, c11, c12);
+    viple_load4(surf, src_x + x, y + 1, c20, c21, c22);
+    viple_load4(surf, src_x + x + 1, y + 1, c30, c31, c32);
+    viple_rgb(c00, c01, c02, bgr, r0, g0, b0);
+    viple_rgb(c10, c11, c12, bgr, r1, g1, b1);
+    viple_rgb(c20, c21, c22, bgr, r2, g2, b2);
+    viple_rgb(c30, c31, c32, bgr, r3, g3, b3);
+  } else {
+    float x_scale = (float) src_width / (float) width;
+    float y_scale = (float) src_height / (float) height;
+    float sx0 = ((float) x + 0.5f) * x_scale - 0.5f;
+    float sy0 = ((float) y + 0.5f) * y_scale - 0.5f;
+    float sx1 = ((float) (x + 1) + 0.5f) * x_scale - 0.5f;
+    float sy1 = ((float) (y + 1) + 0.5f) * y_scale - 0.5f;
+    viple_sample(surf, sx0, sy0, src_width, src_height, bgr, r0, g0, b0, src_x);
+    viple_sample(surf, sx1, sy0, src_width, src_height, bgr, r1, g1, b1, src_x);
+    viple_sample(surf, sx0, sy1, src_width, src_height, bgr, r2, g2, b2, src_x);
+    viple_sample(surf, sx1, sy1, src_width, src_height, bgr, r3, g3, b3, src_x);
   }
 
   y_plane[y * pitch + x] = viple_sat8(viple_luma(r0, g0, b0));

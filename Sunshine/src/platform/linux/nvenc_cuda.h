@@ -156,10 +156,18 @@ namespace platf::linux_vr {
     // 不同時，convert_slot() 轉 NV12 的同時把來源鋪滿編碼尺寸（雙線性，不留邊）。
     bool import_ring(int fds[3], const uint64_t sizes[3], uint32_t src_width = 0, uint32_t src_height = 0);
 
+    // §VR-DUAL-EYE：放掉已匯入的環（擷取端離開之後不再佔著它的顯示記憶體）。沒有匯入時什麼都不做。
+    void release_ring();
+
     // 環到達之後才知道 vk_format。44 是 BGRA。
     void set_source_bgr(bool bgr);
 
-    // 已匯入的來源跟編碼尺寸不同。
+    // §VR-DUAL-EYE：只取來源影像橫向的一段 [x, x+w)，例如一張並排影像的其中一隻眼；高度仍是整張。
+    // 要在 import_ring() 成功之後呼叫（import_ring 會把範圍清回整張）。w=0 取消。
+    // 範圍超出來源、或 PTX 沒有 bgra_to_nv12_rect（舊的 PTX）時回 false，維持整張。
+    bool set_source_rect(uint32_t x, uint32_t w);
+
+    // 已匯入的來源（有設範圍時是那一段）跟編碼尺寸不同。
     bool scaling() const;
 
     // 把 NV12 清成 limited 黑，再畫一條隨 phase 移動的亮條。沒有相符的 slot 時用來出畫面。

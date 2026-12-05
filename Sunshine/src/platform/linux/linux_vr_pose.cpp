@@ -8,12 +8,19 @@
  */
 #include "src/platform/linux/linux_vr_pose.h"
 
+#include "src/config.h"
 #include "src/platform/linux/vr_linux_log.h"
+#include "tools/linux_vr/runtime/viple_xr_track.h"
 
+#include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <mutex>
+#include <string>
+#include <thread>
 
 #include <fcntl.h>
 #include <sys/mman.h>
@@ -27,9 +34,7 @@ namespace platf::linux_vr {
     constexpr uint32_t kFlagQuat = 2u;
     constexpr char kPosePath[] = "/dev/shm/viple-palvr-pose";
     constexpr char kRawPath[] = "/dev/shm/viple-openxr-head";
-    constexpr char kStampPath[] = "/dev/shm/viple-openxr-stamp";
     constexpr uint32_t kRawMagic = 0x31484F56u;    // 'VOH1'
-    constexpr uint32_t kStampMagic = 0x31534F56u;  // 'VOS1'
     constexpr size_t kMapBytes = 4096;
 
     struct RawHead {
@@ -40,18 +45,39 @@ namespace platf::linux_vr {
       uint32_t sample_id;
       uint32_t pad;
     };
-    struct Stamp {
-      uint32_t magic;
-      uint32_t seq;
-      uint32_t sample_id;
-      uint32_t pad;
-      uint64_t tick;
-      float pos[3];
-      float rot[4];
-    };
+    using Stamp = viple_xr::StampShm;
+    constexpr uint32_t kStampMagic = viple_xr::kStampMagic2;
     RawHead *g_raw = nullptr;
     Stamp *g_stamp = nullptr;
     bool g_raw_failed = false;
+    bool g_stamp_failed = false;
+    viple_xr::TrackShm *g_track = nullptr;
+    bool g_track_failed = false;
+    viple_xr::HapticShm *g_haptic = nullptr;
+    bool g_haptic_failed = false;
+    std::mutex g_track_mu;  // 追蹤樣本（control 執行緒）與協商結果、開關（編排執行緒）都寫同一個 seqlock
+    std::atomic<bool> g_cfg_wanted {false};
+    uint32_t g_cfg_gen = 0;
+
+    // 擷取 socket 所在的目錄：vr_linux_capture_socket 有設就用它的目錄，否則 $XDG_RUNTIME_DIR/viple-vr。
+    // runtime 用自己環境的 $XDG_RUNTIME_DIR/viple-vr 找同一個目錄（跟它找 capture.sock 的規則一樣）。
+    std::string shm_dir() {
+      const std::string &sock = config::vr.linux_capture_socket;
+      if (!sock.empty()) {
+        const auto slash = sock.rfind('/');
+        if (slash != std::string::npos && slash > 0) {
+          return sock.substr(0, slash);
+        }
+      }
+      const char *xdg = std::getenv("XDG_RUNTIME_DIR");
+      return std::string((xdg != nullptr && xdg[0] != '\0') ? xdg : "/tmp") + "/viple-vr";
+    }
+
+    std::string shm_path(const char *name) {
+      const std::string dir = shm_dir();
+      ::mkdir(dir.c_str(), 0700);  // 已存在就算了；上層目錄由使用者（或 XDG_RUNTIME_DIR）提供
+      return dir + "/" + name;
+    }
 
     template <typename T>
     T *map_file(const char *path, T *&slot, bool &failed) {
@@ -180,9 +206,197 @@ namespace platf::linux_vr {
     }
   }  // namespace
 
+  namespace {
+    viple_xr::TrackShm *map_track() {
+      if (g_track == nullptr && !g_track_failed) {
+        if (map_file(shm_path("tracking").c_str(), g_track, g_track_failed) != nullptr) {
+          // 檔案跨 server 行程沿用。上一個行程若在寫到一半時被收掉，seq 會停在奇數；不修的話這個行程每次寫完
+          // 都落在奇數，runtime 永遠讀不到。這裡是唯一的寫入者（呼叫端持有 g_track_mu），接手時補成偶數。
+          std::atomic_ref<uint32_t> seq(g_track->seq);
+          const bool torn = (seq.load(std::memory_order_relaxed) & 1u) != 0;
+          if (torn) {
+            seq.fetch_add(1, std::memory_order_release);
+          }
+          BOOST_LOG(info) << "[VIPLE-VR-LINUX] tracking shm: " << shm_path("tracking") << (torn ? " (repaired odd seqlock left by a previous writer)" : "");
+        } else {
+          BOOST_LOG(error) << "[VIPLE-VR-LINUX] tracking shm open failed: " << shm_path("tracking");
+        }
+      }
+      return g_track;
+    }
+
+    // 呼叫端持有 g_track_mu
+    template<typename F>
+    void track_write(viple_xr::TrackShm *t, F &&fill) {
+      std::atomic_ref<uint32_t> seq(t->seq);
+      seq.fetch_add(1, std::memory_order_relaxed);
+      std::atomic_thread_fence(std::memory_order_release);
+      t->magic = viple_xr::kTrackMagic;
+      t->version = viple_xr::kTrackVersion;
+      fill(*t);
+      std::atomic_thread_fence(std::memory_order_release);
+      seq.fetch_add(1, std::memory_order_release);
+    }
+
+    // ── 震動：runtime 寫環、這條執行緒讀 ──
+    std::mutex g_haptic_mu;
+    haptic_fn g_haptic_fn;
+    std::thread g_haptic_thread;
+    std::atomic<bool> g_haptic_run {false};
+
+    void haptic_main() {
+      using namespace std::chrono;
+      viple_xr::HapticShm *ring = map_file(shm_path("haptic").c_str(), g_haptic, g_haptic_failed);
+      if (ring == nullptr) {
+        BOOST_LOG(error) << "[VIPLE-VR-LINUX] haptic shm open failed";
+        return;
+      }
+      std::atomic_ref<uint64_t> head(ring->head);
+      uint64_t tail = head.load(std::memory_order_acquire);  // 上一場留下的不補送
+      uint64_t sent = 0, dropped = 0;
+      steady_clock::time_point window[2] {steady_clock::now(), steady_clock::now()};
+      uint32_t in_window[2] {};
+      while (g_haptic_run.load(std::memory_order_acquire)) {
+        const uint64_t h = head.load(std::memory_order_acquire);
+        if (h == tail) {
+          std::this_thread::sleep_for(2ms);
+          continue;
+        }
+        if (h - tail > viple_xr::kHapticSlots) {
+          dropped += h - tail - viple_xr::kHapticSlots;
+          tail = h - viple_xr::kHapticSlots;
+        }
+        for (; tail != h; ++tail) {
+          const viple_xr::HapticEvt e = ring->evt[tail % viple_xr::kHapticSlots];
+          if (ring->magic != viple_xr::kHapticMagic || (e.device != 1 && e.device != 2)) {
+            ++dropped;
+            continue;
+          }
+          if (!std::isfinite(e.frequency_hz) || !std::isfinite(e.amplitude)) {
+            ++dropped;
+            continue;
+          }
+          const int hand = (int) e.device - 1;
+          const auto now = steady_clock::now();
+          if (now - window[hand] >= 1s) {
+            window[hand] = now;
+            in_window[hand] = 0;
+          }
+          if (++in_window[hand] > 200) {
+            ++dropped;
+            continue;
+          }
+          haptic_fn fn;
+          {
+            std::lock_guard lk(g_haptic_mu);
+            fn = g_haptic_fn;
+          }
+          if (fn) {
+            fn(e.device, std::min<uint32_t>(e.duration_us, 2'000'000u), std::clamp(e.frequency_hz, 0.0f, 1000.0f), std::clamp(e.amplitude, 0.0f, 1.0f), e.time_ns);
+            if (++sent == 1 || (sent % 256) == 0) {
+              BOOST_LOG(info) << "[VIPLE-VR-LINUX] haptic n=" << sent << " dropped=" << dropped << " dev=" << e.device << " us=" << e.duration_us << " hz=" << e.frequency_hz
+                              << " amp=" << e.amplitude;
+            }
+          } else {
+            ++dropped;
+          }
+        }
+      }
+      BOOST_LOG(info) << "[VIPLE-VR-LINUX] haptic reader stop sent=" << sent << " dropped=" << dropped;
+    }
+  }  // namespace
+
   void set_tracking_open(bool open) {
     g_open.store(open, std::memory_order_release);
     BOOST_LOG(info) << "[VIPLE-VR-LINUX] tracking " << (open ? "open" : "closed");
+    {
+      std::lock_guard lk(g_track_mu);
+      if (auto *t = map_track()) {
+        track_write(t, [open](viple_xr::TrackShm &s) {
+          s.session_open = open ? 1u : 0u;
+          if (open) {
+            // 新的一場：上一場的姿態與按鍵不沿用（runtime 另外看 arrival_ns 是否過期）
+            s.arrival_ns = 0;
+            s.flags = 0;
+            std::memset(s.input, 0, sizeof(s.input));
+          }
+        });
+      }
+    }
+    g_cfg_wanted.store(open, std::memory_order_release);
+    if (open) {
+      if (!g_haptic_run.exchange(true)) {
+        g_haptic_thread = std::thread(haptic_main);
+      }
+    } else if (g_haptic_run.exchange(false)) {
+      if (g_haptic_thread.joinable()) {
+        g_haptic_thread.join();
+      }
+    }
+  }
+
+  void publish_tracking_sample(const full_sample_t &sample) {
+    if (!tracking_is_open() || sample.pose == nullptr || sample.input == nullptr) {
+      return;
+    }
+    viple_xr::TrackPose pose[3];
+    viple_xr::TrackInput input[2];
+    std::memcpy(pose, sample.pose, sizeof(pose));
+    std::memcpy(input, sample.input, sizeof(input));
+    for (const auto &p : pose) {
+      if (!finite3(p.pos) || !finite4(p.rot) || !finite3(p.lin_vel) || !finite3(p.ang_vel)) {
+        return;  // NaN 不進 runtime
+      }
+    }
+    std::lock_guard lk(g_track_mu);
+    auto *t = map_track();
+    if (t == nullptr) {
+      return;
+    }
+    track_write(t, [&](viple_xr::TrackShm &s) {
+      s.writes++;
+      s.pose_time_ns = sample.pose_time_ns;
+      s.arrival_ns = sample.arrival_ns;
+      s.sample_id = sample.sample_id;
+      s.predict_ns = sample.predict_ns;
+      s.space_epoch = sample.space_epoch;
+      s.flags = sample.flags;
+      std::memcpy(s.pose, pose, sizeof(pose));
+      std::memcpy(s.input, input, sizeof(input));
+    });
+    if (t->writes == 1 || (t->writes % 4096) == 0) {
+      BOOST_LOG(info) << "[VIPLE-VR-LINUX] tracking write n=" << t->writes << " flags=0x" << std::hex << (int) sample.flags << std::dec << " lbtn=0x" << std::hex << input[0].buttons
+                      << " rbtn=0x" << input[1].buttons << std::dec << " rpos=" << pose[2].pos[0] << "," << pose[2].pos[1] << "," << pose[2].pos[2];
+    }
+  }
+
+  bool session_config_wanted() {
+    return g_cfg_wanted.load(std::memory_order_acquire);
+  }
+
+  void publish_session_config(const session_cfg_t &cfg) {
+    std::lock_guard lk(g_track_mu);
+    auto *t = map_track();
+    if (t == nullptr) {
+      return;
+    }
+    track_write(t, [&](viple_xr::TrackShm &s) {
+      s.eye_width = cfg.eye_width;
+      s.eye_height = cfg.eye_height;
+      s.hz = cfg.hz;
+      std::memcpy(s.fov_tan, cfg.fov_tan, sizeof(s.fov_tan));
+      s.ipd_m = cfg.ipd_m;
+      s.cfg_gen = ++g_cfg_gen ? g_cfg_gen : ++g_cfg_gen;
+    });
+    g_cfg_wanted.store(false, std::memory_order_release);
+    BOOST_LOG(info) << "[VIPLE-VR-LINUX] session config -> runtime: eye=" << cfg.eye_width << "x" << cfg.eye_height << " hz=" << cfg.hz << " fovTanL=[" << cfg.fov_tan[0][0] << ","
+                    << cfg.fov_tan[0][1] << "," << cfg.fov_tan[0][2] << "," << cfg.fov_tan[0][3] << "] fovTanR=[" << cfg.fov_tan[1][0] << "," << cfg.fov_tan[1][1] << ","
+                    << cfg.fov_tan[1][2] << "," << cfg.fov_tan[1][3] << "] ipd_m=" << cfg.ipd_m;
+  }
+
+  void set_haptic_handler(haptic_fn fn) {
+    std::lock_guard lk(g_haptic_mu);
+    g_haptic_fn = std::move(fn);
   }
 
   bool tracking_is_open() {
@@ -257,8 +471,7 @@ namespace platf::linux_vr {
   }
 
   bool read_stamped_pose(uint64_t tick, float pos[3], float rot[4], uint32_t &sample_id) {
-    bool failed = false;
-    Stamp *stamp = map_file(kStampPath, g_stamp, failed);
+    Stamp *stamp = g_stamp != nullptr ? g_stamp : map_file(shm_path("stamp").c_str(), g_stamp, g_stamp_failed);
     if (stamp == nullptr || pos == nullptr || rot == nullptr) {
       return false;
     }

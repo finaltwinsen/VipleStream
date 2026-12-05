@@ -5,6 +5,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 
 namespace platf::linux_vr {
   // 編排器進入 ACTIVE 時打開。0x5506 只有在這扇門開著時才寫檔。
@@ -17,4 +18,39 @@ namespace platf::linux_vr {
 
   // runtime 在 xrEndFrame 用這一幀的 tick 蓋章。對到才回 true。
   bool read_stamped_pose(uint64_t tick, float pos[3], float rot[4], uint32_t &sample_id);
+
+  // ── 整筆追蹤與協商結果（給 in-tree OpenXR runtime 的手把與視角）──────────────────────────
+  // 檔案放在「擷取 socket 所在的目錄」（每個 server 實例各自一份，版面見 tools/linux_vr/runtime/viple_xr_track.h）：
+  // tracking（server 寫）、stamp 與 haptic（runtime 寫）。read_stamped_pose 讀的也是這個目錄的 stamp。
+
+  /// 一筆 0x5506。pose 指向 3 個 52 B 的姿態（HMD、左、右），input 指向 2 個 24 B 的輸入（左、右），
+  /// 版面與 VIPLE_VR_POSE／VIPLE_VR_CONTROLLER_INPUT 相同。時間是 platf::vr_clock_ticks()（Linux＝CLOCK_MONOTONIC ns）。
+  struct full_sample_t {
+    uint32_t sample_id = 0;
+    uint16_t space_epoch = 0;
+    uint8_t flags = 0;
+    uint32_t predict_ns = 0;
+    int64_t pose_time_ns = 0;  ///< 姿態預測到的時刻
+    int64_t arrival_ns = 0;
+    const void *pose = nullptr;
+    const void *input = nullptr;
+  };
+  void publish_tracking_sample(const full_sample_t &sample);
+
+  /// 協商到的視角（每眼 left、right、up、down 的 tan，正值）與眼距。場次開始後寫一次。
+  struct session_cfg_t {
+    uint32_t eye_width = 0;
+    uint32_t eye_height = 0;
+    uint32_t hz = 0;
+    float fov_tan[2][4] {};
+    float ipd_m = 0.063f;
+  };
+  /// set_tracking_open(true) 之後、還沒寫過協商結果時回 true。
+  bool session_config_wanted();
+  void publish_session_config(const session_cfg_t &cfg);
+
+  /// runtime 寫回的震動。device 1 左、2 右；已夾值（≤ 2 s、0–1000 Hz、0–1）並限速（每手 ≤ 200 則/s）。
+  /// 讀取執行緒只在追蹤開著時跑；handler 在那條執行緒上呼叫。
+  using haptic_fn = std::function<void(uint32_t device, uint32_t duration_us, float frequency_hz, float amplitude, int64_t time_ns)>;
+  void set_haptic_handler(haptic_fn fn);
 }  // namespace platf::linux_vr

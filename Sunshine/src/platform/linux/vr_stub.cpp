@@ -18,7 +18,9 @@
 #include "src/vr/vr_platform.h"
 #if defined(__linux__)
   #include "src/config.h"
+  #include "src/platform/common.h"
   #include "src/platform/linux/linux_vr_pose.h"
+  #include "src/vr/vr_session.h"
 
   // standard includes
   #include <filesystem>
@@ -311,7 +313,25 @@ namespace vr::bridge {
   }
 
 #if VIPLE_VR_BRIDGE_HAS_ABI
-  void set_haptic_sink(haptic_cb) {
+  void set_haptic_sink(haptic_cb cb) {
+#if defined(__linux__) && !defined(__FreeBSD__)
+    // in-tree OpenXR runtime 寫回的震動（擷取 socket 目錄下的 haptic 檔）→ 跟 Windows 的 driver 走同一個 sink
+    if (!cb) {
+      platf::linux_vr::set_haptic_handler(nullptr);
+      return;
+    }
+    platf::linux_vr::set_haptic_handler([cb = std::move(cb)](uint32_t device, uint32_t duration_us, float frequency_hz, float amplitude, int64_t time_ns) {
+      vripc_haptic_evt_t e {};
+      e.device = device;
+      e.duration_us = duration_us;
+      e.frequency_hz = frequency_hz;
+      e.amplitude = amplitude;
+      e.qpc = time_ns;
+      cb(e);
+    });
+#else
+    (void) cb;
+#endif
   }
 
   void set_timing_sink(timing_cb) {
@@ -328,8 +348,36 @@ namespace vr::bridge {
 
 #if VIPLE_VR_BRIDGE_HAS_ABI
   void publish_tracking(const tracked_sample_t &sample) {
-#if defined(__linux__)
+#if defined(__linux__) && !defined(__FreeBSD__)
     platf::linux_vr::publish_openxr_pose(sample.pose[0].pos, sample.pose[0].rot, sample.sample_id);
+    // 整筆（兩手的姿態、速度、按鍵）給 in-tree OpenXR runtime 的動作系統
+    platf::linux_vr::full_sample_t full;
+    full.sample_id = sample.sample_id;
+    full.space_epoch = sample.space_epoch;
+    full.flags = sample.flags;
+    full.predict_ns = sample.predict_ns;
+    full.pose_time_ns = sample.target_server_qpc;
+    full.arrival_ns = sample.arrival_qpc != 0 ? sample.arrival_qpc : platf::vr_clock_ticks();
+    full.pose = sample.pose;
+    full.input = sample.input;
+    platf::linux_vr::publish_tracking_sample(full);
+    // 協商到的視角與眼距：每場第一筆追蹤時寫一次（這時 vr::active() 已經是這一場）
+    if (platf::linux_vr::session_config_wanted()) {
+      if (const auto s = ::vr::active()) {
+        const auto &p = s->negotiated().params;
+        platf::linux_vr::session_cfg_t cfg;
+        cfg.eye_width = (uint32_t) p.eye_width;
+        cfg.eye_height = (uint32_t) p.eye_height;
+        cfg.hz = (uint32_t) p.hz;
+        for (int e = 0; e < 2; e++) {
+          for (int i = 0; i < 4; i++) {
+            cfg.fov_tan[e][i] = (float) p.fov[e * 4 + i] / 10000.0f;
+          }
+        }
+        cfg.ipd_m = (float) p.ipd / 100000.0f;  // mm×100 → m
+        platf::linux_vr::publish_session_config(cfg);
+      }
+    }
 #else
     (void) sample;
 #endif

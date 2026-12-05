@@ -1,6 +1,6 @@
 /**
  * @file src/platform/linux/vr_linux_capture.cpp
- * @brief capture.sock 的 server：收 InitMsg／FrameMsg、管三個 slot、回 AckMsg。
+ * @brief capture.sock 的 server：收 InitMsg／FrameMsg、管每條連線的三個 slot、回 AckMsg。
  */
 #ifndef _GNU_SOURCE
   #define _GNU_SOURCE 1
@@ -181,21 +181,32 @@ namespace platf::linux_vr {
   }
 
   struct CaptureServer::Impl {
+    struct Conn {
+      int fd = -1;
+      SlotBook book;
+      ConnRole role = ConnRole::None;
+      uint32_t ring_id = 0;  ///< 目前生效的環的流水號；0＝沒有
+      bool parked = false;  ///< InitMsg 的角色跟別條衝突，停著等；這段期間不讀它的 socket
+      uint64_t park_seq = 0;  ///< 停著的先後順序（先到的先放行）
+      Event parked_ring;  ///< 停著時留下的 Ring 事件（fd 由這裡持有）
+      bool logged_reject = false;
+    };
+
     std::string path;
     /// 這個 server 真的把 socket 綁在 path 上了（listen 成功）。stop() 只在這時才刪 path：路徑可以由設定指定
     /// （vr_linux_capture_socket），指到一個既有的普通檔時 start() 會拒絕，結束時不能把別人的檔刪掉。
     bool bound = false;
     std::string error;
     int listen_fd = -1;
-    int client_fd = -1;
+    Conn conns[kMaxConns];
+    uint64_t park_counter = 0;
+    uint32_t ring_counter = 0;
     bool stop = false;
-    SlotBook book;
     Stats stats;
     std::deque<Event> queue;
     mutable std::mutex mu;
     std::condition_variable cv;
     std::thread thread;
-    bool logged_reject = false;
 
     void set_error(const std::string &text) {
       error = text;
@@ -208,6 +219,18 @@ namespace platf::linux_vr {
         close_ring_fds(event);
       }
       queue.clear();
+    }
+
+    // 只清這條連線排著的事件。別條連線的幀還要給上層看。
+    void drop_conn_queue_locked(int conn) {
+      for (auto it = queue.begin(); it != queue.end();) {
+        if (it->conn == conn) {
+          close_ring_fds(*it);
+          it = queue.erase(it);
+        } else {
+          ++it;
+        }
+      }
     }
 
     void push_locked(Event event) {
@@ -265,7 +288,77 @@ namespace platf::linux_vr {
       fds.clear();
     }
 
-    void handle_init(const uint8_t *bytes, size_t size, std::vector<int> fds) {
+    // 跟別條「作用中」（有角色、沒停著）的連線衝突嗎
+    bool conflicts_locked(int conn, ConnRole role) const {
+      for (int i = 0; i < kMaxConns; ++i) {
+        if (i == conn || conns[i].fd < 0 || conns[i].parked) {
+          continue;
+        }
+        if (roles_conflict(role, conns[i].role)) {
+          return true;
+        }
+      }
+      return false;
+    }
+
+    static const char *role_name(ConnRole role) {
+      switch (role) {
+        case ConnRole::Sbs:
+          return "sbs";
+        case ConnRole::Left:
+          return "left";
+        case ConnRole::Right:
+          return "right";
+        default:
+          return "none";
+      }
+    }
+
+    // 讓這條連線的 Ring 生效：換 epoch、清掉它排著的舊事件、把 Ring 交給上層。
+    void activate_locked(int conn, Event event) {
+      Conn &c = conns[conn];
+      c.book.reset(event.ring.msg.epoch);
+      c.role = role_of(event.ring);
+      c.parked = false;
+      c.logged_reject = false;
+      if (++ring_counter == 0) {
+        ++ring_counter;
+      }
+      c.ring_id = ring_counter;
+      drop_conn_queue_locked(conn);
+      ++stats.inits;
+      event.conn = conn;
+      event.ring_id = c.ring_id;
+      push_locked(std::move(event));
+    }
+
+    // 有連線離開或換了角色之後：停著的連線照先後順序看能不能放行。
+    void promote_parked_locked() {
+      while (true) {
+        int best = -1;
+        for (int i = 0; i < kMaxConns; ++i) {
+          const Conn &c = conns[i];
+          if (c.fd < 0 || !c.parked) {
+            continue;
+          }
+          if (conflicts_locked(i, role_of(c.parked_ring.ring))) {
+            continue;
+          }
+          if (best < 0 || c.park_seq < conns[best].park_seq) {
+            best = i;
+          }
+        }
+        if (best < 0) {
+          return;
+        }
+        BOOST_LOG(info) << "[VIPLE-VR-LINUX] conn=" << best << " resumes (the conflicting capture left)";
+        Event event = std::move(conns[best].parked_ring);
+        conns[best].parked_ring = Event {};
+        activate_locked(best, std::move(event));
+      }
+    }
+
+    void handle_init(int conn, const uint8_t *bytes, size_t size, std::vector<int> fds) {
       ParsedInit parsed = parse_init_message(bytes, size);
       if (!parsed.ok || static_cast<int>(fds.size()) != kSlots) {
         BOOST_LOG(warning) << "[VIPLE-VR-LINUX] rejected init: " << (parsed.ok ? "fd count" : parsed.error)
@@ -275,6 +368,7 @@ namespace platf::linux_vr {
       }
       Event event;
       event.kind = Kind::Ring;
+      event.conn = conn;
       event.ring = std::move(parsed);
       for (int i = 0; i < kSlots; ++i) {
         event.fds[i] = fds[static_cast<size_t>(i)];
@@ -287,29 +381,56 @@ namespace platf::linux_vr {
                       << " format=" << event.ring.msg.vk_format
                       << " source=" << source
                       << " layout=" << layout
+                      << (event.ring.layout == CaptureLayout::SeparateEyes ? (event.ring.right_eye ? " which=right" : " which=left") : "")
                       << " version=" << event.ring.version
                       << " pid=" << event.ring.msg.pid
+                      << " conn=" << conn
                       << (size > sizeof(InitMsg) ? " extra_bytes=" : "")
                       << (size > sizeof(InitMsg) ? std::to_string(size - sizeof(InitMsg)) : std::string());
       std::lock_guard lock(mu);
-      book.reset(event.ring.msg.epoch);
-      drop_queue_locked();
-      ++stats.inits;
-      logged_reject = false;
-      push_locked(std::move(event));
+      Conn &c = conns[conn];
+      const ConnRole role = role_of(event.ring);
+      if (conflicts_locked(conn, role)) {
+        // 這條連線原本有作用中的環（同一條連線重送 InitMsg 換了角色）：舊的環作廢，先告訴上層。
+        if (c.role != ConnRole::None) {
+          c.book.reset(0);
+          c.role = ConnRole::None;
+          c.ring_id = 0;
+          drop_conn_queue_locked(conn);
+          Event gone;
+          gone.kind = Kind::Disconnected;
+          gone.conn = conn;
+          push_locked(std::move(gone));
+        }
+        close_ring_fds(c.parked_ring);
+        c.parked = true;
+        c.park_seq = ++park_counter;
+        c.parked_ring = std::move(event);
+        ++stats.parked;
+        BOOST_LOG(info) << "[VIPLE-VR-LINUX] conn=" << conn << " role=" << role_name(role)
+                        << " conflicts with a live capture; waiting until that one leaves";
+        promote_parked_locked();
+        return;
+      }
+      const bool role_changed = c.role != ConnRole::None && c.role != role;
+      activate_locked(conn, std::move(event));
+      if (role_changed) {
+        promote_parked_locked();
+      }
     }
 
-    void handle_frame(const uint8_t *bytes, size_t size) {
+    void handle_frame(int conn, const uint8_t *bytes, size_t size) {
       ParsedFrame parsed = parse_frame_message(bytes, size);
       if (!parsed.ok) {
         BOOST_LOG(warning) << "[VIPLE-VR-LINUX] rejected frame: " << parsed.error;
         return;
       }
       std::lock_guard lock(mu);
-      if (!book.on_frame(parsed.msg.epoch, parsed.msg.slot)) {
+      Conn &c = conns[conn];
+      if (!c.book.on_frame(parsed.msg.epoch, parsed.msg.slot)) {
         ++stats.rejected_frames;
-        if (!logged_reject) {
-          logged_reject = true;
+        if (!c.logged_reject) {
+          c.logged_reject = true;
           BOOST_LOG(info) << "[VIPLE-VR-LINUX] frame rejected epoch=" << parsed.msg.epoch
                           << " slot=" << parsed.msg.slot
                           << " (held, wrong epoch, or slot out of range); ack not sent";
@@ -319,79 +440,131 @@ namespace platf::linux_vr {
       ++stats.frames;
       Event event;
       event.kind = Kind::Frame;
+      event.conn = conn;
+      event.ring_id = c.ring_id;
       event.frame = parsed.msg;
       push_locked(std::move(event));
     }
 
-    void serve_client(int fd) {
-      while (true) {
-        {
-          std::lock_guard lock(mu);
-          if (stop || client_fd != fd) {
-            return;
-          }
-        }
-        pollfd pfd {};
-        pfd.fd = fd;
-        pfd.events = POLLIN;
-        const int polled = ::poll(&pfd, 1, 200);
-        if (polled < 0) {
-          if (errno == EINTR) {
-            continue;
-          }
-          return;
-        }
-        if (polled == 0) {
-          continue;
-        }
-        if ((pfd.revents & (POLLERR | POLLNVAL)) != 0) {
-          return;
-        }
-        if ((pfd.revents & (POLLIN | POLLHUP)) == 0) {
-          continue;
-        }
-        std::vector<uint8_t> payload;
-        std::vector<int> fds;
-        if (!recv_message(fd, payload, fds)) {
-          close_all(fds);
-          return;
-        }
-        if (payload.empty()) {
-          close_all(fds);
-          continue;  // EINTR
-        }
-        const uint8_t *bytes = payload.data();
-        const size_t size = payload.size();
-        uint32_t magic = 0;
-        if (size >= sizeof(uint32_t)) {
-          std::memcpy(&magic, bytes, sizeof(magic));
-        }
-        if (size >= sizeof(InitMsg) && magic == kProtoMagic) {
-          handle_init(bytes, size, std::move(fds));
-          continue;
-        }
+    // 讀一則訊息。回 false＝這條連線該收掉。
+    bool read_one(int conn, int fd) {
+      std::vector<uint8_t> payload;
+      std::vector<int> fds;
+      if (!recv_message(fd, payload, fds)) {
         close_all(fds);
-        if (size == sizeof(FrameMsg)) {
-          handle_frame(bytes, size);
-          continue;
-        }
-        BOOST_LOG(warning) << "[VIPLE-VR-LINUX] unrecognized message size=" << size;
-        return;
+        return false;
       }
+      if (payload.empty()) {
+        close_all(fds);
+        return true;  // EINTR
+      }
+      const uint8_t *bytes = payload.data();
+      const size_t size = payload.size();
+      uint32_t magic = 0;
+      if (size >= sizeof(uint32_t)) {
+        std::memcpy(&magic, bytes, sizeof(magic));
+      }
+      if (size >= sizeof(InitMsg) && magic == kProtoMagic) {
+        handle_init(conn, bytes, size, std::move(fds));
+        return true;
+      }
+      close_all(fds);
+      if (size == sizeof(FrameMsg)) {
+        handle_frame(conn, bytes, size);
+        return true;
+      }
+      BOOST_LOG(warning) << "[VIPLE-VR-LINUX] unrecognized message size=" << size;
+      return false;
+    }
+
+    void drop_conn(int conn) {
+      bool announce = false;
+      {
+        std::lock_guard lock(mu);
+        Conn &c = conns[conn];
+        if (c.fd < 0) {
+          return;
+        }
+        ::close(c.fd);
+        c.fd = -1;
+        // 已排隊的 Frame／Ring 留給上層看完。book 先清掉，晚到的 release 不會再對這條已關的 socket 送 ack。
+        c.book.reset(0);
+        c.role = ConnRole::None;
+        c.ring_id = 0;
+        // 停著的連線上層從來沒看過，不產生事件。
+        announce = !c.parked;
+        close_ring_fds(c.parked_ring);
+        c.parked_ring = Event {};
+        c.parked = false;
+        ++stats.disconnects;
+        if (announce) {
+          Event event;
+          event.kind = Kind::Disconnected;
+          event.conn = conn;
+          push_locked(std::move(event));
+        }
+        promote_parked_locked();
+      }
+      BOOST_LOG(info) << "[VIPLE-VR-LINUX] client disconnected" << (announce ? "" : " (while waiting)");
+    }
+
+    bool release_locked(int conn, uint32_t epoch, uint32_t slot) {
+      if (conn < 0 || conn >= kMaxConns) {
+        ++stats.duplicate_releases;
+        return false;
+      }
+      Conn &c = conns[conn];
+      if (!c.book.held(slot) || c.book.epoch() != epoch) {
+        ++stats.duplicate_releases;
+        return false;
+      }
+      if (c.fd < 0) {
+        return false;
+      }
+      AckMsg ack {};
+      ack.epoch = epoch;
+      ack.slot = slot;
+      const ssize_t n = ::send(c.fd, &ack, sizeof(ack), MSG_NOSIGNAL | MSG_DONTWAIT);
+      if (n != static_cast<ssize_t>(sizeof(ack))) {
+        return false;
+      }
+      c.book.release(epoch, slot);
+      ++stats.acks;
+      return true;
     }
 
     void thread_main() {
       while (true) {
+        pollfd pfds[kMaxConns + 1] {};
+        int owner[kMaxConns + 1] {};
+        bool parked[kMaxConns + 1] {};
+        int count = 0;
         {
           std::lock_guard lock(mu);
           if (stop) {
             return;
           }
+          bool have_free = false;
+          for (int i = 0; i < kMaxConns; ++i) {
+            if (conns[i].fd < 0) {
+              have_free = true;
+              continue;
+            }
+            pfds[count].fd = conns[i].fd;
+            // 停著的連線不讀資料，只看它是不是斷了。
+            pfds[count].events = conns[i].parked ? 0 : POLLIN;
+            owner[count] = i;
+            parked[count] = conns[i].parked;
+            ++count;
+          }
+          if (have_free) {
+            pfds[count].fd = listen_fd;
+            pfds[count].events = POLLIN;
+            owner[count] = -1;
+            ++count;
+          }
         }
-        pollfd pfd {};
-        pfd.fd = listen_fd;
-        pfd.events = POLLIN;
-        const int polled = ::poll(&pfd, 1, 200);
+        const int polled = ::poll(pfds, static_cast<nfds_t>(count), 200);
         if (polled < 0) {
           if (errno == EINTR) {
             continue;
@@ -401,42 +574,67 @@ namespace platf::linux_vr {
         if (polled == 0) {
           continue;
         }
-        const int client = ::accept4(listen_fd, nullptr, nullptr, SOCK_CLOEXEC);
-        if (client < 0) {
-          if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK || errno == ECONNABORTED) {
+        for (int k = 0; k < count; ++k) {
+          const short revents = pfds[k].revents;
+          if (revents == 0) {
             continue;
           }
-          std::lock_guard lock(mu);
-          if (!stop) {
-            set_error(errno_text("accept"));
+          if (owner[k] < 0) {
+            const int client = ::accept4(listen_fd, nullptr, nullptr, SOCK_CLOEXEC);
+            if (client < 0) {
+              if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK || errno == ECONNABORTED) {
+                continue;
+              }
+              std::lock_guard lock(mu);
+              if (!stop) {
+                set_error(errno_text("accept"));
+              }
+              return;
+            }
+            int index = -1;
+            {
+              std::lock_guard lock(mu);
+              if (stop) {
+                ::close(client);
+                return;
+              }
+              for (int i = 0; i < kMaxConns; ++i) {
+                if (conns[i].fd < 0) {
+                  index = i;
+                  break;
+                }
+              }
+              if (index >= 0) {
+                conns[index] = Conn {};
+                conns[index].fd = client;
+                ++stats.connects;
+              }
+            }
+            if (index < 0) {
+              ::close(client);
+              continue;
+            }
+            BOOST_LOG(info) << "[VIPLE-VR-LINUX] client connected" << (index > 0 ? " conn=" + std::to_string(index) : std::string());
+            continue;
           }
-          return;
-        }
-        {
-          std::lock_guard lock(mu);
-          if (stop) {
-            ::close(client);
-            return;
+          const int conn = owner[k];
+          if (parked[k]) {
+            if ((revents & (POLLHUP | POLLERR | POLLNVAL)) != 0) {
+              drop_conn(conn);
+            }
+            continue;
           }
-          client_fd = client;
-          ++stats.connects;
-        }
-        BOOST_LOG(info) << "[VIPLE-VR-LINUX] client connected";
-        serve_client(client);
-        {
-          std::lock_guard lock(mu);
-          if (client_fd == client) {
-            ::close(client_fd);
-            client_fd = -1;
+          if ((revents & (POLLERR | POLLNVAL)) != 0) {
+            drop_conn(conn);
+            continue;
           }
-          // 已排隊的 Frame／Ring 留給上層看完。book 先清掉，晚到的 release 不會再對這條已關的 socket 送 ack。
-          book.reset(0);
-          ++stats.disconnects;
-          Event event;
-          event.kind = Kind::Disconnected;
-          push_locked(std::move(event));
+          if ((revents & (POLLIN | POLLHUP)) == 0) {
+            continue;
+          }
+          if (!read_one(conn, pfds[k].fd)) {
+            drop_conn(conn);
+          }
         }
-        BOOST_LOG(info) << "[VIPLE-VR-LINUX] client disconnected";
       }
     }
   };
@@ -459,9 +657,10 @@ namespace platf::linux_vr {
     impl_->path = options.socket_path.empty() ? default_capture_socket_path() : options.socket_path;
     impl_->error.clear();
     impl_->stop = false;
-    impl_->book.reset(0);
+    for (Impl::Conn &conn : impl_->conns) {
+      conn = Impl::Conn {};
+    }
     impl_->stats = {};
-    impl_->logged_reject = false;
 
     const auto slash = impl_->path.rfind('/');
     if (slash == std::string::npos || slash == 0) {
@@ -526,8 +725,10 @@ namespace platf::linux_vr {
       if (impl_->listen_fd >= 0) {
         ::shutdown(impl_->listen_fd, SHUT_RDWR);
       }
-      if (impl_->client_fd >= 0) {
-        ::shutdown(impl_->client_fd, SHUT_RDWR);
+      for (Impl::Conn &conn : impl_->conns) {
+        if (conn.fd >= 0) {
+          ::shutdown(conn.fd, SHUT_RDWR);
+        }
       }
     }
     if (impl_->thread.joinable()) {
@@ -535,9 +736,13 @@ namespace platf::linux_vr {
     }
     std::lock_guard lock(impl_->mu);
     impl_->drop_queue_locked();
-    if (impl_->client_fd >= 0) {
-      ::close(impl_->client_fd);
-      impl_->client_fd = -1;
+    for (Impl::Conn &conn : impl_->conns) {
+      if (conn.fd >= 0) {
+        ::close(conn.fd);
+        conn.fd = -1;
+      }
+      close_ring_fds(conn.parked_ring);
+      conn = Impl::Conn {};
     }
     if (impl_->listen_fd >= 0) {
       ::close(impl_->listen_fd);
@@ -563,24 +768,21 @@ namespace platf::linux_vr {
   }
 
   bool CaptureServer::release(uint32_t epoch, uint32_t slot) {
+    return release(0, epoch, slot);
+  }
+
+  bool CaptureServer::release(int conn, uint32_t epoch, uint32_t slot) {
     std::lock_guard lock(impl_->mu);
-    if (!impl_->book.held(slot) || impl_->book.epoch() != epoch) {
-      ++impl_->stats.duplicate_releases;
+    return impl_->release_locked(conn, epoch, slot);
+  }
+
+  bool CaptureServer::release(int conn, uint32_t ring_id, uint32_t epoch, uint32_t slot) {
+    std::lock_guard lock(impl_->mu);
+    if (conn < 0 || conn >= kMaxConns || ring_id == 0 || impl_->conns[conn].ring_id != ring_id) {
+      ++impl_->stats.stale_releases;
       return false;
     }
-    if (impl_->client_fd < 0) {
-      return false;
-    }
-    AckMsg ack {};
-    ack.epoch = epoch;
-    ack.slot = slot;
-    const ssize_t n = ::send(impl_->client_fd, &ack, sizeof(ack), MSG_NOSIGNAL | MSG_DONTWAIT);
-    if (n != static_cast<ssize_t>(sizeof(ack))) {
-      return false;
-    }
-    impl_->book.release(epoch, slot);
-    ++impl_->stats.acks;
-    return true;
+    return impl_->release_locked(conn, epoch, slot);
   }
 
   CaptureServer::Stats CaptureServer::stats() const {

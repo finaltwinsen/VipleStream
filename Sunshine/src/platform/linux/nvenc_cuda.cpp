@@ -374,6 +374,9 @@ namespace platf::linux_vr {
     CUstream stream = nullptr;
     CUmodule module = nullptr;
     CUfunction kernel = nullptr;
+    CUfunction kernel_rect = nullptr;  ///< §VR-DUAL-EYE：bgra_to_nv12_rect，第一次用到才取
+    uint32_t rect_x = 0;
+    uint32_t rect_w = 0;  ///< 0＝整張
     std::string ptx;
     CUdeviceptr nv12 = 0;
     size_t pitch = 0;
@@ -878,6 +881,8 @@ namespace platf::linux_vr {
       impl_->slots[index].mip = mip;
       impl_->slots[index].surf = surf;
     }
+    impl_->rect_x = 0;
+    impl_->rect_w = 0;
     if (!ok) {
       impl_->destroy_slots();
       impl_->src_width = 0;
@@ -895,15 +900,62 @@ namespace platf::linux_vr {
     return ok;
   }
 
+  void NvencCuda::release_ring() {
+    if (impl_->ctx == nullptr) {
+      return;
+    }
+    if (!impl_->push()) {
+      return;
+    }
+    impl_->destroy_slots();
+    impl_->pop();
+    impl_->src_width = 0;
+    impl_->src_height = 0;
+    impl_->rect_x = 0;
+    impl_->rect_w = 0;
+  }
+
   void NvencCuda::set_source_bgr(bool bgr) {
     impl_->source_bgr = bgr;
+  }
+
+  bool NvencCuda::set_source_rect(uint32_t x, uint32_t w) {
+    if (w == 0) {
+      impl_->rect_x = 0;
+      impl_->rect_w = 0;
+      return true;
+    }
+    if (impl_->ctx == nullptr || impl_->module == nullptr || impl_->src_width == 0) {
+      impl_->set_error("set_source_rect before import_ring");
+      return false;
+    }
+    if (x >= impl_->src_width || w > impl_->src_width - x) {
+      impl_->set_error("set_source_rect outside the source image");
+      return false;
+    }
+    if (impl_->kernel_rect == nullptr) {
+      if (!impl_->push()) {
+        return false;
+      }
+      const CUresult found = cuda_api().cuModuleGetFunction(&impl_->kernel_rect, impl_->module, "bgra_to_nv12_rect");
+      impl_->pop();
+      if (found != CUDA_SUCCESS) {
+        impl_->kernel_rect = nullptr;
+        impl_->set_error("PTX has no bgra_to_nv12_rect");
+        return false;
+      }
+    }
+    impl_->rect_x = x;
+    impl_->rect_w = w;
+    return true;
   }
 
   bool NvencCuda::scaling() const {
     if (impl_ == nullptr || impl_->src_width == 0 || impl_->src_height == 0) {
       return false;
     }
-    return impl_->src_width != impl_->params.width || impl_->src_height != impl_->params.height;
+    const uint32_t used_width = impl_->rect_w > 0 ? impl_->rect_w : impl_->src_width;
+    return used_width != impl_->params.width || impl_->src_height != impl_->params.height;
   }
 
   bool NvencCuda::fill_nv12(uint64_t phase) {
@@ -944,10 +996,15 @@ namespace platf::linux_vr {
     int src_height = static_cast<int>(impl_->src_height > 0 ? impl_->src_height : impl_->params.height);
     int bgr = impl_->source_bgr ? 1 : 0;
     void *args[] = {&surf, &y_plane, &uv_plane, &pitch, &width, &height, &src_width, &src_height, &bgr};
+    // §VR-DUAL-EYE：只取橫向一段時走另一個 kernel（多一個起點參數）；沒設範圍時跟以前同一個 kernel、同一組參數
+    int rect_x = static_cast<int>(impl_->rect_x);
+    int rect_w = static_cast<int>(impl_->rect_w);
+    void *rect_args[] = {&surf, &y_plane, &uv_plane, &pitch, &width, &height, &rect_x, &rect_w, &src_height, &bgr};
+    const bool use_rect = impl_->rect_w > 0 && impl_->kernel_rect != nullptr;
     unsigned grid_x = (static_cast<unsigned>(width) / 2u + 15u) / 16u;
     unsigned grid_y = (static_cast<unsigned>(height) / 2u + 15u) / 16u;
     CudaApi &cu = cuda_api();
-    CUresult launched = cu.cuLaunchKernel(impl_->kernel, grid_x, grid_y, 1, 16, 16, 1, 0, impl_->stream, args, nullptr);
+    CUresult launched = cu.cuLaunchKernel(use_rect ? impl_->kernel_rect : impl_->kernel, grid_x, grid_y, 1, 16, 16, 1, 0, impl_->stream, use_rect ? rect_args : args, nullptr);
     CUresult synced = launched == CUDA_SUCCESS ? cu.cuStreamSynchronize(impl_->stream) : launched;
     result.convert_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
     impl_->pop();
@@ -1168,6 +1225,9 @@ namespace platf::linux_vr {
       impl_->module = nullptr;
     }
     impl_->kernel = nullptr;
+    impl_->kernel_rect = nullptr;
+    impl_->rect_x = 0;
+    impl_->rect_w = 0;
     if (impl_->stream != nullptr && cu.cuStreamDestroy != nullptr) {
       cu.cuStreamDestroy(impl_->stream);
       impl_->stream = nullptr;

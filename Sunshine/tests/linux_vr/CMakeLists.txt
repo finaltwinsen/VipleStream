@@ -40,6 +40,7 @@ add_executable(viple_linux_vr_tests
   test_proto.cpp
   test_slots.cpp
   test_nvenc_params.cpp
+  test_dual.cpp
 )
 target_include_directories(viple_linux_vr_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../../tools/linux_vr/runtime)
 target_compile_options(viple_linux_vr_tests PRIVATE -Wall -Wextra -Wno-unused-parameter)
