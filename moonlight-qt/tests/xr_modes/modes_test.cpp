@@ -4,6 +4,7 @@
 // 建置：g++ -std=c++17 -I../../app modes_test.cpp -o modes_test（見 build.sh）
 #include "streaming/xr/xrmodes.h"
 #include "streaming/xr/xrratehz.h"
+#include "streaming/xr/xrsynthguard.h"
 
 #include <cmath>
 #include <cstdio>
@@ -157,6 +158,16 @@ struct Sim {
         for (int i = 0; i < n; ++i) {
             window(rep, qpX10, 0, 0, holds, bare);
         }
+    }
+    // 給同樣的視窗直到目標變成 mode（最多 maxWindows 個）；到了之後不再多給——切換後的第一個視窗、畫質的核對都從
+    // 這裡之後算。回傳到了沒
+    bool until(const char* mode, int maxWindows, uint32_t rep, int qpX10, uint32_t holds = 0, uint32_t bare = 0)
+    {
+        for (int i = 0; i < maxWindows && cur() != mode; ++i) {
+            window(rep, qpX10, 0, 0, holds, bare);
+        }
+        settle();
+        return cur() == mode && settled();
     }
     // 兩種模式都撐不住的線路：1:1 看得到的重複格多、補幀看得到的長停頓多
     void bad(int n, int qpX10)
@@ -423,9 +434,10 @@ void testFailureMemoryAndBackoff()
     CHECK(s.cur() == "144/144" && s.L.ups() == 1, "tried after the wait: %s", s.cur().c_str());
     s.settle(5);
     CHECK(s.L.probing(s.nowUs), "probing");
-    // 試升失敗：一個視窗就判，直接回 144/72＋補幀
-    s.window(8, 170);
+    // 試升失敗：最近兩個視窗的密度到了平時的門檻（合計 ≥ 30、最新 ≥ 10）就判，直接回 144/72＋補幀
     s.window(15, 170);
+    CHECK(s.cur() == "144/144", "15 in one window is not enough on its own");
+    s.window(16, 170);
     s.settle(5);
     CHECK(s.cur() == "144/72+synth" && s.L.probeFails() == 1, "probe failed: %s fails=%u", s.cur().c_str(), s.L.probeFails());
     CHECK(s.L.blockedSecs(0, s.nowUs) > 110 && s.L.blockedSecs(0, s.nowUs) <= 120, "wait doubled to 120 s: %u", s.L.blockedSecs(0, s.nowUs));
@@ -471,16 +483,20 @@ void testProbeFromBottom()
     s.windows(30, 12, 300, 0, 4);
     CHECK(s.cur() == "90/45+synth", "no upgrade when the predicted QP is near saturation: %s", s.cur().c_str());
     // QP 28.6（10 Mbps 酬載在 90/45＋補幀量到的）→ 預估 31.7 ≤ 32.5：回得去（查核問題 3 的後半）
-    s.windows(7, 12, 286, 0, 4);
-    s.settle();
+    s.until("144/72+synth", 7, 12, 286, 0, 4);
     CHECK(s.cur() == "144/72+synth" && s.settled(), "one mode up: %s after %llu s", s.cur().c_str(),
           static_cast<unsigned long long>((s.nowUs - t0) / kSec));
     CHECK(s.steps.back().kind == ModeLadder::Step::Kind::Hz && s.steps.back().hz == 144.0f && s.div == 2, "panel back up at half rate");
     CHECK(s.L.probing(s.nowUs), "probing");
-    // 試升失敗（補幀的訊號：最新一個視窗長停頓 ≥ 4、和前一個合計 ≥ 8）
+    // 換過面板：第一個視窗不算（host 還在重新鎖定節拍）；之後試升失敗看補幀的訊號——最新一個視窗長停頓 ≥ 4、
+    // 和前一個合計 ≥ 10（和平時 15 秒 15 段同樣的密度）
+    s.window(60, 315, 0, 0, 14, 0);
+    CHECK(s.cur() == "144/72+synth" && s.L.panelSkips() >= 1, "the first window after the panel change is not judged");
     s.window(60, 315, 0, 0, 4, 0);
     CHECK(s.cur() == "144/72+synth", "one window is not enough");
     s.window(60, 315, 0, 0, 5, 0);
+    CHECK(s.cur() == "144/72+synth", "4 + 5 holds in 10 s is below the everyday density (was a failure before 12-06)");
+    s.window(60, 315, 0, 0, 6, 0);
     s.settle();
     CHECK(s.cur() == "90/45+synth" && s.L.probeFails() == 1, "straight back to the bottom: %s", s.cur().c_str());
     CHECK(s.L.blockedSecs(2, s.nowUs) > 220, "wait doubled to 240 s: %u", s.L.blockedSecs(2, s.nowUs));
@@ -501,6 +517,9 @@ void testQualityDown()
         s.settle();
         CHECK(s.cur() == "120/120", "QP 32: %s", s.cur().c_str());
         CHECK(s.L.blockedSecs(0, s.nowUs) == 0 && s.L.failCause(0) == ModeLadder::Cause::Quality, "quality: no timed block");
+        // 往下之後 QP 變好了（32 → 30）：核對通過，留在 120/120；之後內容變難、QP 又回到 32 也不再動
+        s.windows(6, 2, 300);
+        CHECK(s.cur() == "120/120" && s.said("helped") && !s.L.qualityDownOff(), "the step is confirmed: %s", s.cur().c_str());
         s.windows(120, 2, 320);
         CHECK(s.cur() == "120/120" && s.L.downs() == 1 && s.L.ups() == 0, "QP 32 at 120/120 for 10 minutes: stays: %s", s.cur().c_str());
         // 線路變好：QP 25 → 預估回 144/144 是 26.2 ≤ 27
@@ -508,18 +527,21 @@ void testQualityDown()
         CHECK(s.cur() == "144/144" && s.L.ups() == 1, "up on headroom: %s", s.cur().c_str());
     }
     {
-        // 頂到上限：一次一步，還頂著就再一步
+        // 頂到上限：一次一步。每一步之後 QP 有變好（核對通過）才留下；之後內容變難又頂到上限，再一步
         Sim s(caps(144));
         s.windows(5, 2, 250);
         s.windows(4, 2, 360);
         s.settle();
         CHECK(s.cur() == "120/120" && s.L.downs() == 1, "saturated: one step: %s", s.cur().c_str());
-        s.windows(8, 2, 360);
-        s.settle();
-        CHECK(s.cur() == "144/72+synth" && s.L.downs() == 2, "still saturated: next step: %s", s.cur().c_str());
-        s.windows(8, 2, 360, 1, 1);
-        s.settle();
-        CHECK(s.cur() == "90/45+synth" && s.L.downs() == 3, "still saturated: %s", s.cur().c_str());
+        s.windows(6, 2, 340);
+        CHECK(s.cur() == "120/120" && !s.L.qualityDownOff(), "QP 36 -> 34: the step is kept: %s", s.cur().c_str());
+        s.until("144/72+synth", 8, 2, 360);
+        CHECK(s.cur() == "144/72+synth" && s.L.downs() == 2, "saturated again: next step: %s", s.cur().c_str());
+        s.windows(6, 2, 340, 1, 1);
+        s.until("90/45+synth", 8, 2, 360, 1, 1);
+        CHECK(s.cur() == "90/45+synth" && s.L.downs() == 3, "saturated again: %s", s.cur().c_str());
+        s.windows(6, 2, 340, 0, 2);
+        CHECK(s.cur() == "90/45+synth" && s.L.qualityReverts() == 0, "kept: %s", s.cur().c_str());
         const size_t n = s.steps.size();
         s.windows(30, 2, 360, 0, 2);
         CHECK(s.cur() == "90/45+synth" && s.steps.size() == n && s.L.bottomHolds() > 0, "bottom");
@@ -555,14 +577,16 @@ void testQualityDown()
         s.windows(4, 2, 320);
         s.settle();
         CHECK(s.cur() == "120/120", "%s", s.cur().c_str());
-        s.windows(8, 2, 320);
-        s.settle();
+        s.windows(6, 2, 300);  // 往下有用（核對通過），之後 QP 又變差
+        s.until("90/90", 8, 2, 320);
         CHECK(s.cur() == "90/90", "%s", s.cur().c_str());
+        s.windows(6, 2, 300);
         s.windows(60, 2, 320);
         CHECK(s.cur() == "90/90" && s.L.downs() == 2, "90/90 -> 72/72 only when saturated: %s", s.cur().c_str());
-        s.windows(8, 2, 360);
-        s.settle();
+        s.until("72/72", 8, 2, 360);
         CHECK(s.cur() == "72/72" && s.L.atBottom(), "saturated: %s", s.cur().c_str());
+        s.windows(6, 2, 330);  // 往下前 4 個視窗的平均是 35：要好 1.5 以上才留下
+        CHECK(s.cur() == "72/72" && s.L.qualityReverts() == 0, "kept: %s", s.cur().c_str());
         const size_t n = s.steps.size();
         s.windows(10, 30, 360);
         CHECK(s.steps.size() == n && s.cur() == "72/72", "72 is the floor without synthesis");
@@ -971,6 +995,241 @@ void testSynthSignals()
           maxBare, stalls);
 }
 
+// 把場次帶到底（90/45＋補幀），再給平靜的視窗直到它試升到 144/72＋補幀（要換面板）並到位
+void toProbeFromBottom(Sim& s, int qpX10 = 250)
+{
+    s.windows(4, 2, 200);
+    s.bad(30, 200);
+    s.settle();
+    for (int i = 0; i < 60 && s.cur() != "144/72+synth"; ++i) {
+        s.window(12, qpX10, 0, 0, 0, 4);
+    }
+    s.settle();
+}
+
+// 12-06 B1：試升期間的快速判定不可以比平時「撐不住」的門檻嚴（同樣的每秒密度）
+void testProbeNotStricter()
+{
+    // 常數：2 個視窗的合計＝平時 3 個視窗合計的 2/3（無條件進位），最新一個＝平時「各 ≥」
+    CHECK(ModeLadder::kSynthHoldProbeSum == 10 && ModeLadder::kBareProbeSum == 30 && ModeLadder::kRepProbeSum == 30, "sums %u %u %u",
+          ModeLadder::kSynthHoldProbeSum, ModeLadder::kBareProbeSum, ModeLadder::kRepProbeSum);
+    CHECK(ModeLadder::kSynthHoldProbeSum * 3 >= ModeLadder::kSynthHoldSum * 2 && ModeLadder::kBareProbeSum * 3 >= ModeLadder::kBareSum * 2 &&
+              ModeLadder::kRepProbeSum * 3 >= AutoRate::kDownSum * 2,
+          "the 10 s density is never below the 15 s one");
+    CHECK(ModeLadder::kSynthHoldProbe >= ModeLadder::kSynthHoldEach && ModeLadder::kBareProbe >= ModeLadder::kBareEach &&
+              ModeLadder::kRepProbe >= AutoRate::kDownEach,
+          "the newest window needs at least the everyday per-window count");
+    {
+        // 補幀的模式、長停頓每 5 秒 4 段（12-05 晚上 144/72＋補幀平時每個視窗 0～7 段、中位數 3～4）：平時 15 秒 12 段不算
+        // 撐不住，試升的 60 秒也要撐得過（舊規則 4＋4 ≥ 8 第二個視窗就判失敗）
+        Sim s(caps(144));
+        toProbeFromBottom(s);
+        CHECK(s.cur() == "144/72+synth" && s.L.probing(s.nowUs), "on trial: %s", s.cur().c_str());
+        s.windows(14, 60, 280, 4, 6);
+        CHECK(s.cur() == "144/72+synth" && s.L.probeFails() == 0 && !s.L.probing(s.nowUs),
+              "4 holds per window survives the trial: %s probeFails=%u", s.cur().c_str(), s.L.probeFails());
+        CHECK(s.L.blockedSecs(2, s.nowUs) == 0, "survived: memory cleared");
+    }
+    {
+        // 密度到了平時的門檻（5＋5＝10 段／10 秒）：第二個算數的視窗就判
+        Sim s(caps(144));
+        toProbeFromBottom(s);
+        s.window(60, 280, 0, 0, 0, 0);  // 換面板後的第一個視窗（不算）
+        s.window(60, 280, 0, 0, 5, 0);
+        CHECK(s.cur() == "144/72+synth", "5 holds alone: not yet");
+        s.window(60, 280, 0, 0, 5, 0);
+        s.settle();
+        CHECK(s.cur() == "90/45+synth" && s.L.probeFails() == 1, "5 + 5: failed: %s", s.cur().c_str());
+    }
+    {
+        // 只有一個視窗時它自己要到合計（9 不夠、10 才判）
+        Sim s(caps(144));
+        toProbeFromBottom(s);
+        s.window(60, 280, 0, 0, 0, 0);
+        s.window(60, 280, 0, 0, 9, 0);
+        CHECK(s.cur() == "144/72+synth", "9 holds in the only window: not yet");
+        Sim t(caps(144));
+        toProbeFromBottom(t);
+        t.window(60, 280, 0, 0, 0, 0);
+        t.window(60, 280, 0, 0, 10, 0);
+        t.settle();
+        CHECK(t.cur() == "90/45+synth" && t.L.probeFails() == 1, "10 holds in the only window: failed: %s", t.cur().c_str());
+    }
+    {
+        // 沒有補幀可顯示的格：14＋15 不判（舊規則 ≥ 12 且合計 ≥ 22 會判）、15＋15 判
+        Sim s(caps(144));
+        toProbeFromBottom(s);
+        s.window(60, 280, 0, 0, 0, 0);
+        s.window(60, 280, 0, 0, 0, 14);
+        s.window(60, 280, 0, 0, 0, 15);
+        CHECK(s.cur() == "144/72+synth", "14 + 15 bare slots: below the everyday density");
+        s.window(60, 280, 0, 0, 0, 15);
+        s.settle();
+        CHECK(s.cur() == "90/45+synth" && s.L.probeFails() == 1, "15 + 15: failed: %s", s.cur().c_str());
+    }
+    {
+        // 1:1（不換面板的那一對，查核前的順序）：12＋12 不判（舊規則會判；平時要 15 秒 45 格）、之後 15＋15 判
+        Sim s(caps(144), false, kSynthFirst, kSynthFirstRows);
+        s.windows(4, 2, 200);
+        s.windows(3, 20, 200);
+        s.settle(5);
+        for (int i = 0; i < 40 && s.cur() != "144/144"; ++i) {
+            s.window(0, 170);
+        }
+        s.settle(5);
+        CHECK(s.cur() == "144/144" && s.L.probing(s.nowUs) && s.L.panelSkips() == 0, "cheap trial, nothing skipped: %s", s.cur().c_str());
+        s.window(12, 170);
+        s.window(12, 170);
+        CHECK(s.cur() == "144/144" && s.L.probeFails() == 0, "12 + 12 repeats: below the everyday density");
+        s.window(15, 170);
+        s.window(15, 170);
+        s.settle(5);
+        CHECK(s.cur() == "144/72+synth" && s.L.probeFails() == 1, "15 + 15: failed: %s", s.cur().c_str());
+    }
+}
+
+// 12-06 B2：換面板後的第一個視窗不算（12-05 a6 場 272 秒的試升：切換後 5～10 秒的那個視窗長停頓 14 段、沒有補幀的格 38、
+// 晚到的重複格 90——host 換更新率後 latch 與擷取節拍重新鎖定的那 10 秒）
+void testPanelSettleWindow()
+{
+    Sim s(caps(144));
+    toProbeFromBottom(s, 208);
+    CHECK(s.cur() == "144/72+synth" && s.L.probing(s.nowUs), "on trial: %s", s.cur().c_str());
+    const uint32_t skipsBefore = s.L.panelSkips();
+    s.window(90, 216, 0, 0, 14, 38);
+    CHECK(s.cur() == "144/72+synth" && s.L.probeFails() == 0, "a6 replay: the window that killed the trial is not judged: %s", s.cur().c_str());
+    CHECK(s.L.panelSkips() == skipsBefore + 1 && s.said("first window after the panel change is not judged"), "logged once");
+    // 之後照那一場 144/72＋補幀平時的樣子（每個視窗長停頓 0～7、沒有補幀的格 5～14）：撐過 60 秒
+    const uint32_t holds[] = {4, 2, 5, 0, 7, 3, 4, 2, 6, 3, 0, 5, 4};
+    for (uint32_t h : holds) {
+        s.window(74, 230, 0, 0, h, 9);
+    }
+    CHECK(s.cur() == "144/72+synth" && s.L.probeFails() == 0 && !s.L.probing(s.nowUs), "trial survived: %s fails=%u", s.cur().c_str(),
+          s.L.probeFails());
+    // 只略過一個：下一個視窗照算（14 段自己就到合計）
+    Sim t(caps(144));
+    toProbeFromBottom(t, 208);
+    t.window(90, 216, 0, 0, 14, 38);
+    t.window(90, 216, 0, 0, 14, 0);
+    t.settle();
+    CHECK(t.cur() == "90/45+synth" && t.L.probeFails() == 1, "only one window is skipped: %s", t.cur().c_str());
+    // 往下、換過面板的那一步也一樣：到位後第一個視窗不進歷史（要再 3 個才判得出撐不住）
+    Sim d(caps(144));
+    d.windows(4, 2, 200);
+    d.windows(3, 20, 200);
+    d.settle();
+    CHECK(d.cur() == "120/120" && d.L.panelSwitches() == 1, "%s", d.cur().c_str());
+    const uint32_t before = d.L.panelSkips();
+    d.window(40, 200);
+    CHECK(d.L.panelSkips() == before + 1, "skipped after a downward panel switch too");
+    // 沒換面板的切換不略過
+    Sim c(caps(144), false, kSynthFirst, kSynthFirstRows);
+    c.windows(4, 2, 200);
+    c.windows(3, 20, 200);
+    c.settle(5);
+    CHECK(c.cur() == "144/72+synth" && c.L.cheapSwitches() == 1, "%s", c.cur().c_str());
+    c.window(2, 200, 0, 0, 1, 1);
+    CHECK(c.L.panelSkips() == 0, "no skip without a panel change");
+}
+
+// 12-06 B3：因畫質往下的那一步，到位約 20 秒後 QP 沒有好至少 1.5 就回原模式，這一場不再因畫質往下
+void testQualityCheck()
+{
+    {
+        // 12-05 晚上 q14 場（碼率釘 14 Mbps）：144/72＋補幀 QP 35.7 → 90/45＋補幀 QP 36.6
+        Sim s(caps(144));
+        s.startAt(144.0f, 2);
+        s.windows(5, 50, 357, 2, 2);
+        s.windows(4, 50, 357, 2, 2);
+        s.settle();
+        CHECK(s.cur() == "90/45+synth" && s.L.downs() == 1 && s.L.qualityCheckPending(), "saturated: down: %s", s.cur().c_str());
+        const uint64_t at = s.nowUs;
+        while (s.cur() == "90/45+synth" && s.nowUs - at < 60 * kSec) {
+            s.window(15, 366, 0, 0, 1, 2);
+        }
+        s.settle();
+        CHECK(s.cur() == "144/72+synth" && s.settled(), "QP did not improve: back: %s", s.cur().c_str());
+        CHECK((s.nowUs - at) / kSec >= 8 && (s.nowUs - at) / kSec <= 32, "about 20 s after the step (8 s of it before this point): %llu s",
+              static_cast<unsigned long long>((s.nowUs - at) / kSec));
+        CHECK(s.L.qualityReverts() == 1 && s.L.qualityDownOff() && !s.L.qualityCheckPending(), "quality steps are off for the session");
+        CHECK(s.said("stepping down did not improve the picture") && s.said("no longer moves the mode down"), "logged");
+        CHECK(!s.L.probing(s.nowUs) && s.L.probeFails() == 0 && s.L.ups() == 0, "going back is not a trial");
+        // 之後 10 分鐘 QP 一直頂著：不再往下
+        const size_t n = s.steps.size();
+        s.windows(120, 50, 357, 2, 2);
+        CHECK(s.cur() == "144/72+synth" && s.steps.size() == n && s.L.downs() == 1, "stays for 10 minutes: %s downs=%u", s.cur().c_str(),
+              s.L.downs());
+        // 停頓的那一條照常
+        s.bad(6, 357);
+        s.settle();
+        CHECK(s.cur() == "90/45+synth" && s.L.downs() == 2, "stalls still move it down: %s", s.cur().c_str());
+    }
+    {
+        // 門檻：好 1.4 不夠（回去）、好 1.5 留下
+        Sim a(caps(144));
+        a.windows(5, 2, 250);
+        a.windows(4, 2, 320);
+        a.settle();
+        CHECK(a.cur() == "120/120", "%s", a.cur().c_str());
+        a.windows(6, 2, 306);
+        a.settle();
+        CHECK(a.cur() == "144/144" && a.L.qualityReverts() == 1 && a.L.qualityDownOff(), "1.4 better is not enough: %s", a.cur().c_str());
+        a.windows(60, 2, 330);
+        CHECK(a.cur() == "144/144" && a.L.downs() == 1, "QP 33 at 144/144 afterwards: stays: %s", a.cur().c_str());
+        Sim b(caps(144));
+        b.windows(5, 2, 250);
+        b.windows(4, 2, 320);
+        b.settle();
+        b.windows(6, 2, 305);
+        b.settle();
+        CHECK(b.cur() == "120/120" && b.L.qualityReverts() == 0 && !b.L.qualityDownOff() && b.said("helped"), "1.5 better is kept: %s",
+              b.cur().c_str());
+    }
+    {
+        // host 之後沒有再給 QP：核對不了，留在新的模式、不停用
+        Sim s(caps(144));
+        s.windows(5, 2, 250);
+        s.windows(4, 2, 320);
+        s.settle();
+        s.windows(12, 2, 0);
+        CHECK(s.cur() == "120/120" && !s.L.qualityDownOff() && !s.L.qualityCheckPending(), "no QP after the step: %s", s.cur().c_str());
+    }
+    {
+        // 因停頓往下的不核對
+        Sim s(caps(144));
+        s.windows(4, 2, 200);
+        s.windows(3, 20, 200);
+        s.settle();
+        CHECK(s.cur() == "120/120" && !s.L.qualityCheckPending(), "no check after a step for repeats");
+        s.windows(8, 2, 200);
+        CHECK(s.cur() == "120/120" && s.L.qualityReverts() == 0, "%s", s.cur().c_str());
+    }
+}
+
+// 12-06 B4：沒有補幀可顯示的格分原因（只給 log 用；判斷不分）
+void testBareBy()
+{
+    using xrsynth::NoSynth;
+    // 補成了
+    CHECK(xrsynth::noSynthAfterPass(true, true, false, false, true) == NoSynth::None, "synthesized");
+    // 用 host 的向量：這一張的沒收到／前一張的沒收到所以沒得核對 → 向量
+    CHECK(xrsynth::noSynthAfterPass(false, true, false, false, false) == NoSynth::Vectors, "this frame's vectors did not arrive");
+    CHECK(xrsynth::noSynthAfterPass(false, true, true, false, true) == NoSynth::Vectors, "nothing to check against");
+    // host 重送上一張（本來就沒有向量）、向量在但別的原因沒補、不用 host 的向量 → 其他
+    CHECK(xrsynth::noSynthAfterPass(false, true, false, true, false) == NoSynth::Other, "repeat marker");
+    CHECK(xrsynth::noSynthAfterPass(false, true, true, false, false) == NoSynth::Other, "vectors present, not used");
+    CHECK(xrsynth::noSynthAfterPass(false, false, false, false, false) == NoSynth::Other, "local estimation");
+    xrsynth::BareBy by;
+    by.add(NoSynth::Vectors);
+    by.add(NoSynth::Vectors);
+    by.add(NoSynth::Pending);
+    by.add(NoSynth::Skipped);
+    by.add(NoSynth::Other);
+    by.add(NoSynth::None);  // 讀到的時候剛好換了一張：算其他
+    CHECK(by.vectors == 2 && by.pending == 1 && by.skipped == 1 && by.other == 2 && by.late() == 2 && by.total() == 6,
+          "vectors=%u pending=%u skipped=%u other=%u", by.vectors, by.pending, by.skipped, by.other);
+}
+
 // AutoRate／HzLadder 的新入口
 void testExecutors()
 {
@@ -1077,6 +1336,10 @@ int main()
     testMeasuredLine();
     testLogWithoutQp();
     testSynthSignals();
+    testProbeNotStricter();
+    testPanelSettleWindow();
+    testQualityCheck();
+    testBareBy();
     testCapsChanges();
     testManual();
     testUserExampleOrder();

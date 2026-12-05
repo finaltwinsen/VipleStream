@@ -57,6 +57,7 @@
 #include "xrrateauto.h"    // §VR-RATE-AUTO：網路不穩時自動半速（header-only，不依賴 OpenXR）
 #include "xrpanelsetting.h"  // §VR-RATE-HZ-SETTING：用 SteamVR 的每個程式設定換面板更新率（header-only）
 #include "xrmodes.h"       // §VR-MODES：自動場次在模式表上移動（header-only，不依賴 OpenXR）
+#include "xrsynthguard.h"  // §VR-MODES：沒有補幀可顯示的格分原因（BareBy；header-only，只用標準函式庫）
 #include "xrratehz.h"      // §VR-RATE-HZ：自動降頭盔面板的更新率（header-only，不依賴 OpenXR）
 #include "xrvrcontrollers.h"
 
@@ -714,6 +715,9 @@ private:
     // §VR-MODES（frame thread）：這一格顯示的是不是補出來的那一半（XrVideo::Current::synthShown）。正在補幀、這一格
     // 不是新影像、卻也沒有補出來的影像可顯示＝AutoRate 的 Window::bareRep（補幀模式「撐不住」的訊號之一）
     bool m_RateSynthShown = false;
+    // §VR-MODES：這一格沒有補幀可顯示時的原因（XrVideo::Current::noSynthWhy），與每 10 秒的分項計數
+    uint8_t m_RateNoSynthWhy = 0;
+    xrsynth::BareBy m_ModesBareBy;
     std::atomic<bool> m_RateResetReq {false};
     // §VR-SYNTH-AUTO（frame thread）：自動半速時要不要補幀（pcvrSynthAuto 才用）
     xrrate::SynthGate m_SynthGate;

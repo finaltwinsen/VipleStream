@@ -30,6 +30,7 @@
 
 #pragma once
 
+#include "xrsynthguard.h"  // §VR-SWAP-REUSE：SwapchainSet 裡的 SwapReuse（header-only，只用標準函式庫）
 #include "xrcontext.h"
 #include "xrflight.h"      // §VR-LATCH-FLIGHT：xrflight::GpuTyp（GPU 時間的典型值；header-only）
 #include "xrlatchstats.h"  // §VR-LDIAG：xrlatch::Jitter（dev 的到達抖動注入）
@@ -160,6 +161,8 @@ public:
         XrRect2Di synthRect = {};
         VIPLE_VR_FRAME_META synthMeta = {};
         bool synthShown = false;  // current() 這次回傳的是合成那一格
+        // §VR-MODES：這一張已經顯示過、這次卻沒有合成的那一格可以回傳時，原因（xrsynth::NoSynth；其他情況＝0）
+        uint8_t noSynthWhy = 0;
         int slot = -1;            // §VR-BUFFER：畫在第幾條 swapchain（-1＝沒開緩衝）
         // §VR-BUFFER：給 host 節拍用的那一張（＝最新發布的）。開緩衝時顯示的是較舊的一張，LATCH 的 slack 要照
         // 「最新的那一張到得多早」算，host 的節拍才和沒開緩衝時一樣（照顯示的那張算會早一整格，host 會把出圖越調越晚，
@@ -391,6 +394,8 @@ private:
         // §REVIEW-1119：acquire 成功但 wait 還沒回到 XR_SUCCESS 的影像索引，-1＝沒有。
         // 留著讓下一張繼續等同一張；再 acquire 會拿到新索引，wait 卻等舊的那張，寫入和 release 就錯位。
         int pendingWait = -1;
+        // §VR-SWAP-REUSE：每張影像最後一次可能被 xrEndFrame 引用的時刻（影像 render thread 專用；規則見 xrsynthguard.h）
+        xrsynth::SwapReuse reuse;
     };
 
     bool ensureSwapchain(XrSession session, int width, int height);
@@ -444,7 +449,9 @@ private:
     // §VR-FRUC-SRV：server 協力無深度殘差 MV 直接上傳 RG16F（跳過 m_Small／m_Mid／synthFlow／kExtFlowBody／kFlowToUniformBody）
     // §VR-SYNTH-TEMPORAL：d＝q_prev⁻¹·q_cur、centre＝每眼正前方在影像裡的位置（cxL, cxR, cyL, cyR）、refW＝1/8 網格的寬度；
     // 三個都給而且上一份向量就是上一張影像的，才和上一份核對（見 xrsynthguard.h）
-    bool uploadServerMv(const vrgamemv::Frame& f, const float d[4] = nullptr, const float centre[4] = nullptr, int refW = 0);
+    // §VR-SYNTH-SRVREF：false 而且 *noRef＝這一份沒有主機前一張的向量可以核對，沒有上傳（這一張不補）
+    bool uploadServerMv(const vrgamemv::Frame& f, const float d[4] = nullptr, const float centre[4] = nullptr, int refW = 0,
+                        bool* noRef = nullptr);
     bool tryFastServerMv(bool hasMeta, const VIPLE_VR_FRAME_META& meta, int64_t pts, bool grayThumbs, bool* skipLocal,
                          const float centre[4] = nullptr, int refW = 0);
     // §VR-SYNTH-TEMPORAL：建立（或沿用）兩張未過濾的位移場 m_FlowRaw；false＝建不起來，這一張照舊不過濾
@@ -555,6 +562,12 @@ private:
     bool m_SrvPrevValid = false;
     // 統計（[VIPLE-XR] 10s video 行尾的 synth gap／gapNoRef／busySkip／tCheck／srvDrop）
     std::atomic<uint32_t> m_SynthGap{0}, m_SynthGapUnchecked{0}, m_SynthBusySkip{0}, m_SynthTemporal{0}, m_SrvTemporalDrop{0};
+    std::atomic<uint32_t> m_SrvNoRef{0}, m_SrvRingRef{0};  // §VR-SYNTH-SRVREF：行尾的 srvNoRef／srvRingRef
+    // §VR-MODES：最近發布的那一張為什麼（還）沒有補出來的那一半（xrsynth::NoSynth）。影像 render thread 寫、
+    // current() 讀；只給 log 的分項用，兩邊差一張也無妨
+    std::atomic<uint8_t> m_NoSynthWhy{0};
+    std::atomic<uint32_t> m_ReuseEarly{0}, m_ReuseEarlyMaxUs{0}, m_ReuseSkip{0};  // §VR-SWAP-REUSE：行尾的 reuseSkip、reuseEarly（次數／最多還差幾 µs；只量測）
+    std::atomic<uint32_t> m_ReuseGap[4] = {};  // 行尾的 reuseGap：重用間隔不到 0.5／0.75／1／1.25 個顯示週期的次數
     int m_FrameH = 0;                // 一張影像的高度（synth 時 swapchain 是它的兩倍）
     // shader 或材質建立失敗過：這個 session 不再試。
     // §REVIEW-1119：takeStatsDeferred 在 m_StatsMutex 裡讀。寫入（都在失敗路徑）也拿同一把鎖；

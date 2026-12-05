@@ -215,6 +215,117 @@ int main()
         CHECK(temporalDropMask(cur, prev, still, 0.0f, 1.0f, drop) == 0, "scale 0: nothing dropped");
     }
 
+
+    // ---- §VR-SYNTH-SRVREF：主機協力向量一定要和「主機前一張的那一份」核對過才拿來補
+    {
+        using xrsynth::SrvRef;
+        using xrsynth::srvCachedUsable;
+        using xrsynth::srvPlan;
+        CHECK(srvCachedUsable(true, 101u, true, 100u, true), "previous upload is the host's previous frame");
+        CHECK(!srvCachedUsable(true, 102u, true, 100u, true), "one frame was skipped: the kept copy is two frames old");
+        CHECK(!srvCachedUsable(true, 101u, false, 100u, true), "nothing kept yet");
+        CHECK(!srvCachedUsable(true, 101u, true, 100u, false), "grid changed");
+        CHECK(!srvCachedUsable(false, 101u, true, 100u, true), "no frame index");
+
+        xrsynth::SrvPlan a = srvPlan(1.0f, true, false);
+        CHECK(a.ref == SrvRef::Cached && a.extrapolate && a.turnScale == 1.0f, "adjacent + kept copy: as before");
+        xrsynth::SrvPlan b = srvPlan(2.0f, false, true);
+        CHECK(b.ref == SrvRef::Ring && b.extrapolate, "one frame skipped on the client: reference comes from the receive ring");
+        CHECK(std::fabs(b.turnScale - 0.5f) < 1e-6f, "the client's head turn spans two periods, the vectors one");
+        xrsynth::SrvPlan c = srvPlan(1.0f, false, true);
+        CHECK(c.ref == SrvRef::Ring && c.extrapolate && c.turnScale == 1.0f, "previous vectors arrived late: still checked");
+        xrsynth::SrvPlan d = srvPlan(2.0f, false, false);
+        CHECK(d.ref == SrvRef::None && !d.extrapolate, "no reference: this frame is NOT extrapolated (was: pushed unchecked)");
+        xrsynth::SrvPlan e = srvPlan(1.0f, false, false);
+        CHECK(!e.extrapolate, "adjacent but the previous vectors were lost: not extrapolated either");
+        xrsynth::SrvPlan f0 = srvPlan(0.0f, true, true);
+        CHECK(!f0.extrapolate && f0.ref == SrvRef::None, "no usable pair");
+
+        // 一段序列：每張（主機序號、client 有沒有畫補幀那一半、向量有沒有到）。舊規則＝只有「上一張也上傳過而且相鄰」才核對，
+        // 其餘照推；新規則＝沒核對過的不推。數「沒核對就推出去」的張數
+        struct Ev { uint32_t idx; bool drawn; bool mvArrived; };
+        const Ev seq[] = {{100, true, true}, {101, true, true}, {102, false, true} /* busy-skip */, {103, true, true},
+                          {104, true, false} /* vectors lost */, {105, true, true}, {106, false, true} /* overwritten */,
+                          {107, true, true}, {108, true, true}};
+        int oldUnchecked = 0, newUnchecked = 0, newPushed = 0, newHeld = 0;
+        bool cachedValid = false;
+        uint32_t cachedIdx = 0;
+        uint32_t lastDrawn = 0;
+        bool haveLast = false;
+        for (const Ev& ev : seq) {
+            if (!ev.drawn) {
+                continue;  // 沒進補幀那一段：手上留著的那一份不會更新
+            }
+            const float span = haveLast ? static_cast<float>(ev.idx - lastDrawn) : 0.0f;
+            lastDrawn = ev.idx;
+            haveLast = true;
+            if (!ev.mvArrived) {
+                continue;  // 沒有向量：這一張走頭盔自己估的那一條
+            }
+            const bool cu = srvCachedUsable(true, ev.idx, cachedValid, cachedIdx, true);
+            bool ring = false;
+            if (!cu) {
+                for (const Ev& q : seq) {
+                    ring = ring || (q.idx + 1u == ev.idx && q.mvArrived);
+                }
+            }
+            const xrsynth::SrvPlan pl = srvPlan(span, cu, ring);
+            // 舊規則：span > 0 就推；核對只在 span == 1 而且手上那一份相鄰
+            if (span > 0.0f && !(span == 1.0f && cu)) {
+                oldUnchecked++;
+            }
+            if (pl.extrapolate) {
+                newPushed++;
+                newUnchecked += pl.ref == SrvRef::None ? 1 : 0;
+            }
+            else if (span > 0.0f) {
+                newHeld++;
+            }
+            cachedValid = true;
+            cachedIdx = ev.idx;
+        }
+        CHECK(oldUnchecked == 3, "old rule: 103 (after a skip), 105 (after lost vectors) and 107 were pushed unchecked");
+        CHECK(newUnchecked == 0, "new rule: nothing is pushed unchecked");
+        CHECK(newHeld == 1, "only the frame after the LOST vectors (105) is held; skipped/overwritten ones are checked via the ring");
+        CHECK(newPushed == 4, "101, 103, 107 and 108 are still synthesized (100 has no previous frame)");
+
+        // 靜止的選單整塊被配錯（上一份那裡是 0）：核對後整塊歸零；沒核對就是整塊被推走
+        const int W = 64, H = 16;
+        const float unit = 1.0f / 4096.0f;  // 64 單位＝1 格
+        std::vector<int16_t> pvx(W * H, 0), pvy(W * H, 0), cvx(W * H, 0), cvy(W * H, 0);
+        std::vector<uint8_t> drop;
+        for (int y = 4; y < 12; y++) {
+            for (int x = 6; x < 18; x++) {
+                cvx[y * W + x] = static_cast<int16_t>(6 * 64);  // 12x8 格、每格 6 格的假位移
+            }
+        }
+        xrsynth::MvGrid cur{cvx.data(), cvy.data(), W, H, unit};
+        xrsynth::MvGrid prev{pvx.data(), pvy.data(), W, H, unit};
+        xrsynth::HeadTurn still;
+        still.tanW = 2.0f;
+        still.tanH = 2.0f;
+        CHECK(temporalDropMask(cur, prev, still, 1.0f, 1.0f, drop) == 96, "a whole mismatched block is dropped once there is a reference");
+
+        // 中間少一張、頭在轉：真的在動的東西（兩份向量一致）要用縮回一個週期的轉動才找得到
+        std::vector<int16_t> rvx(W * H, 0), qvx(W * H, 0);
+        const int16_t v4 = static_cast<int16_t>(-4 * 64);
+        for (int y = 6; y < 10; y++) {
+            for (int x = 14; x < 18; x++) { rvx[y * W + x] = v4; }  // 這一份：眼睛中央附近，每個週期 4 格
+            for (int x = 7; x < 11; x++) { qvx[y * W + x] = v4; }   // 主機前一張：偏左 3 格（一個週期的頭部轉動）＋自己的 4 格
+        }
+        xrsynth::MvGrid c2{rvx.data(), pvy.data(), W, H, unit};
+        xrsynth::MvGrid p2{qvx.data(), pvy.data(), W, H, unit};
+        const float wPerPeriod = 2.0f * 2.0f * (3.0f / 64.0f);  // 一個週期的轉動：中心處 3 格
+        xrsynth::HeadTurn client2;  // client 手上兩張差兩個週期：轉動量是兩倍
+        client2.tanW = 2.0f;
+        client2.tanH = 2.0f;
+        client2.w[1] = 2.0f * wPerPeriod;
+        xrsynth::HeadTurn scaled = client2;
+        scaled.w[1] = client2.w[1] * srvPlan(2.0f, false, true).turnScale;
+        CHECK(temporalDropMask(c2, p2, scaled, 1.0f, 1.0f, drop) == 0, "gap: with the turn scaled to one period the moving object is kept");
+        CHECK(temporalDropMask(c2, p2, client2, 1.0f, 1.0f, drop) > 0, "gap: with the unscaled two-period turn it would be dropped");
+    }
+
     if (g_Fail == 0) {
         std::printf("synth_guard_test: all checks passed\n");
         return 0;

@@ -3249,6 +3249,7 @@ void XrContext::frameThreadMain()
                     videoLayer = true;
                     videoGen = vcur.generation;
                     m_RateSynthShown = vcur.synthShown;  // §VR-MODES：pcvrRateSlot 要知道這一格有沒有補幀可顯示
+                    m_RateNoSynthWhy = vcur.noSynthWhy;
                     pcvrTimingOnLatch(vcur.seq, vcur.lastDrawnUs, vcur.renderUs, vcur.hasMeta,
                                       vcur.meta.echoSampleId, cpuT0, periodUs, vcur.fbSeq, vcur.fbDrawnUs, true, vcur.hostGapCum);
                     pcvrPoseErr(vcur.meta.renderRot, vcur.meta.renderPos, vcur.seq != m_PoseErrLastSeq);
@@ -4652,6 +4653,8 @@ void XrContext::pcvrRateSlot(bool newFrame, uint64_t nowUs, uint32_t periodUs, u
         m_ModesOn = false;
         m_ModesPinned = false;
         m_ModesMvLive = false;
+        m_ModesBareBy = xrsynth::BareBy();
+        m_RateNoSynthWhy = 0;
         {
             std::lock_guard<std::mutex> lk(m_RateHzMsgMutex);
             m_RateHzMsgN = 0;
@@ -4721,6 +4724,11 @@ void XrContext::pcvrRateSlot(bool newFrame, uint64_t nowUs, uint32_t periodUs, u
     // §VR-MODES：正在補幀（自動半速的那一段）、這一格不是新影像、也沒有補出來的影像可顯示（這一張沒補成、或補幀運算
     // 趕不上）＝同一張真的影像再顯示一格。補出來的那一格多停一格（影像晚一格到）不算在這裡
     const bool bare = !newFrame && m_SynthGate.on() && !m_RateSynthShown;
+    if (bare) {
+        // 分原因只給 [VIPLE-VR-MODE] 每 10 秒那一行用；判斷照舊看 Window::bareRep（不分原因）。這裡每一格都數，
+        // 長停頓裡 bareRep 只數前幾格，所以兩個數字不會完全相同
+        m_ModesBareBy.add(static_cast<xrsynth::NoSynth>(m_RateNoSynthWhy));
+    }
     m_RateAuto.onSlot(newFrame, nowUs, headsetLate, repairReleased, hostSlots, bare);
     // §VR-RATE-CAUSE-HOST：host 持續沒出畫格的那一段，開始與結束各印一行（不降半速，只記錄）。
     // 開始：最近 15 秒 host 的格數達到降速門檻、而且佔預期外重複的七成以上；結束：降到門檻的一半以下（遲滯）
@@ -5057,6 +5065,8 @@ void XrContext::pcvrRateHzSlot(uint64_t nowUs, uint32_t periodUs)
         }
         const xrrate::ModeLadder::Step st = m_Modes.poll(nowUs);
         if (st.kind == xrrate::ModeLadder::Step::Kind::Hz) {
+            // QualityBack（畫質往下沒有用、回原模式）在 [VIPLE-VR-HZ] 那幾行會寫成「trying a higher rate」：HzLadder 與
+            // host 只認得這幾個原因；真正的原因看同一刻的 [VIPLE-VR-MODE]
             const xrrate::HzLadder::Reason why =
                 st.cause == xrrate::ModeLadder::Cause::Dev ? xrrate::HzLadder::Reason::Test
                 : !st.down ? xrrate::HzLadder::Reason::Up
@@ -5081,14 +5091,22 @@ void XrContext::pcvrRateHzSlot(uint64_t nowUs, uint32_t periodUs)
             // win5s＝AutoRate 最近一個 5 秒視窗：rep＝預期外的重複格（1:1 的模式看這個）、holds＝一張影像多停 ≥4 格的段數、
             // bare＝沒有補幀可顯示的格（補幀的模式看後兩個）
             const xrrate::Window& w5 = m_RateAuto.lastWindow();
+            // bareBy＝最近 10 秒沒有補幀可顯示的格，分原因：vectors＝host 的協力向量沒到（這一張的、或前一張的所以沒得核對）、
+            // pending＝補幀那一批還沒做完、skipped＝影像擠在一起到所以這一張決定不補、other＝其餘。後兩個加起來是「影像晚到」。
+            // 新欄位一律加在行尾（既有的解析工具照欄位名稱找）
+            const xrsynth::BareBy by = m_ModesBareBy;
+            m_ModesBareBy = xrsynth::BareBy();
             m_AsyncLog.postf("[VIPLE-VR-MODE] 10s mode=%s (%d of %d)%s actual=%.1f Hz div=%d qp5s=%.1f win5s rep=%u holds=%u bare=%u stalls=%u | "
                              "downs=%u ups=%u probeFails=%u "
-                             "bottomHolds=%u panelSwitches=%u cheapSwitches=%u stepFails=%u lastSwitch=%u ms probing=%d",
+                             "bottomHolds=%u panelSwitches=%u cheapSwitches=%u stepFails=%u lastSwitch=%u ms probing=%d | "
+                             "bareBy10s vectors=%u pending=%u skipped=%u other=%u | panelSkips=%u qualityDown=%s qualityReverts=%u",
                              xrrate::ModeLadder::name(m_Modes.target()).s, m_Modes.index() + 1, m_Modes.count(),
                              m_Modes.inFlight() ? " (switching)" : "", static_cast<double>(m_RateHz.hostHz()), appliedDiv,
                              m_Modes.lastWindowQpX10() / 10.0, w5.shortRep, w5.holds, w5.bareRep, w5.stalls, m_Modes.downs(), m_Modes.ups(), m_Modes.probeFails(), m_Modes.bottomHolds(),
                              m_Modes.panelSwitches(), m_Modes.cheapSwitches(), m_Modes.stepFails(), m_Modes.lastSwitchMs(),
-                             m_Modes.probing(nowUs) ? 1 : 0);
+                             m_Modes.probing(nowUs) ? 1 : 0, by.vectors, by.pending, by.skipped, by.other, m_Modes.panelSkips(),
+                             m_Modes.qualityDownOff() ? "off" : (m_Modes.qualityCheckPending() ? "checking" : "on"),
+                             m_Modes.qualityReverts());
         }
     }
     else if (m_ModesOn) {

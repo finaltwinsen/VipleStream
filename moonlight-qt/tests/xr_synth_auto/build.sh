@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# §VR-SYNTH-AUTO／§VR-SYNTH-RACE／GAP／BUSY／TEMPORAL 單元測試（不連 Qt／OpenXR）：開發機 msys2 ucrt64 或 Linux 的 g++。執行檔放 repo 的 temp（不入 git）
+# §VR-SYNTH-AUTO／§VR-SYNTH-RACE／GAP／BUSY／TEMPORAL／SRVREF、§VR-SWAP-REUSE 單元測試（不連 Qt／OpenXR）：開發機 msys2 ucrt64 或 Linux 的 g++。執行檔放 repo 的 temp（不入 git）
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 if [ -x /c/msys64/ucrt64/bin/g++.exe ]; then
@@ -13,3 +13,7 @@ g++ -std=c++17 -O1 -Wall -Wextra -I"${APPDIR:-$HERE/../../app}" "$HERE/synth_gat
 OUT2="$(dirname "$OUT")/synth_guard_test.exe"
 g++ -std=c++17 -O1 -Wall -Wextra -I"${APPDIR:-$HERE/../../app}" "$HERE/synth_guard_test.cpp" -o "$OUT2"
 "$OUT2"
+# §VR-SWAP-REUSE：swapchain 影像太快輪回來的時序模型（xrsynthguard.h 的 SwapReuse）
+OUT3="$(dirname "$OUT")/swap_reuse_test.exe"
+g++ -std=c++17 -O1 -Wall -Wextra -I"${APPDIR:-$HERE/../../app}" "$HERE/swap_reuse_test.cpp" -o "$OUT3"
+"$OUT3"

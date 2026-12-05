@@ -21,6 +21,7 @@
  */
 #pragma once
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -167,6 +168,172 @@ namespace xrsynth {
         return std::sqrt(dx * dx + dy * dy) <= 0.5f * len + tolCells;
     }
 
+    // ---------------------------------------------------------------- §VR-SWAP-REUSE（2026-12-05 晚）
+    //
+    // 補幀時每張串流影像要用兩張 swapchain 影像（「真的」、「真的＋補出來的」），頭盔的 swapchain 只有 3 張、照順序輪流給，
+    // xrWaitSwapchainImage 從來不等（整場 swWait max 不到 0.1 ms）——runtime 不會擋住「合成器還要讀的那一張」。
+    // 平常的節奏下，一張影像從「最後一次可能被 xrEndFrame 送出去」到「同一塊區域又被拿來畫」至少隔 1.4 個顯示週期
+    //（144 Hz 面板、72 fps：「真的」那一張在下一張串流影像畫補幀那一半時被重用，約 10～12 ms 後）。
+    // 兩張串流影像擠在一起到（外地線路每秒都有）時這個間隔縮到 2～5 ms：前一張「真的那一半」剛被某一格送出去，
+    // 同一張 swapchain 影像就被畫上後一張的內容。合成器如果在那之後才取樣，那一格顯示的是後一張的畫面（連同注視點
+    // 那兩塊的內容），姿態與注視點那兩塊的位置卻是前一張的——整個畫面只錯位一格。xrEndFrame 當下的 release 序號檢查
+    //（§VR-SYNTH-RACE）看不到這種事：改寫發生在送出之後。
+    //（合成器實際在送出後多久取樣沒有量過，這一段是從 swapchain 的用法推出來的，頭盔上還沒有直接驗證。）
+    //
+    // 規則：一張 swapchain 影像要被改寫的那一塊，「最後一次可能被送出去」要已經過了一個顯示週期。
+    //   - 補出來的那一半（第二次 acquire）：照輪流的順序先看下一張會拿到哪一張，不夠久就不畫這一張的補幀
+    //     （那一格重複顯示真的，同 §VR-SYNTH-BUSY；不可以拿了再等——render thread 被佔住，下一張真的影像會跟著晚）。
+    //   - 真的那一半（第一次 acquire，不能不畫）：不處理，只記次數（10s video 行尾的 reuseEarly）。複核時拿掉了原本的
+    //     「拿到之後等到夠久」：等會佔住影像 render thread 最長一個顯示週期（時序模型：每 10 秒 10～50 次、最長 5.4 ms），
+    //     真的影像晚一格、等的時候再到的影像被蓋掉——推論還沒證實，不拿確定的延遲去換。預測的索引和實際拿到的不同時，
+    //     補幀那一半也只記在這一欄。waitUs() 留著當「還差多久」的計算。
+    // 一個顯示週期的由來：平常的節奏最短 1.4 個週期，不受影響；合成器最晚在下一次合成（一個顯示週期內）取樣是合理的上限，
+    // 但沒有量過——所以另外印出重用間隔的分佈（10s video 行尾的 reuseGap），配戴時看到的次數可以拿來對。
+    // 代價（時序模型，tests/xr_synth_auto/swap_reuse_test.cpp；到達抖動照 12-05 晚那一場的量級）：每 10 秒少補 40～80 格
+    //（約 700 格裡；是模型不是量測，實際看行尾的 reuseSkip）。3 張影像、runtime 不擋的前提下，一個顯示週期內最多只能安全地
+    // 改寫兩次，擠在一起的四次（兩張串流影像各兩次）一定要放掉一些；不想放掉就要讓補幀那一半用自己的一條 swapchain。
+    // 「最後一次可能被送出去」不必問 frame thread：一張影像只有在它是「最後 release 的那一張」的期間會被 xrEndFrame
+    // 引用，上限就是「下一次 release 的時刻」——release 都在影像 render thread 上，自己記就有。帶補幀那一半的影像，
+    // 上半（真的）只在那張串流影像第一次被顯示的那一格用到，之後的格都用下半：上半的上限另外夾在「release 後兩個顯示週期」。
+
+    /// 每條 swapchain 一份（影像 render thread 專用）
+    struct SwapReuse {
+        struct Img {
+            uint64_t relUs = 0;      ///< 這張影像上一次 release 的時刻；0＝沒有紀錄
+            uint64_t useEndUs = 0;   ///< 它之後的那一次 release 的時刻；0＝它還是最後 release 的那一張
+            bool lowerValid = false; ///< 上一次 release 時下半是補出來的畫面（frame thread 可能引用下半）
+        };
+        std::vector<Img> img;
+        int acquired = -1;
+        int lastAcquired = -1;
+        int lastReleased = -1;
+
+        void reset(size_t images)
+        {
+            img.assign(images, Img{});
+            acquired = -1;
+            lastAcquired = -1;
+            lastReleased = -1;
+        }
+        void onAcquire(int idx)
+        {
+            acquired = idx;
+            lastAcquired = idx;
+        }
+        /// 剛 release 了 acquire 到的那一張。nowUs＝release 返回的時刻；lowerValid＝下半是補出來的畫面
+        void onRelease(uint64_t nowUs, bool lowerValid)
+        {
+            const int n = static_cast<int>(img.size());
+            if (lastReleased >= 0 && lastReleased < n && lastReleased != acquired) {
+                img[static_cast<size_t>(lastReleased)].useEndUs = nowUs;  // 從現在起不會再被新的 xrEndFrame 引用
+            }
+            if (acquired >= 0 && acquired < n) {
+                Img& m = img[static_cast<size_t>(acquired)];
+                m.relUs = nowUs;
+                m.useEndUs = 0;
+                m.lowerValid = lowerValid;
+                lastReleased = acquired;
+            }
+            acquired = -1;
+        }
+        /// 照輪流的順序，下一次 acquire 會拿到哪一張（-1＝還不知道）
+        int predictNext() const
+        {
+            const int n = static_cast<int>(img.size());
+            return (lastAcquired >= 0 && n > 0) ? (lastAcquired + 1) % n : -1;
+        }
+        /// idx 這一張要被改寫的那一塊，距離「最後一次可能被送出去」已經過了多久（µs）。kUnknown＝沒有紀錄、
+        /// 或它還是最後 release 的那一張（runtime 不會給這一張，給了也沒有時刻可以比）。writesLower＝這一次連下半也要畫
+        static constexpr uint64_t kUnknown = ~0ull;
+        uint64_t goneUs(int idx, uint64_t nowUs, uint32_t periodUs, bool writesLower) const
+        {
+            if (idx < 0 || idx >= static_cast<int>(img.size())) {
+                return kUnknown;
+            }
+            const Img& m = img[static_cast<size_t>(idx)];
+            if (m.relUs == 0 || m.useEndUs == 0) {
+                return kUnknown;
+            }
+            // 上半：帶補幀的那種影像只在第一次被顯示的那一格用到上半
+            uint64_t end = m.lowerValid ? (std::min)(m.useEndUs, m.relUs + static_cast<uint64_t>(2) * periodUs) : m.useEndUs;
+            if (writesLower && m.lowerValid) {
+                end = m.useEndUs;
+            }
+            return nowUs > end ? nowUs - end : 0;
+        }
+        /// 改寫 idx 這一張之前還要隔多久（µs）。periodUs＝顯示週期，0＝不知道（不等）
+        uint32_t waitUs(int idx, uint64_t nowUs, uint32_t periodUs, bool writesLower) const
+        {
+            if (periodUs == 0 || periodUs > 100000u) {
+                return 0;
+            }
+            const uint64_t gone = goneUs(idx, nowUs, periodUs, writesLower);
+            const uint64_t need = static_cast<uint64_t>(periodUs) * kNeedQuarters / 4u;
+            return (gone == kUnknown || gone >= need) ? 0u : static_cast<uint32_t>(need - gone);
+        }
+        /// 統計用：gone 落在哪一級（0：不到半個顯示週期、1：不到 0.75、2：不到 1、3：不到 1.25、4：更久或不知道）
+        static int gapClass(uint64_t goneUs, uint32_t periodUs)
+        {
+            if (goneUs == kUnknown || periodUs == 0) {
+                return 4;
+            }
+            const uint64_t q = goneUs * 4u / periodUs;  // 幾個四分之一週期
+            return q < 2 ? 0 : (q < 3 ? 1 : (q < 4 ? 2 : (q < 5 ? 3 : 4)));
+        }
+        static constexpr uint32_t kNeedQuarters = 4;  ///< 要隔幾個四分之一顯示週期
+    };
+
+    // ---------------------------------------------------------------- §VR-SYNTH-SRVREF（2026-12-05 晚）
+    //
+    // 主機協力向量原本只在「上一張影像也上傳過向量、而且兩張相鄰」時核對，其餘的張照樣整份採用。12-05 晚的配戴場次
+    //（半速＋補幀、外地）每 10 秒收到約 720 張、用主機向量補了約 690 張，其中核對過的只有 634～670 張——每 10 秒有
+    // 25～50 張是沒核對就推出去的：
+    //   - 上一張被 §VR-SYNTH-BUSY 略過或在信箱裡被蓋掉（這一張走 §VR-SYNTH-GAP，每 10 秒 7～9 張）；
+    //   - 上一張的向量晚到或掉了（那一張沒補，每 10 秒 10～20 張），這一張就沒有「上一份」可以比。
+    // 沒核對的那一份帶著區塊比對配錯的格（重複的圖樣、物體移開後露出來的背景；頭盔傾印到的一張是球網整條被推碎），
+    // 靜止的內容被推走，只出現一格。（同一晚的 560 張無人傾印裡，沒核對的向量沒有把整塊選單推走過——使用者回報的
+    // 「整個選單移位」不是這一條，見 §VR-SWAP-REUSE；這一條修的是那一格的局部破碎。）
+    //
+    // 新規則：參考的那一份不看「上一張有沒有上傳過」，而是「主機上前一張（序號少 1）的那一份」：
+    //   1. 手上留著的就是它 → 用它（和原本相同）；
+    //   2. 不是，但收包的環裡還查得到（被略過、被蓋掉、晚到的那一張，向量多半已經收到）→ 用環裡的；
+    //   3. 都沒有 → 這一張不補（那一格重複顯示真的影像，重投影照舊正確）。寧可停一格，不顯示推歪的畫面。
+    // 中間少一張時 client 手上的頭部轉動跨了 span 個週期，向量只跨主機的一個週期：算「同一塊內容在上一張的位置」時
+    // 轉動量照比例縮回一個週期（等速近似；差的是角加速度 × 一個週期，遠小於核對的容許差一格）。
+
+    enum class SrvRef : uint8_t {
+        None = 0,  ///< 沒有可以核對的參考：這一張不補
+        Cached,    ///< 手上留著的上一份就是主機的前一張
+        Ring,      ///< 從收包的環裡查到主機前一張的那一份
+    };
+
+    struct SrvPlan {
+        SrvRef ref = SrvRef::None;
+        bool extrapolate = false;  ///< 這一張可以用主機向量補
+        float turnScale = 0.0f;    ///< 核對時頭部轉動量要乘多少（把 client 兩張之間的轉動換成主機一個週期的）
+    };
+
+    /// 手上留著的上一份是不是「主機前一張」的（序號相鄰、網格相同）
+    inline bool srvCachedUsable(bool haveIndex, uint32_t index, bool cachedValid, uint32_t cachedIndex, bool sameGrid)
+    {
+        return haveIndex && cachedValid && sameGrid && index == cachedIndex + 1u;
+    }
+
+    /// @param span         pairSpan() 的結果（0＝這一組不能補）
+    /// @param cachedUsable srvCachedUsable() 的結果
+    /// @param ringUsable   環裡查得到主機前一張的向量（有資料、網格相同、不是 RESET）；cachedUsable 為真時不必查，傳 false
+    inline SrvPlan srvPlan(float span, bool cachedUsable, bool ringUsable)
+    {
+        SrvPlan p;
+        if (!(span > 0.0f)) {
+            return p;
+        }
+        p.ref = cachedUsable ? SrvRef::Cached : (ringUsable ? SrvRef::Ring : SrvRef::None);
+        p.extrapolate = p.ref != SrvRef::None;
+        p.turnScale = p.extrapolate ? 1.0f / (span > 1.0f ? span : 1.0f) : 0.0f;
+        return p;
+    }
+
     /// 主機協力向量的網格（兩眼並排、均勻空間；值×unit＝整張並排影像的 UV 位移，上一張的位置 − 這一張的位置 − 頭部轉動）
     struct MvGrid {
         const int16_t* vx = nullptr;
@@ -251,5 +418,44 @@ namespace xrsynth {
         }
         return dropped;
     }
+
+    // ---------------------------------------------------------------- §VR-MODES：這一格為什麼沒有補出來的影像
+
+    // 正在補幀、同一張真的影像卻又顯示了一格（xrrate::Window::bareRep）時，這一張「沒有補出來的那一半」的原因。
+    // 影像 render thread 在每一張影像上記一個、frame thread 在那一格讀；只用在 [VIPLE-VR-MODE] 每 10 秒那一行的分項，
+    // 不進任何判斷（使用者看到的都是「真的畫面多停一格」，照樣算停頓）。
+    //   Pending：補幀那一批還沒做完（影像到得晚、或補幀運算趕不上這一格）
+    //   Skipped：這一張決定不補——下一張已經在等（§VR-SYNTH-BUSY）或要用的 swapchain 影像剛被送出去（§VR-SWAP-REUSE）。
+    //            兩種都是影像擠在一起到
+    //   Vectors：要用 host 的協力向量，這一張的向量沒收到，或前一張的沒收到所以這一張沒得核對（§VR-SYNTH-SRVREF）
+    //   Other  ：其餘（兩張不連續、轉頭太多、暖機、host 表示這一張不給向量、上傳或 shader 失敗、這一張根本不能補）
+    enum class NoSynth : uint8_t { None = 0, Pending, Skipped, Vectors, Other };
+
+    // 補幀那一批做完之後、沒有補成（synthOk＝false）時的原因。wantsHostVectors＝這一場用 host 的向量；
+    // haveVectors＝這一張的向量查得到（不含 host 明說「這一張沒有」的標記）；repeatMarker＝這一張是 host 重送上一張
+    // （本來就沒有向量，不算沒收到）；noRef＝向量在、但沒有前一張的可以核對
+    constexpr NoSynth noSynthAfterPass(bool synthOk, bool wantsHostVectors, bool haveVectors, bool repeatMarker, bool noRef)
+    {
+        return synthOk ? NoSynth::None
+               : (wantsHostVectors && !repeatMarker && (!haveVectors || noRef)) ? NoSynth::Vectors
+                                                                               : NoSynth::Other;
+    }
+
+    // frame thread 的分項計數（每 10 秒印一次後歸零）
+    struct BareBy {
+        uint32_t vectors = 0, pending = 0, skipped = 0, other = 0;
+        void add(NoSynth why)
+        {
+            switch (why) {
+                case NoSynth::Vectors: ++vectors; break;
+                case NoSynth::Pending: ++pending; break;
+                case NoSynth::Skipped: ++skipped; break;
+                default: ++other; break;
+            }
+        }
+        // 「影像晚到」＝還沒做完＋決定不補
+        uint32_t late() const { return pending + skipped; }
+        uint32_t total() const { return vectors + pending + skipped + other; }
+    };
 
 }  // namespace xrsynth

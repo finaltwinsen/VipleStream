@@ -407,6 +407,7 @@ void XrVideo::destroySwapchainSet(SwapchainSet& s)
     }
     s.width = s.height = 0;
     s.pendingWait = -1;  // §REVIEW-1119：swapchain 拆掉之後不能再沿用上次沒等到的索引
+    s.reuse.reset(0);    // §VR-SWAP-REUSE
 }
 
 void XrVideo::destroyAllSwapchains()
@@ -1320,7 +1321,21 @@ bool XrVideo::renderNewFrame(AVFrame* frame, uint32_t mboxUs, bool immersive)
     };
     // 取一張 swapchain 影像並交給 libplacebo。OpenXR（Vulkan）：acquire 後彩色影像在 COLOR_ATTACHMENT_OPTIMAL，
     // release 前也要回到這個 layout
-    auto acquire = [&](pl_tex* texOut) {
+    // §VR-SWAP-REUSE（2026-12-05 晚）：補幀的配置下，拿到的這一張影像如果剛剛才可能被 xrEndFrame 送出去（兩張串流影像
+    // 擠在一起到時，3 張輪流的 swapchain 影像 2～5 ms 就輪回來），runtime 不會替我們擋（xrWaitSwapchainImage 從不等），
+    // 太早改寫的話那一格顯示的可能是新內容配舊姿態（推論，頭盔上還沒有證實）。補幀那一半在 acquire 之前就先看過
+    //（不夠久就不畫，見下面 §VR-SYNTH-BUSY 那一段）；真的那一半不能不畫，這裡只量測、不等。規則見 xrsynthguard.h
+    // lowerValid＝這張影像的下半是補出來的畫面；writesLower＝這一次連下半也要畫
+    auto reuseReleased = [&](bool lowerValid) { m_Sw.reuse.onRelease(nowUs(), lowerValid); };
+    auto reusePeriodUs = [&]() { return static_cast<uint32_t>(m_Grid.load(std::memory_order_relaxed) >> 32); };
+    // 量測：這一次改寫距離「最後一次可能被送出去」多久，分四級記（不到 0.5／0.75／1／1.25 個顯示週期）
+    auto reuseNoteGap = [&](uint64_t goneUs, uint32_t periodUs) {
+        const int c = xrsynth::SwapReuse::gapClass(goneUs, periodUs);
+        if (c < 4) {
+            m_ReuseGap[c].fetch_add(1, std::memory_order_relaxed);
+        }
+    };
+    auto acquire = [&](pl_tex* texOut, bool writesLower = false) {
         uint32_t idx = 0;
         // §REVIEW-1119：逾時時影像仍是 acquired。再 acquire 會拿到新索引，接下來的 wait 等的卻是較舊的那張，
         // 寫進 wrapped[新索引] 就和 wait／release 錯位。沿用同一個索引繼續等。
@@ -1367,10 +1382,32 @@ bool XrVideo::renderNewFrame(AVFrame* frame, uint32_t mboxUs, bool immersive)
                 std::lock_guard<std::mutex> lk(m_Ctx->queueMutex());
                 xrReleaseSwapchainImage(m_Sw.swapchain, &ri);
                 m_Sw.pendingWait = -1;
+                m_Sw.reuse.reset(m_Sw.wrapped.size());  // 這張沒畫就放掉了：紀錄從頭來
             }
             return false;
         }
         m_Sw.pendingWait = -1;
+        if (m_Sw.reuse.img.size() != m_Sw.wrapped.size()) {
+            m_Sw.reuse.reset(m_Sw.wrapped.size());
+        }
+        if (m_Config.synth) {
+            // 只量測、不等（複核後的決定）：在這裡等會把影像 render thread 佔住最長一個顯示週期——真的影像晚一格顯示，
+            // 等的時候再到的影像會在信箱裡被蓋掉（§VR-SYNTH-BUSY 就是為了避免這件事）。「送出後太快被改寫」本身還沒有
+            // 在頭盔上證實，不拿確定的延遲去換。這裡記下「照規則本來要等」的次數與最長要等多久（行尾的 reuseEarly）：
+            // 補幀那一半已經在 acquire 之前擋掉了，會記到這裡的是真的那一半（三張影像擠在一起）與輪流順序猜錯的時候。
+            // 配戴時如果還看得到整片錯位的那一格、次數又對得上這一欄，再做「補幀那一半用自己的一條 swapchain」
+            const uint32_t periodUs = reusePeriodUs();
+            const uint64_t tNow = nowUs();
+            reuseNoteGap(m_Sw.reuse.goneUs(static_cast<int>(idx), tNow, periodUs, writesLower), periodUs);
+            const uint32_t waitUs = m_Sw.reuse.waitUs(static_cast<int>(idx), tNow, periodUs, writesLower);
+            if (waitUs > 0) {
+                m_ReuseEarly.fetch_add(1, std::memory_order_relaxed);
+                if (waitUs > m_ReuseEarlyMaxUs.load(std::memory_order_relaxed)) {
+                    m_ReuseEarlyMaxUs.store(waitUs, std::memory_order_relaxed);
+                }
+            }
+        }
+        m_Sw.reuse.onAcquire(static_cast<int>(idx));
         pl_vulkan_release_params rp = {};
         rp.tex = m_Sw.wrapped[idx];
         rp.layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
@@ -1417,12 +1454,13 @@ bool XrVideo::renderNewFrame(AVFrame* frame, uint32_t mboxUs, bool immersive)
         pl_gpu_finish(g);
         return 1;
     };
-    auto releaseImage = [&]() {
+    auto releaseImage = [&](bool lowerValid = false) {
         XrSwapchainImageReleaseInfo ri = xrS<XrSwapchainImageReleaseInfo>(XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO);
         std::lock_guard<std::mutex> lk(m_Ctx->queueMutex());
         const uint64_t tr0 = nowUs();  // §VR-XRLOOP：這個呼叫本身花多久（前後各取一次時鐘，都在 queue 鎖內）
         xrReleaseSwapchainImage(m_Sw.swapchain, &ri);
         swm.relMaxUs = std::max(swm.relMaxUs, sat32(nowUs() - tr0));
+        reuseReleased(lowerValid);  // §VR-SWAP-REUSE
         const uint64_t no = m_ReleaseNo.fetch_add(1, std::memory_order_relaxed) + 1;
         if (m_CurSlot >= 0) {
             m_RingRel[m_CurSlot].store(no, std::memory_order_relaxed);  // §VR-BUFFER
@@ -1603,7 +1641,7 @@ bool XrVideo::renderNewFrame(AVFrame* frame, uint32_t mboxUs, bool immersive)
     }
     if (holdN > 0) {
         pl_tex tex2 = nullptr;
-        if (!acquire(&tex2)) {
+        if (!acquire(&tex2, true)) {
             m_LastExtMvValid = false;
             m_ExtMvHoldCount = 0;
             pl_unmap_avframe(g, &mapped);
@@ -1645,8 +1683,10 @@ bool XrVideo::renderNewFrame(AVFrame* frame, uint32_t mboxUs, bool immersive)
         const uint64_t tGpuEnd = nowUs();
         pl_unmap_avframe(g, &mapped);
         av_frame_free(&frame);
-        const uint64_t releaseNo = releaseImage();
+        const uint64_t releaseNo = releaseImage(r2 && synthOk);
         const uint64_t tPub = nowUs();
+        m_NoSynthWhy.store(static_cast<uint8_t>(r2 && synthOk ? xrsynth::NoSynth::None : xrsynth::NoSynth::Other),
+                           std::memory_order_relaxed);
         if (fin2 >= 0) {
             std::lock_guard<std::mutex> lk(m_SwMutex);
             if (r2) {
@@ -1888,6 +1928,9 @@ bool XrVideo::renderNewFrame(AVFrame* frame, uint32_t mboxUs, bool immersive)
         // hasMeta／meta 已在函式開頭查好，跟著這張影像一起發布
         av_frame_free(&frame);
     }
+    // §VR-MODES：這一張發布之後、補出來的那一半做好之前，frame thread 輪到第二格就是「還沒做完」；這一張不能補就是「其他」
+    const uint32_t srvNoRefBefore = m_SrvNoRef.load(std::memory_order_relaxed);
+    m_NoSynthWhy.store(static_cast<uint8_t>(doSynth ? xrsynth::NoSynth::Pending : xrsynth::NoSynth::Other), std::memory_order_relaxed);
 
     if (m_Config.atomicPublish) {
         // §VR-LATCH-RELATCH：release 與發布放進同一段 queue 鎖。原本 release 之後、發布之前有一小段空窗——frame thread
@@ -1897,6 +1940,7 @@ bool XrVideo::renderNewFrame(AVFrame* frame, uint32_t mboxUs, bool immersive)
         std::lock_guard<std::mutex> q(m_Ctx->queueMutex());
         const uint64_t tr0 = nowUs();  // §VR-XRLOOP：release 這個呼叫本身花多久（「之後」的時刻就用下面的 tPub）
         xrReleaseSwapchainImage(m_Sw.swapchain, &ri);
+        reuseReleased(false);  // §VR-SWAP-REUSE（補幀的配置不走這一段）
         const uint64_t releaseNo = m_ReleaseNo.fetch_add(1, std::memory_order_relaxed) + 1;
         if (m_CurSlot >= 0) {
             m_RingRel[m_CurSlot].store(releaseNo, std::memory_order_relaxed);  // §VR-BUFFER
@@ -1989,6 +2033,19 @@ bool XrVideo::renderNewFrame(AVFrame* frame, uint32_t mboxUs, bool immersive)
             pl_unmap_avframe(g, &mapped);
             av_frame_free(&frame);
             m_SynthBusySkip.fetch_add(1, std::memory_order_relaxed);
+            m_NoSynthWhy.store(static_cast<uint8_t>(xrsynth::NoSynth::Skipped), std::memory_order_relaxed);
+            return true;
+        }
+        // §VR-SWAP-REUSE：補幀那一半要用的下一張 swapchain 影像，剛剛才可能被送出去（兩張串流影像擠在一起到）→ 這一張
+        // 不補，那一格重複顯示真的。不可以拿了再等：這條執行緒被佔住，下一張真的影像會跟著晚。下一張照 §VR-SYNTH-GAP 補
+        const int nextIdx = m_Sw.reuse.predictNext();
+        const uint64_t tNow = nowUs();
+        if (nextIdx >= 0 && m_Sw.reuse.waitUs(nextIdx, tNow, reusePeriodUs(), true) > 0) {
+            reuseNoteGap(m_Sw.reuse.goneUs(nextIdx, tNow, reusePeriodUs(), true), reusePeriodUs());
+            pl_unmap_avframe(g, &mapped);
+            av_frame_free(&frame);
+            m_ReuseSkip.fetch_add(1, std::memory_order_relaxed);
+            m_NoSynthWhy.store(static_cast<uint8_t>(xrsynth::NoSynth::Skipped), std::memory_order_relaxed);
             return true;
         }
     }
@@ -1998,9 +2055,10 @@ bool XrVideo::renderNewFrame(AVFrame* frame, uint32_t mboxUs, bool immersive)
     pl_tex tex2 = nullptr;
     bool synthOk = false;
     VIPLE_VR_FRAME_META synthMeta = {};
-    if (!acquire(&tex2)) {
+    if (!acquire(&tex2, true)) {
         pl_unmap_avframe(g, &mapped);
         av_frame_free(&frame);
+        m_NoSynthWhy.store(static_cast<uint8_t>(xrsynth::NoSynth::Other), std::memory_order_relaxed);
         std::lock_guard<std::mutex> lk(m_StatsMutex);
         // §REVIEW-1119：第二次 acquire 逾時也走這條提早返回，等待時間同樣要寫進統計。
         flushSwLocked();
@@ -2069,7 +2127,12 @@ bool XrVideo::renderNewFrame(AVFrame* frame, uint32_t mboxUs, bool immersive)
     const uint64_t tSynthEnd = nowUs();
     pl_unmap_avframe(g, &mapped);
     av_frame_free(&frame);
-    const uint64_t releaseNo2 = releaseImage();
+    // §VR-MODES：沒補成的原因——host 的向量沒到（這一張的，或前一張的所以沒得核對）還是別的
+    m_NoSynthWhy.store(static_cast<uint8_t>(xrsynth::noSynthAfterPass(
+                           r2 && synthOk, m_Config.gameMv && serverMvOnly(), m_CurExtMv != nullptr && !m_CurExtMv->hostOffMarker,
+                           m_CurIsRepeat, m_SrvNoRef.load(std::memory_order_relaxed) != srvNoRefBefore)),
+                       std::memory_order_relaxed);
+    const uint64_t releaseNo2 = releaseImage(r2 && synthOk);
     // §REVIEW-1119：fin2==0 是 hold 失敗但 pl_gpu_finish 已等完，影像畫好了。只在 fin2>0 才更新的話，
     // releaseNo 停在上一張，和 m_ReleaseNo 差 1。fin2<0 已在上面 wedged 返回。
     // r2 為假時 release 已經做了，合成器顯示的是這張；releaseNo 不跟著走，每一格都會被算成姿態錯配。
@@ -2387,6 +2450,9 @@ bool XrVideo::current(Current* out)
                 }
             }
             m_SynthShown.fetch_add(1, std::memory_order_relaxed);
+        }
+        else {
+            out->noSynthWhy = m_NoSynthWhy.load(std::memory_order_relaxed);  // §VR-MODES：這一格重複顯示真的那一半
         }
     }
     if (BitstreamDump::isEnabled()) {
@@ -3530,8 +3596,11 @@ bool XrVideo::synthFlowForFrame(bool smallOk, bool hasMeta, const VIPLE_VR_FRAME
     return true;
 }
 
-bool XrVideo::uploadServerMv(const vrgamemv::Frame& f, const float d[4], const float centre[4], int refW)
+bool XrVideo::uploadServerMv(const vrgamemv::Frame& f, const float d[4], const float centre[4], int refW, bool* noRef)
 {
+    if (noRef != nullptr) {
+        *noRef = false;
+    }
     if (m_ExtMvFailed || m_Vulkan == nullptr || m_Vulkan->gpu == nullptr) {
         return false;
     }
@@ -3564,11 +3633,26 @@ bool XrVideo::uploadServerMv(const vrgamemv::Frame& f, const float d[4], const f
     // 背景、重複的圖樣）。和上一張收到的那一份核對（規則同 kFlowFilterBody，見 xrsynthguard.h），不一致的格當成 0。
     // 只在「上一份就是上一張影像的」而且兩張影像相鄰時核對（頭部轉動 d 才對得上）；其餘情況照舊全部採用。
     // 在 CPU 做：只有非零的格要算（通常幾個百分點），1/8 網格一張不到 0.2 ms。
+    // §VR-SYNTH-SRVREF（2026-12-05 晚）：參考的那一份＝主機前一張（序號少 1）的向量。手上留著的不是它（上一張被略過、
+    // 被蓋掉、向量晚到）就到收包的環裡查；都沒有就不補這一張（規則與量測見 xrsynthguard.h）。原本這幾種情況是不核對、
+    // 整份照推，配錯的格（球網這類重複的圖樣）在那一格被推碎。
     bool check = false;
     uint32_t dropped = 0;
-    if (d != nullptr && centre != nullptr && m_SrvPrevValid && m_HaveExtMvFrameIndex && m_PairSpan == 1.0f &&
-        m_ExtMvFrameIndex == m_SrvPrevIndex + 1u && m_SrvPrevW == gw && m_SrvPrevH == gh && m_SrvPrevVx.size() >= cells &&
-        m_SrvPrevVy.size() >= cells) {
+    const bool cachedUsable = xrsynth::srvCachedUsable(m_HaveExtMvFrameIndex, m_ExtMvFrameIndex, m_SrvPrevValid, m_SrvPrevIndex,
+                                                       m_SrvPrevW == gw && m_SrvPrevH == gh && m_SrvPrevVx.size() >= cells &&
+                                                           m_SrvPrevVy.size() >= cells);
+    std::shared_ptr<const vrgamemv::Frame> ringPrev;
+    if (!cachedUsable && d != nullptr && centre != nullptr && m_HaveExtMvFrameIndex && m_ExtMvFrameIndex != 0u && m_PairSpan > 0.0f) {
+        ringPrev = vrgamemv::Ring::instance().lookup(m_ExtMvFrameIndex - 1u);
+        if (ringPrev && (ringPrev->repeatMarker || ringPrev->hostOffMarker || !ringPrev->serverAssist || !ringPrev->headRotSubtracted ||
+                         ringPrev->reset() || ringPrev->gridW != gw || ringPrev->gridH != gh || ringPrev->vx.size() < cells ||
+                         ringPrev->vy.size() < cells)) {
+            ringPrev.reset();
+        }
+    }
+    const xrsynth::SrvPlan plan = (d != nullptr && centre != nullptr) ? xrsynth::srvPlan(m_PairSpan, cachedUsable, ringPrev != nullptr)
+                                                                      : xrsynth::SrvPlan{};
+    if (plan.extrapolate) {
         xrsynth::MvGrid cg;
         cg.vx = f.vx.data();
         cg.vy = f.vy.data();
@@ -3576,13 +3660,22 @@ bool XrVideo::uploadServerMv(const vrgamemv::Frame& f, const float d[4], const f
         cg.h = gh;
         cg.unit = scale;
         xrsynth::MvGrid pg = cg;
-        pg.vx = m_SrvPrevVx.data();
-        pg.vy = m_SrvPrevVy.data();
-        pg.unit = m_SrvPrevUnit;
+        if (plan.ref == xrsynth::SrvRef::Cached) {
+            pg.vx = m_SrvPrevVx.data();
+            pg.vy = m_SrvPrevVy.data();
+            pg.unit = m_SrvPrevUnit;
+        }
+        else {
+            pg.vx = ringPrev->vx.data();
+            pg.vy = ringPrev->vy.data();
+            pg.unit = (1.0f / static_cast<float>(1u << vrgamemv::kUvScaleLog2)) *
+                      static_cast<float>(std::clamp<int>(ringPrev->frameStep, 1, 4));
+            m_SrvRingRef.fetch_add(1, std::memory_order_relaxed);
+        }
         xrsynth::HeadTurn turn;
-        turn.w[0] = 2.0f * d[0];
-        turn.w[1] = 2.0f * d[1];
-        turn.w[2] = 2.0f * d[2];
+        turn.w[0] = 2.0f * d[0] * plan.turnScale;
+        turn.w[1] = 2.0f * d[1] * plan.turnScale;
+        turn.w[2] = 2.0f * d[2] * plan.turnScale;
         turn.tanW = std::max(0.5f, m_FovTanW.load(std::memory_order_relaxed));
         turn.tanH = std::max(0.5f, m_FovTanH.load(std::memory_order_relaxed));
         turn.cx[0] = centre[0];
@@ -3606,6 +3699,14 @@ bool XrVideo::uploadServerMv(const vrgamemv::Frame& f, const float d[4], const f
     m_SrvPrevUnit = scale;
     m_SrvPrevIndex = m_ExtMvFrameIndex;
     m_SrvPrevValid = m_HaveExtMvFrameIndex;
+    if (!check) {
+        // §VR-SYNTH-SRVREF：沒有核對過的向量不拿來補。這一份已經留給下一張核對；貼圖不必上傳
+        m_SrvNoRef.fetch_add(1, std::memory_order_relaxed);
+        if (noRef != nullptr) {
+            *noRef = true;
+        }
+        return false;
+    }
     for (size_t i = 0; i < cells; ++i) {
         const int16_t vx = f.vx[i];
         const int16_t vy = f.vy[i];
@@ -3677,7 +3778,17 @@ bool XrVideo::tryFastServerMv(bool hasMeta, const VIPLE_VR_FRAME_META& meta, int
         *skipLocal = true;
         return false;
     }
-    if (!uploadServerMv(*m_CurExtMv, d, centre, refW)) {
+    bool noRef = false;
+    if (!uploadServerMv(*m_CurExtMv, d, centre, refW, &noRef)) {
+        if (noRef) {
+            // §VR-SYNTH-SRVREF：這一份沒有主機前一張的向量可以核對 → 這一張不補（那一格重複顯示真的影像）。
+            // 不退回頭盔自己估：那一條在這種時候同樣沒有上一張可以比（縮圖只在沒有主機向量的張才畫）
+            stats.noteFallback(vrgamemv::Fallback::Cadence);
+            m_PairSpan = 0.0f;
+            m_PrevThumbsGray = grayThumbs;
+            *skipLocal = true;
+            return false;
+        }
         stats.noteFallback(vrgamemv::Fallback::Upload);
         if (serverMvOnly()) {
             *skipLocal = true;
@@ -6224,6 +6335,8 @@ std::function<std::string()> XrVideo::takeStatsDeferred()
         uint64_t received = 0, drawn = 0, overwritten = 0, renderErrors = 0, stallDropped = 0, noMetaDropped = 0;
         uint64_t synthDrawn = 0, synthShown = 0;
         uint32_t synthGap = 0, synthGapUnchecked = 0, synthBusySkip = 0, synthTemporal = 0, srvTemporalDrop = 0;  // §VR-SYNTH-GAP／BUSY／TEMPORAL
+        uint32_t srvNoRef = 0, srvRingRef = 0;  // §VR-SYNTH-SRVREF
+        uint32_t reuseEarly = 0, reuseEarlyMaxUs = 0, reuseSkip = 0, reuseGap[4] = {};  // §VR-SWAP-REUSE
         bool synth = false, synthFailed = false, jitter = false;
         const char* mode = "";
         uint32_t w = 0, h = 0;
@@ -6277,6 +6390,14 @@ std::function<std::string()> XrVideo::takeStatsDeferred()
             snap->synthBusySkip = m_SynthBusySkip.exchange(0, std::memory_order_relaxed);
             snap->synthTemporal = m_SynthTemporal.exchange(0, std::memory_order_relaxed);
             snap->srvTemporalDrop = m_SrvTemporalDrop.exchange(0, std::memory_order_relaxed);
+            snap->srvNoRef = m_SrvNoRef.exchange(0, std::memory_order_relaxed);
+            snap->srvRingRef = m_SrvRingRef.exchange(0, std::memory_order_relaxed);
+            snap->reuseEarly = m_ReuseEarly.exchange(0, std::memory_order_relaxed);
+            snap->reuseEarlyMaxUs = m_ReuseEarlyMaxUs.exchange(0, std::memory_order_relaxed);
+            snap->reuseSkip = m_ReuseSkip.exchange(0, std::memory_order_relaxed);
+            for (int c = 0; c < 4; c++) {
+                snap->reuseGap[c] = m_ReuseGap[c].exchange(0, std::memory_order_relaxed);
+            }
         }
         if (snap->jitter) {
             snap->jit.swap(m_JitUs);
@@ -6325,9 +6446,17 @@ std::function<std::string()> XrVideo::takeStatsDeferred()
             // 行尾新增（前面的欄位不動）：gap＝中間少一張仍然補了的張數、gapNoRef＝少一張但沒有上一張的位移場可以核對所以沒補、
             // busySkip＝下一張已經在等所以沒畫補出來那一半的張數、tCheck＝位移場和上一張核對過的張數、
             // srvDrop＝主機向量被核對掉的格數（頭盔自己估的在 shader 裡做，沒有格數）
-            out += QStringLiteral(" | synth gap=%1 gapNoRef=%2 busySkip=%3 tCheck=%4 srvDrop=%5")
+            // §VR-SYNTH-SRVREF（行尾再新增）：srvNoRef＝主機向量沒有前一張的可以核對所以沒補的張數、
+            // srvRingRef＝參考的那一份是從收包的環裡查到的張數（上一張被略過、被蓋掉或向量晚到）
+            // §VR-SWAP-REUSE（行尾再新增）：reuseSkip＝補幀那一半要用的 swapchain 影像太快輪回來所以沒補的張數、
+            // reuseEarly＝拿到影像時不到一個顯示週期、但照樣畫了的次數／離一個顯示週期最多還差多久（µs；沒有處理，只量測：
+            // 真的那一半與輪流順序猜錯的時候）、reuseGap＝要改寫的那一塊距離「最後一次可能被送出去」
+            // 不到 0.5／0.75／1／1.25 個顯示週期的次數（處理之前量的；前三級的總和＝reuseSkip＋reuseEarly）
+            out += QStringLiteral(" | synth gap=%1 gapNoRef=%2 busySkip=%3 tCheck=%4 srvDrop=%5 srvNoRef=%6 srvRingRef=%7 reuseSkip=%8 reuseEarly=%9/%10us")
                        .arg(d.synthGap).arg(d.synthGapUnchecked).arg(d.synthBusySkip).arg(d.synthTemporal).arg(d.srvTemporalDrop)
+                       .arg(d.srvNoRef).arg(d.srvRingRef).arg(d.reuseSkip).arg(d.reuseEarly).arg(d.reuseEarlyMaxUs)
                        .toStdString();
+            out += QStringLiteral(" reuseGap=%1,%2,%3,%4").arg(d.reuseGap[0]).arg(d.reuseGap[1]).arg(d.reuseGap[2]).arg(d.reuseGap[3]).toStdString();
         }
         return out;
     };

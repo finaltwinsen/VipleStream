@@ -575,6 +575,84 @@ VR 相關 tag 只在 VR session 出現：client 帶 `--display-target pcvr`，�
     降到 22 格以下、而且有 3 個新視窗後印 `host is producing frames again (…)`。
   - 已知限制：跨 5 秒視窗邊界的那一段分不出是不是 host，照舊算網路（可能記一次斷流，只影響試升）。
 
+#### `[VIPLE-VR-MODE]` —— 自動場次的模式表（§VR-MODES，2026-12-05；12-06 加行尾欄位與三種新訊息）
+
+只有 client 印（Steam Frame／模擬頭盔的 VR 場次、設定是「自動」、而且 host 回了更新率的查詢）。模式＝`<面板 Hz>/<串流 fps>`，
+半速補幀寫成 `144/72+synth`、半速不補幀 `144/72 plain`。規則與量測在 `docs/steam_frame_client.md` §16；
+面板與 host 更新率切換的細節仍在 `[VIPLE-VR-HZ]`，分頻的要求在 `[VIPLE-VR-RATE]`。
+
+```
+[VIPLE-VR-MODE] modes for this session (best first): 144/144 > 120/120 > 144/72+synth > 90/45+synth | session 144.0 Hz, panel can switch=1, frame synthesis=1, host half rate=1, host vectors follow the refresh rate=1
+                                                                 ← 這一場用得到的模式（能力變了會再印一次）。行尾可能有「; dev schedule - automatic decisions are off」
+[VIPLE-VR-MODE] <from> -> <to> (<原因>[, during the trial of the higher mode: straight back]): <訊號>, encoder QP <a> -> predicted <b>; panel changes|no panel change; <from> not retried for <N> s
+                                                                 ← 往下的決定。原因：repeated frames（1:1：晚到的格）／visible stalls while synthesizing（補幀：長停頓或沒有補幀的格）／
+                                                                    headset cannot keep up／picture quality too low。訊號：1:1 是「short repeats last 15 s=N (headset N)」；
+                                                                    補幀是「last 15 s: long holds=N, slots with no synthesized frame=N (late repeats N, not judged)」
+[VIPLE-VR-MODE] <from> -> <to> (calm and quality has headroom, trying the next mode up): last 30 s calm (<訊號>), worst encoder QP <a> -> predicted <b>; …; back to <from> directly if it does not hold
+                                                                 ← 試升。之後 30 秒（不換面板）／60 秒（換面板）是試升期
+[VIPLE-VR-MODE] <from> -> <to> (stepping down did not improve the picture, back to the previous mode): encoder QP <a> before the step, <b> after <N> s (needs to be at least 1.5 better); …; picture quality no longer moves the mode down in this session
+                                                                 ← 12-06：因畫質往下的那一步到位約 20 秒後 QP 沒有變好——回原模式，這一場停用「畫質往下」。
+                                                                    同一刻 [VIPLE-VR-HZ] 會寫成「trying a higher rate」（它只認得那幾個原因），以這一行為準
+[VIPLE-VR-MODE] the step down for picture quality helped: encoder QP <a> -> <b> after <N> s at <mode>
+                                                                 ← 12-06：同一個核對、通過
+[VIPLE-VR-MODE] first window after the panel change is not judged (the host is still re-locking its frame timing): rep=N holds=N bare=N stalls=N (<N> skipped this session)
+                                                                 ← 12-06：面板換過之後第一個算數的 5 秒視窗不拿來判斷（host 換更新率後約 10 秒在重新鎖定節拍）。每次換面板一行
+[VIPLE-VR-MODE] step: refresh rate <a> -> <b> Hz at div=<n> (towards <mode>)[ - not started (busy or not possible); will retry]
+[VIPLE-VR-MODE] step: stream divider <a> -> <b> at <Hz> Hz (towards <mode>)[ - not queued (busy or refused); will retry]
+                                                                 ← 一次切換的每一步（兩樣都要換時有兩行）
+[VIPLE-VR-MODE] switched to <mode> (<原因>) in <ms> ms, panel changed|no panel change; this session downs=N ups=N probeFails=N panel switches=N cheap switches=N
+                                                                 ← 到位。括號裡是 the higher mode did not hold, back to the previous one 時＝試升失敗
+[VIPLE-VR-MODE] switch to <mode> did not complete in 60 s: staying at <Hz> Hz div=<n>      ← 一次切換沒走完，以實際的狀態為準
+[VIPLE-VR-MODE] at the lowest mode <mode> and it is still not holding (…): nothing below, staying (<N> times this session)   ← 在底還撐不住；每分鐘最多一行
+[VIPLE-VR-MODE] the panel refresh rate was changed on the headset to <Hz> Hz: keeping it for this session   ← 使用者自己在頭盔上改了更新率：這一場不再換面板
+[VIPLE-VR-MODE] dev schedule step <i>/<n> at <s> s: <Hz> Hz div=<n> -> started|skipped (already there) (…)   ← --vr-test-panel-hz
+[VIPLE-VR-MODE] 10s mode=<mode> (<i> of <n>)[ (switching)] actual=<Hz> Hz div=<n> qp5s=<QP> win5s rep=N holds=N bare=N stalls=N | downs=N ups=N probeFails=N bottomHolds=N panelSwitches=N cheapSwitches=N stepFails=N lastSwitch=<ms> ms probing=0|1 | bareBy10s vectors=N pending=N skipped=N other=N | panelSkips=N qualityDown=on|checking|off qualityReverts=N
+```
+
+每 10 秒那一行的欄位：
+
+| 欄位 | 意思 |
+|---|---|
+| `mode`、`(i of n)`、`(switching)` | 目標模式、它在這一場的模式裡排第幾、是不是正在切換 |
+| `actual`、`div` | host 現在的串流更新率與已套用的分頻（切換途中和 `mode` 不同） |
+| `qp5s` | 模式表最近一個視窗的編碼器平均 QP（host 每秒回報；剛切換完的 5 秒不算，那時印 0.0） |
+| `win5s rep` | 最近一個 5 秒視窗的晚到的格（預期外的重複格）。1:1 的模式用它判斷；補幀的模式不看 |
+| `win5s holds` | 同一個視窗裡一張影像多停 ≥ 4 格的段數。補幀的模式用它判斷（15 秒 15 段） |
+| `win5s bare` | 同一個視窗裡正在補幀、卻沒有補出來的影像可顯示的格（真的畫面多停一格）。補幀的模式用它判斷（15 秒 45 格）。長停頓裡只數前幾格 |
+| `win5s stalls` | 同一個視窗的斷流次數（≥ 3 次的視窗不拿來判斷） |
+| `downs`／`ups`／`probeFails`／`bottomHolds` | 這一場往下、試升、試升失敗、在底仍撐不住的次數 |
+| `panelSwitches`／`cheapSwitches`／`stepFails`／`lastSwitch` | 換面板的切換、不換面板的切換、沒走完的切換、最近一次切換花多久 |
+| `probing` | 1＝在試升期內 |
+| `bareBy10s`（12-06） | 最近 **10 秒**沒有補幀可顯示的格，分原因。`vectors`＝host 的協力向量沒到（這一張的沒收到，或前一張的沒收到所以這一張沒得核對）；`pending`＝補幀那一批還沒做完（影像到得晚、或運算趕不上這一格）；`skipped`＝影像擠在一起到所以這一張決定不補（`[VIPLE-XR] 10s video` 的 `busySkip`／`reuseSkip`）；`other`＝其餘（兩張不連續、轉頭太多、暖機、host 表示這一張不給向量、上傳或 shader 失敗）。`pending`＋`skipped`＝因影像晚到。**只給人看、不進判斷**。每一格都數，所以和 `win5s bare`（只有最近 5 秒、長停頓只數前幾格）不會相同 |
+| `panelSkips`（12-06） | 換面板後沒拿來判斷的視窗數（累計） |
+| `qualityDown`（12-06） | `on`＝畫質可以讓模式往下；`checking`＝剛因畫質往下、正在等核對；`off`＝核對不過，這一場不再因畫質往下 |
+| `qualityReverts`（12-06） | 畫質往下沒有用而回原模式的次數 |
+
+注意：`win5s` 的三個數字是 AutoRate 最近結算的那個視窗，切換途中或剛切換完時是切換前（或切換中）的視窗——模式表不拿那幾個判斷。
+`(switching)` 那一行與緊接在 `switched to` 之後的那一行不要拿來算各模式的平均。
+
+#### `[VIPLE-XR] 10s video` 行尾（§VR-SYNTH-SRVREF、§VR-SWAP-REUSE，2026-12-06；只有補幀的配置才有 `| synth …` 這一段）
+
+```
+[VIPLE-XR] 10s video … | synth gap=N gapNoRef=N busySkip=N tCheck=N srvDrop=N srvNoRef=N srvRingRef=N reuseSkip=N reuseEarly=N/<µs>us reuseGap=a,b,c,d
+```
+
+| 欄位 | 意思 |
+|---|---|
+| `srvNoRef` | host 的協力向量在、但沒有 host 前一張的向量可以核對，所以這一張沒補的張數（那一格重複顯示真的影像） |
+| `srvRingRef` | 核對用的那一份是從收包的環裡查回來的張數（上一張被略過、被蓋掉、或它的向量晚到） |
+| `reuseSkip` | 補幀那一半要用的 swapchain 影像距離「最後一次可能被送出去」不到一個顯示週期，所以這一張沒補的張數（§VR-SWAP-REUSE 的規則動作的次數） |
+| `reuseEarly=N/<µs>us` | 真的那一半拿到影像時同樣不到一個顯示週期、但照樣畫了的次數／離一個顯示週期最多還差幾 µs。只量測、沒有處理 |
+| `reuseGap=a,b,c,d` | 要改寫的那一塊距離「最後一次可能被送出去」不到 0.5／0.75／1／1.25 個顯示週期的次數（各級不重疊；規則動作之前量的）。`a+b+c`＝`reuseSkip`＋`reuseEarly`；`d` 是差一點就會踩到的 |
+
+怎麼讀（§VR-SWAP-REUSE 是「帶量測的試驗性規則」，根因——swapchain 影像送出後太快被改寫——還沒有證實）：
+
+- 半速＋補幀的場次這幾欄整場都是 0 → 這一場沒有走補幀的配置，或影像從來沒有擠在一起到；先看 `synth drawn` 是不是有數字。
+- 配戴時「一兩秒閃一格、位移很多」消失，而 `reuseSkip` 每 10 秒幾十 → 推論成立；`reuseEarly` 不為 0 而且還看得到殘留 → 是三張擠在一起的那一種，
+  要改成補幀那一半用自己的一條 swapchain。
+- 閃格還在，`reuseGap` 前三級與 `reuseEarly` 都接近 0 → 不是這個原因。
+- `synth drawn` 比沒有這條規則時每 10 秒少超過一百 → 規則放掉太多補幀，門檻要往下調或改做獨立 swapchain。
+
 #### `[VIPLE-VR-RSCALE]` —— 依實測自動調整算圖比例（§VR-RSCALE-AUTO，2026-12-02）
 
 server 量到遊戲撐不住這一場的目標幀率（落後格數、沒交新畫格的比例）時，把「這款遊戲的建議算圖比例」降一階並記住；
@@ -2874,3 +2952,62 @@ host `Sunshine/src/tailscale_path.cpp`；client `backend/tailscalepath.cpp`
 - `[VIPLE-VR-LINUX] bitrate reconfigured A -> B kbps`／`pinned HEVC level_idc=…`（Linux host，Info）：Linux VR 的碼率改變真的送進編碼器了。
 - `[VIPLE-VR-RATE] request … headset cannot keep up (frames arrive but are shown late)`（client）：數的是「影像到了、但趕不上自己那一格顯示」，
   解碼之後才卡住也算；行尾的 `next try after N s` 是這個原因真正的等待時間（頭盔端跟不上是 300 秒）。
+
+### 2026-12-05～06 新增：§VR-LIST-FRESH（app 清單跟著 Steam 更新、純 VR 遊戲不走平面串流）
+只在 `vr_pcvr = enabled` 的 Windows host 有；判斷的純函式在 `Sunshine/src/vr/vr_list_fresh.h`，讀檔與重建在 `process.cpp`。
+- host `[VIPLE-VR-LIST] app=<appid> "<名稱>" is VR Only in the store but not in steamapps.vrmanifest yet: listed as a VR game`（Info）：
+  剛裝好、SteamVR 還沒啟動過的 VR 遊戲（Steam 只在 SteamVR 啟動時重寫 vrmanifest）。先列成 VR 遊戲，VR 啟動走 `steam://rungameid/<id>`；
+  vrmanifest 補上之後這一行不再出現。每次重建清單各印一次。
+- host `[VIPLE-VR-LIST] Steam library changed (vrManifest +a/-b installed +c/-d storeVrOnly +e/-f first=<appid>): rebuilding the app list`（Info）：
+  編排器的維護迴圈發現 Steam 的狀態跟清單建立時不同，重建清單。三組數字＝vrmanifest、已安裝的遊戲、「只靠商店認出是 VR Only」的遊戲
+  各多了／少了幾筆；`first=` 是第一筆不同的 app id。vrmanifest 或已安裝清單整份變空當成這一次讀不到，不重建、也不印。
+- host `[VIPLE-VR-LIST] the app list was not rebuilt from the Steam state seen a moment ago (parse failed or the state changed again)`（Warning）：
+  重建時 apps.json 解析失敗，或解析期間 Steam 的狀態又變了。同一個狀態不會重試；狀態再變時會再比一次。
+- host `[VIPLE-VR-LIST] Steam library check failed[: <原因>]`（Warning）：比對時丟出例外，這一輪跳過，清單不變。
+- host `[VIPLE-VR-LIST] refused flat launch of a VR-only game "<名稱>" (Steam app <appid>): the client's app list is probably out of date`（Warning）：
+  沒帶 VR 參數的 `/launch` 指到純 VR 遊戲，拒絕。client 收到 HTTP 狀態 400、`status_message` 以 `VR_NEEDS_VR_CLIENT` 開頭
+  （`VIPLE_VR_ERR_NEEDS_VR_CLIENT`；後面接 `"<名稱>" is a VR-only game. Refresh the app list and start it in VR from a headset`）。
+  「SteamVR Home」之類只在 VR 清單出現的項目用同一個錯誤碼、不印這一行（訊息是 `… needs a VR client (launch with vr=1)`，M1b 就有）。
+- host `[VIPLE-VR-LIST] refused flat resume of a VR-only <game|entry> "<名稱>" (Steam app <appid>)`（Warning，2.0.436 起）：
+  沒帶 VR 參數的 `/resume` 要接手一個還在跑的純 VR 遊戲（`game`）或只在 VR 清單出現的項目（`entry`：SteamVR Home、VR Network Test），拒絕；
+  同樣是 400 `VR_NEEDS_VR_CLIENT`（`… is running as a VR-only game. Resume it in VR from a headset, or quit it first`）。
+  會走到的情況：VR 場次斷線後遊戲還在跑，同一台裝置、管理者、或擁有權已被閒置看門狗放掉之後的任何裝置用平面 client 按「繼續」。
+  VR 場次還在進行時別台裝置在更前面就被 `VR_BUSY` 擋掉，不會印這一行。
+- 拒絕的條件和平面清單藏不藏是同一個（`vr::list_fresh::flat_request_blocked` → `flat_blocked`）：vrmanifest 裡而且商店分類是 VR Only 的、
+  只靠商店認出來的。商店分類還沒查到的 vrmanifest 遊戲、使用者自己設的 `vr_shortcuts`（UEVR 之類）不擋。
+- host `[VIPLE-VR-UNIFY] apps total=<n> vrOnly=<n> vrOptional=<n> unknownCats=<n> vrList=<0|1> hiddenVrOnly=<n>`（Info）：
+  `/applist` 回了什麼，數字有變才印（client 每 30 秒抓一次）。`total`＝回給這個 client 的筆數；`vrOnly`／`vrOptional`＝標成 `<VrKind>only`／
+  `optional` 的筆數；`unknownCats`＝商店分類還沒查到的 vrmanifest 遊戲（先當 optional）；`vrList`＝這一次是不是 VR 清單（`/applist?vr=1`
+  而且 PCVR 可用）；`hiddenVrOnly`＝平面清單（`vrList=0`）因為是純 VR 而沒列出來的筆數，VR 清單恆為 0。
+  同一台 host 平面與 VR client 輪流抓清單時這一行會交替出現，是正常的。
+
+### 2026-12-06 新增：§VR-ABR-WAN-HITCH（外地全速場：依每秒幾張幀要等補包或救不回來擋碼率回升）
+只在外地規則（`remote`）的 PCVR 場次有；區網、平面串流、沒有回報的 client 這些欄位不出現或恆為 0，決定和以前相同。
+數的是 host 自己看得到的兩種事件：補包一輪（`[VIPLE-VR-REPAIR]` 的一次 nack）＋一筆不是斷訊的 `[VIPLE-VR-LOSS]` 回報，各算一張幀。
+client 早問、重問的補包也會被算進去（`pacing auto: on` 的視窗會偏高）。
+- `[VIPLE-VR-ABR-FAST] 10s: … feel=… hitch=<r>+<own>/s lossFloor=…`：`r`＝最近 8 秒平均每秒幾張幀要等補包或救不回；`own`＝已經判定成
+  「這條線路本來就有、跟碼率無關」的每秒次數（以 300 秒的時間常數衰減；之後有一刀靠次數判成有效就歸零）。停止回升的門檻是 `own + 2.5`、
+  回到 `own + 2.0` 以下解除；到 `own + 1.25` 起回升放慢到每秒 0.5%（`own` 不是 0、次數仍超過 1.25 時每秒 2%）。
+  12-05 一晚的數字：半速 72 Hz 0.8～1.9、全速 12.5 Mbps 2.0～3.4、19 Mbps 以上 4～7。
+- 同一行的 `block=hitch`：現在是這個量擋著回升（`block=` 原有的值是 `delay|decode|repair|quality|none`）。在保底（`lossFloor=`）以下、
+  沒有排隊證據時不擋。擋了 20 秒仍然沒緩和（擋之前碼率剛加過的話是 90 秒），會照 loss-feel 的做法試降一刀。
+- `[VIPLE-VR-ABR-FAST] feel trial kept|reverted (not bitrate-related): before=… after=…, now N kbps, cuts/reverts=a/b, line's own loss=x.xx%, hitches/s before=<p> after=<q> own=<o>`：
+  loss-feel 那一刀的判定多看次數。`before`／`after`（行尾那一組）＝降前／降後每秒的次數，`-1.0`＝沒有量到（視窗還沒滿、或這一刀不是因為缺包）。
+  降前 ≥ 2.0、降後 ≤ 降前的九成也算有效（`kept`），即使缺包比例沒變；靠這一條留下的那一刀，之後只有次數回到降前的 97% 以上才會被推翻。
+  比例與次數都沒少才 `reverted`；連續兩次試驗的次數都 ≥ 降前的 97% 才把它記進 `own=`（第一次只撤銷、繼續擋著）。
+- 判讀：`hitch=` 長時間高於 2.5 而 `block=hitch`、`target=` 停在 `lossFloor` 附近＝這條線路的頓挫次數跟碼率成正比，控制器正在用畫質換次數；
+  `own=` 升高之後碼率回升＝兩次試驗都量不出差別，判定跟碼率無關而放行。跟頭盔端對照看 `[VIPLE-VR-LINK] hold 10s: waits=`（真正停下來等的次數，
+  不含早問）與 `[VIPLE-VR-MTP10] repeat=／ge3=／ge5=`。
+
+### 2026-12-05 新增：§VR-GAME-CRASH（遊戲在 host 上自己當掉時讓使用者知道）
+- host `[steam-watchdog <appid>] game exited (VR scene process <pid> ended, exit code 0x<碼> = <說明>: the game crashed; …); ending stream`：
+  §VR-EXIT-FAST 那一行多了結束碼（讀得到時）。結束碼是沒被接住的例外（0xC000xxxx、C++／.NET 例外、中斷點）才加
+  `the game crashed`；0、小數字、被 TerminateProcess 結束（1、0xFFFFFFFF）、0xC000013A 都不算。判斷在 `Sunshine/src/vr/vr_game_exit.h`。
+- host `[VIPLE-VR-GAME-CRASH] the game crashed (exit code 0x<碼>) - telling the client why the stream is ending`（Warning）：
+  編排器記下這一場是遊戲當掉，之後送給 client 的 `[VIPLE-VR-SESSION] STATE state=0 … code=23`（`VIPLE_VR_STATE_CODE_GAME_CRASHED`）帶著它；
+  串流照舊正常結束（0x80030023）。只有 PCVR、而且追得到場景行程時才有。
+- client `[VIPLE-VR-GAME-CRASH] the game crashed on the host - the stream is ending`（Warning）：收到上面的 STATE，顯示
+  「The game crashed on <host>, so the stream ended. …」；CLI／頭盔的子行程把它印成 `Stream error: …` 並以 1 結束，啟動器顯示這一句。
+  舊 client 不認得 code 23，只會多一行 `server state=0 progress=0 code=23`。
+- 查遊戲為什麼當掉：Steam 的 `logs/gameprocess_log.txt`（`no longer tracking PID <pid>, exit code <十進位>`）、遊戲自己的 log 與傾印
+  （Unity：`%USERPROFILE%/AppData/LocalLow/<公司>/<遊戲>/Player.log`，有 Sentry 的在同一層 `SentryNative/reports/*.dmp`）。

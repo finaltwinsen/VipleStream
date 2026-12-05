@@ -52,6 +52,19 @@
 //   失敗記憶——每個模式記上次為什麼撐不住、多久之內不再試：因停頓降下來的，光是畫質有餘裕不會升回去。試升後 probe
 //     時間內（不換面板 30 秒、換面板 60 秒）又撐不住＝試升失敗：直接回原本的模式（不是再照規則往下找），那個模式的
 //     等待加倍（上限 10 分鐘）；撐過就還原。
+//   試升期間的快速判定（12-06）——除了平時那一條（3 個視窗），最近 2 個視窗的密度到了平時的門檻也判：合計 ≥ 平時合計
+//     的 2/3（無條件進位：重複格與沒有補幀的格 30、長停頓 10）、而且最新一個 ≥ 平時「各 ≥」的那個數（10／4）。只有一個
+//     視窗時它自己要到那個合計（密度是平時的兩倍）。原本是「最新 ≥ 4 且兩個合計 ≥ 8」（補幀）與「≥ 12 且合計 ≥ 22」
+//     （1:1、沒有補幀的格），比平時的 15 秒 15 段／45 格還嚴：12-05 晚上真頭盔 4 次試升全部在 10～25 秒內被它判失敗，
+//     其中兩次（兩個視窗合計 8、9 段）照平時的密度不算撐不住。
+//   換面板後的第一個視窗不算（12-06）——AutoRate 已經略過切換後 4 秒內開始的那個視窗；面板換過的那一次再略過下一個
+//     （kPanelSettleWindows）。來源在 host：換更新率時 latch 控制器重新起算、擷取節拍重新確認（host log 的 cadence
+//     unsure → locked 約 10 秒），那 10 秒內 host 自己掉的格比平時多（12-05 a6 場：切換後 5～10 秒的那個視窗長停頓
+//     14 段，之前同一個模式每個視窗 0～7）。頭盔端「面板到位」的判定沒有錯（顯示週期 0.6 秒就變了、之後每 10 秒的
+//     格數也對）；SteamVR 設定「寫完」的時間只是那條執行緒讀回確認的耗時，不是面板的狀態，等它沒有用。
+//   畫質往下之後核對（12-06）——因畫質往下的那一步到位約 20 秒後，QP 沒有比往下前好至少 1.5（kQualityGainX10）：
+//     回原本的模式，這一場不再因畫質往下（12-05 晚上碼率釘在 14／10／5 Mbps 的三場：144/72＋補幀 → 90/45＋補幀之後
+//     QP 35.7 → 36.6、36.9 → 36.9、36.9 → 36.9，內容年齡多 7～10 ms，白賠）。
 //   底——表的最後一個模式之下不再動作（只記次數）。
 //   切換成本——換面板每次凍 13～25 格、2～5 秒才生效：換面板的那一步停留拉長（往上 120 秒；往下，剛換過面板或下一步
 //     要換面板時，在目前的模式至少停留 30 秒，不換面板的是 10 秒）；只換分頻／補幀的那一步約 0.1 秒、不凍格。
@@ -100,6 +113,9 @@ namespace xrrate {
         float fps() const { return div > 0 ? hz / static_cast<float>(div) : hz; }
     };
 
+    // 試升期間的快速判定看 2 個視窗、平時看 3 個：同樣的每秒密度＝平時合計的 2/3（無條件進位）
+    constexpr uint32_t probeSum(uint32_t downSum) { return (downSum * 2u + 2u) / 3u; }
+
     class ModeLadder {
     public:
         static constexpr int kMaxModes = 12;
@@ -136,9 +152,21 @@ namespace xrrate {
         static constexpr uint32_t kSynthHoldUpSum15 = kSynthHoldSum / 2;
         static constexpr uint32_t kBareUpMax = 12;      // 90/45＋補幀在量測的線路上每 10 秒 1～12 格（補幀運算偶爾趕不上）
         static constexpr uint32_t kBareUpSum15 = 30;
-        // 試升到補幀模式之後：最新一個視窗 ≥ kSynthHoldProbe 而且和前一個合計 ≥ kSynthHoldProbeSum 就算失敗
-        static constexpr uint32_t kSynthHoldProbe = 4;
-        static constexpr uint32_t kSynthHoldProbeSum = 8;
+        // 試升期間的快速判定（最近 2 個視窗）：和平時撐不住的門檻（3 個視窗）同樣的每秒密度，不更嚴——合計 ≥ 平時合計的
+        // 2/3（無條件進位），最新一個 ≥ 平時「至少 2 個各 ≥」的那個數。只有一個視窗時它自己要到那個合計
+        static constexpr uint32_t kSynthHoldProbe = kSynthHoldEach;
+        static constexpr uint32_t kSynthHoldProbeSum = probeSum(kSynthHoldSum);  // 10
+        static constexpr uint32_t kBareProbe = kBareEach;
+        static constexpr uint32_t kBareProbeSum = probeSum(kBareSum);             // 30
+        static constexpr uint32_t kRepProbe = AutoRate::kDownEach;
+        static constexpr uint32_t kRepProbeSum = probeSum(AutoRate::kDownSum);    // 30
+        // 面板換過之後，AutoRate 交出來的第一個視窗不算（host 的 latch 與擷取節拍還在重新鎖定，見檔頭）
+        static constexpr int kPanelSettleWindows = 1;
+        // 畫質往下之後的核對：到位後這麼久（第一個在這之後結算的視窗，實際約 20 秒）QP 要比往下前好這麼多，否則回原模式、
+        // 這一場不再因畫質往下。核對時一個有 QP 的視窗都沒有就再等，最多再等 kQualityCheckGraceUs
+        static constexpr uint64_t kQualityCheckUs = 18000000ull;
+        static constexpr uint64_t kQualityCheckGraceUs = 15000000ull;
+        static constexpr int kQualityGainX10 = 15;
         static constexpr int kQualityWindows = 4;
         static constexpr int kQualityBadWindows = 3;
         static constexpr int kMinQpSamples = 3;
@@ -158,8 +186,9 @@ namespace xrrate {
         static constexpr uint64_t kBottomLogUs = 60000000ull;
         static constexpr int kHist = 8;
 
-        // Stall＝補幀的模式撐不住（看得到的停頓）；加在最後，前面的值不動
-        enum class Cause : uint8_t { None = 0, Quality, Repeat, Headset, ProbeFail, Up, Dev, Adopt, Stall };
+        // Stall＝補幀的模式撐不住（看得到的停頓）；QualityBack＝畫質往下之後 QP 沒有變好，回原本的模式。
+        // 加在最後，前面的值不動
+        enum class Cause : uint8_t { None = 0, Quality, Repeat, Headset, ProbeFail, Up, Dev, Adopt, Stall, QualityBack };
 
         struct Caps {
             float startHz = 0.0f;                    // 開場的更新率
@@ -412,6 +441,16 @@ namespace xrrate {
             if (m_InFlight) {
                 return;  // 切換中量到的不算
             }
+            if (m_SkipWindows > 0) {
+                // 面板剛換過：這個視窗裡的停頓有一部分是 host 重新鎖定節拍造成的，不拿來判斷（試升的快速判定、平時的
+                // 往下、往上的平靜都不看它）
+                --m_SkipWindows;
+                ++m_PanelSkips;
+                say("first window after the panel change is not judged (the host is still re-locking its frame timing): rep=%u "
+                    "holds=%u bare=%u stalls=%u (%u skipped this session)",
+                    x.shortRep, x.holds, x.bare, x.stalls, m_PanelSkips);
+                return;
+            }
             m_Hist[static_cast<size_t>(m_HistHead)] = x;
             m_HistHead = (m_HistHead + 1) % kHist;
             m_HistN = (std::min)(m_HistN + 1, kHist);
@@ -440,6 +479,11 @@ namespace xrrate {
                 if (m_FlightCause == Cause::Up) {
                     m_ProbeUntilUs = nowUs + (m_FlightPanel ? kProbePanelUs : kProbeCheapUs);
                 }
+                m_SkipWindows = m_FlightPanel ? kPanelSettleWindows : 0;
+                if (m_FlightCause == Cause::Quality && m_QCheckArmed) {
+                    m_QCheckUntilUs = nowUs + kQualityCheckUs;  // 這一步有沒有用，到時候核對
+                }
+                m_QCheckArmed = false;
                 (m_FlightPanel ? m_PanelSwitches : m_CheapSwitches)++;
                 say("switched to %s (%s) in %u ms%s; this session downs=%u ups=%u probeFails=%u panel switches=%u cheap switches=%u",
                     name(m_Tgt).s, causeName(m_FlightCause), m_LastSwitchMs, m_FlightPanel ? ", panel changed" : ", no panel change",
@@ -478,6 +522,8 @@ namespace xrrate {
                 clearWindows();
                 m_SwitchUs = nowUs;
                 m_ProbeUntilUs = 0;
+                m_SkipWindows = kPanelSettleWindows;
+                m_QCheckUntilUs = 0;
             }
         }
 
@@ -550,6 +596,7 @@ namespace xrrate {
                 case Cause::Up: return "calm and quality has headroom, trying the next mode up";
                 case Cause::Dev: return "dev schedule";
                 case Cause::Adopt: return "following the actual state";
+                case Cause::QualityBack: return "stepping down did not improve the picture, back to the previous mode";
             }
             return "?";
         }
@@ -570,6 +617,10 @@ namespace xrrate {
         uint32_t panelSwitches() const { return m_PanelSwitches; }
         uint32_t cheapSwitches() const { return m_CheapSwitches; }
         uint32_t stepFails() const { return m_StepFails; }
+        uint32_t panelSkips() const { return m_PanelSkips; }          // 面板換過之後沒拿來判斷的視窗數
+        uint32_t qualityReverts() const { return m_QualityReverts; }  // 畫質往下沒有用、回原模式的次數
+        bool qualityDownOff() const { return m_QualityOff; }          // 這一場不再因畫質往下
+        bool qualityCheckPending() const { return m_QCheckUntilUs != 0 || m_QCheckArmed; }
         uint32_t lastSwitchMs() const { return m_LastSwitchMs; }
         int lastWindowQpX10() const { return m_HistN > 0 ? hist(0).qpX10 : 0; }
         bool probing(uint64_t nowUs) const { return m_ProbeUntilUs != 0 && nowUs < m_ProbeUntilUs; }
@@ -685,6 +736,8 @@ namespace xrrate {
                 m_InFlight = false;
                 m_SwitchUs = nowUs;
                 m_ProbeUntilUs = 0;
+                m_QCheckUntilUs = 0;
+                m_QCheckArmed = false;
                 clearWindows();
                 return;
             }
@@ -709,6 +762,9 @@ namespace xrrate {
             m_FlightCause = cause;
             m_FlightDown = down;
             m_StepSentUs = 0;
+            m_SkipWindows = 0;      // 到位時再依有沒有換面板設定
+            m_QCheckUntilUs = 0;    // 任何新的切換都取消還沒做的畫質核對（因畫質往下的那一步由 decide() 在這之後設）
+            m_QCheckArmed = false;
             clearWindows();
         }
 
@@ -763,7 +819,12 @@ namespace xrrate {
             return holdBad && headset ? Cause::Headset : Cause::Stall;
         }
 
-        // 試升期間：一個視窗就判（1:1 和 AutoRate 的試升失敗相同；補幀用它自己的訊號）
+        // 試升期間的快速判定：最近 2 個視窗的密度到了平時撐不住的門檻就判（常數與理由見 kSynthHoldProbeSum 那一段；1:1 看重複格，補幀看
+        // 它自己的兩個訊號）。AutoRate 自己的 kProbeFail／kProbeFailSum（12／22）只剩沒有模式表的場次在用
+        static constexpr bool probePairFails(uint32_t newest, uint32_t prev, uint32_t each, uint32_t sum)
+        {
+            return newest >= each && newest + prev >= sum;
+        }
         bool probeFastFail(const Mode& cur) const
         {
             if (m_HistN < 1 || outage(hist(0))) {
@@ -771,12 +832,10 @@ namespace xrrate {
             }
             const bool prevOk = m_HistN >= 2 && !outage(hist(1));
             if (!cur.synth) {
-                const uint32_t prev = prevOk ? hist(1).shortRep : 0;
-                return hist(0).shortRep >= AutoRate::kProbeFail && hist(0).shortRep + prev >= AutoRate::kProbeFailSum;
+                return probePairFails(hist(0).shortRep, prevOk ? hist(1).shortRep : 0, kRepProbe, kRepProbeSum);
             }
-            const uint32_t prevHold = prevOk ? hist(1).holds : 0, prevBare = prevOk ? hist(1).bare : 0;
-            return (hist(0).holds >= kSynthHoldProbe && hist(0).holds + prevHold >= kSynthHoldProbeSum) ||
-                   (hist(0).bare >= AutoRate::kProbeFail && hist(0).bare + prevBare >= AutoRate::kProbeFailSum);
+            return probePairFails(hist(0).holds, prevOk ? hist(1).holds : 0, kSynthHoldProbe, kSynthHoldProbeSum) ||
+                   probePairFails(hist(0).bare, prevOk ? hist(1).bare : 0, kBareProbe, kBareProbeSum);
         }
 
         // 畫質的判定：最近 kQualityWindows 個視窗有 kQualityBadWindows 個 QP ≥ 門檻；qpX10＝那幾個的平均（0＝沒有），
@@ -898,6 +957,49 @@ namespace xrrate {
             }
             const bool probe = m_ProbeUntilUs != 0;
             const uint64_t since = nowUs - m_SwitchUs;
+            // 0. 因畫質往下的那一步有沒有用：QP 沒有變好就回原本的模式，這一場不再因畫質往下
+            if (m_QCheckUntilUs != 0 && nowUs >= m_QCheckUntilUs) {
+                int sum = 0, n = 0;
+                for (int i = 0; i < (std::min)(m_HistN, kQualityWindows); ++i) {
+                    if (hist(i).qpX10 > 0) {
+                        sum += hist(i).qpX10;
+                        ++n;
+                    }
+                }
+                if (n == 0) {
+                    if (nowUs - m_QCheckUntilUs >= kQualityCheckGraceUs) {
+                        m_QCheckUntilUs = 0;  // host 一直沒有給 QP：核對不了，照現狀
+                    }
+                }
+                else {
+                    const int after = sum / n;
+                    const uint64_t took = since / 1000000ull;
+                    m_QCheckUntilUs = 0;
+                    int back = -1;
+                    for (int i = 0; i < m_Idx; ++i) {
+                        if (m_Chain[static_cast<size_t>(i)].row == m_QCheckOriginRow) {
+                            back = i;
+                        }
+                    }
+                    if (after > m_QCheckBeforeX10 - kQualityGainX10 && back >= 0) {
+                        const Mode dst = m_Chain[static_cast<size_t>(back)];
+                        m_QualityOff = true;
+                        ++m_QualityReverts;
+                        say("%s -> %s (%s): encoder QP %.1f before the step, %.1f after %llu s (needs to be at least %.1f better); %s; "
+                            "picture quality no longer moves the mode down in this session",
+                            name(cur).s, name(dst).s, causeName(Cause::QualityBack), m_QCheckBeforeX10 / 10.0, after / 10.0,
+                            static_cast<unsigned long long>(took), kQualityGainX10 / 10.0,
+                            cheap(cur, dst) ? "no panel change" : "panel changes");
+                        m_ProbeUntilUs = 0;
+                        m_ProbeOriginRow = -1;
+                        m_Idx = back;
+                        begin(dst, Cause::QualityBack, false, nowUs);
+                        return;
+                    }
+                    say("the step down for picture quality helped: encoder QP %.1f -> %.1f after %llu s at %s", m_QCheckBeforeX10 / 10.0,
+                        after / 10.0, static_cast<unsigned long long>(took), name(cur).s);
+                }
+            }
             // 往下的最短停留：上一次切換換過面板、或下一步要換面板，都是 30 秒；兩邊都不換面板才是 10 秒
             const bool nextCheap = m_Idx + 1 < m_N && cheap(cur, m_Chain[static_cast<size_t>(m_Idx + 1)]);
             const uint64_t downDwell = (m_LastCheap && (nextCheap || m_Idx >= m_N - 1)) ? kDownDwellCheapUs : kDownDwellPanelUs;
@@ -910,7 +1012,7 @@ namespace xrrate {
             }
             else if (since >= downDwell || probe) {
                 c = holdVerdict(cur);
-                if (c == Cause::None) {
+                if (c == Cause::None && !m_QualityOff) {
                     q = qualityVerdict();
                     c = q.qpX10 > 0 ? Cause::Quality : Cause::None;
                 }
@@ -968,6 +1070,12 @@ namespace xrrate {
                                                         : 0ull));
                 m_Idx = to;
                 begin(dst, probeFail ? Cause::ProbeFail : c, true, nowUs);
+                if (c == Cause::Quality && !probeFail && cur.row >= 0 && q.qpX10 > 0) {
+                    // 到位之後核對這一步有沒有用（onActual 設時間、decide 開頭判）
+                    m_QCheckArmed = true;
+                    m_QCheckOriginRow = cur.row;
+                    m_QCheckBeforeX10 = q.qpX10;
+                }
                 return;
             }
             if (probe) {
@@ -1041,6 +1149,13 @@ namespace xrrate {
         uint64_t m_ProbeUntilUs = 0;
         uint64_t m_BottomLogUs = 0;
         int m_ProbeOriginRow = -1;
+        int m_SkipWindows = 0;           // 面板換過之後還要略過幾個視窗
+        // 畫質往下之後的核對
+        bool m_QCheckArmed = false;      // 因畫質往下的那一步正在走
+        uint64_t m_QCheckUntilUs = 0;    // 到位後這個時刻起核對（0＝沒有）
+        int m_QCheckOriginRow = -1;      // 往下前的模式（kModeTable 的列）
+        int m_QCheckBeforeX10 = 0;       // 往下前的 QP
+        bool m_QualityOff = false;       // 核對不過：這一場不再因畫質往下
         uint32_t m_LastSwitchMs = 0;
 
         std::array<Fail, kMaxModes> m_Fail {};
@@ -1051,6 +1166,7 @@ namespace xrrate {
         bool m_QpEver = false;
 
         uint32_t m_Downs = 0, m_Ups = 0, m_ProbeFails = 0, m_BottomHolds = 0, m_PanelSwitches = 0, m_CheapSwitches = 0, m_StepFails = 0;
+        uint32_t m_PanelSkips = 0, m_QualityReverts = 0;
 
         std::array<std::array<char, 448>, kMsgs> m_Msgs {};
         int m_MsgHead = 0, m_MsgN = 0;
