@@ -17,6 +17,8 @@
 //   yaw_deg（測試用：沒有頭盔資料時頭部左右擺動的幅度）、input_log（1＝每秒印一次兩手的姿態與按鍵）、
 //   layer_capture（1＝不自己擷取：每眼一張卡時由雙卡 Vulkan layer 在各自的卡上擷取；這裡只管姿態、時序與蓋章，
 //   蓋章的 tick 改用 eye_state 的 frame_tick，layer 送出的幀也帶同一個值）
+//   stall_log（1＝停頓診斷：遊戲交完一幀後超過 20／60／200／500／900 ms 沒有交下一幀時，印出交幀的那條執行緒停在哪個
+//   系統呼叫、哪個模組，以及行程裡還在跑的執行緒；「hitch」行（兩次 xrEndFrame 相隔超過 1.6 個週期）不必開這個就有）
 
 #define XR_USE_GRAPHICS_API_VULKAN
 #define XR_USE_TIMESPEC
@@ -43,8 +45,11 @@
 #include <fcntl.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
+#include <sys/vfs.h>
 
 #include "viple_eye_state.h"
+#include "viple_xr_log.h"
 #include "viple_xr_capture.h"
 #include "viple_xr_track.h"
 
@@ -58,14 +63,160 @@ namespace {
     va_start(ap, fmt);
     vsnprintf(buf, sizeof(buf), fmt, ap);
     va_end(ap);
-    fprintf(stderr, "[VIPLE-XR-RT] %s\n", buf);
-    fflush(stderr);
+    // 不直接寫 stderr：這個函式會在遊戲交幀的執行緒上被呼叫，寫檔被擋就是整個遊戲停住（見 viple_xr_log.h）
+    char line[1100];
+    snprintf(line, sizeof(line), "[VIPLE-XR-RT] %s", buf);
+    viple_xr::log_line(line);
   }
 
   int64_t mono_ns() {
     timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (int64_t) ts.tv_sec * 1000000000ll + ts.tv_nsec;
+  }
+
+  // ---------------------------------------------------------------- 停頓診斷（stall_log = 1）
+  // 遊戲交完一幀（xrEndFrame 返回）之後遲遲沒有交下一幀時，另一條執行緒去看「上次交幀的那條執行緒」現在停在哪：
+  // 核心看到的狀態（R 在跑／S 睡著／D 等 I/O）、卡在哪個系統呼叫與它的檔案描述元、程式位置落在哪個模組，
+  // 以及行程裡這時還有哪些執行緒在跑。只讀自己行程的 /proc，不送訊號、不碰遊戲的執行緒。
+  std::atomic<int64_t> g_wd_last_end {0};
+  std::atomic<uint64_t> g_wd_frame {0};
+  std::atomic<int> g_wd_tid {0}, g_wd_wait_tid {0};
+  std::atomic<bool> g_wd_active {false}, g_wd_started {false};
+
+  std::string wd_read(const char *path) {
+    char buf[512];
+    std::string out;
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return out;
+    ssize_t n = read(fd, buf, sizeof(buf) - 1);
+    close(fd);
+    if (n > 0) out.assign(buf, (size_t) n);
+    while (!out.empty() && (out.back() == '\n' || out.back() == ' ')) out.pop_back();
+    return out;
+  }
+
+  // 程式位置 → "檔名+位移"（從 /proc/self/maps 找）
+  std::string wd_where(unsigned long long pc) {
+    FILE *f = fopen("/proc/self/maps", "r");
+    if (!f) return "?";
+    char line[512];
+    std::string out = "?";
+    while (fgets(line, sizeof(line), f)) {
+      unsigned long long a = 0, b = 0, off = 0;
+      char perm[8] = {}, path[384] = {};
+      if (sscanf(line, "%llx-%llx %7s %llx %*s %*s %383[^\n]", &a, &b, perm, &off, path) < 4) continue;
+      if (pc < a || pc >= b) continue;
+      const char *base = strrchr(path, '/');
+      char tmp[448];
+      snprintf(tmp, sizeof(tmp), "%s+0x%llx", path[0] ? (base ? base + 1 : path) : "[anon]", pc - a + off);
+      out = tmp;
+      break;
+    }
+    fclose(f);
+    return out;
+  }
+
+  std::string wd_thread(int tid) {
+    char path[96];
+    snprintf(path, sizeof(path), "/proc/self/task/%d/comm", tid);
+    const std::string comm = wd_read(path);
+    snprintf(path, sizeof(path), "/proc/self/task/%d/stat", tid);
+    const std::string st = wd_read(path);
+    char state = '?';
+    unsigned long long ut = 0, stt = 0;
+    const auto rp = st.rfind(')');
+    if (rp != std::string::npos) sscanf(st.c_str() + rp + 1, " %c %*d %*d %*d %*d %*d %*u %*u %*u %*u %*u %llu %llu", &state, &ut, &stt);
+    snprintf(path, sizeof(path), "/proc/self/task/%d/syscall", tid);
+    const std::string sc = wd_read(path);
+    std::string detail;
+    long long nr = -2;
+    unsigned long long a[6] {}, sp = 0, pc = 0;
+    if (sc.compare(0, 7, "running") == 0) {
+      detail = "running";
+    } else if (sscanf(sc.c_str(), "%lld %llx %llx %llx %llx %llx %llx %llx %llx", &nr, &a[0], &a[1], &a[2], &a[3], &a[4], &a[5], &sp, &pc) >= 3) {
+      char tmp[640];
+      if (nr == -1) {
+        sscanf(sc.c_str(), "%lld %llx %llx", &nr, &sp, &pc);
+        snprintf(tmp, sizeof(tmp), "not-in-syscall pc=%s", wd_where(pc).c_str());
+      } else {
+        std::string fdinfo;
+        // 第一個參數是檔案描述元的系統呼叫：read write recvfrom sendto recvmsg sendmsg ioctl pread64 fsync fdatasync
+        if (nr == 0 || nr == 1 || nr == 45 || nr == 44 || nr == 47 || nr == 46 || nr == 16 || nr == 17 || nr == 74 || nr == 75) {
+          char lp[64], tgt[256] = {};
+          snprintf(lp, sizeof(lp), "/proc/self/fd/%llu", a[0]);
+          const ssize_t n = readlink(lp, tgt, sizeof(tgt) - 1);
+          if (n > 0) fdinfo = std::string(" fd=") + std::to_string(a[0]) + "->" + std::string(tgt, (size_t) n);
+        }
+        snprintf(tmp, sizeof(tmp), "syscall=%lld(0x%llx,0x%llx,0x%llx)%s pc=%s", nr, a[0], a[1], a[2], fdinfo.c_str(), wd_where(pc).c_str());
+      }
+      detail = tmp;
+    } else {
+      detail = sc;
+    }
+    char out[900];
+    snprintf(out, sizeof(out), "tid=%d(%s) state=%c cpu=%llu+%llu %s", tid, comm.c_str(), state, ut, stt, detail.c_str());
+    return out;
+  }
+
+  // 行程裡正在跑（R）的執行緒名稱
+  std::string wd_running() {
+    std::string out;
+    int fd = open("/proc/self/task", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (fd < 0) return out;
+    char buf[8192];
+    for (;;) {
+      const long n = syscall(SYS_getdents64, fd, buf, sizeof(buf));
+      if (n <= 0) break;
+      for (long off = 0; off < n;) {
+        struct D {
+          uint64_t ino;
+          int64_t offp;
+          unsigned short reclen;
+          unsigned char type;
+          char name[1];
+        };
+        const D *d = (const D *) (buf + off);
+        off += d->reclen;
+        if (d->name[0] < '0' || d->name[0] > '9') continue;
+        char path[96];
+        snprintf(path, sizeof(path), "/proc/self/task/%s/stat", d->name);
+        const std::string st = wd_read(path);
+        const auto lp = st.find('('), rp = st.rfind(')');
+        if (lp == std::string::npos || rp == std::string::npos || rp + 2 >= st.size()) continue;
+        if (st[rp + 2] != 'R') continue;
+        if (out.size() < 300) out += st.substr(lp + 1, rp - lp - 1) + ",";
+      }
+    }
+    close(fd);
+    return out;
+  }
+
+  void wd_loop() {
+    uint64_t seen_frame = 0;
+    int stage = 0;
+    static const int64_t kStage[] = {20000000ll, 60000000ll, 200000000ll, 500000000ll, 900000000ll};
+    for (;;) {
+      usleep(3000);
+      if (!g_wd_active.load(std::memory_order_relaxed)) continue;
+      const uint64_t fr = g_wd_frame.load(std::memory_order_relaxed);
+      const int64_t last = g_wd_last_end.load(std::memory_order_relaxed);
+      if (fr < 200 || last == 0) continue;
+      if (fr != seen_frame) {
+        seen_frame = fr;
+        stage = 0;
+      }
+      timespec ts;
+      clock_gettime(CLOCK_MONOTONIC, &ts);
+      const int64_t gap = (int64_t) ts.tv_sec * 1000000000ll + ts.tv_nsec - last;
+      if (stage >= 5 || gap < kStage[stage]) continue;
+      stage++;
+      const int tid = g_wd_tid.load(), wtid = g_wd_wait_tid.load();
+      logf("stall frame=%llu +%.0fms end:%s", (unsigned long long) fr, (double) gap / 1e6, wd_thread(tid).c_str());
+      if (wtid && wtid != tid) logf("stall frame=%llu +%.0fms wait:%s", (unsigned long long) fr, (double) gap / 1e6, wd_thread(wtid).c_str());
+      if (stage >= 2) logf("stall frame=%llu +%.0fms main:%s", (unsigned long long) fr, (double) gap / 1e6, wd_thread((int) getpid()).c_str());
+      logf("stall frame=%llu running=[%s]", (unsigned long long) fr, wd_running().c_str());
+    }
   }
 
   void sleep_until_ns(int64_t t) {
@@ -82,6 +233,7 @@ namespace {
     double yaw_deg = 0.0;
     bool input_log = false;
     bool layer_capture = false;
+    bool stall_log = false;
   };
 
   Config load_config() {
@@ -109,6 +261,7 @@ namespace {
       else if (k == "yaw_deg" && v >= 0 && v <= 90) c.yaw_deg = v;
       else if (k == "input_log") c.input_log = v != 0;
       else if (k == "layer_capture") c.layer_capture = v != 0;
+      else if (k == "stall_log") c.stall_log = v != 0;
     }
     fclose(f);
     return c;
@@ -382,6 +535,11 @@ namespace {
     uint32_t located_sample = 0;
     int64_t last_stat_ns = 0;
     uint64_t last_stat_frames = 0;
+    // 停頓診斷：一幀裡各個呼叫的時刻（單調時鐘）。兩次 xrEndFrame 相隔超過 1.6 個週期就印一行，看得出時間花在哪一段。
+    int64_t ft_wait_in = 0, ft_wait_out = 0, ft_begin = 0, ft_acq_first = 0, ft_rel_last = 0;
+    int64_t ft_prev_end_in = 0, ft_prev_end_out = 0;
+    uint64_t hitches = 0, hitches_stat = 0;
+    int64_t hitch_max_ns = 0;
     uint32_t swapchain_count = 0;
     uint32_t color_swapchain_count = 0;
     uint64_t frame_seq = 0;  // 寫進 eye_state.frame_tick，與合成程式的 tick 對齊
@@ -707,6 +865,16 @@ namespace {
     logf("xrCreateInstance app='%s' api=%u.%u ext=%u  eye=%ux%u hz=%.1f fov=%.0f ipd=%.1fmm gpu=%u pid=%d",
       ci->applicationInfo.applicationName, (unsigned) XR_VERSION_MAJOR(ci->applicationInfo.apiVersion), (unsigned) XR_VERSION_MINOR(ci->applicationInfo.apiVersion),
       ci->enabledExtensionCount, inst->cfg.width, inst->cfg.height, inst->cfg.hz, inst->cfg.fov_deg, inst->cfg.ipd_mm, inst->cfg.gpu_index, (int) getpid());
+    // viple-vr 目錄裡的 tracking／stamp／eye_state 是每幀都在寫的共享記憶體檔。目錄不在記憶體檔案系統上時
+    // （例如測試時把 XDG_RUNTIME_DIR 指到硬碟），寫這些頁有機會被磁碟回寫擋住，遊戲就跟著停。
+    {
+      const char *xdg = getenv("XDG_RUNTIME_DIR");
+      const std::string dir = std::string(xdg ? xdg : "/tmp") + "/viple-vr";
+      struct statfs sf {};
+      if (statfs(dir.c_str(), &sf) == 0 && sf.f_type != 0x01021994 /* tmpfs */ && sf.f_type != 0x858458f6 /* ramfs */) {
+        logf("WARNING: %s is on a disk-backed filesystem (type 0x%lx); per-frame shared pages can stall on writeback. Point XDG_RUNTIME_DIR at tmpfs.", dir.c_str(), (unsigned long) sf.f_type);
+      }
+    }
     return XR_SUCCESS;
   }
 
@@ -720,6 +888,7 @@ namespace {
     for (ActionSet *as : inst->sets) delete as;
     delete inst;
     logf("xrDestroyInstance");
+    viple_xr::log_flush(300);
     return XR_SUCCESS;
   }
 
@@ -975,9 +1144,11 @@ namespace {
     std::lock_guard lk(inst->m);
     if (!s->running) return XR_ERROR_SESSION_NOT_RUNNING;
     s->running = false;
+    g_wd_active.store(false, std::memory_order_relaxed);
     push_state(inst, s, XR_SESSION_STATE_IDLE);
     push_state(inst, s, XR_SESSION_STATE_EXITING);
     logf("xrEndSession");
+    viple_xr::log_flush(300);
     return XR_SUCCESS;
   }
 
@@ -1254,6 +1425,7 @@ namespace {
     if (!sc) return XR_ERROR_HANDLE_INVALID;
     std::lock_guard lk(sc->session->inst->m);
     if (sc->acquired.size() >= kSwapchainImages) return XR_ERROR_CALL_ORDER_INVALID;
+    if (sc->session->ft_acq_first == 0) sc->session->ft_acq_first = mono_ns();
     *index = sc->next;
     sc->acquired.push_back(sc->next);
     sc->next = (sc->next + 1) % kSwapchainImages;
@@ -1273,6 +1445,7 @@ namespace {
     sc->last_released = (int) sc->acquired.front();
     sc->acquired.pop_front();
     sc->releases++;
+    s->ft_rel_last = mono_ns();
     // 一卡一眼：左眼 release 之後，下一批繪圖是右眼。不看 present 次數。
     if (sc->eye_role == 0) eye_set(1);
     else if (sc->eye_role == 1) eye_set(-1);
@@ -1289,12 +1462,15 @@ namespace {
     {
       std::lock_guard lk(inst->m);
       const int64_t now = mono_ns();
+      s->ft_wait_in = now;
+      g_wd_wait_tid.store((int) syscall(SYS_gettid), std::memory_order_relaxed);
       if (s->next_frame_ns == 0 || s->next_frame_ns < now - 4 * period) s->next_frame_ns = now;  // 第一次或落後太多：重新對齊
       target = s->next_frame_ns > now ? s->next_frame_ns : now;
       s->next_frame_ns = target + period;
       s->frames_waited++;
     }
     sleep_until_ns(target);
+    s->ft_wait_out = mono_ns();
     fs->predictedDisplayTime = target + period;
     fs->predictedDisplayPeriod = period;
     fs->shouldRender = XR_TRUE;
@@ -1307,6 +1483,7 @@ namespace {
     std::lock_guard lk(inst->m);
     const bool discarded = s->frame_begun;
     s->frame_begun = true;
+    s->ft_begin = mono_ns();
     s->capture.on_begin_frame();
     if (!discarded) {
       s->frame_seq++;
@@ -1320,6 +1497,7 @@ namespace {
     CHECK_SESSION(session);
     if (!s->running) return XR_ERROR_SESSION_NOT_RUNNING;
     std::lock_guard lk(inst->m);
+    const int64_t end_in = mono_ns();
     s->frame_begun = false;
     s->frames_ended++;
 
@@ -1383,6 +1561,36 @@ namespace {
     if (!inst->cfg.layer_capture) s->capture.on_end_frame(eyes, quads, fe->displayTime);
 
     const int64_t now = mono_ns();
+    // 停頓診斷：這一幀比上一幀晚了多少，以及晚在哪一段（都以上一次 xrEndFrame 返回為零點，單位 ms；負值＝在那之前就呼叫了）。
+    //   wait_in＝遊戲回來呼叫 xrWaitFrame（之前是遊戲自己的邏輯）、wait_out＝節拍放行、begin＝xrBeginFrame、
+    //   acq＝這一幀第一次要 swapchain 影像（開始畫）、rel＝最後一次交回影像（畫完並送出）、end_in＝進 xrEndFrame、end＝xrEndFrame 自己花的
+    if (s->ft_prev_end_in != 0 && s->frames_ended > 200) {
+      const int64_t gap = end_in - s->ft_prev_end_in;
+      const int64_t period = (int64_t) (1e9 / inst->cfg.hz);
+      if (gap > period * 16 / 10) {
+        s->hitches++;
+        if (gap > s->hitch_max_ns) s->hitch_max_ns = gap;
+        const int64_t z = s->ft_prev_end_out;
+        auto ms = [z](int64_t t) { return t ? (double) (t - z) / 1e6 : -1.0; };
+        timespec wall;
+        clock_gettime(CLOCK_REALTIME, &wall);
+        tm tmv;
+        localtime_r(&wall.tv_sec, &tmv);
+        logf("hitch #%llu frame=%llu at %02d:%02d:%02d.%03ld gap=%.1fms | wait_in=%.1f wait_out=%.1f begin=%.1f acq=%.1f rel=%.1f end_in=%.1f end=%.2f",
+          (unsigned long long) s->hitches, (unsigned long long) s->frames_ended, tmv.tm_hour, tmv.tm_min, tmv.tm_sec, wall.tv_nsec / 1000000,
+          (double) gap / 1e6, ms(s->ft_wait_in), ms(s->ft_wait_out), ms(s->ft_begin), ms(s->ft_acq_first), ms(s->ft_rel_last), ms(end_in), (double) (now - end_in) / 1e6);
+      }
+    }
+    s->ft_prev_end_in = end_in;
+    s->ft_prev_end_out = now;
+    if (inst->cfg.stall_log) {
+      g_wd_tid.store((int) syscall(SYS_gettid), std::memory_order_relaxed);
+      g_wd_frame.store(s->frames_ended, std::memory_order_relaxed);
+      g_wd_last_end.store(now, std::memory_order_relaxed);
+      g_wd_active.store(true, std::memory_order_relaxed);
+      if (!g_wd_started.exchange(true)) std::thread(wd_loop).detach();
+    }
+    s->ft_acq_first = 0;
     if (s->frames_ended == 1) {
       for (uint32_t i = 0; i < fe->layerCount; i++) {
         const XrCompositionLayerBaseHeader *l = fe->layers[i];
@@ -1407,10 +1615,14 @@ namespace {
       s->last_stat_ns = now;
     } else if (now - s->last_stat_ns >= 5000000000ll) {
       const double fps = (double) (s->frames_ended - s->last_stat_frames) * 1e9 / (double) (now - s->last_stat_ns);
-      logf("frames=%llu fps=%.1f layers=%u %s", (unsigned long long) s->frames_ended, fps, fe->layerCount, s->capture.stats().c_str());
+      logf("frames=%llu fps=%.1f layers=%u %s hitch=%llu/%llu max=%.0fms", (unsigned long long) s->frames_ended, fps, fe->layerCount, s->capture.stats().c_str(),
+        (unsigned long long) (s->hitches - s->hitches_stat), (unsigned long long) s->hitches, (double) s->hitch_max_ns / 1e6);
+      s->hitches_stat = s->hitches;
       s->last_stat_ns = now;
       s->last_stat_frames = s->frames_ended;
     }
+    s->ft_prev_end_out = mono_ns();  // 真正返回的時刻（上面印 log 的時間也算在這一幀裡）
+    if (inst->cfg.stall_log) g_wd_last_end.store(s->ft_prev_end_out, std::memory_order_relaxed);
     return XR_SUCCESS;
   }
 

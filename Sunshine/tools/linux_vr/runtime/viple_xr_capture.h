@@ -23,6 +23,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "viple_xr_log.h"
 #include "viple_xr_proto.h"
 
 namespace viple_xr {
@@ -319,8 +320,7 @@ namespace viple_xr {
     }
 
     static void note(const char *s) {
-      fprintf(stderr, "%s\n", s);
-      fflush(stderr);
+      log_line(s);  // 背景執行緒寫；這裡可能是遊戲交幀的執行緒
     }
 
     static bool is_rgba8(VkFormat f) {
