@@ -711,6 +711,9 @@ private:
     uint32_t m_RateHostCum = 0;
     bool m_RateHostCumValid = false;
     bool m_RateHostEpisode = false;
+    // §VR-MODES（frame thread）：這一格顯示的是不是補出來的那一半（XrVideo::Current::synthShown）。正在補幀、這一格
+    // 不是新影像、卻也沒有補出來的影像可顯示＝AutoRate 的 Window::bareRep（補幀模式「撐不住」的訊號之一）
+    bool m_RateSynthShown = false;
     std::atomic<bool> m_RateResetReq {false};
     // §VR-SYNTH-AUTO（frame thread）：自動半速時要不要補幀（pcvrSynthAuto 才用）
     xrrate::SynthGate m_SynthGate;

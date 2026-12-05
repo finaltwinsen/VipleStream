@@ -48,6 +48,9 @@ namespace xrrate {
         uint32_t slotCount = 0; // 這個視窗顯示了幾格（太少＝沒在串流，不算數）；不叫 slots：Qt 把它定義成巨集
         uint32_t headsetRep = 0; // §VR-RATE-CAUSE：shortRep 裡屬於頭盔端（影格收到了還沒解出）的格數
         uint32_t hostRep = 0;    // §VR-RATE-CAUSE-HOST：host 沒出畫格造成的重複格數（不在 shortRep 裡，不進任何判斷）
+        // §VR-MODES（2026-12-05 查核後）：補幀模式用的兩個訊號——使用者真的看得到的停頓。AutoRate 自己的判斷不看這兩個
+        uint32_t holds = 0;      // 預期外的重複連續 ≥ kHoldRunSlots 格的段數（扣掉 host 沒出的；斷流、等補包的那幾段也算）
+        uint32_t bareRep = 0;    // 正在補幀、這一格卻沒有補出來的影像可顯示（同一張真的影像再顯示一格）的格數
     };
 
     // §VR-RATE-CAUSE-HOST：從每一張解出來的影像（依解碼順序，被跳過沒顯示的也要給）算「host 累計少出了幾個顯示格」。
@@ -195,6 +198,9 @@ namespace xrrate {
         // 算成一段短重複（封頂在 kShortRunSlots 格），不算斷流。否則缺封包越多（越該降半速）的線路越容易被當成「中斷」
         // 而跳過降速判斷，半速時只要有一次就不試升
         static constexpr uint32_t kRepairRunSlots = 14;
+        // §VR-MODES：一張影像多停了這麼多格以上算一次「看得到的停頓」（Window::holds；144 Hz 約 28 ms、90 Hz 約 44 ms）。
+        // 補幀時晚一格到的影像（多停 1 格，那一格顯示的還是補出來的影像）不算；整張沒到（多停 2 格）也不算
+        static constexpr uint32_t kHoldRunSlots = 4;
         static constexpr uint32_t kDownSum = 45;
         static constexpr uint32_t kDownEach = 10;
         static constexpr int kUpWindows = 6;  // 30 秒
@@ -237,8 +243,10 @@ namespace xrrate {
         // 每個顯示格呼叫一次。newFrame＝這一格顯示的是新影像；headsetLate＝這一格有一張影格已經收齊超過兩格還沒解出
         //（§VR-RATE-CAUSE，只在預期外的重複格有意義）；repairReleased＝這一張新影像是被補包拖晚、剛放行的
         //（§VR-REPAIR-WAN，只在 newFrame 時有意義）；hostSlots＝這一張新影像與上一張顯示的影像之間 host 少出了幾格
-        //（§VR-RATE-CAUSE-HOST，HostCadence 的累計值相減；只在 newFrame 時有意義）
-        void onSlot(bool newFrame, uint64_t nowUs, bool headsetLate = false, bool repairReleased = false, uint32_t hostSlots = 0)
+        //（§VR-RATE-CAUSE-HOST，HostCadence 的累計值相減；只在 newFrame 時有意義）；bare＝正在補幀、這一格不是新影像、
+        // 也沒有補出來的影像可顯示（§VR-MODES；只在 !newFrame 時有意義）
+        void onSlot(bool newFrame, uint64_t nowUs, bool headsetLate = false, bool repairReleased = false, uint32_t hostSlots = 0,
+                    bool bare = false)
         {
             if (m_StartUs == 0) {
                 reset(nowUs);
@@ -256,6 +264,10 @@ namespace xrrate {
                     if (headsetLate) {
                         ++m_RunHeadset;
                     }
+                }
+                if (bare && m_RunUnexpected <= kShortRunSlots) {
+                    // 長的停頓（斷流）裡只算前幾格：那一段已經記成一次 holds／stalls，不讓它把 bareRep 灌滿
+                    ++m_Cur.bareRep;
                 }
             }
             ++m_Cur.slotCount;
@@ -488,6 +500,9 @@ namespace xrrate {
                 m_Cur.hostRep += host;
                 m_TotHostSlots += host;
                 addTotals(rest, headset);
+                if (rest >= kHoldRunSlots) {
+                    ++m_Cur.holds;
+                }
                 if (rest == 0) {
                     // 整段都是 host 沒出畫格
                 }
@@ -558,11 +573,15 @@ namespace xrrate {
             // 會記成一次斷流（只影響試升，不觸發降速）。
             if (m_RunUnexpected > kRepairRunSlots) {
                 ++m_Cur.stalls;
+                ++m_Cur.holds;
                 addTotals(m_RunUnexpected, m_RunHeadset);
                 m_RunUnexpected = 0;
                 m_RunHeadset = 0;
             }
             else if (m_RunUnexpected > 0 && m_RunUnexpected <= kShortRunSlots) {
+                if (m_RunUnexpected >= kHoldRunSlots) {
+                    ++m_Cur.holds;
+                }
                 m_Cur.shortRep += m_RunUnexpected;
                 m_Cur.headsetRep += m_RunHeadset;
                 addTotals(m_RunUnexpected, m_RunHeadset);

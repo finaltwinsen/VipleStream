@@ -7,42 +7,54 @@
 // 60＋補幀 > 72 > 45＋補幀，以上為舉例，請你根據指標設計」；流暢與跟手第一、畫質其次。
 //
 // 12-05 同一條遠端線路（RTT 約 27 ms、每眼 1440、HEVC、Eleven Table Tennis）各模式的量測（完整的表與算法在
-// docs/steam_frame_client.md §16）：
-//   模式（面板／串流）  內容年齡 p50   沒被補幀蓋住的重複格／10 s   同 10 Mbps 酬載的 QP   頭盔每格 GPU 餘裕
-//   144/144              82.8 ms        58～172                       35.8                   4.3 ms
-//   144/72＋補幀         72.1           1                             31.5                   3.4
-//   120/120              89.4           11～86                        31.7                   5.5
-//   120/60＋補幀         76.4           2                             31.0                   4.2
-//   90/90                90.3           14                            30.2                   8.2
-//   90/45＋補幀          84.0           8                             28.6                   5.7
-//   72/72                98.9           4                             30.4                   11.0
+// docs/steam_frame_client.md §16）。「晚到的格」＝預期外的重複格（一張影像多停的格數，§VR-RATE-AUTO 的定義）：
+//   模式（面板／串流）  內容年齡 p50   晚到的格／10 s   多停 ≥4 格的段／10 s   沒有補幀可顯示的格／10 s   同 10 Mbps 酬載的 QP
+//   144/144              82.8 ms        38～78           0～2                   –                          35.8
+//   120/120              89.4           6～19            0～1                   –                          31.7
+//   144/72＋補幀         72.1           68～111          0～5                   0～3                       31.5
+//   120/60＋補幀         76.4           30～93           0～5                   0～7                       31.0
+//   90/90                90.3           6～22            –                      –                          30.2
+//   90/45＋補幀          84.0           10～41           0～1                   1～12                      28.6
+//   72/72                98.9           2～4             –                      –                          30.4
 // 讀法：
-//   1. 面板留在高更新率、串流半速並補幀，比把面板降下來 1:1 跟手（runtime 的提前量約兩格，週期越長越久：144 Hz 20.9 ms、
-//      72 Hz 30.6 ms，壓不掉），重複格也少得多，同酬載的 QP 相同或更好。所以「開場更新率半速＋補幀」排在所有降面板的
-//      模式前面，而且它和全速之間的切換不必換面板（便宜）。
-//   2. 往下一步要有用，串流幀率就要真的變低（每張的位元變多、晚到的影像有更多時間補）。排在某個模式後面、串流幀率
-//      卻沒有比它低一成以上的模式不會被走到（buildChain 的 kReliefRatio）：有補幀可用時 120/120、90/90、72/72 都是這樣
-//      （都排在 144/72＋補幀之後、串流不比 72 fps 低）；它們是「不能補幀」的場次用的 1:1 階梯。
-//   3. 120/60＋補幀對 144/72＋補幀：QP 只好 0.5（量測的重複性約 ±1）、重複格一樣、內容年齡多 4 ms，還要換一次面板——
-//      等於被壓過，不放進 144 Hz 開場的表；120 Hz 開場的場次它就是「開場更新率半速＋補幀」那一列。
-// 表的順序與使用者的例子不同的地方（120 排在 72＋補幀之後、90／72 在有補幀時用不到、60＋補幀拿掉）理由都在上面；
-// 要改回去只要調 kModeTable 的列順序（測試 modes_test.cpp 有一組用使用者例子的順序）。
+//   1. 補幀模式比同一個面板更新率的 1:1 跟手（144/72＋補幀 72 ms 對 144/144 83 ms、120/120 89 ms），但晚到的格反而多：
+//      補幀時不排緩衝（它的內容年齡低，有一部分就是少了這段緩衝）。晚一格到的那一格顯示的仍是補出來的影像，畫面上是
+//      「補出來的那一格多停一格」；它看不看得出來、補出來的畫面夠不夠好，都還沒有人配戴確認過。
+//   2. 所以表的順序照使用者的例子：1:1 的 120 排在 72＋補幀前面（12-05 查核後改回；之前把 72＋補幀排在 120 前面，理由
+//      拿「沒被補幀蓋住的重複格」比 1:1 的「重複格」，不是同一種數字）。配戴確認補幀畫面之後要不要對調，只改 kModeTable。
+//   3. 往下一步要有用，串流幀率就要真的變低（每張的位元變多、晚到的影像有更多時間補）。排在某個模式後面、串流幀率
+//      卻沒有比它低一成以上的模式不會被走到（buildChain 的 kReliefRatio）：有補幀可用時 90/90、72/72 是這樣（排在
+//      144/72＋補幀之後、串流不比 72 fps 低）；它們是「不能補幀」的場次用的 1:1 階梯。
+//   4. 120/60＋補幀對 144/72＋補幀：QP 只好 0.5（量測的重複性約 ±1）、內容年齡多 4 ms，還要換一次面板——不放進
+//      144 Hz 開場的表；120 Hz 開場的場次它就是「開場更新率半速＋補幀」那一列。
 //
-// 移動的規則（5 秒一個視窗；重複格的視窗來自 AutoRate，QP 是 host 每秒回報的編碼器平均 QP）：
-//   往下——重複格：最近 3 個視窗合計 ≥ 45 格、至少 2 個各 ≥ 10、沒有中斷（和 §VR-RATE-AUTO 同一條）→ 下一個模式。
-//           頭盔端跟不上（重複格七成以上是影像到了來不及顯示）走同一條路，但試升的等待從 5 分鐘起算。
-//   往下——畫質：最近 4 個視窗有 3 個 QP ≥ 31 → 第一個「預估 QP 夠低」的較低模式（預估＝QP＋6·log2(串流幀率比)，
-//           補幀的模式另加 3：協力向量約佔 2.5 Mbps）。不必換面板的那一步預估 ≤ 30（不會再觸發）就接受；要換面板的
-//           要 ≤ 29 才值得。都不符合、或 QP 已經頂到上限（≥ 35.5，真正需要多少不知道）：下一步便宜就走一步，否則到底。
-//   往上——一次一個模式：停留滿（不換面板 60 秒、換面板 120 秒）、最近 30 秒平靜、每個視窗都有 QP 而且預估到上面那個
-//           模式 ≤ 27，而且那個模式的「失敗記憶」已經到期。
-//   失敗記憶——每個模式記上次為什麼撐不住、多久之內不再試：因重複格降下來的，光是畫質有餘裕不會升回去（12-05 上一輪
-//           330 秒切了 5 次就是這個）。試升後 probe 時間內（不換面板 30 秒、換面板 60 秒）又撐不住＝試升失敗：直接回
-//           原本的模式（不是再照規則往下找），那個模式的等待加倍（上限 10 分鐘）；撐過就還原。
+// 移動的規則（5 秒一個視窗，來自 AutoRate；QP 是 host 每秒回報的編碼器平均 QP）。流暢與跟手第一、畫質其次：
+//   撐不住（往下一個模式）——看的是使用者看得到的停頓，1:1 與補幀各用自己的訊號：
+//     1:1 的模式：預期外的重複格，最近 3 個視窗合計 ≥ 45、至少 2 個各 ≥ 10（和 §VR-RATE-AUTO 同一條）。
+//     補幀的模式：不看晚一格到的重複格（上面那條線路 144/72＋補幀每 15 秒 125～168 格，照 1:1 的條件一定成立，12-05 的
+//       自動場次因此一分鐘內固定掉到底）。改看 (a) 一張影像多停 ≥ 4 格的段數（Window::holds）：3 個視窗合計 ≥ 15、至少
+//       2 個各 ≥ 4；或 (b) 沒有補出來的影像可顯示的格數（Window::bareRep，同一張真的影像再顯示一格，和 1:1 的重複格是
+//       同一種停頓）：合計 ≥ 45、至少 2 個各 ≥ 10。量測的線路每 15 秒 (a) 0～8、(b) 0～18；12-05 晚上線路差的幾場
+//       144/72＋補幀 (a) 22～70。
+//     兩種都一樣：3 個視窗裡有中斷（斷流 ≥ 3 次）就不判（降了也救不了）；重複格七成以上是影像到了來不及顯示＝頭盔
+//       跟不上，照樣往下，但那個模式 5 分鐘後才再試。
+//   畫質（最近 4 個視窗有 3 個 QP ≥ 31）——只有兩種情況才往下：
+//     (a) 有一個較低的模式「體驗不比現在差」（neutral()：預估的內容年齡多不到 7 ms、真影像的幀率不低於現在的 74%，
+//         也就是面板降一階的 1:1：144→120、120→90），而且預估 QP 會變好 → 去那個模式；
+//     (b) QP 已經頂到上限（4 個視窗有 3 個 ≥ 35.5）→ 往下一個模式（一次一步）。
+//     其他情況不動：不會因為 QP 31 就把真影像的幀率減半、或從 144/72＋補幀掉到 90/45＋補幀（內容年齡 72 → 84 ms）。
+//   往上——一次一個模式：停留滿（不換面板 60 秒、換面板 120 秒）、最近 30 秒平靜（1:1：每個視窗重複格 ≤ 10、每 15 秒
+//     ≤ 22；補幀：每個視窗多停 ≥4 格的段 ≤ 3、每 15 秒 ≤ 7，沒有補幀的格每個視窗 ≤ 12、每 15 秒 ≤ 30；都沒有斷流）、
+//     那個模式的「失敗記憶」已經到期，而且預估到上面那個模式的 QP 不會讓它再因畫質掉下來：上面那個模式會在 QP 31 掉回來
+//     的（neutral 的那一對）要 ≤ 27；只有頂到上限才會掉回來的要 ≤ 32.5。
+//   預估 QP＝QP＋4.5×log2(串流幀率比)，補幀的模式另加 1.5（協力向量佔掉的位元）。係數是量測表的平均（每倍幀率
+//     3.5～4.9、補幀 +1.1～+1.7）；原本的 6 與 3 高估了差距，往上的條件因此過嚴（90/45＋補幀要 QP ≤ 22.9 才回得去）。
+//   失敗記憶——每個模式記上次為什麼撐不住、多久之內不再試：因停頓降下來的，光是畫質有餘裕不會升回去。試升後 probe
+//     時間內（不換面板 30 秒、換面板 60 秒）又撐不住＝試升失敗：直接回原本的模式（不是再照規則往下找），那個模式的
+//     等待加倍（上限 10 分鐘）；撐過就還原。
 //   底——表的最後一個模式之下不再動作（只記次數）。
 //   切換成本——換面板每次凍 13～25 格、2～5 秒才生效：換面板的那一步停留拉長（往上 120 秒；往下，剛換過面板或下一步
-//           要換面板時，在目前的模式至少停留 30 秒，不換面板的是 10 秒）；
-//           只換分頻／補幀的那一步約 0.1 秒、不凍格。表的順序讓最常見的來回（開場更新率 全速 ↔ 半速＋補幀）是便宜的那種。
+//     要換面板時，在目前的模式至少停留 30 秒，不換面板的是 10 秒）；只換分頻／補幀的那一步約 0.1 秒、不凍格。
 //
 // 能力（Caps）不同的場次自動只用表的子集合：面板換不了（其他頭盔、runtime 與設定途徑都被拒、使用者自己在頭盔上改了
 // 更新率）→ 只剩目前面板更新率的全速與半速；不能補幀 → 1:1 的階梯；host 不肯半速 → 沒有半速的模式；host 的協力向量
@@ -71,9 +83,9 @@ namespace xrrate {
     // ★ 模式表：由上到下是偏好順序。調順序、加減模式只改這裡（規則見檔頭；每一列適不適用由 buildChain 依能力決定）
     inline constexpr ModeRow kModeTable[] = {
         {0.0f, 1, false},    // 開場更新率 1:1（144/144）
-        {0.0f, 2, true},     // 開場更新率、串流半速＋補幀（144/72＋補幀；和上一列之間不必換面板）
-        {120.0f, 1, false},  // 120/120 ┐ 有補幀可用時這三列不會被走到（串流不比上一步低）；
-        {90.0f, 1, false},   // 90/90   ┘ 不能補幀的場次的 1:1 階梯
+        {120.0f, 1, false},  // 120/120：每一格都是真的影像；補幀的畫面配戴確認之前排在 72＋補幀前面（使用者的例子也是）
+        {0.0f, 2, true},     // 開場更新率、串流半速＋補幀（144/72＋補幀）
+        {90.0f, 1, false},   // 90/90：有補幀可用時走不到（串流不比上一步低）；不能補幀的場次的 1:1 階梯
         {90.0f, 2, true},    // 90/45＋補幀（補幀時的底：45 fps 是 host 的下限）
         {72.0f, 1, false},   // 72/72（不補幀時的底）
         {0.0f, 2, false},    // 開場更新率半速、不補幀：只有面板換不了又不能補幀時才輪得到（原本的自動半速）
@@ -96,12 +108,37 @@ namespace xrrate {
         static constexpr float kMinSynthFps = 45.0f;   // 補幀時串流最低（host 的下限，vr::refresh::k_min_stream_fps）
         static constexpr float kMinPlainFps = 72.0f;   // 不補幀時串流最低（使用者 12-05：「72 就最底了」）
         static constexpr double kReliefRatio = 0.90;   // 下一個模式的串流幀率要 ≤ 上一個的九成才算「有用的一步」
-        static constexpr int kSynthQpX10 = 30;         // 補幀的模式同酬載 QP 多這麼多（協力向量佔掉的位元；12-05 實測 +2～+4）
+        // 預估 QP 的係數（12-05 量測表，同 10／20 Mbps 酬載）：串流幀率每減半 QP −3.5～−4.9；補幀的模式同幀率多
+        // 1.1～1.7（72/72 對 144/72＋補幀；協力向量佔掉的位元）
+        static constexpr double kQpPerOctaveX10 = 45.0;
+        static constexpr int kSynthQpX10 = 15;
         static constexpr int kQpDownX10 = 310;
-        static constexpr int kQpAcceptCheapX10 = 300;  // 不換面板的一步：預估不會再觸發降階就接受
-        static constexpr int kQpAcceptPanelX10 = 290;  // 要換面板的一步：預估到使用者說「畫質好」的範圍才值得
-        static constexpr int kQpUpX10 = 270;
+        static constexpr int kQpUpX10 = 270;           // 往上：上面那個模式會在 kQpDownX10 因畫質掉回來（neutral 的那一對）
+        static constexpr int kQpUpHardX10 = 325;       // 往上：上面那個模式只有頂到 kQpSaturatedX10 才會掉回來
         static constexpr int kQpSaturatedX10 = 355;
+        // 畫質觸發的往下只走「體驗不比現在差」的模式：預估的內容年齡多不到這麼多（使用者說的約 5 ms；144→120 量到
+        // 6.6 ms、估計式 5.9 ms，量測的重複性約 ±2 ms，所以門檻放在 7）、真影像的幀率不低於現在的這個比例（面板降一階）
+        static constexpr double kQualityAgeTolMs = 7.0;
+        static constexpr double kQualityFpsRatio = 0.74;
+        // 內容年齡的估計式（只拿來比模式之間的差；12-05 量測表擬合，七個模式誤差 ≤ 2.7 ms）：
+        //   相對年齡＝kAgePerPeriod×顯示週期＋（1:1 才有）kAgeBufShare×緩衝格數×顯示週期
+        // 緩衝格數＝開場更新率 kAgeBufFrames 格，面板降下來後照時間換算（至少 1；和 XrContext 給影像緩衝的上限同一條）
+        static constexpr double kAgePerPeriod = 2.85;
+        static constexpr double kAgeBufShare = 0.7;
+        static constexpr int kAgeBufFrames = 2;
+        // 補幀模式「撐不住」的訊號（最近 3 個視窗；見檔頭）
+        static constexpr uint32_t kSynthHoldSum = 15;   // 多停 ≥ AutoRate::kHoldRunSlots 格的段數合計
+        static constexpr uint32_t kSynthHoldEach = 4;   // 至少 2 個視窗各這麼多
+        static constexpr uint32_t kBareSum = AutoRate::kDownSum;    // 沒有補幀可顯示的格：和 1:1 的重複格同一種停頓、同一組門檻
+        static constexpr uint32_t kBareEach = AutoRate::kDownEach;
+        // 補幀模式的平靜（往上用；最近 kUpWindows 個視窗）
+        static constexpr uint32_t kSynthHoldUpMax = 3;
+        static constexpr uint32_t kSynthHoldUpSum15 = kSynthHoldSum / 2;
+        static constexpr uint32_t kBareUpMax = 12;      // 90/45＋補幀在量測的線路上每 10 秒 1～12 格（補幀運算偶爾趕不上）
+        static constexpr uint32_t kBareUpSum15 = 30;
+        // 試升到補幀模式之後：最新一個視窗 ≥ kSynthHoldProbe 而且和前一個合計 ≥ kSynthHoldProbeSum 就算失敗
+        static constexpr uint32_t kSynthHoldProbe = 4;
+        static constexpr uint32_t kSynthHoldProbeSum = 8;
         static constexpr int kQualityWindows = 4;
         static constexpr int kQualityBadWindows = 3;
         static constexpr int kMinQpSamples = 3;
@@ -121,7 +158,8 @@ namespace xrrate {
         static constexpr uint64_t kBottomLogUs = 60000000ull;
         static constexpr int kHist = 8;
 
-        enum class Cause : uint8_t { None = 0, Quality, Repeat, Headset, ProbeFail, Up, Dev, Adopt };
+        // Stall＝補幀的模式撐不住（看得到的停頓）；加在最後，前面的值不動
+        enum class Cause : uint8_t { None = 0, Quality, Repeat, Headset, ProbeFail, Up, Dev, Adopt, Stall };
 
         struct Caps {
             float startHz = 0.0f;                    // 開場的更新率
@@ -156,8 +194,34 @@ namespace xrrate {
             if (!(from.fps() > 0.0f) || !(to.fps() > 0.0f)) {
                 return qpX10;
             }
-            return qpX10 + static_cast<int>(std::lround(60.0 * std::log2(static_cast<double>(to.fps()) / static_cast<double>(from.fps())))) +
+            return qpX10 +
+                   static_cast<int>(std::lround(kQpPerOctaveX10 * std::log2(static_cast<double>(to.fps()) / static_cast<double>(from.fps())))) +
                    (to.synth ? kSynthQpX10 : 0) - (from.synth ? kSynthQpX10 : 0);
+        }
+
+        // 模式 m 的相對內容年齡（ms；只拿來比兩個模式的差，見 kAgePerPeriod）。startHz＝這一場開場的更新率
+        static double relAgeMs(const Mode& m, float startHz)
+        {
+            if (!(m.hz > 0.0f)) {
+                return 0.0;
+            }
+            const double periodMs = 1000.0 / static_cast<double>(m.hz);
+            double age = kAgePerPeriod * periodMs;
+            if (m.div == 1) {
+                double frames = kAgeBufFrames;
+                if (startHz > 0.0f && periodMs > 1.05 * 1000.0 / static_cast<double>(startHz)) {
+                    frames = (std::max)(1.0, static_cast<double>(std::lround(kAgeBufFrames * (1000.0 / static_cast<double>(startHz)) / periodMs)));
+                }
+                age += kAgeBufShare * frames * periodMs;
+            }
+            return age;
+        }
+
+        // 從 from 換到 to，體驗（跟手與流暢）是不是「不比現在差」：畫質觸發的往下只走這種（QP 頂到上限除外）
+        static bool neutral(const Mode& from, const Mode& to, float startHz)
+        {
+            return relAgeMs(to, startHz) - relAgeMs(from, startHz) <= kQualityAgeTolMs &&
+                   static_cast<double>(to.fps()) >= kQualityFpsRatio * static_cast<double>(from.fps());
         }
 
         // 這一場用得到的模式（由上到下）。第一個一定是「目前面板上限的 1:1」；之後每一個都要適用、而且串流幀率比前一個
@@ -340,6 +404,8 @@ namespace xrrate {
             x.shortRep = w.shortRep;
             x.stalls = w.stalls;
             x.headsetRep = w.headsetRep;
+            x.holds = w.holds;
+            x.bare = w.bareRep;
             x.qpX10 = m_QpCount >= static_cast<uint32_t>(kMinQpSamples) ? static_cast<int>(m_QpSum / m_QpCount) : 0;
             m_QpSum = 0;
             m_QpCount = 0;
@@ -478,6 +544,7 @@ namespace xrrate {
                 case Cause::None: return "none";
                 case Cause::Quality: return "picture quality too low";
                 case Cause::Repeat: return "repeated frames";
+                case Cause::Stall: return "visible stalls while synthesizing";
                 case Cause::Headset: return "headset cannot keep up";
                 case Cause::ProbeFail: return "the higher mode did not hold, back to the previous one";
                 case Cause::Up: return "calm and quality has headroom, trying the next mode up";
@@ -546,7 +613,7 @@ namespace xrrate {
 
     private:
         struct Win {
-            uint32_t shortRep = 0, stalls = 0, headsetRep = 0;
+            uint32_t shortRep = 0, stalls = 0, headsetRep = 0, holds = 0, bare = 0;
             int qpX10 = 0;
         };
         struct Fail {
@@ -645,84 +712,174 @@ namespace xrrate {
             clearWindows();
         }
 
-        // 重複格的判定（和 AutoRate 降半速的那一條相同）：None／Repeat／Headset
-        Cause repeatVerdict() const
+        float topHz() const { return m_Caps.panelSwitch ? m_Caps.startHz : m_Caps.fixedHz; }
+
+        // 最近 n 個視窗的合計
+        struct Sums {
+            uint32_t shortRep = 0, headset = 0, holds = 0, bare = 0;
+        };
+        Sums sums(int n) const
+        {
+            Sums t;
+            for (int i = 0; i < (std::min)(n, m_HistN); ++i) {
+                t.shortRep += hist(i).shortRep;
+                t.headset += hist(i).headsetRep;
+                t.holds += hist(i).holds;
+                t.bare += hist(i).bare;
+            }
+            return t;
+        }
+
+        // 「撐不住」的判定：None／Repeat（1:1：預期外的重複格，和 AutoRate 降半速的那一條相同）／Stall（補幀：看得到的
+        // 停頓）／Headset
+        Cause holdVerdict(const Mode& cur) const
         {
             if (m_HistN < 3) {
                 return Cause::None;
             }
-            uint32_t sum = 0, headset = 0;
-            int each = 0;
+            int eachRep = 0, eachHold = 0, eachBare = 0;
             for (int i = 0; i < 3; ++i) {
                 if (outage(hist(i))) {
                     return Cause::None;  // 中斷不觸發（半速、降面板都救不了）
                 }
-                sum += hist(i).shortRep;
-                headset += hist(i).headsetRep;
-                each += hist(i).shortRep >= AutoRate::kDownEach ? 1 : 0;
+                eachRep += hist(i).shortRep >= AutoRate::kDownEach ? 1 : 0;
+                eachHold += hist(i).holds >= kSynthHoldEach ? 1 : 0;
+                eachBare += hist(i).bare >= kBareEach ? 1 : 0;
             }
-            if (sum >= AutoRate::kDownSum && each >= 2) {
-                return static_cast<double>(headset) >= AutoRate::kHeadsetShare * static_cast<double>(sum) ? Cause::Headset : Cause::Repeat;
+            const Sums t = sums(3);
+            const bool headset = t.shortRep > 0 && static_cast<double>(t.headset) >= AutoRate::kHeadsetShare * static_cast<double>(t.shortRep);
+            if (!cur.synth) {
+                if (t.shortRep >= AutoRate::kDownSum && eachRep >= 2) {
+                    return headset ? Cause::Headset : Cause::Repeat;
+                }
+                return Cause::None;
             }
-            return Cause::None;
+            // 補幀：晚一格到的重複格（shortRep 的大宗）不算；看多停很久的段數與沒有補幀可顯示的格
+            const bool holdBad = t.holds >= kSynthHoldSum && eachHold >= 2;
+            const bool bareBad = t.bare >= kBareSum && eachBare >= 2;
+            if (!holdBad && !bareBad) {
+                return Cause::None;
+            }
+            return holdBad && headset ? Cause::Headset : Cause::Stall;
         }
 
-        // 試升期間：一個視窗就判（和 AutoRate 的試升失敗相同）
-        bool probeFastFail() const
+        // 試升期間：一個視窗就判（1:1 和 AutoRate 的試升失敗相同；補幀用它自己的訊號）
+        bool probeFastFail(const Mode& cur) const
         {
             if (m_HistN < 1 || outage(hist(0))) {
                 return false;
             }
-            const uint32_t prev = m_HistN >= 2 && !outage(hist(1)) ? hist(1).shortRep : 0;
-            return hist(0).shortRep >= AutoRate::kProbeFail && hist(0).shortRep + prev >= AutoRate::kProbeFailSum;
+            const bool prevOk = m_HistN >= 2 && !outage(hist(1));
+            if (!cur.synth) {
+                const uint32_t prev = prevOk ? hist(1).shortRep : 0;
+                return hist(0).shortRep >= AutoRate::kProbeFail && hist(0).shortRep + prev >= AutoRate::kProbeFailSum;
+            }
+            const uint32_t prevHold = prevOk ? hist(1).holds : 0, prevBare = prevOk ? hist(1).bare : 0;
+            return (hist(0).holds >= kSynthHoldProbe && hist(0).holds + prevHold >= kSynthHoldProbeSum) ||
+                   (hist(0).bare >= AutoRate::kProbeFail && hist(0).bare + prevBare >= AutoRate::kProbeFailSum);
         }
 
-        // 畫質的判定：最近 kQualityWindows 個視窗有 kQualityBadWindows 個 QP ≥ 門檻；回傳那幾個的平均（0＝沒有）
-        int qualityVerdict() const
+        // 畫質的判定：最近 kQualityWindows 個視窗有 kQualityBadWindows 個 QP ≥ 門檻；qpX10＝那幾個的平均（0＝沒有），
+        // saturated＝有 kQualityBadWindows 個頂到上限（真正需要多少位元不知道）
+        struct Quality {
+            int qpX10 = 0;
+            bool saturated = false;
+        };
+        Quality qualityVerdict() const
         {
+            Quality q;
             if (m_HistN < kQualityWindows) {
-                return 0;
+                return q;
             }
-            int bad = 0, sum = 0;
+            int bad = 0, sat = 0, sum = 0;
             for (int i = 0; i < kQualityWindows; ++i) {
                 if (hist(i).qpX10 >= kQpDownX10) {
                     ++bad;
                     sum += hist(i).qpX10;
                 }
+                sat += hist(i).qpX10 >= kQpSaturatedX10 ? 1 : 0;
             }
-            return bad >= kQualityBadWindows ? sum / bad : 0;
+            if (bad >= kQualityBadWindows) {
+                q.qpX10 = sum / bad;
+                q.saturated = sat >= kQualityBadWindows;
+            }
+            return q;
         }
 
-        bool calm() const
+        // 平靜（往上用）：目前的模式是 1:1 就看重複格，是補幀就看它自己的訊號
+        bool calm(const Mode& cur) const
         {
             if (m_HistN < kUpWindows) {
                 return false;
             }
-            uint32_t sumA = 0, sumB = 0;
+            Sums a, b;
             for (int i = 0; i < kUpWindows; ++i) {
-                if (hist(i).shortRep > AutoRate::kUpMax || hist(i).stalls > 0) {
+                const Win& w = hist(i);
+                if (w.stalls > 0) {
                     return false;
                 }
-                (i < kUpWindows / 2 ? sumA : sumB) += hist(i).shortRep;
+                if (cur.synth ? (w.holds > kSynthHoldUpMax || w.bare > kBareUpMax) : w.shortRep > AutoRate::kUpMax) {
+                    return false;
+                }
+                Sums& t = i < kUpWindows / 2 ? a : b;
+                t.shortRep += w.shortRep;
+                t.holds += w.holds;
+                t.bare += w.bare;
             }
-            return sumA <= AutoRate::kUpSum15 && sumB <= AutoRate::kUpSum15;
+            if (cur.synth) {
+                return a.holds <= kSynthHoldUpSum15 && b.holds <= kSynthHoldUpSum15 && a.bare <= kBareUpSum15 && b.bare <= kBareUpSum15;
+            }
+            return a.shortRep <= AutoRate::kUpSum15 && b.shortRep <= AutoRate::kUpSum15;
         }
 
-        int downTarget(Cause c, int qpX10) const
+        // 往下去哪個模式（−1＝不動）。停頓：下一個。畫質：頂到上限就下一個（一次一步）；否則只去「體驗不比現在差」
+        // 而且預估 QP 會變好的第一個模式，沒有就不動（流暢與跟手第一、畫質其次）
+        int downTarget(Cause c, const Quality& q) const
         {
-            const Mode& cur = m_Chain[static_cast<size_t>(m_Idx)];
-            if (c != Cause::Quality) {
+            if (m_Idx >= m_N - 1) {
+                return -1;
+            }
+            if (c != Cause::Quality || q.saturated) {
                 return m_Idx + 1;
             }
-            if (qpX10 < kQpSaturatedX10) {
-                for (int i = m_Idx + 1; i < m_N; ++i) {
-                    const Mode& m = m_Chain[static_cast<size_t>(i)];
-                    if (predictQpX10(qpX10, cur, m) <= (cheap(cur, m) ? kQpAcceptCheapX10 : kQpAcceptPanelX10)) {
-                        return i;
-                    }
+            const Mode& cur = m_Chain[static_cast<size_t>(m_Idx)];
+            for (int i = m_Idx + 1; i < m_N; ++i) {
+                const Mode& m = m_Chain[static_cast<size_t>(i)];
+                if (neutral(cur, m, topHz()) && predictQpX10(q.qpX10, cur, m) < q.qpX10) {
+                    return i;
                 }
             }
-            return cheap(cur, m_Chain[static_cast<size_t>(m_Idx + 1)]) ? m_Idx + 1 : m_N - 1;
+            return -1;
+        }
+
+        // log 用：最近 15 秒的訊號寫成一段
+        struct Text {
+            char s[128];
+        };
+        Text signalText(const Mode& cur) const
+        {
+            Text t {};
+            const Sums x = sums(3);
+            if (cur.synth) {
+                std::snprintf(t.s, sizeof(t.s), "last 15 s: long holds=%u, slots with no synthesized frame=%u (late repeats %u, not judged)",
+                              x.holds, x.bare, x.shortRep);
+            }
+            else {
+                std::snprintf(t.s, sizeof(t.s), "short repeats last 15 s=%u (headset %u)", x.shortRep, x.headset);
+            }
+            return t;
+        }
+        // log 用：QP 與預估。還沒有 QP 視窗（qpX10 ≤ 0）就照實寫，不印「0.0 -> 負數」
+        static Text qpText(int qpX10, const Mode& from, const Mode& to)
+        {
+            Text t {};
+            if (qpX10 > 0) {
+                std::snprintf(t.s, sizeof(t.s), "encoder QP %.1f -> predicted %.1f", qpX10 / 10.0, predictQpX10(qpX10, from, to) / 10.0);
+            }
+            else {
+                std::snprintf(t.s, sizeof(t.s), "encoder QP not measured yet");
+            }
+            return t;
         }
 
         void decide(uint64_t nowUs)
@@ -747,31 +904,37 @@ namespace xrrate {
 
             // 1. 往下
             Cause c = Cause::None;
-            int qp = 0;
-            if (probe && probeFastFail()) {
-                c = Cause::Repeat;
+            Quality q;
+            if (probe && probeFastFail(cur)) {
+                c = cur.synth ? Cause::Stall : Cause::Repeat;
             }
             else if (since >= downDwell || probe) {
-                c = repeatVerdict();
+                c = holdVerdict(cur);
                 if (c == Cause::None) {
-                    qp = qualityVerdict();
-                    c = qp > 0 ? Cause::Quality : Cause::None;
+                    q = qualityVerdict();
+                    c = q.qpX10 > 0 ? Cause::Quality : Cause::None;
                 }
             }
+            const bool bottom = m_Idx >= m_N - 1;
+            int to = -1;
+            if (c != Cause::None && !bottom) {
+                to = downTarget(c, q);
+            }
+            if (c == Cause::Quality && (bottom ? !q.saturated : to < 0)) {
+                c = Cause::None;  // 畫質不夠好、但沒有「體驗不比現在差」的模式可去，也還沒頂到上限：不動
+            }
             if (c != Cause::None) {
-                if (m_Idx >= m_N - 1) {
+                const int qpNow = q.qpX10 > 0 ? q.qpX10 : hist(0).qpX10;
+                if (bottom) {
                     // 底：不再往下
                     ++m_BottomHolds;
                     if (m_BottomLogUs == 0 || nowUs - m_BottomLogUs >= kBottomLogUs) {
                         m_BottomLogUs = nowUs;
-                        say("at the lowest mode %s and it is still not holding (%s; short repeats last 15 s=%u, QP %.1f): nothing below, "
-                            "staying (%u times this session)",
-                            name(cur).s, causeName(c), hist(0).shortRep + (m_HistN > 1 ? hist(1).shortRep : 0) + (m_HistN > 2 ? hist(2).shortRep : 0),
-                            hist(0).qpX10 / 10.0, m_BottomHolds);
+                        say("at the lowest mode %s and it is still not holding (%s; %s, QP %.1f): nothing below, staying (%u times this session)",
+                            name(cur).s, causeName(c), signalText(cur).s, qpNow / 10.0, m_BottomHolds);
                     }
                     return;
                 }
-                int to = downTarget(c, qp);
                 bool probeFail = false;
                 if (probe && m_ProbeOriginRow >= 0) {
                     // 試升失敗：直接回原本的模式
@@ -788,7 +951,7 @@ namespace xrrate {
                     const uint64_t base = c == Cause::Headset ? kHeadsetBackoffUs : (cheap(cur, dst) ? kUpDwellCheapUs : kUpDwellPanelUs);
                     f.backoffUs = probeFail ? (std::min)((std::max)(f.backoffUs, base) * 2, kBackoffMaxUs) : (std::max)(f.backoffUs, base);
                     f.cause = c;
-                    // 畫質降下來的（不是試升失敗）：往上時畫質的預估會擋，不另外計時（之前因重複格記下的等待照舊）
+                    // 畫質降下來的（不是試升失敗）：往上時畫質的預估會擋，不另外計時（之前因停頓記下的等待照舊）
                     if (c != Cause::Quality || probeFail) {
                         f.untilUs = nowUs + f.backoffUs;
                     }
@@ -797,11 +960,8 @@ namespace xrrate {
                 m_ProbeFails += probeFail ? 1u : 0u;
                 m_ProbeUntilUs = 0;
                 m_ProbeOriginRow = -1;
-                say("%s -> %s (%s%s): short repeats last 15 s=%u (headset %u), encoder QP %.1f -> predicted %.1f; %s; %s not retried for %llu s",
-                    name(cur).s, name(dst).s, causeName(c), probeFail ? ", during the trial of the higher mode: straight back" : "",
-                    hist(0).shortRep + (m_HistN > 1 ? hist(1).shortRep : 0) + (m_HistN > 2 ? hist(2).shortRep : 0),
-                    hist(0).headsetRep + (m_HistN > 1 ? hist(1).headsetRep : 0) + (m_HistN > 2 ? hist(2).headsetRep : 0),
-                    (qp > 0 ? qp : hist(0).qpX10) / 10.0, predictQpX10(qp > 0 ? qp : hist(0).qpX10, cur, dst) / 10.0,
+                say("%s -> %s (%s%s): %s, %s; %s; %s not retried for %llu s", name(cur).s, name(dst).s, causeName(c),
+                    probeFail ? ", during the trial of the higher mode: straight back" : "", signalText(cur).s, qpText(qpNow, cur, dst).s,
                     cheap(cur, dst) ? "no panel change" : "panel changes", name(cur).s,
                     static_cast<unsigned long long>(cur.row >= 0 && m_Fail[static_cast<size_t>(cur.row)].untilUs > nowUs
                                                         ? (m_Fail[static_cast<size_t>(cur.row)].untilUs - nowUs) / 1000000ull
@@ -825,7 +985,7 @@ namespace xrrate {
             if (up.row >= 0 && nowUs < m_Fail[static_cast<size_t>(up.row)].untilUs) {
                 return;  // 上次在那個模式撐不住，等待還沒到期
             }
-            if (!calm()) {
+            if (!calm(cur)) {
                 return;
             }
             int worst = 0;
@@ -836,15 +996,17 @@ namespace xrrate {
                     }
                     worst = (std::max)(worst, hist(i).qpX10);
                 }
-                if (predictQpX10(worst, cur, up) > kQpUpX10) {
+                // 上去之後不可以馬上又因畫質掉回來：上面那個模式會在 QP 31 回到這裡的（neutral）留 4 的餘裕；
+                // 只有頂到上限才會回來的（回來要賠跟手或流暢）留 3
+                if (predictQpX10(worst, cur, up) > (neutral(up, cur, topHz()) ? kQpUpX10 : kQpUpHardX10)) {
                     return;
                 }
             }
             ++m_Ups;
             m_ProbeOriginRow = cur.row;
-            say("%s -> %s (%s): last 30 s calm, worst encoder QP %.1f -> predicted %.1f; %s; back to %s directly if it does not hold",
-                name(cur).s, name(up).s, causeName(Cause::Up), worst / 10.0, predictQpX10(worst, cur, up) / 10.0,
-                cheap(cur, up) ? "no panel change" : "panel changes", name(cur).s);
+            say("%s -> %s (%s): last 30 s calm (%s), worst %s; %s; back to %s directly if it does not hold", name(cur).s, name(up).s,
+                causeName(Cause::Up), signalText(cur).s, qpText(worst, cur, up).s, cheap(cur, up) ? "no panel change" : "panel changes",
+                name(cur).s);
             m_Idx = m_Idx - 1;
             begin(up, Cause::Up, false, nowUs);
         }
@@ -890,7 +1052,7 @@ namespace xrrate {
 
         uint32_t m_Downs = 0, m_Ups = 0, m_ProbeFails = 0, m_BottomHolds = 0, m_PanelSwitches = 0, m_CheapSwitches = 0, m_StepFails = 0;
 
-        std::array<std::array<char, 320>, kMsgs> m_Msgs {};
+        std::array<std::array<char, 448>, kMsgs> m_Msgs {};
         int m_MsgHead = 0, m_MsgN = 0;
     };
 

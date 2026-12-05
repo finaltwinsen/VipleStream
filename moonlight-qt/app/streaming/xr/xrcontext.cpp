@@ -3248,6 +3248,7 @@ void XrContext::frameThreadMain()
                     }
                     videoLayer = true;
                     videoGen = vcur.generation;
+                    m_RateSynthShown = vcur.synthShown;  // §VR-MODES：pcvrRateSlot 要知道這一格有沒有補幀可顯示
                     pcvrTimingOnLatch(vcur.seq, vcur.lastDrawnUs, vcur.renderUs, vcur.hasMeta,
                                       vcur.meta.echoSampleId, cpuT0, periodUs, vcur.fbSeq, vcur.fbDrawnUs, true, vcur.hostGapCum);
                     pcvrPoseErr(vcur.meta.renderRot, vcur.meta.renderPos, vcur.seq != m_PoseErrLastSeq);
@@ -4717,7 +4718,10 @@ void XrContext::pcvrRateSlot(bool newFrame, uint64_t nowUs, uint32_t periodUs, u
     }
     // §VR-REPAIR-WAN：這一張新影像是被補包拖晚、剛放行的（放行到顯示約 20～30 ms）→ 它前面那段重複是等補包，不是斷流
     const bool repairReleased = newFrame && LiGetVrRepairQuietMs() < 50u;
-    m_RateAuto.onSlot(newFrame, nowUs, headsetLate, repairReleased, hostSlots);
+    // §VR-MODES：正在補幀（自動半速的那一段）、這一格不是新影像、也沒有補出來的影像可顯示（這一張沒補成、或補幀運算
+    // 趕不上）＝同一張真的影像再顯示一格。補出來的那一格多停一格（影像晚一格到）不算在這裡
+    const bool bare = !newFrame && m_SynthGate.on() && !m_RateSynthShown;
+    m_RateAuto.onSlot(newFrame, nowUs, headsetLate, repairReleased, hostSlots, bare);
     // §VR-RATE-CAUSE-HOST：host 持續沒出畫格的那一段，開始與結束各印一行（不降半速，只記錄）。
     // 開始：最近 15 秒 host 的格數達到降速門檻、而且佔預期外重複的七成以上；結束：降到門檻的一半以下（遲滯）
     if (newFrame) {
@@ -5074,11 +5078,15 @@ void XrContext::pcvrRateHzSlot(uint64_t nowUs, uint32_t periodUs)
         }
         if (nowUs - m_ModesLogUs >= 10000000ull) {
             m_ModesLogUs = nowUs;
-            m_AsyncLog.postf("[VIPLE-VR-MODE] 10s mode=%s (%d of %d)%s actual=%.1f Hz div=%d qp5s=%.1f | downs=%u ups=%u probeFails=%u "
+            // win5s＝AutoRate 最近一個 5 秒視窗：rep＝預期外的重複格（1:1 的模式看這個）、holds＝一張影像多停 ≥4 格的段數、
+            // bare＝沒有補幀可顯示的格（補幀的模式看後兩個）
+            const xrrate::Window& w5 = m_RateAuto.lastWindow();
+            m_AsyncLog.postf("[VIPLE-VR-MODE] 10s mode=%s (%d of %d)%s actual=%.1f Hz div=%d qp5s=%.1f win5s rep=%u holds=%u bare=%u stalls=%u | "
+                             "downs=%u ups=%u probeFails=%u "
                              "bottomHolds=%u panelSwitches=%u cheapSwitches=%u stepFails=%u lastSwitch=%u ms probing=%d",
                              xrrate::ModeLadder::name(m_Modes.target()).s, m_Modes.index() + 1, m_Modes.count(),
                              m_Modes.inFlight() ? " (switching)" : "", static_cast<double>(m_RateHz.hostHz()), appliedDiv,
-                             m_Modes.lastWindowQpX10() / 10.0, m_Modes.downs(), m_Modes.ups(), m_Modes.probeFails(), m_Modes.bottomHolds(),
+                             m_Modes.lastWindowQpX10() / 10.0, w5.shortRep, w5.holds, w5.bareRep, w5.stalls, m_Modes.downs(), m_Modes.ups(), m_Modes.probeFails(), m_Modes.bottomHolds(),
                              m_Modes.panelSwitches(), m_Modes.cheapSwitches(), m_Modes.stepFails(), m_Modes.lastSwitchMs(),
                              m_Modes.probing(nowUs) ? 1 : 0);
         }

@@ -5,6 +5,7 @@
 #include "streaming/xr/xrmodes.h"
 #include "streaming/xr/xrratehz.h"
 
+#include <cmath>
 #include <cstdio>
 #include <string>
 #include <vector>
@@ -131,8 +132,9 @@ struct Sim {
         }
     }
 
-    // 過 5 秒並結算一個視窗：短重複 rep 格、host 的 QP（×10；0＝沒有）、斷流次數、頭盔端佔的格數
-    void window(uint32_t rep, int qpX10, uint32_t stalls = 0, uint32_t headset = 0)
+    // 過 5 秒並結算一個視窗：短重複 rep 格、host 的 QP（×10；0＝沒有）、斷流次數、頭盔端佔的格數、
+    // 一張影像多停 ≥4 格的段數、沒有補幀可顯示的格數（後兩個是補幀模式看的訊號）
+    void window(uint32_t rep, int qpX10, uint32_t stalls = 0, uint32_t headset = 0, uint32_t holds = 0, uint32_t bare = 0)
     {
         for (int i = 0; i < 50; ++i) {
             tick();
@@ -144,30 +146,66 @@ struct Sim {
         w.shortRep = rep;
         w.stalls = stalls;
         w.headsetRep = headset;
+        w.holds = holds;
+        w.bareRep = bare;
         w.slotCount = 700;
         L.onWindow(w, nowUs);
         tick();
     }
-    void windows(int n, uint32_t rep, int qpX10)
+    void windows(int n, uint32_t rep, int qpX10, uint32_t holds = 0, uint32_t bare = 0)
     {
         for (int i = 0; i < n; ++i) {
-            window(rep, qpX10);
+            window(rep, qpX10, 0, 0, holds, bare);
         }
+    }
+    // 兩種模式都撐不住的線路：1:1 看得到的重複格多、補幀看得到的長停頓多
+    void bad(int n, int qpX10)
+    {
+        windows(n, 20, qpX10, 6, 4);
+    }
+    void settle(int ticks = 80)
+    {
+        for (int i = 0; i < ticks; ++i) {
+            tick();
+        }
+    }
+    // 從某個模式開始（測單一模式用）：執行端已經在那個更新率與分頻
+    void startAt(float hz_, int div_)
+    {
+        hz = hz_;
+        div = div_;
+        L.configure(c, hz, div, nowUs, false);
     }
     std::string cur() const { return ModeLadder::name(L.target()).s; }
     bool settled() const { return !L.inFlight() && L.atTarget(); }
+    bool said(const char* text) const
+    {
+        for (const std::string& m : msgs) {
+            if (m.find(text) != std::string::npos) {
+                return true;
+            }
+        }
+        return false;
+    }
 };
 
 // 使用者 12-05 舉例的順序：144 > 120 > 72＋補幀 > 90 > 60＋補幀 > 72 > 45＋補幀
 const ModeRow kUserExample[] = {
     {0.0f, 1, false}, {120.0f, 1, false}, {0.0f, 2, true}, {90.0f, 1, false}, {120.0f, 2, true}, {72.0f, 1, false}, {90.0f, 2, true},
 };
+// 12-05 查核前的順序（72＋補幀排在 120 前面）：留著驗「只換表、規則不變」，以及不換面板的那一對（全速 ↔ 半速＋補幀）的機制
+const ModeRow kSynthFirst[] = {
+    {0.0f, 1, false}, {0.0f, 2, true}, {120.0f, 1, false}, {90.0f, 1, false}, {90.0f, 2, true}, {72.0f, 1, false}, {0.0f, 2, false},
+};
+const int kSynthFirstRows = static_cast<int>(sizeof(kSynthFirst) / sizeof(kSynthFirst[0]));
 
 void testChains()
 {
-    CHECK(chainOf(caps(144)) == "144/144 > 144/72+synth > 90/45+synth", "%s", chainOf(caps(144)).c_str());
+    // 使用者例子的順序：1:1 的 120 在 72＋補幀前面
+    CHECK(chainOf(caps(144)) == "144/144 > 120/120 > 144/72+synth > 90/45+synth", "%s", chainOf(caps(144)).c_str());
     // host 的向量不會跟著更新率換預算（舊 host）：沒有「降面板＋補幀」
-    CHECK(chainOf(caps(144, true, true, true, false)) == "144/144 > 144/72+synth", "%s", chainOf(caps(144, true, true, true, false)).c_str());
+    CHECK(chainOf(caps(144, true, true, true, false)) == "144/144 > 120/120 > 144/72+synth", "%s",
+          chainOf(caps(144, true, true, true, false)).c_str());
     // 不能補幀：1:1 的階梯，底是 72
     CHECK(chainOf(caps(144, true, false)) == "144/144 > 120/120 > 90/90 > 72/72", "%s", chainOf(caps(144, true, false)).c_str());
     // host 不肯半速：一樣是 1:1 的階梯
@@ -194,29 +232,68 @@ void testChains()
     no120.rungs = {144.0f, 90.0f, 72.0f};
     no120.nRungs = 3;
     CHECK(chainOf(no120) == "144/144 > 90/90 > 72/72", "%s", chainOf(no120).c_str());
+    ModeLadder::Caps no120s = caps(144);
+    no120s.rungs = {144.0f, 90.0f, 72.0f};
+    no120s.nRungs = 3;
+    CHECK(chainOf(no120s) == "144/144 > 144/72+synth > 90/45+synth", "%s", chainOf(no120s).c_str());
     // 量到的更新率不是整數（143.9）也認得
     ModeLadder::Caps c1439 = caps(144);
     c1439.startHz = 143.9f;
     c1439.rungs[0] = 143.9f;
-    CHECK(chainOf(c1439) == "144/144 > 144/72+synth > 90/45+synth", "%s", chainOf(c1439).c_str());
-    // 換成使用者例子的順序：只改表，規則不變（90/90、72/72 排在 72 fps 的模式之後、串流沒有更低，所以走不到）
+    CHECK(chainOf(c1439) == "144/144 > 120/120 > 144/72+synth > 90/45+synth", "%s", chainOf(c1439).c_str());
+    // 使用者例子的完整順序（多一列 60＋補幀）：只改表，規則不變
     const int n = static_cast<int>(sizeof(kUserExample) / sizeof(kUserExample[0]));
     CHECK(chainOf(caps(144), kUserExample, n) == "144/144 > 120/120 > 144/72+synth > 120/60+synth > 90/45+synth", "%s",
           chainOf(caps(144), kUserExample, n).c_str());
     CHECK(chainOf(caps(144, true, false), kUserExample, n) == "144/144 > 120/120 > 90/90 > 72/72", "%s",
           chainOf(caps(144, true, false), kUserExample, n).c_str());
+    // 查核前的順序：一樣只是換表
+    CHECK(chainOf(caps(144), kSynthFirst, kSynthFirstRows) == "144/144 > 144/72+synth > 90/45+synth", "%s",
+          chainOf(caps(144), kSynthFirst, kSynthFirstRows).c_str());
 }
 
 void testPureFunctions()
 {
-    Mode m144 {144.0f, 1, false, 0}, m72s {144.0f, 2, true, 1}, m45s {90.0f, 2, true, 4}, m90 {90.0f, 1, false, 3}, m72 {72.0f, 1, false, 5};
-    // 預估 QP：幀率減半 −6，補幀 +3
+    Mode m144 {144.0f, 1, false, 0}, m120 {120.0f, 1, false, 1}, m72s {144.0f, 2, true, 2}, m60s {120.0f, 2, true, -1},
+        m45s {90.0f, 2, true, 4}, m90 {90.0f, 1, false, 3}, m72 {72.0f, 1, false, 5};
+    // 預估 QP：幀率減半 −4.5，補幀 +1.5（12-05 量測表的平均）
     CHECK(ModeLadder::predictQpX10(320, m144, m72s) == 290, "%d", ModeLadder::predictQpX10(320, m144, m72s));
     CHECK(ModeLadder::predictQpX10(290, m72s, m144) == 320, "%d", ModeLadder::predictQpX10(290, m72s, m144));
-    CHECK(ModeLadder::predictQpX10(340, m144, m45s) == 269, "%d", ModeLadder::predictQpX10(340, m144, m45s));
-    CHECK(ModeLadder::predictQpX10(300, m144, m90) == 259, "%d", ModeLadder::predictQpX10(300, m144, m90));
-    CHECK(ModeLadder::predictQpX10(300, m72s, m45s) == 259, "%d", ModeLadder::predictQpX10(300, m72s, m45s));
+    CHECK(ModeLadder::predictQpX10(340, m144, m45s) == 279, "%d", ModeLadder::predictQpX10(340, m144, m45s));
+    CHECK(ModeLadder::predictQpX10(300, m144, m90) == 269, "%d", ModeLadder::predictQpX10(300, m144, m90));
+    CHECK(ModeLadder::predictQpX10(300, m72s, m45s) == 269, "%d", ModeLadder::predictQpX10(300, m72s, m45s));
+    CHECK(ModeLadder::predictQpX10(320, m144, m120) == 308, "%d", ModeLadder::predictQpX10(320, m144, m120));
+    // 量測表（同 20 Mbps 酬載的 QP）：往上的預估不可以比實際樂觀超過 1（不然升上去又掉下來）、也不要悲觀超過 3
+    struct Pair {
+        Mode from, to;
+        int qFrom, qTo;
+    };
+    const Pair up[] = {{m45s, m72s, 232, 246}, {m72s, m120, 246, 258}, {m120, m144, 258, 272}, {m90, m120, 250, 258}, {m72, m90, 229, 250}};
+    for (const Pair& x : up) {
+        const int err = ModeLadder::predictQpX10(x.qFrom, x.from, x.to) - x.qTo;
+        CHECK(err >= -10 && err <= 30, "%s -> %s: predicted %d, measured %d", ModeLadder::name(x.from).s, ModeLadder::name(x.to).s,
+              ModeLadder::predictQpX10(x.qFrom, x.from, x.to), x.qTo);
+    }
     CHECK(ModeLadder::cheap(m144, m72s) && !ModeLadder::cheap(m72s, m45s) && ModeLadder::cheap(m90, m45s), "cheap");
+
+    // 內容年齡的估計式對 12-05 的量測（p50，ms；以 144/72＋補幀為基準比差）
+    struct Age {
+        Mode m;
+        double measured;
+    };
+    const Age ages[] = {{m144, 82.8}, {m120, 89.4}, {m72s, 72.1}, {m60s, 76.4}, {m90, 90.3}, {m45s, 84.0}, {m72, 98.9}};
+    for (const Age& a : ages) {
+        const double est = ModeLadder::relAgeMs(a.m, 144.0f) - ModeLadder::relAgeMs(m72s, 144.0f) + 72.1;
+        CHECK(std::fabs(est - a.measured) <= 3.0, "%s: estimated %.1f ms, measured %.1f", ModeLadder::name(a.m).s, est, a.measured);
+    }
+    // 「體驗不比現在差」：只有面板降一階的 1:1（年齡多不到 7 ms、真影像的幀率不低於 74%）
+    CHECK(ModeLadder::neutral(m144, m120, 144.0f), "144/144 -> 120/120 is neutral (+6.6 ms measured, one rung)");
+    CHECK(ModeLadder::neutral(m120, m90, 144.0f), "120/120 -> 90/90 is neutral");
+    CHECK(!ModeLadder::neutral(m90, m72, 144.0f), "90/90 -> 72/72 costs 9 ms");
+    CHECK(!ModeLadder::neutral(m144, m72s, 144.0f), "144/144 -> 144/72+synth halves the real frames");
+    CHECK(!ModeLadder::neutral(m120, m72s, 144.0f), "120/120 -> 144/72+synth: 120 -> 72 real frames");
+    CHECK(!ModeLadder::neutral(m72s, m45s, 144.0f), "144/72+synth -> 90/45+synth: +12 ms and 72 -> 45 real frames");
+    CHECK(!ModeLadder::neutral(m144, m90, 144.0f), "144/144 -> 90/90 is two rungs");
 
     using K = ModeLadder::Step::Kind;
     // 只差一樣
@@ -231,37 +308,55 @@ void testPureFunctions()
     CHECK(ModeLadder::planStep(90, 2, m144).kind == K::Hz, "90/45 -> 144/144: rate first, never 90/90 then 144/144 the long way");
     CHECK(ModeLadder::planStep(90, 2, m72).kind == K::Div, "90/45 -> 72/72: 72 Hz at half is refused, so the divider first");
     CHECK(ModeLadder::planStep(120, 1, m45s).kind == K::Div, "120/120 -> 90/45: divider first");
+    // 新順序的第二步：120/120 ↔ 144/72＋補幀（兩樣都換；都不經過 144/144）
+    CHECK(ModeLadder::planStep(120, 1, m72s).kind == K::Div, "120/120 -> 144/72: divider first (120/60), then the rate");
+    CHECK(ModeLadder::planStep(144, 2, m120).kind == K::Hz, "144/72 -> 120/120: rate first (120/60), then the divider");
 }
 
-// 重複格：開場 → 半速＋補幀（不換面板）→ 90/45＋補幀（換面板）→ 底，不再動
+// 撐不住：144/144 → 120/120（換面板）→ 144/72＋補幀（兩步）→ 90/45＋補幀 → 底，不再動。
+// 補幀的模式不看晚一格到的重複格（查核問題 1）
 void testRepeatDown()
 {
     Sim s(caps(144));
     s.windows(4, 3, 240);
     CHECK(s.cur() == "144/144" && s.steps.empty(), "calm: %s", s.cur().c_str());
     s.windows(3, 20, 240);  // 15 秒 60 格
-    for (int i = 0; i < 5; ++i) {
-        s.tick();
-    }
-    CHECK(s.cur() == "144/72+synth" && s.settled(), "%s", s.cur().c_str());
-    CHECK(s.hzSteps == 0 && s.divSteps == 1, "cheap: hz=%d div=%d", s.hzSteps, s.divSteps);
-    CHECK(s.L.cheapSwitches() == 1 && s.L.panelSwitches() == 0 && s.L.downs() == 1, "counters");
-    CHECK(s.L.failCause(0) == ModeLadder::Cause::Repeat && s.L.blockedSecs(0, s.nowUs) > 50, "failure memory on 144/144: %u s",
+    s.settle();
+    CHECK(s.cur() == "120/120" && s.settled(), "%s", s.cur().c_str());
+    CHECK(s.hzSteps == 1 && s.divSteps == 0, "one panel step: hz=%d div=%d", s.hzSteps, s.divSteps);
+    CHECK(s.L.cheapSwitches() == 0 && s.L.panelSwitches() == 1 && s.L.downs() == 1, "counters");
+    CHECK(s.L.failCause(0) == ModeLadder::Cause::Repeat && s.L.blockedSecs(0, s.nowUs) > 100, "failure memory on 144/144: %u s",
           s.L.blockedSecs(0, s.nowUs));
-    // 半速＋補幀還是一樣差：再往下要換面板——在這個模式至少停留 30 秒
+    // 120/120 還是一樣差：剛換過面板，至少停留 30 秒
+    s.windows(4, 20, 240);
+    CHECK(s.cur() == "120/120" && s.hzSteps == 1, "not yet: 30 s in the current mode after a panel switch");
     s.windows(3, 20, 240);
-    CHECK(s.cur() == "144/72+synth" && s.hzSteps == 0, "not yet: a panel step needs 30 s in the current mode");
-    s.windows(3, 20, 240);
-    for (int i = 0; i < 60; ++i) {
-        s.tick();
-    }
-    CHECK(s.cur() == "90/45+synth" && s.settled(), "%s", s.cur().c_str());
-    CHECK(s.hzSteps == 1 && s.divSteps == 1 && s.steps.back().kind == ModeLadder::Step::Kind::Hz && s.steps.back().hz == 90.0f,
-          "one step: hz at half rate (hz=%d div=%d)", s.hzSteps, s.divSteps);
-    CHECK(s.L.panelSwitches() == 1 && s.L.atBottom(), "panel switch counted, at bottom");
+    s.settle();
+    CHECK(s.cur() == "144/72+synth" && s.settled(), "%s", s.cur().c_str());
+    CHECK(s.hzSteps == 2 && s.divSteps == 1 && s.steps[1].kind == ModeLadder::Step::Kind::Div && s.steps[2].kind == ModeLadder::Step::Kind::Hz &&
+              s.steps[2].hz == 144.0f,
+          "two steps: divider first (120/60), then the rate (hz=%d div=%d)", s.hzSteps, s.divSteps);
+    // 補幀：晚一格到的重複格再多（每 15 秒 150 格，12-05 量測的線路是 125～168）也不算撐不住
+    const uint32_t downs = s.L.downs();
+    // （QP 31：預估回 120/120 是 32.8，不會去試上面的模式，這裡只看會不會往下）
+    s.windows(60, 50, 310, 1, 1);
+    CHECK(s.cur() == "144/72+synth" && s.L.downs() == downs && s.L.ups() == 0, "late-by-one repeats alone do not push a synthesis mode down: %s", s.cur().c_str());
+    // 看得到的長停頓多了才算：3 個視窗合計 ≥ 15、至少 2 個各 ≥ 4
+    s.window(50, 240, 0, 0, 3, 0);
+    s.window(50, 240, 0, 0, 3, 0);
+    s.window(50, 240, 0, 0, 3, 0);
+    CHECK(s.cur() == "144/72+synth", "9 long holds in 15 s is below the line");
+    s.window(50, 240, 0, 0, 6, 0);
+    s.window(50, 240, 0, 0, 6, 0);
+    s.settle();
+    CHECK(s.cur() == "90/45+synth" && s.settled() && s.L.atBottom(), "%s", s.cur().c_str());
+    CHECK(s.L.failCause(2) == ModeLadder::Cause::Stall, "cause: visible stalls");
+    CHECK(s.said("long holds=15"), "the log line names the signal that was judged");
     // 底：再差也不動
     const size_t before = s.steps.size();
-    s.windows(12, 30, 340);
+    for (int i = 0; i < 12; ++i) {
+        s.window(60, 340, 0, 0, 8, 20);
+    }
     CHECK(s.cur() == "90/45+synth" && s.steps.size() == before, "no action below the bottom: %s", s.cur().c_str());
     CHECK(s.L.bottomHolds() >= 5, "bottom holds counted: %u", s.L.bottomHolds());
     int bottomMsgs = 0;
@@ -269,42 +364,56 @@ void testRepeatDown()
         bottomMsgs += m.find("nothing below") != std::string::npos ? 1 : 0;
     }
     CHECK(bottomMsgs >= 1 && bottomMsgs <= 2, "bottom logged at most once a minute: %d", bottomMsgs);
+
+    // 沒有補幀可顯示的格（同一張真的影像再顯示一格）用和 1:1 的重複格同一組門檻
+    Sim b(caps(144));
+    b.startAt(144.0f, 2);
+    CHECK(b.cur() == "144/72+synth", "%s", b.cur().c_str());
+    b.windows(8, 40, 240, 0, 9);
+    CHECK(b.cur() == "144/72+synth", "27 bare slots in 15 s: holds");
+    b.windows(4, 40, 240, 0, 20);
+    b.settle();
+    CHECK(b.cur() == "90/45+synth", "60 bare slots in 15 s: %s", b.cur().c_str());
 }
 
 // 中斷（斷流多）不觸發；頭盔端跟不上照降、等待 5 分鐘
 void testOutageAndHeadset()
 {
     Sim s(caps(144));
-    for (int i = 0; i < 6; ++i) {
+    for (int i = 0; i < 8; ++i) {
         s.window(25, 240, 3);
     }
     CHECK(s.cur() == "144/144", "outage windows do not trigger: %s", s.cur().c_str());
     s.window(20, 240, 0, 18);
     s.window(20, 240, 0, 18);
     s.window(20, 240, 0, 18);
-    for (int i = 0; i < 5; ++i) {
-        s.tick();
-    }
-    CHECK(s.cur() == "144/72+synth", "%s", s.cur().c_str());
+    s.settle();
+    CHECK(s.cur() == "120/120", "%s", s.cur().c_str());
     CHECK(s.L.failCause(0) == ModeLadder::Cause::Headset && s.L.blockedSecs(0, s.nowUs) > 290, "headset: %u s", s.L.blockedSecs(0, s.nowUs));
     s.windows(40, 0, 180);  // 200 秒平靜、畫質很好
-    CHECK(s.cur() == "144/72+synth", "still waiting out the 5 minutes: %s", s.cur().c_str());
+    CHECK(s.cur() == "120/120", "still waiting out the 5 minutes: %s", s.cur().c_str());
     s.windows(25, 0, 180);
     CHECK(s.cur() == "144/144", "tried after 5 minutes: %s", s.cur().c_str());
+    // 補幀的模式：中斷的視窗一樣不判
+    Sim t(caps(144));
+    t.startAt(144.0f, 2);
+    for (int i = 0; i < 10; ++i) {
+        t.window(30, 240, 4, 0, 8, 10);
+    }
+    CHECK(t.cur() == "144/72+synth" && t.L.downs() == 0, "outage windows do not trigger in a synthesis mode either");
 }
 
-// 失敗記憶與退避：因重複格降下來的，畫質再好也要等；試升失敗直接回原模式、等待加倍；撐過就還原
+// 失敗記憶與退避（不換面板的那一對，用查核前的順序）：因重複格降下來的，畫質再好也要等；試升失敗直接回原模式、
+// 等待加倍；撐過就還原
 void testFailureMemoryAndBackoff()
 {
-    Sim s(caps(144));
+    Sim s(caps(144), false, kSynthFirst, kSynthFirstRows);
     s.windows(4, 2, 200);
     s.windows(3, 20, 200);
-    for (int i = 0; i < 5; ++i) {
-        s.tick();
-    }
-    CHECK(s.cur() == "144/72+synth", "%s", s.cur().c_str());
+    s.settle(5);
+    CHECK(s.cur() == "144/72+synth" && s.L.cheapSwitches() == 1, "%s", s.cur().c_str());
     const uint64_t downAt = s.nowUs;
-    // 畫質很有餘裕（QP 17 → 預估 20），但 60 秒內不升
+    // 畫質很有餘裕，但 60 秒內不升
     while (s.nowUs - downAt < 55 * kSec) {
         s.window(0, 170);
         CHECK(s.cur() == "144/72+synth", "no upgrade on quality headroom alone at %llu s",
@@ -312,16 +421,12 @@ void testFailureMemoryAndBackoff()
     }
     s.windows(3, 0, 170);
     CHECK(s.cur() == "144/144" && s.L.ups() == 1, "tried after the wait: %s", s.cur().c_str());
-    for (int i = 0; i < 5; ++i) {
-        s.tick();
-    }
+    s.settle(5);
     CHECK(s.L.probing(s.nowUs), "probing");
     // 試升失敗：一個視窗就判，直接回 144/72＋補幀
     s.window(8, 170);
     s.window(15, 170);
-    for (int i = 0; i < 5; ++i) {
-        s.tick();
-    }
+    s.settle(5);
     CHECK(s.cur() == "144/72+synth" && s.L.probeFails() == 1, "probe failed: %s fails=%u", s.cur().c_str(), s.L.probeFails());
     CHECK(s.L.blockedSecs(0, s.nowUs) > 110 && s.L.blockedSecs(0, s.nowUs) <= 120, "wait doubled to 120 s: %u", s.L.blockedSecs(0, s.nowUs));
     const uint64_t failAt = s.nowUs;
@@ -331,14 +436,10 @@ void testFailureMemoryAndBackoff()
     CHECK(s.cur() == "144/72+synth", "still blocked: %s", s.cur().c_str());
     s.windows(3, 0, 170);
     CHECK(s.cur() == "144/144" && s.L.ups() == 2, "second try: %s", s.cur().c_str());
-    for (int i = 0; i < 5; ++i) {
-        s.tick();
-    }
+    s.settle(5);
     s.window(15, 170);
     s.window(15, 170);
-    for (int i = 0; i < 5; ++i) {
-        s.tick();
-    }
+    s.settle(5);
     CHECK(s.cur() == "144/72+synth" && s.L.probeFails() == 2 && s.L.blockedSecs(0, s.nowUs) > 230, "doubled again: %u s",
           s.L.blockedSecs(0, s.nowUs));
     // 第三次撐過 probe：等待還原
@@ -352,109 +453,132 @@ void testFailureMemoryAndBackoff()
     CHECK(s.cur() == "144/144" && !s.L.probing(s.nowUs) && s.L.blockedSecs(0, s.nowUs) == 0, "held: memory cleared");
     // 之後再降：等待從頭算（60 秒），不是 480
     s.windows(3, 20, 200);
-    for (int i = 0; i < 5; ++i) {
-        s.tick();
-    }
+    s.settle(5);
     CHECK(s.cur() == "144/72+synth" && s.L.blockedSecs(0, s.nowUs) <= 60, "fresh wait: %u s", s.L.blockedSecs(0, s.nowUs));
 }
 
-// 從底試升（要換面板）失敗：直接回底；等待 120 → 240 秒
+// 從底試升（要換面板）：平靜用補幀自己的訊號；失敗直接回底，等待 120 → 240 秒
 void testProbeFromBottom()
 {
     Sim s(caps(144));
     s.windows(4, 2, 200);
-    s.windows(3, 20, 200);
-    s.windows(6, 20, 200);
-    for (int i = 0; i < 60; ++i) {
-        s.tick();
-    }
-    CHECK(s.cur() == "90/45+synth", "%s", s.cur().c_str());
+    s.bad(30, 200);
+    s.settle();
+    CHECK(s.cur() == "90/45+synth" && s.L.downs() == 3, "%s after %u downs", s.cur().c_str(), s.L.downs());
     const uint64_t t0 = s.nowUs;
-    // QP 23 → 預估到 144/72＋補幀是 27.1 > 27：畫質沒有餘裕就不升
-    s.windows(30, 0, 230);
-    CHECK(s.cur() == "90/45+synth", "no upgrade without quality headroom: %s", s.cur().c_str());
-    // QP 20 → 預估 24.1：可以；而且已經過了 120 秒
-    s.windows(7, 0, 200);
-    for (int i = 0; i < 60; ++i) {
-        s.tick();
-    }
+    // 線路變好了，但晚一格到的重複格還是每 5 秒 12 格（90/45＋補幀在量測的線路上是 5～20）：補幀的平靜不看它。
+    // QP 30 → 預估到 144/72＋補幀是 33.1 > 32.5：畫質會頂到上限附近就不升
+    s.windows(30, 12, 300, 0, 4);
+    CHECK(s.cur() == "90/45+synth", "no upgrade when the predicted QP is near saturation: %s", s.cur().c_str());
+    // QP 28.6（10 Mbps 酬載在 90/45＋補幀量到的）→ 預估 31.7 ≤ 32.5：回得去（查核問題 3 的後半）
+    s.windows(7, 12, 286, 0, 4);
+    s.settle();
     CHECK(s.cur() == "144/72+synth" && s.settled(), "one mode up: %s after %llu s", s.cur().c_str(),
           static_cast<unsigned long long>((s.nowUs - t0) / kSec));
     CHECK(s.steps.back().kind == ModeLadder::Step::Kind::Hz && s.steps.back().hz == 144.0f && s.div == 2, "panel back up at half rate");
-    // 試升失敗（畫質：換面板的 probe 是 60 秒，4 個視窗有 3 個 QP ≥ 31）
-    s.windows(4, 3, 330);
-    for (int i = 0; i < 60; ++i) {
-        s.tick();
-    }
+    CHECK(s.L.probing(s.nowUs), "probing");
+    // 試升失敗（補幀的訊號：最新一個視窗長停頓 ≥ 4、和前一個合計 ≥ 8）
+    s.window(60, 315, 0, 0, 4, 0);
+    CHECK(s.cur() == "144/72+synth", "one window is not enough");
+    s.window(60, 315, 0, 0, 5, 0);
+    s.settle();
     CHECK(s.cur() == "90/45+synth" && s.L.probeFails() == 1, "straight back to the bottom: %s", s.cur().c_str());
-    CHECK(s.L.blockedSecs(1, s.nowUs) > 220, "wait doubled to 240 s: %u", s.L.blockedSecs(1, s.nowUs));
-    CHECK(s.L.failCause(1) == ModeLadder::Cause::Quality, "cause remembered");
+    CHECK(s.L.blockedSecs(2, s.nowUs) > 220, "wait doubled to 240 s: %u", s.L.blockedSecs(2, s.nowUs));
+    CHECK(s.L.failCause(2) == ModeLadder::Cause::Stall, "cause remembered");
+    // 平靜的條件：長停頓每 5 秒 4 段（> 3）就不算平靜，等再久也不試
+    s.windows(80, 12, 250, 4, 0);
+    CHECK(s.cur() == "90/45+synth" && s.L.ups() == 1, "not calm: %s", s.cur().c_str());
 }
 
-// 畫質：便宜的一步預估 ≤ 30 就走；不夠就直接到預估夠好的；頂到上限先走便宜的一步
+// 畫質：流暢與跟手第一。QP ≥ 31 只走「體驗不比現在差」的模式；頂到上限才一次一步往下；降下來的回得去
 void testQualityDown()
 {
     {
+        // 144/144 QP 32 → 120/120（面板降一階的 1:1，預估 30.8）；在 120/120 QP 32 不再動（往下就是真影像減半）
         Sim s(caps(144));
         s.windows(5, 2, 250);  // 開場 20 秒的 QP 不算
-        s.windows(4, 2, 320);  // 144/72＋補幀預估 29.0
-        for (int i = 0; i < 5; ++i) {
-            s.tick();
-        }
-        CHECK(s.cur() == "144/72+synth", "QP 32: %s", s.cur().c_str());
+        s.windows(4, 2, 320);
+        s.settle();
+        CHECK(s.cur() == "120/120", "QP 32: %s", s.cur().c_str());
         CHECK(s.L.blockedSecs(0, s.nowUs) == 0 && s.L.failCause(0) == ModeLadder::Cause::Quality, "quality: no timed block");
-        // 那裡量到 QP 28：不再降，也不升（預估回 144/144 是 31）
-        s.windows(30, 2, 280);
-        CHECK(s.cur() == "144/72+synth" && s.L.downs() == 1 && s.L.ups() == 0, "holds: %s", s.cur().c_str());
-        // 線路變好：QP 23 → 預估 26 ≤ 27
-        s.windows(8, 2, 230);
+        s.windows(120, 2, 320);
+        CHECK(s.cur() == "120/120" && s.L.downs() == 1 && s.L.ups() == 0, "QP 32 at 120/120 for 10 minutes: stays: %s", s.cur().c_str());
+        // 線路變好：QP 25 → 預估回 144/144 是 26.2 ≤ 27
+        s.windows(8, 2, 250);
         CHECK(s.cur() == "144/144" && s.L.ups() == 1, "up on headroom: %s", s.cur().c_str());
     }
     {
+        // 頂到上限：一次一步，還頂著就再一步
         Sim s(caps(144));
         s.windows(5, 2, 250);
-        s.windows(4, 2, 345);  // 144/72＋補幀預估 31.5（還會再觸發）、90/45＋補幀預估 27.4
-        for (int i = 0; i < 80; ++i) {
-            s.tick();
-        }
-        CHECK(s.cur() == "90/45+synth" && s.settled(), "QP 34.5: %s", s.cur().c_str());
-        CHECK(s.steps.size() == 2 && s.steps[0].kind == ModeLadder::Step::Kind::Div && s.steps[1].kind == ModeLadder::Step::Kind::Hz,
-              "divider first, then the rate at half: %zu steps", s.steps.size());
+        s.windows(4, 2, 360);
+        s.settle();
+        CHECK(s.cur() == "120/120" && s.L.downs() == 1, "saturated: one step: %s", s.cur().c_str());
+        s.windows(8, 2, 360);
+        s.settle();
+        CHECK(s.cur() == "144/72+synth" && s.L.downs() == 2, "still saturated: next step: %s", s.cur().c_str());
+        s.windows(8, 2, 360, 1, 1);
+        s.settle();
+        CHECK(s.cur() == "90/45+synth" && s.L.downs() == 3, "still saturated: %s", s.cur().c_str());
+        const size_t n = s.steps.size();
+        s.windows(30, 2, 360, 0, 2);
+        CHECK(s.cur() == "90/45+synth" && s.steps.size() == n && s.L.bottomHolds() > 0, "bottom");
+        // 畫質降下來的回得去：QP 30 → 預估 33.1 還太接近上限；QP 29 → 預估 32.1 ≤ 32.5
+        s.windows(30, 2, 300, 0, 2);
+        CHECK(s.cur() == "90/45+synth", "QP 30 at the bottom: predicted too close to saturation: %s", s.cur().c_str());
+        s.windows(8, 2, 290, 0, 2);
+        s.settle();
+        CHECK(s.cur() == "144/72+synth" && s.L.ups() == 1, "QP 29: back up: %s", s.cur().c_str());
+        // 上去之後量到 QP 32.5（預估 32.1）：不是上限，不會又掉下來
+        s.windows(60, 2, 325, 1, 1);
+        CHECK(s.cur() == "144/72+synth" && s.L.downs() == 3 && s.L.probeFails() == 0, "holds at QP 32.5: %s", s.cur().c_str());
     }
     {
+        // 查核問題 3：10 Mbps 酬載、沒有停頓問題的線路在 144/72＋補幀（QP 31.5）——不可以被畫質推到 90/45＋補幀
         Sim s(caps(144));
-        s.windows(5, 2, 250);
-        s.windows(4, 2, 360);  // 頂到上限
-        for (int i = 0; i < 5; ++i) {
-            s.tick();
+        s.startAt(144.0f, 2);
+        s.windows(120, 48, 315, 1, 1);  // 10 分鐘；晚一格到的重複格照量測的每 15 秒 144 格
+        CHECK(s.cur() == "144/72+synth" && s.L.downs() == 0, "10 Mbps at 144/72+synth: stays (%s, downs=%u)", s.cur().c_str(), s.L.downs());
+        // 同一條線路從開場走：144/144 QP 35.8（頂到上限）→ 120/120 QP 31.7 → 停在那裡，不再往下
+        Sim t(caps(144));
+        const int qp10[] = {358, 317, 315, 286};  // 12-05 量測：同 10 Mbps 酬載各模式的 QP
+        for (int i = 0; i < 120; ++i) {
+            t.window(2, qp10[t.L.index()], 0, 0, 1, 1);
         }
-        CHECK(s.cur() == "144/72+synth", "saturated: the cheap step first: %s", s.cur().c_str());
+        CHECK(t.cur() == "120/120" && t.L.downs() == 1 && t.L.ups() == 0, "10 Mbps from the start: %s downs=%u ups=%u", t.cur().c_str(),
+              t.L.downs(), t.L.ups());
     }
     {
-        // 不能補幀的 1:1 階梯：QP 32 → 120 預估 30.4 不夠、90 預估 27.9 夠
+        // 不能補幀的 1:1 階梯：QP 32 → 120（降一階）→ 還是 32 → 90（降一階，年齡差不多）→ 72 要多 9 ms，不走
         Sim s(caps(144, true, false));
         s.windows(5, 2, 250);
         s.windows(4, 2, 320);
-        for (int i = 0; i < 60; ++i) {
-            s.tick();
-        }
-        CHECK(s.cur() == "90/90", "skips 120: %s", s.cur().c_str());
-        // 往上一次一個模式：90 → 120（不是直接 144）
-        s.windows(40, 0, 200);
-        CHECK(s.cur() == "120/120" || s.cur() == "144/144", "%s", s.cur().c_str());
-        CHECK(s.L.ups() >= 1 && s.steps[1].hz == 120.0f, "first step up is 120: %.0f", static_cast<double>(s.steps[1].hz));
-    }
-    {
-        Sim s(caps(144, true, false));
-        s.windows(5, 2, 250);
-        s.windows(4, 2, 360);
-        for (int i = 0; i < 60; ++i) {
-            s.tick();
-        }
-        CHECK(s.cur() == "72/72" && s.L.atBottom(), "saturated, next step needs the panel anyway: straight to the bottom: %s", s.cur().c_str());
+        s.settle();
+        CHECK(s.cur() == "120/120", "%s", s.cur().c_str());
+        s.windows(8, 2, 320);
+        s.settle();
+        CHECK(s.cur() == "90/90", "%s", s.cur().c_str());
+        s.windows(60, 2, 320);
+        CHECK(s.cur() == "90/90" && s.L.downs() == 2, "90/90 -> 72/72 only when saturated: %s", s.cur().c_str());
+        s.windows(8, 2, 360);
+        s.settle();
+        CHECK(s.cur() == "72/72" && s.L.atBottom(), "saturated: %s", s.cur().c_str());
         const size_t n = s.steps.size();
         s.windows(10, 30, 360);
         CHECK(s.steps.size() == n && s.cur() == "72/72", "72 is the floor without synthesis");
+        // 往上一次一個模式
+        s.windows(60, 0, 200);
+        CHECK(s.steps.size() > n && s.steps[n].kind == ModeLadder::Step::Kind::Hz && s.steps[n].hz == 90.0f, "first step up is 90");
+    }
+    {
+        // 120 Hz 開場：120/120 → 120/60＋補幀是真影像減半，QP 33 不走；頂到上限才走
+        Sim s(caps(120));
+        s.windows(5, 2, 250);
+        s.windows(60, 2, 330);
+        CHECK(s.cur() == "120/120" && s.L.downs() == 0, "%s", s.cur().c_str());
+        s.windows(4, 2, 360);
+        s.settle(5);
+        CHECK(s.cur() == "120/60+synth", "%s", s.cur().c_str());
     }
 }
 
@@ -467,60 +591,257 @@ void testStableLine()
         s.window(reps[i % 10], 260 + (i % 5) * 10);
     }
     CHECK(s.steps.empty() && s.cur() == "144/144", "no switch in 5 minutes: %zu steps", s.steps.size());
-    // 半速＋補幀上、QP 在 25～30 之間晃：不升不降
+    // 120/120 上、QP 在 27～32 之間晃：不升不降
     Sim t(caps(144));
+    t.windows(4, 2, 250);
     t.windows(3, 20, 250);
-    for (int i = 0; i < 5; ++i) {
-        t.tick();
-    }
+    t.settle();
+    CHECK(t.cur() == "120/120", "%s", t.cur().c_str());
     const size_t n = t.steps.size();
     for (int i = 0; i < 60; ++i) {
-        t.window(reps[i % 10], 250 + (i % 6) * 10);
+        t.window(reps[i % 10], 270 + (i % 6) * 10);
     }
-    CHECK(t.steps.size() == n && t.cur() == "144/72+synth", "stays: %zu steps", t.steps.size() - n);
+    CHECK(t.steps.size() == n && t.cur() == "120/120", "stays: %zu steps", t.steps.size() - n);
+}
+
+// 12-05 量測的線路（RTT 26～28 ms、幾乎沒有補不回的幀）每個模式每 10 秒的實測數字。rep＝預期外的重複格
+// （lateNet 的增量）、holds＝一張影像多停 ≥4 格的段數（repRun ge5）、bare＝沒有補幀可顯示的格（repeat − synth shown）。
+// 來源：頭盔 log 的 [VIPLE-VR-MTP10] 與 [VIPLE-XR] 10s video，第 40 秒之後（1:1 的 holds 用 ge5，是下限）
+struct Meas {
+    uint32_t rep, holds, bare;
+};
+const Meas kLine144[] = {{57, 1, 0}, {78, 0, 0}, {62, 0, 0}, {71, 2, 0}, {38, 0, 0}, {51, 1, 0}, {47, 0, 0}};
+const Meas kLine120[] = {{12, 0, 0}, {9, 0, 0}, {8, 0, 0}, {11, 0, 0}, {6, 0, 0}, {10, 0, 0}, {19, 1, 0}};
+const Meas kLine72s[] = {{113, 5, 3}, {68, 3, 0}, {100, 3, 2}, {93, 2, 3}, {108, 0, 0}, {95, 0, 0}, {111, 4, 0}};
+const Meas kLine45s[] = {{28, 0, 2}, {10, 0, 12}, {25, 0, 10}, {41, 0, 8}, {32, 0, 1}, {15, 1, 10}, {11, 0, 11}};
+// 同一晚線路差的幾場（144/144 與 144/72＋補幀取自同一場的前段，90/45＋補幀取自後段）
+const Meas kBad144[] = {{233, 11, 0}, {273, 18, 0}, {218, 14, 0}};
+const Meas kBad72s[] = {{513, 49, 41}, {477, 42, 53}, {377, 21, 6}};
+const Meas kBad45s[] = {{189, 8, 22}, {244, 16, 35}, {222, 10, 16}, {231, 11, 39}, {215, 6, 9}, {217, 5, 26}};
+// 查核的正常碼率場次（QP 21～25，但補幀常補不成）的 144/72＋補幀
+const Meas kMid72s[] = {{187, 10, 61}, {142, 5, 77}};
+
+template <size_t N> Meas measAt(const Meas (&a)[N], int i)
+{
+    return a[static_cast<size_t>(i) % N];
+}
+
+// 依目前的模式餵一個 10 秒（兩個視窗，各取那 10 秒實測數字的一半；每個視窗都重新看現在在哪個模式——切換後 AutoRate
+// 會清掉舊模式量到的視窗）。good＝量測的線路、否則是線路差的那幾場。qpByIdx＝各模式的 QP（×10，依 chain 的位置）
+void feed10s(Sim& s, bool good, int i, const int* qpByIdx)
+{
+    for (int half = 0; half < 2; ++half) {
+        const Mode m = s.L.target();
+        Meas x;
+        if (m.synth) {
+            x = m.fps() > 60.0f ? (good ? measAt(kLine72s, i) : measAt(kBad72s, i)) : (good ? measAt(kLine45s, i) : measAt(kBad45s, i));
+        }
+        else {
+            x = m.hz > 130.0f ? (good ? measAt(kLine144, i) : measAt(kBad144, i)) : (good ? measAt(kLine120, i) : measAt(kBad144, i));
+        }
+        const int qp = qpByIdx[(std::min)(s.L.index(), 3)];
+        if (half == 0) {
+            s.window(x.rep / 2, qp, 0, 0, x.holds / 2, x.bare / 2);
+        }
+        else {
+            s.window(x.rep - x.rep / 2, qp, 0, 0, x.holds - x.holds / 2, x.bare - x.bare / 2);
+        }
+    }
+}
+
+// 查核問題 1：量測的那條線路上，自動場次 10 分鐘只到 120/120；補幀的兩個模式各自放 10 分鐘都不會被判成撐不住；
+// 線路真的差會一路降下去，線路變好回得來
+void testMeasuredLine()
+{
+    const int qp20[] = {286, 275, 262, 244};  // 主場（酬載約 17 Mbps）各模式量到的 QP
+    {
+        Sim s(caps(144));
+        int maxIdx = 0;
+        for (int i = 0; i < 60; ++i) {
+            feed10s(s, true, i, qp20);
+            maxIdx = (std::max)(maxIdx, s.L.index());
+        }
+        CHECK(s.cur() == "120/120" && maxIdx == 1, "measured line, 10 minutes: %s (lowest index %d, downs=%u ups=%u)", s.cur().c_str(), maxIdx,
+              s.L.downs(), s.L.ups());
+        CHECK(s.L.panelSwitches() <= 1, "one panel switch in 10 minutes: %u", s.L.panelSwitches());
+        std::printf("replay measured line, auto from 144/144, 10 min: ends at %s, lowest mode reached #%d, downs=%u ups=%u probeFails=%u\n",
+                    s.cur().c_str(), maxIdx + 1, s.L.downs(), s.L.ups(), s.L.probeFails());
+    }
+    {
+        // 畫質很有餘裕（QP 低）的同一條線路：會試著回 144/144、撐不住直接回 120/120，從頭到尾不低於 120/120
+        const int qpLow[] = {240, 230, 220, 200};
+        Sim s(caps(144));
+        int maxIdx = 0;
+        for (int i = 0; i < 60; ++i) {
+            feed10s(s, true, i, qpLow);
+            maxIdx = (std::max)(maxIdx, s.L.index());
+        }
+        CHECK(maxIdx == 1 && s.L.index() <= 1, "never below 120/120: lowest index %d, now %s", maxIdx, s.cur().c_str());
+        CHECK(s.L.ups() == s.L.probeFails() && s.L.ups() <= 3, "tries of 144/144 are rationed by the backoff: ups=%u probeFails=%u", s.L.ups(),
+              s.L.probeFails());
+        std::printf("replay measured line with QP headroom, 10 min: ends at %s, lowest #%d, tries of 144/144=%u (failed=%u)\n",
+                    s.cur().c_str(), maxIdx + 1, s.L.ups(), s.L.probeFails());
+    }
+    {
+        // 144/72＋補幀單獨放在量測的線路上 10 分鐘：不會被判撐不住（查核前的條件：每 15 秒 125～168 格 ≥ 45，一定掉）
+        Sim s(caps(144));
+        s.startAt(144.0f, 2);
+        const int qpStay[] = {286, 300, 262, 244};  // 平靜的那幾段會往上試 120/120（那不算）；這裡只看會不會往下
+        for (int i = 0; i < 60; ++i) {
+            feed10s(s, true, i, qpStay);
+            CHECK(s.L.index() <= 2, "144/72+synth on the measured line went down at %d s", i * 10);
+        }
+        CHECK(s.L.downs() == 0, "144/72+synth on the measured line: downs=%u", s.L.downs());
+        std::printf("replay measured line, 144/72+synth alone, 10 min: downs=%u, ends at %s\n", s.L.downs(), s.cur().c_str());
+    }
+    {
+        // 90/45＋補幀單獨放在量測的線路上：不會在底被判撐不住，而且回得去（144/72＋補幀或更上面）
+        Sim s(caps(144));
+        s.startAt(90.0f, 2);
+        CHECK(s.cur() == "90/45+synth" && s.L.atBottom(), "%s", s.cur().c_str());
+        int firstUp = -1;
+        for (int i = 0; i < 60; ++i) {
+            feed10s(s, true, i, qp20);
+            if (firstUp < 0 && s.L.index() < 3) {
+                firstUp = (i + 1) * 10;
+            }
+        }
+        CHECK(s.L.bottomHolds() == 0, "90/45+synth on the measured line is not judged failing: %u", s.L.bottomHolds());
+        CHECK(firstUp > 0 && firstUp <= 200 && s.L.index() <= 2, "and it gets back up: first at %d s, now %s", firstUp, s.cur().c_str());
+        std::printf("replay measured line, from 90/45+synth, 10 min: bottomHolds=%u, first step up at %d s, ends at %s (downs=%u ups=%u)\n",
+                    s.L.bottomHolds(), firstUp, s.cur().c_str(), s.L.downs(), s.L.ups());
+    }
+    {
+        // 線路真的差（12-05 晚上那幾場的數字）：會一路降到底
+        Sim s(caps(144));
+        const int qpBad[] = {250, 240, 230, 220};
+        int atBottom = -1;
+        for (int i = 0; i < 30 && atBottom < 0; ++i) {
+            feed10s(s, false, i, qpBad);
+            if (s.L.atBottom() && s.settled()) {
+                atBottom = (i + 1) * 10;
+            }
+        }
+        CHECK(atBottom > 0 && atBottom <= 180, "bad line: at the bottom after %d s (%s)", atBottom, s.cur().c_str());
+        std::printf("replay bad line (12-05 night), auto from 144/144: at %s after %d s, downs=%u\n", s.cur().c_str(), atBottom, s.L.downs());
+        for (int i = 0; i < 12; ++i) {
+            feed10s(s, false, i, qpBad);
+        }
+        CHECK(s.L.atBottom() && s.L.bottomHolds() > 0 && s.L.ups() == 0, "stays at the bottom while the line is bad");
+        // 線路變回量測時的樣子：回得來——回到 120/120（這條線路 144/144 本來就撐不住），不會卡在底
+        const uint32_t downsBefore = s.L.downs();
+        int back120 = -1;
+        for (int i = 0; i < 90; ++i) {
+            feed10s(s, true, i, qpBad);
+            if (back120 < 0 && s.L.index() <= 1) {
+                back120 = (i + 1) * 10;
+            }
+        }
+        CHECK(back120 > 0 && s.L.index() <= 1, "line recovered: back at 120/120 after %d s, now %s", back120, s.cur().c_str());
+        std::printf("replay bad line then the measured line: back at 120/120 after %d s; 15 min later at %s (downs since=%u, ups=%u, probeFails=%u)\n",
+                    back120, s.cur().c_str(), s.L.downs() - downsBefore, s.L.ups(), s.L.probeFails());
+    }
+    {
+        // 線路變成完全乾淨：一路回到 144/144
+        Sim s(caps(144));
+        s.windows(4, 2, 200);
+        s.bad(30, 200);
+        s.settle();
+        CHECK(s.L.atBottom(), "%s", s.cur().c_str());
+        s.windows(200, 0, 200);
+        CHECK(s.cur() == "144/144" && s.L.ups() == 3 && s.L.probeFails() == 0, "clean line: back to the top: %s ups=%u", s.cur().c_str(),
+              s.L.ups());
+    }
+    {
+        // 各模式單獨重放 3 分鐘：會不會被判成撐不住，印出來給報告用
+        struct Case {
+            const char* name;
+            float hz;
+            int div;
+            const Meas* m;
+            size_t n;
+            bool expectFail;
+        };
+        const Case cases[] = {
+            {"144/72+synth, measured line", 144, 2, kLine72s, sizeof(kLine72s) / sizeof(Meas), false},
+            {"90/45+synth, measured line", 90, 2, kLine45s, sizeof(kLine45s) / sizeof(Meas), false},
+            {"144/72+synth, bad night", 144, 2, kBad72s, sizeof(kBad72s) / sizeof(Meas), true},
+            {"90/45+synth, bad night", 90, 2, kBad45s, sizeof(kBad45s) / sizeof(Meas), true},
+            {"144/72+synth, audit run where synthesis was often missing", 144, 2, kMid72s, sizeof(kMid72s) / sizeof(Meas), true},
+        };
+        for (const Case& k : cases) {
+            Sim s(caps(144));
+            s.startAt(k.hz, k.div);
+            const int start = s.L.index();
+            for (int i = 0; i < 18; ++i) {
+                const Meas x = k.m[static_cast<size_t>(i) % k.n];
+                // QP 30：不觸發畫質，也不夠往上（只看停頓的判定）
+                s.window(x.rep / 2, 300, 0, 0, x.holds / 2, x.bare / 2);
+                s.window(x.rep - x.rep / 2, 300, 0, 0, x.holds - x.holds / 2, x.bare - x.bare / 2);
+            }
+            const bool failed = s.L.index() > start || s.L.bottomHolds() > 0;
+            CHECK(failed == k.expectFail, "%s: judged failing=%d, expected %d", k.name, failed ? 1 : 0, k.expectFail ? 1 : 0);
+            std::printf("replay 3 min, %s: %s\n", k.name, failed ? "judged NOT holding" : "holds");
+        }
+    }
+}
+
+// log：還沒有 QP 視窗時不印「QP 0.0 -> predicted 負數」（查核的小問題）
+void testLogWithoutQp()
+{
+    Sim s(caps(144));
+    s.windows(4, 3, 0);
+    s.windows(3, 20, 0);
+    s.settle();
+    CHECK(s.cur() == "120/120", "%s", s.cur().c_str());
+    CHECK(s.said("encoder QP not measured yet") && !s.said("QP 0.0") && !s.said("predicted -"), "no made-up QP in the log");
+    Sim t(caps(144));
+    t.windows(4, 3, 240);
+    t.windows(3, 20, 240);
+    t.settle();
+    CHECK(t.said("encoder QP 24.0 -> predicted 22.8"), "the QP is printed when it is known");
 }
 
 // 能力中途變了：面板換不了、host 拒絕半速、一步一直沒走完
 void testCapsChanges()
 {
     {
-        // 往 90/45＋補幀的那一步面板換不了 → 只剩 144 Hz 的兩個模式，留在 144/72＋補幀
+        // 往 120/120 的那一步面板換不了 → 只剩 144 Hz 的兩個模式；之後撐不住走 144/72＋補幀，那就是底
         Sim s(caps(144));
-        s.windows(3, 20, 240);
-        for (int i = 0; i < 5; ++i) {
-            s.tick();
-        }
         s.hzWorks = false;
-        s.windows(6, 20, 240);
-        for (int i = 0; i < 80; ++i) {
-            s.tick();
-        }
-        CHECK(s.L.count() == 2 && s.cur() == "144/72+synth" && s.settled(), "panel cannot switch: %s (%d modes)", s.cur().c_str(), s.L.count());
+        s.windows(4, 2, 240);
+        s.windows(3, 20, 240);
+        s.settle();
+        CHECK(s.L.count() == 2 && s.cur() == "144/144" && s.settled(), "panel cannot switch: %s (%d modes)", s.cur().c_str(), s.L.count());
+        s.windows(4, 20, 240);
+        s.settle(5);
+        CHECK(s.cur() == "144/72+synth" && s.settled() && s.L.atBottom(), "%s", s.cur().c_str());
         const size_t n = s.steps.size();
-        s.windows(8, 25, 240);
-        CHECK(s.steps.size() == n && s.L.atBottom(), "bottom of the reduced set: no more steps");
+        s.windows(8, 60, 240, 8, 4);
+        CHECK(s.steps.size() == n && s.L.atBottom() && s.L.bottomHolds() > 0, "bottom of the reduced set: no more steps");
     }
     {
-        // host 拒絕半速 → 1:1 的階梯；人還在 144/144
+        // host 拒絕半速 → 1:1 的階梯；人留在 120/120，之後往 90/90
         Sim s(caps(144));
         s.divWorks = false;
+        s.windows(4, 2, 240);
         s.windows(3, 20, 240);
-        for (int i = 0; i < 20; ++i) {
-            s.tick();
-        }
-        CHECK(s.L.count() == 4 && s.cur() == "144/144" && s.settled(), "half refused: %s (%d modes)", s.cur().c_str(), s.L.count());
+        s.settle();
+        CHECK(s.cur() == "120/120", "%s", s.cur().c_str());
         s.windows(8, 20, 240);
-        for (int i = 0; i < 60; ++i) {
-            s.tick();
-        }
-        CHECK(s.cur() == "120/120" || s.cur() == "90/90", "then the 1:1 ladder: %s", s.cur().c_str());
+        s.settle(20);
+        CHECK(s.L.count() == 4 && s.cur() == "120/120" && s.settled(), "half refused: %s (%d modes)", s.cur().c_str(), s.L.count());
+        s.windows(8, 20, 240);
+        s.settle();
+        CHECK(s.cur() == "90/90", "then the 1:1 ladder: %s", s.cur().c_str());
     }
     {
         // 執行端收了要求卻沒有動靜：60 秒後放棄，留在實際的模式
         Sim s(caps(144));
         s.stuck = true;
+        s.windows(4, 2, 240);
         s.windows(3, 20, 240);
-        CHECK(s.L.inFlight() && s.cur() == "144/72+synth", "in flight");
+        CHECK(s.L.inFlight() && s.cur() == "120/120", "in flight");
         for (int i = 0; i < 700; ++i) {
             s.tick();
         }
@@ -535,14 +856,10 @@ void testCapsChanges()
         s.c.panelSwitch = false;
         s.c.fixedHz = 90.0f;
         s.L.onExternalChange(s.nowUs);
-        for (int i = 0; i < 5; ++i) {
-            s.tick();
-        }
+        s.settle(5);
         CHECK(s.L.count() == 2 && s.cur() == "90/90" && s.steps.empty(), "pinned at 90: %s", s.cur().c_str());
         s.windows(4, 20, 240);
-        for (int i = 0; i < 5; ++i) {
-            s.tick();
-        }
+        s.settle(5);
         CHECK(s.cur() == "90/45+synth" && s.hzSteps == 0, "%s", s.cur().c_str());
     }
 }
@@ -551,52 +868,107 @@ void testCapsChanges()
 void testManual()
 {
     Sim s(caps(144), true);
-    s.windows(6, 30, 360);
+    s.bad(6, 360);
     CHECK(s.steps.empty() && s.cur() == "144/144", "manual: no decisions");
     CHECK(s.L.forceTarget(144, 2, s.nowUs), "144s");
-    for (int i = 0; i < 5; ++i) {
-        s.tick();
-    }
+    s.settle(5);
     CHECK(s.hz == 144.0f && s.div == 2 && s.settled(), "144/72");
     CHECK(!s.L.forceTarget(144, 2, s.nowUs), "already there");
-    CHECK(s.L.forceTarget(120, 1, s.nowUs), "120 (not in this session's set)");
-    for (int i = 0; i < 80; ++i) {
-        s.tick();
-    }
+    CHECK(s.L.forceTarget(120, 1, s.nowUs), "120");
+    s.settle();
     CHECK(s.hz == 120.0f && s.div == 1 && s.settled(), "120/120: hz=%.0f div=%d", static_cast<double>(s.hz), s.div);
     CHECK(s.steps[1].kind == ModeLadder::Step::Kind::Hz && s.steps[2].kind == ModeLadder::Step::Kind::Div, "rate at half first, then the divider");
     CHECK(s.L.forceTarget(90, 2, s.nowUs), "90s");
-    for (int i = 0; i < 80; ++i) {
-        s.tick();
-    }
+    s.settle();
     CHECK(s.hz == 90.0f && s.div == 2 && s.settled(), "90/45");
-    CHECK(s.L.forceTarget(72, 1, s.nowUs), "72");
-    for (int i = 0; i < 80; ++i) {
-        s.tick();
-    }
+    CHECK(s.L.forceTarget(72, 1, s.nowUs), "72 (not in this session's set)");
+    s.settle();
     CHECK(s.hz == 72.0f && s.div == 1 && s.settled(), "72/72");
     CHECK(s.L.forceTarget(144, 1, s.nowUs), "144");
-    for (int i = 0; i < 80; ++i) {
-        s.tick();
-    }
+    s.settle();
     CHECK(s.hz == 144.0f && s.div == 1 && s.settled() && s.L.downs() == 0 && s.L.ups() == 0, "back at 144/144, no automatic moves counted");
 }
 
-// 使用者例子的順序（只換表）：重複格 144 → 120 → 144/72＋補幀；往上一次一個
+// 使用者例子的完整順序（只換表）：144 → 120 → 144/72＋補幀 → 120/60＋補幀
 void testUserExampleOrder()
 {
     const int n = static_cast<int>(sizeof(kUserExample) / sizeof(kUserExample[0]));
     Sim s(caps(144), false, kUserExample, n);
-    s.windows(6, 20, 240);
-    for (int i = 0; i < 60; ++i) {
-        s.tick();
-    }
+    s.bad(7, 240);
+    s.settle();
     CHECK(s.cur() == "120/120" && s.L.panelSwitches() == 1, "%s", s.cur().c_str());
-    s.windows(6, 20, 240);
-    for (int i = 0; i < 80; ++i) {
-        s.tick();
-    }
+    s.bad(7, 240);
+    s.settle();
     CHECK(s.cur() == "144/72+synth" && s.L.panelSwitches() == 2, "%s", s.cur().c_str());
+    s.bad(7, 240);
+    s.settle();
+    CHECK(s.cur() == "120/60+synth" && s.L.panelSwitches() == 3, "%s", s.cur().c_str());
+}
+
+// AutoRate 的兩個新計數（補幀模式的訊號）：holds＝一張影像多停 ≥4 格的段數、bareRep＝沒有補幀可顯示的格
+void testSynthSignals()
+{
+    AutoRate a;
+    uint64_t now = 100 * kSec;
+    a.reset(now);
+    a.setExternal(true);
+    a.forceDown(false);
+    a.poll(now);
+    a.onApplied(2, true, now);
+    // 半速＋補幀、144 Hz：每張影像顯示兩格（真的、補出來的）。每 10 張有一張晚一格到（補出來的那一格多停一格）、
+    // 每 100 張有一張多停 5 格、每 50 張有一張沒補成（第二格是同一張真的影像）
+    uint32_t holds = 0, bare = 0, rep = 0, wins = 0;
+    for (int f = 0; f < 72 * 120; ++f) {
+        const int extra = f % 100 == 99 ? 5 : (f % 10 == 9 ? 1 : 0);
+        const bool noSynth = f % 50 == 25;
+        now += 6944;
+        a.onSlot(true, now);
+        now += 6944;
+        a.onSlot(false, now, false, false, 0, noSynth);  // 該有的第二格
+        for (int e = 0; e < extra; ++e) {
+            now += 6944;
+            a.onSlot(false, now, false, false, 0, noSynth);
+        }
+        xrrate::Window w;
+        if (a.takeWindow(&w)) {
+            ++wins;
+            holds += w.holds;
+            bare += w.bareRep;
+            rep += w.shortRep;
+        }
+    }
+    // 每個 5 秒視窗約 350 張：長停頓 3～4 段、沒補成 7 格、晚到的重複格約 31＋17 格
+    CHECK(wins >= 20, "windows: %u", wins);
+    const double perWin = 1.0 / wins;
+    CHECK(holds * perWin > 2.5 && holds * perWin < 4.5, "long holds per window: %.1f", holds * perWin);
+    CHECK(bare * perWin > 5.0 && bare * perWin < 9.0, "bare slots per window: %.1f (a late-by-one repeat showing the synthesized frame is not bare)",
+          bare * perWin);
+    CHECK(rep * perWin > 40.0, "late repeats per window: %.1f - the old signal that tripped on every remote line", rep * perWin);
+    // 長的停頓裡沒有補幀的格只算前幾格（不讓一次斷流把 bareRep 灌滿）
+    AutoRate b;
+    now = 100 * kSec;
+    b.reset(now);
+    b.setExternal(true);
+    b.forceDown(false);
+    b.poll(now);
+    b.onApplied(2, true, now);
+    uint32_t maxBare = 0, stalls = 0;
+    for (int f = 0; f < 72 * 60; ++f) {
+        now += 6944;
+        b.onSlot(true, now);
+        const int n = f % 200 == 199 ? 60 : 1;  // 每 200 張停 60 格（約 0.4 秒）
+        for (int e = 0; e < n; ++e) {
+            now += 6944;
+            b.onSlot(false, now, false, false, 0, n > 1);
+        }
+        xrrate::Window w;
+        if (b.takeWindow(&w)) {
+            maxBare = (std::max)(maxBare, w.bareRep);
+            stalls += w.stalls;
+        }
+    }
+    CHECK(maxBare <= 2 * (AutoRate::kShortRunSlots + 2) && stalls >= 5, "a long stall adds at most a few bare slots: max %u per window, stalls %u",
+          maxBare, stalls);
 }
 
 // AutoRate／HzLadder 的新入口
@@ -702,6 +1074,9 @@ int main()
     testProbeFromBottom();
     testQualityDown();
     testStableLine();
+    testMeasuredLine();
+    testLogWithoutQp();
+    testSynthSignals();
     testCapsChanges();
     testManual();
     testUserExampleOrder();
