@@ -47,6 +47,7 @@ namespace platf::vr_mv_vk {
     bool import_ring(int fds[3], const uint64_t sizes[3], uint32_t width, uint32_t height, uint32_t vk_format, int layout, const uint8_t uuid[16]);
 
     /// 對這個 slot 做亮度降採樣並等到完成。false＝這一張不算（呼叫端仍可編碼、仍要 release）。
+    /// §VR-MV-HALF：enc_div ≤ 0＝這一張不估、不送（只在半速時才算的場次在全速期間）；上一張參考作廢，不碰 GPU。
     bool prepare_source(uint32_t slot, const video::vr_frame_meta_t &meta, int enc_div, bool has_game_mv, int enc_w, int enc_h);
 
     /// slot 已經 release 之後呼叫。送出金字塔剩下的 pass，跟編碼重疊。

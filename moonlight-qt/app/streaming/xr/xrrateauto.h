@@ -616,6 +616,22 @@ namespace xrrate {
             return halfPref && synthPref && displayHz > 0 && displayHz / 2 >= hzMin;
         }
 
+        // §VR-MV-HALF：備妥的場次要不要在 /launch 帶 vrMvHalf=1（要 host 的協力向量，但只在它把串流降成半速的那一段；
+        // 全速時 host 不估、不送）。補幀方式（synthMode）是 auto（0）才帶：local（2）不用 host 的向量；server（1）、
+        // game（3）的自動場次本來就不備妥（host 不同意時半速那一段一張都補不出來）。模擬頭盔沒有自動半速，不帶
+        static constexpr bool asksHostHalfVectors(bool armedNow, int synthMode, bool emulate)
+        {
+            return armedNow && synthMode == 0 && !emulate;
+        }
+
+        // host 的回覆算不算同意：有要（asked）、回了 vrSrvFruc=1（會送向量）而且回了 vrMvHalf=1（確認只在半速時送）。
+        // 舊 host 不認得 vrMvHalf、也沒收到 vrSrvFruc=1 → 兩個都不回 → false：半速的那一段用頭盔自己估的位移，
+        // 也不向 host 開向量的管道
+        static constexpr bool hostHalfVectorsAgreed(bool asked, bool replySrvFruc, bool replyMvHalf)
+        {
+            return asked && replySrvFruc && replyMvHalf;
+        }
+
         // 每個顯示格（或更疏）呼叫一次。allowed＝現在可以補（備妥、不是一幀兩張影像的場次、影像路徑還在）；
         // div＝host 已套用的分頻。回傳 true＝on() 變了
         bool update(bool allowed, int div, uint64_t nowUs)

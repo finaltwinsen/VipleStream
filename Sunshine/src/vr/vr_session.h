@@ -40,6 +40,7 @@
 #include "vr_clock.h"
 #include "vr_latch.h"
 #include "vr_latch_coherence.h"
+#include "vr_mv_half.h"  // §VR-MV-HALF
 
 namespace vr {
 
@@ -83,6 +84,7 @@ namespace vr {
     bool has_seated = false;     ///< 請求是否帶有有效的 vrSeated
     bool srv_fruc = false;       ///< §VR-FRUC-SRV：client 帶 vrSrvFruc=1 要求 server 協力向量補幀
     bool dual = false;           ///< §VR-DUAL-EYE：client 帶 vrDual=1（解得了一幀兩張影像，格式見 VipleVr.h）
+    bool mv_half = false;        ///< §VR-MV-HALF：client 帶 vrMvHalf=1（要協力向量，但只在主機把串流分頻的那一段；見 vr_mv_half.h）
 
     bool operator==(const launch_params_t &) const = default;
   };
@@ -155,6 +157,9 @@ namespace vr {
     bool gaze_fovea = false;
     /// §VR-FRUC-SRV：VR server 協力向量補幀協商結果（雙方皆支援且 Windows encoder 可計算）。
     bool srv_fruc = false;
+    /// §VR-MV-HALF：srv_fruc 成立、而且 client 只要「半速時的向量」（vr::mv_half::half_only）。true 時全速期間不估、不送，
+    /// <VipleStreamVRSession> 多一個 vrMvHalf=1
+    bool mv_half = false;
     /// §VR-DUAL-EYE：兩隻眼各一段位元流，接在同一幀裡送（VipleVr.h 的 VIPLE_VR_DUAL_*）。兩端都支援、vr_dual_eye 開著才成立
     bool dual_eye = false;
     /// §VR-AV1-LOSS：true 時 <VipleStreamVRSession> 多一個 lossHold=1——client 丟幀後照樣回報 LOSS，但 IDR 到達之前

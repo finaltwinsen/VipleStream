@@ -75,6 +75,14 @@ namespace platf::dxgi {
     );
 
     /**
+     * @brief §VR-MV-HALF：這一張不估、不送（只要「半速時的向量」的場次在全速期間，每張呼叫這個取代 stage）。
+     *
+     * 不碰 GPU。把上一張參考與計時基準作廢、丟掉還沒取走的結果：之後第一次 stage() 沒有參考，只送歸零標記，
+     * 不會拿全速時期的舊影像當參考。10 秒統計行照樣印（frames＝0、mv_kbps＝0，尾端多 half_idle＝這 10 秒閒置的張數）。
+     */
+    void idle();
+
+    /**
      * @brief 派發先前 stage() 暫存的 D3D11 compute Pass 1..5 與 staging CopyResource，並立即 Flush 推給 GPU 並行執行。
      */
     void dispatch_staged();
@@ -221,6 +229,7 @@ namespace platf::dxgi {
     uint64_t stat_bytes_ = 0;
     uint64_t stat_rot_skip_ = 0;
     uint64_t stat_gamemv_skip_ = 0;
+    uint64_t stat_half_idle_ = 0;  ///< §VR-MV-HALF：這 10 秒內 idle() 的張數
     double stat_cpu_ms_sum_ = 0.0;
     double stat_cpu_ms_max_ = 0.0;
     double stat_gpu_q_ms_sum_ = 0.0;

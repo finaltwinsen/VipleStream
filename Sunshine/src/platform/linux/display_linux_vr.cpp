@@ -321,7 +321,8 @@ namespace platf::linux_vr {
           sync_mv_cfg();
           mv_.set_video_kbps(vr_mv_video_kbps);
           const video::vr_frame_meta_t meta = img.vr ? *img.vr : video::vr_frame_meta_t {};
-          mv_prepared_ = mv_.prepare_source(vr->slot, meta, std::max(1, vr_mv_enc_div), meta.game_mv != nullptr, static_cast<int>(enc.params().width), static_cast<int>(enc.params().height));
+          // §VR-MV-HALF：vr_mv_enc_div＝0＝這一張不估、不送（prepare_source 直接回 false，不碰 GPU）
+          mv_prepared_ = mv_.prepare_source(vr->slot, meta, vr_mv_enc_div, meta.game_mv != nullptr, static_cast<int>(enc.params().width), static_cast<int>(enc.params().height));
         }
 #endif
         if (vr != nullptr && vr->hold && live && imported) {
@@ -361,7 +362,7 @@ namespace platf::linux_vr {
 
       void set_vr_mv_enc_div(int enc_div) override {
         if (device_) {
-          device_->vr_mv_enc_div = std::max(1, enc_div);
+          device_->vr_mv_enc_div = std::max(0, enc_div);  // §VR-MV-HALF：0＝這一張不估、不送
         }
       }
 

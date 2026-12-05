@@ -481,11 +481,19 @@ namespace platf::linux_vr {
         continue;
       }
       const uint32_t magic = stamp->magic;
-      const uint32_t sid = stamp->sample_id;
-      const uint64_t got = stamp->tick;
+      uint32_t sid = stamp->sample_id;
+      uint64_t got = stamp->tick;
       float p[3], r[4];
       std::memcpy(p, stamp->pos, sizeof(p));
       std::memcpy(r, stamp->rot, sizeof(r));
+      if (got != tick && stamp->hist_n == viple_xr::kStampHist) {
+        // 最新那一筆已經是別的幀（讀得晚，或兩張卡各自擷取的幀晚到）：找最近幾幀留下的那一份
+        const viple_xr::StampEntry &he = stamp->hist[tick % viple_xr::kStampHist];
+        got = he.tick;
+        sid = he.sample_id;
+        std::memcpy(p, he.pos, sizeof(p));
+        std::memcpy(r, he.rot, sizeof(r));
+      }
       std::atomic_thread_fence(std::memory_order_acquire);
       const uint32_t s2 = std::atomic_ref<uint32_t>(stamp->seq).load(std::memory_order_acquire);
       if (s1 != s2 || magic != kStampMagic || got != tick) {

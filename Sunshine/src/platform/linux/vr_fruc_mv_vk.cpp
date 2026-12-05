@@ -20,6 +20,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <string>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -494,6 +495,7 @@ namespace platf::vr_mv_vk {
 
       uint64_t stat_frames = 0, stat_low = 0, stat_bytes = 0, stat_rot_skip = 0, stat_game_skip = 0, stat_gpu_n = 0;
       double stat_cpu_sum = 0, stat_cpu_max = 0, stat_gpu_sum = 0, stat_gpu_max = 0;
+      uint64_t stat_half_idle = 0;  ///< §VR-MV-HALF：這 10 秒內沒估、沒送的張數
       bool logged_import = false;
       bool logged_tiles = false;
       bool logged_layout = false;
@@ -944,7 +946,10 @@ namespace platf::vr_mv_vk {
                         << " level=" << budget.level()
                         << " budget_kbps=" << budget.budget()
                         << " video_kbps=" << budget.video_kbps()
-                        << " level_switches=" << (budget.switches() - stat_level_switches);
+                        << " level_switches=" << (budget.switches() - stat_level_switches)
+                        // §VR-MV-HALF：這 10 秒有幾張是全速（沒估、沒送）；沒有就不印，其他場次這一行不變
+                        << (stat_half_idle > 0 ? " half_idle=" + std::to_string(stat_half_idle) : std::string());
+        stat_half_idle = 0;
         stat_level_switches = budget.switches();
         last_log = now;
         stat_frames = stat_low = stat_bytes = stat_rot_skip = stat_game_skip = stat_gpu_n = 0;
@@ -1198,6 +1203,17 @@ namespace platf::vr_mv_vk {
       e.last_log = now;
     }
     if (e.cfg.mode <= 0) {
+      return false;
+    }
+    if (enc_div <= 0) {
+      // §VR-MV-HALF：只要「半速時的向量」的場次在全速期間（vr/vr_mv_half.h 的 stage_div＝0）。不碰 GPU、不送；
+      // 上一張參考與計時基準作廢，還沒取走的結果丟掉——切到半速後的第一張沒有參考，只送歸零標記
+      e.have_prev = false;
+      e.prev_tp = {};
+      e.slow_since = {};
+      e.has_pending = false;
+      ++e.stat_half_idle;
+      e.log_stats(now);
       return false;
     }
     if (has_game_mv && e.cfg.mode != 2) {

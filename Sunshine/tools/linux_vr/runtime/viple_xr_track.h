@@ -77,6 +77,16 @@ namespace viple_xr {
     uint32_t pad2;
   };
 
+  inline constexpr uint32_t kStampHist = 8;
+
+  struct StampEntry {
+    uint64_t tick;
+    uint32_t sample_id;
+    uint32_t pad;
+    float pos[3];
+    float rot[4];
+  };
+
   struct StampShm {
     uint32_t magic;  // kStampMagic2
     uint32_t seq;
@@ -85,6 +95,10 @@ namespace viple_xr {
     uint64_t tick;
     float pos[3];
     float rot[4];
+    // 最近 kStampHist 幀（第 tick % kStampHist 格）。hist_n 為 0＝寫的一方是沒有這一段的舊版，只能對最新那一筆
+    uint32_t hist_n;
+    uint32_t pad2;
+    StampEntry hist[kStampHist];
   };
 
   struct HapticEvt {

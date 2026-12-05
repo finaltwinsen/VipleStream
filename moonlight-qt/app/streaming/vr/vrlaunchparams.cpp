@@ -70,6 +70,8 @@ QString VrLaunchConfig::toQuery() const
            (displayHz > 0 && displayHz != refreshHz ? "&vrDispHz=" + QString::number(displayHz) : QString()) +
            // §VR-FRUC-SRV：向 host 要求 server 協力殘差 MV
            (srvFruc ? "&vrSrvFruc=1" : QString()) +
+           // §VR-MV-HALF：只在半速時要向量（整場都要的時候不帶，host 以 vrSrvFruc 為準）
+           (mvHalf && !srvFruc ? "&vrMvHalf=1" : QString()) +
            (dual ? "&vrDual=1" : QString());
 
     // §VR-PLAYAREA：遊玩區已知時加 &vrPlayArea=<寬mm>x<深mm>
@@ -153,6 +155,9 @@ VrSessionInfo VrSessionInfo::parse(const QString& text)
         else if (key == "vrSrvFruc") {
             info.srvFruc = (value == "1");
         }
+        else if (key == "vrMvHalf") {
+            info.mvHalf = (value == "1");
+        }
         else if (key == "dual") {
             info.dualEye = (value == "1");
         }
@@ -198,7 +203,7 @@ VrSessionInfo VrSessionInfo::parse(const QString& text)
 QString VrSessionInfo::describe() const
 {
     return QString("proto=%1 packed=%2x%3 hz=%4 codec=%5 layout=%6 overscan=%7 recovery=%8 "
-                   "irFrames=%9 transport=%10 mode=%11 session=%12%13%14%15%16%17%18%19")
+                   "irFrames=%9 transport=%10 mode=%11 session=%12%13%14%15%16%17%18%19%20")
         .arg(proto).arg(packedWidth).arg(packedHeight).arg(refreshHz)
         .arg(codec, layout).arg(overscan)
         .arg(recoveryIntra ? "intra" : "idr").arg(irFrames)
@@ -211,5 +216,6 @@ QString VrSessionInfo::describe() const
         .arg(tileW > 0 ? QString(" foveaTiles=%1x%2 foveaRender=%3x%4").arg(tileW).arg(tileH).arg(tileRenderW).arg(tileRenderH)
                        : QString())
         .arg(lossHold ? " lossHold=1" : "")
-        .arg(dualEye ? " dual=1" : "");
+        .arg(dualEye ? " dual=1" : "")
+        .arg(mvHalf ? " vrMvHalf=1" : "");
 }

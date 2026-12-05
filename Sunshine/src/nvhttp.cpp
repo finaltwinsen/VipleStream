@@ -2136,14 +2136,15 @@ namespace nvhttp {
     }
     // §VR-FRUC-SRV：host 開啟 vr_fruc_srv 且 client 要求 vrSrvFruc=1 時成立（PyroWave 以外、有 multilink）。
     // Linux 還要這台機器的 Vulkan compute 真的建得起來，否則不要宣告能力位元。
+    // §VR-MV-HALF：client 只帶 vrMvHalf=1（自動半速的場次）也算要向量，條件相同；差別在下面的 mv_half（全速期間不估、不送）
 #if defined(_WIN32)
-    neg->srv_fruc = params.srv_fruc &&
+    neg->srv_fruc = ::vr::mv_half::wants_vectors(params.srv_fruc, params.mv_half) &&
                     config::vr.fruc_srv != config::vr_t::fruc_srv_e::disabled &&
                     neg->pcvr &&
                     neg->multilink &&
                     neg->codec != ::vr::codec_e::pyrowave;
 #elif defined(__linux__) && defined(SUNSHINE_BUILD_VULKAN)
-    neg->srv_fruc = params.srv_fruc &&
+    neg->srv_fruc = ::vr::mv_half::wants_vectors(params.srv_fruc, params.mv_half) &&
                     config::vr.fruc_srv != config::vr_t::fruc_srv_e::disabled &&
                     neg->pcvr &&
                     neg->multilink &&
@@ -2155,6 +2156,7 @@ namespace nvhttp {
     if (neg->dual_eye) {
       neg->srv_fruc = false;
     }
+    neg->mv_half = ::vr::mv_half::half_only(params.srv_fruc, params.mv_half, neg->srv_fruc);
     // §VR-FOVEA-TILES：client 懂分塊、真的 driver、要注視點、算圖比一塊大得夠多 → 每眼兩塊影像（不做幾何變形）。
     // 大小照 client 選的（vrFoveaTiles），沒帶才用 vr_fovea_tiles。/resume 沿用進行中編排的值（/resume 那段照抄）
     if (!is_resume) {

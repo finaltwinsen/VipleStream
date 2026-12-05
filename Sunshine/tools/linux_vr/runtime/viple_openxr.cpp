@@ -14,7 +14,9 @@
 //
 // 設定檔（選用）：$XDG_RUNTIME_DIR/viple-vr/runtime.conf，每行 key=value：
 //   width、height（每眼像素）、hz、fov_deg（水平＝垂直的全視角；沒有場次時才用）、ipd_mm（同前）、gpu_index、
-//   yaw_deg（測試用：沒有頭盔資料時頭部左右擺動的幅度）、input_log（1＝每秒印一次兩手的姿態與按鍵）
+//   yaw_deg（測試用：沒有頭盔資料時頭部左右擺動的幅度）、input_log（1＝每秒印一次兩手的姿態與按鍵）、
+//   layer_capture（1＝不自己擷取：每眼一張卡時由雙卡 Vulkan layer 在各自的卡上擷取；這裡只管姿態、時序與蓋章，
+//   蓋章的 tick 改用 eye_state 的 frame_tick，layer 送出的幀也帶同一個值）
 
 #define XR_USE_GRAPHICS_API_VULKAN
 #define XR_USE_TIMESPEC
@@ -79,6 +81,7 @@ namespace {
     uint32_t gpu_index = 0;
     double yaw_deg = 0.0;
     bool input_log = false;
+    bool layer_capture = false;
   };
 
   Config load_config() {
@@ -105,6 +108,7 @@ namespace {
       else if (k == "gpu_index" && v >= 0 && v <= 7) c.gpu_index = (uint32_t) v;
       else if (k == "yaw_deg" && v >= 0 && v <= 90) c.yaw_deg = v;
       else if (k == "input_log") c.input_log = v != 0;
+      else if (k == "layer_capture") c.layer_capture = v != 0;
     }
     fclose(f);
     return c;
@@ -257,6 +261,8 @@ namespace {
     g_eye = (VipleEyeState *) p;
     g_eye->magic = kVipleEyeMagic;
     g_eye->flags = 0;
+    g_eye->pid = (uint32_t) getpid();
+    g_eye->sc_count = 0;
     __atomic_store_n(&g_eye->active_eye, -1, __ATOMIC_RELEASE);
     __atomic_store_n(&g_eye->color_swapchains, 0u, __ATOMIC_RELEASE);
     __atomic_store_n(&g_eye->frame_tick, 0ull, __ATOMIC_RELEASE);
@@ -264,6 +270,29 @@ namespace {
 
   void eye_set(int e) {
     if (g_eye) __atomic_store_n(&g_eye->active_eye, e, __ATOMIC_RELEASE);
+  }
+
+  // 顏色 swapchain 的影像清單（layer 靠它認出「遊戲把哪張貼圖複製到哪一層」）。呼叫端持有 inst->m
+  void eye_add_images(const VkImage *images, uint32_t n, uint32_t w, uint32_t h, uint32_t layers, uint32_t format, bool layer_capture) {
+    if (!g_eye) return;
+    uint32_t c = g_eye->sc_count;
+    for (uint32_t i = 0; i < n && c < kVipleEyeMaxImages; i++) g_eye->sc_image[c++] = (uint64_t) images[i];
+    g_eye->sc_width = w;
+    g_eye->sc_height = h;
+    g_eye->sc_layers = layers;
+    g_eye->sc_format = format;
+    __atomic_store_n(&g_eye->sc_count, c, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_eye->flags, kVipleEyeFlagImages | (layer_capture ? kVipleEyeFlagLayerCapture : 0u), __ATOMIC_RELEASE);
+  }
+  void eye_remove_images(const VkImage *images, uint32_t n) {
+    if (!g_eye) return;
+    uint32_t c = g_eye->sc_count, w = 0;
+    for (uint32_t i = 0; i < c && i < kVipleEyeMaxImages; i++) {
+      bool gone = false;
+      for (uint32_t k = 0; k < n; k++) gone = gone || g_eye->sc_image[i] == (uint64_t) images[k];
+      if (!gone) g_eye->sc_image[w++] = g_eye->sc_image[i];
+    }
+    __atomic_store_n(&g_eye->sc_count, w, __ATOMIC_RELEASE);
   }
 
   // ── 動作系統 ──
@@ -516,6 +545,14 @@ namespace {
     mapped->rot[1] = pose.orientation.y;
     mapped->rot[2] = pose.orientation.z;
     mapped->rot[3] = pose.orientation.w;
+    // 最近幾幀各留一份：server 讀得晚（下一幀已經蓋章）或 layer 的幀晚到時還對得到
+    mapped->hist_n = viple_xr::kStampHist;
+    viple_xr::StampEntry &he = mapped->hist[tick % viple_xr::kStampHist];
+    he.tick = tick;
+    he.sample_id = sample_id;
+    he.pad = 0;
+    memcpy(he.pos, mapped->pos, sizeof(he.pos));
+    memcpy(he.rot, mapped->rot, sizeof(he.rot));
     __atomic_thread_fence(__ATOMIC_RELEASE);
     __atomic_fetch_add(&mapped->seq, 1u, __ATOMIC_RELEASE);
   }
@@ -895,6 +932,7 @@ namespace {
     for (uint32_t i = 0; i < kSwapchainImages; i++) {
       if (sc->images[i]) s->capture.forget_image(sc->images[i]);
     }
+    if (sc->eye_role >= 0) eye_remove_images(sc->images, kSwapchainImages);
     for (uint32_t i = 0; i < kSwapchainImages; i++) {
       if (sc->images[i]) vkDestroyImage(s->dev, sc->images[i], nullptr);
       if (sc->mems[i]) vkFreeMemory(s->dev, sc->mems[i], nullptr);
@@ -1181,6 +1219,7 @@ namespace {
       sc->eye_role = is_depth(ci->format) ? -1 : (int) s->color_swapchain_count++;
       s->swapchains.push_back(sc);
       if (g_eye && sc->eye_role >= 0) __atomic_store_n(&g_eye->color_swapchains, s->color_swapchain_count, __ATOMIC_RELEASE);
+      if (sc->eye_role >= 0) eye_add_images(sc->images, kSwapchainImages, ci->width, ci->height, ci->arraySize ? ci->arraySize : 1, (uint32_t) ci->format, inst->cfg.layer_capture);
     }
     logf("xrCreateSwapchain #%u %ux%u fmt=%lld xrUsage=0x%llx array=%u samples=%u mips=%u", sc->id, ci->width, ci->height,
       (long long) ci->format, (unsigned long long) ci->usageFlags, ci->arraySize, ci->sampleCount, ci->mipCount);
@@ -1333,13 +1372,15 @@ namespace {
       quads.push_back(d);
     }
     // 蓋章用這一幀 LocateViews 給遊戲的姿態；遊戲沒呼叫（或 displayTime 對不上）才退回當下的 head_world。
+    // layer_capture：這一幀由雙卡 layer 擷取，它送出的幀帶 eye_state 的 frame_tick，蓋章用同一個值；平面層（quad）不會被合成
+    const uint64_t stamp_tick = inst->cfg.layer_capture ? s->frame_seq : s->capture.next_tick();
     if (s->located && s->located_time == fe->displayTime) {
-      publish_stamp(s->capture.next_tick(), s->located_head, s->located_sample);
+      publish_stamp(stamp_tick, s->located_head, s->located_sample);
     } else {
       const XrPosef stamped = head_world(s, fe->displayTime);
-      publish_stamp(s->capture.next_tick(), stamped, g_head_sample);
+      publish_stamp(stamp_tick, stamped, g_head_sample);
     }
-    s->capture.on_end_frame(eyes, quads, fe->displayTime);
+    if (!inst->cfg.layer_capture) s->capture.on_end_frame(eyes, quads, fe->displayTime);
 
     const int64_t now = mono_ns();
     if (s->frames_ended == 1) {

@@ -424,7 +424,10 @@ namespace platf::dxgi {
             vr_mv.configure(vcfg);
             vr_mv.init(device.get(), device_ctx.get());
           }
-          if (vr_mv.ok()) {
+          if (vr_mv.ok() && vr_mv_enc_div <= 0) {
+            // §VR-MV-HALF：只要「半速時的向量」的場次在全速期間——不估、不送，也不多 Flush；GPU 上和沒協商向量的場次一樣
+            vr_mv.idle();
+          } else if (vr_mv.ok()) {
             ID3D11ShaderResourceView *empty_ps = nullptr;
             device_ctx->PSSetShaderResources(0, 1, &empty_ps);
             const bool has_game_mv = static_cast<bool>(img.vr->game_mv);

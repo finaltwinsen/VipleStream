@@ -346,6 +346,15 @@ namespace vr {
       p.dual = (d != 0);
     }
 
+    // vrMvHalf（選填，預設 0）：§VR-MV-HALF，client 要協力向量、但只在半速（主機分頻）的那一段
+    if (auto v = lookup("vrMvHalf")) {
+      int64_t mh = 0;
+      if (!parse_int_field("vrMvHalf", *v, false, 0, 1, mh, error)) {
+        return fail(error);
+      }
+      p.mv_half = (mh != 0);
+    }
+
     // §VR-PLAYAREA（選填）：vrPlayArea=<寬mm>x<深mm>
     bool play_area_ok = false;
     if (auto v = lookup("vrPlayArea")) {
@@ -412,7 +421,7 @@ namespace vr {
 
   std::string format_launch_params(const launch_params_t &p) {
     return std::format(
-      "vr=1&vrEye={}x{}&vrHz={}&vrPeriodNs={}&vrFov={}&vrIpd={}&vrEyeToHead={}&vrCaps={:x}&vrCodecs={}&vrCtrl={}&vrOverscan={}&vrForce={}{}{}{}{}{}{}{}",
+      "vr=1&vrEye={}x{}&vrHz={}&vrPeriodNs={}&vrFov={}&vrIpd={}&vrEyeToHead={}&vrCaps={:x}&vrCodecs={}&vrCtrl={}&vrOverscan={}&vrForce={}{}{}{}{}{}{}{}{}",
       p.eye_width,
       p.eye_height,
       p.hz,
@@ -436,7 +445,9 @@ namespace vr {
       // §VR-PLAYAREA：有指定坐姿零點時帶上
       p.has_seated ? std::format("&vrSeated={},{},{},{}", p.seated_pos_mm[0], p.seated_pos_mm[1], p.seated_pos_mm[2], p.seated_yaw_mdeg) : std::string(),
       p.srv_fruc ? "&vrSrvFruc=1" : "",
-      p.dual ? "&vrDual=1" : ""
+      p.dual ? "&vrDual=1" : "",
+      // §VR-MV-HALF：有帶才多這一項（其他時候字串和以前一樣）
+      p.mv_half ? "&vrMvHalf=1" : ""
     );
   }
 
@@ -446,7 +457,7 @@ namespace vr {
 
   std::string format_session_element(const negotiated_t &neg) {
     return std::format(
-      "proto={};packed={}x{};hz={};codec={};layout=sbs;overscan={};recovery={};irFrames={};transport=rtp;universeId={};session={};mode={}{}{}{}{}{}{}{}{}",
+      "proto={};packed={}x{};hz={};codec={};layout=sbs;overscan={};recovery={};irFrames={};transport=rtp;universeId={};session={};mode={}{}{}{}{}{}{}{}{}{}",
       VIPLE_VR_PROTO_VERSION,
       neg.packed_width(),
       neg.packed_height(),
@@ -475,7 +486,9 @@ namespace vr {
       // §VR-AV1-LOSS：丟幀後停送到 IDR（舊 client 不認得這個 key，照送幀）
       neg.loss_hold ? ";lossHold=1" : "",
       // §VR-DUAL-EYE：一幀兩張影像（只回給帶了 vrDual=1 的 client）
-      neg.dual_eye ? ";dual=1" : ""
+      neg.dual_eye ? ";dual=1" : "",
+      // §VR-MV-HALF：向量只在半速時送（只回給帶 vrMvHalf=1、沒帶 vrSrvFruc=1 的 client；前面的 vrSrvFruc=1 這時也在）
+      neg.mv_half ? ";vrMvHalf=1" : ""
     );
   }
 

@@ -118,6 +118,19 @@ void testStatics()
     CHECK(!SynthGate::manualOn(true, false, 144, 60), "half without synth");
     CHECK(!SynthGate::manualOn(false, true, 144, 60), "synth without half");
     CHECK(!SynthGate::manualOn(true, true, 0, 60), "unknown refresh rate");
+    // §VR-MV-HALF：/launch 帶不帶 vrMvHalf=1——備妥、補幀方式是 auto（0）、不是模擬頭盔
+    CHECK(SynthGate::asksHostHalfVectors(true, 0, false), "armed + auto mode");
+    CHECK(!SynthGate::asksHostHalfVectors(false, 0, false), "not armed (full only, or manual half)");
+    CHECK(!SynthGate::asksHostHalfVectors(true, 1, false), "server mode: the auto session is not armed, nothing to ask for");
+    CHECK(!SynthGate::asksHostHalfVectors(true, 2, false), "local mode never uses host vectors");
+    CHECK(!SynthGate::asksHostHalfVectors(true, 3, false), "game mode");
+    CHECK(!SynthGate::asksHostHalfVectors(true, 0, true), "emulated headset has no automatic half rate");
+    // host 的回覆：要了、而且 vrSrvFruc=1 與 vrMvHalf=1 都回了才算同意
+    CHECK(SynthGate::hostHalfVectorsAgreed(true, true, true), "new host");
+    CHECK(!SynthGate::hostHalfVectorsAgreed(true, false, false), "old host: neither key comes back -> local estimate");
+    CHECK(!SynthGate::hostHalfVectorsAgreed(true, true, false), "vectors without the half-only confirmation");
+    CHECK(!SynthGate::hostHalfVectorsAgreed(true, false, true), "half-only without vectors");
+    CHECK(!SynthGate::hostHalfVectorsAgreed(false, true, true), "not asked (manual half + synth uses vrSrvFruc)");
 }
 
 void testGateAlone()

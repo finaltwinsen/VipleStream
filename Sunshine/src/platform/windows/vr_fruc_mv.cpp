@@ -323,6 +323,10 @@ namespace platf::dxgi {
     staged_ = false;
     dispatched_ = false;
 
+    if (enc_div <= 0) {
+      idle();  // §VR-MV-HALF：呼叫端沒有另外分流時（run()）也一樣不估
+      return;
+    }
     if (!ready_ || !src_srv || cfg_.mode <= 0) {
       return;
     }
@@ -364,6 +368,27 @@ namespace platf::dxgi {
     staged_has_game_mv_ = has_game_mv;
     staged_now_ = now;
     staged_ = true;
+  }
+
+  void vr_mv_estimator_t::idle() {
+    safe_release(staged_srv_);
+    staged_ = false;
+    dispatched_ = false;
+    if (!ready_ || cfg_.mode <= 0) {
+      return;
+    }
+    const auto now = std::chrono::steady_clock::now();
+    // 上一張參考作廢：下一次 stage() 的第一張 pair_ok＝false（歸零標記），不會拿全速時期的影像去比。
+    // 計時基準也清掉：閒置的時間不可以算成「兩張之間隔太久」（自動停用的判斷）
+    have_prev_ = false;
+    prev_tp_ = {};
+    slow_since_ = {};
+    {
+      std::lock_guard lk {out_mtx_};
+      has_pending_ = false;  // 切回全速的那一刻立刻停：還沒取走的那一筆不送
+    }
+    ++stat_half_idle_;
+    log_stats_if_due(now);
   }
 
   void vr_mv_estimator_t::dispatch_staged() {
@@ -757,7 +782,10 @@ namespace platf::dxgi {
                     << " level=" << budget_.level()
                     << " budget_kbps=" << budget_.budget()
                     << " video_kbps=" << budget_.video_kbps()
-                    << " level_switches=" << (budget_.switches() - stat_level_switches_);
+                    << " level_switches=" << (budget_.switches() - stat_level_switches_)
+                    // §VR-MV-HALF：只在半速時才算的場次，這 10 秒有幾張是全速（沒估、沒送）；沒有就不印，其他場次這一行不變
+                    << (stat_half_idle_ > 0 ? " half_idle=" + std::to_string(stat_half_idle_) : std::string());
+    stat_half_idle_ = 0;
     stat_level_switches_ = budget_.switches();
     last_log_tp_ = now;
     stat_frames_ = 0;

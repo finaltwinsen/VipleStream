@@ -3386,3 +3386,318 @@ TEST_F(VrAbrFastTest, WanFeelKeptVerdictIsOverturnedWhenLossComesBackAtTheLowerB
   EXPECT_STREQ(l.c.last_reason(), "loss-feel-revert");
   EXPECT_EQ(l.c.applied_kbps(), before);  // 回到第一刀之前的碼率
 }
+
+// ==============================================================================
+// §VR-ABR-WAN-LOSS（2026-12-05 午）：丟包跟碼率無關的外地線路不可以一路降到下限
+// ==============================================================================
+
+// 那一場的樣子：沒有在排隊，每隔幾秒一陣成串丟包（那 500 ms 收到的比送出的少 8%）。原本每一陣都照「收到的量」再降一刀，
+// 三分鐘到 2 Mbps；現在最低到保底（10 Mbps），已經在保底就不降
+TEST_F(VrAbrFastTest, WanLossBurstsWithoutAQueueStopAtTheFloor) {
+  wan_link_t l(t0, 12000);
+  l.cap = 12000;
+  l.run(3.0, [](double) { return 0.0; });
+  ASSERT_TRUE(l.c.remote());
+  int lowest = l.c.applied_kbps();
+  for (int k = 0; k < 30; ++k) {
+    l.run(0.5, [](double) { return 0.0; }, 0.92);
+    l.c.on_loss(13, l.t);
+    l.c.tick(l.t);
+    lowest = std::min(lowest, l.c.applied_kbps());
+    l.run(3.0, [](double) { return 0.0; });
+    if (k == 14) {
+      l.cap = fast::k_wan_loss_floor_kbps;  // 後半：停在保底（回升不上去），每一陣都應該是「不降」
+    }
+  }
+  EXPECT_EQ(lowest, fast::k_wan_loss_floor_kbps);
+  EXPECT_GE(l.c.wan_loss_floor_skips(), 14);
+  EXPECT_FALSE(l.c.wan_queue_evidence(l.t));
+  // 同一條線路真的開始排隊：照舊降，可以降到保底以下
+  l.run(2.0, [](double) { return 30.0; }, 0.92);
+  EXPECT_LT(l.c.applied_kbps(), fast::k_wan_loss_floor_kbps);
+  EXPECT_STREQ(l.c.last_reason(), "owd-queue");
+}
+
+// 已經被壓在 2.3 Mbps（升級前的場次、或有排隊證據時降下去的）：缺包 3% 沒有在排隊。原本缺包偏高一直擋著回升、
+// 低於 8 Mbps 又不能再試一刀，整場停在那裡；現在保底以下不擋，幾秒內回到保底，再把這個量記成線路本來就有的往上探
+TEST_F(VrAbrFastTest, WanBelowTheFloorClimbsBackDespiteLoss) {
+  wan_link_t l(t0, 2300);
+  const auto loss = [](int) { return 3.0; };
+  feel_run(l, 12.0, loss, feel_rtt_flat);
+  EXPECT_GE(l.c.applied_kbps(), fast::k_wan_loss_floor_kbps);
+  EXPECT_EQ(l.c.cuts(), 0);
+  feel_run(l, 90.0, loss, feel_rtt_flat);
+  EXPECT_GT(l.c.feel_base_pct(), 2.0);  // 3% 記成線路本來就有的（在保底學到，或試一刀沒有變少）
+  EXPECT_GT(l.c.applied_kbps(), 30000);
+}
+
+// 保底以下時補包量大、解碼吃緊也不擋回升（講的都不是碼率）；回到保底以上照舊擋
+TEST_F(VrAbrFastTest, WanBelowTheFloorIgnoresRepairAndDecodeBlocks) {
+  wan_link_t l(t0, 4000);
+  l.cap = 4000;  // 先停在 4 Mbps
+  l.run(3.0, [](double) { return 0.0; });
+  l.cap = 75000;
+  l.c.set_cap_kbps(l.cap);
+  for (int i = 0; i < 8; ++i) {
+    l.c.on_repair_load(8.0, l.t + i * 500ms);
+  }
+  l.t += 4s;
+  l.c.on_rates(4800, 4800, l.t, 72, 72);
+  l.c.on_owd(10020.0, l.t);
+  ASSERT_TRUE(l.c.repair_tight(l.t));
+  EXPECT_STRNE(l.c.ramp_block_reason(l.t), "repair");
+  l.c.set_applied_kbps(20000, l.t);
+  l.c.on_rates(24000, 24000, l.t, 72, 72);
+  EXPECT_STREQ(l.c.ramp_block_reason(l.t), "repair");
+}
+
+// 12-05 午：碼率 2～3 Mbps 時被判了六次解碼過載。丟包、等補包之後幾張一起到，「進佇列到解出」的中位數也跟著變長
+// （5.6 ms，超過週期的 65%），解碼器本身只花 3 ms。前 1.5 秒內有丟包或補包的回報不採用
+TEST_F(VrAbrFastTest, WanDecodeReportsDuringLossAreNotOverload) {
+  wan_link_t l(t0, 30000);
+  l.cap = 30000;
+  l.run(3.0, [](double) { return 0.0; });
+  for (int i = 0; i < 6; ++i) {
+    l.run(1.0, [](double) { return 0.0; });
+    l.c.on_loss(1, l.t - 300ms);
+    l.c.on_decode(14000, 6944, l.t, 5600);
+    l.c.tick(l.t);
+    EXPECT_STRNE(l.c.ramp_block_reason(l.t), "decode");
+  }
+  EXPECT_EQ(l.c.cuts(), 0);
+  EXPECT_EQ(l.c.wan_decode_skips(), 6);
+  // 沒有丟包的時候同樣的數字：照舊算過載
+  l.run(3.0, [](double) { return 0.0; });
+  l.c.on_decode(14000, 6944, l.t, 5600);
+  l.run(1.0, [](double) { return 0.0; });
+  l.c.on_decode(14000, 6944, l.t, 5600);
+  l.c.tick(l.t);
+  EXPECT_EQ(l.c.cuts(), 1);
+  EXPECT_STREQ(l.c.last_reason(), "decode-overload");
+  EXPECT_EQ(l.c.applied_kbps(), 27000);
+
+  // 已經在保底以下：解碼過載不再降（這麼低的碼率不是解碼慢的原因）
+  wan_link_t low(t0, 9000);
+  low.cap = 9000;
+  low.run(3.0, [](double) { return 0.0; });
+  low.c.on_decode(14000, 6944, low.t, 9000);
+  low.run(1.0, [](double) { return 0.0; });
+  low.c.on_decode(14000, 6944, low.t, 9000);
+  low.c.tick(low.t);
+  EXPECT_EQ(low.c.cuts(), 0);
+  EXPECT_EQ(low.c.applied_kbps(), 9000);
+  EXPECT_EQ(low.c.wan_loss_floor_skips(), 1);
+}
+
+// 限速器直接丟、不排隊：連續兩筆回報都只收到六成＝不是隨機丟包，可以降到保底以下。只少一成的成串丟包停在保底
+TEST_F(VrAbrFastTest, WanPolicerBelowTheFloorIsStillFollowed) {
+  wan_link_t l(t0, 12000);
+  l.cap = 12000;
+  l.run(3.0, [](double) { return 0.0; });
+  l.run(0.5, [](double) { return 0.0; }, 0.88);
+  l.c.on_loss(13, l.t);
+  l.c.tick(l.t);
+  EXPECT_EQ(l.c.applied_kbps(), fast::k_wan_loss_floor_kbps);
+  l.run(4.0, [](double) { return 0.0; });
+  l.run(1.5, [](double) { return 0.0; }, 0.60);
+  EXPECT_TRUE(l.c.wan_queue_evidence(l.t));
+  EXPECT_LT(l.c.applied_kbps(), 8000);
+  // 一秒的短斷訊（收不到四分之一）不算限速器
+  wan_link_t o(t0, 12000);
+  o.cap = 12000;
+  o.run(3.0, [](double) { return 0.0; });
+  o.run(1.0, [](double) { return 0.0; }, 0.20);
+  EXPECT_FALSE(o.c.wan_queue_evidence(o.t));
+  EXPECT_GE(o.c.applied_kbps(), fast::k_wan_loss_floor_kbps);
+}
+
+// 確認過送得動 30 Mbps 的線路：一陣丟包（那 500 ms 只收到一半）最低降到它的一半，塞車點留在原本的地方，幾秒內回去
+TEST_F(VrAbrFastTest, WanLossOnlyCutKeepsHalfOfTheProvenRateAndTheCongestionPoint) {
+  wan_link_t l(t0, 30000);
+  l.cap = 30000;
+  l.run(25.0, [](double) { return 0.0; });  // 起始 20 Mbps 爬到 30，再撐滿 10 秒
+  ASSERT_EQ(l.c.wan_proven_kbps(), 30000);
+  EXPECT_EQ(l.c.wan_loss_floor_kbps(l.t), 15000);
+  l.run(0.5, [](double) { return 0.0; }, 0.50);
+  l.c.on_loss(13, l.t);
+  l.c.tick(l.t);
+  EXPECT_STREQ(l.c.last_reason(), "loss-ge-2+persistent");
+  EXPECT_EQ(l.c.applied_kbps(), 15000);
+  EXPECT_GE(l.c.remote_ref_kbps(), 27000);
+  l.run(5.0, [](double) { return 0.0; });
+  EXPECT_GT(l.c.applied_kbps(), 22000);
+  // 真的塞車（常駐佇列 40 ms、只收到六成）：照舊降到容量，確認過的碼率也跟著壓回來
+  l.run(12.0, [](double) { return 0.0; });
+  l.run(3.0, [](double) { return 40.0; }, 0.60);
+  EXPECT_LT(l.c.applied_kbps(), 15000);
+  EXPECT_LT(l.c.wan_proven_kbps(), 25000);
+}
+
+// 排隊的證據：常駐佇列 ≥ 8 ms，消掉之後 1.5 秒內仍算；之後不算
+TEST_F(VrAbrFastTest, WanQueueEvidenceFollowsTheStandingQueue) {
+  wan_link_t l(t0, 12000);
+  l.cap = 12000;
+  l.run(3.0, [](double) { return 0.0; });
+  EXPECT_FALSE(l.c.wan_queue_evidence(l.t));
+  l.run(1.0, [](double) { return 12.0; });
+  EXPECT_TRUE(l.c.wan_queue_evidence(l.t));
+  l.run(1.0, [](double) { return 0.0; });
+  EXPECT_TRUE(l.c.wan_queue_evidence(l.t));
+  l.run(1.5, [](double) { return 0.0; });
+  EXPECT_FALSE(l.c.wan_queue_evidence(l.t));
+}
+
+// 沒有排隊證據的刀不可以把進行中的 loss-feel 試驗作廢：成串丟包的線路每幾秒一刀，試驗永遠判不完、上限一次一次留下來
+TEST_F(VrAbrFastTest, WanLossOnlyCutDoesNotCancelTheFeelTrial) {
+  wan_link_t l(t0, 19000);
+  l.cap = 40000;
+  const auto loss = [](int) { return 3.0; };
+  int cuts = 0;
+  for (int i = 0; i < 400 && l.c.feel_reverts() == 0; ++i) {
+    feel_run(l, 0.5, loss, feel_rtt_flat);
+    if (l.c.feel_cuts() > cuts) {
+      cuts = l.c.feel_cuts();
+      // 試驗進行中來一陣成串丟包（沒有在排隊）
+      l.c.on_rates(static_cast<int>(l.c.applied_kbps() * 1.2 * 0.92), static_cast<int>(l.c.applied_kbps() * 1.2), l.t, 36, 36);
+      l.c.on_loss(13, l.t);
+      l.c.tick(l.t);
+    }
+  }
+  EXPECT_EQ(l.c.feel_cuts(), 1);
+  EXPECT_EQ(l.c.feel_reverts(), 1);  // 降了沒有變少：撤銷，3% 記成線路本來就有的
+  EXPECT_GT(l.c.feel_base_pct(), 2.0);
+}
+
+// 區網規則：保底、排隊證據、解碼回報的過濾都不存在
+TEST_F(VrAbrFastTest, WanLossRulesAreInertUnderLanRules) {
+  fast::fast_controller_t c(kConfigured100Mbps);
+  c.set_applied_kbps(5000);
+  c.on_rtt(1, t0);
+  c.update_remote(1, t0);
+  c.tick(t0);
+  ASSERT_FALSE(c.remote());
+  c.on_loss(1, t0 + 1s);
+  c.on_decode(14000, 6944, t0 + 1s, 9000);
+  c.on_decode(14000, 6944, t0 + 2s, 9000);
+  c.tick(t0 + 2s);
+  EXPECT_EQ(c.cuts(), 1);  // 5 Mbps 照樣因為解碼過載降
+  EXPECT_EQ(c.applied_kbps(), 4500);
+  EXPECT_EQ(c.wan_loss_floor_skips(), 0);
+  EXPECT_EQ(c.wan_decode_skips(), 0);
+  EXPECT_FALSE(c.wan_queue_evidence(t0 + 2s));
+  EXPECT_FALSE(c.wan_below_loss_floor(t0 + 2s));
+}
+
+// --- 審查補的情況 ---
+
+// 使用者把碼率上限設在保底以下（6 Mbps）：保底跟著上限走。沒有排隊證據的成串丟包完全不降，有排隊時照舊降
+TEST_F(VrAbrFastTest, WanLossFloorFollowsACapBelowIt) {
+  wan_link_t l(t0, 6000);
+  l.cap = 6000;
+  l.run(3.0, [](double) { return 0.0; });
+  ASSERT_TRUE(l.c.remote());
+  ASSERT_EQ(l.c.applied_kbps(), 6000);
+  EXPECT_EQ(l.c.wan_loss_floor_kbps(l.t), 6000);
+  for (int k = 0; k < 6; ++k) {
+    l.run(0.5, [](double) { return 0.0; }, 0.92);
+    l.c.on_loss(13, l.t);
+    l.c.tick(l.t);
+    l.run(3.0, [](double) { return 0.0; });
+  }
+  EXPECT_EQ(l.c.applied_kbps(), 6000);
+  EXPECT_EQ(l.c.cuts(), 0);
+  EXPECT_FALSE(l.c.wan_below_loss_floor(l.t));  // 已經在上限：不是「保底以下」
+  l.run(2.0, [](double) { return 30.0; }, 0.80);
+  EXPECT_LT(l.c.applied_kbps(), 6000);
+}
+
+// 開場那一刀（12-05 午 10:51:04，frame-drop+delay 20000 → 6933）：連續幾幀收不齊但沒有在排隊，最低到保底；
+// 同樣的幀、佇列已經長起來：照收到的量降到保底以下
+TEST_F(VrAbrFastTest, WanShortFramesWithoutAQueueStopAtTheFloor) {
+  const auto burst = [&](double queue_ms) {
+    wan_link_t l(t0, 19000);
+    l.cap = 20000;
+    l.run(3.0, [](double) { return 0.0; });
+    for (int k = 0; k < 3 && l.c.cuts() == 0; ++k) {
+      short_frames(l, 1000 + k * 10, 10, 40, 13, 0, 1, queue_ms);  // 每幀只收到三成，連續 10 幀
+      l.c.tick(l.t);
+    }
+    l.c.tick(l.t);
+    return l.c.applied_kbps();
+  };
+  const int no_queue = burst(0.0);
+  const int queued = burst(40.0);
+  EXPECT_GE(no_queue, fast::k_wan_loss_floor_kbps);
+  EXPECT_LT(queued, fast::k_wan_loss_floor_kbps);
+}
+
+// 從來不回報單向延遲的 client（舊版）：排隊的證據只能看往返時間。往返時間平穩時成串丟包停在保底
+TEST_F(VrAbrFastTest, WanLossFloorWorksWithoutOwdReports) {
+  fast::fast_controller_t c(150000);
+  c.set_far_peer(true);
+  c.set_cap_kbps(12000);
+  c.set_applied_kbps(12000);
+  auto t = t0;
+  c.on_rtt(25, t);
+  c.update_remote(25, t);
+  c.tick(t);
+  ASSERT_TRUE(c.remote());
+  int lowest = c.applied_kbps();
+  for (int i = 0; i < 400; ++i) {
+    t += 100ms;
+    c.on_rtt(25 + (i % 3), t);
+    c.update_remote(25, t);
+    if (i % 5 == 4) {
+      const int send = static_cast<int>(c.applied_kbps() * 1.2);
+      const bool burst = i % 40 == 39;
+      c.on_rates(static_cast<int>(send * (burst ? 0.92 : 1.0)), send, t, 72, 72);
+      if (burst) {
+        c.on_loss(13, t);
+      }
+      c.tick(t);
+      lowest = std::min(lowest, c.applied_kbps());
+    }
+  }
+  EXPECT_FALSE(c.wan_queue_evidence(t));
+  EXPECT_GE(lowest, fast::k_wan_loss_floor_kbps);
+}
+
+// 12-05 午那一場：單向延遲的常駐佇列是 0，往返時間自己晃上去 15 ms（上行或 client 那一端）。這不是下行在排隊：
+// 成串丟包照樣停在保底。從來不回報單向延遲的 client 只有往返時間可看，那時才算排隊的證據
+TEST_F(VrAbrFastTest, WanRttWanderIsNotQueueEvidenceWhenOwdSaysNoQueue) {
+  wan_link_t l(t0, 12000);
+  l.cap = 12000;
+  l.run(40.0, [](double) { return 0.0; });  // 30 秒內沒有塞車降碼，往返時間那一條才動作
+  int lowest = l.c.applied_kbps();
+  for (int k = 0; k < 6; ++k) {
+    l.run(3.5, [](double) { return 0.0; }, 1.0, 36);
+    EXPECT_FALSE(l.c.wan_queue_evidence(l.t));
+    l.run(0.5, [](double) { return 0.0; }, 0.92, 36);
+    l.c.on_loss(13, l.t);
+    l.c.tick(l.t);
+    lowest = std::min(lowest, l.c.applied_kbps());
+  }
+  EXPECT_GE(lowest, fast::k_wan_loss_floor_kbps);
+
+  fast::fast_controller_t c(150000);
+  c.set_far_peer(true);
+  c.set_cap_kbps(12000);
+  c.set_applied_kbps(12000);
+  auto t = t0;
+  c.on_rtt(20, t);
+  c.update_remote(20, t);
+  c.tick(t);
+  for (int i = 0; i < 460; ++i) {
+    t += 100ms;
+    const int rtt = i < 400 ? 20 : 36;
+    c.on_rtt(rtt, t);
+    c.update_remote(rtt, t);
+    if (i % 5 == 4) {
+      const int send = static_cast<int>(c.applied_kbps() * 1.2);
+      c.on_rates(send, send, t, 72, 72);
+      c.on_wan_loss(0.0, 500, t);
+      c.tick(t);
+    }
+  }
+  EXPECT_TRUE(c.wan_queue_evidence(t));
+}

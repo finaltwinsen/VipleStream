@@ -2918,6 +2918,10 @@ namespace video {
     uint32_t vr_wave_log_suppressed = 0;
     // M1b S1-08（§C.4）：pcvr 最近一次 pop 到的影像帶的 metadata（逾時重編時沿用並標 REPEATED）
     std::optional<vr_frame_meta_t> vr_last_img_meta;
+    // §VR-MV-HALF：這一場的向量是不是「只在半速時才算、才送」（client 只帶 vrMvHalf=1 的自動半速場次），
+    // 以及最近一次交給估計器的分頻（0＝這一張不估、不送；見 vr/vr_mv_half.h）
+    const bool vr_mv_half_only = vr_state && vr_state->negotiated().mv_half;
+    int vr_mv_div = 1;
     if (vr_state) {
       vr_state->set_next_frame((uint32_t) frame_nr);
       vr_refresh_events = mail->event<int>(mail::vr_refresh);
@@ -3541,7 +3545,18 @@ namespace video {
           if (cap_track) {
             ++cap_copied;
           }
-          session->set_vr_mv_enc_div(vr_enc_div);
+          // §VR-MV-HALF：只要「半速時的向量」的場次，全速期間交 0：估計器這一張不估、不送，並把上一張參考作廢
+          // （切到半速後的第一張沒有參考，只送歸零標記；第二張起才有向量）。其他場次照舊交編碼分頻
+          if (const int mv_div = ::vr::mv_half::stage_div(vr_mv_half_only, vr_enc_div); mv_div != vr_mv_div) {
+            if (vr_mv_half_only) {
+              BOOST_LOG(info) << "[VIPLE-VR-FRUC-SRV] half-rate-only vectors: "
+                              << (::vr::mv_half::idle(mv_div) ? "off (stream at full rate, nothing estimated or sent)" :
+                                                                "on (stream at half rate, starting without a reference)")
+                              << " from f=" << frame_nr << " div=" << vr_enc_div;
+            }
+            vr_mv_div = mv_div;
+          }
+          session->set_vr_mv_enc_div(vr_mv_div);
           session->set_vr_mv_video_kbps(last_applied_bitrate_kbps);
           active_img = img;
           const auto convert_t0 = std::chrono::steady_clock::now();
@@ -3598,6 +3613,12 @@ namespace video {
             vr_last_img_meta->game_mv.reset();
             vr_last_img_meta->game_mv_meta.repeat_marker = false;  // §VR-GAMEMV-HOLD：逾時重編不送重送標記
             vr_last_img_meta->mv_seq_pending = false;  // §PALVR-LATE-MV：晚到補送只登記第一次送出的那張
+            if (::vr::mv_half::idle(vr_mv_div)) {
+              // §VR-MV-HALF：全速期間遊戲自己給的向量也不送（頭盔這時不補幀），線上和沒協商向量的場次一樣
+              vr_meta.game_mv.reset();
+              vr_meta.game_mv_meta.repeat_marker = false;
+              vr_meta.mv_seq_pending = false;
+            }
             if (vr_repeated) {
               vr_meta.flags |= VIPLE_VR_FF_REPEATED;
               vr_meta.game_mv_meta.repeat_marker = false;
@@ -3869,7 +3890,9 @@ namespace video {
           BOOST_LOG(info) << "[VIPLE-VR-FRUC-SRV] session enabled (mode=" << result->vr_mv_mode
                           << " fps=" << result->vr_mv_fps
                           << " tiles=" << result->vr_mv_tile_w << "x" << result->vr_mv_tile_h
-                          << " fovTan=" << result->vr_mv_tan_w << "x" << result->vr_mv_tan_h << ")";
+                          << " fovTan=" << result->vr_mv_tan_w << "x" << result->vr_mv_tan_h << ")"
+                          // §VR-MV-HALF：只在半速時才算、才送的場次多這一段（其他場次這一行和以前一樣）
+                          << (vr_state->negotiated().mv_half ? " half-rate only (idle until the stream rate is divided)" : "");
         }
       }
     }

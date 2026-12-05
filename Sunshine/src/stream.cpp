@@ -3811,6 +3811,11 @@ namespace stream {
                         << (f.remote() ? std::format(" feel={:.2f}%+{:.2f}/{:.0f}ms/{}/{}", f.feel_loss_pct(), f.feel_base_pct(), f.feel_rtt_excess_ms(),
                                                      f.feel_cuts(), f.feel_reverts()) :
                                          std::string {})
+                        // §VR-ABR-WAN-LOSS：沒有排隊證據的降碼最低到哪裡（kbps；後面的 q＝現在有排隊的證據）／已經在保底以下而沒降的次數／
+                        // 在保底把缺包記成線路本來就有的次數／確認過送得動的碼率／解碼負載回報因為同時有丟包而不採用的次數
+                        << (f.remote() ? std::format(" lossFloor={}{}/{}/{}/proven{}/dec{}", f.wan_loss_floor_kbps(now), f.wan_queue_evidence(now) ? "q" : "",
+                                                     f.wan_loss_floor_skips(), f.wan_floor_learns(), f.wan_proven_kbps(), f.wan_decode_skips()) :
+                                         std::string {})
                         << " owdStall=" << f.owd_stall_skips()
                         << " netSwitchSkips=" << f.net_switch_skips()
                         // §RATE-UNIFIED：rttSevere＝舊 RTT 絕對門檻交給控制器後「降了／判成只有上行塞而沒降」的累計次數；

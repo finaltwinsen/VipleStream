@@ -51,12 +51,12 @@
 
 #include "streaming/xr/xrrateauto.h"  // §VR-SYNTH-AUTO：xrrate::SynthGate（header-only，不依賴 OpenXR）
 
-// §VR-SYNTH-AUTO（2026-12-05）：設定是「自動」的場次，要不要一開場就向 host 要協力向量（vrSrvFruc）與遊戲向量的管道。
-// 這兩樣只能在開場協商，而 host 目前不分全速／半速：協商了就每一張都算、都送（向量的流量照影像碼率給預算，10～20 Mbps
-// 時約一成五，另外佔 host 的 GPU）。自動的場次大部分時間在全速，那一段用不到向量卻照付，外地線路上等於憑空多一成流量。
-// 所以先不提（false）：自動半速的那一段用頭盔自己估的位移補幀（補幀方式是 auto 或 local 時），全速的那一段在線路上
-// 和以前一個位元組都不差。等 host 能「只在半速時才算、才送」（例如 /launch 多一個鍵讓 client 說明只在半速時要）再改成 true。
-static constexpr bool k_VrSynthAutoAsksHostVectors = false;
+// §VR-SYNTH-AUTO／§VR-MV-HALF（2026-12-05）：設定是「自動」的場次怎麼向 host 要協力向量。
+// 協力向量只能在開場協商，而 vrSrvFruc=1 是「每一張都算、都送」（向量的流量照影像碼率給預算，10～20 Mbps 時約一成五，
+// 另外佔 host 的 GPU）；自動的場次大部分時間在全速，那一段用不到向量。所以自動的場次不帶 vrSrvFruc=1，改帶
+// vrMvHalf=1：懂的 host 回 vrSrvFruc=1;vrMvHalf=1，只在它把串流降成半速的那一段才算、才送，全速的那一段在線路上和
+// 以前一個位元組都不差；舊 host 不認得這個 key（等於沒要向量）→ 回覆裡沒有 → 半速的那一段照舊用頭盔自己估的位移。
+// 要不要帶、host 同不同意的規則在 xrrate::SynthGate（asksHostHalfVectors／hostHalfVectorsAgreed）。
 
 #ifdef HAVE_SLVIDEO
 #include "video/slvid.h"
@@ -1421,12 +1421,14 @@ void Session::decideVrRequest()
                                : (m_Preferences->vrFoveation > 100 ? qBound(1, m_Preferences->vrFoveaTiles, 3) : -1);
     // §VR-FRUC-SRV：半速＋補幀且未指定 local/game 時，向 host 提出 server 協力殘差 MV
     // §VR-SYNTH-AUTO（2026-12-05）：設定是「自動」（全速、網路不穩時降半速）的場次，降到半速的那一段也會補幀
-    //（XrContext 的 xrrate::SynthGate）。協力向量只能在 /launch 協商，要用就得開場提——目前不提，原因見檔頭的
-    // k_VrSynthAutoAsksHostVectors。模擬頭盔（--vr-emulate）沒有自動半速，一律不提
-    const bool synthAutoArmed = k_VrSynthAutoAsksHostVectors && !m_Preferences->vrEmulate &&
-                                xrrate::SynthGate::armed(m_Preferences->vrRateAuto, m_Preferences->vrHalfRate);
-    m_VrLaunch.srvFruc = (((m_Preferences->vrHalfRate && m_Preferences->vrSynth) || synthAutoArmed) &&
+    //（XrContext 的 xrrate::SynthGate）。協力向量只能在 /launch 協商，要用就得開場提——這種場次不帶 vrSrvFruc=1
+    //（每一張都算、都送），改帶 vrMvHalf=1（§VR-MV-HALF：只在 host 把串流降成半速的那一段；原因見檔頭）。
+    // 模擬頭盔（--vr-emulate）沒有自動半速，一律不提
+    m_VrLaunch.srvFruc = (m_Preferences->vrHalfRate && m_Preferences->vrSynth &&
                           m_Preferences->vrSynthMode != 2 && m_Preferences->vrSynthMode != 3);
+    m_VrLaunch.mvHalf = xrrate::SynthGate::asksHostHalfVectors(
+        xrrate::SynthGate::armed(m_Preferences->vrRateAuto, m_Preferences->vrHalfRate), m_Preferences->vrSynthMode,
+        m_Preferences->vrEmulate);
 #ifdef HAVE_OPENXR
     if (!m_Preferences->vrEmulate && !setupXrPcvr()) {
         return;  // 已記原因；不變式 5（/launch 前）→ 平面
@@ -4167,29 +4169,31 @@ bool Session::createXrContext(bool isRebuild, QString* error)
     // 不成立的話 setupXrPcvr 會關掉（setPcvrSynthEnabled）；重建時已經知道了（displayHz 只有真的減半才有值）
     xo.pcvrSynth = m_XrPcvr && m_Preferences->vrHalfRate && m_Preferences->vrSynth && (!isRebuild || m_VrLaunch.displayHz != 0);
     // §VR-SYNTH-AUTO：設定是「自動」的場次備妥——降到半速的那一段才補幀，全速時和以前完全一樣
-    // 補幀方式（vrSynthMode）是 server 或 game 時只用 host 的向量；沒向 host 要的話半速那一段一張都補不出來，
-    // 換配置只會白白少掉緩衝——這種組合不備妥
+    // 補幀方式（vrSynthMode）是 server 或 game 時只用 host 的向量；自動的場次只在 auto 模式才向 host 要（vrMvHalf），
+    // server／game 沒要、半速那一段一張都補不出來，換配置只會白白少掉緩衝——這種組合不備妥
     xo.pcvrSynthAuto = m_XrPcvr && xrrate::SynthGate::armed(m_Preferences->vrRateAuto, m_Preferences->vrHalfRate) &&
-                       (k_VrSynthAutoAsksHostVectors || m_Preferences->vrSynthMode == 0 || m_Preferences->vrSynthMode == 2);
+                       (m_Preferences->vrSynthMode == 0 || m_Preferences->vrSynthMode == 2);
     // §VR-GAME-MV／§VR-FRUC-SRV：--vr-synth-mode local 時不查外部 MV；server/auto 時啟用外部 MV 接收
-    xo.pcvrGameMv = m_XrPcvr && (m_Preferences->vrSynthMode != 2) && (m_Preferences->vrGameMv != 0 || m_VrLaunch.srvFruc);
+    // §VR-MV-HALF：自動的場次向 host 要了半速時的向量（mvHalf）也要開；host 沒同意時查不到任何一筆，照舊走本地估計
+    xo.pcvrGameMv = m_XrPcvr && (m_Preferences->vrSynthMode != 2) &&
+                    (m_Preferences->vrGameMv != 0 || m_VrLaunch.srvFruc || m_VrLaunch.mvHalf);
     // §VR-FRUC-SRV（2026-12-02 定案）：auto（預設）與 server 都只走 server 協力／遊戲 MV；
     // server 自動停用時只保留 runtime ATW 重投影，不再退回耗電的本地光流（唯一補幀方式）。
     // §VR-FRUC-SRV-COMPAT（2026-12-03）：auto 模式下 host 在協商時沒同意送向量的話，/launch 之後會放寬成
     // 允許本地補幀（見 setPcvrServerMvAgreed）；這裡是協商結果出來之前的初值。
     xo.pcvrSynthServerOnly = m_XrPcvr && (m_Preferences->vrSynthMode == 0 || m_Preferences->vrSynthMode == 1);
     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                "[VIPLE-VR-FRUC-SRV] synth source: %s (mode=%d srvAsked=%d synth=%s)",
+                "[VIPLE-VR-FRUC-SRV] synth source: %s (mode=%d srvAsked=%d halfOnlyAsked=%d synth=%s)",
                 !xo.pcvrSynthServerOnly ? "local fallback allowed" :
                     (m_Preferences->vrSynthMode == 0 ?
                         // auto：沒收到向量之前照舊用本地光流；收過之後主機自己停用，才只剩重投影
                         "server/game MV once it arrives (local flow until then; reprojection only after the host turns it off)" :
                         "server/game MV only, ATW fallback"),
-                m_Preferences->vrSynthMode, m_VrLaunch.srvFruc ? 1 : 0,
+                m_Preferences->vrSynthMode, m_VrLaunch.srvFruc ? 1 : 0, m_VrLaunch.mvHalf ? 1 : 0,
                 // §VR-SYNTH-AUTO：這一場補幀怎麼開——整場（開場就選半速並補幀）、只在自動半速的那一段、或不補
                 xo.pcvrSynth ? "always"
-                             : (xo.pcvrSynthAuto ? (k_VrSynthAutoAsksHostVectors
-                                                        ? "auto (only while the stream is at half rate)"
+                             : (xo.pcvrSynthAuto ? (m_VrLaunch.mvHalf
+                                                        ? "auto (only while the stream is at half rate; host vectors requested for those periods)"
                                                         : "auto (only while the stream is at half rate; host vectors not requested, the headset estimates motion)")
                                                  : "off"));
     xo.pcvrGameMvDepth = m_Preferences->vrGameMv != 2;  // §VR-GAME-MV（M-MV3）：nodepth＝A/B 對照組
@@ -5409,6 +5413,15 @@ bool Session::startConnectionAsync()
                                             m_VrSession.srvFruc ? "agreed to send" : "does not send",
                                             m_VrSession.srvFruc ? "" : " - local interpolation stays available");
                             }
+                            if (m_VrLaunch.mvHalf) {
+                                // §VR-MV-HALF：自動的場次。host 同意＝回了 vrSrvFruc=1 與 vrMvHalf=1（只在半速時送）
+                                const bool agreed = xrrate::SynthGate::hostHalfVectorsAgreed(true, m_VrSession.srvFruc, m_VrSession.mvHalf);
+                                SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                                            "[VIPLE-VR-FRUC-SRV] half-rate-only vectors: host %s (reply vrSrvFruc=%d vrMvHalf=%d)",
+                                            agreed ? "agreed - it sends them only while the stream is at half rate"
+                                                   : "does not send them - the headset estimates motion while the stream is at half rate",
+                                            m_VrSession.srvFruc ? 1 : 0, m_VrSession.mvHalf ? 1 : 0);
+                            }
                         }
                         // §VR-FOVEA-TILES：每眼兩塊影像（tileW＝0＝沒有分塊）
                         m_XrContext->setPcvrFoveaTiles(m_VrSession.tileW, m_VrSession.tileH, m_VrSession.tileRenderW, m_VrSession.tileRenderH);
@@ -6031,13 +6044,14 @@ bool Session::startConnectionAsync()
     // 一定要在 LiStartConnection 之前設：common-c 在 LINK_HELLO 依 sink 是否為 NULL 決定提不提出 F_GAME_MV，
     // 沒提出這一場就不會有任何 T_MV 資料報（零成本）。ring 先清掉，免得上一個場次的幀號剛好撞上
     // §VR-SYNTH-AUTO：(1) 開場選半速並補幀、半速卻不成立（XR 場次的 displayHz 只有真的減半才有值）→ 不補幀，也就不提；
-    // (2) 設定是「自動」的 XR 場次：降到半速時才用得到，而這個管道只能在開場協商、協商了全速時 host 也照送，
-    //     所以目前不提（k_VrSynthAutoAsksHostVectors，見檔頭）
+    // (2) 設定是「自動」的 XR 場次：降到半速時才用得到，而這個管道只能在開場協商。host 在 /launch 的回覆裡確認了
+    //     「向量只在半速時送」（§VR-MV-HALF：vrSrvFruc=1 與 vrMvHalf=1）才提；沒確認（舊 host、host 不送）就不提，
+    //     和以前一樣零成本，半速的那一段用頭盔自己估的位移
     const bool synthWholeSession = m_Preferences->vrHalfRate && m_Preferences->vrSynth && (!m_XrPcvr || m_VrLaunch.displayHz != 0);
-    const bool synthAutoArmed = k_VrSynthAutoAsksHostVectors && m_XrPcvr &&
-                                xrrate::SynthGate::armed(m_Preferences->vrRateAuto, m_Preferences->vrHalfRate);
+    const bool synthAutoArmed = m_XrPcvr &&
+                                xrrate::SynthGate::hostHalfVectorsAgreed(m_VrLaunch.mvHalf, m_VrSession.srvFruc, m_VrSession.mvHalf);
     const bool wantGameMv = (m_XrPcvr || m_Preferences->vrEmulate) && (synthWholeSession || synthAutoArmed) &&
-                            (m_Preferences->vrGameMv != 0 || m_VrLaunch.srvFruc);
+                            (m_Preferences->vrGameMv != 0 || m_VrLaunch.srvFruc || synthAutoArmed);
     {
         vrgamemv::Ring::instance().reset();
         vrgamemv::Ring::instance().setEmulateVerify(!m_XrPcvr && m_Preferences->vrEmulate && wantGameMv);
@@ -6047,11 +6061,11 @@ bool Session::startConnectionAsync()
         else {
             LiSetVrGameMvSink(nullptr, nullptr);
         }
-        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VR-GAMEMV] host motion vectors: %s (srvFrucAsked=%d)",
+        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VR-GAMEMV] host motion vectors: %s (srvFrucAsked=%d halfOnlyAsked=%d)",
                     !wantGameMv ? "not requested"
                                 : (synthWholeSession ? "requested (PCVR half-rate + synth)"
-                                                     : "requested (automatic frame rate: used only while the stream is at half rate)"),
-                    m_VrLaunch.srvFruc ? 1 : 0);
+                                                     : "requested (automatic frame rate: the host sends them only while the stream is at half rate)"),
+                    m_VrLaunch.srvFruc ? 1 : 0, m_VrLaunch.mvHalf ? 1 : 0);
     }
     // §LAT-2D：host 宣告 <VipleStreamInput> bit 0 才送累計位移滑鼠（舊 host、上游 Sunshine 照舊可靠傳送）；--input-test-unreliable 的 A/B 量測時不用
     LiSetRelativeMouseCumulative((m_Computer->vipleStreamInput & 1) != 0 && !m_Preferences->inputTestUnreliable);
