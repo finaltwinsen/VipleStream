@@ -9,6 +9,7 @@ inline constexpr uint32_t kVipleEyeMagic = 0x45594531u;  // 'EYE1'
 // flags
 inline constexpr uint32_t kVipleEyeFlagImages = 1u;        // pid 之後的欄位有效
 inline constexpr uint32_t kVipleEyeFlagLayerCapture = 2u;  // runtime 不自己擷取（runtime.conf 的 layer_capture = 1），由雙卡 layer 擷取
+inline constexpr uint32_t kVipleEyeFlagProj = 4u;          // proj_* 有效：投影層（兩眼的畫面）引用過的 swapchain
 
 inline constexpr uint32_t kVipleEyeMaxImages = 16;
 
@@ -26,4 +27,11 @@ struct VipleEyeState {
   uint64_t sc_image[kVipleEyeMaxImages];  // 顏色 swapchain 的 VkImage（那個行程裡的 handle 值）
   uint32_t sc_width, sc_height;           // 最近建立的顏色 swapchain
   uint32_t sc_layers, sc_format;
+  // ── 以下 flags 有 kVipleEyeFlagProj 才有效（加在最後面，舊的讀取端不受影響）──
+  // 遊戲還會開別的顏色 swapchain：OpenVR 的 overlay 經 xrizer 變成平面層（quad），每個 overlay 一個（拳擊遊戲一進場景就開了 7 個）。
+  // 它們不是眼睛的畫面；layer 分眼與擷取只看投影層引用過的 swapchain。
+  // runtime 在 xrEndFrame 第一次看到投影層引用某個顏色 swapchain 時，把它的影像加進這份清單。
+  uint32_t proj_count;  // proj_image 的有效筆數
+  uint32_t proj_reserved;
+  uint64_t proj_image[kVipleEyeMaxImages];
 };

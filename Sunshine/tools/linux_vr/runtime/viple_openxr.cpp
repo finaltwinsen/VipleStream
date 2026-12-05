@@ -392,6 +392,7 @@ namespace {
     uint64_t releases = 0;
     uint32_t id = 0;  // 建立順序
     int eye_role = -1;  // 顏色 swapchain：0 左、1 右；深度為 -1（一卡一眼的 eye_state 用）
+    bool proj_listed = false;  // 影像已經加進 eye_state 的 proj_image（投影層引用過）
   };
 
   // ── 一卡一眼：給雙卡鏡像（Vulkan layer、測試程式）讀的眼別狀態，$XDG_RUNTIME_DIR/viple-vr/eye_state ──
@@ -416,6 +417,7 @@ namespace {
     g_eye->flags = 0;
     g_eye->pid = (uint32_t) getpid();
     g_eye->sc_count = 0;
+    g_eye->proj_count = 0;
     __atomic_store_n(&g_eye->active_eye, -1, __ATOMIC_RELEASE);
     __atomic_store_n(&g_eye->color_swapchains, 0u, __ATOMIC_RELEASE);
     __atomic_store_n(&g_eye->frame_tick, 0ull, __ATOMIC_RELEASE);
@@ -435,7 +437,15 @@ namespace {
     g_eye->sc_layers = layers;
     g_eye->sc_format = format;
     __atomic_store_n(&g_eye->sc_count, c, __ATOMIC_RELEASE);
-    __atomic_store_n(&g_eye->flags, kVipleEyeFlagImages | (layer_capture ? kVipleEyeFlagLayerCapture : 0u), __ATOMIC_RELEASE);
+    __atomic_store_n(&g_eye->flags, kVipleEyeFlagImages | (layer_capture ? kVipleEyeFlagLayerCapture : 0u) | (g_eye->flags & kVipleEyeFlagProj), __ATOMIC_RELEASE);
+  }
+  // 投影層引用過的顏色 swapchain：overlay 的平面層也是顏色 swapchain，layer 要分得出哪些才是眼睛的畫面。呼叫端持有 inst->m
+  void eye_add_proj(const VkImage *images, uint32_t n) {
+    if (!g_eye) return;
+    uint32_t c = g_eye->proj_count;
+    for (uint32_t i = 0; i < n && c < kVipleEyeMaxImages; i++) g_eye->proj_image[c++] = (uint64_t) images[i];
+    __atomic_store_n(&g_eye->proj_count, c, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_eye->flags, g_eye->flags | kVipleEyeFlagProj, __ATOMIC_RELEASE);
   }
   void eye_remove_images(const VkImage *images, uint32_t n) {
     if (!g_eye) return;
@@ -446,6 +456,13 @@ namespace {
       if (!gone) g_eye->sc_image[w++] = g_eye->sc_image[i];
     }
     __atomic_store_n(&g_eye->sc_count, w, __ATOMIC_RELEASE);
+    c = g_eye->proj_count, w = 0;
+    for (uint32_t i = 0; i < c && i < kVipleEyeMaxImages; i++) {
+      bool gone = false;
+      for (uint32_t k = 0; k < n; k++) gone = gone || g_eye->proj_image[i] == (uint64_t) images[k];
+      if (!gone) g_eye->proj_image[w++] = g_eye->proj_image[i];
+    }
+    __atomic_store_n(&g_eye->proj_count, w, __ATOMIC_RELEASE);
   }
 
   // ── 動作系統 ──
@@ -1514,6 +1531,11 @@ namespace {
       for (uint32_t v = 0; v < p->viewCount && v < 2; v++) {
         auto *sc = (Swapchain *) p->views[v].subImage.swapchain;
         if (!sc || sc->last_released < 0 || is_depth(sc->ci.format)) continue;
+        if (!sc->proj_listed) {
+          sc->proj_listed = true;
+          eye_add_proj(sc->images, kSwapchainImages);
+          logf("投影層用的 swapchain #%u 已記進 eye_state（一卡一眼的 layer 只把這些當成眼睛的畫面）", sc->id);
+        }
         eyes[v].image = sc->images[sc->last_released];
         eyes[v].format = (VkFormat) sc->ci.format;
         eyes[v].rect = p->views[v].subImage.imageRect;
