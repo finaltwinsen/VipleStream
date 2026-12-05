@@ -1853,6 +1853,7 @@ namespace nvhttp {
     int unify_vr_only = 0;
     int unify_vr_optional = 0;
     int unify_unknown_cats = 0;
+    int unify_hidden_flat = 0;  // §VR-FLAT-HIDE
 
     for (auto &proc : proc::proc.get_apps()) {
       if (proc.vr_class && !want_vr) {
@@ -1923,6 +1924,13 @@ namespace nvhttp {
           }
         }
         const auto kind = vr::kind::classify(facts);
+        // §VR-FLAT-HIDE（使用者 2026-12-05：「平面的串流，在主機的遊戲選單不應該出現純VR遊戲」）：沒帶 vr=1 的清單
+        // （平面 client、原版 Moonlight，或這台 host 沒開 PCVR）不列只能用 VR 玩的遊戲。分類還沒查到時是 optional，照列，
+        // 背景查完後下一次清單才消失。只影響清單；用 app id 啟動的路徑不變。
+        if (kind == vr::kind::result_e::only && !want_vr) {
+          ++unify_hidden_flat;
+          continue;
+        }
         if (kind == vr::kind::result_e::only) {
           app.put("VrKind"s, "only"s);
           ++unify_vr_only;
@@ -1940,12 +1948,15 @@ namespace nvhttp {
     {
       static std::atomic<std::uint64_t> last_unify_sig {~0ull};
       const std::uint64_t sig = (static_cast<std::uint64_t>(unify_total) << 48) ^ (static_cast<std::uint64_t>(unify_vr_only) << 32) ^
-                                (static_cast<std::uint64_t>(unify_vr_optional) << 16) ^ static_cast<std::uint64_t>(unify_unknown_cats);
+                                (static_cast<std::uint64_t>(unify_vr_optional) << 16) ^ static_cast<std::uint64_t>(unify_unknown_cats) ^
+                                (static_cast<std::uint64_t>(unify_hidden_flat) << 8) ^ (want_vr ? 1ull << 63 : 0ull);
       if (last_unify_sig.exchange(sig) != sig) {
         BOOST_LOG(info) << "[VIPLE-VR-UNIFY] apps total="sv << unify_total
                         << " vrOnly="sv << unify_vr_only
                         << " vrOptional="sv << unify_vr_optional
-                        << " unknownCats="sv << unify_unknown_cats;
+                        << " unknownCats="sv << unify_unknown_cats
+                        << " vrList="sv << (want_vr ? 1 : 0)
+                        << " hiddenVrOnly="sv << unify_hidden_flat;
       }
     }
   }

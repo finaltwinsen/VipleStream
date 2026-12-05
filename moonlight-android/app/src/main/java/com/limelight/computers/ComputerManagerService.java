@@ -1187,18 +1187,21 @@ public class ComputerManagerService extends Service {
                             NvHTTP http = new NvHTTP(ServerHelper.getCurrentAddressFromComputer(computer), computer.httpsPort, idManager.getUniqueId(),
                                     computer.serverCert, PlatformBinding.getCryptoProvider(ComputerManagerService.this));
 
+                            // §VR-FLAT-HIDE：能開 VR 的裝置才要 VR 專用的項目
+                            final boolean vrList = com.limelight.utils.QuestSupport.isQuest(ComputerManagerService.this) ||
+                                    com.limelight.glasses.GlassesVrLaunch.canShowMenu(ComputerManagerService.this);
                             String appList;
                             if (tuple != null) {
                                 // If we're polling this machine too, grab the network lock
                                 // while doing the app list request to prevent other requests
                                 // from being issued in the meantime.
                                 synchronized (tuple.networkLock) {
-                                    appList = http.getAppListRaw();
+                                    appList = http.getAppListRaw(vrList);
                                 }
                             }
                             else {
                                 // No polling is happening now, so we just call it directly
-                                appList = http.getAppListRaw();
+                                appList = http.getAppListRaw(vrList);
                             }
 
                             List<NvApp> list = NvHTTP.getAppListByReader(new StringReader(appList));

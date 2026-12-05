@@ -969,6 +969,14 @@ public class NvHTTP {
     public String getAppListRaw() throws IOException {
         return openHttpConnectionToString(httpClientLongConnectTimeout, getHttpsUrl(true), "applist");
     }
+
+    // §VR-FLAT-HIDE：host 的一般清單不再列只能用 VR 玩的遊戲。能開 VR 的裝置（Quest、接了眼鏡）用 vr=1 抓，才看得到它們。
+    public String getAppListRaw(boolean vr) throws IOException {
+        if (!vr) {
+            return getAppListRaw();
+        }
+        return openHttpConnectionToString(httpClientLongConnectTimeout, getHttpsUrl(true), "applist", "vr=1");
+    }
     
     // §QUEST-VR：vr=1 時 host 在標準清單之外加上 VR 專用的 app（例如 SteamVR Home）。
     // 一般清單不帶這個參數，query 與原本相同。不寫進快取檔：快取是給 2D 介面用的。
