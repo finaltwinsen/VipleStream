@@ -3,20 +3,25 @@
 #
 #   bash build.sh [--ref <提交>]
 #     sim_new   目前工作樹的 VideoDepacketizer.c
-#     sim_old   <提交>（預設 HEAD）的 VideoDepacketizer.c（用 git show 取到 $OUT/ref/，標頭仍用目前的 src）。
+#     sim_old   <提交> 的 VideoDepacketizer.c（用 git show 取到 $OUT/ref/，標頭仍用目前的 src）。
 #               「舊行為不變」的差分測試（diff.py）拿它和 sim_new 逐字比；<提交> 要是還沒有 §VR-AV1-LOSS 的版本。
+#               預設＝第一個加進 vrLossHold 的提交的上一個提交（git log -S 自動找）。
 #
 # 產物放在 $LHSIM_BUILD（預設是這個目錄底下的 build/，已列在 .gitignore）。
 # 需要 gcc；Windows 上用 MSYS2 ucrt64：export PATH=/c/msys64/ucrt64/bin:$PATH
 #
-# 變異測試（mutate.py）另外直接呼叫 build_one：LHSIM_ONE=<輸出名> LHSIM_DEPACK=<改過的 .c> bash build.sh
+# 變異測試（mutate.py）只編一個：bash build.sh --one <輸出名> <改過的 VideoDepacketizer.c>
 set -e
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/../../../.." && pwd)"
 SRC="$ROOT/moonlight-qt/moonlight-common-c/moonlight-common-c/src"
 DEPS="$ROOT/moonlight-qt/moonlight-common-c/moonlight-common-c"
 OUT="${LHSIM_BUILD:-$HERE/build}"
-REF="HEAD"
+REF=""
+if [ "$1" = "--one" ]; then
+  ONE_NAME="$2"; ONE_SRC="$3"
+  [ -n "$ONE_NAME" ] && [ -n "$ONE_SRC" ] || { echo "usage: build.sh --one <name> <VideoDepacketizer.c>"; exit 2; }
+fi
 if [ "$1" = "--ref" ]; then
   REF="$2"
   [ -n "$REF" ] || { echo "usage: build.sh [--ref <commit>]"; exit 2; }
@@ -41,13 +46,18 @@ build_one() {
   echo "built $name"
 }
 
-if [ -n "$LHSIM_ONE" ]; then
-  build_one "$LHSIM_ONE" "$LHSIM_DEPACK" ${LHSIM_FLAGS:-}
+if [ -n "$ONE_NAME" ]; then
+  build_one "$ONE_NAME" "$ONE_SRC"
   exit 0
 fi
 
 build_one sim_new "$SRC/VideoDepacketizer.c"
 
+if [ -z "$REF" ]; then
+  FIRST="$(git -C "$ROOT" log -S vrLossHold --format=%H -- moonlight-qt/moonlight-common-c/moonlight-common-c/src/VideoDepacketizer.c | tail -n 1)"
+  if [ -n "$FIRST" ]; then REF="$FIRST^"; else REF="HEAD"; fi
+fi
+echo "old depacketizer from: $REF"
 mkdir -p "$OUT/ref"
 git -C "$ROOT" show "$REF:moonlight-qt/moonlight-common-c/moonlight-common-c/src/VideoDepacketizer.c" > "$OUT/ref/VideoDepacketizer.c"
 if grep -q vrLossHold "$OUT/ref/VideoDepacketizer.c"; then

@@ -145,6 +145,12 @@ def s6(c):
     c.ok("notifyFrameLost before the first IDR reports nothing",
          not any(l == "IDRREQ" or l.startswith("LOSS") for l in between(t, "L 5 ")))
     c.note("IDRREQ=%d LOSS=%s DEC=%s" % (count(t, "IDRREQ"), losses(t), dec_str(decs(t))))
+    # 第一張 IDR 本身損毀（幀標頭已經清掉 waitingForIdrFrame、解碼器還沒處理過 IDR）：照舊要 IDR，不進入停送
+    t2 = run(init(VR_HOLD) + "c 1 I 3\n" + frames("2-3P 4I 5P"), SIM)
+    c.eq("corrupt first IDR LOSS", losses(t2), [])
+    c.ok("corrupt first IDR -> IDRREQ", "IDRREQ" in between(t2, "c 1 "))
+    c.eq("corrupt first IDR hold logs", len(logs(t2, "[VIPLE-VR-LOSS] hold")), 0)
+    c.eq("corrupt first IDR DEC", decs(t2), [(4, "I"), (5, "P")])
     return t
 
 

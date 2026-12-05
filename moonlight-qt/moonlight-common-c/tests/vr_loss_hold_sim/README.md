@@ -21,7 +21,7 @@ server 在協商回應帶 `lossHold=1` → client 把 `VIPLE_VR_SF_LOSS_HOLD`（
 ```bash
 export PATH=/c/msys64/ucrt64/bin:$PATH
 bash run_tests.sh                 # 編譯＋逐項情境＋差分測試＋亂數不變式，約 30 秒
-bash run_tests.sh --ref <提交>    # 差分測試的「改動前」改用那個提交（預設 HEAD；要是還沒有 §VR-AV1-LOSS 的版本）
+bash run_tests.sh --ref <提交>    # 差分測試的「改動前」改用那個提交（預設＝第一個加進 vrLossHold 的提交的上一個，自動找）
 bash run_tests.sh --mutate        # 最後再跑變異測試，約多 3～4 分鐘
 ```
 
@@ -31,7 +31,7 @@ bash run_tests.sh --mutate        # 最後再跑變異測試，約多 3～4 分�
 
 | 指令 | 內容 |
 |---|---|
-| `bash build.sh` | 編 `sim_new`（工作樹的 `VideoDepacketizer.c`）與 `sim_old`（`git show HEAD:…` 取到 `build/ref/`，標頭用目前的） |
+| `bash build.sh` | 編 `sim_new`（工作樹的 `VideoDepacketizer.c`）與 `sim_old`（改動前的版本，`git show` 取到 `build/ref/`，標頭用目前的） |
 | `python scen.py [-v] [s2 …]` | 逐項情境（11 組），每組印 PASS／FAIL 與關鍵序列；`-v` 另外印整份軌跡 |
 | `python diff.py` | 舊行為的差分測試：32 種設定 × 17 串事件（544 次），兩份軌跡逐字比 |
 | `python fuzz.py` | hold 場次的亂數不變式（4 種旗標組合 × AV1／HEVC × 3 個種子） |
@@ -82,7 +82,7 @@ f 8 I
 | s3 | 停送中那張 IDR 自己丟了：再報 LOSS(6..6)、繼續停送、下一張 IDR 才恢復 |
 | s4 | 丟的下一張就是 IDR：照送，begin 與 end 在同一幀、扣下 0 張 |
 | s5 | `notifyFrameLost`（speculative 0／1）、猜錯了第 3 張其實到了（安靜丟掉）、停送中又收到通知 |
-| s6 | 第一張 IDR 之前丟幀：照舊 `LiRequestIdrFrame`，不報 LOSS、不印 hold |
+| s6 | 第一張 IDR 之前丟幀（含第一張 IDR 本身損毀）：照舊 `LiRequestIdrFrame`，不報 LOSS、不印 hold |
 | s7 | `videoDepacketizerHoldForIdr()`：下一個幀邊界起停送；剛好遇到 IDR 不丟；停送中呼叫沿用同一輪；沒有 hold 的場次呼叫了完全沒有作用 |
 | s8 | IDR 一直不來：連續丟幀上限的後備 `LiRequestIdrFrame`（第 123、243 張）、場次在停送中結束 |
 | s9 | 連續丟多張、停送中又丟（間隔、通知、損毀、長度不合理）的 LOSS 序列，和沒有 hold 的場次對照 |

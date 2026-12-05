@@ -17,8 +17,8 @@ SRC = os.path.normpath(os.path.join(HERE, "..", "..", "moonlight-common-c", "src
 # (名稱, 說明, 原字串, 換成)；原字串在檔案裡必須剛好出現一次
 MUTANTS = [
     ("M1", "丟幀分支（間隔）不設 waitingForIdrFrame",
-     "                    waitingForIdrFrame = true;\n                    vrLossHoldBegin(frameIndex);",
-     "                    vrLossHoldBegin(frameIndex);"),
+     "                    }\n                    waitingForIdrFrame = true;\n",
+     "                    }\n"),
     ("M2", "notifyFrameLost 拿掉新條件（回到只看 !waitingForIdrFrame）",
      "if (!waitingForIdrFrame || (vrLossHold && idrFrameProcessed)) {",
      "if (!waitingForIdrFrame) {"),
@@ -64,8 +64,12 @@ MUTANTS = [
 ]
 
 
-def sh(cmd, env=None):
-    p = subprocess.run(cmd, cwd=HERE, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+# 用 PATH 上的 bash 的完整路徑：Windows 的 CreateProcess 會先找 System32，裸的 "bash" 會叫到 WSL
+BASH = shutil.which("bash") or "bash"
+
+
+def sh(cmd):
+    p = subprocess.run(cmd, cwd=HERE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     return p.returncode, p.stdout.decode("utf-8", "replace")
 
 
@@ -87,8 +91,7 @@ def main(argv):
         path = os.path.join(d, "VideoDepacketizer.c")
         with open(path, "w", encoding="utf-8", newline="") as f:
             f.write(src.replace(old, new))
-        env = dict(os.environ, LHSIM_ONE="mut_" + name, LHSIM_DEPACK=path)
-        rc, out = sh(["bash", "build.sh"], env)
+        rc, out = sh([BASH, "build.sh", "--one", "mut_" + name, path])
         if rc != 0:
             print("%-4s ERROR: build failed\n%s" % (name, out[-800:]))
             survived += 1

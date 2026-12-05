@@ -2,7 +2,7 @@
 # §VR-AV1-LOSS：這個目錄的測試全部跑一遍（先編、再跑）。任何一項沒過就回傳非 0。說明見 README.md。
 #
 #   bash run_tests.sh               逐項情境＋舊行為的差分測試＋hold 場次的亂數不變式（約 30 秒）
-#   bash run_tests.sh --ref <提交>  差分測試的「改動前」改用那個提交的 VideoDepacketizer.c（預設 HEAD）
+#   bash run_tests.sh --ref <提交>  差分測試的「改動前」改用那個提交的 VideoDepacketizer.c（預設自動找改動前的提交）
 #   bash run_tests.sh --mutate      最後再跑變異測試（約多 3～4 分鐘）
 #
 # 需要 gcc、bash、python 3；Windows 上用 MSYS2 ucrt64：export PATH=/c/msys64/ucrt64/bin:$PATH
