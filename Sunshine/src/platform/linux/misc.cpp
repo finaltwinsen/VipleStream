@@ -66,6 +66,7 @@
 #include "src/entry_handler.h"
 #include "src/logging.h"
 #include "src/platform/common.h"
+#include "src/send_deadline.h"
 #include "src/video.h"
 #include "src/vr/vr_orchestrator.h"
 #include "src/vr/vr_platform.h"
@@ -684,7 +685,39 @@ namespace platf {
   }
 
   bool send_batch(batched_send_info_t &send_info) {
+    return send_batch_until(send_info, send_deadline::k_forever) == send_wait_e::sent;
+  }
+
+  /**
+   * @brief §VIDEO-SEND-DEADLINE：送出緩衝滿（EAGAIN）之後等到可寫或期限到。
+   * @return 1＝再送一次、0＝期限已到、−1＝poll 失敗（已記 log）
+   */
+  static int wait_writable(int sockfd, std::chrono::steady_clock::time_point deadline) {
+    for (;;) {
+      const auto w = send_deadline::wait_for(deadline, std::chrono::steady_clock::now(), -1);
+      if (w.expired) {
+        return 0;
+      }
+      struct pollfd pfd;
+      pfd.fd = sockfd;
+      pfd.events = POLLOUT;
+      pfd.revents = 0;
+      const int pr = poll(&pfd, 1, w.timeout_ms);
+      if (pr >= 0) {
+        return 1;  // 可寫、或這一段等完了：回頭再送一次（仍是 EAGAIN 時下一輪 wait_for 會判定期限到）
+      }
+      if (errno == EINTR) {
+        continue;
+      }
+      BOOST_LOG(warning) << "poll() failed: "sv << errno;
+      return -1;
+    }
+  }
+
+  send_wait_e send_batch_until(batched_send_info_t &send_info, std::chrono::steady_clock::time_point deadline) {
     auto sockfd = (int) send_info.native_socket;
+    // 有期限時逐次不等（MSG_DONTWAIT），由 wait_writable 控制等多久；沒有期限時照原本的旗標
+    const int send_flags = deadline == send_deadline::k_forever ? 0 : MSG_DONTWAIT;
     struct msghdr msg = {};
 
     // Convert the target address into a sockaddr
@@ -817,20 +850,15 @@ namespace platf {
         // This will fail if GSO is not available, so we will fall back to non-GSO if
         // it's the first sendmsg() call. On subsequent calls, we will treat errors as
         // actual failures and return to the caller.
-        auto bytes_sent = sendmsg(sockfd, &msg, 0);
+        auto bytes_sent = sendmsg(sockfd, &msg, send_flags);
         if (bytes_sent < 0) {
           // If there's no send buffer space, wait for some to be available
-          if (errno == EAGAIN) {
-            struct pollfd pfd;
-
-            pfd.fd = sockfd;
-            pfd.events = POLLOUT;
-
-            if (poll(&pfd, 1, -1) != 1) {
-              if (errno == EINTR) {
-                continue;
-              }
-              BOOST_LOG(warning) << "poll() failed: "sv << errno;
+          if (errno == EAGAIN || errno == EWOULDBLOCK) {
+            const int wr = wait_writable(sockfd, deadline);
+            if (wr == 0) {
+              return send_wait_e::timed_out;  // §VIDEO-SEND-DEADLINE：剩下的不送（不退回 sendmmsg：那邊也一樣送不出去）
+            }
+            if (wr < 0) {
               break;
             }
 
@@ -847,7 +875,7 @@ namespace platf {
 
       // If we sent something, return the status and don't fall back to the non-GSO path.
       if (seg_index != 0) {
-        return seg_index >= send_info.block_count;
+        return seg_index >= send_info.block_count ? send_wait_e::sent : send_wait_e::failed;
       }
     }
 #endif
@@ -886,21 +914,16 @@ namespace platf {
       // Call sendmmsg() until all messages are sent
       size_t blocks_sent = 0;
       while (blocks_sent < send_info.block_count) {
-        int msgs_sent = sendmmsg(sockfd, &msgs[blocks_sent], send_info.block_count - blocks_sent, 0);
+        int msgs_sent = sendmmsg(sockfd, &msgs[blocks_sent], send_info.block_count - blocks_sent, send_flags);
         if (msgs_sent < 0) {
           // If there's no send buffer space, wait for some to be available
-          if (errno == EAGAIN) {
-            struct pollfd pfd;
-
-            pfd.fd = sockfd;
-            pfd.events = POLLOUT;
-
-            if (poll(&pfd, 1, -1) != 1) {
-              if (errno == EINTR) {
-                continue;
-              }
-              BOOST_LOG(warning) << "poll() failed: "sv << errno;
-              return false;  // §REVIEW-1103：原本 break 後仍回 true，把沒送出的批次當成功
+          if (errno == EAGAIN || errno == EWOULDBLOCK) {
+            const int wr = wait_writable(sockfd, deadline);
+            if (wr == 0) {
+              return send_wait_e::timed_out;  // §VIDEO-SEND-DEADLINE
+            }
+            if (wr < 0) {
+              return send_wait_e::failed;  // §REVIEW-1103：原本 break 後仍回 true，把沒送出的批次當成功
             }
 
             // Try to send again
@@ -908,13 +931,13 @@ namespace platf {
           }
 
           BOOST_LOG(warning) << "sendmmsg() failed: "sv << errno;
-          return false;
+          return send_wait_e::failed;
         }
 
         blocks_sent += msgs_sent;
       }
 
-      return true;
+      return send_wait_e::sent;
     }
   }
 
@@ -922,18 +945,25 @@ namespace platf {
   // 影像與音訊的錯誤碼混在一起就看不出是哪一條在失敗
   static thread_local send_fail_log_t send_fail_log;
 
-  static bool send_msg(send_info_t &send_info, bool wait);
+  static send_wait_e send_msg(send_info_t &send_info, std::chrono::steady_clock::time_point deadline);
 
   bool send(send_info_t &send_info) {
-    return send_msg(send_info, true);
+    return send_msg(send_info, send_deadline::k_forever) == send_wait_e::sent;
   }
 
   bool send_nowait(send_info_t &send_info) {
-    return send_msg(send_info, false);  // §AUDIO-NOWAIT
+    return send_msg(send_info, send_deadline::k_no_wait) == send_wait_e::sent;  // §AUDIO-NOWAIT
   }
 
-  static bool send_msg(send_info_t &send_info, bool wait) {
+  send_wait_e send_until(send_info_t &send_info, std::chrono::steady_clock::time_point deadline) {
+    return send_msg(send_info, deadline);  // §VIDEO-SEND-DEADLINE
+  }
+
+  /// @param deadline k_forever＝等到送得出去（原本的 send）；k_no_wait＝不等，緩衝滿照失敗記 log（send_nowait）；
+  ///        其他＝等到可寫或期限到，逾時回 timed_out、不記 log（send_until）
+  static send_wait_e send_msg(send_info_t &send_info, std::chrono::steady_clock::time_point deadline) {
     auto sockfd = (int) send_info.native_socket;
+    const int send_flags = deadline == send_deadline::k_forever ? 0 : MSG_DONTWAIT;
     struct msghdr msg = {};
 
     // Convert the target address into a sockaddr
@@ -1024,25 +1054,20 @@ namespace platf {
 
     msg.msg_controllen = cmbuflen;
 
-    auto bytes_sent = sendmsg(sockfd, &msg, 0);
+    auto bytes_sent = sendmsg(sockfd, &msg, send_flags);
 
     // If there's no send buffer space, wait for some to be available（send_nowait：不等，照失敗處理）
-    while (wait && bytes_sent < 0 && errno == EAGAIN) {
-      struct pollfd pfd;
-
-      pfd.fd = sockfd;
-      pfd.events = POLLOUT;
-
-      if (poll(&pfd, 1, -1) != 1) {
-        if (errno == EINTR) {
-          continue;
-        }
-        BOOST_LOG(warning) << "poll() failed: "sv << errno;
+    while (deadline != send_deadline::k_no_wait && bytes_sent < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+      const int wr = wait_writable(sockfd, deadline);
+      if (wr == 0) {
+        return send_wait_e::timed_out;  // §VIDEO-SEND-DEADLINE：呼叫端自己記
+      }
+      if (wr < 0) {
         break;
       }
 
       // Try to send again
-      bytes_sent = sendmsg(sockfd, &msg, 0);
+      bytes_sent = sendmsg(sockfd, &msg, send_flags);
     }
 
     if (bytes_sent < 0) {
@@ -1059,14 +1084,14 @@ namespace platf {
         case send_fail_log_t::action_e::none:
           break;
       }
-      return false;
+      return send_wait_e::failed;
     }
 
     if (std::uint32_t unlogged = 0; send_fail_log.on_ok(unlogged)) {
       BOOST_LOG(info) << "sendmsg() is working again on this thread ("sv << unlogged << " more failures since the last line)"sv;
     }
 
-    return true;
+    return send_wait_e::sent;
   }
 
   // We can't track QoS state separately for each destination on this OS,

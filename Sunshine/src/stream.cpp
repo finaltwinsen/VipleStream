@@ -46,6 +46,7 @@ extern "C" {
 #include "abr_local.h"
 #include "abr_signals.h"
 #include "bcast_guard.h"
+#include "send_deadline.h"
 #include "relay.h"
 #include "rtsp.h"
 #include "stream.h"
@@ -843,6 +844,8 @@ namespace stream {
       // §AUDIO-HOLD（2026-12-06）：只在 audioBroadcastThread 存取（規則同影像的 §BCAST-GUARD，bcast_guard.h）。
       // 平面多連線短暫不可用時不退回單一路徑，改送最近有 PING 的連線
       bcast_guard::links_hold_t linksHold;
+      // §K.5 diag：每場一份（同影像的 k5VideoLog）。只在 audioBroadcastThread 存取
+      send_deadline::state_log_t k5Log;
 #ifdef VIPLE_MPQUIC
       // §AUDIO-QUIC-CACHE (ultrareview #7)：getSession 的結果快取 100 ms（只有音訊廣播
       // 執行緒讀寫）。以前每個音訊封包（~200/s）都去拿 listener 的 session map 鎖。
@@ -1051,6 +1054,10 @@ namespace stream {
     bcast_guard::stall_log_t bcastKeyLog;  // 「恢復後要關鍵幀」的 log 限頻（借用同一個彙總）
     std::chrono::steady_clock::time_point bcastStaleUntil {};  // 卡住結束後這段時間內丟掉過舊的幀
     uint32_t bcastStaleDropped = 0;  // 這個 stale 視窗內丟了幾幀（只給 log）
+    // §VIDEO-SEND-DEADLINE（2026-12-06）：2D 單一路徑送出到期限、剩下沒送的幀數（上一行 [VIPLE-BCAST-STALL] 之後；只給 log）
+    uint32_t bcastCutFrames = 0;
+    // §K.5 diag：每場一份（原本是整個程式共用的 static，第二場以後看不到 FOUND／NULL）。只在 videoBroadcastThread 存取
+    send_deadline::state_log_t k5VideoLog;
 
     // §FLAT-ML（2026-11-18）：平面場次的多連線。hub 和 VR 用同一個（下面的 vrLinks），但沒有 session->vr：
     // 不走連線上的 VR 控制訊息、不收追蹤；週期工作（LINK_ADDRS、10 秒統計）在控制迴圈的平面分支做
@@ -7327,19 +7334,18 @@ namespace stream {
           // §Q-REMOTE Fix R.1 diag——§K.5-LOG-FIX (review)：此區塊在
           // per-frame 迴圈內（60-120/s），原本無節流會在整場串流洪水
           // 數百 MB log。改為僅在「session 找到/找不到」狀態轉變時印一次。
-          auto peerAddr = session->video.peer.address();
-          static bool lastFound = false;
-          static bool everLogged = false;
-          bool found = (quicVideoSession != nullptr);
-          if (!everLogged || found != lastFound) {
+          // §K.5-PER-SESSION（2026-12-06）：狀態記在 session 裡（每場重設），規則仍是「第一次＋狀態轉變」
+          const bool found = (quicVideoSession != nullptr);
+          if (session->k5VideoLog.note(found)) {
+              auto peerAddr = session->video.peer.address();
               BOOST_LOG(info) << "[VIPLE-MPQUIC] §K.5 diag: video peer="
                               << peerAddr.to_string()
+                              << " port=" << session->video.peer.port()
+                              << " id=" << (session->viple_stream_id.empty() ? "-" : session->viple_stream_id.c_str())
                               << " is_v4=" << peerAddr.is_v4()
                               << " is_v6=" << peerAddr.is_v6()
                               << " session=" << (found ? "FOUND" : "NULL")
                               << " listener=" << (quic_server::g_listener ? "OK" : "NULL");
-              lastFound = found;
-              everLogged = true;
           }
         }
         // §VR：VR session 一律 false（見上面 vr_force_rtp）
@@ -7465,6 +7471,10 @@ namespace stream {
 
         // §BCAST-GUARD：這一幀在單一路徑上的最長一次阻塞送出（≥ k_stall 才記；ms）
         long long frameStallMs = 0;
+        // §VIDEO-SEND-DEADLINE（2026-12-06）：2D 場次的單一路徑送出有期限——這一幀等送出緩衝的總時間
+        // 上限 max(100 ms, 約 2 個幀週期)（規則在 send_deadline.h）。用完就不送這一幀剩下的部分、之後要關鍵幀。
+        // VR 不限期（照舊等到送得出去；VR 平常走多連線，這條只是退路）
+        ::send_deadline::frame_budget_t sendBudget(::send_deadline::frame_budget(session->config.monitor.framerate), !session->vr);
 
         // Pre-resolve tunnel ports (constant for this session)
         const uint16_t tunnel_video_server_port = use_tunnel ? net::map_port(VIDEO_STREAM_PORT) : 0;
@@ -7586,6 +7596,12 @@ namespace stream {
 
             if (x - next_shard_to_send + 1 >= send_batch_size ||
                 x + 1 == shards.size()) {
+              // §VIDEO-SEND-DEADLINE：這一幀已經到期限，剩下的批次不送（序號照樣往前，client 看到的是丟包）
+              if (sendBudget.is_cut()) {
+                next_shard_to_send = x + 1;
+                continue;
+              }
+
               // Do pacing within the frame.
               // Also trigger pacing before the first send_batch() of the frame
               // to account for the last send_batch() of the previous frame.
@@ -7699,14 +7715,18 @@ namespace stream {
                 const auto frame_pkts = (uint32_t) std::min<size_t>((size_t) fec_blocks_needed * shards.size(), UINT32_MAX);
                 vr_links->send_video((const uint8_t *) scratch.data(), pre + dat, current_batch_size, &meta, frame_end, frame_pkts);
               } else {
-                // §BCAST-GUARD：單一路徑的 socket 是阻塞的。記下開始時刻（控制迴圈看得到「正在卡」），送完量耗時
+                // §BCAST-GUARD：單一路徑送出緩衝滿時要等。記下開始時刻（控制迴圈看得到「正在卡」），送完量耗時
                 const auto sendT0 = std::chrono::steady_clock::now();
                 session->video.bcastSendSinceUs.store(
                   std::max<long long>(1, std::chrono::duration_cast<std::chrono::microseconds>(sendT0.time_since_epoch()).count()),
                   std::memory_order_relaxed);
-                if (!platf::send_batch(batch_info)) {
+                // §VIDEO-SEND-DEADLINE：socket 是非阻塞的（start_broadcast），等多久由期限決定；VR 是 k_forever（等到送得出去）
+                const auto sendDeadline = sendBudget.deadline(sendT0);
+                auto sendResult = platf::send_batch_until(batch_info, sendDeadline);
+                if (sendResult == platf::send_wait_e::failed) {
                   // Batched send is not available, so send each packet individually
                   BOOST_LOG(verbose) << "Falling back to unbatched send"sv;
+                  sendResult = platf::send_wait_e::sent;
                   for (auto y = 0; y < current_batch_size; y++) {
                     auto send_info = platf::send_info_t {
                       shards.prefix(next_shard_to_send + y),
@@ -7719,23 +7739,35 @@ namespace stream {
                       session->localAddress,
                     };
 
-                    platf::send(send_info);
+                    // 其他錯誤照舊：記 log（限頻）、繼續下一包；只有到期限才停
+                    if (platf::send_until(send_info, sendDeadline) == platf::send_wait_e::timed_out) {
+                      sendResult = platf::send_wait_e::timed_out;
+                      break;
+                    }
                   }
                 }
                 session->video.bcastSendSinceUs.store(0, std::memory_order_relaxed);
                 const auto sendTook = std::chrono::steady_clock::now() - sendT0;
-                if (::bcast_guard::is_stall(sendTook)) {
+                sendBudget.note(sendTook);
+                if (sendResult == platf::send_wait_e::timed_out) {
+                  // 到期限：這一批（可能已送出一部分）與這一幀剩下的都不送。記成卡住（至少 k_stall，交給碼率控制與 STALL log）
+                  sendBudget.cut();
+                  frameStallMs = std::max<long long>(frameStallMs, std::max<long long>(sendBudget.used_ms(), ::bcast_guard::k_stall.count()));
+                } else if (::bcast_guard::is_stall(sendTook)) {
                   frameStallMs = std::max<long long>(frameStallMs, std::chrono::duration_cast<std::chrono::milliseconds>(sendTook).count());
                 }
               }
               frame_send_batch_latency_logger.second_point_now_and_log();
 
-              // §FRZ-GAP-CLAMP：記錄實發 shard 數（所有傳輸路徑共同點）
-              session->video.videoShardsSentAccum.fetch_add(
-                current_batch_size, std::memory_order_relaxed);
+              // §VIDEO-SEND-DEADLINE：這一批到期限沒送完 → 不算實發、不推進節拍（下一幀不必為沒送的封包等）
+              if (!sendBudget.is_cut()) {
+                // §FRZ-GAP-CLAMP：記錄實發 shard 數（所有傳輸路徑共同點）
+                session->video.videoShardsSentAccum.fetch_add(
+                  current_batch_size, std::memory_order_relaxed);
 
-              ratecontrol_group_packets_sent += current_batch_size;
-              ratecontrol_frame_packets_sent += current_batch_size;
+                ratecontrol_group_packets_sent += current_batch_size;
+                ratecontrol_frame_packets_sent += current_batch_size;
+              }
               next_shard_to_send = x + 1;
             }
           }
@@ -7781,19 +7813,29 @@ namespace stream {
         {
           const auto doneNow = std::chrono::steady_clock::now();
           if (frameStallMs > 0) {
+            // §VIDEO-SEND-DEADLINE：這一幀到期限、剩下的沒送 → client 少了東西，之後要關鍵幀
+            if (sendBudget.is_cut()) {
+              if (session->bcastCutFrames < UINT32_MAX) {
+                ++session->bcastCutFrames;
+              }
+              session->bcastKey.mark();
+            }
             if (const auto r = session->bcastStallLog.note(frameStallMs, doneNow); r.log) {
               BOOST_LOG(warning) << "[VIPLE-BCAST-STALL] video send on the single path blocked " << r.max_ms << " ms (" << r.count
                                  << " stall(s) >= " << ::bcast_guard::k_stall.count() << " ms since the last line; "
                                  << (session->vr ? "vr" : session->flatMl ? "flat multi-link fallback" : "flat")
                                  << "): local egress cannot drain"
-                                 << (session->vr ? "" : ", reported to bitrate control, frames queued > 300 ms dropped for 1 s");
+                                 << (session->vr ? "" : ", reported to bitrate control, frames queued > 300 ms dropped for 1 s")
+                                 << (session->vr ? "" : "; " + std::to_string(session->bcastCutFrames) + " frame(s) cut at the send deadline (" +
+                                                          std::to_string(::send_deadline::frame_budget(session->config.monitor.framerate).count()) + " ms/frame)");
+              session->bcastCutFrames = 0;
             }
             long long prev = session->video.bcastStallMs.load(std::memory_order_relaxed);
             while (prev < frameStallMs && !session->video.bcastStallMs.compare_exchange_weak(prev, frameStallMs, std::memory_order_relaxed)) {
             }
             if (!session->vr) {
-              // 不在這裡要關鍵幀：阻塞的送出最後全部送完，client 沒有少東西。真的丟了（下面 1 秒內的過舊幀、佇列整批清掉、
-              // 多連線丟幀）才 mark。卡住本身就要 IDR 的話，host 走慢速 Wi-Fi 時「送 IDR 卡住→再要 IDR」會自我循環
+              // 不在這裡要關鍵幀：期限內送完的卡頓，client 沒有少東西。真的丟了（上面到期限截斷的幀、下面 1 秒內的過舊幀、
+              // 佇列整批清掉、多連線丟幀）才 mark。卡住本身就要 IDR 的話，host 走慢速 Wi-Fi 時「送 IDR 卡住→再要 IDR」會自我循環
               session->bcastStaleUntil = doneNow + ::bcast_guard::k_stale_window;
               session->bcastStaleDropped = 0;
               if (session->flatMl) {
@@ -7968,19 +8010,19 @@ namespace stream {
           // §K.5-LOG-FIX (review)：此區塊在 per-packet 迴圈內（~200/s），
           // 原本無節流（註解誤寫「不用 static」）會在整場串流洪水百 MB
           // log + audio 熱路徑 heap 配置。改為僅在 session 狀態轉變時印。
-          static bool lastFound = false;
-          static bool everLogged = false;
-          bool found = (quicAudioSession != nullptr);
-          if (!everLogged || found != lastFound) {
+          // §K.5-PER-SESSION（2026-12-06）：狀態記在 session 裡（每場重設），規則仍是「第一次＋狀態轉變」
+          const bool found = (quicAudioSession != nullptr);
+          if (session->audio.k5Log.note(found)) {
             auto audioPeer = session->audio.peer.address();
+            const uint16_t audioPeerPort = session->audio.peer.port() != 0 ? session->audio.peer.port() : session->audio.learnedPort.load();
             BOOST_LOG(info) << "[VIPLE-MPQUIC] §K.5 diag: audio peer="
                             << audioPeer.to_string()
+                            << " port=" << audioPeerPort
+                            << " id=" << (session->viple_stream_id.empty() ? "-" : session->viple_stream_id.c_str())
                             << " is_v4=" << audioPeer.is_v4()
                             << " is_v6=" << audioPeer.is_v6()
                             << " session=" << (found ? "FOUND" : "NULL")
                             << " listener=" << (quic_server::g_listener ? "OK" : "NULL");
-            lastFound = found;
-            everLogged = true;
           }
         }
         if (use_quic_audio) {
@@ -8172,6 +8214,16 @@ namespace stream {
       ctx.video_sock.set_option(boost::asio::socket_base::send_buffer_size(1024 * 1024));
     } catch (...) {
       BOOST_LOG(error) << "Failed to set video socket send buffer size (SO_SENDBUF)";
+    }
+
+    // §VIDEO-SEND-DEADLINE（2026-12-06）：影像的單一路徑送出要有期限（2D 場次一幀最多等 max(100 ms, 約 2 個幀週期)）。
+    // Windows 的 WSASendMsg 沒有逐次不等的旗標，socket 必須是非阻塞的；platf::send_batch_until／send_until 在緩衝滿時
+    // 自己 poll 等到可寫或期限到（VR 傳 k_forever＝照舊一直等）。Linux／macOS 另用 MSG_DONTWAIT，設這個不影響行為。
+    // 送出緩衝維持 1 MB（瞬間突發先由它吸收）。接收是 async_receive_from，不受非阻塞模式影響
+    ctx.video_sock.non_blocking(true, ec);
+    if (ec) {
+      BOOST_LOG(warning) << "Couldn't make the Video socket non-blocking: "sv << util::error_message_utf8(ec);
+      ec.clear();
     }
 
     auto bind_addr_str = net::get_bind_address(address_family);

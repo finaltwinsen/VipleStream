@@ -33,6 +33,7 @@
 #include "src/entry_handler.h"
 #include "src/logging.h"
 #include "src/platform/common.h"
+#include "src/send_deadline.h"
 
 using namespace std::literals;
 namespace fs = std::filesystem;
@@ -384,18 +385,29 @@ namespace platf {
     return false;
   }
 
-  static bool send_msg(send_info_t &send_info, bool wait);
+  send_wait_e send_batch_until(batched_send_info_t &send_info, std::chrono::steady_clock::time_point deadline) {
+    // Fall back to unbatched send calls（§VIDEO-SEND-DEADLINE：呼叫端改逐包 send_until）
+    return send_wait_e::failed;
+  }
+
+  static send_wait_e send_msg(send_info_t &send_info, std::chrono::steady_clock::time_point deadline);
 
   bool send(send_info_t &send_info) {
-    return send_msg(send_info, true);
+    return send_msg(send_info, send_deadline::k_forever) == send_wait_e::sent;
   }
 
   bool send_nowait(send_info_t &send_info) {
-    return send_msg(send_info, false);  // §AUDIO-NOWAIT
+    return send_msg(send_info, send_deadline::k_no_wait) == send_wait_e::sent;  // §AUDIO-NOWAIT
   }
 
-  static bool send_msg(send_info_t &send_info, bool wait) {
+  send_wait_e send_until(send_info_t &send_info, std::chrono::steady_clock::time_point deadline) {
+    return send_msg(send_info, deadline);  // §VIDEO-SEND-DEADLINE
+  }
+
+  /// @param deadline k_forever＝等到送得出去；k_no_wait＝不等，緩衝滿照失敗記 log；其他＝等到可寫或期限到（逾時不記 log）
+  static send_wait_e send_msg(send_info_t &send_info, std::chrono::steady_clock::time_point deadline) {
     auto sockfd = (int) send_info.native_socket;
+    const int send_flags = deadline == send_deadline::k_forever ? 0 : MSG_DONTWAIT;
     struct msghdr msg = {};
 
     // Convert the target address into a sockaddr
@@ -468,22 +480,29 @@ namespace platf {
 
     msg.msg_controllen = cmbuflen;
 
-    auto bytes_sent = sendmsg(sockfd, &msg, 0);
+    auto bytes_sent = sendmsg(sockfd, &msg, send_flags);
 
     // If there's no send buffer space, wait for some to be available (send_nowait: don't wait)
-    while (wait && bytes_sent < 0 && errno == EAGAIN) {
+    while (deadline != send_deadline::k_no_wait && bytes_sent < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+      const auto w = send_deadline::wait_for(deadline, std::chrono::steady_clock::now(), -1);
+      if (w.expired) {
+        return send_wait_e::timed_out;  // §VIDEO-SEND-DEADLINE：呼叫端自己記
+      }
+
       struct pollfd pfd;
 
       pfd.fd = sockfd;
       pfd.events = POLLOUT;
+      pfd.revents = 0;
 
-      if (poll(&pfd, 1, -1) != 1) {
+      const int pr = poll(&pfd, 1, w.timeout_ms);
+      if (pr < 0 && errno != EINTR) {
         BOOST_LOG(warning) << "poll() failed: "sv << errno;
         break;
       }
 
-      // Try to send again
-      bytes_sent = sendmsg(sockfd, &msg, 0);
+      // Try to send again（poll 逾時或被中斷也再送一次：仍是 EAGAIN 時下一輪 wait_for 判定期限到）
+      bytes_sent = sendmsg(sockfd, &msg, send_flags);
     }
 
     if (bytes_sent < 0) {
@@ -502,10 +521,10 @@ namespace platf {
         case send_fail_log_t::action_e::none:
           break;
       }
-      return false;
+      return send_wait_e::failed;
     }
 
-    return true;
+    return send_wait_e::sent;
   }
 
   // We can't track QoS state separately for each destination on this OS,

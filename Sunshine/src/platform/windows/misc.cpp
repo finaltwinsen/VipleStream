@@ -56,6 +56,7 @@
 #include "src/globals.h"
 #include "src/logging.h"
 #include "src/platform/common.h"
+#include "src/send_deadline.h"
 #include "src/utility.h"
 #include "stream_menu.h"
 #include "utf_utils.h"
@@ -1776,9 +1777,36 @@ namespace platf {
     return saddr_v6;
   }
 
+  /**
+   * @brief §VIDEO-SEND-DEADLINE：非阻塞 socket 送出回 WSAEWOULDBLOCK 之後，等到可寫或期限到。
+   * @param ready_last 上一次 poll 是否回報可寫（是的話送出卻還是 would_block：先讓出 1 ms，避免忙等）；這裡會更新它
+   * @return false＝期限已到，不要再送
+   */
+  static bool wait_writable(SOCKET sock, std::chrono::steady_clock::time_point deadline, bool &ready_last) {
+    if (ready_last) {
+      // 不用 std::this_thread::sleep_for(1ms)：MinGW 下實際睡約 15.6 ms（計時器粒度），VR 的「一直等」會退步；
+      // 原生 Sleep(1) 實測約 1.1 ms
+      Sleep(1);
+    }
+    const auto w = send_deadline::wait_for(deadline, std::chrono::steady_clock::now(), send_deadline::k_forever_poll_cap_ms);
+    if (w.expired) {
+      return false;
+    }
+    WSAPOLLFD pfd = {};
+    pfd.fd = sock;
+    pfd.events = POLLWRNORM;
+    // 結果只用來決定要不要讓出：逾時、可寫、錯誤都回頭再送一次（真的錯誤由 WSASendMsg 回報）
+    ready_last = WSAPoll(&pfd, 1, w.timeout_ms) > 0;
+    return true;
+  }
+
   // Use UDP segmentation offload if it is supported by the OS. If the NIC is capable, this will use
   // hardware acceleration to reduce CPU usage. Support for USO was introduced in Windows 10 20H1.
   bool send_batch(batched_send_info_t &send_info) {
+    return send_batch_until(send_info, send_deadline::k_forever) == send_wait_e::sent;
+  }
+
+  send_wait_e send_batch_until(batched_send_info_t &send_info, std::chrono::steady_clock::time_point deadline) {
     WSAMSG msg;
 
     // Convert the target address into a SOCKADDR
@@ -1849,7 +1877,7 @@ namespace platf {
 
     auto cm = WSA_CMSG_FIRSTHDR(&msg);
     if (!cm) {
-      return false;
+      return send_wait_e::failed;
     }
     if (send_info.source_address.is_v6()) {
       IN6_PKTINFO pktInfo;
@@ -1894,8 +1922,21 @@ namespace platf {
     msg.Control.len = cmbuflen;
 
     // If USO is not supported, this will fail and the caller will fall back to unbatched sends.
+    // §VIDEO-SEND-DEADLINE：影像 socket 是非阻塞的。送出緩衝滿（WSAEWOULDBLOCK）時在這裡等到可寫或期限到；
+    // USO 一次交出整批，不會只送一部分
     DWORD bytes_sent;
-    return WSASendMsg((SOCKET) send_info.native_socket, &msg, 0, &bytes_sent, nullptr, nullptr) != SOCKET_ERROR;
+    bool ready_last = false;
+    for (;;) {
+      if (WSASendMsg((SOCKET) send_info.native_socket, &msg, 0, &bytes_sent, nullptr, nullptr) != SOCKET_ERROR) {
+        return send_wait_e::sent;
+      }
+      if (WSAGetLastError() != WSAEWOULDBLOCK) {
+        return send_wait_e::failed;
+      }
+      if (!wait_writable((SOCKET) send_info.native_socket, deadline, ready_last)) {
+        return send_wait_e::timed_out;
+      }
+    }
   }
 
   // §PERF-1113（審查 05 第 1 項）：VR 多連線的送出執行緒用。一塊連續緩衝＋UDP_SEND_MSG_SIZE，系統照 packet_size 切成
@@ -1963,7 +2004,19 @@ namespace platf {
   // 音訊的 10022 和影像的 10051 混在一起就看不出是哪一條在失敗
   static thread_local send_fail_log_t send_fail_log;
 
+  static send_wait_e send_msg(send_info_t &send_info, std::chrono::steady_clock::time_point deadline);
+
   bool send(send_info_t &send_info) {
+    // 只送一次（阻塞 socket 照舊在系統裡等；非阻塞 socket 緩衝滿就照失敗處理、記 log）
+    return send_msg(send_info, send_deadline::k_no_wait) == send_wait_e::sent;
+  }
+
+  send_wait_e send_until(send_info_t &send_info, std::chrono::steady_clock::time_point deadline) {
+    return send_msg(send_info, deadline);
+  }
+
+  /// @param deadline k_no_wait＝只送一次（would_block 也當失敗、記 log）；其他＝would_block 時等到可寫或期限到（逾時不記 log）
+  static send_wait_e send_msg(send_info_t &send_info, std::chrono::steady_clock::time_point deadline) {
     WSAMSG msg;
 
     // Convert the target address into a SOCKADDR
@@ -2004,7 +2057,7 @@ namespace platf {
 
     auto cm = WSA_CMSG_FIRSTHDR(&msg);
     if (!cm) {
-      return false;
+      return send_wait_e::failed;
     }
     if (send_info.source_address.is_v6()) {
       IN6_PKTINFO pktInfo;
@@ -2037,8 +2090,16 @@ namespace platf {
     msg.Control.len = cmbuflen;
 
     DWORD bytes_sent;
-    if (WSASendMsg((SOCKET) send_info.native_socket, &msg, 0, &bytes_sent, nullptr, nullptr) == SOCKET_ERROR) {
+    bool ready_last = false;
+    while (WSASendMsg((SOCKET) send_info.native_socket, &msg, 0, &bytes_sent, nullptr, nullptr) == SOCKET_ERROR) {
       auto winerr = WSAGetLastError();  // 失敗後第一件事就取：下面取時間、動 thread_local 都可能改掉它
+      // §VIDEO-SEND-DEADLINE：有期限的送出在緩衝滿時等；期限到就回 timed_out（呼叫端自己記，這裡不算失敗）
+      if (winerr == WSAEWOULDBLOCK && deadline != send_deadline::k_no_wait) {
+        if (wait_writable((SOCKET) send_info.native_socket, deadline, ready_last)) {
+          continue;
+        }
+        return send_wait_e::timed_out;
+      }
       // §PERF-1113-R2（A13）：路徑斷掉時每一包都會走到這裡（實測每秒約 1.6 萬行），改成每個錯誤碼每秒最多一行
       std::uint32_t repeated = 0;
       switch (send_fail_log.on_fail(winerr, repeated)) {
@@ -2051,14 +2112,14 @@ namespace platf {
         case send_fail_log_t::action_e::none:
           break;
       }
-      return false;
+      return send_wait_e::failed;
     }
 
     if (std::uint32_t unlogged = 0; send_fail_log.on_ok(unlogged)) {
       BOOST_LOG(info) << "WSASendMsg() is working again on this thread ("sv << unlogged << " more failures since the last line)"sv;
     }
 
-    return true;
+    return send_wait_e::sent;
   }
 
   bool send_nowait(send_info_t &send_info) {

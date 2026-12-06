@@ -923,6 +923,21 @@ namespace platf {
 
   bool send_batch(batched_send_info_t &send_info);
 
+  /// §VIDEO-SEND-DEADLINE（2026-12-06）：send_batch_until／send_until 的結果
+  enum class send_wait_e {
+    sent,  ///< 全部交給系統
+    timed_out,  ///< 送出緩衝一直滿到期限（可能已送出一部分），其餘沒送
+    failed,  ///< 其他錯誤（Windows 的 USO 不支援、Linux 的 GSO／sendmmsg 失敗也在這裡；呼叫端照舊改逐包送）
+  };
+
+  /**
+   * @brief §VIDEO-SEND-DEADLINE：同 send_batch，但送出緩衝滿時最多等到 deadline（steady_clock）。
+   *        deadline = send_deadline::k_forever 時和 send_batch 相同（一直等）。
+   *        Windows 的 WSASendMsg 沒有逐次不等的旗標：呼叫端要先把 socket 設成非阻塞（期限 forever 時改由這裡 poll 等）。
+   *        macOS 沒有批次送出，一律回 failed（呼叫端改逐包 send_until）。
+   */
+  send_wait_e send_batch_until(batched_send_info_t &send_info, std::chrono::steady_clock::time_point deadline);
+
 #ifdef _WIN32
   /**
    * @brief §PERF-1113（審查 05 第 1 項）：把一塊連續、每包等長的緩衝用一次 WSASendMsg＋UDP_SEND_MSG_SIZE 送出（非阻塞 socket）。
@@ -954,6 +969,12 @@ namespace platf {
    *        Windows 的 WSASendMsg 沒有逐次不等的旗標，呼叫端要先把 socket 設成非阻塞（設了之後兩者行為相同）。
    */
   bool send_nowait(send_info_t &send_info);
+
+  /**
+   * @brief §VIDEO-SEND-DEADLINE：同 send()，但送出緩衝滿時最多等到 deadline（steady_clock）；逾時回 timed_out，不記失敗 log。
+   *        deadline = send_deadline::k_forever 時和 send() 相同。Windows 的 socket 要先設成非阻塞（同 send_batch_until）。
+   */
+  send_wait_e send_until(send_info_t &send_info, std::chrono::steady_clock::time_point deadline);
 
   /**
    * @brief §PERF-1113-R2（A13）：platf::send 失敗 warning 的彙總，每條送出執行緒各一份（thread_local）。

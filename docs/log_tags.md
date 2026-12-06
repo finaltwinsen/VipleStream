@@ -1247,6 +1247,13 @@ driver viplestream implements interfaces … IVRDriverDirectModeComponent_009 �
 [VIPLE-VR-ORCH] render scale P% (recommended render target WxH per eye, stream WxH)   ← §VR-RENDER-SCALE：`vr_render_scale_pct` 不是 100 時印
 [VIPLE-VR-ORCH] step=arm result=ok reason=rearm                 ← §VR-REARM：HMD 在 standby、VR 遊戲還在跑，不重啟 SteamVR、直接重新 arm
 [VIPLE-VR-ORCH] rearm from standby ok (VR app kept running) ms=<N>   ← 重新 arm 後 vrcompositor 恢復 Present
+[VIPLE-VR-ORCH] step=conflict result=ok reason=running=1 restart=0 kind=none force=0 reuse=rearm-idle   ← §VR-REUSE-IDLE：reuse=none|presenting|rearm-game|rearm-idle
+[VIPLE-VR-ORCH] reuse-idle check: standbyAgeMs=<N> failedBefore=0|1 game=0|1 presenting=0|1 differs=0|1 -> reuse|restart   ← 上一場乾淨 standby 的同一個 SteamVR 才印
+[VIPLE-VR-ORCH] step=arm result=ok reason=rearm-idle            ← §VR-REUSE-IDLE：沒有遊戲、短時間內重開，沿用 SteamVR
+[VIPLE-VR-ORCH] rearm from standby ok (SteamVR reused, no restart) ms=<N>
+[VIPLE-VR-ORCH] step=arm result=fail reason=rearm-idle: driver not ready - restarting SteamVR      ← 沿用失敗，同一場改走重啟
+[VIPLE-VR-ORCH] step=wait-hmd result=fail reason=rearm-idle: no present - restarting SteamVR
+[VIPLE-VR-ORCH] step=arm result=ok reason=launch (reuse-idle fallback)
 [VIPLE-VR-ORCH] step=wait-hmd result=fail reason=rearm: no present   ← 10 s 內沒有 Present → error code 19（STEAMVR_RESTART_REQUIRED）
 [VIPLE-VR-ORCH] step=launch-steamvr result=fail reason=steam not signed in (no saved login)   ← §STEAM-LOGIN：Steam 沒登入又沒記住帳號，立刻回 code 17（不再白等 60 s）
 [VIPLE-VR-ORCH] steam not running (saved login) - started=<0|1>   ← §STEAM-LOGIN：記住了帳號但 Steam 沒在跑，先以使用者身分 `steam.exe -silent`
@@ -2747,6 +2754,7 @@ pwsh scripts\benchmark\analyze_client_log.ps1 -Path C:\Users\me\Downloads -Json 
 - client `[VIPLE-VR-FOVEA] head left the play area (<w> x <h> m, head at x=… z=…): centre quads off`／`head is back inside … on`：§VR-FOVEA-BOUNDS（2.0.146），頭走出／回到 STAGE 的邊界矩形時各印一次；在外面時不疊注視點那一塊。
 - host `RTSP ANNOUNCE rejected: <w>x<h>@<fps> (x100=…) bitrate=… kbps`：§REVIEW-1111（2.0.143），串流參數超出範圍。
 - host `[VIPLE-MULTI] dropped a pending launch that was never picked up (id=…)`：/cancel、搶佔時丟掉還沒被控制通道取走的 launch（2.0.135）。
+- host `[VIPLE-MULTI] idle watchdog: keeping Steam app "<名稱>" (app_id=…, N game process(es) still running) - releasing the owner only`：§IDLE-KEEP-STEAM（2.0.449），client 斷線約 1 分鐘後閒置看門狗遇到還在跑的 Steam 遊戲時只放掉擁有者、保留 app 狀態（serverinfo 仍回 currentgame），之後的 /cancel 走 `/cancel terminate`＋`[VIPLE-STEAM-QUIT]` 關掉遊戲。遊戲已經不在時照舊印 `idle watchdog → terminate()`。
 - host `[VIPLE-UPDATE] a stream started during the download; install postponed`：§REVIEW-1111（2.0.148），下載期間開始串流、這次不裝。
 - host `[VIPLE-VR-LINK] hot-add link <id> socket rebuild timed out (io thread busy); keeping the old sockets`：重綁作廢、沿用舊 socket（2.0.148）；`… refused: not a unicast address`：HELLO 的位址不是單播。
 - host `[VIPLE-VR-ENC] dropping a stale desktop probe snapshot (its VR launch never started a session)`：上一次 VR 啟動沒有建立 session 留下的探測快照（2.0.148）。
@@ -3202,6 +3210,24 @@ client 早問、重問的補包也會被算進去（`pacing auto: on` 的視窗�
 - `recovered: keyframe requested`：上面任何一種丟幀之後、第一個順利送出的非 IDR 幀（本身是 IDR 就不要）。兩次之間至少 1 秒，每 5 秒最多一行。
 - 判讀：限速解除後應該在 2 秒內看到 `usable again`／`recovered`，不該再有長達數十秒、沒有任何 `[VIPLE-BCAST-RATE]` 的空檔；
   一般場次（沒有限速）不該出現這些 tag，出現 `queue overflowed` 代表廣播執行緒跟不上編碼器。
+
+### 2026-12-06：§VIDEO-SEND-DEADLINE（host 端，沒有多連線的 2D 場次影像送出有期限）＋§K.5 diag 每場印
+
+背景：§BCAST-GUARD 只讓平面多連線場次不退回阻塞路徑；沒有多連線的 2D 場次（`--quic` 關掉、舊 client、多連線沒協商）影像仍走
+阻塞、沒有期限的單一 socket，本機出口被掐住時影像執行緒可以卡上百秒。規則在 `Sunshine/src/send_deadline.h`（單元測試
+`tests/unit/test_send_deadline.cpp`）；平台函式 `platf::send_batch_until`／`send_until`。
+```
+[VIPLE-BCAST-STALL] video send on the single path blocked <max> ms (<n> stall(s) >= 100 ms since the last line; flat|flat multi-link fallback): local egress cannot drain, reported to bitrate control, frames queued > 300 ms dropped for 1 s; <n> frame(s) cut at the send deadline (<ms> ms/frame)   (warning)
+[VIPLE-MPQUIC] §K.5 diag: video peer=<ip> port=<port> id=<stream id|-> is_v4=<0|1> is_v6=<0|1> session=FOUND|NULL listener=OK|NULL
+[VIPLE-MPQUIC] §K.5 diag: audio peer=<ip> port=<port> id=<stream id|-> is_v4=<0|1> is_v6=<0|1> session=FOUND|NULL listener=OK|NULL
+```
+- 影像 socket 改非阻塞（Windows 必要；Linux／macOS 用 MSG_DONTWAIT），送出緩衝仍是 1 MB。2D 場次一幀「等送出緩衝」的總時間上限
+  max(100 ms, 約 2 個幀週期)（60／120 fps＝100 ms、10 fps＝200 ms）。正常負載下緩衝不會滿、等待是 0；用完就不送這一幀剩下的批次
+  （序號照樣往前，client 看到的是丟包），記成卡住（STALL 那行、交給碼率控制、接下來 1 秒丟過舊的幀），並要關鍵幀（`recovered: keyframe requested`）。
+  `frame(s) cut` 是上一行之後被截斷的幀數；只有卡頓、沒有截斷時是 0。VR 不限期（照舊等到送得出去），這一段不出現。
+- §K.5 diag：原本整個程式共用一份「上次狀態」，第二場以後同狀態就不印。改成每場一份：每場第一次各印一行，之後 FOUND／NULL 轉變才印。
+- 判讀：沒有多連線的 2D 場次限速 0.1 Mbps 時，應該每 5 秒一行 STALL（`cut` 大於 0）、`[VIPLE-BCAST-RATE]` 不再有數十秒的空檔；
+  限速解除後 2 秒內看到 `recovered`。一般場次不該出現 `cut`。
 
 ### 2026-12-06：控制連線在出口被掐住時的收尾（§CTRL-PING-GRACE host、§CTRL-STALE-ENET／§CTRL-LINKS-STALE／§RTT-LINK-MIN client）
 
