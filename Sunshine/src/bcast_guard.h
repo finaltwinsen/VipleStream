@@ -164,6 +164,25 @@ namespace bcast_guard {
       if (stall_ms > max_ms_) {
         max_ms_ = stall_ms;
       }
+      return emit_if_due_(now);
+    }
+
+    /// 沒卡住的幀送完時呼叫：還有沒印出的累計（上一行之後又卡過）而且限頻窗到了 → 印一行收尾。
+    /// 原本累計只在下一次卡住時才印，最後一段卡住（含到期限截斷的幀數）後就沒有任何一行記到
+    stall_report_t flush(steady::time_point now) {
+      if (count_ == 0) {
+        return {};
+      }
+      return emit_if_due_(now);
+    }
+
+    /// 有沒有還沒印出的累計
+    bool pending() const {
+      return count_ > 0;
+    }
+
+  private:
+    stall_report_t emit_if_due_(steady::time_point now) {
       stall_report_t out;
       const bool due = !logged_ || now < last_log_ || now - last_log_ >= k_stall_log_interval;
       if (!due) {
@@ -179,7 +198,6 @@ namespace bcast_guard {
       return out;
     }
 
-  private:
     bool logged_ = false;
     steady::time_point last_log_ {};
     uint32_t count_ = 0;
@@ -248,6 +266,12 @@ namespace bcast_guard {
       return false;
     }
     return now > frame_ts && now - frame_ts > k_max_frame_age;
+  }
+
+  /// 這次卡住開始新的一段丟幀（上一段的視窗已經過了、或從沒卡過）→ 呼叫端重新起算「這段第一幀」的 log。
+  /// 卡卡停停時（限速中每幀都卡到期限）每次卡住都會在視窗內延長它，算同一段，不要每次都重新印
+  inline bool stale_episode_starts(steady::time_point now, steady::time_point stale_until) {
+    return stale_until == steady::time_point {} || now >= stale_until;
   }
 
   /**

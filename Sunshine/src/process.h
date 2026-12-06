@@ -206,6 +206,13 @@ namespace proc {
     void clear_owner_uuid();
 
     /**
+     * §RESUME-CLAIM（2026-12-06）：/resume 接回無主的場次時把呼叫者設成擁有者（同 execute() 的做法：
+     * 設擁有者、重設活動時間、啟動閒置看門狗）。拿狀態鎖後再確認一次「app 還在跑、而且仍然無主」，
+     * 中間有別人 /launch 或場次已經結束就不動。回傳 true＝設了。Thread-safe.
+     */
+    bool claim_orphan_owner(const std::string &owner_uuid, const std::string &owner_name);
+
+    /**
      * §M.1.f.2 idle reconcile (2026-05-14) — refresh activity timestamp
      * for the running owner.  Called from request handlers in nvhttp.cpp
      * / confighttp.cpp; pass the SSL-cert uuid of whoever is making the

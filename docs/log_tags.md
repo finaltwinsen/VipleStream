@@ -2755,6 +2755,7 @@ pwsh scripts\benchmark\analyze_client_log.ps1 -Path C:\Users\me\Downloads -Json 
 - host `RTSP ANNOUNCE rejected: <w>x<h>@<fps> (x100=…) bitrate=… kbps`：§REVIEW-1111（2.0.143），串流參數超出範圍。
 - host `[VIPLE-MULTI] dropped a pending launch that was never picked up (id=…)`：/cancel、搶佔時丟掉還沒被控制通道取走的 launch（2.0.135）。
 - host `[VIPLE-MULTI] idle watchdog: keeping Steam app "<名稱>" (app_id=…, N game process(es) still running) - releasing the owner only`：§IDLE-KEEP-STEAM（2.0.449），client 斷線約 1 分鐘後閒置看門狗遇到還在跑的 Steam 遊戲時只放掉擁有者、保留 app 狀態（serverinfo 仍回 currentgame），之後的 /cancel 走 `/cancel terminate`＋`[VIPLE-STEAM-QUIT]` 關掉遊戲。遊戲已經不在時照舊印 `idle watchdog → terminate()`。
+- host `[VIPLE-MULTI] /resume: orphan app_id=<id> now owned by uuid=<uuid> name=<名稱>`：§RESUME-CLAIM（2.0.451），`/resume reclaiming orphan app` 接回無主場次、回應成功時把呼叫者設成擁有者（同 /launch；之後印 `idle watchdog start`），serverinfo 對它回 `SessionOwnedByCaller=1`，其他非管理者裝置的 /resume、/cancel 照常 403。沒有配對身分的呼叫（relay 代打）不設、維持無主。
 - host `[VIPLE-UPDATE] a stream started during the download; install postponed`：§REVIEW-1111（2.0.148），下載期間開始串流、這次不裝。
 - host `[VIPLE-VR-LINK] hot-add link <id> socket rebuild timed out (io thread busy); keeping the old sockets`：重綁作廢、沿用舊 socket（2.0.148）；`… refused: not a unicast address`：HELLO 的位址不是單播。
 - host `[VIPLE-VR-ENC] dropping a stale desktop probe snapshot (its VR launch never started a session)`：上一次 VR 啟動沒有建立 session 留下的探測快照（2.0.148）。
@@ -3194,6 +3195,7 @@ client 早問、重問的補包也會被算進去（`pacing auto: on` 的視窗�
 [VIPLE-BCAST-HOLD] multi-link usable again after <ms> ms, dropped <n> frame(s)[, keyframe requested]
 [VIPLE-BCAST-HOLD] multi-link still not usable (client PINGs still arriving|not arriving): falling back to the single path        (warning)
 [VIPLE-BCAST-STALL] video send on the single path blocked <max> ms (<n> stall(s) >= 100 ms since the last line; flat|flat multi-link fallback|vr): local egress cannot drain[, reported to bitrate control, frames queued > 300 ms dropped for 1 s]   (warning)
+[VIPLE-BCAST-STALL] send unblocked: <n> stall(s) >= 100 ms since the last line, longest <max> ms (flat|flat multi-link fallback|vr)[; <n> frame(s) cut at the send deadline]
 [VIPLE-BCAST-STALL] dropping frames queued during the stall (frame <idx> is <ms> ms old, limit 300 ms); keyframe requested
 [VIPLE-BCAST-STALL] encoder->broadcast queue overflowed and was flushed <n> time(s) since the last line; keyframe requested for the next frame sent
 [VIPLE-BCAST-STALL] recovered: keyframe requested (frame <idx>, <n> request(s) since the last line)
@@ -3203,9 +3205,11 @@ client 早問、重問的補包也會被算進去（`pacing auto: on` 的視窗�
   回來的那一幀起照常送，下一個送出的非 IDR 幀要一次關鍵幀。超過寬限才退回單一路徑（`still not usable` 那行，每段只印一次）；
   退回後單一路徑也卡住（下面的 STALL）就重新起算寬限、再丟幀。多連線從沒可用過（LINK_HELLO 之前）照舊走單一路徑，不印。VR 場次不走這條。
 - `BCAST-STALL … blocked`：單一路徑一次送出（一批最多 64 包）花了 100 ms 以上。每 5 秒最多一行，中間的次數與最長值併進下一行。
+  卡住結束後（沒卡住的幀送完）還有沒印的累計、限頻窗也到了，就印 `send unblocked` 那行收尾（2.0.450 之前要等下一次卡住才印，最後一段卡住的次數與截斷幀數沒有任何一行記到）；
+  兩種行共用同一個 5 秒限頻。場次在印出之前就結束（例如 ENet 逾時收場）時，最後的累計仍然不會印。
   2D 場次同時：交給碼率控制（`[VIPLE-ABR] local cut: video send blocked …`，和多連線的 `links cannot send` 共用 2 秒冷卻與「3 秒內暫停回升」；
   正在卡的那一次控制迴圈也看得到，不用等送完）、接下來 1 秒內取出時超過 300 ms 的幀直接丟（`dropping frames queued during the stall`，
-  每段只印第一幀；丟了才要關鍵幀——阻塞的送出最後全部送完，卡住本身不要，否則慢速 Wi-Fi 上「送 IDR 卡住→再要 IDR」會循環）。沒有自動碼率的場次不降。VR 只印這一行，不降、不要關鍵幀。
+  每段只印第一幀；「一段」從卡住起算到最後一次卡住後 1 秒，視窗內再卡住（限速中每幀都卡到期限）算同一段，不重新印——2.0.450 之前每次卡住都重新起算，約每 100 ms 一行；丟了才要關鍵幀——阻塞的送出最後全部送完，卡住本身不要，否則慢速 Wi-Fi 上「送 IDR 卡住→再要 IDR」會循環）。沒有自動碼率的場次不降。VR 只印這一行，不降、不要關鍵幀。
 - `queue overflowed`：編碼→廣播佇列（上限 32 幀）滿了整批清掉（上游原本就會清，只是以前不要關鍵幀）。每 5 秒最多一行。
 - `recovered: keyframe requested`：上面任何一種丟幀之後、第一個順利送出的非 IDR 幀（本身是 IDR 就不要）。兩次之間至少 1 秒，每 5 秒最多一行。
 - 判讀：限速解除後應該在 2 秒內看到 `usable again`／`recovered`，不該再有長達數十秒、沒有任何 `[VIPLE-BCAST-RATE]` 的空檔；

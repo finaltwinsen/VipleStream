@@ -57,4 +57,16 @@ namespace proc {
     }
     return cancel_e::quit_game;
   }
+
+  /**
+   * §RESUME-CLAIM（2026-12-06）：/resume 接回無主的場次（閒置看門狗放掉擁有者、app 還留著）時，呼叫者成為擁有者——
+   * 和 /launch 接回孤兒時 execute() 設擁有者一樣。不設的話接回後整場無主：其他已配對裝置可以 /resume 或 /cancel 它，
+   * 閒置看門狗也不會再啟動。沒有配對身分的呼叫（relay 代打、只憑共用 PSK）不設，維持無主（/launch 也是設成空的）。
+   * 擁有者自己、或管理者接回別人的場次：擁有者不變。
+   * @param no_owner     擁有權檢查時沒有擁有者
+   * @param caller_known 呼叫者有配對身分（憑證 uuid 不是空的）
+   */
+  constexpr bool resume_claims_owner(bool no_owner, bool caller_known) {
+    return no_owner && caller_known;
+  }
 }  // namespace proc

@@ -7836,17 +7836,31 @@ namespace stream {
             if (!session->vr) {
               // 不在這裡要關鍵幀：期限內送完的卡頓，client 沒有少東西。真的丟了（上面到期限截斷的幀、下面 1 秒內的過舊幀、
               // 佇列整批清掉、多連線丟幀）才 mark。卡住本身就要 IDR 的話，host 走慢速 Wi-Fi 時「送 IDR 卡住→再要 IDR」會自我循環
+              // 只有新的一段才重新起算「這段第一幀」：限速中每幀都卡到期限，原本每次卡住都清成 0，
+              // 下一個過舊的幀又算第一幀 → 約每 100 ms 印一行（2.0.450 實測 4～5 秒 45 行）
+              if (::bcast_guard::stale_episode_starts(doneNow, session->bcastStaleUntil)) {
+                session->bcastStaleDropped = 0;
+              }
               session->bcastStaleUntil = doneNow + ::bcast_guard::k_stale_window;
-              session->bcastStaleDropped = 0;
               if (session->flatMl) {
                 session->bcastHold.restart_grace(doneNow);
               }
             }
-          } else if (!session->vr && session->bcastKey.on_frame_sent(packet->is_idr(), doneNow)) {
-            session->video.idr_events->raise(true);
-            if (const auto r = session->bcastKeyLog.note(1, doneNow); r.log) {
-              BOOST_LOG(info) << "[VIPLE-BCAST-STALL] recovered: keyframe requested (frame " << packet->frame_index() << ", " << r.count
-                              << " request(s) since the last line)";
+          } else {
+            // 卡住結束（這一幀順利送出）：上一行之後的累計還沒印、限頻窗也到了 → 印出來，不必等下一次卡住
+            if (const auto r = session->bcastStallLog.flush(doneNow); r.log) {
+              BOOST_LOG(info) << "[VIPLE-BCAST-STALL] send unblocked: " << r.count << " stall(s) >= " << ::bcast_guard::k_stall.count()
+                              << " ms since the last line, longest " << r.max_ms << " ms ("
+                              << (session->vr ? "vr" : session->flatMl ? "flat multi-link fallback" : "flat") << ")"
+                              << (session->vr ? "" : "; " + std::to_string(session->bcastCutFrames) + " frame(s) cut at the send deadline");
+              session->bcastCutFrames = 0;
+            }
+            if (!session->vr && session->bcastKey.on_frame_sent(packet->is_idr(), doneNow)) {
+              session->video.idr_events->raise(true);
+              if (const auto r = session->bcastKeyLog.note(1, doneNow); r.log) {
+                BOOST_LOG(info) << "[VIPLE-BCAST-STALL] recovered: keyframe requested (frame " << packet->frame_index() << ", " << r.count
+                                << " request(s) since the last line)";
+              }
             }
           }
         }

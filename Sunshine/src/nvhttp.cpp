@@ -2747,6 +2747,8 @@ namespace nvhttp {
       return;
     }
 
+    // §RESUME-CLAIM（app_release_policy.h）：接回的是無主場次 → 回應成功時把呼叫者設成擁有者
+    bool resume_orphan = false;
     {
       // §M.1.f.2 idle reconcile — refresh activity if caller is the owner.
       proc::proc.touch_activity(caller_uuid);
@@ -2766,6 +2768,7 @@ namespace nvhttp {
                    + (owner_name.empty() ? "another paired device"s : owner_name));
         return;
       }
+      resume_orphan = no_owner;
       if (no_owner) {
         BOOST_LOG(info) << "[VIPLE-MULTI] /resume reclaiming orphan app (no owner) by uuid="sv
                         << (caller_uuid.empty() ? "<unknown>"sv : std::string_view {caller_uuid})
@@ -3001,6 +3004,11 @@ namespace nvhttp {
       tree.put("root.VipleStreamFlatFrucSrv", 1);  // §FLAT-FRUC-SRV：client 看到這個元素才等向量
     } else if (!launch_session->flat_fruc_srv_reason.empty()) {
       tree.put("root.VipleStreamFlatFrucSrvReason", launch_session->flat_fruc_srv_reason);  // §FLAT-FRUC-SRV：不提供向量的可選原因（舊 client 忽略）
+    }
+
+    // §RESUME-CLAIM：放在所有拒絕分支之後（被拒的 /resume 不改擁有者）。claim_orphan_owner() 會在鎖內再確認一次仍然無主
+    if (proc::resume_claims_owner(resume_orphan, !caller_uuid.empty())) {
+      proc::proc.claim_orphan_owner(caller_uuid, caller_name_for(caller_uuid));
     }
 
     rtsp_stream::launch_session_raise(launch_session);

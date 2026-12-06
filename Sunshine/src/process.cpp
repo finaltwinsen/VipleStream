@@ -1385,6 +1385,30 @@ namespace proc {
     stop_idle_watchdog_();
   }
 
+  bool proc_t::claim_orphan_owner(const std::string &owner_uuid, const std::string &owner_name) {
+    if (owner_uuid.empty()) {
+      return false;
+    }
+    // 鎖的順序同 execute()：先狀態鎖、再擁有者鎖
+    std::lock_guard<std::recursive_mutex> state_lk(_state_mutex);
+    if (running() <= 0) {
+      return false;
+    }
+    {
+      std::lock_guard<std::mutex> lk(_owner_mutex);
+      if (!_owner_uuid.empty()) {
+        return false;  // 檢查之後已經有人接手（/launch）
+      }
+      _owner_uuid = owner_uuid;
+      _owner_name = owner_name;
+      _last_activity = std::chrono::steady_clock::now();
+    }
+    BOOST_LOG(info) << "[VIPLE-MULTI] /resume: orphan app_id="sv << _app_id << " now owned by uuid="sv << owner_uuid
+                    << " name="sv << (owner_name.empty() ? "<unknown>"sv : std::string_view {owner_name});
+    start_idle_watchdog_();
+    return true;
+  }
+
   std::string proc_t::running_owner_uuid() const {
     std::lock_guard<std::mutex> lk(_owner_mutex);
     return _owner_uuid;

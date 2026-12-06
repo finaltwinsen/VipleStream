@@ -259,6 +259,59 @@ TEST(BcastGuardStall, LogIsRateLimited) {
   EXPECT_EQ(r.count, 1u);
 }
 
+// 卡住結束後：沒有未印的累計就不印；有的話限頻窗到了才印（次數、最長值併進這一行），印完清空
+TEST(BcastGuardStall, FlushAfterStallsEnd) {
+  bg::stall_log_t l;
+  EXPECT_FALSE(l.flush(t0).log);  // 從沒卡過
+  EXPECT_FALSE(l.pending());
+
+  EXPECT_TRUE(l.note(150, t0).log);  // 第一次照舊直接印
+  EXPECT_FALSE(l.pending());
+  EXPECT_FALSE(l.flush(t0 + 10s).log);  // 印過之後沒有新的：不印
+
+  // 2.0.450 實測的情境：第一行之後 4 秒內又卡了 3 次（都併著不印），之後不再卡——原本這 3 次沒有任何一行記到
+  EXPECT_FALSE(l.note(400, t0 + 1s).log);
+  EXPECT_FALSE(l.note(900, t0 + 2s).log);
+  EXPECT_FALSE(l.note(300, t0 + 3s).log);
+  EXPECT_TRUE(l.pending());
+  const auto r = l.flush(t0 + 6s);  // 卡住結束後第一個順利送出的幀（限頻窗已過）
+  EXPECT_TRUE(r.log);
+  EXPECT_EQ(r.count, 3u);
+  EXPECT_EQ(r.max_ms, 900);
+  EXPECT_FALSE(l.pending());
+}
+
+// 卡住之間的空檔：限頻窗沒到時留著，到了由 flush 收尾
+TEST(BcastGuardStall, FlushWaitsForInterval) {
+  bg::stall_log_t l;
+  EXPECT_TRUE(l.note(150, t0).log);
+  EXPECT_FALSE(l.note(400, t0 + 1s).log);
+  EXPECT_FALSE(l.note(900, t0 + 2s).log);
+  EXPECT_TRUE(l.pending());
+  EXPECT_FALSE(l.flush(t0 + 2s + 100ms).log);  // 距上一行不到 5 秒：留著
+  EXPECT_TRUE(l.pending());
+  const auto r = l.flush(t0 + 5s);
+  EXPECT_TRUE(r.log);
+  EXPECT_EQ(r.count, 2u);
+  EXPECT_EQ(r.max_ms, 900);
+  EXPECT_FALSE(l.pending());
+  EXPECT_FALSE(l.flush(t0 + 20s).log);
+
+  // flush 也算一行：之後 5 秒內的卡住併進下一行
+  EXPECT_FALSE(l.note(200, t0 + 6s).log);
+  EXPECT_TRUE(l.note(200, t0 + 10s).log);
+}
+
+// 丟幀的一段：從沒卡過或上一段視窗已過才是新的一段；視窗內再卡住（限速中每幀都卡）算同一段
+TEST(BcastGuardStale, EpisodeStarts) {
+  EXPECT_TRUE(bg::stale_episode_starts(t0, bg::steady::time_point {}));
+  const auto until = t0 + 1s;
+  EXPECT_FALSE(bg::stale_episode_starts(t0 + 100ms, until));
+  EXPECT_FALSE(bg::stale_episode_starts(t0 + 999ms, until));
+  EXPECT_TRUE(bg::stale_episode_starts(t0 + 1s, until));
+  EXPECT_TRUE(bg::stale_episode_starts(t0 + 5s, until));
+}
+
 // 年齡檢查只在卡住結束後的視窗內做；沒卡過（預設值）永遠不丟
 TEST(BcastGuardStale, OnlyInsideWindow) {
   const auto now = t0 + 10s;
