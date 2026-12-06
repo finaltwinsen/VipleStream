@@ -291,6 +291,8 @@ private:
     QByteArray m_SpsFixupOut;
     bool m_TestOnly;
     TestMode m_CurrentTestMode;
+    // §DEC-VERBOSE-RETEST（12-06）：最近一次 completeInitialization 的測試幀在硬體解碼時失敗（不含 ENOMEM）
+    bool m_TestDecodeHwFailed = false;
     SDL_Thread* m_DecoderThread;
     SDL_atomic_t m_DecoderThreadShouldQuit;
     // §DEC-JOIN-TIMEOUT（2026-11-09）：解碼執行緒已經結束（reset() 等它最多 3 秒，卡在硬體解碼器裡就放生）

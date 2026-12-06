@@ -658,7 +658,8 @@ config_SL {
         streaming/audio/renderers/slaud.h
 }
 win32 {
-    HEADERS += streaming/video/ffmpeg-renderers/dxutil.h
+    HEADERS += streaming/video/ffmpeg-renderers/dxutil.h \
+               streaming/video/ffmpeg-renderers/dxdecoderprofiles.h
 }
 win32:!winrt {
     message(DXVA2 and D3D11VA renderers selected)

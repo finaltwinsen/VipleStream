@@ -29,6 +29,7 @@
 #include "directmlfruc.h"
 #include "ncnnfruc.h"
 #include "settings/streamingpreferences.h"
+#include "dxdecoderprofiles.h"  // §DEC-HEVC-GATE
 
 using Microsoft::WRL::ComPtr;
 
@@ -2611,6 +2612,79 @@ bool D3D11VARenderer::notifyWindowChanged(PWINDOW_STATE_CHANGE_INFO stateInfo)
     return stateInfo->stateChangeFlags == 0;
 }
 
+// §DEC-HEVC-GATE：列出 decode device 上驅動提供的全部解碼 profile。任何一個取不到就回 false（清單不可信，呼叫端照舊放行）
+static bool enumerateD3D11DecoderProfiles(ID3D11VideoDevice* videoDevice, std::vector<GUID>& out)
+{
+    out.clear();
+    const UINT count = videoDevice->GetVideoDecoderProfileCount();
+    out.reserve(count);
+    for (UINT i = 0; i < count; i++) {
+        GUID profile;
+        if (FAILED(videoDevice->GetVideoDecoderProfile(i, &profile))) {
+            out.clear();
+            return false;
+        }
+        out.push_back(profile);
+    }
+    return true;
+}
+
+// §DEC-CAPS：每張顯示卡（依 LUID）每個行程只印一次：硬體 ID、驅動版本、驅動列出的全部解碼 profile。
+// 不印裝置描述以外的任何識別資訊（SubSysId 看得出 OEM，不會識別個人）。
+static void logD3D11DecoderCapsOnce(IDXGIAdapter* adapter, const DXGI_ADAPTER_DESC& desc,
+                                    ID3D11VideoDevice* videoDevice)
+{
+    static std::mutex s_Lock;
+    static std::vector<LUID> s_Logged;
+    {
+        std::lock_guard<std::mutex> lock(s_Lock);
+        for (const LUID& luid : s_Logged) {
+            if (luid.LowPart == desc.AdapterLuid.LowPart && luid.HighPart == desc.AdapterLuid.HighPart) {
+                return;
+            }
+        }
+        s_Logged.push_back(desc.AdapterLuid);
+    }
+
+    std::string driver = "unknown";
+    LARGE_INTEGER umd = {};
+    if (SUCCEEDED(adapter->CheckInterfaceSupport(__uuidof(IDXGIDevice), &umd)) && umd.QuadPart != 0) {
+        driver = DxDecoderProfiles::driverVersionString(umd.QuadPart);
+    }
+
+    std::vector<GUID> profiles;
+    const bool listOk = enumerateD3D11DecoderProfiles(videoDevice, profiles);
+    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                "[VIPLE-DEC-CAPS] D3D11 adapter %S VendorId=0x%04x DeviceId=0x%04x SubSysId=0x%08x Revision=0x%02x "
+                "driver=%s decoderProfiles=%s%u hevc=%d",
+                desc.Description, desc.VendorId, desc.DeviceId, desc.SubSysId, desc.Revision,
+                driver.c_str(), listOk ? "" : "(list failed) ", (unsigned)profiles.size(),
+                DxDecoderProfiles::listHasHevc(profiles.data(), profiles.size()) ? 1 : 0);
+    DxDecoderProfiles::forEachNameLine(profiles.data(), profiles.size(), 10, [](const std::string& line) {
+        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-DEC-CAPS] D3D11 profiles: %s", line.c_str());
+    });
+}
+
+// §DEC-HEVC-GATE：HEVC 的 CheckVideoDecoderFormat 失敗時，用驅動的 profile 清單確認 HEVC 是不是根本沒有。
+// 回 true＝擋下（清單列得出來、裡面沒有任何 HEVC profile，而且錯誤碼是 E_INVALIDARG）。
+static bool hevcProfileAbsent(ID3D11VideoDevice* videoDevice, HRESULT hrCheck, const char* what)
+{
+    if (hrCheck != E_INVALIDARG) {
+        return false;
+    }
+    std::vector<GUID> profiles;
+    const bool listOk = enumerateD3D11DecoderProfiles(videoDevice, profiles);
+    const bool hasHevc = DxDecoderProfiles::listHasHevc(profiles.data(), profiles.size());
+    if (DxDecoderProfiles::shouldRejectHevcD3D11(hrCheck, listOk, hasHevc)) {
+        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                    "[VIPLE-DEC-CAPS] %s: driver lists %u decoder profiles and none is HEVC "
+                    "(CheckVideoDecoderFormat hr=0x%x) - HEVC hardware decoding is not available on this GPU, skipping it",
+                    what, (unsigned)profiles.size(), (unsigned)hrCheck);
+        return true;
+    }
+    return false;
+}
+
 bool D3D11VARenderer::checkDecoderSupport(IDXGIAdapter* adapter)
 {
     HRESULT hr;
@@ -2651,6 +2725,8 @@ bool D3D11VARenderer::checkDecoderSupport(IDXGIAdapter* adapter)
                 adapterDesc.DeviceId,
                 (m_DecodeDevice && m_DecodeDevice != m_RenderDevice) ? "DECODE" : "SHARED");
 
+    logD3D11DecoderCapsOnce(adapter, adapterDesc, videoDevice.Get());  // §DEC-CAPS
+
     switch (m_DecoderParams.videoFormat)
     {
     case VIDEO_FORMAT_H264:
@@ -2674,6 +2750,9 @@ bool D3D11VARenderer::checkDecoderSupport(IDXGIAdapter* adapter)
 
     case VIDEO_FORMAT_H265: {
         HRESULT hrCheck = videoDevice->CheckVideoDecoderFormat(&D3D11_DECODER_PROFILE_HEVC_VLD_MAIN, DXGI_FORMAT_NV12, &supported);
+        if (hevcProfileAbsent(videoDevice.Get(), hrCheck, "HEVC Main")) {
+            return false;  // §DEC-HEVC-GATE：驅動清單裡根本沒有 HEVC，FFmpeg 也找不到 decoder GUID，不必白跑測試幀
+        }
         if (FAILED(hrCheck) || !supported) {
             // On some systems, HEVC decoder profiles are hidden by Windows HEVC licensing
             // even though the GPU hardware fully supports HEVC. Rather than rejecting
@@ -2691,6 +2770,9 @@ bool D3D11VARenderer::checkDecoderSupport(IDXGIAdapter* adapter)
 
     case VIDEO_FORMAT_H265_MAIN10: {
         HRESULT hrCheck = videoDevice->CheckVideoDecoderFormat(&D3D11_DECODER_PROFILE_HEVC_VLD_MAIN10, DXGI_FORMAT_P010, &supported);
+        if (hevcProfileAbsent(videoDevice.Get(), hrCheck, "HEVC Main10")) {
+            return false;  // §DEC-HEVC-GATE
+        }
         if (FAILED(hrCheck) || !supported) {
             SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
                         "[VIPLE-DIAG] HEVC Main10: CheckVideoDecoderFormat returned hr=0x%x supported=%d — "
@@ -2702,6 +2784,9 @@ bool D3D11VARenderer::checkDecoderSupport(IDXGIAdapter* adapter)
 
     case VIDEO_FORMAT_H265_REXT8_444: {
         HRESULT hrCheck = videoDevice->CheckVideoDecoderFormat(&k_D3D11_DECODER_PROFILE_HEVC_VLD_MAIN_444, DXGI_FORMAT_AYUV, &supported);
+        if (hevcProfileAbsent(videoDevice.Get(), hrCheck, "HEVC RExt 444 8-bit")) {
+            return false;  // §DEC-HEVC-GATE
+        }
         if (FAILED(hrCheck) || !supported) {
             SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
                         "[VIPLE-DIAG] HEVC RExt 444 8-bit: CheckVideoDecoderFormat returned hr=0x%x supported=%d — "
@@ -2713,6 +2798,9 @@ bool D3D11VARenderer::checkDecoderSupport(IDXGIAdapter* adapter)
 
     case VIDEO_FORMAT_H265_REXT10_444: {
         HRESULT hrCheck = videoDevice->CheckVideoDecoderFormat(&k_D3D11_DECODER_PROFILE_HEVC_VLD_MAIN10_444, DXGI_FORMAT_Y410, &supported);
+        if (hevcProfileAbsent(videoDevice.Get(), hrCheck, "HEVC RExt 444 10-bit")) {
+            return false;  // §DEC-HEVC-GATE
+        }
         if (FAILED(hrCheck) || !supported) {
             SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
                         "[VIPLE-DIAG] HEVC RExt 444 10-bit: CheckVideoDecoderFormat returned hr=0x%x supported=%d — "

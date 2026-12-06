@@ -1381,6 +1381,7 @@ bool FFmpegVideoDecoder::completeInitialization(const AVCodec* decoder, enum AVP
 {
     // In test-only mode, we should only see test frames
     SDL_assert(!m_TestOnly || testMode != TestMode::NoTesting);
+    m_TestDecodeHwFailed = false;  // §DEC-VERBOSE-RETEST
 
     // Create the frontend renderer based on the capabilities of the backend renderer
     if (!createFrontendRenderer(params, useAlternateFrontend)) {
@@ -1754,6 +1755,7 @@ bool FFmpegVideoDecoder::completeInitialization(const AVCodec* decoder, enum AVP
                 if (err == AVERROR(ENOMEM) && hw) {
                     noteProcessHardwareNomem("test decode");  // §DEC-NOMEM
                 }
+                m_TestDecodeHwFailed = hw && err != AVERROR(ENOMEM);  // §DEC-VERBOSE-RETEST
                 return false;
             }
 
@@ -1785,6 +1787,7 @@ bool FFmpegVideoDecoder::completeInitialization(const AVCodec* decoder, enum AVP
             if (err == AVERROR(ENOMEM) && hw) {
                 noteProcessHardwareNomem("test decode");  // §DEC-NOMEM：open 已成功才會走到這裡
             }
+            m_TestDecodeHwFailed = hw && err != AVERROR(ENOMEM);  // §DEC-VERBOSE-RETEST
             av_frame_free(&frame);
             return false;
         }
@@ -2801,6 +2804,10 @@ bool FFmpegVideoDecoder::tryInitializeRenderer(const AVCodec* decoder,
             break;
         }
 
+        // §DEC-VERBOSE-RETEST：重跑測試幀時保留原本那次的失敗原因
+        IFFmpegRenderer::InitFailureReason retestKeptReason = IFFmpegRenderer::InitFailureReason::Unknown;
+        bool haveRetestKeptReason = false;
+
         // Initialize the backend renderer for testing
         SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                     "[VIPLE-DIAG] tryInitializeRenderer: calling initializeRendererInternal (pass i=%d) for %s",
@@ -2845,6 +2852,42 @@ bool FFmpegVideoDecoder::tryInitializeRenderer(const AVCodec* decoder,
                     return true;
                 }
             }
+#ifdef Q_OS_WIN32
+            else if (m_TestDecodeHwFailed && hwConfig != nullptr) {
+                // §DEC-VERBOSE-RETEST（12-06）：硬體解碼的測試幀失敗時，整個行程只有第一次會用 AV_LOG_VERBOSE 再跑一次同樣的測試，
+                // 讓 FFmpeg 自己的原因（例如 dxva 的「No decoder device for codec found」、CreateVideoDecoder 的 hr）進 log；
+                // 平常 INFO 會擋掉。結果只拿來記錄：就算這次成功也照舊當失敗，行為與原本相同。做完恢復原 log level。
+                static std::atomic<bool> s_VerboseRetestDone { false };
+                if (!s_VerboseRetestDone.exchange(true)) {
+                    // 失敗原因沿用原本那次的（重跑若連 renderer 都初始化失敗，可能回報不同的原因而改變後面的 hwaccel 選擇）
+                    retestKeptReason = m_BackendRenderer->getInitFailureReason();
+                    haveRetestKeptReason = true;
+                    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                                "[VIPLE-DEC-CAPS] hwaccel test decode failed (decoder=%s deviceType=%d format=0x%x): "
+                                "re-running it once with FFmpeg verbose logging",
+                                decoder->name, (int)hwConfig->device_type, testFrameDecoderParams.videoFormat);
+                    reset();
+                    m_BackendRenderer = createRendererFunc();
+                    if (m_BackendRenderer == nullptr) {
+                        // Out of memory
+                        break;
+                    }
+                    DECODER_PARAMETERS retestParams = testFrameDecoderParams;
+                    retestParams.testFrameOnly = true;  // 只解測試幀，不送 XR mailbox
+                    bool retestOk = false;
+                    if (initializeRendererInternal(m_BackendRenderer, &retestParams)) {
+                        const int oldLevel = av_log_get_level();
+                        av_log_set_level(qMax(oldLevel, AV_LOG_VERBOSE));
+                        retestOk = completeInitialization(decoder, requiredFormat, &retestParams,
+                                                          TestMode::TestFrameOnly, i == 0 /* EGL/DRM */);
+                        av_log_set_level(oldLevel);
+                    }
+                    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                                "[VIPLE-DEC-CAPS] verbose re-run of the hwaccel test decode %s",
+                                retestOk ? "succeeded (still treated as a failure for this attempt)" : "failed again");
+                }
+            }
+#endif
         }
         else {
             // If we failed to initialize the backend entirely, there's no sense in trying
@@ -2863,7 +2906,8 @@ bool FFmpegVideoDecoder::tryInitializeRenderer(const AVCodec* decoder,
 #endif
         }
 
-        auto backendFailureReason = m_BackendRenderer->getInitFailureReason();
+        auto backendFailureReason = haveRetestKeptReason ? retestKeptReason
+                                                         : m_BackendRenderer->getInitFailureReason();
 
         if (failureReason != nullptr) {
             *failureReason = backendFailureReason;

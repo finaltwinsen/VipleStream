@@ -7,6 +7,7 @@
 #include <initguid.h>
 #include "dxva2.h"
 #include "dxutil.h"
+#include "dxdecoderprofiles.h"  // §DEC-HEVC-GATE
 #include "utils.h"
 #include "../ffmpeg.h"
 #include <streaming/streamutils.h>
@@ -17,6 +18,8 @@ extern "C" {
 }
 
 #include <SDL_syswm.h>
+
+#include <atomic>
 
 #define WIN32_LEAN_AND_MEAN
 #include <Windows.h>
@@ -99,6 +102,46 @@ bool DXVA2Renderer::initializeDecoder()
                      "IDirect3DDeviceManager9::ResetDevice() failed: %x",
                      hr);
         return false;
+    }
+
+    // §DEC-CAPS／§DEC-HEVC-GATE：列出驅動提供的 DXVA2 解碼 profile（每個行程印一次）。
+    // HEVC 時清單裡若沒有任何 HEVC profile 就直接放棄：FFmpeg 的 DXVA2 hwaccel 也是從這份清單找 decoder GUID，
+    // 測試幀一定失敗，不必白跑。列不出清單時照舊交給測試幀。
+    {
+        ComPtr<IDirectXVideoDecoderService> decoderService;
+        UINT guidCount = 0;
+        GUID* guids = nullptr;
+        bool listOk = false;
+        hr = DXVA2CreateVideoService(m_Device.Get(), IID_IDirectXVideoDecoderService, (void**)decoderService.GetAddressOf());
+        if (SUCCEEDED(hr)) {
+            hr = decoderService->GetDecoderDeviceGuids(&guidCount, &guids);
+            listOk = SUCCEEDED(hr);
+        }
+        if (!listOk) {
+            guidCount = 0;
+            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                        "[VIPLE-DEC-CAPS] DXVA2: cannot list decoder profiles: hr=0x%x", (unsigned)hr);
+        }
+        const bool hasHevc = DxDecoderProfiles::listHasHevc(guids, guidCount);
+
+        static std::atomic<bool> s_Dxva2CapsLogged { false };
+        if (listOk && !s_Dxva2CapsLogged.exchange(true)) {
+            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                        "[VIPLE-DEC-CAPS] DXVA2 decoderProfiles=%u hevc=%d", guidCount, hasHevc ? 1 : 0);
+            DxDecoderProfiles::forEachNameLine(guids, guidCount, 10, [](const std::string& line) {
+                SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-DEC-CAPS] DXVA2 profiles: %s", line.c_str());
+            });
+        }
+        if (guids != nullptr) {
+            CoTaskMemFree(guids);
+        }
+
+        if ((m_VideoFormat & VIDEO_FORMAT_MASK_H265) && DxDecoderProfiles::shouldRejectHevcDxva2(listOk, hasHevc)) {
+            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                        "[VIPLE-DEC-CAPS] DXVA2: driver lists %u decoder profiles and none is HEVC - skipping DXVA2 for format 0x%x",
+                        guidCount, m_VideoFormat);
+            return false;
+        }
     }
 
     m_HwDeviceContext = av_hwdevice_ctx_alloc(AV_HWDEVICE_TYPE_DXVA2);

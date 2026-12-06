@@ -2337,6 +2337,18 @@ bool Session::initialize(QQuickWindow* qtWindow)
     };
     qInfo() << "Server GPU:" << scrubServerLog(hostGpuModel);
     qInfo() << "Server GFE version:" << scrubServerLog(hostGfeVersion);
+    // §DEC-CAPS（12-06）：host 宣告的編碼能力。自動選碼時 AV1 有沒有被試、HEVC 為何被跳過，一行就看得出來
+    // （外部 log 只看得到「沒探測 AV1」，推不出是 host 沒有 AV1 編碼器還是設定關掉）。GPU 名稱上一行已印，這裡只是並列。
+    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                "[VIPLE-DEC-CAPS] host serverCodecModeSupport=0x%x (h264=%d hevc=%d hevcMain10=%d av1=%d av1Main10=%d yuv444=%d) gpu=\"%s\"",
+                (unsigned)hostCodecModes,
+                (hostCodecModes & SCM_H264) ? 1 : 0,
+                (hostCodecModes & SCM_HEVC) ? 1 : 0,
+                (hostCodecModes & SCM_HEVC_MAIN10) ? 1 : 0,
+                (hostCodecModes & SCM_AV1_MAIN8) ? 1 : 0,
+                (hostCodecModes & SCM_AV1_MAIN10) ? 1 : 0,
+                (hostCodecModes & SCM_MASK_YUV444) ? 1 : 0,
+                scrubServerLog(hostGpuModel).toUtf8().constData());
     {
         // §VIPLE-SRV-VER（12-03）：上面那行的四段版號（7.1.431.-1 這類）會被 log 匿名化當成 IPv4 遮成 <ip>，
         // 匿名 log 看不出 server 版本。另印一行：VipleStream 版號（三段，不會被遮）與點換成底線的 GFE 版號。
