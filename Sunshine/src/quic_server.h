@@ -32,6 +32,8 @@
 // can't be forward-declared cleanly. Just include the full header.
 #include <picoquic.h>
 
+#include "quic_audio_starve.h"
+
 struct _reed_solomon;
 
 namespace quic_server {
@@ -407,6 +409,8 @@ namespace quic_server {
     // 本來就沒有播放價值。
     static constexpr size_t AUDIO_QUEUE_MAX_DEPTH = 75;
     std::atomic<uint64_t> _dgramTrimmedStaleAudio{0};
+    // §AUDIO-QSTARVE 2026-12-06：音訊入隊卻送不出去的偵測（只在 IO 執行緒 drain 內使用）
+    AudioStarveDetector _audioStarve;
 
     // §Q-GRACE-FIX 2026-05-27 (v1.5.172): per-failover-episode grace
     // 重設邏輯。原版每次 PATH-SWITCH 都重設 grace → 振盪期間 grace

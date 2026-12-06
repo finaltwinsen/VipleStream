@@ -1733,6 +1733,36 @@ namespace quic_server {
         }
       }
     }
+
+    // §AUDIO-QSTARVE 2026-12-06：音訊一直入隊、卻 5 秒沒有任何一個離開 picoquic 佇列 → 印 log（限頻）。
+    // 每秒最多走訪一次連線層佇列數音訊（音訊只進連線層佇列；§AUD-Q-TRIM 把它壓在 75 個左右）。
+    {
+      const uint64_t nowStarve = picoquic_current_time();
+      if (_audioStarve.due(nowStarve)) {
+        uint64_t audioInQueue = 0;
+        for (picoquic_misc_frame_header_t *q = _cnx->first_datagram; q != NULL; q = q->next_misc_frame) {
+          if (picoquic_queued_datagram_flow(q) == FLOW_AUDIO) {
+            audioInQueue++;
+          }
+        }
+        const auto v = _audioStarve.sample(nowStarve, _dgramQueuedByFlow[FLOW_AUDIO].load(), _dgramTrimmedStaleAudio.load(), audioInQueue);
+        if (v.kind == AudioStarveVerdict::STARVING) {
+          uint64_t pathQueue = 0;
+          if (bestVideoPath >= 0 && bestVideoPath < _cnx->nb_paths && _cnx->path[bestVideoPath] != nullptr) {
+            for (picoquic_misc_frame_header_t *q = _cnx->path[bestVideoPath]->first_datagram; q != NULL && pathQueue < 100000; q = q->next_misc_frame) {
+              pathQueue++;
+            }
+          }
+          BOOST_LOG(warning) << "[VIPLE-AUDIO-QSTARVE] no audio datagram left the QUIC queue for " << (v.stalledUs / 1000)
+                             << " ms: queued=" << v.queuedSince << " trimmed=" << v.trimmedSince << " inQueue=" << v.inQueue
+                             << " nbPaths=" << _cnx->nb_paths << " videoPath=" << bestVideoPath
+                             << " videoPathQueue=" << pathQueue << " failoverCnxQ=" << (_failoverCnxQueue ? 1 : 0);
+        } else if (v.kind == AudioStarveVerdict::RECOVERED) {
+          BOOST_LOG(info) << "[VIPLE-AUDIO-QSTARVE] audio datagrams leaving the queue again after " << (v.stalledUs / 1000)
+                          << " ms (queued=" << v.queuedSince << " trimmed=" << v.trimmedSince << ")";
+        }
+      }
+    }
   }
 
   void QuicSession::setRecvHandler(RecvHandler handler) {
