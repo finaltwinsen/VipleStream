@@ -477,6 +477,11 @@ namespace config {
     /// §VR-DUAL-EYE（2026-12-05）開發用：vr_dual_eye = disabled（預設）｜enabled。enabled 而且 client 解得了時，左右眼各編一段
     /// 位元流、接在同一幀裡送（格式見 VipleVr.h）。Linux：兩張顯示卡各畫、各編一隻眼；Windows：同一張卡編兩次，只用來驗 client。
     bool dual_eye = false;
+    /// §VR-DUALGPU（2026-12-07）：vr_dual_gpu = auto（預設）｜disabled。auto＝Linux 主機有兩張夠用的 NVIDIA 卡、遊戲在
+    /// 一卡一眼白名單（vr/vr_dualgpu_profiles.h）、client 支援兩路解碼時，自動每眼一張卡。判斷在 vr/vr_dualgpu_decision.h。
+    bool dual_gpu_auto = true;
+    /// §VR-DUALGPU：vr_dual_gpu_try_unlisted = disabled（預設）｜enabled。enabled＝白名單外的遊戲也試一卡一眼（保守設定）
+    bool dual_gpu_try_unlisted = false;
 
     /// §VR-FENCE-LATE（2026-10-09）：vr_capture_late（2.0.30 起 enabled 預設）。enabled＝擷取端等 driver 的 fence 逾時後不丟這一張，
     /// 繼續等到它到值或超過等待預算（晚到照收）；拆線改由「完成值 3 s 不動」「5 s 沒有一張複製成功」判定並有退避，

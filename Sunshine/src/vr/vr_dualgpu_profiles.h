@@ -62,6 +62,17 @@ namespace vr::dualgpu {
     return nullptr;
   }
 
+  /// 「不在清單也試用」的保守設定：記憶體位址兩張卡要一致（BDA_DIFF 不設＝嚴格）、顯示記憶體只開「回報較小的那張」，
+  /// 多 pass 的眼別要連續猜對才分（MP=1 本來的行為），立體繪圖認不出單眼版就兩張卡都畫
+  inline constexpr const char *kTrialLayer =
+    "VIPLE_MIRROR_VRAM_SPECTATOR=0\n"
+    "VIPLE_MIRROR_VRAM_LAZY=0\n"
+    "VIPLE_MIRROR_VRAM_MINHEAP=1\n";
+
+  inline std::string trial_profile() {
+    return std::string(kCommonLayer) + kTrialLayer;
+  }
+
   /// 這款遊戲要下發給 layer 的完整設定（共同設定＋遊戲專屬）。不在白名單回空字串。
   inline std::string layer_profile(uint32_t steam_appid) {
     const profile_t *p = find(steam_appid);

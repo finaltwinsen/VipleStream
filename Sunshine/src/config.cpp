@@ -200,6 +200,18 @@ namespace config {
       return vr_t::latch_e::legacy;
     }
 
+    // §VR-DUALGPU：auto｜disabled（enabled 當 auto）
+    bool dual_gpu_from_view(const std::string_view value, const std::string_view key) {
+      if (value == "auto"sv || value == "enabled"sv) {
+        return true;
+      }
+      if (value == "disabled"sv) {
+        return false;
+      }
+      warn_config(std::format("config: invalid value for '{}': '{}' -- accepted values: auto, disabled. Falling back to 'auto'", key, value));
+      return true;
+    }
+
     vr_t::multilink_e multilink_from_view(const std::string_view value, const std::string_view key) {
       if (value == "disabled"sv) {
         return vr_t::multilink_e::disabled;
@@ -1798,6 +1810,8 @@ namespace config {
     vr_opt::bool_strict_f(vars, "vr_av1", vr.av1);
     generic_f(vars, "vr_av1_recovery", vr.av1_recovery, vr_opt::av1_recovery_from_view);
     vr_opt::bool_strict_f(vars, "vr_dual_eye", vr.dual_eye);  // §VR-DUAL-EYE：開發用，預設關
+    generic_f(vars, "vr_dual_gpu", vr.dual_gpu_auto, vr_opt::dual_gpu_from_view);  // §VR-DUALGPU：預設 auto
+    vr_opt::bool_strict_f(vars, "vr_dual_gpu_try_unlisted", vr.dual_gpu_try_unlisted);  // §VR-DUALGPU：預設關
     vr_opt::bool_strict_f(vars, "vr_multilink_ctrl", vr.multilink_ctrl);
     vr_opt::bool_strict_f(vars, "vr_multilink_repair", vr.multilink_repair);
     // §VR-REPAIR-RTT：要 vr_multilink_repair（與 vr_multilink_ctrl）也開；只設這一個時在多連線的 VR session 建立時警告、

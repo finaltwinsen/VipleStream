@@ -65,6 +65,8 @@
 #include "video.h"
 #include "pyrowave_encode.h"
 #include "vr/vr_av1_policy.h"
+#include "vr/vr_dualgpu_decision.h"  // §VR-DUALGPU
+#include "vr/vr_dualgpu_profiles.h"  // §VR-DUALGPU：白名單
 #include "vr/vr_fovea_profile.h"  // §VR-FOVEA-INSET
 #include "vr/vr_kind.h"  // §VR-UNIFY
 #include "vr/vr_link_bind.h"  // §ML-LINUX：平面多連線的宣告與接受
@@ -78,6 +80,9 @@
 #include "vr/vr_shortcuts.h"  // §PALVR-DIRECT
 #include "vr/vr_storecats.h"  // §VR-UNIFY：分類 54 的快取。applist 只讀，不在這條執行緒連網
 
+#if defined(__linux__)
+  #include "platform/linux/vr_gpu_probe.h"  // §VR-DUALGPU：雙卡條件
+#endif
 #if defined(__linux__) && defined(SUNSHINE_BUILD_VULKAN)
   #include "platform/linux/flat_fruc_mv_vk.h"
   #include "platform/linux/vr_fruc_mv_vk.h"
@@ -2098,7 +2103,7 @@ namespace nvhttp {
    *        session GUID。必須在 probe_encoders 之後呼叫（codec 與 intra refresh 能力看這次探測）。
    * @return 協商結果；失敗時已寫好錯誤回應並回傳 nullptr。
    */
-  std::shared_ptr<const ::vr::negotiated_t> vr_negotiate(pt::ptree &tree, const ::vr::launch_params_t &params, const std::string &caller_uuid, bool is_resume, int render_scale_pct = 0) {
+  std::shared_ptr<const ::vr::negotiated_t> vr_negotiate(pt::ptree &tree, const ::vr::launch_params_t &params, const std::string &caller_uuid, bool is_resume, int render_scale_pct = 0, uint32_t steam_appid = 0) {
     const bool server_hevc = video::active_hevc_mode >= 2;
     // §VR-AV1（2026-12-02）：NVENC 的 AV1 有 VR intra refresh；client 只在頭盔 AV1 硬解可用時才會送這一位。
     // §VR-AV1-LOSS（2026-12-04）：設定 vr_av1 沒開就不接受 AV1 的 VR 場次，硬送 AV1 的舊開發版 client 也改走 HEVC。
@@ -2159,13 +2164,37 @@ namespace nvhttp {
                       config::vr.gaze_fovea &&
                       neg->pcvr &&
                       (params.fovea > 100);
-    // §VR-DUAL-EYE（開發用，預設關）：左右眼各一段位元流。只用 HEVC，不和注視點、分塊、協力向量並用
-    neg->dual_eye = params.dual && config::vr.dual_eye && neg->pcvr && neg->codec == ::vr::codec_e::hevc;
+    // §VR-DUAL-EYE／§VR-DUALGPU：左右眼各一段位元流（一卡一眼）。只用 HEVC，不和注視點、分塊、協力向量並用。
+    // 平台（Linux）、雙卡、遊戲白名單三個條件成立就自動開（vr/vr_dualgpu_decision.h）；開發用的 vr_dual_eye 照舊直接成立
+    {
+      ::vr::dualgpu::decision_inputs_t di;
+      di.client_dual = params.dual;
+      di.pcvr = neg->pcvr;
+      di.hevc = neg->codec == ::vr::codec_e::hevc;
+      di.dev_switch = config::vr.dual_eye;
+      di.auto_enabled = config::vr.dual_gpu_auto;
+      di.try_unlisted = config::vr.dual_gpu_try_unlisted;
+      di.steam_appid = steam_appid;
+      di.listed = ::vr::dualgpu::find(steam_appid) != nullptr;
+#if defined(__linux__)
+      di.linux_host = true;
+      if (di.client_dual && di.pcvr && di.hevc && !di.dev_switch && di.auto_enabled) {
+        const platf::linux_vr::dual_gpu_probe_t probe = platf::linux_vr::probe_dual_gpu();
+        di.gpus_ok = probe.ok;
+        di.gpus_why = probe.why;
+      }
+#endif
+      const ::vr::dualgpu::decision_t dd = ::vr::dualgpu::decide(di);
+      neg->dual_eye = dd.dual;
+      if (params.dual) {
+        BOOST_LOG(info) << "[VIPLE-VR-DUAL] decision "sv << (dd.dual ? "dual"sv : "single"sv) << " appid="sv << steam_appid
+                        << " reason="sv << dd.reason;
+      }
+    }
     if (neg->dual_eye) {
       neg->params.fovea = 100;
       neg->gaze_fovea = false;
-      BOOST_LOG(info) << "[VIPLE-VR-DUAL] two pictures per frame: "sv << params.eye_width << 'x' << params.eye_height
-                      << " per eye (development switch vr_dual_eye is on)"sv;
+      BOOST_LOG(info) << "[VIPLE-VR-DUAL] two pictures per frame: "sv << params.eye_width << 'x' << params.eye_height << " per eye"sv;
     }
     // §VR-FRUC-SRV：host 開啟 vr_fruc_srv 且 client 要求 vrSrvFruc=1 時成立（PyroWave 以外、有 multilink）。
     // Linux 還要這台機器的 Vulkan compute 真的建得起來，否則不要宣告能力位元。
@@ -2259,6 +2288,11 @@ namespace nvhttp {
       }
     }
     return std::nullopt;
+  }
+
+  /// §VR-DUALGPU：app 的 Steam AppID（不是 Steam 遊戲回 0）
+  uint32_t steam_appid_of(const std::optional<proc::ctx_t> &app) {
+    return app ? (uint32_t) std::strtoul(app->steam_app_id.c_str(), nullptr, 10) : 0u;
   }
 
   /**
@@ -2608,7 +2642,7 @@ namespace nvhttp {
 
     // VipleStream 2.0 §VR 步驟 5–7：codec 交集、recovery 模式、GUID（要看這次 probe 的結果）
     if (vr_params) {
-      launch_session->vr = vr_negotiate(tree, *vr_params, caller_uuid, false, vr_render_pct);
+      launch_session->vr = vr_negotiate(tree, *vr_params, caller_uuid, false, vr_render_pct, steam_appid_of(find_app(appid)));
       if (!launch_session->vr) {
         return;
       }
@@ -2952,7 +2986,7 @@ namespace nvhttp {
 
     // VipleStream 2.0 §VR 步驟 5–7：codec 交集、recovery 模式、GUID（要看這次 probe 的結果）
     if (vr_params) {
-      launch_session->vr = vr_negotiate(tree, *vr_params, caller_uuid, true);
+      launch_session->vr = vr_negotiate(tree, *vr_params, caller_uuid, true, 0, steam_appid_of(resumed_app));
       if (launch_session->vr && bench_resume && launch_session->vr->pcvr) {
         // 同 /launch：標成 bench，RTSP 據此改用片段擷取；片段不分塊
         auto n = std::make_shared<::vr::negotiated_t>(*launch_session->vr);
