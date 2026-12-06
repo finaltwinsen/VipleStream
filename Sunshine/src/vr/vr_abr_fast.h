@@ -164,6 +164,8 @@
  *     前面是 frame-drop 的深砍）還在飽和降碼後的 6 秒冷卻（§VR-ABR-SATURATED-NO-RESTORE）裡，on_outage_restored 回 0，呼叫端把它當成這次事件已經
  *     拉回過，之後就不再拉；深砍到兩三成之後 37～81 秒才回到 15 Mbps。現在冷卻造成的 0 另外標記（restore_deferred_this_call），
  *     呼叫端把這次事件的拉回留著，冷卻過了下一個乾淨視窗再問一次；拉回值照舊夾在穩定值、上界七成、事件裡的 ×2 分步。
+ *   - §VR-ABR-RESTORE-STABLE 凍結（2026-12-06 晚，P15 B1）：on_outage_restored 帶事件開始時，穩定值用那個時刻生效的值
+ *     （set_stable 記變化、stable_at 查）。以前事件裡回升超過 10 秒沒降碼，穩定值就滾成回升中途的值，每斷一次少一截（75→64→59→50）。
  *
  * 純邏輯、無 I/O、無 log、無全域狀態，可單元測試。呼叫端（stream.cpp）持 abrMutex 加鎖呼叫並負責記錄 log。
  */
@@ -472,6 +474,7 @@ namespace vr::abr {
 
   // §ABR-RESTORE-STABLE（11-08）
   constexpr auto k_fast_stable_window = std::chrono::seconds(10);          ///< 撐住多久才算穩定
+  constexpr auto k_fast_stable_hist_keep = std::chrono::seconds(120);      ///< 穩定值的變化留多久（斷訊事件拉回時查開始時的值）
   constexpr auto k_fast_restore_fail_window = std::chrono::seconds(5);     ///< 拉回後多久內又降碼算拉回失敗
 
   // §VR-FEC-WAN（2026-12-05）：見 wan_fec_t
@@ -729,7 +732,15 @@ namespace vr::abr {
         restore_deferred_hit_ = true;
         return 0;
       }
+      // §VR-ABR-RESTORE-STABLE（2026-12-06 晚）：知道事件開始時用那時候的穩定值。stable_kbps_ 在事件裡回升超過 10 秒沒降碼
+      // 就會滾成回升中途的值（P15 B1：41791，斷訊前其實是 75000）。那時還沒有穩定值、或之後作廢過：照舊用目前的值
       int ref = stable_kbps_;
+      if (know_episode) {
+        if (const int frozen = stable_at(episode_start); frozen > 0) {
+          ref = frozen;
+        }
+      }
+      restore_ref_kbps_ = ref;
       half_restore_ = false;
       if (ref <= 0) {
         // §VR-ABR-WAN：外地線路沒有穩定值就不拉回。起始碼率刻意壓低時，呼叫端會把壓低前的值當成「降碼前」，
@@ -1075,6 +1086,8 @@ namespace vr::abr {
 
     /// §ABR-RESTORE-STABLE：最近一次「10 秒內沒有降碼」時撐住的碼率（0＝還沒有）
     int stable_kbps() const { return stable_kbps_; }
+    /// 最近一次 on_outage_restored 拿來當上限的穩定值（事件開始時的值或目前的值；冷卻、封鎖等提早返回時是上一次的值）
+    int restore_ref_kbps() const { return restore_ref_kbps_; }
     int last_congested_kbps() const { return last_congested_kbps_; }
     /// 塞車點隨「多久沒再塞車」往上放寬後的值（§ABR-RATCHET）；log 與回升分區用
     int effective_congested_kbps() const { return eff_congested_kbps(); }
@@ -2783,7 +2796,37 @@ namespace vr::abr {
       for (const auto &h : applied_hist_) {
         lowest = std::min(lowest, h.second);
       }
-      stable_kbps_ = lowest;
+      set_stable(lowest, now);
+    }
+
+    /// §VR-ABR-RESTORE-STABLE（2026-12-06 晚）：穩定值每次改變都記下時刻，斷訊拉回才查得到「事件開始時」的值。
+    /// 只留 k_fast_stable_hist_keep 以內的紀錄，外加那之前最後生效的一筆
+    void set_stable(int kbps, steady::time_point now) {
+      if (stable_hist_.empty() || stable_hist_.back().second != kbps) {
+        stable_hist_.emplace_back(now, kbps);
+      }
+      while (stable_hist_.size() >= 2 && now - stable_hist_[1].first >= k_fast_stable_hist_keep) {
+        stable_hist_.pop_front();
+      }
+      stable_kbps_ = kbps;
+    }
+
+    /// 事件開始時生效的穩定值。事件開始之後穩定值作廢過（拉回失敗）、或紀錄已經不夠早：回 −1（呼叫端用目前的值）
+    int stable_at(steady::time_point t) const {
+      if (stable_void_at_ != steady::time_point {} && stable_void_at_ >= t) {
+        return -1;
+      }
+      if (stable_hist_.empty() || stable_hist_.front().first > t) {
+        return stable_hist_.empty() ? 0 : -1;  // 從沒有過穩定值＝0；紀錄不夠早＝不知道
+      }
+      int v = 0;
+      for (const auto &h : stable_hist_) {
+        if (h.first > t) {
+          break;
+        }
+        v = h.second;
+      }
+      return v;
     }
 
     /// §VR-ABR-RESTORE-STEP：分步拉回之後的這段時間裡碼率又下降，同一個事件不再拉回。
@@ -2847,7 +2890,8 @@ namespace vr::abr {
       }
       // §ABR-RESTORE-STABLE：拉回後 5 秒內又降碼＝拉回的值撐不住，穩定值作廢
       if (restore_time_ != steady::time_point {} && now - restore_time_ <= k_fast_restore_fail_window) {
-        stable_kbps_ = 0;
+        set_stable(0, now);
+        stable_void_at_ = now;  // 事件開始時凍結的值也一起作廢
         if (half_restore_) {
           half_restore_blocked_ = true;  // §VR-ABR-STARTUP-RESTORE：拉回一半也撐不住
         }
@@ -3071,6 +3115,9 @@ namespace vr::abr {
     steady::time_point restore_time_ {};
     std::deque<std::pair<steady::time_point, int>> applied_hist_;
     int stable_kbps_ = 0;
+    std::deque<std::pair<steady::time_point, int>> stable_hist_;  ///< 穩定值的變化（set_stable 維護）
+    steady::time_point stable_void_at_ {};  ///< 最近一次因拉回失敗作廢穩定值的時刻
+    int restore_ref_kbps_ = 0;              ///< 最近一次拉回判斷用的穩定值（給 log）
     bool delay_congestion_seen_ = false;  ///< §VR-ABR-STARTUP-RESTORE：這一場曾因延遲上升降碼
     steady::time_point last_saturated_cut_ {};  ///< §VR-ABR-SATURATED-NO-RESTORE：最近一次鏈路飽和時的降碼
     // §VR-ABR-RESTORE-STEP：最近一次「只拉了一階」的時刻。空的＝沒有待觀察的分步

@@ -3109,7 +3109,8 @@ client 早問、重問的補包也會被算進去（`pacing auto: on` 的視窗�
 ### 2026-12-06 午新增：§VR-ABR-WAN-CEIL2、§VR-ABR-RESTORE-DEFER（外地場：上界擋得住、斷訊後拉得回來）
 依據：同日早上外地 56 分鐘 Arizona（2.0.437）。上界記成 17.2 Mbps 後不到 3 分鐘爬到 26.4 Mbps 又出事；20 Mbps 以上 16.7 分鐘出事 5 次、
 15 Mbps 以下 9.8 分鐘 0 次；frame-drop 深砍到原本的兩三成之後，`VR link clean again` 在冷卻裡判定、把事件的拉回用掉，37～81 秒才回到 15 Mbps。
-只在外地規則（`remote`）的 PCVR 場次有作用；區網場次的決定與 log 不變。
+§VR-ABR-WAN-CEIL2 只在外地規則（`remote`）的 PCVR 場次有作用。§VR-ABR-RESTORE-DEFER 區網也會作用：區網的飽和降碼一樣設 6 秒冷卻，
+冷卻裡的 `clean again` 一樣印下面那行 `not restoring … yet`、冷卻過了再問（12-06 晚更正：原本寫「區網場次的決定與 log 不變」不對，P15 C1 區網就印了這行）。
 ```
 [VIPLE-VR-ABR-FAST] 10s: … block=slow-over … ceil=<上界>/<開始放慢>/<p>%/<次數>/<安靜期>s ceilOver=<q>%/held<kbps>/feel<n> lossFloor=…
 [VIPLE-ABR] VR link clean again: not restoring <want> kbps yet (saturated cut <ms> ms of cooldown left, now <target>; asking again after it)
@@ -3129,6 +3130,23 @@ client 早問、重問的補包也會被算進去（`pacing auto: on` 的視窗�
 - 判讀：深砍（`cut reason=frame-drop+delay from=X to=` 兩三成）之後約 6～7 秒應該看到 `restoring`／`stepping`，不是一路 `ramp-clean` 爬一兩分鐘。
   穩定段 `block=slow-over` 時每 10 秒的 `target` 只多約 1%；碼率在上界附近、`次數` 持續增加的線路，上界會停在出事的碼率、碼率停在它的七成到一點零幾倍。
   線路模型（本機，不在 repo）：12-06 S4 形狀的線路斷訊後回到 15 Mbps 平均 18.6 → 14.5 秒，乾淨外地線路仍是 75 Mbps。
+
+### 2026-12-06 晚：§VR-ABR-RESTORE-RAMP、§VR-ABR-RESTORE-STABLE 凍結、§VR-ABR-OUTAGE-ONECUT（斷訊拉回不再錯過、不再越拉越低）
+依據：P15 區網無人場次（2.0.441）。C1（40 Mbps 限速 12 秒）延後拉回之後 75 秒沒有再問；B1（每 43 秒斷 3 秒）每次斷訊被砍兩刀，
+`clean again` 約 21 秒後才出現、`stable before outage=` 是回升中途的值，斷訊前的碼率一次比一次低（75→64→59→50 Mbps）。
+```
+[VIPLE-ABR] VR outage-level window right after a cut (lossPct=<p>%, src=<src>): same outage, not cutting again (applied <kbps> kbps)
+```
+- §VR-ABR-RESTORE-RAMP（行為）：控制器往上加碼（`ramp reason=ramp-clean`）的那一輪也算拉回用的乾淨視窗。以前那一輪一律跳過，區網回升每 0.5 秒加一次，
+  延後之後兩個乾淨視窗湊不到。判讀：`not restoring … yet` 之後約 6～7 秒（冷卻結束）應該看到 `restoring`／`stepping`，不是一路 `ramp-clean`；
+  斷訊一結束就回升時，`clean again` 應該在斷訊後 1～2 秒出現（B1 是 21 秒）。拉回蓋過控制器那一步回升時，那一行照舊是 `by=aimd reason=outage-restore…`。
+- §VR-ABR-RESTORE-STABLE 凍結（行為）：拉回上限用「斷訊事件開始時」的穩定值。`not restoring … (stable before outage=N …)` 的 N 也改成這次判斷實際用的值
+  （以前印的是當下滾動的穩定值）。事件開始時還沒有穩定值、或拉回失敗作廢過時照舊用目前的值。
+- §VR-ABR-OUTAGE-ONECUT（新的一行）：區網規則下，剛降過碼 1 秒內的斷訊級視窗（≥ 30%）不再由舊 AIMD 砍半——多半是同一次斷訊的缺包晚一步結算
+  （B1：斷訊結束時控制器 −25%，0.6 秒後 `src=ping-tick-residual lossPct=500～586%(est)` 又砍半）。持續斷訊時隔 1 秒以上照舊降；控制器自己的降碼不受影響。
+  塞車時同一段掉幀的 LOSS 回報（幀數越來越多）仍各觸發控制器一刀，這次沒改。
+- 線路模型（本機，不在 repo）：C1 形狀 2.0.442 塞車解除前後都沒有拉回（延後 4 次、拉回 0 次），修正後冷卻一過 ×2 分步拉回；最低碼率 4.7／7.1 → 9.4／19.8 Mbps。
+  外地 S4 形狀斷訊後回到 15 Mbps 平均 14.5 → 9.1 秒（較差線路 19.2 → 12.5 秒），出事次數持平到略多（7.8 → 8.9／56 分鐘）。
 
 ### 2026-12-06：§VR-GAME-STUCK（host 端，遊戲離開 VR 後行程卡住）
 
@@ -3160,3 +3178,36 @@ client 早問、重問的補包也會被算進去（`pacing auto: on` 的視窗�
 - `recovered: keyframe requested`：上面任何一種丟幀之後、第一個順利送出的非 IDR 幀（本身是 IDR 就不要）。兩次之間至少 1 秒，每 5 秒最多一行。
 - 判讀：限速解除後應該在 2 秒內看到 `usable again`／`recovered`，不該再有長達數十秒、沒有任何 `[VIPLE-BCAST-RATE]` 的空檔；
   一般場次（沒有限速）不該出現這些 tag，出現 `queue overflowed` 代表廣播執行緒跟不上編碼器。
+
+### 2026-12-06：控制連線在出口被掐住時的收尾（§CTRL-PING-GRACE host、§CTRL-STALE-ENET／§CTRL-LINKS-STALE／§RTT-LINK-MIN client）
+
+背景：2.0.441 平面 AV1 多連線、host 出口限速 0.1 Mbps 約 10 秒。host 的 ENet 5.5 秒逾時就結束場次（多連線在丟幀寬限中不算活著）；
+client 的 ENet 被 host 出口佇列裡遲到的舊 ACK 撐著（每個 ACK 都讓 10 秒逾時重新起算），55～80 秒才發現；
+限速解除後 ENet 的平滑 RTT 被舊 ACK 拖在好幾秒，凍結 watchdog 門檻被拉到 8 秒。規則在 `Sunshine/src/bcast_guard.h`（`ctrl_loss_grace_t`）
+與 common-c 的 `StreamGuards.h`（Q／A 兩份相同），單元測試 `tests/unit/test_bcast_guard.cpp`、`tests/stream_guards/test_guards.c`。
+```
+host:
+[VIPLE-CTRL-GRACE] ENet disconnected; links not usable but client PINGs still arriving (local egress choked?) - keeping the session up to 20000 ms for the control connection to come back
+[VIPLE-CTRL-GRACE] control ping timeout; links not usable but client PINGs still arriving - keeping the session up to 20000 ms
+[VIPLE-CTRL-GRACE] ending the session after <ms> ms: control connection did not come back within the limit|client PINGs stopped
+client:
+[VIPLE-CTRL-STALE] control connection looks stale: no link has answered for <ms> ms and the ENet RTT is <ms> ms (late ACKs only) - reconnecting the control connection now
+[VIPLE-MPQUIC] §Q-ENET-GRACE: ENet disconnected|timeout|control stream connection failed (<err>) while QUIC transport alive|multi-link alive (PONG or video in the last second) — suppressing connectionTerminated…
+[VIPLE-MPQUIC] §M01-C: no other transport alive (QUIC up|down, links quiet <ms> ms) while ENet down — terminating (ENet down <ms> ms, attempts=<n> rejects=<n>)
+```
+- `CTRL-GRACE`（host）：控制連線斷線或 ping 逾時時，多連線不可用、但 client 的 PING 1 秒內還有進來，就保留場次、每次延 1 秒，
+  從第一次算起最長 20 秒；PING 停了或到上限就照原本收尾（`ending the session …` 那行）。多連線還活著仍是原本的 `[VIPLE-VR-LINK] … keeping the session`（不設上限）。
+  控制連線收到任何封包或 client 重連成功時歸零。
+- `CTRL-STALE`（client）：多連線場次、沒有 QUIC，每一條連線 12 秒以上沒有 PONG、ENet 的平滑 RTT 又在 5 秒以上，就主動重連控制連線
+  （兩次之間至少 15 秒）。host 還在就接回來；不在的話重連迴圈收尾。
+- §CTRL-LINKS-STALE（client，沒有新 log）：多連線「還活著」原本加計最近 1 秒的影像封包；每一條連線都 15 秒以上沒有 PONG 時影像不再算數
+  （多半是 host 出口佇列裡的舊封包），重連迴圈因此會在 PONG 停了約 17 秒時結束場次、顯示控制連線中斷。
+- §Q-ENET-GRACE 那幾行原本一律寫 `QUIC transport alive`；平面多連線（沒有 QUIC）改寫成 `multi-link alive …`。重連迴圈的收尾行原本是
+  `QUIC transport dead while ENet down — terminating`，改成上面的 `no other transport alive …`。
+- §RTT-LINK-MIN（client，沒有新 log）：IDR 重試與 `§FRZ-WD-RTT` 用的 RTT 改取「ENet 與多連線已確認的 PONG RTT」較小者，來源標籤是 `link`；
+  限速解除後 `§FRZ-WD-RTT` 應在 PONG 恢復後馬上回到 2000 ms，不再停在 8000 ms 幾十秒。
+
+### 2026-12-06：§CTRL-LAG-ENET（client，控制連線被 host 丟掉卻沒發現）
+
+- `[VIPLE-CTRL-STALE] control connection lagging: links answer (quiet <ms> ms) but the ENet RTT has been <ms> ms for <ms> ms - the host has likely dropped it; reconnecting the control connection now`：
+  多連線場次、沒有 QUIC，連線的 PONG 都在 2 秒內、ENet 的 RTT 卻在 5 秒以上連續 8 秒＝host 已經丟掉這條控制連線（host 端會印 `control ping timeout suppressed - a link is still alive`），client 的 ENet 只被遲到的舊 ACK 撐著。主動重連，host 的 §CTRL-TAKEOVER 讓新連線接手；和 §CTRL-STALE-ENET 共用「兩次之間至少 15 秒」。2.0.442 實機 B6s：沒有這條時控制連線 37 秒不通。

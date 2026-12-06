@@ -4214,6 +4214,97 @@ TEST_F(VrAbrFastTest, WanRestoreAfterTheCooldownStaysUnderTheCeilingNear) {
   EXPECT_LE(got, 2 * before);                   // 事件裡有飽和降碼：一次最多翻倍
 }
 
+// §VR-ABR-RESTORE-RAMP（2026-12-06 晚，P15 C1：區網 40 Mbps 限速）：延後之後控制器每 0.5 秒回升一次。
+// stream.cpp 以前在控制器改碼率的那一輪跳過 on_clean，延後後 75 秒都沒有再問；往上加的那一輪也算乾淨，冷卻一過就拉
+TEST_F(VrAbrFastTest, RestoreDeferredWhileTheControllerRampsIsAskedAgain) {
+  const auto run = [&](bool ramp_counts) {
+    congestion_episode_t f(t0);
+    fast::outage_state_t st;
+    fast::on_outage(st, 75000, f.episode);
+    restore_caller_t r {f.c, st, f.c.applied_kbps()};
+    fast::steady::time_point granted {};
+    for (auto t = f.t_sat + 500ms; t <= f.t_sat + 75s && granted == fast::steady::time_point {}; t += 500ms) {
+      const int before = f.c.applied_kbps();
+      const auto got = f.c.tick(t);
+      if (got) {
+        f.c.set_applied_kbps(*got, t);
+      }
+      r.target = f.c.applied_kbps();
+      const bool changed = got && *got != before;
+      const bool clean = ramp_counts ? fast::restore_clean_window(changed, changed && *got > before) : !changed;
+      if (clean && r.clean(t) > 0) {
+        granted = t;
+      }
+    }
+    return std::pair {granted == fast::steady::time_point {} ? -1.0 : std::chrono::duration<double>(granted - f.t_sat).count(), r.logs};
+  };
+  const auto [old_s, old_logs] = run(false);
+  EXPECT_LT(old_s, 0.0);  // 2.0.442：75 秒內沒有拉回（控制器一直在回升）
+  const auto [new_s, new_logs] = run(true);
+  EXPECT_GT(new_s, 6.0);  // 6 秒冷卻照舊
+  EXPECT_LE(new_s, 7.0);  // 冷卻一過的下一組乾淨視窗就拉
+  EXPECT_EQ(new_logs, 1);
+}
+
+// §VR-ABR-RESTORE-STABLE（2026-12-06 晚，P15 B1）：拉回值的上限是「斷訊前」的穩定值。事件開始後回升超過 10 秒沒有降碼，
+// 穩定值會滾成回升中途的值（B1：stable before outage=41791，斷訊前其實穩在 75 Mbps），每斷一次少一截。用事件開始時的值
+TEST_F(VrAbrFastTest, OutageRestoreUsesTheStableValueFromBeforeTheEpisode) {
+  fast::fast_controller_t c(kConfigured100Mbps);
+  c.set_cap_kbps(75000);
+  auto t = t0;
+  for (; t <= t0 + 12s; t += 500ms) {
+    c.set_applied_kbps(75000, t);
+    c.tick(t);
+  }
+  ASSERT_EQ(c.stable_kbps(), 75000);
+  const auto episode = t;
+  c.on_loss(12, episode);  // 斷訊：一刀
+  if (const auto got = c.tick(episode)) {
+    c.set_applied_kbps(*got, episode);
+  }
+  c.set_applied_kbps(28125, episode);  // 舊 AIMD 再砍半
+  for (t = episode + 500ms; t <= episode + 21s; t += 500ms) {
+    if (const auto got = c.tick(t)) {
+      c.set_applied_kbps(*got, t);
+    }
+  }
+  ASSERT_LT(c.applied_kbps(), 70000);
+  EXPECT_LT(c.stable_kbps(), 70000);  // 滾動的穩定值本身照舊（回升中途的值）
+  EXPECT_EQ(c.on_outage_restored(75000, t, episode), 75000);
+  // 不知道事件開始（舊呼叫端）：照舊用滾動的值
+  fast::fast_controller_t d(kConfigured100Mbps);
+  d.set_cap_kbps(75000);
+  for (auto u = t0; u <= t0 + 12s; u += 500ms) {
+    d.set_applied_kbps(40000, u);
+    d.tick(u);
+  }
+  ASSERT_EQ(d.stable_kbps(), 40000);
+  d.set_applied_kbps(20000, t0 + 12s);
+  EXPECT_EQ(d.on_outage_restored(75000, t0 + 13s), 40000);
+}
+
+// 拉回後 5 秒內又降碼＝穩定值作廢。凍結的值也一起作廢，不會因為事件開始時有值就再拉一次
+TEST_F(VrAbrFastTest, FrozenStableValueIsVoidedWhenTheRestoreFails) {
+  fast::fast_controller_t c(kConfigured100Mbps);
+  c.set_cap_kbps(75000);
+  c.on_rtt(1, t0);
+  auto t = t0;
+  for (; t <= t0 + 12s; t += 500ms) {
+    c.set_applied_kbps(75000, t);
+    c.tick(t);
+  }
+  const auto episode = t;
+  c.on_loss(12, episode);
+  c.tick(episode);
+  c.set_applied_kbps(20000, episode);
+  ASSERT_EQ(c.on_outage_restored(75000, episode + 2s, episode), 75000);
+  c.on_loss(12, episode + 4s);  // 拉回後 2 秒又斷
+  c.tick(episode + 4s);
+  EXPECT_EQ(c.stable_kbps(), 0);
+  c.set_applied_kbps(20000, episode + 5s);
+  EXPECT_LT(c.on_outage_restored(75000, episode + 8s, episode), 75000);  // 沒有穩定值：最多拉回一半（和以前一樣）
+}
+
 // ---------------------------------------------------------------------------------------------------------------------
 // §VR-ABR-WAN-CEIL2（2026-12-06 午）：上界本身以上維持最慢；體感刀也記進上界；往下修不低於撐住過的碼率
 // 12-06 外地 Arizona：上界記成 17.2 Mbps 後，slow-hitch 的每秒 0.5% 與加倍到 2% 的試探讓碼率不到 3 分鐘到 26.4 Mbps 又出事

@@ -610,6 +610,8 @@ namespace stream {
     // 讀寫（ping timeout 檢查 / §Q-SERVER-GRACE 延長）競態。atomic 的
     // operator= 與隱式轉換讓既有呼叫點語法零改動。
     std::atomic<std::chrono::steady_clock::time_point> pingTimeout;
+    // §CTRL-PING-GRACE（2026-12-06）：控制連線斷了、多連線不可用但 client 的 PING 還在進來時保留場次的計時。只在控制執行緒存取
+    ::bcast_guard::ctrl_loss_grace_t ctrlLossGrace;
 
     safe::shared_t<broadcast_ctx_t>::ptr_t broadcast_ref;
 
@@ -1335,26 +1337,43 @@ namespace stream {
 
             call(type, session, payload, false);
           }
+          session->ctrlLossGrace.reset();  // §CTRL-PING-GRACE：控制連線有東西進來
           break;
         case ENET_EVENT_TYPE_CONNECT:
           BOOST_LOG(info) << "CLIENT CONNECTED"sv;
+          session->ctrlLossGrace.reset();  // §CTRL-PING-GRACE：client 重連成功
           break;
         case ENET_EVENT_TYPE_DISCONNECT:
           BOOST_LOG(info) << "CLIENT DISCONNECTED"sv;
           // §VR-LINK-GRACE（2026-10-08）：ENet 斷了但 VR 多連線還有連線活著 → 不結束 session。影像、音訊、追蹤與
           // 時間敏感的控制訊息都在連線上送；清掉舊 peer 等 client 的 ENet 重連（同 §Q-ENET-RECONNECT）。
           // client 真的不見了的話連線 2 s 內也會全部失效，ping timeout 照常收尾。
-          if (session->vrLinks && session->vrLinks->any_alive()) {
-            BOOST_LOG(info) << "[VIPLE-VR-LINK] ENet disconnected but a link is still alive - keeping the session, waiting for the control channel to reconnect";
-            {
-              auto ptslg = _peer_to_session.lock();
-              _peer_to_session->erase(session->control.peer);
+          // §CTRL-PING-GRACE（2026-12-06）：多連線不可用、但 client 的 PING 還在進來（本機出口被掐住，PONG 與 ENet 的 ACK
+          // 都送不出去；2.0.441 實測 0.1 Mbps 5.5 秒就走到這裡結束場次）也保留，總長最多 k_ctrl_ping_grace，每次延 1 秒，
+          // PING 一停就照常收尾。client 真的離開時 PING 1 秒內就停，多佔用的時間不超過原本 any_alive 那條的 5 秒。
+          if (session->vrLinks) {
+            const auto now_dc = std::chrono::steady_clock::now();
+            const bool links_alive = session->vrLinks->any_alive();
+            const bool pings = !links_alive && session->vrLinks->any_ping_within(::bcast_guard::k_ping_recent_ms);
+            const auto keep = session->ctrlLossGrace.step(links_alive, pings, now_dc);
+            if (keep != ::bcast_guard::ctrl_keep_e::stop) {
+              if (keep == ::bcast_guard::ctrl_keep_e::links) {
+                BOOST_LOG(info) << "[VIPLE-VR-LINK] ENet disconnected but a link is still alive - keeping the session, waiting for the control channel to reconnect";
+              }
+              else {
+                BOOST_LOG(info) << "[VIPLE-CTRL-GRACE] ENet disconnected; links not usable but client PINGs still arriving (local egress choked?) - keeping the session up to "
+                                << ::bcast_guard::k_ctrl_ping_grace.count() << " ms for the control connection to come back";
+              }
+              {
+                auto ptslg = _peer_to_session.lock();
+                _peer_to_session->erase(session->control.peer);
+              }
+              enet_peer_reset(session->control.peer);
+              session->control.peer = nullptr;
+              abr_forget_enet_rtt(session);  // §ABR-RTT-STALE
+              session->pingTimeout = now_dc + (keep == ::bcast_guard::ctrl_keep_e::links ? std::chrono::milliseconds {5000} : ::bcast_guard::k_ctrl_ping_grace_step);
+              break;
             }
-            enet_peer_reset(session->control.peer);
-            session->control.peer = nullptr;
-            abr_forget_enet_rtt(session);  // §ABR-RTT-STALE
-            session->pingTimeout = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-            break;
           }
 #ifdef VIPLE_MPQUIC
           // §Q-SERVER-GRACE 2026-05-27: 若 QUIC multipath 仍有可用路徑，
@@ -4820,12 +4839,78 @@ namespace stream {
     // §ABR-ADAPT（審查）：VR 有控制器時舊 AIMD 的丟包降碼整個不走（> 8% 砍半會在無線空檔把碼率幾秒內打到底、和控制器的
     // RAMP 對砍）。塞車（延遲上升）或真的送不動由控制器自己降並進 HOLD；斷訊級（≥ 30%）仍照舊降，斷訊恢復邏輯靠它記下降碼前的值
     // §VR-ABR-WAN：外地線路連斷訊級也只由控制器降。舊 AIMD 直接砍半不經過它的等待時間，會和控制器剛降的那一刀疊在一起
+    // §VR-ABR-OUTAGE-ONECUT（2026-12-06 晚，P15 B1）：剛降過碼（1 秒內）的斷訊級視窗多半是同一次斷訊的缺包晚一步結算
+    // （ping-tick-residual 把 3 秒斷訊的缺包當成 500 ms 算，lossPct 500～586%），不再砍半；持續斷訊時每秒仍降一次
+    const bool vrOutageCutAgain = !fastBitrateChanged && session->vr && session->video.vrAbrFast && effectiveLoss > 0 && !session->video.vrAbrFast->remote() &&
+                                  lossPct >= vr::abr::k_outage_loss_pct && vr::abr::cut_recently(session->video.vrOutage, abrNow);
+    if (vrOutageCutAgain) {
+      BOOST_LOG(info) << "[VIPLE-ABR] VR outage-level window right after a cut (lossPct=" << std::format("{:.0f}", lossPct) << "%, src=" << src
+                      << "): same outage, not cutting again (applied " << applied << " kbps)";
+    }
     const bool vrRandomLoss = session->vr && session->video.vrAbrFast && effectiveLoss > 0 &&
-                              (session->video.vrAbrFast->remote() || !(lossPct >= vr::abr::k_outage_loss_pct));
+                              (session->video.vrAbrFast->remote() || !(lossPct >= vr::abr::k_outage_loss_pct) || vrOutageCutAgain);
+
+    // §VR-ABR-OUTAGE：斷訊後安靜 1 s、2 個乾淨視窗、影像確實在送達 → 直接拉回斷訊前的位元率（每次斷訊只拉一次）
+    // §VR-ABR-RESTORE-STEP：塞車事件只拉一階時，把實際拉到的值回報回去，事件先不要結束
+    // 呼叫時機：零丟包分支（控制器沒改碼率）與控制器往上加碼的那一輪（§VR-ABR-RESTORE-RAMP），都要是乾淨的視窗
+    bool vrRestoredNow = false;
+    const auto vrOutageClean = [&]() {
+        int restored = vr::abr::on_clean(session->video.vrOutage, target, maxBr, abrNow);
+        bool stepped = false;
+        // §ABR-RESTORE-STABLE（11-08）：只拉回到斷訊前穩定撐住 10 秒的碼率；允許時一併清掉斷訊連刀觸發的防振盪上限
+        if (restored > target && session->video.vrAbrFast) {
+          const int wanted = restored;
+          restored = session->video.vrAbrFast->on_outage_restored(wanted, abrNow, session->video.vrOutage.episode_start);
+          // 只有「×2 這一階、還沒到控制器願意給的值」才回報部分拉回。穩定值或上限把一步拉回夾得比斷訊前低，
+          // 仍是拉完：照 actual<want 回報會清掉 restored_at，兩個乾淨視窗後又要一次，沒有塞車的斷訊就不再是一步拉回。
+          // 控制器拒絕（回 0）或一次給完：不呼叫 note_restore，on_clean 已經設好的 restored_at 留著，和以前一樣。
+          if (restored > target && restored < wanted && session->video.vrAbrFast->restore_stepped_this_call()) {
+            stepped = true;
+            vr::abr::note_restore(session->video.vrOutage, restored, wanted);
+            BOOST_LOG(info) << "[VIPLE-ABR] VR link clean again: stepping " << target << " -> " << restored
+                            << " kbps toward " << wanted << " (congestion episode)";
+          } else if (restored <= target) {
+            // 分步後又降碼：每個事件只印一次，而且不要蓋掉下面那行舊的 not restoring（回歸在認那一行）
+            if (session->video.vrAbrFast->restore_deferred_this_call()) {
+              // §VR-ABR-RESTORE-DEFER（2026-12-06）：飽和降碼後的冷卻還沒過＝「還不行」。這次不算拉回過，冷卻過了下一個乾淨視窗再問；
+              // 以前這裡就把事件的拉回用掉了（外地實測：深砍到兩三成之後 37～81 秒才回到 15 Mbps）。每個事件只印一次
+              if (vr::abr::defer_restore(session->video.vrOutage)) {
+                BOOST_LOG(info) << "[VIPLE-ABR] VR link clean again: not restoring " << wanted << " kbps yet (saturated cut "
+                                << session->video.vrAbrFast->saturated_cooldown_left_ms(abrNow) << " ms of cooldown left, now " << target
+                                << "; asking again after it)";
+              }
+            } else if (session->video.vrAbrFast->restore_step_blocked_this_call()) {
+              if (session->video.vrAbrFast->take_restore_step_block_log()) {
+                BOOST_LOG(info) << "[VIPLE-ABR] VR link clean again: not restoring " << wanted
+                                << " kbps (a restore step in this congestion episode was followed by a cut)";
+              }
+            } else {
+              // stable before outage＝這次判斷用的穩定值（§VR-ABR-RESTORE-STABLE：事件開始時的值；沒有時是目前的值）
+              BOOST_LOG(info) << "[VIPLE-ABR] VR link clean again: not restoring " << wanted << " kbps (stable before outage="
+                              << session->video.vrAbrFast->restore_ref_kbps() << " kbps, now " << target << ")";
+            }
+          }
+        }
+        if (restored > target) {
+          if (!stepped) {
+            BOOST_LOG(info) << "[VIPLE-ABR] VR link clean again: restoring " << target << " -> " << restored << " kbps (pre-outage bitrate)";
+          }
+          target = restored;
+          vrRestoredNow = true;
+          session->video.bitrateZeroLossStreak = 0;
+        }
+    };
 
     if (fastBitrateChanged) {
       // §VR-ABR-FAST：本輪由反應式快速降碼率控制器主導 target
       session->video.bitrateZeroLossStreak = 0;
+      // §VR-ABR-RESTORE-RAMP（2026-12-06 晚，P15 C1／B1）：控制器往上加碼的那一輪也是乾淨視窗。區網回升每 0.5 秒加一次，
+      // 以前這一輪一律跳過 on_clean：延後（defer_restore）之後 75 秒沒再問（C1）；斷訊一結束就回升時要等回升停下來（B1 約 21 秒）
+      // 才問，那時穩定值已經是回升中途的值。條件和下面零丟包分支相同（沒有丟包、不是 LOSS 觸發的那一輪、沒有壅塞跡象）
+      if (session->vr && effectiveLoss == 0 && std::strcmp(src, "fast-loss") != 0 && !rttSevere && !quicCongested && !rttCongested &&
+          !repairHold && vr::abr::restore_clean_window(true, target > applied)) {
+        vrOutageClean();
+      }
     } else if (vrRandomLoss || (session->vr && std::strcmp(src, "fast-loss") == 0)) {
       // 不降、也不累積零丟包回升（VR 的回升由控制器的 RAMP 決定）。fast-loss（LOSS 回報觸發、lossCount 傳 0）也不能當成
       // 乾淨視窗：否則斷訊尾聲連著幾則「剛好 2 幀」的 LOSS 會被 on_clean 數成乾淨，提前拉回斷訊前的碼率（審查）
@@ -4962,51 +5047,9 @@ namespace stream {
       } else {
         session->video.bitrateZeroLossStreak++;
       }
-      // §VR-ABR-OUTAGE：斷訊後安靜 1 s、2 個乾淨視窗、影像確實在送達 → 直接拉回斷訊前的位元率（每次斷訊只拉一次）
-      // §VR-ABR-RESTORE-STEP：塞車事件只拉一階時，把實際拉到的值回報回去，事件先不要結束
+      // §VR-ABR-OUTAGE 拉回（內容在上面的 vrOutageClean）
       if (session->vr) {
-        int restored = vr::abr::on_clean(session->video.vrOutage, target, maxBr, abrNow);
-        bool stepped = false;
-        // §ABR-RESTORE-STABLE（11-08）：只拉回到斷訊前穩定撐住 10 秒的碼率；允許時一併清掉斷訊連刀觸發的防振盪上限
-        if (restored > target && session->video.vrAbrFast) {
-          const int wanted = restored;
-          restored = session->video.vrAbrFast->on_outage_restored(wanted, abrNow, session->video.vrOutage.episode_start);
-          // 只有「×2 這一階、還沒到控制器願意給的值」才回報部分拉回。穩定值或上限把一步拉回夾得比斷訊前低，
-          // 仍是拉完：照 actual<want 回報會清掉 restored_at，兩個乾淨視窗後又要一次，沒有塞車的斷訊就不再是一步拉回。
-          // 控制器拒絕（回 0）或一次給完：不呼叫 note_restore，on_clean 已經設好的 restored_at 留著，和以前一樣。
-          if (restored > target && restored < wanted && session->video.vrAbrFast->restore_stepped_this_call()) {
-            stepped = true;
-            vr::abr::note_restore(session->video.vrOutage, restored, wanted);
-            BOOST_LOG(info) << "[VIPLE-ABR] VR link clean again: stepping " << target << " -> " << restored
-                            << " kbps toward " << wanted << " (congestion episode)";
-          } else if (restored <= target) {
-            // 分步後又降碼：每個事件只印一次，而且不要蓋掉下面那行舊的 not restoring（回歸在認那一行）
-            if (session->video.vrAbrFast->restore_deferred_this_call()) {
-              // §VR-ABR-RESTORE-DEFER（2026-12-06）：飽和降碼後的冷卻還沒過＝「還不行」。這次不算拉回過，冷卻過了下一個乾淨視窗再問；
-              // 以前這裡就把事件的拉回用掉了（外地實測：深砍到兩三成之後 37～81 秒才回到 15 Mbps）。每個事件只印一次
-              if (vr::abr::defer_restore(session->video.vrOutage)) {
-                BOOST_LOG(info) << "[VIPLE-ABR] VR link clean again: not restoring " << wanted << " kbps yet (saturated cut "
-                                << session->video.vrAbrFast->saturated_cooldown_left_ms(abrNow) << " ms of cooldown left, now " << target
-                                << "; asking again after it)";
-              }
-            } else if (session->video.vrAbrFast->restore_step_blocked_this_call()) {
-              if (session->video.vrAbrFast->take_restore_step_block_log()) {
-                BOOST_LOG(info) << "[VIPLE-ABR] VR link clean again: not restoring " << wanted
-                                << " kbps (a restore step in this congestion episode was followed by a cut)";
-              }
-            } else {
-              BOOST_LOG(info) << "[VIPLE-ABR] VR link clean again: not restoring " << wanted << " kbps (stable before outage="
-                              << session->video.vrAbrFast->stable_kbps() << " kbps, now " << target << ")";
-            }
-          }
-        }
-        if (restored > target) {
-          if (!stepped) {
-            BOOST_LOG(info) << "[VIPLE-ABR] VR link clean again: restoring " << target << " -> " << restored << " kbps (pre-outage bitrate)";
-          }
-          target = restored;
-          session->video.bitrateZeroLossStreak = 0;
-        }
+        vrOutageClean();
       }
       // §LAT-2D（2026-11-05）：2D 延遲已經回到基線（多不到 20 ms）時加快回升：連 3 輪（1.5 s）就升，
       // 加幅取「上限 5%」與「目前 15%」較大者（乘法探頂）。限速 A/B 裡解除後要 33 s 才從 8 回到 37 Mbps；
@@ -5073,7 +5116,8 @@ namespace stream {
                         << " reason=" << session->video.vrAbrFast->last_reason()
                         << " from=" << applied << " to=" << target
                         << " state=" << session->video.vrAbrFast->state_str()
-                        << " by=" << (fastBitrateChanged ? "fast" : "aimd")
+                        // 控制器回升的那一輪被斷訊拉回蓋過（§VR-ABR-RESTORE-RAMP）時照舊印 aimd：斷訊拉回一向是 by=aimd
+                        << " by=" << (fastBitrateChanged && !vrRestoredNow ? "fast" : "aimd")
                         << " loss=" << lossCount << " staleDrops=" << staleDrops
                         << " in=" << elapsedMs << "ms src=" << src
                         // lossPct 的分母是照位元率估的影像封包數（不含 FEC），> 100 標成估計值（見下面 2D 那一行的說明）
@@ -6051,9 +6095,28 @@ namespace stream {
           // §S11-PING-ATOMIC-FIX：比較點需顯式 load——time_point 的
           // operator> 是 template，不會對 atomic 做隱式轉換推導。
           // §VR-LINK-GRACE：ENet 的 ping 沒到，但 VR 多連線還活著 → 每次延 5 s（連線全部失效後就照常逾時）
-          if (now > session->pingTimeout.load() && session->vrLinks && session->vrLinks->any_alive()) {
-            session->pingTimeout = now + std::chrono::seconds(5);
-            BOOST_LOG(info) << "[VIPLE-VR-LINK] control ping timeout suppressed - a link is still alive, extending 5 s";
+          // §CTRL-PING-GRACE（2026-12-06）：連線不可用、但 client 的 PING 還在進來 → 每次延 1 s，總長最多 k_ctrl_ping_grace（bcast_guard.h）
+          if (now > session->pingTimeout.load() && session->vrLinks) {
+            const bool links_alive = session->vrLinks->any_alive();
+            const bool pings = !links_alive && session->vrLinks->any_ping_within(::bcast_guard::k_ping_recent_ms);
+            const bool was_started = session->ctrlLossGrace.started();
+            const long long grace_ms = session->ctrlLossGrace.elapsed_ms(now);
+            const auto keep = session->ctrlLossGrace.step(links_alive, pings, now);
+            if (keep == ::bcast_guard::ctrl_keep_e::links) {
+              session->pingTimeout = now + std::chrono::seconds(5);
+              BOOST_LOG(info) << "[VIPLE-VR-LINK] control ping timeout suppressed - a link is still alive, extending 5 s";
+            }
+            else if (keep == ::bcast_guard::ctrl_keep_e::pings) {
+              session->pingTimeout = now + ::bcast_guard::k_ctrl_ping_grace_step;
+              if (!was_started) {
+                BOOST_LOG(info) << "[VIPLE-CTRL-GRACE] control ping timeout; links not usable but client PINGs still arriving - keeping the session up to "
+                                << ::bcast_guard::k_ctrl_ping_grace.count() << " ms";
+              }
+            }
+            else if (was_started) {
+              BOOST_LOG(info) << "[VIPLE-CTRL-GRACE] ending the session after " << grace_ms << " ms: "
+                              << (pings ? "control connection did not come back within the limit" : "client PINGs stopped");
+            }
           }
           if (now > session->pingTimeout.load()) {
 #ifdef VIPLE_MPQUIC

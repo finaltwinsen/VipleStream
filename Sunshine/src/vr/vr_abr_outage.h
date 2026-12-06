@@ -27,6 +27,9 @@
  * §VR-ABR-RESTORE-DEFER（2026-12-06）：控制器因為飽和降碼後的 6 秒冷卻而回 0 時，呼叫端改呼叫 defer_restore：
  * 這次不算拉回過，冷卻過了再問。以前這一次就把事件的拉回用掉，深砍之後只能慢慢爬（外地實測 37～81 秒才回到 15 Mbps）。
  *
+ * §VR-ABR-RESTORE-RAMP、§VR-ABR-OUTAGE-ONECUT（2026-12-06 晚，P15 實機）：控制器往上加碼的那一輪也算乾淨視窗
+ * （restore_clean_window）；剛降過碼 1 秒內的斷訊級視窗不再砍半（cut_recently）。
+ *
  * 純函式、不碰 session／log，可單元測試；呼叫端（stream.cpp）持 abrMutex 呼叫並負責記 log。
  */
 #pragma once
@@ -173,6 +176,22 @@ namespace vr::abr {
     s.restored_at = {};
     s.clean_windows = 0;
     return ++s.deferrals == 1;
+  }
+
+  /// §VR-ABR-RESTORE-RAMP（2026-12-06 晚）：這一輪能不能當成拉回用的乾淨視窗（丟包、壅塞等其他條件由呼叫端另外看）。
+  /// controller_changed＝碼率控制器這一輪改了碼率；controller_ramped＝改的方向是往上（一般回升）。
+  /// 以前控制器有改碼率的那一輪一律不算，但區網回升每 0.5 秒加一次：延後（defer_restore）或斷訊一結束就開始回升時，
+  /// 兩個乾淨視窗永遠湊不到（P15 C1：延後後 75 秒沒再問；B1：回升停下來的 21 秒後才問，穩定值已經是回升中途的值）。
+  /// 控制器往上加＝它也認為這一輪是乾淨的，要算；降碼那一輪不算。
+  inline bool restore_clean_window(bool controller_changed, bool controller_ramped) {
+    return !controller_changed || controller_ramped;
+  }
+
+  /// §VR-ABR-OUTAGE-ONECUT（2026-12-06 晚）：剛降過碼（k_recent_cut 以內）。斷訊級的視窗（≥ k_outage_loss_pct）在這段時間內
+  /// 不再由舊 AIMD 砍半：多半是同一次斷訊的缺包晚一步才結算（P15 B1：斷訊結束後控制器先 −25%，0.6 秒後
+  /// ping-tick-residual 把 3 秒斷訊的缺包當成 500 ms 算出 500～586% 又砍半）。持續斷訊時每秒仍會砍一次。
+  inline bool cut_recently(const outage_state_t &s, steady::time_point now) {
+    return s.last_cut_at != steady::time_point {} && now >= s.last_cut_at && now - s.last_cut_at <= k_recent_cut;
   }
 
 }  // namespace vr::abr

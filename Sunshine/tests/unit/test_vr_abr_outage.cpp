@@ -190,3 +190,41 @@ TEST_F(AbrOutageTest, EpisodeStartIsSetWhenStartedAndClearedWhenEnded) {
   EXPECT_EQ(s.ref_kbps, 0);
   EXPECT_EQ(s.episode_start, abr::steady::time_point {});
 }
+
+// §VR-ABR-RESTORE-RAMP（2026-12-06 晚，P15 C1）：區網回升每 0.5 秒加一次碼。以前控制器有改碼率的那一輪一律不算乾淨，
+// 延後（defer_restore）之後兩個乾淨視窗永遠湊不到，75 秒內沒有再問。往上加的那一輪要算，降碼的那一輪不算
+TEST_F(AbrOutageTest, ControllerRampRoundsCountAsCleanWindows) {
+  EXPECT_TRUE(abr::restore_clean_window(false, false));  // 控制器沒動：照舊算
+  EXPECT_TRUE(abr::restore_clean_window(true, true));    // 控制器往上加：算
+  EXPECT_FALSE(abr::restore_clean_window(true, false));  // 控制器降碼：不算
+  // C1 的形狀：延後之後每一輪都是回升。照新規則每輪都交給 on_clean，1 秒內就再要一次
+  abr::on_outage(s, 75000, t0);
+  int target = 2344;
+  abr::on_clean(s, target, kMax, t0 + 1500ms);
+  ASSERT_EQ(abr::on_clean(s, target, kMax, t0 + 2000ms), 75000);
+  abr::defer_restore(s);  // 控制器還在飽和降碼後的冷卻裡
+  int asked = 0;
+  for (auto t = t0 + 2500ms; t <= t0 + 77s; t += 500ms) {
+    target = target * 102 / 100;  // 每輪回升 2%
+    if (!abr::restore_clean_window(true, true)) {
+      continue;
+    }
+    if (abr::on_clean(s, target, kMax, t) > target) {
+      ++asked;
+      abr::defer_restore(s);  // 一直延後也要一直問
+    }
+  }
+  EXPECT_GE(asked, 20);
+}
+
+// §VR-ABR-OUTAGE-ONECUT（2026-12-06 晚，P15 B1）：斷訊結束時控制器先降一刀（note_cut），0.6 秒後斷訊期間的缺包才結算成
+// 一個 500～586% 的視窗；那個視窗不可以再砍半。超過 1 秒（斷訊還在持續）照舊可以降
+TEST_F(AbrOutageTest, OutageLevelWindowRightAfterACutIsTheSameOutage) {
+  EXPECT_FALSE(abr::cut_recently(s, t0));  // 沒降過
+  abr::note_cut(s, 75000, t0);
+  EXPECT_EQ(abr::on_outage(s, 56250, t0), abr::outage_e::started);
+  EXPECT_EQ(s.ref_kbps, 75000);
+  EXPECT_TRUE(abr::cut_recently(s, t0 + 635ms));   // B1：ping-tick-residual
+  EXPECT_TRUE(abr::cut_recently(s, t0 + 1000ms));
+  EXPECT_FALSE(abr::cut_recently(s, t0 + 1001ms));  // 持續斷訊：每秒還是可以降一次
+}
