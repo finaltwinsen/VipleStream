@@ -162,6 +162,16 @@ namespace platf::linux_vr {
     s.flags = session.layer_capture ? ipc::kSessionLayerCapture : 0u;
     s.region_bytes = ipc::kRegionBytes;
     s.server_pid = (uint32_t) ::getpid();
+    s.steam_appid = session.steam_appid;
+    if (hello.role == (uint32_t) ipc::Role::Layer || hello.role == (uint32_t) ipc::Role::Tool) {
+      if (session.steam_appid != 0 && hello.steam_appid != session.steam_appid) {
+        // 不是這一場的遊戲（使用者別的 Vulkan 程式、Steam 自己）：直通
+        s.layer_mode = (uint32_t) ipc::LayerMode::Off;
+      } else if (session.layer_mode != ipc::LayerMode::Off && !session.layer_profile.empty() &&
+                 session.layer_profile.size() <= ipc::kLayerProfileMax) {
+        s.flags |= ipc::kSessionLayerProfile;
+      }
+    }
     ipc::copy_str(s.build, sizeof(s.build), server_build());
     ipc::copy_str(s.capture_name, sizeof(s.capture_name), capture_name.c_str());
     // runtime 才拿 region；layer／工具只要參數
@@ -287,9 +297,13 @@ namespace platf::linux_vr {
         return false;
       }
       ipc::Session s;
+      std::string profile;
       {
         std::lock_guard lk(mu);
         s = make_reply(hello, session, generation, opt.region_fd, opt.capture_name);
+        if (s.flags & ipc::kSessionLayerProfile) {
+          profile = session.layer_profile;
+        }
       }
       int out[ipc::kRegionCount];
       int nout = 0;
@@ -302,6 +316,13 @@ namespace platf::linux_vr {
         BOOST_LOG(warning) << "[VIPLE-VR-IPC] send session to pid=" << c.pid << " failed: " << std::strerror(errno);
         return false;
       }
+      if (s.flags & ipc::kSessionLayerProfile) {
+        ipc::LayerProfile lp;
+        if (!ipc::make_layer_profile(profile, lp) || !ipc::send_msg(c.fd, &lp, sizeof(lp), nullptr, 0)) {
+          BOOST_LOG(warning) << "[VIPLE-VR-IPC] send layer profile to pid=" << c.pid << " failed: " << std::strerror(errno);
+          return false;
+        }
+      }
       c.greeted = true;
       {
         std::lock_guard lk(mu);
@@ -310,6 +331,8 @@ namespace platf::linux_vr {
       BOOST_LOG(info) << "[VIPLE-VR-IPC] " << role_name(hello.role) << " pid=" << hello.pid << " (peer pid=" << c.pid << ") appid=" << hello.steam_appid
                       << " build=" << ipc::field_str(hello.build, sizeof(hello.build)) << " -> gen=" << s.generation << " eye=" << s.eye_width << "x" << s.eye_height
                       << " hz=" << s.hz_milli / 1000.0 << " layer=" << mode_name(s.layer_mode) << " layer_capture=" << ((s.flags & ipc::kSessionLayerCapture) ? 1 : 0)
+                      << " profile=" << profile.size() << "B"
+                      << ((session.steam_appid != 0 && hello.steam_appid != session.steam_appid && hello.role != (uint32_t) ipc::Role::Runtime) ? " (not this session's game)" : "")
                       << " regions=0x" << std::hex << s.region_mask << std::dec;
       return true;
     }
@@ -470,6 +493,7 @@ namespace platf::linux_vr {
     g_server = server;
     BOOST_LOG(info) << "[VIPLE-VR-IPC] armed @" << opt.name << " gen=" << g_generation << " eye=" << session.eye_width << "x" << session.eye_height
                     << " hz=" << session.hz_milli / 1000.0 << " layer=" << mode_name((uint32_t) session.layer_mode) << " layer_capture=" << (session.layer_capture ? 1 : 0)
+                    << " appid=" << session.steam_appid << " layer_profile=" << session.layer_profile.size() << "B"
                     << " capture=@" << opt.capture_name << " regions=" << (opt.region_fd[0] >= 0) << (opt.region_fd[1] >= 0) << (opt.region_fd[2] >= 0);
   }
 

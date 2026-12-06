@@ -8,6 +8,7 @@
  */
 #include "src/platform/linux/vr_linux_capture.h"
 #include "src/platform/linux/vr_linux_ipc.h"
+#include "src/vr/vr_dualgpu_profiles.h"
 #include "tools/linux_vr/common/viple_vr_ipc.h"
 #include "viple_xr_ipc_client.h"
 #include "viple_xr_proto.h"
@@ -253,7 +254,139 @@ TEST(IpcHandshake, LayerGetsParametersOnly) {
   EXPECT_EQ(r.session.region_mask, 0u);
   EXPECT_EQ(r.region_fd[0], -1);
   EXPECT_EQ(r.session.layer_mode, (uint32_t) ipc::LayerMode::Dual);
+  // 沒有設定就不送第二則
+  EXPECT_EQ(r.session.flags & ipc::kSessionLayerProfile, 0u);
+  EXPECT_TRUE(r.layer_profile.empty());
   close(fd);
+}
+
+// ── §VR-DUALGPU：layer 設定與遊戲過濾 ──────────────────────────────────
+
+TEST(IpcProto, LayerProfileRoundTrip) {
+  ipc::LayerProfile m;
+  ASSERT_TRUE(ipc::make_layer_profile("A=1\nB=two\n", m));
+  std::string text;
+  ASSERT_EQ(ipc::decode_layer_profile(&m, sizeof(m), text), ipc::Decode::Ok);
+  EXPECT_EQ(text, "A=1\nB=two\n");
+  // 太長不截斷、直接拒絕
+  EXPECT_FALSE(ipc::make_layer_profile(std::string(ipc::kLayerProfileMax + 1, 'x'), m));
+  // len 超過上限＝壞訊息
+  ASSERT_TRUE(ipc::make_layer_profile("A=1", m));
+  m.len = ipc::kLayerProfileMax + 1;
+  EXPECT_EQ(ipc::decode_layer_profile(&m, sizeof(m), text), ipc::Decode::BadSize);
+
+  std::string v;
+  const std::string t = "VIPLE_MIRROR_MP=1\nVIPLE_MIRROR_MPLOG=2000:1\nVIPLE_MIRROR_SPLIT=viewport";
+  EXPECT_TRUE(ipc::profile_get(t, "VIPLE_MIRROR_MP", &v));
+  EXPECT_EQ(v, "1");  // 不會被前綴相同的 MPLOG 誤認
+  EXPECT_TRUE(ipc::profile_get(t, "VIPLE_MIRROR_SPLIT", &v));
+  EXPECT_EQ(v, "viewport");  // 最後一行沒有換行也找得到
+  EXPECT_FALSE(ipc::profile_get(t, "VIPLE_MIRROR", &v));
+  EXPECT_FALSE(ipc::profile_get(t, "VIPLE_MIRROR_OUT", &v));
+}
+
+TEST(IpcProto, ReplyGatesLayerByAppid) {
+  const int fds[ipc::kRegionCount] = {10, 11, 12};
+  ipc_session_t s = sample_session();
+  s.steam_appid = 488310;
+  s.layer_profile = "VIPLE_MIRROR_SPLIT=viewport\n";
+
+  // 這一場的遊戲：照場次的模式、帶設定
+  const ipc::Session game = ControlServer::make_reply(ipc::make_hello(ipc::Role::Layer, 1, 488310, ""), s, 1, fds, "x");
+  EXPECT_EQ(game.layer_mode, (uint32_t) ipc::LayerMode::Dual);
+  EXPECT_EQ(game.flags & ipc::kSessionLayerProfile, ipc::kSessionLayerProfile);
+  EXPECT_EQ(game.steam_appid, 488310u);
+
+  // 別的程式（沒有 SteamAppId、或別款遊戲）：直通、不帶設定
+  for (uint32_t other : {0u, 494150u}) {
+    const ipc::Session o = ControlServer::make_reply(ipc::make_hello(ipc::Role::Layer, 1, other, ""), s, 1, fds, "x");
+    EXPECT_EQ(o.layer_mode, (uint32_t) ipc::LayerMode::Off) << other;
+    EXPECT_EQ(o.flags & ipc::kSessionLayerProfile, 0u) << other;
+  }
+
+  // runtime 不受遊戲過濾影響、也不拿設定
+  const ipc::Session rt = ControlServer::make_reply(ipc::make_hello(ipc::Role::Runtime, 1, 0, ""), s, 1, fds, "x");
+  EXPECT_EQ(rt.layer_mode, (uint32_t) ipc::LayerMode::Dual);
+  EXPECT_EQ(rt.flags & ipc::kSessionLayerProfile, 0u);
+
+  // 場次不限定遊戲（appid 0）：照舊
+  s.steam_appid = 0;
+  EXPECT_EQ(ControlServer::make_reply(ipc::make_hello(ipc::Role::Layer, 1, 123, ""), s, 1, fds, "x").layer_mode, (uint32_t) ipc::LayerMode::Dual);
+
+  // 這一場不分眼：不帶設定
+  s.layer_mode = ipc::LayerMode::Off;
+  EXPECT_EQ(ControlServer::make_reply(ipc::make_hello(ipc::Role::Layer, 1, 123, ""), s, 1, fds, "x").flags & ipc::kSessionLayerProfile, 0u);
+}
+
+TEST(IpcHandshake, LayerGetsGameProfile) {
+  Regions regions;
+  const std::string name = unique_name("prof");
+  ipc_session_t s = sample_session();
+  s.steam_appid = 488310;
+  s.layer_profile = vr::dualgpu::layer_profile(488310);
+  ASSERT_FALSE(s.layer_profile.empty());
+  ControlServer server;
+  ASSERT_TRUE(server.start(options_for(name, regions), s, 2)) << server.last_error();
+
+  const int fd = ipc::connect_abstract(name, getuid());
+  ASSERT_GE(fd, 0);
+  ipc::HandshakeResult r = ipc::handshake(fd, ipc::make_hello(ipc::Role::Layer, 1, 488310, ""));
+  ASSERT_TRUE(r.ok) << r.error;
+  EXPECT_EQ(r.layer_profile, s.layer_profile);
+  std::string v;
+  EXPECT_TRUE(ipc::profile_get(r.layer_profile, "VIPLE_MIRROR_SPLIT", &v));
+  EXPECT_EQ(v, "viewport");
+  close(fd);
+
+  // 別的程式：直通、沒有設定
+  const int fd2 = ipc::connect_abstract(name, getuid());
+  ASSERT_GE(fd2, 0);
+  ipc::HandshakeResult o = ipc::handshake(fd2, ipc::make_hello(ipc::Role::Layer, 1, 0, ""));
+  ASSERT_TRUE(o.ok) << o.error;
+  EXPECT_EQ(o.session.layer_mode, (uint32_t) ipc::LayerMode::Off);
+  EXPECT_TRUE(o.layer_profile.empty());
+  close(fd2);
+
+  // runtime 照樣拿到三個 region，沒有多收一則
+  const int fd3 = ipc::connect_abstract(name, getuid());
+  ASSERT_GE(fd3, 0);
+  ipc::HandshakeResult rt = ipc::handshake(fd3, ipc::make_hello(ipc::Role::Runtime, 1, 488310, ""));
+  ASSERT_TRUE(rt.ok) << rt.error;
+  EXPECT_TRUE(rt.layer_profile.empty());
+  for (int f : rt.region_fd) {
+    EXPECT_GE(f, 0);
+    if (f >= 0) close(f);
+  }
+  close(fd3);
+}
+
+TEST(DualGpuProfiles, Whitelist) {
+  using namespace vr::dualgpu;
+  EXPECT_EQ(find(0), nullptr);
+  EXPECT_EQ(find(1), nullptr);
+  EXPECT_TRUE(layer_profile(1).empty());
+  for (const profile_t &p : kProfiles) {
+    const std::string t = layer_profile(p.steam_appid);
+    std::string v;
+    // 共同設定一定在
+    EXPECT_TRUE(ipc::profile_get(t, "VIPLE_MIRROR_SPLIT", &v)) << p.name;
+    EXPECT_EQ(v, "viewport");
+    EXPECT_TRUE(ipc::profile_get(t, "VIPLE_MIRROR_PROTO", &v)) << p.name;
+    EXPECT_EQ(v, "vxr1x2");
+    // 放得進一則訊息
+    EXPECT_LE(t.size(), (size_t) ipc::kLayerProfileMax) << p.name;
+    // 顯示記憶體三項每款都明確寫（layer 沒設＝開）；開 LAZY 的一定要 BDA_DIFF=ignore
+    for (const char *k : {"VIPLE_MIRROR_VRAM_SPECTATOR", "VIPLE_MIRROR_VRAM_LAZY", "VIPLE_MIRROR_VRAM_MINHEAP"}) {
+      EXPECT_TRUE(ipc::profile_get(t, k, &v)) << p.name << " " << k;
+    }
+    ipc::profile_get(t, "VIPLE_MIRROR_VRAM_LAZY", &v);
+    if (v != "0") {
+      EXPECT_TRUE(ipc::profile_get(t, "VIPLE_MIRROR_BDA_DIFF", &v)) << p.name;
+      EXPECT_EQ(v, "ignore") << p.name;
+    }
+  }
+  EXPECT_NE(find(488310), nullptr);
+  EXPECT_STREQ(find(488310)->verified, "worn");
 }
 
 TEST(IpcHandshake, VersionMismatchFailsExplicitly) {

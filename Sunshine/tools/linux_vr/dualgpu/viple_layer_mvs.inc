@@ -18,13 +18,13 @@
 // VIPLE_MIRROR_MVS：沒設＝分眼（MP=1 時；不做逐筆統計）、0＝關、1＝只統計不分眼、2＝分眼＋逐筆統計
 void mvs_env() {
   if (g_mvs.on >= 0) return;
-  const char *e = getenv("VIPLE_MIRROR_MVS");
-  const char *d = getenv("VIPLE_MIRROR_MVS_DUMP");
+  const char *e = vcfg("VIPLE_MIRROR_MVS");
+  const char *d = vcfg("VIPLE_MIRROR_MVS_DUMP");
   if (d && d[0]) g_mvs.dump_dir = d;
   int on = 0, split = 1;
   if (e && e[0]) on = (e[0] == '1' || e[0] == '2') ? 1 : 0, split = e[0] == '2' ? 1 : 0;
   if (mp_mode() != 1) split = 0;
-  if (const char *x = getenv("VIPLE_MIRROR_MVS_EYEDUMP")) {
+  if (const char *x = vcfg("VIPLE_MIRROR_MVS_EYEDUMP")) {
     char dir[512] = "";
     unsigned long long a = 0, b = 0;
     if (sscanf(x, "%511[^:]:%llu:%llu", dir, &a, &b) == 3) g_mvs.eyedump_dir = dir, g_mvs.eyedump_from = a, g_mvs.eyedump_n = b;

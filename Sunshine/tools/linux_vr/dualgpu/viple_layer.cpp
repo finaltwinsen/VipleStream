@@ -77,6 +77,7 @@
 #include "../runtime/viple_eye_state.h"
 #include "viple_dual_proto.h"
 #include "../runtime/viple_xr_proto.h"
+#include "../common/viple_vr_ipc.h"
 
 extern "C" VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL VK_LAYER_VIPLE_dualgpuGetInstanceProcAddr(VkInstance inst, const char *name);
 
@@ -103,6 +104,8 @@ namespace {
     logf(buf);
   }
 
+#include "viple_layer_cfg.inc"
+
   // ---- B8e：卡住時看誰停在哪個 Vulkan 呼叫 ----
   // VIPLE_MIRROR_TRACE=1 時，每個 hook 進入／離開各印一行（有上限），並開一條看門狗緒：
   // 某個 hook 超過 20 秒沒離開，就印出 hook 編號、階段號，以及行程內每條緒的 state／wchan。
@@ -116,7 +119,7 @@ namespace {
   bool b8e_on() {
     static int on = -1;
     if (on < 0) {
-      const char *e = getenv("VIPLE_MIRROR_TRACE");
+      const char *e = vcfg("VIPLE_MIRROR_TRACE");
       on = (e && e[0] == '1') ? 1 : 0;
     }
     return on != 0;
@@ -1732,6 +1735,18 @@ namespace {
   }
 
   int connect_one(const char *name) {
+    // §VR-DUALGPU：server 給了 abstract 擷取名稱（Steam 開的遊戲在容器裡，看不到 server 的 $XDG_RUNTIME_DIR）就直接連它
+    const LayerCfg &cfg = layer_cfg();
+    if (cfg.ipc && !cfg.capture_name.empty() && std::strcmp(name, viple_xr::kSocketName) == 0) {
+      std::string err;
+      for (int i = 0; i < 50; i++) {
+        int fd = viple_vr_ipc::connect_abstract(cfg.capture_name, getuid(), &err);
+        if (fd >= 0) return fd;
+        timespec ts {0, 20 * 1000 * 1000};
+        nanosleep(&ts, nullptr);
+      }
+      logfmt("擷取 socket @%s 連不上（%s），改試路徑式", cfg.capture_name.c_str(), err.c_str());
+    }
     const char *xdg = getenv("XDG_RUNTIME_DIR");
     sockaddr_un addr {};
     addr.sun_family = AF_UNIX;
@@ -2162,7 +2177,7 @@ namespace {
     if (g.dev_b || g.b_failed || g.creating_b) return;
     // 多 pass 立體：只有遊戲的繪圖裝置（DXVK）要第二張卡。xrizer 為了問 runtime 而開的暫時裝置開完就關，
     // 在遊戲裝置已經在第二張卡上錄製的同時開關另一個第二張卡的裝置，啟動時會卡死在驅動裡。
-    const char *mp_eng = getenv("VIPLE_MIRROR_MP_ENGINE");  // 測試程式用：另外指定一個要建第二張卡的 engine 名稱
+    const char *mp_eng = vcfg("VIPLE_MIRROR_MP_ENGINE");  // 測試程式用：另外指定一個要建第二張卡的 engine 名稱
     if (mp_mode() && g.engine != "DXVK" && !(mp_eng && g.engine == mp_eng)) {
       g.b_failed = true;
       logfmt("裝置 #%d：不是遊戲的繪圖裝置（engine='%s'），不建 GPU B、單卡直通", g.devno, g.engine.c_str());
@@ -2397,6 +2412,7 @@ namespace {
       if (ci->pApplicationInfo->pEngineName) in.engine = ci->pApplicationInfo->pEngineName;
     }
     logfmt("vkCreateInstance app='%s' engine='%s' layer_create=%d", in.app.c_str(), in.engine.c_str(), in.create ? 1 : 0);
+    log_cfg_once();
     std::lock_guard lk(g_reg_mu);
     g_insts[disp_key(*out)] = in;
     g_last_inst = in;
@@ -2424,7 +2440,7 @@ namespace {
   };
   bool want_split_env() {
     static const bool on = [] {
-      const char *e = getenv("VIPLE_MIRROR_SPLIT");
+      const char *e = vcfg("VIPLE_MIRROR_SPLIT");
       return e && std::strcmp(e, "viewport") == 0;
     }();
     return on;
@@ -2638,6 +2654,10 @@ namespace {
     } else {
       logf("警告：沒有可當 GPU B 的另一張卡");
     }
+    // 給 OpenXR runtime 問的狀態：分眼設定成立而且有第二張卡＝交給 layer 擷取；否則 runtime 自己擷取並排
+    if (!g.split_viewport && !g.split_eye) set_dual_state(viple_vr_ipc::LayerState::DualDeclined, "no split settings (pass-through)");
+    else if (idx_b < 0) set_dual_state(viple_vr_ipc::LayerState::DualDeclined, "no second GPU");
+    else set_dual_state(viple_vr_ipc::LayerState::DualReady, g.name_b);
     g.qfam_b = g.qfam_a;
     g.qprops_b.clear();
     auto qf = (PFN_vkGetPhysicalDeviceQueueFamilyProperties) g.next_gipa(g.instance, "vkGetPhysicalDeviceQueueFamilyProperties");
@@ -3516,7 +3536,7 @@ namespace {
         // VIPLE_MIRROR_IMG_BDA=drain：先把第二張卡延後的釋放做完再要（實測沒有用，仍會當）；=raw：舊行為（重現用）。
         const bool img_only = ex.has_ded && ex.ded.image && !ex.ded.buffer;
         static const int img_bda = [] {
-          const char *e = getenv("VIPLE_MIRROR_IMG_BDA");
+          const char *e = vcfg("VIPLE_MIRROR_IMG_BDA");
           return !e ? 1 : (e[0] == 'd' ? 0 : (e[0] == 'r' ? 2 : 1));
         }();
         if (img_only && moc.opaqueCaptureAddress && img_bda == 0) {
@@ -3592,7 +3612,7 @@ namespace {
     // 所以這裡只在鎖裡把表清掉，真正的釋放（影子、兩張卡的驅動呼叫）全部交給背景執行緒 viple-free。
     // handle 在驅動真的釋放之前不會被重用，表裡已經沒有它，鎖外這段沒有人找得到。
     // VIPLE_MIRROR_FREE_IN_LOCK=1＝舊行為（全部在呼叫的執行緒上、拿著鎖做；對照用）。
-    static const bool in_lock = [] { const char *e = getenv("VIPLE_MIRROR_FREE_IN_LOCK"); return e && e[0] == '1'; }();
+    static const bool in_lock = [] { const char *e = vcfg("VIPLE_MIRROR_FREE_IN_LOCK"); return e && e[0] == '1'; }();
     const bool tm = slow_ms_cfg() > 0;
     const uint64_t t0 = tm ? now_ns() : 0;
     uint64_t t1 = 0, fsz = 0;
@@ -4192,7 +4212,7 @@ namespace {
   void init_vary() {
     if (g.vary_inited) return;
     g.vary_inited = true;
-    const char *e = getenv("VIPLE_MIRROR_VARY_LOAD");
+    const char *e = vcfg("VIPLE_MIRROR_VARY_LOAD");
     if (!e || !e[0]) return;
     unsigned lo = 64, hi = 640;
     if (std::sscanf(e, "%u:%u", &lo, &hi) == 2 && hi > lo) {
@@ -5320,6 +5340,11 @@ extern "C" {
 
   __attribute__((visibility("default"))) VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL VK_LAYER_VIPLE_dualgpuGetDeviceProcAddr(VkDevice dev, const char *name) {
     return GetDeviceProcAddr(dev, name);
+  }
+
+  // §VR-DUALGPU：OpenXR runtime 在 xrCreateSession 問（viple_vr_ipc::query_dual_layer）
+  __attribute__((visibility("default"))) uint32_t viple_dualgpu_layer_state(void) {
+    return g_dual_state.load(std::memory_order_acquire);
   }
 
   __attribute__((visibility("default"))) VKAPI_ATTR VkResult VKAPI_CALL vkNegotiateLoaderLayerInterfaceVersion(VkNegotiateLayerInterface *v) {

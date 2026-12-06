@@ -30,6 +30,11 @@ namespace platf::linux_vr {
     uint32_t hz_milli = 0;
     viple_vr_ipc::LayerMode layer_mode = viple_vr_ipc::LayerMode::Off;
     bool layer_capture = false;  ///< layer 分眼成立時由 layer 擷取
+    /// 這一場的遊戲（0＝不限定）。不是 0 時，Hello 的 SteamAppId 對不上的 layer 一律拿到 Off（場次期間 implicit layer
+    /// 也會載進使用者別的 Vulkan 程式）
+    uint32_t steam_appid = 0;
+    /// layer_mode 不是 Off 時下發給 layer 的設定（KEY=VALUE，vr/vr_dualgpu_profiles.h）；空＝不送
+    std::string layer_profile;
   };
 
   /// 三個共享區之一的對映（server 端讀寫用）。建不出來回 nullptr（之後每次呼叫都會再試）。

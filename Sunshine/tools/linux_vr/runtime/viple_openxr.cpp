@@ -304,22 +304,6 @@ namespace {
   // 雙卡 layer 經 viple_vr_layer_report() 回報的狀態（viple_vr_ipc::LayerState）
   std::atomic<uint32_t> g_layer_state {0};
 
-  // 雙卡 layer 有沒有載入這個行程（implicit layer 由 Vulkan loader 在 vkCreateInstance 載入，比 xrCreateSession 早）
-  bool dual_layer_loaded() {
-    bool found = false;
-    dl_iterate_phdr(
-      [](dl_phdr_info *pi, size_t, void *p) -> int {
-        const char *name = pi->dlpi_name ? pi->dlpi_name : "";
-        const char *slash = strrchr(name, '/');
-        if (strstr(slash ? slash + 1 : name, "libVkLayer_viple_dualgpu")) {
-          *(bool *) p = true;
-          return 1;
-        }
-        return 0;
-      },
-      &found);
-    return found;
-  }
 
   std::string xdg_viple_dir() {
     const char *xdg = getenv("XDG_RUNTIME_DIR");
@@ -1229,8 +1213,10 @@ namespace {
     logf("xrCreateSession gpu='%s' qfi=%u", props.deviceName, s->queue_family);
     if (inst->cfg.ipc) {
       // §VR-IPC：server 要一卡一眼時，layer 真的在這個行程、而且沒有回報「不分眼」才交給它擷取；否則自己擷取並排
-      const bool loaded = dual_layer_loaded();
-      const uint32_t ls = g_layer_state.load(std::memory_order_acquire);
+      // layer 自己的狀態（新版 layer 匯出查詢函式）優先；舊版只能看有沒有載入、或它主動回報的
+      uint32_t queried = (uint32_t) viple_vr_ipc::LayerState::Unknown;
+      const bool loaded = viple_vr_ipc::query_dual_layer(&queried);
+      const uint32_t ls = queried != (uint32_t) viple_vr_ipc::LayerState::Unknown ? queried : g_layer_state.load(std::memory_order_acquire);
       inst->cfg.layer_capture = inst->cfg.layer_capture_wanted && ls != (uint32_t) viple_vr_ipc::LayerState::DualDeclined &&
                                 (loaded || ls == (uint32_t) viple_vr_ipc::LayerState::DualReady);
       logf("layer_capture=%d (server layer_mode=%u wanted=%d, dual layer loaded=%d, layer state=%u)", inst->cfg.layer_capture ? 1 : 0, inst->cfg.layer_mode,

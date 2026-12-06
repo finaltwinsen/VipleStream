@@ -13,7 +13,11 @@
 // 握手（每則訊息一個 packet，主機位元組序；兩端在同一台機器）：
 //   遊戲行程 → server：Hello{role, pid, SteamAppId, build}
 //   server → 遊戲行程：Session{status, 場次參數, layer 模式, region_mask} ＋ SCM_RIGHTS 帶 region_mask 裡每個 region 的 memfd（照編號由小到大）
+//   （只給 layer／工具）Session.flags 有 kSessionLayerProfile 時，緊接著再送一則 LayerProfile：這一場這款遊戲的 layer 設定
+//   （每行 KEY=VALUE，鍵名就是開發用的 VIPLE_MIRROR_* 環境變數名稱）。舊版 layer 不認得這個旗標，不讀第二則也不受影響。
 //   之後連線保持開著（server 以此知道 runtime 還活著；之後的 layer 回報也走這條），目前沒有其他訊息。
+// 誰是這一場的遊戲：場次期間 layer 以 implicit layer 載進使用者每一個 Vulkan 程式。Session.steam_appid 不是 0 時，
+//   Hello.steam_appid 對不上的 layer 一律拿到 layer_mode=Off（直通、不建第二張卡）。
 // 版本：Header 的 magic、version 兩欄永遠不搬家。version 不同＝不相容：server 回 status=VersionMismatch（不帶 fd）並記 log，
 // runtime 看到也記 log 並讓 xrCreateInstance／xrGetSystem 明確失敗（不默默退回路徑式，免得接上別的 server 的檔案）。
 //
@@ -53,7 +57,8 @@ namespace viple_vr_ipc {
   enum class MsgType : uint16_t {
     Hello = 1,
     Session = 2,
-    // 3 以後保留給 layer 回報（DUAL_READY／DUAL_DECLINED／DUAL_DEGRADED，見 docs/specs/linux_vr_backend_v2.md §3.6）
+    LayerProfile = 3,  ///< server → layer：Session 之後，flags 有 kSessionLayerProfile 才送
+    // 4 以後保留給 layer 回報（DUAL_READY／DUAL_DECLINED／DUAL_DEGRADED，見 docs/specs/linux_vr_backend_v2.md §3.6）
   };
 
   enum class Role : uint32_t {
@@ -88,6 +93,7 @@ namespace viple_vr_ipc {
 
   /// Session.flags
   inline constexpr uint32_t kSessionLayerCapture = 1u;  ///< layer 分眼成立時由 layer 擷取（runtime 不自己擷取）
+  inline constexpr uint32_t kSessionLayerProfile = 2u;  ///< Session 之後緊接著一則 LayerProfile（只給 layer／工具）
 
   struct Header {
     uint32_t magic;
@@ -118,12 +124,23 @@ namespace viple_vr_ipc {
     uint32_t region_mask;  ///< 這則訊息帶了哪些 region 的 fd（bit n＝Region n）
     uint32_t region_bytes;  ///< 每個 region 的大小（kRegionBytes）
     uint32_t server_pid;
-    uint32_t reserved0;
+    uint32_t steam_appid;  ///< 這一場的遊戲（0＝不限定）；舊版 server 這一欄是保留的 0
     uint32_t reserved1;
     char build[32];
     char capture_name[64];  ///< 擷取 socket 的 abstract 名稱（不含開頭的 '\0'）；空＝這個 server 沒有 abstract 擷取
   };
 
+  /// layer 設定的文字長度上限（不含結尾的 NUL）
+  inline constexpr uint32_t kLayerProfileMax = 1000;
+
+  struct LayerProfile {
+    Header h;
+    uint32_t len;  ///< text 的有效 bytes
+    uint32_t reserved;
+    char text[kLayerProfileMax];  ///< 每行 KEY=VALUE（換行分隔），不保證有結尾的 NUL
+  };
+
+  static_assert(sizeof(LayerProfile) == 1024, "LayerProfile 是 1024 bytes");
   static_assert(sizeof(Header) == 16, "Header 是 16 bytes，magic／version 的位置永遠不變");
   static_assert(offsetof(Header, version) == 4, "version 的偏移永遠不變");
   static_assert(sizeof(Hello) == 64, "Hello 是 64 bytes");
@@ -229,6 +246,43 @@ namespace viple_vr_ipc {
     std::memcpy(&out, bytes, sizeof(out));
     if ((out.region_mask & ~kAllRegions) != 0) return Decode::BadSize;
     return Decode::Ok;
+  }
+
+  /// 組 LayerProfile。text 超過上限回 false（不截斷：截掉一半的設定比沒有設定更糟）。
+  inline bool make_layer_profile(const std::string &text, LayerProfile &out) {
+    std::memset(&out, 0, sizeof(out));
+    if (text.size() > kLayerProfileMax) return false;
+    out.h = make_header(MsgType::LayerProfile, sizeof(LayerProfile));
+    out.len = (uint32_t) text.size();
+    std::memcpy(out.text, text.data(), text.size());
+    return true;
+  }
+
+  inline Decode decode_layer_profile(const void *bytes, size_t size, std::string &text, uint16_t *peer_version = nullptr) {
+    const Decode d = decode_header(bytes, size, MsgType::LayerProfile, sizeof(LayerProfile), peer_version);
+    if (d != Decode::Ok) return d;
+    LayerProfile m;
+    std::memcpy(&m, bytes, sizeof(m));
+    if (m.len > kLayerProfileMax) return Decode::BadSize;
+    text.assign(m.text, m.len);
+    return Decode::Ok;
+  }
+
+  /// 在 KEY=VALUE 文字裡找 key（整個鍵名相同才算）。找到回 true，*value 放值。
+  inline bool profile_get(const std::string &text, const char *key, std::string *value) {
+    if (!key || !*key) return false;
+    const size_t klen = std::strlen(key);
+    size_t pos = 0;
+    while (pos < text.size()) {
+      size_t end = text.find('\n', pos);
+      if (end == std::string::npos) end = text.size();
+      if (end - pos > klen && text.compare(pos, klen, key) == 0 && text[pos + klen] == '=') {
+        if (value) value->assign(text, pos + klen + 1, end - pos - klen - 1);
+        return true;
+      }
+      pos = end + 1;
+    }
+    return false;
   }
 
   inline int popcount_mask(uint32_t m) {
@@ -360,6 +414,7 @@ namespace viple_vr_ipc {
     std::string error;
     Session session {};
     int region_fd[kRegionCount] = {-1, -1, -1};  ///< 呼叫端擁有；沒有帶的是 -1
+    std::string layer_profile;  ///< Session 有 kSessionLayerProfile 時收到的 KEY=VALUE 文字
   };
 
   /// 已連上的 fd 上送 Hello、收 Session 與 region fd。timeout_ms 是等 Session 的上限。
@@ -412,6 +467,23 @@ namespace viple_vr_ipc {
     int k = 0;
     for (uint32_t i = 0; i < kRegionCount; i++) {
       if (r.session.region_mask & (1u << i)) r.region_fd[i] = fds[k++];
+    }
+    if (r.session.flags & kSessionLayerProfile) {
+      alignas(8) unsigned char pbuf[sizeof(LayerProfile) + 16];
+      int pfds[8];
+      int npfds = 0;
+      const ssize_t pn = recv_msg(fd, pbuf, sizeof(pbuf), pfds, 8, &npfds, timeout_ms);
+      for (int i = 0; i < npfds; i++) ::close(pfds[i]);
+      const Decode pd = pn > 0 ? decode_layer_profile(pbuf, (size_t) pn, r.layer_profile) : Decode::TooShort;
+      if (pd != Decode::Ok) {
+        for (int &f : r.region_fd) {
+          if (f >= 0) ::close(f);
+          f = -1;
+        }
+        r.error = pn <= 0 ? std::string("recv layer profile: ") + (pn == 0 ? "server closed the connection" : std::strerror(errno))
+                          : std::string("bad layer profile: ") + decode_name(pd);
+        return r;
+      }
     }
     r.ok = true;
     return r;
@@ -484,6 +556,41 @@ namespace viple_vr_ipc {
     if (info) *info = (LayerInfoFn) dlsym(h, "viple_vr_layer_info");
     if (report) *report = (LayerReportFn) dlsym(h, "viple_vr_layer_report");
     return info ? *info != nullptr : true;
+  }
+
+  // ── runtime 問同一個行程裡的雙卡 layer ──────────────────────────────
+  //
+  // layer 匯出 C 函式 `uint32_t viple_dualgpu_layer_state(void)`（LayerState）：Unknown＝應用程式的 VkDevice 還沒建、
+  // DualReady＝分眼設定成立而且找到第二張卡、DualDeclined＝不分眼（server 說直通、沒有分眼設定、只看到一張卡）。
+  // runtime 在 xrCreateSession 問一次（遊戲的 VkDevice 一定已經建好），比 layer 主動回報可靠：layer 的 vkCreateDevice
+  // 常常早於 OpenXR runtime 被載入。
+
+  inline constexpr const char *kLayerSonamePrefix = "libVkLayer_viple_dualgpu";
+  using DualLayerStateFn = uint32_t (*)();
+
+  /// 雙卡 layer 有沒有載入這個行程；有的話 *state 放它回報的 LayerState（舊版 layer 沒有匯出查詢函式＝Unknown）
+  inline bool query_dual_layer(uint32_t *state) {
+    struct Ctx {
+      std::string path;
+    } ctx;
+    dl_iterate_phdr(
+      [](dl_phdr_info *pi, size_t, void *p) -> int {
+        const char *name = pi->dlpi_name ? pi->dlpi_name : "";
+        const char *slash = std::strrchr(name, '/');
+        if (std::strncmp(slash ? slash + 1 : name, kLayerSonamePrefix, std::strlen(kLayerSonamePrefix)) != 0) return 0;
+        static_cast<Ctx *>(p)->path = name;
+        return 1;
+      },
+      &ctx);
+    if (state) *state = (uint32_t) LayerState::Unknown;
+    if (ctx.path.empty()) return false;
+    void *h = dlopen(ctx.path.c_str(), RTLD_NOW | RTLD_NOLOAD | RTLD_LOCAL);
+    if (h) {
+      auto fn = (DualLayerStateFn) dlsym(h, "viple_dualgpu_layer_state");
+      if (fn && state) *state = fn();
+      // 不 dlclose：layer 由 Vulkan loader 管
+    }
+    return true;
   }
 
 }  // namespace viple_vr_ipc

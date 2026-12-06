@@ -53,7 +53,7 @@ struct DevScope {
 
 // 停頓診斷：VIPLE_MIRROR_SLOW_MS=<毫秒> 時，任何一個進入點（含它在裡面等鎖、等第二張卡、叫驅動的時間）超過這個值就印一行。
 int slow_ms_cfg() {
-  static const int v = [] { const char *e = getenv("VIPLE_MIRROR_SLOW_MS"); return e && e[0] ? atoi(e) : 0; }();
+  static const int v = [] { const char *e = vcfg("VIPLE_MIRROR_SLOW_MS"); return e && e[0] ? atoi(e) : 0; }();
   return v;
 }
 void slow_note(const char *fn, uint64_t d) {
@@ -99,7 +99,7 @@ struct Ent<Fn> {
 
 // 統計檔一個行程、一個裝置一份：<VIPLE_MIRROR_STATS>.<pid>-<第幾個裝置>
 std::string stats_path() {
-  const char *p = getenv("VIPLE_MIRROR_STATS");
+  const char *p = vcfg("VIPLE_MIRROR_STATS");
   if (!p || !p[0]) return "";
   return std::string(p) + "." + std::to_string(getpid()) + "-" + std::to_string(g.devno);
 }

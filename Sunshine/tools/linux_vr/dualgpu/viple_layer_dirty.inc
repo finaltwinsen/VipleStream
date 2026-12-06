@@ -13,7 +13,7 @@ static WpCtx g_wp;
 bool wp_reg(void *p, size_t n) {
   if (!g_wp.tried) {
     g_wp.tried = true;
-    const char *e = getenv("VIPLE_MIRROR_NOWP");
+    const char *e = vcfg("VIPLE_MIRROR_NOWP");
     if (!(e && e[0] == '1')) {
       g_wp.uffd = (int) syscall(SYS_userfaultfd, O_CLOEXEC | O_NONBLOCK | UFFD_USER_MODE_ONLY);
       uffdio_api a {};

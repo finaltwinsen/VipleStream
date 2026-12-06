@@ -17,8 +17,8 @@ std::vector<std::string> s1b_stats_lines();
 void s1_parse_dump() {
   if (g.s1_dump_parsed) return;
   g.s1_dump_parsed = true;
-  const char *t = getenv("VIPLE_MIRROR_DUMP_TICKS");
-  const char *d = getenv("VIPLE_MIRROR_DUMP_DIR");
+  const char *t = vcfg("VIPLE_MIRROR_DUMP_TICKS");
+  const char *d = vcfg("VIPLE_MIRROR_DUMP_DIR");
   if (!t || !t[0] || !d || !d[0]) return;
   g.s1_dump_dir = d;
   mkdir(d, 0755);

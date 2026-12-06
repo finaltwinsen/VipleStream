@@ -561,7 +561,7 @@ void resolve_b_entrypoints();
 void bq_start() {  // 第一次在第二張卡錄製時呼叫（持有鎖）
   if (g.bq_tried) return;
   g.bq_tried = true;
-  const char *e = getenv("VIPLE_MIRROR_BREC");
+  const char *e = vcfg("VIPLE_MIRROR_BREC");
   if ((e && e[0] == '0') || !g.out_local || !g.dev_b) return;
   resolve_b_entrypoints();
   ensure_swap_dispatch();

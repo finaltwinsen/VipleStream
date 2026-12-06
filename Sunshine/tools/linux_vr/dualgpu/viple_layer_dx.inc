@@ -415,7 +415,7 @@ VKAPI_ATTR VkDeviceAddress VKAPI_CALL GetBda(VkDevice dev, const VkBufferDeviceA
     if (g.bda_diff++ < 4) logfmt("buffer device address 兩張卡不同：A=%llx B=%llx", (unsigned long long) a, (unsigned long long) b);
     // VIPLE_MIRROR_BDA_DIFF=ignore：照樣分眼。只適用於「拿了位址但不會交給 GPU 用」的程式（DXVK 的 D3D11 在沒有 descriptor buffer 時就是這樣）
     static const bool ign = [] {
-      const char *e = getenv("VIPLE_MIRROR_BDA_DIFF");
+      const char *e = vcfg("VIPLE_MIRROR_BDA_DIFF");
       return e && e[0] == 'i';
     }();
     if (!ign) split_disable("vkGetBufferDeviceAddress（兩張卡的位址不同）");

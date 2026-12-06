@@ -142,7 +142,7 @@ void arm_segv() {
   if (armed) return;
   armed = 1;
   // Wine 自己靠 SIGSEGV 做例外處理，預設不可以搶；要看 layer 死在哪一步才開
-  const char *e = getenv("VIPLE_MIRROR_SEGV");
+  const char *e = vcfg("VIPLE_MIRROR_SEGV");
   if (!e || e[0] != '1') return;
   struct sigaction sa {};
   sa.sa_sigaction = on_viple_segv;
@@ -293,19 +293,19 @@ void init_split() {
   if (g.split_inited) return;
   g.split_inited = true;
   mp_mode();
-  const char *e = getenv("VIPLE_MIRROR_SPLIT");
+  const char *e = vcfg("VIPLE_MIRROR_SPLIT");
   if (e && std::strcmp(e, "viewport") == 0) {
     g.split_viewport = true;
     logf("分眼模式 viewport：同一張 render target，左半的 draw 只在 GPU A，右半只在 GPU B");
     logf("全畫面（viewport 跨過中線或蓋滿）兩邊都畫");
     logf("swapchain 影像改回代理，Present 前 blit 回真的");
-    const char *oe = getenv("VIPLE_MIRROR_OUT");
+    const char *oe = vcfg("VIPLE_MIRROR_OUT");
     if (oe && std::strcmp(oe, "local") == 0) {
       g.out_local = true;
-      const char *pe = getenv("VIPLE_MIRROR_PROTO");
+      const char *pe = vcfg("VIPLE_MIRROR_PROTO");
       g.proto_x2 = pe && std::strcmp(pe, "vxr1x2") == 0;
       logfmt("擷取協定：%s", g.proto_x2 ? "vxr1x2（兩條 VXR1：capture.sock，各帶 uuid 與眼別）" : "VXR2（capture-dual.sock，一條帶兩眼）");
-      const char *ve = getenv("VIPLE_MIRROR_VERIFY");
+      const char *ve = vcfg("VIPLE_MIRROR_VERIFY");
       g.verify = ve && ve[0] == 'A' ? 1 : (ve && ve[0] == 'B' ? 2 : 0);
       logfmt("輸出 local：不貼回，A 擷取並排 RT 左半進 A 的環、B 擷取右半進 B 的環；主機記憶體用 CPU 影子各寫一份；verify=%d", g.verify);
     }
@@ -323,7 +323,7 @@ uint64_t split_wait_ns() {
   static uint64_t cached = 0;
   if (cached) return cached;
   unsigned ms = 30000;
-  const char *e = getenv("VIPLE_MIRROR_WAIT_MS");
+  const char *e = vcfg("VIPLE_MIRROR_WAIT_MS");
   if (e && e[0]) {
     int v = std::atoi(e);
     if (v >= 1000 && v <= 120000) ms = (unsigned) v;
@@ -660,7 +660,7 @@ bool composite_right(std::unique_lock<DevMu> &lk, VkQueue queue, VkImage img, Vk
     return false;
   }
   // 再讀一次會多一次 layout 轉換。只在 VIPLE_MIRROR_PROBE=1 時開。先把取樣點塗成 0x5A，讀得回來才算影像裡真的有像素。
-  if (getenv("VIPLE_MIRROR_PROBE") && g.split_composite < 6 && im.format == VK_FORMAT_R8G8B8A8_UNORM && bpp == 4 && g.split_ptr_a && bytes >= 4) {
+  if (vcfg("VIPLE_MIRROR_PROBE") && g.split_composite < 6 && im.format == VK_FORMAT_R8G8B8A8_UNORM && bpp == 4 && g.split_ptr_a && bytes >= 4) {
     auto *scratch = (uint8_t *) g.split_ptr_a;
     scratch[sample_at] = 0x5A;
     scratch[sample_at + 1] = 0x5A;

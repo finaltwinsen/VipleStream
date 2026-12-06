@@ -35,7 +35,7 @@
 
 bool s1b_bsync() {
   if (g.s1b_mode < 0) {
-    const char *e = getenv("VIPLE_MIRROR_BSYNC");
+    const char *e = vcfg("VIPLE_MIRROR_BSYNC");
     g.s1b_mode = (e && e[0] == '1') ? 1 : 0;
     logfmt("第 1b 階段：B %s（VIPLE_MIRROR_BSYNC=%s）", g.s1b_mode ? "同步（每筆提交等 A 與 B）" : "非同步＋落後 2 幀背壓", e ? e : "");
   }
@@ -50,12 +50,12 @@ void s1b_env() {
     g.split_off_why = "VIPLE_MIRROR_MP=probe";
     logf("多 pass 立體只記錄：這個裝置單卡直通（所有 draw 只在第一張卡），不擷取");
   }
-  const char *ce = getenv("VIPLE_MIRROR_CSEYE");
+  const char *ce = vcfg("VIPLE_MIRROR_CSEYE");
   g.cseye = ce && ce[0] == '1';
   if (g.cseye) logf("compute 後處理分眼：開");
-  const char *np = getenv("VIPLE_MIRROR_NOPRESENT");
+  const char *np = vcfg("VIPLE_MIRROR_NOPRESENT");
   g.s1b_nopresent = np && np[0] == '1';
-  const char *er = getenv("VIPLE_MIRROR_EYE_RT");
+  const char *er = vcfg("VIPLE_MIRROR_EYE_RT");
   if (er && er[0] && g.eye_rt_w == 0) {
     unsigned w = 0, h = 0;
     if (sscanf(er, "%ux%u", &w, &h) == 2 && w && h) {
@@ -64,7 +64,7 @@ void s1b_env() {
       logfmt("眼睛 RT 尺寸由 VIPLE_MIRROR_EYE_RT 預設為 %ux%u", w, h);
     }
   }
-  if (const char *x = getenv("VIPLE_MIRROR_EYE_RT_EXTRA")) {
+  if (const char *x = vcfg("VIPLE_MIRROR_EYE_RT_EXTRA")) {
     unsigned w = 0, h = 0;
     int n = 0;
     while (sscanf(x, "%ux%u%n", &w, &h, &n) == 2 && w && h) {
@@ -760,7 +760,7 @@ void s1b_backpressure(std::unique_lock<DevMu> &lk) {
   if (N > 90) g.s1b_lag_hist.push_back((double) lag);
   static uint64_t lim = 0;
   if (!lim) {
-    const char *e = getenv("VIPLE_MIRROR_BLAG");  // 診斷用：背壓門檻（預設 2 幀）
+    const char *e = vcfg("VIPLE_MIRROR_BLAG");  // 診斷用：背壓門檻（預設 2 幀）
     lim = (e && atoi(e) > 0) ? (uint64_t) atoi(e) : 2;
   }
   if (lag > lim) {
@@ -934,7 +934,7 @@ void s1b_capture_present(std::unique_lock<DevMu> &lk, VkQueue queue) {
   {
     static uint64_t lim = 0;
     if (!lim) {
-      const char *e = getenv("VIPLE_MIRROR_CAP_WAIT_MS");
+      const char *e = vcfg("VIPLE_MIRROR_CAP_WAIT_MS");
       lim = (uint64_t) ((e && e[0]) ? atoi(e) : 30) * 1000000ull;
       if (!lim) lim = 1;
     }

@@ -29,7 +29,7 @@
 //    讓小卡配不出來。只在 VIPLE_MIRROR_SPLIT=viewport 時作用。
 
 bool vs_env_on(const char *name) {
-  const char *e = getenv(name);
+  const char *e = vcfg(name);
   return !(e && e[0] == '0');
 }
 bool vs_spec_on() {
@@ -59,7 +59,7 @@ bool vs_minheap_on() {
 // 而且開的時候 B 的記憶體與 buffer 一律不要求同一個位址。
 bool vs_bda_ignore() {
   static const bool v = [] {
-    const char *e = getenv("VIPLE_MIRROR_BDA_DIFF");
+    const char *e = vcfg("VIPLE_MIRROR_BDA_DIFF");
     return e && e[0] == 'i';
   }();
   return v;
@@ -312,7 +312,7 @@ bool vs_need(uint64_t key, Img &im, const char *why, Cb *c, VkImageLayout lay) {
     g.B.cmd_barrier(c->b, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, nullptr, 0, nullptr, 1, &b);
   };
   const bool lay_ok = lay != VK_IMAGE_LAYOUT_UNDEFINED && lay != VK_IMAGE_LAYOUT_PREINITIALIZED;
-  static const int dbg = [] { const char *e = getenv("VIPLE_MIRROR_VRAM_DBG"); return e ? atoi(e) : 0; }();  // 偵錯：1 不補 clear、2 也不補 barrier
+  static const int dbg = [] { const char *e = vcfg("VIPLE_MIRROR_VRAM_DBG"); return e ? atoi(e) : 0; }();  // 偵錯：1 不補 clear、2 也不補 barrier
   if (dbg >= 2) return true;
   if (dbg == 1) clr.clr = 0;
   if (clr.clr) {

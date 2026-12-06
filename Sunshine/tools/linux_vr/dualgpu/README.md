@@ -28,9 +28,12 @@ bash build.sh [--test-tools] [輸出目錄]
 
 - 在 CachyOS 雙 GTX 1660 Ti 上，用 Eleven Table Tennis（DXVK／D3D11，經 xrizer）由真頭盔配戴驗過：
   每眼 2160@72 兩眼都和單卡逐像素一致。
-- 設定仍是開發用的 `VIPLE_MIRROR_*` 環境變數；之後改成 server 在握手時下發（見 `../common/viple_vr_ipc.h`），
-  場次期間由 server 以 implicit layer 部署，一般使用者不需要設定。
-- 白名單、雙卡判斷、出錯退回單卡等整合尚未完成。
+- 設定由 server 在握手時下發（`viple_layer_cfg.inc`、`../common/viple_vr_ipc.h` 的 LayerProfile）：VR 場次期間 layer 連上
+  server 的 abstract 控制 socket，送自己的 SteamAppId；不是這一場的遊戲一律直通，是的話照白名單
+  （`Sunshine/src/vr/vr_dualgpu_profiles.h`）裡這款遊戲的設定。擷取也改連 server 給的 abstract 名稱（容器裡也連得到）。
+  連不上 server（開發腳本）時照舊讀 `VIPLE_MIRROR_*` 環境變數。
+- layer 匯出 `viple_dualgpu_layer_state()`，OpenXR runtime 在 xrCreateSession 問它分眼是否成立，不成立就自己擷取並排。
+- 尚未完成：場次期間由 server 部署 implicit layer、雙卡判斷（兩張卡、效能相近）、「不在清單也試用」、出錯退回單卡。
 
 ## 授權
 

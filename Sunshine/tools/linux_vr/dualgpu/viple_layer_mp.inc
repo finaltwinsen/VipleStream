@@ -19,16 +19,16 @@
 
 int mp_mode() {
   if (g_mp.mode < 0) {
-    const char *e = getenv("VIPLE_MIRROR_MP");
+    const char *e = vcfg("VIPLE_MIRROR_MP");
     int m = (!e || !e[0] || e[0] == '0') ? 0 : (std::strcmp(e, "probe") == 0 ? 2 : 1);
-    if (const char *l = getenv("VIPLE_MIRROR_MPLOG")) {
+    if (const char *l = vcfg("VIPLE_MIRROR_MPLOG")) {
       unsigned long long a = 0, b = 0;
       if (sscanf(l, "%llu:%llu", &a, &b) == 2) g_mp.log_from = a, g_mp.log_n = b;
     }
-    if (const char *v = getenv("VIPLE_MIRROR_MP_VERIFY")) g_mp.verify = v[0] == 'A' ? 1 : (v[0] == 'B' ? 2 : 0);
+    if (const char *v = vcfg("VIPLE_MIRROR_MP_VERIFY")) g_mp.verify = v[0] == 'A' ? 1 : (v[0] == 'B' ? 2 : 0);
     if (g_mp.verify) logfmt("多 pass 立體核對：第 %d 張卡兩眼都畫（等於單卡），傾印的 tick 多存它畫的另一眼（t<tick>_ref.raw）", g_mp.verify);
-    if (const char *t = getenv("VIPLE_MIRROR_PTRACE"); t && t[0] == '1') prctl(PR_SET_PTRACER, PR_SET_PTRACER_ANY);  // 偵錯：讓不是祖先的 gdb 也能附加（ptrace_scope=1）
-    const char *p = getenv("VIPLE_MIRROR_MP_PROP");
+    if (const char *t = vcfg("VIPLE_MIRROR_PTRACE"); t && t[0] == '1') prctl(PR_SET_PTRACER, PR_SET_PTRACER_ANY);  // 偵錯：讓不是祖先的 gdb 也能附加（ptrace_scope=1）
+    const char *p = vcfg("VIPLE_MIRROR_MP_PROP");
     g_mp.prop = p && p[0] == '1';
     g_mp.mode = m;
     if (m)
@@ -423,7 +423,7 @@ void mp_present(std::unique_lock<DevMu> &lk, VkQueue queue, uint64_t sc) {
   {
     static uint64_t lim = 0;
     if (!lim) {
-      const char *e = getenv("VIPLE_MIRROR_CAP_WAIT_MS");
+      const char *e = vcfg("VIPLE_MIRROR_CAP_WAIT_MS");
       lim = (uint64_t) ((e && e[0]) ? atoi(e) : 30) * 1000000ull;
       if (!lim) lim = 1;
     }

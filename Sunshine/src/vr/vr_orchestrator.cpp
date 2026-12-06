@@ -34,6 +34,7 @@
 #if defined(__linux__)
   #include "src/platform/linux/linux_vr_pose.h"
   #include "src/platform/linux/vr_linux_ipc.h"
+  #include "vr_dualgpu_profiles.h"
 #endif
 #if VIPLE_VR_BRIDGE_HAS_ABI
   #include "vr_ipc_abi.h"
@@ -767,6 +768,14 @@ namespace vr::orchestrator {
           // 一卡一眼：協商成兩眼各一段位元流時，layer（載入了的話）分眼並各自擷取
           ipc.layer_mode = job.neg.dual_eye ? viple_vr_ipc::LayerMode::Dual : viple_vr_ipc::LayerMode::Off;
           ipc.layer_capture = job.neg.dual_eye;
+          // §VR-DUALGPU：layer 只認這一場的遊戲；設定照白名單（不在清單＝沒有設定＝layer 不分眼，runtime 自己擷取並排）
+          ipc.steam_appid = (uint32_t) std::strtoul(job.app.steam_app_id.c_str(), nullptr, 10);
+          if (job.neg.dual_eye) {
+            ipc.layer_profile = ::vr::dualgpu::layer_profile(ipc.steam_appid);
+            const ::vr::dualgpu::profile_t *prof = ::vr::dualgpu::find(ipc.steam_appid);
+            BOOST_LOG(info) << "[VIPLE-VR-DUAL] layer profile for appid=" << ipc.steam_appid << ": "
+                            << (prof ? std::string(prof->name) + " (verified " + prof->verified + ")" : std::string("not on the list - the layer will not split"));
+          }
           platf::linux_vr::ipc_arm(ipc);
         }
         platf::linux_vr::set_tracking_open(true);

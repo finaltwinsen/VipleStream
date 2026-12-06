@@ -14,7 +14,7 @@ __attribute__((no_stack_protector)) static void prof_sig(int, siginfo_t *, void 
   if (i < (1u << 17)) p->pc[i] = (void *) ((ucontext_t *) uc)->uc_mcontext.gregs[REG_RIP];
 }
 void prof_thread() {
-  static const char *want = getenv("VIPLE_MIRROR_PROF");
+  static const char *want = vcfg("VIPLE_MIRROR_PROF");
   if (!want || !want[0]) return;
   thread_local bool done = false;
   if (done) return;
