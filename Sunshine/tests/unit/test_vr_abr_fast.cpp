@@ -1181,6 +1181,100 @@ TEST_F(VrAbrFastTest, StartupOutageRestoresHalfWithoutDelayCongestion) {
   EXPECT_EQ(c.on_outage_restored(75000, t0 + 12000ms), 0);
 }
 
+// §VR-ABR-STARTUP-HELD（2026-12-06，2.0.444 B1）：開場 5 秒就斷訊，一刀 75000 -> 56250，還沒有穩定值。拉回一半（37500）
+// 比現在還低＝不拉，靠回升爬了 73 秒。斷訊前那個碼率已經連續撐住 3 秒以上、沒有降過、事件裡沒有飽和降碼 -> 一步拉回它
+namespace {
+  /// 開場 75000 撐住 heldFor，接著一刀 persistent 丟包（75000 × 0.75），回傳事件開始時刻
+  fast::steady::time_point startup_cut(fast::fast_controller_t &c, fast::steady::time_point t0, std::chrono::milliseconds heldFor) {
+    c.set_cap_kbps(75000);
+    c.set_applied_kbps(75000);
+    for (auto t = t0; t < t0 + heldFor; t += 100ms) {
+      c.set_applied_kbps(75000);
+      c.tick(t);
+    }
+    const auto ep = t0 + heldFor;
+    c.on_loss(12, ep);
+    auto cut = c.tick(ep);
+    EXPECT_TRUE(cut.has_value());
+    if (cut) {
+      EXPECT_EQ(*cut, 56250);
+      c.set_applied_kbps(*cut);
+    }
+    return ep;
+  }
+}  // namespace
+
+TEST_F(VrAbrFastTest, StartupOutageRestoresHeldRateInOneStep) {
+  fast::fast_controller_t c(kConfigured100Mbps);
+  const auto ep = startup_cut(c, t0, 5000ms);
+  ASSERT_EQ(c.stable_kbps(), 0);
+  EXPECT_EQ(c.on_outage_restored(75000, ep + 1700ms, ep), 75000);
+  EXPECT_STREQ(c.last_reason(), "outage-restore-held");
+  EXPECT_EQ(c.applied_kbps(), 75000);
+}
+
+TEST_F(VrAbrFastTest, StartupOutageHeldRuleNeedsEnoughHistory) {
+  {
+    // 只撐了 2 秒：照舊拉回一半（37500 比現在低＝不拉）
+    fast::fast_controller_t c(kConfigured100Mbps);
+    const auto ep = startup_cut(c, t0, 2000ms);
+    EXPECT_EQ(c.on_outage_restored(75000, ep + 1700ms, ep), 0);
+  }
+  {
+    // 呼叫端不知道事件開始：與以前相同
+    fast::fast_controller_t c(kConfigured100Mbps);
+    const auto ep = startup_cut(c, t0, 5000ms);
+    EXPECT_EQ(c.on_outage_restored(75000, ep + 1700ms), 0);
+  }
+  {
+    // 斷訊前 3 秒內還在爬（低於要拉回的值）：不算撐住
+    fast::fast_controller_t c(kConfigured100Mbps);
+    c.set_cap_kbps(75000);
+    for (auto t = t0; t < t0 + 3000ms; t += 100ms) {
+      c.set_applied_kbps(40000);
+      c.tick(t);
+    }
+    for (auto t = t0 + 3000ms; t < t0 + 5000ms; t += 100ms) {
+      c.set_applied_kbps(75000);
+      c.tick(t);
+    }
+    const auto ep = t0 + 5000ms;
+    c.set_applied_kbps(56250, ep);
+    EXPECT_EQ(c.on_outage_restored(75000, ep + 1700ms, ep), 0);
+  }
+}
+
+TEST_F(VrAbrFastTest, StartupOutageHeldRestoreFailureBlocksTheRule) {
+  fast::fast_controller_t c(kConfigured100Mbps);
+  const auto ep = startup_cut(c, t0, 5000ms);
+  ASSERT_EQ(c.on_outage_restored(75000, ep + 1700ms, ep), 75000);
+  // 拉回後 2 秒又降：這一場不再用沒有穩定值的拉回（與拉回一半同一個封鎖）
+  const auto t_cut = ep + 3700ms;
+  c.on_loss(12, t_cut);
+  ASSERT_TRUE(c.tick(t_cut).has_value());
+  c.set_applied_kbps(56250);
+  const auto ep2 = t_cut;
+  EXPECT_EQ(c.on_outage_restored(75000, ep2 + 1700ms, ep2), 0);
+}
+
+TEST_F(VrAbrFastTest, StartupOutageHeldRuleNotUsedRemotely) {
+  // 外地沒有穩定值時照舊不拉（外地規則自己每秒加兩成，不放大）
+  fast::fast_controller_t c(kConfigured100Mbps);
+  c.set_far_peer(true);
+  c.set_cap_kbps(75000);
+  c.set_applied_kbps(75000);
+  c.tick(t0);  // 起始碼率已經決定，外地判定不再壓低它
+  c.update_remote(20, t0 + 50ms);
+  ASSERT_TRUE(c.remote());
+  for (auto t = t0 + 100ms; t < t0 + 5000ms; t += 100ms) {
+    c.set_applied_kbps(75000);
+    c.tick(t);
+  }
+  const auto ep = t0 + 5000ms;
+  c.set_applied_kbps(56250, ep);
+  EXPECT_EQ(c.on_outage_restored(75000, ep + 1700ms, ep), 0);
+}
+
 // §VR-ABR-SATURATED-NO-RESTORE（11-09 午）：鏈路飽和（送出 ≥ 收到 × 1.05）時的降碼＝塞車，6 秒內不做斷訊拉回
 TEST_F(VrAbrFastTest, NoOutageRestoreRightAfterSaturatedCut) {
   fast::fast_controller_t c(kConfigured100Mbps);

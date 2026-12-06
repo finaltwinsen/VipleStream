@@ -4857,6 +4857,8 @@ namespace stream {
     // §VR-ABR-RESTORE-STEP：塞車事件只拉一階時，把實際拉到的值回報回去，事件先不要結束
     // 呼叫時機：零丟包分支（控制器沒改碼率）與控制器往上加碼的那一輪（§VR-ABR-RESTORE-RAMP），都要是乾淨的視窗
     bool vrRestoredNow = false;
+    // §VR-ABR-CUT-REASON（2026-12-06）：舊 AIMD 這一輪自己降碼的理由，給 [VIPLE-VR-ABR-FAST] 那一行的 reason= 用（nullptr＝這一輪沒有）
+    const char *aimdReason = nullptr;
     const auto vrOutageClean = [&]() {
         int restored = vr::abr::on_clean(session->video.vrOutage, target, maxBr, abrNow);
         bool stepped = false;
@@ -4909,7 +4911,10 @@ namespace stream {
         }
         if (restored > target) {
           if (!stepped) {
-            BOOST_LOG(info) << "[VIPLE-ABR] VR link clean again: restoring " << target << " -> " << restored << " kbps (pre-outage bitrate)";
+            // §VR-ABR-STARTUP-HELD：還沒有穩定值、靠「斷訊前撐住 3 秒」拉回的，行尾多標一句
+            const bool held = session->video.vrAbrFast && std::strcmp(session->video.vrAbrFast->last_reason(), "outage-restore-held") == 0;
+            BOOST_LOG(info) << "[VIPLE-ABR] VR link clean again: restoring " << target << " -> " << restored << " kbps (pre-outage bitrate)"
+                            << (held ? " - no stable value yet, held before the outage" : "");
           }
           target = restored;
           vrRestoredNow = true;
@@ -4935,6 +4940,8 @@ namespace stream {
       // 丟包：放棄回升累積（target 收斂回 applied），按嚴重度乘法削減
       float lossPerSec = effectiveLoss * 1000.0f / std::max<long long>(elapsedMs, 1);
       int base = std::min(target, applied);
+      // VR 走到這裡＝斷訊級丟包（≥ k_outage_loss_pct；較輕的由 vrRandomLoss 擋掉）
+      aimdReason = session->vr && lossPct >= vr::abr::k_outage_loss_pct ? "aimd-outage-loss" : "aimd-loss";
       // §ABR-ADAPT（2D）：丟包分類。延遲沒有上升、server 也沒有自己丟（staleDrops／QUIC 壅塞）＝無線環境的隨機掉包，
       // 降碼沒用（FEC 與 RFI 處理）：只有很重（> 30 個／秒）才小降一階，其餘維持。沒有 RTT 樣本（QUIC-only）時照舊
       const bool deskRandomLoss = !session->vr && rttFresh && staleDrops == 0 && !quicCongested && !deskTrendOver;
@@ -4991,6 +4998,7 @@ namespace stream {
       // base 取 min(target, applied)，與 loss 路徑同語義：避免從一個
       // 還沒真正套用的樂觀 target 往下打折（否則實際降幅會不如預期）。
       int base = std::min(target, applied);
+      aimdReason = "aimd-rtt";
       // §ABR-ADAPT（2D）：趨勢判定比舊的倍數門檻早、且每 2 s 可以再降，單次降幅改 ×85%（同 VR 的 delay-trend）
       // §P2：2D 的降幅依壅塞等級分級（趨勢 ×0.85、嚴重 ×0.70、深度 ×0.50）；VR 不變
       target = base * (session->vr ? 75 : ::abr_cong::action_pct(congAction)) / 100;
@@ -5127,13 +5135,21 @@ namespace stream {
         const char *act = (target < applied) ? "cut" : (target > applied ? "ramp" : "hold");
         // 每套用一步只印這一行：以前同一步另有 [VIPLE-ABR] Bitrate 與 NvEnc 各一行，回升時每分鐘多一兩百行。
         // 到 state= 為止的欄位照舊（分析腳本比對行首）；後面是原本 Bitrate 行的內容。by＝這一步誰決定的：
-        // fast＝控制器；aimd＝舊 AIMD、斷訊拉回或上限移動（這時 reason 是控制器上一次的理由，不是這一步的）
+        // fast＝控制器；aimd＝舊 AIMD、斷訊拉回或上限移動
+        // §VR-ABR-CUT-REASON（2026-12-06，2.0.444 C1b）：by=aimd 時 reason 以前照印控制器上一次的理由，斷訊級丟包的砍半被標成
+        // `cut reason=ramp-clean`。現在：控制器或斷訊拉回（on_outage_restored 會設理由）照舊；舊 AIMD 自己降的印 aimd-outage-loss／
+        // aimd-loss／aimd-rtt；只是上限移動印 cap；都不是才印 aimd
+        const bool byFast = fastBitrateChanged && !vrRestoredNow;
+        const char *why = (byFast || vrRestoredNow) ? session->video.vrAbrFast->last_reason() :
+                          (aimdReason && target < applied) ? aimdReason :
+                          vrCapMoved                       ? "cap" :
+                                                             "aimd";
         BOOST_LOG(info) << "[VIPLE-VR-ABR-FAST] " << act
-                        << " reason=" << session->video.vrAbrFast->last_reason()
+                        << " reason=" << why
                         << " from=" << applied << " to=" << target
                         << " state=" << session->video.vrAbrFast->state_str()
                         // 控制器回升的那一輪被斷訊拉回蓋過（§VR-ABR-RESTORE-RAMP）時照舊印 aimd：斷訊拉回一向是 by=aimd
-                        << " by=" << (fastBitrateChanged && !vrRestoredNow ? "fast" : "aimd")
+                        << " by=" << (byFast ? "fast" : "aimd")
                         << " loss=" << lossCount << " staleDrops=" << staleDrops
                         << " in=" << elapsedMs << "ms src=" << src
                         // lossPct 的分母是照位元率估的影像封包數（不含 FEC），> 100 標成估計值（見下面 2D 那一行的說明）

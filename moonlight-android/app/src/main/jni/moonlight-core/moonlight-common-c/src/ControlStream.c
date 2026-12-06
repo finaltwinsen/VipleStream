@@ -2903,6 +2903,7 @@ enet_main_loop:
 #ifdef VIPLE_MPQUIC
         bool healthLogNow = false;
         enet_uint32 healthRtt = 0, healthRttVar = 0, healthInTransit = 0;
+        int enetAckQuietMs = -1;  // §CTRL-LAG-ACK：ENet 最近一次收到 ACK 距今多久（-1＝還沒收過／不是連線狀態）
         int healthState = 0;
 #endif
 
@@ -2949,6 +2950,10 @@ enet_main_loop:
             enetRttSnap = peer->roundTripTime;
             enetRttVarSnap = peer->roundTripTimeVariance;
             enetRttValid = 1;
+            if (peer->lastReceiveTime != 0) {
+                const enet_uint32 ackQuiet = ENET_TIME_DIFFERENCE(client->serviceTime, peer->lastReceiveTime);
+                enetAckQuietMs = ackQuiet > 60000 ? 60000 : (int)ackQuiet;
+            }
         }
         else {
             enetRttValid = 0;
@@ -3049,16 +3054,18 @@ enet_main_loop:
                 enetReconnectPending = 1;
                 goto enet_reconnect_wait;
             }
-            // §CTRL-LAG-ENET：連線都有回應、ENet RTT 卻一直膨脹＝host 已經丟掉這條控制連線，主動重連讓它接手
-            if (sgCtrlEnetLagging(mlSession, quicIsConnected(), pongQuietMs, enetRttValid != 0, enetRttSnap)) {
+            // §CTRL-LAG-ENET：連線都有回應、ENet RTT 卻一直膨脹（§CTRL-LAG-ACK：或一直收不到 ACK）＝host 已經丟掉這條控制連線，
+            // 主動重連讓它接手
+            if (sgCtrlEnetLagging(mlSession, quicIsConnected(), pongQuietMs, enetRttValid != 0, enetRttSnap, enetAckQuietMs)) {
                 if (ctrlLagSinceMs == 0) {
                     ctrlLagSinceMs = ctrlStaleCheckMs;
                 }
                 else if (ctrlStaleCheckMs - ctrlLagSinceMs >= SG_CTRL_LAG_HOLD_MS &&
                          (ctrlStaleLastMs == 0 || ctrlStaleCheckMs - ctrlStaleLastMs >= 15000)) {
-                    Limelog("[VIPLE-CTRL-STALE] control connection lagging: links answer (quiet %d ms) but the ENet RTT has been %u ms "
-                            "for %llu ms - the host has likely dropped it; reconnecting the control connection now\n",
-                            pongQuietMs, (unsigned int)enetRttSnap, (unsigned long long)(ctrlStaleCheckMs - ctrlLagSinceMs));
+                    Limelog("[VIPLE-CTRL-STALE] control connection lagging: links answer (quiet %d ms) but the ENet RTT is %u ms "
+                            "(last ACK %d ms ago) for %llu ms - the host has likely dropped it; reconnecting the control connection now\n",
+                            pongQuietMs, (unsigned int)enetRttSnap, enetAckQuietMs,
+                            (unsigned long long)(ctrlStaleCheckMs - ctrlLagSinceMs));
                     ctrlStaleLastMs = ctrlStaleCheckMs;
                     ctrlLagSinceMs = 0;
                     enetReconnectPending = 1;

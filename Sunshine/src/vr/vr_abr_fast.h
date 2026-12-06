@@ -170,6 +170,10 @@
  *     ×2 那一階（11428 → 22856）1 秒後被 owd-trend 砍，同一個事件就不再拉，解除後 2 分 20 秒只靠 ramp-clean 爬到 27 Mbps。
  *     區網規則下，分步後被砍只封到「之後 15 秒（k_fast_restore_step_retry_quiet）沒有任何降碼」，再試一次：仍是 ×2 分步、
  *     往第一次分步的目標（事件開始時的穩定值）拉；再試那一階又被砍就封死到事件結束。外地規則不再試（上界、slow-over 不放鬆）。
+ *   - §VR-ABR-STARTUP-HELD（2026-12-06，2.0.444 實機 B1）：開場 5 秒就斷訊，一刀 75000 → 56250，還沒有穩定值，拉回一半（37500）
+ *     比現在低＝不拉，回升爬了 73 秒。區網規則下、沒有穩定值、這一場沒有延遲型塞車、事件裡沒有飽和降碼，而且斷訊前那個碼率在事件
+ *     開始前連續撐住 3 秒（k_fast_startup_held_min，applied_held_before）、那之後沒有拉回失敗過 -> 一步拉回它（last_reason outage-restore-held）。
+ *     拉回後 5 秒內又降碼＝與拉回一半同一個封鎖（half_restore_blocked_），這一場不再用沒有穩定值的拉回。外地沒有穩定值仍不拉。
  *
  * 純邏輯、無 I/O、無 log、無全域狀態，可單元測試。呼叫端（stream.cpp）持 abrMutex 加鎖呼叫並負責記錄 log。
  */
@@ -239,6 +243,8 @@ namespace vr::abr {
   // §VR-ABR-RESTORE-RETRY（2026-12-06 夜）：分步後被砍＝那時候容量還沒回來，不代表之後也不會回來。區網規則下，
   // 被砍之後這麼久沒有任何降碼，同一個事件再試一次（仍是 ×2 分步、夾在事件開始時的穩定值）。每個事件只試一次
   constexpr auto k_fast_restore_step_retry_quiet = std::chrono::seconds(15);
+  // §VR-ABR-STARTUP-HELD（2026-12-06）：還沒有穩定值時，斷訊前的碼率在事件開始前連續撐住這麼久（沒有降過）才一步拉回它
+  constexpr auto k_fast_startup_held_min = std::chrono::seconds(3);
   constexpr auto k_fast_saturated_startup_grace = std::chrono::seconds(10);     ///< 開場這段時間的飽和降碼不算
   constexpr double k_fast_shortfall_ratio = 1.15;    ///< §ABR-SHORTFALL：送出 ≥ 收到 × 1.15 才算排隊（避開無線零星掉包的小落差）
   constexpr int k_fast_shortfall_reports = 2;        ///< 連續幾次回報（每 500 ms 一次）
@@ -770,11 +776,24 @@ namespace vr::abr {
       }
       restore_ref_kbps_ = ref;
       half_restore_ = false;
+      held_restore_ = false;
       if (ref <= 0) {
         // §VR-ABR-WAN：外地線路沒有穩定值就不拉回。起始碼率刻意壓低時，呼叫端會把壓低前的值當成「降碼前」，
         // 開場一次短斷訊就會一步拉回一半（約 74 Mbps），又塞爆線路；外地規則自己每秒加兩成，不需要這一步
         if (remote_ || delay_congestion_seen_ || half_restore_blocked_) return 0;
-        ref = kbps / 2;
+        // §VR-ABR-STARTUP-HELD（2026-12-06，2.0.444 B1）：開場 5 秒就斷訊，一刀 75000 -> 56250，一半（37500）比現在還低＝不拉，
+        // 靠回升爬了 73 秒。事件裡沒有飽和降碼、斷訊前那個碼率已經連續撐住 k_fast_startup_held_min 沒有降過 -> 一步拉回它。
+        // 拉回失敗（5 秒內又降）照拉回一半的規則封鎖，這一場不再用沒有穩定值的拉回。外地不走這裡（上面已經回 0）
+        // 撐住的那段之後有過拉回失敗（穩定值作廢）＝那個碼率剛被證明撐不住，不算
+        const bool episode_saturated = last_saturated_cut_ != steady::time_point {} && last_saturated_cut_ >= episode_start;
+        const bool failed_since = stable_void_at_ != steady::time_point {} && stable_void_at_ >= episode_start - k_fast_startup_held_min;
+        if (know_episode && !episode_saturated && !failed_since &&
+            applied_held_before(kbps, episode_start, k_fast_startup_held_min)) {
+          ref = kbps;
+          held_restore_ = true;
+        } else {
+          ref = kbps / 2;
+        }
         half_restore_ = true;
       }
       int allowed = std::min({kbps, ref, std::max(floor_kbps(), cap_kbps_)});
@@ -820,7 +839,7 @@ namespace vr::abr {
         state_ = fast_state_e::hold;
         hold_until_ = now + k_fast_restore_step_hold;
       } else if (know_episode) {
-        last_reason_ = half_restore_ ? "outage-restore-half" : "outage-restore";
+        last_reason_ = held_restore_ ? "outage-restore-held" : half_restore_ ? "outage-restore-half" : "outage-restore";
         // 這次已經拉到想拉的值，不是半路的一階。之後的降碼不要沿用上一階的 5 秒窗
         restore_step_at_ = {};
         restore_step_external_drop_ = false;
@@ -829,7 +848,7 @@ namespace vr::abr {
         hold_until_ = now;
       } else {
         // 不知道事件開始：不碰分步狀態，回傳值與理由都和以前一樣
-        last_reason_ = half_restore_ ? "outage-restore-half" : "outage-restore";
+        last_reason_ = held_restore_ ? "outage-restore-held" : half_restore_ ? "outage-restore-half" : "outage-restore";
         state_ = fast_state_e::healthy;
         hold_until_ = now;
       }
@@ -2853,6 +2872,32 @@ namespace vr::abr {
       stable_kbps_ = kbps;
     }
 
+    /// §VR-ABR-STARTUP-HELD：[t − d, t) 這段時間套用的碼率一直 ≥ kbps（中間沒有降到它以下）。
+    /// applied_hist_ 只留 10 秒視窗外加視窗起點生效的那一筆：紀錄不夠早（控制器 t − d 之後才開始記、或已經被修剪掉）＝false
+    bool applied_held_before(int kbps, steady::time_point t, steady::duration d) const {
+      if (kbps <= 0 || first_tick_ == steady::time_point {} || t - first_tick_ < d) {
+        return false;
+      }
+      const auto from = t - d;
+      bool covered = false;
+      for (const auto &h : applied_hist_) {
+        if (h.first >= t) {
+          break;
+        }
+        if (h.first <= from) {
+          covered = true;  // from 時生效的值（後面較早的那幾筆會被下一筆取代，只看最後一筆 <= from 的）
+          if (h.second < kbps) {
+            covered = false;
+          }
+          continue;
+        }
+        if (h.second < kbps) {
+          return false;
+        }
+      }
+      return covered;
+    }
+
     /// 事件開始時生效的穩定值。事件開始之後穩定值作廢過（拉回失敗）、或紀錄已經不夠早：回 −1（呼叫端用目前的值）
     int stable_at(steady::time_point t) const {
       if (stable_void_at_ != steady::time_point {} && stable_void_at_ >= t) {
@@ -3183,7 +3228,8 @@ namespace vr::abr {
     steady::time_point restore_step_last_drop_ {};   ///< 分步之後最近一次降碼（含外部、上限）
     bool restore_step_retry_hit_ = false;            ///< 這一輪是再試放行的
     steady::time_point first_rates_time_ {};  ///< 第一次收到送達速率（≈ 串流開始）
-    bool half_restore_ = false;           ///< 最近一次拉回是「沒有穩定值、拉回一半」
+    bool half_restore_ = false;           ///< 最近一次拉回是「沒有穩定值」的拉回（一半，或 §VR-ABR-STARTUP-HELD 的撐住值）
+    bool held_restore_ = false;           ///< §VR-ABR-STARTUP-HELD：最近一次拉回是沒有穩定值、拉回斷訊前撐住的碼率
     bool half_restore_blocked_ = false;   ///< 拉回一半後很快又降碼：這一場不再拉回一半
 
     // 丟包與延遲追蹤

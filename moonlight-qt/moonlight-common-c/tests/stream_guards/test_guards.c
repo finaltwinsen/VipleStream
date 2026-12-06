@@ -63,12 +63,20 @@ static void testCtrlEnetStale(void) {
     CHECK(sgCtrlEnetStale(true, false, q, true, r));              // 2.0.441 B6s 的樣子
     CHECK(sgCtrlEnetStale(true, false, 60000, true, 30000));
     // §CTRL-LAG-ENET：連線有回應、ENet RTT 膨脹（2.0.442 B6s drop1 之後 36854 ms）
-    CHECK(sgCtrlEnetLagging(true, false, 300, true, 36854));
-    CHECK(!sgCtrlEnetLagging(true, false, 300, true, 4000));    // RTT 還沒到 5 秒
-    CHECK(!sgCtrlEnetLagging(true, false, 2500, true, 36854));  // 連線也安靜了：交給 sgCtrlEnetStale
-    CHECK(!sgCtrlEnetLagging(true, true, 300, true, 36854));    // 有 QUIC
-    CHECK(!sgCtrlEnetLagging(false, false, 300, true, 36854));  // 不是多連線場次
-    CHECK(!sgCtrlEnetLagging(true, false, -1, true, 36854));    // 從沒收過 PONG
+    CHECK(sgCtrlEnetLagging(true, false, 300, true, 36854, 0));
+    CHECK(!sgCtrlEnetLagging(true, false, 300, true, 4000, 0));    // RTT 還沒到 5 秒、ACK 也有在到
+    CHECK(!sgCtrlEnetLagging(true, false, 2500, true, 36854, 0));  // 連線也安靜了：交給 sgCtrlEnetStale
+    CHECK(!sgCtrlEnetLagging(true, true, 300, true, 36854, 0));    // 有 QUIC
+    CHECK(!sgCtrlEnetLagging(false, false, 300, true, 36854, 0));  // 不是多連線場次
+    CHECK(!sgCtrlEnetLagging(true, false, -1, true, 36854, 0));    // 從沒收過 PONG
+    // §CTRL-LAG-ACK（2.0.445 drop1）：限速解除後連線馬上有 PONG，ENet 卻 10 秒收不到 ACK、RTT 凍在 3672 ms（沒有 ACK 就不更新）
+    CHECK(sgCtrlEnetLagging(true, false, 300, true, 3672, (int)SG_CTRL_LAG_ACK_QUIET_MS));
+    CHECK(!sgCtrlEnetLagging(true, false, 300, true, 3672, (int)SG_CTRL_LAG_ACK_QUIET_MS - 1)); // ACK 安靜得還不夠久
+    CHECK(!sgCtrlEnetLagging(true, false, 300, true, 3672, -1));     // 還沒收過 ACK（剛連上）：只看 RTT
+    CHECK(!sgCtrlEnetLagging(true, false, 2500, true, 3672, 30000)); // 連線也安靜：不是這條規則
+    CHECK(!sgCtrlEnetLagging(true, false, 300, false, 3672, 30000)); // ENet 不是連線狀態
+    // 正常時 ENet 每 500 ms 沒收到東西就送 ping，ACK 安靜門檻要遠大於 ping 間隔
+    CHECK(SG_CTRL_LAG_ACK_QUIET_MS >= 4u * 500u);
     CHECK(!sgCtrlEnetStale(false, false, q, true, r));            // 不是多連線場次
     CHECK(!sgCtrlEnetStale(true, true, q, true, r));              // QUIC 活著：交給 QUIC
     CHECK(!sgCtrlEnetStale(true, false, q - 1, true, r));         // PONG 停得還不夠久（短暫限速）

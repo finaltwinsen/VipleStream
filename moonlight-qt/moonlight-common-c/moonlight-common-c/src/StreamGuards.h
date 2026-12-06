@@ -75,12 +75,20 @@ static inline bool sgCtrlEnetStale(bool multilinkSession, bool quicAlive, int po
 // §CTRL-LAG-ENET（2026-12-06，2.0.442 實機 B6s）：連線的 PONG 都正常、ENet 的 RTT 卻停在幾十秒＝host 已經把這條控制連線
 // 丟掉（host 印 control ping timeout suppressed），client 的 ENet 只被遲到的舊 ACK 撐著、遲遲不判逾時，控制連線 37 秒不通。
 // 這個樣子持續 SG_CTRL_LAG_HOLD_MS 就主動重連（連線活著，host 的 §CTRL-TAKEOVER 會讓新連線接手）。
-#define SG_CTRL_LAG_PONG_MS   2000u
-#define SG_CTRL_LAG_HOLD_MS   8000u
+// §CTRL-LAG-ACK（2026-12-06，2.0.445 實機 drop1／drop2）：ENet 的 RTT 只在收到 ACK 時更新。host 丟掉控制連線之後，限速解除時
+// 連線的 PONG 馬上回來，ENet 卻 10 秒左右一個 ACK 都收不到，RTT 就凍在限速中的 3672／2149 ms、到不了 5 秒；之後遲到的舊 ACK
+// 才把它推上去，8 秒的計時從那時才起算，控制連線因此 21～24 秒才重連。所以「ENet 已經 SG_CTRL_LAG_ACK_QUIET_MS 沒收到 ACK」
+// 也算膨脹（正常時 ENet 每 500 ms 沒收到東西就送 ping，連線有回應時 ACK 不會停這麼久）。
+// enetAckQuietMs：ENet 最近一次收到 ACK 距今多久（-1＝這條連線還沒收過）。
+#define SG_CTRL_LAG_PONG_MS      2000u
+#define SG_CTRL_LAG_HOLD_MS      8000u
+#define SG_CTRL_LAG_ACK_QUIET_MS 3000u
 static inline bool sgCtrlEnetLagging(bool multilinkSession, bool quicAlive, int pongQuietMs, bool enetRttValid,
-                                     uint32_t enetRttMs) {
+                                     uint32_t enetRttMs, int enetAckQuietMs) {
     return multilinkSession && !quicAlive && pongQuietMs >= 0 && (uint32_t)pongQuietMs < SG_CTRL_LAG_PONG_MS &&
-           enetRttValid && enetRttMs >= SG_CTRL_STALE_ENET_RTT_MS;
+           enetRttValid &&
+           (enetRttMs >= SG_CTRL_STALE_ENET_RTT_MS ||
+            (enetAckQuietMs >= 0 && (uint32_t)enetAckQuietMs >= SG_CTRL_LAG_ACK_QUIET_MS));
 }
 
 // §RTT-LINK-MIN（2026-12-06）：2D 復原（IDR 重試、凍結 watchdog）用的往返時間。ENet 的平滑 RTT 在出口被掐過之後會被遲到的舊 ACK

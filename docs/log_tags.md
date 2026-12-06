@@ -884,7 +884,9 @@ server 的 STATS 計數欄位是累計值，這一行印的是兩筆之間的差
 [VIPLE-VR-ABR-FAST] cut|ramp reason=<r> from=A to=B state=<s> by=<fast|aimd> loss=N staleDrops=N in=<ms>ms src=<src>[ lossPct=x.xx[(est)]]
                                                                               ← host，VR＋`vr_abr_fast`：2026-11-14 起每套用一步只印這一行（不再另印 `[VIPLE-ABR] Bitrate` 與 NvEnc 的
                                                                                  smooth 行）。行首到 `state=` 不變。by=fast＝控制器決定；by=aimd＝舊 AIMD 的斷訊級降碼、斷訊拉回
-                                                                                 或 FEC 上限移動，這時 reason= 是控制器上一次的理由。loss／staleDrops／in／src／lossPct 同原本的
+                                                                                 或 FEC 上限移動。2.0.445 之後 by=aimd 的 reason=：斷訊拉回照印控制器設的 outage-restore…；
+                                                                                 舊 AIMD 自己降的是 aimd-outage-loss（VR 斷訊級丟包砍半）／aimd-loss／aimd-rtt；上限移動是 cap；
+                                                                                 其餘是 aimd（之前一律印控制器上一次的理由，斷訊級砍半會標成 ramp-clean）。loss／staleDrops／in／src／lossPct 同原本的
                                                                                  Bitrate 行。`vr_abr_fast = disabled` 的 VR 與 2D 仍印 `[VIPLE-ABR] Bitrate`
 [VIPLE-LAN-PREF] <name> reachable on the LAN - using it instead of the VPN address
                                                                               ← 2.0.206 起行程剛啟動（目前位址還是空的）時也先探區網：原本第一輪照存檔順序
@@ -1954,8 +1956,10 @@ client `streaming/xr/xrcontext.cpp`；server `stream.cpp`、`vr/vr_latch.cpp`
                                                                                        reset+IDR、失敗與 level pin 的行仍是 info／warning／error
 [VIPLE-ABR] VR outage (src=…): will restore N kbps once the link is clean again   ← §VR-ABR-OUTAGE：丟包 ≥ 30% 的視窗或 client 回報連掉 3 幀以上（src=client-loss）＝斷訊。
                                                                                        記下斷訊前的位元率；斷訊期間照常降碼
-[VIPLE-ABR] VR link clean again: restoring A -> N kbps (pre-outage bitrate)       ← 最後一個斷訊訊號後安靜 1 s、2 個乾淨視窗、client LATCH 幀號 300 ms 內有前進（沒 LATCH 的舊 client
-                                                                                       不看）、參考值高於 target → 直接拉回（每次斷訊只拉一次）。修正前約 3 分 40 秒才回到 129 Mbps
+[VIPLE-ABR] VR link clean again: restoring A -> N kbps (pre-outage bitrate)[ - no stable value yet, held before the outage]
+                                                                                    ← 最後一個斷訊訊號後安靜 1 s、2 個乾淨視窗、client LATCH 幀號 300 ms 內有前進（沒 LATCH 的舊 client
+                                                                                       不看）、參考值高於 target → 直接拉回（每次斷訊只拉一次）。修正前約 3 分 40 秒才回到 129 Mbps。
+                                                                                       行尾那句（2.0.445 之後）＝§VR-ABR-STARTUP-HELD：還沒有穩定值，靠「斷訊前撐住 3 秒」拉回
 [VIPLE-ABR] VR outage again right after restoring (src=…): restore target lowered to N kbps
                                                                                     ← 拉回後 5 s 內又斷、且這次事件在低位元率（≤ 參考值一半）時沒斷過：參考值打 75 折（連線可能已變窄）；
                                                                                        低位元率也斷過＝閃斷，不打折。client 重送的 LOSS 只延長事件；30 s 沒有斷訊訊號就結束
@@ -3227,8 +3231,20 @@ client:
 
 ### 2026-12-06：§CTRL-LAG-ENET（client，控制連線被 host 丟掉卻沒發現）
 
-- `[VIPLE-CTRL-STALE] control connection lagging: links answer (quiet <ms> ms) but the ENet RTT has been <ms> ms for <ms> ms - the host has likely dropped it; reconnecting the control connection now`：
+- `[VIPLE-CTRL-STALE] control connection lagging: links answer (quiet <ms> ms) but the ENet RTT is <ms> ms (last ACK <ms> ms ago) for <ms> ms - the host has likely dropped it; reconnecting the control connection now`
+  （2.0.445 之後；之前是 `… but the ENet RTT has been <ms> ms for <ms> ms …`，沒有 `last ACK`。`last ACK` 是 -1＝這條 ENet 連線還沒收過 ACK）：
   多連線場次、沒有 QUIC，連線的 PONG 都在 2 秒內、ENet 的 RTT 卻在 5 秒以上連續 8 秒＝host 已經丟掉這條控制連線（host 端會印 `control ping timeout suppressed - a link is still alive`），client 的 ENet 只被遲到的舊 ACK 撐著。主動重連，host 的 §CTRL-TAKEOVER 讓新連線接手；和 §CTRL-STALE-ENET 共用「兩次之間至少 15 秒」。2.0.442 實機 B6s：沒有這條時控制連線 37 秒不通。
+- §CTRL-LAG-ACK（2.0.445 之後，同一行）：「ENet 3 秒以上沒收到 ACK」也算膨脹（`SG_CTRL_LAG_ACK_QUIET_MS`）。ENet 的 RTT 只在收到 ACK 時更新：2.0.445 實機 drop1／drop2
+  限速解除後 PONG 馬上回來，ENet 卻約 10 秒一個 ACK 都沒有，RTT 凍在 3672／2149 ms（`[VIPLE-2D-PERF] … rtt 3672.00/3672.00`），遲到的舊 ACK 才把它推過 5 秒，
+  8 秒計時從那時起算，解除後 21～24 秒才重連。判讀：限速解除後約 9 秒應看到這一行、`last ACK` 數千 ms、RTT 可能還不到 5000。
+
+### 2026-12-06：§VR-ABR-STARTUP-HELD、§VR-ABR-CUT-REASON（host）
+
+- §VR-ABR-STARTUP-HELD：區網規則、還沒有穩定值（開場不到 10 秒）的斷訊，若這一場沒有延遲型塞車、事件裡沒有飽和降碼、斷訊前那個碼率在事件開始前連續撐住 3 秒
+  而且那之後沒有拉回失敗過，就一步拉回它（以前只拉回一半，一刀 ×0.75 時一半比現在還低＝不拉，2.0.444 B1 靠回升爬了 73 秒）。log：`restoring A -> N kbps (pre-outage bitrate) - no stable value yet, held before the outage`、
+  `[VIPLE-VR-ABR-FAST] ramp reason=outage-restore-held … by=aimd`。拉回後 5 秒內又降碼＝與拉回一半同一個封鎖，這一場不再用沒有穩定值的拉回。外地規則沒有穩定值仍不拉。
+- §VR-ABR-CUT-REASON：`[VIPLE-VR-ABR-FAST] cut … by=aimd` 的 `reason=` 改成這一步真正的原因（見上面那一行的說明）。2.0.444 C1b 的 `cut reason=ramp-clean from=75000 to=37500 … by=aimd … lossPct=78.12`
+  之後會印 `cut reason=aimd-outage-loss …`。
 
 ### 2026-12-06：§AUDIO-HOLD／§AUDIO-NOWAIT／§AUDIO-TX-GUARD（host 端，出口限速解除後音訊長時間沒聲音）
 
