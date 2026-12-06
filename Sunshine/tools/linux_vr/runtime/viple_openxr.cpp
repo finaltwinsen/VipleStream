@@ -12,7 +12,13 @@
 // 呼叫面涵蓋 UEVR 經 wineopenxr（2026-11-29 用 Monado 當對照錄到的清單）與 xrizer v0.6（OpenVR 遊戲）用到的函式。
 // wineopenxr 把遊戲的 XR_KHR_D3D11_enable 換成 XR_KHR_vulkan_enable，並強制要求 XR_KHR_convert_timespec_time。
 //
-// 設定檔（選用）：$XDG_RUNTIME_DIR/viple-vr/runtime.conf，每行 key=value：
+// 場次參數與共享區（§VR-IPC，../common/viple_vr_ipc.h）：xrCreateInstance（沒連上的話 xrGetSystem 再試）先連 server 的
+// abstract 控制 socket "viplestream-vr-<uid>"，拿每眼尺寸、更新率、雙卡 layer 模式與 tracking／stamp／haptic 三個 memfd——
+// Steam 開的遊戲在 pressure-vessel 容器裡，看不到下面那個目錄。連不上（server 不在場次、舊版 server）才退回路徑式。
+// 版本不符時 xrCreateInstance／xrGetSystem 回 XR_ERROR_RUNTIME_FAILURE（log 有 [VIPLE-XR-IPC] ERROR）。
+//
+// 設定檔（選用、開發用的退路）：$XDG_RUNTIME_DIR/viple-vr/runtime.conf，每行 key=value。連上控制 socket 時
+// width、height、hz、layer_capture 以 server 給的為準，其餘照讀：
 //   width、height（每眼像素）、hz、fov_deg（水平＝垂直的全視角；沒有場次時才用）、ipd_mm（同前）、gpu_index、
 //   yaw_deg（測試用：沒有頭盔資料時頭部左右擺動的幅度）、input_log（1＝每秒印一次兩手的姿態與按鍵）、
 //   layer_capture（1＝不自己擷取：每眼一張卡時由雙卡 Vulkan layer 在各自的卡上擷取；這裡只管姿態、時序與蓋章，
@@ -51,7 +57,10 @@
 #include "viple_eye_state.h"
 #include "viple_xr_log.h"
 #include "viple_xr_capture.h"
+#include "viple_xr_ipc_client.h"
 #include "viple_xr_track.h"
+
+#include <link.h>
 
 namespace {
 
@@ -234,6 +243,12 @@ namespace {
     bool input_log = false;
     bool layer_capture = false;
     bool stall_log = false;
+    // §VR-IPC：server 下發的（ipc=false 時都沒有意義）
+    bool ipc = false;
+    uint32_t ipc_generation = 0;
+    uint32_t layer_mode = 0;  // viple_vr_ipc::LayerMode
+    bool layer_capture_wanted = false;  // server 要 layer 擷取；實際的 layer_capture 在 xrCreateSession 看 layer 在不在再定
+    std::string capture_name;  // server 的 abstract 擷取名稱
   };
 
   Config load_config() {
@@ -265,6 +280,80 @@ namespace {
     }
     fclose(f);
     return c;
+  }
+
+  // ---------------------------------------------------------------- §VR-IPC：server 下發的參數
+
+  // 連上控制 socket 之後，用 server 給的值蓋掉 runtime.conf 的尺寸、更新率、layer 擷取
+  void apply_ipc(Config &c) {
+    if (!viple_xr::ipc_connected()) return;
+    const viple_vr_ipc::Session s = viple_xr::ipc_session();
+    c.ipc = true;
+    c.ipc_generation = s.generation;
+    if (s.eye_width >= 64 && s.eye_width <= 8192 && s.eye_height >= 64 && s.eye_height <= 8192) {
+      c.width = s.eye_width;
+      c.height = s.eye_height;
+    }
+    if (s.hz_milli >= 10000 && s.hz_milli <= 240000) c.hz = s.hz_milli / 1000.0;
+    c.layer_mode = s.layer_mode;
+    c.layer_capture_wanted = s.layer_mode == (uint32_t) viple_vr_ipc::LayerMode::Dual && (s.flags & viple_vr_ipc::kSessionLayerCapture);
+    c.layer_capture = false;  // xrCreateSession 再定
+    c.capture_name = viple_vr_ipc::field_str(s.capture_name, sizeof(s.capture_name));
+  }
+
+  // 雙卡 layer 經 viple_vr_layer_report() 回報的狀態（viple_vr_ipc::LayerState）
+  std::atomic<uint32_t> g_layer_state {0};
+
+  // 雙卡 layer 有沒有載入這個行程（implicit layer 由 Vulkan loader 在 vkCreateInstance 載入，比 xrCreateSession 早）
+  bool dual_layer_loaded() {
+    bool found = false;
+    dl_iterate_phdr(
+      [](dl_phdr_info *pi, size_t, void *p) -> int {
+        const char *name = pi->dlpi_name ? pi->dlpi_name : "";
+        const char *slash = strrchr(name, '/');
+        if (strstr(slash ? slash + 1 : name, "libVkLayer_viple_dualgpu")) {
+          *(bool *) p = true;
+          return 1;
+        }
+        return 0;
+      },
+      &found);
+    return found;
+  }
+
+  std::string xdg_viple_dir() {
+    const char *xdg = getenv("XDG_RUNTIME_DIR");
+    return std::string(xdg ? xdg : "/tmp") + "/viple-vr";
+  }
+
+  // 只認得路徑式 capture.sock 的雙卡 layer（容器裡連不到 server）：一卡一眼的場次在那個路徑開轉接。冪等。
+  void maybe_start_relay(const Config &c) {
+    if (c.ipc && c.layer_mode == (uint32_t) viple_vr_ipc::LayerMode::Dual && !c.capture_name.empty()) {
+      viple_xr::capture_relay().start(xdg_viple_dir() + "/capture.sock", c.capture_name);
+    }
+  }
+
+  // 給 layer 讀的查詢點（viple_vr_layer_info()）。寫入端持有 g_layer_info_m；layer 讀到的是某一刻的值
+  std::mutex g_layer_info_m;
+  viple_vr_ipc::LayerInfo g_layer_info {};
+
+  void publish_layer_info(const Config &c, void *eye_state) {
+    std::lock_guard lk(g_layer_info_m);
+    viple_vr_ipc::LayerInfo &li = g_layer_info;
+    li.struct_size = sizeof(li);
+    li.info_version = viple_vr_ipc::kLayerInfoVersion;
+    li.ipc_version = viple_vr_ipc::kVersion;
+    li.transport = (uint32_t) (c.ipc ? viple_vr_ipc::Transport::Ipc : viple_vr_ipc::Transport::Path);
+    li.generation = c.ipc_generation;
+    li.layer_mode = c.ipc ? c.layer_mode : (uint32_t) (c.layer_capture ? viple_vr_ipc::LayerMode::Dual : viple_vr_ipc::LayerMode::Off);
+    li.flags = (c.ipc ? c.layer_capture_wanted : c.layer_capture) ? viple_vr_ipc::kSessionLayerCapture : 0u;
+    li.eye_width = c.width;
+    li.eye_height = c.height;
+    li.hz_milli = (uint32_t) (c.hz * 1000.0 + 0.5);
+    li.steam_appid = viple_xr::ipc_env_appid();
+    li.eye_state = eye_state;
+    viple_vr_ipc::copy_str(li.capture_name, sizeof(li.capture_name), c.capture_name.c_str());
+    viple_vr_ipc::copy_str(li.capture_path, sizeof(li.capture_path), (xdg_viple_dir() + "/capture.sock").c_str());
   }
 
   // ---------------------------------------------------------------- 姿態運算
@@ -601,7 +690,16 @@ namespace {
   }
 
   // create=false：server 還沒建檔時回 nullptr，約每秒重試一次（程式可以比 server 的場次早啟動）
+  // §VR-IPC 連上時一律用 server 給的 memfd（容器裡看不到這個目錄的檔）。
   void *map_shm(const char *name, bool create, void *&slot, int64_t &retry_ns) {
+    const uint32_t region = !strcmp(name, "tracking") ? viple_vr_ipc::kRegionTracking : !strcmp(name, "stamp") ? viple_vr_ipc::kRegionStamp : viple_vr_ipc::kRegionHaptic;
+    if (void *p = viple_xr::ipc_region_ptr(region)) {
+      if (slot != p) {
+        slot = p;  // 舊的對映不 munmap：別的執行緒可能還拿著它（只有一頁）
+        logf("共享區 %s 用 server 給的 memfd", name);
+      }
+      return slot;
+    }
     if (slot) return slot;
     const int64_t now = mono_ns();
     if (now < retry_ns) return nullptr;
@@ -695,13 +793,13 @@ namespace {
   void publish_stamp(uint64_t tick, const XrPosef &pose, uint32_t sample_id) {
     static void *slot = nullptr;
     static int64_t retry = 0;
-    static bool repaired = false;
+    static void *repaired = nullptr;
     auto *mapped = (viple_xr::StampShm *) map_shm("stamp", true, slot, retry);
     if (!mapped) return;
-    if (!repaired) {
-      // 檔案跨行程沿用。上一個程式若在寫到一半時被收掉（遊戲常被直接結束），seq 會停在奇數；不修的話
+    if (repaired != mapped) {
+      // 檔案（與 server 的 memfd）跨行程沿用。上一個程式若在寫到一半時被收掉（遊戲常被直接結束），seq 會停在奇數；不修的話
       // 這個行程每次寫完都落在奇數，server 每一幀都對不到姿態。接手時補成偶數（呼叫端持有 inst->m，單一寫入者）。
-      repaired = true;
+      repaired = mapped;
       if (__atomic_load_n(&mapped->seq, __ATOMIC_RELAXED) & 1u) {
         __atomic_fetch_add(&mapped->seq, 1u, __ATOMIC_RELEASE);
         logf("stamp 的 seqlock 停在奇數（上一個寫入者中途結束），已補正");
@@ -874,14 +972,25 @@ namespace {
       logf("xrCreateInstance: 已有 instance，拒絕第二個");
       return XR_ERROR_LIMIT_REACHED;
     }
+    // §VR-IPC：先連 server 的控制 socket（上一個 instance 留下的連線若 server 已經收掉就重連）
+    viple_xr::ipc_drop_if_closed();
+    if (viple_xr::ipc_connect("xrCreateInstance", true) == viple_xr::IpcResult::Mismatch) {
+      logf("xrCreateInstance: IPC version mismatch with the server -> XR_ERROR_RUNTIME_FAILURE");
+      viple_xr::log_flush(300);
+      return XR_ERROR_RUNTIME_FAILURE;
+    }
     auto *inst = new Instance();
     inst->cfg = load_config();
+    apply_ipc(inst->cfg);
     g_instance = inst;
     eye_open();
+    maybe_start_relay(inst->cfg);
+    publish_layer_info(inst->cfg, g_eye);
     *out = (XrInstance) inst;
-    logf("xrCreateInstance app='%s' api=%u.%u ext=%u  eye=%ux%u hz=%.1f fov=%.0f ipd=%.1fmm gpu=%u pid=%d",
+    logf("xrCreateInstance app='%s' api=%u.%u ext=%u  eye=%ux%u hz=%.1f fov=%.0f ipd=%.1fmm gpu=%u pid=%d params=%s",
       ci->applicationInfo.applicationName, (unsigned) XR_VERSION_MAJOR(ci->applicationInfo.apiVersion), (unsigned) XR_VERSION_MINOR(ci->applicationInfo.apiVersion),
-      ci->enabledExtensionCount, inst->cfg.width, inst->cfg.height, inst->cfg.hz, inst->cfg.fov_deg, inst->cfg.ipd_mm, inst->cfg.gpu_index, (int) getpid());
+      ci->enabledExtensionCount, inst->cfg.width, inst->cfg.height, inst->cfg.hz, inst->cfg.fov_deg, inst->cfg.ipd_mm, inst->cfg.gpu_index, (int) getpid(),
+      inst->cfg.ipc ? "server(ipc)" : "runtime.conf/default");
     // viple-vr 目錄裡的 tracking／stamp／eye_state 是每幀都在寫的共享記憶體檔。目錄不在記憶體檔案系統上時
     // （例如測試時把 XDG_RUNTIME_DIR 指到硬碟），寫這些頁有機會被磁碟回寫擋住，遊戲就跟著停。
     {
@@ -950,6 +1059,19 @@ namespace {
   XRAPI_ATTR XrResult XRAPI_CALL rt_xrGetSystem(XrInstance instance, const XrSystemGetInfo *gi, XrSystemId *id) {
     CHECK_INSTANCE(instance);
     if (gi->formFactor != XR_FORM_FACTOR_HEAD_MOUNTED_DISPLAY) return XR_ERROR_FORM_FACTOR_UNSUPPORTED;
+    // §VR-IPC：xrCreateInstance 時 server 還沒進場次（遊戲比場次早開）的話這裡再試一次。還沒有 session、視圖尺寸
+    // 通常也還沒問，換參數不會讓遊戲看到前後不一致的值。
+    if (!inst->cfg.ipc && !inst->session) {
+      const viple_xr::IpcResult r = viple_xr::ipc_connect("xrGetSystem");
+      if (r == viple_xr::IpcResult::Mismatch) return XR_ERROR_RUNTIME_FAILURE;
+      if (r == viple_xr::IpcResult::Connected) {
+        std::lock_guard lk(inst->m);
+        apply_ipc(inst->cfg);
+        maybe_start_relay(inst->cfg);
+        publish_layer_info(inst->cfg, g_eye);
+        logf("xrGetSystem: 改用 server 給的參數 eye=%ux%u hz=%.1f", inst->cfg.width, inst->cfg.height, inst->cfg.hz);
+      }
+    }
     *id = 1;
     return XR_SUCCESS;
   }
@@ -1105,6 +1227,18 @@ namespace {
     VkPhysicalDeviceProperties props;
     vkGetPhysicalDeviceProperties(s->phys, &props);
     logf("xrCreateSession gpu='%s' qfi=%u", props.deviceName, s->queue_family);
+    if (inst->cfg.ipc) {
+      // §VR-IPC：server 要一卡一眼時，layer 真的在這個行程、而且沒有回報「不分眼」才交給它擷取；否則自己擷取並排
+      const bool loaded = dual_layer_loaded();
+      const uint32_t ls = g_layer_state.load(std::memory_order_acquire);
+      inst->cfg.layer_capture = inst->cfg.layer_capture_wanted && ls != (uint32_t) viple_vr_ipc::LayerState::DualDeclined &&
+                                (loaded || ls == (uint32_t) viple_vr_ipc::LayerState::DualReady);
+      logf("layer_capture=%d (server layer_mode=%u wanted=%d, dual layer loaded=%d, layer state=%u)", inst->cfg.layer_capture ? 1 : 0, inst->cfg.layer_mode,
+        inst->cfg.layer_capture_wanted ? 1 : 0, loaded ? 1 : 0, ls);
+      s->capture.set_abstract_name(inst->cfg.capture_name);
+      maybe_start_relay(inst->cfg);
+      publish_layer_info(inst->cfg, g_eye);
+    }
     s->capture.init(s->vk_instance, s->phys, s->dev, s->queue_family, s->queue);
     push_state(inst, s, XR_SESSION_STATE_IDLE);
     push_state(inst, s, XR_SESSION_STATE_READY);
@@ -2115,6 +2249,19 @@ namespace {
   }
 
 }  // namespace
+
+// §VR-IPC：同一個行程裡的雙卡 layer 查這一場的參數（../common/viple_vr_ipc.h 的 LayerInfo、find_runtime_entry()）。
+// 回傳的指標整個行程都有效；內容在 xrCreateInstance／xrGetSystem／xrCreateSession 時更新。還沒有 instance 時 struct_size 為 0。
+extern "C" __attribute__((visibility("default"))) const viple_vr_ipc::LayerInfo *viple_vr_layer_info(void) {
+  return &g_layer_info;
+}
+
+// layer 回報分眼成立與否（viple_vr_ipc::LayerState）。要在 xrCreateSession 之前回報才影響這一場的 layer_capture；
+// 之後的回報只記 log（中途退回單卡要等 layer 端的 DUAL_DEGRADED 流程，見 docs/specs/linux_vr_backend_v2.md §3.6）。
+extern "C" __attribute__((visibility("default"))) void viple_vr_layer_report(uint32_t state, const char *reason) {
+  g_layer_state.store(state, std::memory_order_release);
+  logf("layer report state=%u reason=%s", state, reason ? reason : "");
+}
 
 extern "C" __attribute__((visibility("default"))) XRAPI_ATTR XrResult XRAPI_CALL xrNegotiateLoaderRuntimeInterface(const XrNegotiateLoaderInfo *li, XrNegotiateRuntimeRequest *rr) {
   if (!li || !rr || li->structType != XR_LOADER_INTERFACE_STRUCT_LOADER_INFO || rr->structType != XR_LOADER_INTERFACE_STRUCT_RUNTIME_REQUEST) {

@@ -1,0 +1,87 @@
+/**
+ * @file src/platform/linux/vr_linux_ipc.h
+ * @brief §VR-IPC：給遊戲行程（OpenXR runtime、雙卡 layer）連的 abstract 控制 socket，與三個共享 memfd。
+ *
+ * 協定在 tools/linux_vr/common/viple_vr_ipc.h（runtime、layer 共用同一份）。這裡是 server 端：
+ *   - ipc_region()：tracking／stamp／haptic 三個 memfd（4096 bytes、封住縮放），整個 server 行程只建一次；
+ *     linux_vr_pose.cpp 除了原本 $XDG_RUNTIME_DIR/viple-vr 的檔案之外也讀寫這三塊（舊的路徑式 runtime 照常可用）。
+ *   - ipc_arm()／ipc_disarm()：VR 場次 ACTIVE 期間聽 "viplestream-vr-<uid>"，收到 Hello 就回這一場的參數＋三個 memfd。
+ *     只在場次期間聽：同一個帳號同時跑兩個 server（常駐的與測試用的）時，名稱歸正在跑場次的那一個。
+ *   - ControlServer：不碰全域狀態的本體，單元測試直接打。
+ */
+#pragma once
+
+// standard includes
+#include <cstdint>
+#include <string>
+
+// platform includes
+#include <sys/types.h>
+
+// local includes
+#include "tools/linux_vr/common/viple_vr_ipc.h"
+
+namespace platf::linux_vr {
+
+  /// 一場的參數（server 下發給 runtime／layer）
+  struct ipc_session_t {
+    uint32_t eye_width = 0;
+    uint32_t eye_height = 0;
+    uint32_t hz_milli = 0;
+    viple_vr_ipc::LayerMode layer_mode = viple_vr_ipc::LayerMode::Off;
+    bool layer_capture = false;  ///< layer 分眼成立時由 layer 擷取
+  };
+
+  /// 三個共享區之一的對映（server 端讀寫用）。建不出來回 nullptr（之後每次呼叫都會再試）。
+  void *ipc_region(uint32_t region);
+  /// 同上的 fd（給 SCM_RIGHTS），沒有回 -1
+  int ipc_region_fd(uint32_t region);
+
+  /// 建一個 4096 bytes 的 memfd、對映成可讀寫、封住 SHRINK／GROW／SEAL。失敗回 -1（*ptr 不動）。單元測試也用。
+  int make_region_memfd(const char *name, void **ptr);
+
+  /// 擷取 socket 的 abstract 名稱（"viplestream-vr-<uid>-cap"）
+  std::string ipc_capture_name();
+
+  void ipc_arm(const ipc_session_t &session);
+  void ipc_disarm();
+
+  class ControlServer {
+  public:
+    struct Options {
+      std::string name;  ///< abstract 名稱（不含開頭 '\0'）
+      uid_t uid = 0;  ///< 只接受這個 uid 的連線
+      int region_fd[viple_vr_ipc::kRegionCount] = {-1, -1, -1};  ///< 呼叫端擁有；server 只拿來送（不 close）
+      std::string capture_name;  ///< 寫進 Session.capture_name
+      int hello_timeout_ms = 2000;  ///< 連上之後多久沒送 Hello 就斷
+    };
+
+    struct Stats {
+      uint64_t accepted = 0;
+      uint64_t rejected_uid = 0;
+      uint64_t sessions_sent = 0;
+      uint64_t version_mismatch = 0;
+      uint64_t bad_hello = 0;
+    };
+
+    ControlServer();
+    ~ControlServer();
+    ControlServer(const ControlServer &) = delete;
+    ControlServer &operator=(const ControlServer &) = delete;
+
+    bool start(const Options &options, const ipc_session_t &session, uint32_t generation);
+    void stop();
+    bool running() const;
+    Stats stats() const;
+    std::string last_error() const;
+
+    /// 純函式：照 hello 組回覆（status、region_mask）。單元測試用；server 內部也走這裡。
+    static viple_vr_ipc::Session make_reply(const viple_vr_ipc::Hello &hello, const ipc_session_t &session, uint32_t generation,
+      const int region_fd[viple_vr_ipc::kRegionCount], const std::string &capture_name);
+
+  private:
+    struct Impl;
+    Impl *impl_;
+  };
+
+}  // namespace platf::linux_vr

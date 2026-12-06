@@ -9,6 +9,7 @@
 #include "src/platform/linux/linux_vr_pose.h"
 
 #include "src/config.h"
+#include "src/platform/linux/vr_linux_ipc.h"
 #include "src/platform/linux/vr_linux_log.h"
 #include "tools/linux_vr/runtime/viple_xr_track.h"
 
@@ -225,6 +226,11 @@ namespace platf::linux_vr {
       return g_track;
     }
 
+    // §VR-IPC：Steam 容器裡的 runtime 讀的 memfd（建不出來是 nullptr）
+    viple_xr::TrackShm *ipc_track() {
+      return static_cast<viple_xr::TrackShm *>(ipc_region(viple_vr_ipc::kRegionTracking));
+    }
+
     // 呼叫端持有 g_track_mu
     template<typename F>
     void track_write(viple_xr::TrackShm *t, F &&fill) {
@@ -238,6 +244,22 @@ namespace platf::linux_vr {
       seq.fetch_add(1, std::memory_order_release);
     }
 
+    // 兩份都寫：路徑式的檔（不經 Steam 的開發腳本、舊 runtime）與 §VR-IPC 的 memfd。呼叫端持有 g_track_mu。
+    // 任一份寫成就回 true。
+    template<typename F>
+    bool track_write_all(F &&fill) {
+      bool any = false;
+      if (auto *t = map_track()) {
+        track_write(t, fill);
+        any = true;
+      }
+      if (auto *m = ipc_track()) {
+        track_write(m, fill);
+        any = true;
+      }
+      return any;
+    }
+
     // ── 震動：runtime 寫環、這條執行緒讀 ──
     std::mutex g_haptic_mu;
     haptic_fn g_haptic_fn;
@@ -246,22 +268,42 @@ namespace platf::linux_vr {
 
     void haptic_main() {
       using namespace std::chrono;
-      viple_xr::HapticShm *ring = map_file(shm_path("haptic").c_str(), g_haptic, g_haptic_failed);
-      if (ring == nullptr) {
+      // 兩個環：路徑式的檔（舊 runtime）與 §VR-IPC 的 memfd（容器裡的 runtime）。同一時間通常只有一個在動。
+      viple_xr::HapticShm *rings[2] = {
+        map_file(shm_path("haptic").c_str(), g_haptic, g_haptic_failed),
+        static_cast<viple_xr::HapticShm *>(ipc_region(viple_vr_ipc::kRegionHaptic)),
+      };
+      if (rings[0] == nullptr && rings[1] == nullptr) {
         BOOST_LOG(error) << "[VIPLE-VR-LINUX] haptic shm open failed";
         return;
       }
-      std::atomic_ref<uint64_t> head(ring->head);
-      uint64_t tail = head.load(std::memory_order_acquire);  // 上一場留下的不補送
+      uint64_t tails[2] {};
+      for (int r = 0; r < 2; ++r) {
+        if (rings[r] != nullptr) {
+          tails[r] = std::atomic_ref<uint64_t>(rings[r]->head).load(std::memory_order_acquire);  // 上一場留下的不補送
+        }
+      }
       uint64_t sent = 0, dropped = 0;
       steady_clock::time_point window[2] {steady_clock::now(), steady_clock::now()};
       uint32_t in_window[2] {};
+      int idle_ring = 0;
       while (g_haptic_run.load(std::memory_order_acquire)) {
-        const uint64_t h = head.load(std::memory_order_acquire);
-        if (h == tail) {
+        int r = -1;
+        for (int k = 0; k < 2; ++k) {
+          const int c = (idle_ring + k) % 2;
+          if (rings[c] != nullptr && std::atomic_ref<uint64_t>(rings[c]->head).load(std::memory_order_acquire) != tails[c]) {
+            r = c;
+            break;
+          }
+        }
+        if (r < 0) {
           std::this_thread::sleep_for(2ms);
           continue;
         }
+        idle_ring = r ^ 1;
+        viple_xr::HapticShm *ring = rings[r];
+        uint64_t &tail = tails[r];
+        const uint64_t h = std::atomic_ref<uint64_t>(ring->head).load(std::memory_order_acquire);
         if (h - tail > viple_xr::kHapticSlots) {
           dropped += h - tail - viple_xr::kHapticSlots;
           tail = h - viple_xr::kHapticSlots;
@@ -311,17 +353,15 @@ namespace platf::linux_vr {
     BOOST_LOG(info) << "[VIPLE-VR-LINUX] tracking " << (open ? "open" : "closed");
     {
       std::lock_guard lk(g_track_mu);
-      if (auto *t = map_track()) {
-        track_write(t, [open](viple_xr::TrackShm &s) {
-          s.session_open = open ? 1u : 0u;
-          if (open) {
-            // 新的一場：上一場的姿態與按鍵不沿用（runtime 另外看 arrival_ns 是否過期）
-            s.arrival_ns = 0;
-            s.flags = 0;
-            std::memset(s.input, 0, sizeof(s.input));
-          }
-        });
-      }
+      track_write_all([open](viple_xr::TrackShm &s) {
+        s.session_open = open ? 1u : 0u;
+        if (open) {
+          // 新的一場：上一場的姿態與按鍵不沿用（runtime 另外看 arrival_ns 是否過期）
+          s.arrival_ns = 0;
+          s.flags = 0;
+          std::memset(s.input, 0, sizeof(s.input));
+        }
+      });
     }
     g_cfg_wanted.store(open, std::memory_order_release);
     if (open) {
@@ -349,11 +389,8 @@ namespace platf::linux_vr {
       }
     }
     std::lock_guard lk(g_track_mu);
-    auto *t = map_track();
-    if (t == nullptr) {
-      return;
-    }
-    track_write(t, [&](viple_xr::TrackShm &s) {
+    static uint64_t writes = 0;  // 持有 g_track_mu
+    const bool wrote = track_write_all([&](viple_xr::TrackShm &s) {
       s.writes++;
       s.pose_time_ns = sample.pose_time_ns;
       s.arrival_ns = sample.arrival_ns;
@@ -364,8 +401,12 @@ namespace platf::linux_vr {
       std::memcpy(s.pose, pose, sizeof(pose));
       std::memcpy(s.input, input, sizeof(input));
     });
-    if (t->writes == 1 || (t->writes % 4096) == 0) {
-      BOOST_LOG(info) << "[VIPLE-VR-LINUX] tracking write n=" << t->writes << " flags=0x" << std::hex << (int) sample.flags << std::dec << " lbtn=0x" << std::hex << input[0].buttons
+    if (!wrote) {
+      return;
+    }
+    ++writes;
+    if (writes == 1 || (writes % 4096) == 0) {
+      BOOST_LOG(info) << "[VIPLE-VR-LINUX] tracking write n=" << writes << " flags=0x" << std::hex << (int) sample.flags << std::dec << " lbtn=0x" << std::hex << input[0].buttons
                       << " rbtn=0x" << input[1].buttons << std::dec << " rpos=" << pose[2].pos[0] << "," << pose[2].pos[1] << "," << pose[2].pos[2];
     }
   }
@@ -376,17 +417,17 @@ namespace platf::linux_vr {
 
   void publish_session_config(const session_cfg_t &cfg) {
     std::lock_guard lk(g_track_mu);
-    auto *t = map_track();
-    if (t == nullptr) {
-      return;
+    if (++g_cfg_gen == 0) {
+      ++g_cfg_gen;
     }
-    track_write(t, [&](viple_xr::TrackShm &s) {
+    const uint32_t gen = g_cfg_gen;
+    track_write_all([&](viple_xr::TrackShm &s) {
       s.eye_width = cfg.eye_width;
       s.eye_height = cfg.eye_height;
       s.hz = cfg.hz;
       std::memcpy(s.fov_tan, cfg.fov_tan, sizeof(s.fov_tan));
       s.ipd_m = cfg.ipd_m;
-      s.cfg_gen = ++g_cfg_gen ? g_cfg_gen : ++g_cfg_gen;
+      s.cfg_gen = gen;
     });
     g_cfg_wanted.store(false, std::memory_order_release);
     BOOST_LOG(info) << "[VIPLE-VR-LINUX] session config -> runtime: eye=" << cfg.eye_width << "x" << cfg.eye_height << " hz=" << cfg.hz << " fovTanL=[" << cfg.fov_tan[0][0] << ","
@@ -470,9 +511,24 @@ namespace platf::linux_vr {
     }
   }
 
+  namespace {
+    bool read_stamp_from(Stamp *stamp, uint64_t tick, float pos[3], float rot[4], uint32_t &sample_id);
+  }
+
   bool read_stamped_pose(uint64_t tick, float pos[3], float rot[4], uint32_t &sample_id) {
-    Stamp *stamp = g_stamp != nullptr ? g_stamp : map_file(shm_path("stamp").c_str(), g_stamp, g_stamp_failed);
-    if (stamp == nullptr || pos == nullptr || rot == nullptr) {
+    if (pos == nullptr || rot == nullptr) {
+      return false;
+    }
+    // §VR-IPC 的 memfd 先（Steam 容器裡的 runtime 寫這份），再路徑式的檔（不經 Steam 的開發腳本）
+    if (read_stamp_from(static_cast<Stamp *>(ipc_region(viple_vr_ipc::kRegionStamp)), tick, pos, rot, sample_id)) {
+      return true;
+    }
+    return read_stamp_from(g_stamp != nullptr ? g_stamp : map_file(shm_path("stamp").c_str(), g_stamp, g_stamp_failed), tick, pos, rot, sample_id);
+  }
+
+  namespace {
+    bool read_stamp_from(Stamp *stamp, uint64_t tick, float pos[3], float rot[4], uint32_t &sample_id) {
+    if (stamp == nullptr) {
       return false;
     }
     for (int attempt = 0; attempt < 4; ++attempt) {
@@ -508,5 +564,6 @@ namespace platf::linux_vr {
       return true;
     }
     return false;
-  }
+    }
+  }  // namespace
 }  // namespace platf::linux_vr

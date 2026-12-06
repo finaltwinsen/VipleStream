@@ -1,0 +1,489 @@
+/**
+ * @file src/platform/linux/vr_linux_ipc.cpp
+ * @brief §VR-IPC 的 server 端：abstract 控制 socket（SO_PEERCRED 核對 uid）＋三個共享 memfd。
+ */
+#ifndef _GNU_SOURCE
+  #define _GNU_SOURCE 1
+#endif
+
+// standard includes
+#include "src/platform/linux/vr_linux_ipc.h"
+
+#include "src/platform/linux/vr_linux_log.h"
+
+#include <chrono>
+#include <cstring>
+#include <mutex>
+#include <thread>
+#include <vector>
+
+// platform includes
+#include <fcntl.h>
+#include <poll.h>
+#include <sys/mman.h>
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <unistd.h>
+
+#ifndef F_SEAL_SEAL
+  #define F_SEAL_SEAL 0x0001
+  #define F_SEAL_SHRINK 0x0002
+  #define F_SEAL_GROW 0x0004
+#endif
+#ifndef F_ADD_SEALS
+  #define F_ADD_SEALS 1033
+#endif
+#ifndef MFD_ALLOW_SEALING
+  #define MFD_ALLOW_SEALING 0x0002U
+#endif
+
+namespace platf::linux_vr {
+  namespace ipc = viple_vr_ipc;
+
+  namespace {
+    const char *server_build() {
+#ifdef PROJECT_VERSION
+      return PROJECT_VERSION;
+#else
+      return "";
+#endif
+    }
+
+    const char *role_name(uint32_t role) {
+      switch (role) {
+        case (uint32_t) ipc::Role::Runtime:
+          return "runtime";
+        case (uint32_t) ipc::Role::Layer:
+          return "layer";
+        case (uint32_t) ipc::Role::Tool:
+          return "tool";
+        default:
+          return "?";
+      }
+    }
+
+    const char *mode_name(uint32_t mode) {
+      switch (mode) {
+        case (uint32_t) ipc::LayerMode::Off:
+          return "off";
+        case (uint32_t) ipc::LayerMode::Present:
+          return "present";
+        case (uint32_t) ipc::LayerMode::Dual:
+          return "dual";
+        default:
+          return "?";
+      }
+    }
+  }  // namespace
+
+  int make_region_memfd(const char *name, void **ptr) {
+    const int fd = ::memfd_create(name, MFD_CLOEXEC | MFD_ALLOW_SEALING);
+    if (fd < 0) {
+      return -1;
+    }
+    if (::ftruncate(fd, ipc::kRegionBytes) != 0) {
+      ::close(fd);
+      return -1;
+    }
+    void *p = ::mmap(nullptr, ipc::kRegionBytes, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    if (p == MAP_FAILED) {
+      ::close(fd);
+      return -1;
+    }
+    // 對方（遊戲行程）不能改大小：縮小會讓 server 讀到 SIGBUS。封不住（核心太舊）也照用，只記一行。
+    if (::fcntl(fd, F_ADD_SEALS, F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_SEAL) != 0) {
+      BOOST_LOG(warning) << "[VIPLE-VR-IPC] could not seal " << name << ": " << std::strerror(errno);
+    }
+    *ptr = p;
+    return fd;
+  }
+
+  // ── 三個共享區（整個行程一份）────────────────────────────────────────
+  namespace {
+    std::mutex g_region_mu;
+    int g_region_fd[ipc::kRegionCount] = {-1, -1, -1};
+    void *g_region_ptr[ipc::kRegionCount] = {nullptr, nullptr, nullptr};
+
+    // 持有 g_region_mu
+    void ensure_region_locked(uint32_t region) {
+      if (region >= ipc::kRegionCount || g_region_fd[region] >= 0) {
+        return;
+      }
+      static const char *const kNames[ipc::kRegionCount] = {"viple-vr-tracking", "viple-vr-stamp", "viple-vr-haptic"};
+      void *p = nullptr;
+      const int fd = make_region_memfd(kNames[region], &p);
+      if (fd < 0) {
+        BOOST_LOG(error) << "[VIPLE-VR-IPC] memfd " << kNames[region] << " failed: " << std::strerror(errno);
+        return;
+      }
+      g_region_fd[region] = fd;
+      // 這個指標交出去之後就不再改（不 munmap），讀寫端不必上鎖
+      __atomic_store_n(&g_region_ptr[region], p, __ATOMIC_RELEASE);
+    }
+  }  // namespace
+
+  void *ipc_region(uint32_t region) {
+    if (region >= ipc::kRegionCount) {
+      return nullptr;
+    }
+    if (void *p = __atomic_load_n(&g_region_ptr[region], __ATOMIC_ACQUIRE)) {
+      return p;
+    }
+    std::lock_guard lk(g_region_mu);
+    ensure_region_locked(region);
+    return g_region_ptr[region];
+  }
+
+  int ipc_region_fd(uint32_t region) {
+    if (region >= ipc::kRegionCount) {
+      return -1;
+    }
+    std::lock_guard lk(g_region_mu);
+    ensure_region_locked(region);
+    return g_region_fd[region];
+  }
+
+  std::string ipc_capture_name() {
+    return ipc::capture_name(::getuid());
+  }
+
+  // ── ControlServer ─────────────────────────────────────────────────
+
+  ipc::Session ControlServer::make_reply(const ipc::Hello &hello, const ipc_session_t &session, uint32_t generation, const int region_fd[ipc::kRegionCount],
+    const std::string &capture_name) {
+    ipc::Session s {};
+    s.h = ipc::make_header(ipc::MsgType::Session, sizeof(ipc::Session));
+    s.status = (uint32_t) ipc::Status::Ok;
+    s.generation = generation;
+    s.eye_width = session.eye_width;
+    s.eye_height = session.eye_height;
+    s.hz_milli = session.hz_milli;
+    s.layer_mode = (uint32_t) session.layer_mode;
+    s.flags = session.layer_capture ? ipc::kSessionLayerCapture : 0u;
+    s.region_bytes = ipc::kRegionBytes;
+    s.server_pid = (uint32_t) ::getpid();
+    ipc::copy_str(s.build, sizeof(s.build), server_build());
+    ipc::copy_str(s.capture_name, sizeof(s.capture_name), capture_name.c_str());
+    // runtime 才拿 region；layer／工具只要參數
+    if (hello.role == (uint32_t) ipc::Role::Runtime) {
+      for (uint32_t i = 0; i < ipc::kRegionCount; i++) {
+        if (region_fd[i] >= 0) {
+          s.region_mask |= 1u << i;
+        }
+      }
+    }
+    return s;
+  }
+
+  struct ControlServer::Impl {
+    struct Client {
+      int fd = -1;
+      bool greeted = false;
+      std::chrono::steady_clock::time_point deadline;
+      pid_t pid = 0;
+    };
+
+    Options opt;
+    ipc_session_t session;
+    uint32_t generation = 0;
+    int listen_fd = -1;
+    int wake[2] = {-1, -1};  ///< stop() 叫醒 poll
+    std::vector<Client> clients;
+    std::thread thread;
+    mutable std::mutex mu;
+    Stats st;
+    std::string err;
+
+    static constexpr size_t kMaxClients = 16;
+
+    void close_client(size_t i) {
+      ::close(clients[i].fd);
+      clients.erase(clients.begin() + (std::ptrdiff_t) i);
+    }
+
+    void on_accept() {
+      const int fd = ::accept4(listen_fd, nullptr, nullptr, SOCK_CLOEXEC | SOCK_NONBLOCK);
+      if (fd < 0) {
+        return;
+      }
+      pid_t pid = 0;
+      const uid_t uid = ipc::peer_uid(fd, &pid);
+      if (uid != opt.uid) {
+        {
+          std::lock_guard lk(mu);
+          ++st.rejected_uid;
+        }
+        BOOST_LOG(warning) << "[VIPLE-VR-IPC] rejected a connection from uid=" << (long) (int) uid << " pid=" << pid << " (expected uid=" << opt.uid << ")";
+        ::close(fd);
+        return;
+      }
+      if (clients.size() >= kMaxClients) {
+        BOOST_LOG(warning) << "[VIPLE-VR-IPC] too many connections; dropping pid=" << pid;
+        ::close(fd);
+        return;
+      }
+      {
+        std::lock_guard lk(mu);
+        ++st.accepted;
+      }
+      Client c;
+      c.fd = fd;
+      c.pid = pid;
+      c.deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(opt.hello_timeout_ms);
+      clients.push_back(c);
+    }
+
+    // 回 false＝這條連線該收掉
+    bool on_readable(Client &c) {
+      alignas(8) unsigned char buf[512];
+      int fds[8];
+      int nfds = 0;
+      const ssize_t n = ipc::recv_msg(c.fd, buf, sizeof(buf), fds, 8, &nfds, -1);
+      for (int i = 0; i < nfds; i++) {
+        ::close(fds[i]);  // 對方目前沒有理由送 fd 過來
+      }
+      if (n <= 0) {
+        if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+          return true;
+        }
+        if (c.greeted) {
+          BOOST_LOG(info) << "[VIPLE-VR-IPC] pid=" << c.pid << " disconnected";
+        }
+        return false;
+      }
+      if (c.greeted) {
+        // 之後的訊息（layer 回報等）還沒有定義：記一次就忽略
+        uint16_t type = 0;
+        if ((size_t) n >= sizeof(ipc::Header)) {
+          std::memcpy(&type, buf + offsetof(ipc::Header, type), sizeof(type));
+        }
+        BOOST_LOG(info) << "[VIPLE-VR-IPC] pid=" << c.pid << " sent message type=" << type << " (not handled in this version)";
+        return true;
+      }
+      ipc::Hello hello {};
+      uint16_t peer_version = 0;
+      const ipc::Decode d = ipc::decode_hello(buf, (size_t) n, hello, &peer_version);
+      if (d == ipc::Decode::VersionMismatch) {
+        {
+          std::lock_guard lk(mu);
+          ++st.version_mismatch;
+        }
+        BOOST_LOG(error) << "[VIPLE-VR-IPC] version mismatch pid=" << c.pid << " peer=" << peer_version << " server=" << ipc::kVersion
+                         << " -- the game process loaded a runtime/layer from a different VipleStream build";
+        ipc::Session s {};
+        s.h = ipc::make_header(ipc::MsgType::Session, sizeof(ipc::Session));
+        s.status = (uint32_t) ipc::Status::VersionMismatch;
+        s.server_pid = (uint32_t) ::getpid();
+        ipc::copy_str(s.build, sizeof(s.build), server_build());
+        ipc::send_msg(c.fd, &s, sizeof(s), nullptr, 0);
+        return false;
+      }
+      if (d != ipc::Decode::Ok) {
+        {
+          std::lock_guard lk(mu);
+          ++st.bad_hello;
+        }
+        BOOST_LOG(warning) << "[VIPLE-VR-IPC] bad hello from pid=" << c.pid << ": " << ipc::decode_name(d) << " size=" << n;
+        return false;
+      }
+      ipc::Session s;
+      {
+        std::lock_guard lk(mu);
+        s = make_reply(hello, session, generation, opt.region_fd, opt.capture_name);
+      }
+      int out[ipc::kRegionCount];
+      int nout = 0;
+      for (uint32_t i = 0; i < ipc::kRegionCount; i++) {
+        if (s.region_mask & (1u << i)) {
+          out[nout++] = opt.region_fd[i];
+        }
+      }
+      if (!ipc::send_msg(c.fd, &s, sizeof(s), out, nout)) {
+        BOOST_LOG(warning) << "[VIPLE-VR-IPC] send session to pid=" << c.pid << " failed: " << std::strerror(errno);
+        return false;
+      }
+      c.greeted = true;
+      {
+        std::lock_guard lk(mu);
+        ++st.sessions_sent;
+      }
+      BOOST_LOG(info) << "[VIPLE-VR-IPC] " << role_name(hello.role) << " pid=" << hello.pid << " (peer pid=" << c.pid << ") appid=" << hello.steam_appid
+                      << " build=" << ipc::field_str(hello.build, sizeof(hello.build)) << " -> gen=" << s.generation << " eye=" << s.eye_width << "x" << s.eye_height
+                      << " hz=" << s.hz_milli / 1000.0 << " layer=" << mode_name(s.layer_mode) << " layer_capture=" << ((s.flags & ipc::kSessionLayerCapture) ? 1 : 0)
+                      << " regions=0x" << std::hex << s.region_mask << std::dec;
+      return true;
+    }
+
+    void thread_main() {
+      std::vector<pollfd> pfds;
+      while (true) {
+        pfds.clear();
+        pfds.push_back({wake[0], POLLIN, 0});
+        pfds.push_back({listen_fd, POLLIN, 0});
+        for (const Client &c : clients) {
+          pfds.push_back({c.fd, POLLIN, 0});
+        }
+        const int r = ::poll(pfds.data(), (nfds_t) pfds.size(), 200);
+        if (r < 0 && errno != EINTR) {
+          return;
+        }
+        if (pfds[0].revents) {
+          return;  // stop()
+        }
+        // 先處理既有連線（從後往前，刪掉不影響前面的索引）
+        const auto now = std::chrono::steady_clock::now();
+        for (size_t k = clients.size(); k-- > 0;) {
+          const short re = pfds[2 + k].revents;
+          bool keep = true;
+          if (re & (POLLIN | POLLHUP | POLLERR | POLLNVAL)) {
+            keep = (re & POLLNVAL) == 0 && on_readable(clients[k]);
+          }
+          if (keep && !clients[k].greeted && now > clients[k].deadline) {
+            BOOST_LOG(warning) << "[VIPLE-VR-IPC] pid=" << clients[k].pid << " sent no hello within " << opt.hello_timeout_ms << " ms";
+            keep = false;
+          }
+          if (!keep) {
+            close_client(k);
+          }
+        }
+        if (pfds[1].revents & POLLIN) {
+          on_accept();
+        }
+      }
+    }
+  };
+
+  ControlServer::ControlServer():
+      impl_(new Impl) {
+  }
+
+  ControlServer::~ControlServer() {
+    stop();
+    delete impl_;
+  }
+
+  bool ControlServer::start(const Options &options, const ipc_session_t &session, uint32_t generation) {
+    if (impl_->thread.joinable()) {
+      return true;
+    }
+    impl_->opt = options;
+    impl_->session = session;
+    impl_->generation = generation;
+    sockaddr_un addr;
+    const socklen_t len = ipc::make_abstract_addr(options.name, addr);
+    if (len == 0) {
+      impl_->err = "name too long";
+      return false;
+    }
+    const int fd = ::socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+    if (fd < 0) {
+      impl_->err = std::string("socket: ") + std::strerror(errno);
+      return false;
+    }
+    if (::bind(fd, (const sockaddr *) &addr, len) != 0) {
+      impl_->err = std::string("bind @") + options.name + ": " + std::strerror(errno);
+      ::close(fd);
+      return false;
+    }
+    if (::listen(fd, 8) != 0) {
+      impl_->err = std::string("listen: ") + std::strerror(errno);
+      ::close(fd);
+      return false;
+    }
+    if (::pipe2(impl_->wake, O_CLOEXEC) != 0) {
+      impl_->err = std::string("pipe: ") + std::strerror(errno);
+      ::close(fd);
+      return false;
+    }
+    impl_->listen_fd = fd;
+    impl_->thread = std::thread([this] {
+      impl_->thread_main();
+    });
+    return true;
+  }
+
+  void ControlServer::stop() {
+    if (!impl_ || !impl_->thread.joinable()) {
+      return;
+    }
+    const char b = 1;
+    (void) !::write(impl_->wake[1], &b, 1);
+    impl_->thread.join();
+    for (auto &c : impl_->clients) {
+      ::close(c.fd);
+    }
+    impl_->clients.clear();
+    ::close(impl_->listen_fd);
+    ::close(impl_->wake[0]);
+    ::close(impl_->wake[1]);
+    impl_->listen_fd = impl_->wake[0] = impl_->wake[1] = -1;
+  }
+
+  bool ControlServer::running() const {
+    return impl_->thread.joinable();
+  }
+
+  ControlServer::Stats ControlServer::stats() const {
+    std::lock_guard lk(impl_->mu);
+    return impl_->st;
+  }
+
+  std::string ControlServer::last_error() const {
+    std::lock_guard lk(impl_->mu);
+    return impl_->err;
+  }
+
+  // ── 全域 arm／disarm ──────────────────────────────────────────────
+
+  namespace {
+    std::mutex g_arm_mu;
+    ControlServer *g_server = nullptr;
+    uint32_t g_generation = 0;
+  }  // namespace
+
+  void ipc_arm(const ipc_session_t &session) {
+    std::lock_guard lk(g_arm_mu);
+    if (g_server) {
+      g_server->stop();
+      delete g_server;
+      g_server = nullptr;
+    }
+    ControlServer::Options opt;
+    opt.uid = ::getuid();
+    opt.name = ipc::control_name(opt.uid);
+    opt.capture_name = ipc_capture_name();
+    for (uint32_t i = 0; i < ipc::kRegionCount; i++) {
+      opt.region_fd[i] = ipc_region_fd(i);
+    }
+    if (++g_generation == 0) {
+      ++g_generation;
+    }
+    auto *server = new ControlServer();
+    if (!server->start(opt, session, g_generation)) {
+      // 同一個帳號的另一個 server（常駐的或測試用的）正在場次中：遊戲會連到它。這一場的遊戲若由這個 server 開、
+      // 又在容器裡，就拿不到參數與擷取（runtime 退回路徑式，容器裡看不到）。
+      BOOST_LOG(warning) << "[VIPLE-VR-IPC] control socket not available: " << server->last_error()
+                         << " -- games in the Steam container cannot reach this server (another VipleStream server of this user is in a VR session?)";
+      delete server;
+      return;
+    }
+    g_server = server;
+    BOOST_LOG(info) << "[VIPLE-VR-IPC] armed @" << opt.name << " gen=" << g_generation << " eye=" << session.eye_width << "x" << session.eye_height
+                    << " hz=" << session.hz_milli / 1000.0 << " layer=" << mode_name((uint32_t) session.layer_mode) << " layer_capture=" << (session.layer_capture ? 1 : 0)
+                    << " capture=@" << opt.capture_name << " regions=" << (opt.region_fd[0] >= 0) << (opt.region_fd[1] >= 0) << (opt.region_fd[2] >= 0);
+  }
+
+  void ipc_disarm() {
+    std::lock_guard lk(g_arm_mu);
+    if (!g_server) {
+      return;
+    }
+    const auto st = g_server->stats();
+    g_server->stop();
+    delete g_server;
+    g_server = nullptr;
+    BOOST_LOG(info) << "[VIPLE-VR-IPC] disarmed sessions_sent=" << st.sessions_sent << " rejected_uid=" << st.rejected_uid << " version_mismatch=" << st.version_mismatch
+                    << " bad_hello=" << st.bad_hello;
+  }
+
+}  // namespace platf::linux_vr

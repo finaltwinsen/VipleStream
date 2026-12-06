@@ -10,6 +10,7 @@
 #include "src/platform/linux/vr_linux_capture.h"
 
 #include "src/platform/linux/vr_linux_log.h"
+#include "tools/linux_vr/common/viple_vr_ipc.h"
 
 #include <cerrno>
 #include <condition_variable>
@@ -198,6 +199,8 @@ namespace platf::linux_vr {
     bool bound = false;
     std::string error;
     int listen_fd = -1;
+    int abstract_fd = -1;  ///< §VR-IPC：abstract 名稱上的 listen（-1＝沒有）
+    std::string abstract_name;
     Conn conns[kMaxConns];
     uint64_t park_counter = 0;
     uint32_t ring_counter = 0;
@@ -535,9 +538,9 @@ namespace platf::linux_vr {
 
     void thread_main() {
       while (true) {
-        pollfd pfds[kMaxConns + 1] {};
-        int owner[kMaxConns + 1] {};
-        bool parked[kMaxConns + 1] {};
+        pollfd pfds[kMaxConns + 2] {};
+        int owner[kMaxConns + 2] {};
+        bool parked[kMaxConns + 2] {};
         int count = 0;
         {
           std::lock_guard lock(mu);
@@ -562,6 +565,12 @@ namespace platf::linux_vr {
             pfds[count].events = POLLIN;
             owner[count] = -1;
             ++count;
+            if (abstract_fd >= 0) {
+              pfds[count].fd = abstract_fd;
+              pfds[count].events = POLLIN;
+              owner[count] = -2;
+              ++count;
+            }
           }
         }
         const int polled = ::poll(pfds, static_cast<nfds_t>(count), 200);
@@ -580,7 +589,8 @@ namespace platf::linux_vr {
             continue;
           }
           if (owner[k] < 0) {
-            const int client = ::accept4(listen_fd, nullptr, nullptr, SOCK_CLOEXEC);
+            const bool from_abstract = owner[k] == -2;
+            const int client = ::accept4(from_abstract ? abstract_fd : listen_fd, nullptr, nullptr, SOCK_CLOEXEC);
             if (client < 0) {
               if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK || errno == ECONNABORTED) {
                 continue;
@@ -590,6 +600,20 @@ namespace platf::linux_vr {
                 set_error(errno_text("accept"));
               }
               return;
+            }
+            if (from_abstract) {
+              // abstract socket 沒有檔案權限：別的帳號也連得到，只收同一個 uid
+              pid_t peer_pid = 0;
+              const uid_t peer = viple_vr_ipc::peer_uid(client, &peer_pid);
+              if (peer != ::getuid()) {
+                ::close(client);
+                {
+                  std::lock_guard lock(mu);
+                  ++stats.rejected_uid;
+                }
+                BOOST_LOG(warning) << "[VIPLE-VR-LINUX] rejected capture connection from uid=" << (long) (int) peer << " pid=" << peer_pid;
+                continue;
+              }
             }
             int index = -1;
             {
@@ -614,7 +638,8 @@ namespace platf::linux_vr {
               ::close(client);
               continue;
             }
-            BOOST_LOG(info) << "[VIPLE-VR-LINUX] client connected" << (index > 0 ? " conn=" + std::to_string(index) : std::string());
+            BOOST_LOG(info) << "[VIPLE-VR-LINUX] client connected" << (index > 0 ? " conn=" + std::to_string(index) : std::string())
+                            << (from_abstract ? " via=@" + abstract_name : std::string());
             continue;
           }
           const int conn = owner[k];
@@ -708,10 +733,26 @@ namespace platf::linux_vr {
     }
     impl_->listen_fd = fd;
     impl_->bound = true;
+    impl_->abstract_name.clear();
+    if (!options.abstract_name.empty()) {
+      sockaddr_un aaddr;
+      const socklen_t alen = viple_vr_ipc::make_abstract_addr(options.abstract_name, aaddr);
+      const int afd = alen != 0 ? ::socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0) : -1;
+      if (afd >= 0 && ::bind(afd, reinterpret_cast<sockaddr *>(&aaddr), alen) == 0 && ::listen(afd, 4) == 0) {
+        impl_->abstract_fd = afd;
+        impl_->abstract_name = options.abstract_name;
+      } else {
+        BOOST_LOG(warning) << "[VIPLE-VR-LINUX] abstract capture socket @" << options.abstract_name << " not available: " << std::strerror(errno)
+                           << " (games in the Steam container cannot reach this capture; path socket still listens)";
+        if (afd >= 0) {
+          ::close(afd);
+        }
+      }
+    }
     impl_->thread = std::thread([this] {
       impl_->thread_main();
     });
-    BOOST_LOG(info) << "[VIPLE-VR-LINUX] listening path=" << impl_->path;
+    BOOST_LOG(info) << "[VIPLE-VR-LINUX] listening path=" << impl_->path << (impl_->abstract_fd >= 0 ? " abstract=@" + impl_->abstract_name : std::string());
     return true;
   }
 
@@ -724,6 +765,9 @@ namespace platf::linux_vr {
       impl_->stop = true;
       if (impl_->listen_fd >= 0) {
         ::shutdown(impl_->listen_fd, SHUT_RDWR);
+      }
+      if (impl_->abstract_fd >= 0) {
+        ::shutdown(impl_->abstract_fd, SHUT_RDWR);
       }
       for (Impl::Conn &conn : impl_->conns) {
         if (conn.fd >= 0) {
@@ -748,6 +792,11 @@ namespace platf::linux_vr {
       ::close(impl_->listen_fd);
       impl_->listen_fd = -1;
     }
+    if (impl_->abstract_fd >= 0) {
+      ::close(impl_->abstract_fd);
+      impl_->abstract_fd = -1;
+    }
+    impl_->abstract_name.clear();
     if (impl_->bound && !impl_->path.empty()) {
       ::unlink(impl_->path.c_str());
     }
@@ -792,6 +841,10 @@ namespace platf::linux_vr {
 
   const std::string &CaptureServer::socket_path() const {
     return impl_->path;
+  }
+
+  const std::string &CaptureServer::abstract_name() const {
+    return impl_->abstract_name;
   }
 
   std::string CaptureServer::last_error() const {

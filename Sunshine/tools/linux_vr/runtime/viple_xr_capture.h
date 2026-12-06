@@ -23,6 +23,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "../common/viple_vr_ipc.h"
 #include "viple_xr_log.h"
 #include "viple_xr_proto.h"
 
@@ -119,6 +120,12 @@ namespace viple_xr {
     }
 
     void on_begin_frame() {}
+
+    /// §VR-IPC：server 的 abstract 擷取名稱（空＝只用路徑式）。任何時候都可以設，下一次連線生效。
+    void set_abstract_name(const std::string &name) {
+      std::lock_guard lk(name_m_);
+      abstract_name_ = name;
+    }
 
     // swapchain 影像要被銷毀之前呼叫（丟掉為它建的 view）
     void forget_image(VkImage image) {
@@ -587,6 +594,22 @@ namespace viple_xr {
     }
 
     int try_connect() {
+      // §VR-IPC：控制 socket 給了 abstract 擷取名稱就先連那個（Steam 容器裡看不到下面的路徑）；連不上才試路徑
+      std::string abstract_name;
+      {
+        std::lock_guard lk(name_m_);
+        abstract_name = abstract_name_;
+      }
+      if (!abstract_name.empty()) {
+        std::string err;
+        const int afd = viple_vr_ipc::connect_abstract(abstract_name, getuid(), &err);
+        if (afd >= 0) return afd;
+        if (!abstract_logged_) {
+          abstract_logged_ = true;
+          std::string line = "[VIPLE-XR-CAP] @" + abstract_name + " 連不上（" + err + "），改試路徑式 capture.sock";
+          note(line.c_str());
+        }
+      }
       const char *xdg = getenv("XDG_RUNTIME_DIR");
       sockaddr_un addr {};
       addr.sun_family = AF_UNIX;
@@ -740,6 +763,10 @@ namespace viple_xr {
     VkPipeline pipeline_[3] {};
     bool quad_objects_ok_ = false, quad_ok_ = false;
     uint64_t quads_drawn_ = 0;
+
+    std::mutex name_m_;
+    std::string abstract_name_;
+    bool abstract_logged_ = false;
 
     std::mutex m_;
     std::condition_variable cv_;

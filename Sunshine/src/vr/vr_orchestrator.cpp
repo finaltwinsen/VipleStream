@@ -33,6 +33,7 @@
 #include "vr_shortcuts.h"  // §VR-LAUNCH-HOOK
 #if defined(__linux__)
   #include "src/platform/linux/linux_vr_pose.h"
+  #include "src/platform/linux/vr_linux_ipc.h"
 #endif
 #if VIPLE_VR_BRIDGE_HAS_ABI
   #include "vr_ipc_abi.h"
@@ -757,6 +758,17 @@ namespace vr::orchestrator {
       // Linux 沒有 SteamVR pipe。短路停在 ACTIVE，直到 stop，thread_main 才不會立刻 STOPPING。
       if (job.neg.pcvr) {
         BOOST_LOG(info) << "[VIPLE-VR-LINUX] orchestrator bypass: holding ACTIVE until stop";
+        {
+          // §VR-IPC：這一場的參數經 abstract 控制 socket 下發給遊戲裡的 runtime／layer（Steam 容器裡看不到 runtime.conf）
+          platf::linux_vr::ipc_session_t ipc;
+          ipc.eye_width = (uint32_t) std::max(job.neg.params.eye_width, 0);
+          ipc.eye_height = (uint32_t) std::max(job.neg.params.eye_height, 0);
+          ipc.hz_milli = (uint32_t) std::max(job.neg.params.hz, 0) * 1000u;
+          // 一卡一眼：協商成兩眼各一段位元流時，layer（載入了的話）分眼並各自擷取
+          ipc.layer_mode = job.neg.dual_eye ? viple_vr_ipc::LayerMode::Dual : viple_vr_ipc::LayerMode::Off;
+          ipc.layer_capture = job.neg.dual_eye;
+          platf::linux_vr::ipc_arm(ipc);
+        }
         platf::linux_vr::set_tracking_open(true);
         set_state(state_e::active);
         while (!stop_requested()) {
@@ -764,6 +776,7 @@ namespace vr::orchestrator {
           g_cv.wait_for(lk, 200ms);
         }
         platf::linux_vr::set_tracking_open(false);
+        platf::linux_vr::ipc_disarm();
         BOOST_LOG(info) << "[VIPLE-VR-LINUX] orchestrator bypass: stop";
         return;
       }

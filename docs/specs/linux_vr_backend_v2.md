@@ -652,6 +652,69 @@ struct DisplayTimePoseEntry {
    - Pose Runtime 的 `xrWaitFrame` 每幀讀取 `shm->pacing`，呼叫 `virtual_vsync_t::step(now_ns, base_period_ns, rate_adjust_ppm, step_frames, step_seq)` 算出精確的 `next_vsync_ns`，再呼叫 `clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &ts, nullptr)`。
    - 如此一來，`SS/stream.cpp:2637-2699`（`vr_apply_latch`）計算出的 `0x5507/08 LATCH` 相位誤差能直接微調 Linux 遊戲 `xrWaitFrame` 的喚醒相位，將幀排隊延遲穩定鎖死在最小值（消除 0～11.1 ms 的隨機相位漂移）。
 
+### 3.6 遊戲行程 ↔ server 的 IPC：abstract socket＋memfd（§VR-IPC，2026-12-07）
+
+**為什麼**：Steam 開的 Proton 遊戲跑在 pressure-vessel 容器（SteamLinuxRuntime_4）裡。容器的 `/run/user/<uid>` 是私有的 tmpfs，
+只綁入 bus、pulse、wayland、pipewire，看不到 server 的 `$XDG_RUNTIME_DIR/viple-vr/`（`capture.sock`、`runtime.conf`、`tracking`、`stamp`、
+`haptic`），我們的環境變數也進不去。容器和主機共用網路命名空間，**abstract Unix socket 看得到**，`SO_PEERCRED` 的 uid 也正確（2026-12-07 實測）。
+
+**名稱與何時在聽**（協定標頭 `Sunshine/tools/linux_vr/common/viple_vr_ipc.h`，server、runtime、layer、單元測試共用）
+
+| abstract 名稱 | 誰聽 | 何時 | 內容 |
+|---|---|---|---|
+| `viplestream-vr-<uid>` | server（`vr_linux_ipc.cpp` 的 `ControlServer`） | 編排器 ACTIVE 期間（`ipc_arm()`／`ipc_disarm()`） | 控制：Hello → Session＋memfd |
+| `viplestream-vr-<uid>-cap` | server（`CaptureServer`，和路徑式 `capture.sock` 同一個） | `capture()` 期間 | VXR1 擷取協定，訊息與路徑式完全相同 |
+
+- 兩條都是 `AF_UNIX SOCK_SEQPACKET`。abstract socket 沒有檔案權限可擋：server accept 時、runtime connect 時都核對 `SO_PEERCRED` 的 uid＝自己。
+- 控制 socket 只在場次期間聽：同一個帳號同時跑常駐 server 與測試 server 時，名稱歸正在跑場次的那一個；綁不上記 `[VIPLE-VR-IPC] control socket not available`。
+
+**握手**（主機位元組序；`Header{magic='VIPC', version, type, size}` 的 magic、version 位置永遠不變）
+
+1. 遊戲行程 → server：`Hello{role(runtime|layer|tool), pid, SteamAppId, build}`（64 bytes）。
+2. server → 遊戲行程：`Session{status, generation, eye_width, eye_height, hz_milli, layer_mode(off|present|dual), flags(layer_capture), region_mask, region_bytes, server_pid, build, capture_name}`（160 bytes）
+   ＋ `SCM_RIGHTS`：`region_mask` 裡每個 region 一個 memfd（編號由小到大）。只有 role=runtime 拿 region。
+3. 連線保持開著（server 收掉＝場次結束；runtime 下一次 `xrCreateInstance` 看到就重連）。type 3 以後保留給 layer 回報。
+- **版本**：`kVersion` 任何不相容的改動加一。不同時 server 回 `status=VersionMismatch`（不帶 fd）並記
+  `[VIPLE-VR-IPC] version mismatch`，runtime 記 `[VIPLE-XR-IPC] ERROR` 並讓 `xrCreateInstance`／`xrGetSystem` 回 `XR_ERROR_RUNTIME_FAILURE`——
+  不默默退回路徑式（免得接上別的 server 的檔案）。
+
+**memfd**（server 整個行程只建一次，每場、每個連線都給同一組；各 4096 bytes，版面照舊在 `runtime/viple_xr_track.h`）
+
+| region | 寫 | 讀 | 封印 |
+|---|---|---|---|
+| 0 `tracking` | server | runtime（唯讀對映） | SHRINK、GROW、SEAL |
+| 1 `stamp` | runtime | server | 同上 |
+| 2 `haptic` | runtime | server | 同上 |
+
+封住縮放：遊戲行程把檔案縮小會讓 server 讀到 SIGBUS。server 同時照舊寫讀 `$XDG_RUNTIME_DIR/viple-vr/` 的三個檔
+（tracking 兩份都寫、stamp 先讀 memfd 再讀檔、haptic 兩個環都看），所以不經 Steam、直接開 Proton 的開發腳本與舊 runtime 照常可用。
+
+**runtime 端**（`runtime/viple_xr_ipc_client.h`）
+- `xrCreateInstance` 先連控制 socket（遊戲比場次早開時 `xrGetSystem` 再試，最多每 500 ms 一次，只在還沒有 session 時）；
+  連不上才退回路徑式（`runtime.conf`、目錄下的檔、`capture.sock`）。
+- 連上時每眼尺寸、更新率、`layer_capture` 以 server 給的為準；`runtime.conf` 只剩開發用的鍵（`gpu_index`、`yaw_deg`、`input_log`、`stall_log`、沒有場次時的 `fov_deg`／`ipd_mm`）。
+- 擷取：先連 `Session.capture_name` 的 abstract 名稱，連不上才試路徑。
+- `layer_capture`：server 給 `layer_mode=dual`＋`flags.layer_capture`，而且 `xrCreateSession` 時這個行程裡載入了 `libVkLayer_viple_dualgpu`
+  （或 layer 回報 `DualReady`）、layer 沒有回報 `DualDeclined`，才交給 layer 擷取；否則 runtime 自己擷取並排。
+- `eye_state` 不經 server：runtime 和 layer 在同一個行程（同一個容器），照舊寫 runtime 自己的 `$XDG_RUNTIME_DIR/viple-vr/eye_state`。
+
+**給雙卡 layer 的介面（layer 端整合是下一步）**
+1. **同行程查詢**：runtime 匯出 `const viple_vr_ipc::LayerInfo *viple_vr_layer_info(void)` 與
+   `void viple_vr_layer_report(uint32_t state, const char *reason)`。OpenXR loader 用 `RTLD_LOCAL` 載入 runtime，layer 要用標頭裡的
+   `viple_vr_ipc::find_runtime_entry()`（`dl_iterate_phdr` 找 `libviple_openxr.so` → `dlopen(RTLD_NOLOAD)` → `dlsym`）。
+   `LayerInfo`：`transport`（ipc／path）、`generation`、`layer_mode`、`flags`、每眼尺寸、`hz_milli`、`steam_appid`、`eye_state` 指標、
+   `capture_name`（abstract）、`capture_path`。layer 的 `vkCreateInstance` 比 `xrCreateInstance` 早，要在 `vkCreateDevice`／第一幀再查。
+   `viple_vr_layer_report(DualReady|DualDeclined)` 要在 `xrCreateSession` 之前才影響這一場。
+2. **直接連 server**：layer 也可以自己連 `viplestream-vr-<uid>` 送 `Hello{role=layer}`，拿到同一份 `Session`（不帶 region）。
+   這條連線之後承載 `DUAL_READY`／`DUAL_DECLINED`／`DUAL_DEGRADED`（type 3 以後，server 目前只記 log 不處理）。
+3. **過渡用的擷取轉接**：現在的 layer 只認得 `$XDG_RUNTIME_DIR/viple-vr/capture.sock`。一卡一眼的場次（`layer_mode=dual`）runtime 在那個路徑
+   沒有活的 server 時自己聽，把每條連線（含 `SCM_RIGHTS` 的 fd）原樣轉到 abstract 擷取 socket（`[VIPLE-XR-IPC] capture relay`）。
+   路徑上有活的 server（不在容器裡）就不動它。layer 改成直接連 `capture_name` 之後這段可以拿掉。
+4. layer 的 `VIPLE_MIRROR_*` 設定之後改由 `Session`（或往後加欄位的 `LayerInfo`）給；Steam 開的遊戲收不到環境變數。
+
+**單元測試**：`Sunshine/tests/linux_vr/test_ipc.cpp`（編解碼、版本不符兩個方向、uid 核對、fd 數與 mask 不符、Hello 逾時、名稱被佔、
+memfd 封印與跨行程同一塊記憶體、abstract 擷取、擷取轉接、runtime 端全域連線、server 收掉後 runtime 放棄舊連線）。
+
 ---
 
 ## 4. 第四軌：重新編排之「無人優先（Unattended-First）」分期計畫與通過標準

@@ -249,6 +249,9 @@ namespace platf::linux_vr {
   public:
     struct Options {
       std::string socket_path;  // 空的就用 default_capture_socket_path()
+      /// §VR-IPC：另外在這個 abstract 名稱上聽同一套 VXR1（Steam 容器裡的遊戲看不到 socket_path）。空＝不聽。
+      /// 綁不上（同一個帳號的另一個 server 佔著）只記一行，路徑照常聽。這條上的連線一律核對 SO_PEERCRED uid＝本行程。
+      std::string abstract_name;
     };
 
     enum class Kind {
@@ -279,6 +282,7 @@ namespace platf::linux_vr {
       uint64_t duplicate_releases = 0;
       uint64_t stale_releases = 0;  // 還的是已經作廢的環（ring_id 不符），沒有送 ack
       uint64_t parked = 0;  // 因為角色衝突而停著等的次數
+      uint64_t rejected_uid = 0;  // abstract 名稱上 uid 不符而拒絕的連線
     };
 
     CaptureServer();
@@ -303,6 +307,8 @@ namespace platf::linux_vr {
 
     Stats stats() const;
     const std::string &socket_path() const;
+    /// 實際有在聽的 abstract 名稱（沒設或綁不上＝空）
+    const std::string &abstract_name() const;
     std::string last_error() const;
 
   private:

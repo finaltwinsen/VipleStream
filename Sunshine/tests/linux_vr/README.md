@@ -16,6 +16,8 @@
 - `reserved == 0` 一律當成 OpenXR runtime 的左右並排；version >= 1 才認得 present layer 與兩眼分開
 - slot 沒 ack 不能重用、重複 ack 不送第二次、斷線後重連換 epoch
 - HEVC 碼率、GOP、`forceIntraRefreshWithFrameCnt` 的參數組裝
+- §VR-IPC（`test_ipc.cpp`）：控制協定編解碼、握手（版本不符、uid、fd 數）、memfd 封印與傳遞、abstract 擷取 socket、runtime 的擷取轉接。
+  只用 abstract socket 與 memfd；`RuntimeClientRealName` 在同一個帳號有 server 正在 VR 場次時自動跳過
 
 整合測試的外部程式路徑預設是空的。三個都有值才會跑，否則跳過並印出指定方式：
 

@@ -26,6 +26,7 @@ add_custom_target(viple_vr_ptx DEPENDS ${VIPLE_VR_PTX})
 
 add_library(viple_linux_vr STATIC
   ${SUNSHINE_ROOT}/src/platform/linux/vr_linux_capture.cpp
+  ${SUNSHINE_ROOT}/src/platform/linux/vr_linux_ipc.cpp
   ${SUNSHINE_ROOT}/src/platform/linux/nvenc_cuda.cpp
 )
 target_compile_definitions(viple_linux_vr PUBLIC VIPLE_VR_LINUX_STANDALONE)
@@ -42,6 +43,7 @@ add_executable(viple_linux_vr_tests
   test_nvenc_params.cpp
   test_dual.cpp
   test_color_range.cpp
+  test_ipc.cpp
 )
 target_include_directories(viple_linux_vr_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../../tools/linux_vr/runtime)
 target_compile_options(viple_linux_vr_tests PRIVATE -Wall -Wextra -Wno-unused-parameter)

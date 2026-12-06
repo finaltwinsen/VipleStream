@@ -2768,6 +2768,10 @@ pwsh scripts\benchmark\analyze_client_log.ps1 -Path C:\Users\me\Downloads -Json 
   眼睛位置（預設：合成器只補轉動，和 50 m 外的注視點 quad 一致）；2＝同 1，全視野那塊也疊一份 quad。
   `layers (no gaze quads): mode …` 是沒開注視點時的 dev 切換（預設關）。
 - client `[VIPLE-VR-FOVEA] head left the play area (<w> x <h> m, head at x=… z=…): centre quads off`／`head is back inside … on`：§VR-FOVEA-BOUNDS（2.0.146），頭走出／回到 STAGE 的邊界矩形時各印一次；在外面時不疊注視點那一塊。
+  12-07 起只用使用者畫的邊界：剛好 1.00 x 1.00 m 是 SteamVR 在沒有邊界的 universe（cv driver「default floor height without bounds」）回的預設值，不拿來判斷（xrfoveabounds.h）。
+- client `[VIPLE-VR-FOVEA] play-area rect <w> x <h> m (usable|placeholder|none): …`：§VR-FOVEA-BOUNDS，每 2 秒重查一次，種類變了才印。`placeholder`＝1.00 x 1.00 預設值、`none`＝沒有矩形，兩者都不切注視點。
+- client `[VIPLE-VR-FOVEA] session VISIBLE: centre quads off`／`session is focused again: centre quads on`：§VR-FOVEA-FOCUS（12-07），系統畫面蓋在上面（session 不是 FOCUSED）時不疊注視點那一塊。走出邊界時 SteamVR 顯示的透視**不會**讓 session 離開 FOCUSED，這一行涵蓋不了透視。
+- client `[VIPLE-VR-FOVEA] head track 1s: x <min>..<max> z <min>..<max> r<=<m> m (STAGE)`：§VR-FOVEA-BOUNDS 診斷，注視點開著時每秒一行，頭在 STAGE 的水平範圍。配戴驗測時對頭盔 `~/.local/share/Steam/logs/vrcompositor.txt` 的透視時刻（`[CTrackedCamera] : Depth mesh block queues connection successfull.` 開始、`disconnected successfully.` 結束；`[ChaperoneBubble] Was outside column but now inside` 是回到範圍內 0.1 m）找 SteamVR 實際的觸發位置。
 - host `RTSP ANNOUNCE rejected: <w>x<h>@<fps> (x100=…) bitrate=… kbps`：§REVIEW-1111（2.0.143），串流參數超出範圍。
 - host `[VIPLE-MULTI] dropped a pending launch that was never picked up (id=…)`：/cancel、搶佔時丟掉還沒被控制通道取走的 launch（2.0.135）。
 - host `[VIPLE-MULTI] idle watchdog: keeping Steam app "<名稱>" (app_id=…, N game process(es) still running) - releasing the owner only`：§IDLE-KEEP-STEAM（2.0.449），client 斷線約 1 分鐘後閒置看門狗遇到還在跑的 Steam 遊戲時只放掉擁有者、保留 app 狀態（serverinfo 仍回 currentgame），之後的 /cancel 走 `/cancel terminate`＋`[VIPLE-STEAM-QUIT]` 關掉遊戲。遊戲已經不在時照舊印 `idle watchdog → terminate()`。
@@ -3371,3 +3375,19 @@ client:
 - §DEC-VERBOSE-RETEST：Windows 上硬體解碼的測試幀失敗（ENOMEM 除外）時，**整個行程只有第一次**以 `AV_LOG_VERBOSE` 再跑一次同樣的測試，兩行之間會夾 FFmpeg 的 verbose 訊息
   （例如 `Decoder GUIDs reported as supported:`、`No decoder device for codec found`、`Failed to create D3D11VA video decoder`）。結果只用來記錄：成功也照舊當這次失敗，
   失敗原因沿用第一次的；跑完恢復原本的 log level。多花一次初始化（約 0.1～0.5 秒）。
+
+### 2026-12-07：§VR-IPC（Linux host＋OpenXR runtime，Steam 容器裡的遊戲連得到 server）
+規格見 `docs/specs/linux_vr_backend_v2.md` §3.6。
+- `[VIPLE-VR-IPC] armed @viplestream-vr-<uid> gen=N eye=WxH hz=… layer=off|present|dual layer_capture=0|1 capture=@… regions=111`（host，Info）：
+  VR 場次進 ACTIVE，控制 socket 開始聽；`regions` 三位依序是 tracking／stamp／haptic 的 memfd 有沒有建成。`disarmed sessions_sent=… rejected_uid=… version_mismatch=… bad_hello=…` 是場次結束。
+  `layer=dual` 只在協商成兩眼各一段位元流（`vr_dual_eye`＋client 支援）時出現。
+- `[VIPLE-VR-IPC] runtime|layer|tool pid=… appid=… build=… -> gen=… eye=… layer=… regions=0x7`（host，Info）：遊戲行程握手成功。看到這行＝容器裡的 runtime 連上了。
+- `[VIPLE-VR-IPC] control socket not available: bind @… : Address already in use`（host，Warning）：同一個帳號的另一個 server 正在 VR 場次中佔著名稱；這個 server 開的容器遊戲拿不到參數與擷取。
+- `[VIPLE-VR-IPC] version mismatch pid=… peer=A server=B`（host，Error）：遊戲行程載入的 runtime／layer 和 server 不是同一個版本，連線被拒（runtime 那邊 `xrCreateInstance` 失敗）。
+- `[VIPLE-VR-IPC] rejected a connection from uid=…`、`[VIPLE-VR-LINUX] rejected capture connection from uid=…`（host，Warning）：別的帳號連 abstract socket，被 `SO_PEERCRED` 擋掉。
+- `[VIPLE-VR-LINUX] listening path=… abstract=@viplestream-vr-<uid>-cap`（host，Info）：擷取同時聽路徑與 abstract 名稱；`client connected … via=@…` 是從 abstract 名稱（容器裡）連進來的。
+  `abstract capture socket @… not available`（Warning）：名稱被同帳號的另一個 server 佔著，只剩路徑式。
+- `[VIPLE-XR-IPC] xrCreateInstance: connected @… gen=… eye=… hz=… layer_mode=… layer_capture=… capture=@…`（遊戲行程的 stderr／Proton log）：runtime 拿到 server 給的參數；
+  `control @… not available (…); using $XDG_RUNTIME_DIR/viple-vr` 是退回路徑式（server 不在場次或是舊版）。`ERROR: … refusing to run` 是版本不符。
+  `[VIPLE-XR-RT] layer_capture=0|1 (server layer_mode=… wanted=… dual layer loaded=… layer state=…)`：`xrCreateSession` 決定這一場由誰擷取。
+- `[VIPLE-XR-IPC] capture relay: <路徑> -> @…`、`connected a local capture …`（遊戲行程）：一卡一眼場次中，只認得路徑式 `capture.sock` 的雙卡 layer 經 runtime 轉接到 server。

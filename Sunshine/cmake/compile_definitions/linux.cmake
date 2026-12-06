@@ -168,6 +168,7 @@ if(NOT FREEBSD)
     list(APPEND PLATFORM_TARGET_FILES
             "${CMAKE_SOURCE_DIR}/src/platform/linux/nvenc_cuda.cpp"
             "${CMAKE_SOURCE_DIR}/src/platform/linux/vr_linux_capture.cpp"
+            "${CMAKE_SOURCE_DIR}/src/platform/linux/vr_linux_ipc.cpp"  # §VR-IPC：abstract 控制 socket＋memfd
             "${CMAKE_SOURCE_DIR}/src/platform/linux/display_linux_vr.cpp"
             "${CMAKE_SOURCE_DIR}/src/platform/linux/linux_vr_pose.cpp")
 

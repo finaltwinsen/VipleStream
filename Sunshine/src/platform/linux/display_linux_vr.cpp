@@ -18,6 +18,7 @@
 #include "src/platform/linux/linux_vr_pose.h"
 #include "src/platform/linux/nvenc_cuda.h"
 #include "src/platform/linux/vr_linux_capture.h"
+#include "src/platform/linux/vr_linux_ipc.h"
 #include "src/platform/linux/vr_linux_pair.h"
 #include "src/vr/vr_game_mv_job.h"
 #if defined(SUNSHINE_BUILD_VULKAN)
@@ -1175,6 +1176,8 @@ namespace platf::linux_vr {
           CaptureServer::Options options;
           // vr_linux_capture_socket：測試用的 server 聽自己的路徑，不和常駐的 server 搶預設路徑（空＝預設）
           options.socket_path = config::vr.linux_capture_socket;
+          // §VR-IPC：Steam 容器裡的遊戲看不到上面的路徑，同一套 VXR1 另外聽 abstract 名稱（runtime 從控制 socket 拿到這個名稱）
+          options.abstract_name = ipc_capture_name();
           if (!server_->start(options)) {
             BOOST_LOG(error) << "[VIPLE-VR-LINUX] capture socket failed: " << server_->last_error();
             return capture_e::error;
