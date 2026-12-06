@@ -1,0 +1,218 @@
+// VipleStream 2.0 §VR-DEC-STALL（2026-12-07）：解碼器卡住之後丟掉堆積、直接等關鍵幀的純邏輯單元測試
+// （不連 Qt、不連 OpenXR、不連 common-c）。建置與執行見 build.sh。
+//
+// 模型：144 Hz，每 6944 µs 到一張；解碼器正常 4 ms 一張（送進去就開始、4 ms 後輸出）。卡住的情境照 2026-12-07
+// 配戴的 log：某一張送進去後 199 ms 才有輸出，這段時間到的幀都堆在 common-c 佇列（不在解碼器裡）。
+#include "streaming/vr/vrdecstall.h"
+
+#include <cstdio>
+
+static int g_Fail = 0;
+#define CHECK(cond, ...)                                                   \
+    do {                                                                   \
+        if (!(cond)) {                                                     \
+            g_Fail++;                                                      \
+            std::printf("FAIL %s:%d %s | ", __FILE__, __LINE__, #cond);    \
+            std::printf(__VA_ARGS__);                                      \
+            std::printf("\n");                                             \
+        }                                                                  \
+    } while (0)
+
+namespace {
+
+constexpr uint64_t kPeriod144 = 6944;
+constexpr uint64_t kDecodeUs = 4000;
+constexpr int kW = 4320;
+constexpr int kH = 2160;
+
+// 跑 n 張正常幀（送進空的解碼器、4 ms 後輸出、後面沒有堆積），回傳觸發次數。t 是下一張到的時刻
+int runNormal(VrDecStall& s, uint64_t& t, int n, int w = kW, int h = kH)
+{
+    int flushes = 0;
+    for (int i = 0; i < n; i++) {
+        s.onSubmit(t, true);
+        if (s.onOutput(t + kDecodeUs, 0, false, w, h).flush) {
+            flushes++;
+        }
+        t += kPeriod144;
+    }
+    return flushes;
+}
+
+void testThreshold()
+{
+    VrDecStall s;
+    s.configure(true, 144);
+    CHECK(s.thresholdUs() == 30000, "144 Hz threshold=%llu", (unsigned long long)s.thresholdUs());
+    s.configure(true, 72);
+    CHECK(s.thresholdUs() == 4 * (1000000 / 72), "72 Hz threshold=%llu", (unsigned long long)s.thresholdUs());
+    s.configure(true, 0);
+    CHECK(s.thresholdUs() == 4 * (1000000 / 60), "fps unknown threshold=%llu", (unsigned long long)s.thresholdUs());
+}
+
+// 配戴 log 的情境：暖機之後卡 199 ms、後面堆 28 張 → 觸發；之後冷卻期內再卡一次不觸發
+void testStallTriggers()
+{
+    VrDecStall s;
+    s.configure(true, 144);
+    uint64_t t = 1000000;
+    CHECK(runNormal(s, t, 600) == 0, "normal frames must not trigger");  // 約 4.2 秒，過了暖機期
+
+    s.onSubmit(t, true);  // 卡住的那一張送進空的解碼器
+    const VrDecStall::Decision d = s.onOutput(t + 199000, 28, false, kW, kH);
+    CHECK(d.flush, "199 ms stall with 28 queued must trigger (stall=%llu)", (unsigned long long)d.stallUs);
+    CHECK(d.stallUs == 199000, "stallUs=%llu", (unsigned long long)d.stallUs);
+    CHECK(s.triggers() == 1, "triggers=%u", s.triggers());
+    t += 199000 + kPeriod144;
+
+    // 冷卻期內（2 秒）再卡一次：不觸發
+    CHECK(runNormal(s, t, 10) == 0, "normal after trigger");
+    s.onSubmit(t, true);
+    CHECK(!s.onOutput(t + 100000, 14, false, kW, kH).flush, "within cooldown must not trigger");
+    t += 100000 + kPeriod144;
+
+    // 冷卻期過了：再卡一次會觸發
+    CHECK(runNormal(s, t, 300) == 0, "normal after second stall");
+    s.onSubmit(t, true);
+    CHECK(s.onOutput(t + 60000, 8, false, kW, kH).flush, "after cooldown must trigger again");
+    CHECK(s.triggers() == 2, "triggers=%u", s.triggers());
+}
+
+// 門檻邊界與堆積下限
+void testBoundaries()
+{
+    VrDecStall s;
+    s.configure(true, 144);
+    uint64_t t = 1000000;
+    runNormal(s, t, 600);
+
+    s.onSubmit(t, true);
+    CHECK(!s.onOutput(t + 29999, 5, false, kW, kH).flush, "just under the threshold");
+    t += 29999 + kPeriod144;
+    runNormal(s, t, 5);
+
+    s.onSubmit(t, true);
+    CHECK(!s.onOutput(t + 199000, 1, false, kW, kH).flush, "one queued frame is not a backlog");
+    t += 199000 + kPeriod144;
+    runNormal(s, t, 5);
+
+    s.onSubmit(t, true);
+    CHECK(s.onOutput(t + 30000, 2, false, kW, kH).flush, "at the threshold with 2 queued");
+}
+
+// 開場暖機：第一張輸出之後 3 秒內卡住不觸發
+void testWarmup()
+{
+    VrDecStall s;
+    s.configure(true, 144);
+    uint64_t t = 1000000;
+    runNormal(s, t, 100);  // 約 0.7 秒
+    s.onSubmit(t, true);
+    CHECK(!s.onOutput(t + 199000, 28, false, kW, kH).flush, "stall during warmup must not trigger");
+
+    // 第一張輸出本身就慢（開場 IDR 之前的等待）也不觸發
+    VrDecStall s2;
+    s2.configure(true, 144);
+    s2.onSubmit(1000, true);
+    CHECK(!s2.onOutput(500000, 50, false, kW, kH).flush, "first output must not trigger");
+}
+
+// 解析度變了：重新暖機（新尺寸的第一張卡住、之後 3 秒內卡住都不觸發）
+void testResolutionChange()
+{
+    VrDecStall s;
+    s.configure(true, 144);
+    uint64_t t = 1000000;
+    runNormal(s, t, 600);
+
+    s.onSubmit(t, true);
+    CHECK(!s.onOutput(t + 150000, 20, false, 3840, 1920).flush, "first frame at the new size must not trigger");
+    t += 150000 + kPeriod144;
+    CHECK(runNormal(s, t, 100, 3840, 1920) == 0, "normal at the new size");
+    s.onSubmit(t, true);
+    CHECK(!s.onOutput(t + 100000, 14, false, 3840, 1920).flush, "within warmup after the change");
+    t += 100000 + kPeriod144;
+    runNormal(s, t, 450, 3840, 1920);
+    s.onSubmit(t, true);
+    CHECK(s.onOutput(t + 100000, 14, false, 3840, 1920).flush, "after warmup at the new size");
+}
+
+// 關鍵幀解得慢不觸發
+void testKeyframeExempt()
+{
+    VrDecStall s;
+    s.configure(true, 144);
+    uint64_t t = 1000000;
+    runNormal(s, t, 600);
+    s.onSubmit(t, true);
+    CHECK(!s.onOutput(t + 60000, 8, true, kW, kH).flush, "slow keyframe must not trigger");
+}
+
+// 停用（HEVC、非 v4l2m2m、平面串流）：什麼都不觸發
+void testDisabled()
+{
+    VrDecStall s;
+    s.configure(false, 144);
+    uint64_t t = 1000000;
+    runNormal(s, t, 600);
+    s.onSubmit(t, true);
+    CHECK(!s.onOutput(t + 199000, 28, false, kW, kH).flush, "disabled must not trigger");
+    CHECK(s.triggers() == 0, "triggers=%u", s.triggers());
+}
+
+// 網路空檔：解碼器是空的（沒有幀在裡面），之後一次到很多張。從送進去算起解碼正常，不算卡住
+void testNetworkGapNotAStall()
+{
+    VrDecStall s;
+    s.configure(true, 144);
+    uint64_t t = 1000000;
+    runNormal(s, t, 600);
+    t += 130000;  // 130 ms 沒有任何幀
+    // 一口氣到 18 張：每張送進空的解碼器、4 ms 後輸出，後面堆著其餘的
+    for (int i = 0; i < 18; i++) {
+        s.onSubmit(t, true);
+        CHECK(!s.onOutput(t + kDecodeUs, 17 - i, false, kW, kH).flush, "burst after a network gap (i=%d)", i);
+        t += kDecodeUs + 50;
+    }
+}
+
+// 解碼器手上一直有幀（管線深度 2）：卡住時間從上一張輸出算，不從更早的送出算
+void testPipelinedDecoder()
+{
+    VrDecStall s;
+    s.configure(true, 144);
+    uint64_t t = 1000000;
+    // 先送一張進空的解碼器，之後每張都在解碼器還有一張時送進去（decoderWasEmpty=false），輸出間隔＝幀週期
+    s.onSubmit(t, true);
+    for (int i = 0; i < 700; i++) {
+        s.onSubmit(t + kPeriod144, false);
+        CHECK(!s.onOutput(t + kPeriod144 + kDecodeUs, 0, false, kW, kH).flush, "pipelined normal (i=%d)", i);
+        t += kPeriod144;
+    }
+    // 卡住：上一張輸出之後 120 ms 才有下一張，後面堆 16 張
+    const uint64_t lastOut = t + kDecodeUs;
+    const VrDecStall::Decision d = s.onOutput(lastOut + 120000, 16, false, kW, kH);
+    CHECK(d.flush, "pipelined stall must trigger");
+    CHECK(d.stallUs == 120000, "stallUs=%llu (from the previous output)", (unsigned long long)d.stallUs);
+}
+
+}  // namespace
+
+int main()
+{
+    testThreshold();
+    testStallTriggers();
+    testBoundaries();
+    testWarmup();
+    testResolutionChange();
+    testKeyframeExempt();
+    testDisabled();
+    testNetworkGapNotAStall();
+    testPipelinedDecoder();
+    if (g_Fail != 0) {
+        std::printf("vr_dec_stall: %d check(s) failed\n", g_Fail);
+        return 1;
+    }
+    std::printf("vr_dec_stall: all checks passed\n");
+    return 0;
+}

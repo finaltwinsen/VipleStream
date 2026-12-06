@@ -8,6 +8,7 @@
 #include <vector>
 #include "ffmpeg.h"
 #include "streaming/vr/vrdualeye.h"  // §VR-DUAL-EYE
+#include "streaming/vr/vrdecstall.h"  // §VR-DEC-STALL
 #include "streaming/vr/vrnetbench.h"  // §VR-NETBENCH
 #include "bitstreamdump.h"
 #include "flatmvstore.h"  // §FLAT-FRUC-SRV
@@ -4397,6 +4398,14 @@ void FFmpegVideoDecoder::decoderThreadProc()
     const size_t kVrPollCap = 4096;
     const int vrInjectStuckAt = m_VrDropOnMetaMiss && StreamingPreferences::get(nullptr) != nullptr
                                     ? StreamingPreferences::get(nullptr)->vrInjectDecStuckAt : 0;
+    // §VR-DEC-STALL（2026-12-07）：VR 的 AV1 在 v4l2m2m（頭盔 iris）偶爾卡約 200 ms，後面的幀堆在 common-c 佇列，
+    // 恢復後被一口氣解完＝「頓一下再快轉」。卡住超過門檻、後面又有堆積時，回報 LOSS 並丟掉堆積直接等關鍵幀
+    // （判斷見 vrdecstall.h）。HEVC 與其他解碼器不做
+    VrDecStall decStall;
+    bool decStallFlushPending = false;  // 下一張不送進解碼器，回 DR_NEED_IDR（common-c 清佇列、等 IDR）
+    decStall.configure(m_VrTracker != nullptr && m_VideoDecoderCtx != nullptr && m_VideoDecoderCtx->codec != nullptr &&
+                           strcmp(m_VideoDecoderCtx->codec->name, "av1_v4l2m2m") == 0,
+                       m_StreamFps > 0 ? (uint32_t)m_StreamFps : 0u);
 
     // §PERF-1113：解碼執行緒原本是一般優先權，一張影像從解出到交給 renderer 要經過它；被別的執行緒擋住一個排程片段
     // 就是一張晚到的影像。硬體解碼時這條執行緒只做「送封包、取幀、交出去」的短工作，比照 PacerRender 要求 HIGH。
@@ -4427,6 +4436,20 @@ void FFmpegVideoDecoder::decoderThreadProc()
 
     // 送一個 decode unit 進解碼器，順便記佇列等待與送出本身的時間（VR 或 v4l2m2m 才記）
     auto vrTimedSubmit = [&](PDECODE_UNIT du) -> int {
+        if (decStallFlushPending) {
+            // §VR-DEC-STALL：卡住期間堆的幀不送進解碼器。回 DR_NEED_IDR 之後 common-c 清掉佇列裡其餘的幀、停送到 IDR
+            // （LOSS 已經報過，host 的關鍵幀幾毫秒內就到）。剛好是關鍵幀就照常送，不必再等
+            decStallFlushPending = false;
+            if (du->frameType != FRAME_TYPE_IDR) {
+                SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                            "[VIPLE-VR-LOSS] decoder stall: dropping the backlog from frame %d (%d queued) and waiting for a keyframe",
+                            du->frameNumber, LiGetPendingVideoFrames() + 1);
+                // 輸出核對同時要了 IDR（m_VrNeedIdr）的話，這一次 DR_NEED_IDR 已經做到了；不清掉的話它會留到
+                // 關鍵幀送進去時才觸發，把關鍵幀之後的幀又清掉一次
+                m_VrNeedIdr = false;
+                return DR_NEED_IDR;
+            }
+        }
         if (!pollStats) {
             return submitDecodeUnit(du);
         }
@@ -4444,6 +4467,9 @@ void FFmpegVideoDecoder::decoderThreadProc()
         const int st = submitDecodeUnit(du);
         const uint64_t t1 = LiGetMicroseconds();
         vrPoll.lastSubmitUs = t1;
+        if (m_FramesIn > framesInBefore) {
+            decStall.onSubmit(t0, framesInBefore == m_FramesOut);  // §VR-DEC-STALL：卡在送出這一步也要算
+        }
         // §PERF-1113：只有「這一張真的送進去了、而且解碼器裡只有它」才可以先睡一段；還有更早的一張在裡面時，
         // 先睡會把那一張的輸出一起拖晚
         vrPoll.freshSubmit = m_FramesIn == framesInBefore + 1 && m_FramesIn - m_FramesOut == 1;
@@ -4602,6 +4628,8 @@ void FFmpegVideoDecoder::decoderThreadProc()
                         }
                     }
 
+                    // §VR-DEC-STALL：輸出核對在這一步報過 LOSS（或要了 IDR）就不再報一次
+                    const uint32_t lossReportsBefore = m_VrVerify.stats().lossReports;
                     // §VR：pts 配對＋FIFO 對齊（見 vrPairDecodedFrame）
                     if (m_VrTracker && !vrPairDecodedFrame(frame)) {
                         if (m_VrPairMetaMiss) {
@@ -4722,10 +4750,20 @@ void FFmpegVideoDecoder::decoderThreadProc()
                     int decDepthQueue = 0;
                     long long decDepthLatencyUs = 0;
                     double decDepthRingMaxMs = 0.0;
+                    // §VR-DEC-STALL：判斷在原位置做，log 與 LOSS 等這一幀交給 Pacer 之後才做
+                    VrDecStall::Decision stallDecision;
+                    int stallFrame = 0;
+                    int stallPending = 0;
 
                     if (!m_FrameInfoQueue.isEmpty()) {
                         // Data buffers in the DU are not valid here!
                         DECODE_UNIT du = m_FrameInfoQueue.dequeue();
+                        if (decStall.enabled()) {
+                            stallPending = LiGetPendingVideoFrames();
+                            stallDecision = decStall.onOutput(receivedAtUs, stallPending,
+                                                              du.frameType == FRAME_TYPE_IDR, frame->width, frame->height);
+                            stallFrame = du.frameNumber;
+                        }
                         if (m_VrDropOnMetaMiss) {
                             // §VR-RATE-CAUSE：這張解出來了，換下一張最舊的（沒有＝0）
                             VrDecodeTiming::publishOldestPending(
@@ -4816,6 +4854,24 @@ void FFmpegVideoDecoder::decoderThreadProc()
                                     "[VIPLE-DEC-DEPTH] queueDepth=%d "
                                     "frameLatencyUs=%lld latRingMaxMs=%.2f",
                                     decDepthQueue, decDepthLatencyUs, decDepthRingMaxMs);
+                    }
+                    if (stallDecision.flush) {
+                        // §VR-DEC-STALL：輸出核對這一步已經報過（吞幀）就不重報；沒有就報後面堆著的那幾張。
+                        // 下一張送出時回 DR_NEED_IDR，堆積整批丟掉
+                        const bool alreadyReported = m_VrVerify.stats().lossReports != lossReportsBefore || m_VrNeedIdr;
+                        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                                    "[VIPLE-VR-LOSS] decoder stall: no output for %llu ms (threshold %llu ms) until frame %d, "
+                                    "%d frames queued behind it — %s, dropping them and waiting for a keyframe (#%u)",
+                                    (unsigned long long)(stallDecision.stallUs / 1000),
+                                    (unsigned long long)(stallDecision.thresholdUs / 1000),
+                                    stallFrame, stallPending,
+                                    alreadyReported ? "LOSS already reported" : "reporting LOSS",
+                                    decStall.triggers());
+                        if (!alreadyReported) {
+                            LiReportVrLoss((uint32_t)stallFrame + 1, (uint32_t)(stallFrame + stallPending),
+                                           VIPLE_VR_LOSS_DECODE_ERROR);
+                        }
+                        decStallFlushPending = true;
                     }
                     if (pollStats) {
                         vrPollMaybeLog(receivedAtUs);  // §VR-DECPOLL：這一幀已經交出去了

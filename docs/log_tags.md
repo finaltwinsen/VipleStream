@@ -782,6 +782,13 @@ server 拒絕時，launch 會以「Host returned error: VR_BUSY: …」之類的
 [VIPLE-VR-LOSS] (final) decoder output check: swallowed=<n> unexpected=<n> stalls=<n> lossReports=<n> idrRequests=<n>
                                                                             ← swallowed＝decoder 吞掉的幀（含丟幀後預期內的）；unexpected／stalls＝上面兩種事件的次數；正常場次後四項都是 0
 [VIPLE-VR-LOSS] failed to create VrSend thread — LOSS will be sent synchronously
+[VIPLE-VR-LOSS] decoder stall: no output for <n> ms (threshold <n> ms) until frame N, <n> frames queued behind it — reporting LOSS|LOSS already reported, dropping them and waiting for a keyframe (#<n>)
+[VIPLE-VR-LOSS] decoder stall: dropping the backlog from frame N (<n> queued) and waiting for a keyframe
+                                                                            ← §VR-DEC-STALL（Qt decoder，只在 VR＋av1_v4l2m2m）：解碼器手上有幀卻超過門檻
+                                                                              （max(30 ms, 4 個幀週期)）沒有輸出、後面又堆了 ≥2 張沒送進去的幀時，
+                                                                              報 LOSS（輸出核對這一步已報就不重報），下一張回 DR_NEED_IDR 讓 common-c
+                                                                              清掉堆積、等關鍵幀——恢復後直接跳到現在，不再快轉追舊畫面。
+                                                                              豁免：解碼器出第一張或輸出尺寸變了之後 3 秒、關鍵幀本身、觸發後 2 秒冷卻
 ```
 
 - 10 秒統計只在有動靜時印。2026-11-14 起不在恢復狀態機的鎖內印：鎖內只把數字抄出來並歸零，放掉鎖之後才印；

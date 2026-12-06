@@ -443,6 +443,7 @@ HEADERS += \
     streaming/vr/vrtracking.h \
     streaming/vr/vrframemeta.h \
     streaming/vr/vrdecodeverify.h \
+    streaming/vr/vrdecstall.h \
     streaming/vr/vrdualeye.h \
     streaming/vr/vrdualpair.h \
     streaming/vr/vrgamemv.h \
