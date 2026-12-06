@@ -172,6 +172,10 @@ namespace vr::multilink {
     std::atomic<int64_t> last_ping_ns {0};  // 最近一個（來源正確的）PING
     /// §VR-LINK-DEDICATED：client 說這條走頭盔自己的轉接器熱點（LINK_HELLO 的 VIPLE_VR_LINK_F_DEDICATED；hello 時寫、任何執行緒讀）
     std::atomic<bool> dedicated {false};
+    /// §VR-LINK-RADIO：client 在 LINK_HELLO 報的 Wi-Fi 無線電編號（0＝不知道；hello 時寫、任何執行緒讀）
+    std::atomic<uint8_t> radio {0};
+    /// §VR-LINK-RADIO-PICK：上一次選路時的累計值（只在 io 執行緒存取）
+    uint64_t pick_prev_data = 0, pick_prev_dup = 0;
     std::atomic<int64_t> muted_until_ns {0};
     // automatic：探測中的連線不送影像，每秒一批當探測；量到夠快才轉成送影像
     std::atomic<bool> probing {false};
@@ -288,6 +292,13 @@ namespace vr::multilink {
     uint32_t s2c_seq = 0;
     std::atomic<uint8_t> features {0};  // 協商出來的 VIPLE_VR_LINK_F_*
     std::atomic<bool> ctrl_gone {false};  // §CTRL-HOST-GONE：控制執行緒寫、接收執行緒回 PONG 時讀
+    /// §VR-LINK-RADIO：client 說主連線和另一條走同一顆 Wi-Fi 無線電 → 影像只走其中一條（on_hello 寫、任何執行緒讀）
+    std::atomic<bool> radio_shared {false};
+    std::atomic<uint8_t> radio_group {0};  ///< 共用的那顆無線電的編號
+    /// §VR-LINK-RADIO-PICK：現在送影像的那一條（on_hello 開始共用時設成主連線；之後由 io 執行緒依實測狀態換）
+    std::atomic<uint8_t> radio_pick_id {0};
+    radio_pick_t radio_pick;  ///< 只在 io 執行緒存取
+    int64_t radio_eval_ns = 0;  ///< 只在 io 執行緒存取
 
     // §VR-GAME-MV：S→C 遊戲內動態向量分片（T_MV）的加密、序號與統計（握 mv_mtx；IV 尾端 'H','M'，與 T_S2C 的 'H','L' 分開）
     std::mutex mv_mtx;
@@ -361,14 +372,15 @@ namespace vr::multilink {
       return fresh(L, now_ns) && !L.probing.load(std::memory_order_relaxed) && now_ns >= L.muted_until_ns.load(std::memory_order_relaxed);
     }
 
-    /// primary 模式下主連線（session 本身那條）還能送影像：這時其餘連線都待命，影像與補包都不走它們
+    /// primary 模式下主連線（session 本身那條）還能送影像：這時其餘連線都待命，影像與補包都不走它們。
+    /// §VR-LINK-RADIO：其他模式下，client 說主連線和別條走同一顆無線電時也照這個規則（主連線不能用時其餘連線照原本的模式接手）
     bool primary_usable(int64_t now_ns) const {
-      if (opt.video != options_t::video_e::primary) {
+      if (opt.video != options_t::video_e::primary && !radio_mode()) {
         return false;
       }
       const int n = count.load(std::memory_order_acquire);
       for (int i = 0; i < n; ++i) {
-        if (links[i]->primary && alive(*links[i], now_ns) && now_ns >= links[i]->muted_until_ns.load(std::memory_order_relaxed)) {
+        if (chosen(*links[i]) && alive(*links[i], now_ns) && now_ns >= links[i]->muted_until_ns.load(std::memory_order_relaxed)) {
           return true;
         }
       }
@@ -377,7 +389,96 @@ namespace vr::multilink {
 
     /// 影像（與補包）現在走不走這條連線。primary_ok＝primary_usable() 的結果（呼叫端每一批只算一次）
     bool video_carrier(const link_t &L, int64_t now_ns, bool primary_ok) const {
-      return carrying(L, now_ns) && !(primary_ok && !L.primary);
+      if (primary_ok && radio_mode()) {
+        // §VR-LINK-RADIO-PICK：選到的那條不看探測狀態（換過去時已經轉成送影像，見 maybe_pick_radio）
+        return chosen(L) && fresh(L, now_ns) && now_ns >= L.muted_until_ns.load(std::memory_order_relaxed);
+      }
+      return carrying(L, now_ns) && !(primary_ok && !chosen(L));
+    }
+
+    /// §VR-LINK-RADIO：同一顆無線電、而且設定不是 primary（primary 本來就只走主連線）
+    bool radio_mode() const {
+      return opt.video != options_t::video_e::primary && radio_shared.load(std::memory_order_relaxed);
+    }
+
+    /// primary 規則下「送影像的那一條」：設定 primary 時是主連線；同一顆無線電時是依實測選的那條
+    bool chosen(const link_t &L) const {
+      return radio_mode() ? L.id == radio_pick_id.load(std::memory_order_relaxed) : L.primary.load(std::memory_order_relaxed);
+    }
+
+    /**
+     * §VR-LINK-RADIO-PICK（2026-12-07，io 執行緒，收到 PING 時呼叫）：同一顆無線電上每秒看一次各條的實測狀態——上行收到的比例
+     * （丟包）、client 量的往返時間、誰先送到——由 radio_pick_t 決定影像走哪一條（明顯較好且連續 3 秒才換；目前那條不能用就立刻換）。
+     */
+    void maybe_pick_radio(int64_t now_ns) {
+      if (!radio_mode()) {
+        radio_eval_ns = 0;
+        return;
+      }
+      if (radio_eval_ns != 0 && now_ns - radio_eval_ns < 1'000'000'000) {
+        return;
+      }
+      const bool first = radio_eval_ns == 0;
+      radio_eval_ns = now_ns;
+      const uint8_t group = radio_group.load(std::memory_order_relaxed);
+      const int n = count.load(std::memory_order_acquire);
+      std::array<uint64_t, kMaxLinks> d_data {}, d_dup {};
+      uint64_t uniq = 0;
+      for (int i = 0; i < n; ++i) {
+        auto &L = *links[i];
+        const uint64_t data = L.rx_data.load(std::memory_order_relaxed), dup = L.rx_dup.load(std::memory_order_relaxed);
+        d_data[(size_t) i] = data - L.pick_prev_data;
+        d_dup[(size_t) i] = dup - L.pick_prev_dup;
+        L.pick_prev_data = data;
+        L.pick_prev_dup = dup;
+        uniq += d_data[(size_t) i];  // 每一份不重複的資料只在最先送到的那條算進 rx_data
+      }
+      if (first) {
+        return;  // 第一次只記起點
+      }
+      std::vector<radio_link_stat_t> st;
+      for (int i = 0; i < n; ++i) {
+        const auto &L = *links[i];
+        if (group == 0 || L.radio.load(std::memory_order_relaxed) != group) {
+          continue;
+        }
+        radio_link_stat_t s;
+        s.id = L.id;
+        s.usable = fresh(L, now_ns) && now_ns >= L.muted_until_ns.load(std::memory_order_relaxed);
+        if (uniq >= 20) {
+          s.uplink_pct = (int) std::min<uint64_t>(100, (d_data[(size_t) i] + d_dup[(size_t) i]) * 100 / uniq);
+          s.first_pct = (int) (d_data[(size_t) i] * 100 / uniq);
+        }
+        s.rtt_ms10 = L.cl_rtt_ms10.load(std::memory_order_relaxed);
+        st.push_back(s);
+      }
+      const uint8_t ext = radio_pick_id.load(std::memory_order_relaxed);
+      if (radio_pick.current != ext) {
+        radio_pick.reset(ext);  // on_hello 剛設了起點（主連線）
+      }
+      const uint8_t from = radio_pick.current;
+      const auto res = radio_pick.update(st, now_ns);
+      if (!res.changed || res.pick == 0) {
+        return;
+      }
+      radio_pick_id.store(res.pick, std::memory_order_relaxed);
+      std::string detail;
+      for (const auto &s : st) {
+        detail += std::format(" | link {}{}: uplink {}% first {}% rtt {}", (int) s.id, s.usable ? "" : " (not usable)", s.uplink_pct, s.first_pct,
+                              s.rtt_ms10 == VIPLE_VR_LINK_RTT_UNKNOWN ? "?"s : std::format("{:.1f}ms", s.rtt_ms10 / 10.0));
+      }
+      for (int i = 0; i < n; ++i) {
+        auto &L = *links[i];
+        if (L.id == res.pick && L.probing.load(std::memory_order_relaxed)) {
+          // 自動模式下這條原本在探測：直接轉成送影像（同一顆無線電只會有它在送）
+          L.probing.store(false, std::memory_order_relaxed);
+          L.sat_reset.store(true, std::memory_order_relaxed);
+          L.gate.reset();
+          L.promoted_ns.store(now_ns, std::memory_order_relaxed);
+        }
+      }
+      BOOST_LOG(info) << "[VIPLE-VR-LINK] shared radio: video moves from link " << (int) from << " to link " << (int) res.pick << " ("
+                      << res.reason << ")" << detail;
     }
 
     /**
@@ -819,6 +920,7 @@ namespace vr::multilink {
             }
           }
         }
+        maybe_pick_radio(now_ns);  // §VR-LINK-RADIO-PICK
         // §CTRL-HOST-GONE：控制連線在這端已經不在時，PONG 後面附 4 B 本體帶旗標（16 B）；平常照舊只回 12 B 標頭
         std::array<uint8_t, kPongMaxLen> pong_buf_v;
         const size_t pong_len = build_pong(hdr, ctrl_gone.load(std::memory_order_relaxed), pong_buf_v);
@@ -1584,6 +1686,46 @@ namespace vr::multilink {
       }
       out.push_back(r);
     }
+
+    // §VR-LINK-RADIO（2026-12-07）：每一則 HELLO 都帶 client 全部的連線，照這一份重新判斷。只在影像本來就會走多條的模式下才有作用；
+    // 哪一條送影像從主連線開始，之後由 maybe_pick_radio 依實測狀態換（§VR-LINK-RADIO-PICK）
+    {
+      const int n = m.count.load(std::memory_order_acquire);
+      for (const auto &h : links) {
+        for (int i = 0; i < n; ++i) {
+          if (m.links[i]->id == h.id) {
+            m.links[i]->radio.store(h.radio, std::memory_order_relaxed);
+          }
+        }
+      }
+      uint8_t other = 0, prim_id = 0, prim_radio = 0;
+      const bool shared = primary_shares_radio(links, primary_client_addr, &other);
+      for (const auto &h : links) {
+        if (h.client_addr == primary_client_addr) {
+          prim_id = h.id;
+          prim_radio = h.radio;
+          break;
+        }
+      }
+      if (shared) {
+        m.radio_group.store(prim_radio, std::memory_order_relaxed);
+      }
+      const bool was = m.radio_shared.load(std::memory_order_relaxed);
+      if (shared && !was) {
+        m.radio_pick_id.store(prim_id, std::memory_order_relaxed);  // 先設起點再公開「共用」：讀到 true 的一定看得到起點
+      }
+      m.radio_shared.store(shared, std::memory_order_relaxed);
+      if (was != shared && m.opt.video != options_t::video_e::primary) {
+        if (shared) {
+          BOOST_LOG(info) << "[VIPLE-VR-LINK] client links " << (int) prim_id << " and " << (int) other
+                          << " share one Wi-Fi radio - video and repairs on one of them only, starting with the session link (" << (int) prim_id
+                          << "); the other carries tracking, control and audio. The video link follows measured uplink loss, round trip and "
+                             "first delivery (clearly better for 3 s to switch; switches at once if it stops working)";
+        } else {
+          BOOST_LOG(info) << "[VIPLE-VR-LINK] client links no longer share a Wi-Fi radio - video back to vr_multilink rules";
+        }
+      }
+    }
     return out;
   }
 
@@ -1918,7 +2060,7 @@ namespace vr::multilink {
       }
       if (!any_carrier) {
         L.forced.fetch_add(count, std::memory_order_relaxed);
-      } else if (primary_alive && !L.primary) {
+      } else if (primary_alive && !m.chosen(L)) {
         L.drop_policy.fetch_add(count, std::memory_order_relaxed);
         continue;
       } else if (L.probing.load(std::memory_order_relaxed)) {

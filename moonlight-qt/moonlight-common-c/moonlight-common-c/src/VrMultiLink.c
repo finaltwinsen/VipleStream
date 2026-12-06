@@ -69,6 +69,7 @@
 // epoch 只在重連後 VRML_CTRL_GONE_EPOCH_MS 內有意義（遲到的舊 PONG 不會晚這麼久；32 位元微秒時戳約 71 分鐘迴繞一次，
 // 有號比較只在 ±35 分鐘內可靠，過了這段就不再看）
 #define VRML_CTRL_GONE_EPOCH_MS   10000
+static uint32_t radioSigLogged;  // §VR-LINK-RADIO：上一次記下的「哪幾條共用無線電」（只在控制／ping 執行緒的 sendHello 存取）
 static volatile uint32_t ctrlGoneEpochUs;
 static volatile uint64_t ctrlGoneEpochMs;  // 0＝這一場還沒重連過
 static volatile uint32_t ctrlGoneGen;
@@ -370,6 +371,44 @@ static bool isDedicatedIf(const char* ifName) {
     return ifName != NULL && strncmp(ifName, "wlanap", 6) == 0;
 }
 
+// §VR-LINK-RADIO（2026-12-07）：這張網卡走哪一顆 Wi-Fi 無線電（1～255；0＝不知道或不是 Wi-Fi）。同一顆無線電上的兩條連線
+// 共用空中時間：頭盔的家用 Wi-Fi（wlan0）與串流轉接器熱點（wlanap）是同一個 phy，兩條各送一份影像時上行（手把姿態）
+// 每秒停頓一次 40～150 ms（2026-12-07 配戴）。Linux（含 Android）看 /sys/class/net/<網卡>/phy80211 指到哪個 phyN；
+// 其他平台、或讀不到（例如 Android 的 SELinux 擋 sysfs）回 0＝照舊。
+static uint8_t linkRadioId(const char* ifName) {
+#if defined(__linux__)
+    char path[96];
+    char target[256];
+    const char* base;
+    char* end;
+    unsigned long idx;
+    ssize_t n;
+
+    if (ifName == NULL || ifName[0] == 0 || strchr(ifName, '/') != NULL) {
+        return 0;
+    }
+    snprintf(path, sizeof(path), "/sys/class/net/%s/phy80211", ifName);
+    n = readlink(path, target, sizeof(target) - 1);
+    if (n <= 0) {
+        return 0;
+    }
+    target[n] = 0;
+    base = strrchr(target, '/');
+    base = base != NULL ? base + 1 : target;
+    if (strncmp(base, "phy", 3) != 0) {
+        return 0;
+    }
+    idx = strtoul(base + 3, &end, 10);
+    if (end == base + 3 || *end != 0) {
+        return 0;
+    }
+    return (uint8_t)(idx % 255 + 1);
+#else
+    (void)ifName;
+    return 0;
+#endif
+}
+
 static void closeLinkSockets(VRML_LINK* L) {
     if (L->videoSock != INVALID_SOCKET) {
         closeSocket(L->videoSock);
@@ -482,6 +521,7 @@ int vrmlPrepare(void) {
 
     linkCount = 0;
     started = false;
+    radioSigLogged = 0;
     dataSeq = 0;
     legacyRxPkts = 0;
     legacyRxPktsPrev = 0;
@@ -651,9 +691,11 @@ static bool flatSession(void) {
 
 static void sendHello(void) {
     // §VR-MULTILINK-HOTADD：尾端多 count 個 epoch（舊 server 只檢查最小長度，會自然忽略）
-    uint8_t tlv[2 + 1 + VIPLE_VR_LINK_MAX * sizeof(VIPLE_VR_LINK_DESC) + VIPLE_VR_LINK_MAX];
+    // §VR-LINK-RADIO：epoch 之後再多 count 個無線電編號（同上，舊 server 不讀）
+    uint8_t tlv[2 + 1 + VIPLE_VR_LINK_MAX * sizeof(VIPLE_VR_LINK_DESC) + 2 * VIPLE_VR_LINK_MAX];
+    uint8_t radio[VIPLE_VR_LINK_MAX];
     const int count = linkCount;
-    int i;
+    int i, j;
 
     tlv[0] = VIPLE_VR_C2S_LINK_HELLO;
     tlv[2] = (uint8_t)count;
@@ -690,7 +732,43 @@ static void sendHello(void) {
     for (i = 0; i < count; i++) {
         tlv[3 + count * sizeof(VIPLE_VR_LINK_DESC) + i] = links[i].epoch;
     }
-    tlv[1] = (uint8_t)(1 + count * sizeof(VIPLE_VR_LINK_DESC) + count);
+    // §VR-LINK-RADIO：每條連線的無線電編號。開發用的 selftest（同一張網卡開兩條，就是要驗複製）不報
+    for (i = 0; i < count; i++) {
+        radio[i] = (StreamConfig.vrFlags & VIPLE_VR_SF_MULTILINK_SELFTEST) ? 0 :
+                   linkRadioId(links[i].pending ? links[i].pendingIfName : links[i].ifName);
+        tlv[3 + count * sizeof(VIPLE_VR_LINK_DESC) + count + i] = radio[i];
+    }
+    tlv[1] = (uint8_t)(1 + count * sizeof(VIPLE_VR_LINK_DESC) + 2 * count);
+    {
+        // 同一顆無線電上有兩條以上連線：記一次（內容變了才再記；HELLO 會重送）
+        char line[160];
+        size_t off = 0;
+        uint32_t sig = 0;
+        line[0] = 0;
+        for (i = 0; i < count; i++) {
+            for (j = 0; j < i; j++) {
+                if (radio[i] != 0 && radio[i] == radio[j]) {
+                    sig = sig * 31u + (uint32_t)links[j].id * 8u + links[i].id + ((uint32_t)radio[i] << 16);
+                    if (off < sizeof(line)) {
+                        int w = snprintf(line + off, sizeof(line) - off, "%s%d+%d(phy%u)", off ? " " : "", (int)links[j].id,
+                                         (int)links[i].id, (unsigned)radio[i] - 1);
+                        off += w > 0 ? (size_t)w : 0;
+                    }
+                    break;
+                }
+            }
+        }
+        if (sig != radioSigLogged) {
+            radioSigLogged = sig;
+            if (sig != 0) {
+                Limelog("[VIPLE-VR-LINK] links on one Wi-Fi radio: %s - told the server (it sends video on one of them only, "
+                        "picked by measured link state; the others carry tracking and control)\n", line);
+            }
+            else {
+                Limelog("[VIPLE-VR-LINK] no two links share a Wi-Fi radio\n");
+            }
+        }
+    }
     if (LiSendVrMessage(tlv, 2 + tlv[1], true) != 0) {
         Limelog("[VIPLE-VR-LINK] LINK_HELLO could not be sent\n");
     }

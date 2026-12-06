@@ -356,6 +356,128 @@ TEST(VrMultilinkHello, RejectsBadInput) {
   EXPECT_TRUE(out.empty());
 }
 
+// §VR-LINK-RADIO：epoch 之後可選的 radio[count]；沒附（舊 client）或只附 epoch 時都是 0
+TEST(VrMultilinkHello, ParsesRadioTrailer) {
+  auto body = hello_body({desc(1, 50000, 50001, 70), desc(2, 50002, 50003, 71)});
+  std::vector<ml::hello_link_t> out;
+  ASSERT_TRUE(ml::parse_hello(body.data(), body.size(), out));
+  EXPECT_EQ(out[0].radio, 0);
+  EXPECT_EQ(out[1].radio, 0);
+
+  body.insert(body.end(), {3, 4});  // epoch
+  ASSERT_TRUE(ml::parse_hello(body.data(), body.size(), out));
+  EXPECT_EQ(out[0].epoch, 3);
+  EXPECT_EQ(out[1].epoch, 4);
+  EXPECT_EQ(out[0].radio, 0);
+
+  body.insert(body.end(), {1, 1});  // radio：兩條都是 phy0
+  ASSERT_TRUE(ml::parse_hello(body.data(), body.size(), out));
+  EXPECT_EQ(out[0].epoch, 3);
+  EXPECT_EQ(out[0].radio, 1);
+  EXPECT_EQ(out[1].radio, 1);
+  // radio 不影響「描述相同」（同一則 HELLO 重送不算重綁）
+  auto changed = out[0];
+  changed.radio = 7;
+  EXPECT_TRUE(changed == out[0]);
+}
+
+TEST(VrMultilinkHello, PrimarySharesRadio) {
+  const std::array<uint8_t, 4> prim {192, 168, 1, 70};
+  auto mk = [](uint8_t id, uint8_t last, uint8_t radio) {
+    ml::hello_link_t h;
+    h.id = id;
+    h.client_addr = {192, 168, 1, last};
+    h.radio = radio;
+    return h;
+  };
+  uint8_t other = 0;
+  // 頭盔：家用 Wi-Fi（主連線）與熱點同一個 phy
+  EXPECT_TRUE(ml::primary_shares_radio({mk(1, 70, 1), mk(2, 71, 1)}, prim, &other));
+  EXPECT_EQ(other, 2);
+  // 不同 phy、或任一邊不知道：照舊
+  EXPECT_FALSE(ml::primary_shares_radio({mk(1, 70, 1), mk(2, 71, 2)}, prim));
+  EXPECT_FALSE(ml::primary_shares_radio({mk(1, 70, 0), mk(2, 71, 0)}, prim));  // 舊 client／Windows
+  EXPECT_FALSE(ml::primary_shares_radio({mk(1, 70, 0), mk(2, 71, 1), mk(3, 72, 1)}, prim));  // 共用的兩條都不是主連線
+  // 主連線不在清單裡（session 位址不是任何一條）：照舊
+  EXPECT_FALSE(ml::primary_shares_radio({mk(1, 80, 1), mk(2, 81, 1)}, prim));
+  // 只有一條
+  EXPECT_FALSE(ml::primary_shares_radio({mk(1, 70, 1)}, prim));
+}
+
+// §VR-LINK-RADIO-PICK：同一顆無線電上依實測狀態挑一條送影像
+namespace {
+  ml::radio_link_stat_t rs(uint8_t id, bool usable, int up, int first, uint16_t rtt) {
+    ml::radio_link_stat_t s;
+    s.id = id;
+    s.usable = usable;
+    s.uplink_pct = up;
+    s.first_pct = first;
+    s.rtt_ms10 = rtt;
+    return s;
+  }
+  constexpr int64_t kSec = 1'000'000'000;
+}  // namespace
+
+TEST(VrMultilinkRadioPick, BetterNeedsAClearMargin) {
+  const char *why = "";
+  EXPECT_TRUE(ml::radio_link_better(rs(2, true, 99, 50, 30), rs(1, true, 90, 50, 30), &why));  // 丟包明顯少
+  EXPECT_STREQ(why, "less uplink loss");
+  EXPECT_FALSE(ml::radio_link_better(rs(2, true, 99, 50, 30), rs(1, true, 96, 50, 30)));  // 差 3%：不算
+  EXPECT_TRUE(ml::radio_link_better(rs(2, true, 98, 50, 30), rs(1, true, 98, 50, 60), &why));  // 往返 3 ms vs 6 ms
+  EXPECT_STREQ(why, "shorter round trip");
+  EXPECT_FALSE(ml::radio_link_better(rs(2, true, 98, 50, 30), rs(1, true, 98, 50, 40)));  // 只短 1 ms
+  EXPECT_FALSE(ml::radio_link_better(rs(2, true, 90, 90, 10), rs(1, true, 99, 10, 60)));  // 丟包多就不看後面
+  EXPECT_TRUE(ml::radio_link_better(rs(2, true, 99, 80, 30), rs(1, true, 99, 20, 32), &why));  // 前兩項相當：誰先到
+  EXPECT_STREQ(why, "delivers tracking first more often");
+  EXPECT_FALSE(ml::radio_link_better(rs(2, true, -1, -1, VIPLE_VR_LINK_RTT_UNKNOWN), rs(1, true, -1, -1, VIPLE_VR_LINK_RTT_UNKNOWN)));
+}
+
+TEST(VrMultilinkRadioPick, SwitchesOnlyAfterHoldAndNeverFlapsOnTies) {
+  ml::radio_pick_t p;
+  p.reset(1);  // 起點：主連線
+  int64_t t = 0;
+  // 兩條差不多：一直留在 1
+  for (int i = 0; i < 10; ++i, t += kSec) {
+    const auto r = p.update({rs(1, true, 98, 50, 31), rs(2, true, 99, 50, 29)}, t);
+    EXPECT_EQ(r.pick, 1);
+    EXPECT_FALSE(r.changed);
+  }
+  // 2 明顯較好，但中間有一秒不成立：重新起算
+  EXPECT_FALSE(p.update({rs(1, true, 90, 30, 31), rs(2, true, 99, 70, 30)}, t += kSec).changed);
+  EXPECT_FALSE(p.update({rs(1, true, 90, 30, 31), rs(2, true, 99, 70, 30)}, t += kSec).changed);
+  EXPECT_FALSE(p.update({rs(1, true, 98, 50, 31), rs(2, true, 99, 50, 30)}, t += kSec).changed);
+  EXPECT_FALSE(p.update({rs(1, true, 90, 30, 31), rs(2, true, 99, 70, 30)}, t += kSec).changed);
+  EXPECT_FALSE(p.update({rs(1, true, 90, 30, 31), rs(2, true, 99, 70, 30)}, t += kSec).changed);
+  EXPECT_FALSE(p.update({rs(1, true, 90, 30, 31), rs(2, true, 99, 70, 30)}, t += kSec).changed);
+  // 連續 3 秒都明顯較好：換到 2
+  const auto r = p.update({rs(1, true, 90, 30, 31), rs(2, true, 99, 70, 30)}, t += kSec);
+  EXPECT_TRUE(r.changed);
+  EXPECT_EQ(r.pick, 2);
+  EXPECT_STREQ(r.reason, "less uplink loss");
+  // 換過去之後兩條又差不多：不換回來
+  for (int i = 0; i < 10; ++i) {
+    EXPECT_EQ(p.update({rs(1, true, 99, 50, 30), rs(2, true, 98, 50, 31)}, t += kSec).pick, 2);
+  }
+}
+
+TEST(VrMultilinkRadioPick, SwitchesAtOnceWhenCurrentStopsWorking) {
+  ml::radio_pick_t p;
+  p.reset(1);
+  auto r = p.update({rs(1, false, -1, -1, VIPLE_VR_LINK_RTT_UNKNOWN), rs(2, true, 99, 99, 30)}, kSec);
+  EXPECT_TRUE(r.changed);
+  EXPECT_EQ(r.pick, 2);
+  EXPECT_STREQ(r.reason, "current link not usable");
+  // 兩條都不能用：維持原來的選擇（交給保底規則），不亂換
+  r = p.update({rs(1, false, -1, -1, 30), rs(2, false, -1, -1, 30)}, 2 * kSec);
+  EXPECT_FALSE(r.changed);
+  EXPECT_EQ(r.pick, 2);
+  // 還沒選過：取能用的裡面最好的
+  ml::radio_pick_t q;
+  r = q.update({rs(1, true, 90, 10, 60), rs(2, true, 99, 90, 30)}, kSec);
+  EXPECT_EQ(r.pick, 2);
+  EXPECT_STREQ(r.reason, "first pick");
+}
+
 TEST(VrMultilinkHello, ReadyTlvLayout) {
   std::vector<ml::ready_link_t> links(2);
   links[0].id = 1;

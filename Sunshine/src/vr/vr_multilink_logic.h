@@ -803,8 +803,9 @@ namespace vr::multilink {
     uint16_t client_audio_port = 0;
     uint8_t flags = 0;  ///< VIPLE_VR_LINK_F_*：client 支援的連線層功能
     uint8_t epoch = 0;  ///< §VR-MULTILINK-HOTADD：LINK_HELLO 尾端可選的 epoch；舊 client 沒有＝0
+    uint8_t radio = 0;  ///< §VR-LINK-RADIO：epoch 之後可選的 Wi-Fi 無線電編號（1～255）；0＝不知道（舊 client、非 Linux）
 
-    /// epoch 不參與「描述相同」的比較：同 id 重送（epoch 不變或只是更新防重放值）仍回原埠，不算 rebind。
+    /// epoch 與 radio 不參與「描述相同」的比較：同 id 重送（epoch 不變或只是更新防重放值）仍回原埠，不算 rebind。
     bool operator==(const hello_link_t &o) const {
       return id == o.id && client_addr == o.client_addr && server_addr == o.server_addr &&
              client_video_port == o.client_video_port && client_audio_port == o.client_audio_port && flags == o.flags;
@@ -856,8 +857,173 @@ namespace vr::multilink {
         out[i].epoch = epochs[i];
       }
     }
+    // §VR-LINK-RADIO：epoch 之後可選的 radio[count]（舊 server 同樣只看最小長度）
+    if (len >= 1 + desc_bytes + 2 * count) {
+      const uint8_t *radios = body + 1 + desc_bytes + count;
+      for (size_t i = 0; i < count; ++i) {
+        out[i].radio = radios[i];
+      }
+    }
     return true;
   }
+
+  /**
+   * @brief §VR-LINK-RADIO（2026-12-07）：主連線（client 位址＝session 位址的第一條）和清單裡別條連線走同一顆 Wi-Fi 無線電嗎。
+   *
+   * 頭盔只有一顆無線電，同時掛家用 Wi-Fi 與串流轉接器熱點；兩條各送一份影像時兩邊搶空中時間，上行（手把姿態）每秒停頓一次
+   * 40～150 ms（2026-12-07 配戴）。成立時 hub 只在同一顆無線電的其中一條送影像（哪一條由 radio_pick_t 依實測狀態選）。
+   * @param other_id 成立時填同一顆無線電上的另一條連線的 id（只給 log；nullptr＝不要）
+   */
+  inline bool primary_shares_radio(const std::vector<hello_link_t> &links, const std::array<uint8_t, 4> &primary_client_addr, uint8_t *other_id = nullptr) {
+    const hello_link_t *prim = nullptr;
+    for (const auto &h : links) {
+      if (h.client_addr == primary_client_addr) {
+        prim = &h;
+        break;
+      }
+    }
+    if (prim == nullptr || prim->radio == 0) {
+      return false;
+    }
+    for (const auto &h : links) {
+      if (&h != prim && h.radio == prim->radio) {
+        if (other_id) {
+          *other_id = h.id;
+        }
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /// §VR-LINK-RADIO-PICK（2026-12-07）：同一顆無線電上的一條連線最近一個視窗（約 1 秒）的實測狀態
+  struct radio_link_stat_t {
+    uint8_t id = 0;
+    bool usable = false;  ///< 現在還通（最近 0.7 s 有 PING、沒有被暫停）
+    int uplink_pct = -1;  ///< 追蹤／控制資料在這條收到的份數 ÷ 不重複的總份數（%）；−1＝這個視窗沒有資料
+    int first_pct = -1;  ///< 其中這條最先送到的比例（%）；−1＝沒有資料
+    uint16_t rtt_ms10 = VIPLE_VR_LINK_RTT_UNKNOWN;  ///< client 在 PING 回報的往返時間（0.1 ms）
+  };
+
+  constexpr int kRadioPickUplinkMarginPct = 5;  ///< 上行收到的比例高出這麼多＝明顯較好（丟包少）
+  constexpr int kRadioPickRttMarginMs10 = 20;  ///< 往返時間至少短這麼多（2 ms）…
+  constexpr int kRadioPickRttMarginPct = 30;  ///< …而且至少短 30%
+  constexpr int kRadioPickFirstMarginPct = 30;  ///< 前兩項不相上下時，最先送到的比例高出這麼多
+  constexpr int64_t kRadioPickHoldNs = 3'000'000'000;  ///< 要連續這麼久都明顯較好才換（遲滯）
+
+  /// a 明顯比 b 好嗎（只看實測：丟包 → 往返時間 → 誰先到）。reason 填一句英文理由給 log
+  inline bool radio_link_better(const radio_link_stat_t &a, const radio_link_stat_t &b, const char **reason = nullptr) {
+    auto say = [&](const char *r) {
+      if (reason) {
+        *reason = r;
+      }
+      return true;
+    };
+    if (a.uplink_pct >= 0 && b.uplink_pct >= 0) {
+      if (a.uplink_pct >= b.uplink_pct + kRadioPickUplinkMarginPct) {
+        return say("less uplink loss");
+      }
+      if (b.uplink_pct >= a.uplink_pct + kRadioPickUplinkMarginPct) {
+        return false;
+      }
+    }
+    const bool ra = a.rtt_ms10 != VIPLE_VR_LINK_RTT_UNKNOWN, rb = b.rtt_ms10 != VIPLE_VR_LINK_RTT_UNKNOWN;
+    if (ra && rb) {
+      const int margin = std::max<int>(kRadioPickRttMarginMs10, b.rtt_ms10 * kRadioPickRttMarginPct / 100);
+      if ((int) a.rtt_ms10 + margin <= (int) b.rtt_ms10) {
+        return say("shorter round trip");
+      }
+      const int margin_b = std::max<int>(kRadioPickRttMarginMs10, a.rtt_ms10 * kRadioPickRttMarginPct / 100);
+      if ((int) b.rtt_ms10 + margin_b <= (int) a.rtt_ms10) {
+        return false;
+      }
+    } else if (ra && !rb) {
+      return say("round trip measurable only here");
+    } else if (!ra && rb) {
+      return false;
+    }
+    if (a.first_pct >= 0 && b.first_pct >= 0 && a.first_pct >= b.first_pct + kRadioPickFirstMarginPct) {
+      return say("delivers tracking first more often");
+    }
+    return false;
+  }
+
+  /**
+   * @brief §VR-LINK-RADIO-PICK：同一顆無線電上挑一條送影像。選路只看連線狀態，不綁網卡種類。
+   *   - 目前那條不能用（或還沒選）：立刻換成能用的裡面最好的（沒有比它明顯好的就取清單順序的第一條）。
+   *   - 另一條「明顯較好」要連續 kRadioPickHoldNs 才換；中間有一次不成立就重新起算（不來回跳）。
+   */
+  struct radio_pick_t {
+    uint8_t current = 0;
+    uint8_t cand = 0;
+    int64_t cand_since_ns = 0;
+
+    struct result_t {
+      uint8_t pick = 0;  ///< 目前選的那條（0＝還沒選、也沒有能用的）
+      bool changed = false;
+      const char *reason = "";
+    };
+
+    void reset(uint8_t id) {
+      current = id;
+      cand = 0;
+      cand_since_ns = 0;
+    }
+
+    result_t update(const std::vector<radio_link_stat_t> &links, int64_t now_ns) {
+      result_t r;
+      const radio_link_stat_t *cur = nullptr;
+      for (const auto &l : links) {
+        if (l.id == current) {
+          cur = &l;
+        }
+      }
+      if (cur == nullptr || !cur->usable) {
+        const radio_link_stat_t *best = nullptr;
+        for (const auto &l : links) {
+          if (l.usable && (best == nullptr || radio_link_better(l, *best))) {
+            best = &l;
+          }
+        }
+        cand = 0;
+        cand_since_ns = 0;
+        if (best == nullptr) {
+          r.pick = current;  // 都不能用：維持原來的選擇，交給保底規則（每條還活著的都送）
+          return r;
+        }
+        r.changed = best->id != current;
+        r.reason = current == 0 ? "first pick" : "current link not usable";
+        current = best->id;
+        r.pick = current;
+        return r;
+      }
+      // 挑一條明顯比目前好的（好幾條都是時取彼此比較最好的那條）
+      const radio_link_stat_t *best = nullptr;
+      const char *why = "";
+      for (const auto &l : links) {
+        const char *w = "";
+        if (&l != cur && l.usable && radio_link_better(l, *cur, &w) && (best == nullptr || radio_link_better(l, *best))) {
+          best = &l;
+          why = w;
+        }
+      }
+      if (best == nullptr) {
+        cand = 0;
+        cand_since_ns = 0;
+      } else if (cand != best->id) {
+        cand = best->id;
+        cand_since_ns = now_ns;
+      } else if (now_ns - cand_since_ns >= kRadioPickHoldNs) {
+        current = best->id;
+        cand = 0;
+        cand_since_ns = 0;
+        r.changed = true;
+        r.reason = why;
+      }
+      r.pick = current;
+      return r;
+    }
+  };
 
   /// 組 LINK_READY 的 TLV（含 subtype 與 len）。
   /// @param hub_caps server 同意啟用的連線層功能（VIPLE_VR_LINK_F_*）；0＝不附（位元組與舊版完全相同）

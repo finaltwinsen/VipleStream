@@ -682,7 +682,11 @@ typedef struct _VIPLE_VR_TLV_STATS {
 // client 的每張網卡一條連線（link）：兩端各一組專用 UDP socket（影像、音訊各一）。影像與音訊的 RTP
 // 封包在每條連線各送一份（位元組與單一路徑時完全相同，接收端靠既有的 RTP 序號去重）；追蹤
 // （0x5506）以 VIPLE_VR_LINK_T_DATA 加密後在每條連線各送一份。連線清單走既有的加密控制通道交換：
-//   C→S 0x5507/0A LINK_HELLO：{u8 count, VIPLE_VR_LINK_DESC[count], [u8 epoch[count]]}
+//   C→S 0x5507/0A LINK_HELLO：{u8 count, VIPLE_VR_LINK_DESC[count], [u8 epoch[count], [u8 radio[count]]]}
+//     §VR-LINK-RADIO（2026-12-07）：radio＝這條連線走的 Wi-Fi 無線電編號（1～255，0＝不知道／不是 Wi-Fi）。主連線（session
+//     位址那條）和別條的編號相同＝同一顆無線電，server 只在其中一條送影像（依實測的丟包、往返時間、誰先到挑，
+//     有遲滯；§VR-LINK-RADIO-PICK），其餘只送追蹤、控制等。
+//     舊 server 只檢查最小長度、不讀；舊 client 不附，新 server 就當成全部不知道（行為不變）。
 //   S→C 0x5508/07 LINK_READY：{u8 count, VIPLE_VR_LINK_PORTS[count], [u8 hubCaps]}
 //   S→C 0x5508/09 LINK_ADDRS：VIPLE_VR_LINK_ADDRS（§VR-MULTILINK-HOTADD）
 // hubCaps（VIPLE_VR_LINK_F_*）是 server 同意啟用的連線層功能；沒有任何功能時不附這個 byte（舊 client 本來就只讀陣列）。
