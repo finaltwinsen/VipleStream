@@ -123,3 +123,63 @@ TEST(VrOrchGate, SteamLinkRequestIgnoresSteamVrStartup) {
   EXPECT_TRUE(steamlink_request(true, line, -1));
   EXPECT_TRUE(steamlink_request(true, -1, -1));
 }
+
+namespace {
+  ours_input_t idle_standby(uint32_t age_ms = 3000) {
+    ours_input_t in;
+    in.clean_standby = true;
+    in.standby_age_ms = age_ms;
+    return in;
+  }
+}  // namespace
+
+TEST(VrOrchGate, ReuseIdleSteamVrOnQuickRelaunch) {
+  // 2.0.441 實測：上一場 15 秒、收場後 2～3 秒重開，遊戲已關、HMD standby → 原本 restart=1，每場重啟 SteamVR
+  EXPECT_EQ(decide_ours(idle_standby()), ours_e::rearm_idle);
+  EXPECT_EQ(decide_ours(idle_standby(0)), ours_e::rearm_idle);
+  EXPECT_EQ(decide_ours(idle_standby(k_reuse_window_ms)), ours_e::rearm_idle);
+}
+
+TEST(VrOrchGate, ReuseIdleNeedsCleanRecentStandby) {
+  // 太久以前的 standby（閒置關閉被擋住才會發生）
+  EXPECT_EQ(decide_ours(idle_standby(k_reuse_window_ms + 1)), ours_e::restart);
+  // 不是上一場乾淨收場的那個 SteamVR（行程換過、上一場沒到 ACTIVE、上一場以錯誤結束）
+  auto in = idle_standby();
+  in.clean_standby = false;
+  EXPECT_EQ(decide_ours(in), ours_e::restart);
+  // 這個 SteamVR 已經試過一次沿用而失敗：直接重啟，不再試
+  in = idle_standby();
+  in.idle_rearm_failed = true;
+  EXPECT_EQ(decide_ours(in), ours_e::restart);
+  // force：照舊重啟
+  in = idle_standby();
+  in.force = true;
+  EXPECT_EQ(decide_ours(in), ours_e::restart);
+}
+
+TEST(VrOrchGate, ExistingRulesUnchanged) {
+  // K20 參數不同一律重啟（遊戲在跑、沒 force 時呼叫端回 restart-required）
+  auto in = idle_standby();
+  in.params_differ = true;
+  EXPECT_EQ(decide_ours(in), ours_e::restart);
+  in.hmd_presenting = true;
+  in.game_running = true;
+  EXPECT_EQ(decide_ours(in), ours_e::restart);
+  // HMD 還在 Present：直接用（force 也一樣，原本的行為）
+  in = {};
+  in.hmd_presenting = true;
+  EXPECT_EQ(decide_ours(in), ours_e::reuse);
+  in.force = true;
+  EXPECT_EQ(decide_ours(in), ours_e::reuse);
+  // §VR-REARM：遊戲還在跑（不看 standby 紀錄）
+  in = {};
+  in.game_running = true;
+  EXPECT_EQ(decide_ours(in), ours_e::rearm_game);
+  in.idle_rearm_failed = true;
+  EXPECT_EQ(decide_ours(in), ours_e::rearm_game);
+  in.force = true;
+  EXPECT_EQ(decide_ours(in), ours_e::restart);
+  // 沒有 standby 紀錄、沒有遊戲：照舊重啟
+  in = {};
+  EXPECT_EQ(decide_ours(in), ours_e::restart);
+}

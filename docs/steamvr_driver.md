@@ -238,6 +238,12 @@ server 換消費者（VR 斷線後 `/resume`、encoder 重建）時，ring 裡�
   §VR-RING-RELEASE 修好 frame ring 死結之後，這種情況先試直接重新 arm：driver 5 s 內要就緒，WAIT_HMD 只等 10 s 的 Present。
   等不到才照舊回 `STEAMVR_RESTART_REQUIRED`（client 會顯示原因並結束，見 `steam_frame_client.md` §8.6）。
   沒有 VR app 在跑時照舊直接重啟 SteamVR。
+  **§VR-REUSE-IDLE（2026-12-06）**：例外是短時間內重開。2.0.441 實測（模擬頭盔、15 秒場次連開 10 次）每一場都在 CONFLICT
+  判 `restart=1` 重啟 SteamVR，又因為 SteamVR 剛啟動過要等 §QUIT-SETTLE 7～8 秒，有的場次到不了 ACTIVE。現在「上一場在
+  同一個 vrserver 行程上到過 ACTIVE、收場時乾淨進了 standby、不到 60 秒、沒有 VR app、沒帶 force、K20 參數相同」時先重新 arm
+  （`conflict … reuse=rearm-idle`、`arm reason=rearm-idle`）：driver 5 s 內要就緒、Present 只等 5 s，等不到就在同一場裡照舊
+  重啟（`rearm-idle: … restarting SteamVR`），同一個 vrserver 不再試。閒置關 SteamVR（沒有遊戲 30 秒、上限 90 秒）不變，
+  所以只有在它關掉之前重開的場次會沿用。判斷在 `vr_orch_gate.h` 的 `decide_ours()`（單元測試 `test_vr_orch_gate`）。
   `/launch` 的同步衝突檢查原本只要看到執行中的 VR 遊戲（kind=vr-app）就回 `503 VRLINK_ACTIVE`，連我們自己的 SteamVR
   上、上一個 session 留下的遊戲也擋，請求根本到不了編排器。現在 SteamVR 用的是我們的 driver 時（`conflict_t::our_driver`）
   不擋，交給編排器處理。

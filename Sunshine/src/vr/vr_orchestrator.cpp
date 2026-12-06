@@ -129,6 +129,12 @@ namespace vr::orchestrator {
     /// §REVIEW-1103（B041-1）：編排執行緒取到新 job 時設 true，idle_quit_steamvr 看到就把等待計時歸零。
     /// 只在編排執行緒讀寫（thread_main 與它呼叫的 maintenance），不需要鎖。
     bool g_idle_quit_reset = false;
+    /// §VR-REUSE-IDLE（只在編排執行緒讀寫）：這一場進 ACTIVE 時的 vrserver；上一場乾淨進 standby 的 vrserver 與時刻；
+    /// 試過沿用而失敗的 vrserver（同一個行程不再試）
+    uint32_t g_active_vrserver_pid = 0;
+    uint32_t g_standby_vrserver_pid = 0;
+    steady::time_point g_standby_at {};
+    uint32_t g_idle_rearm_failed_pid = 0;
 
     /// 路徑比對鍵：斜線統一、ASCII 小寫、去尾端斜線
     std::string path_key(std::string s) {
@@ -879,42 +885,158 @@ namespace vr::orchestrator {
       t0 = steady::now();
       bool need_launch = true;
       bool rearm = false;  // §VR-REARM：我們的 HMD 在 standby、VR 遊戲還在跑——先試直接重新 arm
+      bool rearm_idle = false;  // §VR-REUSE-IDLE：沒有遊戲、上一場剛乾淨收場——沿用還開著的 SteamVR，等不到 Present 才重啟
+
+      // 5 QUIT_STEAMVR：結束我們的 SteamVR（CONFLICT 判要重啟、或 §VR-REUSE-IDLE 沿用失敗時）。
+      // 回 false＝這一場已經處理完（被要求停止，或已經 fail()），呼叫端直接 return
+      const auto quit_for_restart = [&](bool ask_driver) -> bool {
+        set_state(state_e::quit_steamvr);
+        g_live_ctrl_profile.store(cfg.controller_profile);  // 重啟之後的裝置照這一場的設定新增
+        const auto tq = steady::now();
+        bool quit = false;
+        // §QUIT-SETTLE：啟動期不結束 SteamVR。§VR-RELAUNCH：等的期間被要求停止就不關了，直接收場（SteamVR 留給
+        // RESTORE_PENDING 的閒置關閉），下一次 /launch 才不必等滿 20 秒
+        if (!settle_steamvr([]() {
+              return stop_requested();
+            })) {
+          step("quit-steamvr", false, "stopped while waiting for SteamVR to settle", tq);
+          return false;
+        }
+        if (ask_driver) {
+          // VendorSpecificEvent(DriverRequestedQuit) 實測（V5 T3）沒讓 vrserver 結束：只給 5 s，之後走 vrmonitor
+          bridge::request_steamvr_quit();
+          quit = wait_for(5s, []() {
+            return platform::vrserver_pid() == 0;
+          });
+        }
+        if (!quit) {
+          const auto q = platform::quit_steamvr(job.force && !platform::guard_pending());
+          quit = q == platform::quit_e::exited || q == platform::quit_e::killed || q == platform::quit_e::not_running;
+        }
+        step("quit-steamvr", quit, "", tq);
+        if (!quit) {
+          fail(VIPLE_VR_STATE_CODE_OTHER_HMD_ACTIVE, "steamvr did not exit");
+          return false;
+        }
+        return true;
+      };
+      // 6 GUARD（vrserver 保證不在跑）。回 false＝已經 fail()
+      const auto apply_guard = [&]() -> bool {
+        set_state(state_e::guard);
+        const auto tg = steady::now();
+        const int removed = platform::remove_other_registrations(dep.driver_dir);
+        const auto regs = platform::registered_viplestream_drivers();
+        if (!regs || regs->size() != 1) {
+          step("register-finalize", false, std::format("count={} removed={}", regs ? (int) regs->size() : -1, removed), tg);
+          fail(VIPLE_VR_STATE_CODE_REGISTER_FAILED, "register-finalize");
+          return false;
+        }
+        const auto g = platform::guard_apply();
+        if (g.user_disabled_driver) {
+          step("guard", false, "driver disabled by user", tg);
+          fail(VIPLE_VR_STATE_CODE_DRIVER_DISABLED_BY_USER, "driver_viplestream.enable=false");
+          return false;
+        }
+        if (g.result != platform::guard_e::ok) {
+          step("guard", false, g.detail, tg);
+          fail(g.result == platform::guard_e::no_user ? VIPLE_VR_STATE_CODE_NO_USER_SESSION : VIPLE_VR_STATE_CODE_GUARD_FAILED, g.detail);
+          return false;
+        }
+        step("guard", true, g.detail + (g.safe_mode_blocked ? " safeModeUnblocked=1" : ""), tg);
+        return true;
+      };
+      // §VR-REUSE-IDLE：沿用的 SteamVR 等不到 driver／Present → 這個行程記為失敗（不再試）、disarm、照一般重啟流程
+      // 關掉再開（QUIT_STEAMVR → GUARD → 重新 arm），這一場繼續往 LAUNCH_STEAMVR 走。回 false＝這一場已經處理完
+      const auto fall_back_to_restart = [&]() -> bool {
+        g_idle_rearm_failed_pid = platform::vrserver_pid();
+        g_standby_vrserver_pid = 0;
+        bridge::set_armed(false);
+        const auto s = bridge::status();
+        if (!quit_for_restart(s.connected && s.hmd_added && !s.peer_is_selftest) || !apply_guard()) {
+          return false;
+        }
+        set_state(state_e::arm);
+        const auto ta = steady::now();
+        bridge::set_expected_driver_host_image(platform::expected_driver_host_image());
+        if (!bridge::set_session_config(cfg)) {
+          step("arm", false, "session config rejected", ta);
+          fail(VIPLE_VR_STATE_CODE_IPC_UNAVAILABLE, "session config rejected");
+          return false;
+        }
+        bridge::set_armed(true);
+        step("arm", true, "launch (reuse-idle fallback)", ta);
+        rearm = false;
+        rearm_idle = false;
+        need_launch = true;
+        return !stop_requested();
+      };
+
       {
         const auto bs = bridge::status();
         const auto c = platform::detect_conflicts(bs.connected && !bs.peer_is_selftest, bs.other_hmd);
-        const bool running = platform::vrserver_pid() != 0;
+        const uint32_t vs_pid = platform::vrserver_pid();
+        const bool running = vs_pid != 0;
         if (!running) {
           // 手把型別（Frame／Touch）是 driver 新增裝置時決定的：SteamVR 沒在跑＝接下來由我們啟動，照這一場的設定
           g_live_ctrl_profile.store(cfg.controller_profile);
         }
         bool restart = false;
+        const char *reuse = "none";
         if (running) {
           const bool ours = bs.connected && !bs.peer_is_selftest && bs.other_hmd != VRIPC_OTHER_HMD_PRESENT && bs.degraded_code == 0 && !bs.abi_mismatch_seen;
           if (ours) {
             // K20：HMD 已 Activate 時 Hz／每眼尺寸／LUID 不可變
             const bool differs = bs.act_valid && bs.act_refresh_mhz != 0 &&
                                  (bs.act_refresh_mhz != cfg.refresh_mhz || bs.act_eye_w != cfg.eye_width || bs.act_eye_h != cfg.eye_height || g_live_ctrl_profile.load() != cfg.controller_profile || bs.act_luid.low != cfg.adapter_luid_low || bs.act_luid.high != cfg.adapter_luid_high);
-            if (differs) {
-              if (c.vr_app_running && !job.force) {
-                step("conflict", false, "restart-required", t0);
-                return fail(VIPLE_VR_STATE_CODE_STEAMVR_RESTART_REQUIRED, "K20 parameters differ");
-              }
-              restart = true;
-            } else if (!bs.hmd_presenting) {
-              // V5 S0 實測：上一個 session 的 disarm（standby）之後 re-arm，vrcompositor 不會再 Present（45 s HMD_TIMEOUT，
-              // 與 V4 未解 2 的 AcquireSync 逾時同源）。我們自己閒置的 SteamVR 直接重啟。
-              // §VR-REARM（2026-10-04）：有 VR 遊戲在跑時重啟 SteamVR 會把遊戲關掉（使用者斷線後想接回原本的遊戲）。
-              // §VR-RING-RELEASE 修好 frame ring 死結之後先試直接重新 arm，WAIT_HMD 只等 k_rearm_wait；
-              // 等不到 Present 才照舊回 restart-required。
-              // RunningAppID 是 SteamVR 本身（250820）不算遊戲：照舊直接重啟
-              if (c.vr_app_running && c.running_app_id != platform::k_steamvr_app_id && !job.force) {
+            if (differs && c.vr_app_running && !job.force) {
+              step("conflict", false, "restart-required", t0);
+              return fail(VIPLE_VR_STATE_CODE_STEAMVR_RESTART_REQUIRED, "K20 parameters differ");
+            }
+            // 我們的 HMD 在 standby（上一場 disarm）時：
+            // - V5 S0 實測：standby 之後 re-arm，vrcompositor 不再 Present（45 s HMD_TIMEOUT，與 V4 未解 2 的 AcquireSync
+            //   逾時同源），所以原本一律重啟 SteamVR。
+            // - §VR-REARM（2026-10-04）：有 VR 遊戲在跑時重啟會把遊戲關掉（使用者斷線後想接回）。§VR-RING-RELEASE 修好
+            //   frame ring 死結之後先試直接重新 arm，等不到 Present 才回 restart-required。RunningAppID 是 SteamVR 本身
+            //   （250820）不算遊戲。
+            // - §VR-REUSE-IDLE（2026-12-06，2.0.441 實測）：沒有遊戲時也一律重啟，短場次連開每場都重開 SteamVR，又要等
+            //   §QUIT-SETTLE（前一場剛啟動過，每場 7～8 秒），15 秒的場次有的到不了 ACTIVE。上一場在這個 SteamVR 行程上
+            //   到過 ACTIVE、乾淨進了 standby、不到 k_reuse_window_ms 時先試重新 arm；driver 5 秒內沒就緒或 Present 等不到
+            //   k_rearm_idle_wait_ms 就照舊重啟（同一個行程不再試）。閒置關 SteamVR（沒有遊戲 30 秒）不變。
+            const bool game_running = c.vr_app_running && c.running_app_id != platform::k_steamvr_app_id;
+            const bool clean = g_standby_vrserver_pid != 0 && g_standby_vrserver_pid == vs_pid;
+            const auto age = clean ? std::chrono::duration_cast<std::chrono::milliseconds>(steady::now() - g_standby_at).count() : -1;
+            orch_gate::ours_input_t oi;
+            oi.params_differ = differs;
+            oi.hmd_presenting = bs.hmd_presenting;
+            oi.game_running = game_running;
+            oi.force = job.force;
+            oi.clean_standby = clean;
+            oi.standby_age_ms = age < 0 ? 0xFFFFFFFFu : static_cast<uint32_t>(std::min<int64_t>(age, 0xFFFFFFFELL));
+            oi.idle_rearm_failed = g_idle_rearm_failed_pid != 0 && g_idle_rearm_failed_pid == vs_pid;
+            switch (orch_gate::decide_ours(oi)) {
+              case orch_gate::ours_e::reuse:
+                need_launch = false;
+                reuse = "presenting";
+                break;
+              case orch_gate::ours_e::rearm_game:
                 rearm = true;
                 need_launch = false;
-              } else {
+                reuse = "rearm-game";
+                break;
+              case orch_gate::ours_e::rearm_idle:
+                rearm = true;
+                rearm_idle = true;
+                need_launch = false;
+                reuse = "rearm-idle";
+                break;
+              case orch_gate::ours_e::restart:
                 restart = true;
-              }
-            } else {
-              need_launch = false;
+                break;
+            }
+            if (clean || oi.idle_rearm_failed) {
+              BOOST_LOG(info) << "[VIPLE-VR-ORCH] reuse-idle check: standbyAgeMs=" << age << " failedBefore=" << (oi.idle_rearm_failed ? 1 : 0)
+                              << " game=" << (game_running ? 1 : 0) << " presenting=" << (bs.hmd_presenting ? 1 : 0) << " differs=" << (differs ? 1 : 0)
+                              << " -> " << (rearm_idle ? "reuse" : "restart");
             }
           } else {
             if (!job.force) {
@@ -930,61 +1052,20 @@ namespace vr::orchestrator {
           step("conflict", false, "kind=" + c.kind, t0);
           return fail(c.kind == "vr-app" ? VIPLE_VR_STATE_CODE_VR_APP_RUNNING : VIPLE_VR_STATE_CODE_OTHER_HMD_ACTIVE, c.kind);
         }
-        step("conflict", true, std::format("running={} restart={} kind={} force={}", running ? 1 : 0, restart ? 1 : 0, c.kind.empty() ? "none" : c.kind, job.force ? 1 : 0), t0);
+        step("conflict", true, std::format("running={} restart={} kind={} force={} reuse={}", running ? 1 : 0, restart ? 1 : 0, c.kind.empty() ? "none" : c.kind, job.force ? 1 : 0, reuse), t0);
 
         // 5 QUIT_STEAMVR
         if (restart) {
-          set_state(state_e::quit_steamvr);
-          g_live_ctrl_profile.store(cfg.controller_profile);  // 重啟之後的裝置照這一場的設定新增
-          t0 = steady::now();
-          bool quit = false;
-          // §QUIT-SETTLE：啟動期不結束 SteamVR。§VR-RELAUNCH：等的期間被要求停止就不關了，直接收場（SteamVR 留給
-          // RESTORE_PENDING 的閒置關閉；下一場的 CONFLICT 照樣會重啟它），下一次 /launch 才不必等滿 20 秒
-          if (!settle_steamvr([]() {
-                return stop_requested();
-              })) {
-            step("quit-steamvr", false, "stopped while waiting for SteamVR to settle", t0);
+          if (!quit_for_restart(bs.connected && bs.hmd_added && !bs.peer_is_selftest)) {
             return;
-          }
-          if (bs.connected && bs.hmd_added && !bs.peer_is_selftest) {
-            // VendorSpecificEvent(DriverRequestedQuit) 實測（V5 T3）沒讓 vrserver 結束：只給 5 s，之後走 vrmonitor
-            bridge::request_steamvr_quit();
-            quit = wait_for(5s, []() {
-              return platform::vrserver_pid() == 0;
-            });
-          }
-          if (!quit) {
-            const auto q = platform::quit_steamvr(job.force && !platform::guard_pending());
-            quit = q == platform::quit_e::exited || q == platform::quit_e::killed || q == platform::quit_e::not_running;
-          }
-          step("quit-steamvr", quit, "", t0);
-          if (!quit) {
-            return fail(VIPLE_VR_STATE_CODE_OTHER_HMD_ACTIVE, "steamvr did not exit");
           }
           need_launch = true;
         }
       }
 
       // 6 GUARD（vrserver 保證不在跑）
-      if (need_launch) {
-        set_state(state_e::guard);
-        t0 = steady::now();
-        const int removed = platform::remove_other_registrations(dep.driver_dir);
-        const auto regs = platform::registered_viplestream_drivers();
-        if (!regs || regs->size() != 1) {
-          step("register-finalize", false, std::format("count={} removed={}", regs ? (int) regs->size() : -1, removed), t0);
-          return fail(VIPLE_VR_STATE_CODE_REGISTER_FAILED, "register-finalize");
-        }
-        const auto g = platform::guard_apply();
-        if (g.user_disabled_driver) {
-          step("guard", false, "driver disabled by user", t0);
-          return fail(VIPLE_VR_STATE_CODE_DRIVER_DISABLED_BY_USER, "driver_viplestream.enable=false");
-        }
-        if (g.result != platform::guard_e::ok) {
-          step("guard", false, g.detail, t0);
-          return fail(g.result == platform::guard_e::no_user ? VIPLE_VR_STATE_CODE_NO_USER_SESSION : VIPLE_VR_STATE_CODE_GUARD_FAILED, g.detail);
-        }
-        step("guard", true, g.detail + (g.safe_mode_blocked ? " safeModeUnblocked=1" : ""), t0);
+      if (need_launch && !apply_guard()) {
+        return;
       }
 
       // 7 ARM（STEP0-3：合法 driver 宿主映像在 SteamVR 啟動前就設好，避免第一次握手被拒）
@@ -999,6 +1080,7 @@ namespace vr::orchestrator {
 #ifdef _WIN32
       ::vr::mv_bridge::start();
 #endif
+      bool arm_logged = false;
       if (!need_launch) {
         const bool ready = wait_for(5s, []() {
           const auto s = bridge::status();
@@ -1008,8 +1090,16 @@ namespace vr::orchestrator {
           if (stop_requested()) {
             return;
           }
-          step("arm", false, "rearm: driver not ready", t0);
-          return fail(VIPLE_VR_STATE_CODE_STEAMVR_RESTART_REQUIRED, "re-arm from standby: driver not ready and a VR app is running");
+          if (rearm_idle) {
+            step("arm", false, "rearm-idle: driver not ready - restarting SteamVR", t0);
+            if (!fall_back_to_restart()) {
+              return;
+            }
+            arm_logged = true;
+          } else {
+            step("arm", false, "rearm: driver not ready", t0);
+            return fail(VIPLE_VR_STATE_CODE_STEAMVR_RESTART_REQUIRED, "re-arm from standby: driver not ready and a VR app is running");
+          }
         }
         // §REVIEW-1111：wait_for 在「被要求停止」和「逾時」都回 false。原本只有 rearm 那條會分辨，其餘的把取消當成
         // 逾時：接著照樣把 SteamVR／遊戲開起來，或回報成「Steam 沒登入」「SteamVR 啟動失敗」並把錯誤狀態留 10 秒。
@@ -1017,158 +1107,179 @@ namespace vr::orchestrator {
         if (stop_requested()) {
           return;
         }
-        need_launch = !ready;
+        if (!arm_logged) {
+          need_launch = !ready;
+        }
       }
-      step("arm", true, rearm ? "rearm" : (need_launch ? "launch" : "reuse"), t0);
+      if (!arm_logged) {
+        step("arm", true, rearm_idle ? "rearm-idle" : rearm ? "rearm" : (need_launch ? "launch" : "reuse"), t0);
+      }
 
       auto launch_t0 = steady::now();
-      // §SAFE-RETRY：上一次 vrserver 在啟動後很快當掉時，這一次 SteamVR 會以 safe mode 啟動並擋掉我們的 driver
-      // （啟動當下才寫 blocked_by_safe_mode，前面的 guard 清不到）。偵測到就結束 SteamVR、清掉封鎖、重啟一次。
-      for (int launch_attempt = 0; need_launch; ++launch_attempt) {
-        // 8 LAUNCH_STEAMVR
-        set_state(state_e::launch_steamvr);
-        t0 = steady::now();
-        const auto regs = platform::registered_viplestream_drivers();
-        if (!regs || regs->size() != 1) {
-          return fail(VIPLE_VR_STATE_CODE_REGISTER_FAILED, "not exactly one registration before launch");
-        }
-        if (!platform::vrserver_pid()) {
-          // §STEAM-LOGIN（2026-10-04）：§VR-NODASH 改用 vrstartup.exe 之後，Steam 沒在跑時不會被帶起來；Steam 沒記住帳號時
-          // 更會停在登入畫面（實測：使用者為了換帳號登出後沒登回來）——以前一律等 60 s 才回 STEAM_NOT_LOGGED_IN。
-          // 沒登入又沒記住帳號就立刻失敗（頭盔裡的人也沒辦法登入）；有記住帳號但 Steam 沒在跑就先以使用者身分啟動。
-          if (!platform::steam_logged_in()) {
-            if (!platform::steam_auto_login_configured()) {
-              step("launch-steamvr", false, "steam not signed in (no saved login)", t0);
-              return fail(VIPLE_VR_STATE_CODE_STEAM_NOT_LOGGED_IN, "steam not signed in and no saved login");
+      // §VR-REUSE-IDLE：沿用的 SteamVR 等不到 Present 時改走重啟，回到這裡從 LAUNCH_STEAMVR 再跑一次（只會發生一次：
+      // fall_back_to_restart() 清掉 rearm_idle）
+      for (;;) {
+        // §SAFE-RETRY：上一次 vrserver 在啟動後很快當掉時，這一次 SteamVR 會以 safe mode 啟動並擋掉我們的 driver
+        // （啟動當下才寫 blocked_by_safe_mode，前面的 guard 清不到）。偵測到就結束 SteamVR、清掉封鎖、重啟一次。
+        for (int launch_attempt = 0; need_launch; ++launch_attempt) {
+          // 8 LAUNCH_STEAMVR
+          set_state(state_e::launch_steamvr);
+          t0 = steady::now();
+          const auto regs = platform::registered_viplestream_drivers();
+          if (!regs || regs->size() != 1) {
+            return fail(VIPLE_VR_STATE_CODE_REGISTER_FAILED, "not exactly one registration before launch");
+          }
+          if (!platform::vrserver_pid()) {
+            // §STEAM-LOGIN（2026-10-04）：§VR-NODASH 改用 vrstartup.exe 之後，Steam 沒在跑時不會被帶起來；Steam 沒記住帳號時
+            // 更會停在登入畫面（實測：使用者為了換帳號登出後沒登回來）——以前一律等 60 s 才回 STEAM_NOT_LOGGED_IN。
+            // 沒登入又沒記住帳號就立刻失敗（頭盔裡的人也沒辦法登入）；有記住帳號但 Steam 沒在跑就先以使用者身分啟動。
+            if (!platform::steam_logged_in()) {
+              if (!platform::steam_auto_login_configured()) {
+                step("launch-steamvr", false, "steam not signed in (no saved login)", t0);
+                return fail(VIPLE_VR_STATE_CODE_STEAM_NOT_LOGGED_IN, "steam not signed in and no saved login");
+              }
+              if (!platform::steam_running()) {
+                const bool started = platform::start_steam_silent();
+                BOOST_LOG(info) << "[VIPLE-VR-ORCH] steam not running (saved login) - started=" << started;
+              }
             }
-            if (!platform::steam_running()) {
-              const bool started = platform::start_steam_silent();
-              BOOST_LOG(info) << "[VIPLE-VR-ORCH] steam not running (saved login) - started=" << started;
+            if (stop_requested()) {
+              return;
+            }
+            if (!platform::launch_steamvr()) {
+              return fail(VIPLE_VR_STATE_CODE_STEAMVR_LAUNCH_FAILED, "open_url");
+            }
+            // Steam 沒登入時同一個 URL 會啟動 Steam；等 60 s 的 ActiveUser
+            if (!platform::steam_logged_in() && !wait_for(60s, []() {
+                  return platform::steam_logged_in();
+                })) {
+              if (stop_requested()) {
+                return;
+              }
+              return fail(VIPLE_VR_STATE_CODE_STEAM_NOT_LOGGED_IN, "steam not logged in");
+            }
+            if (!wait_for(30s, []() {
+                  return platform::vrserver_pid() != 0;
+                })) {
+              if (stop_requested()) {
+                return;
+              }
+              step("launch-steamvr", false, "vrserver did not start", t0);
+              return fail(VIPLE_VR_STATE_CODE_STEAMVR_LAUNCH_FAILED, "vrserver did not start in 30 s");
             }
           }
+          // 實際啟動的 vrserver 映像（與推算的不同時更新；下一次握手生效）
+          bridge::set_expected_driver_host_image(platform::expected_driver_host_image());
+          step("launch-steamvr", true, std::format("vrserverPid={}", platform::vrserver_pid()), t0);
+
+          // 9 WAIT_DRIVER
+          set_state(state_e::wait_driver);
+          t0 = steady::now();
+          bool safe_blocked = false;
+          auto safe_checked = steady::now();
+          const auto driver_up = []() {
+            const auto s = bridge::status();
+            return (s.connected && s.ready && !s.peer_is_selftest) || s.abi_mismatch_seen;
+          };
+          const bool waited_ok = wait_for(30s, [&]() {
+            if (driver_up()) {
+              return true;
+            }
+            if (steady::now() - safe_checked >= 1s) {  // 讀設定檔要模擬使用者，每秒查一次就好
+              safe_checked = steady::now();
+              safe_blocked = platform::safe_mode_blocked();
+            }
+            return safe_blocked;
+          });
           if (stop_requested()) {
             return;
           }
-          if (!platform::launch_steamvr()) {
-            return fail(VIPLE_VR_STATE_CODE_STEAMVR_LAUNCH_FAILED, "open_url");
+          if (!driver_up() && !safe_blocked) {
+            safe_blocked = platform::safe_mode_blocked();  // SteamVR 可能晚寫設定檔：逾時後再查一次
           }
-          // Steam 沒登入時同一個 URL 會啟動 Steam；等 60 s 的 ActiveUser
-          if (!platform::steam_logged_in() && !wait_for(60s, []() {
-                return platform::steam_logged_in();
-              })) {
-            if (stop_requested()) {
-              return;
+          if (!driver_up() && safe_blocked) {
+            if (launch_attempt >= 1) {
+              step("wait-driver", false, "safe-mode-blocked again", t0);
+              return fail(VIPLE_VR_STATE_CODE_SAFE_MODE, "driver blocked by SteamVR safe mode after one retry");
             }
-            return fail(VIPLE_VR_STATE_CODE_STEAM_NOT_LOGGED_IN, "steam not logged in");
-          }
-          if (!wait_for(30s, []() {
-                return platform::vrserver_pid() != 0;
-              })) {
-            if (stop_requested()) {
-              return;
+            step("wait-driver", false, "safe-mode-blocked retry=1", t0);
+            BOOST_LOG(warning) << "[VIPLE-VR-ORCH] safe-mode: SteamVR blocked our driver at launch (previous vrserver crash); restarting SteamVR once"sv;
+            set_state(state_e::quit_steamvr);
+            t0 = steady::now();
+            const auto q = platform::quit_steamvr(false);
+            const bool quit = q == platform::quit_e::exited || q == platform::quit_e::not_running;
+            step("quit-steamvr", quit, "safe-mode-retry", t0);
+            if (!quit) {
+              return fail(VIPLE_VR_STATE_CODE_SAFE_MODE, "steamvr did not exit after safe-mode block");
             }
-            step("launch-steamvr", false, "vrserver did not start", t0);
-            return fail(VIPLE_VR_STATE_CODE_STEAMVR_LAUNCH_FAILED, "vrserver did not start in 30 s");
+            set_state(state_e::guard);
+            t0 = steady::now();
+            const auto g2 = platform::guard_apply();  // 清掉 blocked_by_safe_mode（vrserver 已不在跑）
+            if (g2.result != platform::guard_e::ok) {
+              step("guard", false, g2.detail, t0);
+              return fail(g2.result == platform::guard_e::no_user ? VIPLE_VR_STATE_CODE_NO_USER_SESSION : VIPLE_VR_STATE_CODE_GUARD_FAILED, g2.detail);
+            }
+            step("guard", true, g2.detail + (g2.safe_mode_blocked ? " safeModeUnblocked=1" : ""), t0);
+            launch_t0 = steady::now();  // WAIT_HMD 的 45 s 從重啟起算
+            continue;
           }
-        }
-        // 實際啟動的 vrserver 映像（與推算的不同時更新；下一次握手生效）
-        bridge::set_expected_driver_host_image(platform::expected_driver_host_image());
-        step("launch-steamvr", true, std::format("vrserverPid={}", platform::vrserver_pid()), t0);
-
-        // 9 WAIT_DRIVER
-        set_state(state_e::wait_driver);
-        t0 = steady::now();
-        bool safe_blocked = false;
-        auto safe_checked = steady::now();
-        const auto driver_up = []() {
-          const auto s = bridge::status();
-          return (s.connected && s.ready && !s.peer_is_selftest) || s.abi_mismatch_seen;
-        };
-        const bool waited_ok = wait_for(30s, [&]() {
-          if (driver_up()) {
-            return true;
-          }
-          if (steady::now() - safe_checked >= 1s) {  // 讀設定檔要模擬使用者，每秒查一次就好
-            safe_checked = steady::now();
-            safe_blocked = platform::safe_mode_blocked();
-          }
-          return safe_blocked;
-        });
-        if (stop_requested()) {
-          return;
-        }
-        if (!driver_up() && !safe_blocked) {
-          safe_blocked = platform::safe_mode_blocked();  // SteamVR 可能晚寫設定檔：逾時後再查一次
-        }
-        if (!driver_up() && safe_blocked) {
-          if (launch_attempt >= 1) {
-            step("wait-driver", false, "safe-mode-blocked again", t0);
-            return fail(VIPLE_VR_STATE_CODE_SAFE_MODE, "driver blocked by SteamVR safe mode after one retry");
-          }
-          step("wait-driver", false, "safe-mode-blocked retry=1", t0);
-          BOOST_LOG(warning) << "[VIPLE-VR-ORCH] safe-mode: SteamVR blocked our driver at launch (previous vrserver crash); restarting SteamVR once"sv;
-          set_state(state_e::quit_steamvr);
-          t0 = steady::now();
-          const auto q = platform::quit_steamvr(false);
-          const bool quit = q == platform::quit_e::exited || q == platform::quit_e::not_running;
-          step("quit-steamvr", quit, "safe-mode-retry", t0);
-          if (!quit) {
-            return fail(VIPLE_VR_STATE_CODE_SAFE_MODE, "steamvr did not exit after safe-mode block");
-          }
-          set_state(state_e::guard);
-          t0 = steady::now();
-          const auto g2 = platform::guard_apply();  // 清掉 blocked_by_safe_mode（vrserver 已不在跑）
-          if (g2.result != platform::guard_e::ok) {
-            step("guard", false, g2.detail, t0);
-            return fail(g2.result == platform::guard_e::no_user ? VIPLE_VR_STATE_CODE_NO_USER_SESSION : VIPLE_VR_STATE_CODE_GUARD_FAILED, g2.detail);
-          }
-          step("guard", true, g2.detail + (g2.safe_mode_blocked ? " safeModeUnblocked=1" : ""), t0);
-          launch_t0 = steady::now();  // WAIT_HMD 的 45 s 從重啟起算
-          continue;
-        }
-        if (!waited_ok) {
-          step("wait-driver", false, "timeout", t0);
-          const auto s = bridge::status();
-          return fail(s.last_reject_reason == VRIPC_REJ_ADAPTER_MISMATCH ? VIPLE_VR_STATE_CODE_ADAPTER_MISMATCH : VIPLE_VR_STATE_CODE_HMD_TIMEOUT, "driver not ready in 30 s");
-        }
-        if (bridge::status().abi_mismatch_seen) {
-          return fail(VIPLE_VR_STATE_CODE_ABI_MISMATCH_RESTART, "abi mismatch");
-        }
-        step("wait-driver", true, std::format("gen={}", bridge::status().generation), t0);
-        break;
-      }
-
-      // 10 WAIT_HMD（自 LAUNCH 起累計 45 s；§VR-REARM 只等 k_rearm_wait）
-      set_state(state_e::wait_hmd);
-      t0 = steady::now();
-      const auto left = 45s - std::chrono::duration_cast<std::chrono::milliseconds>(steady::now() - launch_t0);
-      constexpr auto k_rearm_wait = 10s;
-      if (!wait_for(rearm ? std::chrono::milliseconds(k_rearm_wait) : std::max<std::chrono::milliseconds>(left, 5s), []() {
+          if (!waited_ok) {
+            step("wait-driver", false, "timeout", t0);
             const auto s = bridge::status();
-            return s.hmd_presenting || s.other_hmd == VRIPC_OTHER_HMD_PRESENT || s.degraded_code != 0;
-          })) {
-        if (stop_requested()) {
-          return;
+            return fail(s.last_reject_reason == VRIPC_REJ_ADAPTER_MISMATCH ? VIPLE_VR_STATE_CODE_ADAPTER_MISMATCH : VIPLE_VR_STATE_CODE_HMD_TIMEOUT, "driver not ready in 30 s");
+          }
+          if (bridge::status().abi_mismatch_seen) {
+            return fail(VIPLE_VR_STATE_CODE_ABI_MISMATCH_RESTART, "abi mismatch");
+          }
+          step("wait-driver", true, std::format("gen={}", bridge::status().generation), t0);
+          break;
+        }
+
+        // 10 WAIT_HMD（自 LAUNCH 起累計 45 s；§VR-REARM 只等 k_rearm_wait、§VR-REUSE-IDLE 只等 k_rearm_idle_wait_ms）
+        set_state(state_e::wait_hmd);
+        t0 = steady::now();
+        const auto left = 45s - std::chrono::duration_cast<std::chrono::milliseconds>(steady::now() - launch_t0);
+        constexpr auto k_rearm_wait = 10s;
+        const auto hmd_wait = rearm_idle ? std::chrono::milliseconds(orch_gate::k_rearm_idle_wait_ms) :
+                              rearm      ? std::chrono::milliseconds(k_rearm_wait) :
+                                           std::max<std::chrono::milliseconds>(left, 5s);
+        if (!wait_for(hmd_wait, []() {
+              const auto s = bridge::status();
+              return s.hmd_presenting || s.other_hmd == VRIPC_OTHER_HMD_PRESENT || s.degraded_code != 0;
+            })) {
+          if (stop_requested()) {
+            return;
+          }
+          if (rearm_idle) {
+            // §VR-REUSE-IDLE：沿用的 SteamVR 沒有恢復 Present（V5 S0 那種情況）→ 照舊重啟，這一場不失敗
+            step("wait-hmd", false, "rearm-idle: no present - restarting SteamVR", t0);
+            if (!fall_back_to_restart()) {
+              return;
+            }
+            launch_t0 = steady::now();
+            continue;
+          }
+          if (rearm) {
+            step("wait-hmd", false, "rearm: no present", t0);
+            return fail(VIPLE_VR_STATE_CODE_STEAMVR_RESTART_REQUIRED, "our HMD stayed in standby after re-arm and a VR app is running");
+          }
+          step("wait-hmd", false, "timeout", t0);
+          return fail(VIPLE_VR_STATE_CODE_HMD_TIMEOUT, "no HMD_PRESENTING in 45 s");
         }
         if (rearm) {
-          step("wait-hmd", false, "rearm: no present", t0);
-          return fail(VIPLE_VR_STATE_CODE_STEAMVR_RESTART_REQUIRED, "our HMD stayed in standby after re-arm and a VR app is running");
+          BOOST_LOG(info) << "[VIPLE-VR-ORCH] rearm from standby ok (" << (rearm_idle ? "SteamVR reused, no restart" : "VR app kept running") << ") ms="
+                          << std::chrono::duration_cast<std::chrono::milliseconds>(steady::now() - t0).count();
         }
-        step("wait-hmd", false, "timeout", t0);
-        return fail(VIPLE_VR_STATE_CODE_HMD_TIMEOUT, "no HMD_PRESENTING in 45 s");
-      }
-      if (rearm) {
-        BOOST_LOG(info) << "[VIPLE-VR-ORCH] rearm from standby ok (VR app kept running) ms="
-                        << std::chrono::duration_cast<std::chrono::milliseconds>(steady::now() - t0).count();
-      }
-      {
-        const auto s = bridge::status();
-        if (s.other_hmd == VRIPC_OTHER_HMD_PRESENT) {
-          return fail(VIPLE_VR_STATE_CODE_OTHER_HMD_ACTIVE, "device 0 is " + s.other_hmd_system);
+        {
+          const auto s = bridge::status();
+          if (s.other_hmd == VRIPC_OTHER_HMD_PRESENT) {
+            return fail(VIPLE_VR_STATE_CODE_OTHER_HMD_ACTIVE, "device 0 is " + s.other_hmd_system);
+          }
+          if (s.degraded_code) {
+            return fail(VIPLE_VR_STATE_CODE_DRIVER_DEGRADED, std::format("degraded=0x{:x}", s.degraded_code));
+          }
         }
-        if (s.degraded_code) {
-          return fail(VIPLE_VR_STATE_CODE_DRIVER_DEGRADED, std::format("degraded=0x{:x}", s.degraded_code));
-        }
+        break;
       }
       step("wait-hmd", true, "", t0);
 
@@ -1210,6 +1321,7 @@ namespace vr::orchestrator {
 
       // 12 ACTIVE（13 DRIVER_LOST）
       set_state(state_e::active);
+      g_active_vrserver_pid = platform::vrserver_pid();  // §VR-REUSE-IDLE
       while (!stop_requested()) {
         {
           std::unique_lock lk(g_mtx);
@@ -1315,7 +1427,7 @@ namespace vr::orchestrator {
     /// §VR-RESTORE-IDLE（2026-10-04，Frame 實測）：session 結束後 SteamVR 還開著時 guard 還原不了——host 的
     /// `forcedDriver` 還是 viplestream、vrlink 被我們關著，使用者改用 Steam 自己的串流就開不起來。我們的 HMD 在 standby、
     /// 沒有 VR 遊戲在跑滿 k_idle_quit 就結束 SteamVR（下一個維護 tick 還原設定）。遊戲還在跑時不動（留給斷線後接回）；
-    /// 沒有遊戲時下一個 session 本來就會重啟 SteamVR（CONFLICT 的 restart），提早結束不會讓接續變慢。
+    /// §VR-REUSE-IDLE：等待的這 30 秒內重開的場次沿用這個 SteamVR（CONFLICT 的 rearm_idle）；過了才關，之後的場次照舊重新啟動。
     void idle_quit_steamvr(state_e st) {
       static steady::time_point idle_since {};
       constexpr auto k_idle_quit = 30s;
@@ -1657,8 +1769,22 @@ namespace vr::orchestrator {
               return !bridge::status().hmd_presenting;
             });
             BOOST_LOG(info) << "[VIPLE-VR-ORCH] step=disarm result=" << (standby ? "ok" : "fail") << " standby=" << standby;
+            // §VR-REUSE-IDLE：記下「哪一個 SteamVR 行程、什麼時候乾淨進了 standby」，下一場短時間內重開時沿用它。
+            // 這一場沒到 ACTIVE（例：還在等上一場遊戲關掉就被取消）而 SteamVR 還是同一個行程時，沿用原本的紀錄（時刻不更新）
+            {
+              const uint32_t vs = platform::vrserver_pid();
+              if (standby && vs != 0 && vs == g_active_vrserver_pid) {
+                g_standby_vrserver_pid = vs;
+                g_standby_at = steady::now();
+              } else if (!(standby && g_active_vrserver_pid == 0 && vs != 0 && vs == g_standby_vrserver_pid)) {
+                g_standby_vrserver_pid = 0;
+              }
+              g_active_vrserver_pid = 0;
+            }
             set_state(state_e::restore_pending);
           } else {
+            g_active_vrserver_pid = 0;
+            g_standby_vrserver_pid = 0;  // §VR-REUSE-IDLE：以錯誤結束的那一場不沿用
             std::lock_guard lk(g_mtx);
             g_stop_req = false;
           }

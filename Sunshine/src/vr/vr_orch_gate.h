@@ -11,6 +11,7 @@
  *       （狀態留在 PRECHECK、要等編排執行緒醒來才清，實測 12 秒）的這段期間，每一次 /launch 都被拒。
  *   (b) 場次結束後重啟服務：新的 server 狀態是 IDLE，閒置關 SteamVR 只在 RESTORE_PENDING 跑，我們開的 SteamVR 與
  *       套在 steamvr.vrsettings 上的 guard 就一直留著（實測重啟後 2 分 40 秒仍在，要手動關 SteamVR 才還原）。
+ *   (c) §VR-REUSE-IDLE（2.0.441 實測）：短場次連開時每一場都重啟 SteamVR，見 decide_ours()。
  */
 #pragma once
 
@@ -148,5 +149,59 @@ namespace vr::orch_gate {
       return true;
     }
     return line_t - steamvr_start_t > k_steamlink_startup_grace_s;
+  }
+
+  /// §VR-REUSE-IDLE：上一場乾淨進 standby 之後多久內，下一場可以沿用還開著的 SteamVR。閒置關 SteamVR 是「沒有遊戲
+  /// 30 秒」就關，正常情況 SteamVR 撐不到這個上限；這個上限只在閒置關閉被擋住（例如自我測試連著）時防止拿很舊的
+  /// standby 來沿用。
+  inline constexpr uint32_t k_reuse_window_ms = 60000;
+  /// §VR-REUSE-IDLE：沿用時 WAIT_HMD 等 Present 的時間（等不到就改成重啟 SteamVR，不讓這一場失敗）
+  inline constexpr uint32_t k_rearm_idle_wait_ms = 5000;
+
+  /// CONFLICT 時 SteamVR 在跑、而且是我們的 driver（連著、不是自我測試、沒有別的頭盔、沒有降級）
+  struct ours_input_t {
+    bool params_differ = false;  ///< K20：HMD 已 Activate 的 Hz／每眼尺寸／LUID／手把型別跟這一場不同
+    bool hmd_presenting = false;  ///< vrcompositor 正在對我們的 HMD Present
+    bool game_running = false;  ///< 有 VR 遊戲在跑（RunningAppID 是 SteamVR 本身不算）
+    bool force = false;  ///< /launch 帶 force
+    /// 現在這個 vrserver 就是上一場到過 ACTIVE、收場時乾淨進了 standby 的那一個（行程沒換過）
+    bool clean_standby = false;
+    uint32_t standby_age_ms = 0xFFFFFFFFu;  ///< 進 standby 到現在多久
+    bool idle_rearm_failed = false;  ///< 這個 vrserver 已經試過一次沿用而失敗
+  };
+
+  enum class ours_e : uint8_t {
+    restart,  ///< 結束 SteamVR 再開（呼叫端另外處理 K20 不同＋遊戲在跑時的 restart-required）
+    reuse,  ///< HMD 還在 Present：直接用
+    rearm_game,  ///< §VR-REARM：有遊戲在跑（留給斷線接回）→ 重新 arm，等不到 Present 就回 restart-required
+    rearm_idle,  ///< §VR-REUSE-IDLE：沒有遊戲、短時間內重開 → 重新 arm，等不到 Present 就改成重啟 SteamVR
+  };
+
+  /**
+   * @brief §VR-REUSE-IDLE（2026-12-06）：SteamVR 開著、是我們的 driver 時，這一場怎麼接手。
+   *
+   * 2.0.441 實機（模擬頭盔、15 秒場次連開 10 次）：每一場都在 CONFLICT 判 `restart=1`——上一場 disarm 之後 HMD 在
+   * standby、遊戲也已經關了，舊規則（docs/steamvr_driver.md §9：standby 後再 arm 可能不再 Present）一律重啟 SteamVR。
+   * 重啟又要等 §QUIT-SETTLE（SteamVR 啟動滿 20 秒才可以關；前一場剛啟動過，每場都等 7～8 秒），場次只撐 15 秒時有的
+   * 到不了 ACTIVE。§VR-RING-RELEASE 之後「遊戲還在時重新 arm」已實測可用（arm 後立即恢復 Present），這裡把同樣的做法
+   * 擴大到「沒有遊戲、上一場剛乾淨收場、同一個 SteamVR 行程」：等不到 Present 才重啟，而且同一個行程只試一次。
+   */
+  constexpr ours_e decide_ours(const ours_input_t &in) {
+    if (in.params_differ) {
+      return ours_e::restart;
+    }
+    if (in.hmd_presenting) {
+      return ours_e::reuse;
+    }
+    if (in.force) {
+      return ours_e::restart;  // 使用者要求強制：照舊乾淨重啟
+    }
+    if (in.game_running) {
+      return ours_e::rearm_game;
+    }
+    if (in.clean_standby && !in.idle_rearm_failed && in.standby_age_ms <= k_reuse_window_ms) {
+      return ours_e::rearm_idle;
+    }
+    return ours_e::restart;
   }
 }  // namespace vr::orch_gate
