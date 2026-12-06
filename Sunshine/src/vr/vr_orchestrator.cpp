@@ -847,8 +847,14 @@ namespace vr::orchestrator {
       if (job.neg.dual_eye) {
         ipc.layer_profile = ::vr::dualgpu::layer_profile(ipc.steam_appid);
         const ::vr::dualgpu::profile_t *prof = ::vr::dualgpu::find(ipc.steam_appid);
+        if (!prof && ipc.steam_appid != 0 && config::vr.dual_gpu_try_unlisted) {
+          // 「不在清單也試用」：協商已經成立（vr_dualgpu_decision.h），用保守設定
+          ipc.layer_profile = ::vr::dualgpu::trial_profile();
+        }
         BOOST_LOG(info) << "[VIPLE-VR-DUAL] layer profile for appid=" << ipc.steam_appid << ": "
-                        << (prof ? std::string(prof->name) + " (verified " + prof->verified + ")" : std::string("not on the list - the layer will not split"));
+                        << (prof                       ? std::string(prof->name) + " (verified " + prof->verified + ")" :
+                            !ipc.layer_profile.empty() ? std::string("not on the list - trying with conservative settings") :
+                                                         std::string("not on the list - the layer will not split"));
       }
       set_state(state_e::guard);
       t0 = steady::now();
