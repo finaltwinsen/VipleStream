@@ -15,6 +15,23 @@ const defaultMoonlightPort = 47989
 
 const config = ref(props.config)
 const effectivePort = computed(() => +config.value?.port ?? defaultMoonlightPort)
+
+// §ML-LINUX：多連線。頁面只提供 auto／disabled；conf 裡手寫的進階值（all／always／primary）照原值顯示、不改寫
+const multilinkAdvanced = computed(() => {
+  const v = config.value?.vr_multilink
+  return v && v !== 'auto' && v !== 'disabled' ? v : null
+})
+const netIfaces = ref(null)
+const flatMlPlatform = ref(true)
+fetch('./api/net-interfaces')
+  .then((r) => r.json())
+  .then((r) => {
+    if (r && r.status) {
+      netIfaces.value = r.interfaces || []
+      flatMlPlatform.value = r.flat_ml_platform !== false
+    }
+  })
+  .catch(() => { netIfaces.value = null })
 </script>
 
 <template>
@@ -231,6 +248,25 @@ const effectivePort = computed(() => +config.value?.port ?? defaultMoonlightPort
       <div class="form-text">
         Forward Error Correction percentage (1-255). Higher values improve reliability on lossy networks
         but increase bandwidth usage. Default: 20. Recommended for VPN/WiFi: 30-50.
+      </div>
+    </div>
+
+    <!-- §ML-LINUX：多連線（平面與 VR 共用 vr_multilink） -->
+    <div class="mb-3">
+      <label for="vr_multilink" class="form-label">{{ $t('config.vr_multilink') }}</label>
+      <select id="vr_multilink" class="form-select" v-model="config.vr_multilink">
+        <option value="auto">{{ $t('config.vr_multilink_auto') }}</option>
+        <option value="disabled">{{ $t('config.vr_multilink_disabled') }}</option>
+        <option v-if="multilinkAdvanced" :value="multilinkAdvanced">{{ $t('config.vr_multilink_custom', { value: multilinkAdvanced }) }}</option>
+      </select>
+      <div class="form-text">{{ $t('config.vr_multilink_desc') }}</div>
+      <div class="form-text" v-if="!flatMlPlatform">{{ $t('config.vr_multilink_no_flat') }}</div>
+      <div class="form-text" v-if="netIfaces !== null">
+        {{ $t('config.vr_multilink_ifaces') }}
+        <span v-if="netIfaces.length === 0">{{ $t('config.vr_multilink_ifaces_none') }}</span>
+        <ul class="mb-0" v-else>
+          <li v-for="i in netIfaces" :key="i.name + i.address"><code>{{ i.name }}</code> ({{ i.type }}) {{ i.address }}</li>
+        </ul>
       </div>
     </div>
 

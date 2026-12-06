@@ -178,7 +178,11 @@
   用能力位元讓舊 client 照舊），約 5 小時；只有已配對的裝置碰得到。
 - **Linux 發佈建置帶 CUDA；Linux 平面串流降碼時的參數集** — 現在 `--skip-cuda`；要在發佈用的容器裡建，約 4 小時。
 - **可攜目錄做成薄殼 .deb、AppImage 支援舊發行版** — 設計在 `docs/linux_portable_server.md`。
-- **Linux 主機的 2D 多連線** — 只有 Windows 主機宣告，Linux 的 hub 沒跑過。
+- **Linux 主機的多連線：實機驗證與 client 端開關** — server 端已做（§ML-LINUX，未建置）：Linux 也宣告平面多連線、非主連線同網段時綁網卡、
+  設定頁「網路」分頁有「多連線：自動／關閉」與網卡清單。剩：CachyOS 常駐 server 換新版後，開發機當 client 跑平面與 VR 各一場
+  （兩條連線都 confirmed、`vr_multilink_fault` 斷一條不中斷、單網卡 client 回歸）；client（Qt、頭盔、Android）的「多連線」開關；
+  （可選）Linux 主機用 NetworkManager 加入頭盔熱點（AX200 沒有 6 GHz）。注意：同網段的雙網卡 client 兩條都配到 server 的 session 位址，
+  server 的第二張卡不會被用到——綁網卡只在 client 配到第二張卡的位址時才有作用。
 - **頭盔顯示「主機忙不過來／連線中斷」的原因** — 自動半速遇到 host 掉格時目前只是不降，使用者看不出是主機還是線路的問題。
 - **封包 1024 的場次也送向量** — 非 Tailscale 的 VPN 與公網場次現在沒有主機協力補幀。
 - **網頁密碼改慢速雜湊** — 11-27 審查留下的項目；改了之後降版要重設密碼，要先想好相容做法。

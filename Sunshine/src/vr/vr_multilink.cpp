@@ -8,6 +8,18 @@
 #include <future>
 #include <utility>
 
+#if defined(__linux__)
+  #include <cerrno>
+  #include <cstring>
+  #include <fstream>
+
+  #include <arpa/inet.h>
+  #include <ifaddrs.h>
+  #include <net/if.h>
+  #include <netinet/in.h>
+  #include <sys/socket.h>
+#endif
+
 // lib includes
 #include <boost/asio.hpp>
 
@@ -15,6 +27,7 @@
 #include "src/audio_tx_guard.h"
 #include "src/logging.h"
 #include "src/platform/common.h"
+#include "vr_link_bind.h"
 #include "vr_multilink.h"
 
 using namespace std::literals;
@@ -77,6 +90,48 @@ namespace vr::multilink {
     // 收包報告回來那一幀的紀錄已經被下一圈蓋掉，§VR-PACE 的單向延遲整段配不到（複核 client-1）。改成和 stream.cpp 的
     // abrTx 一樣 2048（144 fps 約 14 s）
     constexpr uint32_t kSentRing = 2048;
+
+#if defined(__linux__)
+    /// §ML-LINUX：本機所有已啟用、非 loopback 介面的 IPv4 位址與遮罩（主機位元組序）。給 pick_bind_device 用，
+    /// 不濾 docker 之類的虛擬介面：判斷的是「這個位址屬於哪張卡、有沒有別張卡同網段」，不是要宣告給 client
+    std::vector<iface_v4_t> local_ifaces_v4() {
+      std::vector<iface_v4_t> out;
+      ifaddrs *list = nullptr;
+      if (getifaddrs(&list) != 0) {
+        return out;
+      }
+      for (auto *p = list; p; p = p->ifa_next) {
+        if (!p->ifa_addr || p->ifa_addr->sa_family != AF_INET || !p->ifa_name || !(p->ifa_flags & IFF_UP) || (p->ifa_flags & IFF_LOOPBACK)) {
+          continue;
+        }
+        iface_v4_t i;
+        i.name = p->ifa_name;
+        i.addr = ntohl(reinterpret_cast<const sockaddr_in *>(p->ifa_addr)->sin_addr.s_addr);
+        i.mask = p->ifa_netmask ? ntohl(reinterpret_cast<const sockaddr_in *>(p->ifa_netmask)->sin_addr.s_addr) : 0xFFFFFFFFu;
+        out.push_back(std::move(i));
+      }
+      freeifaddrs(list);
+      return out;
+    }
+
+    /// /proc/sys/net/ipv4/conf/<dev>/<key>；讀不到回 -1
+    int ipv4_conf(const std::string &dev, const char *key) {
+      std::ifstream f {"/proc/sys/net/ipv4/conf/" + dev + "/" + key};
+      int v = -1;
+      if (!(f >> v)) {
+        return -1;
+      }
+      return v;
+    }
+
+    /// SO_BINDTODEVICE；失敗回 errno（0＝成功）。kernel 5.7 起一般使用者可以設（socket 還沒綁過介面時）
+    int bind_to_device(int fd, const std::string &dev) {
+      if (setsockopt(fd, SOL_SOCKET, SO_BINDTODEVICE, dev.c_str(), (socklen_t) dev.size()) != 0) {
+        return errno;
+      }
+      return 0;
+    }
+#endif
   }  // namespace
 
   struct hub_t::link_t {
@@ -176,6 +231,9 @@ namespace vr::multilink {
     std::atomic<uint32_t> audio_gen {0};  ///< 音訊接收鏈的世代：只重建音訊 socket 時加一（共用的 rx_gen 不動，影像接收鏈不受影響）
     udp::endpoint audio_local;  ///< 音訊 socket 綁的本機端點（建立時在公開前寫、重綁時在 io 執行緒寫；之後只有 io 執行緒讀）
     std::atomic<uint32_t> audio_rebuilds {0};  ///< 音訊 socket 重建成功幾次（整場累計）
+    /// §ML-LINUX：這條連線的 socket 綁到的介面（SO_BINDTODEVICE；空＝沒綁、照路由走）。和 audio_local 同樣的寫入時機，
+    /// 只重建音訊 socket 時照它重綁
+    std::string bound_dev;
     std::atomic<uint64_t> rx_ping {0}, rx_data {0}, rx_dup {0}, rx_bad {0}, trk_first {0};
     std::atomic<uint64_t> rx_ctl {0}, s2c_tx {0}, s2c_drop {0};  // §VR-LINK-CTRL：收到的 0x5507、送出／送不出去的 T_S2C
     std::atomic<uint64_t> mv_tx {0}, mv_drop {0};  // §VR-GAME-MV：這條連線送出／送不出去的 T_MV 分片
@@ -420,6 +478,51 @@ namespace vr::multilink {
     }
 
     /**
+     * §ML-LINUX（2026-12-06）：Linux 主機把非主連線的兩顆 socket 綁到擁有 server 位址的介面（判斷見 vr_link_bind.h）。
+     * 呼叫端已 open＋bind 好兩顆 socket、握著 sock_mtx（或連線還沒公開）。設定失敗只記一行，照舊靠路由。
+     * 其他平台什麼都不做（Windows 是 strong host 加上自己的選路，行為不變）。
+     */
+    void bind_link_device(link_t &L, const asio::ip::address_v4 &local, bool primary) {
+      L.bound_dev.clear();
+#if defined(__linux__)
+      const auto d = pick_bind_device(local_ifaces_v4(), local.to_uint(), primary);
+      if (d.reason != bind_reason_e::bind) {
+        return;  // 主連線、單一網段、VPN：照路由走就對（不記，避免每條連線一行）
+      }
+      const int rp = sysctl_effective_max(ipv4_conf("all", "rp_filter"), ipv4_conf(d.ifname, "rp_filter"));
+      const int arp_ign = sysctl_effective_max(ipv4_conf("all", "arp_ignore"), ipv4_conf(d.ifname, "arp_ignore"));
+      const int arp_flt_all = ipv4_conf("all", "arp_filter");
+      const int arp_flt_dev = ipv4_conf(d.ifname, "arp_filter");
+      if (rp_filter_strict(rp)) {
+        BOOST_LOG(warning) << "[VIPLE-ML-BIND] link " << (int) L.id << " on " << d.ifname << ": rp_filter=1 (strict) - the kernel may drop "
+                           << "this link's PINGs because the route back to the client uses another card; the link then never confirms "
+                           << "and the session stays on the other links (set net.ipv4.conf." << d.ifname << ".rp_filter=2 to allow it)";
+      }
+      if (!arp_allows_bind(arp_ign, arp_flt_all, arp_flt_dev)) {
+        BOOST_LOG(info) << "[VIPLE-ML-BIND] link " << (int) L.id << " server " << local.to_string() << " (" << d.ifname
+                        << "): not bound - arp_ignore=" << arp_ign << " arp_filter=" << arp_flt_all << "/" << arp_flt_dev
+                        << ", another card may answer ARP for this address so packets can arrive elsewhere; sending follows the route table";
+        return;
+      }
+      for (auto *s : {&L.video_sock, &L.audio_sock}) {
+        if (const int err = bind_to_device(s->native_handle(), d.ifname); err != 0) {
+          BOOST_LOG(warning) << "[VIPLE-ML-BIND] link " << (int) L.id << " SO_BINDTODEVICE " << d.ifname << " failed: " << std::strerror(err)
+                             << " - sending follows the route table (it may leave through another card)";
+          // 影像那顆綁好、音訊那顆失敗時把影像那顆解開，兩顆一致（長度 0＝解除）
+          setsockopt(L.video_sock.native_handle(), SOL_SOCKET, SO_BINDTODEVICE, "", 0);
+          return;
+        }
+      }
+      L.bound_dev = d.ifname;
+      BOOST_LOG(info) << "[VIPLE-ML-BIND] link " << (int) L.id << " bound to " << d.ifname << " (server " << local.to_string()
+                      << "; rp_filter=" << rp << " arp_ignore=" << arp_ign << ")";
+#else
+      (void) local;
+      (void) primary;
+#endif
+    }
+
+    /**
      * §AUDIO-TX-GUARD（2026-12-06）：在 io 執行緒上只重建一條連線的音訊 socket（同一個本機位址與埠，client 不必重新 HELLO）。
      * 關掉舊的（連同 kernel 裡排著的舊封包）→ 同端點重開 → 非阻塞、小送出緩衝、重掛 QoS → 以新的 audio_gen 重新 arm。
      * 影像 socket、共用的 rx_gen、連線狀態都不動。gen＝排進來時的 rx_gen：中間被熱加入重綁過（整條換新）就不做。
@@ -453,6 +556,15 @@ namespace vr::multilink {
         if (!ec) {
           L.audio_sock.bind(local, ec);
         }
+#if defined(__linux__)
+        // §ML-LINUX：原本綁了介面就照樣綁（失敗只記一行，音訊照路由走）
+        if (!ec && !L.bound_dev.empty()) {
+          if (const int err = bind_to_device(L.audio_sock.native_handle(), L.bound_dev); err != 0) {
+            BOOST_LOG(warning) << "[VIPLE-ML-BIND] link " << (int) L.id << " audio rebuild: SO_BINDTODEVICE " << L.bound_dev
+                               << " failed: " << std::strerror(err);
+          }
+        }
+#endif
         if (!ec) {
           L.audio_sock.non_blocking(true, ec);
         }
@@ -506,6 +618,7 @@ namespace vr::multilink {
           boost::system::error_code sec;
           s->set_option(asio::socket_base::send_buffer_size {s == &L.audio_sock ? kAudioSockSndBuf : kSockSndBuf}, sec);
         }
+        bind_link_device(L, local, L.primary.load(std::memory_order_relaxed));  // §ML-LINUX（其他平台不做事）
         L.audio_local = L.audio_sock.local_endpoint();
         L.client_video = udp::endpoint {to_v4(h.client_addr), h.client_video_port};
         L.client_audio = udp::endpoint {to_v4(h.client_addr), h.client_audio_port};
@@ -1428,6 +1541,7 @@ namespace vr::multilink {
           boost::system::error_code ec;
           s->set_option(asio::socket_base::send_buffer_size {s == &L->audio_sock ? kAudioSockSndBuf : kSockSndBuf}, ec);
         }
+        m.bind_link_device(*L, local, L->primary.load(std::memory_order_relaxed));  // §ML-LINUX（其他平台不做事）
         L->server_video_port = L->video_sock.local_endpoint().port();
         L->server_audio_port = L->audio_sock.local_endpoint().port();
         L->audio_local = L->audio_sock.local_endpoint();

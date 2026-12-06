@@ -59,6 +59,7 @@
 #include "state_file.h"
 #include "utility.h"
 #include "uuid.h"
+#include "vr/vr_link_bind.h"  // §ML-LINUX：設定頁的網卡清單
 
 using namespace std::literals;
 
@@ -2519,6 +2520,33 @@ pollListing();
   }
 
   /**
+   * @brief §ML-LINUX（2026-12-06）：列出這台主機偵測到的網卡（給設定頁「多連線」旁邊顯示）。
+   *        和 /serverinfo 的 <NetworkInterface> 是同一份清單（platf::enum_net_interfaces）；
+   *        另回報這個平台有沒有平面多連線（macOS 沒有）。唯讀，不改任何設定。
+   * @param response The HTTP response object.
+   * @param request The HTTP request object.
+   *
+   * @api_examples{/api/net-interfaces| GET| null}
+   */
+  void getNetInterfaces(const resp_https_t &response, const req_https_t &request) {
+    if (!authenticate(response, request)) {
+      return;
+    }
+
+    print_req(request);
+
+    nlohmann::json output_tree;
+    output_tree["status"] = true;
+    output_tree["flat_ml_platform"] = ::vr::multilink::flat_ml_platform_supported;
+    nlohmann::json list = nlohmann::json::array();
+    for (const auto &i : platf::enum_net_interfaces()) {
+      list.push_back({{"name", i.name}, {"type", i.type}, {"address", i.address}});
+    }
+    output_tree["interfaces"] = std::move(list);
+    send_response(response, output_tree);
+  }
+
+  /**
    * @brief Get ViGEmBus driver version and installation status.
    * @param response The HTTP response object.
    * @param request The HTTP request object.
@@ -2908,6 +2936,7 @@ pollListing();
     server.resource["^/api/report-info$"]["GET"] = getReportInfo;
     server.resource["^/api/reset-display-device-persistence$"]["POST"] = resetDisplayDevicePersistence;
     server.resource["^/api/restart$"]["POST"] = restart;
+    server.resource["^/api/net-interfaces$"]["GET"] = getNetInterfaces;  // §ML-LINUX
     server.resource["^/api/vigembus/status$"]["GET"] = getViGEmBusStatus;
     server.resource["^/api/vigembus/install$"]["POST"] = installViGEmBus;
 

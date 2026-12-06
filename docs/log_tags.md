@@ -2189,6 +2189,22 @@ host    [VIPLE-VR-LINK] flat (2D) session: multi-link negotiated (fps=N, loss re
 ```
 （2.0.251 起：單一網卡、不走 MP-QUIC 的區網場次也要求多連線，好讓 §FLAT-REPAIR 補傳；條件改看「host 位址和本機網卡同網段」，不再看是不是私有位址。
 舊版的 `only N network interface(s) can reach the host - multi-link not requested` 與 host 的 `repair=off, ctrl=off` 已不再出現，見第 4 節「2D 丟包後的恢復」。）
+
+§ML-LINUX（2026-12-06，2.0.451 之後的版本）：Linux 主機也宣告平面多連線（`FLAT_ML`；macOS 照舊不宣告），上面那幾行在 Linux 主機同樣會出現。
+Linux 主機另外把非主連線的 socket 綁到擁有那個 server 位址的網卡（`SO_BINDTODEVICE`）——只在那張卡和另一張非 VPN 網卡同網段時；
+主連線、單一網段、VPN 位址都不綁也不記。VR 與平面場次共用（Windows 不做這件事）：
+```
+host    [VIPLE-ML-BIND] link N bound to <ifname> (server <addr>; rp_filter=R arp_ignore=A)
+host    [VIPLE-ML-BIND] link N SO_BINDTODEVICE <ifname> failed: <strerror> - sending follows the route table (it may leave through another card)   (warning)
+host    [VIPLE-ML-BIND] link N server <addr> (<ifname>): not bound - arp_ignore=0 arp_filter=F/F, another card may answer ARP for this address so packets can arrive elsewhere; sending follows the route table
+host    [VIPLE-ML-BIND] link N on <ifname>: rp_filter=1 (strict) - the kernel may drop this link's PINGs … (set net.ipv4.conf.<ifname>.rp_filter=2 to allow it)   (warning)
+host    [VIPLE-ML-BIND] link N audio rebuild: SO_BINDTODEVICE <ifname> failed: <strerror>   (warning；§AUDIO-TX-GUARD 只重建音訊 socket 時)
+```
+- 判讀：兩張卡同網段、client 把某條連線配到第二張卡的位址時才會有 `bound to`；那一行之後兩張卡的 `/sys/class/net/<卡>/statistics/tx_bytes` 都該有量。
+  `not bound - arp_ignore=0`：多數發行版的預設，綁了反而可能收不到（ARP flux），這時照舊走路由表。
+- 設定頁「網路」分頁的「多連線」＝`vr_multilink`（自動＝`auto`、關閉＝`disabled`；`all`／`always`／`primary` 只能寫在設定檔，頁面照原值顯示）；
+  旁邊列出 `/api/net-interfaces` 回的本機網卡（和 `/serverinfo` 的 `<NetworkInterface>` 同一份清單）。
+
 控制連線換路（§CTRL-TAKEOVER、§CTRL-LINK-LOCAL、§CTRL-REGAIN，VR 與平面共用）：
 ```
 host    [VIPLE-VR-LINK] control connection taken over by a new connection from the same client (<ip>:<port>) - the old one is dropped
@@ -2980,6 +2996,11 @@ host `Sunshine/src/tailscale_path.cpp`；client `backend/tailscalepath.cpp`
 - `[VIPLE-ABR] rebuilt encoder continues at N kbps (session start was M)`（host，Info）：編碼器中途重建時沿用最後一次套用的碼率，不跳回場次起始值。
 - `[VIPLE-WEBCFG] apps.json: …`（host）：遊戲清單改成先寫暫存檔再換上（旁邊多一份 `apps.json.bak`）；寫失敗時網頁會回錯誤。
 - `[VIPLE-VR-LINUX] bitrate reconfigured A -> B kbps`／`pinned HEVC level_idc=…`（Linux host，Info）：Linux VR 的碼率改變真的送進編碼器了。
+- `[VIPLE-VR-COLOR] device=N range=full|limited requested=full|limited matrix=bt709 vui=1 ptx=v2|legacy`（Linux host，Info，§VR-COLOR-RANGE）：
+  Linux VR 每開一個編碼器（雙卡各一行）印一次。`range` 是 PTX 實際輸出、也是 HEVC VUI 的 `video_full_range_flag`；`requested` 照 client 的
+  encoderCscMode（頭盔要 full，同一場的 `Color range: JPEG`）。正常是 `range=full requested=full ptx=v2`。
+  `PTX has no bgra_to_nv12_v2 (old PTX); full range requested but encoding limited`（Warning）：執行檔旁的 `vr_bgra_to_nv12.ptx` 是舊版，
+  退回 limited 並照實標示（畫面正確，只是少了 full 的階調）；重新建置並一起部署 PTX 即可。
 - `[VIPLE-VR-RATE] request … headset cannot keep up (frames arrive but are shown late)`（client）：數的是「影像到了、但趕不上自己那一格顯示」，
   解碼之後才卡住也算；行尾的 `next try after N s` 是這個原因真正的等待時間（頭盔端跟不上是 300 秒）。
 

@@ -406,7 +406,15 @@
     "vr_fruc_srv_enabled": "开启（推荐）",
     "vr_fruc_srv_disabled": "关闭",
     "vr_fruc_srv_force_image": "始终从画面计算（测试用）",
-    "vr_fruc_srv_desc": "头显请求时，游戏没有提供运动向量的画面由这台主机的 GPU 从每只眼睛的画面计算（扣除头部转动），随视频发送到头显补帧。只有发出请求的会话才会工作，主机计算太慢时会自动暂停一段时间。“始终从画面计算”连游戏提供的向量也会替换，仅用于对比。"
+    "vr_fruc_srv_desc": "头显请求时，游戏没有提供运动向量的画面由这台主机的 GPU 从每只眼睛的画面计算（扣除头部转动），随视频发送到头显补帧。只有发出请求的会话才会工作，主机计算太慢时会自动暂停一段时间。“始终从画面计算”连游戏提供的向量也会替换，仅用于对比。",
+    "vr_multilink": "多连接",
+    "vr_multilink_auto": "自动（推荐）",
+    "vr_multilink_disabled": "关闭",
+    "vr_multilink_custom": "配置文件中的值：{value}",
+    "vr_multilink_desc": "让有两张以上网卡的客户端（例如有线加 Wi-Fi，或头显连接自己的热点）每张网卡各开一条连接、每条都接收视频与音频，其中一条路径卡住时串流不会中断。普通（2D）与 VR 会话都会使用。“自动”只对符合条件的客户端启用，其他客户端照旧使用单一连接。重启后生效。",
+    "vr_multilink_no_flat": "此平台的普通（2D）会话不使用多连接。",
+    "vr_multilink_ifaces": "这台主机检测到的网卡：",
+    "vr_multilink_ifaces_none": "无"
   },
   "index": {
     "description": "VipleStream-Server 是供 VipleStream 使用的自建游戏串流服务。",

@@ -67,6 +67,7 @@
 #include "vr/vr_av1_policy.h"
 #include "vr/vr_fovea_profile.h"  // §VR-FOVEA-INSET
 #include "vr/vr_kind.h"  // §VR-UNIFY
+#include "vr/vr_link_bind.h"  // §ML-LINUX：平面多連線的宣告與接受
 #include "vr/vr_list_fresh.h"  // §VR-LIST-FRESH
 #include "vr/vr_mic.h"
 #include "vr/vr_orchestrator.h"
@@ -573,10 +574,13 @@ namespace nvhttp {
     launch_session->gcmap = (int) util::from_view(get_arg(args, "gcmap", "0"));
     launch_session->enable_hdr = util::from_view(get_arg(args, "hdrMode", "0"));
     // §FLAT-ML：client 要求平面場次用多連線。帶了 vr=1 的請求不理（VR 有自己的協商）；舊 client 不會送這個參數
-#ifdef _WIN32
-    launch_session->flat_ml = get_arg(args, "flatMl", "0") == "1" && get_arg(args, "vr", "0") != "1" &&
-                              config::vr.multilink != config::vr_t::multilink_e::disabled;
-#endif
+    // §ML-LINUX（2026-12-06）：Windows 與 Linux 都接受（條件和 /serverinfo 的宣告同一個函式，vr/vr_link_bind.h）
+    launch_session->flat_ml = ::vr::multilink::flat_ml_accept(
+      ::vr::multilink::flat_ml_platform_supported,
+      config::vr.multilink == config::vr_t::multilink_e::disabled,
+      get_arg(args, "flatMl", "0") == "1",
+      get_arg(args, "vr", "0") == "1"
+    );
     // §FLAT-FRUC-SRV（2026-12-01）：client 要求 server 協力補幀（支援 H.264=0 / HEVC=1 / AV1=2）。舊 client 不會送；VR 場次不理
     const bool flat_fruc_asked = get_arg(args, "flatFrucSrv", "0") == "1";
     const auto flat_fruc_codec = get_arg(args, "flatFrucSrvCodec", "");
@@ -1514,12 +1518,13 @@ namespace nvhttp {
           vr_caps |= VIPLE_VR_SERVER_CAP_MIC;
         }
       }
-#ifdef _WIN32
       // §FLAT-ML（2026-11-18）：平面場次的多連線（每張網卡一條 UDP、影像與音訊各送一份）。和 pcvr 無關。
-      // 只在 Windows 宣告：多連線 hub 至今只在 Windows host 跑過（VR 的 0x40 也只有 Windows 會設），Linux host 還沒驗
-      if (config::vr.multilink != config::vr_t::multilink_e::disabled) {
+      // §ML-LINUX（2026-12-06）：Linux 也宣告（hub、打洞、QoS 在 Linux 的 VR 場次都跑過）；macOS 照舊不宣告。
+      // 條件和 /launch 的接受同一個函式（vr/vr_link_bind.h）
+      if (::vr::multilink::flat_ml_advertise(::vr::multilink::flat_ml_platform_supported, config::vr.multilink == config::vr_t::multilink_e::disabled)) {
         vr_caps |= VIPLE_VR_SERVER_CAP_FLAT_ML;
       }
+#ifdef _WIN32
       // §FLAT-FRUC-SRV（2026-12-01）：平面串流 server 協力補幀（host 編碼前算向量、隨影像送出）。只有 Windows 的 D3D11 擷取有實作
       if (config::video.flat_fruc_srv) {
         vr_caps |= VIPLE_VR_SERVER_CAP_FLAT_FRUC_SRV;
@@ -1531,7 +1536,7 @@ namespace nvhttp {
       }
 #endif
 #if defined(__linux__) && defined(SUNSHINE_BUILD_VULKAN)
-      // §FLAT-FRUC-SRV：Linux 只用 Vulkan compute，不宣告 Windows 才有的 FLAT_ML。沒有可用裝置就不設這個位元。
+      // §FLAT-FRUC-SRV：Linux 只用 Vulkan compute。沒有可用裝置就不設這個位元。
       if (config::video.flat_fruc_srv && platf::flat_mv_vk::available()) {
         vr_caps |= VIPLE_VR_SERVER_CAP_FLAT_FRUC_SRV;
       }
