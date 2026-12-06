@@ -45,6 +45,7 @@ extern "C" {
 #include "abr_congestion.h"
 #include "abr_local.h"
 #include "abr_signals.h"
+#include "bcast_guard.h"
 #include "relay.h"
 #include "rtsp.h"
 #include "stream.h"
@@ -789,6 +790,11 @@ namespace stream {
       long long abrLocalFeedbackAgeMs = -1;  // 觸發這一刀時 client 回報的年齡（ms）；−1＝這一場還沒收過
       std::chrono::steady_clock::time_point abrClientFeedbackAt {};
       bool abrClientFeedbackSeen = false;
+      // §BCAST-GUARD（2026-12-06）：影像執行緒在單一路徑上的送出卡住（本機出口反壓）。影像執行緒寫、控制迴圈讀：
+      // bcastSendSinceUs＝目前這一次阻塞送出的開始時刻（steady µs；0＝沒有在送），控制迴圈看得到「正在卡」；
+      // bcastStallMs＝送完才知道的卡住長度（取最大值，控制迴圈 exchange 取走）。兩者都交給 abr_local_tick 當送出端飽和
+      std::atomic<long long> bcastSendSinceUs {0};
+      std::atomic<long long> bcastStallMs {0};
 
       // §VR-ABR-OUTAGE（2026-10-04）：VR 斷訊事件（斷訊前的位元率，恢復後直接拉回）。abrMutex 保護。
       vr::abr::outage_state_t vrOutage;
@@ -1031,6 +1037,15 @@ namespace stream {
     std::vector<double> vrTxPresentToFirstPktMs;
     std::chrono::steady_clock::time_point vrTxLastLog {};
     uint64_t vrTxFrames = 0;
+
+    // §BCAST-GUARD（2026-12-06）：只在 videoBroadcastThread 存取（規則在 bcast_guard.h）
+    bcast_guard::links_hold_t bcastHold;  // 平面多連線：多連線短暫不可用時丟幀，不退回阻塞的單一路徑
+    bcast_guard::keyframe_gate_t bcastKey;  // 丟過幀／卡過之後要一次關鍵幀
+    bcast_guard::stall_log_t bcastStallLog;  // [VIPLE-BCAST-STALL] 限頻
+    bcast_guard::stall_log_t bcastQueueLog;  // 編碼→廣播佇列整批清掉的 log 限頻（借用同一個彙總）
+    bcast_guard::stall_log_t bcastKeyLog;  // 「恢復後要關鍵幀」的 log 限頻（借用同一個彙總）
+    std::chrono::steady_clock::time_point bcastStaleUntil {};  // 卡住結束後這段時間內丟掉過舊的幀
+    uint32_t bcastStaleDropped = 0;  // 這個 stale 視窗內丟了幾幀（只給 log）
 
     // §FLAT-ML（2026-11-18）：平面場次的多連線。hub 和 VR 用同一個（下面的 vrLinks），但沒有 session->vr：
     // 不走連線上的 VR 控制訊息、不收追蹤；週期工作（LINK_ADDRS、10 秒統計）在控制迴圈的平面分支做
@@ -4692,7 +4707,8 @@ namespace stream {
     if (!session->vr) {
       // §ABR-LOCAL：最近飽和過就暫停回升。有樣本時併進 in.hold（等級至少 L1）；沒有樣本時 in.hold 吃不到，
       // 下面回升分支另外看 localSatHold。沒有多連線送出端的場次不看。
-      localSatHold = session->vrLinks && session->video.abrLocal.saturated_recently(abrNow);
+      // §BCAST-GUARD：沒有多連線的場次 abrLocal 只會被 note_stall 動到（影像送出卡住），沒卡過時恆為 false，行為不變
+      localSatHold = session->video.abrLocal.saturated_recently(abrNow);
       auto &cong = session->video.abrCong;
       if (localSatSrc) {
         // 不呼叫 update()：凍結的 RTT 不能再推進 deep_rounds_、exit_rounds_、warm_rounds_、below_、L3 鎖定。
@@ -4887,7 +4903,15 @@ namespace stream {
         abr_publish_idr_hint(session, abrNow);
         // 已經在下限（這一刀沒有東西可降）就不記。local cut 與 cong cut 只印一行，避免同一刀出現兩次
         if (congAfter < applied) {
-          if (localCut) {
+          if (localCut && session->video.abrLocalCutOut.stall_ms > 0) {
+            // §BCAST-GUARD：這一刀來自影像執行緒的送出卡住（note_stall），不是逐條連線的丟棄比例
+            const long long age = session->video.abrLocalFeedbackAgeMs;
+            const std::string feedback = age < 0 ? std::string("never") : std::format("{} ms old", age);
+            BOOST_LOG(info) << "[VIPLE-ABR] local cut: video send blocked " << session->video.abrLocalCutOut.stall_ms
+                            << " ms (client feedback " << feedback << ") x0." << ::abr_cong::action_pct(congAction)
+                            << " base=" << base << " target=" << std::max(minBr, target)
+                            << " kbps level=L" << (int) session->video.abrCong.level();
+          } else if (localCut) {
             const auto &w = session->video.abrLocalCutOut;
             const long long age = session->video.abrLocalFeedbackAgeMs;
             const std::string feedback = age < 0 ? std::string("never") : std::format("{} ms old", age);
@@ -5120,10 +5144,48 @@ namespace stream {
   // 呼叫端已握 _sessions。要降時再握 abrMutex，接著呼叫 run_abr_aimd（它的呼叫者本來就要持這把鎖）。
   // 逐條連線的基準在 abr_local::local_signal_t 裡，和 abrMutex 一起更新。
   static void abr_local_tick(session_t *session, std::chrono::steady_clock::time_point now) {
-    if (session->vr || !session->vrLinks) {
+    if (session->vr) {
       return;
     }
     if (!session->video.autoAdjustBitrate || session->video.configuredBitrateKbps <= 0) {
+      return;
+    }
+
+    // §BCAST-GUARD：影像執行緒卡在單一路徑的阻塞送出（正在卡＝看開始時刻；已經送完＝取走記下的長度）。
+    // 所有 2D 場次都看（沒有多連線的也會卡在同一個 socket）；沒卡過的場次這兩個值恆為 0，行為不變
+    long long stallMs = session->video.bcastStallMs.exchange(0, std::memory_order_relaxed);
+    if (const long long since = session->video.bcastSendSinceUs.load(std::memory_order_relaxed); since > 0) {
+      const long long nowUs = std::chrono::duration_cast<std::chrono::microseconds>(now.time_since_epoch()).count();
+      if (nowUs > since) {
+        const long long ongoingMs = (nowUs - since) / 1000;
+        if (ongoingMs >= ::bcast_guard::k_stall.count()) {
+          stallMs = std::max(stallMs, ongoingMs);
+        }
+      }
+    }
+    if (stallMs > 0) {
+      std::lock_guard<std::mutex> lk(session->video.abrMutex);
+      auto &v = session->video;
+      const bool stale = v.abrClientFeedbackSeen && now >= v.abrClientFeedbackAt &&
+                         now - v.abrClientFeedbackAt >= ::abr_local::k_feedback_stale;
+      const auto out = v.abrLocal.note_stall(stallMs, stale, now);
+      if (out.verdict == ::abr_local::verdict_e::cut) {
+        v.abrLocalCutPending = true;
+        v.abrLocalCutOut = out;
+        if (!v.abrClientFeedbackSeen) {
+          v.abrLocalFeedbackAgeMs = -1;
+        } else if (now < v.abrClientFeedbackAt) {
+          v.abrLocalFeedbackAgeMs = 0;
+        } else {
+          v.abrLocalFeedbackAgeMs = std::chrono::duration_cast<std::chrono::milliseconds>(now - v.abrClientFeedbackAt).count();
+        }
+        run_abr_aimd(session, 0, 0, "local-sat");
+      }
+      // 這一輪已經記成飽和（cut 或冷卻中的 hold）。逐條連線的視窗下一輪再看：同一輪兩個來源不要各砍一刀
+      return;
+    }
+
+    if (!session->vrLinks) {
       return;
     }
     const auto snap = session->vrLinks->video_tx_counters();
@@ -6119,7 +6181,8 @@ namespace stream {
 
           // §ABR-LOCAL：2D 多連線的送出端降碼。peer 斷了也要跑（控制連線被掐住時正是要靠它降的時候）。
           // STOPPING 的場次已在上面 continue。逗號寫在函式呼叫的括號裡，KITTY_WHILE_LOOP 不會把它當成引數分隔。
-          if (!session->vr && session->vrLinks) {
+          // §BCAST-GUARD：沒有多連線的 2D 場次也進來（只看影像執行緒的送出卡住；沒卡過就是兩個原子讀取後返回）
+          if (!session->vr) {
             abr_local_tick(session, now);
           }
 
@@ -6770,6 +6833,9 @@ namespace stream {
     // subsequent frames of similar size avoid heap allocation entirely.
     std::vector<uint8_t> payloadAssemblyBuf;
 
+    // §BCAST-GUARD：編碼→廣播佇列整批清掉的次數，看到增加就要關鍵幀
+    uint64_t bcastQueueClearedSeen = packets->cleared_count();
+
     while (auto packet = packets->pop()) {
       if (shutdown_event->peek()) {
         break;
@@ -6799,6 +6865,33 @@ namespace stream {
       frame_network_latency_logger.first_point_now();
 
       auto session = (session_t *) packet->channel_data;
+
+      // §BCAST-GUARD（2026-12-06）：2D 場次。VR 有自己的刷新波與補包，不動
+      if (!session->vr) {
+        const auto popNow = std::chrono::steady_clock::now();
+        // 編碼→廣播佇列滿了會整批清掉（thread_safe.h），client 少了一段：下一個送出的幀要關鍵幀
+        if (const auto cleared = packets->cleared_count(); cleared != bcastQueueClearedSeen) {
+          const auto delta = cleared - bcastQueueClearedSeen;
+          bcastQueueClearedSeen = cleared;
+          session->bcastKey.mark();
+          if (const auto r = session->bcastQueueLog.note((long long) delta, popNow); r.log) {
+            BOOST_LOG(info) << "[VIPLE-BCAST-STALL] encoder->broadcast queue overflowed and was flushed " << r.count
+                            << " time(s) since the last line; keyframe requested for the next frame sent";
+          }
+        }
+        // 送出卡過之後，佇列裡等太久的幀直接丟（只在卡住結束後 1 秒內看年齡）
+        if (packet->frame_timestamp && ::bcast_guard::drop_stale_frame(*packet->frame_timestamp, popNow, session->bcastStaleUntil)) {
+          if (session->bcastStaleDropped++ == 0) {
+            BOOST_LOG(info) << "[VIPLE-BCAST-STALL] dropping frames queued during the stall (frame "
+                            << packet->frame_index() << " is "
+                            << std::chrono::duration_cast<std::chrono::milliseconds>(popNow - *packet->frame_timestamp).count()
+                            << " ms old, limit " << ::bcast_guard::k_max_frame_age.count() << " ms); keyframe requested";
+          }
+          session->bcastKey.mark();
+          continue;
+        }
+      }
+
       auto lowseq = session->video.lowseq;
 
       std::string_view payload {(char *) packet->data(), packet->data_size()};
@@ -7220,6 +7313,39 @@ namespace stream {
         auto *const vr_links = (!use_quic && !use_tunnel) ? vr_links_keep.get() : nullptr;
         const bool use_links = vr_links && vr_links->active();
 
+        // §BCAST-GUARD（2026-12-06）：平面多連線場次。多連線曾經可用、現在短暫不可用（本機出口被掐住時 PONG 晚到，
+        // 2 s 就判不可用）時，不退回阻塞的單一 socket（P18：塞滿 1 MB 的送出緩衝後影像執行緒卡了約 146 秒），
+        // 這一幀直接丟；多連線回來時要一次關鍵幀。超過寬限期（10 s）仍不可用才退回單一路徑。VR 場次行為不變
+        if (vr_links && session->flatMl && !session->vr) {
+          const auto holdNow = std::chrono::steady_clock::now();
+          // 多連線不可用時才問 PING（只讀 atomic）：PING 還在進來＝PONG 送不出去（反壓）→ 長寬限；也沒進來＝真的斷 → 短寬限
+          const bool pingsArriving = !use_links && vr_links->any_ping_within(::bcast_guard::k_ping_recent_ms);
+          const auto hs = session->bcastHold.step(use_links, pingsArriving, holdNow);
+          if (hs.hold_start) {
+            BOOST_LOG(info) << "[VIPLE-BCAST-HOLD] multi-link not usable (no confirmed PING; client PINGs "
+                            << (pingsArriving ? "still arriving" : "not arriving")
+                            << "): dropping video frames instead of falling back to the blocking single path (up to "
+                            << (pingsArriving ? ::bcast_guard::k_links_grace : ::bcast_guard::k_links_grace_silent).count() << " ms)";
+          }
+          if (hs.fallback_start) {
+            BOOST_LOG(warning) << "[VIPLE-BCAST-HOLD] multi-link still not usable (client PINGs "
+                               << (pingsArriving ? "still arriving" : "not arriving") << "): falling back to the single path";
+          }
+          if (hs.hold_end) {
+            BOOST_LOG(info) << "[VIPLE-BCAST-HOLD] multi-link usable again after " << hs.inactive_ms << " ms, dropped "
+                            << hs.dropped << " frame(s)" << (hs.want_keyframe ? ", keyframe requested" : "");
+          }
+          if (hs.want_keyframe) {
+            session->bcastKey.mark();
+          }
+          if (hs.route == ::bcast_guard::route_e::drop) {
+            continue;  // lowseq 不前進；client 看到幀號跳過，關鍵幀在多連線回來後的第一個送出幀要
+          }
+        }
+
+        // §BCAST-GUARD：這一幀在單一路徑上的最長一次阻塞送出（≥ k_stall 才記；ms）
+        long long frameStallMs = 0;
+
         // Pre-resolve tunnel ports (constant for this session)
         const uint16_t tunnel_video_server_port = use_tunnel ? net::map_port(VIDEO_STREAM_PORT) : 0;
         const uint16_t tunnel_video_peer_port   = use_tunnel ? session->video.peer.port() : 0;
@@ -7452,22 +7578,34 @@ namespace stream {
                 // §VR-PACE：整幀大約幾個封包（各 block 的 shard 數相同，最後一個 block 可能較少 → 略為高估，間隔略短，安全）
                 const auto frame_pkts = (uint32_t) std::min<size_t>((size_t) fec_blocks_needed * shards.size(), UINT32_MAX);
                 vr_links->send_video((const uint8_t *) scratch.data(), pre + dat, current_batch_size, &meta, frame_end, frame_pkts);
-              } else if (!platf::send_batch(batch_info)) {
-                // Batched send is not available, so send each packet individually
-                BOOST_LOG(verbose) << "Falling back to unbatched send"sv;
-                for (auto y = 0; y < current_batch_size; y++) {
-                  auto send_info = platf::send_info_t {
-                    shards.prefix(next_shard_to_send + y),
-                    shards.prefixsize,
-                    shards.data(next_shard_to_send + y),
-                    shards.blocksize,
-                    (uintptr_t) sock.native_handle(),
-                    peer_address,
-                    session->video.peer.port(),
-                    session->localAddress,
-                  };
+              } else {
+                // §BCAST-GUARD：單一路徑的 socket 是阻塞的。記下開始時刻（控制迴圈看得到「正在卡」），送完量耗時
+                const auto sendT0 = std::chrono::steady_clock::now();
+                session->video.bcastSendSinceUs.store(
+                  std::max<long long>(1, std::chrono::duration_cast<std::chrono::microseconds>(sendT0.time_since_epoch()).count()),
+                  std::memory_order_relaxed);
+                if (!platf::send_batch(batch_info)) {
+                  // Batched send is not available, so send each packet individually
+                  BOOST_LOG(verbose) << "Falling back to unbatched send"sv;
+                  for (auto y = 0; y < current_batch_size; y++) {
+                    auto send_info = platf::send_info_t {
+                      shards.prefix(next_shard_to_send + y),
+                      shards.prefixsize,
+                      shards.data(next_shard_to_send + y),
+                      shards.blocksize,
+                      (uintptr_t) sock.native_handle(),
+                      peer_address,
+                      session->video.peer.port(),
+                      session->localAddress,
+                    };
 
-                  platf::send(send_info);
+                    platf::send(send_info);
+                  }
+                }
+                session->video.bcastSendSinceUs.store(0, std::memory_order_relaxed);
+                const auto sendTook = std::chrono::steady_clock::now() - sendT0;
+                if (::bcast_guard::is_stall(sendTook)) {
+                  frameStallMs = std::max<long long>(frameStallMs, std::chrono::duration_cast<std::chrono::milliseconds>(sendTook).count());
                 }
               }
               frame_send_batch_latency_logger.second_point_now_and_log();
@@ -7517,6 +7655,39 @@ namespace stream {
         });
 
         session->video.lowseq = lowseq;
+
+        // §BCAST-GUARD：這一幀在單一路徑上卡過 → 記 log（限頻）、交給碼率控制、之後要關鍵幀、接下來 1 秒丟掉佇列裡過舊的幀；
+        // 平面多連線場次另外重新給一段丟幀寬限期（不要繼續塞那個 socket）。沒卡過的 2D 幀：有待處理的關鍵幀要求就在這裡送出
+        {
+          const auto doneNow = std::chrono::steady_clock::now();
+          if (frameStallMs > 0) {
+            if (const auto r = session->bcastStallLog.note(frameStallMs, doneNow); r.log) {
+              BOOST_LOG(warning) << "[VIPLE-BCAST-STALL] video send on the single path blocked " << r.max_ms << " ms (" << r.count
+                                 << " stall(s) >= " << ::bcast_guard::k_stall.count() << " ms since the last line; "
+                                 << (session->vr ? "vr" : session->flatMl ? "flat multi-link fallback" : "flat")
+                                 << "): local egress cannot drain"
+                                 << (session->vr ? "" : ", reported to bitrate control, frames queued > 300 ms dropped for 1 s");
+            }
+            long long prev = session->video.bcastStallMs.load(std::memory_order_relaxed);
+            while (prev < frameStallMs && !session->video.bcastStallMs.compare_exchange_weak(prev, frameStallMs, std::memory_order_relaxed)) {
+            }
+            if (!session->vr) {
+              // 不在這裡要關鍵幀：阻塞的送出最後全部送完，client 沒有少東西。真的丟了（下面 1 秒內的過舊幀、佇列整批清掉、
+              // 多連線丟幀）才 mark。卡住本身就要 IDR 的話，host 走慢速 Wi-Fi 時「送 IDR 卡住→再要 IDR」會自我循環
+              session->bcastStaleUntil = doneNow + ::bcast_guard::k_stale_window;
+              session->bcastStaleDropped = 0;
+              if (session->flatMl) {
+                session->bcastHold.restart_grace(doneNow);
+              }
+            }
+          } else if (!session->vr && session->bcastKey.on_frame_sent(packet->is_idr(), doneNow)) {
+            session->video.idr_events->raise(true);
+            if (const auto r = session->bcastKeyLog.note(1, doneNow); r.log) {
+              BOOST_LOG(info) << "[VIPLE-BCAST-STALL] recovered: keyframe requested (frame " << packet->frame_index() << ", " << r.count
+                              << " request(s) since the last line)";
+            }
+          }
+        }
 
         // §VR-GAME-MV（M-MV2）：這一幀影像封包送完後，若附帶了遊戲內 MV 且 hub 協商了 F_GAME_MV，
         // 等待壓縮工作最多 2 ms；完成且非空就切塊加密送出，逾時或失敗計數 notReady。每 10 秒印一次 [VIPLE-VR-MV-TX]。

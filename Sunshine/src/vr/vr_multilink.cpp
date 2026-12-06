@@ -2107,6 +2107,22 @@ namespace vr::multilink {
     return false;
   }
 
+  bool hub_t::any_ping_within(int window_ms) const {
+    if (!impl_ || window_ms <= 0) {
+      return false;
+    }
+    const int64_t now_ns = to_ns(clock::now());
+    const int64_t window_ns = (int64_t) window_ms * 1'000'000;
+    const int n = std::min(impl_->count.load(std::memory_order_acquire), kMaxLinks);
+    for (int i = 0; i < n; ++i) {
+      const int64_t t = impl_->links[i]->last_ping_ns.load(std::memory_order_relaxed);
+      if (t != 0 && now_ns - t < window_ns) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   int hub_t::alive_count() const {
     if (!impl_) {
       return 0;

@@ -479,3 +479,45 @@ TEST_F(AbrLocalTest, ClockRewindDoesNotStickCooldown) {
   EXPECT_EQ(o.drop_permille, 1000);
   EXPECT_EQ(o.links, 1);
 }
+
+// §BCAST-GUARD：影像執行緒送出卡住。沒有逐條連線也會降一刀、記成最近飽和；和逐條視窗共用冷卻
+TEST_F(AbrLocalTest, StallCutsWithoutLinks) {
+  auto o = s.note_stall(250, false, t0);
+  EXPECT_EQ(o.verdict, al::verdict_e::cut);
+  EXPECT_EQ(o.stall_ms, 250);
+  EXPECT_EQ(o.links, 0);
+  EXPECT_TRUE(s.saturated_recently(t0));
+  EXPECT_TRUE(s.saturated_recently(t0 + 3000ms));
+  EXPECT_FALSE(s.saturated_recently(t0 + 3001ms));
+
+  // 冷卻中：hold，但仍刷新最近飽和
+  o = s.note_stall(400, true, t0 + 1999ms);
+  EXPECT_EQ(o.verdict, al::verdict_e::hold);
+  EXPECT_TRUE(o.feedback_stale);
+  EXPECT_TRUE(s.saturated_recently(t0 + 4999ms));
+
+  o = s.note_stall(400, false, t0 + 2000ms);
+  EXPECT_EQ(o.verdict, al::verdict_e::cut);
+}
+
+// 沒有卡住（0 或負）：none，不留下最近飽和
+TEST_F(AbrLocalTest, StallZeroIsNothing) {
+  const auto o = s.note_stall(0, false, t0);
+  EXPECT_EQ(o.verdict, al::verdict_e::none);
+  EXPECT_EQ(o.stall_ms, 0);
+  EXPECT_FALSE(s.saturated_recently(t0));
+  EXPECT_EQ(s.note_stall(-5, false, t0).verdict, al::verdict_e::none);
+}
+
+// 逐條視窗剛砍過一刀：卡住在冷卻內只 hold；逐條視窗的結果不帶 stall_ms
+TEST_F(AbrLocalTest, StallSharesCooldownWithLinkWindow) {
+  upd(t0, {L(0, 0)});
+  const auto w = upd(t0 + 500ms, {L(0, 80)});
+  ASSERT_EQ(w.verdict, al::verdict_e::cut);
+  EXPECT_EQ(w.stall_ms, 0);
+  EXPECT_EQ(s.note_stall(150, false, t0 + 1000ms).verdict, al::verdict_e::hold);
+  EXPECT_EQ(s.note_stall(150, false, t0 + 2500ms).verdict, al::verdict_e::cut);
+  // 卡住砍過之後，逐條視窗的重度飽和也在冷卻內
+  upd(t0 + 2600ms, {L(0, 0)});
+  EXPECT_EQ(upd(t0 + 3100ms, {L(0, 80)}).verdict, al::verdict_e::hold);
+}

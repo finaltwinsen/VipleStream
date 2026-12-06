@@ -1,0 +1,234 @@
+/**
+ * @file src/bcast_guard.h
+ * @brief §BCAST-GUARD（2026-12-06）：影像廣播執行緒不要被本機出口反壓卡住。
+ *
+ * 純邏輯：不依賴 Sunshine 其他標頭、沒有 I/O、沒有 log，時間由呼叫端傳入。
+ * 單元測試直接 include（tests/unit/test_bcast_guard.cpp）。
+ *
+ * 背景（P18，AV1 限速 0.1 Mbps 約 6 秒後凍結 141 秒）：平面多連線場次在限速時 PONG 卡住，hub 不 active，
+ * 影像執行緒退回原本的單一 socket（阻塞、SO_SNDBUF 1 MB、沒有期限），1 MB 以 0.1 Mbps 排空要上百秒，
+ * 這段期間 hub 早就恢復也用不到，碼率控制也看不到執行緒卡住。這裡放三件事的規則：
+ *   1. links_hold_t：平面多連線場次多連線曾經可用時，短暫不可用就丟幀（不退回阻塞的單一路徑），
+ *      超過寬限期才退回；恢復時要關鍵幀。寬限期看 client 的 PING 是否還進得來（進得來＝反壓，10 s；進不來＝真的斷，1 s）。
+ *   2. stall_log_t：單次送出超過 k_stall 的彙總與限頻（[VIPLE-BCAST-STALL]）。
+ *   3. keyframe_gate_t：丟過幀（或送出卡過）之後，下一個真的送出去的非 IDR 幀要一次關鍵幀，限頻。
+ */
+#pragma once
+
+#include <chrono>
+#include <cstdint>
+
+namespace bcast_guard {
+
+  using steady = std::chrono::steady_clock;
+
+  // ── 常數（全部寫死，沒有設定項）────────────────────────────────────────────
+  /// 單次送出（一批，最多 64 個封包）超過這麼久＝本機送不出去。正常的阻塞送出是微秒級；
+  /// 100 ms 遠高於任何正常的排程抖動，又比 client 的凍結判定短
+  constexpr std::chrono::milliseconds k_stall {100};
+  /// [VIPLE-BCAST-STALL] 兩行之間至少隔這麼久（中間的次數與最長值併進下一行）
+  constexpr std::chrono::milliseconds k_stall_log_interval {5000};
+  /// 多連線曾經可用、現在不可用、但 client 的 PING 還在進來時，丟幀而不退回單一路徑的寬限期。hub 的存活判定是
+  /// 2 s 內收過 CONFIRMED，本機出口被掐住時 PONG 會晚到好幾秒；10 秒蓋得住常見的短暫反壓，又不會讓
+  /// 「連線的下行真的斷了、只剩單一路徑通」的極端情況一直黑畫面
+  constexpr std::chrono::milliseconds k_links_grace {10000};
+  /// 同上，但 client 的 PING 也都沒進來（client→server 全斷、client 換了網卡或已經離開）。這不是本機出口反壓
+  /// （反壓只擋送出，收 PING 不受影響），單一路徑不會因此卡住，照以前儘快退回；只留一點緩衝吸收 PING 的抖動
+  constexpr std::chrono::milliseconds k_links_grace_silent {1000};
+  /// 「PING 還在進來」的判定窗（client 每 250 ms 送一個）
+  constexpr int k_ping_recent_ms = 1000;
+  /// 兩次「恢復關鍵幀」之間至少隔這麼久：送出一直卡卡停停時不要每幀都要 IDR
+  constexpr std::chrono::milliseconds k_keyframe_min_gap {1000};
+  /// 送出卡過之後，取出時已經超過這麼久的幀直接丟（client 早就放棄它了，送出去只是拖慢恢復）
+  constexpr std::chrono::milliseconds k_max_frame_age {300};
+  /// 只在卡住結束後這段時間內做上面的年齡檢查：平常不看年齡，避免擷取時戳的換算偏差把正常的幀全丟掉
+  constexpr std::chrono::milliseconds k_stale_window {1000};
+
+  enum class route_e {
+    links,  ///< 走多連線
+    legacy,  ///< 走原本的單一路徑
+    drop  ///< 這一幀不送
+  };
+
+  /// links_hold_t::step 的結果
+  struct hold_step_t {
+    route_e route = route_e::legacy;
+    bool hold_start = false;  ///< 這一幀開始一段「多連線不可用、丟幀」的期間
+    bool fallback_start = false;  ///< 這一幀超過寬限期，開始退回單一路徑
+    bool hold_end = false;  ///< 多連線這一幀恢復可用，結束上一段期間
+    long long inactive_ms = 0;  ///< hold_end 時：這一段不可用多久
+    uint32_t dropped = 0;  ///< hold_end 時：這一段丟了幾幀
+    bool want_keyframe = false;  ///< hold_end 時：這一段有丟幀或走過單一路徑，恢復後要關鍵幀
+  };
+
+  /**
+   * @brief 平面多連線場次的路由決定。影像執行緒每幀呼叫一次；不是執行緒安全的。
+   * 多連線從來沒有可用過（LINK_HELLO 之前、client 的 PING 還沒確認）→ 照舊走單一路徑，行為和以前相同。
+   * 寬限期每幀依當下的 pings_arriving 重新選：丟幀途中 PING 也停了，超過 k_links_grace_silent 的那一幀就退回。
+   */
+  class links_hold_t {
+  public:
+    /// @param pings_arriving 多連線不可用時，client 的 PING 是否還在進來（hub_t::any_ping_within(k_ping_recent_ms)）。
+    ///        還在進來＝PONG 送不出去或遲到（本機出口反壓的樣子）→ 寬限 k_links_grace；也沒進來 → k_links_grace_silent
+    hold_step_t step(bool links_active, bool pings_arriving, steady::time_point now) {
+      hold_step_t out;
+      if (links_active) {
+        out.route = route_e::links;
+        if (inactive_) {
+          out.hold_end = true;
+          out.inactive_ms = now > since_ ? std::chrono::duration_cast<std::chrono::milliseconds>(now - since_).count() : 0;
+          out.dropped = dropped_;
+          out.want_keyframe = dropped_ > 0 || fell_back_;
+        }
+        seen_ = true;
+        inactive_ = false;
+        dropped_ = 0;
+        fell_back_ = false;
+        fallback_logged_ = false;
+        return out;
+      }
+      if (!seen_) {
+        out.route = route_e::legacy;
+        return out;
+      }
+      if (!inactive_) {
+        inactive_ = true;
+        since_ = now;
+        out.hold_start = true;
+      }
+      // 時間倒退：當成剛開始（留在丟幀，不會因此提早退回）
+      const auto elapsed = now > since_ ? now - since_ : steady::duration::zero();
+      if (elapsed < (pings_arriving ? k_links_grace : k_links_grace_silent)) {
+        out.route = route_e::drop;
+        if (dropped_ < UINT32_MAX) {
+          ++dropped_;
+        }
+        return out;
+      }
+      out.route = route_e::legacy;
+      fell_back_ = true;
+      if (!fallback_logged_) {
+        fallback_logged_ = true;
+        out.fallback_start = true;
+      }
+      return out;
+    }
+
+    /// 單一路徑的送出卡住了：多連線仍不可用時，從現在起重新給一段寬限期（再丟幀，不要繼續塞那個 socket）
+    void restart_grace(steady::time_point now) {
+      if (inactive_) {
+        since_ = now;
+        fallback_logged_ = false;
+      }
+    }
+
+    bool seen() const {
+      return seen_;
+    }
+
+    bool holding() const {
+      return inactive_;
+    }
+
+  private:
+    bool seen_ = false;
+    bool inactive_ = false;
+    bool fell_back_ = false;
+    bool fallback_logged_ = false;
+    steady::time_point since_ {};
+    uint32_t dropped_ = 0;
+  };
+
+  /// stall_log_t::note 的結果（要印時才有意義）
+  struct stall_report_t {
+    bool log = false;  ///< 這次要印一行
+    uint32_t count = 0;  ///< 上一行之後（含這次）卡住幾次
+    long long max_ms = 0;  ///< 其中最長的一次
+  };
+
+  /// 送出卡住的彙總與限頻。影像執行緒用；不是執行緒安全的
+  class stall_log_t {
+  public:
+    /// @param stall_ms 這次送出花了多久（呼叫端只在 ≥ k_stall 時呼叫）
+    stall_report_t note(long long stall_ms, steady::time_point now) {
+      if (count_ < UINT32_MAX) {
+        ++count_;
+      }
+      if (stall_ms > max_ms_) {
+        max_ms_ = stall_ms;
+      }
+      stall_report_t out;
+      const bool due = !logged_ || now < last_log_ || now - last_log_ >= k_stall_log_interval;
+      if (!due) {
+        return out;
+      }
+      out.log = true;
+      out.count = count_;
+      out.max_ms = max_ms_;
+      logged_ = true;
+      last_log_ = now;
+      count_ = 0;
+      max_ms_ = 0;
+      return out;
+    }
+
+  private:
+    bool logged_ = false;
+    steady::time_point last_log_ {};
+    uint32_t count_ = 0;
+    long long max_ms_ = 0;
+  };
+
+  /// 一次送出算不算卡住
+  inline bool is_stall(steady::duration took) {
+    return took >= k_stall;
+  }
+
+  /// 這一幀在 stale 視窗內、而且年齡超過上限 → 丟。stale_until 是「最近一次卡住結束 + k_stale_window」；沒有卡過就傳預設值
+  inline bool drop_stale_frame(steady::time_point frame_ts, steady::time_point now, steady::time_point stale_until) {
+    if (stale_until == steady::time_point {} || now >= stale_until) {
+      return false;
+    }
+    return now > frame_ts && now - frame_ts > k_max_frame_age;
+  }
+
+  /**
+   * @brief 丟過幀之後的關鍵幀要求。影像執行緒用；不是執行緒安全的。
+   * mark() 記下「client 少了東西」；之後第一個順利送出的幀：本身是 IDR 就不必再要，否則要一次（距上次至少 k_keyframe_min_gap，
+   * 不到就留著、下一個順利送出的幀再看）。
+   */
+  class keyframe_gate_t {
+  public:
+    void mark() {
+      pending_ = true;
+    }
+
+    bool pending() const {
+      return pending_;
+    }
+
+    /// @return true＝呼叫端現在要 raise IDR
+    bool on_frame_sent(bool is_idr, steady::time_point now) {
+      if (!pending_) {
+        return false;
+      }
+      if (is_idr) {
+        pending_ = false;
+        return false;
+      }
+      if (raised_ && now >= last_raise_ && now - last_raise_ < k_keyframe_min_gap) {
+        return false;
+      }
+      pending_ = false;
+      raised_ = true;
+      last_raise_ = now;
+      return true;
+    }
+
+  private:
+    bool pending_ = false;
+    bool raised_ = false;
+    steady::time_point last_raise_ {};
+  };
+
+}  // namespace bcast_guard

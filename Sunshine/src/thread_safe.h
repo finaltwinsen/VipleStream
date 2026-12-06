@@ -303,6 +303,8 @@ namespace safe {
 
       if (_queue.size() == _max_elements) {
         _queue.clear();
+        // §BCAST-GUARD：整批丟掉時計一次，讓取出的一方知道中間少了東西（例如影像要關鍵幀）
+        _cleared.fetch_add(1, std::memory_order_relaxed);
       }
 
       _queue.emplace_back(std::forward<Args>(args)...);
@@ -372,6 +374,11 @@ namespace safe {
       return _continue;
     }
 
+    /// §BCAST-GUARD：佇列滿了整批清掉的累計次數。任何執行緒
+    [[nodiscard]] std::uint64_t cleared_count() const {
+      return _cleared.load(std::memory_order_relaxed);
+    }
+
   private:
     bool _continue {true};
     std::uint32_t _max_elements;
@@ -380,6 +387,7 @@ namespace safe {
     std::condition_variable _cv;
 
     std::vector<T> _queue;
+    std::atomic<std::uint64_t> _cleared {0};
   };
 
   template<class T>

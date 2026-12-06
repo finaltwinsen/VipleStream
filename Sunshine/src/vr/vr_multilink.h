@@ -189,6 +189,9 @@ namespace vr::multilink {
 
     /// §VR-LINK-GRACE：有沒有任何一條連線還活著（最近 2 s 內收過帶 CONFIRMED 的 PING）。任何執行緒
     bool any_alive() const;
+    /// §BCAST-GUARD：最近 window_ms 內任何一條連線收過 client 的 PING（不論有沒有 CONFIRMED）。任何執行緒；只讀 atomic。
+    /// 「PING 還在進來、只是沒有 CONFIRMED」＝ client→server 通、server→client 的 PONG 送不出去或遲到（例如本機出口反壓）
+    bool any_ping_within(int window_ms) const;
     /// §VR-RATE-AUTO：影像批次的期限（補包期限跟著它走）。串流中途改送出週期時呼叫；任何執行緒
     void set_video_max_age(std::chrono::microseconds age);
     /// 目前的影像批次期限（µs；兩個串流幀週期）。任何執行緒

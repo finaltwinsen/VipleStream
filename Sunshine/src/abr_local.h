@@ -63,6 +63,7 @@ namespace abr_local {
     bool feedback_stale = false;
     int link_id = -1;  ///< 代表連線的 id；沒有合格連線是 −1
     int links = 0;  ///< 這一窗合格的條數（整窗都在送、且封包數夠）
+    long long stall_ms = 0;  ///< §BCAST-GUARD：這一刀來自影像執行緒送出卡住（note_stall）時是卡住的毫秒數；逐條視窗的結果恆為 0
   };
 
   /**
@@ -163,6 +164,32 @@ namespace abr_local {
 
       // 下一窗從這一筆起算。現在正在送的連線重新取得資格；倒退點到這一筆之間的增量不另開子窗
       open_window(links, n, now);
+      return out;
+    }
+
+    /**
+     * @brief §BCAST-GUARD：影像執行緒卡在阻塞的送出呼叫裡（或剛從那裡回來），本機根本送不出去。
+     * 沒有逐條連線的計數可看（沒有多連線的場次也會用到），直接當成一個重度飽和窗：記成最近飽和（暫停回升），
+     * 冷卻外就降一刀。和逐條視窗共用冷卻與「最近飽和」，不動逐條連線的基準與連續窗數。
+     * @param stall_ms 卡住多久（呼叫端只在 ≥ 100 ms 時呼叫；≤ 0 當成沒有，回 none）
+     */
+    local_out_t note_stall(long long stall_ms, bool feedback_stale, steady::time_point now) {
+      local_out_t out;
+      out.feedback_stale = feedback_stale;
+      if (stall_ms <= 0) {
+        return out;
+      }
+      out.stall_ms = stall_ms;
+      last_sat_ = now;
+      have_sat_ = true;
+      const bool cooling = have_cut_ && now >= last_cut_ && now - last_cut_ < k_cut_cooldown;
+      if (cooling) {
+        out.verdict = verdict_e::hold;
+      } else {
+        out.verdict = verdict_e::cut;
+        have_cut_ = true;
+        last_cut_ = now;
+      }
       return out;
     }
 

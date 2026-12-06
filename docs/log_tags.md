@@ -3134,3 +3134,29 @@ client 早問、重問的補包也會被算進去（`pacing auto: on` 的視窗�
 
 - `[steam-watchdog <appid>] [VIPLE-VR-GAME-STUCK] the game left VR <秒> s ago but its process <pid> is still running (CPU in the last 5 s: <毫秒> ms|unknown); ending stream and closing the game`（warning）：
   遊戲已不是 SteamVR 的場景程式、行程卻還活著。最近 5 秒 CPU 不到 250 ms 時 10 秒收、否則滿 60 秒收；接著照 `/cancel` 的方式關遊戲（`[VIPLE-STEAM-QUIT]` 先請它關、10 秒後強制）。正常結束仍走 `game exited (VR scene process … ended …)` 那一行。
+
+### 2026-12-06：§BCAST-GUARD（host 端，影像送出不被本機出口反壓卡住）
+
+背景：P18 平面多連線場次限速 0.1 Mbps 約 6 秒，PONG 卡住 → 多連線判不可用 → 影像退回阻塞的單一 socket，塞滿 1 MB 送出緩衝後
+影像執行緒卡了約 146 秒，碼率控制看不到。規則在 `Sunshine/src/bcast_guard.h`（單元測試 `tests/unit/test_bcast_guard.cpp`）。
+```
+[VIPLE-BCAST-HOLD] multi-link not usable (no confirmed PING; client PINGs still arriving|not arriving): dropping video frames instead of falling back to the blocking single path (up to 10000|1000 ms)
+[VIPLE-BCAST-HOLD] multi-link usable again after <ms> ms, dropped <n> frame(s)[, keyframe requested]
+[VIPLE-BCAST-HOLD] multi-link still not usable (client PINGs still arriving|not arriving): falling back to the single path        (warning)
+[VIPLE-BCAST-STALL] video send on the single path blocked <max> ms (<n> stall(s) >= 100 ms since the last line; flat|flat multi-link fallback|vr): local egress cannot drain[, reported to bitrate control, frames queued > 300 ms dropped for 1 s]   (warning)
+[VIPLE-BCAST-STALL] dropping frames queued during the stall (frame <idx> is <ms> ms old, limit 300 ms); keyframe requested
+[VIPLE-BCAST-STALL] encoder->broadcast queue overflowed and was flushed <n> time(s) since the last line; keyframe requested for the next frame sent
+[VIPLE-BCAST-STALL] recovered: keyframe requested (frame <idx>, <n> request(s) since the last line)
+[VIPLE-ABR] local cut: video send blocked <ms> ms (client feedback <age>|never) x0.70 base=<kbps> target=<kbps> kbps level=L<n>
+```
+- `BCAST-HOLD`：只有平面多連線場次、而且多連線這一場可用過才會出現。不可用的期間每幀直接丟、不走單一路徑：client 的 PING 還在進來（PONG 送不出去或遲到＝本機出口反壓的樣子）最長 10 秒，PING 也沒進來（client→server 全斷、client 換網卡或離開；反壓不會擋收 PING，單一路徑不會因此卡住）只留 1 秒；
+  回來的那一幀起照常送，下一個送出的非 IDR 幀要一次關鍵幀。超過寬限才退回單一路徑（`still not usable` 那行，每段只印一次）；
+  退回後單一路徑也卡住（下面的 STALL）就重新起算寬限、再丟幀。多連線從沒可用過（LINK_HELLO 之前）照舊走單一路徑，不印。VR 場次不走這條。
+- `BCAST-STALL … blocked`：單一路徑一次送出（一批最多 64 包）花了 100 ms 以上。每 5 秒最多一行，中間的次數與最長值併進下一行。
+  2D 場次同時：交給碼率控制（`[VIPLE-ABR] local cut: video send blocked …`，和多連線的 `links cannot send` 共用 2 秒冷卻與「3 秒內暫停回升」；
+  正在卡的那一次控制迴圈也看得到，不用等送完）、接下來 1 秒內取出時超過 300 ms 的幀直接丟（`dropping frames queued during the stall`，
+  每段只印第一幀；丟了才要關鍵幀——阻塞的送出最後全部送完，卡住本身不要，否則慢速 Wi-Fi 上「送 IDR 卡住→再要 IDR」會循環）。沒有自動碼率的場次不降。VR 只印這一行，不降、不要關鍵幀。
+- `queue overflowed`：編碼→廣播佇列（上限 32 幀）滿了整批清掉（上游原本就會清，只是以前不要關鍵幀）。每 5 秒最多一行。
+- `recovered: keyframe requested`：上面任何一種丟幀之後、第一個順利送出的非 IDR 幀（本身是 IDR 就不要）。兩次之間至少 1 秒，每 5 秒最多一行。
+- 判讀：限速解除後應該在 2 秒內看到 `usable again`／`recovered`，不該再有長達數十秒、沒有任何 `[VIPLE-BCAST-RATE]` 的空檔；
+  一般場次（沒有限速）不該出現這些 tag，出現 `queue overflowed` 代表廣播執行緒跟不上編碼器。
