@@ -3,6 +3,10 @@
 #include <QObject>
 #include <QRect>
 #include <QQmlEngine>
+#include <QMap>
+#include <QVariant>
+
+#include <utility>
 
 class StreamingPreferences : public QObject
 {
@@ -39,6 +43,11 @@ public:
     Q_INVOKABLE void save();
 
     void reload();
+
+    // §CLI-NOPERSIST（2026-12-06）：StreamCommandLineParser::parse 在套用命令列之前呼叫 begin、之後呼叫 end。
+    // 兩次之間改到的設定只用在這一場：save() 寫回套用前的值（規則見 clioverride.h）
+    void beginCliOverrides();
+    void endCliOverrides();
 
     enum AudioConfig
     {
@@ -706,6 +715,11 @@ private:
 
     QString getSuffixFromLanguage(Language lang);
 
+    // §CLI-NOPERSIST：save() 會寫出去的全部鍵值（含 cliPersist 的對應）
+    QVariantMap settingsMap() const;
+
     QQmlEngine* m_QmlEngine;
+    QVariantMap m_CliBase;                                        // §CLI-NOPERSIST：begin 時的鍵值
+    QMap<QString, std::pair<QVariant, QVariant>> m_CliPins;       // §CLI-NOPERSIST：鍵 → {命令列的值, 原本的值}
 };
 

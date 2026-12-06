@@ -1,5 +1,6 @@
 #include "session.h"
 #include "video/flatmvstore.h"  // §FLAT-FRUC-SRV
+#include "flatmlpolicy.h"        // §FLAT-ML／§FLAT-REPAIR-TS
 #include <chrono>
 #include <cstdlib>
 #include <thread>
@@ -5329,6 +5330,9 @@ bool Session::startConnectionAsync()
                     }
                     int paired = 0;
                     bool activeOnLink = false;  // hostAddrs[0]（這一場連的位址）和某張網卡同網段
+                    // §FLAT-REPAIR-TS：這一場連的是 Tailscale 位址、這台也有 Tailscale 位址（介面是 /32，下面的網段比對不會成立）
+                    const bool hostOnTailnet = flatml::isTailscaleV4(hostAddrs.first().toIPv4Address());
+                    bool clientOnTailnet = false;
                     const auto netIfs = QNetworkInterface::allInterfaces();
                     for (const QNetworkInterface& nif : netIfs) {
                         if (!(nif.flags() & QNetworkInterface::IsUp) || !(nif.flags() & QNetworkInterface::IsRunning) ||
@@ -5338,6 +5342,9 @@ bool Session::startConnectionAsync()
                         bool hit = false;
                         const auto entries = nif.addressEntries();
                         for (const QNetworkAddressEntry& e : entries) {
+                            if (e.ip().protocol() == QAbstractSocket::IPv4Protocol && flatml::isTailscaleV4(e.ip().toIPv4Address())) {
+                                clientOnTailnet = true;
+                            }
                             if (e.ip().protocol() != QAbstractSocket::IPv4Protocol || e.prefixLength() <= 0 || e.prefixLength() >= 32) {
                                 continue;
                             }
@@ -5365,39 +5372,59 @@ bool Session::startConnectionAsync()
                     // 東西可等時才關掉推測式回報），這裡能做的只有不在連線建不起來的情況要求 hub（下面的 !activeOnLink）。
                     const bool singlePath = paired < 2 && !frameHotspot;
                     const bool quicWanted = m_Preferences->enableMpQuic && m_Computer->isMpQuicCapable;
-                    if (!activeOnLink) {
-                        // 這一場連的位址不在任何一張網卡的網段裡：中間隔著路由器，有 NAT 時 hub 的連線永遠不會確認（host 退回
-                        // 原本的單一路徑送），要求了只會少掉 QUIC 與推測式丟幀回報。分不出有沒有 NAT，一律不要求（原本靠
-                        // 「私有位址」擋掉公網位址，雙層 NAT 的私有位址擋不住）。不用 paired 判斷：host 廣告的區網位址可能
-                        // 剛好和人在外面時的網段撞號（192.168.1.x 之類）
-                        flatMlAsked = false;
+                    // 判斷本身在 flatmlpolicy.h（有單元測試）；各分支的理由：
+                    //  - NotOnLink：這一場連的位址不在任何一張網卡的網段裡：中間隔著路由器，有 NAT 時 hub 的連線永遠不會確認
+                    //    （host 退回原本的單一路徑送），要求了只會少掉 QUIC 與推測式丟幀回報。分不出有沒有 NAT，一律不要求（原本
+                    //    靠「私有位址」擋掉公網位址，雙層 NAT 的私有位址擋不住）。不用 paired 判斷：host 廣告的區網位址可能
+                    //    剛好和人在外面時的網段撞號（192.168.1.x 之類）
+                    //  - Vpn：經 Tailscale 以外的 VPN 連回來（VPN 的介面剛好和 host 同網段，例如自架 WireGuard 的 10.x）不要求：
+                    //    hub 經那些 VPN 的行為沒有驗過。頭盔有熱點憑證時上面的網卡檢查擋不住這種情況。
+                    //    m_ViaVpn 在使用者自訂封包大小時不會被設定，所以這裡自己問一次（會做一次 TCP 連線，host 在線上時很快）
+                    //  - Tailnet（§FLAT-REPAIR-TS，2026-12-06）：經 Tailscale 也要求，理由見 flatmlpolicy.h
+                    flatml::Inputs policyIn;
+                    policyIn.activeOnLink = activeOnLink;
+                    policyIn.tailnet = hostOnTailnet && clientOnTailnet;
+                    policyIn.singlePath = singlePath;
+                    policyIn.quicWanted = quicWanted;
+                    const flatml::Decision policy = flatml::decide(policyIn, [this]() {
+                        return m_ViaVpn || m_Computer->getActiveAddressReachability() == NvComputer::RI_VPN;
+                    });
+                    flatMlAsked = flatml::requested(policy);
+                    switch (policy) {
+                    case flatml::Decision::NotOnLink:
                         SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                                     "[VIPLE-VR-LINK] flat (2D) session: the host address in use is not on a subnet of any of this "
                                     "device's network interfaces - multi-link not requested");
-                    }
-                    else if (singlePath && quicWanted) {
-                        flatMlAsked = false;
+                        break;
+                    case flatml::Decision::QuicSinglePath:
                         SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                                     "[VIPLE-VR-LINK] flat (2D) session: only %d network interface(s) can reach the host and MP-QUIC is in use - multi-link not requested",
                                     paired);
-                    }
-                    // 經 VPN 連回來（VPN 的介面剛好和 host 同網段，例如自架 WireGuard 的 10.x）不要求：那種場次只有一條連線，
-                    // 多連線沒有好處、還會讓它用不了 QUIC。頭盔有熱點憑證時上面的網卡檢查擋不住這種情況。
-                    // 2026-11-20 審查：這一條仍然是用「是不是 VPN」分流，刻意保留——拿掉會讓經 VPN 的場次改走 hub（開著 MP-QUIC
-                    // 的還會失去 QUIC），而 hub 經 VPN 的行為沒有驗過（連線配對只認同網段的網卡、host 的補包規則 repair_rtt／
-                    // repair_far 在平面場次是關的）。要讓 VPN 場次也用量到的往返時間決定補包，得連同 host 與 common-c 另做一輪。
-                    // m_ViaVpn 在使用者自訂封包大小時不會被設定，所以這裡自己問一次（會做一次 TCP 連線，host 在線上時很快）
-                    else if (m_ViaVpn || m_Computer->getActiveAddressReachability() == NvComputer::RI_VPN) {
-                        flatMlAsked = false;
+                        break;
+                    case flatml::Decision::TailnetQuic:
+                        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                                    "[VIPLE-FLAT-REPAIR] flat (2D) session: the host is reached through Tailscale and MP-QUIC is in use - "
+                                    "multi-link not requested");
+                        break;
+                    case flatml::Decision::Vpn:
                         SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                                     "[VIPLE-VR-LINK] flat (2D) session: the host is reached through a VPN - multi-link not requested");
-                    }
-                    else if (singlePath) {
+                        break;
+                    case flatml::Decision::Tailnet:
+                        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                                    "[VIPLE-FLAT-REPAIR] flat (2D) session: the host is reached through Tailscale - multi-link "
+                                    "requested with a single link so lost packets can be resent (used only if the host offers it "
+                                    "and the measured round trip is short enough)");
+                        break;
+                    case flatml::Decision::RepairSingle:
                         SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                                     "[VIPLE-FLAT-REPAIR] flat (2D) session: %d network interface(s) on a subnet of the host - multi-link "
                                     "requested with a single link so lost packets can be resent (used only if the host offers it "
                                     "and the measured round trip is short enough)",
                                     paired);
+                        break;
+                    case flatml::Decision::MultiLink:
+                        break;
                     }
                 }
             }

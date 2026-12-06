@@ -948,6 +948,10 @@ void StreamCommandLineParser::parse(const QStringList &args, StreamingPreference
 
     parser.handleUnknownOptions();
 
+    // §CLI-NOPERSIST（2026-12-06）：從這裡到函式結尾改到的設定只用在這一場，save() 寫回套用前的值
+    // （對應的 endCliOverrides 在函式最後）。--help／參數錯誤會直接結束行程，不會走到 save()
+    preferences->beginCliOverrides();
+
     // Resolve display's width and height
     static QRegularExpression resolutionRexExp("^(720|1080|1440|4K|resolution)$");
     QStringList resoOptions = parser.optionNames().filter(resolutionRexExp);
@@ -1072,6 +1076,8 @@ void StreamCommandLineParser::parse(const QStringList &args, StreamingPreference
     // 下次 bitrateLooksDefault() 才對得上；直接存 savedBitrate 會留下「4:4:4 開＋4:2:0 的碼率」，從此被當成使用者的值。
     // getDefaultBitrate 讀 renderer／triple 的來源和上面重算時同一份（這時已經是 CLI 的值，和存回去的一致）。
     // 使用者自訂的碼率（bitrateWasDefault 為否）照舊存原值
+    // §CLI-NOPERSIST（2026-12-06）：現在 4:4:4、補幀、renderer、vk-triple 也由 end/beginCliOverrides 寫回原值；這裡算出的
+    // persistBitrate 和原值不同時，那個鍵同樣被寫回原值（和寫回的舊開關一致）
     int persistBitrate = savedBitrate;
     if (bitrateRecomputed && bitrateWasDefault) {
         persistBitrate = preferences->getDefaultBitrate(savedWidth, savedHeight, savedFps, preferences->enableYUV444,
@@ -1668,6 +1674,9 @@ void StreamCommandLineParser::parse(const QStringList &args, StreamingPreference
     m_AppName = parser.positionalArguments().at(2);
     m_Takeover = parser.isSet("takeover");
     m_XrHandBack = parser.isSet("xr-handback");
+
+    // §CLI-NOPERSIST：命令列對設定的改動到此為止（見上面的 beginCliOverrides）
+    preferences->endCliOverrides();
 
     // §SF-PROBE（M2a）：參數都驗過、確定要串流才開啟 dump（session 開始前）。
     if (parser.isSet("dump-bitstream")) {

@@ -1,6 +1,7 @@
 #include "streamingpreferences.h"
 #include "utils.h"
 #include "backend/sfenv.h"
+#include "clioverride.h"
 
 #include <QSettings>
 #include <QFile>
@@ -651,106 +652,138 @@ QString StreamingPreferences::getSuffixFromLanguage(StreamingPreferences::Langua
     }
 }
 
+QVariantMap StreamingPreferences::settingsMap() const
+{
+    QVariantMap kv;
+
+    // §RES-BITRATE：CLI 這次帶的解析度／fps／碼率不是使用者的設定，存回套用 CLI 之前的值
+    kv.insert(SER_WIDTH, cliPersist.resolution ? cliPersist.width : width);
+    kv.insert(SER_HEIGHT, cliPersist.resolution ? cliPersist.height : height);
+    kv.insert(SER_FPS, cliPersist.fps ? cliPersist.fpsValue : fps);
+    kv.insert(SER_AUTORES, autoResolution);
+    kv.insert(SER_AUTOFPS, autoFps);
+    kv.insert(SER_BITRATE, cliPersist.bitrate ? cliPersist.bitrateKbps : bitrateKbps);
+    kv.insert(SER_UNLOCK_BITRATE, unlockBitrate);
+    kv.insert(SER_AUTOADJUSTBITRATE, autoAdjustBitrate);
+    kv.insert(SER_ADAPTIVEBITRATE, adaptiveBitrate);
+    kv.insert(SER_VSYNC, enableVsync);
+    kv.insert(SER_GAMEOPTS, gameOptimizations);
+    kv.insert(SER_HOSTAUDIO, playAudioOnHost);
+    kv.insert(SER_MULTICONT, multiController);
+    kv.insert(SER_MDNS, enableMdns);
+    kv.insert(SER_AUTOWOL, autoWakeOnLan);
+    kv.insert(SER_FRAMEINTERP, enableFrameInterpolation);
+    kv.insert(SER_FRUCBACKEND, static_cast<int>(frucBackend));
+    kv.insert(SER_RENDERERSEL, static_cast<int>(rendererSelection));
+    kv.insert(SER_LINUXVIDEOFRONTEND, static_cast<int>(linuxVideoFrontend));
+    kv.insert(SER_FRUCQUALITY, static_cast<int>(frucQuality));
+    kv.insert(SER_UPSCALINGMODE, static_cast<int>(upscalingMode));
+    kv.insert(SER_VKFRUCNVOF, vkfrucEnableNvOf);
+    kv.insert(SER_VKFRUCTRIPLE, vkfrucEnableTriple);
+    kv.insert(SER_VKFRUCPASSIVE, vkfrucPassiveMode);
+    kv.insert(SER_VKFRUCRIFEB, vkfrucEnableNativeRife);
+    kv.insert(SER_VKFRUCRIFEDIM, vkfrucNativeRifeInferDim);
+    // §J.3.e.2.i.11 (v1.4.66) — auto-tier 偵測結果 cache 寫入。
+    kv.insert(SER_VKFRUC_DETECTED_TIER, static_cast<int>(vkfrucDetectedTier));
+    kv.insert(SER_VKFRUC_DETECTED_GPU_NAME, vkfrucDetectedGpuName);
+    kv.insert(SER_VKFRUC_BENCHMARK_NS, vkfrucBenchmarkNs);
+    kv.insert(SER_VKFRUC_RIFE_AUTO_TIER, vkfrucRifeAutoTier);
+    kv.insert(SER_VKFRUC_EDGE_MV_THRESHOLD, vkfrucEdgeMvThreshold);
+    kv.insert(SER_DESIGNVARIANT, static_cast<int>(designVariant));
+    kv.insert(SER_APPSORTMODE, static_cast<int>(appSortMode));
+    kv.insert(SER_RELAYURL, relayUrl);
+    kv.insert(SER_RELAYPSK, relayPsk);
+    kv.insert(SER_FORCE_RELAY_STREAM, forceRelayStream);
+    kv.insert(SER_QUITAPPAFTER, quitAppAfter);
+    kv.insert(SER_ABSMOUSEMODE, absoluteMouseMode);
+    kv.insert(SER_ABSTOUCHMODE, absoluteTouchMode);
+    kv.insert(SER_FRAMEPACING, framePacing);
+    kv.insert(SER_CONNWARNINGS, connectionWarnings);
+    kv.insert(SER_CONFWARNINGS, configurationWarnings);
+    kv.insert(SER_RICHPRESENCE, richPresence);
+    kv.insert(SER_UPDATEMODE, updateMode);
+    kv.insert(SER_GAMEPADMOUSE, gamepadMouse);
+    kv.insert(SER_PACKETSIZE, packetSize);
+    kv.insert(SER_DETECTNETBLOCKING, detectNetworkBlocking);
+    kv.insert(SER_ENABLEMPQUIC, enableMpQuic);
+    kv.insert(SER_MPQUICSCHEDULER, mpQuicScheduler);
+    kv.insert(SER_SHOWPERFOVERLAY, showPerformanceOverlay);
+    kv.insert(SER_AUDIOCFG, static_cast<int>(audioConfig));
+    kv.insert(SER_HDR, enableHdr);
+    kv.insert(SER_YUV444, enableYUV444);
+    kv.insert(SER_VIDEOCFG, static_cast<int>(videoCodecConfig));
+    kv.insert(SER_VIDEODEC, static_cast<int>(videoDecoderSelection));
+    kv.insert(SER_WINDOWMODE, static_cast<int>(windowMode));
+    kv.insert(SER_UIDISPLAYMODE, static_cast<int>(uiDisplayMode));
+    kv.insert(SER_LANGUAGE, static_cast<int>(language));
+    kv.insert(SER_DEFAULTVER, CURRENT_DEFAULT_VER);
+    kv.insert(SER_SWAPMOUSEBUTTONS, swapMouseButtons);
+    kv.insert(SER_MUTEONFOCUSLOSS, muteOnFocusLoss);
+    kv.insert(SER_BACKGROUNDGAMEPAD, backgroundGamepad);
+    kv.insert(SER_REVERSESCROLL, reverseScrollDirection);
+    kv.insert(SER_SWAPFACEBUTTONS, swapFaceButtons);
+    kv.insert(SER_CAPTURESYSKEYS, captureSysKeysMode);
+    kv.insert(SER_KEEPAWAKE, keepAwake);
+    kv.insert(SER_SHOWADVANCEDSETTINGS, showAdvancedSettings);
+    kv.insert(SER_VROVERSCANDEG, vrOverscanDeg);
+    kv.insert(SER_VRBUFFERFRAMES, vrBufferFrames);
+    kv.insert(SER_VRBUFFERAUTO, vrBufferAuto);
+    kv.insert(SER_VRLATCHDELAYMS, vrLatchDelayMs);
+    kv.insert(SER_VRHALFRATE, vrHalfRate);
+    kv.insert(SER_VRRATEAUTO, vrRateAuto);
+    kv.insert(SER_VR10BIT, vr10Bit);
+    kv.insert(SER_VRTRACKLOCK, vrTrackLock);
+    kv.insert(SER_VRTRACKRELOCK, vrTrackRelock);
+    kv.insert(SER_VRLATCHRELATCH, vrLatchRelatch);
+    kv.insert(SER_VRLATCHABSEC, vrLatchAbSec);
+    kv.insert(SER_VRLATCHWAITMS, vrLatchWaitMs);
+    kv.insert(SER_VRLATCHFLIGHTMS, vrLatchFlightMs);
+    kv.insert(SER_VRREPAIRRTT, vrRepairRtt);
+    kv.insert(SER_VRREPAIRHOLDMS, vrRepairHoldMs);
+    kv.insert(SER_VRSYNTH, vrSynth);
+    kv.insert(SER_VRWHEEL, vrWheel);
+    kv.insert(SER_VRNETMODE, vrNetMode);
+    kv.insert(SER_VRMIC, vrMic);
+    kv.insert(SER_VRNETRETEST, vrNetRetest);
+    kv.insert(SER_VRWHEELRANGE, vrWheelRange);
+    kv.insert(SER_VRFOVEATION, vrFoveation);
+    kv.insert(SER_VRFOVEATILES, vrFoveaTiles);
+    kv.insert(SER_VREYEWIDTH, vrEyeWidth);
+    kv.insert(SER_VREYEHEIGHT, vrEyeHeight);
+    return kv;
+}
+
+void StreamingPreferences::beginCliOverrides()
+{
+    // 套用過既有 pin 的那一份＝save() 這時會寫出去的值（同一個行程解析第二次時，比的仍是設定檔裡的值）
+    m_CliBase = settingsMap();
+    clioverride::applyPins(m_CliBase, m_CliPins);
+}
+
+void StreamingPreferences::endCliOverrides()
+{
+    clioverride::recordPins(m_CliBase, settingsMap(), m_CliPins);
+    m_CliBase.clear();
+    if (!m_CliPins.isEmpty()) {
+        qInfo() << "[VIPLE-PREFS] command-line overrides for this session only (not saved):" << m_CliPins.keys();
+    }
+}
+
 void StreamingPreferences::save()
 {
     QSettings settings;
 
-    // §RES-BITRATE：CLI 這次帶的解析度／fps／碼率不是使用者的設定，存回套用 CLI 之前的值
-    settings.setValue(SER_WIDTH, cliPersist.resolution ? cliPersist.width : width);
-    settings.setValue(SER_HEIGHT, cliPersist.resolution ? cliPersist.height : height);
-    settings.setValue(SER_FPS, cliPersist.fps ? cliPersist.fpsValue : fps);
-    settings.setValue(SER_AUTORES, autoResolution);
-    settings.setValue(SER_AUTOFPS, autoFps);
-    settings.setValue(SER_BITRATE, cliPersist.bitrate ? cliPersist.bitrateKbps : bitrateKbps);
-    settings.setValue(SER_UNLOCK_BITRATE, unlockBitrate);
-    settings.setValue(SER_AUTOADJUSTBITRATE, autoAdjustBitrate);
-    settings.setValue(SER_ADAPTIVEBITRATE, adaptiveBitrate);
-    settings.setValue(SER_VSYNC, enableVsync);
-    settings.setValue(SER_GAMEOPTS, gameOptimizations);
-    settings.setValue(SER_HOSTAUDIO, playAudioOnHost);
-    settings.setValue(SER_MULTICONT, multiController);
-    settings.setValue(SER_MDNS, enableMdns);
-    settings.setValue(SER_AUTOWOL, autoWakeOnLan);
-    settings.setValue(SER_FRAMEINTERP, enableFrameInterpolation);
+    // §CLI-NOPERSIST：命令列帶的值只用在這一場，寫回套用前的值（串流中另外改掉的照現值存）
+    QVariantMap kv = settingsMap();
+    const int pinned = clioverride::applyPins(kv, m_CliPins);
+    for (auto it = kv.cbegin(); it != kv.cend(); ++it) {
+        settings.setValue(it.key(), it.value());
+    }
     qInfo() << "[VIPLE-PREFS] save: enableFrameInterpolation ="
             << enableFrameInterpolation;
-    settings.setValue(SER_FRUCBACKEND, static_cast<int>(frucBackend));
-    settings.setValue(SER_RENDERERSEL, static_cast<int>(rendererSelection));
-    settings.setValue(SER_LINUXVIDEOFRONTEND, static_cast<int>(linuxVideoFrontend));
-    settings.setValue(SER_FRUCQUALITY, static_cast<int>(frucQuality));
-    settings.setValue(SER_UPSCALINGMODE, static_cast<int>(upscalingMode));
-    settings.setValue(SER_VKFRUCNVOF, vkfrucEnableNvOf);
-    settings.setValue(SER_VKFRUCTRIPLE, vkfrucEnableTriple);
-    settings.setValue(SER_VKFRUCPASSIVE, vkfrucPassiveMode);
-    settings.setValue(SER_VKFRUCRIFEB, vkfrucEnableNativeRife);
-    settings.setValue(SER_VKFRUCRIFEDIM, vkfrucNativeRifeInferDim);
-    // §J.3.e.2.i.11 (v1.4.66) — auto-tier 偵測結果 cache 寫入。
-    settings.setValue(SER_VKFRUC_DETECTED_TIER, static_cast<int>(vkfrucDetectedTier));
-    settings.setValue(SER_VKFRUC_DETECTED_GPU_NAME, vkfrucDetectedGpuName);
-    settings.setValue(SER_VKFRUC_BENCHMARK_NS, vkfrucBenchmarkNs);
-    settings.setValue(SER_VKFRUC_RIFE_AUTO_TIER, vkfrucRifeAutoTier);
-    settings.setValue(SER_VKFRUC_EDGE_MV_THRESHOLD, vkfrucEdgeMvThreshold);
-    settings.setValue(SER_DESIGNVARIANT, static_cast<int>(designVariant));
-    settings.setValue(SER_APPSORTMODE, static_cast<int>(appSortMode));
-    settings.setValue(SER_RELAYURL, relayUrl);
-    settings.setValue(SER_RELAYPSK, relayPsk);
-    settings.setValue(SER_FORCE_RELAY_STREAM, forceRelayStream);
-    settings.setValue(SER_QUITAPPAFTER, quitAppAfter);
-    settings.setValue(SER_ABSMOUSEMODE, absoluteMouseMode);
-    settings.setValue(SER_ABSTOUCHMODE, absoluteTouchMode);
-    settings.setValue(SER_FRAMEPACING, framePacing);
-    settings.setValue(SER_CONNWARNINGS, connectionWarnings);
-    settings.setValue(SER_CONFWARNINGS, configurationWarnings);
-    settings.setValue(SER_RICHPRESENCE, richPresence);
-    settings.setValue(SER_UPDATEMODE, updateMode);
-    settings.setValue(SER_GAMEPADMOUSE, gamepadMouse);
-    settings.setValue(SER_PACKETSIZE, packetSize);
-    settings.setValue(SER_DETECTNETBLOCKING, detectNetworkBlocking);
-    settings.setValue(SER_ENABLEMPQUIC, enableMpQuic);
-    settings.setValue(SER_MPQUICSCHEDULER, mpQuicScheduler);
-    settings.setValue(SER_SHOWPERFOVERLAY, showPerformanceOverlay);
-    settings.setValue(SER_AUDIOCFG, static_cast<int>(audioConfig));
-    settings.setValue(SER_HDR, enableHdr);
-    settings.setValue(SER_YUV444, enableYUV444);
-    settings.setValue(SER_VIDEOCFG, static_cast<int>(videoCodecConfig));
-    settings.setValue(SER_VIDEODEC, static_cast<int>(videoDecoderSelection));
-    settings.setValue(SER_WINDOWMODE, static_cast<int>(windowMode));
-    settings.setValue(SER_UIDISPLAYMODE, static_cast<int>(uiDisplayMode));
-    settings.setValue(SER_LANGUAGE, static_cast<int>(language));
-    settings.setValue(SER_DEFAULTVER, CURRENT_DEFAULT_VER);
-    settings.setValue(SER_SWAPMOUSEBUTTONS, swapMouseButtons);
-    settings.setValue(SER_MUTEONFOCUSLOSS, muteOnFocusLoss);
-    settings.setValue(SER_BACKGROUNDGAMEPAD, backgroundGamepad);
-    settings.setValue(SER_REVERSESCROLL, reverseScrollDirection);
-    settings.setValue(SER_SWAPFACEBUTTONS, swapFaceButtons);
-    settings.setValue(SER_CAPTURESYSKEYS, captureSysKeysMode);
-    settings.setValue(SER_KEEPAWAKE, keepAwake);
-    settings.setValue(SER_SHOWADVANCEDSETTINGS, showAdvancedSettings);
-    settings.setValue(SER_VROVERSCANDEG, vrOverscanDeg);
-    settings.setValue(SER_VRBUFFERFRAMES, vrBufferFrames);
-    settings.setValue(SER_VRBUFFERAUTO, vrBufferAuto);
-    settings.setValue(SER_VRLATCHDELAYMS, vrLatchDelayMs);
-    settings.setValue(SER_VRHALFRATE, vrHalfRate);
-    settings.setValue(SER_VRRATEAUTO, vrRateAuto);
-    settings.setValue(SER_VR10BIT, vr10Bit);
-    settings.setValue(SER_VRTRACKLOCK, vrTrackLock);
-    settings.setValue(SER_VRTRACKRELOCK, vrTrackRelock);
-    settings.setValue(SER_VRLATCHRELATCH, vrLatchRelatch);
-    settings.setValue(SER_VRLATCHABSEC, vrLatchAbSec);
-    settings.setValue(SER_VRLATCHWAITMS, vrLatchWaitMs);
-    settings.setValue(SER_VRLATCHFLIGHTMS, vrLatchFlightMs);
-    settings.setValue(SER_VRREPAIRRTT, vrRepairRtt);
-    settings.setValue(SER_VRREPAIRHOLDMS, vrRepairHoldMs);
-    settings.setValue(SER_VRSYNTH, vrSynth);
-    settings.setValue(SER_VRWHEEL, vrWheel);
-    settings.setValue(SER_VRNETMODE, vrNetMode);
-    settings.setValue(SER_VRMIC, vrMic);
-    settings.setValue(SER_VRNETRETEST, vrNetRetest);
-    settings.setValue(SER_VRWHEELRANGE, vrWheelRange);
-    settings.setValue(SER_VRFOVEATION, vrFoveation);
-    settings.setValue(SER_VRFOVEATILES, vrFoveaTiles);
-    settings.setValue(SER_VREYEWIDTH, vrEyeWidth);
-    settings.setValue(SER_VREYEHEIGHT, vrEyeHeight);
+    if (pinned > 0) {
+        qInfo() << "[VIPLE-PREFS] save: kept" << pinned << "setting(s) at their values from before the command line";
+    }
 
     // §K.15: force immediate write to registry / plist / INI.
     // Without sync(), QSettings delays the flush and a crash or
