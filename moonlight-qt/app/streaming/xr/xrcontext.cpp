@@ -1380,6 +1380,12 @@ bool XrContext::createSession(QString* error)
     m_HavePlayArea = false;
     m_PlayAreaWidthM = 0.0f;
     m_PlayAreaHeightM = 0.0f;
+    m_BoundsCheckedAt = 0;
+    m_BoundsW = m_BoundsH = 0.0f;
+    m_HeadOutside = false;
+    m_BoundsKind = 0xff;
+    m_HeadTrack.reset();
+    m_InsetsFocusOff = false;
     if (m_Options.pcvr) {
         if (m_ViewSpace == XR_NULL_HANDLE) {
             *error = QStringLiteral("PCVR needs the VIEW reference space");
@@ -3191,7 +3197,16 @@ void XrContext::frameThreadMain()
                     // §VR-FOVEA-BOUNDS（2026-11-11，使用者配戴回報）：走出遊玩範圍時，頭盔的系統會把場景（projection 層）
                     // 換成外界景物，但疊在上面的 quad 層不會跟著換——注視點那一塊還留著遊戲畫面。
                     // 頭在遊玩範圍外時不疊那一塊（只剩全視野那一層，交給系統處理）。
-                    const bool insets = vcur.hasInset && !headOutsidePlayArea(projViews, fs.predictedDisplayTime);
+                    // §VR-FOVEA-FOCUS（2026-12-07）：session 不是 FOCUSED（系統畫面蓋在上面）時也不疊。
+                    // 範圍矩形是 runtime 沒有邊界時的預設值（1.00 x 1.00 m）時不拿來判斷，見 xrfoveabounds.h。
+                    const bool focused = m_State.load() == XR_SESSION_STATE_FOCUSED;
+                    if (vcur.hasInset && focused == m_InsetsFocusOff) {
+                        m_InsetsFocusOff = !focused;
+                        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VR-FOVEA] session %s: centre quads %s",
+                                    focused ? "is focused again" : sessionStateName(m_State.load()), focused ? "on" : "off");
+                    }
+                    const bool insets = xrfoveabounds::insetQuadsAllowed(
+                        vcur.hasInset, focused, vcur.hasInset && headOutsidePlayArea(projViews, fs.predictedDisplayTime));
                     // §VR-FOVEA-REPROJ（2026-11-15）：有注視點 quad 時，兩種圖層對頭部平移的補償要一致（見 xrdevknobs.h）
                     int layersMode = insets ? xrdev::effectiveLayersMode() : 0;
                     if (const int cyc = xrdev::effectiveCycleSec(); insets && cyc > 0) {
@@ -6791,6 +6806,8 @@ bool XrContext::buildProjection(XrSwapchain swapchain, const XrRect2Di& rect, co
 // 矩形是 x 方向 width、z 方向 height。沒有 STAGE 或沒有邊界資料時一律回 false（照舊疊）。
 // 邊界每 2 秒重新問一次 runtime（使用者中途重畫邊界、切換站立／房間模式）。矩形是 runtime 回報的內接矩形，
 // 實際邊界可能更大（例如站立模式是圓形）：在兩者之間的那一圈會提早不疊，只是注視點那塊少了原生細節。
+// 2026-12-07：runtime 沒有邊界時回的 1.00 x 1.00 m 預設值不拿來判斷（xrfoveabounds::RectKind::Placeholder）；
+// 另外每秒印一次頭的水平範圍（head track），配戴驗測時對 SteamVR 合成器 log 的透視時刻用。
 bool XrContext::headOutsidePlayArea(const XrCompositionLayerProjectionView views[2], XrTime now)
 {
     if (m_TrackSpaceName != QLatin1String("STAGE")) {
@@ -6799,8 +6816,20 @@ bool XrContext::headOutsidePlayArea(const XrCompositionLayerProjectionView views
     if (m_BoundsCheckedAt == 0 || now - m_BoundsCheckedAt > 2000000000ll) {
         m_BoundsCheckedAt = now;
         XrExtent2Df extent = {};
-        if (xrGetReferenceSpaceBoundsRect(m_Session, XR_REFERENCE_SPACE_TYPE_STAGE, &extent) == XR_SUCCESS &&
-            extent.width > 0.2f && extent.height > 0.2f) {
+        const bool queried = xrGetReferenceSpaceBoundsRect(m_Session, XR_REFERENCE_SPACE_TYPE_STAGE, &extent) == XR_SUCCESS;
+        const xrfoveabounds::RectKind kind = xrfoveabounds::classifyRect(queried, extent.width, extent.height);
+        if (static_cast<uint8_t>(kind) != m_BoundsKind) {
+            m_BoundsKind = static_cast<uint8_t>(kind);
+            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                        "[VIPLE-VR-FOVEA] play-area rect %.2f x %.2f m (%s): %s", static_cast<double>(extent.width),
+                        static_cast<double>(extent.height), xrfoveabounds::rectKindName(kind),
+                        kind == xrfoveabounds::RectKind::Usable
+                            ? "centre quads go off while the head is outside it"
+                            : kind == xrfoveabounds::RectKind::Placeholder
+                                  ? "the runtime's no-bounds default - not used to switch the centre quads"
+                                  : "no rect - not used to switch the centre quads");
+        }
+        if (kind == xrfoveabounds::RectKind::Usable) {
             m_BoundsW = extent.width;
             m_BoundsH = extent.height;
         }
@@ -6808,12 +6837,16 @@ bool XrContext::headOutsidePlayArea(const XrCompositionLayerProjectionView views
             m_BoundsW = m_BoundsH = 0.0f;
         }
     }
-    if (!(m_BoundsW > 0.0f) || !(m_BoundsH > 0.0f)) {
-        return false;
-    }
     const float hx = 0.5f * (views[0].pose.position.x + views[1].pose.position.x);
     const float hz = 0.5f * (views[0].pose.position.z + views[1].pose.position.z);
-    const bool outside = std::fabs(hx) > 0.5f * m_BoundsW || std::fabs(hz) > 0.5f * m_BoundsH;
+    if (m_HeadTrack.add(hx, hz, static_cast<int64_t>(now))) {
+        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VR-FOVEA] head track 1s: x %.2f..%.2f z %.2f..%.2f r<=%.2f m (STAGE)",
+                    static_cast<double>(m_HeadTrack.minX), static_cast<double>(m_HeadTrack.maxX),
+                    static_cast<double>(m_HeadTrack.minZ), static_cast<double>(m_HeadTrack.maxZ),
+                    static_cast<double>(m_HeadTrack.maxRadius()));
+        m_HeadTrack.reset();
+    }
+    const bool outside = xrfoveabounds::outsideRect(hx, hz, m_BoundsW, m_BoundsH);
     if (outside != m_HeadOutside) {
         m_HeadOutside = outside;
         SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,

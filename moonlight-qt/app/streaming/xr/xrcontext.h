@@ -50,6 +50,7 @@
 
 #include "xrasynclog.h"    // §VR-LOGASYNC：10 s 彙總行交給另一條執行緒印（header-only）
 #include "xrflight.h"      // §VR-LATCH-FLIGHT：等不等在途的幀（header-only，不依賴 OpenXR）
+#include "xrfoveabounds.h"  // §VR-FOVEA-BOUNDS／FOCUS：注視點 quad 什麼時候不疊（header-only，不依賴 OpenXR）
 #include "xrguard.h"       // §VR-LATCH-FLIGHT：runtime 防護的狀態機（header-only，不依賴 OpenXR）
 #include "xrinput.h"
 #include "xrlatchstats.h"  // §VR-LDIAG：xrlatch::Classifier（header-only，不依賴 OpenXR）
@@ -821,6 +822,11 @@ private:
     float m_BoundsW = 0.0f;
     float m_BoundsH = 0.0f;
     bool m_HeadOutside = false;
+    // §VR-FOVEA-BOUNDS（12-07）：上次查到的矩形種類（xrfoveabounds::RectKind；0xff＝還沒查過）、每秒的頭部水平範圍
+    uint8_t m_BoundsKind = 0xff;
+    xrfoveabounds::HeadTrack m_HeadTrack;
+    // §VR-FOVEA-FOCUS（12-07）：session 不是 FOCUSED 而關掉注視點 quad 的狀態（只拿來印轉換）
+    bool m_InsetsFocusOff = false;
     XrPosef m_EyeToHead[2] = {};              // m_StatsMutex 保護（與 m_Fov 一起）
     bool m_HaveEyeToHead = false;
     // §VR-VIEWS-LOCK（2026-11-13）：PCVR 的每眼視角與眼位在第一次量到（＝/launch 協商給 host 的那一組）之後就不再改。
