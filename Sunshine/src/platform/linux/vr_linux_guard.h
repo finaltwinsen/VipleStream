@@ -74,12 +74,25 @@ namespace platf::linux_vr {
   /// 有沒有還沒還原的標記檔
   bool guard_pending(const guard_paths_t &paths);
 
+  /// 別的 VR runtime 正在用（使用者戴著實體頭盔用 SteamVR、或開著 Monado／WiVRn）：這時切換設定檔會讓他接下來開的遊戲
+  /// 跑到我們這裡。comm 是 /proc/<pid>/comm 的內容（行程名稱，最多 15 字元）
+  bool is_vr_runtime_process(const std::string &comm);
+  /// 掃 /proc 找同一個 uid 的 VR runtime 行程；有就回 true，*who 放「名稱(pid)」
+  bool other_vr_runtime_running(std::string *who);
+
   // ── 部署：server 安裝附的 runtime／xrizer／layer → 家目錄（容器裡看得到）──────────────────
 
   inline constexpr const char *kVrRuntimeFile = "libviple_openxr.so";
   inline constexpr const char *kVrLayerFile = "libVkLayer_viple_dualgpu.so";
   inline constexpr const char *kVrXrizerDir = "xrizer";
   inline constexpr const char *kVrXrizerClient = "xrizer/bin/linux64/vrclient.so";
+
+  inline constexpr const char *kVrPtxFile = "vr_bgra_to_nv12.ptx";
+
+  /// 擷取用的 PTX：依序 <exe_dir>、<exe_dir>/vr、<exe_dir>/../lib/viplestream/vr（.deb）、<exe_dir>/../lib/vr。找不到回空路徑
+  std::filesystem::path find_vr_ptx(const std::filesystem::path &exe_dir);
+  /// 這個 server 執行檔所在的目錄（/proc/self/exe）；讀不到回空路徑
+  std::filesystem::path server_exe_dir();
 
   /// 找 server 安裝附的 VR 檔案目錄（有 runtime 與 xrizer 才算）：依序 <exe_dir>/vr、<exe_dir>/../lib/viplestream/vr、
   /// <exe_dir>/../lib/vr。找不到回空路徑，*why 放看過哪些地方。

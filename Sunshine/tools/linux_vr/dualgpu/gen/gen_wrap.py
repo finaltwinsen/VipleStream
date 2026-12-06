@@ -20,6 +20,8 @@ import xml.etree.ElementTree as ET
 from collections import OrderedDict
 
 XML, HDR, SRC, NAMES = sys.argv[1:5]
+# 第 5 個參數：產生的檔放哪裡（建置目錄）；沒給就放 SRC（舊用法）
+OUT = sys.argv[5] if len(sys.argv) > 5 else SRC
 root = ET.parse(XML).getroot()
 hdr = open(HDR, encoding='utf-8').read()
 dxvk = set(open(NAMES).read().split())
@@ -326,7 +328,7 @@ for n in reach:
     if bad_struct(n) or structs[n].get('category') == 'union':
         o = ['  t.ok = false;  // 含有第二張卡翻不了的 handle']
     tx += ['void gtx(GenTx &t, %s &s) {' % n] + (o or ['  (void) t, (void) s;']) + ['}']
-W = lambda f, x: open('%s/%s' % (SRC, f), 'w', encoding='utf-8', newline='\n').write(x)
+W = lambda f, x: open('%s/%s' % (OUT, f), 'w', encoding='utf-8', newline='\n').write(x)
 W('viple_gen_decl.inc', '\n'.join(decl) + '\n')
 W('viple_gen_tx.inc', '\n'.join(tx) + '\n')
 W('viple_gen_fn.inc', '// SPDX-License-Identifier: GPL-3.0-only\n// 由 gen/gen_wrap.py 產生，不要手改\n' + '\n'.join(fns))
@@ -334,5 +336,5 @@ W('viple_gen_hooks.inc', '// SPDX-License-Identifier: GPL-3.0-only\n// 由 gen/g
 md = ['# DXVK 會用到的裝置層級函式（由 gen_wrap.py 產生）', '', '手寫的包裝另外列：' + '、'.join(sorted(manual & (dxvk | {n for n in manual if n.startswith('vkCmd')}))), '']
 for k, t in (('mirror', '鏡像到第二張卡（產生的包裝）'), ('a', '只走第一張卡'), ('off', '碰到就停用分眼')):
     md += ['## %s：%d 個' % (t, len(lists[k])), '', '、'.join(sorted(lists[k])), '']
-W('gen/CLASSES.md', '\n'.join(md))
+W('gen/CLASSES.md' if OUT == SRC else 'CLASSES.md', '\n'.join(md))
 print('包裝 %d 個；鏡像 %d、只走 A %d、停用分眼 %d；結構 %d、pNext %d' % (idx, len(lists['mirror']), len(lists['a']), len(lists['off']), len(reach), len(chain)))

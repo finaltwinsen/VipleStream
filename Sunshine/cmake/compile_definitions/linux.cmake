@@ -194,6 +194,102 @@ if(NOT FREEBSD)
         add_custom_target(viple_vr_ptx DEPENDS "${VIPLE_VR_PTX}")
         set(SUNSHINE_TARGET_DEPENDENCIES ${SUNSHINE_TARGET_DEPENDENCIES} viple_vr_ptx)
     endif()
+
+    # §VR-PKG（2026-12-07）：Steam 開的 VR 遊戲要用的 OpenXR runtime、xrizer（OpenVR→OpenXR）與一卡一眼 layer。
+    # 建到 ${CMAKE_BINARY_DIR}/vr/（開發建置的執行檔從旁邊的 vr/ 找），安裝到 lib/viplestream/vr/（cmake/packaging/linux.cmake）；
+    # VR 場次開始時 server 再部署到使用者家目錄（src/platform/linux/vr_linux_guard.h）。缺建置工具就跳過並警告：
+    # 少了這些檔，server 照常運作，只是 Steam 開的遊戲接不上 VR 場次。
+    set(VIPLE_VR_PKG_DIR "${CMAKE_BINARY_DIR}/vr")
+    find_program(VIPLE_VR_GLSLC NAMES glslc)
+    find_program(VIPLE_VR_PYTHON3 NAMES python3)
+    find_program(VIPLE_VR_BASH NAMES bash)
+    find_path(VIPLE_VR_OPENXR_INC NAMES openxr/openxr.h)
+    find_file(VIPLE_VR_VKXML NAMES vk.xml PATHS /usr/share/vulkan/registry NO_DEFAULT_PATH)
+    set(_viple_vr_pkg_outputs "")
+    if(VIPLE_VR_BASH AND VIPLE_VR_GLSLC AND VIPLE_VR_OPENXR_INC)
+        file(GLOB _viple_rt_src LIST_DIRECTORIES false CONFIGURE_DEPENDS
+                "${CMAKE_SOURCE_DIR}/tools/linux_vr/runtime/*"
+                "${CMAKE_SOURCE_DIR}/tools/linux_vr/common/*")
+        add_custom_command(
+                OUTPUT "${VIPLE_VR_PKG_DIR}/libviple_openxr.so"
+                COMMAND "${VIPLE_VR_BASH}" "${CMAKE_SOURCE_DIR}/tools/linux_vr/runtime/build.sh" "${CMAKE_BINARY_DIR}/vr_build/runtime"
+                COMMAND "${CMAKE_COMMAND}" -E make_directory "${VIPLE_VR_PKG_DIR}"
+                COMMAND "${CMAKE_COMMAND}" -E copy "${CMAKE_BINARY_DIR}/vr_build/runtime/libviple_openxr.so" "${VIPLE_VR_PKG_DIR}/"
+                DEPENDS ${_viple_rt_src}
+                COMMENT "Building the VipleStream OpenXR runtime (libviple_openxr.so)"
+                VERBATIM)
+        list(APPEND _viple_vr_pkg_outputs "${VIPLE_VR_PKG_DIR}/libviple_openxr.so")
+    else()
+        message(WARNING "§VR-PKG: glslc or OpenXR headers not found; libviple_openxr.so is not built (Steam-launched VR games cannot reach the server)")
+    endif()
+    if(VIPLE_VR_BASH AND VIPLE_VR_PYTHON3 AND VIPLE_VR_VKXML)
+        file(GLOB_RECURSE _viple_layer_src LIST_DIRECTORIES false CONFIGURE_DEPENDS
+                "${CMAKE_SOURCE_DIR}/tools/linux_vr/dualgpu/*.cpp"
+                "${CMAKE_SOURCE_DIR}/tools/linux_vr/dualgpu/*.inc"
+                "${CMAKE_SOURCE_DIR}/tools/linux_vr/dualgpu/*.h"
+                "${CMAKE_SOURCE_DIR}/tools/linux_vr/dualgpu/gen/*"
+                "${CMAKE_SOURCE_DIR}/tools/linux_vr/common/*")
+        add_custom_command(
+                OUTPUT "${VIPLE_VR_PKG_DIR}/libVkLayer_viple_dualgpu.so"
+                COMMAND "${VIPLE_VR_BASH}" "${CMAKE_SOURCE_DIR}/tools/linux_vr/dualgpu/build.sh" "${CMAKE_BINARY_DIR}/vr_build/dualgpu"
+                COMMAND "${CMAKE_COMMAND}" -E make_directory "${VIPLE_VR_PKG_DIR}"
+                COMMAND "${CMAKE_COMMAND}" -E copy "${CMAKE_BINARY_DIR}/vr_build/dualgpu/libVkLayer_viple_dualgpu.so" "${VIPLE_VR_PKG_DIR}/"
+                DEPENDS ${_viple_layer_src}
+                COMMENT "Building the VipleStream dual-GPU Vulkan layer (libVkLayer_viple_dualgpu.so)"
+                VERBATIM)
+        list(APPEND _viple_vr_pkg_outputs "${VIPLE_VR_PKG_DIR}/libVkLayer_viple_dualgpu.so")
+    else()
+        message(WARNING "§VR-PKG: python3 or /usr/share/vulkan/registry/vk.xml not found; the dual-GPU layer is not built (one GPU per eye unavailable)")
+    endif()
+
+    # xrizer：上游發佈檔，版本與 sha256 固定（GPL-3.0；授權全文與原始碼位置一起放進 vr/xrizer/）。
+    # 離線建置時可用 -DVIPLE_XRIZER_ZIP=<已下載的 zip> 指定，同樣核對 sha256。
+    set(VIPLE_XRIZER_VERSION "v0.6")
+    set(VIPLE_XRIZER_SHA256 "9b2105433e48a20f789e20a14113dbd98650afd116bd232419725a4438dd2149")
+    set(VIPLE_XRIZER_URL "https://github.com/Supreeeme/xrizer/releases/download/${VIPLE_XRIZER_VERSION}/xrizer-${VIPLE_XRIZER_VERSION}.zip")
+    set(VIPLE_XRIZER_ZIP "" CACHE FILEPATH "Pre-downloaded xrizer release zip (offline builds)")
+    set(_viple_xrizer_zip "${CMAKE_BINARY_DIR}/_deps/xrizer-${VIPLE_XRIZER_VERSION}.zip")
+    if(VIPLE_XRIZER_ZIP)
+        set(_viple_xrizer_zip "${VIPLE_XRIZER_ZIP}")
+    elseif(NOT EXISTS "${_viple_xrizer_zip}")
+        file(DOWNLOAD "${VIPLE_XRIZER_URL}" "${_viple_xrizer_zip}" STATUS _viple_xrizer_dl)
+        list(GET _viple_xrizer_dl 0 _viple_xrizer_rc)
+        if(NOT _viple_xrizer_rc EQUAL 0)
+            file(REMOVE "${_viple_xrizer_zip}")
+        endif()
+    endif()
+    set(_viple_xrizer_ok OFF)
+    if(EXISTS "${_viple_xrizer_zip}")
+        file(SHA256 "${_viple_xrizer_zip}" _viple_xrizer_got)
+        if(_viple_xrizer_got STREQUAL VIPLE_XRIZER_SHA256)
+            set(_viple_xrizer_ok ON)
+        else()
+            message(WARNING "§VR-PKG: xrizer zip sha256 mismatch (${_viple_xrizer_got}); not packaging xrizer")
+        endif()
+    endif()
+    if(_viple_xrizer_ok)
+        set(_viple_xrizer_tmp "${CMAKE_BINARY_DIR}/_deps/xrizer-extract")
+        file(REMOVE_RECURSE "${_viple_xrizer_tmp}" "${VIPLE_VR_PKG_DIR}/xrizer")
+        file(ARCHIVE_EXTRACT INPUT "${_viple_xrizer_zip}" DESTINATION "${_viple_xrizer_tmp}")
+        file(COPY "${_viple_xrizer_tmp}/xrizer-${VIPLE_XRIZER_VERSION}/" DESTINATION "${VIPLE_VR_PKG_DIR}/xrizer")
+        # 上游發佈檔沒附授權文字：補 GPL-3.0 全文（和 server 同一份）與原始碼位置
+        file(COPY "${CMAKE_SOURCE_DIR}/LICENSE" DESTINATION "${VIPLE_VR_PKG_DIR}/xrizer")
+        file(WRITE "${VIPLE_VR_PKG_DIR}/xrizer/SOURCE.txt"
+                "xrizer ${VIPLE_XRIZER_VERSION} - OpenVR to OpenXR translation layer\n"
+                "License: GPL-3.0 (full text in LICENSE)\n"
+                "Upstream project: https://github.com/Supreeeme/xrizer\n"
+                "Source code for this exact build: https://github.com/Supreeeme/xrizer/tree/${VIPLE_XRIZER_VERSION}\n"
+                "Binary taken unmodified from: ${VIPLE_XRIZER_URL}\n"
+                "sha256 of that release archive: ${VIPLE_XRIZER_SHA256}\n"
+                "Third-party Rust crates and the OpenXR loader bundled in vrclient.so: see dependencies.zip in the same upstream release.\n")
+    else()
+        message(WARNING "§VR-PKG: xrizer ${VIPLE_XRIZER_VERSION} not available (download failed or sha256 mismatch); OpenVR games launched by Steam cannot reach the server")
+    endif()
+
+    if(_viple_vr_pkg_outputs)
+        add_custom_target(viple_vr_pkg ALL DEPENDS ${_viple_vr_pkg_outputs})
+        set(SUNSHINE_TARGET_DEPENDENCIES ${SUNSHINE_TARGET_DEPENDENCIES} viple_vr_pkg)
+    endif()
 endif()
 
 # evdev

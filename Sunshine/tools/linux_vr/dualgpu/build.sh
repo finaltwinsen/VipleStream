@@ -13,9 +13,11 @@ if [[ "${1:-}" == "--test-tools" ]]; then
 fi
 OUT="${1:-$HERE/build}"
 mkdir -p "$OUT"
-bash "$HERE/gen/gen_all.sh"  # 產生的包裝一定要和產生器一致（曾有一次 ASan 版用到舊的，兩條執行緒同時錄同一條 command buffer）
+# 產生的包裝每次都重產（一定要和產生器、和這台的 Vulkan 標頭一致；曾有一次 ASan 版用到舊的，兩條執行緒同時錄同一條
+# command buffer）。放在輸出目錄，原始碼目錄不放產生的檔（引號 include 會先找原始碼目錄）
+bash "$HERE/gen/gen_all.sh" "$OUT/gen"
 g++ -std=c++20 -O2 -g -fPIC -shared -ftls-model=initial-exec -fvisibility=hidden -pthread -Wall -Wno-missing-field-initializers -Wno-unused-parameter \
-  -o "$OUT/libVkLayer_viple_dualgpu.so" "$HERE/viple_layer.cpp" -ldl -pthread
+  -I"$OUT/gen" -o "$OUT/libVkLayer_viple_dualgpu.so" "$HERE/viple_layer.cpp" -ldl -pthread
 cat > "$OUT/VkLayer_viple_dualgpu.json" <<JSON
 {
   "file_format_version": "1.0.0",

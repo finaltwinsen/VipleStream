@@ -208,6 +208,19 @@ TEST(VrGuard, DeployCopiesAndFindsAssets) {
   EXPECT_NE(err.find("symlink"), std::string::npos);
 }
 
+TEST(VrGuard, OtherRuntimeNames) {
+  EXPECT_TRUE(is_vr_runtime_process("vrserver\n"));
+  EXPECT_TRUE(is_vr_runtime_process("vrcompositor"));
+  EXPECT_TRUE(is_vr_runtime_process("monado-service\n"));
+  EXPECT_TRUE(is_vr_runtime_process("wivrn-server"));
+  EXPECT_FALSE(is_vr_runtime_process("vrserver-helper"));
+  EXPECT_FALSE(is_vr_runtime_process("steam"));
+  EXPECT_FALSE(is_vr_runtime_process(""));
+  // 測試行程自己不是 VR runtime；掃 /proc 不會當掉（結果依機器而定，不檢查）
+  std::string who;
+  (void) other_vr_runtime_running(&who);
+}
+
 TEST(VrGuard, ManifestWithoutAppid) {
   const json lm = json::parse(guard_layer_manifest_json("/x/libVkLayer_viple_dualgpu.so", 0));
   EXPECT_FALSE(lm["layer"].contains("enable_environment"));

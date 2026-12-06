@@ -11,6 +11,15 @@ file(COPY "${SUNSHINE_SOURCE_ASSETS_DIR}/linux/assets/"
 file(CREATE_LINK "${SUNSHINE_SOURCE_ASSETS_DIR}/linux/assets/shaders"
         "${CMAKE_BINARY_DIR}/assets/shaders" COPY_ON_ERROR SYMBOLIC)
 
+# §VR-PKG（2026-12-07）：擷取用的 PTX、OpenXR runtime、xrizer、一卡一眼 layer 裝到 lib/viplestream/vr/
+# （server 從 <bin>/../lib/viplestream/vr 找，見 src/platform/linux/vr_linux_guard.h）。沒建出來的就不裝
+if(VIPLE_VR_PTX)
+    install(FILES "${VIPLE_VR_PTX}" DESTINATION "lib/viplestream/vr")
+endif()
+if(VIPLE_VR_PKG_DIR)
+    install(DIRECTORY "${VIPLE_VR_PKG_DIR}/" DESTINATION "lib/viplestream/vr" USE_SOURCE_PERMISSIONS OPTIONAL)
+endif()
+
 # 可攜版跟 AppImage 一樣，udev／modules-load／systemd unit 範本放進資源目錄，由 install.sh 再裝到系統。
 if(${SUNSHINE_BUILD_APPIMAGE} OR ${SUNSHINE_BUILD_FLATPAK} OR ${SUNSHINE_BUILD_PORTABLE})
     install(FILES "${SUNSHINE_SOURCE_ASSETS_DIR}/linux/misc/60-sunshine.rules"

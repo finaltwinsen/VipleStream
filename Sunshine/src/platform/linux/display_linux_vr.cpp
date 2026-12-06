@@ -18,6 +18,7 @@
 #include "src/platform/linux/linux_vr_pose.h"
 #include "src/platform/linux/nvenc_cuda.h"
 #include "src/platform/linux/vr_linux_capture.h"
+#include "src/platform/linux/vr_linux_guard.h"
 #include "src/platform/linux/vr_linux_ipc.h"
 #include "src/platform/linux/vr_linux_pair.h"
 #include "src/vr/vr_game_mv_job.h"
@@ -93,16 +94,9 @@ namespace platf::linux_vr {
     }
 
     std::string ptx_beside_executable() {
-      char buf[4096];
-      const ssize_t n = ::readlink("/proc/self/exe", buf, sizeof(buf) - 1);
-      if (n > 0) {
-        buf[n] = '\0';
-        auto path = std::filesystem::path(buf).parent_path() / "vr_bgra_to_nv12.ptx";
-        if (std::filesystem::exists(path)) {
-          return path.string();
-        }
-      }
-      return "vr_bgra_to_nv12.ptx";
+      // §VR-PKG：執行檔旁邊（開發建置）或安裝的 lib/viplestream/vr（.deb、可攜版）
+      const std::filesystem::path p = find_vr_ptx(server_exe_dir());
+      return p.empty() ? std::string("vr_bgra_to_nv12.ptx") : p.string();
     }
 
     int choose_cuda_device() {

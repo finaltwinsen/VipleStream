@@ -36,8 +36,6 @@
   #include "src/platform/linux/vr_linux_guard.h"
   #include "src/platform/linux/vr_linux_ipc.h"
   #include "vr_dualgpu_profiles.h"
-
-  #include <unistd.h>
 #endif
 #if VIPLE_VR_BRIDGE_HAS_ABI
   #include "vr_ipc_abi.h"
@@ -757,17 +755,18 @@ namespace vr::orchestrator {
     /// §VR-GUARD：server 安裝附的 runtime／xrizer（一卡一眼場次再加 layer）部署到家目錄，切換三個設定檔，
     /// Steam 開的遊戲就會用上。安裝裡沒有這些檔（舊的安裝包、開發建置）時什麼都不改。回傳有沒有切換（收場要還原）。
     bool linux_guard_switch(const platf::linux_vr::ipc_session_t &ipc, bool want_layer) {
-      char buf[4096];
-      const ssize_t n = ::readlink("/proc/self/exe", buf, sizeof(buf) - 1);
-      if (n <= 0) {
-        return false;
-      }
-      buf[n] = '\0';
       std::string why;
-      const std::filesystem::path assets = platf::linux_vr::find_vr_assets(std::filesystem::path(buf).parent_path(), &why);
+      const std::filesystem::path assets = platf::linux_vr::find_vr_assets(platf::linux_vr::server_exe_dir(), &why);
       if (assets.empty()) {
         BOOST_LOG(info) << "[VIPLE-VR-GUARD] no VR runtime package beside the server (" << why
                         << "); games started by Steam will not reach this session";
+        return false;
+      }
+      std::string who;
+      if (platf::linux_vr::other_vr_runtime_running(&who)) {
+        // 使用者自己的 SteamVR／Monado／WiVRn 正在用：不搶它的設定檔（他接下來開的遊戲會跑錯地方）
+        BOOST_LOG(warning) << "[VIPLE-VR-GUARD] another VR runtime is running (" << who
+                           << "); not switching the OpenXR/OpenVR settings - games started by Steam will use that runtime";
         return false;
       }
       const platf::linux_vr::guard_paths_t paths = linux_guard_paths();

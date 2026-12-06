@@ -269,6 +269,12 @@ function add_debian_based_deps() {
     "libxtst-dev"  # X11
     "libvulkan-dev"  # Vulkan
     "glslang-tools"  # Vulkan shader compiler
+    # §VR-PKG：Linux PCVR 的擷取 PTX（clang 編 CUDA device code，不需要 CUDA toolkit）、OpenXR runtime（glslc、OpenXR 標頭）、
+    # 一卡一眼 layer（python3 依 /usr/share/vulkan/registry/vk.xml 產生包裝）。缺了 cmake 只警告，發佈包就沒有 Linux PCVR
+    "clang"
+    "glslc"
+    "libopenxr-dev"
+    "python3"
     "ninja-build"
     "npm"  # web-ui
     "python3-jinja2"  # glad OpenGL/EGL loader generator
@@ -365,6 +371,10 @@ function add_fedora_deps() {
     "rpm-build"  # if you want to build an RPM binary package
     "vulkan-loader-devel"
     "glslc"
+    # §VR-PKG：見 Debian 清單的說明
+    "clang"
+    "openxr-devel"
+    "vulkan-headers"  # /usr/share/vulkan/registry/vk.xml
     "wget"  # necessary for cuda install with `run` file
     "which"  # necessary for cuda install with `run` file
     "xorg-x11-server-Xvfb"  # necessary for headless unit testing

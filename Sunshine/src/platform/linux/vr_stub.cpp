@@ -20,6 +20,7 @@
   #include "src/config.h"
   #include "src/platform/common.h"
   #include "src/platform/linux/linux_vr_pose.h"
+  #include "src/platform/linux/vr_linux_guard.h"
   #include "src/vr/vr_session.h"
 
   // standard includes
@@ -67,15 +68,8 @@ namespace vr::platform {
       }
       return false;
     }
-    bool ptx_ok = false;
-    char buf[4096];
-    const ssize_t n = ::readlink("/proc/self/exe", buf, sizeof(buf) - 1);
-    if (n > 0) {
-      buf[n] = '\0';
-      const auto path = std::filesystem::path(buf).parent_path() / "vr_bgra_to_nv12.ptx";
-      std::error_code ec;
-      ptx_ok = std::filesystem::exists(path, ec);
-    }
+    // §VR-PKG：執行檔旁邊（開發建置）或安裝的 lib/viplestream/vr（.deb、可攜版）
+    const bool ptx_ok = !platf::linux_vr::find_vr_ptx(platf::linux_vr::server_exe_dir()).empty();
     if (!ptx_ok) {
       if (reason) {
         *reason = "vr ptx missing";

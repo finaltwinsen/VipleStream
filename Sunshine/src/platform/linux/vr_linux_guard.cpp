@@ -325,7 +325,82 @@ namespace platf::linux_vr {
     return res;
   }
 
+  // ── 衝突 ──────────────────────────────────────────────────────────
+
+  bool is_vr_runtime_process(const std::string &comm) {
+    std::string c = comm;
+    while (!c.empty() && (c.back() == '\n' || c.back() == ' ')) {
+      c.pop_back();
+    }
+    // vrserver／vrcompositor 是 SteamVR（vrcompositor 的 comm 會被截成 15 字元以內，仍是全名）；
+    // monado-service、wivrn-server 是 Linux 上另外兩套常見的 OpenXR runtime
+    static const char *const kNames[] = {"vrserver", "vrcompositor", "vrmonitor", "monado-service", "wivrn-server"};
+    for (const char *n : kNames) {
+      if (c == n) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  bool other_vr_runtime_running(std::string *who) {
+    const uid_t me = ::getuid();
+    std::error_code ec;
+    for (auto it = fs::directory_iterator("/proc", ec); !ec && it != fs::directory_iterator(); it.increment(ec)) {
+      const std::string name = it->path().filename().string();
+      if (name.empty() || name.find_first_not_of("0123456789") != std::string::npos) {
+        continue;
+      }
+      std::string comm;
+      if (!read_all(it->path() / "comm", &comm) || !is_vr_runtime_process(comm)) {
+        continue;
+      }
+      // 只看自己的行程（別的帳號的 SteamVR 不影響這個帳號的設定檔）
+      std::string status;
+      if (!read_all(it->path() / "status", &status)) {
+        continue;
+      }
+      const size_t u = status.find("\nUid:");
+      if (u == std::string::npos || (uid_t) std::strtoul(status.c_str() + u + 5, nullptr, 10) != me) {
+        continue;
+      }
+      while (!comm.empty() && (comm.back() == '\n' || comm.back() == ' ')) {
+        comm.pop_back();
+      }
+      if (who) {
+        *who = comm + "(" + name + ")";
+      }
+      return true;
+    }
+    return false;
+  }
+
   // ── 部署 ──────────────────────────────────────────────────────────
+
+  fs::path server_exe_dir() {
+    char buf[4096];
+    const ssize_t n = ::readlink("/proc/self/exe", buf, sizeof(buf) - 1);
+    if (n <= 0) {
+      return {};
+    }
+    buf[n] = '\0';
+    return fs::path(buf).parent_path();
+  }
+
+  fs::path find_vr_ptx(const fs::path &exe_dir) {
+    if (exe_dir.empty()) {
+      return {};
+    }
+    const fs::path cands[] = {exe_dir, exe_dir / "vr", exe_dir / ".." / "lib" / "viplestream" / "vr", exe_dir / ".." / "lib" / "vr"};
+    for (const fs::path &c : cands) {
+      std::error_code ec;
+      if (fs::is_regular_file(c / kVrPtxFile, ec)) {
+        const fs::path n = fs::weakly_canonical(c / kVrPtxFile, ec);
+        return ec ? c / kVrPtxFile : n;
+      }
+    }
+    return {};
+  }
 
   fs::path find_vr_assets(const fs::path &exe_dir, std::string *why) {
     const fs::path cands[] = {exe_dir / "vr", exe_dir / ".." / "lib" / "viplestream" / "vr", exe_dir / ".." / "lib" / "vr"};
