@@ -52,6 +52,8 @@ int vrmlServerAddrState(const struct sockaddr_storage* addr);
 // 多久沒收到 PONG——兩張網卡在同一個網段（桌機的有線＋Wi-Fi）時，兩條連線的 server 位址相同，用 server 位址分不出來。
 // 回傳毫秒；沒有那個本機位址的連線回 -1。
 int vrmlLinkQuietMsByLocal(const struct sockaddr_storage* local);
+// §CTRL-LINKS-STALE（2026-12-06）：所有連線裡最近一次 PONG 距今多久（毫秒，封頂 60000）；沒有任何一條收過 PONG 回 -1
+int vrmlLinksQuietMs(void);
 // 找一條「已確認、本機位址不是 excludeLocal」的連線（先找不走 VPN 的）。回傳 1＝找到，填 server 位址、本機位址、介面名稱
 // 這個本機位址的那條連線是不是頭盔自己的串流轉接器熱點（專用鏈路）
 int vrmlLocalIsDedicated(const struct sockaddr_storage* local);

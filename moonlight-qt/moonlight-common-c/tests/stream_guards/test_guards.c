@@ -2,7 +2,7 @@
 //
 // 模型不是實測：它把 ControlStream.c 裡三個決定點照程式的寫法排在同一條時間軸上，判斷本身呼叫的是
 // StreamGuards.h 的真函式——
-//   (1) 多連線存活 vrLinksAlive()                      ＝ sgLinksAlive(PONG 1 秒內、影像 1 秒內)
+//   (1) 多連線存活 vrLinksAlive()                      ＝ sgLinksAlive(PONG 1 秒內、影像 1 秒內；PONG 停 15 秒以上影像不算)
 //   (2) IDR 請求送不出去 ctrlSendFailAction()          ＝ sgCtrlSendFailAction
 //   (3) 重連迴圈的收尾（別的傳輸連續 2 秒不通就結束）  ＝ 這裡的 reconnLoopTick，照 controlReceiveThreadFunc 的寫法
 // 沒有 ENet、沒有真的 socket；端到端要用模擬頭盔＋host 的 vr_multilink_fault 驗。
@@ -42,12 +42,50 @@ static void testVideoRecent(void) {
 
 // ── sgLinksAlive ──
 static void testLinksAlive(void) {
-    CHECK(!sgLinksAlive(false, 2, true, true));  // 不是多連線場次
-    CHECK(!sgLinksAlive(true, 0, true, true));   // 沒有連線（單一路徑的 VR）：影像不算
-    CHECK(!sgLinksAlive(true, 2, false, false));
-    CHECK(sgLinksAlive(true, 2, true, false));   // 原本的規則
-    CHECK(sgLinksAlive(true, 2, false, true));   // 新加的：PONG 都掉了但影像還在到
-    CHECK(sgLinksAlive(true, 1, true, true));
+    CHECK(!sgLinksAlive(false, 2, true, true, 0));  // 不是多連線場次
+    CHECK(!sgLinksAlive(true, 0, true, true, 0));   // 沒有連線（單一路徑的 VR）：影像不算
+    CHECK(!sgLinksAlive(true, 2, false, false, 0));
+    CHECK(sgLinksAlive(true, 2, true, false, 0));   // 原本的規則
+    CHECK(sgLinksAlive(true, 2, false, true, 1500)); // PONG 都掉了但影像還在到
+    CHECK(sgLinksAlive(true, 1, true, true, 0));
+    // §CTRL-LINKS-STALE：只靠影像撐著有上限
+    CHECK(sgLinksAlive(true, 2, false, true, (int)SG_LINKS_VIDEO_ONLY_MAX_MS - 1));
+    CHECK(!sgLinksAlive(true, 2, false, true, (int)SG_LINKS_VIDEO_ONLY_MAX_MS));
+    CHECK(!sgLinksAlive(true, 2, false, true, 60000));
+    CHECK(sgLinksAlive(true, 2, false, true, -1));   // 沒有連線收過 PONG：照原本的規則
+    CHECK(sgLinksAlive(true, 2, true, false, 60000)); // 有已確認的連線：不看 quiet
+}
+
+// ── §CTRL-STALE-ENET ──
+static void testCtrlEnetStale(void) {
+    const int q = (int)SG_CTRL_STALE_PONG_MS;
+    const uint32_t r = SG_CTRL_STALE_ENET_RTT_MS;
+    CHECK(sgCtrlEnetStale(true, false, q, true, r));              // 2.0.441 B6s 的樣子
+    CHECK(sgCtrlEnetStale(true, false, 60000, true, 30000));
+    // §CTRL-LAG-ENET：連線有回應、ENet RTT 膨脹（2.0.442 B6s drop1 之後 36854 ms）
+    CHECK(sgCtrlEnetLagging(true, false, 300, true, 36854));
+    CHECK(!sgCtrlEnetLagging(true, false, 300, true, 4000));    // RTT 還沒到 5 秒
+    CHECK(!sgCtrlEnetLagging(true, false, 2500, true, 36854));  // 連線也安靜了：交給 sgCtrlEnetStale
+    CHECK(!sgCtrlEnetLagging(true, true, 300, true, 36854));    // 有 QUIC
+    CHECK(!sgCtrlEnetLagging(false, false, 300, true, 36854));  // 不是多連線場次
+    CHECK(!sgCtrlEnetLagging(true, false, -1, true, 36854));    // 從沒收過 PONG
+    CHECK(!sgCtrlEnetStale(false, false, q, true, r));            // 不是多連線場次
+    CHECK(!sgCtrlEnetStale(true, true, q, true, r));              // QUIC 活著：交給 QUIC
+    CHECK(!sgCtrlEnetStale(true, false, q - 1, true, r));         // PONG 停得還不夠久（短暫限速）
+    CHECK(!sgCtrlEnetStale(true, false, -1, true, r));            // 沒有連線收過 PONG
+    CHECK(!sgCtrlEnetStale(true, false, q, true, r - 1));         // ENet 的 RTT 正常：只是 PONG 斷，ENet 沒事
+    CHECK(!sgCtrlEnetStale(true, false, q, false, 30000));        // ENet 沒有有效的 RTT（重連中）
+    // 先重連、再由存活判斷收尾：重連的時刻要比「影像不再算數」早
+    CHECK(SG_CTRL_STALE_PONG_MS < SG_LINKS_VIDEO_ONLY_MAX_MS);
+}
+
+// ── §RTT-LINK-MIN ──
+static void testRecoveryRttMin(void) {
+    CHECK(sgRecoveryRttMin(10261, 1) == 1);     // 2.0.441 B2s：ENet 被舊 ACK 拖在 10 秒，PONG 1 ms
+    CHECK(sgRecoveryRttMin(3, 40) == 3);        // ENet 比較小：照用 ENet
+    CHECK(sgRecoveryRttMin(500, -1) == 500);    // 沒有已確認的 PONG（限速中）：照用 ENet，門檻照樣放寬
+    CHECK(sgRecoveryRttMin(500, 500) == 500);
+    CHECK(sgRecoveryRttMin(0, 0) == 0);
 }
 
 // ── sgCtrlSendFailAction ──
@@ -171,7 +209,8 @@ static void testMouse(void) {
 //   pongOnlyDown：這段期間只有 PONG 掉，影像照到；
 //   影像接收端每 100 ms 要一次 IDR（最壞情況：每一次都送不出去，因為控制連線還沒連回來）；
 //   控制連線在 reconnectAtMs 連回來（-1＝一直連不回來）。
-// 回傳結束場次的時刻（毫秒），沒有結束回 -1。useNewRules＝0 時用改動前的規則（存活只看 PONG、重連中照樣結束）。
+// 回傳結束場次的時刻（毫秒），沒有結束回 -1。useNewRules＝0 時用改動前的規則（存活只看 PONG、重連中照樣結束）；
+// 1＝§CTRL-ALIVE-VIDEO（影像算活著、不設上限）；2＝再加 §CTRL-LINKS-STALE（每一條 15 秒沒有 PONG 時影像不再算數）。
 typedef struct {
     int downFromMs, downToMs;
     int pongOnlyDown;
@@ -206,7 +245,11 @@ static int runScenario(const SCEN* s, const char** why) {
         // vrmlAnyAlive()：最近 1 秒內收過 PONG
         anyConfirmed = sgVideoRecent(lastPongMs, (uint32_t)nowMs, 1000);
         videoRecent = s->useNewRules && sgVideoRecent(lastVideoMs, (uint32_t)nowMs, SG_VIDEO_ALIVE_MS);
-        alive = sgLinksAlive(true, 2, anyConfirmed, videoRecent);
+        {
+            // vrmlLinksQuietMs()：最近一次 PONG 距今多久；沒收過 -1
+            const int quiet = lastPongMs == 0 ? -1 : (int)((uint32_t)nowMs - lastPongMs);
+            alive = sgLinksAlive(true, 2, anyConfirmed, videoRecent, s->useNewRules >= 2 ? quiet : -1);
+        }
 
         // (3) 重連迴圈：每圈看一次（模型裡每 100 ms），別的傳輸連續 2 秒不通就結束
         if (reconnecting && t % 100 == 0) {
@@ -288,6 +331,32 @@ static void testTimeline(void) {
         SCEN s = { 0, 0, 0, 500, 10000, 1 };
         end = runScenario(&s, &why);
         CHECK(end < 0);
+    }
+    // F. 2.0.441 B6s：host 已結束場次，PONG 再也不來，host 出口佇列裡的舊影像封包一直滴、控制連線連不回來。
+    //    §CTRL-LINKS-STALE 之前永遠不結束（模型裡影像不斷）；之後在 PONG 停了 15 秒＋2 秒收尾時結束
+    {
+        SCEN s = { 1000, 1000000, 1, -1, 40000, 2 };
+        end = runScenario(&s, &why);
+        printf("  F new: PONGs gone for good, stale video   -> %s (t=%d ms, %s)\n", end < 0 ? "session survives" : "terminated", end, why);
+        CHECK(end >= 1000 + (int)SG_LINKS_VIDEO_ONLY_MAX_MS + 1900);
+        CHECK(end <= 1000 + (int)SG_LINKS_VIDEO_ONLY_MAX_MS + 2200);
+        s.useNewRules = 1;
+        end = runScenario(&s, &why);
+        CHECK(end < 0);
+        // C 情境（PONG 只掉 5 秒）在新規則下仍然撐得住
+        {
+            SCEN c = { 1000, 6000, 1, -1, 30000, 2 };
+            end = runScenario(&c, &why);
+            CHECK(end < 0);
+        }
+        // A、B 在新規則下結果不變
+        {
+            SCEN a = { 1000, 2500, 0, 3000, 10000, 2 };
+            SCEN b = { 1000, 1000000, 0, -1, 20000, 2 };
+            CHECK(runScenario(&a, &why) < 0);
+            end = runScenario(&b, &why);
+            CHECK(end >= 3000 && end <= 5000);
+        }
     }
 }
 
@@ -531,6 +600,8 @@ static void testFlatSpecLoss(void) {
 int main(void) {
     testVideoRecent();
     testLinksAlive();
+    testCtrlEnetStale();
+    testRecoveryRttMin();
     testSendFail();
     testFirstFrame();
     testMouse();

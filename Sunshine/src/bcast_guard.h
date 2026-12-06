@@ -12,6 +12,7 @@
  *      超過寬限期才退回；恢復時要關鍵幀。寬限期看 client 的 PING 是否還進得來（進得來＝反壓，10 s；進不來＝真的斷，1 s）。
  *   2. stall_log_t：單次送出超過 k_stall 的彙總與限頻（[VIPLE-BCAST-STALL]）。
  *   3. keyframe_gate_t：丟過幀（或送出卡過）之後，下一個真的送出去的非 IDR 幀要一次關鍵幀，限頻。
+ *   4. ctrl_loss_grace_t（§CTRL-PING-GRACE）：控制連線逾時時，client 的 PING 還在進來就保留場次一段有上限的時間。
  */
 #pragma once
 
@@ -37,6 +38,12 @@ namespace bcast_guard {
   constexpr std::chrono::milliseconds k_links_grace_silent {1000};
   /// 「PING 還在進來」的判定窗（client 每 250 ms 送一個）
   constexpr int k_ping_recent_ms = 1000;
+  /// §CTRL-PING-GRACE（2026-12-06）：控制連線（ENet）斷線或 ping 逾時時，多連線不可用、但 client 的 PING 還在進來
+  /// （本機出口被掐住：PONG 與 ENet 的 ACK 都卡在出口，client 其實還在）→ 保留場次等 client 重連控制連線，
+  /// 從第一次因此延後算起最長這麼久。2.0.441 實測 0.1 Mbps 約 10 秒：host 的 ENet 5.5 秒就逾時、直接結束場次
+  constexpr std::chrono::milliseconds k_ctrl_ping_grace {20000};
+  /// 靠 PING 延後時每次延多久（短：PING 一停就要在 1～2 秒內收尾）
+  constexpr std::chrono::milliseconds k_ctrl_ping_grace_step {1000};
   /// 兩次「恢復關鍵幀」之間至少隔這麼久：送出一直卡卡停停時不要每幀都要 IDR
   constexpr std::chrono::milliseconds k_keyframe_min_gap {1000};
   /// 送出卡過之後，取出時已經超過這麼久的幀直接丟（client 早就放棄它了，送出去只是拖慢恢復）
@@ -177,6 +184,57 @@ namespace bcast_guard {
     steady::time_point last_log_ {};
     uint32_t count_ = 0;
     long long max_ms_ = 0;
+  };
+
+  /// ctrl_loss_grace_t::step 的結果
+  enum class ctrl_keep_e {
+    stop,  ///< 不保留（照原本的行為結束場次）
+    links,  ///< 多連線還活著：原本的 §VR-LINK-GRACE（不設上限）
+    pings,  ///< 多連線不可用、client 的 PING 還在進來：保留，總長有上限 k_ctrl_ping_grace
+  };
+
+  /**
+   * @brief §CTRL-PING-GRACE：控制連線斷線或 ping 逾時時要不要保留場次。控制執行緒用；不是執行緒安全的。
+   * 多連線活著＝原本的規則（不設上限，順便把 PING 寬限的起點清掉）。只有 PING 在進來＝從第一次算起最長 k_ctrl_ping_grace。
+   * 兩者都不成立＝stop。控制連線收到任何東西（client 重連成功或 ENet 恢復）時呼叫 reset()。
+   */
+  class ctrl_loss_grace_t {
+  public:
+    ctrl_keep_e step(bool links_alive, bool pings_arriving, steady::time_point now) {
+      if (links_alive) {
+        started_ = false;
+        return ctrl_keep_e::links;
+      }
+      if (!pings_arriving) {
+        return ctrl_keep_e::stop;
+      }
+      if (!started_) {
+        started_ = true;
+        since_ = now;
+      }
+      // 時間倒退：當成剛開始
+      if (now > since_ && now - since_ >= k_ctrl_ping_grace) {
+        return ctrl_keep_e::stop;
+      }
+      return ctrl_keep_e::pings;
+    }
+
+    void reset() {
+      started_ = false;
+    }
+
+    bool started() const {
+      return started_;
+    }
+
+    /// 這一段靠 PING 撐了多久（started() 為 false 時是 0）
+    long long elapsed_ms(steady::time_point now) const {
+      return started_ && now > since_ ? std::chrono::duration_cast<std::chrono::milliseconds>(now - since_).count() : 0;
+    }
+
+  private:
+    bool started_ = false;
+    steady::time_point since_ {};
   };
 
   /// 一次送出算不算卡住

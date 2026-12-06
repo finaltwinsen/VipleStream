@@ -201,13 +201,22 @@ static bool vrLinksAlive(void) {
     if (nLinks <= 0) {
         return false;  // 平常的單一路徑場次：不讀時鐘
     }
-    return sgLinksAlive(multilink, nLinks, vrmlAnyAlive() != 0,
-                        sgVideoRecent(videoStreamLastRxMs(), (uint32_t)PltGetMillis(), SG_VIDEO_ALIVE_MS));
+    // §CTRL-LINKS-STALE（2026-12-06）：每一條連線都 15 秒以上沒有 PONG 時，影像封包不再算數（多半是 host 出口佇列裡的舊封包）
+    const bool anyConfirmed = vrmlAnyAlive() != 0;
+    return sgLinksAlive(multilink, nLinks, anyConfirmed,
+                        sgVideoRecent(videoStreamLastRxMs(), (uint32_t)PltGetMillis(), SG_VIDEO_ALIVE_MS),
+                        anyConfirmed ? 0 : vrmlLinksQuietMs());
 }
 
 // 壓住 connectionTerminated、改進 ENet 重連的條件：QUIC 可當控制通道，或多連線還活著
 static bool controlGraceAvailable(void) {
     return quicControlFallbackAvailable() || vrLinksAlive();
+}
+
+// §Q-ENET-GRACE 的 log 用：這一次撐住場次的是哪一種傳輸。2.0.441 實測平面多連線場次（沒有 QUIC）也印成
+// 「QUIC transport alive」，判讀時會以為 QUIC 有開
+static const char* controlGraceReason(void) {
+    return quicControlFallbackAvailable() ? "QUIC transport alive" : "multi-link alive (PONG or video in the last second)";
 }
 
 // ENet 以外還有傳輸活著（重連迴圈用它決定要不要繼續等）
@@ -2870,6 +2879,9 @@ static void controlReceiveThreadFunc(void* context) {
     memcpy(&enetPeerAddr, &RemoteAddr, sizeof(enetPeerAddr));
     uint64_t ctrlRouteCheckMs = 0;
     int ctrlRouteFails = 0;
+    uint64_t ctrlStaleCheckMs = 0;  // §CTRL-STALE-ENET：上一次檢查
+    uint64_t ctrlStaleLastMs = 0;   // §CTRL-STALE-ENET：上一次因此重連（0＝還沒有）
+    uint64_t ctrlLagSinceMs = 0;    // §CTRL-LAG-ENET：連線正常而 ENet RTT 膨脹開始的時刻（0＝沒有）
     // §CTRL-LINK-LOCAL：控制連線實際綁的本機位址（重連時指定了另一張網卡之後才有值；沒有值＝OS 路由選的那一張）
     struct sockaddr_storage ctrlLocal;
     bool ctrlLocalValid = false;
@@ -3020,6 +3032,43 @@ enet_main_loop:
                 goto enet_reconnect_wait;
             }
         }
+        // §CTRL-STALE-ENET（2026-12-06）：多連線場次、沒有 QUIC，每一條連線 12 秒以上沒有 PONG，ENet 的 RTT 又膨脹到 5 秒以上
+        // ＝ENet 只是被 host 出口佇列裡遲到的舊 ACK 撐著（每個 ACK 都讓 10 秒逾時重新起算）。主動走重連：host 還在就接回來，
+        // 不在的話重連迴圈依存活判斷結束場次（§CTRL-LINKS-STALE 讓遲到的舊影像封包不再算活著）。每秒看一次，兩次之間至少隔 15 秒
+        if (err == 0 && !disconnectPending && !ConnectionInterrupted && vrmlLinkCount() > 0 &&
+                PltGetMillis() - ctrlStaleCheckMs >= 1000) {
+            const bool mlSession = (VrFlags & VIPLE_VR_SF_ENABLED) != 0 || StreamConfig.flatMultilink != 0;
+            const int pongQuietMs = vrmlLinksQuietMs();
+            ctrlStaleCheckMs = PltGetMillis();
+            if ((ctrlStaleLastMs == 0 || ctrlStaleCheckMs - ctrlStaleLastMs >= 15000) &&
+                    sgCtrlEnetStale(mlSession, quicIsConnected(), pongQuietMs, enetRttValid != 0, enetRttSnap)) {
+                Limelog("[VIPLE-CTRL-STALE] control connection looks stale: no link has answered for %d ms and the ENet RTT is %u ms "
+                        "(late ACKs only) - reconnecting the control connection now\n",
+                        pongQuietMs, (unsigned int)enetRttSnap);
+                ctrlStaleLastMs = ctrlStaleCheckMs;
+                enetReconnectPending = 1;
+                goto enet_reconnect_wait;
+            }
+            // §CTRL-LAG-ENET：連線都有回應、ENet RTT 卻一直膨脹＝host 已經丟掉這條控制連線，主動重連讓它接手
+            if (sgCtrlEnetLagging(mlSession, quicIsConnected(), pongQuietMs, enetRttValid != 0, enetRttSnap)) {
+                if (ctrlLagSinceMs == 0) {
+                    ctrlLagSinceMs = ctrlStaleCheckMs;
+                }
+                else if (ctrlStaleCheckMs - ctrlLagSinceMs >= SG_CTRL_LAG_HOLD_MS &&
+                         (ctrlStaleLastMs == 0 || ctrlStaleCheckMs - ctrlStaleLastMs >= 15000)) {
+                    Limelog("[VIPLE-CTRL-STALE] control connection lagging: links answer (quiet %d ms) but the ENet RTT has been %u ms "
+                            "for %llu ms - the host has likely dropped it; reconnecting the control connection now\n",
+                            pongQuietMs, (unsigned int)enetRttSnap, (unsigned long long)(ctrlStaleCheckMs - ctrlLagSinceMs));
+                    ctrlStaleLastMs = ctrlStaleCheckMs;
+                    ctrlLagSinceMs = 0;
+                    enetReconnectPending = 1;
+                    goto enet_reconnect_wait;
+                }
+            }
+            else {
+                ctrlLagSinceMs = 0;
+            }
+        }
         if (healthLogNow) {
             if (healthState == ENET_PEER_STATE_CONNECTED) {
                 Limelog("[VIPLE-MPQUIC] §M01-C ENet healthy rtt=%u var=%u inTransit=%u "
@@ -3066,7 +3115,7 @@ enet_main_loop:
                         // §Q-REMOTE Fix R.3：failover 或 QUIC 健康都壓制；§VR-LINK-GRACE：多連線活著也壓制
                         if (controlGraceAvailable()) {
                             Limelog("[VIPLE-MPQUIC] §Q-ENET-GRACE: ENet timeout while "
-                                    "QUIC transport alive — suppressing connectionTerminated\n");
+                                    "%s — suppressing connectionTerminated\n", controlGraceReason());
                             enetReconnectPending = 1;
                             goto enet_reconnect_wait;
                         }
@@ -3123,8 +3172,8 @@ enet_main_loop:
                 !ConnectionInterrupted &&
                 !PltIsThreadInterrupted(&controlReceiveThread)) {
                 Limelog("[VIPLE-MPQUIC] §Q-ENET-GRACE: control stream "
-                        "connection failed (%d) while QUIC transport alive — "
-                        "suppressing connectionTerminated\n", err);
+                        "connection failed (%d) while %s — "
+                        "suppressing connectionTerminated\n", err, controlGraceReason());
                 enetReconnectPending = 1;
                 goto enet_reconnect_wait;
             }
@@ -3411,8 +3460,8 @@ enet_main_loop:
             // §Q-REMOTE Fix R.3：failover 或 QUIC 健康都壓制；§VR-LINK-GRACE：多連線活著也壓制
             if (controlGraceAvailable()) {
                 Limelog("[VIPLE-MPQUIC] §Q-ENET-GRACE: ENet disconnected while "
-                        "QUIC transport alive — suppressing connectionTerminated. "
-                        "Stream continues over QUIC (ENet reconnect pending)\n");
+                        "%s — suppressing connectionTerminated. "
+                        "Stream continues (ENet reconnect pending)\n", controlGraceReason());
                 enetReconnectPending = 1;
                 goto enet_reconnect_wait;
             }
@@ -3525,8 +3574,10 @@ enet_reconnect_wait:
                     quicDeadSinceMs = nowMs;
                 }
                 if (nowMs - quicDeadSinceMs >= 2000) {
-                    Limelog("[VIPLE-MPQUIC] §M01-C: QUIC transport dead while ENet down "
+                    // §CTRL-LINKS-STALE：多連線場次也走這裡（原本一律印成 QUIC），附上連線多久沒有 PONG
+                    Limelog("[VIPLE-MPQUIC] §M01-C: no other transport alive (QUIC %s, links quiet %d ms) while ENet down "
                             "— terminating (ENet down %llu ms, attempts=%d rejects=%d)\n",
+                            quicIsConnected() ? "up" : "down", vrmlLinksQuietMs(),
                             (unsigned long long)(nowMs - waitStartMs), attempts, rejects);
                     ListenerCallbacks.connectionTerminated(ML_ERROR_CONTROL_STREAM_DISCONNECT);
                     return;

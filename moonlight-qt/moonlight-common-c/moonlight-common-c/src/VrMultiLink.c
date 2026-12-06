@@ -2537,6 +2537,32 @@ int vrmlLinkQuietMsByLocal(const struct sockaddr_storage* local) {
     return -1;
 }
 
+// §CTRL-LINKS-STALE／§CTRL-STALE-ENET（2026-12-06）：所有連線裡最近一次 PONG 距今多久（毫秒，封頂 60000）。
+// 沒有任何一條收過 PONG（或沒有連線）回 -1。
+int vrmlLinksQuietMs(void) {
+    const uint64_t nowMs = PltGetMillis();
+    const int nLinks = linkCount;
+    int best = -1;
+    VRML_ACQUIRE_FENCE();
+    for (int i = 0; i < nLinks; i++) {
+        uint64_t t;
+        int q;
+        if (!links[i].ready || links[i].ifGone) {
+            continue;
+        }
+        VRML_ACQUIRE_FENCE();
+        t = links[i].lastPongMs;
+        if (t == 0) {
+            continue;
+        }
+        q = t >= nowMs ? 0 : (nowMs - t > 60000 ? 60000 : (int)(nowMs - t));
+        if (best < 0 || q < best) {
+            best = q;
+        }
+    }
+    return best;
+}
+
 int vrmlLocalIsDedicated(const struct sockaddr_storage* local) {
     if (local == NULL || local->ss_family != AF_INET) {
         return 0;
@@ -3298,6 +3324,7 @@ int vrmlAnyAlive(void) { return 0; }
 int vrmlOtherAliveServer(const struct sockaddr_storage* exclude, struct sockaddr_storage* out) { (void)exclude; (void)out; return 0; }
 int vrmlServerAddrState(const struct sockaddr_storage* addr) { (void)addr; return -1; }
 int vrmlLinkQuietMsByLocal(const struct sockaddr_storage* local) { (void)local; return -1; }
+int vrmlLinksQuietMs(void) { return -1; }
 int vrmlLocalIsDedicated(const struct sockaddr_storage* local) { (void)local; return 0; }
 int vrmlDedicatedConfirmed(void) { return 0; }
 int vrmlPickOtherAlive(const struct sockaddr_storage* excludeLocal, struct sockaddr_storage* serverOut,

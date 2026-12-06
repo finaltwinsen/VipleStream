@@ -169,6 +169,69 @@ TEST(BcastGuardHold, PingsStopMidHold) {
   EXPECT_EQ(h2.step(false, true, t0 + 1s + bg::k_links_grace_silent + 100ms).route, bg::route_e::drop);
 }
 
+// §CTRL-PING-GRACE：多連線活著＝原本的規則（不設上限）；PING 還在進來＝最多 k_ctrl_ping_grace；都沒有＝stop
+TEST(CtrlLossGrace, LinksAliveIsUnbounded) {
+  bg::ctrl_loss_grace_t g;
+  EXPECT_EQ(g.step(true, false, t0), bg::ctrl_keep_e::links);
+  EXPECT_EQ(g.step(true, true, t0 + 600s), bg::ctrl_keep_e::links);
+  EXPECT_FALSE(g.started());
+}
+
+TEST(CtrlLossGrace, NothingArrivingStops) {
+  bg::ctrl_loss_grace_t g;
+  EXPECT_EQ(g.step(false, false, t0), bg::ctrl_keep_e::stop);
+  EXPECT_FALSE(g.started());
+}
+
+// 2.0.441 B6s：限速 10 秒、host 的 ENet 5.5 秒逾時。PING 一直進來 → 保留到上限為止
+TEST(CtrlLossGrace, PingsArrivingBounded) {
+  bg::ctrl_loss_grace_t g;
+  EXPECT_EQ(g.step(false, true, t0), bg::ctrl_keep_e::pings);
+  EXPECT_TRUE(g.started());
+  EXPECT_EQ(g.step(false, true, t0 + 5s), bg::ctrl_keep_e::pings);
+  EXPECT_EQ(g.elapsed_ms(t0 + 5s), 5000);
+  EXPECT_EQ(g.step(false, true, t0 + bg::k_ctrl_ping_grace - 1ms), bg::ctrl_keep_e::pings);
+  EXPECT_EQ(g.step(false, true, t0 + bg::k_ctrl_ping_grace), bg::ctrl_keep_e::stop);
+  EXPECT_EQ(g.step(false, true, t0 + bg::k_ctrl_ping_grace + 10s), bg::ctrl_keep_e::stop);  // 不會重新起算
+}
+
+// PING 中途停了：馬上 stop（client 真的離開時不多佔用）
+TEST(CtrlLossGrace, PingsStopEndsImmediately) {
+  bg::ctrl_loss_grace_t g;
+  EXPECT_EQ(g.step(false, true, t0), bg::ctrl_keep_e::pings);
+  EXPECT_EQ(g.step(false, false, t0 + 2s), bg::ctrl_keep_e::stop);
+}
+
+// 多連線恢復過（限速解除、等 client 重連控制連線）之後又不可用：PING 寬限從頭算；reset() 也從頭算
+TEST(CtrlLossGrace, LinksBackRestartsWindow) {
+  bg::ctrl_loss_grace_t g;
+  g.step(false, true, t0);
+  EXPECT_EQ(g.step(true, true, t0 + 15s), bg::ctrl_keep_e::links);
+  EXPECT_FALSE(g.started());
+  EXPECT_EQ(g.step(false, true, t0 + 30s), bg::ctrl_keep_e::pings);
+  EXPECT_EQ(g.step(false, true, t0 + 30s + bg::k_ctrl_ping_grace - 1ms), bg::ctrl_keep_e::pings);
+
+  bg::ctrl_loss_grace_t h;
+  h.step(false, true, t0);
+  h.reset();
+  EXPECT_EQ(h.step(false, true, t0 + bg::k_ctrl_ping_grace + 1s), bg::ctrl_keep_e::pings);
+}
+
+// 時間倒退：當成剛開始，不會提早結束；elapsed 不為負
+TEST(CtrlLossGrace, ClockRewind) {
+  bg::ctrl_loss_grace_t g;
+  g.step(false, true, t0 + 100s);
+  EXPECT_EQ(g.step(false, true, t0 + 50s), bg::ctrl_keep_e::pings);
+  EXPECT_EQ(g.elapsed_ms(t0 + 50s), 0);
+}
+
+// 上限要比 client 的控制連線重連能接回來的時間長，又不能無限：client 的 ENet 逾時 10 秒＋重連
+TEST(CtrlLossGrace, Constants) {
+  EXPECT_GE(bg::k_ctrl_ping_grace, 15s);
+  EXPECT_LE(bg::k_ctrl_ping_grace, 30s);
+  EXPECT_LE(bg::k_ctrl_ping_grace_step, 1s);
+}
+
 TEST(BcastGuardStall, Threshold) {
   EXPECT_FALSE(bg::is_stall(99ms));
   EXPECT_TRUE(bg::is_stall(100ms));

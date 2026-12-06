@@ -1,7 +1,9 @@
 // VipleStream：場次存活與輸入座標的幾個小判斷，寫成不碰全域狀態的 inline 函式，
 // 讓 ControlStream.c／VideoStream.c／InputStream.c 與離線測試（tests/stream_guards/）用同一份。
 //
-//   §CTRL-ALIVE-VIDEO     多連線的存活判斷加計「最近收到影像封包」
+//   §CTRL-ALIVE-VIDEO     多連線的存活判斷加計「最近收到影像封包」（§CTRL-LINKS-STALE：PONG 斷太久就不算）
+//   §CTRL-STALE-ENET      控制連線只靠遲到的舊 ACK 撐著：主動重連
+//   §RTT-LINK-MIN         2D 復原用的 RTT 取 ENet 與多連線 PONG 較小者
 //   §CTRL-RECONNECT-DROP  控制連線重連期間，送不出去的 IDR／RFI／LTR ACK 丟掉，不結束整場
 //   §FIRST-FRAME-STALL    第一張完整畫面之前影像就停住：逾時結束
 //   §MOUSE-ABS-EDGE       LiSendMouseMoveAsMousePositionEvent 的存入與還原用同一個寬
@@ -36,10 +38,59 @@ static inline bool sgVideoRecent(uint32_t lastRxMs, uint32_t nowMs, uint32_t win
     return age < windowMs;
 }
 
+// §CTRL-LINKS-STALE（2026-12-06）：只靠「最近收過影像封包」撐著的上限。每一條連線都這麼久沒有 PONG（host 完全沒有回應）時，
+// 還在到的影像多半是 host 出口佇列裡的舊封包（2.0.441 實測：host 出口限速 0.1 Mbps、host 已結束場次，舊封包又滴了 50 秒），
+// 不再當成活著。PONG 掉一兩秒（§CTRL-ALIVE-VIDEO 要處理的情況）遠短於這個值。
+#define SG_LINKS_VIDEO_ONLY_MAX_MS 15000u
+
 // 多連線「還活著」：這一場有開多連線、有連線，而且（有一條最近收過 PONG，或最近收過影像封包）。
 // 只看 PONG 時，PONG 連掉幾個（1 秒）就被當成全斷，影像其實還在到。
-static inline bool sgLinksAlive(bool multilinkSession, int linkCount, bool anyConfirmed, bool videoRecent) {
-    return multilinkSession && linkCount > 0 && (anyConfirmed || videoRecent);
+// pongQuietMs：所有連線裡最近一次 PONG 距今多久（vrmlLinksQuietMs；-1＝沒有連線收過 PONG，不設上限）。
+// 達到 SG_LINKS_VIDEO_ONLY_MAX_MS 時影像封包不再算數（§CTRL-LINKS-STALE）。
+static inline bool sgLinksAlive(bool multilinkSession, int linkCount, bool anyConfirmed, bool videoRecent,
+                                int pongQuietMs) {
+    if (!multilinkSession || linkCount <= 0) {
+        return false;
+    }
+    if (anyConfirmed) {
+        return true;
+    }
+    return videoRecent && (pongQuietMs < 0 || (uint32_t)pongQuietMs < SG_LINKS_VIDEO_ONLY_MAX_MS);
+}
+
+// §CTRL-STALE-ENET（2026-12-06）：控制連線（ENet）看起來還連著，其實只是被 host 出口佇列裡遲到的舊 ACK 撐著——ENet 收到任何 ACK
+// 都會把逾時重新起算，舊 ACK 每幾秒滴一個，10 秒逾時就永遠不會到（2.0.441 實測 host 已結束場次，client 卡 40 秒才發現）。
+// 條件：多連線場次、沒有 QUIC、每一條連線都 SG_CTRL_STALE_PONG_MS 以上沒有 PONG、ENet 的平滑 RTT 已經膨脹到
+// SG_CTRL_STALE_ENET_RTT_MS 以上。成立就主動走既有的控制連線重連（host 還在就重連成功；不在的話重連迴圈依存活判斷結束場次）。
+// 只有 PONG 斷、ENet 正常（RTT 小）時不動。
+#define SG_CTRL_STALE_PONG_MS     12000u
+#define SG_CTRL_STALE_ENET_RTT_MS 5000u
+
+static inline bool sgCtrlEnetStale(bool multilinkSession, bool quicAlive, int pongQuietMs, bool enetRttValid,
+                                   uint32_t enetRttMs) {
+    return multilinkSession && !quicAlive && pongQuietMs >= 0 && (uint32_t)pongQuietMs >= SG_CTRL_STALE_PONG_MS &&
+           enetRttValid && enetRttMs >= SG_CTRL_STALE_ENET_RTT_MS;
+}
+
+// §CTRL-LAG-ENET（2026-12-06，2.0.442 實機 B6s）：連線的 PONG 都正常、ENet 的 RTT 卻停在幾十秒＝host 已經把這條控制連線
+// 丟掉（host 印 control ping timeout suppressed），client 的 ENet 只被遲到的舊 ACK 撐著、遲遲不判逾時，控制連線 37 秒不通。
+// 這個樣子持續 SG_CTRL_LAG_HOLD_MS 就主動重連（連線活著，host 的 §CTRL-TAKEOVER 會讓新連線接手）。
+#define SG_CTRL_LAG_PONG_MS   2000u
+#define SG_CTRL_LAG_HOLD_MS   8000u
+static inline bool sgCtrlEnetLagging(bool multilinkSession, bool quicAlive, int pongQuietMs, bool enetRttValid,
+                                     uint32_t enetRttMs) {
+    return multilinkSession && !quicAlive && pongQuietMs >= 0 && (uint32_t)pongQuietMs < SG_CTRL_LAG_PONG_MS &&
+           enetRttValid && enetRttMs >= SG_CTRL_STALE_ENET_RTT_MS;
+}
+
+// §RTT-LINK-MIN（2026-12-06）：2D 復原（IDR 重試、凍結 watchdog）用的往返時間。ENet 的平滑 RTT 在出口被掐過之後會被遲到的舊 ACK
+// 拖住好幾十秒（2.0.441 實測限速解除後還停在 10 秒，連線的 PONG 早就回到 1 ms），凍結門檻因此被拉到 8 秒。多連線有已確認的
+// PONG RTT 時取兩者較小的那個；沒有（linkRttMs < 0）就照舊用 ENet。
+static inline uint32_t sgRecoveryRttMin(uint32_t enetRttMs, int linkRttMs) {
+    if (linkRttMs >= 0 && (uint32_t)linkRttMs < enetRttMs) {
+        return (uint32_t)linkRttMs;
+    }
+    return enetRttMs;
 }
 
 // ── §CTRL-RECONNECT-DROP ──

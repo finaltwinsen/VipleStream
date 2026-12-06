@@ -1,5 +1,6 @@
 #include "Limelight-internal.h"
 #include "VrMultiLink.h"
+#include "StreamGuards.h"
 
 #ifdef VIPLE_MPQUIC
 #include "QuicTransport.h"
@@ -102,8 +103,12 @@ const char* vipleRecoveryRtt(uint64_t nowMs, uint32_t* rttMs) {
     int linkRtt;
 
     if (LiGetEstimatedRttInfo(rttMs, NULL)) {
+        // §RTT-LINK-MIN（2026-12-06）：ENet 的平滑 RTT 會被出口被掐過之後遲到的舊 ACK 拖住幾十秒，多連線有已確認的
+        // PONG RTT 時取較小的那個（StreamGuards.h）
+        const uint32_t enetRtt = *rttMs;
+        *rttMs = sgRecoveryRttMin(enetRtt, vrmlCtrlRttMsAt(nowMs));
         idrRetryLastRttMs = *rttMs > 0 ? *rttMs : 1;
-        return "enet";
+        return *rttMs < enetRtt ? "link" : "enet";
     }
     linkRtt = vrmlCtrlRttMsAt(nowMs);
     if (linkRtt >= 0) {
