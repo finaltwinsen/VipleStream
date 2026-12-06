@@ -1,6 +1,7 @@
 #include "xrshell.h"
 
 #include "vrlauncher.h"
+#include "hostactionflow.h"  // §VR-HOST-ACTION（dev 腳本 hostaction）
 
 #include "gui/sdlgamepadkeynavigation.h"
 
@@ -915,7 +916,7 @@ void XrShell::runTest()
 {
     // dev 腳本："秒:指令[:參數…];…"，秒數從 start() 起算，依序執行。指令：
     //   move:x:y  click:x:y  rclick:x:y（面板像素座標）、wheel:量（120＝一格，正＝往上）、type:文字、key:vk（十六進位）、
-    //   back、pbutton:n（影片模式的手把按鍵）、dump:png、quit
+    //   back、pbutton:n（影片模式的手把按鍵）、dump:png、hostaction:遊戲名稱（§VR-HOST-ACTION 提示面板）、quit
     const double elapsed = static_cast<double>(QDateTime::currentMSecsSinceEpoch() - m_StartMs) / 1000.0;
     if (m_Config.dumpSec > 0 && elapsed >= m_Config.dumpSec) {
         const bool ok = !m_Last.isNull() && shellDumpImage(m_Last).save(m_Config.dumpPath, "PNG");
@@ -970,6 +971,11 @@ void XrShell::runTest()
             renderFrame();  // §PERF-1113：dev 截圖不看閘控
             const bool ok = !m_Last.isNull() && shellDumpImage(m_Last).save(a.mid(2).join(QLatin1Char(':')), "PNG");
             SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-SHELL] dev dump %s", ok ? "ok" : "FAILED");
+        }
+        else if (cmd == QLatin1String("hostaction")) {
+            // §VR-HOST-ACTION（dev）：假裝 VR 串流剛被主機上的 Steam 對話框擋下，驗提示面板與倒數。沒有主機位址，
+            // 倒數完開桌面會失敗、面板換成「還在等」那一版
+            HostActionFlow::get()->begin(a.mid(2).join(QLatin1Char(':')), VrHostHold::Target());
         }
         else if (cmd == QLatin1String("quit")) {
             QCoreApplication::quit();

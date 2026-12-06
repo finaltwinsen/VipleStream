@@ -13,6 +13,7 @@ import SdlGamepadKeyNavigation 1.0
 import VrLauncher 1.0
 import VrNetBench 1.0
 import LogDrop 1.0
+import HostActionFlow 1.0
 
 // §VR-SHELL（2026-10-20）：主畫面的內容（工具列、StackView、對話框）。外殼有兩種：平面視窗 main.qml（ApplicationWindow）
 // 與頭盔 VR 介面 VrShell.qml（離屏畫進 XR 面板，backend/xrshell.cpp）。兩個外殼的根物件都叫 window，都提供 theme、
@@ -879,6 +880,71 @@ Page {
                 color: "#C8CBB8"
                 text: qsTr("The headset switches to the stream when it is ready. This can take a few seconds.") + "\n\n" +
                       qsTr("Tip:") + " " + qsTr("To end the stream, hold A+X+trigger+grip on the VR controller")
+            }
+        }
+    }
+
+    // §VR-HOST-ACTION（2026-12-07）：VR 串流被主機上的 Steam 對話框（授權合約等）擋下。倒數 3 秒後自動開這台主機的桌面，
+    // 讓使用者用雷射指標處理；處理完自動回 VR（流程在 backend/hostactionflow.cpp）。桌面串流結束了 Steam 還在等時也用這一頁，
+    // 改給「再開一次桌面」。「取消」＝請主機放棄這次啟動、回 App 清單。蓋住整頁、吃掉點擊，不會誤點到後面的遊戲
+    Rectangle {
+        id: hostActionOverlay
+        parent: appContent
+        z: 1001
+        anchors.fill: parent
+        readonly property bool prompting: HostActionFlow.stage === 1
+        readonly property bool stillWaiting: HostActionFlow.stage === 3
+        visible: prompting || stillWaiting
+        color: "#F00D0F0B"
+
+        MouseArea {
+            anchors.fill: parent
+            hoverEnabled: true
+            acceptedButtons: Qt.AllButtons
+            onClicked: {/* swallow */}
+            onWheel: function(wheel) { wheel.accepted = true }
+        }
+
+        Column {
+            anchors.centerIn: parent
+            width: parent.width - 160
+            spacing: 28
+
+            Label {
+                textFormat: Text.PlainText  // 遊戲名稱來自主機的清單，不當成 HTML
+                width: parent.width
+                horizontalAlignment: Text.AlignHCenter
+                wrapMode: Text.Wrap
+                font.pointSize: 26
+                font.bold: true
+                color: "#D4FF3A"
+                text: qsTr("Steam on the host is waiting for you: %1 (%2)")
+                          .arg(HostActionFlow.appName).arg(HostActionFlow.taskText)
+            }
+            Label {
+                width: parent.width
+                horizontalAlignment: Text.AlignHCenter
+                wrapMode: Text.Wrap
+                font.pointSize: 18
+                color: "#C8CBB8"
+                text: hostActionOverlay.stillWaiting
+                      ? qsTr("Steam is still waiting. Open the host desktop again to answer it with the laser pointer, or cancel.")
+                      : qsTr("Opening the host desktop in %1 s so you can answer it with the laser pointer. VR comes back automatically when you are done.").arg(HostActionFlow.countdown)
+            }
+            Row {
+                anchors.horizontalCenter: parent.horizontalCenter
+                spacing: 40
+
+                Button {
+                    text: hostActionOverlay.stillWaiting ? qsTr("Open the host desktop") : qsTr("Open now")
+                    font.pointSize: 18
+                    onClicked: HostActionFlow.openDesktopNow()
+                }
+                Button {
+                    text: qsTr("Cancel")
+                    font.pointSize: 18
+                    onClicked: HostActionFlow.cancel()
+                }
             }
         }
     }

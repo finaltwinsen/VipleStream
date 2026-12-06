@@ -31,6 +31,9 @@ public:
     // --takeover（§VR-LAUNCHER）：主機被其他裝置佔用時照樣開 session（Session 帶 takeover），
     // 不走「先結束別的 app」的確認
     void setTakeover(bool takeover);
+    // --vr-host-action（§VR-HOST-ACTION）：主機在 HOLD（等 Steam 對話框）時回報的執行中 app 是那款 VR 遊戲，
+    // 開桌面、回頭重開 VR 都不能被「先結束別的 app」擋下。只略過 client 端的檢查，不帶 takeover（主機自己放行）
+    void setIgnoreRunningApp(bool ignore);
 
 signals:
     void searchingComputer();

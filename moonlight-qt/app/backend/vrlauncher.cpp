@@ -4,6 +4,7 @@
 #include "streaming/session.h"        // §FRAME-HOTSPOT-EARLY：readVrHotspotCreds
 
 #include "sfenv.h"
+#include "hostactionflow.h"  // §VR-HOST-ACTION
 #include "vrchildend.h"
 #include "vrpreflightcheck.h"
 
@@ -280,8 +281,52 @@ VrLauncher::VrLauncher(QObject* parent)
         m_PendingAddress.clear();
         m_PendingApp.clear();
         m_PendingTakeover = false;
+        m_NextVrHostAction = false;
         setLaunching(false, QString(), "preflight cancelled");
     });
+    // §VR-HOST-ACTION：主機上的 Steam 在等使用者時，流程要我們開桌面、處理完重開 VR
+    connect(HostActionFlow::get(), &HostActionFlow::desktopRequested, this, &VrLauncher::hostActionOpenDesktop);
+    connect(HostActionFlow::get(), &HostActionFlow::vrRequested, this, &VrLauncher::hostActionRelaunchVr);
+}
+
+void VrLauncher::hostActionOpenDesktop()
+{
+    HostActionFlow* flow = HostActionFlow::get();
+    // 桌面串流只在 VR 介面裡開（XR 虛擬螢幕）；主機是剛才那場 VR 串流的那一台
+    if (!s_ChildHook || running() || m_LastVrAddress.isEmpty()) {
+        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VR-HOLD] cannot open the host desktop (shell=%d running=%d host=%d)",
+                    s_ChildHook ? 1 : 0, running() ? 1 : 0, m_LastVrAddress.isEmpty() ? 0 : 1);
+        flow->desktopFailed();
+        return;
+    }
+    const QString desktopApp = QStringLiteral("Desktop");
+    const QStringList args{QStringLiteral("stream"), QStringLiteral("--display-target"), QStringLiteral("xr-desktop"),
+                           QStringLiteral("--vr-host-action"), QStringLiteral("--xr-handback"), QStringLiteral("--"),
+                           m_LastVrAddress, desktopApp};
+    m_ChildIsPlayer = false;
+    m_ChildIsDesktop = true;
+    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VR-HOLD] launching the host desktop so the user can answer Steam");
+    if (!startChild(args, QStringLiteral("desktop stream (host action)"))) {
+        flow->desktopFailed();
+        return;
+    }
+    m_ChildIsHostActionDesktop = true;
+    setLaunching(true, desktopApp, "host-action desktop stream started");
+    flow->desktopStarted();
+}
+
+void VrLauncher::hostActionRelaunchVr(const QString& appName)
+{
+    // 和從 App 清單點 VR 遊戲同一條路（往返時間檢查、啟動中遮罩）；位址沿用剛才那一場
+    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VR-HOLD] the game is ready on the host - starting the VR stream again: app=\"%s\"",
+                qPrintable(logSafe(appName)));
+    setVrMode(true);
+    m_NextVrHostAction = true;
+    if (!launch(m_LastVrAddress, m_LastVrProbeHost, m_LastVrProbePort, appName, false)) {
+        m_NextVrHostAction = false;
+        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VR-HOLD] could not start the VR stream again");
+        emit finished(-1, tr(vrchildend::sourceText(vrchildend::Kind::VrStream, vrchildend::End::StartFailed)));
+    }
 }
 
 void VrLauncher::setLaunching(bool on, const QString& app, const char* why)
@@ -568,6 +613,12 @@ bool VrLauncher::launch(const QString& hostAddress, const QString& probeHost, in
     m_PendingAddress = hostAddress;
     m_PendingApp = appName;
     m_PendingTakeover = takeover;
+    // §VR-HOST-ACTION：這一場若被主機上的 Steam 對話框擋下，桌面與重開 VR 都對這台主機。HTTPS 位址是 AppModel::vrLaunchTarget()
+    // 剛設的（QML 開 VR 前一定先呼叫它）
+    m_LastVrAddress = hostAddress;
+    m_LastVrProbeHost = probeHost;
+    m_LastVrProbePort = probePort;
+    m_LastVrTarget = VrHostHold::target();
     // 夠快或量不到時 proceed() 幾乎立刻發出（沒有可以量的目標時就在這個呼叫裡），接著 preflightPassed() 開子行程。
     // 先設 launching：begin() 可能在這個呼叫裡就開了子行程，之後的取消／丟棄會把它清掉
     setLaunching(true, appName, "VR stream requested");
@@ -601,6 +652,7 @@ void VrLauncher::preflightPassed()
     if (!m_VrMode || running() || hostAddress.isEmpty() || appName.isEmpty()) {
         SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
                     "[VIPLE-VR-LAUNCHER] preflight: launch dropped (no longer in VR mode, or a stream is already running)");
+        m_NextVrHostAction = false;
         setLaunching(false, QString(), "launch dropped");
         return;
     }
@@ -693,9 +745,15 @@ bool VrLauncher::startProcess(const QString& hostAddress, const QString& appName
     if (s_ChildHook) {
         args << QStringLiteral("--xr-handback");  // §VR-SHELL
     }
+    if (m_NextVrHostAction) {
+        // §VR-HOST-ACTION：從 HOLD 回 VR。主機回報的執行中 app 可能是桌面，client 端不要擋（主機認得這場 HOLD）
+        args << QStringLiteral("--vr-host-action");
+        m_NextVrHostAction = false;
+    }
     args << QStringLiteral("--") << hostAddress << appName;
     m_ChildIsPlayer = false;
     m_ChildIsDesktop = false;
+    m_LastVrApp = appName;  // §VR-HOST-ACTION
     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VR-LAUNCHER] launching VR stream: app=\"%s\"%s",
                 qPrintable(logSafe(appName)), takeover ? " (takeover)" : "");
     return startChild(args, QStringLiteral("VR stream"));
@@ -780,6 +838,8 @@ bool VrLauncher::startChild(const QStringList& args, const QString& what)
 
     m_StderrPartial.clear();
     m_LastError.clear();
+    m_ChildHostAction = false;
+    m_ChildIsHostActionDesktop = false;
 
     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VR-LAUNCHER] starting the %s process", qPrintable(what));
     // §VR-SHELL：告訴 VR 介面（它保留自己的 XR session，等子行程的接手）
@@ -839,6 +899,18 @@ void VrLauncher::onStderr()
             emit childXrState(st);
             continue;
         }
+        // §VR-HOST-ACTION：VR 子行程收到 code 24／為了 HOLD 開的桌面查到 ready（vrhosthold.h）
+        if (line == QLatin1String(VrHostHold::kChildHostActionMarker)) {
+            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VR-LAUNCHER] child: Steam on the host is waiting for the user");
+            m_ChildHostAction = true;
+            continue;
+        }
+        if (line == QLatin1String(VrHostHold::kChildReadyMarker)) {
+            if (m_ChildIsHostActionDesktop) {
+                HostActionFlow::get()->noteReady();
+            }
+            continue;
+        }
         const QString err = userFacingError(line);
         if (!err.isEmpty()) {
             m_LastError = err;
@@ -882,11 +954,31 @@ void VrLauncher::processEnded(int exitCode, QProcess::ExitStatus status)
             error = end == vrchildend::End::ErrorCode ? tr(text).arg(exitCode) : tr(text);
         }
     }
-    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VR-LAUNCHER] stream process finished exit=%d status=%d%s%s",
-                exitCode, static_cast<int>(status), error.isEmpty() ? "" : " error=", qPrintable(logSafe(error)));
+    // §VR-HOST-ACTION：VR 串流被主機上的 Steam 對話框擋下（子行程印了記號）：不是錯誤，改走「開主機桌面讓使用者處理」。
+    // 只在 VR 介面裡做（桌面要開 XR 虛擬螢幕子行程）；沒有介面時照原本顯示子行程的說明
+    const bool hostAction = !m_ChildIsPlayer && !m_ChildIsDesktop && m_ChildHostAction && s_ChildHook;
+    const bool hostActionDesktopEnded = m_ChildIsHostActionDesktop;
+    m_ChildHostAction = false;
+    m_ChildIsHostActionDesktop = false;
+    if (hostAction) {
+        error.clear();
+    }
+    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VR-LAUNCHER] stream process finished exit=%d status=%d%s%s%s",
+                exitCode, static_cast<int>(status), error.isEmpty() ? "" : " error=", qPrintable(logSafe(error)),
+                hostAction ? " (Steam on the host is waiting for the user)" : "");
     // §FRAME-HOTSPOT-PAUSE：子行程正常結束時自己會還原熱點；被強制結束或當掉的話在這裡補做
     FrameHotspot::recoverStale();
     setLaunching(false, QString(), "process ended");
     emit runningChanged();
     emit finished(exitCode, error);
+
+    // 流程的下一步放到下一輪事件：可能馬上又開子行程，這一次的結束要先整個處理完
+    if (hostAction) {
+        const QString app = m_LastVrApp;
+        const VrHostHold::Target target = m_LastVrTarget;
+        QTimer::singleShot(0, this, [app, target]() { HostActionFlow::get()->begin(app, target); });
+    }
+    else if (hostActionDesktopEnded) {
+        QTimer::singleShot(0, this, []() { HostActionFlow::get()->desktopEnded(); });
+    }
 }

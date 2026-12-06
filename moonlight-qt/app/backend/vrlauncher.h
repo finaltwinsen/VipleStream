@@ -7,6 +7,8 @@
 
 #include <functional>
 
+#include "vrhosthold.h"
+
 class VrPreflightCheck;
 
 // VipleStream 2.0 §VR-LAUNCHER（2026-10-04）：在 Steam Frame 上從收藏庫開 VipleStream 時，可以選「桌面模式」
@@ -199,6 +201,9 @@ private:
     void processEnded(int exitCode, QProcess::ExitStatus status);
     void preflightPassed();
     bool startProcess(const QString& hostAddress, const QString& appName, bool takeover);
+    // §VR-HOST-ACTION：HostActionFlow 要開主機桌面／重開 VR（backend/hostactionflow.h）
+    void hostActionOpenDesktop();
+    void hostActionRelaunchVr(const QString& appName);
     // 開子行程（VR 串流與影片模式共用）；what 只給 log
     bool startChild(const QStringList& args, const QString& what);
     // 影片模式的結束碼 → 給使用者看的錯誤（空＝正常結束）
@@ -218,6 +223,16 @@ private:
     // §REVIEW-1119：start() 失敗時 errorOccurred(FailedToStart) 是同步進來的。用來讓 startChild 回 false。
     bool m_StartFailed = false;
     QString m_LaunchingApp;
+
+    // §VR-HOST-ACTION：最近一次 VR 串流的主機（桌面與重開 VR 用）、子行程回報的記號
+    QString m_LastVrAddress;
+    QString m_LastVrProbeHost;
+    int m_LastVrProbePort = 0;
+    QString m_LastVrApp;
+    VrHostHold::Target m_LastVrTarget;
+    bool m_ChildHostAction = false;      // VR 子行程印了 kChildHostActionMarker
+    bool m_ChildIsHostActionDesktop = false;  // 目前（或剛結束）的子行程是為了 HOLD 開的桌面
+    bool m_NextVrHostAction = false;     // 下一個 VR 子行程帶 --vr-host-action（從 HOLD 回 VR）
 
     // §VR-PREFLIGHT：檢查通過之後要開的那一場
     VrPreflightCheck* m_Preflight = nullptr;

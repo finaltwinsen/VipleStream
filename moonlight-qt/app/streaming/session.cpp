@@ -17,6 +17,8 @@
 #include "backend/hidprobe.h"   // §HID-PROBE
 #include "backend/sfenv.h"      // §SF-ENV（M2a）
 #include "backend/logdrop.h"    // §LOGDROP
+#include "backend/vrhosthold.h" // §VR-HOST-ACTION
+#include <cstdio>
 #include <QCryptographicHash>
 #include <QRandomGenerator>
 #include <QJsonDocument>
@@ -1208,6 +1210,17 @@ void Session::handleVrMessage(const uint8_t* tlv, int length)
                     m_VrServerErrorHandled = true;
                     SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
                                  "[VIPLE-VR-SESSION] server could not start VR (code=%u) - ending the stream", st.code);
+                    // §VR-HOST-ACTION：Steam 在主機桌面跳了對話框（授權合約等），server 把這次啟動留著（HOLD）。
+                    // 頭盔 VR 介面開的子行程：先在 stderr 印記號（要在下面的 "Stream error:" 之前），介面看到就不當錯誤，
+                    // 改開主機桌面讓使用者處理。不是 VR 介面開的（命令列直接開）就只是一般的錯誤訊息
+                    if (st.code == VIPLE_VR_STATE_CODE_HOST_ACTION_REQUIRED) {
+                        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                                    "[VIPLE-VR-HOST-ACTION] Steam on the host is waiting for the user - ending the VR stream");
+                        if (VrHostHold::shellChild()) {
+                            fprintf(stderr, "%s\n", VrHostHold::kChildHostActionMarker);
+                            fflush(stderr);
+                        }
+                    }
                     emit displayLaunchError(vrServerErrorText(st.code));
                     SDL_Event quit = {};
                     quit.type = SDL_QUIT;
@@ -1459,6 +1472,10 @@ QString Session::vrServerErrorText(unsigned code) const
     case VIPLE_VR_STATE_CODE_HMD_TIMEOUT:
     case VIPLE_VR_STATE_CODE_STEAMVR_LAUNCH_FAILED:
         return tr("SteamVR on %1 did not start in time. Try again.").arg(host);
+    case VIPLE_VR_STATE_CODE_HOST_ACTION_REQUIRED:
+        // §VR-HOST-ACTION：平面視窗版不自動切桌面，只說明
+        return tr("Steam on %1 is waiting for you to respond to a dialog on the host (for example a license agreement). "
+                  "Respond to it on the host, then try again.").arg(host);
     default:
         return tr("%1 could not start VR (error %2).").arg(host).arg(code);
     }
@@ -4672,6 +4689,47 @@ void Session::xrRecenter()
     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-XR] recenter ignored: no XR session");
 }
 
+// ── §VR-HOST-ACTION（2026-12-07）──
+// VR 介面為了主機上的 Steam 對話框開的 XR 桌面（--vr-host-action）：每 2 秒查一次 /viplevrhold（背景執行緒），
+// 主迴圈每一輪來拿結果。結果放在檔案層級的 atomic：背景查詢回來時 Session 可能已經不在了
+namespace {
+std::atomic<int> s_HostHoldResult{-1};       // 最新一次查詢的 VrHostHold::State；-1＝沒有新結果
+std::atomic<bool> s_HostHoldInFlight{false};
+uint32_t s_HostHoldNextMs = 0;               // 以下都是主執行緒專用（子行程只跑一場，不必重設）
+int s_HostHoldLastState = -1;
+uint32_t s_HostHoldNextToastMs = 0;
+int s_HostHoldToastCount = 0;
+bool s_HostHoldReadySent = false;
+constexpr uint32_t kHostHoldPollMs = 2000;
+
+// 回傳剛拿到的結果（VrHostHold::State 的整數值），沒有新結果回 -1。到時間就再送一次查詢
+int hostHoldChildPoll(NvComputer* computer)
+{
+    const int got = s_HostHoldResult.exchange(-1, std::memory_order_acq_rel);
+    const uint32_t now = SDL_GetTicks();
+    if (computer != nullptr && !s_HostHoldInFlight.load(std::memory_order_acquire) &&
+            (s_HostHoldNextMs == 0 || SDL_TICKS_PASSED(now, s_HostHoldNextMs))) {
+        s_HostHoldNextMs = now + kHostHoldPollMs;
+        VrHostHold::Target target;
+        {
+            QReadLocker lock(&computer->lock);
+            target.address = computer->activeAddress;
+            target.httpsPort = computer->activeHttpsPort;
+            target.serverCert = computer->serverCert;
+        }
+        if (target.valid()) {
+            s_HostHoldInFlight.store(true, std::memory_order_release);
+            QThreadPool::globalInstance()->start([target]() {
+                const VrHostHold::Status st = VrHostHold::query(target, false);
+                s_HostHoldResult.store(static_cast<int>(st.state), std::memory_order_release);
+                s_HostHoldInFlight.store(false, std::memory_order_release);
+            });
+        }
+    }
+    return got;
+}
+}  // namespace
+
 // ── §XR-HOTKEYS／§XR-SCREEN-SIZE（2026-12-01）──
 // 使用者 12-01：「VR 做平面串流時，要可以調整虛擬螢幕尺寸，快捷鍵最好是 shift+ctrl+alt+"+" 跟 "-"」「將所有快捷鍵列在虛擬螢幕下方，
 // 要根據當時使用的輸入工具來切換快捷鍵種類」。
@@ -7183,6 +7241,45 @@ void Session::exec()
         }
         // §XR-HOTKEYS：XR 桌面的說明面板（輸入工具判斷、自動收起）。沒有事件時主迴圈最多 1 秒醒一次，夠用
         xrHelpTick();
+        // §VR-HOST-ACTION：頭盔 VR 介面為了主機上的 Steam 對話框開的 XR 桌面（--vr-host-action）。
+        // waiting＝提示使用者：開頭顯示 6 秒、之後每 30 秒再提醒 4 秒（提示跟著頭，一直掛著會擋到要點的對話框）；
+        // ready＝在 stderr 印記號通知 VR 介面、結束這一場，由介面對同一款遊戲重開 VR
+        if (VrHostHold::childMode() && m_Preferences->displayTarget == StreamingPreferences::DT_XR_DESKTOP) {
+            const int hs = hostHoldChildPoll(m_Computer);
+            const int waiting = static_cast<int>(VrHostHold::State::Waiting);
+            if (hs >= 0 && hs != s_HostHoldLastState) {
+                SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VR-HOLD] desktop: host hold is %s",
+                            VrHostHold::stateName(static_cast<VrHostHold::State>(hs)));
+                s_HostHoldLastState = hs;
+                if (hs == waiting) {
+                    s_HostHoldNextToastMs = SDL_GetTicks();  // 一進入 waiting 馬上顯示
+                }
+            }
+            if (s_HostHoldLastState == waiting && s_HostHoldNextToastMs != 0 &&
+                    SDL_TICKS_PASSED(SDL_GetTicks(), s_HostHoldNextToastMs)) {
+                const bool first = s_HostHoldToastCount++ == 0;
+#ifdef HAVE_OPENXR
+                if (m_XrContext != nullptr) {
+                    m_XrContext->showToast(tr("When you have answered Steam's dialog, VR comes back automatically. "
+                                              "To cancel, end this stream."),
+                                           first ? 6000 : 4000);
+                }
+#else
+                Q_UNUSED(first);
+#endif
+                s_HostHoldNextToastMs = SDL_GetTicks() + 30000;
+            }
+            if (hs == static_cast<int>(VrHostHold::State::Ready) && !s_HostHoldReadySent) {
+                s_HostHoldReadySent = true;
+                SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                            "[VIPLE-VR-HOLD] desktop: the game is ready on the host - ending the desktop stream to go back to VR");
+                fprintf(stderr, "%s\n", VrHostHold::kChildReadyMarker);
+                fflush(stderr);
+                SDL_Event quit = {};
+                quit.type = SDL_QUIT;
+                SDL_PushEvent(&quit);
+            }
+        }
         // §INPUT-STALL：從這裡起才是「在 SDL 事件泵裡」；迴圈開頭到這一行是 -3（loop-top）
         s_LoopPhase.store(-1);
 #if SDL_VERSION_ATLEAST(2, 0, 18) && !defined(STEAM_LINK)

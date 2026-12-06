@@ -92,6 +92,8 @@
 #include "settings/mappingmanager.h"
 #include "backend/hidprobe.h"   // §HID-PROBE
 #include "backend/vrlauncher.h"  // §VR-LAUNCHER
+#include "backend/vrhosthold.h"  // §VR-HOST-ACTION
+#include "backend/hostactionflow.h"
 #include "backend/vrnetbenchrunner.h"  // §VR-NETBENCH
 #include "backend/medialibrary.h"  // §VR-PLAYER
 #include "backend/videothumbs.h"  // §VR-PLAYER-THUMB
@@ -2358,6 +2360,14 @@ int main(int argc, char *argv[])
                                           return drop;
                                       });
 
+    // §VR-HOST-ACTION：頭盔 VR 介面的「主機上的 Steam 在等你處理」流程（狀態給提示面板）。C++ 擁有，VrLauncher 也用它
+    qmlRegisterSingletonType<HostActionFlow>("HostActionFlow", 1, 0, "HostActionFlow",
+                                             [](QQmlEngine*, QJSEngine*) -> QObject* {
+                                                 HostActionFlow* flow = HostActionFlow::get();
+                                                 QQmlEngine::setObjectOwnership(flow, QQmlEngine::CppOwnership);
+                                                 return flow;
+                                             });
+
     // §VIPLE-REPORT：問題回報（系統摘要、去識別網址、剪貼簿與測試攔截）
     qmlRegisterSingletonType<ProblemReporter>("ProblemReporter", 1, 0, "ProblemReporter",
                                               [](QQmlEngine*, QJSEngine*) -> QObject* {
@@ -2415,6 +2425,10 @@ int main(int argc, char *argv[])
             QString appName = streamParser.getAppName();
             auto launcher   = new CliStartStream::Launcher(host, appName, preferences, &app);
             launcher->setTakeover(streamParser.isTakeover());
+            // §VR-HOST-ACTION
+            launcher->setIgnoreRunningApp(streamParser.isVrHostAction());
+            VrHostHold::setChildMode(streamParser.isVrHostAction());
+            VrHostHold::setShellChild(streamParser.isXrHandBack());
 #ifdef HAVE_OPENXR
             XrContext::setHandBackOnShutdown(streamParser.isXrHandBack());  // §VR-SHELL
 #endif

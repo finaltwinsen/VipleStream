@@ -190,7 +190,7 @@ public:
         }
         NvApp app = m_Computer->appList[index];
         m_TimeoutTimer->stop();
-        if (isNotStreaming() || isStreamingApp(app) || m_Takeover) {
+        if (isNotStreaming() || isStreamingApp(app) || m_Takeover || m_IgnoreRunningApp) {
             m_State = StateStartSession;
             Session* session = new Session(m_Computer, app, m_Preferences, m_Takeover);
             emit q->sessionCreated(app.name, session);
@@ -240,6 +240,7 @@ public:
     State m_State;
     QTimer *m_TimeoutTimer;
     bool m_Takeover = false;
+    bool m_IgnoreRunningApp = false;  // §VR-HOST-ACTION
 };
 
 Launcher::Launcher(QString computer, QString app,
@@ -287,6 +288,12 @@ void Launcher::setTakeover(bool takeover)
 {
     Q_D(Launcher);
     d->m_Takeover = takeover;
+}
+
+void Launcher::setIgnoreRunningApp(bool ignore)
+{
+    Q_D(Launcher);
+    d->m_IgnoreRunningApp = ignore;
 }
 
 void Launcher::onComputerFound(NvComputer *computer)

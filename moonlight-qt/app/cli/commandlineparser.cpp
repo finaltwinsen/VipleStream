@@ -933,6 +933,10 @@ void StreamCommandLineParser::parse(const QStringList &args, StreamingPreference
     // §VR-LAUNCHER：GUI 的 VR 模式以子行程串流，接管確認在 GUI 做完後帶這個旗標（不寫入設定）
     parser.addFlagOption("takeover", "take over the host even if another device is streaming from it (that device is disconnected)");
     parser.addFlagOption("xr-handback", "(internal) started by the headset VR interface: hand the headset back to it when the stream ends");
+    // §VR-HOST-ACTION：VR 介面為了主機上的 Steam 對話框開的串流（不寫入設定）
+    parser.addFlagOption("vr-host-action", "(internal) started by the headset VR interface while Steam on the host waits for the user: "
+                                           "do not stop because the host reports another app running; on the XR desktop, watch the "
+                                           "host and end the stream once the game is ready");
 
     // VipleStream 2.0 §SF-PROBE（M2a）dev-only：把 decoder 實際收到的 bitstream 錄成
     // decode-bench 的樣本。值只存在 BitstreamDump 的行程內全域，絕不進 StreamingPreferences
@@ -1674,6 +1678,7 @@ void StreamCommandLineParser::parse(const QStringList &args, StreamingPreference
     m_AppName = parser.positionalArguments().at(2);
     m_Takeover = parser.isSet("takeover");
     m_XrHandBack = parser.isSet("xr-handback");
+    m_VrHostAction = parser.isSet("vr-host-action");
 
     // §CLI-NOPERSIST：命令列對設定的改動到此為止（見上面的 beginCliOverrides）
     preferences->endCliOverrides();

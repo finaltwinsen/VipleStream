@@ -110,12 +110,14 @@ public:
     QString getAppName() const;
     bool isTakeover() const;
     bool isXrHandBack() const { return m_XrHandBack; }
+    bool isVrHostAction() const { return m_VrHostAction; }
 
 private:
     QString m_Host;
     QString m_AppName;
     bool m_Takeover = false;
     bool m_XrHandBack = false;  // §VR-SHELL：--xr-handback（頭盔 VR 介面開的子行程）
+    bool m_VrHostAction = false;  // §VR-HOST-ACTION：--vr-host-action
     QMap<QString, StreamingPreferences::WindowMode> m_WindowModeMap;
     QMap<QString, StreamingPreferences::AudioConfig> m_AudioConfigMap;
     QMap<QString, StreamingPreferences::VideoCodecConfig> m_VideoCodecMap;

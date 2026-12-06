@@ -1,6 +1,7 @@
 #include "appmodel.h"
 #include "backend/identitymanager.h"
 #include "backend/tailscalehostpunch.h"
+#include "backend/vrhosthold.h"
 
 #include <Limelight.h>  // VipleVr.h：§VR-LAUNCHER 的 PCVR 能力位元
 
@@ -70,6 +71,8 @@ QVariantMap AppModel::vrLaunchTarget()
     }
     // §TS-RELAY：開場檢查發現 VPN 走中繼時，要請這台主機也對我們打洞（已配對才打得到的 HTTPS 端點）
     TailscaleHostPunch::setTarget(active, httpsPort, serverCert);
+    // §VR-HOST-ACTION：VR 場次被主機上的 Steam 對話框擋住時，VR 介面拿這台主機查 /viplevrhold、取消
+    VrHostHold::setTarget(active, httpsPort, serverCert);
 
     QVariantMap target;
     target[QStringLiteral("address")] = active.isNull() ? QString() : active.toString();

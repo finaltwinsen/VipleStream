@@ -335,6 +335,8 @@ SOURCES += \
     backend/vrnetbenchrunner.cpp \
     backend/tailscalepath.cpp \
     backend/tailscalehostpunch.cpp \
+    backend/vrhosthold.cpp \
+    backend/hostactionflow.cpp \
     backend/xrshell.cpp \
     backend/medialibrary.cpp \
     backend/videothumbs.cpp \
@@ -458,6 +460,8 @@ HEADERS += \
     backend/tailscalepath.h \
     backend/tailscaleretry.h \
     backend/tailscalehostpunch.h \
+    backend/vrhosthold.h \
+    backend/hostactionflow.h \
     backend/xrshell.h \
     backend/medialibrary.h \
     backend/videothumbs.h \
