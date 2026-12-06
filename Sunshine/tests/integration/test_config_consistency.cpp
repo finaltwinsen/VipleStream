@@ -395,7 +395,6 @@ protected:
 
     // vr_abr_*：VR 自適應碼率的調校值
     "vr_abr_ceiling_kbps",
-    "vr_abr_experimental",
     "vr_abr_fast",
 
     // vr_capture_*、vr_gpu_priority、vr_direct_kick、vr_stale_policy：host 擷取端的等待、過載判定與 GPU 排程

@@ -5,6 +5,8 @@
 //   §CTRL-RECONNECT-DROP  控制連線重連期間，送不出去的 IDR／RFI／LTR ACK 丟掉，不結束整場
 //   §FIRST-FRAME-STALL    第一張完整畫面之前影像就停住：逾時結束
 //   §MOUSE-ABS-EDGE       LiSendMouseMoveAsMousePositionEvent 的存入與還原用同一個寬
+//   §FEC-STATUS-FAST      外地的 VR 場次：收不齊的幀，FEC 狀態不等 100 ms 的批次、馬上送（有限速）
+//   §FLAT-SPEC-LOSS       2D 多連線場次沒有東西可等時，恢復「提早判定這一幀救不回」
 #pragma once
 
 #include <stdbool.h>
@@ -108,4 +110,99 @@ static inline int sgAbsMove(float frac, int delta, int ref) {
         pos = maxPos;
     }
     return pos;
+}
+
+// ── §FEC-STATUS-FAST ──
+// FEC 狀態（0x5502）原本由 lossStats 執行緒每 100 ms 送一批（每批最多 8 份）。外地線路的容量突然掉下來時，host 要連續
+// 幾幀「只收到一部分」的回報才降碼率（§VR-ABR-WAN-DROP），這一批最多晚 100 ms。收不齊的幀改成一排進佇列就叫醒
+// VrSend 送出。限速有兩層：相鄰兩次提早送至少隔 SG_FECFAST_MIN_GAP_MS；提早送的份數用一個桶子管，容量
+// SG_FECFAST_BURST 份、每 SG_FECFAST_REFILL_MS 補滿一次（和原本「每 100 ms 最多 8 份」同一個量）。桶子空了就等
+// lossStats 的下一批，所以整體最多是原本的兩倍。區網與平面場次不啟用（sgFecFastSession），行為和原本逐位元相同。
+// 最小間隔只是把同一幀幾個 FEC block 的狀態併成一次送：要比最短的幀週期（144 Hz＝6.9 ms）短，否則 host 要等的
+// 「連續第四張收不齊」會在 client 多等將近一個幀週期。
+#define SG_FECFAST_MIN_GAP_MS 5u
+#define SG_FECFAST_BURST      8u
+#define SG_FECFAST_REFILL_MS  100u
+
+// 只在外地（STREAM_CFG_REMOTE：VPN 或非私有位址）的 VR 場次啟用；host 端對應的規則也只在外地成立
+static inline bool sgFecFastSession(bool vrSession, bool remote) {
+    return vrSession && remote;
+}
+
+// 這一份狀態說的是「收到的不夠還原」（含整幀沒到時合成的那一份）。參數是主機位元組順序。
+// totalData＝0（還沒有任何一幀的資料）不算。
+static inline bool sgFecStatusShort(uint32_t totalData, uint32_t recvData, uint32_t recvParity) {
+    return totalData != 0 && recvData + recvParity < totalData;
+}
+
+typedef struct {
+    bool want;        // 有收不齊的幀等著提早送
+    bool primed;      // refillMs 有效
+    bool sentOnce;    // lastMs 有效
+    uint32_t credit;  // 一份＝SG_FECFAST_REFILL_MS；每毫秒補 SG_FECFAST_BURST；上限＝兩者相乘
+    uint64_t refillMs;
+    uint64_t lastMs;  // 上一次提早送的時刻
+} SG_FECFAST;
+
+static inline void sgFecFastReset(SG_FECFAST* s) {
+    s->want = false;
+    s->primed = false;
+    s->sentOnce = false;
+    s->credit = 0;
+    s->refillMs = 0;
+    s->lastMs = 0;
+}
+
+// 這一輪可以提早送幾份（0＝這一輪不送）。request＝這一輪有新的「收不齊」登記。
+// *waitMs：回傳 0 而且還有東西等著送時＝最快幾毫秒後再來；其餘情況是 -1。
+// 回傳大於 0 時呼叫端送完要呼叫 sgFecFastSpent（實際送了幾份，可以是 0）。
+static inline uint32_t sgFecFastBudget(SG_FECFAST* s, bool request, uint64_t nowMs, int* waitMs) {
+    const uint32_t cap = SG_FECFAST_BURST * SG_FECFAST_REFILL_MS;
+    uint32_t n;
+
+    *waitMs = -1;
+    if (!s->primed) {
+        s->primed = true;
+        s->credit = cap;
+    }
+    else if (nowMs > s->refillMs) {
+        const uint64_t gained = (nowMs - s->refillMs) * SG_FECFAST_BURST;
+        s->credit = gained >= cap - s->credit ? cap : s->credit + (uint32_t)gained;
+    }
+    s->refillMs = nowMs;
+
+    if (request) {
+        s->want = true;
+    }
+    if (!s->want) {
+        return 0;
+    }
+    if (s->sentOnce && nowMs >= s->lastMs && nowMs - s->lastMs < SG_FECFAST_MIN_GAP_MS) {
+        *waitMs = (int)(SG_FECFAST_MIN_GAP_MS - (uint32_t)(nowMs - s->lastMs));
+        return 0;
+    }
+    n = s->credit / SG_FECFAST_REFILL_MS;
+    if (n == 0) {
+        // 桶子空了：補到一份要多久（無條件進位，至少 1 ms）
+        *waitMs = (int)((SG_FECFAST_REFILL_MS - s->credit + SG_FECFAST_BURST - 1u) / SG_FECFAST_BURST);
+        return 0;
+    }
+    s->want = false;
+    s->sentOnce = true;
+    s->lastMs = nowMs;
+    return n;
+}
+
+static inline void sgFecFastSpent(SG_FECFAST* s, uint32_t sent) {
+    const uint32_t cost = sent * SG_FECFAST_REFILL_MS;
+    s->credit = cost >= s->credit ? 0 : s->credit - cost;
+}
+
+// ── §FLAT-SPEC-LOSS ──
+// 多連線的場次原本一律不做「依目前缺包數提早判定這一幀救不回」（speculative RFI）：另一條連線的那一份、或 host 的
+// 補包可能幾毫秒後就到。2D 場次在兩者都不成立時（補包這一刻關著，而且實際在送影像的連線不到兩條）沒有東西可等，
+// 不提早判定只是讓凍結多一個幀週期才開始恢復。這種時候照沒有多連線的場次處理；亂序保護（收到亂序封包後停用 60 秒、
+// 判錯一次也停用）照舊。VR 場次不變。
+static inline bool sgFlatSpecLoss(bool multiLink, bool vrSession, bool repairOn, bool holdDual) {
+    return multiLink && !vrSession && !repairOn && !holdDual;
 }

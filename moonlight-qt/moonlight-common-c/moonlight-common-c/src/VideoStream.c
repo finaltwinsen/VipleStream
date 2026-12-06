@@ -472,6 +472,8 @@ static void VideoReceiveThreadProc(void* context) {
     bool mlFlatRepairApplied = false;
     // §FLAT-REPAIR：平面場次的往返門檻（有遲滯；說明見下方 vrrrDecide 之後）。只在這條執行緒讀寫，每場串流重來。
     bool mlFlatGateInit = false;      // 這一場決定過初始狀態了
+    uint64_t mlSpecLogUs = 0;         // §FLAT-SPEC-LOSS：上一次印「提早判定」換邊的時刻
+    bool mlSpecLogged = false;        // §FLAT-SPEC-LOSS：log 最後印的是哪一邊（開場視為 off）
     bool mlFlatGateOpen = false;      // 門檻開著＝丟包時回報、等補包
     bool mlFlatGateFlipping = false;  // 訊號已經站到另一邊，正在計時
     uint64_t mlFlatGateFlipUs = 0;    // 訊號站到另一邊的時刻
@@ -1161,6 +1163,21 @@ static void VideoReceiveThreadProc(void* context) {
                 rtpQueue.mlCarryOnly = false;  // VR 場次、照 RTT 規則處理的封包不受影響
             }
             RtpvSetRepairDecision(&rtpQueue, &out, mlFramePeriodUs, StreamConfig.vrRepairNoAhead == 0);
+            {
+                // §FLAT-SPEC-LOSS：2D 多連線場次、補包這一刻關著、又沒有第二條連線在送影像時，恢復「提早判定這一幀
+                // 救不回」。VR 場次恆為 false（維持原狀）；沒有多連線的場次不看這個欄位。
+                const bool specLoss = sgFlatSpecLoss(mlLinks > 0, (VrFlags & VIPLE_VR_SF_ENABLED) != 0,
+                                                     out.mlRepair, out.mlHoldDual);
+                rtpQueue.mlSpecLoss = specLoss;
+                // 每秒最多一行；比的是「log 最後印的那一邊」，所以一秒內來回換邊之後，最後一行仍會跟上實際狀態
+                if (specLoss != mlSpecLogged && (mlSpecLogUs == 0 || pktNowUs - mlSpecLogUs >= 1000000)) {
+                    mlSpecLogUs = pktNowUs;
+                    mlSpecLogged = specLoss;
+                    Limelog("[VIPLE-FLAT-REPAIR] early loss report %s (repair %s, %s)\n",
+                            specLoss ? "on" : "off", out.mlRepair ? "on" : "off",
+                            out.mlHoldDual ? "two links carrying video" : "one link carrying video");
+                }
+            }
             if (out.mlRepair) {
                 // 各條連線平常晚多久（要在算出這個封包的 mlRepair 之後才填，否則剛變成可以補包的那個封包拿到的是舊值）
                 int ml;

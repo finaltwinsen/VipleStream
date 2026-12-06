@@ -6,6 +6,9 @@
 //   (2) IDR 請求送不出去 ctrlSendFailAction()          ＝ sgCtrlSendFailAction
 //   (3) 重連迴圈的收尾（別的傳輸連續 2 秒不通就結束）  ＝ 這裡的 reconnLoopTick，照 controlReceiveThreadFunc 的寫法
 // 沒有 ENet、沒有真的 socket；端到端要用模擬頭盔＋host 的 vr_multilink_fault 驗。
+//
+// §FEC-STATUS-FAST 的限速（sgFecFastBudget）另有一個時間軸模型：比「收不齊的幀的回報在 client 裡等多久才送出」，
+// 舊的每 100 ms 一批對新的提早送。§FLAT-SPEC-LOSS 接上真佇列的測試在 test_spec_loss.c。
 #include "StreamGuards.h"
 
 #include <stdio.h>
@@ -288,12 +291,252 @@ static void testTimeline(void) {
     }
 }
 
+// ── §FEC-STATUS-FAST ──
+static void testFecFast(void) {
+    SG_FECFAST s;
+    int waitMs = 0;
+    uint32_t n;
+    int i;
+
+    // 啟用條件：外地的 VR 場次才開
+    CHECK(sgFecFastSession(true, true));
+    CHECK(!sgFecFastSession(true, false));   // 區網的 VR
+    CHECK(!sgFecFastSession(false, true));   // 外地的平面場次
+    CHECK(!sgFecFastSession(false, false));
+
+    // 哪一份狀態算「收不齊」
+    CHECK(sgFecStatusShort(40, 20, 3));      // 收到 23 個，要 40 個
+    CHECK(sgFecStatusShort(40, 0, 0));       // 整幀沒到時合成的那一份
+    CHECK(!sgFecStatusShort(40, 36, 4));     // 剛好夠：靠 FEC 還原了
+    CHECK(!sgFecStatusShort(40, 40, 0));
+    CHECK(!sgFecStatusShort(0, 0, 0));       // 還沒有任何一幀的資料
+    CHECK(sgFecStatusShort(1, 0, 0));
+    CHECK(!sgFecStatusShort(40, 39, 0xFFFF)); // 欄位亂掉也不會溢位成「不夠」
+
+    // 沒有登記：不送、不要求醒來
+    sgFecFastReset(&s);
+    n = sgFecFastBudget(&s, false, 1000, &waitMs);
+    CHECK(n == 0 && waitMs == -1);
+
+    // 第一次登記：馬上可以送，一次最多一整批
+    n = sgFecFastBudget(&s, true, 1000, &waitMs);
+    CHECK(n == SG_FECFAST_BURST && waitMs == -1);
+    sgFecFastSpent(&s, 1);
+
+    // 最小間隔比最短的幀週期（144 Hz）短：每一幀的回報都不必等上一幀的
+    CHECK(SG_FECFAST_MIN_GAP_MS * 144u < 1000u);
+    // 2 ms 後又一份（同一幀的下一個 FEC block）：離上一次不到 5 ms，擋下，3 ms 後再來
+    n = sgFecFastBudget(&s, true, 1002, &waitMs);
+    CHECK(n == 0 && waitMs == 3);
+    // 提早醒來（別的事叫醒）：還是擋，登記留著
+    n = sgFecFastBudget(&s, false, 1004, &waitMs);
+    CHECK(n == 0 && waitMs == 1);
+    // 過了最小間隔：送。桶子＝8 − 1 份＋20 ms 補回的 1.6 份，夾在 8 份
+    n = sgFecFastBudget(&s, false, 1020, &waitMs);
+    CHECK(n == 8 && waitMs == -1);
+    sgFecFastSpent(&s, 8);
+    // 送完就沒有登記了
+    n = sgFecFastBudget(&s, false, 1040, &waitMs);
+    CHECK(n == 0 && waitMs == -1);
+
+    // 桶子用完：1040 時有 20 ms × 8＝1.6 份 → 可以送 1 份
+    n = sgFecFastBudget(&s, true, 1040, &waitMs);
+    CHECK(n == 1 && waitMs == -1);
+    sgFecFastSpent(&s, 1);
+    // 1060：0.6＋1.6＝2.2 份 → 2 份
+    n = sgFecFastBudget(&s, true, 1060, &waitMs);
+    CHECK(n == 2);
+    sgFecFastSpent(&s, 2);
+    // 取了額度卻一份都沒送（佇列被 lossStats 先取走、或控制連線不通）：額度不扣
+    n = sgFecFastBudget(&s, true, 1080, &waitMs);
+    CHECK(n == 1);                            // 0.2＋1.6
+    sgFecFastSpent(&s, 0);
+    n = sgFecFastBudget(&s, true, 1100, &waitMs);
+    CHECK(n == 3);                            // 1.8＋1.6
+    sgFecFastSpent(&s, 3);
+
+    // 桶子真的空了：回報「補到一份要多久」
+    sgFecFastReset(&s);
+    n = sgFecFastBudget(&s, true, 5000, &waitMs);
+    sgFecFastSpent(&s, n);                    // 一次用完 8 份
+    n = sgFecFastBudget(&s, true, 5020, &waitMs);
+    CHECK(n == 1);                            // 20 ms 補 1.6 份
+    sgFecFastSpent(&s, 1);                    // 剩 0.6 份
+    n = sgFecFastBudget(&s, true, 5040, &waitMs);
+    CHECK(n == 2);
+    sgFecFastSpent(&s, 2);                    // 剩 0.2 份
+    n = sgFecFastBudget(&s, true, 5060, &waitMs);
+    CHECK(n == 1);
+    sgFecFastSpent(&s, 1);                    // 剩 0.8 份
+    n = sgFecFastBudget(&s, true, 5080, &waitMs);
+    CHECK(n == 2);
+    sgFecFastSpent(&s, 2);                    // 剩 0.4 份（credit 40）
+    n = sgFecFastBudget(&s, true, 5100, &waitMs);
+    CHECK(n == 2);
+    sgFecFastSpent(&s, 2);                    // 剩 0
+    // 這裡手動把最近一次送的時刻推遠，單看桶子：空的時候要等 13 ms（100÷8 無條件進位）
+    s.lastMs = 0;
+    s.sentOnce = false;
+    n = sgFecFastBudget(&s, true, 5100, &waitMs);
+    CHECK(n == 0 && waitMs == 13);
+    n = sgFecFastBudget(&s, false, 5113, &waitMs);
+    CHECK(n == 1 && waitMs == -1);
+
+    // 長時間沒事之後桶子不會超過上限
+    sgFecFastReset(&s);
+    (void)sgFecFastBudget(&s, false, 100, &waitMs);
+    n = sgFecFastBudget(&s, true, 100 + 3600000, &waitMs);
+    CHECK(n == SG_FECFAST_BURST);
+
+    // 時鐘倒退（不該發生）：不補、不當掉、不會卡住
+    sgFecFastReset(&s);
+    n = sgFecFastBudget(&s, true, 9000, &waitMs);
+    sgFecFastSpent(&s, n);
+    n = sgFecFastBudget(&s, true, 8000, &waitMs);
+    CHECK(n == 0 && waitMs > 0 && waitMs <= 13);
+
+    // 任何 100 ms 內提早送的份數不超過 2 批（一整桶＋這段時間補回來的）
+    sgFecFastReset(&s);
+    {
+        uint32_t sentAt[400];
+        uint32_t total = 0;
+        int t;
+        memset(sentAt, 0, sizeof(sentAt));
+        for (t = 0; t < 400; t++) {
+            n = sgFecFastBudget(&s, true, 20000 + (uint64_t)t, &waitMs);  // 每毫秒都有新的收不齊
+            sgFecFastSpent(&s, n);
+            sentAt[t] = n;
+            total += n;
+        }
+        for (t = 0; t + 100 <= 400; t++) {
+            uint32_t win = 0;
+            for (i = 0; i < 100; i++) {
+                win += sentAt[t + i];
+            }
+            CHECK(win <= 2 * SG_FECFAST_BURST);
+        }
+        // 400 ms：開場一桶 8 份＋之後每 100 ms 8 份
+        CHECK(total >= 8 + 3 * 8 - 2 && total <= 8 + 4 * 8);
+        printf("  fec-fast: a failed frame every ms for 400 ms -> %u early statuses (cap %u)\n", total, 8u + 4u * 8u);
+    }
+}
+
+// 時間軸模型：外地線路的容量在 t＝0 掉下來，之後每一幀都收不齊（每幀一份 FEC 狀態，在下一幀開始到的時候產生）。
+// 比「host 拿到第 k 張收不齊的幀的回報」的時刻（只算 client 這一段，不含上行延遲）。
+//   舊：lossStats 每 100 ms 取一次佇列（phaseMs＝第一張收不齊的幀落在這 100 ms 的哪裡），佇列最多 8 份，滿了丟新的
+//   新：照 sgFecFastBudget；桶子沒額度的那幾份仍由 lossStats 的那一批帶走
+// 回傳第 k 份離開 client 的時刻（ms，相對 t＝0）；-1＝那一份被丟掉。
+static int fecReportLeaveMs(int fps, int k, int phaseMs, int fast) {
+    SG_FECFAST s;
+    int queued[64];      // 佇列裡的份（存第幾張）
+    int nq = 0;
+    int produced = 0;
+    int t;
+    int waitMs;
+
+    sgFecFastReset(&s);
+    for (t = 0; t < 1000; t++) {
+        bool request = false;
+        int i;
+        // 第 j 張（從 1 起算）在 j × 幀週期 的時刻產生狀態
+        while ((produced + 1) * 1000 / fps <= t) {
+            produced++;
+            if (nq < 8) {
+                queued[nq++] = produced;
+            }
+            else if (produced == k) {
+                return -1;
+            }
+            request = true;
+        }
+        if (fast) {
+            uint32_t n = sgFecFastBudget(&s, request, 100000 + (uint64_t)t, &waitMs);
+            uint32_t sent = 0;
+            while (sent < n && nq > 0) {
+                if (queued[0] == k) {
+                    return t;
+                }
+                for (i = 1; i < nq; i++) {
+                    queued[i - 1] = queued[i];
+                }
+                nq--;
+                sent++;
+            }
+            if (n > 0) {
+                sgFecFastSpent(&s, sent);
+            }
+        }
+        if (t % 100 == phaseMs % 100) {
+            for (i = 0; i < nq; i++) {
+                if (queued[i] == k) {
+                    return t;
+                }
+            }
+            nq = 0;
+        }
+    }
+    return -1;
+}
+
+static void testFecFastTimeline(void) {
+    static const int fpsList[3] = { 72, 90, 120 };
+    int f;
+
+    for (f = 0; f < 3; f++) {
+        const int fps = fpsList[f];
+        int k;
+        for (k = 1; k <= 4; k += 3) {
+            int phase;
+            int oldSum = 0, oldMax = 0, newSum = 0, newMax = 0;
+            for (phase = 0; phase < 100; phase++) {
+                const int o = fecReportLeaveMs(fps, k, phase, 0);
+                const int n = fecReportLeaveMs(fps, k, phase, 1);
+                const int made = k * 1000 / fps;
+                CHECK(o >= 0 && n >= 0);
+                CHECK(n <= o);                                   // 不會比原本晚
+                CHECK(n - made <= (int)SG_FECFAST_MIN_GAP_MS);   // 產生之後最多等一個最小間隔
+                oldSum += o - made;
+                newSum += n - made;
+                if (o - made > oldMax) oldMax = o - made;
+                if (n - made > newMax) newMax = n - made;
+            }
+            printf("  fec-fast: %3d fps, failed frame #%d waits in the client: old avg %2d ms (max %2d), new avg %2d ms (max %2d)\n",
+                   fps, k, oldSum / 100, oldMax, newSum / 100, newMax);
+            CHECK(oldMax >= 90);
+            CHECK(newSum < oldSum);
+        }
+    }
+    // 沒有登記（區網、或沒有收不齊的幀）時 sgFecFastBudget 從不回傳額度：送出的時刻完全由 lossStats 決定
+    {
+        SG_FECFAST s;
+        int waitMs;
+        int t;
+        sgFecFastReset(&s);
+        for (t = 0; t < 1000; t++) {
+            CHECK(sgFecFastBudget(&s, false, 50000 + (uint64_t)t, &waitMs) == 0 && waitMs == -1);
+        }
+    }
+}
+
+// ── §FLAT-SPEC-LOSS ──
+static void testFlatSpecLoss(void) {
+    int m;
+    // 16 種組合只有一種是 true
+    for (m = 0; m < 16; m++) {
+        const bool multiLink = (m & 1) != 0, vr = (m & 2) != 0, repair = (m & 4) != 0, dual = (m & 8) != 0;
+        CHECK(sgFlatSpecLoss(multiLink, vr, repair, dual) == (m == 1));
+    }
+}
+
 int main(void) {
     testVideoRecent();
     testLinksAlive();
     testSendFail();
     testFirstFrame();
     testMouse();
+    testFecFast();
+    testFecFastTimeline();
+    testFlatSpecLoss();
     printf("timeline model:\n");
     testTimeline();
     printf("%s: %d checks, %d failed\n", g_fail == 0 ? "PASS" : "FAIL", g_checks, g_fail);

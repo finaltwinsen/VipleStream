@@ -12,6 +12,7 @@
 
 // local includes
 #include "audio.h"
+#include "audio_remote_rate.h"
 #include "audio_retry.h"
 #include "config.h"
 #include "globals.h"
@@ -88,9 +89,16 @@ namespace audio {
 
   void encodeThread(sample_queue_t samples, config_t config, void *channel_data) {
     auto packets = mail::man->queue<packet_t>(mail::audio_packets);
-    auto stream = stream_configs[map_stream(config.channels, config.flags[config_t::HIGH_QUALITY])];
+    const int stream_index = map_stream(config.channels, config.flags[config_t::HIGH_QUALITY]);
+    auto stream = stream_configs[stream_index];
     if (config.flags[config_t::CUSTOM_SURROUND_PARAMS]) {
       apply_surround_params(stream, config.customStreamParams);
+    }
+    // 外地場次的高品質立體聲用 256 kbps（區網不變）。stream 是這條執行緒自己的複本，全域表不動
+    if (const int bitrate = audio_remote_rate::bitrate(stream_index == HIGH_STEREO, stream.bitrate, config.flags[config_t::REMOTE_LINK]);
+        bitrate != stream.bitrate) {
+      BOOST_LOG(info) << "[VIPLE-AUD-RATE] remote link: Opus "sv << stream.bitrate / 1000 << " -> "sv << bitrate / 1000 << " kbps"sv;
+      stream.bitrate = bitrate;
     }
 
     // Encoding takes place on this thread

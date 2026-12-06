@@ -3822,7 +3822,7 @@ not matter). Any other value is reported in the log as an invalid value and the 
     <tr>
         <td>Default</td>
         <td colspan="2">@code{}
-            idr_feed
+            idr_hold
             @endcode</td>
     </tr>
     <tr>
@@ -4064,33 +4064,6 @@ not matter). Any other value is reported in the log as an invalid value and the 
         <td>Example</td>
         <td colspan="2">@code{}
             vr_pace_ab_s = 30
-            @endcode</td>
-    </tr>
-</table>
-
-### vr_abr_experimental
-
-<table>
-    <tr>
-        <td>Description</td>
-        <td colspan="2">
-            Development only: turn on four VR bitrate rules added on 2026-11-13 (verify a "persistent loss" cut
-            against the measured delivery, treat losses during a stall as congestion, hold the bitrate during an
-            outage, and ramp up faster after the VPN path changes from relayed to direct). Measurements the same
-            night contradicted their assumptions and a headset session with them felt worse, so they are off;
-            with `disabled` the bitrate control behaves as in 2.0.175. Kept for comparison while they are redesigned.
-        </td>
-    </tr>
-    <tr>
-        <td>Default</td>
-        <td colspan="2">@code{}
-            disabled
-            @endcode</td>
-    </tr>
-    <tr>
-        <td>Example</td>
-        <td colspan="2">@code{}
-            vr_abr_experimental = enabled
             @endcode</td>
     </tr>
 </table>

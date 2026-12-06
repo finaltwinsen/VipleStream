@@ -2294,6 +2294,11 @@ Vulkan: eelistab alati Vulkaniga (libplacebo) esitlust; ebaõnnestumise korral n
 EGL: säilitab algse järjekorra ega eelista Vulkanit.</translation>
     </message>
     <message>
+        <location filename="../gui/SettingsView.qml" line="1757"/>
+        <source>This adds a little latency, except with the low-latency engine.</source>
+        <translation>See lisab veidi latentsust, välja arvatud madala latentsusega mootori puhul.</translation>
+    </message>
+    <message>
         <location filename="../gui/SettingsView.qml" line="1786"/>
         <source>Interpolation mode:</source>
         <translation>Interpoleerimise režiim:</translation>
@@ -4062,52 +4067,72 @@ Jõudlus: 4-naabri otsing + minimaalne töötlus (~6 ms iGPU-l)</translation>
 <context>
     <name>VrLauncher</name>
     <message>
-        <location filename="../backend/vrlauncher.cpp" line="469"/>
+        <location filename="../backend/vrlauncher.cpp" line="471"/>
         <source>VR and video mode are not available when VipleStream is started this way (Flatpak PID sandbox). Start it from the VipleStream shortcut in your Steam library, which the Steam Frame installer (install-steamframe.sh) adds.</source>
         <translation>VR- ja videorežiim pole saadaval, kui VipleStream käivitatakse sel viisil (Flatpaki PID-liivakast). Käivitage see Steami teegis olevast VipleStreami otseteest, mille lisab Steam Frame&apos;i installija (install-steamframe.sh).</translation>
     </message>
     <message>
-        <location filename="../backend/vrlauncher.cpp" line="475"/>
+        <location filename="../backend/vrlauncher.cpp" line="477"/>
         <source>VR mode is not supported on this platform.</source>
         <translation>VR-režiimi sellel platvormil ei toetata.</translation>
     </message>
     <message>
-        <location filename="../backend/vrlauncher.cpp" line="741"/>
+        <location filename="../backend/vrchildend.h" line="53"/>
         <source>Could not start the VR stream.</source>
         <translation>VR-voogesitust ei õnnestunud käivitada.</translation>
     </message>
     <message>
-        <location filename="../backend/vrlauncher.cpp" line="797"/>
+        <location filename="../backend/vrlauncher.cpp" line="806"/>
         <source>The video player stopped unexpectedly.</source>
         <translation>Videopleier peatus ootamatult.</translation>
     </message>
     <message>
-        <location filename="../backend/vrlauncher.cpp" line="800"/>
+        <location filename="../backend/vrlauncher.cpp" line="809"/>
         <source>Could not start VR for the video player.</source>
         <translation>Videopleieri jaoks ei õnnestunud VR-i käivitada.</translation>
     </message>
     <message>
-        <location filename="../backend/vrlauncher.cpp" line="803"/>
+        <location filename="../backend/vrlauncher.cpp" line="812"/>
         <source>Could not play this video.</source>
         <translation>Seda videot ei õnnestunud esitada.</translation>
     </message>
     <message>
-        <location filename="../backend/vrlauncher.cpp" line="806"/>
+        <location filename="../backend/vrlauncher.cpp" line="815"/>
         <source>The video player ended with an error (code %1).</source>
         <translation>Videopleier lõpetas veaga (kood %1).</translation>
     </message>
     <message>
-        <location filename="../backend/vrlauncher.cpp" line="866"/>
+        <location filename="../backend/vrchildend.h" line="52"/>
+        <source>Could not start the stream.</source>
+        <translation>Voogesitust ei õnnestunud käivitada.</translation>
+    </message>
+    <message>
+        <location filename="../backend/vrchildend.h" line="55"/>
+        <source>The stream stopped unexpectedly.</source>
+        <translation>Voogesitus peatus ootamatult.</translation>
+    </message>
+    <message>
+        <location filename="../backend/vrchildend.h" line="56"/>
         <source>The VR stream stopped unexpectedly.</source>
         <translation>VR-voogesitus peatus ootamatult.</translation>
     </message>
     <message>
-        <location filename="../backend/vrlauncher.cpp" line="870"/>
+        <location filename="../backend/vrchildend.h" line="58"/>
+        <source>Another app is running on the host. Quit it first, then try again.</source>
+        <translation>Hostis töötab teine äpp. Sulgege see kõigepealt ja proovige siis uuesti.</translation>
+    </message>
+    <message>
+        <location filename="../backend/vrchildend.h" line="59"/>
         <source>Another app is running on the host. Quit it first, then start the VR app again.</source>
         <translation>Hostis töötab teine äpp. Sulgege see kõigepealt ja käivitage siis VR-äpp uuesti.</translation>
     </message>
     <message>
-        <location filename="../backend/vrlauncher.cpp" line="874"/>
+        <location filename="../backend/vrchildend.h" line="61"/>
+        <source>The stream ended with an error (code %1).</source>
+        <translation>Voogesitus lõppes veaga (kood %1).</translation>
+    </message>
+    <message>
+        <location filename="../backend/vrchildend.h" line="62"/>
         <source>The VR stream ended with an error (code %1).</source>
         <translation>VR-voogesitus lõppes veaga (kood %1).</translation>
     </message>

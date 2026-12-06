@@ -86,6 +86,17 @@ TEST(VrAv1PolicyTest, WaveIsTheOldBehaviourKeptForComparison) {
   EXPECT_FALSE(vr::loss_wave_needs_idr(true, av1_recovery_e::wave));
 }
 
+// 設定鍵沒寫時用 idr_hold：協商成 AV1 而且雙方都支援 intra 恢復的場次會帶 lossHold=1。
+// VR 的 AV1 本身仍要 vr_av1 = enabled 才會協商出來（av1_allowed），所以預設設定下的 HEVC 場次不受影響
+TEST(VrAv1PolicyTest, DefaultRecoveryHoldsFramesUntilTheKeyFrame) {
+  EXPECT_EQ(vr::av1_recovery_default, av1_recovery_e::idr_hold);
+  EXPECT_TRUE(vr::loss_hold_for(true, true, vr::av1_recovery_default));
+  EXPECT_TRUE(vr::loss_wave_needs_idr(true, vr::av1_recovery_default));
+  EXPECT_FALSE(vr::loss_hold_for(false, true, vr::av1_recovery_default));
+  EXPECT_FALSE(vr::loss_wave_needs_idr(false, vr::av1_recovery_default));
+  EXPECT_FALSE(vr::av1_allowed(false, 3, true));
+}
+
 TEST(VrAv1PolicyTest, Names) {
   EXPECT_STREQ(vr::av1_recovery_name(av1_recovery_e::idr_wait), "idr_wait");
   EXPECT_STREQ(vr::av1_recovery_name(av1_recovery_e::idr_feed), "idr_feed");

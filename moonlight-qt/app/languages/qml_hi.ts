@@ -2640,6 +2640,11 @@ Vulkan: हमेशा Vulkan (libplacebo) प्रस्तुति को �
 EGL: मूल क्रम बनाए रखता है, Vulkan को प्राथमिकता नहीं देता।</translation>
     </message>
     <message>
+        <location filename="../gui/SettingsView.qml" line="1757"/>
+        <source>This adds a little latency, except with the low-latency engine.</source>
+        <translation>इससे थोड़ा विलंब बढ़ता है, कम-विलंब वाले इंजन को छोड़कर।</translation>
+    </message>
+    <message>
         <location filename="../gui/SettingsView.qml" line="1786"/>
         <source>Interpolation mode:</source>
         <translation>इंटरपोलेशन मोड:</translation>
@@ -4062,52 +4067,72 @@ Performance: 4-neighbor search + minimal processing (~6ms on iGPU)</source>
 <context>
     <name>VrLauncher</name>
     <message>
-        <location filename="../backend/vrlauncher.cpp" line="469"/>
+        <location filename="../backend/vrlauncher.cpp" line="471"/>
         <source>VR and video mode are not available when VipleStream is started this way (Flatpak PID sandbox). Start it from the VipleStream shortcut in your Steam library, which the Steam Frame installer (install-steamframe.sh) adds.</source>
         <translation>VipleStream को इस तरह शुरू करने पर VR और वीडियो मोड उपलब्ध नहीं हैं (Flatpak PID सैंडबॉक्स)। इसे अपनी Steam लाइब्रेरी में मौजूद VipleStream शॉर्टकट से शुरू करें, जिसे Steam Frame इंस्टॉलर (install-steamframe.sh) जोड़ता है।</translation>
     </message>
     <message>
-        <location filename="../backend/vrlauncher.cpp" line="475"/>
+        <location filename="../backend/vrlauncher.cpp" line="477"/>
         <source>VR mode is not supported on this platform.</source>
         <translation>इस प्लेटफ़ॉर्म पर VR मोड समर्थित नहीं है।</translation>
     </message>
     <message>
-        <location filename="../backend/vrlauncher.cpp" line="741"/>
+        <location filename="../backend/vrchildend.h" line="53"/>
         <source>Could not start the VR stream.</source>
         <translation>VR स्ट्रीम शुरू नहीं हो सकी।</translation>
     </message>
     <message>
-        <location filename="../backend/vrlauncher.cpp" line="797"/>
+        <location filename="../backend/vrlauncher.cpp" line="806"/>
         <source>The video player stopped unexpectedly.</source>
         <translation>वीडियो प्लेयर अचानक रुक गया।</translation>
     </message>
     <message>
-        <location filename="../backend/vrlauncher.cpp" line="800"/>
+        <location filename="../backend/vrlauncher.cpp" line="809"/>
         <source>Could not start VR for the video player.</source>
         <translation>वीडियो प्लेयर के लिए VR शुरू नहीं हो सका।</translation>
     </message>
     <message>
-        <location filename="../backend/vrlauncher.cpp" line="803"/>
+        <location filename="../backend/vrlauncher.cpp" line="812"/>
         <source>Could not play this video.</source>
         <translation>यह वीडियो नहीं चलाया जा सका।</translation>
     </message>
     <message>
-        <location filename="../backend/vrlauncher.cpp" line="806"/>
+        <location filename="../backend/vrlauncher.cpp" line="815"/>
         <source>The video player ended with an error (code %1).</source>
         <translation>वीडियो प्लेयर एक त्रुटि के साथ समाप्त हुआ (कोड %1)।</translation>
     </message>
     <message>
-        <location filename="../backend/vrlauncher.cpp" line="866"/>
+        <location filename="../backend/vrchildend.h" line="52"/>
+        <source>Could not start the stream.</source>
+        <translation>स्ट्रीम शुरू नहीं हो सकी।</translation>
+    </message>
+    <message>
+        <location filename="../backend/vrchildend.h" line="55"/>
+        <source>The stream stopped unexpectedly.</source>
+        <translation>स्ट्रीम अचानक रुक गई।</translation>
+    </message>
+    <message>
+        <location filename="../backend/vrchildend.h" line="56"/>
         <source>The VR stream stopped unexpectedly.</source>
         <translation>VR स्ट्रीम अचानक रुक गई।</translation>
     </message>
     <message>
-        <location filename="../backend/vrlauncher.cpp" line="870"/>
+        <location filename="../backend/vrchildend.h" line="58"/>
+        <source>Another app is running on the host. Quit it first, then try again.</source>
+        <translation>होस्ट पर कोई दूसरा ऐप चल रहा है। पहले उसे बंद करें, फिर से प्रयास करें।</translation>
+    </message>
+    <message>
+        <location filename="../backend/vrchildend.h" line="59"/>
         <source>Another app is running on the host. Quit it first, then start the VR app again.</source>
         <translation>होस्ट पर कोई दूसरा ऐप चल रहा है। पहले उसे बंद करें, फिर VR ऐप दोबारा शुरू करें।</translation>
     </message>
     <message>
-        <location filename="../backend/vrlauncher.cpp" line="874"/>
+        <location filename="../backend/vrchildend.h" line="61"/>
+        <source>The stream ended with an error (code %1).</source>
+        <translation>स्ट्रीम एक त्रुटि के साथ समाप्त हुई (कोड %1)।</translation>
+    </message>
+    <message>
+        <location filename="../backend/vrchildend.h" line="62"/>
         <source>The VR stream ended with an error (code %1).</source>
         <translation>VR स्ट्रीम एक त्रुटि के साथ समाप्त हुई (कोड %1)।</translation>
     </message>

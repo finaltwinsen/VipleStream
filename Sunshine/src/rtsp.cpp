@@ -24,6 +24,7 @@ extern "C" {
 #include <boost/bind.hpp>
 
 // local includes
+#include "audio_remote_rate.h"
 #include "config.h"
 #include "globals.h"
 #include "input.h"
@@ -1346,6 +1347,14 @@ namespace rtsp_stream {
       // Adjust the bitrate to account for audio traffic bandwidth usage (capped at 20% reduction).
       // The bitrate per channel is 256 Kbps for high quality mode and 96 Kbps for normal quality.
       auto audioBitrateAdjustment = (config.audio.flags[audio::config_t::HIGH_QUALITY] ? 256 : 96) * config.audio.channels;
+      // 外地場次的高品質立體聲實際只用 256 kbps（audio_remote_rate.h）：照實際的量扣，判斷與聲音編碼那邊用同一組函式。
+      // 位址取不到（client 剛好斷線）就當成區網，照原本的量扣
+      if (config.audio.flags[audio::config_t::HIGH_QUALITY] && config.audio.channels == 2) {
+        boost::system::error_code peer_ec;
+        const auto peer = sock.remote_endpoint(peer_ec);
+        const bool peer_far = !peer_ec && stream::peer_address_is_far(peer.address().to_string());
+        audioBitrateAdjustment = audio_remote_rate::bitrate(true, audioBitrateAdjustment * 1000, peer_far) / 1000;
+      }
       configuredBitrateKbps -= std::min((std::int64_t) audioBitrateAdjustment, configuredBitrateKbps / 5);
 
       // Reduce it by another 500Kbps to account for A/V packet overhead and control data

@@ -13,6 +13,8 @@ QtObject {
     // §VR-UNIFY：AppView 會讀這些。playerAvailable 維持假，測試的格子才不會多一顆 Video（count 仍是 2）
     property bool playerAvailable: false
     property bool shellActive: false
+    // dev（--dev-video hide=…）：main.qml 會讀；空字串＝沒有開，測試不走那幾條路
+    property string devLaunchHide: ""
 
     property bool preflightChecking: false
     property bool preflightWaiting: false

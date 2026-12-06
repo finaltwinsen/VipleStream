@@ -964,7 +964,8 @@ static int reconstructFrame(PRTP_VIDEO_QUEUE queue) {
         // based on the packets we've received (or not) so far. If the number of missing shards exceeds the total
         // needed shards, there is no hope of recovering the data. The only way we could recover this frame is by
         // receiving OOS data, which is unlikely because we've not seen any recently from this host.
-        if (!queue->reportedLostFrame && !queue->receivedOosData && !queue->multiLink) {
+        // §FLAT-SPEC-LOSS：多連線的場次只有在 mlSpecLoss（2D、補包關著、沒有第二條連線在送）時才做這個推測
+        if (!queue->reportedLostFrame && !queue->receivedOosData && (!queue->multiLink || queue->mlSpecLoss)) {
             // NB: We use totalPackets - neededPackets instead of just bufferParityPackets here because we require
             // one extra parity shard for recovery if we're in FEC validation mode.
             if (queue->missingPackets > totalPackets - neededPackets) {

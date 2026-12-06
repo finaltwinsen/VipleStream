@@ -94,8 +94,10 @@ if ($rc -eq 0) {
     $rc = $LASTEXITCODE
 }
 if ($rc -eq 0) {
-    # stubs 排最前面：vrpreflightcheck.cpp、vrlauncher.cpp 的 #include "SDL_compat.h" 會拿到測試用的替身
-    $includes = "/I `"$here\stubs`" /I `"$qtRoot\app`" /I `"$backend`" /I `"$QtDir\include`" /I `"$QtDir\include\QtCore`" /I `"$QtDir\include\QtNetwork`""
+    # stubs 排最前面：vrpreflightcheck.cpp、vrlauncher.cpp 的 #include "SDL_compat.h" 會拿到測試用的替身；
+    # vrlauncher.cpp 帶進來的 streaming/framehotspot.h 要的 <SDL_log.h> 與 "streaming/session.h" 也是替身，
+    # <Limelight.h>（這裡只用到常數）讀 moonlight-common-c 真的那一份
+    $includes = "/I `"$here\stubs`" /I `"$qtRoot\app`" /I `"$backend`" /I `"$qtRoot\moonlight-common-c\moonlight-common-c\src`" /I `"$QtDir\include`" /I `"$QtDir\include\QtCore`" /I `"$QtDir\include\QtNetwork`""
     $sources = "`"$here\test_check.cpp`" `"$backend\vrpreflightcheck.cpp`" `"$backend\vrlauncher.cpp`" `"$OutDir\moc_vrpreflightcheck.cpp`" `"$OutDir\moc_vrlauncher.cpp`""
     # 這裡不加 /WX：換一版 Qt 時標頭自己的警告不該讓測試編不過（警告照樣會印出來）
     $rc = Invoke-Msvc "cl /nologo /std:c++17 /permissive- /Zc:__cplusplus /EHsc /MD /utf-8 /W4 /O2 $includes /Fo`"$OutDir\\`" /Fe`"$OutDir\test_check.exe`" $sources /link /LIBPATH:`"$QtDir\lib`" Qt6Core.lib Qt6Network.lib"

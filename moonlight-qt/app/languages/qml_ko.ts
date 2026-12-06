@@ -2294,6 +2294,11 @@ Vulkan: 항상 Vulkan (libplacebo) 출력을 우선하며, 실패하면 자동�
 EGL: 기존 순서를 유지하며 Vulkan을 적극적으로 우선하지 않습니다.</translation>
     </message>
     <message>
+        <location filename="../gui/SettingsView.qml" line="1757"/>
+        <source>This adds a little latency, except with the low-latency engine.</source>
+        <translation>지연이 약간 늘어납니다(저지연 엔진 제외).</translation>
+    </message>
+    <message>
         <location filename="../gui/SettingsView.qml" line="1786"/>
         <source>Interpolation mode:</source>
         <translation>보간 모드:</translation>
@@ -4062,52 +4067,72 @@ Performance: 4-neighbor search + minimal processing (~6ms on iGPU)</source>
 <context>
     <name>VrLauncher</name>
     <message>
-        <location filename="../backend/vrlauncher.cpp" line="469"/>
+        <location filename="../backend/vrlauncher.cpp" line="471"/>
         <source>VR and video mode are not available when VipleStream is started this way (Flatpak PID sandbox). Start it from the VipleStream shortcut in your Steam library, which the Steam Frame installer (install-steamframe.sh) adds.</source>
         <translation>이 방식(Flatpak PID 샌드박스)으로 VipleStream을 시작하면 VR 모드와 비디오 모드를 사용할 수 없습니다. Steam Frame 설치 프로그램(install-steamframe.sh)이 Steam 라이브러리에 추가한 VipleStream 바로 가기로 시작하십시오.</translation>
     </message>
     <message>
-        <location filename="../backend/vrlauncher.cpp" line="475"/>
+        <location filename="../backend/vrlauncher.cpp" line="477"/>
         <source>VR mode is not supported on this platform.</source>
         <translation>이 플랫폼에서는 VR 모드가 지원되지 않습니다.</translation>
     </message>
     <message>
-        <location filename="../backend/vrlauncher.cpp" line="741"/>
+        <location filename="../backend/vrchildend.h" line="53"/>
         <source>Could not start the VR stream.</source>
         <translation>VR 스트림을 시작할 수 없습니다.</translation>
     </message>
     <message>
-        <location filename="../backend/vrlauncher.cpp" line="797"/>
+        <location filename="../backend/vrlauncher.cpp" line="806"/>
         <source>The video player stopped unexpectedly.</source>
         <translation>동영상 플레이어가 예기치 않게 중지되었습니다.</translation>
     </message>
     <message>
-        <location filename="../backend/vrlauncher.cpp" line="800"/>
+        <location filename="../backend/vrlauncher.cpp" line="809"/>
         <source>Could not start VR for the video player.</source>
         <translation>동영상 플레이어용 VR을 시작할 수 없습니다.</translation>
     </message>
     <message>
-        <location filename="../backend/vrlauncher.cpp" line="803"/>
+        <location filename="../backend/vrlauncher.cpp" line="812"/>
         <source>Could not play this video.</source>
         <translation>이 동영상을 재생할 수 없습니다.</translation>
     </message>
     <message>
-        <location filename="../backend/vrlauncher.cpp" line="806"/>
+        <location filename="../backend/vrlauncher.cpp" line="815"/>
         <source>The video player ended with an error (code %1).</source>
         <translation>동영상 플레이어가 오류와 함께 종료되었습니다 (코드 %1).</translation>
     </message>
     <message>
-        <location filename="../backend/vrlauncher.cpp" line="866"/>
+        <location filename="../backend/vrchildend.h" line="52"/>
+        <source>Could not start the stream.</source>
+        <translation>스트림을 시작할 수 없습니다.</translation>
+    </message>
+    <message>
+        <location filename="../backend/vrchildend.h" line="55"/>
+        <source>The stream stopped unexpectedly.</source>
+        <translation>스트림이 예기치 않게 중지되었습니다.</translation>
+    </message>
+    <message>
+        <location filename="../backend/vrchildend.h" line="56"/>
         <source>The VR stream stopped unexpectedly.</source>
         <translation>VR 스트림이 예기치 않게 중지되었습니다.</translation>
     </message>
     <message>
-        <location filename="../backend/vrlauncher.cpp" line="870"/>
+        <location filename="../backend/vrchildend.h" line="58"/>
+        <source>Another app is running on the host. Quit it first, then try again.</source>
+        <translation>호스트에서 다른 앱이 실행 중입니다. 먼저 종료한 뒤 다시 시도하십시오.</translation>
+    </message>
+    <message>
+        <location filename="../backend/vrchildend.h" line="59"/>
         <source>Another app is running on the host. Quit it first, then start the VR app again.</source>
         <translation>호스트에서 다른 앱이 실행 중입니다. 먼저 종료한 뒤 VR 앱을 다시 시작하십시오.</translation>
     </message>
     <message>
-        <location filename="../backend/vrlauncher.cpp" line="874"/>
+        <location filename="../backend/vrchildend.h" line="61"/>
+        <source>The stream ended with an error (code %1).</source>
+        <translation>스트림이 오류와 함께 종료되었습니다 (코드 %1).</translation>
+    </message>
+    <message>
+        <location filename="../backend/vrchildend.h" line="62"/>
         <source>The VR stream ended with an error (code %1).</source>
         <translation>VR 스트림이 오류와 함께 종료되었습니다 (코드 %1).</translation>
     </message>

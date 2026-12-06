@@ -1621,7 +1621,7 @@ TEST_F(VrAbrFastTest, NetSwitchHoldIsCapped) {
 }
 
 // ==============================================================================
-// §ABR-PERSIST-VERIFY（11-13）：丟包跟碼率無關時，+persistent 不可以一路降到下限
+// 2026-11-13 的四組實驗規則（vr_abr_experimental）已經刪掉。這裡守住刪掉之後的行為＝開關關著時的行為
 // ==============================================================================
 namespace {
   /// 每 period 一次短暫斷訊（一筆回報掉 13 張），送出與收到相近（沒有持續的落差，只有斷訊那一下收得少）。回傳最後的碼率
@@ -1651,367 +1651,39 @@ namespace {
   }
 }  // namespace
 
-TEST_F(VrAbrFastTest, PersistentCutsRevertedWhenLossIgnoresBitrate) {
+// 區網規則：每 1.5 秒一次成串丟包，照舊每次都降，不判定「跟碼率無關」、不暫停、不因為像斷訊而擋
+TEST_F(VrAbrFastTest, BurstyLossKeepsCuttingOnLanRules) {
   fast::fast_controller_t c(75000);
-  c.set_experimental_rules(true);
   int lowest = 75000;
-  // 每 1.5 秒一次斷訊，持續 60 秒（實測那天每分鐘 15～35 次）
   const int end = run_bursty_line(c, t0, 1000ms, 61000ms, 1500ms, &lowest);
-  EXPECT_EQ(c.persistent_reverts(), 1);
-  EXPECT_TRUE(c.persistent_disabled(t0 + 61000ms));
-  EXPECT_GT(c.persistent_skips(), 10);
-  // 舊行為：一路降到 2000。新行為：降兩三刀就停，之後回升
-  EXPECT_GE(lowest, 20000);
-  EXPECT_GE(end, 37000);
-  EXPECT_EQ(c.persistent_episode_start_kbps(), 75000);
+  EXPECT_FALSE(c.remote());
+  EXPECT_LE(end, 10000);
+  EXPECT_GT(c.cuts(), 5);
+  EXPECT_STRNE(c.last_reason(), "persistent-revert");
 }
 
-TEST_F(VrAbrFastTest, PersistentRevertNeverLeavesBitrateBelowHalfOfEpisodeStart) {
-  // 判定之後碼率不低於這一串開始時的一半：兩刀後還高於一半就停在那裡，已經低於一半就拉回一半
-  fast::fast_controller_t c(75000);
-  c.set_experimental_rules(true);
-  int applied = 75000;
-  int at_judged = 0;
-  for (auto t = 1000ms; t < 12000ms; t += 100ms) {
-    const auto now = t0 + t;
-    c.on_rtt(35, now);
-    const bool burst = t >= 4000ms && (t.count() % 1500) == 0;
-    c.on_rates(burst ? applied * 80 / 100 : applied, applied, now);
-    if (burst) {
-      c.on_loss(13, now);
-    }
-    if (auto r = c.tick(now)) {
-      applied = *r;
-      c.set_applied_kbps(applied);
-    }
-    if (c.persistent_reverts() == 1 && at_judged == 0) {
-      at_judged = applied;
-    }
-  }
-  ASSERT_EQ(c.persistent_reverts(), 1);
-  EXPECT_GE(at_judged, 37500);
-  EXPECT_GE(applied, at_judged);  // 判定之後沒有再往下
-}
-
-TEST_F(VrAbrFastTest, PersistentCutsKeptWhenLossStopsAfterCut) {
-  // 真的送不動：降了之後丟包就停 → 不判定無效、規則照常
-  fast::fast_controller_t c(75000);
-  c.set_experimental_rules(true);
-  int applied = 75000;
-  for (auto t = 1000ms; t < 30000ms; t += 100ms) {
-    const auto now = t0 + t;
-    c.on_rtt(35, now);
-    const bool lossy = applied > 50000 && (t.count() % 500) == 0;
-    c.on_rates(lossy ? applied * 80 / 100 : applied, applied, now);
-    if (lossy) {
-      c.on_loss(13, now);
-    }
-    if (auto r = c.tick(now)) {
-      applied = *r;
-      c.set_applied_kbps(applied);
-    }
-  }
-  EXPECT_EQ(c.persistent_reverts(), 0);
-  EXPECT_FALSE(c.persistent_disabled(t0 + 30000ms));
-  EXPECT_LE(applied, 60000);
-}
-
-TEST_F(VrAbrFastTest, PersistentOffTimeDoublesOnRepeat) {
-  fast::fast_controller_t c(75000);
-  c.set_experimental_rules(true);
-  run_bursty_line(c, t0, 1000ms, 30000ms, 1500ms);
-  ASSERT_EQ(c.persistent_reverts(), 1);
-  // 5 分鐘後規則恢復，線路還是一樣 → 再判定一次，這次停用 10 分鐘
-  run_bursty_line(c, t0, 30000ms, 30000ms + 6 * 60000ms, 1500ms);
-  EXPECT_EQ(c.persistent_reverts(), 2);
-  EXPECT_TRUE(c.persistent_disabled(t0 + 30000ms + 6 * 60000ms + 8 * 60000ms));
-}
-
-// 複核（11-13）補的案例
-TEST_F(VrAbrFastTest, PolicedLinkIsNotJudgedIneffective) {
-  // 限速器直接丟、延遲不漲：容量 34 Mbps、開場 75。降了之後丟的比例跟著降 → 不可以判成「跟碼率無關」，要一路降到容量以下
-  fast::fast_controller_t c(75000);
-  c.set_experimental_rules(true);
-  const int capacity = 34000;
-  int applied = 75000;
-  for (auto t = 1000ms; t < 40000ms; t += 100ms) {
-    const auto now = t0 + t;
-    c.on_rtt(35, now);
-    if ((t.count() % 500) == 0) {
-      c.on_rates(std::min(applied, capacity), applied, now);
-    }
-    if (applied > capacity && (t.count() % 300) == 0) {
-      c.on_loss(13, now);
-    }
-    if (auto r = c.tick(now)) {
-      applied = *r;
-      c.set_applied_kbps(applied);
-    }
-  }
-  EXPECT_EQ(c.persistent_reverts(), 0);
-  EXPECT_LE(applied, capacity * 115 / 100);
-}
-
-TEST_F(VrAbrFastTest, UniformRandomLossIsJudgedOnceAndDoesNotOscillate) {
-  // 均勻 6% 隨機丟包（每一筆回報都收得比送的少 6%）：判定一次就停，之後 4 分鐘內不可以反覆恢復規則再降
-  fast::fast_controller_t c(75000);
-  c.set_experimental_rules(true);
-  int applied = 75000;
-  int lowest_after = 0;
-  for (auto t = 1000ms; t < 240000ms; t += 100ms) {
-    const auto now = t0 + t;
-    c.on_rtt(35, now);
-    if ((t.count() % 500) == 0) {
-      c.on_rates(applied * 94 / 100, applied, now);
-    }
-    if ((t.count() % 700) == 0) {
-      c.on_loss(13, now);
-    }
-    if (auto r = c.tick(now)) {
-      applied = *r;
-      c.set_applied_kbps(applied);
-    }
-    if (c.persistent_reverts() >= 1 && t > 30000ms) {
-      lowest_after = lowest_after == 0 ? applied : std::min(lowest_after, applied);
-    }
-  }
-  EXPECT_EQ(c.persistent_reverts(), 1);
-  EXPECT_GE(lowest_after, 9000);  // 丟包率規則最多再試一次 −10%（之後會撤銷），不會回到一路往下
-}
-
-TEST_F(VrAbrFastTest, RealCongestionCutAfterJudgementIsNotOverwritten) {
-  fast::fast_controller_t c(75000);
-  c.set_experimental_rules(true);
-  int applied = 75000;
-  fast::steady::time_point judged {};
-  // 先讓它判定無效，但判定之後、下一個 tick 之前塞一刀真的塞車
-  for (auto t = 1000ms; t < 20000ms && judged == fast::steady::time_point {}; t += 100ms) {
-    const auto now = t0 + t;
-    c.on_rtt(35, now);
-    const bool burst = (t.count() % 1500) == 0;
-    if ((t.count() % 500) == 0) {
-      c.on_rates(burst ? applied * 80 / 100 : applied, applied, now);
-    }
-    if (burst) {
-      c.on_loss(13, now);
-      if (c.persistent_reverts() == 1) {
-        judged = now;
-        break;  // 不 tick
-      }
-    }
-    if (auto r = c.tick(now)) {
-      applied = *r;
-      c.set_applied_kbps(applied);
-    }
-  }
-  ASSERT_NE(judged, fast::steady::time_point {});
-  const int before = applied;
-  make_trend_overuse(c, judged + 10ms);  // delay-trend 真塞車
-  int after = applied;
-  for (int i = 0; i < 8; ++i) {
-    if (auto r = c.tick(judged + 7200ms + i * 250ms)) {
-      after = *r;
-      c.set_applied_kbps(after);
-      if (i == 0) {
-        EXPECT_LT(after, before);
-      }
-    }
-  }
-  EXPECT_LE(after, before);  // 沒有被「拉回一半」蓋過去
-}
-
-namespace {
-  /// 穩在 25 Mbps，15～19 秒那 4 秒收到的只剩 pct%。回傳 {最低碼率, 最後碼率}
-  std::pair<int, int> run_outage(fast::fast_controller_t &c, fast::steady::time_point t0, int pct) {
-    int applied = 25000;
-    int lowest = applied;
-    for (auto t = 1000ms; t < 30000ms; t += 100ms) {
-      const auto now = t0 + t;
-      c.on_rtt(35, now);
-      const bool outage = t >= 15000ms && t < 19000ms;
-      if ((t.count() % 500) == 0) {
-        c.on_rates(outage ? applied * pct / 100 : applied, applied, now);
-      }
-      if (auto r = c.tick(now)) {
-        applied = *r;
-        c.set_applied_kbps(applied);
-      }
-      lowest = std::min(lowest, applied);
-    }
-    return {lowest, applied};
-  }
-}  // namespace
-
-TEST_F(VrAbrFastTest, TotalOutageDoesNotCutByShortfall) {
-  // 11-13 第二輪實測：一次一秒以上幾乎完全收不到的斷訊，rate-shortfall 2.5 秒內連降三刀 25 → 8.7 Mbps
+// 收到的只剩一成的 4 秒（幾乎全斷）：rate-shortfall 在區網規則下照舊會降，沒有「落差太大算斷訊」的例外
+TEST_F(VrAbrFastTest, DeepShortfallStillCutsOnLanRules) {
   fast::fast_controller_t c(25000);
-  c.set_experimental_rules(true);
-  const auto [lowest, end] = run_outage(c, t0, 10);
-  EXPECT_GE(lowest, 24000);
-  EXPECT_GE(end, 24000);
-  EXPECT_GT(c.shortfall_outage_skips(), 0);
-}
-
-TEST_F(VrAbrFastTest, PartialOutageShortfallIsJudgedAndRestoredToStable) {
-  // 收到剩一半、持續 4 秒：降了兩刀落差沒變小 → 判定無效，拉回先前穩定撐住的碼率
-  fast::fast_controller_t c(25000);
-  c.set_experimental_rules(true);
-  const auto [lowest, end] = run_outage(c, t0, 50);
-  EXPECT_EQ(c.persistent_reverts(), 1);
-  EXPECT_GE(lowest, 5000);
-  EXPECT_GE(end, 24000);
-}
-
-TEST_F(VrAbrFastTest, ShortfallOnPolicedLinkStillConverges) {
-  // 只有收／送落差、沒有成串丟包回報的限速線路（容量 30、開場 60）：rate-shortfall 要照常降到容量附近，不可以被判成無效
-  fast::fast_controller_t c(60000);
-  c.set_experimental_rules(true);
-  const int capacity = 30000;
-  int applied = 60000;
-  for (auto t = 1000ms; t < 30000ms; t += 100ms) {
-    const auto now = t0 + t;
-    c.on_rtt(35, now);
-    if ((t.count() % 500) == 0) {
-      c.on_rates(std::min(applied, capacity), applied, now);
-    }
-    if (auto r = c.tick(now)) {
-      applied = *r;
-      c.set_applied_kbps(applied);
-    }
-  }
-  EXPECT_EQ(c.persistent_reverts(), 0);
-  EXPECT_LE(applied, capacity * 115 / 100);
-}
-
-TEST_F(VrAbrFastTest, PathUpgradeClearsCongestionMemoryAndRampsFast) {
-  // 11-13 第三輪實測：開場在中繼上被延遲規則壓到 2 Mbps，30 秒後轉直連；舊行為每秒 +0.5%，兩分鐘後還在 3 Mbps
-  fast::fast_controller_t c(75000);
-  c.set_experimental_rules(true);
-  int applied = 75000;
-  auto drive = [&](std::chrono::milliseconds from, std::chrono::milliseconds to, int rtt) {
-    for (auto t = from; t < to; t += 100ms) {
-      const auto now = t0 + t;
-      c.on_rtt(rtt, now);
-      if ((t.count() % 500) == 0) {
-        c.on_rates(applied, applied, now);
-      }
-      if (auto r = c.tick(now)) {
-        applied = *r;
-        c.set_applied_kbps(applied);
-      }
-    }
-  };
-  // 中繼上：已經被壓到低點，而且塞車點就記在低點（在 2.5 Mbps 時又因延遲上升降了一刀）
-  applied = 2500;
-  c.set_applied_kbps(applied);
-  make_trend_overuse(c, t0);
-  if (auto r = c.tick(t0 + 7100ms)) {
-    applied = *r;
-    c.set_applied_kbps(applied);
-  }
-  ASSERT_GT(c.last_congested_kbps(), 0);
-  ASSERT_LE(c.last_congested_kbps(), 3000);
-  const auto up = 30000ms;
-  drive(8000ms, up, 220);  // 延遲停在高點不再漲，慢爬
-  const int low = applied;
-  ASSERT_LE(low, 4000);    // 舊行為：22 秒只爬一點點
-  c.on_path_upgraded(t0 + up);
-  EXPECT_EQ(c.last_congested_kbps(), 0);
-  EXPECT_TRUE(c.path_boost_active(t0 + up + 1000ms));
-  drive(up, up + 15000ms, 20);
-  EXPECT_GE(applied, low * 8);  // 15 秒內至少 8 倍（每秒 +25%）；舊行為約 +8%
-}
-
-TEST_F(VrAbrFastTest, LossRateRuleStaysOffWhilePersistentIsJudgedIneffective) {
-  fast::fast_controller_t c(75000);
-  c.set_experimental_rules(true);
-  run_bursty_line(c, t0, 1000ms, 20000ms, 1500ms);
-  ASSERT_EQ(c.persistent_reverts(), 1);
-  const int cuts_before = c.loss_rate_cuts();
-  run_bursty_line(c, t0, 20000ms, 120000ms, 1500ms);
-  EXPECT_EQ(c.loss_rate_cuts(), cuts_before);
-}
-
-// §ABR-OUTAGE-HOLD（11-13 第四輪）
-TEST_F(VrAbrFastTest, OutageWithoutPriorCongestionDoesNotCut) {
-  // 延遲一直正常，每 3 秒一次斷訊（掉 20 張＝約 140 ms），斷訊結束那一下延遲量測被灌爆、丟包跟著回報
-  fast::fast_controller_t c(40000);
-  c.set_experimental_rules(true);
-  int applied = 40000;
+  int applied = 25000;
   int lowest = applied;
-  for (auto t = 1000ms; t < 60000ms; t += 100ms) {
+  bool by_shortfall = false;
+  for (auto t = 1000ms; t < 30000ms; t += 100ms) {
     const auto now = t0 + t;
-    const bool burst = t >= 5000ms && (t.count() % 3000) == 0;
-    c.on_owd(burst ? 180.0 : 25.0, now);
-    c.on_rtt(burst ? 300 : 35, now);
+    c.on_rtt(35, now);
+    const bool outage = t >= 15000ms && t < 19000ms;
     if ((t.count() % 500) == 0) {
-      c.on_rates(burst ? applied * 70 / 100 : applied, applied, now);
-    }
-    if (burst) {
-      EXPECT_TRUE(c.on_outage(140, now));
-      c.on_loss(20, now);
-      c.on_fec_failed(2, now + 20ms);
+      c.on_rates(outage ? applied * 10 / 100 : applied, applied, now);
     }
     if (auto r = c.tick(now)) {
+      by_shortfall = by_shortfall || std::strcmp(c.last_reason(), "rate-shortfall+delay") == 0;
       applied = *r;
       c.set_applied_kbps(applied);
     }
     lowest = std::min(lowest, applied);
   }
-  EXPECT_GE(lowest, 40000);
-  EXPECT_GT(c.outage_holds(), 10);
-}
-
-TEST_F(VrAbrFastTest, LossDuringOngoingCongestionIsNotTreatedAsOutage) {
-  // 延遲已經連續上升好幾秒（真的塞車）才開始成串丟包：不可以當成斷訊，要照常降
-  fast::fast_controller_t c(40000);
-  c.set_experimental_rules(true);
-  make_trend_overuse(c, t0);              // 5 秒基準＋2 秒一路上升，結束在 t0+7000ms
-  const auto now = t0 + 7050ms;
-  EXPECT_FALSE(c.on_outage(140, now));
-  c.on_loss(20, now);
-  auto r = c.tick(now + 10ms);
-  ASSERT_TRUE(r.has_value());
-  EXPECT_LT(*r, 40000);
-}
-
-TEST_F(VrAbrFastTest, SustainedShortfallIsNotTreatedAsOutage) {
-  // 限速器直接丟（延遲不漲、收到的一直比送出的少）：成串丟包不可以被當成斷訊而永遠不降
-  fast::fast_controller_t c(60000);
-  c.set_experimental_rules(true);
-  const int capacity = 30000;
-  int applied = 60000;
-  for (auto t = 1000ms; t < 40000ms; t += 100ms) {
-    const auto now = t0 + t;
-    c.on_rtt(35, now);
-    if ((t.count() % 500) == 0) {
-      c.on_rates(std::min(applied, capacity), applied, now);
-    }
-    if (applied > capacity && (t.count() % 400) == 0) {
-      c.on_outage(140, now);
-      c.on_loss(20, now);
-    }
-    if (auto r = c.tick(now)) {
-      applied = *r;
-      c.set_applied_kbps(applied);
-    }
-  }
-  EXPECT_LE(applied, capacity * 115 / 100);
-}
-
-
-TEST_F(VrAbrFastTest, ExperimentalRulesOffBehavesLikeBefore) {
-  // 開關關著（預設）：成串丟包照舊每次都降，不判定、不暫停、不因斷訊而擋
-  fast::fast_controller_t c(75000);
-  EXPECT_FALSE(c.experimental_rules());
-  const int end = run_bursty_line(c, t0, 1000ms, 61000ms, 1500ms);
-  EXPECT_EQ(c.persistent_reverts(), 0);
-  EXPECT_FALSE(c.persistent_disabled(t0 + 61000ms));
-  EXPECT_FALSE(c.on_outage(140, t0 + 61000ms));
-  EXPECT_EQ(c.outage_holds(), 0);
-  EXPECT_LE(end, 10000);  // 一路降下去（原本的行為）
-  c.on_path_upgraded(t0 + 62000ms);
-  EXPECT_EQ(c.path_upgrades(), 0);
+  EXPECT_TRUE(by_shortfall);
+  EXPECT_LT(lowest, 20000);
 }
 
 // §VR-QP-ROOM：沒有塞過車時用較嚴的門檻（QP 10 才算飽和）；QP 15 在這時不擋回升
@@ -2275,6 +1947,39 @@ TEST_F(VrAbrFastTest, HighUsualRepairLoadStaysReleasedUntilItRisesFurther) {
   EXPECT_STREQ(c.ramp_block_reason(t2 + 4000ms), "repair");
 }
 
+// 補包量固定在 14%（跟碼率無關、高過平常量上限 10%）的線路：一開始擋住回升，25 秒後判定跟碼率無關放行，
+// 之後同樣的 14% 不再擋，碼率一路加到上限——不會因為補包量本來就高而整場停在開場的碼率
+TEST_F(VrAbrFastTest, ConstantHighRepairLoadLetsTheBitrateClimbAfterRelease) {
+  fast::fast_controller_t c(kConfigured50Mbps);
+  c.set_applied_kbps(20000);
+  c.tick(t0);
+  int applied_at_release = 0;
+  fast::steady::time_point released {};
+  for (int i = 1; i <= 240; ++i) {  // 120 秒
+    const auto t = t0 + i * 500ms;
+    c.on_repair_load(14.0, t);
+    if (released == fast::steady::time_point {}) {
+      if (c.repair_unrelated_releases() == 1) {
+        released = t;
+        applied_at_release = c.applied_kbps();
+      } else if (i >= 8) {
+        EXPECT_STREQ(c.ramp_block_reason(t), "repair") << "i=" << i;  // 3 秒平均滿了之後、放行之前一直擋著
+      }
+    } else {
+      EXPECT_FALSE(c.repair_tight(t)) << "i=" << i;
+    }
+    if (auto r = c.tick(t)) {
+      c.set_applied_kbps(*r);
+    }
+  }
+  ASSERT_NE(released, fast::steady::time_point {});
+  EXPECT_LE(released - t0, 30000ms);
+  EXPECT_EQ(applied_at_release, 20000);  // 擋著時沒有加碼
+  EXPECT_EQ(c.repair_unrelated_releases(), 1);
+  EXPECT_EQ(c.applied_kbps(), 50000);
+  EXPECT_EQ(c.cuts(), 0);
+}
+
 // C01：每 1.5 秒有一個視窗補 5%、其餘 0（跟碼率無關的週期性成串補包）。3 秒平均約 1.4～2.1%，從頭到尾都不擋，回升照常
 TEST_F(VrAbrFastTest, PeriodicRepairBurstsDoNotBlockRamp) {
   fast::fast_controller_t c(kConfigured50Mbps);
@@ -2440,59 +2145,6 @@ TEST_F(VrAbrFastTest, RepairWindowDropsStaleDataWhenNeverMeasurable) {
   EXPECT_EQ(w.settle(t0 + 10000ms, 500, 200, none), 0);
 }
 
-// C11：換到更好的路（on_path_upgraded）時，舊路徑上的補包狀態一起作廢：不再擋、3 秒平均歸零、平常的量壓到門檻以下，
-// 新路徑上又「越加碼補越多」時，等待時間從 90 秒起算，不沿用舊路徑判定放行後加倍的 180 秒
-TEST_F(VrAbrFastTest, PathUpgradeResetsRepairState) {
-  fast::fast_controller_t c(kConfigured50Mbps);
-  c.set_experimental_rules(true);
-  c.set_applied_kbps(20000);
-  c.tick(t0);
-  auto t = t0;
-  int i = 1;
-  for (; i <= 2400 && c.repair_unrelated_releases() == 0; ++i) {
-    t = t0 + i * 500ms;
-    c.on_repair_load(rising_repair_pct(c.applied_kbps()), t);
-    c.tick(t);
-  }
-  ASSERT_EQ(c.repair_unrelated_releases(), 1);
-  // 判定放行後讓它再擋一次，確認舊路徑上的等待已經加倍
-  fast::steady::time_point tight_again {};
-  for (int k = 0; k < 600 && tight_again == fast::steady::time_point {}; ++k) {
-    t += 500ms;
-    c.on_repair_load(rising_repair_pct(c.applied_kbps()) + 5.0, t);
-    if (c.repair_tight(t)) {
-      tight_again = t;
-      EXPECT_EQ(c.take_repair_event(t), 1);
-    }
-    c.tick(t);
-  }
-  ASSERT_NE(tight_again, fast::steady::time_point {});
-  ASSERT_TRUE(c.repair_related());
-  ASSERT_EQ(c.repair_judge_s(), 180);
-
-  t += 500ms;
-  c.on_path_upgraded(t);
-  EXPECT_FALSE(c.repair_tight(t));
-  EXPECT_DOUBLE_EQ(c.repair_mean_pct(), 0.0);
-  EXPECT_LE(c.repair_floor_pct(), fast::k_fast_repair_tight_pct);
-  EXPECT_EQ(c.take_repair_event(t), -1);  // 解除事件照常印出
-
-  // 新路徑上補包又隨碼率上升（以換路當下的碼率為零點）
-  const int base = c.applied_kbps();
-  fast::steady::time_point tight_new {};
-  for (int k = 0; k < 600 && tight_new == fast::steady::time_point {}; ++k) {
-    t += 500ms;
-    c.on_repair_load(std::max(0.0, (c.applied_kbps() - base) / 1000.0), t);
-    if (c.repair_tight(t)) {
-      tight_new = t;
-    }
-    c.tick(t);
-  }
-  ASSERT_NE(tight_new, fast::steady::time_point {});
-  EXPECT_TRUE(c.repair_related());
-  EXPECT_EQ(c.repair_judge_s(), 90);
-}
-
 // ==============================================================================
 // §VR-QP-ROOM 退避（第二輪審查 C12）
 // ==============================================================================
@@ -2531,10 +2183,10 @@ TEST_F(VrAbrFastTest, NearCeilingExpiryBacksOffWhenSamePointCongestsAgain) {
   EXPECT_EQ(c.ceiling_expire_s(), 600);
 }
 
-// 縮回 150 秒：在離舊點很遠的地方塞、很久沒塞、碼率爬過舊點 1.15 倍都沒塞、換路
+// 縮回 150 秒：在離舊點很遠的地方塞、很久沒塞、碼率爬過舊點 1.15 倍都沒塞。
+// 換路（on_path_upgraded）只作廢外地規則學到的東西，區網規則的退避不動
 TEST_F(VrAbrFastTest, NearCeilingBackoffShrinksWhenLinkChanges) {
   fast::fast_controller_t c(kConfigured100Mbps);
-  c.set_experimental_rules(true);  // on_path_upgraded 要開關打開才作用
   auto t = t0 + 1000ms;
   congest_at(c, 60000, t);
   t += 171s;
@@ -2564,8 +2216,13 @@ TEST_F(VrAbrFastTest, NearCeilingBackoffShrinksWhenLinkChanges) {
   t += 160s;
   congest_at(c, 47000, t);
   ASSERT_EQ(c.ceiling_expire_s(), 300);
+  const int applied = c.applied_kbps();
+  const int congested = c.last_congested_kbps();
   c.on_path_upgraded(t + 1s);
-  EXPECT_EQ(c.ceiling_expire_s(), 150);
+  EXPECT_EQ(c.ceiling_expire_s(), 300);
+  EXPECT_EQ(c.applied_kbps(), applied);
+  EXPECT_EQ(c.last_congested_kbps(), congested);
+  EXPECT_FALSE(c.tick(t + 1s).has_value());
 }
 
 // 在家寬線路：單次偶發塞車之後沒有在同一點再塞，150 秒就失效、回到 QP 10 門檻（不會被鎖）
@@ -3151,17 +2808,108 @@ TEST_F(VrAbrFastTest, WanFecWaitsLongerAfterGoingTooLow) {
   EXPECT_LT(run_fec(f, 40, t, 5.0, 0.0), 40);
 }
 
-// 塞車時佇列把幀尾連 parity 一起丟掉：那次升高沒有用，退回去；也不算「降太低」
+// 塞車時佇列把幀尾連 parity 一起丟掉：那次升高沒有用，丟幀停了（最後一張過了 1.5 秒）就退回去；也不算「降太低」
 TEST_F(VrAbrFastTest, WanFecRaisedByCongestionIsTakenBack) {
   fast::wan_fec_t f;
   auto t = t0;
   f.on_lost(20, 30, t);
   f.on_lost(30, 40, t + 100ms);
-  EXPECT_EQ(f.next(40, 10, true, t + 300ms, t + 500ms), 20);
+  EXPECT_EQ(f.next(40, 10, true, t + 300ms, t + 500ms), 40);  // 才過 0.4 秒，降碼還沒生效
+  EXPECT_EQ(f.next(40, 10, true, t + 300ms, t + 1500ms), 40);
+  EXPECT_EQ(f.next(40, 10, true, t + 300ms, t + 1600ms), 20);
   EXPECT_EQ(f.hold_s(), 10);
+  EXPECT_EQ(f.take_back_misses(), 0);
   fast::wan_fec_t g;  // 只升一階（10 → 20）的留著：限速器與單顆掉包靠它
   g.on_lost(10, 20, t);
-  EXPECT_EQ(g.next(20, 10, true, t + 100ms, t + 500ms), 20);
+  EXPECT_EQ(g.next(20, 10, true, t + 100ms, t + 2000ms), 20);
+}
+
+namespace {
+  /// 一次塞車：from → to 升一階，同時控制器降碼；之後每 200 ms 一張救不回的幀（已經在 to，不再升），共 lost_ms。
+  /// 每 100 ms 問一次，回傳 {這段期間 FEC 降了幾次, 結束時的值}。結束時刻＝最後一張救不回的幀之後 after_ms
+  std::pair<int, int> congest_raise(fast::wan_fec_t &f, int from, int to, fast::steady::time_point &t, int lost_ms, int after_ms) {
+    const auto cut = t + 50ms;
+    f.on_lost(from, to, t);
+    int pct = to;
+    int lowered = 0;
+    const auto start = t;
+    for (int ms = 100; ms <= lost_ms + after_ms; ms += 100) {
+      t = start + std::chrono::milliseconds(ms);
+      if (ms <= lost_ms && ms % 200 == 0) {
+        const int up = pct < to ? to : pct;  // 退回之後又救不回：stream.cpp 會再升回去
+        f.on_lost(pct, up, t);
+        pct = up;
+      }
+      const int next = f.next(pct, 10, true, cut, t);
+      lowered += next < pct ? 1 : 0;
+      pct = next;
+    }
+    return {lowered, pct};
+  }
+}  // namespace
+
+// 2026-12-05 的場次：升到 40% 之後 0.2～0.8 秒就退回 30%，接著又丟幀再升。幀還在丟的時候不可以退；
+// 丟幀停了 1.5 秒才退，整段只降一次、沒有再升
+TEST_F(VrAbrFastTest, WanFecCongestionTakeBackWaitsUntilFramesStopFailing) {
+  fast::wan_fec_t f;
+  auto t = t0;
+  f.on_lost(20, 30, t - 10s);  // 先前就在 30%
+  const auto [lowered, pct] = congest_raise(f, 30, 40, t, 1200, 1600);
+  EXPECT_EQ(lowered, 1);
+  EXPECT_EQ(pct, 30);
+  EXPECT_EQ(f.take_back_misses(), 0);
+}
+
+// 退回之後 10 秒內又因為救不回的幀而升：這條線路的丟幀不是佇列造成的（限速器、成串丟包剛好碰上降碼），
+// 2 分鐘內不再照「塞車升高」退回——下一次塞車升高留著，照一般規則（10 秒沒有救不回的幀才開始降）
+TEST_F(VrAbrFastTest, WanFecCongestionTakeBackIsSuspendedAfterItProvedWrong) {
+  fast::wan_fec_t f;
+  auto t = t0;
+  f.on_lost(20, 30, t - 10s);
+  auto r = congest_raise(f, 30, 40, t, 400, 1600);
+  ASSERT_EQ(r.second, 30);  // 第一次：退回
+  t += 3s;
+  r = congest_raise(f, 30, 40, t, 400, 3000);  // 退回 3 秒後又救不回、又升＝退錯了
+  EXPECT_EQ(f.take_back_misses(), 1);
+  EXPECT_EQ(r.first, 0);
+  EXPECT_EQ(r.second, 40);
+  t += 30s;
+  r = congest_raise(f, 30, 40, t, 400, 3000);  // 停用期間（FEC 已經照一般規則降回 30% 之後又塞一次）：不退
+  EXPECT_EQ(r.first, 0);
+  EXPECT_EQ(r.second, 40);
+  EXPECT_EQ(f.take_back_misses(), 1);
+  // 過了 2 分鐘，規則恢復
+  t += 130s;
+  r = congest_raise(f, 30, 40, t, 400, 1600);
+  EXPECT_EQ(r.second, 30);
+  EXPECT_EQ(f.take_back_misses(), 1);
+}
+
+// 退回之後一口氣升兩階（20 → 30 → 40）：只算一次退錯
+TEST_F(VrAbrFastTest, WanFecTakeBackMissIsCountedOncePerTakeBack) {
+  fast::wan_fec_t f;
+  auto t = t0;
+  f.on_lost(20, 30, t);
+  f.on_lost(30, 40, t + 100ms);
+  ASSERT_EQ(f.next(40, 10, true, t + 50ms, t + 1700ms), 20);
+  f.on_lost(20, 30, t + 3000ms);
+  f.on_lost(30, 40, t + 3100ms);
+  EXPECT_EQ(f.take_back_misses(), 1);
+  // 停用期間：這次升高不照「塞車升高」退回
+  EXPECT_EQ(f.next(40, 10, true, t + 3050ms, t + 5000ms), 40);
+}
+
+// 退回之後隔了十幾秒才又升：不算退錯，規則照常
+TEST_F(VrAbrFastTest, WanFecLaterRaiseDoesNotCountAgainstTheTakeBack) {
+  fast::wan_fec_t f;
+  auto t = t0;
+  f.on_lost(20, 30, t - 10s);
+  auto r = congest_raise(f, 30, 40, t, 400, 1600);
+  ASSERT_EQ(r.second, 30);
+  t += 15s;
+  r = congest_raise(f, 30, 40, t, 400, 1600);
+  EXPECT_EQ(f.take_back_misses(), 0);
+  EXPECT_EQ(r.second, 30);
 }
 
 // 每 8 秒一次 120 ms 的無線干擾（連續九幀只收到四成，沒有在排隊）：不是容量掉了。照收到的比例砍，塞車點會跟著設低，

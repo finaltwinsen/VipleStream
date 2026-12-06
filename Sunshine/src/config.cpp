@@ -289,7 +289,7 @@ namespace config {
       return vr_t::game_mv_e::automatic;
     }
 
-    /// §VR-AV1-LOSS：vr_av1_recovery＝idr_wait｜idr_feed｜idr_hold｜wave（值寫錯警告並維持 idr_feed）
+    /// §VR-AV1-LOSS：vr_av1_recovery＝idr_wait｜idr_feed｜idr_hold｜wave（值寫錯警告並用預設的 idr_hold）
     ::vr::av1_recovery_e av1_recovery_from_view(const std::string_view value, const std::string_view key) {
       if (value == "idr_wait"sv) {
         return ::vr::av1_recovery_e::idr_wait;
@@ -303,8 +303,8 @@ namespace config {
       if (value == "wave"sv) {
         return ::vr::av1_recovery_e::wave;
       }
-      warn_config(std::format("config: invalid value for '{}': '{}' -- accepted values: idr_wait, idr_feed, idr_hold, wave. Falling back to 'idr_feed'", key, value));
-      return ::vr::av1_recovery_e::idr_feed;
+      warn_config(std::format("config: invalid value for '{}': '{}' -- accepted values: idr_wait, idr_feed, idr_hold, wave. Falling back to '{}'", key, value, ::vr::av1_recovery_name(::vr::av1_recovery_default)));
+      return ::vr::av1_recovery_default;
     }
 
     /// §VR-FRUC-SRV：vr_fruc_srv＝enabled｜disabled｜force_image（值寫錯警告並維持 enabled）
@@ -1813,7 +1813,14 @@ namespace config {
       vr_opt::int_strict_f(vars, "vr_pace_spread_pct", vr.pace_spread_pct, 1, 95, true);
     }
     vr_opt::int_strict_f(vars, "vr_pace_ab_s", vr.pace_ab_s, 10, 600, true);  // §VR-PACE-AB（0＝不切換）
-    vr_opt::bool_strict_f(vars, "vr_abr_experimental", vr.abr_experimental);
+    // vr_abr_experimental（2026-11-13 的四組碼率規則）已經刪掉：量測推翻了它們的前提，預設一直是關的。舊設定檔留著這個鍵
+    // 照樣啟動；只在它被設成開的時候提醒一次已經沒有作用，不讓它落到最後變成「不認得的選項」
+    if (const auto it = vars.find("vr_abr_experimental"); it != std::end(vars)) {
+      if (to_bool(it->second)) {
+        warn_config("config: 'vr_abr_experimental' was removed and is ignored; the VR bitrate rules it enabled no longer exist");
+      }
+      vars.erase(it);
+    }
     // §VR-HAPTIC-REDUNDANT（2026-10-31）：HAPTIC S2C 冗餘發送開關，預設 enabled
     vr_opt::bool_strict_f(vars, "vr_haptic_redundancy", vr.haptic_redundancy);
     vr_opt::bool_strict_f(vars, "vr_multilink_hotadd", vr.multilink_hotadd);

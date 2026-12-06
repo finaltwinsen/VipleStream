@@ -2351,6 +2351,18 @@ namespace stream {
   /// 任何執行緒；內部取 abrMutex。
   void run_abr_aimd(session_t *session, int lossCount, long long elapsedMs, const char *src);
 
+  /// 對方位址是公網或 Tailscale（100.64.0.0/10，net::from_address 把它算成 LAN）＝可能在外地。解析不了的當成區網
+  bool peer_address_is_far(const std::string &address) {
+    boost::system::error_code ec;
+    const auto addr = boost::asio::ip::make_address(address, ec);
+    if (ec) {
+      return false;
+    }
+    const auto norm = net::normalize_address(addr);
+    const bool cgnat = norm.is_v4() && (norm.to_v4().to_uint() & 0xFFC00000u) == 0x64400000u;
+    return cgnat || net::from_address(address) == net::net_e::WAN;
+  }
+
   /// §VR-FEC-WAN：這一場目前用外地線路的 FEC 回降規則（區網恆為 false，走原本那一套）。呼叫者持 abrMutex
   static bool vr_fec_wan_locked(const session_t *session) {
     return session->vr && session->video.vrAbrFast && session->video.vrAbrFast->remote();
@@ -2366,12 +2378,6 @@ namespace stream {
     }
     {  // §VR-ABR-FAST：救不回幀事件通知反應式快速降碼率
     if (session->vr && session->video.vrAbrFast && !resend) {
-      // §ABR-OUTAGE-HOLD：一次掉 4 張以上（144 Hz 約 28 ms 以上的空檔）先問是不是斷訊；是的話這一筆與接下來 1.5 秒不降碼
-      if (lostFrames >= 4) {
-        // §VR-RATE-HZ：場次中途換過更新率時，一張的時間是換過的那個值
-        const int fps = session->vr->live_hz() > 0 ? session->vr->live_hz() : 90;
-        session->video.vrAbrFast->on_outage(static_cast<int>(lostFrames * 1000u / static_cast<unsigned>(fps)), now);
-      }
       if (lostFrames > kVrFecLossMaxSpan) {
         // §VR-ABR-WAN-CEIL：一次掉好幾張（下面印 VR outage 的同一個條件）＝這個碼率出過事。要在 on_loss 之前：
         // 那一刀可能被保底或等待期擋掉，這裡照樣要記。區網規則下控制器不理會
@@ -2418,7 +2424,7 @@ namespace stream {
       if (lower != cur) {
         v.adaptiveFecPercentage.store(lower);
         BOOST_LOG(info) << "[VIPLE-FEC] VR WAN: the extra parity is not what saves frames here, FEC: " << cur << "% -> " << lower
-                        << "% (hold " << v.vrWanFec.hold_s() << " s)";
+                        << "% (hold " << v.vrWanFec.hold_s() << " s, takeBackMisses=" << v.vrWanFec.take_back_misses() << ')';
         vr_fec_episode_changed_locked(session, lower, now);
       }
       return;
@@ -3950,7 +3956,6 @@ namespace stream {
                         << " randomLoss=" << f.random_losses()
                         << " lossRateCuts=" << f.loss_rate_cuts() << '/' << f.loss_rate_reverts()
                         << (f.loss_rate_disabled(now) ? "(off)" : "")
-                        << " persist=" << f.persistent_reverts() << '/' << f.persistent_skips() << (f.persistent_disabled(now) ? "(off)" : "") << " outageSkips=" << f.shortfall_outage_skips() << " outageHold=" << f.outage_holds() << '/' << f.outage_hold_skips()
                         << " lastCong=" << f.last_congested_kbps() << '/' << f.effective_congested_kbps()
                         << (f.remote() ? std::format(" wan={}/{:.0f}ms/{}", f.remote_ref_kbps(), f.remote_queue_ms(now), f.remote_rebases()) : std::string {})  // §VR-ABR-WAN：塞車點／常駐佇列／改基準次數
                         // §VR-ABR-WAN-FEEL：最近 8 秒缺包佔送出封包的 %（＋判定成線路本來就有的 %）／往返時間中位數比這一場最低值高多少 ms／
@@ -4446,21 +4451,18 @@ namespace stream {
         const auto sig = abr_signals::read(abr_running_sessions());
         session->video.vrAbrFast->on_quality(sig.avg_qp_x100, sig.codec, abrNow);
       }
-      // §ABR-PATH-UPGRADE：這一場的對象走 Tailscale、而且剛從中繼轉成直連 -> 舊路徑上學到的塞車點與上限作廢，加速回升
+      // 這一場的對象走 Tailscale、而且剛從中繼轉成直連 -> 外地規則在舊路徑上學到的塞車點與上限作廢，重新探頂
       if (session->tsPathGen != 0) {
         if (const auto up = tailscale_path::direct_upgrade_count(); up != session->tsPathUpgradesSeen) {
           session->tsPathUpgradesSeen = up;
           session->video.vrAbrFast->on_path_upgraded(abrNow);
-          // 複核 abr-3：vr_abr_experimental 關著時 on_path_upgraded 什麼都不做，log 不可以寫成已經清掉記憶、加速回升
-          if (config::vr.abr_experimental) {
-            BOOST_LOG(info) << "[VIPLE-VR-ABR-FAST] path upgraded (relay -> direct): congestion memory cleared, fast ramp for 30 s from "
-                            << session->video.vrAbrFast->applied_kbps() << " kbps";
-          } else if (session->video.vrAbrFast->remote()) {
+          // 區網規則不看那些值：log 不可以寫成已經清掉記憶
+          if (session->video.vrAbrFast->remote()) {
             BOOST_LOG(info) << "[VIPLE-VR-ABR-FAST] path upgraded (relay -> direct): WAN congestion point cleared, probing up again from "
                             << session->video.vrAbrFast->applied_kbps() << " kbps";
           } else {
             BOOST_LOG(info) << "[VIPLE-VR-ABR-FAST] path upgraded (relay -> direct) at " << session->video.vrAbrFast->applied_kbps()
-                            << " kbps (no change to the bitrate rules: vr_abr_experimental is off)";
+                            << " kbps (LAN bitrate rules: nothing to clear)";
           }
         }
       }
@@ -4484,15 +4486,6 @@ namespace stream {
                         << std::format(", line's own loss={:.2f}%", f.feel_base_pct())
                         // §VR-ABR-WAN-HITCH：每秒要等補包或救不回的幀，降前／降後（−1＝沒有量到）
                         << std::format(", hitches/s before={:.1f} after={:.1f} own={:.1f}", f.hitch_trial_pre(), f.hitch_trial_post(), f.hitch_base());
-      }
-      if (session->video.vrAbrFast->take_persistent_revert_event()) {
-        // §ABR-PERSIST-VERIFY：+persistent 降了碼、丟的比例沒有變小 -> 丟包跟碼率無關，停止再降
-        const auto &f = *session->video.vrAbrFast;
-        BOOST_LOG(info) << "[VIPLE-VR-ABR-FAST] persistent cuts judged ineffective: episode start=" << f.persistent_episode_start_kbps()
-                        << " kbps, loss share before=" << std::format("{:.1f}", f.persistent_loss_pct_before())
-                        << "% now=" << std::format("{:.1f}", f.persistent_loss_pct_now())
-                        << "% (not bitrate-related), restore=" << (fastTarget ? *fastTarget : 0)
-                        << " kbps, rule off for " << f.persistent_off_minutes(abrNow) << " min";
       }
       if (fastTarget.has_value()) {
         target = *fastTarget;
@@ -8632,22 +8625,8 @@ namespace stream {
                           << " kbps (client setting)";
         }
         session.video.vrAbrFast = std::make_unique<::vr::abr::fast_controller_t>(session.video.configuredBitrateKbps);
-        // 11-13 晚：當天加的四組碼率規則（PERSIST-VERIFY、STALL-LOSS、OUTAGE-HOLD、PATH-UPGRADE）前提被逐封包量測推翻，
-        // 收到開關後面、預設關；關著時控制器的決定和 2.0.175 相同
-        session.video.vrAbrFast->set_experimental_rules(config::vr.abr_experimental);
-        if (config::vr.abr_experimental) {
-          BOOST_LOG(info) << "[VIPLE-VR-ABR-FAST] experimental rules are ON (vr_abr_experimental)"sv;
-        }
-        {
-          // §VR-ABR-WAN：公網位址或 Tailscale（100.64.0.0/10，net::from_address 把它算成 LAN）＝可能在外地；真的是不是再看往返時間
-          boost::system::error_code ec;
-          const auto addr = boost::asio::ip::make_address(session.control.expected_peer_address, ec);
-          if (!ec) {
-            const auto norm = net::normalize_address(addr);
-            const bool cgnat = norm.is_v4() && (norm.to_v4().to_uint() & 0xFFC00000u) == 0x64400000u;
-            session.video.vrAbrFast->set_far_peer(cgnat || net::from_address(session.control.expected_peer_address) == net::net_e::WAN);
-          }
-        }
+        // §VR-ABR-WAN：對方位址可能在外地；真的是不是再看往返時間
+        session.video.vrAbrFast->set_far_peer(peer_address_is_far(session.control.expected_peer_address));
         session.video.vrAbrFast->set_applied_kbps(session.video.adaptiveBitrateKbps.load() > 0 ? session.video.adaptiveBitrateKbps.load() : session.video.configuredBitrateKbps);
         // 2026-10-30 實測：頭盔這場沒開「自動調整位元率」，run_abr_aimd 一進去就 return，控制器降了 4 次都沒套用、
         // 149 Mbps 硬塞家用 Wi-Fi（每 10 s 救不回 68 張）。使用者要「體驗第一、寧可糊不要卡」→ VR 開了快速降碼就一律啟用
@@ -8667,6 +8646,8 @@ namespace stream {
         session.broadcast_ref->control_server._sessions->push_back(&session);
       }
 
+      // 外地場次的聲音碼率（audio::remote_bitrate）：只看對方位址，編碼器建立之後整場不變
+      session.config.audio.flags[audio::config_t::REMOTE_LINK] = peer_address_is_far(session.control.expected_peer_address);
       session.audioThread = std::thread {audioThread, &session};
       session.videoThread = std::thread {videoThread, &session};
 

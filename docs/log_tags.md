@@ -403,6 +403,7 @@ Control message took over 10 ms to send (net latency: %u ms | packet loss: %f%%)
   host `[VIPLE-VR-LINK] … [flat session: loss repair on|off - the client did not offer it]`、`[VIPLE-FLAT-REPAIR] first resend this session: N packets (M needed …)`、
   `first refusal this session: congestion level Ln rtt=…`、`[VIPLE-FLAT-REPAIR] 10s: nack= rounds= pkts= gone= (expired= budget= unknown=) … | congested=N ageMaxMs=…`
   （格式同 `[VIPLE-VR-REPAIR] 10s`，行尾多 `congested`＝因壅塞拒補的份數）。
+  2.0.438 起 client 另有 `[VIPLE-FLAT-REPAIR] early loss report on|off (repair on|off, one link|two links carrying video)`（§FLAT-SPEC-LOSS，見檔尾 2026-12-06 一節）。
 - **實測**：頭盔經 Wi-Fi 連開發機 5 分鐘（113 fps）：5 次丟包全補回、沒有要 IDR、0 丟幀。
 - **已知限制**：只在區網、host 位址和本機同網段時啟用；經 VPN、會走 MP-QUIC 的單路徑場次不用。多連線的場次 common-c 不做推測式丟幀回報，
   補包沒在用時（舊 host、往返超過門檻）RFI／IDR 最多晚一個幀週期。
@@ -806,7 +807,7 @@ server 的 STATS 計數欄位是累計值，這一行印的是兩筆之間的差
 [VIPLE-VR-SESSION] accepted /launch caller=… eye=1728x1728 hz=90 … -> proto=1;packed=…;mode=stub (serverIntra=true safetyMs=2000)[ dispHz=120]
                                                                                     ← 行尾的 dispHz=<n>：client 帶了 vrDispHz 才有（半速串流：頭盔的顯示更新率和 hz 不同）；沒帶時這一行和以前一樣
 [VIPLE-VR-SESSION] /launch: skipping configure_display (stub captures the current desktop)
-[VIPLE-VR-SESSION] av1 policy=idr_feed recovery=intra (development switch vr_av1 is on)
+[VIPLE-VR-SESSION] av1 policy=idr_hold recovery=intra lossHold=1 (development switch vr_av1 is on)
                                                                                     ← §VR-AV1-LOSS：只有協商成 AV1 的場次才印（設定 vr_av1 = enabled 才可能）；policy＝vr_av1_recovery 的值，
                                                                                       idr_wait 時 recovery=idr（client 丟幀後停送到 IDR），idr_feed／idr_hold／wave 時 recovery 照一般規則；
                                                                                       idr_hold 時 recovery=intra 後面多 lossHold=1（協商回應也帶，client 丟幀後回報 LOSS 並停送到 IDR）
@@ -3055,3 +3056,30 @@ client 早問、重問的補包也會被算進去（`pacing auto: on` 的視窗�
   舊 client 不認得 code 23，只會多一行 `server state=0 progress=0 code=23`。
 - 查遊戲為什麼當掉：Steam 的 `logs/gameprocess_log.txt`（`no longer tracking PID <pid>, exit code <十進位>`）、遊戲自己的 log 與傾印
   （Unity：`%USERPROFILE%/AppData/LocalLow/<公司>/<遊戲>/Player.log`，有 Sentry 的在同一層 `SentryNative/reports/*.dmp`）。
+
+### 2026-12-06 新增（2.0.438）：§FEC-STATUS-FAST、§FLAT-SPEC-LOSS、外地 FEC 退回規則、外地聲音碼率、刪掉 `vr_abr_experimental`
+- client `[VIPLE-FEC-FAST] on (remote VR session): FEC status of a frame that cannot be rebuilt is sent at once, at least N ms apart, up to K per M ms`
+  （`ControlStream.c`，common-c 兩份相同）：§FEC-STATUS-FAST，開場一行。只有外地（`STREAM_CFG_REMOTE`）的 VR 場次才有：收不齊的幀，
+  FEC 狀態一排進佇列就由 VrSend 執行緒送出，不等 lossStats 每 100 ms 的那一批。限速＝兩次至少隔 N ms、每 M ms 最多 K 份（規則在
+  `StreamGuards.h` 的 `sgFecFast*`），額度用完就留給原本那一批。區網與平面場次不可出現這個 tag。
+- client `[VIPLE-FEC-FAST] first early send: N status(es) from frame F`：這一場第一次提早送（只印一次）。
+- client `[VIPLE-FEC-FAST] (final) early sends=N statuses=M`：場次結束的統計；N＝提早送的次數、M＝提早送出的狀態份數。有丟幀的外地場次兩個都不是 0。
+- client `[VIPLE-FLAT-REPAIR] early loss report on|off (repair on|off, one link carrying video|two links carrying video)`（`VideoStream.c`）：
+  §FLAT-SPEC-LOSS。2D 多連線場次在「補包這一刻關著、實際在送影像的連線不到兩條」時恢復推測式丟幀回報（和沒有多連線的場次相同）；
+  條件不成立時 off。換邊才印、每秒最多一行，最後一行一定是當下的狀態。VR 場次不可出現 `on`。之後若出現
+  `Leaving speculative RFI mode due to incorrect loss prediction`＝判錯一次、停用 60 秒，屬於既有的保護。
+- host `[VIPLE-FEC] VR WAN: the extra parity is not what saves frames here, FEC: A% -> B% (hold N s, takeBackMisses=M)`（`stream.cpp`，
+  規則在 `vr_abr_fast.h` 的 `wan_fec_t`）：§VR-FEC-WAN 外地規則的回降。2.0.438 起行尾多 `takeBackMisses=`：塞車那次升高的 FEC 要等
+  最後一張救不回的幀過 1.5 秒才退回；退回後 10 秒內又升＝退錯，M 加 1（一次退回只算一次），之後 2 分鐘內不再照這條退。
+  判讀：`VR unrecoverable frame, FEC: 30% -> 40%` 之後 1.5 秒內不該出現這一行；M 一直加＝這條線路的 FEC 升高是有用的。
+- host `[VIPLE-AUD-RATE] remote link: Opus 512 -> 256 kbps`（`audio.cpp`，規則在 `audio_remote_rate.h`）：對方位址是公網或 VPN
+  （100.64.0.0/10）、而且這一場是高品質立體聲時，聲音編碼改用 256 kbps；場次開始時決定、整場不變，接著的
+  `Opus initialized: … 256 kbps` 要對得上。區網場次、一般品質、環繞聲不印。只看位址：在家裡走 VPN 位址或全球 IPv6 位址連線也算外地。
+  RTSP ANNOUNCE 從影像碼率扣聲音頻寬時用同一個判斷（`stream::peer_address_is_far`），外地高品質立體聲扣 256 而不是 512 kbps。
+- host `[VIPLE-VR-ABR-FAST] 10s:` 拿掉 `persist=`、`outageSkips=`、`outageHold=` 三欄（`[VIPLE-VR-MTP10]` 的 `outageSkips=` 是 client 另一個欄位，不變）；
+  `persistent cuts judged ineffective`、`experimental rules are ON`、`path upgraded … fast ramp for 30 s` 三種行不再出現。
+  換路改印 `[VIPLE-VR-ABR-FAST] path upgraded (relay -> direct): WAN congestion point cleared, probing up again from N kbps`（外地規則）
+  或 `path upgraded (relay -> direct) at N kbps (LAN bitrate rules: nothing to clear)`（區網規則）。
+- host 啟動時 `config: 'vr_abr_experimental' was removed and is ignored; the VR bitrate rules it enabled no longer exist`（Warning）：
+  設定檔還留著這個鍵、而且設成開才印一次；設成關或沒有這個鍵都不印，也不會落到「不認得的選項」。
+- `vr_av1_recovery` 的預設值改成 `idr_hold`（值寫錯時也退回它）：`[VIPLE-VR-SESSION] av1 policy=` 在沒有設定這個鍵時印 `idr_hold`。

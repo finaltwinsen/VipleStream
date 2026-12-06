@@ -2379,6 +2379,11 @@ If it stalls longer, check the host — Steam Guard 2FA may be prompting.</sourc
         <translation>خۆکار: کاتێک پەخش دەست پێدەکات یان دەگۆڕێیت بۆ کۆنترۆڵەرێکی تر یان تەختەکلیل، و هەروەها کاتێک یەکەم کلیلەکانی کورتبڕێک دەگریت، بۆ چەند چرکەیەک پیشان دەدرێت. کورتبڕی پیشاندان یان شاردنەوەی لیستەکە لە هەموو دۆخەکاندا کاردەکات.</translation>
     </message>
     <message>
+        <location filename="../gui/SettingsView.qml" line="1757"/>
+        <source>This adds a little latency, except with the low-latency engine.</source>
+        <translation>ئەمە کەمێک دواکەوتن زیاد دەکات، جگە لە بزوێنەری دواکەوتنی کەم.</translation>
+    </message>
+    <message>
         <location filename="../gui/SettingsView.qml" line="1768"/>
         <source>The Vulkan renderer uses the built-in interpolation engine (same as Generic). Switch to Direct3D 11 to choose a different engine. Server-assisted modes switch the stream to Direct3D 11 automatically.</source>
         <translation>نیشاندەری Vulkan بزوێنەری ناوخۆیی دروستکردنی فرەیم بەکاردەهێنێت (هاوشێوەی Generic). بۆ هەڵبژاردنی بزوێنەرێکی تر بگۆڕە بۆ Direct3D 11. دۆخەکانی یارمەتی سێرڤەر خۆکارانە ستریم دەگوازنەوە بۆ Direct3D 11.</translation>
@@ -4062,52 +4067,72 @@ Performance: 4-neighbor search + minimal processing (~6ms on iGPU)</source>
 <context>
     <name>VrLauncher</name>
     <message>
-        <location filename="../backend/vrlauncher.cpp" line="469"/>
+        <location filename="../backend/vrlauncher.cpp" line="471"/>
         <source>VR and video mode are not available when VipleStream is started this way (Flatpak PID sandbox). Start it from the VipleStream shortcut in your Steam library, which the Steam Frame installer (install-steamframe.sh) adds.</source>
         <translation>دۆخی VR و ڤیدیۆ بەردەست نین کاتێک VipleStream بەم شێوەیە دەستپێدەکرێت (Flatpak PID sandbox). لە کورتبڕی VipleStream لە کتێبخانەی Steam ەکەتەوە دەستیپێبکە، کە دامەزرێنەری Steam Frame (install-steamframe.sh) زیادی دەکات.</translation>
     </message>
     <message>
-        <location filename="../backend/vrlauncher.cpp" line="475"/>
+        <location filename="../backend/vrlauncher.cpp" line="477"/>
         <source>VR mode is not supported on this platform.</source>
         <translation>دۆخی VR لەسەر ئەم پلاتفۆرمە پشتگیری ناکرێت.</translation>
     </message>
     <message>
-        <location filename="../backend/vrlauncher.cpp" line="741"/>
+        <location filename="../backend/vrchildend.h" line="53"/>
         <source>Could not start the VR stream.</source>
         <translation>نەتوانرا پەخشی VR دەستپێبکرێت.</translation>
     </message>
     <message>
-        <location filename="../backend/vrlauncher.cpp" line="797"/>
+        <location filename="../backend/vrlauncher.cpp" line="806"/>
         <source>The video player stopped unexpectedly.</source>
         <translation>لێدەری ڤیدیۆ چاوەڕواننەکراو وەستا.</translation>
     </message>
     <message>
-        <location filename="../backend/vrlauncher.cpp" line="800"/>
+        <location filename="../backend/vrlauncher.cpp" line="809"/>
         <source>Could not start VR for the video player.</source>
         <translation>نەتوانرا VR بۆ لێدەری ڤیدیۆ دەستپێبکرێت.</translation>
     </message>
     <message>
-        <location filename="../backend/vrlauncher.cpp" line="803"/>
+        <location filename="../backend/vrlauncher.cpp" line="812"/>
         <source>Could not play this video.</source>
         <translation>نەتوانرا ئەم ڤیدیۆیە لێبدرێت.</translation>
     </message>
     <message>
-        <location filename="../backend/vrlauncher.cpp" line="806"/>
+        <location filename="../backend/vrlauncher.cpp" line="815"/>
         <source>The video player ended with an error (code %1).</source>
         <translation>لێدەری ڤیدیۆ بە هەڵەیەک کۆتایی هات (کۆد %1).</translation>
     </message>
     <message>
-        <location filename="../backend/vrlauncher.cpp" line="866"/>
+        <location filename="../backend/vrchildend.h" line="52"/>
+        <source>Could not start the stream.</source>
+        <translation>نەتوانرا پەخشەکە دەستپێبکرێت.</translation>
+    </message>
+    <message>
+        <location filename="../backend/vrchildend.h" line="55"/>
+        <source>The stream stopped unexpectedly.</source>
+        <translation>پەخشەکە چاوەڕواننەکراو وەستا.</translation>
+    </message>
+    <message>
+        <location filename="../backend/vrchildend.h" line="56"/>
         <source>The VR stream stopped unexpectedly.</source>
         <translation>پەخشی VR چاوەڕواننەکراو وەستا.</translation>
     </message>
     <message>
-        <location filename="../backend/vrlauncher.cpp" line="870"/>
+        <location filename="../backend/vrchildend.h" line="58"/>
+        <source>Another app is running on the host. Quit it first, then try again.</source>
+        <translation>ئەپێکی تر لەسەر هۆست کاردەکات. سەرەتا دایبخە، پاشان دووبارە هەوڵبدەرەوە.</translation>
+    </message>
+    <message>
+        <location filename="../backend/vrchildend.h" line="59"/>
         <source>Another app is running on the host. Quit it first, then start the VR app again.</source>
         <translation>ئەپێکی تر لەسەر هۆست کاردەکات. سەرەتا دایبخە، پاشان ئەپی VR دووبارە دەستپێبکەرەوە.</translation>
     </message>
     <message>
-        <location filename="../backend/vrlauncher.cpp" line="874"/>
+        <location filename="../backend/vrchildend.h" line="61"/>
+        <source>The stream ended with an error (code %1).</source>
+        <translation>پەخشەکە بە هەڵەیەک کۆتایی هات (کۆد %1).</translation>
+    </message>
+    <message>
+        <location filename="../backend/vrchildend.h" line="62"/>
         <source>The VR stream ended with an error (code %1).</source>
         <translation>پەخشی VR بە هەڵەیەک کۆتایی هات (کۆد %1).</translation>
     </message>

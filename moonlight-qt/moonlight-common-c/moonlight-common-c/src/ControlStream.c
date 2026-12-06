@@ -815,6 +815,8 @@ static struct {
     // 待 VrSend 執行緒送出的 LOSS（視訊與 decoder 執行緒只登記，不碰 enetMutex）
     bool lossSendPending;
     uint8_t lossSendReason;
+    // §FEC-STATUS-FAST：有收不齊的幀的 FEC 狀態剛排進佇列，請 VrSend 提早送（影像接收執行緒在鎖內設、VrSend 取走）
+    bool fecFlushPending;
     // §REVIEW-1118B：兩格。新的 LOSS 若直接覆寫，還沒送的第二份會消失。
     struct {
         bool pending;
@@ -847,6 +849,12 @@ static uint64_t vrFbDueMs;
 // 送失敗的那一則留著下一輪先重送（失敗通常就是傳送緩衝滿了；丟掉的話 server 少算這段收到的位元組，會把它看成鏈路飽和）
 static uint8_t vrFbPendingTlv[2 + sizeof(VIPLE_VR_TLV_FRAME_FEEDBACK_HDR) + VIPLE_VR_FRAME_FEEDBACK_MAX * sizeof(VIPLE_VR_FRAME_FEEDBACK_REC)];
 static int vrFbPendingLen;
+// §FEC-STATUS-FAST（2026-12-06）：外地的 VR 場次，收不齊的幀的 FEC 狀態不等 lossStats 每 100 ms 的那一批，由 VrSend
+// 馬上送（限速與理由見 StreamGuards.h）。vrFecFastOn 在 vrRecoveryInit 決定、整場不變；vrFecFast 與兩個計數只有
+// 跑 vrSendTick 的那條執行緒碰（和 vrFbPending* 一樣）。
+static bool vrFecFastOn;
+static SG_FECFAST vrFecFast;
+static uint32_t vrFecFastFlushes, vrFecFastSent;
 static volatile int vrTrackingConsecutiveFails;
 static volatile uint64_t vrTrackingBackoffUntilMs;
 static volatile uint32_t vrTrackingSent, vrTrackingDropped;
@@ -873,6 +881,16 @@ static void vrRecoveryInit(void) {
     vrSendFallbackBusy = 0;
     vrFbDueMs = 0;
     vrFbPendingLen = 0;
+    // §FEC-STATUS-FAST：這時位址已經解析完（streamingRemotely 不會再是 AUTO）、VR 也協商完了
+    vrFecFastOn = sgFecFastSession(vrSessionAtInit, StreamConfig.streamingRemotely == STREAM_CFG_REMOTE);
+    sgFecFastReset(&vrFecFast);
+    vrFecFastFlushes = 0;
+    vrFecFastSent = 0;
+    if (vrFecFastOn) {
+        Limelog("[VIPLE-FEC-FAST] on (remote VR session): FEC status of a frame that cannot be rebuilt is sent at once, "
+                "at least %u ms apart, up to %u per %u ms\n",
+                SG_FECFAST_MIN_GAP_MS, SG_FECFAST_BURST, SG_FECFAST_REFILL_MS);
+    }
     vrTrackingConsecutiveFails = 0;
     vrTrackingBackoffUntilMs = 0;
     vrTrackingSent = 0;
@@ -889,6 +907,10 @@ static void vrRecoveryDestroy(void) {
                 vrRec.totalLossEvents, vrRec.totalRecovered, vrRec.totalIdrFallbacks,
                 vrRec.totalRefreshRx, vrTrackingSent, vrTrackingDropped);
     }
+    if (vrFecFastOn) {
+        Limelog("[VIPLE-FEC-FAST] (final) early sends=%u statuses=%u\n", vrFecFastFlushes, vrFecFastSent);
+    }
+    vrFecFastOn = false;
     // §CTRL-LOCK-ONCE：vrRecMutex／vrSendCond 不刪，見 vrRecoveryInit
 }
 
@@ -1348,6 +1370,56 @@ static void vrSendFrameFeedback(uint64_t nowMs) {
     }
 }
 
+// §FEC-STATUS-FAST：把佇列裡的 FEC 狀態提早送出（VrSend 執行緒；request＝這一輪有新的「收不齊」登記）。
+// 回傳：被限速擋下、還有東西等著送時＝最快幾毫秒後再來；其餘 -1。
+// 只走 ENet。控制連線不通（重連中、改走 QUIC）時不碰佇列，留給 lossStats 那一批照它原本的規則處理；
+// 送失敗也只是丟掉這一份——要不要結束場次由 lossStats 與接收執行緒決定，這裡不判斷。
+// 佇列本身有鎖，和 lossStats 同時取不會重複送同一份。
+static int vrFlushFecStatusFast(uint64_t nowMs, bool request) {
+    PQUEUED_FRAME_FEC_STATUS queued;
+    uint32_t budget;
+    uint32_t sent = 0;
+    uint32_t firstFrame = 0;
+    int waitMs = -1;
+
+    if (!vrFecFastOn) {
+        return -1;
+    }
+    budget = sgFecFastBudget(&vrFecFast, request, nowMs, &waitMs);
+    if (budget == 0) {
+        return waitMs;
+    }
+#ifdef VIPLE_MPQUIC
+    if (enetControlChannelDown()) {
+        sgFecFastSpent(&vrFecFast, 0);
+        return -1;
+    }
+#endif
+    while (sent < budget && LbqPollQueueElement(&frameFecStatusQueue, (void**)&queued) == LBQ_SUCCESS) {
+        const bool more = sent + 1 < budget && LbqGetItemCount(&frameFecStatusQueue) > 0;
+        const bool ok = sendMessageAndForget(SS_FRAME_FEC_PTYPE, sizeof(queued->fecStatus), &queued->fecStatus,
+                                             CTRL_CHANNEL_GENERIC, ENET_PACKET_FLAG_UNSEQUENCED, more);
+        if (sent == 0) {
+            firstFrame = BE32(queued->fecStatus.frameIndex);
+        }
+        free(queued);
+        if (!ok) {
+            break;
+        }
+        sent++;
+    }
+    sgFecFastSpent(&vrFecFast, sent);
+    if (sent > 0) {
+        if (vrFecFastFlushes == 0) {
+            // 一場只印第一次；次數在結束時的 (final) 那一行
+            Limelog("[VIPLE-FEC-FAST] first early send: %u status(es) from frame %u\n", sent, firstFrame);
+        }
+        vrFecFastFlushes++;
+        vrFecFastSent += sent;
+    }
+    return -1;
+}
+
 // §PERF-1113：持 vrRecMutex 呼叫（在 vrEvaluateTimersLocked 之後）：離下一個要處理的期限還有幾毫秒。
 // 回傳 -1＝恢復狀態機目前沒有期限（沒有 degraded、沒有待送的第二份 LOSS）。
 // 期限的算法要和 vrEvaluateTimersLocked 的判斷式一一對應；算漏的後果由 VR_SEND_WAIT_BUSY_MAX_MS 擋住。
@@ -1407,6 +1479,8 @@ static int vrSendTick(void) {
     int waitMs;
     int i;
     int outCount = 0;
+    int fecWaitMs;
+    bool fecFlush;
     uint32_t firstLost = 0, lastLost = 0;
     uint32_t rttMs = 0;
     uint64_t now;
@@ -1460,10 +1534,16 @@ static int vrSendTick(void) {
     }
     vrTakeStatsLocked(now, &stats);
     waitMs = vrNextDeadlineMsLocked(now, rttMs);
+    fecFlush = vrRec.fecFlushPending;  // §FEC-STATUS-FAST
+    vrRec.fecFlushPending = false;
     PltUnlockMutex(&vrRecMutex);
 
     for (i = 0; i < outCount; i++) {
         vrSendLossOnce(outFirst[i], outLast[i], outReason[i]);
+    }
+    fecWaitMs = vrFlushFecStatusFast(now, fecFlush);
+    if (fecWaitMs >= 0 && (waitMs < 0 || fecWaitMs < waitMs)) {
+        waitMs = fecWaitMs;  // 被限速擋下的那一批：到時候再醒來送
     }
     vrPerformAction(action, firstLost, lastLost);
     vrSendFrameFeedback(now);
@@ -1521,7 +1601,7 @@ static void vrSendThreadFunc(void* context) {
         // 有 LOSS 登記（vrRecoveryReportLoss）或結束串流（stopControlStream）時被 signal 提早叫醒。
         // 條件在鎖內檢查，signal 的那一邊也在鎖內設旗標，不會漏掉喚醒；假喚醒只是多跑一輪 vrSendTick。
         PltLockMutex(&vrRecMutex);
-        if (!vrRec.lossSendPending && !PltIsThreadInterrupted(&vrSendThread)) {
+        if (!vrRec.lossSendPending && !vrRec.fecFlushPending && !PltIsThreadInterrupted(&vrSendThread)) {
             PltWaitForConditionVariableTimed(&vrSendCond, &vrRecMutex, waitMs);
         }
         PltUnlockMutex(&vrRecMutex);
@@ -1725,7 +1805,25 @@ void connectionSendFrameFecStatus(PSS_FRAME_FEC_STATUS fecStatus) {
         queuedFecStatus->fecStatus = *fecStatus;
         if (LbqOfferQueueItem(&frameFecStatusQueue, queuedFecStatus, &queuedFecStatus->entry) == LBQ_BOUND_EXCEEDED) {
             free(queuedFecStatus);
+            return;
         }
+    }
+    else {
+        return;
+    }
+
+    // §FEC-STATUS-FAST：外地的 VR 場次，收不齊的幀不等 lossStats 的下一批——叫醒 VrSend 馬上送（限速在它那邊）。
+    // 這裡是影像接收執行緒：只拿 vrRecMutex 設旗標，不碰 enetMutex（§M01-C）。VrSend 沒起來時不設
+    // （lossStats 代跑的那一輪本來就是每 100 ms 一次，提早不了）。區網與平面場次 vrFecFastOn 恆為 false。
+    if (vrFecFastOn &&
+            sgFecStatusShort(BE16(fecStatus->totalDataPackets), BE16(fecStatus->receivedDataPackets),
+                             BE16(fecStatus->receivedParityPackets))) {
+        PltLockMutex(&vrRecMutex);
+        if (vrSendThreadStarted) {
+            vrRec.fecFlushPending = true;
+            PltSignalConditionVariable(&vrSendCond);
+        }
+        PltUnlockMutex(&vrRecMutex);
     }
 }
 

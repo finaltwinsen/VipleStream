@@ -116,6 +116,9 @@ typedef struct _RTP_VIDEO_QUEUE {
     // §VR-MULTILINK：同一幀的封包會從多條連線各來一份，亂序補包是常態——不做「依目前缺包數提早判定這一幀
     // 救不回來」的推測（另一條連線的那一份可能幾毫秒後就到）。由 VideoStream 每次加封包前設定。
     bool multiLink;
+    // §FLAT-SPEC-LOSS：多連線、但這個封包的當下沒有東西可等（2D 場次、補包關著、實際在送影像的連線不到兩條）——
+    // 照沒有多連線的場次做提早判定。由 VideoStream 每次加封包前設定（sgFlatSpecLoss）；VR 場次恆為 false。
+    bool mlSpecLoss;
     // §VR-MULTILINK-HOLD：超前的封包（下一幀、或同一幀的下一個 FEC block）先排著，等目前這個 block 收齊再放行，
     // 最多等 mlHoldMaxUs（0＝不等）。說明見 RtpVideoQueue.c。mlHoldMaxUs 由 VideoStream 每次加封包前設定。
     uint32_t mlHoldMaxUs;

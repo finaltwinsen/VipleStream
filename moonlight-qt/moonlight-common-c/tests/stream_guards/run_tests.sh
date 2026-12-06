@@ -1,9 +1,9 @@
 #!/bin/bash
-# StreamGuards.h、extendBuffer 與「只建一次的鎖」的離線測試（獨立編譯，不接任何建置腳本）。
+# StreamGuards.h、extendBuffer、「只建一次的鎖」與 2D 多連線提早回報丟幀的離線測試（獨立編譯，不接任何建置腳本）。
 #
 #   bash run_tests.sh
 #
-# 需要 gcc；Windows 上用 MSYS2 ucrt64：export PATH=/c/msys64/ucrt64/bin:$PATH
+# 需要 gcc 與 g++（test_spec_loss 連 nanors 要用）；Windows 上用 MSYS2 ucrt64：export PATH=/c/msys64/ucrt64/bin:$PATH
 # 產物放在 $SG_BUILD（預設是這個目錄底下的 build/，已列在 .gitignore）。最後一行印 ALL PASS 才算過。
 # SG_SRC 可以指到另一份 common-c 的 src（預設是這個 repo 的；找不到的標頭再從 repo 的那一份找）。
 set -e
@@ -53,5 +53,13 @@ gcc "$OUT/test_lock_once.o" "$OUT/ControlStream.o" "$OUT/gen_stubs.o" $LIBS -o "
 # activeMutexes／activeCondVars，cleanupPlatform 的斷言在場次收掉時成立
 gcc $CF -w -DLC_DEBUG $INC "$HERE/test_persist.c" $LIBS $PLIBS -o "$OUT/test_persist$EXE"
 "$OUT/test_persist$EXE"
+
+# 真的 RtpVideoQueue.c：2D 多連線場次沒有東西可等時的「提早判定這一幀救不回」（§FLAT-SPEC-LOSS）
+NINC="-I$DEPS/nanors -I$DEPS/nanors/deps -I$DEPS/nanors/deps/obl"
+gcc $CF -w $INC $NINC -c "$SRC2/rswrapper.c" -o "$OUT/rswrapper.o"
+gcc $CF -w $INC $NINC -c "$SRC/RtpVideoQueue.c" -o "$OUT/RtpVideoQueue.o"
+gcc $CF $INC $NINC -c "$HERE/test_spec_loss.c" -o "$OUT/test_spec_loss.o"
+g++ "$OUT/test_spec_loss.o" "$OUT/RtpVideoQueue.o" "$OUT/rswrapper.o" $LIBS -o "$OUT/test_spec_loss$EXE"
+"$OUT/test_spec_loss$EXE"
 
 echo "ALL PASS"

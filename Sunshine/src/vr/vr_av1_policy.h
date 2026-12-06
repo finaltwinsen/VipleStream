@@ -19,6 +19,10 @@ namespace vr {
     wave,  ///< 協商成 recovery=intra，LOSS 用 intra refresh 波（2.0.414 以前的行為；頭盔 AV1 已知會壞，只當對照）
   };
 
+  /// 設定鍵沒寫或寫錯時用的值。無人場次 7 次丟幀全部恢復、頭盔解碼器 0 張被吞的是 idr_hold（2026-12-04）；
+  /// idr_feed 在等 IDR 的期間照常送幀，缺參考解出來的壞畫面會留在解碼器裡。VR 的 AV1 本身仍由 vr_av1 關著
+  constexpr av1_recovery_e av1_recovery_default = av1_recovery_e::idr_hold;
+
   constexpr const char *av1_recovery_name(av1_recovery_e policy) {
     switch (policy) {
       case av1_recovery_e::idr_wait:
@@ -30,7 +34,7 @@ namespace vr {
       case av1_recovery_e::wave:
         return "wave";
     }
-    return "idr_feed";
+    return "idr_hold";
   }
 
   /**

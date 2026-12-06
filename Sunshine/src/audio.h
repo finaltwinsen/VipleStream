@@ -46,6 +46,7 @@ namespace audio {
       HOST_AUDIO,  ///< Host audio
       CUSTOM_SURROUND_PARAMS,  ///< Custom surround parameters
       CONTINUOUS_AUDIO,  ///< Continuous audio
+      REMOTE_LINK,  ///< 這一場的 client 在外地（公網或 VPN 位址）：高品質立體聲用較低的碼率，見 audio_remote_rate.h
       MAX_FLAGS  ///< Maximum number of flags
     };
 

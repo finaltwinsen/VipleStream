@@ -2645,6 +2645,11 @@ Vulkan: πάντα προτίμηση παρουσίασης μέσω Vulkan (li
 EGL: διατήρηση της αρχικής σειράς, χωρίς ενεργή προτίμηση του Vulkan.</translation>
     </message>
     <message>
+        <location filename="../gui/SettingsView.qml" line="1757"/>
+        <source>This adds a little latency, except with the low-latency engine.</source>
+        <translation>Αυτό προσθέτει μια μικρή καθυστέρηση, εκτός από τη μηχανή χαμηλής καθυστέρησης.</translation>
+    </message>
+    <message>
         <location filename="../gui/SettingsView.qml" line="1786"/>
         <source>Interpolation mode:</source>
         <translation>Λειτουργία παρεμβολής:</translation>
@@ -4062,52 +4067,72 @@ Performance: 4-neighbor search + minimal processing (~6ms on iGPU)</source>
 <context>
     <name>VrLauncher</name>
     <message>
-        <location filename="../backend/vrlauncher.cpp" line="469"/>
+        <location filename="../backend/vrlauncher.cpp" line="471"/>
         <source>VR and video mode are not available when VipleStream is started this way (Flatpak PID sandbox). Start it from the VipleStream shortcut in your Steam library, which the Steam Frame installer (install-steamframe.sh) adds.</source>
         <translation>Οι λειτουργίες VR και βίντεο δεν είναι διαθέσιμες όταν το VipleStream ξεκινά με αυτόν τον τρόπο (Flatpak PID sandbox). Ξεκινήστε το από τη συντόμευση VipleStream στη βιβλιοθήκη Steam σας, την οποία προσθέτει το πρόγραμμα εγκατάστασης του Steam Frame (install-steamframe.sh).</translation>
     </message>
     <message>
-        <location filename="../backend/vrlauncher.cpp" line="475"/>
+        <location filename="../backend/vrlauncher.cpp" line="477"/>
         <source>VR mode is not supported on this platform.</source>
         <translation>Η λειτουργία VR δεν υποστηρίζεται σε αυτήν την πλατφόρμα.</translation>
     </message>
     <message>
-        <location filename="../backend/vrlauncher.cpp" line="741"/>
+        <location filename="../backend/vrchildend.h" line="53"/>
         <source>Could not start the VR stream.</source>
         <translation>Δεν ήταν δυνατή η έναρξη της ροής VR.</translation>
     </message>
     <message>
-        <location filename="../backend/vrlauncher.cpp" line="797"/>
+        <location filename="../backend/vrlauncher.cpp" line="806"/>
         <source>The video player stopped unexpectedly.</source>
         <translation>Το πρόγραμμα αναπαραγωγής βίντεο σταμάτησε απροσδόκητα.</translation>
     </message>
     <message>
-        <location filename="../backend/vrlauncher.cpp" line="800"/>
+        <location filename="../backend/vrlauncher.cpp" line="809"/>
         <source>Could not start VR for the video player.</source>
         <translation>Δεν ήταν δυνατή η έναρξη του VR για το πρόγραμμα αναπαραγωγής βίντεο.</translation>
     </message>
     <message>
-        <location filename="../backend/vrlauncher.cpp" line="803"/>
+        <location filename="../backend/vrlauncher.cpp" line="812"/>
         <source>Could not play this video.</source>
         <translation>Δεν ήταν δυνατή η αναπαραγωγή αυτού του βίντεο.</translation>
     </message>
     <message>
-        <location filename="../backend/vrlauncher.cpp" line="806"/>
+        <location filename="../backend/vrlauncher.cpp" line="815"/>
         <source>The video player ended with an error (code %1).</source>
         <translation>Το πρόγραμμα αναπαραγωγής βίντεο τερματίστηκε με σφάλμα (κωδικός %1).</translation>
     </message>
     <message>
-        <location filename="../backend/vrlauncher.cpp" line="866"/>
+        <location filename="../backend/vrchildend.h" line="52"/>
+        <source>Could not start the stream.</source>
+        <translation>Δεν ήταν δυνατή η έναρξη της ροής.</translation>
+    </message>
+    <message>
+        <location filename="../backend/vrchildend.h" line="55"/>
+        <source>The stream stopped unexpectedly.</source>
+        <translation>Η ροή σταμάτησε απροσδόκητα.</translation>
+    </message>
+    <message>
+        <location filename="../backend/vrchildend.h" line="56"/>
         <source>The VR stream stopped unexpectedly.</source>
         <translation>Η ροή VR σταμάτησε απροσδόκητα.</translation>
     </message>
     <message>
-        <location filename="../backend/vrlauncher.cpp" line="870"/>
+        <location filename="../backend/vrchildend.h" line="58"/>
+        <source>Another app is running on the host. Quit it first, then try again.</source>
+        <translation>Μια άλλη εφαρμογή εκτελείται στον κεντρικό υπολογιστή. Κλείστε την πρώτα και δοκιμάστε ξανά.</translation>
+    </message>
+    <message>
+        <location filename="../backend/vrchildend.h" line="59"/>
         <source>Another app is running on the host. Quit it first, then start the VR app again.</source>
         <translation>Μια άλλη εφαρμογή εκτελείται στον κεντρικό υπολογιστή. Κλείστε την πρώτα και ξεκινήστε ξανά την εφαρμογή VR.</translation>
     </message>
     <message>
-        <location filename="../backend/vrlauncher.cpp" line="874"/>
+        <location filename="../backend/vrchildend.h" line="61"/>
+        <source>The stream ended with an error (code %1).</source>
+        <translation>Η ροή τερματίστηκε με σφάλμα (κωδικός %1).</translation>
+    </message>
+    <message>
+        <location filename="../backend/vrchildend.h" line="62"/>
         <source>The VR stream ended with an error (code %1).</source>
         <translation>Η ροή VR τερματίστηκε με σφάλμα (κωδικός %1).</translation>
     </message>

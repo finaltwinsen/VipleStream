@@ -43,6 +43,10 @@ namespace stream {
   /// §STREAM-MENU：請控制迴圈對所有已連線的 client 送一次「正常結束」通知（不收 session；約一個迴圈週期內送出）。
   void request_graceful_termination_notice();
 
+  /// 對方位址是公網或 VPN（100.64.0.0/10）＝可能在外地。解析不了的當成區網。
+  /// 外地場次的聲音碼率（audio_remote_rate.h）與 ANNOUNCE 扣聲音頻寬（rtsp.cpp）要用同一個判斷。
+  bool peer_address_is_far(const std::string &address);
+
   namespace session {
     enum class state_e : int {
       STOPPED,  ///< The session is stopped

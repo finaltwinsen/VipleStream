@@ -212,6 +212,7 @@ private:
     QByteArray m_StderrPartial;   // 還沒湊成一整行的 stderr
     QString m_LastError;          // 子行程最後一行給使用者看的錯誤（"Stream failed:"／"Stream error:" 等）
     bool m_ChildIsPlayer = false; // 目前（或剛結束）的子行程是影片模式（結束碼的意思不同）
+    bool m_ChildIsDesktop = false; // 目前（或剛結束）的子行程是 2D 串流的 XR 虛擬螢幕（錯誤訊息不寫「VR 串流」）
     bool m_InProcessPlayer = false; // §VR-SHELL：影片模式正在 VR 介面的 session 裡播（沒有子行程）
     bool m_Launching = false;       // §VR-SHELL-LAUNCHING
     // §REVIEW-1119：start() 失敗時 errorOccurred(FailedToStart) 是同步進來的。用來讓 startChild 回 false。

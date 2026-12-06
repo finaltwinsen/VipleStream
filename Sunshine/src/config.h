@@ -463,10 +463,6 @@ namespace config {
     /// §VR-PACE-AB（2026-11-13，對照測試用）：vr_pace_ab_s（0 或 10～600，預設 0）。vr_pace_spread_pct 有設時，同一場內每這麼多秒
     /// 在「攤開」與「一次送完」之間輪流（從攤開開始），每次切換印一行 [VIPLE-VR-LINK] pacing A/B。0＝不切換
     int pace_ab_s = 0;
-    /// vr_abr_experimental（disabled 預設）：2026-11-13 加的四組 VR 碼率規則（§ABR-PERSIST-VERIFY、§ABR-STALL-LOSS、
-    /// §ABR-OUTAGE-HOLD、§ABR-PATH-UPGRADE）。當晚的逐封包量測推翻了它們的前提（丟包其實隨碼率上升、幾乎沒有長斷訊），
-    /// 配戴結果也變差，所以預設關；關著時控制器的決定和 2.0.175 相同。留著程式是為了之後重新設計時對照
-    bool abr_experimental = false;
 
     /// 開發用：vr_multilink_fault = <linkId>:<on_ms>:<off_ms>[:<phase_ms>][,…]，在指定連線上週期性丟掉全部收送，
     /// 用來在單一網卡上模擬鏈路空檔。空字串＝關閉。
@@ -475,8 +471,8 @@ namespace config {
     /// §VR-AV1-LOSS（2026-12-04）開發用：vr_av1 = disabled（預設）｜enabled。enabled 時 server 才宣告 VR 的 AV1、
     /// 也才接受 AV1 的 VR 場次；預設關，頭盔的 AV1 丟幀恢復在真頭盔驗過之前 VR 一律 HEVC（或 H.264）。
     bool av1 = false;
-    /// 開發用：vr_av1_recovery = idr_wait｜idr_feed（預設）｜idr_hold｜wave，AV1 的 VR 場次丟幀後怎麼恢復（見 vr/vr_av1_policy.h）。
-    ::vr::av1_recovery_e av1_recovery = ::vr::av1_recovery_e::idr_feed;
+    /// 開發用：vr_av1_recovery = idr_wait｜idr_feed｜idr_hold（預設）｜wave，AV1 的 VR 場次丟幀後怎麼恢復（見 vr/vr_av1_policy.h）。
+    ::vr::av1_recovery_e av1_recovery = ::vr::av1_recovery_default;
 
     /// §VR-DUAL-EYE（2026-12-05）開發用：vr_dual_eye = disabled（預設）｜enabled。enabled 而且 client 解得了時，左右眼各編一段
     /// 位元流、接在同一幀裡送（格式見 VipleVr.h）。Linux：兩張顯示卡各畫、各編一隻眼；Windows：同一張卡編兩次，只用來驗 client。

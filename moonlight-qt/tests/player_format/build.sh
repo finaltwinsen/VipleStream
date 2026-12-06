@@ -24,3 +24,7 @@ echo "built $OUTEXE"
 GEOMEXE="$(dirname "$OUTEXE")/probe_geom_test.exe"
 $CXX -std=c++17 -O2 -Wall -Wextra -I"$APP" "$HERE/probe_geom_test.cpp" -o "$GEOMEXE"
 "$GEOMEXE"
+# §VR-PLAYER（V3）：配對憑證只給影像來源那一個端點（certscope.h，只用標準函式庫）
+CERTEXE="$(dirname "$OUTEXE")/cert_scope_test.exe"
+$CXX -std=c++17 -O2 -Wall -Wextra -I"$APP" "$HERE/cert_scope_test.cpp" -o "$CERTEXE"
+"$CERTEXE"

@@ -452,6 +452,7 @@ HEADERS += \
     backend/systemproperties.h \
     backend/hidprobe.h \
     backend/vrlauncher.h \
+    backend/vrchildend.h \
     backend/vrnetbenchrunner.h \
     backend/tailscalepath.h \
     backend/tailscaleretry.h \
@@ -782,7 +783,7 @@ unix:!macx:openxr:libplacebo {
             DEFINES += HAVE_WEBENGINE
         }
         SOURCES += streaming/player/mediapipeline.cpp streaming/player/playerpanel.cpp streaming/player/playersession.cpp streaming/player/formatprobe.cpp
-        HEADERS += streaming/player/formatdetect.h streaming/player/formatprobe.h streaming/player/mediapipeline.h streaming/player/playerformat.h streaming/player/playerpanel.h                    streaming/player/playersession.h streaming/player/playersync.h
+        HEADERS += streaming/player/certscope.h streaming/player/formatdetect.h streaming/player/formatprobe.h streaming/player/mediapipeline.h streaming/player/playerformat.h streaming/player/playerpanel.h                    streaming/player/playersession.h streaming/player/playersync.h
     }
 }
 

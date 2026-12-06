@@ -1,6 +1,7 @@
 // VipleStream 2.0 §VR-PLAYER — 見 mediapipeline.h。
 
 #include "mediapipeline.h"
+#include "certscope.h"    // §VR-PLAYER（V3）：憑證只給通過檢查的那一個端點
 #include "formatprobe.h"  // §VR-PLAYER-DETECT
 
 #include <SDL.h>
@@ -266,7 +267,13 @@ bool MediaPipeline::openInput(Input& in, const std::string& url, std::string* er
         if (!m_Opt.httpHeaders.empty()) {
             av_dict_set(&opts, "headers", m_Opt.httpHeaders.c_str(), 0);
         }
-        if (!m_Opt.tlsCertFile.empty()) {
+        // 憑證只給影像來源那一個端點（playersession.cpp 檢查過的是它）；另外帶的音訊網址指到別台時照一般 https 連線
+        const bool certHere = !m_Opt.tlsCertFile.empty() && playercert::sameEndpoint(url, m_Opt.url);
+        if (!m_Opt.tlsCertFile.empty() && !certHere) {
+            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                        "[VIPLE-PLAYER] this input is not on the paired PC's endpoint; not presenting the client certificate to it");
+        }
+        if (certHere) {
             // host 的分享端點（V3）：server 用配對憑證驗我們；server 自己的憑證是自簽的（名稱也對不上 IP），FFmpeg 9 預設
             // 會驗它而失敗，所以只有這種連線不驗（一般 https 網址照樣驗）。讀取走 RangeReader（見上面）
             in.reader = new RangeReader();

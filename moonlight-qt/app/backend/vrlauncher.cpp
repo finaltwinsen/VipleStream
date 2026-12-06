@@ -4,6 +4,7 @@
 #include "streaming/session.h"        // §FRAME-HOTSPOT-EARLY：readVrHotspotCreds
 
 #include "sfenv.h"
+#include "vrchildend.h"
 #include "vrpreflightcheck.h"
 
 #include <QCoreApplication>
@@ -443,6 +444,7 @@ bool VrLauncher::launchDesktop(const QString& hostAddress, const QString& appNam
     }
     args << QStringLiteral("--xr-handback") << QStringLiteral("--") << hostAddress << appName;
     m_ChildIsPlayer = false;
+    m_ChildIsDesktop = true;
     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VR-LAUNCHER] launching desktop stream (XR screen): app=\"%s\"%s",
                 qPrintable(logSafe(appName)), takeover ? " (takeover)" : "");
     if (!startChild(args, QStringLiteral("desktop stream"))) {
@@ -619,6 +621,7 @@ bool VrLauncher::launchPlayer(const QString& source, const QString& format, cons
             return false;
         }
         m_ChildIsPlayer = true;
+        m_ChildIsDesktop = false;
         m_InProcessPlayer = true;
         m_LastError.clear();
         SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VR-LAUNCHER] video player started in the VR interface");
@@ -641,6 +644,7 @@ bool VrLauncher::launchPlayer(const QString& source, const QString& format, cons
     // 來源放在 "--" 之後：以 '-' 開頭的檔名不會被當成選項
     args << QStringLiteral("--") << source.trimmed();
     m_ChildIsPlayer = true;
+    m_ChildIsDesktop = false;
     return startChild(args, QStringLiteral("video player"));
 }
 
@@ -669,6 +673,7 @@ bool VrLauncher::launchNetBenchStep(const QString& hostAddress, int eye, int sec
     }
     args << QStringLiteral("--") << hostAddress << NetBench::appName();
     m_ChildIsPlayer = false;
+    m_ChildIsDesktop = false;
     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VR-LAUNCHER] launching network test step: eye=%s secs=%d host=%s",
                 qPrintable(eyeArg), seconds, qPrintable(hostAddress));
     if (!startChild(args, QStringLiteral("network test"))) {
@@ -690,6 +695,7 @@ bool VrLauncher::startProcess(const QString& hostAddress, const QString& appName
     }
     args << QStringLiteral("--") << hostAddress << appName;
     m_ChildIsPlayer = false;
+    m_ChildIsDesktop = false;
     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VR-LAUNCHER] launching VR stream: app=\"%s\"%s",
                 qPrintable(logSafe(appName)), takeover ? " (takeover)" : "");
     return startChild(args, QStringLiteral("VR stream"));
@@ -738,7 +744,10 @@ bool VrLauncher::startChild(const QStringList& args, const QString& what)
                 }
                 setLaunching(false, QString(), "failed to start");
                 emit runningChanged();
-                emit finished(-1, tr("Could not start the VR stream."));
+                // 2D 串流（XR 虛擬螢幕）不寫「VR 串流」，見 vrchildend.h
+                emit finished(-1, tr(vrchildend::sourceText(m_ChildIsDesktop ? vrchildend::Kind::DesktopStream
+                                                                             : vrchildend::Kind::VrStream,
+                                                            vrchildend::End::StartFailed)));
             }
         });
     }
@@ -862,16 +871,16 @@ void VrLauncher::processEnded(int exitCode, QProcess::ExitStatus status)
     if (m_ChildIsPlayer) {
         error = playerError(exitCode, status != QProcess::NormalExit);
     }
-    else if (status != QProcess::NormalExit) {
-        error = tr("The VR stream stopped unexpectedly.");
-    }
-    else if (exitCode == 2) {
-        // main.cpp：主機上在跑別的 app（appQuitRequired）
-        error = tr("Another app is running on the host. Quit it first, then start the VR app again.");
-    }
-    else if (exitCode != 0) {
-        error = !m_LastError.isEmpty() ? m_LastError
-                                       : tr("The VR stream ended with an error (code %1).").arg(exitCode);
+    else {
+        // 句子照子行程的種類挑（vrchildend.h）：2D 串流的 XR 虛擬螢幕失敗時不寫「VR 串流」
+        const vrchildend::Kind kind = m_ChildIsDesktop ? vrchildend::Kind::DesktopStream : vrchildend::Kind::VrStream;
+        const vrchildend::End end = vrchildend::classify(status != QProcess::NormalExit, exitCode, !m_LastError.isEmpty());
+        if (end == vrchildend::End::ChildMessage) {
+            error = m_LastError;
+        }
+        else if (const char* text = vrchildend::sourceText(kind, end)) {
+            error = end == vrchildend::End::ErrorCode ? tr(text).arg(exitCode) : tr(text);
+        }
     }
     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VR-LAUNCHER] stream process finished exit=%d status=%d%s%s",
                 exitCode, static_cast<int>(status), error.isEmpty() ? "" : " error=", qPrintable(logSafe(error)));
