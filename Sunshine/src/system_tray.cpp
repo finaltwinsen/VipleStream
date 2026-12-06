@@ -64,15 +64,6 @@ namespace system_tray {
     launch_ui();
   }
 
-  void tray_donate_github_cb([[maybe_unused]] struct tray_menu *item) {
-  }
-
-  void tray_donate_patreon_cb([[maybe_unused]] struct tray_menu *item) {
-  }
-
-  void tray_donate_paypal_cb([[maybe_unused]] struct tray_menu *item) {
-  }
-
   void tray_reset_display_device_config_cb([[maybe_unused]] struct tray_menu *item) {
     BOOST_LOG(info) << "Resetting display device config from system tray"sv;
 
@@ -211,13 +202,6 @@ namespace system_tray {
   }
 
   // Tray menu - use named static arrays (compound literals are not standard C++)
-  static struct tray_menu donate_submenu[] = {
-    {.text = "GitHub Sponsors", .cb = tray_donate_github_cb},
-    {.text = "Patreon", .cb = tray_donate_patreon_cb},
-    {.text = "PayPal", .cb = tray_donate_paypal_cb},
-    {.text = nullptr}
-  };
-
   // VipleStream §N — index 持有的 menu item 位置（後面 update_tray_*
   // 用來切換 disabled）。如果 menu 順序變動，**記得**同步更新這兩個 index。
   static constexpr int k_xfer_send_idx = 2;
@@ -232,7 +216,8 @@ namespace system_tray {
     {.text = "Send file to client...",     .disabled = 1, .cb = tray_xfer_send_cb},
     {.text = "Receive file from client...", .disabled = 1, .cb = tray_xfer_recv_cb},
     {.text = "-"},
-    {.text = "Donate", .submenu = donate_submenu},
+    // 12-07 使用者：拿掉捐款的子項目、這一項不可選（保留這一列，後面各項的 index 才不會移動）
+    {.text = "Donate", .disabled = 1},
     {.text = "-"},
     // VipleStream §SELF-UPDATE — index 固定為 k_update_idx（放在 #ifdef 區塊之前，
     // 各平台索引一致）。
