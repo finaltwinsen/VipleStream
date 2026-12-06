@@ -3083,3 +3083,54 @@ client 早問、重問的補包也會被算進去（`pacing auto: on` 的視窗�
 - host 啟動時 `config: 'vr_abr_experimental' was removed and is ignored; the VR bitrate rules it enabled no longer exist`（Warning）：
   設定檔還留著這個鍵、而且設成開才印一次；設成關或沒有這個鍵都不印，也不會落到「不認得的選項」。
 - `vr_av1_recovery` 的預設值改成 `idr_hold`（值寫錯時也退回它）：`[VIPLE-VR-SESSION] av1 policy=` 在沒有設定這個鍵時印 `idr_hold`。
+
+### 2026-12-06 補幀兩條 swapchain（§VR-SYNTH-RING，client）
+半速＋補幀時影像改畫進兩條輪流的 swapchain（每張串流影像一條，真的與補出的兩半在同一條；沿用 §VR-BUFFER 的輪流，但不走緩衝的挑選，
+顯示的照舊是最新的一張）。規則與時序模型在 `xrsynthguard.h`（`SubmitLog` 上方）與 `tests/xr_synth_auto/swap_reuse_test.cpp`。
+- `[VIPLE-XR] video swapchain gen=N WxH … images=N slot=S`：行尾多 `slot=`（-1＝沒有輪流；補幀時兩條分別是 0、1，開場各印一次）。
+- `[VIPLE-VR-SYNTH] layout: frame synthesis on (… next frame builds two double-height swapchains used in turn; …)`：中途開補幀時的說法跟著改。
+- `[VIPLE-XR] 10s video … reuseGap=a,b,c,d ring=N reuseReal=a,b,c`（行尾再新增，前面的欄位不動）：
+  `ring`＝補幀輪流用幾條 swapchain（1＝2.0.438 以前的單一條）；`reuseReal`＝改寫的那一塊**真的被 xrEndFrame 送出過**、離最後一次送出
+  不到 0.5／0.75／1 個顯示週期的次數（frame thread 的送出紀錄，不是 `reuseGap`／`reuseEarly` 那種「可能被送出」的上界；送出紀錄在
+  xrEndFrame 返回之後才寫，中間幾微秒的改寫會漏記，只會少算）。
+- `[VIPLE-VR-MTP10] … synthGuard=N guardStale=T/U`（手動補幀）、`… synthAuto=… raceFix=N guardStale=T/U`（自動）：§VR-SYNTH-RACE 錯配時
+  T＝等 150 µs 快照沒跟上這次 release 的次數、U＝跟上了卻是別的世代或沒有姿態的那張、用不了的次數。兩種都是「那一格 runtime 顯示新內容、
+  姿態與注視點位置卻是舊的」；T 含少數其實是同一張第二次 release 的無害情況（上界）。
+- `[VIPLE-VR-REUSE-EV] t=<steady µs> kind=real|early frame=N slot=S img=I half=top|both sinceSubmit=<µs> us early=<µs> us period=<µs> us (+K not printed)`
+  （影像 render thread）：事件行，每秒最多一筆，給之後配戴逐次對時。`real`＝這次改寫算進了 `reuseReal`；`early`＝只算進 `reuseEarly`
+  （`sinceSubmit=-1`＝這一張上一次 release 之後沒有被送出過）。`frame`＝要寫進去的那一張串流影像的發布序號；K＝這一秒內沒印出來的次數。
+- `[VIPLE-VR-GUARD-EV] t=<steady µs> kind=timeout|unusable shownSeq=N newSeq=M lower=0|1 slot=S (+K not printed)`（XR frame thread）：
+  同上，`guardStale` 的逐次事件。`t` 和 `[VIPLE-VR-REUSE-EV]`、`--dump-bitstream` 的顯示紀錄是同一個 steady 時鐘。
+- 判讀（半速＋補幀場次，穩定段）：`ring=2`；兩張擠在一起的情況落在不同條，`reuseEarly`、`reuseGap` 前三級、`reuseReal` 應該接近 0；
+  `reuseSkip` 只剩三張擠在一起的那幾次（12-06 配戴是每 10 秒 51～84）；`synthGuard` 應該接近 0（競態本身不再發生；只剩三張擠在一起時），`mismatch` 只剩同一張第二次 release 的無害情況
+（12-06 那一場 `mismatch`−`synthGuard`＝每 10 秒 0～5），
+  `guardStale` 應該是 0。`synth drawn` 應該比 12-06 那一場（602～654）多。
+
+### 2026-12-06 午新增：§VR-ABR-WAN-CEIL2、§VR-ABR-RESTORE-DEFER（外地場：上界擋得住、斷訊後拉得回來）
+依據：同日早上外地 56 分鐘 Arizona（2.0.437）。上界記成 17.2 Mbps 後不到 3 分鐘爬到 26.4 Mbps 又出事；20 Mbps 以上 16.7 分鐘出事 5 次、
+15 Mbps 以下 9.8 分鐘 0 次；frame-drop 深砍到原本的兩三成之後，`VR link clean again` 在冷卻裡判定、把事件的拉回用掉，37～81 秒才回到 15 Mbps。
+只在外地規則（`remote`）的 PCVR 場次有作用；區網場次的決定與 log 不變。
+```
+[VIPLE-VR-ABR-FAST] 10s: … block=slow-over … ceil=<上界>/<開始放慢>/<p>%/<次數>/<安靜期>s ceilOver=<q>%/held<kbps>/feel<n> lossFloor=…
+[VIPLE-ABR] VR link clean again: not restoring <want> kbps yet (saturated cut <ms> ms of cooldown left, now <target>; asking again after it)
+```
+- `block=slow-over`（新值）：碼率已在上界（`ceil=` 的第一個數）本身以上，每秒最多 `ceilOver=` 的 `q`%：出事後 max(300 秒, 安靜期兩倍) 內固定 0.1%、
+  不隨時間加倍；撐過之後從 0.5% 起、每個安靜期加倍、最多 2%。上界在 15 Mbps 以下時不作用。回升的一步也不跨過上界本身（`to=` 剛好等於上界的一行）。
+  上界以上的一步可以小於 50 kbps（`ramp … from=20000 to=20020` 這種一行）。`ceil=` 的 `p`% 意思不變（上界以下、七成以上那一段的試探速度）。
+- `ceilOver=<q>%/held<kbps>/feel<n>`（新欄位，接在 `ceil=` 後面；`ceil=` 本身的格式不變）：`q`＝上面那個速度（不管現在在不在上界以上都照算）；
+  `held`＝最近 5 分鐘內撐住 60 秒以上（沒有降碼、沒有出事）的碼率，取那 60 秒套用過的最低值、5 分鐘內留最高的（0＝沒有）。上界往下修時不低於它
+  （只是少往下修，不會因此往上抬）；`feel`＝為體感降的刀記進上界的次數：一刀 `loss-feel`／`rtt-feel` 判成有效（`feel trial kept` 而且降後真的少了），
+  上一刀有效的體感刀在同一個碼率帶（降前的 0.8～1.25 倍）、5 分鐘以內，而且中間碼率爬回去過（這一刀降前至少是上一刀降後的 1.05 倍）＝記一次，
+  上界只往下記（沒有上界時記成這一刀降前的碼率）。開場探頂衝過頭連刀往下找（12-05 乾淨線路：38.7 → 31.0 → 24.8）不算；被判錯撤銷的那一刀不拿來湊。
+- `not restoring … yet (saturated cut … cooldown left …)`（新的一行）：斷訊後的兩個乾淨視窗落在飽和降碼後 6 秒的冷卻裡（frame-drop 那種深砍會設冷卻）。
+  2.0.438 以前印成 `not restoring <want> kbps (stable before outage=…)`，而且這次事件就不再拉；現在只是延後，冷卻過了下一組乾淨視窗再問一次
+  （每個事件只印一次這行），拉到時照舊印 `restoring …`／`stepping … (congestion episode)`。拉回值照舊夾在穩定值、上界的七成（`開始放慢`）、
+  事件裡有飽和降碼時一次最多翻倍。舊的 `not restoring … (stable before outage=…)` 仍會出現在其他原因（剛為體感降過、已經在上界七成以上、沒有穩定值）。
+- 判讀：深砍（`cut reason=frame-drop+delay from=X to=` 兩三成）之後約 6～7 秒應該看到 `restoring`／`stepping`，不是一路 `ramp-clean` 爬一兩分鐘。
+  穩定段 `block=slow-over` 時每 10 秒的 `target` 只多約 1%；碼率在上界附近、`次數` 持續增加的線路，上界會停在出事的碼率、碼率停在它的七成到一點零幾倍。
+  線路模型（本機，不在 repo）：12-06 S4 形狀的線路斷訊後回到 15 Mbps 平均 18.6 → 14.5 秒，乾淨外地線路仍是 75 Mbps。
+
+### 2026-12-06：§VR-GAME-STUCK（host 端，遊戲離開 VR 後行程卡住）
+
+- `[steam-watchdog <appid>] [VIPLE-VR-GAME-STUCK] the game left VR <秒> s ago but its process <pid> is still running (CPU in the last 5 s: <毫秒> ms|unknown); ending stream and closing the game`（warning）：
+  遊戲已不是 SteamVR 的場景程式、行程卻還活著。最近 5 秒 CPU 不到 250 ms 時 10 秒收、否則滿 60 秒收；接著照 `/cancel` 的方式關遊戲（`[VIPLE-STEAM-QUIT]` 先請它關、10 秒後強制）。正常結束仍走 `game exited (VR scene process … ended …)` 那一行。

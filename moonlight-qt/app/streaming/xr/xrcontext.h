@@ -722,6 +722,7 @@ private:
     std::atomic<bool> m_RateResetReq {false};
     // §VR-SYNTH-AUTO（frame thread）：自動半速時要不要補幀（pcvrSynthAuto 才用）
     xrrate::SynthGate m_SynthGate;
+    xrsynth::EventGate m_GuardEv;  // §VR-SYNTH-RING：[VIPLE-VR-GUARD-EV] 每秒最多一筆（XR frame thread）
     // §VR-RATE-HZ（2026-12-05）：自動降頭盔面板的更新率。判斷器（HzLadder）只在 frame thread 用；
     // m_RateHzArm＝resetPcvrRate() 交過來的這一場協商更新率（0＝不用）；host 的 S2C_HZ 經 m_RateHzMsgs 交過來；
     // m_RateHzRestore＞0＝面板被這個功能換過，shutdown() 要求回這個值
@@ -962,6 +963,10 @@ private:
         uint32_t synthGuard10s = 0;
         // §VR-SYNTH-RACE（2026-12-05）：補幀時這一格要顯示真的那一半、送出前卻換成了下一張影像，改用下一張的姿態的次數
         uint32_t synthRaceFix10s = 0;
+        // §VR-SYNTH-RING（2026-12-06，量測）：補幀錯配時 peekSettled 等 150 µs 快照沒跟上（timeout）／跟上了卻是別的世代或
+        // 沒有姿態的那張（unusable）——那一格 runtime 顯示新內容、姿態與注視點位置卻是舊的（MTP10 行尾的 guardStale）
+        uint32_t guardTimeout10s = 0;
+        uint32_t guardUnusable10s = 0;
         bool lastWasRepeat = false;
         bool windowRolled = false;
         // §VR-LATCH A/B：目前是哪一邊（true＝開）、這一邊已經跑了幾秒

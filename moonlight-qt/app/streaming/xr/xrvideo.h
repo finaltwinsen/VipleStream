@@ -163,7 +163,7 @@ public:
         bool synthShown = false;  // current() 這次回傳的是合成那一格
         // §VR-MODES：這一張已經顯示過、這次卻沒有合成的那一格可以回傳時，原因（xrsynth::NoSynth；其他情況＝0）
         uint8_t noSynthWhy = 0;
-        int slot = -1;            // §VR-BUFFER：畫在第幾條 swapchain（-1＝沒開緩衝）
+        int slot = -1;            // §VR-BUFFER／§VR-SYNTH-RING：畫在第幾條 swapchain（-1＝沒有輪流）
         // §VR-BUFFER：給 host 節拍用的那一張（＝最新發布的）。開緩衝時顯示的是較舊的一張，LATCH 的 slack 要照
         // 「最新的那一張到得多早」算，host 的節拍才和沒開緩衝時一樣（照顯示的那張算會早一整格，host 會把出圖越調越晚，
         // 最後新影像剛好在挑選前才到、緩衝被吃光——10-29 nb1 實測後半場 lag0 100%）。current() 填；沒開緩衝時同 seq／lastDrawnUs
@@ -272,7 +272,9 @@ public:
     bool peek(Current* out);
     // §VR-SYNTH-RACE（XR frame thread）：同 peek()，但先等「發布的快照」跟上最後一次 release（補幀時 release 與發布不在
     // 同一段鎖內，中間有幾微秒）；最多等 maxWaitUs 微秒，等不到就回當下的快照。不可以持著 queueMutex 呼叫
-    bool peekSettled(Current* out, uint32_t maxWaitUs);
+    // §VR-SYNTH-RING：slot ≥ 0＝看那一條 swapchain 最後發布的那一張（補幀輪流兩條時，錯配一定是 cur 那一條又 release 了；
+    // 最新的一張可能在另一條）。*timedOut（可為 nullptr）＝等到期限都沒跟上（量測 guardStale 用）
+    bool peekSettled(Current* out, uint32_t maxWaitUs, bool* timedOut = nullptr, int slot = -1);
     // §VR-SYNTH-RACE（XR frame thread）：seq 這一張已經以「真的那一半」顯示過一次（送出前才換成它的那一格）——
     // 下一格輪到它補出來的那一半。seq 不是目前發布的那一張就不動
     void markFirstShown(uint64_t seq);
@@ -292,7 +294,9 @@ public:
     // 只有 Config::flightNotify 開著才會更新，否則一直是起始值
     uint32_t gpuTypUs() const { return m_GpuTypUs.load(std::memory_order_relaxed); }
     // XR frame thread：xrEndFrame 已送出引用 generation 這一代 swapchain 的 layer
-    void frameEnded(uint64_t generation);
+    // §VR-SYNTH-RING（量測）：relNo＝送出時 runtime 會用的那一張的 release 序號（queue 鎖內讀的 releaseNoFor）、lower＝顯示的是
+    // 補出的那一半；relNo＝0 不記（只給 reuseReal 用）
+    void frameEnded(uint64_t generation, uint64_t relNo = 0, bool lower = false);
     // §VR-LDIAG（XR frame thread）：依序抄出序號大於 afterSeq、而且在 notAfterUs 之前（含）發布的紀錄，最多 max 筆；
     // 回傳筆數。只保留最近 64 筆，更舊的抄不到
     size_t drainPublished(uint64_t afterSeq, uint64_t notAfterUs, PubRec* out, size_t max);
@@ -568,6 +572,11 @@ private:
     std::atomic<uint8_t> m_NoSynthWhy{0};
     std::atomic<uint32_t> m_ReuseEarly{0}, m_ReuseEarlyMaxUs{0}, m_ReuseSkip{0};  // §VR-SWAP-REUSE：行尾的 reuseSkip、reuseEarly（次數／最多還差幾 µs；只量測）
     std::atomic<uint32_t> m_ReuseGap[4] = {};  // 行尾的 reuseGap：重用間隔不到 0.5／0.75／1／1.25 個顯示週期的次數
+    // §VR-SYNTH-RING：行尾的 reuseReal＝改寫的那一塊真的被 xrEndFrame 送出過、距離最後一次送出不到 0.5／0.75／1 個顯示週期
+    // 的次數（m_SubLog 查的；不是上界）
+    std::atomic<uint32_t> m_ReuseReal[3] = {};
+    xrsynth::SubmitLog m_SubLog;          // frame thread 在 frameEnded 寫、影像 render thread 在 acquire 讀（m_SwMutex）
+    xrsynth::EventGate m_ReuseEv;         // [VIPLE-VR-REUSE-EV]（影像 render thread）
     int m_FrameH = 0;                // 一張影像的高度（synth 時 swapchain 是它的兩倍）
     // shader 或材質建立失敗過：這個 session 不再試。
     // §REVIEW-1119：takeStatsDeferred 在 m_StatsMutex 裡讀。寫入（都在失敗路徑）也拿同一把鎖；
@@ -670,7 +679,16 @@ private:
     // 第 buffer+2 新的那一條，frame thread 只會選最新的 buffer+1 張之一，所以不會撞到正要顯示的那一條。
     // 11-04：緩衝最多 2 格（遠端抖動大時的手動試驗），所以配 4 條
     static constexpr int kRing = 4;
-    int ringSize() const { return std::min(kRing, m_Config.buffer + 2); }
+    // §VR-SYNTH-RING（2026-12-06）：補幀時也輪流用這幾條（每張串流影像一條，真的與補出的兩半在同一條；理由見
+    // xrsynthguard.h 的 SubmitLog 上方）。只借輪流與「每條各自的 release 序號」，不走緩衝的挑選——current() 的緩衝分支
+    // 只看 m_Config.buffer（補幀時恆為 0），顯示的照舊是最新的一張。兩條：一條兩倍高的 swapchain 多一份（tiles
+    // 2880x5760 RGBA8、3 張影像＝約 200 MB）。改成 3 條三張擠在一起時也不必放掉補幀那一半，但再多約 200 MB
+    static constexpr int kSynthRing = 2;
+    bool ringOn() const { return m_Config.buffer > 0 || m_Config.synth; }
+    int ringSize() const
+    {
+        return m_Config.buffer > 0 ? std::min(kRing, m_Config.buffer + 2) : (m_Config.synth ? kSynthRing : 1);
+    }
     SwapchainSet m_RingSets[kRing];
     int m_RingNext = 0;                    // 影像 render thread：下一張寫進哪一條
     int m_CurSlot = -1;                    // 影像 render thread：正在畫的那一條（-1＝沒開緩衝）

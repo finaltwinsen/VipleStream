@@ -4237,6 +4237,12 @@ void XrContext::frameThreadMain()
         // §VR-XRLOOP：xrEndFrame 這個呼叫的前、後（te0 只有量測在用，沒有影像路徑的建置用不到）
         [[maybe_unused]] uint64_t te0 = 0;
         uint64_t te1 = 0;
+#ifdef HAVE_XR_VIDEO
+        // §VR-SYNTH-RING（量測）：這一格送出的是哪一張（runtime 會用的 release 序號，queue 鎖內讀）、顯示的是不是補出的那一半。
+        // frameEnded 記下來，影像 render thread 改寫前拿來查 reuseReal
+        uint64_t subRelNo = 0;
+        bool subTop = false;  // 原本要顯示補出的那一半，§VR-SYNTH-RACE 改指回上半了
+#endif
         {
             const uint64_t tl0 = steadyNowNs();
             std::unique_lock<std::mutex> lk(m_QueueMutex);  // runtime 可能在 xrEndFrame 用 queue
@@ -4264,8 +4270,26 @@ void XrContext::frameThreadMain()
                 if ((m_Options.pcvrSynth || m_Options.pcvrSynthAuto) && (vcur.synthShown || pcvrSynthNow())) {
                     lk.unlock();
                     XrVideo::Current v2;
-                    const bool haveNew = m_Video->peekSettled(&v2, 150) && v2.seq != vcur.seq && v2.hasMeta &&
-                                         v2.generation == vcur.generation;
+                    // §VR-SYNTH-RING：補幀輪流兩條時，錯配一定是 vcur 那一條又 release 了——看那一條最後發布的那張
+                    //（最新的一張可能在另一條，世代不同，拿來也用不了）
+                    bool settleTimeout = false;
+                    const bool peeked = m_Video->peekSettled(&v2, 150, &settleTimeout, vcur.slot);
+                    const bool haveNew = peeked && v2.seq != vcur.seq && v2.hasMeta && v2.generation == vcur.generation;
+                    // §VR-SYNTH-RING（量測）guardStale：runtime 會顯示比這一格描述的更新的內容、姿態與注視點位置卻來不及換——
+                    // (1) 150 µs 內快照沒跟上這次 release（timeout；含少數其實是同一張第二次 release 的無害情況），或
+                    // (2) 跟上了、卻是別的世代或沒有姿態的那張（unusable）
+                    const bool unusable = peeked && !settleTimeout && v2.seq != vcur.seq && !haveNew;
+                    if (settleTimeout || unusable) {
+                        (settleTimeout ? m_PcvrTiming.guardTimeout10s : m_PcvrTiming.guardUnusable10s)++;
+                        uint32_t evSkipped = 0;
+                        const uint64_t evUs = steadyNowNs() / 1000ull;
+                        if (m_GuardEv.due(evUs, &evSkipped)) {
+                            m_AsyncLog.postf("[VIPLE-VR-GUARD-EV] t=%llu kind=%s shownSeq=%llu newSeq=%llu lower=%d slot=%d (+%u not printed)",
+                                             static_cast<unsigned long long>(evUs), settleTimeout ? "timeout" : "unusable",
+                                             static_cast<unsigned long long>(vcur.seq), static_cast<unsigned long long>(v2.seq),
+                                             vcur.synthShown ? 1 : 0, vcur.slot, evSkipped);
+                        }
+                    }
                     const xrsynth::RaceFix fx = xrsynth::raceFix(vcur.synthShown, haveNew, haveNew && v2.hasInset, pcvrInsetsOn);
                     XrRect2Di top = vcur.subImage.imageRect;
                     const int synthTop = vcur.synthShown ? top.offset.y : 0;
@@ -4276,6 +4300,7 @@ void XrContext::frameThreadMain()
                         if (fx.countGuard) {
                             m_PcvrTiming.synthGuard10s++;
                         }
+                        subTop = true;
                         // §REVIEW-1119：重建後眼睛位置回到算圖當時的值，要再換成顯示時的（同上面第一次建立）；
                         // 全視野 quad 跟著新的 projection 重算。
                         if (pcvrLayersMode >= 1) {
@@ -4348,6 +4373,11 @@ void XrContext::frameThreadMain()
                 }
             }
 #endif
+#ifdef HAVE_XR_VIDEO
+            if (m_Options.pcvr && videoLayer && m_Video != nullptr) {
+                subRelNo = m_Video->releaseNoFor(vcur);  // §VR-SYNTH-RING（量測）：xrEndFrame 會用的那一張
+            }
+#endif
             te0 = steadyNowNs();
             {
                 XrPhaseScope phase(this, kXrPhaseEnd);  // §VRDUAL-11A：不含 relatch 與等 queue 鎖
@@ -4367,7 +4397,7 @@ void XrContext::frameThreadMain()
         }
 #ifdef HAVE_XR_VIDEO
         if (videoLayer && XR_SUCCEEDED(er) && m_Video != nullptr) {
-            m_Video->frameEnded(videoGen);
+            m_Video->frameEnded(videoGen, subRelNo, vcur.synthShown && !subTop);
         }
 #endif
         {
@@ -5639,7 +5669,12 @@ void XrContext::pcvrTimingTick(uint64_t nowNs, uint64_t periodNs)
                          // §VR-LATCH A/B：這個視窗是哪一邊
                          m_Options.pcvrLatchAbSec > 0 ? (t.abOn ? " ab=1" : " ab=0") : "",
                          // §VR-SYNTH：要顯示合成那一半時最新的影像已經換掉、改顯示上半的次數（開著合成才印）
-                         m_Options.pcvrSynth ? qUtf8Printable(QString(" synthGuard=%1").arg(t.synthGuard10s)) : "",
+                         // §VR-SYNTH-RING（量測）：guardStale＝錯配時快照 150 µs 內沒跟上／跟上了卻用不了的次數（那一格新內容配舊姿態）
+                         m_Options.pcvrSynth ? qUtf8Printable(QString(" synthGuard=%1 guardStale=%2/%3")
+                                                                  .arg(t.synthGuard10s)
+                                                                  .arg(t.guardTimeout10s)
+                                                                  .arg(t.guardUnusable10s))
+                                             : "",
                          // §VR-REPAIR-RTT 的量測：同一張影像連續重複幾格——這 10 s 的最大值（還沒結束的那一段也算）、
                          // 達到 3 格與 5 格的段數。半速＋補幀時每張真的影像平常就重複 1 格，判讀時要扣掉
                          (std::max)(t.repRunMax10s, t.repStreak), t.repRunGe3, t.repRunGe5,
@@ -5668,13 +5703,16 @@ void XrContext::pcvrTimingTick(uint64_t nowNs, uint64_t periodNs)
                                                   // §VR-SYNTH-AUTO（行尾新增，前面的欄位不動）：現在有沒有在補幀、整場開關了幾次、
                                                   // 這 10 s 要顯示合成那一半卻改顯示上半的次數（同手動補幀的 synthGuard）
                                                   + (m_Options.pcvrSynthAuto
-                                                         ? QString(" synthAuto=%1 ons=%2 offs=%3 guard=%4 raceFix=%5")
+                                                         ? QString(" synthAuto=%1 ons=%2 offs=%3 guard=%4 raceFix=%5 guardStale=%6/%7")
                                                                .arg(m_SynthGate.on() ? 1 : 0)
                                                                .arg(m_SynthGate.ons())
                                                                .arg(m_SynthGate.offs())
                                                                .arg(t.synthGuard10s)
                                                                // §VR-SYNTH-RACE：送出前換成下一張影像、姿態跟著改對的次數
                                                                .arg(t.synthRaceFix10s)
+                                                               // §VR-SYNTH-RING（量測）：同手動補幀的 guardStale
+                                                               .arg(t.guardTimeout10s)
+                                                               .arg(t.guardUnusable10s)
                                                          : QString()))
                              : "");
         t.repRunMax10s = t.repRunGe3 = t.repRunGe5 = 0;
@@ -5691,6 +5729,7 @@ void XrContext::pcvrTimingTick(uint64_t nowNs, uint64_t periodNs)
         t.relatch10s = 0;
         t.synthGuard10s = 0;
         t.synthRaceFix10s = 0;
+        t.guardTimeout10s = t.guardUnusable10s = 0;
         t.windowRolled = true;  // §VR-LATCH-RELATCH：這一格記的那一筆已經印在上面那一行（見 pcvrTimingRelatch）
         // §VR-LDIAG：同一個視窗的逐張量測接在 MTP10 後面印，但等這一格送出去（xrEndFrame 之後，見 frameThreadMain）
         // 才算、才印。A/B 是哪一邊先記下來（下面可能換邊）

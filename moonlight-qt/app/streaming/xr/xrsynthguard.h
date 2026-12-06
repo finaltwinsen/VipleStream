@@ -202,6 +202,7 @@ namespace xrsynth {
             uint64_t relUs = 0;      ///< 這張影像上一次 release 的時刻；0＝沒有紀錄
             uint64_t useEndUs = 0;   ///< 它之後的那一次 release 的時刻；0＝它還是最後 release 的那一張
             bool lowerValid = false; ///< 上一次 release 時下半是補出來的畫面（frame thread 可能引用下半）
+            uint64_t relNo = 0;      ///< §VR-SYNTH-RING：上一次 release 的序號（XrVideo 的 m_ReleaseNo；0＝沒給）
         };
         std::vector<Img> img;
         int acquired = -1;
@@ -220,8 +221,9 @@ namespace xrsynth {
             acquired = idx;
             lastAcquired = idx;
         }
-        /// 剛 release 了 acquire 到的那一張。nowUs＝release 返回的時刻；lowerValid＝下半是補出來的畫面
-        void onRelease(uint64_t nowUs, bool lowerValid)
+        /// 剛 release 了 acquire 到的那一張。nowUs＝release 返回的時刻；lowerValid＝下半是補出來的畫面；
+        /// relNo＝這次 release 的序號（§VR-SYNTH-RING 的 reuseReal 拿它去對 frame thread 的送出紀錄；0＝不記）
+        void onRelease(uint64_t nowUs, bool lowerValid, uint64_t relNo = 0)
         {
             const int n = static_cast<int>(img.size());
             if (lastReleased >= 0 && lastReleased < n && lastReleased != acquired) {
@@ -232,9 +234,15 @@ namespace xrsynth {
                 m.relUs = nowUs;
                 m.useEndUs = 0;
                 m.lowerValid = lowerValid;
+                m.relNo = relNo;
                 lastReleased = acquired;
             }
             acquired = -1;
+        }
+        /// idx 這一張上一次 release 的序號（0＝沒有紀錄）
+        uint64_t relNoOf(int idx) const
+        {
+            return (idx >= 0 && idx < static_cast<int>(img.size())) ? img[static_cast<size_t>(idx)].relNo : 0;
         }
         /// 照輪流的順序，下一次 acquire 會拿到哪一張（-1＝還不知道）
         int predictNext() const
@@ -281,6 +289,84 @@ namespace xrsynth {
             return q < 2 ? 0 : (q < 3 ? 1 : (q < 4 ? 2 : (q < 5 ? 3 : 4)));
         }
         static constexpr uint32_t kNeedQuarters = 4;  ///< 要隔幾個四分之一顯示週期
+    };
+
+    // ---------------------------------------------------------------- §VR-SYNTH-RING（2026-12-06）
+    //
+    // 12-06 配戴（半速＋補幀）閃格還在、reuseEarly 每 10 秒 9～41：上面的規則只擋補幀那一半，真的那一半與輪流順序猜錯的
+    // 照畫。改成補幀時用兩條 swapchain 輪流（每張串流影像一條，真的與補出的兩半在同一條；XrVideo 沿用 §VR-BUFFER 的
+    // m_RingSets）：同一條要隔兩張串流影像才再寫，兩張擠在一起到時落在不同條；顯示第 N 張補出的那一半時第 N+1 張 release
+    // 在另一條，runtime 對第 N 張那一條「最後 release 的那一張」不變——§VR-SYNTH-RACE 的情況 A／B 本身不會發生。
+    // SwapReuse 每條各一份（跟著 SwapchainSet 換進換出），規則與量測照舊。
+    //
+    // SubmitLog：reuseEarly 是「可能被送出」的上界。這一份是 frame thread 實際送出的紀錄——每次 xrEndFrame 記
+    //（swapchain 的世代、runtime 會用的那張的 release 序號、顯示的是不是下半、時刻）。影像 render thread 改寫一張影像之前，
+    // 拿它上一次 release 的序號來查「真的被送出過、最後一次是什麼時候」，行尾的 reuseReal 就是實際而不是上界。
+    // 同一個（世代, 序號）連續送出的格併成一筆；只留最近 kN 筆（每格最多一筆，32 筆＝144 Hz 的 0.2 秒，夠蓋「一個顯示週期內」）。
+    struct SubmitLog {
+        struct Rec {
+            uint64_t gen = 0;
+            uint64_t relNo = 0;
+            uint64_t topUs = 0;    ///< 最後一次以上半（真的那一半）送出的時刻；0＝沒有
+            uint64_t lowerUs = 0;  ///< 最後一次以下半（補出的那一半）送出的時刻；0＝沒有
+        };
+        static constexpr size_t kN = 32;
+        Rec rec[kN] = {};
+        uint64_t head = 0;  ///< 累計寫入筆數（下一筆寫在 head % kN）
+
+        /// frame thread：xrEndFrame 送出了 gen 這一代 swapchain、release 序號 relNo 的那一張（lower＝顯示的是下半）
+        void note(uint64_t gen, uint64_t relNo, bool lower, uint64_t tUs)
+        {
+            if (relNo == 0) {
+                return;
+            }
+            if (head > 0) {
+                Rec& r = rec[(head - 1) % kN];
+                if (r.gen == gen && r.relNo == relNo) {
+                    (lower ? r.lowerUs : r.topUs) = tUs;
+                    return;
+                }
+            }
+            Rec& r = rec[head++ % kN];
+            r.gen = gen;
+            r.relNo = relNo;
+            r.topUs = lower ? 0 : tUs;
+            r.lowerUs = lower ? tUs : 0;
+        }
+        /// 影像 render thread：（gen, relNo）那一張最後一次被送出、而且會被這次改寫碰到的時刻；0＝沒送出過（或紀錄已經擠掉）。
+        /// writesLower＝這次連下半也畫（補幀那一半）；只畫上半時，只有以上半送出的那幾格會被碰到
+        uint64_t lastUse(uint64_t gen, uint64_t relNo, bool writesLower) const
+        {
+            if (relNo == 0) {
+                return 0;
+            }
+            const uint64_t n = (std::min)(head, static_cast<uint64_t>(kN));
+            for (uint64_t i = 0; i < n; i++) {
+                const Rec& r = rec[(head - 1 - i) % kN];
+                if (r.gen == gen && r.relNo == relNo) {
+                    return writesLower ? (std::max)(r.topUs, r.lowerUs) : r.topUs;
+                }
+            }
+            return 0;
+        }
+    };
+
+    /// §VR-SYNTH-RING：每秒最多一筆的事件行（XrVideo 的 [VIPLE-VR-REUSE-EV]、XrContext 的 [VIPLE-VR-GUARD-EV]）。
+    /// due()＝這一次要印；不印的次數累計在 more，印的那一次帶出去再歸零
+    struct EventGate {
+        uint64_t lastUs = 0;
+        uint32_t more = 0;
+        bool due(uint64_t nowUs, uint32_t* skipped)
+        {
+            if (lastUs != 0 && nowUs - lastUs < 1000000u) {
+                more++;
+                return false;
+            }
+            lastUs = nowUs;
+            *skipped = more;
+            more = 0;
+            return true;
+        }
     };
 
     // ---------------------------------------------------------------- §VR-SYNTH-SRVREF（2026-12-05 晚）
