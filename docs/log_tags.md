@@ -852,6 +852,23 @@ server 的 STATS 計數欄位是累計值，這一行印的是兩筆之間的差
                                                                                  （§VR-LINK-CTRL／§VR-LINK-REPAIR／§VR-REPAIR-RTT；`vr_multilink_ctrl`、
                                                                                  `vr_multilink_repair`、`vr_multilink_repair_rtt` 開著、而且 client 支援）
 [VIPLE-VR-LINK] link features agreed by the server: ctrl=… repair=… repairRtt=on|far paths only|off   ← client：同上（LINK_READY 尾端的 hubCaps）
+[VIPLE-VR-LINK] client links P and N share one Wi-Fi radio - video and repairs on one of them only, starting with the session link (P); the other carries tracking, control and audio. The video link follows measured uplink loss, round trip and first delivery (clearly better for 3 s to switch; switches at once if it stops working)
+[VIPLE-VR-LINK] client links no longer share a Wi-Fi radio - video back to vr_multilink rules
+                                                                              ← server §VR-LINK-RADIO（2026-12-07）：LINK_HELLO 尾端（epoch 之後）的 radio[count] 說主連線和另一條
+                                                                                 是同一顆 Wi-Fi 無線電（頭盔的 wlan0 與 wlanap 同一個 phy）。auto／all／always 時同一時間只有一條送
+                                                                                 影像與補包，其餘的 10s 行 tx 只剩音訊與控制（約 0.1 Mbps 以下）；選到的那條不能用時其餘連線照原本
+                                                                                 模式接手。設定 primary 時不印（本來就只走主連線）。舊 client 不附＝不啟用
+[VIPLE-VR-LINK] shared radio: video moves from link A to link B (<理由>) | link 1: uplink U% first F% rtt R.Rms | link 2: …
+                                                                              ← server §VR-LINK-RADIO-PICK（2026-12-07）：每秒看一次同一顆無線電上各條的實測狀態再決定走哪條。
+                                                                                 uplink＝上一秒追蹤／控制資料在這條收到的份數 ÷ 不重複的總份數（丟包）；first＝其中這條最先到的比例；
+                                                                                 rtt＝client 在 PING 回報的往返時間（? 是還沒量到）；資料少於 20 份時 uplink／first 印 −1（不看）。
+                                                                                 理由：less uplink loss（多 5 個百分點以上）、shorter round trip（短 2 ms 且 30% 以上）、
+                                                                                 delivers tracking first more often（前兩項相當時多 30 個百分點）——要連續 3 秒都成立才換；
+                                                                                 current link not usable（最近 0.7 s 沒 PING 或被暫停）立刻換。帶 (not usable) 的是那一刻不能用的連線
+[VIPLE-VR-LINK] links on one Wi-Fi radio: 1+2(phy0) - told the server (it sends video on one of them only, picked by measured link state; the others carry tracking and control)
+[VIPLE-VR-LINK] no two links share a Wi-Fi radio
+                                                                              ← client（common-c，Q／A 兩份相同）§VR-LINK-RADIO：Linux（含 Android）讀 /sys/class/net/<網卡>/phy80211；
+                                                                                 內容變了才印（HELLO 重送不重印）。Windows、讀不到 sysfs、selftest 一律報 0（照舊）
 [VIPLE-VR-LINK] link N '<if>' on standby: a direct link to the host is up, no video over the VPN
 [VIPLE-VR-LINK] link N '<if>' back in use: no direct link to the host
                                                                               ← client §VR-LINK-STANDBY（2.0.99）：走 Tailscale（host 位址在 100.64.0.0/10）的那一條，在有
@@ -1116,7 +1133,8 @@ driver viplestream implements interfaces … IVRDriverDirectModeComponent_009 �
 [VIPLE-VR-DRV] controller hand=<left|right> <out-of-range|tracking> age_ms=<n>                   ← 控制器狀態切換（沒資料、active=0、> 100 ms）
 [VIPLE-VR-DRV] tracking 10s: new=N staleSends=N stale=N oor=N invalid=N torn=N offsetUs min=… max=… p50=… ctrlOffUs p50=… p95=…
                arrivalMaxMs=… gt2T=N hold=N holdExpired=N poseFlags=0x<n> blendRecoveries=N
-[VIPLE-VR-DRV] tracking 10s ctrl: predUs=N ctrlKeepMs=N ctrlBackUs=N ctrlKeepNowUs=N predict=<0|1> accMax=N
+[VIPLE-VR-DRV] tracking 10s ctrl: predUs=N ctrlKeepMs=N ctrlBackUs=N ctrlKeepNowUs=N predict=<0|1> accMax=N accRamped=N
+                                                                                    ← accRamped（§VR-RECOVER-SMOOTH，2026-12-07）：上行停頓恢復後 60 ms 內 a·K 打了折的控制器樣本數
                                                                                     ← 緊接在上一行之後（另外一行：上一行已接近 driver log 單行長度上限）
                                                                                     ← 2026-10-05 起尾端加：HMD offset 中位數、控制器 offset（§VR-CTRL-OFFSET 開才有值）、
                                                                                        driver 收到新樣本的最大間隔與 > 2T 次數、§VR-STALE-HOLD 次數與超過 100 ms 的次數、
@@ -1137,6 +1155,8 @@ driver viplestream implements interfaces … IVRDriverDirectModeComponent_009 �
 [VIPLE-VR-DRV] [VIPLE-VR-STALE] <hmd|ctrl left|ctrl right> enter age=…ms off0=…ms v=…m/s       ← 進入 stale（每秒最多 5 行，三個裝置共用）
 [VIPLE-VR-DRV] [VIPLE-VR-STALE] <hmd|ctrl left|ctrl right> recover gap=…ms jumpMm=… blend=<0|1>  ← 恢復；jumpMm＝恢復那一刻的落差。blend 是「重送的姿態」到新樣本的距離；
                                                                                        coast 是「SteamVR 顯示出來的位置」的落差（含它照速度外插的那一段），等速運動時接近 0。
+                                                                                       控制器行尾 recMs=N（§VR-RECOVER-SMOOTH，2026-12-07）：coast 的落差用多久消掉＝clamp(jumpMm／1 m/s, 40, 100) ms；
+                                                                                       恢復期間仍晚到的樣本（offset 比準時的小 3 ms 以上）各自重新接軌、從那一筆起算，不另印一行
                                                                                        §VR-IPC-1126（2026-11-26）：上面兩行是 vrserver.txt 的原文。轉進 sunshine.log 時
                                                                                        driver 內文的 `[` 改成 `(`（不用 `?`：`?VIPLE-VR-STALE]` 搜不到；不用 `‹`：非 ASCII 會再變成 `?`；
                                                                                        不拿掉行首的 `[`：行中間仍可再寫一個 `[VIPLE-VR-IPC]`）。

@@ -56,8 +56,20 @@ namespace vrdrv {
   constexpr double k_coast_start_min_s = 0.025;  ///< SteamVR 的外插很長時，最早這麼久就開始降速（不早於 stale 門檻）
   constexpr double k_coast_total_s = 0.080;  ///< 顯示出來的總外插（SteamVR 的那一段＋空窗）到這麼多就開始降速
   constexpr double k_coast_decay_s = 0.040;
-  constexpr double k_coast_recover_s = 0.040;  ///< 恢復時的落差在這段時間內線性消掉
+  constexpr double k_coast_recover_s = 0.040;  ///< 恢復時的落差在這段時間內線性消掉（最短）
+  /// §VR-RECOVER-SMOOTH（2026-12-07）：落差大時拉長消掉的時間，讓「追回落差」額外加在顯示位置上的速度不超過這個值（m/s）。
+  /// 2026-12-07 配戴：恢復時的落差最大 253 mm，40 ms 消掉等於拍子瞬間多出 6.3 m/s。0＝不拉長（回到固定 40 ms）
+  constexpr double k_coast_recover_vmax = 1.0;
+  constexpr double k_coast_recover_max_s = 0.100;  ///< 再大的落差也在這段時間內消完（手不會晚超過約 0.1 秒）
   constexpr uint32_t k_coast_resend_ms = 5;  ///< stale 期間的重送週期
+
+  /// §VR-RECOVER-SMOOTH：恢復時的落差（公尺）要用多久消掉。vmax ≤ 0＝固定 k_coast_recover_s
+  inline double coast_recover_s(double jump_m, double vmax) {
+    if (!(vmax > 0.0) || !std::isfinite(jump_m)) {
+      return k_coast_recover_s;
+    }
+    return std::clamp(jump_m / vmax, k_coast_recover_s, k_coast_recover_max_s);
+  }
   constexpr uint32_t k_coast_resend_until_ms = 200;  ///< 軌跡還在變的期間才密集重送（60＋40 ms，留餘裕）；之後回到原本的週期
 
   struct pose_policy_in_t {
@@ -209,8 +221,23 @@ namespace vrdrv {
     /// 放開扳機之後這麼久才開始回到預測：K 在變的時候位置的差分會比真的速度多（或少）25%，遊戲算拋出速度用的那幾格
     /// （放開的那一格與前後）要落在 K 不動的時候（2026-11-15 無人量測：放開就開始回升時，放開那一格的差分速度偏高 16%）
     static constexpr double k_release_hold_s = 0.15;
+    /// §VR-RECOVER-SMOOTH（2026-12-07）：上行停頓之後不立刻加回 a·K。
+    /// 2026-12-07 配戴（家用 Wi-Fi＋頭盔熱點同一顆無線電、每秒一次 40～150 ms 的上行停頓）：最快的四顆球（11～21 m/s，平常約 6.3）
+    /// 都在停頓恢復後 4～5 ms 擊出。恢復那一刻速度從空窗前的值直接換成新樣本，再加上 a·K（停頓剛結束的那幾筆樣本成批到達、
+    /// 速度差分算出來的加速度最不可靠）。做法：兩筆新樣本「到達」相隔超過 k_recover_gap_s 就算停頓過；之後 k_recover_hold_s 內
+    /// a·K 完全不加，到 k_recover_ramp_s 線性加回，這段期間 a·K 對速度的修正最多 k_recover_dv_max。
+    /// 顯示位置不受影響（x＋v·K 和 a 無關，見 on_fresh 的推導），變的只是回報的速度（斜率），所以手不會因此變晚。
+    /// 顯示位置的衝刺（主因）在 stale_blender_t::process_coast 的「晚到的樣本重新接軌」處理；這裡只管回報給遊戲的速度。
+    static constexpr double k_recover_gap_s = 0.025;
+    static constexpr double k_recover_hold_s = 0.020;
+    static constexpr double k_recover_ramp_s = 0.060;
+    static constexpr double k_recover_dv_max = 1.0;  ///< m/s
+    bool recover_smooth = true;  ///< false＝停頓之後照常加 a·K（這項修正之前的行為；單元測試對照用）
 
     void reset() {
+      arrival_valid_ = false;
+      recover_active_ = false;
+      last_acc_w_ = 1.0;
       have_prev_ = false;
       acc_ = math::vec3_t {};
       alpha_ = math::vec3_t {};
@@ -236,6 +263,14 @@ namespace vrdrv {
       const math::quat_t q = math::normalize(math::quat_t {rot[0], rot[1], rot[2], rot[3]});
       const math::vec3_t v {lin_vel[0], lin_vel[1], lin_vel[2]};
       const math::vec3_t w {ang_vel[0], ang_vel[1], ang_vel[2]};
+
+      // §VR-RECOVER-SMOOTH：上行停頓過（到達時間，不是樣本時刻：成批到達的樣本時刻是連續的）→ 從這一筆起算恢復期
+      if (arrival_valid_ && (double) (now_qpc - arrival_prev_qpc_) / qf > k_recover_gap_s) {
+        recover_active_ = true;
+        recover_qpc_ = now_qpc;
+      }
+      arrival_valid_ = true;
+      arrival_prev_qpc_ = now_qpc;
 
       // 加速度：相鄰兩筆的速度差分（樣本自己的時刻）＋一階平滑
       bool take_prev = true;
@@ -299,12 +334,36 @@ namespace vrdrv {
       const double k = keep_s_;
       const double b = e_s_ - k;
       const double ke = k * e_s_;
-      const math::vec3_t xo {x.x - v.x * b - acc_.x * ke, x.y - v.y * b - acc_.y * ke, x.z - v.z * b - acc_.z * ke};
-      const math::vec3_t vo {v.x + acc_.x * k, v.y + acc_.y * k, v.z + acc_.z * k};
+      // §VR-RECOVER-SMOOTH：恢復期間加速度項的權重（位置與速度用同一個，軌跡仍是「從樣本直線預測 K」那一條）
+      double acc_w = 1.0, alpha_w = 1.0;
+      if (recover_active_) {
+        const double t = (double) (now_qpc - recover_qpc_) / qf;
+        if (!recover_smooth || t < 0.0 || t >= k_recover_ramp_s) {
+          recover_active_ = false;
+        } else {
+          // 只壓「讓速度變大」的那一部分（加速中）；減速時 a·K 讓回報的速度變小，照常加
+          const double ramp = std::clamp((t - k_recover_hold_s) / (k_recover_ramp_s - k_recover_hold_s), 0.0, 1.0);
+          if (acc_.x * v.x + acc_.y * v.y + acc_.z * v.z > 0.0) {
+            acc_w = ramp;
+            const double dv = acc_len() * k * acc_w;
+            if (dv > k_recover_dv_max) {
+              acc_w *= k_recover_dv_max / dv;
+            }
+          }
+          if (alpha_.x * w.x + alpha_.y * w.y + alpha_.z * w.z > 0.0) {
+            alpha_w = ramp;
+          }
+        }
+      }
+      const math::vec3_t a {acc_.x * acc_w, acc_.y * acc_w, acc_.z * acc_w};
+      const math::vec3_t al {alpha_.x * alpha_w, alpha_.y * alpha_w, alpha_.z * alpha_w};
+      const math::vec3_t xo {x.x - v.x * b - a.x * ke, x.y - v.y * b - a.y * ke, x.z - v.z * b - a.z * ke};
+      const math::vec3_t vo {v.x + a.x * k, v.y + a.y * k, v.z + a.z * k};
       // 旋轉向量 −(ω·B ＋ α·K·E)（世界座標，和 stale_blender_t 往回推的寫法相同）
-      const math::vec3_t r {-(w.x * b + alpha_.x * ke), -(w.y * b + alpha_.y * ke), -(w.z * b + alpha_.z * ke)};
+      const math::vec3_t r {-(w.x * b + al.x * ke), -(w.y * b + al.y * ke), -(w.z * b + al.z * ke)};
       const math::quat_t qo = math::normalize(math::mul(math::quat_from_angvel(r, 1.0), q));
-      const math::vec3_t wo {w.x + alpha_.x * k, w.y + alpha_.y * k, w.z + alpha_.z * k};
+      const math::vec3_t wo {w.x + al.x * k, w.y + al.y * k, w.z + al.z * k};
+      last_acc_w_ = acc_w;
       out_pos_ = xo;
       out_rot_ = qo;
       out_lin_vel_ = vo;
@@ -349,6 +408,11 @@ namespace vrdrv {
       return std::sqrt(acc_.x * acc_.x + acc_.y * acc_.y + acc_.z * acc_.z);
     }
 
+    /// §VR-RECOVER-SMOOTH：最近一筆的加速度項權重（1＝照常；< 1＝停頓恢復期間）
+    double acc_weight() const {
+      return last_acc_w_;
+    }
+
   private:
     static math::vec3_t clamp_len(const math::vec3_t &a, double max_len) {
       const double n = std::sqrt(a.x * a.x + a.y * a.y + a.z * a.z);
@@ -359,6 +423,11 @@ namespace vrdrv {
       return math::vec3_t {a.x * s, a.y * s, a.z * s};
     }
 
+    bool arrival_valid_ = false;
+    int64_t arrival_prev_qpc_ = 0;
+    bool recover_active_ = false;
+    int64_t recover_qpc_ = 0;
+    double last_acc_w_ = 1.0;
     bool have_prev_ = false;
     int64_t tau_prev_qpc_ = 0;
     math::vec3_t v_prev_ {};
@@ -417,12 +486,20 @@ namespace vrdrv {
     double recover_gap_ms = 0.0;
     double recover_jump_mm = 0.0;
     bool recover_blended = false;
+    double recover_ms = 0.0;  ///< §VR-RECOVER-SMOOTH：coast 恢復的落差要用多久消掉（basic 政策恆為 0）
+    bool recover_reanchor = false;  ///< §VR-RECOVER-SMOOTH：恢復期間晚到的樣本重新接軌（不算一次新的恢復）
   };
 
   /// 單一追蹤裝置（HMD 或手把）的姿態外插衰減與恢復混合器
   class stale_blender_t {
   public:
+    /// §VR-RECOVER-SMOOTH：coast 恢復時追回落差的速度上限（m/s）；0＝固定 40 ms，也不重新接軌（這項修正之前；單元測試對照用）
+    double coast_recover_vmax = k_coast_recover_vmax;
+
     void reset() {
+      coast_recover_s_ = k_coast_recover_s;
+      ontime_valid_ = false;
+      ontime_off_s_ = 0.0;
       back_valid_ = false;
       back_smooth_s_ = 0.0;
       back_warm_ = 0;
@@ -671,10 +748,10 @@ namespace vrdrv {
       double w = 0.0;
       if (recovering_) {
         const double dt = (double) (now_qpc - recover_start_qpc_) / qf;
-        if (dt < 0.0 || dt >= k_coast_recover_s) {
+        if (dt < 0.0 || dt >= coast_recover_s_) {
           recovering_ = false;
         } else {
-          w = 1.0 - dt / k_coast_recover_s;
+          w = 1.0 - dt / coast_recover_s_;
         }
       }
       auto add_offset = [&](math::vec3_t &pos, math::quat_t &rot, double weight) {
@@ -713,7 +790,20 @@ namespace vrdrv {
         const math::vec3_t new_lin_vel {in_lin_vel[0], in_lin_vel[1], in_lin_vel[2]};
         const math::vec3_t new_ang_vel {in_ang_vel[0], in_ang_vel[1], in_ang_vel[2]};
 
-        if (was_stale_ && has_last_output_ && last_new_qpc_ != 0) {
+        // §VR-RECOVER-SMOOTH（2026-12-07）：晚到的樣本重新接軌。上行停頓多半是延遲不是掉包，結束時積在路上的樣本在幾毫秒內
+        // 由舊到新湧進來。原本只在第一筆（剛結束 stale）算落差，之後每一筆更新的樣本都讓顯示位置往前跳一段（加速中的揮拍，
+        // 第一筆晚到的樣本照它自己的速度外插得不夠遠），幾毫秒內補完整段延遲＝拍子瞬間衝出去（單元測試的揮拍模擬：顯示位置
+        // 的差分 16～19 m/s，沒有停頓時 5～6 m/s；配戴最快的四顆球都在恢復後 4～5 ms）。恢復期間每一筆仍然晚到（offset 比準時的
+        // 樣本小 k_coast_late_s 以上）的樣本都重新算一次落差，從它起算消掉；準時的樣本不重算（正常追蹤不受影響）
+        const bool late = coast_recover_vmax > 0.0 && ontime_valid_ && std::isfinite(raw_off_s) && raw_off_s < ontime_off_s_ - k_coast_late_s;
+        const bool reanchor = !was_stale_ && recovering_ && late;
+        if (!was_stale_ && !recovering_ && std::isfinite(raw_off_s)) {
+          // 準時樣本的 offset（低通；停頓與恢復期間不更新）
+          ontime_off_s_ = ontime_valid_ ? ontime_off_s_ + (raw_off_s - ontime_off_s_) * k_ontime_alpha : raw_off_s;
+          ontime_valid_ = true;
+        }
+
+        if ((was_stale_ || reanchor) && has_last_output_ && last_new_qpc_ != 0) {
           // 只有進過 stale 才處理（空窗 < 門檻時 SteamVR 一直照上一筆樣本外插，直接換成新樣本，和原本相同）。
           // 落差＝「這一刻 SteamVR 顯示出來的位置」在換樣本前後的差：舊的＝現在這一刻重送會回報的姿態（軌跡在 x＝gap 的值）
           // 再照舊速度（已乘倍率）走 hl_old；新的＝新樣本照新速度走 hl。兩個 hl 各用各的 offset 算——晚到的樣本 offset 比較小
@@ -735,10 +825,18 @@ namespace vrdrv {
           recovering_ = true;
           recover_start_qpc_ = now_qpc;
           w = 1.0;
-          res.log_recover = true;
-          res.recover_gap_ms = gap_s * 1000.0;
-          res.recover_jump_mm = std::sqrt(coast_dpos_.x * coast_dpos_.x + coast_dpos_.y * coast_dpos_.y + coast_dpos_.z * coast_dpos_.z) * 1000.0;
-          res.recover_blended = true;
+          const double jump_m = std::sqrt(coast_dpos_.x * coast_dpos_.x + coast_dpos_.y * coast_dpos_.y + coast_dpos_.z * coast_dpos_.z);
+          // §VR-RECOVER-SMOOTH：落差大就消慢一點（追回的速度 ≤ coast_recover_vmax，最長 k_coast_recover_max_s）
+          coast_recover_s_ = coast_recover_s(jump_m, coast_recover_vmax);
+          if (reanchor) {
+            res.recover_reanchor = true;  // 同一次恢復裡的後續接軌：不另外記一次恢復
+          } else {
+            res.log_recover = true;
+            res.recover_gap_ms = gap_s * 1000.0;
+            res.recover_jump_mm = jump_m * 1000.0;
+            res.recover_blended = true;
+            res.recover_ms = coast_recover_s_ * 1000.0;
+          }
         }
 
         in_stale_ = false;
@@ -824,6 +922,11 @@ namespace vrdrv {
     double coast_decay_start_s_ = 0.0;  ///< 開始衰減時距上一筆新樣本多久
     math::vec3_t coast_dpos_ {};  ///< 恢復時的落差（舊軌跡 − 新樣本），依時間消掉
     math::quat_t coast_drot_ {};
+    double coast_recover_s_ = k_coast_recover_s;  ///< §VR-RECOVER-SMOOTH：這一次的落差用多久消掉
+    static constexpr double k_coast_late_s = 0.003;  ///< offset 比準時的樣本小這麼多＝晚到
+    static constexpr double k_ontime_alpha = 1.0 / 32.0;
+    bool ontime_valid_ = false;
+    double ontime_off_s_ = 0.0;  ///< 準時樣本的「目標時間 − 現在」（低通）
   };
 
 }  // namespace vrdrv

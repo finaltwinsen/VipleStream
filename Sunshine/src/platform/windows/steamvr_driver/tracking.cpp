@@ -174,6 +174,7 @@ namespace vrdrv {
     ctrl_predictor_t ctrl_pred[2];
     double ctrl_keep_last_s = -1.0;
     double ctrl_acc_max = 0.0;
+    uint64_t ctrl_acc_ramped = 0;  // §VR-RECOVER-SMOOTH：停頓恢復期間 a·K 打了折的控制器樣本數
     const int64_t f = ctx_.qpf;
     uint32_t unusable_polls = 0;  // §REVIEW-1127 vr #4：連續幾次輪詢都沒有可用 generation
 
@@ -363,6 +364,9 @@ namespace vrdrv {
                   const bool held = last.input[h].trigger >= 0x2000 || (last.input[h].buttons & (1u << 5)) != 0;
                   ctrl_pred[h].on_fresh(cp.pos, cp.rot, cp.lin_vel, cp.ang_vel, last.target_server_qpc, steamvr_extrap_s(pred_s, ctrl_off), held, now, f);
                   ctrl_acc_max = (std::max)(ctrl_acc_max, ctrl_pred[h].acc_len());
+                  if (ctrl_pred[h].acc_weight() < 1.0) {
+                    ++ctrl_acc_ramped;
+                  }
                 }
                 ctrl_pred[h].apply(cp.pos, cp.rot, cp.lin_vel, cp.ang_vel);
               }
@@ -382,8 +386,9 @@ namespace vrdrv {
               }
               if (cres.log_recover) {
                 if (limiter_recover.allow(now, f, 5)) {
-                  VRDRV_LOG_INFO("[VIPLE-VR-STALE] %s recover gap=%.1fms jumpMm=%.1f blend=%d",
-                                 hand_name[h], cres.recover_gap_ms, cres.recover_jump_mm, cres.recover_blended ? 1 : 0);
+                  // §VR-RECOVER-SMOOTH：recMs＝落差用多久消掉（coast；40～100 ms）
+                  VRDRV_LOG_INFO("[VIPLE-VR-STALE] %s recover gap=%.1fms jumpMm=%.1f blend=%d recMs=%.0f",
+                                 hand_name[h], cres.recover_gap_ms, cres.recover_jump_mm, cres.recover_blended ? 1 : 0, cres.recover_ms);
                 }
                 if (cres.recover_blended) {
                   ++n_blend_recoveries;
@@ -513,11 +518,12 @@ namespace vrdrv {
                        (unsigned long long) n_arrival_gt2t, (unsigned long long) n_hold, (unsigned long long) n_hold_expired, cfg.pose_flags,
                        (unsigned long long) n_blend_recoveries);
         // 另外一行：上面那一行已經接近 driver log 單行的長度上限，接在後面的欄位會被截掉（2.0.186 實測 ctrlBackUs 印不出來）
-        VRDRV_LOG_INFO("tracking 30s ctrl: predUs=%d ctrlKeepMs=%d ctrlBackUs=%d ctrlKeepNowUs=%d predict=%d accMax=%.0f",
+        VRDRV_LOG_INFO("tracking 30s ctrl: predUs=%d ctrlKeepMs=%d ctrlBackUs=%d ctrlKeepNowUs=%d predict=%d accMax=%.0f accRamped=%llu",
                        (int) ctx_.pred_us_recent.load(std::memory_order_relaxed), cfg.ctrl_keep_ms_p1 != 0 ? (int) cfg.ctrl_keep_ms_p1 - 1 : -1,
                        (int) (ctrl_back_last_s * 1e6), ctrl_keep_last_s < 0.0 ? -1 : (int) (ctrl_keep_last_s * 1e6),
-                       (cfg.pose_flags & VRIPC_POSE_F_CTRL_PREDICT) != 0 ? 1 : 0, ctrl_acc_max);
+                       (cfg.pose_flags & VRIPC_POSE_F_CTRL_PREDICT) != 0 ? 1 : 0, ctrl_acc_max, (unsigned long long) ctrl_acc_ramped);
         ctrl_acc_max = 0.0;
+        ctrl_acc_ramped = 0;
         t0 = now;
         n_new = n_stale_sends = n_stale = n_oor = n_invalid = n_torn = 0;
         n_blend_recoveries = 0;
