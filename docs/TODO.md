@@ -89,8 +89,8 @@
 無人場次就能做；驗完整條刪掉，發現問題改開成 B 的條目。VR 一律用桌球（Eleven Table Tennis），2D 用 REMNANT。
 
 ### 頭盔（外地線路）
-- 補幀兩條 swapchain（§VR-SYNTH-RING，2.0.439）：無人半速＋補幀場次 `reuseEarly`、`reuseReal` 接近 0、`synth drawn` 每 10 秒 ≥657；
-  之後配戴確認「整幀閃一下」消失。頭盔目前離線，樹莓派已建好頭盔版、等上線自動更新。
+- 補幀兩條 swapchain（§VR-SYNTH-RING，2.0.439）：12-06 晚區網配戴已確認（不再整幀跳動；reuse*／synthGuard 全 0、synth drawn 720）。
+  剩外地（Tailscale 成批到達）一場；順便查 `synthGpu` p50 從 2.5 升到 3.8～4.2 ms、半速長場 chain sum／MTP 會不會一直往上爬。
 - 外地碼率（2.0.439～2.0.446）：短斷訊深砍後約 6～7 秒拉回、上界以上每秒最多 0.1%；配戴外地 Arizona／桌球 30 分鐘以上看
   20 Mbps 以上的出事次數、QP 是否還長時間 30 以上。
 
