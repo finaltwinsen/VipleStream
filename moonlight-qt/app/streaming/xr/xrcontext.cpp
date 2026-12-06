@@ -4958,9 +4958,6 @@ void XrContext::pcvrRateHzSlot(uint64_t nowUs, uint32_t periodUs)
                 n = 0;
             }
         }
-        // §VR-RATE-HZ-SETTING：第二條面板途徑（SteamVR 的每個程式設定）可不可用；只查檔案與環境變數
-        std::string settingWhy;
-        const bool settingPath = m_PanelSetting.probe(panelHz, &settingWhy);
         // dev 的時間表（格式在 commandlineparser.cpp 驗過）
         m_TestPanelPlan.clear();
         m_TestPanelNext = 0;
@@ -4977,6 +4974,11 @@ void XrContext::pcvrRateHzSlot(uint64_t nowUs, uint32_t periodUs)
         }
         std::sort(m_TestPanelPlan.begin(), m_TestPanelPlan.end(),
                   [](const TestPanelStep& x, const TestPanelStep& y) { return x.atSec < y.atSec; });
+        // §VR-RATE-HZ-SETTING：第二條面板途徑（SteamVR 的每個程式設定）可不可用；只查檔案與環境變數。
+        // 2026-12-07 起只給 dev 時間表（--vr-test-panel-hz）用、一般場次不啟用：SteamVR 合成器幾次被看門狗中止
+        // （InitCVPOpticalFlow）都發生在這條途徑換面板之後，使用者決定這條途徑不釋出
+        std::string settingWhy = "only with the dev schedule (--vr-test-panel-hz)";
+        const bool settingPath = !m_TestPanelPlan.empty() && m_PanelSetting.probe(panelHz, &settingWhy);
         // §VR-MODES：什麼時候換、換到哪裡由模式表決定（下面 m_Modes）；HzLadder 一律 manual，只負責查詢與執行切換
         m_RateHz.configure(rates, static_cast<int>(n), m_RateHzStart, nowUs, settingPath, true);
         m_RateHz.onPanel(panelHz, nowUs);

@@ -3364,6 +3364,10 @@ SteamVR 的合成器手上有沒有一張「遊戲上一格已經交、還沒送
 
 > **2026-12-05 之後**：什麼時候換、換到哪個更新率，改由 §16 的模式表決定；這一節講的「面板怎麼換、怎麼還原、切一次的成本」
 > 仍然有效，「最低一階之下」那一段的規則已經由 §16 取代。
+>
+> **2026-12-07 起一般場次不走這條途徑**：只在 dev 時間表（`--vr-test-panel-hz`）時才會改 SteamVR 的每個程式設定。
+> 頭盔 SteamVR 合成器幾次被看門狗中止（`InitCVPOpticalFlow`）都發生在這條途徑換面板之後，這條途徑不釋出；
+> 一般場次的面板只走 `xrRequestDisplayRefreshRateFB`（Steam Frame 會拒絕，等於不換面板，降載改走半速）。
 
 「自動」的 VR 場次在線路撐不住時把頭盔面板的更新率降一階（144 → 120 → 90 → 72 Hz），host 的 SteamVR 與串流 1:1 跟上
 （判斷規則在 `app/streaming/xr/xrratehz.h` 的 `HzLadder`，協定在 `docs/vr_protocol.md` 的 0x5507／0x5508）。
