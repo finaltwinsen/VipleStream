@@ -10,9 +10,17 @@
 
 ## A. 進行中
 
-- **一卡一眼（每眼一張顯示卡各自算圖與編碼）** — Linux 雙卡主機每眼各送一路影像，頭盔同時解兩路；線上格式與協商已在 2.0.427 提交，
-  server 雙路編碼與 client 雙路解碼還在做。規格 `docs/specs/linux_vr_backend_v2.md`。驗：真頭盔＋桌球，兩眼同步、延遲不高於單路。
-  Linux VR 擷取的兩項審查意見與「Linux 主機＋真頭盔＋桌球」的端到端驗證併在這一項。
+- **一卡一眼做成常駐 server 的正式功能（Linux 先，之後 Windows）** — 雙路編碼／解碼、雙卡 layer 都已能用（12-06 CachyOS 雙 1660 Ti
+  真頭盔配戴桌球）。12-07 進 repo 的：layer 原始碼（`Sunshine/tools/linux_vr/dualgpu/`，開源前做過相似度比對）、server 握手時下發
+  每款遊戲的 layer 設定與遊戲過濾（白名單 `Sunshine/src/vr/vr_dualgpu_profiles.h`）、場次期間切換 OpenXR／OpenVR／implicit layer 設定檔
+  並在收場與 server 啟動時還原（`vr_linux_guard`）、發佈包帶 PTX／runtime／layer／xrizer（`lib/viplestream/vr/`）。剩：
+  - 端到端驗：Steam 開的桌球不設任何環境變數、只靠 server 設定分眼（12-07 代理在跑）；容器建置的 .deb 裝到 CachyOS 跑一場。
+  - server 從 VR App 清單開遊戲（`steam://rungameid`）、收場結束遊戲（含 Wine 殘留行程）、Linux Steam 收藏庫掃描；第一次開遊戲
+    Steam 在主機桌面跳 EULA 時回明確狀態碼。
+  - 雙卡判斷（兩張 NVIDIA、效能相近、VRAM 取小）與 `vr_dual_gpu = auto|disabled`、「不在清單也試用」設定與網頁、失敗紀錄。
+  - layer 中途停分眼改「第一張卡畫兩眼」繼續；第二張卡出錯結束這一場並告訴頭盔、下一場自動單卡。
+  - xrizer 原始碼鏡像放 GitHub 固定 tag（發佈時由使用者決定上傳）；IPC 拆跨平台（Windows：DXVK＋OpenComposite＋自己的 runtime）。
+  驗：使用者從頭盔的 App 清單選桌球、CachyOS 常駐 server 自動一卡一眼，兩眼同步、延遲不高於單路。
 - **§VR-AV1-LOSS 頭盔 VR 的 AV1（目前停用，VR 一律 HEVC）** — 頭盔的 AV1 解碼器丟一張之後要等關鍵幀才恢復；「停送到關鍵幀」
   （`vr_av1 = enabled`＋`vr_av1_recovery = idr_hold`）無人場次已驗過 7 次丟幀全部恢復。剩：使用者配戴確認畫質與凍住的感受，
   之後才讓 server 宣告 `VIPLE_VR_SERVER_CAP_VR_AV1`。換編碼格式或恢復機制時，丟幀注入是必驗項目。
@@ -141,7 +149,7 @@
 
 1. **發佈新版** — 已發佈的 2.0.417 有不用配對就能讓主機當掉的漏洞，2.0.423 已修、還沒發佈。之後累積到 2.0.450 的修正也都還沒發佈，
    其中外部使用者 log 抓到的兩項（MP-QUIC 多路徑時沒聲音、驅動沒有 HEVC 時白跑）要發佈後才能從外部 log 確認。
-2. **一卡一眼用真遊戲跑第二張顯示卡** — 有可能讓 Linux 桌機的桌面當掉要重開，要人在旁邊；那台也還沒裝桌球。
+2. **host 裝第二張卡（5060 Ti＋1660 Ti）** — Windows 一卡一眼與「不同型號的卡」的驗證要用；裝之前先確認驅動同時支援兩張。
 3. **配戴 15 分鐘桌球** — 三組比較：AV1 丟幀恢復（A 節）、補幀、注視點分塊；中途拿下頭盔 20 秒再戴回。影片模式那批改動
    （`docs/steam_frame_client.md` §13）與外地 VPN 的體感也在這一次看。
 4. **頭盔終端機執行一次 `sudo tailscale set --operator=$USER`** — 要密碼；之後在外面連線變慢時 client 能自己修路徑。
