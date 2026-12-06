@@ -216,6 +216,7 @@ public:
                     m_underBudget = 0;
                     m_stableSinceMs = nowMs();
                     m_upProbeOnFail = false;
+                    m_retestLeft = 0;  // 穩定後的降檔已有 90 幀持續超預算的確認
                     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                                 "[VIPLE-UPSCALE] auto %s: selected tier=%s cost=%.3fms budget=%.2fms",
                                 m_tag, tierName(m_selected), med, m_budgetMs);
@@ -235,6 +236,20 @@ public:
                                 "[VIPLE-UPSCALE] auto %s: up-probe failed (%.3f > %.2fms), "
                                 "back to %s",
                                 m_tag, med, m_budgetMs, tierName(m_selected));
+                }
+                else if (m_retestLeft > 0) {
+                    // §UPSCALE-RETEST：開場（或改解析度）那幾幀 GPU 常有尖峰
+                    // （shader 編譯、解碼器暖機），第一個被判太慢的檔位可能只是
+                    // 碰上尖峰；直接降檔要等 60 秒的往上試探冷卻才回得來。
+                    // 每一輪初次量測只複測一次：先丟掉約半秒的幀讓尖峰過去，
+                    // 同一檔再量一次，仍然太慢才往下。
+                    m_retestLeft--;
+                    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                                "[VIPLE-UPSCALE] auto %s: re-test tier=%s after settle "
+                                "(%d frames)",
+                                m_tag, tierName(m_selected), retestSettleFrames());
+                    beginProbeCandidate(m_candIndex);
+                    m_warmup = retestSettleFrames();
                 }
                 else {
                     m_candIndex++;
@@ -326,6 +341,14 @@ private:
     static constexpr int kUnderBudgetFrames = 900;
     static constexpr int64_t kDownshiftCooldownMs = 2000;
     static constexpr int64_t kUpProbeCooldownMs = 60000;
+    static constexpr int kRetestsPerRound = 1;
+
+    // 複測前丟掉的幀數：約半秒，至少與一般試探的暖機一樣。
+    int retestSettleFrames() const
+    {
+        const int frames = m_frameRate / 2;
+        return frames > 2 ? frames : 2;
+    }
 
     static int64_t nowMs()
     {
@@ -348,6 +371,7 @@ private:
         m_lastDownshiftMs = 0;
         m_upProbeOnFail = false;
         m_prevIndexBeforeUp = 0;
+        m_retestLeft = kRetestsPerRound;
         if (m_needsBaseline) {
             m_phase = Phase::Baseline;
             m_selected = TIER_BILINEAR;
@@ -420,6 +444,7 @@ private:
     int64_t m_lastDownshiftMs = 0;
     int64_t m_lastUpProbeMs = 0;
     bool m_upProbeOnFail = false;
+    int m_retestLeft = 0;
     int m_prevIndexBeforeUp = 0;
     int m_prevTierBeforeUp = TIER_BILINEAR;
     int64_t m_stableSinceMs = 0;

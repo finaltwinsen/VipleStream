@@ -757,6 +757,10 @@ win32:openxr {
     INCLUDEPATH += $$(VCPKG_ROOT)/installed/x64-windows/include
     LIBS += -L$$(VCPKG_ROOT)/installed/x64-windows/lib -lopenxr_loader
     DEFINES += HAVE_OPENXR
+    # §OXR-NOMINMAX：XR 標頭（xrbufferauto.h、xrvideo.h…）的 std::min／std::max 會被
+    # openxr_platform.h 帶進來的 <windows.h> 同名巨集蓋掉，--openxr 建置編不過。
+    # 只在這個組態整個專案定義，預設建置不受影響；個別 .cpp 原有的 NOMINMAX 都有 #ifndef 保護。
+    DEFINES += NOMINMAX
     SOURCES += streaming/xr/xrprobe_instance.cpp streaming/xr/xrcontext.cpp streaming/xr/xrdesktopscreen.cpp streaming/xr/xrinput.cpp streaming/xr/xrkeyboard.cpp streaming/xr/xrvrcontrollers.cpp streaming/xr/xrhotkeys.cpp
     HEADERS += streaming/xr/xrprobe_instance.h streaming/xr/xrcontext.h streaming/xr/xrdesktopscreen.h streaming/xr/xrinput.h streaming/xr/xrkeyboard.h streaming/xr/xrvrcontrollers.h streaming/xr/xrhotkeys.h streaming/xr/xrhotkeyspanel.h streaming/xr/xrhotkeyevent.h
 }

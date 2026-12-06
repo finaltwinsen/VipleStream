@@ -1,6 +1,8 @@
 // minwindef.h defines min() and max() macros that conflict with
 // std::numeric_limits, which Qt uses in some of its headers.
+#ifndef NOMINMAX
 #define NOMINMAX
+#endif
 
 #include <initguid.h>
 #include "dxva2.h"
