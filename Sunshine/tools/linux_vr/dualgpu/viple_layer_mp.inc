@@ -285,6 +285,15 @@ void mp_cap_reset(std::unique_lock<DevMu> &lk) {
 }
 
 int mp_connect_once() {
+  // §VR-DUALGPU：server 給了 abstract 擷取名稱就先連它（Steam 開的遊戲在容器裡，路徑式 socket 只有 runtime 的轉接在聽）
+  {
+    const LayerCfg &cfg = layer_cfg();
+    if (cfg.ipc && !cfg.capture_name.empty()) {
+      std::string err;
+      const int afd = viple_vr_ipc::connect_abstract(cfg.capture_name, getuid(), &err);
+      if (afd >= 0) return afd;
+    }
+  }
   const char *xdg = getenv("XDG_RUNTIME_DIR");
   sockaddr_un addr {};
   addr.sun_family = AF_UNIX;
