@@ -24,6 +24,9 @@
  * 回報 0（控制器拒絕）或已經拉到想拉的值＝這次拉回完成，和以前一樣。
  * episode_start 是事件開始的時刻，讓碼率控制器分辨「這次事件裡有沒有飽和降碼」。
  *
+ * §VR-ABR-RESTORE-DEFER（2026-12-06）：控制器因為飽和降碼後的 6 秒冷卻而回 0 時，呼叫端改呼叫 defer_restore：
+ * 這次不算拉回過，冷卻過了再問。以前這一次就把事件的拉回用掉，深砍之後只能慢慢爬（外地實測 37～81 秒才回到 15 Mbps）。
+ *
  * 純函式、不碰 session／log，可單元測試；呼叫端（stream.cpp）持 abrMutex 呼叫並負責記 log。
  */
 #pragma once
@@ -52,6 +55,7 @@ namespace vr::abr {
     int clean_windows = 0;  ///< 最後一個斷訊訊號之後的乾淨視窗數
     int min_outage_applied = 0;  ///< 這次事件裡出現斷訊訊號時的最低已套用位元率
     steady::time_point episode_start {};  ///< §VR-ABR-RESTORE-STEP：事件開始；{}＝不在事件中。之後的飽和降碼才算這次塞車
+    int deferrals = 0;  ///< §VR-ABR-RESTORE-DEFER：這次事件因為控制器的冷卻而延後拉回幾次
     // 事件外也一直維護
     std::uint32_t last_latch_frame = 0;
     steady::time_point last_progress {};  ///< 最近一次 LATCH 幀號前進；{}＝從沒收過 LATCH
@@ -71,6 +75,7 @@ namespace vr::abr {
     s.clean_windows = 0;
     s.min_outage_applied = 0;
     s.episode_start = {};  // 事件結束後不要把舊的開始時刻拿去跟後來的飽和降碼比
+    s.deferrals = 0;
   }
 
   /// client LATCH（約 100 ms 一筆）：幀號前進＝影像確實在送達。
@@ -159,6 +164,15 @@ namespace vr::abr {
     }
     s.restored_at = {};
     s.clean_windows = 0;
+  }
+
+  /// §VR-ABR-RESTORE-DEFER（2026-12-06）：控制器回 0 是因為飽和降碼後的冷卻還沒過（「還不行」，不是「不必拉」）。
+  /// 這次不算拉回過：清掉 restored_at、乾淨視窗歸零，事件繼續，之後再累積 k_restore_clean_windows 個乾淨視窗就再問一次。
+  /// 事件照舊在最後一個斷訊訊號後 k_episode_timeout 結束。@return 這次事件第一次延後（呼叫端只印這一次）
+  inline bool defer_restore(outage_state_t &s) {
+    s.restored_at = {};
+    s.clean_windows = 0;
+    return ++s.deferrals == 1;
   }
 
 }  // namespace vr::abr

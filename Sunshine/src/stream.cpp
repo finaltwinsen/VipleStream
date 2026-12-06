@@ -3950,7 +3950,7 @@ namespace stream {
                         << " cap=" << f.effective_cap_kbps(now)
                         << " floor=" << f.floor_kbps()
                         << " state=" << f.state_str()
-                        // block=：擋著回升的原因；沒有被擋但被放慢時是 slow-feel／slow-hitch／slow-ceil／slow-guard（§VR-ABR-WAN-CEIL）
+                        // block=：擋著回升的原因；沒有被擋但被放慢時是 slow-feel／slow-hitch／slow-ceil／slow-guard（§VR-ABR-WAN-CEIL）／slow-over（§VR-ABR-WAN-CEIL2）
                         << " block=" << (std::strcmp(f.ramp_block_reason(now), "none") == 0 ? f.ramp_limit_reason(now) : f.ramp_block_reason(now))
                         << " qpGate=" << f.qp_saturated_x100(now) / 100 << '/' << f.qp_trim_x100(now) / 100 << (f.link_roomy(now) ? "(roomy)" : "")
                         << " randomLoss=" << f.random_losses()
@@ -3971,6 +3971,10 @@ namespace stream {
                         << (f.remote() ? std::format(" hitchSlow={:.2f}{}@{}fps ceil={}/{}/{:.2f}%/{}/{}s", f.hitch_slow_per_s(), f.hitch_slow() ? "*" : "",
                                                      f.stream_fps(), f.wan_trouble_kbps(), f.wan_trouble_kbps() > 0 ? f.wan_trouble_near_kbps() : 0,
                                                      f.wan_trouble_probe_pct(now), f.wan_troubles(), f.wan_trouble_quiet_s()) :
+                                         std::string {})
+                        // §VR-ABR-WAN-CEIL2：ceilOver＝上界以上現在每秒可以加的 %／最近撐住 60 秒以上的碼率（上界往下修不低於它，0＝沒有）／
+                        // 同一個碼率帶累積兩次體感刀、記進上界的次數
+                        << (f.remote() ? std::format(" ceilOver={:.2f}%/held{}/feel{}", f.wan_trouble_over_pct(now), f.wan_held(now), f.wan_feel_troubles()) :
                                          std::string {})
                         // §VR-ABR-WAN-LOSS：沒有排隊證據的降碼最低到哪裡（kbps；後面的 q＝現在有排隊的證據）／已經在保底以下而沒降的次數／
                         // 在保底把缺包記成線路本來就有的次數／確認過送得動的碼率／解碼負載回報因為同時有丟包而不採用的次數
@@ -4953,7 +4957,15 @@ namespace stream {
                             << " kbps toward " << wanted << " (congestion episode)";
           } else if (restored <= target) {
             // 分步後又降碼：每個事件只印一次，而且不要蓋掉下面那行舊的 not restoring（回歸在認那一行）
-            if (session->video.vrAbrFast->restore_step_blocked_this_call()) {
+            if (session->video.vrAbrFast->restore_deferred_this_call()) {
+              // §VR-ABR-RESTORE-DEFER（2026-12-06）：飽和降碼後的冷卻還沒過＝「還不行」。這次不算拉回過，冷卻過了下一個乾淨視窗再問；
+              // 以前這裡就把事件的拉回用掉了（外地實測：深砍到兩三成之後 37～81 秒才回到 15 Mbps）。每個事件只印一次
+              if (vr::abr::defer_restore(session->video.vrOutage)) {
+                BOOST_LOG(info) << "[VIPLE-ABR] VR link clean again: not restoring " << wanted << " kbps yet (saturated cut "
+                                << session->video.vrAbrFast->saturated_cooldown_left_ms(abrNow) << " ms of cooldown left, now " << target
+                                << "; asking again after it)";
+              }
+            } else if (session->video.vrAbrFast->restore_step_blocked_this_call()) {
               if (session->video.vrAbrFast->take_restore_step_block_log()) {
                 BOOST_LOG(info) << "[VIPLE-ABR] VR link clean again: not restoring " << wanted
                                 << " kbps (a restore step in this congestion episode was followed by a cut)";

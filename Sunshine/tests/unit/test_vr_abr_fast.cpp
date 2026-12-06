@@ -11,6 +11,7 @@
 
 #include <src/abr_signals.h>
 #include <src/vr/vr_abr_fast.h>
+#include <src/vr/vr_abr_outage.h>
 
 namespace fast = vr::abr;
 using namespace std::chrono_literals;
@@ -4106,4 +4107,222 @@ TEST_F(VrAbrFastTest, WanCeilScaledHitchThresholdDoesNotSlowTheClimbBelowTheLowR
   }
   EXPECT_GE(m.c.hitch_rate(), 1.25);
   EXPECT_STREQ(m.c.ramp_limit_reason(m.t), "slow-hitch");
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// §VR-ABR-RESTORE-DEFER（2026-12-06 午）：飽和降碼後 6 秒冷卻裡的「clean again」不可以把這次事件的拉回用掉
+namespace {
+  /// stream.cpp run_abr_aimd 乾淨視窗那一段的同一套呼叫（on_clean → on_outage_restored → note_restore／defer_restore）。
+  /// 回傳控制器給的值（0＝這一輪沒拉）；logs＝defer_restore 要求印 log 的次數
+  struct restore_caller_t {
+    fast::fast_controller_t &c;
+    fast::outage_state_t &st;
+    int target;
+    int logs = 0;
+    int clean(fast::steady::time_point t, int max_kbps = 75000) {
+      const int want = fast::on_clean(st, target, max_kbps, t);
+      if (want <= target) {
+        return 0;
+      }
+      const int got = c.on_outage_restored(want, t, st.episode_start);
+      if (got > target && got < want && c.restore_stepped_this_call()) {
+        fast::note_restore(st, got, want);
+      } else if (got <= target && c.restore_deferred_this_call() && fast::defer_restore(st)) {
+        ++logs;
+      }
+      if (got > target) {
+        target = got;
+        return got;
+      }
+      return 0;
+    }
+  };
+}  // namespace
+
+// 12-06 外地 Arizona：frame-drop 深砍（21.6 → 4.2 Mbps）後 3.9 秒「clean again: not restoring」，之後整個事件不再拉，
+// 回到 15 Mbps 花了 37～81 秒。冷卻裡的拒絕現在只是延後：冷卻一過，下一組乾淨視窗就拉（這裡是事件裡有飽和降碼的 ×2 分步）
+TEST_F(VrAbrFastTest, RestoreDeferredByTheSaturatedCooldownIsAskedAgainAfterIt) {
+  congestion_episode_t f(t0);
+  fast::outage_state_t st;
+  ASSERT_EQ(fast::on_outage(st, 75000, f.episode), fast::outage_e::started);
+  restore_caller_t r {f.c, st, f.c.applied_kbps()};
+  ASSERT_EQ(r.target, 10000);
+  EXPECT_EQ(r.clean(f.t_sat + 3000ms), 0);
+  EXPECT_EQ(r.clean(f.t_sat + 3500ms), 0);  // 兩個乾淨視窗：事件想拉，控制器還在冷卻裡
+  EXPECT_TRUE(f.c.restore_deferred_this_call());
+  EXPECT_GT(f.c.saturated_cooldown_left_ms(f.t_sat + 3500ms), 2000);
+  EXPECT_EQ(st.restored_at, fast::steady::time_point {});  // 沒有算成拉回過
+  {
+    // 2.0.438 的呼叫端不呼叫 defer_restore：restored_at 留著，這個事件之後永遠不再拉
+    fast::outage_state_t old = st;
+    old.restored_at = f.t_sat + 3500ms;
+    EXPECT_EQ(fast::on_clean(old, 10000, 75000, f.t_sat + 8s), 10000);
+    EXPECT_EQ(fast::on_clean(old, 10000, 75000, f.t_sat + 9s), 10000);
+  }
+  fast::steady::time_point granted {};
+  int got = 0;
+  for (auto t = f.t_sat + 4000ms; t <= f.t_sat + 10s && got == 0; t += 500ms) {
+    got = r.clean(t);
+    if (got > 0) {
+      granted = t;
+    }
+  }
+  EXPECT_EQ(got, 20000);  // 事件裡有飽和降碼：照舊 ×2 一階
+  EXPECT_STREQ(f.c.last_reason(), "outage-restore-step");
+  EXPECT_GT(granted, f.t_sat + 6000ms);
+  EXPECT_LE(granted, f.t_sat + 7000ms);
+  EXPECT_GE(st.deferrals, 2);  // 冷卻裡問了不只一次
+  EXPECT_EQ(r.logs, 1);        // log 每個事件只印一次
+  // 之後照 §VR-ABR-RESTORE-STEP 一階一階拉到斷訊前的值
+  for (auto t = granted + 500ms; t <= granted + 10s; t += 500ms) {
+    r.clean(t);
+  }
+  EXPECT_EQ(r.target, 75000);
+  // 冷卻以外的拒絕（沒有東西可拉）不是延後：沿用舊的行為
+  fast::fast_controller_t c(kConfigured100Mbps);
+  c.set_cap_kbps(75000);
+  c.set_applied_kbps(40000);
+  EXPECT_EQ(c.on_outage_restored(75000, t0 + 1s), 0);  // 沒有穩定值、沒有塞過車：拉回一半（37.5）不比現在高
+  EXPECT_FALSE(c.restore_deferred_this_call());
+}
+
+// 外地規則：延後之後的拉回照舊夾在上界的七成，不會一步回到出事的碼率
+TEST_F(VrAbrFastTest, WanRestoreAfterTheCooldownStaysUnderTheCeilingNear) {
+  wan_link_t l(t0, 19000);
+  l.cap = 30000;
+  l.run(40.0, [](double) { return 0.0; });
+  ASSERT_EQ(l.c.applied_kbps(), 30000);
+  ASSERT_EQ(l.c.stable_kbps(), 30000);
+  fast::outage_state_t st;
+  fast::on_outage(st, 30000, l.t);
+  short_frames(l, 5000, 5, 40, 12);
+  l.c.tick(l.t);
+  ASSERT_STREQ(l.c.last_reason(), "frame-drop+delay");
+  ASSERT_LT(l.c.applied_kbps(), 15000);
+  ASSERT_EQ(l.c.wan_trouble_kbps(), 30000);
+  l.cap = 75000;
+  l.run(3.0, [](double) { return 0.0; });
+  EXPECT_EQ(l.c.on_outage_restored(30000, l.t, st.episode_start), 0);
+  EXPECT_TRUE(l.c.restore_deferred_this_call());
+  l.run(3.5, [](double) { return 0.0; });
+  const int before = l.c.applied_kbps();
+  ASSERT_LT(before, l.c.wan_trouble_near_kbps());
+  const int got = l.c.on_outage_restored(30000, l.t, st.episode_start);
+  EXPECT_FALSE(l.c.restore_deferred_this_call());
+  EXPECT_GT(got, before);
+  EXPECT_LE(got, l.c.wan_trouble_near_kbps());  // 21 Mbps
+  EXPECT_LE(got, 2 * before);                   // 事件裡有飽和降碼：一次最多翻倍
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// §VR-ABR-WAN-CEIL2（2026-12-06 午）：上界本身以上維持最慢；體感刀也記進上界；往下修不低於撐住過的碼率
+// 12-06 外地 Arizona：上界記成 17.2 Mbps 後，slow-hitch 的每秒 0.5% 與加倍到 2% 的試探讓碼率不到 3 分鐘到 26.4 Mbps 又出事
+TEST_F(VrAbrFastTest, WanCeil2AboveTheCeilingTheClimbStaysSlowestUntilALongQuiet) {
+  wan_link_t l(t0, 19000);
+  l.cap = 20000;
+  l.run(20.0, [](double) { return 0.0; });
+  ASSERT_EQ(l.c.applied_kbps(), 20000);
+  l.c.on_wan_outage(20000, l.t);
+  ASSERT_EQ(l.c.wan_trouble_kbps(), 20000);
+  const auto at = l.t;
+  EXPECT_NEAR(l.c.wan_trouble_over_pct(at + 30s), 0.1, 1e-9);
+  EXPECT_NEAR(l.c.wan_trouble_over_pct(at + 299s), 0.1, 1e-9);  // 不隨時間加倍
+  EXPECT_NEAR(l.c.wan_trouble_over_pct(at + 300s), 0.5, 1e-9);  // 撐過 300 秒：從每秒 0.5% 起
+  EXPECT_NEAR(l.c.wan_trouble_over_pct(at + 360s), 1.0, 1e-9);
+  EXPECT_NEAR(l.c.wan_trouble_over_pct(at + 900s), 2.0, 1e-9);
+  EXPECT_NEAR(l.c.wan_trouble_probe_pct(at + 120s), 1.0, 1e-9);  // 上界以下那一段的試探不變
+  l.cap = 75000;
+  l.run(120.0, [](double) { return 0.0; });
+  EXPECT_STREQ(l.c.ramp_limit_reason(l.t), "slow-over");
+  EXPECT_GT(l.c.applied_kbps(), 20000);                          // 仍在往上試
+  EXPECT_LE(l.c.applied_kbps(), static_cast<int>(20000 * 1.14));  // 每秒 0.1%：兩分鐘約 1.13 倍（2.0.438 會到 1.5 倍以上）
+  l.run(240.0, [](double) { return 0.0; });                      // 一共 360 秒沒出事：恢復加倍的試探
+  EXPECT_GT(l.c.applied_kbps(), static_cast<int>(20000 * 1.6));
+  // 同一個安靜期裡又出事：重新計時，回到最慢
+  const int high = l.c.applied_kbps();
+  l.c.on_wan_outage(high, l.t);
+  EXPECT_NEAR(l.c.wan_trouble_over_pct(l.t + 10s), 0.1, 1e-9);
+}
+
+// 上界在 15 Mbps 以下時不管（那裡畫質差，容量回來要早點發現）；區網規則下沒有作用
+TEST_F(VrAbrFastTest, WanCeil2DoesNothingBelowTheLowRateOrUnderLanRules) {
+  wan_link_t l(t0, 19000);
+  l.cap = 12000;
+  l.run(20.0, [](double) { return 0.0; });
+  l.c.on_wan_outage(12000, l.t);
+  ASSERT_EQ(l.c.wan_trouble_kbps(), 12000);
+  l.cap = 75000;
+  l.run(1.0, [](double) { return 0.0; });
+  EXPECT_STRNE(l.c.ramp_limit_reason(l.t), "slow-over");
+  l.run(60.0, [](double) { return 0.0; });
+  EXPECT_GT(l.c.applied_kbps(), 15000);
+  fast::fast_controller_t c(150000);
+  c.set_cap_kbps(75000);
+  c.set_applied_kbps(75000);
+  c.on_rtt(1, t0);
+  c.update_remote(1, t0);
+  c.tick(t0);
+  c.on_wan_outage(30000, t0);
+  EXPECT_EQ(c.wan_trouble_kbps(), 0);
+  EXPECT_EQ(c.wan_held(t0 + 100s), 0);
+  EXPECT_EQ(c.wan_feel_troubles(), 0);
+}
+
+// 上界往下修不低於最近撐住 60 秒以上的碼率：24 Mbps 撐了一分多鐘，之後在 18 Mbps 有排隊證據的一刀，上界留在 24
+TEST_F(VrAbrFastTest, WanCeil2LoweringTheCeilingStopsAtWhatHeldForAMinute) {
+  wan_link_t l(t0, 19000);
+  l.cap = 24000;
+  l.run(90.0, [](double) { return 0.0; });
+  ASSERT_EQ(l.c.applied_kbps(), 24000);
+  EXPECT_EQ(l.c.wan_held(l.t), 24000);
+  l.c.on_wan_outage(30000, l.t);  // 沒有排隊證據：只往上記
+  ASSERT_EQ(l.c.wan_trouble_kbps(), 30000);
+  l.c.set_applied_kbps(18000, l.t);
+  l.cap = 18000;
+  l.run(6.0, [](double) { return 0.0; });
+  l.cap = 75000;
+  l.run(0.8, [](double s) { return 100.0 * s; }, 0.8);
+  ASSERT_STREQ(l.c.last_reason(), "owd-queue");
+  EXPECT_EQ(l.c.wan_trouble_kbps(), 24000);  // 2.0.438：18000
+  // 5 分鐘沒再撐住過就不算「最近」：照舊記成出事的碼率
+  wan_link_t m(t0, 19000);
+  m.cap = 24000;
+  m.run(90.0, [](double) { return 0.0; });
+  m.c.on_wan_outage(30000, m.t);
+  m.c.set_applied_kbps(18000, m.t);
+  m.cap = 18000;
+  m.run(310.0, [](double) { return 0.0; });
+  ASSERT_EQ(m.c.wan_held(m.t), 18000);  // 期間撐住的是 18 Mbps
+  m.cap = 75000;
+  m.run(0.8, [](double s) { return 100.0 * s; }, 0.8);
+  ASSERT_STREQ(m.c.last_reason(), "owd-queue");
+  EXPECT_EQ(m.c.wan_trouble_kbps(), 18000);
+}
+
+// 為體感降的刀：同一個碼率帶（0.8～1.25 倍）、中間爬回去過的第二次有效的刀記進上界（只往下記）；
+// 開場衝過頭連刀往下找不算（12-05 乾淨線路 m1：38.7 → 31.0 → 24.8，算進去上界就是 24.8）
+TEST_F(VrAbrFastTest, WanCeil2RepeatedFeelCutsInOneBandSetTheCeilingButAStartupCascadeDoesNot) {
+  // 缺包跟碼率有關：20 Mbps 0.5%、30 Mbps 0.9%（同 WanFeelSettlesWhereLossIsAboutOnePercent）
+  wan_link_t l(t0, 19000);
+  const auto loss = [](int kbps) { return 0.5 + std::max(0, kbps - 20000) * 0.4 / 10000.0; };
+  feel_run(l, 600.0, loss, feel_rtt_flat);
+  EXPECT_GE(l.c.feel_cuts(), 2);
+  EXPECT_GE(l.c.wan_feel_troubles(), 1);
+  EXPECT_GT(l.c.wan_trouble_kbps(), 20000);
+  EXPECT_LT(l.c.wan_trouble_kbps(), 40000);
+  // 記了之後上界以上每秒最多 0.1%
+  const int ceil = l.c.wan_trouble_kbps();
+  int highest = 0;
+  for (int i = 0; i < 240; ++i) {
+    feel_run(l, 0.5, loss, feel_rtt_flat);
+    highest = std::max(highest, l.c.applied_kbps());
+  }
+  EXPECT_LE(highest, static_cast<int>(std::max(ceil, l.c.wan_trouble_kbps()) * 1.13));
+
+  // 開場：探頂衝過頭，缺包很重，連續幾刀往下找到不缺的碼率，中間沒有爬回去
+  wan_link_t s(t0, 19000);
+  const auto steep = [](int kbps) { return kbps > 20000 ? 0.3 + (kbps - 20000) / 10000.0 * 2.0 : 0.3; };
+  feel_run(s, 90.0, steep, feel_rtt_flat);
+  EXPECT_GE(s.c.feel_cuts(), 2);
+  EXPECT_EQ(s.c.wan_feel_troubles(), 0);
 }

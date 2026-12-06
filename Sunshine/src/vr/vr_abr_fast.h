@@ -150,6 +150,20 @@
  *     * 上界與探頂後限速這兩條在 15 Mbps（k_wan_low_kbps）以下都不管：那裡畫質差，容量回來要早點發現（12-04：2.6 → 5.9 Mbps 爬了三分半）。
  *     * ramp_limit_reason()：沒有被擋、但回升被哪一條放慢（slow-feel／slow-hitch／slow-ceil／slow-guard），給 10 秒行印。
  *     換路（on_path_upgraded）、回到區網規則時上界與「探頂結束」都作廢。
+ *   - §VR-ABR-WAN-CEIL2（2026-12-06 午）：同日早上外地 56 分鐘 Arizona（2.0.437）：上界只放慢、擋不住——上界記成 17.2 Mbps
+ *     後不到 3 分鐘爬到 26.4 Mbps 又出事（上界以上那段本來就是 slow-hitch 的每秒 0.5%，試探速度又隨時間加倍到 2%）；
+ *     為體感降的刀（loss-feel／rtt-feel）不記進上界；20 Mbps 以上 16.7 分鐘出事 5 次、15 Mbps 以下 9.8 分鐘 0 次。外地規則下：
+ *     * 碼率到了上界本身之後每秒最多 0.1%（k_wan_trouble_over_rate），不隨時間加倍；出事後撐過 max(300 秒, 安靜期兩倍)
+ *       才照試探的規則從每秒 0.5% 起、每個安靜期加倍。上界在 15 Mbps 以下時不管。上界本身也是回升一步的停點。
+ *       上界以上的一步可以小於 50 kbps（不然 20 Mbps 時 50 kbps 的最小一步就是每秒 0.25%）。
+ *     * 體感刀判成有效、而且上一刀有效的體感刀在同一個碼率帶（0.8～1.25 倍）、5 分鐘以內、中間碼率爬回去過（這一刀降前
+ *       至少是上一刀降後的 1.05 倍）＝記進上界：只往下記，沒有上界時記成那一刀降前的碼率。判錯被撤銷的那一刀不拿來湊；連刀往下找
+ *       （開場衝過頭 38.7 → 31.0 → 24.8，12-05 乾淨線路 m1）不算，不然上界會被壓到 24.8。
+ *     * 上界往下修時不低於最近（5 分鐘內）撐住 60 秒以上沒有降碼、沒有出事的碼率（那 60 秒套用過的最低值）。
+ *   - §VR-ABR-RESTORE-DEFER（2026-12-06 午）：同一場九次斷訊後「clean again」有七次 not restoring，其中至少三次（出事後 3～4 秒判定、
+ *     前面是 frame-drop 的深砍）還在飽和降碼後的 6 秒冷卻（§VR-ABR-SATURATED-NO-RESTORE）裡，on_outage_restored 回 0，呼叫端把它當成這次事件已經
+ *     拉回過，之後就不再拉；深砍到兩三成之後 37～81 秒才回到 15 Mbps。現在冷卻造成的 0 另外標記（restore_deferred_this_call），
+ *     呼叫端把這次事件的拉回留著，冷卻過了下一個乾淨視窗再問一次；拉回值照舊夾在穩定值、上界七成、事件裡的 ×2 分步。
  *
  * 純邏輯、無 I/O、無 log、無全域狀態，可單元測試。呼叫端（stream.cpp）持 abrMutex 加鎖呼叫並負責記錄 log。
  */
@@ -448,6 +462,13 @@ namespace vr::abr {
   constexpr double k_wan_trouble_same_lo = 0.80;
   constexpr double k_wan_trouble_same_hi = 1.25;
   constexpr double k_wan_loss_feel_step_min = 0.90;                           ///< loss-feel 降不到這個比例以下（已經貼著保底）就不試
+  // §VR-ABR-WAN-CEIL2（2026-12-06 午，規則見檔頭）
+  constexpr double k_wan_trouble_over_rate = 0.001;                           ///< 到了上界本身之後每秒最多加這麼多（一分鐘約 1.06 倍）
+  constexpr auto k_wan_trouble_over_quiet = std::chrono::seconds(300);        ///< 上界以上維持最慢，直到這麼久（且不短於安靜期兩倍）沒出事
+  constexpr auto k_wan_feel_band_keep = std::chrono::minutes(5);              ///< 兩次體感刀隔多久以內才算「同一個碼率帶累積兩次」
+  constexpr double k_wan_feel_band_climb = 1.05;                              ///< 第二刀降前至少是第一刀降後的這個倍數（中間真的爬回去過；降後慢爬幾 % 不算）
+  constexpr auto k_wan_held_window = std::chrono::seconds(60);                ///< 撐住多久才算「撐住過」（上界下修不低於它）
+  constexpr auto k_wan_held_keep = std::chrono::minutes(5);                   ///< 撐住過的碼率多久沒再撐住就不算「最近」
 
   // §ABR-RESTORE-STABLE（11-08）
   constexpr auto k_fast_stable_window = std::chrono::seconds(10);          ///< 撐住多久才算穩定
@@ -678,6 +699,7 @@ namespace vr::abr {
     int on_outage_restored(int kbps, steady::time_point now, steady::time_point episode_start = {}) {
       restore_step_block_hit_ = false;
       restore_stepped_hit_ = false;
+      restore_deferred_hit_ = false;
       if (kbps <= 0) return 0;
       // 為什麼排在 6 秒冷卻前面：分步後又飽和降碼時，冷卻會搶先回 0，restore_step_block_hit_ 設不了，
       // 呼叫端只印得出舊的 not restoring（stable=0）。on_clean 已經把 restored_at 鎖上，同事件不會再進來，
@@ -701,7 +723,10 @@ namespace vr::abr {
         return 0;
       }
       // 6 秒規則與改這條之前同一行：塞車剛發生，分步也不拉
+      // §VR-ABR-RESTORE-DEFER（2026-12-06）：這裡回 0 只是「還不行」，不是「不必拉」。呼叫端看 restore_deferred_this_call()
+      // 把這次事件的拉回留著，冷卻過了下一個乾淨視窗再問一次（以前這一次就算用掉了）
       if (last_saturated_cut_ != steady::time_point {} && now >= last_saturated_cut_ && now - last_saturated_cut_ <= k_fast_saturated_no_restore) {
+        restore_deferred_hit_ = true;
         return 0;
       }
       int ref = stable_kbps_;
@@ -773,6 +798,15 @@ namespace vr::abr {
     bool restore_step_blocked_this_call() const { return restore_step_block_hit_; }
     /// 這一輪真的只拉了一階（applied×2 夾住，還沒到控制器願意給的值）。穩定值或上限把一步拉回夾低時是 false
     bool restore_stepped_this_call() const { return restore_stepped_hit_; }
+    /// §VR-ABR-RESTORE-DEFER：這一輪回 0 是因為飽和降碼後的冷卻（k_fast_saturated_no_restore）還沒過——之後還可以拉
+    bool restore_deferred_this_call() const { return restore_deferred_hit_; }
+    /// 飽和降碼後的冷卻還剩多久（ms；0＝已經過了或沒有），給呼叫端印 log
+    long long saturated_cooldown_left_ms(steady::time_point now) const {
+      if (last_saturated_cut_ == steady::time_point {} || now < last_saturated_cut_ || now - last_saturated_cut_ > k_fast_saturated_no_restore) {
+        return 0;
+      }
+      return std::chrono::duration_cast<std::chrono::milliseconds>(k_fast_saturated_no_restore - (now - last_saturated_cut_)).count();
+    }
     /// 同一個事件的封鎖 log 只印一次。回 true＝這次要印
     bool take_restore_step_block_log() {
       if (!restore_step_block_hit_ || restore_step_block_logged_) {
@@ -924,8 +958,13 @@ namespace vr::abr {
     double wan_trouble_probe_pct(steady::time_point now) const { return 100.0 * trouble_probe_rate(now); }
     int wan_troubles() const { return wan_troubles_; }
     int wan_trouble_quiet_s() const { return static_cast<int>(wan_trouble_quiet_.count()); }
+    /// §VR-ABR-WAN-CEIL2：最近撐住 60 秒以上的碼率（上界往下修不低於它；0＝沒有）、體感刀記進上界的次數、
+    /// 上界以上現在每秒可以加的 %（不管現在在不在上界以上）
+    int wan_held(steady::time_point now) const { return remote_ ? wan_held_kbps(now) : 0; }
+    int wan_feel_troubles() const { return wan_feel_troubles_; }
+    double wan_trouble_over_pct(steady::time_point now) const { return 100.0 * trouble_over_rate(now); }
     bool wan_probe_done() const { return wan_probe_done_; }
-    /// 現在的碼率以上、最近的一道「從這裡開始限速」的碼率（確認過送得動的碼率、上界的七成；都不低於 15 Mbps）。
+    /// 現在的碼率以上、最近的一道「從這裡開始限速」的碼率（確認過送得動的碼率、上界的七成、上界本身；都不低於 15 Mbps）。
     /// 0＝沒有（探頂還沒結束、區網規則、或已經在兩道之上）。回升的一步不跨過它
     int wan_slow_from_kbps(steady::time_point now) const {
       if (!remote_ || !wan_probe_done_) {
@@ -939,10 +978,14 @@ namespace vr::abr {
         if (const int soft = wan_trouble_near_kbps(); applied_kbps_ < soft && (from == 0 || soft < from)) {
           from = soft;
         }
+        // §VR-ABR-WAN-CEIL2：上界本身也是一道（到了那裡改成最慢）
+        if (wan_trouble_kbps_ >= k_wan_low_kbps && applied_kbps_ < wan_trouble_kbps_ && (from == 0 || wan_trouble_kbps_ < from)) {
+          from = wan_trouble_kbps_;
+        }
       }
       return from;
     }
-    /// 沒有被擋（ramp_block_reason 是 none）時，回升被哪一條放慢：none／slow-feel／slow-hitch／slow-ceil／slow-guard
+    /// 沒有被擋（ramp_block_reason 是 none）時，回升被哪一條放慢：none／slow-feel／slow-hitch／slow-ceil／slow-guard／slow-over
     const char *ramp_limit_reason(steady::time_point now) const {
       const char *why = "none";
       if (remote_) {
@@ -1708,6 +1751,7 @@ namespace vr::abr {
       }
       update_stable(now);
       update_wan_proven(now);  // §VR-ABR-WAN-LOSS
+      update_wan_held(now);    // §VR-ABR-WAN-CEIL2
       // §VR-QP-ROOM 退避：碼率爬過原始塞車點的 1.15 倍都沒塞＝線路變好了，有效期縮回 150 秒
       if (ceiling_expire_ > k_fast_roomy_ceiling_expire && last_congested_kbps_ > 0 &&
           applied_kbps_ > k_fast_roomy_ceiling_same_hi * last_congested_kbps_) {
@@ -2063,10 +2107,23 @@ namespace vr::abr {
       wan_trouble_episode_kbps_ = 0;
       wan_trouble_quiet_ = k_wan_trouble_quiet;
       wan_probe_done_ = false;
+      feel_band_kbps_ = 0;  // §VR-ABR-WAN-CEIL2
+      feel_band_post_kbps_ = 0;
+      feel_band_at_ = {};
+      held_hist_.clear();
+      wan_held_kbps_ = 0;
+      wan_held_at_ = {};
     }
+
+    /// 出事的種類：outage＝沒有排隊證據的刀或斷訊（只往上記）；capacity＝有排隊證據（直接記成當時的碼率）；
+    /// feel＝同一個碼率帶累積兩次體感刀（§VR-ABR-WAN-CEIL2：只往下記、沒有上界時記成當時的碼率）
+    enum class trouble_e { outage, capacity, feel };
 
     /// §VR-ABR-WAN-CEIL：這個碼率出事了（規則見檔頭）。capacity＝有排隊的證據（講的是容量）
     void note_wan_trouble(int at_kbps, bool capacity, steady::time_point now) {
+      note_wan_trouble(at_kbps, capacity ? trouble_e::capacity : trouble_e::outage, now);
+    }
+    void note_wan_trouble(int at_kbps, trouble_e kind, steady::time_point now) {
       wan_probe_done_ = true;
       const bool same_episode = wan_trouble_at_ != steady::time_point {} && now - wan_trouble_at_ <= k_fast_congest_episode;
       if (!same_episode) {
@@ -2079,17 +2136,89 @@ namespace vr::abr {
       // （12-06 實測：owd-queue 30.7 → 16.3 Mbps，150 ms 後 frame-drop+delay 把上界改寫成 16.3；另一場第一刀沒有排隊證據、
       // 40 ms 後有排隊證據的那一刀把上界記成降過的 12.6 而不是出事的 14.5）
       const int at = same_episode ? std::max(at_kbps, wan_trouble_episode_kbps_) : at_kbps;
-      if (capacity || at > old) {
-        wan_trouble_kbps_ = at;
+      int next = old;
+      if (kind == trouble_e::capacity) {
+        next = at;
+      } else if (kind == trouble_e::outage) {
+        next = std::max(old, at);
+      } else {
+        next = old > 0 ? std::min(old, at) : at;
       }
+      // §VR-ABR-WAN-CEIL2：往下修不低於最近撐住 60 秒以上的碼率（只是不往下修那麼多，不會因此往上抬）
+      if (old > 0 && next < old) {
+        if (const int held = wan_held_kbps(now); held > next) {
+          next = std::min(old, held);
+        }
+      }
+      wan_trouble_kbps_ = next;
       if (same_episode || old <= 0) {
         return;  // 同一次出事的後續刀：安靜期不重複加倍
       }
       if (at_kbps >= k_wan_trouble_same_lo * old && at_kbps <= k_wan_trouble_same_hi * old) {
         wan_trouble_quiet_ = std::min<std::chrono::seconds>(wan_trouble_quiet_ * 2, k_wan_trouble_quiet_max);
-      } else if (capacity || at_kbps > old) {
+      } else if (kind != trouble_e::outage || at_kbps > old) {
         wan_trouble_quiet_ = k_wan_trouble_quiet;  // 換了一個點
       }
+    }
+
+    /// §VR-ABR-WAN-CEIL2：體感刀判成有效（降後缺包或次數真的少了）。上一刀有效的體感刀在同一個碼率帶（0.8～1.25 倍）、
+    /// 在 k_wan_feel_band_keep 以內，而且中間碼率真的爬回去過（這一刀降前的碼率至少是上一刀降後的 1.05 倍）＝這個碼率帶累積兩次，
+    /// 記進上界（只往下記）。連刀（降後的值直接再降一刀，例如開場探頂衝過頭 38.7 → 31.0 → 24.8）不算：
+    /// 那是同一次衝過頭往下找，不是「回到同一個碼率帶又不舒服」。12-05 乾淨線路 m1 開場就是這樣三刀，算進去上界會被壓到 24.8
+    void note_feel_band(int pre_kbps, int post_kbps, steady::time_point now) {
+      if (pre_kbps <= 0) {
+        return;
+      }
+      if (feel_band_kbps_ > 0 && now - feel_band_at_ <= k_wan_feel_band_keep && pre_kbps >= k_wan_trouble_same_lo * feel_band_kbps_ &&
+          pre_kbps <= k_wan_trouble_same_hi * feel_band_kbps_ && pre_kbps >= k_wan_feel_band_climb * feel_band_post_kbps_) {
+        note_wan_trouble(pre_kbps, trouble_e::feel, now);
+        ++wan_feel_troubles_;
+      }
+      feel_band_kbps_ = pre_kbps;
+      feel_band_post_kbps_ = post_kbps;
+      feel_band_at_ = now;
+    }
+
+    /// §VR-ABR-WAN-CEIL2：最近撐住 k_wan_held_window 以上的碼率（過了 k_wan_held_keep 沒再撐住就是 0）
+    int wan_held_kbps(steady::time_point now) const {
+      return wan_held_kbps_ > 0 && now - wan_held_at_ <= k_wan_held_keep ? wan_held_kbps_ : 0;
+    }
+
+    /// §VR-ABR-WAN-CEIL2：k_wan_held_window 內沒有降碼、沒有出事時，這段時間套用過的最低碼率就是「撐住過」的碼率。
+    /// 5 分鐘內留最高的那個
+    void update_wan_held(steady::time_point now) {
+      if (!remote_) {
+        held_hist_.clear();
+        return;
+      }
+      held_hist_.emplace_back(now, applied_kbps_);
+      while (!held_hist_.empty() && now - held_hist_.front().first > k_wan_held_window) {
+        held_hist_.pop_front();
+      }
+      const auto quiet_since = std::max({first_tick_, last_cut_time_, wan_trouble_at_});
+      if (now - quiet_since < k_wan_held_window) {
+        return;
+      }
+      int lowest = applied_kbps_;
+      for (const auto &h : held_hist_) {
+        lowest = std::min(lowest, h.second);
+      }
+      if (lowest >= wan_held_kbps_ || now - wan_held_at_ > k_wan_held_keep) {
+        wan_held_kbps_ = lowest;
+        wan_held_at_ = now;
+      }
+    }
+
+    /// §VR-ABR-WAN-CEIL2：上界以上每秒可以加多少。出事後 max(k_wan_trouble_over_quiet, 安靜期兩倍) 內固定最慢、不加倍；
+    /// 撐過這段之後才照試探的規則從每秒 0.5% 開始、每個安靜期加倍
+    double trouble_over_rate(steady::time_point now) const {
+      const double quiet = std::chrono::duration<double>(wan_trouble_quiet_).count();
+      const double over_quiet = std::max(std::chrono::duration<double>(k_wan_trouble_over_quiet).count(), 2.0 * quiet);
+      const double since = wan_trouble_at_ == steady::time_point {} || now <= wan_trouble_at_ ? 0.0 : std::chrono::duration<double>(now - wan_trouble_at_).count();
+      if (since < over_quiet) {
+        return k_wan_trouble_over_rate;
+      }
+      return std::min(k_wan_trouble_probe_max, k_wan_trouble_probe * std::pow(2.0, (since - over_quiet) / quiet));
     }
 
     /// 上界附近每秒可以試探多少
@@ -2162,6 +2291,9 @@ namespace vr::abr {
               hitch_base_ = 0.0;  // 次數跟著碼率少了＝跟碼率有關：之前記成線路本來就有的作廢
               hitch_unrelated_run_ = 0;
             }
+          }
+          if (feel_event_ > 0) {
+            note_feel_band(feel_pre_kbps_, feel_cap_kbps_, now);  // §VR-ABR-WAN-CEIL2：同一個碼率帶第二次有效的體感刀記進上界
           }
         } else {
           ++feel_reverts_;
@@ -2244,6 +2376,7 @@ namespace vr::abr {
         feel_cap_until_ = {};
         feel_ref_kbps_ = 0;
         feel_kept_kbps_ = 0;
+        feel_band_kbps_ = 0;  // §VR-ABR-WAN-CEIL2：那一刀的「有效」判錯了，不拿來湊第二次
         feel_next_ = now + k_wan_feel_gap;
         return feel_restore(feel_kept_from_kbps_, "loss-feel-revert", now);
       }
@@ -2333,6 +2466,13 @@ namespace vr::abr {
         }
         return r;
       };
+      // §VR-ABR-WAN-CEIL2：到了上界本身、還沒撐過較長的安靜期：比下面每一條（最慢每秒 0.5%）都慢，先看這一條。
+      // 撐過之後（每秒 0.5% 起）照下面的規則，到上界那一段再夾一次
+      if (wan_probe_done_ && wan_trouble_kbps_ >= k_wan_low_kbps && applied_kbps_ >= wan_trouble_kbps_) {
+        if (const double over = trouble_over_rate(now); over < k_wan_slow_rate) {
+          return limited(over, "slow-over");
+        }
+      }
       // §VR-ABR-WAN-FEEL：為了體感降過。降後的值以上慢慢加，缺包與往返時間的統計才跟得上
       if (feel_ref_kbps_ > 0 && now < feel_ref_until_ && applied_kbps_ >= 0.95 * k_wan_feel_step * feel_ref_kbps_ &&
           !wan_below_loss_floor(now)) {  // §VR-ABR-WAN-LOSS
@@ -2365,6 +2505,13 @@ namespace vr::abr {
         if (wan_trouble_kbps_ > 0 && applied_kbps_ >= wan_trouble_near_kbps()) {
           if (const double probe = trouble_probe_rate(now); rate > probe) {
             rate = limited(probe, "slow-ceil");
+          }
+        }
+        // §VR-ABR-WAN-CEIL2：到了上界本身：維持最慢、不隨時間加倍，直到撐過較長的安靜期。
+        // 上界在 15 Mbps 以下時不管（同上：那裡畫質差，容量回來要早點發現；15 Mbps 起照 slow-ceil 試探）
+        if (wan_trouble_kbps_ >= k_wan_low_kbps && applied_kbps_ >= wan_trouble_kbps_) {
+          if (const double over = trouble_over_rate(now); rate > over) {
+            rate = limited(over, "slow-over");
           }
         }
       }
@@ -2407,7 +2554,9 @@ namespace vr::abr {
       if (remote_) {
         // §VR-ABR-WAN：照實際經過的時間算（tick 約 500 ms 一次，用名目間隔會慢一半）
         const double sec = wan_ramp_at_ == steady::time_point {} ? 0.25 : std::clamp(std::chrono::duration<double>(last_tick_ - wan_ramp_at_).count(), 0.1, 1.0);
-        int step = std::max(50, static_cast<int>(std::round(applied_kbps_ * remote_ramp_rate(last_tick_) * sec)));
+        // §VR-ABR-WAN-CEIL2：上界以上的每秒 0.1% 在 20 Mbps 只有 20 kbps，50 kbps 的最小一步會讓它變成每秒 0.25%
+        const double rate = remote_ramp_rate(last_tick_);
+        int step = std::max(rate < k_wan_slow_rate ? 1 : 50, static_cast<int>(std::round(applied_kbps_ * rate * sec)));
         // §VR-ABR-WAN-CEIL：這一步的量是照「現在的碼率」的速度算的。回升被擋或放慢了一陣子之後的第一步是一整秒的量
         //（每秒 25% 就是一步 +25%），會一步跨過開始限速的碼率——限速只在已經到了那個碼率之後才生效。
         // 12-06 實測：23.7 → 29.6 Mbps 一步跨過確認過的 25.3，8 秒後掉 13 張；23.1 → 27.7 一步跨過上界的七成 23.2。
@@ -2931,6 +3080,7 @@ namespace vr::abr {
     bool restore_step_block_logged_ = false;  ///< 這個事件的封鎖 log 已經交出去印過
     bool restore_step_block_hit_ = false;     ///< 這一輪 on_outage_restored 是因為封鎖而回 0
     bool restore_stepped_hit_ = false;        ///< 這一輪真的只拉了一階（×2 夾住）
+    bool restore_deferred_hit_ = false;       ///< §VR-ABR-RESTORE-DEFER：這一輪回 0 是因為飽和降碼後的冷卻還沒過
     bool restore_step_external_drop_ = false; ///< set_applied 降了碼但沒帶時刻
     steady::time_point first_rates_time_ {};  ///< 第一次收到送達速率（≈ 串流開始）
     bool half_restore_ = false;           ///< 最近一次拉回是「沒有穩定值、拉回一半」
@@ -3080,6 +3230,14 @@ namespace vr::abr {
     int wan_trouble_episode_kbps_ = 0;          ///< 這一次出事（5 秒內的連刀算一次）開始時的碼率
     int wan_troubles_ = 0;
     bool wan_probe_done_ = false;               ///< 開場的探頂結束了（出過事、或為體感降過）
+    // §VR-ABR-WAN-CEIL2
+    int feel_band_kbps_ = 0;                    ///< 上一刀判成有效的體感刀，降前的碼率（0＝沒有）
+    int feel_band_post_kbps_ = 0;               ///< 那一刀降到哪裡
+    steady::time_point feel_band_at_ {};
+    int wan_feel_troubles_ = 0;                 ///< 同一個碼率帶累積兩次體感刀、記進上界的次數
+    std::deque<std::pair<steady::time_point, int>> held_hist_;  ///< 最近 k_wan_held_window 套用過的碼率（每秒最多一筆）
+    int wan_held_kbps_ = 0;                     ///< 最近撐住 k_wan_held_window 以上的碼率（0＝沒有）
+    steady::time_point wan_held_at_ {};
 
     // §RATE-UNIFIED 第 0 期
     steady::time_point repair_tight_until_ {};  ///< 這之前補包量算大（停止回升）
