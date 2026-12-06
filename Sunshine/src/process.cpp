@@ -42,6 +42,7 @@
 #include "vr/vr_shortcuts.h"
 #include "vr/vr_list_fresh.h"
 #include "vr/vr_storecats.h"
+#include "app_release_policy.h"
 #include "steam_relaunch.h"
 #include "system_tray.h"
 #include "utility.h"
@@ -1484,9 +1485,21 @@ namespace proc {
             return;
           }
           if (proc.running() > 0) {
-            BOOST_LOG(info) << "[VIPLE-MULTI] idle watchdog → terminate() "
-                               "to fully release server state"sv;
-            proc.terminate();
+            // §IDLE-KEEP-STEAM（app_release_policy.h）：Steam 遊戲不在 Job Object 裡，terminate() 關不到它，只會讓 host
+            // 忘了這一場（client 的「結束」看到 currentgame=0 就不送 /cancel，遊戲一直開著）。遊戲還在跑時只放掉擁有者，
+            // app 狀態留給之後的 /cancel／/resume；Steam 看門狗照常監看，遊戲自己結束時一樣收掉場次。
+            const auto lister = proc.steam_game_pid_lister();
+            const size_t game_pids = lister ? lister().size() : 0;
+            if (idle_release_action(proc.is_running_steam_source(), proc._vr_pcvr, game_pids > 0) == idle_release_e::keep_app) {
+              BOOST_LOG(info) << "[VIPLE-MULTI] idle watchdog: keeping Steam app \""sv << proc._app.name << "\" (app_id="sv << proc._app_id
+                              << ", "sv << game_pids << " game process(es) still running) - releasing the owner only; "
+                                                      "/cancel closes the game, /resume picks it up again"sv;
+              proc.clear_owner_uuid();
+            } else {
+              BOOST_LOG(info) << "[VIPLE-MULTI] idle watchdog → terminate() "
+                                 "to fully release server state"sv;
+              proc.terminate();
+            }
           }
           display_device::revert_configuration();
         }).detach();

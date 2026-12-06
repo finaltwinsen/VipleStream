@@ -52,6 +52,7 @@
 #include "network.h"
 #include "nvhttp.h"
 #include "platform/common.h"
+#include "app_release_policy.h"
 #include "process.h"
 #include "rtsp.h"
 #include "state_file.h"
@@ -3091,7 +3092,9 @@ namespace nvhttp {
       // leaves it (and its game children) alive on the host even after our
       // streaming session ends.  Manual apps may have undo_cmds that must fire
       // (display/audio cleanup), so they fall through to terminate().
-      bool soft_handover = !same_caller && proc::proc.is_running_steam_source();
+      // §IDLE-KEEP-STEAM（app_release_policy.h）：沒有擁有者（client 斷線後閒置看門狗放掉的）時是「結束 App」，
+      // 不是接手——原本這裡也走 detach()，遊戲照樣留在 host 上。
+      bool soft_handover = proc::cancel_action(true, same_caller, no_owner, proc::proc.is_running_steam_source()) == proc::cancel_e::soft_detach;
       if (soft_handover) {
         BOOST_LOG(info) << "[VIPLE-MULTI] /cancel soft-detach (steam-source) by uuid="sv
                         << (caller_uuid.empty() ? "<unknown>"sv : std::string_view {caller_uuid})
