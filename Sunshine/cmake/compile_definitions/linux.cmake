@@ -169,6 +169,7 @@ if(NOT FREEBSD)
             "${CMAKE_SOURCE_DIR}/src/platform/linux/nvenc_cuda.cpp"
             "${CMAKE_SOURCE_DIR}/src/platform/linux/vr_linux_capture.cpp"
             "${CMAKE_SOURCE_DIR}/src/platform/linux/vr_linux_ipc.cpp"  # §VR-IPC：abstract 控制 socket＋memfd
+            "${CMAKE_SOURCE_DIR}/src/platform/linux/vr_linux_guard.cpp"  # §VR-GUARD：場次期間切換 OpenXR／OpenVR／layer 設定檔
             "${CMAKE_SOURCE_DIR}/src/platform/linux/display_linux_vr.cpp"
             "${CMAKE_SOURCE_DIR}/src/platform/linux/linux_vr_pose.cpp")
 

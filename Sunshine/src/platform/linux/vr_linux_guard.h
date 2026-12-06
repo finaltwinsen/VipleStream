@@ -1,0 +1,93 @@
+/**
+ * @file src/platform/linux/vr_linux_guard.h
+ * @brief §VR-GUARD（Linux）：VR 場次期間讓 Steam 開的遊戲改用我們的 OpenXR runtime、xrizer 與雙卡 layer，結束時還原。
+ *
+ * Steam 開的 Proton 遊戲跑在 pressure-vessel 容器裡，環境變數傳不進去、/usr 是容器自己的，但家目錄是共用的。
+ * 所以場次期間改使用者家目錄裡三個標準設定檔（和 WiVRn、Monado 的做法相同），檔案本身也部署在家目錄：
+ *   - $XDG_CONFIG_HOME/openxr/1/active_runtime.json → 我們的 libviple_openxr.so（OpenXR 遊戲、xrizer 都經它）
+ *   - $XDG_CONFIG_HOME/openvr/openvrpaths.vrpath 的 runtime → xrizer（OpenVR 遊戲）；其他欄位保留；檔案不存在就建立
+ *     （Proton 看不到這個檔會整段跳過 OpenVR 設定）
+ *   - $XDG_DATA_HOME/vulkan/implicit_layer.d/VkLayer_viple_dualgpu.json（只在一卡一眼場次；enable_environment
+ *     SteamAppId＝這一場的遊戲，只有那款遊戲的行程會載入）
+ *
+ * 守護規則（同 Windows 的 D8b）：
+ *   - 改之前先寫標記檔（每個檔的原狀：不存在／一般檔＋內容／符號連結＋目標，以及我們寫入的內容），之後才改檔。
+ *   - 還原時，檔案內容仍等於我們寫的才還原；使用者或 SteamVR 中途改過就不動（記一行）。處理完刪標記檔。
+ *   - server 啟動時看到標記檔＝上次沒還原（被 kill、當機）：照同樣規則補還原。
+ *   - 寫檔一律暫存檔＋rename（不會留下寫一半的設定檔）。
+ *
+ * 不依賴 Boost 與 server 的全域狀態，單元測試直接以暫存目錄當家目錄來打。
+ */
+#pragma once
+
+// standard includes
+#include <cstdint>
+#include <filesystem>
+#include <string>
+#include <vector>
+
+namespace platf::linux_vr {
+
+  struct guard_paths_t {
+    std::filesystem::path config_home;  ///< $XDG_CONFIG_HOME（預設 ~/.config）
+    std::filesystem::path data_home;  ///< $XDG_DATA_HOME（預設 ~/.local/share）
+    std::filesystem::path marker;  ///< 標記檔（server 的設定目錄裡的 vr_guard.json）
+
+    /// 依目前行程的環境變數（XDG_CONFIG_HOME、XDG_DATA_HOME、HOME）；marker 放在 state_dir
+    static guard_paths_t from_env(const std::filesystem::path &state_dir);
+  };
+
+  struct guard_targets_t {
+    std::filesystem::path runtime_so;  ///< 部署後的 libviple_openxr.so（絕對路徑）
+    std::filesystem::path xrizer_dir;  ///< 部署後的 xrizer 根目錄（底下有 bin/linux64/vrclient.so）
+    std::filesystem::path layer_so;  ///< 部署後的 libVkLayer_viple_dualgpu.so；空＝這一場不放 layer
+    uint32_t steam_appid = 0;  ///< layer manifest 的 enable_environment；0＝不限定（不建議）
+  };
+
+  struct guard_file_result_t {
+    std::filesystem::path path;
+    std::string action;  ///< switch：written／restore：restored、removed、relinked、skipped-changed、skipped-missing、failed
+    std::string detail;
+  };
+
+  struct guard_result_t {
+    bool ok = false;
+    std::string error;
+    std::vector<guard_file_result_t> files;
+  };
+
+  /// 三個設定檔的路徑（給 log 與測試）
+  std::filesystem::path guard_openxr_path(const guard_paths_t &p);
+  std::filesystem::path guard_openvr_path(const guard_paths_t &p);
+  std::filesystem::path guard_layer_manifest_path(const guard_paths_t &p);
+
+  /// 產生要寫入的內容（純函式，測試用）
+  std::string guard_openxr_json(const std::filesystem::path &runtime_so);
+  std::string guard_layer_manifest_json(const std::filesystem::path &layer_so, uint32_t steam_appid);
+  /// 以原本的 openvrpaths 內容（空字串＝不存在）改出新內容：runtime 換成 [xrizer_dir]，其他欄位保留。原本的內容不是合法 JSON 物件時回 false。
+  bool guard_openvr_json(const std::string &original, const std::filesystem::path &xrizer_dir, std::string *out, std::string *err);
+
+  /// 切換。有上次留下的標記檔會先照規則還原。任何一步失敗都會把已經改的還原、回 ok=false。
+  guard_result_t guard_switch(const guard_paths_t &paths, const guard_targets_t &targets);
+  /// 還原（沒有標記檔＝沒事，回 ok=true、files 空）
+  guard_result_t guard_restore(const guard_paths_t &paths);
+  /// 有沒有還沒還原的標記檔
+  bool guard_pending(const guard_paths_t &paths);
+
+  // ── 部署：server 安裝附的 runtime／xrizer／layer → 家目錄（容器裡看得到）──────────────────
+
+  inline constexpr const char *kVrRuntimeFile = "libviple_openxr.so";
+  inline constexpr const char *kVrLayerFile = "libVkLayer_viple_dualgpu.so";
+  inline constexpr const char *kVrXrizerDir = "xrizer";
+  inline constexpr const char *kVrXrizerClient = "xrizer/bin/linux64/vrclient.so";
+
+  /// 找 server 安裝附的 VR 檔案目錄（有 runtime 與 xrizer 才算）：依序 <exe_dir>/vr、<exe_dir>/../lib/viplestream/vr、
+  /// <exe_dir>/../lib/vr。找不到回空路徑，*why 放看過哪些地方。
+  std::filesystem::path find_vr_assets(const std::filesystem::path &exe_dir, std::string *why);
+
+  /// 複製到 dest_root/<version>/（已經一樣的檔跳過；每個檔複製後逐位元組核對），填好 *out 的 runtime_so、xrizer_dir，
+  /// 以及 want_layer 而且安裝裡有 layer 時的 layer_so。來源裡的符號連結一律拒絕。
+  bool deploy_vr_assets(const std::filesystem::path &src, const std::filesystem::path &dest_root, const std::string &version, bool want_layer,
+    guard_targets_t *out, std::string *err);
+
+}  // namespace platf::linux_vr

@@ -33,8 +33,11 @@
 #include "vr_shortcuts.h"  // §VR-LAUNCH-HOOK
 #if defined(__linux__)
   #include "src/platform/linux/linux_vr_pose.h"
+  #include "src/platform/linux/vr_linux_guard.h"
   #include "src/platform/linux/vr_linux_ipc.h"
   #include "vr_dualgpu_profiles.h"
+
+  #include <unistd.h>
 #endif
 #if VIPLE_VR_BRIDGE_HAS_ABI
   #include "vr_ipc_abi.h"
@@ -745,6 +748,48 @@ namespace vr::orchestrator {
     }
 #endif
 
+#if defined(__linux__)
+    /// §VR-GUARD：標記檔放 server 的設定目錄；三個設定檔照使用者的 XDG 路徑
+    platf::linux_vr::guard_paths_t linux_guard_paths() {
+      return platf::linux_vr::guard_paths_t::from_env(platf::appdata());
+    }
+
+    /// §VR-GUARD：server 安裝附的 runtime／xrizer（一卡一眼場次再加 layer）部署到家目錄，切換三個設定檔，
+    /// Steam 開的遊戲就會用上。安裝裡沒有這些檔（舊的安裝包、開發建置）時什麼都不改。回傳有沒有切換（收場要還原）。
+    bool linux_guard_switch(const platf::linux_vr::ipc_session_t &ipc, bool want_layer) {
+      char buf[4096];
+      const ssize_t n = ::readlink("/proc/self/exe", buf, sizeof(buf) - 1);
+      if (n <= 0) {
+        return false;
+      }
+      buf[n] = '\0';
+      std::string why;
+      const std::filesystem::path assets = platf::linux_vr::find_vr_assets(std::filesystem::path(buf).parent_path(), &why);
+      if (assets.empty()) {
+        BOOST_LOG(info) << "[VIPLE-VR-GUARD] no VR runtime package beside the server (" << why
+                        << "); games started by Steam will not reach this session";
+        return false;
+      }
+      const platf::linux_vr::guard_paths_t paths = linux_guard_paths();
+      platf::linux_vr::guard_targets_t t;
+      std::string err;
+#ifdef PROJECT_VERSION
+      const std::string version = PROJECT_VERSION;
+#else
+      const std::string version;
+#endif
+      if (!platf::linux_vr::deploy_vr_assets(assets, paths.data_home / "viplestream" / "vr", version, want_layer, &t, &err)) {
+        BOOST_LOG(warning) << "[VIPLE-VR-GUARD] deploy from " << assets.string() << " failed: " << err;
+        return false;
+      }
+      t.steam_appid = ipc.steam_appid;
+      const platf::linux_vr::guard_result_t r = platf::linux_vr::guard_switch(paths, t);
+      BOOST_LOG(info) << "[VIPLE-VR-GUARD] switch " << (r.ok ? "ok" : "failed: " + r.error) << " (runtime " << t.runtime_so.string()
+                      << ", layer " << (t.layer_so.empty() ? std::string("none") : t.layer_so.string()) << ", appid " << t.steam_appid << ")";
+      return r.ok;
+    }
+#endif
+
     /// §D.2 的狀態機（在編排執行緒上同步跑到 ACTIVE 結束或失敗）
     /// 目前這個 SteamVR 行程裡，手把裝置是以哪一種型別新增的（vripc_session_config_t.controller_profile）。
     /// 換一種要重啟 SteamVR（裝置型別在新增之後不能改），所以併進 K20 的「參數不同」判斷。
@@ -759,6 +804,7 @@ namespace vr::orchestrator {
       // Linux 沒有 SteamVR pipe。短路停在 ACTIVE，直到 stop，thread_main 才不會立刻 STOPPING。
       if (job.neg.pcvr) {
         BOOST_LOG(info) << "[VIPLE-VR-LINUX] orchestrator bypass: holding ACTIVE until stop";
+        bool guarded = false;
         {
           // §VR-IPC：這一場的參數經 abstract 控制 socket 下發給遊戲裡的 runtime／layer（Steam 容器裡看不到 runtime.conf）
           platf::linux_vr::ipc_session_t ipc;
@@ -777,6 +823,7 @@ namespace vr::orchestrator {
                             << (prof ? std::string(prof->name) + " (verified " + prof->verified + ")" : std::string("not on the list - the layer will not split"));
           }
           platf::linux_vr::ipc_arm(ipc);
+          guarded = linux_guard_switch(ipc, job.neg.dual_eye && !ipc.layer_profile.empty());
         }
         platf::linux_vr::set_tracking_open(true);
         set_state(state_e::active);
@@ -786,6 +833,11 @@ namespace vr::orchestrator {
         }
         platf::linux_vr::set_tracking_open(false);
         platf::linux_vr::ipc_disarm();
+        if (guarded) {
+          // 已經開著的遊戲只在啟動時讀這些檔，現在還原不影響它；下一個從 Steam 開的遊戲回到使用者原本的 runtime
+          const auto r = platf::linux_vr::guard_restore(linux_guard_paths());
+          BOOST_LOG(info) << "[VIPLE-VR-GUARD] session end: restore " << (r.ok ? "ok" : "incomplete: " + r.error);
+        }
         BOOST_LOG(info) << "[VIPLE-VR-LINUX] orchestrator bypass: stop";
         return;
       }
@@ -1874,6 +1926,16 @@ namespace vr::orchestrator {
       g_running = true;
       g_thread = std::thread(thread_main);
     }
+#if defined(__linux__)
+    // §VR-GUARD：上一次 server 沒走到收場（被 kill、當機）留下的切換，照「內容仍是我們寫的才還原」補還原
+    {
+      const platf::linux_vr::guard_paths_t paths = linux_guard_paths();
+      if (platf::linux_vr::guard_pending(paths)) {
+        const auto r = platf::linux_vr::guard_restore(paths);
+        BOOST_LOG(info) << "[VIPLE-VR-GUARD] startup: restored the previous session's files " << (r.ok ? "ok" : "incomplete: " + r.error);
+      }
+    }
+#endif
     // 放掉 g_mtx 才設：不在自己的鎖裡去拿 bridge 的鎖
     bridge::set_event_sink(on_bridge_event);
   }
