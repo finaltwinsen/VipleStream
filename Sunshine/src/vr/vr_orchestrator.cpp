@@ -8,6 +8,7 @@
 #include <cctype>
 #include <cmath>
 #include <condition_variable>
+#include <ctime>
 #include <format>
 #include <mutex>
 #include <optional>
@@ -24,6 +25,7 @@
 #include "src/steam_relaunch.h"  // §STEAM-RELAUNCH：proc::steam_game_closing()
 #include "vr_bridge.h"
 #include "vr_list_fresh.h"  // §VR-LIST-FRESH：proc::refresh_steam_if_changed()
+#include "vr_orch_gate.h"  // §VR-RELAUNCH
 #include "vr_orchestrator.h"
 #include "vr_platform.h"
 #include "vr_predict.h"
@@ -54,6 +56,14 @@
 using namespace std::literals;
 
 namespace vr::orchestrator {
+  // §VR-RELAUNCH：vr_orch_gate.h 用數值傳狀態
+  static_assert(static_cast<uint8_t>(state_e::idle) == orch_gate::k_idle);
+  static_assert(static_cast<uint8_t>(state_e::precheck) == orch_gate::k_precheck);
+  static_assert(static_cast<uint8_t>(state_e::driver_lost) == orch_gate::k_active_last);
+  static_assert(static_cast<uint8_t>(state_e::stopping) == orch_gate::k_stopping);
+  static_assert(static_cast<uint8_t>(state_e::restore_pending) == orch_gate::k_restore_pending);
+  static_assert(static_cast<uint8_t>(state_e::error) == orch_gate::k_error);
+
   namespace {
     using steady = std::chrono::steady_clock;
 
@@ -86,6 +96,10 @@ namespace vr::orchestrator {
     bool g_quit = false;
     bool g_kick = false;
     bool g_stop_req = false;
+    /// §VR-RELAUNCH：編排執行緒正在跑一場（取走 job 時設、這一場收成 RESTORE_PENDING／ERROR 後清，都在 g_mtx 下）。
+    /// start() 靠它分辨「上一場還在收」（等）、「真的在跑」（busy）與「排隊時就被取消、狀態留在 PRECHECK」（直接接手）
+    bool g_in_session = false;
+    bool g_session_ending = false;  ///< §VR-RELAUNCH：run_session 已返回、正在收尾（g_mtx 下）
     std::optional<job_t> g_pending;
     std::optional<launch_params_t> g_cur_params;
     // §PREWARM（三個都在 g_mtx 下讀寫）：prewarm() 設要求、把序號加一並回傳給呼叫端；編排執行緒探測完存進
@@ -225,6 +239,40 @@ namespace vr::orchestrator {
         g_cv.wait_for(lk, 50ms);
       }
       return cond();
+    }
+
+    /**
+     * @brief §QUIT-SETTLE 的可中斷版（§VR-RELAUNCH）：等 vrserver 啟動滿 20 秒才可以結束它（platform::wait_steamvr_settled
+     *        同一個條件），但每 100 ms 問一次 abort()，回 true 就不等了。
+     *        原本直接呼叫 platform::wait_steamvr_settled()，最久卡 20 秒、什麼都叫不醒：2026-12-06 實測場次剛開就結束時，
+     *        QUIT_STEAMVR 停在這裡 16 秒、閒置關 SteamVR 停在這裡 15 秒，這段期間的 /launch 全部 503。
+     * @return true＝已經可以結束 SteamVR；false＝abort() 要求放棄
+     */
+    template<class F>
+    bool settle_steamvr(F &&abort) {
+      const auto t0 = steady::now();
+      bool ok = true;
+      for (;;) {
+        if (orch_gate::steamvr_settled(platform::vrserver_uptime_ms())) {
+          break;
+        }
+        if (abort()) {
+          ok = false;
+          break;
+        }
+        // 與 platform 版相同的保險：系統時間異常時不要無窮等待
+        if (steady::now() - t0 >= std::chrono::milliseconds(orch_gate::k_settle_ms + 5000)) {
+          BOOST_LOG(warning) << "[VIPLE-VR-ORCH] quit-settle timed out waiting for uptime"sv;
+          break;
+        }
+        std::unique_lock lk(g_mtx);
+        g_cv.wait_for(lk, 100ms);
+      }
+      const auto waited = std::chrono::duration_cast<std::chrono::milliseconds>(steady::now() - t0).count();
+      if (waited >= 100 || !ok) {
+        BOOST_LOG(info) << "[VIPLE-VR-ORCH] step=quit-settle waitedMs=" << waited << (ok ? " (vrserver uptime < 20 s)" : " aborted (stop or new session)");
+      }
+      return ok;
     }
 
     /**
@@ -890,7 +938,14 @@ namespace vr::orchestrator {
           g_live_ctrl_profile.store(cfg.controller_profile);  // 重啟之後的裝置照這一場的設定新增
           t0 = steady::now();
           bool quit = false;
-          platform::wait_steamvr_settled();  // §QUIT-SETTLE：啟動期不結束 SteamVR
+          // §QUIT-SETTLE：啟動期不結束 SteamVR。§VR-RELAUNCH：等的期間被要求停止就不關了，直接收場（SteamVR 留給
+          // RESTORE_PENDING 的閒置關閉；下一場的 CONFLICT 照樣會重啟它），下一次 /launch 才不必等滿 20 秒
+          if (!settle_steamvr([]() {
+                return stop_requested();
+              })) {
+            step("quit-steamvr", false, "stopped while waiting for SteamVR to settle", t0);
+            return;
+          }
           if (bs.connected && bs.hmd_added && !bs.peer_is_selftest) {
             // VendorSpecificEvent(DriverRequestedQuit) 實測（V5 T3）沒讓 vrserver 結束：只給 5 s，之後走 vrmonitor
             bridge::request_steamvr_quit();
@@ -1217,6 +1272,25 @@ namespace vr::orchestrator {
 #endif
     }
 
+    /// 現在的當地牆上時間，換成 orch_gate::civil_seconds() 的尺度（跟 Steam log 開頭的時間比）
+    int64_t local_civil_now() {
+      const std::time_t t = std::time(nullptr);
+      std::tm tm {};
+#ifdef _WIN32
+      localtime_s(&tm, &t);
+#else
+      localtime_r(&t, &tm);
+#endif
+      return orch_gate::civil_seconds(tm.tm_year + 1900, static_cast<unsigned>(tm.tm_mon + 1), static_cast<unsigned>(tm.tm_mday),
+                                      static_cast<unsigned>(tm.tm_hour), static_cast<unsigned>(tm.tm_min), static_cast<unsigned>(tm.tm_sec));
+    }
+
+    /// SteamVR（vrserver）啟動的時刻，同上的尺度；沒在跑回 -1
+    int64_t steamvr_start_civil() {
+      const uint32_t up = platform::vrserver_uptime_ms();
+      return up == 0 ? -1 : local_civil_now() - static_cast<int64_t>(up / 1000);
+    }
+
     /// §VR-YIELD-STEAMLINK（2026-10-30，Frame 實測）：頭盔改用 Steam 內建串流時，host 的 Steam 每次嘗試都會重新初始化
     /// Valve 網卡的 VR 模式，remote_connections.txt 多一行 `CRemoteClientDongle::OnRemoteClientUSBTriggerHotplug`
     /// （失敗時再記 `CRemoteClientJobStartStream timed out`）。回傳尾端最後一行這類紀錄（沒有回空字串），
@@ -1284,9 +1358,19 @@ namespace vr::orchestrator {
       if (!bs.hmd_presenting && now - last_steamlink_check >= 2s) {
         last_steamlink_check = now;
         const std::string line = last_steamlink_request_line();
-        if (!line.empty() && line != steamlink_baseline) {
+        const bool changed = !line.empty() && line != steamlink_baseline;
+        // §VR-YIELD-STEAMLINK（2026-12-06 修正）：SteamVR 自己啟動時 Steam 也會寫一行 hotplug（約啟動後 2 秒）。場次很短時
+        // 那一行晚於基準線，原本結束 2 秒就被當成頭盔要了 Steam 串流、連遊戲一起關掉。SteamVR 啟動後 15 秒內寫的不算；
+        // 讀不到時間時照舊算。啟動時刻用 vrserver 的行程建立時間（server 重啟後也拿得到）
+        const int64_t line_t = changed ? orch_gate::steam_log_line_time(line) : -1;
+        const int64_t start_t = changed ? steamvr_start_civil() : -1;
+        if (orch_gate::steamlink_request(changed, line_t, start_t)) {
           steamlink_wanted = true;
           BOOST_LOG(info) << "[VIPLE-VR-ORCH] idle-quit: Steam Link VR request seen while waiting - yielding SteamVR now";
+        } else if (changed) {
+          BOOST_LOG(info) << "[VIPLE-VR-ORCH] idle-quit: hotplug line written " << (line_t - start_t)
+                          << " s after SteamVR started - SteamVR's own startup, not a Steam Link request";
+          steamlink_baseline = line;  // 同一行只記一次
         }
       }
       const bool capped = steamlink_wanted || now - pending_since >= (game_running ? k_cap_game : k_cap_idle);
@@ -1321,8 +1405,8 @@ namespace vr::orchestrator {
         return;
       }
       const auto t0 = steady::now();
-      platform::wait_steamvr_settled();  // §QUIT-SETTLE
-      if (superseded()) {
+      // §QUIT-SETTLE。§VR-RELAUNCH：等的期間有新的 /launch 就放手（原本最久卡 20 秒，新的 job 排著沒人取）
+      if (!settle_steamvr(superseded) || superseded()) {
         return;
       }
       bool quit = false;
@@ -1375,9 +1459,21 @@ namespace vr::orchestrator {
           proc::refresh_steam_if_changed();
         }
       }
-      const auto st = cur();
+      auto st = cur();
       if (st == state_e::error && now_ms() < g_error_until_ms.load()) {
         return;
+      }
+      // §VR-RELAUNCH：IDLE 卻有我們的 guard 套著、SteamVR 也還開著＝上一個 server（重啟前）開的 SteamVR 沒收。
+      // 原本閒置關 SteamVR 只看 RESTORE_PENDING，重啟後就永遠不關、guard 也一直還原不了（2026-12-06 實測重啟後
+      // 2 分 40 秒仍在）。改成 RESTORE_PENDING，交給下面的閒置關閉（沒有遊戲 30 秒、上限 90 秒；遊戲開著上限 2 分鐘）。
+      if (orch_gate::adopt_orphan_steamvr(static_cast<uint8_t>(st), platform::guard_pending(), procs.vrserver_pid != 0, false)) {
+        std::lock_guard lk(g_mtx);
+        if (orch_gate::adopt_orphan_steamvr(static_cast<uint8_t>(cur()), true, true, g_pending.has_value())) {
+          BOOST_LOG(info) << "[VIPLE-VR-ORCH] SteamVR pid=" << procs.vrserver_pid
+                          << " is still running with our guard applied (left by an earlier server run) - closing it when idle";
+          set_state(state_e::restore_pending);
+          st = state_e::restore_pending;
+        }
       }
       idle_quit_steamvr(st);
       if (platform::guard_pending() && platform::vrserver_pid() == 0) {
@@ -1484,6 +1580,7 @@ namespace vr::orchestrator {
             job = std::move(g_pending);
             g_pending.reset();
             g_stop_req = false;
+            g_in_session = true;  // §VR-RELAUNCH
           } else if (cur() == state_e::precheck) {
             // §REVIEW-1103（B041-2）：start() 設了 PRECHECK、執行緒還沒取走 job 就被 stop() 清掉（/launch 後立刻斷線或取消）。
             // 沒有人會再離開 PRECHECK，之後每次 start() 都因狀態不符被拒、VR 要重啟 server 才恢復 → 這裡復原。
@@ -1535,6 +1632,10 @@ namespace vr::orchestrator {
             } session_id_clear;
             set_session_steam_app_id(job->app.steam_app_id);
             run_session(*job);
+            {
+              std::lock_guard lk(g_mtx);
+              g_session_ending = true;  // §VR-RELAUNCH：下面清 stop 要求之前就標記，start() 才會等而不是回 busy
+            }
             // §VR-RSCALE-AUTO：run_session 返回＝這一場結束（成功、失敗或 client 斷線都一樣）。記住的值已經在
             // 決策時更新，這裡只停止判斷並把檔案寫回去；重複呼叫無害。
             ::vr::rscale::end_session();
@@ -1561,6 +1662,13 @@ namespace vr::orchestrator {
             std::lock_guard lk(g_mtx);
             g_stop_req = false;
           }
+          // §VR-RELAUNCH：這一場收完了，在 start() 裡等它收場的 /launch 可以接手
+          {
+            std::lock_guard lk(g_mtx);
+            g_in_session = false;
+            g_session_ending = false;
+          }
+          g_cv.notify_all();
         }
         maintenance(last_env);
       }
@@ -1648,13 +1756,44 @@ namespace vr::orchestrator {
 
   bool start(const negotiated_t &neg, const app_ref_t &app, bool force, uint64_t prewarm_token) {
     {
-      std::lock_guard lk(g_mtx);
-      if (!g_running || g_pending) {
-        return false;
-      }
-      const auto s = cur();
-      if (s != state_e::idle && s != state_e::restore_pending && s != state_e::error) {
-        return false;
+      // §VR-RELAUNCH（2026-12-06）：上一場正在收（stop 已要求、編排執行緒還沒收成 RESTORE_PENDING）就等它收完再接手，
+      // 不回 503。等待在 HTTP 執行緒上、最多 k_wind_down_wait；編排執行緒收完會 notify。收場裡會久等的兩處
+      // （§QUIT-SETTLE、§STEAM-RELAUNCH）都會被 stop 要求打斷，實際上多半在 1 秒內。
+      constexpr auto k_wind_down_wait = 10s;
+      const auto wait_t0 = steady::now();
+      bool waited = false;
+      std::unique_lock lk(g_mtx);
+      for (;;) {
+        if (!g_running || g_quit) {
+          return false;
+        }
+        const auto d = orch_gate::decide_start({static_cast<uint8_t>(cur()), g_pending.has_value(), g_stop_req, g_in_session, g_session_ending});
+        if (d == orch_gate::start_e::busy) {
+          return false;
+        }
+        if (d == orch_gate::start_e::wait) {
+          const auto now = steady::now();
+          if (!waited) {
+            waited = true;
+            BOOST_LOG(info) << "[VIPLE-VR-ORCH] start: previous session is still ending (state=" << state_name(cur()) << ") - waiting for it";
+          }
+          if (now - wait_t0 >= k_wind_down_wait) {
+            BOOST_LOG(warning) << "[VIPLE-VR-ORCH] start: previous session still ending after "
+                               << std::chrono::duration_cast<std::chrono::milliseconds>(now - wait_t0).count() << " ms (state=" << state_name(cur()) << ") - busy";
+            return false;
+          }
+          // set_state 不 notify，所以也定時醒來重看
+          g_cv.wait_for(lk, 50ms);
+          continue;
+        }
+        if (d == orch_gate::start_e::take_over) {
+          BOOST_LOG(info) << "[VIPLE-VR-ORCH] start: the previous start was cancelled before it ran - taking over";
+        }
+        if (waited) {
+          BOOST_LOG(info) << "[VIPLE-VR-ORCH] start: previous session ended after "
+                          << std::chrono::duration_cast<std::chrono::milliseconds>(steady::now() - wait_t0).count() << " ms (state=" << state_name(cur()) << ")";
+        }
+        break;
       }
       g_pending = job_t {neg, app, force};
       // §PREWARM：PRECHECK 只沿用呼叫端自己那一次 prewarm() 探測出來的環境。不可以改記「當下最新的序號」：
