@@ -441,6 +441,9 @@ typedef struct _VIPLE_VR_FRAME_HEADER_GAZE {
 // §VR-GAME-CRASH：隨 IDLE 送，不是 ERROR——這一場的遊戲在 host 上自己當掉，串流跟著正常結束。
 // 不認得的 client 只把它記進 log（IDLE 的 code 原本沒有人看），行為和以前一樣
 #define VIPLE_VR_STATE_CODE_GAME_CRASHED           23
+// §VR-LINUX-GAME（2026-12-07）：ERROR。Linux host 由 Steam 開遊戲，等不到遊戲行程出現——Steam 多半在主機桌面跳了
+// 對話框（第一次開某款遊戲的 EULA 等），要有人在主機上處理。不認得的 client 顯示成一般錯誤
+#define VIPLE_VR_STATE_CODE_HOST_ACTION_REQUIRED   24
 
 typedef struct _VIPLE_VR_TLV_LOSS {
     uint32_t firstLost;  // 幀號（含）

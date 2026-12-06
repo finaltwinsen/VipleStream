@@ -50,6 +50,11 @@ namespace platf::linux_vr {
 
   void ipc_arm(const ipc_session_t &session);
   void ipc_disarm();
+  /// §VR-LINUX-GAME：控制 socket 現在有沒有在聽（ipc_arm 綁不到名稱時是 false：同帳號的另一個 server 正在場次中）
+  bool ipc_armed();
+  /// §VR-LINUX-GAME：這一次 arm 以來，有幾個屬於這一場遊戲的 runtime 送了 Hello、拿到參數（沒有 arm＝0）；
+  /// *last_pid 放最後一個的 pid（可為 nullptr）
+  uint64_t ipc_runtime_hellos(uint32_t *last_pid = nullptr);
 
   class ControlServer {
   public:
@@ -67,6 +72,9 @@ namespace platf::linux_vr {
       uint64_t sessions_sent = 0;
       uint64_t version_mismatch = 0;
       uint64_t bad_hello = 0;
+      /// role=Runtime 的 Hello（appid 對得上這一場，或任一邊是 0）已回覆幾次；編排器靠它判斷遊戲接上了沒
+      uint64_t runtime_hellos = 0;
+      uint32_t last_runtime_pid = 0;
     };
 
     ControlServer();

@@ -634,3 +634,41 @@ TEST(IpcCapture, RelayLeavesLiveServerPathAlone) {
   EXPECT_FALSE(relay.start(o.socket_path, "unused"));  // 路徑上有活的 server：不接手
   server.stop();
 }
+
+// §VR-LINUX-GAME：編排器靠 runtime 的 Hello 數判斷遊戲接上了沒；別款遊戲、layer 不算
+TEST(IpcHandshake, CountsRuntimeHellosOfThisGameOnly) {
+  Regions regions;
+  const std::string name = unique_name("rt-count");
+  ipc_session_t s = sample_session();
+  s.steam_appid = 488310;
+  ControlServer server;
+  ASSERT_TRUE(server.start(options_for(name, regions), s, 3)) << server.last_error();
+
+  auto hello = [&](ipc::Role role, uint32_t pid, uint32_t appid) {
+    const int fd = ipc::connect_abstract(name, getuid());
+    ASSERT_GE(fd, 0);
+    ipc::HandshakeResult r = ipc::handshake(fd, ipc::make_hello(role, pid, appid, ""));
+    ASSERT_TRUE(r.ok) << r.error;
+    for (int f : r.region_fd) {
+      if (f >= 0) close(f);
+    }
+    close(fd);
+  };
+  auto wait_sent = [&](uint64_t n) {
+    for (int i = 0; i < 100 && server.stats().sessions_sent < n; i++) std::this_thread::sleep_for(10ms);
+  };
+
+  hello(ipc::Role::Layer, 11, 488310);  // layer 不算
+  hello(ipc::Role::Runtime, 12, 999);  // 別款遊戲的 runtime 不算
+  wait_sent(2);
+  EXPECT_EQ(server.stats().runtime_hellos, 0u);
+  hello(ipc::Role::Runtime, 13, 488310);
+  wait_sent(3);
+  EXPECT_EQ(server.stats().runtime_hellos, 1u);
+  EXPECT_EQ(server.stats().last_runtime_pid, 13u);
+  hello(ipc::Role::Runtime, 14, 0);  // 不在 Steam 裡（開發用）：appid 0 也算
+  wait_sent(4);
+  EXPECT_EQ(server.stats().runtime_hellos, 2u);
+  EXPECT_EQ(server.stats().last_runtime_pid, 14u);
+  server.stop();
+}

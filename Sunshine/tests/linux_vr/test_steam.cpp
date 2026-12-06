@@ -1,0 +1,208 @@
+/**
+ * @file tests/linux_vr/test_steam.cpp
+ * @brief §VR-LINUX-STEAM：Steam 根目錄（含符號連結）、libraryfolders.vdf（新舊格式、多收藏庫）、appmanifest
+ *        （StateFlags 不完整）、librarycache 封面。以暫存目錄當家目錄，不碰真的 Steam。
+ */
+#include "src/platform/linux/vr_linux_steam.h"
+
+#include <filesystem>
+#include <fstream>
+#include <gtest/gtest.h>
+#include <string>
+
+#include <unistd.h>
+
+using namespace platf::linux_vr;
+namespace fs = std::filesystem;
+
+namespace {
+  struct TempDir {
+    fs::path root;
+
+    TempDir() {
+      static int n = 0;
+      root = fs::temp_directory_path() / ("viple-steam-" + std::to_string(getpid()) + "-" + std::to_string(++n));
+      fs::remove_all(root);
+      fs::create_directories(root);
+      root = fs::canonical(root);
+    }
+
+    ~TempDir() {
+      std::error_code ec;
+      fs::remove_all(root, ec);
+    }
+  };
+
+  void put(const fs::path &p, const std::string &s) {
+    fs::create_directories(p.parent_path());
+    std::ofstream(p, std::ios::binary) << s;
+  }
+
+  std::string acf(const std::string &appid, const std::string &name, const std::string &dir, const std::string &flags) {
+    return "\"AppState\"\n{\n\t\"appid\"\t\t\"" + appid + "\"\n\t\"Universe\"\t\t\"1\"\n\t\"name\"\t\t\"" + name + "\"\n\t\"StateFlags\"\t\t\"" + flags +
+           "\"\n\t\"installdir\"\t\t\"" + dir + "\"\n\t\"UserConfig\"\n\t{\n\t\t\"language\"\t\t\"english\"\n\t}\n}\n";
+  }
+}  // namespace
+
+TEST(LinuxSteam, RootCandidatesOrder) {
+  const auto c = steam_root_candidates("/home/u", "/data/xdg");
+  ASSERT_EQ(c.size(), 4u);
+  EXPECT_EQ(c[0], fs::path("/data/xdg/Steam"));
+  EXPECT_EQ(c[1], fs::path("/home/u/.local/share/Steam"));
+  EXPECT_EQ(c[2], fs::path("/home/u/.steam/steam"));
+  EXPECT_EQ(c[3], fs::path("/home/u/.steam/root"));
+  // XDG_DATA_HOME 不是絕對路徑：照規範忽略
+  EXPECT_EQ(steam_root_candidates("/home/u", "relative").size(), 3u);
+  EXPECT_EQ(steam_root_candidates("/home/u", "").size(), 3u);
+}
+
+TEST(LinuxSteam, RootThroughSymlink) {
+  TempDir t;
+  const fs::path home = t.root / "home";
+  const fs::path real = t.root / "games" / "SteamReal";
+  fs::create_directories(real / "steamapps");
+  fs::create_directories(home / ".steam");
+  fs::create_symlink(real, home / ".steam" / "steam");
+  // ~/.local/share/Steam 不存在：退到 ~/.steam/steam（符號連結），回解開後的真實路徑
+  EXPECT_EQ(find_steam_root(home, ""), real);
+  // ~/.local/share/Steam 存在但沒有 steamapps：不算
+  fs::create_directories(home / ".local" / "share" / "Steam");
+  EXPECT_EQ(find_steam_root(home, ""), real);
+  // 有 steamapps 就優先
+  fs::create_directories(home / ".local" / "share" / "Steam" / "steamapps");
+  EXPECT_EQ(find_steam_root(home, ""), home / ".local" / "share" / "Steam");
+  // 都沒有
+  EXPECT_TRUE(find_steam_root(t.root / "nobody", "").empty());
+}
+
+TEST(LinuxSteam, LibraryFoldersNewFormat) {
+  TempDir t;
+  const fs::path root = t.root / "Steam";
+  const fs::path lib2 = t.root / "mnt" / "SteamLibrary";
+  fs::create_directories(root);
+  fs::create_directories(lib2);
+  const std::string vdf = "\"libraryfolders\"\n{\n"
+                          "\t\"0\"\n\t{\n\t\t\"path\"\t\t\"" + root.string() + "\"\n\t\t\"label\"\t\t\"\"\n\t\t\"apps\"\n\t\t{\n\t\t\t\"228980\"\t\t\"1\"\n\t\t}\n\t}\n"
+                          "\t\"1\"\n\t{\n\t\t\"path\"\t\t\"" + lib2.string() + "\"\n\t\t\"apps\"\n\t\t{\n\t\t}\n\t}\n"
+                          "\t\"2\"\n\t{\n\t\t\"path\"\t\t\"relative/ignored\"\n\t}\n"
+                          "}\n";
+  const auto libs = parse_library_folders(vdf, root);
+  ASSERT_EQ(libs.size(), 2u);
+  EXPECT_EQ(libs[0], root);  // 根目錄一定在第一個、重複的不再列
+  EXPECT_EQ(libs[1], lib2);
+}
+
+TEST(LinuxSteam, LibraryFoldersOldFormatAndGarbage) {
+  TempDir t;
+  const fs::path root = t.root / "Steam";
+  const fs::path lib2 = t.root / "old";
+  fs::create_directories(root);
+  fs::create_directories(lib2);
+  const std::string vdf = "\"LibraryFolders\"\n{\n\t\"TimeNextStatsReport\"\t\t\"123\"\n\t\"ContentStatsID\"\t\t\"-1\"\n\t\"1\"\t\t\"" + lib2.string() + "\"\n}\n";
+  const auto libs = parse_library_folders(vdf, root);
+  ASSERT_EQ(libs.size(), 2u);
+  EXPECT_EQ(libs[1], lib2);
+  // 壞掉的內容：只有根目錄
+  const auto bad = parse_library_folders("\"libraryfolders\" { \"0\" { \"path\" ", root);
+  ASSERT_EQ(bad.size(), 1u);
+  EXPECT_EQ(bad[0], root);
+}
+
+TEST(LinuxSteam, AppManifest) {
+  const auto a = parse_app_manifest(acf("488310", "Eleven Table Tennis", "Eleven Table Tennis VR", "4"));
+  ASSERT_TRUE(a);
+  EXPECT_EQ(a->app_id, "488310");
+  EXPECT_EQ(a->name, "Eleven Table Tennis");
+  EXPECT_EQ(a->install_dir, fs::path("Eleven Table Tennis VR"));
+  EXPECT_EQ(a->state_flags, 4u);
+  EXPECT_TRUE(app_fully_installed(a->state_flags));
+  // 下載中（1026＝1024|2）、更新中但已安裝（6＝4|2）
+  EXPECT_FALSE(app_fully_installed(parse_app_manifest(acf("1", "x", "x", "1026"))->state_flags));
+  EXPECT_TRUE(app_fully_installed(parse_app_manifest(acf("1", "x", "x", "6"))->state_flags));
+  // 非數字的 StateFlags 當 0；缺 appid、不是 AppState 都不算
+  EXPECT_EQ(parse_app_manifest(acf("1", "x", "x", "abc"))->state_flags, 0u);
+  EXPECT_FALSE(parse_app_manifest(acf("", "x", "x", "4")));
+  EXPECT_FALSE(parse_app_manifest(acf("12ab", "x", "x", "4")));
+  EXPECT_FALSE(parse_app_manifest("\"Other\" { \"appid\" \"1\" }"));
+  EXPECT_FALSE(parse_app_manifest("not vdf at all {"));
+}
+
+TEST(LinuxSteam, SteamTools) {
+  auto app = [](const char *id, const char *name) {
+    steam_app_t a;
+    a.app_id = id;
+    a.name = name;
+    return a;
+  };
+  EXPECT_TRUE(is_steam_tool(app("1493710", "Proton Experimental")));
+  EXPECT_TRUE(is_steam_tool(app("2805730", "Proton 9.0")));
+  EXPECT_TRUE(is_steam_tool(app("1628350", "Steam Linux Runtime 3.0 (sniper)")));
+  EXPECT_TRUE(is_steam_tool(app("228980", "Steamworks Common Redistributables")));
+  EXPECT_TRUE(is_steam_tool(app("250820", "SteamVR")));
+  EXPECT_FALSE(is_steam_tool(app("488310", "Eleven Table Tennis")));
+  EXPECT_FALSE(is_steam_tool(app("494150", "The Thrill of the Fight")));
+}
+
+TEST(LinuxSteam, ScanMultipleLibraries) {
+  TempDir t;
+  const fs::path home = t.root / "home";
+  const fs::path real = t.root / "data" / "Steam";
+  const fs::path lib2 = t.root / "mnt" / "SteamLibrary";
+  fs::create_directories(home / ".steam");
+  fs::create_symlink(real, home / ".steam" / "steam");
+  put(real / "steamapps" / "libraryfolders.vdf",
+      "\"libraryfolders\"\n{\n\t\"0\"\n\t{\n\t\t\"path\"\t\t\"" + real.string() + "\"\n\t}\n\t\"1\"\n\t{\n\t\t\"path\"\t\t\"" + lib2.string() + "\"\n\t}\n}\n");
+  put(real / "steamapps" / "appmanifest_488310.acf", acf("488310", "Eleven Table Tennis", "Eleven Table Tennis VR", "4"));
+  put(real / "steamapps" / "appmanifest_1493710.acf", acf("1493710", "Proton Experimental", "Proton - Experimental", "4"));
+  put(real / "steamapps" / "appmanifest_7.acf.tmp", acf("7", "temp file", "t", "4"));  // 不是 .acf
+  put(lib2 / "steamapps" / "appmanifest_494150.acf", acf("494150", "The Thrill of the Fight", "ThrillOfTheFight", "4"));
+  put(lib2 / "steamapps" / "appmanifest_620980.acf", acf("620980", "Beat Saber", "Beat Saber", "1026"));  // 還在下載
+  put(lib2 / "steamapps" / "appmanifest_488310.acf", acf("488310", "dup", "dup", "4"));  // 同一個 appid：留第一個收藏庫的
+  // 封面：新格式（雜湊子資料夾）與舊平面格式
+  put(real / "appcache" / "librarycache" / "488310" / "0123abcd" / "library_600x900.jpg", "x");
+  put(real / "appcache" / "librarycache" / "494150_header.jpg", "x");
+
+  const fs::path root = find_steam_root(home, "");
+  ASSERT_EQ(root, real);
+  const auto apps = scan_steam_apps(root);
+  ASSERT_EQ(apps.size(), 3u);  // 488310、1493710（工具由呼叫端排除）、494150
+  const steam_app_t *tt = nullptr, *thrill = nullptr;
+  for (const auto &a : apps) {
+    if (a.app_id == "488310") tt = &a;
+    if (a.app_id == "494150") thrill = &a;
+    EXPECT_NE(a.app_id, "620980");
+    EXPECT_NE(a.app_id, "7");
+  }
+  ASSERT_NE(tt, nullptr);
+  ASSERT_NE(thrill, nullptr);
+  EXPECT_EQ(tt->name, "Eleven Table Tennis");
+  EXPECT_EQ(tt->install_dir, real / "steamapps" / "common" / "Eleven Table Tennis VR");
+  EXPECT_EQ(tt->image, (real / "appcache" / "librarycache" / "488310" / "0123abcd" / "library_600x900.jpg").string());
+  EXPECT_EQ(thrill->install_dir, lib2 / "steamapps" / "common" / "ThrillOfTheFight");
+  EXPECT_EQ(thrill->image, (real / "appcache" / "librarycache" / "494150_header.jpg").string());  // 沒有直式封面就用橫幅
+}
+
+TEST(LinuxSteam, ScanWithoutLibraryFoldersFile) {
+  TempDir t;
+  const fs::path root = t.root / "Steam";
+  put(root / "steamapps" / "appmanifest_488310.acf", acf("488310", "Eleven Table Tennis", "E", "4"));
+  const auto apps = scan_steam_apps(root);
+  ASSERT_EQ(apps.size(), 1u);
+  EXPECT_TRUE(apps[0].image.empty());
+  EXPECT_TRUE(scan_steam_apps(fs::path()).empty());
+}
+
+TEST(LinuxSteam, LibraryCacheLocalizedAndNewest) {
+  TempDir t;
+  const fs::path lc = t.root / "librarycache";
+  put(lc / "1" / "library_600x900_tchinese.jpg", "x");
+  // 只有語系版：也找得到
+  EXPECT_EQ(find_librarycache_image(lc, "1", {"library_600x900"}), (lc / "1" / "library_600x900_tchinese.jpg").string());
+  // 同名的完全相符優先於語系版
+  put(lc / "1" / "aa" / "library_600x900.jpg", "x");
+  EXPECT_EQ(find_librarycache_image(lc, "1", {"library_600x900"}), (lc / "1" / "aa" / "library_600x900.jpg").string());
+  // 依 bases 順序：library_600x900 找不到才找 library_capsule
+  put(lc / "2" / "library_capsule.jpg", "x");
+  EXPECT_EQ(find_librarycache_image(lc, "2", {"library_600x900", "library_capsule"}), (lc / "2" / "library_capsule.jpg").string());
+  EXPECT_TRUE(find_librarycache_image(lc, "3", {"library_600x900"}).empty());
+}

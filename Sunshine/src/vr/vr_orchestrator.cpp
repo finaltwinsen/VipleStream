@@ -32,7 +32,11 @@
 #include "vr_render_scale.h"
 #include "vr_shortcuts.h"  // §VR-LAUNCH-HOOK
 #if defined(__linux__)
+  #include <cstdlib>
+  #include <filesystem>
+
   #include "src/platform/linux/linux_vr_pose.h"
+  #include "src/platform/linux/vr_linux_game.h"  // §VR-LINUX-GAME
   #include "src/platform/linux/vr_linux_guard.h"
   #include "src/platform/linux/vr_linux_ipc.h"
   #include "vr_dualgpu_profiles.h"
@@ -787,6 +791,211 @@ namespace vr::orchestrator {
                       << ", layer " << (t.layer_so.empty() ? std::string("none") : t.layer_so.string()) << ", appid " << t.steam_appid << ")";
       return r.ok;
     }
+
+    /**
+     * @brief §VR-LINUX-GAME：Linux 的一場 VR（取代原本「停在 ACTIVE 等 stop」的短路）。
+     *
+     * PRECHECK（有圖形工作階段、找得到 steam）→ GUARD（部署＋切換設定檔）→ ARM（控制 socket）→
+     * LAUNCH_APP（`steam steam://rungameid/<appid>`，接著等遊戲裡的 runtime 送 Hello，上限 90 秒）→ ACTIVE（遊戲行程
+     * 全部消失＝這一場結束）→ 收場（結束遊戲行程，都消失後才還原設定檔）。
+     * 沒有 Steam appid 的 app（"Linux VR Capture"）不開遊戲：直接 ACTIVE 等 stop，和原本一樣。
+     * 遊戲一律由 Steam 開（雲端存檔、遊玩時數、overlay、DRM 照常），server 不直接跑 Proton。
+     */
+    void run_linux_session(const job_t &job) {
+      namespace lvr = platf::linux_vr;
+      const uint32_t appid = (uint32_t) std::strtoul(job.app.steam_app_id.c_str(), nullptr, 10);
+      const bool launch = appid != 0;
+      auto t0 = steady::now();
+      set_state(state_e::precheck);
+      BOOST_LOG(info) << "[VIPLE-VR-ORCH] linux session app=\"" << job.app.name << "\" appid=" << appid
+                      << (launch ? " - Steam starts the game" : " - no game to start, holding ACTIVE until stop");
+
+      // 1 PRECHECK（只有要開遊戲時才有東西要查）
+      std::filesystem::path steam_exe;
+      bool pre_running = false;
+      if (launch) {
+        const char *wl = std::getenv("WAYLAND_DISPLAY");
+        const char *dpy = std::getenv("DISPLAY");
+        if (!lvr::has_graphical_session(wl, dpy)) {
+          // Steam 開的遊戲要畫在使用者的桌面上：只開機沒登入、或 server 不是從圖形工作階段帶起來的
+          step("precheck", false, "no graphical session (WAYLAND_DISPLAY and DISPLAY are unset for the server)", t0);
+          return fail(VIPLE_VR_STATE_CODE_NO_USER_SESSION, "no graphical session");
+        }
+        steam_exe = lvr::find_in_path("steam", std::getenv("PATH"));
+        if (steam_exe.empty()) {
+          step("precheck", false, "steam executable not found in PATH", t0);
+          return fail(VIPLE_VR_STATE_CODE_STEAMVR_LAUNCH_FAILED, "steam executable not found in PATH");
+        }
+        const auto already = lvr::find_game_processes(appid);
+        pre_running = !already.empty();
+        step("precheck", true,
+             std::format("steam={} session={} game_running={}", steam_exe.string(), (wl && *wl) ? "wayland" : "x11",
+                         pre_running ? lvr::describe_procs(already) : std::string("no")),
+             t0);
+      }
+
+      // 2 GUARD：這一場的參數經 abstract 控制 socket 下發給遊戲裡的 runtime／layer（Steam 容器裡看不到 runtime.conf）
+      lvr::ipc_session_t ipc;
+      ipc.eye_width = (uint32_t) std::max(job.neg.params.eye_width, 0);
+      ipc.eye_height = (uint32_t) std::max(job.neg.params.eye_height, 0);
+      ipc.hz_milli = (uint32_t) std::max(job.neg.params.hz, 0) * 1000u;
+      // 一卡一眼：協商成兩眼各一段位元流時，layer（載入了的話）分眼並各自擷取
+      ipc.layer_mode = job.neg.dual_eye ? viple_vr_ipc::LayerMode::Dual : viple_vr_ipc::LayerMode::Off;
+      ipc.layer_capture = job.neg.dual_eye;
+      // §VR-DUALGPU：layer 只認這一場的遊戲；設定照白名單（不在清單＝沒有設定＝layer 不分眼，runtime 自己擷取並排）
+      ipc.steam_appid = appid;
+      if (job.neg.dual_eye) {
+        ipc.layer_profile = ::vr::dualgpu::layer_profile(ipc.steam_appid);
+        const ::vr::dualgpu::profile_t *prof = ::vr::dualgpu::find(ipc.steam_appid);
+        BOOST_LOG(info) << "[VIPLE-VR-DUAL] layer profile for appid=" << ipc.steam_appid << ": "
+                        << (prof ? std::string(prof->name) + " (verified " + prof->verified + ")" : std::string("not on the list - the layer will not split"));
+      }
+      set_state(state_e::guard);
+      t0 = steady::now();
+      const bool guarded = linux_guard_switch(ipc, job.neg.dual_eye && !ipc.layer_profile.empty());
+      // 沒切換不致命（開發建置沒有 runtime 安裝、或使用者自己的 SteamVR 正在跑）；等不到 runtime 時才用它判斷原因
+      step("guard", guarded, guarded ? ""s : "settings not switched (see [VIPLE-VR-GUARD])"s, t0);
+
+      // 3 ARM
+      set_state(state_e::arm);
+      t0 = steady::now();
+      lvr::ipc_arm(ipc);
+      const bool armed = lvr::ipc_armed();
+      step("arm", armed, armed ? ""s : "control socket not available"s, t0);
+      lvr::set_tracking_open(true);
+
+      // 收場：先結束遊戲行程（Proton 只在啟動時讀設定檔，但下一個從 Steam 開的遊戲會讀；遊戲都走了才還原），再 disarm、還原
+      auto finish = [&](const char *why) {
+        if (launch) {
+          const auto st0 = steady::now();
+          const auto r = lvr::terminate_game(appid);
+          if (r.found == 0) {
+            step("stop-game", true, std::format("{}: no processes of appid={} left", why, appid), st0);
+          } else {
+            step("stop-game", r.remaining.empty(),
+                 std::format("{}: found={} sigterm={} sigkill={} remaining={}{}", why, r.found, r.termed, r.killed, r.remaining.size(),
+                             r.remaining.empty() ? std::string() : " (" + lvr::describe_procs(r.remaining) + ")"),
+                 st0);
+          }
+        }
+        lvr::set_tracking_open(false);
+        lvr::ipc_disarm();
+        if (guarded) {
+          // 結束不了的行程（例：卡在核心裡）不再等：它早就讀過設定檔，留著切換只會讓使用者下一個遊戲跑錯 runtime
+          const auto r = lvr::guard_restore(linux_guard_paths());
+          BOOST_LOG(info) << "[VIPLE-VR-GUARD] session end: restore " << (r.ok ? "ok" : "incomplete: " + r.error);
+        }
+      };
+
+      if (launch && !armed) {
+        // 同帳號的另一個 server 正在場次中：Steam 開的遊戲會連到它，這一場拿不到畫面
+        finish("arm failed");
+        return fail(VIPLE_VR_STATE_CODE_IPC_UNAVAILABLE, "control socket not available (another VipleStream server of this user is in a VR session?)");
+      }
+
+      // 4 LAUNCH_APP＋等 runtime
+      if (launch) {
+        set_state(state_e::launch_app);
+        t0 = steady::now();
+        if (stop_requested()) {
+          finish("stopped before launch");
+          return;
+        }
+        const std::string url = "steam://rungameid/" + std::to_string(appid);
+        const auto lr = lvr::launch_steam_url(steam_exe, url);
+        step("launch-app", lr.ok, std::format("{} via {}: {}", url, lr.how, lr.detail), t0);
+        if (!lr.ok) {
+          finish("launch failed");
+          return fail(VIPLE_VR_STATE_CODE_STEAMVR_LAUNCH_FAILED, "steam launch failed: " + lr.detail);
+        }
+
+        // 上限含 Proton 第一次建前綴（數十秒）。遊戲起來過又全部消失 5 秒＝它沒接上就結束了，不必等滿
+        constexpr auto k_wait_runtime = 90s;
+        constexpr auto k_exit_grace = 5s;
+        t0 = steady::now();
+        bool connected = false;
+        bool game_seen = pre_running;
+        bool running_now = pre_running;
+        uint32_t runtime_pid = 0;
+        steady::time_point last_scan {};
+        std::optional<steady::time_point> gone_since;
+        for (;;) {
+          if (lvr::ipc_runtime_hellos(&runtime_pid) > 0) {
+            connected = true;
+            break;
+          }
+          if (stop_requested()) {
+            break;
+          }
+          const auto now = steady::now();
+          if (now - last_scan >= 1s) {
+            last_scan = now;
+            const auto procs = lvr::find_game_processes(appid);
+            running_now = !procs.empty();
+            if (running_now && !game_seen) {
+              BOOST_LOG(info) << "[VIPLE-VR-ORCH] game processes appeared after "
+                              << std::chrono::duration_cast<std::chrono::milliseconds>(now - t0).count() << " ms: " << lvr::describe_procs(procs);
+            }
+            if (running_now) {
+              game_seen = true;
+              gone_since.reset();
+            } else if (game_seen) {
+              if (!gone_since) {
+                gone_since = now;
+              } else if (now - *gone_since >= k_exit_grace) {
+                break;
+              }
+            }
+          }
+          if (now - t0 >= k_wait_runtime) {
+            break;
+          }
+          std::unique_lock lk(g_mtx);
+          g_cv.wait_for(lk, 200ms);
+        }
+        if (!connected && stop_requested()) {
+          step("wait-runtime", false, "stop requested while waiting", t0);
+          finish("stopped while waiting");
+          return;
+        }
+        if (!connected) {
+          const auto f = lvr::classify_wait_failure(game_seen, running_now, pre_running, guarded);
+          step("wait-runtime", false,
+               std::format("{} (seen={} running={} preRunning={} guarded={})", lvr::wait_failure_name(f), game_seen ? 1 : 0, running_now ? 1 : 0,
+                           pre_running ? 1 : 0, guarded ? 1 : 0),
+               t0);
+          finish("runtime never connected");
+          return fail(lvr::wait_failure_code(f), lvr::wait_failure_name(f));
+        }
+        step("wait-runtime", true, std::format("runtime pid={}", runtime_pid), t0);
+      }
+
+      // 5 ACTIVE：遊戲行程連續 3 秒都不在＝遊戲結束（像 Windows 的遊戲結束），正常收這一場
+      set_state(state_e::active);
+      bool game_gone = false;
+      int empty_scans = 0;
+      auto last_scan = steady::now();
+      while (!stop_requested()) {
+        {
+          std::unique_lock lk(g_mtx);
+          g_cv.wait_for(lk, 200ms);
+        }
+        if (!launch || steady::now() - last_scan < 1s) {
+          continue;
+        }
+        last_scan = steady::now();
+        if (!lvr::find_game_processes(appid).empty()) {
+          empty_scans = 0;
+        } else if (++empty_scans >= 3) {
+          game_gone = true;
+          break;
+        }
+      }
+      if (game_gone) {
+        BOOST_LOG(info) << "[VIPLE-VR-ORCH] step=game-exited result=ok reason=no processes of appid=" << appid << " left - ending the session";
+      }
+      finish(game_gone ? "game exited" : "session stopped");
+    }
 #endif
 
     /// §D.2 的狀態機（在編排執行緒上同步跑到 ACTIVE 結束或失敗）
@@ -800,44 +1009,9 @@ namespace vr::orchestrator {
       return;
 #else
 #if defined(__linux__)
-      // Linux 沒有 SteamVR pipe。短路停在 ACTIVE，直到 stop，thread_main 才不會立刻 STOPPING。
+      // Linux 沒有 SteamVR：遊戲經我們的 OpenXR runtime／xrizer 直接接上 server（§VR-LINUX-GAME）
       if (job.neg.pcvr) {
-        BOOST_LOG(info) << "[VIPLE-VR-LINUX] orchestrator bypass: holding ACTIVE until stop";
-        bool guarded = false;
-        {
-          // §VR-IPC：這一場的參數經 abstract 控制 socket 下發給遊戲裡的 runtime／layer（Steam 容器裡看不到 runtime.conf）
-          platf::linux_vr::ipc_session_t ipc;
-          ipc.eye_width = (uint32_t) std::max(job.neg.params.eye_width, 0);
-          ipc.eye_height = (uint32_t) std::max(job.neg.params.eye_height, 0);
-          ipc.hz_milli = (uint32_t) std::max(job.neg.params.hz, 0) * 1000u;
-          // 一卡一眼：協商成兩眼各一段位元流時，layer（載入了的話）分眼並各自擷取
-          ipc.layer_mode = job.neg.dual_eye ? viple_vr_ipc::LayerMode::Dual : viple_vr_ipc::LayerMode::Off;
-          ipc.layer_capture = job.neg.dual_eye;
-          // §VR-DUALGPU：layer 只認這一場的遊戲；設定照白名單（不在清單＝沒有設定＝layer 不分眼，runtime 自己擷取並排）
-          ipc.steam_appid = (uint32_t) std::strtoul(job.app.steam_app_id.c_str(), nullptr, 10);
-          if (job.neg.dual_eye) {
-            ipc.layer_profile = ::vr::dualgpu::layer_profile(ipc.steam_appid);
-            const ::vr::dualgpu::profile_t *prof = ::vr::dualgpu::find(ipc.steam_appid);
-            BOOST_LOG(info) << "[VIPLE-VR-DUAL] layer profile for appid=" << ipc.steam_appid << ": "
-                            << (prof ? std::string(prof->name) + " (verified " + prof->verified + ")" : std::string("not on the list - the layer will not split"));
-          }
-          platf::linux_vr::ipc_arm(ipc);
-          guarded = linux_guard_switch(ipc, job.neg.dual_eye && !ipc.layer_profile.empty());
-        }
-        platf::linux_vr::set_tracking_open(true);
-        set_state(state_e::active);
-        while (!stop_requested()) {
-          std::unique_lock lk(g_mtx);
-          g_cv.wait_for(lk, 200ms);
-        }
-        platf::linux_vr::set_tracking_open(false);
-        platf::linux_vr::ipc_disarm();
-        if (guarded) {
-          // 已經開著的遊戲只在啟動時讀這些檔，現在還原不影響它；下一個從 Steam 開的遊戲回到使用者原本的 runtime
-          const auto r = platf::linux_vr::guard_restore(linux_guard_paths());
-          BOOST_LOG(info) << "[VIPLE-VR-GUARD] session end: restore " << (r.ok ? "ok" : "incomplete: " + r.error);
-        }
-        BOOST_LOG(info) << "[VIPLE-VR-LINUX] orchestrator bypass: stop";
+        run_linux_session(job);
         return;
       }
 #endif

@@ -33,12 +33,15 @@ add_library(viple_linux_vr STATIC
   ${SUNSHINE_ROOT}/src/platform/linux/vr_linux_ipc.cpp
   ${SUNSHINE_ROOT}/src/platform/linux/vr_linux_guard.cpp
   ${SUNSHINE_ROOT}/src/platform/linux/vr_gpu_probe.cpp
+  ${SUNSHINE_ROOT}/src/platform/linux/vr_linux_steam.cpp
+  ${SUNSHINE_ROOT}/src/platform/linux/vr_linux_game.cpp
   ${SUNSHINE_ROOT}/src/platform/linux/nvenc_cuda.cpp
 )
 target_compile_definitions(viple_linux_vr PUBLIC VIPLE_VR_LINUX_STANDALONE)
 target_include_directories(viple_linux_vr PUBLIC
   ${SUNSHINE_ROOT}
   ${SUNSHINE_ROOT}/third-party/nv-codec-headers/include
+  ${SUNSHINE_ROOT}/third-party  # moonlight-common-c/src/VipleVr.h（§VR-LINUX-GAME 的狀態碼）
 )
 target_compile_options(viple_linux_vr PRIVATE -Wall -Wextra -Wno-unused-parameter)
 target_link_libraries(viple_linux_vr PUBLIC dl Threads::Threads nlohmann_json::nlohmann_json)
@@ -52,6 +55,8 @@ add_executable(viple_linux_vr_tests
   test_ipc.cpp
   test_guard.cpp
   test_dualgpu.cpp
+  test_steam.cpp
+  test_game.cpp
 )
 target_include_directories(viple_linux_vr_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../../tools/linux_vr/runtime)
 target_compile_options(viple_linux_vr_tests PRIVATE -Wall -Wextra -Wno-unused-parameter)

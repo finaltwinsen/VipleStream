@@ -327,6 +327,12 @@ namespace platf::linux_vr {
       {
         std::lock_guard lk(mu);
         ++st.sessions_sent;
+        // §VR-LINUX-GAME：別款遊戲的 runtime（場次期間使用者自己從 Steam 開的）不算這一場接上
+        if (hello.role == (uint32_t) ipc::Role::Runtime &&
+            (session.steam_appid == 0 || hello.steam_appid == 0 || hello.steam_appid == session.steam_appid)) {
+          ++st.runtime_hellos;
+          st.last_runtime_pid = hello.pid != 0 ? hello.pid : (uint32_t) c.pid;
+        }
       }
       BOOST_LOG(info) << "[VIPLE-VR-IPC] " << role_name(hello.role) << " pid=" << hello.pid << " (peer pid=" << c.pid << ") appid=" << hello.steam_appid
                       << " build=" << ipc::field_str(hello.build, sizeof(hello.build)) << " -> gen=" << s.generation << " eye=" << s.eye_width << "x" << s.eye_height
@@ -507,7 +513,27 @@ namespace platf::linux_vr {
     delete g_server;
     g_server = nullptr;
     BOOST_LOG(info) << "[VIPLE-VR-IPC] disarmed sessions_sent=" << st.sessions_sent << " rejected_uid=" << st.rejected_uid << " version_mismatch=" << st.version_mismatch
-                    << " bad_hello=" << st.bad_hello;
+                    << " bad_hello=" << st.bad_hello << " runtime_hellos=" << st.runtime_hellos;
+  }
+
+  bool ipc_armed() {
+    std::lock_guard lk(g_arm_mu);
+    return g_server != nullptr && g_server->running();
+  }
+
+  uint64_t ipc_runtime_hellos(uint32_t *last_pid) {
+    std::lock_guard lk(g_arm_mu);
+    if (!g_server) {
+      if (last_pid) {
+        *last_pid = 0;
+      }
+      return 0;
+    }
+    const auto st = g_server->stats();
+    if (last_pid) {
+      *last_pid = st.last_runtime_pid;
+    }
+    return st.runtime_hellos;
   }
 
 }  // namespace platf::linux_vr
