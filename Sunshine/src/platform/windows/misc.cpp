@@ -2061,6 +2061,11 @@ namespace platf {
     return true;
   }
 
+  bool send_nowait(send_info_t &send_info) {
+    // §AUDIO-NOWAIT：WSASendMsg 沒有逐次不等的旗標；呼叫端已把 socket 設成非阻塞，送出緩衝滿時回 WSAEWOULDBLOCK
+    return send(send_info);
+  }
+
   class qos_t: public deinit_t {
   public:
     qos_t(QOS_FLOWID flow_id):

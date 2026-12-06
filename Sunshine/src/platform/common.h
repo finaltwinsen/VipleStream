@@ -949,6 +949,13 @@ namespace platf {
   bool send(send_info_t &send_info);
 
   /**
+   * @brief §AUDIO-NOWAIT（2026-12-06）：同 send()，但送出緩衝滿時不等、直接回 false（照 send() 的規則記限頻的失敗 log）。
+   *        即時資料（音訊）用：送不出去就丟，不要讓送出執行緒卡住。
+   *        Windows 的 WSASendMsg 沒有逐次不等的旗標，呼叫端要先把 socket 設成非阻塞（設了之後兩者行為相同）。
+   */
+  bool send_nowait(send_info_t &send_info);
+
+  /**
    * @brief §PERF-1113-R2（A13）：platf::send 失敗 warning 的彙總，每條送出執行緒各一份（thread_local）。
    *        路徑斷掉時每一包都失敗、每包一行，實測每秒約 1.6 萬行。規則：某個錯誤碼第一次出現照原格式印，
    *        之後同一個碼每秒最多一行（帶這段期間又失敗幾次），最後一次失敗過了一秒之後第一次送成功時印一行恢復。

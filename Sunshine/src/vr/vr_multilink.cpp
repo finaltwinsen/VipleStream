@@ -12,6 +12,7 @@
 #include <boost/asio.hpp>
 
 // local includes
+#include "src/audio_tx_guard.h"
 #include "src/logging.h"
 #include "src/platform/common.h"
 #include "vr_multilink.h"
@@ -28,6 +29,11 @@ namespace vr::multilink {
     constexpr int64_t kAliveNs = 2'000'000'000;  // 最近 2 s 內收過 CONFIRMED 的 PING 才算可用
     constexpr size_t kQueueMaxBytes = 1 << 20;  // 每條連線的影像佇列上限（200 Mbps 時約 3～4 幀），超過丟最舊的
     constexpr int kSockSndBuf = 256 * 1024;  // 小一點：鏈路送不動時要儘快在 send 看到 would_block
+    // §AUDIO-TX-GUARD（2026-12-06）：音訊 socket 另用小的送出緩衝。音訊是即時資料，晚到幾百 ms 就沒用了；256 KB 在出口被掐住時
+    // 會塞進好幾秒的舊封包（實測限速解除後舊封包 35 秒才放出）。64 KB＝立體聲約 0.5 秒、7.1 高音質約 0.15 秒
+    constexpr int kAudioSockSndBuf = 64 * 1024;
+    // §AUDIO-HOLD：寬限期內音訊改送「最近這麼久內收過 PING」的連線（和 bcast_guard::k_ping_recent_ms 同一個窗；PING 每 250 ms 一個）
+    constexpr int64_t kAudioHoldPingNs = 1'000'000'000;
     constexpr auto kBlockRetry = 300us;
     constexpr auto kAutoHoldMax = 8000ms;  // automatic：退回探測後的最短探測時間（2 s 起加倍）封頂在這裡
     constexpr int64_t kProbeNoBatchNs = 2'000'000'000;  // 這麼久都沒有夠大的批次可以量（位元率太低）：直接開始送
@@ -164,6 +170,12 @@ namespace vr::multilink {
     // 累計統計
     std::atomic<uint64_t> tx_pkts {0}, tx_bytes {0}, drop_age {0}, drop_block {0}, drop_full {0}, drop_muted {0}, drop_policy {0}, drop_fault {0}, tx_err {0};
     std::atomic<uint64_t> audio_pkts {0}, audio_drop {0};
+    // §AUDIO-TX-GUARD（2026-12-06）：音訊送出失敗的追蹤（只在音訊執行緒存取）與只重建音訊 socket 的自救
+    audio_tx_guard::link_fail_t audio_fail;
+    std::atomic<bool> audio_rebuilding {false};  ///< 重建已排進 io 執行緒、還沒做完（音訊執行緒設、io 執行緒清）
+    std::atomic<uint32_t> audio_gen {0};  ///< 音訊接收鏈的世代：只重建音訊 socket 時加一（共用的 rx_gen 不動，影像接收鏈不受影響）
+    udp::endpoint audio_local;  ///< 音訊 socket 綁的本機端點（建立時在公開前寫、重綁時在 io 執行緒寫；之後只有 io 執行緒讀）
+    std::atomic<uint32_t> audio_rebuilds {0};  ///< 音訊 socket 重建成功幾次（整場累計）
     std::atomic<uint64_t> rx_ping {0}, rx_data {0}, rx_dup {0}, rx_bad {0}, trk_first {0};
     std::atomic<uint64_t> rx_ctl {0}, s2c_tx {0}, s2c_drop {0};  // §VR-LINK-CTRL：收到的 0x5507、送出／送不出去的 T_S2C
     std::atomic<uint64_t> mv_tx {0}, mv_drop {0};  // §VR-GAME-MV：這條連線送出／送不出去的 T_MV 分片
@@ -388,21 +400,82 @@ namespace vr::multilink {
       });
     }
 
-    void arm_audio(link_t &L, uint32_t gen, std::shared_ptr<rx_ctx_t<256>> ctx = nullptr) {
+    /// @param agen §AUDIO-TX-GUARD：音訊接收鏈的世代（L.audio_gen）。只重建音訊 socket 時用它作廢舊鏈，不必動共用的 rx_gen
+    void arm_audio(link_t &L, uint32_t gen, uint32_t agen, std::shared_ptr<rx_ctx_t<256>> ctx = nullptr) {
       // 音訊 socket 只會收到 PING（讓 client 端的防火牆狀態維持住），內容不用看
       if (!ctx) {
         ctx = std::make_shared<rx_ctx_t<256>>();
       }
       auto &c = *ctx;
-      L.audio_sock.async_receive_from(asio::buffer(c.buf), c.peer, [this, &L, gen, ctx = std::move(ctx)](const boost::system::error_code &ec, size_t) mutable {
-        if (L.rx_gen.load(std::memory_order_relaxed) != gen) {
+      L.audio_sock.async_receive_from(asio::buffer(c.buf), c.peer, [this, &L, gen, agen, ctx = std::move(ctx)](const boost::system::error_code &ec, size_t) mutable {
+        if (L.rx_gen.load(std::memory_order_relaxed) != gen || L.audio_gen.load(std::memory_order_relaxed) != agen) {
           return;
         }
         if (stop.load(std::memory_order_relaxed) || ec == asio::error::operation_aborted) {
           return;
         }
-        arm_audio(L, gen, std::move(ctx));
+        arm_audio(L, gen, agen, std::move(ctx));
       });
+    }
+
+    /**
+     * §AUDIO-TX-GUARD（2026-12-06）：在 io 執行緒上只重建一條連線的音訊 socket（同一個本機位址與埠，client 不必重新 HELLO）。
+     * 關掉舊的（連同 kernel 裡排著的舊封包）→ 同端點重開 → 非阻塞、小送出緩衝、重掛 QoS → 以新的 audio_gen 重新 arm。
+     * 影像 socket、共用的 rx_gen、連線狀態都不動。gen＝排進來時的 rx_gen：中間被熱加入重綁過（整條換新）就不做。
+     * 同埠重 bind 失敗（極少見：埠在這一瞬間被別的程式拿走）時這條連線的音訊停在關閉狀態，之後的送出照舊失敗、計數，
+     * 音訊執行緒依退避再要求重建。
+     */
+    void rebuild_audio_sock(link_t &L, uint32_t gen) {
+      struct clear_t {
+        link_t &L;
+        ~clear_t() {
+          L.audio_rebuilding.store(false, std::memory_order_release);
+        }
+      } clear {L};
+      if (stop.load(std::memory_order_relaxed) || L.rx_gen.load(std::memory_order_relaxed) != gen) {
+        return;
+      }
+      const auto begin = clock::now();
+      const udp::endpoint local = L.audio_local;
+      if (local.port() == 0) {
+        return;
+      }
+      boost::system::error_code ec;
+      bool ok = false;
+      {
+        std::lock_guard sk {L.sock_mtx};  // 音訊執行緒的 send_to 也拿這把鎖
+        L.qos_a.reset();  // QoS flow 綁在舊的 native handle 上，先釋放再關
+        boost::system::error_code ign;
+        L.audio_sock.cancel(ign);
+        L.audio_sock.close(ign);
+        L.audio_sock.open(local.protocol(), ec);
+        if (!ec) {
+          L.audio_sock.bind(local, ec);
+        }
+        if (!ec) {
+          L.audio_sock.non_blocking(true, ec);
+        }
+        if (!ec) {
+          L.audio_sock.set_option(asio::socket_base::send_buffer_size {kAudioSockSndBuf}, ign);
+          if (opt.audio_qos) {
+            boost::asio::ip::address a = L.client_audio.address();
+            L.qos_a = platf::enable_socket_qos((uintptr_t) L.audio_sock.native_handle(), a, L.client_audio.port(), platf::qos_data_type_e::audio, true);
+          }
+          ok = true;
+        } else {
+          L.audio_sock.close(ign);
+        }
+      }
+      if (!ok) {
+        BOOST_LOG(warning) << "[VIPLE-AUDIO-TX] link " << (int) L.id << " audio socket rebuild failed on " << local.address().to_string() << ":"
+                           << local.port() << ": " << ec.message() << " (audio on this link stays down until the next attempt)";
+        return;
+      }
+      const uint32_t agen = L.audio_gen.fetch_add(1, std::memory_order_acq_rel) + 1;
+      arm_audio(L, gen, agen);
+      L.audio_rebuilds.fetch_add(1, std::memory_order_relaxed);
+      BOOST_LOG(info) << "[VIPLE-AUDIO-TX] link " << (int) L.id << " audio socket rebuilt on " << local.address().to_string() << ":" << local.port()
+                      << " rebuildMs=" << std::format("{:.1f}", std::chrono::duration<double, std::milli>(clock::now() - begin).count());
     }
 
     /**
@@ -430,8 +503,9 @@ namespace vr::multilink {
           s->bind(udp::endpoint {local, 0});
           s->non_blocking(true);
           boost::system::error_code sec;
-          s->set_option(asio::socket_base::send_buffer_size {kSockSndBuf}, sec);
+          s->set_option(asio::socket_base::send_buffer_size {s == &L.audio_sock ? kAudioSockSndBuf : kSockSndBuf}, sec);
         }
+        L.audio_local = L.audio_sock.local_endpoint();
         L.client_video = udp::endpoint {to_v4(h.client_addr), h.client_video_port};
         L.client_audio = udp::endpoint {to_v4(h.client_addr), h.client_audio_port};
         L.rx_peer_v = {};
@@ -478,7 +552,7 @@ namespace vr::multilink {
         L.rq_pending.store(false, std::memory_order_relaxed);
       }
       arm_video(L, gen);
-      arm_audio(L, gen);
+      arm_audio(L, gen, L.audio_gen.load(std::memory_order_relaxed));
       return true;
     }
 
@@ -1350,10 +1424,11 @@ namespace vr::multilink {
           s->bind(udp::endpoint {local, 0});
           s->non_blocking(true);
           boost::system::error_code ec;
-          s->set_option(asio::socket_base::send_buffer_size {kSockSndBuf}, ec);
+          s->set_option(asio::socket_base::send_buffer_size {s == &L->audio_sock ? kAudioSockSndBuf : kSockSndBuf}, ec);
         }
         L->server_video_port = L->video_sock.local_endpoint().port();
         L->server_audio_port = L->audio_sock.local_endpoint().port();
+        L->audio_local = L->audio_sock.local_endpoint();
 
         r.status = VIPLE_VR_LINK_READY_OK;
         r.server_video_port = L->server_video_port;
@@ -1379,7 +1454,7 @@ namespace vr::multilink {
         const uint32_t gen = p->rx_gen.load(std::memory_order_relaxed);
         asio::post(m.io, [&m, p, gen] {
           m.arm_video(*p, gen);
-          m.arm_audio(*p, gen);
+          m.arm_audio(*p, gen, p->audio_gen.load(std::memory_order_relaxed));
         });
 
         BOOST_LOG(info) << "[VIPLE-VR-LINK] link " << (int) h.id << " created: server " << local.to_string() << " video:" << p->server_video_port
@@ -2050,7 +2125,7 @@ namespace vr::multilink {
     return s;
   }
 
-  void hub_t::send_audio(const uint8_t *hdr, size_t hdr_len, const uint8_t *payload, size_t payload_len) {
+  void hub_t::send_audio(const uint8_t *hdr, size_t hdr_len, const uint8_t *payload, size_t payload_len, bool recent_ping_only) {
     auto &m = *impl_;
     if (m.stop.load(std::memory_order_relaxed)) {
       return;
@@ -2061,7 +2136,16 @@ namespace vr::multilink {
     const std::array<asio::const_buffer, 2> bufs {asio::buffer(hdr, hdr_len), asio::buffer(payload, payload_len)};
     for (int i = 0; i < n; ++i) {
       auto &L = *m.links[i];
-      if (!m.alive(L, now_ns) || m.opt.fault.blocked(L.id, now_ns / 1'000'000)) {
+      if (recent_ping_only) {
+        // §AUDIO-HOLD：寬限期內不看 alive（PONG 卡在出口時 CONFIRMED 會晚到），只要 client 的 PING 最近還從這條進來
+        const int64_t t = L.last_ping_ns.load(std::memory_order_relaxed);
+        if (t == 0 || now_ns - t >= kAudioHoldPingNs) {
+          continue;
+        }
+      } else if (!m.alive(L, now_ns)) {
+        continue;
+      }
+      if (m.opt.fault.blocked(L.id, now_ns / 1'000'000)) {
         continue;
       }
       boost::system::error_code ec;
@@ -2070,6 +2154,36 @@ namespace vr::multilink {
         L.audio_sock.send_to(bufs, L.client_audio, 0, ec);
       }
       (ec ? L.audio_drop : L.audio_pkts).fetch_add(1, std::memory_order_relaxed);
+
+      // §AUDIO-TX-GUARD（2026-12-06）：記錯誤碼；音訊 socket 一直送不出去、同一條連線的影像卻送得出去時，只重建音訊 socket
+      if (!ec) {
+        if (L.audio_fail.failing()) {
+          const auto r = L.audio_fail.on_ok(now);
+          BOOST_LOG(info) << "[VIPLE-AUDIO-TX] link " << (int) L.id << " audio sending again after " << r.fail_ms << " ms: " << r.fails
+                          << " packet(s) dropped (wouldBlock=" << r.would_block << "), socket rebuilds=" << r.rebuilds;
+        }
+        continue;
+      }
+      const bool wb = ec == asio::error::would_block || ec == asio::error::try_again;
+      const auto r = L.audio_fail.on_fail(wb, L.tx_pkts.load(std::memory_order_relaxed), now);
+      if (r.log_first) {
+        BOOST_LOG(warning) << "[VIPLE-AUDIO-TX] link " << (int) L.id << " audio send failing: ec=" << ec.value() << " (" << ec.message() << ")";
+      } else if (r.log_still) {
+        BOOST_LOG(warning) << "[VIPLE-AUDIO-TX] link " << (int) L.id << " audio send still failing for " << r.fail_ms << " ms: " << r.fails
+                           << " packet(s) (wouldBlock=" << r.would_block << ") last ec=" << ec.value() << " (" << ec.message()
+                           << "), socket rebuilds=" << r.rebuilds;
+      }
+      if (r.want_rebuild) {
+        bool expect = false;
+        if (L.audio_rebuilding.compare_exchange_strong(expect, true, std::memory_order_acq_rel)) {
+          const uint32_t gen = L.rx_gen.load(std::memory_order_acquire);
+          BOOST_LOG(info) << "[VIPLE-AUDIO-TX] link " << (int) L.id << " audio send failing for " << r.fail_ms
+                          << " ms while video on this link is still going out: rebuilding the audio socket (same port, attempt " << r.rebuilds << ")";
+          asio::post(m.io, [&m, &L, gen] {
+            m.rebuild_audio_sock(L, gen);
+          });
+        }
+      }
     }
   }
 

@@ -384,7 +384,17 @@ namespace platf {
     return false;
   }
 
+  static bool send_msg(send_info_t &send_info, bool wait);
+
   bool send(send_info_t &send_info) {
+    return send_msg(send_info, true);
+  }
+
+  bool send_nowait(send_info_t &send_info) {
+    return send_msg(send_info, false);  // §AUDIO-NOWAIT
+  }
+
+  static bool send_msg(send_info_t &send_info, bool wait) {
     auto sockfd = (int) send_info.native_socket;
     struct msghdr msg = {};
 
@@ -460,8 +470,8 @@ namespace platf {
 
     auto bytes_sent = sendmsg(sockfd, &msg, 0);
 
-    // If there's no send buffer space, wait for some to be available
-    while (bytes_sent < 0 && errno == EAGAIN) {
+    // If there's no send buffer space, wait for some to be available (send_nowait: don't wait)
+    while (wait && bytes_sent < 0 && errno == EAGAIN) {
       struct pollfd pfd;
 
       pfd.fd = sockfd;
@@ -477,7 +487,21 @@ namespace platf {
     }
 
     if (bytes_sent < 0) {
-      BOOST_LOG(warning) << "sendmsg() failed: "sv << errno;
+      const int err = errno;
+      // §AUDIO-NOWAIT：send_nowait 在送出緩衝滿時每一包都會走到這裡（音訊約每秒 300 包），
+      // 照 Linux／Windows 的 §PERF-1113-R2 規則限頻：每個錯誤碼每秒最多一行
+      static thread_local send_fail_log_t send_fail_log;
+      std::uint32_t repeated = 0;
+      switch (send_fail_log.on_fail(err, repeated)) {
+        case send_fail_log_t::action_e::first:
+          BOOST_LOG(warning) << "sendmsg() failed: "sv << err;
+          break;
+        case send_fail_log_t::action_e::repeated:
+          BOOST_LOG(warning) << "sendmsg() failed: "sv << err << " (repeated "sv << repeated << " times since the last line)"sv;
+          break;
+        case send_fail_log_t::action_e::none:
+          break;
+      }
       return false;
     }
 

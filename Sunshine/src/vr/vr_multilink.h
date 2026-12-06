@@ -175,7 +175,9 @@ namespace vr::multilink {
     std::string take_repair_line(uint32_t *requests = nullptr);
 
     /// 音訊執行緒：在每條可用連線送一份
-    void send_audio(const uint8_t *hdr, size_t hdr_len, const uint8_t *payload, size_t payload_len);
+    /// @param recent_ping_only §AUDIO-HOLD（2026-12-06）：true＝多連線暫時不可用的寬限期內，改送「最近 1 秒收過 client PING」
+    ///        的連線（不看 alive；一條都沒有就不送）。只在音訊執行緒呼叫。送出一律非阻塞；持續失敗時見 §AUDIO-TX-GUARD
+    void send_audio(const uint8_t *hdr, size_t hdr_len, const uint8_t *payload, size_t payload_len, bool recent_ping_only = false);
 
     /// ENet 那一份追蹤先到（統計用；可在任何執行緒呼叫）
     void note_enet_tracking_first() {

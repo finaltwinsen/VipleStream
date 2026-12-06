@@ -3229,3 +3229,31 @@ client:
 
 - `[VIPLE-CTRL-STALE] control connection lagging: links answer (quiet <ms> ms) but the ENet RTT has been <ms> ms for <ms> ms - the host has likely dropped it; reconnecting the control connection now`：
   多連線場次、沒有 QUIC，連線的 PONG 都在 2 秒內、ENet 的 RTT 卻在 5 秒以上連續 8 秒＝host 已經丟掉這條控制連線（host 端會印 `control ping timeout suppressed - a link is still alive`），client 的 ENet 只被遲到的舊 ACK 撐著。主動重連，host 的 §CTRL-TAKEOVER 讓新連線接手；和 §CTRL-STALE-ENET 共用「兩次之間至少 15 秒」。2.0.442 實機 B6s：沒有這條時控制連線 37 秒不通。
+
+### 2026-12-06：§AUDIO-HOLD／§AUDIO-NOWAIT／§AUDIO-TX-GUARD（host 端，出口限速解除後音訊長時間沒聲音）
+
+背景：平面多連線、本機出口限速 0.1 Mbps 約 10 秒。(1) 限速期間多連線判不可用時，音訊退回**阻塞**的單一 socket，音訊執行緒卡在一次送出裡
+40 秒以上（v443：同窗 `audio=0/0`、影像照送）；(2) 多連線的音訊 socket 在限速解除後連續失敗約 30 秒（p18b：`audio=0/3020`、同連線影像 `err=0`），
+限速時排進去的舊封包 35 秒後才放出，原本不記錯誤碼、不自救。規則在 `Sunshine/src/audio_tx_guard.h`（單元測試 `tests/unit/test_audio_tx_guard.cpp`）；
+寬限期沿用 `bcast_guard.h` 的 `links_hold_t`（音訊自己一份狀態）。
+```
+[VIPLE-AUDIO-HOLD] multi-link not usable (client PINGs still arriving|not arriving): audio goes only to links with a recent PING instead of the single path (up to 10000|1000 ms)
+[VIPLE-AUDIO-HOLD] multi-link usable again after <ms> ms, <n> audio packet(s) were sent only to links with a recent PING
+[VIPLE-AUDIO-HOLD] multi-link still not usable (client PINGs still arriving|not arriving): audio falls back to the single path        (warning)
+[VIPLE-AUDIO-TX] link <id> audio send failing: ec=<code> (<message>)        (warning)
+[VIPLE-AUDIO-TX] link <id> audio send still failing for <ms> ms: <n> packet(s) (wouldBlock=<n>) last ec=<code> (<message>), socket rebuilds=<n>        (warning)
+[VIPLE-AUDIO-TX] link <id> audio send failing for <ms> ms while video on this link is still going out: rebuilding the audio socket (same port, attempt <n>)
+[VIPLE-AUDIO-TX] link <id> audio socket rebuilt on <addr>:<port> rebuildMs=<ms>
+[VIPLE-AUDIO-TX] link <id> audio socket rebuild failed on <addr>:<port>: <message> (audio on this link stays down until the next attempt)        (warning)
+[VIPLE-AUDIO-TX] link <id> audio sending again after <ms> ms: <n> packet(s) dropped (wouldBlock=<n>), socket rebuilds=<n>
+```
+- `AUDIO-HOLD`：只有平面多連線場次、而且多連線這一場可用過才會出現（判斷同 `BCAST-HOLD`，兩者各自計時，通常前後幾毫秒一起出現）。寬限期內音訊不走單一路徑，
+  改送「最近 1 秒收過 client PING」的連線（非阻塞，一條都沒有就不送）；`<n>` 是這段期間這樣處理的音訊資料封包數（不含 FEC）。VR 場次不變。
+- §AUDIO-NOWAIT（沒有新 log）：單一路徑的音訊 socket 改非阻塞、送出緩衝 64 KB；送不出去就丟，失敗照原本的 `WSASendMsg() failed: 10035`／`sendmsg() failed: 11`
+  （每個錯誤碼每秒最多一行）。一般（非多連線）場次在本機出口反壓時由「音訊延遲越積越多」變成「丟音訊封包」。
+- `AUDIO-TX`：多連線每條連線各自追蹤。第一次失敗印錯誤碼（10035／11＝送出緩衝滿），持續失敗每 5 秒一行，恢復時一行。
+  連續失敗 ≥1 秒、而且這段期間同一條連線的影像有送出去，就在接收執行緒上只重建這條連線的音訊 socket（同位址同埠，client 不必重新 HELLO；
+  影像 socket 與接收鏈不動）；沒用就 5、10、20、30 秒退避，送成功一次就歸零。多連線音訊 socket 的送出緩衝同時由 256 KB 降為 64 KB。
+  `AUDIO-TX` 與 64 KB **VR 場次也適用**（hub 共用）：正常負載下不會塞滿 64 KB（立體聲約 0.5 秒），只在出口反壓時由「排隊數秒」改成「丟」；
+  重建只在連續失敗 ≥1 秒且同連線影像有送出時發生。macOS 的 `sendmsg() failed` 同時改成同樣的每秒限頻（以前送不出去時每包一行）。
+- 10 秒統計行的 `audio=x/y` 不變（送出成功／失敗）。驗法：限速解除後下一個完整行的失敗數 < 5%，不應再出現 `audio=0/0` 而影像 `tx>0` 的窗。

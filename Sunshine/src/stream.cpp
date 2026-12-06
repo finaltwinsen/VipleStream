@@ -840,6 +840,9 @@ namespace stream {
       // 一直是 0；背景執行緒稍後從 client 的 UDP ping 學到的 port 放這裡，QUIC 中途消失、
       // 退回 UDP 時才送得到（以前整場送往 port 0）。
       std::atomic<uint16_t> learnedPort {0};
+      // §AUDIO-HOLD（2026-12-06）：只在 audioBroadcastThread 存取（規則同影像的 §BCAST-GUARD，bcast_guard.h）。
+      // 平面多連線短暫不可用時不退回單一路徑，改送最近有 PING 的連線
+      bcast_guard::links_hold_t linksHold;
 #ifdef VIPLE_MPQUIC
       // §AUDIO-QUIC-CACHE (ultrareview #7)：getSession 的結果快取 100 ms（只有音訊廣播
       // 執行緒讀寫）。以前每個音訊封包（~200/s）都去拿 listener 的 session map 鎖。
@@ -7966,6 +7969,32 @@ namespace stream {
         auto *const vr_links = (!use_quic_audio && !use_tunnel) ? vr_links_keep.get() : nullptr;
         const bool use_links = vr_links && vr_links->active();
 
+        // §AUDIO-HOLD（2026-12-06）：平面多連線場次，比照影像的 §BCAST-GUARD。多連線曾經可用、現在短暫不可用（本機出口被掐住時
+        // PONG 晚到，2 s 就判不可用）時，不退回單一路徑（v443 實測：限速期間退回去，音訊執行緒卡在那個 socket 40 秒以上），
+        // 改送「最近 1 秒收過 client PING」的連線（非阻塞，一條都沒有就不送）。超過寬限期（PING 還在進來 10 s、沒有 1 s）
+        // 才退回單一路徑。VR 場次行為不變
+        bool hold_links = false;
+        if (vr_links && session->flatMl && !session->vr) {
+          const auto holdNow = std::chrono::steady_clock::now();
+          const bool pingsArriving = !use_links && vr_links->any_ping_within(::bcast_guard::k_ping_recent_ms);
+          const auto hs = session->audio.linksHold.step(use_links, pingsArriving, holdNow);
+          if (hs.hold_start) {
+            BOOST_LOG(info) << "[VIPLE-AUDIO-HOLD] multi-link not usable (client PINGs "
+                            << (pingsArriving ? "still arriving" : "not arriving")
+                            << "): audio goes only to links with a recent PING instead of the single path (up to "
+                            << (pingsArriving ? ::bcast_guard::k_links_grace : ::bcast_guard::k_links_grace_silent).count() << " ms)";
+          }
+          if (hs.fallback_start) {
+            BOOST_LOG(warning) << "[VIPLE-AUDIO-HOLD] multi-link still not usable (client PINGs "
+                               << (pingsArriving ? "still arriving" : "not arriving") << "): audio falls back to the single path";
+          }
+          if (hs.hold_end) {
+            BOOST_LOG(info) << "[VIPLE-AUDIO-HOLD] multi-link usable again after " << hs.inactive_ms << " ms, "
+                            << hs.dropped << " audio packet(s) were sent only to links with a recent PING";
+          }
+          hold_links = hs.route == ::bcast_guard::route_e::drop;
+        }
+
 #ifdef VIPLE_MPQUIC
         if (use_quic_audio) {
           audioScratch.resize(sizeof(audio_packet) + bytes);
@@ -7989,9 +8018,9 @@ namespace stream {
             tunnel_keep->send(server_audio_port, audio_port,
                               audioScratch.data(), audioScratch.size());
           }
-        } else if (use_links) {
+        } else if (use_links || hold_links) {
           vr_links->send_audio((const uint8_t *) &audio_packet, sizeof(audio_packet),
-                               (const uint8_t *) shards_p[sequenceNumber % RTPA_DATA_SHARDS], (size_t) bytes);
+                               (const uint8_t *) shards_p[sequenceNumber % RTPA_DATA_SHARDS], (size_t) bytes, hold_links);
         } else {
           auto send_info = platf::send_info_t {
             (const char *) &audio_packet,
@@ -8004,7 +8033,8 @@ namespace stream {
             session->localAddress,
           };
           if (audio_port != 0) {
-            platf::send(send_info);
+            // §AUDIO-NOWAIT（2026-12-06）：送出緩衝滿就丟這一包，不等（音訊是即時資料，等到的也是舊的）
+            platf::send_nowait(send_info);
           }
         }
 
@@ -8045,9 +8075,9 @@ namespace stream {
                 tunnel_keep->send(server_audio_port, audio_port,
                                   audioScratch.data(), audioScratch.size());
               }
-            } else if (use_links) {
+            } else if (use_links || hold_links) {
               vr_links->send_audio((const uint8_t *) &fec_packet, sizeof(fec_packet),
-                                   (const uint8_t *) shards_p[RTPA_DATA_SHARDS + x], (size_t) bytes);
+                                   (const uint8_t *) shards_p[RTPA_DATA_SHARDS + x], (size_t) bytes, hold_links);
             } else {
               auto send_info = platf::send_info_t {
                 (const char *) &fec_packet,
@@ -8060,7 +8090,7 @@ namespace stream {
                 session->localAddress,
               };
               if (audio_port != 0) {
-                platf::send(send_info);
+                platf::send_nowait(send_info);  // §AUDIO-NOWAIT
               }
             }
             BOOST_LOG(verbose) << "Audio FEC ["sv << (sequenceNumber & ~(RTPA_DATA_SHARDS - 1)) << ' ' << x << "] ::  send..."sv;
@@ -8129,6 +8159,21 @@ namespace stream {
       BOOST_LOG(fatal) << "Couldn't bind Audio server to port ["sv << audio_port << "]: "sv << util::error_message_utf8(ec);
 
       return -1;
+    }
+
+    // §AUDIO-NOWAIT（2026-12-06）：音訊的單一路徑送出不可以阻塞。原本是阻塞 socket、系統預設送出緩衝：本機出口被掐住時
+    // 音訊執行緒卡在一次送出裡 40 秒以上，限速解除後還在放舊封包（v443 實測）。改成非阻塞（Windows 的 WSASendMsg 靠這個；
+    // Linux／macOS 另由 platf::send_nowait 不等 POLLOUT）＋小的送出緩衝（64 KB：立體聲約 0.5 秒），送不出去就丟。
+    // 接收是 async_receive_from，不受非阻塞模式影響
+    ctx.audio_sock.non_blocking(true, ec);
+    if (ec) {
+      BOOST_LOG(warning) << "Couldn't make the Audio socket non-blocking: "sv << util::error_message_utf8(ec);
+      ec.clear();
+    }
+    ctx.audio_sock.set_option(boost::asio::socket_base::send_buffer_size(64 * 1024), ec);
+    if (ec) {
+      BOOST_LOG(warning) << "Failed to set Audio socket send buffer size (SO_SNDBUF): "sv << util::error_message_utf8(ec);
+      ec.clear();
     }
 
     ctx.message_queue_queue = std::make_shared<message_queue_queue_t::element_type>(30);

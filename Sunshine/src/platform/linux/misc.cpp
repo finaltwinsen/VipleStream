@@ -922,7 +922,17 @@ namespace platf {
   // 影像與音訊的錯誤碼混在一起就看不出是哪一條在失敗
   static thread_local send_fail_log_t send_fail_log;
 
+  static bool send_msg(send_info_t &send_info, bool wait);
+
   bool send(send_info_t &send_info) {
+    return send_msg(send_info, true);
+  }
+
+  bool send_nowait(send_info_t &send_info) {
+    return send_msg(send_info, false);  // §AUDIO-NOWAIT
+  }
+
+  static bool send_msg(send_info_t &send_info, bool wait) {
     auto sockfd = (int) send_info.native_socket;
     struct msghdr msg = {};
 
@@ -1016,8 +1026,8 @@ namespace platf {
 
     auto bytes_sent = sendmsg(sockfd, &msg, 0);
 
-    // If there's no send buffer space, wait for some to be available
-    while (bytes_sent < 0 && errno == EAGAIN) {
+    // If there's no send buffer space, wait for some to be available（send_nowait：不等，照失敗處理）
+    while (wait && bytes_sent < 0 && errno == EAGAIN) {
       struct pollfd pfd;
 
       pfd.fd = sockfd;
