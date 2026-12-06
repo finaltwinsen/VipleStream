@@ -19,7 +19,7 @@ set(VIPLE_XR_RUNTIME_B "" CACHE STRING "備援 OpenXR runtime JSON。空的就�
 add_custom_command(
   OUTPUT ${VIPLE_VR_PTX}
   COMMAND clang -O2 -x cuda --cuda-device-only -nocudainc -nocudalib --cuda-gpu-arch=sm_75 -S -o ${VIPLE_VR_PTX} ${SUNSHINE_ROOT}/src/platform/linux/vr_bgra_to_nv12.cu
-  DEPENDS ${SUNSHINE_ROOT}/src/platform/linux/vr_bgra_to_nv12.cu
+  DEPENDS ${SUNSHINE_ROOT}/src/platform/linux/vr_bgra_to_nv12.cu ${SUNSHINE_ROOT}/src/platform/linux/vr_nv12_color.h
   VERBATIM
 )
 add_custom_target(viple_vr_ptx DEPENDS ${VIPLE_VR_PTX})
@@ -41,6 +41,7 @@ add_executable(viple_linux_vr_tests
   test_slots.cpp
   test_nvenc_params.cpp
   test_dual.cpp
+  test_color_range.cpp
 )
 target_include_directories(viple_linux_vr_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../../tools/linux_vr/runtime)
 target_compile_options(viple_linux_vr_tests PRIVATE -Wall -Wextra -Wno-unused-parameter)

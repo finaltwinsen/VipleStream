@@ -209,6 +209,20 @@ namespace platf::linux_vr {
       hevc.outputBitDepth = NV_ENC_BIT_DEPTH_8;
       hevc.inputBitDepth = NV_ENC_BIT_DEPTH_8;
 
+      // §VR-COLOR-RANGE：照 Windows nvenc_base 的 fill_h264_hevc_vui 寫 video_signal_type 與 chroma 位置。
+      // reconfigure_bitrate 用 open() 留下的 stored_cfg，這段不會在改碼率時掉。
+      NV_ENC_CONFIG_HEVC_VUI_PARAMETERS &vui = hevc.hevcVUIParameters;
+      vui.videoSignalTypePresentFlag = params.video_signal_type_present ? 1u : 0u;
+      vui.videoFormat = static_cast<decltype(vui.videoFormat)>(params.video_format);
+      vui.videoFullRangeFlag = params.full_range ? 1u : 0u;
+      vui.colourDescriptionPresentFlag = params.colour_description_present ? 1u : 0u;
+      vui.colourPrimaries = static_cast<decltype(vui.colourPrimaries)>(params.colour_primaries);
+      vui.transferCharacteristics = static_cast<decltype(vui.transferCharacteristics)>(params.transfer_characteristics);
+      vui.colourMatrix = static_cast<decltype(vui.colourMatrix)>(params.colour_matrix);
+      vui.chromaSampleLocationFlag = 1;
+      vui.chromaSampleLocationTop = 0;
+      vui.chromaSampleLocationBot = 0;
+
       ip.version = NV_ENC_INITIALIZE_PARAMS_VER;
       ip.encodeGUID = NV_ENC_CODEC_HEVC_GUID;
       ip.presetGUID = NV_ENC_PRESET_P1_GUID;
@@ -277,6 +291,13 @@ namespace platf::linux_vr {
     params.num_ref_l0 = 1;
     params.rate_control_mode = kRateControlCbr;
     params.enable_ptd = true;
+    params.video_signal_type_present = true;
+    params.video_format = kVuiVideoFormatUnspecified;
+    params.full_range = request.full_range;
+    params.colour_description_present = true;
+    params.colour_primaries = kVuiBt709;
+    params.transfer_characteristics = kVuiBt709;
+    params.colour_matrix = kVuiBt709;
 
     if (request.vr_intra_refresh) {
       uint32_t cnt = request.intra_refresh_cnt == 0 ? 8u : request.intra_refresh_cnt;
@@ -374,7 +395,8 @@ namespace platf::linux_vr {
     CUstream stream = nullptr;
     CUmodule module = nullptr;
     CUfunction kernel = nullptr;
-    CUfunction kernel_rect = nullptr;  ///< §VR-DUAL-EYE：bgra_to_nv12_rect，第一次用到才取
+    CUfunction kernel_rect = nullptr;  ///< §VR-DUAL-EYE：bgra_to_nv12_rect（有 _v2 時取 _v2），第一次用到才取
+    bool kernel_v2 = false;  ///< §VR-COLOR-RANGE：kernel 是 bgra_to_nv12_v2（多一個 full 參數）
     uint32_t rect_x = 0;
     uint32_t rect_w = 0;  ///< 0＝整張
     std::string ptx;
@@ -428,7 +450,7 @@ namespace platf::linux_vr {
       if (cu.cuMemsetD2D8Async == nullptr || nv12 == 0 || stream == nullptr || params.width == 0 || params.height < 2) {
         return false;
       }
-      const CUresult y = cu.cuMemsetD2D8Async(nv12, pitch, 16, params.width, params.height, stream);
+      const CUresult y = cu.cuMemsetD2D8Async(nv12, pitch, params.full_range ? 0 : 16, params.width, params.height, stream);
       const CUresult uv = cu.cuMemsetD2D8Async(nv12 + pitch * params.height, pitch, 128, params.width, params.height / 2, stream);
       const uint32_t bar_w = std::max(8u, params.width / 24u);
       const uint32_t max_x = params.width > bar_w ? params.width - bar_w : 0;
@@ -647,8 +669,20 @@ namespace platf::linux_vr {
     if (cu.cuModuleLoadData(&impl_->module, impl_->ptx.data()) != CUDA_SUCCESS) {
       return fail("cuModuleLoadData failed");
     }
-    if (cu.cuModuleGetFunction(&impl_->kernel, impl_->module, "bgra_to_nv12") != CUDA_SUCCESS) {
-      return fail("PTX has no bgra_to_nv12");
+    // §VR-COLOR-RANGE：新的 PTX 有 _v2（照 full 參數輸出）。舊的 PTX 只有固定 limited 的入口，
+    // 這時範圍退回 limited，VUI 照實寫，畫面不會因為標示跟內容不一致而發灰或過黑。
+    if (cu.cuModuleGetFunction(&impl_->kernel, impl_->module, "bgra_to_nv12_v2") == CUDA_SUCCESS) {
+      impl_->kernel_v2 = true;
+    } else {
+      impl_->kernel = nullptr;
+      impl_->kernel_v2 = false;
+      if (cu.cuModuleGetFunction(&impl_->kernel, impl_->module, "bgra_to_nv12") != CUDA_SUCCESS) {
+        return fail("PTX has no bgra_to_nv12");
+      }
+      if (impl_->params.full_range) {
+        BOOST_LOG(warning) << "[VIPLE-VR-COLOR] PTX has no bgra_to_nv12_v2 (old PTX); full range requested but encoding limited";
+        impl_->params.full_range = false;
+      }
     }
     if (cu.cuStreamCreate(&impl_->stream, CU_STREAM_NON_BLOCKING) != CUDA_SUCCESS) {
       return fail("cuStreamCreate failed");
@@ -781,6 +815,11 @@ namespace platf::linux_vr {
                     << " cnt=" << impl_->params.intra_refresh_cnt
                     << " period=" << impl_->params.intra_refresh_period
                     << " singleSlice=" << (impl_->params.single_slice_intra_refresh ? 1 : 0);
+    BOOST_LOG(info) << "[VIPLE-VR-COLOR] device=" << request.cuda_device
+                    << " range=" << (impl_->params.full_range ? "full" : "limited")
+                    << " requested=" << (request.full_range ? "full" : "limited")
+                    << " matrix=bt709 vui=" << (impl_->params.video_signal_type_present ? 1 : 0)
+                    << " ptx=" << (impl_->kernel_v2 ? "v2" : "legacy");
     return true;
   }
 
@@ -937,7 +976,7 @@ namespace platf::linux_vr {
       if (!impl_->push()) {
         return false;
       }
-      const CUresult found = cuda_api().cuModuleGetFunction(&impl_->kernel_rect, impl_->module, "bgra_to_nv12_rect");
+      const CUresult found = cuda_api().cuModuleGetFunction(&impl_->kernel_rect, impl_->module, impl_->kernel_v2 ? "bgra_to_nv12_rect_v2" : "bgra_to_nv12_rect");
       impl_->pop();
       if (found != CUDA_SUCCESS) {
         impl_->kernel_rect = nullptr;
@@ -995,11 +1034,13 @@ namespace platf::linux_vr {
     int src_width = static_cast<int>(impl_->src_width > 0 ? impl_->src_width : impl_->params.width);
     int src_height = static_cast<int>(impl_->src_height > 0 ? impl_->src_height : impl_->params.height);
     int bgr = impl_->source_bgr ? 1 : 0;
-    void *args[] = {&surf, &y_plane, &uv_plane, &pitch, &width, &height, &src_width, &src_height, &bgr};
+    // §VR-COLOR-RANGE：_v2 入口多最後一個 full；舊入口只讀它宣告的參數個數，多放的這一格不會被讀到
+    int full = impl_->params.full_range ? 1 : 0;
+    void *args[] = {&surf, &y_plane, &uv_plane, &pitch, &width, &height, &src_width, &src_height, &bgr, &full};
     // §VR-DUAL-EYE：只取橫向一段時走另一個 kernel（多一個起點參數）；沒設範圍時跟以前同一個 kernel、同一組參數
     int rect_x = static_cast<int>(impl_->rect_x);
     int rect_w = static_cast<int>(impl_->rect_w);
-    void *rect_args[] = {&surf, &y_plane, &uv_plane, &pitch, &width, &height, &rect_x, &rect_w, &src_height, &bgr};
+    void *rect_args[] = {&surf, &y_plane, &uv_plane, &pitch, &width, &height, &rect_x, &rect_w, &src_height, &bgr, &full};
     const bool use_rect = impl_->rect_w > 0 && impl_->kernel_rect != nullptr;
     unsigned grid_x = (static_cast<unsigned>(width) / 2u + 15u) / 16u;
     unsigned grid_y = (static_cast<unsigned>(height) / 2u + 15u) / 16u;
@@ -1226,6 +1267,7 @@ namespace platf::linux_vr {
     }
     impl_->kernel = nullptr;
     impl_->kernel_rect = nullptr;
+    impl_->kernel_v2 = false;
     impl_->rect_x = 0;
     impl_->rect_w = 0;
     if (impl_->stream != nullptr && cu.cuStreamDestroy != nullptr) {

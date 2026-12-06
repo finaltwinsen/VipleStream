@@ -186,6 +186,7 @@ if(NOT FREEBSD)
                         -o "${VIPLE_VR_PTX}"
                         "${CMAKE_SOURCE_DIR}/src/platform/linux/vr_bgra_to_nv12.cu"
                 DEPENDS "${CMAKE_SOURCE_DIR}/src/platform/linux/vr_bgra_to_nv12.cu"
+                        "${CMAKE_SOURCE_DIR}/src/platform/linux/vr_nv12_color.h"
                 COMMENT "Compiling VR BGRA to NV12 PTX (sm_75)"
                 VERBATIM)
         add_custom_target(viple_vr_ptx DEPENDS "${VIPLE_VR_PTX}")

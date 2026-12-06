@@ -1,7 +1,9 @@
 // Linux VR：Vulkan 匯出的 RGBA／BGRA surface → pitch-linear NV12。
 // 建置機沒有 nvcc。clang -O2 -x cuda --cuda-device-only 只出 PTX，執行時 cuModuleLoadData。
 // -O2 不能拿掉：沒開最佳化時 device 函式不會內聯，縮小 3840x1920 會從約 0.2 ms 變成約 8 ms。
-// 不能 include CUDA 標頭。色彩是 BT.709 limited（16..235／16..240），跟 Sunshine 的 VR 路徑同一套。
+// 不能 include CUDA 標頭。色彩矩陣是 BT.709。範圍：舊入口（bgra_to_nv12／bgra_to_nv12_rect）固定 limited
+// （16..235／16..240）；§VR-COLOR-RANGE 的 _v2 入口多一個 full 參數，1＝full（0..255，跟 Windows host 的 VR 一樣
+// 照 client 要求的 encoderCscMode），0＝limited。nvenc_cuda.cpp 依實際用到的入口寫 HEVC VUI 的範圍旗標。
 typedef unsigned long long viple_u64;
 typedef unsigned char viple_u8;
 
@@ -22,27 +24,8 @@ __attribute__((device)) static inline void viple_load4(viple_u64 surf, int x, in
                : "l"(surf), "r"(x * 4), "r"(y));
 }
 
-__attribute__((device)) static inline float viple_luma(float r, float g, float b) {
-  return 16.f + (219.f / 255.f) * (0.2126f * r + 0.7152f * g + 0.0722f * b);
-}
-
-__attribute__((device)) static inline float viple_cb(float r, float g, float b) {
-  return 128.f + (224.f / 255.f) * ((-0.114572f) * r + (-0.385428f) * g + 0.5f * b);
-}
-
-__attribute__((device)) static inline float viple_cr(float r, float g, float b) {
-  return 128.f + (224.f / 255.f) * (0.5f * r + (-0.454153f) * g + (-0.045847f) * b);
-}
-
-__attribute__((device)) static inline viple_u8 viple_sat8(float value) {
-  if (value < 0.f) {
-    value = 0.f;
-  }
-  if (value > 255.f) {
-    value = 255.f;
-  }
-  return (viple_u8) (value + 0.5f);
-}
+// viple_luma／viple_cb／viple_cr／viple_sat8 與 CPU 單元測試共用（§VR-COLOR-RANGE）。
+#include "vr_nv12_color.h"
 
 __attribute__((device)) static inline void viple_rgb(unsigned c0, unsigned c1, unsigned c2, int bgr, float &r, float &g, float &b) {
   if (bgr) {
@@ -108,67 +91,9 @@ __attribute__((device)) static inline void viple_sample(viple_u64 surf, float sx
 // 每個 thread 負責輸出的 2x2：四個 Y、一組交錯的 UV。
 // src 與輸出同尺寸時走逐像素讀取。不同時把來源鋪滿輸出（雙線性）。
 // bgr != 0 代表通道 0 是藍（Vulkan B8G8R8A8）。
-extern "C" __attribute__((global)) void bgra_to_nv12(
-  viple_u64 surf,
-  viple_u8 *y_plane,
-  viple_u8 *uv_plane,
-  int pitch,
-  int width,
-  int height,
-  int src_width,
-  int src_height,
-  int bgr
-) {
-  int x = (int) viple_gx() * 2;
-  int y = (int) viple_gy() * 2;
-  if (x >= width || y >= height) {
-    return;
-  }
-  if (src_width <= 0 || src_height <= 0) {
-    src_width = width;
-    src_height = height;
-  }
-
-  float r0, g0, b0, r1, g1, b1, r2, g2, b2, r3, g3, b3;
-  if (src_width == width && src_height == height) {
-    unsigned c00, c01, c02, c10, c11, c12, c20, c21, c22, c30, c31, c32;
-    viple_load4(surf, x, y, c00, c01, c02);
-    viple_load4(surf, x + 1, y, c10, c11, c12);
-    viple_load4(surf, x, y + 1, c20, c21, c22);
-    viple_load4(surf, x + 1, y + 1, c30, c31, c32);
-    viple_rgb(c00, c01, c02, bgr, r0, g0, b0);
-    viple_rgb(c10, c11, c12, bgr, r1, g1, b1);
-    viple_rgb(c20, c21, c22, bgr, r2, g2, b2);
-    viple_rgb(c30, c31, c32, bgr, r3, g3, b3);
-  } else {
-    float x_scale = (float) src_width / (float) width;
-    float y_scale = (float) src_height / (float) height;
-    float sx0 = ((float) x + 0.5f) * x_scale - 0.5f;
-    float sy0 = ((float) y + 0.5f) * y_scale - 0.5f;
-    float sx1 = ((float) (x + 1) + 0.5f) * x_scale - 0.5f;
-    float sy1 = ((float) (y + 1) + 0.5f) * y_scale - 0.5f;
-    viple_sample(surf, sx0, sy0, src_width, src_height, bgr, r0, g0, b0);
-    viple_sample(surf, sx1, sy0, src_width, src_height, bgr, r1, g1, b1);
-    viple_sample(surf, sx0, sy1, src_width, src_height, bgr, r2, g2, b2);
-    viple_sample(surf, sx1, sy1, src_width, src_height, bgr, r3, g3, b3);
-  }
-
-  y_plane[y * pitch + x] = viple_sat8(viple_luma(r0, g0, b0));
-  y_plane[y * pitch + x + 1] = viple_sat8(viple_luma(r1, g1, b1));
-  y_plane[(y + 1) * pitch + x] = viple_sat8(viple_luma(r2, g2, b2));
-  y_plane[(y + 1) * pitch + x + 1] = viple_sat8(viple_luma(r3, g3, b3));
-
-  float r = (r0 + r1 + r2 + r3) * 0.25f;
-  float g = (g0 + g1 + g2 + g3) * 0.25f;
-  float b = (b0 + b1 + b2 + b3) * 0.25f;
-  int uv_row = y / 2;
-  uv_plane[uv_row * pitch + x] = viple_sat8(viple_cb(r, g, b));
-  uv_plane[uv_row * pitch + x + 1] = viple_sat8(viple_cr(r, g, b));
-}
-
-// §VR-DUAL-EYE：跟 bgra_to_nv12 一樣，但只取來源橫向的一段 [src_x, src_x + src_width)（一張並排影像的其中一隻眼）。
-// 高度是整張。另開一個入口而不是改參數，舊的呼叫端與舊的 PTX 不受影響。
-extern "C" __attribute__((global)) void bgra_to_nv12_rect(
+// src_x：只取來源橫向的一段 [src_x, src_x + src_width)（§VR-DUAL-EYE 一隻眼）；整張時是 0。高度是整張。
+// full：見檔頭（§VR-COLOR-RANGE）。四個 global 入口都只是轉呼叫這一個。
+__attribute__((device)) static inline void viple_convert(
   viple_u64 surf,
   viple_u8 *y_plane,
   viple_u8 *uv_plane,
@@ -178,7 +103,8 @@ extern "C" __attribute__((global)) void bgra_to_nv12_rect(
   int src_x,
   int src_width,
   int src_height,
-  int bgr
+  int bgr,
+  int full
 ) {
   int x = (int) viple_gx() * 2;
   int y = (int) viple_gy() * 2;
@@ -214,15 +140,80 @@ extern "C" __attribute__((global)) void bgra_to_nv12_rect(
     viple_sample(surf, sx1, sy1, src_width, src_height, bgr, r3, g3, b3, src_x);
   }
 
-  y_plane[y * pitch + x] = viple_sat8(viple_luma(r0, g0, b0));
-  y_plane[y * pitch + x + 1] = viple_sat8(viple_luma(r1, g1, b1));
-  y_plane[(y + 1) * pitch + x] = viple_sat8(viple_luma(r2, g2, b2));
-  y_plane[(y + 1) * pitch + x + 1] = viple_sat8(viple_luma(r3, g3, b3));
+  y_plane[y * pitch + x] = viple_sat8(viple_luma(r0, g0, b0, full));
+  y_plane[y * pitch + x + 1] = viple_sat8(viple_luma(r1, g1, b1, full));
+  y_plane[(y + 1) * pitch + x] = viple_sat8(viple_luma(r2, g2, b2, full));
+  y_plane[(y + 1) * pitch + x + 1] = viple_sat8(viple_luma(r3, g3, b3, full));
 
   float r = (r0 + r1 + r2 + r3) * 0.25f;
   float g = (g0 + g1 + g2 + g3) * 0.25f;
   float b = (b0 + b1 + b2 + b3) * 0.25f;
   int uv_row = y / 2;
-  uv_plane[uv_row * pitch + x] = viple_sat8(viple_cb(r, g, b));
-  uv_plane[uv_row * pitch + x + 1] = viple_sat8(viple_cr(r, g, b));
+  uv_plane[uv_row * pitch + x] = viple_sat8(viple_cb(r, g, b, full));
+  uv_plane[uv_row * pitch + x + 1] = viple_sat8(viple_cr(r, g, b, full));
+}
+
+// 舊入口：整張、固定 limited。參數順序不變（舊的呼叫端照用）。
+extern "C" __attribute__((global)) void bgra_to_nv12(
+  viple_u64 surf,
+  viple_u8 *y_plane,
+  viple_u8 *uv_plane,
+  int pitch,
+  int width,
+  int height,
+  int src_width,
+  int src_height,
+  int bgr
+) {
+  viple_convert(surf, y_plane, uv_plane, pitch, width, height, 0, src_width, src_height, bgr, 0);
+}
+
+// §VR-DUAL-EYE 舊入口：只取來源橫向的一段（一張並排影像的其中一隻眼）、固定 limited。
+extern "C" __attribute__((global)) void bgra_to_nv12_rect(
+  viple_u64 surf,
+  viple_u8 *y_plane,
+  viple_u8 *uv_plane,
+  int pitch,
+  int width,
+  int height,
+  int src_x,
+  int src_width,
+  int src_height,
+  int bgr
+) {
+  viple_convert(surf, y_plane, uv_plane, pitch, width, height, src_x, src_width, src_height, bgr, 0);
+}
+
+// §VR-COLOR-RANGE：同 bgra_to_nv12，最後多一個 full。另開名字而不是改舊入口的參數：呼叫端找得到 _v2
+// 才知道 PTX 會照 full 輸出，找不到（舊的 PTX）就退回 limited 並照實寫 VUI。
+extern "C" __attribute__((global)) void bgra_to_nv12_v2(
+  viple_u64 surf,
+  viple_u8 *y_plane,
+  viple_u8 *uv_plane,
+  int pitch,
+  int width,
+  int height,
+  int src_width,
+  int src_height,
+  int bgr,
+  int full
+) {
+  viple_convert(surf, y_plane, uv_plane, pitch, width, height, 0, src_width, src_height, bgr, full);
+}
+
+// §VR-COLOR-RANGE：同 bgra_to_nv12_rect，最後多一個 full。
+extern "C" __attribute__((global)) void bgra_to_nv12_rect_v2(
+  viple_u64 surf,
+  viple_u8 *y_plane,
+  viple_u8 *uv_plane,
+  int pitch,
+  int width,
+  int height,
+  int src_x,
+  int src_width,
+  int src_height,
+  int bgr,
+  int full
+) {
+  viple_convert(surf, y_plane, uv_plane, pitch, width, height, src_x, src_width, src_height, bgr, full);
 }

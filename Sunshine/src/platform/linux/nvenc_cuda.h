@@ -64,7 +64,14 @@ namespace platf::linux_vr {
     uint32_t intra_refresh_period = 0;  // 0 → 關閉週期性（實際填 kIntraPeriodOff）
     PixelInput pixel = PixelInput::Nv12;
     bool source_bgr = false;  // vk_format 44，PTX 的 bgr 旗標
+    // §VR-COLOR-RANGE：client 要求的範圍（encoderCscMode 的 bit 0，跟 Windows host 的 VR 同一個來源）。
+    // true＝full（0..255）。PTX 沒有 _v2 入口時 open() 會退回 limited，params().full_range 是實際值。
+    bool full_range = false;
   };
+
+  // §VR-COLOR-RANGE：HEVC VUI 的色彩描述（H.273 代碼）。轉換只做 BT.709，三個都是 1。
+  inline constexpr uint32_t kVuiBt709 = 1u;
+  inline constexpr uint32_t kVuiVideoFormatUnspecified = 5u;
 
   struct HevcParams {
     bool ok = false;
@@ -93,6 +100,15 @@ namespace platf::linux_vr {
     uint32_t buffer_format = kBufferNv12;
     uint32_t rate_control_mode = kRateControlCbr;
     bool enable_ptd = true;
+    // §VR-COLOR-RANGE：寫進 SPS VUI 的 video_signal_type（以前沒寫＝video_signal_type_present_flag 0，
+    // 頭盔 client 會把沒標示的當 full，limited 的畫面就變成黑色發灰）。full_range 要跟 PTX 實際輸出一致。
+    bool video_signal_type_present = true;
+    uint32_t video_format = kVuiVideoFormatUnspecified;
+    bool full_range = false;
+    bool colour_description_present = true;
+    uint32_t colour_primaries = kVuiBt709;
+    uint32_t transfer_characteristics = kVuiBt709;
+    uint32_t colour_matrix = kVuiBt709;
   };
 
   struct PicParams {
@@ -170,7 +186,7 @@ namespace platf::linux_vr {
     // 已匯入的來源（有設範圍時是那一段）跟編碼尺寸不同。
     bool scaling() const;
 
-    // 把 NV12 清成 limited 黑，再畫一條隨 phase 移動的亮條。沒有相符的 slot 時用來出畫面。
+    // 把 NV12 清成黑（照 params().full_range 選 0 或 16），再畫一條隨 phase 移動的亮條。沒有相符的 slot 時用來出畫面。
     bool fill_nv12(uint64_t phase);
 
     // 把 slot 轉成 NV12 並同步。成功之後呼叫端才可以 release 這個 slot。

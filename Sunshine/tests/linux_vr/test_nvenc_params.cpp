@@ -138,3 +138,24 @@ TEST(NvencParams, BufferFormatsAndOddSize) {
   request.bitrate_kbps = 0;
   EXPECT_FALSE(assemble_hevc_params(request).ok);
 }
+
+TEST(NvencParams, VuiColorDescription) {
+  // §VR-COLOR-RANGE：一律寫 video_signal_type 與 BT.709 色彩描述，範圍照 request
+  EncoderRequest request = base_request();
+  HevcParams params = assemble_hevc_params(request);
+  ASSERT_TRUE(params.ok);
+  EXPECT_TRUE(params.video_signal_type_present);
+  EXPECT_EQ(params.video_format, kVuiVideoFormatUnspecified);
+  EXPECT_FALSE(params.full_range);
+  EXPECT_TRUE(params.colour_description_present);
+  EXPECT_EQ(params.colour_primaries, 1u);
+  EXPECT_EQ(params.transfer_characteristics, 1u);
+  EXPECT_EQ(params.colour_matrix, 1u);
+
+  request.full_range = true;
+  params = assemble_hevc_params(request);
+  ASSERT_TRUE(params.ok);
+  EXPECT_TRUE(params.full_range);
+  EXPECT_TRUE(params.video_signal_type_present);
+  EXPECT_EQ(params.colour_matrix, 1u);
+}

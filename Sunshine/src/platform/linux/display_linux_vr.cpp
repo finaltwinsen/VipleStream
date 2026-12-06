@@ -1319,6 +1319,8 @@ namespace platf::linux_vr {
         request.intra_refresh_period = static_cast<uint32_t>(std::max(config.vrIntraRefreshPeriodFrames, 0));
         request.pixel = PixelInput::Nv12;
         request.source_bgr = false;
+        // §VR-COLOR-RANGE：照 client 要求的範圍（跟 Windows host 的 VR 一樣看 encoderCscMode 的 bit 0）
+        request.full_range = (config.encoderCscMode & 0x1) != 0;
         const int total_kbps = std::max(config.bitrate, 2);
         const int count = NvencCuda::device_count();
         int want[2] = {0, count >= 2 ? 1 : 0};
@@ -1368,6 +1370,8 @@ namespace platf::linux_vr {
         request.intra_refresh_period = static_cast<uint32_t>(std::max(config.vrIntraRefreshPeriodFrames, 0));
         request.pixel = PixelInput::Nv12;
         request.source_bgr = false;
+        // §VR-COLOR-RANGE：照 client 要求的範圍（跟 Windows host 的 VR 一樣看 encoderCscMode 的 bit 0）
+        request.full_range = (config.encoderCscMode & 0x1) != 0;
         const std::string ptx = ptx_beside_executable();
         if (!device->enc.open(request, ptx)) {
           BOOST_LOG(error) << "[VIPLE-VR-LINUX] nvenc open failed: " << device->enc.last_error();
