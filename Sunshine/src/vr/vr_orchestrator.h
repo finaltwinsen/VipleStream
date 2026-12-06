@@ -18,6 +18,7 @@
 #include <string>
 
 // local includes
+#include "vr_host_action.h"
 #include "vr_session.h"
 
 namespace vr::orchestrator {
@@ -60,6 +61,8 @@ namespace vr::orchestrator {
     std::string steam_app_id;
     /// §VR-SHORTCUT：非空時以 `steam.exe -applaunch` 啟動；空則走 vr_launch_url
     std::string vr_launch_args;
+    /// §VR-HOST-ACTION：server 端的 app id（/launch 的 appid）。HOLD 用它認「同一個 app」、/viplevrhold 回給頭盔
+    std::string app_id;
   };
 
   enum class stop_reason_e {
@@ -153,4 +156,14 @@ namespace vr::orchestrator {
    *        它結束了才再呼叫一次 `unregister_driver()`。任何執行緒都可以呼叫。
    */
   bool steamvr_running();
+
+  /**
+   * @brief §VR-HOST-ACTION（docs/specs/vr_host_action.md 第 4 節）：呼叫者（配對憑證的 uuid）自己的 HOLD。
+   *        別的頭盔、沒有配對身分、沒有 HOLD 一律回 state=none。cancel＝取消這個頭盔的 HOLD（照一般收場），回 none。
+   *        任何執行緒都可以呼叫（只拿 HOLD 自己的鎖）。
+   */
+  host_action::hold_info_t hold_query(const std::string &caller_uuid, bool cancel);
+
+  /// §VR-HOST-ACTION：一般（非 VR）的 /launch 成功了；是 HOLD 中的頭盔的話記一行 log（HOLD 不受影響）
+  void note_desktop_launch(const std::string &caller_uuid, const std::string &app_id);
 }  // namespace vr::orchestrator

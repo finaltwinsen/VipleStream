@@ -8,7 +8,9 @@
 #include <cctype>
 #include <cmath>
 #include <condition_variable>
+#include <cstdlib>
 #include <ctime>
+#include <filesystem>
 #include <format>
 #include <mutex>
 #include <optional>
@@ -27,6 +29,7 @@
 #include "vr_list_fresh.h"  // §VR-LIST-FRESH：proc::refresh_steam_if_changed()
 #include "vr_orch_gate.h"  // §VR-RELAUNCH
 #include "vr_orchestrator.h"
+#include "vr_padmode.h"  // §VR-HOST-ACTION：場景程式 → 哪一款 Steam 遊戲（Windows）
 #include "vr_platform.h"
 #include "vr_predict.h"
 #include "vr_render_scale.h"
@@ -39,6 +42,7 @@
   #include "src/platform/linux/vr_linux_game.h"  // §VR-LINUX-GAME
   #include "src/platform/linux/vr_linux_guard.h"
   #include "src/platform/linux/vr_linux_ipc.h"
+  #include "src/platform/linux/vr_linux_steam.h"  // §VR-HOST-ACTION：Steam 的 console_log 在哪
   #include "vr_dualgpu_profiles.h"
 #endif
 #if VIPLE_VR_BRIDGE_HAS_ABI
@@ -57,6 +61,7 @@
   #endif
 
   #include "src/platform/windows/palvr_bridge_win.h"
+  #include "src/platform/windows/utf_utils.h"  // §VR-HOST-ACTION：steam_root（UTF-8）→ 路徑
   #include "src/platform/windows/vr_mv_bridge_win.h"
 #endif
 
@@ -79,6 +84,8 @@ namespace vr::orchestrator {
       app_ref_t app;
       bool force = false;
       uint64_t prewarm_seq = 0;  ///< 呼叫端交給 start() 的 prewarm() 回傳值（0＝這次 start() 沒有預先探測）
+      /// §VR-HOST-ACTION（Windows）：頭盔回來接 ready 中的 HOLD——遊戲已經開著、接上 SteamVR，不再送啟動也不再偵測
+      bool hold_attach = false;
     };
 
     /// §PREWARM：編排執行緒替某一次 prewarm() 探測好的環境
@@ -142,6 +149,14 @@ namespace vr::orchestrator {
     uint32_t g_standby_vrserver_pid = 0;
     steady::time_point g_standby_at {};
     uint32_t g_idle_rearm_failed_pid = 0;
+
+    // §VR-HOST-ACTION（docs/specs/vr_host_action.md）：Steam 在主機桌面等使用者處理時的 HOLD。
+    // g_hold_mtx 是葉節點鎖：拿著它時不拿別的鎖，也不在拿著 g_mtx 時拿它（HTTP 執行緒的查詢／取消、stop()、start()
+    // 與編排執行緒都會碰）。
+    std::mutex g_hold_mtx;
+    host_action::hold_t g_hold;
+    /// Windows：HOLD 被取消或逾時（run_session 已返回）——閒置關 SteamVR 不必再等
+    std::atomic<bool> g_hold_release_now {false};
 
     /// 路徑比對鍵：斜線統一、ASCII 小寫、去尾端斜線
     std::string path_key(std::string s) {
@@ -236,6 +251,134 @@ namespace vr::orchestrator {
       std::lock_guard lk(g_mtx);
       return g_stop_req || g_quit;
     }
+
+    // ── §VR-HOST-ACTION ─────────────────────────────────────────────────────────
+
+    /// 開遊戲之後、遊戲接上之前讀 Steam 的 console_log（規格第 2 節）。begin() 要在送出啟動之前呼叫：從那一刻的結尾讀起
+    struct host_watch_t {
+      std::optional<host_action::detector_t> det;
+      host_action::tail_reader_t tail;
+      steady::time_point last_poll {};
+      bool on = false;
+
+      void begin(const std::filesystem::path &log, uint32_t appid) {
+        tail = host_action::tail_reader_t(log);
+        tail.open_at_end();
+        det.emplace(appid);
+        on = true;
+        BOOST_LOG(info) << "[VIPLE-VR-HOLD] watching Steam's console log for dialogs on the host (appid=" << appid << ")";
+      }
+
+      void end() {
+        on = false;
+      }
+
+      /// 最多每 250 ms 讀一次；回這一輪的事件
+      std::vector<host_action::event_t> poll() {
+        std::vector<host_action::event_t> out;
+        if (!on) {
+          return out;
+        }
+        const auto now = steady::now();
+        if (now - last_poll < 250ms) {
+          return out;
+        }
+        last_poll = now;
+        const int64_t t = now_ms();
+        const auto rot = tail.rotations();
+        for (const auto &line : tail.poll()) {
+          auto ev = det->feed(line, t);
+          if (ev.kind != host_action::event_t::kind_e::none) {
+            out.push_back(std::move(ev));
+          }
+        }
+        if (tail.rotations() != rot) {
+          BOOST_LOG(info) << "[VIPLE-VR-HOLD] Steam's console log was rotated - reading the new file from the start";
+        }
+        auto ev = det->tick(t);
+        if (ev.kind != host_action::event_t::kind_e::none) {
+          out.push_back(std::move(ev));
+        }
+        return out;
+      }
+    };
+
+    /// 進 HOLD（或 HOLD 中又跳下一個對話框）並推 STATE ERROR code 24 給這一場的頭盔。沒有配對身分（認不出是哪個頭盔，
+    /// 查不到也接不回）就不 HOLD、照原本的流程等到逾時。回傳有沒有在 HOLD 中
+    bool hold_enter(const job_t &job, const std::string &task) {
+      if (job.neg.owner_uuid.empty()) {
+        BOOST_LOG(warning) << "[VIPLE-VR-HOLD] Steam is waiting for the user on the host (task=" << task << " appid=" << job.app.steam_app_id
+                           << ") but this session has no paired identity - not holding";
+        return false;
+      }
+      bool first = false;
+      {
+        std::lock_guard lk(g_hold_mtx);
+        first = !g_hold.active();
+        g_hold.enter(job.neg.owner_uuid, job.app.app_id, job.app.steam_app_id, job.app.name, task, now_ms());
+      }
+      BOOST_LOG(warning) << "[VIPLE-VR-HOLD] " << (first ? "enter" : "next dialog") << ": Steam is waiting for the user on the host (task=" << task
+                         << " appid=" << job.app.steam_app_id << " app=\"" << job.app.name << "\") - asking the headset to switch to the host desktop";
+      publish(VIPLE_VR_STATE_ERROR, 0, VIPLE_VR_STATE_CODE_HOST_ACTION_REQUIRED);
+      return true;
+    }
+
+    /// 遊戲接上了：waiting → ready。STATE 改回 ORCHESTRATING（頭盔回來時新的串流不會先收到 code 24）
+    bool hold_mark_ready() {
+      bool ok = false;
+      {
+        std::lock_guard lk(g_hold_mtx);
+        ok = g_hold.mark_ready(now_ms());
+      }
+      if (ok) {
+        BOOST_LOG(info) << "[VIPLE-VR-HOLD] ready: the game connected - waiting up to " << host_action::k_ready_max_ms / 1000
+                        << " s for the headset to come back";
+        publish(VIPLE_VR_STATE_ORCHESTRATING, progress_of(state_e::launch_app), VIPLE_VR_STATE_CODE_NONE);
+      }
+      return ok;
+    }
+
+    struct hold_tick_t {
+      host_action::hold_end_e end = host_action::hold_end_e::none;
+      bool attached = false;
+    };
+
+    hold_tick_t hold_tick() {
+      hold_tick_t r;
+      std::lock_guard lk(g_hold_mtx);
+      r.attached = g_hold.take_attached();
+      r.end = g_hold.tick(now_ms());
+      return r;
+    }
+
+    bool hold_active() {
+      std::lock_guard lk(g_hold_mtx);
+      return g_hold.active();
+    }
+
+    /// 這一場以別的原因結束（遊戲自己結束、失敗、server 關閉）：還在 HOLD 的話收掉
+    void hold_clear(const char *why) {
+      bool was = false;
+      {
+        std::lock_guard lk(g_hold_mtx);
+        was = g_hold.active();
+        g_hold.clear();
+      }
+      if (was) {
+        BOOST_LOG(info) << "[VIPLE-VR-HOLD] ended: " << why;
+      }
+    }
+
+    /// run_session／run_linux_session 任何路徑返回都收掉 HOLD；keep＝Windows 的 ready（留給頭盔回來接）
+    struct hold_scope_t {
+      bool keep = false;
+
+      ~hold_scope_t() {
+        if (!keep) {
+          hold_clear("session ended");
+        }
+      }
+    };
 
     /// 在編排執行緒上等條件（每 50 ms 查一次，bridge 有狀態事件時由 on_bridge_event 提早叫醒）；stop 要求或逾時回 false
     template<class F>
@@ -806,6 +949,7 @@ namespace vr::orchestrator {
       const uint32_t appid = (uint32_t) std::strtoul(job.app.steam_app_id.c_str(), nullptr, 10);
       const bool launch = appid != 0;
       auto t0 = steady::now();
+      hold_scope_t hold_scope;  // §VR-HOST-ACTION
       set_state(state_e::precheck);
       BOOST_LOG(info) << "[VIPLE-VR-ORCH] linux session app=\"" << job.app.name << "\" appid=" << appid
                       << (launch ? " - Steam starts the game" : " - no game to start, holding ACTIVE until stop");
@@ -907,6 +1051,13 @@ namespace vr::orchestrator {
           finish("stopped before launch");
           return;
         }
+        // §VR-HOST-ACTION：送出啟動之前記下 console_log 的結尾，之後只讀這一次啟動寫的行
+        host_watch_t watch;
+        if (const auto root = lvr::find_steam_root_from_env(); !root.empty()) {
+          watch.begin(root / "logs" / "console_log.txt", appid);
+        } else {
+          BOOST_LOG(info) << "[VIPLE-VR-HOLD] Steam root not found - dialogs on the host desktop are not detected";
+        }
         const std::string url = "steam://rungameid/" + std::to_string(appid);
         const auto lr = lvr::launch_steam_url(steam_exe, url);
         step("launch-app", lr.ok, std::format("{} via {}: {}", url, lr.how, lr.detail), t0);
@@ -925,13 +1076,41 @@ namespace vr::orchestrator {
         uint32_t runtime_pid = 0;
         steady::time_point last_scan {};
         std::optional<steady::time_point> gone_since;
+        // §VR-HOST-ACTION：Steam 在主機桌面等使用者 → HOLD（等的上限改成 10 分鐘，頭盔結束串流也不收）；
+        // runtime 接上時還在 HOLD＝ready，等同一個頭盔回來接（start() 叫醒這裡），最多 2 分鐘
+        bool holding = false;
+        bool hold_ready = false;
         for (;;) {
-          if (lvr::ipc_runtime_hellos(&runtime_pid) > 0) {
+          if (!hold_ready && lvr::ipc_runtime_hellos(&runtime_pid) > 0) {
             connected = true;
-            break;
+            watch.end();
+            if (!holding) {
+              break;
+            }
+            hold_ready = hold_mark_ready();
+          }
+          if (holding) {
+            const auto h = hold_tick();
+            if (h.attached) {
+              BOOST_LOG(info) << "[VIPLE-VR-HOLD] attach: the headset came back - continuing with the running game (runtime pid=" << runtime_pid << ")";
+              break;
+            }
+            if (h.end != host_action::hold_end_e::none) {
+              BOOST_LOG(info) << "[VIPLE-VR-HOLD] " << host_action::end_name(h.end) << " - ending the session like a normal stop";
+              step("wait-runtime", false, std::string("hold ") + host_action::end_name(h.end), t0);
+              finish(h.end == host_action::hold_end_e::cancelled ? "hold cancelled" : "hold timed out");
+              return;
+            }
           }
           if (stop_requested()) {
             break;
+          }
+          for (const auto &ev : watch.poll()) {
+            if (ev.kind == host_action::event_t::kind_e::needs_user) {
+              holding = hold_enter(job, ev.task) || holding;
+            } else if (ev.kind == host_action::event_t::kind_e::user_responded) {
+              BOOST_LOG(info) << "[VIPLE-VR-HOLD] continues: the user answered " << ev.task << " on the host";
+            }
           }
           const auto now = steady::now();
           if (now - last_scan >= 1s) {
@@ -949,11 +1128,18 @@ namespace vr::orchestrator {
               if (!gone_since) {
                 gone_since = now;
               } else if (now - *gone_since >= k_exit_grace) {
+                if (holding) {
+                  // 規格第 3.3 節：遊戲起來又自己結束 → 收場（不是錯誤：使用者可能在主機上關掉了它）
+                  hold_clear("the game exited");
+                  step("wait-runtime", false, "game exited during hold", t0);
+                  finish("game exited during hold");
+                  return;
+                }
                 break;
               }
             }
           }
-          if (now - t0 >= k_wait_runtime) {
+          if (!holding && now - t0 >= k_wait_runtime) {
             break;
           }
           std::unique_lock lk(g_mtx);
@@ -1044,6 +1230,7 @@ namespace vr::orchestrator {
 #endif
       const auto &neg = job.neg;
       auto t0 = steady::now();
+      hold_scope_t hold_scope;  // §VR-HOST-ACTION：ready 時留著（keep），其餘任何返回都收掉
 
       // 1 PRECHECK
       set_state(state_e::precheck);
@@ -1548,7 +1735,17 @@ namespace vr::orchestrator {
       if (stop_requested()) {
         return;  // §REVIEW-1111：HMD 早就在呈現時上面的等待會直接成立、不看停止要求；取消了就不要再把遊戲開起來
       }
-      if (!job.app.vr_class && !job.app.vr_launch_url.empty()) {
+      // §VR-HOST-ACTION：開遊戲之後、遊戲接上 SteamVR 之前讀 Steam 的 console_log（規格第 2 節）
+      host_watch_t watch;
+      if (job.hold_attach) {
+        // 頭盔回來接 ready 的 HOLD：遊戲已經開著、接上了 SteamVR（CONFLICT 照「接回執行中遊戲」的規則重新 arm）
+        step("launch-app", true, "hold attach: the game is already running - not launching it again", t0);
+      } else if (!job.app.vr_class && !job.app.vr_launch_url.empty()) {
+#ifdef _WIN32
+        if (const uint32_t sid = (uint32_t) std::strtoul(job.app.steam_app_id.c_str(), nullptr, 10); sid != 0 && !env.steam_root.empty()) {
+          watch.begin(std::filesystem::path(utf_utils::from_utf8(env.steam_root)) / L"logs" / L"console_log.txt", sid);
+        }
+#endif
         // args 非空時 launch_vr_app 改走 steam.exe -applaunch；失敗會自己退回 url 並印 warning
         const bool ok = platform::launch_vr_app(job.app.vr_launch_url, job.app.steam_app_id, job.app.vr_launch_args);
         step("launch-app", ok, ok ? ""s : "open_url"s, t0);  // 不致命
@@ -1575,6 +1772,10 @@ namespace vr::orchestrator {
       // 12 ACTIVE（13 DRIVER_LOST）
       set_state(state_e::active);
       g_active_vrserver_pid = platform::vrserver_pid();  // §VR-REUSE-IDLE
+      // §VR-HOST-ACTION：HOLD 期間 stop() 不設停止要求（頭盔離開去開桌面串流），這個迴圈照跑、等遊戲接上 SteamVR
+      bool holding = false;
+      bool hold_ready_exit = false;  // 遊戲接上了：結束這一場（disarm），HOLD 留給頭盔回來接
+      uint32_t hold_last_scene = 0;
       while (!stop_requested()) {
         {
           std::unique_lock lk(g_mtx);
@@ -1594,6 +1795,40 @@ namespace vr::orchestrator {
         const auto s = bridge::status();
         if (launch_hook_ran && s.scene_pid != 0) {
           hooked_scene_pid = s.scene_pid;
+        }
+        if (watch.on || holding) {
+          // 遊戲接上 SteamVR＝SteamVR 的場景程式是這款遊戲（和 Steam 看門狗的 §VR-EXIT-FAST 同一個判斷）
+          bool game_up = false;
+          if (s.scene_pid != 0 && s.scene_pid != hold_last_scene) {
+            hold_last_scene = s.scene_pid;
+            const auto a = ::vr::padmode::resolve_pid(s.scene_pid);
+            game_up = a && a->appid == job.app.steam_app_id;
+          }
+          if (game_up) {
+            watch.end();
+            if (holding && hold_mark_ready()) {
+              hold_ready_exit = true;
+              hold_scope.keep = true;
+              BOOST_LOG(info) << "[VIPLE-VR-HOLD] the game is in VR (scene pid=" << s.scene_pid
+                              << ") - ending this stream; the next VR launch of this app from the same headset re-arms without relaunching";
+              break;
+            }
+          }
+          for (const auto &ev : watch.poll()) {
+            if (ev.kind == host_action::event_t::kind_e::needs_user) {
+              holding = hold_enter(job, ev.task) || holding;
+            } else if (ev.kind == host_action::event_t::kind_e::user_responded) {
+              BOOST_LOG(info) << "[VIPLE-VR-HOLD] continues: the user answered " << ev.task << " on the host";
+            }
+          }
+          if (holding) {
+            const auto h = hold_tick();
+            if (h.end != host_action::hold_end_e::none) {
+              BOOST_LOG(info) << "[VIPLE-VR-HOLD] " << host_action::end_name(h.end) << " - ending the session like a normal stop";
+              g_hold_release_now.store(true);
+              break;
+            }
+          }
         }
         if (s.degraded_code) {
           return fail(VIPLE_VR_STATE_CODE_DRIVER_DEGRADED, std::format("degraded=0x{:x}", s.degraded_code));
@@ -1630,7 +1865,7 @@ namespace vr::orchestrator {
       // §VR-LAUNCH-HOOK：被注入成 VR 的平面遊戲（例：Palworld＋UEVR）在我們的 HMD 進 standby 的瞬間會當掉
       // （2026-11-28 實測：場次結束 1 秒內 access violation），Unreal 的當機回報視窗留在主機桌面上，Steam 以為遊戲還在跑、
       // 下一次啟動開不起來。收場前先把它結束（原生 VR 遊戲不動，照舊留著給斷線後接回）。
-      if (hooked_scene_pid != 0) {
+      if (hooked_scene_pid != 0 && !hold_ready_exit) {  // §VR-HOST-ACTION：ready 的遊戲留給頭盔回來接
         const bool killed = platform::terminate_pid(hooked_scene_pid);
         BOOST_LOG(info) << "[VIPLE-VR-LAUNCH-HOOK] session ending: closing injected game pid=" << hooked_scene_pid << (killed ? " ok" : " failed");
       }
@@ -1713,6 +1948,14 @@ namespace vr::orchestrator {
         idle_since = {};
         return;
       }
+      // §VR-HOST-ACTION（Windows）：ready 的 HOLD 在等頭盔回來接——遊戲與 SteamVR 都留著，由 HOLD 自己的 2 分鐘上限決定。
+      // HOLD 被取消或逾時時（g_hold_release_now）不再等閒置時間，直接照一般收場關 SteamVR（連同遊戲）
+      if (hold_active()) {
+        pending_since = {};
+        idle_since = {};
+        return;
+      }
+      const bool hold_released = g_hold_release_now.exchange(false);
       if (pending_since == steady::time_point {}) {
         pending_since = now;
         steamlink_baseline = last_steamlink_request_line();
@@ -1738,7 +1981,7 @@ namespace vr::orchestrator {
           steamlink_baseline = line;  // 同一行只記一次
         }
       }
-      const bool capped = steamlink_wanted || now - pending_since >= (game_running ? k_cap_game : k_cap_idle);
+      const bool capped = hold_released || steamlink_wanted || now - pending_since >= (game_running ? k_cap_game : k_cap_idle);
       if (!idle_ours && !capped) {
         idle_since = {};
         if (now - last_why >= 30s) {
@@ -1792,9 +2035,40 @@ namespace vr::orchestrator {
       }
       step("idle-quit-steamvr", quit,
            steamlink_wanted ? "Steam Link VR requested" :
+           hold_released    ? "host-action hold ended" :
            capped           ? (game_running ? "cap reached, VR app left running" : "cap reached") :
                               "no VR app, HMD in standby",
            t0);
+    }
+
+    /**
+     * @brief §VR-HOST-ACTION（Windows 的 ready）：run_session 已經返回、HOLD 還在等頭盔回來接。在維護裡看結束條件：
+     *        取消、2 分鐘逾時、SteamVR 連續 3 輪（約 6 秒）不在了（遊戲跟著它走了）。遊戲自己結束而 SteamVR 還開著的情況
+     *        不另外判斷（Steam 的 RunningAppID 在 VR 遊戲啟動時會在 SteamVR 與遊戲之間切換，拿來判斷容易誤收），交給 2 分鐘上限。
+     *        Linux 的 HOLD 一律在 run_linux_session 裡處理，這裡不會看到。
+     */
+    void hold_tick_idle(state_e st) {
+      static int gone_rounds = 0;
+      if (st != state_e::restore_pending && st != state_e::idle && st != state_e::error) {
+        gone_rounds = 0;
+        return;
+      }
+      if (!hold_active()) {
+        gone_rounds = 0;
+        return;
+      }
+      gone_rounds = platform::vrserver_pid() != 0 ? 0 : gone_rounds + 1;
+      if (gone_rounds >= 3) {
+        gone_rounds = 0;
+        hold_clear("SteamVR is no longer running");
+        g_hold_release_now.store(true);
+        return;
+      }
+      const auto h = hold_tick();
+      if (h.end != host_action::hold_end_e::none) {
+        BOOST_LOG(info) << "[VIPLE-VR-HOLD] " << host_action::end_name(h.end) << " - closing SteamVR and the game like a normal session end";
+        g_hold_release_now.store(true);
+      }
     }
 
     /// 維護（IDLE／RESTORE_PENDING／ERROR 時）：環境、衝突快取、guard 還原
@@ -1840,6 +2114,7 @@ namespace vr::orchestrator {
           st = state_e::restore_pending;
         }
       }
+      hold_tick_idle(st);
       idle_quit_steamvr(st);
       if (platform::guard_pending() && platform::vrserver_pid() == 0) {
         const auto t0 = steady::now();
@@ -2144,6 +2419,47 @@ namespace vr::orchestrator {
   }
 
   bool start(const negotiated_t &neg, const app_ref_t &app, bool force, uint64_t prewarm_token) {
+    // §VR-HOST-ACTION（規格第 3.4 節）：HOLD 中只接受「同一個頭盔、同一個 app、而且已經 ready」——直接接上，
+    // 不重開遊戲、不重切設定檔。其他 VR 啟動一律 busy（HOLD 還在等主機上的使用者，或是別人的）。
+    bool hold_attach = false;
+    {
+      std::lock_guard hl(g_hold_mtx);
+      switch (host_action::start_gate(g_hold, neg.owner_uuid, app.app_id)) {
+        case host_action::start_gate_e::normal:
+          break;
+        case host_action::start_gate_e::busy:
+          BOOST_LOG(info) << "[VIPLE-VR-HOLD] start refused: a host-action hold is " << host_action::state_name(g_hold.state())
+                          << (g_hold.owned_by(neg.owner_uuid) ? " for this headset (app " + app.app_id + ")" : std::string(" for another headset"));
+          return false;
+        case host_action::start_gate_e::attach:
+          g_hold.attach(neg.owner_uuid, app.app_id);
+          hold_attach = true;
+          break;
+      }
+    }
+    // 上一個 HOLD 結束時要求的「立刻關 SteamVR」只給那一次的收場用，不帶到這一場的結束
+    g_hold_release_now.store(false);
+    if (hold_attach) {
+      BOOST_LOG(info) << "[VIPLE-VR-HOLD] attach: the headset is back for \"" << app.name << "\"";
+      g_end_code.store(0);
+#if defined(__linux__)
+      // Linux：編排執行緒停在 run_linux_session 的等待裡（runtime 已經連上），hold_tick() 取走接上的要求後進 ACTIVE。
+      // 遊戲照最初那一次的參數在跑（IPC 已經下發），參數和這次 /launch 不同時只能記下來
+      {
+        std::lock_guard lk(g_mtx);
+        if (g_cur_params && (g_cur_params->eye_width != neg.params.eye_width || g_cur_params->eye_height != neg.params.eye_height || g_cur_params->hz != neg.params.hz)) {
+          BOOST_LOG(warning) << "[VIPLE-VR-HOLD] attach: the game keeps running at " << g_cur_params->eye_width << 'x' << g_cur_params->eye_height << '@'
+                             << g_cur_params->hz << " (this launch asked for " << neg.params.eye_width << 'x' << neg.params.eye_height << '@' << neg.params.hz << ")";
+        }
+      }
+      // 新的串流一連上就會收到目前的 STATE：先改掉 HOLD 時的 code 24
+      publish(VIPLE_VR_STATE_ORCHESTRATING, progress_of(state_e::launch_app), VIPLE_VR_STATE_CODE_NONE);
+      g_cv.notify_all();
+      return true;
+#endif
+      // Windows：ready 時 run_session 已經結束（disarm），這裡照一般的 start() 排一場，CONFLICT 走「接回執行中遊戲」，
+      // LAUNCH_APP 不再送啟動（job.hold_attach）
+    }
     {
       // §VR-RELAUNCH（2026-12-06）：上一場正在收（stop 已要求、編排執行緒還沒收成 RESTORE_PENDING）就等它收完再接手，
       // 不回 503。等待在 HTTP 執行緒上、最多 k_wind_down_wait；編排執行緒收完會 notify。收場裡會久等的兩處
@@ -2185,6 +2501,7 @@ namespace vr::orchestrator {
         break;
       }
       g_pending = job_t {neg, app, force};
+      g_pending->hold_attach = hold_attach;
       // §PREWARM：PRECHECK 只沿用呼叫端自己那一次 prewarm() 探測出來的環境。不可以改記「當下最新的序號」：
       // 沒有呼叫 prewarm() 的 start()（selftest）會撿到別次 /launch 留下來、沒人取走的結果
       g_pending->prewarm_seq = prewarm_token;
@@ -2210,6 +2527,16 @@ namespace vr::orchestrator {
   }
 
   void stop(stop_reason_e reason) {
+    // §VR-HOST-ACTION：HOLD 期間頭盔結束 VR 串流（/cancel、斷線後的 terminate、改開桌面串流時的 execute）不收場；
+    // server 關閉、自我測試照收
+    {
+      std::lock_guard hl(g_hold_mtx);
+      if (host_action::stop_keeps_hold(g_hold.active(), reason == stop_reason_e::user_ended || reason == stop_reason_e::terminated)) {
+        BOOST_LOG(info) << "[VIPLE-VR-HOLD] headset left (" << (reason == stop_reason_e::user_ended ? "user-ended" : "terminated")
+                        << ") - the hold stays " << host_action::state_name(g_hold.state());
+        return;
+      }
+    }
     const auto s = cur();
     if (s == state_e::idle || s == state_e::restore_pending) {
       return;
@@ -2329,6 +2656,31 @@ namespace vr::orchestrator {
 
   bool steamvr_running() {
     return platform::vrserver_pid() != 0;
+  }
+
+  host_action::hold_info_t hold_query(const std::string &caller_uuid, bool cancel) {
+    bool cancelled = false;
+    host_action::hold_info_t out;  // 不叫 info：BOOST_LOG(info) 的嚴重度名稱
+    {
+      std::lock_guard hl(g_hold_mtx);
+      if (cancel) {
+        cancelled = g_hold.request_cancel(caller_uuid);
+      }
+      out = g_hold.info_for(caller_uuid, now_ms());
+    }
+    if (cancelled) {
+      BOOST_LOG(info) << "[VIPLE-VR-HOLD] cancel requested by the headset";
+      kick();  // Windows 的 ready 在維護裡處理；Linux／Windows 的 waiting 由編排執行緒的迴圈收到
+    }
+    return out;
+  }
+
+  void note_desktop_launch(const std::string &caller_uuid, const std::string &app_id) {
+    std::lock_guard hl(g_hold_mtx);
+    if (g_hold.owned_by(caller_uuid)) {
+      BOOST_LOG(info) << "[VIPLE-VR-HOLD] desktop stream started by the headset (app " << app_id << ") - the hold stays "
+                      << host_action::state_name(g_hold.state());
+    }
   }
 
   uint64_t prewarm() {

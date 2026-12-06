@@ -2330,7 +2330,7 @@ namespace nvhttp {
         put_vr_error(tree, false, 503, VIPLE_VR_ERR_BUSY, "selftest running on this host");
         return std::nullopt;
       }
-      return ::vr::orchestrator::app_ref_t {app->name, app->vr_class, app->vr_launch_url, app->steam_app_id, app->vr_launch_args};
+      return ::vr::orchestrator::app_ref_t {app->name, app->vr_class, app->vr_launch_url, app->steam_app_id, app->vr_launch_args, app->id};
     }
     const auto c = ::vr::platform::cached_conflicts();
     // §VR-REARM（2026-10-04）：SteamVR 用的是我們的 driver 時，執行中的 VR 遊戲多半是上一個 VR session 留下的
@@ -2345,7 +2345,7 @@ namespace nvhttp {
       put_vr_error(tree, false, 503, VIPLE_VR_ERR_BUSY, "selftest running on this host");
       return std::nullopt;
     }
-    return ::vr::orchestrator::app_ref_t {app->name, app->vr_class, app->vr_launch_url, app->steam_app_id, app->vr_launch_args};
+    return ::vr::orchestrator::app_ref_t {app->name, app->vr_class, app->vr_launch_url, app->steam_app_id, app->vr_launch_args, app->id};
   }
 
   /// §C.6：pcvr 的 encoder 探測形狀
@@ -2731,6 +2731,11 @@ namespace nvhttp {
     }
 
     rtsp_stream::launch_session_raise(launch_session);
+
+    // §VR-HOST-ACTION：HOLD 中的頭盔去開桌面串流處理主機上的對話框（HOLD 不受影響，這裡只記 log）
+    if (!vr_params) {
+      ::vr::orchestrator::note_desktop_launch(caller_uuid, std::to_string(appid));
+    }
 
     // Stream was started successfully, we will revert the config when the app or session terminates
     revert_display_configuration = false;
@@ -3513,6 +3518,24 @@ namespace nvhttp {
     tree.put("root.<xmlattr>.status_code", 200);
     tree.put("root.Result", tailscale_path::punch_name(reply.result));
     tree.put("root.Path", reply.path < 0 ? "unknown" : (reply.path == 0 ? "direct" : "relay"));
+    media_xml_reply(response, tree);
+  }
+
+  // §VR-HOST-ACTION（docs/specs/vr_host_action.md 第 4 節）：頭盔查自己的 HOLD（Steam 在主機桌面等使用者處理時）、或取消它。
+  // 只掛在 HTTPS（憑證驗過＝已配對）；身分照這條連線的配對憑證認，uniqueid 參數只是頭盔帶來對照用——別的頭盔查到的一律是 none。
+  void viplevrhold(resp_https_t response, req_https_t request) {
+    print_req<SunshineHTTPS>(request);
+    const auto args = request->parse_query_string();
+    const bool cancel = get_arg(args, "cancel", "0") == "1";
+    const auto hold = ::vr::orchestrator::hold_query(caller_uuid_for(request), cancel);
+    pt::ptree tree;
+    tree.put("root.<xmlattr>.status_code", 200);
+    tree.put("root.state", ::vr::host_action::state_name(hold.state));
+    tree.put("root.appid", hold.app_id);
+    tree.put("root.steamappid", hold.steam_app_id);
+    tree.put("root.appname", hold.app_name);
+    tree.put("root.task", hold.task);
+    tree.put("root.seconds", hold.seconds);
     media_xml_reply(response, tree);
   }
 
@@ -4764,6 +4787,7 @@ namespace nvhttp {
     https_server.resource["^/viple/media/opstatus$"]["GET"] = media_opstatus;
     https_server.resource["^/viple/media/opcancel$"]["GET"] = media_opcancel;
     https_server.resource["^/viple/tspunch$"]["GET"] = tspunch;  // §TS-RELAY
+    https_server.resource["^/viplevrhold$"]["GET"] = viplevrhold;  // §VR-HOST-ACTION
     https_server.resource["^/launch$"]["GET"] = [&host_audio](auto resp, auto req) {
       launch<SunshineHTTPS>(host_audio, resp, req);
     };
