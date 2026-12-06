@@ -1,0 +1,160 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// 第 2a 階段：每個 VkDevice 一份的狀態（原本散在各個 .inc 的 static 變數）。State 繼承這個結構。
+// 這個檔由 refactor 時一次搬出來；之後手改。
+enum : uint8_t { OWN_CPU = 0, OWN_A = 1, OWN_B = 2, OWN_BOTH = 3 };
+struct OwnSeg {
+  uint64_t end;
+  uint8_t o;
+};
+using OwnMap = std::map<uint64_t, OwnSeg>;
+struct S1RtStat {
+  uint64_t left = 0, right = 0, both = 0, forced_both = 0;
+};
+struct S1bOp {  // 錄進 command buffer 的一次 buffer 寫入
+  bool copy;                   // true＝從 (smem,soff) 拷來，屬主跟著來源走
+  uint8_t owner;               // copy=false 時的屬主
+  uint64_t mem, off, size;     // 目的（VkDeviceMemory 內的位元組範圍）
+  uint64_t smem, soff;
+};
+struct S1bRange {
+  uint64_t mem;
+  VkDeviceSize off, size;  // 記憶體物件內的位元組範圍（讀回時再查屬主表決定從哪張卡拿）
+};
+// 「應用程式確認到哪裡」用（queue, 該 queue 上的提交序號）表示：某條 queue 做到 N，只代表同一條 queue 上 N 以前的，
+// 加上那些提交用 semaphore 等過的別條 queue 的提交；不代表全域序號比較小的都做完。
+struct S1bPt {
+  uint64_t q, seq;
+};
+using S1bPts = std::vector<S1bPt>;
+struct S1bSig {
+  uint64_t val;  // timeline 的值；binary semaphore 記 0
+  S1bPts pts;
+};
+struct QCopy {  // query 結果拷進主機 buffer：第二張卡那一部分由 CPU 加進去
+  uint64_t mem;
+  VkDeviceSize at;
+  bool w64;
+  std::vector<int> slots;
+};
+struct S1bSub {
+  uint64_t seq = 0, frame = 0;
+  uint64_t q = 0;       // 應用程式的 queue
+  S1bPts deps;          // 這筆用 semaphore 等過的提交
+  bool seen = false;    // 應用程式已經確認這筆在 A 做完
+  VkFence fa = VK_NULL_HANDLE, fb = VK_NULL_HANDLE;
+  bool a_done = false, b_done = false;
+  bool a_synced = false, b_synced = false;
+  bool has_b_ranges = false;
+  bool sent = false;  // A／B 都送出去之後才開始查完成（送出前 fa 是空的）
+  int pin = 0;        // 有執行緒放掉 g.mu 在等這筆的 fence：不可以回收
+  std::vector<S1bRange> ranges;
+  std::vector<QCopy> qcopies;
+  std::vector<std::pair<uint64_t, int>> slots;  // (應用程式 CB, 影子槽)
+  uint64_t t_submit = 0;
+};
+struct S1bBind {
+  uint64_t mem = 0;
+  VkDeviceSize off = 0;
+};
+
+struct S1bBq {
+  VkSemaphore sem = VK_NULL_HANDLE;
+  uint64_t val = 0;
+};
+
+struct S1bCapT {
+  uint64_t tick;
+  int64_t t_app, t_claim, ready[2];
+};
+
+struct S1bCapJob {
+  uint64_t tick;
+  uint32_t slot;
+  VkFence fen;
+};
+
+struct HalfSnap {
+  uint64_t img = 0;
+  std::vector<uint8_t> bytes;
+  uint32_t x = 0, w = 0, h = 0;
+};
+struct PresentProbe {
+  VkBuffer buf = VK_NULL_HANDLE;
+  VkDeviceMemory mem = VK_NULL_HANDLE;
+  void *ptr = nullptr;
+};
+
+constexpr int kGenMax = 400, kHitMax = 1024;
+struct DevState {
+  std::atomic<uint64_t> hit_n[kHitMax] {};  // 各呼叫點的次數
+  PFN_vkVoidFunction fn2a[16] {}, fn2b[16] {};  // 手寫包裝用的進入點（A、B）
+  HMap gen_obj[3];  // 產生的包裝管理的物件：buffer view、event、ycbcr conversion
+  PFN_vkVoidFunction gen_fa[kGenMax] {}, gen_fb[kGenMax] {};
+  uint64_t gen_pnext_drop = 0, bda_same = 0, bda_diff = 0, bda_retry = 0, bda_alloc_fail = 0, bda_img_skip = 0, lost_right = 0;
+  std::unordered_map<uint64_t, std::vector<uint64_t>> pool_cbs;  // command pool → 應用程式的 command buffer
+  uint64_t img_rect_max = 0, img_compacts = 0, img_cs_keep = 0, fmt_unknown = 0;  // 影像屬主：合併後最多幾塊、合併次數、compute 寫入時留著的標記、格式大小不認得
+  uint64_t resubmit_b = 0, resubmit_miss = 0;       // 同一條 command buffer 不重錄就再送：補送成功／送不了
+  uint64_t wait_before_signal = 0;                  // 先送出等待 timeline 的提交、之後才有人觸發
+  HMap timeline;  // 應用程式的 timeline semaphore → 到目前為止有人（提交）要觸發的最大值
+  std::unordered_map<uint64_t, OwnMap> own;
+  VkImage s1b_last_eye = VK_NULL_HANDLE;  // 不 present 模式：最後一張畫過的眼睛 RT
+  std::map<std::tuple<int, uint32_t, uint32_t>, S1RtStat> s1_rt;
+  std::vector<double> s1_ready_diff, s1_cap_ms;
+  std::vector<uint64_t> s1_dump_ticks;
+  std::string s1_dump_dir;
+  bool s1_dump_parsed = false;
+  std::unordered_map<uint64_t, std::vector<S1bOp>> s1b_cbw;  // 應用程式 CB → 錄進去的 buffer 寫入
+  std::unordered_map<uint64_t, S1bBind> s1b_bind;  // buffer → 記憶體
+  std::unordered_map<uint64_t, VkDeviceSize> s1b_bufsz;
+  std::unordered_map<uint64_t, S1bPts> s1b_fence;  // 應用程式 fence → 它觸發時代表哪些提交做完
+  std::unordered_map<uint64_t, std::vector<S1bSig>> s1b_sem;  // semaphore → 每次觸發代表哪些提交做完
+  HMap s1b_qlast;  // queue → 最後一筆提交
+  std::deque<S1bSub> s1b_subs;
+  std::vector<VkFence> s1b_fpool[2];
+  uint64_t s1b_seq = 0, s1b_fa_waits = 0;
+  int s1b_mode = -1;  // 0＝非同步、1＝同步
+  bool s1b_nopresent = false, s1b_env_done = false;
+  PFN_vkCmdCopyQueryPoolResults s1b_copy_qp = nullptr;
+  PFN_vkWaitSemaphores s1b_wait_sems = nullptr;
+  PFN_vkGetSemaphoreCounterValue s1b_sem_val = nullptr;
+  PFN_vkInvalidateMappedMemoryRanges s1b_inval_a = nullptr, s1b_inval_b = nullptr;
+  uint64_t s1b_rb_a = 0, s1b_rb_b = 0, s1b_map_init = 0, s1b_rb_ranges = 0, s1b_rb_b_ranges = 0;
+  uint64_t s1b_up_waits = 0, s1b_rb_b_waits = 0, s1b_slot_waits = 0;
+  uint64_t s1b_kept = 0, s1b_exact_blk = 0, s1b_wait_to = 0;
+  uint64_t s1b_lag_raw_max = 0, s1b_lag_max = 0, s1b_bp_waits = 0, s1b_a_lag_max = 0;
+  std::vector<double> s1b_bp_ms, s1b_up_ms, s1b_lag_hist, s1b_capwait_ms;
+  std::vector<std::pair<double, double>> s1b_stalls;  // (A 的 submit ms, B 的 submit ms)
+  std::map<uint64_t, S1bBq> s1b_bq;  // B 的 queue → timeline
+  uint64_t s1b_xq_waits = 0;
+  std::vector<S1bCapT> s1b_capt;
+  int64_t s1b_last_sub = 0;
+  std::mutex s1b_cmu;
+  std::condition_variable s1b_ccv;
+  std::deque<S1bCapJob> s1b_cjobs[2];
+  int s1b_cbusy[2] = {0, 0};
+  bool s1b_cthr = false, s1b_cquit = false;
+  int s1b_calive = 0;
+  VkCommandBuffer s1b_capcb[2][3] {};
+  VkFence s1b_capfen[2][3] {};
+  struct S1bDead {
+    uint64_t seq;             // 當時最後一筆提交
+    std::function<void()> f;  // B 上要銷毀的動作
+    uint64_t pos;             // 當時編到第二張卡錄製佇列的哪裡
+  };
+  std::deque<S1bDead> s1b_dead;
+  uint64_t s1b_deferred = 0;
+  uint64_t s1b_desc_waits = 0;
+  // 第 2b 階段：occlusion query 在第二張卡上的格子（viple_layer_query.inc）
+  std::vector<VkQueryPool> q_pools;
+  std::vector<int> q_free;
+  std::deque<std::pair<uint64_t, int>> q_rel;  // (當時最後一筆提交, 格子)：第二張卡做完才能重用
+  PFN_vkResetQueryPool q_reset_b = nullptr;
+  uint64_t q_segs = 0, q_clip = 0, q_noclip = 0, q_pending = 0, q_waits = 0, q_timeout = 0, q_copies = 0, q_gpu_copy = 0, q_b_none = 0, q_lost = 0;
+  std::vector<uint64_t> q_seq;  // 每個格子最後一次隨哪一筆提交送出
+  std::unordered_set<uint64_t> buf_ind;  // 可以當間接繪製參數的 buffer
+  std::vector<std::pair<uint32_t, uint32_t>> eye_extra;
+  std::atomic<bool> in_submit {false};  // 抄 CPU 資料途中會放掉鎖：送出仍然一筆一筆來
+  HalfSnap snaps[6];
+  int snap_rr = 0;
+  PresentProbe pprobe;
+};

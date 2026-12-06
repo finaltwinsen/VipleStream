@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-3.0-only
+# 一卡一眼（雙卡分眼）Vulkan layer 的建置（Linux x86_64；需要 g++、python3、Vulkan 標頭與 vk.xml）。
+# 用法：bash build.sh [--test-tools] [輸出目錄]（預設 ./build）
+#   產出 libVkLayer_viple_dualgpu.so 與指向它的 VkLayer_viple_dualgpu.json（explicit layer manifest）。
+#   --test-tools：另建開發驗證用的雙卡接收端 viple_eye_recv 與條碼 PTX（需要 clang 與 nv-codec-headers）。
+set -euo pipefail
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+TEST_TOOLS=0
+if [[ "${1:-}" == "--test-tools" ]]; then
+  TEST_TOOLS=1
+  shift
+fi
+OUT="${1:-$HERE/build}"
+mkdir -p "$OUT"
+bash "$HERE/gen/gen_all.sh"  # 產生的包裝一定要和產生器一致（曾有一次 ASan 版用到舊的，兩條執行緒同時錄同一條 command buffer）
+g++ -std=c++20 -O2 -g -fPIC -shared -ftls-model=initial-exec -fvisibility=hidden -pthread -Wall -Wno-missing-field-initializers -Wno-unused-parameter \
+  -o "$OUT/libVkLayer_viple_dualgpu.so" "$HERE/viple_layer.cpp" -ldl -pthread
+cat > "$OUT/VkLayer_viple_dualgpu.json" <<JSON
+{
+  "file_format_version": "1.0.0",
+  "layer": {
+    "name": "VK_LAYER_VIPLE_dualgpu",
+    "type": "GLOBAL",
+    "library_path": "$OUT/libVkLayer_viple_dualgpu.so",
+    "api_version": "1.3.0",
+    "implementation_version": "2",
+    "description": "VipleStream dual-GPU layer: mirror objects onto a second GPU and render one eye on each card"
+  }
+}
+JSON
+if [[ "$TEST_TOOLS" == 1 ]]; then
+  if [[ -z "${NVCODEC_INC:-}" ]]; then
+    for c in "$HERE/../../../third-party/nv-codec-headers/include" "$HERE/include"; do
+      if [[ -f "$c/ffnvcodec/nvEncodeAPI.h" ]]; then NVCODEC_INC="$c"; break; fi
+    done
+  fi
+  [[ -f "${NVCODEC_INC:-}/ffnvcodec/nvEncodeAPI.h" ]] || { echo "[ERROR] 找不到 ffnvcodec/nvEncodeAPI.h，請設 NVCODEC_INC"; exit 1; }
+  clang -x cuda --cuda-device-only -nocudainc -nocudalib --cuda-gpu-arch=sm_75 -O3 -S -o "$OUT/read_barcode.ptx" "$HERE/kernels.cu"
+  g++ -std=c++20 -O2 -g -Wall -Wno-missing-field-initializers -Wno-unused-variable -Wno-unused-function \
+    -I"$NVCODEC_INC" -o "$OUT/viple_eye_recv" "$HERE/viple_eye_recv.cpp" -ldl -lpthread
+fi
+echo "[build] 完成：$OUT"

@@ -1,0 +1,5335 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// VK_LAYER_VIPLE_dualgpu
+// 應用程式只看得到 GPU A。這個 layer 在 GPU B 建對應的裝置與物件，
+// 把 command buffer 的錄製寫成兩份；提交時依 OpenXR 的 active_eye
+//（runtime 寫在 $XDG_RUNTIME_DIR/viple-vr/eye_state，xrBeginFrame=左、
+// 放開左眼 swapchain=右、放開右眼=-1）決定只送 A、只送 B，或兩邊都送。
+// 右眼畫在 B 的影子 swapchain 影像上，再複製到 B 自己的擷取環。
+//
+// 第三輪：未修改的應用程式仍是「左眼提交並 vkWaitForFences，之後才錄右眼」。
+// 右眼的影子 CB 在 vkQueueSubmit 時先停著，不送進 GPU B。下一次左眼提交
+// 才把停著的右眼與這一幀的左眼接連送出，兩張卡的繪圖因此重疊。
+// 應用程式接著等的那個 fence，要等「已經送出去的左眼（A）與右眼（B）」都
+// 完成才信號；剛錄好、還沒送出的右眼不在這次等待裡，否則會等自己被送出、
+// 形成死結。停著的那一批改由下一幀的等待負責。
+//
+// GPU B 的裝置用 loader 在 CreateInstance 時給的 pfnLayerCreateDevice，
+// 從本 layer 的下一層開始建，而且是在 vkCreateDevice 返回之後才建、建完留著。
+// 不使用「loader terminator 開完即關」那條會讓這版驅動 segfault 的路。
+//
+// 本檔不連結 libvulkan，禁止直接呼叫 vk* 全域符號（那會繞回 loader 再進到自己）。
+//
+// 第四輪：VIPLE_MIRROR_SPLIT=viewport 時不看 eye_state。同一張 color attachment
+// 依每個 draw 的 viewport∩scissor 判斷：左半只在 GPU A 執行，右半只在 GPU B，
+// 跨過中線或蓋滿的全畫面兩邊都畫。vkQueueSubmit2 等兩邊畫完，把 B 的右半貼回 A，
+// 再信號應用程式的 semaphore／fence。環境變數沒設時，眼別路徑與 vkQueueSubmit 維持原樣。
+//
+// 第五輪：同一條 command buffer 裡若有 draw／dispatch／copy 取樣「這一幀已經分眼畫過」
+// 的 color，先把錄到一半的 A、B 送出並等完，把 B 的右半貼回 A，再重新 begin 接著錄。
+// 這樣後處理在 A 上讀到的是完整場景。swapchain 改回 layer 的代理影像，Present 前 blit 到真的。
+
+#include <vulkan/vulkan.h>
+#include <vulkan/vk_layer.h>
+
+#include <algorithm>
+#include <cmath>
+#include <atomic>
+#include <cstdarg>
+#include <cerrno>
+#include <chrono>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <memory>
+#include <mutex>
+#include <condition_variable>
+#include <deque>
+#include <functional>
+#include <thread>
+#include <string>
+#include <thread>
+#include <type_traits>
+#include <unordered_map>
+#include <unordered_set>
+#include <utility>
+#include <vector>
+#include <map>
+#include <tuple>
+#include <sys/stat.h>
+
+#include <dlfcn.h>
+#include <dirent.h>
+#include <execinfo.h>
+#include <fcntl.h>
+#include <signal.h>
+#include <linux/fs.h>
+#include <linux/futex.h>
+#include <linux/userfaultfd.h>
+#include <sys/ioctl.h>
+#include <sys/syscall.h>
+#include <sys/mman.h>
+#include <sys/prctl.h>
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <time.h>
+#include <unistd.h>
+
+#include "../runtime/viple_eye_state.h"
+#include "viple_dual_proto.h"
+#include "../runtime/viple_xr_proto.h"
+
+extern "C" VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL VK_LAYER_VIPLE_dualgpuGetInstanceProcAddr(VkInstance inst, const char *name);
+
+namespace {
+
+  constexpr const char *kLayerName = "VK_LAYER_VIPLE_dualgpu";
+
+  uint64_t now_ns() {
+    timespec ts {};
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t) ts.tv_sec * 1000000000ull + (uint64_t) ts.tv_nsec;
+  }
+
+#include "viple_layer_mu.inc"
+#include "viple_layer_map.inc"
+#include "viple_layer_log.inc"
+
+  void logfmt(const char *fmt, ...) {
+    char buf[512];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(buf, sizeof buf, fmt, ap);
+    va_end(ap);
+    logf(buf);
+  }
+
+  // ---- B8e：卡住時看誰停在哪個 Vulkan 呼叫 ----
+  // VIPLE_MIRROR_TRACE=1 時，每個 hook 進入／離開各印一行（有上限），並開一條看門狗緒：
+  // 某個 hook 超過 20 秒沒離開，就印出 hook 編號、階段號，以及行程內每條緒的 state／wchan。
+  std::atomic<int> g_b8e_hook {0};
+  std::atomic<long> g_b8e_tid {0};
+  std::atomic<uint64_t> g_b8e_stamp {0};
+  std::atomic<int> g_b8e_lines {0};
+  std::atomic<int> g_b8e_watch {0};
+  int g_b8e_phase = 0;
+
+  bool b8e_on() {
+    static int on = -1;
+    if (on < 0) {
+      const char *e = getenv("VIPLE_MIRROR_TRACE");
+      on = (e && e[0] == '1') ? 1 : 0;
+    }
+    return on != 0;
+  }
+
+  long b8e_tid_now() { return (long) syscall(SYS_gettid); }
+
+  void b8e_thread_dump(const char *why) {
+    DIR *d = opendir("/proc/self/task");
+    if (!d) return;
+    struct dirent *e;
+    char path[128];
+    while ((e = readdir(d))) {
+      if (e->d_name[0] < '0' || e->d_name[0] > '9') continue;
+      char comm[32] = "?";
+      char wch[64] = "";
+      char st = '?';
+      snprintf(path, sizeof path, "/proc/self/task/%s/comm", e->d_name);
+      if (FILE *f = fopen(path, "r")) {
+        if (fgets(comm, sizeof comm, f)) comm[strcspn(comm, "\n")] = 0;
+        fclose(f);
+      }
+      snprintf(path, sizeof path, "/proc/self/task/%s/stat", e->d_name);
+      if (FILE *f = fopen(path, "r")) {
+        char buf[512];
+        if (fgets(buf, sizeof buf, f)) {
+          char *p = strrchr(buf, ')');
+          if (p && p[1] == ' ') st = p[2];
+        }
+        fclose(f);
+      }
+      snprintf(path, sizeof path, "/proc/self/task/%s/wchan", e->d_name);
+      if (FILE *f = fopen(path, "r")) {
+        if (!fgets(wch, sizeof wch, f)) wch[0] = 0;
+        wch[strcspn(wch, "\n")] = 0;
+        fclose(f);
+      }
+      logfmt("%s 緒 %s comm=%s state=%c wchan=%s", why, e->d_name, comm, st, wch);
+    }
+    closedir(d);
+  }
+
+  int g_b8e_sig = 0;
+  std::atomic<int> g_b8e_bt_ok {0};
+  std::atomic<int> g_b8e_bt_n {0};
+
+  // 訊號處理程式跑在被中斷的那條緒上，backtrace() 因此拿到那一條緒的堆疊。
+  void b8e_sigbt(int, siginfo_t *, void *) {
+    static std::atomic<int> busy {0};
+    if (busy.exchange(1)) return;
+    char hdr[64];
+    int n = snprintf(hdr, sizeof hdr, "  [BT tid=%ld]\n", b8e_tid_now());
+    if (n > 0) (void) write(2, hdr, (size_t) n < sizeof hdr ? (size_t) n : sizeof hdr);
+    void *bt[40];
+    int nb = backtrace(bt, 40);
+    backtrace_symbols_fd(bt, nb, 2);
+    busy.store(0);
+  }
+
+  void b8e_arm_bt() {
+    g_b8e_sig = SIGRTMAX - 4;
+    struct sigaction sa {};
+    sa.sa_sigaction = b8e_sigbt;
+    sa.sa_flags = SA_SIGINFO | SA_RESTART;
+    sigemptyset(&sa.sa_mask);
+    struct sigaction old {};
+    if (sigaction(g_b8e_sig, &sa, &old) != 0) return;
+    if (old.sa_handler != SIG_DFL || (old.sa_flags & SA_SIGINFO)) {
+      logfmt("SIGRT %d 已被佔用，不送背蹤", g_b8e_sig);
+      return;
+    }
+    g_b8e_bt_ok.store(1);
+  }
+
+  void b8e_backtraces() {
+    if (g_b8e_bt_ok.load() == 0) return;
+    if (g_b8e_bt_n.fetch_add(1) >= 2) return;
+    DIR *d = opendir("/proc/self/task");
+    if (!d) return;
+    struct dirent *e;
+    while ((e = readdir(d))) {
+      if (e->d_name[0] < '0' || e->d_name[0] > '9') continue;
+      long tid = atol(e->d_name);
+      if (tid == b8e_tid_now()) continue;
+      syscall(SYS_tgkill, getpid(), tid, g_b8e_sig);
+      struct timespec ts {0, 30000000};
+      nanosleep(&ts, nullptr);
+    }
+    closedir(d);
+    logf("已對每條緒送背蹤訊號");
+  }
+
+  void b8e_watchdog() {
+    uint64_t last = 0;
+    int rounds = 0;
+    for (;;) {
+      struct timespec ts {2, 0};
+      nanosleep(&ts, nullptr);
+      if (rounds == 0) { rounds = 1; b8e_arm_bt(); }
+      int h = g_b8e_hook.load();
+      if (!h) continue;
+      uint64_t st = g_b8e_stamp.load();
+      uint64_t now = now_ns();
+      if (now < st || now - st < 20000000000ull) continue;
+      if (last && now - last < 20000000000ull) continue;
+      last = now;
+      logfmt("卡住 hook=%d phase=%d tid=%ld 已 %llu ms 沒離開", h, (int) g_b8e_phase, (long) g_b8e_tid.load(),
+             (unsigned long long) ((now - st) / 1000000));
+      b8e_thread_dump("卡住");
+      b8e_backtraces();
+    }
+  }
+
+  void b8e_enter(int id, const char *name) {
+    g_b8e_hook.store(id);
+    g_b8e_tid.store(b8e_tid_now());
+    g_b8e_stamp.store(now_ns());
+    if (b8e_on() && g_b8e_lines.load() < 40000) {
+      g_b8e_lines.fetch_add(1);
+      logfmt("TRACE 進 %d %s tid=%ld", id, name, b8e_tid_now());
+    }
+    if (g_b8e_watch.load() == 0) {
+      g_b8e_watch.store(1);
+      std::thread(b8e_watchdog).detach();
+    }
+  }
+
+  void b8e_leave(int id, const char *name) {
+    if (g_b8e_hook.load() == id) {
+      g_b8e_hook.store(0);
+      g_b8e_stamp.store(now_ns());
+    }
+    if (b8e_on() && g_b8e_lines.load() < 40000) {
+      g_b8e_lines.fetch_add(1);
+      logfmt("TRACE 出 %d %s tid=%ld", id, name, b8e_tid_now());
+    }
+  }
+
+  struct B8eTrace {
+    int id;
+    const char *name;
+    B8eTrace(int i, const char *n) : id(i), name(n) {
+      if (b8e_on()) b8e_enter(id, name);
+    }
+    ~B8eTrace() {
+      if (b8e_on()) b8e_leave(id, name);
+    }
+  };
+
+  template <class T>
+  uint64_t K(T h) {
+    if constexpr (std::is_pointer_v<T>) return (uint64_t) (uintptr_t) h;
+    else return (uint64_t) h;
+  }
+
+  template <class T>
+  T as_h(uint64_t v) {
+    if constexpr (std::is_pointer_v<T>) return reinterpret_cast<T>((uintptr_t) v);
+    else return (T) v;
+  }
+
+  template <class T>
+  T *find_layer_link(const void *pnext) {
+    auto *n = (const VkBaseInStructure *) pnext;
+    while (n) {
+      if (n->sType == VK_STRUCTURE_TYPE_LOADER_INSTANCE_CREATE_INFO || n->sType == VK_STRUCTURE_TYPE_LOADER_DEVICE_CREATE_INFO) {
+        auto *t = (T *) n;
+        if (t->function == VK_LAYER_LINK_INFO) return t;
+      }
+      n = n->pNext;
+    }
+    return nullptr;
+  }
+
+  bool name_is(const char *a, const char *b) { return std::strcmp(a, b) == 0; }
+
+  struct Disp {
+    PFN_vkGetDeviceProcAddr gdpa = nullptr;
+    PFN_vkDestroyDevice destroy_device = nullptr;
+    PFN_vkDeviceWaitIdle device_wait = nullptr;
+    PFN_vkGetDeviceQueue get_queue = nullptr;
+    PFN_vkGetDeviceQueue2 get_queue2 = nullptr;
+    PFN_vkQueueSubmit queue_submit = nullptr;
+    PFN_vkQueueWaitIdle queue_wait = nullptr;
+    PFN_vkCreateBuffer create_buffer = nullptr;
+    PFN_vkDestroyBuffer destroy_buffer = nullptr;
+    PFN_vkCreateImage create_image = nullptr;
+    PFN_vkDestroyImage destroy_image = nullptr;
+    PFN_vkCreateImageView create_view = nullptr;
+    PFN_vkDestroyImageView destroy_view = nullptr;
+    PFN_vkCreateSampler create_sampler = nullptr;
+    PFN_vkDestroySampler destroy_sampler = nullptr;
+    PFN_vkCreateShaderModule create_shader = nullptr;
+    PFN_vkDestroyShaderModule destroy_shader = nullptr;
+    PFN_vkCreateDescriptorSetLayout create_dsl = nullptr;
+    PFN_vkDestroyDescriptorSetLayout destroy_dsl = nullptr;
+    PFN_vkCreateDescriptorPool create_dpool = nullptr;
+    PFN_vkDestroyDescriptorPool destroy_dpool = nullptr;
+    PFN_vkAllocateDescriptorSets alloc_sets = nullptr;
+    PFN_vkFreeDescriptorSets free_sets = nullptr;
+    PFN_vkUpdateDescriptorSets update_sets = nullptr;
+    PFN_vkCreatePipelineLayout create_playout = nullptr;
+    PFN_vkDestroyPipelineLayout destroy_playout = nullptr;
+    PFN_vkCreateRenderPass create_rp = nullptr;
+    PFN_vkDestroyRenderPass destroy_rp = nullptr;
+    PFN_vkCreateFramebuffer create_fb = nullptr;
+    PFN_vkDestroyFramebuffer destroy_fb = nullptr;
+    PFN_vkCreateGraphicsPipelines create_gp = nullptr;
+    PFN_vkCreateComputePipelines create_cp = nullptr;
+    PFN_vkDestroyPipeline destroy_pipe = nullptr;
+    PFN_vkCreateCommandPool create_cpool = nullptr;
+    PFN_vkDestroyCommandPool destroy_cpool = nullptr;
+    PFN_vkAllocateCommandBuffers alloc_cb = nullptr;
+    PFN_vkFreeCommandBuffers free_cb = nullptr;
+    PFN_vkCreateFence create_fence = nullptr;
+    PFN_vkDestroyFence destroy_fence = nullptr;
+    PFN_vkResetFences reset_fences = nullptr;
+    PFN_vkWaitForFences wait_fences = nullptr;
+    PFN_vkGetFenceStatus fence_status = nullptr;
+    PFN_vkCreateQueryPool create_qp = nullptr;
+    PFN_vkDestroyQueryPool destroy_qp = nullptr;
+    PFN_vkGetQueryPoolResults get_query = nullptr;
+    PFN_vkAllocateMemory alloc_mem = nullptr;
+    PFN_vkFreeMemory free_mem = nullptr;
+    PFN_vkMapMemory map_mem = nullptr;
+    PFN_vkUnmapMemory unmap_mem = nullptr;
+    PFN_vkFlushMappedMemoryRanges flush_mem = nullptr;
+    PFN_vkInvalidateMappedMemoryRanges inval_mem = nullptr;
+    PFN_vkBindBufferMemory bind_buf = nullptr;
+    PFN_vkBindImageMemory bind_img = nullptr;
+    PFN_vkGetBufferMemoryRequirements buf_req = nullptr;
+    PFN_vkGetImageMemoryRequirements img_req = nullptr;
+    PFN_vkBeginCommandBuffer begin_cb = nullptr;
+    PFN_vkEndCommandBuffer end_cb = nullptr;
+    PFN_vkResetCommandBuffer reset_cb = nullptr;
+    PFN_vkCmdPipelineBarrier cmd_barrier = nullptr;
+    PFN_vkCmdCopyBuffer cmd_copy_buf = nullptr;
+    PFN_vkCmdCopyImage cmd_copy_img = nullptr;
+    PFN_vkCmdBlitImage cmd_blit = nullptr;
+    PFN_vkCmdCopyBufferToImage cmd_b2i = nullptr;
+    PFN_vkCmdCopyImageToBuffer cmd_i2b = nullptr;
+    PFN_vkCmdBeginRenderPass cmd_begin_rp = nullptr;
+    PFN_vkCmdEndRenderPass cmd_end_rp = nullptr;
+    PFN_vkCmdBindPipeline cmd_bind_pipe = nullptr;
+    PFN_vkCmdBindDescriptorSets cmd_bind_sets = nullptr;
+    PFN_vkCmdPushConstants cmd_push = nullptr;
+    PFN_vkCmdSetViewport cmd_vp = nullptr;
+    PFN_vkCmdSetScissor cmd_scissor = nullptr;
+    PFN_vkCmdDraw cmd_draw = nullptr;
+    PFN_vkCmdDrawIndexed cmd_draw_idx = nullptr;
+    PFN_vkCmdDispatch cmd_dispatch = nullptr;
+    PFN_vkCmdBindVertexBuffers cmd_bind_vb = nullptr;
+    PFN_vkCmdBindIndexBuffer cmd_bind_ib = nullptr;
+    PFN_vkCmdResetQueryPool cmd_reset_q = nullptr;
+    PFN_vkCmdWriteTimestamp cmd_ts = nullptr;
+    PFN_vkGetMemoryFdKHR get_fd = nullptr;
+    PFN_vkQueuePresentKHR present = nullptr;
+    PFN_vkCreateSwapchainKHR create_swap = nullptr;
+    PFN_vkDestroySwapchainKHR destroy_swap = nullptr;
+    PFN_vkGetSwapchainImagesKHR get_swap_imgs = nullptr;
+    PFN_vkCreateSemaphore create_sem = nullptr;
+    PFN_vkDestroySemaphore destroy_sem = nullptr;
+    PFN_vkQueueSubmit2 queue_submit2 = nullptr;
+    PFN_vkCmdPipelineBarrier2 cmd_barrier2 = nullptr;
+    PFN_vkCmdBeginRendering cmd_begin_rendering = nullptr;
+    PFN_vkCmdEndRendering cmd_end_rendering = nullptr;
+    PFN_vkCmdCopyBuffer2 cmd_copy_buf2 = nullptr;
+    PFN_vkCmdCopyImage2 cmd_copy_img2 = nullptr;
+    PFN_vkCmdCopyBufferToImage2 cmd_b2i2 = nullptr;
+    PFN_vkCmdCopyImageToBuffer2 cmd_i2b2 = nullptr;
+    PFN_vkCmdBlitImage2 cmd_blit2 = nullptr;
+    PFN_vkCmdSetViewportWithCount cmd_vp_count = nullptr;
+    PFN_vkCmdSetScissorWithCount cmd_sc_count = nullptr;
+    PFN_vkCmdBindDescriptorSets2 cmd_bind_sets2 = nullptr;
+    PFN_vkCmdUpdateBuffer cmd_update_buf = nullptr;
+    PFN_vkCmdFillBuffer cmd_fill = nullptr;
+    PFN_vkCmdClearColorImage cmd_clear_color = nullptr;
+    PFN_vkCmdClearAttachments cmd_clear_att = nullptr;
+    PFN_vkCmdSetCullMode cmd_cull = nullptr;
+    PFN_vkCmdSetFrontFace cmd_front = nullptr;
+    PFN_vkCmdSetPrimitiveTopology cmd_topo = nullptr;
+    PFN_vkCmdSetDepthTestEnable cmd_depth_test = nullptr;
+    PFN_vkCmdSetDepthWriteEnable cmd_depth_write = nullptr;
+    PFN_vkCmdSetDepthCompareOp cmd_depth_cmp = nullptr;
+    PFN_vkCmdSetRasterizerDiscardEnable cmd_rast_discard = nullptr;
+    PFN_vkCmdSetPrimitiveRestartEnable cmd_restart = nullptr;
+    PFN_vkCmdSetDepthBiasEnable cmd_dbias_en = nullptr;
+    PFN_vkCmdSetStencilTestEnable cmd_stencil_test = nullptr;
+    PFN_vkCmdSetStencilOp cmd_stencil_op = nullptr;
+    PFN_vkCmdSetBlendConstants cmd_blend_const = nullptr;
+    PFN_vkCmdSetDepthBias cmd_depth_bias = nullptr;
+    PFN_vkCmdSetColorBlendEnableEXT cmd_blend_en = nullptr;
+    PFN_vkCmdSetColorBlendEquationEXT cmd_blend_eq = nullptr;
+    PFN_vkCmdSetColorWriteMaskEXT cmd_write_mask = nullptr;
+  };
+
+  struct ImgRect {
+    uint32_t mip, layer;
+    int32_t x0, y0, x1, y1;
+    uint8_t own;
+  };
+  struct ImgSub {  // 影像的一個子範圍（3D 影像的「片」是深度）
+    uint64_t img;
+    uint32_t mip, nm, base, n;
+  };
+  struct SetImg {  // descriptor set 裡值得記的影像：取樣的 color attachment（認並排 RT）、compute 會寫的 storage image
+    uint32_t key;
+    bool storage;
+    ImgSub sub;
+  };
+  struct Img {
+    VkImage b = VK_NULL_HANDLE;
+    uint32_t w = 0, h = 0, depth = 1;
+    VkFormat format = VK_FORMAT_UNDEFINED;
+    VkImageUsageFlags usage = 0;
+    VkImageLayout layout = VK_IMAGE_LAYOUT_UNDEFINED;      // 錄製當下
+    VkImageLayout sub_layout = VK_IMAGE_LAYOUT_UNDEFINED;  // 已送出的工作做完之後（擷取用；DXVK 送 present 時另一條執行緒可能已在錄下一幀）
+    bool dirty = false;       // 左右半各在一張卡，A 上還沒有完整右半
+    bool a_complete = false;  // 右半已貼回 A；再取樣時只在 A 做，不要用 B 的半張蓋掉
+    bool proxy = false;
+    VkDeviceMemory mem_a = VK_NULL_HANDLE;
+    VkDeviceMemory mem_b = VK_NULL_HANDLE;
+    uint32_t mips = 1, layers = 1;
+    bool own_known = false;       // false：眼睛 RT 用預設的左右分界，其他影像兩邊都有
+    std::vector<ImgRect> rects;   // 只有一張卡的內容是對的區塊（見 viple_layer_img.inc）
+    uint32_t rect_lim = 256;      // 超過就合併一次
+    uint8_t mp_tag = 0;           // 多 pass 立體：0 未知、1 左眼的貼圖、2 右眼的貼圖、3 兩眼共用（見 viple_layer_mp.inc）
+    uint8_t samples = 1;
+    uint8_t mp_e1 = 0, mp_e2 = 0, mp_pend = 0;  // 多 pass 立體：這張（MSAA）貼圖最近兩次被 resolve 到哪一眼、這一次用它時猜的眼別
+    uint16_t mp_conf = 0;                      // 連續猜對幾次
+    uint8_t mvs_eye = 0;                       // 一次畫兩眼：0 未知、1 眼睛陣列（第 0 層左眼、第 1 層右眼，每張卡只有自己那一層是對的）、2 不可分（見 viple_layer_mvx.inc）
+    uint8_t vs = 0;                            // 第二張卡的顯存節省（viple_layer_vsave.inc）：0 一般、1 B 上延後（還沒配置，b 先是空的）、2 延後之後已配置
+    bool vs_spec = false, vs_need = false;     // 當成旁觀鏡頭（只在第一張卡畫）；B 後來要用到它（改回兩張卡都畫）
+    uint32_t vs_kb = 0;                        // 延後的那塊在 B 上的大小（KB，統計用）
+  };
+  struct View {
+    VkImageView b = VK_NULL_HANDLE;
+    VkImage image = VK_NULL_HANDLE;
+    VkImageUsageFlags usage = 0;  // 影像的 usage（認出 color attachment 用，免得再查一次表）
+    uint32_t mip = 0, nm = 1, base = 0, n = 1;
+    ImgSub ref() const { return {K(image), mip, nm, base, n}; }
+  };
+  struct Fb {
+    VkFramebuffer b = VK_NULL_HANDLE;
+    VkImage image = VK_NULL_HANDLE;
+  };
+  struct VsView {  // B 上延後建立的 view（影像還沒配置記憶體）
+    uint64_t key = 0;
+    VkImageViewCreateInfo ci {};
+    VkImageViewUsageCreateInfo usage {};
+    bool has_usage = false;
+  };
+  struct VsLazy {  // B 上延後配置的影像：B 的影像已建、記憶體與 view 等第一次要用才配（viple_layer_vsave.inc）
+    VkImage b = VK_NULL_HANDLE;
+    uint64_t mem = 0;  // 應用程式綁的那塊記憶體（A）
+    VkDeviceSize off = 0, size = 0;
+    uint32_t type = 0;  // B 的記憶體型別
+    bool bound = false;
+    std::vector<VsView> views;
+    uint8_t clr = 0;  // 還沒配置時應用程式對整張影像做過的 clear（最後一次）：0 沒有、1 color、2 depth／stencil；配置時補做
+    VkClearColorValue cc {};
+    VkClearDepthStencilValue cds {};
+  };
+  struct Mem {
+    VkDeviceMemory b = VK_NULL_HANDLE;
+    VkDeviceSize size = 0;
+    void *ptr_a = nullptr;
+    void *ptr_b = nullptr;
+    void *shadow = nullptr;  // OUT=local：給應用程式的 CPU 影子（第 1b 階段：Map 時從 A 初始化、只送 CPU 改過的範圍、GPU 寫入讀回影子）
+    void *last = nullptr;    // 第 1b 階段：上次送進 A／B 的內容（比對 CPU 改過的範圍）
+    uint64_t key = 0;        // 應用程式的 VkDeviceMemory
+    VkDeviceSize size_a = 0; // 應用程式配置的大小（B 那塊可能比較大）
+    bool cached = false;
+    bool wp = false;         // 影子有髒頁追蹤（見 viple_layer_dirty.inc）
+    VkDeviceSize map_off = 0, map_size = 0;
+    bool host = false, coherent = false, mapped = false;
+    int pin = 0;             // 有執行緒正在抄這塊、途中會放掉鎖：不可以釋放
+  };
+  // DXVK 一幀會對同一條 CB begin 好幾次；3 槽在影子沒被送出時會用完。
+  constexpr int kShadowRing = 8;
+
+  struct QActive {
+    VkQueryPool qp;
+    uint32_t q;
+    VkQueryControlFlags fl;
+    int slot;  // 第二張卡上目前這一段用的格子；-1＝沒在算
+  };
+  struct QOp {
+    uint8_t kind;  // 0 重設、1 第二張卡的一段結果、2 結果拷進 buffer
+    uint64_t pool;
+    uint32_t first, n;
+    int slot;
+    uint64_t mem;
+    VkDeviceSize off, stride;
+    VkQueryResultFlags fl;
+  };
+  struct BindRec {  // 還沒送進某張卡的狀態：descriptor set 綁定、pipeline 綁定、push constant
+    uint8_t kind;  // 0 set、1 pipeline、2 push constant
+    bool v2;
+    uint8_t need;  // 1＝第一張卡還沒送、2＝第二張卡還沒送
+    uint32_t vs_seq;  // 綁的時候是這條 command buffer 的第幾層繪圖（viple_layer_vsave.inc：分辨「這一層自己綁的」和前面留下來的）
+    VkPipelineBindPoint bp;
+    VkShaderStageFlags stages;
+    VkPipelineLayout layout;
+    uint32_t first, n, nd;  // push constant：offset、size
+    union {
+      struct {
+        VkDescriptorSet sets[8];
+        uint32_t dyn[16];
+      };
+      VkPipeline pipe;
+      uint8_t data[128];
+    };
+  };
+  struct Cb {
+    BindRec binds[16];         // 還沒送的狀態；bord＝先後順序
+    uint8_t bord[16] {};
+    uint8_t nbind = 0;
+    uint8_t bneed = 0;
+    int8_t side_c = -1;  // 這次 viewport／scissor 落在哪一邊（-1＝還沒算）
+    int8_t mp_side = 2;  // 多 pass 立體：這一層繪圖送哪張卡（0 第一張、1 第二張、2 兩張）
+    uint32_t vs_seq = 0;  // 第幾層繪圖（每次 BeginRendering 加一；viple_layer_vsave.inc）
+    int8_t mp_tag = 0;   // 這一層繪圖屬於哪一眼（1 左、2 右、0 都不是或還不能確定）；只記錄模式也會算
+    uint8_t mp_sc_mask = 0;  // 這條 command buffer 把畫面複製進 XR swapchain 的哪幾層
+    uint32_t mp_draws = 0;
+    uint32_t mvs_pf = 0;  // 偵查：目前綁的 graphics pipeline 的旗標（viple_layer_mvs.inc）
+    // 一次畫兩眼的分眼（viple_layer_mvx.inc）
+    bool mvs_split = false;   // 這一層繪圖是「兩眼一起畫進眼睛陣列」：每張卡只留自己那一眼
+    bool mvs_tgt = false;     // 這一層繪圖的目標是眼睛陣列（整張或單層）：它取樣的 2 層陣列也算眼睛陣列
+    uint8_t mvs_vma = 0, mvs_vmb = 0;  // multiview：這一層繪圖在第一張／第二張卡用的 viewMask（0＝照原樣）
+    uint8_t mvs_pk = 0;       // 目前綁的 pipeline 的單眼版種類：0 沒有、1 instancing（改寫過的 vertex shader）、2 multiview（單眼 viewMask）
+    uint8_t mvs_want = 0, mvs_bound = 0;  // bit0 第一張卡、bit1 第二張卡：要用／已經綁了單眼版
+    VkPipeline mvs_pa = VK_NULL_HANDLE, mvs_pb = VK_NULL_HANDLE;  // 單眼版（第一張卡留左眼、第二張卡留右眼）
+    uint64_t mp_sc = 0;
+    bool rp_proxy = false;
+    struct S1RtStat *rp_stat = nullptr;  // 這一層繪圖的統計；第一次 draw 才查
+    VkCommandBuffer app = VK_NULL_HANDLE;  // 應用程式的那一條
+    VkCommandBuffer b = VK_NULL_HANDLE;  // 正在錄的那條影子；左眼不錄，維持空
+    VkCommandBuffer ring[kShadowRing] {};
+    VkFence ring_fence[kShadowRing] {};
+    uint8_t ring_st[kShadowRing] {};    // 0 可重用、1 錄製中、2 已封存待送、3 已停等下一幀左眼、4 在 GPU B 上執行
+    uint8_t ring_fresh[kShadowRing] {}; // 1：配置後還沒 begin 過
+    int ring_n = 0;
+    int cur = -1;
+    int sent_slot = -1;                 // 這次錄製的內容上一次送進 B 用的影子槽（應用程式不重錄再送一次時拿來補送）
+    uint8_t ring_ref[kShadowRing] {};   // 影子槽還有幾筆提交在 B 上
+    uint32_t pool_fam = 0;
+    bool b_recording = false;
+    int eye = -2;
+    uint64_t tick = 0;
+    bool has_draw = false;
+    VkImage color = VK_NULL_HANDLE;
+    VkQueryPool qpool = VK_NULL_HANDLE;
+    int closed_eye = -2;
+    uint64_t closed_tick = 0;
+    bool closed_draw = false;
+    VkQueryPool closed_q = VK_NULL_HANDLE;
+    VkViewport vps[8] {};
+    VkRect2D scissors[8] {};
+    uint32_t nvp = 0, nsc = 0;
+    uint32_t render_w = 0, render_h = 0;
+    VkImage split_color = VK_NULL_HANDLE;
+    VkImageLayout split_layout = VK_IMAGE_LAYOUT_UNDEFINED;
+    bool split_need = false;
+    // 這條 CB 實際畫過的 color。讀回若在別條 CB，要等 DXVK 先把這條送出。
+    uint64_t drawn_img[4] {};
+    int n_drawn = 0;
+    int skip_rp = 0;  // B 上 begin 失敗、還沒對上的 end 次數
+    // B8e：這條 CB 在 GPU B 上的狀態是否完整。只要有一個 handle 沒鏡像到 B，
+    // 之後就不在 B 上錄 draw——B 拿到空 pipeline／缺 descriptor 會讓整張卡 lost，
+    // 而 lost 會被 DXVK 當成應用程式自己的裝置死掉，遊戲就永遠停在黑畫面。
+    bool b_ok = true;
+    // 第五輪：中途切斷後要在新的 command buffer 重播這一層 dynamic rendering。
+    VkCommandBufferUsageFlags begin_flags = 0;
+    bool inside_rp = false;
+    bool b_rp = false;
+    uint32_t rp_draws = 0;
+    VkRenderingFlags rp_flags = 0;
+    VkRect2D rp_area {};
+    uint32_t rp_layers = 1;
+    uint32_t rp_view_mask = 0;
+    VkRenderingAttachmentInfo rp_col[4] {};
+    uint32_t rp_ncol = 0;
+    VkRenderingAttachmentInfo rp_depth {};
+    VkRenderingAttachmentInfo rp_stencil {};
+    bool rp_has_depth = false;
+    bool rp_has_stencil = false;
+    int q_active = 0;                          // 正在進行、只能在第一張卡算的 query（管線統計等；期間的 draw 兩張卡都畫整張）
+    std::vector<QActive> aq;                   // 正在進行的 occlusion query（見 viple_layer_query.inc）
+    std::vector<QOp> qops;                     // 這條 command buffer 對 query 的重設、寫入、拷貝，送出時依序套用
+    bool q_sent = false;
+    bool clip_dirty = false, sc_wc = false;    // query 期間夾過 scissor，下一次 draw 要還原；應用程式用哪一種函式設 scissor
+    bool rp_eye = false;                       // 這一層繪圖的目標是眼睛 RT
+    std::vector<ImgSub> att_pend;              // 這一層繪圖要寫、目前不是預設屬主的影像
+    int32_t att_last[6] {};                    // 上一次 draw 記過的範圍（同一塊不用再記）
+    struct ResPend {
+      uint64_t src, dst;
+      VkImageAspectFlags asp;
+    };
+    std::vector<ResPend> res_pend;             // 這一層結束時要做的 resolve（影像屬主用）
+    std::vector<ImgSub> push_stor;             // push descriptor 裡的 storage image
+    VkPipeline cs_pipe = VK_NULL_HANDLE;       // compute 綁定點目前的 pipeline
+    VkDescriptorSet csets[8] {};               // compute 綁定點上每個 set 編號目前綁的 set
+    std::vector<std::pair<uint64_t, int>> exec;  // 這條裡面執行過的次級 command buffer（應用程式 CB, 影子槽）
+    std::vector<uint64_t> push_imgs;           // push descriptor 目前取樣的影像
+    VkDescriptorSet gsets[8] {};               // 圖形綁定點上每個 set 編號目前綁的 set
+    std::vector<std::pair<uint64_t, VkImageLayout>> lays;  // 這條執行完各影像的 layout（送出時才套用）
+    bool has_pipe = false;
+    VkPipeline cur_pipe = VK_NULL_HANDLE;
+    VkPipelineBindPoint cur_pipe_bp = VK_PIPELINE_BIND_POINT_GRAPHICS;
+    bool has_sets = false;
+    bool sets2 = false;
+    VkPipelineBindPoint set_bp = VK_PIPELINE_BIND_POINT_GRAPHICS;
+    VkPipelineLayout set_layout = VK_NULL_HANDLE;
+    uint32_t set_first = 0;
+    VkDescriptorSet cur_sets[8] {};
+    uint32_t nsets = 0;
+    uint32_t cur_dyn[16] {};
+    uint32_t ndyn = 0;
+    bool has_push = false;
+    VkPipelineLayout push_layout = VK_NULL_HANDLE;
+    VkShaderStageFlags push_stages = 0;
+    uint32_t push_off = 0, push_sz = 0;
+    uint8_t push_bytes[128] {};
+    bool has_vb = false;
+    uint32_t vb_first = 0, vb_n = 0;
+    VkBuffer vb_buf[8] {};
+    VkDeviceSize vb_off[8] {};
+    bool has_ib = false;
+    VkBuffer ib_buf = VK_NULL_HANDLE;
+    VkDeviceSize ib_off = 0;
+    VkIndexType ib_type = VK_INDEX_TYPE_UINT16;
+    bool has_cull = false;
+    VkCullModeFlags cull = 0;
+    bool has_front = false;
+    VkFrontFace front = VK_FRONT_FACE_COUNTER_CLOCKWISE;
+    bool has_topo = false;
+    VkPrimitiveTopology topo = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+    bool has_dtest = false;
+    VkBool32 dtest = VK_FALSE;
+    bool has_dwrite = false;
+    VkBool32 dwrite = VK_FALSE;
+    bool has_dcmp = false;
+    VkCompareOp dcmp = VK_COMPARE_OP_LESS;
+    bool has_rast = false;
+    VkBool32 rast_discard = VK_FALSE;
+    bool has_restart = false;
+    VkBool32 restart = VK_FALSE;
+    bool has_dbias_en = false;
+    VkBool32 dbias_en = VK_FALSE;
+    bool has_stencil = false;
+    VkBool32 stencil_en = VK_FALSE;
+    bool has_blend_c = false;
+    float blend_c[4] {};
+    bool has_dbias = false;
+    float dbias_cf = 0, dbias_cl = 0, dbias_sl = 0;
+    bool has_blend_en = false;
+    uint32_t blend_en_first = 0, blend_en_n = 0;
+    VkBool32 blend_en[8] {};
+    bool has_blend_eq = false;
+    uint32_t blend_eq_first = 0, blend_eq_n = 0;
+    VkColorBlendEquationEXT blend_eq[8] {};
+    bool has_wmask = false;
+    uint32_t wmask_first = 0, wmask_n = 0;
+    VkColorComponentFlags wmask[8] {};
+    bool has_stencil_op = false;
+    VkStencilFaceFlags stencil_face = 0;
+    VkStencilOp stencil_fail = VK_STENCIL_OP_KEEP, stencil_pass = VK_STENCIL_OP_KEEP, stencil_dfail = VK_STENCIL_OP_KEEP;
+    VkCompareOp stencil_cmp = VK_COMPARE_OP_ALWAYS;
+  };
+  struct Fen {
+    VkFence b = VK_NULL_HANDLE;
+    int route = 0;
+    int eye = -2;
+    uint64_t tick = 0;
+    bool join = false;  // 右眼已延後：這個 fence 要等兩張卡上「已送出」的工作都結束
+    VkQueue queue = VK_NULL_HANDLE;
+    uint32_t nsignal = 0;
+    VkSemaphore signals[4] {};
+  };
+  struct Qp {
+    VkQueryPool b = VK_NULL_HANDLE;
+    int route = 0;
+    VkQueryType type = VK_QUERY_TYPE_MAX_ENUM;
+    std::vector<std::vector<int>> slots;  // 每個 query 在第二張卡上用掉的格子（結果要全部加起來）
+  };
+
+  // 應用程式對某個 set 的一次寫入，接在 pool 的 arena 裡：DescRaw 之後是 descriptor 的內容
+  struct DescRaw {
+    uint32_t binding, elem, count, words;
+    VkDescriptorType type;
+    uint32_t pad;
+  };
+  struct DslX {  // 應用程式的 descriptor set layout：兩張卡各一個、每種 descriptor 幾個
+    VkDescriptorSetLayout a = VK_NULL_HANDLE, b = VK_NULL_HANDLE;
+    uint32_t n = 0;
+    struct {
+      int t;
+      uint32_t c;
+    } cnt[12] {};
+  };
+  struct DPoolX;
+  struct Arena {  // 只增不減的陣列（不清零、不建構），重設時 n 歸零
+    uint64_t *p = nullptr;
+    uint32_t n = 0, cap = 0;
+    uint64_t *take(uint32_t k) {
+      if (n + k > cap) {
+        cap = std::max(cap * 2, std::max(n + k, 4096u));
+        p = (uint64_t *) realloc(p, (size_t) cap * 8);
+      }
+      uint64_t *r = p + n;
+      n += k;
+      return r;
+    }
+  };
+  struct alignas(64) SetRec {  // 應用程式手上的 VkDescriptorSet 就是它的位址
+    VkDescriptorSet a = VK_NULL_HANDLE;  // 第一張卡上的 set；還沒用到就不建
+    VkDescriptorSet *b = nullptr;        // 第二張卡上的 set 放在這一格（由錄製第二張卡的執行緒填，見 viple_layer_bq.inc）
+    DslX *dsl = nullptr;
+    DPoolX *px = nullptr;
+    std::vector<SetImg> *imgs = nullptr;  // 即時更新時記的影像
+    uint32_t head = 0;         // arena 裡最後一段寫入的位置＋1
+    uint32_t at[2] {0, 0};     // 兩張卡各自寫到哪一段
+    uint32_t gen = 0;          // 最早一段還沒寫的內容是什麼時候給的（用來判斷之後有沒有物件被銷毀）
+    bool used = false;         // 綁進過第二張卡的 command buffer
+    bool full = true;          // arena 裡有這個 set 的全部內容（可以從頭重建一個）
+    uint8_t vs_phn = 0;        // 編給 B 時放了空 descriptor 代替的影像（B 上還沒配置、當時不是 B 要畫）；之後 B 真的要畫時改回兩張卡都畫
+    uint64_t vs_ph[4] {};
+  };
+  struct BPool {  // 第二張卡上的 descriptor pool 與它的 set 的格子；整組換掉、等第二張卡做完再重設
+    VkDescriptorPool p = VK_NULL_HANDLE;
+    const VkDescriptorPoolCreateInfo *ci = nullptr;
+    uint64_t id = 0;  // 應用程式的哪一個 pool（DPoolX 會重用）
+    std::vector<VkDescriptorPool> over;
+    std::vector<VkDescriptorSet *> ch;
+    uint32_t n = 0;
+    VkDescriptorSet *take() {
+      if (n == ch.size() * 256) ch.push_back(new VkDescriptorSet[256]);
+      VkDescriptorSet *r = ch[n >> 8] + (n & 255);
+      n++;
+      return r;
+    }
+    ~BPool() {
+      for (auto c : ch) delete[] c;
+    }
+  };
+  struct DPoolX {
+    VkDescriptorPool a = VK_NULL_HANDLE;
+    BPool *b = nullptr;
+    uint64_t id = 0;
+    VkDescriptorPoolCreateInfo ci {};
+    std::vector<VkDescriptorPoolSize> sz;
+    std::vector<BPool *> spare;
+    std::vector<VkDescriptorPool> over;
+    Arena arena;  // 這個 pool 的 set 還沒做的寫入；每段開頭一個字：前一段的位置<<32 | 這段的字數
+    std::vector<SetRec *> chunks;  // 每塊 256 個
+    std::vector<SetRec *> freel;
+    uint32_t n = 0;
+    int64_t left_sets = 0, left[12] {};
+    bool plain = true, eager = false, used = false, used_a = false;
+    void refill() {
+      left_sets = ci.maxSets;
+      for (auto &x : left) x = 0;
+      for (auto &s : sz) {
+        if ((uint32_t) s.type <= 10) left[(uint32_t) s.type] += s.descriptorCount;
+        else if (s.type == VK_DESCRIPTOR_TYPE_INLINE_UNIFORM_BLOCK) left[11] += s.descriptorCount;
+      }
+    }
+    void recycle() {
+      spare.clear(), over.clear(), chunks.clear(), freel.clear();
+      arena.n = n = 0;
+      a = VK_NULL_HANDLE;
+      b = nullptr;
+    }
+  };
+  struct CsPipe {  // compute pipeline 的分眼證據（viple_layer_cs.inc）
+    uint32_t lx = 0, ly = 0;      // 一個 group 的大小；0＝不知道
+    std::vector<uint32_t> prev;   // 上一次 dispatch 看到的常數
+    std::vector<uint32_t> cand;   // 還可能是「view rect 左緣」的位置
+    int sw = 0, fails = 0;
+    bool dead = false;
+  };
+#include "viple_layer_dev.inc"
+
+  struct State : DevState {
+    DevMu mu;
+    bool bda = false;         // 這個裝置開了 buffer device address（含位址擷取重播）
+    int devno = 0;            // 這個行程的第幾個 VkDevice
+    std::string engine;       // 建這個 instance 的程式自報的引擎名稱（DXVK、vkd3d…）
+    bool split_off = false;   // 碰到鏡像不了的功能：這個裝置停用分眼，之後全部只走 A
+    std::string split_off_why;
+    VkInstance instance = VK_NULL_HANDLE;
+    PFN_vkGetInstanceProcAddr next_gipa = nullptr;
+    PFN_vkGetDeviceProcAddr next_gdpa = nullptr;
+    PFN_vkLayerCreateDevice layer_create = nullptr;
+    PFN_vkLayerDestroyDevice layer_destroy = nullptr;
+    bool logged_ext = false;
+    bool creating_b = false;
+    bool b_failed = false;
+    int app_devices = 0;
+
+    VkPhysicalDevice phys_a = VK_NULL_HANDLE, phys_b = VK_NULL_HANDLE;
+    VkDevice dev_a = VK_NULL_HANDLE, dev_b = VK_NULL_HANDLE, dev_app = VK_NULL_HANDLE, disp_dev = VK_NULL_HANDLE;
+    VkQueue queue_b = VK_NULL_HANDLE;
+    uint32_t qfam_a = 0, qfam_b = 0, qcount = 1;
+    std::vector<float> qprio {1.f};
+    // DXVK 同時有 graphics 與 transfer。影子 command buffer 必須送回同一個 family，
+    // 送到 g.queue_b（永遠是 graphics）會讓驅動在 vkQueueSubmit2 裡空指標 + 0x124。
+    struct QFamReq {
+      uint32_t fam = 0;
+      uint32_t count = 1;
+      std::vector<float> prio;
+    };
+    std::vector<QFamReq> qreqs;
+    struct SavedQ {
+      VkQueue q = VK_NULL_HANDLE;
+      uint32_t fam = 0;
+      uint32_t idx = 0;
+      VkDeviceQueueCreateFlags flags = 0;
+    };
+    std::vector<SavedQ> app_queues;
+    std::unordered_map<uint64_t, uint32_t> qfam_of;
+    std::unordered_map<uint64_t, uint32_t> cpool_fam;
+    // A（應用程式）family → B（第二張卡）family。兩張同型號通常同號；
+    // 若不同號就依 queueFlags 對應，不能一律把非 0 號 family 原樣帶到 B。
+    std::vector<VkQueueFamilyProperties> qprops_a, qprops_b;
+    std::unordered_map<uint32_t, uint32_t> fam_b_of_a;
+    std::vector<std::string> exts;
+    std::vector<const char *> ext_ptrs;
+    VkPhysicalDeviceFeatures features {};
+    bool has_features = false;
+    VkPhysicalDeviceMemoryProperties mem_a {}, mem_b {};
+    float period_a = 1.f, period_b = 1.f;
+    char name_a[128] {}, name_b[128] {};
+    uint8_t uuid_a[16] {}, uuid_b[16] {};
+    Disp A, B, Br;            // Br＝第二張卡真正的驅動函式（B 的命令函式可能換成編進佇列的版本，見 viple_layer_bq.inc）
+    struct Bq *bq = nullptr;
+    bool bq_on = false, bq_tried = false;
+    bool cseye = false;
+    std::unordered_map<uint64_t, std::pair<uint32_t, uint32_t>> cs_mod;  // shader module → group 大小
+    std::unordered_map<uint64_t, CsPipe> cs_pipes;
+    uint64_t cs_n[3] {0, 0, 0};  // dispatch：只在第一張卡、只在第二張卡、兩張都做
+    std::atomic<uint64_t> bq_end {0}, bq_err {0};
+    std::atomic<bool> bq_bad {false};  // 第二張卡連 descriptor set 都配不出來：之後的 draw 全部跳過（不可以讓 GPU 讀空的 descriptor）
+
+    HMap buffers, shaders, samplers, dsls, playouts, rps, pipes, cpools, queues;
+    std::unordered_map<uint64_t, Img> images;
+    std::unordered_map<uint64_t, VsLazy> vs_lazy;  // 應用程式的影像 → B 上延後配置的資料
+    HMapT<View> views;
+    HMapT<DslX *> dslx;        // 應用程式的 descriptor set layout
+    std::atomic<uint64_t> dslx_gen {1};  // layout／pool 有增減：各執行緒記著的指標作廢
+    std::vector<SetRec *> set_chunks;    // 回收的 SetRec 陣列
+    std::vector<DPoolX *> dead_px;
+    HMap dead_objs[4];                   // 應用程式銷毀過、還沒被重用的 handle（buffer、image view、sampler、buffer view）
+    std::atomic<uint64_t> obj_gen {1};
+    uint64_t dpool_over = 0, desc_dead = 0, dpool_eager = 0, set_fresh = 0;
+    HMapT<DPoolX *> dpool_x;
+    uint64_t dpool_new = 0;
+    std::atomic<uint64_t> cb_gen {1};
+    std::vector<VkDescriptorSetLayout> dead_dsls_a;
+    std::vector<VkDescriptorSetLayout> dead_dsls;  // 應用程式已銷毀、第二張卡上還可能要拿來配置 set 的 layout
+    std::unordered_map<uint64_t, Fb> fbs;
+    std::unordered_map<uint64_t, Mem> mems;
+    std::unordered_map<uint64_t, Cb> cbs;
+    std::unordered_map<uint64_t, Fen> fences;
+    std::unordered_map<uint64_t, Qp> qps;
+    std::unordered_map<std::string, uint64_t> hits, missed, unknown;
+
+    VipleEyeState *eye = nullptr;
+    uint64_t submits_a = 0, submits_b = 0, submits_both = 0, present_calls = 0;
+    uint64_t b_bad_n = 0, b_lost_n = 0, b_skip_n = 0;
+    VkDevice split_dev_a = VK_NULL_HANDLE;  // B8e：split_pool_a／cb／fence 屬於哪個裝置  // B8e：B 狀態缺塊、B 等待失敗（不傳回應用程式）
+    uint64_t query_from_b = 0;
+    uint64_t copy_bytes = 0, copy_ops = 0;
+    uint64_t stat_tick = 0, stat_cpu = 0, stat_copy = 0, init_cpu = 0;
+    std::vector<double> cpu_ms, copy_bytes_f;
+    bool dumped = false;
+
+    int cap_sock = -1;
+    // 第 1 階段 vxr1x2：cap_sock＝左眼（GPU A）的 VXR1 連線、cap_sock2＝右眼（GPU B）；slot 要兩條都 ack 才空出來
+    int cap_sock2 = -1;
+    bool proto_x2 = false;
+    uint8_t ack_mask[3] {0, 0, 0};
+    bool cap_ready = false, cap_failed = false, cap_closed = false;
+    uint32_t cap_w = 0, cap_h = 0;
+    VkFormat cap_fmt = VK_FORMAT_UNDEFINED;
+    VkImage cap_img[2][3] {};
+    VkDeviceMemory cap_mem[2][3] {};
+    VkDeviceSize cap_size[2][3] {};
+    VkImageLayout cap_layout[2][3] {};
+    int slot_state[3] {0, 0, 0};  // 0 空、1 已佔、2 已送等 ack
+    struct CapFrame {
+      uint64_t tick = 0;
+      uint32_t slot = 0;
+      bool live = false;
+      bool skip = false;
+      bool left_done = false;
+      bool right_done = false;
+      bool sent = false;
+      bool left_copied = false;   // 左眼這條 CB 真的錄進擷取拷貝
+      bool right_copied = false;
+      int64_t t_sub[2] {};
+      int64_t t_app = 0;    // 這一幀的繪圖送出去的時刻（診斷用）
+      int64_t t_claim = 0;  // 佔到擷取槽、送出拷貝的時刻（接收端用來算槽被佔住多久）
+    };
+    CapFrame capq[8] {};
+    uint64_t cap_sent = 0, cap_drops = 0;
+    uint64_t cap_drop_tick = 0, cap_drop_first = 0, cap_drop_last = 0;
+    uint32_t cap_epoch = 1;
+    // 診斷：負載不對稱時擷取會在中途停住。這些計數用來分清是 ack 沒進來，還是完成旗標對不上。
+    uint64_t cap_ack_n = 0, cap_ack_bad = 0, cap_recv_other = 0;
+    uint64_t cap_mark_miss[2] {};
+    uint64_t cap_drop_busy = 0, cap_drop_full = 0, cap_orphan = 0;
+    int cap_last_errno = 0;
+    // 左眼這幀佔槽失敗後，右眼不能在左眼等待期間（ack 正好回來）再佔同一個 tick。
+    // 否則 CapFrame 只有右眼完成旗標，左眼的 mark 已經錯過，slot 會永遠停在狀態 1。
+    uint64_t cap_fail_tick = 0;
+
+    // 右眼延後一批。fly 是已經在 GPU B 上跑的那一批（與當前左眼重疊）。
+    struct Held {
+      bool valid = false;
+      VkCommandBuffer app = VK_NULL_HANDLE;
+      int slot = -1;
+      VkCommandBuffer bcb = VK_NULL_HANDLE;
+      VkFence fence = VK_NULL_HANDLE;
+      uint64_t tick = 0;
+      VkQueryPool q_b = VK_NULL_HANDLE;
+      VkQueue queue_b = VK_NULL_HANDLE;  // 這批右眼在 B 上對應 family 的 queue
+      uint64_t t_submit_b = 0;
+      uint64_t t_submit_a = 0;
+    };
+    Held park, fly;
+    VkQueue queue_a = VK_NULL_HANDLE;
+    VkQueryPool q_a = VK_NULL_HANDLE;
+    bool b_query_ready = false;
+    bool pair_open = false;
+    uint64_t pair_t0 = 0;
+    uint64_t submits_defer = 0, overlap_n = 0, b_running_n = 0, b_done_early_n = 0;
+    uint64_t skip_b_begin = 0, record_b_begin = 0;
+    uint64_t frame_t0 = 0;
+    std::vector<double> frame_ms, join_ms, copy_wait_ms, gpu_frame_ms, gap_us, gpu_eye_ms[2];
+    bool vary = false;
+    uint32_t vary_lo = 64, vary_hi = 640, load_l = 64, load_r = 640, rng = 1;
+    uint64_t vary_sec = 0, vary_n = 0;
+    bool vary_inited = false;
+    bool split_inited = false;
+    bool split_viewport = false;
+    bool split_eye = false;
+    // 第 1 階段 VIPLE_MIRROR_OUT=local：不貼回，各卡就地擷取自己那一半（見 viple_layer_s1.inc）
+    bool out_local = false;
+    int verify = 0;  // VIPLE_MIRROR_VERIFY：1=A（A 畫整張、B 只畫右半）、2=B（B 畫整張、A 只畫左半）
+    uint32_t eye_rt_w = 0, eye_rt_h = 0;
+    VkImage present_src = VK_NULL_HANDLE;
+    uint64_t xgpu_bytes = 0, a_map_read_bytes = 0, host_write_a = 0, host_write_b = 0, b_lag_max = 0;      // 第 1 階段：VIPLE_MIRROR_SPLIT=eye＝B7 之前的 eye_state 分眼（合成程式 OpenXR 路徑），要建 GPU B
+    bool dxvk_ep_logged = false;
+    uint64_t split_l = 0, split_r = 0, split_both = 0, split_composite = 0;
+    std::vector<std::vector<uint8_t>> feat_nodes;
+    void *feat_head = nullptr;
+    bool feat_has_features2 = false;
+    bool feat_captured = false;
+    int feat_skipped = 0;
+    VkCommandPool split_pool_a = VK_NULL_HANDLE, split_pool_b = VK_NULL_HANDLE;
+    VkCommandBuffer split_cb_a = VK_NULL_HANDLE, split_cb_b = VK_NULL_HANDLE;
+    VkFence split_fence_a = VK_NULL_HANDLE, split_fence_b = VK_NULL_HANDLE;
+    VkBuffer split_buf_a = VK_NULL_HANDLE, split_buf_b = VK_NULL_HANDLE;
+    VkDeviceMemory split_mem_a = VK_NULL_HANDLE, split_mem_b = VK_NULL_HANDLE;
+    void *split_ptr_a = nullptr, *split_ptr_b = nullptr;
+    VkDeviceSize split_cap = 0;
+    std::vector<uint64_t> dirty_ids;
+    uint64_t split_mid = 0, split_aonly = 0, present_blit_n = 0;
+    bool splitting = false;
+    uint64_t last_present_ns = 0;
+    std::vector<double> present_ms;
+    struct SwapInf {
+      VkFormat format = VK_FORMAT_UNDEFINED;
+      uint32_t w = 0, h = 0, layers = 1;
+      VkImageUsageFlags usage = 0;
+      std::vector<VkImage> real, proxy;
+      std::vector<VkImageLayout> real_layout;
+      VkCommandPool pool = VK_NULL_HANDLE;
+      VkCommandBuffer cb = VK_NULL_HANDLE;
+      VkSemaphore sem = VK_NULL_HANDLE;
+      VkFence fence = VK_NULL_HANDLE;
+      bool fence_pending = false;
+      bool live = false;
+      bool passthrough = false;
+    };
+    std::unordered_map<uint64_t, SwapInf> swaps;
+  };
+
+  State g_none;                        // 不屬於任何裝置時用（instance 層級的呼叫）
+  thread_local State *t_dev = &g_none;  // 這條執行緒目前在處理哪個裝置
+#define g (*t_dev)
+#include "viple_layer_reg.inc"
+  thread_local bool t_creating_b = false;
+
+  // 第 1b 階段（viple_layer_s1b.inc，檔尾才引入）的前置宣告
+  bool s1b_map(VkDevice dev, VkDeviceMemory h, VkDeviceSize off, VkDeviceSize sz, VkMemoryMapFlags fl, void **pp, VkResult *res);
+  bool s1b_unmap(Mem &m);
+  void s1b_free_mem(VkDeviceMemory h, Mem &m);
+  void s1b_reset_dev();
+  void s1b_dump_caps(const char *stats_path);
+  void img_note_copy(VkImage src, VkImage dst, const VkImageSubresourceLayers &ss, const VkImageSubresourceLayers &ds, VkOffset3D s0, VkOffset3D s1, VkOffset3D d0, VkOffset3D d1);
+  void img_note_copy_ext(VkImage src, VkImage dst, const VkImageSubresourceLayers &ss, const VkImageSubresourceLayers &ds, VkOffset3D so, VkOffset3D dof, VkExtent3D e);
+  void img_note_b2i(VkImage dst, const VkImageSubresourceLayers &ds, VkOffset3D o, VkExtent3D e);
+  void img_cleared(VkImage img, uint32_t n, const VkImageSubresourceRange *r);
+  void img_note_dispatch(Cb *c, int eye = 2);
+  void img_note_att(Cb *c, VkImageView v, bool clear, const VkRect2D &a);
+  void img_note_resolve(Cb *c, const VkRenderingAttachmentInfo &a, VkImageAspectFlags asp);
+  void img_apply_resolves(Cb *c);
+  void s2b_cb_drop(Cb *c);
+  void s2b_rp_begin(Cb *c);
+  void s2b_rp_end(Cb *c);
+  void s2b_enable_hqr(VkDeviceCreateInfo &ci, VkPhysicalDeviceHostQueryResetFeatures &f);
+  void s2b_release(Qp &q, uint32_t first, uint32_t n);
+  VkResult s2b_get_query(std::unique_lock<DevMu> &lk, VkDevice dev, VkQueryPool qp, uint32_t first, uint32_t count, VkDeviceSize sz, void *data, VkDeviceSize stride, VkQueryResultFlags fl);
+  void s1b_drain_b();
+  void s1b_defer(std::function<void()> f);
+  void slow_free_post(std::function<void()> f);
+  void slow_free_flush(int timeout_ms);
+  void slow_munmap(void *p, size_t n);
+  void slow_free_pause(int us);
+  std::string wall_hms();
+  void s1b_wait_seen();
+  void s1b_forget_mem(VkDeviceMemory h);
+  void s1b_note_bind(VkBuffer b, VkDeviceMemory m, VkDeviceSize off);
+  void s1b_note_buf(VkBuffer b, VkDeviceSize sz);
+  void s1b_forget_buf(VkBuffer b);
+  void s1b_forget_cbs(uint32_t n, const VkCommandBuffer *cbs);
+  void s1b_free_slot(Cb *c, VkCommandBuffer app);
+  void s1b_cb_reset(VkCommandBuffer cb);
+  void s1b_add(VkCommandBuffer cb, VkBuffer dst, VkDeviceSize off, VkDeviceSize sz, uint8_t owner);
+  void s1b_note_copy_buf(VkCommandBuffer cb, VkBuffer src, VkBuffer dst, uint32_t n, const VkBufferCopy *r);
+  void s1b_note_copy_buf2(VkCommandBuffer cb, const VkCopyBufferInfo2 *info);
+  void s1b_note_i2b(VkCommandBuffer cb, VkImage src, VkBuffer dst, uint32_t n, const VkBufferImageCopy *r);
+  void s1b_note_i2b2(VkCommandBuffer cb, const VkCopyImageToBufferInfo2 *info);
+  void s1b_after_fences(uint32_t n, const VkFence *fs, bool all_ok);
+  void s1b_drain_all(std::unique_lock<DevMu> *lk);
+  void s1b_note_empty(VkQueue queue, uint32_t n, const VkSubmitInfo2 *si, VkFence fence);
+  void s1b_queue_done(VkQueue queue, uint64_t upto);
+  uint64_t s1b_queue_last(VkQueue queue);
+  VkResult s1b_submit2(std::unique_lock<DevMu> &lk, VkQueue queue, uint32_t n, const VkSubmitInfo2 *si, VkFence fence);
+
+  // 有些 hook 不持有 g.mu 就會記次數（vkWaitForFences 等），計數表自己一把鎖
+  std::mutex g_cnt_mu;
+  std::vector<const char *> &hit_names() {
+    static auto *v = new std::vector<const char *>;
+    return *v;
+  }
+  int hit_reg(const char *n) {
+    std::lock_guard lk(g_cnt_mu);
+    hit_names().push_back(n);
+    return (int) hit_names().size() - 1;
+  }
+  // 每個呼叫點第一次執行時領一個編號，之後只加一個計數（不用原子加法，多執行緒同時加會少算幾次；每幀幾千次呼叫，不可以每次拿全域鎖查字串）
+#define hit(n)                                          \
+  do {                                                  \
+    static const int _hid = hit_reg(n);                 \
+    if (_hid < kHitMax) g.hit_n[_hid].store(g.hit_n[_hid].load(std::memory_order_relaxed) + 1, std::memory_order_relaxed); \
+  } while (0)
+
+  void miss(const char *n) {
+    std::lock_guard lk(g_cnt_mu);
+    g.missed[n]++;
+  }
+
+#include "viple_layer_own.inc"
+#include "viple_layer_dirty.inc"
+#include "viple_layer_prof.inc"
+#include "viple_layer_bq.inc"
+
+  // B8e：B 的鏡像狀態缺一塊就不要在 B 上畫。記錄一次就夠，不要每幀洗版。
+  void b_state_bad(Cb *c, const char *why) {
+    if (!c || !c->b_ok) return;
+    c->b_ok = false;
+    g.b_bad_n++;
+    if (g.b_bad_n <= 8) logfmt("GPU B 狀態不完整（%s），這條 CB 之後的 draw 不在 B 上錄", why);
+  }
+
+  void add_cpu(uint64_t ns) {
+    if (g.stat_tick == 0) g.init_cpu += ns;
+    else g.stat_cpu += ns;
+  }
+
+  void note_tick(uint64_t tick) {
+    if (tick == 0 || tick == g.stat_tick) return;
+    if (g.stat_tick != 0) {
+      g.cpu_ms.push_back((double) g.stat_cpu / 1e6);
+      g.copy_bytes_f.push_back((double) g.stat_copy);
+    }
+    g.stat_tick = tick;
+    g.stat_cpu = 0;
+    g.stat_copy = 0;
+  }
+
+  void map_eye() {
+    if (g.eye) return;
+    const char *xdg = getenv("XDG_RUNTIME_DIR");
+    std::string path = std::string(xdg ? xdg : "/tmp") + "/viple-vr/eye_state";
+    int fd = open(path.c_str(), O_RDONLY);
+    if (fd < 0) return;
+    void *p = mmap(nullptr, sizeof(VipleEyeState), PROT_READ, MAP_SHARED, fd, 0);
+    close(fd);
+    if (p == MAP_FAILED) return;
+    auto *e = (VipleEyeState *) p;
+    if (e->magic != kVipleEyeMagic) {
+      munmap(p, sizeof(VipleEyeState));
+      return;
+    }
+    g.eye = e;
+    logf("已映射 eye_state（active_eye + frame_tick）");
+  }
+
+  int read_eye() {
+    map_eye();
+    if (!g.eye) return -2;
+    return __atomic_load_n(&g.eye->active_eye, __ATOMIC_ACQUIRE);
+  }
+
+  uint64_t read_tick() {
+    map_eye();
+    if (!g.eye) return 0;
+    return __atomic_load_n(&g.eye->frame_tick, __ATOMIC_ACQUIRE);
+  }
+
+  template <class T>
+  T tr_u(const HMap &m, T h, const char *what) {
+    if (!h) return h;
+    auto it = m.find(K(h));
+    if (it == m.end() || it->second == 0) {
+      miss(what);
+      return (T) 0;
+    }
+    return as_h<T>(it->second);
+  }
+
+  void load_disp(Disp &d, PFN_vkGetDeviceProcAddr gdpa, VkDevice dev) {
+    if (!gdpa || !dev) return;
+    d.gdpa = gdpa;
+#define L(field, name) d.field = (decltype(d.field)) gdpa(dev, name)
+    L(destroy_device, "vkDestroyDevice");
+    L(device_wait, "vkDeviceWaitIdle");
+    L(get_queue, "vkGetDeviceQueue");
+    L(get_queue2, "vkGetDeviceQueue2");
+    L(queue_submit, "vkQueueSubmit");
+    L(queue_wait, "vkQueueWaitIdle");
+    L(create_buffer, "vkCreateBuffer");
+    L(destroy_buffer, "vkDestroyBuffer");
+    L(create_image, "vkCreateImage");
+    L(destroy_image, "vkDestroyImage");
+    L(create_view, "vkCreateImageView");
+    L(destroy_view, "vkDestroyImageView");
+    L(create_sampler, "vkCreateSampler");
+    L(destroy_sampler, "vkDestroySampler");
+    L(create_shader, "vkCreateShaderModule");
+    L(destroy_shader, "vkDestroyShaderModule");
+    L(create_dsl, "vkCreateDescriptorSetLayout");
+    L(destroy_dsl, "vkDestroyDescriptorSetLayout");
+    L(create_dpool, "vkCreateDescriptorPool");
+    L(destroy_dpool, "vkDestroyDescriptorPool");
+    L(alloc_sets, "vkAllocateDescriptorSets");
+    L(free_sets, "vkFreeDescriptorSets");
+    L(update_sets, "vkUpdateDescriptorSets");
+    L(create_playout, "vkCreatePipelineLayout");
+    L(destroy_playout, "vkDestroyPipelineLayout");
+    L(create_rp, "vkCreateRenderPass");
+    L(destroy_rp, "vkDestroyRenderPass");
+    L(create_fb, "vkCreateFramebuffer");
+    L(destroy_fb, "vkDestroyFramebuffer");
+    L(create_gp, "vkCreateGraphicsPipelines");
+    L(create_cp, "vkCreateComputePipelines");
+    L(destroy_pipe, "vkDestroyPipeline");
+    L(create_cpool, "vkCreateCommandPool");
+    L(destroy_cpool, "vkDestroyCommandPool");
+    L(alloc_cb, "vkAllocateCommandBuffers");
+    L(free_cb, "vkFreeCommandBuffers");
+    L(create_fence, "vkCreateFence");
+    L(destroy_fence, "vkDestroyFence");
+    L(reset_fences, "vkResetFences");
+    L(wait_fences, "vkWaitForFences");
+    L(fence_status, "vkGetFenceStatus");
+    L(create_qp, "vkCreateQueryPool");
+    L(destroy_qp, "vkDestroyQueryPool");
+    L(get_query, "vkGetQueryPoolResults");
+    L(alloc_mem, "vkAllocateMemory");
+    L(free_mem, "vkFreeMemory");
+    L(map_mem, "vkMapMemory");
+    L(unmap_mem, "vkUnmapMemory");
+    L(flush_mem, "vkFlushMappedMemoryRanges");
+    L(inval_mem, "vkInvalidateMappedMemoryRanges");
+    L(bind_buf, "vkBindBufferMemory");
+    L(bind_img, "vkBindImageMemory");
+    L(buf_req, "vkGetBufferMemoryRequirements");
+    L(img_req, "vkGetImageMemoryRequirements");
+    L(begin_cb, "vkBeginCommandBuffer");
+    L(end_cb, "vkEndCommandBuffer");
+    L(reset_cb, "vkResetCommandBuffer");
+    L(cmd_barrier, "vkCmdPipelineBarrier");
+    L(cmd_copy_buf, "vkCmdCopyBuffer");
+    L(cmd_copy_img, "vkCmdCopyImage");
+    L(cmd_blit, "vkCmdBlitImage");
+    L(cmd_b2i, "vkCmdCopyBufferToImage");
+    L(cmd_i2b, "vkCmdCopyImageToBuffer");
+    L(cmd_begin_rp, "vkCmdBeginRenderPass");
+    L(cmd_end_rp, "vkCmdEndRenderPass");
+    L(cmd_bind_pipe, "vkCmdBindPipeline");
+    L(cmd_bind_sets, "vkCmdBindDescriptorSets");
+    L(cmd_push, "vkCmdPushConstants");
+    L(cmd_vp, "vkCmdSetViewport");
+    L(cmd_scissor, "vkCmdSetScissor");
+    L(cmd_draw, "vkCmdDraw");
+    L(cmd_draw_idx, "vkCmdDrawIndexed");
+    L(cmd_dispatch, "vkCmdDispatch");
+    L(cmd_bind_vb, "vkCmdBindVertexBuffers");
+    L(cmd_bind_ib, "vkCmdBindIndexBuffer");
+    L(cmd_reset_q, "vkCmdResetQueryPool");
+    L(cmd_ts, "vkCmdWriteTimestamp");
+    L(get_fd, "vkGetMemoryFdKHR");
+    L(present, "vkQueuePresentKHR");
+    L(create_swap, "vkCreateSwapchainKHR");
+    L(destroy_swap, "vkDestroySwapchainKHR");
+    L(get_swap_imgs, "vkGetSwapchainImagesKHR");
+    L(create_sem, "vkCreateSemaphore");
+    L(destroy_sem, "vkDestroySemaphore");
+#define L2(field, a, b) do { d.field = (decltype(d.field)) gdpa(dev, a); if (!d.field) d.field = (decltype(d.field)) gdpa(dev, b); } while (0)
+    L2(queue_submit2, "vkQueueSubmit2", "vkQueueSubmit2KHR");
+    L2(cmd_barrier2, "vkCmdPipelineBarrier2", "vkCmdPipelineBarrier2KHR");
+    L2(cmd_begin_rendering, "vkCmdBeginRendering", "vkCmdBeginRenderingKHR");
+    L2(cmd_end_rendering, "vkCmdEndRendering", "vkCmdEndRenderingKHR");
+    L2(cmd_copy_buf2, "vkCmdCopyBuffer2", "vkCmdCopyBuffer2KHR");
+    L2(cmd_copy_img2, "vkCmdCopyImage2", "vkCmdCopyImage2KHR");
+    L2(cmd_b2i2, "vkCmdCopyBufferToImage2", "vkCmdCopyBufferToImage2KHR");
+    L2(cmd_i2b2, "vkCmdCopyImageToBuffer2", "vkCmdCopyImageToBuffer2KHR");
+    L2(cmd_blit2, "vkCmdBlitImage2", "vkCmdBlitImage2KHR");
+    L2(cmd_vp_count, "vkCmdSetViewportWithCount", "vkCmdSetViewportWithCountEXT");
+    L2(cmd_sc_count, "vkCmdSetScissorWithCount", "vkCmdSetScissorWithCountEXT");
+    L2(cmd_bind_sets2, "vkCmdBindDescriptorSets2", "vkCmdBindDescriptorSets2KHR");
+    L2(cmd_cull, "vkCmdSetCullMode", "vkCmdSetCullModeEXT");
+    L2(cmd_front, "vkCmdSetFrontFace", "vkCmdSetFrontFaceEXT");
+    L2(cmd_topo, "vkCmdSetPrimitiveTopology", "vkCmdSetPrimitiveTopologyEXT");
+    L2(cmd_depth_test, "vkCmdSetDepthTestEnable", "vkCmdSetDepthTestEnableEXT");
+    L2(cmd_depth_write, "vkCmdSetDepthWriteEnable", "vkCmdSetDepthWriteEnableEXT");
+    L2(cmd_depth_cmp, "vkCmdSetDepthCompareOp", "vkCmdSetDepthCompareOpEXT");
+    L2(cmd_rast_discard, "vkCmdSetRasterizerDiscardEnable", "vkCmdSetRasterizerDiscardEnableEXT");
+    L2(cmd_restart, "vkCmdSetPrimitiveRestartEnable", "vkCmdSetPrimitiveRestartEnableEXT");
+    L2(cmd_dbias_en, "vkCmdSetDepthBiasEnable", "vkCmdSetDepthBiasEnableEXT");
+    L2(cmd_stencil_test, "vkCmdSetStencilTestEnable", "vkCmdSetStencilTestEnableEXT");
+#undef L2
+    L(cmd_update_buf, "vkCmdUpdateBuffer");
+    L(cmd_fill, "vkCmdFillBuffer");
+    L(cmd_clear_color, "vkCmdClearColorImage");
+    L(cmd_clear_att, "vkCmdClearAttachments");
+    L(cmd_stencil_op, "vkCmdSetStencilOp");
+    L(cmd_blend_const, "vkCmdSetBlendConstants");
+    L(cmd_depth_bias, "vkCmdSetDepthBias");
+    L(cmd_blend_en, "vkCmdSetColorBlendEnableEXT");
+    L(cmd_blend_eq, "vkCmdSetColorBlendEquationEXT");
+    L(cmd_write_mask, "vkCmdSetColorWriteMaskEXT");
+#undef L
+  }
+
+  uint32_t pick_type(const VkPhysicalDeviceMemoryProperties &mp, uint32_t bits, VkMemoryPropertyFlags need) {
+    for (uint32_t i = 0; i < mp.memoryTypeCount; i++)
+      if ((bits & (1u << i)) && mp.memoryTypes[i].propertyFlags == need) return i;
+    for (uint32_t i = 0; i < mp.memoryTypeCount; i++)
+      if ((bits & (1u << i)) && (mp.memoryTypes[i].propertyFlags & need) == need) return i;
+    return UINT32_MAX;
+  }
+
+  VkMemoryPropertyFlags type_flags(const VkPhysicalDeviceMemoryProperties &mp, uint32_t idx) {
+    if (idx >= mp.memoryTypeCount) return 0;
+    return mp.memoryTypes[idx].propertyFlags;
+  }
+
+  void seen_dev(VkDevice d) {
+    if (d && !g.dev_app) {
+      g.dev_app = d;
+      if (g.dev_a && d != g.dev_a) logf("應用程式後續呼叫的 VkDevice 與 CreateDevice 回傳的不同（loader 包裝）。A 的主動呼叫改用這個 handle");
+    }
+  }
+
+  VkDevice devA() { return g.dev_app ? g.dev_app : g.dev_a; }
+
+  void ensure_b();
+  void bind_b_queues();
+  void note_app_queue(VkQueue q, uint32_t fam, uint32_t idx, VkDeviceQueueCreateFlags flags);
+  void map_app_queue_b(VkQueue q, uint32_t fam, uint32_t idx, VkDeviceQueueCreateFlags flags);
+  VkQueue a_queue_for_fam(uint32_t fam, VkQueue fallback);
+  VkQueue b_queue_for_fam(uint32_t fam, uint32_t idx);
+  void dump_stats();
+  void init_split();
+  void boost_b_extensions();
+  void resolve_b_entrypoints();
+  void capture_device_features(const void *pnext);
+  size_t feat_struct_size(VkStructureType t);
+  void *filter_pipe_pnext(const void *pnext, std::vector<std::vector<uint8_t>> &store);
+  int draw_side(Cb *c);
+  void note_desc_images(const VkWriteDescriptorSet &w);
+  void bind_flush(Cb *c, bool a, bool b);
+  VkDescriptorSet set_b_of(VkDescriptorSet x);
+  void bpool_free(BPool *b);
+  void spirv_local_size(const uint32_t *w, size_t n, uint32_t *x, uint32_t *y);
+  void cs_note_pipe(VkPipeline p, const VkComputePipelineCreateInfo &ci);
+  int cs_eye(Cb *c, uint32_t gx);
+  void set_each_img(VkDescriptorSet s, const std::function<void(bool, const ImgSub &)> &fn);
+  void obj_new(int kind, uint64_t h);
+  void obj_dead(int kind, uint64_t h);
+  VKAPI_ATTR VkResult VKAPI_CALL CreateDSL(VkDevice dev, const VkDescriptorSetLayoutCreateInfo *ci, const VkAllocationCallbacks *ac, VkDescriptorSetLayout *out);
+  VKAPI_ATTR void VKAPI_CALL DestroyDSL(VkDevice dev, VkDescriptorSetLayout h, const VkAllocationCallbacks *ac);
+  VKAPI_ATTR void VKAPI_CALL CmdBindSets2(VkCommandBuffer cb, const VkBindDescriptorSetsInfo *info);
+  VKAPI_ATTR void VKAPI_CALL CmdBindSets(VkCommandBuffer cb, VkPipelineBindPoint bp, VkPipelineLayout layout, uint32_t first, uint32_t n, const VkDescriptorSet *sets, uint32_t nd, const uint32_t *dyn);
+  void note_img_layout(VkImage img, VkImageLayout layout);
+  void mark_dirty_img(VkImage img);
+  void mark_complete_img(VkImage img);
+  void note_clear_img(VkImage img);
+  bool bound_samples(const Cb *c, bool want_dirty, bool want_complete);
+  bool image_is_dirty(VkImage img);
+  void split_prepare_read(std::unique_lock<DevMu> &lk, Cb *c, VkCommandBuffer app, VkImage extra);
+  void align_read_layout(VkCommandBuffer cb, VkImage img, VkImageLayout want);
+  void prepare_transfer_read(VkCommandBuffer cb, VkImage img, VkImageLayout *layout);
+  void note_present_interval();
+  VkResult present_proxy(std::unique_lock<DevMu> &lk, VkQueue queue, const VkPresentInfoKHR *pi);
+  bool s1_draw_flags(Cb *c, bool *to_a, bool *to_b);
+  void s1_note_present_src(VkImage src, VkImage dst);
+  void s1_capture_present(std::unique_lock<DevMu> &lk, VkQueue queue);
+  std::vector<std::string> s1_stats_lines();
+  uint64_t split_wait_ns();
+
+  // ---------------------------------------------------------------- 多 pass 立體（viple_layer_mp.inc）
+  struct MpGlobal {
+    int mode = -1;  // 0 關、1 分眼、2 只記錄
+    bool prop = false, ring_made = false, size_warned = false;
+    uint64_t log_from = 0, log_n = 0;
+    std::atomic<uint64_t> frame {0};  // 兩眼都複製進 XR swapchain 的次數
+    uint32_t seq = 0, tag_logs = 0;
+    uint64_t n_side[3] {}, s_side[3] {};
+    uint64_t n_eye[3] {}, s_eye[3] {};  // 依這一層繪圖屬於哪一眼算的 draw 數（左、右、其他）
+    uint64_t mispredicts = 0, predicts = 0, trusted = 0;
+    uint32_t trust_at = 10;
+    int verify = 0;  // 1＝第一張卡兩眼都畫、2＝第二張卡兩眼都畫（同一幀逐像素核對用）
+    uint64_t caps = 0, connects = 0, disconnects = 0, connect_fails = 0, last_tick = ~0ull;
+    uint64_t reconnect_at = 0, stat_ns = 0, stat_frame = 0;
+    uint64_t pend_sc = 0;
+    uint8_t pend_mask = 0;
+    std::atomic<bool> cap_broken {false};
+  };
+  MpGlobal g_mp;
+  int mp_mode();
+  void mp_note_xfer(Cb *c, VkImage src, VkImage dst, const VkImageSubresourceLayers &ss, const VkImageSubresourceLayers &ds, uint32_t w, uint32_t h, const char *kind);
+  void mp_begin_rp(Cb *c, const VkRenderingInfo *info);
+  void mp_end_rp(Cb *c);
+  void mp_present(std::unique_lock<DevMu> &lk, VkQueue queue, uint64_t sc);
+
+  // ---------------------------------------------------------------- 一次繪製畫兩眼的偵查（viple_layer_mvs.inc，只記錄）
+  struct MvsGlobal {
+    static constexpr int kN = 18;
+    int on = -1;
+    std::mutex mu;
+    std::unordered_map<uint64_t, uint32_t> mod, pipe;  // shader module／pipeline → 旗標
+    std::unordered_map<uint64_t, bool> dump_seen;
+    std::string dump_dir;
+    uint32_t dumped = 0, dumped_plain = 0, pipe_logs = 0;
+    uint64_t n_mod = 0, n_mod_layer = 0, n_mod_view = 0, n_pipe = 0, n_pipe_layer = 0, n_pipe_view = 0, n_pipe_lib = 0;
+    std::atomic<uint64_t> c[kN] {};
+    std::atomic<uint64_t> stat_ns {0};
+    uint64_t stat_frame = 0, stat_present = 0;
+    // 分眼（viple_layer_mvx.inc）
+    int split = -1;  // 1＝一次畫兩眼的 draw 也分眼
+    struct EyePipe {
+      VkPipeline a = VK_NULL_HANDLE, b = VK_NULL_HANDLE;
+      uint8_t kind = 0;
+    };
+    std::unordered_map<uint64_t, EyePipe> eye_pipe;                // 應用程式的 pipeline → 單眼版
+    std::unordered_map<uint64_t, std::vector<uint32_t>> mod_code;  // 寫 gl_Layer 的 vertex shader module → SPIR-V（建單眼版時改寫）
+    std::atomic<uint32_t> n_eye_pipe {0};
+    std::atomic<bool> mv_ok {true};
+    std::atomic<uint64_t> learn_until {600};
+    uint64_t n_rw_ok = 0, n_rw_fail = 0, n_pk_inst = 0, n_pk_mv = 0, n_pk_fail = 0, n_arr = 0, n_arr_bad = 0, mark_logs = 0, rw_logs = 0;
+    static constexpr int kS = 10;
+    std::atomic<uint64_t> s[kS] {};  // 0 分眼的立體 RP、1 沒分的立體 RP、2 分眼的 draw、3 立體 RP 裡沒有單眼版的 draw、4 逐層 RP 左、5 逐層 RP 右、6 multiview 不合的 draw、7 query 期間不分的 draw
+    uint64_t sp_frame = 0;
+    std::string eyedump_dir;
+    uint64_t eyedump_from = 0, eyedump_n = 0;
+  };
+  MvsGlobal g_mvs;
+  struct MvsAt {  // 一層繪圖的一個附件（mp_begin_rp 與 mvs_rp_decide 共用）
+    uint64_t key;
+    Img *im;
+    bool resolve, depth;
+    uint32_t base, n;
+    int of;  // resolve：是哪一個 attachment 的 resolve 目標
+  };
+  bool mvs_need();
+  VkPipeline mvs_pipe_for(Cb *c, const BindRec &r, bool on_b);
+  void mvs_note_xfer(uint64_t skey, Img &src, uint64_t dkey, Img &dst, const VkImageSubresourceLayers &ss, const VkImageSubresourceLayers &ds, bool dst_is_sc);
+  void mvs_split_stats(double frames);
+  void mvs_bind(Cb *c, VkPipeline pipe);
+  void mvs_pipe_eye(VkDevice dev_a, VkPipeline app, const VkGraphicsPipelineCreateInfo &ci, const VkGraphicsPipelineCreateInfo *bi, uint32_t pf);
+  void mvs_pipe_gone(VkDevice dev_a, VkPipeline app);
+  bool mvs_draw_state(Cb *c);
+  void mvs_rp_decide(Cb *c, const VkRenderingInfo *info, MvsAt *at, int n);
+  void mvs_eyedump(VkQueue queue, const Img &im, uint64_t sc, VkImageLayout lay);
+  bool mvs_on();
+  void mvs_mod_new(uint64_t key, const uint32_t *w, size_t n);
+  uint32_t mvs_pipe_flags(VkPipeline p);
+  uint32_t mvs_pipe_new_f(uint64_t key, const VkGraphicsPipelineCreateInfo &ci);
+  void mvs_draw(Cb *c, uint32_t inst, uint32_t first_inst, int kind);
+  void mvs_rp(Cb *c, const VkRenderingInfo *info);
+
+  // ---------------------------------------------------------------- 第二張卡的顯存節省（viple_layer_vsave.inc）
+  struct GenTx;
+  bool vs_defer_alloc(uint64_t img_key, VkDeviceSize sz, uint32_t ty);
+  bool vs_no_replay();
+  void vs_note_bind(uint64_t img_key, uint64_t mem_key, VkDeviceSize off);
+  bool vs_view_defer(uint64_t view_key, const VkImageViewCreateInfo *ci);
+  void vs_view_gone(uint64_t view_key, uint64_t img_key);
+  void vs_image_gone(uint64_t img_key, Img &im);
+  bool vs_materialize(uint64_t key, const char *why);
+  bool vs_xfer(Cb *c, VkImage src, VkImage dst, VkImageLayout dst_layout, const char *why);
+  bool vs_clear(VkImage img, const VkClearColorValue *cc, const VkClearDepthStencilValue *cds);
+  bool vs_bar_skip(VkImage img);
+  VkImage vs_gen_img(GenTx &t, VkImage x);
+  VkImageView vs_gen_view(VkImageView x);
+  void vs_gen_skip(const char *name);
+  void vs_desc_seg(SetRec &r, const uint64_t *A, uint32_t sg);
+  void vs_bind_ctx(Cb *c, const BindRec *r);
+  bool vs_ph_ctx();
+  void vs_ph_hit(SetRec &r);
+  void vs_settle_mark(bool on, bool used);
+  bool vs_rp(Cb *c, const VkRenderingInfo *info);
+  void vs_rp_need(Cb *c, const VkRenderingInfo *info);
+  void vs_stats();
+
+  // ---------------------------------------------------------------- 擷取環
+
+  void drain_acks_x2() {
+    for (int e = 0; e < 2; e++) {
+      int fd = e == 0 ? g.cap_sock : g.cap_sock2;
+      if (fd < 0) continue;
+      for (;;) {
+        viple_xr::AckMsg a {};
+        ssize_t n = recv(fd, &a, sizeof a, MSG_DONTWAIT);
+        if (n == (ssize_t) sizeof a) {
+          if (a.slot < 3 && a.epoch == g.cap_epoch) {
+            g.ack_mask[a.slot] |= (uint8_t) (1u << e);
+            if (g.ack_mask[a.slot] == 3) {
+              g.slot_state[a.slot] = 0;
+              g.ack_mask[a.slot] = 0;
+              g.cap_ack_n++;
+            }
+          } else g.cap_ack_bad++;
+          continue;
+        }
+        if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) break;
+        g.cap_recv_other++;
+        g.cap_last_errno = n < 0 ? errno : 0;
+        g_mp.cap_broken.store(true);  // 接收端關了連線（client 斷線時 server 會拆掉 socket）：多 pass 模式會重連
+        if (g.cap_recv_other <= 8) logfmt("擷取 recv 異常 eye=%d n=%zd errno=%d", e, n, n < 0 ? errno : 0);
+        break;
+      }
+    }
+  }
+
+  void drain_acks() {
+    if (g.proto_x2) {
+      drain_acks_x2();
+      return;
+    }
+    if (g.cap_sock < 0) return;
+    for (;;) {
+      viple_dual::AckMsg a {};
+      ssize_t n = recv(g.cap_sock, &a, sizeof a, MSG_DONTWAIT);
+      if (n == (ssize_t) sizeof a) {
+        if (a.slot < 3 && a.epoch == g.cap_epoch) {
+          g.slot_state[a.slot] = 0;
+          g.cap_ack_n++;
+        } else g.cap_ack_bad++;
+        continue;
+      }
+      if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) break;
+      g.cap_recv_other++;
+      g.cap_last_errno = n < 0 ? errno : 0;
+      if (g.cap_recv_other <= 8)
+        logfmt("擷取 recv 異常 n=%zd errno=%d（%s）", n, n < 0 ? errno : 0, n < 0 ? strerror(errno) : "長度不符");
+      break;
+    }
+  }
+
+  int cap_live_n() {
+    int n = 0;
+    for (auto &c : g.capq)
+      if (c.live) n++;
+    return n;
+  }
+
+  void cap_heartbeat(const char *why) {
+    uint64_t oldest = 0;
+    int pend_l = 0, pend_r = 0;
+    for (auto &c : g.capq) {
+      if (!c.live) continue;
+      if (oldest == 0 || c.tick < oldest) oldest = c.tick;
+      if (c.left_done && !c.right_done) pend_r++;
+      if (c.right_done && !c.left_done) pend_l++;
+    }
+    logfmt("擷取 %s sent=%llu drops=%llu ack=%llu missL=%llu missR=%llu slot=%d,%d,%d live=%d oldest=%llu 等右=%d 等左=%d busy_drop=%llu full_drop=%llu recv_bad=%llu errno=%d",
+      why, (unsigned long long) g.cap_sent, (unsigned long long) g.cap_drops, (unsigned long long) g.cap_ack_n,
+      (unsigned long long) g.cap_mark_miss[0], (unsigned long long) g.cap_mark_miss[1],
+      g.slot_state[0], g.slot_state[1], g.slot_state[2], cap_live_n(), (unsigned long long) oldest, pend_r, pend_l,
+      (unsigned long long) g.cap_drop_busy, (unsigned long long) g.cap_drop_full, (unsigned long long) g.cap_recv_other, g.cap_last_errno);
+  }
+
+  State::CapFrame *cap_find(uint64_t tick) {
+    for (auto &f : g.capq)
+      if (f.live && f.tick == tick) return &f;
+    return nullptr;
+  }
+
+  // 同一幀只計一次掉幀。左右眼各呼叫一次 cap_claim，第二次會看到同一個 tick。
+  void note_cap_drop(uint64_t tick) {
+    if (tick != 0 && tick == g.cap_drop_tick) return;
+    g.cap_drop_tick = tick;
+    if (g.cap_drop_first == 0) g.cap_drop_first = tick;
+    g.cap_drop_last = tick;
+    g.cap_drops++;
+  }
+
+  // 右眼的拷貝比左眼晚一幀才在 GPU 上執行。CapFrame 只在「還沒送出」時佔名額；
+  // 送出後影像槽改等 ack（slot_state==2），這一筆立刻還給 capq。
+  // 跳過的幀不留在 capq，否則 8 格會被 skip 填滿，之後就算 ack 回來也無法再佔槽。
+  State::CapFrame *cap_claim(uint64_t tick) {
+    if (State::CapFrame *old = cap_find(tick)) return old;
+    drain_acks();
+    // 同一幀左眼已經失敗。即使剛才 drain 把 slot 騰出來，也不准右眼補佔。
+    if (tick != 0 && tick == g.cap_fail_tick) {
+      note_cap_drop(tick);
+      return nullptr;
+    }
+    State::CapFrame *f = nullptr;
+    for (auto &c : g.capq)
+      if (!c.live) {
+        f = &c;
+        break;
+      }
+    if (!f) {
+      for (auto &c : g.capq)
+        if (!c.live || c.sent || c.skip) {
+          c.live = false;
+          if (!f) f = &c;
+        }
+    }
+    if (!f) {
+      g.cap_drop_full++;
+      g.cap_fail_tick = tick;
+      if (g.cap_drop_full <= 4 || g.cap_drop_full % 500 == 0) cap_heartbeat("capq滿");
+      note_cap_drop(tick);
+      return nullptr;
+    }
+    uint32_t s = (uint32_t) (tick % 3);
+    if (g.slot_state[s] == 1) {
+      // 上一輪佔了這個 slot 但沒送出。還有活著的 CapFrame 就代表拷貝可能還沒結束，不能搶。
+      bool held = false;
+      for (auto &c : g.capq)
+        if (c.live && c.slot == s && c.tick != tick) held = true;
+      if (!held) g.slot_state[s] = 0;
+    }
+    if (g.slot_state[s] != 0) {
+      g.cap_drop_busy++;
+      g.cap_fail_tick = tick;
+      if (g.cap_drop_busy <= 4 || g.cap_drop_busy % 500 == 0) cap_heartbeat("slot忙");
+      note_cap_drop(tick);
+      return nullptr;
+    }
+    *f = {};
+    f->live = true;
+    f->tick = tick;
+    f->slot = s;
+    g.slot_state[s] = 1;
+    return f;
+  }
+
+  void send_cap(State::CapFrame *f) {
+    if (!f || f->sent || f->skip || !f->left_done || !f->right_done) return;
+    if (!g.cap_ready || g.cap_sock < 0) {
+      // 多 pass／一次畫兩眼：連線不在了還拷完的幀要把槽放掉，不然三個槽一下就佔滿、之後每一幀都等不到空槽；有連過就排一次重連
+      if (g_mp.mode == 1) {
+        g.slot_state[f->slot] = 0;
+        f->skip = true;
+        f->live = false;
+        note_cap_drop(f->tick);
+        if (g.cap_ready) g_mp.cap_broken.store(true);
+      }
+      return;
+    }
+    if (g.proto_x2) {
+      g.ack_mask[f->slot] = 0;
+      for (int e = 0; e < 2; e++) {
+        viple_xr::FrameMsg xm {};
+        xm.tick = f->tick;
+        xm.epoch = g.cap_epoch;
+        xm.slot = f->slot;
+        xm.t_submit_ns = f->t_claim ? f->t_claim : f->t_sub[e];
+        xm.t_ready_ns = f->t_sub[e];  // OUT=local：t_sub 記的是這一眼的 fence 第一次看到完成的時刻
+        int fd = e == 0 ? g.cap_sock : g.cap_sock2;
+        if (send(fd, &xm, sizeof xm, MSG_NOSIGNAL) != (ssize_t) sizeof xm) {
+          // 左眼已送、右眼失敗時這一格兩邊都不會 ack 齊：當成丟掉，接收端配不到對就不編
+          g.slot_state[f->slot] = 0;
+          f->skip = true;
+          f->live = false;
+          note_cap_drop(f->tick);
+          logfmt("送 VXR1 FrameMsg 失敗 eye=%d errno=%d", e, errno);
+          g_mp.cap_broken.store(true);
+          return;
+        }
+      }
+      g.slot_state[f->slot] = 2;
+      f->sent = true;
+      f->live = false;
+      g.cap_sent++;
+      if (g.cap_sent % 500 == 0) cap_heartbeat("送出");
+      return;
+    }
+    viple_dual::FrameMsg fm {};
+    fm.tick = f->tick;
+    fm.epoch = g.cap_epoch;
+    fm.slot = f->slot;
+    fm.t_submit_ns[0] = f->t_sub[0];
+    fm.t_submit_ns[1] = f->t_sub[1];
+    int64_t ready = (int64_t) now_ns();
+    fm.t_ready_ns[0] = fm.t_ready_ns[1] = ready;
+    if (send(g.cap_sock, &fm, sizeof fm, MSG_NOSIGNAL) != (ssize_t) sizeof fm) {
+      g.slot_state[f->slot] = 0;
+      f->skip = true;
+      f->live = false;
+      note_cap_drop(f->tick);
+      logf("送 FrameMsg 失敗");
+      return;
+    }
+    g.slot_state[f->slot] = 2;
+    f->sent = true;
+    f->live = false;
+    g.cap_sent++;
+    if (g.cap_sent % 500 == 0) cap_heartbeat("送出");
+  }
+
+  void mark_eye_done(uint64_t tick, int eye, int64_t t_sub) {
+    State::CapFrame *f = cap_find(tick);
+    if (!f || f->skip) {
+      if (tick && eye >= 0 && eye <= 1) {
+        g.cap_mark_miss[eye]++;
+        if (g.cap_mark_miss[eye] <= 6) logfmt("擷取 mark 找不到 tick=%llu eye=%d live=%d", (unsigned long long) tick, eye, cap_live_n());
+      }
+      return;
+    }
+    if (eye == 0) f->left_done = true;
+    if (eye == 1) {
+      f->right_done = true;
+      // 右眼完成時，左眼的等待早就返回了。沒錄到左眼拷貝的幀不能再佔著 slot。
+      if (!f->left_done && !f->left_copied) {
+        g.cap_orphan++;
+        if (g.cap_orphan <= 4) logfmt("擷取放掉只有右眼的 tick=%llu slot=%u", (unsigned long long) f->tick, f->slot);
+        g.slot_state[f->slot] = 0;
+        f->skip = true;
+        f->live = false;
+        note_cap_drop(f->tick);
+        return;
+      }
+      if (!f->left_done && f->left_copied) f->left_done = true;
+    }
+    if (t_sub && eye >= 0 && eye <= 1 && f->t_sub[eye] == 0) f->t_sub[eye] = t_sub;
+    send_cap(f);
+  }
+
+  bool make_export_image(bool on_b, uint32_t w, uint32_t h, VkFormat fmt, VkImage *img, VkDeviceMemory *mem, VkDeviceSize *sz) {
+    Disp &d = own_disp(on_b);
+    VkDevice dev = on_b ? g.dev_b : devA();
+    const VkPhysicalDeviceMemoryProperties &mp = on_b ? g.mem_b : g.mem_a;
+    if (!d.create_image || !d.alloc_mem || !d.bind_img || !d.img_req || !dev) return false;
+    VkExternalMemoryImageCreateInfo emi {VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO};
+    emi.handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT;
+    VkImageCreateInfo ici {VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+    ici.pNext = &emi;
+    ici.imageType = VK_IMAGE_TYPE_2D;
+    ici.format = fmt;
+    ici.extent = {w, h, 1};
+    ici.mipLevels = 1;
+    ici.arrayLayers = 1;
+    ici.samples = VK_SAMPLE_COUNT_1_BIT;
+    ici.tiling = VK_IMAGE_TILING_OPTIMAL;
+    ici.usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+    ici.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    VkImage im = VK_NULL_HANDLE;
+    if (d.create_image(dev, &ici, nullptr, &im) != VK_SUCCESS) return false;
+    VkMemoryRequirements req {};
+    d.img_req(dev, im, &req);
+    uint32_t ty = pick_type(mp, req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    if (ty == UINT32_MAX) return false;
+    VkMemoryDedicatedAllocateInfo ded {VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO};
+    ded.image = im;
+    VkExportMemoryAllocateInfo ex {VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO};
+    ex.pNext = &ded;
+    ex.handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT;
+    VkMemoryAllocateInfo ai {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+    ai.pNext = &ex;
+    ai.allocationSize = req.size;
+    ai.memoryTypeIndex = ty;
+    VkDeviceMemory mm = VK_NULL_HANDLE;
+    if (d.alloc_mem(dev, &ai, nullptr, &mm) != VK_SUCCESS) return false;
+    if (d.bind_img(dev, im, mm, 0) != VK_SUCCESS) return false;
+    *img = im;
+    *mem = mm;
+    *sz = req.size;
+    return true;
+  }
+
+  int connect_one(const char *name) {
+    const char *xdg = getenv("XDG_RUNTIME_DIR");
+    sockaddr_un addr {};
+    addr.sun_family = AF_UNIX;
+    snprintf(addr.sun_path, sizeof addr.sun_path, "%s/viple-vr/%s", xdg ? xdg : "/tmp", name);
+    for (int i = 0; i < 50; i++) {
+      int fd = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
+      if (fd >= 0 && connect(fd, (sockaddr *) &addr, sizeof addr) == 0) return fd;
+      if (fd >= 0) close(fd);
+      timespec ts {0, 20 * 1000 * 1000};
+      nanosleep(&ts, nullptr);
+    }
+    return -1;
+  }
+
+  bool connect_recv() {
+    if (g.proto_x2) {
+      if (g.cap_sock < 0) g.cap_sock = connect_one(viple_xr::kSocketName);
+      if (g.cap_sock2 < 0 && g.cap_sock >= 0) g.cap_sock2 = connect_one(viple_xr::kSocketName);
+      if (g.cap_sock >= 0 && g.cap_sock2 >= 0) logfmt("vxr1x2：兩條 VXR1 連線 %s 已連上（左＝GPU A、右＝GPU B）", viple_xr::kSocketName);
+      return g.cap_sock >= 0 && g.cap_sock2 >= 0;
+    }
+    const char *xdg = getenv("XDG_RUNTIME_DIR");
+    sockaddr_un addr {};
+    addr.sun_family = AF_UNIX;
+    snprintf(addr.sun_path, sizeof addr.sun_path, "%s/viple-vr/%s", xdg ? xdg : "/tmp", viple_dual::kSocketName);
+    for (int i = 0; i < 50 && g.cap_sock < 0; i++) {
+      int fd = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
+      if (fd >= 0 && connect(fd, (sockaddr *) &addr, sizeof addr) == 0) g.cap_sock = fd;
+      else {
+        if (fd >= 0) close(fd);
+        timespec ts {0, 20 * 1000 * 1000};
+        nanosleep(&ts, nullptr);
+      }
+    }
+    return g.cap_sock >= 0;
+  }
+
+  bool send_init_x2() {
+    for (int e = 0; e < 2; e++) {
+      Disp &d = e == 0 ? g.A : g.B;
+      VkDevice dev = e == 0 ? devA() : g.dev_b;
+      viple_xr::InitMsg msg {};
+      msg.magic = viple_xr::kProtoMagic;
+      msg.epoch = g.cap_epoch;
+      msg.width = g.cap_w;
+      msg.height = g.cap_h;
+      msg.eye_width = g.cap_w;
+      msg.vk_format = (uint32_t) g.cap_fmt;
+      msg.pid = (uint32_t) getpid();
+      // vr_linux_capture.h 的 pack_reserved(1, PresentLayer, SeparateEyes, right_eye)：version 1、source 1、layout 1、bit16 眼別
+      msg.reserved = 1u | (1u << 8) | (1u << 12) | (e == 1 ? (1u << 16) : 0u);
+      memcpy(msg.device_uuid, e == 0 ? g.uuid_a : g.uuid_b, 16);
+      int fds[3];
+      for (int s = 0; s < 3; s++) {
+        msg.alloc_size[s] = g.cap_size[e][s];
+        VkMemoryGetFdInfoKHR gi {VK_STRUCTURE_TYPE_MEMORY_GET_FD_INFO_KHR};
+        gi.memory = g.cap_mem[e][s];
+        gi.handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT;
+        if (!d.get_fd || d.get_fd(dev, &gi, &fds[s]) != VK_SUCCESS) {
+          logf("vkGetMemoryFdKHR 失敗");
+          return false;
+        }
+      }
+      char ctrl[CMSG_SPACE(sizeof(int) * 3)] {};
+      iovec iov {&msg, sizeof msg};
+      msghdr mh {};
+      mh.msg_iov = &iov;
+      mh.msg_iovlen = 1;
+      mh.msg_control = ctrl;
+      mh.msg_controllen = sizeof ctrl;
+      cmsghdr *cm = CMSG_FIRSTHDR(&mh);
+      cm->cmsg_level = SOL_SOCKET;
+      cm->cmsg_type = SCM_RIGHTS;
+      cm->cmsg_len = CMSG_LEN(sizeof(int) * 3);
+      memcpy(CMSG_DATA(cm), fds, sizeof fds);
+      bool ok = sendmsg(e == 0 ? g.cap_sock : g.cap_sock2, &mh, MSG_NOSIGNAL) == (ssize_t) sizeof msg;
+      for (int fd : fds) close(fd);
+      if (!ok) return false;
+      logfmt("vxr1x2：eye%d InitMsg reserved=0x%x %ux%u fmt=%d", e, msg.reserved, msg.width, msg.height, (int) msg.vk_format);
+    }
+    return true;
+  }
+
+  bool send_init() {
+    if (g.proto_x2) return send_init_x2();
+    viple_dual::InitMsg msg {};
+    msg.magic = viple_dual::kMagic;
+    msg.epoch = g.cap_epoch;
+    msg.width = g.cap_w;
+    msg.height = g.cap_h;
+    msg.vk_format = (uint32_t) g.cap_fmt;
+    msg.pid = (uint32_t) getpid();
+    memcpy(msg.device_uuid[0], g.uuid_a, 16);
+    memcpy(msg.device_uuid[1], g.uuid_b, 16);
+    int fds[6];
+    for (int e = 0; e < 2; e++) {
+      Disp &d = e == 0 ? g.A : g.B;
+      VkDevice dev = e == 0 ? devA() : g.dev_b;
+      for (int s = 0; s < 3; s++) {
+        msg.alloc_size[e][s] = g.cap_size[e][s];
+        VkMemoryGetFdInfoKHR gi {VK_STRUCTURE_TYPE_MEMORY_GET_FD_INFO_KHR};
+        gi.memory = g.cap_mem[e][s];
+        gi.handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT;
+        if (!d.get_fd || d.get_fd(dev, &gi, &fds[e * 3 + s]) != VK_SUCCESS) {
+          logf("vkGetMemoryFdKHR 失敗");
+          return false;
+        }
+      }
+    }
+    char ctrl[CMSG_SPACE(sizeof(int) * 6)] {};
+    iovec iov {&msg, sizeof msg};
+    msghdr mh {};
+    mh.msg_iov = &iov;
+    mh.msg_iovlen = 1;
+    mh.msg_control = ctrl;
+    mh.msg_controllen = sizeof ctrl;
+    cmsghdr *cm = CMSG_FIRSTHDR(&mh);
+    cm->cmsg_level = SOL_SOCKET;
+    cm->cmsg_type = SCM_RIGHTS;
+    cm->cmsg_len = CMSG_LEN(sizeof(int) * 6);
+    memcpy(CMSG_DATA(cm), fds, sizeof fds);
+    bool ok = sendmsg(g.cap_sock, &mh, MSG_NOSIGNAL) == (ssize_t) sizeof msg;
+    for (int fd : fds) close(fd);
+    return ok;
+  }
+
+  void ensure_ring(uint32_t w, uint32_t h, VkFormat fmt) {
+    if (g.cap_ready || g.cap_failed || !g.dev_b || w == 0 || h == 0) return;
+    if (!connect_recv()) {
+      g.cap_failed = true;
+      logf("連不上 capture-dual.sock，右眼擷取停用");
+      return;
+    }
+    for (int e = 0; e < 2; e++) {
+      for (int s = 0; s < 3; s++) {
+        g.cap_layout[e][s] = VK_IMAGE_LAYOUT_UNDEFINED;
+        if (!make_export_image(e == 1, w, h, fmt, &g.cap_img[e][s], &g.cap_mem[e][s], &g.cap_size[e][s])) {
+          g.cap_failed = true;
+          logf("建擷取環失敗");
+          return;
+        }
+      }
+    }
+    g.cap_w = w;
+    g.cap_h = h;
+    g.cap_fmt = fmt;
+    if (!send_init()) {
+      g.cap_failed = true;
+      logf("送 DualInit 失敗");
+      return;
+    }
+    g.cap_ready = true;
+    logfmt("擷取環 %ux%u fmt=%d 兩卡各 3 張，已送 FD", w, h, (int) fmt);
+  }
+
+  void cmd_barrier_one(bool on_b, VkCommandBuffer cb, VkImage img, VkImageLayout old_l, VkImageLayout new_l, VkAccessFlags src_a, VkAccessFlags dst_a, VkPipelineStageFlags src_s, VkPipelineStageFlags dst_s, bool app_cb = false) {  // app_cb：第二張卡上、應用程式那條 command buffer 的影子
+    Disp &d = app_cb ? g.B : own_disp(on_b);
+    if (!d.cmd_barrier || !cb || !img) return;
+    VkImageMemoryBarrier b {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+    b.srcAccessMask = src_a;
+    b.dstAccessMask = dst_a;
+    b.oldLayout = old_l;
+    b.newLayout = new_l;
+    b.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    b.image = img;
+    b.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    d.cmd_barrier(cb, src_s, dst_s, 0, 0, nullptr, 0, nullptr, 1, &b);
+  }
+
+  void append_capture(Cb *c, VkCommandBuffer cbA) {
+    init_split();
+    // viewport 分眼的畫面留在應用程式那張 RT，不走兩眼擷取環。
+    if (g.split_viewport) return;
+    if (!c || !c->has_draw || (c->eye != 0 && c->eye != 1) || !c->color) return;
+    auto it = g.images.find(K(c->color));
+    if (it == g.images.end()) {
+      miss("擷取找不到顏色影像");
+      return;
+    }
+    ensure_ring(it->second.w, it->second.h, it->second.format);
+    if (!g.cap_ready) return;
+    if (c->tick == 0) return;
+    State::CapFrame *cf = cap_claim(c->tick);
+    if (!cf || cf->skip) return;
+    uint32_t s = cf->slot;
+    int eye = c->eye;
+    bool on_b = eye == 1;
+    VkCommandBuffer cb = on_b ? c->b : cbA;
+    VkImage src = on_b ? it->second.b : c->color;
+    VkImage dst = g.cap_img[eye][s];
+    if (!cb || !src || !dst) {
+      miss("擷取命令缺少 handle");
+      return;
+    }
+    if (on_b && !c->b_recording) return;
+    VkImageLayout old = g.cap_layout[eye][s];
+    cmd_barrier_one(on_b, cb, src, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT,
+      VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
+    cmd_barrier_one(on_b, cb, dst, old == VK_IMAGE_LAYOUT_UNDEFINED ? VK_IMAGE_LAYOUT_UNDEFINED : VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 0, VK_ACCESS_TRANSFER_WRITE_BIT,
+      VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
+    Disp &d = own_disp(on_b);
+    VkImageCopy cp {};
+    cp.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    cp.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    cp.extent = {g.cap_w, g.cap_h, 1};
+    if (d.cmd_copy_img) d.cmd_copy_img(cb, src, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &cp);
+    cmd_barrier_one(on_b, cb, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_MEMORY_READ_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+      VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT);
+    g.cap_layout[eye][s] = VK_IMAGE_LAYOUT_GENERAL;
+    if (eye == 0) cf->left_copied = true;
+    if (eye == 1) cf->right_copied = true;
+  }
+
+  // ---------------------------------------------------------------- 記憶體複製
+
+  void destroy_b_objects(VkDevice db);
+  void update_sets_b(uint32_t nw, const VkWriteDescriptorSet *writes, uint32_t nc, const VkCopyDescriptorSet *copies);
+  VkDescriptorSetLayout make_dsl_b(const VkDescriptorSetLayoutCreateInfo *ci);
+  PFN_vkVoidFunction find_dx_hook(const char *name);
+  void split_disable(const char *why);
+  VKAPI_ATTR VkResult VKAPI_CALL QueueSubmit2(VkQueue queue, uint32_t n, const VkSubmitInfo2 *si, VkFence fence);
+  void gen_destroy_b(VkDevice db);
+  void s1b_copy_mem(Mem &m);
+  void copy_one_mem(Mem &m, const char *why) {
+    if (!m.mapped || !m.ptr_a || !m.ptr_b || m.map_size == 0) return;
+    if (m.shadow && g.out_local) {
+      s1b_copy_mem(m);  // 第 1b 階段：只送 CPU 改過、而且不是 GPU 正在寫的範圍
+      return;
+    }
+    if (m.shadow) {
+      // L2-S：CPU 影子各寫一份進 A 與 B 的映射，不從 A 讀
+      memcpy(m.ptr_a, m.shadow, (size_t) m.map_size);
+      memcpy(m.ptr_b, m.shadow, (size_t) m.map_size);
+      g.host_write_a += m.map_size;
+      g.host_write_b += m.map_size;
+    } else {
+      memcpy(m.ptr_b, m.ptr_a, (size_t) m.map_size);
+      g.a_map_read_bytes += m.map_size;
+    }
+    g.copy_bytes += m.map_size;
+    g.stat_copy += m.map_size;
+    g.copy_ops++;
+    (void) why;
+    if (!m.coherent && g.B.flush_mem) {
+      VkMappedMemoryRange r {VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE};
+      r.memory = m.b;
+      r.offset = m.map_off;
+      r.size = m.map_size;
+      g.B.flush_mem(g.dev_b, 1, &r);
+    }
+  }
+
+  void copy_all_host() {
+    std::vector<Mem *> v;  // 抄的途中會讓出鎖，別的執行緒可能配置記憶體：先把節點位址列好並釘住
+    for (auto &kv : g.mems)
+      if (kv.second.mapped) v.push_back(&kv.second), kv.second.pin++;
+    for (Mem *m : v) copy_one_mem(*m, "submit");
+    for (Mem *m : v) m->pin--;
+  }
+
+  // ---------------------------------------------------------------- GPU B
+
+  void fill_uuid(VkPhysicalDevice phys, uint8_t out[16], float *period, char *name, size_t nname) {
+    auto props = (PFN_vkGetPhysicalDeviceProperties) g.next_gipa(g.instance, "vkGetPhysicalDeviceProperties");
+    auto props2 = (PFN_vkGetPhysicalDeviceProperties2) g.next_gipa(g.instance, "vkGetPhysicalDeviceProperties2");
+    if (props) {
+      VkPhysicalDeviceProperties p {};
+      props(phys, &p);
+      if (period) *period = p.limits.timestampPeriod;
+      if (name) snprintf(name, nname, "%s", p.deviceName);
+    }
+    if (props2) {
+      VkPhysicalDeviceIDProperties id {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES};
+      VkPhysicalDeviceProperties2 p2 {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
+      p2.pNext = &id;
+      props2(phys, &p2);
+      memcpy(out, id.deviceUUID, 16);
+    }
+  }
+
+  static constexpr VkQueueFlags kQFamMask =
+    VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT | VK_QUEUE_TRANSFER_BIT | VK_QUEUE_SPARSE_BINDING_BIT | VK_QUEUE_PROTECTED_BIT;
+
+  bool fam_flags_eq(uint32_t ai, uint32_t bi) {
+    if (ai >= g.qprops_a.size() || bi >= g.qprops_b.size()) return false;
+    return (g.qprops_a[ai].queueFlags & kQFamMask) == (g.qprops_b[bi].queueFlags & kQFamMask);
+  }
+
+  // 依應用程式在 A 上用的 family 找 B 上對應的 family。
+  // 先看同號且 flags 一樣（兩張同型號卡通常是這種），再找沒被佔用、flags 一樣的，
+  // 最後才接受 B 多帶旗標（例如 B 的 family 同時有 compute/transfer）。
+  void build_fam_map() {
+    g.fam_b_of_a.clear();
+    if (g.qprops_a.empty() || g.qprops_b.empty()) return;
+    std::vector<uint8_t> used(g.qprops_b.size(), 0);
+    auto take = [&](uint32_t a, uint32_t b) {
+      g.fam_b_of_a[a] = b;
+      if (b < used.size()) used[b] = 1;
+    };
+    auto count_ok = [&](uint32_t bi, uint32_t cnt) {
+      return bi < g.qprops_b.size() && g.qprops_b[bi].queueCount >= (cnt ? cnt : 1);
+    };
+    // 圖形 family 一定先對到 B 的圖形 family（g.qfam_b 已在 CreateDevice 選好）。
+    if (g.qfam_b < g.qprops_b.size()) take(g.qfam_a, g.qfam_b);
+    for (auto &r : g.qreqs) {
+      if (g.fam_b_of_a.count(r.fam)) continue;
+      uint32_t want = r.fam < g.qprops_a.size() ? g.qprops_a[r.fam].queueFlags : 0;
+      int pick = -1;
+      if (r.fam < g.qprops_b.size() && !used[r.fam] && fam_flags_eq(r.fam, r.fam) && count_ok(r.fam, r.count)) pick = (int) r.fam;
+      if (pick < 0)
+        for (uint32_t i = 0; i < g.qprops_b.size(); i++)
+          if (!used[i] && fam_flags_eq(r.fam, i) && count_ok(i, r.count)) { pick = (int) i; break; }
+      if (pick < 0)
+        for (uint32_t i = 0; i < g.qprops_b.size(); i++)
+          if (!used[i] && ((g.qprops_b[i].queueFlags & want) == want) && count_ok(i, r.count)) { pick = (int) i; break; }
+      if (pick >= 0) {
+        take(r.fam, (uint32_t) pick);
+        logfmt("queue family 對應 A=%u(flags=0x%x,n=%u) → B=%u(flags=0x%x,n=%u)", r.fam, (unsigned) want, r.count, (unsigned) pick,
+          (unsigned) g.qprops_b[pick].queueFlags, (unsigned) g.qprops_b[pick].queueCount);
+      } else {
+        logfmt("警告：GPU B 找不到對應 A family %u(flags=0x%x,n=%u) 的 queue family", r.fam, (unsigned) want, r.count);
+      }
+    }
+    // 應用程式之後才拿、不在 CreateDevice 清單裡的 family：同號且 flags 一樣就沿用。
+    for (uint32_t a = 0; a < g.qprops_a.size(); a++) {
+      if (g.fam_b_of_a.count(a)) continue;
+      if (a < g.qprops_b.size() && !used[a] && fam_flags_eq(a, a)) take(a, a);
+    }
+  }
+
+  uint32_t map_fam_b(uint32_t a) {
+    auto it = g.fam_b_of_a.find(a);
+    if (it != g.fam_b_of_a.end()) return it->second;
+    if (a == g.qfam_a && g.qfam_b < (g.qprops_b.empty() ? UINT32_MAX : (uint32_t) g.qprops_b.size())) return g.qfam_b;
+    if (g.qprops_b.empty() || g.qprops_a.empty()) return a == g.qfam_a ? g.qfam_b : a;
+    if (a < g.qprops_b.size() && fam_flags_eq(a, a)) return a;
+    for (uint32_t i = 0; i < g.qprops_b.size(); i++)
+      if (fam_flags_eq(a, i)) return i;
+    return a;
+  }
+
+  uint32_t fam_of_queue(VkQueue q, uint32_t fallback) {
+    auto it = g.qfam_of.find(K(q));
+    return it == g.qfam_of.end() ? fallback : it->second;
+  }
+
+  uint32_t idx_of_queue(VkQueue q) {
+    for (auto &aq : g.app_queues)
+      if (aq.q == q) return aq.idx;
+    return 0;
+  }
+
+  // 在 A 上依 family 找應用程式已拿到的 queue；沒有就向下一層要 idx 0。
+  VkQueue a_queue_for_fam(uint32_t fam, VkQueue fallback) {
+    if (fam == g.qfam_a && fallback) return fallback;
+    for (auto &aq : g.app_queues)
+      if (aq.fam == fam) return aq.q;
+    VkQueue q = VK_NULL_HANDLE;
+    if (g.A.get_queue && g.dev_a) g.A.get_queue(g.dev_a, fam, 0, &q);
+    if (q) note_app_queue(q, fam, 0, 0);
+    return q ? q : fallback;
+  }
+
+  // 在 B 上依 A 的 family 找對應 queue；沒有就回空，呼叫端改成只送 A。
+  VkQueue b_queue_for_fam(uint32_t fam, uint32_t idx) {
+    if (!g.dev_b || !g.B.get_queue) return VK_NULL_HANDLE;
+    uint32_t famb = map_fam_b(fam);
+    uint32_t bidx = idx;
+    if (famb < g.qprops_b.size() && bidx >= g.qprops_b[famb].queueCount) bidx = 0;
+    VkQueue qb = VK_NULL_HANDLE;
+    if (g.B.get_queue2) {
+      VkDeviceQueueInfo2 qi {VK_STRUCTURE_TYPE_DEVICE_QUEUE_INFO_2};
+      qi.queueFamilyIndex = famb;
+      qi.queueIndex = bidx;
+      g.B.get_queue2(g.dev_b, &qi, &qb);
+    }
+    if (!qb) g.B.get_queue(g.dev_b, famb, bidx, &qb);
+    if (qb && famb == g.qfam_b && bidx == 0) g.queue_b = qb;
+    return qb;
+  }
+
+  void load_a_disp(VkDevice dev) {
+    if (!g.next_gdpa || !dev) return;
+    if (g.disp_dev == dev && g.A.get_queue && g.A.create_buffer) return;
+    load_disp(g.A, g.next_gdpa, dev);
+    g.disp_dev = dev;
+  }
+
+  void bind_b_queues() {
+    if (!g.dev_b || !g.B.get_queue) return;
+    for (auto &aq : g.app_queues) {
+      if (!aq.q) continue;
+      uint32_t famb = map_fam_b(aq.fam);
+      uint32_t idx = aq.idx;
+      if (famb < g.qprops_b.size() && idx >= g.qprops_b[famb].queueCount) {
+        logfmt("GPU B family %u 只有 %u 條 queue，app idx %u 改用 0", famb, (unsigned) g.qprops_b[famb].queueCount, idx);
+        idx = 0;
+      }
+      VkQueue qb = VK_NULL_HANDLE;
+      if (g.B.get_queue2 && aq.flags) {
+        VkDeviceQueueInfo2 qi {VK_STRUCTURE_TYPE_DEVICE_QUEUE_INFO_2};
+        qi.flags = aq.flags;
+        qi.queueFamilyIndex = famb;
+        qi.queueIndex = idx;
+        g.B.get_queue2(g.dev_b, &qi, &qb);
+      }
+      if (!qb && g.B.get_queue) g.B.get_queue(g.dev_b, famb, idx, &qb);
+      if (!qb) {
+        logfmt("GPU B 拿不到 queue family %u idx %u", famb, idx);
+        continue;
+      }
+      g.queues[K(aq.q)] = K(qb);
+      g.qfam_of[K(aq.q)] = aq.fam;
+      if (famb == g.qfam_b && idx == 0) g.queue_b = qb;
+      if (!g.queue_a) g.queue_a = aq.q;
+      logfmt("queue 對應 app=%p fam=%u idx=%u → B=%p fam=%u idx=%u", (void *) aq.q, aq.fam, aq.idx, (void *) qb, famb, idx);
+    }
+  }
+
+  void ensure_b() {
+    B8eTrace _t8e(18, "ensure_b");
+    init_split();
+    if (!g.split_viewport && !g.split_eye) {
+      if (g.dev_a) load_a_disp(g.dev_a);
+      return;
+    }
+    if (g.dev_b || g.b_failed || g.creating_b) return;
+    // 多 pass 立體：只有遊戲的繪圖裝置（DXVK）要第二張卡。xrizer 為了問 runtime 而開的暫時裝置開完就關，
+    // 在遊戲裝置已經在第二張卡上錄製的同時開關另一個第二張卡的裝置，啟動時會卡死在驅動裡。
+    const char *mp_eng = getenv("VIPLE_MIRROR_MP_ENGINE");  // 測試程式用：另外指定一個要建第二張卡的 engine 名稱
+    if (mp_mode() && g.engine != "DXVK" && !(mp_eng && g.engine == mp_eng)) {
+      g.b_failed = true;
+      logfmt("裝置 #%d：不是遊戲的繪圖裝置（engine='%s'），不建 GPU B、單卡直通", g.devno, g.engine.c_str());
+      return;
+    }
+    if (!g.layer_create || !g.phys_b || !g.instance) {
+      g.b_failed = true;
+      logf("無法建 GPU B：沒有 pfnLayerCreateDevice 或第二張卡");
+      return;
+    }
+    g.creating_b = true;
+    t_creating_b = true;
+    logfmt("裝置 #%d：GPU B 開始建立", g.devno);
+    float prio = g.qprio.empty() ? 1.f : g.qprio[0];
+    if (g.qprio.empty()) g.qprio.push_back(prio);
+    std::vector<VkDeviceQueueCreateInfo> qinfos;
+    if (g.qreqs.empty()) {
+      VkDeviceQueueCreateInfo q {VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
+      q.queueFamilyIndex = g.qfam_b;
+      q.queueCount = g.qcount ? g.qcount : 1;
+      q.pQueuePriorities = g.qprio.data();
+      qinfos.push_back(q);
+    } else {
+      uint32_t nfam = 0;
+      auto qf = g.next_gipa ? (PFN_vkGetPhysicalDeviceQueueFamilyProperties) g.next_gipa(g.instance, "vkGetPhysicalDeviceQueueFamilyProperties") : nullptr;
+      if (qf && g.phys_b) qf(g.phys_b, &nfam, nullptr);
+      for (auto &r : g.qreqs) {
+        uint32_t fam = map_fam_b(r.fam);
+        if (nfam && fam >= nfam) {
+          logfmt("GPU B 沒有 queue family %u（A family %u），略過", fam, r.fam);
+          continue;
+        }
+        bool dup = false;
+        for (auto &e : qinfos)
+          if (e.queueFamilyIndex == fam) dup = true;
+        if (dup) continue;
+        if (r.prio.empty()) r.prio.push_back(1.f);
+        VkDeviceQueueCreateInfo q {VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
+        q.queueFamilyIndex = fam;
+        q.queueCount = r.count ? r.count : 1;
+        if (fam < g.qprops_b.size() && q.queueCount > g.qprops_b[fam].queueCount) {
+          logfmt("GPU B family %u 只支援 %u 條 queue，app 要 %u，降成 %u", fam, (unsigned) g.qprops_b[fam].queueCount, q.queueCount,
+            (unsigned) g.qprops_b[fam].queueCount);
+          q.queueCount = g.qprops_b[fam].queueCount;
+        }
+        if (q.queueCount == 0) continue;
+        if (r.prio.size() < q.queueCount) r.prio.resize(q.queueCount, r.prio[0]);
+        q.pQueuePriorities = r.prio.data();
+        qinfos.push_back(q);
+      }
+    }
+    if (qinfos.empty()) {
+      VkDeviceQueueCreateInfo q {VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
+      q.queueFamilyIndex = g.qfam_b;
+      q.queueCount = 1;
+      q.pQueuePriorities = g.qprio.data();
+      qinfos.push_back(q);
+    }
+    VkDeviceCreateInfo ci {VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
+    ci.queueCreateInfoCount = (uint32_t) qinfos.size();
+    ci.pQueueCreateInfos = qinfos.data();
+    // DXVK 走 Vulkan 1.3 核心名，不一定開 VK_KHR_synchronization2。驅動若還用擴充名才交出進入點，這裡補上。
+    boost_b_extensions();
+    ci.enabledExtensionCount = (uint32_t) g.ext_ptrs.size();
+    ci.ppEnabledExtensionNames = g.ext_ptrs.empty() ? nullptr : g.ext_ptrs.data();
+    if (g.feat_head) ci.pNext = g.feat_head;
+    VkPhysicalDeviceHostQueryResetFeatures hqr {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_HOST_QUERY_RESET_FEATURES};
+    s2b_enable_hqr(ci, hqr);
+    if (g.has_features && !g.feat_has_features2) ci.pEnabledFeatures = &g.features;
+    logfmt("pfnLayerCreateDevice GPU B『%s』 qfam=%u 功能鏈節點=%zu（不在 vkCreateDevice 裡、不銷毀）", g.name_b, g.qfam_b, g.feat_nodes.size());
+    PFN_vkGetDeviceProcAddr gdpa = nullptr;
+    VkDevice dev = VK_NULL_HANDLE;
+    VkResult r = g.layer_create(g.instance, g.phys_b, &ci, nullptr, &dev, VK_LAYER_VIPLE_dualgpuGetInstanceProcAddr, &gdpa);
+    g.creating_b = false;
+    t_creating_b = false;
+    if (r != VK_SUCCESS || !dev || !gdpa) {
+      g.b_failed = true;
+      logfmt("GPU B 建立失敗 VkResult=%d", (int) r);
+      return;
+    }
+    g.dev_b = dev;
+    g.B.gdpa = gdpa;
+    load_disp(g.B, gdpa, dev);
+    load_disp(g.A, g.next_gdpa, g.dev_a);
+    bind_b_queues();
+    auto memp = (PFN_vkGetPhysicalDeviceMemoryProperties) g.next_gipa(g.instance, "vkGetPhysicalDeviceMemoryProperties");
+    if (memp) {
+      memp(g.phys_a, &g.mem_a);
+      memp(g.phys_b, &g.mem_b);
+    }
+    if (g.B.get_queue) {
+      VkQueue qq = VK_NULL_HANDLE;
+      g.B.get_queue(g.dev_b, g.qfam_b, 0, &qq);
+      if (qq) g.queue_b = qq;
+    }
+    // B 的 gdpa 對 vkQueueSubmit2 等 1.3 核心進入點可能回空。先補上，錄製影子 CB 才有函式可叫。
+    resolve_b_entrypoints();
+    logfmt("GPU B 裝置已留著 periodA=%.3f periodB=%.3f get_fd=%d submit2=%d begin=%d", g.period_a, g.period_b, g.B.get_fd ? 1 : 0,
+      g.B.queue_submit2 ? 1 : 0, g.B.cmd_begin_rendering ? 1 : 0);
+  }
+
+  // ---------------------------------------------------------------- 統計
+
+  double pct_of(std::vector<double> v, double p) {
+    if (v.empty()) return 0;
+    std::sort(v.begin(), v.end());
+    size_t i = (size_t) (p * (double) (v.size() - 1) + 0.5);
+    if (i >= v.size()) i = v.size() - 1;
+    return v[i];
+  }
+
+  double avg_of(const std::vector<double> &v) {
+    if (v.empty()) return 0;
+    double s = 0;
+    for (double x : v) s += x;
+    return s / (double) v.size();
+  }
+
+  void dump_stats() {
+    if (g.stat_tick != 0) {
+      g.cpu_ms.push_back((double) g.stat_cpu / 1e6);
+      g.copy_bytes_f.push_back((double) g.stat_copy);
+      g.stat_tick = 0;
+    }
+    const std::string spath = stats_path();
+    const char *path = spath.c_str();
+    const bool f = path[0] != 0;
+    std::string txt;  // 組好整份再交給背景執行緒寫
+    auto wr = [&](const char *s) {
+      logf(s);
+      if (f) (txt += s) += '\n';
+    };
+    char b[640];
+    snprintf(b, sizeof b, "gpu_a=%s gpu_b=%s b_ok=%d", g.name_a, g.name_b, g.dev_b ? 1 : 0);
+    wr(b);
+    snprintf(b, sizeof b, "submits A=%llu B=%llu both=%llu present=%llu query_from_b=%llu", (unsigned long long) g.submits_a, (unsigned long long) g.submits_b, (unsigned long long) g.submits_both,
+      (unsigned long long) g.present_calls, (unsigned long long) g.query_from_b);
+    wr(b);
+    snprintf(b, sizeof b, "copy_bytes_total=%llu copy_ops=%llu", (unsigned long long) g.copy_bytes, (unsigned long long) g.copy_ops);
+    wr(b);
+    snprintf(b, sizeof b, "capture sent=%llu drops=%llu ready=%d drop_tick=%llu..%llu ack=%llu missL=%llu missR=%llu orphan=%llu busy=%llu",
+      (unsigned long long) g.cap_sent, (unsigned long long) g.cap_drops, g.cap_ready ? 1 : 0,
+      (unsigned long long) g.cap_drop_first, (unsigned long long) g.cap_drop_last,
+      (unsigned long long) g.cap_ack_n, (unsigned long long) g.cap_mark_miss[0], (unsigned long long) g.cap_mark_miss[1],
+      (unsigned long long) g.cap_orphan, (unsigned long long) g.cap_drop_busy);
+    wr(b);
+    snprintf(b, sizeof b, "cpu_ms n=%zu avg=%.3f p50=%.3f p95=%.3f p99=%.3f init_cpu_ms=%.3f", g.cpu_ms.size(), avg_of(g.cpu_ms), pct_of(g.cpu_ms, 0.5), pct_of(g.cpu_ms, 0.95), pct_of(g.cpu_ms, 0.99),
+      g.init_cpu / 1e6);
+    wr(b);
+    if (g.cpu_ms.size() > 40) {
+      std::vector<double> cpu(g.cpu_ms.begin() + 30, g.cpu_ms.end());
+      std::vector<double> cpy(g.copy_bytes_f.begin() + 30, g.copy_bytes_f.end());
+      snprintf(b, sizeof b, "cpu_ms_steady n=%zu avg=%.3f p50=%.3f p95=%.3f p99=%.3f", cpu.size(), avg_of(cpu), pct_of(cpu, 0.5), pct_of(cpu, 0.95), pct_of(cpu, 0.99));
+      wr(b);
+      snprintf(b, sizeof b, "copy_bytes_steady n=%zu avg=%.0f p50=%.0f p95=%.0f p99=%.0f", cpy.size(), avg_of(cpy), pct_of(cpy, 0.5), pct_of(cpy, 0.95), pct_of(cpy, 0.99));
+      wr(b);
+    }
+    snprintf(b, sizeof b, "copy_bytes_per_frame n=%zu avg=%.0f p50=%.0f p95=%.0f p99=%.0f", g.copy_bytes_f.size(), avg_of(g.copy_bytes_f), pct_of(g.copy_bytes_f, 0.5), pct_of(g.copy_bytes_f, 0.95),
+      pct_of(g.copy_bytes_f, 0.99));
+    wr(b);
+    snprintf(b, sizeof b, "objects buf=%zu img=%zu view=%zu fb=%zu mem=%zu pipe=%zu cb=%zu", g.buffers.size(), g.images.size(), g.views.size(), g.fbs.size(), g.mems.size(), g.pipes.size(), g.cbs.size());
+    wr(b);
+    snprintf(b, sizeof b, "parallel defer_launches=%llu overlap=%llu b_still_running_at_left_done=%llu b_done_during_left=%llu skip_b_begin=%llu record_b_begin=%llu vary_n=%llu",
+      (unsigned long long) g.submits_defer, (unsigned long long) g.overlap_n, (unsigned long long) g.b_running_n, (unsigned long long) g.b_done_early_n,
+      (unsigned long long) g.skip_b_begin, (unsigned long long) g.record_b_begin, (unsigned long long) g.vary_n);
+    wr(b);
+    snprintf(b, sizeof b, "split viewport=%d left=%llu right=%llu both=%llu composite=%llu mid_cut=%llu a_only=%llu present_blit=%llu", g.split_viewport ? 1 : 0,
+      (unsigned long long) g.split_l, (unsigned long long) g.split_r, (unsigned long long) g.split_both, (unsigned long long) g.split_composite,
+      (unsigned long long) g.split_mid, (unsigned long long) g.split_aonly, (unsigned long long) g.present_blit_n);
+    wr(b);
+    auto wr_stat = [&](const char *name, const std::vector<double> &v) {
+      snprintf(b, sizeof b, "%s n=%zu avg=%.3f p50=%.3f p95=%.3f p99=%.3f", name, v.size(), avg_of(v), pct_of(v, 0.5), pct_of(v, 0.95), pct_of(v, 0.99));
+      wr(b);
+      if (v.size() > 40) {
+        std::vector<double> s(v.begin() + 30, v.end());
+        snprintf(b, sizeof b, "%s_steady n=%zu avg=%.3f p50=%.3f p95=%.3f p99=%.3f", name, s.size(), avg_of(s), pct_of(s, 0.5), pct_of(s, 0.95), pct_of(s, 0.99));
+        wr(b);
+      }
+    };
+    wr_stat("frame_ms", g.frame_ms);
+    wr_stat("gpu_frame_ms", g.gpu_frame_ms);
+    wr_stat("gpu_eye0_ms", g.gpu_eye_ms[0]);
+    wr_stat("gpu_eye1_ms", g.gpu_eye_ms[1]);
+    wr_stat("join_ms", g.join_ms);
+    wr_stat("copy_wait_ms", g.copy_wait_ms);
+    wr_stat("submit_gap_us", g.gap_us);
+    wr_stat("present_ms", g.present_ms);
+    for (auto &l : s1_stats_lines()) wr(l.c_str());
+    if (f) s1b_dump_caps(path);
+    if (f) {
+      std::lock_guard ck(g_cnt_mu);
+      auto tab = [&](const char *name, const std::unordered_map<std::string, uint64_t> &m) {
+        (txt += name) += ":\n";
+        std::vector<std::pair<std::string, uint64_t>> rows(m.begin(), m.end());
+        std::sort(rows.begin(), rows.end());
+        for (auto &r : rows) txt += "  " + r.first + " " + std::to_string(r.second) + "\n";
+      };
+      for (size_t i = 0; i < hit_names().size() && i < (size_t) kHitMax; i++)
+        if (uint64_t v = g.hit_n[i].load()) g.hits[hit_names()[i]] += v, g.hit_n[i] = 0;
+      tab("calls", g.hits);
+      tab("mirror_miss", g.missed);
+      tab("unhooked_lookups", g.unknown);
+      log_push(2, path, std::move(txt));
+    }
+    logfmt("未攔截的函式查詢 %zu 種、鏡像缺 handle %zu 種（細節在 VIPLE_MIRROR_STATS）", g.unknown.size(), g.missed.size());
+    g.dumped = true;
+  }
+
+  // ---------------------------------------------------------------- 建立／銷毀
+
+  VKAPI_ATTR VkResult VKAPI_CALL CreateInstance(const VkInstanceCreateInfo *ci, const VkAllocationCallbacks *alloc, VkInstance *out) {
+    InstInfo in;
+    for (auto *n = (const VkBaseInStructure *) ci->pNext; n; n = n->pNext) {
+      if (n->sType != VK_STRUCTURE_TYPE_LOADER_INSTANCE_CREATE_INFO) continue;
+      auto *t = (const VkLayerInstanceCreateInfo *) n;
+      if (t->function == VK_LOADER_LAYER_CREATE_DEVICE_CALLBACK) {
+        in.create = t->u.layerDevice.pfnLayerCreateDevice;
+        in.destroy = t->u.layerDevice.pfnLayerDestroyDevice;
+      }
+    }
+    auto *chain = find_layer_link<VkLayerInstanceCreateInfo>(ci->pNext);
+    if (!chain) return VK_ERROR_INITIALIZATION_FAILED;
+    VkLayerInstanceLink *link = chain->u.pLayerInfo;
+    in.gipa = link->pfnNextGetInstanceProcAddr;
+    chain->u.pLayerInfo = link->pNext;
+    auto next = (PFN_vkCreateInstance) in.gipa(nullptr, "vkCreateInstance");
+    VkResult r = next ? next(ci, alloc, out) : VK_ERROR_INITIALIZATION_FAILED;
+    if (r != VK_SUCCESS) return r;
+    in.inst = *out;
+    if (ci->pApplicationInfo) {
+      if (ci->pApplicationInfo->pApplicationName) in.app = ci->pApplicationInfo->pApplicationName;
+      if (ci->pApplicationInfo->pEngineName) in.engine = ci->pApplicationInfo->pEngineName;
+    }
+    logfmt("vkCreateInstance app='%s' engine='%s' layer_create=%d", in.app.c_str(), in.engine.c_str(), in.create ? 1 : 0);
+    std::lock_guard lk(g_reg_mu);
+    g_insts[disp_key(*out)] = in;
+    g_last_inst = in;
+    return r;
+  }
+
+  VKAPI_ATTR void VKAPI_CALL DestroyInstance(VkInstance inst, const VkAllocationCallbacks *alloc) {
+    if (!inst) return;
+    InstInfo in = inst_of(inst);
+    {
+      std::lock_guard lk(g_reg_mu);
+      g_insts.erase(disp_key(inst));
+    }
+    auto next = in.gipa ? (PFN_vkDestroyInstance) in.gipa(inst, "vkDestroyInstance") : nullptr;
+    if (next) next(inst, alloc);
+  }
+
+  // 第二張卡上做不到一致結果的擴充：位址或 descriptor 內容是每張卡各自的、或 pipeline 的內容拿不到。
+  // 分眼（viewport）時不廣告，DXVK 就會走傳統的 descriptor set 與完整的 pipeline。
+  const char *const kHideExts[] = {
+    "VK_EXT_descriptor_buffer", "VK_EXT_descriptor_heap", "VK_EXT_graphics_pipeline_library", "VK_EXT_shader_module_identifier",
+    "VK_EXT_shader_object", "VK_EXT_device_generated_commands", "VK_NV_device_generated_commands", "VK_NV_device_generated_commands_compute",
+    "VK_KHR_acceleration_structure", "VK_KHR_ray_tracing_pipeline", "VK_KHR_ray_query", "VK_KHR_ray_tracing_maintenance1", "VK_EXT_opacity_micromap", "VK_NV_ray_tracing",
+    "VK_NVX_binary_import", "VK_NVX_image_view_handle", "VK_KHR_pipeline_binary", "VK_KHR_device_address_commands", "VK_EXT_mesh_shader", "VK_NV_mesh_shader", "VK_EXT_conditional_rendering", "VK_EXT_host_image_copy",
+  };
+  bool want_split_env() {
+    static const bool on = [] {
+      const char *e = getenv("VIPLE_MIRROR_SPLIT");
+      return e && std::strcmp(e, "viewport") == 0;
+    }();
+    return on;
+  }
+  bool hide_ext(const char *n) {
+    for (const char *h : kHideExts)
+      if (name_is(n, h)) return true;
+    return false;
+  }
+
+  VKAPI_ATTR VkResult VKAPI_CALL EnumerateDeviceExtensionProperties(VkPhysicalDevice phys, const char *layer, uint32_t *count, VkExtensionProperties *props) {
+    if (layer && std::strcmp(layer, kLayerName) == 0) {
+      if (count) *count = 0;
+      return VK_SUCCESS;
+    }
+    InstInfo in = inst_of(phys);
+    auto next = in.gipa ? (PFN_vkEnumerateDeviceExtensionProperties) in.gipa(in.inst, "vkEnumerateDeviceExtensionProperties") : nullptr;
+    if (!next) return VK_ERROR_INITIALIZATION_FAILED;
+    if (!want_split_env() || layer || !count) return next(phys, layer, count, props);
+    uint32_t n = 0;
+    VkResult r = next(phys, nullptr, &n, nullptr);
+    if (r != VK_SUCCESS) return r;
+    std::vector<VkExtensionProperties> all(n), keep;
+    r = next(phys, nullptr, &n, all.data());
+    if (r < VK_SUCCESS) return r;
+    for (uint32_t i = 0; i < n; i++)
+      if (!hide_ext(all[i].extensionName)) keep.push_back(all[i]);
+    static std::atomic<int> once {0};
+    if (once++ == 0) logfmt("隱藏 %zu 個第二張卡做不到一致結果的擴充（共 %u 個）", all.size() - keep.size(), n);
+    if (!props) {
+      *count = (uint32_t) keep.size();
+      return VK_SUCCESS;
+    }
+    uint32_t w = std::min<uint32_t>(*count, (uint32_t) keep.size());
+    std::copy_n(keep.begin(), w, props);
+    *count = w;
+    return w < keep.size() ? VK_INCOMPLETE : VK_SUCCESS;
+  }
+
+  bool enable_bda_replay(const void *pnext) {
+    for (auto *n = (VkBaseOutStructure *) pnext; n; n = n->pNext) {
+      if (n->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES) {
+        auto *f = (VkPhysicalDeviceVulkan12Features *) n;
+        if (f->bufferDeviceAddress) return (f->bufferDeviceAddressCaptureReplay = VK_TRUE) != 0;
+      } else if (n->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_BUFFER_DEVICE_ADDRESS_FEATURES) {
+        auto *f = (VkPhysicalDeviceBufferDeviceAddressFeatures *) n;
+        if (f->bufferDeviceAddress) return (f->bufferDeviceAddressCaptureReplay = VK_TRUE) != 0;
+      }
+    }
+    return false;
+  }
+
+  VKAPI_ATTR VkResult VKAPI_CALL CreateDevice(VkPhysicalDevice phys, const VkDeviceCreateInfo *ci, const VkAllocationCallbacks *alloc, VkDevice *out) {
+    B8eTrace _t8e(1, "CreateDevice");
+    auto *chain = find_layer_link<VkLayerDeviceCreateInfo>(ci->pNext);
+    if (!chain) return VK_ERROR_INITIALIZATION_FAILED;
+    VkLayerDeviceLink *link = chain->u.pLayerInfo;
+    PFN_vkGetInstanceProcAddr next_gipa = link->pfnNextGetInstanceProcAddr;
+    PFN_vkGetDeviceProcAddr next_gdpa = link->pfnNextGetDeviceProcAddr;
+    chain->u.pLayerInfo = link->pNext;
+    InstInfo in = inst_of(phys);
+    auto next_create = (PFN_vkCreateDevice) next_gipa(in.inst, "vkCreateDevice");
+    if (t_creating_b) {
+      logf("vkCreateDevice 重入（建 GPU B 的鏈不該走到這），只往下傳");
+      return next_create ? next_create(phys, ci, alloc, out) : VK_ERROR_INITIALIZATION_FAILED;
+    }
+    // 應用程式要 buffer device address 時，多開「位址擷取重播」，第二張卡才能要到同樣的 GPU 位址（見 GetBda）
+    const bool bda = want_split_env() && enable_bda_replay(ci->pNext);
+    VkResult r = next_create ? next_create(phys, ci, alloc, out) : VK_ERROR_INITIALIZATION_FAILED;
+    int no = ++g_dev_no;
+    logfmt("vkCreateDevice #%d engine='%s' VkResult=%d", no, in.engine.c_str(), (int) r);
+    if (r != VK_SUCCESS) return r;
+    // 每個裝置一份狀態。GPU B 要到這個裝置第一次建物件才建，探測裝置建完就關的話不會動到第二張卡。
+    State *st = new State;
+    DevScope sc(st);
+    g.devno = no;
+    g.app_devices = no;
+    g.engine = in.engine;
+    g.instance = in.inst;
+    g.next_gipa = in.gipa;
+    g.layer_create = in.create;
+    g.layer_destroy = in.destroy;
+    g.bda = bda;
+    std::lock_guard lk(g.mu);
+    {
+      std::lock_guard rk(g_reg_mu);
+      g_devs[disp_key(*out)] = st;
+      g_reg_gen.fetch_add(1, std::memory_order_release);
+    }
+    g.next_gdpa = next_gdpa;
+    g.dev_a = *out;
+    g.disp_dev = VK_NULL_HANDLE;
+    g.phys_a = phys;
+    g.qreqs.clear();
+    if (ci->queueCreateInfoCount > 0) {
+      g.qfam_a = ci->pQueueCreateInfos[0].queueFamilyIndex;
+      g.qcount = ci->pQueueCreateInfos[0].queueCount ? ci->pQueueCreateInfos[0].queueCount : 1;
+      g.qprio.assign(ci->pQueueCreateInfos[0].pQueuePriorities, ci->pQueueCreateInfos[0].pQueuePriorities + g.qcount);
+      for (uint32_t i = 0; i < ci->queueCreateInfoCount; i++) {
+        State::QFamReq r;
+        r.fam = ci->pQueueCreateInfos[i].queueFamilyIndex;
+        r.count = ci->pQueueCreateInfos[i].queueCount ? ci->pQueueCreateInfos[i].queueCount : 1;
+        if (ci->pQueueCreateInfos[i].pQueuePriorities)
+          r.prio.assign(ci->pQueueCreateInfos[i].pQueuePriorities, ci->pQueueCreateInfos[i].pQueuePriorities + r.count);
+        else r.prio.assign(r.count, 1.f);
+        g.qreqs.push_back(std::move(r));
+      }
+    }
+    g.qprops_a.clear();
+    g.fam_b_of_a.clear();
+    {
+      auto qfa = (PFN_vkGetPhysicalDeviceQueueFamilyProperties) g.next_gipa(g.instance, "vkGetPhysicalDeviceQueueFamilyProperties");
+      if (qfa && phys) {
+        uint32_t nq = 0;
+        qfa(phys, &nq, nullptr);
+        if (nq) {
+          g.qprops_a.resize(nq);
+          qfa(phys, &nq, g.qprops_a.data());
+        }
+      }
+      logfmt("應用程式裝置 queue family 數=%zu", g.qprops_a.size());
+      for (uint32_t i = 0; i < g.qprops_a.size(); i++)
+        logfmt("  A family %u flags=0x%x n=%u", i, (unsigned) g.qprops_a[i].queueFlags, (unsigned) g.qprops_a[i].queueCount);
+      // qfam_a 代表「圖形 family」。應用程式若把 compute/transfer 放在第一筆，不能拿它當圖形。
+      if (g.qfam_a >= g.qprops_a.size() || !(g.qprops_a[g.qfam_a].queueFlags & VK_QUEUE_GRAPHICS_BIT)) {
+        for (auto &r : g.qreqs)
+          if (r.fam < g.qprops_a.size() && (g.qprops_a[r.fam].queueFlags & VK_QUEUE_GRAPHICS_BIT)) {
+            g.qfam_a = r.fam;
+            g.qcount = r.count;
+            g.qprio = r.prio;
+            logfmt("應用程式第一筆 queue 不是圖形，qfam_a 改用 %u", g.qfam_a);
+            break;
+          }
+      }
+    }
+    g.exts.clear();
+    for (uint32_t i = 0; i < ci->enabledExtensionCount; i++) g.exts.emplace_back(ci->ppEnabledExtensionNames[i]);
+    g.ext_ptrs.clear();
+    for (auto &s : g.exts) g.ext_ptrs.push_back(s.c_str());
+    if (ci->pEnabledFeatures) {
+      g.features = *ci->pEnabledFeatures;
+      g.has_features = true;
+    }
+    init_split();
+    if (!g.feat_captured) {
+      capture_device_features(ci->pNext);
+      g.feat_captured = true;
+    }
+    fill_uuid(phys, g.uuid_a, &g.period_a, g.name_a, sizeof g.name_a);
+    auto enum_pd = (PFN_vkEnumeratePhysicalDevices) g.next_gipa(g.instance, "vkEnumeratePhysicalDevices");
+    uint32_t n = 0;
+    std::vector<VkPhysicalDevice> devs;
+    if (enum_pd && enum_pd(g.instance, &n, nullptr) == VK_SUCCESS && n) {
+      devs.resize(n);
+      enum_pd(g.instance, &n, devs.data());
+    }
+    // Wine／DXVK 的 phys handle 跟 loader 列舉出來的不是同一個指標。用 deviceUUID 認卡，
+    // 不要把「第一個對不上的指標」當成第二張卡——那一張通常就是應用程式正在用的 GPU0。
+    auto uuid_zero = [](const uint8_t *u) {
+      for (int i = 0; i < 16; i++)
+        if (u[i]) return false;
+      return true;
+    };
+    struct Cand {
+      VkPhysicalDevice d;
+      uint8_t uuid[16];
+      float per;
+      char nm[128];
+    };
+    std::vector<Cand> cands;
+    cands.reserve(devs.size());
+    for (auto d : devs) {
+      Cand c {};
+      c.d = d;
+      fill_uuid(d, c.uuid, &c.per, c.nm, sizeof c.nm);
+      cands.push_back(c);
+    }
+    bool a_zero = uuid_zero(g.uuid_a);
+    int idx_a = -1;
+    for (int i = 0; i < (int) cands.size(); i++) {
+      bool ptr = cands[i].d == phys;
+      bool uid = !a_zero && memcmp(cands[i].uuid, g.uuid_a, 16) == 0;
+      char ha[40] {}, hb[40] {};
+      for (int k = 0; k < 16; k++) {
+        sprintf(ha + k * 2, "%02x", cands[i].uuid[k]);
+        sprintf(hb + k * 2, "%02x", g.uuid_a[k]);
+      }
+      logfmt("列舉 phys %p 『%s』 uuid=%s 應用程式uuid=%s ptr=%d uuid對上=%d", (void *) cands[i].d, cands[i].nm, ha, hb, ptr ? 1 : 0, uid ? 1 : 0);
+      if (idx_a < 0 && (ptr || uid)) idx_a = i;
+    }
+    int idx_b = -1;
+    for (int i = 0; i < (int) cands.size(); i++) {
+      if (i == idx_a) continue;
+      if (!a_zero && memcmp(cands[i].uuid, g.uuid_a, 16) == 0) continue;
+      idx_b = i;
+      break;
+    }
+    if (idx_a < 0 && (int) cands.size() >= 2) {
+      // UUID 是空的、指標也對不上。DXVK 幾乎都拿列舉的第一張（桌面那張）。第二張才是另一塊 GPU。
+      idx_b = (int) cands.size() - 1;
+      logf("警告：認不出應用程式的 phys，GPU B 改用列舉的最後一張");
+    } else if (idx_a < 0) {
+      logf("警告：CreateDevice 的 phys 不在 next 列舉裡，handle 層級可能不同");
+    }
+    if (idx_b >= 0) {
+      g.phys_b = cands[idx_b].d;
+      memcpy(g.uuid_b, cands[idx_b].uuid, 16);
+      g.period_b = cands[idx_b].per;
+      snprintf(g.name_b, sizeof g.name_b, "%s", cands[idx_b].nm);
+      logfmt("GPU B 選第 %d 張『%s』", idx_b, g.name_b);
+    } else {
+      logf("警告：沒有可當 GPU B 的另一張卡");
+    }
+    g.qfam_b = g.qfam_a;
+    g.qprops_b.clear();
+    auto qf = (PFN_vkGetPhysicalDeviceQueueFamilyProperties) g.next_gipa(g.instance, "vkGetPhysicalDeviceQueueFamilyProperties");
+    if (qf && g.phys_b) {
+      uint32_t nq = 0;
+      qf(g.phys_b, &nq, nullptr);
+      if (nq) {
+        g.qprops_b.resize(nq);
+        qf(g.phys_b, &nq, g.qprops_b.data());
+      }
+      for (uint32_t i = 0; i < g.qprops_b.size(); i++)
+        logfmt("  B family %u flags=0x%x n=%u", i, (unsigned) g.qprops_b[i].queueFlags, (unsigned) g.qprops_b[i].queueCount);
+      if (g.qfam_b >= g.qprops_b.size() || !(g.qprops_b[g.qfam_b].queueFlags & VK_QUEUE_GRAPHICS_BIT)) {
+        for (uint32_t i = 0; i < g.qprops_b.size(); i++)
+          if (g.qprops_b[i].queueFlags & VK_QUEUE_GRAPHICS_BIT) {
+            g.qfam_b = i;
+            break;
+          }
+      }
+    }
+    build_fam_map();
+    logfmt("vkCreateDevice #%d 『%s』。GPU B 稍後才建（避開 terminator 開完即關）", g.app_devices, g.name_a);
+    return r;
+  }
+
+  void s1b_stop_workers();
+
+  // 關裝置：只動這個裝置自己的狀態。GPU B 用 loader 給的 pfnLayerDestroyDevice 關（直接叫驅動的 vkDestroyDevice 會讓
+  // loader 留著一份已銷毀的裝置，之前「關 B 會讓驅動崩潰」就是這樣來的）。
+  VKAPI_ATTR void VKAPI_CALL DestroyDevice(VkDevice dev, const VkAllocationCallbacks *alloc) {
+    B8eTrace _t8e(2, "DestroyDevice");
+    if (!dev) return;
+    hit("vkDestroyDevice");
+    PFN_vkDestroyDevice next = g.next_gdpa ? (PFN_vkDestroyDevice) g.next_gdpa(dev, "vkDestroyDevice") : nullptr;
+    if (t_dev != &g_none) {
+      if (g.out_local) s1b_stop_workers();
+      std::lock_guard lk(g.mu);
+      if (g.dev_b || g.present_calls) {
+        prof_dump();
+        dump_stats();
+        log_flush(5000);  // 收場：背景 log 寫完才往下（之後應用程式可能直接 _exit）
+      }
+      bq_stop();
+      s1b_reset_dev();
+      slow_free_flush(5000);  // 交給背景執行緒的記憶體釋放要在關 GPU B 的裝置之前做完
+      for (auto l : g.dead_dsls_a)
+        if (g.A.destroy_dsl) g.A.destroy_dsl(dev, l, nullptr);
+      g.dead_dsls_a.clear();
+      if (g.cap_sock >= 0) close(g.cap_sock);
+      if (g.cap_sock2 >= 0) close(g.cap_sock2);
+      g.cap_sock = g.cap_sock2 = -1;
+      if (g.dev_b) {
+        if (g.B.device_wait) g.B.device_wait(g.dev_b);
+        if (g.layer_destroy && g.B.destroy_device) {
+          VkDevice db = g.dev_b;
+          PFN_vkDestroyDevice db_fn = g.B.destroy_device;
+          g.dev_b = VK_NULL_HANDLE;
+          destroy_b_objects(db);
+          g.layer_destroy(db, nullptr, db_fn);
+          logfmt("裝置 #%d 結束：GPU B 的裝置也關了", g.devno);
+        }
+      } else logfmt("裝置 #%d 結束：沒有建過 GPU B", g.devno);
+      void *key = disp_key(dev);
+      std::lock_guard rk(g_reg_mu);
+      auto it = g_devs.find(key);
+      if (it != g_devs.end() && it->second == t_dev) g_devs.erase(it);
+      g_reg_gen.fetch_add(1, std::memory_order_release);
+      g.dev_a = g.dev_app = g.disp_dev = VK_NULL_HANDLE;
+    }
+    slow_free_flush(5000);  // 這個裝置上交給背景執行緒的釋放要在關裝置之前做完
+    if (next) next(dev, alloc);
+  }
+
+  void note_app_queue(VkQueue q, uint32_t fam, uint32_t idx, VkDeviceQueueCreateFlags flags) {
+    if (!q) return;
+    for (auto &aq : g.app_queues) {
+      if (aq.q != q) continue;
+      aq.fam = fam;
+      aq.idx = idx;
+      aq.flags = flags;
+      g.qfam_of[K(q)] = fam;
+      return;
+    }
+    g.app_queues.push_back({q, fam, idx, flags});
+    g.qfam_of[K(q)] = fam;
+    if (!g.queue_a && fam == g.qfam_a && idx == 0) g.queue_a = q;
+  }
+
+  void map_app_queue_b(VkQueue q, uint32_t fam, uint32_t idx, VkDeviceQueueCreateFlags flags) {
+    if (!q || !g.dev_b) return;
+    uint32_t famb = map_fam_b(fam);
+    uint32_t bidx = idx;
+    if (famb < g.qprops_b.size() && bidx >= g.qprops_b[famb].queueCount) bidx = 0;
+    VkQueue qb = VK_NULL_HANDLE;
+    if (g.B.get_queue2 && flags) {
+      VkDeviceQueueInfo2 qi {VK_STRUCTURE_TYPE_DEVICE_QUEUE_INFO_2};
+      qi.flags = flags;
+      qi.queueFamilyIndex = famb;
+      qi.queueIndex = bidx;
+      g.B.get_queue2(g.dev_b, &qi, &qb);
+    }
+    if (!qb && g.B.get_queue) g.B.get_queue(g.dev_b, famb, bidx, &qb);
+    if (!qb) {
+      logfmt("GPU B 拿不到 queue family %u idx %u（app family %u）", famb, bidx, fam);
+      return;
+    }
+    auto old = g.queues.find(K(q));
+    bool same = old != g.queues.end() && old->second == K(qb);
+    g.queues[K(q)] = K(qb);
+    if (famb == g.qfam_b && bidx == 0) g.queue_b = qb;
+    if (same) return;  // 應用程式每次要 queue 都會進來，只在對應改變時記 log
+    logfmt("queue 對應 app=%p fam=%u idx=%u → B=%p fam=%u idx=%u", (void *) q, fam, idx, (void *) qb, famb, bidx);
+  }
+
+  VKAPI_ATTR void VKAPI_CALL GetDeviceQueue(VkDevice dev, uint32_t fam, uint32_t idx, VkQueue *out) {
+    std::lock_guard lk(g.mu);
+    hit("vkGetDeviceQueue");
+    seen_dev(dev);
+    init_split();
+    // 不要在這裡建 GPU B。DXVK 的探測裝置也會來拿 queue，那時候建 B 會用錯的功能鏈，而且銷毀 B 會讓驅動崩潰。
+    // B8e：只處理被鏡像的裝置。別的裝置（探測裝置、第二個裝置）的 queue 記進 g.queue_a，
+    // 之後 copy_out_now() 就會拿 A 的分派表去送別人家的 queue（SIGSEGV addr=0x288）。
+    if (dev != g.dev_a) {
+      auto fn = g.next_gdpa ? (PFN_vkGetDeviceQueue) g.next_gdpa(dev, "vkGetDeviceQueue") : nullptr;
+      if (fn) fn(dev, fam, idx, out);
+      return;
+    }
+    load_a_disp(g.dev_a ? g.dev_a : dev);
+    if (g.A.get_queue) g.A.get_queue(dev, fam, idx, out);
+    if (out && *out) {
+      note_app_queue(*out, fam, idx, 0);
+      map_app_queue_b(*out, fam, idx, 0);
+    }
+  }
+
+  VKAPI_ATTR void VKAPI_CALL GetDeviceQueue2(VkDevice dev, const VkDeviceQueueInfo2 *qi, VkQueue *out) {
+    std::lock_guard lk(g.mu);
+    hit("vkGetDeviceQueue2");
+    seen_dev(dev);
+    init_split();
+    if (dev != g.dev_a) {
+      auto fn2 = g.next_gdpa ? (PFN_vkGetDeviceQueue2) g.next_gdpa(dev, "vkGetDeviceQueue2") : nullptr;
+      if (fn2) fn2(dev, qi, out);
+      else if (g.next_gdpa && qi) {
+        auto fn = (PFN_vkGetDeviceQueue) g.next_gdpa(dev, "vkGetDeviceQueue");
+        if (fn) fn(dev, qi->queueFamilyIndex, qi->queueIndex, out);
+      }
+      return;
+    }
+    load_a_disp(g.dev_a ? g.dev_a : dev);
+    if (!qi) return;
+    if (g.A.get_queue2) g.A.get_queue2(dev, qi, out);
+    else if (g.A.get_queue) g.A.get_queue(dev, qi->queueFamilyIndex, qi->queueIndex, out);
+    if (out && *out) {
+      note_app_queue(*out, qi->queueFamilyIndex, qi->queueIndex, qi->flags);
+      map_app_queue_b(*out, qi->queueFamilyIndex, qi->queueIndex, qi->flags);
+    }
+  }
+
+  // 簡單的「A 成功才建 B、銷毀時兩邊都毀」
+
+  template <class CreateFn, class Handle>
+  VkResult mirror_create(const char *api, CreateFn bcreate, Handle *out_a_slot_unused, HMap *table, VkResult ar, Handle a_handle, const void *bci, Handle *b_out) {
+    (void) api;
+    (void) out_a_slot_unused;
+    (void) bci;
+    if (ar != VK_SUCCESS || !g.dev_b || !bcreate) return ar;
+    Handle bh {};
+    if (bcreate(g.dev_b, bci, nullptr, &bh) == VK_SUCCESS && bh) {
+      if (table) (*table)[K(a_handle)] = K(bh);
+      if (b_out) *b_out = bh;
+    } else miss(api);
+    return ar;
+  }
+
+  VKAPI_ATTR VkResult VKAPI_CALL CreateBuffer(VkDevice dev, const VkBufferCreateInfo *ci, const VkAllocationCallbacks *ac, VkBuffer *out) {
+    std::lock_guard lk(g.mu);
+    hit("vkCreateBuffer");
+    seen_dev(dev);
+    ensure_b();
+    if (!g.A.create_buffer) return VK_ERROR_INITIALIZATION_FAILED;
+    VkBufferCreateInfo c2 = *ci;
+    const bool addr = g.bda && (c2.usage & VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT) && g.dev_b;
+    if (addr) c2.flags |= VK_BUFFER_CREATE_DEVICE_ADDRESS_CAPTURE_REPLAY_BIT;
+    VkResult r = g.A.create_buffer(dev, &c2, ac, out);
+    if (r == VK_SUCCESS) {
+      s1b_note_buf(*out, ci->size);
+      obj_new(0, K(*out));
+      if (ci->usage & VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT) g.buf_ind.insert(K(*out));
+      else g.buf_ind.erase(K(*out));
+    }
+    VkBufferOpaqueCaptureAddressCreateInfo oc {VK_STRUCTURE_TYPE_BUFFER_OPAQUE_CAPTURE_ADDRESS_CREATE_INFO};
+    if (r == VK_SUCCESS && addr) {
+      VkBufferDeviceAddressInfo ai {VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO};
+      ai.buffer = *out;
+      if (auto f = (PFN_vkGetBufferOpaqueCaptureAddress) g.next_gdpa(dev, "vkGetBufferOpaqueCaptureAddress")) oc.opaqueCaptureAddress = f(dev, &ai);
+      oc.pNext = c2.pNext;
+      c2.pNext = &oc;
+    }
+    ci = &c2;
+    if (r == VK_SUCCESS && addr && vs_no_replay()) {  // B 不要求同一個位址（見 AllocMem）
+      c2.pNext = oc.pNext;
+      c2.flags &= ~(VkBufferCreateFlags) VK_BUFFER_CREATE_DEVICE_ADDRESS_CAPTURE_REPLAY_BIT;
+    }
+    if (r == VK_SUCCESS && g.B.create_buffer && g.dev_b) {
+      VkBuffer bh = VK_NULL_HANDLE;
+      VkResult br = g.B.create_buffer(g.dev_b, ci, nullptr, &bh);
+      if (br != VK_SUCCESS && addr) {
+        g.bda_retry++;
+        s1b_drain_b();
+        br = g.B.create_buffer(g.dev_b, ci, nullptr, &bh);
+        if (br != VK_SUCCESS) {
+          g.bda_alloc_fail++;
+          c2.pNext = oc.pNext;
+          br = g.B.create_buffer(g.dev_b, ci, nullptr, &bh);
+        }
+      }
+      if (br == VK_SUCCESS) g.buffers[K(*out)] = K(bh);
+      else miss("vkCreateBuffer");
+    }
+    return r;
+  }
+
+  VKAPI_ATTR void VKAPI_CALL DestroyBuffer(VkDevice dev, VkBuffer h, const VkAllocationCallbacks *ac) {
+    std::lock_guard lk(g.mu);
+    hit("vkDestroyBuffer");
+    s1b_forget_buf(h);
+    auto it = g.buffers.find(K(h));
+    if (it != g.buffers.end() && g.B.destroy_buffer) s1b_defer([b = as_h<VkBuffer>(it->second)] { g.B.destroy_buffer(g.dev_b, b, nullptr); });
+    g.buffers.erase(K(h));
+    obj_dead(0, K(h));
+    if (g.A.destroy_buffer) g.A.destroy_buffer(dev, h, ac);
+  }
+
+  VKAPI_ATTR VkResult VKAPI_CALL CreateImage(VkDevice dev, const VkImageCreateInfo *ci, const VkAllocationCallbacks *ac, VkImage *out) {
+    std::lock_guard lk(g.mu);
+    hit("vkCreateImage");
+    seen_dev(dev);
+    ensure_b();
+    init_split();
+    VkImageCreateInfo ci2 = *ci;
+    // 右半要從 B 讀回再寫進 A。顏色附件補上 transfer，兩邊的 usage 才對得起來。
+    if (g.split_viewport && (ci->usage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT))
+      ci2.usage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+    VkResult r = g.A.create_image ? g.A.create_image(dev, &ci2, ac, out) : VK_ERROR_INITIALIZATION_FAILED;
+    if (r != VK_SUCCESS) return r;
+    Img im;
+    im.w = ci2.extent.width;
+    im.h = ci2.extent.height;
+    im.format = ci2.format;
+    im.depth = ci2.imageType == VK_IMAGE_TYPE_3D ? ci2.extent.depth : 1;
+    im.mips = ci2.mipLevels;
+    im.layers = ci2.arrayLayers;
+    im.usage = ci2.usage;
+    im.samples = (uint8_t) ci2.samples;
+    if (g.B.create_image && g.dev_b) {
+      if (g.B.create_image(g.dev_b, &ci2, nullptr, &im.b) != VK_SUCCESS) {
+        im.b = VK_NULL_HANDLE;
+        miss("vkCreateImage");
+      }
+    }
+    {
+      std::string ch;
+      bool odd = false;
+      for (auto *n = (const VkBaseInStructure *) ci2.pNext; n; n = n->pNext) ch += std::to_string((int) n->sType) + ",", odd = odd || n->sType != VK_STRUCTURE_TYPE_IMAGE_FORMAT_LIST_CREATE_INFO;
+      static std::atomic<int> n_dbg {0};
+      if ((odd || ((im.usage & 0x30) && im.w >= 1024)) && n_dbg.fetch_add(1) < 200) {
+        logfmt("CreateImage：A=%p B=%p %ux%u fmt=%d samples=%d usage=0x%x flags=0x%x chain=%s tid=%d dev#%d", (void *) *out, (void *) im.b, im.w, im.h, (int) im.format, (int) im.samples, (unsigned) im.usage, (unsigned) ci2.flags, ch.c_str(), (int) gettid(), g.devno);
+      }
+    }
+    g.images[K(*out)] = im;
+    return r;
+  }
+
+  VKAPI_ATTR void VKAPI_CALL DestroyImage(VkDevice dev, VkImage h, const VkAllocationCallbacks *ac) {
+    std::lock_guard lk(g.mu);
+    hit("vkDestroyImage");
+    auto it = g.images.find(K(h));
+    if (it != g.images.end() && it->second.vs) vs_image_gone(K(h), it->second);  // B 上延後配置的影像：B 的影像在這裡銷毀
+    if (it != g.images.end() && it->second.b && g.B.destroy_image) s1b_defer([b = it->second.b] { g.B.destroy_image(g.dev_b, b, nullptr); });
+    g.images.erase(K(h));
+    if (g.A.destroy_image) g.A.destroy_image(dev, h, ac);
+  }
+
+  VKAPI_ATTR VkResult VKAPI_CALL CreateImageView(VkDevice dev, const VkImageViewCreateInfo *ci, const VkAllocationCallbacks *ac, VkImageView *out) {
+    std::lock_guard lk(g.mu);
+    hit("vkCreateImageView");
+    VkResult r = g.A.create_view ? g.A.create_view(dev, ci, ac, out) : VK_ERROR_INITIALIZATION_FAILED;
+    if (r != VK_SUCCESS) return r;
+    obj_new(1, K(*out));
+    View v;
+    v.image = ci->image;
+    if (auto im = g.images.find(K(ci->image)); im != g.images.end()) {
+      const auto &r = ci->subresourceRange;
+      const bool vol = im->second.depth > 1 && ci->viewType == VK_IMAGE_VIEW_TYPE_3D;
+      v.usage = im->second.usage;
+      v.mip = r.baseMipLevel, v.nm = r.levelCount;
+      v.base = vol ? 0 : r.baseArrayLayer;
+      v.n = vol ? VK_REMAINING_ARRAY_LAYERS : r.layerCount;
+    }
+    if (g.B.create_view && g.dev_b && !vs_view_defer(K(*out), ci)) {  // 影像在 B 上延後配置：view 等配置時再建
+      VkImageViewCreateInfo bi = *ci;
+      auto it = g.images.find(K(ci->image));
+      if (it == g.images.end() || !it->second.b) miss("vkCreateImageView.image");
+      else {
+        bi.image = it->second.b;
+        if (g.B.create_view(g.dev_b, &bi, nullptr, &v.b) != VK_SUCCESS) miss("vkCreateImageView");
+      }
+    }
+    g.views[K(*out)] = v;
+    return r;
+  }
+
+  VKAPI_ATTR void VKAPI_CALL DestroyImageView(VkDevice dev, VkImageView h, const VkAllocationCallbacks *ac) {
+    std::lock_guard lk(g.mu);
+    hit("vkDestroyImageView");
+    auto it = g.views.find(K(h));
+    if (it != g.views.end() && !it->second.b && !g.vs_lazy.empty()) vs_view_gone(K(h), K(it->second.image));
+    if (it != g.views.end() && it->second.b && g.B.destroy_view) s1b_defer([b = it->second.b] { g.B.destroy_view(g.dev_b, b, nullptr); });
+    g.views.erase(K(h));
+    obj_dead(1, K(h));
+    if (g.A.destroy_view) g.A.destroy_view(dev, h, ac);
+  }
+
+  VKAPI_ATTR VkResult VKAPI_CALL CreateSampler(VkDevice dev, const VkSamplerCreateInfo *ci, const VkAllocationCallbacks *ac, VkSampler *out) {
+    std::lock_guard lk(g.mu);
+    hit("vkCreateSampler");
+    ensure_b();
+    VkResult r = g.A.create_sampler ? g.A.create_sampler(dev, ci, ac, out) : VK_ERROR_INITIALIZATION_FAILED;
+    if (r == VK_SUCCESS) obj_new(2, K(*out));
+    if (r == VK_SUCCESS && g.B.create_sampler) {
+      VkSampler bh = VK_NULL_HANDLE;
+      if (g.B.create_sampler(g.dev_b, ci, nullptr, &bh) == VK_SUCCESS) g.samplers[K(*out)] = K(bh);
+      else miss("vkCreateSampler");
+    }
+    return r;
+  }
+
+  VKAPI_ATTR void VKAPI_CALL DestroySampler(VkDevice dev, VkSampler h, const VkAllocationCallbacks *ac) {
+    std::lock_guard lk(g.mu);
+    hit("vkDestroySampler");
+    auto it = g.samplers.find(K(h));
+    if (it != g.samplers.end() && g.B.destroy_sampler) s1b_defer([b = as_h<VkSampler>(it->second)] { g.B.destroy_sampler(g.dev_b, b, nullptr); });
+    g.samplers.erase(K(h));
+    obj_dead(2, K(h));
+    if (g.A.destroy_sampler) g.A.destroy_sampler(dev, h, ac);
+  }
+
+  VKAPI_ATTR VkResult VKAPI_CALL CreateShader(VkDevice dev, const VkShaderModuleCreateInfo *ci, const VkAllocationCallbacks *ac, VkShaderModule *out) {
+    std::lock_guard lk(g.mu);
+    hit("vkCreateShaderModule");
+    ensure_b();
+    VkResult r = g.A.create_shader ? g.A.create_shader(dev, ci, ac, out) : VK_ERROR_INITIALIZATION_FAILED;
+    if (r == VK_SUCCESS) {
+      uint32_t x, y;
+      spirv_local_size(ci->pCode, ci->codeSize / 4, &x, &y);
+      if (x) g.cs_mod[K(*out)] = {x, y};
+      else g.cs_mod.erase(K(*out));
+      if (mvs_need()) mvs_mod_new(K(*out), ci->pCode, ci->codeSize / 4);
+    }
+    if (r == VK_SUCCESS && g.B.create_shader) {
+      VkShaderModule bh = VK_NULL_HANDLE;
+      if (g.B.create_shader(g.dev_b, ci, nullptr, &bh) == VK_SUCCESS) g.shaders[K(*out)] = K(bh);
+      else miss("vkCreateShaderModule");
+    }
+    return r;
+  }
+
+  VKAPI_ATTR void VKAPI_CALL DestroyShader(VkDevice dev, VkShaderModule h, const VkAllocationCallbacks *ac) {
+    std::lock_guard lk(g.mu);
+    hit("vkDestroyShaderModule");
+    auto it = g.shaders.find(K(h));
+    if (it != g.shaders.end() && g.B.destroy_shader) g.B.destroy_shader(g.dev_b, as_h<VkShaderModule>(it->second), nullptr);
+    g.shaders.erase(K(h));
+    if (g.A.destroy_shader) g.A.destroy_shader(dev, h, ac);
+  }
+
+  VKAPI_ATTR VkResult VKAPI_CALL CreatePLayout(VkDevice dev, const VkPipelineLayoutCreateInfo *ci, const VkAllocationCallbacks *ac, VkPipelineLayout *out) {
+    std::lock_guard lk(g.mu);
+    hit("vkCreatePipelineLayout");
+    ensure_b();
+    VkResult r = g.A.create_playout ? g.A.create_playout(dev, ci, ac, out) : VK_ERROR_INITIALIZATION_FAILED;
+    if (r != VK_SUCCESS || !g.B.create_playout) return r;
+    std::vector<VkDescriptorSetLayout> sets(ci->setLayoutCount);
+    bool ok = true;
+    for (uint32_t i = 0; i < ci->setLayoutCount; i++) {
+      sets[i] = tr_u(g.dsls, ci->pSetLayouts[i], "vkCreatePipelineLayout.set");
+      if (!sets[i]) ok = false;
+    }
+    if (!ok) return r;
+    VkPipelineLayoutCreateInfo bi = *ci;
+    bi.pSetLayouts = sets.empty() ? nullptr : sets.data();
+    VkPipelineLayout bh = VK_NULL_HANDLE;
+    if (g.B.create_playout(g.dev_b, &bi, nullptr, &bh) == VK_SUCCESS) g.playouts[K(*out)] = K(bh);
+    else miss("vkCreatePipelineLayout");
+    return r;
+  }
+
+  VKAPI_ATTR void VKAPI_CALL DestroyPLayout(VkDevice dev, VkPipelineLayout h, const VkAllocationCallbacks *ac) {
+    std::lock_guard lk(g.mu);
+    hit("vkDestroyPipelineLayout");
+    auto it = g.playouts.find(K(h));
+    if (it != g.playouts.end() && g.B.destroy_playout) bq_drain(), g.B.destroy_playout(g.dev_b, as_h<VkPipelineLayout>(it->second), nullptr);
+    g.playouts.erase(K(h));
+    if (g.A.destroy_playout) g.A.destroy_playout(dev, h, ac);
+  }
+
+  VKAPI_ATTR VkResult VKAPI_CALL CreateRP(VkDevice dev, const VkRenderPassCreateInfo *ci, const VkAllocationCallbacks *ac, VkRenderPass *out) {
+    std::lock_guard lk(g.mu);
+    hit("vkCreateRenderPass");
+    ensure_b();
+    VkResult r = g.A.create_rp ? g.A.create_rp(dev, ci, ac, out) : VK_ERROR_INITIALIZATION_FAILED;
+    if (r == VK_SUCCESS && g.B.create_rp) {
+      VkRenderPass bh = VK_NULL_HANDLE;
+      if (g.B.create_rp(g.dev_b, ci, nullptr, &bh) == VK_SUCCESS) g.rps[K(*out)] = K(bh);
+      else miss("vkCreateRenderPass");
+    }
+    return r;
+  }
+
+  VKAPI_ATTR void VKAPI_CALL DestroyRP(VkDevice dev, VkRenderPass h, const VkAllocationCallbacks *ac) {
+    std::lock_guard lk(g.mu);
+    hit("vkDestroyRenderPass");
+    auto it = g.rps.find(K(h));
+    if (it != g.rps.end() && g.B.destroy_rp) s1b_defer([b = as_h<VkRenderPass>(it->second)] { g.B.destroy_rp(g.dev_b, b, nullptr); });
+    g.rps.erase(K(h));
+    if (g.A.destroy_rp) g.A.destroy_rp(dev, h, ac);
+  }
+
+  VKAPI_ATTR VkResult VKAPI_CALL CreateFB(VkDevice dev, const VkFramebufferCreateInfo *ci, const VkAllocationCallbacks *ac, VkFramebuffer *out) {
+    std::lock_guard lk(g.mu);
+    hit("vkCreateFramebuffer");
+    VkResult r = g.A.create_fb ? g.A.create_fb(dev, ci, ac, out) : VK_ERROR_INITIALIZATION_FAILED;
+    if (r != VK_SUCCESS) return r;
+    Fb fb;
+    if (ci->attachmentCount > 0) {
+      auto vt = g.views.find(K(ci->pAttachments[0]));
+      if (vt != g.views.end()) fb.image = vt->second.image;
+    }
+    if (g.B.create_fb && g.dev_b) {
+      std::vector<VkImageView> at(ci->attachmentCount);
+      bool ok = true;
+      for (uint32_t i = 0; i < ci->attachmentCount; i++) {
+        if (View *lv = g.views.get(K(ci->pAttachments[i])); lv && !lv->b) vs_materialize(K(lv->image), "framebuffer");  // 傳統 render pass 不延後
+        auto vt = g.views.find(K(ci->pAttachments[i]));
+        if (vt == g.views.end() || !vt->second.b) {
+          ok = false;
+          miss("vkCreateFramebuffer.view");
+        } else at[i] = vt->second.b;
+      }
+      VkRenderPass rp = tr_u(g.rps, ci->renderPass, "vkCreateFramebuffer.rp");
+      if (ok && rp) {
+        VkFramebufferCreateInfo bi = *ci;
+        bi.renderPass = rp;
+        bi.pAttachments = at.data();
+        if (g.B.create_fb(g.dev_b, &bi, nullptr, &fb.b) != VK_SUCCESS) miss("vkCreateFramebuffer");
+      }
+    }
+    g.fbs[K(*out)] = fb;
+    return r;
+  }
+
+  VKAPI_ATTR void VKAPI_CALL DestroyFB(VkDevice dev, VkFramebuffer h, const VkAllocationCallbacks *ac) {
+    std::lock_guard lk(g.mu);
+    hit("vkDestroyFramebuffer");
+    auto it = g.fbs.find(K(h));
+    if (it != g.fbs.end() && it->second.b && g.B.destroy_fb) s1b_defer([b = it->second.b] { g.B.destroy_fb(g.dev_b, b, nullptr); });
+    g.fbs.erase(K(h));
+    if (g.A.destroy_fb) g.A.destroy_fb(dev, h, ac);
+  }
+
+  // 編譯 pipeline 可能要幾十到幾百毫秒，期間不可以拿著 g.mu（DXVK 在背景執行緒編譯，同時主執行緒還在錄製與送出）。
+  // 做法：拿鎖把第二張卡要用的 handle 都換好，放鎖後兩張卡各自編譯，再拿鎖登記。
+  VKAPI_ATTR VkResult VKAPI_CALL CreateGP(VkDevice dev, VkPipelineCache cache, uint32_t n, const VkGraphicsPipelineCreateInfo *ci, const VkAllocationCallbacks *ac, VkPipeline *out) {
+    B8eTrace _t8e(3, "CreateGP");
+    hit("vkCreateGraphicsPipelines");
+    struct One {
+      bool ok = false;
+      VkGraphicsPipelineCreateInfo bi {};
+      std::vector<VkPipelineShaderStageCreateInfo> st;
+      std::vector<std::vector<uint8_t>> pstore;
+      VkPipeline bp = VK_NULL_HANDLE;
+      VkResult r = VK_SUCCESS;
+    };
+    std::vector<One> v(n);
+    {
+      std::lock_guard lk(g.mu);
+      ensure_b();
+      for (uint32_t i = 0; i < n && g.B.create_gp && g.dev_b; i++) {
+        One &o = v[i];
+        o.ok = true;
+        o.st.assign(ci[i].pStages, ci[i].pStages + ci[i].stageCount);
+        for (auto &s : o.st)
+          if (s.module && !(s.module = tr_u(g.shaders, s.module, "vkCreateGraphicsPipelines.shader"))) o.ok = false;
+        o.bi = ci[i];
+        o.bi.pStages = o.st.data();
+        o.bi.layout = tr_u(g.playouts, ci[i].layout, "vkCreateGraphicsPipelines.layout");
+        o.bi.renderPass = ci[i].renderPass ? tr_u(g.rps, ci[i].renderPass, "vkCreateGraphicsPipelines.rp") : VK_NULL_HANDLE;
+        if (o.bi.basePipelineHandle) o.bi.basePipelineHandle = tr_u(g.pipes, ci[i].basePipelineHandle, "vkCreateGraphicsPipelines.base");
+        o.bi.pNext = filter_pipe_pnext(ci[i].pNext, o.pstore);
+        if (!o.bi.layout || (ci[i].renderPass && !o.bi.renderPass)) o.ok = false;
+      }
+    }
+    if (!g.A.create_gp) return VK_ERROR_INITIALIZATION_FAILED;
+    VkResult r = g.A.create_gp(dev, cache, n, ci, ac, out);
+    for (uint32_t i = 0; i < n; i++)
+      if (v[i].ok && out[i]) v[i].r = g.B.create_gp(g.dev_b, VK_NULL_HANDLE, 1, &v[i].bi, nullptr, &v[i].bp);
+    if (mvs_need())
+      for (uint32_t i = 0; i < n; i++)
+        if (out[i]) {
+          const uint32_t pf = mvs_pipe_new_f(K(out[i]), ci[i]);
+          if (g_mvs.split > 0) mvs_pipe_eye(dev, out[i], ci[i], (v[i].ok && v[i].r == VK_SUCCESS && v[i].bp) ? &v[i].bi : nullptr, pf);
+        }
+    std::lock_guard lk(g.mu);
+    for (uint32_t i = 0; i < n && g.dev_b; i++) {
+      if (!out[i]) continue;
+      if (v[i].ok && v[i].r == VK_SUCCESS && v[i].bp) g.pipes[K(out[i])] = K(v[i].bp);
+      else {
+        miss("vkCreateGraphicsPipelines");
+        if (g.missed["vkCreateGraphicsPipelines"] <= 3) logfmt("GPU B 建 pipeline 失敗 VkResult=%d", (int) v[i].r);
+      }
+    }
+    return r;
+  }
+
+  VKAPI_ATTR VkResult VKAPI_CALL CreateCP(VkDevice dev, VkPipelineCache cache, uint32_t n, const VkComputePipelineCreateInfo *ci, const VkAllocationCallbacks *ac, VkPipeline *out) {
+    hit("vkCreateComputePipelines");
+    struct One {
+      bool ok = false;
+      VkComputePipelineCreateInfo bi {};
+      std::vector<std::vector<uint8_t>> pstore;
+      VkPipeline bp = VK_NULL_HANDLE;
+      VkResult r = VK_SUCCESS;
+    };
+    std::vector<One> v(n);
+    {
+      std::lock_guard lk(g.mu);
+      ensure_b();
+      for (uint32_t i = 0; i < n && g.B.create_cp && g.dev_b; i++) {
+        One &o = v[i];
+        o.bi = ci[i];
+        o.bi.stage.module = ci[i].stage.module ? tr_u(g.shaders, ci[i].stage.module, "vkCreateComputePipelines.shader") : VK_NULL_HANDLE;
+        o.bi.layout = tr_u(g.playouts, ci[i].layout, "vkCreateComputePipelines.layout");
+        o.bi.basePipelineHandle = VK_NULL_HANDLE;
+        o.bi.basePipelineIndex = -1;
+        o.bi.pNext = filter_pipe_pnext(ci[i].pNext, o.pstore);
+        o.ok = o.bi.layout && (!ci[i].stage.module || o.bi.stage.module);
+      }
+    }
+    if (!g.A.create_cp) return VK_ERROR_INITIALIZATION_FAILED;
+    VkResult r = g.A.create_cp(dev, cache, n, ci, ac, out);
+    {
+      std::lock_guard lk(g.mu);
+      for (uint32_t i = 0; i < n; i++)
+        if (out[i]) cs_note_pipe(out[i], ci[i]);
+    }
+    for (uint32_t i = 0; i < n; i++)
+      if (v[i].ok && out[i]) v[i].r = g.B.create_cp(g.dev_b, VK_NULL_HANDLE, 1, &v[i].bi, nullptr, &v[i].bp);
+    std::lock_guard lk(g.mu);
+    for (uint32_t i = 0; i < n && g.dev_b; i++) {
+      if (!out[i]) continue;
+      if (v[i].ok && v[i].r == VK_SUCCESS && v[i].bp) g.pipes[K(out[i])] = K(v[i].bp);
+      else {
+        miss("vkCreateComputePipelines");
+        logfmt("GPU B 建 compute pipeline 失敗 VkResult=%d", (int) v[i].r);
+      }
+    }
+    return r;
+  }
+
+  VKAPI_ATTR void VKAPI_CALL DestroyPipe(VkDevice dev, VkPipeline h, const VkAllocationCallbacks *ac) {
+    std::lock_guard lk(g.mu);
+    hit("vkDestroyPipeline");
+    auto it = g.pipes.find(K(h));
+    if (it != g.pipes.end() && g.B.destroy_pipe) s1b_defer([b = as_h<VkPipeline>(it->second)] { g.B.destroy_pipe(g.dev_b, b, nullptr); });
+    g.pipes.erase(K(h));
+    if (g_mvs.n_eye_pipe.load(std::memory_order_relaxed)) mvs_pipe_gone(dev, h);
+    if (g.A.destroy_pipe) g.A.destroy_pipe(dev, h, ac);
+  }
+
+  VKAPI_ATTR VkResult VKAPI_CALL CreateCPool(VkDevice dev, const VkCommandPoolCreateInfo *ci, const VkAllocationCallbacks *ac, VkCommandPool *out) {
+    B8eTrace _t8e(4, "CreateCPool");
+    std::lock_guard lk(g.mu);
+    hit("vkCreateCommandPool");
+    ensure_b();
+    VkResult r = g.A.create_cpool ? g.A.create_cpool(dev, ci, ac, out) : VK_ERROR_INITIALIZATION_FAILED;
+    if (r == VK_SUCCESS && g.B.create_cpool) {
+      VkCommandPoolCreateInfo bi = *ci;
+      bi.queueFamilyIndex = map_fam_b(bi.queueFamilyIndex);
+      bi.flags |= VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;  // 影子逐條重設；應用程式（DXVK）可能只用 vkResetCommandPool
+      VkCommandPool bh = VK_NULL_HANDLE;
+      if (g.B.create_cpool(g.dev_b, &bi, nullptr, &bh) == VK_SUCCESS) g.cpools[K(*out)] = K(bh);
+      else miss("vkCreateCommandPool");
+    }
+    if (r == VK_SUCCESS && out) g.cpool_fam[K(*out)] = ci->queueFamilyIndex;
+    return r;
+  }
+
+  VKAPI_ATTR void VKAPI_CALL DestroyCPool(VkDevice dev, VkCommandPool h, const VkAllocationCallbacks *ac) {
+    std::lock_guard lk(g.mu);
+    hit("vkDestroyCommandPool");
+    s1b_drain_b();
+    // pool 關掉時裡面的 command buffer 一起作廢（應用程式不必逐條釋放），B 上每條影子的 fence 要一起收
+    if (auto pc = g.pool_cbs.find(K(h)); pc != g.pool_cbs.end()) {
+      for (uint64_t k : pc->second) {
+        auto ci = g.cbs.find(k);
+        if (ci == g.cbs.end()) continue;
+        for (int i = 0; i < ci->second.ring_n; i++)
+          if (ci->second.ring_fence[i] && g.B.destroy_fence) g.B.destroy_fence(g.dev_b, ci->second.ring_fence[i], nullptr);
+        g.s1b_cbw.erase(k);
+        g.cbs.erase(ci);
+        g.cb_gen++;
+      }
+      g.pool_cbs.erase(pc);
+    }
+    auto it = g.cpools.find(K(h));
+    if (it != g.cpools.end() && g.B.destroy_cpool) bq_drain(), g.B.destroy_cpool(g.dev_b, as_h<VkCommandPool>(it->second), nullptr);
+    g.cpools.erase(K(h));
+    if (g.A.destroy_cpool) g.A.destroy_cpool(dev, h, ac);
+  }
+
+  VKAPI_ATTR VkResult VKAPI_CALL AllocCB(VkDevice dev, const VkCommandBufferAllocateInfo *ci, VkCommandBuffer *out) {
+    B8eTrace _t8e(5, "AllocCB");
+    std::lock_guard lk(g.mu);
+    hit("vkAllocateCommandBuffers");
+    VkResult r = g.A.alloc_cb ? g.A.alloc_cb(dev, ci, out) : VK_ERROR_INITIALIZATION_FAILED;
+    if (r != VK_SUCCESS) return r;
+    auto pit = g.cpools.find(K(ci->commandPool));
+    // 每條應用程式 CB 在 B 上留 8 條影子。DXVK 一幀 begin 好幾次，3 條會用完。
+    const uint32_t nring = (uint32_t) kShadowRing;
+    std::vector<VkCommandBuffer> bs((size_t) ci->commandBufferCount * nring);
+    bool got = false;
+    if (pit != g.cpools.end() && g.B.alloc_cb) {
+      VkCommandBufferAllocateInfo bi = *ci;
+      bi.commandPool = as_h<VkCommandPool>(pit->second);
+      bi.commandBufferCount = ci->commandBufferCount * nring;
+      bq_drain();
+      got = g.B.alloc_cb(g.dev_b, &bi, bs.data()) == VK_SUCCESS;
+      if (!got) miss("vkAllocateCommandBuffers");
+    }
+    uint32_t pool_fam = g.qfam_a;
+    auto fit = g.cpool_fam.find(K(ci->commandPool));
+    if (fit != g.cpool_fam.end()) pool_fam = fit->second;
+    for (uint32_t i = 0; i < ci->commandBufferCount; i++) {
+      Cb c;
+      c.pool_fam = pool_fam;
+      if (got) {
+        c.ring_n = (int) nring;
+        VkFenceCreateInfo fi {VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+        for (uint32_t k = 0; k < nring; k++) {
+          c.ring[k] = bs[(size_t) i * nring + k];
+          c.ring_fresh[k] = 1;
+          c.ring_st[k] = 0;
+          if (g.B.create_fence) {
+            if (g.B.create_fence(g.dev_b, &fi, nullptr, &c.ring_fence[k]) != VK_SUCCESS) {
+              c.ring_fence[k] = VK_NULL_HANDLE;
+              miss("vkAllocateCommandBuffers.fence");
+            }
+          }
+        }
+      }
+      g.cbs[K(out[i])] = c;
+      g.pool_cbs[K(ci->commandPool)].push_back(K(out[i]));
+    }
+    return r;
+  }
+
+  VKAPI_ATTR void VKAPI_CALL FreeCB(VkDevice dev, VkCommandPool pool, uint32_t n, const VkCommandBuffer *cbs) {
+    std::lock_guard lk(g.mu);
+    hit("vkFreeCommandBuffers");
+    s1b_drain_b();
+    s1b_forget_cbs(n, cbs);
+    auto pit = g.cpools.find(K(pool));
+    if (pit != g.cpools.end() && g.B.free_cb) {
+      std::vector<VkCommandBuffer> bs;
+      for (uint32_t i = 0; i < n; i++) {
+        auto it = g.cbs.find(K(cbs[i]));
+        if (it == g.cbs.end()) continue;
+        for (int k = 0; k < it->second.ring_n; k++) {
+          if (it->second.ring_fence[k] && g.B.destroy_fence) g.B.destroy_fence(g.dev_b, it->second.ring_fence[k], nullptr);
+          if (it->second.ring[k]) bs.push_back(it->second.ring[k]);
+        }
+        if (it->second.b) {
+          bool seen = false;
+          for (int k = 0; k < it->second.ring_n; k++)
+            if (it->second.ring[k] == it->second.b) seen = true;
+          if (!seen) bs.push_back(it->second.b);
+        }
+      }
+      if (!bs.empty()) bq_drain(), g.B.free_cb(g.dev_b, as_h<VkCommandPool>(pit->second), (uint32_t) bs.size(), bs.data());
+    }
+    for (uint32_t i = 0; i < n; i++) {
+      g.cbs.erase(K(cbs[i]));
+      g.cb_gen++;
+      std::erase(g.pool_cbs[K(pool)], K(cbs[i]));
+    }
+    if (g.A.free_cb) g.A.free_cb(dev, pool, n, cbs);
+  }
+
+  VKAPI_ATTR VkResult VKAPI_CALL CreateFence(VkDevice dev, const VkFenceCreateInfo *ci, const VkAllocationCallbacks *ac, VkFence *out) {
+    std::lock_guard lk(g.mu);
+    hit("vkCreateFence");
+    ensure_b();
+    VkResult r = g.A.create_fence ? g.A.create_fence(dev, ci, ac, out) : VK_ERROR_INITIALIZATION_FAILED;
+    if (r == VK_SUCCESS && g.B.create_fence) {
+      Fen f;
+      if (g.B.create_fence(g.dev_b, ci, nullptr, &f.b) != VK_SUCCESS) miss("vkCreateFence");
+      g.fences[K(*out)] = f;
+    }
+    return r;
+  }
+
+  VKAPI_ATTR void VKAPI_CALL DestroyFence(VkDevice dev, VkFence h, const VkAllocationCallbacks *ac) {
+    std::lock_guard lk(g.mu);
+    hit("vkDestroyFence");
+    auto it = g.fences.find(K(h));
+    if (it != g.fences.end() && it->second.b && g.B.destroy_fence) g.B.destroy_fence(g.dev_b, it->second.b, nullptr);
+    g.fences.erase(K(h));
+    if (g.A.destroy_fence) g.A.destroy_fence(dev, h, ac);
+  }
+
+  VKAPI_ATTR VkResult VKAPI_CALL ResetFences(VkDevice dev, uint32_t n, const VkFence *fs) {
+    std::lock_guard lk(g.mu);
+    hit("vkResetFences");
+    if (g.B.reset_fences) {
+      std::vector<VkFence> bs;
+      for (uint32_t i = 0; i < n; i++) {
+        auto it = g.fences.find(K(fs[i]));
+        if (it != g.fences.end() && it->second.b) bs.push_back(it->second.b);
+      }
+      if (!bs.empty()) g.B.reset_fences(g.dev_b, (uint32_t) bs.size(), bs.data());
+    }
+    return g.A.reset_fences ? g.A.reset_fences(dev, n, fs) : VK_SUCCESS;
+  }
+
+  VKAPI_ATTR VkResult VKAPI_CALL CreateQP(VkDevice dev, const VkQueryPoolCreateInfo *ci, const VkAllocationCallbacks *ac, VkQueryPool *out) {
+    std::lock_guard lk(g.mu);
+    hit("vkCreateQueryPool");
+    ensure_b();
+    VkResult r = g.A.create_qp ? g.A.create_qp(dev, ci, ac, out) : VK_ERROR_INITIALIZATION_FAILED;
+    if (r == VK_SUCCESS && g.B.create_qp) {
+      Qp q;
+      q.type = ci->queryType;
+      if (g.out_local) {  // 第二張卡的 occlusion query 用 layer 自己的格子；其他種類只在第一張卡算
+        if (q.type == VK_QUERY_TYPE_OCCLUSION) q.slots.resize(ci->queryCount);
+      } else if (g.B.create_qp(g.dev_b, ci, nullptr, &q.b) != VK_SUCCESS) miss("vkCreateQueryPool");
+      g.qps[K(*out)] = q;
+    }
+    return r;
+  }
+
+  VKAPI_ATTR void VKAPI_CALL DestroyQP(VkDevice dev, VkQueryPool h, const VkAllocationCallbacks *ac) {
+    std::lock_guard lk(g.mu);
+    hit("vkDestroyQueryPool");
+    auto it = g.qps.find(K(h));
+    if (it != g.qps.end()) s2b_release(it->second, 0, (uint32_t) it->second.slots.size());
+    if (it != g.qps.end() && it->second.b && g.B.destroy_qp) s1b_defer([b = it->second.b] { g.B.destroy_qp(g.dev_b, b, nullptr); });
+    g.qps.erase(K(h));
+    if (g.A.destroy_qp) g.A.destroy_qp(dev, h, ac);
+  }
+
+  struct AllocExtra {
+    bool import = false;
+    bool has_exp = false, has_ded = false, has_flags = false;
+    VkExportMemoryAllocateInfo exp {};
+    VkMemoryDedicatedAllocateInfo ded {};
+    VkMemoryAllocateFlagsInfo flags {};
+  };
+
+  AllocExtra parse_alloc(const void *pnext) {
+    AllocExtra e;
+    for (auto *n = (const VkBaseInStructure *) pnext; n; n = n->pNext) {
+      if (n->sType == VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO) {
+        e.has_exp = true;
+        e.exp = *(const VkExportMemoryAllocateInfo *) n;
+      } else if (n->sType == VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO) {
+        e.has_ded = true;
+        e.ded = *(const VkMemoryDedicatedAllocateInfo *) n;
+      } else if (n->sType == VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO) {
+        e.has_flags = true;
+        e.flags = *(const VkMemoryAllocateFlagsInfo *) n;
+      } else if (n->sType == VK_STRUCTURE_TYPE_IMPORT_MEMORY_FD_INFO_KHR) {
+        e.import = true;
+      } else if (n->sType != VK_STRUCTURE_TYPE_LOADER_DEVICE_CREATE_INFO && n->sType != VK_STRUCTURE_TYPE_LOADER_INSTANCE_CREATE_INFO) {
+        miss("vkAllocateMemory.pNext");
+      }
+    }
+    return e;
+  }
+
+  VKAPI_ATTR VkResult VKAPI_CALL AllocMem(VkDevice dev, const VkMemoryAllocateInfo *ci, const VkAllocationCallbacks *ac, VkDeviceMemory *out) {
+    std::lock_guard lk(g.mu);
+    hit("vkAllocateMemory");
+    ensure_b();
+    VkMemoryAllocateFlagsInfo *afi = nullptr;
+    if (g.bda && g.dev_b)
+      for (auto *n = (VkBaseOutStructure *) ci->pNext; n; n = n->pNext)
+        if (n->sType == VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO && (((VkMemoryAllocateFlagsInfo *) n)->flags & VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT)) afi = (VkMemoryAllocateFlagsInfo *) n;
+    const VkMemoryAllocateFlags afl = afi ? afi->flags : 0;
+    if (afi) afi->flags |= VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_CAPTURE_REPLAY_BIT;
+    VkResult r = g.A.alloc_mem ? g.A.alloc_mem(dev, ci, ac, out) : VK_ERROR_INITIALIZATION_FAILED;
+    if ((r == VK_ERROR_OUT_OF_DEVICE_MEMORY || r == VK_ERROR_OUT_OF_HOST_MEMORY) && g.A.alloc_mem) {
+      slow_free_flush(2000);  // 背景執行緒手上可能還有沒還給驅動的記憶體：等它做完再要一次
+      r = g.A.alloc_mem(dev, ci, ac, out);
+    }
+    if (afi) afi->flags = afl;
+    if (r != VK_SUCCESS) return r;
+    VkMemoryOpaqueCaptureAddressAllocateInfo moc {VK_STRUCTURE_TYPE_MEMORY_OPAQUE_CAPTURE_ADDRESS_ALLOCATE_INFO};
+    if (afi)
+      if (auto f = (PFN_vkGetDeviceMemoryOpaqueCaptureAddress) g.next_gdpa(dev, "vkGetDeviceMemoryOpaqueCaptureAddress")) {
+        VkDeviceMemoryOpaqueCaptureAddressInfo ai {VK_STRUCTURE_TYPE_DEVICE_MEMORY_OPAQUE_CAPTURE_ADDRESS_INFO};
+        ai.memory = *out;
+        moc.opaqueCaptureAddress = f(dev, &ai);
+      }
+    Mem m;
+    m.size = m.size_a = ci->allocationSize;
+    VkMemoryPropertyFlags fl = type_flags(g.mem_a, ci->memoryTypeIndex);
+    m.host = (fl & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) != 0;
+    m.coherent = (fl & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) != 0;
+    m.cached = (fl & VK_MEMORY_PROPERTY_HOST_CACHED_BIT) != 0;
+    m.key = K(*out);
+    AllocExtra ex = parse_alloc(ci->pNext);
+    if (ex.import) {
+      miss("vkAllocateMemory.import_fd");
+      logf("看到 ImportMemoryFd，這輪不改寫 FD，GPU B 不鏡像這塊記憶體");
+    } else if (g.B.alloc_mem && g.dev_b) {
+      uint32_t bits = 0xFFFFFFFFu;
+      VkDeviceSize sz = ci->allocationSize;
+      const uint64_t ded_img_a = ex.has_ded && ex.ded.image ? K(ex.ded.image) : 0;  // 專屬配置的影像（應用程式的 handle）
+      if (ex.has_ded && ex.ded.image) {
+        auto it = g.images.find(K(ex.ded.image));
+        if (it != g.images.end() && it->second.b && g.B.img_req) {
+          VkMemoryRequirements req {};
+          g.B.img_req(g.dev_b, it->second.b, &req);
+          bits = req.memoryTypeBits;
+          if (req.size > sz) sz = req.size;
+          ex.ded.image = it->second.b;
+        } else {
+          // 第二張卡上沒有這張影像的鏡像：不可以把第一張卡的 handle 交給第二張卡的驅動（會當在驅動裡）
+          logfmt("AllocMem：專屬影像 %p 在第二張卡沒有鏡像（%s），第二張卡改成一般配置", (void *) ex.ded.image, it == g.images.end() ? "沒登記" : "沒建");
+          ex.ded.image = VK_NULL_HANDLE;
+          if (!ex.ded.buffer) ex.has_ded = false;
+        }
+      }
+      if (ex.has_ded && ex.ded.buffer) {
+        VkBuffer bb = tr_u(g.buffers, ex.ded.buffer, "vkAllocateMemory.ded_buf");
+        ex.ded.buffer = bb;
+        if (bb && g.B.buf_req) {
+          VkMemoryRequirements req {};
+          g.B.buf_req(g.dev_b, bb, &req);
+          bits &= req.memoryTypeBits;
+          if (req.size > sz) sz = req.size;
+        }
+      }
+      uint32_t ty = pick_type(g.mem_b, bits, fl);
+      if (ty == UINT32_MAX) ty = pick_type(g.mem_b, bits, fl & (VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT | VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT));
+      if (ty == UINT32_MAX) miss("vkAllocateMemory.type");
+      else if (ded_img_a && ex.ded.image && !ex.ded.buffer && !ex.has_exp && vs_defer_alloc(ded_img_a, sz, ty)) {
+        // render target 的專屬記憶體：B 上等第一次要用才配（viple_layer_vsave.inc）
+      } else {
+        void *pn = nullptr;
+        ex.exp.sType = VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO;
+        ex.ded.sType = VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO;
+        ex.flags.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO;
+        if (ex.has_ded) {
+          ex.ded.pNext = nullptr;
+          pn = &ex.ded;
+        }
+        if (ex.has_exp) {
+          ex.exp.pNext = pn;
+          pn = &ex.exp;
+        }
+        // 影像專屬的記憶體：第一張卡剛釋放又重用同一段 GPU 位址、第二張卡的釋放卻還延後著的時候，帶著「同一個位址」去要，
+        // 驅動不是回錯誤而是直接當在 vkAllocateMemory 裡（桌球啟動時重建眼睛貼圖那一刻，約一半的機率）。
+        // 預設（skip）：影像不要求同一個位址（實測唯一有效；代價是兩張卡的位址配置不再相同，buffer 的位址之後可能對不上，見 GetBda）。
+        // VIPLE_MIRROR_IMG_BDA=drain：先把第二張卡延後的釋放做完再要（實測沒有用，仍會當）；=raw：舊行為（重現用）。
+        const bool img_only = ex.has_ded && ex.ded.image && !ex.ded.buffer;
+        static const int img_bda = [] {
+          const char *e = getenv("VIPLE_MIRROR_IMG_BDA");
+          return !e ? 1 : (e[0] == 'd' ? 0 : (e[0] == 'r' ? 2 : 1));
+        }();
+        if (img_only && moc.opaqueCaptureAddress && img_bda == 0) {
+          g.bda_img_skip++;
+          s1b_drain_b();
+        }
+        const bool img_skip = img_only && img_bda == 1;
+        if (img_skip) {
+          if (moc.opaqueCaptureAddress) g.bda_img_skip++;
+          moc.opaqueCaptureAddress = 0;
+          if (ex.has_flags) ex.flags.flags &= ~(VkMemoryAllocateFlags) (VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT | VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_CAPTURE_REPLAY_BIT);
+          if (ex.has_flags && !ex.flags.flags) ex.has_flags = false;
+        }
+        // B 上 render target 延後配置時，B 的位址配置一定和 A 不同步；這時 B 一律不要求「和 A 同一個位址」
+        //（要求的位址在 B 上正被別的配置佔著時，驅動不是回錯誤而是當掉），見 viple_layer_vsave.inc 的 vs_no_replay
+        const bool no_rp = vs_no_replay();
+        if (no_rp) moc.opaqueCaptureAddress = 0;
+        if (ex.has_flags) {
+          if (afi && !img_skip && !no_rp) ex.flags.flags |= VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_CAPTURE_REPLAY_BIT;
+          ex.flags.pNext = pn;
+          pn = &ex.flags;
+        }
+        if (moc.opaqueCaptureAddress) {
+          moc.pNext = pn;
+          pn = &moc;
+        }
+        VkMemoryAllocateInfo bi {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+        bi.pNext = pn;
+        bi.allocationSize = sz;
+        bi.memoryTypeIndex = ty;
+        if (ex.has_ded || ex.has_exp) {
+          static std::atomic<int> n_dbg {0};
+          if (n_dbg.fetch_add(1) < 60) {
+            std::string ch;
+            for (auto *n = (const VkBaseInStructure *) ci->pNext; n; n = n->pNext) ch += std::to_string((int) n->sType) + ",";
+            logfmt("AllocMem A：mem=%p size=%llu type=%u chain=%s tid=%d", (void *) *out, (unsigned long long) ci->allocationSize, ci->memoryTypeIndex, ch.c_str(), (int) gettid());
+          }
+          if (n_dbg.load() <= 60)
+            logfmt("AllocMem B：size=%llu type=%u ded=%d img=%p buf=%p exp=%d handleTypes=0x%x flags=%d/0x%x replay=0x%llx img_skip=%llu", (unsigned long long) sz, ty, ex.has_ded ? 1 : 0, (void *) ex.ded.image, (void *) ex.ded.buffer,
+              ex.has_exp ? 1 : 0, ex.has_exp ? (unsigned) ex.exp.handleTypes : 0u, ex.has_flags ? 1 : 0, ex.has_flags ? (unsigned) ex.flags.flags : 0u, (unsigned long long) moc.opaqueCaptureAddress, (unsigned long long) g.bda_img_skip);
+        }
+        VkResult br = g.B.alloc_mem(g.dev_b, &bi, nullptr, &m.b);
+        if (br == VK_ERROR_OUT_OF_DEVICE_MEMORY || br == VK_ERROR_OUT_OF_HOST_MEMORY) {
+          slow_free_flush(2000);
+          br = g.B.alloc_mem(g.dev_b, &bi, nullptr, &m.b);
+        }
+        if (br != VK_SUCCESS && moc.opaqueCaptureAddress) {
+          // 第一張卡剛釋放又重用了這段 GPU 位址，第二張卡的釋放卻還延後著：等它真的放掉再要一次
+          g.bda_retry++;
+          s1b_drain_b();
+          br = g.B.alloc_mem(g.dev_b, &bi, nullptr, &m.b);
+          if (br != VK_SUCCESS) {
+            g.bda_alloc_fail++;
+            bi.pNext = moc.pNext;  // 要不到同樣的位址就隨便給；真的有人拿位址時 GetBda 會發現不同、停用分眼
+            br = g.B.alloc_mem(g.dev_b, &bi, nullptr, &m.b);
+          }
+        }
+        if (br != VK_SUCCESS) {
+          m.b = VK_NULL_HANDLE;
+          miss("vkAllocateMemory");
+          logfmt("GPU B 配置記憶體失敗 %d（%llu 位元組，型別 %u）", (int) br, (unsigned long long) sz, ty);
+        } else m.size = sz;
+      }
+    }
+    g.mems[K(*out)] = m;
+    return r;
+  }
+
+  VKAPI_ATTR void VKAPI_CALL FreeMem(VkDevice dev, VkDeviceMemory h, const VkAllocationCallbacks *ac) {
+    // 釋放一塊 64 MB 的記憶體很慢：驅動 4～11 ms、整塊映射的影子 munmap 2～6 ms、第二張卡再一次。DXVK 每 20 秒左右把閒置的 chunk
+    // 還回去，而且是在 dxvk-submit 上叫的——那條執行緒卡住的這十幾毫秒，這一幀的提交就送不出去，遊戲掉一幀
+    // （2026-12-05：每次掉一幀都對到一筆 FreeMem；不掛 layer 時沒有影子與整塊映射，沒有這個現象）。
+    // 所以這裡只在鎖裡把表清掉，真正的釋放（影子、兩張卡的驅動呼叫）全部交給背景執行緒 viple-free。
+    // handle 在驅動真的釋放之前不會被重用，表裡已經沒有它，鎖外這段沒有人找得到。
+    // VIPLE_MIRROR_FREE_IN_LOCK=1＝舊行為（全部在呼叫的執行緒上、拿著鎖做；對照用）。
+    static const bool in_lock = [] { const char *e = getenv("VIPLE_MIRROR_FREE_IN_LOCK"); return e && e[0] == '1'; }();
+    const bool tm = slow_ms_cfg() > 0;
+    const uint64_t t0 = tm ? now_ns() : 0;
+    uint64_t t1 = 0, fsz = 0;
+    bool async = false;
+    {
+      std::lock_guard lk(g.mu);
+      for (;;) {
+        auto pm = g.mems.find(K(h));
+        if (pm == g.mems.end() || !pm->second.pin || g.mu.depth != 1) break;
+        g.mu.unlock();
+        usleep(50);
+        g.mu.lock();
+      }
+      hit("vkFreeMemory");
+      if (tm) t1 = now_ns();
+      async = !in_lock && !ac && g.mu.depth == 1 && t_dev != &g_none;
+      void *sh = nullptr, *last = nullptr;
+      bool a_mapped = false;
+      size_t shsz = 0;
+      auto it = g.mems.find(K(h));
+      if (it != g.mems.end()) {
+        Mem &m = it->second;
+        fsz = m.size;
+        s1b_forget_mem(h);
+        if (async) {
+          // 影子留給背景執行緒 munmap；第二張卡的映射隨它的 vkFreeMemory 一起解除，不另外叫 unmap
+          a_mapped = m.shadow || m.mapped;
+          const bool b_mapped = m.ptr_b != nullptr;
+          sh = m.shadow;
+          last = m.last;
+          shsz = (size_t) m.size_a;
+          m.shadow = m.last = nullptr;
+          m.ptr_b = nullptr;
+          g.own.erase(K(h));
+          // 第二張卡可能還在用：照原本的順序排進延後佇列（比它早進佇列的 buffer／image 輪到時當場銷毀），輪到時只轉交給背景執行緒
+          if (m.b && g.B.free_mem) s1b_defer([fn = g.B.free_mem, un = g.B.unmap_mem, d = g.dev_b, b = m.b, b_mapped, tm] {
+            slow_free_post([fn, un, d, b, b_mapped, tm] {
+              // 先解除映射、隔兩幀再釋放：驅動做這兩件事各自會讓別的呼叫等，分開就不會疊成超過一幀
+              const uint64_t a0 = tm ? now_ns() : 0;
+              if (b_mapped && un) {
+                un(d, b);
+                slow_free_pause(30000);
+              }
+              const uint64_t a1 = tm ? now_ns() : 0;
+              fn(d, b, nullptr);
+              if (tm) logfmt("FREEBG B 解除映射=%.1f（含等 30）釋放=%.1f ms 結束於 %s", (double) (a1 - a0) / 1e6, (double) (now_ns() - a1) / 1e6, wall_hms().c_str());
+            });
+          });
+        } else {
+          s1b_free_mem(h, m);
+          if (m.mapped && m.ptr_b && g.B.unmap_mem) g.B.unmap_mem(g.dev_b, m.b);
+          if (m.b && g.B.free_mem) s1b_defer([b = m.b] { g.B.free_mem(g.dev_b, b, nullptr); });  // B 可能還在用
+        }
+        g.mems.erase(it);
+      }
+      if (async) {
+        slow_free_post([fn = g.A.free_mem, un = g.A.unmap_mem, dev, h, sh, last, shsz, a_mapped, tm] {
+          const uint64_t a0 = tm ? now_ns() : 0;
+          slow_munmap(sh, shsz);
+          slow_munmap(last, shsz);
+          const uint64_t a1 = tm ? now_ns() : 0;
+          if (a_mapped && un) {
+            un(dev, h);
+            slow_free_pause(30000);
+          }
+          const uint64_t a2 = tm ? now_ns() : 0;
+          if (fn) fn(dev, h, nullptr);
+          if (tm) logfmt("FREEBG A %llu KB 影子=%.1f 解除映射=%.1f（含等 30）釋放=%.1f ms 結束於 %s", (unsigned long long) (shsz >> 10), (double) (a1 - a0) / 1e6, (double) (a2 - a1) / 1e6, (double) (now_ns() - a2) / 1e6, wall_hms().c_str());
+        });
+      } else if (g.A.free_mem) g.A.free_mem(dev, h, ac);
+    }
+    if (tm) {
+      const uint64_t t4 = now_ns();
+      if (t4 - t0 > 3000000ull) logfmt("FREE %llu KB 等鎖=%.1f 其餘=%.1f ms async=%d", (unsigned long long) (fsz >> 10), (double) (t1 - t0) / 1e6, (double) (t4 - t1) / 1e6, (int) async);
+    }
+  }
+
+  VKAPI_ATTR VkResult VKAPI_CALL MapMem(VkDevice dev, VkDeviceMemory h, VkDeviceSize off, VkDeviceSize sz, VkMemoryMapFlags fl, void **pp) {
+    std::lock_guard lk(g.mu);
+    hit("vkMapMemory");
+    VkResult rs = VK_SUCCESS;
+    if (s1b_map(dev, h, off, sz, fl, pp, &rs)) return rs;  // OUT=local：整塊映射留著，應用程式拿影子
+    VkResult r = g.A.map_mem ? g.A.map_mem(dev, h, off, sz, fl, pp) : VK_ERROR_INITIALIZATION_FAILED;
+    if (r != VK_SUCCESS) return r;
+    auto it = g.mems.find(K(h));
+    if (it != g.mems.end()) {
+      it->second.ptr_a = *pp;
+      it->second.mapped = true;
+      it->second.map_off = off;
+      it->second.map_size = sz == VK_WHOLE_SIZE ? (it->second.size > off ? it->second.size - off : 0) : sz;
+      if (it->second.b && it->second.host && g.B.map_mem) {
+        void *pb = nullptr;
+        if (g.B.map_mem(g.dev_b, it->second.b, off, sz, fl, &pb) == VK_SUCCESS) it->second.ptr_b = pb;
+        else miss("vkMapMemory.B");
+      }
+    }
+    return r;
+  }
+
+  VKAPI_ATTR void VKAPI_CALL UnmapMem(VkDevice dev, VkDeviceMemory h) {
+    std::lock_guard lk(g.mu);
+    hit("vkUnmapMemory");
+    auto it = g.mems.find(K(h));
+    uint64_t t0 = now_ns();
+    if (it != g.mems.end() && s1b_unmap(it->second)) {
+      add_cpu(now_ns() - t0);
+      return;
+    }
+    if (it != g.mems.end()) {
+      copy_one_mem(it->second, "unmap");
+      add_cpu(now_ns() - t0);
+      if (it->second.ptr_b && g.B.unmap_mem) g.B.unmap_mem(g.dev_b, it->second.b);
+      it->second.ptr_a = it->second.ptr_b = nullptr;
+      it->second.mapped = false;
+    }
+    if (g.A.unmap_mem) g.A.unmap_mem(dev, h);
+  }
+
+  VKAPI_ATTR VkResult VKAPI_CALL FlushMem(VkDevice dev, uint32_t n, const VkMappedMemoryRange *rs) {
+    std::lock_guard lk(g.mu);
+    hit("vkFlushMappedMemoryRanges");
+    uint64_t t0 = now_ns();
+    for (uint32_t i = 0; i < n; i++) {
+      auto it = g.mems.find(K(rs[i].memory));
+      if (it != g.mems.end()) copy_one_mem(it->second, "flush");
+    }
+    add_cpu(now_ns() - t0);
+    return g.A.flush_mem ? g.A.flush_mem(dev, n, rs) : VK_SUCCESS;
+  }
+
+  VKAPI_ATTR VkResult VKAPI_CALL BindBuf(VkDevice dev, VkBuffer buf, VkDeviceMemory mem, VkDeviceSize off) {
+    std::lock_guard lk(g.mu);
+    hit("vkBindBufferMemory");
+    VkResult r = g.A.bind_buf ? g.A.bind_buf(dev, buf, mem, off) : VK_ERROR_INITIALIZATION_FAILED;
+    if (r == VK_SUCCESS) s1b_note_bind(buf, mem, off);
+    if (r == VK_SUCCESS && g.B.bind_buf) {
+      VkBuffer bb = tr_u(g.buffers, buf, "vkBindBufferMemory.buf");
+      auto it = g.mems.find(K(mem));
+      if (bb && it != g.mems.end() && it->second.b) {
+        if (g.B.bind_buf(g.dev_b, bb, it->second.b, off) != VK_SUCCESS) miss("vkBindBufferMemory");
+      }
+    }
+    return r;
+  }
+
+  VKAPI_ATTR VkResult VKAPI_CALL BindImg(VkDevice dev, VkImage img, VkDeviceMemory mem, VkDeviceSize off) {
+    std::lock_guard lk(g.mu);
+    hit("vkBindImageMemory");
+    VkResult r = g.A.bind_img ? g.A.bind_img(dev, img, mem, off) : VK_ERROR_INITIALIZATION_FAILED;
+    if (r == VK_SUCCESS && !g.vs_lazy.empty()) vs_note_bind(K(img), K(mem), off);
+    if (r == VK_SUCCESS && g.B.bind_img) {
+      auto ii = g.images.find(K(img));
+      auto it = g.mems.find(K(mem));
+      if (ii != g.images.end() && ii->second.b && it != g.mems.end() && it->second.b) {
+        if (g.B.bind_img(g.dev_b, ii->second.b, it->second.b, off) != VK_SUCCESS) miss("vkBindImageMemory");
+      }
+    }
+    return r;
+  }
+
+  // 逐筆轉成單筆的綁定：B 的鏡像與屬主表都在那裡記。帶 pNext（swapchain、plane 等）的影像綁定照原樣送 A。
+  VKAPI_ATTR VkResult VKAPI_CALL BindBuf2(VkDevice dev, uint32_t n, const VkBindBufferMemoryInfo *bi) {
+    for (uint32_t i = 0; i < n; i++) {
+      VkResult r = BindBuf(dev, bi[i].buffer, bi[i].memory, bi[i].memoryOffset);
+      if (r != VK_SUCCESS) return r;
+    }
+    return VK_SUCCESS;
+  }
+  VKAPI_ATTR VkResult VKAPI_CALL BindImg2(VkDevice dev, uint32_t n, const VkBindImageMemoryInfo *bi) {
+    for (uint32_t i = 0; i < n; i++) {
+      if (bi[i].pNext || !bi[i].memory) {
+        std::lock_guard lk(g.mu);
+        miss("vkBindImageMemory2.pNext");
+        auto fn = g.next_gdpa ? (PFN_vkBindImageMemory2) g.next_gdpa(dev, "vkBindImageMemory2") : nullptr;
+        VkResult r = fn ? fn(dev, 1, &bi[i]) : VK_ERROR_INITIALIZATION_FAILED;
+        if (r != VK_SUCCESS) return r;
+        continue;
+      }
+      VkResult r = BindImg(dev, bi[i].image, bi[i].memory, bi[i].memoryOffset);
+      if (r != VK_SUCCESS) return r;
+    }
+    return VK_SUCCESS;
+  }
+
+  VKAPI_ATTR void VKAPI_CALL BufReq(VkDevice dev, VkBuffer buf, VkMemoryRequirements *req) {
+    std::lock_guard lk(g.mu);
+    hit("vkGetBufferMemoryRequirements");
+    if (g.A.buf_req) g.A.buf_req(dev, buf, req);
+  }
+
+  VKAPI_ATTR void VKAPI_CALL ImgReq(VkDevice dev, VkImage img, VkMemoryRequirements *req) {
+    std::lock_guard lk(g.mu);
+    hit("vkGetImageMemoryRequirements");
+    if (g.A.img_req) g.A.img_req(dev, img, req);
+  }
+
+  Cb *cb_of(VkCommandBuffer cb) {
+    auto it = g.cbs.find(K(cb));
+    return it == g.cbs.end() ? nullptr : &it->second;
+  }
+  // 熱路徑：同一條 command buffer 連續呼叫時不查表、不上鎖（節點位址不變；有人刪掉 command buffer 時 cb_gen 會變）
+  Cb *cb_hot(VkCommandBuffer cb) {
+    thread_local struct {
+      void *st;
+      VkCommandBuffer cb;
+      uint64_t gen;
+      Cb *c;
+    } last {};
+    uint64_t gen = g.cb_gen.load(std::memory_order_acquire);
+    if (last.cb == cb && last.st == t_dev && last.gen == gen) return last.c;
+    HotLock lk(g.mu);
+    Cb *c = cb_of(cb);
+    last = {t_dev, cb, gen, c};
+    return c;
+  }
+
+  // 左眼的繪圖只會送到 A，不必在 B 上再錄一份。右眼與初始化才佔影子槽。
+  int pick_shadow(Cb *c) {
+    for (int i = 0; i < c->ring_n; i++) {
+      if (c->ring_st[i] == 4 && c->ring_fence[i] && g.B.fence_status) {
+        if (g.B.fence_status(g.dev_b, c->ring_fence[i]) == VK_SUCCESS) {
+          if (!(g.fly.valid && g.fly.fence == c->ring_fence[i])) {
+            if (g.B.reset_fences) g.B.reset_fences(g.dev_b, 1, &c->ring_fence[i]);
+            c->ring_st[i] = 0;
+          }
+        }
+      }
+      if (c->ring_st[i] == 0) return i;
+    }
+    return -1;
+  }
+
+  VKAPI_ATTR VkResult VKAPI_CALL BeginCB(VkCommandBuffer cb, const VkCommandBufferBeginInfo *bi) {
+    B8eTrace _t8e(6, "BeginCB");
+    std::lock_guard lk(g.mu);
+    hit("vkBeginCommandBuffer");
+    prof_thread();
+    VkResult r = g.A.begin_cb ? g.A.begin_cb(cb, bi) : VK_ERROR_INITIALIZATION_FAILED;
+    uint64_t t0 = now_ns();
+    Cb *c = cb_of(cb);
+    s1b_cb_reset(cb);
+    if (c) {
+      c->eye = read_eye();
+      c->tick = read_tick();
+      if (c->eye == 0 && c->tick != 0) {
+        if (g.frame_t0 != 0 && c->tick > 1) g.frame_ms.push_back((double) (t0 - g.frame_t0) / 1e6);
+        g.frame_t0 = t0;
+      }
+      note_tick(c->tick);
+      c->has_draw = false;
+      c->color = VK_NULL_HANDLE;
+      c->qpool = VK_NULL_HANDLE;
+      c->b = VK_NULL_HANDLE;
+      c->cur = -1;
+      if (c->sent_slot < 0)
+        for (auto &x : c->exec)
+          if (auto xi = g.cbs.find(x.first); xi != g.cbs.end() && x.second < xi->second.ring_n && xi->second.ring_ref[x.second] && --xi->second.ring_ref[x.second] == 0) xi->second.ring_st[x.second] = 0;
+      c->sent_slot = -1;
+      c->app = cb;
+      c->nbind = 0;
+      c->bneed = 0;
+      c->side_c = -1;
+      c->rp_proxy = false;
+      c->rp_stat = nullptr;
+      c->q_active = 0;
+      s2b_cb_drop(c);
+      c->aq.clear();
+      c->att_pend.clear();
+      c->res_pend.clear();
+      c->push_stor.clear();
+      for (auto &x : c->csets) x = VK_NULL_HANDLE;
+      c->clip_dirty = c->rp_eye = false;
+      c->mp_side = 2;
+      c->exec.clear();
+      c->push_imgs.clear();
+      c->lays.clear();
+      for (auto &x : c->gsets) x = VK_NULL_HANDLE;
+      c->b_recording = false;
+      c->nvp = 0;
+      c->nsc = 0;
+      c->render_w = 0;
+      c->render_h = 0;
+      c->split_color = VK_NULL_HANDLE;
+      c->split_layout = VK_IMAGE_LAYOUT_UNDEFINED;
+      c->split_need = false;
+      c->n_drawn = 0;
+      c->skip_rp = 0;
+      c->begin_flags = bi ? bi->flags : 0;
+      c->inside_rp = false;
+      c->b_rp = false;
+      c->rp_draws = 0;
+      c->b_ok = true;
+      c->rp_ncol = 0;
+      c->rp_has_depth = false;
+      c->rp_has_stencil = false;
+      c->has_pipe = false;
+      c->mvs_split = c->mvs_tgt = false;
+      c->mvs_vma = c->mvs_vmb = c->mvs_pk = c->mvs_want = c->mvs_bound = 0;
+      c->mvs_pa = c->mvs_pb = VK_NULL_HANDLE;
+      c->has_sets = false;
+      c->nsets = 0;
+      c->ndyn = 0;
+      c->has_push = false;
+      c->has_vb = false;
+      c->has_ib = false;
+      init_split();
+      // 左眼不錄影子，除非是 viewport 分眼（同一張 RT，兩張卡都要錄）。
+      // 應用程式這時還拿著同一條 CB，右眼要等左眼 fence 才錄得到。
+      if (!g.split_viewport && c->eye == 0) {
+        g.skip_b_begin++;
+      } else if (r == VK_SUCCESS && g.B.begin_cb && c->ring_n > 0 && !g.split_off && !g.b_failed) {
+        bq_start();
+        s1b_free_slot(c, cb);  // 第 1b 階段：影子槽都在 B 上跑時等 B 回收
+        int slot = pick_shadow(c);
+        if (slot < 0) miss("vkBeginCommandBuffer.slot");
+        else {
+          if (!c->ring_fresh[slot] && g.B.reset_cb) g.B.reset_cb(c->ring[slot], 0);
+          VkCommandBufferBeginInfo bb = *bi;
+          VkCommandBufferInheritanceInfo inh {};
+          if (bi->pInheritanceInfo) {  // 次級 command buffer：render pass 與 framebuffer 換成 B 的
+            inh = *bi->pInheritanceInfo;
+            if (inh.renderPass) inh.renderPass = tr_u(g.rps, inh.renderPass, "vkBeginCommandBuffer.rp");
+            auto fi = g.fbs.find(K(inh.framebuffer));
+            inh.framebuffer = fi == g.fbs.end() ? VK_NULL_HANDLE : fi->second.b;
+            bb.pInheritanceInfo = &inh;
+          }
+          VkResult rb = g.B.begin_cb(c->ring[slot], &bb);
+          if (rb == VK_SUCCESS) {
+            c->ring_fresh[slot] = 0;
+            c->ring_st[slot] = 1;
+            c->cur = slot;
+            c->b = c->ring[slot];
+            c->b_recording = true;
+            g.record_b_begin++;
+          } else miss("vkBeginCommandBuffer.B");
+        }
+      }
+    }
+    add_cpu(now_ns() - t0);
+    return r;
+  }
+
+  VKAPI_ATTR VkResult VKAPI_CALL EndCB(VkCommandBuffer cb) {
+    B8eTrace _t8e(7, "EndCB");
+    std::lock_guard lk(g.mu);
+    hit("vkEndCommandBuffer");
+    uint64_t t0 = now_ns();
+    Cb *c = cb_of(cb);
+    if (c) append_capture(c, cb);
+    if (c && c->b_recording && g.B.end_cb) {
+      g.B.end_cb(c->b);
+      c->b_recording = false;
+      if (c->cur >= 0 && c->cur < c->ring_n && c->ring_st[c->cur] == 1) c->ring_st[c->cur] = 2;
+    }
+    if (c) {
+      c->closed_eye = c->eye;
+      c->closed_tick = c->tick;
+      c->closed_draw = c->has_draw;
+      c->closed_q = c->qpool;
+    }
+    add_cpu(now_ns() - t0);
+    return g.A.end_cb ? g.A.end_cb(cb) : VK_ERROR_INITIALIZATION_FAILED;
+  }
+
+  VKAPI_ATTR VkResult VKAPI_CALL ResetCB(VkCommandBuffer cb, VkCommandBufferResetFlags fl) {
+    std::lock_guard lk(g.mu);
+    hit("vkResetCommandBuffer");
+    s1b_cb_reset(cb);
+    Cb *c = cb_of(cb);
+    if (c) {
+      // 停著或正在 GPU B 上跑的影子不能重置。應用程式的那條在 A 上，左眼等完才會重置。
+      for (int i = 0; i < c->ring_n; i++) {
+        if (c->ring_st[i] == 1 || c->ring_st[i] == 2) {
+          if (!c->ring_fresh[i] && g.B.reset_cb && c->ring[i]) g.B.reset_cb(c->ring[i], 0);
+          c->ring_st[i] = 0;
+          c->ring_fresh[i] = 0;
+        }
+      }
+      c->b = VK_NULL_HANDLE;
+      c->cur = -1;
+      c->sent_slot = -1;
+      c->b_recording = false;
+      c->has_draw = false;
+      c->closed_draw = false;
+    }
+    return g.A.reset_cb ? g.A.reset_cb(cb, fl) : VK_SUCCESS;
+  }
+
+  void barrier_b(Cb *c, VkPipelineStageFlags src, VkPipelineStageFlags dst, VkDependencyFlags dep, uint32_t nm, const VkMemoryBarrier *pm, uint32_t nb, const VkBufferMemoryBarrier *pb, uint32_t ni, const VkImageMemoryBarrier *pi) {
+    if (!c || !c->b_recording || !g.B.cmd_barrier) return;
+    std::vector<VkBufferMemoryBarrier> bbs(nb);
+    std::vector<VkImageMemoryBarrier> ibs;
+    ibs.reserve(ni);
+    bool ok = true;
+    for (uint32_t i = 0; i < nb; i++) {
+      bbs[i] = pb[i];
+      bbs[i].buffer = tr_u(g.buffers, pb[i].buffer, "vkCmdPipelineBarrier.buffer");
+      if (pb[i].buffer && !bbs[i].buffer) ok = false;
+    }
+    for (uint32_t i = 0; i < ni; i++) {
+      note_img_layout(pi[i].image, pi[i].newLayout);
+      if (vs_bar_skip(pi[i].image)) continue;  // B 上還沒配置的影像：這一筆在 B 上不做
+      auto it = g.images.find(K(pi[i].image));
+      if (it == g.images.end() || !it->second.b) {
+        ok = false;
+        miss("vkCmdPipelineBarrier.image");
+      } else {
+        ibs.push_back(pi[i]);
+        ibs.back().image = it->second.b;
+      }
+    }
+    if (ok) g.B.cmd_barrier(c->b, src, dst, dep, nm, pm, nb, bbs.empty() ? nullptr : bbs.data(), (uint32_t) ibs.size(), ibs.empty() ? nullptr : ibs.data());
+  }
+
+  VKAPI_ATTR void VKAPI_CALL CmdBarrier(VkCommandBuffer cb, VkPipelineStageFlags src, VkPipelineStageFlags dst, VkDependencyFlags dep, uint32_t nm, const VkMemoryBarrier *pm, uint32_t nb, const VkBufferMemoryBarrier *pb, uint32_t ni, const VkImageMemoryBarrier *pi) {
+    std::unique_lock lk(g.mu);
+    hit("vkCmdPipelineBarrier");
+    uint64_t t0 = now_ns();
+    Cb *cbar = cb_of(cb);
+    if (pi && g.split_viewport && !g.splitting) {
+      for (uint32_t i = 0; i < ni; i++) {
+        if (pi[i].oldLayout == VK_IMAGE_LAYOUT_UNDEFINED || pi[i].oldLayout == VK_IMAGE_LAYOUT_PREINITIALIZED) continue;
+        if (!image_is_dirty(pi[i].image)) continue;
+        if (g.split_mid < 3) logfmt("髒影像 barrier old=%d new=%d", (int) pi[i].oldLayout, (int) pi[i].newLayout);
+        split_prepare_read(lk, cbar, cb, pi[i].image);
+      }
+    }
+    if (pi) {
+      for (uint32_t i = 0; i < ni; i++) {
+        note_img_layout(pi[i].image, pi[i].newLayout);
+        if (cbar) cbar->lays.push_back({K(pi[i].image), pi[i].newLayout});
+        if (cbar && cbar->split_color && pi[i].image == cbar->split_color) cbar->split_layout = pi[i].newLayout;
+        else if (cbar && cbar->color && pi[i].image == cbar->color) cbar->split_layout = pi[i].newLayout;
+      }
+    }
+    barrier_b(cbar, src, dst, dep, nm, pm, nb, pb, ni, pi);
+    add_cpu(now_ns() - t0);
+    if (g.A.cmd_barrier) g.A.cmd_barrier(cb, src, dst, dep, nm, pm, nb, pb, ni, pi);
+  }
+
+  VKAPI_ATTR void VKAPI_CALL CmdCopyBuf(VkCommandBuffer cb, VkBuffer src, VkBuffer dst, uint32_t n, const VkBufferCopy *regions) {
+    std::lock_guard lk(g.mu);
+    hit("vkCmdCopyBuffer");
+    uint64_t t0 = now_ns();
+    Cb *c = cb_of(cb);
+    if (c && c->b_recording && g.B.cmd_copy_buf) {
+      VkBuffer bs = tr_u(g.buffers, src, "vkCmdCopyBuffer.src");
+      VkBuffer bd = tr_u(g.buffers, dst, "vkCmdCopyBuffer.dst");
+      if (bs && bd) g.B.cmd_copy_buf(c->b, bs, bd, n, regions);
+    }
+    add_cpu(now_ns() - t0);
+    s1b_note_copy_buf(cb, src, dst, n, regions);
+    if (g.A.cmd_copy_buf) g.A.cmd_copy_buf(cb, src, dst, n, regions);
+  }
+
+  VKAPI_ATTR void VKAPI_CALL CmdCopyImg(VkCommandBuffer cb, VkImage src, VkImageLayout sl, VkImage dst, VkImageLayout dl, uint32_t n, const VkImageCopy *regions) {
+    std::unique_lock lk(g.mu);
+    hit("vkCmdCopyImage");
+    uint64_t t0 = now_ns();
+    Cb *c = cb_of(cb);
+    split_prepare_read(lk, c, cb, src);
+    VkImageLayout sl_a = sl;
+    prepare_transfer_read(cb, src, &sl_a);
+    if (c && c->b_recording && g.B.cmd_copy_img && vs_xfer(c, src, dst, dl, "copy")) {
+      auto is = g.images.find(K(src));
+      auto id = g.images.find(K(dst));
+      if (is != g.images.end() && id != g.images.end() && is->second.b && id->second.b) g.B.cmd_copy_img(c->b, is->second.b, sl, id->second.b, dl, n, regions);
+      else miss("vkCmdCopyImage");
+    }
+    if (g.A.cmd_copy_img) g.A.cmd_copy_img(cb, src, sl_a, dst, dl, n, regions);
+    for (uint32_t i = 0; regions && i < n; i++) img_note_copy_ext(src, dst, regions[i].srcSubresource, regions[i].dstSubresource, regions[i].srcOffset, regions[i].dstOffset, regions[i].extent);
+    for (uint32_t i = 0; regions && i < n; i++) mp_note_xfer(c, src, dst, regions[i].srcSubresource, regions[i].dstSubresource, regions[i].extent.width, regions[i].extent.height, "copy");
+    s1_note_present_src(src, dst);
+    add_cpu(now_ns() - t0);
+  }
+
+  VKAPI_ATTR void VKAPI_CALL CmdBlit(VkCommandBuffer cb, VkImage src, VkImageLayout sl, VkImage dst, VkImageLayout dl, uint32_t n, const VkImageBlit *regions, VkFilter filter) {
+    std::unique_lock lk(g.mu);
+    hit("vkCmdBlitImage");
+    Cb *c = cb_of(cb);
+    split_prepare_read(lk, c, cb, src);
+    if (c && c->b_recording && g.B.cmd_blit && vs_xfer(c, src, dst, dl, "blit")) {
+      auto is = g.images.find(K(src));
+      auto id = g.images.find(K(dst));
+      if (is != g.images.end() && id != g.images.end() && is->second.b && id->second.b) g.B.cmd_blit(c->b, is->second.b, sl, id->second.b, dl, n, regions, filter);
+      else miss("vkCmdBlitImage");
+    }
+    if (g.A.cmd_blit) g.A.cmd_blit(cb, src, sl, dst, dl, n, regions, filter);
+    for (uint32_t i = 0; regions && i < n; i++) img_note_copy(src, dst, regions[i].srcSubresource, regions[i].dstSubresource, regions[i].srcOffsets[0], regions[i].srcOffsets[1], regions[i].dstOffsets[0], regions[i].dstOffsets[1]);
+    for (uint32_t i = 0; regions && i < n; i++)
+      mp_note_xfer(c, src, dst, regions[i].srcSubresource, regions[i].dstSubresource, (uint32_t) std::abs(regions[i].dstOffsets[1].x - regions[i].dstOffsets[0].x), (uint32_t) std::abs(regions[i].dstOffsets[1].y - regions[i].dstOffsets[0].y), "blit");
+    s1_note_present_src(src, dst);
+  }
+
+  VKAPI_ATTR void VKAPI_CALL CmdB2I(VkCommandBuffer cb, VkBuffer src, VkImage dst, VkImageLayout dl, uint32_t n, const VkBufferImageCopy *regions) {
+    std::lock_guard lk(g.mu);
+    hit("vkCmdCopyBufferToImage");
+    Cb *c = cb_of(cb);
+    if (c && c->b_recording && g.B.cmd_b2i && vs_xfer(c, VK_NULL_HANDLE, dst, dl, "buffer→image")) {
+      VkBuffer bs = tr_u(g.buffers, src, "vkCmdCopyBufferToImage.src");
+      auto id = g.images.find(K(dst));
+      if (bs && id != g.images.end() && id->second.b) g.B.cmd_b2i(c->b, bs, id->second.b, dl, n, regions);
+      else miss("vkCmdCopyBufferToImage");
+    }
+    for (uint32_t i = 0; regions && i < n; i++) img_note_b2i(dst, regions[i].imageSubresource, regions[i].imageOffset, regions[i].imageExtent);
+    if (g.A.cmd_b2i) g.A.cmd_b2i(cb, src, dst, dl, n, regions);
+  }
+
+  VKAPI_ATTR void VKAPI_CALL CmdI2B(VkCommandBuffer cb, VkImage src, VkImageLayout sl, VkBuffer dst, uint32_t n, const VkBufferImageCopy *regions) {
+    std::unique_lock lk(g.mu);
+    hit("vkCmdCopyImageToBuffer");
+    Cb *c = cb_of(cb);
+    if (g.split_viewport && !g.out_local && g.split_mid < 4) logfmt("拷貝到 buffer layout=%d", (int) sl);
+    split_prepare_read(lk, c, cb, src);
+    VkImageLayout sl_a = sl;
+    prepare_transfer_read(cb, src, &sl_a);
+    if (c && c->b_recording && g.B.cmd_i2b && vs_xfer(c, src, VK_NULL_HANDLE, VK_IMAGE_LAYOUT_UNDEFINED, "image→buffer")) {
+      auto is = g.images.find(K(src));
+      VkBuffer bd = tr_u(g.buffers, dst, "vkCmdCopyImageToBuffer.dst");
+      if (bd && is != g.images.end() && is->second.b) g.B.cmd_i2b(c->b, is->second.b, sl, bd, n, regions);
+      else miss("vkCmdCopyImageToBuffer");
+    }
+    s1b_note_i2b(cb, src, dst, n, regions);
+    if (g.A.cmd_i2b) g.A.cmd_i2b(cb, src, sl_a, dst, n, regions);
+  }
+
+  VKAPI_ATTR void VKAPI_CALL CmdBeginRP(VkCommandBuffer cb, const VkRenderPassBeginInfo *bi, VkSubpassContents contents) {
+    std::lock_guard lk(g.mu);
+    hit("vkCmdBeginRenderPass");
+    uint64_t t0 = now_ns();
+    Cb *c = cb_of(cb);
+    if (c) {
+      c->has_draw = true;
+      if (g.out_local) {  // 傳統 render pass 不分眼，兩張卡都畫整張
+        c->split_color = VK_NULL_HANDLE;
+        c->render_w = c->render_h = 0;
+        c->rp_eye = c->rp_proxy = false;
+        c->rp_stat = nullptr;
+        c->side_c = -1;
+        c->mp_side = 2;
+      }
+      auto ft = g.fbs.find(K(bi->framebuffer));
+      if (ft != g.fbs.end()) c->color = ft->second.image;
+      if (c->b_recording && g.B.cmd_begin_rp) {
+        VkRenderPassBeginInfo bb = *bi;
+        bb.renderPass = tr_u(g.rps, bi->renderPass, "vkCmdBeginRenderPass.rp");
+        bb.framebuffer = ft == g.fbs.end() ? VK_NULL_HANDLE : ft->second.b;
+        // B8e：render pass 或 framebuffer 沒有鏡像時，這一層 B 的 begin 要跟著跳過。
+        // 舊版只 miss()、draw 照樣錄進 B 的影子 CB，B 就在 render pass 外執行 draw，
+        // 推入緩衝讀到 0（Xid 31 HUBCLIENT_PD @ 0x0），整張 B 直接 lost。
+        if (bb.renderPass && bb.framebuffer) {
+          g.B.cmd_begin_rp(c->b, &bb, contents);
+          c->b_rp = true;
+        } else {
+          miss("vkCmdBeginRenderPass");
+          c->skip_rp++;
+          c->b_rp = false;
+        }
+      } else if (c && c->b_recording) {
+        c->skip_rp++;
+        c->b_rp = false;
+      }
+    }
+    add_cpu(now_ns() - t0);
+    if (g.A.cmd_begin_rp) g.A.cmd_begin_rp(cb, bi, contents);
+  }
+
+  VKAPI_ATTR void VKAPI_CALL CmdEndRP(VkCommandBuffer cb) {
+    std::lock_guard lk(g.mu);
+    hit("vkCmdEndRenderPass");
+    Cb *c = cb_of(cb);
+    if (c && c->b_recording && g.B.cmd_end_rp) {
+      if (c->b_rp) {
+        g.B.cmd_end_rp(c->b);
+        c->b_rp = false;
+      } else if (c->skip_rp > 0) c->skip_rp--;
+    }
+    if (g.A.cmd_end_rp) g.A.cmd_end_rp(cb);
+  }
+
+  void bind_pipe_lazy(Cb *c, VkPipelineBindPoint bp, VkPipeline pipe);
+  bool push_lazy(Cb *c, VkPipelineLayout layout, VkShaderStageFlags st, uint32_t off, uint32_t sz, const void *v, bool v2);
+  VKAPI_ATTR void VKAPI_CALL CmdBindPipe(VkCommandBuffer cb, VkPipelineBindPoint bp, VkPipeline pipe) {
+    hit("vkCmdBindPipeline");
+    Cb *c = cb_hot(cb);
+    if (c && bp == VK_PIPELINE_BIND_POINT_GRAPHICS) {
+      c->has_pipe = true;
+      c->cur_pipe = pipe;
+      c->cur_pipe_bp = bp;
+      if (g_mvs.on > 0 || g_mvs.n_eye_pipe.load(std::memory_order_relaxed)) mvs_bind(c, pipe);
+    }
+    if (c && bp == VK_PIPELINE_BIND_POINT_COMPUTE) c->cs_pipe = pipe;
+    if (c) bind_pipe_lazy(c, bp, pipe);
+    else if (g.A.cmd_bind_pipe) g.A.cmd_bind_pipe(cb, bp, pipe);
+  }
+
+  void init_vary() {
+    if (g.vary_inited) return;
+    g.vary_inited = true;
+    const char *e = getenv("VIPLE_MIRROR_VARY_LOAD");
+    if (!e || !e[0]) return;
+    unsigned lo = 64, hi = 640;
+    if (std::sscanf(e, "%u:%u", &lo, &hi) == 2 && hi > lo) {
+      g.vary_lo = lo;
+      g.vary_hi = hi;
+    }
+    g.load_l = g.vary_lo;
+    g.load_r = g.vary_hi;
+    g.rng = (uint32_t) (now_ns() & 0xffffffffu) | 1u;
+    g.vary = true;
+    logfmt("壓力負載每秒變動 %u..%u（左右眼不同）", g.vary_lo, g.vary_hi);
+  }
+
+  void maybe_vary(int eye) {
+    init_vary();
+    if (!g.vary) return;
+    uint64_t sec = now_ns() / 1000000000ull;
+    if (sec == g.vary_sec && g.vary_n > 0) return;
+    g.vary_sec = sec;
+    auto nxt = [&]() {
+      g.rng = g.rng * 1664525u + 1013904223u;
+      uint32_t span = g.vary_hi - g.vary_lo + 1;
+      return g.vary_lo + (g.rng % span);
+    };
+    g.load_l = nxt();
+    g.load_r = nxt();
+    if (g.load_r == g.load_l) g.load_r = g.load_l == g.vary_hi ? g.vary_lo : g.load_l + 1;
+    g.vary_n++;
+    logfmt("vary sec=%llu eye_now=%d load_l=%u load_r=%u", (unsigned long long) sec, eye, g.load_l, g.load_r);
+  }
+
+  VKAPI_ATTR void VKAPI_CALL CmdPush(VkCommandBuffer cb, VkPipelineLayout layout, VkShaderStageFlags st, uint32_t off, uint32_t sz, const void *values) {
+    std::lock_guard lk(g.mu);
+    hit("vkCmdPushConstants");
+    Cb *c = cb_of(cb);
+    uint8_t local[128];
+    const void *use = values;
+    if (c && (c->eye == 0 || c->eye == 1)) {
+      maybe_vary(c->eye);
+      if (g.vary && off == 0 && sz >= 24 && sz <= sizeof local && values) {
+        std::memcpy(local, values, sz);
+        uint32_t load = c->eye == 1 ? g.load_r : g.load_l;
+        std::memcpy(local + 20, &load, 4);
+        use = local;
+      }
+    }
+    const bool lazy = c && g.out_local && push_lazy(c, layout, st, off, sz, use, false);
+    if (!lazy && c && c->b_recording && g.B.cmd_push) {
+      VkPipelineLayout bl = tr_u(g.playouts, layout, "vkCmdPushConstants");
+      if (bl) g.B.cmd_push(c->b, bl, st, off, sz, use);
+    }
+    if (c && off + sz <= sizeof c->push_bytes && sz <= 128) {
+      c->has_push = true;
+      c->push_layout = layout;
+      c->push_stages = st;
+      c->push_off = off;
+      c->push_sz = sz;
+      if (use) std::memcpy(c->push_bytes, use, sz);
+    }
+    if (!lazy && g.A.cmd_push) g.A.cmd_push(cb, layout, st, off, sz, use);
+  }
+
+  void note_vps(Cb *c, uint32_t first, uint32_t n, const VkViewport *vp) {
+    if (!c || !vp) return;
+    c->side_c = -1;
+    for (uint32_t i = 0; i < n && first + i < 8; i++) c->vps[first + i] = vp[i];
+    uint32_t end = first + n;
+    if (end > 8) end = 8;
+    if (end > c->nvp) c->nvp = end;
+  }
+
+  void note_scs(Cb *c, uint32_t first, uint32_t n, const VkRect2D *sc) {
+    if (!c || !sc) return;
+    c->side_c = -1;
+    for (uint32_t i = 0; i < n && first + i < 8; i++) c->scissors[first + i] = sc[i];
+    uint32_t end = first + n;
+    if (end > 8) end = 8;
+    if (end > c->nsc) c->nsc = end;
+  }
+
+  VKAPI_ATTR void VKAPI_CALL CmdVP(VkCommandBuffer cb, uint32_t first, uint32_t n, const VkViewport *vp) {
+    hit("vkCmdSetViewport");
+    Cb *c = cb_hot(cb);
+    note_vps(c, first, n, vp);
+    if (c && c->b_recording && g.B.cmd_vp) g.B.cmd_vp(c->b, first, n, vp);
+    if (g.A.cmd_vp) g.A.cmd_vp(cb, first, n, vp);
+  }
+
+  VKAPI_ATTR void VKAPI_CALL CmdScissor(VkCommandBuffer cb, uint32_t first, uint32_t n, const VkRect2D *sc) {
+    hit("vkCmdSetScissor");
+    Cb *c = cb_hot(cb);
+    note_scs(c, first, n, sc);
+    if (c) c->sc_wc = false;
+    if (c && c->b_recording && g.B.cmd_scissor) g.B.cmd_scissor(c->b, first, n, sc);
+    if (g.A.cmd_scissor) g.A.cmd_scissor(cb, first, n, sc);
+  }
+
+  int draw_side(Cb *c) {
+    if (!c) return 2;
+    init_split();
+    if (!g.split_viewport) return 2;
+    if (g_mp.mode == 1) return c->mp_side;  // 多 pass 立體：看這一層繪圖的目標是哪一眼的貼圖，不看 viewport
+    if (c->nvp == 0 || c->render_w == 0) return 2;
+    float x0 = 1e30f, x1 = -1e30f;
+    for (uint32_t i = 0; i < c->nvp && i < 8; i++) {
+      float a = c->vps[i].x;
+      float b = a + c->vps[i].width;
+      if (i < c->nsc) {
+        float sa = (float) c->scissors[i].offset.x;
+        float sb = sa + (float) c->scissors[i].extent.width;
+        if (sa > a) a = sa;
+        if (sb < b) b = sb;
+      }
+      if (a < x0) x0 = a;
+      if (b > x1) x1 = b;
+    }
+    float mid = (float) c->render_w * 0.5f;
+    // 像素中心在 +0.5（MSAA 的取樣點最近 +1/16），所以 1/64 以內的差只可能是浮點換算誤差，不會多蓋到一個像素
+    if (x1 <= mid + 0.015625f) return 0;
+    if (x0 >= mid - 0.015625f) return 1;
+    return 2;
+  }
+
+  bool s1_draw_flags(Cb *c, bool *to_a, bool *to_b);
+  void split_draw_flags(Cb *c, bool *to_a, bool *to_b) {
+    if (g_mvs.on > 0 && g.out_local) mvs_draw(c, 0, 0, 2);  // OUT=local 時只有間接繪製走到這裡
+    if (s1_draw_flags(c, to_a, to_b)) return;
+    int side = draw_side(c);
+    if (c) c->has_draw = true;
+    // 全畫面且來源已經貼回 A：只在 A 畫。B 沒有左半，再畫一次再貼回來會蓋掉正確的右半。
+    bool a_only = c && g.split_viewport && side == 2 && bound_samples(c, false, true) && !bound_samples(c, true, false);
+    if (c && g.split_viewport) {
+      if (a_only) {
+        g.split_aonly++;
+        if (c->split_color) mark_complete_img(c->split_color);
+        if (g.split_aonly <= 4) logfmt("全畫面取樣已貼回的 color，這一筆只在 GPU A（render_w=%u）", c->render_w);
+      } else {
+        if (side == 0) g.split_l++;
+        else if (side == 1) g.split_r++;
+        else g.split_both++;
+        if (side != 0) c->split_need = true;
+        if ((side == 0 || side == 1) && c->split_color) {
+          mark_dirty_img(c->split_color);
+          uint64_t id = K(c->split_color);
+          bool seen = false;
+          for (int i = 0; i < c->n_drawn; i++)
+            if (c->drawn_img[i] == id) seen = true;
+          if (!seen && c->n_drawn < 4) c->drawn_img[c->n_drawn++] = id;
+        }
+        // 不要在這裡把目標標成 a_complete。模式 0 的全畫面是 swapchain 代理，
+        // 提前標完成會讓這一幀的 Flush 還沒送出，讀回就停在上一幀。
+        // PRESENT 讀到清除色時，改在貼回那一步不要寫進 A（見 composite_right）。
+        if (g.split_l + g.split_r + g.split_both <= 8) {
+          float x = c->nvp ? c->vps[0].x : -1.f;
+          float w = c->nvp ? c->vps[0].width : -1.f;
+          int fmt = -1, proxy = 0;
+          auto im = g.images.find(K(c->split_color));
+          if (im != g.images.end()) {
+            fmt = (int) im->second.format;
+            proxy = im->second.proxy ? 1 : 0;
+          }
+          logfmt("分眼 draw side=%d cb=%llx nvp=%u x=%.1f w=%.1f render_w=%u img=%llx fmt=%d proxy=%d", side, (unsigned long long) K(c), c->nvp, x, w, c->render_w,
+            (unsigned long long) K(c->split_color), fmt, proxy);
+        }
+      }
+    }
+    if (a_only) {
+      *to_b = false;
+      *to_a = true;
+      return;
+    }
+    *to_b = c && c->b_recording && c->b_ok && c->skip_rp == 0 && (!g.split_viewport || side != 0);
+    *to_a = !g.split_viewport || side != 1;
+  }
+
+  VKAPI_ATTR void VKAPI_CALL CmdDraw(VkCommandBuffer cb, uint32_t vc, uint32_t ic, uint32_t fv, uint32_t fi) {
+    if (g.out_local) {
+      hit("vkCmdDraw");
+      Cb *c = cb_hot(cb);
+      if (g_mvs.on > 0) mvs_draw(c, ic, fi, 0);
+      bool a = true, b = false;
+      if (g.bq_on && c && c->side_c != 0) {  // 第二張卡可能要畫：descriptor、綁定、draw 一起編
+        HotLock lk(g.mu);
+        BqHold h(g.bq);
+        s1_draw_flags(c, &a, &b);
+        if (b) g.B.cmd_draw(c->b, vc, ic, fv, fi);
+      } else {
+        s1_draw_flags(c, &a, &b);
+        if (b) g.B.cmd_draw(c->b, vc, ic, fv, fi);
+      }
+      if (a) g.A.cmd_draw(cb, vc, ic, fv, fi);
+      return;
+    }
+    std::unique_lock lk(g.mu);
+    hit("vkCmdDraw");
+    Cb *c = cb_of(cb);
+    split_prepare_read(lk, c, cb, VK_NULL_HANDLE);
+    bool to_a = true, to_b = false;
+    split_draw_flags(c, &to_a, &to_b);
+    if (c) c->rp_draws++;
+    if (to_b && g.B.cmd_draw) g.B.cmd_draw(c->b, vc, ic, fv, fi);
+    if (to_a && g.A.cmd_draw) g.A.cmd_draw(cb, vc, ic, fv, fi);
+  }
+
+  VKAPI_ATTR void VKAPI_CALL CmdDrawIdx(VkCommandBuffer cb, uint32_t ic, uint32_t inst, uint32_t fo, int32_t vo, uint32_t fi) {
+    if (g.out_local) {
+      hit("vkCmdDrawIndexed");
+      Cb *c = cb_hot(cb);
+      if (g_mvs.on > 0) mvs_draw(c, inst, fi, 1);
+      bool a = true, b = false;
+      if (g.bq_on && c && c->side_c != 0) {  // 第二張卡可能要畫：descriptor、綁定、draw 一起編
+        HotLock lk(g.mu);
+        BqHold h(g.bq);
+        s1_draw_flags(c, &a, &b);
+        if (b) g.B.cmd_draw_idx(c->b, ic, inst, fo, vo, fi);
+      } else {
+        s1_draw_flags(c, &a, &b);
+        if (b) g.B.cmd_draw_idx(c->b, ic, inst, fo, vo, fi);
+      }
+      if (a) g.A.cmd_draw_idx(cb, ic, inst, fo, vo, fi);
+      return;
+    }
+    std::unique_lock lk(g.mu);
+    hit("vkCmdDrawIndexed");
+    Cb *c = cb_of(cb);
+    split_prepare_read(lk, c, cb, VK_NULL_HANDLE);
+    bool to_a = true, to_b = false;
+    split_draw_flags(c, &to_a, &to_b);
+    if (c) c->rp_draws++;
+    if (to_b && g.B.cmd_draw_idx) g.B.cmd_draw_idx(c->b, ic, inst, fo, vo, fi);
+    if (to_a && g.A.cmd_draw_idx) g.A.cmd_draw_idx(cb, ic, inst, fo, vo, fi);
+  }
+
+  VKAPI_ATTR void VKAPI_CALL CmdBindVB(VkCommandBuffer cb, uint32_t first, uint32_t n, const VkBuffer *bufs, const VkDeviceSize *offs) {
+    HotLock lk(g.mu);
+    hit("vkCmdBindVertexBuffers");
+    Cb *c = cb_of(cb);
+    if (c && bufs && first < 8) {
+      c->has_vb = true;
+      c->vb_first = first;
+      uint32_t keep = n;
+      if (first + keep > 8) keep = 8 - first;
+      c->vb_n = keep;
+      for (uint32_t i = 0; i < keep; i++) {
+        c->vb_buf[i] = bufs[i];
+        c->vb_off[i] = offs ? offs[i] : 0;
+      }
+    }
+    if (c && c->b_recording && g.B.cmd_bind_vb) {
+      std::vector<VkBuffer> bb(n);
+      bool ok = true;
+      for (uint32_t i = 0; i < n; i++) {
+        bb[i] = tr_u(g.buffers, bufs[i], "vkCmdBindVertexBuffers");
+        if (bufs[i] && !bb[i]) ok = false;
+      }
+      if (ok) g.B.cmd_bind_vb(c->b, first, n, bb.data(), offs);
+    }
+    if (g.A.cmd_bind_vb) g.A.cmd_bind_vb(cb, first, n, bufs, offs);
+  }
+
+  VKAPI_ATTR void VKAPI_CALL CmdBindIB(VkCommandBuffer cb, VkBuffer buf, VkDeviceSize off, VkIndexType ty) {
+    HotLock lk(g.mu);
+    hit("vkCmdBindIndexBuffer");
+    Cb *c = cb_of(cb);
+    if (c) {
+      c->has_ib = true;
+      c->ib_buf = buf;
+      c->ib_off = off;
+      c->ib_type = ty;
+    }
+    if (c && c->b_recording && g.B.cmd_bind_ib) {
+      VkBuffer bb = tr_u(g.buffers, buf, "vkCmdBindIndexBuffer");
+      if (bb) g.B.cmd_bind_ib(c->b, bb, off, ty);
+    }
+    if (g.A.cmd_bind_ib) g.A.cmd_bind_ib(cb, buf, off, ty);
+  }
+
+  VKAPI_ATTR void VKAPI_CALL CmdResetQ(VkCommandBuffer cb, VkQueryPool qp, uint32_t first, uint32_t n) {
+    std::lock_guard lk(g.mu);
+    hit("vkCmdResetQueryPool");
+    Cb *c = cb_of(cb);
+    if (c) c->qpool = qp;
+    if (c && g.out_local) c->qops.push_back({0, K(qp), first, n, -1, 0, 0, 0, 0});
+    if (c && c->b_recording && g.B.cmd_reset_q && !g.out_local) {
+      auto it = g.qps.find(K(qp));
+      if (it != g.qps.end() && it->second.b) g.B.cmd_reset_q(c->b, it->second.b, first, n);
+      else miss("vkCmdResetQueryPool");
+    }
+    if (g.A.cmd_reset_q) g.A.cmd_reset_q(cb, qp, first, n);
+  }
+
+  VKAPI_ATTR void VKAPI_CALL CmdTS(VkCommandBuffer cb, VkPipelineStageFlagBits stage, VkQueryPool qp, uint32_t q) {
+    std::lock_guard lk(g.mu);
+    hit("vkCmdWriteTimestamp");
+    Cb *c = cb_of(cb);
+    if (c) c->qpool = qp;
+    if (c && c->b_recording && g.B.cmd_ts && !g.out_local) {
+      auto it = g.qps.find(K(qp));
+      if (it != g.qps.end() && it->second.b) g.B.cmd_ts(c->b, stage, it->second.b, q);
+      else miss("vkCmdWriteTimestamp");
+    }
+    if (g.A.cmd_ts) g.A.cmd_ts(cb, stage, qp, q);
+  }
+
+  double read_query_ms(bool on_b, VkQueryPool qp) {
+    if (!qp) return -1;
+    auto fn = on_b ? g.B.get_query : g.A.get_query;
+    VkDevice dev = on_b ? g.dev_b : devA();
+    if (!fn || !dev) return -1;
+    uint64_t ts[2] {};
+    VkResult qr = fn(dev, qp, 0, 2, sizeof ts, ts, sizeof(uint64_t), VK_QUERY_RESULT_64_BIT);
+    if (qr != VK_SUCCESS || ts[1] < ts[0]) return -1;
+    float period = on_b ? g.period_b : g.period_a;
+    return (double) (ts[1] - ts[0]) * (double) period / 1e6;
+  }
+
+  void close_pair_locked(uint64_t now) {
+    if (!g.pair_open || g.pair_t0 == 0 || now < g.pair_t0) {
+      g.pair_open = false;
+      return;
+    }
+    g.gpu_frame_ms.push_back((double) (now - g.pair_t0) / 1e6);
+    g.pair_open = false;
+  }
+
+  // fly 的 fence 已經信號。讀掉這一眼的 timestamp，釋放影子槽，必要時送擷取。
+  void note_b_complete_locked(uint64_t now) {
+    if (!g.fly.valid) return;
+    double ms = read_query_ms(true, g.fly.q_b);
+    if (ms >= 0) {
+      g.gpu_eye_ms[1].push_back(ms);
+      g.b_query_ready = true;
+    }
+    mark_eye_done(g.fly.tick, 1, (int64_t) g.fly.t_submit_b);
+    Cb *c = g.fly.app ? cb_of(g.fly.app) : nullptr;
+    if (c && g.fly.slot >= 0 && g.fly.slot < c->ring_n) c->ring_st[g.fly.slot] = 0;
+    if (g.fly.fence && g.B.reset_fences) g.B.reset_fences(g.dev_b, 1, &g.fly.fence);
+    close_pair_locked(now);
+    g.fly = {};
+  }
+
+  // 呼叫時持有 g.mu。等到 fly 結束才返回，避免覆蓋 B 上還在被讀的 host 鏡像。
+  VkResult wait_fly_unlocked(std::unique_lock<DevMu> &lk, std::vector<double> *samples) {
+    if (!g.fly.valid || !g.fly.fence || !g.B.wait_fences) {
+      if (g.fly.valid) note_b_complete_locked(now_ns());
+      if (samples) samples->push_back(0);
+      return VK_SUCCESS;
+    }
+    VkFence f = g.fly.fence;
+    VkDevice devb = g.dev_b;
+    lk.unlock();
+    uint64_t t0 = now_ns();
+    VkResult wr = g.B.wait_fences(devb, 1, &f, VK_TRUE, 2000000000ull);
+    uint64_t spent = now_ns() - t0;
+    lk.lock();
+    if (samples) samples->push_back((double) spent / 1e6);
+    if (wr != VK_SUCCESS) {
+      logfmt("等 GPU B fence 失敗 %d", (int) wr);
+      return wr;
+    }
+    note_b_complete_locked(now_ns());
+    return VK_SUCCESS;
+  }
+
+  int route_of(const VkSubmitInfo *si, int *eye, uint64_t *tick, VkQueryPool *qp) {
+    bool e0 = false, e1 = false, draw = false;
+    int last_eye = -2;
+    uint64_t last_tick = 0;
+    VkQueryPool last_q = VK_NULL_HANDLE;
+    for (uint32_t i = 0; i < si->commandBufferCount; i++) {
+      Cb *c = cb_of(si->pCommandBuffers[i]);
+      if (!c) continue;
+      if (c->closed_draw) draw = true;
+      if (c->closed_eye == 0) e0 = true;
+      if (c->closed_eye == 1) e1 = true;
+      last_eye = c->closed_eye;
+      last_tick = c->closed_tick;
+      if (c->closed_q) last_q = c->closed_q;
+    }
+    if (eye) *eye = last_eye;
+    if (tick) *tick = last_tick;
+    if (qp) *qp = last_q;
+    if (!draw) return 2;
+    if (e0 && !e1) return 0;
+    if (e1 && !e0) return 1;
+    return 2;
+  }
+
+  // 把停著的右眼送上 GPU B。呼叫時持有鎖；送出當下放開鎖。成功後 fly 有效。
+  VkResult launch_parked_unlocked(std::unique_lock<DevMu> &lk, uint64_t *t_submit_out) {
+    if (!g.park.valid) return VK_SUCCESS;
+    if (!g.park.bcb || !g.queue_b || !g.B.queue_submit) {
+      miss("launch_parked");
+      g.park = {};
+      return VK_ERROR_INITIALIZATION_FAILED;
+    }
+    VkFence f = g.park.fence;
+    VkCommandBuffer bcb = g.park.bcb;
+    VkQueue qb = g.park.queue_b ? g.park.queue_b : g.queue_b;
+    State::Held job = g.park;
+    g.park = {};
+    if (f && g.B.fence_status && g.B.fence_status(g.dev_b, f) == VK_SUCCESS && g.B.reset_fences) g.B.reset_fences(g.dev_b, 1, &f);
+    lk.unlock();
+    uint64_t tb = now_ns();
+    VkSubmitInfo bi {VK_STRUCTURE_TYPE_SUBMIT_INFO};
+    bi.commandBufferCount = 1;
+    bi.pCommandBuffers = &bcb;
+    VkResult rb = g.B.queue_submit(qb, 1, &bi, f);
+    lk.lock();
+    if (rb != VK_SUCCESS) {
+      logfmt("GPU B vkQueueSubmit 失敗 %d", (int) rb);
+      Cb *c = job.app ? cb_of(job.app) : nullptr;
+      if (c && job.slot >= 0 && job.slot < c->ring_n) c->ring_st[job.slot] = 0;
+      return rb;
+    }
+    job.valid = true;
+    job.t_submit_b = tb;
+    g.fly = job;
+    g.submits_b++;
+    g.submits_defer++;
+    Cb *c = job.app ? cb_of(job.app) : nullptr;
+    if (c && job.slot >= 0 && job.slot < c->ring_n) c->ring_st[job.slot] = 4;
+    if (State::CapFrame *cf = cap_find(job.tick)) cf->t_sub[1] = (int64_t) tb;
+    g.pair_open = true;
+    g.pair_t0 = tb;
+    if (t_submit_out) *t_submit_out = tb;
+    static bool logged = false;
+    if (!logged) {
+      logged = true;
+      logfmt("同時提交路徑已啟動：延後右眼 tick=%llu 跟下一次左眼一起送出", (unsigned long long) job.tick);
+    }
+    return VK_SUCCESS;
+  }
+
+  // vkQueueSubmit 轉成 vkQueueSubmit2，走同一條路
+  VkResult submit1_to_2(VkQueue queue, uint32_t n, const VkSubmitInfo *si, VkFence fence) {
+    hit("vkQueueSubmit");
+    std::vector<VkSubmitInfo2> s2(n, {VK_STRUCTURE_TYPE_SUBMIT_INFO_2});
+    std::vector<std::vector<VkSemaphoreSubmitInfo>> ws(n), gs(n);
+    std::vector<std::vector<VkCommandBufferSubmitInfo>> cs(n);
+    for (uint32_t i = 0; i < n; i++) {
+      const VkTimelineSemaphoreSubmitInfo *tl = nullptr;
+      for (auto *p = (const VkBaseInStructure *) si[i].pNext; p; p = p->pNext)
+        if (p->sType == VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO) tl = (const VkTimelineSemaphoreSubmitInfo *) p;
+      for (uint32_t k = 0; k < si[i].waitSemaphoreCount; k++) {
+        VkSemaphoreSubmitInfo x {VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO};
+        x.semaphore = si[i].pWaitSemaphores[k];
+        x.stageMask = si[i].pWaitDstStageMask ? (VkPipelineStageFlags2) si[i].pWaitDstStageMask[k] : VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+        if (tl && k < tl->waitSemaphoreValueCount) x.value = tl->pWaitSemaphoreValues[k];
+        ws[i].push_back(x);
+      }
+      for (uint32_t k = 0; k < si[i].signalSemaphoreCount; k++) {
+        VkSemaphoreSubmitInfo x {VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO};
+        x.semaphore = si[i].pSignalSemaphores[k];
+        x.stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+        if (tl && k < tl->signalSemaphoreValueCount) x.value = tl->pSignalSemaphoreValues[k];
+        gs[i].push_back(x);
+      }
+      for (uint32_t k = 0; k < si[i].commandBufferCount; k++) {
+        VkCommandBufferSubmitInfo x {VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO};
+        x.commandBuffer = si[i].pCommandBuffers[k];
+        cs[i].push_back(x);
+      }
+      s2[i].waitSemaphoreInfoCount = (uint32_t) ws[i].size(), s2[i].pWaitSemaphoreInfos = ws[i].data();
+      s2[i].signalSemaphoreInfoCount = (uint32_t) gs[i].size(), s2[i].pSignalSemaphoreInfos = gs[i].data();
+      s2[i].commandBufferInfoCount = (uint32_t) cs[i].size(), s2[i].pCommandBufferInfos = cs[i].data();
+    }
+    return QueueSubmit2(queue, n, s2.data(), fence);
+  }
+
+  VKAPI_ATTR VkResult VKAPI_CALL QueueSubmit(VkQueue queue, uint32_t n, const VkSubmitInfo *si, VkFence fence) {
+    if (g.out_local) return submit1_to_2(queue, n, si, fence);
+    std::unique_lock lk(g.mu);
+    hit("vkQueueSubmit");
+    if (!n || !si) {
+      lk.unlock();
+      return g.A.queue_submit ? g.A.queue_submit(queue, n, si, fence) : VK_SUCCESS;
+    }
+    uint64_t t0 = now_ns();
+    int eye = -2;
+    uint64_t tick = 0;
+    VkQueryPool qp = VK_NULL_HANDLE;
+    int route = route_of(&si[0], &eye, &tick, &qp);
+    for (uint32_t s = 1; s < n; s++) {
+      int e2 = -2;
+      uint64_t t2 = 0;
+      VkQueryPool q2 = VK_NULL_HANDLE;
+      int r2 = route_of(&si[s], &e2, &t2, &q2);
+      if (r2 != route) route = 2;
+      if (t2) tick = t2;
+      if (e2 == 0 || e2 == 1) eye = e2;
+      if (q2) qp = q2;
+    }
+    note_tick(tick);
+    bool wait_sem = false;
+    uint32_t nsignal = 0;
+    VkSemaphore signals[4] {};
+    VkCommandBuffer shadow = VK_NULL_HANDLE;
+    Cb *shadow_cb = nullptr;
+    for (uint32_t s = 0; s < n; s++) {
+      for (uint32_t i = 0; i < si[s].commandBufferCount; i++) {
+        Cb *c = cb_of(si[s].pCommandBuffers[i]);
+        if (c && c->b) {
+          shadow = c->b;
+          shadow_cb = c;
+        }
+      }
+      if (si[s].waitSemaphoreCount) {
+        wait_sem = true;
+        miss("vkQueueSubmit.semaphore");
+      }
+      if (si[s].signalSemaphoreCount) {
+        miss("vkQueueSubmit.semaphore");
+        for (uint32_t k = 0; k < si[s].signalSemaphoreCount && nsignal < 4; k++) signals[nsignal++] = si[s].pSignalSemaphores[k];
+        if (si[s].signalSemaphoreCount > 4) miss("vkQueueSubmit.semaphore.many");
+      }
+    }
+    // 有 wait semaphore 時不能延後，否則這一幀的等待語意對不上。退回立刻送 B。
+    bool defer = route == 1 && shadow && shadow_cb && !wait_sem;
+    if (route == 1 && !shadow) {
+      miss("右眼沒有影子 CB，退回送 A");
+      logf("右眼沒有影子 command buffer，這批改送 GPU A");
+      route = 0;
+      defer = false;
+    }
+    VkQueue qb = g.queue_b;
+    auto qit = g.queues.find(K(queue));
+    if (qit != g.queues.end()) qb = as_h<VkQueue>(qit->second);
+    else if (g.dev_b) qb = b_queue_for_fam(fam_of_queue(queue, g.qfam_a), idx_of_queue(queue));
+    if (!g.queue_a) g.queue_a = queue;
+
+    auto *fit = fence ? &g.fences[K(fence)] : nullptr;
+    add_cpu(now_ns() - t0);
+
+    if (route == 1) {
+      // 先等上一批右眼結束，再把這批的 host 鏡像寫進 B。CB 要到下一幀左眼才執行，讀到的是這份快照。
+      VkResult wr = wait_fly_unlocked(lk, &g.copy_wait_ms);
+      if (wr != VK_SUCCESS) return wr;
+      uint64_t tc = now_ns();
+      copy_all_host();
+      add_cpu(now_ns() - tc);
+      VkQueryPool q_b = VK_NULL_HANDLE;
+      if (qp) {
+        auto qt = g.qps.find(K(qp));
+        if (qt != g.qps.end()) {
+          qt->second.route = 1;
+          q_b = qt->second.b;
+        }
+      }
+      int slot = shadow_cb->cur;
+      if (slot < 0 || slot >= shadow_cb->ring_n || shadow_cb->ring[slot] != shadow) {
+        slot = -1;
+        for (int i = 0; i < shadow_cb->ring_n; i++)
+          if (shadow_cb->ring[i] == shadow) slot = i;
+      }
+      VkFence rf = (slot >= 0) ? shadow_cb->ring_fence[slot] : VK_NULL_HANDLE;
+      if (defer) {
+        if (g.park.valid) {
+          // 不該發生：上一批右眼還沒被左眼帶走。先送出去，避免覆蓋。
+          VkResult lr = launch_parked_unlocked(lk, nullptr);
+          if (lr != VK_SUCCESS) return lr;
+          wr = wait_fly_unlocked(lk, &g.copy_wait_ms);
+          if (wr != VK_SUCCESS) return wr;
+          copy_all_host();
+        }
+        g.park.valid = true;
+        g.park.app = shadow_cb ? ([&]() {
+          VkCommandBuffer app = VK_NULL_HANDLE;
+          for (uint32_t s = 0; s < n && !app; s++)
+            for (uint32_t i = 0; i < si[s].commandBufferCount; i++)
+              if (cb_of(si[s].pCommandBuffers[i]) == shadow_cb) app = si[s].pCommandBuffers[i];
+          return app;
+        })() : VK_NULL_HANDLE;
+        g.park.slot = slot;
+        g.park.bcb = shadow;
+        g.park.queue_b = qb;
+        g.park.fence = rf;
+        g.park.tick = tick;
+        g.park.q_b = q_b;
+        if (slot >= 0) shadow_cb->ring_st[slot] = 3;
+        shadow_cb->b = VK_NULL_HANDLE;
+        shadow_cb->cur = -1;
+        if (fit) {
+          fit->join = true;
+          fit->route = 0;
+          fit->eye = eye;
+          fit->tick = tick;
+          fit->queue = queue;
+          fit->nsignal = nsignal;
+          for (uint32_t k = 0; k < nsignal; k++) fit->signals[k] = signals[k];
+        }
+        return VK_SUCCESS;
+      }
+      // 立刻送 B（有 wait semaphore，或沒有自己的 ring fence）。應用程式的 fence 仍等兩張卡。
+      if (rf && qb) {
+        g.park.valid = true;
+        g.park.bcb = shadow;
+        g.park.queue_b = qb;
+        g.park.fence = rf;
+        g.park.tick = tick;
+        g.park.q_b = q_b;
+        g.park.slot = slot;
+        g.park.app = VK_NULL_HANDLE;
+        for (uint32_t s = 0; s < n && !g.park.app; s++)
+          for (uint32_t i = 0; i < si[s].commandBufferCount; i++)
+            if (cb_of(si[s].pCommandBuffers[i]) == shadow_cb) g.park.app = si[s].pCommandBuffers[i];
+        if (slot >= 0) shadow_cb->ring_st[slot] = 3;
+        VkResult lr = launch_parked_unlocked(lk, nullptr);
+        if (lr != VK_SUCCESS) return lr;
+        g.pair_open = false;  // 沒有跟左眼重疊，不把這段算進關鍵路徑
+      }
+      if (fit) {
+        fit->join = true;
+        fit->route = 0;
+        fit->eye = eye;
+        fit->tick = tick;
+        fit->queue = queue;
+        fit->nsignal = nsignal;
+        for (uint32_t k = 0; k < nsignal; k++) fit->signals[k] = signals[k];
+      }
+      return VK_SUCCESS;
+    }
+
+    // 左眼或兩邊：若有停著的右眼，跟這次左眼接連送出。
+    uint64_t t_b = 0;
+    bool launched = false;
+    if (g.park.valid && (route == 0 || route == 2)) {
+      if (!g.fly.valid) {
+        VkResult lr = launch_parked_unlocked(lk, &t_b);
+        if (lr != VK_SUCCESS) return lr;
+        launched = g.fly.valid;
+      }
+    }
+    if (route == 2) {
+      VkResult wr = wait_fly_unlocked(lk, nullptr);
+      if (wr != VK_SUCCESS) return wr;
+      copy_all_host();
+      if (shadow && qb && shadow_cb) {
+        int slot = -1;
+        for (int i = 0; i < shadow_cb->ring_n; i++)
+          if (shadow_cb->ring[i] == shadow) slot = i;
+        VkFence rf = slot >= 0 ? shadow_cb->ring_fence[slot] : VK_NULL_HANDLE;
+        if (rf) {
+          g.park.valid = true;
+          g.park.bcb = shadow;
+          g.park.queue_b = qb;
+          g.park.fence = rf;
+          g.park.slot = slot;
+          g.park.tick = tick;
+          if (qp) {
+            auto qt = g.qps.find(K(qp));
+            if (qt != g.qps.end()) g.park.q_b = qt->second.b;
+          }
+          for (uint32_t s = 0; s < n && !g.park.app; s++)
+            for (uint32_t i = 0; i < si[s].commandBufferCount; i++)
+              if (cb_of(si[s].pCommandBuffers[i]) == shadow_cb) g.park.app = si[s].pCommandBuffers[i];
+          if (slot >= 0) shadow_cb->ring_st[slot] = 3;
+          VkResult lr = launch_parked_unlocked(lk, nullptr);
+          if (lr != VK_SUCCESS) return lr;
+          g.pair_open = false;
+        }
+      }
+    }
+
+    if (qp && route == 0) {
+      g.q_a = qp;
+      auto qt = g.qps.find(K(qp));
+      if (qt != g.qps.end()) qt->second.route = 0;
+    }
+    if (fit) {
+      fit->join = false;
+      fit->route = 0;
+      fit->eye = eye;
+      fit->tick = tick;
+      fit->queue = queue;
+      fit->nsignal = 0;
+    }
+    if (tick && eye == 0) {
+      if (State::CapFrame *cf = cap_find(tick)) cf->t_sub[0] = (int64_t) now_ns();
+    }
+    VkQueue qsub = queue;
+    lk.unlock();
+    uint64_t ta = now_ns();
+    VkResult r = g.A.queue_submit ? g.A.queue_submit(qsub, n, si, fence) : VK_ERROR_INITIALIZATION_FAILED;
+    lk.lock();
+    if (launched && g.fly.valid) {
+      g.fly.t_submit_a = ta;
+      if (t_b && ta >= t_b) g.gap_us.push_back((double) (ta - t_b) / 1e3);
+    }
+    add_cpu(now_ns() - ta);
+    if (route == 0) g.submits_a++;
+    else g.submits_both++;
+    return r;
+  }
+
+  VKAPI_ATTR VkResult VKAPI_CALL WaitFences(VkDevice dev, uint32_t n, const VkFence *fs, VkBool32 all, uint64_t timeout) {
+    B8eTrace _t8e(10, "WaitFences");
+    hit("vkWaitForFences");
+    (void) all;
+    struct Join {
+      VkFence fence = VK_NULL_HANDLE;
+      VkQueue queue = VK_NULL_HANDLE;
+      uint32_t nsignal = 0;
+      VkSemaphore signals[4] {};
+      int eye = -2;
+      uint64_t tick = 0;
+    };
+    std::vector<VkFence> a_fs;
+    std::vector<Join> joins;
+    std::vector<Fen> meta;
+    {
+      std::unique_lock lk(g.mu);
+      for (uint32_t i = 0; i < n; i++) {
+        auto it = g.fences.find(K(fs[i]));
+        Fen f;
+        if (it != g.fences.end()) f = it->second;
+        meta.push_back(f);
+        if (f.join) {
+          Join j;
+          j.fence = fs[i];
+          j.queue = f.queue ? f.queue : g.queue_a;
+          j.nsignal = f.nsignal;
+          for (uint32_t k = 0; k < f.nsignal && k < 4; k++) j.signals[k] = f.signals[k];
+          j.eye = f.eye;
+          j.tick = f.tick;
+          joins.push_back(j);
+        } else {
+          a_fs.push_back(fs[i]);
+        }
+      }
+    }
+    VkResult r = VK_SUCCESS;
+    if (!a_fs.empty()) {
+      if (!g.A.wait_fences) return VK_ERROR_INITIALIZATION_FAILED;
+      r = g.A.wait_fences(dev, (uint32_t) a_fs.size(), a_fs.data(), g.out_local ? all : VK_TRUE, timeout);
+    }
+    if (r != VK_SUCCESS) return r;
+    if (g.out_local) {
+      std::unique_lock lk(g.mu);
+      s1b_after_fences(n, fs, all || n == 1);  // 第 1b 階段：應用程式確認 A 做到哪裡（讀回、B 的上傳順序）
+    }
+    {
+      std::unique_lock lk(g.mu);
+      uint64_t now = now_ns();
+      for (auto &f : meta) {
+        if (f.join) continue;
+        if (f.eye == 0 && f.tick) {
+          mark_eye_done(f.tick, 0, 0);
+          double ms = read_query_ms(false, g.q_a);
+          if (ms >= 0) g.gpu_eye_ms[0].push_back(ms);
+        }
+      }
+      if (g.fly.valid && g.fly.t_submit_a) {
+        g.overlap_n++;
+        VkResult st = (g.fly.fence && g.B.fence_status) ? g.B.fence_status(g.dev_b, g.fly.fence) : VK_SUCCESS;
+        if (st == VK_SUCCESS) {
+          g.b_done_early_n++;
+          note_b_complete_locked(now);
+        } else {
+          g.b_running_n++;
+        }
+      }
+    }
+    if (joins.empty()) return VK_SUCCESS;
+    // 右眼這次等待：已經在跑的那批（上一幀右眼）與左眼都結束，才讓應用程式的 fence 信號。
+    {
+      std::unique_lock lk(g.mu);
+      VkResult wr = wait_fly_unlocked(lk, &g.join_ms);
+      if (wr != VK_SUCCESS) {
+        // 舊鏡像模式的致命點：B 的 fence 一超時就在這裡返回，下面的空提交不會送，
+        // 應用程式等的那個 semaphore 永遠不響，RenderThread 就卡到引擎的 120 秒上限。
+        // 這裡改成照樣送空提交（只等 A），至少讓 semaphore 有機會響起，並留下記錄。
+        logfmt("接合：等 GPU B 失敗 %d，仍送 A 的空提交讓 semaphore 不會永遠不響", (int) wr);
+      }
+    }
+    for (auto &j : joins) {
+      if (!j.fence || !j.queue || !g.A.queue_submit || !g.A.wait_fences) return VK_ERROR_INITIALIZATION_FAILED;
+      VkSubmitInfo si {VK_STRUCTURE_TYPE_SUBMIT_INFO};
+      si.commandBufferCount = 0;
+      si.signalSemaphoreCount = j.nsignal;
+      si.pSignalSemaphores = j.nsignal ? j.signals : nullptr;
+      VkResult rs = g.A.queue_submit(j.queue, 1, &si, j.fence);
+      if (rs != VK_SUCCESS) {
+        logfmt("接合 fence 的空提交失敗 %d", (int) rs);
+        return rs;
+      }
+      rs = g.A.wait_fences(dev, 1, &j.fence, VK_TRUE, timeout);
+      if (rs != VK_SUCCESS) return rs;
+    }
+    return VK_SUCCESS;
+  }
+
+  VKAPI_ATTR VkResult VKAPI_CALL FenceStatus(VkDevice dev, VkFence f) {
+    HostLock lk(g.mu);
+    hit("vkGetFenceStatus");
+    auto it = g.fences.find(K(f));
+    if (it != g.fences.end() && it->second.route == 1 && it->second.b && g.B.fence_status) return g.B.fence_status(g.dev_b, it->second.b);
+    VkResult fr = g.A.fence_status ? g.A.fence_status(dev, f) : VK_ERROR_INITIALIZATION_FAILED;
+    if (fr == VK_SUCCESS && g.out_local) s1b_after_fences(1, &f, true);
+    return fr;
+  }
+
+  VKAPI_ATTR VkResult VKAPI_CALL GetQuery(VkDevice dev, VkQueryPool qp, uint32_t first, uint32_t count, VkDeviceSize sz, void *data, VkDeviceSize stride, VkQueryResultFlags fl) {
+    std::unique_lock lk(g.mu);
+    hit("vkGetQueryPoolResults");
+    auto it = g.qps.find(K(qp));
+    if (it != g.qps.end() && it->second.route == 1 && it->second.b && g.B.get_query) {
+      g.query_from_b++;
+      // 第一幀右眼還沒在 B 上跑完。帶 WAIT 會一直等一個還沒開始的 query。
+      if (!g.b_query_ready) return VK_NOT_READY;
+      VkResult r = g.B.get_query(g.dev_b, it->second.b, first, count, sz, data, stride, fl);
+      if (r == VK_SUCCESS && (fl & VK_QUERY_RESULT_64_BIT) && g.period_a > 0.f && g.period_b > 0.f) {
+        double scale = (double) g.period_b / (double) g.period_a;
+        if (scale > 1.001 || scale < 0.999) {
+          for (uint32_t i = 0; i < count; i++) {
+            auto *p = (uint64_t *) ((char *) data + (size_t) stride * i);
+            *p = (uint64_t) ((double) (*p) * scale);
+          }
+        }
+      }
+      return r;
+    }
+    if (g.out_local && it != g.qps.end() && !it->second.slots.empty()) return s2b_get_query(lk, dev, qp, first, count, sz, data, stride, fl);
+    lk.unlock();  // 帶 WAIT 的查詢會睡到 GPU 做完，不可以拿著鎖
+    return g.A.get_query ? g.A.get_query(dev, qp, first, count, sz, data, stride, fl) : VK_ERROR_INITIALIZATION_FAILED;
+  }
+
+  VKAPI_ATTR VkResult VKAPI_CALL DevWait(VkDevice dev) {
+    B8eTrace _t8e(12, "DevWait");
+    hit("vkDeviceWaitIdle");
+    {
+      std::unique_lock lk(g.mu);
+      if (g.fly.valid) wait_fly_unlocked(lk, nullptr);
+      if (g.park.valid) {
+        launch_parked_unlocked(lk, nullptr);
+        g.pair_open = false;
+        if (g.fly.valid) wait_fly_unlocked(lk, nullptr);
+      }
+    }
+    VkResult r = g.A.device_wait ? g.A.device_wait(dev) : VK_SUCCESS;
+    if (g.B.device_wait && g.dev_b && !g.out_local) g.B.device_wait(g.dev_b);  // OUT=local：下面的 s1b_drain_all 逐筆等 B
+    if (g.out_local) {
+      std::unique_lock lk2(g.mu);
+      s1b_drain_all(&lk2);
+    }
+    std::lock_guard lk(g.mu);
+    if (!g.dumped && (g.submits_a || g.submits_b || g.submits_both)) {
+      dump_stats();
+      // 多 pass／一次畫兩眼（每張卡自己擷取、連線可重連）：遊戲中途也會叫 vkDeviceWaitIdle，不是收場——
+      // The Thrill of the Fight 進場景時叫了一次，擷取連線在這裡被關掉（cap_ready 還是 true），之後每一幀都佔不到槽、
+      // 遊戲每幀多等 30 ms（72 → 31 fps）、server 回到保留畫面。連線留到 vkDestroyDevice 才關。
+      if (g_mp.mode != 1) {
+        if (g.cap_sock2 >= 0) {
+          close(g.cap_sock2);
+          g.cap_sock2 = -1;
+        }
+        if (!g.cap_closed && g.cap_sock >= 0) {
+          close(g.cap_sock);
+          g.cap_sock = -1;
+          g.cap_closed = true;
+        }
+      }
+    }
+    return r;
+  }
+
+  VKAPI_ATTR VkResult VKAPI_CALL QueueWait(VkQueue queue) {
+    B8eTrace _t8e(11, "QueueWait");
+    hit("vkQueueWaitIdle");
+    if (g.out_local) {
+      // 不拿鎖等：這條 queue 可能在等另一條執行緒還沒送出的 semaphore
+      uint64_t upto;
+      {
+        std::lock_guard lk(g.mu);
+        upto = s1b_queue_last(queue);
+      }
+      VkResult r = g.A.queue_wait ? g.A.queue_wait(queue) : VK_SUCCESS;
+      std::lock_guard lk(g.mu);
+      s1b_queue_done(queue, upto);
+      return r;
+    }
+    std::lock_guard lk(g.mu);
+    VkResult r = g.A.queue_wait ? g.A.queue_wait(queue) : VK_SUCCESS;
+    if (g.B.queue_wait && g.queue_b) g.B.queue_wait(g.queue_b);
+    return r;
+  }
+
+  VKAPI_ATTR VkResult VKAPI_CALL GetMemFd(VkDevice dev, const VkMemoryGetFdInfoKHR *gi, int *fd) {
+    std::lock_guard lk(g.mu);
+    hit("vkGetMemoryFdKHR");
+    // 應用程式要的是 GPU A 的 fd。GPU B 的匯出只發生在擷取環，不從這裡換。
+    return g.A.get_fd ? g.A.get_fd(dev, gi, fd) : VK_ERROR_EXTENSION_NOT_PRESENT;
+  }
+
+  VKAPI_ATTR VkResult VKAPI_CALL Present(VkQueue queue, const VkPresentInfoKHR *pi) {
+    B8eTrace _t8e(14, "Present");
+    std::unique_lock lk(g.mu);
+    hit("vkQueuePresentKHR");
+    g.present_calls++;
+    note_present_interval();
+    init_split();
+    // 分眼時 app 拿到的是代理影像。先 blit 回真的 swapchain，再 present。
+    if (g.split_viewport) return present_proxy(lk, queue, pi);
+    return g.A.present ? g.A.present(queue, pi) : VK_ERROR_EXTENSION_NOT_PRESENT;
+  }
+
+#include "viple_layer_b7.inc"
+#include "viple_layer_s1.inc"
+#include "viple_layer_s1b.inc"
+#include "viple_layer_dx.inc"
+#include "viple_layer_cs.inc"
+#include "viple_layer_mp.inc"
+#include "viple_layer_mvs.inc"
+#include "viple_layer_mvx.inc"
+#include "viple_layer_vsave.inc"
+
+  struct Hook {
+    const char *name;
+    PFN_vkVoidFunction fn;
+  };
+
+  // device 與 instance 都會被 loader 拿這張表對名字。
+  const Hook kHooks[] = {
+    {"vkGetInstanceProcAddr", (PFN_vkVoidFunction) nullptr},  // 下面特別處理
+    {"vkCreateInstance", (PFN_vkVoidFunction) CreateInstance},
+    {"vkDestroyInstance", (PFN_vkVoidFunction) DestroyInstance},
+    {"vkEnumerateDeviceExtensionProperties", (PFN_vkVoidFunction) EnumerateDeviceExtensionProperties},
+    {"vkCreateDevice", (PFN_vkVoidFunction) CreateDevice},
+    {"vkCmdClearDepthStencilImage", (PFN_vkVoidFunction) Ent<CmdClearDS>::call},
+    {"vkGetPhysicalDeviceMemoryProperties", (PFN_vkVoidFunction) GetPhysMemProps},
+    {"vkGetPhysicalDeviceMemoryProperties2", (PFN_vkVoidFunction) GetPhysMemProps2},
+    {"vkGetPhysicalDeviceMemoryProperties2KHR", (PFN_vkVoidFunction) GetPhysMemProps2},
+    {"vkDestroyDevice", (PFN_vkVoidFunction) Ent<DestroyDevice>::call},
+    {"vkGetDeviceQueue", (PFN_vkVoidFunction) Ent<GetDeviceQueue>::call},
+    {"vkGetDeviceQueue2", (PFN_vkVoidFunction) Ent<GetDeviceQueue2>::call},
+    {"vkCreateBuffer", (PFN_vkVoidFunction) Ent<CreateBuffer>::call},
+    {"vkDestroyBuffer", (PFN_vkVoidFunction) Ent<DestroyBuffer>::call},
+    {"vkCreateImage", (PFN_vkVoidFunction) Ent<CreateImage>::call},
+    {"vkDestroyImage", (PFN_vkVoidFunction) Ent<DestroyImage>::call},
+    {"vkCreateImageView", (PFN_vkVoidFunction) Ent<CreateImageView>::call},
+    {"vkDestroyImageView", (PFN_vkVoidFunction) Ent<DestroyImageView>::call},
+    {"vkCreateSampler", (PFN_vkVoidFunction) Ent<CreateSampler>::call},
+    {"vkDestroySampler", (PFN_vkVoidFunction) Ent<DestroySampler>::call},
+    {"vkCreateShaderModule", (PFN_vkVoidFunction) Ent<CreateShader>::call},
+    {"vkDestroyShaderModule", (PFN_vkVoidFunction) Ent<DestroyShader>::call},
+    {"vkCreateDescriptorSetLayout", (PFN_vkVoidFunction) Ent<CreateDSL>::call},
+    {"vkDestroyDescriptorSetLayout", (PFN_vkVoidFunction) Ent<DestroyDSL>::call},
+    {"vkCreateDescriptorPool", (PFN_vkVoidFunction) Ent<CreateDPool>::call},
+    {"vkDestroyDescriptorPool", (PFN_vkVoidFunction) Ent<DestroyDPool>::call},
+    {"vkAllocateDescriptorSets", (PFN_vkVoidFunction) Ent<AllocSets>::call},
+    {"vkFreeDescriptorSets", (PFN_vkVoidFunction) Ent<FreeSets>::call},
+    {"vkResetDescriptorPool", (PFN_vkVoidFunction) Ent<ResetDPool>::call},
+    {"vkUpdateDescriptorSets", (PFN_vkVoidFunction) Ent<UpdateSets>::call},
+    {"vkCreatePipelineLayout", (PFN_vkVoidFunction) Ent<CreatePLayout>::call},
+    {"vkDestroyPipelineLayout", (PFN_vkVoidFunction) Ent<DestroyPLayout>::call},
+    {"vkCreateRenderPass", (PFN_vkVoidFunction) Ent<CreateRP>::call},
+    {"vkDestroyRenderPass", (PFN_vkVoidFunction) Ent<DestroyRP>::call},
+    {"vkCreateFramebuffer", (PFN_vkVoidFunction) Ent<CreateFB>::call},
+    {"vkDestroyFramebuffer", (PFN_vkVoidFunction) Ent<DestroyFB>::call},
+    {"vkCreateGraphicsPipelines", (PFN_vkVoidFunction) Ent<CreateGP>::call},
+    {"vkCreateComputePipelines", (PFN_vkVoidFunction) Ent<CreateCP>::call},
+    {"vkDestroyPipeline", (PFN_vkVoidFunction) Ent<DestroyPipe>::call},
+    {"vkCreateCommandPool", (PFN_vkVoidFunction) Ent<CreateCPool>::call},
+    {"vkDestroyCommandPool", (PFN_vkVoidFunction) Ent<DestroyCPool>::call},
+    {"vkAllocateCommandBuffers", (PFN_vkVoidFunction) Ent<AllocCB>::call},
+    {"vkFreeCommandBuffers", (PFN_vkVoidFunction) Ent<FreeCB>::call},
+    {"vkCreateFence", (PFN_vkVoidFunction) Ent<CreateFence>::call},
+    {"vkDestroyFence", (PFN_vkVoidFunction) Ent<DestroyFence>::call},
+    {"vkResetFences", (PFN_vkVoidFunction) Ent<ResetFences>::call},
+    {"vkWaitForFences", (PFN_vkVoidFunction) Ent<WaitFences>::call},
+    {"vkGetFenceStatus", (PFN_vkVoidFunction) Ent<FenceStatus>::call},
+    {"vkCreateQueryPool", (PFN_vkVoidFunction) Ent<CreateQP>::call},
+    {"vkDestroyQueryPool", (PFN_vkVoidFunction) Ent<DestroyQP>::call},
+    {"vkGetQueryPoolResults", (PFN_vkVoidFunction) Ent<GetQuery>::call},
+    {"vkAllocateMemory", (PFN_vkVoidFunction) Ent<AllocMem>::call},
+    {"vkFreeMemory", (PFN_vkVoidFunction) Ent<FreeMem>::call},
+    {"vkMapMemory", (PFN_vkVoidFunction) Ent<MapMem>::call},
+    {"vkUnmapMemory", (PFN_vkVoidFunction) Ent<UnmapMem>::call},
+    {"vkFlushMappedMemoryRanges", (PFN_vkVoidFunction) Ent<FlushMem>::call},
+    {"vkInvalidateMappedMemoryRanges", (PFN_vkVoidFunction) Ent<InvalMem>::call},
+    {"vkCmdCopyQueryPoolResults", (PFN_vkVoidFunction) Ent<CmdCopyQP>::call},
+    {"vkCreateSemaphore", (PFN_vkVoidFunction) Ent<CreateSem>::call},
+    {"vkDestroySemaphore", (PFN_vkVoidFunction) Ent<DestroySem>::call},
+    {"vkWaitSemaphores", (PFN_vkVoidFunction) Ent<WaitSems>::call},
+    {"vkWaitSemaphoresKHR", (PFN_vkVoidFunction) Ent<WaitSems>::call},
+    {"vkGetSemaphoreCounterValue", (PFN_vkVoidFunction) Ent<SemVal>::call},
+    {"vkGetSemaphoreCounterValueKHR", (PFN_vkVoidFunction) Ent<SemVal>::call},
+    {"vkBindBufferMemory", (PFN_vkVoidFunction) Ent<BindBuf>::call},
+    {"vkBindImageMemory", (PFN_vkVoidFunction) Ent<BindImg>::call},
+    {"vkBindBufferMemory2", (PFN_vkVoidFunction) Ent<BindBuf2>::call},
+    {"vkBindBufferMemory2KHR", (PFN_vkVoidFunction) Ent<BindBuf2>::call},
+    {"vkBindImageMemory2", (PFN_vkVoidFunction) Ent<BindImg2>::call},
+    {"vkBindImageMemory2KHR", (PFN_vkVoidFunction) Ent<BindImg2>::call},
+    {"vkGetBufferMemoryRequirements", (PFN_vkVoidFunction) Ent<BufReq>::call},
+    {"vkGetImageMemoryRequirements", (PFN_vkVoidFunction) Ent<ImgReq>::call},
+    {"vkBeginCommandBuffer", (PFN_vkVoidFunction) Ent<BeginCB>::call},
+    {"vkEndCommandBuffer", (PFN_vkVoidFunction) Ent<EndCB>::call},
+    {"vkResetCommandBuffer", (PFN_vkVoidFunction) Ent<ResetCB>::call},
+    {"vkCmdPipelineBarrier", (PFN_vkVoidFunction) Ent<CmdBarrier>::call},
+    {"vkCmdCopyBuffer", (PFN_vkVoidFunction) Ent<CmdCopyBuf>::call},
+    {"vkCmdCopyImage", (PFN_vkVoidFunction) Ent<CmdCopyImg>::call},
+    {"vkCmdBlitImage", (PFN_vkVoidFunction) Ent<CmdBlit>::call},
+    {"vkCmdCopyBufferToImage", (PFN_vkVoidFunction) Ent<CmdB2I>::call},
+    {"vkCmdCopyImageToBuffer", (PFN_vkVoidFunction) Ent<CmdI2B>::call},
+    {"vkCmdBeginRenderPass", (PFN_vkVoidFunction) Ent<CmdBeginRP>::call},
+    {"vkCmdEndRenderPass", (PFN_vkVoidFunction) Ent<CmdEndRP>::call},
+    {"vkCmdBindPipeline", (PFN_vkVoidFunction) Ent<CmdBindPipe>::call},
+    {"vkCmdBindDescriptorSets", (PFN_vkVoidFunction) Ent<CmdBindSets>::call},
+    {"vkCmdPushConstants", (PFN_vkVoidFunction) Ent<CmdPush>::call},
+    {"vkCmdSetViewport", (PFN_vkVoidFunction) Ent<CmdVP>::call},
+    {"vkCmdSetScissor", (PFN_vkVoidFunction) Ent<CmdScissor>::call},
+    {"vkCmdDraw", (PFN_vkVoidFunction) Ent<CmdDraw>::call},
+    {"vkCmdDrawIndexed", (PFN_vkVoidFunction) Ent<CmdDrawIdx>::call},
+    {"vkCmdBindVertexBuffers", (PFN_vkVoidFunction) Ent<CmdBindVB>::call},
+    {"vkCmdBindIndexBuffer", (PFN_vkVoidFunction) Ent<CmdBindIB>::call},
+    {"vkCmdResetQueryPool", (PFN_vkVoidFunction) Ent<CmdResetQ>::call},
+    {"vkCmdWriteTimestamp", (PFN_vkVoidFunction) Ent<CmdTS>::call},
+    {"vkQueueSubmit", (PFN_vkVoidFunction) Ent<QueueSubmit>::call},
+    {"vkQueueSubmit2", (PFN_vkVoidFunction) Ent<QueueSubmit2>::call},
+    {"vkQueueSubmit2KHR", (PFN_vkVoidFunction) Ent<QueueSubmit2>::call},
+    {"vkCmdPipelineBarrier2", (PFN_vkVoidFunction) Ent<CmdBarrier2>::call},
+    {"vkCmdPipelineBarrier2KHR", (PFN_vkVoidFunction) Ent<CmdBarrier2>::call},
+    {"vkCmdBeginRendering", (PFN_vkVoidFunction) Ent<CmdBeginRendering>::call},
+    {"vkCmdBeginRenderingKHR", (PFN_vkVoidFunction) Ent<CmdBeginRendering>::call},
+    {"vkCmdEndRendering", (PFN_vkVoidFunction) Ent<CmdEndRendering>::call},
+    {"vkCmdEndRenderingKHR", (PFN_vkVoidFunction) Ent<CmdEndRendering>::call},
+    {"vkCmdCopyBuffer2", (PFN_vkVoidFunction) Ent<CmdCopyBuf2>::call},
+    {"vkCmdCopyBuffer2KHR", (PFN_vkVoidFunction) Ent<CmdCopyBuf2>::call},
+    {"vkCmdCopyImage2", (PFN_vkVoidFunction) Ent<CmdCopyImg2>::call},
+    {"vkCmdCopyImage2KHR", (PFN_vkVoidFunction) Ent<CmdCopyImg2>::call},
+    {"vkCmdCopyBufferToImage2", (PFN_vkVoidFunction) Ent<CmdB2I2>::call},
+    {"vkCmdCopyBufferToImage2KHR", (PFN_vkVoidFunction) Ent<CmdB2I2>::call},
+    {"vkCmdCopyImageToBuffer2", (PFN_vkVoidFunction) Ent<CmdI2B2>::call},
+    {"vkCmdCopyImageToBuffer2KHR", (PFN_vkVoidFunction) Ent<CmdI2B2>::call},
+    {"vkCmdBlitImage2", (PFN_vkVoidFunction) Ent<CmdBlit2>::call},
+    {"vkCmdBlitImage2KHR", (PFN_vkVoidFunction) Ent<CmdBlit2>::call},
+    {"vkCmdSetViewportWithCount", (PFN_vkVoidFunction) Ent<CmdVPCount>::call},
+    {"vkCmdSetViewportWithCountEXT", (PFN_vkVoidFunction) Ent<CmdVPCount>::call},
+    {"vkCmdSetScissorWithCount", (PFN_vkVoidFunction) Ent<CmdScissorCount>::call},
+    {"vkCmdSetScissorWithCountEXT", (PFN_vkVoidFunction) Ent<CmdScissorCount>::call},
+    {"vkCmdBindDescriptorSets2", (PFN_vkVoidFunction) Ent<CmdBindSets2>::call},
+    {"vkCmdBindDescriptorSets2KHR", (PFN_vkVoidFunction) Ent<CmdBindSets2>::call},
+    {"vkCmdUpdateBuffer", (PFN_vkVoidFunction) Ent<CmdUpdateBuf>::call},
+    {"vkCmdFillBuffer", (PFN_vkVoidFunction) Ent<CmdFillBuf>::call},
+    {"vkCmdClearColorImage", (PFN_vkVoidFunction) Ent<CmdClearColor>::call},
+    {"vkCmdClearAttachments", (PFN_vkVoidFunction) Ent<CmdClearAtt>::call},
+    {"vkCmdSetCullMode", (PFN_vkVoidFunction) Ent<CmdCull>::call},
+    {"vkCmdSetCullModeEXT", (PFN_vkVoidFunction) Ent<CmdCull>::call},
+    {"vkCmdSetFrontFace", (PFN_vkVoidFunction) Ent<CmdFront>::call},
+    {"vkCmdSetFrontFaceEXT", (PFN_vkVoidFunction) Ent<CmdFront>::call},
+    {"vkCmdSetPrimitiveTopology", (PFN_vkVoidFunction) Ent<CmdTopo>::call},
+    {"vkCmdSetPrimitiveTopologyEXT", (PFN_vkVoidFunction) Ent<CmdTopo>::call},
+    {"vkCmdSetDepthTestEnable", (PFN_vkVoidFunction) Ent<CmdDepthTest>::call},
+    {"vkCmdSetDepthTestEnableEXT", (PFN_vkVoidFunction) Ent<CmdDepthTest>::call},
+    {"vkCmdSetDepthWriteEnable", (PFN_vkVoidFunction) Ent<CmdDepthWrite>::call},
+    {"vkCmdSetDepthWriteEnableEXT", (PFN_vkVoidFunction) Ent<CmdDepthWrite>::call},
+    {"vkCmdSetDepthCompareOp", (PFN_vkVoidFunction) Ent<CmdDepthCmp>::call},
+    {"vkCmdSetDepthCompareOpEXT", (PFN_vkVoidFunction) Ent<CmdDepthCmp>::call},
+    {"vkCmdSetRasterizerDiscardEnable", (PFN_vkVoidFunction) Ent<CmdRastDiscard>::call},
+    {"vkCmdSetRasterizerDiscardEnableEXT", (PFN_vkVoidFunction) Ent<CmdRastDiscard>::call},
+    {"vkCmdSetPrimitiveRestartEnable", (PFN_vkVoidFunction) Ent<CmdRestart>::call},
+    {"vkCmdSetPrimitiveRestartEnableEXT", (PFN_vkVoidFunction) Ent<CmdRestart>::call},
+    {"vkCmdSetDepthBiasEnable", (PFN_vkVoidFunction) Ent<CmdDepthBiasEn>::call},
+    {"vkCmdSetDepthBiasEnableEXT", (PFN_vkVoidFunction) Ent<CmdDepthBiasEn>::call},
+    {"vkCmdSetStencilTestEnable", (PFN_vkVoidFunction) Ent<CmdStencilTest>::call},
+    {"vkCmdSetStencilTestEnableEXT", (PFN_vkVoidFunction) Ent<CmdStencilTest>::call},
+    {"vkCmdSetStencilOp", (PFN_vkVoidFunction) Ent<CmdStencilOpFn>::call},
+    {"vkCmdSetBlendConstants", (PFN_vkVoidFunction) Ent<CmdBlendConst>::call},
+    {"vkCmdSetDepthBias", (PFN_vkVoidFunction) Ent<CmdDepthBiasFn>::call},
+    {"vkCmdSetColorBlendEnableEXT", (PFN_vkVoidFunction) Ent<CmdBlendEn>::call},
+    {"vkCmdSetColorBlendEquationEXT", (PFN_vkVoidFunction) Ent<CmdBlendEq>::call},
+    {"vkCmdSetColorWriteMaskEXT", (PFN_vkVoidFunction) Ent<CmdWriteMask>::call},
+    {"vkDeviceWaitIdle", (PFN_vkVoidFunction) Ent<DevWait>::call},
+    {"vkQueueWaitIdle", (PFN_vkVoidFunction) Ent<QueueWait>::call},
+    {"vkGetMemoryFdKHR", (PFN_vkVoidFunction) Ent<GetMemFd>::call},
+    {"vkQueuePresentKHR", (PFN_vkVoidFunction) Ent<Present>::call},
+    {"vkCmdDispatch", (PFN_vkVoidFunction) Ent<CmdDispatch>::call},
+    {"vkCreateSwapchainKHR", (PFN_vkVoidFunction) Ent<CreateSwapchain>::call},
+    {"vkDestroySwapchainKHR", (PFN_vkVoidFunction) Ent<DestroySwapchain>::call},
+    {"vkGetSwapchainImagesKHR", (PFN_vkVoidFunction) Ent<GetSwapchainImages>::call},
+  };
+
+  PFN_vkVoidFunction find_hook(const char *name) {
+    for (const Hook &h : kHooks) {
+      if (h.fn && name_is(h.name, name)) return h.fn;
+    }
+    return find_dx_hook(name);
+  }
+
+  VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL GetDeviceProcAddr(VkDevice dev, const char *name);
+  VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL GetInstanceProcAddr(VkInstance inst, const char *name);
+
+  VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL GetInstanceProcAddr(VkInstance inst, const char *name) {
+    if (!name) return nullptr;
+    if (name_is(name, "vkGetInstanceProcAddr")) return (PFN_vkVoidFunction) GetInstanceProcAddr;
+    if (name_is(name, "vkGetDeviceProcAddr")) return (PFN_vkVoidFunction) GetDeviceProcAddr;
+    if (PFN_vkVoidFunction h = find_hook(name)) return h;
+    // 沒攔截的函式要原樣往下傳。回傳 nullptr 會讓應用程式以為驅動沒有這個進入點。
+    InstInfo in = inst ? inst_of(inst) : g_last_inst;
+    return in.gipa ? in.gipa(inst ? inst : in.inst, name) : nullptr;
+  }
+
+  VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL GetDeviceProcAddr(VkDevice dev, const char *name) {
+    if (!name || !dev) return nullptr;
+    if (name_is(name, "vkGetDeviceProcAddr")) return (PFN_vkVoidFunction) GetDeviceProcAddr;
+    DevScope sc(dev_by_key(disp_key(dev)));
+    PFN_vkVoidFunction n = g.next_gdpa ? g.next_gdpa(dev, name) : nullptr;
+    if (!n) return nullptr;  // 下一層沒有就不廣告
+    if (name_is(name, "vkDestroyDevice")) return (PFN_vkVoidFunction) Ent<DestroyDevice>::call;
+    init_split();
+    if (!g.split_viewport && !g.split_eye) return n;  // 沒要求分眼：整個裝置原樣直通，不進 layer
+    if (PFN_vkVoidFunction h = find_hook(name)) return h;
+    std::lock_guard lk(g.mu);
+    g.unknown[name]++;
+    return n;
+  }
+
+}  // namespace
+
+extern "C" {
+
+  __attribute__((visibility("default"))) VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL VK_LAYER_VIPLE_dualgpuGetInstanceProcAddr(VkInstance inst, const char *name) {
+    return GetInstanceProcAddr(inst, name);
+  }
+
+  __attribute__((visibility("default"))) VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL VK_LAYER_VIPLE_dualgpuGetDeviceProcAddr(VkDevice dev, const char *name) {
+    return GetDeviceProcAddr(dev, name);
+  }
+
+  __attribute__((visibility("default"))) VKAPI_ATTR VkResult VKAPI_CALL vkNegotiateLoaderLayerInterfaceVersion(VkNegotiateLayerInterface *v) {
+    if (!v || v->sType != LAYER_NEGOTIATE_INTERFACE_STRUCT) return VK_ERROR_INITIALIZATION_FAILED;
+    if (v->loaderLayerInterfaceVersion < 2) return VK_ERROR_INITIALIZATION_FAILED;
+    if (v->loaderLayerInterfaceVersion > 2) v->loaderLayerInterfaceVersion = 2;
+    v->pfnGetInstanceProcAddr = VK_LAYER_VIPLE_dualgpuGetInstanceProcAddr;
+    v->pfnGetDeviceProcAddr = VK_LAYER_VIPLE_dualgpuGetDeviceProcAddr;
+    v->pfnGetPhysicalDeviceProcAddr = nullptr;
+    return VK_SUCCESS;
+  }
+
+}  // extern "C"

@@ -1,0 +1,40 @@
+# 一卡一眼 Vulkan layer（VK_LAYER_VIPLE_dualgpu）
+
+Linux 主機有兩張 NVIDIA 顯示卡時，讓 PCVR 遊戲的左眼畫在第一張卡、右眼畫在第二張卡，兩張卡各自就地擷取、
+各自用 NVENC 編碼，送給頭盔。遊戲本身不需要修改，也不需要知道有第二張卡。
+
+## 原理
+
+- 遊戲只看得到第一張卡（A）。layer 在第二張卡（B）建一份對應的裝置與物件，把 command buffer 的錄製寫成兩份。
+- 提交時依眼別決定只送 A、只送 B 或兩邊都送：
+  - 單 pass 遊戲：看 OpenXR runtime 寫的眼別狀態（`../runtime/viple_eye_state.h`）。
+  - 多 pass 遊戲（每眼各自一張貼圖，例如經 xrizer 的 OpenVR 遊戲）：看「哪張貼圖被複製到 swapchain 的哪一層」，
+    逐 pass 判斷眼別（`viple_layer_mp.inc`）。
+  - 單一 render pass 畫兩眼的立體繪圖：認得出單眼版才分（`viple_layer_mvs.inc`、`viple_layer_mvx.inc`）。
+- 兩張卡的繪圖重疊執行；每張卡把自己那一眼複製進擷取環，經 `../runtime` 的擷取連線交給 server 編碼。
+- 第二張卡做不到一致結果的呼叫（產生器分類成「停用分眼」）會讓這個裝置退回單卡直通。
+
+## 建置
+
+```bash
+bash build.sh [--test-tools] [輸出目錄]
+```
+
+- 需要 g++（C++20）、python3、Vulkan 標頭與 `/usr/share/vulkan/registry/vk.xml`。
+- `gen/gen_all.sh` 由 vk.xml 重新產生格式表與函式包裝（`viple_gen_*.inc`、`viple_fmt_gen.inc`），build.sh 每次都會跑。
+- `--test-tools` 另建開發驗證用的雙卡接收端 `viple_eye_recv`（逐像素核對、條碼對幀）與 `read_barcode.ptx`。
+
+## 目前的狀態（2026-12-07）
+
+- 在 CachyOS 雙 GTX 1660 Ti 上，用 Eleven Table Tennis（DXVK／D3D11，經 xrizer）由真頭盔配戴驗過：
+  每眼 2160@72 兩眼都和單卡逐像素一致。
+- 設定仍是開發用的 `VIPLE_MIRROR_*` 環境變數；之後改成 server 在握手時下發（見 `../common/viple_vr_ipc.h`），
+  場次期間由 server 以 implicit layer 部署，一般使用者不需要設定。
+- 白名單、雙卡判斷、出錯退回單卡等整合尚未完成。
+
+## 授權
+
+GPL-3.0，與 VipleStream server 相同。`gen/` 的產生器讀 Khronos 的 `vk.xml`（Apache-2.0）。
+
+同類的開源專案 [vrdual](https://github.com/adderek/vrdual)（Apache-2.0）也用「Vulkan layer 把繪圖鏡像到第二張卡、
+每張卡畫一眼」的做法；本 layer 是獨立實作，進 repo 前做過程式碼相似度比對。

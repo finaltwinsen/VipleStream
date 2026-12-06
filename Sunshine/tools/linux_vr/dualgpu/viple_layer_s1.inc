@@ -1,0 +1,370 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// 第 1 階段：VIPLE_MIRROR_OUT=local（配 VIPLE_MIRROR_SPLIT=viewport）。這個檔在 viple_layer.cpp 的匿名命名空間裡被引入。
+// 不貼回：B 的右半永遠不經主機寫進 A。在 A 的 vkQueuePresentKHR：
+//   A 把並排 RT（這一幀 blit／copy 到 swapchain 的來源）左半 copy／blit 進 A 自己的擷取環；
+//   B 把同一張 RT 在 B 上的影子的右半 copy／blit 進 B 自己的擷取環。
+// tick 一律用 A 的 present 序號。B 目前是同步的（split_submit2 每筆提交都等 A 與 B 的 fence），
+// 也就是計畫的退路「同步等 B、仍不貼回」；非同步加背壓還沒做，b_lag_max 因此恆為 0。
+// 分眼只套用在眼睛 RT（尺寸等於並排 backbuffer 的那一張）；其他 RT 一律兩張卡都畫，並按（格式、寬、高）分類統計。
+// 10-bit 的來源（vk 64 等）用 vkCmdBlitImage 轉成 BGRA8 進環（計畫第一段第 6 點的二選一：這裡選轉 8-bit）。
+
+// 第 1b 階段（viple_layer_s1b.inc）的前置宣告
+bool s1b_bsync();
+void s1b_env();
+void s1b_present(std::unique_lock<DevMu> &lk, VkQueue queue);
+std::vector<std::string> s1b_stats_lines();
+
+void s1_parse_dump() {
+  if (g.s1_dump_parsed) return;
+  g.s1_dump_parsed = true;
+  const char *t = getenv("VIPLE_MIRROR_DUMP_TICKS");
+  const char *d = getenv("VIPLE_MIRROR_DUMP_DIR");
+  if (!t || !t[0] || !d || !d[0]) return;
+  g.s1_dump_dir = d;
+  mkdir(d, 0755);
+  const char *p = t;
+  while (*p) {
+    char *e = nullptr;
+    unsigned long long v = strtoull(p, &e, 10);
+    if (e == p) break;
+    g.s1_dump_ticks.push_back(v);
+    p = *e ? e + 1 : e;
+  }
+  logfmt("抽樣傾印 %zu 個 tick 到 %s（各卡只讀回自己的環）", g.s1_dump_ticks.size(), d);
+}
+
+bool s1_is_eye_rt(const Img &im) {
+  if (g.eye_rt_w == 0) s1b_env();
+  if (g.eye_rt_w == 0) return false;
+  if (im.w == g.eye_rt_w && im.h == g.eye_rt_h) return true;
+  for (auto &x : g.eye_extra)  // VIPLE_MIRROR_EYE_RT_EXTRA：場景解析度和 backbuffer 不同（畫面百分比）時另外指定
+    if (im.w == x.first && im.h == x.second) return true;
+  return false;
+}
+
+void img_draw_mark(Cb *c, int side);
+std::string s2b_stats();
+bool s2b_clip(Cb *c);
+void s2b_unclip(Cb *c);
+void s1_note_present_src(VkImage src, VkImage dst);
+// DXVK 的 present 是「取樣 backbuffer 畫一個全畫面三角形進 swapchain」，不是 copy／blit：從綁著的 descriptor 找出來源
+void s2_note_present_draw(Cb *c, const Img &dst) {
+  uint64_t best = 0;
+  uint32_t area = 0;
+  auto see = [&](uint64_t id) {
+    auto it = g.images.find(id);
+    if (it == g.images.end() || it->second.proxy || !(it->second.usage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT)) return;
+    uint32_t a = it->second.w * it->second.h;
+    if (a > area) area = a, best = id;
+  };
+  for (VkDescriptorSet s : c->gsets)
+    set_each_img(s, [&](bool st, const ImgSub &x) {
+      if (!st) see(x.img);
+    });
+  for (uint64_t id : c->push_imgs) see(id);
+  if (best && area * 2 >= dst.w * dst.h) s1_note_present_src(as_h<VkImage>(best), c->split_color);
+}
+// split_draw_flags 的 OUT=local 版本：回傳 true 表示已決定。每個 draw 都會進來：要查表的事一層繪圖只做一次（rp_stat）。
+void s1_rp_first(Cb *c) {
+  HotLock lk(g.mu);
+  int fmt = -1;
+  uint32_t w = 0, h = 0;
+  if (c->split_color) {
+    auto im = g.images.find(K(c->split_color));
+    if (im != g.images.end()) fmt = (int) im->second.format, w = im->second.w, h = im->second.h;
+  }
+  c->rp_stat = &g.s1_rt[{fmt, w, h}];
+  if (c->rp_eye && c->rp_ncol) g.s1b_last_eye = c->split_color;
+}
+bool s1_draw_flags(Cb *c, bool *to_a, bool *to_b) {
+  if (!g.out_local) return false;
+  if (!c) return *to_a = true, *to_b = false, true;
+  c->has_draw = true;
+  if (g_mvs.split > 0 && (c->mvs_split || c->mvs_tgt || c->mvs_bound) && mvs_draw_state(c)) return *to_a = *to_b = false, true;
+  if (!c->rp_stat) s1_rp_first(c);
+  if (c->rp_proxy) {
+    HotLock lk(g.mu);
+    if (auto im = g.images.find(K(c->split_color)); im != g.images.end()) s2_note_present_draw(c, im->second);
+  }
+  if (c->side_c < 0) c->side_c = (int8_t) draw_side(c);
+  int side = c->side_c;
+  S1RtStat &st = *c->rp_stat;
+  if (!c->rp_eye && side != 2 && g_mp.mode != 1) {
+    if (st.forced_both++ < 2) logfmt("非眼睛 RT 出現單側 viewport：%ux%u side=%d（照樣兩張卡都畫）", c->render_w, c->render_h, side);
+    side = 2;
+  }
+  if (side == 0) st.left++, g.split_l++;
+  else if (side == 1) st.right++, g.split_r++;
+  else st.both++, g.split_both++;
+  if (!c->att_pend.empty()) {
+    HotLock lk(g.mu);
+    img_draw_mark(c, side);
+  }
+  if (g.split_off || g.b_failed) {  // 退成單卡直通
+    if (c->clip_dirty) s2b_unclip(c);
+    *to_a = true;
+    *to_b = false;
+    bind_flush(c, true, false);
+    if (g_mp.mode > 0) c->mp_draws++, g_mp.n_side[0]++;
+    return true;
+  }
+  if (c->q_active > 0) side = 2;  // 管線統計等只在第一張卡算：兩張卡都畫，結果才完整
+  // occlusion query 期間跨中線的 draw：每張卡只畫自己那一半，兩邊的樣本數相加才不會重複算
+  const bool clip = !c->aq.empty() && c->rp_eye && side == 2 && s2b_clip(c);
+  if (c->clip_dirty && !clip) s2b_unclip(c);
+  // VERIFY=A：A 畫整張、B 只畫右半；VERIFY=B：B 畫整張、A 只畫左半
+  *to_a = side != 1 || g.verify == 1;
+  if (c->bneed) bind_flush(c, *to_a, c->b_recording && c->b_ok && c->skip_rp == 0 && (side != 0 || g.verify == 2));
+  const bool b_can = c->b_recording && c->b_ok && c->skip_rp == 0;  // 綁定失敗會讓 b_ok 變成 false，所以在 flush 之後才看
+  if (side == 1 && !b_can && g.lost_right++ < 4) logf("右眼的 draw 沒辦法在第二張卡錄（狀態不完整），這一筆右眼會缺");
+  *to_b = b_can && (side != 0 || g.verify == 2);
+  if (g_mp.mode > 0) c->mp_draws++, g_mp.n_side[*to_a && *to_b ? 2 : (*to_b ? 1 : 0)]++;
+  return true;
+}
+
+void s1_note_present_src(VkImage src, VkImage dst) {
+  if (!g.out_local) return;
+  if (g_mp.mode > 0) return;  // 多 pass 立體：桌面視窗的 backbuffer 不是並排的眼睛 RT，不靠它定尺寸、不從 present 擷取
+  auto id = g.images.find(K(dst));
+  if (id == g.images.end() || !id->second.proxy) return;
+  auto is = g.images.find(K(src));
+  if (is == g.images.end()) return;
+  if (g.present_src != src) {
+    logfmt("並排 RT（blit 到 swapchain 的來源）img=%llx %ux%u fmt=%d", (unsigned long long) K(src), is->second.w, is->second.h, (int) is->second.format);
+  }
+  g.present_src = src;
+  if (g.eye_rt_w == 0) {
+    g.eye_rt_w = is->second.w;
+    g.eye_rt_h = is->second.h;
+    logfmt("眼睛 RT 尺寸定為 %ux%u（之後只有這個尺寸的 RT 才分眼）", g.eye_rt_w, g.eye_rt_h);
+  }
+}
+
+// 在一條 one-shot CB 裡把 src 的某一半拷進 dst（擷取環的一格），必要時 blit 轉格式
+void s1_record_half(bool on_b, VkCommandBuffer cb, VkImage src, VkImageLayout src_layout, VkFormat src_fmt, uint32_t x0, uint32_t hw, uint32_t h, VkImage dst,
+  VkImageLayout dst_old, VkFormat dst_fmt) {
+  Disp &d = own_disp(on_b);
+  VkImageLayout sl = src_layout == VK_IMAGE_LAYOUT_UNDEFINED || src_layout == VK_IMAGE_LAYOUT_PREINITIALIZED ? VK_IMAGE_LAYOUT_GENERAL : src_layout;
+  cmd_barrier_one(on_b, cb, src, sl, VK_IMAGE_LAYOUT_GENERAL, VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+    VK_PIPELINE_STAGE_TRANSFER_BIT);
+  cmd_barrier_one(on_b, cb, dst, dst_old == VK_IMAGE_LAYOUT_UNDEFINED ? VK_IMAGE_LAYOUT_UNDEFINED : VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+    VK_ACCESS_MEMORY_READ_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
+  if (src_fmt == dst_fmt && d.cmd_copy_img) {
+    VkImageCopy cp {};
+    cp.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    cp.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    cp.srcOffset = {(int32_t) x0, 0, 0};
+    cp.extent = {hw, h, 1};
+    d.cmd_copy_img(cb, src, VK_IMAGE_LAYOUT_GENERAL, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &cp);
+  } else if (d.cmd_blit) {
+    VkImageBlit bl {};
+    bl.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    bl.srcOffsets[0] = {(int32_t) x0, 0, 0};
+    bl.srcOffsets[1] = {(int32_t) (x0 + hw), (int32_t) h, 1};
+    bl.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    bl.dstOffsets[1] = {(int32_t) hw, (int32_t) h, 1};
+    d.cmd_blit(cb, src, VK_IMAGE_LAYOUT_GENERAL, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &bl, VK_FILTER_NEAREST);
+  }
+  cmd_barrier_one(on_b, cb, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_MEMORY_READ_BIT,
+    VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT);
+  cmd_barrier_one(on_b, cb, src, VK_IMAGE_LAYOUT_GENERAL, sl, VK_ACCESS_TRANSFER_READ_BIT, VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT,
+    VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT);
+}
+
+VkResult s1_submit_one(bool on_b, VkQueue q, VkCommandBuffer cb, VkFence fen) {
+  Disp &d = own_disp(on_b);
+  if (d.queue_submit2) {
+    VkCommandBufferSubmitInfo cbi {VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO};
+    cbi.commandBuffer = cb;
+    VkSubmitInfo2 si {VK_STRUCTURE_TYPE_SUBMIT_INFO_2};
+    si.commandBufferInfoCount = 1;
+    si.pCommandBufferInfos = &cbi;
+    return d.queue_submit2(q, 1, &si, fen);
+  }
+  if (!d.queue_submit) return VK_ERROR_EXTENSION_NOT_PRESENT;
+  VkSubmitInfo si1 {VK_STRUCTURE_TYPE_SUBMIT_INFO};
+  si1.commandBufferCount = 1;
+  si1.pCommandBuffers = &cb;
+  return d.queue_submit(q, 1, &si1, fen);
+}
+
+// 抽樣傾印：各卡把自己環裡這一格讀回自己的主機暫存，寫成檔（不跨卡）
+void s1_dump(uint64_t tick, uint32_t slot) {
+  VkDeviceSize bytes = (VkDeviceSize) g.cap_w * g.cap_h * 4;
+  for (int e = 0; e < 2; e++) {
+    bool on_b = e == 1;
+    Disp &d = own_disp(on_b);
+    VkDevice dev = on_b ? g.dev_b : devA();
+    VkQueue q = on_b ? g.queue_b : g.queue_a;
+    if (!split_ensure_buf(on_b, bytes)) {
+      logf("傾印暫存建立失敗");
+      return;
+    }
+    VkCommandBuffer cb = on_b ? g.split_cb_b : g.split_cb_a;
+    VkFence fen = on_b ? g.split_fence_b : g.split_fence_a;
+    VkBuffer buf = on_b ? g.split_buf_b : g.split_buf_a;
+    void *ptr = on_b ? g.split_ptr_b : g.split_ptr_a;
+    if (d.reset_fences) d.reset_fences(dev, 1, &fen);
+    if (d.reset_cb) d.reset_cb(cb, 0);
+    VkCommandBufferBeginInfo bi {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+    bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    if (d.begin_cb(cb, &bi) != VK_SUCCESS) return;
+    VkBufferImageCopy reg {};
+    reg.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    reg.imageExtent = {g.cap_w, g.cap_h, 1};
+    cmd_barrier_one(on_b, cb, g.cap_img[e][slot], VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL, VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT,
+      VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
+    if (d.cmd_i2b) d.cmd_i2b(cb, g.cap_img[e][slot], VK_IMAGE_LAYOUT_GENERAL, buf, 1, &reg);
+    d.end_cb(cb);
+    if (s1_submit_one(on_b, q, cb, fen) != VK_SUCCESS) return;
+    if (d.wait_fences(dev, 1, &fen, VK_TRUE, split_wait_ns()) != VK_SUCCESS) return;
+    char path[512];
+    snprintf(path, sizeof path, "%s/t%06llu_%c.raw", g.s1_dump_dir.c_str(), (unsigned long long) tick, on_b ? 'B' : 'A');
+    log_push(2, path, std::string((const char *) ptr, (size_t) bytes));  // 這裡持有 g.mu，不可以同步寫檔
+  }
+  char path[512];
+  snprintf(path, sizeof path, "%s/t%06llu.txt", g.s1_dump_dir.c_str(), (unsigned long long) tick);
+  char meta[256];
+  snprintf(meta, sizeof meta, "w=%u h=%u fmt=%d verify=%d half_A=%s half_B=%s\n", g.cap_w, g.cap_h, (int) g.cap_fmt, g.verify, g.verify == 2 ? "left" : (g.verify == 1 ? "right" : "left"),
+    g.verify == 1 ? "right" : (g.verify == 2 ? "left" : "right"));
+  log_push(2, path, meta);
+}
+
+// A 的 present：兩張卡各自把自己那一半拷進自己的擷取環，等兩邊都好再送 FrameMsg
+void s1_capture_present(std::unique_lock<DevMu> &lk, VkQueue queue) {
+  if (g.out_local && !s1b_bsync()) {
+    // 第 1b 階段：非同步（背壓＋兩張卡各自完成，不在 present 裡等）
+    s1b_present(lk, queue);
+    return;
+  }
+  if (!g.out_local || !g.present_src || !g.dev_b || g.b_failed) return;
+  auto is = g.images.find(K(g.present_src));
+  if (is == g.images.end() || !is->second.b) {
+    miss("擷取找不到並排 RT 的影子");
+    return;
+  }
+  Img im = is->second;
+  uint32_t hw = im.w / 2;
+  VkFormat ring_fmt = bpp_of_format(im.format) == 4 && (im.format == VK_FORMAT_R8G8B8A8_UNORM || im.format == VK_FORMAT_B8G8R8A8_UNORM) ? im.format : VK_FORMAT_B8G8R8A8_UNORM;
+  ensure_ring(hw, im.h, ring_fmt);
+  if (!g.cap_ready) return;
+  drain_acks();
+  uint64_t tick = g.present_calls;
+  State::CapFrame *cf = cap_claim(tick);
+  if (!cf || cf->skip) return;
+  uint32_t s = cf->slot;
+  if (!split_ensure_pool(false) || !split_ensure_pool(true)) {
+    logf("擷取的 command pool 建立失敗");
+    return;
+  }
+  uint64_t t0 = now_ns();
+  cf->t_claim = (int64_t) t0;
+  VkImageLayout lay = im.layout;
+  // 一般：A 拷左半、B 拷右半。VERIFY=A：兩邊都拷右半（A 畫了整張）；VERIFY=B：兩邊都拷左半（B 畫了整張）
+  uint32_t xa = g.verify == 1 ? hw : 0;
+  uint32_t xb = g.verify == 2 ? 0 : hw;
+  VkFence fa = g.split_fence_a, fb = g.split_fence_b;
+  VkDevice da = devA(), db = g.dev_b;
+  for (int e = 0; e < 2; e++) {
+    bool on_b = e == 1;
+    Disp &d = own_disp(on_b);
+    VkDevice dev = on_b ? db : da;
+    VkFence fen = on_b ? fb : fa;
+    VkCommandBuffer cb = on_b ? g.split_cb_b : g.split_cb_a;
+    if (d.reset_fences) d.reset_fences(dev, 1, &fen);
+    if (d.reset_cb) d.reset_cb(cb, 0);
+    VkCommandBufferBeginInfo bi {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+    bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    if (d.begin_cb(cb, &bi) != VK_SUCCESS) return;
+    s1_record_half(on_b, cb, on_b ? im.b : g.present_src, lay, im.format, on_b ? xb : xa, hw, im.h, g.cap_img[e][s], g.cap_layout[e][s], ring_fmt);
+    g.cap_layout[e][s] = VK_IMAGE_LAYOUT_GENERAL;
+    if (d.end_cb(cb) != VK_SUCCESS) return;
+    VkResult r = s1_submit_one(on_b, on_b ? g.queue_b : queue, cb, fen);
+    if (r != VK_SUCCESS) {
+      logfmt("擷取提交失敗 eye=%d %d", e, (int) r);
+      return;
+    }
+  }
+  // 兩邊各自量完成時刻：輪詢兩個 fence（50 µs），記下各自第一次看到完成的時間，差值就是 |t_ready_L − t_ready_R| 的上界（解析度約 50 µs）
+  lk.unlock();
+  uint64_t ta = 0, tb = 0, tlim = t0 + split_wait_ns();
+  VkResult wa = VK_NOT_READY, wb = VK_NOT_READY;
+  while ((!ta || !tb) && now_ns() < tlim) {
+    if (!ta) {
+      wa = g.A.wait_fences(da, 1, &fa, VK_TRUE, 0);
+      if (wa == VK_SUCCESS) ta = now_ns();
+      else if (wa != VK_NOT_READY && wa != VK_TIMEOUT) break;
+    }
+    if (!tb) {
+      wb = g.B.wait_fences(db, 1, &fb, VK_TRUE, 0);
+      if (wb == VK_SUCCESS) tb = now_ns();
+      else if (wb != VK_NOT_READY && wb != VK_TIMEOUT) break;
+    }
+    if (!ta || !tb) {
+      timespec ts {0, 50000};
+      nanosleep(&ts, nullptr);
+    }
+  }
+  lk.lock();
+  if (now_ns() - t0 > 50000000ull) {
+    timespec rt;
+    clock_gettime(CLOCK_REALTIME, &rt);
+    logfmt("擷取等待過久 real=%ld.%03ld tick=%llu A=%.1f ms B=%.1f ms", (long) rt.tv_sec, rt.tv_nsec / 1000000, (unsigned long long) tick, ta ? (ta - t0) / 1e6 : -1.0, tb ? (tb - t0) / 1e6 : -1.0);
+  }
+  if (wa != VK_SUCCESS || wb != VK_SUCCESS) {
+    logfmt("擷取等 fence 失敗 A=%d B=%d", (int) wa, (int) wb);
+    g.slot_state[s] = 0;
+    cf->skip = true;
+    cf->live = false;
+    note_cap_drop(tick);
+    return;
+  }
+  if (tick > 90) {
+    g.s1_ready_diff.push_back((double) (tb > ta ? tb - ta : ta - tb) / 1e6);
+    g.s1_cap_ms.push_back((double) (tb - t0) / 1e6);
+  }
+  cf->left_copied = cf->right_copied = true;
+  cf->left_done = cf->right_done = true;
+  cf->t_sub[0] = (int64_t) ta;
+  cf->t_sub[1] = (int64_t) tb;
+  s1_parse_dump();
+  for (uint64_t dt : g.s1_dump_ticks)
+    if (dt == tick) s1_dump(tick, s);
+  send_cap(cf);
+}
+
+std::vector<std::string> s1_stats_lines() {
+  std::vector<std::string> out;
+  auto wr = [&](const char *x) { out.push_back(x); };
+  if (!g.out_local) return out;
+  char b[512];
+  snprintf(b, sizeof b, "out_local=1 verify=%d eye_rt=%ux%u xgpu_bytes=%llu (composite=%llu host_a_to_b=%llu) host_write_bytes_A=%llu host_write_bytes_B=%llu b_lag_max=%llu b_mode=%s",
+    g.verify, g.eye_rt_w, g.eye_rt_h, (unsigned long long) (g.xgpu_bytes + g.a_map_read_bytes), (unsigned long long) g.xgpu_bytes, (unsigned long long) g.a_map_read_bytes, (unsigned long long) g.host_write_a,
+    (unsigned long long) g.host_write_b, (unsigned long long) g.b_lag_max, s1b_bsync() ? "sync" : "async");
+  wr(b);
+  for (auto &l : s1b_stats_lines()) out.push_back(l);
+  out.push_back(s2b_stats());
+  auto eye = [](uint32_t w, uint32_t h) {
+    Img im;
+    im.w = w, im.h = h;
+    return s1_is_eye_rt(im);
+  };
+  for (auto &kv : g.s1_rt) {
+    snprintf(b, sizeof b, "rt fmt=%d %ux%u eye_rt=%d left=%llu right=%llu both=%llu noneye_onesided=%llu", std::get<0>(kv.first), std::get<1>(kv.first), std::get<2>(kv.first),
+      eye(std::get<1>(kv.first), std::get<2>(kv.first)) ? 1 : 0, (unsigned long long) kv.second.left, (unsigned long long) kv.second.right,
+      (unsigned long long) kv.second.both, (unsigned long long) kv.second.forced_both);
+    wr(b);
+  }
+  auto st = [&](const char *name, std::vector<double> v) {
+    if (v.empty()) return;
+    std::sort(v.begin(), v.end());
+    double sum = 0;
+    for (double x : v) sum += x;
+    auto pc = [&](double p) { return v[std::min(v.size() - 1, (size_t) (p * (v.size() - 1) + 0.5))]; };
+    snprintf(b, sizeof b, "%s n=%zu avg=%.3f p50=%.3f p99=%.3f max=%.3f", name, v.size(), sum / v.size(), pc(0.5), pc(0.99), v.back());
+    wr(b);
+  };
+  st("ready_diff_ms", g.s1_ready_diff);
+  st("capture_ms", g.s1_cap_ms);
+  return out;
+}

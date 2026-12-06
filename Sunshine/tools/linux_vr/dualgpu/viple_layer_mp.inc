@@ -1,0 +1,521 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// 多 pass 立體（VIPLE_MIRROR_MP=1；probe＝只記錄、不分眼）：遊戲左右眼各畫進自己的一張貼圖（Unity Multi Pass 經 xrizer），
+// 不是並排、也不是貼圖陣列，所以不能靠 viewport 在左半或右半分眼。
+//
+// 眼別怎麼來：OpenXR runtime 把顏色 swapchain 的 VkImage 清單寫在 eye_state；遊戲（xrizer）在送出一幀時把
+// 左眼貼圖複製到 swapchain 的第 0 層、右眼複製到第 1 層。看到這個複製，來源那張貼圖就記成那一眼（Img::mp_tag）。
+// 之後 BeginRendering 的 color／resolve 目標若是記過的貼圖，這一層繪圖的 draw 只送那一眼的卡；
+// 同一層繪圖的 MSAA color、深度跟著記成同一眼（之後又被另一眼用到就改記「共用」，共用的兩張卡都畫）。
+// 不屬於任何一眼的繪圖（陰影、共用的中間貼圖、桌面視窗）兩張卡都畫，所以每張卡上自己那一眼看到的內容和單卡相同。
+//
+// 擷取：兩眼都複製進 swapchain 的那一筆提交之後，第一張卡把 swapchain 第 0 層、第二張卡把第 1 層各自複製到
+// 自己的擷取環（各一條 VXR1 連線，帶 device_uuid 與眼別）。tick 用 eye_state 的 frame_tick（runtime 蓋章用同一個值）。
+// 連線斷了（client 斷線時 server 會拆掉 socket）或一開始就連不上：每 0.5 秒試一次，連上重送 InitMsg 與記憶體 FD。
+//
+// 已知限制：
+//   - 眼別是從「複製」學的：第一幀兩張卡都畫，從第二幀開始分。
+//   - 另一張卡上那一眼的貼圖內容是舊的；CPU 讀回眼睛貼圖、或拿另一眼的貼圖當輸入的繪圖會拿到舊內容。
+//   - OpenXR 的平面層（quad）不會被合成進擷取的畫面。
+
+int mp_mode() {
+  if (g_mp.mode < 0) {
+    const char *e = getenv("VIPLE_MIRROR_MP");
+    int m = (!e || !e[0] || e[0] == '0') ? 0 : (std::strcmp(e, "probe") == 0 ? 2 : 1);
+    if (const char *l = getenv("VIPLE_MIRROR_MPLOG")) {
+      unsigned long long a = 0, b = 0;
+      if (sscanf(l, "%llu:%llu", &a, &b) == 2) g_mp.log_from = a, g_mp.log_n = b;
+    }
+    if (const char *v = getenv("VIPLE_MIRROR_MP_VERIFY")) g_mp.verify = v[0] == 'A' ? 1 : (v[0] == 'B' ? 2 : 0);
+    if (g_mp.verify) logfmt("多 pass 立體核對：第 %d 張卡兩眼都畫（等於單卡），傾印的 tick 多存它畫的另一眼（t<tick>_ref.raw）", g_mp.verify);
+    if (const char *t = getenv("VIPLE_MIRROR_PTRACE"); t && t[0] == '1') prctl(PR_SET_PTRACER, PR_SET_PTRACER_ANY);  // 偵錯：讓不是祖先的 gdb 也能附加（ptrace_scope=1）
+    const char *p = getenv("VIPLE_MIRROR_MP_PROP");
+    g_mp.prop = p && p[0] == '1';
+    g_mp.mode = m;
+    if (m)
+      logfmt("多 pass 立體：%s；記錄第 %llu 幀起 %llu 幀；來源往上傳=%d", m == 2 ? "只記錄（單卡直通）" : "分眼（每眼各自一張貼圖）", (unsigned long long) g_mp.log_from,
+        (unsigned long long) g_mp.log_n, g_mp.prop ? 1 : 0);
+  }
+  return g_mp.mode;
+}
+
+bool mp_logging() {
+  const uint64_t f = g_mp.frame.load(std::memory_order_relaxed);
+  return g_mp.log_n && f >= g_mp.log_from && f < g_mp.log_from + g_mp.log_n;
+}
+
+bool mp_is_sc(uint64_t key) {
+  map_eye();
+  if (!g.eye || !(g.eye->flags & kVipleEyeFlagImages) || g.eye->pid != (uint32_t) getpid()) return false;
+  // 新的 runtime 另外給「投影層引用過的 swapchain」：遊戲的 overlay（平面層）也是顏色 swapchain，不可以當成眼睛的畫面
+  //（拳擊遊戲一進場景開了 7 個 overlay swapchain，擷取看到尺寸不同的那一張就停了）。第一幀交出去之前還沒有這份清單，先用全部。
+  if (g.eye->flags & kVipleEyeFlagProj) {
+    const uint32_t np = std::min(g.eye->proj_count, kVipleEyeMaxImages);
+    for (uint32_t i = 0; i < np; i++)
+      if (g.eye->proj_image[i] == key) return true;
+    return false;
+  }
+  const uint32_t n = std::min(g.eye->sc_count, kVipleEyeMaxImages);
+  for (uint32_t i = 0; i < n; i++)
+    if (g.eye->sc_image[i] == key) return true;
+  return false;
+}
+
+const char *mp_tag_name(int t) { return t == 1 ? "左眼" : t == 2 ? "右眼" : t == 3 ? "共用" : "未知"; }
+
+void mp_tag_set(uint64_t key, Img &im, int e, const char *why) {  // e：1 左、2 右。遊戲自己複製到 XR swapchain 的那一張，以最近一次為準
+  if (im.mp_tag == e) return;
+  if (im.layers > 1) return;  // 陣列貼圖不是「某一眼的貼圖」；一次畫兩眼的陣列另外記（Img::mvs_eye）
+  if (mp_is_sc(key)) return;
+  const uint8_t old = im.mp_tag;
+  im.mp_tag = (uint8_t) e;
+  if (g_mp.tag_logs++ < 200)
+    logfmt("多 pass：影像 %llx %ux%u fmt=%d samples=%u layers=%u %s → %s（%s）", (unsigned long long) key, im.w, im.h, (int) im.format, (unsigned) im.samples, im.layers, mp_tag_name(old),
+      mp_tag_name(im.mp_tag), why);
+}
+
+void mp_evidence(uint64_t key, Img &im, int e);
+// copy／blit／resolve：來源、目的、目的層
+void mp_note_xfer(Cb *c, VkImage src, VkImage dst, const VkImageSubresourceLayers &ss, const VkImageSubresourceLayers &ds, uint32_t w, uint32_t h, const char *kind) {
+  if (mp_mode() <= 0) return;
+  auto is = g.images.find(K(src)), id = g.images.find(K(dst));
+  if (is == g.images.end() || id == g.images.end()) return;
+  const bool dsc = mp_is_sc(K(dst));
+  if (mp_logging())
+    logfmt("MP f=%llu #%u %s cb=%llx src=%llx(%ux%u f%d s%u L%u %s) layer=%u+%u -> dst=%llx(%ux%u f%d L%u %s%s) layer=%u+%u ext=%ux%u", (unsigned long long) g_mp.frame.load(), g_mp.seq++, kind,
+      (unsigned long long) K(c), (unsigned long long) K(src), is->second.w, is->second.h, (int) is->second.format, (unsigned) is->second.samples, is->second.layers, mp_tag_name(is->second.mp_tag),
+      ss.baseArrayLayer, ss.layerCount, (unsigned long long) K(dst), id->second.w, id->second.h, (int) id->second.format, id->second.layers, mp_tag_name(id->second.mp_tag), dsc ? " XR-swapchain" : "",
+      ds.baseArrayLayer, ds.layerCount, w, h);
+  mvs_note_xfer(K(src), is->second, K(dst), id->second, ss, ds, dsc);
+  if (dsc) {
+    for (uint32_t l = ds.baseArrayLayer; l < ds.baseArrayLayer + ds.layerCount && l < 2; l++) {
+      if (ds.layerCount == 1) mp_tag_set(K(src), is->second, (int) l + 1, "複製到 XR swapchain");
+      if (c) {
+        c->mp_sc = K(dst);
+        c->mp_sc_mask |= (uint8_t) (1u << l);
+      }
+    }
+  } else if (g_mp.prop && (id->second.mp_tag == 1 || id->second.mp_tag == 2) && is->second.w == id->second.w && is->second.h == id->second.h) {
+    mp_tag_set(K(src), is->second, id->second.mp_tag, "整張複製到已知眼別的貼圖");
+  } else if (std::strcmp(kind, "resolve") == 0 && is->second.layers == 1 && (id->second.mp_tag == 1 || id->second.mp_tag == 2)) {
+    mp_evidence(K(src), is->second, id->second.mp_tag);
+  }
+}
+
+// 中間貼圖（MSAA color）的眼別要等它被 resolve 到哪一眼的貼圖才知道，可是 draw 在那之前就錄了。
+// 桌球（Unity Multi Pass）有兩張 MSAA 貼圖、兩組眼睛貼圖，每一幀對調：同一張 MSAA 貼圖這一幀畫左眼、下一幀畫右眼。
+// 所以每張中間貼圖記最近兩次的結果，用它猜下一次：兩次不同＝輪流（猜上上次的）、兩次相同＝固定。
+// 每次 resolve 都拿實際結果核對；連續猜對 trust_at 次才照猜的分眼，猜錯一次就歸零、回到兩張卡都畫。
+void mp_evidence(uint64_t key, Img &im, int e) {
+  if (im.mp_pend) {
+    if (im.mp_pend == e) {
+      if (im.mp_conf < 60000) im.mp_conf++;
+    } else {
+      if (im.mp_conf >= g_mp.trust_at) {
+        g_mp.mispredicts++;
+        if (g_mp.mispredicts <= 20 || g_mp.mispredicts % 100 == 0)
+          logfmt("多 pass：猜錯眼別 影像 %llx 猜 %s 實際 %s（第 %llu 次；這張貼圖回到兩張卡都畫，連續猜對 %u 次再分）", (unsigned long long) key, mp_tag_name(im.mp_pend), mp_tag_name(e),
+            (unsigned long long) g_mp.mispredicts, g_mp.trust_at);
+      }
+      im.mp_conf = 0;
+    }
+  }
+  im.mp_pend = 0;
+  im.mp_e2 = im.mp_e1;
+  im.mp_e1 = (uint8_t) e;
+}
+int mp_predict(Img &im) {  // 回傳可以相信的眼別（1／2），還不能相信回 0
+  if (!im.mp_pend) {
+    if (!im.mp_e1 || !im.mp_e2) return 0;
+    im.mp_pend = im.mp_e1 != im.mp_e2 ? im.mp_e2 : im.mp_e1;
+    g_mp.predicts++;
+  }
+  if (im.mp_conf < g_mp.trust_at) return 0;
+  g_mp.trusted++;
+  return im.mp_pend;
+}
+
+// BeginRendering：決定這一層繪圖送哪張卡（c->mp_side：0＝只有第一張、1＝只有第二張、2＝兩張都畫）
+void mp_begin_rp(Cb *c, const VkRenderingInfo *info) {
+  if (!c) return;
+  c->mp_side = 2;
+  c->mp_draws = 0;
+  if (mp_mode() <= 0 || !info) return;
+  if (mvs_on()) mvs_rp(c, info);
+  HotLock lk(g.mu);
+  MvsAt at[12];
+  int n = 0;
+  auto add = [&](VkImageView v, bool res, bool dep, int of) {
+    if (!v || n >= 12) return -1;
+    auto vt = g.views.find(K(v));
+    if (vt == g.views.end()) return -1;
+    auto im = g.images.find(K(vt->second.image));
+    if (im == g.images.end()) return -1;
+    at[n] = {K(vt->second.image), &im->second, res, dep, vt->second.base, vt->second.n, of};
+    return n++;
+  };
+  int ncol = 0;
+  for (uint32_t i = 0; info->pColorAttachments && i < info->colorAttachmentCount; i++) {
+    const auto &a = info->pColorAttachments[i];
+    if (!a.imageView) continue;
+    ncol++;
+    int k = add(a.imageView, false, false, -1);
+    if (a.resolveMode != VK_RESOLVE_MODE_NONE) add(a.resolveImageView, true, false, k);
+  }
+  for (auto *a : {info->pDepthAttachment, info->pStencilAttachment}) {
+    if (!a || !a->imageView) continue;
+    bool dup = false;
+    if (auto vt = g.views.find(K(a->imageView)); vt != g.views.end())
+      for (int i = 0; i < n; i++) dup = dup || at[i].key == K(vt->second.image);
+    if (!dup) add(a->imageView, false, true, -1);
+  }
+  // 一次畫兩眼：這一層是不是兩眼一起畫進眼睛陣列（mvs_split）；直接以 XR swapchain 為目標的繪圖也是一幀的結尾
+  mvs_rp_decide(c, info, at, n);
+  if (g_mp.mode > 0)
+    for (int i = 0; i < n; i++)
+      if (!at[i].depth && at[i].im->layers == 2 && mp_is_sc(at[i].key)) {
+        c->mp_sc = at[i].key;
+        c->mp_sc_mask |= (uint8_t) ((at[i].base == 0 && at[i].n >= 2) ? 3 : (at[i].n == 1 && at[i].base < 2 ? (1u << at[i].base) : 0));
+      }
+  // (a) 目標或 resolve 目標是已知眼別的貼圖（遊戲複製到 XR swapchain 的那幾張），或直接畫進 XR swapchain／眼睛陣列的某一層
+  int tag = 0;
+  bool conflict = false, layer_tag = false;
+  for (int i = 0; i < n; i++) {
+    if (at[i].depth) continue;
+    int t = at[i].im->layers > 1 ? 0 : at[i].im->mp_tag;
+    if (t == 0 && at[i].n == 1 && at[i].base < 2 && at[i].im->layers == 2 && (mp_is_sc(at[i].key) || at[i].im->mvs_eye == 1)) t = (int) at[i].base + 1, layer_tag = true;
+    if (t != 1 && t != 2) continue;
+    if (at[i].resolve && at[i].of >= 0 && at[at[i].of].im->layers == 1) mp_evidence(at[at[i].of].key, *at[at[i].of].im, t);  // (b) 這張中間貼圖這一次是哪一眼
+    if (!tag) tag = t;
+    else if (tag != t) conflict = true;
+  }
+  if (conflict) tag = 0;
+  // (c) 都不是：看 color 是不是「之後會被 resolve 到某一眼」的中間貼圖，用它的紀錄猜
+  if (!tag && !conflict) {
+    for (int i = 0; i < n; i++) {
+      if (at[i].depth || at[i].resolve || at[i].im->layers > 1 || mp_is_sc(at[i].key)) continue;
+      int p = mp_predict(*at[i].im);
+      if (!p) continue;
+      if (!tag) tag = p;
+      else if (tag != p) conflict = true;
+    }
+    if (conflict) tag = 0;
+  }
+  if (g_mp.mode == 1 && tag) {
+    int side = tag - 1;
+    if ((g_mp.verify == 1 && tag == 2) || (g_mp.verify == 2 && tag == 1)) side = 2;  // 核對：這張卡另一眼也畫
+    c->mp_side = (int8_t) side;
+    c->rp_eye = side != 2;  // occlusion query 在只有第二張卡畫的時候要在第二張卡上算
+  }
+  c->mp_tag = (int8_t) tag;
+  if (layer_tag && tag) g_mvs.s[tag == 1 ? 4 : 5].fetch_add(1, std::memory_order_relaxed);
+  if (mp_logging()) {
+    char b[700];
+    int o = snprintf(b, sizeof b, "MP f=%llu #%u RP cb=%llx area=%ux%u layers=%u viewMask=%x flags=%x eye=%s side=%d", (unsigned long long) g_mp.frame.load(), g_mp.seq++, (unsigned long long) K(c), info->renderArea.extent.width,
+      info->renderArea.extent.height, info->layerCount, (unsigned) info->viewMask, (unsigned) info->flags, c->mvs_split ? "兩眼(分)" : mp_tag_name(tag), (int) c->mp_side);
+    for (int i = 0; i < n && o < (int) sizeof b - 110; i++)
+      o += snprintf(b + o, sizeof b - o, " %s=%llx(%ux%u f%d s%u L%u@%u %s%s%s e=%u%u p=%u c=%u)", at[i].depth ? "depth" : (at[i].resolve ? "res" : "col"), (unsigned long long) at[i].key, at[i].im->w, at[i].im->h,
+        (int) at[i].im->format, (unsigned) at[i].im->samples, at[i].im->layers, at[i].base, mp_tag_name(at[i].im->mp_tag), mp_is_sc(at[i].key) ? " XR" : "", at[i].im->mvs_eye == 1 ? " 眼陣列" : (at[i].im->mvs_eye == 2 ? " 不可分" : ""), at[i].im->mp_e1, at[i].im->mp_e2, at[i].im->mp_pend,
+        at[i].im->mp_conf);
+    logf(b);
+  }
+}
+
+void mp_end_rp(Cb *c) {
+  if (!c || g_mp.mode <= 0) return;
+  if (mp_logging()) logfmt("MP f=%llu #%u RPEND cb=%llx draws=%u side=%d", (unsigned long long) g_mp.frame.load(), g_mp.seq++, (unsigned long long) K(c), c->mp_draws, (int) c->mp_side);
+  if (c->mp_draws) g_mp.n_eye[c->mp_tag == 1 ? 0 : c->mp_tag == 2 ? 1 : 2] += c->mp_draws;
+  c->mp_side = 2;
+  c->mp_tag = 0;
+  c->mvs_split = c->mvs_tgt = false;
+  c->mvs_vma = c->mvs_vmb = 0;
+}
+
+// ---------------------------------------------------------------- 擷取
+
+void mp_record_eye(bool on_b, VkCommandBuffer cb, VkImage src, uint32_t layer, VkImageLayout src_layout, uint32_t w, uint32_t h, VkImage dst, VkImageLayout dst_old, bool raw_copy) {
+  Disp &d = own_disp(on_b);
+  if (!d.cmd_barrier) return;
+  VkImageLayout sl = src_layout == VK_IMAGE_LAYOUT_UNDEFINED || src_layout == VK_IMAGE_LAYOUT_PREINITIALIZED ? VK_IMAGE_LAYOUT_GENERAL : src_layout;
+  auto barrier = [&](VkImage img, uint32_t lyr, VkImageLayout o, VkImageLayout nw, VkAccessFlags sa, VkAccessFlags da) {
+    VkImageMemoryBarrier b {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+    b.srcAccessMask = sa;
+    b.dstAccessMask = da;
+    b.oldLayout = o;
+    b.newLayout = nw;
+    b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    b.image = img;
+    b.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, lyr, 1};
+    d.cmd_barrier(cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, nullptr, 0, nullptr, 1, &b);
+  };
+  barrier(src, layer, sl, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT);
+  barrier(dst, 0, dst_old == VK_IMAGE_LAYOUT_UNDEFINED ? VK_IMAGE_LAYOUT_UNDEFINED : VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_ACCESS_MEMORY_READ_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
+  if (raw_copy && d.cmd_copy_img) {
+    // 同樣是 32 位元、通道順序相同（UNORM／SRGB）：位元原樣搬，擷取環裡是 sRGB 編碼過的值
+    VkImageCopy cp {};
+    cp.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, layer, 1};
+    cp.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    cp.extent = {w, h, 1};
+    d.cmd_copy_img(cb, src, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &cp);
+  } else if (d.cmd_blit) {
+    VkImageBlit bl {};
+    bl.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, layer, 1};
+    bl.srcOffsets[1] = {(int32_t) w, (int32_t) h, 1};
+    bl.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    bl.dstOffsets[1] = {(int32_t) w, (int32_t) h, 1};
+    d.cmd_blit(cb, src, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &bl, VK_FILTER_NEAREST);
+  }
+  barrier(dst, 0, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_MEMORY_READ_BIT);
+  barrier(src, layer, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, sl, VK_ACCESS_TRANSFER_READ_BIT, VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT);
+}
+
+// 連線斷了：等還在路上的拷貝做完，關掉 socket、放掉所有槽、換一個 epoch，之後定時重連
+void mp_cap_reset(std::unique_lock<DevMu> &lk) {
+  s1b_cap_drain(&lk);
+  if (g.cap_sock >= 0) close(g.cap_sock);
+  if (g.cap_sock2 >= 0) close(g.cap_sock2);
+  g.cap_sock = g.cap_sock2 = -1;
+  g.cap_ready = false;
+  for (int k = 0; k < 3; k++) g.slot_state[k] = 0, g.ack_mask[k] = 0;
+  for (auto &c : g.capq) c.live = false, c.skip = true;
+  g.cap_epoch++;
+  g_mp.cap_broken.store(false);
+  g_mp.disconnects++;
+  g_mp.reconnect_at = now_ns() + 500000000ull;
+  logfmt("多 pass：擷取連線中斷（第 %llu 次），之後每 0.5 秒重連一次；下一個 epoch=%u", (unsigned long long) g_mp.disconnects, g.cap_epoch);
+}
+
+int mp_connect_once() {
+  const char *xdg = getenv("XDG_RUNTIME_DIR");
+  sockaddr_un addr {};
+  addr.sun_family = AF_UNIX;
+  snprintf(addr.sun_path, sizeof addr.sun_path, "%s/viple-vr/%s", xdg ? xdg : "/tmp", viple_xr::kSocketName);
+  int fd = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
+  if (fd >= 0 && connect(fd, (sockaddr *) &addr, sizeof addr) == 0) return fd;
+  if (fd >= 0) close(fd);
+  return -1;
+}
+
+void mp_ensure_ring(uint32_t w, uint32_t h, VkFormat fmt) {
+  if (g.cap_failed || !g.dev_b || w == 0 || h == 0) return;
+  if (!g_mp.ring_made) {
+    for (int e = 0; e < 2; e++)
+      for (int s = 0; s < 3; s++) {
+        g.cap_layout[e][s] = VK_IMAGE_LAYOUT_UNDEFINED;
+        if (!make_export_image(e == 1, w, h, fmt, &g.cap_img[e][s], &g.cap_mem[e][s], &g.cap_size[e][s])) {
+          g.cap_failed = true;
+          logf("多 pass：建擷取環失敗");
+          return;
+        }
+      }
+    g.cap_w = w, g.cap_h = h, g.cap_fmt = fmt;
+    g_mp.ring_made = true;
+    logfmt("多 pass：擷取環 %ux%u fmt=%d，兩張卡各 3 張", w, h, (int) fmt);
+  }
+  if (g.cap_w != w || g.cap_h != h || g.cap_fmt != fmt) {
+    if (!g_mp.size_warned) logfmt("多 pass：XR swapchain 變成 %ux%u fmt=%d，和擷取環 %ux%u 不同，停止擷取（要重開遊戲）", w, h, (int) fmt, g.cap_w, g.cap_h);
+    g_mp.size_warned = true;
+    g.cap_ready = false;
+    return;
+  }
+  if (g.cap_ready) return;
+  const uint64_t now = now_ns();
+  if (now < g_mp.reconnect_at) return;
+  g_mp.reconnect_at = now + 500000000ull;
+  if (g.cap_sock < 0) g.cap_sock = mp_connect_once();
+  if (g.cap_sock >= 0 && g.cap_sock2 < 0) g.cap_sock2 = mp_connect_once();
+  if (g.cap_sock < 0 || g.cap_sock2 < 0 || !send_init_x2()) {
+    if (g.cap_sock >= 0) close(g.cap_sock);
+    if (g.cap_sock2 >= 0) close(g.cap_sock2);
+    g.cap_sock = g.cap_sock2 = -1;
+    if (g_mp.connect_fails++ % 20 == 0) logfmt("多 pass：連不上 %s（第 %llu 次），繼續重試", viple_xr::kSocketName, (unsigned long long) g_mp.connect_fails);
+    return;
+  }
+  for (int e = 0; e < 2; e++)
+    for (int s = 0; s < 3; s++) g.cap_layout[e][s] = VK_IMAGE_LAYOUT_UNDEFINED;
+  g.cap_ready = true;
+  g_mp.connects++;
+  logfmt("多 pass：兩條 VXR1 連線已連上（第 %llu 次，epoch=%u；左＝第一張卡、右＝第二張卡）", (unsigned long long) g_mp.connects, g.cap_epoch);
+}
+
+void mp_stats_tick() {
+  const uint64_t now = now_ns();
+  if (!g_mp.stat_ns) g_mp.stat_ns = now;
+  if (now - g_mp.stat_ns < 5000000000ull) return;
+  const uint64_t f = g_mp.frame.load(), df = f - g_mp.stat_frame;
+  const double secs = (now - g_mp.stat_ns) / 1e9, d = df ? (double) df : 1.0;
+  logfmt("MP-STAT %.1fs frames=%llu fps=%.1f draws/frame 左眼=%.0f 右眼=%.0f 其他=%.0f 猜=%llu 採用=%llu 猜錯=%llu | 送卡 A=%.0f B=%.0f both=%.0f cap sent=%llu drops=%llu busy=%llu full=%llu connects=%llu disconnects=%llu b_lag_max=%llu", secs, (unsigned long long) df, df / secs,
+    (g_mp.n_eye[0] - g_mp.s_eye[0]) / d, (g_mp.n_eye[1] - g_mp.s_eye[1]) / d, (g_mp.n_eye[2] - g_mp.s_eye[2]) / d, (unsigned long long) g_mp.predicts, (unsigned long long) g_mp.trusted,
+    (unsigned long long) g_mp.mispredicts, (g_mp.n_side[0] - g_mp.s_side[0]) / d, (g_mp.n_side[1] - g_mp.s_side[1]) / d, (g_mp.n_side[2] - g_mp.s_side[2]) / d, (unsigned long long) g.cap_sent, (unsigned long long) g.cap_drops,
+    (unsigned long long) g.cap_drop_busy, (unsigned long long) g.cap_drop_full, (unsigned long long) g_mp.connects, (unsigned long long) g_mp.disconnects, (unsigned long long) g.s1b_lag_max);
+  for (int i = 0; i < 3; i++) g_mp.s_side[i] = g_mp.n_side[i], g_mp.s_eye[i] = g_mp.n_eye[i];
+  mvs_split_stats((double) df);
+  vs_stats();
+  g_mp.stat_ns = now;
+  g_mp.stat_frame = f;
+}
+
+// 核對用：把「兩眼都畫的那張卡」上的另一眼讀回來存檔（和另一張卡擷取環裡的同一眼比，應該逐像素相同）
+void mp_dump_ref(VkQueue queue, uint64_t tick, const Img &im, uint64_t sc, VkImageLayout lay) {
+  const bool on_b = g_mp.verify == 2;
+  const uint32_t layer = on_b ? 0 : 1;
+  const VkDeviceSize bytes = (VkDeviceSize) im.w * im.h * 4;
+  if (!split_ensure_pool(on_b) || !split_ensure_buf(on_b, bytes)) return;
+  Disp &d = own_disp(on_b);
+  VkDevice dev = on_b ? g.dev_b : devA();
+  VkCommandBuffer cb = on_b ? g.split_cb_b : g.split_cb_a;
+  VkFence fen = on_b ? g.split_fence_b : g.split_fence_a;
+  VkBuffer buf = on_b ? g.split_buf_b : g.split_buf_a;
+  void *ptr = on_b ? g.split_ptr_b : g.split_ptr_a;
+  VkImage src = on_b ? im.b : as_h<VkImage>(sc);
+  if (d.reset_fences) d.reset_fences(dev, 1, &fen);
+  if (d.reset_cb) d.reset_cb(cb, 0);
+  VkCommandBufferBeginInfo bi {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+  bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+  if (d.begin_cb(cb, &bi) != VK_SUCCESS) return;
+  VkImageLayout sl = lay == VK_IMAGE_LAYOUT_UNDEFINED ? VK_IMAGE_LAYOUT_GENERAL : lay;
+  VkImageMemoryBarrier b {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+  b.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
+  b.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+  b.oldLayout = sl;
+  b.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+  b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+  b.image = src;
+  b.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, layer, 1};
+  d.cmd_barrier(cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, nullptr, 0, nullptr, 1, &b);
+  VkBufferImageCopy reg {};
+  reg.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, layer, 1};
+  reg.imageExtent = {im.w, im.h, 1};
+  if (d.cmd_i2b) d.cmd_i2b(cb, src, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, buf, 1, &reg);
+  std::swap(b.oldLayout, b.newLayout);
+  b.srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+  b.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
+  d.cmd_barrier(cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, nullptr, 0, nullptr, 1, &b);
+  d.end_cb(cb);
+  if (s1_submit_one(on_b, on_b ? s1b_queue_b(queue) : queue, cb, fen) != VK_SUCCESS) return;
+  if (d.wait_fences(dev, 1, &fen, VK_TRUE, split_wait_ns()) != VK_SUCCESS) return;
+  char path[512];
+  snprintf(path, sizeof path, "%s/t%06llu_ref.raw", g.s1_dump_dir.c_str(), (unsigned long long) tick);
+  log_push(2, path, std::string((const char *) ptr, (size_t) bytes));
+  logfmt("多 pass 核對：tick=%llu 存了第 %d 張卡畫的第 %u 層（%ux%u）", (unsigned long long) tick, on_b ? 2 : 1, layer, im.w, im.h);
+}
+
+// 兩眼都複製進 XR swapchain 的那一筆提交之後：兩張卡各自把自己那一眼拷進擷取環
+void mp_present(std::unique_lock<DevMu> &lk, VkQueue queue, uint64_t sc) {
+  g_mp.frame.fetch_add(1);
+  mp_stats_tick();
+  if (g_mp.mode != 1 || !g.out_local || !g.dev_b || g.b_failed || g.split_off) return;
+  s1b_backpressure(lk);
+  if (g_mp.cap_broken.load()) mp_cap_reset(lk);
+  auto is = g.images.find(sc);
+  if (is == g.images.end() || !is->second.b || is->second.layers < 2) {
+    miss("多 pass 擷取找不到 XR swapchain 的影子");
+    return;
+  }
+  Img im = is->second;
+  if (g_mvs.eyedump_n) mvs_eyedump(queue, im, sc, im.sub_layout != VK_IMAGE_LAYOUT_UNDEFINED ? im.sub_layout : im.layout);
+  const bool bgra = im.format == VK_FORMAT_B8G8R8A8_UNORM || im.format == VK_FORMAT_B8G8R8A8_SRGB;
+  const bool rgba = im.format == VK_FORMAT_R8G8B8A8_UNORM || im.format == VK_FORMAT_R8G8B8A8_SRGB;
+  const VkFormat ring_fmt = bgra ? VK_FORMAT_B8G8R8A8_UNORM : VK_FORMAT_R8G8B8A8_UNORM;
+  mp_ensure_ring(im.w, im.h, ring_fmt);
+  if (!g.cap_ready) return;
+  drain_acks();
+  if (g_mp.cap_broken.load()) return;
+  {
+    static uint64_t lim = 0;
+    if (!lim) {
+      const char *e = getenv("VIPLE_MIRROR_CAP_WAIT_MS");
+      lim = (uint64_t) ((e && e[0]) ? atoi(e) : 30) * 1000000ull;
+      if (!lim) lim = 1;
+    }
+    uint64_t tw0 = now_ns();
+    for (;;) {
+      bool any = false;
+      for (int k = 0; k < 3; k++)
+        if (g.slot_state[k] == 0) any = true;
+      if (any || now_ns() - tw0 >= lim || g_mp.cap_broken.load()) break;
+      lk.unlock();
+      usleep(200);
+      lk.lock();
+      drain_acks();
+    }
+  }
+  map_eye();
+  uint64_t tick = (g.eye && g.eye->frame_tick) ? g.eye->frame_tick : g.present_calls;
+  if (tick == g_mp.last_tick) return;  // 同一幀又複製了一次
+  g_mp.last_tick = tick;
+  State::CapFrame *cf = s1b_cap_claim(tick);
+  if (!cf) {
+    static uint64_t nomiss = 0;
+    if (nomiss++ < 3 || nomiss % 720 == 0) {
+      cap_heartbeat("多 pass 佔不到槽");
+      std::lock_guard ck(g.s1b_cmu);
+      logfmt("多 pass 佔不到槽：等 fence 的工作 左=%zu 右=%zu 執行中 左=%d 右=%d 執行緒=%d", g.s1b_cjobs[0].size(), g.s1b_cjobs[1].size(), (int) g.s1b_cbusy[0], (int) g.s1b_cbusy[1], (int) g.s1b_calive);
+    }
+  }
+  if (!cf || cf->skip) return;
+  uint32_t s = cf->slot;
+  if (!s1b_cap_res(0, s) || !s1b_cap_res(1, s)) {
+    logf("多 pass：擷取的 command buffer／fence 建立失敗");
+    return;
+  }
+  if (!g.s1b_cthr) {
+    g.s1b_cthr = true;
+    g.s1b_cquit = false;
+    g.s1b_calive = 2;
+    for (int e = 0; e < 2; e++) {
+      std::thread([st = t_dev, e] {
+        t_dev = st;
+        s1b_cap_worker(e);
+        std::lock_guard ck(g.s1b_cmu);
+        g.s1b_calive--;
+        g.s1b_ccv.notify_all();
+      }).detach();
+    }
+  }
+  const VkImageLayout lay = im.sub_layout != VK_IMAGE_LAYOUT_UNDEFINED ? im.sub_layout : im.layout;
+  if (g_mp.caps < 3) logfmt("多 pass：擷取 tick=%llu swapchain=%llx %ux%u fmt=%d layout=%d → 環 fmt=%d（%s）", (unsigned long long) tick, (unsigned long long) sc, im.w, im.h, (int) im.format, (int) lay, (int) ring_fmt,
+    (bgra || rgba) ? "原樣複製" : "blit");
+  for (int e = 0; e < 2; e++) {
+    bool on_b = e == 1;
+    Disp &d = own_disp(on_b);
+    VkDevice dev = on_b ? g.dev_b : devA();
+    VkFence fen = g.s1b_capfen[e][s];
+    VkCommandBuffer cb = g.s1b_capcb[e][s];
+    if (d.reset_fences) d.reset_fences(dev, 1, &fen);
+    if (d.reset_cb) d.reset_cb(cb, 0);
+    VkCommandBufferBeginInfo bi {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+    bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    if (VkResult rb = d.begin_cb(cb, &bi); rb != VK_SUCCESS) {
+      logfmt("多 pass：擷取的 command buffer begin 失敗 eye=%d slot=%u %d", e, s, (int) rb);
+      return;
+    }
+    mp_record_eye(on_b, cb, on_b ? im.b : as_h<VkImage>(sc), (uint32_t) e, lay, im.w, im.h, g.cap_img[e][s], g.cap_layout[e][s], bgra || rgba);
+    g.cap_layout[e][s] = VK_IMAGE_LAYOUT_GENERAL;
+    if (VkResult re = d.end_cb(cb); re != VK_SUCCESS) {
+      logfmt("多 pass：擷取的 command buffer end 失敗 eye=%d slot=%u %d", e, s, (int) re);
+      return;
+    }
+    VkResult r = s1_submit_one(on_b, on_b ? s1b_queue_b(queue) : queue, cb, fen);
+    if (r != VK_SUCCESS) {
+      logfmt("多 pass：擷取提交失敗 eye=%d %d", e, (int) r);
+      g.slot_state[s] = 0;
+      cf->skip = true;
+      cf->live = false;
+      note_cap_drop(tick);
+      return;
+    }
+  }
+  cf->left_copied = cf->right_copied = true;
+  g_mp.caps++;
+  if (g_mp.verify) {
+    s1_parse_dump();
+    for (uint64_t dt : g.s1_dump_ticks)
+      if (dt == tick) mp_dump_ref(queue, tick, im, sc, lay);
+  }
+  {
+    std::lock_guard ck(g.s1b_cmu);
+    g.s1b_cjobs[0].push_back({tick, s, g.s1b_capfen[0][s]});
+    g.s1b_cjobs[1].push_back({tick, s, g.s1b_capfen[1][s]});
+  }
+  g.s1b_ccv.notify_all();
+}
