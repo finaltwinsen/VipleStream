@@ -1081,6 +1081,24 @@ namespace stream {
   int abr_forget_enet_rtt(session_t *session, bool takeover = false);
 
   /**
+   * §CTRL-HOST-GONE（2026-12-06）：多連線場次的控制連線在這端「不在／回來了」。設著的期間 hub 回的每個 PONG 附
+   * VIPLE_VR_LINK_PONG_F_CTRL_GONE，client 看到持續 1 秒就重連控制連線（host 出口長時間阻塞解除後，client 的 ENet 被
+   * 出口佇列裡遲到的舊 ACK 撐著、自己 19～23 秒才發現——2.0.446 實測）。只在控制執行緒呼叫；沒有多連線的場次不做事。
+   */
+  static void set_ctrl_gone(session_t *session, bool gone) {
+    if (!session->vrLinks || session->vrLinks->ctrl_gone() == gone) {
+      return;
+    }
+    session->vrLinks->set_ctrl_gone(gone);
+    if (gone) {
+      BOOST_LOG(info) << "[VIPLE-CTRL-GONE] control connection is gone on this side - PONGs now ask the client to reconnect it";
+    }
+    else {
+      BOOST_LOG(info) << "[VIPLE-CTRL-GONE] control connection is back - PONGs no longer carry the flag";
+    }
+  }
+
+  /**
    * First part of cipher must be struct of type control_encrypted_t
    *
    * returns empty string_view on failure
@@ -1341,10 +1359,12 @@ namespace stream {
             call(type, session, payload, false);
           }
           session->ctrlLossGrace.reset();  // §CTRL-PING-GRACE：控制連線有東西進來
+          set_ctrl_gone(session, false);  // §CTRL-HOST-GONE
           break;
         case ENET_EVENT_TYPE_CONNECT:
           BOOST_LOG(info) << "CLIENT CONNECTED"sv;
           session->ctrlLossGrace.reset();  // §CTRL-PING-GRACE：client 重連成功
+          set_ctrl_gone(session, false);  // §CTRL-HOST-GONE
           break;
         case ENET_EVENT_TYPE_DISCONNECT:
           BOOST_LOG(info) << "CLIENT DISCONNECTED"sv;
@@ -1373,6 +1393,7 @@ namespace stream {
               }
               enet_peer_reset(session->control.peer);
               session->control.peer = nullptr;
+              set_ctrl_gone(session, true);  // §CTRL-HOST-GONE：PONG 告訴 client 這端的控制連線已經不在
               abr_forget_enet_rtt(session);  // §ABR-RTT-STALE
               session->pingTimeout = now_dc + (keep == ::bcast_guard::ctrl_keep_e::links ? std::chrono::milliseconds {5000} : ::bcast_guard::k_ctrl_ping_grace_step);
               break;
@@ -1402,6 +1423,7 @@ namespace stream {
               }
               enet_peer_reset(session->control.peer);
               session->control.peer = nullptr;
+              set_ctrl_gone(session, true);  // §CTRL-HOST-GONE：PONG 告訴 client 這端的控制連線已經不在
               abr_forget_enet_rtt(session);  // §ABR-RTT-STALE
               BOOST_LOG(info) << "[VIPLE-MPQUIC] §Q-ENET-RECONNECT: cleared stale "
                   << "control.peer — ready for client ENet reconnect";
@@ -6134,6 +6156,9 @@ namespace stream {
             const bool was_started = session->ctrlLossGrace.started();
             const long long grace_ms = session->ctrlLossGrace.elapsed_ms(now);
             const auto keep = session->ctrlLossGrace.step(links_alive, pings, now);
+            if (keep != ::bcast_guard::ctrl_keep_e::stop) {
+              set_ctrl_gone(session, true);  // §CTRL-HOST-GONE：ping 逾時（peer 可能還掛著）：一樣請 client 重連，§CTRL-TAKEOVER 接手
+            }
             if (keep == ::bcast_guard::ctrl_keep_e::links) {
               session->pingTimeout = now + std::chrono::seconds(5);
               BOOST_LOG(info) << "[VIPLE-VR-LINK] control ping timeout suppressed - a link is still alive, extending 5 s";

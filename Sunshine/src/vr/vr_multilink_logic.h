@@ -919,4 +919,27 @@ namespace vr::multilink {
     }
     return tlv;
   }
+
+  /// §CTRL-HOST-GONE：PONG 最長的大小（標頭＋選用本體）
+  inline constexpr size_t kPongMaxLen = sizeof(VIPLE_VR_LINK_HDR) + sizeof(VIPLE_VR_LINK_PONG);
+
+  /**
+   * @brief §CTRL-HOST-GONE（2026-12-06）：組 PONG。ping_hdr 是收到的 PING 標頭（seq／arg 原樣帶回）。
+   *        ctrl_gone＝這個場次的控制連線（ENet）在 server 端已經不在：附 4 B 本體、flags＝VIPLE_VR_LINK_PONG_F_CTRL_GONE（共 16 B）。
+   *        否則只有 12 B 標頭，和舊版逐位元相同。
+   * @return 要送出的長度
+   */
+  inline size_t build_pong(const VIPLE_VR_LINK_HDR &ping_hdr, bool ctrl_gone, std::array<uint8_t, kPongMaxLen> &out) {
+    VIPLE_VR_LINK_HDR pong = ping_hdr;
+    pong.type = VIPLE_VR_LINK_T_PONG;
+    out.fill(0);
+    std::memcpy(out.data(), &pong, sizeof(pong));
+    if (!ctrl_gone) {
+      return sizeof(pong);
+    }
+    VIPLE_VR_LINK_PONG body {};
+    body.flags = VIPLE_VR_LINK_PONG_F_CTRL_GONE;
+    std::memcpy(out.data() + sizeof(pong), &body, sizeof(body));
+    return kPongMaxLen;
+  }
 }  // namespace vr::multilink

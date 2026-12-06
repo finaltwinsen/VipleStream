@@ -2882,6 +2882,8 @@ static void controlReceiveThreadFunc(void* context) {
     uint64_t ctrlStaleCheckMs = 0;  // §CTRL-STALE-ENET：上一次檢查
     uint64_t ctrlStaleLastMs = 0;   // §CTRL-STALE-ENET：上一次因此重連（0＝還沒有）
     uint64_t ctrlLagSinceMs = 0;    // §CTRL-LAG-ENET：連線正常而 ENet RTT 膨脹開始的時刻（0＝沒有）
+    uint64_t ctrlGoneCheckMs = 0;   // §CTRL-HOST-GONE：上一次檢查
+    uint64_t ctrlGoneLastMs = 0;    // §CTRL-HOST-GONE：上一次因此重連（0＝還沒有）
     // §CTRL-LINK-LOCAL：控制連線實際綁的本機位址（重連時指定了另一張網卡之後才有值；沒有值＝OS 路由選的那一張）
     struct sockaddr_storage ctrlLocal;
     bool ctrlLocalValid = false;
@@ -3033,6 +3035,27 @@ enet_main_loop:
                 Limelog("[VIPLE-VR-LINK] control route: lost %s (no route, or no answer on its link); reconnecting the control connection now (%s is up)\n",
                         fromStr, toStr);
                 ctrlRouteFails = 0;
+                enetReconnectPending = 1;
+                goto enet_reconnect_wait;
+            }
+        }
+        // §CTRL-HOST-GONE（2026-12-06）：host 在 PONG 說它那端的控制連線已經不在（peer 已清掉、或 ping 逾時被連線撐著），
+        // 任一條連線連續 1 秒都這麼說（只算往返 < 1 s 的 PONG：出口阻塞還沒解除時不動）＝馬上重連，host 的 §CTRL-TAKEOVER
+        // 或一般的 connect data 比對讓新連線接上。不看 ENet 自己的 RTT／ACK：那兩個會被 host 出口佇列裡遲到的舊封包刷新
+        //（2.0.446 實測 §CTRL-LAG-ACK 從沒觸發、重連花 19～23 秒）。每 250 ms 看一次，兩次之間至少 5 秒。舊 host 不帶旗標，永遠不成立
+        if (err == 0 && !disconnectPending && !ConnectionInterrupted && vrmlLinkCount() > 0 &&
+                PltGetMillis() - ctrlGoneCheckMs >= 250) {
+            const bool mlSession = (VrFlags & VIPLE_VR_SF_ENABLED) != 0 || StreamConfig.flatMultilink != 0;
+            const int goneMs = vrmlCtrlGoneMs();
+            ctrlGoneCheckMs = PltGetMillis();
+            if (sgCtrlHostGone(mlSession, goneMs, ctrlGoneCheckMs, ctrlGoneLastMs)) {
+                Limelog("[VIPLE-CTRL-GONE] host says the control connection is gone on its side (for %d ms; ENet RTT %u ms) - "
+                        "reconnecting the control connection now\n",
+                        goneMs, enetRttValid ? (unsigned int)enetRttSnap : 0u);
+                ctrlGoneLastMs = ctrlGoneCheckMs;
+                ctrlStaleLastMs = ctrlGoneCheckMs;  // 下面兩條規則不要緊接著再重連一次
+                ctrlLagSinceMs = 0;
+                vrmlCtrlGoneReset();
                 enetReconnectPending = 1;
                 goto enet_reconnect_wait;
             }
@@ -3895,6 +3918,8 @@ enet_reconnect_wait:
                                 currentEnetSequenceNumber);
                         memcpy(&enetPeerAddr, &reconnTarget, sizeof(enetPeerAddr));  // §VR-CTRL-ROUTE
                         ctrlRouteFails = 0;
+                        // §CTRL-HOST-GONE：重連之前送出的 PING 換回來的 PONG（可能還帶著旗標）不再算數
+                        vrmlCtrlGoneReset();
                         // §REVIEW-1119：重連前累計的「原本那張已經通了多久」不能帶過重連。
                         // 回到主迴圈時 ctrlRouteCheckMs 還是舊的，15 秒條件會立刻成立，剛建好的連線馬上又被拆掉。
                         ctrlPrimaryGoodSinceMs = 0;

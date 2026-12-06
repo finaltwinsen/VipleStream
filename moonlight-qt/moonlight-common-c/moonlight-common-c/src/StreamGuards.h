@@ -3,6 +3,7 @@
 //
 //   §CTRL-ALIVE-VIDEO     多連線的存活判斷加計「最近收到影像封包」（§CTRL-LINKS-STALE：PONG 斷太久就不算）
 //   §CTRL-STALE-ENET      控制連線只靠遲到的舊 ACK 撐著：主動重連
+//   §CTRL-HOST-GONE       host 在 PONG 說控制連線已經不在：主動重連
 //   §RTT-LINK-MIN         2D 復原用的 RTT 取 ENet 與多連線 PONG 較小者
 //   §CTRL-RECONNECT-DROP  控制連線重連期間，送不出去的 IDR／RFI／LTR ACK 丟掉，不結束整場
 //   §FIRST-FRAME-STALL    第一張完整畫面之前影像就停住：逾時結束
@@ -89,6 +90,68 @@ static inline bool sgCtrlEnetLagging(bool multilinkSession, bool quicAlive, int 
            enetRttValid &&
            (enetRttMs >= SG_CTRL_STALE_ENET_RTT_MS ||
             (enetAckQuietMs >= 0 && (uint32_t)enetAckQuietMs >= SG_CTRL_LAG_ACK_QUIET_MS));
+}
+
+// §CTRL-HOST-GONE（2026-12-06，2.0.446 實機）：host 出口長時間阻塞解除後，host 早就丟掉控制連線，client 的 ENet 卻被
+// 出口佇列裡遲到的舊封包一直刷新 lastReceiveTime 與 RTT（§CTRL-LAG-ACK 實測「last ACK 0～31 ms ago」從沒觸發），
+// 控制連線 19～23 秒才重連。改看 host 明講的：新 host 在控制連線不在時，每個 PONG 附 VIPLE_VR_LINK_PONG_F_CTRL_GONE。
+// 只算往返 < SG_CTRL_GONE_PONG_RTT_MS 的 PONG（排在出口佇列裡的舊 PONG 往返是好幾秒——阻塞還沒解除時不動，
+// 免得重連在阻塞中失敗、退避把恢復拖得更久）；任一條連線從第一個這樣的 PONG 起連續 SG_CTRL_GONE_HOLD_MS 都帶旗標
+// （最近 SG_CTRL_GONE_FRESH_MS 內還收得到）就重連，兩次之間至少 SG_CTRL_GONE_MIN_GAP_MS。
+// 收到沒帶旗標的 PONG 就歸零；控制連線重連後，重連之前送出的 PING 換回來的 PONG 一律不看（PONG 帶回 client 的送出時刻）。
+// 舊 host 從不帶旗標：這條規則永遠不成立，其餘行為不變。
+#define SG_CTRL_GONE_HOLD_MS      1000u
+#define SG_CTRL_GONE_PONG_RTT_MS  1000u
+#define SG_CTRL_GONE_FRESH_MS     750u
+#define SG_CTRL_GONE_MIN_GAP_MS   5000u
+
+typedef struct {
+    uint64_t sinceMs;  // 這一串帶旗標的 PONG 第一個收到的時刻（0＝沒有）
+    uint64_t lastMs;   // 最近一個帶旗標的 PONG 收到的時刻
+} SG_CTRL_GONE;
+
+static inline void sgCtrlGoneReset(SG_CTRL_GONE* s) {
+    s->sinceMs = 0;
+    s->lastMs = 0;
+}
+
+// PING 的送出時刻（client 微秒時戳的低 32 位元，PONG 原樣帶回）是不是在 epochUs 當下或之後。差值以有號 32 位元看（±35 分鐘內有效）
+static inline bool sgUs32AtOrAfter(uint32_t sentUs, uint32_t epochUs) {
+    return (int32_t)(sentUs - epochUs) >= 0;
+}
+
+// 收到一個 PONG。flagged：帶 CTRL_GONE；rttUs：這個 PONG 量到的往返；beforeEpoch：它回的是控制連線重連之前送出的 PING
+static inline void sgCtrlGoneOnPong(SG_CTRL_GONE* s, bool flagged, uint32_t rttUs, bool beforeEpoch, uint64_t nowMs) {
+    if (beforeEpoch) {
+        return;
+    }
+    if (!flagged) {
+        sgCtrlGoneReset(s);
+        return;
+    }
+    if (rttUs >= SG_CTRL_GONE_PONG_RTT_MS * 1000u) {
+        return;  // 出口佇列裡的舊 PONG：既不開始也不打斷
+    }
+    if (s->sinceMs == 0) {
+        s->sinceMs = nowMs != 0 ? nowMs : 1;
+    }
+    s->lastMs = nowMs;
+}
+
+// 旗標已經連續多久（毫秒，封頂 60000）；這一條現在沒在說（沒有、或最近 SG_CTRL_GONE_FRESH_MS 沒收到）回 -1
+static inline int sgCtrlGoneHeldMs(const SG_CTRL_GONE* s, uint64_t nowMs) {
+    uint64_t held;
+    if (s->sinceMs == 0 || nowMs < s->lastMs || nowMs - s->lastMs > SG_CTRL_GONE_FRESH_MS) {
+        return -1;
+    }
+    held = nowMs >= s->sinceMs ? nowMs - s->sinceMs : 0;
+    return held > 60000 ? 60000 : (int)held;
+}
+
+// 要不要因此重連。heldMs：各條連線 sgCtrlGoneHeldMs 的最大值；lastTriggerMs：上一次因此重連（0＝還沒有）
+static inline bool sgCtrlHostGone(bool multilinkSession, int heldMs, uint64_t nowMs, uint64_t lastTriggerMs) {
+    return multilinkSession && heldMs >= 0 && (uint32_t)heldMs >= SG_CTRL_GONE_HOLD_MS &&
+           (lastTriggerMs == 0 || nowMs < lastTriggerMs || nowMs - lastTriggerMs >= SG_CTRL_GONE_MIN_GAP_MS);
 }
 
 // §RTT-LINK-MIN（2026-12-06）：2D 復原（IDR 重試、凍結 watchdog）用的往返時間。ENet 的平滑 RTT 在出口被掐過之後會被遲到的舊 ACK

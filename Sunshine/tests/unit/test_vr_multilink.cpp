@@ -1038,3 +1038,50 @@ TEST(VrMultilinkGameMv, ChunkLayout) {
   }
 }
 
+
+// ── §CTRL-HOST-GONE：PONG 的選用本體 ──────────────────────────────
+
+TEST(VrMultilinkCtrlGone, PongWithoutFlagIsTheLegacyTwelveBytes) {
+  VIPLE_VR_LINK_HDR ping {};
+  ping.magic[0] = VIPLE_VR_LINK_MAGIC0;
+  ping.magic[1] = VIPLE_VR_LINK_MAGIC1;
+  ping.type = VIPLE_VR_LINK_T_PING;
+  ping.linkId = 2;
+  ping.seq = 0x01020304u;
+  ping.arg = 0xA0B0C0D0u;
+  std::array<uint8_t, ml::kPongMaxLen> out;
+  const size_t n = ml::build_pong(ping, false, out);
+  ASSERT_EQ(n, sizeof(VIPLE_VR_LINK_HDR));  // 舊版就是 12 B 的標頭：位元組零差異
+  VIPLE_VR_LINK_HDR pong;
+  std::memcpy(&pong, out.data(), sizeof(pong));
+  EXPECT_EQ(pong.type, VIPLE_VR_LINK_T_PONG);
+  EXPECT_EQ(pong.magic[0], VIPLE_VR_LINK_MAGIC0);
+  EXPECT_EQ(pong.magic[1], VIPLE_VR_LINK_MAGIC1);
+  EXPECT_EQ(pong.linkId, 2);
+  EXPECT_EQ(pong.seq, 0x01020304u);
+  EXPECT_EQ(pong.arg, 0xA0B0C0D0u);  // client 的時戳原樣帶回（client 用它算往返）
+}
+
+TEST(VrMultilinkCtrlGone, PongWithFlagAppendsFourByteBody) {
+  VIPLE_VR_LINK_HDR ping {};
+  ping.magic[0] = VIPLE_VR_LINK_MAGIC0;
+  ping.magic[1] = VIPLE_VR_LINK_MAGIC1;
+  ping.type = VIPLE_VR_LINK_T_PING;
+  ping.linkId = 1;
+  ping.seq = 7;
+  ping.arg = 12345;
+  std::array<uint8_t, ml::kPongMaxLen> out;
+  const size_t n = ml::build_pong(ping, true, out);
+  ASSERT_EQ(n, (size_t) 16);
+  // 舊 client：長度 < VIPLE_VR_LINK_CTRL_MAX_LEN 才當連線控制，只讀前 12 B——仍是一個合法的 PONG
+  EXPECT_LT(n, (size_t) VIPLE_VR_LINK_CTRL_MAX_LEN);
+  VIPLE_VR_LINK_HDR pong;
+  std::memcpy(&pong, out.data(), sizeof(pong));
+  EXPECT_EQ(pong.type, VIPLE_VR_LINK_T_PONG);
+  EXPECT_EQ(pong.seq, 7u);
+  EXPECT_EQ(pong.arg, 12345u);
+  EXPECT_EQ(out[12], VIPLE_VR_LINK_PONG_F_CTRL_GONE);
+  EXPECT_EQ(out[13], 0);  // reserved
+  EXPECT_EQ(out[14], 0);
+  EXPECT_EQ(out[15], 0);
+}

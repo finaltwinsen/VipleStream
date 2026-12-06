@@ -19,6 +19,7 @@
 #ifdef VIPLE_MPQUIC
 
 #include "PlatformNetIf.h"
+#include "StreamGuards.h"
 
 // §VR-MULTILINK-HOTADD：linkCount 與新 slot 的欄位由 ping 執行緒先寫、再以 release 屏障公開；
 // 兩條接收執行緒以 acquire 屏障讀 linkCount，之後才碰新 slot 的 socket。volatile 不保證這個順序。
@@ -62,6 +63,15 @@
 #define VRML_LEAD_JUMP_MAX        4096   // 幀號比目前最新的大超過這麼多：不可信（影像加密時幀號取自還沒驗證的標頭）
 #define VRML_LEAD_STALE_RESET     64     // 連續這麼多次遇到「比最新的舊太多」：紀錄多半被壞封包帶歪了，整個重來
 #define VRML_DUP_SLOTS            8192   // §PERF-1113 A46：以封包序號取模；每條連線每秒約 9,000 個封包，一格大約留一秒（要是 2 的次方）
+
+// §CTRL-HOST-GONE（2026-12-06）：控制連線每重連一次（vrmlCtrlGoneReset），控制執行緒先寫 epoch 再把 gen 加一（release）；
+// 影像接收執行緒看到 gen 變了就把那條連線的狀態歸零，並且不看 epoch 之前送出的 PING 換回來的 PONG。
+// epoch 只在重連後 VRML_CTRL_GONE_EPOCH_MS 內有意義（遲到的舊 PONG 不會晚這麼久；32 位元微秒時戳約 71 分鐘迴繞一次，
+// 有號比較只在 ±35 分鐘內可靠，過了這段就不再看）
+#define VRML_CTRL_GONE_EPOCH_MS   10000
+static volatile uint32_t ctrlGoneEpochUs;
+static volatile uint64_t ctrlGoneEpochMs;  // 0＝這一場還沒重連過
+static volatile uint32_t ctrlGoneGen;
 
 typedef struct _VRML_LINK {
     uint8_t id;
@@ -113,6 +123,11 @@ typedef struct _VRML_LINK {
     uint32_t pingSeq;
     volatile uint64_t lastPongMs; // 影像接收執行緒寫
     volatile uint16_t rttMs10;
+    // §CTRL-HOST-GONE：host 在 PONG 說控制連線已經不在（影像接收執行緒寫、控制執行緒讀）。ctrlGoneGen 跟不上全域的
+    // ctrlGoneGen（控制連線重連過）時先歸零
+    SG_CTRL_GONE ctrlGone;
+    uint32_t ctrlGoneGen;
+    bool ctrlGoneLogged;
 
     // §VR-REPAIR-RTT：最近 VRRR_RTT_WIN 筆往返時間與它的最小／中位數／第二大（只在影像接收執行緒存取；每收到一個 PONG 重算）
     VRRR_RTT_WINDOW rttWin;
@@ -471,6 +486,9 @@ int vrmlPrepare(void) {
     legacyRxPkts = 0;
     legacyRxPktsPrev = 0;
     hubCaps = 0;
+    // §CTRL-HOST-GONE：上一場的 epoch 不帶進來；gen 加一，各條連線留著的上一場狀態在第一個 PONG 就歸零
+    ctrlGoneEpochMs = 0;
+    ctrlGoneGen = ctrlGoneGen + 1;
     gonePending = false;
     goneHead = 0;
     goneCount = 0;
@@ -1699,6 +1717,7 @@ static void replaceRxSet(VRML_RXSET* set, bool video) {
             // §REVIEW-1118：這些欄位只由影像接收執行緒寫。在換上新 socket 的當下、公開 ack 之前清，新路徑才不會沿用舊的 PONG、
             // 速率與 lag 歷史；也不會讓 ping 執行緒事後把 runCount 寫成 0，finishRun 除到零。屏障在清完之後，ping 執行緒看到 ack 時這些值已經是 0。
             L->lastPongMs = 0;
+            sgCtrlGoneReset(&L->ctrlGone);  // §CTRL-HOST-GONE
             L->rttMs10 = VIPLE_VR_LINK_RTT_UNKNOWN;
             vrrrRttReset(&L->rttWin);
             L->rttHave = false;
@@ -2346,6 +2365,36 @@ static bool pongFromHost(const VRML_LINK* L) {
     return false;
 }
 
+// 影像接收執行緒：一個（來源已驗證的）PONG 的 CTRL_GONE 旗標
+static void ctrlGoneOnPong(VRML_LINK* L, const VIPLE_VR_LINK_HDR* hdr, const char* buffer, int len, uint32_t rttUs, uint64_t nowMs) {
+    const uint32_t gen = ctrlGoneGen;
+    bool flagged = false;
+    bool before;
+    VRML_ACQUIRE_FENCE();
+    if (L->ctrlGoneGen != gen) {
+        sgCtrlGoneReset(&L->ctrlGone);
+        L->ctrlGoneGen = gen;
+        L->ctrlGoneLogged = false;
+    }
+    // 舊 host 的 PONG 只有 12 B 標頭：沒有本體＝沒有旗標
+    if (len >= (int)(sizeof(*hdr) + sizeof(VIPLE_VR_LINK_PONG))) {
+        VIPLE_VR_LINK_PONG body;
+        memcpy(&body, buffer + sizeof(*hdr), sizeof(body));
+        flagged = (body.flags & VIPLE_VR_LINK_PONG_F_CTRL_GONE) != 0;
+    }
+    {
+        const uint64_t epochMs = ctrlGoneEpochMs;
+        before = epochMs != 0 && nowMs >= epochMs && nowMs - epochMs < VRML_CTRL_GONE_EPOCH_MS &&
+                 !sgUs32AtOrAfter(LE32(hdr->arg), ctrlGoneEpochUs);
+    }
+    sgCtrlGoneOnPong(&L->ctrlGone, flagged, rttUs, before, nowMs);
+    if (flagged && !before && !L->ctrlGoneLogged) {
+        L->ctrlGoneLogged = true;
+        Limelog("[VIPLE-CTRL-GONE] link %d: host says the control connection is gone on its side (PONG rtt %.1f ms)\n",
+                (int)L->id, rttUs / 1000.0);
+    }
+}
+
 static void onVideoCtrl(VRML_LINK* L, const char* buffer, int len) {
     VIPLE_VR_LINK_HDR hdr;
 
@@ -2389,6 +2438,7 @@ static void onVideoCtrl(VRML_LINK* L, const char* buffer, int len) {
             Limelog("[VIPLE-VR-LINK] link %d confirmed (first PONG, rtt %.1f ms)\n", (int)L->id, rttUs / 1000.0);
         }
         L->lastPongMs = nowMs;
+        ctrlGoneOnPong(L, &hdr, buffer, len, rttUs, nowMs);  // §CTRL-HOST-GONE
     }
     else if (hdr.type == VIPLE_VR_LINK_T_S2C) {
         onLinkS2C(&hdr, buffer, len);
@@ -2561,6 +2611,41 @@ int vrmlLinksQuietMs(void) {
         }
     }
     return best;
+}
+
+// §CTRL-HOST-GONE（2026-12-06）：各條連線「host 在 PONG 說控制連線不在」已經連續多久的最大值（毫秒）；沒有任何一條在說回 -1
+int vrmlCtrlGoneMs(void) {
+    const uint64_t nowMs = PltGetMillis();
+    const int nLinks = linkCount;
+    const uint32_t gen = ctrlGoneGen;
+    int best = -1;
+    VRML_ACQUIRE_FENCE();
+    for (int i = 0; i < nLinks; i++) {
+        SG_CTRL_GONE s;
+        int h;
+        if (!links[i].ready || links[i].ifGone) {
+            continue;
+        }
+        VRML_ACQUIRE_FENCE();
+        if (links[i].ctrlGoneGen != gen) {
+            continue;  // 還是重連之前的狀態：接收執行緒下一個 PONG 才歸零
+        }
+        s = links[i].ctrlGone;
+        h = sgCtrlGoneHeldMs(&s, nowMs);
+        if (h > best) {
+            best = h;
+        }
+    }
+    return best;
+}
+
+// §CTRL-HOST-GONE：控制連線剛重連（或這一刻決定要重連）。之前送出的 PING 換回來的 PONG 不再算數，各條連線的狀態歸零
+void vrmlCtrlGoneReset(void) {
+    const uint64_t nowMs = PltGetMillis();
+    ctrlGoneEpochUs = (uint32_t)PltGetMicroseconds();
+    ctrlGoneEpochMs = nowMs != 0 ? nowMs : 1;
+    VRML_RELEASE_FENCE();
+    ctrlGoneGen = ctrlGoneGen + 1;
 }
 
 int vrmlLocalIsDedicated(const struct sockaddr_storage* local) {
@@ -3325,6 +3410,8 @@ int vrmlOtherAliveServer(const struct sockaddr_storage* exclude, struct sockaddr
 int vrmlServerAddrState(const struct sockaddr_storage* addr) { (void)addr; return -1; }
 int vrmlLinkQuietMsByLocal(const struct sockaddr_storage* local) { (void)local; return -1; }
 int vrmlLinksQuietMs(void) { return -1; }
+int vrmlCtrlGoneMs(void) { return -1; }
+void vrmlCtrlGoneReset(void) {}
 int vrmlLocalIsDedicated(const struct sockaddr_storage* local) { (void)local; return 0; }
 int vrmlDedicatedConfirmed(void) { return 0; }
 int vrmlPickOtherAlive(const struct sockaddr_storage* excludeLocal, struct sockaddr_storage* serverOut,

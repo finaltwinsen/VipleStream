@@ -470,6 +470,8 @@ Control message took over 10 ms to send (net latency: %u ms | packet loss: %f%%)
 | （無專屬 log）§MP-REJOIN | **host** `quic_server.cpp` | 單路徑期間 `_lastVideoPath = -1`（走 cnx-level）；第二條路徑加入時比照初次選路：path 0 未 demoted／backup 就留著，它暫時 RTO 時只有其他路徑已暖（cwin ≥ 64 KB）才讓出。觀察點：`§Q-PATH-SWITCH: bestVideoPath -1(...) -> <idx>` 若切到 cwin 很小的新路徑就是 regression。起因：M9 path 0 載了 30 s，家用 Wi-Fi 子流重新加入瞬間被選中（cwin 15 KB），凍結 16 s |
 | `[VIPLE-MPQUIC] Connection closed (<transport\|application>) local=0x… remote=0x… app=0x… paths=N` | client `QuicTransport.c`（common-c，Q／A 兩份相同） | §MP-CLOSE-DIAG：QUIC 連線關閉原因（picoquic local／remote／application error）。三個都 0 且是 session 結束時＝正常關閉 |
 | （無專屬 log）§Q-MTU-PIN | **host** `quic_server.cpp`＋picoquic fork `loss_recovery.c`、`picoquic_internal.h` | boost 到 1500 的路徑設 `viple_mtu_pinned`，picoquic 因遺失（多為 PTO／RACK 誤判）重置 MTU 時跳過；§K.9 takeover／PAROLE 判定黑洞時解除，§K.9-TS6（2026-11-13）的 Tailscale IPv6 路徑一開始就不設。以前 MTU 被打回 1232 到下次 drain 重新 boost 之間，佇列開頭 >1232B 的影像資料報會在 `picoquic_format_first_datagram_frame`（§K.11）被無聲刪除。觀察點：`§Q-ACCT queued-never-acked` 應只剩在途的 1～2 個；成段缺號就是 regression |
+| （無專屬 log）§DG-FAIR | picoquic fork `sender.c`、`viple_dg_sched.h`、`picoquic_internal.h`（host 與 Qt client 共用同一份原始碼） | 2026-12-06：準備封包時，路徑專屬佇列（§5d，多路徑時的影像）和連線層佇列（音訊、控制 datagram）**兩個都有東西就輪流送**，先選的那個放不下這個封包就試另一個。以前路徑專屬佇列嚴格優先：影像路徑受 cwnd／pacing 限制時 §Q-STALE 讓那個佇列一直維持在門檻深度、永遠不空，音訊整場送不出去（client 音訊計數停住、影像照跑；§AUD-Q-TRIM 只是一直淘汰舊音訊）。路徑專屬佇列是空的時候（單一路徑、client 端）行為和以前完全相同。觀察點：多路徑丟包期間 client `§K.10 RECV … AUDIO` 每 5 秒的增量不該掉到 0；host 不該出現 `[VIPLE-AUDIO-QSTARVE]` |
+| `[VIPLE-AUDIO-QSTARVE] no audio datagram left the QUIC queue for N ms: queued=… trimmed=… inQueue=… nbPaths=… videoPath=… videoPathQueue=… failoverCnxQ=…` | **host** `quic_server.cpp`（判斷在 `quic_audio_starve.h`） | 2026-12-06 防線：音訊一直進連線層佇列（5 秒內 ≥ 50 個），卻 5 秒沒有任何一個離開佇列（＝入隊−§AUD-Q-TRIM 淘汰−佇列增量為 0）。持續時每 30 秒再印一次；恢復時印一次 `audio datagrams leaving the queue again after N ms`。每秒最多走訪一次連線層佇列。`trimmed≈queued` 且 `videoPathQueue` 很深＝排程又把連線層佇列餓死了（§DG-FAIR 失效）；`nbPaths=1` 時＝整條連線都送不動（影像也一樣卡）。**正常場次一筆都不該有** |
 | `[VIPLE-AUDIO] §M01-A …` | `RtpAudioQueue.c`、`AudioStream.c`（common-c，Q／A 兩份相同） | §M01-A 音訊佇列對網路輸入的檢查。上游用 `LC_ASSERT_VT`，debug 建置（Android `com.piinsta.debug`、Qt Debug 組態）遇到異常封包直接 SIGABRT（2026-09-23 20:06:43 Pixel 5 AudioRecv 在 block size 檢查 abort）；§M01-A 起改成與 release 相同的 runtime 處理，加上這組 log（每個呼叫點每秒最多 1 筆，行為都是「丟包或照常繼續」，不是崩潰）。根因是 QUIC 接收 ring（`quicAudioRing`／`quicVideoRing`）在 ARM64 缺記憶體屏障、讀到 slot 上一輪殘留的 len，同版已修（`Limelight-internal.h` 的 `QUIC_RING_*_FENCE`）。**release 也會印**：`corrupt audio shard length (seq=%u pt=%u len=%u) — dropped, FEC kept` ＝ 音訊有加密（AES-CBC＋PKCS7，密文必為 16 的倍數）但 shard 長度不是 16 的倍數，必定是 client 端毀損，只丟這包、不停用 FEC；`block size mismatch detail: seq=%u pt=%u len=%u blockSize=%u enc=%d block=%u (had data=%u fec=%u)` ＝ 緊接在上游 `Audio block size mismatch (got X, expected Y)` 之後、`Audio FEC has been disabled due to an incompatibility with your host's old software!` 之前，每場最多一次（之後整場停用音訊 FEC）；判讀規則：**enc=1 且 blockSize%16≠0 ⇒ client 端毀損；enc=1 且 blockSize%16==0 ⇒ host 真的送了變長封包**（GFE 3.13、舊 Sunshine）；enc=0 無法只靠長度判斷；`FEC header mismatch in block %u (seq=%u pt=%u len=%u): pt a/b ts a/b ssrc a/b` ＝ 同一 FEC block 的封包 header 不一致，以最先到的封包為準照常收。**只在 debug**：`FEC block %u (ts size pt ssrc) inconsistent with block %u (…)` ＝ 佇列內各 block 的 timestamp／長度／pt／ssrc 不一致；`FEC validation mismatch: block %u shard %u, N byte errors (first at K), total failures M — keeping received packet` ＝ FEC_VALIDATION_MODE 合成丟包後的重建結果與實收封包不同（host parity 與 data 對不上、實收封包毀損，或我們的 RS 重建有 bug），改交付實收封包；`first Opus TOC byte is 0x00 (seq=%u), baseline deferred`／`unexpected Opus TOC byte 0x%02x (expected 0x%02x, seq=%u)` ＝ Opus TOC 一致性檢查（host 是 Sunshine 時只檢查第一包）。上游不帶 tag 的 `Failed to decrypt audio packet (sequence number: %u)` 在 debug 版也不再 abort。**一般串流、failover、outage 都不該出現任何 §M01-A 行**；測試時 grep `[VIPLE-AUDIO]`，連同 `Audio block size mismatch`、`Audio FEC has been disabled`、`Failed to decrypt audio packet` 都應為 0 |
 | `[VIPLE-CTRL-TX]` | **host** `stream.cpp`（`control_server_t::send`） | §F4 server 控制訊息可指定 channel／flags：`§F4: channel N >= peer channelCount M, falling back to channel 0` ＝ 要求的 ENet channel 超過該 client 協商的 channel 數（舊 client），改走 channel 0、flags 不變；整個程序只記前 5 次。1.5.x 沒有呼叫端送非 0 channel（M1a 的 VR 訊息才會），**目前不該出現** |
 | `[VIPLE-MPQUIC] §F3 …` | **host** `stream.cpp` | §F3 QUIC recv handler 提早註冊（只在開 mpquic 的 session）：`§F3 recv handler registered at session start (via=session-start\|quic-ready, peer=…)` 每條 session 一次，一般順序（RTSP 握手後才連 QUIC）是 `via=quic-ready`；同一條 session 因 QUIC 重連換了 QuicSession 時印 `§F3 recv handler re-registered on new QUIC session (via=…)`。`§Q-IDR-VIA-QUIC: recv handler registered on QUIC session via video loop (§F3 safety net — early registration missed, peer=…)` ＝ 兩個提早註冊點都漏接、由 video 迴圈補上，**不該出現**，出現就是 F3 有漏洞。開 mpquic 的 session 若三行都沒有，client 在 QUIC fallback 期間送的 IDR／FEC／input 會被丟掉 |
@@ -3237,6 +3239,24 @@ client:
 - §CTRL-LAG-ACK（2.0.445 之後，同一行）：「ENet 3 秒以上沒收到 ACK」也算膨脹（`SG_CTRL_LAG_ACK_QUIET_MS`）。ENet 的 RTT 只在收到 ACK 時更新：2.0.445 實機 drop1／drop2
   限速解除後 PONG 馬上回來，ENet 卻約 10 秒一個 ACK 都沒有，RTT 凍在 3672／2149 ms（`[VIPLE-2D-PERF] … rtt 3672.00/3672.00`），遲到的舊 ACK 才把它推過 5 秒，
   8 秒計時從那時起算，解除後 21～24 秒才重連。判讀：限速解除後約 9 秒應看到這一行、`last ACK` 數千 ms、RTT 可能還不到 5000。
+  **2.0.446 實機這條從沒觸發**：`lastReceiveTime` 也被 host 出口佇列裡遲到的舊封包一直刷新（F.err 印 `last ACK 31 ms ago`、`0 ms ago`），控制連線仍 19～23 秒才重連。
+  主要改由下面的 §CTRL-HOST-GONE 處理；這兩條保留給舊 host（不帶旗標）。
+
+### 2026-12-06：§CTRL-HOST-GONE（host＋client，host 在 PONG 明講控制連線已經不在）
+
+- wire：多連線的 PONG（`VIPLE_VR_LINK_T_PONG`）可在 12 B 標頭後附 4 B 本體 `VIPLE_VR_LINK_PONG {u8 flags; u8 reserved[3]}`（共 16 B），
+  `flags` bit0＝`VIPLE_VR_LINK_PONG_F_CTRL_GONE`。host 只在旗標成立時附本體，平常照舊 12 B（位元組零差異）。舊 client 的 PONG 處理只讀前 12 B，
+  且 < 64 B 的資料報一律當連線控制，多的 4 B 無害；舊 host 從不附，新 client 看不到旗標就照舊（只剩 §CTRL-STALE-ENET／§CTRL-LAG-ENET）。不需要協商位元。
+- host：`[VIPLE-CTRL-GONE] control connection is gone on this side - PONGs now ask the client to reconnect it`——這個場次的 ENet peer 已被清掉
+  （`CLIENT DISCONNECTED` 後 §VR-LINK-GRACE／§CTRL-PING-GRACE／§Q-SERVER-GRACE 保留場次），或 ping 逾時被連線／PING 撐著（`control ping timeout suppressed …`）。
+  `[VIPLE-CTRL-GONE] control connection is back - PONGs no longer carry the flag`：`CLIENT CONNECTED` 或控制連線又收到東西。
+- client：`[VIPLE-CTRL-GONE] link <id>: host says the control connection is gone on its side (PONG rtt <ms> ms)`（每條連線、每次重連後第一次看到旗標印一次）；
+  `[VIPLE-CTRL-GONE] host says the control connection is gone on its side (for <ms> ms; ENet RTT <ms> ms) - reconnecting the control connection now`：
+  任一條連線從第一個「往返 < 1 秒、帶旗標」的 PONG 起連續 1 秒都帶旗標（最近 750 ms 內還收到）就重連（每 250 ms 看一次，兩次之間至少 5 秒；
+  觸發時也把 §CTRL-STALE-ENET／§CTRL-LAG-ENET 的 15 秒計時重設）。往返 ≥ 1 秒的 PONG（還在出口佇列裡的舊 PONG）不開始也不打斷——阻塞還沒解除時不動，
+  免得重連在阻塞中失敗、退避把恢復拖更久。控制連線重連成功時，重連之前送出的 PING 換回來的 PONG 不再算數（PONG 帶回 client 的送出時刻）。
+- 判讀（0.1 Mbps×3 驗法）：限速解除後 host 的佇列清完（約 1～2 秒）再過約 1 秒應看到 client 的 `reconnecting the control connection now`，
+  接著 `§Q-ENET-RECONNECT: ENet reconnected!` 與 host 的 `CLIENT CONNECTED`、`control connection is back`；離線模型（tests/stream_guards）是解除後 2.8 秒。
 
 ### 2026-12-06：§VR-ABR-STARTUP-HELD、§VR-ABR-CUT-REASON（host）
 
@@ -3273,3 +3293,30 @@ client:
   `AUDIO-TX` 與 64 KB **VR 場次也適用**（hub 共用）：正常負載下不會塞滿 64 KB（立體聲約 0.5 秒），只在出口反壓時由「排隊數秒」改成「丟」；
   重建只在連續失敗 ≥1 秒且同連線影像有送出時發生。macOS 的 `sendmsg() failed` 同時改成同樣的每秒限頻（以前送不出去時每包一行）。
 - 10 秒統計行的 `audio=x/y` 不變（送出成功／失敗）。驗法：限速解除後下一個完整行的失敗數 < 5%，不應再出現 `audio=0/0` 而影像 `tx>0` 的窗。
+
+### 2026-12-06：§DEC-HEVC-GATE／§DEC-CAPS／§DEC-VERBOSE-RETEST（Windows client，驅動沒有 HEVC 解碼 profile）
+
+背景：外部 log（AMD 780M）的驅動完全不列 HEVC 解碼 profile，`CheckVideoDecoderFormat` 回 `0x80070057`（E_INVALIDARG），原本只警告就放行，
+每次啟動與開場都白跑 D3D11VA→DXVA2→Vulkan 整串（每次 340～570 ms），最後才落到 H.264。純函式在 `moonlight-qt/app/streaming/video/ffmpeg-renderers/dxdecoderprofiles.h`
+（單元測試 `moonlight-qt/tests/dec_profiles/`）。
+```
+[VIPLE-DEC-CAPS] D3D11 adapter <描述> VendorId=0x<4> DeviceId=0x<4> SubSysId=0x<8> Revision=0x<2> driver=<a.b.c.d|unknown> decoderProfiles=[(list failed) ]<n> hevc=<0|1>
+[VIPLE-DEC-CAPS] D3D11 profiles: <名稱或 {GUID}>, …        （每行最多 10 個）
+[VIPLE-DEC-CAPS] HEVC Main|HEVC Main10|HEVC RExt 444 8-bit|HEVC RExt 444 10-bit: driver lists <n> decoder profiles and none is HEVC (CheckVideoDecoderFormat hr=0x80070057) - HEVC hardware decoding is not available on this GPU, skipping it        (warning)
+[VIPLE-DEC-CAPS] DXVA2 decoderProfiles=<n> hevc=<0|1>
+[VIPLE-DEC-CAPS] DXVA2 profiles: <名稱或 {GUID}>, …
+[VIPLE-DEC-CAPS] DXVA2: cannot list decoder profiles: hr=0x<hr>        (warning)
+[VIPLE-DEC-CAPS] DXVA2: driver lists <n> decoder profiles and none is HEVC - skipping DXVA2 for format 0x<fmt>        (warning)
+[VIPLE-DEC-CAPS] host serverCodecModeSupport=0x<mask> (h264=<0|1> hevc=<0|1> hevcMain10=<0|1> av1=<0|1> av1Main10=<0|1> yuv444=<0|1>) gpu="<host GPU>"
+[VIPLE-DEC-CAPS] hwaccel test decode failed (decoder=<name> deviceType=<n> format=0x<fmt>): re-running it once with FFmpeg verbose logging
+[VIPLE-DEC-CAPS] verbose re-run of the hwaccel test decode succeeded (still treated as a failure for this attempt)|failed again
+```
+- `D3D11 adapter`／`D3D11 profiles`：每張顯示卡（依 LUID）每個行程只印一次，在第一次檢查解碼支援時（啟動的解碼能力探測）。名稱是 SDK 的 profile 名稱去掉前綴
+  （`HEVC_VLD_Main`、`AV1_VLD_Profile0`、`H264_VLD_NoFGT`…），表裡沒有的印 GUID（廠商自訂 profile 常見，不代表異常）。`driver` 是 UMD 版本；`SubSysId` 看得出 OEM。
+- §DEC-HEVC-GATE：HEVC 的 `CheckVideoDecoderFormat` 回 E_INVALIDARG、而且驅動列得出 profile 清單、清單裡**沒有任何一種** HEVC profile 時才擋（FFmpeg 的 dxva hwaccel
+  找 decoder GUID 用的是同一份清單，必定失敗）。擋下之後 D3D11VA 回報 NoHardwareSupport，整串 hwaccel（DXVA2、Vulkan）一起跳過，HEVC 探測結果是 SOFTWARE。
+  `supported=FALSE`、其他錯誤碼、清單列不出來、或清單裡還有別的 HEVC profile，都照舊印原本的 `proceeding anyway` 警告交給測試幀。DXVA2 同理（只看清單）。
+- `host serverCodecModeSupport`：開場一行，host 宣告的編碼能力（`SCM_*` 位元）。自動選碼沒試 AV1（`av1=0`）＝host 沒宣告 AV1 編碼。
+- §DEC-VERBOSE-RETEST：Windows 上硬體解碼的測試幀失敗（ENOMEM 除外）時，**整個行程只有第一次**以 `AV_LOG_VERBOSE` 再跑一次同樣的測試，兩行之間會夾 FFmpeg 的 verbose 訊息
+  （例如 `Decoder GUIDs reported as supported:`、`No decoder device for codec found`、`Failed to create D3D11VA video decoder`）。結果只用來記錄：成功也照舊當這次失敗，
+  失敗原因沿用第一次的；跑完恢復原本的 log level。多花一次初始化（約 0.1～0.5 秒）。

@@ -769,6 +769,18 @@ typedef struct _VIPLE_VR_LINK_PING {
                                // server 在 vr_multilink=auto 時用它決定要不要在這條連線送影像
 } VIPLE_VR_LINK_PING;
 
+// §CTRL-HOST-GONE（2026-12-06）：PONG 的選用本體（接在 VIPLE_VR_LINK_HDR 之後，PONG 共 16 B）。
+// server 只在有旗標要說時才附；沒有時 PONG 照舊是 12 B 的標頭（位元組零差異）。
+// 舊 client 的 PONG 處理只讀前 12 B、長度 < VIPLE_VR_LINK_CTRL_MAX_LEN 的資料報一律當連線控制，多出的 4 B 不影響；
+// 舊 server 從不附本體，新 client 看不到旗標就照舊。
+typedef struct _VIPLE_VR_LINK_PONG {
+    uint8_t  flags;            // VIPLE_VR_LINK_PONG_F_*
+    uint8_t  reserved[3];      // 0；收方忽略
+} VIPLE_VR_LINK_PONG;
+// server 端這個場次的控制連線（ENet）已經不在：peer 已斷線清掉（§VR-LINK-GRACE／§CTRL-PING-GRACE 保留場次中），
+// 或 ping 逾時被連線撐著（control ping timeout suppressed）。client 持續看到就重連控制連線（§CTRL-TAKEOVER 接手）。
+#define VIPLE_VR_LINK_PONG_F_CTRL_GONE 0x01
+
 // §VR-LINK-REPAIR：client 只回報「正在等的那個 FEC block 手上有哪些 shard」，補哪些、走哪條、補不補都由 server 決定。
 // 每一份都是完整的現況（不是差異），掉一份或重複都無妨。結構後面接 have[(total+7)/8]：bit i＝第 i 個 shard 已收到
 // （i＝RTP 序號 − 這個 block 的第一個序號；data 在前、parity 在後）。
@@ -888,6 +900,8 @@ VIPLE_VR_STATIC_ASSERT(sizeof(VIPLE_VR_LINK_DESC) == 14, link_desc_14);
 VIPLE_VR_STATIC_ASSERT(sizeof(VIPLE_VR_LINK_PORTS) == 6, link_ports_6);
 VIPLE_VR_STATIC_ASSERT(sizeof(VIPLE_VR_LINK_HDR) == 12, link_hdr_12);
 VIPLE_VR_STATIC_ASSERT(sizeof(VIPLE_VR_LINK_PING) == 16, link_ping_16);
+VIPLE_VR_STATIC_ASSERT(sizeof(VIPLE_VR_LINK_PONG) == 4, link_pong_4);
+VIPLE_VR_STATIC_ASSERT(sizeof(VIPLE_VR_LINK_HDR) + sizeof(VIPLE_VR_LINK_PONG) < VIPLE_VR_LINK_CTRL_MAX_LEN, link_pong_is_ctrl);
 VIPLE_VR_STATIC_ASSERT(sizeof(VIPLE_VR_TLV_NACK) == 9, tlv_nack_9);
 VIPLE_VR_STATIC_ASSERT(sizeof(VIPLE_VR_TLV_REPAIR_GONE) == 6, tlv_repair_gone_6);
 VIPLE_VR_STATIC_ASSERT(sizeof(VIPLE_VR_LINK_ADDRS) == 33, link_addrs_33);

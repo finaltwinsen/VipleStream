@@ -194,6 +194,10 @@ namespace vr::multilink {
     /// §BCAST-GUARD：最近 window_ms 內任何一條連線收過 client 的 PING（不論有沒有 CONFIRMED）。任何執行緒；只讀 atomic。
     /// 「PING 還在進來、只是沒有 CONFIRMED」＝ client→server 通、server→client 的 PONG 送不出去或遲到（例如本機出口反壓）
     bool any_ping_within(int window_ms) const;
+    /// §CTRL-HOST-GONE（2026-12-06）：這個場次的控制連線（ENet）在這端已經不在（peer 已清掉，或 ping 逾時被連線撐著）。
+    /// 設著的期間每個 PONG 附 VIPLE_VR_LINK_PONG_F_CTRL_GONE，client 據此重連控制連線。控制執行緒寫；任何執行緒讀
+    void set_ctrl_gone(bool gone);
+    bool ctrl_gone() const;
     /// §VR-RATE-AUTO：影像批次的期限（補包期限跟著它走）。串流中途改送出週期時呼叫；任何執行緒
     void set_video_max_age(std::chrono::microseconds age);
     /// 目前的影像批次期限（µs；兩個串流幀週期）。任何執行緒

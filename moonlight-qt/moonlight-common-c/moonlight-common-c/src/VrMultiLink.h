@@ -54,6 +54,11 @@ int vrmlServerAddrState(const struct sockaddr_storage* addr);
 int vrmlLinkQuietMsByLocal(const struct sockaddr_storage* local);
 // §CTRL-LINKS-STALE（2026-12-06）：所有連線裡最近一次 PONG 距今多久（毫秒，封頂 60000）；沒有任何一條收過 PONG 回 -1
 int vrmlLinksQuietMs(void);
+// §CTRL-HOST-GONE（2026-12-06）：host 在 PONG 附 VIPLE_VR_LINK_PONG_F_CTRL_GONE（它那端的控制連線已經不在）已經連續多久，
+// 各條連線取最大（毫秒）；沒有任何一條在說回 -1。只算往返 < 1 s 的 PONG（StreamGuards.h 的 sgCtrlGoneOnPong）
+int vrmlCtrlGoneMs(void);
+// 控制連線重連時呼叫：之前送出的 PING 換回來的 PONG 不再算數、各條連線的狀態歸零
+void vrmlCtrlGoneReset(void);
 // 找一條「已確認、本機位址不是 excludeLocal」的連線（先找不走 VPN 的）。回傳 1＝找到，填 server 位址、本機位址、介面名稱
 // 這個本機位址的那條連線是不是頭盔自己的串流轉接器熱點（專用鏈路）
 int vrmlLocalIsDedicated(const struct sockaddr_storage* local);

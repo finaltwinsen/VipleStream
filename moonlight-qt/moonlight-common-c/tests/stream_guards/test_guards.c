@@ -87,6 +87,96 @@ static void testCtrlEnetStale(void) {
     CHECK(SG_CTRL_STALE_PONG_MS < SG_LINKS_VIDEO_ONLY_MAX_MS);
 }
 
+// ── §CTRL-HOST-GONE ──
+static void testCtrlHostGone(void) {
+    SG_CTRL_GONE s;
+    sgCtrlGoneReset(&s);
+    CHECK(sgCtrlGoneHeldMs(&s, 1000) == -1);
+    // 往返 1 ms 的帶旗標 PONG 每 250 ms 一個：1 秒後成立
+    sgCtrlGoneOnPong(&s, true, 1000, false, 10000);
+    CHECK(sgCtrlGoneHeldMs(&s, 10000) == 0);
+    sgCtrlGoneOnPong(&s, true, 1000, false, 10250);
+    sgCtrlGoneOnPong(&s, true, 1000, false, 10500);
+    sgCtrlGoneOnPong(&s, true, 1000, false, 10750);
+    CHECK(sgCtrlGoneHeldMs(&s, 10999) == 999);
+    CHECK(!sgCtrlHostGone(true, sgCtrlGoneHeldMs(&s, 10999), 10999, 0));
+    sgCtrlGoneOnPong(&s, true, 1000, false, 11000);
+    CHECK(sgCtrlHostGone(true, sgCtrlGoneHeldMs(&s, 11000), 11000, 0));
+    CHECK(!sgCtrlHostGone(false, sgCtrlGoneHeldMs(&s, 11000), 11000, 0));    // 不是多連線場次
+    CHECK(!sgCtrlHostGone(true, sgCtrlGoneHeldMs(&s, 11000), 11000, 8000));  // 上次重連才 3 秒前
+    CHECK(!sgCtrlHostGone(true, 1000, 8000 + SG_CTRL_GONE_MIN_GAP_MS - 1, 8000));
+    CHECK(sgCtrlHostGone(true, 1000, 8000 + SG_CTRL_GONE_MIN_GAP_MS, 8000));
+    CHECK(!sgCtrlHostGone(true, -1, 20000, 0));                               // 沒有連線在說
+    // 旗標停了（PONG 也停了）：SG_CTRL_GONE_FRESH_MS 之後不再算
+    CHECK(sgCtrlGoneHeldMs(&s, 11000 + SG_CTRL_GONE_FRESH_MS) >= 0);
+    CHECK(sgCtrlGoneHeldMs(&s, 11000 + SG_CTRL_GONE_FRESH_MS + 1) == -1);
+    // 沒帶旗標的 PONG（舊 host，或 host 的控制連線回來了）：歸零
+    sgCtrlGoneOnPong(&s, false, 1000, false, 11250);
+    CHECK(sgCtrlGoneHeldMs(&s, 11250) == -1);
+    // 出口佇列裡的舊 PONG（往返好幾秒）：不開始、不打斷
+    sgCtrlGoneReset(&s);
+    sgCtrlGoneOnPong(&s, true, 4000000, false, 20000);
+    CHECK(sgCtrlGoneHeldMs(&s, 20000) == -1);
+    sgCtrlGoneOnPong(&s, true, 2000, false, 20100);
+    sgCtrlGoneOnPong(&s, true, SG_CTRL_GONE_PONG_RTT_MS * 1000u, false, 20300);  // 剛好 1 秒：不算
+    sgCtrlGoneOnPong(&s, true, 2000, false, 20600);
+    sgCtrlGoneOnPong(&s, true, 2000, false, 21100);
+    CHECK(sgCtrlGoneHeldMs(&s, 21100) == 1000);
+    // 重連之前送出的 PING 換回來的 PONG：不看（不開始，也不把正在累積的打斷）
+    sgCtrlGoneReset(&s);
+    sgCtrlGoneOnPong(&s, true, 1000, true, 30000);
+    CHECK(sgCtrlGoneHeldMs(&s, 30000) == -1);
+    sgCtrlGoneOnPong(&s, true, 1000, false, 30100);
+    sgCtrlGoneOnPong(&s, false, 1000, true, 30200);
+    CHECK(sgCtrlGoneHeldMs(&s, 30200) == 100);
+    // 32 位元微秒時戳的先後
+    CHECK(sgUs32AtOrAfter(100, 100));
+    CHECK(sgUs32AtOrAfter(101, 100));
+    CHECK(!sgUs32AtOrAfter(99, 100));
+    CHECK(sgUs32AtOrAfter(5, 0xFFFFFFF0u));   // 迴繞
+    CHECK(!sgUs32AtOrAfter(0xFFFFFFF0u, 5));
+    // 時刻 0 也要能當開始
+    sgCtrlGoneReset(&s);
+    sgCtrlGoneOnPong(&s, true, 1000, false, 0);
+    CHECK(s.sinceMs != 0);
+}
+
+// §CTRL-HOST-GONE 的時間軸模型：host 出口 0.1 Mbps 阻塞 0～7000 ms、host 在 5500 ms 丟掉控制連線（2.0.446 實機的樣子）。
+// client 每 250 ms 送 PING、host 立刻回 PONG；PONG 在出口佇列裡依序排隊，佇列在解除後 2 秒內清完
+//（送出時刻 s 的 PONG 在 7000＋2000×s／9000 送達，9000 之後的不排隊）。回傳 client 決定重連的時刻（-1＝沒有）。
+// newHost＝PONG 帶旗標（舊 host 一律不帶）。
+static int ctrlGoneTimeline(bool newHost) {
+    SG_CTRL_GONE s;
+    uint64_t lastTrigger = 0;
+    int t;
+    sgCtrlGoneReset(&s);
+    for (t = 0; t <= 30000; t += 5) {
+        int send;
+        // 這 5 ms 內送達的 PONG
+        for (send = 0; send <= t; send += 250) {
+            const int deliver = send < 9000 ? 7000 + (int)(2000LL * send / 9000) : send + 1;
+            if (deliver > t - 5 && deliver <= t) {
+                const bool flagged = newHost && send >= 5500;
+                sgCtrlGoneOnPong(&s, flagged, (uint32_t)(deliver - send) * 1000u, false, (uint64_t)t);
+            }
+        }
+        if (t % 250 == 0 && sgCtrlHostGone(true, sgCtrlGoneHeldMs(&s, (uint64_t)t), (uint64_t)t, lastTrigger)) {
+            return t;
+        }
+    }
+    return -1;
+}
+
+static void testCtrlHostGoneTimeline(void) {
+    const int tNew = ctrlGoneTimeline(true);
+    const int tOld = ctrlGoneTimeline(false);
+    printf("  ctrl-gone: egress choked 0-7000 ms, host drops ENet at 5500 ms -> new host: reconnect at %d ms (%.1f s after the clear); old host: %s\n",
+           tNew, (tNew - 7000) / 1000.0, tOld < 0 ? "never (unchanged)" : "TRIGGERED");
+    CHECK(tNew > 7000);            // 阻塞中不動
+    CHECK(tNew - 7000 <= 4000);    // 解除後 4 秒內
+    CHECK(tOld == -1);             // 舊 host 不帶旗標：照舊
+}
+
 // ── §RTT-LINK-MIN ──
 static void testRecoveryRttMin(void) {
     CHECK(sgRecoveryRttMin(10261, 1) == 1);     // 2.0.441 B2s：ENet 被舊 ACK 拖在 10 秒，PONG 1 ms
@@ -609,6 +699,7 @@ int main(void) {
     testVideoRecent();
     testLinksAlive();
     testCtrlEnetStale();
+    testCtrlHostGone();
     testRecoveryRttMin();
     testSendFail();
     testFirstFrame();
@@ -618,6 +709,7 @@ int main(void) {
     testFlatSpecLoss();
     printf("timeline model:\n");
     testTimeline();
+    testCtrlHostGoneTimeline();
     printf("%s: %d checks, %d failed\n", g_fail == 0 ? "PASS" : "FAIL", g_checks, g_fail);
     return g_fail == 0 ? 0 : 1;
 }

@@ -229,6 +229,7 @@ namespace vr::multilink {
     crypto::aes_t s2c_iv;
     uint32_t s2c_seq = 0;
     std::atomic<uint8_t> features {0};  // 協商出來的 VIPLE_VR_LINK_F_*
+    std::atomic<bool> ctrl_gone {false};  // §CTRL-HOST-GONE：控制執行緒寫、接收執行緒回 PONG 時讀
 
     // §VR-GAME-MV：S→C 遊戲內動態向量分片（T_MV）的加密、序號與統計（握 mv_mtx；IV 尾端 'H','M'，與 T_S2C 的 'H','L' 分開）
     std::mutex mv_mtx;
@@ -705,24 +706,25 @@ namespace vr::multilink {
             }
           }
         }
-        VIPLE_VR_LINK_HDR pong = hdr;
-        pong.type = VIPLE_VR_LINK_T_PONG;
+        // §CTRL-HOST-GONE：控制連線在這端已經不在時，PONG 後面附 4 B 本體帶旗標（16 B）；平常照舊只回 12 B 標頭
+        std::array<uint8_t, kPongMaxLen> pong_buf_v;
+        const size_t pong_len = build_pong(hdr, ctrl_gone.load(std::memory_order_relaxed), pong_buf_v);
         if (const int delay_ms = opt.fault.delay(L.id); delay_ms > 0) {
           // 故障注入的延遲：PONG 也晚「來回各一趟」才回，client 量到的往返時間才和影像／補包的延遲對得上
           auto timer = std::make_shared<asio::steady_timer>(io, std::chrono::milliseconds {2 * delay_ms});
-          timer->async_wait([this, &L, pong, timer](const boost::system::error_code &tec) {
+          timer->async_wait([this, &L, pong = pong_buf_v, pong_len, timer](const boost::system::error_code &tec) {
             if (tec || stop.load(std::memory_order_relaxed)) {
               return;
             }
             boost::system::error_code ec;
             std::lock_guard sk {L.sock_mtx};
-            L.video_sock.send_to(asio::buffer(&pong, sizeof(pong)), L.client_video, 0, ec);
+            L.video_sock.send_to(asio::buffer(pong.data(), pong_len), L.client_video, 0, ec);
           });
           return;
         }
         boost::system::error_code ec;
         std::lock_guard sk {L.sock_mtx};
-        L.video_sock.send_to(asio::buffer(&pong, sizeof(pong)), L.client_video, 0, ec);  // 非阻塞；送不出去就算了
+        L.video_sock.send_to(asio::buffer(pong_buf_v.data(), pong_len), L.client_video, 0, ec);  // 非阻塞；送不出去就算了
         return;
       }
 
@@ -2219,6 +2221,16 @@ namespace vr::multilink {
       }
     }
     return false;
+  }
+
+  void hub_t::set_ctrl_gone(bool gone) {
+    if (impl_) {
+      impl_->ctrl_gone.store(gone, std::memory_order_relaxed);
+    }
+  }
+
+  bool hub_t::ctrl_gone() const {
+    return impl_ && impl_->ctrl_gone.load(std::memory_order_relaxed);
   }
 
   bool hub_t::any_ping_within(int window_ms) const {
