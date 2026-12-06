@@ -73,10 +73,8 @@ Steam 的 `logs/console_log.txt`（Linux `~/.local/share/Steam/logs/`、Windows 
    - `ready`：結束桌面串流子行程，對同一個 appid 發 VR 串流（和使用者從 App 清單點遊戲同一條路）。
    - `none`（被取消、逾時、遊戲結束）：結束提示，桌面串流照常（使用者可能還在用桌面），不自動關。
 4. 提示文字走翻譯流程（30 語系，`scripts/i18n/`）。
-5. **電腦上的平面 client 以 VR 模式串流**（DT_PCVR，頭盔接在電腦上；12-07 使用者補充）也自動切，在同一個視窗內做：
-   3 秒倒數（可取消）→ 結束 VR 串流 → 開同一台 host 的 Desktop 串流 → 每 2 秒查 `/viplevrhold`，串流畫面上顯示提示＋取消 →
-   `ready` 時結束桌面串流、對同一個 app 重開 VR 串流。查詢與流程邏輯和 VR 介面共用，只有 UI 不同。
-   （一般的平面串流玩 Steam 遊戲不受影響：串流的就是主機桌面，對話框本來就看得到。）
+5. 電腦版 client（Windows／Linux x64）沒有 OpenXR、不會以 VR 模式串流，不需要這套。平面串流玩 Steam 遊戲時串流的就是主機桌面，
+   對話框本來就看得到（待確認：主機多螢幕、串流只抓其中一個時，對話框是否開在被擷取的那個螢幕）。
 5. 不支援這個功能的舊 server：不會送 code 24（舊 Linux server 根本不開遊戲；Windows 舊 server 沒有這個偵測），不必相容處理。
 
 ## 6. 驗證
