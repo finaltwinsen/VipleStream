@@ -424,6 +424,7 @@ namespace proc {
       int gone_polls = 0;
       int stale_polls = 0;
       uint32_t ignored_running_id = 0;
+      bool quit_game_too = false;  // §VR-GAME-STUCK
 #if VIPLE_VR_BRIDGE_HAS_ABI
       // §VR-EXIT-FAST：追蹤中的遊戲行程（SteamVR 的場景程式）
       constexpr int k_vr_dead_polls = 2;  // 結束後再確認一次（250 ms），讓 SteamVR 有時間回報接手的行程
@@ -431,6 +432,21 @@ namespace proc {
       uint32_t vr_game_pid = 0;
       uint32_t vr_seen_pid = 0;
       int vr_dead_polls = 0;
+      // §VR-GAME-STUCK：遊戲離開 VR（場景程式變 0）而行程還活著的時刻，與最近一窗的 CPU 用量
+      std::optional<std::chrono::steady_clock::time_point> vr_left_at;
+      std::chrono::steady_clock::time_point vr_cpu_win_t0 {};
+      int64_t vr_cpu_win_ms0 = -1;
+      double vr_recent_cpu_ms = -1.0;
+      const auto vr_game_cpu_ms = [&vr_game]() -> int64_t {
+        FILETIME created, exited, kernel, user;
+        if (!vr_game || !GetProcessTimes(vr_game, &created, &exited, &kernel, &user)) {
+          return -1;
+        }
+        const auto ticks = [](const FILETIME &f) {
+          return (int64_t(f.dwHighDateTime) << 32) | f.dwLowDateTime;
+        };
+        return (ticks(kernel) + ticks(user)) / 10000;  // 100 ns → ms
+      };
       auto vr_game_close = util::fail_guard([&vr_game]() {
         if (vr_game) {
           CloseHandle(vr_game);
@@ -522,6 +538,34 @@ namespace proc {
                 vr_dead_polls = 0;
               }
             }
+            // §VR-GAME-STUCK（2026-12-06）：遊戲已經離開 VR、行程卻沒結束（Arizona 選離開後卡在收尾、連關閉要求都不理）。
+            // 原本兩個結束條件都不成立，頭盔會一直停在 SteamVR 空場景。判斷見 vr_game_exit.h。
+            if (vr_game && spid == 0 && WaitForSingleObject(vr_game, 0) == WAIT_TIMEOUT) {
+              const auto now = std::chrono::steady_clock::now();
+              if (!vr_left_at) {
+                vr_left_at = now;
+                vr_cpu_win_t0 = now;
+                vr_cpu_win_ms0 = vr_game_cpu_ms();
+                vr_recent_cpu_ms = -1.0;
+              } else if (now - vr_cpu_win_t0 >= std::chrono::duration<double>(::vr::game_exit::k_stuck_cpu_window_s)) {
+                const int64_t cpu = vr_game_cpu_ms();
+                vr_recent_cpu_ms = (cpu >= 0 && vr_cpu_win_ms0 >= 0) ? double(cpu - vr_cpu_win_ms0) : -1.0;
+                vr_cpu_win_t0 = now;
+                vr_cpu_win_ms0 = cpu;
+              }
+              const double left_s = std::chrono::duration<double>(now - *vr_left_at).count();
+              if (::vr::game_exit::stuck_after_leaving_vr(left_s, vr_recent_cpu_ms)) {
+                BOOST_LOG(warning) << "[steam-watchdog "sv << app_id << "] [VIPLE-VR-GAME-STUCK] the game left VR "sv
+                                   << std::format("{:.1f}", left_s) << " s ago but its process "sv << vr_game_pid
+                                   << " is still running (CPU in the last "sv << ::vr::game_exit::k_stuck_cpu_window_s << " s: "sv
+                                   << (vr_recent_cpu_ms < 0 ? std::string("unknown") : std::format("{:.0f} ms", vr_recent_cpu_ms))
+                                   << "); ending stream and closing the game"sv;
+                quit_game_too = true;
+                break;
+              }
+            } else {
+              vr_left_at.reset();
+            }
           }
 #endif
           const bool gone = cur != app_id && app_running != 1;
@@ -578,11 +622,16 @@ namespace proc {
       // §REVIEW-1111：帶著自己的世代，拿到狀態鎖之後再確認一次。execute() 整段持有這把鎖（先 terminate 舊的、跑 prep
       // 指令、啟動新的，可以好幾秒）；原本這條執行緒堵在鎖上，等新的一場啟動完才 terminate()，把新的一場拆掉，
       // 還把新場剛套用的顯示設定還原。世代變了＝已經有新的啟動接手，什麼都不做。
-      std::thread([my_gen]() {
+      std::thread([my_gen, quit_game_too]() {
         std::lock_guard<std::recursive_mutex> state_lk(_state_mutex);
         if (_steam_watchdog_gen.load() != my_gen) {
           BOOST_LOG(info) << "[steam-watchdog] a newer launch took over while ending the stream - leaving it alone"sv;
           return;
+        }
+        if (quit_game_too) {
+          // §VR-GAME-STUCK：卡住的遊戲要一起關（先請它關閉、10 秒後強制），否則 Steam 一直當它在跑，下一場同一款又停在空場景。
+          // 要在 terminate() 之前：quit_steam_game() 讀的是這一場的 app 資料
+          proc.quit_steam_game();
         }
         if (proc.running() > 0) {
           proc.terminate();

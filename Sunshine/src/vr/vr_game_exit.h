@@ -32,6 +32,32 @@ namespace vr::game_exit {
     return (code & 0xFFFF0000u) == 0xC0000000u;
   }
 
+  /**
+   * @brief §VR-GAME-STUCK：遊戲已經不是 SteamVR 的場景程式、行程卻還活著，要不要把它當成「卡在關閉」收掉。
+   *
+   * 2026-12-06 配戴：Arizona Sunshine 從選單離開，10:01:37 呼叫 VR_Shutdown 後行程一直沒結束（連 taskkill 的關閉要求
+   * 也不理，最後被強制結束）。host 只認「行程結束」與「Steam 說它沒在跑」，兩者都不成立，頭盔停在 SteamVR 空場景，
+   * 使用者等了半分鐘才用組合鍵結束。同一款平常從「Game is quitting」到行程結束約 5 秒，桌球 3.5 秒，都走原本的
+   * 「行程結束」路徑；場景程式短暫變成 0 又回來的遊戲看過最長 1.8 秒。
+   *
+   * 同一個行程裡關掉 VR 繼續跑的遊戲（桌面／VR 切換）不能 10 秒就收：用最近一段的 CPU 用量分開——幾乎沒在動才當成卡死。
+   * 一直在動的，要空場景滿一分鐘才收（使用者在頭盔裡什麼都看不到，等同自己按結束）。
+   *
+   * @param secs_since_left 場景程式變成 0（行程還活著）到現在的秒數
+   * @param recent_cpu_ms 最近一個完整量測窗（k_stuck_cpu_window_s 秒）裡行程用掉的 CPU 毫秒數；還沒量滿或讀不到傳負數
+   */
+  inline constexpr double k_stuck_idle_s = 10.0;
+  inline constexpr double k_stuck_busy_s = 60.0;
+  inline constexpr double k_stuck_cpu_window_s = 5.0;
+  inline constexpr double k_stuck_idle_cpu_ms = 250.0;  // 5 秒內不到一顆核心的 5%
+
+  constexpr bool stuck_after_leaving_vr(double secs_since_left, double recent_cpu_ms) {
+    if (secs_since_left >= k_stuck_busy_s) {
+      return true;
+    }
+    return secs_since_left >= k_stuck_idle_s && recent_cpu_ms >= 0.0 && recent_cpu_ms < k_stuck_idle_cpu_ms;
+  }
+
   /// log 用的英文說明；不是當掉的結束碼回空字串
   constexpr const char *describe(uint32_t code) {
     if (!crashed(code)) {

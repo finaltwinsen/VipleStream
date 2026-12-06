@@ -52,3 +52,31 @@ TEST(VrGameExit, HresultStyleCodesAreNotCrashes) {
   // NTSTATUS 的其他 facility（0xC00Dxxxx 之類）不會是沒被接住的例外
   EXPECT_FALSE(crashed(0xC00D0001u));
 }
+
+using vr::game_exit::stuck_after_leaving_vr;
+
+TEST(VrGameExit, StuckIdleGameIsEndedAfterTenSeconds) {
+  // 2026-12-06 Arizona：離開 VR 後行程掛著不動
+  EXPECT_FALSE(stuck_after_leaving_vr(9.9, 0.0));
+  EXPECT_TRUE(stuck_after_leaving_vr(10.0, 0.0));
+  EXPECT_TRUE(stuck_after_leaving_vr(12.0, 249.0));
+}
+
+TEST(VrGameExit, NormalShutdownWindowIsLeftAlone) {
+  // 正常收尾（桌球 3.5 秒、Arizona 約 5 秒）由「行程結束」那條路處理，這裡不能搶先
+  EXPECT_FALSE(stuck_after_leaving_vr(3.5, 0.0));
+  EXPECT_FALSE(stuck_after_leaving_vr(5.5, 10.0));
+}
+
+TEST(VrGameExit, BusyGameGetsAMinute) {
+  // 同一個行程裡關掉 VR 繼續跑的遊戲：CPU 一直在動，滿一分鐘才收
+  EXPECT_FALSE(stuck_after_leaving_vr(10.0, 250.0));
+  EXPECT_FALSE(stuck_after_leaving_vr(59.9, 3000.0));
+  EXPECT_TRUE(stuck_after_leaving_vr(60.0, 3000.0));
+}
+
+TEST(VrGameExit, UnknownCpuWaitsForTheLongLimit) {
+  // 還沒量滿一窗、或拿不到查詢權限
+  EXPECT_FALSE(stuck_after_leaving_vr(30.0, -1.0));
+  EXPECT_TRUE(stuck_after_leaving_vr(60.0, -1.0));
+}
