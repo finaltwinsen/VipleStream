@@ -3148,6 +3148,24 @@ client 早問、重問的補包也會被算進去（`pacing auto: on` 的視窗�
 - 線路模型（本機，不在 repo）：C1 形狀 2.0.442 塞車解除前後都沒有拉回（延後 4 次、拉回 0 次），修正後冷卻一過 ×2 分步拉回；最低碼率 4.7／7.1 → 9.4／19.8 Mbps。
   外地 S4 形狀斷訊後回到 15 Mbps 平均 14.5 → 9.1 秒（較差線路 19.2 → 12.5 秒），出事次數持平到略多（7.8 → 8.9／56 分鐘）。
 
+### 2026-12-06 夜：§VR-ABR-RESTORE-RETRY（分步拉回被砍之後，安靜 15 秒再試一次）
+依據：2.0.443 實機 C1（區網 40 Mbps 限速 12 秒）。限速比飽和降碼的 6 秒冷卻長，延後的拉回落在塞車裡：`stepping 11428 -> 22856` 1 秒後被
+`owd-trend` 砍到 19427，接著 `not restoring 75000 kbps (a restore step … was followed by a cut)`，這次事件就不再拉；解除後 2 分 20 秒只靠
+`ramp-clean` 爬到 27 Mbps（上一版同時點 42 Mbps）。只在區網規則下作用，外地規則（`remote`）的決定與 log 不變。
+```
+[VIPLE-ABR] VR link clean again: not restoring <want> kbps (a restore step in this congestion episode was followed by a cut); will retry once after 15 s without a cut
+[VIPLE-ABR] VR link clean again: retrying the restore toward <want> kbps (no cut for 15 s since the step was cut, now <target>; last try this episode)
+```
+- 第一行：原本那行加上後綴（只有區網、這個事件還沒再試過時才有；外地或再試之後又被砍＝沒有後綴，和以前一樣這個事件不再拉）。
+- 第二行（新）：分步之後最後一次降碼（控制器、外部、上限往下夾都算）之後 15 秒沒有任何降碼，下一組乾淨視窗再試一次，緊接著是照舊的
+  `stepping … (congestion episode)`／`restoring …`。再試的目標是第一次分步時的目標（事件開始時的穩定值；分步被砍會讓穩定值作廢，所以另外記住），
+  一次仍最多翻倍、仍夾在 cap；每個事件只試一次，再試那一階又被砍就封死到事件結束（封鎖那一行會再印一次、沒有後綴）。
+  等待再試期間斷訊事件不會在 30 秒逾時結束，最多留到預計再試的時刻之後 5 秒。
+- 判讀（C1 形狀）：`followed by a cut; will retry …` 之後約 15 秒（以最後一刀起算）看到 `retrying the restore`，再 1～3 秒內 `stepping`／`restoring` 回到 75000；
+  不該再出現解除後一兩分鐘都在 `ramp-clean` 的情形。限速比再試的時刻還長時，再試那一階會再被砍一次（多一次降碼）。
+- 線路模型（本機，不在 repo）：C1 形狀（瓶頸 40／20 Mbps、塞 12 秒×2）2.0.443 解除後 60 秒仍在 22～47 Mbps、沒回到 75；修正後解除後 12 秒回到 75。
+  塞 20 秒：解除後 4 秒回到 75。塞 40 秒（再試落在塞車裡）：多一次深砍（最低 9.3 → 4.4 Mbps）、解除後 60 秒 15.6 → 12.0 Mbps。外地 S4 模型輸出與 2.0.443 完全相同。
+
 ### 2026-12-06：§VR-GAME-STUCK（host 端，遊戲離開 VR 後行程卡住）
 
 - `[steam-watchdog <appid>] [VIPLE-VR-GAME-STUCK] the game left VR <秒> s ago but its process <pid> is still running (CPU in the last 5 s: <毫秒> ms|unknown); ending stream and closing the game`（warning）：

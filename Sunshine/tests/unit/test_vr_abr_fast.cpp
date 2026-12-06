@@ -4129,6 +4129,8 @@ namespace {
         fast::note_restore(st, got, want);
       } else if (got <= target && c.restore_deferred_this_call() && fast::defer_restore(st)) {
         ++logs;
+      } else if (got <= target && c.restore_step_retry_possible()) {
+        fast::reopen_restore(st, c.restore_step_retry_at() + 5s);  // §VR-ABR-RESTORE-RETRY：分步後被砍、還可以再試：事件的拉回留著
       }
       if (got > target) {
         target = got;
@@ -4416,4 +4418,96 @@ TEST_F(VrAbrFastTest, WanCeil2RepeatedFeelCutsInOneBandSetTheCeilingButAStartupC
   feel_run(s, 90.0, steep, feel_rtt_flat);
   EXPECT_GE(s.c.feel_cuts(), 2);
   EXPECT_EQ(s.c.wan_feel_troubles(), 0);
+}
+
+// §VR-ABR-RESTORE-RETRY（2026-12-06 夜，2.0.443 實機 C1：區網 40 Mbps 限速 12 秒）：限速比 6 秒冷卻長，延後的拉回落在塞車裡，
+// ×2 那一階馬上被砍，之後整個事件不再拉，只靠 ramp-clean 每 10 秒約 1 Mbps（解除後 2 分 20 秒只有 27 Mbps）。
+// 區網規則下，分步後被砍只封住到「之後 15 秒沒有任何降碼」，再試一次（照舊 ×2 分步、夾在事件開始時的穩定值）；再被砍就封死
+namespace {
+  /// C1 形狀：塞車事件 → 冷卻 → 分步拉回 → 限速還在（cap_kbps 以上每一輪都降）→ 限速在 limit_s 秒解除。
+  /// 回傳最後的碼率；granted_after_cut＝最後一次降碼之後第一次拉回的時刻（{}＝沒有）
+  struct c1_run_t {
+    int final_kbps = 0;
+    int cuts_after_step = 0;
+    fast::steady::time_point last_cut {};
+    fast::steady::time_point first_grant_after_cut {};
+    int retries_logged = 0;
+  };
+  /// far_after_s >= 0：那個時刻（被砍之後）起對方變成外地、往返時間 60 ms
+  c1_run_t run_c1(fast::steady::time_point t0, double limit_s, int limit_kbps, double far_after_s = -1.0, double secs = 40.0) {
+    congestion_episode_t f(t0);
+    fast::outage_state_t st;
+    fast::on_outage(st, 75000, f.episode);
+    restore_caller_t r {f.c, st, f.c.applied_kbps()};
+    c1_run_t out;
+    bool stepped = false;
+    const auto end = f.t_sat + std::chrono::milliseconds(static_cast<int>(secs * 1000));
+    const auto lift = f.t_sat + std::chrono::milliseconds(static_cast<int>(limit_s * 1000));
+    for (auto t = f.t_sat + 500ms; t <= end; t += 500ms) {
+      if (far_after_s >= 0.0 && t >= f.t_sat + std::chrono::milliseconds(static_cast<int>(far_after_s * 1000))) {
+        f.c.set_far_peer(true);
+        f.c.on_rtt(60, t);
+        f.c.update_remote(60, t);
+      }
+      const bool limited = t < lift;
+      bool congested = false;
+      if (limited && f.c.applied_kbps() > limit_kbps) {
+        f.c.on_loss(12, t);  // 送不動：排隊／丟包（實機是 owd-trend）
+        congested = true;
+      }
+      const int before = f.c.applied_kbps();
+      const auto got = f.c.tick(t);
+      if (got) {
+        f.c.set_applied_kbps(*got, t);
+      }
+      const bool changed = got && *got != before;
+      if (changed && *got < before && stepped) {
+        ++out.cuts_after_step;
+        out.last_cut = t;
+        out.first_grant_after_cut = {};
+      }
+      r.target = f.c.applied_kbps();
+      if (!congested && fast::restore_clean_window(changed, changed && *got > before)) {
+        const int was = r.target;
+        if (r.clean(t) > was) {
+          stepped = true;
+          if (f.c.restore_step_retried_this_call()) {
+            ++out.retries_logged;
+          }
+          if (out.last_cut != fast::steady::time_point {} && out.first_grant_after_cut == fast::steady::time_point {}) {
+            out.first_grant_after_cut = t;
+          }
+        }
+      }
+    }
+    out.final_kbps = f.c.applied_kbps();
+    return out;
+  }
+}  // namespace
+
+TEST_F(VrAbrFastTest, RestoreStepCutDuringALongLimitIsRetriedAfterQuietLan) {
+  const auto r = run_c1(t0, 12.0, 15000);
+  ASSERT_GE(r.cuts_after_step, 1);  // 限速裡的那一階被砍（C1 的 22856 → 19427）
+  EXPECT_EQ(r.final_kbps, 75000);  // 2.0.443：停在 ramp-clean 的二十幾 Mbps
+  ASSERT_NE(r.first_grant_after_cut, fast::steady::time_point {});
+  // 被砍之後要安靜 15 秒才再試（控制器從排下那一刀起算，最多早半輪）
+  EXPECT_GE(r.first_grant_after_cut - r.last_cut, 14500ms);
+  EXPECT_LE(r.first_grant_after_cut - r.last_cut, 17s);
+  EXPECT_EQ(r.retries_logged, 1);
+}
+
+// 再試的那一階也被砍（限速比再試的時刻還長）：同一個事件不再試第二次
+TEST_F(VrAbrFastTest, RestoreStepRetryIsOncePerEpisode) {
+  const auto r = run_c1(t0, 60.0, 15000, -1.0, 60.0);
+  EXPECT_EQ(r.retries_logged, 1);
+  EXPECT_LT(r.final_kbps, 40000);
+  EXPECT_GE(r.cuts_after_step, 2);
+}
+
+// 外地規則：分步後被砍照舊封死（上界、slow-over 那一套不放鬆）
+TEST_F(VrAbrFastTest, RestoreStepRetryDoesNotApplyOnRemoteRules) {
+  const auto r = run_c1(t0, 12.0, 15000, 9.0);  // 分步（約 6.5 秒）被砍之後才判成外地
+  ASSERT_GE(r.cuts_after_step, 1);
+  EXPECT_EQ(r.retries_logged, 0);
+  EXPECT_EQ(r.first_grant_after_cut, fast::steady::time_point {});  // 被砍之後不再有斷訊拉回
 }

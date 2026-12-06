@@ -30,6 +30,9 @@
  * §VR-ABR-RESTORE-RAMP、§VR-ABR-OUTAGE-ONECUT（2026-12-06 晚，P15 實機）：控制器往上加碼的那一輪也算乾淨視窗
  * （restore_clean_window）；剛降過碼 1 秒內的斷訊級視窗不再砍半（cut_recently）。
  *
+ * §VR-ABR-RESTORE-RETRY（2026-12-06 夜，2.0.443 C1）：控制器因為「分步後被砍」回 0、但之後還可以再試一次時
+ * （restore_step_retry_possible），呼叫端呼叫 reopen_restore：這次不算拉回過，事件繼續，安靜夠久之後再問。
+ *
  * 純函式、不碰 session／log，可單元測試；呼叫端（stream.cpp）持 abrMutex 呼叫並負責記 log。
  */
 #pragma once
@@ -59,6 +62,7 @@ namespace vr::abr {
     int min_outage_applied = 0;  ///< 這次事件裡出現斷訊訊號時的最低已套用位元率
     steady::time_point episode_start {};  ///< §VR-ABR-RESTORE-STEP：事件開始；{}＝不在事件中。之後的飽和降碼才算這次塞車
     int deferrals = 0;  ///< §VR-ABR-RESTORE-DEFER：這次事件因為控制器的冷卻而延後拉回幾次
+    steady::time_point keep_until {};  ///< §VR-ABR-RESTORE-RETRY：控制器說之後會再試，事件至少留到這個時刻（不受 k_episode_timeout）
     // 事件外也一直維護
     std::uint32_t last_latch_frame = 0;
     steady::time_point last_progress {};  ///< 最近一次 LATCH 幀號前進；{}＝從沒收過 LATCH
@@ -79,6 +83,7 @@ namespace vr::abr {
     s.min_outage_applied = 0;
     s.episode_start = {};  // 事件結束後不要把舊的開始時刻拿去跟後來的飽和降碼比
     s.deferrals = 0;
+    s.keep_until = {};
   }
 
   /// client LATCH（約 100 ms 一筆）：幀號前進＝影像確實在送達。
@@ -137,7 +142,7 @@ namespace vr::abr {
     if (s.ref_kbps == 0) {
       return target;
     }
-    if (now - s.last_outage > k_episode_timeout) {
+    if (now - s.last_outage > k_episode_timeout && !(s.keep_until != steady::time_point {} && now <= s.keep_until)) {
       end_episode(s);
       return target;
     }
@@ -169,12 +174,22 @@ namespace vr::abr {
     s.clean_windows = 0;
   }
 
+  /// 清掉 on_clean 先設好的 restored_at、乾淨視窗歸零，事件繼續（再累積 k_restore_clean_windows 個乾淨視窗就再問）。
+  /// §VR-ABR-RESTORE-RETRY：分步後被砍、控制器說之後還可以再試一次時用，keep_until＝控制器預計可以再試的時刻之後一點：
+  /// 限速一直砍到解除時，再試落在最後一個斷訊訊號 30 秒之後，事件已經結束就沒得試。defer_restore 也是這一步（不延長）再加計數
+  inline void reopen_restore(outage_state_t &s, steady::time_point keep_until = {}) {
+    s.restored_at = {};
+    s.clean_windows = 0;
+    if (keep_until > s.keep_until) {
+      s.keep_until = keep_until;
+    }
+  }
+
   /// §VR-ABR-RESTORE-DEFER（2026-12-06）：控制器回 0 是因為飽和降碼後的冷卻還沒過（「還不行」，不是「不必拉」）。
   /// 這次不算拉回過：清掉 restored_at、乾淨視窗歸零，事件繼續，之後再累積 k_restore_clean_windows 個乾淨視窗就再問一次。
   /// 事件照舊在最後一個斷訊訊號後 k_episode_timeout 結束。@return 這次事件第一次延後（呼叫端只印這一次）
   inline bool defer_restore(outage_state_t &s) {
-    s.restored_at = {};
-    s.clean_windows = 0;
+    reopen_restore(s);
     return ++s.deferrals == 1;
   }
 

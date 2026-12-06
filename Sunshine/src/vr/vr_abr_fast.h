@@ -166,6 +166,10 @@
  *     呼叫端把這次事件的拉回留著，冷卻過了下一個乾淨視窗再問一次；拉回值照舊夾在穩定值、上界七成、事件裡的 ×2 分步。
  *   - §VR-ABR-RESTORE-STABLE 凍結（2026-12-06 晚，P15 B1）：on_outage_restored 帶事件開始時，穩定值用那個時刻生效的值
  *     （set_stable 記變化、stable_at 查）。以前事件裡回升超過 10 秒沒降碼，穩定值就滾成回升中途的值，每斷一次少一截（75→64→59→50）。
+ *   - §VR-ABR-RESTORE-RETRY（2026-12-06 夜，2.0.443 實機 C1）：區網 40 Mbps 限速 12 秒比 6 秒冷卻長，延後的拉回落在塞車裡，
+ *     ×2 那一階（11428 → 22856）1 秒後被 owd-trend 砍，同一個事件就不再拉，解除後 2 分 20 秒只靠 ramp-clean 爬到 27 Mbps。
+ *     區網規則下，分步後被砍只封到「之後 15 秒（k_fast_restore_step_retry_quiet）沒有任何降碼」，再試一次：仍是 ×2 分步、
+ *     往第一次分步的目標（事件開始時的穩定值）拉；再試那一階又被砍就封死到事件結束。外地規則不再試（上界、slow-over 不放鬆）。
  *
  * 純邏輯、無 I/O、無 log、無全域狀態，可單元測試。呼叫端（stream.cpp）持 abrMutex 加鎖呼叫並負責記錄 log。
  */
@@ -232,6 +236,9 @@ namespace vr::abr {
   // 回升一開始就把 fastBitrateChanged 設上，呼叫端會跳過 on_clean，下一階永遠湊不滿。
   // 停 1.5 秒：兩個乾淨視窗（約 1 秒）落在這段裡面，回升還沒開始。最後一階（已到目標）不走這段。
   constexpr auto k_fast_restore_step_hold = std::chrono::milliseconds(1500);
+  // §VR-ABR-RESTORE-RETRY（2026-12-06 夜）：分步後被砍＝那時候容量還沒回來，不代表之後也不會回來。區網規則下，
+  // 被砍之後這麼久沒有任何降碼，同一個事件再試一次（仍是 ×2 分步、夾在事件開始時的穩定值）。每個事件只試一次
+  constexpr auto k_fast_restore_step_retry_quiet = std::chrono::seconds(15);
   constexpr auto k_fast_saturated_startup_grace = std::chrono::seconds(10);     ///< 開場這段時間的飽和降碼不算
   constexpr double k_fast_shortfall_ratio = 1.15;    ///< §ABR-SHORTFALL：送出 ≥ 收到 × 1.15 才算排隊（避開無線零星掉包的小落差）
   constexpr int k_fast_shortfall_reports = 2;        ///< 連續幾次回報（每 500 ms 一次）
@@ -703,6 +710,7 @@ namespace vr::abr {
       restore_step_block_hit_ = false;
       restore_stepped_hit_ = false;
       restore_deferred_hit_ = false;
+      restore_step_retry_hit_ = false;
       if (kbps <= 0) return 0;
       // 為什麼排在 6 秒冷卻前面：分步後又飽和降碼時，冷卻會搶先回 0，restore_step_block_hit_ 設不了，
       // 呼叫端只印得出舊的 not restoring（stable=0）。on_clean 已經把 restored_at 鎖上，同事件不會再進來，
@@ -715,6 +723,10 @@ namespace vr::abr {
         restore_step_block_logged_ = false;
         restore_step_at_ = {};
         restore_step_external_drop_ = false;
+        restore_step_ref_kbps_ = 0;
+        restore_step_retried_ = false;
+        restore_step_retry_ref_ = 0;
+        restore_step_last_drop_ = {};
       }
       if (restore_step_external_drop_) {
         // set_applied 降了碼但沒帶時刻：用這次呼叫的時刻看是不是還在 5 秒內
@@ -722,8 +734,20 @@ namespace vr::abr {
         note_restore_step_cut(now);
       }
       if (know_episode && restore_step_blocked_) {
-        restore_step_block_hit_ = true;
-        return 0;
+        // §VR-ABR-RESTORE-RETRY（2026-12-06 夜，2.0.443 C1）：限速 12 秒比 6 秒冷卻長，延後的拉回一定落在塞車裡，×2 那一階馬上被砍，
+        // 以前整個事件就不再拉（解除後 2 分 20 秒只靠 ramp-clean 爬到 27 Mbps）。被砍之後 15 秒沒有任何降碼＝線路撐得住現在的碼率，
+        // 再試一次。只在區網規則下：外地的上界、slow-over 有自己的節奏，這裡不放鬆
+        const auto retry_at = restore_step_retry_at();
+        if (restore_step_retry_possible() && retry_at != steady::time_point {} && now >= retry_at) {
+          restore_step_blocked_ = false;
+          restore_step_block_logged_ = false;  // 再試也被砍時，封鎖那一行再印一次
+          restore_step_retried_ = true;
+          restore_step_retry_ref_ = restore_step_ref_kbps_;
+          restore_step_retry_hit_ = true;
+        } else {
+          restore_step_block_hit_ = true;
+          return 0;
+        }
       }
       // 6 秒規則與改這條之前同一行：塞車剛發生，分步也不拉
       // §VR-ABR-RESTORE-DEFER（2026-12-06）：這裡回 0 只是「還不行」，不是「不必拉」。呼叫端看 restore_deferred_this_call()
@@ -736,7 +760,11 @@ namespace vr::abr {
       // 就會滾成回升中途的值（P15 B1：41791，斷訊前其實是 75000）。那時還沒有穩定值、或之後作廢過：照舊用目前的值
       int ref = stable_kbps_;
       if (know_episode) {
-        if (const int frozen = stable_at(episode_start); frozen > 0) {
+        if (restore_step_retry_ref_ > 0) {
+          // §VR-ABR-RESTORE-RETRY：分步被砍時「拉回失敗」把穩定值作廢了（stable_at 回 −1），再試要用第一次分步的目標；
+          // 一次仍最多翻倍、上限與外地的夾法照下面
+          ref = restore_step_retry_ref_;
+        } else if (const int frozen = stable_at(episode_start); frozen > 0) {
           ref = frozen;
         }
       }
@@ -784,6 +812,7 @@ namespace vr::abr {
         last_reason_ = "outage-restore-step";
         restore_step_at_ = now;
         restore_step_episode_ = episode_start;
+        restore_step_ref_kbps_ = ref;  // §VR-ABR-RESTORE-RETRY：被砍之後再試時往這個值拉
         restore_stepped_hit_ = true;  // 呼叫端靠這個回報「只拉了一階」，不要用回傳值比 want（穩定值也會比 want 小）
         // 為什麼是 hold 不是 healthy：healthy 的下一個 tick 會排 RAMP。約 500 ms 後每輪都回升，
         // run_abr_aimd 看到 fastBitrateChanged 就跳過 on_clean，第 2 階要的兩個乾淨視窗停在 1。
@@ -795,6 +824,7 @@ namespace vr::abr {
         // 這次已經拉到想拉的值，不是半路的一階。之後的降碼不要沿用上一階的 5 秒窗
         restore_step_at_ = {};
         restore_step_external_drop_ = false;
+        restore_step_retry_ref_ = 0;
         state_ = fast_state_e::healthy;
         hold_until_ = now;
       } else {
@@ -811,6 +841,18 @@ namespace vr::abr {
     bool restore_stepped_this_call() const { return restore_stepped_hit_; }
     /// §VR-ABR-RESTORE-DEFER：這一輪回 0 是因為飽和降碼後的冷卻（k_fast_saturated_no_restore）還沒過——之後還可以拉
     bool restore_deferred_this_call() const { return restore_deferred_hit_; }
+    /// §VR-ABR-RESTORE-RETRY：這次事件分步後被砍封住了，但之後還可以再試一次（區網規則、還沒試過）。
+    /// 呼叫端看到就把斷訊事件的拉回留著（reopen_restore），安靜夠久之後下一組乾淨視窗再問
+    bool restore_step_retry_possible() const {
+      return restore_step_blocked_ && !remote_ && !restore_step_retried_ && restore_step_ref_kbps_ > 0;
+    }
+    /// 預計可以再試的時刻（分步之後最近一次降碼＋15 秒）；之後若又降碼會往後移。呼叫端用它把斷訊事件留到那時候
+    steady::time_point restore_step_retry_at() const {
+      const auto quiet_since = std::max(last_cut_time_, restore_step_last_drop_);
+      return quiet_since == steady::time_point {} ? quiet_since : quiet_since + k_fast_restore_step_retry_quiet;
+    }
+    /// 這一輪是「被砍後安靜 15 秒、再試一次」放行的（呼叫端印 log）
+    bool restore_step_retried_this_call() const { return restore_step_retry_hit_; }
     /// 飽和降碼後的冷卻還剩多久（ms；0＝已經過了或沒有），給呼叫端印 log
     long long saturated_cooldown_left_ms(steady::time_point now) const {
       if (last_saturated_cut_ == steady::time_point {} || now < last_saturated_cut_ || now - last_saturated_cut_ > k_fast_saturated_no_restore) {
@@ -2832,7 +2874,12 @@ namespace vr::abr {
     /// §VR-ABR-RESTORE-STEP：分步拉回之後的這段時間裡碼率又下降，同一個事件不再拉回。
     /// 沒有分步（restore_step_at_ 是空的）時直接返回，既有的降碼路徑不受影響。
     void note_restore_step_cut(steady::time_point now) {
-      if (restore_step_at_ == steady::time_point {} || restore_step_blocked_) {
+      if (restore_step_at_ == steady::time_point {}) {
+        return;
+      }
+      // §VR-ABR-RESTORE-RETRY：分步之後的每一次降碼（含外部、上限往下夾）都重新起算 15 秒的安靜期
+      restore_step_last_drop_ = std::max(restore_step_last_drop_, now);
+      if (restore_step_blocked_) {
         return;
       }
       if (now >= restore_step_at_ && now - restore_step_at_ <= k_fast_restore_step_guard) {
@@ -3129,6 +3176,12 @@ namespace vr::abr {
     bool restore_stepped_hit_ = false;        ///< 這一輪真的只拉了一階（×2 夾住）
     bool restore_deferred_hit_ = false;       ///< §VR-ABR-RESTORE-DEFER：這一輪回 0 是因為飽和降碼後的冷卻還沒過
     bool restore_step_external_drop_ = false; ///< set_applied 降了碼但沒帶時刻
+    // §VR-ABR-RESTORE-RETRY（2026-12-06 夜）
+    int restore_step_ref_kbps_ = 0;                  ///< 這個事件分步拉回的目標（事件開始時的穩定值）；0＝這個事件沒分步過
+    bool restore_step_retried_ = false;              ///< 這個事件已經用掉「被砍後再試一次」
+    int restore_step_retry_ref_ = 0;                 ///< 再試期間的拉回目標；0＝不在再試中
+    steady::time_point restore_step_last_drop_ {};   ///< 分步之後最近一次降碼（含外部、上限）
+    bool restore_step_retry_hit_ = false;            ///< 這一輪是再試放行的
     steady::time_point first_rates_time_ {};  ///< 第一次收到送達速率（≈ 串流開始）
     bool half_restore_ = false;           ///< 最近一次拉回是「沒有穩定值、拉回一半」
     bool half_restore_blocked_ = false;   ///< 拉回一半後很快又降碼：這一場不再拉回一半

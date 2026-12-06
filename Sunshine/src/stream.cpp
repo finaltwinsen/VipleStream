@@ -4861,6 +4861,11 @@ namespace stream {
         if (restored > target && session->video.vrAbrFast) {
           const int wanted = restored;
           restored = session->video.vrAbrFast->on_outage_restored(wanted, abrNow, session->video.vrOutage.episode_start);
+          if (session->video.vrAbrFast->restore_step_retried_this_call()) {
+            // §VR-ABR-RESTORE-RETRY（2026-12-06 夜）：分步後被砍封住的事件，之後 15 秒沒有降碼，再試一次（下一行是 stepping／restoring）
+            BOOST_LOG(info) << "[VIPLE-ABR] VR link clean again: retrying the restore toward " << wanted
+                            << " kbps (no cut for 15 s since the step was cut, now " << target << "; last try this episode)";
+          }
           // 只有「×2 這一階、還沒到控制器願意給的值」才回報部分拉回。穩定值或上限把一步拉回夾得比斷訊前低，
           // 仍是拉完：照 actual<want 回報會清掉 restored_at，兩個乾淨視窗後又要一次，沒有塞車的斷訊就不再是一步拉回。
           // 控制器拒絕（回 0）或一次給完：不呼叫 note_restore，on_clean 已經設好的 restored_at 留著，和以前一樣。
@@ -4880,9 +4885,17 @@ namespace stream {
                                 << "; asking again after it)";
               }
             } else if (session->video.vrAbrFast->restore_step_blocked_this_call()) {
+              // §VR-ABR-RESTORE-RETRY：區網規則下還可以再試一次時，這次事件的拉回留著（on_clean 已設的 restored_at 清掉），
+              // 15 秒沒有降碼之後下一組乾淨視窗再問；外地或已經試過＝和以前一樣，這個事件不再拉、照舊 30 秒後結束
+              const bool retryLater = session->video.vrAbrFast->restore_step_retry_possible();
+              if (retryLater) {
+                // 事件至少留到預計再試之後 5 秒：限速一直砍到解除時，再試會落在最後一個斷訊訊號 30 秒之後
+                vr::abr::reopen_restore(session->video.vrOutage, session->video.vrAbrFast->restore_step_retry_at() + std::chrono::seconds(5));
+              }
               if (session->video.vrAbrFast->take_restore_step_block_log()) {
                 BOOST_LOG(info) << "[VIPLE-ABR] VR link clean again: not restoring " << wanted
-                                << " kbps (a restore step in this congestion episode was followed by a cut)";
+                                << " kbps (a restore step in this congestion episode was followed by a cut)"
+                                << (retryLater ? "; will retry once after 15 s without a cut" : "");
               }
             } else {
               // stable before outage＝這次判斷用的穩定值（§VR-ABR-RESTORE-STABLE：事件開始時的值；沒有時是目前的值）

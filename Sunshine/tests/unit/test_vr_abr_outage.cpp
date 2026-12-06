@@ -228,3 +228,27 @@ TEST_F(AbrOutageTest, OutageLevelWindowRightAfterACutIsTheSameOutage) {
   EXPECT_TRUE(abr::cut_recently(s, t0 + 1000ms));
   EXPECT_FALSE(abr::cut_recently(s, t0 + 1001ms));  // 持續斷訊：每秒還是可以降一次
 }
+
+// §VR-ABR-RESTORE-RETRY（2026-12-06 夜，2.0.443 C1）：分步後被砍、控制器說之後還可以再試：reopen_restore 把拉回留著，
+// 帶 keep_until 時事件留到那時候（再試會落在最後一個斷訊訊號 30 秒之後）；不帶（defer_restore）照舊 30 秒結束
+TEST_F(AbrOutageTest, ReopenedRestoreKeepsTheEpisodeUntilTheRetry) {
+  abr::on_outage(s, 75000, t0);
+  EXPECT_EQ(abr::on_clean(s, 10000, kMax, t0 + 6000ms), 10000);
+  ASSERT_EQ(abr::on_clean(s, 10000, kMax, t0 + 6500ms), 75000);  // 分步、控制器給 ×2 後被砍封住
+  abr::reopen_restore(s, t0 + 40s);
+  EXPECT_EQ(s.restored_at, abr::steady::time_point {});
+  EXPECT_EQ(abr::on_clean(s, 15000, kMax, t0 + 35s), 15000);  // 30 秒過了，事件還在（第 1 個乾淨視窗）
+  EXPECT_EQ(abr::on_clean(s, 15000, kMax, t0 + 35500ms), 75000);  // 再問一次
+  EXPECT_EQ(s.ref_kbps, 75000);
+  abr::reopen_restore(s);  // 不帶時刻：keep_until 不往回縮
+  EXPECT_EQ(s.keep_until, t0 + 40s);
+  EXPECT_EQ(abr::on_clean(s, 15000, kMax, t0 + 41s), 15000);  // 過了 keep_until：事件結束
+  EXPECT_EQ(s.ref_kbps, 0);
+  EXPECT_EQ(s.keep_until, abr::steady::time_point {});
+
+  abr::outage_state_t d;  // defer_restore 不延長
+  abr::on_outage(d, 75000, t0);
+  abr::defer_restore(d);
+  EXPECT_EQ(abr::on_clean(d, 15000, kMax, t0 + 31s), 15000);
+  EXPECT_EQ(d.ref_kbps, 0);
+}
