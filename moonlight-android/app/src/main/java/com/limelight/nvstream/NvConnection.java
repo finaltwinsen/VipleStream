@@ -957,6 +957,20 @@ public class NvConnection {
                 // Moonlight-core is not thread-safe with respect to connection start and stop, so
                 // we must not invoke that functionality in parallel.
                 synchronized (MoonBridge.class) {
+                    // §REVIEW-1207：上面檢查 stopRequested 之後到這裡之間（STUN、relay 準備）stop() 可能整個跑完了：
+                    // 它的 stopConnection 那時沒東西可停、permit 也還了，這裡再建連線就沒人會關。stop() 也拿
+                    // MoonBridge.class，所以在鎖內再看一次：沒看到旗標＝stop 的停止一定排在 startConnection 之後。
+                    if (stopRequested) {
+                        if (relayTunnel != null) {
+                            relayTunnel.stopTunnel();
+                            relayTunnel = null;
+                        }
+                        if (holdsConnectionPermit.compareAndSet(true, false)) {
+                            connectionAllowed.release();
+                        }
+                        LimeLog.info("Left before the stream connection started; not connecting");
+                        return;
+                    }
                     MoonBridge.setupBridge(videoDecoderRenderer, audioRenderer, connectionListener);
 
                     // VipleStream: if ComputerManagerService didn't pre-populate stunAddress

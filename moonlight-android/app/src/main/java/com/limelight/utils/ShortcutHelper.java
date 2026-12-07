@@ -58,7 +58,7 @@ public class ShortcutHelper {
 
     @TargetApi(Build.VERSION_CODES.N_MR1)
     private void reapShortcutsForDynamicAdd() {
-        List<ShortcutInfo> dynamicShortcuts = sm.getDynamicShortcuts();
+        List<ShortcutInfo> dynamicShortcuts = new java.util.ArrayList<>(sm.getDynamicShortcuts());
         while (!dynamicShortcuts.isEmpty() && dynamicShortcuts.size() >= sm.getMaxShortcutCountPerActivity()) {
             ShortcutInfo maxRankShortcut = dynamicShortcuts.get(0);
             for (ShortcutInfo scut : dynamicShortcuts) {
@@ -67,6 +67,8 @@ public class ShortcutHelper {
                 }
             }
             sm.removeDynamicShortcuts(Collections.singletonList(maxRankShortcut.getId()));
+            // §REVIEW-1207：getDynamicShortcuts() 回的是副本，系統那邊刪了它不會變短，原本這裡會無限迴圈卡住主執行緒
+            dynamicShortcuts.remove(maxRankShortcut);
             // 被擠掉的可能是輪詢確認過的主機：忘掉它，之後有空位時輪詢才會把它補回來
             forgetEnsuredHost(maxRankShortcut.getId());
         }

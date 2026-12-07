@@ -17,6 +17,12 @@ public class CacheHelper {
         File f = root;
         for (int i = 0; i < path.length; i++) {
             String component = path[i];
+            // §REVIEW-1207：路徑元件有的來自 host（/serverinfo 的 uniqueid）。含分隔字元或是 . / .. 就會跑出快取資料夾，
+            // 換成不會穿越的名稱（同一個輸入永遠對到同一個名稱，讀寫仍一致）
+            if (component == null || component.isEmpty() || component.equals(".") || component.equals("..")
+                    || component.indexOf('/') >= 0 || component.indexOf(92) >= 0 || component.indexOf(0) >= 0) {
+                component = "_invalid_" + Integer.toHexString(String.valueOf(component).hashCode());
+            }
 
             if (i == path.length - 1) {
                 // This is the file component so now we create parent directories

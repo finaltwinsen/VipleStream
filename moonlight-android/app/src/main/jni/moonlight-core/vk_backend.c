@@ -2951,11 +2951,12 @@ static int init_compute_pipelines(vk_backend_t* be)
         be->vkUpdateDescriptorSets(be->device, 1, &wdsInterp, 0, NULL);
     }
     {
-        // Same uvScale push constant as video_sample.frag (FRAGMENT, 8 bytes).
+        // Same push constant block as video_sample.frag (FRAGMENT, 16 bytes: uvScale + hdrActive + pad).
+        // §REVIEW-1207：原本 8 bytes，shader 讀的 hdrActive 落在範圍外＝未定義（補出來的幀可能套錯 PQ）
         VkPushConstantRange pcRange = {
             .stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT,
             .offset     = 0,
-            .size       = 8,
+            .size       = 16,
         };
         VkPipelineLayoutCreateInfo plci = {
             .sType                  = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
@@ -3983,9 +3984,12 @@ static int render_ahb_frame(vk_backend_t* be, AHardwareBuffer* ahb)
         be->vkCmdBindPipeline(slotCmd, VK_PIPELINE_BIND_POINT_GRAPHICS, be->fInterpPipeline);
         be->vkCmdBindDescriptorSets(slotCmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
                                     be->fInterpPipeLayout, 0, 1, &be->fInterpDescSet, 0, NULL);
-        float uvInterp[2] = { 1.0f, 1.0f };
+        // §REVIEW-1207：hdrActive 要跟真實幀那一段一樣，不然 HDR swapchain 上補出來的幀沒有 PQ 編碼
+        struct { float uvScale[2]; uint32_t hdrActive; uint32_t _pad; } pcInterp = {
+            { 1.0f, 1.0f }, be->fHdrSwapchainActive ? 1u : 0u, 0u,
+        };
         be->vkCmdPushConstants(slotCmd, be->fInterpPipeLayout,
-                               VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(uvInterp), uvInterp);
+                               VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(pcInterp), &pcInterp);
         be->vkCmdDraw(slotCmd, 3, 1, 0, 0);
         be->vkCmdEndRenderPass(slotCmd);
     }
