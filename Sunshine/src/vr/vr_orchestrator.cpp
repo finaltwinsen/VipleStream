@@ -264,11 +264,15 @@ namespace vr::orchestrator {
       host_action::tail_reader_t tail;
       steady::time_point last_poll {};
       bool on = false;
+      uint32_t appid = 0;
+      bool app_seen = false;  ///< §VR-LINUX-LAUNCH-VR：這次啟動之後 Steam 寫過這款遊戲的 GameAction 行（它收到並開始處理了）
 
-      void begin(const std::filesystem::path &log, uint32_t appid) {
+      void begin(const std::filesystem::path &log, uint32_t app) {
         tail = host_action::tail_reader_t(log);
         tail.open_at_end();
-        det.emplace(appid);
+        det.emplace(app);
+        appid = app;
+        app_seen = false;
         on = true;
         BOOST_LOG(info) << "[VIPLE-VR-HOLD] watching Steam's console log for dialogs on the host (appid=" << appid << ")";
       }
@@ -291,6 +295,11 @@ namespace vr::orchestrator {
         const int64_t t = now_ms();
         const auto rot = tail.rotations();
         for (const auto &line : tail.poll()) {
+          if (!app_seen) {
+            if (const auto ga = host_action::parse_line(line); ga && ga->appid == appid) {
+              app_seen = true;
+            }
+          }
           auto ev = det->feed(line, t);
           if (ev.kind != host_action::event_t::kind_e::none) {
             out.push_back(std::move(ev));
@@ -1095,7 +1104,15 @@ namespace vr::orchestrator {
         } else {
           BOOST_LOG(info) << "[VIPLE-VR-HOLD] Steam root not found - dialogs on the host desktop are not detected";
         }
-        const std::string url = "steam://rungameid/" + std::to_string(appid);
+        // §VR-LINUX-LAUNCH-VR（2026-12-08）：先用 `steam://launch/<appid>/VR`（Windows 從 vrmanifest 拿到的就是這種網址）：
+        // 遊戲有好幾個啟動選項（SteamVR 模式／Oculus 模式）時 Steam 直接開登記成 VR 的那一個，不跳「要用哪一種模式」的
+        // 對話框——12-08 配戴開 The Thrill of the Fight 每次都要切到桌面串流去點。Linux 沒有 steamapps.vrmanifest 可以查
+        // 遊戲登記的是哪一種，所以送出後看 Steam 的 console_log：k_launch_vr_wait 內沒有這款遊戲的任何 GameAction、
+        // 遊戲行程也沒出現，就照舊補送 rungameid。讀不到 console_log（找不到 Steam 根目錄）時直接用 rungameid。
+        const std::string url_plain = "steam://rungameid/" + std::to_string(appid);
+        const std::string url = watch.on ? "steam://launch/" + std::to_string(appid) + "/VR" : url_plain;
+        bool launch_fallback_pending = watch.on;
+        constexpr auto k_launch_vr_wait = 6s;
         const auto lr = lvr::launch_steam_url(steam_exe, url);
         step("launch-app", lr.ok, std::format("{} via {}: {}", url, lr.how, lr.detail), t0);
         if (!lr.ok) {
@@ -1120,6 +1137,7 @@ namespace vr::orchestrator {
         // §VR-HOLD-EARLY：使用者回答完的時刻（之後 k_answer_settle 內沒有下一個對話框就先讓頭盔回 VR 等）；
         // wait_t0＝「沒有在 HOLD」的等待上限從哪裡起算（頭盔提早回來接時重新起算，不然早就超過 90 秒）
         constexpr auto k_answer_settle = 2s;
+        constexpr auto k_steam_busy_max = std::chrono::minutes(20);  // §VR-HOLD-AUTOTASK：第一次處理著色器可能好幾分鐘
         std::optional<steady::time_point> answered_at;
         auto wait_t0 = t0;
         for (;;) {
@@ -1159,7 +1177,10 @@ namespace vr::orchestrator {
             break;
           }
           for (const auto &ev : watch.poll()) {
-            if (ev.kind == host_action::event_t::kind_e::needs_user) {
+            if (ev.kind == host_action::event_t::kind_e::steam_busy) {
+              BOOST_LOG(info) << "[VIPLE-VR-HOLD] Steam is busy with " << ev.task << " before it starts the game - not a dialog, waiting (up to "
+                              << std::chrono::duration_cast<std::chrono::minutes>(k_steam_busy_max).count() << " min)";
+            } else if (ev.kind == host_action::event_t::kind_e::needs_user) {
               holding = hold_enter(job, ev.task) || holding;
               // §VR-HOLD-EARLY：又一個對話框：之前的「回答完了」不算，提早標的 ready 也已經被 hold_enter 改回 waiting
               answered_at.reset();
@@ -1172,6 +1193,17 @@ namespace vr::orchestrator {
             }
           }
           const auto now = steady::now();
+          if (launch_fallback_pending) {
+            if (watch.app_seen || game_seen) {
+              launch_fallback_pending = false;  // Steam 收到了（在處理、在等使用者，或遊戲已經起來）
+            } else if (now - t0 >= k_launch_vr_wait) {
+              launch_fallback_pending = false;
+              const auto lr2 = lvr::launch_steam_url(steam_exe, url_plain);
+              BOOST_LOG(warning) << "[VIPLE-VR-ORCH] Steam did not react to " << url << " within "
+                                 << std::chrono::duration_cast<std::chrono::seconds>(k_launch_vr_wait).count() << " s - sent " << url_plain << " ("
+                                 << (lr2.ok ? "ok" : lr2.detail) << ")";
+            }
+          }
           if (now - last_scan >= 1s) {
             last_scan = now;
             const auto procs = lvr::find_game_processes(appid);
@@ -1197,6 +1229,10 @@ namespace vr::orchestrator {
                 break;
               }
             }
+          }
+          // §VR-HOLD-AUTOTASK：Steam 自己在處理（著色器、雲端同步…）的那段不算進等 runtime 的上限，另外有自己的上限
+          if (watch.on && watch.det && watch.det->steam_busy() && now - t0 < k_steam_busy_max) {
+            wait_t0 = now;
           }
           if (!holding && now - wait_t0 >= k_wait_runtime) {
             break;
@@ -2553,6 +2589,13 @@ namespace vr::orchestrator {
         case host_action::start_gate_e::busy:
           BOOST_LOG(info) << "[VIPLE-VR-HOLD] start refused: a host-action hold is " << host_action::state_name(g_hold.state())
                           << (g_hold.owned_by(neg.owner_uuid) ? " for this headset (app " + app.app_id + ")" : std::string(" for another headset"));
+          // §VR-HOLD-SWITCH（2026-12-08）：同一個頭盔改開另一款遊戲＝放棄等原本那一款。以前原本那一款的 HOLD 會一直佔著
+          // （最久 10 分鐘），這期間這個頭盔開什麼都回 busy（12-08 無人測試：一款遊戲停在 EULA，後面幾款全部被擋）。
+          // 取消要等編排執行緒收場（幾秒），這一次照舊回 busy，頭盔再開一次就進得去。
+          if (g_hold.owned_by(neg.owner_uuid) && !g_hold.for_app(app.app_id) && g_hold.request_cancel(neg.owner_uuid)) {
+            BOOST_LOG(info) << "[VIPLE-VR-HOLD] the same headset asked for another game - cancelling the hold it was waiting on";
+            g_cv.notify_all();
+          }
           return false;
         case host_action::start_gate_e::attach:
           g_hold.attach(neg.owner_uuid, app.app_id);

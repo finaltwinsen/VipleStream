@@ -137,11 +137,42 @@ namespace vr::host_action {
     return r;
   }
 
+  /**
+   * @brief §VR-HOLD-AUTOTASK（2026-12-08）：這個 Task 是 Steam 自己在做事（不是對話框），不需要使用者到主機上處理。
+   *
+   * Steam 對每個啟動步驟都寫 `waiting for user response to <Task>`，連它自己會跑完的步驟也一樣。12-08 無人測試
+   * 第一次開 Moss：`ProcessingShaderCache`（處理 Vulkan 著色器，可能好幾分鐘，會自己結束）被當成「要使用者回答」，
+   * 頭盔被請去桌面串流。對話框類的 Task 名稱都是 Show… 開頭（ShowLaunchOption、ShowEula、ShowInterstitials…）；
+   * 這裡列的是看得出在做事的字首。認不得的名稱照舊當成要使用者處理。
+   */
+  inline bool is_auto_task(std::string_view task) {
+    constexpr std::string_view k_auto_prefix[] = {
+      "Processing",  // ProcessingShaderCache、ProcessingInstallScript
+      "Synchronizing",  // SynchronizingCloud、SynchronizingControllerConfig
+      "Updating",
+      "Verifying",
+      "Creating",  // CreatingProcess
+      "Waiting",  // WaitingGameWindow
+      "Delay",  // DelayLaunch
+      "SiteLicense",  // SiteLicenseSeatCheckout
+      "Prefetch",
+      "Downloading",
+      "Preallocating",
+    };
+    for (const auto pre : k_auto_prefix) {
+      if (task.substr(0, pre.size()) == pre) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   struct event_t {
     enum class kind_e : uint8_t {
       none,
       needs_user,  ///< 等使用者回應超過 k_grace_ms：要在主機上處理，原因＝task
       user_responded,  ///< 之前回報過的那一次等待結束了（continues，或使用者取消後又開了一次＝換了 ActionID）
+      steam_busy,  ///< §VR-HOLD-AUTOTASK：Steam 自己在做事超過 k_grace_ms（task＝在做什麼）；不用使用者處理，只是要多等
     };
     kind_e kind = kind_e::none;
     std::string task;
@@ -197,6 +228,10 @@ namespace vr::host_action {
     event_t tick(int64_t now_ms) {
       if (pending_ && !pending_->reported && now_ms - pending_->since_ms >= grace_ms_) {
         pending_->reported = true;
+        if (is_auto_task(pending_->task)) {
+          pending_->busy = true;
+          return {event_t::kind_e::steam_busy, pending_->task, pending_->action};
+        }
         return {event_t::kind_e::needs_user, pending_->task, pending_->action};
       }
       return {};
@@ -207,17 +242,23 @@ namespace vr::host_action {
       return pending_ && pending_->reported;
     }
 
+    /// §VR-HOLD-AUTOTASK：Steam 正在做一個自己會跑完的步驟（已經超過 grace、還沒結束）
+    bool steam_busy() const {
+      return pending_ && pending_->busy;
+    }
+
   private:
     struct pending_t {
       uint32_t action = 0;
       std::string task;
       int64_t since_ms = 0;
       bool reported = false;
+      bool busy = false;  ///< reported 的是 steam_busy（不是 needs_user）
     };
 
     event_t end_pending() {
       event_t ev;
-      if (pending_ && pending_->reported) {
+      if (pending_ && pending_->reported && !pending_->busy) {
         ev = {event_t::kind_e::user_responded, pending_->task, pending_->action};
       }
       pending_.reset();
@@ -325,6 +366,11 @@ namespace vr::host_action {
 
     bool owned_by(const std::string &uuid) const {
       return active() && !uuid.empty() && uuid == owner_;
+    }
+
+    /// HOLD 的是不是這個 app
+    bool for_app(const std::string &app_id) const {
+      return active() && !app_id.empty() && app_id == app_id_;
     }
 
     /// 頭盔要求取消（HTTP 執行緒）：之後查詢一律回 none，編排器下一次 tick() 收到 cancelled

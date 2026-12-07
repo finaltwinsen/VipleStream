@@ -60,10 +60,26 @@ bool mp_is_sc(uint64_t key) {
   return false;
 }
 
-const char *mp_tag_name(int t) { return t == 1 ? "左眼" : t == 2 ? "右眼" : t == 3 ? "共用" : "未知"; }
+const char *mp_tag_name(int t) { return t == 1 ? "左眼" : t == 2 ? "右眼" : t == 3 ? "共用" : t == 4 ? "並排" : "未知"; }
+
+// 並排（2026-12-08）：遊戲把兩眼並排畫在同一張貼圖（Unreal 引擎常見；經 xrizer 時左半複製到 XR swapchain 第 0 層、右半到第 1 層）。
+// 這種貼圖沒有「屬於哪一眼」：照最近一次複製記眼別的話，它每複製一次就從左眼變右眼、再變回來，畫進它的繪圖就輪流只送一張卡，
+// 兩隻眼各缺一半的畫面（12-08 Moss：兩眼全黑）。認法：同一張貼圖兩層都複製過，而且寬高比是眼睛的兩倍。
+// 認出之後這張貼圖的尺寸就是「眼睛 RT 尺寸」（和不分 pass 的 viewport 分眼同一套）：畫進這個尺寸的繪圖層，viewport 落在左半的
+// draw 只送第一張卡、右半只送第二張卡、跨中線的兩張都畫；擷取照舊是各卡擷取 swapchain 自己那一層。
+void mp_sbs_set(uint64_t key, Img &im) {
+  im.mp_tag = 4;
+  if (!g_mp.sbs || g.eye_rt_w != im.w || g.eye_rt_h != im.h) {
+    logfmt("多 pass：影像 %llx %ux%u fmt=%d 是兩眼並排的貼圖（兩層都從它複製、寬高比是眼睛的兩倍）；眼睛 RT 尺寸定為 %ux%u，畫進這個尺寸的繪圖層照 viewport 分眼",
+      (unsigned long long) key, im.w, im.h, (int) im.format, im.w, im.h);
+  }
+  g_mp.sbs = true;
+  g.eye_rt_w = im.w;
+  g.eye_rt_h = im.h;
+}
 
 void mp_tag_set(uint64_t key, Img &im, int e, const char *why) {  // e：1 左、2 右。遊戲自己複製到 XR swapchain 的那一張，以最近一次為準
-  if (im.mp_tag == e) return;
+  if (im.mp_tag == e || im.mp_tag == 4) return;
   if (im.layers > 1) return;  // 陣列貼圖不是「某一眼的貼圖」；一次畫兩眼的陣列另外記（Img::mvs_eye）
   if (mp_is_sc(key)) return;
   const uint8_t old = im.mp_tag;
@@ -88,6 +104,12 @@ void mp_note_xfer(Cb *c, VkImage src, VkImage dst, const VkImageSubresourceLayer
   mvs_note_xfer(K(src), is->second, K(dst), id->second, ss, ds, dsc);
   if (dsc) {
     for (uint32_t l = ds.baseArrayLayer; l < ds.baseArrayLayer + ds.layerCount && l < 2; l++) {
+      if (ds.layerCount == 1 && is->second.layers == 1 && is->second.mp_tag != 4 && !mp_is_sc(K(src))) {
+        Img &S = is->second;
+        S.mp_lmask |= (uint8_t) (1u << l);
+        const uint64_t wide = (uint64_t) S.w * id->second.h, twice = 2ull * S.h * id->second.w;  // 來源的寬高比 ÷ 眼睛的寬高比 ≈ 2
+        if (S.mp_lmask == 3 && wide * 100 >= twice * 95 && wide * 100 <= twice * 105) mp_sbs_set(K(src), S);
+      }
       if (ds.layerCount == 1) mp_tag_set(K(src), is->second, (int) l + 1, "複製到 XR swapchain");
       if (c) {
         c->mp_sc = K(dst);

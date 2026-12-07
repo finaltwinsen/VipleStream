@@ -446,7 +446,8 @@ namespace {
     bool own_known = false;       // false：眼睛 RT 用預設的左右分界，其他影像兩邊都有
     std::vector<ImgRect> rects;   // 只有一張卡的內容是對的區塊（見 viple_layer_img.inc）
     uint32_t rect_lim = 256;      // 超過就合併一次
-    uint8_t mp_tag = 0;           // 多 pass 立體：0 未知、1 左眼的貼圖、2 右眼的貼圖、3 兩眼共用（見 viple_layer_mp.inc）
+    uint8_t mp_tag = 0;           // 多 pass 立體：0 未知、1 左眼的貼圖、2 右眼的貼圖、3 兩眼共用、4 兩眼並排在同一張（見 viple_layer_mp.inc）
+    uint8_t mp_lmask = 0;         // 這張貼圖被複製到 XR swapchain 的哪幾層（bit0＝第 0 層、bit1＝第 1 層）
     uint8_t samples = 1;
     uint8_t mp_e1 = 0, mp_e2 = 0, mp_pend = 0;  // 多 pass 立體：這張（MSAA）貼圖最近兩次被 resolve 到哪一眼、這一次用它時猜的眼別
     uint16_t mp_conf = 0;                      // 連續猜對幾次
@@ -1357,6 +1358,7 @@ namespace {
   struct MpGlobal {
     int mode = -1;  // 0 關、1 分眼、2 只記錄
     bool prop = false, ring_made = false, size_warned = false;
+    bool sbs = false;  // 這款遊戲把兩眼並排畫在同一張貼圖（見 mp_sbs_set）：畫進「眼睛 RT 尺寸」的繪圖層改照 viewport 在左半或右半分眼
     uint64_t log_from = 0, log_n = 0;
     std::atomic<uint64_t> frame {0};  // 兩眼都複製進 XR swapchain 的次數
     uint32_t seq = 0, tag_logs = 0;
@@ -4320,7 +4322,9 @@ namespace {
     if (!c) return 2;
     init_split();
     if (!g.split_viewport) return 2;
-    if (g_mp.mode == 1) return c->mp_side;  // 多 pass 立體：看這一層繪圖的目標是哪一眼的貼圖，不看 viewport
+    // 多 pass 立體：看這一層繪圖的目標是哪一眼的貼圖，不看 viewport。
+    // 例外（並排）：遊戲把兩眼並排畫在同一張貼圖時沒有「哪一眼的貼圖」，目標是並排尺寸的繪圖層照下面的 viewport 判斷
+    if (g_mp.mode == 1 && !(g_mp.sbs && c->rp_eye && c->mp_tag == 0 && c->mp_side == 2)) return c->mp_side;
     if (c->nvp == 0 || c->render_w == 0) return 2;
     float x0 = 1e30f, x1 = -1e30f;
     for (uint32_t i = 0; i < c->nvp && i < 8; i++) {
