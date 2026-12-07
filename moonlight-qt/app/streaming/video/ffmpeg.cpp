@@ -8,6 +8,7 @@
 #include <vector>
 #include "ffmpeg.h"
 #include "streaming/vr/vrdualeye.h"  // §VR-DUAL-EYE
+#include "streaming/vr/vrlosshold.h"  // §VR-LOSS-HOLD-SHOW
 #include "streaming/vr/vrdecstall.h"  // §VR-DEC-STALL
 #include "streaming/vr/vrnetbench.h"  // §VR-NETBENCH
 #include "bitstreamdump.h"
@@ -3552,9 +3553,23 @@ bool FFmpegVideoDecoder::initialize(PDECODER_PARAMETERS params)
     m_VrDropOnMetaMiss = false;
     m_VrMetaMissDropped = 0;
     m_VrPendingMetaValid = false;
+    m_VrLossHold.reset(0);
+    m_VrPairHeld = false;
+    m_VrLossHoldLogUs = 0;
+    m_VrLossHoldLogged = VrLossHold::Gate::Stats();
     if (!m_TestOnly && !params->testOnly && (LiGetVrFlags() & VIPLE_VR_SF_ENABLED)) {
         // M4a R1：幀要畫進 XR projection 才需要 render pose；--vr-emulate（平面）維持 M1a 只統計
         m_VrDropOnMetaMiss = (params->xr != nullptr);
+        // §VR-LOSS-HOLD-SHOW：intra 恢復、而且不是 lossHold（AV1 那條是停送到 IDR）的場次才需要
+        {
+            const uint32_t vf = LiGetVrFlags();
+            const bool intra = (vf & VIPLE_VR_SF_RECOVERY_INTRA) != 0 && (vf & VIPLE_VR_SF_LOSS_HOLD) == 0;
+            m_VrLossHold.reset(intra ? VrLossHold::waveFrames() : 0);
+            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VR-LOSSHOLD] %s (intra=%d waveFrames=%d)",
+                        m_VrLossHold.enabled() ? "on: frames decoded after a lost one are not shown until a clean refresh wave or IDR"
+                                               : "off",
+                        intra ? 1 : 0, VrLossHold::waveFrames());
+        }
         VrRenderMetaRing::reset();
         VrDecodeTiming::reset();
         auto* vrPrefs = StreamingPreferences::get(nullptr);
@@ -4632,7 +4647,8 @@ void FFmpegVideoDecoder::decoderThreadProc()
                     const uint32_t lossReportsBefore = m_VrVerify.stats().lossReports;
                     // §VR：pts 配對＋FIFO 對齊（見 vrPairDecodedFrame）
                     if (m_VrTracker && !vrPairDecodedFrame(frame)) {
-                        if (m_VrPairMetaMiss) {
+                        if (m_VrPairMetaMiss || m_VrPairHeld) {
+                            m_VrPairHeld = false;  // §VR-LOSS-HOLD-SHOW：暫停顯示的這一幀也真的出來了，處理同查不到 meta
                             // §REVIEW-1119：查不到 meta 而丟掉的這一幀是真的從解碼器出來了，跟下面「注入吞幀」不同：
                             // 它的 FIFO 項目要拿掉、m_FramesOut 也不退回。原本借用注入吞幀的路徑，帳會差一筆直到下一幀
                             // 才被補上；串流在這時停住的話，這條執行緒就一直以 100 µs 輪詢、回不到阻塞等待。
@@ -4977,6 +4993,31 @@ void FFmpegVideoDecoder::decoderThreadProc()
     }
 }
 
+// §VR-LOSS-HOLD-SHOW：有暫停過才印，每 10 秒最多一行
+void FFmpegVideoDecoder::vrLossHoldLogIfDue(uint64_t nowUs)
+{
+    if (m_VrLossHoldLogUs == 0) {
+        m_VrLossHoldLogUs = nowUs;
+        return;
+    }
+    if (nowUs - m_VrLossHoldLogUs < 10000000ull) {
+        return;
+    }
+    m_VrLossHoldLogUs = nowUs;
+    const VrLossHold::Gate::Stats& t = m_VrLossHold.stats();
+    const VrLossHold::Gate::Stats& p = m_VrLossHoldLogged;
+    if (t.holds == p.holds && t.held == p.held) {
+        return;
+    }
+    const uint32_t ended = (t.releasedWave + t.releasedIdr + t.timeouts) - (p.releasedWave + p.releasedIdr + p.timeouts);
+    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                "[VIPLE-VR-LOSSHOLD] 10s: holds=%u held=%u frames | released wave=%u idr=%u timeout=%u | avg=%.1f ms max(total)=%.1f ms",
+                t.holds - p.holds, t.held - p.held, t.releasedWave - p.releasedWave, t.releasedIdr - p.releasedIdr,
+                t.timeouts - p.timeouts, ended > 0 ? (double)(t.heldUsSum - p.heldUsSum) / ended / 1000.0 : 0.0,
+                (double)t.heldUsMax / 1000.0);
+    m_VrLossHoldLogged = t;
+}
+
 bool FFmpegVideoDecoder::vrPairDecodedFrame(AVFrame* frame)
 {
     if (m_VrTracker->shouldInjectDrop()) {
@@ -5019,6 +5060,16 @@ bool FFmpegVideoDecoder::vrPairDecodedFrame(AVFrame* frame)
     VIPLE_VR_FRAME_META meta;
     std::memset(&meta, 0, sizeof(meta));
     const bool hit = m_VrTracker->onDecoded(frame->pts, fifoHead, &meta);
+    // §VR-LOSS-HOLD-SHOW：丟張之後、還沒乾淨的畫面不交給顯示端（頭盔停在上一張好的、照樣重投影）
+    {
+        const uint64_t nowUs = LiGetMicroseconds();
+        const bool show = m_VrLossHold.shouldShow(frame->pts, nowUs);
+        vrLossHoldLogIfDue(nowUs);
+        if (!show) {
+            m_VrPairHeld = true;
+            return false;
+        }
+    }
     if (m_VrDropOnMetaMiss) {
         if (!hit || !meta.present) {
             if (m_VrMetaMissDropped++ < 20 || (m_VrMetaMissDropped % 300) == 0) {
@@ -6101,6 +6152,10 @@ int FFmpegVideoDecoder::submitDecodeUnit(PDECODE_UNIT du)
             const VrDecodeVerify::Action verifyAction =
                 m_VrVerify.onSubmit((uint32_t)du->frameNumber, recoveryPoint, &lossFirst, &lossLast);
             vrApplyVerifyAction(verifyAction, lossFirst, lossLast, "no output after the recovery point");
+            // §VR-LOSS-HOLD-SHOW：幀號跳號＝中間那張沒進解碼器，之後解出來的先不顯示
+            m_VrLossHold.onSubmit((uint32_t)du->frameNumber, du->frameType == FRAME_TYPE_IDR,
+                                  du->vrMeta.present && (du->vrMeta.vrFlags & VIPLE_VR_FF_REFRESH_DONE) != 0,
+                                  LiGetMicroseconds());
         }
     }
 

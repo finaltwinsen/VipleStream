@@ -12,6 +12,7 @@
 #include "../vr/vrframemeta.h"
 #include "../vr/vrdecodeverify.h"
 #include "../vr/vrdualpair.h"  // §VR-DUAL-EYE
+#include "../vr/vrlosshold.h"  // §VR-LOSS-HOLD-SHOW
 
 #include <memory>
 #include "ffmpeg-renderers/renderer.h"
@@ -353,6 +354,12 @@ private:
     uint32_t m_VrMetaMissDropped = 0;
     // §REVIEW-1119：vrPairDecodedFrame 回 false 的原因是「查不到 meta」（這一幀真的出來了）而不是測試用的注入吞幀。只有解碼執行緒讀寫
     bool m_VrPairMetaMiss = false;
+    // §VR-LOSS-HOLD-SHOW：丟張後解出來、還沒乾淨的畫面不顯示（見 vrlosshold.h）。只有解碼執行緒讀寫
+    VrLossHold::Gate m_VrLossHold;
+    bool m_VrPairHeld = false;
+    void vrLossHoldLogIfDue(uint64_t nowUs);     // vrPairDecodedFrame 回 false 的原因是暫停顯示（這一幀真的出來了，同 m_VrPairMetaMiss 的處理）
+    uint64_t m_VrLossHoldLogUs = 0;
+    VrLossHold::Gate::Stats m_VrLossHoldLogged {};
     VIPLE_VR_FRAME_META m_VrPendingMeta {};
     bool m_VrPendingMetaValid = false;
     int64_t m_VrPendingMetaFrame = 0;

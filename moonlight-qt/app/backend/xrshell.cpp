@@ -499,7 +499,9 @@ void XrShell::shutdownXr()
 #ifdef HAVE_OPENXR
     if (m_Xr != nullptr) {
         m_Xr->shutdown();
-        delete m_Xr;
+        if (!m_Xr->frameThreadDetached()) {  // §REVIEW-1207：放生的 frame thread 回來還會碰它，不刪
+            delete m_Xr;
+        }
         m_Xr = nullptr;
     }
 #endif

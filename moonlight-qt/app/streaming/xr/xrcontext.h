@@ -241,6 +241,9 @@ public:
     void shutdown();
 
     bool isRunning() const { return m_FrameThreadRunning.load(std::memory_order_acquire); }
+    // §REVIEW-1207：shutdown 時 frame thread 卡在 XR 呼叫裡被 detach 了。那條執行緒之後可能從 runtime 回來、碰這個物件，
+    // 擁有者不可以 delete（寧可留著）
+    bool frameThreadDetached() const { return m_FrameThreadDetached.load(std::memory_order_acquire); }
 
     // X3：任何執行緒呼叫；frame thread 下一幀依當下頭部水平朝向把螢幕重擺到正前方
     void requestRecenter();
@@ -787,6 +790,7 @@ private:
     static constexpr int kXrPhaseEnd = 3;
     friend struct XrPhaseScope;
     std::atomic<bool> m_FrameThreadRunning{false};
+    std::atomic<bool> m_FrameThreadDetached{false};  // §REVIEW-1207：見 frameThreadDetached()
     std::atomic<bool> m_StopRequested{false};
     std::atomic<bool> m_ExitRequested{false};  // shutdown() 要求 frame thread 走正常退出流程
     std::atomic<bool> m_HandingBack{false};    // §VR-SHELL：shutdown() 正在等 VR 介面接手（runtime 結束 session 不算意外）

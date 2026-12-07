@@ -908,6 +908,11 @@ echo "$(date '+%F %T') [VIPLE-VDISP] watchdog: kscreen-doctor rc=$?"
             BOOST_LOG(warning) << "[VIPLE-VDISP] no "sv << width << 'x' << height << '@' << hz << " mode on "sv << vname;
           }
         }
+        if (!v) {
+          // §REVIEW-1207：上面補自訂模式後重讀 kscreen-doctor 失敗時 v 是空的，原本直接解參考讓 server 當掉
+          BOOST_LOG(warning) << "[VIPLE-VDISP] "sv << vname << " disappeared while setting its mode"sv;
+          return false;
+        }
         if (mode_ok(*v)) {
           BOOST_LOG(info) << "[VIPLE-VDISP] virtual output mode verified: "sv << v->width << 'x' << v->height << '@' << v->hz;
         } else {

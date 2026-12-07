@@ -541,7 +541,12 @@ namespace platf {
         props.reserve(obj_prop->count_props);
 
         for (auto x = 0; x < obj_prop->count_props; ++x) {
-          props.emplace_back(drmModeGetProperty(fd.el, obj_prop->props[x]), obj_prop->prop_values[x]);
+          // §REVIEW-1207：drmModeGetProperty 失敗回 nullptr，後面的使用者都直接 prop->name（上游原有）；跳過這一筆
+          prop_t prop {drmModeGetProperty(fd.el, obj_prop->props[x])};
+          if (!prop) {
+            continue;
+          }
+          props.emplace_back(std::move(prop), obj_prop->prop_values[x]);
         }
 
         return props;
@@ -623,11 +628,11 @@ namespace platf {
       std::stringstream ss;
 
       ss << "Format ["sv;
-      std::for_each_n(plane->formats, plane->count_formats - 1, [&ss](auto format) {
-        ss << util::view(format) << ", "sv;
-      });
-
-      ss << util::view(plane->formats[plane->count_formats - 1]) << ']';
+      // §REVIEW-1207：驅動回 0 個格式時 count_formats - 1 會變成 0xFFFFFFFF（上游原有）
+      for (std::uint32_t i = 0; i < plane->count_formats; ++i) {
+        ss << (i ? ", "sv : ""sv) << util::view(plane->formats[i]);
+      }
+      ss << ']';
 
       BOOST_LOG(debug) << ss.str();
     }
@@ -1538,6 +1543,11 @@ namespace platf {
 
         auto status = refresh(fb_fd, &img->sd, img->frame_timestamp);
         if (status != capture_e::ok) {
+          // §REVIEW-1207：refresh 可能已把 fd 填進 img->sd 才回 reinit／error；那些 fd 由 fb_fd 在這裡關掉，
+          // img 裡的編號要清掉，不然下次 img->reset() 會再關一次（可能關到別處剛拿到的同號 fd）
+          for (auto x = 0; x < 4; ++x) {
+            img->sd.fds[x] = -1;
+          }
           return status;
         }
 

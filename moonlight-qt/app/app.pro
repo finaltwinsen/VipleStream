@@ -448,6 +448,7 @@ HEADERS += \
     streaming/vr/vrdecstall.h \
     streaming/vr/vrdualeye.h \
     streaming/vr/vrdualpair.h \
+    streaming/vr/vrlosshold.h \
     streaming/vr/vrgamemv.h \
     streaming/video/flatmvstore.h \
     streaming/video/flatmvwire.h \

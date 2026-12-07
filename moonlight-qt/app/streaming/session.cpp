@@ -49,6 +49,7 @@
 #include "streaming/vr/vrnetbench.h"  // §VR-NETBENCH
 #include "streaming/vr/vrgamemv.h"  // §VR-GAME-MV（M-MV2）
 #include "streaming/vr/vrdualeye.h"  // §VR-DUAL-EYE
+#include "streaming/vr/vrlosshold.h"  // §VR-LOSS-HOLD-SHOW
 #include "streaming/audio/miccapture.h"  // §VR-MIC
 #endif
 
@@ -1513,6 +1514,7 @@ void Session::decideVrRequest()
 {
     m_VrRequested = false;
     VrDualEye::setActive(false);  // §VR-DUAL-EYE：/launch 的回應確認了才打開
+    VrLossHold::setWaveFrames(0);  // §VR-LOSS-HOLD-SHOW：同上，/launch 回應之後才設
     if (m_Preferences->displayTarget != StreamingPreferences::DT_PCVR) {
         return;
     }
@@ -5074,7 +5076,13 @@ void Session::destroyXrContext()
         // M4a R1：tracking 送出執行緒的樣本來源會呼叫 m_XrContext->sampleHmd，拆之前先停
         m_VrTracking.stop();
         m_XrContext->shutdown();
-        delete m_XrContext;
+        if (m_XrContext->frameThreadDetached()) {
+            // §REVIEW-1207：frame thread 卡在 runtime 裡被放生，回來時還會碰這個物件——不刪（只在 runtime 卡死時發生）
+            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-XR-WATCHDOG] keeping the XR context alive: its frame thread was detached");
+        }
+        else {
+            delete m_XrContext;
+        }
     }
 #endif
     m_XrContext = nullptr;
@@ -5633,6 +5641,8 @@ bool Session::startConnectionAsync()
                 m_VrSession = VrSessionInfo::parse(NvHTTP::getXmlString(launchResponse, "VipleStreamVRSession"));
                 // §VR-DUAL-EYE：我們提了、host 也回 dual=1 才成立；解碼器建立時讀這個旗標（FFmpegVideoDecoder::initialize）
                 VrDualEye::setActive(m_VrSession.valid && m_VrSession.dualEye && m_VrLaunch.dual);
+                // §VR-LOSS-HOLD-SHOW：intra 恢復的刷新波長度，解碼器用它判斷丟張後哪一個波才洗得乾淨
+                VrLossHold::setWaveFrames(m_VrSession.valid && m_VrSession.recoveryIntra ? m_VrSession.irFrames : 0);
                 if (m_VrSession.valid && m_VrSession.dualEye) {
                     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VR-DUAL] negotiated: two pictures per frame (asked=%d)%s",
                                 m_VrLaunch.dual ? 1 : 0,

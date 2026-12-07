@@ -7226,6 +7226,7 @@ void XrContext::shutdown()
                         "[VIPLE-XR-WATCHDOG] frame thread still inside %s - detaching it so shutdown can finish",
                         vipleXrApiName(phase));
             m_XrApiStuck.store(true, std::memory_order_release);
+            m_FrameThreadDetached.store(true, std::memory_order_release);
             m_FrameThread.detach();
         }
         else {
