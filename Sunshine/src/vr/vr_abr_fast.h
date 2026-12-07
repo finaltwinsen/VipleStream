@@ -186,7 +186,8 @@
  *     * 沒有延遲證據的丟包刀（原因帶 +persistent、或 loss-rate）最低只到它的一半；已經在那裡以下就不降（記在 lanFloor 的 skip）。
  *       延遲類的刀（delay-trend／owd-*／+delay／rate-shortfall+delay 等）不受影響，照舊可以降到保底以下；
  *       在保底以下（含）又因為排隊降碼＝保底本身送不動，確認過的碼率改成那一刀降前的碼率（保底跟著減半）。
- *     * 還沒有確認過的碼率（開場就一直丟）時沒有保底，行為和以前相同。
+ *     * 還沒有確認過的碼率（開場就一直丟）時保底是 10 Mbps（同外地）。12-07 開發機注入「每 0.7 秒斷 60 ms」實測：舊規則開場 40 秒內
+ *       由 75 Mbps 一刀一刀降到 2 Mbps，在 2 Mbps 照樣每 30 秒一刀（丟包跟碼率無關）。
  *     * 丟包刀的防振盪上限（applied × 0.85）也不壓到保底以下。回升速度不改：丟包刀停在保底，塞車點也就不會被記到保底以下，
  *       延遲刀之後照原本「塞車點八成以下乘法、以上加法」的規則（12-06 那場延遲刀之後的塞車點都在 35～75 Mbps）。
  *
@@ -471,6 +472,7 @@ namespace vr::abr {
   constexpr auto k_wan_loss_decode_quiet = std::chrono::milliseconds(1500);   ///< 解碼負載的回報：這麼久以內有丟包、補包就不採用
   // §VR-ABR-LAN-LOSS（2026-12-07）：見檔頭。區網規則下沒有延遲證據的丟包刀最低到「確認過送得動的碼率」的這個比例
   constexpr double k_lan_loss_proven_ratio = 0.5;
+  constexpr int k_lan_loss_floor_kbps = 10000;                                ///< 還沒有確認過的碼率時的保底（同外地；12-07 實測丟包從開場就有時 18 秒內降到 2 Mbps）
   constexpr auto k_lan_loss_proven_keep = std::chrono::minutes(5);            ///< 確認過的碼率多久沒再確認就作廢
   constexpr double k_lan_loss_proven_recv = 0.9;                              ///< 收到 ≥ 送出的這個比例才算送得動（12-06 那場 75 Mbps 時 96.6%）
   // §VR-ABR-WAN-HITCH（規則見檔頭）
@@ -1158,13 +1160,17 @@ namespace vr::abr {
     int lan_proven_kbps(steady::time_point now) const {
       return !remote_ && lan_proven_kbps_ > 0 && now - lan_proven_at_ <= k_lan_loss_proven_keep ? lan_proven_kbps_ : 0;
     }
-    /// §VR-ABR-LAN-LOSS：區網規則下沒有延遲證據的丟包刀最低到哪裡（kbps；0＝沒有保底）。不超過目前的上限
+    /// §VR-ABR-LAN-LOSS：區網規則下沒有延遲證據的丟包刀最低到哪裡（kbps；外地規則下 0）：max(10 Mbps, 確認過的碼率的一半)，
+    /// 不超過目前的上限
     int lan_loss_floor_kbps(steady::time_point now) const {
-      const int proven = lan_proven_kbps(now);
-      if (proven <= 0) {
+      if (remote_) {
         return 0;
       }
-      return std::max(floor_kbps(), std::min(static_cast<int>(k_lan_loss_proven_ratio * proven), effective_cap_kbps(now)));
+      int f = k_lan_loss_floor_kbps;
+      if (const int proven = lan_proven_kbps(now); proven > 0) {
+        f = std::max(f, static_cast<int>(k_lan_loss_proven_ratio * proven));
+      }
+      return std::max(floor_kbps(), std::min(f, effective_cap_kbps(now)));
     }
     int lan_loss_floor_skips() const { return lan_loss_skips_; }
     int lan_floor_drops() const { return lan_floor_drops_; }
@@ -3030,7 +3036,7 @@ namespace vr::abr {
               return;
             }
             loss_floor = lan_floor;
-          } else if (applied_kbps_ <= lan_floor) {
+          } else if (applied_kbps_ <= lan_floor && lan_proven_kbps(now) > 0) {
             lan_proven_kbps_ = std::min(lan_proven_kbps_, applied_kbps_);
             ++lan_floor_drops_;
           }

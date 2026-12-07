@@ -4651,7 +4651,7 @@ namespace {
 }  // namespace
 
 // 開場 12 秒收到 97%＝確認過 75 Mbps；之後每 1.5 秒一陣成串丟包（延遲平穩）：丟包刀最低只到 37.5 Mbps，
-// 到了之後不再降（記在 skip）；防振盪上限也不壓到它以下（沒顧到時停在 32194）。沒有確認過碼率的情形見 LanLossFloorNeedsAProvenRate／BurstyLossKeepsCuttingOnLanRules
+// 到了之後不再降（記在 skip）；防振盪上限也不壓到它以下（沒顧到時停在 32194）。沒有確認過碼率的情形見 LanLossFloorWithoutAProvenRateIsTenMbps
 TEST_F(VrAbrFastTest, LanLossOnlyCutsStopAtHalfTheProvenRate) {
   lan_wifi_t l(t0, 150000, 75000, 75000);
   l.run(12000ms, 0ms);
@@ -4668,25 +4668,27 @@ TEST_F(VrAbrFastTest, LanLossOnlyCutsStopAtHalfTheProvenRate) {
   EXPECT_EQ(l.c.lan_floor_drops(), 0);
 }
 
-// 還沒有確認過的碼率（開場就一直丟、收到不到九成）：沒有保底，和以前一樣一路降
-TEST_F(VrAbrFastTest, LanLossFloorNeedsAProvenRate) {
+// 還沒有確認過的碼率（開場就一直丟、收到不到九成）：保底是 10 Mbps（同外地）。以前一路降到 2 Mbps
+// （12-07 開發機注入每 0.7 秒斷 60 ms：40 秒內 75 → 2 Mbps）
+TEST_F(VrAbrFastTest, LanLossFloorWithoutAProvenRateIsTenMbps) {
   lan_wifi_t l(t0, 150000, 75000, 75000);
   int lowest = l.applied;
-  l.run(60000ms, 1500ms, &lowest, 85);
-  EXPECT_EQ(l.c.lan_proven_kbps(l.t), 0);
-  EXPECT_EQ(l.c.lan_loss_floor_kbps(l.t), 0);
-  EXPECT_LE(lowest, 10000);
-  EXPECT_EQ(l.c.lan_loss_floor_skips(), 0);
+  l.run(60000ms, 1500ms, &lowest, 88);  // 收到 88%：不到九成（不算確認過）、送收落差也不到 shortfall 的 1.15 倍
+  EXPECT_LE(l.c.lan_proven_kbps(l.t), 10000);  // 停在保底之後，成串丟包那一筆（93%）剛好落在 10 秒尾端時會確認到 10 Mbps
+  EXPECT_EQ(l.c.lan_loss_floor_kbps(l.t), 10000);
+  EXPECT_GE(lowest, 10000);
+  EXPECT_LE(lowest, 15000);
+  EXPECT_GT(l.c.lan_loss_floor_skips(), 0);
 }
 
-// 確認過的碼率 5 分鐘沒再確認就作廢（之後的丟包刀不再受保底限制）
+// 確認過的碼率 5 分鐘沒再確認就作廢（保底回到 10 Mbps）
 TEST_F(VrAbrFastTest, LanProvenRateExpires) {
   lan_wifi_t l(t0, 150000, 75000, 75000);
   l.run(12000ms, 0ms);
   ASSERT_EQ(l.c.lan_proven_kbps(l.t), 75000);
   EXPECT_EQ(l.c.lan_proven_kbps(l.t + 299s), 75000);
   EXPECT_EQ(l.c.lan_proven_kbps(l.t + 301s), 0);
-  EXPECT_EQ(l.c.lan_loss_floor_kbps(l.t + 301s), 0);
+  EXPECT_EQ(l.c.lan_loss_floor_kbps(l.t + 301s), 10000);
 }
 
 // 換網路（頭盔切 Wi-Fi）：確認過的碼率是舊網路的，作廢
