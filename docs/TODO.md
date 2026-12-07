@@ -190,6 +190,8 @@
 - **檔案上傳改分段** — 上傳數 GB 的檔會吃同樣大小的主機記憶體、超過 300 秒直接失敗；server、Qt、Android 三邊都要改（約 8 MiB 一段，
   用能力位元讓舊 client 照舊），約 5 小時；只有已配對的裝置碰得到。
 - **Linux 發佈建置帶 CUDA；Linux 平面串流降碼時的參數集** — 現在 `--skip-cuda`；要在發佈用的容器裡建，約 4 小時。
+  12-07 Linux 虛擬螢幕實測：沒有 CUDA 時平面串流走「GPU→記憶體→GPU」，1440p 每幀轉換約 18 ms、畫面在動時只有約 48 fps
+  （KMS 擷取同樣是這條路）；帶 CUDA 才能走 DMA-BUF→CUDA→NVENC。CachyOS 常駐 server 的建置也是 `--skip-cuda`。
 - **可攜目錄做成薄殼 .deb、AppImage 支援舊發行版** — 設計在 `docs/linux_portable_server.md`。
 - **Linux 主機的多連線：實機驗證與 client 端開關** — server 端已做（§ML-LINUX，未建置）：Linux 也宣告平面多連線、非主連線同網段時綁網卡、
   設定頁「網路」分頁有「多連線：自動／關閉」與網卡清單。剩：CachyOS 常駐 server 換新版後，開發機當 client 跑平面與 VR 各一場
