@@ -38,4 +38,8 @@ namespace platf::linux_vr {
   int reconfigure_bitrate_if_ours(video::encode_session_t &session, int bitrate_kbps);
 
   bool encoder_supports_intra_refresh();
+
+  /// §VR-DUAL-TILES（開發用）：測試開關檔 dual-test.conf 有 assume_dual_tiles = 1 時回 true＝協商時把 client 當成懂
+  /// 「一卡一眼＋分塊」（舊 client 畫不對，只用來在主機端驗證編碼與 log；同 force = 1 的用途）
+  bool dual_test_assume_tiles();
 }  // namespace platf::linux_vr

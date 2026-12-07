@@ -561,6 +561,7 @@ namespace platf::linux_vr {
     //   idr_every = N     每 N 幀要一張 IDR（驗兩眼同步）
     //   intra_every = N   每 N 幀要一次 intra refresh 波
     //   ignore_right = 1  當作右眼那條連線沒來（驗「只有一隻眼」的處理）
+    //   assume_dual_tiles = 1  協商時當作 client 懂一卡一眼＋分塊（§VR-DUAL-TILES；舊 client 畫不對，只驗主機端）
     struct DualTest {
       bool present = false;
       bool force = false;
@@ -568,6 +569,7 @@ namespace platf::linux_vr {
       int idr_every = 0;
       int intra_every = 0;
       bool ignore_right = false;
+      bool assume_dual_tiles = false;  ///< §VR-DUAL-TILES：協商時當作 client 懂一卡一眼＋分塊（display_linux_vr.h）
     };
 
     DualTest read_dual_test() {
@@ -605,6 +607,8 @@ namespace platf::linux_vr {
           test.intra_every = std::atoi(value.c_str());
         } else if (key == "ignore_right") {
           test.ignore_right = value == "1";
+        } else if (key == "assume_dual_tiles") {
+          test.assume_dual_tiles = value == "1";
         }
       }
       return test;
@@ -2144,5 +2148,9 @@ namespace platf::linux_vr {
 
   bool encoder_supports_intra_refresh() {
     return g_intra.load();
+  }
+
+  bool dual_test_assume_tiles() {
+    return read_dual_test().assume_dual_tiles;
   }
 }  // namespace platf::linux_vr

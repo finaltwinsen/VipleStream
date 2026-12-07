@@ -87,6 +87,7 @@
 
 #if defined(__linux__)
   #include "platform/linux/vr_gpu_probe.h"  // §VR-DUALGPU：雙卡條件
+  #include "platform/linux/display_linux_vr.h"  // §VR-DUAL-TILES：測試開關 assume_dual_tiles
 #endif
 #if defined(__linux__) && defined(SUNSHINE_BUILD_VULKAN)
   #include "platform/linux/flat_fruc_mv_vk.h"
@@ -2210,12 +2211,18 @@ namespace nvhttp {
     }
     // §VR-DUAL-TILES：注視點在這個平台、這種場次能做到哪裡（vr/vr_dual_tiles.h）。Linux 只有一卡一眼的雙編碼器會分塊；
     // Windows 照舊（一般場次 driver 做、一卡一眼不做）
+    uint32_t fovea_caps = params.caps;
 #if defined(__linux__)
     constexpr bool linux_host = true;
+    if (neg->dual_eye && !::vr::dual_tiles::client_ok(fovea_caps) && (fovea_caps & VIPLE_VR_CLIENT_CAP_FOVEA_TILES) &&
+        platf::linux_vr::dual_test_assume_tiles()) {
+      fovea_caps |= VIPLE_VR_CLIENT_CAP_DUAL_TILES;
+      BOOST_LOG(warning) << "[VIPLE-VR-DUAL] dual-test.conf assume_dual_tiles=1: treating the client as able to show foveation tiles with two pictures (it may draw them wrong)"sv;
+    }
 #else
     constexpr bool linux_host = false;
 #endif
-    const ::vr::dual_tiles::plan_t fovea_plan = ::vr::dual_tiles::plan(linux_host, neg->dual_eye, params.caps);
+    const ::vr::dual_tiles::plan_t fovea_plan = ::vr::dual_tiles::plan(linux_host, neg->dual_eye, fovea_caps);
     if (!fovea_plan.fovea_allowed && (neg->params.fovea > 100 || neg->gaze_fovea)) {
       BOOST_LOG(info) << "[VIPLE-VR-FOVEA] foveation off: "sv << fovea_plan.why << " (client asked "sv << params.fovea << "%)"sv;
     }
