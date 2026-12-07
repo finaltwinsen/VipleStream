@@ -13,12 +13,12 @@
 - **一卡一眼做成常駐 server 的正式功能（Linux 先，之後 Windows）** — 雙路編碼／解碼、雙卡 layer 都已能用（12-06 CachyOS 雙 1660 Ti
   真頭盔配戴桌球）。12-07 進 repo 的：layer 原始碼（`Sunshine/tools/linux_vr/dualgpu/`，開源前做過相似度比對）、server 握手時下發
   每款遊戲的 layer 設定與遊戲過濾（白名單 `Sunshine/src/vr/vr_dualgpu_profiles.h`）、場次期間切換 OpenXR／OpenVR／implicit layer 設定檔
-  並在收場與 server 啟動時還原（`vr_linux_guard`）、發佈包帶 PTX／runtime／layer／xrizer（`lib/viplestream/vr/`）。剩：
-  - 端到端驗：Steam 開的桌球不設任何環境變數、只靠 server 設定分眼（12-07 代理在跑）；容器建置的 .deb 裝到 CachyOS 跑一場。
-  - server 從 VR App 清單開遊戲（`steam://rungameid`）、收場結束遊戲（含 Wine 殘留行程）、Linux Steam 收藏庫掃描；第一次開遊戲
-    Steam 在主機桌面跳 EULA 時回明確狀態碼。
-  - 雙卡判斷（兩張 NVIDIA、效能相近、VRAM 取小）與 `vr_dual_gpu = auto|disabled`、「不在清單也試用」設定與網頁、失敗紀錄。
-  - layer 中途停分眼改「第一張卡畫兩眼」繼續；第二張卡出錯結束這一場並告訴頭盔、下一場自動單卡。
+  並在收場與 server 啟動時還原（`vr_linux_guard`）、發佈包帶 PTX／runtime／layer／xrizer（`lib/viplestream/vr/`）、server 經 Steam
+  開關遊戲與 Linux Steam 收藏庫掃描、雙卡自動判斷＋網頁設定、退路（中途停分眼改第一張卡畫兩眼；第二張卡出錯結束並記失敗紀錄）。
+  CachyOS 常駐 server 從 App 清單開桌球的端到端（模擬頭盔）與退路注入都驗過。剩：
+  - 真頭盔配戴：從 App 清單選桌球，確認一卡一眼與延遲；退路的頭盔提示文字（模擬頭盔沒有提示面板，沒驗到）。
+  - 網頁「清除失敗紀錄」實際按一次（需要網頁帳密）；Android／Quest client 處理新狀態碼 25 與 notice 6。
+  - 遊戲中途超過 2 秒的載入畫面可能被誤判成第二張卡出錯（B5 的已知風險）；第一張卡的 Xid 也算成這款遊戲的失敗。
   - xrizer 原始碼鏡像放 GitHub 固定 tag（發佈時由使用者決定上傳）；IPC 拆跨平台（Windows：DXVK＋OpenComposite＋自己的 runtime）。
   - 收場時 Steam 的 reaper 等 4 個行程要 SIGKILL 才結束（12-07 端到端 F7），Steam 可能記成異常結束：遊戲本體結束後給外殼
     SIGTERM、或改用 Steam 自己的結束方式（`steam://` 沒有關遊戲的指令，要再查）。
