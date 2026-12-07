@@ -136,6 +136,10 @@ NvPairingManager::getSignatureFromPemCert(const QByteArray& certificate)
 
     X509* cert = PEM_read_bio_X509(bio, nullptr, nullptr, nullptr);
     BIO_free_all(bio);
+    if (cert == nullptr) {
+        // §REVIEW-1207：配對時 server 還沒被信任，憑證解不開就當空簽章（後面的比對自然失敗）
+        return QByteArray();
+    }
 
     QByteArray signature = getSignatureFromCert(cert);
     X509_free(cert);
@@ -155,6 +159,9 @@ NvPairingManager::verifySignature(const QByteArray& data, const QByteArray& sign
 
     X509* cert = PEM_read_bio_X509(bio, nullptr, nullptr, nullptr);
     BIO_free_all(bio);
+    if (cert == nullptr) {
+        return false;  // §REVIEW-1207：解不開的憑證不可能驗過簽章
+    }
 
     EVP_PKEY* pubKey = X509_get_pubkey(cert);
     THROW_BAD_ALLOC_IF_NULL(pubKey);
@@ -279,6 +286,12 @@ NvPairingManager::pair(QString appVersion, QString pin, QSslCertificate& serverC
     }
 
     QByteArray challengeResponseData = decrypt(m_Http.getXmlStringFromHex(challengeXml, "challengeresponse"), aesKey);
+    // §REVIEW-1207：下面從裡面取 hashLength＋16 bytes；server 這時還沒被信任，回得太短就是越界讀取
+    if (challengeResponseData.size() < hashLength + 16) {
+        qCritical() << "Failed pairing at stage #2: short challenge response";
+        m_Http.openConnectionToString(m_Http.m_BaseUrlHttp, "unpair", nullptr, REQUEST_TIMEOUT_MS);
+        return PairState::FAILED;
+    }
     QByteArray clientSecretData = generateRandomBytes(16);
     QByteArray challengeResponse;
     QByteArray serverResponse(challengeResponseData.data(), hashLength);

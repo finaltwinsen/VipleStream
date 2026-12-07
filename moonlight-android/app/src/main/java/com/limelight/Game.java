@@ -2597,6 +2597,14 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     protected void onDestroy() {
         super.onDestroy();
 
+        // §REVIEW-1207：選檔期間 onStop 刻意不結束串流。系統在這時直接銷毀 Activity（記憶體不足等）就不會再有
+        // onStop，連線與檔案傳輸會留在已銷毀的 Activity 上；這裡補做 onStop 原本該做的收尾。
+        if (xferPickStopped || (xferPickParked && conn != null)) {
+            LimeLog.info("[VIPLE-XFER] destroyed while the document picker was open; ending the stream");
+            xferPickParked = false;
+            stopStreamAndFinish();
+        }
+
         // 串流活動銷毀，清除串流進行中旗標
         sIsStreaming = false;
 
@@ -6288,6 +6296,14 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                     // join 逾時就留著 handle。這時 destroy 會跟 nativeImuPush 重疊。
                     VitureUsb.logI("imu thread still running; leaking native handle=" + handle);
                     return;
+                }
+                // §REVIEW-1207：眼鏡的 warp 繪製執行緒也拿這個 handle；先讓它放手再銷毀
+                GlassesWarpRenderer warp;
+                synchronized (glassesWarpLock) {
+                    warp = glassesWarp;
+                }
+                if (warp != null) {
+                    warp.detachNative();
                 }
                 QxrNative.nativeEmuStop(handle);
                 QxrNative.nativeEmuDestroy(handle);

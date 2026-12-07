@@ -184,6 +184,10 @@ public final class GlassesWarpRenderer {
     private boolean outputReady;
     private boolean haveImage;
     private boolean nativeOk = true;
+    // §REVIEW-1207：nativeHandle 由 Game 的 glasses_vr 收尾執行緒銷毀，跟這裡的繪製執行緒不同步。
+    // 銷毀前先呼叫 detachNative()：拿同一把鎖等目前這一次 native 呼叫結束，之後不再碰 handle。
+    private final Object nativeLock = new Object();
+    private boolean nativeDetached;
     private boolean loggedFirstImage;
     private boolean loggedTexError;
     private boolean loggedDrawGl;
@@ -305,6 +309,13 @@ public final class GlassesWarpRenderer {
             }
         });
         await(latch, 500, "detach");
+    }
+
+    /** §REVIEW-1207：native handle 要被銷毀了。回傳後繪製執行緒不會再用它（姿態校正停用、畫面照常）。 */
+    public void detachNative() {
+        synchronized (nativeLock) {
+            nativeDetached = true;
+        }
     }
 
     public void release() {
@@ -706,12 +717,16 @@ public final class GlassesWarpRenderer {
         boolean renderOk = false;
         boolean currentOk = false;
         if (nativeOk) {
-            try {
-                renderOk = QxrNative.nativeWarpRenderPose(nativeHandle, ptsUs, qRender);
-                currentOk = QxrNative.nativeWarpCurrentPose(nativeHandle, DISPLAY_AHEAD_NS, qCurrent);
-            } catch (UnsatisfiedLinkError error) {
-                nativeOk = false;
-                logW("warp native missing: " + error.getMessage());
+            synchronized (nativeLock) {
+                if (!nativeDetached) {
+                    try {
+                        renderOk = QxrNative.nativeWarpRenderPose(nativeHandle, ptsUs, qRender);
+                        currentOk = QxrNative.nativeWarpCurrentPose(nativeHandle, DISPLAY_AHEAD_NS, qCurrent);
+                    } catch (UnsatisfiedLinkError error) {
+                        nativeOk = false;
+                        logW("warp native missing: " + error.getMessage());
+                    }
+                }
             }
         }
         if (renderOk) {
