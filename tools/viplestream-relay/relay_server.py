@@ -265,6 +265,9 @@ async def ws_handshake(reader, writer) -> bool:
     await writer.drain()
     return True
 
+MAX_FRAME_BYTES = 1024 * 1024
+
+
 async def ws_recv_frame(reader) -> Optional[tuple]:
     """Read one WebSocket frame. Returns (opcode, payload_bytes) or None.
 
@@ -288,6 +291,12 @@ async def ws_recv_frame(reader) -> Optional[tuple]:
         length = struct.unpack("!H", await reader.readexactly(2))[0]
     elif length == 127:
         length = struct.unpack("!Q", await reader.readexactly(8))[0]
+
+    # §REVIEW-1207：長度原本完全信任對方（最多 2^64），還沒 register 的連線就能讓 relay 讀進並逐 byte 解遮罩
+    # 幾百 MB。訊號是小 JSON、tunnel 是 MTU 大小的資料報，超過上限就斷線。
+    if length > MAX_FRAME_BYTES:
+        logger.warning(f"[WS] frame too large ({length} bytes) - closing")
+        return None
 
     if masked:
         mask = await reader.readexactly(4)
@@ -471,7 +480,12 @@ async def handle_client(reader, writer, psk: str):
                 logger.info(f"[SEND] {addr} -> {json.dumps(resp)}")
 
             elif msg_type == "endpoint":
+                # §REVIEW-1207：只能更新自己（已 register、PSK 驗過）的端點。原本沒 register 也能
+                # 帶任意 uuid 覆寫別人的 stun_ip／port，讓 lookup 的人連到攻擊者那裡。
                 uuid = data.get("uuid", peer_uuid or "")
+                if not peer_uuid or uuid != peer_uuid:
+                    logger.warning(f"[ENDPOINT] rejected from {addr}: not registered as {str(uuid)[:8]}..")
+                    continue
                 stun_ip = data.get("stun_ip", "")
                 stun_port = data.get("stun_port", 0)
                 nat_type = data.get("nat_type", "")

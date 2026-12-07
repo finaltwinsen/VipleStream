@@ -654,6 +654,9 @@ private:
 
     // 影像 swapchain（render thread 擁有；m_SwMutex 保護「目前」與「退休」清單給 XR thread 讀）
     SwapchainSet m_Sw;                     // render thread 正在畫的一代
+    // §REVIEW-1207：建 swapchain 連續失敗幾張（render thread 專用）；到 kSwFailGiveUp 才停用影像
+    int m_SwFailStreak = 0;
+    static constexpr int kSwFailGiveUp = 90;
     int64_t m_SwFormat = 0;                // swapchain 的 VkFormat
     VkFormat m_ViewFormat = VK_FORMAT_UNDEFINED;  // libplacebo 包裝用的格式
     TargetMode m_Mode = TargetMode::None;

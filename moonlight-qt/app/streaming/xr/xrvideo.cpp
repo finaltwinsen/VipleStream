@@ -2360,6 +2360,7 @@ void XrVideo::renderThreadMain()
         const bool immersiveNow = m_Immersive.load(std::memory_order_acquire);
         if (session != XR_NULL_HANDLE && usable() &&
             (immersiveNow || ensureSwapchain(session, outW, m_Config.synth ? outH * 2 : outH))) {
+            m_SwFailStreak = 0;
             renderNewFrame(f, mboxUs, immersiveNow);
             if (m_Config.passTimers) {
                 // §VR-PASS：每 60 秒印一行各個 pass 的 GPU 時間（這一張已經發布了，不佔它的時間）
@@ -2371,7 +2372,10 @@ void XrVideo::renderThreadMain()
         }
         else {
             av_frame_free(&f);
-            if (!immersiveNow && session != XR_NULL_HANDLE && usable() && m_Sw.swapchain == XR_NULL_HANDLE) {
+            // §REVIEW-1207：ensureSwapchain 對暫時性失敗（runtime 一時查不到格式清單、這張算出的尺寸是 0）也回 false，
+            // 它自己的註解是「下一張再試」。原本一次失敗就永久停用影像；改成連續失敗約 1 秒才放棄。
+            if (!immersiveNow && session != XR_NULL_HANDLE && usable() && m_Sw.swapchain == XR_NULL_HANDLE &&
+                ++m_SwFailStreak >= kSwFailGiveUp) {
                 markUnusable("no usable video swapchain");
             }
         }

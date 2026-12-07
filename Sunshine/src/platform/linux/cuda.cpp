@@ -791,10 +791,12 @@ namespace cuda {
         // Force display_t::capture to initialize handle_t::capture
         cursor_visible = !*cursor;
 
-        ctx_t ctx {handle.handle};
+        // §REVIEW-1207：fg 要先宣告、ctx 後宣告——解構順序相反，ctx 先 release context、fg 才銷毀 handle
+        // （原本反過來，handle 先被銷毀，ctx 才拿它去 nvFBCReleaseContext）
         auto fg = util::fail_guard([&]() {
           handle.reset();
         });
+        ctx_t ctx {handle.handle};
 
         sleep_overshoot_logger.reset();
 

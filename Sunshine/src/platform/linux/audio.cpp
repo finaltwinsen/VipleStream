@@ -415,6 +415,7 @@ namespace platf {
           if (!server_info) {
             BOOST_LOG(error) << "Couldn't get pulseaudio server info: "sv << pa_strerror(pa_context_errno(ctx));
             alarm->ring(-1);
+            return;  // §REVIEW-1207：原本沒有 return，下一行就解參考空指標
           }
 
           if (server_info->default_sink_name) {

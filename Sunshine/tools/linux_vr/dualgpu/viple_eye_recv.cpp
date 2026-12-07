@@ -639,6 +639,8 @@ static void serve_dual(int sock, const Opts &o, const std::vector<char> &ptx_bgr
     if (n <= 0) break;
     if (n == (ssize_t) sizeof(InitMsg) && buf.i.magic == kMagic) {
       if (fds.size() != 6) die("dual InitMsg FD=%zu", fds.size());
+      // §REVIEW-1207：第二則 InitMsg 會對還在跑的 std::thread 重新指派（std::terminate）；只接受一次
+      if (acker.joinable()) die("dual InitMsg received twice");
       init = buf.i;
       for (int e = 0; e < 2; e++) {
         workers[e].eye = e;
