@@ -6,6 +6,13 @@ const props = defineProps({
   config: Object
 })
 const config = ref(props.config)
+
+// §VR-DUALGPU：一卡一眼的狀態（顯示卡、條件、白名單）。只讀
+const dualGpu = ref(null)
+fetch('./api/vr-dualgpu')
+  .then((r) => r.json())
+  .then((r) => { if (r && r.status) dualGpu.value = r })
+  .catch(() => { dualGpu.value = null })
 </script>
 
 <template>
@@ -49,6 +56,33 @@ const config = ref(props.config)
         <option value="force_image">{{ $t('config.vr_fruc_srv_force_image') }}</option>
       </select>
       <div class="form-text">{{ $t('config.vr_fruc_srv_desc') }}</div>
+    </div>
+    <!-- §VR-DUALGPU：一卡一眼（Linux 雙 NVIDIA） -->
+    <div class="mb-3" v-if="dualGpu && dualGpu.platform_supported">
+      <label for="vr_dual_gpu" class="form-label">{{ $t('config.vr_dual_gpu') }}</label>
+      <select id="vr_dual_gpu" class="form-select" v-model="config.vr_dual_gpu">
+        <option value="auto">{{ $t('config.vr_dual_gpu_auto') }}</option>
+        <option value="disabled">{{ $t('config.vr_dual_gpu_disabled') }}</option>
+      </select>
+      <div class="form-text">{{ $t('config.vr_dual_gpu_desc') }}</div>
+      <div class="form-text">
+        <span v-if="dualGpu.gpus_ok">{{ $t('config.vr_dual_gpu_ready', { reason: dualGpu.reason }) }}</span>
+        <span v-else>{{ $t('config.vr_dual_gpu_not_ready', { reason: dualGpu.reason }) }}</span>
+      </div>
+      <div class="form-text" v-if="dualGpu.games && dualGpu.games.length">
+        {{ $t('config.vr_dual_gpu_games') }}
+        <ul class="mb-0">
+          <li v-for="g in dualGpu.games" :key="g.appid">{{ g.name }} ({{ g.appid }})</li>
+        </ul>
+      </div>
+    </div>
+    <div class="mb-3" v-if="dualGpu && dualGpu.platform_supported">
+      <label for="vr_dual_gpu_try_unlisted" class="form-label">{{ $t('config.vr_dual_gpu_try_unlisted') }}</label>
+      <select id="vr_dual_gpu_try_unlisted" class="form-select" v-model="config.vr_dual_gpu_try_unlisted">
+        <option value="disabled">{{ $t('config.vr_dual_gpu_try_unlisted_disabled') }}</option>
+        <option value="enabled">{{ $t('config.vr_dual_gpu_try_unlisted_enabled') }}</option>
+      </select>
+      <div class="form-text">{{ $t('config.vr_dual_gpu_try_unlisted_desc') }}</div>
     </div>
   </div>
 </template>

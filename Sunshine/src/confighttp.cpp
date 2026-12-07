@@ -60,6 +60,10 @@
 #include "utility.h"
 #include "uuid.h"
 #include "vr/vr_link_bind.h"  // §ML-LINUX：設定頁的網卡清單
+#include "vr/vr_dualgpu_profiles.h"  // §VR-DUALGPU：設定頁的一卡一眼狀態
+#if defined(__linux__)
+  #include "platform/linux/vr_gpu_probe.h"
+#endif
 
 using namespace std::literals;
 
@@ -2547,6 +2551,47 @@ pollListing();
   }
 
   /**
+   * @brief §VR-DUALGPU（2026-12-07）：一卡一眼的狀態（給設定頁 VR 分頁顯示）：這台主機的顯示卡、雙卡條件成不成立與原因、
+   *        白名單遊戲。唯讀。Windows 還沒有一卡一眼，回 platform_supported=false。
+   * @param response The HTTP response object.
+   * @param request The HTTP request object.
+   *
+   * @api_examples{/api/vr-dualgpu| GET| null}
+   */
+  void getVrDualGpu(const resp_https_t &response, const req_https_t &request) {
+    if (!authenticate(response, request)) {
+      return;
+    }
+
+    print_req(request);
+
+    nlohmann::json output_tree;
+    output_tree["status"] = true;
+#if defined(__linux__)
+    output_tree["platform_supported"] = true;
+    const platf::linux_vr::dual_gpu_probe_t probe = platf::linux_vr::probe_dual_gpu();
+    nlohmann::json gpus = nlohmann::json::array();
+    for (const auto &g : probe.gpus) {
+      gpus.push_back({{"name", g.name}, {"vram_mb", g.vram_bytes >> 20}});
+    }
+    output_tree["gpus"] = std::move(gpus);
+    output_tree["gpus_ok"] = probe.ok;
+    output_tree["reason"] = probe.why;
+#else
+    output_tree["platform_supported"] = false;
+    output_tree["gpus"] = nlohmann::json::array();
+    output_tree["gpus_ok"] = false;
+    output_tree["reason"] = "";
+#endif
+    nlohmann::json games = nlohmann::json::array();
+    for (const auto &p : ::vr::dualgpu::kProfiles) {
+      games.push_back({{"appid", p.steam_appid}, {"name", p.name}, {"verified", p.verified}});
+    }
+    output_tree["games"] = std::move(games);
+    send_response(response, output_tree);
+  }
+
+  /**
    * @brief Get ViGEmBus driver version and installation status.
    * @param response The HTTP response object.
    * @param request The HTTP request object.
@@ -2937,6 +2982,7 @@ pollListing();
     server.resource["^/api/reset-display-device-persistence$"]["POST"] = resetDisplayDevicePersistence;
     server.resource["^/api/restart$"]["POST"] = restart;
     server.resource["^/api/net-interfaces$"]["GET"] = getNetInterfaces;  // §ML-LINUX
+    server.resource["^/api/vr-dualgpu$"]["GET"] = getVrDualGpu;  // §VR-DUALGPU
     server.resource["^/api/vigembus/status$"]["GET"] = getViGEmBusStatus;
     server.resource["^/api/vigembus/install$"]["POST"] = installViGEmBus;
 
