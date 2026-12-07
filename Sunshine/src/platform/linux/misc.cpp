@@ -77,6 +77,9 @@
 #if !defined(__FreeBSD__)
   #include "src/platform/linux/display_linux_vr.h"
 #endif
+#if defined(__linux__)
+  #include "src/platform/linux/vr_linux_hotspot.h"
+#endif
 
 #ifdef __GNUC__
   #define SUNSHINE_GNUC_EXTENSION __extension__
@@ -1481,6 +1484,11 @@ namespace platf {
     }
 #endif
 
+#if defined(__linux__)
+    // §HOTSPOT-LINUX：上次被 kill／當掉時留下的熱點暫時連線設定刪掉（NetworkManager 不在就跳過）
+    linux_hotspot::startup_recover();
+#endif
+
     detect_capture_sources();
 
     // §VIPLE-WAKE：螢幕休眠時 KMS 沒有任何點亮的 CRTC，列舉是空的。先叫醒再列一次。
@@ -1617,6 +1625,8 @@ namespace platf {
     return 1'000'000'000;
   }
 
+#if !defined(__linux__)
+  // §HOTSPOT-LINUX（2026-12-07）：Linux 的實作在 vr_linux_hotspot.cpp（NetworkManager D-Bus）。FreeBSD 仍是空的。
   void vr_hotspot_connect(uint8_t version, uint8_t auth_type, uint8_t band, uint8_t channel, std::string ssid, std::string key, std::uint32_t req_gen) {
     (void) version;
     (void) auth_type;
@@ -1629,4 +1639,5 @@ namespace platf {
   }
 
   void vr_hotspot_keepalive() {}
+#endif
 }  // namespace platf

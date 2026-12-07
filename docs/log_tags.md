@@ -2358,6 +2358,20 @@ client  app: every known host could not join the hotspot a short while ago - not
 - **已知限制**：舊 server 收不到 CLOSED，照舊重試到它自己的期限；介面反覆閃斷只會讓判定往後延；已知 host 清單分不出哪些 host 會用熱點，
   不用熱點的 host 也算一台（結果是照常開）。2.0.245 commit 訊息寫的「記住這台 host 30 分鐘」已被上面的退避表取代。
 
+Linux host（§HOTSPOT-LINUX，2.0.466，`Sunshine/src/platform/linux/vr_linux_hotspot.cpp`；說明與權限見 `docs/linux_hotspot.md`）：
+```
+[VIPLE-VR-HOTSPOT] joining the headset hotspot on wlanX (temporary in-memory connection, no default route) | already connected on wlanX
+[VIPLE-VR-HOTSPOT] wlanX: state=N flags=0x.. nm_reason=N attempts=N after N s[ - joined the headset hotspot]
+[VIPLE-VR-HOTSPOT] wlanX: stream ended or the headset closed its hotspot - left the hotspot and removed the temporary connection
+[VIPLE-VR-HOTSPOT] no free wireless interface (busy=N unavailable=N band_mismatch=N) - interfaces already connected to another network are left alone
+[VIPLE-VR-HOTSPOT] NetworkManager does not allow this server to add and activate a connection (...) - see docs/linux_hotspot.md for the polkit rule
+[VIPLE-VR-HOTSPOT] NetworkManager refused the temporary connection on wlanX: <錯誤>
+[VIPLE-VR-HOTSPOT] leftover marker from the previous run: removed the temporary connection | the temporary connection was already gone
+[VIPLE-VR-HOTSPOT] query: state=N[; stopped the previous round]
+```
+- `state` 是 VIPLE_VR_HS_*（7＝JOINED、8＝UNREACHABLE、9＝FAILED、10＝LEFT、11＝GAVE_UP）；`nm_reason` 是 NetworkManager 的裝置狀態原因碼
+  （53＝找不到 SSID、7＝金鑰被拒）。不重啟網卡，所以沒有 `watchdog: adapter restart` 那幾行。
+
 ### `[VIPLE-PORTAL]` —— Linux 擷取權限對話框被拒（§PORTAL-DENY-BACKOFF，2026-11-01）
 伺服器端（`Sunshine/src/platform/linux/portalgrab.cpp`）。使用者在 XDG portal 的權限對話框按取消（回應碼 1）後，
 擷取重試迴圈原本每 ~200 ms 就再開一次對話框。

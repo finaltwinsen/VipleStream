@@ -173,6 +173,7 @@ if(NOT FREEBSD)
             "${CMAKE_SOURCE_DIR}/src/platform/linux/vr_gpu_probe.cpp"  # §VR-DUALGPU：NVML 看雙卡條件
             "${CMAKE_SOURCE_DIR}/src/platform/linux/vr_linux_steam.cpp"  # §VR-LINUX-STEAM：Steam 收藏庫掃描（VR App 清單）
             "${CMAKE_SOURCE_DIR}/src/platform/linux/vr_linux_game.cpp"  # §VR-LINUX-GAME：Steam 開遊戲、結束遊戲行程
+            "${CMAKE_SOURCE_DIR}/src/platform/linux/vr_linux_hotspot.cpp"  # §HOTSPOT-LINUX：NetworkManager 加入頭盔熱點
             "${CMAKE_SOURCE_DIR}/src/platform/linux/display_linux_vr.cpp"
             "${CMAKE_SOURCE_DIR}/src/platform/linux/linux_vr_pose.cpp")
 

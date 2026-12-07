@@ -1916,6 +1916,14 @@ namespace stream {
     }
   }
 
+  // §HOTSPOT-LINUX（2026-12-07）：會自己加入頭盔熱點的平台。Windows 用 wlanapi；Linux 用 NetworkManager（vr_linux_hotspot.cpp）。
+  // macOS、FreeBSD 仍回 UNSUPPORTED。
+#if defined(_WIN32) || defined(__linux__)
+  #define VIPLE_HOTSPOT_JOIN 1
+#else
+  #define VIPLE_HOTSPOT_JOIN 0
+#endif
+
   // §HOTSPOT-ADAPT：等著交給背景執行緒的那一則熱點資訊（只留最新的一份）。原本是 vr_hotspot_info_received 裡的
   // static，搬出來是因為 HOTSPOT_STATE CLOSED 要能把還沒處理的那一則拿掉
   struct hotspot_req_t {
@@ -2043,7 +2051,7 @@ namespace stream {
     if (any) {
       BOOST_LOG(info) << "[VIPLE-VR-HOTSPOT] server shutdown - joining background threads"sv;
     }
-#if defined(_WIN32)
+#if VIPLE_HOTSPOT_JOIN
     if (connect.joinable()) {
       bool busy = false;
       {
@@ -2079,7 +2087,7 @@ namespace stream {
 
   // §HOTSPOT-ADAPT：這一則（INFO 或 QUERY）在這裡就有答案的情況。回傳 0＝要問平台
   static std::uint8_t vr_hotspot_local_state(session_t *session) {
-#if defined(_WIN32)
+#if VIPLE_HOTSPOT_JOIN
     if (!config::vr.hotspot_autoconnect) {
       return VIPLE_VR_HS_DISABLED;
     }
@@ -2107,7 +2115,7 @@ namespace stream {
     hs.local.store(local);
     hs.watch.store(false);  // C04：新的一輪先不續命；真的交給 vr_hotspot_connect 時才打開
     std::uint32_t gen = 0;
-#if defined(_WIN32)
+#if VIPLE_HOTSPOT_JOIN
     if (local == 0) {
       const auto exp = platf::vr_hotspot_expect();
       hs.base_seq.store(exp.seq);
@@ -2142,7 +2150,7 @@ namespace stream {
         hs.queued_gen.store(0, std::memory_order_release);  // 審查 11-21：這一則已經作廢，session 結束不要再拿它去標世代
       }
       BOOST_LOG(info) << "[VIPLE-VR-HOTSPOT] received state=closed from the client"sv;
-#if defined(_WIN32)
+#if VIPLE_HOTSPOT_JOIN
       platf::vr_hotspot_stop();
 #endif
     } else if (st.state == VIPLE_VR_HOTSPOT_STATE_QUERY) {
@@ -2154,7 +2162,7 @@ namespace stream {
       const auto local = vr_hotspot_local_state(session);
       BOOST_LOG(info) << "[VIPLE-VR-HOTSPOT] received state=query from the client"sv;
       const auto hotspot_gen = vr_hotspot_round_begin(session, local, false);
-#if defined(_WIN32)
+#if VIPLE_HOTSPOT_JOIN
       if (local == 0) {
         // 審查 11-21：世代在排程當下就綁進這條執行緒。進 vr_hotspot_query 才讀全域 req_gen 的話，
         // 晚一步執行的查詢會把後到的 HOTSPOT_INFO 的世代標成 closed。
@@ -2208,7 +2216,7 @@ namespace stream {
       if (const auto local = hs.local.load(); local != 0) {
         st.state = local;
       } else {
-#if defined(_WIN32)
+#if VIPLE_HOTSPOT_JOIN
         const auto snap = platf::vr_hotspot_status();
         if (snap.state == 0 || snap.seq == hs.base_seq.load()) {
           return;  // 這一輪還沒有結果（背景執行緒還在挑介面、建設定檔）
@@ -8640,7 +8648,7 @@ namespace stream {
           hotspot_next.reset();
         }
       }
-#if defined(_WIN32)
+#if VIPLE_HOTSPOT_JOIN
       if (pending_gen != 0) {
         platf::vr_hotspot_cancel_pending(pending_gen);
       }

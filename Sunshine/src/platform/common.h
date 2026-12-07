@@ -1279,23 +1279,24 @@ namespace platf {
   /**
    * @brief §VR-HOTSPOT-AUTO（2026-10-30）：自動把主機無線介面連上頭盔熱點。
    * @details Windows 上透過 Native Wi-Fi API (wlanapi) 挑選看得到該 SSID 且未被佔用的介面，
-   *          設定 all-user profile 並連線；Linux / macOS 則記 log 並忽略。
+   *          設定 all-user profile 並連線；Linux（§HOTSPOT-LINUX，2026-12-07）透過 NetworkManager 的 D-Bus 建暫時連線
+   *          （platform/linux/vr_linux_hotspot.cpp）；macOS、FreeBSD 記 log 並忽略。
    *          金鑰絕不輸出於任何 log。
    *          req_gen 是排程當下 vr_hotspot_expect() 分配的世代（審查 11-21）。函式內不再重讀全域 req_gen
-   *          當自己的世代；Linux／macOS 忽略這個參數。
+   *          當自己的世代；macOS、FreeBSD 忽略這個參數。
    */
   void vr_hotspot_connect(uint8_t version, uint8_t auth_type, uint8_t band, uint8_t channel, std::string ssid, std::string key, std::uint32_t req_gen);
 
   /**
    * @brief §VR-HOTSPOT-WATCHDOG（2026-10-31）：VR session 每 10 s 呼叫一次，表示「串流還在」。
    * @details 看門狗只在最近 25 s 內有人呼叫時才監看熱點網卡；串流結束（或頭盔關機）就自然停手。
-   *          Linux / macOS 為空函式。
+   *          macOS、FreeBSD 為空函式。
    */
   void vr_hotspot_keepalive();
 
   /**
    * @brief §HOTSPOT-ADAPT（2026-11-20）：給 wire 回報（S2C HOTSPOT_STATUS）用的狀態快照。
-   * @details 以下函式只有 Windows 有實作（Linux／macOS 沒有連熱點的功能，stream.cpp 在那些平台自己回
+   * @details 以下函式在 Windows 與 Linux 有實作（macOS、FreeBSD 沒有連熱點的功能，stream.cpp 在那些平台自己回
    *          UNSUPPORTED、不呼叫它們）。都可以從任何執行緒呼叫；不含 SSID、BSSID、介面名稱。
    */
   struct vr_hotspot_status_t {

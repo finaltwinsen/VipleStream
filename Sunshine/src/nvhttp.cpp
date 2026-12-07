@@ -52,6 +52,9 @@
 #include "network.h"
 #include "nvhttp.h"
 #include "platform/common.h"
+#if defined(__linux__)
+  #include "platform/linux/vr_linux_hotspot.h"
+#endif
 #include "app_release_policy.h"
 #include "process.h"
 #include "rtsp.h"
@@ -1538,6 +1541,13 @@ namespace nvhttp {
       // §HOTSPOT-FLAT（2026-11-18）：平面（2D）場次也收頭盔的熱點資訊、讓無線網卡連上去，給 MP-QUIC 當第二條路徑。
       // 和 pcvr 無關；只有 Windows 有連熱點的實作
       if (config::vr.hotspot_autoconnect) {
+        vr_caps |= VIPLE_VR_SERVER_CAP_HOTSPOT_FLAT;
+      }
+#endif
+#if defined(__linux__)
+      // §HOTSPOT-LINUX（2026-12-07）：Linux 經 NetworkManager 加入頭盔熱點。NetworkManager 在、polkit 允許、有無線網卡才宣告
+      // （結果快取 30 秒）；不宣告時平面場次不收熱點資訊，VR 場次照樣收、回 UNSUPPORTED。
+      if (config::vr.hotspot_autoconnect && platf::linux_hotspot::available()) {
         vr_caps |= VIPLE_VR_SERVER_CAP_HOTSPOT_FLAT;
       }
 #endif
