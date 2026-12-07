@@ -2270,7 +2270,16 @@ namespace nvhttp {
     }
     if (!is_resume && fovea_plan.tiles_allowed) {
       int tier = 0, renderW = 0, renderH = 0;
-      const auto tiles = vr_tiles_of(neg->params, &tier, &renderW, &renderH, render_scale_pct);  // fovea 可能已改成 100（上面的 fovea_plan）
+      // §VR-DUAL-TILES-RSCALE（2026-12-07）：Linux 一卡一眼的分塊要遊戲畫得比串流大（至少 1.25 倍）才有原生清晰的注視點可裁。
+      // 雙卡每張只畫一眼，2160@72 兩卡實測只用三到四成（2160@144 才到頂），所以 90 Hz 以下自動拉到至少 150%
+      // （照樣受 vr_render_target_max 封頂）；不必使用者手改 vr_render_scale_pct。更高更新率維持原本的比例。
+      int tiles_pct = render_scale_pct > 0 ? render_scale_pct : ::vr::rscale::base_pct_for(params.eye_width);
+      if (linux_host && neg->dual_eye && params.hz > 0 && params.hz <= 90 && tiles_pct < 150) {
+        BOOST_LOG(info) << "[VIPLE-VR-DUAL] render scale for foveation tiles: "sv << tiles_pct << "% -> 150% (one GPU per eye, "sv << params.hz
+                        << " Hz)"sv;
+        tiles_pct = 150;
+      }
+      const auto tiles = vr_tiles_of(neg->params, &tier, &renderW, &renderH, tiles_pct);  // fovea 可能已改成 100（上面的 fovea_plan）
       if (renderW > 0) {  // 條件都成立、算過尺寸了（＝0 表示根本不考慮分塊：client 不懂、沒要注視點、檔位關著）
         if (tiles.on) {
           neg->params.tile_w = tiles.tile_w;
