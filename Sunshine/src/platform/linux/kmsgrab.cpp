@@ -3,9 +3,12 @@
  * @brief Definitions for KMS screen capture.
  */
 // standard includes
+#include <algorithm>
 #include <errno.h>
 #include <fcntl.h>
 #include <filesystem>
+#include <string>
+#include <vector>
 #include <thread>
 #include <unistd.h>
 
@@ -36,6 +39,27 @@ namespace fs = std::filesystem;
 namespace platf {
 
   namespace kms {
+
+    /**
+     * §KMS-CARD-ORDER（2026-12-07）：/dev/dri 底下的 card* 依編號排序。
+     * directory_iterator 的順序是檔案系統給的、每次開機可能不同；螢幕編號（output_name）是「依序掃到的第幾個輸出中的平面」，
+     * 順序一變，同一個 output_name 就指到別張卡的螢幕。實例：CachyOS 雙卡，card1 接 1920x1080 螢幕、card2 接家庭劇院
+     * （720x480），某次開機 card2 先被列出，output_name=0 就擷取了 720x480 再放大，畫面像 800x600。
+     */
+    std::vector<fs::directory_entry> sorted_dri_cards(const fs::path &card_dir) {
+      std::vector<fs::directory_entry> cards;
+      std::error_code ec;
+      for (auto &entry : fs::directory_iterator {card_dir, ec}) {
+        const std::string name = entry.path().filename().string();
+        if (name.size() > 4 && name.compare(0, 4, "card") == 0 && name.find_first_not_of("0123456789", 4) == std::string::npos) {
+          cards.push_back(entry);
+        }
+      }
+      std::sort(cards.begin(), cards.end(), [](const fs::directory_entry &a, const fs::directory_entry &b) {
+        return std::stoi(a.path().filename().string().substr(4)) < std::stoi(b.path().filename().string().substr(4));
+      });
+      return cards;
+    }
 
     class cap_sys_admin {
     public:
@@ -622,7 +646,7 @@ namespace platf {
         int monitor = 0;
 
         fs::path card_dir {"/dev/dri"sv};
-        for (auto &entry : fs::directory_iterator {card_dir}) {
+        for (auto &entry : kms::sorted_dri_cards(card_dir)) {  // §KMS-CARD-ORDER
           auto file = entry.path().filename();
 
           auto filestring = file.generic_string();
@@ -1677,7 +1701,7 @@ namespace platf {
     std::vector<std::string> display_names;
 
     fs::path card_dir {"/dev/dri"sv};
-    for (auto &entry : fs::directory_iterator {card_dir}) {
+    for (auto &entry : kms::sorted_dri_cards(card_dir)) {  // §KMS-CARD-ORDER
       auto file = entry.path().filename();
 
       auto filestring = file.generic_string();
