@@ -288,7 +288,7 @@ namespace platf::linux_vr {
     params.idr_period = kGopInfinite;
     params.repeat_sps_pps = true;
     params.chroma_format_idc = 1;
-    params.max_num_ref_frames = 5;
+    params.max_num_ref_frames = request.max_ref_frames == 0 ? 5u : std::clamp<uint32_t>(request.max_ref_frames, 2u, 15u);
     params.num_ref_l0 = 1;
     params.rate_control_mode = kRateControlCbr;
     params.enable_ptd = true;
@@ -422,6 +422,25 @@ namespace platf::linux_vr {
     uint32_t unpinned_level = 0;
     uint32_t unpinned_tier = 0;
     uint64_t reconfigures = 0;  ///< 這個編碼器成功改過幾次碼率（第一次印 info，之後 debug）
+
+    // §VR-RFI
+    bool have_last = false;  ///< 編過至少一張
+    uint64_t last_index = 0;  ///< 最後編好的那張的 frame_index
+    bool have_idr = false;
+    uint64_t idr_index = 0;  ///< 最後一張 IDR 的 frame_index
+    bool have_inval = false;  ///< 上一次作廢的範圍（inval_first..inval_last）
+    uint64_t inval_first = 0;
+    uint64_t inval_last = 0;
+
+    // 這次要從 first_frame 作廢時，實際「最後一張可用參考」之後的第一張。
+    // first_frame 的前一張如果本身就是上一次作廢掉的（恢復點那張又丟了、或晚到的回報落在作廢範圍裡），
+    // 可用的參考其實是上一次作廢範圍之前那張，範圍要從那裡算。
+    uint64_t effective_first(uint64_t first_frame) const {
+      if (have_inval && first_frame >= inval_first && first_frame <= inval_last + 1u) {
+        return inval_first;
+      }
+      return first_frame;
+    }
 
     struct Slot {
       CUexternalMemory memory = nullptr;
@@ -733,9 +752,16 @@ namespace platf::linux_vr {
       tuned.single_slice_intra_refresh = false;
     }
 
-    HevcParams attempts[3];
+    HevcParams attempts[4];
     int attempt_count = 0;
     attempts[attempt_count++] = tuned;
+    if (tuned.max_num_ref_frames > 5u) {
+      // §VR-RFI：加深的參考緩衝驅動不收（level 上限）就先退回 5 張，其他照舊
+      HevcParams shallow = tuned;
+      shallow.max_num_ref_frames = 5u;
+      attempts[attempt_count++] = shallow;
+      tuned = shallow;  // 後面拿掉功能的重試也用 5 張
+    }
     if (tuned.single_slice_intra_refresh) {
       HevcParams without_slice = tuned;
       without_slice.single_slice_intra_refresh = false;
@@ -752,7 +778,8 @@ namespace platf::linux_vr {
       if (attempt > 0) {
         BOOST_LOG(warning) << "[VIPLE-VR-LINUX] retrying encoder init attempt=" << attempt
                            << " intra=" << (attempts[attempt].enable_intra_refresh ? 1 : 0)
-                           << " singleSlice=" << (attempts[attempt].single_slice_intra_refresh ? 1 : 0);
+                           << " singleSlice=" << (attempts[attempt].single_slice_intra_refresh ? 1 : 0)
+                           << " refs=" << attempts[attempt].max_num_ref_frames;
         if (!open_session()) {
           impl_->encoder = nullptr;
           return fail("nvEncOpenEncodeSessionEx failed on retry");
@@ -769,6 +796,12 @@ namespace platf::linux_vr {
       apply_hevc(cfg, ip, attempts[attempt]);
       if (nv.fn.nvEncInitializeEncoder(impl_->encoder, &ip) == NV_ENC_SUCCESS) {
         impl_->params = attempts[attempt];
+        // §VR-RFI：要多張參考、而且驅動支援作廢參考才算
+        impl_->params.ref_pic_invalidation = impl_->params.max_num_ref_frames > 1u && cap_value(NV_ENC_CAPS_SUPPORT_REF_PIC_INVALIDATION) > 0 &&
+                                             nv.fn.nvEncInvalidateRefFrames != nullptr;
+        impl_->have_last = false;
+        impl_->have_idr = false;
+        impl_->have_inval = false;
         // §REVIEW-1204 U002#2：cfg／ip 是這一圈的區域變數，reconfigure_bitrate 要用同一份，抄進 Impl
         impl_->stored_cfg = cfg;
         impl_->stored_init = ip;
@@ -1233,6 +1266,14 @@ namespace platf::linux_vr {
         frame.picture_type = static_cast<uint32_t>(locked.pictureType);
         frame.avg_qp = static_cast<int>(locked.frameAvgQP);
         frame.ok = true;
+        // §VR-RFI
+        impl_->have_last = true;
+        impl_->last_index = frame_index;
+        if (pic.force_idr || frame.picture_type == kPicTypeIdr) {
+          impl_->have_idr = true;
+          impl_->idr_index = frame_index;
+          impl_->have_inval = false;  // IDR 之前的都不再是參考
+        }
       }
       if (locked_ok) {
         nv.fn.nvEncUnlockBitstream(impl_->encoder, impl_->bitstream.bitstreamBuffer);
@@ -1264,6 +1305,51 @@ namespace platf::linux_vr {
 
   // §REVIEW-1204 U002#2：以前沒有這個入口，碼率整場停在 open() 的值（VR 是 vr_abr_ceiling_kbps＝150 Mbps 的 CBR），
   // ABR、client 改碼率、半速換算全都沒進編碼器。做法比照 Windows 的 nvenc_base::reconfigure_bitrate（VR 走平滑過渡）。
+  bool NvencCuda::can_invalidate_from(uint64_t first_frame) const {
+    if (impl_->encoder == nullptr || !impl_->params.ref_pic_invalidation || !impl_->have_last) {
+      return false;
+    }
+    if (first_frame > impl_->last_index) {
+      return false;  // 還沒編到的幀：回報有問題
+    }
+    if (impl_->have_idr && first_frame <= impl_->idr_index) {
+      return false;  // IDR 之前的參考已經不在；IDR 本身丟了只能再送一張
+    }
+    // 作廢之後，最後一張可用的參考（effective_first 的前一張）要還在參考緩衝裡
+    const uint64_t first = impl_->effective_first(first_frame);
+    if (impl_->have_idr && first <= impl_->idr_index) {
+      return false;
+    }
+    return impl_->last_index - first + 1u < static_cast<uint64_t>(impl_->params.max_num_ref_frames);
+  }
+
+  bool NvencCuda::invalidate_from(uint64_t first_frame) {
+    if (!can_invalidate_from(first_frame)) {
+      impl_->set_error("invalidate_from: range not coverable");
+      return false;
+    }
+    NvencApi &nv = nvenc_api();
+    if (!impl_->push()) {
+      return false;
+    }
+    bool ok = true;
+    for (uint64_t i = first_frame; i <= impl_->last_index; ++i) {
+      if (nv.fn.nvEncInvalidateRefFrames(impl_->encoder, i) != NV_ENC_SUCCESS) {
+        const char *detail = nv.fn.nvEncGetLastErrorString != nullptr ? nv.fn.nvEncGetLastErrorString(impl_->encoder) : "";
+        impl_->set_error("nvEncInvalidateRefFrames failed for frame " + std::to_string(i) + " " + (detail != nullptr ? detail : ""));
+        ok = false;
+        break;
+      }
+    }
+    impl_->pop();
+    if (ok) {
+      impl_->inval_first = impl_->effective_first(first_frame);
+      impl_->inval_last = impl_->last_index;
+      impl_->have_inval = true;
+    }
+    return ok;
+  }
+
   bool NvencCuda::reconfigure_bitrate(uint32_t bitrate_kbps) {
     if (impl_->encoder == nullptr || impl_->stored_init.encodeConfig == nullptr) {
       impl_->set_error("reconfigure_bitrate: encoder is not open");

@@ -143,6 +143,15 @@ namespace vr {
     codec_e codec = codec_e::hevc;
     bool recovery_intra = false;  ///< true：LOSS → intra-refresh wave；false：LOSS → IDR
     int ir_frames = 0;  ///< vr_intra_refresh_frames（encoder 一律照這個設 intraRefreshCnt）
+    /// §VR-RFI（2026-12-08）：丟張後不跑 intra refresh 波，下一張直接改參考丟張之前那張（NVENC 的 reference frame
+    /// invalidation）；作廢範圍超過參考緩衝時退回 IDR。恢復點只有一張，所以告訴 client 的波長是 1（client_ir_frames()），
+    /// client 不用改：它等的是「帶 REFRESH_DONE、幀號 ≥ 最後丟的那張 + 波長」的那一張。編碼器自己的 intraRefreshCnt
+    /// 仍照 ir_frames（週期性安全網那一波的長度）。只有 Linux 的 VR 編碼器做得到，nvhttp 協商時設定。
+    bool rfi = false;
+    /// 告訴 client 的波長（<VipleStreamVRSession> 的 irFrames、REFRESH_START 的 frameCnt）
+    int client_ir_frames() const {
+      return rfi ? 1 : ir_frames;
+    }
     int safety_ms = 0;  ///< vr_intra_refresh_safety_ms（0 = 關閉週期性安全網）
     std::string guid;  ///< session GUID
     std::string owner_uuid;  ///< 發起 VR session 的 client（TLS 憑證 UUID）
@@ -409,6 +418,16 @@ namespace vr {
 
     /// encode 執行緒：要求被放棄（IDR cooldown 擋下、encoder 重建）
     void on_wave_abort();
+
+    /// §VR-RFI，encode 執行緒：上一個恢復點之後回報過的丟張裡最早的那一張（要作廢的起點）。沒有就 nullopt。
+    /// 取走之後清掉；接著的 on_wave_begin(reason=LOSS) 會把它記成這個恢復點涵蓋的起點。
+    std::optional<uint32_t> take_rfi_first();
+
+    /// §VR-RFI，encode 執行緒：這一張是 IDR（不論誰要的）——之前的丟張全部由它涵蓋。
+    void on_idr_encoded(uint32_t frame);
+
+    /// §VR-RFI：最近一個恢復點（只有 rfi 場次會記；沒有就 nullopt）。LOSS 被它涵蓋時回給 client 的 REFRESH_START 用這個。
+    std::optional<wave_info_t> last_recovery() const;
 
     /// 進行中的 wave（沒有就 nullopt）
     std::optional<wave_info_t> active_wave() const;
@@ -740,6 +759,7 @@ namespace vr {
     };
 
     void expire_stale_wave_locked(std::chrono::steady_clock::time_point now);
+    void note_recovery_locked(uint32_t frame, bool all, uint32_t first, uint8_t reason);  ///< §VR-RFI
 
     const negotiated_t neg_;
     const void *const stream_session_;
@@ -769,6 +789,18 @@ namespace vr {
     std::chrono::steady_clock::time_point last_loss_time_ {};
     std::chrono::steady_clock::time_point loss_log_last_ {};
     uint32_t loss_log_suppressed_ = 0;
+    // §VR-RFI（都由 wave_mtx_ 保護）
+    bool rfi_first_valid_ = false;  ///< 上一個恢復點之後有還沒處理的丟張
+    uint32_t rfi_first_ = 0;  ///< 其中最早的幀號
+    bool rfi_taken_valid_ = false;  ///< take_rfi_first() 取走、還沒對應到 on_wave_begin 的那一個
+    uint32_t rfi_taken_ = 0;
+    bool recovery_valid_ = false;  ///< 有過恢復點（rfi 場次才記）
+    wave_info_t recovery_wave_ {};  ///< 最近一個恢復點，start_frame＝那一張
+    bool idr_cover_valid_ = false;  ///< 最近一張 IDR：比它早的丟張全部涵蓋
+    uint32_t idr_cover_frame_ = 0;
+    bool chain_valid_ = false;  ///< 最近一次作廢參考涵蓋的範圍：chain_first_ ≤ 丟張 < chain_start_
+    uint32_t chain_first_ = 0;
+    uint32_t chain_start_ = 0;  ///< 恢復點那一張
 
     // outbox
     std::mutex outbox_mtx_;

@@ -465,7 +465,7 @@ namespace vr {
       codec_name(neg.codec),
       neg.params.overscan,
       neg.recovery_intra ? "intra" : "idr",
-      neg.recovery_intra ? neg.ir_frames : 0,
+      neg.recovery_intra ? neg.client_ir_frames() : 0,
       // M1b S1-11（K24）：pcvr 的 universeId 固定 0x5649504C（uint32）；stub 維持 0
       neg.pcvr ? 1447645260u : 0u,
       neg.guid,
@@ -655,6 +655,22 @@ namespace vr {
 
     expire_stale_wave_locked(now);
 
+    if (neg_.rfi) {
+      // §VR-RFI：恢復點（作廢參考那一張，或 IDR）在 D、涵蓋從 F 起的丟張時，F ≤ first 且 last < D 的回報已經處理過了——
+      // 丟張到恢復點之間那幾張本來就是壞的，client 逐張回報過來不需要再恢復一次。波已經結束（只有一張）也一樣。
+      if (idr_cover_valid_ && is_before32(last_lost, idr_cover_frame_)) {
+        return loss_action_e::absorbed;
+      }
+      if (chain_valid_ && is_before32(last_lost, chain_start_) && !is_before32(first_lost, chain_first_)) {
+        return loss_action_e::absorbed;
+      }
+      // 還沒處理的丟張裡最早的一張：作廢要從它開始。排定中又來一筆更早的也算進去
+      if (!rfi_first_valid_ || is_before32(first_lost, rfi_first_)) {
+        rfi_first_ = first_lost;
+        rfi_first_valid_ = true;
+      }
+    }
+
     // 已排定的 wave 一定從還沒編碼的幀開始，client 能回報的掉幀都在它之前
     if (wave_phase_ == wave_phase_e::pending) {
       // 排定之後 encoder 可能還在出一般幀（沒有隨選 intra refresh、IDR 又在 cooldown 內時，wave 會停在排定狀態幾百毫秒）：
@@ -672,7 +688,7 @@ namespace vr {
     // 沒有 wave，或 wave 進行中卻掉了 wave 內的幀 → 開新的一波（重啟 wave）
     wave_phase_ = wave_phase_e::pending;
     wave_since_ = now;
-    pending_wave_ = {next_frame_.load(std::memory_order_relaxed), (uint8_t) neg_.ir_frames, VIPLE_VR_REFRESH_LOSS};
+    pending_wave_ = {next_frame_.load(std::memory_order_relaxed), (uint8_t) neg_.client_ir_frames(), VIPLE_VR_REFRESH_LOSS};
     return loss_action_e::new_wave;
   }
 
@@ -683,6 +699,67 @@ namespace vr {
     wave_phase_ = wave_phase_e::active;
     wave_ = {start_frame, frame_cnt, reason};
     wave_since_ = std::chrono::steady_clock::now();
+    if (neg_.rfi) {
+      // §VR-RFI：記下這個恢復點涵蓋的範圍。IDR 涵蓋之前的全部；作廢參考的那一張涵蓋「取走的起點」之後的
+      if (reason == VIPLE_VR_REFRESH_IDR) {
+        note_recovery_locked(start_frame, true, 0, reason);
+      } else if (rfi_taken_valid_) {
+        note_recovery_locked(start_frame, false, rfi_taken_, reason);
+      }
+      rfi_taken_valid_ = false;
+    }
+  }
+
+  void session_state_t::note_recovery_locked(uint32_t frame, bool all, uint32_t first, uint8_t reason) {
+    recovery_valid_ = true;
+    recovery_wave_ = {frame, 1, reason};
+    if (all) {
+      idr_cover_valid_ = true;
+      idr_cover_frame_ = frame;
+      chain_valid_ = false;  // IDR 之前的作廢範圍已經被它涵蓋
+      rfi_first_valid_ = false;
+      return;
+    }
+    // 這次的起點落在上一次作廢的範圍裡（或就是上一個恢復點那張又丟了）：可用的參考其實是上一次範圍之前那張，
+    // 兩段接成一段（編碼器那邊 NvencCuda::effective_first 是同一條規則）
+    if (chain_valid_ && !is_before32(first, chain_first_) && !is_before32(chain_start_, first)) {
+      first = chain_first_;
+    }
+    chain_valid_ = true;
+    chain_first_ = first;
+    chain_start_ = frame;
+    // 取走之後、這一張編出來之前又回報的丟張：已被這個恢復點涵蓋的就不必留到下一次
+    if (rfi_first_valid_ && !is_before32(rfi_first_, first)) {
+      rfi_first_valid_ = false;
+    }
+  }
+
+  std::optional<uint32_t> session_state_t::take_rfi_first() {
+    std::lock_guard lk {wave_mtx_};
+    if (!rfi_first_valid_) {
+      return std::nullopt;
+    }
+    rfi_first_valid_ = false;
+    rfi_taken_valid_ = true;
+    rfi_taken_ = rfi_first_;
+    return rfi_first_;
+  }
+
+  void session_state_t::on_idr_encoded(uint32_t frame) {
+    if (!neg_.rfi) {
+      return;
+    }
+    std::lock_guard lk {wave_mtx_};
+    note_recovery_locked(frame, true, 0, VIPLE_VR_REFRESH_IDR);
+    rfi_taken_valid_ = false;
+  }
+
+  std::optional<wave_info_t> session_state_t::last_recovery() const {
+    std::lock_guard lk {wave_mtx_};
+    if (!recovery_valid_) {
+      return std::nullopt;
+    }
+    return recovery_wave_;
   }
 
   void session_state_t::on_wave_end() {

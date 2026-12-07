@@ -2574,7 +2574,7 @@ namespace stream {
         // 打包端另外補一則 reason=IDR 的 REFRESH_START。
         {
           // on_loss() 排定時已經記下同一個估計值；encoder 在這幾微秒內就開始的話拿到的是精確值
-          const ::vr::wave_info_t estimate {vr_state.next_frame(), (uint8_t) vr_state.negotiated().ir_frames, VIPLE_VR_REFRESH_LOSS};
+          const ::vr::wave_info_t estimate {vr_state.next_frame(), (uint8_t) vr_state.negotiated().client_ir_frames(), VIPLE_VR_REFRESH_LOSS};
           const ::vr::wave_info_t wave = vr_state.scheduled_wave().value_or(estimate);
           vr_state.queue_refresh_start(wave);
           vr_links_send_refresh(session, wave);
@@ -2586,8 +2586,10 @@ namespace stream {
       case ::vr::loss_action_e::absorbed:
         {
           // wave 已排定、第一幀還沒編時，回的是排定當下記的估計值（和第一份 REFRESH_START 相同，見 scheduled_wave()）
-          const ::vr::wave_info_t estimate {vr_state.next_frame(), (uint8_t) vr_state.negotiated().ir_frames, VIPLE_VR_REFRESH_LOSS};
-          const ::vr::wave_info_t wave = vr_state.scheduled_wave().value_or(estimate);
+          const ::vr::wave_info_t estimate {vr_state.next_frame(), (uint8_t) vr_state.negotiated().client_ir_frames(), VIPLE_VR_REFRESH_LOSS};
+          // §VR-RFI：沒有排定或進行中的波、LOSS 是被上一個恢復點涵蓋的（恢復點只有一張，早就結束了）→ 回那個恢復點
+          const auto scheduled = vr_state.scheduled_wave();
+          const ::vr::wave_info_t wave = scheduled ? *scheduled : vr_state.last_recovery().value_or(estimate);
           // client 在 2×RTT+20 ms 內沒收到 REFRESH_START 才會送 RESEND：進行中那一波的
           // REFRESH_START 很可能兩份都掉了，再送一次（排定中的 wave 開始時本來就會送）。
           if (loss.reason == VIPLE_VR_LOSS_RESEND) {

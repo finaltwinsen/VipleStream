@@ -291,6 +291,15 @@ namespace video {
     virtual bool request_intra_refresh(int frameCnt) {
       return false;
     }
+
+    /**
+     * @brief §VR-RFI（2026-12-08）：VR 丟張後，下一幀改參考 firstLost 之前那張（作廢 firstLost 到最後編好的那張）。
+     * @return false 表示做不到（不支援、或要作廢的範圍超過參考緩衝），呼叫端改要 IDR。預設一律 false，
+     *         只有 Linux 的 VR 編碼器（platform/linux/display_linux_vr.cpp）實作。
+     */
+    virtual bool vr_invalidate_refs(uint32_t first_lost) {
+      return false;
+    }
   };
 
   // encoders

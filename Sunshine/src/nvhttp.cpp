@@ -2209,15 +2209,17 @@ namespace nvhttp {
                         << " reason="sv << dd.reason;
       }
     }
-    // §VR-DUAL-IDR-RECOVERY（2026-12-08）：一卡一眼丟張後改送 IDR，不用 intra refresh 波。12-08 配戴錄下的串流逐張解：
-    // 刷新波由上往下重畫時，已重畫的列仍參考上一張還沒重畫（已損壞）的列，損壞被帶回來——波結束後桌面留著灰／淡綠斑塊、
-    // 底部粉紅色一百多張都不消失，一路累積到下一個 IDR（整場只有開頭兩個），就是使用者看到的「整片同顏色＋馬賽克」。
-    // recovery=idr 時 client 丟張後停送解碼器、停在上一張好的畫面，IDR 到了直接乾淨。
-    if (neg->dual_eye && neg->recovery_intra) {
-      neg->recovery_intra = false;
-      neg->loss_hold = false;
-      BOOST_LOG(info) << "[VIPLE-VR-DUAL] loss recovery=idr (intra refresh waves leave residual corruption on the dual encoders)"sv;
+    // §VR-RFI（2026-12-08）：Linux 的 PCVR 場次（VXR1 擷取＋NvencCuda，單卡與一卡一眼都是）丟張後不跑 intra refresh 波，
+    // 下一張直接改參考丟張之前那張（reference frame invalidation），一張就是恢復點；做不到時退回 IDR。
+    // 12-08 配戴連 Linux host（只有家用 Wi-Fi 一條連線，每 10 秒 2～4 張補不回來）：等 8 張的波跑完才恢復顯示，
+    // 每次停 65～175 ms，使用者看到「幾秒頓一下」。波本身是有效的（丟一張、波結束後跟完整串流逐點相同），慢在它要 8 張。
+    // client 不用改：它拿到的波長是 1（neg->client_ir_frames()）。
+#if defined(__linux__)
+    if (neg->recovery_intra && neg->codec == ::vr::codec_e::hevc && config::vr.pcvr == config::vr_t::pcvr_e::enabled && config::vr.linux_capture) {
+      neg->rfi = true;
+      BOOST_LOG(info) << "[VIPLE-VR-RFI] loss recovery: reference invalidation (IDR when the lost range is too long), client irFrames=1"sv;
     }
+#endif
     // §VR-DUAL-TILES：注視點在這個平台、這種場次能做到哪裡（vr/vr_dual_tiles.h）。Linux 只有一卡一眼的雙編碼器會分塊；
     // Windows 照舊（一般場次 driver 做、一卡一眼不做）
     uint32_t fovea_caps = params.caps;

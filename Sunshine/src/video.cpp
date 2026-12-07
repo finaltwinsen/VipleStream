@@ -2928,6 +2928,8 @@ namespace video {
     bool vr_idr_retry_pending = false;  // encoder 沒有 IR、IDR 又在 VR cooldown 內：cooldown 一到就補送
     std::chrono::steady_clock::time_point vr_wave_log_last {};
     uint32_t vr_wave_log_suppressed = 0;
+    std::chrono::steady_clock::time_point vr_rfi_log_last {};  // §VR-RFI：每秒最多一行
+    uint32_t vr_rfi_log_suppressed = 0;
     // M1b S1-08（§C.4）：pcvr 最近一次 pop 到的影像帶的 metadata（逾時重編時沿用並標 REPEATED）
     std::optional<vr_frame_meta_t> vr_last_img_meta;
     // §VR-MV-HALF：這一場的向量是不是「只在半速時才算、才送」（client 只帶 vrMvHalf=1 的自動半速場次），
@@ -3360,10 +3362,31 @@ namespace video {
           // 只給真頭盔的對照實驗（vr/vr_av1_policy.h）。
           // 政策用這一場協商時的值（client 的 recovery 與 lossHold 也是那時定的），不重讀全域設定
           const bool wave_needs_idr = ::vr::loss_wave_needs_idr(config.videoFormat == 2, vr_state->negotiated().av1_recovery);
+          // §VR-RFI（2026-12-08）：這一場協商成「作廢參考」——下一張改參考丟張之前那張，一張就是恢復點（長度 1 的 wave）。
+          // 做不到（範圍超過參考緩衝、編碼器不支援）就走下面的 IDR；不退回多張的波，因為 client 拿到的波長是 1。
+          const bool rfi = vr_state->negotiated().rfi;
+          bool rfi_done = false;
+          if (rfi && !requested_idr_frame) {
+            if (const auto first = vr_state->take_rfi_first()) {
+              rfi_done = session->vr_invalidate_refs(*first);
+              const auto now = std::chrono::steady_clock::now();
+              if (vr_rfi_log_last == std::chrono::steady_clock::time_point {} || now - vr_rfi_log_last >= 1s) {
+                BOOST_LOG(info) << "[VIPLE-VR-RFI] f=" << frame_nr << " first lost=" << *first << " span=" << (uint32_t) ((uint32_t) frame_nr - *first)
+                                << (rfi_done ? " -> references invalidated"sv : " -> not possible, IDR instead"sv)
+                                << " (+" << vr_rfi_log_suppressed << " suppressed)";
+                vr_rfi_log_last = now;
+                vr_rfi_log_suppressed = 0;
+              } else {
+                ++vr_rfi_log_suppressed;
+              }
+            }
+          }
           if (requested_idr_frame) {
             // 這一幀本來就要送 IDR：IDR 本身就是完整的恢復點，當成長度 1 的 wave
             vr_wave.start(1, VIPLE_VR_REFRESH_IDR);
-          } else if (!wave_needs_idr && session->request_intra_refresh(frames)) {
+          } else if (rfi_done) {
+            vr_wave.start(1, VIPLE_VR_REFRESH_LOSS);
+          } else if (!rfi && !wave_needs_idr && session->request_intra_refresh(frames)) {
             vr_wave.start(frames, VIPLE_VR_REFRESH_LOSS);
           } else {
             auto now = std::chrono::steady_clock::now();
@@ -3374,7 +3397,7 @@ namespace video {
               idr_emitted_once = true;  // 審查 11-21：非開場 IDR 已送出
               vr_wave.start(1, VIPLE_VR_REFRESH_IDR);
               BOOST_LOG(info) << "[VIPLE-VR-ENC] idr reason=refresh-fallback f=" << frame_nr
-                              << (wave_needs_idr ? " (AV1 recovers with an IDR)"sv : " (encoder has no intra refresh)"sv);
+                              << (rfi ? " (reference invalidation not possible)"sv : wave_needs_idr ? " (AV1 recovers with an IDR)"sv : " (encoder has no intra refresh)"sv);
             } else {
               // LOSS handler 已經回過 REFRESH_START，放棄會讓 client 空等 1 秒：cooldown 一到就補送
               // IDR（wave 維持 pending，期間的 LOSS 一律吸收）
@@ -3659,6 +3682,9 @@ namespace video {
           vr_state->count_frame((vr_meta.flags & VIPLE_VR_FF_ECHO_MATCHED) != 0);
         } else {
           vr_fill_pose(*vr_state, vr_meta);  // stub：維持 M1a 的回聲
+        }
+        if (requested_idr_frame) {
+          vr_state->on_idr_encoded((uint32_t) frame_nr);  // §VR-RFI：IDR 涵蓋之前所有丟張（非 rfi 場次不做事）
         }
         if (vr_wave.remaining > 0) {
           vr_meta.in_wave = true;

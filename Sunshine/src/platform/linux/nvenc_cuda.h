@@ -67,7 +67,13 @@ namespace platf::linux_vr {
     // §VR-COLOR-RANGE：client 要求的範圍（encoderCscMode 的 bit 0，跟 Windows host 的 VR 同一個來源）。
     // true＝full（0..255）。PTX 沒有 _v2 入口時 open() 會退回 limited，params().full_range 是實際值。
     bool full_range = false;
+    // §VR-RFI：參考緩衝的張數（0＝預設 5）。丟張後要作廢的範圍必須小於這個數字，才還留著丟張之前那張可以參考
+    uint32_t max_ref_frames = 0;
   };
+
+  // §VR-RFI：VR 場次的參考緩衝。7 張參考＋目前這張＝8，是 HEVC level 5.2 在每眼 2160x2160 時的上限
+  // （畫面大小超過該 level 上限的一半時 MaxDpbSize＝8）；可以作廢最多 6 張，144 Hz 約 41 ms、90 Hz 約 66 ms
+  inline constexpr uint32_t kVrRefFrames = 7u;
 
   // §VR-COLOR-RANGE：HEVC VUI 的色彩描述（H.273 代碼）。轉換只做 BT.709，三個都是 1。
   inline constexpr uint32_t kVuiBt709 = 1u;
@@ -97,6 +103,7 @@ namespace platf::linux_vr {
     uint32_t chroma_format_idc = 1;
     uint32_t max_num_ref_frames = 5;
     uint32_t num_ref_l0 = 1;
+    bool ref_pic_invalidation = false;  ///< §VR-RFI：open() 之後填，驅動支援 nvEncInvalidateRefFrames
     uint32_t buffer_format = kBufferNv12;
     uint32_t rate_control_mode = kRateControlCbr;
     bool enable_ptd = true;
@@ -224,6 +231,13 @@ namespace platf::linux_vr {
     // 驅動接受才回 true 並更新 params()；失敗時印 [VIPLE-VR-LINUX] 並回 false，編碼器維持原本的碼率。
     // 要跟 encode_copied() 在同一條執行緒（encode_run）呼叫。
     bool reconfigure_bitrate(uint32_t bitrate_kbps);
+
+    // §VR-RFI（2026-12-08）：丟張後改參考舊畫面。first_frame＝最早丟的那張的幀號（跟 encode 的 frame_index 同一套）。
+    // can_invalidate_from 只算得不得行（不碰驅動）：驅動支援、編過至少一張、first_frame 在最後一張 IDR 之後、
+    // 要作廢的 first_frame..最後編好的那張 比參考緩衝少（丟張之前那張還在）。
+    // invalidate_from 真的作廢，呼叫時不可以有編碼在進行；失敗回 false（呼叫端這一張改 IDR）。
+    bool can_invalidate_from(uint64_t first_frame) const;
+    bool invalidate_from(uint64_t first_frame);
 
     void close();
 

@@ -28,6 +28,7 @@
   #include "src/platform/linux/vr_fruc_mv_vk.h"
 #endif
 
+#include <optional>
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -394,6 +395,15 @@ namespace platf::linux_vr {
         return true;
       }
 
+      // §VR-RFI：這裡只確認做得到並記下起點，真正作廢在 encode_one 編下一張之前
+      bool vr_invalidate_refs(uint32_t first_lost) override {
+        if (!device_ || !device_->enc.can_invalidate_from(first_lost)) {
+          return false;
+        }
+        rfi_first_ = first_lost;
+        return true;
+      }
+
       // §REVIEW-1204 U002#2：apply_encoder_bitrate 在 encode_run 的編碼執行緒呼叫（跟 encode_one 同一條），不需要鎖
       bool reconfigure_bitrate(int kbps) {
         if (!device_ || !device_->enc.is_open() || kbps <= 0) {
@@ -413,8 +423,16 @@ namespace platf::linux_vr {
           return -1;
         }
         const auto enc_start = std::chrono::steady_clock::now();
-        const bool want_idr = force_idr_;
+        bool want_idr = force_idr_;
         const uint32_t want_intra = intra_frames_;
+        if (rfi_first_) {
+          // §VR-RFI：這一張改參考丟張之前那張。作廢失敗就用 IDR 當恢復點（上層已經把這一張標成恢復點）
+          if (!want_idr && !device_->enc.invalidate_from(*rfi_first_)) {
+            BOOST_LOG(warning) << "[VIPLE-VR-RFI] f=" << frame_nr << " invalidation failed (" << device_->enc.last_error() << "), sending an IDR";
+            want_idr = true;
+          }
+          rfi_first_.reset();
+        }
         if (device_->pattern) {
           if (!device_->enc.fill_nv12(static_cast<uint64_t>(frame_nr))) {
             BOOST_LOG(error) << "[VIPLE-VR-LINUX] fill_nv12 failed: " << device_->enc.last_error();
@@ -488,6 +506,7 @@ namespace platf::linux_vr {
       std::unique_ptr<linux_vr_encode_device_t> device_;
       bool force_idr_ = false;
       uint32_t intra_frames_ = 0;
+      std::optional<uint64_t> rfi_first_;  ///< §VR-RFI：下一張編碼前要從這一張開始作廢參考
       uint64_t frames_ = 0;
     };
 
@@ -766,6 +785,7 @@ namespace platf::linux_vr {
                         << " " << base.width << "x" << base.height
                         << " kbps=" << e.kbps
                         << " intra=" << (e.enc.params().enable_intra_refresh ? 1 : 0)
+                        << " refs=" << e.enc.params().max_num_ref_frames << " rfi=" << (e.enc.params().ref_pic_invalidation ? 1 : 0)
                         << (tile_w > 0 ? " tiles=" + std::to_string(tile_w) + "x" + std::to_string(tile_h) + " (full view on top, gaze tile below; render " +
                                            std::to_string(tile_render_w) + "x" + std::to_string(tile_render_h) + ")" :
                                          std::string());
@@ -957,6 +977,15 @@ namespace platf::linux_vr {
         return true;
       }
 
+      // §VR-RFI：兩隻眼都做得到才算（兩邊幀號相同、一起作廢）。真正作廢在 encode_one 編下一張之前
+      bool vr_invalidate_refs(uint32_t first_lost) override {
+        if (!device_ || !device_->eye[0].enc.can_invalidate_from(first_lost) || !device_->eye[1].enc.can_invalidate_from(first_lost)) {
+          return false;
+        }
+        rfi_first_ = first_lost;
+        return true;
+      }
+
       // 兩隻眼各拿一半。有一邊沒改成，就把另一邊改回去，回報失敗（呼叫端不會記成已套用）。
       bool reconfigure_bitrate(int kbps) {
         if (!device_ || kbps <= 1 || !device_->eye[0].enc.is_open() || !device_->eye[1].enc.is_open()) {
@@ -1002,7 +1031,22 @@ namespace platf::linux_vr {
         }
         const auto enc_start = std::chrono::steady_clock::now();
         // IDR 與 intra refresh 波兩隻眼用同一組旗標、同一個幀號。
-        const bool want_idr = force_idr_ || dev.take_need_idr();
+        bool want_idr_now = force_idr_ || dev.take_need_idr();
+        if (rfi_first_) {
+          // §VR-RFI：兩隻眼這一張都改參考丟張之前那張。任一邊作廢失敗，兩邊一起用 IDR 當恢復點
+          if (!want_idr_now) {
+            for (int index = 0; index < 2; ++index) {
+              if (!dev.eye[index].enc.invalidate_from(*rfi_first_)) {
+                BOOST_LOG(warning) << "[VIPLE-VR-RFI] f=" << frame_nr << " eye " << index << " invalidation failed ("
+                                   << dev.eye[index].enc.last_error() << "), sending an IDR on both eyes";
+                want_idr_now = true;
+                break;
+              }
+            }
+          }
+          rfi_first_.reset();
+        }
+        const bool want_idr = want_idr_now;
         const uint32_t want_intra = intra_frames_;
         const bool pattern = dev.pattern;
         auto one = [&](int index) {
@@ -1176,6 +1220,7 @@ namespace platf::linux_vr {
       std::unique_ptr<linux_vr_dual_device_t> device_;
       bool force_idr_ = false;
       uint32_t intra_frames_ = 0;
+      std::optional<uint64_t> rfi_first_;  ///< §VR-RFI：下一張編碼前要從這一張開始作廢參考
       uint64_t frames_ = 0;
       Acc conv_[2], conv_wall_, enc_[2], enc_wall_, skew_, submit_, ready_;
       uint64_t bytes_[2] {};
@@ -1403,6 +1448,7 @@ namespace platf::linux_vr {
         request.vr_intra_refresh = config.vrProfile != 0 && config.enableIntraRefresh != 0;
         request.intra_refresh_cnt = static_cast<uint32_t>(std::max(config.vrIntraRefreshFrames, 0));
         request.intra_refresh_period = static_cast<uint32_t>(std::max(config.vrIntraRefreshPeriodFrames, 0));
+        request.max_ref_frames = config.vrProfile != 0 ? kVrRefFrames : 0u;  // §VR-RFI
         request.pixel = PixelInput::Nv12;
         request.source_bgr = false;
         // §VR-COLOR-RANGE：照 client 要求的範圍（跟 Windows host 的 VR 一樣看 encoderCscMode 的 bit 0）
@@ -1454,6 +1500,7 @@ namespace platf::linux_vr {
         request.vr_intra_refresh = config.vrProfile != 0 && config.enableIntraRefresh != 0;
         request.intra_refresh_cnt = static_cast<uint32_t>(std::max(config.vrIntraRefreshFrames, 0));
         request.intra_refresh_period = static_cast<uint32_t>(std::max(config.vrIntraRefreshPeriodFrames, 0));
+        request.max_ref_frames = config.vrProfile != 0 ? kVrRefFrames : 0u;  // §VR-RFI
         request.pixel = PixelInput::Nv12;
         request.source_bgr = false;
         // §VR-COLOR-RANGE：照 client 要求的範圍（跟 Windows host 的 VR 一樣看 encoderCscMode 的 bit 0）
@@ -1468,7 +1515,8 @@ namespace platf::linux_vr {
         g_intra.store(device->enc.params().enable_intra_refresh);
         BOOST_LOG(info) << "[VIPLE-VR-LINUX] encoder ready device=" << device->device_index
                         << " " << width << "x" << height
-                        << " intra=" << (device->enc.params().enable_intra_refresh ? 1 : 0);
+                        << " intra=" << (device->enc.params().enable_intra_refresh ? 1 : 0)
+                        << " refs=" << device->enc.params().max_num_ref_frames << " rfi=" << (device->enc.params().ref_pic_invalidation ? 1 : 0);
         return device;
       }
 
