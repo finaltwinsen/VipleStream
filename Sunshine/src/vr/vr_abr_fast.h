@@ -174,6 +174,21 @@
  *     比現在低＝不拉，回升爬了 73 秒。區網規則下、沒有穩定值、這一場沒有延遲型塞車、事件裡沒有飽和降碼，而且斷訊前那個碼率在事件
  *     開始前連續撐住 3 秒（k_fast_startup_held_min，applied_held_before）、那之後沒有拉回失敗過 -> 一步拉回它（last_reason outage-restore-held）。
  *     拉回後 5 秒內又降碼＝與拉回一半同一個封鎖（half_restore_blocked_），這一場不再用沒有穩定值的拉回。外地沒有穩定值仍不拉。
+ *   - §VR-ABR-LAN-LOSS（2026-12-07，12-06 晚一卡一眼桌球）：頭盔在家用 Wi-Fi 直連 CachyOS（沒有熱點、只有一條連線），開場 75 Mbps、
+ *     4.5 分鐘後停在 14～17 Mbps。家用 Wi-Fi 那一段的丟包跟碼率無關：75 Mbps 3.4%，降到 15～20 Mbps 仍有 0.5～1.1%，
+ *     client 每 10 秒救不回的幀 75 Mbps 時 3 張、15～20 Mbps 時 2～13 張；同一頭盔同一晚連 Windows host 時，同一個家用 Wi-Fi
+ *     的那條連線（L1）67 Mbps 丟 3.2%、138 Mbps 丟 0.2%——host 沒事是因為頭盔另有一條熱點連線（L2）各送一份，不是碼率撐得住。
+ *     區網規則把這種丟包一刀一刀當成塞車：+persistent（3 秒內累積 12 張就成立）與 loss-rate 每一刀降一成到兩成五，
+ *     每一刀又把塞車點記成當時的碼率，之後回升每秒 0.5%（超過塞車點 0.25%）。外地規則 12-05 已有同一種保護（§VR-ABR-WAN-LOSS），
+ *     區網沒有。區網規則下改成：
+ *     * 「確認過送得動」（lan_proven）：10 秒沒有降碼、延遲趨勢沒有過載、收到 ≥ 送出的九成時，這 10 秒套用過的最低碼率；
+ *       5 分鐘沒再確認就作廢，換網路（begin_net_switch）、進出外地規則都清掉。
+ *     * 沒有延遲證據的丟包刀（原因帶 +persistent、或 loss-rate）最低只到它的一半；已經在那裡以下就不降（記在 lanFloor 的 skip）。
+ *       延遲類的刀（delay-trend／owd-*／+delay／rate-shortfall+delay 等）不受影響，照舊可以降到保底以下；
+ *       在保底以下（含）又因為排隊降碼＝保底本身送不動，確認過的碼率改成那一刀降前的碼率（保底跟著減半）。
+ *     * 還沒有確認過的碼率（開場就一直丟）時沒有保底，行為和以前相同。
+ *     * 丟包刀的防振盪上限（applied × 0.85）也不壓到保底以下。回升速度不改：丟包刀停在保底，塞車點也就不會被記到保底以下，
+ *       延遲刀之後照原本「塞車點八成以下乘法、以上加法」的規則（12-06 那場延遲刀之後的塞車點都在 35～75 Mbps）。
  *
  * 純邏輯、無 I/O、無 log、無全域狀態，可單元測試。呼叫端（stream.cpp）持 abrMutex 加鎖呼叫並負責記錄 log。
  */
@@ -454,6 +469,10 @@ namespace vr::abr {
   constexpr int k_wan_loss_deeper_reports = 2;                                ///< 這種只要連續兩筆
   constexpr auto k_wan_loss_queue_recent = std::chrono::milliseconds(1500);   ///< 常駐佇列剛消掉這麼久以內仍算有排隊證據
   constexpr auto k_wan_loss_decode_quiet = std::chrono::milliseconds(1500);   ///< 解碼負載的回報：這麼久以內有丟包、補包就不採用
+  // §VR-ABR-LAN-LOSS（2026-12-07）：見檔頭。區網規則下沒有延遲證據的丟包刀最低到「確認過送得動的碼率」的這個比例
+  constexpr double k_lan_loss_proven_ratio = 0.5;
+  constexpr auto k_lan_loss_proven_keep = std::chrono::minutes(5);            ///< 確認過的碼率多久沒再確認就作廢
+  constexpr double k_lan_loss_proven_recv = 0.9;                              ///< 收到 ≥ 送出的這個比例才算送得動（12-06 那場 75 Mbps 時 96.6%）
   // §VR-ABR-WAN-HITCH（規則見檔頭）
   constexpr double k_wan_hitch_hold_per_s = 2.5;                              ///< 每秒這麼多張要等補包或救不回就停止回升（半速 72 Hz 那一場 0.8～1.9、全速 12.5 Mbps 2.0～3.4、19 Mbps 以上 4～7）
   constexpr double k_wan_hitch_exit_per_s = 2.0;                              ///< 回到這裡以下才解除（遲滯）
@@ -907,6 +926,7 @@ namespace vr::abr {
           return;
         }
         remote_ = true;
+        lan_proven_kbps_ = 0;  // §VR-ABR-LAN-LOSS
         // 還沒送過影像（第一個 tick 之前）才壓低起始碼率；半路才判定的不動
         if (first_tick_ == steady::time_point {} && applied_kbps_ > k_wan_start_kbps) {
           wan_start_from_kbps_ = applied_kbps_;
@@ -916,6 +936,7 @@ namespace vr::abr {
         remote_ = false;
         feel_reset();  // §VR-ABR-WAN-FEEL：為了體感壓的上限不帶進區網規則
         wan_proven_kbps_ = 0;  // §VR-ABR-WAN-LOSS
+        lan_proven_kbps_ = 0;  // §VR-ABR-LAN-LOSS：區網規則重新確認
         trouble_reset();       // §VR-ABR-WAN-CEIL
         if (wan_start_from_kbps_ > 0 && cuts_count_ == 0 && now - remote_seen_ <= k_wan_undo) {
           wan_start_ = wan_start_from_kbps_;  // 其實是區網（第一筆往返時間不準）：還原起始碼率
@@ -1132,6 +1153,21 @@ namespace vr::abr {
     int wan_loss_floor_skips() const { return wan_loss_skips_; }
     int wan_decode_skips() const { return wan_decode_skips_; }
     int wan_floor_learns() const { return wan_floor_learns_; }
+
+    /// §VR-ABR-LAN-LOSS：區網規則下確認過送得動的碼率（過期或沒有＝0）
+    int lan_proven_kbps(steady::time_point now) const {
+      return !remote_ && lan_proven_kbps_ > 0 && now - lan_proven_at_ <= k_lan_loss_proven_keep ? lan_proven_kbps_ : 0;
+    }
+    /// §VR-ABR-LAN-LOSS：區網規則下沒有延遲證據的丟包刀最低到哪裡（kbps；0＝沒有保底）。不超過目前的上限
+    int lan_loss_floor_kbps(steady::time_point now) const {
+      const int proven = lan_proven_kbps(now);
+      if (proven <= 0) {
+        return 0;
+      }
+      return std::max(floor_kbps(), std::min(static_cast<int>(k_lan_loss_proven_ratio * proven), effective_cap_kbps(now)));
+    }
+    int lan_loss_floor_skips() const { return lan_loss_skips_; }
+    int lan_floor_drops() const { return lan_floor_drops_; }
 
     /// 傳輸路徑換成更好的（例如 Tailscale 中繼 → 直連）：外地規則在舊路徑上學到的塞車點、上限、排隊紀錄作廢，
     /// 照外地規則的速度重新探頂。區網規則不看這些值，呼叫了也沒有作用
@@ -1495,6 +1531,7 @@ namespace vr::abr {
       if (until > net_switch_until_) {
         net_switch_until_ = until;
       }
+      lan_proven_kbps_ = 0;  // §VR-ABR-LAN-LOSS：確認過的碼率是舊網路的
     }
     bool net_switch_active(steady::time_point now) const { return now < net_switch_until_; }
     int net_switch_skips() const { return net_switch_skips_; }
@@ -1825,6 +1862,7 @@ namespace vr::abr {
       }
       update_stable(now);
       update_wan_proven(now);  // §VR-ABR-WAN-LOSS
+      update_lan_proven(now);  // §VR-ABR-LAN-LOSS
       update_wan_held(now);    // §VR-ABR-WAN-CEIL2
       // §VR-QP-ROOM 退避：碼率爬過原始塞車點的 1.15 倍都沒塞＝線路變好了，有效期縮回 150 秒
       if (ceiling_expire_ > k_fast_roomy_ceiling_expire && last_congested_kbps_ > 0 &&
@@ -2514,6 +2552,22 @@ namespace vr::abr {
       }
     }
 
+    /// §VR-ABR-LAN-LOSS：區網規則下確認過送得動的碼率。10 秒沒有降碼（stable_kbps_ 剛更新）、延遲趨勢沒有過載、
+    /// 收到的不比送出少一成。做法同 update_wan_proven，只是「排隊的證據」換成區網規則用的延遲趨勢
+    void update_lan_proven(steady::time_point now) {
+      if (remote_ || stable_kbps_ <= 0 || now - std::max(first_tick_, last_cut_time_) < k_fast_stable_window ||
+          last_rates_time_ == steady::time_point {} || now - last_rates_time_ > k_fast_rates_fresh_window || send_kbps_ <= 0 ||
+          recv_kbps_ < k_lan_loss_proven_recv * send_kbps_ || is_congested(now)) {
+        return;
+      }
+      if (stable_kbps_ >= lan_proven_kbps_ || now - lan_proven_at_ > k_lan_loss_proven_keep) {
+        lan_proven_kbps_ = stable_kbps_;
+        lan_proven_at_ = now;
+      } else if (stable_kbps_ >= 0.9 * lan_proven_kbps_) {
+        lan_proven_at_ = now;
+      }
+    }
+
     /// §VR-ABR-WAN：單向延遲的基準（往上只慢慢放寬）與最近一小段的樣本
     void note_remote_owd(double owd_ms, steady::time_point now) {
       if (wan_owd_.empty() && wan_owd_floor_ms_ <= 0.0) {
@@ -2965,6 +3019,23 @@ namespace vr::abr {
           }
         }
       }
+      // §VR-ABR-LAN-LOSS：區網規則下沒有延遲證據的丟包刀（+persistent、loss-rate）最低到確認過的碼率的一半，已經在那裡以下就不降。
+      // 延遲類的刀不受影響；在保底以下（含）又排隊＝保底本身送不動，確認過的碼率改成這一刀降前的碼率
+      if (!remote_ && !local_reason) {
+        if (const int lan_floor = lan_loss_floor_kbps(now); lan_floor > 0) {
+          const bool loss_only = (std::strstr(reason, "+persistent") != nullptr || std::strcmp(reason, "loss-rate") == 0) && !is_congested(now);
+          if (loss_only) {
+            if (applied_kbps_ <= lan_floor) {
+              ++lan_loss_skips_;
+              return;
+            }
+            loss_floor = lan_floor;
+          } else if (applied_kbps_ <= lan_floor) {
+            lan_proven_kbps_ = std::min(lan_proven_kbps_, applied_kbps_);
+            ++lan_floor_drops_;
+          }
+        }
+      }
       if (remote_ && !local_reason) {
         note_wan_trouble(applied_kbps_, loss_floor == 0, now);  // §VR-ABR-WAN-CEIL：這個碼率出過事
       }
@@ -3008,7 +3079,8 @@ namespace vr::abr {
       // 防振盪：RAMP 中 5 秒內又降碼 -> 上限暫時壓到 applied × 0.85 維持 30 秒
       if (!remote_ && state_ == fast_state_e::ramp && ramp_start_ != steady::time_point {} &&  // §VR-ABR-WAN：外地改由停留時間管
           now - ramp_start_ <= k_fast_anti_osc_window) {
-        penalty_cap_ = std::max(floor_kbps(), static_cast<int>(applied_kbps_ * k_fast_anti_osc_cap_factor));
+        // §VR-ABR-LAN-LOSS：丟包刀的防振盪上限也不壓到區網保底以下（loss_floor 在區網只有丟包刀才 > 0）
+        penalty_cap_ = std::max({floor_kbps(), loss_floor, static_cast<int>(applied_kbps_ * k_fast_anti_osc_cap_factor)});
         penalty_until_ = now + k_fast_anti_osc_duration;
       }
 
@@ -3314,6 +3386,11 @@ namespace vr::abr {
     int wan_loss_skips_ = 0;
     int wan_decode_skips_ = 0;
     int wan_floor_learns_ = 0;
+    // §VR-ABR-LAN-LOSS
+    int lan_proven_kbps_ = 0;                   ///< 區網規則下確認過送得動的碼率（0＝還沒有）
+    steady::time_point lan_proven_at_ {};
+    int lan_loss_skips_ = 0;                    ///< 已經在保底以下而沒降的丟包刀
+    int lan_floor_drops_ = 0;                   ///< 在保底以下又因為排隊降碼、保底跟著往下修的次數
     // §VR-ABR-WAN-FEEL
     struct feel_loss_t {
       steady::time_point at;

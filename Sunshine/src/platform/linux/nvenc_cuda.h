@@ -143,6 +143,7 @@ namespace platf::linux_vr {
     bool ok = false;
     std::vector<uint8_t> bitstream;
     uint32_t picture_type = 0;
+    int avg_qp = -1;  // §VR-LINUX-QP：NVENC 回報的這一幀平均 QP（frameAvgQP）；-1＝沒有
     double process_ms = 0;
     std::string error;
   };

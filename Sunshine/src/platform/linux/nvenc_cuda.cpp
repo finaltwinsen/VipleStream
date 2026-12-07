@@ -1231,6 +1231,7 @@ namespace platf::linux_vr {
         auto *bytes = static_cast<uint8_t *>(locked.bitstreamBufferPtr);
         frame.bitstream.assign(bytes, bytes + locked.bitstreamSizeInBytes);
         frame.picture_type = static_cast<uint32_t>(locked.pictureType);
+        frame.avg_qp = static_cast<int>(locked.frameAvgQP);
         frame.ok = true;
       }
       if (locked_ok) {

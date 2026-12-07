@@ -4065,6 +4065,11 @@ namespace stream {
                         << (f.remote() ? std::format(" lossFloor={}{}/{}/{}/proven{}/dec{}", f.wan_loss_floor_kbps(now), f.wan_queue_evidence(now) ? "q" : "",
                                                      f.wan_loss_floor_skips(), f.wan_floor_learns(), f.wan_proven_kbps(), f.wan_decode_skips()) :
                                          std::string {})
+                        // §VR-ABR-LAN-LOSS：區網規則下沒有延遲證據的丟包刀最低到哪裡（kbps；0＝還沒有確認過的碼率、沒有保底）／
+                        // 已經在保底以下而沒降的次數／在保底以下又排隊、保底往下修的次數／確認過送得動的碼率
+                        << (!f.remote() ? std::format(" lanFloor={}/{}/{}/proven{}", f.lan_loss_floor_kbps(now), f.lan_loss_floor_skips(),
+                                                      f.lan_floor_drops(), f.lan_proven_kbps(now)) :
+                                          std::string {})
                         << " owdStall=" << f.owd_stall_skips()
                         << " netSwitchSkips=" << f.net_switch_skips()
                         // §RATE-UNIFIED：rttSevere＝舊 RTT 絕對門檻交給控制器後「降了／判成只有上行塞而沒降」的累計次數；

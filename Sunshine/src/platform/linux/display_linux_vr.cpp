@@ -12,6 +12,7 @@
  */
 #include "src/platform/linux/display_linux_vr.h"
 
+#include "src/abr_signals.h"
 #include "src/config.h"
 #include "src/logging.h"
 #include "src/nvenc/nvenc_dual_frame.h"
@@ -429,6 +430,9 @@ namespace platf::linux_vr {
         force_idr_ = false;
         intra_frames_ = 0;
         const bool idr = want_idr || encoded.picture_type == kPicTypeIdr;
+        // §VR-LINUX-QP（2026-12-07）：平均 QP 交給碼率控制器（Windows 由 nvenc_base 做）。以前 Linux 的 VR 場次 10 秒行一直是 qp=-，
+        // 畫質閘（block=quality、quality-trim）沒有依據
+        abr_signals::note_frame_qp(encoded.avg_qp, idr);
         if (idr) {
           BOOST_LOG(info) << "[VIPLE-QLOG] f=" << frame_nr << " sz=" << encoded.bitstream.size() << " IDR";
         }
@@ -1030,6 +1034,8 @@ namespace platf::linux_vr {
         const uint32_t pic[2] = {left.picture_type, right.picture_type};
         const size_t bytes[2] = {left.bitstream.size(), right.bitstream.size()};
         const bool idr_eye[2] = {want_idr || pic[0] == kPicTypeIdr, want_idr || pic[1] == kPicTypeIdr};
+        // §VR-LINUX-QP：兩眼取較大（較差）的 QP——兩眼都夠好才算畫質飽和、停止加碼
+        abr_signals::note_frame_qp(abr_signals::dual_frame_qp(left.avg_qp, right.avg_qp), idr_eye[0] || idr_eye[1]);
         nvenc::nvenc_encoded_frame joined_left;
         joined_left.data = std::move(left.bitstream);
         joined_left.frame_index = static_cast<uint64_t>(frame_nr);

@@ -52,6 +52,18 @@ namespace abr_signals {
     avg_qp_x100.store(next, std::memory_order_relaxed);
   }
 
+  /// §VR-LINUX-QP（2026-12-07）：一卡一眼兩台編碼器各回報一個平均 QP，交給 note_frame_qp 的是較大（較差）的那一個：
+  /// 兩眼都夠好才算畫質飽和。一邊沒有（≤ 0）時用另一邊；兩邊都沒有＝-1（note_frame_qp 會略過）
+  inline int dual_frame_qp(int left, int right) {
+    if (left <= 0) {
+      return right > 0 ? right : -1;
+    }
+    if (right <= 0) {
+      return left;
+    }
+    return left > right ? left : right;
+  }
+
   /// 編碼器建立時呼叫，清掉上一個 session 的值。kbps＝控制器要求的目標碼率（不知道給 -1）。
   /// AV1 的編碼器 average 會再乘 1000/1090，這裡仍記要求值，10s log 的 enc 才跟 applied 對得起來。
   inline void reset(int codec_id, int kbps = -1) {

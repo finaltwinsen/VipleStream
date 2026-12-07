@@ -4605,3 +4605,143 @@ TEST_F(VrAbrFastTest, RestoreStepRetryDoesNotApplyOnRemoteRules) {
   EXPECT_EQ(r.retries_logged, 0);
   EXPECT_EQ(r.first_grant_after_cut, fast::steady::time_point {});  // 被砍之後不再有斷訊拉回
 }
+
+// ---- §VR-ABR-LAN-LOSS（2026-12-07，12-06 晚一卡一眼桌球：家用 Wi-Fi 單一連線，75 Mbps 被丟包刀一路壓到 14～17 Mbps）----
+namespace {
+  /// 區網家用 Wi-Fi：往返 3 ms、延遲平穩；每 500 ms 一筆收送速率（收到 recv_pct%）；period > 0 時每 period 一陣成串丟包
+  /// （on_loss(13)，那一筆收到 93%：比送出少 5% 以上、不到 shortfall 的 15%）
+  struct lan_wifi_t {
+    fast::fast_controller_t c;
+    fast::steady::time_point t0;
+    fast::steady::time_point t;
+    int applied;
+
+    lan_wifi_t(fast::steady::time_point start, int configured, int cap, int start_kbps):
+        c(configured),
+        t0(start),
+        t(start),
+        applied(start_kbps) {
+      c.set_cap_kbps(cap);
+      c.set_applied_kbps(start_kbps);
+    }
+
+    void run(std::chrono::milliseconds dur, std::chrono::milliseconds period, int *lowest = nullptr, int recv_pct = 97) {
+      const auto end = t + dur;
+      auto next_burst = period.count() > 0 ? t + period : end + std::chrono::hours(1);
+      for (; t < end; t += 100ms) {
+        c.on_rtt(3, t);
+        const bool burst = t >= next_burst;
+        if (((t - t0) / 100ms) % 5 == 0 || burst) {
+          c.on_rates(applied * (burst ? 93 : recv_pct) / 100, applied, t);
+        }
+        if (burst) {
+          c.on_loss(13, t);
+          next_burst += period;
+        }
+        if (auto r = c.tick(t)) {
+          applied = *r;
+          c.set_applied_kbps(applied);
+        }
+        if (lowest) {
+          *lowest = std::min(*lowest, applied);
+        }
+      }
+    }
+  };
+}  // namespace
+
+// 開場 12 秒收到 97%＝確認過 75 Mbps；之後每 1.5 秒一陣成串丟包（延遲平穩）：丟包刀最低只到 37.5 Mbps，
+// 到了之後不再降（記在 skip）；防振盪上限也不壓到它以下（沒顧到時停在 32194）。沒有確認過碼率的情形見 LanLossFloorNeedsAProvenRate／BurstyLossKeepsCuttingOnLanRules
+TEST_F(VrAbrFastTest, LanLossOnlyCutsStopAtHalfTheProvenRate) {
+  lan_wifi_t l(t0, 150000, 75000, 75000);
+  l.run(12000ms, 0ms);
+  ASSERT_FALSE(l.c.remote());
+  ASSERT_EQ(l.applied, 75000);
+  ASSERT_EQ(l.c.lan_proven_kbps(l.t), 75000);
+  EXPECT_EQ(l.c.lan_loss_floor_kbps(l.t), 37500);
+  int lowest = l.applied;
+  l.run(60000ms, 1500ms, &lowest);
+  EXPECT_GE(l.c.cuts(), 1);
+  EXPECT_GE(lowest, 37500);
+  EXPECT_GE(l.applied, 37500);
+  EXPECT_GT(l.c.lan_loss_floor_skips(), 5);
+  EXPECT_EQ(l.c.lan_floor_drops(), 0);
+}
+
+// 還沒有確認過的碼率（開場就一直丟、收到不到九成）：沒有保底，和以前一樣一路降
+TEST_F(VrAbrFastTest, LanLossFloorNeedsAProvenRate) {
+  lan_wifi_t l(t0, 150000, 75000, 75000);
+  int lowest = l.applied;
+  l.run(60000ms, 1500ms, &lowest, 85);
+  EXPECT_EQ(l.c.lan_proven_kbps(l.t), 0);
+  EXPECT_EQ(l.c.lan_loss_floor_kbps(l.t), 0);
+  EXPECT_LE(lowest, 10000);
+  EXPECT_EQ(l.c.lan_loss_floor_skips(), 0);
+}
+
+// 確認過的碼率 5 分鐘沒再確認就作廢（之後的丟包刀不再受保底限制）
+TEST_F(VrAbrFastTest, LanProvenRateExpires) {
+  lan_wifi_t l(t0, 150000, 75000, 75000);
+  l.run(12000ms, 0ms);
+  ASSERT_EQ(l.c.lan_proven_kbps(l.t), 75000);
+  EXPECT_EQ(l.c.lan_proven_kbps(l.t + 299s), 75000);
+  EXPECT_EQ(l.c.lan_proven_kbps(l.t + 301s), 0);
+  EXPECT_EQ(l.c.lan_loss_floor_kbps(l.t + 301s), 0);
+}
+
+// 換網路（頭盔切 Wi-Fi）：確認過的碼率是舊網路的，作廢
+TEST_F(VrAbrFastTest, LanProvenRateIsDroppedOnNetworkSwitch) {
+  lan_wifi_t l(t0, 150000, 75000, 75000);
+  l.run(12000ms, 0ms);
+  ASSERT_EQ(l.c.lan_proven_kbps(l.t), 75000);
+  l.c.begin_net_switch(3000, l.t);
+  EXPECT_EQ(l.c.lan_proven_kbps(l.t), 0);
+}
+
+// 外地規則下沒有區網保底（外地有自己的 §VR-ABR-WAN-LOSS）
+TEST_F(VrAbrFastTest, LanLossFloorIsInertUnderWanRules) {
+  lan_wifi_t l(t0, 150000, 75000, 75000);
+  l.run(12000ms, 0ms);
+  ASSERT_EQ(l.c.lan_proven_kbps(l.t), 75000);
+  for (int i = 0; i < 100; ++i) {
+    l.c.update_remote(40, l.t + i * 100ms);
+  }
+  ASSERT_TRUE(l.c.remote());
+  EXPECT_EQ(l.c.lan_proven_kbps(l.t + 10s), 0);
+  EXPECT_EQ(l.c.lan_loss_floor_kbps(l.t + 10s), 0);
+}
+
+// 在保底以下（含）又因為延遲趨勢降碼＝保底本身送不動：確認過的碼率改成那一刀降前的碼率（保底減半）
+TEST_F(VrAbrFastTest, LanDelayCutAtTheFloorLowersTheFloor) {
+  lan_wifi_t l(t0, 150000, 75000, 75000);
+  l.run(12000ms, 0ms);
+  int lowest = l.applied;
+  l.run(60000ms, 1500ms, &lowest);
+  ASSERT_LE(l.applied, 40000);
+  const int at_floor = l.applied;
+  ASSERT_EQ(l.c.lan_floor_drops(), 0);
+  // 延遲趨勢過載（往返時間 3 ms 一路升上去）
+  bool delay_cut = false;
+  for (int i = 1; i <= 60 && !delay_cut; ++i) {
+    l.t += 100ms;
+    l.c.on_rtt(3 + i * 5, l.t);
+    if (auto r = l.c.tick(l.t)) {
+      delay_cut = std::strstr(l.c.last_reason(), "delay") != nullptr;
+      l.applied = *r;
+      l.c.set_applied_kbps(l.applied);
+    }
+  }
+  ASSERT_TRUE(delay_cut) << l.c.last_reason();
+  EXPECT_EQ(l.c.lan_floor_drops(), 1);
+  EXPECT_LE(l.c.lan_loss_floor_kbps(l.t), at_floor / 2 + 1);
+}
+
+// §VR-LINUX-QP：一卡一眼兩台編碼器的平均 QP 取較差的那一個；一邊沒有時用另一邊
+TEST(AbrSignalsDualQp, TakesTheWorseEye) {
+  EXPECT_EQ(abr_signals::dual_frame_qp(20, 25), 25);
+  EXPECT_EQ(abr_signals::dual_frame_qp(31, 22), 31);
+  EXPECT_EQ(abr_signals::dual_frame_qp(0, 22), 22);
+  EXPECT_EQ(abr_signals::dual_frame_qp(18, -1), 18);
+  EXPECT_EQ(abr_signals::dual_frame_qp(0, 0), -1);
+  EXPECT_EQ(abr_signals::dual_frame_qp(-1, -1), -1);
+}
