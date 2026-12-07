@@ -225,9 +225,11 @@ namespace platf::gamepad {
 
   void free(input_raw_t *raw, int nr) {
     // 先歸零再拆。解構只會停 rumble／LED 執行緒並關掉 uinput／uhid，不會補送放開。
-    if (raw && nr >= 0 && static_cast<std::size_t>(nr) < raw->gamepads.size() && raw->gamepads[nr]) {
-      release_state(*raw->gamepads[nr]);
+    // §REVIEW-1207：範圍或空位檢查不過就整個不做（原本只跳過 release_state，下面照樣對空指標解參考）
+    if (!raw || nr < 0 || static_cast<std::size_t>(nr) >= raw->gamepads.size() || !raw->gamepads[nr]) {
+      return;
     }
+    release_state(*raw->gamepads[nr]);
     raw->gamepads[nr]->joypad.reset();
     raw->gamepads[nr].reset();
   }

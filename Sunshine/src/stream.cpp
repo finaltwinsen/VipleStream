@@ -5555,7 +5555,9 @@ namespace stream {
       // 執行緒（controlBroadcastThread）管理，斷線後指標失效——QUIC 的
       // 0x50 ping 入口在 picoquic ioLoop 跑，不能碰 peer。這也是為什麼
       // 取樣與判定要分離：這裡存值，run_abr_aimd 只讀已存的數字。
-      {
+      // §REVIEW-1207：QUIC flow 0x04 的後備路徑也會把解密後的 PERIODIC_PING 派到這裡，但那是在 picoquic 的
+      // IO 執行緒上——不能碰 ENet peer（abr_sample_rtt 讀 control.peer）。那條路徑只做零丟包 tick。
+      if (!t_ctrl_via_quic) {
         std::lock_guard<std::mutex> lk(session->video.abrMutex);
         abr_sample_rtt(session);
         // §M1b S1-12：VR session 的時鐘對映以 ENet 基線當 QUIC rtt_min 的後備（< 16 ms 當 0 在
@@ -8344,11 +8346,11 @@ namespace stream {
 
   void end_broadcast(broadcast_ctx_t &ctx) {
 #ifdef VIPLE_MPQUIC
-    // Stop QUIC listener
+    // Stop QUIC listener。§REVIEW-1207：這裡只 stop（IO 執行緒結束、session 清空，之後 getSession 回 nullptr、
+    // wake 無作用，都還是安全的）；delete 要等下面影像／音訊／控制執行緒都 join 完——它們在收到
+    // broadcast_shutdown 之前還可能正在 g_listener->getSession()／wake()，先 delete 就是 use-after-free。
     if (quic_server::g_listener) {
       quic_server::g_listener->stop();
-      delete quic_server::g_listener;
-      quic_server::g_listener = nullptr;
       BOOST_LOG(info) << "[VIPLE-MPQUIC] Listener stopped";
     }
 #endif
@@ -8381,6 +8383,13 @@ namespace stream {
     ctx.audio_thread.join();
     BOOST_LOG(debug) << "Waiting for main control thread to end..."sv;
     ctx.control_thread.join();
+#ifdef VIPLE_MPQUIC
+    // §REVIEW-1207：用到 g_listener 的廣播執行緒都結束了才釋放
+    if (quic_server::g_listener) {
+      delete quic_server::g_listener;
+      quic_server::g_listener = nullptr;
+    }
+#endif
     // §HOTSPOT-JOIN（2026-11-26）：控制執行緒已經結束，不會再拉起熱點背景執行緒。
     // 只有整個 server 在關才在這裡匯合。平常最後一場結束也會進來，那時去等 Wi-Fi 會拖住下一場。
     // 廣播早就拆掉、執行緒還在睡的情況，由 atexit 在靜態物件解構前匯合。

@@ -416,11 +416,21 @@ namespace media_share {
       {
         std::lock_guard<std::mutex> lk(gen->serial);
         gen->busy_since_ms.store(now_ms());
+        // §REVIEW-1207：這是 detach 的執行緒，例外跑出去會 std::terminate 整個 server
+        // （temp_directory_path、Windows 上 path.string() 轉碼、search_path 都會丟）。一張縮圖失敗就只回錯誤。
+        try {
   #ifdef _WIN32
-        r = shell_thumbnail(path);
+          r = shell_thumbnail(path);
   #else
-        r = linux_thumbnail(path);
+          r = linux_thumbnail(path);
   #endif
+        } catch (const std::exception &e) {
+          r = thumb_result_t {};
+          r.error = std::string("thumbnail failed: ") + e.what();
+        } catch (...) {
+          r = thumb_result_t {};
+          r.error = "thumbnail failed";
+        }
         gen->busy_since_ms.store(0);
       }
       gen->pending.fetch_sub(1);
