@@ -1569,77 +1569,77 @@ If it stalls longer, check the host — Steam Guard 2FA may be prompting.</sourc
         <translation>错误代码: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3004"/>
+        <location filename="../streaming/session.cpp" line="3029"/>
         <source>The version of GeForce Experience on %1 is not supported by this build of Moonlight. You must update Moonlight to stream from %1.</source>
         <translation>在 %1 安装的 GeForce Experience 版本不受当前版本的 Moonlight 支持。你必须升级 Moonlight 才能从 %1 串流。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3010"/>
+        <location filename="../streaming/session.cpp" line="3035"/>
         <source>Your selection to enable remote desktop mouse mode may cause problems in games.</source>
         <translation>启用远程桌面鼠标模式可能会导致游戏出现问题。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3014"/>
+        <location filename="../streaming/session.cpp" line="3039"/>
         <source>Your settings selection to force software decoding may cause poor streaming performance.</source>
         <translation>你选择的用于强制软件解码的设置可能会导致流式传输性能不佳。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3110"/>
+        <location filename="../streaming/session.cpp" line="3135"/>
         <source>Your host PC doesn&apos;t support encoding HEVC.</source>
         <translation>你的 PC 主机不支持使用HEVC编码。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3128"/>
+        <location filename="../streaming/session.cpp" line="3153"/>
         <source>Using software decoding due to your selection to force HEVC without GPU support. This may cause poor streaming performance.</source>
         <translation>根据你的选择使用软件解码，以在没有显卡支持的情况下强制 HEVC。这可能会导致流式传输性能不佳。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3055"/>
+        <location filename="../streaming/session.cpp" line="3080"/>
         <source>Your host software or GPU doesn&apos;t support encoding AV1.</source>
         <translation>你的主机软件或显卡不支持进行 AV1 编码。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3073"/>
+        <location filename="../streaming/session.cpp" line="3098"/>
         <source>Using software decoding due to your selection to force AV1 without GPU support. This may cause poor streaming performance.</source>
         <translation>由于你选择在没有显卡支持的情况下强制使用 AV1，因此目前使用软件解码。这可能会导致视频流解码处理性能不佳。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3175"/>
+        <location filename="../streaming/session.cpp" line="3200"/>
         <source>Your host PC doesn&apos;t support HDR streaming.</source>
         <translation>你的 PC 主机不支持 HDR 串流。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3167"/>
+        <location filename="../streaming/session.cpp" line="3192"/>
         <source>HDR is not supported using the H.264 codec.</source>
         <translation>使用 H.264 编解码器的情况下不支持 HDR。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3202"/>
+        <location filename="../streaming/session.cpp" line="3227"/>
         <source>This PC&apos;s GPU doesn&apos;t support AV1 Main10 decoding for HDR streaming.</source>
         <translation>这台电脑的显卡不支持包含 HDR 的 AV1 Main10 解码。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3171"/>
+        <location filename="../streaming/session.cpp" line="3196"/>
         <source>This PC&apos;s GPU doesn&apos;t support 10-bit HEVC or AV1 decoding for HDR streaming.</source>
         <translation>这台电脑的显卡不支持包含 HDR 的 HEVC 或 AV1 Main10 解码。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3235"/>
+        <location filename="../streaming/session.cpp" line="3260"/>
         <source>Your host PC and client PC don&apos;t support the same HDR video codecs.</source>
         <translation>主机电脑和客户端电脑不支持相同的 HDR 视频编解码器。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3339"/>
+        <location filename="../streaming/session.cpp" line="3364"/>
         <source>Video resolutions over 4K are not supported by the H.264 codec.</source>
         <translation>H.264 编解码器不支持超过 4K 的视频分辨率。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5690"/>
+        <location filename="../streaming/session.cpp" line="5715"/>
         <source>Host returned error: %1</source>
         <translation>主机返回错误：%1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3147"/>
+        <location filename="../streaming/session.cpp" line="3172"/>
         <source>Using software decoding due to your selection to force H.264 without GPU support. This may cause poor streaming performance.</source>
         <translation>使用软件解码，因为你选择强制使用没有 GPU 支持的 H.264。这可能会导致较差的流性能。</translation>
     </message>
@@ -1669,346 +1669,371 @@ If it stalls longer, check the host — Steam Guard 2FA may be prompting.</sourc
         <translation>主机端麦克风不可用：未找到 Steam 的“Steam Streaming Microphone”设备</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1456"/>
+        <location filename="../streaming/session.cpp" line="1477"/>
         <source>Another headset is using SteamVR on %1 (for example Steam Link). Disconnect it, then try again.</source>
         <translation>%1 上有另一台头显正在使用 SteamVR（例如 Steam Link）。请断开它后再试。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1458"/>
+        <location filename="../streaming/session.cpp" line="1479"/>
         <source>A VR game is already running on %1 without VipleStream. Quit it, then try again.</source>
         <translation>%1 上已有一个不经过 VipleStream 运行的 VR 游戏。请退出该游戏后再试。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1460"/>
+        <location filename="../streaming/session.cpp" line="1481"/>
         <source>SteamVR on %1 has to restart, but a VR game is still running there. Quit the game first (Quit Game in the app list), then try again.</source>
         <translation>%1 上的 SteamVR 需要重启，但仍有 VR 游戏在运行。请先退出游戏（应用列表中的“退出游戏”），然后再试。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1463"/>
+        <location filename="../streaming/session.cpp" line="1484"/>
         <source>SteamVR on %1 started in safe mode and blocked the VipleStream driver. Restart SteamVR on the host, then try again.</source>
         <translation>%1 上的 SteamVR 以安全模式启动并阻止了 VipleStream 驱动程序。请在主机上重启 SteamVR 后再试。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1465"/>
+        <location filename="../streaming/session.cpp" line="1486"/>
         <source>SteamVR is not installed on %1.</source>
         <translation>%1 上未安装 SteamVR。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1467"/>
+        <location filename="../streaming/session.cpp" line="1488"/>
         <source>Steam is not signed in on %1. Sign in to Steam on the host (for example in desktop mode), then try again.</source>
         <translation>%1 上未登录 Steam。请在主机上登录 Steam（例如在桌面模式中）后再试。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1469"/>
+        <location filename="../streaming/session.cpp" line="1490"/>
         <source>Nobody is signed in to Windows on %1.</source>
         <translation>%1 上没有用户登录 Windows。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1471"/>
+        <location filename="../streaming/session.cpp" line="1492"/>
         <source>%1 is on the Windows sign-in or lock screen. Sign in on the host, then try again.</source>
         <translation>%1 正处于 Windows 登录或锁屏界面。请在主机上登录后再试。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1474"/>
+        <location filename="../streaming/session.cpp" line="1495"/>
         <source>SteamVR on %1 did not start in time. Try again.</source>
         <translation>%1 上的 SteamVR 未能及时启动。请重试。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1480"/>
+        <location filename="../streaming/session.cpp" line="1505"/>
         <source>%1 could not start VR (error %2).</source>
         <translation>%1 无法启动 VR（错误 %2）。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1506"/>
+        <location filename="../streaming/session.cpp" line="1531"/>
         <source>%1 doesn&apos;t offer VR streaming. It needs VipleStream Server 2.0 or later with PCVR enabled.</source>
         <translation>%1 不提供 VR 串流。需要启用了 PCVR 的 VipleStream Server 2.0 或更高版本。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1516"/>
-        <location filename="../streaming/session.cpp" line="5322"/>
+        <location filename="../streaming/session.cpp" line="1541"/>
+        <location filename="../streaming/session.cpp" line="5347"/>
         <source>%1 is only reachable through the relay. VR streaming needs a direct connection.</source>
         <translation>%1 只能通过中继访问。VR 串流需要直接连接。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2215"/>
+        <location filename="../streaming/session.cpp" line="2240"/>
         <source>Failed to initialize video subsystem: %1</source>
         <translation>无法初始化视频子系统: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2336"/>
+        <location filename="../streaming/session.cpp" line="2361"/>
         <source>Failed to create window for hardware decode test: %1</source>
         <translation>无法创建硬件解码测试窗口: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2504"/>
+        <location filename="../streaming/session.cpp" line="2529"/>
         <source>Invalid stream frame rate (%1 FPS).</source>
         <translation>串流帧率无效 (%1 FPS)。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2962"/>
+        <location filename="../streaming/session.cpp" line="2987"/>
         <source>Failed to initialize video decoder.</source>
         <translation>无法初始化视频解码器。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2602"/>
+        <location filename="../streaming/session.cpp" line="2627"/>
         <source>Failed to generate input encryption key.</source>
         <translation>无法生成输入加密密钥。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1236"/>
+        <location filename="../streaming/session.cpp" line="1195"/>
+        <source>the two graphics cards use different memory addresses</source>
+        <translation>两张显卡的内存地址不同</translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="1198"/>
+        <source>test injection</source>
+        <translation>测试注入</translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="1201"/>
+        <source>the game used a feature the second graphics card cannot mirror</source>
+        <translation>游戏用到了第二张显卡无法同步的功能</translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="1204"/>
+        <source>One GPU per eye: turned off (%1)</source>
+        <translation>一卡一眼：已停用（%1）</translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="1257"/>
         <source>The game crashed on %1, so the stream ended. This came from the game itself, not from the connection.</source>
         <translation>%1 上的游戏崩溃了，因此串流已结束。这是游戏本身的问题，不是连接造成的。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1292"/>
+        <location filename="../streaming/session.cpp" line="1313"/>
         <source>auto: kept from the previous session</source>
         <translation>自动：沿用上一次会话的值</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1294"/>
+        <location filename="../streaming/session.cpp" line="1315"/>
         <source>auto: the host measured dropped frames</source>
         <translation>自动：主机检测到丢帧</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1296"/>
+        <location filename="../streaming/session.cpp" line="1317"/>
         <source>auto: the host had headroom again</source>
         <translation>自动：主机又有余量了</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1298"/>
+        <location filename="../streaming/session.cpp" line="1319"/>
         <source>auto: already at the minimum</source>
         <translation>自动：已经是最低</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1300"/>
+        <location filename="../streaming/session.cpp" line="1321"/>
         <source>auto: limited by the configured maximum</source>
         <translation>自动：受设置的上限限制</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1302"/>
+        <location filename="../streaming/session.cpp" line="1323"/>
         <source>auto: the higher scale did not hold</source>
         <translation>自动：更高的比例无法维持</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1304"/>
+        <location filename="../streaming/session.cpp" line="1325"/>
         <source>fixed by the host setting</source>
         <translation>由主机设置固定</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1313"/>
+        <location filename="../streaming/session.cpp" line="1334"/>
         <source>Render scale: %1% now, %2% next time (%3)</source>
         <translation>渲染比例：当前 %1%，下次 %2%（%3）</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1315"/>
+        <location filename="../streaming/session.cpp" line="1336"/>
         <source>Render scale: %1% (%2)</source>
         <translation>渲染比例：%1%（%2）</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1477"/>
+        <location filename="../streaming/session.cpp" line="1498"/>
         <source>Steam on %1 is waiting for you to respond to a dialog on the host (for example a license agreement). Respond to it on the host, then try again.</source>
         <translation>%1 上的 Steam 正在等你回应主机上的对话框（例如许可协议）。请到主机上处理后再试一次。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2901"/>
+        <location filename="../streaming/session.cpp" line="1502"/>
+        <source>One GPU per eye failed on the second graphics card on %1, so this session ended. Next time this game will use one graphics card.</source>
+        <translation>%1 的一卡一眼在第二张显卡上出错，本次会话已结束；下次这款游戏会改用单卡。</translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="2926"/>
         <source>This device has no 8-bit AV1, HEVC, or H.264 video decoder for VR streaming.</source>
         <translation>此设备没有可用于 VR 串流的 8 位 AV1、HEVC 或 H.264 视频解码器。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3020"/>
+        <location filename="../streaming/session.cpp" line="3045"/>
         <source>Your host software or GPU doesn&apos;t support encoding PyroWave.</source>
         <translation>你的主机软件或显卡不支持进行 PyroWave 编码。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3031"/>
+        <location filename="../streaming/session.cpp" line="3056"/>
         <source>Your client GPU doesn&apos;t support PyroWave Vulkan 1.3 decoding. Falling back to HEVC/H.264.</source>
         <translation>您的客户端 GPU 不支持通过 Vulkan 1.3 解码 PyroWave，将改用 HEVC/H.264。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3045"/>
+        <location filename="../streaming/session.cpp" line="3070"/>
         <source>PyroWave needs a much higher bitrate than other codecs and is meant for a wired LAN. At %1 Mbps the picture will be blurry: raise the bitrate to at least %2 Mbps, or set the video codec to Automatic.</source>
         <translation>PyroWave 需要的比特率远高于其他编解码器，适合有线局域网使用。以 %1 Mbps 串流画面会模糊：请将比特率调高到至少 %2 Mbps，或将视频编解码器改为“自动”。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3157"/>
+        <location filename="../streaming/session.cpp" line="3182"/>
         <source>Your host PC and client PC don&apos;t support the same video codecs. This may cause poor streaming performance.</source>
         <translation>你的主机和客户端 PC 不支持相同的视频编解码器。这可能会导致较差的流性能。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3160"/>
+        <location filename="../streaming/session.cpp" line="3185"/>
         <source>Your client GPU doesn&apos;t support H.264 decoding. This may cause poor streaming performance.</source>
         <translation>你的客户端 GPU 不支持 H.264 解码。这可能会导致较差的流性能。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3190"/>
+        <location filename="../streaming/session.cpp" line="3215"/>
         <source>This PC&apos;s GPU doesn&apos;t support PyroWave Main10 decoding for HDR streaming.</source>
         <translation>这台电脑的显卡不支持包含 HDR 的 PyroWave Main10 解码。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3208"/>
-        <location filename="../streaming/session.cpp" line="3226"/>
+        <location filename="../streaming/session.cpp" line="3233"/>
+        <location filename="../streaming/session.cpp" line="3251"/>
         <source>Using software decoding due to your selection to force HDR without GPU support. This may cause poor streaming performance.</source>
         <translation>由于您选择强制使用未经 GPU 支持的 HDR，因此将采用软件解码。这可能会导致串流性能不佳。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3220"/>
+        <location filename="../streaming/session.cpp" line="3245"/>
         <source>This PC&apos;s GPU doesn&apos;t support HEVC Main10 decoding for HDR streaming.</source>
         <translation>此计算机的显卡不支持 HEVC Main10 解码 HDR 流。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3242"/>
+        <location filename="../streaming/session.cpp" line="3267"/>
         <source>Your host PC doesn&apos;t support YUV 4:4:4 streaming.</source>
         <translation>您的主机 PC 不支持 YUV 4:4:4 串流。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3250"/>
+        <location filename="../streaming/session.cpp" line="3275"/>
         <source>Your host PC doesn&apos;t support YUV 4:4:4 streaming for selected video codec.</source>
         <translation>您的主机 PC 不支持所选视频编解码器的 YUV 4:4:4 串流。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3265"/>
+        <location filename="../streaming/session.cpp" line="3290"/>
         <source>Using software decoding due to your selection to force YUV 4:4:4 without GPU support. This may cause poor streaming performance.</source>
         <translation>由于您选择强制使用未经 GPU 支持的 YUV 4:4:4，因此将采用软件解码。这可能会导致串流性能不佳。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3271"/>
+        <location filename="../streaming/session.cpp" line="3296"/>
         <source>This PC&apos;s GPU doesn&apos;t support YUV 4:4:4 decoding for selected video codec.</source>
         <translation>这台 PC 的 GPU 不支持所选视频编解码器的 YUV 4:4:4 解码。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3280"/>
+        <location filename="../streaming/session.cpp" line="3305"/>
         <source>GeForce Experience 3.0 or higher is required for 4K streaming.</source>
         <translation>4K 流式传输需要 GeForce Experience 3.0 或更高版本。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3298"/>
+        <location filename="../streaming/session.cpp" line="3323"/>
         <source>Your selected surround sound setting is not supported by the current audio device.</source>
         <translation>当前音频设备不支持你选择的环绕声设置。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3304"/>
+        <location filename="../streaming/session.cpp" line="3329"/>
         <source>Failed to open audio device. Audio will be unavailable during this session.</source>
         <translation>无法打开音频设备。音频在此会话期间将不可用。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3313"/>
+        <location filename="../streaming/session.cpp" line="3338"/>
         <source>A HID device is not responding (%1). Gamepad input and Steam Controller passthrough are disabled for this session. Unplug and replug the device, then start the stream again.</source>
         <translation>有 HID 设备没有响应（%1）。本次会话中手柄输入和 Steam Controller 直通已被禁用。请拔下并重新插入设备，然后重新开始串流。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3317"/>
+        <location filename="../streaming/session.cpp" line="3342"/>
         <source>An attached gamepad has no mapping and won&apos;t be usable. Visit the Moonlight help to resolve this.</source>
         <translation>附加的手柄没有映射，因此无法使用。请访问 Moonlight 帮助解决此问题。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3335"/>
+        <location filename="../streaming/session.cpp" line="3360"/>
         <source>Your host PC&apos;s GPU doesn&apos;t support streaming video resolutions over 4K.</source>
         <translation>目标计算机的显卡不支持 4K 以上的流式传输视频分辨率。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3353"/>
+        <location filename="../streaming/session.cpp" line="3378"/>
         <source>Your selection to force hardware decoding cannot be satisfied due to missing hardware decoding support on this PC&apos;s GPU.</source>
         <translation>由于此计算机的显卡上缺少硬件解码支持，无法满足强制硬件解码的选择。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3356"/>
+        <location filename="../streaming/session.cpp" line="3381"/>
         <source>Your codec selection and force hardware decoding setting are not compatible. This PC&apos;s GPU lacks support for decoding your chosen codec.</source>
         <translation>你选择的编解码器和强制硬件解码设置不兼容。此计算机的显卡不支持解码你选择的编解码器。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4576"/>
+        <location filename="../streaming/session.cpp" line="4601"/>
         <source>The XR runtime %1 after the VR session started, so the stream was ended.</source>
         <translation>VR 会话开始后 XR 运行时%1，因此串流已结束。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4577"/>
+        <location filename="../streaming/session.cpp" line="4602"/>
         <source>exited</source>
         <translation>已退出</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4577"/>
+        <location filename="../streaming/session.cpp" line="4602"/>
         <source>stopped responding or was lost</source>
         <translation>停止响应或已丢失</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4820"/>
+        <location filename="../streaming/session.cpp" line="4845"/>
         <source>Screen size: %1% (largest)</source>
         <translation>屏幕大小：%1%（最大）</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4821"/>
+        <location filename="../streaming/session.cpp" line="4846"/>
         <source>Screen size: %1% (smallest)</source>
         <translation>屏幕大小：%1%（最小）</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4822"/>
+        <location filename="../streaming/session.cpp" line="4847"/>
         <source>Screen size: %1%</source>
         <translation>屏幕大小：%1%</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5037"/>
+        <location filename="../streaming/session.cpp" line="5062"/>
         <source>Could not start VR on this headset (%1). Make sure SteamVR is running, then try again.</source>
         <translation>无法在此头显上启动 VR（%1）。请确认 SteamVR 正在运行，然后再试。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5046"/>
+        <location filename="../streaming/session.cpp" line="5071"/>
         <source>The headset&apos;s VR runtime did not respond in time. Make sure SteamVR is running, then try again.</source>
         <translation>头显的 VR 运行时未能及时响应。请确认 SteamVR 正在运行，然后再试。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5327"/>
+        <location filename="../streaming/session.cpp" line="5352"/>
         <source>Failed to launch via relay proxy</source>
         <translation>通过中继代理启动失败</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5659"/>
+        <location filename="../streaming/session.cpp" line="5684"/>
         <source>%1 did not start a VR session. Make sure PCVR is enabled on the host, then try again.</source>
         <translation>%1 没有启动 VR 会话。请确认主机上已启用 PCVR，然后再试。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5671"/>
-        <location filename="../streaming/session.cpp" line="5678"/>
+        <location filename="../streaming/session.cpp" line="5696"/>
+        <location filename="../streaming/session.cpp" line="5703"/>
         <source>Connection to host failed</source>
         <translation>连接主机失败</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="7263"/>
+        <location filename="../streaming/session.cpp" line="7288"/>
         <source>When you have answered Steam&apos;s dialog, VR comes back automatically. To cancel, end this stream.</source>
         <translation>处理完 Steam 的对话框后会自动回到 VR。要取消请结束这次串流。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="7435"/>
+        <location filename="../streaming/session.cpp" line="7460"/>
         <source>Steering wheel: off (left stick steers)</source>
         <translation>方向盘: 关 (左摇杆转向)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="7436"/>
+        <location filename="../streaming/session.cpp" line="7461"/>
         <source>Steering wheel: on - turn both controllers like a wheel</source>
         <translation>方向盘: 开 - 像转动方向盘一样转动双手控制器</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="7437"/>
+        <location filename="../streaming/session.cpp" line="7462"/>
         <source>Steering wheel: on (works in Xbox controller mode)</source>
         <translation>方向盘: 开 (在 Xbox 控制器模式下生效)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="7457"/>
+        <location filename="../streaming/session.cpp" line="7482"/>
         <source>Xbox controller mode: on (hold both menu buttons to switch back)</source>
         <translation>Xbox 控制器模式: 开 (按住两个菜单键可切回)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="7458"/>
+        <location filename="../streaming/session.cpp" line="7483"/>
         <source>Xbox controller mode: off (laser pointer)</source>
         <translation>Xbox 控制器模式: 关 (激光指针)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="7709"/>
+        <location filename="../streaming/session.cpp" line="7734"/>
         <source>Unable to initialize video decoder. Please check your streaming settings and try again.</source>
         <translation>无法初始化视频解码器。请检查你的流式传输设置，然后重试。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="7608"/>
-        <location filename="../streaming/session.cpp" line="7704"/>
+        <location filename="../streaming/session.cpp" line="7633"/>
+        <location filename="../streaming/session.cpp" line="7729"/>
         <source>The hardware video decoder could not allocate memory. Restart this device and try again.</source>
         <translation>硬件视频解码器无法分配内存。请重新启动这台设备后再试一次。</translation>
     </message>

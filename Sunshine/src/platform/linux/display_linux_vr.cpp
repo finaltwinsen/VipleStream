@@ -1159,6 +1159,8 @@ namespace platf::linux_vr {
         if (server_) {
           server_->stop();
         }
+        // §VR-DUALGPU B5：擷取停了（串流斷線、重建編碼器）不算「第二條擷取連線沒有幀」；下一個 display 收到幀才重新計時
+        reset_capture_frames();
         for (DualConn &conn : dual_conn_) {
           close_fds(conn.fds);
         }
@@ -1656,6 +1658,7 @@ namespace platf::linux_vr {
         const bool current = c.have && event.ring_id == c.ring_id;
         if (dual_mode_ == DualMode::Pair && current && (conn == dual_src_[0] || conn == dual_src_[1]) && frame.epoch == c.ring.msg.epoch) {
           const int eye = conn == dual_src_[0] ? 0 : 1;
+          note_capture_frame(eye);  // §VR-DUALGPU B5：第二條擷取連線多久沒幀（編排器的後備判斷）
           EyeFrame mine;
           mine.tick = frame.tick;
           mine.epoch = frame.epoch;

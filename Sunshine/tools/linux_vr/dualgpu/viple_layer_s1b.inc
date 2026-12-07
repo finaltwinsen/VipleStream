@@ -839,8 +839,10 @@ void s1b_cap_worker(int e) {
       g.s1b_cjobs[e].pop_front();
       g.s1b_cbusy[e] = 1;
     }
-    Disp &d = e ? g.B : g.A;
-    VkDevice dev = e ? g.dev_b : devA();
+    // §VR-DUALGPU B5：停分眼之後右眼的擷取也在第一張卡（切換前 mp_cap_reset 已等這裡的工作做完）
+    const bool on_b = cap_on_b(e);
+    Disp &d = on_b ? g.B : g.A;
+    VkDevice dev = on_b ? g.dev_b : devA();
     VkResult r = d.wait_fences ? d.wait_fences(dev, 1, &j.fen, VK_TRUE, split_wait_ns()) : VK_ERROR_INITIALIZATION_FAILED;
     uint64_t t = now_ns();
     {
@@ -857,7 +859,7 @@ void s1b_cap_worker(int e) {
 
 bool s1b_cap_res(int e, uint32_t s) {
   if (g.s1b_capcb[e][s] && g.s1b_capfen[e][s]) return true;
-  bool on_b = e == 1;
+  bool on_b = cap_on_b(e);
   if (!split_ensure_pool(on_b)) return false;
   Disp &d = own_disp(on_b);
   VkDevice dev = on_b ? g.dev_b : devA();
@@ -1584,7 +1586,8 @@ void destroy_b_objects(VkDevice db) {
   each(g.cpools, d.destroy_cpool, VkCommandPool {});
   if (g.split_pool_b && d.destroy_cpool) d.destroy_cpool(db, g.split_pool_b, nullptr);
   if (g.split_fence_b && d.destroy_fence) d.destroy_fence(db, g.split_fence_b, nullptr);
-  for (int s = 0; s < 3; s++) {
+  // §VR-DUALGPU B5：停分眼之後右眼的擷取環已搬到第一張卡（第二張卡上的舊環在搬的時候就放掉了），不是這張卡的東西
+  for (int s = 0; s < 3 && !g.cap_eye1_on_a; s++) {
     if (g.s1b_capfen[1][s] && d.destroy_fence) d.destroy_fence(db, g.s1b_capfen[1][s], nullptr);
     if (g.cap_img[1][s] && d.destroy_image) d.destroy_image(db, g.cap_img[1][s], nullptr);
     if (g.cap_mem[1][s] && d.free_mem) d.free_mem(db, g.cap_mem[1][s], nullptr);

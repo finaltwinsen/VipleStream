@@ -1,5 +1,6 @@
 <script setup>
 import { ref } from 'vue'
+import { apiFetch } from '../../fetch_utils.js'
 
 const props = defineProps({
   platform: String,
@@ -7,12 +8,35 @@ const props = defineProps({
 })
 const config = ref(props.config)
 
-// §VR-DUALGPU：一卡一眼的狀態（顯示卡、條件、白名單）。只讀
+// §VR-DUALGPU：一卡一眼的狀態（顯示卡、條件、白名單、失敗紀錄）
 const dualGpu = ref(null)
-fetch('./api/vr-dualgpu')
-  .then((r) => r.json())
-  .then((r) => { if (r && r.status) dualGpu.value = r })
-  .catch(() => { dualGpu.value = null })
+const clearing = ref(false)
+function loadDualGpu() {
+  fetch('./api/vr-dualgpu')
+    .then((r) => r.json())
+    .then((r) => { if (r && r.status) dualGpu.value = r })
+    .catch(() => { dualGpu.value = null })
+}
+loadDualGpu()
+
+// §VR-DUALGPU B5：清除失敗紀錄（appid＝0 全部），下一場重新照條件判斷
+function clearFailure(appid) {
+  clearing.value = true
+  apiFetch('./api/vr-dualgpu/clear', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ appid: appid })
+  })
+    .then((r) => r.json())
+    .finally(() => {
+      clearing.value = false
+      loadDualGpu()
+    })
+}
+
+function failureTime(t) {
+  return t ? new Date(t * 1000).toLocaleString() : ''
+}
 </script>
 
 <template>
@@ -74,6 +98,22 @@ fetch('./api/vr-dualgpu')
         <ul class="mb-0">
           <li v-for="g in dualGpu.games" :key="g.appid">{{ g.name }} ({{ g.appid }})</li>
         </ul>
+      </div>
+      <!-- §VR-DUALGPU B5：出錯過的遊戲（下一場一律單卡），可清除 -->
+      <div class="form-text" v-if="dualGpu.failures && dualGpu.failures.length">
+        {{ $t('config.vr_dual_gpu_failures') }}
+        <ul class="mb-1">
+          <li v-for="f in dualGpu.failures" :key="f.appid">
+            {{ f.name || f.appid }} ({{ f.appid }}):
+            {{ $t('config.vr_dual_gpu_failure_detail', { reason: f.reason, version: f.server_version, time: failureTime(f.time), count: f.count }) }}
+            <button type="button" class="btn btn-sm btn-outline-secondary ms-2" :disabled="clearing" @click="clearFailure(f.appid)">
+              {{ $t('config.vr_dual_gpu_failure_clear') }}
+            </button>
+          </li>
+        </ul>
+        <button type="button" class="btn btn-sm btn-outline-danger" :disabled="clearing" @click="clearFailure(0)">
+          {{ $t('config.vr_dual_gpu_failure_clear_all') }}
+        </button>
       </div>
     </div>
     <div class="mb-3" v-if="dualGpu && dualGpu.platform_supported">

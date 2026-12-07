@@ -1569,77 +1569,77 @@ If it stalls longer, check the host — Steam Guard 2FA may be prompting.</sourc
         <translation>에러 코드: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3004"/>
+        <location filename="../streaming/session.cpp" line="3029"/>
         <source>The version of GeForce Experience on %1 is not supported by this build of Moonlight. You must update Moonlight to stream from %1.</source>
         <translation>%1의 GeForce Experience 버전은 이 빌드의 Moonlight에서 지원되지 않습니다. %1에서 스트리밍하려면 Moonlight를 업데이트 해야 합니다.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3010"/>
+        <location filename="../streaming/session.cpp" line="3035"/>
         <source>Your selection to enable remote desktop mouse mode may cause problems in games.</source>
         <translation>원격 데스크톱 마우스 모드를 활성화하도록 선택하면 게임에서 문제가 발생할 수 있습니다.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3014"/>
+        <location filename="../streaming/session.cpp" line="3039"/>
         <source>Your settings selection to force software decoding may cause poor streaming performance.</source>
         <translation>소프트웨어 디코딩을 강제하도록 선택하면 스트리밍 성능이 저하 될 수 있습니다.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3110"/>
+        <location filename="../streaming/session.cpp" line="3135"/>
         <source>Your host PC doesn&apos;t support encoding HEVC.</source>
         <translation>호스트 PC가 HEVC 인코딩을 지원하지 않습니다.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3128"/>
+        <location filename="../streaming/session.cpp" line="3153"/>
         <source>Using software decoding due to your selection to force HEVC without GPU support. This may cause poor streaming performance.</source>
         <translation>HEVC 사용을 강제하도록 선택하였으나 GPU 미지원으로 인해 소프트웨어 디코딩을 사용 중입니다. 이로 인해 스트리밍 성능이 저하될 수 있습니다.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3055"/>
+        <location filename="../streaming/session.cpp" line="3080"/>
         <source>Your host software or GPU doesn&apos;t support encoding AV1.</source>
         <translation>호스트 소프트웨어 또는 GPU가 AV1 인코딩을 지원하지 않습니다.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3073"/>
+        <location filename="../streaming/session.cpp" line="3098"/>
         <source>Using software decoding due to your selection to force AV1 without GPU support. This may cause poor streaming performance.</source>
         <translation>AV1 사용을 강제하도록 선택하였으나 GPU 미지원으로 인해 소프트웨어 디코딩을 사용 중입니다. 이로 인해 스트리밍 성능이 저하될 수 있습니다.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3175"/>
+        <location filename="../streaming/session.cpp" line="3200"/>
         <source>Your host PC doesn&apos;t support HDR streaming.</source>
         <translation>호스트 PC가 HDR 스트리밍을 지원하지 않습니다.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3167"/>
+        <location filename="../streaming/session.cpp" line="3192"/>
         <source>HDR is not supported using the H.264 codec.</source>
         <translation>HDR는 H.264 코덱 사용 시 지원되지 않습니다.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3202"/>
+        <location filename="../streaming/session.cpp" line="3227"/>
         <source>This PC&apos;s GPU doesn&apos;t support AV1 Main10 decoding for HDR streaming.</source>
         <translation>이 PC의 GPU는 HDR 스트리밍을 위한 AV1 Main10 디코딩을 지원하지 않습니다.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3171"/>
+        <location filename="../streaming/session.cpp" line="3196"/>
         <source>This PC&apos;s GPU doesn&apos;t support 10-bit HEVC or AV1 decoding for HDR streaming.</source>
         <translation>이 PC의 GPU는 HDR 스트리밍을 위한 10-bit HEVC 또는 AV1 디코딩을 지원하지 않습니다.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3235"/>
+        <location filename="../streaming/session.cpp" line="3260"/>
         <source>Your host PC and client PC don&apos;t support the same HDR video codecs.</source>
         <translation>호스트 PC와 클라이언트 PC는 동일한 HDR 비디오 코덱을 지원하지 않습니다.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3339"/>
+        <location filename="../streaming/session.cpp" line="3364"/>
         <source>Video resolutions over 4K are not supported by the H.264 codec.</source>
         <translation>4K 이상의 비디오 해상도는 H.264 코덱에서 지원하지 않습니다.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5690"/>
+        <location filename="../streaming/session.cpp" line="5715"/>
         <source>Host returned error: %1</source>
         <translation>호스트가 오류를 반환하였습니다: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3147"/>
+        <location filename="../streaming/session.cpp" line="3172"/>
         <source>Using software decoding due to your selection to force H.264 without GPU support. This may cause poor streaming performance.</source>
         <translation>H.264 사용을 강제하도록 선택하였으나 GPU 미지원으로 인해 소프트웨어 디코딩을 사용 중입니다. 이로 인해 스트리밍 성능이 저하될 수 있습니다.</translation>
     </message>
@@ -1669,346 +1669,371 @@ If it stalls longer, check the host — Steam Guard 2FA may be prompting.</sourc
         <translation>호스트에서 마이크를 사용할 수 없음: Steam의 &quot;Steam Streaming Microphone&quot; 장치를 찾을 수 없습니다</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1456"/>
+        <location filename="../streaming/session.cpp" line="1477"/>
         <source>Another headset is using SteamVR on %1 (for example Steam Link). Disconnect it, then try again.</source>
         <translation>%1에서 다른 헤드셋이 SteamVR을 사용 중입니다 (예: Steam Link). 연결을 끊은 뒤 다시 시도하십시오.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1458"/>
+        <location filename="../streaming/session.cpp" line="1479"/>
         <source>A VR game is already running on %1 without VipleStream. Quit it, then try again.</source>
         <translation>%1에서 VipleStream 없이 VR 게임이 이미 실행 중입니다. 게임을 종료한 뒤 다시 시도하십시오.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1460"/>
+        <location filename="../streaming/session.cpp" line="1481"/>
         <source>SteamVR on %1 has to restart, but a VR game is still running there. Quit the game first (Quit Game in the app list), then try again.</source>
         <translation>%1의 SteamVR을 다시 시작해야 하지만 VR 게임이 아직 실행 중입니다. 먼저 게임을 종료한 뒤 (앱 목록의 게임 종료) 다시 시도하십시오.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1463"/>
+        <location filename="../streaming/session.cpp" line="1484"/>
         <source>SteamVR on %1 started in safe mode and blocked the VipleStream driver. Restart SteamVR on the host, then try again.</source>
         <translation>%1의 SteamVR이 안전 모드로 시작되어 VipleStream 드라이버를 차단했습니다. 호스트에서 SteamVR을 다시 시작한 뒤 다시 시도하십시오.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1465"/>
+        <location filename="../streaming/session.cpp" line="1486"/>
         <source>SteamVR is not installed on %1.</source>
         <translation>%1에 SteamVR이 설치되어 있지 않습니다.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1467"/>
+        <location filename="../streaming/session.cpp" line="1488"/>
         <source>Steam is not signed in on %1. Sign in to Steam on the host (for example in desktop mode), then try again.</source>
         <translation>%1에서 Steam에 로그인되어 있지 않습니다. 호스트에서 Steam에 로그인한 뒤 (예: 데스크톱 모드에서) 다시 시도하십시오.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1469"/>
+        <location filename="../streaming/session.cpp" line="1490"/>
         <source>Nobody is signed in to Windows on %1.</source>
         <translation>%1에서 Windows에 로그인한 사용자가 없습니다.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1471"/>
+        <location filename="../streaming/session.cpp" line="1492"/>
         <source>%1 is on the Windows sign-in or lock screen. Sign in on the host, then try again.</source>
         <translation>%1이(가) Windows 로그인 화면 또는 잠금 화면에 있습니다. 호스트에서 로그인한 뒤 다시 시도하십시오.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1474"/>
+        <location filename="../streaming/session.cpp" line="1495"/>
         <source>SteamVR on %1 did not start in time. Try again.</source>
         <translation>%1의 SteamVR이 제시간에 시작되지 않았습니다. 다시 시도하십시오.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1480"/>
+        <location filename="../streaming/session.cpp" line="1505"/>
         <source>%1 could not start VR (error %2).</source>
         <translation>%1에서 VR을 시작할 수 없습니다 (오류 %2).</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1506"/>
+        <location filename="../streaming/session.cpp" line="1531"/>
         <source>%1 doesn&apos;t offer VR streaming. It needs VipleStream Server 2.0 or later with PCVR enabled.</source>
         <translation>%1은(는) VR 스트리밍을 지원하지 않습니다. PCVR이 활성화된 VipleStream Server 2.0 이상이 필요합니다.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1516"/>
-        <location filename="../streaming/session.cpp" line="5322"/>
+        <location filename="../streaming/session.cpp" line="1541"/>
+        <location filename="../streaming/session.cpp" line="5347"/>
         <source>%1 is only reachable through the relay. VR streaming needs a direct connection.</source>
         <translation>%1은(는) 릴레이를 통해서만 연결할 수 있습니다. VR 스트리밍에는 직접 연결이 필요합니다.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2215"/>
+        <location filename="../streaming/session.cpp" line="2240"/>
         <source>Failed to initialize video subsystem: %1</source>
         <translation>비디오 하위 시스템을 초기화하지 못했습니다: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2336"/>
+        <location filename="../streaming/session.cpp" line="2361"/>
         <source>Failed to create window for hardware decode test: %1</source>
         <translation>하드웨어 디코딩 테스트용 창을 만들지 못했습니다: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2504"/>
+        <location filename="../streaming/session.cpp" line="2529"/>
         <source>Invalid stream frame rate (%1 FPS).</source>
         <translation>잘못된 스트림 프레임 속도입니다(%1 FPS).</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2962"/>
+        <location filename="../streaming/session.cpp" line="2987"/>
         <source>Failed to initialize video decoder.</source>
         <translation>비디오 디코더를 초기화하지 못했습니다.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2602"/>
+        <location filename="../streaming/session.cpp" line="2627"/>
         <source>Failed to generate input encryption key.</source>
         <translation>입력 암호화 키를 생성하지 못했습니다.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1236"/>
+        <location filename="../streaming/session.cpp" line="1195"/>
+        <source>the two graphics cards use different memory addresses</source>
+        <translation>두 그래픽 카드의 메모리 주소가 다릅니다</translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="1198"/>
+        <source>test injection</source>
+        <translation>테스트 주입</translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="1201"/>
+        <source>the game used a feature the second graphics card cannot mirror</source>
+        <translation>게임이 두 번째 그래픽 카드에서 재현할 수 없는 기능을 사용했습니다</translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="1204"/>
+        <source>One GPU per eye: turned off (%1)</source>
+        <translation>눈마다 GPU 하나: 꺼짐(%1)</translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="1257"/>
         <source>The game crashed on %1, so the stream ended. This came from the game itself, not from the connection.</source>
         <translation>%1에서 게임이 비정상 종료되어 스트림이 종료되었습니다. 원인은 연결이 아니라 게임 자체에 있습니다.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1292"/>
+        <location filename="../streaming/session.cpp" line="1313"/>
         <source>auto: kept from the previous session</source>
         <translation>자동: 이전 세션에서 유지됨</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1294"/>
+        <location filename="../streaming/session.cpp" line="1315"/>
         <source>auto: the host measured dropped frames</source>
         <translation>자동: 호스트가 프레임 드롭을 측정함</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1296"/>
+        <location filename="../streaming/session.cpp" line="1317"/>
         <source>auto: the host had headroom again</source>
         <translation>자동: 호스트에 다시 여유가 생김</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1298"/>
+        <location filename="../streaming/session.cpp" line="1319"/>
         <source>auto: already at the minimum</source>
         <translation>자동: 이미 최소값임</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1300"/>
+        <location filename="../streaming/session.cpp" line="1321"/>
         <source>auto: limited by the configured maximum</source>
         <translation>자동: 설정된 최대값으로 제한됨</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1302"/>
+        <location filename="../streaming/session.cpp" line="1323"/>
         <source>auto: the higher scale did not hold</source>
         <translation>자동: 더 높은 배율을 유지하지 못함</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1304"/>
+        <location filename="../streaming/session.cpp" line="1325"/>
         <source>fixed by the host setting</source>
         <translation>호스트 설정으로 고정됨</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1313"/>
+        <location filename="../streaming/session.cpp" line="1334"/>
         <source>Render scale: %1% now, %2% next time (%3)</source>
         <translation>렌더 배율: 현재 %1%, 다음 번 %2% (%3)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1315"/>
+        <location filename="../streaming/session.cpp" line="1336"/>
         <source>Render scale: %1% (%2)</source>
         <translation>렌더 배율: %1% (%2)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1477"/>
+        <location filename="../streaming/session.cpp" line="1498"/>
         <source>Steam on %1 is waiting for you to respond to a dialog on the host (for example a license agreement). Respond to it on the host, then try again.</source>
         <translation>%1의 Steam이 호스트의 대화 상자(예: 사용권 계약)에 대한 응답을 기다리고 있습니다. 호스트에서 응답한 후 다시 시도하세요.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2901"/>
+        <location filename="../streaming/session.cpp" line="1502"/>
+        <source>One GPU per eye failed on the second graphics card on %1, so this session ended. Next time this game will use one graphics card.</source>
+        <translation>%1의 두 번째 그래픽 카드에서 눈마다 GPU 하나 모드가 실패하여 이 세션이 종료되었습니다. 다음에는 이 게임에 그래픽 카드 하나를 사용합니다.</translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="2926"/>
         <source>This device has no 8-bit AV1, HEVC, or H.264 video decoder for VR streaming.</source>
         <translation>이 기기에는 VR 스트리밍용 8비트 AV1, HEVC 또는 H.264 비디오 디코더가 없습니다.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3020"/>
+        <location filename="../streaming/session.cpp" line="3045"/>
         <source>Your host software or GPU doesn&apos;t support encoding PyroWave.</source>
         <translation>호스트 소프트웨어 또는 GPU가 PyroWave 인코딩을 지원하지 않습니다.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3031"/>
+        <location filename="../streaming/session.cpp" line="3056"/>
         <source>Your client GPU doesn&apos;t support PyroWave Vulkan 1.3 decoding. Falling back to HEVC/H.264.</source>
         <translation>클라이언트 GPU가 Vulkan 1.3 PyroWave 디코딩을 지원하지 않습니다. HEVC/H.264로 전환합니다.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3045"/>
+        <location filename="../streaming/session.cpp" line="3070"/>
         <source>PyroWave needs a much higher bitrate than other codecs and is meant for a wired LAN. At %1 Mbps the picture will be blurry: raise the bitrate to at least %2 Mbps, or set the video codec to Automatic.</source>
         <translation>PyroWave는 다른 코덱보다 훨씬 높은 비트레이트가 필요하며 유선 LAN을 위한 것입니다. %1 Mbps에서는 화면이 흐릿해집니다. 비트레이트를 최소 %2 Mbps로 높이거나 비디오 코덱을 &apos;자동&apos;으로 설정하십시오.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3157"/>
+        <location filename="../streaming/session.cpp" line="3182"/>
         <source>Your host PC and client PC don&apos;t support the same video codecs. This may cause poor streaming performance.</source>
         <translation>호스트 PC와 클라이언트 PC가 동일한 비디오 코덱을 지원하지 않습니다. 이로 인해 스트리밍 성능이 저하될 수 있습니다.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3160"/>
+        <location filename="../streaming/session.cpp" line="3185"/>
         <source>Your client GPU doesn&apos;t support H.264 decoding. This may cause poor streaming performance.</source>
         <translation>클라이언트 GPU가 H.264 디코딩을 지원하지 않습니다. 이로 인해 스트리밍 성능이 저하될 수 있습니다.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3190"/>
+        <location filename="../streaming/session.cpp" line="3215"/>
         <source>This PC&apos;s GPU doesn&apos;t support PyroWave Main10 decoding for HDR streaming.</source>
         <translation>이 PC의 GPU는 HDR 스트리밍을 위한 PyroWave Main10 디코딩을 지원하지 않습니다.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3208"/>
-        <location filename="../streaming/session.cpp" line="3226"/>
+        <location filename="../streaming/session.cpp" line="3233"/>
+        <location filename="../streaming/session.cpp" line="3251"/>
         <source>Using software decoding due to your selection to force HDR without GPU support. This may cause poor streaming performance.</source>
         <translation>GPU 지원 없이 HDR을 강제로 사용하도록 선택했기 때문에 소프트웨어 디코딩을 사용하고 있습니다. 이로 인해 스트리밍 성능이 저하될 수 있습니다.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3220"/>
+        <location filename="../streaming/session.cpp" line="3245"/>
         <source>This PC&apos;s GPU doesn&apos;t support HEVC Main10 decoding for HDR streaming.</source>
         <translation>이 PC의 GPU는 HDR 스트리밍을 위한 HEVC Main10 디코딩을 지원하지 않습니다.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3242"/>
+        <location filename="../streaming/session.cpp" line="3267"/>
         <source>Your host PC doesn&apos;t support YUV 4:4:4 streaming.</source>
         <translation>호스트 PC가 YUV 4:4:4 스트리밍을 지원하지 않습니다.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3250"/>
+        <location filename="../streaming/session.cpp" line="3275"/>
         <source>Your host PC doesn&apos;t support YUV 4:4:4 streaming for selected video codec.</source>
         <translation>호스트 PC가 선택한 비디오 코덱에 대해 YUV 4:4:4 스트리밍을 지원하지 않습니다.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3265"/>
+        <location filename="../streaming/session.cpp" line="3290"/>
         <source>Using software decoding due to your selection to force YUV 4:4:4 without GPU support. This may cause poor streaming performance.</source>
         <translation>GPU 지원 없이 YUV 4:4:4를 강제로 사용하도록 설정하여 소프트웨어 디코딩을 사용하고 있습니다. 이로 인해 스트리밍 성능이 저하될 수 있습니다.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3271"/>
+        <location filename="../streaming/session.cpp" line="3296"/>
         <source>This PC&apos;s GPU doesn&apos;t support YUV 4:4:4 decoding for selected video codec.</source>
         <translation>이 PC의 GPU는 선택된 비디오 코덱에 대한 YUV 4:4:4 디코딩을 지원하지 않습니다.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3280"/>
+        <location filename="../streaming/session.cpp" line="3305"/>
         <source>GeForce Experience 3.0 or higher is required for 4K streaming.</source>
         <translation>4K 스트리밍에는 GeForce Experience 3.0 이상이 필요합니다.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3298"/>
+        <location filename="../streaming/session.cpp" line="3323"/>
         <source>Your selected surround sound setting is not supported by the current audio device.</source>
         <translation>선택한 서라운드 사운드 설정은 현재 오디오 장치에서 지원되지 않습니다.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3304"/>
+        <location filename="../streaming/session.cpp" line="3329"/>
         <source>Failed to open audio device. Audio will be unavailable during this session.</source>
         <translation>오디오 장치를 열지 못했습니다. 이 세션에서는 오디오를 사용할 수 없습니다.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3313"/>
+        <location filename="../streaming/session.cpp" line="3338"/>
         <source>A HID device is not responding (%1). Gamepad input and Steam Controller passthrough are disabled for this session. Unplug and replug the device, then start the stream again.</source>
         <translation>HID 장치가 응답하지 않습니다 (%1). 이 세션에서는 게임패드 입력과 Steam Controller 패스스루가 비활성화됩니다. 장치를 뽑았다가 다시 연결한 뒤 스트림을 다시 시작하십시오.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3317"/>
+        <location filename="../streaming/session.cpp" line="3342"/>
         <source>An attached gamepad has no mapping and won&apos;t be usable. Visit the Moonlight help to resolve this.</source>
         <translation>연결된 게임 패드에 매핑이 없으며 사용할 수 없습니다. 이 문제를 해결하려면 Moonlight 도움말을 방문하십시오.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3335"/>
+        <location filename="../streaming/session.cpp" line="3360"/>
         <source>Your host PC&apos;s GPU doesn&apos;t support streaming video resolutions over 4K.</source>
         <translation>호스트 PC의 GPU가 4K 이상의 비디오 해상도 스트리밍을 지원하지 않습니다.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3353"/>
+        <location filename="../streaming/session.cpp" line="3378"/>
         <source>Your selection to force hardware decoding cannot be satisfied due to missing hardware decoding support on this PC&apos;s GPU.</source>
         <translation>이 PC의 GPU가 하드웨어 디코딩을 지원하지 않아 하드웨어 디코딩을 강제하도록 선택하였으나 지원되지 않습니다.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3356"/>
+        <location filename="../streaming/session.cpp" line="3381"/>
         <source>Your codec selection and force hardware decoding setting are not compatible. This PC&apos;s GPU lacks support for decoding your chosen codec.</source>
         <translation>선택한 코덱과 하드웨어 디코딩을 강제하도록 선택한 설정이 호환되지 않습니다. 이 PC의 GPU는 선택한 코덱의 디코딩을 지원하지 않습니다.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4576"/>
+        <location filename="../streaming/session.cpp" line="4601"/>
         <source>The XR runtime %1 after the VR session started, so the stream was ended.</source>
         <translation>VR 세션이 시작된 후 XR 런타임이 %1 스트림이 종료되었습니다.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4577"/>
+        <location filename="../streaming/session.cpp" line="4602"/>
         <source>exited</source>
         <translation>종료되어</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4577"/>
+        <location filename="../streaming/session.cpp" line="4602"/>
         <source>stopped responding or was lost</source>
         <translation>응답하지 않거나 연결이 끊어져</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4820"/>
+        <location filename="../streaming/session.cpp" line="4845"/>
         <source>Screen size: %1% (largest)</source>
         <translation>화면 크기: %1% (최대)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4821"/>
+        <location filename="../streaming/session.cpp" line="4846"/>
         <source>Screen size: %1% (smallest)</source>
         <translation>화면 크기: %1% (최소)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4822"/>
+        <location filename="../streaming/session.cpp" line="4847"/>
         <source>Screen size: %1%</source>
         <translation>화면 크기: %1%</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5037"/>
+        <location filename="../streaming/session.cpp" line="5062"/>
         <source>Could not start VR on this headset (%1). Make sure SteamVR is running, then try again.</source>
         <translation>이 헤드셋에서 VR을 시작할 수 없습니다 (%1). SteamVR이 실행 중인지 확인한 뒤 다시 시도하십시오.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5046"/>
+        <location filename="../streaming/session.cpp" line="5071"/>
         <source>The headset&apos;s VR runtime did not respond in time. Make sure SteamVR is running, then try again.</source>
         <translation>헤드셋의 VR 런타임이 제시간에 응답하지 않았습니다. SteamVR이 실행 중인지 확인한 뒤 다시 시도하십시오.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5327"/>
+        <location filename="../streaming/session.cpp" line="5352"/>
         <source>Failed to launch via relay proxy</source>
         <translation>릴레이 프록시를 통한 실행에 실패했습니다</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5659"/>
+        <location filename="../streaming/session.cpp" line="5684"/>
         <source>%1 did not start a VR session. Make sure PCVR is enabled on the host, then try again.</source>
         <translation>%1에서 VR 세션이 시작되지 않았습니다. 호스트에서 PCVR이 활성화되어 있는지 확인한 뒤 다시 시도하십시오.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5671"/>
-        <location filename="../streaming/session.cpp" line="5678"/>
+        <location filename="../streaming/session.cpp" line="5696"/>
+        <location filename="../streaming/session.cpp" line="5703"/>
         <source>Connection to host failed</source>
         <translation>호스트 연결 실패</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="7263"/>
+        <location filename="../streaming/session.cpp" line="7288"/>
         <source>When you have answered Steam&apos;s dialog, VR comes back automatically. To cancel, end this stream.</source>
         <translation>Steam 대화 상자에 응답하면 자동으로 VR로 돌아갑니다. 취소하려면 이 스트림을 종료하세요.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="7435"/>
+        <location filename="../streaming/session.cpp" line="7460"/>
         <source>Steering wheel: off (left stick steers)</source>
         <translation>스티어링 휠: 꺼짐(왼쪽 스틱으로 조향)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="7436"/>
+        <location filename="../streaming/session.cpp" line="7461"/>
         <source>Steering wheel: on - turn both controllers like a wheel</source>
         <translation>스티어링 휠: 켜짐 - 양쪽 컨트롤러를 운전대처럼 돌리세요</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="7437"/>
+        <location filename="../streaming/session.cpp" line="7462"/>
         <source>Steering wheel: on (works in Xbox controller mode)</source>
         <translation>스티어링 휠: 켜짐(Xbox 컨트롤러 모드에서 동작)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="7457"/>
+        <location filename="../streaming/session.cpp" line="7482"/>
         <source>Xbox controller mode: on (hold both menu buttons to switch back)</source>
         <translation>Xbox 컨트롤러 모드: 켜짐 (양쪽 메뉴 버튼을 길게 눌러 되돌리기)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="7458"/>
+        <location filename="../streaming/session.cpp" line="7483"/>
         <source>Xbox controller mode: off (laser pointer)</source>
         <translation>Xbox 컨트롤러 모드: 꺼짐 (레이저 포인터)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="7709"/>
+        <location filename="../streaming/session.cpp" line="7734"/>
         <source>Unable to initialize video decoder. Please check your streaming settings and try again.</source>
         <translation>비디오 디코더를 초기화 할 수 없습니다. 스트리밍 설정을 확인하고 다시 시도하십시오.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="7608"/>
-        <location filename="../streaming/session.cpp" line="7704"/>
+        <location filename="../streaming/session.cpp" line="7633"/>
+        <location filename="../streaming/session.cpp" line="7729"/>
         <source>The hardware video decoder could not allocate memory. Restart this device and try again.</source>
         <translation>하드웨어 비디오 디코더가 메모리를 할당할 수 없습니다. 이 장치를 다시 시작한 후 다시 시도하십시오.</translation>
     </message>

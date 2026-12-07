@@ -1,0 +1,277 @@
+/**
+ * @file src/vr/vr_dualgpu_state.h
+ * @brief §VR-DUALGPU B5（2026-12-07）一卡一眼的本機失敗紀錄 vr_dualgpu_state.json，與開發用的故障注入設定。
+ *
+ * 失敗紀錄（server 設定目錄，和 vr_padmode.json 同一層）：
+ *   {"<appid>": {"result": "failed", "reason": "...", "server_version": "2.0.464", "time": <unix 秒>, "count": <次數>}}
+ * 一款遊戲在一卡一眼場次中出錯（layer 中途停分眼、第二張卡 Xid、第二條擷取連線 2 秒沒有幀）就記一筆，下一場協商時
+ * 一律單卡（vr_dualgpu_decision.h 的 failed_before）。白名單遊戲失敗也照記。server 升版時不自動清（失敗多半是遊戲或
+ * 驅動），網頁 VR 分頁列出並可清除（單筆或全部）。
+ *
+ * 這個檔只用標準函式庫與 nlohmann::json，不碰 log：server 與 tests/linux_vr 都直接 include。
+ */
+#pragma once
+
+// standard includes
+#include <cstdint>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <map>
+#include <mutex>
+#include <sstream>
+#include <string>
+#include <string_view>
+
+// lib includes
+#include <nlohmann/json.hpp>
+
+namespace vr::dualgpu {
+
+  /// 檔名（放在 platf::appdata() 底下）
+  inline constexpr const char *kStateFile = "vr_dualgpu_state.json";
+
+  struct failure_t {
+    std::string result = "failed";
+    std::string reason;
+    std::string server_version;  ///< 最近一次失敗時的 server 版號
+    int64_t time = 0;  ///< 最近一次失敗（unix 秒）
+    uint32_t count = 0;  ///< 累計失敗次數
+  };
+
+  using failures_t = std::map<uint32_t, failure_t>;
+
+  /// 解析檔案內容。壞掉的項目略過；整份不是 JSON 物件回 false（*out 清空）
+  inline bool parse_state(const std::string &text, failures_t *out, std::string *err = nullptr) {
+    out->clear();
+    const auto j = nlohmann::json::parse(text, nullptr, false);
+    if (j.is_discarded() || !j.is_object()) {
+      if (err) {
+        *err = "not a JSON object";
+      }
+      return false;
+    }
+    for (auto it = j.begin(); it != j.end(); ++it) {
+      char *end = nullptr;
+      const unsigned long id = std::strtoul(it.key().c_str(), &end, 10);
+      if (it.key().empty() || !end || *end != '\0' || id == 0 || id > 0xffffffffUL || !it.value().is_object()) {
+        continue;
+      }
+      const auto &v = it.value();
+      failure_t f;
+      if (v.contains("result") && v["result"].is_string()) {
+        f.result = v["result"].get<std::string>();
+      }
+      if (v.contains("reason") && v["reason"].is_string()) {
+        f.reason = v["reason"].get<std::string>();
+      }
+      if (v.contains("server_version") && v["server_version"].is_string()) {
+        f.server_version = v["server_version"].get<std::string>();
+      }
+      if (v.contains("time") && v["time"].is_number_integer()) {
+        f.time = v["time"].get<int64_t>();
+      }
+      if (v.contains("count") && v["count"].is_number_unsigned()) {
+        f.count = v["count"].get<uint32_t>();
+      }
+      (*out)[(uint32_t) id] = std::move(f);
+    }
+    return true;
+  }
+
+  inline nlohmann::json state_json(const failures_t &s) {
+    nlohmann::json j = nlohmann::json::object();
+    for (const auto &[id, f] : s) {
+      j[std::to_string(id)] = {{"result", f.result}, {"reason", f.reason}, {"server_version", f.server_version}, {"time", f.time}, {"count", f.count}};
+    }
+    return j;
+  }
+
+  /// 記一次失敗：沒有就新增、有就更新原因／版號／時間並把次數加一
+  inline void record_failure(failures_t &s, uint32_t appid, const std::string &reason, const std::string &server_version, int64_t now) {
+    failure_t &f = s[appid];
+    f.result = "failed";
+    f.reason = reason;
+    f.server_version = server_version;
+    f.time = now;
+    f.count = f.count + 1;
+  }
+
+  // ── 檔案（整個行程一把鎖；每次都重讀：使用者手改或網頁清除之後立刻生效）──────────
+
+  inline std::mutex &state_mutex() {
+    static std::mutex m;
+    return m;
+  }
+
+  /// 讀檔。檔案不存在＝空的紀錄、回 true
+  inline bool load_state(const std::filesystem::path &path, failures_t *out, std::string *err = nullptr) {
+    out->clear();
+    std::ifstream f(path);
+    if (!f) {
+      return true;
+    }
+    std::stringstream ss;
+    ss << f.rdbuf();
+    return parse_state(ss.str(), out, err);
+  }
+
+  /// 寫檔（先寫 .tmp 再換名）
+  inline bool save_state(const std::filesystem::path &path, const failures_t &s, std::string *err = nullptr) {
+    std::error_code ec;
+    if (path.has_parent_path()) {
+      std::filesystem::create_directories(path.parent_path(), ec);
+    }
+    const std::string tmp = path.string() + ".tmp";
+    {
+      std::ofstream f(tmp, std::ios::trunc);
+      if (!f) {
+        if (err) {
+          *err = "cannot write " + tmp;
+        }
+        return false;
+      }
+      f << state_json(s).dump(2);
+      if (!f) {
+        if (err) {
+          *err = "write failed: " + tmp;
+        }
+        return false;
+      }
+    }
+    std::filesystem::rename(tmp, path, ec);
+    if (ec) {
+      if (err) {
+        *err = "cannot replace " + path.string() + ": " + ec.message();
+      }
+      return false;
+    }
+    return true;
+  }
+
+  /// 這款遊戲有沒有失敗紀錄；有的話 *out 放那一筆
+  inline bool find_failure(const std::filesystem::path &path, uint32_t appid, failure_t *out = nullptr) {
+    if (appid == 0) {
+      return false;
+    }
+    std::lock_guard lk(state_mutex());
+    failures_t s;
+    load_state(path, &s);
+    const auto it = s.find(appid);
+    if (it == s.end()) {
+      return false;
+    }
+    if (out) {
+      *out = it->second;
+    }
+    return true;
+  }
+
+  inline bool store_failure(const std::filesystem::path &path, uint32_t appid, const std::string &reason, const std::string &server_version, int64_t now,
+                            std::string *err = nullptr) {
+    if (appid == 0) {
+      if (err) {
+        *err = "no appid";
+      }
+      return false;
+    }
+    std::lock_guard lk(state_mutex());
+    failures_t s;
+    std::string perr;
+    if (!load_state(path, &s, &perr)) {
+      // 壞掉的檔案：從頭來（舊內容不可能再被讀懂）
+      s.clear();
+    }
+    record_failure(s, appid, reason, server_version, now);
+    return save_state(path, s, err);
+  }
+
+  /// 清除一筆（appid）或全部（appid＝0）。回傳清掉幾筆；寫檔失敗回 -1
+  inline int clear_failures(const std::filesystem::path &path, uint32_t appid, std::string *err = nullptr) {
+    std::lock_guard lk(state_mutex());
+    failures_t s;
+    load_state(path, &s);
+    int n = 0;
+    if (appid == 0) {
+      n = (int) s.size();
+      s.clear();
+    } else {
+      n = (int) s.erase(appid);
+    }
+    if (n == 0) {
+      return 0;
+    }
+    return save_state(path, s, err) ? n : -1;
+  }
+
+  inline failures_t all_failures(const std::filesystem::path &path) {
+    std::lock_guard lk(state_mutex());
+    failures_t s;
+    load_state(path, &s);
+    return s;
+  }
+
+  // ── 開發用的故障注入（sunshine.conf 的 vr_dual_gpu_dev_fault；正式使用不要設）────────
+  //   degrade:<秒>  layer 分眼開始後 <秒> 秒自己停分眼（驗「畫面不斷、兩條擷取都轉到第一張卡」）
+  //   stall:<秒>    layer 分眼開始後 <秒> 秒停止送擷取幀（驗「擷取連線 2 秒沒有幀」的後備判斷）
+  //   gpu:<秒>      server 在 ACTIVE 之後 <秒> 秒當成第二張卡收到一個 Xid（不真的讓驅動出錯）
+
+  struct dev_fault_t {
+    enum class kind_e {
+      none,
+      degrade,
+      stall,
+      gpu,
+    } kind = kind_e::none;
+
+    int after_s = 0;
+  };
+
+  inline dev_fault_t parse_dev_fault(std::string_view v) {
+    dev_fault_t f;
+    const size_t colon = v.find(':');
+    const std::string_view name = v.substr(0, colon);
+    int secs = 10;
+    if (colon != std::string_view::npos) {
+      const std::string num(v.substr(colon + 1));
+      char *end = nullptr;
+      const long n = std::strtol(num.c_str(), &end, 10);
+      if (num.empty() || !end || *end != '\0' || n < 0 || n > 3600) {
+        return f;
+      }
+      secs = (int) n;
+    }
+    if (name == "degrade") {
+      f.kind = dev_fault_t::kind_e::degrade;
+    } else if (name == "stall") {
+      f.kind = dev_fault_t::kind_e::stall;
+    } else if (name == "gpu") {
+      f.kind = dev_fault_t::kind_e::gpu;
+    } else {
+      return f;
+    }
+    f.after_s = secs;
+    return f;
+  }
+
+  /// layer 那一邊的注入（degrade／stall）要附加到下發給 layer 的設定：VIPLE_MIRROR_DEV_FAULT=<原字串>
+  inline std::string dev_fault_layer_line(const dev_fault_t &f) {
+    if (f.kind == dev_fault_t::kind_e::degrade) {
+      return "VIPLE_MIRROR_DEV_FAULT=degrade:" + std::to_string(f.after_s) + "\n";
+    }
+    if (f.kind == dev_fault_t::kind_e::stall) {
+      return "VIPLE_MIRROR_DEV_FAULT=stall:" + std::to_string(f.after_s) + "\n";
+    }
+    return {};
+  }
+
+  // ── 第二條擷取連線沒有幀的後備判斷（純函式）─────────────────────────────
+
+  inline constexpr int64_t kCaptureStallMs = 2000;
+
+  /// 遊戲行程還在、這一眼收到過幀、而且已經超過 2 秒沒有新的幀 → true。age_ms 是 capture_frame_age_ms()（-1＝還沒收到過）
+  inline bool capture_stalled(bool game_alive, int64_t age_ms) {
+    return game_alive && age_ms >= kCaptureStallMs;
+  }
+
+}  // namespace vr::dualgpu

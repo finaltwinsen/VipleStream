@@ -1569,77 +1569,77 @@ If it stalls longer, check the host — Steam Guard 2FA may be prompting.</sourc
         <translation>Κωδικός σφάλματος: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3004"/>
+        <location filename="../streaming/session.cpp" line="3029"/>
         <source>The version of GeForce Experience on %1 is not supported by this build of Moonlight. You must update Moonlight to stream from %1.</source>
         <translation>Η έκδοση του GeForce Experience στο %1 δεν υποστηρίζεται από αυτήν την έκδοση του Moonlight. Πρέπει να ενημερώσετε το Moonlight για ροή από το %1.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3010"/>
+        <location filename="../streaming/session.cpp" line="3035"/>
         <source>Your selection to enable remote desktop mouse mode may cause problems in games.</source>
         <translation>Η επιλογή σας για ενεργοποίηση της λειτουργίας ποντικιού απομακρυσμένης επιφάνειας εργασίας ενδέχεται να προκαλέσει προβλήματα στα παιχνίδια.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3014"/>
+        <location filename="../streaming/session.cpp" line="3039"/>
         <source>Your settings selection to force software decoding may cause poor streaming performance.</source>
         <translation>Η επιλογή των ρυθμίσεών σας για αναγκαστική αποκωδικοποίηση λογισμικού μπορεί να προκαλέσει κακή απόδοση ροής.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3110"/>
+        <location filename="../streaming/session.cpp" line="3135"/>
         <source>Your host PC doesn&apos;t support encoding HEVC.</source>
         <translation>Ο κεντρικός υπολογιστής σας δεν υποστηρίζει κωδικοποίηση HEVC.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3128"/>
+        <location filename="../streaming/session.cpp" line="3153"/>
         <source>Using software decoding due to your selection to force HEVC without GPU support. This may cause poor streaming performance.</source>
         <translation>Χρήση αποκωδικοποίησης λογισμικού λόγω της επιλογής σας να επιβάλλετε HEVC χωρίς υποστήριξη GPU. Αυτό μπορεί να προκαλέσει κακή απόδοση ροής.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3055"/>
+        <location filename="../streaming/session.cpp" line="3080"/>
         <source>Your host software or GPU doesn&apos;t support encoding AV1.</source>
         <translation>Το λογισμικό ή η GPU του κεντρικού υπολογιστή σας δεν υποστηρίζει κωδικοποίηση AV1.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3073"/>
+        <location filename="../streaming/session.cpp" line="3098"/>
         <source>Using software decoding due to your selection to force AV1 without GPU support. This may cause poor streaming performance.</source>
         <translation>Χρήση αποκωδικοποίησης λογισμικού λόγω της επιλογής σας να επιβάλλετε AV1 χωρίς υποστήριξη GPU. Αυτό μπορεί να προκαλέσει κακή απόδοση ροής.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3175"/>
+        <location filename="../streaming/session.cpp" line="3200"/>
         <source>Your host PC doesn&apos;t support HDR streaming.</source>
         <translation>Ο κεντρικός υπολογιστής σας δεν υποστηρίζει ροή HDR.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3167"/>
+        <location filename="../streaming/session.cpp" line="3192"/>
         <source>HDR is not supported using the H.264 codec.</source>
         <translation>Το HDR δεν υποστηρίζεται με τον κωδικοποιητή H.264.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3202"/>
+        <location filename="../streaming/session.cpp" line="3227"/>
         <source>This PC&apos;s GPU doesn&apos;t support AV1 Main10 decoding for HDR streaming.</source>
         <translation>Η κάρτα γραφικών αυτού του υπολογιστή δεν υποστηρίζει αποκωδικοποίηση AV1 Main10 για ροή HDR.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3171"/>
+        <location filename="../streaming/session.cpp" line="3196"/>
         <source>This PC&apos;s GPU doesn&apos;t support 10-bit HEVC or AV1 decoding for HDR streaming.</source>
         <translation>Η κάρτα γραφικών αυτού του υπολογιστή δεν υποστηρίζει αποκωδικοποίηση HEVC ή AV1 10-bit για ροή HDR.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3235"/>
+        <location filename="../streaming/session.cpp" line="3260"/>
         <source>Your host PC and client PC don&apos;t support the same HDR video codecs.</source>
         <translation>Ο κεντρικός υπολογιστής σας και ο υπολογιστής-πελάτης δεν υποστηρίζουν τους ίδιους κωδικοποιητές βίντεο HDR.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3339"/>
+        <location filename="../streaming/session.cpp" line="3364"/>
         <source>Video resolutions over 4K are not supported by the H.264 codec.</source>
         <translation>Οι αναλύσεις βίντεο πάνω από 4K δεν υποστηρίζονται από τον κωδικοποιητή H.264.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5690"/>
+        <location filename="../streaming/session.cpp" line="5715"/>
         <source>Host returned error: %1</source>
         <translation>Ο κεντρικός υπολογιστής επέστρεψε σφάλμα: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3147"/>
+        <location filename="../streaming/session.cpp" line="3172"/>
         <source>Using software decoding due to your selection to force H.264 without GPU support. This may cause poor streaming performance.</source>
         <translation>Χρήση αποκωδικοποίησης λογισμικού λόγω της επιλογής σας να επιβάλλετε την έκδοση H.264 χωρίς υποστήριξη από την κάρτα γραφικών. Αυτό μπορεί να προκαλέσει κακή απόδοση ροής.</translation>
     </message>
@@ -1669,346 +1669,371 @@ If it stalls longer, check the host — Steam Guard 2FA may be prompting.</sourc
         <translation>Το μικρόφωνο δεν είναι διαθέσιμο στον κεντρικό υπολογιστή: η συσκευή «Steam Streaming Microphone» του Steam δεν βρέθηκε</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1456"/>
+        <location filename="../streaming/session.cpp" line="1477"/>
         <source>Another headset is using SteamVR on %1 (for example Steam Link). Disconnect it, then try again.</source>
         <translation>Ένα άλλο headset χρησιμοποιεί το SteamVR στο %1 (για παράδειγμα το Steam Link). Αποσυνδέστε το και δοκιμάστε ξανά.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1458"/>
+        <location filename="../streaming/session.cpp" line="1479"/>
         <source>A VR game is already running on %1 without VipleStream. Quit it, then try again.</source>
         <translation>Ένα παιχνίδι VR εκτελείται ήδη στο %1 χωρίς το VipleStream. Κλείστε το και δοκιμάστε ξανά.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1460"/>
+        <location filename="../streaming/session.cpp" line="1481"/>
         <source>SteamVR on %1 has to restart, but a VR game is still running there. Quit the game first (Quit Game in the app list), then try again.</source>
         <translation>Το SteamVR στο %1 πρέπει να επανεκκινηθεί, αλλά ένα παιχνίδι VR εκτελείται ακόμα εκεί. Κλείστε πρώτα το παιχνίδι (Έξοδος από το παιχνίδι στη λίστα εφαρμογών) και δοκιμάστε ξανά.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1463"/>
+        <location filename="../streaming/session.cpp" line="1484"/>
         <source>SteamVR on %1 started in safe mode and blocked the VipleStream driver. Restart SteamVR on the host, then try again.</source>
         <translation>Το SteamVR στο %1 ξεκίνησε σε ασφαλή λειτουργία και μπλόκαρε το πρόγραμμα οδήγησης του VipleStream. Επανεκκινήστε το SteamVR στον κεντρικό υπολογιστή και δοκιμάστε ξανά.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1465"/>
+        <location filename="../streaming/session.cpp" line="1486"/>
         <source>SteamVR is not installed on %1.</source>
         <translation>Το SteamVR δεν είναι εγκατεστημένο στο %1.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1467"/>
+        <location filename="../streaming/session.cpp" line="1488"/>
         <source>Steam is not signed in on %1. Sign in to Steam on the host (for example in desktop mode), then try again.</source>
         <translation>Δεν έχει γίνει σύνδεση στο Steam στο %1. Συνδεθείτε στο Steam στον κεντρικό υπολογιστή (για παράδειγμα σε λειτουργία επιφάνειας εργασίας) και δοκιμάστε ξανά.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1469"/>
+        <location filename="../streaming/session.cpp" line="1490"/>
         <source>Nobody is signed in to Windows on %1.</source>
         <translation>Κανείς δεν έχει συνδεθεί στα Windows στο %1.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1471"/>
+        <location filename="../streaming/session.cpp" line="1492"/>
         <source>%1 is on the Windows sign-in or lock screen. Sign in on the host, then try again.</source>
         <translation>Το %1 βρίσκεται στην οθόνη σύνδεσης ή κλειδώματος των Windows. Συνδεθείτε στον κεντρικό υπολογιστή και δοκιμάστε ξανά.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1474"/>
+        <location filename="../streaming/session.cpp" line="1495"/>
         <source>SteamVR on %1 did not start in time. Try again.</source>
         <translation>Το SteamVR στο %1 δεν ξεκίνησε εγκαίρως. Δοκιμάστε ξανά.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1480"/>
+        <location filename="../streaming/session.cpp" line="1505"/>
         <source>%1 could not start VR (error %2).</source>
         <translation>Το %1 δεν μπόρεσε να ξεκινήσει το VR (σφάλμα %2).</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1506"/>
+        <location filename="../streaming/session.cpp" line="1531"/>
         <source>%1 doesn&apos;t offer VR streaming. It needs VipleStream Server 2.0 or later with PCVR enabled.</source>
         <translation>Το %1 δεν προσφέρει ροή VR. Απαιτείται VipleStream Server 2.0 ή νεότερο με ενεργοποιημένο το PCVR.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1516"/>
-        <location filename="../streaming/session.cpp" line="5322"/>
+        <location filename="../streaming/session.cpp" line="1541"/>
+        <location filename="../streaming/session.cpp" line="5347"/>
         <source>%1 is only reachable through the relay. VR streaming needs a direct connection.</source>
         <translation>Το %1 είναι προσβάσιμο μόνο μέσω του αναμεταδότη. Η ροή VR απαιτεί άμεση σύνδεση.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2215"/>
+        <location filename="../streaming/session.cpp" line="2240"/>
         <source>Failed to initialize video subsystem: %1</source>
         <translation>Αποτυχία αρχικοποίησης του υποσυστήματος βίντεο: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2336"/>
+        <location filename="../streaming/session.cpp" line="2361"/>
         <source>Failed to create window for hardware decode test: %1</source>
         <translation>Αποτυχία δημιουργίας παραθύρου για τη δοκιμή αποκωδικοποίησης υλικού: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2504"/>
+        <location filename="../streaming/session.cpp" line="2529"/>
         <source>Invalid stream frame rate (%1 FPS).</source>
         <translation>Μη έγκυρος ρυθμός καρέ της ροής (%1 FPS).</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2962"/>
+        <location filename="../streaming/session.cpp" line="2987"/>
         <source>Failed to initialize video decoder.</source>
         <translation>Αποτυχία αρχικοποίησης του αποκωδικοποιητή βίντεο.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2602"/>
+        <location filename="../streaming/session.cpp" line="2627"/>
         <source>Failed to generate input encryption key.</source>
         <translation>Αποτυχία δημιουργίας κλειδιού κρυπτογράφησης εισόδου.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1236"/>
+        <location filename="../streaming/session.cpp" line="1195"/>
+        <source>the two graphics cards use different memory addresses</source>
+        <translation>οι δύο κάρτες γραφικών χρησιμοποιούν διαφορετικές διευθύνσεις μνήμης</translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="1198"/>
+        <source>test injection</source>
+        <translation>δοκιμαστική έγχυση</translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="1201"/>
+        <source>the game used a feature the second graphics card cannot mirror</source>
+        <translation>το παιχνίδι χρησιμοποίησε μια λειτουργία που η δεύτερη κάρτα γραφικών δεν μπορεί να αντιγράψει</translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="1204"/>
+        <source>One GPU per eye: turned off (%1)</source>
+        <translation>Μία GPU ανά μάτι: απενεργοποιήθηκε (%1)</translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="1257"/>
         <source>The game crashed on %1, so the stream ended. This came from the game itself, not from the connection.</source>
         <translation>Το παιχνίδι κατέρρευσε στο %1, οπότε η ροή τερματίστηκε. Το πρόβλημα προήλθε από το ίδιο το παιχνίδι, όχι από τη σύνδεση.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1292"/>
+        <location filename="../streaming/session.cpp" line="1313"/>
         <source>auto: kept from the previous session</source>
         <translation>auto: διατηρήθηκε από την προηγούμενη συνεδρία</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1294"/>
+        <location filename="../streaming/session.cpp" line="1315"/>
         <source>auto: the host measured dropped frames</source>
         <translation>auto: ο κεντρικός υπολογιστής μέτρησε χαμένα καρέ</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1296"/>
+        <location filename="../streaming/session.cpp" line="1317"/>
         <source>auto: the host had headroom again</source>
         <translation>auto: ο κεντρικός υπολογιστής έχει ξανά περιθώριο</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1298"/>
+        <location filename="../streaming/session.cpp" line="1319"/>
         <source>auto: already at the minimum</source>
         <translation>auto: ήδη στο ελάχιστο</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1300"/>
+        <location filename="../streaming/session.cpp" line="1321"/>
         <source>auto: limited by the configured maximum</source>
         <translation>auto: περιορίζεται από το ρυθμισμένο μέγιστο</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1302"/>
+        <location filename="../streaming/session.cpp" line="1323"/>
         <source>auto: the higher scale did not hold</source>
         <translation>auto: η υψηλότερη κλίμακα δεν διατηρήθηκε</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1304"/>
+        <location filename="../streaming/session.cpp" line="1325"/>
         <source>fixed by the host setting</source>
         <translation>καθορίζεται από τη ρύθμιση του κεντρικού υπολογιστή</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1313"/>
+        <location filename="../streaming/session.cpp" line="1334"/>
         <source>Render scale: %1% now, %2% next time (%3)</source>
         <translation>Κλίμακα απόδοσης: %1% τώρα, %2% την επόμενη φορά (%3)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1315"/>
+        <location filename="../streaming/session.cpp" line="1336"/>
         <source>Render scale: %1% (%2)</source>
         <translation>Κλίμακα απόδοσης: %1% (%2)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1477"/>
+        <location filename="../streaming/session.cpp" line="1498"/>
         <source>Steam on %1 is waiting for you to respond to a dialog on the host (for example a license agreement). Respond to it on the host, then try again.</source>
         <translation>Το Steam στο %1 περιμένει να απαντήσετε σε ένα παράθυρο στον κεντρικό υπολογιστή (για παράδειγμα μια άδεια χρήσης). Απαντήστε στον κεντρικό υπολογιστή και δοκιμάστε ξανά.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2901"/>
+        <location filename="../streaming/session.cpp" line="1502"/>
+        <source>One GPU per eye failed on the second graphics card on %1, so this session ended. Next time this game will use one graphics card.</source>
+        <translation>Η λειτουργία μίας GPU ανά μάτι απέτυχε στη δεύτερη κάρτα γραφικών του %1, γι&apos; αυτό αυτή η συνεδρία τερματίστηκε. Την επόμενη φορά αυτό το παιχνίδι θα χρησιμοποιήσει μία κάρτα γραφικών.</translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="2926"/>
         <source>This device has no 8-bit AV1, HEVC, or H.264 video decoder for VR streaming.</source>
         <translation>Αυτή η συσκευή δεν διαθέτει αποκωδικοποιητή βίντεο 8-bit για AV1, HEVC ή H.264 για ροή VR.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3020"/>
+        <location filename="../streaming/session.cpp" line="3045"/>
         <source>Your host software or GPU doesn&apos;t support encoding PyroWave.</source>
         <translation>Το λογισμικό ή η GPU του κεντρικού υπολογιστή σας δεν υποστηρίζει κωδικοποίηση PyroWave.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3031"/>
+        <location filename="../streaming/session.cpp" line="3056"/>
         <source>Your client GPU doesn&apos;t support PyroWave Vulkan 1.3 decoding. Falling back to HEVC/H.264.</source>
         <translation>Η GPU του πελάτη δεν υποστηρίζει αποκωδικοποίηση PyroWave με Vulkan 1.3. Γίνεται επιστροφή σε HEVC/H.264.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3045"/>
+        <location filename="../streaming/session.cpp" line="3070"/>
         <source>PyroWave needs a much higher bitrate than other codecs and is meant for a wired LAN. At %1 Mbps the picture will be blurry: raise the bitrate to at least %2 Mbps, or set the video codec to Automatic.</source>
         <translation>Το PyroWave χρειάζεται πολύ υψηλότερο ρυθμό bit από τους άλλους κωδικοποιητές και προορίζεται για ενσύρματο LAN. Στα %1 Mbps η εικόνα θα είναι θολή: αυξήστε τον ρυθμό bit τουλάχιστον στα %2 Mbps ή ορίστε τον κωδικοποιητή βίντεο σε Αυτόματα.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3157"/>
+        <location filename="../streaming/session.cpp" line="3182"/>
         <source>Your host PC and client PC don&apos;t support the same video codecs. This may cause poor streaming performance.</source>
         <translation>Ο κεντρικός υπολογιστής σας και ο υπολογιστής-πελάτης δεν υποστηρίζουν τους ίδιους κωδικοποιητές βίντεο. Αυτό μπορεί να προκαλέσει κακή απόδοση ροής.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3160"/>
+        <location filename="../streaming/session.cpp" line="3185"/>
         <source>Your client GPU doesn&apos;t support H.264 decoding. This may cause poor streaming performance.</source>
         <translation>Η κάρτα γραφικών του υπολογιστή πελάτη σας δεν υποστηρίζει την αποκωδικοποίηση H.264. Αυτό μπορεί να προκαλέσει κακή απόδοση ροής.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3190"/>
+        <location filename="../streaming/session.cpp" line="3215"/>
         <source>This PC&apos;s GPU doesn&apos;t support PyroWave Main10 decoding for HDR streaming.</source>
         <translation>Η κάρτα γραφικών αυτού του υπολογιστή δεν υποστηρίζει αποκωδικοποίηση PyroWave Main10 για ροή HDR.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3208"/>
-        <location filename="../streaming/session.cpp" line="3226"/>
+        <location filename="../streaming/session.cpp" line="3233"/>
+        <location filename="../streaming/session.cpp" line="3251"/>
         <source>Using software decoding due to your selection to force HDR without GPU support. This may cause poor streaming performance.</source>
         <translation>Χρήση αποκωδικοποίησης λογισμικού λόγω της επιλογής σας να επιβάλλετε HDR χωρίς υποστήριξη GPU. Αυτό μπορεί να προκαλέσει κακή απόδοση ροής.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3220"/>
+        <location filename="../streaming/session.cpp" line="3245"/>
         <source>This PC&apos;s GPU doesn&apos;t support HEVC Main10 decoding for HDR streaming.</source>
         <translation>Η κάρτα γραφικών αυτού του υπολογιστή δεν υποστηρίζει την αποκωδικοποίηση HEVC Main10 για ροή HDR.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3242"/>
+        <location filename="../streaming/session.cpp" line="3267"/>
         <source>Your host PC doesn&apos;t support YUV 4:4:4 streaming.</source>
         <translation>Ο κεντρικός υπολογιστής σας δεν υποστηρίζει ροή YUV 4:4:4.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3250"/>
+        <location filename="../streaming/session.cpp" line="3275"/>
         <source>Your host PC doesn&apos;t support YUV 4:4:4 streaming for selected video codec.</source>
         <translation>Ο κεντρικός υπολογιστής σας δεν υποστηρίζει ροή YUV 4:4:4 για τον επιλεγμένο κωδικοποιητή βίντεο.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3265"/>
+        <location filename="../streaming/session.cpp" line="3290"/>
         <source>Using software decoding due to your selection to force YUV 4:4:4 without GPU support. This may cause poor streaming performance.</source>
         <translation>Χρήση αποκωδικοποίησης λογισμικού λόγω της επιλογής σας να επιβάλλετε YUV 4:4:4 χωρίς υποστήριξη GPU. Αυτό μπορεί να προκαλέσει κακή απόδοση ροής.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3271"/>
+        <location filename="../streaming/session.cpp" line="3296"/>
         <source>This PC&apos;s GPU doesn&apos;t support YUV 4:4:4 decoding for selected video codec.</source>
         <translation>Η κάρτα γραφικών αυτού του υπολογιστή δεν υποστηρίζει αποκωδικοποίηση YUV 4:4:4 για τον επιλεγμένο κωδικοποιητή βίντεο.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3280"/>
+        <location filename="../streaming/session.cpp" line="3305"/>
         <source>GeForce Experience 3.0 or higher is required for 4K streaming.</source>
         <translation>Για ροή 4K απαιτείται GeForce Experience 3.0 ή νεότερη έκδοση.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3298"/>
+        <location filename="../streaming/session.cpp" line="3323"/>
         <source>Your selected surround sound setting is not supported by the current audio device.</source>
         <translation>Η επιλεγμένη ρύθμιση ήχου surround δεν υποστηρίζεται από την τρέχουσα συσκευή ήχου.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3304"/>
+        <location filename="../streaming/session.cpp" line="3329"/>
         <source>Failed to open audio device. Audio will be unavailable during this session.</source>
         <translation>Απέτυχε το άνοιγμα συσκευής ήχου. Ο ήχος δεν θα είναι διαθέσιμος κατά τη διάρκεια αυτής της συνεδρίας.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3313"/>
+        <location filename="../streaming/session.cpp" line="3338"/>
         <source>A HID device is not responding (%1). Gamepad input and Steam Controller passthrough are disabled for this session. Unplug and replug the device, then start the stream again.</source>
         <translation>Μια συσκευή HID δεν αποκρίνεται (%1). Η είσοδος gamepad και η διέλευση του Steam Controller είναι απενεργοποιημένες για αυτή τη συνεδρία. Αποσυνδέστε και επανασυνδέστε τη συσκευή και ξεκινήστε ξανά τη ροή.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3317"/>
+        <location filename="../streaming/session.cpp" line="3342"/>
         <source>An attached gamepad has no mapping and won&apos;t be usable. Visit the Moonlight help to resolve this.</source>
         <translation>Ένα συνδεδεμένο gamepad δεν έχει χαρτογράφηση και δεν μπορεί να χρησιμοποιηθεί. Επισκεφτείτε τη βοήθεια του Moonlight για να το επιλύσετε.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3335"/>
+        <location filename="../streaming/session.cpp" line="3360"/>
         <source>Your host PC&apos;s GPU doesn&apos;t support streaming video resolutions over 4K.</source>
         <translation>Η κάρτα γραφικών του κεντρικού υπολογιστή σας δεν υποστηρίζει αναλύσεις βίντεο ροής πάνω από 4K.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3353"/>
+        <location filename="../streaming/session.cpp" line="3378"/>
         <source>Your selection to force hardware decoding cannot be satisfied due to missing hardware decoding support on this PC&apos;s GPU.</source>
         <translation>Η επιλογή σας για επιβολή αποκωδικοποίησης υλικού δεν μπορεί να ικανοποιηθεί λόγω έλλειψης υποστήριξης αποκωδικοποίησης υλικού στη κάρτα γραφικών αυτού του υπολογιστή.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3356"/>
+        <location filename="../streaming/session.cpp" line="3381"/>
         <source>Your codec selection and force hardware decoding setting are not compatible. This PC&apos;s GPU lacks support for decoding your chosen codec.</source>
         <translation>Η επιλογή κωδικοποιητή και η αναγκαστική αποκωδικοποίηση υλικού δεν είναι συμβατές. Η κάρτα γραφικών αυτού του υπολογιστή δεν υποστηρίζει την αποκωδικοποίηση του κωδικοποιητή που έχετε επιλέξει.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4576"/>
+        <location filename="../streaming/session.cpp" line="4601"/>
         <source>The XR runtime %1 after the VR session started, so the stream was ended.</source>
         <translation>Το XR runtime %1 μετά την έναρξη της συνεδρίας VR, οπότε η ροή τερματίστηκε.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4577"/>
+        <location filename="../streaming/session.cpp" line="4602"/>
         <source>exited</source>
         <translation>τερματίστηκε</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4577"/>
+        <location filename="../streaming/session.cpp" line="4602"/>
         <source>stopped responding or was lost</source>
         <translation>σταμάτησε να αποκρίνεται ή χάθηκε</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4820"/>
+        <location filename="../streaming/session.cpp" line="4845"/>
         <source>Screen size: %1% (largest)</source>
         <translation>Μέγεθος οθόνης: %1% (μεγαλύτερο)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4821"/>
+        <location filename="../streaming/session.cpp" line="4846"/>
         <source>Screen size: %1% (smallest)</source>
         <translation>Μέγεθος οθόνης: %1% (μικρότερο)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4822"/>
+        <location filename="../streaming/session.cpp" line="4847"/>
         <source>Screen size: %1%</source>
         <translation>Μέγεθος οθόνης: %1%</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5037"/>
+        <location filename="../streaming/session.cpp" line="5062"/>
         <source>Could not start VR on this headset (%1). Make sure SteamVR is running, then try again.</source>
         <translation>Δεν ήταν δυνατή η έναρξη του VR σε αυτό το headset (%1). Βεβαιωθείτε ότι εκτελείται το SteamVR και δοκιμάστε ξανά.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5046"/>
+        <location filename="../streaming/session.cpp" line="5071"/>
         <source>The headset&apos;s VR runtime did not respond in time. Make sure SteamVR is running, then try again.</source>
         <translation>Το VR runtime του headset δεν αποκρίθηκε εγκαίρως. Βεβαιωθείτε ότι εκτελείται το SteamVR και δοκιμάστε ξανά.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5327"/>
+        <location filename="../streaming/session.cpp" line="5352"/>
         <source>Failed to launch via relay proxy</source>
         <translation>Αποτυχία εκκίνησης μέσω του διακομιστή μεσολάβησης του αναμεταδότη</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5659"/>
+        <location filename="../streaming/session.cpp" line="5684"/>
         <source>%1 did not start a VR session. Make sure PCVR is enabled on the host, then try again.</source>
         <translation>Το %1 δεν ξεκίνησε συνεδρία VR. Βεβαιωθείτε ότι το PCVR είναι ενεργοποιημένο στον κεντρικό υπολογιστή και δοκιμάστε ξανά.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5671"/>
-        <location filename="../streaming/session.cpp" line="5678"/>
+        <location filename="../streaming/session.cpp" line="5696"/>
+        <location filename="../streaming/session.cpp" line="5703"/>
         <source>Connection to host failed</source>
         <translation>Η σύνδεση με τον κεντρικό υπολογιστή απέτυχε</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="7263"/>
+        <location filename="../streaming/session.cpp" line="7288"/>
         <source>When you have answered Steam&apos;s dialog, VR comes back automatically. To cancel, end this stream.</source>
         <translation>Μόλις απαντήσετε στο παράθυρο του Steam, επιστρέφετε αυτόματα στο VR. Για ακύρωση, τερματίστε αυτή τη ροή.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="7435"/>
+        <location filename="../streaming/session.cpp" line="7460"/>
         <source>Steering wheel: off (left stick steers)</source>
         <translation>Τιμόνι: ανενεργό (το αριστερό stick στρίβει)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="7436"/>
+        <location filename="../streaming/session.cpp" line="7461"/>
         <source>Steering wheel: on - turn both controllers like a wheel</source>
         <translation>Τιμόνι: ενεργό - στρίψτε και τα δύο χειριστήρια σαν τιμόνι</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="7437"/>
+        <location filename="../streaming/session.cpp" line="7462"/>
         <source>Steering wheel: on (works in Xbox controller mode)</source>
         <translation>Τιμόνι: ενεργό (λειτουργεί σε: Λειτουργία χειριστηρίου Xbox)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="7457"/>
+        <location filename="../streaming/session.cpp" line="7482"/>
         <source>Xbox controller mode: on (hold both menu buttons to switch back)</source>
         <translation>Λειτουργία χειριστηρίου Xbox: ενεργή (κρατήστε πατημένα και τα δύο κουμπιά μενού για επαναφορά)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="7458"/>
+        <location filename="../streaming/session.cpp" line="7483"/>
         <source>Xbox controller mode: off (laser pointer)</source>
         <translation>Λειτουργία χειριστηρίου Xbox: ανενεργή (δείκτης λέιζερ)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="7709"/>
+        <location filename="../streaming/session.cpp" line="7734"/>
         <source>Unable to initialize video decoder. Please check your streaming settings and try again.</source>
         <translation>Αδυναμία αρχικοποίησης του αποκωδικοποιητή βίντεο. Ελέγξτε τις ρυθμίσεις ροής και δοκιμάστε ξανά.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="7608"/>
-        <location filename="../streaming/session.cpp" line="7704"/>
+        <location filename="../streaming/session.cpp" line="7633"/>
+        <location filename="../streaming/session.cpp" line="7729"/>
         <source>The hardware video decoder could not allocate memory. Restart this device and try again.</source>
         <translation>Ο αποκωδικοποιητής βίντεο υλικού δεν μπόρεσε να εκχωρήσει μνήμη. Επανεκκινήστε αυτήν τη συσκευή και δοκιμάστε ξανά.</translation>
     </message>

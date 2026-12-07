@@ -658,6 +658,12 @@ namespace vr {
       queue_s2c(make_tlv(VIPLE_VR_S2C_NOTICE, &code, 1), true);
     }
 
+    /// §VR-DUALGPU B5：帶一個參數的 NOTICE（{u8 code, u8 arg}；舊 client 只讀第一個 byte）
+    void queue_notice(uint8_t code, uint8_t arg) {
+      const uint8_t p[2] = {code, arg};
+      queue_s2c(make_tlv(VIPLE_VR_S2C_NOTICE, p, 2), true);
+    }
+
     /// §VR-RSCALE-AUTO：這一場的建議算圖比例與原因（reliable）。client 顯示在提示與 VR 說明面板
     void queue_render_scale(const VIPLE_VR_TLV_RSCALE &r) {
       queue_s2c(make_tlv(VIPLE_VR_S2C_RSCALE, &r, sizeof r), true);

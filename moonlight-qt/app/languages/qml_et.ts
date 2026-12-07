@@ -1569,77 +1569,77 @@ Kui see venib kauem, kontrollige hosti — võimalik, et Steam Guardi 2FA ootab 
         <translation>Veakood: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3004"/>
+        <location filename="../streaming/session.cpp" line="3029"/>
         <source>The version of GeForce Experience on %1 is not supported by this build of Moonlight. You must update Moonlight to stream from %1.</source>
         <translation>GeForce Experience&apos;i versioon hostis %1 ei ole selle Moonlighti versiooniga toetatud. Hostist %1 voogesitamiseks peate Moonlighti uuendama.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3010"/>
+        <location filename="../streaming/session.cpp" line="3035"/>
         <source>Your selection to enable remote desktop mouse mode may cause problems in games.</source>
         <translation>Teie valik lubada kaugtöölaua hiirerežiim võib mängudes probleeme tekitada.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3014"/>
+        <location filename="../streaming/session.cpp" line="3039"/>
         <source>Your settings selection to force software decoding may cause poor streaming performance.</source>
         <translation>Teie valik sundida tarkvaralist dekodeerimist võib põhjustada kehva voogesituse jõudlust.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3110"/>
+        <location filename="../streaming/session.cpp" line="3135"/>
         <source>Your host PC doesn&apos;t support encoding HEVC.</source>
         <translation>Teie host-PC ei toeta HEVC kodeerimist.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3128"/>
+        <location filename="../streaming/session.cpp" line="3153"/>
         <source>Using software decoding due to your selection to force HEVC without GPU support. This may cause poor streaming performance.</source>
         <translation>Kasutatakse tarkvaralist dekodeerimist, sest valisite HEVC sundimise ilma GPU toeta. See võib põhjustada kehva voogesituse jõudlust.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3055"/>
+        <location filename="../streaming/session.cpp" line="3080"/>
         <source>Your host software or GPU doesn&apos;t support encoding AV1.</source>
         <translation>Teie hosti tarkvara või GPU ei toeta AV1 kodeerimist.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3073"/>
+        <location filename="../streaming/session.cpp" line="3098"/>
         <source>Using software decoding due to your selection to force AV1 without GPU support. This may cause poor streaming performance.</source>
         <translation>Kasutatakse tarkvaralist dekodeerimist, sest valisite AV1 sundimise ilma GPU toeta. See võib põhjustada kehva voogesituse jõudlust.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3175"/>
+        <location filename="../streaming/session.cpp" line="3200"/>
         <source>Your host PC doesn&apos;t support HDR streaming.</source>
         <translation>Teie host-PC ei toeta HDR-voogesitust.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3167"/>
+        <location filename="../streaming/session.cpp" line="3192"/>
         <source>HDR is not supported using the H.264 codec.</source>
         <translation>HDR-i ei toetata H.264 koodekiga.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3202"/>
+        <location filename="../streaming/session.cpp" line="3227"/>
         <source>This PC&apos;s GPU doesn&apos;t support AV1 Main10 decoding for HDR streaming.</source>
         <translation>Selle PC GPU ei toeta HDR-voogesituse jaoks AV1 Main10 dekodeerimist.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3171"/>
+        <location filename="../streaming/session.cpp" line="3196"/>
         <source>This PC&apos;s GPU doesn&apos;t support 10-bit HEVC or AV1 decoding for HDR streaming.</source>
         <translation>Selle PC GPU ei toeta HDR-voogesituse jaoks 10-bitist HEVC ega AV1 dekodeerimist.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3235"/>
+        <location filename="../streaming/session.cpp" line="3260"/>
         <source>Your host PC and client PC don&apos;t support the same HDR video codecs.</source>
         <translation>Teie host-PC ja klient-PC ei toeta samu HDR-videokoodekeid.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3339"/>
+        <location filename="../streaming/session.cpp" line="3364"/>
         <source>Video resolutions over 4K are not supported by the H.264 codec.</source>
         <translation>H.264 koodek ei toeta üle 4K videoeraldusvõimeid.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5690"/>
+        <location filename="../streaming/session.cpp" line="5715"/>
         <source>Host returned error: %1</source>
         <translation>Host tagastas vea: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3147"/>
+        <location filename="../streaming/session.cpp" line="3172"/>
         <source>Using software decoding due to your selection to force H.264 without GPU support. This may cause poor streaming performance.</source>
         <translation>Kasutatakse tarkvaralist dekodeerimist, sest valisite H.264 sundimise ilma GPU toeta. See võib põhjustada kehva voogesituse jõudlust.</translation>
     </message>
@@ -1669,346 +1669,371 @@ Kui see venib kauem, kontrollige hosti — võimalik, et Steam Guardi 2FA ootab 
         <translation>Mikrofon pole hostis saadaval: Steami seadet „Steam Streaming Microphone“ ei leitud</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1456"/>
+        <location filename="../streaming/session.cpp" line="1477"/>
         <source>Another headset is using SteamVR on %1 (for example Steam Link). Disconnect it, then try again.</source>
         <translation>Teine peakomplekt kasutab hostis %1 SteamVR-i (näiteks Steam Link). Katkestage selle ühendus ja proovige uuesti.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1458"/>
+        <location filename="../streaming/session.cpp" line="1479"/>
         <source>A VR game is already running on %1 without VipleStream. Quit it, then try again.</source>
         <translation>Hostis %1 töötab juba VR-mäng ilma VipleStreamita. Sulgege see ja proovige uuesti.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1460"/>
+        <location filename="../streaming/session.cpp" line="1481"/>
         <source>SteamVR on %1 has to restart, but a VR game is still running there. Quit the game first (Quit Game in the app list), then try again.</source>
         <translation>SteamVR peab hostis %1 taaskäivituma, kuid seal töötab veel VR-mäng. Sulgege kõigepealt mäng (äppide loendis Välju Mängust) ja proovige uuesti.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1463"/>
+        <location filename="../streaming/session.cpp" line="1484"/>
         <source>SteamVR on %1 started in safe mode and blocked the VipleStream driver. Restart SteamVR on the host, then try again.</source>
         <translation>SteamVR käivitus hostis %1 turvarežiimis ja blokeeris VipleStreami draiveri. Taaskäivitage SteamVR hostis ja proovige uuesti.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1465"/>
+        <location filename="../streaming/session.cpp" line="1486"/>
         <source>SteamVR is not installed on %1.</source>
         <translation>SteamVR pole hostis %1 installitud.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1467"/>
+        <location filename="../streaming/session.cpp" line="1488"/>
         <source>Steam is not signed in on %1. Sign in to Steam on the host (for example in desktop mode), then try again.</source>
         <translation>Steam pole hostis %1 sisse logitud. Logige hostis Steami sisse (näiteks töölauarežiimis) ja proovige uuesti.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1469"/>
+        <location filename="../streaming/session.cpp" line="1490"/>
         <source>Nobody is signed in to Windows on %1.</source>
         <translation>Hostis %1 pole keegi Windowsi sisse logitud.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1471"/>
+        <location filename="../streaming/session.cpp" line="1492"/>
         <source>%1 is on the Windows sign-in or lock screen. Sign in on the host, then try again.</source>
         <translation>%1 on Windowsi sisselogimis- või lukustuskuval. Logige hostis sisse ja proovige uuesti.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1474"/>
+        <location filename="../streaming/session.cpp" line="1495"/>
         <source>SteamVR on %1 did not start in time. Try again.</source>
         <translation>SteamVR ei käivitunud hostis %1 õigel ajal. Proovige uuesti.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1480"/>
+        <location filename="../streaming/session.cpp" line="1505"/>
         <source>%1 could not start VR (error %2).</source>
         <translation>%1 ei saanud VR-i käivitada (viga %2).</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1506"/>
+        <location filename="../streaming/session.cpp" line="1531"/>
         <source>%1 doesn&apos;t offer VR streaming. It needs VipleStream Server 2.0 or later with PCVR enabled.</source>
         <translation>%1 ei paku VR-voogesitust. Selleks on vaja VipleStream Server 2.0 või uuemat, kus PCVR on lubatud.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1516"/>
-        <location filename="../streaming/session.cpp" line="5322"/>
+        <location filename="../streaming/session.cpp" line="1541"/>
+        <location filename="../streaming/session.cpp" line="5347"/>
         <source>%1 is only reachable through the relay. VR streaming needs a direct connection.</source>
         <translation>%1 on kättesaadav ainult relee kaudu. VR-voogesitus vajab otseühendust.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2215"/>
+        <location filename="../streaming/session.cpp" line="2240"/>
         <source>Failed to initialize video subsystem: %1</source>
         <translation>Videoalamsüsteemi lähtestamine ebaõnnestus: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2336"/>
+        <location filename="../streaming/session.cpp" line="2361"/>
         <source>Failed to create window for hardware decode test: %1</source>
         <translation>Riistvaralise dekodeerimise testi akna loomine ebaõnnestus: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2504"/>
+        <location filename="../streaming/session.cpp" line="2529"/>
         <source>Invalid stream frame rate (%1 FPS).</source>
         <translation>Vale voogesituse kaadrisagedus (%1 FPS).</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2962"/>
+        <location filename="../streaming/session.cpp" line="2987"/>
         <source>Failed to initialize video decoder.</source>
         <translation>Videodekooderi lähtestamine ebaõnnestus.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2602"/>
+        <location filename="../streaming/session.cpp" line="2627"/>
         <source>Failed to generate input encryption key.</source>
         <translation>Sisendi krüpteerimisvõtme loomine ebaõnnestus.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1236"/>
+        <location filename="../streaming/session.cpp" line="1195"/>
+        <source>the two graphics cards use different memory addresses</source>
+        <translation>kaks graafikakaarti kasutavad erinevaid mäluaadresse</translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="1198"/>
+        <source>test injection</source>
+        <translation>testsüst</translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="1201"/>
+        <source>the game used a feature the second graphics card cannot mirror</source>
+        <translation>mäng kasutas funktsiooni, mida teine graafikakaart ei suuda peegeldada</translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="1204"/>
+        <source>One GPU per eye: turned off (%1)</source>
+        <translation>Üks GPU silma kohta: välja lülitatud (%1)</translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="1257"/>
         <source>The game crashed on %1, so the stream ended. This came from the game itself, not from the connection.</source>
         <translation>Mäng jooksis hostis %1 kokku, seega voogesitus lõppes. Põhjus oli mängus endas, mitte ühenduses.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1292"/>
+        <location filename="../streaming/session.cpp" line="1313"/>
         <source>auto: kept from the previous session</source>
         <translation>auto: jäeti eelmisest seansist</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1294"/>
+        <location filename="../streaming/session.cpp" line="1315"/>
         <source>auto: the host measured dropped frames</source>
         <translation>auto: host mõõtis kadunud kaadreid</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1296"/>
+        <location filename="../streaming/session.cpp" line="1317"/>
         <source>auto: the host had headroom again</source>
         <translation>auto: hostil on jälle varu</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1298"/>
+        <location filename="../streaming/session.cpp" line="1319"/>
         <source>auto: already at the minimum</source>
         <translation>auto: on juba miinimumil</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1300"/>
+        <location filename="../streaming/session.cpp" line="1321"/>
         <source>auto: limited by the configured maximum</source>
         <translation>auto: piirab seadistatud maksimum</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1302"/>
+        <location filename="../streaming/session.cpp" line="1323"/>
         <source>auto: the higher scale did not hold</source>
         <translation>auto: kõrgem skaala ei püsinud</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1304"/>
+        <location filename="../streaming/session.cpp" line="1325"/>
         <source>fixed by the host setting</source>
         <translation>määratud hosti seadistusega</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1313"/>
+        <location filename="../streaming/session.cpp" line="1334"/>
         <source>Render scale: %1% now, %2% next time (%3)</source>
         <translation>Renderdusskaala: praegu %1%, järgmisel korral %2% (%3)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1315"/>
+        <location filename="../streaming/session.cpp" line="1336"/>
         <source>Render scale: %1% (%2)</source>
         <translation>Renderdusskaala: %1% (%2)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1477"/>
+        <location filename="../streaming/session.cpp" line="1498"/>
         <source>Steam on %1 is waiting for you to respond to a dialog on the host (for example a license agreement). Respond to it on the host, then try again.</source>
         <translation>Steam hostis %1 ootab, et vastaksid hosti dialoogile (näiteks litsentsileping). Vasta hostis ja proovi uuesti.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2901"/>
+        <location filename="../streaming/session.cpp" line="1502"/>
+        <source>One GPU per eye failed on the second graphics card on %1, so this session ended. Next time this game will use one graphics card.</source>
+        <translation>Üks GPU silma kohta ebaõnnestus %1 teisel graafikakaardil, seega see seanss lõppes. Järgmisel korral kasutab see mäng ühte graafikakaarti.</translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="2926"/>
         <source>This device has no 8-bit AV1, HEVC, or H.264 video decoder for VR streaming.</source>
         <translation>Sellel seadmel pole VR-voogesituseks 8-bitist AV1, HEVC ega H.264 videodekoodrit.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3020"/>
+        <location filename="../streaming/session.cpp" line="3045"/>
         <source>Your host software or GPU doesn&apos;t support encoding PyroWave.</source>
         <translation>Teie hosti tarkvara või GPU ei toeta PyroWave kodeerimist.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3031"/>
+        <location filename="../streaming/session.cpp" line="3056"/>
         <source>Your client GPU doesn&apos;t support PyroWave Vulkan 1.3 decoding. Falling back to HEVC/H.264.</source>
         <translation>Sinu kliendi GPU ei toeta PyroWave&apos;i dekodeerimist Vulkan 1.3 abil. Kasutatakse HEVC/H.264.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3045"/>
+        <location filename="../streaming/session.cpp" line="3070"/>
         <source>PyroWave needs a much higher bitrate than other codecs and is meant for a wired LAN. At %1 Mbps the picture will be blurry: raise the bitrate to at least %2 Mbps, or set the video codec to Automatic.</source>
         <translation>PyroWave vajab teistest koodekitest palju suuremat bitikiirust ja on mõeldud juhtmega kohtvõrgu jaoks. Kiirusel %1 Mbps jääb pilt häguseks: tõstke bitikiirus vähemalt %2 Mbps-ni või seadke videokoodek väärtusele Automaatne.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3157"/>
+        <location filename="../streaming/session.cpp" line="3182"/>
         <source>Your host PC and client PC don&apos;t support the same video codecs. This may cause poor streaming performance.</source>
         <translation>Teie host-PC ja klient-PC ei toeta samu videokoodekeid. See võib põhjustada kehva voogesituse jõudlust.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3160"/>
+        <location filename="../streaming/session.cpp" line="3185"/>
         <source>Your client GPU doesn&apos;t support H.264 decoding. This may cause poor streaming performance.</source>
         <translation>Teie kliendi GPU ei toeta H.264 dekodeerimist. See võib põhjustada kehva voogesituse jõudlust.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3190"/>
+        <location filename="../streaming/session.cpp" line="3215"/>
         <source>This PC&apos;s GPU doesn&apos;t support PyroWave Main10 decoding for HDR streaming.</source>
         <translation>Selle PC GPU ei toeta HDR-voogesituse jaoks PyroWave Main10 dekodeerimist.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3208"/>
-        <location filename="../streaming/session.cpp" line="3226"/>
+        <location filename="../streaming/session.cpp" line="3233"/>
+        <location filename="../streaming/session.cpp" line="3251"/>
         <source>Using software decoding due to your selection to force HDR without GPU support. This may cause poor streaming performance.</source>
         <translation>Kasutatakse tarkvaralist dekodeerimist, sest valisite HDR-i sundimise ilma GPU toeta. See võib põhjustada kehva voogesituse jõudlust.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3220"/>
+        <location filename="../streaming/session.cpp" line="3245"/>
         <source>This PC&apos;s GPU doesn&apos;t support HEVC Main10 decoding for HDR streaming.</source>
         <translation>Selle PC GPU ei toeta HDR-voogesituse jaoks HEVC Main10 dekodeerimist.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3242"/>
+        <location filename="../streaming/session.cpp" line="3267"/>
         <source>Your host PC doesn&apos;t support YUV 4:4:4 streaming.</source>
         <translation>Teie host-PC ei toeta YUV 4:4:4 voogesitust.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3250"/>
+        <location filename="../streaming/session.cpp" line="3275"/>
         <source>Your host PC doesn&apos;t support YUV 4:4:4 streaming for selected video codec.</source>
         <translation>Teie host-PC ei toeta valitud videokoodekiga YUV 4:4:4 voogesitust.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3265"/>
+        <location filename="../streaming/session.cpp" line="3290"/>
         <source>Using software decoding due to your selection to force YUV 4:4:4 without GPU support. This may cause poor streaming performance.</source>
         <translation>Kasutatakse tarkvaralist dekodeerimist, sest valisite YUV 4:4:4 sundimise ilma GPU toeta. See võib põhjustada kehva voogesituse jõudlust.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3271"/>
+        <location filename="../streaming/session.cpp" line="3296"/>
         <source>This PC&apos;s GPU doesn&apos;t support YUV 4:4:4 decoding for selected video codec.</source>
         <translation>Selle PC GPU ei toeta valitud videokoodekiga YUV 4:4:4 dekodeerimist.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3280"/>
+        <location filename="../streaming/session.cpp" line="3305"/>
         <source>GeForce Experience 3.0 or higher is required for 4K streaming.</source>
         <translation>4K-voogesituseks on vaja GeForce Experience 3.0 või uuemat.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3298"/>
+        <location filename="../streaming/session.cpp" line="3323"/>
         <source>Your selected surround sound setting is not supported by the current audio device.</source>
         <translation>Praegune heliseade ei toeta valitud ruumilise heli seadet.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3304"/>
+        <location filename="../streaming/session.cpp" line="3329"/>
         <source>Failed to open audio device. Audio will be unavailable during this session.</source>
         <translation>Heliseadme avamine ebaõnnestus. Heli pole selle seansi ajal saadaval.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3313"/>
+        <location filename="../streaming/session.cpp" line="3338"/>
         <source>A HID device is not responding (%1). Gamepad input and Steam Controller passthrough are disabled for this session. Unplug and replug the device, then start the stream again.</source>
         <translation>HID-seade ei vasta (%1). Mängupuldi sisend ja Steam Controlleri edastus on selle seansi jaoks keelatud. Ühendage seade lahti ja uuesti ning käivitage voogesitus uuesti.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3317"/>
+        <location filename="../streaming/session.cpp" line="3342"/>
         <source>An attached gamepad has no mapping and won&apos;t be usable. Visit the Moonlight help to resolve this.</source>
         <translation>Ühendatud mängupuldil pole kaardistust ja seda ei saa kasutada. Selle lahendamiseks vaadake Moonlighti abi.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3335"/>
+        <location filename="../streaming/session.cpp" line="3360"/>
         <source>Your host PC&apos;s GPU doesn&apos;t support streaming video resolutions over 4K.</source>
         <translation>Teie host-PC GPU ei toeta üle 4K videoeraldusvõimega voogesitust.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3353"/>
+        <location filename="../streaming/session.cpp" line="3378"/>
         <source>Your selection to force hardware decoding cannot be satisfied due to missing hardware decoding support on this PC&apos;s GPU.</source>
         <translation>Teie valikut sundida riistvaralist dekodeerimist ei saa täita, sest selle PC GPU-l puudub riistvaralise dekodeerimise tugi.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3356"/>
+        <location filename="../streaming/session.cpp" line="3381"/>
         <source>Your codec selection and force hardware decoding setting are not compatible. This PC&apos;s GPU lacks support for decoding your chosen codec.</source>
         <translation>Teie koodekivalik ja riistvaralise dekodeerimise sundimise seade ei ühildu. Selle PC GPU ei toeta valitud koodeki dekodeerimist.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4576"/>
+        <location filename="../streaming/session.cpp" line="4601"/>
         <source>The XR runtime %1 after the VR session started, so the stream was ended.</source>
         <translation>XR-käituskeskkond %1 pärast VR-seansi algust, seega voogesitus lõpetati.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4577"/>
+        <location filename="../streaming/session.cpp" line="4602"/>
         <source>exited</source>
         <translation>sulgus</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4577"/>
+        <location filename="../streaming/session.cpp" line="4602"/>
         <source>stopped responding or was lost</source>
         <translation>lakkas vastamast või kadus</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4820"/>
+        <location filename="../streaming/session.cpp" line="4845"/>
         <source>Screen size: %1% (largest)</source>
         <translation>Ekraani suurus: %1% (suurim)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4821"/>
+        <location filename="../streaming/session.cpp" line="4846"/>
         <source>Screen size: %1% (smallest)</source>
         <translation>Ekraani suurus: %1% (väikseim)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4822"/>
+        <location filename="../streaming/session.cpp" line="4847"/>
         <source>Screen size: %1%</source>
         <translation>Ekraani suurus: %1%</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5037"/>
+        <location filename="../streaming/session.cpp" line="5062"/>
         <source>Could not start VR on this headset (%1). Make sure SteamVR is running, then try again.</source>
         <translation>VR-i ei saanud selles peakomplektis käivitada (%1). Veenduge, et SteamVR töötab, ja proovige uuesti.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5046"/>
+        <location filename="../streaming/session.cpp" line="5071"/>
         <source>The headset&apos;s VR runtime did not respond in time. Make sure SteamVR is running, then try again.</source>
         <translation>Peakomplekti VR-käituskeskkond ei vastanud õigel ajal. Veenduge, et SteamVR töötab, ja proovige uuesti.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5327"/>
+        <location filename="../streaming/session.cpp" line="5352"/>
         <source>Failed to launch via relay proxy</source>
         <translation>Käivitamine relee puhverserveri kaudu ebaõnnestus</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5659"/>
+        <location filename="../streaming/session.cpp" line="5684"/>
         <source>%1 did not start a VR session. Make sure PCVR is enabled on the host, then try again.</source>
         <translation>%1 ei alustanud VR-seanssi. Veenduge, et hostis on PCVR lubatud, ja proovige uuesti.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5671"/>
-        <location filename="../streaming/session.cpp" line="5678"/>
+        <location filename="../streaming/session.cpp" line="5696"/>
+        <location filename="../streaming/session.cpp" line="5703"/>
         <source>Connection to host failed</source>
         <translation>Ühendus hostiga ebaõnnestus</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="7263"/>
+        <location filename="../streaming/session.cpp" line="7288"/>
         <source>When you have answered Steam&apos;s dialog, VR comes back automatically. To cancel, end this stream.</source>
         <translation>Kui oled Steami dialoogile vastanud, naased automaatselt VR-i. Tühistamiseks lõpeta see voog.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="7435"/>
+        <location filename="../streaming/session.cpp" line="7460"/>
         <source>Steering wheel: off (left stick steers)</source>
         <translation>Rool: väljas (vasak kang juhib)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="7436"/>
+        <location filename="../streaming/session.cpp" line="7461"/>
         <source>Steering wheel: on - turn both controllers like a wheel</source>
         <translation>Rool: sees - pöörake mõlemat kontrollerit nagu rooli</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="7437"/>
+        <location filename="../streaming/session.cpp" line="7462"/>
         <source>Steering wheel: on (works in Xbox controller mode)</source>
         <translation>Rool: sees (töötab režiimis: Xboxi kontrolleri režiim)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="7457"/>
+        <location filename="../streaming/session.cpp" line="7482"/>
         <source>Xbox controller mode: on (hold both menu buttons to switch back)</source>
         <translation>Xboxi kontrolleri režiim: sees (tagasi lülitamiseks hoidke all mõlemat menüünuppu)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="7458"/>
+        <location filename="../streaming/session.cpp" line="7483"/>
         <source>Xbox controller mode: off (laser pointer)</source>
         <translation>Xboxi kontrolleri režiim: väljas (laserosuti)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="7709"/>
+        <location filename="../streaming/session.cpp" line="7734"/>
         <source>Unable to initialize video decoder. Please check your streaming settings and try again.</source>
         <translation>Videodekoodrit ei õnnestunud lähtestada. Kontrollige voogesituse seadeid ja proovige uuesti.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="7608"/>
-        <location filename="../streaming/session.cpp" line="7704"/>
+        <location filename="../streaming/session.cpp" line="7633"/>
+        <location filename="../streaming/session.cpp" line="7729"/>
         <source>The hardware video decoder could not allocate memory. Restart this device and try again.</source>
         <translation>Riistvaraline videodekooder ei saanud mälu eraldada. Taaskäivitage see seade ja proovige uuesti.</translation>
     </message>

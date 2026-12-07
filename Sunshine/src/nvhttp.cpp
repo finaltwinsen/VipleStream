@@ -67,6 +67,7 @@
 #include "vr/vr_av1_policy.h"
 #include "vr/vr_dualgpu_decision.h"  // §VR-DUALGPU
 #include "vr/vr_dualgpu_profiles.h"  // §VR-DUALGPU：白名單
+#include "vr/vr_dualgpu_state.h"  // §VR-DUALGPU B5：失敗紀錄
 #include "vr/vr_fovea_profile.h"  // §VR-FOVEA-INSET
 #include "vr/vr_kind.h"  // §VR-UNIFY
 #include "vr/vr_link_bind.h"  // §ML-LINUX：平面多連線的宣告與接受
@@ -2176,6 +2177,11 @@ namespace nvhttp {
       di.try_unlisted = config::vr.dual_gpu_try_unlisted;
       di.steam_appid = steam_appid;
       di.listed = ::vr::dualgpu::find(steam_appid) != nullptr;
+      // §VR-DUALGPU B5：這款遊戲之前一卡一眼出錯過＝這一場單卡（網頁 VR 分頁可清除）
+      if (::vr::dualgpu::failure_t f; ::vr::dualgpu::find_failure(platf::appdata() / ::vr::dualgpu::kStateFile, steam_appid, &f)) {
+        di.failed_before = true;
+        di.failed_reason = f.reason + (f.server_version.empty() ? std::string() : ", server " + f.server_version);
+      }
 #if defined(__linux__)
       di.linux_host = true;
       if (di.client_dual && di.pcvr && di.hevc && !di.dev_switch && di.auto_enabled) {

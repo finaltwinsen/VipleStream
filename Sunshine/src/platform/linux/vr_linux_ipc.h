@@ -56,6 +56,22 @@ namespace platf::linux_vr {
   /// *last_pid 放最後一個的 pid（可為 nullptr）
   uint64_t ipc_runtime_hellos(uint32_t *last_pid = nullptr);
 
+  /// §VR-DUALGPU B5：這一場的遊戲裡的 layer 回報「中途停分眼」
+  struct layer_degraded_t {
+    uint32_t pid = 0;
+    uint32_t reason = 0;  ///< viple_vr_ipc::DegradeReason
+    std::string detail;
+  };
+
+  /// 這一次 arm 以來收到幾則屬於這一場遊戲的 DualDegraded（沒有 arm＝0）；*last 放最後一則（可為 nullptr）
+  uint64_t ipc_layer_degraded(layer_degraded_t *last = nullptr);
+
+  /// §VR-DUALGPU B5：雙卡擷取的每一眼最近一次收到幀的時刻（擷取端呼叫；eye 0／1）。給「第二條擷取連線 2 秒沒有幀」的後備判斷
+  void note_capture_frame(int eye);
+  /// 多久沒收到這一眼的幀（毫秒）；reset 之後還沒收到過回 -1
+  int64_t capture_frame_age_ms(int eye);
+  void reset_capture_frames();
+
   class ControlServer {
   public:
     struct Options {
@@ -75,6 +91,9 @@ namespace platf::linux_vr {
       /// role=Runtime 的 Hello（appid 對得上這一場，或任一邊是 0）已回覆幾次；編排器靠它判斷遊戲接上了沒
       uint64_t runtime_hellos = 0;
       uint32_t last_runtime_pid = 0;
+      /// §VR-DUALGPU B5：這一場遊戲的 layer 送來的 DualDegraded 則數與最後一則
+      uint64_t layer_degraded = 0;
+      layer_degraded_t last_degraded;
     };
 
     ControlServer();

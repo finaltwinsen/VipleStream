@@ -996,6 +996,7 @@ namespace stream {
       net::peer_t statePeer = nullptr;  // STATE 已送給這個 peer（§Q-ENET-RECONNECT 換 peer 後重送）
       uint64_t stateSeq = UINT64_MAX;  // M1b V5：pcvr 最近一次送出的編排器快照 seq
       uint64_t rscaleSeq = UINT64_MAX;  // §VR-RSCALE-AUTO：最近一次送出的算圖比例快照 seq（換 peer 也重送）
+      uint32_t dualNoticeSeq = UINT32_MAX;  // §VR-DUALGPU B5：看過的一卡一眼通知 seq（UINT32_MAX＝還沒看過；第一次只記下、不送舊的）
       std::chrono::steady_clock::time_point lastRscalePersist {};  // §VR-RSCALE-AUTO：上一次寫檔的時間
       std::chrono::steady_clock::time_point lastStats {};  // 上次排 STATS 的時間（1 Hz）
       std::chrono::steady_clock::time_point lastLog {};  // 上次印 10 秒統計的時間
@@ -3694,6 +3695,15 @@ namespace stream {
         vr_state.queue_state(snap.stream_state, snap.progress, snap.code);
         BOOST_LOG(info) << "[VIPLE-VR-SESSION] STATE state=" << (int) snap.stream_state << " progress=" << (int) snap.progress << " code=" << snap.code
                         << " orch=" << ::vr::orchestrator::state_name(snap.state) << " (session=" << ::vr::log_guid(vr_state.negotiated().guid) << ')';
+      }
+      // §VR-DUALGPU B5：一卡一眼中途停了（畫面不斷，第一張卡改畫兩眼）→ 頭盔顯示原因
+      const auto dn = ::vr::orchestrator::dual_notice();
+      if (ctl.dualNoticeSeq == UINT32_MAX) {
+        ctl.dualNoticeSeq = dn.seq;
+      } else if (dn.seq != ctl.dualNoticeSeq) {
+        ctl.dualNoticeSeq = dn.seq;
+        vr_state.queue_notice(VIPLE_VR_NOTICE_DUAL_GPU_DEGRADED, dn.reason);
+        BOOST_LOG(info) << "[VIPLE-VR-DUAL] NOTICE dual-degraded reason=" << (int) dn.reason << " (session=" << ::vr::log_guid(vr_state.negotiated().guid) << ')';
       }
     }
 

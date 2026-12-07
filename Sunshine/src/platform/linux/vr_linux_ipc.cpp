@@ -11,6 +11,7 @@
 
 #include "src/platform/linux/vr_linux_log.h"
 
+#include <atomic>
 #include <chrono>
 #include <cstring>
 #include <mutex>
@@ -191,6 +192,8 @@ namespace platf::linux_vr {
       bool greeted = false;
       std::chrono::steady_clock::time_point deadline;
       pid_t pid = 0;
+      uint32_t role = 0;  ///< Hello.role（握手之後才有）
+      bool this_game = false;  ///< Hello 的 SteamAppId 對得上這一場（或任一邊是 0）
     };
 
     Options opt;
@@ -243,6 +246,32 @@ namespace platf::linux_vr {
       clients.push_back(c);
     }
 
+    // §VR-DUALGPU B5：layer 中途停分眼。只算這一場遊戲的 layer（別的程式不會拿到 dual，正常不會送）
+    void on_layer_report(const Client &c, const unsigned char *buf, size_t n) {
+      ipc::LayerReport r {};
+      const ipc::Decode d = ipc::decode_layer_report(buf, n, r);
+      if (d != ipc::Decode::Ok) {
+        BOOST_LOG(warning) << "[VIPLE-VR-IPC] bad layer report from pid=" << c.pid << ": " << ipc::decode_name(d) << " size=" << n;
+        return;
+      }
+      const std::string detail = ipc::field_str(r.detail, sizeof(r.detail));
+      if (c.role != (uint32_t) ipc::Role::Layer || !c.this_game) {
+        BOOST_LOG(info) << "[VIPLE-VR-IPC] pid=" << c.pid << " layer report state=" << r.state << " ignored (not this session's game layer)";
+        return;
+      }
+      if (r.state != (uint32_t) ipc::LayerState::DualDegraded) {
+        BOOST_LOG(info) << "[VIPLE-VR-IPC] pid=" << c.pid << " layer report state=" << r.state << " (" << detail << ")";
+        return;
+      }
+      BOOST_LOG(warning) << "[VIPLE-VR-DUAL] layer pid=" << r.pid << " stopped splitting the eyes mid-session: " << ipc::degrade_reason_name(r.reason)
+                         << " (" << detail << ") - the first GPU now renders both eyes";
+      std::lock_guard lk(mu);
+      ++st.layer_degraded;
+      st.last_degraded.pid = r.pid != 0 ? r.pid : (uint32_t) c.pid;
+      st.last_degraded.reason = r.reason;
+      st.last_degraded.detail = detail;
+    }
+
     // 回 false＝這條連線該收掉
     bool on_readable(Client &c) {
       alignas(8) unsigned char buf[512];
@@ -262,10 +291,13 @@ namespace platf::linux_vr {
         return false;
       }
       if (c.greeted) {
-        // 之後的訊息（layer 回報等）還沒有定義：記一次就忽略
         uint16_t type = 0;
         if ((size_t) n >= sizeof(ipc::Header)) {
           std::memcpy(&type, buf + offsetof(ipc::Header, type), sizeof(type));
+        }
+        if (type == (uint16_t) ipc::MsgType::LayerReport) {
+          on_layer_report(c, buf, (size_t) n);
+          return true;
         }
         BOOST_LOG(info) << "[VIPLE-VR-IPC] pid=" << c.pid << " sent message type=" << type << " (not handled in this version)";
         return true;
@@ -324,6 +356,8 @@ namespace platf::linux_vr {
         }
       }
       c.greeted = true;
+      c.role = hello.role;
+      c.this_game = session.steam_appid == 0 || hello.steam_appid == 0 || hello.steam_appid == session.steam_appid;
       {
         std::lock_guard lk(mu);
         ++st.sessions_sent;
@@ -514,7 +548,7 @@ namespace platf::linux_vr {
     delete g_server;
     g_server = nullptr;
     BOOST_LOG(info) << "[VIPLE-VR-IPC] disarmed sessions_sent=" << st.sessions_sent << " rejected_uid=" << st.rejected_uid << " version_mismatch=" << st.version_mismatch
-                    << " bad_hello=" << st.bad_hello << " runtime_hellos=" << st.runtime_hellos;
+                    << " bad_hello=" << st.bad_hello << " runtime_hellos=" << st.runtime_hellos << " layer_degraded=" << st.layer_degraded;
   }
 
   bool ipc_armed() {
@@ -535,6 +569,49 @@ namespace platf::linux_vr {
       *last_pid = st.last_runtime_pid;
     }
     return st.runtime_hellos;
+  }
+
+  uint64_t ipc_layer_degraded(layer_degraded_t *last) {
+    std::lock_guard lk(g_arm_mu);
+    if (!g_server) {
+      if (last) {
+        *last = {};
+      }
+      return 0;
+    }
+    const auto st = g_server->stats();
+    if (last) {
+      *last = st.last_degraded;
+    }
+    return st.layer_degraded;
+  }
+
+  // ── §VR-DUALGPU B5：每一眼最近一次收到擷取幀的時刻 ───────────────────────
+  namespace {
+    std::atomic<int64_t> g_eye_frame_ns[2] = {0, 0};
+
+    int64_t steady_ns() {
+      return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    }
+  }  // namespace
+
+  void note_capture_frame(int eye) {
+    if (eye == 0 || eye == 1) {
+      g_eye_frame_ns[eye].store(steady_ns(), std::memory_order_relaxed);
+    }
+  }
+
+  int64_t capture_frame_age_ms(int eye) {
+    if (eye != 0 && eye != 1) {
+      return -1;
+    }
+    const int64_t t = g_eye_frame_ns[eye].load(std::memory_order_relaxed);
+    return t == 0 ? -1 : (steady_ns() - t) / 1000000;
+  }
+
+  void reset_capture_frames() {
+    g_eye_frame_ns[0].store(0);
+    g_eye_frame_ns[1].store(0);
   }
 
 }  // namespace platf::linux_vr

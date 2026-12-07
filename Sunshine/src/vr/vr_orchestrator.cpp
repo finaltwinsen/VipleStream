@@ -43,7 +43,9 @@
   #include "src/platform/linux/vr_linux_guard.h"
   #include "src/platform/linux/vr_linux_ipc.h"
   #include "src/platform/linux/vr_linux_steam.h"  // §VR-HOST-ACTION：Steam 的 console_log 在哪
+  #include "src/platform/linux/vr_gpu_probe.h"  // §VR-DUALGPU B5：Xid 事件
   #include "vr_dualgpu_profiles.h"
+  #include "vr_dualgpu_state.h"  // §VR-DUALGPU B5：失敗紀錄
 #endif
 #if VIPLE_VR_BRIDGE_HAS_ABI
   #include "vr_ipc_abi.h"
@@ -138,6 +140,8 @@ namespace vr::orchestrator {
     std::atomic<uint64_t> g_seq {0};
     /// §VR-GAME-CRASH：這一場結束時 IDLE 要帶的 code（0＝沒有）。note_game_crashed() 設、start() 清
     std::atomic<uint16_t> g_end_code {0};
+    /// §VR-DUALGPU B5：一卡一眼中途停了的通知（seq<<8 | reason），stream.cpp 輪詢
+    std::atomic<uint32_t> g_dual_notice {0};
     std::atomic<int64_t> g_error_until_ms {0};
     steady::time_point g_state_since = steady::now();
     /// §REVIEW-1103（B041-1）：編排執行緒取到新 job 時設 true，idle_quit_steamvr 看到就把等待計時歸零。
@@ -995,6 +999,14 @@ namespace vr::orchestrator {
           // 「不在清單也試用」：協商已經成立（vr_dualgpu_decision.h），用保守設定
           ipc.layer_profile = ::vr::dualgpu::trial_profile();
         }
+        // §VR-DUALGPU B5 開發用：layer 端的故障注入（中途停分眼／停送擷取幀）
+        const ::vr::dualgpu::dev_fault_t fault = ::vr::dualgpu::parse_dev_fault(config::vr.dual_gpu_dev_fault);
+        if (!ipc.layer_profile.empty()) {
+          if (const std::string line = ::vr::dualgpu::dev_fault_layer_line(fault); !line.empty()) {
+            ipc.layer_profile += line;
+            BOOST_LOG(warning) << "[VIPLE-VR-DUAL] development fault injection for the layer: " << config::vr.dual_gpu_dev_fault;
+          }
+        }
         BOOST_LOG(info) << "[VIPLE-VR-DUAL] layer profile for appid=" << ipc.steam_appid << ": "
                         << (prof                       ? std::string(prof->name) + " (verified " + prof->verified + ")" :
                             !ipc.layer_profile.empty() ? std::string("not on the list - trying with conservative settings") :
@@ -1167,10 +1179,60 @@ namespace vr::orchestrator {
       bool game_gone = false;
       int empty_scans = 0;
       auto last_scan = steady::now();
+      // §VR-DUALGPU B5：一卡一眼場次的退路。layer 中途停分眼（畫面不斷）只記失敗紀錄並通知頭盔；第二張卡出錯（Xid、
+      // 第二條擷取連線 2 秒沒有幀）記失敗紀錄、結束這一場，並用 STATE 告訴頭盔原因。不自動以單卡重開（使用者 12-06 決定）
+      const bool dual = launch && job.neg.dual_eye;
+      const auto active_t0 = steady::now();
+      const ::vr::dualgpu::dev_fault_t fault = ::vr::dualgpu::parse_dev_fault(config::vr.dual_gpu_dev_fault);
+      const std::filesystem::path state_path = platf::appdata() / ::vr::dualgpu::kStateFile;
+#ifdef PROJECT_VERSION
+      const std::string server_version = PROJECT_VERSION;
+#else
+      const std::string server_version;
+#endif
+      auto record = [&](const std::string &reason) {
+        std::string err;
+        const int64_t now_s = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+        const bool ok = ::vr::dualgpu::store_failure(state_path, appid, reason, server_version, now_s, &err);
+        BOOST_LOG(warning) << "[VIPLE-VR-DUAL] failure recorded for appid=" << appid << ": " << reason
+                           << (ok ? " - the next session of this game uses one GPU" : " (could not save " + state_path.string() + ": " + err + ")");
+      };
+      lvr::xid_watch_t xid_watch;
+      uint64_t degraded_seen = 0;
+      std::string gpu_failure;
+      if (dual) {
+        lvr::reset_capture_frames();  // 上一場留下的時刻不算
+        std::string why;
+        const bool watching = xid_watch.start(2, &why);
+        BOOST_LOG(info) << "[VIPLE-VR-DUAL] Xid watch " << (watching ? "on: " : "off: ") << why
+                        << (watching ? "" : " - relying on the capture stall check only");
+        if (fault.kind == ::vr::dualgpu::dev_fault_t::kind_e::gpu) {
+          BOOST_LOG(warning) << "[VIPLE-VR-DUAL] development fault injection: simulated Xid on the second GPU after " << fault.after_s << " s";
+        }
+      }
       while (!stop_requested()) {
         {
           std::unique_lock lk(g_mtx);
           g_cv.wait_for(lk, 200ms);
+        }
+        if (dual) {
+          lvr::layer_degraded_t ld;
+          if (const uint64_t n = lvr::ipc_layer_degraded(&ld); n > degraded_seen) {
+            degraded_seen = n;
+            record(std::string("layer stopped splitting the eyes: ") + viple_vr_ipc::degrade_reason_name(ld.reason) + (ld.detail.empty() ? "" : " (" + ld.detail + ")"));
+            const uint32_t seq = (g_dual_notice.load() >> 8) + 1;
+            g_dual_notice.store((seq << 8) | (ld.reason & 0xffu));
+          }
+          lvr::xid_event_t xe;
+          while (gpu_failure.empty() && xid_watch.poll(&xe)) {
+            gpu_failure = "Xid " + std::to_string(xe.xid) + " on GPU " + std::to_string((int) xe.gpu_index);
+          }
+          if (gpu_failure.empty() && fault.kind == ::vr::dualgpu::dev_fault_t::kind_e::gpu && steady::now() - active_t0 >= std::chrono::seconds(fault.after_s)) {
+            gpu_failure = "simulated Xid on GPU 1 (development fault injection)";
+          }
+        }
+        if (!gpu_failure.empty()) {
+          break;
         }
         if (!launch || steady::now() - last_scan < 1s) {
           continue;
@@ -1178,10 +1240,23 @@ namespace vr::orchestrator {
         last_scan = steady::now();
         if (!lvr::find_game_processes(appid).empty()) {
           empty_scans = 0;
+          // 後備訊號：遊戲活著，第二條擷取連線收到過幀、卻已經 2 秒沒有新的（Xid 事件收不到時也抓得到第二張卡卡住）
+          const int64_t age = dual ? lvr::capture_frame_age_ms(1) : -1;
+          if (dual && ::vr::dualgpu::capture_stalled(true, age)) {
+            gpu_failure = "the second capture connection had no frames for " + std::to_string(age) + " ms while the game was running";
+            break;
+          }
         } else if (++empty_scans >= 3) {
           game_gone = true;
           break;
         }
+      }
+      xid_watch.stop();
+      if (!gpu_failure.empty()) {
+        BOOST_LOG(error) << "[VIPLE-VR-DUAL] one GPU per eye failed on the second GPU: " << gpu_failure << " - ending this session";
+        record("second GPU failed: " + gpu_failure);
+        finish("second GPU failed");
+        return fail(VIPLE_VR_STATE_CODE_DUAL_GPU_FAILED, "one GPU per eye failed on the second GPU: " + gpu_failure);
       }
       if (game_gone) {
         BOOST_LOG(info) << "[VIPLE-VR-ORCH] step=game-exited result=ok reason=no processes of appid=" << appid << " left - ending the session";
@@ -2566,6 +2641,11 @@ namespace vr::orchestrator {
                        << ") - telling the client why the stream is ending";
     // 現在就送一次：收串流的那一刻（stop() → STOPPING）內容相同、不會重送，client 多一個控制迴圈的時間先收到
     publish(VIPLE_VR_STATE_IDLE, 0, VIPLE_VR_STATE_CODE_GAME_CRASHED);
+  }
+
+  dual_notice_t dual_notice() {
+    const uint32_t v = g_dual_notice.load();
+    return {v >> 8, static_cast<uint8_t>(v & 0xff)};
   }
 
   bool active() {

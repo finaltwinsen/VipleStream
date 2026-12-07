@@ -698,3 +698,96 @@ TEST(IpcProto, WineHelperNames) {
   EXPECT_FALSE(ipc::is_wine_helper_comm(nullptr));
   EXPECT_FALSE(ipc::self_comm().empty());
 }
+
+// ── §VR-DUALGPU B5：layer 中途停分眼的回報 ──────────────────────────────
+
+TEST(IpcProto, LayerReportRoundTrip) {
+  EXPECT_EQ(sizeof(ipc::LayerReport), 128u);
+  const ipc::LayerReport m = ipc::make_layer_report(ipc::LayerState::DualDegraded, ipc::DegradeReason::AddressDiffers, 42, "vkGetBufferDeviceAddress");
+  ipc::LayerReport out {};
+  ASSERT_EQ(ipc::decode_layer_report(&m, sizeof m, out), ipc::Decode::Ok);
+  EXPECT_EQ(out.state, (uint32_t) ipc::LayerState::DualDegraded);
+  EXPECT_EQ(out.reason, (uint32_t) ipc::DegradeReason::AddressDiffers);
+  EXPECT_EQ(out.pid, 42u);
+  EXPECT_EQ(ipc::field_str(out.detail, sizeof out.detail), "vkGetBufferDeviceAddress");
+  EXPECT_EQ(ipc::decode_layer_report(&m, sizeof m - 1, out), ipc::Decode::BadSize);
+  // 很長的說明截在欄位裡，不越界
+  const std::string longer(300, 'x');
+  const ipc::LayerReport l = ipc::make_layer_report(ipc::LayerState::DualDegraded, ipc::DegradeReason::Unsupported, 1, longer.c_str());
+  EXPECT_EQ(ipc::field_str(l.detail, sizeof l.detail).size(), sizeof l.detail - 1);
+  EXPECT_STREQ(ipc::degrade_reason_name((uint32_t) ipc::DegradeReason::DevInjected), "development fault injection");
+  EXPECT_STREQ(ipc::degrade_reason_name(999), "unknown");
+}
+
+TEST(IpcHandshake, LayerReportsDegradedOnlyForThisGame) {
+  Regions regions;
+  const std::string name = unique_name("degraded");
+  ipc_session_t s = sample_session();
+  s.steam_appid = 488310;
+  s.layer_profile = vr::dualgpu::layer_profile(488310);
+  ControlServer server;
+  ASSERT_TRUE(server.start(options_for(name, regions), s, 4)) << server.last_error();
+
+  auto wait_for = [&](auto pred) {
+    for (int i = 0; i < 200 && !pred(); i++) std::this_thread::sleep_for(10ms);
+  };
+  auto greet = [&](ipc::Role role, uint32_t appid) {
+    const int fd = ipc::connect_abstract(name, getuid());
+    EXPECT_GE(fd, 0);
+    ipc::HandshakeResult r = ipc::handshake(fd, ipc::make_hello(role, 7, appid, ""));
+    EXPECT_TRUE(r.ok) << r.error;
+    for (int f : r.region_fd) {
+      if (f >= 0) close(f);
+    }
+    return fd;
+  };
+  const ipc::LayerReport m = ipc::make_layer_report(ipc::LayerState::DualDegraded, ipc::DegradeReason::Unsupported, 77, "vkMapMemory2");
+
+  // 別款遊戲的 layer、runtime：不算
+  const int other = greet(ipc::Role::Layer, 999);
+  ASSERT_TRUE(ipc::send_msg(other, &m, sizeof m, nullptr, 0));
+  const int rt = greet(ipc::Role::Runtime, 488310);
+  ASSERT_TRUE(ipc::send_msg(rt, &m, sizeof m, nullptr, 0));
+  std::this_thread::sleep_for(100ms);
+  EXPECT_EQ(server.stats().layer_degraded, 0u);
+
+  // 這一場遊戲的 layer：算，連線照樣開著
+  const int fd = greet(ipc::Role::Layer, 488310);
+  ASSERT_TRUE(ipc::send_msg(fd, &m, sizeof m, nullptr, 0));
+  wait_for([&] {
+    return server.stats().layer_degraded >= 1;
+  });
+  const auto st = server.stats();
+  EXPECT_EQ(st.layer_degraded, 1u);
+  EXPECT_EQ(st.last_degraded.pid, 77u);
+  EXPECT_EQ(st.last_degraded.reason, (uint32_t) ipc::DegradeReason::Unsupported);
+  EXPECT_EQ(st.last_degraded.detail, "vkMapMemory2");
+  // 長度不對的回報只記 log，不斷線、不算數
+  ipc::LayerReport bad = m;
+  bad.h.size = 8;
+  ASSERT_TRUE(ipc::send_msg(fd, &bad, sizeof bad, nullptr, 0));
+  ASSERT_TRUE(ipc::send_msg(fd, &m, sizeof m, nullptr, 0));
+  wait_for([&] {
+    return server.stats().layer_degraded >= 2;
+  });
+  EXPECT_EQ(server.stats().layer_degraded, 2u);
+  close(fd);
+  close(other);
+  close(rt);
+  server.stop();
+}
+
+TEST(IpcCaptureClock, EyeFrameAge) {
+  reset_capture_frames();
+  EXPECT_EQ(capture_frame_age_ms(0), -1);
+  EXPECT_EQ(capture_frame_age_ms(1), -1);
+  EXPECT_EQ(capture_frame_age_ms(2), -1);
+  note_capture_frame(1);
+  const int64_t a = capture_frame_age_ms(1);
+  EXPECT_GE(a, 0);
+  EXPECT_LT(a, 1000);
+  EXPECT_EQ(capture_frame_age_ms(0), -1);
+  note_capture_frame(5);  // 越界：忽略
+  reset_capture_frames();
+  EXPECT_EQ(capture_frame_age_ms(1), -1);
+}

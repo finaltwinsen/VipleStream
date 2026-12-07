@@ -811,6 +811,8 @@ namespace {
     std::string engine;       // 建這個 instance 的程式自報的引擎名稱（DXVK、vkd3d…）
     bool split_off = false;   // 碰到鏡像不了的功能：這個裝置停用分眼，之後全部只走 A
     std::string split_off_why;
+    // §VR-DUALGPU B5：停分眼之後右眼的擷取環也搬到第一張卡（兩條 VXR1 連線都從第一張卡送，畫面不斷）
+    bool cap_eye1_on_a = false;
     VkInstance instance = VK_NULL_HANDLE;
     PFN_vkGetInstanceProcAddr next_gipa = nullptr;
     PFN_vkGetDeviceProcAddr next_gdpa = nullptr;
@@ -1015,6 +1017,9 @@ namespace {
 #define g (*t_dev)
 #include "viple_layer_reg.inc"
   thread_local bool t_creating_b = false;
+
+  // 擷取環的第 e 眼在不在第二張卡上：平常右眼（e＝1）在第二張卡；§VR-DUALGPU B5 停分眼之後兩眼都在第一張卡
+  inline bool cap_on_b(int e) { return e == 1 && !g.cap_eye1_on_a; }
 
   // 第 1b 階段（viple_layer_s1b.inc，檔尾才引入）的前置宣告
   bool s1b_map(VkDevice dev, VkDeviceMemory h, VkDeviceSize off, VkDeviceSize sz, VkMemoryMapFlags fl, void **pp, VkResult *res);
@@ -1786,8 +1791,9 @@ namespace {
 
   bool send_init_x2() {
     for (int e = 0; e < 2; e++) {
-      Disp &d = e == 0 ? g.A : g.B;
-      VkDevice dev = e == 0 ? devA() : g.dev_b;
+      const bool on_b = cap_on_b(e);  // §VR-DUALGPU B5：停分眼之後右眼也在第一張卡
+      Disp &d = on_b ? g.B : g.A;
+      VkDevice dev = on_b ? g.dev_b : devA();
       viple_xr::InitMsg msg {};
       msg.magic = viple_xr::kProtoMagic;
       msg.epoch = g.cap_epoch;
@@ -1798,7 +1804,7 @@ namespace {
       msg.pid = (uint32_t) getpid();
       // vr_linux_capture.h 的 pack_reserved(1, PresentLayer, SeparateEyes, right_eye)：version 1、source 1、layout 1、bit16 眼別
       msg.reserved = 1u | (1u << 8) | (1u << 12) | (e == 1 ? (1u << 16) : 0u);
-      memcpy(msg.device_uuid, e == 0 ? g.uuid_a : g.uuid_b, 16);
+      memcpy(msg.device_uuid, on_b ? g.uuid_b : g.uuid_a, 16);
       int fds[3];
       for (int s = 0; s < 3; s++) {
         msg.alloc_size[s] = g.cap_size[e][s];
@@ -1967,7 +1973,7 @@ namespace {
   void update_sets_b(uint32_t nw, const VkWriteDescriptorSet *writes, uint32_t nc, const VkCopyDescriptorSet *copies);
   VkDescriptorSetLayout make_dsl_b(const VkDescriptorSetLayoutCreateInfo *ci);
   PFN_vkVoidFunction find_dx_hook(const char *name);
-  void split_disable(const char *why);
+  void split_disable(const char *why, uint32_t reason = (uint32_t) viple_vr_ipc::DegradeReason::Unsupported);
   VKAPI_ATTR VkResult VKAPI_CALL QueueSubmit2(VkQueue queue, uint32_t n, const VkSubmitInfo2 *si, VkFence fence);
   void gen_destroy_b(VkDevice db);
   void s1b_copy_mem(Mem &m);

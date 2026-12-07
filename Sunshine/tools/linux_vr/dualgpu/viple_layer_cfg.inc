@@ -96,7 +96,25 @@ std::atomic<uint32_t> g_dual_state {(uint32_t) viple_vr_ipc::LayerState::Unknown
 
 void set_dual_state(viple_vr_ipc::LayerState s, const char *why) {
   const uint32_t prev = g_dual_state.exchange((uint32_t) s, std::memory_order_acq_rel);
-  if (prev != (uint32_t) s) logfmt("[VIPLE-VR-DUAL] layer state %s (%s)", s == viple_vr_ipc::LayerState::DualReady ? "dual-ready" : "declined", why);
+  const char *name = s == viple_vr_ipc::LayerState::DualReady ? "dual-ready" : (s == viple_vr_ipc::LayerState::DualDegraded ? "degraded" : "declined");
+  if (prev != (uint32_t) s) logfmt("[VIPLE-VR-DUAL] layer state %s (%s)", name, why);
+}
+
+// §VR-DUALGPU B5：場次中途停分眼 → 在握手留著的控制連線上回報 server（server 記失敗紀錄、通知頭盔）。
+// 每個行程只報一次；沒有 server 連線（開發腳本、環境變數設定）只記 log
+void report_degraded(uint32_t reason, const char *detail) {
+  static std::atomic<bool> sent {false};
+  set_dual_state(viple_vr_ipc::LayerState::DualDegraded, detail ? detail : "");
+  if (sent.exchange(true)) return;
+  const LayerCfg &c = layer_cfg();
+  if (c.fd < 0) {
+    logfmt("[VIPLE-VR-DUAL] stopped splitting the eyes (%s: %s); no server connection to report it", viple_vr_ipc::degrade_reason_name(reason), detail ? detail : "");
+    return;
+  }
+  const viple_vr_ipc::LayerReport m = viple_vr_ipc::make_layer_report(viple_vr_ipc::LayerState::DualDegraded, (viple_vr_ipc::DegradeReason) reason, (uint32_t) getpid(), detail);
+  const ssize_t n = send(c.fd, &m, sizeof m, MSG_NOSIGNAL | MSG_DONTWAIT);
+  logfmt("[VIPLE-VR-DUAL] reported dual-degraded to the server (%s: %s)%s", viple_vr_ipc::degrade_reason_name(reason), detail ? detail : "",
+    n == (ssize_t) sizeof m ? "" : " - send failed");
 }
 
 void log_cfg_once() {

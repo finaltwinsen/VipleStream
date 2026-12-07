@@ -61,6 +61,7 @@
 #include "uuid.h"
 #include "vr/vr_link_bind.h"  // §ML-LINUX：設定頁的網卡清單
 #include "vr/vr_dualgpu_profiles.h"  // §VR-DUALGPU：設定頁的一卡一眼狀態
+#include "vr/vr_dualgpu_state.h"  // §VR-DUALGPU B5：失敗紀錄
 #if defined(__linux__)
   #include "platform/linux/vr_gpu_probe.h"
 #endif
@@ -2588,7 +2589,76 @@ pollListing();
       games.push_back({{"appid", p.steam_appid}, {"name", p.name}, {"verified", p.verified}});
     }
     output_tree["games"] = std::move(games);
+    // §VR-DUALGPU B5：本機失敗紀錄（這些遊戲下一場一律單卡）
+    nlohmann::json failures = nlohmann::json::array();
+    for (const auto &[appid, f] : ::vr::dualgpu::all_failures(platf::appdata() / ::vr::dualgpu::kStateFile)) {
+      const auto *p = ::vr::dualgpu::find(appid);
+      failures.push_back({{"appid", appid},
+                          {"name", p ? std::string(p->name) : std::string()},
+                          {"reason", f.reason},
+                          {"server_version", f.server_version},
+                          {"time", f.time},
+                          {"count", f.count}});
+    }
+    output_tree["failures"] = std::move(failures);
     send_response(response, output_tree);
+  }
+
+  /**
+   * @brief §VR-DUALGPU B5：清除一卡一眼的失敗紀錄（一筆或全部），之後那款遊戲下一場重新照條件判斷。
+   * @param response The HTTP response object.
+   * @param request The HTTP request object.
+   *
+   * 本體：{"appid": 488310}（清一筆）或 {"appid": 0}／{}（全部）
+   *
+   * @api_examples{/api/vr-dualgpu/clear| POST| {"appid": 488310}}
+   */
+  void clearVrDualGpuFailures(const resp_https_t &response, const req_https_t &request) {
+    if (!check_content_type(response, request, "application/json")) {
+      return;
+    }
+    if (!authenticate(response, request)) {
+      return;
+    }
+
+    std::string client_id = get_client_id(request);
+    if (!validate_csrf_token(response, request, client_id)) {
+      return;
+    }
+
+    print_req(request);
+
+    std::stringstream ss;
+    ss << request->content.rdbuf();
+    try {
+      const std::string body = ss.str();
+      const nlohmann::json input_tree = body.empty() ? nlohmann::json::object() : nlohmann::json::parse(body);
+      uint32_t appid = 0;
+      if (input_tree.is_object() && input_tree.contains("appid")) {
+        const auto &v = input_tree["appid"];
+        if (v.is_number_unsigned()) {
+          appid = v.get<uint32_t>();
+        } else if (v.is_string()) {
+          appid = (uint32_t) std::stoul(v.get<std::string>());
+        } else if (!v.is_null()) {
+          throw std::invalid_argument("appid must be a number");
+        }
+      }
+      std::string err;
+      const int n = ::vr::dualgpu::clear_failures(platf::appdata() / ::vr::dualgpu::kStateFile, appid, &err);
+      BOOST_LOG(info) << "[VIPLE-VR-DUAL] web UI cleared " << (n < 0 ? 0 : n) << " failure record(s) for " << (appid ? std::to_string(appid) : std::string("all games"))
+                      << (n < 0 ? " - write failed: " + err : std::string());
+      nlohmann::json output_tree;
+      output_tree["status"] = n >= 0;
+      output_tree["cleared"] = n < 0 ? 0 : n;
+      if (n < 0) {
+        output_tree["error"] = err;
+      }
+      send_response(response, output_tree);
+    } catch (std::exception &e) {
+      BOOST_LOG(warning) << "ClearVrDualGpuFailures: "sv << e.what();
+      bad_request(response, request, e.what());
+    }
   }
 
   /**
@@ -2983,6 +3053,7 @@ pollListing();
     server.resource["^/api/restart$"]["POST"] = restart;
     server.resource["^/api/net-interfaces$"]["GET"] = getNetInterfaces;  // §ML-LINUX
     server.resource["^/api/vr-dualgpu$"]["GET"] = getVrDualGpu;  // §VR-DUALGPU
+    server.resource["^/api/vr-dualgpu/clear$"]["POST"] = clearVrDualGpuFailures;  // §VR-DUALGPU B5
     server.resource["^/api/vigembus/status$"]["GET"] = getViGEmBusStatus;
     server.resource["^/api/vigembus/install$"]["POST"] = installViGEmBus;
 

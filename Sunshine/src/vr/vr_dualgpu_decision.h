@@ -8,6 +8,7 @@
  *     差太多就不如單卡）。遊戲看到的顯示記憶體由 layer 取兩張的較小值（VIPLE_MIRROR_VRAM_MINHEAP）。
  *   - 遊戲：在白名單（vr/vr_dualgpu_profiles.h），或設定開了「不在清單也試用」。
  * 開發用的 vr_dual_eye = enabled 照舊直接成立（Windows 用它驗 client 的兩路解碼）。
+ * §VR-DUALGPU B5：本機失敗紀錄（vr_dualgpu_state.json）裡的遊戲一律單卡，不論在不在白名單。
  */
 #pragma once
 
@@ -72,6 +73,9 @@ namespace vr::dualgpu {
     std::string gpus_why;
     uint32_t steam_appid = 0;
     bool listed = false;  ///< 在白名單
+    /// §VR-DUALGPU B5：這款遊戲在本機的失敗紀錄裡（vr_dualgpu_state.h）＝一律單卡，網頁清除之後才再試
+    bool failed_before = false;
+    std::string failed_reason;
   };
 
   struct decision_t {
@@ -103,6 +107,10 @@ namespace vr::dualgpu {
     }
     if (in.steam_appid == 0) {
       return {false, "not a Steam game"};
+    }
+    if (in.failed_before) {
+      return {false, "one GPU per eye failed for this game before (" + (in.failed_reason.empty() ? std::string("no reason recorded") : in.failed_reason) +
+                       "); clear it on the web UI's VR tab to try again"};
     }
     if (in.listed) {
       return {true, "game is on the list; " + in.gpus_why};

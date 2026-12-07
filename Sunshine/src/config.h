@@ -487,6 +487,9 @@ namespace config {
     bool dual_gpu_auto = true;
     /// §VR-DUALGPU：vr_dual_gpu_try_unlisted = disabled（預設）｜enabled。enabled＝白名單外的遊戲也試一卡一眼（保守設定）
     bool dual_gpu_try_unlisted = false;
+    /// §VR-DUALGPU B5 開發用：vr_dual_gpu_dev_fault = degrade:<秒>｜stall:<秒>｜gpu:<秒>（預設空＝不注入）。
+    /// 驗一卡一眼的退路（vr/vr_dualgpu_state.h 的 parse_dev_fault）；正式使用不要設
+    std::string dual_gpu_dev_fault;
 
     /// §VR-FENCE-LATE（2026-10-09）：vr_capture_late（2.0.30 起 enabled 預設）。enabled＝擷取端等 driver 的 fence 逾時後不丟這一張，
     /// 繼續等到它到值或超過等待預算（晚到照收）；拆線改由「完成值 3 s 不動」「5 s 沒有一張複製成功」判定並有退避，

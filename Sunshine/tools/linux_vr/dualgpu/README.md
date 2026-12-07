@@ -33,7 +33,11 @@ bash build.sh [--test-tools] [輸出目錄]
   （`Sunshine/src/vr/vr_dualgpu_profiles.h`）裡這款遊戲的設定。擷取也改連 server 給的 abstract 名稱（容器裡也連得到）。
   連不上 server（開發腳本）時照舊讀 `VIPLE_MIRROR_*` 環境變數。
 - layer 匯出 `viple_dualgpu_layer_state()`，OpenXR runtime 在 xrCreateSession 問它分眼是否成立，不成立就自己擷取並排。
-- 尚未完成：場次期間由 server 部署 implicit layer、雙卡判斷（兩張卡、效能相近）、「不在清單也試用」、出錯退回單卡。
+- 中途停分眼（§VR-DUALGPU B5）：第一張卡改畫兩眼，多 pass 的兩條擷取連線重連、右眼也從第一張卡送（server 把右眼的
+  編碼器搬到第一張卡），畫面不斷；layer 在控制連線送 `LayerReport{DualDegraded, reason}`，server 記失敗紀錄（下一場這款
+  遊戲單卡）並通知頭盔。開發用注入：server 的 `vr_dual_gpu_dev_fault = degrade:<秒>｜stall:<秒>` 下發成
+  `VIPLE_MIRROR_DEV_FAULT`（stall＝停送擷取幀，驗 server「第二條擷取連線 2 秒沒有幀」的後備判斷）。
+- 尚未完成：線上逐像素核對（試用遊戲）。
 
 ## 授權
 

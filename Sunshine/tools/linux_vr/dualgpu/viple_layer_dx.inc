@@ -115,9 +115,11 @@ struct GenTx {
   }
 };
 
-// 停用這個裝置的分眼：之後所有 draw 都在第一張卡畫完整張、不再送第二張卡、不再擷取；應用程式照跑。
+// 停用這個裝置的分眼：之後所有 draw 都在第一張卡畫完整張、不再送第二張卡；應用程式照跑。
+// §VR-DUALGPU B5：多 pass 的擷取不停，改成第一張卡送兩眼（mp_present 看到 split_off 就把右眼的擷取環搬到第一張卡），
+// 並回報 server（DualDegraded）：server 記失敗紀錄、通知頭盔。
 // 主機記憶體的影子留著（應用程式手上的指標不能換）。
-void split_disable(const char *why) {
+void split_disable(const char *why, uint32_t reason) {
   if (g.split_off || !g.split_viewport) return;
   std::lock_guard lk(g.mu);
   if (g.split_off) return;
@@ -130,6 +132,7 @@ void split_disable(const char *why) {
   g.split_off = true;
   g.split_off_why = why;
   logfmt("停用分眼：應用程式用到第二張卡做不到一致結果的功能 %s，這個裝置退成單卡直通（程式照跑）", why);
+  report_degraded(reason, why);
 }
 
 // ---------------------------------------------------------------- descriptor
@@ -418,7 +421,7 @@ VKAPI_ATTR VkDeviceAddress VKAPI_CALL GetBda(VkDevice dev, const VkBufferDeviceA
       const char *e = vcfg("VIPLE_MIRROR_BDA_DIFF");
       return e && e[0] == 'i';
     }();
-    if (!ign) split_disable("vkGetBufferDeviceAddress（兩張卡的位址不同）");
+    if (!ign) split_disable("vkGetBufferDeviceAddress（兩張卡的位址不同）", (uint32_t) viple_vr_ipc::DegradeReason::AddressDiffers);
   }
   return a;
 }

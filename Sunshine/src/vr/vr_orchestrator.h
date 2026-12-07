@@ -103,6 +103,15 @@ namespace vr::orchestrator {
    */
   void note_game_crashed(uint32_t exit_code);
 
+  /// §VR-DUALGPU B5：這一場的一卡一眼中途停了（layer 改第一張卡畫兩眼）。seq 每次加一（0＝這個 server 還沒發生過），
+  /// reason 是 viple_vr_ipc::DegradeReason。stream.cpp 看到 seq 變了就送 NOTICE 給頭盔
+  struct dual_notice_t {
+    uint32_t seq = 0;
+    uint8_t reason = 0;
+  };
+
+  dual_notice_t dual_notice();
+
   /// running() 用：狀態 1–13，或 ERROR 的前 10 s
   bool active();
 

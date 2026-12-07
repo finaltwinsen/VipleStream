@@ -1186,6 +1186,27 @@ void Session::handleVrMessage(const uint8_t* tlv, int length)
                 case VIPLE_VR_NOTICE_MIC_UNAVAILABLE:
                     text = tr("Microphone not available on the host: Steam's \"Steam Streaming Microphone\" device was not found");
                     break;
+                case VIPLE_VR_NOTICE_DUAL_GPU_DEGRADED: {
+                    // §VR-DUALGPU B5：host 的一卡一眼中途停了，第一張卡改畫兩眼（畫面不斷）；下一場這款遊戲用單卡
+                    const unsigned reason = len >= 2 ? payload[1] : 0;
+                    QString why;
+                    switch (reason) {
+                    case 2:
+                        why = tr("the two graphics cards use different memory addresses");
+                        break;
+                    case 5:
+                        why = tr("test injection");
+                        break;
+                    default:
+                        why = tr("the game used a feature the second graphics card cannot mirror");
+                        break;
+                    }
+                    text = tr("One GPU per eye: turned off (%1)").arg(why);
+                    SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                                "[VIPLE-VR-DUAL] host stopped one GPU per eye mid-session (reason=%u); the first GPU now renders both eyes",
+                                reason);
+                    break;
+                }
                 default:
                     break;
                 }
@@ -1476,6 +1497,10 @@ QString Session::vrServerErrorText(unsigned code) const
         // §VR-HOST-ACTION：平面視窗版不自動切桌面，只說明
         return tr("Steam on %1 is waiting for you to respond to a dialog on the host (for example a license agreement). "
                   "Respond to it on the host, then try again.").arg(host);
+    case VIPLE_VR_STATE_CODE_DUAL_GPU_FAILED:
+        // §VR-DUALGPU B5：一卡一眼場次中第二張顯示卡出錯，host 收掉了這一場
+        return tr("One GPU per eye failed on the second graphics card on %1, so this session ended. "
+                  "Next time this game will use one graphics card.").arg(host);
     default:
         return tr("%1 could not start VR (error %2).").arg(host).arg(code);
     }

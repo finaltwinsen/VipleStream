@@ -15,7 +15,7 @@
 //   server → 遊戲行程：Session{status, 場次參數, layer 模式, region_mask} ＋ SCM_RIGHTS 帶 region_mask 裡每個 region 的 memfd（照編號由小到大）
 //   （只給 layer／工具）Session.flags 有 kSessionLayerProfile 時，緊接著再送一則 LayerProfile：這一場這款遊戲的 layer 設定
 //   （每行 KEY=VALUE，鍵名就是開發用的 VIPLE_MIRROR_* 環境變數名稱）。舊版 layer 不認得這個旗標，不讀第二則也不受影響。
-//   之後連線保持開著（server 以此知道 runtime 還活著；之後的 layer 回報也走這條），目前沒有其他訊息。
+//   之後連線保持開著（server 以此知道 runtime 還活著）。layer 之後在同一條連線上送 LayerReport（中途停分眼，§VR-DUALGPU B5）。
 // 誰是這一場的遊戲：場次期間 layer 以 implicit layer 載進使用者每一個 Vulkan 程式。Session.steam_appid 不是 0 時，
 //   Hello.steam_appid 對不上的 layer 一律拿到 layer_mode=Off（直通、不建第二張卡）。
 // 版本：Header 的 magic、version 兩欄永遠不搬家。version 不同＝不相容：server 回 status=VersionMismatch（不帶 fd）並記 log，
@@ -60,8 +60,31 @@ namespace viple_vr_ipc {
     Hello = 1,
     Session = 2,
     LayerProfile = 3,  ///< server → layer：Session 之後，flags 有 kSessionLayerProfile 才送
-    // 4 以後保留給 layer 回報（DUAL_READY／DUAL_DECLINED／DUAL_DEGRADED，見 docs/specs/linux_vr_backend_v2.md §3.6）
+    /// layer → server（握手之後、同一條連線）：分眼狀態改變。§VR-DUALGPU B5 目前只送 DualDegraded（中途停分眼）。
+    /// 舊版 server 收到只記一行 log，不影響連線
+    LayerReport = 4,
   };
+
+  /// LayerReport.reason：layer 為什麼中途停分眼（server 記進失敗紀錄、client 顯示原因）
+  enum class DegradeReason : uint32_t {
+    Unknown = 0,
+    Unsupported = 1,  ///< 遊戲用到第二張卡做不到一致結果的功能（例：結果給 GPU 用的 query、指定映射位址）
+    AddressDiffers = 2,  ///< 兩張卡的記憶體位址（buffer device address）不同
+    StereoUnknown = 3,  ///< 立體繪圖認不出來（保留：目前認不出時兩張卡都畫，不停分眼）
+    VerifyMismatch = 4,  ///< 線上逐像素核對不符（保留：線上核對還沒做）
+    DevInjected = 5,  ///< 開發用的故障注入（VIPLE_MIRROR_DEV_FAULT=degrade:<秒>）
+  };
+
+  inline const char *degrade_reason_name(uint32_t r) {
+    switch ((DegradeReason) r) {
+      case DegradeReason::Unsupported: return "unsupported feature";
+      case DegradeReason::AddressDiffers: return "memory addresses differ between the GPUs";
+      case DegradeReason::StereoUnknown: return "stereo rendering not recognised";
+      case DegradeReason::VerifyMismatch: return "pixel check mismatch";
+      case DegradeReason::DevInjected: return "development fault injection";
+      default: return "unknown";
+    }
+  }
 
   enum class Role : uint32_t {
     Runtime = 1,  ///< libviple_openxr.so：拿場次參數＋三個 region
@@ -148,6 +171,18 @@ namespace viple_vr_ipc {
   };
 
   static_assert(sizeof(LayerProfile) == 1024, "LayerProfile 是 1024 bytes");
+
+  /// layer → server：分眼狀態改變（見 MsgType::LayerReport）
+  struct LayerReport {
+    Header h;
+    uint32_t state;  ///< LayerState（下方）
+    uint32_t reason;  ///< DegradeReason
+    uint32_t pid;
+    uint32_t reserved;
+    char detail[96];  ///< 給 log 的說明（例：哪個 Vulkan 函式），不保證有結尾的 NUL
+  };
+
+  static_assert(sizeof(LayerReport) == 128, "LayerReport 是 128 bytes");
   static_assert(sizeof(Header) == 16, "Header 是 16 bytes，magic／version 的位置永遠不變");
   static_assert(offsetof(Header, version) == 4, "version 的偏移永遠不變");
   static_assert(sizeof(Hello) == 64, "Hello 是 64 bytes");
@@ -544,7 +579,26 @@ namespace viple_vr_ipc {
     Unknown = 0,
     DualReady = 1,  ///< 兩張卡都建好、分眼成立：runtime 交給 layer 擷取
     DualDeclined = 2,  ///< 不分眼（只看到一張卡、擴充不夠……）：runtime 自己擷取並排
+    /// §VR-DUALGPU B5：分眼成立過、場次中途停了。layer 改成第一張卡畫兩眼、兩條擷取連線都從第一張卡送（runtime 不必換）
+    DualDegraded = 3,
   };
+
+  inline LayerReport make_layer_report(LayerState state, DegradeReason reason, uint32_t pid, const char *detail) {
+    LayerReport m {};
+    m.h = make_header(MsgType::LayerReport, sizeof(LayerReport));
+    m.state = (uint32_t) state;
+    m.reason = (uint32_t) reason;
+    m.pid = pid;
+    copy_str(m.detail, sizeof(m.detail), detail);
+    return m;
+  }
+
+  inline Decode decode_layer_report(const void *bytes, size_t size, LayerReport &out, uint16_t *peer_version = nullptr) {
+    const Decode d = decode_header(bytes, size, MsgType::LayerReport, sizeof(LayerReport), peer_version);
+    if (d != Decode::Ok) return d;
+    std::memcpy(&out, bytes, sizeof(out));
+    return Decode::Ok;
+  }
 
   struct LayerInfo {
     uint32_t struct_size;  ///< sizeof(LayerInfo)；之後只往後加欄位

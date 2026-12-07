@@ -395,6 +395,9 @@ typedef struct _VIPLE_VR_FRAME_HEADER_GAZE {
 #define VIPLE_VR_NOTICE_PAD_OFF_MANUAL   3  // 手動切回 VR 手把
 #define VIPLE_VR_NOTICE_PAD_UNAVAILABLE  4  // 要切成手把模式，但 host 建不了虛擬手把（沒有 ViGEmBus）
 #define VIPLE_VR_NOTICE_MIC_UNAVAILABLE  5  // §VR-MIC：host 找不到 Steam Streaming Microphone（主機沒裝 Steam），頭盔麥克風送不過去
+// §VR-DUALGPU B5：一卡一眼中途停了（第一張卡改畫兩眼，畫面不斷）。payload {u8 code, u8 reason}，reason＝DegradeReason
+// （Sunshine/tools/linux_vr/common/viple_vr_ipc.h：1 不支援的功能、2 兩張卡記憶體位址不同、3 立體繪圖認不出、4 核對不符、5 開發注入）
+#define VIPLE_VR_NOTICE_DUAL_GPU_DEGRADED 6
 
 // LOSS.reason
 #define VIPLE_VR_LOSS_NETWORK       1  // depacketizer 偵測到掉幀
@@ -444,6 +447,9 @@ typedef struct _VIPLE_VR_FRAME_HEADER_GAZE {
 // §VR-LINUX-GAME（2026-12-07）：ERROR。Linux host 由 Steam 開遊戲，等不到遊戲行程出現——Steam 多半在主機桌面跳了
 // 對話框（第一次開某款遊戲的 EULA 等），要有人在主機上處理。不認得的 client 顯示成一般錯誤
 #define VIPLE_VR_STATE_CODE_HOST_ACTION_REQUIRED   24
+// §VR-DUALGPU B5（2026-12-07）：ERROR。一卡一眼場次中第二張顯示卡出錯（驅動回報 Xid，或第二條擷取連線 2 秒沒有幀）：
+// host 記下失敗、結束遊戲並收掉這一場，下一場這款遊戲改用單卡。不認得的 client 顯示成一般錯誤
+#define VIPLE_VR_STATE_CODE_DUAL_GPU_FAILED        25
 
 typedef struct _VIPLE_VR_TLV_LOSS {
     uint32_t firstLost;  // 幀號（含）

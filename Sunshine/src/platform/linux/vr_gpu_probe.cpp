@@ -7,9 +7,11 @@
 
 #include "src/platform/linux/vr_linux_log.h"
 
+#include <atomic>
 #include <chrono>
 #include <cstring>
 #include <mutex>
+#include <thread>
 
 // platform includes
 #include <dlfcn.h>
@@ -116,6 +118,182 @@ namespace platf::linux_vr {
       return r;
     }
   }  // namespace
+
+  // ── §VR-DUALGPU B5：Xid 事件 ──────────────────────────────────────
+  namespace {
+    using nvmlEventSet_t = struct nvmlEventSet_st *;
+
+    /// nvmlEventData_t（v2 多兩個 unsigned int；這裡留大一點的空間，v1／v2 都裝得下）
+    struct nvmlEventData_t {
+      nvmlDevice_t device;
+      unsigned long long eventType;
+      unsigned long long eventData;
+      unsigned int gpuInstanceId;
+      unsigned int computeInstanceId;
+      unsigned char pad[64];
+    };
+
+    constexpr unsigned long long nvmlEventTypeXidCriticalError = 0x0000000000000008ull;
+    constexpr int NVML_ERROR_TIMEOUT = 10;
+  }  // namespace
+
+  struct xid_watch_t::impl_t {
+    void *lib = nullptr;
+    nvmlReturn_t (*init)() = nullptr;
+    nvmlReturn_t (*shutdown)() = nullptr;
+    nvmlReturn_t (*handle)(unsigned int, nvmlDevice_t *) = nullptr;
+    nvmlReturn_t (*set_create)(nvmlEventSet_t *) = nullptr;
+    nvmlReturn_t (*set_free)(nvmlEventSet_t) = nullptr;
+    nvmlReturn_t (*reg)(nvmlDevice_t, unsigned long long, nvmlEventSet_t) = nullptr;
+    nvmlReturn_t (*wait)(nvmlEventSet_t, nvmlEventData_t *, unsigned int) = nullptr;
+    bool inited = false;
+    nvmlEventSet_t set = nullptr;
+    std::vector<nvmlDevice_t> devs;
+    std::thread thread;
+    std::atomic<bool> quit {false};
+    std::mutex mu;
+    std::vector<xid_event_t> pending;
+
+    ~impl_t() {
+      quit.store(true);
+      if (thread.joinable()) {
+        thread.join();
+      }
+      if (set && set_free) {
+        set_free(set);
+      }
+      if (inited && shutdown) {
+        shutdown();
+      }
+      if (lib) {
+        dlclose(lib);
+      }
+    }
+
+    void loop() {
+      while (!quit.load()) {
+        nvmlEventData_t ev {};
+        const nvmlReturn_t r = wait(set, &ev, 500);
+        if (r == NVML_ERROR_TIMEOUT) {
+          continue;
+        }
+        if (r != NVML_SUCCESS) {
+          // 不是逾時的錯誤（例：GPU 掉了）：不要空轉
+          std::this_thread::sleep_for(std::chrono::milliseconds(500));
+          continue;
+        }
+        if ((ev.eventType & nvmlEventTypeXidCriticalError) == 0) {
+          continue;
+        }
+        xid_event_t x;
+        x.xid = ev.eventData;
+        x.gpu_index = ~0u;
+        for (size_t i = 0; i < devs.size(); ++i) {
+          if (devs[i] == ev.device) {
+            x.gpu_index = (unsigned int) i;
+          }
+        }
+        BOOST_LOG(error) << "[VIPLE-VR-DUAL] Xid " << x.xid << " on GPU " << (int) x.gpu_index;
+        std::lock_guard lk(mu);
+        pending.push_back(x);
+      }
+    }
+  };
+
+  xid_watch_t::~xid_watch_t() {
+    stop();
+  }
+
+  bool xid_watch_t::start(unsigned int gpu_count, std::string *why) {
+    stop();
+    auto say = [&](const std::string &s) {
+      if (why) {
+        *why = s;
+      }
+    };
+    auto *p = new impl_t;
+    p->lib = dlopen("libnvidia-ml.so.1", RTLD_NOW | RTLD_LOCAL);
+    if (!p->lib) {
+      delete p;
+      say("NVIDIA driver library (libnvidia-ml.so.1) not available");
+      return false;
+    }
+    p->init = (decltype(p->init)) dlsym(p->lib, "nvmlInit_v2");
+    p->shutdown = (decltype(p->shutdown)) dlsym(p->lib, "nvmlShutdown");
+    p->handle = (decltype(p->handle)) dlsym(p->lib, "nvmlDeviceGetHandleByIndex_v2");
+    p->set_create = (decltype(p->set_create)) dlsym(p->lib, "nvmlEventSetCreate");
+    p->set_free = (decltype(p->set_free)) dlsym(p->lib, "nvmlEventSetFree");
+    p->reg = (decltype(p->reg)) dlsym(p->lib, "nvmlDeviceRegisterEvents");
+    p->wait = (decltype(p->wait)) dlsym(p->lib, "nvmlEventSetWait_v2");
+    if (!p->wait) {
+      p->wait = (decltype(p->wait)) dlsym(p->lib, "nvmlEventSetWait");
+    }
+    if (!p->init || !p->shutdown || !p->handle || !p->set_create || !p->set_free || !p->reg || !p->wait) {
+      delete p;
+      say("NVML has no event API");
+      return false;
+    }
+    if (p->init() != NVML_SUCCESS) {
+      delete p;
+      say("NVML did not initialise");
+      return false;
+    }
+    p->inited = true;
+    if (p->set_create(&p->set) != NVML_SUCCESS || !p->set) {
+      p->set = nullptr;
+      delete p;
+      say("nvmlEventSetCreate failed");
+      return false;
+    }
+    int registered = 0;
+    std::string fails;
+    for (unsigned int i = 0; i < gpu_count; ++i) {
+      nvmlDevice_t d = nullptr;
+      if (p->handle(i, &d) != NVML_SUCCESS) {
+        p->devs.push_back(nullptr);
+        fails += " gpu" + std::to_string(i) + ":no-handle";
+        continue;
+      }
+      p->devs.push_back(d);
+      const nvmlReturn_t r = p->reg(d, nvmlEventTypeXidCriticalError, p->set);
+      if (r == NVML_SUCCESS) {
+        ++registered;
+      } else {
+        fails += " gpu" + std::to_string(i) + ":" + std::to_string(r);
+      }
+    }
+    if (registered == 0) {
+      delete p;
+      say("no GPU accepted Xid event registration (" + fails + " )");
+      return false;
+    }
+    p->thread = std::thread([p] {
+      p->loop();
+    });
+    impl_ = p;
+    say(std::to_string(registered) + " GPU(s) watched" + (fails.empty() ? std::string() : " (failed:" + fails + ")"));
+    return true;
+  }
+
+  void xid_watch_t::stop() {
+    delete impl_;
+    impl_ = nullptr;
+  }
+
+  bool xid_watch_t::poll(xid_event_t *out) {
+    if (!impl_) {
+      return false;
+    }
+    std::lock_guard lk(impl_->mu);
+    if (impl_->pending.empty()) {
+      return false;
+    }
+    if (out) {
+      *out = impl_->pending.front();
+    }
+    impl_->pending.erase(impl_->pending.begin());
+    return true;
+  }
 
   dual_gpu_probe_t probe_dual_gpu() {
     static std::mutex mu;
