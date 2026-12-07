@@ -5700,7 +5700,7 @@ void XrContext::pcvrTimingTick(uint64_t nowNs, uint64_t periodNs)
                          t.latchSkip10s, t.rrSeen10s == 3u ? "m" : (t.rrSeen10s == 2u ? "1" : "0"),
                          // §VR-RATE-AUTO：目前的分頻與判斷器的統計（自動開著才印）
                          m_Options.pcvrRateAuto
-                             ? qUtf8Printable(QString(" | rate div=%1 short15s=%2 downs=%3 ups=%4 probeFails=%5 outageSkips=%7%6 lateNet=%8 lateHeadset=%9 lateHost=%10 fnBreaks=%11/%12")
+                             ? qUtf8Printable(QString(" | rate div=%1 short15s=%2 downs=%3 ups=%4 probeFails=%5 outageSkips=%7%6 lateNet=%8 lateHeadset=%9 lateHost=%10 fnBreaks=%11/%12 hostSkips=%13")
                                                   .arg(m_RateDiv.load(std::memory_order_relaxed))
                                                   .arg(m_RateAuto.recentSum(3))
                                                   .arg(m_RateAuto.downs())
@@ -5717,6 +5717,7 @@ void XrContext::pcvrTimingTick(uint64_t nowNs, uint64_t periodNs)
                                                   .arg(m_RateAuto.totalHostSlots())
                                                   .arg(rateFnBreaks)
                                                   .arg(static_cast<quint64>(rateFnPairs) + rateFnBreaks)
+                                                  .arg(m_RateAuto.hostDominantSkips())  // §VR-RATE-HOST-DOMINANT
                                                   // §VR-SYNTH-AUTO（行尾新增，前面的欄位不動）：現在有沒有在補幀、整場開關了幾次、
                                                   // 這 10 s 要顯示合成那一半卻改顯示上半的次數（同手動補幀的 synthGuard）
                                                   + (m_Options.pcvrSynthAuto

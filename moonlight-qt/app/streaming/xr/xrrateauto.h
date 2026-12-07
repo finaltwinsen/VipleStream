@@ -215,6 +215,8 @@ namespace xrrate {
         static constexpr uint64_t kUpDwellMaxUs = 600000000ull;
         static constexpr uint64_t kUpDwellHeadsetUs = 300000000ull;  // §VR-RATE-CAUSE：頭盔端降速後 5 分鐘才試升
         static constexpr double kHeadsetShare = 0.7;
+        // §VR-RATE-HOST-DOMINANT：最近 3 個視窗 host 沒出的格數 ≥ 短重複的這個倍數就不降（瓶頸在 host）
+        static constexpr double kHostDominant = 2.0;
         static constexpr uint64_t kProbeUs = 30000000ull;
         // 試升失敗：最新一個視窗 ≥ kProbeFail 而且和前一個合計 ≥ kProbeFailSum。只看單一視窗時，網路正常（每秒 0.8 次）
         // 偶爾一個 5 秒冒出十幾格就會判失敗（離線模擬重現），白白退回半速再等兩倍時間
@@ -447,7 +449,8 @@ namespace xrrate {
         uint32_t downs() const { return m_Downs; }
         uint32_t ups() const { return m_Ups; }
         uint32_t probeFails() const { return m_ProbeFails; }
-        uint32_t outageSkips() const { return m_OutageSkips; }  // 因為最近有中斷而沒做降速判斷的次數
+        uint32_t outageSkips() const { return m_OutageSkips; }
+        uint32_t hostDominantSkips() const { return m_HostDominantSkips; }  // §VR-RATE-HOST-DOMINANT：瓶頸在 host 而沒降的次數  // 因為最近有中斷而沒做降速判斷的次數
         uint32_t repairRuns() const { return m_RepairRuns; }  // §VR-REPAIR-WAN：因為是等補包而沒算成斷流的段數（累計）
         // §VR-RATE-CAUSE：整場累計的預期外重複格，分網路（影格還沒到）與頭盔端（收到了還沒解出）
         uint64_t totalNetSlots() const { return m_TotNetSlots; }
@@ -649,6 +652,14 @@ namespace xrrate {
                     sum += hist(i).shortRep;
                     each += hist(i).shortRep >= kDownEach ? 1 : 0;
                 }
+                if (sum >= kDownSum && each >= 2 && static_cast<double>(recentHostSum(3)) >= kHostDominant * static_cast<double>(sum)) {
+                    // §VR-RATE-HOST-DOMINANT（2026-12-07）：host 沒出的格是短重複的好幾倍＝瓶頸在 host（遊戲或伺服器畫不動）。
+                    // HostCadence 寧可少算，host 節奏不穩時一部分 host 的缺格會漏進 shortRep，看起來像網路。12-07 一卡一眼
+                    // 每眼 2160@144：15 秒 host 565 格、短重複 117 格、網路 0 丟包，舊規則降成半速＝每張顯示兩次，配戴時
+                    // 揮拍手感明顯變差；改全速（每秒約 120 張）使用者「物理正常許多」。半速換不回 host 沒出的畫格，不降。
+                    ++m_HostDominantSkips;
+                    return;
+                }
                 if (sum >= kDownSum && each >= 2) {
                     // §VR-RATE-CAUSE：頭盔端佔大多數就記成 HeadsetDown（一樣降速，只是原因與試升等待不同）
                     const bool headset = static_cast<double>(recentHeadsetSum(3)) >= kHeadsetShare * static_cast<double>(sum);
@@ -701,6 +712,7 @@ namespace xrrate {
         uint64_t m_ProbeUntilUs = 0;
         uint32_t m_Downs = 0, m_Ups = 0, m_ProbeFails = 0;
         uint32_t m_OutageSkips = 0;
+        uint32_t m_HostDominantSkips = 0;
         uint32_t m_RepairRuns = 0;
         Reason m_PendingCause = Reason::None;  // 最近一次送出的降速要求的原因
         uint64_t m_TotNetSlots = 0, m_TotHeadsetSlots = 0;

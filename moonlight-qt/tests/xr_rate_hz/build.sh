@@ -16,3 +16,5 @@ g++ -std=c++17 -O1 -Wall -Wextra -I"$APP" "$HERE/ratehz_test.cpp" -o "$OUTDIR/ra
 "$OUTDIR/ratehz_test.exe"
 g++ -std=c++17 -O1 -Wall -Wextra -I"$APP" -I"$COMMONC" -I"$SUNSHINE" "$HERE/hz_roundtrip_test.cpp" -o "$OUTDIR/hz_roundtrip_test.exe"
 "$OUTDIR/hz_roundtrip_test.exe"
+g++ -std=c++17 -O1 -Wall -Wextra -I"$APP" "$HERE/hostdominant_test.cpp" -o "$OUTDIR/hostdominant_test.exe"
+"$OUTDIR/hostdominant_test.exe"
