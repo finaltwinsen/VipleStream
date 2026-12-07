@@ -167,6 +167,25 @@ namespace vr::host_action {
     return false;
   }
 
+  /**
+   * @brief §VR-HOLD-EULA（2026-12-08）：Steam 介面的 log（`logs/webhelper_js.txt`）裡「這款遊戲的授權合約都接受了」那一行。
+   *
+   * 12-08 配戴（Linux host）：使用者在主機桌面按了 EULA 的「接受」，Steam 記了 `accepted eula <appid>_eula_0`、
+   * `eulas complete <appid>_eula_0`，但那一次啟動沒有繼續——console_log 沒有 `continues`、遊戲沒起來，HOLD 一直停在
+   * waiting，頭盔一再請使用者去回答。使用者取消後重開一次（EULA 已經接受過）才正常。這一行用來知道「可以重送啟動了」。
+   * 按「取消」不會寫任何一行。
+   */
+  inline bool is_eula_complete_line(std::string_view line, uint32_t appid) {
+    constexpr std::string_view k_head = "eulas complete ";
+    const size_t at = line.find(k_head);
+    if (at == std::string_view::npos) {
+      return false;
+    }
+    size_t pos = at + k_head.size();
+    uint32_t id = 0;
+    return detail::read_u32(line, pos, id) && id == appid && pos < line.size() && line[pos] == '_';
+  }
+
   struct event_t {
     enum class kind_e : uint8_t {
       none,

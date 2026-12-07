@@ -267,10 +267,17 @@ namespace vr::orchestrator {
       bool on = false;
       uint32_t appid = 0;
       bool app_seen = false;  ///< §VR-LINUX-LAUNCH-VR：這次啟動之後 Steam 寫過這款遊戲的 GameAction 行（它收到並開始處理了）
+      uint64_t app_lines = 0;  ///< 這款遊戲的 GameAction 行累計幾行（§VR-HOLD-EULA：看接受合約之後啟動有沒有往下走）
+      host_action::tail_reader_t ui_tail;  ///< §VR-HOLD-EULA：Steam 介面的 log（webhelper_js.txt），只看「合約都接受了」那一行
+      bool eula_complete = false;  ///< 讀到那一行了（take_eula_complete() 取走）
 
       void begin(const std::filesystem::path &log, uint32_t app) {
         tail = host_action::tail_reader_t(log);
         tail.open_at_end();
+        ui_tail = host_action::tail_reader_t(log.parent_path() / "webhelper_js.txt");
+        ui_tail.open_at_end();
+        app_lines = 0;
+        eula_complete = false;
         det.emplace(app);
         appid = app;
         app_seen = false;
@@ -296,10 +303,9 @@ namespace vr::orchestrator {
         const int64_t t = now_ms();
         const auto rot = tail.rotations();
         for (const auto &line : tail.poll()) {
-          if (!app_seen) {
-            if (const auto ga = host_action::parse_line(line); ga && ga->appid == appid) {
-              app_seen = true;
-            }
+          if (const auto ga = host_action::parse_line(line); ga && ga->appid == appid) {
+            app_seen = true;
+            ++app_lines;
           }
           auto ev = det->feed(line, t);
           if (ev.kind != host_action::event_t::kind_e::none) {
@@ -313,7 +319,18 @@ namespace vr::orchestrator {
         if (ev.kind != host_action::event_t::kind_e::none) {
           out.push_back(std::move(ev));
         }
+        for (const auto &line : ui_tail.poll()) {
+          if (host_action::is_eula_complete_line(line, appid)) {
+            eula_complete = true;
+          }
+        }
         return out;
+      }
+
+      bool take_eula_complete() {
+        const bool v = eula_complete;
+        eula_complete = false;
+        return v;
       }
     };
 
@@ -1145,6 +1162,14 @@ namespace vr::orchestrator {
         // wait_t0＝「沒有在 HOLD」的等待上限從哪裡起算（頭盔提早回來接時重新起算，不然早就超過 90 秒）
         constexpr auto k_answer_settle = 2s;
         constexpr auto k_steam_busy_max = std::chrono::minutes(20);  // §VR-HOLD-AUTOTASK：第一次處理著色器可能好幾分鐘
+        // §VR-HOLD-EULA：使用者接受了授權合約、Steam 卻沒有繼續那一次啟動（見 vr_host_action.h 的 is_eula_complete_line）：
+        // 接受之後 k_eula_settle 內這款遊戲沒有新的 GameAction、遊戲行程也沒出現，就重送一次啟動（合約已經接受，這次會直接開）。
+        // 新的啟動是另一個 ActionID，偵測那邊會把舊的等待結束掉（user_responded），之後照「回答完了」的流程讓頭盔回 VR。
+        constexpr auto k_eula_settle = 2s;
+        constexpr int k_eula_relaunch_max = 3;  // 一場最多重送幾次（一款遊戲有好幾份合約時每份各一次）
+        std::optional<steady::time_point> eula_done_at;
+        uint64_t eula_lines_then = 0;
+        int eula_relaunches = 0;
         std::optional<steady::time_point> answered_at;
         auto wait_t0 = t0;
         for (;;) {
@@ -1200,6 +1225,20 @@ namespace vr::orchestrator {
             }
           }
           const auto now = steady::now();
+          if (watch.take_eula_complete()) {
+            eula_done_at = now;
+            eula_lines_then = watch.app_lines;
+            BOOST_LOG(info) << "[VIPLE-VR-HOLD] the user accepted the game's license agreement on the host";
+          }
+          if (eula_done_at && now - *eula_done_at >= k_eula_settle) {
+            eula_done_at.reset();
+            if (!game_seen && watch.app_lines == eula_lines_then && eula_relaunches < k_eula_relaunch_max) {
+              ++eula_relaunches;
+              const auto lr3 = lvr::launch_steam_url(steam_exe, url);
+              BOOST_LOG(warning) << "[VIPLE-VR-HOLD] Steam did not continue the launch after the license agreement was accepted - sent "
+                                 << url << " again (" << (lr3.ok ? "ok" : lr3.detail) << ", " << eula_relaunches << "/" << k_eula_relaunch_max << ")";
+            }
+          }
           if (launch_fallback_pending) {
             if (watch.app_seen || game_seen) {
               launch_fallback_pending = false;  // Steam 收到了（在處理、在等使用者，或遊戲已經起來）
