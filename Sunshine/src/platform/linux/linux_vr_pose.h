@@ -44,6 +44,8 @@ namespace platf::linux_vr {
     uint32_t hz = 0;
     float fov_tan[2][4] {};
     float ipd_m = 0.063f;
+    uint16_t play_w_cm = 0;  ///< §VR-PLAYAREA-LINUX：頭盔的活動範圍（公分）；0＝client 沒給
+    uint16_t play_d_cm = 0;
   };
   /// set_tracking_open(true) 之後、還沒寫過協商結果時回 true。
   bool session_config_wanted();

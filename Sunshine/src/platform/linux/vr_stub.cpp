@@ -26,6 +26,7 @@
   #include "src/vr/vr_session.h"
 
   // standard includes
+  #include <algorithm>
   #include <filesystem>
 
   // platform includes
@@ -403,6 +404,11 @@ namespace vr::bridge {
           }
         }
         cfg.ipd_m = (float) p.ipd / 100000.0f;  // mm×100 → m
+        // §VR-PLAYAREA-LINUX：client 帶了 vrPlayArea 才給（沒帶時 params 裡是 10×10 m 的預設值，那不是量到的）
+        if (p.has_play_area) {
+          cfg.play_w_cm = (uint16_t) std::clamp(p.play_area_w_mm / 10, 1, 65535);
+          cfg.play_d_cm = (uint16_t) std::clamp(p.play_area_d_mm / 10, 1, 65535);
+        }
         platf::linux_vr::publish_session_config(cfg);
       }
     }

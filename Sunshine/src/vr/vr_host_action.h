@@ -304,6 +304,11 @@ namespace vr::host_action {
         cancel_req_ = false;
         attached_ = false;
         state_ = hold_state_e::waiting;
+      } else if (state_ == hold_state_e::ready) {
+        // §VR-HOLD-EARLY：使用者回答完就先標成 ready（頭盔回 VR 等）；頭盔還沒回來接、Steam 又跳下一個對話框 → 回到 waiting
+        state_ = hold_state_e::waiting;
+        since_ms_ = now_ms;
+        ready_ms_ = 0;
       }
       task_ = std::move(task);
     }

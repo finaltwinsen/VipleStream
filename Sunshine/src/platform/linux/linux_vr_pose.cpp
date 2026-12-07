@@ -443,6 +443,7 @@ namespace platf::linux_vr {
       s.hz = cfg.hz;
       std::memcpy(s.fov_tan, cfg.fov_tan, sizeof(s.fov_tan));
       s.ipd_m = cfg.ipd_m;
+      s.play_area_cm = ((uint32_t) cfg.play_w_cm << 16) | (uint32_t) cfg.play_d_cm;
       s.cfg_gen = gen;
     });
     g_cfg_wanted.store(false, std::memory_order_release);

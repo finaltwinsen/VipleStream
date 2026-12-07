@@ -641,6 +641,7 @@ namespace {
     uint64_t syncs = 0;
     int64_t last_input_log_ns = 0;
     uint32_t cfg_gen_seen = 0;
+    uint32_t play_area_logged = 0xffffffffu;  // §VR-PLAYAREA-LINUX：上次印過的值（變了才再印）
     uint64_t haptics = 0;
     std::vector<Swapchain *> swapchains;
     viple_xr::Capture capture;
@@ -1318,10 +1319,29 @@ namespace {
     return XR_SUCCESS;
   }
 
-  XRAPI_ATTR XrResult XRAPI_CALL rt_xrGetReferenceSpaceBoundsRect(XrSession session, XrReferenceSpaceType, XrExtent2Df *bounds) {
+  // §VR-PLAYAREA-LINUX（2026-12-08）：頭盔的活動範圍。以前一律回「沒有範圍」，照活動範圍擺場地的遊戲（12-08 配戴：
+  // The Thrill of the Fight 開賽後腳下沒有場地）拿到 0×0。client 在 /launch 帶的 vrPlayArea（頭盔 STAGE 的矩形，
+  // 以 STAGE 原點為中心）由 server 寫進追蹤共享記憶體的協商結果；這裡的 STAGE 就是頭盔的 STAGE，直接回報。
+  // 場次還沒有協商結果、或 client 沒給時維持回「沒有範圍」。
+  XRAPI_ATTR XrResult XRAPI_CALL rt_xrGetReferenceSpaceBoundsRect(XrSession session, XrReferenceSpaceType type, XrExtent2Df *bounds) {
     CHECK_SESSION(session);
     *bounds = {0, 0};
-    return XR_SPACE_BOUNDS_UNAVAILABLE;
+    if (type != XR_REFERENCE_SPACE_TYPE_STAGE) {
+      return XR_SPACE_BOUNDS_UNAVAILABLE;
+    }
+    const Track trk = read_track();
+    const uint32_t packed = trk.cfg ? trk.s.play_area_cm : 0;
+    const float w = (float) (packed >> 16) / 100.0f;
+    const float d = (float) (packed & 0xffffu) / 100.0f;
+    if (packed != s->play_area_logged) {
+      s->play_area_logged = packed;
+      logf("xrGetReferenceSpaceBoundsRect STAGE: %.2f x %.2f m%s", w, d, packed ? "" : "（client 沒給，回報沒有範圍）");
+    }
+    if (w <= 0.0f || d <= 0.0f) {
+      return XR_SPACE_BOUNDS_UNAVAILABLE;
+    }
+    *bounds = {w, d};
+    return XR_SUCCESS;
   }
 
   XRAPI_ATTR XrResult XRAPI_CALL rt_xrCreateActionSpace(XrSession session, const XrActionSpaceCreateInfo *ci, XrSpace *out) {

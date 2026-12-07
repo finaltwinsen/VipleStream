@@ -74,7 +74,9 @@ namespace viple_xr {
     uint32_t hz;
     float fov_tan[2][4];  // [眼][left, right, up, down]，都是正值的 tan
     float ipd_m;
-    uint32_t pad2;
+    // §VR-PLAYAREA-LINUX（2026-12-08）：頭盔的活動範圍（STAGE 的矩形），高 16 位元＝寬、低 16 位元＝深，單位公分；
+    // 0＝client 沒給。原本是補齊用的空欄位（一直寫 0），大小與位置不變，舊的 runtime 不讀它
+    uint32_t play_area_cm;
   };
 
   inline constexpr uint32_t kStampHist = 8;

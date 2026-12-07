@@ -342,6 +342,23 @@ namespace vr::orchestrator {
       return ok;
     }
 
+    /// §VR-HOLD-EARLY（2026-12-08）：使用者在主機上回答完 Steam 的對話框（continues）、之後幾秒沒有下一個對話框：
+    /// 不等遊戲接上就 waiting → ready，讓頭盔馬上結束桌面串流、回 VR 的等待畫面（遊戲還在啟動，編排器繼續等 runtime）。
+    /// 12-08 配戴：回答完之後桌面串流又停了 20 秒才切回 VR（等遊戲整個起來），使用者：「應該要馬上切入 VR 模式等待」
+    bool hold_mark_answered() {
+      bool ok = false;
+      {
+        std::lock_guard lk(g_hold_mtx);
+        ok = g_hold.mark_ready(now_ms());
+      }
+      if (ok) {
+        BOOST_LOG(info) << "[VIPLE-VR-HOLD] ready (early): the user answered Steam and nothing else is asking - the headset can come back and wait in VR "
+                           "while the game starts (up to " << host_action::k_ready_max_ms / 1000 << " s)";
+        publish(VIPLE_VR_STATE_ORCHESTRATING, progress_of(state_e::launch_app), VIPLE_VR_STATE_CODE_NONE);
+      }
+      return ok;
+    }
+
     struct hold_tick_t {
       host_action::hold_end_e end = host_action::hold_end_e::none;
       bool attached = false;
@@ -1100,8 +1117,13 @@ namespace vr::orchestrator {
         // runtime 接上時還在 HOLD＝ready，等同一個頭盔回來接（start() 叫醒這裡），最多 2 分鐘
         bool holding = false;
         bool hold_ready = false;
+        // §VR-HOLD-EARLY：使用者回答完的時刻（之後 k_answer_settle 內沒有下一個對話框就先讓頭盔回 VR 等）；
+        // wait_t0＝「沒有在 HOLD」的等待上限從哪裡起算（頭盔提早回來接時重新起算，不然早就超過 90 秒）
+        constexpr auto k_answer_settle = 2s;
+        std::optional<steady::time_point> answered_at;
+        auto wait_t0 = t0;
         for (;;) {
-          if (!hold_ready && lvr::ipc_runtime_hellos(&runtime_pid) > 0) {
+          if ((!connected || (holding && !hold_ready)) && lvr::ipc_runtime_hellos(&runtime_pid) > 0) {
             connected = true;
             watch.end();
             if (!holding) {
@@ -1109,11 +1131,22 @@ namespace vr::orchestrator {
             }
             hold_ready = hold_mark_ready();
           }
+          if (holding && !hold_ready && answered_at && steady::now() - *answered_at >= k_answer_settle) {
+            answered_at.reset();
+            hold_ready = hold_mark_answered();
+          }
           if (holding) {
             const auto h = hold_tick();
             if (h.attached) {
-              BOOST_LOG(info) << "[VIPLE-VR-HOLD] attach: the headset came back - continuing with the running game (runtime pid=" << runtime_pid << ")";
-              break;
+              if (connected) {
+                BOOST_LOG(info) << "[VIPLE-VR-HOLD] attach: the headset came back - continuing with the running game (runtime pid=" << runtime_pid << ")";
+                break;
+              }
+              // §VR-HOLD-EARLY：遊戲還沒接上，頭盔先回來了：像一般的啟動那樣繼續等 runtime（頭盔上是等待畫面）
+              BOOST_LOG(info) << "[VIPLE-VR-HOLD] attach: the headset came back while the game is still starting - waiting for the game's runtime";
+              holding = false;
+              hold_ready = false;
+              wait_t0 = steady::now();
             }
             if (h.end != host_action::hold_end_e::none) {
               BOOST_LOG(info) << "[VIPLE-VR-HOLD] " << host_action::end_name(h.end) << " - ending the session like a normal stop";
@@ -1128,8 +1161,14 @@ namespace vr::orchestrator {
           for (const auto &ev : watch.poll()) {
             if (ev.kind == host_action::event_t::kind_e::needs_user) {
               holding = hold_enter(job, ev.task) || holding;
+              // §VR-HOLD-EARLY：又一個對話框：之前的「回答完了」不算，提早標的 ready 也已經被 hold_enter 改回 waiting
+              answered_at.reset();
+              hold_ready = false;
             } else if (ev.kind == host_action::event_t::kind_e::user_responded) {
               BOOST_LOG(info) << "[VIPLE-VR-HOLD] continues: the user answered " << ev.task << " on the host";
+              if (holding && !hold_ready) {
+                answered_at = steady::now();
+              }
             }
           }
           const auto now = steady::now();
@@ -1159,7 +1198,7 @@ namespace vr::orchestrator {
               }
             }
           }
-          if (!holding && now - t0 >= k_wait_runtime) {
+          if (!holding && now - wait_t0 >= k_wait_runtime) {
             break;
           }
           std::unique_lock lk(g_mtx);
