@@ -4,7 +4,7 @@
  *
  * Socket 只在 capture() 裡聽。探測用 dummy_img，不佔 capture.sock。
  * 環的寬高跟 client 協商的尺寸不一樣時仍匯入，轉 NV12 時縮放到協商尺寸。
- * 寬高為 0、超過單邊 16384、配置比影像小，或編碼尺寸不是正偶數時不匯入，改送測試亮條。
+ * 寬高為 0、超過單邊 16384、配置比影像小，或編碼尺寸不是正偶數時不匯入，改送等待畫面（純黑）。
  *
  * §VR-DUAL-EYE（video::config_t::vrDualEye）：左右眼各一個 NvencCuda、各一段 HEVC，接在同一幀裡送
  * （格式見 VipleVr.h 的 VIPLE_VR_DUAL_*）。擷取端可以同時有兩條連線（左眼、右眼各在自己的顯示卡上），
@@ -484,7 +484,7 @@ namespace platf::linux_vr {
     // ── §VR-DUAL-EYE：一張顯示卡畫一隻眼，兩張卡各編一段位元流，接在同一幀裡送 ─────────────────────────
     //
     // 來源有四種，擷取執行緒決定、編碼執行緒照做（兩邊只靠 shared_dual() 交接）：
-    //   Pattern  沒有可用的擷取環：兩個編碼器各畫測試亮條（不是黑畫面）。
+    //   Pattern  沒有可用的擷取環：兩個編碼器各送等待畫面（純黑）。
     //   Sbs      一條連線、一張並排影像（遊戲只用一張卡）：兩個編碼器都開在那張卡上，各取影像的一半。
     //   Mono     只有一隻眼的連線，而且等過 kLoneEyeGrace 另一隻眼還是沒來：兩個編碼器都開在那張卡上、編同一張圖
     //            （兩眼看到同一個畫面，沒有立體，但不黑、不停）。
@@ -693,7 +693,7 @@ namespace platf::linux_vr {
       EyeWorker worker;
       uint64_t plan_seen = 0;
       DualMode mode = DualMode::Pattern;
-      bool pattern = true;  ///< 這一幀兩隻眼都畫測試亮條
+      bool pattern = true;  ///< 這一幀兩隻眼都送等待畫面（純黑）
       DualTimes times;
       int64_t frame_submit_ns = 0;
       int64_t frame_ready_ns = 0;
@@ -817,7 +817,7 @@ namespace platf::linux_vr {
 
         times = DualTimes {};
         bool failed = false;
-        // 這張影像是照目前這一版來源擷取的、而且兩隻眼都有 slot 可讀，才轉換；否則兩隻眼都沿用上一張（或測試亮條）。
+        // 這張影像是照目前這一版來源擷取的、而且兩隻眼都有 slot 可讀，才轉換；否則兩隻眼都沿用上一張（或等待畫面）。
         // 兩眼一律同進退：不會一隻眼是新的、另一隻眼是舊的。
         const bool usable = vr != nullptr && vr->dual && vr->plan == plan_seen && sources_ok &&
                             vr->holds[vr->eye_hold[0]].active && vr->holds[vr->eye_hold[1]].active;
@@ -859,7 +859,7 @@ namespace platf::linux_vr {
         if (vr != nullptr) {
           vr->release_all();
         }
-        // Hold：沒有來源但留著最後一張。Pattern、匯入失敗、或編碼器剛重開還沒有畫面：測試亮條。
+        // Hold：沒有來源但留著最後一張。Pattern、匯入失敗、或編碼器剛重開還沒有畫面：等待畫面（純黑）。
         pattern = mode == DualMode::Pattern || (has_source && !sources_ok) || !eye[0].has_picture || !eye[1].has_picture;
         times.convert_wall_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
         return failed ? -1 : 0;
@@ -1748,7 +1748,7 @@ namespace platf::linux_vr {
             mode = DualMode::Mono;
             src[0] = src[1] = left >= 0 ? left : right;
           } else {
-            // 還在等另一隻眼：原本送測試亮條就繼續送；原本有畫面就停在最後一張（Hold）。這隻眼的幀先直接還。
+            // 還在等另一隻眼：原本送等待畫面就繼續送；原本有畫面就停在最後一張（Hold）。這隻眼的幀先直接還。
             mode = dual_mode_ == DualMode::Pattern ? DualMode::Pattern : DualMode::Hold;
           }
         }
@@ -1869,7 +1869,7 @@ namespace platf::linux_vr {
         return push(std::move(img), true);
       }
 
-      // 還沒有相符的擷取環時，照協商幀率送測試亮條。有環之後不再插幀。
+      // 還沒有相符的擷取環時，照協商幀率送等待畫面（純黑）。有環之後不再插幀。
       bool push_pattern_if_idle(const push_captured_image_cb_t &push, const pull_free_image_cb_t &pull) {
         if (!push(nullptr, false)) {
           return false;

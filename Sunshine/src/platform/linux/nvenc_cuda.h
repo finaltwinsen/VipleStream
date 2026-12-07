@@ -164,7 +164,7 @@ namespace platf::linux_vr {
     // 已載入的 CUDA 裝置數。失敗回 0。不會建立 context。
     static int device_count();
 
-    // 單邊上限。超過就不要匯入（測試亮條）。runtime 每眼最大 8192，並排最寬 16384。
+    // 單邊上限。超過就不要匯入（改送等待畫面）。runtime 每眼最大 8192，並排最寬 16384。
     static inline constexpr uint32_t kMaxCaptureEdge = 16384u;
 
     // 三個 opaque fd 一律吃掉（CUDA 匯入或 close），並把 fds[i] 設成 -1。
@@ -186,7 +186,7 @@ namespace platf::linux_vr {
     // 已匯入的來源（有設範圍時是那一段）跟編碼尺寸不同。
     bool scaling() const;
 
-    // 把 NV12 清成黑（照 params().full_range 選 0 或 16），再畫一條隨 phase 移動的亮條。沒有相符的 slot 時用來出畫面。
+    // 把 NV12 清成黑（照 params().full_range 選 0 或 16），沒有相符的 slot 時用來出畫面（phase 不再使用，2026-12-07 拿掉亮條）。
     bool fill_nv12(uint64_t phase);
 
     // 把 slot 轉成 NV12 並同步。成功之後呼叫端才可以 release 這個 slot。

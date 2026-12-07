@@ -445,19 +445,18 @@ namespace platf::linux_vr {
       cuda_api().cuCtxPopCurrent(&dumped);
     }
 
+    // 還沒有遊戲畫面時送的畫面：純黑（2026-12-07 起）。以前多一條每幀橫移 8 px 的亮條當「串流還活著」的開發指標，
+    // 但使用者在頭盔裡等遊戲開起來時看到一條白條掃過去會以為壞了；串流是否活著改看 log 與 client 的連線狀態。
     bool fill_current(uint64_t phase) {
+      (void) phase;
       CudaApi &cu = cuda_api();
       if (cu.cuMemsetD2D8Async == nullptr || nv12 == 0 || stream == nullptr || params.width == 0 || params.height < 2) {
         return false;
       }
       const CUresult y = cu.cuMemsetD2D8Async(nv12, pitch, params.full_range ? 0 : 16, params.width, params.height, stream);
       const CUresult uv = cu.cuMemsetD2D8Async(nv12 + pitch * params.height, pitch, 128, params.width, params.height / 2, stream);
-      const uint32_t bar_w = std::max(8u, params.width / 24u);
-      const uint32_t max_x = params.width > bar_w ? params.width - bar_w : 0;
-      const uint32_t x = max_x == 0 ? 0 : static_cast<uint32_t>((phase * 8u) % (max_x + 1u));
-      const CUresult bar = cu.cuMemsetD2D8Async(nv12 + x, pitch, 200, bar_w, params.height, stream);
       const CUresult synced = cu.cuStreamSynchronize(stream);
-      return y == CUDA_SUCCESS && uv == CUDA_SUCCESS && bar == CUDA_SUCCESS && synced == CUDA_SUCCESS;
+      return y == CUDA_SUCCESS && uv == CUDA_SUCCESS && synced == CUDA_SUCCESS;
     }
 
     void destroy_slots() {
