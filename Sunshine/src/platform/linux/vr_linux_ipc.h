@@ -70,6 +70,8 @@ namespace platf::linux_vr {
   void note_capture_frame(int eye);
   /// 多久沒收到這一眼的幀（毫秒）；reset 之後還沒收到過回 -1
   int64_t capture_frame_age_ms(int eye);
+  /// reset 之後第一幀到最近一幀隔了多久（毫秒）：這一眼已經穩定送了多久；還沒收到過回 -1
+  int64_t capture_streamed_ms(int eye);
   void reset_capture_frames();
 
   class ControlServer {

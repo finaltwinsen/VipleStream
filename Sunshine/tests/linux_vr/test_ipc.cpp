@@ -787,6 +787,11 @@ TEST(IpcCaptureClock, EyeFrameAge) {
   EXPECT_GE(a, 0);
   EXPECT_LT(a, 1000);
   EXPECT_EQ(capture_frame_age_ms(0), -1);
+  EXPECT_EQ(capture_streamed_ms(1), 0);
+  std::this_thread::sleep_for(30ms);
+  note_capture_frame(1);
+  EXPECT_GE(capture_streamed_ms(1), 25);
+  EXPECT_EQ(capture_streamed_ms(0), -1);
   note_capture_frame(5);  // 越界：忽略
   reset_capture_frames();
   EXPECT_EQ(capture_frame_age_ms(1), -1);

@@ -268,10 +268,14 @@ namespace vr::dualgpu {
   // ── 第二條擷取連線沒有幀的後備判斷（純函式）─────────────────────────────
 
   inline constexpr int64_t kCaptureStallMs = 2000;
+  /// 這一眼要先穩定送過這麼久才開始看：遊戲剛接上時的載入畫面會停送好幾秒（12-07 實機：接上後 4 秒停了 3 秒），
+  /// 不能算成第二張卡出錯
+  inline constexpr int64_t kCaptureWarmupMs = 8000;
 
-  /// 遊戲行程還在、這一眼收到過幀、而且已經超過 2 秒沒有新的幀 → true。age_ms 是 capture_frame_age_ms()（-1＝還沒收到過）
-  inline bool capture_stalled(bool game_alive, int64_t age_ms) {
-    return game_alive && age_ms >= kCaptureStallMs;
+  /// 遊戲行程還在、這一眼已經穩定送了 8 秒以上、而且已經超過 2 秒沒有新的幀 → true。
+  /// age_ms 是 capture_frame_age_ms()、streamed_ms 是 capture_streamed_ms()（-1＝還沒收到過）
+  inline bool capture_stalled(bool game_alive, int64_t age_ms, int64_t streamed_ms) {
+    return game_alive && streamed_ms >= kCaptureWarmupMs && age_ms >= kCaptureStallMs;
   }
 
 }  // namespace vr::dualgpu

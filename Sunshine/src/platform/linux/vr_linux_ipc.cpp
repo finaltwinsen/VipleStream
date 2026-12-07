@@ -589,6 +589,7 @@ namespace platf::linux_vr {
   // ── §VR-DUALGPU B5：每一眼最近一次收到擷取幀的時刻 ───────────────────────
   namespace {
     std::atomic<int64_t> g_eye_frame_ns[2] = {0, 0};
+    std::atomic<int64_t> g_eye_first_ns[2] = {0, 0};  ///< reset 之後第一幀的時刻
 
     int64_t steady_ns() {
       return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
@@ -597,8 +598,20 @@ namespace platf::linux_vr {
 
   void note_capture_frame(int eye) {
     if (eye == 0 || eye == 1) {
-      g_eye_frame_ns[eye].store(steady_ns(), std::memory_order_relaxed);
+      const int64_t now = steady_ns();
+      int64_t zero = 0;
+      g_eye_first_ns[eye].compare_exchange_strong(zero, now, std::memory_order_relaxed);
+      g_eye_frame_ns[eye].store(now, std::memory_order_relaxed);
     }
+  }
+
+  int64_t capture_streamed_ms(int eye) {
+    if (eye != 0 && eye != 1) {
+      return -1;
+    }
+    const int64_t first = g_eye_first_ns[eye].load(std::memory_order_relaxed);
+    const int64_t last = g_eye_frame_ns[eye].load(std::memory_order_relaxed);
+    return first == 0 || last == 0 ? -1 : (last - first) / 1000000;
   }
 
   int64_t capture_frame_age_ms(int eye) {
@@ -612,6 +625,8 @@ namespace platf::linux_vr {
   void reset_capture_frames() {
     g_eye_frame_ns[0].store(0);
     g_eye_frame_ns[1].store(0);
+    g_eye_first_ns[0].store(0);
+    g_eye_first_ns[1].store(0);
   }
 
 }  // namespace platf::linux_vr

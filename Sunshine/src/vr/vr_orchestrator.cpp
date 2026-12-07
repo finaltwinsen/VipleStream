@@ -1240,9 +1240,9 @@ namespace vr::orchestrator {
         last_scan = steady::now();
         if (!lvr::find_game_processes(appid).empty()) {
           empty_scans = 0;
-          // 後備訊號：遊戲活著，第二條擷取連線收到過幀、卻已經 2 秒沒有新的（Xid 事件收不到時也抓得到第二張卡卡住）
+          // 後備訊號：遊戲活著，第二條擷取連線已經穩定送了一陣子、卻 2 秒沒有新的幀（Xid 事件收不到時也抓得到第二張卡卡住）
           const int64_t age = dual ? lvr::capture_frame_age_ms(1) : -1;
-          if (dual && ::vr::dualgpu::capture_stalled(true, age)) {
+          if (dual && ::vr::dualgpu::capture_stalled(true, age, lvr::capture_streamed_ms(1))) {
             gpu_failure = "the second capture connection had no frames for " + std::to_string(age) + " ms while the game was running";
             break;
           }

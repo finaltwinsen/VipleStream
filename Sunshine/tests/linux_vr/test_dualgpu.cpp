@@ -222,10 +222,12 @@ TEST(DualGpuState, DevFault) {
 }
 
 TEST(DualGpuState, CaptureStall) {
-  EXPECT_FALSE(capture_stalled(true, -1));  // 還沒收到過
-  EXPECT_FALSE(capture_stalled(true, 1999));
-  EXPECT_TRUE(capture_stalled(true, 2000));
-  EXPECT_FALSE(capture_stalled(false, 5000));  // 遊戲不在＝正常收場，不是第二張卡的錯
+  EXPECT_FALSE(capture_stalled(true, -1, -1));  // 還沒收到過
+  EXPECT_FALSE(capture_stalled(true, 1999, 60000));
+  EXPECT_TRUE(capture_stalled(true, 2000, 60000));
+  EXPECT_TRUE(capture_stalled(true, 2000, 8000));
+  EXPECT_FALSE(capture_stalled(true, 3000, 1000));  // 剛接上的載入畫面停送（12-07 實機的誤判）
+  EXPECT_FALSE(capture_stalled(false, 5000, 60000));  // 遊戲不在＝正常收場，不是第二張卡的錯
 }
 
 TEST(DualGpu, XidWatchSmoke) {
