@@ -378,6 +378,7 @@ HEADERS += \
     streaming/xr/xrwheel.h \
     streaming/xr/xrvideostats.h \
     streaming/xr/xrflight.h \
+    streaming/xr/xrintro.h \
     streaming/xr/xrguard.h \
     streaming/xr/xrasynclog.h \
     streaming/xr/xrruntimejson.h

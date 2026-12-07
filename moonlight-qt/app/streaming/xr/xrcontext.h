@@ -53,6 +53,7 @@
 #include "xrfoveabounds.h"  // §VR-FOVEA-BOUNDS／FOCUS：注視點 quad 什麼時候不疊（header-only，不依賴 OpenXR）
 #include "xrguard.h"       // §VR-LATCH-FLIGHT：runtime 防護的狀態機（header-only，不依賴 OpenXR）
 #include "xrinput.h"
+#include "xrintro.h"       // §VR-DUAL-INTRO：一卡一眼的過場畫面（header-only，只用 QImage／QPainter）
 #include "xrlatchstats.h"  // §VR-LDIAG：xrlatch::Classifier（header-only，不依賴 OpenXR）
 #include "xrphase.h"       // §VR-XRLOOP：相位換算、xrphase::RankScan（header-only，不依賴 OpenXR）
 #include "xrrateauto.h"    // §VR-RATE-AUTO：網路不穩時自動半速（header-only，不依賴 OpenXR）
@@ -389,6 +390,14 @@ public:
     static constexpr int kToastW = 1280;
     static constexpr int kToastH = 160;
     void showToast(const QString& text, int durationMs);
+
+    // §VR-DUAL-INTRO：一卡一眼場次的過場畫面（xrintro.h）。都是任何執行緒可呼叫；不是 PCVR、面板建不起來、或已經在播就不做事。
+    // startDualIntro：協商成一卡一眼之後呼叫一次，面板固定在開始那一刻的正前方約 2.2 m。
+    // dualIntroHostActive：host 回報遊戲接上了（STATE＝HMD_ACTIVE）→ 開眼、同調、淡出。
+    // dualIntroDegraded：host 通知中途退成單卡 → 右眼闔上，不播同調。
+    void startDualIntro(const QString& gpuName, int eyeWidth, int eyeHeight, int hz, bool chinese);
+    void dualIntroHostActive();
+    void dualIntroDegraded();
     // §VR-NETSEL：PCVR 顯示迴圈累計拿到新影像的格數（任何執行緒讀）
     uint64_t pcvrNewFrames() const { return m_PcvrNewFrames.load(std::memory_order_relaxed); }
 
@@ -593,6 +602,26 @@ private:
     uint32_t m_ToastImageCount = 0;
     VkImage* m_ToastImages = nullptr;
     bool m_ToastUploaded = false;               // frame thread
+
+    // §VR-DUAL-INTRO
+    void introThreadMain();
+    void stopIntroThread();
+    XrSwapchain m_IntroSwapchain = XR_NULL_HANDLE;
+    VkImage* m_IntroImages = nullptr;
+    uint32_t m_IntroImageCount = 0;
+    std::thread m_IntroThread;                  // 每 33 ms 畫一張
+    std::mutex m_IntroMutex;
+    QImage m_IntroImg;                          // m_IntroMutex
+    bool m_IntroDirty = false;                  // m_IntroMutex
+    XrIntro::Info m_IntroInfo;                  // 開始前設好，之後只有畫圖的執行緒讀
+    std::atomic<bool> m_IntroRunning{false};    // 畫圖的執行緒還在跑（frame thread 看它決定要不要疊面板）
+    std::atomic<bool> m_IntroStop{false};
+    std::atomic<int64_t> m_IntroStartMs{0};
+    std::atomic<int64_t> m_IntroActiveAtMs{-1};   // host 進 ACTIVE 的時刻（steady clock 毫秒）；-1＝還沒
+    std::atomic<int64_t> m_IntroDegradedAtMs{-1};
+    bool m_IntroUploaded = false;               // frame thread
+    bool m_IntroPlaced = false;                 // frame thread
+    XrPosef m_IntroPose = {};                   // frame thread：面板在 m_TrackSpace 的位置
     // §VR-LOWBATT
     std::mutex m_BattMutex;
     QImage m_BattImg;                           // m_BattMutex

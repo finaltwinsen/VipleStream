@@ -1206,6 +1206,11 @@ void Session::handleVrMessage(const uint8_t* tlv, int length)
                         break;
                     }
                     text = tr("One GPU per eye: turned off (%1)").arg(why);
+#ifdef HAVE_OPENXR
+                    if (m_XrContext != nullptr) {
+                        m_XrContext->dualIntroDegraded();  // §VR-DUAL-INTRO：過場還在播的話右眼闔上、不播同調
+                    }
+#endif
                     SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
                                 "[VIPLE-VR-DUAL] host stopped one GPU per eye mid-session (reason=%u); the first GPU now renders both eyes",
                                 reason);
@@ -1229,6 +1234,12 @@ void Session::handleVrMessage(const uint8_t* tlv, int length)
                 SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                             "[VIPLE-VR-SESSION] server state=%u progress=%u code=%u",
                             st.state, st.progress, st.code);
+#ifdef HAVE_OPENXR
+                // §VR-DUAL-INTRO：遊戲接上了（host 的編排器進 ACTIVE）→ 過場收尾（沒在播就只記時刻）
+                if (st.state == VIPLE_VR_STATE_HMD_ACTIVE && m_XrContext != nullptr) {
+                    m_XrContext->dualIntroHostActive();
+                }
+#endif
                 // §VR-LAUNCHER：編排器失敗（例：host 上有 VR 遊戲在跑、SteamVR 要重啟）時 server 只送 STATE ERROR、
                 // 串流照常送黑幀，client 會一直停在 loading。顯示原因，經 SDL_QUIT 走正常退出（送 /cancel）。
                 if (st.state == VIPLE_VR_STATE_ERROR && !m_VrServerErrorHandled) {
@@ -5647,6 +5658,13 @@ bool Session::startConnectionAsync()
                     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VR-DUAL] negotiated: two pictures per frame (asked=%d)%s",
                                 m_VrLaunch.dual ? 1 : 0,
                                 m_VrLaunch.dual ? "" : " - not asked for, the stream cannot be decoded");
+#ifdef HAVE_OPENXR
+                    // §VR-DUAL-INTRO：一卡一眼場次的過場畫面（遊戲啟動那段原本是全黑）。文字語系看介面語系：中文＝中文詠唱＋英文小字
+                    if (m_VrLaunch.dual && m_XrContext != nullptr) {
+                        m_XrContext->startDualIntro(m_Computer->gpuModel, m_VrLaunch.eyeWidth, m_VrLaunch.eyeHeight, m_VrLaunch.refreshHz,
+                                                    m_Preferences->uiLocaleName().startsWith(QStringLiteral("zh")));
+                    }
+#endif
                 }
                 if (m_VrSession.valid) {
                     m_StreamConfig.vrFlags = VIPLE_VR_SF_ENABLED |

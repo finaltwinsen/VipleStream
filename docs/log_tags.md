@@ -3451,7 +3451,7 @@ client:
   `[VIPLE-XR-RT] layer_capture=0|1 (server layer_mode=… wanted=… dual layer loaded=… layer state=…)`：`xrCreateSession` 決定這一場由誰擷取。
 - `[VIPLE-XR-IPC] capture relay: <路徑> -> @…`、`connected a local capture …`（遊戲行程）：一卡一眼場次中，只認得路徑式 `capture.sock` 的雙卡 layer 經 runtime 轉接到 server。
 
-### 2026-12-08：Linux host 的 VR 丟張恢復、頭盔熱點、Steam 啟動流程、一卡一眼逐款驗證（2.0.482～2.0.490）
+### 2026-12-08：Linux host 的 VR 丟張恢復、頭盔熱點、Steam 啟動流程、一卡一眼逐款驗證與過場畫面（2.0.482～2.0.491）
 
 **§VR-RFI（host，Linux 的 PCVR 場次）**：丟張後不跑 intra refresh 波，下一張改參考丟張之前那張（NVENC reference frame invalidation）。
 ```
@@ -3515,3 +3515,20 @@ MP-STAT <秒>s frames=<n> fps=<f> draws/frame 左眼=<n> 右眼=<n> 其他=<n> �
 ```
 - 遊戲第一次問活動範圍時印（值變了再印）。數字來自頭盔 `/launch` 帶的 `vrPlayArea`（client 的 `[VIPLE-XR] STAGE play area bounds: … m`）。照活動範圍擺場地的遊戲
   （The Thrill of the Fight）場地不對時先看這一行有沒有、數字對不對。
+
+**§VR-DUAL-INTRO（頭盔 client，2.0.491）**：一卡一眼場次的過場畫面「異色瞳驅動 ODD-EYE DRIVE」（`streaming/xr/xrintro.h`）。
+```
+[VIPLE-VR-INTRO] one GPU per eye: intro started (<W>x<H> per eye, <hz> Hz, text=zh|en)
+[VIPLE-VR-INTRO] not shown (pcvr=<0|1> panel=<0|1> gui=<0|1> running=<0|1>)
+[VIPLE-VR-INTRO] panel placed 2.2 m ahead (yaw <deg> deg, eye height <m> m)
+[VIPLE-VR-INTRO] first picture uploaded (1280x720)
+[VIPLE-VR-INTRO] the game is up on the host - finishing the intro
+[VIPLE-VR-INTRO] one GPU per eye was turned off - the intro shows a single GPU
+[VIPLE-VR-INTRO] ended after <秒> s: <n> frames drawn, draw avg=<ms> ms max=<ms> ms[ (stopped with the session)]
+```
+- `intro started` 在協商成一卡一眼（`[VIPLE-VR-DUAL] negotiated: two pictures per frame`）之後；沒有這行而有 `not shown`＝四個條件裡有一個是 0
+  （不是 PCVR、面板的 swapchain 沒建成、沒有 QGuiApplication、已經在播）。單卡場次兩行都不會有。
+- `the game is up` 對應 host 的 `STATE state=2`（編排器進 ACTIVE）；之後約 2.9 秒（開眼 0.9＋靠攏 0.9＋停 0.35＋淡出 0.7）印 `ended`。
+  前段至少跑 2.6 秒，所以接回已經在跑的遊戲時整段約 5.5 秒。
+- `draw avg`／`max` 是畫一張（QPainter，1280x720）花的時間，每 33 ms 畫一張、在自己的執行緒；平均超過 25 ms 表示頭盔的 CPU 來不及，動畫會變慢但不影響影像。
+- 不戴頭盔看畫面：開發機跑 `moonlight-qt/tests/xr_intro/intro_test.cmd`，各階段的圖與整段的序列存在 `temp/xr_intro/`。

@@ -356,6 +356,109 @@ void XrContext::showToast(const QString& text, int durationMs)
     m_ToastUntilMs.store(now + (durationMs > 0 ? durationMs : 3000), std::memory_order_release);
 }
 
+// ── §VR-DUAL-INTRO ──────────────────────────────────────────────────────────────────────────────────────────────
+static int64_t introNowMs()
+{
+    return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+void XrContext::startDualIntro(const QString& gpuName, int eyeWidth, int eyeHeight, int hz, bool chinese)
+{
+    // QPainter 畫字需要 QGuiApplication（同虛擬鍵盤）；面板的 swapchain 只在 PCVR 建
+    const bool haveGuiApp = qobject_cast<QGuiApplication*>(QCoreApplication::instance()) != nullptr;
+    if (!m_Options.pcvr || m_IntroSwapchain == XR_NULL_HANDLE || !haveGuiApp || m_IntroRunning.load(std::memory_order_acquire) ||
+        m_IntroThread.joinable()) {
+        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VR-INTRO] not shown (pcvr=%d panel=%d gui=%d running=%d)", m_Options.pcvr ? 1 : 0,
+                    m_IntroSwapchain != XR_NULL_HANDLE ? 1 : 0, haveGuiApp ? 1 : 0, m_IntroThread.joinable() ? 1 : 0);
+        return;
+    }
+    m_IntroInfo.gpuName = gpuName;
+    m_IntroInfo.eyeWidth = eyeWidth;
+    m_IntroInfo.eyeHeight = eyeHeight;
+    m_IntroInfo.hz = hz;
+    m_IntroInfo.chinese = chinese;
+    m_IntroStop.store(false, std::memory_order_release);
+    m_IntroStartMs.store(introNowMs(), std::memory_order_release);
+    // ACTIVE 與退成單卡的通知可能比這裡早到（接回已經在跑的遊戲）：已經記下的時刻不清掉
+    m_IntroRunning.store(true, std::memory_order_release);
+    m_IntroThread = std::thread(&XrContext::introThreadMain, this);
+    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VR-INTRO] one GPU per eye: intro started (%dx%d per eye, %d Hz, text=%s)", eyeWidth, eyeHeight,
+                hz, chinese ? "zh" : "en");
+}
+
+void XrContext::dualIntroHostActive()
+{
+    int64_t expected = -1;
+    if (m_IntroActiveAtMs.compare_exchange_strong(expected, introNowMs()) && m_IntroRunning.load(std::memory_order_acquire)) {
+        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VR-INTRO] the game is up on the host - finishing the intro");
+    }
+}
+
+void XrContext::dualIntroDegraded()
+{
+    int64_t expected = -1;
+    if (m_IntroDegradedAtMs.compare_exchange_strong(expected, introNowMs()) && m_IntroRunning.load(std::memory_order_acquire)) {
+        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VR-INTRO] one GPU per eye was turned off - the intro shows a single GPU");
+    }
+}
+
+void XrContext::introThreadMain()
+{
+    const int64_t start = m_IntroStartMs.load(std::memory_order_acquire);
+    const QImage::Format fmt = shellImageFormat();
+    int frames = 0;
+    int64_t drawMsSum = 0, drawMsMax = 0;
+    // 遊戲一直沒接上（host 出錯會另外結束串流）也不會永遠畫下去
+    constexpr int64_t kMaxMs = 15 * 60 * 1000;
+    auto next = std::chrono::steady_clock::now();
+    while (!m_IntroStop.load(std::memory_order_acquire)) {
+        const int64_t now = introNowMs();
+        XrIntro::Timeline tl;
+        tl.t = static_cast<double>(now - start) / 1000.0;
+        const int64_t act = m_IntroActiveAtMs.load(std::memory_order_acquire);
+        const int64_t deg = m_IntroDegradedAtMs.load(std::memory_order_acquire);
+        tl.activeAt = act < 0 ? -1.0 : std::max(0.0, static_cast<double>(act - start) / 1000.0);
+        tl.degradedAt = deg < 0 ? -1.0 : std::max(0.0, static_cast<double>(deg - start) / 1000.0);
+        if (XrIntro::finished(tl) || now - start > kMaxMs) {
+            break;
+        }
+        QImage img = XrIntro::render(m_IntroInfo, tl, fmt);
+        const int64_t took = introNowMs() - now;
+        drawMsSum += took;
+        drawMsMax = std::max(drawMsMax, took);
+        frames++;
+        {
+            std::lock_guard<std::mutex> lk(m_IntroMutex);
+            m_IntroImg = std::move(img);
+            m_IntroDirty = true;
+        }
+        next += std::chrono::milliseconds(33);
+        const auto nowTp = std::chrono::steady_clock::now();
+        if (next < nowTp) {
+            next = nowTp;  // 畫得比 33 ms 慢：不追趕
+        }
+        std::this_thread::sleep_until(next);
+    }
+    {
+        std::lock_guard<std::mutex> lk(m_IntroMutex);
+        m_IntroImg = QImage();
+        m_IntroDirty = false;
+    }
+    m_IntroRunning.store(false, std::memory_order_release);
+    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VR-INTRO] ended after %.1f s: %d frames drawn, draw avg=%.1f ms max=%lld ms%s",
+                static_cast<double>(introNowMs() - start) / 1000.0, frames, frames ? static_cast<double>(drawMsSum) / frames : 0.0,
+                static_cast<long long>(drawMsMax), m_IntroStop.load(std::memory_order_acquire) ? " (stopped with the session)" : "");
+}
+
+void XrContext::stopIntroThread()
+{
+    if (m_IntroThread.joinable()) {
+        m_IntroStop.store(true, std::memory_order_release);
+        m_IntroThread.join();
+    }
+    m_IntroRunning.store(false, std::memory_order_release);
+}
+
 void XrContext::setBatteryIcon(int pct)
 {
     if (pct < 0) {
@@ -1608,6 +1711,12 @@ bool XrContext::createQuadSwapchain(QString* error)
     // §VR-PADMODE：提示（§XR-PADMODE 起 2D 串流也用）。建不起來只是看不到提示
     createSolidSwapchain(static_cast<uint32_t>(kToastW), static_cast<uint32_t>(kToastH), &m_ToastSwapchain, &m_ToastImages,
                          &m_ToastImageCount, "notice");
+
+    // §VR-DUAL-INTRO：一卡一眼的過場面板（只有 PCVR；建不起來只是沒有過場）
+    if (m_Options.pcvr) {
+        createSolidSwapchain(static_cast<uint32_t>(XrIntro::kWidth), static_cast<uint32_t>(XrIntro::kHeight), &m_IntroSwapchain, &m_IntroImages,
+                             &m_IntroImageCount, "dual-GPU intro");
+    }
 
     // 虛擬鍵盤：貼圖（尺寸同 XrKeyboard）＋hover／按下高亮。建不起來只是沒有鍵盤，其他照常
     {
@@ -3069,6 +3178,7 @@ void XrContext::frameThreadMain()
         XrCompositionLayerQuad panelLayer = xrStruct<XrCompositionLayerQuad>(XR_TYPE_COMPOSITION_LAYER_QUAD);
         XrCompositionLayerQuad subLayer = xrStruct<XrCompositionLayerQuad>(XR_TYPE_COMPOSITION_LAYER_QUAD);
         XrCompositionLayerQuad toastLayer = xrStruct<XrCompositionLayerQuad>(XR_TYPE_COMPOSITION_LAYER_QUAD);  // §VR-PADMODE
+        XrCompositionLayerQuad introLayer = xrStruct<XrCompositionLayerQuad>(XR_TYPE_COMPOSITION_LAYER_QUAD);  // §VR-DUAL-INTRO
         XrCompositionLayerQuad battLayer = xrStruct<XrCompositionLayerQuad>(XR_TYPE_COMPOSITION_LAYER_QUAD);  // §VR-LOWBATT
         // §XR-HUD-ORDER（2026-11-13）：合成層是照送出的順序疊的（後送的在上面），不看遠近。PCVR 的影像在這之前就送了，
         // 提示與低電量圖示可以馬上接在後面；2D 串流、影片、介面的螢幕是後面才送的 quad，這兩層要等螢幕、鍵盤、指標
@@ -3290,6 +3400,59 @@ void XrContext::frameThreadMain()
         }
         if (m_Options.pcvr) {
             pcvrTimingTick(cpuT0, static_cast<uint64_t>(fs.predictedDisplayPeriod));  // M4a R3
+        }
+        // §VR-DUAL-INTRO：一卡一眼的過場面板——固定在空間裡（開始那一刻的正前方 2.2 m、和眼睛同高、只照水平朝向擺），
+        // 寬 2.6 m（約 61°）。半透明，疊在遊戲畫面上：等待時後面是黑的，遊戲接上之後面板淡出、遊戲露出來。
+        if (m_Options.pcvr && m_IntroSwapchain != XR_NULL_HANDLE) {
+            if (!m_IntroRunning.load(std::memory_order_acquire)) {
+                m_IntroUploaded = false;
+                m_IntroPlaced = false;
+            }
+            else if (fs.shouldRender && m_ViewSpace != XR_NULL_HANDLE && m_TrackSpace != XR_NULL_HANDLE && layerCount < 14) {
+                QImage img;
+                {
+                    std::lock_guard<std::mutex> lk(m_IntroMutex);
+                    if (m_IntroDirty) {
+                        img = m_IntroImg;
+                        m_IntroDirty = false;
+                    }
+                }
+                if (!img.isNull() && uploadImage(m_IntroSwapchain, m_IntroImages, m_IntroImageCount, img)) {
+                    if (!m_IntroUploaded) {
+                        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VR-INTRO] first picture uploaded (%dx%d)", img.width(), img.height());
+                    }
+                    m_IntroUploaded = true;
+                }
+                if (!m_IntroPlaced) {
+                    XrSpaceLocation loc = xrStruct<XrSpaceLocation>(XR_TYPE_SPACE_LOCATION);
+                    const XrSpaceLocationFlags need = XR_SPACE_LOCATION_ORIENTATION_VALID_BIT | XR_SPACE_LOCATION_POSITION_VALID_BIT;
+                    if (XR_SUCCEEDED(xrLocateSpace(m_ViewSpace, m_TrackSpace, fs.predictedDisplayTime, &loc)) &&
+                        (loc.locationFlags & need) == need) {
+                        const XrRay::Vec3 f = XrRay::rotate(loc.pose.orientation, {0.0f, 0.0f, -1.0f});
+                        const float yaw = (std::fabs(f.x) + std::fabs(f.z)) > 1e-3f ? std::atan2(-f.x, -f.z) : 0.0f;
+                        const float dist = 2.2f;
+                        m_IntroPose.orientation = {0.0f, std::sin(yaw * 0.5f), 0.0f, std::cos(yaw * 0.5f)};
+                        m_IntroPose.position = {loc.pose.position.x - std::sin(yaw) * dist, loc.pose.position.y,
+                                                loc.pose.position.z - std::cos(yaw) * dist};
+                        m_IntroPlaced = true;
+                        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VR-INTRO] panel placed %.1f m ahead (yaw %.0f deg, eye height %.2f m)",
+                                    static_cast<double>(dist), static_cast<double>(yaw) * 57.29578, static_cast<double>(loc.pose.position.y));
+                    }
+                }
+                if (m_IntroUploaded && m_IntroPlaced) {
+                    const float w = 2.6f;
+                    introLayer.layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
+                    introLayer.space = m_TrackSpace;
+                    introLayer.eyeVisibility = XR_EYE_VISIBILITY_BOTH;
+                    introLayer.subImage.swapchain = m_IntroSwapchain;
+                    introLayer.subImage.imageRect.offset = {0, 0};
+                    introLayer.subImage.imageRect.extent = {XrIntro::kWidth, XrIntro::kHeight};
+                    introLayer.subImage.imageArrayIndex = 0;
+                    introLayer.pose = m_IntroPose;
+                    introLayer.size = {w, w * static_cast<float>(XrIntro::kHeight) / static_cast<float>(XrIntro::kWidth)};
+                    layers[layerCount++] = reinterpret_cast<const XrCompositionLayerBaseHeader*>(&introLayer);
+                }
+            }
         }
         // §VR-PADMODE：PCVR 提示——跟著頭（view space），正前方 1 m、往下 0.18 m、寬 0.62 m，蓋在遊戲畫面上
         if (fs.shouldRender && m_ToastSwapchain != XR_NULL_HANDLE && m_ViewSpace != XR_NULL_HANDLE && layerCount < 9) {
@@ -7276,6 +7439,7 @@ void XrContext::markGpuWedged(const char* why)
 void XrContext::destroyAll()
 {
     const bool hadAnything = m_Instance != XR_NULL_HANDLE;
+    stopIntroThread();  // §VR-DUAL-INTRO：畫圖的執行緒先停（它不碰 OpenXR，但會讀 m_QuadFormat）
     if (m_KbRenderThread.joinable()) {
         {
             std::lock_guard<std::mutex> lk(m_KbRenderMutex);
@@ -7386,6 +7550,15 @@ void XrContext::destroyAll()
     m_ToastImages = nullptr;
     m_ToastImageCount = 0;
     m_ToastUploaded = false;
+    if (m_IntroSwapchain != XR_NULL_HANDLE) {
+        xrDestroySwapchain(m_IntroSwapchain);
+        m_IntroSwapchain = XR_NULL_HANDLE;
+    }
+    delete[] m_IntroImages;
+    m_IntroImages = nullptr;
+    m_IntroImageCount = 0;
+    m_IntroUploaded = false;
+    m_IntroPlaced = false;
     if (m_BattSwapchain != XR_NULL_HANDLE) {
         xrDestroySwapchain(m_BattSwapchain);
         m_BattSwapchain = XR_NULL_HANDLE;
