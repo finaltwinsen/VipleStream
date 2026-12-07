@@ -1463,8 +1463,9 @@ namespace platf {
       return nullptr;
     }
 
-    // vr_linux_capture 預設關。沒開就不要啟動編排器，否則每個 Linux server 都會進 VR 路徑。
-    if (::vr::platform_supported() && config::vr.pcvr == config::vr_t::pcvr_e::enabled && config::vr.linux_capture) {
+    // vr_linux_capture 預設開（依環境自動）：這台真的能做 PCVR（NVIDIA、PTX）才啟動編排器，沒有的 Linux server 不進 VR 路徑。
+    if (::vr::platform_supported() && config::vr.pcvr == config::vr_t::pcvr_e::enabled && config::vr.linux_capture &&
+        ::vr::platform::pcvr_available(nullptr)) {
       ::vr::orchestrator::init();
       BOOST_LOG(info) << "[VIPLE-VR-LINUX] orchestrator init"sv;
 

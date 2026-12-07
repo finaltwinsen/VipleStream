@@ -20,6 +20,7 @@
   #include "src/config.h"
   #include "src/platform/common.h"
   #include "src/platform/linux/linux_vr_pose.h"
+  #include "src/platform/linux/vr_gpu_probe.h"
   #include "src/platform/linux/vr_linux_guard.h"
   #include "src/vr/vr_session.h"
 
@@ -73,6 +74,14 @@ namespace vr::platform {
     if (!ptx_ok) {
       if (reason) {
         *reason = "vr ptx missing";
+      }
+      return false;
+    }
+    // 2026-12-07 起 vr_linux_capture 預設開：擷取與編碼都要 NVIDIA（CUDA＋NVENC），沒有就不宣告
+    const platf::linux_vr::dual_gpu_probe_t gpus = platf::linux_vr::probe_dual_gpu();
+    if (gpus.gpus.empty()) {
+      if (reason) {
+        *reason = "no NVIDIA GPU (" + gpus.why + ")";
       }
       return false;
     }

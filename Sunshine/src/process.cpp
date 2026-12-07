@@ -1928,7 +1928,8 @@ namespace proc {
   namespace {
     /// §VR-LINUX-STEAM：Linux 的 VR App 清單只在 vr_pcvr=enabled 且 vr_linux_capture 開著時有
     bool linux_vr_list_enabled() {
-      return config::vr.pcvr == config::vr_t::pcvr_e::enabled && config::vr.linux_capture;
+      // 2026-12-07 起 vr_linux_capture 預設開：這台真的能做 PCVR（NVIDIA、PTX）才列
+      return config::vr.pcvr == config::vr_t::pcvr_e::enabled && config::vr.linux_capture && ::vr::platform::pcvr_available(nullptr);
     }
 
     struct linux_vr_game_t {

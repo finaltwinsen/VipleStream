@@ -263,9 +263,10 @@ namespace config {
     };
 
     pcvr_e pcvr = pcvr_e::enabled;  ///< vr_pcvr
-    /// vr_linux_capture：實驗性 Linux PCVR 擷取（VXR1＋CUDA NVENC）。預設 disabled。
-    /// 所有平台都解析這個鍵，只有 Linux 會讀。沒開就不要向頭盔宣告 PCVR，也不要列出 Linux VR Capture。
-    bool linux_capture = false;
+    /// vr_linux_capture：Linux PCVR 擷取（VXR1＋CUDA NVENC）。2026-12-07 起預設 enabled＝依環境自動：有 NVIDIA 卡、
+    /// 擷取用的 PTX 在（vr_stub.cpp 的 pcvr_available()）才真的宣告 PCVR、列出 VR 遊戲、啟動編排器；disabled＝整個關掉。
+    /// 所有平台都解析這個鍵，只有 Linux 會讀。
+    bool linux_capture = true;
     /// vr_linux_capture_socket：Linux VR 擷取聽的 socket 路徑（絕對路徑）。空的＝預設 $XDG_RUNTIME_DIR/viple-vr/capture.sock。
     /// 同一台機器要另外開一個測試用的 server 時用：兩個 server 聽同一個路徑，後開的會把先開的那個 socket 檔換掉。
     std::string linux_capture_socket;
