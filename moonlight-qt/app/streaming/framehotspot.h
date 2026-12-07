@@ -317,6 +317,7 @@ public:
                                 ownOnUserAp ? "one of this host's own addresses is on" : "this session has a link to the host over");
                 }
             }
+            pauseIdleUserHotspot(hostLinkOnHotspot, hostAddrs);  // §FRAME-HOTSPOT-LAN-IDLE
             return;
         }
         touchOpenedMarker();
@@ -498,6 +499,14 @@ public:
             return;
         }
         if (!m_Opened) {
+            // §FRAME-HOTSPOT-LAN-IDLE：熱點本來就開著、host 說它不會連：記下來，tick() 過了寬限時間、確認這台不在熱點上才暫停
+            if (isStatic && m_UserHotspot && m_UserApStatic == 0 && m_ClosedAtCount < 0) {
+                m_UserApStatic = state;
+                m_UserApStaticAt = std::chrono::steady_clock::now();
+            }
+            else if (!isStatic && !m_UserApDecided) {
+                m_UserApStatic = 0;  // 改口了（例如網卡插上、開始連）：不暫停
+            }
             // §REVIEW-1120 第三輪 C39：使用者自己開的熱點（我們沒開也沒關過）、這一場沒有多連線可以確認：host 說它連上了就清紀錄
             if (state == VIPLE_VR_HS_JOINED && m_UserHotspot && m_ClosedAtCount < 0 && m_LastLinkRead < 0 && !m_Verified &&
                 !m_HostId.empty()) {
@@ -927,24 +936,44 @@ public:
                         "[VIPLE-VR-HOTSPOT] remote session, but a device is connected to the headset hotspot - leaving it on");
             return;
         }
+        const int waitedMs = teardownForSession();
+        if (waitedMs >= 0) {
+            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                        "[VIPLE-VR-HOTSPOT] streaming adapter hotspot paused for this remote session (it shares the headset's only radio "
+                        "with the Wi-Fi link in use; nothing was connected to it); interface down after %d ms",
+                        waitedMs);
+        }
+#else
+        (void) viaVpn;
+#endif
+    }
+
+#if defined(__linux__)
+    // 暫停運作中的熱點、記下還原用的指令（resume() 會送回去；沒還原就結束時 recoverStale() 補做）。
+    // 呼叫端要持有 HotspotOpLock、確認過熱點在運作。回傳介面停下來花了幾毫秒；-1＝沒有暫停（原因已經印了）
+    int teardownForSession()
+    {
         std::string cmd = readRestoreCommand();
         if (cmd.empty()) {
             SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
                         "[VIPLE-VR-HOTSPOT] the hotspot is running but its create command cannot be read - leaving it on");
-            return;
+            return -1;
         }
         if (!writeMarker(cmd)) {
             SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
                         "[VIPLE-VR-HOTSPOT] cannot record the restore command (errno %d) - leaving the hotspot on", errno);
             scrub(cmd);
-            return;
+            return -1;
         }
+        std::string reply;
         if (!ask("teardown", &reply, 5000) || firstField(reply) != "1") {
             removeMarker();
             scrub(cmd);
+            scrub(reply);
             SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VR-HOTSPOT] softapmanager did not accept teardown - hotspot left on");
-            return;
+            return -1;
         }
+        scrub(reply);
         m_RestoreCmd.swap(cmd);
         // 介面約 70 ms 後才停：等它，後面擋掃描的那一步才不會把 wlanap 也列進去
         int waitedMs = 0;
@@ -952,14 +981,60 @@ public:
             std::this_thread::sleep_for(std::chrono::milliseconds(25));
             waitedMs += 25;
         }
-        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                    "[VIPLE-VR-HOTSPOT] streaming adapter hotspot paused for this remote session (it shares the headset's only radio "
-                    "with the Wi-Fi link in use; nothing was connected to it); interface down after %d ms",
-                    waitedMs);
-#else
-        (void) viaVpn;
-#endif
+        return waitedMs;
     }
+
+    // §FRAME-HOTSPOT-LAN-IDLE（2026-12-08）：區網場次、熱點本來就開著（Steam 的「啟用串流轉接器」）、這台 host 回報它不會連
+    // （平台不支援、功能關閉、沒有無線網卡）→ 這一場暫停熱點，結束時還原。
+    // 以前這種熱點算「使用者自己開的」一律不碰：12-08 配戴連 Linux host（回報 UNSUPPORTED），熱點整場空開著跟家用 Wi-Fi
+    // 分同一顆無線電，wlan0 常有 15～27 ms、偶爾 80～100 ms 的空檔，每 10 秒 2～4 張補不回來——跟 11-14 在外面量到的
+    // 是同一件事。使用者：「有無線適配器的 server 才會啟用熱點，沒有的應該要主動停熱點」。
+    // 不暫停的情況：這台 host 自己的位址在熱點上、或這一場有連線走熱點（host 上別的程式把網卡連上來了，回報只代表
+    // server 自己不會去連）。熱點上掛著別台 host 的網卡不算數：它對這一場沒有用，暫停期間斷線、還原後它自己會連回來。
+    // 開場等 kLanIdleGraceS 秒才判斷，讓多連線有時間找到走熱點的那一條。
+    void pauseIdleUserHotspot(int hostLinkOnHotspot, const std::vector<std::string>& hostAddrs)
+    {
+        if (!m_UserHotspot || m_UserApStatic == 0 || m_UserApDecided || m_Opened || m_Verified || !m_RestoreCmd.empty()) {
+            return;
+        }
+        const int sinceS = static_cast<int>(
+            std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now() - m_UserApStaticAt).count());
+        if (sinceS < kLanIdleGraceS) {
+            return;
+        }
+        m_UserApDecided = true;
+        if (hostLinkOnHotspot == 1 || hotspotHasAnyOf(hostAddrs)) {
+            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                        "[VIPLE-VR-HOTSPOT] the host reports it will not join the hotspot (state %d) but it is reachable over it - "
+                        "leaving the hotspot on",
+                        m_UserApStatic);
+            return;
+        }
+        const HotspotOpLock hotspotLock;
+        std::string reply;
+        const bool asked = ask("status", &reply, 2000);
+        const std::string state = firstField(reply);
+        scrub(reply);  // 運作中的回覆含 SSID 與金鑰
+        long pid = 0;
+        std::string prevHost;
+        if (!asked || state != "2" || readOpenedMarker(&pid, &prevHost)) {
+            return;  // 已經不在運作，或其實是 App 開的（那一種由 App 的生命週期管）
+        }
+        const bool others = hotspotHasPeer();
+        const int waitedMs = teardownForSession();
+        if (waitedMs < 0) {
+            return;
+        }
+        m_Advertise = false;
+        m_UserHotspot = false;
+        m_StateToSend = VIPLE_VR_HOTSPOT_STATE_CLOSED;
+        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                    "[VIPLE-VR-HOTSPOT] streaming adapter hotspot paused for this session: the host reports it will not join it "
+                    "(state %d) and it shares the headset's only radio with the Wi-Fi link in use%s; it is switched back on when "
+                    "the session ends; interface down after %d ms",
+                    m_UserApStatic, others ? " (another device was connected to it)" : "", waitedMs);
+    }
+#endif
 
     // 串流結束時呼叫（解構時也會）。沒有暫停過就什麼都不做
     void resume()
@@ -1120,6 +1195,7 @@ private:
     static constexpr const char* kLastState = "/run/softapmanager.laststate";
     static constexpr const char* kApInterface = "wlanap";
     static constexpr int kJoinWaitS = 45;    // §FRAME-HOTSPOT-AUTO：自動開了之後等這台 host 多久
+    static constexpr int kLanIdleGraceS = 8;   // §FRAME-HOTSPOT-LAN-IDLE：host 回報不會連之後等這麼久才暫停（讓多連線先找走熱點的那一條）
     // §HOTSPOT-ADAPT 2.3（2026-11-20 審查補上）：host 回報還在路上時的期限
     static constexpr int kJoinWaitMaxS = 75;   // 正在連而且有 SEEN／RESTARTED、或已連上還沒確認連線：最多等到這裡
     static constexpr int kJoinConfirmS = 20;   // host 說連上之後給多久確認連線（1 Hz 的 LINK_ADDRS＋PING/PONG）
@@ -2033,6 +2109,10 @@ private:
     bool m_Reopen = false;           // QUERY 得到 READY：請呼叫端再開一次
     int m_ClosedAtCount = -1;        // 這一場為這台開的熱點被關掉時已經收到幾則回報；-1＝沒有關過
     bool m_LateJoinHandled = false;
+    // §FRAME-HOTSPOT-LAN-IDLE
+    int m_UserApStatic = 0;          // 熱點不是我們開的、host 回報靜態原因（VIPLE_VR_HS_*）；0＝沒有
+    std::chrono::steady_clock::time_point m_UserApStaticAt;
+    bool m_UserApDecided = false;    // 這一場已經判斷過要不要暫停
     std::chrono::steady_clock::time_point m_LinkReadSince;  // 連續讀數從什麼時候開始
 #endif
 };
