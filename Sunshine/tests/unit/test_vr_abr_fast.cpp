@@ -4681,6 +4681,19 @@ TEST_F(VrAbrFastTest, LanLossFloorWithoutAProvenRateIsTenMbps) {
   EXPECT_GT(l.c.lan_loss_floor_skips(), 0);
 }
 
+// 送收落差（rate-shortfall，延遲平穩）：照舊可以降到確認過的碼率的一半以下（它是容量訊號），但不低於 10 Mbps
+// （12-07 注入每 0.7 秒斷 60 ms：丟包刀停在 10 Mbps 之後，rate-shortfall 每 30 秒一刀把它帶到 2～3 Mbps）
+TEST_F(VrAbrFastTest, LanShortfallWithoutDelayStopsAtTenMbps) {
+  lan_wifi_t l(t0, 150000, 75000, 75000);
+  l.run(12000ms, 0ms);
+  ASSERT_EQ(l.c.lan_loss_floor_kbps(l.t), 37500);
+  int lowest = l.applied;
+  l.run(120000ms, 0ms, &lowest, 80);  // 每一筆都只收到 80%（送出是收到的 1.25 倍）
+  EXPECT_LT(lowest, 37500);
+  EXPECT_GE(lowest, 10000);
+  EXPECT_GT(l.c.lan_loss_floor_skips(), 0);
+}
+
 // 確認過的碼率 5 分鐘沒再確認就作廢（保底回到 10 Mbps）
 TEST_F(VrAbrFastTest, LanProvenRateExpires) {
   lan_wifi_t l(t0, 150000, 75000, 75000);

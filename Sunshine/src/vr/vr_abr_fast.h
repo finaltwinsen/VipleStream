@@ -184,7 +184,8 @@
  *     * 「確認過送得動」（lan_proven）：10 秒沒有降碼、延遲趨勢沒有過載、收到 ≥ 送出的九成時，這 10 秒套用過的最低碼率；
  *       5 分鐘沒再確認就作廢，換網路（begin_net_switch）、進出外地規則都清掉。
  *     * 沒有延遲證據的丟包刀（原因帶 +persistent、或 loss-rate）最低只到它的一半；已經在那裡以下就不降（記在 lanFloor 的 skip）。
- *       延遲類的刀（delay-trend／owd-*／+delay／rate-shortfall+delay 等）不受影響，照舊可以降到保底以下；
+ *       延遲類的刀（delay-trend／owd-*／fec-failed+delay 等）不受影響，照舊可以降到保底以下；rate-shortfall（送收落差，沒看延遲）
+ *       在延遲平穩時只受固定的 10 Mbps 管（它也是 AP 直接丟、不排隊時唯一的容量訊號）；
  *       在保底以下（含）又因為排隊降碼＝保底本身送不動，確認過的碼率改成那一刀降前的碼率（保底跟著減半）。
  *     * 還沒有確認過的碼率（開場就一直丟）時保底是 10 Mbps（同外地）。12-07 開發機注入「每 0.7 秒斷 60 ms」實測：舊規則開場 40 秒內
  *       由 75 Mbps 一刀一刀降到 2 Mbps，在 2 Mbps 照樣每 30 秒一刀（丟包跟碼率無關）。
@@ -3026,17 +3027,23 @@ namespace vr::abr {
         }
       }
       // §VR-ABR-LAN-LOSS：區網規則下沒有延遲證據的丟包刀（+persistent、loss-rate）最低到確認過的碼率的一半，已經在那裡以下就不降。
-      // 延遲類的刀不受影響；在保底以下（含）又排隊＝保底本身送不動，確認過的碼率改成這一刀降前的碼率
+      // 延遲類的刀不受影響；在保底以下（含）又排隊＝保底本身送不動，確認過的碼率改成這一刀降前的碼率。
+      // rate-shortfall（送出比收到多 15%，名字帶 +delay 但沒有看延遲）在延遲平穩時只受固定的 10 Mbps 管：短斷訊會讓一個 500 ms
+      // 視窗收不齊，但它也是「AP 直接丟、不排隊」時唯一的容量訊號，不可以被確認過的碼率擋住（12-07 注入每 0.7 秒斷 60 ms：
+      // 丟包刀停在 10 Mbps 之後，rate-shortfall 每 30 秒一刀把它帶到 2～3 Mbps）
       if (!remote_ && !local_reason) {
         if (const int lan_floor = lan_loss_floor_kbps(now); lan_floor > 0) {
-          const bool loss_only = (std::strstr(reason, "+persistent") != nullptr || std::strcmp(reason, "loss-rate") == 0) && !is_congested(now);
-          if (loss_only) {
-            if (applied_kbps_ <= lan_floor) {
-              ++lan_loss_skips_;
-              return;
-            }
-            loss_floor = lan_floor;
-          } else if (applied_kbps_ <= lan_floor && lan_proven_kbps(now) > 0) {
+          const bool calm = !is_congested(now);
+          const bool loss_only = (std::strstr(reason, "+persistent") != nullptr || std::strcmp(reason, "loss-rate") == 0) && calm;
+          const bool shortfall_only = std::strcmp(reason, "rate-shortfall+delay") == 0 && calm;
+          const int fixed_floor = std::max(floor_kbps(), std::min(k_lan_loss_floor_kbps, effective_cap_kbps(now)));
+          const int this_floor = loss_only ? lan_floor : shortfall_only ? std::min(lan_floor, fixed_floor) : 0;
+          if (this_floor > 0 && applied_kbps_ <= this_floor) {
+            ++lan_loss_skips_;
+            return;
+          }
+          loss_floor = this_floor;
+          if (!loss_only && applied_kbps_ <= lan_floor && lan_proven_kbps(now) > 0) {
             lan_proven_kbps_ = std::min(lan_proven_kbps_, applied_kbps_);
             ++lan_floor_drops_;
           }
