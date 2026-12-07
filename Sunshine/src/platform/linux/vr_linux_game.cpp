@@ -249,9 +249,17 @@ namespace platf::linux_vr {
       }
     };
     std::vector<pid_t> termed_pids;
-    auto term_round = [&]() {
+    auto term_round = [&](bool everyone) {
+      std::vector<pid_t> targets;
+      if (everyone) {
+        for (const auto &p : procs) {
+          targets.push_back(p.pid);
+        }
+      } else {
+        targets = first_round_targets(procs);
+      }
       size_t sent = 0;
-      for (pid_t pid : first_round_targets(procs)) {
+      for (pid_t pid : targets) {
         if (std::find(termed_pids.begin(), termed_pids.end(), pid) != termed_pids.end()) {
           continue;
         }
@@ -263,13 +271,14 @@ namespace platf::linux_vr {
       }
       return sent;
     };
-    term_round();
+    term_round(false);
     wait_gone(grace);
-    // 第二輪（12-07 端到端 F7）：遊戲本體走了、只剩啟動外殼（Steam 的 reaper、pressure-vessel…）還在時，
-    // 先給它們 SIGTERM 讓它們照自己的流程收尾（Steam 才不會記成異常結束），還不走才 SIGKILL
-    if (!procs.empty() && term_round() > 0) {
-      BOOST_LOG(info) << "[VIPLE-VR-ORCH] stop: game body gone, asked the launch wrappers to exit: " << describe_procs(procs);
-      wait_gone(grace);
+    // 第二輪（12-07 端到端 F7）：寬限期過了還在的，啟動外殼（Steam 的 reaper、pressure-vessel…）也送 SIGTERM，
+    // 讓它們照自己的流程收掉底下的行程（Wine 的服務行程 winedevice.exe 不理 SIGTERM，要等外殼收；Steam 也才不會
+    // 記成異常結束），還不走才 SIGKILL
+    if (!procs.empty() && term_round(true) > 0) {
+      BOOST_LOG(info) << "[VIPLE-VR-ORCH] stop: still running after SIGTERM, asked the launch wrappers to exit too: " << describe_procs(procs);
+      wait_gone(std::min(grace, std::chrono::milliseconds(3000)));
     }
     if (!procs.empty()) {
       BOOST_LOG(warning) << "[VIPLE-VR-ORCH] stop: still running after SIGTERM (" << grace.count() << " ms): " << describe_procs(procs) << " - SIGKILL";
