@@ -22,6 +22,7 @@
   #include "src/platform/linux/linux_vr_pose.h"
   #include "src/platform/linux/vr_gpu_probe.h"
   #include "src/platform/linux/vr_linux_guard.h"
+  #include "src/vr/vr_dual_tiles.h"
   #include "src/vr/vr_session.h"
 
   // standard includes
@@ -377,6 +378,17 @@ namespace vr::bridge {
     full.pose = sample.pose;
     full.input = sample.input;
     platf::linux_vr::publish_tracking_sample(full);
+    // §VR-DUAL-TILES：一卡一眼＋分塊時注視點那塊跟著視線移（display_linux_vr.cpp 的擷取端讀最新一筆）
+    {
+      platf::linux_vr::gaze_sample_t gz;
+      gz.present = (sample.flags & VIPLE_VR_TRK_GAZE) != 0;
+      gz.yaw = ::vr::dual_tiles::half_to_float(sample.gaze_yaw_f16);
+      gz.pitch = ::vr::dual_tiles::half_to_float(sample.gaze_pitch_f16);
+      gz.conf = sample.gaze_conf;
+      gz.age_ms = sample.gaze_sample_age_ms;
+      gz.arrival_ns = full.arrival_ns;
+      platf::linux_vr::publish_gaze(gz);
+    }
     // 協商到的視角與眼距：每場第一筆追蹤時寫一次（這時 vr::active() 已經是這一場）
     if (platf::linux_vr::session_config_wanted()) {
       if (const auto s = ::vr::active()) {

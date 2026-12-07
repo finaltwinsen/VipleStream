@@ -69,6 +69,15 @@ namespace video {
     /// §LINUX-VDISP（2026-12-07）：true＝client 串流場次的擷取（RTSP 建立的設定），false＝編碼器探測。
     /// Linux 的虛擬螢幕只為串流場次建立，探測不建（免得每次 /launch 探測都把實體螢幕關一下）。
     bool streamCapture = false;
+    /// §VR-DUAL-TILES（2026-12-07）：一卡一眼＋注視點分塊（vr/vr_dual_tiles.h）。vrTileW＞0 時每眼那段位元流是
+    /// vrTileW×(2·vrTileH)：上半全視野、下半注視點（算圖影像 vrTileRenderW×vrTileRenderH 裡的原生裁切）。
+    /// vrTileGaze：注視點那塊跟著視線移（協商到 gazeFovea）；vrFovTan：兩眼的視角 tan（OpenXR 慣例 left 負、right 正、up 正、down 負）
+    int vrTileW = 0;
+    int vrTileH = 0;
+    int vrTileRenderW = 0;
+    int vrTileRenderH = 0;
+    bool vrTileGaze = false;
+    float vrFovTan[2][4] = {};
   };
 
   /**

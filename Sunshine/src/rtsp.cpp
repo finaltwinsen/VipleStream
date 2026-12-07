@@ -13,6 +13,7 @@ extern "C" {
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <cstdlib>  // §VR-DUAL-TILES：std::abs
 #include <format>
 #include <set>
 #include <unordered_map>
@@ -1495,6 +1496,21 @@ namespace rtsp_stream {
         if (neg.tiles() && config::vr.fovea_periph_qp > 0) {
           config.monitor.vrPeriphQpDelta = config::vr.fovea_periph_qp;
           config.monitor.vrPeriphRows = neg.packed_height() / 2;
+        }
+        // §VR-DUAL-TILES：一卡一眼＋分塊。每張卡的編碼器自己縮全視野、裁注視點（platform/linux/display_linux_vr.cpp）
+        if (neg.dual_eye && neg.tiles()) {
+          config.monitor.vrTileW = neg.params.tile_w;
+          config.monitor.vrTileH = neg.params.tile_h;
+          config.monitor.vrTileRenderW = neg.params.tile_render_w;
+          config.monitor.vrTileRenderH = neg.params.tile_render_h;
+          config.monitor.vrTileGaze = neg.gaze_fovea;
+          for (int e = 0; e < 2; ++e) {
+            // vrFov 是 tan×10000（元素可為負值），換成 OpenXR 慣例（同 vr_orchestrator 給 driver 的 fov_tan）
+            config.monitor.vrFovTan[e][0] = -std::abs(neg.params.fov[e * 4 + 0]) / 10000.0f;
+            config.monitor.vrFovTan[e][1] = std::abs(neg.params.fov[e * 4 + 1]) / 10000.0f;
+            config.monitor.vrFovTan[e][2] = std::abs(neg.params.fov[e * 4 + 2]) / 10000.0f;
+            config.monitor.vrFovTan[e][3] = -std::abs(neg.params.fov[e * 4 + 3]) / 10000.0f;
+          }
         }
       } else if (config.monitor.width != neg.packed_width() || config.monitor.height != neg.packed_height()) {
         // stub 直接擷取目前桌面、照 client 在 SDP 要求的尺寸／codec 編碼；與 /launch 協商的

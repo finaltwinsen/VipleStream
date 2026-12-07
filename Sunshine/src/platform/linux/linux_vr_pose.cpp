@@ -415,6 +415,22 @@ namespace platf::linux_vr {
     return g_cfg_wanted.load(std::memory_order_acquire);
   }
 
+  namespace {
+    std::mutex g_gaze_mu;
+    gaze_sample_t g_gaze;  // 持有 g_gaze_mu
+  }  // namespace
+
+  void publish_gaze(const gaze_sample_t &gaze) {
+    std::lock_guard lk(g_gaze_mu);
+    g_gaze = gaze;
+  }
+
+  bool latest_gaze(gaze_sample_t &out) {
+    std::lock_guard lk(g_gaze_mu);
+    out = g_gaze;
+    return g_gaze.arrival_ns != 0;
+  }
+
   void publish_session_config(const session_cfg_t &cfg) {
     std::lock_guard lk(g_track_mu);
     if (++g_cfg_gen == 0) {

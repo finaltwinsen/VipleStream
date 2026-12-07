@@ -67,6 +67,9 @@ extern "C" {
 // §VR-FOVEA-TILES（2026-11-10）：懂「每眼兩塊影像」的注視點排法（協商回應的 foveaTiles=／foveaRender=），
 // 也代表收得到 0x82 幀標頭（不論有沒有眼動追蹤，注視點那塊的位置都逐幀帶）
 #define VIPLE_VR_CLIENT_CAP_FOVEA_TILES     0x80
+// §VR-DUAL-TILES（2026-12-07）：一卡一眼（dual=1）時也懂分塊：每隻眼那段位元流是 tile_w x (2·tile_h)（上半全視野、
+// 下半注視點），兩段左右並排就是分塊的 packed 版面。沒宣告的 client 拿到 dual=1 時一律不分塊（server 會把注視點關掉）
+#define VIPLE_VR_CLIENT_CAP_DUAL_TILES      0x100
 
 // /launch 的 vrCodecs（client 能解的 codec）
 #define VIPLE_VR_CODEC_H264  0x01
@@ -125,7 +128,8 @@ extern "C" {
 // 0x81 標頭都照一張算。整幀最後接 VIPLE_VR_DUAL_TRAILER_SIZE 個位元組：8 B 標記＋5 B 左眼那一段的長度（每個位元組 7 bit、
 // 低位在前、最高位固定是 1，所以不會出現 start code）。這個尾巴不屬於任何一段位元流，送進解碼器之前要拿掉。
 // 協商：client 在 /launch 帶 vrDual=1（解得了兩路）；server 在 <VipleStreamVRSession> 回 dual=1 才這樣送，這時固定是
-// layout=sbs、沒有注視點分塊、不帶動態向量、只用 HEVC。
+// layout=sbs、不帶動態向量、只用 HEVC。注視點分塊只在 client 宣告 VIPLE_VR_CLIENT_CAP_DUAL_TILES、回應也有 foveaTiles= 時才有：
+// 這時 packed＝(2·tile_w)x(2·tile_h)，每段是 tile_w x (2·tile_h)（§VR-DUAL-TILES）；沒有 foveaTiles= 時沒有注視點。
 #define VIPLE_VR_DUAL_MAGIC         "VPLDUAL1"
 #define VIPLE_VR_DUAL_MAGIC_SIZE    8
 #define VIPLE_VR_DUAL_TRAILER_SIZE  13

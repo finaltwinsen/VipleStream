@@ -7,6 +7,7 @@
 #include "src/platform/linux/nvenc_cuda.h"
 
 #include "src/platform/linux/vr_linux_log.h"
+#include "src/vr/vr_dual_tiles.h"
 
 // standard includes
 #include <algorithm>
@@ -399,6 +400,11 @@ namespace platf::linux_vr {
     bool kernel_v2 = false;  ///< §VR-COLOR-RANGE：kernel 是 bgra_to_nv12_v2（多一個 full 參數）
     uint32_t rect_x = 0;
     uint32_t rect_w = 0;  ///< 0＝整張
+    CUfunction kernel_tile = nullptr;  ///< §VR-DUAL-TILES：bgra_to_nv12_tile_v2，set_tiles 時才取
+    uint32_t tile_w = 0;  ///< 0＝不分塊
+    uint32_t tile_h = 0;
+    uint32_t tile_render_w = 0;
+    uint32_t tile_render_h = 0;
     std::string ptx;
     CUdeviceptr nv12 = 0;
     size_t pitch = 0;
@@ -1057,6 +1063,120 @@ namespace platf::linux_vr {
     return result;
   }
 
+  bool NvencCuda::set_tiles(uint32_t tile_w, uint32_t tile_h, uint32_t render_w, uint32_t render_h) {
+    if (tile_w == 0) {
+      impl_->tile_w = impl_->tile_h = impl_->tile_render_w = impl_->tile_render_h = 0;
+      return true;
+    }
+    if (impl_->ctx == nullptr || impl_->module == nullptr) {
+      impl_->set_error("set_tiles before open");
+      return false;
+    }
+    if (tile_w != impl_->params.width || tile_h * 2 != impl_->params.height || (tile_h % 2) != 0 || render_w == 0 || render_h == 0) {
+      impl_->set_error("set_tiles: the encoder is not tile_w x 2*tile_h");
+      return false;
+    }
+    if (!impl_->kernel_v2) {
+      impl_->set_error("set_tiles: old PTX (no _v2 entries)");
+      return false;
+    }
+    if (impl_->kernel_tile == nullptr) {
+      if (!impl_->push()) {
+        return false;
+      }
+      const CUresult found = cuda_api().cuModuleGetFunction(&impl_->kernel_tile, impl_->module, "bgra_to_nv12_tile_v2");
+      impl_->pop();
+      if (found != CUDA_SUCCESS) {
+        impl_->kernel_tile = nullptr;
+        impl_->set_error("PTX has no bgra_to_nv12_tile_v2");
+        return false;
+      }
+    }
+    impl_->tile_w = tile_w;
+    impl_->tile_h = tile_h;
+    impl_->tile_render_w = render_w;
+    impl_->tile_render_h = render_h;
+    return true;
+  }
+
+  bool NvencCuda::tiles() const {
+    return impl_ != nullptr && impl_->tile_w > 0;
+  }
+
+  ConvertResult NvencCuda::convert_slot_tiles(int slot, int org_x, int org_y, TileCrop *crop_out) {
+    ConvertResult result;
+    if (impl_->tile_w == 0 || impl_->kernel_tile == nullptr) {
+      return convert_slot(slot);
+    }
+    if (slot < 0 || slot >= 3 || impl_->slots[slot].surf == 0) {
+      result.error = "convert_slot_tiles: slot is not imported";
+      impl_->error = result.error;
+      return result;
+    }
+    // 來源範圍：有設 rect（一張並排影像的其中一隻眼）就是那一段，否則整張
+    const int base_x = static_cast<int>(impl_->rect_w > 0 ? impl_->rect_x : 0);
+    const int src_w = static_cast<int>(impl_->rect_w > 0 ? impl_->rect_w : (impl_->src_width > 0 ? impl_->src_width : impl_->params.width));
+    const int src_h = static_cast<int>(impl_->src_height > 0 ? impl_->src_height : impl_->params.height);
+    const ::vr::dual_tiles::crop_t crop = ::vr::dual_tiles::source_crop(org_x, org_y, static_cast<int>(impl_->tile_w), static_cast<int>(impl_->tile_h), static_cast<int>(impl_->tile_render_w), static_cast<int>(impl_->tile_render_h), src_w, src_h);
+    if (crop.w <= 0 || crop.h <= 0) {
+      result.error = "convert_slot_tiles: empty source";
+      impl_->error = result.error;
+      return result;
+    }
+    if (crop_out != nullptr) {
+      crop_out->x = crop.x;
+      crop_out->y = crop.y;
+      crop_out->w = crop.w;
+      crop_out->h = crop.h;
+      crop_out->src_w = src_w;
+      crop_out->src_h = src_h;
+    }
+    if (!impl_->push()) {
+      result.error = impl_->error;
+      return result;
+    }
+    const auto t0 = std::chrono::steady_clock::now();
+    CUsurfObject surf = impl_->slots[slot].surf;
+    CUdeviceptr y_plane = impl_->nv12;
+    CUdeviceptr uv_plane = impl_->nv12 + impl_->pitch * impl_->params.height;
+    int pitch = static_cast<int>(impl_->pitch);
+    int width = static_cast<int>(impl_->params.width);
+    int bgr = impl_->source_bgr ? 1 : 0;
+    int full = impl_->params.full_range ? 1 : 0;
+    CudaApi &cu = cuda_api();
+    unsigned grid_x = (static_cast<unsigned>(width) / 2u + 15u) / 16u;
+    unsigned grid_y = (impl_->tile_h / 2u + 15u) / 16u;
+    // 上半：整張來源縮到 tile_w×tile_h（全視野）
+    int top_y = 0;
+    int dst_h = static_cast<int>(impl_->tile_h);
+    int full_x = base_x;
+    int full_y = 0;
+    int full_w = src_w;
+    int full_h = src_h;
+    void *top_args[] = {&surf, &y_plane, &uv_plane, &pitch, &width, &top_y, &dst_h, &full_x, &full_y, &full_w, &full_h, &bgr, &full};
+    // 下半：注視點那塊（同尺寸時逐像素讀）
+    int bottom_y = static_cast<int>(impl_->tile_h);
+    int crop_x = base_x + crop.x;
+    int crop_y = crop.y;
+    int crop_w = crop.w;
+    int crop_h = crop.h;
+    void *bottom_args[] = {&surf, &y_plane, &uv_plane, &pitch, &width, &bottom_y, &dst_h, &crop_x, &crop_y, &crop_w, &crop_h, &bgr, &full};
+    CUresult launched = cu.cuLaunchKernel(impl_->kernel_tile, grid_x, grid_y, 1, 16, 16, 1, 0, impl_->stream, top_args, nullptr);
+    if (launched == CUDA_SUCCESS) {
+      launched = cu.cuLaunchKernel(impl_->kernel_tile, grid_x, grid_y, 1, 16, 16, 1, 0, impl_->stream, bottom_args, nullptr);
+    }
+    CUresult synced = launched == CUDA_SUCCESS ? cu.cuStreamSynchronize(impl_->stream) : launched;
+    result.convert_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    impl_->pop();
+    if (synced != CUDA_SUCCESS) {
+      result.error = "bgra_to_nv12_tile_v2 launch or sync failed";
+      impl_->error = result.error;
+      return result;
+    }
+    result.ok = true;
+    return result;
+  }
+
   EncodedFrame NvencCuda::encode_copied(uint64_t frame_index, bool force_idr, uint32_t force_intra_refresh_frames) {
     EncodedFrame frame;
     if (impl_->encoder == nullptr || !impl_->registered_live) {
@@ -1269,6 +1389,8 @@ namespace platf::linux_vr {
     impl_->kernel_v2 = false;
     impl_->rect_x = 0;
     impl_->rect_w = 0;
+    impl_->kernel_tile = nullptr;
+    impl_->tile_w = impl_->tile_h = impl_->tile_render_w = impl_->tile_render_h = 0;
     if (impl_->stream != nullptr && cu.cuStreamDestroy != nullptr) {
       cu.cuStreamDestroy(impl_->stream);
       impl_->stream = nullptr;

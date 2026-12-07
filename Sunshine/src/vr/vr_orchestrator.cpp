@@ -986,6 +986,14 @@ namespace vr::orchestrator {
       lvr::ipc_session_t ipc;
       ipc.eye_width = (uint32_t) std::max(job.neg.params.eye_width, 0);
       ipc.eye_height = (uint32_t) std::max(job.neg.params.eye_height, 0);
+      // §VR-DUAL-TILES：一卡一眼＋分塊時遊戲照協商的算圖尺寸畫（runtime 的建議尺寸），注視點那塊才有原生像素可裁
+      if (job.neg.dual_eye && job.neg.tiles() && job.neg.params.tile_render_w > 0 && job.neg.params.tile_render_h > 0) {
+        ipc.eye_width = (uint32_t) job.neg.params.tile_render_w;
+        ipc.eye_height = (uint32_t) job.neg.params.tile_render_h;
+        BOOST_LOG(info) << "[VIPLE-VR-DUAL] render " << ipc.eye_width << 'x' << ipc.eye_height << " per eye for foveation tiles (stream "
+                        << job.neg.params.eye_width << 'x' << job.neg.params.eye_height << ", tile " << job.neg.params.tile_w << 'x'
+                        << job.neg.params.tile_h << ")";
+      }
       ipc.hz_milli = (uint32_t) std::max(job.neg.params.hz, 0) * 1000u;
       // 一卡一眼：協商成兩眼各一段位元流時，layer（載入了的話）分眼並各自擷取
       ipc.layer_mode = job.neg.dual_eye ? viple_vr_ipc::LayerMode::Dual : viple_vr_ipc::LayerMode::Off;

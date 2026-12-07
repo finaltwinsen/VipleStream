@@ -62,6 +62,11 @@
    `large`＝1 倍的 `vrEye`。選填 `&vrFoveaTiles=<0–3>`：client 選的大小（1 small、2 medium、3 large＝設定頁的小／中／大，
    2.0.122 起注視點開著就會帶；0＝這一場不分塊，dev 用），沒帶照 server 的 `vr_fovea_tiles`。server 設成 `disabled` 時
    不論 client 帶什麼都不分塊。
+   **§VR-DUAL-TILES（2026-12-07）：一卡一眼＋分塊**。client 另帶 `0x100`（`VIPLE_VR_CLIENT_CAP_DUAL_TILES`，要和 `0x80` 一起）時，
+   Linux server 協商出 `dual=1` 也照上面的條件分塊：每張卡編自己那一眼的一欄（`tw×(2·th)`，上全視野、下注視點），
+   兩段照 `VIPLE_VR_DUAL_*` 的格式接在同一幀；client 左眼畫左半、右眼畫右半就拼回上面的 packed。遊戲照 `foveaRender` 算圖。
+   沒帶 `0x100` 的 client 拿到 `dual=1` 時沒有注視點（跟以前一樣）。Linux 不是一卡一眼的場次不協商注視點（單一編碼器不做），
+   Windows 的一卡一眼（開發用）也不做。
    `/resume` 沿用進行中那次編排的尺寸；進行中是分塊而 client 沒帶 `0x80` 時回 503 `VR_BUSY`。
    選填 `&vrDispHz=<60–144>`（§VR-PREDICT，2026-10-10）：頭盔的顯示更新率（Hz，整數）。client 只在它和 `vrHz` 不同時才帶，
    也就是半速串流（§VR-HALF-RATE：`vrHz`、`vrPeriodNs` 是 host 的 SteamVR 與串流跑的更新率與週期，頭盔照樣全速顯示）；

@@ -41,8 +41,8 @@ __attribute__((device)) static inline void viple_rgb(unsigned c0, unsigned c1, u
 
 // 輸出像素中心對到來源的連續座標，雙線性，座標夾在影像內。鋪滿，不留邊。
 // off_x：來源範圍在整張影像裡的左緣（§VR-DUAL-EYE 只取一隻眼時用；整張時是 0）。sx 與 src_w 都以這個範圍為準，
-// 所以夾邊不會讀到範圍外（另一隻眼）的像素。
-__attribute__((device)) static inline void viple_sample(viple_u64 surf, float sx, float sy, int src_w, int src_h, int bgr, float &r, float &g, float &b, int off_x = 0) {
+// 所以夾邊不會讀到範圍外（另一隻眼）的像素。off_y：上緣（§VR-DUAL-TILES 的注視點裁切；其他時候是 0）。
+__attribute__((device)) static inline void viple_sample(viple_u64 surf, float sx, float sy, int src_w, int src_h, int bgr, float &r, float &g, float &b, int off_x = 0, int off_y = 0) {
   if (sx < 0.f) {
     sx = 0.f;
   }
@@ -70,10 +70,10 @@ __attribute__((device)) static inline void viple_sample(viple_u64 surf, float sx
   float fx = sx - (float) x0;
   float fy = sy - (float) y0;
   unsigned c00, c01, c02, c10, c11, c12, c20, c21, c22, c30, c31, c32;
-  viple_load4(surf, x0 + off_x, y0, c00, c01, c02);
-  viple_load4(surf, x1 + off_x, y0, c10, c11, c12);
-  viple_load4(surf, x0 + off_x, y1, c20, c21, c22);
-  viple_load4(surf, x1 + off_x, y1, c30, c31, c32);
+  viple_load4(surf, x0 + off_x, y0 + off_y, c00, c01, c02);
+  viple_load4(surf, x1 + off_x, y0 + off_y, c10, c11, c12);
+  viple_load4(surf, x0 + off_x, y1 + off_y, c20, c21, c22);
+  viple_load4(surf, x1 + off_x, y1 + off_y, c30, c31, c32);
   float r00, g00, b00, r10, g10, b10, r01, g01, b01, r11, g11, b11;
   viple_rgb(c00, c01, c02, bgr, r00, g00, b00);
   viple_rgb(c10, c11, c12, bgr, r10, g10, b10);
@@ -92,7 +92,9 @@ __attribute__((device)) static inline void viple_sample(viple_u64 surf, float sx
 // src 與輸出同尺寸時走逐像素讀取。不同時把來源鋪滿輸出（雙線性）。
 // bgr != 0 代表通道 0 是藍（Vulkan B8G8R8A8）。
 // src_x：只取來源橫向的一段 [src_x, src_x + src_width)（§VR-DUAL-EYE 一隻眼）；整張時是 0。高度是整張。
-// full：見檔頭（§VR-COLOR-RANGE）。四個 global 入口都只是轉呼叫這一個。
+// full：見檔頭（§VR-COLOR-RANGE）。global 入口都只是轉呼叫這一個。
+// §VR-DUAL-TILES：dst_y0＝寫到輸出的第幾列開始（只寫 [dst_y0, dst_y0 + height) 這幾列，必須是偶數）；src_y＝來源範圍的上緣。
+// 其他入口兩個都是 0。
 __attribute__((device)) static inline void viple_convert(
   viple_u64 surf,
   viple_u8 *y_plane,
@@ -104,7 +106,9 @@ __attribute__((device)) static inline void viple_convert(
   int src_width,
   int src_height,
   int bgr,
-  int full
+  int full,
+  int dst_y0 = 0,
+  int src_y = 0
 ) {
   int x = (int) viple_gx() * 2;
   int y = (int) viple_gy() * 2;
@@ -119,10 +123,10 @@ __attribute__((device)) static inline void viple_convert(
   float r0, g0, b0, r1, g1, b1, r2, g2, b2, r3, g3, b3;
   if (src_width == width && src_height == height) {
     unsigned c00, c01, c02, c10, c11, c12, c20, c21, c22, c30, c31, c32;
-    viple_load4(surf, src_x + x, y, c00, c01, c02);
-    viple_load4(surf, src_x + x + 1, y, c10, c11, c12);
-    viple_load4(surf, src_x + x, y + 1, c20, c21, c22);
-    viple_load4(surf, src_x + x + 1, y + 1, c30, c31, c32);
+    viple_load4(surf, src_x + x, src_y + y, c00, c01, c02);
+    viple_load4(surf, src_x + x + 1, src_y + y, c10, c11, c12);
+    viple_load4(surf, src_x + x, src_y + y + 1, c20, c21, c22);
+    viple_load4(surf, src_x + x + 1, src_y + y + 1, c30, c31, c32);
     viple_rgb(c00, c01, c02, bgr, r0, g0, b0);
     viple_rgb(c10, c11, c12, bgr, r1, g1, b1);
     viple_rgb(c20, c21, c22, bgr, r2, g2, b2);
@@ -134,11 +138,12 @@ __attribute__((device)) static inline void viple_convert(
     float sy0 = ((float) y + 0.5f) * y_scale - 0.5f;
     float sx1 = ((float) (x + 1) + 0.5f) * x_scale - 0.5f;
     float sy1 = ((float) (y + 1) + 0.5f) * y_scale - 0.5f;
-    viple_sample(surf, sx0, sy0, src_width, src_height, bgr, r0, g0, b0, src_x);
-    viple_sample(surf, sx1, sy0, src_width, src_height, bgr, r1, g1, b1, src_x);
-    viple_sample(surf, sx0, sy1, src_width, src_height, bgr, r2, g2, b2, src_x);
-    viple_sample(surf, sx1, sy1, src_width, src_height, bgr, r3, g3, b3, src_x);
+    viple_sample(surf, sx0, sy0, src_width, src_height, bgr, r0, g0, b0, src_x, src_y);
+    viple_sample(surf, sx1, sy0, src_width, src_height, bgr, r1, g1, b1, src_x, src_y);
+    viple_sample(surf, sx0, sy1, src_width, src_height, bgr, r2, g2, b2, src_x, src_y);
+    viple_sample(surf, sx1, sy1, src_width, src_height, bgr, r3, g3, b3, src_x, src_y);
   }
+  y += dst_y0;  // 以下的 y 是寫入輸出的列
 
   y_plane[y * pitch + x] = viple_sat8(viple_luma(r0, g0, b0, full));
   y_plane[y * pitch + x + 1] = viple_sat8(viple_luma(r1, g1, b1, full));
@@ -216,4 +221,24 @@ extern "C" __attribute__((global)) void bgra_to_nv12_rect_v2(
   int full
 ) {
   viple_convert(surf, y_plane, uv_plane, pitch, width, height, src_x, src_width, src_height, bgr, full);
+}
+
+// §VR-DUAL-TILES：輸出的一段列 [dst_y0, dst_y0 + dst_h)（寬是整張輸出 width）＝來源範圍 (src_x, src_y, src_width, src_height) 鋪滿。
+// 一卡一眼＋分塊時每張卡呼叫兩次：上半是整張算圖縮小（全視野）、下半是注視點的原生裁切（大小相同就逐像素讀）。
+extern "C" __attribute__((global)) void bgra_to_nv12_tile_v2(
+  viple_u64 surf,
+  viple_u8 *y_plane,
+  viple_u8 *uv_plane,
+  int pitch,
+  int width,
+  int dst_y0,
+  int dst_h,
+  int src_x,
+  int src_y,
+  int src_width,
+  int src_height,
+  int bgr,
+  int full
+) {
+  viple_convert(surf, y_plane, uv_plane, pitch, width, dst_h, src_x, src_width, src_height, bgr, full, dst_y0, src_y);
 }

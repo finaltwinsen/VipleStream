@@ -186,6 +186,24 @@ namespace platf::linux_vr {
     // 已匯入的來源（有設範圍時是那一段）跟編碼尺寸不同。
     bool scaling() const;
 
+    // §VR-DUAL-TILES：一卡一眼＋注視點分塊。編碼尺寸必須是 tile_w × (2·tile_h)：上半＝整個來源縮小（全視野），
+    // 下半＝注視點那塊（render_w×render_h 算圖座標裡 tile_w×tile_h 的裁切；來源實際尺寸不同時照比例換算）。
+    // open() 之後呼叫，import_ring／release_ring 不會清掉；tile_w=0 取消。舊 PTX 沒有 bgra_to_nv12_tile_v2 時回 false。
+    bool set_tiles(uint32_t tile_w, uint32_t tile_h, uint32_t render_w, uint32_t render_h);
+    bool tiles() const;
+
+    struct TileCrop {
+      int x = 0;  ///< 注視點那塊在來源（這隻眼）裡的範圍
+      int y = 0;
+      int w = 0;
+      int h = 0;
+      int src_w = 0;  ///< 來源（這隻眼）的實際大小
+      int src_h = 0;
+    };
+
+    // 分塊時的 convert_slot：org＝注視點那塊的左上角（算圖座標）。沒設分塊時等同 convert_slot。
+    ConvertResult convert_slot_tiles(int slot, int org_x, int org_y, TileCrop *crop_out = nullptr);
+
     // 把 NV12 清成黑（照 params().full_range 選 0 或 16），沒有相符的 slot 時用來出畫面（phase 不再使用，2026-12-07 拿掉亮條）。
     bool fill_nv12(uint64_t phase);
 

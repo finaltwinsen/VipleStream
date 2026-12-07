@@ -7,6 +7,7 @@
 #include "streaming/video/ffmpeg-renderers/plvk_common.h"
 #include "streaming/vr/vrframemeta.h"
 #include "streaming/vr/vrdualpair.h"  // §VR-DUAL-EYE：右眼掛在左眼那張 AVFrame 上（rightOf）
+#include "streaming/vr/vrdualeye.h"  // §VR-DUAL-TILES：eyesFormTiles／tileDraw
 #include "streaming/video/pyrowave_decoder_bridge.h"  // §PYROWAVE-XR-ZC：PyroWaveVkInterop
 #include "streaming/video/bitstreamdump.h"  // §VR-REC：開了 --dump-bitstream 時記下每一格顯示哪一張
 #include "settings/streamingpreferences.h"  // §SHARPEN-COST：--vr-sharpen（dev）
@@ -1564,15 +1565,18 @@ bool XrVideo::renderNewFrame(AVFrame* frame, uint32_t mboxUs, bool immersive)
     int insetW = 0, insetH = 0;
     // §VR-FOVEA-LAYERS：swapchain 的高度＝影像＋中央區那一條（outputSize 用同一個條件算的）。高度對不上（條件剛變、
     // swapchain 還是舊的）就這張不畫中央區
-    // §VR-DUAL-EYE：一幀兩張影像時沒有注視點、沒有分塊（協商時就排除了）；這裡再擋一次，那幾條路只會讀左眼那一張
+    // §VR-DUAL-EYE：一幀兩張影像時沒有變形曲線（協商時就排除了）；這裡再擋一次，那幾條路只會讀左眼那一張
     const bool wantInset = rightFrame == nullptr && insetSize(fw, frame->height, &insetW, &insetH) &&
                            m_Sw.height == frame->height + insetH && m_Sw.width >= 2 * insetW;
     // §VR-FOVEA-TILES：解碼出來的是分塊的畫面（上排全視野、下排注視點）。swapchain 用同樣的排法、同樣的尺寸
     // （outputSize 這時不放大）；尺寸對不上（swapchain 還是舊的）就這張當一般影像畫，下一張就對了
     int tileW = 0, tileH = 0, tileRW = 0, tileRH = 0;
     // 開著補幀時 swapchain 是兩倍高：上半是這一張、下半是合成的那一張，兩半各自是同樣的分塊排法
-    const bool tiles = rightFrame == nullptr && tilesFor(fw, frame->height, &tileW, &tileH, &tileRW, &tileRH) &&
-                       m_Sw.width == fw && m_Sw.height == frame->height * (m_Config.synth ? 2 : 1);
+    // §VR-DUAL-TILES：一卡一眼時每隻眼那段是 packed 的一欄（tileW x 2·tileH），兩眼各畫一半就拼回分塊的 packed
+    const bool tiles = tilesFor(fw, frame->height, &tileW, &tileH, &tileRW, &tileRH) &&
+                       m_Sw.width == fw && m_Sw.height == frame->height * (m_Config.synth ? 2 : 1) &&
+                       (rightFrame == nullptr ||
+                        VrDualEye::eyesFormTiles(frame->width, frame->height, rightFrame->width, rightFrame->height, tileW, tileH));
     // 合成的那一張在 swapchain 裡從哪一列開始（分塊時一張影像＝兩列塊）
     const int synthTop = tiles ? 2 * tileH : (m_Config.synth ? m_Sw.height / 2 : 0);
     float tileOrg[4] = {0.0f, 0.0f, 0.0f, 0.0f};  // 兩眼注視點那塊左上角的算圖像素（補幀要用）
@@ -1805,24 +1809,42 @@ bool XrVideo::renderNewFrame(AVFrame* frame, uint32_t mboxUs, bool immersive)
             t1.crop.y1 = static_cast<float>(frameH);
         }
         if (tiles) {
-            const char* why = nullptr;
-            rendered = !m_TilesFailed && renderTiles(&mapped, &target, tex, tileW, tileH, &why);
-            if (!rendered) {
-                if (!m_TilesFailed) {
-                    m_TilesFailed = true;
-                    SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
-                                "[VIPLE-VR-FOVEA] tiles: direct pass not used (%s) - plain conversion for this session, the gaze tile keeps a hard edge",
-                                why ? why : "?");
-                }
-                // 整張 1:1，排法不變（開著補幀時只畫上半）
+            if (VrDualEye::tileDraw(rightFrame != nullptr, m_TilesFailed) == VrDualEye::TileDraw::Halves) {
+                // §VR-DUAL-TILES：直接讀 YUV 那一趟只讀得到一張影像，一卡一眼改用一般轉換：左眼那段畫在左半、右眼在右半
+                // （開著補幀時只畫上半；一卡一眼不補幀）。注視點那塊的邊緣沒有羽化（同直接那一趟失敗之後）
                 pl_frame tp = target;
-                if (m_Config.synth) {
-                    tp.crop.x0 = 0.0f;
-                    tp.crop.y0 = 0.0f;
-                    tp.crop.x1 = static_cast<float>(m_Sw.width);
-                    tp.crop.y1 = static_cast<float>(2 * tileH);
+                tp.crop.x0 = 0.0f;
+                tp.crop.y0 = 0.0f;
+                tp.crop.x1 = static_cast<float>(m_Sw.width);
+                tp.crop.y1 = static_cast<float>(2 * tileH);
+                rendered = drawVideo(&mapped, &tp);
+                if (!m_LoggedDualTiles) {
+                    m_LoggedDualTiles = true;
+                    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                                "[VIPLE-VR-DUAL] foveation tiles: each eye %dx%d (full view on top, gaze tile below), drawn side by side into %dx%d; render %dx%d",
+                                frame->width, frame->height, m_Sw.width, 2 * tileH, tileRW, tileRH);
                 }
-                rendered = pl_render_image(m_Renderer, &mapped, &tp, &m_RenderParams);
+            }
+            else {
+                const char* why = nullptr;
+                rendered = !m_TilesFailed && renderTiles(&mapped, &target, tex, tileW, tileH, &why);
+                if (!rendered) {
+                    if (!m_TilesFailed) {
+                        m_TilesFailed = true;
+                        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                                    "[VIPLE-VR-FOVEA] tiles: direct pass not used (%s) - plain conversion for this session, the gaze tile keeps a hard edge",
+                                    why ? why : "?");
+                    }
+                    // 整張 1:1，排法不變（開著補幀時只畫上半）
+                    pl_frame tp = target;
+                    if (m_Config.synth) {
+                        tp.crop.x0 = 0.0f;
+                        tp.crop.y0 = 0.0f;
+                        tp.crop.x1 = static_cast<float>(m_Sw.width);
+                        tp.crop.y1 = static_cast<float>(2 * tileH);
+                    }
+                    rendered = pl_render_image(m_Renderer, &mapped, &tp, &m_RenderParams);
+                }
             }
             if (rendered && hasMeta && meta.foveated) {
                 // 0x82 的四欄在分塊時是注視點那塊左上角的算圖像素座標（common-c 轉成 ／65535 的 float，乘回去就是原值）
@@ -1953,7 +1975,8 @@ bool XrVideo::renderNewFrame(AVFrame* frame, uint32_t mboxUs, bool immersive)
     const uint64_t tGpuEnd = nowUs();
     // 第二張要再用一次解碼幀（mapped）：做合成時先不放掉
     // 分塊但直接讀 YUV 的那一趟用不了時不做合成（合成的那一半也要靠它）；分塊卻沒帶位置的幀也不做
-    const bool doSynth = m_Config.synth && !m_SynthFailed && mappedOk && rendered && held &&
+    // §VR-DUAL-TILES：一卡一眼不補幀（合成那一趟只讀得到左眼那一張）
+    const bool doSynth = m_Config.synth && !m_SynthFailed && mappedOk && rendered && held && rightFrame == nullptr &&
                          !(tiles && (m_TilesFailed || !m_PendInset));
     if (!doSynth) {
         if (mappedOk) {

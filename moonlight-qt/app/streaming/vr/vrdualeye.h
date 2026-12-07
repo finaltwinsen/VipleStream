@@ -152,4 +152,36 @@ inline uint32_t paramSetsLen(const uint8_t* p, uint32_t len)
     return 0;
 }
 
+// ── §VR-DUAL-TILES（2026-12-07）：一卡一眼＋注視點分塊 ──────────────────────────────────────────────
+// 每隻眼那段是 tileW x (2·tileH)：上半全視野、下半注視點。左眼畫在左半、右眼畫在右半，拼起來就是單卡分塊的 packed 版面
+// （上排兩眼全視野、下排兩眼注視點），之後的顯示（注視點圖層、0x82 的位置）和單卡分塊完全一樣。
+
+// 我們宣告 VIPLE_VR_CLIENT_CAP_DUAL_TILES 的條件：有宣告懂分塊（畫得出注視點圖層）就畫得出這個版面
+inline bool offerDualTiles(uint32_t caps)
+{
+    return (caps & VIPLE_VR_CLIENT_CAP_FOVEA_TILES) != 0;
+}
+
+// 兩隻眼各自解出來的影像能不能拼成分塊的 packed：兩張一樣大、剛好是一欄（tileW x 2·tileH）
+inline bool eyesFormTiles(int leftW, int leftH, int rightW, int rightH, int tileW, int tileH)
+{
+    return tileW > 0 && tileH > 0 && leftW == tileW && leftH == 2 * tileH && rightW == leftW && rightH == leftH;
+}
+
+// 分塊的影像怎麼畫：Direct＝直接讀 YUV 那一趟（只讀得到一張影像，一卡一眼時用不了）、Halves＝兩眼各畫一半（一般轉換）、
+// Plain＝整張 1:1（直接那一趟失敗之後）
+enum class TileDraw {
+    Direct,
+    Halves,
+    Plain,
+};
+
+inline TileDraw tileDraw(bool dualFrame, bool directFailed)
+{
+    if (dualFrame) {
+        return TileDraw::Halves;
+    }
+    return directFailed ? TileDraw::Plain : TileDraw::Direct;
+}
+
 }  // namespace VrDualEye

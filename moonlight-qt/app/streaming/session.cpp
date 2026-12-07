@@ -5144,6 +5144,10 @@ bool Session::setupXrPcvr()
     if (m_XrPcvr && !m_Preferences->vrFovSingleLayer && !m_Preferences->vrUnwarpRgb) {
         m_VrLaunch.caps |= VIPLE_VR_CLIENT_CAP_FOVEA_TILES;
     }
+    // §VR-DUAL-TILES：一卡一眼（dual=1）時也畫得出分塊：兩眼各畫一半就拼回分塊的版面（xrvideo.cpp）
+    if (VrDualEye::offerDualTiles(m_VrLaunch.caps)) {
+        m_VrLaunch.caps |= VIPLE_VR_CLIENT_CAP_DUAL_TILES;
+    }
     // §VR-PLAYAREA：真實遊玩區與坐姿零點交給 server 的 chaperone（拿不到就不帶，server 用預設值）
     float areaW = 0.0f, areaD = 0.0f;
     if (m_XrContext->playAreaBounds(&areaW, &areaD)) {

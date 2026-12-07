@@ -619,6 +619,7 @@ private:
     std::atomic<int> m_TileRW{0};
     std::atomic<int> m_TileRH{0};
     bool m_TilesFailed = false;   // 直接讀 YUV 的那一趟不適用或失敗過 → 這個 session 改用一般的轉換（注視點那塊沒有漸層）
+    bool m_LoggedDualTiles = false;  // §VR-DUAL-TILES：一卡一眼＋分塊第一次畫的時候印一行
     bool m_LoggedTiles = false;
     bool m_TilesVaFailed = false; // §PERF-1113：取樣座標用頂點屬性的那一版畫失敗過（或拿不到頂點格式）→ 這個 session 改回每像素算座標
     bool m_LoggedTilesVa = false;

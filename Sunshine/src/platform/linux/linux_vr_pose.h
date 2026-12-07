@@ -51,6 +51,19 @@ namespace platf::linux_vr {
 
   /// runtime 寫回的震動。device 1 左、2 右；已夾值（≤ 2 s、0–1000 Hz、0–1）並限速（每手 ≤ 200 則/s）。
   /// 讀取執行緒只在追蹤開著時跑；handler 在那條執行緒上呼叫。
-  using haptic_fn = std::function<void(uint32_t device, uint32_t duration_us, float frequency_hz, float amplitude, int64_t time_ns)>;
+  /// §VR-DUAL-TILES：最新一筆視線（0x5506 的 gaze 欄位，原樣存著；判斷有不有效由使用端做）。
+  struct gaze_sample_t {
+    bool present = false;  ///< 這筆追蹤帶了 VIPLE_VR_TRK_GAZE
+    float yaw = 0.0f;  ///< 弧度（tan(yaw) 向右為正）
+    float pitch = 0.0f;  ///< 弧度（tan(pitch) 向上為正）
+    uint8_t conf = 0;
+    uint16_t age_ms = 0;  ///< 頭盔端回報的樣本年齡
+    int64_t arrival_ns = 0;  ///< server 收到的時刻（platf::vr_clock_ticks()）；0＝還沒有
+  };
+  void publish_gaze(const gaze_sample_t &gaze);
+  /// 拿最新一筆（沒有過就回 false）
+  bool latest_gaze(gaze_sample_t &out);
+
+  using haptic_fn =std::function<void(uint32_t device, uint32_t duration_us, float frequency_hz, float amplitude, int64_t time_ns)>;
   void set_haptic_handler(haptic_fn fn);
 }  // namespace platf::linux_vr

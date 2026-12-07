@@ -71,6 +71,7 @@
 #include "vr/vr_dualgpu_decision.h"  // §VR-DUALGPU
 #include "vr/vr_dualgpu_profiles.h"  // §VR-DUALGPU：白名單
 #include "vr/vr_dualgpu_state.h"  // §VR-DUALGPU B5：失敗紀錄
+#include "vr/vr_dual_tiles.h"  // §VR-DUAL-TILES
 #include "vr/vr_fovea_profile.h"  // §VR-FOVEA-INSET
 #include "vr/vr_kind.h"  // §VR-UNIFY
 #include "vr/vr_link_bind.h"  // §ML-LINUX：平面多連線的宣告與接受
@@ -2207,9 +2208,22 @@ namespace nvhttp {
                         << " reason="sv << dd.reason;
       }
     }
-    if (neg->dual_eye) {
+    // §VR-DUAL-TILES：注視點在這個平台、這種場次能做到哪裡（vr/vr_dual_tiles.h）。Linux 只有一卡一眼的雙編碼器會分塊；
+    // Windows 照舊（一般場次 driver 做、一卡一眼不做）
+#if defined(__linux__)
+    constexpr bool linux_host = true;
+#else
+    constexpr bool linux_host = false;
+#endif
+    const ::vr::dual_tiles::plan_t fovea_plan = ::vr::dual_tiles::plan(linux_host, neg->dual_eye, params.caps);
+    if (!fovea_plan.fovea_allowed && (neg->params.fovea > 100 || neg->gaze_fovea)) {
+      BOOST_LOG(info) << "[VIPLE-VR-FOVEA] foveation off: "sv << fovea_plan.why << " (client asked "sv << params.fovea << "%)"sv;
+    }
+    if (!fovea_plan.fovea_allowed) {
       neg->params.fovea = 100;
       neg->gaze_fovea = false;
+    }
+    if (neg->dual_eye) {
       BOOST_LOG(info) << "[VIPLE-VR-DUAL] two pictures per frame: "sv << params.eye_width << 'x' << params.eye_height << " per eye"sv;
     }
     // §VR-FRUC-SRV：host 開啟 vr_fruc_srv 且 client 要求 vrSrvFruc=1 時成立（PyroWave 以外、有 multilink）。
@@ -2239,8 +2253,10 @@ namespace nvhttp {
     // 大小照 client 選的（vrFoveaTiles），沒帶才用 vr_fovea_tiles。/resume 沿用進行中編排的值（/resume 那段照抄）
     if (!is_resume) {
       neg->params.tile_w = neg->params.tile_h = neg->params.tile_render_w = neg->params.tile_render_h = 0;
+    }
+    if (!is_resume && fovea_plan.tiles_allowed) {
       int tier = 0, renderW = 0, renderH = 0;
-      const auto tiles = vr_tiles_of(neg->params, &tier, &renderW, &renderH, render_scale_pct);  // §VR-DUAL-EYE：fovea 可能已改成 100
+      const auto tiles = vr_tiles_of(neg->params, &tier, &renderW, &renderH, render_scale_pct);  // fovea 可能已改成 100（上面的 fovea_plan）
       if (renderW > 0) {  // 條件都成立、算過尺寸了（＝0 表示根本不考慮分塊：client 不懂、沒要注視點、檔位關著）
         if (tiles.on) {
           neg->params.tile_w = tiles.tile_w;
@@ -2256,6 +2272,19 @@ namespace nvhttp {
                           << " at "sv << params.eye_width << 'x' << params.eye_height << " per eye"sv;
         }
       }
+    }
+    // §VR-DUAL-TILES：這條路只會分塊（Linux 的一卡一眼）。分塊不成立（算圖不夠大、檔位關著）就整個不做注視點，
+    // 不退回變形曲線（雙編碼器不做變形）
+    if (!is_resume && fovea_plan.tiles_only && !neg->tiles()) {
+      neg->params.fovea = 100;
+      neg->gaze_fovea = false;
+    }
+    if (neg->dual_eye) {
+      BOOST_LOG(info) << "[VIPLE-VR-DUAL] dual=1 foveaTiles="sv
+                      << (neg->tiles() ? std::format("{}x{} render={}x{} perEye={}x{} gaze={}", neg->params.tile_w, neg->params.tile_h,
+                                                     neg->params.tile_render_w, neg->params.tile_render_h, neg->params.tile_w,
+                                                     neg->params.tile_h * 2, neg->gaze_fovea ? 1 : 0) :
+                                          std::string("0 (") + (fovea_plan.tiles_allowed ? "client did not ask for foveation or the render is not larger than a tile" : fovea_plan.why) + ")");
     }
     // §VR-FOVEA-INSET：client 懂分段曲線、真的 driver、要注視點、而且算圖比串流大 → 用分段曲線（中央保留原生細節）。
     // /resume 的 params 已經是進行中編排的值（下面 /resume 那段照抄），不重算。分塊成立時不用曲線
