@@ -20,6 +20,8 @@
   - 雙卡判斷（兩張 NVIDIA、效能相近、VRAM 取小）與 `vr_dual_gpu = auto|disabled`、「不在清單也試用」設定與網頁、失敗紀錄。
   - layer 中途停分眼改「第一張卡畫兩眼」繼續；第二張卡出錯結束這一場並告訴頭盔、下一場自動單卡。
   - xrizer 原始碼鏡像放 GitHub 固定 tag（發佈時由使用者決定上傳）；IPC 拆跨平台（Windows：DXVK＋OpenComposite＋自己的 runtime）。
+  - 收場時 Steam 的 reaper 等 4 個行程要 SIGKILL 才結束（12-07 端到端 F7），Steam 可能記成異常結束：遊戲本體結束後給外殼
+    SIGTERM、或改用 Steam 自己的結束方式（`steam://` 沒有關遊戲的指令，要再查）。
   驗：使用者從頭盔的 App 清單選桌球、CachyOS 常駐 server 自動一卡一眼，兩眼同步、延遲不高於單路。
 - **§VR-AV1-LOSS 頭盔 VR 的 AV1（目前停用，VR 一律 HEVC）** — 頭盔的 AV1 解碼器丟一張之後要等關鍵幀才恢復；「停送到關鍵幀」
   （`vr_av1 = enabled`＋`vr_av1_recovery = idr_hold`）無人場次已驗過 7 次丟幀全部恢復。剩：使用者配戴確認畫質與凍住的感受，
