@@ -1114,6 +1114,48 @@ void XrVideo::burstWrite(pl_tex tex, bool external, int64_t pts, bool single, bo
     }
 }
 
+// dev：截一張（見 xrvideo.h 的 m_ShotName）。呼叫端在 burstCheckFlag 之前呼叫，共用它「每 60 張看一次」的節拍
+void XrVideo::shotCheckFlag()
+{
+    if (m_Config.dumpPath.isEmpty() || !m_ShotName.isEmpty() || m_TotalDrawn < m_BurstNextCheck) {
+        return;
+    }
+    QFile flag(m_Config.dumpPath + QLatin1String(".shot"));
+    if (!flag.open(QIODevice::ReadOnly)) {
+        return;
+    }
+    const QString raw = QString::fromLatin1(flag.readAll()).trimmed();
+    flag.close();
+    flag.remove();
+    QString name;
+    for (const QChar c : raw) {
+        if ((c.isLetterOrNumber() && c.unicode() < 128) || c == QLatin1Char('-') || c == QLatin1Char('_')) {
+            name += c;
+        }
+        if (name.size() >= 40) {
+            break;
+        }
+    }
+    m_ShotName = name.isEmpty() ? QStringLiteral("x") : name;
+}
+
+void XrVideo::shotSaveIfPending(pl_tex tex)
+{
+    if (m_ShotName.isEmpty() || tex == nullptr) {
+        return;
+    }
+    QString p = m_Config.dumpPath;
+    const int dot = p.lastIndexOf(QLatin1Char('.'));
+    const int sep = std::max(p.lastIndexOf(QLatin1Char('/')), p.lastIndexOf(QLatin1Char('\\')));
+    if (dot > sep) {
+        p.truncate(dot);
+    }
+    p += QStringLiteral("-shot-") + m_ShotName + QStringLiteral(".png");
+    dumpTexture(tex, p);
+    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-XR] shot: %s (%dx%d)", qUtf8Printable(p), tex->params.w, tex->params.h);
+    m_ShotName.clear();
+}
+
 // 連續傾印的開始訊號（約每 60 張看一次 <dump 路徑>.burst，內容＝張數）。fast＝這一張走 renderSynth（補幀、不分塊）：用快速傾印
 void XrVideo::burstCheckFlag(bool fast)
 {
@@ -1701,7 +1743,11 @@ bool XrVideo::renderNewFrame(AVFrame* frame, uint32_t mboxUs, bool immersive)
             }
         }
         m_TotalDrawn += r2 ? 1 : 0;
+        shotCheckFlag();
         burstCheckFlag(m_Config.synth && !tiles);
+        if (r2) {
+            shotSaveIfPending(tex2);  // 必須在 finishGpu／release 之前
+        }
         if (r2 && synthOk && m_BurstLeft > 0) {
             burstWrite(tex2, true, frame->pts, false, false, true);  // 種類 5：重送幀續推（必須在 finishGpu／release 之前）
         }
@@ -1942,7 +1988,11 @@ bool XrVideo::renderNewFrame(AVFrame* frame, uint32_t mboxUs, bool immersive)
         return p;
     };
     // §VR-GAME-MV（dev）：連續傾印的開始訊號（約每秒看一次檔案）
+    shotCheckFlag();
     burstCheckFlag(m_Config.synth && !tiles);
+    if (rendered) {
+        shotSaveIfPending(tex);  // 必須在 hold 之前（同下面的 dumpTexture）
+    }
     if (rendered && !m_Config.synth && m_BurstLeft > 0) {
         burstWrite(tex, false, frame->pts, true);  // 不補幀：同一張顯示兩次（必須在 hold 之前）
     }

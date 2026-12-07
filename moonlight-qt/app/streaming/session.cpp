@@ -6558,12 +6558,22 @@ bool Session::startConnectionAsync()
                 }
             }
             const double syntheticMenuAt = m_Preferences->vrSyntheticMenuAtSec;  // dev：第幾秒按一下左手 MENU
+            // dev（--vr-puppet，2026-12-08 起真頭盔也可用）：頭的朝向與兩支控制器的姿態、按鍵照文字檔（vrsynthetic.h 的格式），
+            // 每 50 ms 重讀一次。無人場次要把遊戲帶過開場畫面、進到遊玩畫面量幀率時用：頭盔擺著不動、沒有手把輸入，
+            // 遊戲會停在第一個要按鍵的畫面。送給 host 的頭部姿態是檔案裡的，不是頭盔實際的——戴著看畫面會跟頭對不上，不要戴。
+            const std::string puppetPath = m_Preferences->vrPuppetFile.toStdString();
+            if (!puppetPath.empty()) {
+                SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                            "[VIPLE-VR-INPUT] dev: --vr-puppet on a real headset - the head pose, both controllers and their buttons sent to the "
+                            "host follow %s, not the tracked ones. Do not wear the headset.",
+                            puppetPath.c_str());
+            }
             const bool syntheticGaze = m_Preferences->vrSyntheticGaze;  // dev（§VR-FOVEA-TILES）
             if (syntheticGaze) {
                 SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                             "[VIPLE-VR-GAZE] dev: --vr-synthetic-gaze - the gaze sent to the host is synthetic (saccades every 0.7 s, pursuit, blinks), not the tracked one");
             }
-            m_VrTracking.setSource([xr, syntheticHmd, syntheticHands, syntheticToss, syntheticGaze, syntheticMenuAt, synthHead, synthStart](VIPLE_VR_TRACKING* s) {
+            m_VrTracking.setSource([xr, syntheticHmd, syntheticHands, syntheticToss, syntheticGaze, syntheticMenuAt, synthHead, synthStart, puppetPath](VIPLE_VR_TRACKING* s) {
                 uint32_t predict = 0;
                 VIPLE_VR_POSE& hmd = s->pose[VIPLE_VR_POSE_HMD];
                 if (!xr->sampleHmd(hmd.pos, hmd.rot, hmd.linVel, hmd.angVel, &predict)) {
@@ -6597,8 +6607,12 @@ bool Session::startConnectionAsync()
                     vrSyntheticToss(synthT, s);
                 }
                 vrSyntheticMenu(std::chrono::duration<double>(std::chrono::steady_clock::now() - synthStart).count(), syntheticMenuAt, s);
+                if (!puppetPath.empty()) {
+                    // 最後套用：頭與兩支控制器整組換成檔案裡的（控制器標成有在追蹤）
+                    vrSyntheticPuppet(synthT, puppetPath.c_str(), s);
+                }
                 return true;
-            }, syntheticHmd ? "xr+synthetic-hmd" : (m_XrContext->trackingThreadMode() ? "xr-thread" : "xr-frameloop"));
+            }, !puppetPath.empty() ? "xr+puppet" : syntheticHmd ? "xr+synthetic-hmd" : (m_XrContext->trackingThreadMode() ? "xr-thread" : "xr-frameloop"));
         }
 #endif
         m_VrTracking.setSyntheticHands(m_Preferences->vrSyntheticHands);
@@ -6608,7 +6622,7 @@ bool Session::startConnectionAsync()
         m_VrTracking.setPuppetPath(m_Preferences->vrPuppetFile.toStdString());
         if (!m_Preferences->vrPuppetFile.isEmpty()) {
             SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
-                        "[VIPLE-VR-INPUT] dev: --vr-puppet - poses and buttons follow %s (only with --vr-emulate)",
+                        "[VIPLE-VR-INPUT] dev: --vr-puppet - poses and buttons follow %s (with --vr-emulate, or on a real headset in PCVR)",
                         qUtf8Printable(m_Preferences->vrPuppetFile));
         }
         if (m_Preferences->vrSyntheticPadTestSec > 0.0) {

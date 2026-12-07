@@ -850,7 +850,7 @@ void StreamCommandLineParser::parse(const QStringList &args, StreamingPreference
                           "for that panel rate with one new frame per refresh, <Hz>s@<seconds> for that panel rate with the stream at half of it "
                           "(frame synthesis as in automatic mode), or floor@<seconds> for the session rate at half rate, for example "
                           "144s@20,90s@50,90@80,72@110,144@140. Logged as [VIPLE-VR-MODE] and [VIPLE-VR-HZ]. Not saved.");
-    parser.addValueOption("vr-puppet", "(dev) PCVR with --vr-emulate: the head and both controllers (pose, buttons, sticks) follow this text "
+    parser.addValueOption("vr-puppet", "(dev) PCVR with --vr-emulate, or on a real headset (do not wear it): the head and both controllers (pose, buttons, sticks) follow this text "
                           "file, re-read every 50 ms, to operate a VR game's menus unattended. See vrsynthetic.h for the format. Not saved.");
     parser.addValueOption("vr-fake-battery", "(dev) headset: pretend the battery is at this percentage (0-100) and not charging, to check the "
                           "low-battery icon and beeps (shown at 15% or less). Not saved.");

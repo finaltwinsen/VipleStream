@@ -793,6 +793,11 @@ private:
     int m_BurstLeft = 0;
     int m_BurstDone = 0;
     uint64_t m_BurstNextCheck = 0;
+    // dev（2026-12-08）：<路徑>.shot 這個檔一出現（內容＝名稱，只留英數與 - _）就把下一張畫面存成 <路徑去掉副檔名>-shot-<名稱>.png
+    // （最長邊 1280）。無人場次搭配 --vr-puppet：送按鍵 → 截一張看遊戲走到哪個畫面。檢查的時機跟 .burst 同一拍
+    QString m_ShotName;                // render thread：等著存的那一張的名稱（空＝沒有）
+    void shotCheckFlag();
+    void shotSaveIfPending(pl_tex tex);
     void burstWrite(pl_tex tex, bool external, int64_t pts, bool single, bool abExtra = false, bool hold = false);
     pl_tex m_FlowU = nullptr;             // §SYNTH-FOV-FOLD：m_Flow 換成均勻空間單位（renderSynth 的合成讀這張）
     // dev 快速連續傾印（burstFlush）：每張的左眼小圖先留在 GPU，錄滿再一次讀回
