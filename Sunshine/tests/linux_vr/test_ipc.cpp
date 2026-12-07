@@ -670,5 +670,31 @@ TEST(IpcHandshake, CountsRuntimeHellosOfThisGameOnly) {
   wait_sent(4);
   EXPECT_EQ(server.stats().runtime_hellos, 2u);
   EXPECT_EQ(server.stats().last_runtime_pid, 14u);
+  // Proton 的 steam.exe 等輔助程式的 runtime（kHelloHelperProcess）不算「遊戲接上了」（12-07 端到端 F5）
+  {
+    const int fd = ipc::connect_abstract(name, getuid());
+    ASSERT_GE(fd, 0);
+    ipc::Hello h = ipc::make_hello(ipc::Role::Runtime, 15, 488310, "");
+    h.flags |= ipc::kHelloHelperProcess;
+    ipc::HandshakeResult r = ipc::handshake(fd, h);
+    ASSERT_TRUE(r.ok) << r.error;
+    for (int f : r.region_fd) {
+      if (f >= 0) close(f);
+    }
+    close(fd);
+  }
+  wait_sent(5);
+  EXPECT_EQ(server.stats().runtime_hellos, 2u);
+  EXPECT_EQ(server.stats().last_runtime_pid, 14u);
   server.stop();
+}
+
+TEST(IpcProto, WineHelperNames) {
+  EXPECT_TRUE(ipc::is_wine_helper_comm("explorer.exe"));
+  EXPECT_TRUE(ipc::is_wine_helper_comm("steam.exe"));
+  EXPECT_TRUE(ipc::is_wine_helper_comm("XALIA.EXE"));
+  EXPECT_FALSE(ipc::is_wine_helper_comm("pong_waves_vr.e"));  // 遊戲本體（comm 截成 15 字元）
+  EXPECT_FALSE(ipc::is_wine_helper_comm(""));
+  EXPECT_FALSE(ipc::is_wine_helper_comm(nullptr));
+  EXPECT_FALSE(ipc::self_comm().empty());
 }

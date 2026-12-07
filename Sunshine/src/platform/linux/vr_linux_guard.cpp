@@ -127,6 +127,17 @@ namespace platf::linux_vr {
         fs::remove(r.path, ec);
         r.action = ec ? "failed" : "removed";
         r.detail = ec ? ec.message() : "";
+        if (!ec) {
+          // 原本沒有這個檔：切換時建的目錄（openxr/1、openxr、vulkan/implicit_layer.d…）空了就一起收掉，往上最多兩層。
+          // fs::remove 對非空目錄不動，使用者原本就有東西的目錄不受影響（12-07 端到端 F6）
+          fs::path dir = r.path.parent_path();
+          for (int up = 0; up < 2 && !dir.empty(); ++up, dir = dir.parent_path()) {
+            std::error_code dec;
+            if (!fs::is_directory(dir, dec) || !fs::is_empty(dir, dec) || !fs::remove(dir, dec)) {
+              break;
+            }
+          }
+        }
       } else if (kind == "symlink") {
         fs::remove(r.path, ec);
         if (!ec) {

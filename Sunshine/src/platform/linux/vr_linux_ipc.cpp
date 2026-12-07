@@ -328,7 +328,8 @@ namespace platf::linux_vr {
         std::lock_guard lk(mu);
         ++st.sessions_sent;
         // §VR-LINUX-GAME：別款遊戲的 runtime（場次期間使用者自己從 Steam 開的）不算這一場接上
-        if (hello.role == (uint32_t) ipc::Role::Runtime &&
+        // Wine／Proton 的輔助程式（Proton 的 steam.exe 會開一次 OpenXR instance）也不算：遊戲本體還沒起來（12-07 端到端 F5）
+        if (hello.role == (uint32_t) ipc::Role::Runtime && (hello.flags & ipc::kHelloHelperProcess) == 0 &&
             (session.steam_appid == 0 || hello.steam_appid == 0 || hello.steam_appid == session.steam_appid)) {
           ++st.runtime_hellos;
           st.last_runtime_pid = hello.pid != 0 ? hello.pid : (uint32_t) c.pid;

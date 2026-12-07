@@ -91,6 +91,10 @@ TEST(VrGuard, FreshHomeCreatesAndRemoves) {
   EXPECT_FALSE(fs::exists(guard_openvr_path(h.paths)));
   EXPECT_FALSE(fs::exists(guard_layer_manifest_path(h.paths)));
   EXPECT_FALSE(guard_pending(h.paths));
+  // 切換時建的空目錄也收掉（openxr/1、openxr、vulkan/implicit_layer.d、vulkan、openvr）
+  EXPECT_FALSE(fs::exists(h.paths.config_home / "openxr"));
+  EXPECT_FALSE(fs::exists(h.paths.config_home / "openvr"));
+  EXPECT_FALSE(fs::exists(h.paths.data_home / "vulkan"));
   // 沒有暫存檔殘留
   for (const auto &e : fs::recursive_directory_iterator(h.root)) {
     EXPECT_EQ(e.path().string().find(".viple-tmp."), std::string::npos) << e.path();
@@ -114,8 +118,12 @@ TEST(VrGuard, KeepsOtherFieldsAndRestoresByteForByte) {
   EXPECT_EQ(vr["runtime"].size(), 1u);
   EXPECT_EQ(vr["runtime"][0], targets().xrizer_dir.string());
 
+  // 使用者原本就有的 vulkan 目錄（裡面有別的東西）不可被收掉
+  put(h.paths.data_home / "vulkan" / "icd.d" / "x.json", "{}");
   const guard_result_t r = guard_restore(h.paths);
   ASSERT_TRUE(r.ok) << r.error;
+  EXPECT_TRUE(fs::exists(h.paths.data_home / "vulkan" / "icd.d" / "x.json"));
+  EXPECT_FALSE(fs::exists(h.paths.data_home / "vulkan" / "implicit_layer.d"));
   EXPECT_EQ(slurp(guard_openvr_path(h.paths)), kSteamVrPaths);
   ASSERT_TRUE(fs::is_symlink(guard_openxr_path(h.paths)));
   EXPECT_EQ(fs::read_symlink(guard_openxr_path(h.paths)), h.root / "monado.json");

@@ -23,34 +23,14 @@ struct LayerCfg {
   int fd = -1;
 };
 
-// Wine／Proton 的輔助程式：和遊戲在同一棵 Steam 行程樹、SteamAppId 也一樣，server 的遊戲過濾擋不掉（12-07 端到端實測
-// explorer.exe、xalia.exe、Proton 的 steam.exe 都拿到 dual）。它們不是遊戲，一律當成 Off，連 server 都不連
-bool is_wine_helper(const char *comm) {
-  static const char *const kHelpers[] = {"explorer.exe", "xalia.exe", "steam.exe", "services.exe", "winedevice.exe", "plugplay.exe",
-    "svchost.exe", "rpcss.exe", "tabtip.exe", "conhost.exe", "wineboot.exe", "start.exe", "rundll32.exe", "winemenubuilder.exe",
-    "wineserver", "pressure-vessel-wrap", "steam-runtime-launcher-service"};
-  for (const char *h : kHelpers)
-    if (strcasecmp(comm, h) == 0) return true;
-  return false;
-}
-
-std::string self_comm() {
-  char buf[64] = {};
-  const int fd = open("/proc/self/comm", O_RDONLY | O_CLOEXEC);
-  if (fd < 0) return {};
-  const ssize_t n = read(fd, buf, sizeof(buf) - 1);
-  close(fd);
-  std::string s(buf, n > 0 ? (size_t) n : 0);
-  while (!s.empty() && (s.back() == '\n' || s.back() == ' ')) s.pop_back();
-  return s;
-}
-
 const LayerCfg &layer_cfg() {
   static const LayerCfg c = [] {
     LayerCfg c;
     if (const char *a = getenv("SteamAppId")) c.steam_appid = (uint32_t) strtoul(a, nullptr, 10);
-    const std::string comm = self_comm();
-    if (is_wine_helper(comm.c_str())) {
+    // Wine／Proton 的輔助程式：和遊戲在同一棵 Steam 行程樹、SteamAppId 也一樣，server 的遊戲過濾擋不掉（12-07 端到端實測
+    // explorer.exe、xalia.exe、Proton 的 steam.exe 都拿到 dual）。它們不是遊戲，一律當成 Off，連 server 都不連
+    const std::string comm = viple_vr_ipc::self_comm();
+    if (viple_vr_ipc::is_wine_helper_comm(comm.c_str())) {
       // 當成「連上了、server 說 Off」：vcfg 一律回 nullptr＝直通，環境變數也不看
       c.ipc = true;
       c.mode = (uint32_t) viple_vr_ipc::LayerMode::Off;

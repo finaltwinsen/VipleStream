@@ -38,7 +38,9 @@
 #include <string>
 
 #include <dlfcn.h>
+#include <fcntl.h>
 #include <link.h>
+#include <strings.h>
 #include <poll.h>
 #include <sys/socket.h>
 #include <sys/types.h>
@@ -103,12 +105,17 @@ namespace viple_vr_ipc {
     uint32_t reserved;
   };
 
+  /// Hello.flags：送 Hello 的是 Wine／Proton 的輔助程式（explorer.exe、Proton 的 steam.exe…），不是遊戲本體。
+  /// 它們和遊戲在同一棵 Steam 行程樹、SteamAppId 相同，Proton 的 steam.exe 還會開一次 OpenXR instance；server 等
+  /// 「遊戲的 runtime 接上了」時不可把它算進去（12-07 端到端實測早了約 5 秒宣告開始）。舊版 server 不看這一位
+  inline constexpr uint32_t kHelloHelperProcess = 1u;
+
   struct Hello {
     Header h;
     uint32_t role;  ///< Role
     uint32_t pid;
     uint32_t steam_appid;  ///< 行程環境的 SteamAppId（沒有＝0）
-    uint32_t flags;  ///< 保留，填 0
+    uint32_t flags;  ///< kHello*
     char build[32];  ///< VipleStream 版號（沒有就空字串），只記 log
   };
 
@@ -289,6 +296,32 @@ namespace viple_vr_ipc {
     int n = 0;
     for (; m; m &= m - 1) n++;
     return n;
+  }
+
+  // ── Wine／Proton 的輔助程式（runtime 與 layer 共用）─────────────────────
+
+  /// 這個行程名稱（/proc/self/comm，最多 15 字元）是不是 Wine／Proton 的輔助程式
+  inline bool is_wine_helper_comm(const char *comm) {
+    static const char *const kHelpers[] = {"explorer.exe", "xalia.exe", "steam.exe", "services.exe", "winedevice.exe", "plugplay.exe",
+      "svchost.exe", "rpcss.exe", "tabtip.exe", "conhost.exe", "wineboot.exe", "start.exe", "rundll32.exe", "winemenubuilder.exe",
+      "wineserver", "pressure-vessel-wrap", "steam-runtime-launcher-service"};
+    if (!comm) return false;
+    for (const char *h : kHelpers) {
+      if (::strcasecmp(comm, h) == 0) return true;
+    }
+    return false;
+  }
+
+  /// /proc/self/comm（去掉結尾換行）；讀不到回空字串
+  inline std::string self_comm() {
+    char buf[64] = {};
+    const int fd = ::open("/proc/self/comm", O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return {};
+    const ssize_t n = ::read(fd, buf, sizeof(buf) - 1);
+    ::close(fd);
+    std::string s(buf, n > 0 ? (size_t) n : 0);
+    while (!s.empty() && (s.back() == '\n' || s.back() == ' ')) s.pop_back();
+    return s;
   }
 
   // ── socket 小工具 ─────────────────────────────────────────────────

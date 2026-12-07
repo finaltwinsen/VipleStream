@@ -102,7 +102,10 @@ namespace viple_xr {
       if (st.attempts <= 3) ipc_logf("%s: control @%s not available (%s); using $XDG_RUNTIME_DIR/viple-vr", why, name.c_str(), err.c_str());
       return IpcResult::Unavailable;
     }
-    const ipcn::Hello hello = ipcn::make_hello(ipcn::Role::Runtime, (uint32_t) getpid(), ipc_env_appid(), ipc_build());
+    ipcn::Hello hello = ipcn::make_hello(ipcn::Role::Runtime, (uint32_t) getpid(), ipc_env_appid(), ipc_build());
+    // Proton 的 steam.exe 等輔助程式也會開 OpenXR instance：標出來，server 不把它當成「遊戲接上了」
+    const std::string comm = ipcn::self_comm();
+    if (ipcn::is_wine_helper_comm(comm.c_str())) hello.flags |= ipcn::kHelloHelperProcess;
     ipcn::HandshakeResult r = ipcn::handshake(fd, hello, 2000);
     if (!r.ok) {
       ::close(fd);
