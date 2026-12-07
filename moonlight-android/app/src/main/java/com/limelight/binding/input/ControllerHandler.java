@@ -2143,7 +2143,10 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
 
             if (deviceContext.controllerNumber == controllerNumber) {
                 foundMatchingDevice = vibrated = true;
-                deviceContext.device.rumble(lowFreqMotor, highFreqMotor);
+                // §REVIEW-1207：rumble 是同步的 USB bulkTransfer（逾時 100 ms），不要在主執行緒做；
+                // 背景執行緒只有一條，先後順序不變
+                final AbstractController usbDev = deviceContext.device;
+                backgroundThreadHandler.post(() -> usbDev.rumble(lowFreqMotor, highFreqMotor));
             }
         }
 
@@ -2204,7 +2207,8 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
             UsbDeviceContext deviceContext = usbDeviceContexts.valueAt(i);
 
             if (deviceContext.controllerNumber == controllerNumber) {
-                deviceContext.device.rumbleTriggers(leftTrigger, rightTrigger);
+                final AbstractController usbDev = deviceContext.device;  // §REVIEW-1207：同上
+                backgroundThreadHandler.post(() -> usbDev.rumbleTriggers(leftTrigger, rightTrigger));
             }
         }
     }

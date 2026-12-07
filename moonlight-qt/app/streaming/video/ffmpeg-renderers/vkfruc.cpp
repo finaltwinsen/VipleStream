@@ -449,11 +449,7 @@ VkFrucRenderer::~VkFrucRenderer()
 #if defined(HAVE_LIBVA) && !defined(Q_OS_WIN32)
     teardownCompositeVAAPI();
 #endif
-    teardown();
-    if (m_HwDeviceCtx != nullptr) {
-        av_buffer_unref(&m_HwDeviceCtx);
-        m_HwDeviceCtx = nullptr;
-    }
+    teardown();  // §REVIEW-1207：m_HwDeviceCtx 在 teardown 裡、vkDestroyDevice 之前就釋放
 }
 
 // AVVulkanDeviceContext lock_queue / unlock_queue callbacks.  ffmpeg
@@ -799,6 +795,12 @@ void VkFrucRenderer::teardown()
         m_UpsTimerActiveSlot[i] = false;
         m_UpsTimerCount[i] = 0;
         m_UpsTimerTier[i] = -1;
+    }
+    // §REVIEW-1207：FFmpeg 的 Vulkan device context 釋放時還會用 VkDevice（ff_vk_uninit 等），
+    // 要在 vkDestroyDevice 之前；原本在解構子 teardown() 之後才 unref（上游 PlVkRenderer 也是先釋放它）
+    if (m_HwDeviceCtx != nullptr) {
+        av_buffer_unref(&m_HwDeviceCtx);
+        m_HwDeviceCtx = nullptr;
     }
     if (m_Device != VK_NULL_HANDLE && m_pfnDestroyDevice) {
         SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VKFRUC-TEARDOWN] vkDestroyDevice start (t+%lldms)", (long long)tdMs());

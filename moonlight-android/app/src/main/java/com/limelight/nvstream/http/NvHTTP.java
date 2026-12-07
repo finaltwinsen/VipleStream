@@ -823,7 +823,13 @@ public class NvHTTP {
 
     public int getHttpsPort(String serverInfo) {
         try {
-            return Integer.parseInt(getXmlString(serverInfo, "HttpsPort", true));
+            // §REVIEW-1207：欄位缺少或不是 1–65535 的數字時，原本會丟出 unchecked 例外（HttpUrl 也不收範圍外的埠），
+            // 一路衝出輪詢執行緒；一律退回預設埠
+            String v = getXmlString(serverInfo, "HttpsPort", true);
+            int port = v != null ? Integer.parseInt(v.trim()) : DEFAULT_HTTPS_PORT;
+            return (port > 0 && port <= 65535) ? port : DEFAULT_HTTPS_PORT;
+        } catch (NumberFormatException e) {
+            return DEFAULT_HTTPS_PORT;
         } catch (XmlPullParserException e) {
             e.printStackTrace();
             return DEFAULT_HTTPS_PORT;
