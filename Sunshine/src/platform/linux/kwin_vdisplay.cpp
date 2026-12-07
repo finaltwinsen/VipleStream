@@ -803,6 +803,15 @@ echo "$(date '+%F %T') [VIPLE-VDISP] watchdog: kscreen-doctor rc=$?"
         return active_;
       }
 
+      /// 不等鎖：另一條執行緒正在建立／收尾時回 false（呼叫端改走背景建立）
+      bool can_attach_now(int width, int height, double hz, bool allow_create) {
+        std::unique_lock lk(mtx_, std::try_to_lock);
+        if (!lk.owns_lock() || !active_ || !conn_ || !conn_->stream_alive()) {
+          return false;
+        }
+        return !allow_create || (cur_w_ == width && cur_h_ == height && std::abs(cur_hz_ - hz) < 0.01);
+      }
+
     private:
       /// 建立虛擬螢幕、對模式、只留虛擬螢幕。失敗回 false（呼叫端 teardown_locked）。
       bool setup_locked(int width, int height, double hz) {
@@ -1040,6 +1049,56 @@ echo "$(date '+%F %T') [VIPLE-VDISP] watchdog: kscreen-doctor rc=$?"
 
   bool active() {
     return manager().active();
+  }
+
+  bool can_attach_now(int width, int height, double hz, bool allow_create) {
+    return manager().can_attach_now(width, height, hz, allow_create);
+  }
+
+  pending_t::state_e pending_t::wait_for(std::chrono::milliseconds timeout) {
+    std::unique_lock lk(mtx_);
+    cv_.wait_for(lk, timeout, [&]() {
+      return state_ != state_e::pending;
+    });
+    return state_;
+  }
+
+  std::shared_ptr<lease_t> pending_t::take(session_info_t &info) {
+    std::scoped_lock lk(mtx_);
+    info = info_;
+    return std::move(lease_);
+  }
+
+  void pending_t::cancel() {
+    std::shared_ptr<lease_t> drop;
+    {
+      std::scoped_lock lk(mtx_);
+      cancelled_ = true;
+      drop = std::move(lease_);
+    }
+    // drop 在鎖外解構（放開租約會去拿管理者的鎖）
+  }
+
+  std::shared_ptr<pending_t> acquire_async(int width, int height, double hz, bool allow_create) {
+    auto p = std::make_shared<pending_t>();
+    // 分離執行緒：它握著 pending 的 shared_ptr，擷取端先走了也只是把完成的租約放掉
+    std::thread([p, width, height, hz, allow_create]() {
+      session_info_t info;
+      auto lease = acquire(width, height, hz, allow_create, info);
+      std::shared_ptr<lease_t> drop;
+      {
+        std::scoped_lock lk(p->mtx_);
+        if (p->cancelled_) {
+          drop = std::move(lease);
+        } else if (lease) {
+          p->lease_ = std::move(lease);
+          p->info_ = info;
+        }
+        p->state_ = p->lease_ ? pending_t::state_e::ready : pending_t::state_e::failed;
+      }
+      p->cv_.notify_all();
+    }).detach();
+    return p;
   }
 
   void note_failure() {

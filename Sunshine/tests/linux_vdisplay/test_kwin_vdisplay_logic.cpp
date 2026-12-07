@@ -312,3 +312,25 @@ TEST(KwinVdisplayLogic, RequestedHz) {
   EXPECT_DOUBLE_EQ(requested_hz(60, 5994), 59.94);
   EXPECT_DOUBLE_EQ(requested_hz(0, 0), 60.0);
 }
+
+TEST(KwinVdisplayLogic, AssumedLayoutForAsyncSetup) {
+  // 背景建立好、只剩虛擬螢幕：和假設相同，直接接上
+  auto during = parse(k_streaming);
+  auto g = virtual_geometry(during, virtual_output_name());
+  ASSERT_TRUE(g.has_value());
+  EXPECT_TRUE(matches_assumed_layout(*g, 2560, 1440));
+  // client 要的大小不同（模式沒改成）
+  EXPECT_FALSE(matches_assumed_layout(*g, 1920, 1080));
+  // 實體螢幕沒關掉：虛擬螢幕在右邊、外框較大
+  auto outs = parse(k_two_physical);
+  output_t v;
+  v.name = virtual_output_name();
+  v.enabled = v.connected = true;
+  v.width = 1920;
+  v.height = 1080;
+  v.x = 2640;
+  outs.push_back(v);
+  auto g2 = virtual_geometry(outs, v.name);
+  ASSERT_TRUE(g2.has_value());
+  EXPECT_FALSE(matches_assumed_layout(*g2, 1920, 1080));
+}

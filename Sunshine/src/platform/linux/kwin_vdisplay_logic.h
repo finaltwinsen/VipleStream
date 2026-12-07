@@ -128,6 +128,12 @@ namespace kwin_vdisplay::logic {
   /// 依目前的輸出排列算 uinput 絕對座標要用的外框與位移（同 kmsgrab 的做法：位置＋桌面外框）。
   std::optional<geometry_t> virtual_geometry(const std::vector<output_t> &current, std::string_view vname);
 
+  /**
+   * @brief §LINUX-VDISP-ASYNC：背景建立好的虛擬螢幕和擷取端事先假設的版面（client 要的大小、它是唯一的螢幕、位置 0,0）一樣嗎。
+   * 一樣就直接接上 PipeWire；不一樣（模式沒改成、實體螢幕沒關掉）要重建 display，讓編碼大小與 uinput 外框照實際值。
+   */
+  bool matches_assumed_layout(const geometry_t &geo, int width, int height);
+
   /// 要求的更新率（client 的 framerateX100 優先）。
   double requested_hz(int framerate, int framerate_x100);
 

@@ -449,6 +449,11 @@ namespace kwin_vdisplay::logic {
     return g;
   }
 
+  bool matches_assumed_layout(const geometry_t &geo, int width, int height) {
+    return geo.width == width && geo.height == height && geo.offset_x == 0 && geo.offset_y == 0 &&
+           geo.env_width == width && geo.env_height == height;
+  }
+
   double requested_hz(int framerate, int framerate_x100) {
     if (framerate_x100 > 0) {
       return framerate_x100 / 100.0;

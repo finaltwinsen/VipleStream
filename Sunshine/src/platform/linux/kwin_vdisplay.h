@@ -11,8 +11,11 @@
  */
 #pragma once
 
+#include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <memory>
+#include <mutex>
 
 #include "kwin_vdisplay_logic.h"
 
@@ -66,8 +69,50 @@ namespace kwin_vdisplay {
    */
   std::shared_ptr<lease_t> acquire(int width, int height, double hz, bool allow_create, session_info_t &info);
 
+  class pending_t;
+  std::shared_ptr<pending_t> acquire_async(int width, int height, double hz, bool allow_create);
+
   /// 虛擬螢幕目前存在（串流中，或放開後 3 秒內）。這時實體螢幕通常關著。
   bool active();
+
+  /// 現在 acquire 會不會立刻回來（已有可用的虛擬螢幕、模式相符或只接上；沒有別的執行緒正在建立）。
+  bool can_attach_now(int width, int height, double hz, bool allow_create);
+
+  /**
+   * @brief §LINUX-VDISP-ASYNC：在背景執行緒 acquire。
+   *
+   * 建立虛擬螢幕要 0.6–11 秒（KWin 先套用記住的排列、關實體螢幕要 modeset，改更新率還要重建一次），
+   * 同步做會擋住擷取執行緒：編碼器建不起來、client 收不到任何一張畫面，外網 client 的 10 秒首幀逾時會先到
+   * （moonlight-common-c 的 FIRST_FRAME_TIMEOUT_SEC）。改成背景建立，擷取端先讓編碼器送黑畫面。
+   */
+  class pending_t {
+  public:
+    enum class state_e {
+      pending,
+      ready,
+      failed,
+    };
+
+    /// 最多等 timeout；回傳目前狀態
+    state_e wait_for(std::chrono::milliseconds timeout);
+
+    /// 狀態是 ready 時取走租約與資訊
+    std::shared_ptr<lease_t> take(session_info_t &info);
+
+    /// 擷取端不要了：之後才完成的租約直接放掉（照常 3 秒寬限）
+    void cancel();
+
+  private:
+    friend std::shared_ptr<pending_t> acquire_async(int, int, double, bool);
+    std::mutex mtx_;
+    std::condition_variable cv_;
+    state_e state_ = state_e::pending;
+    bool cancelled_ = false;
+    std::shared_ptr<lease_t> lease_;
+    session_info_t info_;
+  };
+
+  std::shared_ptr<pending_t> acquire_async(int width, int height, double hz, bool allow_create);
 
   /// 擷取初始化失敗：10 分鐘內不再用虛擬螢幕（直接走原本的擷取）。
   void note_failure();
