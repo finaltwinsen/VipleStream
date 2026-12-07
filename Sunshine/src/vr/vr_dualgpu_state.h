@@ -272,10 +272,20 @@ namespace vr::dualgpu {
   /// 不能算成第二張卡出錯
   inline constexpr int64_t kCaptureWarmupMs = 8000;
 
-  /// 遊戲行程還在、這一眼已經穩定送了 8 秒以上、而且已經超過 2 秒沒有新的幀 → true。
-  /// age_ms 是 capture_frame_age_ms()、streamed_ms 是 capture_streamed_ms()（-1＝還沒收到過）
-  inline bool capture_stalled(bool game_alive, int64_t age_ms, int64_t streamed_ms) {
-    return game_alive && streamed_ms >= kCaptureWarmupMs && age_ms >= kCaptureStallMs;
+  /// 另一眼（第一張卡）最近一幀在這個時間內才算「還在送」
+  inline constexpr int64_t kCaptureOtherFreshMs = 500;
+
+  /// 遊戲行程還在、這一眼已經穩定送了 8 秒以上、已經超過 2 秒沒有新的幀，而且另一眼還在送 → true。
+  /// age_ms 是 capture_frame_age_ms()、streamed_ms 是 capture_streamed_ms()（-1＝還沒收到過）；
+  /// other_age_ms 是第一張卡那一眼的 capture_frame_age_ms()。兩眼一起停（遊戲中途的載入畫面、遊戲自己暫停送幀）
+  /// 是遊戲的行為，不是第二張卡卡住，不能記成失敗（記了下一場這款遊戲就只用一張卡）。
+  /// 但第二張卡卡死時遊戲常整個等在它的 fence 上、兩眼一起停：兩眼都停超過這麼久就還是當成第二張卡出錯
+  /// （正常的載入畫面停送遠短於此；真的卡這麼久，這一場也已經沒法玩）
+  inline constexpr int64_t kCaptureBothStallMs = 30000;
+  inline bool capture_stalled(bool game_alive, int64_t age_ms, int64_t streamed_ms, int64_t other_age_ms) {
+    const bool other_alive = other_age_ms >= 0 && other_age_ms < kCaptureOtherFreshMs;
+    const int64_t limit = other_alive ? kCaptureStallMs : kCaptureBothStallMs;
+    return game_alive && streamed_ms >= kCaptureWarmupMs && age_ms >= limit;
   }
 
 }  // namespace vr::dualgpu

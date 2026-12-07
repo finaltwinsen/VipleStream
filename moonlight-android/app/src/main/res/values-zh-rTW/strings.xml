@@ -345,6 +345,9 @@
     <string name="vr_pcvr_bad_view">頭盔回報的 VR 視角無法使用。</string>
     <!-- §VR-CODE16（2026-11-26）：OpenXR runtime 不是 SteamVR 時的非阻斷警告。 -->
     <string name="vr_openxr_runtime_other">主機的 OpenXR 執行階段不是 SteamVR，部分 VR 遊戲可能無法啟動。</string>
+    <string name="vr_game_crashed">主機上的 VR 遊戲意外關閉了。</string>
+    <string name="vr_host_action_required">遊戲在等主機上的對話框（例如授權合約）。請在主機桌面上確認後再開一次遊戲。</string>
+    <string name="vr_dual_gpu_failed">主機的第二張顯示卡沒有回應，這一場已結束。下一次開這款遊戲會只用一張顯示卡。</string>
     <string name="check_ports_msg">檢查您的防火牆和通訊埠轉送規則中的通訊埠：</string>
     <string name="early_termination_error">您的主機電腦在開始串流時出了點問題。
 \n

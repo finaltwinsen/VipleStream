@@ -8,7 +8,7 @@
  * - 認：Steam 對它開的遊戲整棵行程都設 `SteamAppId=<appid>`（Wine fork 出來、改了名字的行程也一樣），
  *   所以掃 /proc/<pid>/environ，只看自己 uid 的行程。Steam 本身（steam、steamwebhelper 等）一律排除。
  * - 收：先 SIGTERM 遊戲本體（Wine、Proton 腳本等），啟動外殼（Steam 的 reaper、pressure-vessel、bwrap）等它們的子行程
- *   結束後自己會走；寬限期過了還在的才 SIGKILL。送訊號前用 pidfd 鎖住行程並重新核對 environ 與 uid，
+ *   結束後自己會走；寬限期過了只剩外殼時再 SIGTERM 外殼一次（讓 Steam 照正常流程收尾），還在的才 SIGKILL。送訊號前用 pidfd 鎖住行程並重新核對 environ 與 uid，
  *   不會打到 PID 被重用的別的行程。只結束掃到的那些 PID，不用 pkill／killall／行程群組。
  *
  * /proc 的根目錄是參數，單元測試用假的目錄樹。不依賴 Boost 與 server 的全域狀態。
@@ -61,7 +61,7 @@ namespace platf::linux_vr {
     std::chrono::milliseconds elapsed {0};
   };
 
-  /// 結束這款遊戲的行程：SIGTERM → 等到 grace → 還在的 SIGKILL → 再等 kill_wait。會阻塞呼叫端到結束或逾時
+  /// 結束這款遊戲的行程：SIGTERM → 等到 grace →（只剩外殼時）SIGTERM 外殼、再等 grace → 還在的 SIGKILL → 再等 kill_wait。會阻塞呼叫端到結束或逾時
   terminate_result_t terminate_game(uint32_t appid, std::chrono::milliseconds grace = std::chrono::seconds(5),
     std::chrono::milliseconds kill_wait = std::chrono::seconds(3));
 

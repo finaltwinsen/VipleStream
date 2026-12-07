@@ -1416,6 +1416,13 @@ public class VrStreamActivity extends Activity implements NvConnectionListener, 
                 return "SteamVR on the host has to restart, but a VR game is still running there. Quit the game, then try again.";
             case 22:
                 return "The host is on the sign-in or lock screen. Sign in on the host, then try again.";
+            case 23:
+                return getString(R.string.vr_game_crashed);
+            case 24:
+                // 這個 client 沒有「切到桌面串流」的流程（那是頭盔 client 的 §VR-HOST-ACTION），只說明要在主機上處理
+                return getString(R.string.vr_host_action_required);
+            case 25:
+                return getString(R.string.vr_dual_gpu_failed);
             default:
                 return "The host could not start VR (error " + code + ").";
         }

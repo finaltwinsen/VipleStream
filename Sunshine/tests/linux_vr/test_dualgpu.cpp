@@ -222,12 +222,18 @@ TEST(DualGpuState, DevFault) {
 }
 
 TEST(DualGpuState, CaptureStall) {
-  EXPECT_FALSE(capture_stalled(true, -1, -1));  // 還沒收到過
-  EXPECT_FALSE(capture_stalled(true, 1999, 60000));
-  EXPECT_TRUE(capture_stalled(true, 2000, 60000));
-  EXPECT_TRUE(capture_stalled(true, 2000, 8000));
-  EXPECT_FALSE(capture_stalled(true, 3000, 1000));  // 剛接上的載入畫面停送（12-07 實機的誤判）
-  EXPECT_FALSE(capture_stalled(false, 5000, 60000));  // 遊戲不在＝正常收場，不是第二張卡的錯
+  EXPECT_FALSE(capture_stalled(true, -1, -1, 10));  // 還沒收到過
+  EXPECT_FALSE(capture_stalled(true, 1999, 60000, 10));
+  EXPECT_TRUE(capture_stalled(true, 2000, 60000, 10));
+  EXPECT_TRUE(capture_stalled(true, 2000, 8000, 499));
+  EXPECT_FALSE(capture_stalled(true, 3000, 1000, 10));  // 剛接上的載入畫面停送（12-07 實機的誤判）
+  EXPECT_FALSE(capture_stalled(false, 5000, 60000, 10));  // 遊戲不在＝正常收場，不是第二張卡的錯
+  // 兩眼一起停＝遊戲中途的載入畫面：30 秒內不算
+  EXPECT_FALSE(capture_stalled(true, 5000, 60000, 4990));
+  EXPECT_FALSE(capture_stalled(true, 29999, 60000, 29990));
+  EXPECT_FALSE(capture_stalled(true, 5000, 60000, -1));
+  // 兩眼都停 30 秒＝第二張卡卡死、遊戲整個等在它身上
+  EXPECT_TRUE(capture_stalled(true, 30000, 60000, 29990));
 }
 
 TEST(DualGpu, XidWatchSmoke) {

@@ -159,6 +159,9 @@
     <string name="vr_pcvr_bad_view">The headset reported an unusable VR view.</string>
     <!-- §VR-CODE16（2026-11-26）：OpenXR runtime 不是 SteamVR 時的非阻斷警告。 -->
     <string name="vr_openxr_runtime_other">The OpenXR runtime on the host is not SteamVR. Some VR games may not start.</string>
+    <string name="vr_game_crashed">The VR game on the host closed unexpectedly.</string>
+    <string name="vr_host_action_required">The game is waiting for a dialog on the host (for example a license agreement). Accept it on the host desktop, then start the game again.</string>
+    <string name="vr_dual_gpu_failed">The second graphics card on the host stopped responding, so the session ended. The next session of this game uses one graphics card.</string>
     <string name="applist_refresh_title">App List</string>
     <string name="applist_refresh_msg">Refreshing apps…</string>
     <string name="applist_refresh_error_title">Error</string>

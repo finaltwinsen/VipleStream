@@ -248,12 +248,29 @@ namespace platf::linux_vr {
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
       }
     };
-    for (pid_t pid : first_round_targets(procs)) {
-      if (signal_verified(pid, uid, appid, SIGTERM)) {
-        ++r.termed;
+    std::vector<pid_t> termed_pids;
+    auto term_round = [&]() {
+      size_t sent = 0;
+      for (pid_t pid : first_round_targets(procs)) {
+        if (std::find(termed_pids.begin(), termed_pids.end(), pid) != termed_pids.end()) {
+          continue;
+        }
+        termed_pids.push_back(pid);
+        if (signal_verified(pid, uid, appid, SIGTERM)) {
+          ++r.termed;
+          ++sent;
+        }
       }
-    }
+      return sent;
+    };
+    term_round();
     wait_gone(grace);
+    // 第二輪（12-07 端到端 F7）：遊戲本體走了、只剩啟動外殼（Steam 的 reaper、pressure-vessel…）還在時，
+    // 先給它們 SIGTERM 讓它們照自己的流程收尾（Steam 才不會記成異常結束），還不走才 SIGKILL
+    if (!procs.empty() && term_round() > 0) {
+      BOOST_LOG(info) << "[VIPLE-VR-ORCH] stop: game body gone, asked the launch wrappers to exit: " << describe_procs(procs);
+      wait_gone(grace);
+    }
     if (!procs.empty()) {
       BOOST_LOG(warning) << "[VIPLE-VR-ORCH] stop: still running after SIGTERM (" << grace.count() << " ms): " << describe_procs(procs) << " - SIGKILL";
       for (const auto &p : procs) {
