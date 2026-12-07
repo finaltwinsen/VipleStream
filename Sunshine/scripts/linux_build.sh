@@ -444,9 +444,31 @@ function install_cuda() {
 
   local url="${cuda_prefix}${cuda_version}/local_installers/cuda_${cuda_version}_${cuda_build}_linux${cuda_suffix}.run"
   echo "cuda url: ${url}"
-  wget "$url" --progress=bar:force:noscroll -q --show-progress -O "${build_dir}/cuda.run"
+  # VipleStream：上一次中途失敗留下的安裝檔（約 5 GB）沿用，不重下載；不完整的話 makeself 的校驗會擋下來
+  if [[ ! -s "${build_dir}/cuda.run" ]]; then
+    wget "$url" --progress=bar:force:noscroll -q --show-progress -O "${build_dir}/cuda.run"
+  fi
   chmod a+x "${build_dir}/cuda.run"
-  "${build_dir}/cuda.run" --silent --toolkit --toolkitpath="${build_dir}/cuda" --no-opengl-libs --no-man-page --no-drm "$cuda_override_arg"
+  if ! "${build_dir}/cuda.run" --silent --toolkit --toolkitpath="${build_dir}/cuda" --no-opengl-libs --no-man-page --no-drm $cuda_override_arg; then
+    # VipleStream 2026-12-07：CUDA 12.x 的安裝精靈（cuda-installer）連結 libxml2.so.2，Ubuntu 26.04 的 libxml2 換了 soname
+    # （libxml2.so.16），精靈根本載不起來。toolkit 本身不需要它：改成只解開安裝檔（makeself 的 --noexec），把建置用得到的
+    # 元件（nvcc、crt、cudart、cccl 標頭、nvml 標頭）合併進同一個 toolkit 目錄。
+    echo "CUDA installer failed; extracting the toolkit components instead"
+    rm -rf "${build_dir}/cuda" "${build_dir}/cuda_extract"
+    "${build_dir}/cuda.run" --noexec --target "${build_dir}/cuda_extract" > /dev/null
+    mkdir -p "${build_dir}/cuda"
+    local comp
+    for comp in cuda_nvcc cuda_crt cuda_cudart cuda_cccl cuda_nvml_dev cuda_nvrtc cuda_profiler_api; do
+      if [[ -d "${build_dir}/cuda_extract/builds/${comp}" ]]; then
+        cp -a "${build_dir}/cuda_extract/builds/${comp}/." "${build_dir}/cuda/"
+      fi
+    done
+    rm -rf "${build_dir}/cuda_extract"
+    if [[ ! -x "${build_dir}/cuda/bin/nvcc" ]]; then
+      echo "CUDA toolkit extraction did not produce bin/nvcc"
+      exit 1
+    fi
+  fi
   rm "${build_dir}/cuda.run"
 
   # run cuda patches
