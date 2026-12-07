@@ -7,6 +7,10 @@
  * 不動 moonlight-common-c。複用 NvHTTP 的 OkHttpClient + paired cert。
  *
  * Android scoped-storage 規範下檔案進 `MediaStore.Downloads.EXTERNAL_CONTENT_URI`。
+ *
+ * §XFER-PICK（2026-12-07）：list_dir／upload_from_client（server 列 client 的 Downloads、指定檔名取走）一律拒絕。
+ * 要從這台裝置送檔給 host，server 送 pick_upload，由 Game 開系統的選檔畫面（SAF，ACTION_OPEN_DOCUMENT），
+ * 使用者自己選；選到的 Uri 用 ContentResolver 串流上傳。
  */
 package com.limelight.transfer;
 
@@ -18,7 +22,10 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Environment;
 import android.provider.MediaStore;
+import android.provider.OpenableColumns;
 import android.util.Log;
+
+import com.limelight.R;
 
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -69,6 +76,17 @@ public class FileTransferClient {
     /** UI 回呼介面：給 Game 顯示 toast / 更新 overlay。 */
     public interface Listener {
         void onStatus(String message);
+    }
+
+    /**
+     * §XFER-PICK：由串流的 Activity 實作。可在任何執行緒呼叫，實作要自己轉到 UI 執行緒。
+     * 選好或取消後呼叫 {@link #onFilePicked} 或 {@link #onPickFailed}。
+     */
+    public interface PickRequester {
+        /** 開系統選檔畫面。開不了就呼叫 onPickFailed(token, "unsupported" 或 "no_picker")。 */
+        void requestPick(String token);
+        /** server 或使用者取消了：選檔畫面還開著就關掉（結果會被忽略）。 */
+        void cancelPick(String token);
     }
 
     private final Context appContext;
@@ -135,6 +153,9 @@ public class FileTransferClient {
     /** §REVIEW-1103：進度回報合併，佇列裡最多一筆，只送最新的。 */
     private final AtomicReference<JSONObject> pendingProgress = new AtomicReference<>(null);
     private volatile boolean started = false;
+    /** §XFER-PICK：正在等使用者選檔的 token（null＝沒有）。 */
+    private final AtomicReference<String> pendingPickToken = new AtomicReference<>(null);
+    private volatile PickRequester pickRequester;
 
     public FileTransferClient(Context appContext, java.util.function.Supplier<OkHttpClient> clientSupplier,
                               HttpUrl httpsBase, Listener listener) {
@@ -142,6 +163,11 @@ public class FileTransferClient {
         this.clientSupplier = clientSupplier;
         this.baseHttpsUrl = httpsBase;
         this.listener = listener;
+    }
+
+    /** §XFER-PICK：要在 start() 之前設。沒設的話 pick_upload 一律回報 unsupported。 */
+    public void setPickRequester(PickRequester requester) {
+        this.pickRequester = requester;
     }
 
     /** 啟動 polling，可重入。 */
@@ -168,6 +194,12 @@ public class FileTransferClient {
             call.cancel();
         }
         transferExecutor.shutdownNow();
+        // §XFER-PICK：選檔畫面還開著的話，結果回來時不再處理（server 那筆由串流結束的 abort_all 收掉）
+        String pick = pendingPickToken.getAndSet(null);
+        PickRequester requester = pickRequester;
+        if (pick != null && requester != null) {
+            requester.cancelPick(pick);
+        }
         // 已排隊的 done／failed／canceled 讓它送完（shutdown 不丟棄已排入的工作）
         resultExecutor.shutdown();
     }
@@ -175,7 +207,25 @@ public class FileTransferClient {
     /** Game.java 觸發 cancel（點檔案傳輸浮層）。可在任何執行緒呼叫，不做網路 I/O。 */
     public void cancelCurrent() {
         String token = activeToken.get();
-        if (token == null) return;
+        if (token == null) {
+            // §XFER-PICK：還在選檔：關掉選檔畫面並告訴 server
+            String pick = pendingPickToken.getAndSet(null);
+            if (pick != null) {
+                PickRequester requester = pickRequester;
+                if (requester != null) {
+                    requester.cancelPick(pick);
+                }
+                try {
+                    JSONObject obj = new JSONObject();
+                    obj.put("kind", "canceled");
+                    obj.put("token", pick);
+                    postResult(obj);
+                } catch (JSONException ignored) {}
+                emit("File transfer cancelled");
+                Log.i(TAG, "[VIPLE-XFER] pick canceled by user token=" + pick);
+            }
+            return;
+        }
         cancelToken(token);
     }
 
@@ -377,11 +427,24 @@ public class FileTransferClient {
                 startTransfer(token, () -> handleDownload(token, filename, size));
                 break;
             case "upload_from_client":
-                startTransfer(token, () -> handleUpload(token, filename));
+                // §XFER-PICK：不再依 server 給的檔名從 Downloads 取檔（client 端沒有同意）。要送檔改走 pick_upload
+                Log.w(TAG, "[VIPLE-XFER] upload_from_client rejected (picker_required) token=" + token);
+                postFailed(token, "picker_required");
+                break;
+            case "pick_upload":
+                handlePickUpload(token);
                 break;
             case "cancel":
                 if (token.equals(activeToken.get())) {
                     cancelToken(token);
+                } else if (!token.isEmpty() && pendingPickToken.compareAndSet(token, null)) {
+                    // §XFER-PICK：server 取消了還在選檔的那一筆（server 已經知道，不必回報）
+                    PickRequester requester = pickRequester;
+                    if (requester != null) {
+                        requester.cancelPick(token);
+                    }
+                    emit("File transfer cancelled");
+                    Log.i(TAG, "[VIPLE-XFER] pick canceled by server token=" + token);
                 }
                 break;
             default:
@@ -428,45 +491,68 @@ public class FileTransferClient {
     }
 
     // ── Handler: LIST_DIR ────────────────────────────────────────────────
+    /**
+     * §XFER-PICK：不再把 Downloads 的檔案清單交給 server。回一份空清單（舊 server 的 Receive 網頁會停在空清單，
+     * 不會一直等）；新 server 不會送這個命令。
+     */
     private void handleListDir(String queryId) throws JSONException {
-        JSONArray entries = new JSONArray();
-        ContentResolver cr = appContext.getContentResolver();
-        Uri collection = downloadsCollection();
-        String[] projection = {
-                MediaStore.Downloads.DISPLAY_NAME,
-                MediaStore.Downloads.SIZE,
-                MediaStore.Downloads.DATE_MODIFIED
-        };
-        String selection = null;
-        String[] selArgs = null;
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
-            // §REVIEW-1103：RELATIVE_PATH 欄位 API 29 才有，舊版改用 DATA 路徑篩 Download 資料夾
-            selection = MediaStore.MediaColumns.DATA + " LIKE ?";
-            selArgs = new String[]{"%/" + Environment.DIRECTORY_DOWNLOADS + "/%"};
-        }
-        try (Cursor cur = cr.query(collection, projection, selection, selArgs,
-                MediaStore.Downloads.DISPLAY_NAME + " ASC")) {
-            if (cur != null) {
-                int idxName = cur.getColumnIndexOrThrow(MediaStore.Downloads.DISPLAY_NAME);
-                int idxSize = cur.getColumnIndexOrThrow(MediaStore.Downloads.SIZE);
-                int idxMtime = cur.getColumnIndex(MediaStore.Downloads.DATE_MODIFIED);
-                while (cur.moveToNext()) {
-                    JSONObject e = new JSONObject();
-                    e.put("name", cur.getString(idxName));
-                    e.put("size", cur.getLong(idxSize));
-                    e.put("mtime", idxMtime >= 0 ? cur.getLong(idxMtime) * 1000L : 0L);
-                    entries.put(e);
-                }
-            }
-        } catch (Exception e) {
-            Log.w(TAG, "[VIPLE-XFER] list_dir query failed: " + e.getMessage());
-        }
+        Log.w(TAG, "[VIPLE-XFER] list_dir rejected (picker_required) query_id=" + queryId);
         JSONObject out = new JSONObject();
         out.put("kind", "listing");
         out.put("query_id", queryId);
-        out.put("entries", entries);
+        out.put("entries", new JSONArray());
+        out.put("error", "picker_required");
         postResult(out);
-        Log.i(TAG, "[VIPLE-XFER] sent listing entries=" + entries.length());
+    }
+
+    // ── Handler: PICK_UPLOAD（§XFER-PICK）────────────────────────────────
+    private void handlePickUpload(String token) throws JSONException {
+        if (token.isEmpty()) {
+            return;
+        }
+        if (activeToken.get() != null || !pendingPickToken.compareAndSet(null, token)) {
+            Log.w(TAG, "[VIPLE-XFER] pick_upload requested but a transfer or picker is in progress");
+            postFailed(token, "busy");
+            return;
+        }
+        PickRequester requester = pickRequester;
+        if (requester == null) {
+            pendingPickToken.compareAndSet(token, null);
+            postFailed(token, "unsupported");
+            return;
+        }
+        // 告訴 server 選檔畫面要開了：server 把等待上限從 30 秒放寬
+        JSONObject ack = new JSONObject();
+        ack.put("kind", "picking");
+        ack.put("token", token);
+        postResult(ack);
+        emit(appContext.getString(R.string.xfer_pick_prompt));
+        Log.i(TAG, "[VIPLE-XFER] pick_upload: asking the activity to open the document picker token=" + token);
+        requester.requestPick(token);
+    }
+
+    /** §XFER-PICK：Game 拿到使用者選的檔案（任何執行緒）。token 對不上（已取消）就忽略。 */
+    public void onFilePicked(String token, Uri uri) {
+        if (token == null || uri == null || !pendingPickToken.compareAndSet(token, null)) {
+            Log.i(TAG, "[VIPLE-XFER] pick result ignored token=" + token);
+            return;
+        }
+        Log.i(TAG, "[VIPLE-XFER] pick_upload: user chose a document token=" + token);
+        startTransfer(token, () -> handlePickedUpload(token, uri));
+    }
+
+    /** §XFER-PICK：選檔取消或開不了（error：cancelled／unsupported／no_picker）。 */
+    public void onPickFailed(String token, String error) {
+        if (token == null || !pendingPickToken.compareAndSet(token, null)) {
+            return;
+        }
+        Log.i(TAG, "[VIPLE-XFER] pick_upload ended without a file token=" + token + " error=" + error);
+        postFailed(token, error);
+        if ("cancelled".equals(error)) {
+            emit("File transfer cancelled");
+        } else {
+            emit(appContext.getString(R.string.xfer_pick_unavailable));
+        }
     }
 
     // ── Handler: DOWNLOAD_TO_CLIENT（在傳輸執行緒上跑）────────────────────
@@ -600,39 +686,39 @@ public class FileTransferClient {
                 + " canceled=" + canceled + " bytes=" + total);
     }
 
-    // ── Handler: UPLOAD_FROM_CLIENT（在傳輸執行緒上跑）────────────────────
-    private void handleUpload(String token, String filename) throws Exception {
-        String safeName = sanitizeFilename(filename);
+    // ── Handler: 使用者選的檔案上傳（§XFER-PICK，在傳輸執行緒上跑）─────────
+    private void handlePickedUpload(String token, Uri srcUri) throws Exception {
+        ContentResolver cr = appContext.getContentResolver();
+        String displayName = null;
+        long size = -1;
+        try (Cursor c = cr.query(srcUri, new String[]{OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE},
+                null, null, null)) {
+            if (c != null && c.moveToFirst()) {
+                int idxName = c.getColumnIndex(OpenableColumns.DISPLAY_NAME);
+                int idxSize = c.getColumnIndex(OpenableColumns.SIZE);
+                if (idxName >= 0 && !c.isNull(idxName)) displayName = c.getString(idxName);
+                if (idxSize >= 0 && !c.isNull(idxSize)) size = c.getLong(idxSize);
+            }
+        }
+        String safeName = uploadName(displayName);
         if (safeName == null) {
+            Log.w(TAG, "[VIPLE-XFER] pick upload: unusable display name " + displayName);
+            emit("Send failed: " + displayName);
             postFailed(token, "bad_filename");
             return;
         }
-
-        // 查 MediaStore 找到對應 Uri
-        ContentResolver cr = appContext.getContentResolver();
-        Uri found = findDownloadByName(cr, safeName);
-        if (found == null) {
-            Log.w(TAG, "[VIPLE-XFER] upload: file not found in Downloads: " + safeName);
-            postFailed(token, "file_missing");
-            return;
-        }
-        long size = 0;
-        try (Cursor c = cr.query(found, new String[]{MediaStore.Downloads.SIZE}, null, null, null)) {
-            if (c != null && c.moveToFirst()) size = c.getLong(0);
-        }
-
         emit("Sending file: " + safeName + " (0%)");
 
-        // Stream upload — OkHttp RequestBody 用 writeTo() 逐塊讀寫，不 buffer 整檔
+        // Stream upload — OkHttp RequestBody 用 writeTo() 逐塊讀寫，不 buffer 整檔。
+        // 大小不明（提供者沒給 SIZE）時送 size=0、不帶 Content-Length：server 改用剩餘磁碟空間當上限
         final long fileSize = size;
         final String fname = safeName;
-        final Uri srcUri = found;
         RequestBody body = new RequestBody() {
             @Override public MediaType contentType() {
                 return MediaType.parse("application/octet-stream");
             }
             @Override public long contentLength() {
-                return fileSize > 0 ? fileSize : -1;
+                return fileSize >= 0 ? fileSize : -1;
             }
             @Override public void writeTo(BufferedSink sink) throws IOException {
                 long written = 0;
@@ -666,7 +752,11 @@ public class FileTransferClient {
 
         Request req = new Request.Builder()
                 .url(baseHttpsUrl.newBuilder().addPathSegments("transfer/blob")
-                        .addQueryParameter("token", token).build())
+                        .addQueryParameter("token", token)
+                        // §XFER-PICK：server 依這兩個決定 host 端的落地檔名與檢查長度
+                        .addQueryParameter("filename", safeName)
+                        .addQueryParameter("size", Long.toString(Math.max(fileSize, 0)))
+                        .build())
                 .post(body)
                 .build();
         OkHttpClient usedClient = clientForNewCall();
@@ -676,7 +766,9 @@ public class FileTransferClient {
             call.cancel();
         }
         boolean ok = false;
+        boolean responded = false;
         try (Response resp = call.execute()) {
+            responded = true;
             ok = resp.isSuccessful();
         } catch (Exception e) {
             if (!isCanceled(token)) {
@@ -691,34 +783,19 @@ public class FileTransferClient {
             emit("Sent: " + safeName);
         } else {
             emit("Send failed: " + safeName);
-            postFailed(token, "upload_failed");
+            // server 有回應的話已自己 finalize；沒回應（連線失敗）才由這邊回報
+            if (!responded) {
+                postFailed(token, "upload_failed");
+            }
         }
-        Log.i(TAG, "[VIPLE-XFER] upload finished token=" + token + " ok=" + ok + " canceled=" + canceled);
+        Log.i(TAG, "[VIPLE-XFER] upload finished token=" + token + " ok=" + ok + " canceled=" + canceled
+                + " size=" + fileSize);
     }
 
     private static Uri downloadsCollection() {
         return (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q)
                 ? MediaStore.Downloads.EXTERNAL_CONTENT_URI
                 : MediaStore.Files.getContentUri("external");
-    }
-
-    private Uri findDownloadByName(ContentResolver cr, String name) {
-        Uri collection = downloadsCollection();
-        String sel = MediaStore.Downloads.DISPLAY_NAME + "=?";
-        String[] args = new String[]{name};
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
-            // §REVIEW-1103：舊版 Files collection 涵蓋整個外部儲存，限定在 Download 資料夾（跟 listing 一致）
-            sel += " AND " + MediaStore.MediaColumns.DATA + " LIKE ?";
-            args = new String[]{name, "%/" + Environment.DIRECTORY_DOWNLOADS + "/%"};
-        }
-        try (Cursor c = cr.query(collection, new String[]{MediaStore.Downloads._ID},
-                sel, args, null)) {
-            if (c != null && c.moveToFirst()) {
-                long id = c.getLong(0);
-                return Uri.withAppendedPath(collection, String.valueOf(id));
-            }
-        }
-        return null;
     }
 
     // ── Utilities ─────────────────────────────────────────────────────────
@@ -800,6 +877,29 @@ public class FileTransferClient {
 
     private void emit(String msg) {
         if (listener != null) listener.onStatus(msg);
+    }
+
+    /**
+     * §XFER-PICK：選到的檔案的顯示名稱轉成 server 收得下的單一檔名：server 不接受的字元換成底線
+     * （/ \ : * ? " < > | 與控制字元在部分提供者的名稱裡是合法的）。空的回 null。
+     */
+    private static String uploadName(String raw) {
+        if (raw == null) return null;
+        String forbidden = "/\\:*?\"<>|";
+        StringBuilder sb = new StringBuilder(raw.length());
+        for (int i = 0; i < raw.length(); ++i) {
+            char ch = raw.charAt(i);
+            sb.append(ch < 0x20 || forbidden.indexOf(ch) >= 0 ? '_' : ch);
+        }
+        String name = sb.toString().trim();
+        if (name.isEmpty() || name.equals(".") || name.equals("..")) return null;
+        if (name.length() > 200) {
+            // server 上限 255 位元組（UTF-8）；保留副檔名、截短主檔名
+            int dot = name.lastIndexOf('.');
+            String ext = (dot > 0 && name.length() - dot <= 16) ? name.substring(dot) : "";
+            name = name.substring(0, 200 - ext.length()) + ext;
+        }
+        return name;
     }
 
     private static String sanitizeFilename(String raw) {

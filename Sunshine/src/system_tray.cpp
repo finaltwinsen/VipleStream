@@ -87,11 +87,11 @@ namespace system_tray {
   //   3. file_transfer::manager::queue_send_to_client → 命令塞入 client queue
   //   4. Client 下次 poll 拿到命令、回頭 GET /transfer/blob?token=… 拉檔
   //
-  // 「Receive from client」流程：
-  //   1. 確認 active stream
-  //   2. 把 list_dir 命令塞給 client → client 回 listing → manager 緩存
-  //   3. 開瀏覽器 http://localhost:<port>/transfer 給使用者挑檔（web UI）
-  //   4. Web UI 點 Pull → confighttp 接到後再 queue upload_from_client 命令
+  // 「Receive from client」流程（§XFER-PICK，2026-12-07 起；同 Chrome 遠端桌面「哪一邊出檔案就在哪一邊選」）：
+  //   1. 確認 active stream + manager 沒 busy
+  //   2. 排 pick_upload 命令；client 下次 poll 拿到後在 client 裝置上跳選檔視窗
+  //   3. 使用者選好 → client POST /transfer/blob?token=…&filename=…&size=…，落在 host 的 Downloads
+  //   原本的「host 網頁瀏覽 client 目錄、挑檔拉回來」（list_dir／upload_from_client）已拿掉：client 端沒有同意也沒有範圍限制
   /**
    * VipleStream §N — forward declared 給 tray xfer callbacks 用。實作在
    * `tray` 變數宣告之後（line ~212）才合法 reference `tray`。
@@ -141,13 +141,15 @@ namespace system_tray {
       show_tray_balloon_owned("File transfer", "Another transfer in progress. Wait for it to finish.");
       return;
     }
-    // 1. 先排 list_dir：client 下次 poll 會把 Downloads listing 回到 /transfer/result
-    file_transfer::manager::instance().queue_list_dir(owner);
-    // 2. 開瀏覽器到 confighttp 內部 /transfer 頁，使用者挑檔後 confighttp 排
-    //    upload_from_client 命令
-    BOOST_LOG(info) << "[VIPLE-XFER] tray Receive: opening transfer picker UI for owner="
-                    << owner;
-    launch_ui("/transfer"s);
+    // §XFER-PICK：請 client 在自己那邊選檔，不再開網頁、不再瀏覽 client 的目錄
+    auto token = file_transfer::manager::instance().queue_pick_upload(owner);
+    if (token.empty()) {
+      BOOST_LOG(warning) << "[VIPLE-XFER] tray Receive: queue pick_upload failed owner=" << owner;
+      return;
+    }
+    BOOST_LOG(info) << "[VIPLE-XFER] tray Receive: queued pick_upload token=" << token.substr(0, 8)
+                    << "... owner=" << owner;
+    show_tray_balloon_owned("File transfer", "Choose the file to send on the client device.");
   }
 
   // VipleStream §SELF-UPDATE — 常駐圖示「Check for updates...」（兩段式）──────────

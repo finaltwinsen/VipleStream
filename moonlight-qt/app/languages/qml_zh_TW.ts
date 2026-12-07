@@ -966,6 +966,31 @@ If it stalls longer, check the host — Steam Guard 2FA may be prompting.</sourc
         <source>Send failed: %1 (%2)</source>
         <translation>傳送失敗：%1（%2）</translation>
     </message>
+    <message>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="0"/>
+        <source>Choose a file on this device to send to the host…</source>
+        <translation>請在這台裝置上選擇要傳給主機的檔案…</translation>
+    </message>
+    <message>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="0"/>
+        <source>VipleStream — Choose a file to send to the host</source>
+        <translation>VipleStream — 選擇要傳給主機的檔案</translation>
+    </message>
+    <message>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="0"/>
+        <source>Choosing a file to send isn&apos;t available in VR</source>
+        <translation>VR 模式下無法選擇要傳送的檔案</translation>
+    </message>
+    <message>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="0"/>
+        <source>No file picker available on this device (install zenity or kdialog)</source>
+        <translation>這台裝置沒有可用的選檔視窗（請安裝 zenity 或 kdialog）</translation>
+    </message>
+    <message>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="0"/>
+        <source>File picker failed (%1)</source>
+        <translation>選檔視窗發生錯誤（%1）</translation>
+    </message>
 </context>
 <context>
     <name>GamepadMapper</name>

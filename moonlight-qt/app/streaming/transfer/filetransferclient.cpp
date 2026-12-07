@@ -19,6 +19,21 @@
 #include <QStandardPaths>
 #include <QStringList>
 #include <QUuid>
+#include <QProcessEnvironment>
+
+#include <chrono>
+#include <condition_variable>
+#include <mutex>
+#include <thread>
+
+#ifdef Q_OS_WIN
+// §XFER-PICK：IFileOpenDialog。用 __uuidof(FileOpenDialog)，不必多連 uuid.lib（ole32／shell32 已在 app.pro）
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <shobjidl.h>
+#endif
 
 // §PERF-1113-R2（A12）：預設等級設成 Info。沒有指定時 Qt 的分類連 debug 都開著，下面「poll firing」那行
 // 每次輪詢都寫進 log 檔（頭盔上每小時約 160 KB）。要看時用 QT_LOGGING_RULES="viple.xfer.debug=true" 打開。
@@ -28,7 +43,21 @@ namespace {
 constexpr int k_PollTimeoutMs = 15000;       // 從 5s 提高 — 連線握手 + 偶發網路延遲不算錯
 constexpr int k_TransferTimeoutMs = 0;       // 無 timeout — 大檔可能很久
 constexpr qint64 k_ChunkBytes = 64 * 1024;
+constexpr int k_PickerAbortWaitMs = 2000;    // §XFER-PICK：拆視窗前等選檔視窗關掉的上限
 }
+
+/**
+ * §XFER-PICK：Windows 選檔執行緒與 worker 共用。target 只在持 mu 時使用：worker 停止時（onWorkerStopping，
+ * 物件還活著）在鎖內清成 nullptr，選檔執行緒在鎖內才 invokeMethod，所以不會碰到已刪掉的物件。
+ */
+struct FileTransferClient::PickState {
+    std::mutex mu;
+    std::condition_variable cv;
+    FileTransferClient *target = nullptr;
+    unsigned long threadId = 0;   ///< 選檔執行緒（Windows DWORD）；0＝還沒開始
+    bool abort = false;
+    bool finished = false;
+};
 
 FileTransferClient::FileTransferClient(const QString &hostAddress,
                                        quint16 httpsPort,
@@ -65,7 +94,15 @@ void FileTransferClient::onWorkerStarted()
 void FileTransferClient::onWorkerStopping()
 {
     qCInfo(lcXfer) << "[VIPLE-XFER] worker thread stopping, cleaning up";
-    killZipProcess();  // §REVIEW-1103：壓縮中結束串流不必等壓完
+    // §XFER-PICK：串流結束時還在選檔：關掉選檔視窗／行程，結果不再回來（server 那筆由 abort_all 收掉）
+    if (!m_PickToken.isEmpty()) {
+        abortPick(false);
+    }
+    if (m_PickState) {
+        std::lock_guard<std::mutex> lk(m_PickState->mu);
+        m_PickState->target = nullptr;
+    }
+    setPickState(nullptr);
     if (m_PollTimer) {
         m_PollTimer->stop();
         m_PollTimer->deleteLater();
@@ -100,11 +137,6 @@ void FileTransferClient::onWorkerStopping()
         if (m_ActiveDirection == QStringLiteral("in")) {
             QFile::remove(path);
         }
-    }
-    // §REVIEW-1103：取消／串流中斷的資料夾上傳原本會把暫存 zip 留在 %TEMP%（大小＝整個資料夾）
-    if (!m_ActiveTempZip.isEmpty()) {
-        QFile::remove(m_ActiveTempZip);
-        m_ActiveTempZip.clear();
     }
     m_ActiveToken.clear();
     if (m_Nam) {
@@ -197,6 +229,11 @@ void FileTransferClient::cancelCurrent()
         QMetaObject::invokeMethod(this, "cancelCurrent", Qt::QueuedConnection);
         return;
     }
+    if (m_ActiveToken.isEmpty() && !m_PickToken.isEmpty()) {
+        // §XFER-PICK：還在選檔：關掉選檔視窗並告訴 server
+        abortPick(true);
+        return;
+    }
     if (m_ActiveToken.isEmpty()) {
         emit statusChanged(tr("File transfer: nothing to cancel"));
         return;
@@ -205,7 +242,6 @@ void FileTransferClient::cancelCurrent()
     const QString token = m_ActiveToken;
     const bool isDownload = (m_ActiveDirection == QStringLiteral("in"));
     qCInfo(lcXfer) << "[VIPLE-XFER] cancel requested token=" << token;
-    killZipProcess();  // §REVIEW-1103：資料夾還在壓縮時取消
     if (m_ActiveTransferReply) {
         auto *p = m_ActiveTransferReply.data();
         m_ActiveTransferReply.clear();
@@ -227,11 +263,6 @@ void FileTransferClient::cancelCurrent()
         if (isDownload) {
             QFile::remove(tmpPath);
         }
-    }
-    // §REVIEW-1103：原本取消資料夾上傳時暫存 zip 沒人刪（finished lambda 看到 reply 已清掉就 return）
-    if (!m_ActiveTempZip.isEmpty()) {
-        QFile::remove(m_ActiveTempZip);
-        m_ActiveTempZip.clear();
     }
     m_ActiveTotalBytes = 0;
     m_ActiveBytesDone = 0;
@@ -318,12 +349,11 @@ void FileTransferClient::onPollFinished()
     cmd.token = obj.value("token").toString();
     cmd.filename = obj.value("filename").toString();
     cmd.size = static_cast<quint64>(obj.value("size").toDouble());
-    cmd.path = obj.value("path").toString();
-    cmd.isDirectory = obj.value("is_directory").toBool();
     QString typeStr = obj.value("type").toString();
     if (typeStr == "list_dir") cmd.type = CommandType::ListDir;
     else if (typeStr == "download_to_client") cmd.type = CommandType::DownloadToClient;
     else if (typeStr == "upload_from_client") cmd.type = CommandType::UploadFromClient;
+    else if (typeStr == "pick_upload") cmd.type = CommandType::PickUpload;  // §XFER-PICK
     else if (typeStr == "cancel") cmd.type = CommandType::Cancel;
     else cmd.type = CommandType::Unknown;
 
@@ -346,9 +376,16 @@ void FileTransferClient::dispatch(const PendingCommand &cmd)
     case CommandType::UploadFromClient:
         handleUploadFromClient(cmd);
         break;
+    case CommandType::PickUpload:
+        handlePickUpload(cmd);
+        break;
     case CommandType::Cancel:
         if (!m_ActiveToken.isEmpty() && m_ActiveToken == cmd.token) {
             cancelCurrent();
+        }
+        else if (!m_PickToken.isEmpty() && m_PickToken == cmd.token) {
+            // §XFER-PICK：server（tray／串流結束）取消了還在選檔的那一筆，server 已經知道，不必再回報
+            abortPick(false);
         }
         break;
     default:
@@ -359,32 +396,16 @@ void FileTransferClient::dispatch(const PendingCommand &cmd)
 
 void FileTransferClient::handleListDir(const PendingCommand &cmd)
 {
-    // 空字串 → 預設 Downloads；否則用 client 端絕對路徑（信任 web UI 使用者）
-    QString dir = cmd.path.isEmpty() ? downloadsDir() : cmd.path;
-    QJsonArray entries;
-    QDir d(dir);
-    QString resolvedPath = d.absolutePath();
-    if (d.exists()) {
-        QFileInfoList list = d.entryInfoList(QDir::Files | QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name);
-        for (const QFileInfo &fi : list) {
-            QJsonObject e;
-            e["name"] = fi.fileName();
-            e["is_directory"] = fi.isDir();
-            e["size"] = fi.isDir() ? 0.0 : static_cast<double>(fi.size());
-            e["mtime"] = fi.lastModified().toMSecsSinceEpoch();
-            entries.append(e);
-        }
-    } else {
-        qCWarning(lcXfer) << "[VIPLE-XFER] list_dir path does not exist:" << dir;
-    }
+    // §XFER-PICK：不再把 client 的目錄內容交給 server（舊 server 的 Receive 網頁會用 server 指定的任意路徑來列）。
+    // 回一份空清單：舊 server 的網頁顯示空的就停在那裡，不會一直等；新 server 不會送這個命令
+    qCWarning(lcXfer) << "[VIPLE-XFER] list_dir rejected (picker_required) query_id=" << cmd.token;
     QJsonObject obj;
     obj["kind"] = QStringLiteral("listing");
     obj["query_id"] = cmd.token;
-    obj["path"] = resolvedPath;
-    obj["entries"] = entries;
+    obj["path"] = QString();
+    obj["entries"] = QJsonArray();
+    obj["error"] = QStringLiteral("picker_required");
     postResult(QJsonDocument(obj).toJson(QJsonDocument::Compact));
-    qCInfo(lcXfer) << "[VIPLE-XFER] sent listing path=" << resolvedPath
-                   << "entries=" << entries.size();
 }
 
 void FileTransferClient::handleDownloadToClient(const PendingCommand &cmd)
@@ -532,128 +553,16 @@ void FileTransferClient::postFailed(const QString &token, const QString &error)
     postResult(QJsonDocument(obj).toJson(QJsonDocument::Compact));
 }
 
-void FileTransferClient::killZipProcess()
-{
-    if (!m_ZipProc) {
-        return;
-    }
-    QProcess *z = m_ZipProc;
-    m_ZipProc = nullptr;
-    z->disconnect(this);
-    z->kill();
-    z->waitForFinished(2000);
-    delete z;
-}
-
 void FileTransferClient::handleUploadFromClient(const PendingCommand &cmd)
 {
-    if (!m_ActiveToken.isEmpty()) {
-        qCWarning(lcXfer) << "[VIPLE-XFER] upload requested but transfer in progress";
-        // §REVIEW-1103：傳輸中也會 poll（為了收 cancel），撞到的命令回報失敗，server 不必等到逾時
-        postFailed(cmd.token, QStringLiteral("busy"));
-        return;
-    }
-    QString safeName = sanitizeFilename(cmd.filename);
-    if (safeName.isEmpty()) {
-        qCWarning(lcXfer) << "[VIPLE-XFER] upload: rejected filename" << cmd.filename;
-        // 回報失敗，server 不必等到逾時（opt B049）
-        postFailed(cmd.token, QStringLiteral("invalid_filename"));
-        return;
-    }
-    QString baseDir = cmd.path.isEmpty() ? downloadsDir() : cmd.path;
-    QString src = QDir(baseDir).filePath(safeName);
-    QFileInfo srcInfo(src);
-    if (!srcInfo.exists()) {
-        qCWarning(lcXfer) << "[VIPLE-XFER] upload: missing src" << src;
-        postFailed(cmd.token, QStringLiteral("src_missing"));
-        return;
-    }
-
-    if (!(cmd.isDirectory || srcInfo.isDir())) {
-        startUpload(cmd.token, src, safeName, QString(), false);
-        return;
-    }
-
-    // 資料夾 → 先 zip 到 temp，然後上傳 zip。完成後刪除 temp。
-    // §REVIEW-1103：原本 waitForFinished(-1) 把 worker 整段卡住：壓縮期間取消熱鍵、Web UI 取消都排在佇列裡
-    // 不會執行，這時結束串流 stop() 還要等壓完。改成非同步：壓縮期間就把 token 記成進行中，
-    // cancelCurrent／onWorkerStopping 會砍掉壓縮行程並刪暫存檔。
-    QString tempZip = QDir(QStandardPaths::writableLocation(QStandardPaths::TempLocation))
-                          .filePath("VipleXfer-" + QUuid::createUuid().toString(QUuid::WithoutBraces) + ".zip");
-    emit statusChanged(tr("Zipping folder: %1…").arg(safeName));
-    qCInfo(lcXfer) << "[VIPLE-XFER] zipping folder src=" << src << "to" << tempZip;
-
-    m_ActiveToken = cmd.token;
-    m_ActiveDirection = QStringLiteral("out");
-    m_ActiveTempZip = tempZip;
-    m_ActiveTotalBytes = 0;
-    m_ActiveBytesDone = 0;
-    m_LastProgressBucket = -1;
-
-    m_ZipProc = new QProcess();
-#ifdef Q_OS_WIN
-    // PowerShell Compress-Archive — 通用、不依賴外部安裝
-    QStringList args;
-    args << "-NoLogo" << "-NonInteractive" << "-Command"
-         << QString("Compress-Archive -LiteralPath '%1' -DestinationPath '%2' -Force")
-                .arg(QString(src).replace("'", "''"), QString(tempZip).replace("'", "''"));
-    const QString program = QStringLiteral("powershell.exe");
-#else
-    // Linux：用 zip 命令（zip -r OUT IN）
-    // §REVIEW-1103：資料夾名以 '-' 開頭會被 zip 當成選項，加 "./" 前綴
-    QStringList args;
-    args << "-r" << tempZip << (QStringLiteral("./") + safeName);
-    m_ZipProc->setWorkingDirectory(baseDir);
-    const QString program = QStringLiteral("zip");
-#endif
-
-    const QString token = cmd.token;
-    const bool isDirectory = cmd.isDirectory;
-    connect(m_ZipProc, &QProcess::errorOccurred, this, [this, token](QProcess::ProcessError err) {
-        if (err != QProcess::FailedToStart || !m_ZipProc || m_ActiveToken != token) {
-            return;  // 其他錯誤會接著發 finished，在那裡處理
-        }
-        qCWarning(lcXfer) << "[VIPLE-XFER] zip process failed to start";
-        // 在它自己的訊號裡，不可直接 delete
-        QProcess *z = m_ZipProc;
-        m_ZipProc = nullptr;
-        z->disconnect(this);
-        z->deleteLater();
-        QFile::remove(m_ActiveTempZip);
-        m_ActiveTempZip.clear();
-        m_ActiveToken.clear();
-        postFailed(token, QStringLiteral("zip_start_failed"));
-    });
-    connect(m_ZipProc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
-            [this, token, safeName, isDirectory](int exitCode, QProcess::ExitStatus status) {
-                if (!m_ZipProc || m_ActiveToken != token) {
-                    return;  // 已取消（cancelCurrent 先把 m_ZipProc 清掉、斷開連線）
-                }
-                QProcess *z = m_ZipProc;
-                m_ZipProc = nullptr;
-                const QByteArray stderrText = z->readAllStandardError();
-                z->deleteLater();
-                const QString zipPath = m_ActiveTempZip;
-                if (status != QProcess::NormalExit || exitCode != 0) {
-                    qCWarning(lcXfer) << "[VIPLE-XFER] zip failed exitCode=" << exitCode
-                                      << "stderr=" << stderrText;
-                    QFile::remove(zipPath);
-                    m_ActiveTempZip.clear();
-                    m_ActiveToken.clear();
-                    postFailed(token, QStringLiteral("zip_failed"));
-                    return;
-                }
-                qCInfo(lcXfer) << "[VIPLE-XFER] zip done, size=" << QFileInfo(zipPath).size();
-                // startUpload 會重新檢查 m_ActiveToken，先清掉
-                m_ActiveToken.clear();
-                startUpload(token, zipPath, safeName, zipPath, isDirectory);
-            });
-    m_ZipProc->start(program, args);
+    // §XFER-PICK：不再讀 server 指定的 client 端路徑（原本可以取走 client 上任意檔案、client 端沒有同意）。
+    // 要從 client 拿檔案，server 要送 pick_upload，由使用者在這台裝置上自己選
+    qCWarning(lcXfer) << "[VIPLE-XFER] upload_from_client rejected (picker_required) token=" << cmd.token;
+    postFailed(cmd.token, QStringLiteral("picker_required"));
 }
 
 void FileTransferClient::startUpload(const QString &token, const QString &uploadPath,
-                                     const QString &displayName, const QString &tempZip,
-                                     bool isDirectory)
+                                     const QString &displayName)
 {
     QFileInfo uploadInfo(uploadPath);
     m_ActiveFile = new QFile(uploadPath);
@@ -661,21 +570,23 @@ void FileTransferClient::startUpload(const QString &token, const QString &upload
         qCWarning(lcXfer) << "[VIPLE-XFER] upload: open read failed" << uploadPath;
         delete m_ActiveFile;
         m_ActiveFile = nullptr;
-        if (!tempZip.isEmpty()) QFile::remove(tempZip);
-        m_ActiveTempZip.clear();
+        emit statusChanged(tr("Send failed: %1 (%2)").arg(displayName, QStringLiteral("open_read_failed")));
         // 回報失敗，server 不必等到逾時（opt B049）
         postFailed(token, QStringLiteral("open_read_failed"));
         return;
     }
     m_ActiveToken = token;
     m_ActiveDirection = QStringLiteral("out");
-    m_ActiveTempZip = tempZip;
     m_ActiveTotalBytes = static_cast<quint64>(uploadInfo.size());
     m_ActiveBytesDone = 0;
     m_LastProgressBucket = -1;
 
-    QUrl url = buildUrl(QStringLiteral("/transfer/blob"),
-                        QStringLiteral("token=") + token);
+    // §XFER-PICK：server 依 filename 決定 host 端的落地檔名（只取檔名、落在 host 的 Downloads）、size 用來檢查長度。
+    // 用 toPercentEncoding 而不是 QUrlQuery：QUrlQuery 不編 '+'，server 解碼時會把它當成空白
+    const QString query = QStringLiteral("token=") + token +
+                          QStringLiteral("&filename=") + QString::fromLatin1(QUrl::toPercentEncoding(displayName)) +
+                          QStringLiteral("&size=") + QString::number(uploadInfo.size());
+    QUrl url = buildUrl(QStringLiteral("/transfer/blob"), query);
     QNetworkRequest req = buildRequest(url);
     req.setHeader(QNetworkRequest::ContentTypeHeader, "application/octet-stream");
     req.setHeader(QNetworkRequest::ContentLengthHeader, uploadInfo.size());
@@ -685,8 +596,7 @@ void FileTransferClient::startUpload(const QString &token, const QString &upload
 
     emit statusChanged(tr("Sending: %1 (0%)").arg(displayName));
     qCInfo(lcXfer) << "[VIPLE-XFER] upload started token=" << token
-                   << "uploadPath=" << uploadPath << "size=" << uploadInfo.size()
-                   << "isDir=" << isDirectory;
+                   << "name=" << displayName << "size=" << uploadInfo.size();
 
     QPointer<FileTransferClient> self(this);
     QString filenameCopy = displayName;
@@ -716,15 +626,14 @@ void FileTransferClient::startUpload(const QString &token, const QString &upload
             delete self->m_ActiveFile;
             self->m_ActiveFile = nullptr;
         }
-        // 清掉 zip temp（如果有的話）
-        if (!self->m_ActiveTempZip.isEmpty()) {
-            QFile::remove(self->m_ActiveTempZip);
-            self->m_ActiveTempZip.clear();
-        }
         if (ok) {
             emit self->statusChanged(tr("Sent: %1").arg(filenameCopy));
         } else {
             emit self->statusChanged(tr("Send failed: %1 (%2)").arg(filenameCopy, r->errorString()));
+            // §XFER-PICK：server 根本沒回應（連線失敗）時它不知道結果，回報失敗；有 HTTP 狀態碼的 server 已自己 finalize
+            if (r->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt() == 0 && !self->m_ActiveToken.isEmpty()) {
+                self->postFailed(self->m_ActiveToken, QStringLiteral("upload_failed"));
+            }
         }
         qCInfo(lcXfer) << "[VIPLE-XFER] upload finished token=" << self->m_ActiveToken
                        << "ok=" << ok;
@@ -737,6 +646,430 @@ void FileTransferClient::startUpload(const QString &token, const QString &upload
         if (self->m_Nam) self->m_Nam->clearAccessCache();
     });
 }
+
+// ── §XFER-PICK：client 端選檔（2026-12-07）──────────────────────────────────
+//
+// 流程：server 排 pick_upload → handlePickUpload（worker）回報 kind=picking、呼叫 hook(Open)
+//   → session 在主執行緒放開滑鼠擷取、判斷能不能跳視窗（VR 不行）→ beginPick()（轉回 worker）
+//   → startPickerOnWorker：Windows 開一條 STA 執行緒跑 IFileOpenDialog；Linux 在 worker 上非同步跑 zenity／kdialog
+//   → onPickResult（worker）：hook(Close) 讓 session 恢復擷取；選到檔就 startUpload，取消／失敗回報 kind=failed
+// 選檔期間 worker 的事件迴圈不會被卡住：poll 照常跑，收得到 server 的 cancel。
+
+void FileTransferClient::handlePickUpload(const PendingCommand &cmd)
+{
+    if (cmd.token.isEmpty()) {
+        return;
+    }
+    if (!m_ActiveToken.isEmpty() || !m_PickToken.isEmpty()) {
+        qCWarning(lcXfer) << "[VIPLE-XFER] pick_upload requested but a transfer or picker is in progress";
+        postFailed(cmd.token, QStringLiteral("busy"));
+        return;
+    }
+    m_PickToken = cmd.token;
+    qCInfo(lcXfer) << "[VIPLE-XFER] pick_upload received token=" << cmd.token;
+
+    // 告訴 server 選檔視窗要開了：server 把等待上限從 30 秒放寬（使用者要時間選檔）
+    QJsonObject ack;
+    ack["kind"] = QStringLiteral("picking");
+    ack["token"] = cmd.token;
+    postResult(QJsonDocument(ack).toJson(QJsonDocument::Compact));
+
+    emit statusChanged(tr("Choose a file on this device to send to the host…"));
+
+    if (m_PickerUiHook) {
+        m_PickUiOpen = true;
+        m_PickerUiHook(PickerUiEvent::Open);  // session 在主執行緒處理完會呼叫 beginPick()
+    }
+    else {
+        startPickerOnWorker(cmd.token, 0, true);
+    }
+}
+
+void FileTransferClient::beginPick(quintptr ownerWindow, bool supported)
+{
+    // 主執行緒呼叫：token 在 worker 上讀，避免跨執行緒碰 m_PickToken
+    QMetaObject::invokeMethod(this, [this, ownerWindow, supported]() {
+        startPickerOnWorker(m_PickToken, ownerWindow, supported);
+    }, Qt::QueuedConnection);
+}
+
+void FileTransferClient::startPickerOnWorker(const QString &token, quintptr ownerWindow, bool supported)
+{
+    if (!m_Started || token.isEmpty() || token != m_PickToken) {
+        // 主執行緒處理 Open 之前就被取消了（或上一場留在 SDL 佇列裡的 Open）：主執行緒已放開擷取，一律請它恢復
+        m_PickUiOpen = false;
+        if (m_PickerUiHook) {
+            m_PickerUiHook(PickerUiEvent::Close);
+        }
+        return;
+    }
+    if (!supported) {
+        qCInfo(lcXfer) << "[VIPLE-XFER] pick_upload: picker unsupported in this mode (VR) token=" << token;
+        onPickResult(token, QString(), QStringLiteral("unsupported"));
+        return;
+    }
+    const QString title = tr("VipleStream — Choose a file to send to the host");
+#ifdef Q_OS_WIN
+    if (m_PickState) {
+        std::lock_guard<std::mutex> lk(m_PickState->mu);
+        m_PickState->target = nullptr;  // 上一個（理論上已結束）的結果不再回來
+    }
+    auto newState = std::make_shared<PickState>();
+    newState->target = this;
+    setPickState(newState);
+    qCInfo(lcXfer) << "[VIPLE-XFER] pick_upload: opening Windows file dialog token=" << token
+                   << "owner=" << (ownerWindow != 0 ? "stream window" : "none");
+    try {
+        std::thread(&FileTransferClient::runWindowsPicker, m_PickState, token, ownerWindow, title).detach();
+    }
+    catch (const std::exception &e) {
+        qCWarning(lcXfer) << "[VIPLE-XFER] pick_upload: picker thread failed to start:" << e.what();
+        setPickState(nullptr);
+        onPickResult(token, QString(), QStringLiteral("picker_error"));
+    }
+#elif defined(Q_OS_UNIX) && !defined(Q_OS_DARWIN)
+    Q_UNUSED(ownerWindow);
+    Q_UNUSED(title);
+    // moonlight-qt 沒有連 QtDBus，xdg-desktop-portal 的 FileChooser 要等 Response 訊號、不好用命令列做；
+    // 依序試 zenity、kdialog（非同步，在 worker 的事件迴圈上）
+    m_PickCandidate = 0;
+    m_PickTokenForProc = token;
+    tryNextLinuxPicker();
+#else
+    Q_UNUSED(ownerWindow);
+    Q_UNUSED(title);
+    onPickResult(token, QString(), QStringLiteral("no_picker"));
+#endif
+}
+
+void FileTransferClient::onPickResult(const QString &token, const QString &path, const QString &error)
+{
+    if (!m_Started || token.isEmpty() || token != m_PickToken) {
+        // 已取消（server／熱鍵）或串流結束：結果丟掉
+        qCInfo(lcXfer) << "[VIPLE-XFER] pick result ignored token=" << token << "error=" << error;
+        return;
+    }
+    m_PickToken.clear();
+    setPickState(nullptr);
+    finishPickUi();
+
+    if (!error.isEmpty()) {
+        qCInfo(lcXfer) << "[VIPLE-XFER] pick_upload ended without a file token=" << token << "error=" << error;
+        postFailed(token, error);
+        if (error == QStringLiteral("cancelled")) {
+            emit statusChanged(tr("File transfer cancelled"));
+        }
+        else if (error == QStringLiteral("unsupported")) {
+            emit statusChanged(tr("Choosing a file to send isn't available in VR"));
+        }
+        else if (error == QStringLiteral("no_picker")) {
+            emit statusChanged(tr("No file picker available on this device (install zenity or kdialog)"));
+        }
+        else {
+            emit statusChanged(tr("File picker failed (%1)").arg(error));
+        }
+        return;
+    }
+
+    QFileInfo fi(path);
+    if (!fi.isFile() || !fi.isReadable()) {
+        qCWarning(lcXfer) << "[VIPLE-XFER] pick_upload: chosen path is not a readable file" << path;
+        postFailed(token, QStringLiteral("src_missing"));
+        emit statusChanged(tr("Send failed: %1 (%2)").arg(fi.fileName(), QStringLiteral("src_missing")));
+        return;
+    }
+    if (!m_ActiveToken.isEmpty()) {
+        postFailed(token, QStringLiteral("busy"));
+        return;
+    }
+    // server 只接受單一檔名（不含 / \ : * ? " < > | 與控制字元）。這些字元在 Linux 檔名裡是合法的，換成底線
+    QString name = fi.fileName();
+    static const QString forbidden = QStringLiteral("/\\:*?\"<>|");
+    for (QChar &ch : name) {
+        if (ch.unicode() < 0x20 || forbidden.contains(ch)) {
+            ch = QLatin1Char('_');
+        }
+    }
+    qCInfo(lcXfer) << "[VIPLE-XFER] pick_upload: user chose a file token=" << token
+                   << "name=" << name << "size=" << fi.size();
+    startUpload(token, fi.absoluteFilePath(), name);
+}
+
+void FileTransferClient::abortPick(bool notifyServer)
+{
+    const QString token = m_PickToken;
+    if (token.isEmpty()) {
+        return;
+    }
+    qCInfo(lcXfer) << "[VIPLE-XFER] pick_upload aborted token=" << token << "notifyServer=" << notifyServer;
+    m_PickToken.clear();
+#ifdef Q_OS_WIN
+    if (m_PickState) {
+        {
+            std::lock_guard<std::mutex> lk(m_PickState->mu);
+            m_PickState->abort = true;
+            m_PickState->target = nullptr;
+        }
+        postPickerClose(m_PickState);  // 選檔視窗收到 WM_CLOSE＝取消；還沒建出來的話執行緒開窗前會看到 abort
+        setPickState(nullptr);
+    }
+#else
+    killPickProcess();
+#endif
+    finishPickUi();
+    if (notifyServer) {
+        QJsonObject obj;
+        obj["kind"] = QStringLiteral("canceled");
+        obj["token"] = token;
+        postResult(QJsonDocument(obj).toJson(QJsonDocument::Compact));
+    }
+    emit statusChanged(tr("File transfer cancelled"));
+}
+
+void FileTransferClient::setPickState(std::shared_ptr<PickState> state)
+{
+    std::lock_guard<std::mutex> lk(m_PickStateMu);
+    m_PickState = std::move(state);
+}
+
+void FileTransferClient::finishPickUi()
+{
+    if (!m_PickUiOpen) {
+        return;
+    }
+    m_PickUiOpen = false;
+    if (m_PickerUiHook) {
+        m_PickerUiHook(PickerUiEvent::Close);
+    }
+}
+
+void FileTransferClient::abortPickerBlocking()
+{
+#ifdef Q_OS_WIN
+    // 主執行緒呼叫（拆串流視窗之前）
+    std::shared_ptr<PickState> st;
+    // m_PickState 由 worker 改、這裡從主執行緒讀，用 m_PickStateMu 保護（不用 BlockingQueued：worker 正在停的話會死結）
+    {
+        std::lock_guard<std::mutex> lk(m_PickStateMu);
+        st = m_PickState;
+    }
+    if (!st) {
+        return;
+    }
+    {
+        std::lock_guard<std::mutex> lk(st->mu);
+        if (st->finished) {
+            return;
+        }
+        st->abort = true;
+    }
+    qCInfo(lcXfer) << "[VIPLE-XFER] closing the file dialog before the stream window goes away";
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(k_PickerAbortWaitMs);
+    while (std::chrono::steady_clock::now() < deadline) {
+        postPickerClose(st);
+        // 選檔視窗的父視窗是串流視窗（屬於這條執行緒）：關窗時會對它 SendMessage（啟用／焦點），
+        // 這裡要處理送進來的訊息，否則選檔執行緒卡住、要等到逾時
+        MSG msg;
+        PeekMessageW(&msg, nullptr, 0, 0, PM_NOREMOVE | PM_QS_SENDMESSAGE);
+        std::unique_lock<std::mutex> lk(st->mu);
+        if (st->cv.wait_for(lk, std::chrono::milliseconds(50), [&]() { return st->finished; })) {
+            return;
+        }
+    }
+    qCWarning(lcXfer) << "[VIPLE-XFER] file dialog did not close within" << k_PickerAbortWaitMs << "ms";
+#endif
+}
+
+#ifdef Q_OS_WIN
+namespace {
+BOOL CALLBACK closePickerWindow(HWND hwnd, LPARAM)
+{
+    if (IsWindowVisible(hwnd)) {
+        PostMessageW(hwnd, WM_CLOSE, 0, 0);
+    }
+    return TRUE;
+}
+}
+
+void FileTransferClient::postPickerClose(const std::shared_ptr<PickState> &state)
+{
+    DWORD tid = 0;
+    {
+        std::lock_guard<std::mutex> lk(state->mu);
+        tid = static_cast<DWORD>(state->threadId);
+    }
+    if (tid != 0) {
+        EnumThreadWindows(tid, closePickerWindow, 0);
+    }
+}
+
+void FileTransferClient::runWindowsPicker(std::shared_ptr<PickState> state, QString token,
+                                          quintptr ownerWindow, QString title)
+{
+    {
+        std::lock_guard<std::mutex> lk(state->mu);
+        state->threadId = GetCurrentThreadId();
+    }
+    QString path;
+    QString error;
+    const HRESULT initHr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+    if (FAILED(initHr)) {
+        error = QStringLiteral("picker_error");
+    }
+    else {
+        bool aborted;
+        {
+            std::lock_guard<std::mutex> lk(state->mu);
+            aborted = state->abort;
+        }
+        IFileOpenDialog *dlg = nullptr;
+        if (aborted) {
+            error = QStringLiteral("cancelled");
+        }
+        else if (FAILED(CoCreateInstance(__uuidof(FileOpenDialog), nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dlg))) ||
+                 dlg == nullptr) {
+            error = QStringLiteral("no_picker");
+        }
+        else {
+            DWORD opts = 0;
+            if (SUCCEEDED(dlg->GetOptions(&opts))) {
+                // 只選一個實體檔案（資料夾不支援）
+                dlg->SetOptions(opts | FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST | FOS_PATHMUSTEXIST | FOS_DONTADDTORECENT);
+            }
+            dlg->SetTitle(reinterpret_cast<LPCWSTR>(title.utf16()));
+            HWND owner = reinterpret_cast<HWND>(ownerWindow);
+            if (owner != nullptr && !IsWindow(owner)) {
+                owner = nullptr;
+            }
+            const HRESULT hr = dlg->Show(owner);
+            if (hr == HRESULT_FROM_WIN32(ERROR_CANCELLED)) {
+                error = QStringLiteral("cancelled");
+            }
+            else if (FAILED(hr)) {
+                error = QStringLiteral("picker_error");
+            }
+            else {
+                IShellItem *item = nullptr;
+                PWSTR wpath = nullptr;
+                if (SUCCEEDED(dlg->GetResult(&item)) && item != nullptr &&
+                        SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &wpath)) && wpath != nullptr) {
+                    path = QString::fromWCharArray(wpath);
+                    CoTaskMemFree(wpath);
+                }
+                if (item != nullptr) {
+                    item->Release();
+                }
+                if (path.isEmpty()) {
+                    error = QStringLiteral("picker_error");
+                }
+            }
+            dlg->Release();
+        }
+        CoUninitialize();
+    }
+    {
+        std::lock_guard<std::mutex> lk(state->mu);
+        state->finished = true;
+        if (state->abort && error.isEmpty()) {
+            // 中止請求跟使用者按「開啟」撞在一起：當成取消
+            path.clear();
+            error = QStringLiteral("cancelled");
+        }
+        if (state->target != nullptr) {
+            FileTransferClient *target = state->target;
+            QMetaObject::invokeMethod(target, [target, token, path, error]() {
+                target->onPickResult(token, path, error);
+            }, Qt::QueuedConnection);
+        }
+    }
+    state->cv.notify_all();
+}
+#else
+void FileTransferClient::tryNextLinuxPicker()
+{
+    const QString token = m_PickTokenForProc;
+    if (token.isEmpty() || token != m_PickToken) {
+        return;
+    }
+    const QString title = tr("VipleStream — Choose a file to send to the host");
+    QString program;
+    QStringList args;
+    switch (m_PickCandidate++) {
+    case 0:
+        program = QStringLiteral("zenity");
+        args << QStringLiteral("--file-selection") << (QStringLiteral("--title=") + title);
+        break;
+    case 1:
+        program = QStringLiteral("kdialog");
+        args << QStringLiteral("--title") << title << QStringLiteral("--getopenfilename")
+             << QStandardPaths::writableLocation(QStandardPaths::HomeLocation);
+        break;
+    default:
+        qCWarning(lcXfer) << "[VIPLE-XFER] pick_upload: no file picker available (tried zenity, kdialog)";
+        onPickResult(token, QString(), QStringLiteral("no_picker"));
+        return;
+    }
+
+    killPickProcess();
+    m_PickProc = new QProcess();
+    // AppImage 的 AppRun 會設 LD_LIBRARY_PATH、QT_PLUGIN_PATH 指到自己帶的函式庫；外部的 zenity（GTK）／kdialog（系統 Qt）
+    // 吃到會載錯版本而開不起來
+    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+    for (const char *var : {"LD_LIBRARY_PATH", "LD_PRELOAD", "QT_PLUGIN_PATH", "QML2_IMPORT_PATH",
+                            "QML_IMPORT_PATH", "QT_QPA_PLATFORM_PLUGIN_PATH"}) {
+        env.remove(QString::fromLatin1(var));
+    }
+    m_PickProc->setProcessEnvironment(env);
+
+    QProcess *proc = m_PickProc;
+    connect(proc, &QProcess::errorOccurred, this, [this, proc, token, program](QProcess::ProcessError err) {
+        if (proc != m_PickProc || err != QProcess::FailedToStart) {
+            return;  // 其他錯誤會接著發 finished
+        }
+        qCInfo(lcXfer) << "[VIPLE-XFER] pick_upload:" << program << "not available, trying the next picker";
+        m_PickProc = nullptr;
+        proc->disconnect(this);
+        proc->deleteLater();
+        tryNextLinuxPicker();
+    });
+    connect(proc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
+            [this, proc, token, program](int exitCode, QProcess::ExitStatus status) {
+                if (proc != m_PickProc) {
+                    return;  // 已被 killPickProcess 收掉
+                }
+                m_PickProc = nullptr;
+                const QString out = QString::fromLocal8Bit(proc->readAllStandardOutput()).split(QLatin1Char('\n')).value(0).trimmed();
+                proc->deleteLater();
+                if (status == QProcess::NormalExit && exitCode == 0 && !out.isEmpty()) {
+                    onPickResult(token, out, QString());
+                }
+                else if (status == QProcess::NormalExit && exitCode == 1) {
+                    onPickResult(token, QString(), QStringLiteral("cancelled"));  // 兩者的「取消」都是 1
+                }
+                else {
+                    // 開不起來（沒有 display、版本不合等）：換下一個
+                    qCInfo(lcXfer) << "[VIPLE-XFER] pick_upload:" << program << "exited code=" << exitCode
+                                   << "status=" << status << ", trying the next picker";
+                    tryNextLinuxPicker();
+                }
+            });
+    qCInfo(lcXfer) << "[VIPLE-XFER] pick_upload: starting" << program << "token=" << token;
+    proc->start(program, args);
+}
+
+void FileTransferClient::killPickProcess()
+{
+    if (!m_PickProc) {
+        return;
+    }
+    QProcess *p = m_PickProc;
+    m_PickProc = nullptr;
+    p->disconnect(this);
+    p->kill();
+    p->waitForFinished(1000);
+    delete p;
+}
+#endif
 
 void FileTransferClient::postResult(const QByteArray &json)
 {

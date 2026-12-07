@@ -482,6 +482,9 @@
     <string name="summary_enable_yuv444">裝置解碼器宣告支援時，要求使用 4:4:4 色度。大多數行動裝置的解碼器不支援，此時這個選項不會有任何作用。</string>
     <string name="title_cancel_file_transfer">要取消檔案傳輸嗎？</string>
     <string name="message_cancel_file_transfer">要停止進行中的檔案傳輸嗎？</string>
+    <!-- §XFER-PICK：host 要這台裝置送檔時，在這台裝置上選檔 -->
+    <string name="xfer_pick_prompt">請在這台裝置上選擇要傳給主機的檔案</string>
+    <string name="xfer_pick_unavailable">目前無法選擇要傳送的檔案</string>
     <string name="file_transfer_overlay_content_description">檔案傳輸進度。輕觸即可取消。</string>
     <string name="title_packet_size">網路封包大小</string>
     <string name="summary_packet_size">傳送到主機的每個封包最大位元組數。1392 是乙太網路 LAN 的安全預設值。連線受限（Wi-Fi、VPN）時請調低；在支援巨型訊框的網路上可調高。</string>

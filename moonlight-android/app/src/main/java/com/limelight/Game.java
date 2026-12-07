@@ -177,6 +177,16 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     private String xferHost;
     private int xferHttpsPort;
     private X509Certificate xferServerCert;
+    // §XFER-PICK：host 要這台裝置送檔時開系統選檔畫面（SAF）。選檔畫面蓋住串流時 Game 會 onStop、Surface 會被拆：
+    // 解碼器先停到不顯示的暫存 Surface、onStop 不結束串流，回來時再換回畫面
+    private static final int REQ_XFER_PICK = 0x5846;   // 'XF'
+    private static final long XFER_PICK_BACKGROUND_LIMIT_MS = 5 * 60 * 1000L;
+    private String xferPickToken;           // 選檔畫面開著時的 token（UI 執行緒）
+    private boolean xferPickParked;         // 解碼器停在暫存 Surface、等選檔畫面關掉
+    private boolean xferPickStopped;        // 選檔期間 onStop 被跳過（回到前景前都算）
+    private Surface xferHoldSurface;
+    private SurfaceTexture xferHoldTexture;
+    private final Runnable xferPickBackgroundLimit = this::onXferPickBackgroundLimit;
     private boolean displayedFailureDialog = false;
     // §CONSOLE-LOGIN：host 拒絕訊息先到 displayMessage，對話框在 stageFailed 才畫。
     private volatile boolean hostNeedsLogin;
@@ -733,10 +743,10 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                 willStreamHdr,
                 glPrefs.glRenderer,
                 this);
-        if (externalDisplayActive || glassesVr) {
-            // 熱路徑只在這面旗標為真時才進鎖。要在任何 setOutputSurface 與解碼執行緒之前設上，串流結束才在 cleanup 清掉。
-            decoderRenderer.armOutputSurfaceSwap();
-        }
+        // 熱路徑只在這面旗標為真時才進鎖。要在任何 setOutputSurface 與解碼執行緒之前設上，串流結束才在 cleanup 清掉。
+        // §XFER-PICK：選檔畫面（SAF）蓋住串流時要把解碼器換到暫存 Surface，所以一般手機畫面也要啟用（每次解碼多一次
+        // 沒有競爭的 synchronized）。補幀／PyroWave／直接輸出時 setOutputSurface 仍會拒絕，那時選檔回報 unsupported
+        decoderRenderer.armOutputSurfaceSwap();
 
         // Don't stream HDR if the decoder can't support it
         boolean pyroWaveSupported = (prefConfig.videoFormat == PreferenceConfiguration.FormatOption.FORCE_PYROWAVE && MoonBridge.isPyroWaveSupported());
@@ -2644,6 +2654,17 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     }
 
     @Override
+    protected void onStart() {
+        super.onStart();
+        // §XFER-PICK：從選檔畫面回來，背景計時取消；解碼器在 surfaceCreated 換回畫面
+        if (xferPickStopped) {
+            xferPickStopped = false;
+            externalDisplayHandler.removeCallbacks(xferPickBackgroundLimit);
+            LimeLog.info("[VIPLE-XFER] back in the foreground after the document picker");
+        }
+    }
+
+    @Override
     protected void onPause() {
         if (isFinishing()) {
             // Stop any further input device notifications before we lose focus (and pointer capture)
@@ -2661,6 +2682,24 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     @Override
     protected void onStop() {
         super.onStop();
+
+        // §XFER-PICK：系統選檔畫面蓋住串流（Game 的 noHistory 已拿掉，才收得到選檔結果）。解碼器停在暫存 Surface，
+        // 連線留著；5 分鐘內沒回來就照常結束
+        if (xferPickParked && !isFinishing()) {
+            xferPickStopped = true;
+            externalDisplayHandler.removeCallbacks(xferPickBackgroundLimit);
+            externalDisplayHandler.postDelayed(xferPickBackgroundLimit, XFER_PICK_BACKGROUND_LIMIT_MS);
+            LimeLog.info("[VIPLE-XFER] onStop while the document picker is open; keeping the stream");
+            return;
+        }
+
+        stopStreamAndFinish();
+    }
+
+    // §XFER-PICK：原本 onStop 的內容（結束串流並關掉 Activity），選檔逾時也走這裡
+    private void stopStreamAndFinish() {
+        externalDisplayHandler.removeCallbacks(xferPickBackgroundLimit);
+        xferPickStopped = false;
 
         SpinnerDialog.closeDialogs(this);
         Dialog.closeDialogs();
@@ -3965,6 +4004,18 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             fileTransferClient = new com.limelight.transfer.FileTransferClient(
                     getApplicationContext(), http::getLongConnectClient, base,
                     this::showFileTransferOverlay);
+            // §XFER-PICK：host 要這台裝置送檔時，在這裡開系統選檔畫面
+            fileTransferClient.setPickRequester(new com.limelight.transfer.FileTransferClient.PickRequester() {
+                @Override
+                public void requestPick(String token) {
+                    runOnUiThread(() -> startXferPick(token));
+                }
+
+                @Override
+                public void cancelPick(String token) {
+                    runOnUiThread(() -> cancelXferPick(token));
+                }
+            });
             fileTransferClient.start();
         } catch (Exception e) {
             android.util.Log.w("VipleXfer", "[VIPLE-XFER] startFileTransferClient failed", e);
@@ -3975,6 +4026,150 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         if (fileTransferClient != null) {
             fileTransferClient.stop();
             fileTransferClient = null;
+        }
+    }
+
+    // ── §XFER-PICK：host 要這台裝置送檔 → 系統選檔畫面（UI 執行緒）──────────────
+    private void startXferPick(String token) {
+        com.limelight.transfer.FileTransferClient client = fileTransferClient;
+        if (client == null) {
+            return;
+        }
+        if (xferPickToken != null) {
+            client.onPickFailed(token, "busy");
+            return;
+        }
+        // 外接顯示／眼鏡／VR／子母畫面：Surface 不歸這個畫面管，或選檔畫面看不到
+        boolean unsupported = isFinishing() || !connected || externalDisplayActive || externalDisplayAwaiting
+                || vrEmulate || qxrVideoTestHandle != 0 || isInPictureInPictureMode();
+        synchronized (glassesWarpLock) {
+            unsupported = unsupported || glassesWarp != null;
+        }
+        if (unsupported || !parkDecoderForXferPick()) {
+            LimeLog.info("[VIPLE-XFER] pick_upload: document picker unsupported in this mode");
+            client.onPickFailed(token, "unsupported");
+            return;
+        }
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("*/*");
+        try {
+            xferPickToken = token;
+            startActivityForResult(intent, REQ_XFER_PICK);
+            LimeLog.info("[VIPLE-XFER] pick_upload: document picker opened");
+        } catch (android.content.ActivityNotFoundException | SecurityException e) {
+            LimeLog.warning("[VIPLE-XFER] pick_upload: no document picker: " + e);
+            xferPickToken = null;
+            unparkDecoderAfterXferPick(videoView != null ? videoView.getHolder() : null);
+            client.onPickFailed(token, "no_picker");
+        }
+    }
+
+    private void cancelXferPick(String token) {
+        if (token == null || !token.equals(xferPickToken)) {
+            return;
+        }
+        // server 或使用者取消：關掉選檔畫面（之後 onActivityResult 會拿到 RESULT_CANCELED，token 已清掉就不處理）
+        xferPickToken = null;
+        finishActivity(REQ_XFER_PICK);
+        LimeLog.info("[VIPLE-XFER] pick_upload: document picker closed by cancel");
+    }
+
+    private boolean parkDecoderForXferPick() {
+        if (decoderRenderer == null) {
+            return false;
+        }
+        if (xferPickParked) {
+            return true;
+        }
+        int width = Math.max(prefConfig.width, 1);
+        int height = Math.max(prefConfig.height, 1);
+        // 同 §EXT-DISPLAY 的暫存 Surface：不顯示，SurfaceTexture(false) 不需要 GL context
+        SurfaceTexture texture = new SurfaceTexture(false);
+        texture.setDefaultBufferSize(width, height);
+        Surface surface = new Surface(texture);
+        if (!decoderRenderer.setOutputSurface(surface, null)) {
+            surface.release();
+            texture.release();
+            return false;
+        }
+        xferHoldTexture = texture;
+        xferHoldSurface = surface;
+        xferPickParked = true;
+        LimeLog.info("[VIPLE-XFER] decoder parked on hold surface " + width + "x" + height + " for the document picker");
+        return true;
+    }
+
+    // 選檔結束、畫面回來：解碼器換回顯示的 Surface。失敗就結束串流（解碼器已經沒有可顯示的輸出）
+    private void unparkDecoderAfterXferPick(SurfaceHolder holder) {
+        if (!xferPickParked) {
+            return;
+        }
+        Surface surface = holder != null ? holder.getSurface() : null;
+        if (surface == null || !surface.isValid()) {
+            return;  // 等 surfaceCreated
+        }
+        if (decoderRenderer == null || !decoderRenderer.setOutputSurface(surface, holder)) {
+            LimeLog.warning("[VIPLE-XFER] could not move the decoder back after the document picker; ending stream");
+            xferPickParked = false;
+            stopStreamAndFinish();
+            return;
+        }
+        xferPickParked = false;
+        releaseXferHoldSurface();
+        MoonBridge.requestIdrFrame();
+        LimeLog.info("[VIPLE-XFER] decoder back on the stream surface after the document picker");
+    }
+
+    private void releaseXferHoldSurface() {
+        Surface surface = xferHoldSurface;
+        SurfaceTexture texture = xferHoldTexture;
+        xferHoldSurface = null;
+        xferHoldTexture = null;
+        if (surface != null) {
+            surface.release();
+        }
+        if (texture != null) {
+            texture.release();
+        }
+    }
+
+    // 選檔畫面開著時使用者跑去別的 App、一直沒回來：不要讓串流在背景一直跑
+    private void onXferPickBackgroundLimit() {
+        if (!xferPickStopped || isFinishing()) {
+            return;
+        }
+        LimeLog.warning("[VIPLE-XFER] still in the background " + (XFER_PICK_BACKGROUND_LIMIT_MS / 1000)
+                + " s after opening the document picker; ending stream");
+        String token = xferPickToken;
+        xferPickToken = null;
+        if (token != null && fileTransferClient != null) {
+            fileTransferClient.onPickFailed(token, "cancelled");
+        }
+        xferPickStopped = false;
+        stopStreamAndFinish();
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        if (requestCode != REQ_XFER_PICK) {
+            super.onActivityResult(requestCode, resultCode, data);
+            return;
+        }
+        String token = xferPickToken;
+        xferPickToken = null;
+        // 選檔畫面沒有蓋住串流（分割畫面等）時 Surface 不會重建、surfaceCreated 不會來：這裡就換回去
+        if (videoView != null) {
+            unparkDecoderAfterXferPick(videoView.getHolder());
+        }
+        if (token == null || fileTransferClient == null) {
+            return;  // 已取消
+        }
+        android.net.Uri uri = (resultCode == RESULT_OK && data != null) ? data.getData() : null;
+        if (uri != null) {
+            fileTransferClient.onFilePicked(token, uri);
+        } else {
+            fileTransferClient.onPickFailed(token, "cancelled");
         }
     }
 
@@ -4191,6 +4386,11 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                     releaseQxrVideoTest();
                     // §VITURE-WARP：同一個時機。解碼器還抓著 SurfaceTexture 時先 release，驅動行為不一致。
                     releaseGlassesWarp();
+                    // §XFER-PICK：選檔中結束串流時解碼器還停在暫存 Surface，解碼器停了才放
+                    runOnUiThread(() -> {
+                        xferPickParked = false;
+                        releaseXferHoldSurface();
+                    });
 
                     if (externalDismissPending) {
                         // §EXT-DISPLAY：conn.stop() 會把解碼器停掉。Surface 比解碼器早消失時，各家解碼器行為不一致。
@@ -4850,13 +5050,15 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     }
 
     // §REVIEW-1104：下載成功是 Received:，要算終態，否則左下角進度條留到串流結束
-    private static boolean isFileTransferTerminalMessage(String message) {
+    private boolean isFileTransferTerminalMessage(String message) {
         return message != null && (
                 message.startsWith("Saved")
              || message.startsWith("Sent")
              || message.startsWith("Received:")
              || message.startsWith("File transfer cancelled")
-             || message.contains("failed"));
+             || message.contains("failed")
+             // §XFER-PICK：選檔開不了（在地化字串）也是終態
+             || message.equals(getString(R.string.xfer_pick_unavailable)));
     }
 
     /**
@@ -4985,6 +5187,11 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
         surfaceCreated = true;
 
+        // §XFER-PICK：選檔畫面關掉、串流畫面的 Surface 重建了：解碼器換回來（底下照常設 frame rate）
+        if (xferPickParked && attemptedConnection && videoView != null && holder == videoView.getHolder()) {
+            unparkDecoderAfterXferPick(holder);
+        }
+
         if (externalReconnectPending && attemptedConnection
                 && videoView != null && holder == videoView.getHolder()) {
             // §EXT-DISPLAY：串流 fps 是連線參數。這裡再 setFrameRate 會用舊的 desiredRefreshRate 去推新的面板模式。
@@ -5064,6 +5271,11 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             else {
                 LimeLog.info("[VIPLE-EXTDISP] external surface destroyed during grace; stream stays up");
             }
+            return;
+        }
+        if (xferPickParked && attemptedConnection) {
+            // §XFER-PICK：選檔畫面蓋住串流，解碼器已停在暫存 Surface，連線留著
+            LimeLog.info("[VIPLE-XFER] stream surface destroyed while the document picker is open; stream stays up");
             return;
         }
         if (!surfaceCreated) {

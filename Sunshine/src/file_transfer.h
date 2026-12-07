@@ -29,19 +29,18 @@ namespace file_transfer {
    * Server → client 命令種類，序列化成 JSON 由 client 長輪詢拉取。
    */
   enum class command_type {
-    list_dir,             ///< 請 client 回傳 Downloads listing
     download_to_client,   ///< server 已備妥檔案，client 來 /transfer/blob/<token> 拉
-    upload_from_client,   ///< server 想要 client filename，client POST 到 /transfer/blob/<token>
+    pick_upload,          ///< §XFER-PICK：請 client 在 client 端跳選檔視窗，選好後 POST /transfer/blob?token&filename&size
     cancel,               ///< 中止 token
   };
+  // §XFER-PICK（2026-12-07）：拿掉 list_dir／upload_from_client。那兩個命令讓 host 的網頁瀏覽 client 任意目錄、
+  // 取走任意檔案，client 端沒有同意也沒有範圍限制。改成「哪一邊要出檔案，就在那一邊跳選檔視窗」（同 Chrome 遠端桌面）。
 
   struct command {
     command_type type;
-    std::string token;       ///< UUID for download/upload/cancel；list_dir 用 query id
-    std::string filename;    ///< server→client：display 名稱；client→server：client 端要讀的檔名
+    std::string token;       ///< transfer token（cancel 也是）
+    std::string filename;    ///< download_to_client：顯示名稱；pick_upload：空
     std::uint64_t size;      ///< bytes（download_to_client 才填）
-    std::string path;        ///< list_dir / upload_from_client：client 端絕對路徑（空 = Downloads）
-    bool is_directory;       ///< upload_from_client：是否是資料夾（要 zip 後再傳）
   };
 
   enum class direction {
@@ -74,6 +73,11 @@ namespace file_transfer {
     std::chrono::steady_clock::time_point started_at;
     std::string error_msg;     ///< 失敗訊息（state==failed 時填）
     std::atomic<bool> cancel_flag;
+    // §XFER-PICK：pick_upload 建立的 from_client transfer，目標檔名要等 client 選好檔、POST blob 時才決定。
+    bool pick_mode = false;    ///< 是 pick_upload 建的
+    bool pick_bound = false;   ///< 已依 client 給的檔名決定 local_path
+    bool pick_acked = false;   ///< client 回報「選檔視窗已開」（kind=picking）；舊 client 不會送
+    std::string client_uuid;   ///< 排命令的對象；pick 模式只接受同一台 client 的 blob
 
     // file_transfer 的 transfer 物件透過 shared_ptr 共享，需要可 move/copy 的
     // 持有者；atomic<bool> 不可 copy，所以這個 ctor 套清單明列。
@@ -100,6 +104,19 @@ namespace file_transfer {
     std::uint64_t bytes_done;
     std::string error_msg;
     bool cancel_flag;
+    bool pick_mode;            ///< §XFER-PICK
+    bool pick_bound;           ///< §XFER-PICK
+    std::string client_uuid;   ///< §XFER-PICK
+  };
+
+  /// §XFER-PICK：bind_pick_target 的結果
+  enum class pick_bind_result {
+    ok,
+    not_found,       ///< token 不存在
+    not_pick,        ///< 不是 pick 模式（或已決定目標）——呼叫端照舊流程
+    wrong_client,    ///< 不是排命令的那台 client
+    not_pending,     ///< 已取消／已結束
+    bad_filename,    ///< 檔名不合法（空、含路徑、保留字元）
   };
 
   /**
@@ -120,27 +137,30 @@ namespace file_transfer {
                                      const std::filesystem::path &local_path);
 
     /**
-     * Web UI「Receive from client」流程入口：建立 upload_from_client 命令，
-     * 預備一個 server 端的寫入路徑（`Downloads/<sanitized_filename>`）。
+     * §XFER-PICK：Tray「Receive file from client」入口。建立一筆 from_client、目標未定的 transfer，
+     * 排 pick_upload 命令給 client；client 在自己那邊跳選檔視窗，選好後帶檔名與大小 POST /transfer/blob。
      *
-     * `path` 是 client 端要讀的絕對路徑（不含檔名 / 資料夾名）。
-     * `is_directory=true` 代表是資料夾 → client 會先 zip 再上傳，server 端
-     * 落地檔名自動加 `.zip` 後綴。
+     * @return token，或空 string 代表失敗
      */
-    std::string queue_receive_from_client(const std::string &client_uuid,
-                                          const std::string &path,
-                                          const std::string &client_filename,
-                                          bool is_directory,
-                                          std::uint64_t expected_size);
+    std::string queue_pick_upload(const std::string &client_uuid);
 
     /**
-     * Tray「Receive file from client」第一步：要 client 回傳目錄列表，server
-     * 端收到後存進 `m_last_listing[client_uuid]`，web UI 載入時取得。
-     *
-     * `path` 空字串表示 client 預設 Downloads，否則 client 端絕對路徑。
+     * §XFER-PICK：client 回報選檔視窗已開（POST /transfer/result kind=picking）。把等待上限從
+     * STALE_PENDING_TIMEOUT 放寬到 PICK_SELECT_TIMEOUT，並從現在起重新計時。不是同一台 client 就忽略。
      */
-    std::string queue_list_dir(const std::string &client_uuid,
-                               const std::string &path = {});
+    void ack_picking(const std::string &client_uuid, const std::string &token);
+
+    /**
+     * §XFER-PICK：client 選好檔、POST /transfer/blob 時呼叫。依 client 給的檔名在 downloads_dir()
+     * 決定目標（衝突自動加尾碼），設 display_name／total_bytes。持鎖完成，同一個 token 只會決定一次。
+     *
+     * @param out_target 成功時填目標路徑
+     */
+    pick_bind_result bind_pick_target(const std::string &token,
+                                      const std::string &client_uuid,
+                                      const std::string &raw_filename,
+                                      std::uint64_t size,
+                                      std::filesystem::path *out_target);
 
     /**
      * 排入 cancel 命令並標記對應 transfer cancel_flag。
@@ -157,16 +177,6 @@ namespace file_transfer {
      * 取得指定 transfer 的狀態快照（給 progress endpoint）。
      */
     std::optional<transfer_snapshot> get_transfer(const std::string &token);
-
-    /**
-     * Client 回傳目錄 listing（POST /transfer/result?cmd=list_dir）。
-     */
-    void store_listing(const std::string &client_uuid, std::string json_listing);
-
-    /**
-     * Web UI 載入 transfer 頁時取最近一次 listing。
-     */
-    std::string take_listing(const std::string &client_uuid);
 
     /**
      * Client 拉檔（GET /transfer/blob/<token>）— 開啟 ifstream 並推送。
@@ -236,7 +246,6 @@ namespace file_transfer {
     std::condition_variable m_cv;
     std::map<std::string, std::queue<command>> m_queues;      ///< per-client uuid
     std::map<std::string, std::shared_ptr<transfer>> m_active; ///< token → transfer
-    std::map<std::string, std::string> m_last_listing;        ///< per-client uuid → JSON
 
     std::string make_token();
 
@@ -255,6 +264,10 @@ namespace file_transfer {
     /// §N.5.bug — pending state 視為 stale 的時間門檻。
     /// 30s 比 client poll interval (2s) 寬鬆 15×，使用者 retry 也夠時間。
     static constexpr std::chrono::seconds STALE_PENDING_TIMEOUT {30};
+
+    /// §XFER-PICK：client 回報選檔視窗已開之後，等使用者選檔的上限。舊 client 不認得 pick_upload、
+    /// 不會回報，仍在 STALE_PENDING_TIMEOUT（30 秒）後收掉。
+    static constexpr std::chrono::seconds PICK_SELECT_TIMEOUT {600};
   };
 
 }  // namespace file_transfer

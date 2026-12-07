@@ -350,6 +350,9 @@ private:
     // §REVIEW-1127 qt_stream #3：主執行緒處理 clConnectionStatusUpdate 推來的 overlay 更新
     void handleConnectionStatusOverlay(int connectionStatus);
 
+    // §XFER-PICK：檔案傳輸的 client 端選檔視窗開／關（主執行緒；FileTransferClient 從 worker 推 SDL 事件過來）
+    void handleXferPickerUi(bool open);
+
     static
     void clSetHdrMode(bool enabled);
 
@@ -494,6 +497,8 @@ private:
 
     // VipleStream §N — in-stream 雙向檔案傳輸 client（OWNS：session 生命週期內活著）
     class FileTransferClient *m_FileTransferClient = nullptr;
+    // §XFER-PICK：開選檔視窗時是我們放開了滑鼠擷取（關掉後要抓回來）
+    bool m_XferPickReleasedCapture = false;
 
     // VipleStream: connection quality for FRUC adaptive behavior
     std::atomic<bool> m_ConnectionPoor{false};

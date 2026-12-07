@@ -9,6 +9,7 @@
 #include "utility.h"  // 必須先於 uuid.h — uuid_t::string() 用了 util::hex()
 
 #include <algorithm>
+#include <cctype>
 #include <cstdlib>
 
 // Windows 平台 RPC headers（被 shlobj.h 拉進來）會 `#define uuid_t UUID`，
@@ -57,6 +58,32 @@ namespace file_transfer {
         }
         out.push_back(static_cast<char>(ch));
       }
+#ifdef _WIN32
+      // §XFER-PICK：檔名改由 client 決定（pick_upload），Windows 的保留裝置名（CON、NUL、COM1…，含帶副檔名的形式）
+      // 與結尾的點、空白都開不了檔或會被改名，先擋掉
+      {
+        if (out.back() == '.' || out.back() == ' ') {
+          return {};
+        }
+        std::string stem = out.substr(0, out.find('.'));
+        while (!stem.empty() && stem.back() == ' ') {
+          stem.pop_back();
+        }
+        for (auto &c : stem) {
+          c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+        }
+        static constexpr std::string_view reserved[] = {
+          "CON", "PRN", "AUX", "NUL",
+          "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+          "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+        };
+        for (auto r : reserved) {
+          if (stem == r) {
+            return {};
+          }
+        }
+      }
+#endif
       return out;
     }
 
@@ -156,7 +183,6 @@ namespace file_transfer {
   namespace {
     void init_cmd(command &cmd) {
       cmd.size = 0;
-      cmd.is_directory = false;
     }
   }
 
@@ -179,6 +205,7 @@ namespace file_transfer {
     t->display_name = local_path.filename().string();
     t->total_bytes = size;
     t->bytes_done = 0;
+    t->client_uuid = client_uuid;
 
     {
       std::lock_guard lk {m_mutex};
@@ -201,78 +228,101 @@ namespace file_transfer {
     return token;
   }
 
-  std::string manager::queue_receive_from_client(const std::string &client_uuid,
-                                                 const std::string &path,
-                                                 const std::string &client_filename,
-                                                 bool is_directory,
-                                                 std::uint64_t expected_size) {
-    auto sanitized = sanitize_filename(client_filename);
-    if (sanitized.empty()) {
-      BOOST_LOG(warning) << "[VIPLE-XFER] queue_receive_from_client: rejected filename '"
-                         << client_filename << "'";
-      return {};
-    }
-    // 資料夾的話 server 端落地檔自動加 `.zip`（client 會 zip 後上傳）
-    std::string target_name = is_directory ? (sanitized + ".zip") : sanitized;
-
-    auto dir = downloads_dir();
-    std::error_code ec;
-    std::filesystem::create_directories(dir, ec);
-    auto target = resolve_collision(dir, target_name);
-
+  std::string manager::queue_pick_upload(const std::string &client_uuid) {
+    // §XFER-PICK：目標檔名、大小都還不知道，等 client 選好檔、POST blob 時由 bind_pick_target 決定
     auto token = make_token();
     auto t = std::make_shared<transfer>();
     t->token = token;
     t->dir = direction::from_client;
     t->st = state::pending;
-    t->local_path = target;
-    t->display_name = target.filename().string();
-    t->total_bytes = expected_size;
+    t->total_bytes = 0;
     t->bytes_done = 0;
+    t->pick_mode = true;
+    t->client_uuid = client_uuid;
 
     {
       std::lock_guard lk {m_mutex};
-      // §N.5.bug — 同 queue_send_to_client，防衛性 sweep stale pending。
       sweep_stale_locked();
       m_active.emplace(token, t);
       command cmd;
       init_cmd(cmd);
-      cmd.type = command_type::upload_from_client;
+      cmd.type = command_type::pick_upload;
       cmd.token = token;
-      cmd.filename = sanitized;
-      cmd.size = expected_size;
-      cmd.path = path;
-      cmd.is_directory = is_directory;
       m_queues[client_uuid].push(std::move(cmd));
     }
     m_cv.notify_all();
 
-    BOOST_LOG(info) << "[VIPLE-XFER] queued receive-from-client token=" << token
-                    << " src_path=" << path << " src_name=" << sanitized
-                    << " is_dir=" << is_directory
-                    << " target=" << target.string()
-                    << " expected_size=" << expected_size;
+    BOOST_LOG(info) << "[VIPLE-XFER] queued pick_upload token=" << token.substr(0, 8) << "... client=" << client_uuid;
     return token;
   }
 
-  std::string manager::queue_list_dir(const std::string &client_uuid,
-                                      const std::string &path) {
-    auto query_id = make_token();
-    {
-      std::lock_guard lk {m_mutex};
-      command cmd;
-      init_cmd(cmd);
-      cmd.type = command_type::list_dir;
-      cmd.token = query_id;
-      cmd.path = path;
-      m_queues[client_uuid].push(std::move(cmd));
-      // Clear stale listing — UI 將等下一份新的
-      m_last_listing.erase(client_uuid);
+  void manager::ack_picking(const std::string &client_uuid, const std::string &token) {
+    std::lock_guard lk {m_mutex};
+    auto it = m_active.find(token);
+    if (it == m_active.end()) {
+      return;
     }
-    m_cv.notify_all();
-    BOOST_LOG(info) << "[VIPLE-XFER] requested list_dir from client=" << client_uuid
-                    << " query_id=" << query_id << " path='" << path << "'";
-    return query_id;
+    auto &t = *it->second;
+    if (!t.pick_mode || t.pick_bound || t.client_uuid != client_uuid || t.st != state::pending) {
+      return;
+    }
+    t.pick_acked = true;
+    t.started_at = std::chrono::steady_clock::now();  // 從選檔視窗開起來的時候重新計時
+    BOOST_LOG(info) << "[VIPLE-XFER] pick_upload acked token=" << token.substr(0, 8) << "... (client picker open)";
+  }
+
+  pick_bind_result manager::bind_pick_target(const std::string &token,
+                                             const std::string &client_uuid,
+                                             const std::string &raw_filename,
+                                             std::uint64_t size,
+                                             std::filesystem::path *out_target) {
+    std::lock_guard lk {m_mutex};
+    auto it = m_active.find(token);
+    if (it == m_active.end()) {
+      return pick_bind_result::not_found;
+    }
+    auto &t = *it->second;
+    if (!t.pick_mode || t.pick_bound) {
+      return pick_bind_result::not_pick;
+    }
+    if (t.client_uuid != client_uuid) {
+      BOOST_LOG(warning) << "[VIPLE-XFER] bind_pick_target: blob from a different client rejected token="
+                         << token.substr(0, 8) << "...";
+      return pick_bind_result::wrong_client;
+    }
+    if (t.cancel_flag.load()) {
+      return pick_bind_result::not_pending;
+    }
+    // sweep_stale 只是為了放掉 busy()：使用者選檔或上傳本體（SimpleWeb 收完整個本體才呼叫 handler）超過上限時
+    // 會被標成 failed／stale_pending_timeout。既有的 open_for_receive 也不看這個狀態，這裡同樣讓它繼續
+    const bool swept = (t.st == state::failed && t.error_msg == "stale_pending_timeout");
+    if (t.st != state::pending && !swept) {
+      return pick_bind_result::not_pending;
+    }
+    auto sanitized = sanitize_impl(raw_filename);
+    if (sanitized.empty()) {
+      BOOST_LOG(warning) << "[VIPLE-XFER] bind_pick_target: rejected filename '" << raw_filename << "'";
+      return pick_bind_result::bad_filename;
+    }
+    auto dir = downloads_dir();
+    std::error_code ec;
+    std::filesystem::create_directories(dir, ec);
+    auto target = resolve_collision(dir, sanitized);
+    t.local_path = target;
+    t.display_name = target.filename().string();
+    t.total_bytes = size;
+    t.pick_bound = true;
+    if (swept) {
+      t.st = state::pending;
+      t.error_msg.clear();
+    }
+    t.started_at = std::chrono::steady_clock::now();
+    if (out_target != nullptr) {
+      *out_target = target;
+    }
+    BOOST_LOG(info) << "[VIPLE-XFER] pick_upload bound token=" << token.substr(0, 8) << "... target="
+                    << target.string() << " size=" << size << (swept ? " (revived after sweep)" : "");
+    return pick_bind_result::ok;
   }
 
   void manager::cancel(const std::string &client_uuid, const std::string &token) {
@@ -334,23 +384,10 @@ namespace file_transfer {
     snap.bytes_done = it->second->bytes_done;
     snap.error_msg = it->second->error_msg;
     snap.cancel_flag = it->second->cancel_flag.load();
+    snap.pick_mode = it->second->pick_mode;
+    snap.pick_bound = it->second->pick_bound;
+    snap.client_uuid = it->second->client_uuid;
     return snap;
-  }
-
-  void manager::store_listing(const std::string &client_uuid, std::string json_listing) {
-    std::lock_guard lk {m_mutex};
-    m_last_listing[client_uuid] = std::move(json_listing);
-    BOOST_LOG(debug) << "[VIPLE-XFER] stored listing for client=" << client_uuid
-                     << " bytes=" << m_last_listing[client_uuid].size();
-  }
-
-  std::string manager::take_listing(const std::string &client_uuid) {
-    std::lock_guard lk {m_mutex};
-    auto it = m_last_listing.find(client_uuid);
-    if (it == m_last_listing.end()) {
-      return {};
-    }
-    return it->second;
   }
 
   bool manager::open_for_send(const std::string &token, std::ifstream &out_stream) {
@@ -397,6 +434,9 @@ namespace file_transfer {
       t = it->second;
     }
     if (t->dir != direction::from_client) {
+      return false;
+    }
+    if (t->pick_mode && !t->pick_bound) {  // §XFER-PICK：目標還沒決定（local_path 是空的）
       return false;
     }
     if (t->cancel_flag.load()) {  // §REVIEW-1103：同 open_for_send
@@ -460,7 +500,8 @@ namespace file_transfer {
       t = it->second;
       // §REVIEW-1103：Web UI 取消後，上傳完成（blob_post）或 client 晚到的 done 原本會把 canceled 蓋回 done。
       // 已取消的維持 canceled；client 自己回報的 canceled（kind=canceled）也記成 canceled 而不是 failed。
-      if (t->cancel_flag.load() || t->st == state::canceled || (!success && error_msg == "canceled")) {
+      // §XFER-PICK：client 選檔視窗按取消回報的是 kind=failed error=cancelled，同樣記成 canceled。
+      if (t->cancel_flag.load() || t->st == state::canceled || (!success && (error_msg == "canceled" || error_msg == "cancelled"))) {
         t->st = state::canceled;
         if (t->error_msg.empty()) {
           t->error_msg = error_msg.empty() ? std::string("canceled") : std::move(error_msg);
@@ -496,7 +537,12 @@ namespace file_transfer {
     for (auto &[tok, t] : m_active) {
       if (t->st != state::pending) continue;
       const auto age = now - t->started_at;
-      if (age <= STALE_PENDING_TIMEOUT) continue;
+      // §XFER-PICK：client 回報選檔視窗已開之後，給使用者較長的時間選檔。舊 client 不認得 pick_upload、
+      // 不會回報（log 一行後忽略），30 秒後照舊收掉，tray 的「另一個傳輸進行中」不會卡住
+      const auto limit = (t->pick_mode && t->pick_acked && !t->pick_bound)
+                           ? std::chrono::duration_cast<std::chrono::steady_clock::duration>(PICK_SELECT_TIMEOUT)
+                           : std::chrono::duration_cast<std::chrono::steady_clock::duration>(STALE_PENDING_TIMEOUT);
+      if (age <= limit) continue;
       const auto age_s = std::chrono::duration_cast<std::chrono::seconds>(age).count();
       BOOST_LOG(warning) << "[VIPLE-XFER] sweep_stale token=" << tok
                          << " age=" << age_s << "s pending→failed"
@@ -518,7 +564,6 @@ namespace file_transfer {
       }
     }
     m_queues.clear();
-    m_last_listing.clear();
   }
 
 }  // namespace file_transfer

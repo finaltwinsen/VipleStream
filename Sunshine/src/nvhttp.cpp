@@ -4271,9 +4271,10 @@ namespace nvhttp {
   //
   // 路徑表（全為 HTTPS、需 paired cert）：
   //   GET  /transfer/poll                 client 長輪詢拿命令（非阻塞、空就 204）
-  //   POST /transfer/result               client 回傳 list_dir 或 final ack
+  //   POST /transfer/result               client 回傳 final ack／progress／picking
   //   GET  /transfer/blob?token=…         server→client：client 拉檔
   //   POST /transfer/blob?token=…         client→server：client 推檔
+  //        §XFER-PICK：pick_upload 建的 transfer 還要帶 &filename=<檔名>&size=<位元組>，server 才決定落地檔名
   //   GET  /transfer/progress?token=…     兩端拿即時進度（給 toast / web UI）
   //
   // Token 是 v4-style 36-byte UUID，由 manager 統一發；不暴露給未認證對端。
@@ -4342,9 +4343,8 @@ namespace nvhttp {
       }
       const char *type_str = "unknown";
       switch (cmd->type) {
-        case file_transfer::command_type::list_dir: type_str = "list_dir"; break;
         case file_transfer::command_type::download_to_client: type_str = "download_to_client"; break;
-        case file_transfer::command_type::upload_from_client: type_str = "upload_from_client"; break;
+        case file_transfer::command_type::pick_upload: type_str = "pick_upload"; break;  // §XFER-PICK
         case file_transfer::command_type::cancel: type_str = "cancel"; break;
       }
       nlohmann::json out;
@@ -4352,8 +4352,6 @@ namespace nvhttp {
       out["token"] = cmd->token;
       out["filename"] = cmd->filename;
       out["size"] = cmd->size;
-      out["path"] = cmd->path;
-      out["is_directory"] = cmd->is_directory;
       response->write(SimpleWeb::StatusCode::success_ok, out.dump(), headers);
       BOOST_LOG(info) << "[VIPLE-XFER] poll EXIT 200_cmd=" << type_str
                       << " ssl="sv << ssl_ptr;
@@ -4397,13 +4395,13 @@ namespace nvhttp {
         return;
       }
       auto kind = j.value("kind", "");
-      if (kind == "listing") {
-        // Client 回傳 Downloads 目錄列表，存到 manager 給 web UI 取
-        auto entries = j.value("entries", nlohmann::json::array());
-        file_transfer::manager::instance().store_listing(uuid, entries.dump());
+      // §XFER-PICK：kind=listing（client 回傳目錄列表）已拿掉——server 不再排 list_dir，舊 client 送來也走下面的 400
+      if (kind == "picking") {
+        // §XFER-PICK：client 的選檔視窗已開，放寬等待上限（見 manager::ack_picking）
+        auto token = j.value("token", "");
+        file_transfer::manager::instance().ack_picking(uuid, token);
         response->write(SimpleWeb::StatusCode::success_ok, R"({"ok":true})");
-        BOOST_LOG(info) << "[VIPLE-XFER] result EXIT 200_listing entries="sv
-                        << entries.size() << " ssl="sv << ssl_ptr;
+        BOOST_LOG(info) << "[VIPLE-XFER] result EXIT 200_picking token=" << token.substr(0, 8) << "... ssl="sv << ssl_ptr;
         return;
       } else if (kind == "progress") {
         // §REVIEW-1103：client 每 5% 回報一次，原本一律 400 unknown_kind；而且 server→client 方向（blob GET）
@@ -4547,6 +4545,62 @@ namespace nvhttp {
       if (t->dir != file_transfer::direction::from_client) {
         response->write(SimpleWeb::StatusCode::client_error_bad_request, R"({"error":"wrong_direction"})");
         BOOST_LOG(info) << "[VIPLE-XFER] blob_post EXIT 400_wrong_dir ssl="sv << ssl_ptr;
+        return;
+      }
+      if (t->pick_mode && !t->pick_bound) {
+        // §XFER-PICK：client 在自己那邊選好檔，目標檔名與大小由 query 帶來；server 只用檔名（不含路徑）、落在 host 的 Downloads
+        const auto raw_name = get_arg(args, "filename", "");
+        const auto size_str = get_arg(args, "size", "");
+        std::uint64_t size = 0;
+        bool size_ok = !size_str.empty() && size_str.size() <= 20 &&
+                       std::all_of(size_str.begin(), size_str.end(), [](unsigned char c) { return c >= '0' && c <= '9'; });
+        if (size_ok) {
+          try {
+            size = std::stoull(size_str);
+          } catch (...) {
+            size_ok = false;
+          }
+        }
+        if (!size_ok) {
+          file_transfer::manager::instance().finalize(token, false, "bad_size");
+          response->write(SimpleWeb::StatusCode::client_error_bad_request, R"({"error":"bad_size"})");
+          BOOST_LOG(warning) << "[VIPLE-XFER] blob_post EXIT 400_bad_size (pick) ssl="sv << ssl_ptr;
+          return;
+        }
+        const auto bind = file_transfer::manager::instance().bind_pick_target(token, xfer_caller(request), raw_name, size, nullptr);
+        switch (bind) {
+          case file_transfer::pick_bind_result::ok:
+          case file_transfer::pick_bind_result::not_pick:  // 另一條連線剛決定過；底下照一般流程（open_for_receive 會檢查）
+            break;
+          case file_transfer::pick_bind_result::not_found:
+            response->write(SimpleWeb::StatusCode::client_error_not_found, R"({"error":"unknown_token"})");
+            BOOST_LOG(info) << "[VIPLE-XFER] blob_post EXIT 404_unknown_token (pick) ssl="sv << ssl_ptr;
+            return;
+          case file_transfer::pick_bind_result::wrong_client:
+            response->write(SimpleWeb::StatusCode::client_error_forbidden, R"({"error":"wrong_client"})");
+            BOOST_LOG(warning) << "[VIPLE-XFER] blob_post EXIT 403_wrong_client (pick) ssl="sv << ssl_ptr;
+            return;
+          case file_transfer::pick_bind_result::not_pending:
+            response->write(SimpleWeb::StatusCode::client_error_gone, R"({"error":"canceled"})");
+            BOOST_LOG(info) << "[VIPLE-XFER] blob_post EXIT 410_not_pending (pick) ssl="sv << ssl_ptr;
+            return;
+          case file_transfer::pick_bind_result::bad_filename:
+            file_transfer::manager::instance().finalize(token, false, "bad_filename");
+            response->write(SimpleWeb::StatusCode::client_error_bad_request, R"({"error":"bad_filename"})");
+            BOOST_LOG(warning) << "[VIPLE-XFER] blob_post EXIT 400_bad_filename (pick) ssl="sv << ssl_ptr;
+            return;
+        }
+        // 重新取快照：local_path／total_bytes 剛決定
+        t = file_transfer::manager::instance().get_transfer(token);
+        if (!t || !t->pick_bound) {
+          response->write(SimpleWeb::StatusCode::client_error_not_found, R"({"error":"unknown_token"})");
+          BOOST_LOG(info) << "[VIPLE-XFER] blob_post EXIT 404_unbound (pick) ssl="sv << ssl_ptr;
+          return;
+        }
+      } else if (t->pick_mode && t->client_uuid != xfer_caller(request)) {
+        // §XFER-PICK：已決定目標的 pick transfer 只收同一台 client 的本體
+        response->write(SimpleWeb::StatusCode::client_error_forbidden, R"({"error":"wrong_client"})");
+        BOOST_LOG(warning) << "[VIPLE-XFER] blob_post EXIT 403_wrong_client (pick bound) ssl="sv << ssl_ptr;
         return;
       }
       std::ofstream out;

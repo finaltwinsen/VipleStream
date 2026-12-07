@@ -631,6 +631,9 @@ static constexpr int kVrMsgQueueMax = 256;
 // 回呼在收影像的執行緒上，直接畫 TTF 會和其他執行緒同時用同一個字型，也會拖慢收包。
 #define SDL_CODE_CONNECTION_STATUS 117
 // §XR-HOTKEYS（2026-12-01）：118 組合鍵、119 組合鍵前綴按住／放開（定義在 streaming/xr/xrhotkeyevent.h，各輸入端共用）
+// §XFER-PICK（2026-12-07）：檔案傳輸要在 client 端跳選檔視窗（data1＝1 開／0 關）。FileTransferClient 的 worker 推過來，
+// 主執行緒放開／恢復滑鼠擷取，並把串流視窗交給選檔視窗當父視窗
+#define SDL_CODE_XFER_PICKER 120
 
 #include <openssl/rand.h>
 #include "streaming/xr/xrhotkeyevent.h"  // §XR-HOTKEYS
@@ -4133,6 +4136,44 @@ void Session::updateOptimalWindowDisplayMode()
     SDL_SetWindowDisplayMode(m_Window, &bestMode);
 }
 
+void Session::handleXferPickerUi(bool open)
+{
+    // §XFER-PICK：主執行緒。open：放開滑鼠擷取、決定能不能跳視窗，再請 FileTransferClient 開；close：恢復擷取
+    if (!open) {
+        if (m_XferPickReleasedCapture) {
+            m_XferPickReleasedCapture = false;
+            if (m_Window != nullptr &&
+                    (SDL_GetWindowFlags(m_Window) & (SDL_WINDOW_INPUT_FOCUS | SDL_WINDOW_FULLSCREEN)) != 0) {
+                m_InputHandler->setCaptureActive(true);
+            }
+            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-XFER] file picker closed; mouse capture restored");
+        }
+        return;
+    }
+    if (m_FileTransferClient == nullptr) {
+        return;
+    }
+    // 頭盔（XR 虛擬螢幕或 PCVR）裡看不到桌面的選檔視窗：不跳，回報 unsupported
+    const bool supported = (m_XrContext == nullptr) && !(m_StreamConfig.vrFlags & VIPLE_VR_SF_ENABLED);
+    quintptr owner = 0;
+    if (supported) {
+        if (m_InputHandler->isCaptureActive()) {
+            m_InputHandler->setCaptureActive(false);
+            m_XferPickReleasedCapture = true;
+        }
+#ifdef Q_OS_WIN32
+        SDL_SysWMinfo info;
+        SDL_VERSION(&info.version);
+        if (m_Window != nullptr && SDL_GetWindowWMInfo(m_Window, &info) && info.subsystem == SDL_SYSWM_WINDOWS) {
+            owner = reinterpret_cast<quintptr>(info.info.win.window);
+        }
+#endif
+    }
+    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-XFER] file picker requested: supported=%d releasedCapture=%d owner=%s",
+                supported ? 1 : 0, m_XferPickReleasedCapture ? 1 : 0, owner != 0 ? "stream window" : "none");
+    m_FileTransferClient->beginPick(owner, supported);
+}
+
 void Session::cancelFileTransfer()
 {
     // §N.6 (v1.4.103) — in-session keystroke (Ctrl+Alt+Shift+T) hook.
@@ -6355,6 +6396,15 @@ bool Session::startConnectionAsync()
                                                        status.toUtf8().constData());
                     m_OverlayManager.setOverlayState(Overlay::OverlayStatusUpdate, true);
                 });
+        // §XFER-PICK：host 要 client 選檔時，worker 從自己的執行緒呼叫這個 hook；轉成 SDL 事件讓主迴圈處理
+        // （主執行緒跑 SDL 迴圈，Qt 的事件迴圈在串流中不一定會跑）
+        m_FileTransferClient->setPickerUiHook([](FileTransferClient::PickerUiEvent e) {
+            SDL_Event ev = {};
+            ev.type = SDL_USEREVENT;
+            ev.user.code = SDL_CODE_XFER_PICKER;
+            ev.user.data1 = reinterpret_cast<void*>(static_cast<uintptr_t>(e == FileTransferClient::PickerUiEvent::Open ? 1 : 0));
+            SDL_PushEvent(&ev);
+        });
         // §PERF-1113：頭盔 VR 串流時每 10 秒才問一次（原本 2 秒）。功能保留，只是 host 送檔最多晚 10 秒才開始；
         // 每次輪詢都是一次 HTTPS 往返，戴著的時候不值得每 2 秒把 Wi-Fi 叫醒一次
         if (m_XrPcvr) {
@@ -7497,6 +7547,9 @@ void Session::exec()
                 // §REVIEW-1127 qt_stream #3：收影像的執行緒推來的連線狀態，在這裡畫 overlay
                 handleConnectionStatusOverlay((int)(intptr_t)event.user.data1);
                 break;
+            case SDL_CODE_XFER_PICKER:
+                handleXferPickerUi(event.user.data1 != nullptr);  // §XFER-PICK
+                break;
             case SDL_CODE_VR_MESSAGE:
                 s_VrMsgQueued.fetch_sub(1, std::memory_order_relaxed);
                 handleVrMessage((const uint8_t*)event.user.data2, (int)(uintptr_t)event.user.data1);
@@ -7940,6 +7993,12 @@ DispatchDeferredCleanup:
         }
 #endif
     }
+
+    // §XFER-PICK：Windows 的選檔視窗以串流視窗為父視窗，視窗拆掉之前先關掉它（最多等 2 秒）
+    if (m_FileTransferClient) {
+        m_FileTransferClient->abortPickerBlocking();
+    }
+    m_XferPickReleasedCapture = false;
 
     // §VR M3a X1：XrContext 在 decoder 之後、視窗之前拆（設計 §2.4 ④；X2 起 XrRenderer 屬於
     // decoder，先刪 decoder 才能停 XR frame thread）

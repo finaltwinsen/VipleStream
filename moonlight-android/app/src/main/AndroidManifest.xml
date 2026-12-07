@@ -199,10 +199,11 @@
             <meta-data android:name="WindowManagerPreference:FreeformWindowSize" android:value="system-default" />
             <meta-data android:name="WindowManagerPreference:FreeformWindowOrientation" android:value="landscape" />
         </activity>
+        <!-- §XFER-PICK（2026-12-07）：拿掉 noHistory。noHistory 的 Activity 一被別的畫面蓋住就被系統結束，
+             收不到系統選檔畫面（SAF）的結果。離開串流照舊由 onStop() 呼叫 finish()，只有選檔期間例外。 -->
         <activity
             android:name=".Game"
             android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|screenLayout|fontScale|uiMode|orientation|screenSize|smallestScreenSize|layoutDirection"
-            android:noHistory="true"
             android:supportsPictureInPicture="true"
             android:resizeableActivity="true"
             android:enableOnBackInvokedCallback="false"
