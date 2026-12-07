@@ -27,8 +27,8 @@ android {
         minSdk 28  // 2026-11-04：最低支援 Android 9（使用者指示）
         targetSdk 34
 
-        versionName "2.0.468"
-        versionCode = 20468
+        versionName "2.0.470"
+        versionCode = 20470
 
         // Generate native debug symbols to allow Google Play to symbolicate our native crashes
         ndk.debugSymbolLevel = 'FULL'
