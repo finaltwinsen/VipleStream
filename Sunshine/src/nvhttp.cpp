@@ -2214,9 +2214,16 @@ namespace nvhttp {
     uint32_t fovea_caps = params.caps;
 #if defined(__linux__)
     constexpr bool linux_host = true;
-    if (neg->dual_eye && !::vr::dual_tiles::client_ok(fovea_caps) && (fovea_caps & VIPLE_VR_CLIENT_CAP_FOVEA_TILES) &&
-        platf::linux_vr::dual_test_assume_tiles()) {
-      fovea_caps |= VIPLE_VR_CLIENT_CAP_DUAL_TILES;
+    if (neg->dual_eye && !::vr::dual_tiles::client_ok(fovea_caps) && platf::linux_vr::dual_test_assume_tiles()) {
+      // 開發機的模擬頭盔不宣告分塊、也不帶 vrFovea：一併補上（小檔位、200%），主機端才走得到分塊
+      fovea_caps |= VIPLE_VR_CLIENT_CAP_FOVEA_TILES | VIPLE_VR_CLIENT_CAP_DUAL_TILES;
+      neg->params.caps = fovea_caps;
+      if (neg->params.fovea <= 100) {
+        neg->params.fovea = 200;
+      }
+      if (neg->params.fovea_tiles_req < 0) {
+        neg->params.fovea_tiles_req = 1;
+      }
       BOOST_LOG(warning) << "[VIPLE-VR-DUAL] dual-test.conf assume_dual_tiles=1: treating the client as able to show foveation tiles with two pictures (it may draw them wrong)"sv;
     }
 #else

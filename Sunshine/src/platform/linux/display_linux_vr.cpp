@@ -562,6 +562,7 @@ namespace platf::linux_vr {
     //   intra_every = N   每 N 幀要一次 intra refresh 波
     //   ignore_right = 1  當作右眼那條連線沒來（驗「只有一隻眼」的處理）
     //   assume_dual_tiles = 1  協商時當作 client 懂一卡一眼＋分塊（§VR-DUAL-TILES；舊 client 畫不對，只驗主機端）
+    //   synthetic_gaze = 1     分塊時改用主機合成的視線（模擬頭盔沒有眼動，驗注視點那塊會不會跟著移）
     struct DualTest {
       bool present = false;
       bool force = false;
@@ -570,6 +571,7 @@ namespace platf::linux_vr {
       int intra_every = 0;
       bool ignore_right = false;
       bool assume_dual_tiles = false;  ///< §VR-DUAL-TILES：協商時當作 client 懂一卡一眼＋分塊（display_linux_vr.h）
+      bool synthetic_gaze = false;  ///< §VR-DUAL-TILES：分塊時不看 client 的視線，改用主機自己合成的（緩慢繞圈＋每 3 秒跳一次）
     };
 
     DualTest read_dual_test() {
@@ -609,6 +611,8 @@ namespace platf::linux_vr {
           test.ignore_right = value == "1";
         } else if (key == "assume_dual_tiles") {
           test.assume_dual_tiles = value == "1";
+        } else if (key == "synthetic_gaze") {
+          test.synthetic_gaze = value == "1";
         }
       }
       return test;
@@ -1960,7 +1964,15 @@ namespace platf::linux_vr {
         const int64_t now = platf::vr_clock_ticks();
         bool valid = false;
         float tx = 0.0f, ty = 0.0f;
-        if (tile_gaze_) {
+        if (dual_test_.synthetic_gaze) {
+          // 測試開關：每 3 秒換一個視線方向（大約 ±17° 水平、±11° 垂直的八個點），驗注視點那塊跟著移與死區
+          const int64_t step = now / 3'000'000'000LL;
+          const float ang = static_cast<float>(step % 8) * 0.785398f;
+          tx = 0.3f * std::cos(ang);
+          ty = 0.2f * std::sin(ang);
+          valid = true;
+          ++gaze_valid_;
+        } else if (tile_gaze_) {
           gaze_sample_t gz;
           // 樣本要新（server 收到不超過 250 ms）：頭盔停送時不拿最後一筆一直用
           if (latest_gaze(gz) && now - gz.arrival_ns < 250'000'000LL &&
