@@ -38,6 +38,7 @@
   #include <cstdlib>
   #include <filesystem>
 
+  #include "src/platform/linux/display_linux_vr.h"  // dual_test_layer_extra
   #include "src/platform/linux/linux_vr_pose.h"
   #include "src/platform/linux/vr_linux_game.h"  // §VR-LINUX-GAME
   #include "src/platform/linux/vr_linux_guard.h"
@@ -1039,6 +1040,12 @@ namespace vr::orchestrator {
           if (const std::string line = ::vr::dualgpu::dev_fault_layer_line(fault); !line.empty()) {
             ipc.layer_profile += line;
             BOOST_LOG(warning) << "[VIPLE-VR-DUAL] development fault injection for the layer: " << config::vr.dual_gpu_dev_fault;
+          }
+        }
+        if (!ipc.layer_profile.empty()) {
+          if (const std::string extra = platf::linux_vr::dual_test_layer_extra(); !extra.empty()) {
+            ipc.layer_profile += extra;
+            BOOST_LOG(warning) << "[VIPLE-VR-DUAL] development override from dual-test.conf appended to the layer profile (" << extra.size() << " bytes)";
           }
         }
         BOOST_LOG(info) << "[VIPLE-VR-DUAL] layer profile for appid=" << ipc.steam_appid << ": "

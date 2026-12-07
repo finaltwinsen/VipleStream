@@ -7,6 +7,9 @@
  *
  * 加一款遊戲之前要做到：開發用的逐像素核對（VIPLE_MIRROR_MP_VERIFY）兩眼 0 差異、5 分鐘端到端沒有掉幀與顯示卡錯誤；
  * 只在模擬頭盔驗過的標 verified="emulated"，真頭盔配戴過的標 "worn"。
+ * verified="smoke"（2026-12-08）：只做過冒煙測試——模擬頭盔跑 5 分鐘，layer 回報 dual-ready、兩張卡各自穩定出幀、沒有掉幀與
+ * 顯示卡錯誤，兩眼畫面抽樣目視正確；沒有做逐像素核對。這一級一律用「不在清單也試用」那組保守設定（kTrialLayer：記憶體位址
+ * 兩張卡要一致、顯示記憶體只開 MINHEAP），不開任何靠遊戲特性的節省。做過逐像素核對再升成 emulated、調設定。
  * 顯示記憶體三項（SPECTATOR／LAZY／MINHEAP）只在驗過的遊戲開：LAZY 會讓兩張卡的記憶體位址不同步，只能和 BDA_DIFF=ignore 一起用。
  * layer 裡這三項沒設時預設是開（BDA_DIFF 不是 ignore 時 layer 自己關掉 SPECTATOR／LAZY），所以沒驗過的遊戲要明確寫 =0。
  */
@@ -21,7 +24,7 @@ namespace vr::dualgpu {
   struct profile_t {
     uint32_t steam_appid;
     const char *name;
-    const char *verified;  ///< "worn"＝真頭盔配戴過、"emulated"＝只在模擬頭盔驗過
+    const char *verified;  ///< "worn"＝真頭盔配戴過、"emulated"＝只在模擬頭盔驗過、"smoke"＝只做過冒煙測試（見上）
     const char *layer;  ///< 這款遊戲額外的 layer 設定（每行 KEY=VALUE），接在共同設定之後
   };
 
@@ -31,6 +34,13 @@ namespace vr::dualgpu {
     "VIPLE_MIRROR_OUT=local\n"
     "VIPLE_MIRROR_PROTO=vxr1x2\n"
     "VIPLE_MIRROR_MP=1\n";
+
+  /// 「不在清單也試用」與 verified="smoke" 的遊戲共用的保守設定：記憶體位址兩張卡要一致（BDA_DIFF 不設＝嚴格）、
+  /// 顯示記憶體只開「回報較小的那張」，多 pass 的眼別要連續猜對才分（MP=1 本來的行為），立體繪圖認不出單眼版就兩張卡都畫
+  inline constexpr const char *kTrialLayer =
+    "VIPLE_MIRROR_VRAM_SPECTATOR=0\n"
+    "VIPLE_MIRROR_VRAM_LAZY=0\n"
+    "VIPLE_MIRROR_VRAM_MINHEAP=1\n";
 
   inline constexpr profile_t kProfiles[] = {
     // DXVK／D3D11、經 xrizer。12-06 真頭盔區網配戴；12-07 顯示記憶體三項（第二張卡省約 400 MB）兩眼逐像素 0 差異
@@ -47,6 +57,16 @@ namespace vr::dualgpu {
      "VIPLE_MIRROR_VRAM_SPECTATOR=0\n"
      "VIPLE_MIRROR_VRAM_LAZY=0\n"
      "VIPLE_MIRROR_VRAM_MINHEAP=0\n"},
+    // ── 以下 12-08 冒煙測試（模擬頭盔、每眼 1440@90、各 5 分鐘），都是 DXVK／D3D11 經 xrizer ──
+    // Unreal：兩眼並排畫在同一張貼圖（layer 的並排判斷，viple_layer_mp.inc 的 mp_sbs_set）。目前幾乎所有 draw 兩張卡都畫
+    // （viewport 跨中線），第二張卡分擔的是右眼的擷取與編碼
+    {846470, "Moss", "smoke", kTrialLayer},
+    {2059670, "Moss: Book II", "smoke", kTrialLayer},
+    // Unity：立體繪圖一次畫兩眼，layer 改寫出單眼版（MVS 統計：立體繪圖層全部分眼）
+    {810500, "PowerBeatsVR", "smoke", kTrialLayer},
+    {2494440, "Toy Trains", "smoke", kTrialLayer},
+    {3133010, "Tiny Flock", "smoke", kTrialLayer},
+    {2899670, "Sword Trip", "smoke", kTrialLayer},
   };
 
   /// 白名單裡的這款遊戲；不在清單回 nullptr
@@ -62,13 +82,7 @@ namespace vr::dualgpu {
     return nullptr;
   }
 
-  /// 「不在清單也試用」的保守設定：記憶體位址兩張卡要一致（BDA_DIFF 不設＝嚴格）、顯示記憶體只開「回報較小的那張」，
-  /// 多 pass 的眼別要連續猜對才分（MP=1 本來的行為），立體繪圖認不出單眼版就兩張卡都畫
-  inline constexpr const char *kTrialLayer =
-    "VIPLE_MIRROR_VRAM_SPECTATOR=0\n"
-    "VIPLE_MIRROR_VRAM_LAZY=0\n"
-    "VIPLE_MIRROR_VRAM_MINHEAP=1\n";
-
+  /// 「不在清單也試用」：共同設定＋保守設定（kTrialLayer，定義在白名單前面）
   inline std::string trial_profile() {
     return std::string(kCommonLayer) + kTrialLayer;
   }

@@ -595,6 +595,7 @@ namespace platf::linux_vr {
       bool ignore_right = false;
       bool assume_dual_tiles = false;  ///< §VR-DUAL-TILES：協商時當作 client 懂一卡一眼＋分塊（display_linux_vr.h）
       bool synthetic_gaze = false;  ///< §VR-DUAL-TILES：分塊時不看 client 的視線，改用主機自己合成的（緩慢繞圈＋每 3 秒跳一次）
+      std::string layer_extra;  ///< 開發用：接在這一場 layer 設定後面的 KEY=VALUE（以 ; 分隔），試新遊戲的設定用
     };
 
     DualTest read_dual_test() {
@@ -636,6 +637,9 @@ namespace platf::linux_vr {
           test.assume_dual_tiles = value == "1";
         } else if (key == "synthetic_gaze") {
           test.synthetic_gaze = value == "1";
+        } else if (key == "layer_extra") {
+          // 值本身含 '='（KEY=VALUE;KEY=VALUE）：取第一個 '=' 之後的整段
+          test.layer_extra = value;
         }
       }
       return test;
@@ -2218,5 +2222,16 @@ namespace platf::linux_vr {
 
   bool dual_test_assume_tiles() {
     return read_dual_test().assume_dual_tiles;
+  }
+
+  std::string dual_test_layer_extra() {
+    std::string out;
+    for (const char c : read_dual_test().layer_extra) {
+      out += c == ';' ? '\n' : c;
+    }
+    if (!out.empty() && out.back() != '\n') {
+      out += '\n';
+    }
+    return out;
   }
 }  // namespace platf::linux_vr

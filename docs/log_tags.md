@@ -3450,3 +3450,68 @@ client:
   `control @… not available (…); using $XDG_RUNTIME_DIR/viple-vr` 是退回路徑式（server 不在場次或是舊版）。`ERROR: … refusing to run` 是版本不符。
   `[VIPLE-XR-RT] layer_capture=0|1 (server layer_mode=… wanted=… dual layer loaded=… layer state=…)`：`xrCreateSession` 決定這一場由誰擷取。
 - `[VIPLE-XR-IPC] capture relay: <路徑> -> @…`、`connected a local capture …`（遊戲行程）：一卡一眼場次中，只認得路徑式 `capture.sock` 的雙卡 layer 經 runtime 轉接到 server。
+
+### 2026-12-08：Linux host 的 VR 丟張恢復、頭盔熱點、Steam 啟動流程、一卡一眼逐款驗證（2.0.482～2.0.490）
+
+**§VR-RFI（host，Linux 的 PCVR 場次）**：丟張後不跑 intra refresh 波，下一張改參考丟張之前那張（NVENC reference frame invalidation）。
+```
+[VIPLE-VR-RFI] loss recovery: reference invalidation (IDR when the lost range is too long), client irFrames=1
+[VIPLE-VR-LINUX] encoder ready device=<n> <W>x<H> intra=1 refs=7 rfi=1
+[VIPLE-VR-DUAL] eye <0|1> encoder ready device=<n> <W>x<H> kbps=<n> intra=1 refs=7 rfi=1
+[VIPLE-VR-RFI] f=<這一張> first lost=<最早丟的> span=<張數> -> references invalidated|not possible, IDR instead (+<n> suppressed)
+[VIPLE-VR-RFI] f=<n> [eye <i> ]invalidation failed (<原因>), sending an IDR[ on both eyes]        (warning)
+```
+- 第一行在 `/launch` 協商時印：這一場給 client 的波長是 1（client 的 `[VIPLE-VR-SESSION] negotiated … irFrames=1`、`[VIPLE-VR-LOSSHOLD] on … waveFrames=1`）。
+- `span`＝從最早丟的那張到目前要編的這張隔幾張。參考緩衝 7 張，`span` ≤ 6 才作廢得了；更長（回報晚到、連續丟很多）就退回 IDR，後面會接一行
+  `[VIPLE-VR-ENC] idr reason=refresh-fallback … (reference invalidation not possible)`。常態應該大多是 `references invalidated`；`not possible` 佔多數＝丟張回報到得太晚
+  （看 client 的 `[VIPLE-VR-LOSS] 10s` 的 `lossToRefresh`）。每秒最多一行，其餘計在 `suppressed`。
+- 恢復點那一張照舊印 `[VIPLE-VR-ENC] refresh wave f=<n> cnt=1 reason=loss`。client 的 `[VIPLE-VR-LOSS] 10s … recover avg=` 從等 8 張的波（70～170 ms）降到一兩張（12～25 ms）。
+- 驗法（不靠頭盔）：模擬頭盔帶 `--vr-inject-loss <秒>` 與 `--dump-bitstream`，把被回報丟掉的那一張從傾印拿掉再解一次，恢復點那一張起要和完整串流逐點相同。
+
+**§FRAME-HOTSPOT-LAN-IDLE（頭盔 client）**：區網場次、串流轉接器熱點本來就開著、host 回報它不會連（`status state=1|2|4`）時，這一場暫停熱點，結束還原。
+```
+[VIPLE-VR-HOTSPOT] streaming adapter hotspot paused for this session: the host reports it will not join it (state <n>) and it shares the headset's only radio with the Wi-Fi link in use[ (another device was connected to it)]; it is switched back on when the session ends; interface down after <ms> ms
+[VIPLE-VR-HOTSPOT] the host reports it will not join the hotspot (state <n>) but it is reachable over it - leaving the hotspot on
+```
+- 第一行在收到靜態回報後約 8 秒出現（等多連線先找走熱點的那一條）；之後 `[VIPLE-WIFI-SCANBLOCK]` 已經列進去的 `wlanap` 不影響。場次結束印既有的還原行。
+- 第二行＝這台 host 的位址在熱點上、或這一場有連線走熱點（host 上別的程式把網卡連上來了），不暫停。
+- 沒有這兩行、熱點又整場開著：看 `[VIPLE-VR-HOTSPOT] status state=` 是不是靜態的 1／2／4（5 以上是在連或連上了），以及 server 會不會回報（舊 server 不回報＝照舊不碰）。
+
+**§VR-HOST-ACTION 的三個補充（host）**
+```
+[VIPLE-VR-HOLD] Steam is busy with <Task> before it starts the game - not a dialog, waiting (up to 20 min)
+[VIPLE-VR-HOLD] ready (early): the user answered Steam and nothing else is asking - the headset can come back and wait in VR while the game starts (up to 120 s)
+[VIPLE-VR-HOLD] attach: the headset came back while the game is still starting - waiting for the game's runtime
+[VIPLE-VR-HOLD] the same headset asked for another game - cancelling the hold it was waiting on
+```
+- `Steam is busy with`（§VR-HOLD-AUTOTASK）：Steam 自己會跑完的啟動步驟（`ProcessingShaderCache`、`SynchronizingCloud`…，判斷在 `vr_host_action.h` 的 `is_auto_task`）超過 2 秒。
+  不進 HOLD、不請頭盔切桌面，只是把等 runtime 的上限往後延。Task 名稱是 `Show…` 開頭的才是對話框（照舊 `enter: … asking the headset to switch to the host desktop`）。
+- `ready (early)`（§VR-HOLD-EARLY，只有 Linux 的流程）：使用者回答完（`continues: the user answered …`）之後 2 秒內沒有下一個對話框就先標成 ready，頭盔結束桌面串流回 VR 等；
+  接著是 `attach: … while the game is still starting`，之後照一般啟動等 `step=wait-runtime`。遊戲先接上的話仍是原本的 `ready: the game connected`。
+- `cancelling the hold`（§VR-HOLD-SWITCH）：HOLD 中同一個頭盔改開另一款遊戲。這一次的 `/launch` 仍回 `VR_BUSY`，幾秒後再開就進得去。
+
+**§VR-LINUX-LAUNCH-VR（host）**：Linux 開 Steam 遊戲先用 `steam://launch/<appid>/VR`。
+```
+[VIPLE-VR-ORCH] step=launch-app result=ok reason=steam://launch/<appid>/VR via systemd-run: …
+[VIPLE-VR-ORCH] Steam did not react to steam://launch/<appid>/VR within 6 s - sent steam://rungameid/<appid> (ok)        (warning)
+```
+- 有多個啟動選項（SteamVR 模式／Oculus 模式）的遊戲不再跳 `ShowLaunchOption`。第二行＝Steam 的 console_log 6 秒內沒有這款遊戲的任何 `GameAction`、遊戲行程也沒出現，
+  補送舊的網址。兩種都沒反應時最常見的原因是主機桌面上還開著同一款遊戲上一次沒回答的對話框（Steam 不接受新的啟動）。
+
+**一卡一眼的雙卡 layer（遊戲行程的 stderr；Steam 開的遊戲在 `journalctl --user`，前綴 `[VIPLE-MIRROR] <pid>`）**
+```
+多 pass：影像 <id> <W>x<H> fmt=<n> 是兩眼並排的貼圖（兩層都從它複製、寬高比是眼睛的兩倍）；眼睛 RT 尺寸定為 <W>x<H>，畫進這個尺寸的繪圖層照 viewport 分眼
+MP-STAT <秒>s frames=<n> fps=<f> draws/frame 左眼=<n> 右眼=<n> 其他=<n> 猜=<n> 採用=<n> 猜錯=<n> | 送卡 A=<n> B=<n> both=<n> cap sent=<n> drops=<n> busy=<n> full=<n> connects=<n> disconnects=<n> b_lag_max=<n>
+```
+- 第一行（並排）：Unreal 這類把兩眼並排畫在同一張貼圖的遊戲。沒有這一行、而 `多 pass：影像 … 左眼 → 右眼`／`右眼 → 左眼` 一直交替出現＝並排沒認出來，兩眼會缺畫面。
+- `MP-STAT` 每 5 秒一行，是逐款驗證看的主要數字：`fps` 要等於頭盔的更新率、`猜錯`／`drops`／`busy`／`full` 要是 0。`送卡 A／B`＝只送一張卡的 draw（分眼有效的部分），
+  `both`＝兩張卡都畫的。
+- 試一款新遊戲的設定不必重建 server：場次的執行目錄（`$XDG_RUNTIME_DIR/viple-vr/`）放 `dual-test.conf`，寫 `layer_extra = KEY=VALUE;KEY=VALUE`，host 印
+  `[VIPLE-VR-DUAL] development override from dual-test.conf appended to the layer profile (<n> bytes)`（warning）。用完刪掉。
+
+**§VR-PLAYAREA-LINUX（Linux 的 OpenXR runtime，遊戲行程的 stderr）**
+```
+[VIPLE-XR-RT] xrGetReferenceSpaceBoundsRect STAGE: <寬> x <深> m[（client 沒給，回報沒有範圍）]
+```
+- 遊戲第一次問活動範圍時印（值變了再印）。數字來自頭盔 `/launch` 帶的 `vrPlayArea`（client 的 `[VIPLE-XR] STAGE play area bounds: … m`）。照活動範圍擺場地的遊戲
+  （The Thrill of the Fight）場地不對時先看這一行有沒有、數字對不對。

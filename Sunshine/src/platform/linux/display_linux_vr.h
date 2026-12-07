@@ -42,4 +42,8 @@ namespace platf::linux_vr {
   /// §VR-DUAL-TILES（開發用）：測試開關檔 dual-test.conf 有 assume_dual_tiles = 1 時回 true＝協商時把 client 當成懂
   /// 「一卡一眼＋分塊」（舊 client 畫不對，只用來在主機端驗證編碼與 log；同 force = 1 的用途）
   bool dual_test_assume_tiles();
+
+  /// 開發用：測試開關檔 dual-test.conf 的 `layer_extra = KEY=VALUE;KEY=VALUE`，換成每行一筆、接在這一場下發給雙卡 layer 的
+  /// 設定後面（後面的蓋過前面的）。用來在不重建 server 的情況下試一款新遊戲該用哪些設定；沒有這個檔或這一行回空字串
+  std::string dual_test_layer_extra();
 }  // namespace platf::linux_vr

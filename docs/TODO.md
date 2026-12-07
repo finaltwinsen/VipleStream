@@ -25,7 +25,21 @@
     右眼編碼器那張卡的 PCI 位址（cuDeviceGetPCIBusId）對照 Xid 事件那張卡的 nvmlDeviceGetPciInfo，不同才記失敗。（遊戲中途載入畫面兩眼一起停送的誤判 2.0.471 已改：另一眼還在送才用 2 秒門檻，
     兩眼都停要 30 秒才算第二張卡卡死）
   - xrizer 原始碼鏡像放 GitHub 固定 tag（發佈時由使用者決定上傳）；IPC 拆跨平台（Windows：DXVK＋OpenComposite＋自己的 runtime）。
+  - 12-08 逐款冒煙測試（模擬頭盔，每眼 1440@90）之後白名單多了六款 `smoke` 級（Moss、Moss: Book II、PowerBeatsVR、Toy Trains、
+    Tiny Flock、Sword Trip），用保守設定。要升級的話每款做逐像素核對（`VIPLE_MIRROR_MP_VERIFY`）再調顯示記憶體三項；真頭盔每款戴一次。
+  - 兩眼並排的遊戲（Unreal：Moss 兩款）目前幾乎所有 draw 兩張卡都畫（viewport 跨中線，多半是 instanced stereo），第二張卡只分擔
+    右眼的擷取與編碼。要省到算圖得認出它的單眼版（像 Unity 那條的 shader 改寫）。先量：`dual-test.conf` 的
+    `layer_extra = VIPLE_MIRROR_MVS=2` 看 `MVS-STAT` 的 draw 分類。
+  - 有 EULA 的遊戲第一次要使用者自己在主機上接受（All-In-One Sports VR、Pixel Dungeon VR 還沒測到遊戲本體）。
   驗：使用者從頭盔的 App 清單選桌球、CachyOS 常駐 server 自動一卡一眼，兩眼同步、延遲不高於單路。
+- **§VR-RFI 丟張後作廢參考（Linux host，2.0.482）** — 恢復從等 8 張的波降到一兩張；12-08 配戴「停頓確實縮短，但還感覺得到輕微的停頓」。剩：
+  - 參考緩衝 7 張偏緊：真實丟包下回報晚到時 `span` 常落在 5～6，再多就退回 IDR（12-08 一場 110 秒有 2 次）。評估加深
+    （每眼 2160 在 HEVC level 5.2 的上限是 8 張含目前這張；要更深得升 level，頭盔硬體解碼器要先驗）或讓 client 更早回報
+    （丟張後不等補包逾時就送 LOSS）。
+  - Windows host 還是 8 張的波：同一套（`nvenc_base` 已有 `invalidate_ref_frames`）可以接上，要先在 Windows 驗「恢復點起逐點相同」。
+  - §FRAME-HOTSPOT-LAN-IDLE（頭盔 2.0.483：host 不會連熱點就暫停熱點）還沒有實際場次驗過；它應該讓連 Linux host 的丟張大幅減少。
+  驗：頭盔連 Linux host 每眼 2160 全速，`[VIPLE-VR-HOTSPOT] … paused for this session` 出現、`[VIPLE-VR-LOSS] 10s` 的 lossEvents 明顯少於
+  12-08 的每 10 秒 2～5 次、`recover avg` 在 30 ms 內；使用者不再感覺到停頓。
 - **§VR-AV1-LOSS 頭盔 VR 的 AV1（目前停用，VR 一律 HEVC）** — 頭盔的 AV1 解碼器丟一張之後要等關鍵幀才恢復；「停送到關鍵幀」
   （`vr_av1 = enabled`＋`vr_av1_recovery = idr_hold`）無人場次已驗過 7 次丟幀全部恢復。剩：使用者配戴確認畫質與凍住的感受，
   之後才讓 server 宣告 `VIPLE_VR_SERVER_CAP_VR_AV1`。換編碼格式或恢復機制時，丟幀注入是必驗項目。
