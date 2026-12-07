@@ -2368,6 +2368,24 @@ client  app: every known host could not join the hotspot a short while ago - not
   - 冷卻 30 s 起、連續取消每次加倍、上限 10 min；授權成功就歸零。
   - 對話框要顯示程式名稱，systemd 單元必須叫 `app-app.viplestream.server.service`（portal 用 cgroup 單元名稱找 app ID）。
 
+### `[VIPLE-VDISP]` —— Linux 虛擬螢幕（§LINUX-VDISP，2026-12-07）
+伺服器端（`Sunshine/src/platform/linux/kwin_vdisplay.cpp`）。KDE Plasma 上平面串流擷取 KWin 虛擬螢幕、串流期間關實體螢幕，
+說明見 `docs/linux_virtual_display.md`。
+```
+[VIPLE-VDISP] KWin zkde_screencast_unstable_v1 v%d available | compositor has no zkde_screencast_unstable_v1 …
+[VIPLE-VDISP] outputs before: [<name> on|off WxH@Hz pos=x,y prio=n scale=s]…
+[VIPLE-VDISP] watchdog pid=%d armed: <kscreen-doctor 參數>
+[VIPLE-VDISP] virtual output came up as WxH@Hz, want WxH@Hz      ← KWin 套用了上次的模式，接著改模式並重建
+[VIPLE-VDISP] virtual output mode verified: WxH@Hz | mode mismatch: got … wanted … -- streaming the actual mode
+[VIPLE-VDISP] ready in %d ms: node=%u WxH@Hz exclusive=0|1 input offset=x,y desktop=WxH zkde v%d
+[VIPLE-VDISP] capturing virtual output WxH node=%u input offset=x,y desktop=WxH
+[VIPLE-VDISP] physical outputs restored (<原因>, attempt n): …      ← 原因：idle、mode change、server shutdown、startup、setup failed…
+[VIPLE-VDISP] could not restore physical outputs (…) -- marker kept at <path>
+[VIPLE-VDISP] found <marker> from pid %d (server did not stop cleanly); restoring physical outputs
+[VIPLE-VDISP] virtual display unavailable; falling back to the regular capture
+```
+  - 看門狗的 log 在設定目錄的 `vdisplay_watchdog.log`（`[VIPLE-VDISP] watchdog: server %d gone, restoring physical outputs: …`）。
+
 ### `[VIPLE-VR-GAZE]` —— 眼動追蹤與動態注視點（§VR-GAZE-FOVEA，2026-10-31）
 
 用戶端（`moonlight-qt/app/streaming/xr/xrcontext.cpp`）與伺服器端驅動程式（`Sunshine/src/platform/windows/steamvr_driver/direct_mode.cpp`），每 10 秒輸出彙總：

@@ -66,6 +66,9 @@ namespace video {
     bool vrDualEye = false;
     /// §FLAT-FRUC-SRV（2026-12-01）：client 要求、server 接受了 server 協力補幀（/launch 的 flatFrucSrv=1）
     int flatFrucSrv = 0;
+    /// §LINUX-VDISP（2026-12-07）：true＝client 串流場次的擷取（RTSP 建立的設定），false＝編碼器探測。
+    /// Linux 的虛擬螢幕只為串流場次建立，探測不建（免得每次 /launch 探測都把實體螢幕關一下）。
+    bool streamCapture = false;
   };
 
   /**

@@ -4743,6 +4743,42 @@ not matter). Any other value is reported in the log as an invalid value and the 
     </tr>
 </table>
 
+### linux_virtual_display
+
+<table>
+    <tr>
+        <td>Description</td>
+        <td colspan="2">
+            VipleStream: on KDE Plasma (KWin Wayland), create a virtual display for each desktop (non-VR) stream at the
+            client's resolution and refresh rate, and make it the only display while streaming: the physical displays
+            are turned off and come back as they were when the stream ends (also after a crash: a marker file and a
+            small watchdog restore them). Falls back to the regular capture when KWin, `kscreen-doctor` or any step is
+            unavailable. Used when `capture` is unset, `kwin_virtual`, `kms` or `portal`.
+            See docs/linux_virtual_display.md.
+            @note{Applies to Linux only.}
+        </td>
+    </tr>
+    <tr>
+        <td>Default</td>
+        <td colspan="2">@code{}auto@endcode</td>
+    </tr>
+    <tr>
+        <td>Example</td>
+        <td colspan="2">@code{}
+            linux_virtual_display = disabled
+            @endcode</td>
+    </tr>
+    <tr>
+        <td rowspan="2">Choices</td>
+        <td>auto</td>
+        <td>Use the virtual display when the desktop supports it.</td>
+    </tr>
+    <tr>
+        <td>disabled</td>
+        <td>Always capture the physical display.</td>
+    </tr>
+</table>
+
 ### encoder
 
 <table>

@@ -1,0 +1,81 @@
+/**
+ * @file src/platform/linux/kwin_vdisplay.h
+ * @brief §LINUX-VDISP：平面串流時在 KDE Plasma（KWin Wayland）建一個虛擬螢幕來擷取，像 Windows host 的 VDD。
+ *
+ * - 用 KWin 的 zkde_screencast_unstable_v1.stream_virtual_output(_with_description) 建輸出，KWin 交出 PipeWire node，
+ *   擷取沿用 portalgrab.cpp 的 PipeWire→DMA-BUF→編碼路徑。
+ * - 串流期間只留虛擬螢幕（主螢幕、0,0），實體螢幕停用；結束時恢復。關之前把實體輸出的設定寫進標記檔
+ *   （設定目錄的 vdisplay_restore.json），並起一個看門狗子行程：server 被 kill 或當掉時由它恢復實體螢幕。
+ *   server 下次啟動看到標記檔也會恢復。
+ * - 虛擬螢幕在最後一個擷取者放開後 3 秒才收掉（擷取重建、同解析度重連時不必重建、實體螢幕不會閃）。
+ */
+#pragma once
+
+#include <cstdint>
+#include <memory>
+
+#include "kwin_vdisplay_logic.h"
+
+namespace kwin_vdisplay {
+
+  struct session_info_t {
+    std::uint32_t node = 0;  ///< PipeWire node
+    int width = 0;  ///< 虛擬螢幕實際的像素大小
+    int height = 0;
+    double hz = 0.0;  ///< 虛擬螢幕實際的更新率
+    logic::geometry_t geo;  ///< uinput 絕對座標用的外框與位移
+    bool exclusive = false;  ///< 實體螢幕已停用
+  };
+
+  /// 擷取端持有的租約；最後一份放開後 3 秒收掉虛擬螢幕。
+  class lease_t {
+  public:
+    lease_t() = default;
+    lease_t(const lease_t &) = delete;
+    lease_t &operator=(const lease_t &) = delete;
+    ~lease_t();
+
+    /// 擷取初始化失敗：放開時不等 3 秒，立刻收掉並恢復實體螢幕（讓接下來退回的 KMS 擷取拿得到螢幕）。
+    void abandon() {
+      abandoned_ = true;
+    }
+
+  private:
+    bool abandoned_ = false;
+  };
+
+  enum class use_e {
+    none,  ///< 不用虛擬螢幕
+    attach,  ///< 只接上已經存在的虛擬螢幕（編碼器探測）
+    create,  ///< 需要時建立
+  };
+
+  /**
+   * @brief 這次擷取要不要用虛擬螢幕。
+   * @param stream_capture 真的串流場次（video::config_t::streamCapture），false＝編碼器探測
+   * @param no_other_source 除了 XDG portal 之外沒有任何可用的擷取來源（探測時改用虛擬螢幕，免得 portal 跳對話框）
+   */
+  use_e decide(bool stream_capture, bool no_other_source);
+
+  /**
+   * @brief 取得（必要時建立）虛擬螢幕。
+   * @param width,height,hz client 要的模式
+   * @param allow_create false＝只接上已存在的（大小不同也接上）
+   * @param info 輸出：node、實際大小與更新率、輸入座標
+   * @return 失敗回 nullptr（呼叫端退回原本的擷取方式）
+   */
+  std::shared_ptr<lease_t> acquire(int width, int height, double hz, bool allow_create, session_info_t &info);
+
+  /// 虛擬螢幕目前存在（串流中，或放開後 3 秒內）。這時實體螢幕通常關著。
+  bool active();
+
+  /// 擷取初始化失敗：10 分鐘內不再用虛擬螢幕（直接走原本的擷取）。
+  void note_failure();
+
+  /// server 啟動：上次沒正常結束留下標記檔 → 依標記檔恢復實體螢幕。
+  void startup_recover();
+
+  /// server 正常停止：立刻收掉虛擬螢幕並恢復實體螢幕。
+  void shutdown();
+
+}  // namespace kwin_vdisplay

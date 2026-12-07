@@ -490,6 +490,17 @@ if(PIPEWIRE_FOUND AND GIO_FOUND)
     list(APPEND PLATFORM_LIBRARIES ${PIPEWIRE_LIBRARIES})
     list(APPEND PLATFORM_TARGET_FILES
             "${CMAKE_SOURCE_DIR}/src/platform/linux/portalgrab.cpp")
+
+    # §LINUX-VDISP：KDE Plasma（KWin）的虛擬螢幕，經 PipeWire 交給 portalgrab 的擷取路徑
+    if(WAYLAND_FOUND)
+        GEN_WAYLAND("${CMAKE_SOURCE_DIR}/third-party" "kde-protocols" zkde-screencast-unstable-v1)
+        add_compile_definitions(SUNSHINE_BUILD_KWIN_VDISPLAY)
+        list(APPEND PLATFORM_TARGET_FILES
+                "${CMAKE_SOURCE_DIR}/src/platform/linux/kwin_vdisplay.h"
+                "${CMAKE_SOURCE_DIR}/src/platform/linux/kwin_vdisplay.cpp"
+                "${CMAKE_SOURCE_DIR}/src/platform/linux/kwin_vdisplay_logic.h"
+                "${CMAKE_SOURCE_DIR}/src/platform/linux/kwin_vdisplay_logic.cpp")
+    endif()
 endif()
 
 if(NOT ${CUDA_FOUND}

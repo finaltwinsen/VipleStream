@@ -28,6 +28,9 @@
 // local includes
 #include "cuda.h"
 #include "graphics.h"
+#ifdef SUNSHINE_BUILD_KWIN_VDISPLAY
+  #include "kwin_vdisplay.h"
+#endif
 #include "src/main.h"
 #include "src/platform/common.h"
 #include "src/video.h"
@@ -901,6 +904,10 @@ namespace portal {
       stream_data.frame_ready = ready;
     }
 
+    /// §LINUX-VDISP：KWin 虛擬螢幕的串流不送 maxFramerate（KWin 給的是虛擬螢幕的更新率範圍，和 0/1 的範圍交集是空的，
+    /// 第一次協商一定失敗）；更新率由虛擬螢幕的模式決定
+    bool omit_max_framerate = false;
+
     // §REVIEW-1103：回傳是否連上 PipeWire（core 不是 NULL），連不上時呼叫端要讓 display 初始化失敗
     bool init(int stream_fd, int stream_node, std::shared_ptr<shared_state_t> shared_state) {
       fd = stream_fd;
@@ -911,9 +918,14 @@ namespace portal {
 
       context = pw_context_new(pw_thread_loop_get_loop(loop), nullptr, 0);
       if (context) {
-        int connect_fd = fcntl(fd, F_DUPFD_CLOEXEC, 0);
-        if (connect_fd >= 0) {
-          core = pw_context_connect_fd(context, connect_fd, nullptr, 0);
+        if (fd < 0) {
+          // §LINUX-VDISP：KWin 虛擬螢幕的 node 在使用者自己的 PipeWire 上（不是 portal 交來的 fd）
+          core = pw_context_connect(context, nullptr, 0);
+        } else {
+          int connect_fd = fcntl(fd, F_DUPFD_CLOEXEC, 0);
+          if (connect_fd >= 0) {
+            core = pw_context_connect_fd(context, connect_fd, nullptr, 0);
+          }
         }
         if (core) {
           pw_core_add_listener(core, &core_listener, &core_events, nullptr);
@@ -979,7 +991,7 @@ namespace portal {
                                                  cuda_can_import);
         if (use_dmabuf) {
           for (int i = 0; i < n_dmabuf_infos; i++) {
-            auto format_param = build_format_parameter(&pod_builder, width, height, refresh_rate, dmabuf_infos[i].format, dmabuf_infos[i].modifiers, dmabuf_infos[i].n_modifiers);
+            auto format_param = build_format_parameter(&pod_builder, width, height, refresh_rate, dmabuf_infos[i].format, dmabuf_infos[i].modifiers, dmabuf_infos[i].n_modifiers, !omit_max_framerate);
             params[n_params] = format_param;
             n_params++;
           }
@@ -990,7 +1002,7 @@ namespace portal {
           if (fmt.fourcc == 0) {
             break;
           }
-          auto format_param = build_format_parameter(&pod_builder, width, height, refresh_rate, fmt.pw_format, nullptr, 0);
+          auto format_param = build_format_parameter(&pod_builder, width, height, refresh_rate, fmt.pw_format, nullptr, 0, !omit_max_framerate);
           params[n_params] = format_param;
           n_params++;
         }
@@ -1145,7 +1157,7 @@ namespace portal {
     int fd;
     int node;
 
-    static struct spa_pod *build_format_parameter(struct spa_pod_builder *b, uint32_t width, uint32_t height, uint32_t refresh_rate, int32_t format, uint64_t *modifiers, int n_modifiers) {
+    static struct spa_pod *build_format_parameter(struct spa_pod_builder *b, uint32_t width, uint32_t height, uint32_t refresh_rate, int32_t format, uint64_t *modifiers, int n_modifiers, bool with_max_framerate) {
       struct spa_pod_frame object_frame;
       struct spa_pod_frame modifier_frame;
       std::array<struct spa_rectangle, 3> sizes;
@@ -1165,7 +1177,7 @@ namespace portal {
       spa_pod_builder_add(b, SPA_FORMAT_VIDEO_format, SPA_POD_Id(format), 0);
       spa_pod_builder_add(b, SPA_FORMAT_VIDEO_size, SPA_POD_CHOICE_RANGE_Rectangle(&sizes[0], &sizes[1], &sizes[2]), 0);
       spa_pod_builder_add(b, SPA_FORMAT_VIDEO_framerate, SPA_POD_Fraction(&framerates[0]), 0);
-      if (!session_cache_t::instance().is_maxframerate_failed()) {
+      if (with_max_framerate && !session_cache_t::instance().is_maxframerate_failed()) {
         spa_pod_builder_add(b, SPA_FORMAT_VIDEO_maxFramerate, SPA_POD_CHOICE_RANGE_Fraction(&framerates[0], &framerates[1], &framerates[2]), 0);
       }
 
@@ -1394,6 +1406,15 @@ namespace portal {
 
   class portal_t: public platf::display_t {
   public:
+#ifdef SUNSHINE_BUILD_KWIN_VDISPLAY
+    /// §LINUX-VDISP：擷取 KWin 虛擬螢幕（kwin_vdisplay::acquire 交來的租約與 node）
+    int init_kwin(platf::mem_type_e hwdevice_type, const ::video::config_t &config, std::shared_ptr<kwin_vdisplay::lease_t> lease, const kwin_vdisplay::session_info_t &info) {
+      vlease = std::move(lease);
+      vinfo = info;
+      return init(hwdevice_type, {}, config);
+    }
+#endif
+
     int init(platf::mem_type_e hwdevice_type, const std::string &display_name, const ::video::config_t &config) {
       // calculate frame interval we should capture at
       framerate = config.framerate;
@@ -1416,9 +1437,19 @@ namespace portal {
       // Use cached portal session to avoid creating multiple screen recordings
       int pipewire_fd = -1;
       int pipewire_node = 0;
-      if (session_cache_t::instance().get_or_create_session(pipewire_fd, pipewire_node, width, height) < 0) {
-        return -1;
-      }
+#ifdef SUNSHINE_BUILD_KWIN_VDISPLAY
+      if (vinfo) {
+        // §LINUX-VDISP：KWin 虛擬螢幕。node 在使用者的 PipeWire 上（fd = -1），大小＝虛擬螢幕實際的模式。
+        // 偏好大小一定要等於輸出大小：KWin 的虛擬輸出會跟著消費端協商到的大小改變，改了會被打回 60 Hz。
+        pipewire_node = static_cast<int>(vinfo->node);
+        width = vinfo->width;
+        height = vinfo->height;
+        pipewire.omit_max_framerate = true;
+      } else
+#endif
+        if (session_cache_t::instance().get_or_create_session(pipewire_fd, pipewire_node, width, height) < 0) {
+          return -1;
+        }
 
       framerate = config.framerate;
 
@@ -1453,6 +1484,28 @@ namespace portal {
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
         timeout_ms -= 10;
       }
+
+#ifdef SUNSHINE_BUILD_KWIN_VDISPLAY
+      if (vinfo) {
+        if (negotiated_w <= 0 || negotiated_h <= 0) {
+          BOOST_LOG(warning) << "[VIPLE-VDISP] PipeWire format negotiation with the virtual output did not finish"sv;
+          return -1;
+        }
+        if (negotiated_w != width || negotiated_h != height) {
+          BOOST_LOG(warning) << "[VIPLE-VDISP] negotiated "sv << negotiated_w << 'x' << negotiated_h << " but the virtual output is "sv << width << 'x' << height;
+          width = negotiated_w;
+          height = negotiated_h;
+        }
+        // 串流期間虛擬螢幕通常是唯一的輸出（位置 0,0）；仍照 kmsgrab 的做法用實際位置＋桌面外框換算 uinput 絕對座標
+        offset_x = vinfo->geo.offset_x;
+        offset_y = vinfo->geo.offset_y;
+        env_width = vinfo->geo.env_width > 0 ? vinfo->geo.env_width : width;
+        env_height = vinfo->geo.env_height > 0 ? vinfo->geo.env_height : height;
+        BOOST_LOG(info) << "[VIPLE-VDISP] capturing virtual output "sv << width << 'x' << height << " node="sv << pipewire_node << " input offset="sv << offset_x << ',' << offset_y
+                        << " desktop="sv << env_width << 'x' << env_height;
+        return 0;
+      }
+#endif
 
       // Check previous logical dimensions
       if (previous_width.load() == width && previous_height.load() == height) {
@@ -1824,6 +1877,11 @@ namespace portal {
 
     int n_dmabuf_infos = 0;
     bool display_is_nvidia = false;  // Track if display GPU is NVIDIA
+#ifdef SUNSHINE_BUILD_KWIN_VDISPLAY
+    // §LINUX-VDISP：虛擬螢幕的租約。宣告在 pipewire 之後：解構時先銷毀這個（放開虛擬螢幕要等 3 秒才真的收，順序不影響畫面）
+    std::shared_ptr<kwin_vdisplay::lease_t> vlease;
+    std::optional<kwin_vdisplay::session_info_t> vinfo;
+#endif
     std::chrono::nanoseconds delay;
     std::optional<std::uint64_t> last_pts {};
     std::optional<std::uint64_t> last_seq {};
@@ -1852,6 +1910,35 @@ namespace platf {
 
     return portal;
   }
+
+#ifdef SUNSHINE_BUILD_KWIN_VDISPLAY
+  /// §LINUX-VDISP：擷取 KWin 虛擬螢幕。allow_create=false 時只接上已存在的（編碼器探測）。失敗回 nullptr，呼叫端退回原本的擷取。
+  std::shared_ptr<display_t> kwin_virtual_display(mem_type_e hwdevice_type, const video::config_t &config, bool allow_create) {
+    using enum platf::mem_type_e;
+    if (hwdevice_type != system && hwdevice_type != vaapi && hwdevice_type != cuda && hwdevice_type != vulkan) {
+      return nullptr;
+    }
+    const double hz = kwin_vdisplay::logic::requested_hz(config.framerate, config.framerateX100);
+    kwin_vdisplay::session_info_t info;
+    auto lease = kwin_vdisplay::acquire(config.width, config.height, hz, allow_create, info);
+    if (!lease) {
+      return nullptr;
+    }
+    // capture = kms 之類的設定下 portal_display_names() 從沒被呼叫過，pw_init 也就沒做；
+    // 沒有它 pw_thread_loop_new 回 NULL，pipewire_t 一建構就崩潰（實測 SIGSEGV）
+    static std::once_flag pw_once;
+    std::call_once(pw_once, []() {
+      pw_init(nullptr, nullptr);
+    });
+    auto disp = std::make_shared<portal::portal_t>();
+    if (disp->init_kwin(hwdevice_type, config, lease, info)) {
+      lease->abandon();
+      kwin_vdisplay::note_failure();
+      return nullptr;
+    }
+    return disp;
+  }
+#endif
 
   std::vector<std::string> portal_display_names() {
     std::vector<std::string> display_names;

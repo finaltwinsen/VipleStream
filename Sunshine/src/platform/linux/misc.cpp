@@ -61,6 +61,9 @@
 // local includes
 #include "display_wake.h"
 #include "graphics.h"
+#ifdef SUNSHINE_BUILD_KWIN_VDISPLAY
+  #include "kwin_vdisplay.h"
+#endif
 #include "misc.h"
 #include "src/config.h"
 #include "src/entry_handler.h"
@@ -1288,6 +1291,10 @@ namespace platf {
   }
 #endif
 
+#ifdef SUNSHINE_BUILD_KWIN_VDISPLAY
+  std::shared_ptr<display_t> kwin_virtual_display(mem_type_e hwdevice_type, const video::config_t &config, bool allow_create);
+#endif
+
   std::vector<std::string> display_names(mem_type_e hwdevice_type) {
     const auto src = ensure_capture_sources("enumerate");
 #ifdef SUNSHINE_BUILD_CUDA
@@ -1304,6 +1311,12 @@ namespace platf {
 #ifdef SUNSHINE_BUILD_DRM
     if (src[source::KMS]) {
       auto names = kms_display_names(hwdevice_type);
+#ifdef SUNSHINE_BUILD_KWIN_VDISPLAY
+      // §LINUX-VDISP：虛擬螢幕存在時實體螢幕是我們關掉的，不要當成休眠去叫醒；擷取走虛擬螢幕，名稱只是佔位
+      if (names.empty() && kwin_vdisplay::active()) {
+        return {kwin_vdisplay::logic::virtual_output_name()};
+      }
+#endif
       if (names.empty()) {
         // §VIPLE-WAKE：串流中途螢幕被電源管理關掉時，擷取重建會走到這裡。
         // §REVIEW-1203 #25：「醒了沒」不依裝置類型過濾（混合 GPU 時螢幕可能接在另一張卡上）；醒了之後再依類型重列。
@@ -1354,6 +1367,26 @@ namespace platf {
       BOOST_LOG(error) << "[VIPLE-VR-CAP] captureSource="sv << config.captureSource << " is not supported on this platform"sv;
       return nullptr;
     }
+#ifdef SUNSHINE_BUILD_KWIN_VDISPLAY
+    {
+      // §LINUX-VDISP：KDE Plasma（KWin Wayland）上平面串流擷取虛擬螢幕；任何一步失敗都退回下面原本的來源。
+      // 編碼器探測不建立（只接上已存在的），除非除了 portal 之外沒有其他來源（portal 會跳權限對話框）。
+      auto other = sources_snapshot();
+  #ifdef SUNSHINE_BUILD_PORTAL
+      other[source::PORTAL] = false;
+  #endif
+      const auto use = kwin_vdisplay::decide(config.streamCapture, other.none());
+      if (use != kwin_vdisplay::use_e::none) {
+        if (auto disp = kwin_virtual_display(hwdevice_type, config, use == kwin_vdisplay::use_e::create)) {
+          BOOST_LOG(info) << "Screencasting with KWin virtual display"sv;
+          return disp;
+        }
+        if (use == kwin_vdisplay::use_e::create) {
+          BOOST_LOG(warning) << "[VIPLE-VDISP] virtual display unavailable; falling back to the regular capture"sv;
+        }
+      }
+    }
+#endif
     const auto src = ensure_capture_sources("capture");
 #ifdef SUNSHINE_BUILD_CUDA
     if (src[source::NVFBC] && hwdevice_type == mem_type_e::cuda) {
@@ -1440,6 +1473,14 @@ namespace platf {
     }
 #endif
 
+#ifdef SUNSHINE_BUILD_KWIN_VDISPLAY
+    // §LINUX-VDISP：上次 server 被 kill／當掉時實體螢幕可能還關著（看門狗或 KWin 通常已恢復）；
+    // 要在偵測擷取來源之前恢復，否則 KMS 會以為沒有螢幕
+    if (window_system == window_system_e::WAYLAND) {
+      kwin_vdisplay::startup_recover();
+    }
+#endif
+
     detect_capture_sources();
 
     // §VIPLE-WAKE：螢幕休眠時 KMS 沒有任何點亮的 CRTC，列舉是空的。先叫醒再列一次。
@@ -1473,13 +1514,26 @@ namespace platf {
       struct vr_deinit_t: public deinit_t {
         ~vr_deinit_t() override {
           ::vr::orchestrator::shutdown();
+#ifdef SUNSHINE_BUILD_KWIN_VDISPLAY
+          kwin_vdisplay::shutdown();  // §LINUX-VDISP：正常停止時收掉虛擬螢幕、恢復實體螢幕
+#endif
         }
       };
 
       return std::make_unique<vr_deinit_t>();
     }
 
+#ifdef SUNSHINE_BUILD_KWIN_VDISPLAY
+    struct vdisp_deinit_t: public deinit_t {
+      ~vdisp_deinit_t() override {
+        kwin_vdisplay::shutdown();  // §LINUX-VDISP：正常停止時收掉虛擬螢幕、恢復實體螢幕
+      }
+    };
+
+    return std::make_unique<vdisp_deinit_t>();
+#else
     return std::make_unique<deinit_t>();
+#endif
   }
 
   /// §VIPLE-WAKE：啟動時沒有任何擷取來源（例如螢幕休眠中），連線時再叫醒一次並重新挑來源。回傳之後的來源快照。
@@ -1494,32 +1548,34 @@ namespace platf {
 
   /// 依 config::video.capture 挑擷取來源（原本寫在 init() 裡）。只在 sources 全空時呼叫。
   /// §REVIEW-1203：探測（verify_*）在鎖外做，在本地的副本上決定，最後在鎖內併回去。
+  /// §LINUX-VDISP：capture = kwin_virtual 時虛擬螢幕不在這個清單裡（display() 另外處理），這裡照「沒設」挑退回用的來源。
   static bool detect_capture_sources() {
+    const bool auto_pick = config::video.capture.empty() || config::video.capture == "kwin_virtual";
     sources_t found = sources_snapshot();
 #ifdef SUNSHINE_BUILD_CUDA
-    if (((config::video.capture.empty() && found.none()) || config::video.capture == "nvfbc") && verify_nvfbc()) {
+    if (((auto_pick && found.none()) || config::video.capture == "nvfbc") && verify_nvfbc()) {
       found[source::NVFBC] = true;
     }
 #endif
 #ifdef SUNSHINE_BUILD_WAYLAND
-    if (((config::video.capture.empty() && found.none()) || config::video.capture == "wlr") && verify_wl()) {
+    if (((auto_pick && found.none()) || config::video.capture == "wlr") && verify_wl()) {
       found[source::WAYLAND] = true;
     }
 #endif
 #ifdef SUNSHINE_BUILD_DRM
-    if (((config::video.capture.empty() && found.none()) || config::video.capture == "kms") && verify_kms()) {
+    if (((auto_pick && found.none()) || config::video.capture == "kms") && verify_kms()) {
       found[source::KMS] = true;
     }
 #endif
 #ifdef SUNSHINE_BUILD_X11
     // We enumerate this capture backend regardless of other suitable sources,
     // since it may be needed as a NvFBC fallback for software encoding on X11.
-    if ((config::video.capture.empty() || config::video.capture == "x11") && verify_x11()) {
+    if ((auto_pick || config::video.capture == "x11") && verify_x11()) {
       found[source::X11] = true;
     }
 #endif
 #ifdef SUNSHINE_BUILD_PORTAL
-    if ((config::video.capture.empty() || config::video.capture == "portal") && verify_portal()) {
+    if ((auto_pick || config::video.capture == "portal") && verify_portal()) {
       found[source::PORTAL] = true;
     }
 #endif
