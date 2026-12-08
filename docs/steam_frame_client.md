@@ -19,9 +19,9 @@
 5. S3／PoC-F-pre（需要 Steam 登入）**延到 M3a 開頭**（使用者 2026-09-28 決定）。
 6. **使用者安裝：下載 `VipleStream-SteamFrame-X.Y.Z-linux-arm64.run`，用 `bash` 執行**（單一檔，內含安裝腳本與 `.flatpak`）。
    不要只裝 `.flatpak`：Flatpak 一定開 PID namespace，VR 模式與影片模式會被程式停用，只剩桌面模式。
-   同一份 `.run` 也以舊名 `VipleStream-SteamFrame-X.Y.Z.run` 再附一次（v2.0.338 與更早的自動更新只認舊名）。
-   備援仍是 `.flatpak` 加上安裝腳本（先 `VipleStream-SteamFrame-X.Y.Z-linux-arm64-install.sh`，沒有才
-   `VipleStream-SteamFrame-Install-X.Y.Z.sh`）。見 §5.1。
+   備援仍是 `.flatpak` 加上安裝腳本 `VipleStream-SteamFrame-X.Y.Z-linux-arm64-install.sh`。見 §5.1。
+   2.1.1 起 release 不再附舊檔名（`VipleStream-SteamFrame-X.Y.Z.run`、`VipleStream-SteamFrame-Install-X.Y.Z.sh`），
+   見 `docs/building.md` §3.1。
 7. **頭盔上的介面是全 VR 的**（2.0.3 起，§VR-SHELL）：主畫面不再是平面視窗，而是畫進 XR 面板、用雷射操作；影片模式在同一個
    XR session 裡播，SteamVR 不必換程式。見 §12。
 
@@ -190,9 +190,7 @@ logs/smoke-<arch>-<flavor>-<時間>-<case>.txt    smoke test 各次輸出
 repo/                                         ostree repo（branch dev／stable）
 out/VipleStream-Client-<版號>-linux-arm64.flatpak            release（HEAD 已在 GitHub 上）
 out/VipleStream-SteamFrame-<版號>-linux-arm64-install.sh     同上，安裝腳本正規名
-out/VipleStream-SteamFrame-Install-<版號>.sh                 同上，同一份腳本的舊檔名
 out/VipleStream-SteamFrame-<版號>-linux-arm64.run            同上，單一安裝檔正規名
-out/VipleStream-SteamFrame-<版號>.run                        同上，同一份 .run 的舊檔名
 out/VipleStream-Client-<版號>-linux-arm64-unpublished.flatpak
 out/VipleStream-SteamFrame-Install-<版號>-unpublished.sh
 out/VipleStream-SteamFrame-<版號>-unpublished.run
@@ -382,7 +380,7 @@ manifest 必須同步修改）。
 
 ### 5.1 使用者安裝：單一檔 `.run`（兩檔仍是備援）
 
-下載 release 的 `VipleStream-SteamFrame-X.Y.Z-linux-arm64.run`，在頭盔上以一般使用者執行（不需要 root、不需要網路）。同一份也以舊名 `VipleStream-SteamFrame-X.Y.Z.run` 再附一次，給 v2.0.338 與更早的自動更新：
+下載 release 的 `VipleStream-SteamFrame-X.Y.Z-linux-arm64.run`，在頭盔上以一般使用者執行（不需要 root、不需要網路）：
 
 ```bash
 bash VipleStream-SteamFrame-X.Y.Z-linux-arm64.run
@@ -393,7 +391,7 @@ bash VipleStream-SteamFrame-X.Y.Z-linux-arm64.run --extract <目錄>  # 只解�
 
 `.run` 是一段 bash 標頭、一行標記、再接 tar.gz（裡面是 `install-steamframe.sh` 與該版 `.flatpak`）。執行時先用標頭裡建置時算好的 sha256 核對標記之後的 payload，不符就中止；通過才解到暫存目錄，呼叫裡面的安裝腳本，並把解出來的 `.flatpak` 接在參數後面。結束碼跟安裝腳本一樣。只用 bash、coreutils、tar、sha256sum（頭盔上沒有 makeself）。
 
-**備援（2.0.2 起的兩個檔）**：release 仍附 `VipleStream-Client-X.Y.Z-linux-arm64.flatpak` 與安裝腳本。安裝腳本的正規名是 `VipleStream-SteamFrame-X.Y.Z-linux-arm64-install.sh`（repo 裡的 `install-steamframe.sh` 改名），同一份也以 `VipleStream-SteamFrame-Install-X.Y.Z.sh` 再附一次。已安裝的自動更新先找正規名 `.run`，沒有才找舊名 `.run`；兩個都沒有才退回下載這兩個檔，安裝腳本同樣先正規名。手動：
+**備援（2.0.2 起的兩個檔）**：release 仍附 `VipleStream-Client-X.Y.Z-linux-arm64.flatpak` 與安裝腳本。安裝腳本的正規名是 `VipleStream-SteamFrame-X.Y.Z-linux-arm64-install.sh`（repo 裡的 `install-steamframe.sh` 改名）。已安裝的自動更新先找正規名 `.run`，沒有才找舊名 `.run`；兩個都沒有才退回下載這兩個檔，安裝腳本同樣先正規名。手動：
 
 ```bash
 bash VipleStream-SteamFrame-X.Y.Z-linux-arm64-install.sh [VipleStream-Client-X.Y.Z-linux-arm64.flatpak]
@@ -413,7 +411,7 @@ bash ~/.local/share/viplestream-frame/auto-update.sh --api-url http://127.0.0.1:
 一般 `flatpak run` 時沙盒的 `/proc/1/comm` 是 `bwrap`，`vrlauncher.cpp` 的 `inPidNamespacedSandbox()` 成立）。開發時一直
 沒露出來，是因為使用者平常開的是 dev 捷徑（`~/viplestream-galpha/VipleStream-GAlpha`，自帶不隔 PID 的 bwrap）。
 
-腳本本體 `moonlight-qt/scripts/steamframe/install-steamframe.sh`（`.run` 裡的那份，以及備援用的 `VipleStream-SteamFrame-X.Y.Z-linux-arm64-install.sh` 與舊名 `VipleStream-SteamFrame-Install-X.Y.Z.sh`）做這些事：
+腳本本體 `moonlight-qt/scripts/steamframe/install-steamframe.sh`（`.run` 裡的那份，以及備援用的 `VipleStream-SteamFrame-X.Y.Z-linux-arm64-install.sh`）做這些事：
 
 - `flatpak --user install --reinstall --bundle`（branch `stable`）。
 - `~/.local/share/viplestream-frame/bwrap-nopid`：轉呼叫 `/usr/bin/bwrap`，只拿掉 `--unshare-pid`（`--args <fd>` 與命令列兩種

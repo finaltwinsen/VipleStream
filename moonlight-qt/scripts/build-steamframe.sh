@@ -178,9 +178,7 @@ VipleStream Steam Frame client — Flatpak 建置（app-id $APP_ID，KDE runtime
   repo/                                      ostree repo（branch dev／stable）
   out/VipleStream-Client-<版號>-linux-arm64.flatpak           release（HEAD 已在 GitHub 上）
   out/VipleStream-SteamFrame-<版號>-linux-arm64-install.sh   同上，安裝腳本正規名
-  out/VipleStream-SteamFrame-Install-<版號>.sh               同上，同一份腳本的舊檔名
   out/VipleStream-SteamFrame-<版號>-linux-arm64.run          同上，單一安裝檔正規名
-  out/VipleStream-SteamFrame-<版號>.run                      同上，同一份 .run 的舊檔名
   out/VipleStream-Client-<版號>-linux-arm64-unpublished.flatpak
   out/VipleStream-SteamFrame-Install-<版號>-unpublished.sh
   out/VipleStream-SteamFrame-<版號>-unpublished.run
@@ -1051,12 +1049,9 @@ if [ "$FLAVOR" = "release" ] || [ "$DO_BUNDLE" -eq 1 ]; then
 		log "WARN: HEAD 還不在 GitHub 上，這是 -unpublished 產物，不可上 release；push 後重跑同一條命令產出正式檔名"
 	fi
 	if [ "$FLAVOR" = "release" ]; then
-		# §FRAME-RUN：正規名是主檔。已發佈的 v2.0.338 只認舊名（認得兩種名字的程式還沒發佈），
-		# 所以再複製一份舊檔名，內容相同。-unpublished 不另做會被更新程式接受的名字。
-		FRAME_INSTALL_LEGACY=""
+		# §FRAME-RUN：2.1.1 起只產正規名（docs/building.md §3.1）。-unpublished 不用會被更新程式接受的名字。
 		if [ "$HEAD_PUBLISHED" -eq 1 ]; then
 			FRAME_INSTALL_NAME="VipleStream-SteamFrame-$VERSION-linux-arm64-install.sh"
-			FRAME_INSTALL_LEGACY="VipleStream-SteamFrame-Install-$VERSION.sh"
 		else
 			FRAME_INSTALL_NAME="VipleStream-SteamFrame-Install-$VERSION-unpublished.sh"
 		fi
@@ -1067,17 +1062,6 @@ if [ "$FLAVOR" = "release" ] || [ "$DO_BUNDLE" -eq 1 ]; then
 		chmod 755 "$FRAME_INSTALL_FILE" || die "$RC_BUNDLE" "無法設定安裝腳本權限"
 		( cd "$OUT_DIR" && sha256sum "$FRAME_INSTALL_NAME" > "$FRAME_INSTALL_NAME.sha256" ) \
 			|| die "$RC_BUNDLE" "安裝腳本 sha256sum 失敗"
-		if [ -n "$FRAME_INSTALL_LEGACY" ]; then
-			FRAME_INSTALL_LEGACY_FILE="$OUT_DIR/$FRAME_INSTALL_LEGACY"
-			rm -f -- "$FRAME_INSTALL_LEGACY_FILE" "$FRAME_INSTALL_LEGACY_FILE.sha256"
-			cp -f -- "$FRAME_INSTALL_FILE" "$FRAME_INSTALL_LEGACY_FILE" \
-				|| die "$RC_BUNDLE" "無法複製舊檔名安裝腳本"
-			chmod 755 "$FRAME_INSTALL_LEGACY_FILE" || die "$RC_BUNDLE" "無法設定舊檔名安裝腳本權限"
-			cmp -s -- "$FRAME_INSTALL_FILE" "$FRAME_INSTALL_LEGACY_FILE" \
-				|| die "$RC_BUNDLE" "舊檔名安裝腳本內容不同"
-			( cd "$OUT_DIR" && sha256sum "$FRAME_INSTALL_LEGACY" > "$FRAME_INSTALL_LEGACY.sha256" ) \
-				|| die "$RC_BUNDLE" "舊檔名安裝腳本 sha256sum 失敗"
-		fi
 		FRAME_RUN_LOG="$TMP_DIR/make-frame-run-$TS.log"
 		FRAME_RUN_FILE=$(bash "$SCRIPT_DIR/steamframe/make-frame-run.sh" "$OUT_FILE" "$VERSION" "$OUT_DIR" 2>"$FRAME_RUN_LOG") \
 			|| {
@@ -1096,27 +1080,13 @@ if [ "$FLAVOR" = "release" ] || [ "$DO_BUNDLE" -eq 1 ]; then
 				;;
 			*) die "$RC_BUNDLE" "make-frame-run.sh 的輸出不是預期的 .run：$FRAME_RUN_FILE" ;;
 		esac
-		if [ "$HEAD_PUBLISHED" -eq 1 ]; then
-			FRAME_RUN_LEGACY="$OUT_DIR/VipleStream-SteamFrame-$VERSION.run"
-			[ -f "$FRAME_RUN_LEGACY" ] || die "$RC_BUNDLE" "缺少舊檔名 .run：$FRAME_RUN_LEGACY"
-			cmp -s -- "$FRAME_RUN_FILE" "$FRAME_RUN_LEGACY" \
-				|| die "$RC_BUNDLE" "舊檔名 .run 內容不同"
-		fi
 		log "Steam Frame 產物（路徑與 sha256）："
 		log "  $OUT_FILE"
 		log "  sha256 $(awk '{ print $1 }' "$OUT_FILE.sha256")"
 		log "  $FRAME_INSTALL_FILE"
 		log "  sha256 $(awk '{ print $1 }' "$FRAME_INSTALL_FILE.sha256")"
-		if [ -n "${FRAME_INSTALL_LEGACY:-}" ]; then
-			log "  $FRAME_INSTALL_LEGACY_FILE"
-			log "  sha256 $(awk '{ print $1 }' "$FRAME_INSTALL_LEGACY_FILE.sha256")"
-		fi
 		log "  $FRAME_RUN_FILE"
 		log "  sha256 $(awk '{ print $1 }' "$FRAME_RUN_FILE.sha256")"
-		if [ "$HEAD_PUBLISHED" -eq 1 ]; then
-			log "  $FRAME_RUN_LEGACY"
-			log "  sha256 $(awk '{ print $1 }' "$FRAME_RUN_LEGACY.sha256")"
-		fi
 	fi
 fi
 

@@ -1,6 +1,6 @@
 #!/bin/bash
 # 把 install-steamframe.sh 與該版 .flatpak 包成單一的 VipleStream-SteamFrame-<版>-linux-arm64.run（§FRAME-RUN）。
-# 另外複製一份舊檔名 VipleStream-SteamFrame-<版>.run。-unpublished 不複製。
+# 2.1.1 起只產正規名，不再複製舊檔名 VipleStream-SteamFrame-<版>.run（docs/building.md §3.1）。
 # 為什麼不用 makeself：Steam Frame 上沒有，WSL 與樹莓派也不保證有。只用 bash、coreutils、tar、sha256sum。
 set -euo pipefail
 
@@ -10,9 +10,7 @@ usage() {
     cat <<'EOF'
 usage: make-frame-run.sh <flatpak> <version> <out-dir>
 
-  產出 <out-dir>/VipleStream-SteamFrame-<version>-linux-arm64.run
-  並複製同一份到位元組相同的 VipleStream-SteamFrame-<version>.run
-  （v2.0.338 與更早的頭盔更新只認舊名，而認得正規名的程式還沒發佈）。
+  產出 <out-dir>/VipleStream-SteamFrame-<version>-linux-arm64.run 與旁邊的 .sha256。
   flatpak 檔名須為 VipleStream-Client-<version>-linux-*.flatpak。
   檔名含 -unpublished 時，只產出 …-<version>-unpublished.run，不另做會被更新規則接受的名字。
 EOF
@@ -68,15 +66,10 @@ out_dir=$(cd "$out_dir_arg" && pwd) || die "cannot enter $out_dir_arg"
 [ -d "$out_dir" ] || die "not a directory: $out_dir_arg"
 
 # §FRAME-RUN：正式檔名會被頭盔自動更新與 app 的通知規則接受。還沒 push 的 flatpak 不能用那個名字。
-# 正規名是主檔。已發佈的 v2.0.338 只認舊名，所以再複製一份舊檔名（內容相同）。
 run_base="VipleStream-SteamFrame-${version}-linux-arm64.run"
-legacy_base=""
 case "$flat_base" in
     *-unpublished.flatpak)
         run_base="VipleStream-SteamFrame-${version}-unpublished.run"
-        ;;
-    *)
-        legacy_base="VipleStream-SteamFrame-${version}.run"
         ;;
 esac
 out_path="$out_dir/$run_base"
@@ -277,15 +270,5 @@ tmp_out=""
 # 旁檔是整個 .run 的 sha256（GitHub asset digest 對的是這個）。標頭裡的是 payload。
 ( cd "$out_dir" && sha256sum "$run_base" > "$run_base.sha256" ) || die "sha256sum of .run failed"
 
-# 舊檔名是同一份位元組。stdout 只印正規名，呼叫端用那一行當主檔。
-if [ -n "$legacy_base" ]; then
-    legacy_path="$out_dir/$legacy_base"
-    rm -f -- "$legacy_path" "$legacy_path.sha256"
-    cp -f -- "$out_path" "$legacy_path" || die "cannot copy legacy .run"
-    chmod 755 "$legacy_path" || die "chmod legacy .run failed"
-    cmp -s -- "$out_path" "$legacy_path" || die "legacy .run differs from $out_path"
-    ( cd "$out_dir" && sha256sum "$legacy_base" > "$legacy_base.sha256" ) || die "sha256sum of legacy .run failed"
-    echo "legacy alias: $legacy_path" >&2
-fi
-
+# stdout 只印產出的 .run 路徑，呼叫端用那一行當主檔。
 printf '%s\n' "$out_path"
