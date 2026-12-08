@@ -1295,6 +1295,7 @@ VkResult s1b_submit2(std::unique_lock<DevMu> &lk, VkQueue queue, uint32_t n, con
       bsi.signalSemaphoreInfoCount = 1;
       bsi.pSignalSemaphoreInfos = &bsg;
     }
+    vrs_flush(queue, qb);  // 異色瞳不對稱：等著的密度附件先建好（只做一次；關著時直接回）
     ts_b0 = now_ns();
     VkResult rb = g.B.queue_submit2(qb, 1, &bsi, fb);
     ts_b1 = now_ns();

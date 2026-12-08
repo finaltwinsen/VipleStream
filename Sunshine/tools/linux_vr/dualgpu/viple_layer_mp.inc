@@ -525,6 +525,7 @@ void mp_stats_tick() {
   for (int i = 0; i < 3; i++) g_mp.s_side[i] = g_mp.n_side[i], g_mp.s_eye[i] = g_mp.n_eye[i];
   mvs_split_stats((double) df);
   vs_stats();
+  vrs_stats((double) df);
 #if defined(_WIN32)
   {
     const uint64_t cur[4] = {g.prescan_n, g.prescan_ns, g.prescan_fb_n, g.prescan_fb_ns};

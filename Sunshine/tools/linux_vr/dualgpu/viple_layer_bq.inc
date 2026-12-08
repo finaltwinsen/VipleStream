@@ -413,9 +413,18 @@ VKAPI_ATTR void VKAPI_CALL bq_begin_rendering(VkCommandBuffer cb, const VkRender
     VkRenderingInfo ri;
     VkRenderingAttachmentInfo a[10];
     BqNext nx[10];
+    VkRenderingFragmentShadingRateAttachmentInfoKHR fsr;  // 異色瞳不對稱：layer 自己掛的密度附件（viple_layer_vrs.inc）
+    bool has_fsr;
   } d;
+  d.has_fsr = false;
   bool ok = i->colorAttachmentCount <= 8 && (!i->pDepthAttachment || d.nx[8].set(i->pDepthAttachment->pNext)) && (!i->pStencilAttachment || d.nx[9].set(i->pStencilAttachment->pNext));
-  if (i->pNext) ok = BqNext().set(i->pNext) && false;
+  if (i->pNext) {
+    auto *b = (const VkBaseInStructure *) i->pNext;
+    if (b->sType == VK_STRUCTURE_TYPE_RENDERING_FRAGMENT_SHADING_RATE_ATTACHMENT_INFO_KHR && !b->pNext) {
+      d.fsr = *(const VkRenderingFragmentShadingRateAttachmentInfoKHR *) i->pNext;
+      d.has_fsr = true;
+    } else ok = BqNext().set(i->pNext) && false;
+  }
   for (uint32_t k = 0; ok && k < i->colorAttachmentCount; k++) ok = d.nx[k].set(i->pColorAttachments[k].pNext);
   if (!ok) return bq_drain(), g.Br.cmd_begin_rendering(cb, i);
   d.ri = *i;
@@ -428,6 +437,7 @@ VKAPI_ATTR void VKAPI_CALL bq_begin_rendering(VkCommandBuffer cb, const VkRender
     r.pColorAttachments = r.colorAttachmentCount ? d.a : nullptr;
     if (r.pDepthAttachment) r.pDepthAttachment = d.a + 8;
     if (r.pStencilAttachment) r.pStencilAttachment = d.a + 9;
+    r.pNext = d.has_fsr ? &d.fsr : nullptr;
     f(cb, &r);
   });
 }

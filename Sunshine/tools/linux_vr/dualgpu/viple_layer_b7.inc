@@ -1107,6 +1107,8 @@ VKAPI_ATTR void VKAPI_CALL CmdBeginRendering(VkCommandBuffer cb, const VkRenderi
       bi.pColorAttachments = cols.empty() ? nullptr : cols.data();
       bi.pDepthAttachment = pd;
       bi.pStencilAttachment = ps;
+      VkRenderingFragmentShadingRateAttachmentInfoKHR fsr {};
+      if (vrs_ok()) vrs_attach(c, info, bi, fsr);  // 弱卡那隻眼：只在第二張卡掛密度附件（viple_layer_vrs.inc）
       g.B.cmd_begin_rendering(c->b, &bi);
       c->b_rp = true;
     }

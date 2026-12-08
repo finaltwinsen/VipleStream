@@ -46,6 +46,26 @@ Vulkan SDK 的標頭與 vk.xml），產出 `VkLayer_viple_dualgpu.dll` 與 manif
   `VIPLE_MIRROR_DEV_FAULT`（stall＝停送擷取幀，驗 server「第二條擷取連線 2 秒沒有幀」的後備判斷）。
 - 尚未完成：線上逐像素核對（試用遊戲）。
 
+## 不對稱：弱卡那隻眼只降周邊的著色密度（開發中，預設關）
+
+設計見 `docs/specs/odd_eye_asymmetric.md`（§2.1、§4）。兩張卡速度不同時，讓第二張卡（B，畫右眼）那隻眼的**周邊**用
+variable rate shading（`VK_KHR_fragment_shading_rate` 的密度附件）少算一點，中央維持 1×1；第一張卡（A）那隻眼不動。
+程式在 `viple_layer_vrs.inc`。
+
+| 設定（server 的 layer 設定或環境變數） | 值 | 說明 |
+|---|---|---|
+| `VIPLE_MIRROR_ASYM_VRS` | `off`（預設）｜`2x1`｜`2x2`｜`4x4` | 周邊最粗到哪一級（§4.4 的 1～3 級）。`off` 時不開擴充、不改 pipeline、不掛附件，行為和沒有這項功能完全一樣 |
+| `VIPLE_MIRROR_ASYM_VRS_CENTER` | 預設 `0.6` | 中央 1×1 區的半徑，以「半寬、半高＝1」的橢圓座標量（方形眼睛約占面積 28%） |
+| `VIPLE_MIRROR_ASYM_VRS_RING` | 預設 `0.15` | 往外每一圈過渡的寬度（同上座標）：中央 → 2×1 → 2×2 → 4×4，做到設定的那一級為止 |
+
+- 只在 B 的裝置開擴充；B 的 graphics pipeline 帶「pipeline 密度 1×1、附件密度取代」的 combiner。
+- 只有多 pass 分眼（`VIPLE_MIRROR_MP=1`）判定「只送第二張卡」、而且有深度附件的繪圖層，在 B 的 `vkCmdBeginRendering` 掛密度附件。
+  陰影與共用的中間貼圖（兩張卡都畫）、旁觀鏡頭、沒有深度附件的後製都維持 1×1。viewport 分眼、一次畫兩眼（MVS）第一版不支援。
+- 附件依眼睛尺寸與 sample 數各建一張（R8_UINT，一格 = 裝置的 `minFragmentShadingRateAttachmentTexelSize`，NVIDIA 是 16×16）；
+  每一級填「這個 sample 數支援、面積不超過這一級的最大密度」。GTX 1660 Ti 在 8× MSAA 只支援 1×2，所以 Eleven Table Tennis
+  （眼睛是 8× MSAA）的 `2x2`、`4x4` 周邊實際都是 1×2，`2x1` 那一圈也是 1×2。
+- log：`[VIPLE-VR-DUAL] asym-vrs ...`（開了沒有、裝置支援的密度、附件建好沒有、每幀掛了幾個繪圖層）。
+
 ## 授權
 
 GPL-3.0，與 VipleStream server 相同。`gen/` 的產生器讀 Khronos 的 `vk.xml`（Apache-2.0）。

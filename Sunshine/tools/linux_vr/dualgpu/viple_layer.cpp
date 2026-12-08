@@ -1245,6 +1245,13 @@ namespace {
   void capture_device_features(const void *pnext);
   size_t feat_struct_size(VkStructureType t);
   void *filter_pipe_pnext(const void *pnext, std::vector<std::vector<uint8_t>> &store);
+  // 異色瞳不對稱：弱卡那隻眼只降周邊的著色密度（viple_layer_vrs.inc）
+  bool vrs_ok();
+  void vrs_enable_b(VkDeviceCreateInfo &ci, VkPhysicalDeviceFragmentShadingRateFeaturesKHR &f);
+  void vrs_pipe(VkGraphicsPipelineCreateInfo &bi, std::vector<std::vector<uint8_t>> &store);
+  void vrs_attach(Cb *c, const VkRenderingInfo *info, VkRenderingInfo &bi, VkRenderingFragmentShadingRateAttachmentInfoKHR &fsr);
+  void vrs_flush(VkQueue queue, VkQueue qb);
+  void vrs_stats(double df);
   int draw_side(Cb *c);
   void note_desc_images(const VkWriteDescriptorSet &w);
   void bind_flush(Cb *c, bool a, bool b);
@@ -2208,6 +2215,8 @@ namespace {
     if (g.feat_head) ci.pNext = g.feat_head;
     VkPhysicalDeviceHostQueryResetFeatures hqr {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_HOST_QUERY_RESET_FEATURES};
     s2b_enable_hqr(ci, hqr);
+    VkPhysicalDeviceFragmentShadingRateFeaturesKHR fsrf {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_SHADING_RATE_FEATURES_KHR};
+    vrs_enable_b(ci, fsrf);  // VIPLE_MIRROR_ASYM_VRS 關（預設）時什麼都不做
     if (g.has_features && !g.feat_has_features2) ci.pEnabledFeatures = &g.features;
     logfmt("pfnLayerCreateDevice GPU B『%s』 qfam=%u 功能鏈節點=%zu（不在 vkCreateDevice 裡、不銷毀）", g.name_b, g.qfam_b, g.feat_nodes.size());
     PFN_vkGetDeviceProcAddr gdpa = nullptr;
@@ -3138,6 +3147,7 @@ namespace {
         o.bi.renderPass = ci[i].renderPass ? tr_u(g.rps, ci[i].renderPass, "vkCreateGraphicsPipelines.rp") : VK_NULL_HANDLE;
         if (o.bi.basePipelineHandle) o.bi.basePipelineHandle = tr_u(g.pipes, ci[i].basePipelineHandle, "vkCreateGraphicsPipelines.base");
         o.bi.pNext = filter_pipe_pnext(ci[i].pNext, o.pstore);
+        vrs_pipe(o.bi, o.pstore);  // 異色瞳不對稱開著時：B 的 pipeline 接受密度附件
         if (!o.bi.layout || (ci[i].renderPass && !o.bi.renderPass)) o.ok = false;
       }
     }
@@ -5119,6 +5129,7 @@ namespace {
 #include "viple_layer_mvs.inc"
 #include "viple_layer_mvx.inc"
 #include "viple_layer_vsave.inc"
+#include "viple_layer_vrs.inc"
 
   struct Hook {
     const char *name;
