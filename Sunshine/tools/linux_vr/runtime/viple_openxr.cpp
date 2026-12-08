@@ -671,6 +671,26 @@ namespace {
 
   std::mutex g_shm_m;  // 只保護對映的建立（xrLocateSpace 可能從多條執行緒進來）
 
+  // §VR-XR-PORT W3（2026-12-08）seqlock 每次都讀到「寫到一半」時用的上一筆完整資料。
+  // 原本 6 次都撞到寫入中就回一筆空的（ok=false）：那一次呼叫頭部變成預設姿態 (0,1.6,0)、手把變成無效、按鍵全放開。
+  // 寫入方（server 的追蹤執行緒）在奇數 seq 期間被系統搶走 CPU 時，6 次緊密重試會全撞上。W3 在 Windows 上經 OpenComposite
+  // 跑的頭兩場（各 600 幀）各有一幀頭部變成 (0,1.6,0)／一手無效，而那個值只有這條路徑會給。改成後三次先讓出 CPU、仍失敗才退回
+  // 上一筆；之後 19 場（約 1.7 萬幀）沒有再出現，也沒有走到退路（主要是讓出 CPU 就夠了，退路是最後的保險）。資料每幾 ms 就更新，退回上一筆的誤差遠小於跳回原點。
+  struct TrackLast {
+    std::mutex m;
+    bool have = false;
+    Track t;
+    uint64_t torn = 0, torn_logged = 0;
+    int64_t log_ns = 0;
+  };
+  TrackLast g_track_last;
+
+  void hands_fresh(Track &t) {
+    const bool fresh = mono_ns() - t.s.arrival_ns < kHandStaleNs;
+    t.hand[0] = fresh && (t.s.flags & viple_xr::kTrkLeft) && (t.s.input[0].flags & viple_xr::kCtrlActive);
+    t.hand[1] = fresh && (t.s.flags & viple_xr::kTrkRight) && (t.s.input[1].flags & viple_xr::kCtrlActive);
+  }
+
   Track read_track() {
     static void *slot = nullptr;
     static int64_t retry = 0;
@@ -682,22 +702,40 @@ namespace {
     }
     if (!shm) return t;
     for (int n = 0; n < 6; n++) {
+      if (n >= 3) std::this_thread::yield();  // 前三次緊密重試；之後讓出 CPU，給被搶走的寫入方把這一筆寫完
       const uint32_t s1 = __atomic_load_n(&shm->seq, __ATOMIC_ACQUIRE);
       if (s1 & 1u) continue;
       std::memcpy(&t.s, shm, sizeof(t.s));
       __atomic_thread_fence(__ATOMIC_ACQUIRE);
       const uint32_t s2 = __atomic_load_n(&shm->seq, __ATOMIC_ACQUIRE);
       if (s1 != s2) continue;
-      if (t.s.magic != viple_xr::kTrackMagic || t.s.version != viple_xr::kTrackVersion || !t.s.session_open) return t;
-      t.cfg = t.s.cfg_gen != 0;
-      if (t.s.arrival_ns == 0) return t;
-      t.ok = true;
-      const bool fresh = mono_ns() - t.s.arrival_ns < kHandStaleNs;
-      t.hand[0] = fresh && (t.s.flags & viple_xr::kTrkLeft) && (t.s.input[0].flags & viple_xr::kCtrlActive);
-      t.hand[1] = fresh && (t.s.flags & viple_xr::kTrkRight) && (t.s.input[1].flags & viple_xr::kCtrlActive);
+      const bool valid = t.s.magic == viple_xr::kTrackMagic && t.s.version == viple_xr::kTrackVersion && t.s.session_open;
+      if (valid) {
+        t.cfg = t.s.cfg_gen != 0;
+        if (t.s.arrival_ns != 0) {
+          t.ok = true;
+          hands_fresh(t);
+        }
+      }
+      std::lock_guard lk(g_track_last.m);
+      g_track_last.have = t.ok;  // 完整讀到「沒有資料」（場次關了等）也要記下來，退路不能拿更早的資料頂替
+      if (t.ok) g_track_last.t = t;
       return t;
     }
-    return t;
+    // 六次都撞到寫入中：退回上一筆完整資料（手把是否過期照現在的時間重算）
+    std::lock_guard lk(g_track_last.m);
+    g_track_last.torn++;
+    const int64_t now = mono_ns();
+    if (now - g_track_last.log_ns >= 5000000000ll) {
+      logf("tracking 讀取：寫入方寫到一半、重試用完 %llu 次（累計 %llu），%s", (unsigned long long) (g_track_last.torn - g_track_last.torn_logged),
+        (unsigned long long) g_track_last.torn, g_track_last.have ? "改用上一筆完整資料" : "還沒有完整資料可用");
+      g_track_last.torn_logged = g_track_last.torn;
+      g_track_last.log_ns = now;
+    }
+    if (!g_track_last.have) return t;
+    Track r = g_track_last.t;
+    hands_fresh(r);
+    return r;
   }
 
   // 世界座標（STAGE）裡的一個姿態與它的速度。速度照 OpenXR 的定義：都在世界座標軸上。

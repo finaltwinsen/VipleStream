@@ -5,6 +5,8 @@
 //     （每眼尺寸、更新率、擷取 pipe 名稱）並把 tracking／stamp／haptic 三個共享區複製進 runtime 行程
 //     （tracking 只給 FILE_MAP_READ，對應 Linux 的唯讀 seal）。
 //   - tracking：每 5 ms 寫一次固定的頭部姿態（pos 0.1,1.55,-0.2、繞 Y 轉 30 度、速度 0）與協商結果；測試程式讀回比對。
+//     --track-script ctl：另外寫兩手（左 grip (-0.25,1.0,-0.3) 不轉、右 grip (0.3,1.1,-0.35) 繞 Y -20 度，速度 0）與按鍵，
+//     按鍵每秒換一組（write_ctl_state 的 S0..S3），讓 OpenVR／OpenXR 測試程式核對手把姿態、左右對應與輸入。
 //   - 擷取通道：建 pipe viplestream-vr-<工作階段>-cap（VXR1，../runtime/viple_xr_proto.h）。收 InitMsg 與三個 OPAQUE_WIN32
 //     記憶體 handle（runtime 送的是它行程裡的值，這裡用 PROCESS_DUP_HANDLE 複製過來），用純 Vulkan 匯入成跟 runtime
 //     一樣參數的影像；每則 FrameMsg 回 AckMsg。每 --verify-every 幀把那一格讀回（compute shader 取樣 → buffer），
@@ -12,7 +14,7 @@
 //   - 每秒印一行：這一秒收到幾幀、累計核對結果、stamp 裡最新的 tick。
 // 不需要 CUDA／NVENC。session 結束（runtime 斷線）後繼續等下一條連線（OpenComposite 會砍掉 session 再重建）。
 //
-// 用法：viple_vr_recv_win [--eye WxH] [--hz N] [--seconds N] [--out DIR] [--verify-every N] [--dump N] [--ignore-alpha]
+// 用法：viple_vr_recv_win [--eye WxH] [--hz N] [--seconds N] [--out DIR] [--verify-every N] [--dump N] [--ignore-alpha] [--track-script hmd|ctl]
 // 結束碼：0＝有核對過的幀而且全部相符。
 #ifndef NOMINMAX
   #define NOMINMAX
@@ -72,6 +74,7 @@ namespace {
     uint32_t verify_every = 45;
     uint32_t dump = 2;  // 每條連線最多存幾幀（PPM）
     bool ignore_alpha = false;
+    bool track_ctl = false;  // --track-script ctl：也寫兩手的姿態與按鍵
   } O;
 
   std::atomic<bool> g_stop {false};
@@ -82,9 +85,52 @@ namespace {
   ipc::PlatformHandle g_region[ipc::kRegionCount] {};
   void *g_view[ipc::kRegionCount] {};
 
+  void set_pose(viple_xr::TrackPose &p, float x, float y, float z, double yaw_deg) {
+    p.pos[0] = x, p.pos[1] = y, p.pos[2] = z;
+    p.rot[0] = 0, p.rot[1] = (float) std::sin(yaw_deg * M_PI / 360.0), p.rot[2] = 0, p.rot[3] = (float) std::cos(yaw_deg * M_PI / 360.0);
+    for (int i = 0; i < 3; i++) p.lin_vel[i] = p.ang_vel[i] = 0;
+  }
+
+  // --track-script ctl 的按鍵：第 n 組（每秒換一組，S0..S3 循環）。測試程式照同一份表核對。
+  //   S0：都沒按
+  //   S1：右 A＋扳機全按；左搖桿 (0.5,-0.5)
+  //   S2：左 X＋Y＋握把全按、扳機 0.5（低於按下門檻）；右 B＋搖桿按下、搖桿 (-1,0)
+  //   S3：左選單鍵；右握把 0.75
+  void write_ctl_state(viple_xr::TrackShm *t, uint32_t n) {
+    using namespace viple_xr;
+    for (TrackInput &in : t->input) {
+      in = {};
+      in.flags = kCtrlActive;
+      in.battery = 100;
+    }
+    TrackInput &L = t->input[0], &R = t->input[1];
+    switch (n % 4) {
+      case 1:
+        R.buttons = kBtnA | kBtnTrigger;
+        R.trigger = 65535;
+        L.stick_x = 16384, L.stick_y = -16384;
+        break;
+      case 2:
+        L.buttons = kBtnA | kBtnB | kBtnGrip;
+        L.grip = 65535;
+        L.trigger = 32768;
+        R.buttons = kBtnB | kBtnThumbstick;
+        R.stick_x = -32767;
+        break;
+      case 3:
+        L.buttons = kBtnMenu;
+        R.grip = 49151;
+        break;
+      default:
+        break;
+    }
+  }
+
   void track_writer() {
     auto *t = (viple_xr::TrackShm *) g_view[ipc::kRegionTracking];
     uint32_t sample = 0;
+    const int64_t t0 = plat::mono_ns();
+    if (O.track_ctl) logf("track: 也寫兩手姿態與按鍵（每秒換一組 S0..S3）");
     while (!g_stop.load()) {
       __atomic_fetch_add(&t->seq, 1u, __ATOMIC_RELAXED);
       __atomic_thread_fence(__ATOMIC_RELEASE);
@@ -97,10 +143,13 @@ namespace {
       t->arrival_ns = now;
       t->sample_id = ++sample;
       t->flags = viple_xr::kTrkHmd;
-      viple_xr::TrackPose &p = t->pose[0];
-      p.pos[0] = 0.1f, p.pos[1] = 1.55f, p.pos[2] = -0.2f;
-      p.rot[0] = 0, p.rot[1] = (float) std::sin(M_PI / 12.0), p.rot[2] = 0, p.rot[3] = (float) std::cos(M_PI / 12.0);
-      for (int i = 0; i < 3; i++) p.lin_vel[i] = p.ang_vel[i] = 0;
+      set_pose(t->pose[0], 0.1f, 1.55f, -0.2f, 30.0);
+      if (O.track_ctl) {
+        t->flags |= viple_xr::kTrkLeft | viple_xr::kTrkRight;
+        set_pose(t->pose[1], -0.25f, 1.0f, -0.3f, 0.0);
+        set_pose(t->pose[2], 0.3f, 1.1f, -0.35f, -20.0);
+        write_ctl_state(t, (uint32_t) ((now - t0) / 1000000000ll));
+      }
       t->cfg_gen = 1;
       t->eye_width = O.eye_w;
       t->eye_height = O.eye_h;
@@ -746,6 +795,7 @@ namespace {
       else if (a == "--verify-every" && v) O.verify_every = (uint32_t) atoi(argv[++i]);
       else if (a == "--dump" && v) O.dump = (uint32_t) atoi(argv[++i]);
       else if (a == "--ignore-alpha") O.ignore_alpha = true;
+      else if (a == "--track-script" && v && (std::string(v) == "hmd" || std::string(v) == "ctl")) O.track_ctl = std::string(argv[++i]) == "ctl";
       else return false;
     }
     return O.eye_w >= 64 && O.eye_h >= 64 && O.hz >= 10 && O.hz <= 240;
@@ -755,7 +805,7 @@ namespace {
 
 int main(int argc, char **argv) {
   if (!parse(argc, argv)) {
-    fprintf(stderr, "usage: viple_vr_recv_win [--eye WxH] [--hz N] [--seconds N] [--out DIR] [--verify-every N] [--dump N] [--ignore-alpha]\n");
+    fprintf(stderr, "usage: viple_vr_recv_win [--eye WxH] [--hz N] [--seconds N] [--out DIR] [--verify-every N] [--dump N] [--ignore-alpha] [--track-script hmd|ctl]\n");
     return 2;
   }
   g_session_id = ipc::current_session_id();
