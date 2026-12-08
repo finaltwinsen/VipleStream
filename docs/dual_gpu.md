@@ -4,7 +4,7 @@
 
 Part of the [VipleStream README](../README.md).
 
-A Linux host with two NVIDIA cards of the same model can render and encode each eye on its own card. NVIDIA calls this technique VR SLI and AMD calls it Affinity Multi-GPU; here a Vulkan layer on the host does it, so a game needs no support of its own, but each game has to be checked first. It turns on by itself for a VR game on the list below; any other game runs on one card as before. When a session starts in this mode the headset shows the ODD-EYE DRIVE intro instead of a black screen. If the second card fails during a session, the host falls back to one card and remembers it for that game.
+A Linux host with two NVIDIA cards of the same model can render and encode each eye on its own card. NVIDIA calls this technique VR SLI and AMD calls it Affinity Multi-GPU; here a Vulkan layer on the host does it, so a game needs no support of its own, but each game has to be checked first. It turns on by itself for a VR game on the list below; any other game runs on one card as before. When a session starts in this mode the headset shows the ODD-EYE DRIVE intro instead of a black screen. If the game turns out not to work split across two cards, the first card takes over both eyes and the session carries on, with a notice in the headset. If the second card itself fails, the session ends with a message. Either way the host remembers it, and that game uses one card from then on until you clear the entry on the host's web page.
 
 Host settings (`sunshine.conf`): `vr_dual_gpu = auto` (default) or `disabled`; `vr_dual_gpu_try_unlisted = enabled` also tries games that are not on the list, with the cautious settings.
 
