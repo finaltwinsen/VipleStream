@@ -1,0 +1,41 @@
+# VipleStream — 使用
+
+[English](usage.md) · **繁體中文**
+
+[VipleStream README](../README.zh-TW.md) 的一部分。配對、串流、Steam Frame、一卡一眼，以及從外面連回家。
+
+## 第一次配對
+
+1. 在用戶端加入主機。同一個網路通常會自動出現；沒有的話按 **+**（手動新增電腦）輸入主機位址。
+2. 用戶端會顯示 4 位數 PIN 碼，到主機的 Web UI（`https://<主機>:47990`）的 **PIN** 頁輸入。
+3. 主機和它的程式會出現，已安裝的 Steam 遊戲會自動列出。每台裝置只要配對一次。
+
+## 開始串流
+
+選主機、再選程式（**Desktop** 是整個桌面）。解析度、更新率、碼率、編碼格式與補幀在**設定**裡，預設值就能用。
+
+| 輸入 | 結束串流 |
+|---|---|
+| 鍵盤 | `Ctrl+Alt+Shift+Q` |
+| 手把 | 按住 `Start+Select+L1+R1` |
+| Steam Frame 手把 | 按住 `A+X+扳機+握把`（A 與 X 都在右手） |
+
+## 在 Steam Frame 上
+
+VipleStream 會開在自己的 VR 介面裡（雷射指標：扳機＝點選、握把＝右鍵、B＝返回）。不用先選模式：選好主機後只有一份清單，裡面有它的遊戲、**Desktop**、**SteamVR Home** 和一塊「**影片**」。點哪一個，就決定怎麼開。
+
+各種項目點下去會怎樣、影片的操作、Xbox 手把模式、VR 捷徑、方向盤、虛擬鍵盤、VR 設定與低電量提示，都在 [Steam Frame 使用說明](steam_frame_usage.zh-TW.md)。
+
+要離開桌面或 VR 串流，按住 **A+X+扳機+握把**，會回到 VipleStream 介面。新場次開始時如果 SteamVR 的 Steam 選單蓋在上面，按 Steam 鍵關掉即可。
+
+更多：[`docs/setup_guide.md`](setup_guide.md)（設定與疑難排解）· [`docs/steam_frame_client.md`](steam_frame_client.md)（頭盔用戶端）· [`docs/steamvr_driver.md`](steamvr_driver.md)（主機端 VR） · [`docs/steam_frame_usage.md`](steam_frame_usage.zh-TW.md)（頭盔的使用說明）· [`docs/install.md`](install.zh-TW.md)（安裝細節）。
+
+## Linux 主機一卡一眼（異色瞳驅動 ODD-EYE DRIVE，2.0.490 起）
+
+Linux 主機有兩張同型號的 NVIDIA 顯示卡時，可以讓每隻眼睛各用一張卡算圖與編碼，清單上的 VR 遊戲會自動啟用。清單、主機設定與實測幀數在 [`docs/dual_gpu.md`](dual_gpu.zh-TW.md)。
+
+## 從外面連回家
+
+- **Tailscale（建議）：** 主機和用戶端都裝 Tailscale。主機會公告自己的 Tailscale 位址，用戶端記下來當備用，在家和出門用同一組配對。連線退到 Tailscale 中繼（DERP）時，串流不中斷，有直連路徑時會自動換回直連。
+- **中繼伺服器（不用 VPN）：** 在一台有公網位址、常開的機器跑 `tools/viplestream-relay/relay_server.py`（TLS 可交給 Cloudflare Tunnel 或 nginx）。把它的位址填到主機（`relay_url`，網頁設定 Network 頁的「Signaling Relay URL」）和用戶端的設定（電腦版：「NAT 穿透 (訊令中繼)」；Android：「中繼伺服器 URL」）。之後用戶端經中繼找到主機，RTSP 握手走一條 WebSocket，影音與輸入再用 UDP 打洞直連。請用預先共享的金鑰啟動中繼（`--psk`），主機（`relay_psk`）和用戶端（「中繼 PSK」）都填同一把；沒有金鑰時，知道主機 UUID 的人都能連上中繼，主機也不會經它啟動 App。
+- **外網玩 VR：** 可以，但走中繼會增加延遲；進 VR 前用戶端會先量往返時間，太慢時會明確告訴你。

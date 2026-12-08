@@ -1,6 +1,6 @@
 # 在 Steam Frame 上使用 VipleStream
 
-[English](steam_frame_usage.zh-TW.md) · **繁體中文**
+[English](steam_frame_usage.md) · **繁體中文**
 
 [VipleStream README](../README.zh-TW.md) 的一部分。頭盔的安裝方式在 README；建置與偵錯頭盔用戶端見 [`steam_frame_client.md`](steam_frame_client.md)。
 

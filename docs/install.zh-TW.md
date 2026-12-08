@@ -1,11 +1,67 @@
-# VipleStream — 安裝細節
+# VipleStream — 安裝
 
-[English](install.zh-TW.md) · **繁體中文**
+[English](install.md) · **繁體中文**
 
-[VipleStream README](../README.zh-TW.md) 的一部分。一般安裝是每台機器一個檔案，寫在 README；這一頁是比較少用到的兩種情況。
+[VipleStream README](../README.zh-TW.md) 的一部分。哪個檔案裝在哪台機器、各平台的一般安裝方式、被防毒軟體移走時怎麼辦，以及手動安裝。
+
+## 元件
+
+| 元件 | 取代 | 平台 | 下載這個 | 安裝位置 |
+|---|---|---|---|---|
+| **VipleStream-Server** | Sunshine | Windows x64 | `VipleStream-Server-X.Y.Z-windows-x64-setup.exe` | `C:\Program Files\VipleStream-Server\`（服務 `VipleStreamServer`） |
+| | | Linux x64（Ubuntu 26.04） | `VipleStream-Server-X.Y.Z-linux-x64.deb` | `/usr/bin/viplestream-server`（systemd 使用者服務） |
+| **VipleStream**（電腦版用戶端） | Moonlight-Qt | Windows x64 | `VipleStream-Client-X.Y.Z-windows-x64-setup.exe` | `C:\Program Files\VipleStream\` |
+| | | Linux x64（Ubuntu 26.04 以上） | `VipleStream-Client-X.Y.Z-linux-x64.deb` | `/opt/viplestream` |
+| **VipleStream Android** | Moonlight-Android | Android 9 以上 | `VipleStream-Android-X.Y.Z-android-arm.apk`（`com.piinsta`） | 側載 |
+| **VipleStream for Steam Frame** | — | Steam Frame（Linux arm64） | `VipleStream-SteamFrame-X.Y.Z-linux-arm64.run` | 個人 Flatpak |
+| **viplestream-relay** | — | 任何系統，Python 3.7 以上 | `tools/viplestream-relay/relay_server.py`（只有原始碼） | 一台常開的機器 |
+
+每一列都是[最新 release](https://github.com/finaltwinsen/VipleStream/releases/latest) 裡的**一個檔案**。release 頁面上另外還有免安裝版與拆開的元件（`.zip`、`.AppImage`、`.flatpak`、Steam Frame 安裝腳本、Windows 驅動程式）：自動更新會用到它們，想手動安裝也可以用，見[手動安裝](#manual-zh)。
+
+這一版也附上 Windows 免安裝 zip、Android apk、Steam Frame 的 `.run` 與安裝腳本的舊短檔名，內容與正規名相同。v2.0.338 與更早的已安裝程式只會找那些短檔名，所以仍能自動更新。
+
+通訊協定（`_nvstream._tcp` mDNS、`/serverinfo`、`/launch`、`/applist`、RTSP、用戶端憑證）與上游相同。對方是原版 Sunshine 或 Moonlight 時，VipleStream 專屬功能會自動隱藏。
+
+## 安裝
+
+**主機（host）**是跑遊戲的電腦；你拿來玩的每台裝置都是**用戶端（client）**。每一台各裝一個檔案。
+
+### Windows 主機
+
+Windows 10／11，顯示卡（NVIDIA、AMD 或 Intel）要有硬體影像編碼器。
+
+1. 執行 `VipleStream-Server-X.Y.Z-windows-x64-setup.exe`。它會註冊服務、加防火牆規則、安裝 ViGEmBus（Xbox 手把模式要用）與 Steam Controller 轉發驅動，並詢問一次是否提供匿名 log。取消勾選 Steam Controller 轉發驅動只是安裝時先不裝；之後第一次有用戶端轉發 Steam Controller 時，server 仍會自己安裝。
+2. 開啟 `https://localhost:47990`，接受自簽憑證的警告，建立 Web UI 的帳號密碼。
+
+選用項目：
+
+- *要在 Steam Frame 玩 VR：* 裝好 Steam 與 SteamVR，並保持有 Windows 使用者登入且未鎖定（鎖定畫面或主控台沒有使用者時 VR 會拒絕開始）。VR 串流開始時，server 會自己部署並註冊 SteamVR driver，不必手動安裝。
+
+**更新：** 預設自動更新。server 每天向 GitHub 檢查一次，有新版就在連續 10 分鐘沒有人串流時下載、用 sha256 驗證後安裝。可以在 Web UI 的 General 分頁「**自動更新**」改成關閉、只通知或自動安裝；也可以在系統匣圖示按右鍵 →「**Check for updates...**」手動檢查。
+
+### Linux 主機
+
+Ubuntu 26.04 x64，只支援 2D 串流（VR 串流需要 Windows 主機）。
+
+```bash
+sudo apt install ./VipleStream-Server-X.Y.Z-linux-x64.deb
+```
+
+安裝時會替安裝者啟用 systemd 使用者服務，並開啟 linger；這個服務掛在圖形工作階段上，要等該使用者登入桌面才會啟動。Web UI 在 `https://localhost:47990`。沒接螢幕的 GNOME／Wayland 主機請設 `capture = kms`。
+
+### 用戶端
+
+| 裝置 | 安裝 |
+|---|---|
+| Windows | 執行 `VipleStream-Client-X.Y.Z-windows-x64-setup.exe`。 |
+| Linux x64（Ubuntu 26.04 以上） | `sudo apt install ./VipleStream-Client-X.Y.Z-linux-x64.deb` |
+| Android 9 以上 | 在裝置上開啟 `VipleStream-Android-X.Y.Z-android-arm.apk` 並允許安裝（或用 `adb install -r`）。 |
+| Steam Frame | 一個檔案，見下方。 |
+
+用戶端預設會自動更新：Windows 與 Linux（`.deb` 與 AppImage）啟動時下載、驗證並安裝新版（串流中不會；`.deb` 安裝時會要求輸入系統管理員密碼）；Android 在不計流量的網路下載好之後，請你按「**安裝**」（第一次要允許 VipleStream 安裝應用程式）。可以在設定的「**軟體更新**」修改。
 
 <a id="antivirus-zh"></a>
-## Windows 上被防毒軟體移走時
+### Windows 上被防毒軟體移走時
 
 Windows 版目前還沒有程式碼簽章。Microsoft Defender 有幾次在自動更新之後一段時間，把 `VipleStream.exe` 判成惡意程式。這些都是機器學習的判定（名稱結尾是 `!ml`，例如 `Trojan:Win32/Bearfoos.A!ml`），只針對某一版的某一個檔，而且都是誤判。常見的狀況是 VipleStream 突然開不起來，或捷徑指到的檔案不見了。遇到時：
 
@@ -16,8 +72,22 @@ Windows 版目前還沒有程式碼簽章。Microsoft Defender 有幾次在自�
 
 其他防毒軟體也可能這樣對待新的、沒有簽章的程式；處理方式相同，改用該軟體的隔離區與誤判回報。
 
+### Steam Frame 頭盔
+
+1. 把 `VipleStream-SteamFrame-X.Y.Z-linux-arm64.run` 放到頭盔上，在那個資料夾開終端機（桌面模式，或開啟開發者模式後用 SSH）。
+2. Steam 開著的情況下，以一般使用者執行（不要 `sudo`）：
+   ```bash
+   bash VipleStream-SteamFrame-X.Y.Z-linux-arm64.run
+   ```
+   它會安裝用戶端、設定並檢查啟動器，然後把 **VipleStream** 加進 Steam 收藏庫。第一次安裝會從 Flathub 下載 KDE runtime。
+3. 在頭盔裡從 Steam 收藏庫開啟 **VipleStream**。
+
+不要只用 `flatpak install` 裝 `.flatpak`。那樣只能用虛擬螢幕：Flatpak 一定會把程式放進獨立的行程 ID 沙盒，頭盔的 SteamVR 無法跟沙盒裡的程式合作，VipleStream 就會停用 VR 與影片。安裝程式會加一個啟動器，只拿掉這一項隔離（Flatpak 其他隔離不變），並開放 SteamVR 的存取。
+
+**更新：** 自動更新。安裝程式會設定一個背景檢查（每 6 小時），在 VipleStream 關著時下載新版、驗證後安裝。想馬上更新就用同樣方式執行新版的 `.run`。在 VipleStream 的設定裡「**軟體更新**」可以關掉。**移除：** 執行 `bash VipleStream-SteamFrame-X.Y.Z-linux-arm64.run --uninstall`，再從 Steam 收藏庫刪掉捷徑。
+
 <a id="manual-zh"></a>
-## 手動安裝
+### 手動安裝
 
 不能或不想用安裝程式時才需要看這一段。
 

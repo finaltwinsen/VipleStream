@@ -1,6 +1,6 @@
 # VipleStream — 版本紀錄
 
-[English](version_history.zh-TW.md) · **繁體中文**
+[English](version_history.md) · **繁體中文**
 
 [VipleStream README](../README.zh-TW.md) 的一部分。每次發佈一列，新的在上面。README 只列最新的 5 列。
 

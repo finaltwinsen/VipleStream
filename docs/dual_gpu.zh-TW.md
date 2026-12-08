@@ -1,6 +1,6 @@
 # Linux 主機一卡一眼（異色瞳驅動 ODD-EYE DRIVE，2.0.490 起）
 
-[English](dual_gpu.zh-TW.md) · **繁體中文**
+[English](dual_gpu.md) · **繁體中文**
 
 [VipleStream README](../README.zh-TW.md) 的一部分。
 
