@@ -153,6 +153,21 @@ namespace viple_vr_ipc {
     return process_user_sid(GetCurrentProcess(), out);
   }
 
+  /// 行程所在的登入工作階段（token 的 TokenSessionId）；process 要有 PROCESS_QUERY_LIMITED_INFORMATION
+  inline bool process_session_id(HANDLE process, uint32_t *out) {
+    HANDLE tok = nullptr;
+    if (!OpenProcessToken(process, TOKEN_QUERY, &tok)) return false;
+    DWORD sid = 0, n = 0;
+    const bool ok = GetTokenInformation(tok, TokenSessionId, &sid, sizeof(sid), &n) != FALSE;
+    CloseHandle(tok);
+    if (ok) *out = (uint32_t) sid;
+    return ok;
+  }
+
+  /// listen_pipe 的 expect_session 傳這個＝不核對工作階段。只給開發與測試工具用（例：從 SSH 跑的診斷程式）；
+  /// 正式的 server 一律傳遊戲所在的工作階段。
+  inline constexpr uint32_t kAnySession = 0xFFFFFFFFu;
+
   /// 某個登入工作階段的使用者 SID。WTSQueryUserToken 需要 SE_TCB_NAME：只有以 SYSTEM 跑的 server 能用（連結 wtsapi32）。
   inline bool session_user_sid(uint32_t session_id, std::wstring *out) {
     HANDLE tok = nullptr;
@@ -204,6 +219,7 @@ namespace viple_vr_ipc {
     DWORD peer_pid = 0;
     HANDLE peer_process = nullptr;  ///< 只有 server 端：PROCESS_DUP_HANDLE|PROCESS_QUERY_LIMITED_INFORMATION
     std::wstring peer_sid;  ///< server 端：client 行程 token 的使用者 SID；client 端：pipe 物件的 owner SID
+    uint32_t peer_session = 0;  ///< 只有 server 端：client 行程所在的工作階段
   };
 
   inline bool conn_valid(const Conn &c) {
@@ -223,12 +239,14 @@ namespace viple_vr_ipc {
   struct PeerIdentity {
     uint32_t pid = 0;
     std::wstring sid;
+    uint32_t session = 0;
   };
 
   inline PeerIdentity peer_identity(const Conn &c) {
     PeerIdentity p;
     p.pid = c.peer_pid;
     p.sid = c.peer_sid;
+    p.session = c.peer_session;
     return p;
   }
 
@@ -295,6 +313,7 @@ namespace viple_vr_ipc {
     std::wstring sddl;
     std::wstring server_sid;
     std::wstring expect_user_sid;  ///< 接受的 client 使用者（另外也接受 server 自己的 SID）
+    uint32_t expect_session = kAnySession;  ///< 接受的 client 工作階段（kAnySession＝不核對，只給開發工具）
     HANDLE pending = INVALID_HANDLE_VALUE;  ///< 下一個等連線的 instance
     OVERLAPPED ov {};
     bool connecting = false;
@@ -305,13 +324,18 @@ namespace viple_vr_ipc {
 
   /// 建 pipe（第一個 instance 帶 FILE_FLAG_FIRST_PIPE_INSTANCE：名稱已被佔用時失敗）。
   /// expect_user_sid：遊戲所在工作階段的使用者（SYSTEM 的 server 用 session_user_sid() 取得；開發時可傳自己的 SID）。
-  inline bool listen_pipe(const std::string &name, const std::wstring &expect_user_sid, Listener &l, std::string *err = nullptr) {
+  /// expect_session：遊戲所在的工作階段（§VR-IPC-SESSION，2026-12-08）。同一個帳號在別的工作階段的行程（例：從 SSH 登入、
+  /// session 0 的提權行程）一樣過得了帳號核對，但它不是這一場的遊戲，不該拿到共享區——帳號與工作階段都要對。
+  /// 開發與測試工具才傳 kAnySession。
+  inline bool listen_pipe(const std::string &name, const std::wstring &expect_user_sid, uint32_t expect_session, Listener &l,
+                          std::string *err = nullptr) {
     if (!current_user_sid(&l.server_sid)) {
       if (err) *err = "own sid: " + last_error_str();
       return false;
     }
     l.path = pipe_path(name);
     l.expect_user_sid = expect_user_sid;
+    l.expect_session = expect_session;
     l.sddl = pipe_sddl(l.server_sid, expect_user_sid);
     l.ov = OVERLAPPED {};
     l.ov.hEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
@@ -429,6 +453,19 @@ namespace viple_vr_ipc {
     if (c.peer_sid != l.expect_user_sid && c.peer_sid != l.server_sid) {
       if (err) {
         *err = "peer sid is not the session user (pid " + std::to_string((unsigned long) pid) + ")";
+      }
+      close_conn(c);
+      return false;
+    }
+    if (!process_session_id(c.peer_process, &c.peer_session)) {
+      if (err) *err = "peer session: " + last_error_str();
+      close_conn(c);
+      return false;
+    }
+    if (l.expect_session != kAnySession && c.peer_session != l.expect_session) {
+      if (err) {
+        *err = "peer is in session " + std::to_string((unsigned long) c.peer_session) + ", not the game's session " +
+               std::to_string((unsigned long) l.expect_session) + " (pid " + std::to_string((unsigned long) pid) + ")";
       }
       close_conn(c);
       return false;

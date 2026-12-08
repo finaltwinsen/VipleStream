@@ -200,7 +200,7 @@ namespace {
     ipc::Listener L;
     std::string err;
     const std::string name = ipc::control_name(g_session_id);
-    if (!ipc::listen_pipe(name, me, L, &err)) {
+    if (!ipc::listen_pipe(name, me, g_session_id, L, &err)) {
       logf("ERROR control: listen %s: %s", name.c_str(), err.c_str());
       g_stop = true;
       return;
@@ -897,7 +897,7 @@ namespace {
     ipc::Listener L;
     std::string err;
     const std::string name = ipc::capture_name(g_session_id);
-    if (!ipc::listen_pipe(name, me, L, &err)) {
+    if (!ipc::listen_pipe(name, me, g_session_id, L, &err)) {
       logf("ERROR capture: listen %s: %s", name.c_str(), err.c_str());
       g_stop = true;
       return;
