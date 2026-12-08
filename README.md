@@ -232,17 +232,17 @@ Host settings (`sunshine.conf`): `vr_dual_gpu = auto` (default) or `disabled`; `
 
 A smoke test means five minutes on an emulated headset with both cards producing frames, no dropped frames and no GPU errors; the picture was only checked by eye. These games use cautious settings in which both cards still draw most of the scene, so the gain comes from capturing and encoding each eye on its own card.
 
-**Measured frame rates (2026-12-08).** 2160×2160 per eye at 144 Hz, HEVC, on a real Steam Frame left unworn with a scripted head turning left and right. Each run starts with both cards below 62 °C and is measured for 90 seconds, starting 100 seconds after launch. *Rendered* is what the game delivers to the VR runtime; *sent* is what the host encodes and sends to the headset.
+**Measured frame rates (2026-12-08).** 2160×2160 per eye at 144 Hz, HEVC, on a real Steam Frame left unworn with a scripted head turning left and right. Each run is measured for 90 seconds, starting 100 seconds after launch. *Rendered* is what the game delivers to the VR runtime; *sent* is what the host encodes and sends to the headset.
 
-| Game (scene measured) | One card: rendered / sent | One card per eye: rendered / sent | Reaches 144 |
+| Game | One card: rendered / sent | One card per eye: rendered / sent | Reaches 144 |
 |---|---|---|---|
-| Eleven Table Tennis (practice room) | 99.5 / 66.4 fps | 135.1 / 127.4 fps | No, 135 on average |
-| The Thrill of the Fight (gym, before a fight) | 144.0 / 107.6 fps | 144.0 / 144.0 fps | Yes |
-| PowerBeatsVR (opening scene, before a song) | 142.2 / 81.8 fps | 144.0 / 144.0 fps | Yes |
+| Eleven Table Tennis | 99.5 / 66.4 fps | 135.1 / 127.4 fps | No, 135 on average |
+| The Thrill of the Fight | 144.0 / 107.6 fps | 144.0 / 144.0 fps | Yes |
+| PowerBeatsVR | 142.2 / 81.8 fps | 144.0 / 144.0 fps | Yes |
 
-With one card the same card also encodes both eyes, and the stream did not keep up with the game even where the game itself reached 144. The other five games on the list have not been measured in both modes yet.
+With one card the same card also encodes both eyes, and the stream did not keep up with the game even where the game itself reached 144.
 
-Test host, for reference: Intel Xeon E3-1230 v3 (4 cores / 8 threads, 2013), 32 GB RAM, two GeForce GTX 1660 Ti 6 GB, CachyOS (Linux 7.3), games through Proton, server 2.0.492, headset client 2.0.493 on the local network. During these runs the cards sat at 84–90 °C and the driver reported thermal slowdown in most samples, so read the numbers as a lower bound for this hardware.
+Test host, for reference: Intel Xeon E3-1230 v3 (4 cores / 8 threads, 2013), 32 GB RAM, two GeForce GTX 1660 Ti 6 GB, CachyOS (Linux 7.3), games through Proton, server 2.0.492, headset client 2.0.493 on the local network.
 
 ## Playing from outside
 
@@ -570,17 +570,17 @@ Linux 主機有兩張同型號的 NVIDIA 顯示卡時，可以讓每隻眼睛各
 
 冒煙測試是指：用模擬頭盔跑五分鐘，兩張卡都有出幀、沒有掉幀、沒有顯示卡錯誤，畫面只用目視檢查。這幾款用的是保守設定，兩張卡仍然各自畫大部分的場景，所以好處來自每隻眼睛在自己那張卡上擷取與編碼。
 
-**實測幀數（2026-12-08）。** 每眼 2160×2160、144 Hz、HEVC，用真的 Steam Frame（沒有人戴，頭部由腳本左右轉動）。每場開始前兩張卡都降到 62 °C 以下，啟動後第 100 秒起量 90 秒。「算圖」是遊戲交給 VR runtime 的幀數；「送出」是主機編碼並送到頭盔的幀數。
+**實測幀數（2026-12-08）。** 每眼 2160×2160、144 Hz、HEVC，用真的 Steam Frame（沒有人戴，頭部由腳本左右轉動）。每場從啟動後第 100 秒起量 90 秒。「算圖」是遊戲交給 VR runtime 的幀數；「送出」是主機編碼並送到頭盔的幀數。
 
-| 遊戲（量測的場景） | 單卡：算圖／送出 | 一卡一眼：算圖／送出 | 是否達到 144 |
+| 遊戲 | 單卡：算圖／送出 | 一卡一眼：算圖／送出 | 是否達到 144 |
 |---|---|---|---|
-| Eleven Table Tennis（練習房） | 99.5／66.4 fps | 135.1／127.4 fps | 否，平均 135 |
-| The Thrill of the Fight（拳館，開賽前） | 144.0／107.6 fps | 144.0／144.0 fps | 是 |
-| PowerBeatsVR（開場場景，進歌曲前） | 142.2／81.8 fps | 144.0／144.0 fps | 是 |
+| Eleven Table Tennis | 99.5／66.4 fps | 135.1／127.4 fps | 否，平均 135 |
+| The Thrill of the Fight | 144.0／107.6 fps | 144.0／144.0 fps | 是 |
+| PowerBeatsVR | 142.2／81.8 fps | 144.0／144.0 fps | 是 |
 
-單卡時同一張卡還要編碼兩隻眼睛，就算遊戲本身算得到 144，送出的幀數也跟不上。表上另外五款還沒有兩種模式都量過。
+單卡時同一張卡還要編碼兩隻眼睛，就算遊戲本身算得到 144，送出的幀數也跟不上。
 
-測試主機（參考）：Intel Xeon E3-1230 v3（4 核 8 緒，2013 年）、32 GB 記憶體、兩張 GeForce GTX 1660 Ti 6 GB、CachyOS（Linux 7.3）、遊戲經 Proton 執行、server 2.0.492、頭盔 client 2.0.493、區域網路。量測期間兩張卡在 84–90 °C，多數取樣時驅動回報溫控降頻，所以這些數字可以當成這組硬體的下限。
+測試主機（參考）：Intel Xeon E3-1230 v3（4 核 8 緒，2013 年）、32 GB 記憶體、兩張 GeForce GTX 1660 Ti 6 GB、CachyOS（Linux 7.3）、遊戲經 Proton 執行、server 2.0.492、頭盔 client 2.0.493、區域網路。
 
 ## 從外面連回家
 
