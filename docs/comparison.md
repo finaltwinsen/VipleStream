@@ -9,11 +9,11 @@ How VipleStream compares with Steam's built-in streaming (Steam Link / Remote Pl
 | | VipleStream | Steam built-in | Sunshine + Moonlight |
 |---|---|---|---|
 | **Source / license** | Open source, GPL-3.0, self-hosted | Proprietary, needs a Steam account | Open source, GPL-3.0 |
-| **Host OS** | Windows (2D + VR), Linux (2D) | 2D: Windows, macOS, Linux<br>VR to Steam Frame: Windows (desktop Linux "not fully supported" yet) | Windows, Linux, macOS 15+ |
+| **Host OS** | Windows (2D + VR), Linux (2D; VR from 2.1.1) | 2D: Windows, macOS, Linux<br>VR to Steam Frame: Windows (desktop Linux "not fully supported" yet) | Windows, Linux, macOS 15+ |
 | **Clients** | Windows, Linux x64, Android 9+, Steam Frame | Steam Link app: Windows, macOS, Linux, Android (incl. TV), iOS / Apple TV / Vision Pro, Raspberry Pi, Meta Quest; Steam Frame | Many platforms (incl. iOS, Apple TV, Chromebook, Raspberry Pi) |
 | **PC VR to Steam Frame** | ✓ own SteamVR driver | ✓ | — |
 | **Eye-tracked foveated encoding** | ✓ | ✓ | — |
-| **Dual-GPU VR acceleration** | ✓ Linux host with two NVIDIA cards of the same model: each eye is rendered and encoded on its own card, for the games on [its list](dual_gpu.md), 2.0.490+ | None documented | — |
+| **Dual-GPU VR acceleration** | ✓ Linux host with two NVIDIA cards of the same model: each eye is rendered and encoded on its own card, for the games on [its list](dual_gpu.md), 2.1.1+ | — | — |
 | **Streams any app or the whole desktop** | ✓ | ✓ | ✓ |
 | **Internet play without port forwarding or VPN** | ✓ relay + UDP hole punching; Tailscale-aware | ✓ 2D (Remote Play); VR: home network only (no official internet VR) | Needs port forwarding, UPnP or a VPN |
 | **Several network paths at once** | ✓ 2D: one full copy per link on the local network (automatic; Windows host, PC and Steam Frame clients), otherwise MP-QUIC multi-path when "Enable MP-QUIC multipath transport" is on; VR: one full copy per link | ✓ VR: adapter + Wi-Fi | — |

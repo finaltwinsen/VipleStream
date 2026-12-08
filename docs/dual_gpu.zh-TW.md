@@ -1,4 +1,4 @@
-# Linux 主機一卡一眼（異色瞳驅動 ODD-EYE DRIVE，2.0.490 起）
+# Linux 主機一卡一眼（異色瞳驅動 ODD-EYE DRIVE，2.1.1 起）
 
 [English](dual_gpu.md) · **繁體中文**
 

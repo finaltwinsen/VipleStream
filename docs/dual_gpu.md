@@ -1,4 +1,4 @@
-# One GPU per eye on a Linux host (ODD-EYE DRIVE, 2.0.490+)
+# One GPU per eye on a Linux host (ODD-EYE DRIVE, 2.1.1+)
 
 **English** · [繁體中文](dual_gpu.zh-TW.md)
 

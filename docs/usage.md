@@ -30,7 +30,7 @@ To leave a desktop or VR stream, hold **A+X+trigger+grip**; you return to the Vi
 
 More: [`docs/setup_guide.md`](setup_guide.md) (configuration and troubleshooting) · [`docs/steam_frame_client.md`](steam_frame_client.md) (headset client) · [`docs/steamvr_driver.md`](steamvr_driver.md) (VR on the host) · [`docs/steam_frame_usage.md`](steam_frame_usage.md) (using the headset) · [`docs/install.md`](install.md) (install details).
 
-## One GPU per eye on a Linux host (ODD-EYE DRIVE, 2.0.490+)
+## One GPU per eye on a Linux host (ODD-EYE DRIVE, 2.1.1+)
 
 A Linux host with two NVIDIA cards of the same model can render and encode each eye on its own card. It turns on by itself for the VR games on its list; the list, the host settings and measured frame rates are in [`docs/dual_gpu.md`](dual_gpu.md).
 
