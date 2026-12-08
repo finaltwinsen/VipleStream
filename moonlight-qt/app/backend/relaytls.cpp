@@ -155,15 +155,33 @@ void setExtraCaCertificatesForTesting(const QList<QSslCertificate> &certs) {
     extraCas() = certs;
 }
 
+#if defined(Q_OS_WIN)
+// §TLS-OPENSSL（2026-12-08）：Windows 改用 OpenSSL 後端之後，Qt 遇到「不認得的 CA 簽的憑證」會在握手中途
+// 向 Windows 要那張根憑證（必要時上網下載），找不到也要等到逾時——自架 relay 用私人 CA 簽的憑證就會握手逾時，
+// 根本走不到下面的釘選（relay_tls 測試實測：Schannel 67 項全過、OpenSSL 這一項逾時）。明確給 CA 清單
+// （系統信任庫一次讀進來）就會關掉這個隨需抓根憑證的行為。代價：本機信任庫裡還沒有、要靠 Windows 線上補的根 CA
+// 不會自動補，那種 relay 會被當成不認得的 CA、走釘選。只影響 relay 連線。
+static const QList<QSslCertificate> &systemCas() {
+    static const QList<QSslCertificate> cas = QSslConfiguration::systemCaCertificates();
+    return cas;
+}
+#endif
+
 void install(QSslSocket *socket, const QString &host, int port) {
     socket->setPeerVerifyMode(QSslSocket::VerifyPeer);
     {
         QMutexLocker lock(&pinMutex());
+#if defined(Q_OS_WIN)
+        QSslConfiguration cfg = socket->sslConfiguration();
+        cfg.setCaCertificates(systemCas() + extraCas());
+        socket->setSslConfiguration(cfg);
+#else
         if (!extraCas().isEmpty()) {
             QSslConfiguration cfg = socket->sslConfiguration();
             cfg.addCaCertificates(extraCas());
             socket->setSslConfiguration(cfg);
         }
+#endif
     }
 
     const QString key = pinKey(host, port);

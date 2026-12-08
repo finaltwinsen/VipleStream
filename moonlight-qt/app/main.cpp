@@ -9,6 +9,7 @@
 #include <QMutex>
 #include <QtDebug>
 #include <QNetworkProxyFactory>
+#include <QSslSocket>
 #include <QPalette>
 #include <QFont>
 #include <QFontDatabase>
@@ -2022,6 +2023,27 @@ int main(int argc, char *argv[])
 #endif
 
     QGuiApplication app(argc, argv);
+
+    // §TLS-OPENSSL（2026-12-08）：Windows 也用 OpenSSL 當 Qt 的 TLS 後端，跟 Linux、Android、頭盔一致
+    // （配對憑證、對主機憑證的比對這些邏輯原本只有 Windows 走 schannel）。外部匿名 log 有一次 Windows client
+    // 閒置時在 schannel（qschannelbackend → CRYPT32 → ncrypt）讀取違規當掉。OpenSSL 的 DLL 本來就隨包附上，
+    // 打包另外帶 Qt 的 tls/qopensslbackend.dll。一定要在任何 QSslSocket／QNetworkAccessManager 用到 TLS 之前選；
+    // 外掛不在（舊的手動安裝）就留在 Qt 預設的後端，照舊能用。
+#if defined(Q_OS_WIN)
+    {
+        const QList<QString> backends = QSslSocket::availableBackends();
+        bool chosen = false;
+        if (backends.contains(QStringLiteral("openssl"))) {
+            chosen = QSslSocket::setActiveBackend(QStringLiteral("openssl"));
+        }
+        qInfo("[VIPLE-TLS] backend=%s (available: %s%s)", qPrintable(QSslSocket::activeBackend()),
+              qPrintable(backends.join(QStringLiteral(","))),
+              chosen ? "" : "; OpenSSL backend not used");
+        if (chosen) {
+            qInfo("[VIPLE-TLS] OpenSSL runtime: %s", qPrintable(QSslSocket::sslLibraryVersionString()));
+        }
+    }
+#endif
 
     // VipleStream editorial font stack — ship Space Grotesk / Inter /
     // IBM Plex Mono as qrc-embedded TTFs so QML can ask for the exact

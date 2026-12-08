@@ -356,11 +356,17 @@ int main(int argc, char *argv[]) {
         QSslSocket::setActiveBackend(QString::fromLocal8Bit(argv[3]));  // 例如 openssl（要找得到 libssl）
     } else {
 #ifdef Q_OS_WIN
-        // Windows 版 client 出貨的是 Schannel 後端（套件裡沒有 qopensslbackend）
-        QSslSocket::setActiveBackend(QStringLiteral("schannel"));
+        // §TLS-OPENSSL（2026-12-08）起 Windows 版 client 也用 OpenSSL 後端（套件帶 tls/qopensslbackend.dll，
+        // main.cpp 啟動時選它）；要測舊的 Schannel 就在第三個參數帶 schannel
+        QSslSocket::setActiveBackend(QStringLiteral("openssl"));
 #endif
     }
-    std::fprintf(stderr, "TLS backend: %s\n", qPrintable(QSslSocket::activeBackend()));
+    std::fprintf(stderr, "TLS backend: %s (available: %s)\n", qPrintable(QSslSocket::activeBackend()),
+                 qPrintable(QSslSocket::availableBackends().join(QStringLiteral(","))));
+    if (argc >= 4 && QSslSocket::activeBackend() != QString::fromLocal8Bit(argv[3])) {
+        std::fprintf(stderr, "requested TLS backend %s is not available\n", argv[3]);
+        return 3;
+    }
 
     testRules();
     testFakeRelays();
