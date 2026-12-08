@@ -23,11 +23,16 @@
 #include <string>
 #include <thread>
 
-#include <fcntl.h>
-#include <sys/mman.h>
-#include <sys/stat.h>
-#include <unistd.h>
+#if !defined(_WIN32)
+  #include <fcntl.h>
+  #include <sys/mman.h>
+  #include <sys/stat.h>
+  #include <unistd.h>
+#endif
 
+// §VR-WIN-RUNTIME（異色瞳 Windows M1）：這份在 Windows 也編，只走 §VR-IPC 的三個共享區（ipc_region，vr_win_ipc.cpp 建）。
+// 路徑式的檔案（不經 Steam 的開發腳本、舊 runtime）與帕魯的 /dev/shm 在 Windows 不建（map_file／map_pose 一律回失敗）。
+// 這裡的時間一律是 runtime 的時鐘（ns）；Windows 的呼叫端（vr_bridge_win.cpp）先把 QPC tick 換成 ns 才交進來。
 namespace platf::linux_vr {
   namespace {
     constexpr uint32_t kPoseMagic = 0x31525650u;
@@ -76,7 +81,9 @@ namespace platf::linux_vr {
 
     std::string shm_path(const char *name) {
       const std::string dir = shm_dir();
+#if !defined(_WIN32)
       ::mkdir(dir.c_str(), 0700);  // 已存在就算了；上層目錄由使用者（或 XDG_RUNTIME_DIR）提供
+#endif
       return dir + "/" + name;
     }
 
@@ -88,6 +95,11 @@ namespace platf::linux_vr {
       if (failed) {
         return nullptr;
       }
+#if defined(_WIN32)
+      (void) path;
+      failed = true;  // Windows 沒有路徑式的共享檔（見檔頭）
+      return nullptr;
+#else
       int fd = ::open(path, O_RDWR | O_CREAT, 0600);
       if (fd < 0) {
         failed = true;
@@ -106,6 +118,7 @@ namespace platf::linux_vr {
       }
       slot = static_cast<T *>(mapped);
       return slot;
+#endif
     }
 
     void write_raw_head(const float pos[3], const float rot[4], uint32_t sample_id) {
@@ -173,6 +186,10 @@ namespace platf::linux_vr {
       if (g_open_failed) {
         return false;
       }
+#if defined(_WIN32)
+      g_open_failed = true;  // 帕魯的 /dev/shm 只在 Linux（Windows 的帕魯走 palvr_bridge_win）
+      return false;
+#else
       int fd = ::open(kPosePath, O_RDWR | O_CREAT, 0600);
       if (fd < 0) {
         g_open_failed = true;
@@ -204,11 +221,15 @@ namespace platf::linux_vr {
       g_pose = static_cast<PoseV1 *>(mapped);
       BOOST_LOG(info) << "[VIPLE-VR-LINUX] pose shm mapped bytes=" << kMapBytes;
       return true;
+#endif
     }
   }  // namespace
 
   namespace {
     viple_xr::TrackShm *map_track() {
+#if defined(_WIN32)
+      return nullptr;  // 只有 §VR-IPC 的共享區（見檔頭）
+#endif
       if (g_track == nullptr && !g_track_failed) {
         if (map_file(shm_path("tracking").c_str(), g_track, g_track_failed) != nullptr) {
           // 檔案跨 server 行程沿用。上一個行程若在寫到一半時被收掉，seq 會停在奇數；不修的話這個行程每次寫完

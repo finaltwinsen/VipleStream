@@ -57,6 +57,11 @@
 #include "src/vr/vr_edge_hold.h"
 #include "src/vr/vr_echo_handoff.h"
 #include "src/vr/vr_render_scale.h"  // §VR-RSCALE-AUTO
+// §VR-WIN-RUNTIME：runtime 路徑的場次把追蹤寫進 §VR-IPC 的共享區、從共享區讀震動（跟 Linux 同一份 linux_vr_pose.cpp）
+#include "src/platform/linux/linux_vr_pose.h"
+#include "src/vr/vr_clock.h"
+#include "src/vr/vr_dual_tiles.h"
+#include "src/vr/vr_session.h"
 
 using namespace std::literals;
 
@@ -4137,6 +4142,21 @@ namespace vr::bridge {
   }
 
   void set_haptic_sink(haptic_cb cb) {
+    // §VR-WIN-RUNTIME：runtime 路徑的場次由 runtime 把震動寫進 §VR-IPC 的 haptic 共享區（linux_vr_pose.cpp 讀）；
+    // 跟 driver 的震動走同一個 sink。時間：runtime 給的是 ns，sink 要的是 QPC tick
+    if (cb) {
+      platf::linux_vr::set_haptic_handler([cb](uint32_t device, uint32_t duration_us, float frequency_hz, float amplitude, int64_t time_ns) {
+        vripc_haptic_evt_t e {};
+        e.device = device;
+        e.duration_us = duration_us;
+        e.frequency_hz = frequency_hz;
+        e.amplitude = amplitude;
+        e.qpc = ::vr::clk::ns_to_ticks(time_ns, platf::vr_clock_frequency());
+        cb(e);
+      });
+    } else {
+      platf::linux_vr::set_haptic_handler(nullptr);
+    }
     bridge().set_haptic_sink(std::move(cb));
   }
 
@@ -4145,10 +4165,66 @@ namespace vr::bridge {
   }
 
   bool tracking_wanted() {
-    return bridge().tracking_wanted();
+    // §VR-WIN-RUNTIME：runtime 路徑的場次 ACTIVE 期間（編排器 set_tracking_open）也要追蹤
+    return bridge().tracking_wanted() || platf::linux_vr::tracking_is_open();
   }
 
+  namespace {
+    /// §VR-WIN-RUNTIME：一筆追蹤寫進 runtime 讀的共享區（同 Linux 的 vr_stub.cpp）。共享區裡的時間是 runtime 的時鐘
+    /// （QPC 換成的 ns，viple_xr_platform_win32.h 的 mono_ns），這裡從 QPC tick 換過去
+    void publish_tracking_to_runtime(const tracked_sample_t &sample) {
+      const int64_t freq = platf::vr_clock_frequency();
+      const int64_t arrival = sample.arrival_qpc != 0 ? sample.arrival_qpc : platf::vr_clock_ticks();
+      platf::linux_vr::full_sample_t full;
+      full.sample_id = sample.sample_id;
+      full.space_epoch = sample.space_epoch;
+      full.flags = sample.flags;
+      full.predict_ns = sample.predict_ns;
+      full.pose_time_ns = ::vr::clk::ticks_to_ns(sample.target_server_qpc, freq);
+      full.arrival_ns = ::vr::clk::ticks_to_ns(arrival, freq);
+      full.pose = sample.pose;
+      full.input = sample.input;
+      platf::linux_vr::publish_tracking_sample(full);
+      {
+        platf::linux_vr::gaze_sample_t gz;
+        gz.present = (sample.flags & VIPLE_VR_TRK_GAZE) != 0;
+        gz.yaw = ::vr::dual_tiles::half_to_float(sample.gaze_yaw_f16);
+        gz.pitch = ::vr::dual_tiles::half_to_float(sample.gaze_pitch_f16);
+        gz.conf = sample.gaze_conf;
+        gz.age_ms = sample.gaze_sample_age_ms;
+        gz.arrival_ns = full.arrival_ns;
+        platf::linux_vr::publish_gaze(gz);
+      }
+      // 協商到的視角與眼距：每場第一筆追蹤時寫一次（這時 vr::active() 已經是這一場）
+      if (platf::linux_vr::session_config_wanted()) {
+        if (const auto s = ::vr::active()) {
+          const auto &p = s->negotiated().params;
+          platf::linux_vr::session_cfg_t cfg;
+          cfg.eye_width = (uint32_t) p.eye_width;
+          cfg.eye_height = (uint32_t) p.eye_height;
+          cfg.hz = (uint32_t) p.hz;
+          for (int e = 0; e < 2; e++) {
+            for (int i = 0; i < 4; i++) {
+              cfg.fov_tan[e][i] = (float) p.fov[e * 4 + i] / 10000.0f;
+            }
+          }
+          cfg.ipd_m = (float) p.ipd / 100000.0f;  // mm×100 → m
+          if (p.has_play_area) {
+            cfg.play_w_cm = (uint16_t) std::clamp(p.play_area_w_mm / 10, 1, 65535);
+            cfg.play_d_cm = (uint16_t) std::clamp(p.play_area_d_mm / 10, 1, 65535);
+          }
+          platf::linux_vr::publish_session_config(cfg);
+        }
+      }
+    }
+  }  // namespace
+
   void publish_tracking(const tracked_sample_t &sample) {
+    if (platf::linux_vr::tracking_is_open()) {
+      // runtime 路徑的場次沒有 driver：只寫共享區
+      publish_tracking_to_runtime(sample);
+      return;
+    }
     bridge().publish(sample);
   }
 

@@ -46,6 +46,14 @@ extern "C" {
     #include "platform/linux/flat_fruc_mv_vk.h"
   #endif
 #endif
+// §VR-WIN-RUNTIME：runtime 擷取＋CUDA NVENC 的 VR display（platform/linux/display_linux_vr.cpp）在哪些平台編進來。
+// Linux 一律有；Windows 只在協商成 runtime 路徑的場次建（rtsp.cpp 的 vrWinRuntime），其他場次這幾個接點都是「不是我們的」直接略過
+#if defined(__linux__) || defined(_WIN32)
+  #define VIPLE_VR_CUDA_DISPLAY 1
+#endif
+#if defined(_WIN32)
+  #include "platform/linux/display_linux_vr.h"
+#endif
 
 #ifdef _WIN32
 // Pre-include d3d11.h with C++ linkage before FFmpeg pulls it in via extern "C",
@@ -2249,7 +2257,7 @@ namespace video {
    * @param vr_meta VipleStream 2.0 §VR：這一幀的 VR metadata；一般 session 傳 nullptr。
    */
   int encode(int64_t frame_nr, encode_session_t &session, safe::mail_raw_t::queue_t<packet_t> &packets, void *channel_data, std::optional<std::chrono::steady_clock::time_point> frame_timestamp, const vr_frame_meta_t *vr_meta = nullptr) {
-#if defined(__linux__)
+#if defined(VIPLE_VR_CUDA_DISPLAY)
     if (const int linux_vr = platf::linux_vr::encode_if_ours(frame_nr, session, packets, channel_data, frame_timestamp, vr_meta); linux_vr != 1) {
       return linux_vr;
     }
@@ -2684,7 +2692,7 @@ namespace video {
   }
 
   std::unique_ptr<encode_session_t> make_encode_session(platf::display_t *disp, const encoder_t &encoder, const config_t &config, int width, int height, std::unique_ptr<platf::encode_device_t> encode_device) {
-#if defined(__linux__)
+#if defined(VIPLE_VR_CUDA_DISPLAY)
     if (auto linux_vr_session = platf::linux_vr::adopt_session(encode_device)) {
       return linux_vr_session;
     }
@@ -3152,7 +3160,7 @@ namespace video {
         }
         return false;
       }
-#if defined(__linux__)
+#if defined(VIPLE_VR_CUDA_DISPLAY)
       // §REVIEW-1204 U002#2：Linux VR 擷取的 session（NvencCuda）上面三個 dynamic_cast 都落空，以前直接走到最後的 return true：
       // 編碼器整場停在建立時的碼率（vr_abr_fast 時是 vr_abr_ceiling_kbps），last_applied_bitrate_kbps 卻記成新值。
       // 跟 Windows 的 VR NVENC 一樣平滑過渡（不 reset、不 IDR），半速時同樣交乘過分頻的 enc_kbps；驅動接受才回 true。
@@ -3888,7 +3896,7 @@ namespace video {
       BOOST_LOG(info) << "Color range: " << (colorspace.full_range ? "JPEG" : "MPEG");
     }
 
-#if defined(__linux__)
+#if defined(VIPLE_VR_CUDA_DISPLAY)
     // Linux VR 編碼裝置不是 avcodec／NVENC 工廠建的。不要在這裡 return：下面的 if (result) 還要寫 colorspace
     // 與已協商的 vr_mv_*（§VR-FRUC-SRV）。平面向量那段只看 captureSource == 0，VR 場次不會進去。
     if (platf::linux_vr::is_linux_vr_display(disp)) {

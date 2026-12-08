@@ -177,6 +177,19 @@ set(PLATFORM_TARGET_FILES
         "${CMAKE_SOURCE_DIR}/src/platform/windows/vr_win_guard.h"
         "${CMAKE_SOURCE_DIR}/src/platform/windows/vr_win_guard.cpp"
         "${CMAKE_SOURCE_DIR}/src/platform/windows/vr_win_guard_ops.cpp"
+        # §VR-WIN-RUNTIME（異色瞳 Windows M1，設定鍵 vr_windows_runtime_path，預設關）：我們的 OpenXR runtime 經 named pipe 交
+        # OPAQUE_WIN32 擷取環 → CUDA 匯入、PTX 轉 NV12、NVENC。display／編碼器／姿態與 Linux 共用 src/platform/linux 的那幾份
+        # （平台差異用 #if _WIN32），控制與擷取 pipe 的 server 端、行程與隨附檔在下面的 Windows 檔
+        "${CMAKE_SOURCE_DIR}/src/vr/vr_win_runtime_policy.h"
+        "${CMAKE_SOURCE_DIR}/src/platform/windows/vr_win_runtime.h"
+        "${CMAKE_SOURCE_DIR}/src/platform/windows/vr_win_runtime.cpp"
+        "${CMAKE_SOURCE_DIR}/src/platform/windows/vr_win_ipc.cpp"
+        "${CMAKE_SOURCE_DIR}/src/platform/windows/vr_win_capture.cpp"
+        "${CMAKE_SOURCE_DIR}/src/platform/linux/vr_os_handle.h"
+        "${CMAKE_SOURCE_DIR}/src/platform/linux/display_linux_vr.cpp"
+        "${CMAKE_SOURCE_DIR}/src/platform/linux/nvenc_cuda.cpp"
+        "${CMAKE_SOURCE_DIR}/src/platform/linux/vr_linux_capture.cpp"
+        "${CMAKE_SOURCE_DIR}/src/platform/linux/linux_vr_pose.cpp"
         "${CMAKE_SOURCE_DIR}/src/platform/windows/vr_mic_win.cpp"
         "${CMAKE_SOURCE_DIR}/src/platform/windows/vr_scene_focus_win.cpp"  # §VR-FOCUS
         # §VR M1b V2：vr_bridge（pipe／shm／ring 貼圖／握手）、admin pipe（--vr-selftest 的 server 端）、
@@ -282,6 +295,39 @@ else()
             wsock32
             wtsapi32
     )
+endif()
+
+# §VR-WIN-RUNTIME（異色瞳 Windows M1）：擷取轉 NV12 的 PTX，跟 Linux 同一份原始碼、同一組參數（linux.cmake 的 viple_vr_ptx）。
+# 產在執行檔旁邊（server 執行期在 <install>\vr_bgra_to_nv12.ptx 或 <install>\vr\ 找，vr/vr_win_runtime_policy.h）。
+# 要有能產 nvptx64 的 clang（例：MSYS2 的 mingw-w64-ucrt-x86_64-clang）；找不到或那支 clang 沒有 nvptx64 目標就跳過並警告：
+# 少了 PTX，vr_windows_runtime_path 協商時一律不成立（照舊走 SteamVR），server 其他功能不受影響。
+find_program(VIPLE_VR_CLANG NAMES clang)
+set(_viple_vr_clang_nvptx FALSE)
+if(VIPLE_VR_CLANG)
+    execute_process(COMMAND "${VIPLE_VR_CLANG}" --print-targets
+            OUTPUT_VARIABLE _viple_vr_clang_targets
+            ERROR_QUIET
+            RESULT_VARIABLE _viple_vr_clang_rc)
+    if(_viple_vr_clang_rc EQUAL 0 AND _viple_vr_clang_targets MATCHES "nvptx64")
+        set(_viple_vr_clang_nvptx TRUE)
+    endif()
+endif()
+if(NOT _viple_vr_clang_nvptx)
+    message(WARNING "clang with the nvptx64 target not found; skipping vr_bgra_to_nv12.ptx (the Windows runtime VR path stays unavailable)")
+else()
+    set(VIPLE_VR_PTX "${CMAKE_BINARY_DIR}/vr_bgra_to_nv12.ptx")
+    add_custom_command(
+            OUTPUT "${VIPLE_VR_PTX}"
+            # -O2 必開（同 linux.cmake：沒開時 clang 不內聯 device 函式，轉換會慢幾十倍）
+            COMMAND ${VIPLE_VR_CLANG} -O2 -x cuda --cuda-device-only -nocudainc -nocudalib --cuda-gpu-arch=sm_75 -S
+                    -o "${VIPLE_VR_PTX}"
+                    "${CMAKE_SOURCE_DIR}/src/platform/linux/vr_bgra_to_nv12.cu"
+            DEPENDS "${CMAKE_SOURCE_DIR}/src/platform/linux/vr_bgra_to_nv12.cu"
+                    "${CMAKE_SOURCE_DIR}/src/platform/linux/vr_nv12_color.h"
+            COMMENT "Compiling VR BGRA to NV12 PTX (sm_75)"
+            VERBATIM)
+    add_custom_target(viple_vr_ptx DEPENDS "${VIPLE_VR_PTX}")
+    set(SUNSHINE_TARGET_DEPENDENCIES ${SUNSHINE_TARGET_DEPENDENCIES} viple_vr_ptx)
 endif()
 
 if(SUNSHINE_ENABLE_TRAY)

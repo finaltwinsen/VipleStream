@@ -1,0 +1,311 @@
+/**
+ * @file src/vr/vr_win_runtime_policy.h
+ * @brief 異色瞳 Windows M1（§VR-WIN-RUNTIME，2026-12-08）：Windows server 走「我們的 OpenXR runtime＋CUDA 編碼」那條路的
+ *        純邏輯——設定鍵解析、遊戲表、隨附檔位置、這一場要不要走這條路。不依賴 Boost、Windows API 與 server 全域狀態，
+ *        單元測試直接打（tests/unit/test_vr_win_runtime.cpp）。
+ *
+ * 這條路（設定鍵 vr_windows_runtime_path = enabled 才會考慮）：Steam 開的遊戲載入 viple_openxr.dll（D3D11／OpenVR 的遊戲經
+ * DXVK＋OpenComposite），runtime 經 named pipe 連上 server（控制＋擷取），server 把擷取的 OPAQUE_WIN32 影像匯入 CUDA、
+ * PTX 轉 NV12、NVENC 編碼（跟 Linux 同一份 display_linux_vr.cpp／nvenc_cuda.cpp）。不經 SteamVR 與我們的 SteamVR driver。
+ * 預設 disabled：Windows server 照舊走 SteamVR driver（display_vr_t）。
+ *
+ * 決定只在 /launch 協商時做一次（nvhttp.cpp 的 vr_negotiate），結果存在 negotiated_t::win_runtime，RTSP（選 display）與
+ * 編排器（選流程）都讀同一個值：不會一邊建了 CUDA display、另一邊卻開了 SteamVR。條件不成立就照舊走 SteamVR（記一行原因）；
+ * 協商之後才出問題（例：SteamVR 中途被開起來）就讓這一場失敗，不中途換路。
+ *
+ * ── 隨附檔放哪裡（server 安裝目錄底下；打包進安裝程式不在 M1 範圍，這裡只定義查找）──
+ *   <install>\vr\viple_openxr.json            OpenXR runtime manifest（library_path 指同目錄的 viple_openxr.dll）
+ *   <install>\vr\viple_openxr.dll
+ *   <install>\vr\opencomposite\bin\vrclient_x64.dll   OpenComposite（openvrpaths.vrpath 的 runtime 指到 <install>\vr\opencomposite）
+ *   <install>\vr\dxvk\d3d11.dll、dxgi.dll     DXVK（x64）；只有遊戲表標了 dxvk 的遊戲才需要
+ *   <install>\vr\VkLayer_viple_dualgpu.dll    異色瞳 layer（M2；M1 不用）
+ *   <install>\vr_bgra_to_nv12.ptx 或 <install>\vr\vr_bgra_to_nv12.ptx   擷取轉 NV12 的 PTX（建置時產生在執行檔旁）
+ * 安裝目錄是 server 的 protected 目錄（一般使用者不可寫），HKLM ActiveRuntime 指到這裡的 manifest。
+ */
+#pragma once
+
+// standard includes
+#include <cstdint>
+#include <cwctype>
+#include <filesystem>
+#include <functional>
+#include <optional>
+#include <string>
+#include <string_view>
+
+namespace vr::win_runtime {
+
+  // ── 設定鍵 vr_windows_runtime_path ───────────────────────────────────────
+
+  /// 只收 disabled／enabled（大小寫要相符）。其他值回 nullopt（呼叫端警告並維持預設 disabled）
+  inline std::optional<bool> parse_mode(std::string_view value) {
+    if (value == "disabled") {
+      return false;
+    }
+    if (value == "enabled") {
+      return true;
+    }
+    return std::nullopt;
+  }
+
+  // ── 遊戲表 ───────────────────────────────────────────────────────────────
+
+  /// runtime 的 D3D11 只接 DXVK：D3D11／OpenVR 的遊戲一定要 dxvk=true。不在表上的遊戲不走這條路（照舊 SteamVR）。
+  struct game_t {
+    uint32_t steam_appid;
+    const char *name;
+    bool dxvk;  ///< exe 旁放 DXVK 的 d3d11.dll／dxgi.dll／dxvk.conf
+    bool hide_nvidia_gpu;  ///< dxvk.conf 的 dxgi.hideNvidiaGpu（DXVK 預設 True；桌球要 False，否則球桌變白）
+    const char *exe_subdir;  ///< 遊戲 exe 所在目錄，相對於 Steam 的安裝目錄（空＝安裝目錄本身）
+  };
+
+  inline constexpr game_t kGames[] = {
+    // Unity、OpenVR、D3D11。12-08 host 經 Steam＋DXVK＋OpenComposite＋viple_openxr.dll 實測出畫面（temp/agents/1208/w3/FINDINGS.md）；
+    // exe 是安裝目錄下的 pong_waves_vr.exe
+    {488310, "Eleven Table Tennis", true, false, ""},
+  };
+
+  inline const game_t *find_game(uint32_t steam_appid) {
+    if (steam_appid == 0) {
+      return nullptr;
+    }
+    for (const game_t &g : kGames) {
+      if (g.steam_appid == steam_appid) {
+        return &g;
+      }
+    }
+    return nullptr;
+  }
+
+  /// 遊戲 exe 目錄＝Steam 的安裝目錄＋exe_subdir。exe_subdir 不可以是絕對路徑或含 ".."（防表寫錯跑出遊戲資料夾）
+  inline std::filesystem::path game_exe_dir(const std::filesystem::path &install_dir, const game_t &game) {
+    if (install_dir.empty()) {
+      return {};
+    }
+    const std::filesystem::path sub = game.exe_subdir ? std::filesystem::path(game.exe_subdir) : std::filesystem::path();
+    if (sub.empty()) {
+      return install_dir;
+    }
+    if (sub.is_absolute() || sub.has_root_name() || sub.has_root_directory()) {
+      return {};
+    }
+    for (const auto &part : sub) {
+      if (part == "..") {
+        return {};
+      }
+    }
+    return install_dir / sub;
+  }
+
+  // ── 隨附檔 ───────────────────────────────────────────────────────────────
+
+  inline constexpr const wchar_t *kAssetDir = L"vr";
+  inline constexpr const wchar_t *kRuntimeJson = L"viple_openxr.json";
+  inline constexpr const wchar_t *kRuntimeDll = L"viple_openxr.dll";
+  inline constexpr const wchar_t *kOpenCompositeDir = L"opencomposite";
+  inline constexpr const wchar_t *kDxvkDir = L"dxvk";
+  inline constexpr const wchar_t *kLayerDll = L"VkLayer_viple_dualgpu.dll";
+  inline constexpr const wchar_t *kPtxFile = L"vr_bgra_to_nv12.ptx";
+
+  struct assets_t {
+    std::filesystem::path dir;  ///< <install>\vr
+    std::filesystem::path runtime_json;
+    std::filesystem::path opencomposite_dir;  ///< 底下有 bin\vrclient_x64.dll
+    std::filesystem::path dxvk_d3d11;  ///< 沒要 DXVK 時是空的
+    std::filesystem::path dxvk_dxgi;
+    std::filesystem::path layer_dll;  ///< 沒要 layer 時是空的
+  };
+
+  struct assets_result_t {
+    bool ok = false;
+    std::string why;  ///< 缺了什麼（ok=false 時）
+    assets_t assets;
+  };
+
+  using exists_fn = std::function<bool(const std::filesystem::path &)>;
+
+  /// 找 <exe_dir>\vr 底下的隨附檔。need_dxvk／want_layer 決定要不要檢查那幾個檔。exists 由呼叫端提供（測試用假的）。
+  inline assets_result_t find_assets(const std::filesystem::path &exe_dir, bool need_dxvk, bool want_layer, const exists_fn &exists) {
+    assets_result_t r;
+    if (exe_dir.empty()) {
+      r.why = "server directory unknown";
+      return r;
+    }
+    const std::filesystem::path dir = exe_dir / kAssetDir;
+    assets_t a;
+    a.dir = dir;
+    a.runtime_json = dir / kRuntimeJson;
+    a.opencomposite_dir = dir / kOpenCompositeDir;
+    std::string missing;
+    auto need = [&](const std::filesystem::path &p, const char *label) {
+      if (!exists(p)) {
+        missing += missing.empty() ? "" : ", ";
+        missing += label;
+      }
+    };
+    need(a.runtime_json, "vr\\viple_openxr.json");
+    need(dir / kRuntimeDll, "vr\\viple_openxr.dll");
+    need(a.opencomposite_dir / L"bin" / L"vrclient_x64.dll", "vr\\opencomposite\\bin\\vrclient_x64.dll");
+    if (need_dxvk) {
+      a.dxvk_d3d11 = dir / kDxvkDir / L"d3d11.dll";
+      a.dxvk_dxgi = dir / kDxvkDir / L"dxgi.dll";
+      need(a.dxvk_d3d11, "vr\\dxvk\\d3d11.dll");
+      need(a.dxvk_dxgi, "vr\\dxvk\\dxgi.dll");
+    }
+    if (want_layer) {
+      a.layer_dll = dir / kLayerDll;
+      need(a.layer_dll, "vr\\VkLayer_viple_dualgpu.dll");
+    }
+    if (!missing.empty()) {
+      r.why = "missing " + missing;
+      return r;
+    }
+    r.ok = true;
+    r.assets = a;
+    return r;
+  }
+
+  /// 擷取用的 PTX：<exe_dir>\vr_bgra_to_nv12.ptx（建置輸出），再 <exe_dir>\vr\vr_bgra_to_nv12.ptx。找不到回空路徑
+  inline std::filesystem::path find_ptx(const std::filesystem::path &exe_dir, const exists_fn &exists) {
+    if (exe_dir.empty()) {
+      return {};
+    }
+    for (const std::filesystem::path &p : {exe_dir / kPtxFile, exe_dir / kAssetDir / kPtxFile}) {
+      if (exists(p)) {
+        return p;
+      }
+    }
+    return {};
+  }
+
+  // ── 行程歸屬 ─────────────────────────────────────────────────────────────
+
+  /// image（行程映像的完整路徑）在 dir 底下（不分大小寫；dir 本身或它的子目錄）。拿來認「這款遊戲的行程」：
+  /// 遊戲還沒接上 runtime（或卡在 OpenComposite 的對話框）時，用遊戲安裝目錄找它的行程
+  inline bool image_under(const std::wstring &image, const std::wstring &dir) {
+    if (image.empty() || dir.empty()) {
+      return false;
+    }
+    std::wstring d = dir;
+    while (!d.empty() && (d.back() == L'\\' || d.back() == L'/')) {
+      d.pop_back();
+    }
+    if (d.empty() || image.size() <= d.size()) {
+      return false;
+    }
+    for (size_t i = 0; i < d.size(); ++i) {
+      wchar_t a = image[i] == L'/' ? L'\\' : image[i];
+      wchar_t b = d[i] == L'/' ? L'\\' : d[i];
+      if (std::towlower(a) != std::towlower(b)) {
+        return false;
+      }
+    }
+    const wchar_t sep = image[d.size()];
+    return sep == L'\\' || sep == L'/';
+  }
+
+  // ── 等 runtime 逾時的原因（對照 Linux 的 vr_linux_game.h；守護切換失敗在 Windows 直接收場，不會走到這裡）──
+
+  enum class wait_fail_e {
+    host_action_required,  ///< 遊戲行程從沒出現：Steam 多半在主機桌面跳了對話框（第一次開的 EULA 等）
+    game_exited,  ///< 遊戲起來過、還沒接上 runtime 就結束了
+    runtime_not_connected,  ///< 遊戲在跑，但 runtime 沒連上（沒走 OpenComposite／DXVK、卡在 OpenComposite 的對話框等）
+  };
+
+  /// game_seen＝等待期間看過遊戲行程；running_now＝現在還在
+  inline wait_fail_e classify_wait_failure(bool game_seen, bool running_now) {
+    if (!game_seen) {
+      return wait_fail_e::host_action_required;
+    }
+    if (!running_now) {
+      return wait_fail_e::game_exited;
+    }
+    return wait_fail_e::runtime_not_connected;
+  }
+
+  inline const char *wait_failure_name(wait_fail_e f) {
+    switch (f) {
+      case wait_fail_e::host_action_required:
+        return "the game never started (Steam may be waiting for the user on the host)";
+      case wait_fail_e::game_exited:
+        return "the game exited before its runtime connected";
+      case wait_fail_e::runtime_not_connected:
+        return "the game is running but the runtime did not connect";
+    }
+    return "?";
+  }
+
+  // ── 這一場要不要走這條路 ─────────────────────────────────────────────────
+
+  struct decision_inputs_t {
+    bool mode_enabled = false;  ///< vr_windows_runtime_path
+    bool pcvr = false;  ///< vr_pcvr = enabled（真的 PCVR 場次）
+    bool bench = false;  ///< VR 網路測試（播片段，不開遊戲）
+    uint32_t steam_appid = 0;
+    bool direct_shortcut = false;  ///< §PALVR-DIRECT 捷徑標了 direct（那條路自己擷取）
+    bool hevc = false;  ///< 協商出來的編碼是 HEVC（NvencCuda 只出 8-bit HEVC）
+    bool dual_eye = false;  ///< 協商成一卡一眼（M2 才做）
+    const game_t *game = nullptr;  ///< find_game(steam_appid)
+    bool assets_ok = false;
+    std::string assets_why;
+    bool ptx_ok = false;
+    bool steamvr_running = false;  ///< vrserver.exe 在主控台工作階段跑著（使用者自己的 SteamVR 正在用，不搶它的設定）
+  };
+
+  struct decision_t {
+    bool use = false;
+    std::string reason;  ///< 不走時的原因；走的時候是 "ok"
+  };
+
+  inline decision_t decide(const decision_inputs_t &in) {
+    decision_t d;
+    if (!in.mode_enabled) {
+      d.reason = "vr_windows_runtime_path is disabled";
+      return d;
+    }
+    if (!in.pcvr) {
+      d.reason = "not a PCVR session";
+      return d;
+    }
+    if (in.bench) {
+      d.reason = "network test session";
+      return d;
+    }
+    if (in.steam_appid == 0) {
+      d.reason = "the app has no Steam appid";
+      return d;
+    }
+    if (in.direct_shortcut) {
+      d.reason = "the shortcut is marked direct";
+      return d;
+    }
+    if (!in.game) {
+      d.reason = "appid " + std::to_string(in.steam_appid) + " is not in the Windows runtime game list";
+      return d;
+    }
+    if (!in.hevc) {
+      d.reason = "the negotiated codec is not HEVC (the CUDA encoder outputs 8-bit HEVC only)";
+      return d;
+    }
+    if (in.dual_eye) {
+      d.reason = "one GPU per eye is not available on this path yet (M2)";
+      return d;
+    }
+    if (!in.assets_ok) {
+      d.reason = "runtime files beside the server: " + (in.assets_why.empty() ? std::string("not found") : in.assets_why);
+      return d;
+    }
+    if (!in.ptx_ok) {
+      d.reason = "vr_bgra_to_nv12.ptx not found beside the server";
+      return d;
+    }
+    if (in.steamvr_running) {
+      d.reason = "SteamVR is running (not switching the OpenXR/OpenVR runtime under it)";
+      return d;
+    }
+    d.use = true;
+    d.reason = "ok";
+    return d;
+  }
+
+}  // namespace vr::win_runtime

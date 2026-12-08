@@ -274,6 +274,11 @@ namespace config {
     /// vr_linux_capture_socket：Linux VR 擷取聽的 socket 路徑（絕對路徑）。空的＝預設 $XDG_RUNTIME_DIR/viple-vr/capture.sock。
     /// 同一台機器要另外開一個測試用的 server 時用：兩個 server 聽同一個路徑，後開的會把先開的那個 socket 檔換掉。
     std::string linux_capture_socket;
+    /// vr_windows_runtime_path（§VR-WIN-RUNTIME，異色瞳 Windows M1）：disabled（預設）｜enabled。enabled 時，遊戲表裡的遊戲
+    /// （vr/vr_win_runtime_policy.h）改走「我們的 OpenXR runtime＋CUDA 編碼」：不開 SteamVR，Steam 開的遊戲經 DXVK＋OpenComposite
+    /// 載入 viple_openxr.dll。條件不成立（隨附檔不在、SteamVR 正在跑、編碼不是 HEVC…）照舊走 SteamVR driver。
+    /// 所有平台都解析這個鍵，只有 Windows 會讀。
+    bool windows_runtime_path = false;
     int intra_refresh_frames = 8;  ///< vr_intra_refresh_frames：LOSS 觸發的 intra-refresh wave 長度（2–60 幀）
     int intra_refresh_safety_ms = 2000;  ///< vr_intra_refresh_safety_ms：週期性 intra refresh 安全網（0 = 關閉；否則 500–10000 ms）
     /// vr_vsync_to_photons_us：HMD 的 Prop_SecondsFromVsyncToPhotons（µs）。SteamVR 依它決定遊戲的姿態要預測到多久之後。

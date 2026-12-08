@@ -9,6 +9,7 @@
 
 // standard includes
 #include <cstddef>
+#include <cstdint>
 #include <filesystem>
 #include <functional>
 #include <optional>
@@ -21,6 +22,10 @@ namespace vr::platform::win_user {
 
   /// 主控台使用者的 SID 字串；沒有使用者回空字串
   std::wstring console_user_sid();
+
+  /// §VR-WIN-RUNTIME：主控台使用者的 SID 與它所在的工作階段，取自同一個 token（WTSGetActiveConsoleSessionId＋WTSQueryUserToken，
+  /// 跟 console_user_sid 同一個來源；兩項不會分屬不同次登入）。沒有使用者（或 server 不是 SYSTEM、拿不到 token）回 false
+  bool console_identity(std::wstring *sid, uint32_t *session_id);
 
   /// 在主控台使用者的模擬身分下執行 fn；沒有使用者或模擬失敗回 false（fn 沒有執行）
   bool run_as_console_user(const std::function<void()> &fn);

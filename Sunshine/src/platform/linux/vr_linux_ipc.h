@@ -16,10 +16,17 @@
 #include <string>
 
 // platform includes
-#include <sys/types.h>
+#if !defined(_WIN32)
+  #include <sys/types.h>
+#endif
 
 // local includes
 #include "tools/linux_vr/common/viple_vr_ipc.h"
+
+// §VR-WIN-RUNTIME（異色瞳 Windows M1）：Windows 的實作在 src/platform/windows/vr_win_ipc.cpp（named pipe＋CreateFileMapping，
+// 傳輸是 tools/linux_vr/common/viple_vr_ipc_win32.h），宣告共用這一份；平台不同的幾項用 #if 分開。
+// 名稱：控制 \\.\pipe\viplestream-vr-<遊戲所在的工作階段>、擷取同名加 -cap；server 以 SYSTEM 跑，遊戲在主控台使用者的工作階段，
+// 兩條 pipe 都只收「那個工作階段、那個使用者」的連線（listen_pipe 的 expect_user_sid／expect_session）。
 
 namespace platf::linux_vr {
 
@@ -37,15 +44,39 @@ namespace platf::linux_vr {
     std::string layer_profile;
   };
 
+  /// 共享區在 server 這邊的 handle 型別（make_reply 用）：Linux 是 memfd、Windows 是 CreateFileMapping 的 HANDLE
+#if defined(_WIN32)
+  using region_handle_t = viple_vr_ipc::PlatformHandle;
+#else
+  using region_handle_t = int;
+#endif
+
   /// 三個共享區之一的對映（server 端讀寫用）。建不出來回 nullptr（之後每次呼叫都會再試）。
   void *ipc_region(uint32_t region);
+#if !defined(_WIN32)
   /// 同上的 fd（給 SCM_RIGHTS），沒有回 -1
   int ipc_region_fd(uint32_t region);
 
   /// 建一個 4096 bytes 的 memfd、對映成可讀寫、封住 SHRINK／GROW／SEAL。失敗回 -1（*ptr 不動）。單元測試也用。
   int make_region_memfd(const char *name, void **ptr);
+#else
+  /// 同上的 HANDLE（server 複製進 runtime 行程用），沒有回 nullptr
+  region_handle_t ipc_region_handle(uint32_t region);
 
-  /// 擷取 socket 的 abstract 名稱（"viplestream-vr-<uid>-cap"）
+  /// 遊戲所在的工作階段與它的使用者 SID：主控台工作階段（WTSGetActiveConsoleSessionId，跟 vr_platform_win.cpp 的
+  /// console_user 同一個來源）。server 不是 SYSTEM（開發時以使用者身分跑）而且自己就在主控台工作階段時，用自己的 SID。
+  /// 拿不到（沒有人登入）回 false，*why 放原因
+  bool ipc_game_identity(std::wstring *user_sid, uint32_t *session_id, std::string *why);
+
+  /// 這一場遊戲的 runtime 連線還在幾條（送過 Hello、連線沒斷；Wine 輔助程式不算）。沒有 arm＝0
+  int ipc_live_runtimes();
+
+  /// 結束這一場遊戲送過 Hello 的行程（SteamAppId 完全相符、不是 0 的才算；握著接上時開的行程 handle，不靠 pid：pid 可能已被別的程式重用）。
+  /// 回傳結束了幾個；*detail 放每一個的結果（log 用）
+  int ipc_terminate_runtimes(std::string *detail);
+#endif
+
+  /// 擷取 socket 的 abstract 名稱（"viplestream-vr-<uid>-cap"）；Windows 是擷取 pipe 的名稱（"viplestream-vr-<工作階段>-cap"）
   std::string ipc_capture_name();
 
   void ipc_arm(const ipc_session_t &session);
@@ -77,9 +108,15 @@ namespace platf::linux_vr {
   class ControlServer {
   public:
     struct Options {
-      std::string name;  ///< abstract 名稱（不含開頭 '\0'）
+      std::string name;  ///< abstract 名稱（不含開頭 '\0'）；Windows：pipe 名稱（不含 \\.\pipe\）
+#if defined(_WIN32)
+      std::wstring user_sid;  ///< 只接受這個使用者（另外也接受 server 自己）的連線
+      uint32_t session_id = 0;  ///< 只接受這個工作階段的連線（viple_vr_ipc::kAnySession＝不核對，只給開發工具）
+      region_handle_t region_fd[viple_vr_ipc::kRegionCount] = {nullptr, nullptr, nullptr};  ///< 呼叫端擁有；server 只拿來複製給 runtime
+#else
       uid_t uid = 0;  ///< 只接受這個 uid 的連線
       int region_fd[viple_vr_ipc::kRegionCount] = {-1, -1, -1};  ///< 呼叫端擁有；server 只拿來送（不 close）
+#endif
       std::string capture_name;  ///< 寫進 Session.capture_name
       int hello_timeout_ms = 2000;  ///< 連上之後多久沒送 Hello 就斷
     };
@@ -108,10 +145,15 @@ namespace platf::linux_vr {
     bool running() const;
     Stats stats() const;
     std::string last_error() const;
+#if defined(_WIN32)
+    /// §VR-WIN-RUNTIME：見 ipc_live_runtimes()／ipc_terminate_runtimes()
+    int live_runtimes() const;
+    int terminate_runtimes(std::string *detail);
+#endif
 
     /// 純函式：照 hello 組回覆（status、region_mask）。單元測試用；server 內部也走這裡。
     static viple_vr_ipc::Session make_reply(const viple_vr_ipc::Hello &hello, const ipc_session_t &session, uint32_t generation,
-      const int region_fd[viple_vr_ipc::kRegionCount], const std::string &capture_name);
+      const region_handle_t region_fd[viple_vr_ipc::kRegionCount], const std::string &capture_name);
 
   private:
     struct Impl;

@@ -120,6 +120,10 @@ namespace vr::orchestrator {
   /// 最近一次 start() 的 VR 參數（/resume 比對用）；沒有回 nullopt
   std::optional<launch_params_t> current_params();
 
+  /// §VR-WIN-RUNTIME：排著或正在跑的那一場走不走 runtime 路徑（negotiated_t::win_runtime）；沒有場次回 nullopt。
+  /// /resume 照這個值，不重新判斷（判斷裡有會變的狀態，重算可能跟進行中的編排器不同路）
+  std::optional<bool> current_win_runtime();
+
   /// 立刻跑一次維護（guard 還原、環境與衝突探測）；selftest 與登入事件用
   void kick();
 

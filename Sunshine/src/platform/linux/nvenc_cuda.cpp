@@ -19,10 +19,16 @@
 #include <utility>
 
 // platform includes
-#include <dlfcn.h>
+#if defined(_WIN32)
+  // §VR-WIN-RUNTIME（異色瞳 Windows M1）：同一份編碼器在 Windows 用 nvcuda.dll／nvEncodeAPI64.dll（LoadLibrary），
+  // 擷取環是 OPAQUE_WIN32 的 NT handle（temp/agents/1208/w6 驗過：SYSTEM 的 server 匯入使用者遊戲行程的影像）
+  #include <windows.h>
+#else
+  #include <dlfcn.h>
+  #include <unistd.h>
+#endif
 #include <ffnvcodec/dynlink_cuda.h>
 #include <ffnvcodec/nvEncodeAPI.h>
-#include <unistd.h>
 
 #ifndef CUDA_ARRAY3D_SURFACE_LDST
   #define CUDA_ARRAY3D_SURFACE_LDST 0x02
@@ -73,7 +79,21 @@ namespace platf::linux_vr {
       tcuSurfObjectDestroy *cuSurfObjectDestroy = nullptr;
       viple_tcuMemsetD2D8Async *cuMemsetD2D8Async = nullptr;
       viple_tcuMipmappedArrayDestroy *cuMipmappedArrayDestroy = nullptr;
+#if defined(_WIN32)
+      tcuDeviceGetLuid *cuDeviceGetLuid = nullptr;
+#endif
 
+#if defined(_WIN32)
+      template<class Fn>
+      bool bind(Fn &fn, const char *symbol) {
+        fn = reinterpret_cast<Fn>(reinterpret_cast<void *>(GetProcAddress(static_cast<HMODULE>(lib), symbol)));
+        if (fn == nullptr) {
+          error = std::string("nvcuda.dll missing ") + symbol;
+          return false;
+        }
+        return true;
+      }
+#else
       template<class Fn>
       bool bind(Fn &fn, const char *symbol) {
         fn = reinterpret_cast<Fn>(dlsym(lib, symbol));
@@ -83,21 +103,37 @@ namespace platf::linux_vr {
         }
         return true;
       }
+#endif
 
       bool load() {
         if (ready) {
           return true;
         }
+#if defined(_WIN32)
+        // 只從 System32 載（驅動裝在那裡）：不讓執行檔目錄或目前目錄裡的同名 DLL 被 SYSTEM 的 server 載入
+        lib = reinterpret_cast<void *>(LoadLibraryExW(L"nvcuda.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32));
+        if (lib == nullptr) {
+          error = "LoadLibrary nvcuda.dll: error " + std::to_string(GetLastError());
+          return false;
+        }
+#else
         lib = dlopen("libcuda.so.1", RTLD_NOW | RTLD_LOCAL);
         if (lib == nullptr) {
           error = std::string("dlopen libcuda.so.1: ") + (dlerror() != nullptr ? dlerror() : "unknown");
           return false;
         }
+#endif
         bool ok = bind(cuInit, "cuInit") && bind(cuDeviceGetCount, "cuDeviceGetCount") && bind(cuDeviceGet, "cuDeviceGet") && bind(cuDeviceGetName, "cuDeviceGetName") && bind(cuDeviceGetUuid, "cuDeviceGetUuid") && bind(cuCtxCreate, "cuCtxCreate_v2") && bind(cuCtxDestroy, "cuCtxDestroy_v2") && bind(cuCtxPushCurrent, "cuCtxPushCurrent_v2") && bind(cuCtxPopCurrent, "cuCtxPopCurrent_v2") && bind(cuMemAllocPitch, "cuMemAllocPitch_v2") && bind(cuMemFree, "cuMemFree_v2") && bind(cuStreamCreate, "cuStreamCreate") && bind(cuStreamDestroy, "cuStreamDestroy_v2") && bind(cuStreamSynchronize, "cuStreamSynchronize") && bind(cuModuleLoadData, "cuModuleLoadData") && bind(cuModuleUnload, "cuModuleUnload") && bind(cuModuleGetFunction, "cuModuleGetFunction") && bind(cuLaunchKernel, "cuLaunchKernel") && bind(cuImportExternalMemory, "cuImportExternalMemory") && bind(cuDestroyExternalMemory, "cuDestroyExternalMemory") && bind(cuExternalMemoryGetMappedMipmappedArray, "cuExternalMemoryGetMappedMipmappedArray") && bind(cuMipmappedArrayGetLevel, "cuMipmappedArrayGetLevel") && bind(cuSurfObjectCreate, "cuSurfObjectCreate") && bind(cuSurfObjectDestroy, "cuSurfObjectDestroy") && bind(cuMemsetD2D8Async, "cuMemsetD2D8Async");
         // §REVIEW-1203 #27：映射到 external memory 上的 mipmapped array 要另外釋放（cuDestroyExternalMemory 不會代為釋放）。
         // 找不到也不擋（只是回到原本的洩漏）。
         if (ok) {
+#if defined(_WIN32)
+          cuMipmappedArrayDestroy = reinterpret_cast<viple_tcuMipmappedArrayDestroy *>(reinterpret_cast<void *>(GetProcAddress(static_cast<HMODULE>(lib), "cuMipmappedArrayDestroy")));
+          // §VR-WIN-RUNTIME：暖機時用 LUID 對 DXGI adapter（找不到只是少了這個猜測，不擋）
+          cuDeviceGetLuid = reinterpret_cast<tcuDeviceGetLuid *>(reinterpret_cast<void *>(GetProcAddress(static_cast<HMODULE>(lib), "cuDeviceGetLuid")));
+#else
           cuMipmappedArrayDestroy = reinterpret_cast<viple_tcuMipmappedArrayDestroy *>(dlsym(lib, "cuMipmappedArrayDestroy"));
+#endif
         }
         ready = ok;
         return ok;
@@ -114,6 +150,18 @@ namespace platf::linux_vr {
         if (ready) {
           return true;
         }
+#if defined(_WIN32)
+        lib = reinterpret_cast<void *>(LoadLibraryExW(L"nvEncodeAPI64.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32));
+        if (lib == nullptr) {
+          error = "LoadLibrary nvEncodeAPI64.dll: error " + std::to_string(GetLastError());
+          return false;
+        }
+        auto *create = reinterpret_cast<NVENCSTATUS(NVENCAPI *)(NV_ENCODE_API_FUNCTION_LIST *)>(reinterpret_cast<void *>(GetProcAddress(static_cast<HMODULE>(lib), "NvEncodeAPICreateInstance")));
+        if (create == nullptr) {
+          error = "nvEncodeAPI64.dll missing NvEncodeAPICreateInstance";
+          return false;
+        }
+#else
         lib = dlopen("libnvidia-encode.so.1", RTLD_NOW | RTLD_LOCAL);
         if (lib == nullptr) {
           error = std::string("dlopen libnvidia-encode.so.1: ") + (dlerror() != nullptr ? dlerror() : "unknown");
@@ -124,6 +172,7 @@ namespace platf::linux_vr {
           error = "libnvidia-encode.so.1 missing NvEncodeAPICreateInstance";
           return false;
         }
+#endif
         fn = {};
         fn.version = NV_ENCODE_API_FUNCTION_LIST_VER;
         if (create(&fn) != NV_ENC_SUCCESS || fn.nvEncOpenEncodeSessionEx == nullptr) {
@@ -601,6 +650,48 @@ namespace platf::linux_vr {
     return -1;
   }
 
+#if defined(_WIN32)
+  int NvencCuda::find_device_by_luid(uint32_t luid_low, int32_t luid_high, std::string *error) {
+    CudaApi &cu = cuda_api();
+    if (!cu.ready || cu.cuDeviceGetLuid == nullptr) {
+      if (error != nullptr) {
+        *error = !cu.ready ? (cu.error.empty() ? std::string("nvcuda.dll is not loaded") : cu.error) : std::string("cuDeviceGetLuid not available");
+      }
+      return -1;
+    }
+    int count = 0;
+    if (cu.cuInit(0) != CUDA_SUCCESS || cu.cuDeviceGetCount(&count) != CUDA_SUCCESS) {
+      if (error != nullptr) {
+        *error = "cuInit/cuDeviceGetCount failed";
+      }
+      return -1;
+    }
+    for (int index = 0; index < count; ++index) {
+      CUdevice device = 0;
+      if (cu.cuDeviceGet(&device, index) != CUDA_SUCCESS) {
+        continue;
+      }
+      char luid[8] {};
+      unsigned int mask = 0;
+      if (cu.cuDeviceGetLuid(luid, &mask, device) != CUDA_SUCCESS) {
+        continue;
+      }
+      // LUID 的版面：LowPart（DWORD）在前、HighPart（LONG）在後，跟 DXGI 的 AdapterLuid 相同
+      uint32_t low = 0;
+      int32_t high = 0;
+      std::memcpy(&low, luid, sizeof(low));
+      std::memcpy(&high, luid + sizeof(low), sizeof(high));
+      if (low == luid_low && high == luid_high) {
+        return index;
+      }
+    }
+    if (error != nullptr) {
+      *error = "no CUDA device matches the adapter LUID";
+    }
+    return -1;
+  }
+#endif
+
   int NvencCuda::device_count() {
     CudaApi &cu = cuda_api();
     if (!cu.ready || cu.cuInit(0) != CUDA_SUCCESS) {
@@ -861,13 +952,10 @@ namespace platf::linux_vr {
     return true;
   }
 
-  bool NvencCuda::import_ring(int fds[3], const uint64_t sizes[3], uint32_t src_width, uint32_t src_height) {
+  bool NvencCuda::import_ring(os_handle_t fds[3], const uint64_t sizes[3], uint32_t src_width, uint32_t src_height) {
     auto consume_rest = [&](int from) {
       for (int index = from; index < 3; ++index) {
-        if (fds[index] >= 0) {
-          ::close(fds[index]);
-          fds[index] = -1;
-        }
+        close_os_handle(fds[index]);
       }
     };
     if (impl_->ctx == nullptr || impl_->params.width == 0) {
@@ -892,6 +980,31 @@ namespace platf::linux_vr {
     CudaApi &cu = cuda_api();
     bool ok = true;
     for (int index = 0; index < 3; ++index) {
+#if defined(_WIN32)
+      // §VR-WIN-RUNTIME：OPAQUE_WIN32。CUDA 不接手 NT handle 的所有權：匯入完（成功或失敗）都由這裡關（w6 驗過的做法）
+      os_handle_t fd = fds[index];
+      fds[index] = kNoOsHandle;
+      if (!os_handle_valid(fd)) {
+        impl_->set_error("import_ring missing handle");
+        ok = false;
+        consume_rest(index + 1);
+        break;
+      }
+      CUDA_EXTERNAL_MEMORY_HANDLE_DESC handle {};
+      handle.type = CU_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_WIN32;
+      handle.handle.win32.handle = fd;
+      handle.size = sizes[index];
+      handle.flags = CUDA_EXTERNAL_MEMORY_DEDICATED;
+      CUexternalMemory memory = nullptr;
+      const CUresult imported = cu.cuImportExternalMemory(&memory, &handle);
+      close_os_handle(fd);
+      if (imported != CUDA_SUCCESS) {
+        impl_->set_error("cuImportExternalMemory(OPAQUE_WIN32) failed: " + std::to_string(static_cast<int>(imported)));
+        ok = false;
+        consume_rest(index + 1);
+        break;
+      }
+#else
       int fd = fds[index];
       fds[index] = -1;
       if (fd < 0) {
@@ -913,6 +1026,7 @@ namespace platf::linux_vr {
         consume_rest(index + 1);
         break;
       }
+#endif
       CUDA_EXTERNAL_MEMORY_MIPMAPPED_ARRAY_DESC mapped {};
       mapped.arrayDesc.Width = src_width;
       mapped.arrayDesc.Height = src_height;

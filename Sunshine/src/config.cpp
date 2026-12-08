@@ -36,6 +36,7 @@
 #include "utility.h"
 #include "vr/vr_capture_health.h"
 #include "vr/vr_shortcuts.h"
+#include "vr/vr_win_runtime_policy.h"  // §VR-WIN-RUNTIME：vr_windows_runtime_path
 
 #ifdef _WIN32
   #include <shellapi.h>
@@ -1757,6 +1758,19 @@ namespace config {
     if (!vr.linux_capture_socket.empty() && vr.linux_capture_socket.front() != '/') {
       warn_config(std::format("config: 'vr_linux_capture_socket' must be an absolute path, got '{}' -- using the default socket path", vr.linux_capture_socket));
       vr.linux_capture_socket.clear();
+    }
+    // §VR-WIN-RUNTIME：異色瞳 Windows M1。所有平台都解析；只有 Windows 會讀。寫錯就維持預設（關）
+    {
+      std::string mode;
+      string_f(vars, "vr_windows_runtime_path", mode);
+      if (!mode.empty()) {
+        if (const auto v = ::vr::win_runtime::parse_mode(mode)) {
+          vr.windows_runtime_path = *v;
+        } else {
+          warn_config(std::format("config: invalid value for 'vr_windows_runtime_path': '{}' -- accepted values: disabled, enabled. Keeping 'disabled'", mode));
+          vr.windows_runtime_path = false;
+        }
+      }
     }
     vr_opt::int_strict_f(vars, "vr_intra_refresh_frames", vr.intra_refresh_frames, 2, 60, false);
     vr_opt::int_strict_f(vars, "vr_intra_refresh_safety_ms", vr.intra_refresh_safety_ms, 500, 10000, true);

@@ -1437,8 +1437,11 @@ namespace rtsp_stream {
         config.monitor.vrClip = neg.bench;  // §VR-NETBENCH
         config.monitor.vrDualEye = neg.dual_eye;
 #ifdef _WIN32
+        // §VR-WIN-RUNTIME：/launch 協商時決定的（vr/vr_win_runtime_policy.h），這裡只照做：captureSource 維持 1、display 換成 CUDA 那一份
+        config.monitor.vrWinRuntime = neg.win_runtime;
         // §PALVR-DIRECT：捷徑標了 direct 的這一場改走 palvr。網路測試（vrClip）維持 captureSource=1。
-        if (!neg.bench) {
+        // §VR-WIN-RUNTIME 的場次協商時已經排除 direct 捷徑，這裡再擋一次
+        if (!neg.bench && !neg.win_runtime) {
           const std::string palvr_app = ::vr::orchestrator::session_steam_app_id();
           if (!palvr_app.empty() && ::vr::shortcuts::direct_for(config::vr.shortcuts, palvr_app)) {
             config.monitor.captureSource = 2;
@@ -1481,7 +1484,8 @@ namespace rtsp_stream {
           }
         }
 #endif
-        const bool vr_10bit = config.monitor.dynamicRange != 0 && neg.video_format() == 1 && video::hevc_10bit_supported();
+        // §VR-WIN-RUNTIME：CUDA 那份編碼器只出 8-bit HEVC（跟 Linux 一樣），不協商 10-bit
+        const bool vr_10bit = config.monitor.dynamicRange != 0 && neg.video_format() == 1 && video::hevc_10bit_supported() && !neg.win_runtime;
         override_field("dynamicRange", config.monitor.dynamicRange, vr_10bit ? 1 : 0);
         if (vr_10bit) {
           BOOST_LOG(info) << "[VIPLE-VR-SESSION] 10-bit HEVC (Main10, SDR) requested by the client";

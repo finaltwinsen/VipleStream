@@ -24,6 +24,9 @@
 #include <string>
 #include <vector>
 
+// local includes
+#include "src/platform/linux/vr_os_handle.h"
+
 namespace platf::linux_vr {
 
   // 跟 NV_ENC_BUFFER_FORMAT 的數值一致。標頭不引入 nvEncodeAPI.h，測試與編碼器共用這些常數。
@@ -175,10 +178,17 @@ namespace platf::linux_vr {
     // 單邊上限。超過就不要匯入（改送等待畫面）。runtime 每眼最大 8192，並排最寬 16384。
     static inline constexpr uint32_t kMaxCaptureEdge = 16384u;
 
+#if defined(_WIN32)
+    // §VR-WIN-RUNTIME：用 adapter LUID（DXGI_ADAPTER_DESC::AdapterLuid）找 CUDA ordinal。對不到回 -1。不會建立 context。
+    static int find_device_by_luid(uint32_t luid_low, int32_t luid_high, std::string *error);
+#endif
+
     // 三個 opaque fd 一律吃掉（CUDA 匯入或 close），並把 fds[i] 設成 -1。
+    // Windows（§VR-WIN-RUNTIME）：三個是 OPAQUE_WIN32 的 NT handle；CUDA 匯入不接手 handle 的所有權（跟 fd 不同），
+    // 匯入成功或失敗都在這裡 CloseHandle，呼叫端一樣不必再關。
     // src_width、src_height 是 Vulkan 影像的像素。0 代表跟 open() 的編碼尺寸相同。
     // 不同時，convert_slot() 轉 NV12 的同時把來源鋪滿編碼尺寸（雙線性，不留邊）。
-    bool import_ring(int fds[3], const uint64_t sizes[3], uint32_t src_width = 0, uint32_t src_height = 0);
+    bool import_ring(os_handle_t fds[3], const uint64_t sizes[3], uint32_t src_width = 0, uint32_t src_height = 0);
 
     // §VR-DUAL-EYE：放掉已匯入的環（擷取端離開之後不再佔著它的顯示記憶體）。沒有匯入時什麼都不做。
     void release_ring();

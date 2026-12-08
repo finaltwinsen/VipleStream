@@ -66,6 +66,12 @@
   #include "src/platform/windows/palvr_bridge_win.h"
   #include "src/platform/windows/utf_utils.h"  // §VR-HOST-ACTION：steam_root（UTF-8）→ 路徑
   #include "src/platform/windows/vr_mv_bridge_win.h"
+  // §VR-WIN-RUNTIME（異色瞳 Windows M1）：runtime 路徑的場次（run_windows_runtime_session）
+  #include "src/platform/linux/linux_vr_pose.h"
+  #include "src/platform/linux/vr_linux_ipc.h"
+  #include "src/platform/windows/console_session.h"
+  #include "src/platform/windows/vr_win_guard.h"
+  #include "src/platform/windows/vr_win_runtime.h"
 #endif
 
 using namespace std::literals;
@@ -119,6 +125,7 @@ namespace vr::orchestrator {
     bool g_session_ending = false;  ///< §VR-RELAUNCH：run_session 已返回、正在收尾（g_mtx 下）
     std::optional<job_t> g_pending;
     std::optional<launch_params_t> g_cur_params;
+    bool g_cur_win_runtime = false;  ///< §VR-WIN-RUNTIME：最近一次 start() 的 negotiated_t::win_runtime（g_mtx 下）
     // §PREWARM（三個都在 g_mtx 下讀寫）：prewarm() 設要求、把序號加一並回傳給呼叫端；編排執行緒探測完存進
     // g_prewarm_done；PRECHECK 只在序號對得上「呼叫端交給 start() 的那一個」時沿用，用過就清
     bool g_prewarm_req = false;
@@ -939,6 +946,234 @@ namespace vr::orchestrator {
         BOOST_LOG(info) << "[VIPLE-PALVR] orchestrator direct: session ending, no process handle for pid=" << seen_pid << "; not terminating";
       }
     }
+
+    /**
+     * @brief §VR-WIN-RUNTIME（異色瞳 Windows M1）：Windows 走「我們的 OpenXR runtime＋CUDA 編碼」的一場（照 run_linux_session）。
+     *
+     * 只有 /launch 協商成 runtime 路徑（job.neg.win_runtime，vr/vr_win_runtime_policy.h）才會走到這裡；不開 SteamVR、不部署 driver。
+     * PRECHECK（主控台有人、沒鎖定、SteamVR 沒在跑、隨附檔在、找得到遊戲、遊戲還沒開著）→ GUARD（vr_win_guard：HKLM ActiveRuntime、
+     * 使用者的 openvrpaths.vrpath、遊戲旁的 DXVK；M1 不放 layer）→ ARM（控制 pipe）→ LAUNCH_APP（`steam://launch/<appid>/VR`，
+     * 等遊戲裡的 runtime 送 Hello，上限 90 秒）→ ACTIVE（遊戲的 runtime 連線與遊戲行程都消失＝這一場結束）→
+     * 收場（結束遊戲行程、disarm、都結束了才還原守護）。
+     * 協商之後才發現條件不成立（例：SteamVR 被開起來了）就讓這一場失敗，不中途改走 SteamVR（RTSP 已經照 runtime 路徑建了 display）。
+     * 還沒做（M1 之後）：主機桌面的 Steam 對話框（HOLD）、一卡一眼（layer）、頭盔斷線後接回執行中的遊戲。
+     */
+    void run_windows_runtime_session(const job_t &job) {
+      namespace lvr = platf::linux_vr;
+      namespace wvr = platf::win_vr;
+      namespace wrt = ::vr::win_runtime;
+      const uint32_t appid = (uint32_t) std::strtoul(job.app.steam_app_id.c_str(), nullptr, 10);
+      const wrt::game_t *game = wrt::find_game(appid);
+      auto t0 = steady::now();
+      hold_scope_t hold_scope;
+      set_state(state_e::precheck);
+      BOOST_LOG(info) << "[VIPLE-VR-ORCH] windows runtime session app=\"" << job.app.name << "\" appid=" << appid << " - Steam starts the game with the VipleStream OpenXR runtime (no SteamVR)";
+
+      // 1 PRECHECK
+      if (!game) {
+        step("precheck", false, "appid is not in the Windows runtime game list", t0);
+        return fail(VIPLE_VR_STATE_CODE_DEPLOY_REFUSED, "appid " + std::to_string(appid) + " is not in the Windows runtime game list");
+      }
+      const auto console = platf::console::query();
+      if (!console.user_on_console || !platform::console_user_present()) {
+        step("precheck", false, "no console user", t0);
+        return fail(VIPLE_VR_STATE_CODE_NO_USER_SESSION, "no console user");
+      }
+      if (console.locked) {
+        step("precheck", false, "console session is locked", t0);
+        return fail(VIPLE_VR_STATE_CODE_HOST_LOCKED, "console session is locked (sign-in or lock screen)");
+      }
+      if (wvr::steamvr_running()) {
+        // 使用者自己的 SteamVR 正在用（協商之後才開起來的）：不搶它的 OpenXR／OpenVR 設定
+        step("precheck", false, "SteamVR is running", t0);
+        return fail(VIPLE_VR_STATE_CODE_VRLINK_ACTIVE, "SteamVR is running; not switching the OpenXR/OpenVR runtime under it");
+      }
+      const wrt::assets_result_t assets = wvr::find_runtime_assets(game->dxvk, false);
+      if (!assets.ok) {
+        step("precheck", false, "runtime files: " + assets.why, t0);
+        return fail(VIPLE_VR_STATE_CODE_DEPLOY_REFUSED, "runtime files beside the server: " + assets.why);
+      }
+      const std::filesystem::path install_dir = wvr::steam_install_dir(appid);
+      const std::filesystem::path exe_dir = wrt::game_exe_dir(install_dir, *game);
+      if (install_dir.empty() || exe_dir.empty()) {
+        step("precheck", false, "game install folder not found", t0);
+        return fail(VIPLE_VR_STATE_CODE_STEAMVR_LAUNCH_FAILED, "Steam install folder of appid " + std::to_string(appid) + " not found");
+      }
+      if (const auto already = wvr::find_game_processes(install_dir); !already.empty()) {
+        // 開場前就開著的遊戲已經載入了別的 runtime（守護還沒切換），不會接上這一場；不替使用者關掉它
+        step("precheck", false, "the game is already running: " + wvr::describe_procs(already), t0);
+        return fail(VIPLE_VR_STATE_CODE_VR_APP_RUNNING, "the game was already running before this session (" + wvr::describe_procs(already) + ")");
+      }
+      step("precheck", true, std::format("game={} assets={}", platf::win_vr::path_u8(exe_dir), platf::win_vr::path_u8(assets.assets.dir)), t0);
+
+      // 2 GUARD：Steam 開的遊戲拿不到 server 設的環境變數，場次期間改 HKLM／使用者的 vrpath／遊戲資料夾（vr_win_guard.h）
+      set_state(state_e::guard);
+      t0 = steady::now();
+      const auto ops = wvr::make_system_guard_ops();
+      const wvr::oddeye_guard_paths_t gpaths = wvr::oddeye_guard_system_paths();
+      std::string dir_why;
+      if (!wvr::oddeye_guard_prepare_dirs(gpaths, &dir_why)) {
+        step("guard", false, "guard directories: " + dir_why, t0);
+        return fail(VIPLE_VR_STATE_CODE_GUARD_FAILED, "guard directories: " + dir_why);
+      }
+      wvr::oddeye_guard_targets_t targets;
+      targets.runtime_json = assets.assets.runtime_json;
+      targets.opencomposite_dir = assets.assets.opencomposite_dir;
+      targets.dxvk = game->dxvk;
+      targets.hide_nvidia_gpu = game->hide_nvidia_gpu;
+      targets.game_exe_dir = exe_dir;
+      targets.dxvk_d3d11 = assets.assets.dxvk_d3d11;
+      targets.dxvk_dxgi = assets.assets.dxvk_dxgi;
+      targets.steam_appid = appid;  // layer_dll 留空：M1 不放異色瞳 layer
+      const wvr::oddeye_guard_result_t gr = wvr::oddeye_guard_switch(*ops, gpaths, targets);
+      for (const auto &item : gr.items) {
+        BOOST_LOG(info) << "[VIPLE-VR-GUARD] switch " << item.what << ": " << item.action << (item.detail.empty() ? "" : " (" + item.detail + ")");
+      }
+      step("guard", gr.ok, gr.ok ? ""s : gr.error, t0);
+      if (!gr.ok) {
+        // 切換失敗時守護已經把改了一半的還原；遊戲會走 SteamVR、不會接上這一場
+        return fail(VIPLE_VR_STATE_CODE_GUARD_FAILED, "switching the OpenXR/OpenVR runtime failed: " + gr.error);
+      }
+
+      // 3 ARM：這一場的參數經控制 pipe 下發給遊戲裡的 runtime
+      lvr::ipc_session_t ipc;
+      ipc.eye_width = (uint32_t) std::max(job.neg.params.eye_width, 0);
+      ipc.eye_height = (uint32_t) std::max(job.neg.params.eye_height, 0);
+      ipc.hz_milli = (uint32_t) std::max(job.neg.params.hz, 0) * 1000u;
+      ipc.layer_mode = viple_vr_ipc::LayerMode::Off;  // M1：runtime 自己擷取並排
+      ipc.layer_capture = false;
+      ipc.steam_appid = appid;
+      set_state(state_e::arm);
+      t0 = steady::now();
+      lvr::ipc_arm(ipc);
+      const bool armed = lvr::ipc_armed();
+      step("arm", armed, armed ? ""s : "control pipe not available"s, t0);
+      lvr::set_tracking_open(true);
+
+      // 收場：先結束遊戲（還載著我們的 runtime／OpenComposite／DXVK），再 disarm，遊戲都走了才還原守護
+      auto finish = [&](const char *why) {
+        const auto st0 = steady::now();
+        std::string held;
+        const int by_handle = lvr::ipc_terminate_runtimes(&held);
+        std::vector<wvr::game_proc_t> remaining;
+        const int by_folder = wvr::terminate_game_processes(install_dir, &remaining);
+        step("stop-game", remaining.empty(),
+             std::format("{}: runtime processes {} ({}), other game processes terminated={} remaining={}", why, by_handle, held, by_folder,
+                         remaining.empty() ? std::string("none") : wvr::describe_procs(remaining)),
+             st0);
+        lvr::set_tracking_open(false);
+        lvr::ipc_disarm();
+        // 結束不了的行程（例：卡在驅動裡）不再等：它早就載入了；留著切換只會讓使用者下一個遊戲跑錯 runtime
+        const wvr::oddeye_guard_result_t rr = wvr::oddeye_guard_restore(*ops, gpaths);
+        for (const auto &item : rr.items) {
+          BOOST_LOG(info) << "[VIPLE-VR-GUARD] restore " << item.what << ": " << item.action << (item.detail.empty() ? "" : " (" + item.detail + ")");
+        }
+        BOOST_LOG(info) << "[VIPLE-VR-GUARD] session end: restore " << (rr.ok ? "ok" : "incomplete: " + rr.error);
+      };
+
+      if (!armed) {
+        finish("arm failed");
+        return fail(VIPLE_VR_STATE_CODE_IPC_UNAVAILABLE, "control pipe not available (no console user, or another VipleStream server is in a VR session?)");
+      }
+
+      // 4 LAUNCH_APP＋等 runtime
+      set_state(state_e::launch_app);
+      t0 = steady::now();
+      if (stop_requested()) {
+        finish("stopped before launch");
+        return;
+      }
+      // steam://launch/<appid>/VR：遊戲有好幾個啟動選項時 Steam 直接開登記成 VR 的那一個（同 Linux 的 §VR-LINUX-LAUNCH-VR）
+      const std::string url = "steam://launch/" + std::to_string(appid) + "/VR";
+      const bool launched = platform::launch_vr_app(url);
+      step("launch-app", launched, url, t0);
+      if (!launched) {
+        finish("launch failed");
+        return fail(VIPLE_VR_STATE_CODE_STEAMVR_LAUNCH_FAILED, "launch " + url + " failed (no console user?)");
+      }
+      constexpr auto k_wait_runtime = 90s;
+      constexpr auto k_exit_grace = 5s;
+      t0 = steady::now();
+      bool connected = false;
+      bool game_seen = false;
+      bool running_now = false;
+      uint32_t runtime_pid = 0;
+      steady::time_point last_scan {};
+      std::optional<steady::time_point> gone_since;
+      while (!stop_requested()) {
+        if (lvr::ipc_runtime_hellos(&runtime_pid) > 0) {
+          connected = true;
+          break;
+        }
+        const auto now = steady::now();
+        if (now - last_scan >= 1s) {
+          last_scan = now;
+          const auto procs = wvr::find_game_processes(install_dir);
+          running_now = !procs.empty();
+          if (running_now && !game_seen) {
+            BOOST_LOG(info) << "[VIPLE-VR-ORCH] game processes appeared after " << std::chrono::duration_cast<std::chrono::milliseconds>(now - t0).count()
+                            << " ms: " << wvr::describe_procs(procs);
+          }
+          if (running_now) {
+            game_seen = true;
+            gone_since.reset();
+          } else if (game_seen) {
+            if (!gone_since) {
+              gone_since = now;
+            } else if (now - *gone_since >= k_exit_grace) {
+              break;
+            }
+          }
+        }
+        if (now - t0 >= k_wait_runtime) {
+          break;
+        }
+        std::unique_lock lk(g_mtx);
+        g_cv.wait_for(lk, 200ms);
+      }
+      if (!connected && stop_requested()) {
+        step("wait-runtime", false, "stop requested while waiting", t0);
+        finish("stopped while waiting");
+        return;
+      }
+      if (!connected) {
+        // 卡在 OpenComposite 的對話框、或走了別的 runtime 的遊戲，finish 會照安裝目錄把它結束
+        const wrt::wait_fail_e f = wrt::classify_wait_failure(game_seen, running_now);
+        step("wait-runtime", false, std::format("{} (seen={} running={})", wrt::wait_failure_name(f), game_seen ? 1 : 0, running_now ? 1 : 0), t0);
+        finish("runtime never connected");
+        const uint16_t code = f == wrt::wait_fail_e::host_action_required ? VIPLE_VR_STATE_CODE_HOST_ACTION_REQUIRED :
+                              f == wrt::wait_fail_e::game_exited          ? VIPLE_VR_STATE_CODE_GAME_CRASHED :
+                                                                            VIPLE_VR_STATE_CODE_IPC_UNAVAILABLE;
+        return fail(code, wrt::wait_failure_name(f));
+      }
+      step("wait-runtime", true, std::format("runtime pid={}", runtime_pid), t0);
+
+      // 5 ACTIVE：這一場遊戲的 runtime 連線與遊戲行程連續 3 秒都不在＝遊戲結束，正常收這一場
+      set_state(state_e::active);
+      bool game_gone = false;
+      int empty_scans = 0;
+      auto last_active_scan = steady::now();
+      while (!stop_requested()) {
+        {
+          std::unique_lock lk(g_mtx);
+          g_cv.wait_for(lk, 200ms);
+        }
+        if (steady::now() - last_active_scan < 1s) {
+          continue;
+        }
+        last_active_scan = steady::now();
+        if (lvr::ipc_live_runtimes() > 0 || !wvr::find_game_processes(install_dir).empty()) {
+          empty_scans = 0;
+        } else if (++empty_scans >= 3) {
+          game_gone = true;
+          break;
+        }
+      }
+      if (game_gone) {
+        BOOST_LOG(info) << "[VIPLE-VR-ORCH] step=game-exited result=ok reason=no runtime connection or process of appid=" << appid << " left - ending the session";
+      }
+      finish(game_gone ? "game exited" : "session stopped");
+    }
 #endif
 
 #if defined(__linux__)
@@ -1426,6 +1661,11 @@ namespace vr::orchestrator {
           return;
         }
         step("previous-run-closed", gone, gone ? ""s : "timeout"s, closing_t0);
+      }
+      // §VR-WIN-RUNTIME（異色瞳 Windows M1）：/launch 協商成 runtime 路徑的場次（rtsp.cpp 照同一個值建 CUDA 那份 display）
+      if (job.neg.win_runtime) {
+        run_windows_runtime_session(job);
+        return;
       }
       // 跟 rtsp.cpp 同一個判斷：pcvr、不是網路測試、捷徑有 direct。沒有就整段維持原流程。
       if (job.neg.pcvr && !job.neg.bench && !job.app.steam_app_id.empty() && shortcuts::direct_for(config::vr.shortcuts, job.app.steam_app_id)) {
@@ -2595,6 +2835,18 @@ namespace vr::orchestrator {
       }
     }
 #endif
+#ifdef _WIN32
+    // §VR-WIN-RUNTIME：上一次 runtime 路徑的場次沒走到收場（server 當機、被 kill）留下的切換（HKLM ActiveRuntime、使用者的
+    // vrpath、遊戲旁的 DXVK），照「仍是我們寫的才還原」補還原。不看 vr_windows_runtime_path：開過、當機、之後關掉設定也要還原
+    {
+      const auto ops = platf::win_vr::make_system_guard_ops();
+      const platf::win_vr::oddeye_guard_paths_t paths = platf::win_vr::oddeye_guard_system_paths();
+      if (platf::win_vr::oddeye_guard_pending(*ops, paths)) {
+        const auto r = platf::win_vr::oddeye_guard_restore(*ops, paths);
+        BOOST_LOG(info) << "[VIPLE-VR-GUARD] startup: restored the previous Windows runtime session's switch " << (r.ok ? "ok" : "incomplete: " + r.error);
+      }
+    }
+#endif
     // 放掉 g_mtx 才設：不在自己的鎖裡去拿 bridge 的鎖
     bridge::set_event_sink(on_bridge_event);
   }
@@ -2718,6 +2970,7 @@ namespace vr::orchestrator {
       // 沒有呼叫 prewarm() 的 start()（selftest）會撿到別次 /launch 留下來、沒人取走的結果
       g_pending->prewarm_seq = prewarm_token;
       g_cur_params = neg.params;
+      g_cur_win_runtime = neg.win_runtime;
       g_stop_req = false;
       g_end_code.store(0);  // §VR-GAME-CRASH：上一場的結束原因不帶到這一場
       // 從這裡起 active() 為 true（PRECHECK 由執行緒記轉換 log）
@@ -2809,6 +3062,14 @@ namespace vr::orchestrator {
   std::optional<launch_params_t> current_params() {
     std::lock_guard lk(g_mtx);
     return g_cur_params;
+  }
+
+  std::optional<bool> current_win_runtime() {
+    std::lock_guard lk(g_mtx);
+    if (!g_in_session && !g_pending) {
+      return std::nullopt;
+    }
+    return g_cur_win_runtime;
   }
 
   void kick() {

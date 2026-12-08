@@ -1884,6 +1884,25 @@ namespace vr {
         return u ? u->sid : std::wstring();
       }
 
+      bool console_identity(std::wstring *sid, uint32_t *session_id) {
+        auto u = console_user();
+        if (!u) {
+          return false;
+        }
+        DWORD sess = 0;
+        DWORD n = 0;
+        if (!GetTokenInformation(u->token.h, TokenSessionId, &sess, sizeof(sess), &n)) {
+          return false;
+        }
+        if (sid) {
+          *sid = u->sid;
+        }
+        if (session_id) {
+          *session_id = static_cast<uint32_t>(sess);
+        }
+        return true;
+      }
+
       bool run_as_console_user(const std::function<void()> &fn) {
         return as_user(fn, false);
       }

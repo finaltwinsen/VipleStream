@@ -38,6 +38,7 @@ typedef enum _D3DKMT_GPU_PREFERENCE_QUERY_STATE: DWORD {
 #include "src/display_device.h"
 #include "src/logging.h"
 #include "src/platform/common.h"
+#include "src/platform/linux/display_linux_vr.h"  // §VR-WIN-RUNTIME：跟 Linux 共用的 runtime 擷取＋CUDA 編碼 display
 #include "src/video.h"
 
 namespace platf {
@@ -1225,6 +1226,12 @@ namespace platf {
         BOOST_LOG(error) << "[VIPLE-PALVR] captureSource=2 needs a hardware (dxgi) encoder"sv;
       }
       return nullptr;
+    }
+
+    // §VR-WIN-RUNTIME（異色瞳 Windows M1）：這一場協商成 runtime 路徑（rtsp.cpp 帶進 vrWinRuntime）→ runtime 經 named pipe 交的
+    // OPAQUE_WIN32 擷取環＋CUDA NVENC（跟 Linux 同一份 display_linux_vr.cpp）。編碼器探測（vrWinRuntime 永遠是 false）照舊走 display_vr_t
+    if (config.captureSource == 1 && !config.vrClip && config.vrWinRuntime) {
+      return linux_vr::make_display(hwdevice_type, display_name, config);
     }
 
     // M1b S1-08：VR 擷取（captureSource=1）只有硬體編碼路徑（display_vr_t）；不看 capture 設定、不碰桌面 output

@@ -50,6 +50,9 @@
 #include <cstdint>
 #include <string>
 
+// local includes
+#include "src/platform/linux/vr_os_handle.h"
+
 namespace platf::linux_vr {
 
   inline constexpr uint32_t kProtoMagic = 0x56585231u;  // 'VXR1'
@@ -269,7 +272,8 @@ namespace platf::linux_vr {
       uint32_t ring_id = 0;
       ParsedInit ring;
       FrameMsg frame {};
-      int fds[kSlots] = {-1, -1, -1};
+      /// Linux：OPAQUE_FD；Windows（§VR-WIN-RUNTIME）：已複製進 server 行程的 OPAQUE_WIN32 NT handle（vr_os_handle.h）
+      os_handle_t fds[kSlots] = {kNoOsHandle, kNoOsHandle, kNoOsHandle};
     };
 
     struct Stats {

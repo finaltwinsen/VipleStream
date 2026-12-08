@@ -180,6 +180,9 @@ namespace vr {
     av1_recovery_e av1_recovery = av1_recovery_e::idr_feed;
     /// §VR-NETBENCH：「VR Network Test」——不經過 SteamVR，host 播放預錄片段（只在 host 內部用，不上線）
     bool bench = false;
+    /// §VR-WIN-RUNTIME（異色瞳 Windows M1）：這一場走「我們的 OpenXR runtime＋CUDA 編碼」，不經 SteamVR（只在 host 內部用，不上線）。
+    /// /launch 協商時決定一次（vr/vr_win_runtime_policy.h），RTSP 選 display 與編排器選流程都讀這個值。Linux 永遠是 false
+    bool win_runtime = false;
 
     /// §VR-FOVEA-TILES：每眼兩塊影像（上排全視野、下排注視點）
     bool tiles() const {

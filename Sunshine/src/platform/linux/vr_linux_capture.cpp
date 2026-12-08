@@ -10,7 +10,9 @@
 #include "src/platform/linux/vr_linux_capture.h"
 
 #include "src/platform/linux/vr_linux_log.h"
-#include "tools/linux_vr/common/viple_vr_ipc.h"
+#if !defined(_WIN32)
+  #include "tools/linux_vr/common/viple_vr_ipc.h"
+#endif
 
 #include <cerrno>
 #include <condition_variable>
@@ -22,13 +24,19 @@
 #include <vector>
 
 // platform includes
-#include <poll.h>
-#include <sys/socket.h>
-#include <sys/stat.h>
-#include <sys/un.h>
-#include <unistd.h>
+#if !defined(_WIN32)
+  #include <poll.h>
+  #include <sys/socket.h>
+  #include <sys/stat.h>
+  #include <sys/un.h>
+  #include <unistd.h>
+#endif
 
+// §VR-WIN-RUNTIME（異色瞳 Windows M1）：這份在 Windows 也編，但只用到上半段的純函式（parse_init_message、parse_frame_message、
+// SlotBook、close_ring_fds）；socket 那一半（CaptureServer 的本體）只在 Linux，Windows 的 named pipe 版在
+// src/platform/windows/vr_win_capture.cpp（同一個標頭、同一組事件語意）。
 namespace platf::linux_vr {
+#if !defined(_WIN32)
   namespace {
     std::string errno_text(const char *what) {
       return std::string(what) + ": " + std::strerror(errno);
@@ -44,6 +52,7 @@ namespace platf::linux_vr {
       return false;
     }
   }  // namespace
+#endif
 
   ParsedInit parse_init_message(const void *bytes, size_t size) {
     ParsedInit parsed;
@@ -173,14 +182,12 @@ namespace platf::linux_vr {
     if (event.kind != CaptureServer::Kind::Ring) {
       return;
     }
-    for (int &fd : event.fds) {
-      if (fd >= 0) {
-        ::close(fd);
-        fd = -1;
-      }
+    for (os_handle_t &fd : event.fds) {
+      close_os_handle(fd);
     }
   }
 
+#if !defined(_WIN32)
   struct CaptureServer::Impl {
     struct Conn {
       int fd = -1;
@@ -851,5 +858,6 @@ namespace platf::linux_vr {
     std::lock_guard lock(impl_->mu);
     return impl_->error;
   }
+#endif  // !_WIN32
 
 }  // namespace platf::linux_vr

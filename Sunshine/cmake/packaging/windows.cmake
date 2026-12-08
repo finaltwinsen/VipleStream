@@ -4,6 +4,12 @@ install(TARGETS sunshine RUNTIME DESTINATION "." COMPONENT application)
 # Hardening: include zlib1.dll (loaded via LoadLibrary() in openssl's libcrypto.a)
 install(FILES "${ZLIB}" DESTINATION "." COMPONENT application)
 
+# §VR-WIN-RUNTIME（異色瞳 Windows M1）：擷取轉 NV12 的 PTX 放執行檔旁（沒建出來就不裝）。runtime／OpenComposite／DXVK 這些
+# <install>\vr\ 的隨附檔還沒打包（見 src/vr/vr_win_runtime_policy.h），少了它們設定鍵開著也照舊走 SteamVR
+if(VIPLE_VR_PTX)
+    install(FILES "${VIPLE_VR_PTX}" DESTINATION "." COMPONENT application)
+endif()
+
 # ARM64: include minhook-detours DLL (shared library for ARM64)
 if(NOT CMAKE_SYSTEM_PROCESSOR MATCHES "AMD64" AND DEFINED _MINHOOK_DLL)
     install(FILES "${_MINHOOK_DLL}" DESTINATION "." COMPONENT application)

@@ -97,6 +97,7 @@
 #ifdef _WIN32
   #include "platform/windows/steam_scanner.h"
   #include "platform/windows/console_session.h"
+  #include "platform/windows/vr_win_runtime.h"  // §VR-WIN-RUNTIME
 #endif
 
 using namespace std::literals;
@@ -2209,6 +2210,28 @@ namespace nvhttp {
                         << " reason="sv << dd.reason;
       }
     }
+#ifdef _WIN32
+    // §VR-WIN-RUNTIME（異色瞳 Windows M1）：這一場走不走「我們的 runtime＋CUDA 編碼」。只在這裡決定一次（RTSP 與編排器都照
+    // neg->win_runtime），不成立就照舊走 SteamVR。網路測試在 /launch 之後才標 bench，那裡會把這個值清掉
+    if (const auto running = is_resume ? ::vr::orchestrator::current_win_runtime() : std::nullopt) {
+      // /resume 接回進行中的那一場：照它當初的決定（判斷裡有會變的狀態，重算可能跟編排器不同路），也不看設定鍵現在的值
+      neg->win_runtime = *running;
+      BOOST_LOG(info) << "[VIPLE-VR-WINRT] /resume keeps the running session's path: "sv << (*running ? "runtime path"sv : "steamvr"sv);
+    } else if (config::vr.windows_runtime_path) {
+      ::vr::win_runtime::decision_inputs_t wi;
+      wi.mode_enabled = true;
+      wi.pcvr = neg->pcvr;
+      wi.steam_appid = steam_appid;
+      wi.direct_shortcut = steam_appid != 0 && ::vr::shortcuts::direct_for(config::vr.shortcuts, std::to_string(steam_appid));
+      wi.hevc = neg->codec == ::vr::codec_e::hevc;
+      wi.dual_eye = neg->dual_eye;
+      wi.game = ::vr::win_runtime::find_game(steam_appid);
+      const ::vr::win_runtime::decision_t wd = platf::win_vr::runtime_decide(wi);
+      neg->win_runtime = wd.use;
+      BOOST_LOG(info) << "[VIPLE-VR-WINRT] decision "sv << (wd.use ? "runtime path"sv : "steamvr"sv) << " appid="sv << steam_appid
+                      << " reason="sv << wd.reason;
+    }
+#endif
     // §VR-RFI（2026-12-08）：Linux 的 PCVR 場次（VXR1 擷取＋NvencCuda，單卡與一卡一眼都是）丟張後不跑 intra refresh 波，
     // 下一張直接改參考丟張之前那張（reference frame invalidation），一張就是恢復點；做不到時退回 IDR。
     // 12-08 配戴連 Linux host（只有家用 Wi-Fi 一條連線，每 10 秒 2～4 張補不回來）：等 8 張的波跑完才恢復顯示，
@@ -2218,6 +2241,12 @@ namespace nvhttp {
     if (neg->recovery_intra && neg->codec == ::vr::codec_e::hevc && config::vr.pcvr == config::vr_t::pcvr_e::enabled && config::vr.linux_capture) {
       neg->rfi = true;
       BOOST_LOG(info) << "[VIPLE-VR-RFI] loss recovery: reference invalidation (IDR when the lost range is too long), client irFrames=1"sv;
+    }
+#elif defined(_WIN32)
+    // §VR-WIN-RUNTIME：Windows 走 runtime 路徑的場次用的是同一份 NvencCuda，恢復方式比照 Linux
+    if (neg->win_runtime && neg->recovery_intra && neg->codec == ::vr::codec_e::hevc) {
+      neg->rfi = true;
+      BOOST_LOG(info) << "[VIPLE-VR-RFI] loss recovery (Windows runtime path): reference invalidation (IDR when the lost range is too long), client irFrames=1"sv;
     }
 #endif
     // §VR-DUAL-TILES：注視點在這個平台、這種場次能做到哪裡（vr/vr_dual_tiles.h）。Linux 只有一卡一眼的雙編碼器會分塊；
@@ -2240,7 +2269,13 @@ namespace nvhttp {
 #else
     constexpr bool linux_host = false;
 #endif
-    const ::vr::dual_tiles::plan_t fovea_plan = ::vr::dual_tiles::plan(linux_host, neg->dual_eye, fovea_caps);
+#ifdef _WIN32
+    // §VR-WIN-RUNTIME：runtime 路徑沒有 driver 做注視點，單一 CUDA 編碼器也不分塊——跟 Linux 的單一編碼器一樣整個不做
+    const bool cuda_capture_host = neg->win_runtime;
+#else
+    const bool cuda_capture_host = linux_host;
+#endif
+    const ::vr::dual_tiles::plan_t fovea_plan = ::vr::dual_tiles::plan(cuda_capture_host, neg->dual_eye, fovea_caps);
     if (!fovea_plan.fovea_allowed && (neg->params.fovea > 100 || neg->gaze_fovea)) {
       BOOST_LOG(info) << "[VIPLE-VR-FOVEA] foveation off: "sv << fovea_plan.why << " (client asked "sv << params.fovea << "%)"sv;
     }
@@ -2259,7 +2294,8 @@ namespace nvhttp {
                     config::vr.fruc_srv != config::vr_t::fruc_srv_e::disabled &&
                     neg->pcvr &&
                     neg->multilink &&
-                    neg->codec != ::vr::codec_e::pyrowave;
+                    neg->codec != ::vr::codec_e::pyrowave &&
+                    !neg->win_runtime;  // §VR-WIN-RUNTIME：向量在 D3D11 擷取那條路上算，CUDA 那份 display 在 Windows 不算
 #elif defined(__linux__) && defined(SUNSHINE_BUILD_VULKAN)
     neg->srv_fruc = ::vr::mv_half::wants_vectors(params.srv_fruc, params.mv_half) &&
                     config::vr.fruc_srv != config::vr_t::fruc_srv_e::disabled &&
@@ -2729,6 +2765,7 @@ namespace nvhttp {
       if (const auto a = find_app(appid); a && a->vr_bench && launch_session->vr->pcvr) {
         auto n = std::make_shared<::vr::negotiated_t>(*launch_session->vr);
         n->bench = true;
+        n->win_runtime = false;  // §VR-WIN-RUNTIME：網路測試播片段，不開遊戲
         // §VR-FOVEA-TILES：片段是一般的左右並排影像，不分塊（網路測試的 client 本來就不要求注視點，這裡只是保險）
         n->params.tile_w = n->params.tile_h = n->params.tile_render_w = n->params.tile_render_h = 0;
         launch_session->vr = n;
@@ -3075,6 +3112,7 @@ namespace nvhttp {
         // 同 /launch：標成 bench，RTSP 據此改用片段擷取；片段不分塊
         auto n = std::make_shared<::vr::negotiated_t>(*launch_session->vr);
         n->bench = true;
+        n->win_runtime = false;  // §VR-WIN-RUNTIME：網路測試播片段，不開遊戲
         n->params.tile_w = n->params.tile_h = n->params.tile_render_w = n->params.tile_render_h = 0;
         launch_session->vr = n;
         BOOST_LOG(info) << "[VIPLE-VR-NETBENCH] /resume: network test session " << n->params.eye_width << 'x' << n->params.eye_height << '@'

@@ -1,0 +1,193 @@
+/**
+ * @file tests/unit/test_vr_win_runtime.cpp
+ * @brief Test src/vr/vr_win_runtime_policy.h（異色瞳 Windows M1：設定鍵、遊戲表、隨附檔查找、行程歸屬、要不要走 runtime 路徑）。
+ */
+// test imports
+#include "../tests_common.h"
+
+// standard includes
+#include <filesystem>
+#include <set>
+#include <string>
+
+// local imports
+#include <src/vr/vr_win_runtime_policy.h>
+
+namespace wr = vr::win_runtime;
+namespace fs = std::filesystem;
+
+namespace {
+  /// 假的檔案系統：只有 set 裡的路徑存在（比字串，跟 find_assets 組出來的寫法一致）
+  wr::exists_fn fake_fs(const std::set<std::wstring> &files) {
+    return [files](const fs::path &p) {
+      return files.count(p.wstring()) != 0;
+    };
+  }
+
+  const fs::path kExe = L"C:\\Program Files\\VipleStream-Server";
+
+  std::set<std::wstring> full_set() {
+    const std::wstring v = (kExe / L"vr").wstring();
+    return {
+      v + L"\\viple_openxr.json",
+      v + L"\\viple_openxr.dll",
+      v + L"\\opencomposite\\bin\\vrclient_x64.dll",
+      v + L"\\dxvk\\d3d11.dll",
+      v + L"\\dxvk\\dxgi.dll",
+      v + L"\\VkLayer_viple_dualgpu.dll",
+      (kExe / L"vr_bgra_to_nv12.ptx").wstring(),
+    };
+  }
+
+  wr::decision_inputs_t good_inputs() {
+    wr::decision_inputs_t in;
+    in.mode_enabled = true;
+    in.pcvr = true;
+    in.steam_appid = 488310;
+    in.game = wr::find_game(488310);
+    in.hevc = true;
+    in.assets_ok = true;
+    in.ptx_ok = true;
+    return in;
+  }
+}  // namespace
+
+TEST(VrWinRuntime, ParseMode) {
+  EXPECT_EQ(wr::parse_mode("enabled"), std::optional<bool>(true));
+  EXPECT_EQ(wr::parse_mode("disabled"), std::optional<bool>(false));
+  EXPECT_FALSE(wr::parse_mode("Enabled").has_value());
+  EXPECT_FALSE(wr::parse_mode("on").has_value());
+  EXPECT_FALSE(wr::parse_mode("").has_value());
+}
+
+TEST(VrWinRuntime, GameTable) {
+  const wr::game_t *g = wr::find_game(488310);
+  ASSERT_NE(g, nullptr);
+  EXPECT_TRUE(g->dxvk);
+  EXPECT_FALSE(g->hide_nvidia_gpu);  // 桌球：不偽裝成 AMD，否則球桌變白
+  EXPECT_EQ(wr::find_game(0), nullptr);
+  EXPECT_EQ(wr::find_game(250820), nullptr);  // SteamVR 本身不在表上
+}
+
+TEST(VrWinRuntime, GameExeDir) {
+  const fs::path install = L"D:\\Steam\\steamapps\\common\\Game";
+  wr::game_t g {1, "x", true, false, ""};
+  EXPECT_EQ(wr::game_exe_dir(install, g), install);
+  g.exe_subdir = "bin\\win64";
+  EXPECT_EQ(wr::game_exe_dir(install, g), install / L"bin\\win64");
+  g.exe_subdir = "..\\other";
+  EXPECT_TRUE(wr::game_exe_dir(install, g).empty());
+  g.exe_subdir = "C:\\Windows";
+  EXPECT_TRUE(wr::game_exe_dir(install, g).empty());
+  g.exe_subdir = "\\Windows";
+  EXPECT_TRUE(wr::game_exe_dir(install, g).empty());
+  g.exe_subdir = "";
+  EXPECT_TRUE(wr::game_exe_dir(fs::path(), g).empty());
+}
+
+TEST(VrWinRuntime, FindAssetsAllPresent) {
+  const auto r = wr::find_assets(kExe, true, true, fake_fs(full_set()));
+  ASSERT_TRUE(r.ok) << r.why;
+  EXPECT_EQ(r.assets.runtime_json, kExe / L"vr" / L"viple_openxr.json");
+  EXPECT_EQ(r.assets.opencomposite_dir, kExe / L"vr" / L"opencomposite");
+  EXPECT_EQ(r.assets.dxvk_d3d11, kExe / L"vr" / L"dxvk" / L"d3d11.dll");
+  EXPECT_EQ(r.assets.layer_dll, kExe / L"vr" / L"VkLayer_viple_dualgpu.dll");
+}
+
+TEST(VrWinRuntime, FindAssetsOptionalParts) {
+  auto files = full_set();
+  files.erase((kExe / L"vr" / L"dxvk" / L"d3d11.dll").wstring());
+  files.erase((kExe / L"vr" / L"VkLayer_viple_dualgpu.dll").wstring());
+  // 不要 DXVK、不要 layer：缺了也算齊
+  const auto r = wr::find_assets(kExe, false, false, fake_fs(files));
+  ASSERT_TRUE(r.ok) << r.why;
+  EXPECT_TRUE(r.assets.dxvk_d3d11.empty());
+  EXPECT_TRUE(r.assets.layer_dll.empty());
+  // 要 DXVK：缺 d3d11.dll
+  const auto r2 = wr::find_assets(kExe, true, false, fake_fs(files));
+  EXPECT_FALSE(r2.ok);
+  EXPECT_NE(r2.why.find("d3d11.dll"), std::string::npos);
+  EXPECT_EQ(r2.why.find("dxgi.dll"), std::string::npos);
+  // 要 layer：缺 layer
+  const auto r3 = wr::find_assets(kExe, false, true, fake_fs(files));
+  EXPECT_FALSE(r3.ok);
+  EXPECT_NE(r3.why.find("VkLayer"), std::string::npos);
+}
+
+TEST(VrWinRuntime, FindAssetsMissingCore) {
+  const auto none = wr::find_assets(kExe, false, false, fake_fs({}));
+  EXPECT_FALSE(none.ok);
+  EXPECT_NE(none.why.find("viple_openxr.json"), std::string::npos);
+  EXPECT_NE(none.why.find("vrclient_x64.dll"), std::string::npos);
+  EXPECT_FALSE(wr::find_assets(fs::path(), false, false, fake_fs(full_set())).ok);
+}
+
+TEST(VrWinRuntime, FindPtx) {
+  EXPECT_EQ(wr::find_ptx(kExe, fake_fs(full_set())), kExe / L"vr_bgra_to_nv12.ptx");
+  EXPECT_EQ(wr::find_ptx(kExe, fake_fs({(kExe / L"vr" / L"vr_bgra_to_nv12.ptx").wstring()})), kExe / L"vr" / L"vr_bgra_to_nv12.ptx");
+  EXPECT_TRUE(wr::find_ptx(kExe, fake_fs({})).empty());
+  EXPECT_TRUE(wr::find_ptx(fs::path(), fake_fs(full_set())).empty());
+}
+
+TEST(VrWinRuntime, ImageUnder) {
+  const std::wstring dir = L"C:\\Program Files (x86)\\Steam\\steamapps\\common\\Eleven Table Tennis VR";
+  EXPECT_TRUE(wr::image_under(dir + L"\\pong_waves_vr.exe", dir));
+  EXPECT_TRUE(wr::image_under(L"c:\\program files (x86)\\steam\\steamapps\\common\\eleven table tennis vr\\x\\y.exe", dir));
+  EXPECT_TRUE(wr::image_under(dir + L"\\a.exe", dir + L"\\"));
+  EXPECT_FALSE(wr::image_under(dir + L" Demo\\a.exe", dir));  // 同前綴的別的資料夾
+  EXPECT_FALSE(wr::image_under(dir, dir));
+  EXPECT_FALSE(wr::image_under(L"C:\\Windows\\explorer.exe", dir));
+  EXPECT_FALSE(wr::image_under(L"", dir));
+  EXPECT_FALSE(wr::image_under(dir + L"\\a.exe", L""));
+}
+
+TEST(VrWinRuntime, ClassifyWaitFailure) {
+  EXPECT_EQ(wr::classify_wait_failure(false, false), wr::wait_fail_e::host_action_required);
+  EXPECT_EQ(wr::classify_wait_failure(false, true), wr::wait_fail_e::host_action_required);  // 只在最後一次掃描才出現：算 Steam 還在處理
+  EXPECT_EQ(wr::classify_wait_failure(true, false), wr::wait_fail_e::game_exited);
+  EXPECT_EQ(wr::classify_wait_failure(true, true), wr::wait_fail_e::runtime_not_connected);
+  EXPECT_STRNE(wr::wait_failure_name(wr::wait_fail_e::game_exited), "?");
+}
+
+TEST(VrWinRuntime, DecideOk) {
+  const auto d = wr::decide(good_inputs());
+  EXPECT_TRUE(d.use);
+  EXPECT_EQ(d.reason, "ok");
+}
+
+TEST(VrWinRuntime, DecideRefusals) {
+  struct Case {
+    const char *name;
+    void (*mutate)(wr::decision_inputs_t &);
+    const char *needle;
+  };
+  const Case cases[] = {
+    {"disabled", [](wr::decision_inputs_t &in) { in.mode_enabled = false; }, "disabled"},
+    {"not pcvr", [](wr::decision_inputs_t &in) { in.pcvr = false; }, "PCVR"},
+    {"bench", [](wr::decision_inputs_t &in) { in.bench = true; }, "network test"},
+    {"no appid", [](wr::decision_inputs_t &in) { in.steam_appid = 0; in.game = nullptr; }, "no Steam appid"},
+    {"direct", [](wr::decision_inputs_t &in) { in.direct_shortcut = true; }, "direct"},
+    {"not listed", [](wr::decision_inputs_t &in) { in.steam_appid = 123; in.game = nullptr; }, "not in the Windows runtime game list"},
+    {"h264", [](wr::decision_inputs_t &in) { in.hevc = false; }, "HEVC"},
+    {"dual", [](wr::decision_inputs_t &in) { in.dual_eye = true; }, "M2"},
+    {"assets", [](wr::decision_inputs_t &in) { in.assets_ok = false; in.assets_why = "missing vr\\viple_openxr.json"; }, "viple_openxr.json"},
+    {"ptx", [](wr::decision_inputs_t &in) { in.ptx_ok = false; }, "ptx"},
+    {"steamvr", [](wr::decision_inputs_t &in) { in.steamvr_running = true; }, "SteamVR is running"},
+  };
+  for (const Case &c : cases) {
+    auto in = good_inputs();
+    c.mutate(in);
+    const auto d = wr::decide(in);
+    EXPECT_FALSE(d.use) << c.name;
+    EXPECT_NE(d.reason.find(c.needle), std::string::npos) << c.name << ": " << d.reason;
+  }
+}
+
+TEST(VrWinRuntime, DecideDisabledWinsOverEverything) {
+  // 設定鍵關著時，其他條件怎樣都不走（也不必去查檔案與行程）
+  wr::decision_inputs_t in;
+  in.steamvr_running = true;
+  const auto d = wr::decide(in);
+  EXPECT_FALSE(d.use);
+  EXPECT_NE(d.reason.find("disabled"), std::string::npos);
+}

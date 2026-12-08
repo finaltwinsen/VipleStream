@@ -19,9 +19,19 @@
 #include "src/platform/linux/linux_vr_pose.h"
 #include "src/platform/linux/nvenc_cuda.h"
 #include "src/platform/linux/vr_linux_capture.h"
-#include "src/platform/linux/vr_linux_guard.h"
+#if !defined(_WIN32)
+  #include "src/platform/linux/vr_linux_guard.h"
+#endif
 #include "src/platform/linux/vr_linux_ipc.h"
 #include "src/platform/linux/vr_linux_pair.h"
+#include "src/platform/linux/vr_os_handle.h"
+#if defined(_WIN32)
+  // §VR-WIN-RUNTIME（異色瞳 Windows M1）：這份檔在 Windows 也編（runtime 經 named pipe 交 OPAQUE_WIN32 擷取環）。
+  // 平台不同的只有：擷取環的 handle 型別（vr_os_handle.h）、PTX 與測試開關檔的位置、runtime 的 ns 時鐘換成 QPC tick、
+  // 還沒收到擷取環時暖機用哪張卡
+  #include "src/platform/windows/vr_win_runtime.h"
+  #include "src/vr/vr_clock.h"
+#endif
 #include "src/vr/vr_dual_tiles.h"
 #include "src/vr/vr_game_mv_job.h"
 #if defined(SUNSHINE_BUILD_VULKAN)
@@ -44,8 +54,10 @@
 #include <thread>
 #include <vector>
 
-#include <fcntl.h>
-#include <unistd.h>
+#if !defined(_WIN32)
+  #include <fcntl.h>
+  #include <unistd.h>
+#endif
 
 using namespace std::literals;
 
@@ -71,7 +83,7 @@ namespace platf::linux_vr {
 
     struct SharedRing {
       std::mutex mu;
-      int fds[3] = {-1, -1, -1};
+      os_handle_t fds[3] = {kNoOsHandle, kNoOsHandle, kNoOsHandle};
       uint64_t sizes[3] {};
       uint32_t width = 0;
       uint32_t height = 0;
@@ -88,20 +100,41 @@ namespace platf::linux_vr {
       return ring;
     }
 
-    void close_fds(int (&fds)[3]) {
-      for (int &fd : fds) {
-        if (fd >= 0) {
-          ::close(fd);
-          fd = -1;
-        }
+    void close_fds(os_handle_t (&fds)[3]) {
+      for (os_handle_t &fd : fds) {
+        close_os_handle(fd);
       }
     }
 
     std::string ptx_beside_executable() {
+#if defined(_WIN32)
+      // §VR-WIN-RUNTIME：<install>\vr_bgra_to_nv12.ptx（建置輸出）或 <install>\vr\（vr/vr_win_runtime_policy.h）
+      const std::filesystem::path p = platf::win_vr::find_vr_ptx();
+      return p.empty() ? std::string("vr_bgra_to_nv12.ptx") : platf::win_vr::path_u8(p);
+#else
       // §VR-PKG：執行檔旁邊（開發建置）或安裝的 lib/viplestream/vr（.deb、可攜版）
       const std::filesystem::path p = find_vr_ptx(server_exe_dir());
       return p.empty() ? std::string("vr_bgra_to_nv12.ptx") : p.string();
+#endif
     }
+
+    /// runtime 的時間（FrameMsg 的 *_ns、stamp）→ server 的 vr_clock tick。Linux 兩者都是 CLOCK_MONOTONIC ns（原樣）；
+    /// Windows 的 runtime 用 QPC 換成的 ns、server 的 tick 是 QPC 本身（§VR-WIN-RUNTIME）
+    int64_t runtime_ns_to_vr_ticks(int64_t ns) {
+#if defined(_WIN32)
+      return ::vr::clk::ns_to_ticks(ns, platf::vr_clock_frequency());
+#else
+      return ns;
+#endif
+    }
+
+#if defined(_WIN32)
+    /// 反過來：server 的 vr_clock tick → runtime 的 ns（給「擷取端佔到 slot → 編好」這類跟 FrameMsg 時間相減的量）。
+    /// Linux 那邊直接用 steady_clock（同一個 CLOCK_MONOTONIC）
+    int64_t vr_ticks_to_runtime_ns(int64_t ticks) {
+      return ::vr::clk::ticks_to_ns(ticks, platf::vr_clock_frequency());
+    }
+#endif
 
     int choose_cuda_device() {
       uint8_t uuid[16];
@@ -121,11 +154,26 @@ namespace platf::linux_vr {
         }
         BOOST_LOG(warning) << "[VIPLE-VR-LINUX] capture UUID has no CUDA device (" << error << "); falling back";
       }
+#if defined(_WIN32)
+      // §VR-WIN-RUNTIME：還沒收到擷取環（不知道遊戲在哪張卡）時的暖機猜測：runtime 預設把第一張硬體 DXGI adapter 的 LUID
+      // 交給遊戲（viple_openxr.cpp 的 xrGetD3D11GraphicsRequirementsKHR），就先開在那張卡上。不假設 CUDA 0 號：兩張 NVIDIA 時
+      // CUDA 的順序（快的在前）跟 DXGI 不一定一樣。擷取環到了以 InitMsg 的 UUID 為準，對不上就 reinit（on_ring／try_import）
+      {
+        std::string why;
+        const int guess = platf::win_vr::cuda_device_for_first_adapter(&why);
+        if (guess >= 0) {
+          return guess;
+        }
+        BOOST_LOG(info) << "[VIPLE-VR-WINRT] warm-up GPU guess unavailable (" << why << "); using CUDA device 0 until the capture ring names its GPU";
+      }
+      return 0;
+#else
       const int count = NvencCuda::device_count();
       if (count >= 2) {
         return 1;
       }
       return 0;
+#endif
     }
 
     class linux_vr_img_t: public img_t {
@@ -551,7 +599,7 @@ namespace platf::linux_vr {
     constexpr auto kPairMaxWait = 100ms;
 
     struct DualEyeSource {
-      int fds[3] = {-1, -1, -1};  ///< 這隻眼自己的一份 fd（dup 出來的），編碼端匯入時吃掉
+      os_handle_t fds[3] = {kNoOsHandle, kNoOsHandle, kNoOsHandle};  ///< 這隻眼自己的一份 fd（dup 出來的），編碼端匯入時吃掉
       uint64_t sizes[3] {};
       uint32_t tex_w = 0;  ///< 匯入的影像大小
       uint32_t tex_h = 0;
@@ -600,12 +648,18 @@ namespace platf::linux_vr {
 
     DualTest read_dual_test() {
       DualTest test;
+#if defined(_WIN32)
+      // §VR-WIN-RUNTIME：server 以 SYSTEM 跑，這個檔可以叫它把幀存到任意目錄（dump=）：只讀 server 自己的 protected 設定目錄
+      // （<install>\config\vr\dual-test.conf），不讀一般使用者寫得到的地方
+      std::ifstream in(platf::appdata() / "vr" / "dual-test.conf");
+#else
       std::string path = config::vr.linux_capture_socket.empty() ? default_capture_socket_path() : config::vr.linux_capture_socket;
       const auto slash = path.rfind('/');
       if (slash == std::string::npos) {
         return test;
       }
       std::ifstream in(path.substr(0, slash) + "/dual-test.conf");
+#endif
       if (!in) {
         return test;
       }
@@ -848,8 +902,8 @@ namespace platf::linux_vr {
             mode = shared.mode;
             for (int i = 0; i < 2; ++i) {
               spec[i] = shared.eye[i];
-              for (int &fd : shared.eye[i].fds) {
-                fd = -1;
+              for (os_handle_t &fd : shared.eye[i].fds) {
+                fd = kNoOsHandle;
               }
             }
           }
@@ -1106,7 +1160,12 @@ namespace platf::linux_vr {
 
         DualTimes &t = dev.times;
         t.encode_wall_ms = std::chrono::duration<double, std::milli>(enc_end - enc_start).count();
+#if defined(_WIN32)
+        // §VR-WIN-RUNTIME：frame_submit_ns／frame_ready_ns 是 runtime 的時鐘（QPC 換成的 ns），不是 steady_clock
+        const int64_t done_ns = vr_ticks_to_runtime_ns(platf::vr_clock_ticks());
+#else
         const int64_t done_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(enc_end.time_since_epoch()).count();
+#endif
         if (!pattern && dev.frame_submit_ns > 0) {
           t.submit_to_done_ms = static_cast<double>(done_ns - dev.frame_submit_ns) / 1e6;
         }
@@ -1459,7 +1518,14 @@ namespace platf::linux_vr {
         request.full_range = (config.encoderCscMode & 0x1) != 0;
         const int total_kbps = std::max(config.bitrate, 2);
         const int count = NvencCuda::device_count();
+#if defined(_WIN32)
+        // §VR-WIN-RUNTIME：暖機時兩隻眼都先開在 runtime 預設的那張卡（choose_cuda_device），不假設 CUDA 的編號順序；
+        // 擷取連線到了照它的 UUID 就地搬（apply_eye）
+        const int warm = choose_cuda_device();
+        int want[2] = {warm, warm};
+#else
         int want[2] = {0, count >= 2 ? 1 : 0};
+#endif
         {
           std::lock_guard lock(shared_dual().mu);
           for (int i = 0; i < 2; ++i) {
@@ -1555,6 +1621,21 @@ namespace platf::linux_vr {
           std::memcpy(wanted_gpu().uuid, ring.msg.device_uuid, 16);
         }
 
+#if defined(_WIN32)
+        // §VR-WIN-RUNTIME：擷取環所在的卡 CUDA 認不得（UUID 對不到任何 CUDA 裝置）就不匯入：照舊匯入會落在已開的那張卡上，
+        // 兩張 NVIDIA 時那很可能是另一張卡（匯入失敗，或讀到別張卡的記憶體）。送等待畫面，等下一個擷取環
+        if (size_ok && ring.ok && uuid_device < 0) {
+          close_fds(event.fds);
+          std::lock_guard lock(shared_ring().mu);
+          close_fds(shared_ring().fds);
+          shared_ring().pending = false;
+          shared_ring().size_ok = false;
+          shared_ring().slots_live = false;
+          ++shared_ring().generation;
+          BOOST_LOG(warning) << "[VIPLE-VR-WINRT] capture ring is on a GPU that CUDA cannot find (device UUID not matched); not importing, sending the waiting picture";
+          return capture_e::ok;
+        }
+#endif
         const int opened = g_open_device.load();
         if (size_ok && opened >= 0 && uuid_device >= 0 && uuid_device != opened) {
           close_fds(event.fds);
@@ -1568,7 +1649,7 @@ namespace platf::linux_vr {
           if (size_ok) {
             for (int i = 0; i < kSlots; ++i) {
               shared_ring().fds[i] = event.fds[i];
-              event.fds[i] = -1;
+              event.fds[i] = kNoOsHandle;
               shared_ring().sizes[i] = ring.msg.alloc_size[i];
             }
             shared_ring().width = ring.msg.width;
@@ -1628,7 +1709,7 @@ namespace platf::linux_vr {
         video::vr_frame_meta_t meta;
         meta.valid = false;
         meta.frame_id = frame.tick;
-        meta.present_qpc = frame.display_time_ns != 0 ? frame.display_time_ns : platf::vr_clock_ticks();
+        meta.present_qpc = frame.display_time_ns != 0 ? runtime_ns_to_vr_ticks(frame.display_time_ns) : platf::vr_clock_ticks();
         float pos[3] {};
         float rot[4] {0.0f, 0.0f, 0.0f, 1.0f};
         uint32_t sample_id = 0;
@@ -1654,7 +1735,7 @@ namespace platf::linux_vr {
       struct DualConn {
         bool have = false;  ///< 有一個通過檢查的擷取環
         ParsedInit ring;
-        int fds[3] = {-1, -1, -1};  ///< 原始的 fd，留著；每次發布來源時 dup 給編碼端
+        os_handle_t fds[3] = {kNoOsHandle, kNoOsHandle, kNoOsHandle};  ///< 原始的 fd，留著；每次發布來源時 dup 給編碼端
         int cuda_device = -1;
         uint32_t ring_id = 0;  ///< 這個環在 CaptureServer 的流水號（還 slot 時帶著，環換掉之後的 ack 不會送錯對象）
       };
@@ -1776,7 +1857,7 @@ namespace platf::linux_vr {
               c.ring_id = event.ring_id;
               for (int i = 0; i < kSlots; ++i) {
                 c.fds[i] = event.fds[i];
-                event.fds[i] = -1;
+                event.fds[i] = kNoOsHandle;
               }
               const ConnRole role = role_of(ring);
               BOOST_LOG(info) << "[VIPLE-VR-DUAL] capture conn=" << conn
@@ -1929,7 +2010,7 @@ namespace platf::linux_vr {
           }
           const DualConn &c = dual_conn_[src[eye]];
           for (int i = 0; i < kSlots; ++i) {
-            out.fds[i] = ::fcntl(c.fds[i], F_DUPFD_CLOEXEC, 0);
+            out.fds[i] = dup_os_handle(c.fds[i]);
             out.sizes[i] = c.ring.msg.alloc_size[i];
           }
           out.tex_w = c.ring.msg.width;
@@ -1992,7 +2073,7 @@ namespace platf::linux_vr {
         video::vr_frame_meta_t meta;
         meta.valid = false;
         meta.frame_id = first.tick;
-        meta.present_qpc = first.display_time_ns != 0 ? first.display_time_ns : platf::vr_clock_ticks();
+        meta.present_qpc = first.display_time_ns != 0 ? runtime_ns_to_vr_ticks(first.display_time_ns) : platf::vr_clock_ticks();
         float pos[3] {};
         float rot[4] {0.0f, 0.0f, 0.0f, 1.0f};
         uint32_t sample_id = 0;
@@ -2019,7 +2100,12 @@ namespace platf::linux_vr {
       // （vr/vr_dual_tiles.h 的 gaze_follow_t）：視線有效且移動超過死區才跟、眨眼留原位、中斷超過 0.5 秒回正前方；
       // 沒協商眼動就固定正前方。每 10 秒印一行。
       void tile_origin(int org[2][2]) {
+#if defined(_WIN32)
+        // §VR-WIN-RUNTIME：下面的門檻（250 ms、3 秒、gaze_follow_t）都以 ns 計；Windows 的視線到達時刻也是存成 ns（vr_bridge_win.cpp）
+        const int64_t now = vr_ticks_to_runtime_ns(platf::vr_clock_ticks());
+#else
         const int64_t now = platf::vr_clock_ticks();
+#endif
         bool valid = false;
         float tx = 0.0f, ty = 0.0f;
         if (dual_test_.synthetic_gaze) {

@@ -64,6 +64,9 @@ namespace video {
     bool vrClip = false;
     /// §VR-DUAL-EYE（2026-12-05）：左右眼各編一段位元流，接在同一幀裡送（協商結果 negotiated_t::dual_eye）
     bool vrDualEye = false;
+    /// §VR-WIN-RUNTIME（異色瞳 Windows M1）：captureSource=1 時改用 runtime 擷取＋CUDA 編碼的 display（跟 Linux 同一份
+    /// display_linux_vr.cpp），不建 display_vr_t（協商結果 negotiated_t::win_runtime）。Linux 不讀這個欄位
+    bool vrWinRuntime = false;
     /// §FLAT-FRUC-SRV（2026-12-01）：client 要求、server 接受了 server 協力補幀（/launch 的 flatFrucSrv=1）
     int flatFrucSrv = 0;
     /// §LINUX-VDISP（2026-12-07）：true＝client 串流場次的擷取（RTSP 建立的設定），false＝編碼器探測。
