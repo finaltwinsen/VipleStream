@@ -41,7 +41,7 @@ Windows 10／11，顯示卡（NVIDIA、AMD 或 Intel）要有硬體影像編碼�
 
 ### Linux 主機
 
-Ubuntu 26.04 x64，只支援 2D 串流（VR 串流需要 Windows 主機）。
+Ubuntu 26.04 x64。支援平面串流；2.1.1 起主機有 NVIDIA 顯示卡時，也能把 PC VR 串流到 Steam Frame。有兩張同型號的 NVIDIA 顯示卡時，清單上的遊戲會自動啟用[雙顯卡 VR 加速](dual_gpu.zh-TW.md)。
 
 ```bash
 sudo apt install ./VipleStream-Server-X.Y.Z-linux-x64.deb

@@ -41,7 +41,7 @@ Optional extras:
 
 ### Host on Linux
 
-Ubuntu 26.04 x64. 2D streaming only (VR streaming needs a Windows host).
+Ubuntu 26.04 x64. Flat streaming, and from 2.1.1 PC VR to the Steam Frame when the host has an NVIDIA GPU. With two NVIDIA cards of the same model, [Dual-GPU VR acceleration](dual_gpu.md) turns on for the games on its list.
 
 ```bash
 sudo apt install ./VipleStream-Server-X.Y.Z-linux-x64.deb
