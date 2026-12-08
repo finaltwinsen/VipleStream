@@ -18,7 +18,7 @@
 struct WpCtx {
   const char *name = "write-watch";  ///< 統計行（s1b_stats_lines）用的機制名稱
   bool tried = false, ok = false;
-  uint64_t scans = 0, scan_ns = 0, pages = 0, fail = 0;
+  std::atomic<uint64_t> scans {0}, scan_ns {0}, pages {0}, fail {0};  // §LOCK-PRESCAN：送出時在鎖外掃，計數要原子
 };
 static WpCtx g_wp;
 
@@ -44,7 +44,7 @@ bool wp_reg(void *p, size_t n) {
 
 // 列出 [lo,hi) 裡寫過的頁（位移，已夾進範圍），並清掉它們的寫入狀態。失敗回 false（呼叫端整段比對）。
 bool wp_scan(void *base, uint64_t lo, uint64_t hi, std::vector<std::pair<uint64_t, uint64_t>> &out) {
-  static PVOID v[512];  // 持有 g.mu 才會進來
+  thread_local PVOID v[512];  // §LOCK-PRESCAN：送出時在鎖外掃，可能跟 Flush／Unmap 同時進來，每條執行緒一份
   uint64_t t0 = now_ns(), b = (uint64_t) (uintptr_t) base;
   uint64_t start = b + (lo & ~4095ull);
   const uint64_t end = b + ((hi + 4095) & ~4095ull);

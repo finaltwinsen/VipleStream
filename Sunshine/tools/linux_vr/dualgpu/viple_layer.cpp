@@ -1864,11 +1864,78 @@ namespace {
   void split_disable(const char *why, uint32_t reason = (uint32_t) viple_vr_ipc::DegradeReason::Unsupported);
   VKAPI_ATTR VkResult VKAPI_CALL QueueSubmit2(VkQueue queue, uint32_t n, const VkSubmitInfo2 *si, VkFence fence);
   void gen_destroy_b(VkDevice db);
-  void s1b_copy_mem(Mem &m);
-  void copy_one_mem(Mem &m, const char *why) {
+  // §LOCK-PRESCAN（2026-12-09，Windows）：送出時的髒頁掃描（GetWriteWatch）移到鎖外。
+  // 掃描時間跟映射範圍大小成正比（host 實測桌球 240 Hz：每幀 5.5 筆送出、共掃 1.2～1.7 GB、約 3 ms）。以前整段拿著外層鎖，
+  // DXVK 的 CS 執行緒要外層鎖的 hook（BeginCB／EndCB／ResetEvent 等）每幀被擋 4.3 ms，xrEndFrame 要等 CS 執行緒做完，
+  // 幀率卡在約 150、兩張卡都沒滿。
+  // 做法：s1b_submit2 過了 in_submit 之後、開始建這一筆送出的狀態之前，把有髒頁追蹤的映射記憶體釘住、放鎖、掃完、拿回鎖；
+  // copy_all_host 抄的時候用掃好的結果。
+  //   - 釘住的記憶體不會被釋放（FreeMem 等 pin 歸零），影子不會消失。
+  //   - 放鎖期間別的執行緒在鎖裡抄資料（Unmap／Flush／SetEvent／SignalSemaphore）看不到這裡已清掉的頁，
+  //     所以 prescan_busy > 0 時它們改成整段比對；這一筆抄完才把 busy 減回去。
+  //   - 放鎖期間影子或映射範圍變了：那一塊整段比對（不能再掃，剛清掉的頁會漏掉）。
+  //   - 放鎖期間新映射的記憶體不在清單裡，抄的時候照舊在鎖裡掃（它的寫入狀態沒被動過）。
+  // Linux（PAGEMAP_SCAN）先不改，行為跟以前一樣。
+  struct WpPre {
+    Mem *m = nullptr;
+    void *shadow = nullptr;
+    uint64_t lo = 0, hi = 0;
+    bool ok = false;
+    std::vector<std::pair<uint64_t, uint64_t>> rgs;
+  };
+  struct WpPreSet {
+    State *st = nullptr;  // 有釘住東西、加過 busy 才設
+    std::vector<WpPre> v;
+    WpPre *find(const Mem *m) {
+      for (auto &p : v)
+        if (p.m == m) return &p;
+      return nullptr;
+    }
+    // 放掉釘選、把自己加的 busy 減回去（只減自己的）。呼叫端拿不拿著鎖都可以：外層鎖可重入
+    void finish() {
+      if (!st) return;
+      HostLock hl(st->mu);
+      for (auto &p : v) p.m->pin--;
+      v.clear();
+      st->prescan_busy.fetch_sub(1, std::memory_order_release);
+      st = nullptr;
+    }
+    ~WpPreSet() { finish(); }
+  };
+  // 持有外層鎖（深度 1、沒有內層）時呼叫：釘住、放鎖、掃、拿回鎖。條件不符或沒有東西要掃就什麼都不做
+  void s1b_prescan(WpPreSet &ps) {
+#if defined(_WIN32)
+    if (!g.out_local || g.mu.depth != 1 || g.mu.has_inner) return;
+    for (auto &kv : g.mems) {
+      Mem &m = kv.second;
+      if (!m.mapped || !m.wp || !m.shadow || !m.last || !m.ptr_a || !m.ptr_b || !m.map_size) continue;
+      WpPre p;
+      p.m = &m;
+      p.shadow = m.shadow;
+      p.lo = m.map_off;
+      p.hi = std::min<uint64_t>(m.map_off + m.map_size, m.size_a);
+      m.pin++;
+      ps.v.push_back(std::move(p));
+    }
+    if (ps.v.empty()) return;
+    ps.st = t_dev;
+    g.prescan_busy.fetch_add(1, std::memory_order_acq_rel);
+    const uint64_t t0 = now_ns();
+    g.mu.unlock();
+    for (auto &p : ps.v) p.ok = wp_scan(p.shadow, p.lo, p.hi, p.rgs);
+    g.mu.lock_outer();
+    g.prescan_n++;
+    g.prescan_ns += now_ns() - t0;
+#else
+    (void) ps;
+#endif
+  }
+  void s1b_copy_mem(Mem &m, WpPre *pre, bool own);
+  // pre：這一塊鎖外掃好的結果；own：呼叫端就是做鎖外掃描的那一筆送出（busy 是它自己加的，不必退回整段比對）
+  void copy_one_mem(Mem &m, const char *why, WpPre *pre = nullptr, bool own = false) {
     if (!m.mapped || !m.ptr_a || !m.ptr_b || m.map_size == 0) return;
     if (m.shadow && g.out_local) {
-      s1b_copy_mem(m);  // 第 1b 階段：只送 CPU 改過、而且不是 GPU 正在寫的範圍
+      s1b_copy_mem(m, pre, own);  // 第 1b 階段：只送 CPU 改過、而且不是 GPU 正在寫的範圍
       return;
     }
     if (m.shadow) {
@@ -1894,11 +1961,12 @@ namespace {
     }
   }
 
-  void copy_all_host() {
+  // ps：這一筆送出在鎖外掃好的結果（s1b_prescan；沒有就是 nullptr，跟以前一樣在鎖裡掃）
+  void copy_all_host(WpPreSet *ps = nullptr) {
     std::vector<Mem *> v;  // 抄的途中會讓出鎖，別的執行緒可能配置記憶體：先把節點位址列好並釘住
     for (auto &kv : g.mems)
       if (kv.second.mapped) v.push_back(&kv.second), kv.second.pin++;
-    for (Mem *m : v) copy_one_mem(*m, "submit");
+    for (Mem *m : v) copy_one_mem(*m, "submit", ps ? ps->find(m) : nullptr, ps != nullptr);
     for (Mem *m : v) m->pin--;
   }
 

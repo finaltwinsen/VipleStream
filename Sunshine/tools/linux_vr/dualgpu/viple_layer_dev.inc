@@ -154,6 +154,10 @@ struct DevState {
   std::unordered_set<uint64_t> buf_ind;  // 可以當間接繪製參數的 buffer
   std::vector<std::pair<uint32_t, uint32_t>> eye_extra;
   std::atomic<bool> in_submit {false};  // 抄 CPU 資料途中會放掉鎖：送出仍然一筆一筆來
+  // §LOCK-PRESCAN（Windows）：送出正在鎖外掃髒頁的筆數。大於 0 時別的路徑在鎖裡抄資料要整段比對（見 copy_all_host）
+  std::atomic<int> prescan_busy {0};
+  uint64_t prescan_n = 0, prescan_ns = 0, prescan_fb_n = 0, prescan_fb_ns = 0;  // 鎖外掃描次數／時間、因 busy 退回整段比對的次數／時間
+  uint64_t prescan_stat[4] {};  // 上一次統計時的值（MP-STAT 視窗差值）
   HalfSnap snaps[6];
   int snap_rr = 0;
   PresentProbe pprobe;

@@ -530,7 +530,7 @@ void s1b_free_mem(VkDeviceMemory h, Mem &m) {
 
 // ---------------------------------------------------------------- 上傳：只送 CPU 改過的範圍
 
-void s1b_copy_mem(Mem &m) {
+void s1b_copy_mem(Mem &m, WpPre *pre, bool own) {
   if (!m.shadow || !m.last || !m.ptr_a || !m.ptr_b || !m.map_size) return;
   const uint64_t BLK = 4096, lo = m.map_off, hi = std::min<uint64_t>(m.map_off + m.map_size, m.size_a);
   auto *sh = (uint8_t *) m.shadow, *ls = (uint8_t *) m.last, *pa = (uint8_t *) m.ptr_a, *pb = (uint8_t *) m.ptr_b;
@@ -543,7 +543,15 @@ void s1b_copy_mem(Mem &m) {
     wrote += q - p;
   };
   std::vector<std::pair<uint64_t, uint64_t>> rgs;  // 要比對的範圍：有髒頁追蹤就只看寫過的頁
-  if (!m.wp || !wp_scan(m.shadow, lo, hi, rgs)) rgs.assign(1, {lo, hi});
+  uint64_t fb_t0 = 0;  // §LOCK-PRESCAN：因為別的送出正在鎖外掃描而整段比對（計時）
+  if (pre) {
+    // 鎖外掃過（那些頁的寫入狀態已清掉）：影子或映射範圍在放鎖期間變了就整段比對，不能再掃一次
+    if (pre->ok && pre->shadow == m.shadow && pre->lo == lo && pre->hi == hi) rgs.swap(pre->rgs);
+    else rgs.assign(1, {lo, hi});
+  } else if (m.wp && !own && g.prescan_busy.load(std::memory_order_acquire) > 0) {
+    fb_t0 = now_ns();
+    rgs.assign(1, {lo, hi});
+  } else if (!m.wp || !wp_scan(m.shadow, lo, hi, rgs)) rgs.assign(1, {lo, hi});
   uint64_t since = 0;
   for (auto &rg : rgs)
   for (uint64_t b0 = rg.first; b0 < rg.second;) {
@@ -600,6 +608,7 @@ void s1b_copy_mem(Mem &m) {
   g.copy_bytes += wrote;
   g.stat_copy += wrote;
   if (wrote) g.copy_ops++;
+  if (fb_t0) g.prescan_fb_n++, g.prescan_fb_ns += now_ns() - fb_t0;
   if (wrote && !m.coherent) {
     VkMappedMemoryRange r {VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE};
     r.size = VK_WHOLE_SIZE;
@@ -1162,6 +1171,10 @@ VkResult s1b_submit2(std::unique_lock<DevMu> &lk, VkQueue queue, uint32_t n, con
     State *st;
     ~SubmitDone() { st->in_submit.store(false); }
   } submit_done {t_dev};
+  // §LOCK-PRESCAN（Windows）：髒頁先在鎖外掃（見 copy_all_host 前的說明）。這一筆送出的狀態還沒開始建，放鎖不會露出半成品；
+  // 這裡之後到 copy_all_host 之間若又放鎖（例如 s1b_resend 等 fence），新映射的記憶體不在清單裡，抄的時候照舊在鎖裡掃
+  WpPreSet prescan;
+  s1b_prescan(prescan);
   S1bSub sub;
   sub.seq = ++g.s1b_seq;
   sub.q = K(queue);
@@ -1216,7 +1229,8 @@ VkResult s1b_submit2(std::unique_lock<DevMu> &lk, VkQueue queue, uint32_t n, con
     }
   }
   // 先送 CPU 改過的位元組（這一筆的 GPU 可能先讀它、再寫回同一段），再套用這一筆的 GPU 寫入
-  copy_all_host();
+  copy_all_host(prescan.st ? &prescan : nullptr);
+  prescan.finish();  // 抄完才放掉 busy：在這之前別的路徑抄資料一律整段比對
   for (uint32_t s = 0; s < n; s++)
     for (uint32_t i = 0; i < si[s].commandBufferInfoCount; i++) {
       auto wit = g.s1b_cbw.find(K(si[s].pCommandBufferInfos[i].commandBuffer));

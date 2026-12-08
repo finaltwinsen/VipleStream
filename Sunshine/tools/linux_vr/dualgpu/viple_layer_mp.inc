@@ -525,6 +525,15 @@ void mp_stats_tick() {
   for (int i = 0; i < 3; i++) g_mp.s_side[i] = g_mp.n_side[i], g_mp.s_eye[i] = g_mp.n_eye[i];
   mvs_split_stats((double) df);
   vs_stats();
+#if defined(_WIN32)
+  {
+    const uint64_t cur[4] = {g.prescan_n, g.prescan_ns, g.prescan_fb_n, g.prescan_fb_ns};
+    logfmt("PRESCAN-STAT %.1fs scans=%llu scan_ms_per_frame=%.3f fallback_full_compares=%llu fallback_ms=%.2f busy_now=%d", secs,
+      (unsigned long long) (cur[0] - g.prescan_stat[0]), (double) (cur[1] - g.prescan_stat[1]) / 1e6 / d, (unsigned long long) (cur[2] - g.prescan_stat[2]),
+      (double) (cur[3] - g.prescan_stat[3]) / 1e6, g.prescan_busy.load());
+    for (int i = 0; i < 4; i++) g.prescan_stat[i] = cur[i];
+  }
+#endif
   g_mp.stat_ns = now;
   g_mp.stat_frame = f;
 }
