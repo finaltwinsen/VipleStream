@@ -18,7 +18,7 @@ Part of the [VipleStream README](../README.md). Which file goes on which machine
 
 Each row is **one file** from the [latest release](https://github.com/finaltwinsen/VipleStream/releases/latest). The release page also carries portable builds and separate parts (`.zip`, `.AppImage`, `.flatpak`, the Steam Frame install script, the Windows drivers); self-update uses those, and they are there if you prefer to install by hand — see [Installing by hand](#manual-en).
 
-This release also ships the previous shorter names for the Windows portable zips, the Android apk, and the Steam Frame `.run` and install script. Those copies are the same bytes. Installs from v2.0.338 or earlier only look up the shorter names, so they can still update themselves.
+From 2.1.1 on, releases carry only the file names above. An install that is still on v2.0.338 or earlier looks for the older, shorter names and cannot update itself to these releases: install the current release over it once by hand, and automatic updates work again from there.
 
 The protocol (`_nvstream._tcp` mDNS, `/serverinfo`, `/launch`, `/applist`, RTSP, client certificates) is unchanged from upstream. VipleStream-only features are hidden automatically when the other side is plain Sunshine or Moonlight.
 

@@ -18,7 +18,7 @@
 
 每一列都是[最新 release](https://github.com/finaltwinsen/VipleStream/releases/latest) 裡的**一個檔案**。release 頁面上另外還有免安裝版與拆開的元件（`.zip`、`.AppImage`、`.flatpak`、Steam Frame 安裝腳本、Windows 驅動程式）：自動更新會用到它們，想手動安裝也可以用，見[手動安裝](#manual-zh)。
 
-這一版也附上 Windows 免安裝 zip、Android apk、Steam Frame 的 `.run` 與安裝腳本的舊短檔名，內容與正規名相同。v2.0.338 與更早的已安裝程式只會找那些短檔名，所以仍能自動更新。
+2.1.1 起，每次發佈只附上表的檔名。還停在 v2.0.338 或更早的已安裝程式只會找舊的短檔名，沒辦法自動更新到這些版本：請手動安裝一次目前的版本蓋過去，之後就能照常自動更新。
 
 通訊協定（`_nvstream._tcp` mDNS、`/serverinfo`、`/launch`、`/applist`、RTSP、用戶端憑證）與上游相同。對方是原版 Sunshine 或 Moonlight 時，VipleStream 專屬功能會自動隱藏。
 

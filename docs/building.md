@@ -299,6 +299,8 @@ service → 覆蓋 → 確認 SC-HID driver 版號 → 啟 service；預設挑 `
 - Android：先 `VipleStream-Android-X.Y.Z-android-arm.apk`，沒有才 `VipleStream-Android-X.Y.Z.apk`。
 - 頭盔：先正規名 `.run`，沒有才舊名 `.run`。兩個都沒有才下載 flatpak（檔名不變）與安裝腳本；安裝腳本先 `VipleStream-SteamFrame-X.Y.Z-linux-arm64-install.sh`，沒有才 `VipleStream-SteamFrame-Install-X.Y.Z.sh`。
 
+**2026-12-08 決定（使用者）：2.1.1 起不再產生、不再上傳舊名。** 2.0.417 已經兩種名字都發佈過，符合下面第 1 點的條件。程式裡的舊名比對照第 2 點再留一版。上面目錄圖與對照表裡標「給 v2.0.338 與更早」的那五個檔從 2.1.1 起不存在；產生舊名複本的建置腳本（下面「產生處」各項）在建 2.1.1 之前要拿掉複製那一步。
+
 **什麼時候可以拿掉舊名**（從這一版發佈算起，不是從 v2.0.339 的 commit 算起）：
 
 1. **再下一版**（這一版已經是 GitHub latest 之後的第一個 release）可以停止產生、停止上傳舊名，只留正規名。停在 v2.0.338 或更早、又沒裝過這一版的人不會自動跟上（桌面 client 會看到「沒有這個平台的安裝包」，Windows server 會說這個平台沒有套件，Android 自動模式只寫 log，頭盔只寫 log），要手動裝一次。裝過這一版的人已經會先找正規名。不要在這一版還沒發佈之前就只產正規名。
