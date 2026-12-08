@@ -1004,7 +1004,14 @@ namespace vr::orchestrator {
         step("precheck", false, "the game is already running: " + wvr::describe_procs(already), t0);
         return fail(VIPLE_VR_STATE_CODE_VR_APP_RUNNING, "the game was already running before this session (" + wvr::describe_procs(already) + ")");
       }
-      step("precheck", true, std::format("game={} assets={}", platf::win_vr::path_u8(exe_dir), platf::win_vr::path_u8(assets.assets.dir)), t0);
+      // OpenComposite 要在自己 DLL 旁寫 applist.json，protected 的安裝目錄寫不進去（會 abort 卡住遊戲）→ 用使用者目錄裡的副本
+      std::string oc_why;
+      const std::filesystem::path oc_dir = wvr::stage_opencomposite_for_user(assets.assets.opencomposite_dir, &oc_why);
+      if (oc_dir.empty()) {
+        step("precheck", false, "OpenComposite copy for the user: " + oc_why, t0);
+        return fail(VIPLE_VR_STATE_CODE_DEPLOY_REFUSED, "OpenComposite copy for the user: " + oc_why);
+      }
+      step("precheck", true, std::format("game={} assets={} opencomposite={}", platf::win_vr::path_u8(exe_dir), platf::win_vr::path_u8(assets.assets.dir), platf::win_vr::path_u8(oc_dir)), t0);
 
       // 2 GUARD：Steam 開的遊戲拿不到 server 設的環境變數，場次期間改 HKLM／使用者的 vrpath／遊戲資料夾（vr_win_guard.h）
       set_state(state_e::guard);
@@ -1018,7 +1025,7 @@ namespace vr::orchestrator {
       }
       wvr::oddeye_guard_targets_t targets;
       targets.runtime_json = assets.assets.runtime_json;
-      targets.opencomposite_dir = assets.assets.opencomposite_dir;
+      targets.opencomposite_dir = oc_dir;
       targets.dxvk = game->dxvk;
       targets.hide_nvidia_gpu = game->hide_nvidia_gpu;
       targets.game_exe_dir = exe_dir;

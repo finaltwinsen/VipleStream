@@ -4,6 +4,8 @@
  */
 // standard includes
 #include <algorithm>
+#include <cstring>
+#include <fstream>
 #include <system_error>
 
 // platform includes
@@ -73,6 +75,79 @@ namespace platf::win_vr {
 
   bool steamvr_running() {
     return ::vr::platform::vrserver_pid() != 0;
+  }
+
+  namespace {
+    /// 兩個檔案內容完全一樣（呼叫端決定身分）；任一個讀不到回 false
+    bool same_content(const fs::path &a, const fs::path &b) {
+      std::error_code ec1, ec2;
+      const auto sa = fs::file_size(a, ec1);
+      const auto sb = fs::file_size(b, ec2);
+      if (ec1 || ec2 || sa != sb) {
+        return false;
+      }
+      std::ifstream fa(a, std::ios::binary);
+      std::ifstream fb(b, std::ios::binary);
+      if (!fa || !fb) {
+        return false;
+      }
+      std::vector<char> ba(64 * 1024), bb(64 * 1024);
+      while (fa && fb) {
+        fa.read(ba.data(), static_cast<std::streamsize>(ba.size()));
+        fb.read(bb.data(), static_cast<std::streamsize>(bb.size()));
+        if (fa.gcount() != fb.gcount() || std::memcmp(ba.data(), bb.data(), static_cast<size_t>(fa.gcount())) != 0) {
+          return false;
+        }
+      }
+      return fa.eof() && fb.eof();
+    }
+  }  // namespace
+
+  fs::path stage_opencomposite_for_user(const fs::path &src_dir, std::string *why) {
+    auto set_why = [&](const std::string &s) {
+      if (why) {
+        *why = s;
+      }
+    };
+    const auto lad = ::vr::platform::win_user::local_appdata();
+    if (!lad || lad->empty()) {
+      set_why("console user's LOCALAPPDATA not available");
+      return {};
+    }
+    const fs::path dst_dir = *lad / L"VipleStream" / wr::kAssetDir / wr::kOpenCompositeDir;
+    const fs::path src = src_dir / L"bin" / L"vrclient_x64.dll";
+    const fs::path dst = dst_dir / L"bin" / L"vrclient_x64.dll";
+    bool ok = false;
+    std::string err;
+    // 以使用者身分建目錄與複製：寫進去的只會是使用者自己本來就能寫的地方
+    const bool ran = ::vr::platform::win_user::run_as_console_user([&]() {
+      std::error_code ec;
+      fs::create_directories(dst.parent_path(), ec);
+      if (ec) {
+        err = "create " + path_u8(dst.parent_path()) + ": " + ec.message();
+        return;
+      }
+      if (CopyFileW(src.c_str(), dst.c_str(), FALSE)) {
+        ok = true;
+        return;
+      }
+      const DWORD e = GetLastError();
+      // 另一個 OpenComposite 遊戲還載著上次的副本（檔案被鎖住）：內容一樣就沿用
+      if (same_content(src, dst)) {
+        ok = true;
+        return;
+      }
+      err = "copy to " + path_u8(dst) + " failed: error " + std::to_string(e);
+    });
+    if (!ran) {
+      set_why("cannot act as the console user");
+      return {};
+    }
+    if (!ok) {
+      set_why(err);
+      return {};
+    }
+    return dst_dir;
   }
 
   wr::decision_t runtime_decide(wr::decision_inputs_t in) {

@@ -179,9 +179,30 @@ namespace platf::linux_vr {
           error = "NvEncodeAPICreateInstance failed";
           return false;
         }
+#if defined(_WIN32)
+        create_instance = create;
+#endif
         ready = true;
         return true;
       }
+
+#if defined(_WIN32)
+      NVENCSTATUS(NVENCAPI *create_instance)(NV_ENCODE_API_FUNCTION_LIST *) = nullptr;
+
+      /// §VR-WIN-RUNTIME：Windows 的 nvEncodeAPI64.dll 以「最後一次 NvEncodeAPICreateInstance 的函式表版本」為準，跟 session 的
+      /// apiVersion 不一致時 NvEncOpenEncodeSessionEx 回 NV_ENC_ERR_INVALID_VERSION（15）。server 自己的 D3D11 NVENC
+      /// （nvenc_d3d11::init_library，每個編碼器、每次探測都會呼叫）用 SDK 12 的版本建表 → 第一場之後我們快取的 13.0 表就失效
+      /// （2026-12-08 host 實測：service 重啟後第一場成功、之後每場都 status 15）。開 session 前用 13.0 再宣告一次；
+      /// 結果寫進暫存表，不動 fn（別的執行緒可能正在用）
+      void reassert_version() {
+        if (create_instance == nullptr) {
+          return;
+        }
+        NV_ENCODE_API_FUNCTION_LIST again {};
+        again.version = NV_ENCODE_API_FUNCTION_LIST_VER;
+        create_instance(&again);
+      }
+#endif
     };
 
     CudaApi &cuda_api() {
@@ -807,6 +828,7 @@ namespace platf::linux_vr {
       return fail("cuMemAllocPitch failed");
     }
 
+    NVENCSTATUS open_status = NV_ENC_SUCCESS;
     auto open_session = [&]() {
       if (impl_->encoder != nullptr) {
         nv.fn.nvEncDestroyEncoder(impl_->encoder);
@@ -817,11 +839,23 @@ namespace platf::linux_vr {
       session.deviceType = NV_ENC_DEVICE_TYPE_CUDA;
       session.device = impl_->ctx;
       session.apiVersion = NVENCAPI_VERSION;
-      return nv.fn.nvEncOpenEncodeSessionEx(&session, &impl_->encoder) == NV_ENC_SUCCESS;
+#if defined(_WIN32)
+      nv.reassert_version();
+#endif
+      open_status = nv.fn.nvEncOpenEncodeSessionEx(&session, &impl_->encoder);
+      return open_status == NV_ENC_SUCCESS;
+    };
+    // §VR-WIN-RUNTIME：Windows 失敗時把 NVENCSTATUS 帶進錯誤（Linux 的訊息照舊）
+    auto open_failed = [&](const char *text) {
+#if defined(_WIN32)
+      return std::string(text) + " (status " + std::to_string(static_cast<int>(open_status)) + ")";
+#else
+      return std::string(text);
+#endif
     };
     if (!open_session()) {
       impl_->encoder = nullptr;
-      return fail("nvEncOpenEncodeSessionEx failed");
+      return fail(open_failed("nvEncOpenEncodeSessionEx failed"));
     }
 
     auto cap_value = [&](NV_ENC_CAPS cap) {
@@ -873,7 +907,7 @@ namespace platf::linux_vr {
                            << " refs=" << attempts[attempt].max_num_ref_frames;
         if (!open_session()) {
           impl_->encoder = nullptr;
-          return fail("nvEncOpenEncodeSessionEx failed on retry");
+          return fail(open_failed("nvEncOpenEncodeSessionEx failed on retry"));
         }
       }
       NV_ENC_PRESET_CONFIG preset {};

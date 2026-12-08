@@ -38,6 +38,13 @@ namespace platf::win_vr {
   /// SteamVR（vrserver.exe）在主控台工作階段跑著
   bool steamvr_running();
 
+  /// OpenComposite 每次啟動都要在自己 DLL 旁寫 applist.json（BaseClientCore::CheckAppEnabled，寫不進去就 abort、彈對話框卡住遊戲），
+  /// 安裝目錄是 protected（使用者不可寫）→ 以主控台使用者身分把 src_dir\bin\vrclient_x64.dll 複製到
+  /// %LOCALAPPDATA%\VipleStream\vr\opencomposite\bin\，openvrpaths.vrpath 指到這份。vrpath 本來就是使用者自己可寫的檔、
+  /// OC 只載入那個使用者自己的遊戲，放使用者目錄不會多出提權面（HKLM 的 runtime json／dll 仍在 protected 目錄）。
+  /// 副本被另一個還在跑的遊戲鎖住時，內容跟來源一樣就沿用。回傳副本的根目錄（給 vrpath）；失敗回空路徑、*why 放原因
+  std::filesystem::path stage_opencomposite_for_user(const std::filesystem::path &src_dir, std::string *why);
+
   /// Steam 收藏庫裡這款遊戲的安裝目錄（steam_scanner；會讀 Steam 的檔案，只在編排執行緒呼叫）。找不到回空路徑
   std::filesystem::path steam_install_dir(uint32_t steam_appid);
 
