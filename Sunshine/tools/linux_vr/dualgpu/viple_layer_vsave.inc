@@ -7,6 +7,8 @@
 //    不屬於任何一眼、所有 attachment 都不是眼睛尺寸、而且都是「B 上還沒配置、B 還沒讀過結果」的繪圖層，只送第一張卡；
 //    這些 render target 在 B 上不配置。桌面視窗的旁觀鏡頭（遊戲畫給螢幕看的那一份）就是這一類：B 永遠用不到。
 //    不用「桌面視窗的尺寸」認：遊戲的視窗 swapchain 要到開始 present 才建（桌球是第 79 幀），那之前旁觀鏡頭早就畫過了。
+//    眼睛尺寸在遊戲重開 XR session 的空檔（舊 swapchain 已拿掉、新的還沒建）沿用最近一次的值（見 vs_eye_ext），
+//    否則那幾幀旁觀鏡頭會被 B 照畫、整條旁觀鏡頭從此改回兩張卡都畫。
 //    安全網（需求驅動）：之後 B 上有東西要讀這些影像（descriptor 取樣、當 attachment 載入、copy 的來源而目的在 B 上有用），
 //    就在 B 配置、記 log、這張影像的繪圖層之後改回兩張卡都畫（陰影這類兩眼都要的會走這條，B 只在那一次讀到空內容）。
 //    代價：只畫一次、之後一直被 B 讀的內容（例如啟動時烘一次的查找表）B 永遠拿不到，所以 log 會記每一次改回。
@@ -99,19 +101,33 @@ VkImageAspectFlags vs_aspect(VkFormat f) {
   }
 }
 
-// 眼睛尺寸＝XR swapchain 的尺寸（runtime 寫在 eye_state 的影像清單）
+// 眼睛尺寸＝XR swapchain 的尺寸（runtime 寫在 eye_state 的影像清單）。
+// 找不到時用最近一次找到的尺寸：遊戲重開 XR session（桌球在載入完第 98 幀左右 xrDestroySession 再 xrCreateSession）時，
+// runtime 先把舊 swapchain 的影像從清單拿掉（eye_remove_images），新的 swapchain 要過幾幀才建。這段空檔以前回「不知道」，
+// 旁觀鏡頭的繪圖層就落到「B 照畫」，B begin 時把旁觀鏡頭的 attachment 全部配置並改回兩張卡都畫，之後整條旁觀鏡頭
+// （含後處理）一直兩張卡都畫（2026-12-09 host 實測：兩張卡都畫的 draw 每幀 36→125 筆，B 每幀多 1.7 ms）。眼睛尺寸在同一個行程裡不會因為重開 session 而變；
+// 真的變了的話，新的 swapchain 一建好這裡就換成新尺寸，空檔裡被當成旁觀鏡頭的眼睛 RT 之後由需求驅動的安全網改回。
+std::atomic<uint64_t> g_vs_eye_last {0};  // 最近一次找到的眼睛尺寸（w<<32|h，0＝從沒找到過）
+std::atomic<uint32_t> g_vs_eye_stale {0};  // 用到舊尺寸的次數（log 用）
 bool vs_eye_ext(uint32_t *w, uint32_t *h) {
   map_eye();
-  if (!g.eye || !(g.eye->flags & kVipleEyeFlagImages) || g.eye->pid != (uint32_t) getpid()) return false;
-  const uint32_t n = std::min(g.eye->sc_count, kVipleEyeMaxImages);
-  for (uint32_t i = 0; i < n; i++) {
-    auto it = g.images.find(g.eye->sc_image[i]);
-    if (it != g.images.end() && it->second.w) {
-      *w = it->second.w, *h = it->second.h;
-      return true;
+  if (g.eye && (g.eye->flags & kVipleEyeFlagImages) && g.eye->pid == (uint32_t) getpid()) {
+    const uint32_t n = std::min(g.eye->sc_count, kVipleEyeMaxImages);
+    for (uint32_t i = 0; i < n; i++) {
+      auto it = g.images.find(g.eye->sc_image[i]);
+      if (it != g.images.end() && it->second.w) {
+        *w = it->second.w, *h = it->second.h;
+        g_vs_eye_last.store(((uint64_t) *w << 32) | *h, std::memory_order_relaxed);
+        return true;
+      }
     }
   }
-  return false;
+  const uint64_t last = g_vs_eye_last.load(std::memory_order_relaxed);
+  if (!last) return false;
+  *w = (uint32_t) (last >> 32), *h = (uint32_t) last;
+  if (g_vs_eye_stale.fetch_add(1, std::memory_order_relaxed) == 0)
+    logfmt("[VIPLE-VRAM] eye_state 暫時沒有 XR swapchain 的影像（重開 XR session？），眼睛尺寸先用最近一次的 %ux%u（第 %llu 幀）", *w, *h, (unsigned long long) g_mp.frame.load());
+  return true;
 }
 bool vs_eye_sized(const Img &im) {
   uint32_t w = 0, h = 0;
@@ -544,14 +560,28 @@ bool vs_rp(Cb *c, const VkRenderingInfo *info) {
   uint32_t ew = 0, eh = 0;
   const bool eye_known = vs_eye_ext(&ew, &eh);
   // 候選：所有 attachment 都是 B 上還沒配置的單層影像、不屬於任何一眼、不是 XR swapchain、B 沒讀過它的結果
-  bool all_pend = true, cand = true, eyeish = false;
+  bool all_pend = true, cand = true, eyeish = false, had_spec = false;
   for (int i = 0; i < n; i++) {
     const Img &im = *at[i].im;
     if (im.vs != 1 && !vs_b_dead(im)) all_pend = false;
     if (im.layers != 1 || im.mvs_eye || im.mp_tag || im.vs_need || mp_is_sc(at[i].key)) cand = false;
     if (eye_known && im.w == ew && im.h == eh) eyeish = true;
+    if (im.vs == 1 && im.vs_spec && !im.vs_need) had_spec = true;
   }
+  // 這一層有旁觀鏡頭的影像、卻要讓 B begin（B begin 會把它們配置並改回兩張卡都畫）：記下原因，查「旁觀鏡頭被拉回 B」用
+  auto spec_lost = [&](const char *why) {
+    static std::atomic<uint32_t> nl {0};
+    if (!had_spec || nl.fetch_add(1, std::memory_order_relaxed) >= 12) return;
+    char b[700];
+    int o = snprintf(b, sizeof b, "[VIPLE-VRAM] 有旁觀鏡頭影像的繪圖層 %ux%u 要讓 B 畫（%s）：第 %llu 幀 眼睛尺寸=%s%ux%u", info->renderArea.extent.width, info->renderArea.extent.height, why,
+      (unsigned long long) g_mp.frame.load(), eye_known ? "" : "（不知道）", ew, eh);
+    for (int i = 0; i < n && o < (int) sizeof b - 90; i++)
+      o += snprintf(b + o, sizeof b - o, " [%ux%u s%u vs=%u spec=%d need=%d tag=%u eye=%u sc=%d dead=%d]", at[i].im->w, at[i].im->h, (unsigned) at[i].im->samples, (unsigned) at[i].im->vs,
+        at[i].im->vs_spec ? 1 : 0, at[i].im->vs_need ? 1 : 0, (unsigned) at[i].im->mp_tag, (unsigned) at[i].im->mvs_eye, mp_is_sc(at[i].key) ? 1 : 0, vs_b_dead(*at[i].im) ? 1 : 0);
+    logf(b);
+  };
   if (!all_pend || !cand) {
+    spec_lost(!all_pend ? "有 attachment 已經在 B 配置" : "有 attachment 不是候選");
     if (all_pend && g_vs.dbg_logs++ < 12) {
       char b[600];
       int o = snprintf(b, sizeof b, "[VIPLE-VRAM] 繪圖層 %ux%u B 照畫：第 %llu 幀 眼睛尺寸=%s%ux%u", info->renderArea.extent.width, info->renderArea.extent.height, (unsigned long long) g_mp.frame.load(),
@@ -579,6 +609,7 @@ bool vs_rp(Cb *c, const VkRenderingInfo *info) {
     if (g_vs.warm_rp++ < 6) logfmt("[VIPLE-VRAM] 第一幀：繪圖層 %ux%u 只在第一張卡畫（還不知道眼別%s）", info->renderArea.extent.width, info->renderArea.extent.height, eye_known ? "" : "、也還不知道眼睛尺寸");
     return true;
   }
+  spec_lost(!eye_known ? "不知道眼睛尺寸" : eyeish ? "有眼睛尺寸的 attachment" : "旁觀鏡頭這一項關著");
   return false;
 }
 
