@@ -97,14 +97,7 @@ Clients update themselves by default: on Windows and Linux (the `.deb` and the A
 <a id="antivirus-en"></a>
 ### If antivirus removes VipleStream on Windows
 
-The Windows builds are not code-signed yet, and Microsoft Defender has a few times flagged `VipleStream.exe` as malware some time after a self-update. These were machine-learning verdicts (the name ends in `!ml`, for example `Trojan:Win32/Bearfoos.A!ml`) on one file of one version, and they have been false positives. The usual sign is that VipleStream no longer starts, or its shortcut points to a file that is gone. If that happens:
-
-1. **Install the latest release again.** Download `VipleStream-Client-X.Y.Z-windows-x64-setup.exe` from the [latest release](https://github.com/finaltwinsen/VipleStream/releases/latest) and run it over the old install. A verdict applies to one version; a newer build is normally not affected. Paired PCs and settings are kept: they live in your Windows user profile, not in the install folder.
-2. **Check that the file is ours** before you allow anything. The release page shows a `sha256` for every file; compare it with `Get-FileHash .\VipleStream-Client-X.Y.Z-windows-x64-setup.exe` in PowerShell. Only use files from this repository's release page.
-3. **If the newest release is the one being removed**, open **Windows Security → Virus & threat protection → Protection history**, select the entry, and choose **Actions → Restore** (or **Allow on device** if the file was blocked but not removed). Do this only after step 2 matched. Do not turn antivirus off.
-4. **Tell us.** Open an [issue](https://github.com/finaltwinsen/VipleStream/issues) with the detection name, the file name, the VipleStream version and the SHA-256. You can also report the file to Microsoft as incorrectly detected at <https://www.microsoft.com/wdsi/filesubmission>; each report helps the verdict get cleared for everyone.
-
-Other antivirus products can do the same to new, unsigned programs; the same steps apply, using that product's quarantine and false-positive report.
+The Windows builds are not code-signed yet, and Microsoft Defender has a few times flagged `VipleStream.exe` by mistake some time after a self-update. Install the latest release again and compare the file's SHA-256 with the release page; the full steps are in [`docs/install.md`](docs/install.md#antivirus-en).
 
 ### Steam Frame headset
 
@@ -123,43 +116,7 @@ Do not install the `.flatpak` with `flatpak install` alone. That only gives you 
 <a id="manual-en"></a>
 ### Installing by hand
 
-You only need this if you cannot or do not want to use the installers.
-
-<details>
-<summary>Windows host from the zip</summary>
-
-1. Extract `VipleStream-Server-X.Y.Z-windows-x64.zip` to `C:\Program Files\VipleStream-Server\`.
-2. In an **Administrator** PowerShell, register the service and allow it through the firewall:
-   ```powershell
-   cd "C:\Program Files\VipleStream-Server"
-   New-Item -ItemType Directory tools -Force | Out-Null
-   Copy-Item viplestream-svc.exe tools\      # the service wrapper lives one folder below
-   New-Service -Name VipleStreamServer -DisplayName "VipleStream Server" -StartupType Automatic `
-     -BinaryPathName '"C:\Program Files\VipleStream-Server\tools\viplestream-svc.exe"'
-   New-NetFirewallRule -DisplayName "VipleStream Server" -Direction Inbound -Action Allow `
-     -Program "C:\Program Files\VipleStream-Server\viplestream-server.exe"
-   Start-Service VipleStreamServer
-   ```
-3. Open `https://localhost:47990` and create the Web UI login. Settings are stored in `config\sunshine.conf`.
-4. The Xbox controller mode needs [ViGEmBus](https://github.com/nefarius/ViGEmBus/releases) on the host (the installer adds it for you; the zip does not).
-5. You do not need to install the Steam Controller passthrough driver by hand. The server installs it the first time it sees a Steam Controller. To install it beforehand, run `.\Install-VipleSCHid.ps1` from that folder in an Administrator PowerShell.
-
-</details>
-
-<details>
-<summary>Portable clients</summary>
-
-- Windows: extract `VipleStream-Client-X.Y.Z-windows-x64.zip` anywhere and run `VipleStream.exe` (no admin rights).
-- Linux x64: `chmod +x VipleStream-Client-X.Y.Z-linux-x64.AppImage` and run it.
-
-</details>
-
-<details>
-<summary>Steam Frame from the two separate files</summary>
-
-Put `VipleStream-Client-X.Y.Z-linux-arm64.flatpak` and `VipleStream-SteamFrame-X.Y.Z-linux-arm64-install.sh` in the same folder on the headset and run `bash VipleStream-SteamFrame-X.Y.Z-linux-arm64-install.sh` as your normal user. This is what the `.run` file does for you. The same script is also attached as `VipleStream-SteamFrame-Install-X.Y.Z.sh`.
-
-</details>
+Only if you cannot or do not want to use the installers: a Windows host from the zip, portable clients, and the Steam Frame from its two separate files are in [`docs/install.md`](docs/install.md#manual-en).
 
 ## Using it
 
@@ -183,64 +140,15 @@ Pick the host, then an app (**Desktop** streams the whole screen). Resolution, f
 
 VipleStream opens in its own VR interface (laser pointer: trigger = click, grip = right click, B = back). There is no mode to pick: choose a host and you get one list with its games, **Desktop**, **SteamVR Home** and a **Video** tile. What you pick decides how it opens.
 
-| You pick | What happens |
-|---|---|
-| A VR-only game, or **SteamVR Home** | Goes straight into VR: the host starts SteamVR and the game. Before starting, the client measures the round trip and waits if the connection is too slow for VR. If the host cannot stream VR right now, you are told why and the game is not started. |
-| A game that works both flat and in VR | Asks once, **Play in VR** or **Play on virtual screen**, and remembers the answer for that game. |
-| Any other game, or **Desktop** | Opens on a large virtual screen. |
-| **Video** | Flat, 3D side-by-side / top-bottom, 180° and 360° videos from the headset, a URL, folders shared by a paired PC (turn off with `media_share = disabled`), or YouTube through the built-in browser's **Play in VR**. Built-in file manager: new folder, copy, move and delete on the headset and, when the PC allows it (`media_write = enabled`), in the shared folders (drives shared with `media_dirs = *` stay read-only). |
-
-**Video controls:** A play/pause · B exit · trigger control bar · grip recentre · stick left/right ±10 s · stick up/down nearer/farther.
-
-**Xbox controller mode (2.0.68+):** some VR games (for example Assetto Corsa, Assetto Corsa Competizione, GRIP) only read a gamepad or wheel, so VR controllers do nothing in them. When the running game's Steam store page does not list *Tracked Controller Support*, the host plugs in a virtual Xbox 360 controller and drives it from both Frame controllers (right A/B/X/Y, left d-pad, bumpers → LB/RB, triggers → LT/RT, sticks → LS/RS, right menu → Start, left view → Back). Hold **both menu buttons for 2 seconds** to switch by hand; the choice is remembered per game. Needs ViGEmBus on the host; turn it off with `vr_padmode = disabled`.
-
-**VR shortcuts:** a Steam game that is not in Steam's VR list can still be started as VR. On the host, set `vr_shortcuts` (web UI, VR tab, or `sunshine.conf`). Entries are separated by semicolons: `<app id>[,auto|vr|xbox] [arguments]`, for example `593600,vr -pixarkvr`. `auto` uses the controller check above; `vr` always uses VR controllers; `xbox` always uses the virtual pad. Arguments are passed only for the VR launch (`steam.exe -applaunch`). The game's normal 2D launch is unchanged.
-
-**Steering wheel (2.0.75+):** in Xbox controller mode you can steer by turning the two controllers like a wheel; the angle replaces the left stick's left/right. Turn it on in the settings, or press and hold both thumbsticks for 1.5 seconds during a stream, and pick the steering range (180° to 900°).
-
-**Virtual keyboard and flat-screen streams (2.0.175+):** in a VR stream, hold **menu + grip on one hand for 1 second** to open a keyboard in front of you; point and pull the trigger to type on the host, and drag the white bar under it to move it. While it is open, controller buttons are not sent to the game. In a flat-screen stream on the headset the same two gestures as in VR work: both menu buttons for 2 seconds turns the controllers into an Xbox controller instead of a laser mouse, both thumbsticks for 1.5 seconds switches the steering wheel. Some racing games need their own input setting changed first (Assetto Corsa Competizione: Options → Controls → Driving control → gamepad). The **?** button in the toolbar lists every shortcut.
-
-**VR settings (2.0.122):**
-- **Sharper where you look (foveated streaming)** — Off / Small / Medium / Large. Each eye is sent as a reduced picture of the whole view plus a full-detail picture that follows your gaze (it stays straight ahead without eye tracking). Small is the default and draws the least headset power; a larger size keeps more detail away from where you look, at the cost of bandwidth, power and a little delay. Needs a 2.0.122 host.
-- **Frame rate** — Automatic (half rate while the network is unstable, back to full by itself), Full, Half, or Half with synthesized in-between frames.
-- **Test network** — streams a fixed clip from the host at rising resolutions, three ladders at 144 Hz (home Wi-Fi plus the adapter, adapter only, then home Wi-Fi plus the adapter again), and remembers whether to keep home Wi-Fi or use the adapter only. The host needs a test clip (`vr_netbench_clip`); none is shipped.
-- **Send the headset microphone to the PC** — your voice arrives on the host's *Steam Streaming Microphone* device; select it in the game or voice chat app.
-- **Recentre** — a SteamVR recentre (hold the Steam button) also re-places the VipleStream panels; in the VipleStream interface, hold the menu button for 1 second.
-
-**Low battery (2.0.70+):** while streaming, a small battery icon appears at the top right of your view at 15 % or less (not charging), with one beep. Note that under a heavy streaming load the Frame can power off well above 15 % (see [SteamOS#3040](https://github.com/ValveSoftware/SteamOS/issues/3040)); keep a power bank at hand for long sessions.
+What each kind of tile does, video controls, Xbox controller mode, VR shortcuts, the steering wheel, the virtual keyboard, VR settings and the low-battery warning are in the [Steam Frame user guide](docs/steam_frame_usage.md).
 
 To leave a desktop or VR stream, hold **A+X+trigger+grip**; you return to the VipleStream interface. If SteamVR opens the Steam menu over a new session, press the Steam button to close it.
 
-More: [`docs/setup_guide.md`](docs/setup_guide.md) (configuration and troubleshooting) · [`docs/steam_frame_client.md`](docs/steam_frame_client.md) (headset client) · [`docs/steamvr_driver.md`](docs/steamvr_driver.md) (VR on the host).
+More: [`docs/setup_guide.md`](docs/setup_guide.md) (configuration and troubleshooting) · [`docs/steam_frame_client.md`](docs/steam_frame_client.md) (headset client) · [`docs/steamvr_driver.md`](docs/steamvr_driver.md) (VR on the host) · [`docs/steam_frame_usage.md`](docs/steam_frame_usage.md) (using the headset) · [`docs/install.md`](docs/install.md) (install details).
 
 ### One GPU per eye on a Linux host (ODD-EYE DRIVE, 2.0.490+)
 
-A Linux host with two NVIDIA cards of the same model can render and encode each eye on its own card. It turns on by itself for a VR game on the list below; any other game runs on one card as before. When a session starts in this mode the headset shows the ODD-EYE DRIVE intro instead of a black screen. If the second card fails during a session, the host falls back to one card and remembers it for that game.
-
-Host settings (`sunshine.conf`): `vr_dual_gpu = auto` (default) or `disabled`; `vr_dual_gpu_try_unlisted = enabled` also tries games that are not on the list, with the cautious settings.
-
-| Game | Steam app | Checked how |
-|---|---|---|
-| Eleven Table Tennis | 488310 | Played on the headset |
-| The Thrill of the Fight | 494150 | Emulated headset, both eyes compared pixel by pixel |
-| PowerBeatsVR | 810500 | Smoke test |
-| Toy Trains | 2494440 | Smoke test |
-| Tiny Flock | 3133010 | Smoke test |
-| Sword Trip | 2899670 | Smoke test |
-
-A smoke test means five minutes on an emulated headset with both cards producing frames, no dropped frames and no GPU errors; the picture was only checked by eye. These games use cautious settings in which both cards still draw most of the scene, so the gain comes from capturing and encoding each eye on its own card.
-
-**Measured frame rates (2026-12-08).** 2160×2160 per eye at 144 Hz, HEVC, on a real Steam Frame left unworn with a scripted head turning left and right. Each run is measured for 90 seconds, starting 100 seconds after launch. *Rendered* is what the game delivers to the VR runtime; *sent* is what the host encodes and sends to the headset.
-
-| Game | One card: rendered / sent | One card per eye: rendered / sent | Reaches 144 |
-|---|---|---|---|
-| Eleven Table Tennis | 99.5 / 66.4 fps | 135.1 / 127.4 fps | No, 135 on average |
-| The Thrill of the Fight | 144.0 / 107.6 fps | 144.0 / 144.0 fps | Yes |
-| PowerBeatsVR | 142.2 / 81.8 fps | 144.0 / 144.0 fps | Yes |
-
-With one card the same card also encodes both eyes, and the stream did not keep up with the game even where the game itself reached 144.
-
-Test host, for reference: Intel Xeon E3-1230 v3 (4 cores / 8 threads, 2013), 32 GB RAM, two GeForce GTX 1660 Ti 6 GB, CachyOS (Linux 7.3), games through Proton, server 2.0.492, headset client 2.0.493 on the local network.
+A Linux host with two NVIDIA cards of the same model can render and encode each eye on its own card. It turns on by itself for the VR games on its list; the list, the host settings and measured frame rates are in [`docs/dual_gpu.md`](docs/dual_gpu.md).
 
 ## Playing from outside
 
@@ -307,16 +215,8 @@ Test host, for reference: Intel Xeon E3-1230 v3 (4 cores / 8 threads, 2013), 32 
 | **2.0.318** | Game motion vectors for VR frame synthesis (the headset can use the game's own motion vectors for its in-between frames and keeps HUDs from smearing; needs the UEVR plugin built from `Sunshine/tools/uevr_mv_plugin`, not included in the release yet); flat-screen static pictures now reach the requested frame rate (64 → 144 fps); precise timers for delayed input work; a full security and robustness review (web UI first-time setup, login lockout, PIN with two pending pairings, launch only via relay token, relay PSK required to launch, encoder teardown and capture-error recovery, idle power use); **desktop client self-update was broken in 2.0.285 — update it by hand once**; anonymous logs mask user and device names more thoroughly. |
 | **2.0.285** | VITURE Beast glasses on Android: SteamVR games in 3D side by side with head tracking from the glasses (no VRto3D needed), adaptive gyro drift and noise handling remembered per pair of glasses, head-pose prediction plus rotational timewarp on the phone, an on-screen trigger button; Meta Quest client groundwork; optional anonymous log upload (the host, Android and desktop clients ask once at first start); installers for the Windows server (registers the service, firewall rules and ViGEmBus), the Windows client and a Linux client .deb, and a single-file Steam Frame installer; automatic updates checked end to end; streaming after Remote Desktop was closed (the disconnected session is moved back to the console and locked); Intel QSV bitrate changes fixed; Steam Streaming Speakers installed automatically again. |
 | **2.0.270** | A stream control menu on the host replaces the Windows power menu during flat-screen streams (disconnect, quit app, lock, sleep, shut down, restart), also for clicks coming from a Steam Controller; flat-screen streams re-request lost packets instead of freezing, send a key frame 250 ms after a loss and lower the bitrate from the host's own send statistics; flat-screen multi-link on the local network; VR at home raises the bitrate while the picture can still improve (100–150 Mbps in our test) and the headset sharpens the picture; the headset hotspot is opened when the app starts, reports its state both ways and backs off from hosts that cannot join; file management in video mode; headset keyboard with Caps lock, a number pad and a 中/英 key that switches the host's input method by state; Windows server download 39 → 22 MiB; three review rounds of fixes. |
-| **2.0.206** | VR from outside over a VPN: lost packets re-requested on remote paths, packets spread out on lines with short gaps, half rate getting its full bitrate, the idle headset hotspot paused; controllers predicted to the displayed frame (bat path error 1.39 → 0.34 mm median over the VPN) with a trigger-held hand left steady; sharp centre and periphery moving together; at home the local address is preferred from the start, the headset hotspot switches on and off by itself and the host joins it in about 6 s instead of 20–30; a start-up crash on the headset fixed. |
-| **2.0.175** | Virtual keyboard inside VR streams (draggable); Xbox controller and steering wheel modes for flat-screen streams on the Steam Frame; the slight picture shift every second or two in VR is gone; fewer bits spent on the periphery (32 Mbps per link in our table tennis test, headset decode 3.2 → 2.0 ms); shortcut list in the toolbar; a full code review worked through, with unpaired `/serverinfo` reduced to pairing fields, Steam account switching limited to the session owner, video sharing limited to one folder by default and updates verified by sha256; QUIC stalls on large frames fixed. |
-| **2.0.122** | Steam Frame foveation rebuilt as two pictures per eye (a reduced full view plus a full-detail picture that follows the gaze) with an Off / Small / Medium / Large setting, taking headset power from about 13 W to under 10 W in our test; automatic half rate when the network is unstable; "Test network" in the headset settings; background Wi-Fi scans blocked while streaming; steering-wheel emulation; headset microphone; automatic updates on every platform; 2D bitrate fixes for congestion and a relative mouse that survives packet loss. |
-| **2.0.63** | Automatic bitrate that adapts to the network (delay trend, loss type, QP-based cap); Tailscale relay-to-direct recovery during a stream; headset buffer fixed and switching between 1 and 2 frames automatically; a large batch of review fixes; Android minimum is now Android 9; Linux .deb depends on Ayatana AppIndicator. |
-| **2.0.31** | Eye-tracked foveated encoding on the Steam Frame; faster pacing lock at session start; worn-tested VR settings become the defaults; links added mid-stream join multi-link; redundant haptics. |
-| **2.0.25** | Fast VR bitrate drop and recovery on weak signal; Frame controllers exposed as Frame controllers; real play area and seated height; coexistence with Steam's built-in streaming. |
-| **2.0.22** | Ending an app closes the Steam game; multi-path stability fixes; Android translations completed. |
-| **2.0.9 – 2.0.11** | Full VR interface on the headset; VR-controller exit combo; reach the host from outside via its Tailscale address; video thumbnails; 30 languages. |
-| **2.0.0 – 2.0.2** | Steam Frame client (VR, desktop and video mode) with the host's own SteamVR driver; headset installer script. |
-| **1.x** | NAT traversal, MP-QUIC multi-path, FRUC, Steam library import and account switching, Steam Controller passthrough, Linux and Android ports. |
+
+Older versions: [`docs/version_history.md`](docs/version_history.md).
 
 Full notes: [Releases](https://github.com/finaltwinsen/VipleStream/releases) and `git log`.
 
@@ -433,14 +333,7 @@ sudo apt install ./VipleStream-Server-X.Y.Z-linux-x64.deb
 <a id="antivirus-zh"></a>
 ### Windows 上被防毒軟體移走時
 
-Windows 版目前還沒有程式碼簽章。Microsoft Defender 有幾次在自動更新之後一段時間，把 `VipleStream.exe` 判成惡意程式。這些都是機器學習的判定（名稱結尾是 `!ml`，例如 `Trojan:Win32/Bearfoos.A!ml`），只針對某一版的某一個檔，而且都是誤判。常見的狀況是 VipleStream 突然開不起來，或捷徑指到的檔案不見了。遇到時：
-
-1. **重新安裝最新版。** 從[最新 release](https://github.com/finaltwinsen/VipleStream/releases/latest) 下載 `VipleStream-Client-X.Y.Z-windows-x64-setup.exe`，直接裝在原本的位置上。判定只針對某一版，新版通常不受影響。已配對的電腦與設定存在 Windows 使用者設定檔裡，不在安裝資料夾，會保留。
-2. **先確認檔案是我們發佈的**，再決定要不要放行。release 頁面上每個檔案都有 `sha256`；在 PowerShell 用 `Get-FileHash .\VipleStream-Client-X.Y.Z-windows-x64-setup.exe` 比對。只使用這個 repo 的 release 頁面提供的檔案。
-3. **被移走的就是最新版時**，開啟「**Windows 安全性 → 病毒與威脅防護 → 保護歷程記錄**」，點那一筆，選「**動作 → 還原**」（檔案只是被擋下、沒有被移走時選「**允許在裝置上**」）。第 2 步比對相符才這樣做。不要關閉防毒軟體。
-4. **告訴我們。** 開一個 [issue](https://github.com/finaltwinsen/VipleStream/issues)，附上偵測名稱、檔名、VipleStream 版號與 SHA-256。也可以到 <https://www.microsoft.com/wdsi/filesubmission> 向 Microsoft 回報誤判；每一筆回報都有助於讓所有人的判定解除。
-
-其他防毒軟體也可能這樣對待新的、沒有簽章的程式；處理方式相同，改用該軟體的隔離區與誤判回報。
+Windows 版目前還沒有程式碼簽章，Microsoft Defender 有幾次在自動更新之後一段時間，把 `VipleStream.exe` 誤判成惡意程式。先重新安裝最新版，並拿檔案的 SHA-256 跟 release 頁面比對；完整步驟在 [`docs/install.md`](docs/install.md#antivirus-zh)。
 
 ### Steam Frame 頭盔
 
@@ -459,43 +352,7 @@ Windows 版目前還沒有程式碼簽章。Microsoft Defender 有幾次在自�
 <a id="manual-zh"></a>
 ### 手動安裝
 
-不能或不想用安裝程式時才需要看這一段。
-
-<details>
-<summary>用 zip 安裝 Windows 主機</summary>
-
-1. 把 `VipleStream-Server-X.Y.Z-windows-x64.zip` 解壓縮到 `C:\Program Files\VipleStream-Server\`。
-2. 用**系統管理員**身分開 PowerShell，註冊服務並允許通過防火牆：
-   ```powershell
-   cd "C:\Program Files\VipleStream-Server"
-   New-Item -ItemType Directory tools -Force | Out-Null
-   Copy-Item viplestream-svc.exe tools\      # 服務程式要放在下一層
-   New-Service -Name VipleStreamServer -DisplayName "VipleStream Server" -StartupType Automatic `
-     -BinaryPathName '"C:\Program Files\VipleStream-Server\tools\viplestream-svc.exe"'
-   New-NetFirewallRule -DisplayName "VipleStream Server" -Direction Inbound -Action Allow `
-     -Program "C:\Program Files\VipleStream-Server\viplestream-server.exe"
-   Start-Service VipleStreamServer
-   ```
-3. 開啟 `https://localhost:47990`，建立 Web UI 的帳號密碼。設定存在 `config\sunshine.conf`。
-4. 「Xbox 手把模式」需要在主機裝 [ViGEmBus](https://github.com/nefarius/ViGEmBus/releases)（安裝程式會幫你裝，zip 不會）。
-5. Steam Controller 轉發驅動不必手動裝。server 第一次遇到 Steam Controller 時會自己安裝。想先裝好，可以在這個資料夾用系統管理員 PowerShell 執行 `.\Install-VipleSCHid.ps1`。
-
-</details>
-
-<details>
-<summary>免安裝的用戶端</summary>
-
-- Windows：把 `VipleStream-Client-X.Y.Z-windows-x64.zip` 解壓縮到任何資料夾，執行 `VipleStream.exe`（不需要系統管理員權限）。
-- Linux x64：`chmod +x VipleStream-Client-X.Y.Z-linux-x64.AppImage` 後直接執行。
-
-</details>
-
-<details>
-<summary>用拆開的兩個檔案安裝 Steam Frame</summary>
-
-把 `VipleStream-Client-X.Y.Z-linux-arm64.flatpak` 和 `VipleStream-SteamFrame-X.Y.Z-linux-arm64-install.sh` 放在頭盔上的同一個資料夾，以一般使用者執行 `bash VipleStream-SteamFrame-X.Y.Z-linux-arm64-install.sh`。`.run` 做的就是這件事。同一份腳本也以 `VipleStream-SteamFrame-Install-X.Y.Z.sh` 再附一次。
-
-</details>
+不能或不想用安裝程式時才需要：用 zip 安裝 Windows 主機、免安裝的用戶端、用拆開的兩個檔案安裝 Steam Frame，都在 [`docs/install.md`](docs/install.md#manual-zh)。
 
 ## 使用
 
@@ -519,64 +376,15 @@ Windows 版目前還沒有程式碼簽章。Microsoft Defender 有幾次在自�
 
 VipleStream 會開在自己的 VR 介面裡（雷射指標：扳機＝點選、握把＝右鍵、B＝返回）。不用先選模式：選好主機後只有一份清單，裡面有它的遊戲、**Desktop**、**SteamVR Home** 和一塊「**影片**」。點哪一個，就決定怎麼開。
 
-| 你點的 | 會發生什麼 |
-|---|---|
-| 只能 VR 的遊戲，或 **SteamVR Home** | 直接進 VR：主機會啟動 SteamVR 和遊戲。開始前會先量往返時間，連線太慢時會先等。主機當下不能串 VR 時會顯示原因，不會啟動遊戲。 |
-| 平面與 VR 都能玩的遊戲 | 問一次要「**在 VR 中遊玩**」還是「**在虛擬螢幕上遊玩**」，並記住這款遊戲的選擇。 |
-| 其他遊戲，或 **Desktop** | 開在大型虛擬螢幕上。 |
-| **影片** | 播放平面、3D 左右／上下、180°、360° 影片；來源可以是頭盔本機、網址、配對 PC 分享的資料夾（`media_share = disabled` 可關閉），或內建瀏覽器的「**在 VR 中遊玩**」（YouTube 等）。內建檔案管理：頭盔本機可新增資料夾、複製、移動、刪除；PC 允許時（`media_write = enabled`）分享的資料夾也可以（用 `media_dirs = *` 分享的磁碟機仍是唯讀）。 |
-
-**影片的操作：** A 播放／暫停 · B 離開 · 扳機叫出控制列 · 握把重新置中 · 搖桿左右快轉 ±10 秒 · 搖桿上下調遠近。
-
-**Xbox 手把模式（2.0.68 起）：** 有些 VR 遊戲（例如 Assetto Corsa、Assetto Corsa Competizione、GRIP）只讀手把或方向盤，VR 手把在裡面完全沒反應。執行中的遊戲在 Steam 商店沒有標「Tracked Controller Support」時，主機會插上一支虛擬 Xbox 360 手把，用兩支 Frame 手把操作（右手 A／B／X／Y、左手十字鍵、肩鍵→LB／RB、扳機→LT／RT、搖桿→LS／RS、右手 menu→Start、左手 view→Back）。**兩支選單鍵同時按住 2 秒**可以手動切換，每款遊戲會記住你的選擇。主機要裝 ViGEmBus；用 `vr_padmode = disabled` 可以關閉。
-
-**VR 捷徑：** 不在 Steam VR 清單裡的 Steam 遊戲也可以當成 VR 啟動。在主機設定 `vr_shortcuts`（網頁設定的 VR 頁，或 `sunshine.conf`）。以分號分隔，每項 `<app id>[,auto|vr|xbox] [參數]`，例如 `593600,vr -pixarkvr`。`auto` 照上面的手把判斷；`vr` 一律用 VR 手把；`xbox` 一律用虛擬手把。參數只在 VR 啟動時經 `steam.exe -applaunch` 帶上，這個遊戲的一般 2D 啟動不變。
-
-**方向盤（2.0.75 起）：** Xbox 手把模式下，可以把兩支手把像握方向盤一樣轉動來轉向，角度取代左搖桿的左右。在設定頁打開，或串流中同時按住兩支搖桿 1.5 秒切換；轉向角度可選（180°～900°）。
-
-**虛擬鍵盤與 2D 串流（2.0.175 起）：** VR 串流中**同一手的選單鍵＋握把按住 1 秒**，面前會出現鍵盤；指著鍵扣扳機就是在主機上打字，拖鍵盤下方的白條可以移動它。鍵盤開著時控制器的按鍵不會送給遊戲。頭盔上的 2D 串流用和 VR 相同的兩個操作：兩支選單鍵 2 秒把控制器從雷射滑鼠變成 Xbox 手把，兩支搖桿 1.5 秒切換方向盤。有些賽車遊戲要先改遊戲自己的輸入設定（Assetto Corsa Competizione：選項 → 控制 → DRIVING CONTROL → 手柄）。工具列的 **?** 鍵會列出所有快捷鍵。
-
-**VR 設定（2.0.122）：**
-- **視線所在更清晰（注視點串流）**——關閉／小／中／大。每隻眼睛送兩張畫面：整個視野縮小的一張，加上跟著視線走、保留完整細節的一張（沒有眼動追蹤時固定在正前方）。預設「小」，頭盔最省電；選大一點，視線以外的地方也比較清楚，代價是流量、耗電和一點延遲。主機要 2.0.122。
-- **幀率**——自動（網路不穩時降到半速，穩定後自己回來）、全速、半速、半速加補幀。
-- **測試網路**——主機播放固定的片段，解析度一階一階往上，以 144 Hz 跑三輪（家用 Wi-Fi＋轉接器、只用轉接器、再一次家用 Wi-Fi＋轉接器），記住要保留家用 Wi-Fi 還是只用轉接器。主機上要放測試片段（`vr_netbench_clip`），安裝包沒有附。
-- **傳送頭盔麥克風至電腦**——聲音會出現在主機的「Steam Streaming Microphone」裝置，在遊戲或語音軟體裡選它。
-- **重新置中**——SteamVR 的重新置中（長按 Steam 鍵）也會重擺 VipleStream 的面板；在 VipleStream 介面裡長按選單鍵 1 秒。
-
-**低電量（2.0.70 起）：** 串流時電量 ≤ 15% 且沒在充電，視野右上角會出現小電池圖示並嘟一聲。注意：高負載串流時 Frame 可能在電量遠高於 15% 時就斷電（見 [SteamOS#3040](https://github.com/ValveSoftware/SteamOS/issues/3040)），長時間遊玩建議準備行動電源。
+各種項目點下去會怎樣、影片的操作、Xbox 手把模式、VR 捷徑、方向盤、虛擬鍵盤、VR 設定與低電量提示，都在 [Steam Frame 使用說明](docs/steam_frame_usage.md#zh-tw)。
 
 要離開桌面或 VR 串流，按住 **A+X+扳機+握把**，會回到 VipleStream 介面。新場次開始時如果 SteamVR 的 Steam 選單蓋在上面，按 Steam 鍵關掉即可。
 
-更多：[`docs/setup_guide.md`](docs/setup_guide.md)（設定與疑難排解）· [`docs/steam_frame_client.md`](docs/steam_frame_client.md)（頭盔用戶端）· [`docs/steamvr_driver.md`](docs/steamvr_driver.md)（主機端 VR）。
+更多：[`docs/setup_guide.md`](docs/setup_guide.md)（設定與疑難排解）· [`docs/steam_frame_client.md`](docs/steam_frame_client.md)（頭盔用戶端）· [`docs/steamvr_driver.md`](docs/steamvr_driver.md)（主機端 VR） · [`docs/steam_frame_usage.md`](docs/steam_frame_usage.md#zh-tw)（頭盔的使用說明）· [`docs/install.md`](docs/install.md#zh-tw)（安裝細節）。
 
 ### Linux 主機一卡一眼（異色瞳驅動 ODD-EYE DRIVE，2.0.490 起）
 
-Linux 主機有兩張同型號的 NVIDIA 顯示卡時，可以讓每隻眼睛各用一張卡算圖與編碼。下表的 VR 遊戲會自動啟用，其他遊戲照舊用一張卡。用這個模式開場時，頭盔會播「異色瞳驅動」過場，不是黑畫面。場次中第二張卡出錯時，主機會退回單卡，並記住這款遊戲之後用單卡。
-
-主機設定（`sunshine.conf`）：`vr_dual_gpu = auto`（預設）或 `disabled`；`vr_dual_gpu_try_unlisted = enabled` 會讓不在表上的遊戲也用保守設定試用。
-
-| 遊戲 | Steam 程式編號 | 驗證方式 |
-|---|---|---|
-| Eleven Table Tennis | 488310 | 戴頭盔實際玩過 |
-| The Thrill of the Fight | 494150 | 模擬頭盔，兩眼畫面逐像素比對 |
-| PowerBeatsVR | 810500 | 冒煙測試 |
-| Toy Trains | 2494440 | 冒煙測試 |
-| Tiny Flock | 3133010 | 冒煙測試 |
-| 劍途（Sword Trip） | 2899670 | 冒煙測試 |
-
-冒煙測試是指：用模擬頭盔跑五分鐘，兩張卡都有出幀、沒有掉幀、沒有顯示卡錯誤，畫面只用目視檢查。這幾款用的是保守設定，兩張卡仍然各自畫大部分的場景，所以好處來自每隻眼睛在自己那張卡上擷取與編碼。
-
-**實測幀數（2026-12-08）。** 每眼 2160×2160、144 Hz、HEVC，用真的 Steam Frame（沒有人戴，頭部由腳本左右轉動）。每場從啟動後第 100 秒起量 90 秒。「算圖」是遊戲交給 VR runtime 的幀數；「送出」是主機編碼並送到頭盔的幀數。
-
-| 遊戲 | 單卡：算圖／送出 | 一卡一眼：算圖／送出 | 是否達到 144 |
-|---|---|---|---|
-| Eleven Table Tennis | 99.5／66.4 fps | 135.1／127.4 fps | 否，平均 135 |
-| The Thrill of the Fight | 144.0／107.6 fps | 144.0／144.0 fps | 是 |
-| PowerBeatsVR | 142.2／81.8 fps | 144.0／144.0 fps | 是 |
-
-單卡時同一張卡還要編碼兩隻眼睛，就算遊戲本身算得到 144，送出的幀數也跟不上。
-
-測試主機（參考）：Intel Xeon E3-1230 v3（4 核 8 緒，2013 年）、32 GB 記憶體、兩張 GeForce GTX 1660 Ti 6 GB、CachyOS（Linux 7.3）、遊戲經 Proton 執行、server 2.0.492、頭盔 client 2.0.493、區域網路。
+Linux 主機有兩張同型號的 NVIDIA 顯示卡時，可以讓每隻眼睛各用一張卡算圖與編碼，清單上的 VR 遊戲會自動啟用。清單、主機設定與實測幀數在 [`docs/dual_gpu.md`](docs/dual_gpu.md#zh-tw)。
 
 ## 從外面連回家
 
@@ -643,16 +451,8 @@ Linux 主機有兩張同型號的 NVIDIA 顯示卡時，可以讓每隻眼睛各
 | **2.0.318** | VR 補幀可用遊戲自己的動態向量（頭盔補出的中間幀更準、HUD 不再被拖花；要自行從 `Sunshine/tools/uevr_mv_plugin` 建 UEVR 外掛，發佈檔還沒附）；2D 靜態畫面達到要求的幀率（64 → 144 fps）；延遲輸入改用精確計時；完整的安全與穩健性審查（網頁首次設定、登入鎖定、兩台同時等 PIN、啟動只認中繼憑證、中繼要 PSK 才能啟動、編碼器拆除與擷取錯誤的恢復、閒置耗電）；**2.0.285 的桌面 client 自動更新壞了，請手動更新一次**；匿名 log 更徹底遮掉使用者與裝置名稱。 |
 | **2.0.285** | Android 支援 VITURE Beast 眼鏡：SteamVR 遊戲以左右並排 3D 顯示、頭部追蹤用眼鏡的感測器（不需要 VRto3D），陀螺儀零偏與雜訊自動適應並依眼鏡記住，手機端姿態預測與時間扭曲，畫面上有扳機按鈕；Meta Quest client 骨架；可選擇匿名上傳 log（主機、Android 與桌面 client 第一次啟動時詢問）；Windows server（註冊服務、防火牆、ViGEmBus）、Windows client、Linux client .deb 安裝包，Steam Frame 單檔安裝；自動更新端到端驗過；關掉遠端桌面後也能串流（已中斷的工作階段接回主控台並鎖定）；修正 Intel QSV 改碼率；Steam Streaming Speakers 恢復自動安裝。 |
 | **2.0.270** | 2D 串流時主機畫的串流控制選單取代 Windows 的電源選單（中斷串流、結束 App、鎖定、睡眠、關機、重新啟動），Steam Controller 點的也算；2D 串流掉封包時重新要求而不凍結、丟包後 250 ms 補關鍵幀、主機依自己的送出統計降碼率；區域網路的 2D 多連線；在家的 VR 在畫質還能變好時繼續加碼率（實測 100～150 Mbps），頭盔端加銳化；頭盔熱點在 App 啟動時就開、兩端互相回報狀態、對連不上的主機退避；影片模式的檔案管理；頭盔鍵盤加上 Caps 鎖定、數字鍵盤，「中/英」鍵由主機依輸入法狀態切換；Windows server 下載檔 39 → 22 MiB；三輪審查修正。 |
-| **2.0.206** | 在外面經 VPN 玩 VR：遠端路徑也會重新要求掉的封包、線路有短空檔時封包攤開送、半速拿到完整碼率、閒置的頭盔熱點自動暫停；手把預測到畫面顯示的那一刻（經 VPN 的球拍軌跡誤差中位數 1.39 → 0.34 mm），扳機按著的手保持穩定；清楚的中央和周邊一起動；在家一開始就優先用區域網路位址，頭盔熱點自動開關、主機約 6 秒連上（原本 20～30 秒）；修掉頭盔啟動 VR 時的當機。 |
-| **2.0.175** | VR 串流裡的虛擬鍵盤（可拖動）；Steam Frame 2D 串流的 Xbox 手把與方向盤模式；VR 畫面每一兩秒輕微挪動的問題消失；周邊少花位元（桌球實測每條連線 32 Mbps、頭盔解碼 3.2 → 2.0 ms）；工具列的快捷鍵列表；整份程式碼審查逐項處理，未配對的 `/serverinfo` 只回配對欄位、Steam 帳號切換限 session 擁有者、影片分享預設只開一個資料夾、更新核對 sha256；QUIC 大畫面停頓已修。 |
-| **2.0.122** | Steam Frame 注視點改成每眼兩張畫面（整個視野縮小的一張＋跟著視線、保留完整細節的一張），設定頁可選關閉／小／中／大，實測頭盔耗電從約 13 W 降到 10 W 以下；網路不穩時自動半速；頭盔設定頁「測試網路」；串流時擋掉 Wi-Fi 背景掃描；方向盤模擬；頭盔麥克風；各平台自動更新；2D 塞車時的碼率修正、相對滑鼠不怕掉包。 |
-| **2.0.63** | 碼率依網路自動調整（延遲趨勢、丟包類型、以 QP 決定上限）；串流中 Tailscale 從中繼自動恢復直連；頭盔緩衝修好並自動在 1／2 格之間切換；大批程式碼審查修正；Android 最低改為 Android 9；Linux .deb 改依賴 Ayatana AppIndicator。 |
-| **2.0.31** | Steam Frame 眼動注視點編碼；開場更快鎖定節拍；配戴驗過的 VR 設定改為預設；串流中新增的連線自動加入多連線；震動冗餘發送。 |
-| **2.0.25** | 訊號差時 VR 快速降碼與回升；Frame 手把以 Frame 手把身分出現；正確的遊玩區與坐姿高度；與 Steam 內建串流共存。 |
-| **2.0.22** | 結束程式會關閉 Steam 遊戲；多路徑穩定性修正；Android 翻譯補齊。 |
-| **2.0.9 – 2.0.11** | 頭盔全 VR 介面；VR 手把結束串流；離開區網也能用 Tailscale 位址連主機；影片縮圖；30 種語言。 |
-| **2.0.0 – 2.0.2** | Steam Frame 用戶端（VR、桌面、影片模式）與主機自帶的 SteamVR driver；頭盔安裝腳本。 |
-| **1.x** | NAT 穿越、MP-QUIC 多路徑、補幀、Steam 遊戲庫匯入與帳號切換、Steam Controller 轉發、Linux 與 Android 版。 |
+
+更早的版本：[`docs/version_history.md`](docs/version_history.md#zh-tw)。
 
 完整說明見 [Releases](https://github.com/finaltwinsen/VipleStream/releases) 與 `git log`。
 
