@@ -43,6 +43,12 @@ std::mutex g_AutoLock;
 char g_AutoDetail[256] = {};
 std::atomic<uint64_t> g_RetryAtMs{0};
 int g_RetryCount = 0;
+// §FLAT-FRUC-SRV-RETRY-GATE（2026-12-08）：「收到的幀就已經慢」（主機出幀或網路）停用之後，要等收幀恢復準時才再試。
+// 外部 log：Tailscale 路徑丟包 25～50% 的 1 小時 41 分場次，60 秒後「向量又在送了」就重試、20 秒後又因同一個原因停用，
+// 來回四十幾次——重試看的是向量有沒有在送，不是當初停用的原因有沒有消失。收幀間隔在停用期間照樣量（stripAccessUnit）。
+std::atomic<bool> g_SourceSlowNow{false};   // 最近一個 10 秒窗口收幀是否偏慢（和停用時同一個判斷）
+std::atomic<int> g_SourceOkWindows{0};      // 連續幾個 10 秒窗口收幀準時
+bool g_RetryDeferLogged = false;
 bool g_PrevAutoDisabled = false;
 
 // client 端每幀樣本（只在繪製執行緒寫；p95 用）
@@ -126,6 +132,9 @@ void setExpected(bool expected, int codec)
     g_LastArrivalUs = 0;
     g_RetryAtMs = 0;
     g_RetryCount = 0;
+    g_SourceSlowNow = false;
+    g_SourceOkWindows = 0;
+    g_RetryDeferLogged = false;
     g_BadWindows = g_GoodWindows = 0;
     g_GapIdx = g_GapN = 0;
     g_WarpIdx = g_WarpN = 0;
@@ -417,6 +426,16 @@ bool shouldRetryServerAssist()
     if (at == 0 || now < at || g_HostAutoOff.load() || !vectorsRecent(2500)) {
         return false;
     }
+    // 因為收幀偏慢而停用的：收幀要連續兩個 10 秒窗口準時才再試；不然重試只會在下一個窗口又停用
+    if (g_ClientReason.load() == kClientOffSourceSlow && (g_SourceSlowNow.load() || g_SourceOkWindows.load() < 2)) {
+        if (!g_RetryDeferLogged) {
+            g_RetryDeferLogged = true;
+            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                        "[VIPLE-FRUC-SRV] retry deferred: frames still arrive late from the host/network (waiting for 2 on-time 10s windows)");
+        }
+        return false;
+    }
+    g_RetryDeferLogged = false;
     g_ClientAutoOff.store(false);
     g_ClientReason.store(0);
     g_RetryAtMs.store(0);
@@ -514,22 +533,32 @@ void maybeLog()
 
     // §FLAT-FRUC-SRV-AUTO：client 端體驗判斷。只在 server 協力正在用、而且主機沒有自己停用時評估。
     // 兩個連續 10 秒窗口超標才停用（遲滯），停用後 60/180/300 秒再試（由 shouldRetryServerAssist 觸發）。
+    // §FLAT-FRUC-SRV-AUTO-WHY：收到 AU 的間隔 p95 與這 10 秒收到的幀率（主機出幀＋網路）。
+    // 每個窗口都算（協力停用期間也算），§FLAT-FRUC-SRV-RETRY-GATE 靠它決定什麼時候再試。
+    double arrRing[kGapRing];
+    const int arrN = std::min(g_ArrGapN.load(std::memory_order_relaxed), kGapRing);
+    for (int i = 0; i < arrN; i++) {
+        arrRing[i] = g_ArrGapRing[i].load(std::memory_order_relaxed) / 100.0;
+    }
+    const double arrP95 = percentile(arrRing, arrN, 0.95);
+    const double rxFps = (double)(dWith + dWithout) / secs;
+    const double targetFps = g_ExpectedGapMs > 0.0 ? 1000.0 / g_ExpectedGapMs : 0.0;
+    // 收到的就已經慢：間隔 p95 超過目標 1.5 倍（和出幀判斷同一個門檻）或幀率不到目標 80%
+    const bool sourceSlow = (arrN >= 30 && arrP95 > g_ExpectedGapMs * 1.5) ||
+                            (targetFps > 0.0 && rxFps < targetFps * 0.80);
+    if (g_Expected.load()) {
+        g_SourceSlowNow.store(sourceSlow);
+        if (sourceSlow || arrN < 30) {
+            g_SourceOkWindows.store(0);
+        }
+        else if (g_SourceOkWindows.load() < 1000) {
+            g_SourceOkWindows.fetch_add(1);
+        }
+    }
     if (!g_ClientAutoOff.load() && !g_HostAutoOff.load() && g_Expected.load()) {
         const uint32_t active = dUsed + dBlend;
         const double availability = (dWith + dWithout) ? (double)dWith / (double)(dWith + dWithout) : 1.0;
         const double outBudgetMs = g_ExpectedGapMs / 2.0;  // 2x 輸出時的每幀預算
-        // §FLAT-FRUC-SRV-AUTO-WHY：收到 AU 的間隔 p95 與這 10 秒收到的幀率（主機出幀＋網路）
-        double arrRing[kGapRing];
-        const int arrN = std::min(g_ArrGapN.load(std::memory_order_relaxed), kGapRing);
-        for (int i = 0; i < arrN; i++) {
-            arrRing[i] = g_ArrGapRing[i].load(std::memory_order_relaxed) / 100.0;
-        }
-        const double arrP95 = percentile(arrRing, arrN, 0.95);
-        const double rxFps = (double)(dWith + dWithout) / secs;
-        const double targetFps = g_ExpectedGapMs > 0.0 ? 1000.0 / g_ExpectedGapMs : 0.0;
-        // 收到的就已經慢：間隔 p95 超過目標 1.5 倍（和出幀判斷同一個門檻）或幀率不到目標 80%
-        const bool sourceSlow = (arrN >= 30 && arrP95 > g_ExpectedGapMs * 1.5) ||
-                                (targetFps > 0.0 && rxFps < targetFps * 0.80);
         const char* why = nullptr;
         int whyCode = kClientOffNone;
         if (active >= 30 && gapP95 > g_ExpectedGapMs * 1.5) {
