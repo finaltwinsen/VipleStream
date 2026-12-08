@@ -98,6 +98,8 @@
   #include "platform/windows/steam_scanner.h"
   #include "platform/windows/console_session.h"
   #include "platform/windows/vr_win_runtime.h"  // §VR-WIN-RUNTIME
+  #include "platform/linux/display_linux_vr.h"  // §VR-WIN-DUAL：dual-test.conf 的 assume_dual_tiles
+  #include "vr/vr_dualgpu_win.h"  // §VR-WIN-DUAL
 #endif
 
 using namespace std::literals;
@@ -2138,6 +2140,41 @@ namespace nvhttp {
       put_vr_error(tree, is_resume, 400, VIPLE_VR_ERR_CODEC_LIMIT, std::format("no common codec (client vrCodecs=0x{:x}, server supports {}; av1={})", params.codecs, server_hevc ? "hevc,h264"sv : "h264"sv, server_av1));
       return nullptr;
     }
+#ifdef _WIN32
+    // §VR-WIN-DUAL（異色瞳 Windows M2）：/resume 接回 runtime 路徑的那一場時，路與一卡一眼都照它當初的決定（下面兩段），不重算
+    const std::optional<::vr::orchestrator::win_runtime_state_t> win_running = is_resume ? ::vr::orchestrator::current_win_runtime_state() : std::nullopt;
+    const bool win_resume_runtime = win_running && win_running->runtime;
+    const bool win_direct_shortcut = steam_appid != 0 && ::vr::shortcuts::direct_for(config::vr.shortcuts, std::to_string(steam_appid));
+    // 一卡一眼兩張卡各開一個 NVENC，要兩張都編得了的格式（GTX 1660 Ti 沒有 AV1）。協商先選了 AV1、client 也帶了 HEVC，
+    // 而改成 HEVC 這一場就會一卡一眼（同下面那段的規則，平台＝runtime 路徑收得了一卡一眼）→ 改用 HEVC。
+    // 接著的恢復方式、一卡一眼、runtime 路徑都照改過的格式判斷。只有開發開關 vr_dual_eye 成立、runtime 路徑不收的不改
+    // （那是 SteamVR 路徑同一張卡編兩次的開發用途，照舊）
+    if (!win_running && neg->codec == ::vr::codec_e::av1 && params.dual) {
+      ::vr::dualgpu::decision_inputs_t wdi;
+      wdi.client_dual = params.dual;
+      wdi.pcvr = config::vr.pcvr == config::vr_t::pcvr_e::enabled;
+      wdi.hevc = true;  // 假設改成 HEVC
+      wdi.dev_switch = config::vr.dual_eye;
+      wdi.auto_enabled = config::vr.dual_gpu_auto;
+      wdi.try_unlisted = config::vr.dual_gpu_try_unlisted;
+      wdi.steam_appid = steam_appid;
+      wdi.listed = ::vr::dualgpu::find(steam_appid) != nullptr;
+      if (::vr::dualgpu::failure_t f; ::vr::dualgpu::find_failure(platf::appdata() / ::vr::dualgpu::kStateFile, steam_appid, &f)) {
+        wdi.failed_before = true;
+        wdi.failed_reason = f.reason;
+      }
+      platf::win_vr::fill_dual_inputs(wdi, config::vr.windows_runtime_path, win_direct_shortcut);
+      const bool dual_if_hevc = wdi.windows_runtime_host && ::vr::dualgpu::decide(wdi).dual;
+      const bool client_hevc = (params.codecs & VIPLE_VR_CODEC_HEVC) != 0;
+      if (::vr::dualgpu::win::hevc_for_dual(true, client_hevc, server_hevc, dual_if_hevc)) {
+        neg->codec = ::vr::codec_e::hevc;
+        BOOST_LOG(info) << "[VIPLE-VR-DUAL] codec HEVC instead of AV1: one GPU per eye needs a codec both GPUs can encode (appid="sv << steam_appid << ')';
+      } else if (dual_if_hevc) {
+        BOOST_LOG(info) << "[VIPLE-VR-DUAL] one GPU per eye would apply with HEVC, but "sv
+                        << (client_hevc ? "this server has no HEVC encoder"sv : "the client offered only AV1"sv) << "; staying on AV1 with one GPU"sv;
+      }
+    }
+#endif
 #if defined(__linux__)
     // §REVIEW-1204 U002#1：Linux 的 PCVR 場次（pcvr＝enabled 且 vr_linux_capture 開著）一律走 VXR1 擷取＋NvencCuda
     // （platform/linux/misc.cpp 的 display()），那支編碼器只出 HEVC。協商成 H.264（client 只帶 H.264，或 hevc_mode 關掉）
@@ -2202,8 +2239,29 @@ namespace nvhttp {
         di.gpus_ok = probe.ok;
         di.gpus_why = probe.why;
       }
+#elif defined(_WIN32)
+      // §VR-WIN-DUAL（異色瞳 Windows M2）：平台＝這一場以一卡一眼的條件走得了 runtime 路徑；雙卡＝NVML＋pair_ok（同 Linux），
+      // 加上開發覆寫檔 dual-test.conf 的 force_gpu_pair（vr_dualgpu_win.h）
+      // /resume 接回任何一場（runtime 路徑或 SteamVR）都不重算平台：runtime 路徑的照下面它當初的決定，SteamVR 的不會變成一卡一眼
+      if (!win_running) {
+        platf::win_vr::fill_dual_inputs(di, config::vr.windows_runtime_path, win_direct_shortcut);
+      }
 #endif
+#ifdef _WIN32
+      // /resume 接回 runtime 路徑的那一場：照它當初的決定（遊戲裡的 layer 已經照那時的設定分眼或沒分）。client 這次解不了兩路
+      // 或格式不是 HEVC 時只能單路（記警告：畫面會是 layer 交出的其中一種，可能不對）
+      const ::vr::dualgpu::decision_t dd =
+        !win_resume_runtime ? ::vr::dualgpu::decide(di) :
+        (win_running->dual_eye && di.client_dual && di.pcvr && di.hevc) ?
+                              ::vr::dualgpu::decision_t {true, "/resume keeps the running runtime-path session's one GPU per eye"} :
+                              ::vr::dualgpu::decision_t {false, win_running->dual_eye ? "/resume of a one-GPU-per-eye session, but this request cannot take two pictures per frame in HEVC" :
+                                                                                        "/resume keeps the running runtime-path session's one picture per frame"};
+      if (win_resume_runtime && win_running->dual_eye && !dd.dual) {
+        BOOST_LOG(warning) << "[VIPLE-VR-DUAL] "sv << dd.reason;
+      }
+#else
       const ::vr::dualgpu::decision_t dd = ::vr::dualgpu::decide(di);
+#endif
       neg->dual_eye = dd.dual;
       if (params.dual) {
         BOOST_LOG(info) << "[VIPLE-VR-DUAL] decision "sv << (dd.dual ? "dual"sv : "single"sv) << " appid="sv << steam_appid
@@ -2213,16 +2271,17 @@ namespace nvhttp {
 #ifdef _WIN32
     // §VR-WIN-RUNTIME（異色瞳 Windows M1）：這一場走不走「我們的 runtime＋CUDA 編碼」。只在這裡決定一次（RTSP 與編排器都照
     // neg->win_runtime），不成立就照舊走 SteamVR。網路測試在 /launch 之後才標 bench，那裡會把這個值清掉
-    if (const auto running = is_resume ? ::vr::orchestrator::current_win_runtime() : std::nullopt) {
+    // （§VR-WIN-DUAL：跟上面一卡一眼的判斷用同一份 /resume 快照）
+    if (win_running) {
       // /resume 接回進行中的那一場：照它當初的決定（判斷裡有會變的狀態，重算可能跟編排器不同路），也不看設定鍵現在的值
-      neg->win_runtime = *running;
-      BOOST_LOG(info) << "[VIPLE-VR-WINRT] /resume keeps the running session's path: "sv << (*running ? "runtime path"sv : "steamvr"sv);
+      neg->win_runtime = win_running->runtime;
+      BOOST_LOG(info) << "[VIPLE-VR-WINRT] /resume keeps the running session's path: "sv << (win_running->runtime ? "runtime path"sv : "steamvr"sv);
     } else if (config::vr.windows_runtime_path) {
       ::vr::win_runtime::decision_inputs_t wi;
       wi.mode_enabled = true;
       wi.pcvr = neg->pcvr;
       wi.steam_appid = steam_appid;
-      wi.direct_shortcut = steam_appid != 0 && ::vr::shortcuts::direct_for(config::vr.shortcuts, std::to_string(steam_appid));
+      wi.direct_shortcut = win_direct_shortcut;
       wi.hevc = neg->codec == ::vr::codec_e::hevc;
       // §VR-WIN-AV1：AV1 也可以，條件是編碼卡的 NVENC 有 AV1（runtime_decide 查）；沒有就照舊走 SteamVR（D3D11 自己的 AV1）
       wi.av1 = neg->codec == ::vr::codec_e::av1;
@@ -2231,7 +2290,14 @@ namespace nvhttp {
       const ::vr::win_runtime::decision_t wd = platf::win_vr::runtime_decide(wi);
       neg->win_runtime = wd.use;
       BOOST_LOG(info) << "[VIPLE-VR-WINRT] decision "sv << (wd.use ? "runtime path"sv : "steamvr"sv) << " appid="sv << steam_appid
-                      << " codec="sv << ::vr::codec_name(neg->codec) << " reason="sv << wd.reason;
+                      << " codec="sv << ::vr::codec_name(neg->codec) << (neg->dual_eye ? " dual=1"sv : ""sv) << " reason="sv << wd.reason;
+    }
+    // §VR-WIN-DUAL：Windows 自動的一卡一眼只在 runtime 路徑上（上面以同樣的輸入問過一次）。兩次之間狀態變了（例：SteamVR
+    // 剛被開起來）而這次不收：退回單路走 SteamVR，不讓一卡一眼落到 SteamVR 那條同一張卡編兩次的開發路徑。
+    // 開發開關 vr_dual_eye 成立的照舊（那條開發路徑就是它的用途）
+    if (!neg->win_runtime && neg->dual_eye && !config::vr.dual_eye) {
+      neg->dual_eye = false;
+      BOOST_LOG(warning) << "[VIPLE-VR-DUAL] decision changed to single: one GPU per eye needs the runtime path, which this session does not use"sv;
     }
 #endif
     // §VR-RFI（2026-12-08）：Linux 的 PCVR 場次（VXR1 擷取＋NvencCuda，單卡與一卡一眼都是）丟張後不跑 intra refresh 波，
@@ -2269,7 +2335,22 @@ namespace nvhttp {
       BOOST_LOG(warning) << "[VIPLE-VR-DUAL] dual-test.conf assume_dual_tiles=1: treating the client as able to show foveation tiles with two pictures (it may draw them wrong)"sv;
     }
 #else
-    constexpr bool linux_host = false;
+    [[maybe_unused]] constexpr bool linux_host = false;  // §VR-WIN-DUAL：分塊的放大改看 cuda_capture_host
+  #ifdef _WIN32
+    // §VR-WIN-DUAL：runtime 路徑的一卡一眼跟 Linux 一樣分塊，開發用的 assume_dual_tiles 也照做
+    // （dual-test.conf 在 server 的 protected 設定目錄 <install>\config\vr）
+    if (neg->win_runtime && neg->dual_eye && !::vr::dual_tiles::client_ok(fovea_caps) && platf::linux_vr::dual_test_assume_tiles()) {
+      fovea_caps |= VIPLE_VR_CLIENT_CAP_FOVEA_TILES | VIPLE_VR_CLIENT_CAP_DUAL_TILES;
+      neg->params.caps = fovea_caps;
+      if (neg->params.fovea <= 100) {
+        neg->params.fovea = 200;
+      }
+      if (neg->params.fovea_tiles_req < 0) {
+        neg->params.fovea_tiles_req = 1;
+      }
+      BOOST_LOG(warning) << "[VIPLE-VR-DUAL] dual-test.conf assume_dual_tiles=1: treating the client as able to show foveation tiles with two pictures (it may draw them wrong)"sv;
+    }
+  #endif
 #endif
 #ifdef _WIN32
     // §VR-WIN-RUNTIME：runtime 路徑沒有 driver 做注視點，單一 CUDA 編碼器也不分塊——跟 Linux 的單一編碼器一樣整個不做
@@ -2322,8 +2403,9 @@ namespace nvhttp {
       // §VR-DUAL-TILES-RSCALE（2026-12-07）：Linux 一卡一眼的分塊要遊戲畫得比串流大（至少 1.25 倍）才有原生清晰的注視點可裁。
       // 雙卡每張只畫一眼，2160@72 兩卡實測只用三到四成（2160@144 才到頂），所以 90 Hz 以下自動拉到至少 150%
       // （照樣受 vr_render_target_max 封頂）；不必使用者手改 vr_render_scale_pct。更高更新率維持原本的比例。
+      // §VR-WIN-DUAL：Windows 的 runtime 路徑同樣是雙編碼器自己裁切（cuda_capture_host；Linux 上它就是 linux_host）
       int tiles_pct = render_scale_pct > 0 ? render_scale_pct : ::vr::rscale::base_pct_for(params.eye_width);
-      if (linux_host && neg->dual_eye && params.hz > 0 && params.hz <= 90 && tiles_pct < 150) {
+      if (cuda_capture_host && neg->dual_eye && params.hz > 0 && params.hz <= 90 && tiles_pct < 150) {
         BOOST_LOG(info) << "[VIPLE-VR-DUAL] render scale for foveation tiles: "sv << tiles_pct << "% -> 150% (one GPU per eye, "sv << params.hz
                         << " Hz)"sv;
         tiles_pct = 150;

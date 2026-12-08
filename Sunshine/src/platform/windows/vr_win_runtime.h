@@ -6,6 +6,7 @@
  *   - 協商時的判斷（runtime_decide）：補上隨附檔在不在、PTX 在不在、SteamVR 有沒有在跑，再交給純函式 decide()
  *   - 編排器要的：遊戲的 Steam 安裝目錄、主控台工作階段裡「映像在遊戲安裝目錄底下」的行程（找、結束）
  *   - CUDA 暖機猜測：runtime 預設交給遊戲的那張卡（第一張硬體 DXGI adapter）是哪個 CUDA 裝置
+ *   - §VR-WIN-DUAL（M2）：一卡一眼在 Windows 的平台與雙卡條件（fill_dual_inputs）、開發覆寫檔（read_dual_override）
  * 控制與擷取 pipe 的 server 端在 vr_win_ipc.cpp／vr_win_capture.cpp（實作 src/platform/linux/vr_linux_ipc.h、vr_linux_capture.h）。
  */
 #pragma once
@@ -18,6 +19,8 @@
 
 // local includes
 #include "src/platform/windows/vr_win_guard.h"  // path_u8
+#include "src/vr/vr_dualgpu_decision.h"  // §VR-WIN-DUAL
+#include "src/vr/vr_dualgpu_win.h"  // §VR-WIN-DUAL
 #include "src/vr/vr_win_runtime_policy.h"
 
 namespace platf::win_vr {
@@ -34,6 +37,16 @@ namespace platf::win_vr {
   /// 協商用（HTTP 執行緒可呼叫：只看 server 自己的安裝目錄與行程清單，不讀使用者可寫的檔案）。
   /// in 的設定、場次、遊戲那幾項由呼叫端填；隨附檔、PTX、SteamVR 由這裡補。設定鍵關著時什麼都不查
   ::vr::win_runtime::decision_t runtime_decide(::vr::win_runtime::decision_inputs_t in);
+
+  /// §VR-WIN-DUAL（異色瞳 Windows M2）：開發覆寫檔 <install>\config\vr\dual-test.conf 的 force_gpu_pair（vr_dualgpu_win.h）。
+  /// 只讀 server 自己的 protected 設定目錄（跟 display_linux_vr.cpp 的 read_dual_test 同一個檔），不讀環境變數。沒有檔＝全關
+  ::vr::dualgpu::win::dev_override_t read_dual_override();
+
+  /// §VR-WIN-DUAL：協商時補上一卡一眼在 Windows 要看的兩項（呼叫端已填好 client、PCVR、HEVC、設定與遊戲那幾項）：
+  ///   windows_runtime_host／platform_why：這一場以一卡一眼的條件（HEVC＋layer）走不走得了 runtime 路徑（runtime_decide）；
+  ///   gpus_ok／gpus_why：NVML 看兩張卡（pair_ok，同 Linux），再套開發覆寫 force_gpu_pair。
+  /// mode_enabled＝設定鍵 vr_windows_runtime_path。它關著、或 client／PCVR／HEVC 不成立時什麼都不查（decide() 本來就不會成立）
+  void fill_dual_inputs(::vr::dualgpu::decision_inputs_t &di, bool mode_enabled, bool direct_shortcut);
 
   /// SteamVR（vrserver.exe）在主控台工作階段跑著
   bool steamvr_running();

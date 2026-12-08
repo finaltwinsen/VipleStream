@@ -3,7 +3,8 @@
  * @brief §VR-DUALGPU（2026-12-07）這一場要不要一卡一眼：平台、雙卡、遊戲三個條件（加上 client 支援與編碼格式）。純函式。
  *
  * 使用者的要求（12-06）：「只要平台、雙同卡、遊戲，三個條件符合就可以啟用」。12-07 放寬「同卡」為「兩張 NVIDIA、效能相近」：
- *   - 平台：Linux 主機（Windows 之後做）。
+ *   - 平台：Linux 主機；或 Windows 主機而且這一場走得了「我們的 runtime＋CUDA 編碼」那條路（§VR-WIN-DUAL，異色瞳 Windows M2，
+ *     設定鍵 vr_windows_runtime_path；條件與開發覆寫見 vr_dualgpu_win.h）。
  *   - 雙卡：兩張 NVIDIA、每張至少 4 GiB 顯示記憶體、效能相近（同型號，或核心數×最高時脈的比值 ≥ 0.5；較慢那張決定幀率，
  *     差太多就不如單卡）。遊戲看到的顯示記憶體由 layer 取兩張的較小值（VIPLE_MIRROR_VRAM_MINHEAP）。
  *   - 遊戲：在白名單（vr/vr_dualgpu_profiles.h），或設定開了「不在清單也試用」。
@@ -67,6 +68,9 @@ namespace vr::dualgpu {
     bool hevc = false;
     bool dev_switch = false;  ///< vr_dual_eye = enabled（開發用）
     bool linux_host = false;
+    /// §VR-WIN-DUAL：Windows 主機、這一場以一卡一眼的條件走得了 runtime 路徑（vr_win_runtime_policy.h 的 decide()，HEVC＋layer）
+    bool windows_runtime_host = false;
+    std::string platform_why;  ///< windows_runtime_host 不成立的原因（log 用）
     bool auto_enabled = true;  ///< vr_dual_gpu = auto
     bool try_unlisted = false;  ///< vr_dual_gpu_try_unlisted
     bool gpus_ok = false;  ///< pair_ok() 的結果
@@ -96,8 +100,9 @@ namespace vr::dualgpu {
     if (in.dev_switch) {
       return {true, "development switch vr_dual_eye is on"};
     }
-    if (!in.linux_host) {
-      return {false, "one GPU per eye is Linux-only for now"};
+    if (!in.linux_host && !in.windows_runtime_host) {
+      return {false, "one GPU per eye needs Linux, or the Windows runtime path (vr_windows_runtime_path)" +
+                       (in.platform_why.empty() ? std::string() : " which this session cannot use: " + in.platform_why)};
     }
     if (!in.auto_enabled) {
       return {false, "vr_dual_gpu is disabled"};

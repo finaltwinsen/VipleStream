@@ -61,8 +61,8 @@
 #include "vr/vr_link_bind.h"  // §ML-LINUX：設定頁的網卡清單
 #include "vr/vr_dualgpu_profiles.h"  // §VR-DUALGPU：設定頁的一卡一眼狀態
 #include "vr/vr_dualgpu_state.h"  // §VR-DUALGPU B5：失敗紀錄
-#if defined(__linux__)
-  #include "platform/linux/vr_gpu_probe.h"
+#if defined(__linux__) || defined(_WIN32)
+  #include "platform/linux/vr_gpu_probe.h"  // Windows：§VR-WIN-DUAL 的實作在 platform/windows/vr_win_gpu_probe.cpp
 #endif
 
 using namespace std::literals;
@@ -2142,6 +2142,22 @@ namespace confighttp {
     output_tree["gpus"] = std::move(gpus);
     output_tree["gpus_ok"] = probe.ok;
     output_tree["reason"] = probe.why;
+#elif defined(_WIN32)
+    // §VR-WIN-DUAL（異色瞳 Windows M2）：Windows 的一卡一眼只在 runtime 路徑上（vr_windows_runtime_path）；關著時跟以前一樣
+    output_tree["platform_supported"] = config::vr.windows_runtime_path;
+    nlohmann::json gpus = nlohmann::json::array();
+    if (config::vr.windows_runtime_path) {
+      const platf::linux_vr::dual_gpu_probe_t probe = platf::linux_vr::probe_dual_gpu();
+      for (const auto &g : probe.gpus) {
+        gpus.push_back({{"name", g.name}, {"vram_mb", g.vram_bytes >> 20}});
+      }
+      output_tree["gpus_ok"] = probe.ok;
+      output_tree["reason"] = probe.why;
+    } else {
+      output_tree["gpus_ok"] = false;
+      output_tree["reason"] = "";
+    }
+    output_tree["gpus"] = std::move(gpus);
 #else
     output_tree["platform_supported"] = false;
     output_tree["gpus"] = nlohmann::json::array();

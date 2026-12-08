@@ -9,6 +9,8 @@
  * PTX 轉 NV12、NVENC 編碼（跟 Linux 同一份 display_linux_vr.cpp／nvenc_cuda.cpp）。不經 SteamVR 與我們的 SteamVR driver。
  * 預設 disabled：Windows server 照舊走 SteamVR driver（display_vr_t）。
  * 編碼格式（§VR-WIN-AV1，2026-12-09）：8-bit HEVC，或協商成 AV1 且編碼卡（runtime 預設交給遊戲的那張）的 NVENC 有 AV1 時出 AV1。
+ * 一卡一眼（§VR-WIN-DUAL，M2）：一律 HEVC（兩張卡各開一個 NVENC，第二張可能沒有 AV1），隨附檔多要 layer；
+ * 要不要一卡一眼照 Linux 的規則（vr_dualgpu_decision.h，Windows 的部分見 vr_dualgpu_win.h）。
  *
  * 決定只在 /launch 協商時做一次（nvhttp.cpp 的 vr_negotiate），結果存在 negotiated_t::win_runtime，RTSP（選 display）與
  * 編排器（選流程）都讀同一個值：不會一邊建了 CUDA display、另一邊卻開了 SteamVR。條件不成立就照舊走 SteamVR（記一行原因）；
@@ -22,7 +24,10 @@
  *                                                      %LOCALAPPDATA%\VipleStream\vr\opencomposite\bin\，openvrpaths.vrpath 的 runtime
  *                                                      指到那一份（vr_win_runtime.h 的 stage_opencomposite_for_user，2.0.513 起）
  *   <install>\vr\dxvk\d3d11.dll、dxgi.dll     DXVK（x64）；只有遊戲表標了 dxvk 的遊戲才需要
- *   <install>\vr\VkLayer_viple_dualgpu.dll    異色瞳 layer（M2；M1 不用）
+ *   <install>\vr\VkLayer_viple_dualgpu.dll    異色瞳 layer（M2，一卡一眼的場次才需要）。場次期間守護在
+ *                                              <install>\config\oddeye\layer\VkLayer_viple_dualgpu.json 寫 manifest（library_path
+ *                                              指這個 DLL、enable_environment SteamAppId＝這一場的遊戲），並在 HKLM
+ *                                              SOFTWARE\Khronos\Vulkan\ImplicitLayers 登錄，收場刪掉（vr_win_guard.h 第 4 項）
  *   <install>\vr_bgra_to_nv12.ptx 或 <install>\vr\vr_bgra_to_nv12.ptx   擷取轉 NV12 的 PTX（建置時產生在執行檔旁）
  * 安裝目錄是 server 的 protected 目錄（一般使用者不可寫），HKLM ActiveRuntime 指到這裡的 manifest；
  * 使用者可寫的只有上面那份 OpenComposite 副本（它本來就只被那個使用者自己的遊戲載入）。
@@ -270,7 +275,7 @@ namespace vr::win_runtime {
     bool av1 = false;  ///< §VR-WIN-AV1：協商出來的編碼是 AV1（8-bit）
     int av1_gpu = -1;  ///< §VR-WIN-AV1：編碼卡的 NVENC 有沒有 AV1（1 有、0 沒有、-1 查不到）；只在 av1 時查（runtime_decide 填）
     std::string av1_gpu_why;  ///< 查不到時的原因
-    bool dual_eye = false;  ///< 協商成一卡一眼（M2 才做）
+    bool dual_eye = false;  ///< §VR-WIN-DUAL：一卡一眼（要 HEVC；隨附檔要含 layer，assets_ok 由呼叫端以 want_layer 查）
     const game_t *game = nullptr;  ///< find_game(steam_appid)
     bool assets_ok = false;
     std::string assets_why;
@@ -313,14 +318,15 @@ namespace vr::win_runtime {
       d.reason = "the negotiated codec is neither HEVC nor AV1 (the CUDA encoder outputs 8-bit HEVC or AV1)";
       return d;
     }
+    if (in.dual_eye && !in.hevc) {
+      // §VR-WIN-DUAL：兩張卡各一個 NVENC，要兩張都編得了的格式；第二張（例：GTX 1660 Ti）沒有 AV1
+      d.reason = "one GPU per eye needs HEVC (each GPU runs its own encoder and the second GPU may have no AV1)";
+      return d;
+    }
     if (in.av1 && in.av1_gpu != 1) {
       // 照舊走 SteamVR（D3D11 那條路自己的 AV1）。查不到也當沒有：寧可走已知可行的路
       d.reason = in.av1_gpu == 0 ? std::string("AV1 negotiated but the encoding GPU's NVENC has no AV1") :
                                    "AV1 negotiated but the encoding GPU's AV1 support is unknown (" + (in.av1_gpu_why.empty() ? std::string("not checked") : in.av1_gpu_why) + ")";
-      return d;
-    }
-    if (in.dual_eye) {
-      d.reason = "one GPU per eye is not available on this path yet (M2)";
       return d;
     }
     if (!in.assets_ok) {

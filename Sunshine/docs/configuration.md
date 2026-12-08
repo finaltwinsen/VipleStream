@@ -2338,6 +2338,17 @@ editing the `conf` file in a text editor. Use the examples as reference.
             `vr_bgra_to_nv12.ptx` beside the server. When any condition is not met (the files are missing,
             SteamVR is running, the codec is H.264, or AV1 on a GPU that cannot encode AV1, the game is not on the list) the
             session uses SteamVR as before.
+            <br><br>
+            One GPU per eye: on this path the server also uses two NVIDIA graphics cards, one per eye, under the same
+            rules as a Linux host (`vr_dual_gpu`, `vr_dual_gpu_try_unlisted`, the list of games, the two cards being
+            close enough in speed, the local failure records). The dual-GPU layer `VkLayer_viple_dualgpu.dll` must then be in
+            the same `vr` folder; for the session the server registers it as a Vulkan implicit layer limited to that game
+            and removes it afterwards. Each card encodes its own eye, so these sessions always use HEVC (some cards
+            have no AV1 encoder); when the client offers both AV1 and HEVC and one GPU per eye applies, HEVC is chosen.
+            Current clients offer a single codec and ask for two pictures per frame only with HEVC, so with
+            `vr_av1` enabled a client that decodes AV1 gets one GPU.
+            For development, `force_gpu_pair = 1` in `config\vr\dual-test.conf` of the server installation treats the
+            cards as usable even when they are too different in speed.
             @note{Windows only.}
         </td>
     </tr>

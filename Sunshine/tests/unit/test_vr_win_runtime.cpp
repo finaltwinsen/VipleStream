@@ -187,7 +187,8 @@ TEST(VrWinRuntime, DecideRefusals) {
     // §VR-WIN-AV1：AV1 要編碼卡有 AV1 NVENC；沒有或查不到都照舊走 SteamVR
     {"av1 no gpu", [](wr::decision_inputs_t &in) { in.hevc = false; in.av1 = true; in.av1_gpu = 0; }, "has no AV1"},
     {"av1 unknown", [](wr::decision_inputs_t &in) { in.hevc = false; in.av1 = true; in.av1_gpu = -1; in.av1_gpu_why = "cuInit failed"; }, "cuInit failed"},
-    {"dual", [](wr::decision_inputs_t &in) { in.dual_eye = true; }, "M2"},
+    // §VR-WIN-DUAL（M2）：一卡一眼只收 HEVC（HEVC 的一卡一眼見 test_vr_dualgpu_win.cpp）
+    {"dual av1", [](wr::decision_inputs_t &in) { in.hevc = false; in.av1 = true; in.av1_gpu = 1; in.dual_eye = true; }, "needs HEVC"},
     {"assets", [](wr::decision_inputs_t &in) { in.assets_ok = false; in.assets_why = "missing vr\\viple_openxr.json"; }, "viple_openxr.json"},
     {"ptx", [](wr::decision_inputs_t &in) { in.ptx_ok = false; }, "ptx"},
     {"steamvr", [](wr::decision_inputs_t &in) { in.steamvr_running = true; }, "SteamVR is running"},

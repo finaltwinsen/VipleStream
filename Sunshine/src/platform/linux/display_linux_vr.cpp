@@ -1531,8 +1531,10 @@ namespace platf::linux_vr {
 #if defined(_WIN32)
         // §VR-WIN-RUNTIME：暖機時兩隻眼都先開在 runtime 預設的那張卡（choose_cuda_device），不假設 CUDA 的編號順序；
         // 擷取連線到了照它的 UUID 就地搬（apply_eye）
+        // §VR-WIN-DUAL：剛好兩張卡時右眼先開在另一張（layer 的第二張卡＝遊戲那張以外的另一張），省掉第一條擷取到了才搬家、
+        // 開頭掉幀（w6：CUDA context 與 NVENC 要在 InitMsg 前建好）；猜錯照樣就地搬
         const int warm = choose_cuda_device();
-        int want[2] = {warm, warm};
+        int want[2] = {warm, count == 2 && (warm == 0 || warm == 1) ? 1 - warm : warm};
 #else
         int want[2] = {0, count >= 2 ? 1 : 0};
 #endif

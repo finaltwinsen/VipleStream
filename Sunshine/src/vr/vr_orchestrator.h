@@ -124,6 +124,15 @@ namespace vr::orchestrator {
   /// /resume 照這個值，不重新判斷（判斷裡有會變的狀態，重算可能跟進行中的編排器不同路）
   std::optional<bool> current_win_runtime();
 
+  /// §VR-WIN-DUAL（異色瞳 Windows M2）：同上，另帶那一場是不是一卡一眼（negotiated_t::dual_eye）。/resume 接回 runtime 路徑的
+  /// 場次時，路與一卡一眼都照它（遊戲裡的 layer 已經照當初的設定分眼）
+  struct win_runtime_state_t {
+    bool runtime = false;
+    bool dual_eye = false;
+  };
+
+  std::optional<win_runtime_state_t> current_win_runtime_state();
+
   /// 立刻跑一次維護（guard 還原、環境與衝突探測）；selftest 與登入事件用
   void kick();
 
