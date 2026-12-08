@@ -37,16 +37,16 @@ void *pfn_addr(PFN_vkVoidFunction fn) {
 
 bool ptr_in_lib(PFN_vkVoidFunction fn, const char *frag) {
   if (!fn || !frag) return false;
-  Dl_info info {};
-  if (dladdr(pfn_addr(fn), &info) == 0 || !info.dli_fname) return false;
-  return std::strstr(info.dli_fname, frag) != nullptr;
+  vos::ModInfo info {};
+  if (!vos::module_of(pfn_addr(fn), &info) || !info.file) return false;
+  return std::strstr(info.file, frag) != nullptr;
 }
 
 // 驅動本體的進入點。loader trampoline 會再查這張表，表是空的就會崩，不能拿來借。
 bool driver_leaf(PFN_vkVoidFunction fn) {
   if (!fn) return false;
-  if (ptr_in_lib(fn, "libVkLayer_viple_dualgpu")) return false;
-  if (ptr_in_lib(fn, "libvulkan.so")) return false;
+  if (ptr_in_lib(fn, vos::kLayerLibFrag)) return false;
+  if (ptr_in_lib(fn, vos::kLoaderLibFrag)) return false;
   return true;
 }
 
@@ -115,28 +115,6 @@ volatile sig_atomic_t g_sub_phase = 0;
 
 void note_phase(int p) { g_sub_phase = p; g_b8e_phase = p; }
 
-void on_viple_segv(int sig, siginfo_t *info, void *uctx) {
-  (void) sig;
-  (void) uctx;
-  char buf[160];
-  int n = snprintf(buf, sizeof buf, "\n[VIPLE-MIRROR] SIGSEGV phase=%d addr=%p\n", (int) g_sub_phase, info ? info->si_addr : nullptr);
-  if (n > 0) {
-    if ((size_t) n > sizeof buf) n = (int) sizeof buf;
-    (void) write(2, buf, (size_t) n);
-    int fd = open("/tmp/viple_layer_segv.txt", O_WRONLY | O_CREAT | O_TRUNC, 0644);
-    if (fd >= 0) {
-      (void) write(fd, buf, (size_t) n);
-      void *bt[48];
-      int nb = backtrace(bt, 48);
-      backtrace_symbols_fd(bt, nb, fd);
-      backtrace_symbols_fd(bt, nb, 2);
-      close(fd);
-    }
-  }
-  signal(SIGSEGV, SIG_DFL);
-  raise(SIGSEGV);
-}
-
 void arm_segv() {
   static int armed = 0;
   if (armed) return;
@@ -144,19 +122,16 @@ void arm_segv() {
   // Wine 自己靠 SIGSEGV 做例外處理，預設不可以搶；要看 layer 死在哪一步才開
   const char *e = vcfg("VIPLE_MIRROR_SEGV");
   if (!e || e[0] != '1') return;
-  struct sigaction sa {};
-  sa.sa_sigaction = on_viple_segv;
-  sa.sa_flags = SA_SIGINFO;
-  sigaction(SIGSEGV, &sa, nullptr);
+  vos::install_segv_report(&g_sub_phase);  // 處理程式在 vos::segv_handler（Linux）／vos::segv_filter（Windows）
 }
 
 void log_proc(const char *tag, const void *fn) {
-  Dl_info info {};
+  vos::ModInfo info {};
   const char *name = "?";
   const char *file = "?";
-  if (fn && dladdr(fn, &info)) {
-    if (info.dli_sname) name = info.dli_sname;
-    if (info.dli_fname) file = info.dli_fname;
+  if (fn && vos::module_of(fn, &info)) {
+    if (info.sym) name = info.sym;
+    if (info.file) file = info.file;
   }
   logfmt("%s %p %s %s", tag, fn, file, name);
 }
@@ -283,7 +258,7 @@ void resolve_b_entrypoints() {
   if (!g.dxvk_ep_logged) {
     g.dxvk_ep_logged = true;
     const char *where = "none";
-    if (g.B.queue_submit2) where = ptr_in_lib(as_pfn(g.B.queue_submit2), "libvulkan.so") ? "loader" : "driver";
+    if (g.B.queue_submit2) where = ptr_in_lib(as_pfn(g.B.queue_submit2), vos::kLoaderLibFrag) ? "loader" : "driver";
     logfmt("GPU B 進入點 submit2=%s begin=%d barrier2=%d vp=%d bind2=%d（dispatch 表 %d、向 A 借 %d）", where,
       g.B.cmd_begin_rendering ? 1 : 0, g.B.cmd_barrier2 ? 1 : 0, g.B.cmd_vp_count ? 1 : 0, g.B.cmd_bind_sets2 ? 1 : 0, from_table, from_a);
   }

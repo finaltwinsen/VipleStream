@@ -28,14 +28,13 @@ struct SpinMu {  // 沒人搶時一次 cmpxchg＋一次普通寫入；搶不到�
     for (;;) {
       e = 0;
       if (v.compare_exchange_strong(e, 1, std::memory_order_acquire)) break;
-      timespec ts {0, 100000};
-      syscall(SYS_futex, (int *) &v, FUTEX_WAIT_PRIVATE, 1, &ts, nullptr, 0);
+      vos::futex_wait((int *) &v, 1, 100000);
     }
     waiters.fetch_sub(1);
   }
   void unlock() {
     v.store(0, std::memory_order_release);
-    if (waiters.load(std::memory_order_relaxed) > 0) syscall(SYS_futex, (int *) &v, FUTEX_WAKE_PRIVATE, 1, nullptr, nullptr, 0);
+    if (waiters.load(std::memory_order_relaxed) > 0) vos::futex_wake((int *) &v);
   }
 };
 inline thread_local char t_mu_id;

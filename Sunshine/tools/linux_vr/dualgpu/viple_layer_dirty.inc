@@ -4,6 +4,7 @@
 // 改成只比對「上次掃過之後寫過的頁」（掃 256 MiB 約 0.1～0.2 ms）。掃描會同時把那些頁重新上寫保護，之後的寫入下次一定看得到。
 // 建不起來（舊核心、被擋）或設 VIPLE_MIRROR_NOWP=1 就退回整塊 memcmp。
 struct WpCtx {
+  const char *name = "pagemap";  ///< 統計行（s1b_stats_lines）用的機制名稱
   int uffd = -1, pm = -1;
   bool tried = false, ok = false;
   uint64_t scans = 0, scan_ns = 0, pages = 0, fail = 0;

@@ -508,7 +508,7 @@ void mvs_eyedump(VkQueue queue, const Img &im, uint64_t sc, VkImageLayout lay) {
   if (!g_mvs.eyedump_n) return;
   const uint64_t f = g_mp.frame.load();
   if (f < g_mvs.eyedump_from || f >= g_mvs.eyedump_from + g_mvs.eyedump_n) return;
-  mkdir(g_mvs.eyedump_dir.c_str(), 0755);
+  vos::make_dir(g_mvs.eyedump_dir.c_str());
   for (int on_b = 0; on_b < 2; on_b++)
     for (uint32_t l = 0; l < 2; l++) {
       char path[600];

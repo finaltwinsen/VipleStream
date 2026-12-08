@@ -431,12 +431,16 @@ namespace {
     __atomic_store_n(&g_eye->flags, kVipleEyeFlagImages | (layer_capture ? kVipleEyeFlagLayerCapture : 0u) | (g_eye->flags & kVipleEyeFlagProj), __ATOMIC_RELEASE);
   }
   // 投影層引用過的顏色 swapchain：overlay 的平面層也是顏色 swapchain，layer 要分得出哪些才是眼睛的畫面。呼叫端持有 inst->m
-  void eye_add_proj(const VkImage *images, uint32_t n) {
+  // eye：這個 swapchain 在投影層是哪一眼（0 左、1 右、2 兩眼共用一個兩層的 swapchain），layer 分「每眼一個 swapchain」的左右用
+  void eye_add_proj(const VkImage *images, uint32_t n, int eye) {
     if (!g_eye) return;
     uint32_t c = g_eye->proj_count;
-    for (uint32_t i = 0; i < n && c < kVipleEyeMaxImages; i++) g_eye->proj_image[c++] = (uint64_t) images[i];
+    for (uint32_t i = 0; i < n && c < kVipleEyeMaxImages; i++) {
+      g_eye->proj_eye[c] = (int8_t) eye;
+      g_eye->proj_image[c++] = (uint64_t) images[i];
+    }
     __atomic_store_n(&g_eye->proj_count, c, __ATOMIC_RELEASE);
-    __atomic_store_n(&g_eye->flags, g_eye->flags | kVipleEyeFlagProj, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_eye->flags, g_eye->flags | kVipleEyeFlagProj | kVipleEyeFlagProjEye, __ATOMIC_RELEASE);
   }
   void eye_remove_images(const VkImage *images, uint32_t n) {
     if (!g_eye) return;
@@ -451,7 +455,7 @@ namespace {
     for (uint32_t i = 0; i < c && i < kVipleEyeMaxImages; i++) {
       bool gone = false;
       for (uint32_t k = 0; k < n; k++) gone = gone || g_eye->proj_image[i] == (uint64_t) images[k];
-      if (!gone) g_eye->proj_image[w++] = g_eye->proj_image[i];
+      if (!gone) g_eye->proj_eye[w] = g_eye->proj_eye[i], g_eye->proj_image[w++] = g_eye->proj_image[i];
     }
     __atomic_store_n(&g_eye->proj_count, w, __ATOMIC_RELEASE);
   }
@@ -1978,8 +1982,10 @@ namespace {
         if (!sc || sc->last_released < 0 || sc->depth) continue;
         if (!sc->proj_listed) {
           sc->proj_listed = true;
-          eye_add_proj(sc->images, kSwapchainImages);
-          logf("投影層用的 swapchain #%u 已記進 eye_state（一卡一眼的 layer 只把這些當成眼睛的畫面）", sc->id);
+          // 兩個 view 用同一個 swapchain（xrizer：一個兩層的 swapchain）＝兩眼共用；否則這個 view 就是它的眼別
+          const int role = (p->viewCount >= 2 && p->views[0].subImage.swapchain == p->views[1].subImage.swapchain) ? 2 : (int) v;
+          eye_add_proj(sc->images, kSwapchainImages, role);
+          logf("投影層用的 swapchain #%u 已記進 eye_state（一卡一眼的 layer 只把這些當成眼睛的畫面；眼別 %s）", sc->id, role == 2 ? "兩眼共用" : (role == 0 ? "左" : "右"));
         }
         eyes[v].image = sc->images[sc->last_released];
         eyes[v].format = sc->vk_format;
@@ -2028,6 +2034,12 @@ namespace {
       publish_stamp(stamp_tick, stamped, g_head_sample);
     }
     if (!inst->cfg.layer_capture) s->capture.on_end_frame(eyes, quads, fe->displayTime);
+#if defined(_WIN32)
+    // §VR-DUALGPU-WIN：layer 擷取時 runtime 不自己擷取，也就不會經 d3d_queue_lock 把 DXVK 累積的 D3D11 指令送出。
+    // DXVK 沒有 Present 時會把好幾幀的指令累積成一次提交，layer 就看不到「這一幀兩眼都複製進 swapchain」、兩眼也會跨幀配對。
+    // 這裡照 Linux 的 wineopenxr（xrReleaseSwapchainImage 時讓 DXVK 送完）在每幀結尾送出一次。
+    else if (s->d3d11 && s->d3d_iop) s->d3d_iop->FlushRenderingCommands();
+#endif
 
     const int64_t now = mono_ns();
     // 停頓診斷：這一幀比上一幀晚了多少，以及晚在哪一段（都以上一次 xrEndFrame 返回為零點，單位 ms；負值＝在那之前就呼叫了）。

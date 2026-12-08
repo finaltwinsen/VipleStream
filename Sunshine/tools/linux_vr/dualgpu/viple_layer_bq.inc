@@ -37,7 +37,7 @@ struct Bq {
   }
 
   void wake() {
-    if (sleeping.load(std::memory_order_relaxed)) syscall(SYS_futex, (int *) &sleeping, FUTEX_WAKE_PRIVATE, 1, nullptr, nullptr, 0);
+    if (sleeping.load(std::memory_order_relaxed)) vos::futex_wake((int *) &sleeping);
   }
   void publish() {
     const uint64_t x = w.load(std::memory_order_relaxed);
@@ -110,8 +110,7 @@ struct Bq {
         }
         sleeping.store(1, std::memory_order_seq_cst);
         if (head.load(std::memory_order_seq_cst) == t && !quit.load()) {
-          timespec ts {0, 200000};
-          syscall(SYS_futex, (int *) &sleeping, FUTEX_WAIT_PRIVATE, 1, &ts, nullptr, 0);
+          vos::futex_wait((int *) &sleeping, 1, 200000);
         }
         sleeping.store(0, std::memory_order_relaxed);
         continue;
@@ -567,7 +566,7 @@ void bq_start() {  // 第一次在第二張卡錄製時呼叫（持有鎖）
   ensure_swap_dispatch();
   g.bq = new Bq;
   g.bq->lockstep = e && e[0] == '2';
-  g.bq->buf = (uint8_t *) aligned_alloc(4096, Bq::kCap);
+  g.bq->buf = (uint8_t *) vos::aligned_buf_alloc(4096, Bq::kCap);
   g.Br = g.B;
 #define SY(x) \
   if (g.B.x) g.B.x = BqT<&Disp::x>::sync
@@ -640,11 +639,11 @@ void bq_stop() {
   if (!g.bq) return;
   if (g.bq_on) g.bq->wait(bq_pos());
   g.bq->quit = 1;
-  syscall(SYS_futex, (int *) &g.bq->sleeping, FUTEX_WAKE_PRIVATE, 1, nullptr, nullptr, 0);
+  vos::futex_wake((int *) &g.bq->sleeping);
   if (g.bq->th.joinable()) g.bq->th.join();
   g.bq_on = false;
   g.B = g.Br;
-  free(g.bq->buf);
+  vos::aligned_buf_free(g.bq->buf);
   delete g.bq;
   g.bq = nullptr;
 }
@@ -657,8 +656,8 @@ std::string bq_stats() {
     (unsigned long long) g.bq->n_drain, g.bq->drain_ns / 1e6, (unsigned long long) g.bq->sub_n, g.bq->sub_ns / 1e6, (unsigned long long) g.bq_err.load(), (unsigned long long) g.set_fresh, (unsigned long long) g.desc_dead, (unsigned long long) g.dpool_eager);
   std::string o = cs + b;
   for (auto &x : g.bq->who) {
-    Dl_info di {};
-    if (x.first && dladdr(x.first, &di)) snprintf(b, sizeof b, " 0x%llx:%llu", (unsigned long long) ((char *) x.first - (char *) di.dli_fbase), (unsigned long long) x.second), o += b;
+    vos::ModInfo di {};
+    if (x.first && vos::module_of(x.first, &di)) snprintf(b, sizeof b, " 0x%llx:%llu", (unsigned long long) ((char *) x.first - (char *) di.base), (unsigned long long) x.second), o += b;
   }
   return o;
 }

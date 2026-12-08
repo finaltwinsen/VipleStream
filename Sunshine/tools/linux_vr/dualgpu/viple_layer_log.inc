@@ -2,7 +2,7 @@
 // 第 1c 階段：layer 的 log 與統計檔一律由背景執行緒寫（佇列＋單一寫入執行緒）。
 // 應用程式的執行緒上不可以有同步寫檔：放在機械硬碟上時，日誌 commit 時一次寫入會被擋 0.06～1.6 秒。
 // 佇列有上限（筆數與位元組），滿了就丟掉並計數，寫入執行緒追上後印一行「丟了幾筆」。
-// 崩潰處理程式（b8e_sigbt 等）仍直接 write(2)，不經這裡。
+// 崩潰處理程式（vos::bt_handler 等）仍直接 write(2)，不經這裡。實際的輸出（stderr、寫檔）在 vos::log_stderr／vos::file_put。
 struct LogJob {
   int kind = 0;  // 0＝stderr、1＝附加到檔案、2＝覆寫檔案
   std::string path, data;
@@ -20,18 +20,6 @@ constexpr size_t kLogMaxJobs = 8192, kLogMaxBytes = 256u << 20;
 LogQ &lq() {
   static LogQ *p = new LogQ;  // 故意不釋放：行程結束時背景執行緒可能還在用
   return *p;
-}
-
-void log_write_all(int fd, const char *p, size_t n) {
-  while (n) {
-    ssize_t w = write(fd, p, n);
-    if (w <= 0) {
-      if (w < 0 && errno == EINTR) continue;
-      return;
-    }
-    p += w;
-    n -= (size_t) w;
-  }
 }
 
 void log_thread() {
@@ -53,17 +41,14 @@ void log_thread() {
     if (lost) {
       char b[128];
       int n = snprintf(b, sizeof b, "[VIPLE-MIRROR] %d log 佇列滿過，丟掉 %llu 筆\n", (int) getpid(), (unsigned long long) lost);
-      log_write_all(2, b, (size_t) n);
+      vos::log_stderr(b, (size_t) n);
     }
     for (auto &j : take) {
       if (j.kind == 0) {
-        log_write_all(2, j.data.data(), j.data.size());
+        vos::log_stderr(j.data.data(), j.data.size());
         continue;
       }
-      int fd = open(j.path.c_str(), O_WRONLY | O_CREAT | O_CLOEXEC | (j.kind == 1 ? O_APPEND : O_TRUNC), 0644);
-      if (fd < 0) continue;
-      log_write_all(fd, j.data.data(), j.data.size());
-      close(fd);
+      vos::file_put(j.path, j.data, j.kind == 1);
     }
   }
 }

@@ -447,8 +447,8 @@ void s1b_queue_done(VkQueue queue, uint64_t upto) {
 // ---------------------------------------------------------------- 映射
 
 void s1b_free_shadow(Mem &m) {
-  if (m.shadow) munmap(m.shadow, (size_t) m.size_a);
-  if (m.last) munmap(m.last, (size_t) m.size_a);
+  if (m.shadow) vos::shadow_free(m.shadow, (size_t) m.size_a);
+  if (m.last) vos::shadow_free(m.last, (size_t) m.size_a);
   m.shadow = m.last = nullptr;
 }
 
@@ -468,11 +468,12 @@ bool s1b_ensure_shadow(Mem &m, VkMemoryMapFlags fl = 0, VkResult *res = nullptr)
     if (g.A.unmap_mem) g.A.unmap_mem(devA(), h);
     return false;
   }
-  void *sh = mmap(nullptr, (size_t) m.size_a, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-  void *ls = mmap(nullptr, (size_t) m.size_a, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-  if (sh == MAP_FAILED || ls == MAP_FAILED) {
-    if (sh != MAP_FAILED) munmap(sh, (size_t) m.size_a);
-    if (ls != MAP_FAILED) munmap(ls, (size_t) m.size_a);
+  // 影子帶髒頁追蹤（Windows 要在配置時就帶寫入監看；Linux 在下面 wp_reg 註冊），last 不用
+  void *sh = vos::shadow_alloc((size_t) m.size_a, true);
+  void *ls = vos::shadow_alloc((size_t) m.size_a, false);
+  if (!sh || !ls) {
+    if (sh) vos::shadow_free(sh, (size_t) m.size_a);
+    if (ls) vos::shadow_free(ls, (size_t) m.size_a);
     if (g.A.unmap_mem) g.A.unmap_mem(devA(), h);
     if (g.B.unmap_mem) g.B.unmap_mem(g.dev_b, m.b);
     logfmt("影子配置失敗（%llu 位元組）", (unsigned long long) m.size_a);
@@ -639,20 +640,13 @@ SlowFreeQ &slow_free_q() {
   static SlowFreeQ *p = new SlowFreeQ;  // 故意不釋放：行程結束時背景執行緒可能還在用
   return *p;
 }
-// 一大塊匿名記憶體分小段解除映射：munmap 要拿整個行程的 mmap 寫鎖，一次放 64 MB 會讓別的執行緒的缺頁與驅動呼叫跟著等好幾毫秒
-void slow_munmap(void *p, size_t n) {
-  if (!p || !n) return;
-  const size_t step = 1u << 20;
-  for (size_t off = 0; off < n; off += step) {
-    munmap((uint8_t *) p + off, std::min(step, n - off));
-    usleep(150);
-  }
-}
+// 影子在背景執行緒釋放（Linux 分小段 munmap，見 vos::shadow_free_slow）
+void slow_munmap(void *p, size_t n) { vos::shadow_free_slow(p, n); }
 std::string wall_hms() {
   timespec w {};
   clock_gettime(CLOCK_REALTIME, &w);
   tm t {};
-  localtime_r(&w.tv_sec, &t);
+  vos::local_time(w.tv_sec, &t);
   char b[32];
   snprintf(b, sizeof b, "%02d:%02d:%02d.%03ld", t.tm_hour, t.tm_min, t.tm_sec, w.tv_nsec / 1000000);
   return b;
@@ -1184,8 +1178,10 @@ VkResult s1b_submit2(std::unique_lock<DevMu> &lk, VkQueue queue, uint32_t n, con
       Cb *c = cb_of(app);
       if (c && c->has_draw) has_eye_draw = true;
       if (!c) continue;
-      if (c->mp_sc_mask) {  // 這一筆把畫面複製進 XR swapchain：兩層都到齊就是一幀的結尾
+      if (c->mp_sc_mask) {  // 這一筆把畫面複製進 XR swapchain：兩層（或每眼一個 swapchain 的兩眼）都到齊就是一幀的結尾
         g_mp.pend_sc = c->mp_sc;
+        for (int e = 0; e < 2; e++)
+          if (c->mp_sc_mask & (1u << e)) g_mp.pend_eye_sc[e] = c->mp_sc_e[e];
         g_mp.pend_mask |= c->mp_sc_mask;
         c->mp_sc_mask = 0;
       }
@@ -1353,7 +1349,9 @@ VkResult s1b_submit2(std::unique_lock<DevMu> &lk, VkQueue queue, uint32_t n, con
     g_mp.pend_mask = 0;
     g.present_calls++;
     g.mu.take_inner();
-    mp_present(lk, queue, g_mp.pend_sc);
+    const uint64_t eye_sc[2] = {g_mp.pend_eye_sc[0], g_mp.pend_eye_sc[1]};  // mp_present 中途會放鎖：先取下來再清
+    g_mp.pend_eye_sc[0] = g_mp.pend_eye_sc[1] = 0;
+    mp_present(lk, queue, g_mp.pend_sc, eye_sc);
   }
   if (g.s1b_nopresent && has_eye_draw) {
     // 不 present：這一筆當成一幀的結尾
@@ -1537,7 +1535,7 @@ std::vector<std::string> s1b_stats_lines() {
   snprintf(b, sizeof b, "s1b submits A=%llu B=%llu cb_not_sent_to_b=%llu shadow_slot_miss=%llu log_lines=%llu log_dropped=%llu log_queue_max=%llu dirty_scan=%s n=%llu avg_us=%.1f pages=%llu fail=%llu",
     (unsigned long long) g.submits_a, (unsigned long long) g.submits_b, (unsigned long long) g.b_skip_n, (unsigned long long) g.missed["vkBeginCommandBuffer.slot"],
     (unsigned long long) lq().total, (unsigned long long) lq().dropped, (unsigned long long) lq().qmax,
-    g_wp.ok ? "pagemap" : "memcmp", (unsigned long long) g_wp.scans, g_wp.scans ? g_wp.scan_ns / 1e3 / g_wp.scans : 0.0, (unsigned long long) g_wp.pages, (unsigned long long) g_wp.fail);
+    g_wp.ok ? g_wp.name : "memcmp", (unsigned long long) g_wp.scans, g_wp.scans ? g_wp.scan_ns / 1e3 / g_wp.scans : 0.0, (unsigned long long) g_wp.pages, (unsigned long long) g_wp.fail);
   out.push_back(b);
   snprintf(b, sizeof b, "s2a img_rects_max=%llu img_compacts=%llu img_cs_keep=%llu fmt_unknown=%llu resubmit_b=%llu resubmit_miss=%llu wait_before_signal=%llu bda_same=%llu bda_diff=%llu bda_retry=%llu bda_alloc_fail=%llu pnext_drop=%llu lost_right=%llu b_bad_cb=%llu split_off=%d %s", (unsigned long long) g.img_rect_max, (unsigned long long) g.img_compacts, (unsigned long long) g.img_cs_keep, (unsigned long long) g.fmt_unknown,
     (unsigned long long) g.resubmit_b, (unsigned long long) g.resubmit_miss, (unsigned long long) g.wait_before_signal, (unsigned long long) g.bda_same, (unsigned long long) g.bda_diff, (unsigned long long) g.bda_retry, (unsigned long long) g.bda_alloc_fail, (unsigned long long) g.gen_pnext_drop, (unsigned long long) g.lost_right, (unsigned long long) g.b_bad_n, g.split_off ? 1 : 0, g.split_off_why.c_str());

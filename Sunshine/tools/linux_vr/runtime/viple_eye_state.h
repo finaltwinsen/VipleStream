@@ -10,6 +10,7 @@ inline constexpr uint32_t kVipleEyeMagic = 0x45594531u;  // 'EYE1'
 inline constexpr uint32_t kVipleEyeFlagImages = 1u;        // pid 之後的欄位有效
 inline constexpr uint32_t kVipleEyeFlagLayerCapture = 2u;  // runtime 不自己擷取（runtime.conf 的 layer_capture = 1），由雙卡 layer 擷取
 inline constexpr uint32_t kVipleEyeFlagProj = 4u;          // proj_* 有效：投影層（兩眼的畫面）引用過的 swapchain
+inline constexpr uint32_t kVipleEyeFlagProjEye = 8u;       // proj_eye 有效（§VR-DUALGPU-WIN，2026-12-08）
 
 inline constexpr uint32_t kVipleEyeMaxImages = 16;
 
@@ -34,4 +35,8 @@ struct VipleEyeState {
   uint32_t proj_count;  // proj_image 的有效筆數
   uint32_t proj_reserved;
   uint64_t proj_image[kVipleEyeMaxImages];
+  // ── 以下 flags 有 kVipleEyeFlagProjEye 才有效（§VR-DUALGPU-WIN 2026-12-08 加在最後面，舊的讀取端不受影響）──
+  // proj_image[i] 在投影層裡是哪一眼：0 左、1 右、2 兩眼共用一個 swapchain（xrizer 的兩層 swapchain，眼別看複製到第幾層）、-1 不知道。
+  // OpenComposite（Windows）與每眼各開一個 swapchain 的 OpenXR 程式，兩個 swapchain 都只有一層，layer 要靠這個才分得出左右。
+  int8_t proj_eye[kVipleEyeMaxImages];
 };

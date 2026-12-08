@@ -9,6 +9,7 @@ OUT="${1:?usage: gen_all.sh <output dir>}"
 mkdir -p "$OUT"
 X=${VK_XML:-/usr/share/vulkan/registry/vk.xml}
 H=${VK_CORE_H:-/usr/include/vulkan/vulkan_core.h}
-python3 "$HERE/gen/gen_fmt.py" "$X" "$OUT/viple_fmt_gen.inc" "$H"
-python3 "$HERE/gen/gen_feat.py" "$X" "$H" "$OUT/viple_feat_size.inc"
-python3 "$HERE/gen/gen_wrap.py" "$X" "$H" "$HERE" "$HERE/gen/dxvk_names.txt" "$OUT"
+PY=${PYTHON:-python3}  # Windows（build_win.sh）會指定實際的 python
+$PY "$HERE/gen/gen_fmt.py" "$X" "$OUT/viple_fmt_gen.inc" "$H"
+$PY "$HERE/gen/gen_feat.py" "$X" "$H" "$OUT/viple_feat_size.inc"
+$PY "$HERE/gen/gen_wrap.py" "$X" "$H" "$HERE" "$HERE/gen/dxvk_names.txt" "$OUT"

@@ -29,29 +29,28 @@ const LayerCfg &layer_cfg() {
     if (const char *a = getenv("SteamAppId")) c.steam_appid = (uint32_t) strtoul(a, nullptr, 10);
     // Wine／Proton 的輔助程式：和遊戲在同一棵 Steam 行程樹、SteamAppId 也一樣，server 的遊戲過濾擋不掉（12-07 端到端實測
     // explorer.exe、xalia.exe、Proton 的 steam.exe 都拿到 dual）。它們不是遊戲，一律當成 Off，連 server 都不連
-    const std::string comm = viple_vr_ipc::self_comm();
-    if (viple_vr_ipc::is_wine_helper_comm(comm.c_str())) {
+    std::string comm;
+    if (vos::helper_process(&comm)) {
       // 當成「連上了、server 說 Off」：vcfg 一律回 nullptr＝直通，環境變數也不看
       c.ipc = true;
       c.mode = (uint32_t) viple_vr_ipc::LayerMode::Off;
       c.why = "helper process " + comm;
       return c;
     }
-    const uid_t uid = getuid();
     std::string err;
-    const int fd = viple_vr_ipc::connect_abstract(viple_vr_ipc::control_name(uid), uid, &err);
+    const int fd = vos::ctl_connect(&err);  // Linux：abstract viplestream-vr-<uid>；Windows：pipe viplestream-vr-<登入工作階段>
     if (fd < 0) {
       c.why = "no VR session on the control socket (" + err + ")";
       return c;
     }
     viple_vr_ipc::HandshakeResult r =
-      viple_vr_ipc::handshake(fd, viple_vr_ipc::make_hello(viple_vr_ipc::Role::Layer, (uint32_t) getpid(), c.steam_appid, "layer"), 1000);
-    for (int &f : r.region_fd) {
-      if (f >= 0) close(f);
-      f = -1;
+      vos::ctl_handshake(fd, viple_vr_ipc::make_hello(viple_vr_ipc::Role::Layer, (uint32_t) getpid(), c.steam_appid, "layer"), 1000);
+    for (auto &f : r.region_fd) {
+      viple_vr_ipc::close_handle(f);
+      f = viple_vr_ipc::kInvalidPlatformHandle;
     }
     if (!r.ok) {
-      close(fd);
+      vos::conn_close(fd);
       c.why = "handshake failed: " + r.error;
       return c;
     }
@@ -71,7 +70,7 @@ const LayerCfg &layer_cfg() {
         pos = end + 1;
       }
     }
-    if (c.mode == (uint32_t) viple_vr_ipc::LayerMode::Off) close(fd);
+    if (c.mode == (uint32_t) viple_vr_ipc::LayerMode::Off) vos::conn_close(fd);
     else c.fd = fd;  // 留著：server 以此知道 layer 還在
     return c;
   }();
@@ -112,7 +111,7 @@ void report_degraded(uint32_t reason, const char *detail) {
     return;
   }
   const viple_vr_ipc::LayerReport m = viple_vr_ipc::make_layer_report(viple_vr_ipc::LayerState::DualDegraded, (viple_vr_ipc::DegradeReason) reason, (uint32_t) getpid(), detail);
-  const ssize_t n = send(c.fd, &m, sizeof m, MSG_NOSIGNAL | MSG_DONTWAIT);
+  const ssize_t n = vos::conn_send_nb(c.fd, &m, sizeof m);
   logfmt("[VIPLE-VR-DUAL] reported dual-degraded to the server (%s: %s)%s", viple_vr_ipc::degrade_reason_name(reason), detail ? detail : "",
     n == (ssize_t) sizeof m ? "" : " - send failed");
 }

@@ -24,6 +24,13 @@ bash build.sh [--test-tools] [輸出目錄]
 - `gen/gen_all.sh` 由 vk.xml 重新產生格式表與函式包裝（`viple_gen_*.inc`、`viple_fmt_gen.inc`），build.sh 每次都會跑。
 - `--test-tools` 另建開發驗證用的雙卡接收端 `viple_eye_recv`（逐像素核對、條碼對幀）與 `read_barcode.ptx`。
 
+Windows（§VR-DUALGPU-WIN，DXVK＋OpenComposite＋`../runtime` 的 Windows 版）：`bash build_win.sh [輸出目錄]`（MSYS2 ucrt64 的 g++、
+Vulkan SDK 的標頭與 vk.xml），產出 `VkLayer_viple_dualgpu.dll` 與 manifest。作業系統相關的部分在 `viple_layer_os_posix.h`／
+`viple_layer_os_win32.h`（namespace `vos`），Linux 專屬的髒頁追蹤與取樣（`viple_layer_dirty.inc`、`viple_layer_prof.inc`）在 Windows 換成
+`viple_layer_win32.inc`（寫入監看 `MEM_WRITE_WATCH`＋`GetWriteWatch`）。擷取是 named pipe＋`OPAQUE_WIN32`（handle 由 server 自己
+`DuplicateHandle`，layer 留著直到擷取環釋放）；開發驗證的接收端是 `../recv/viple_vr_recv_win.cpp`（`--layer-mode dual --layer-capture`）。
+只有一張卡時可用開發用的 `VIPLE_MIRROR_DEV_SAME_GPU=1`（同一張卡開兩個 VkDevice，只驗正確性）。
+
 ## 目前的狀態（2026-12-07）
 
 - 在 CachyOS 雙 GTX 1660 Ti 上，用 Eleven Table Tennis（DXVK／D3D11，經 xrizer）由真頭盔配戴驗過：

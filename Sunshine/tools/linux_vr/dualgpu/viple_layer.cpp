@@ -55,29 +55,18 @@
 #include <vector>
 #include <map>
 #include <tuple>
-#include <sys/stat.h>
-
-#include <dlfcn.h>
-#include <dirent.h>
-#include <execinfo.h>
-#include <fcntl.h>
-#include <signal.h>
-#include <linux/fs.h>
-#include <linux/futex.h>
-#include <linux/userfaultfd.h>
-#include <sys/ioctl.h>
-#include <sys/syscall.h>
-#include <sys/mman.h>
-#include <sys/prctl.h>
-#include <sys/socket.h>
-#include <sys/un.h>
-#include <time.h>
-#include <unistd.h>
 
 #include "../runtime/viple_eye_state.h"
 #include "viple_dual_proto.h"
 #include "../runtime/viple_xr_proto.h"
 #include "../common/viple_vr_ipc.h"
+
+// §VR-DUALGPU-WIN：作業系統相關的部分（/proc、mmap、AF_UNIX、SCM_RIGHTS、futex、訊號、dladdr）都在 namespace vos
+#if defined(_WIN32)
+  #include "viple_layer_os_win32.h"
+#else
+  #include "viple_layer_os_posix.h"
+#endif
 
 extern "C" VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL VK_LAYER_VIPLE_dualgpuGetInstanceProcAddr(VkInstance inst, const char *name);
 
@@ -85,11 +74,7 @@ namespace {
 
   constexpr const char *kLayerName = "VK_LAYER_VIPLE_dualgpu";
 
-  uint64_t now_ns() {
-    timespec ts {};
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (uint64_t) ts.tv_sec * 1000000000ull + (uint64_t) ts.tv_nsec;
-  }
+  uint64_t now_ns() { return vos::mono_ns(); }
 
 #include "viple_layer_mu.inc"
 #include "viple_layer_map.inc"
@@ -125,91 +110,26 @@ namespace {
     return on != 0;
   }
 
-  long b8e_tid_now() { return (long) syscall(SYS_gettid); }
+  long b8e_tid_now() { return vos::tid_now(); }
 
   void b8e_thread_dump(const char *why) {
-    DIR *d = opendir("/proc/self/task");
-    if (!d) return;
-    struct dirent *e;
-    char path[128];
-    while ((e = readdir(d))) {
-      if (e->d_name[0] < '0' || e->d_name[0] > '9') continue;
-      char comm[32] = "?";
-      char wch[64] = "";
-      char st = '?';
-      snprintf(path, sizeof path, "/proc/self/task/%s/comm", e->d_name);
-      if (FILE *f = fopen(path, "r")) {
-        if (fgets(comm, sizeof comm, f)) comm[strcspn(comm, "\n")] = 0;
-        fclose(f);
-      }
-      snprintf(path, sizeof path, "/proc/self/task/%s/stat", e->d_name);
-      if (FILE *f = fopen(path, "r")) {
-        char buf[512];
-        if (fgets(buf, sizeof buf, f)) {
-          char *p = strrchr(buf, ')');
-          if (p && p[1] == ' ') st = p[2];
-        }
-        fclose(f);
-      }
-      snprintf(path, sizeof path, "/proc/self/task/%s/wchan", e->d_name);
-      if (FILE *f = fopen(path, "r")) {
-        if (!fgets(wch, sizeof wch, f)) wch[0] = 0;
-        wch[strcspn(wch, "\n")] = 0;
-        fclose(f);
-      }
-      logfmt("%s 緒 %s comm=%s state=%c wchan=%s", why, e->d_name, comm, st, wch);
-    }
-    closedir(d);
+    vos::each_thread([&](const char *tid, const char *comm, char st, const char *wch) { logfmt("%s 緒 %s comm=%s state=%c wchan=%s", why, tid, comm, st, wch); });
   }
 
-  int g_b8e_sig = 0;
   std::atomic<int> g_b8e_bt_ok {0};
   std::atomic<int> g_b8e_bt_n {0};
 
-  // 訊號處理程式跑在被中斷的那條緒上，backtrace() 因此拿到那一條緒的堆疊。
-  void b8e_sigbt(int, siginfo_t *, void *) {
-    static std::atomic<int> busy {0};
-    if (busy.exchange(1)) return;
-    char hdr[64];
-    int n = snprintf(hdr, sizeof hdr, "  [BT tid=%ld]\n", b8e_tid_now());
-    if (n > 0) (void) write(2, hdr, (size_t) n < sizeof hdr ? (size_t) n : sizeof hdr);
-    void *bt[40];
-    int nb = backtrace(bt, 40);
-    backtrace_symbols_fd(bt, nb, 2);
-    busy.store(0);
-  }
-
+  // 背蹤訊號（vos::bt_arm）：訊號處理程式跑在被中斷的那條緒上，拿到的是那一條緒的堆疊。Windows 沒有這個機制
   void b8e_arm_bt() {
-    g_b8e_sig = SIGRTMAX - 4;
-    struct sigaction sa {};
-    sa.sa_sigaction = b8e_sigbt;
-    sa.sa_flags = SA_SIGINFO | SA_RESTART;
-    sigemptyset(&sa.sa_mask);
-    struct sigaction old {};
-    if (sigaction(g_b8e_sig, &sa, &old) != 0) return;
-    if (old.sa_handler != SIG_DFL || (old.sa_flags & SA_SIGINFO)) {
-      logfmt("SIGRT %d 已被佔用，不送背蹤", g_b8e_sig);
-      return;
-    }
-    g_b8e_bt_ok.store(1);
+    const int r = vos::bt_arm();
+    if (r < 0) logfmt("SIGRT %d 已被佔用，不送背蹤", vos::bt_sig());
+    if (r > 0) g_b8e_bt_ok.store(1);
   }
 
   void b8e_backtraces() {
     if (g_b8e_bt_ok.load() == 0) return;
     if (g_b8e_bt_n.fetch_add(1) >= 2) return;
-    DIR *d = opendir("/proc/self/task");
-    if (!d) return;
-    struct dirent *e;
-    while ((e = readdir(d))) {
-      if (e->d_name[0] < '0' || e->d_name[0] > '9') continue;
-      long tid = atol(e->d_name);
-      if (tid == b8e_tid_now()) continue;
-      syscall(SYS_tgkill, getpid(), tid, g_b8e_sig);
-      struct timespec ts {0, 30000000};
-      nanosleep(&ts, nullptr);
-    }
-    closedir(d);
-    logf("已對每條緒送背蹤訊號");
+    if (vos::bt_signal_others(b8e_tid_now())) logf("已對每條緒送背蹤訊號");
   }
 
   void b8e_watchdog() {
@@ -448,6 +368,7 @@ namespace {
     uint32_t rect_lim = 256;      // 超過就合併一次
     uint8_t mp_tag = 0;           // 多 pass 立體：0 未知、1 左眼的貼圖、2 右眼的貼圖、3 兩眼共用、4 兩眼並排在同一張（見 viple_layer_mp.inc）
     uint8_t mp_lmask = 0;         // 這張貼圖被複製到 XR swapchain 的哪幾層（bit0＝第 0 層、bit1＝第 1 層）
+    uint8_t mp_emask = 0;         // 每眼一個 XR swapchain（§VR-DUALGPU-WIN）：這張貼圖被複製進哪幾眼的 swapchain（bit0 左、bit1 右）
     uint8_t samples = 1;
     uint8_t mp_e1 = 0, mp_e2 = 0, mp_pend = 0;  // 多 pass 立體：這張（MSAA）貼圖最近兩次被 resolve 到哪一眼、這一次用它時猜的眼別
     uint16_t mp_conf = 0;                      // 連續猜對幾次
@@ -555,6 +476,7 @@ namespace {
     uint8_t mvs_want = 0, mvs_bound = 0;  // bit0 第一張卡、bit1 第二張卡：要用／已經綁了單眼版
     VkPipeline mvs_pa = VK_NULL_HANDLE, mvs_pb = VK_NULL_HANDLE;  // 單眼版（第一張卡留左眼、第二張卡留右眼）
     uint64_t mp_sc = 0;
+    uint64_t mp_sc_e[2] {};  // 每眼一個 XR swapchain（§VR-DUALGPU-WIN）：這條 command buffer 複製進的左／右眼 swapchain 影像
     bool rp_proxy = false;
     struct S1RtStat *rp_stat = nullptr;  // 這一層繪圖的統計；第一次 draw 才查
     VkCommandBuffer app = VK_NULL_HANDLE;  // 應用程式的那一條
@@ -1093,8 +1015,12 @@ namespace {
   }
 
 #include "viple_layer_own.inc"
+#if defined(_WIN32)
+#include "viple_layer_win32.inc"  // 髒頁追蹤（寫入監看）與取樣的 Windows 版
+#else
 #include "viple_layer_dirty.inc"
 #include "viple_layer_prof.inc"
+#endif
 #include "viple_layer_bq.inc"
 
   // B8e：B 的鏡像狀態缺一塊就不要在 B 上畫。記錄一次就夠，不要每幀洗版。
@@ -1123,20 +1049,17 @@ namespace {
 
   void map_eye() {
     if (g.eye) return;
-    const char *xdg = getenv("XDG_RUNTIME_DIR");
-    std::string path = std::string(xdg ? xdg : "/tmp") + "/viple-vr/eye_state";
-    int fd = open(path.c_str(), O_RDONLY);
-    if (fd < 0) return;
-    void *p = mmap(nullptr, sizeof(VipleEyeState), PROT_READ, MAP_SHARED, fd, 0);
-    close(fd);
-    if (p == MAP_FAILED) return;
+    // Linux：$XDG_RUNTIME_DIR/viple-vr/eye_state；Windows：先問同一個行程裡的 runtime，沒有才開檔（vos::eye_state_map）
+    const char *how = "";
+    void *p = vos::eye_state_map(sizeof(VipleEyeState), &how);
+    if (!p) return;
     auto *e = (VipleEyeState *) p;
     if (e->magic != kVipleEyeMagic) {
-      munmap(p, sizeof(VipleEyeState));
+      vos::eye_state_unmap(p, sizeof(VipleEyeState));
       return;
     }
     g.eye = e;
-    logf("已映射 eye_state（active_eye + frame_tick）");
+    logfmt("已映射 eye_state（active_eye + frame_tick）%s", how);
   }
 
   int read_eye() {
@@ -1370,6 +1293,7 @@ namespace {
     uint64_t caps = 0, connects = 0, disconnects = 0, connect_fails = 0, last_tick = ~0ull;
     uint64_t reconnect_at = 0, stat_ns = 0, stat_frame = 0;
     uint64_t pend_sc = 0;
+    uint64_t pend_eye_sc[2] {};  // 每眼一個 XR swapchain 時，左／右眼各自的 swapchain 影像（兩個都有才走這條；否則照 pend_sc 的兩層）
     uint8_t pend_mask = 0;
     std::atomic<bool> cap_broken {false};
   };
@@ -1378,7 +1302,7 @@ namespace {
   void mp_note_xfer(Cb *c, VkImage src, VkImage dst, const VkImageSubresourceLayers &ss, const VkImageSubresourceLayers &ds, uint32_t w, uint32_t h, const char *kind);
   void mp_begin_rp(Cb *c, const VkRenderingInfo *info);
   void mp_end_rp(Cb *c);
-  void mp_present(std::unique_lock<DevMu> &lk, VkQueue queue, uint64_t sc);
+  void mp_present(std::unique_lock<DevMu> &lk, VkQueue queue, uint64_t sc, const uint64_t eye_sc[2]);
 
   // ---------------------------------------------------------------- 一次繪製畫兩眼的偵查（viple_layer_mvs.inc，只記錄）
   struct MvsGlobal {
@@ -1468,7 +1392,7 @@ namespace {
       if (fd < 0) continue;
       for (;;) {
         viple_xr::AckMsg a {};
-        ssize_t n = recv(fd, &a, sizeof a, MSG_DONTWAIT);
+        ssize_t n = vos::conn_recv_nb(fd, &a, sizeof a);
         if (n == (ssize_t) sizeof a) {
           if (a.slot < 3 && a.epoch == g.cap_epoch) {
             g.ack_mask[a.slot] |= (uint8_t) (1u << e);
@@ -1498,7 +1422,7 @@ namespace {
     if (g.cap_sock < 0) return;
     for (;;) {
       viple_dual::AckMsg a {};
-      ssize_t n = recv(g.cap_sock, &a, sizeof a, MSG_DONTWAIT);
+      ssize_t n = vos::conn_recv_nb(g.cap_sock, &a, sizeof a);
       if (n == (ssize_t) sizeof a) {
         if (a.slot < 3 && a.epoch == g.cap_epoch) {
           g.slot_state[a.slot] = 0;
@@ -1630,7 +1554,7 @@ namespace {
         xm.t_submit_ns = f->t_claim ? f->t_claim : f->t_sub[e];
         xm.t_ready_ns = f->t_sub[e];  // OUT=local：t_sub 記的是這一眼的 fence 第一次看到完成的時刻
         int fd = e == 0 ? g.cap_sock : g.cap_sock2;
-        if (send(fd, &xm, sizeof xm, MSG_NOSIGNAL) != (ssize_t) sizeof xm) {
+        if (vos::conn_send(fd, &xm, sizeof xm) != (ssize_t) sizeof xm) {
           // 左眼已送、右眼失敗時這一格兩邊都不會 ack 齊：當成丟掉，接收端配不到對就不編
           g.slot_state[f->slot] = 0;
           f->skip = true;
@@ -1656,7 +1580,7 @@ namespace {
     fm.t_submit_ns[1] = f->t_sub[1];
     int64_t ready = (int64_t) now_ns();
     fm.t_ready_ns[0] = fm.t_ready_ns[1] = ready;
-    if (send(g.cap_sock, &fm, sizeof fm, MSG_NOSIGNAL) != (ssize_t) sizeof fm) {
+    if (vos::conn_send(g.cap_sock, &fm, sizeof fm) != (ssize_t) sizeof fm) {
       g.slot_state[f->slot] = 0;
       f->skip = true;
       f->live = false;
@@ -1705,7 +1629,7 @@ namespace {
     const VkPhysicalDeviceMemoryProperties &mp = on_b ? g.mem_b : g.mem_a;
     if (!d.create_image || !d.alloc_mem || !d.bind_img || !d.img_req || !dev) return false;
     VkExternalMemoryImageCreateInfo emi {VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO};
-    emi.handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT;
+    emi.handleTypes = vos::kExtMemType;  // Linux：OPAQUE_FD；Windows：OPAQUE_WIN32
     VkImageCreateInfo ici {VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
     ici.pNext = &emi;
     ici.imageType = VK_IMAGE_TYPE_2D;
@@ -1727,7 +1651,7 @@ namespace {
     ded.image = im;
     VkExportMemoryAllocateInfo ex {VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO};
     ex.pNext = &ded;
-    ex.handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT;
+    ex.handleTypes = vos::kExtMemType;
     VkMemoryAllocateInfo ai {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
     ai.pNext = &ex;
     ai.allocationSize = req.size;
@@ -1747,21 +1671,16 @@ namespace {
     if (cfg.ipc && !cfg.capture_name.empty() && std::strcmp(name, viple_xr::kSocketName) == 0) {
       std::string err;
       for (int i = 0; i < 50; i++) {
-        int fd = viple_vr_ipc::connect_abstract(cfg.capture_name, getuid(), &err);
+        int fd = vos::conn_connect_name(cfg.capture_name, &err);
         if (fd >= 0) return fd;
         timespec ts {0, 20 * 1000 * 1000};
         nanosleep(&ts, nullptr);
       }
       logfmt("擷取 socket @%s 連不上（%s），改試路徑式", cfg.capture_name.c_str(), err.c_str());
     }
-    const char *xdg = getenv("XDG_RUNTIME_DIR");
-    sockaddr_un addr {};
-    addr.sun_family = AF_UNIX;
-    snprintf(addr.sun_path, sizeof addr.sun_path, "%s/viple-vr/%s", xdg ? xdg : "/tmp", name);
     for (int i = 0; i < 50; i++) {
-      int fd = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
-      if (fd >= 0 && connect(fd, (sockaddr *) &addr, sizeof addr) == 0) return fd;
-      if (fd >= 0) close(fd);
+      int fd = vos::conn_connect_dir(name);  // 路徑式（Linux）；Windows 是這個登入工作階段預設的擷取 pipe
+      if (fd >= 0) return fd;
       timespec ts {0, 20 * 1000 * 1000};
       nanosleep(&ts, nullptr);
     }
@@ -1775,15 +1694,10 @@ namespace {
       if (g.cap_sock >= 0 && g.cap_sock2 >= 0) logfmt("vxr1x2：兩條 VXR1 連線 %s 已連上（左＝GPU A、右＝GPU B）", viple_xr::kSocketName);
       return g.cap_sock >= 0 && g.cap_sock2 >= 0;
     }
-    const char *xdg = getenv("XDG_RUNTIME_DIR");
-    sockaddr_un addr {};
-    addr.sun_family = AF_UNIX;
-    snprintf(addr.sun_path, sizeof addr.sun_path, "%s/viple-vr/%s", xdg ? xdg : "/tmp", viple_dual::kSocketName);
     for (int i = 0; i < 50 && g.cap_sock < 0; i++) {
-      int fd = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
-      if (fd >= 0 && connect(fd, (sockaddr *) &addr, sizeof addr) == 0) g.cap_sock = fd;
+      int fd = vos::conn_connect_dir(viple_dual::kSocketName);  // VXR2 只有路徑式（Windows 沒有）
+      if (fd >= 0) g.cap_sock = fd;
       else {
-        if (fd >= 0) close(fd);
         timespec ts {0, 20 * 1000 * 1000};
         nanosleep(&ts, nullptr);
       }
@@ -1807,31 +1721,17 @@ namespace {
       // vr_linux_capture.h 的 pack_reserved(1, PresentLayer, SeparateEyes, right_eye)：version 1、source 1、layout 1、bit16 眼別
       msg.reserved = 1u | (1u << 8) | (1u << 12) | (e == 1 ? (1u << 16) : 0u);
       memcpy(msg.device_uuid, on_b ? g.uuid_b : g.uuid_a, 16);
-      int fds[3];
+      vos::Handle fds[3];
       for (int s = 0; s < 3; s++) {
         msg.alloc_size[s] = g.cap_size[e][s];
-        VkMemoryGetFdInfoKHR gi {VK_STRUCTURE_TYPE_MEMORY_GET_FD_INFO_KHR};
-        gi.memory = g.cap_mem[e][s];
-        gi.handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT;
-        if (!d.get_fd || d.get_fd(dev, &gi, &fds[s]) != VK_SUCCESS) {
+        // Linux：vkGetMemoryFdKHR 每次一個新的 fd；Windows：vkGetMemoryWin32HandleKHR 的 NT handle，每塊記憶體一個、一直留著（vos::export_mem）
+        if (!vos::export_mem(d.gdpa, d.get_fd, dev, g.cap_mem[e][s], &fds[s])) {
           logf("vkGetMemoryFdKHR 失敗");
           return false;
         }
       }
-      char ctrl[CMSG_SPACE(sizeof(int) * 3)] {};
-      iovec iov {&msg, sizeof msg};
-      msghdr mh {};
-      mh.msg_iov = &iov;
-      mh.msg_iovlen = 1;
-      mh.msg_control = ctrl;
-      mh.msg_controllen = sizeof ctrl;
-      cmsghdr *cm = CMSG_FIRSTHDR(&mh);
-      cm->cmsg_level = SOL_SOCKET;
-      cm->cmsg_type = SCM_RIGHTS;
-      cm->cmsg_len = CMSG_LEN(sizeof(int) * 3);
-      memcpy(CMSG_DATA(cm), fds, sizeof fds);
-      bool ok = sendmsg(e == 0 ? g.cap_sock : g.cap_sock2, &mh, MSG_NOSIGNAL) == (ssize_t) sizeof msg;
-      for (int fd : fds) close(fd);
+      bool ok = vos::conn_send_handles(e == 0 ? g.cap_sock : g.cap_sock2, &msg, sizeof msg, fds, 3);
+      for (vos::Handle fd : fds) vos::handle_after_send(fd);
       if (!ok) return false;
       logfmt("vxr1x2：eye%d InitMsg reserved=0x%x %ux%u fmt=%d", e, msg.reserved, msg.width, msg.height, (int) msg.vk_format);
     }
@@ -1849,35 +1749,20 @@ namespace {
     msg.pid = (uint32_t) getpid();
     memcpy(msg.device_uuid[0], g.uuid_a, 16);
     memcpy(msg.device_uuid[1], g.uuid_b, 16);
-    int fds[6];
+    vos::Handle fds[6];
     for (int e = 0; e < 2; e++) {
       Disp &d = e == 0 ? g.A : g.B;
       VkDevice dev = e == 0 ? devA() : g.dev_b;
       for (int s = 0; s < 3; s++) {
         msg.alloc_size[e][s] = g.cap_size[e][s];
-        VkMemoryGetFdInfoKHR gi {VK_STRUCTURE_TYPE_MEMORY_GET_FD_INFO_KHR};
-        gi.memory = g.cap_mem[e][s];
-        gi.handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT;
-        if (!d.get_fd || d.get_fd(dev, &gi, &fds[e * 3 + s]) != VK_SUCCESS) {
+        if (!vos::export_mem(d.gdpa, d.get_fd, dev, g.cap_mem[e][s], &fds[e * 3 + s])) {
           logf("vkGetMemoryFdKHR 失敗");
           return false;
         }
       }
     }
-    char ctrl[CMSG_SPACE(sizeof(int) * 6)] {};
-    iovec iov {&msg, sizeof msg};
-    msghdr mh {};
-    mh.msg_iov = &iov;
-    mh.msg_iovlen = 1;
-    mh.msg_control = ctrl;
-    mh.msg_controllen = sizeof ctrl;
-    cmsghdr *cm = CMSG_FIRSTHDR(&mh);
-    cm->cmsg_level = SOL_SOCKET;
-    cm->cmsg_type = SCM_RIGHTS;
-    cm->cmsg_len = CMSG_LEN(sizeof(int) * 6);
-    memcpy(CMSG_DATA(cm), fds, sizeof fds);
-    bool ok = sendmsg(g.cap_sock, &mh, MSG_NOSIGNAL) == (ssize_t) sizeof msg;
-    for (int fd : fds) close(fd);
+    bool ok = vos::conn_send_handles(g.cap_sock, &msg, sizeof msg, fds, 6);
+    for (vos::Handle fd : fds) vos::handle_after_send(fd);
     return ok;
   }
 
@@ -2264,6 +2149,9 @@ namespace {
     if (r != VK_SUCCESS || !dev || !gdpa) {
       g.b_failed = true;
       logfmt("GPU B 建立失敗 VkResult=%d", (int) r);
+      // vkCreateDevice 時已經回報「分眼成立」：第二張卡其實建不起來，改回報不分眼，runtime（xrCreateSession 時問）才會自己擷取，
+      // 不然兩邊都不擷取、server 收不到畫面（§VR-DUALGPU-WIN：Windows 上第二張卡是別家的內顯時遇到，擴充不齊 → -7）
+      set_dual_state(viple_vr_ipc::LayerState::DualDeclined, "second GPU device creation failed");
       return;
     }
     g.dev_b = dev;
@@ -2640,7 +2528,15 @@ namespace {
       if (idx_a < 0 && (ptr || uid)) idx_a = i;
     }
     int idx_b = -1;
-    for (int i = 0; i < (int) cands.size(); i++) {
+    // 開發用（預設關）：VIPLE_MIRROR_DEV_SAME_GPU=1 讓「第二張卡」就是應用程式那張卡——同一張卡建兩個 VkDevice，
+    // 只有一張卡的機器也能驗命令鏡像、兩條擷取連線、逐像素核對。兩個裝置搶同一顆 GPU，效能數字沒有意義；
+    // 正式場次的設定由 server 下發，白名單不會帶這個鍵。
+    const char *dev_same = vcfg("VIPLE_MIRROR_DEV_SAME_GPU");
+    if (dev_same && dev_same[0] == '1' && idx_a >= 0) {
+      idx_b = idx_a;
+      logf("[開發用] VIPLE_MIRROR_DEV_SAME_GPU=1：GPU B 也用應用程式那張卡（同一張卡兩個 VkDevice，只驗正確性，效能沒有意義）");
+    }
+    for (int i = 0; i < (int) cands.size() && idx_b < 0; i++) {
       if (i == idx_a) continue;
       if (!a_zero && memcmp(cands[i].uuid, g.uuid_a, 16) == 0) continue;
       idx_b = i;
@@ -2714,9 +2610,13 @@ namespace {
       for (auto l : g.dead_dsls_a)
         if (g.A.destroy_dsl) g.A.destroy_dsl(dev, l, nullptr);
       g.dead_dsls_a.clear();
-      if (g.cap_sock >= 0) close(g.cap_sock);
-      if (g.cap_sock2 >= 0) close(g.cap_sock2);
+      if (g.cap_sock >= 0) vos::conn_close(g.cap_sock);
+      if (g.cap_sock2 >= 0) vos::conn_close(g.cap_sock2);
       g.cap_sock = g.cap_sock2 = -1;
+      // Windows：擷取環匯出的 NT handle 留到這裡才關（vos::export_forget；Linux 什麼都不做）
+      for (int e = 0; e < 2; e++)
+        for (int s = 0; s < 3; s++)
+          if (g.cap_mem[e][s]) vos::export_forget(cap_on_b(e) ? g.dev_b : devA(), g.cap_mem[e][s]);
       if (g.dev_b) {
         if (g.B.device_wait) g.B.device_wait(g.dev_b);
         if (g.layer_destroy && g.B.destroy_device) {
@@ -2933,7 +2833,7 @@ namespace {
       for (auto *n = (const VkBaseInStructure *) ci2.pNext; n; n = n->pNext) ch += std::to_string((int) n->sType) + ",", odd = odd || n->sType != VK_STRUCTURE_TYPE_IMAGE_FORMAT_LIST_CREATE_INFO;
       static std::atomic<int> n_dbg {0};
       if ((odd || ((im.usage & 0x30) && im.w >= 1024)) && n_dbg.fetch_add(1) < 200) {
-        logfmt("CreateImage：A=%p B=%p %ux%u fmt=%d samples=%d usage=0x%x flags=0x%x chain=%s tid=%d dev#%d", (void *) *out, (void *) im.b, im.w, im.h, (int) im.format, (int) im.samples, (unsigned) im.usage, (unsigned) ci2.flags, ch.c_str(), (int) gettid(), g.devno);
+        logfmt("CreateImage：A=%p B=%p %ux%u fmt=%d samples=%d usage=0x%x flags=0x%x chain=%s tid=%d dev#%d", (void *) *out, (void *) im.b, im.w, im.h, (int) im.format, (int) im.samples, (unsigned) im.usage, (unsigned) ci2.flags, ch.c_str(), (int) vos::tid_now(), g.devno);
       }
     }
     g.images[K(*out)] = im;
@@ -3580,7 +3480,7 @@ namespace {
           if (n_dbg.fetch_add(1) < 60) {
             std::string ch;
             for (auto *n = (const VkBaseInStructure *) ci->pNext; n; n = n->pNext) ch += std::to_string((int) n->sType) + ",";
-            logfmt("AllocMem A：mem=%p size=%llu type=%u chain=%s tid=%d", (void *) *out, (unsigned long long) ci->allocationSize, ci->memoryTypeIndex, ch.c_str(), (int) gettid());
+            logfmt("AllocMem A：mem=%p size=%llu type=%u chain=%s tid=%d", (void *) *out, (unsigned long long) ci->allocationSize, ci->memoryTypeIndex, ch.c_str(), (int) vos::tid_now());
           }
           if (n_dbg.load() <= 60)
             logfmt("AllocMem B：size=%llu type=%u ded=%d img=%p buf=%p exp=%d handleTypes=0x%x flags=%d/0x%x replay=0x%llx img_skip=%llu", (unsigned long long) sz, ty, ex.has_ded ? 1 : 0, (void *) ex.ded.image, (void *) ex.ded.buffer,
@@ -5076,11 +4976,11 @@ namespace {
       // 遊戲每幀多等 30 ms（72 → 31 fps）、server 回到保留畫面。連線留到 vkDestroyDevice 才關。
       if (g_mp.mode != 1) {
         if (g.cap_sock2 >= 0) {
-          close(g.cap_sock2);
+          vos::conn_close(g.cap_sock2);
           g.cap_sock2 = -1;
         }
         if (!g.cap_closed && g.cap_sock >= 0) {
-          close(g.cap_sock);
+          vos::conn_close(g.cap_sock);
           g.cap_sock = -1;
           g.cap_closed = true;
         }
@@ -5344,21 +5244,22 @@ namespace {
 
 extern "C" {
 
-  __attribute__((visibility("default"))) VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL VK_LAYER_VIPLE_dualgpuGetInstanceProcAddr(VkInstance inst, const char *name) {
+  VIPLE_LAYER_EXPORT VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL VK_LAYER_VIPLE_dualgpuGetInstanceProcAddr(VkInstance inst, const char *name) {
     return GetInstanceProcAddr(inst, name);
   }
 
-  __attribute__((visibility("default"))) VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL VK_LAYER_VIPLE_dualgpuGetDeviceProcAddr(VkDevice dev, const char *name) {
+  VIPLE_LAYER_EXPORT VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL VK_LAYER_VIPLE_dualgpuGetDeviceProcAddr(VkDevice dev, const char *name) {
     return GetDeviceProcAddr(dev, name);
   }
 
   // §VR-DUALGPU：OpenXR runtime 在 xrCreateSession 問（viple_vr_ipc::query_dual_layer）
-  __attribute__((visibility("default"))) uint32_t viple_dualgpu_layer_state(void) {
+  VIPLE_LAYER_EXPORT uint32_t viple_dualgpu_layer_state(void) {
     return g_dual_state.load(std::memory_order_acquire);
   }
 
-  __attribute__((visibility("default"))) VKAPI_ATTR VkResult VKAPI_CALL vkNegotiateLoaderLayerInterfaceVersion(VkNegotiateLayerInterface *v) {
+  VIPLE_LAYER_EXPORT VKAPI_ATTR VkResult VKAPI_CALL vkNegotiateLoaderLayerInterfaceVersion(VkNegotiateLayerInterface *v) {
     if (!v || v->sType != LAYER_NEGOTIATE_INTERFACE_STRUCT) return VK_ERROR_INITIALIZATION_FAILED;
+    vos::pin_self();
     if (v->loaderLayerInterfaceVersion < 2) return VK_ERROR_INITIALIZATION_FAILED;
     if (v->loaderLayerInterfaceVersion > 2) v->loaderLayerInterfaceVersion = 2;
     v->pfnGetInstanceProcAddr = VK_LAYER_VIPLE_dualgpuGetInstanceProcAddr;

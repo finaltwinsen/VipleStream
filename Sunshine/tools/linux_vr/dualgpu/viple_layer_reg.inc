@@ -72,7 +72,7 @@ void slow_note(const char *fn, uint64_t d) {
   timespec w {};
   clock_gettime(CLOCK_REALTIME, &w);
   tm t {};
-  localtime_r(&w.tv_sec, &t);
+  vos::local_time(w.tv_sec, &t);
   logfmt("SLOW %s %.1fms 結束於 %02d:%02d:%02d.%03ld 執行緒=%s", nm, (double) d / 1e6, t.tm_hour, t.tm_min, t.tm_sec, w.tv_nsec / 1000000, th);
 }
 struct SlowScope {

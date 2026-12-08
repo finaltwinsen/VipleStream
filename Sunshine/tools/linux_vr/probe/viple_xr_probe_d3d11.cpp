@@ -9,9 +9,12 @@
 // D3D11 一律用 DXVK 的 d3d11.dll／dxgi.dll（--dxvk 指定的資料夾，以完整路徑載入，不放進系統或程式資料夾）；
 // OpenXR loader 也以完整路徑載入（--loader），runtime 用 XR_RUNTIME_JSON 指定（由呼叫端在環境變數設好）。
 // --native：改用系統的 D3D11（不是 DXVK），只驗 xrCreateSession 會回 XR_ERROR_GRAPHICS_DEVICE_INVALID。
+// --draw（§VR-DUALGPU-WIN，2026-12-08）：移動方塊改用 D3D11 的繪圖（vertex／pixel shader、constant buffer、viewport＝方塊）
+//   畫進眼睛貼圖，不用 UpdateSubresource。給異色瞳 layer 驗「每一個 draw 送哪張卡」：只有複製的話第二張卡只靠記憶體鏡像就對了。
+//   shader 用系統的 d3dcompiler_47.dll 在執行時編譯（DXVK 吃 DXBC）。
 //
 // 用法：viple_xr_probe_d3d11 --loader <openxr_loader.dll> (--dxvk <DXVK 資料夾> | --native) [--frames N] [--warm N]
-//        [--format rgba|bgra|bgrx|rgba-linear] [--mips N] [--filter 子字串] [--log-dir 資料夾] [--expect-eye WxH] [--expect-track]
+//        [--format rgba|bgra|bgrx|rgba-linear] [--mips N] [--filter 子字串] [--log-dir 資料夾] [--expect-eye WxH] [--expect-track] [--draw]
 // 結束碼：0＝全部通過。
 #ifndef NOMINMAX
   #define NOMINMAX
@@ -25,6 +28,7 @@
 #include <windows.h>
 #include <d3d11.h>
 #include <dxgi1_2.h>
+#include <d3dcompiler.h>
 #include <openxr/openxr.h>
 #include <openxr/openxr_platform.h>
 
@@ -121,6 +125,7 @@ namespace {
     std::string format = "rgba";
     uint32_t expect_w = 0, expect_h = 0;
     bool expect_track = false;
+    bool draw_square = false;  // --draw
   } A;
 
   // 圖樣的格式：DXGI 格式與是否 BGR 順序
@@ -239,6 +244,82 @@ namespace {
     if (bgr) std::swap(px[0], px[2]);
   }
 
+  // --draw：方塊用一次 draw 畫（全螢幕三角形＋viewport 限在方塊，pixel shader 輸出 constant buffer 的顏色）
+  struct SquareDraw {
+    ID3D11VertexShader *vs = nullptr;
+    ID3D11PixelShader *ps = nullptr;
+    ID3D11Buffer *cb = nullptr;
+    ID3D11RenderTargetView *rtv[2] {};
+    void release() {
+      for (auto *r : rtv)
+        if (r) r->Release();
+      if (cb) cb->Release();
+      if (ps) ps->Release();
+      if (vs) vs->Release();
+      *this = SquareDraw {};
+    }
+  };
+
+  const char kSquareHlsl[] = "cbuffer C : register(b0) { float4 col; };\n"
+                             "float4 vs(uint id : SV_VertexID) : SV_Position {\n"
+                             "  float2 p = float2((id << 1) & 2, id & 2);\n"
+                             "  return float4(p * float2(2, -2) + float2(-1, 1), 0, 1);\n"
+                             "}\n"
+                             "float4 ps(float4 pos : SV_Position) : SV_Target { return col; }\n";
+
+  bool square_draw_init(ID3D11Device *dev, ID3D11Texture2D *const tex[2], SquareDraw &sd) {
+    static pD3DCompile compile = [] {
+      HMODULE m = LoadLibraryW(L"d3dcompiler_47.dll");
+      return m ? reinterpret_cast<pD3DCompile>(reinterpret_cast<void *>(GetProcAddress(m, "D3DCompile"))) : nullptr;
+    }();
+    if (!compile) {
+      say("FAIL --draw：載入不了 d3dcompiler_47.dll 的 D3DCompile");
+      return false;
+    }
+    ID3DBlob *vsb = nullptr, *psb = nullptr, *err = nullptr;
+    HRESULT hr = compile(kSquareHlsl, sizeof(kSquareHlsl) - 1, "square", nullptr, nullptr, "vs", "vs_5_0", 0, 0, &vsb, &err);
+    if (SUCCEEDED(hr)) hr = compile(kSquareHlsl, sizeof(kSquareHlsl) - 1, "square", nullptr, nullptr, "ps", "ps_5_0", 0, 0, &psb, &err);
+    if (SUCCEEDED(hr)) hr = dev->CreateVertexShader(vsb->GetBufferPointer(), vsb->GetBufferSize(), nullptr, &sd.vs);
+    if (SUCCEEDED(hr)) hr = dev->CreatePixelShader(psb->GetBufferPointer(), psb->GetBufferSize(), nullptr, &sd.ps);
+    if (err) {
+      say("  --draw shader 編譯訊息：%.*s", (int) err->GetBufferSize(), (const char *) err->GetBufferPointer());
+      err->Release();
+    }
+    if (vsb) vsb->Release();
+    if (psb) psb->Release();
+    D3D11_BUFFER_DESC bd {};
+    bd.ByteWidth = 16;
+    bd.Usage = D3D11_USAGE_DEFAULT;
+    bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+    if (SUCCEEDED(hr)) hr = dev->CreateBuffer(&bd, nullptr, &sd.cb);
+    for (int e = 0; e < 2 && SUCCEEDED(hr); e++) hr = dev->CreateRenderTargetView(tex[e], nullptr, &sd.rtv[e]);
+    if (FAILED(hr)) {
+      say("FAIL --draw 建 shader／constant buffer／RTV hr=0x%08lx", (unsigned long) hr);
+      sd.release();
+      return false;
+    }
+    return true;
+  }
+
+  // 第 e 眼的方塊：顏色是邏輯上的 RGBA（RTV 的格式自己處理 BGR 順序與 sRGB；0 與 1 兩端換算後一定是 0／255）
+  void square_draw(ID3D11DeviceContext *ctx, SquareDraw &sd, uint32_t e, const D3D11_BOX &box) {
+    uint8_t c[4];
+    viple_test::square_color(e, c);
+    const float col[4] = {c[0] / 255.0f, c[1] / 255.0f, c[2] / 255.0f, c[3] / 255.0f};
+    ctx->UpdateSubresource(sd.cb, 0, nullptr, col, 0, 0);
+    D3D11_VIEWPORT vp {(float) box.left, (float) box.top, (float) (box.right - box.left), (float) (box.bottom - box.top), 0.0f, 1.0f};
+    ctx->OMSetRenderTargets(1, &sd.rtv[e], nullptr);
+    ctx->RSSetViewports(1, &vp);
+    ctx->IASetInputLayout(nullptr);
+    ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    ctx->VSSetShader(sd.vs, nullptr, 0);
+    ctx->PSSetShader(sd.ps, nullptr, 0);
+    ctx->PSSetConstantBuffers(0, 1, &sd.cb);
+    ctx->Draw(3, 0);
+    ID3D11RenderTargetView *none = nullptr;
+    ctx->OMSetRenderTargets(1, &none, nullptr);
+  }
+
   bool run_session(ID3D11Device *dev, ID3D11DeviceContext *ctx, XrSystemId sys, uint32_t w, uint32_t h, int frames, bool draw, const char *tag) {
     say("== session %s：%d 幀，%s", tag, frames, draw ? "每眼一個 swapchain、送投影層" : "不送層（OpenComposite 的暫時 session）");
     XrGraphicsBindingD3D11KHR gb {XR_TYPE_GRAPHICS_BINDING_D3D11_KHR};
@@ -341,6 +422,12 @@ namespace {
     }
 
     std::vector<uint8_t> sq((size_t) viple_test::kSquare * viple_test::kSquare * 4), code((size_t) viple_test::kCodeCell * viple_test::kCodeBits * viple_test::kCodeCell * 4);
+    SquareDraw sqd;
+    if (draw && A.draw_square) {
+      ID3D11Texture2D *const games[2] = {eye[0].game, eye[1].game};
+      if (!square_draw_init(dev, games, sqd)) return false;
+      say("[d3d] --draw：方塊用 D3D11 的 draw 畫（每眼每幀一次）");
+    }
     std::vector<int64_t> periods;
     int64_t last_wait = 0;
     bool track_checked = false;
@@ -378,7 +465,8 @@ namespace {
         uint32_t sx, sy;
         viple_test::square_pos((uint32_t) f, w, h, &sx, &sy);
         D3D11_BOX box {sx, sy, 0, sx + viple_test::kSquare, sy + viple_test::kSquare, 1};
-        ctx->UpdateSubresource(eye[e].game, 0, &box, sq.data(), viple_test::kSquare * 4, 0);
+        if (sqd.vs) square_draw(ctx, sqd, e, box);
+        else ctx->UpdateSubresource(eye[e].game, 0, &box, sq.data(), viple_test::kSquare * 4, 0);
         const uint64_t cv = viple_test::code_value((uint32_t) f, e);
         const uint32_t cw = viple_test::kCodeCell * viple_test::kCodeBits;
         for (uint32_t y = 0; y < viple_test::kCodeCell; y++) {
@@ -449,6 +537,7 @@ namespace {
       if (g_state != XR_SESSION_STATE_EXITING) Sleep(5);
     }
     check(g_state == XR_SESSION_STATE_EXITING, "  xrRequestExitSession → STOPPING → xrEndSession → EXITING");
+    sqd.release();
     for (EyeTex &e : eye) {
       if (e.sc) CHK(p_xrDestroySwapchain(e.sc));
       if (e.base) e.base->Release();
@@ -483,6 +572,7 @@ namespace {
       else if (a == "--log-dir" && val(&v)) A.log_dir = v;
       else if (a == "--expect-eye" && val(&v)) sscanf(v.c_str(), "%ux%u", &A.expect_w, &A.expect_h);
       else if (a == "--expect-track") A.expect_track = true;
+      else if (a == "--draw") A.draw_square = true;
       else {
         fprintf(stderr, "unknown or incomplete argument: %s\n", a.c_str());
         return false;
@@ -614,7 +704,7 @@ namespace {
 int main(int argc, char **argv) {
   if (!parse(argc, argv)) {
     fprintf(stderr, "usage: viple_xr_probe_d3d11 --loader <openxr_loader.dll> (--dxvk <dir> | --native) [--frames N] [--warm N] [--format rgba|bgra|bgrx|rgba-linear]\n"
-                    "       [--mips N] [--filter NAME] [--log-dir DIR] [--expect-eye WxH] [--expect-track]\n");
+                    "       [--mips N] [--filter NAME] [--log-dir DIR] [--expect-eye WxH] [--expect-track] [--draw]\n");
     return 2;
   }
   const bool ok = run();

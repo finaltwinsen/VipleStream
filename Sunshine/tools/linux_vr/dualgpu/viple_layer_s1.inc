@@ -21,7 +21,7 @@ void s1_parse_dump() {
   const char *d = vcfg("VIPLE_MIRROR_DUMP_DIR");
   if (!t || !t[0] || !d || !d[0]) return;
   g.s1_dump_dir = d;
-  mkdir(d, 0755);
+  vos::make_dir(d);
   const char *p = t;
   while (*p) {
     char *e = nullptr;

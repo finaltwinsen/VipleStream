@@ -14,8 +14,18 @@
 //   - 每秒印一行：這一秒收到幾幀、累計核對結果、stamp 裡最新的 tick。
 // 不需要 CUDA／NVENC。session 結束（runtime 斷線）後繼續等下一條連線（OpenComposite 會砍掉 session 再重建）。
 //
+// §VR-DUALGPU-WIN（2026-12-08，W4）異色瞳 layer（../dualgpu，VkLayer_viple_dualgpu.dll）：
+//   - --layer-mode dual：Session 的 layer_mode 給 Dual（沒有 LayerProfile），layer 照環境變數 VIPLE_MIRROR_*（開發用法）；
+//     預設 off＝layer 一律直通。--layer-capture 另外帶 kSessionLayerCapture：分眼成立時 runtime 不自己擷取，由 layer 擷取。
+//   - 擷取連線可以同時有好幾條（每條一個執行緒）。vxr1x2：layer 每眼一條 VXR1 連線，InitMsg.reserved 是
+//     version 1｜source PresentLayer｜layout SeparateEyes｜bit16 眼別（同 server 的 vr_linux_capture.h pack_reserved）；
+//     那一張只有一眼，整張照那一眼核對，同一個 tick 兩眼的條碼幀號也要相同（pair）。
+//     兩條連線的 device_uuid 可以是同一張卡（開發用的「同一張卡開兩個裝置」）或不同卡：每個 uuid 一個 VkDevice。
+//     匯入參數照擷取端：source PresentLayer＝layer 的擷取環（usage TRANSFER_DST｜SAMPLED），否則是 runtime 的（多 COLOR_ATTACHMENT）。
+//
 // 用法：viple_vr_recv_win [--eye WxH] [--hz N] [--seconds N] [--out DIR] [--verify-every N] [--dump N] [--ignore-alpha] [--track-script hmd|ctl]
-// 結束碼：0＝有核對過的幀而且全部相符。
+//                         [--layer-mode off|dual] [--layer-capture] [--expect-x2]
+// 結束碼：0＝有核對過的幀而且全部相符（--expect-x2：還要兩眼都核對過、pair 全部相符）。
 #ifndef NOMINMAX
   #define NOMINMAX
 #endif
@@ -32,6 +42,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <map>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -75,6 +87,9 @@ namespace {
     uint32_t dump = 2;  // 每條連線最多存幾幀（PPM）
     bool ignore_alpha = false;
     bool track_ctl = false;  // --track-script ctl：也寫兩手的姿態與按鍵
+    uint32_t layer_mode = 0;  // viple_vr_ipc::LayerMode（--layer-mode）
+    bool layer_capture = false;  // --layer-capture
+    bool expect_x2 = false;  // --expect-x2
   } O;
 
   std::atomic<bool> g_stop {false};
@@ -237,7 +252,8 @@ namespace {
       s.eye_width = O.eye_w;
       s.eye_height = O.eye_h;
       s.hz_milli = (uint32_t) std::lround(O.hz * 1000.0);
-      s.layer_mode = (uint32_t) ipc::LayerMode::Off;
+      s.layer_mode = O.layer_mode;
+      s.flags = O.layer_capture ? ipc::kSessionLayerCapture : 0u;
       s.region_bytes = ipc::kRegionBytes;
       ipc::copy_str(s.capture_name, sizeof(s.capture_name), ipc::capture_name(g_session_id).c_str());
       bool sent;
@@ -265,8 +281,10 @@ namespace {
 
   // ---------------------------------------------------------------- Vulkan（匯入與讀回）
 
+  VkInstance g_inst = VK_NULL_HANDLE;
+
+  // 一張卡（InitMsg.device_uuid）一個 VkDevice。擷取連線各有自己的執行緒：讀回（cb／fence／queue）用 mu 排隊
   struct Vk {
-    VkInstance inst = VK_NULL_HANDLE;
     VkPhysicalDevice phys = VK_NULL_HANDLE;
     VkDevice dev = VK_NULL_HANDLE;
     uint32_t qf = 0;
@@ -281,9 +299,13 @@ namespace {
     VkPipelineLayout pl = VK_NULL_HANDLE;
     VkPipeline pipe = VK_NULL_HANDLE;
     VkDescriptorPool dpool = VK_NULL_HANDLE;
-  } V;
+    std::mutex mu;
+  };
 
-  uint32_t find_mem(uint32_t bits, VkMemoryPropertyFlags want) {
+  std::mutex g_devs_m;
+  std::vector<std::unique_ptr<Vk>> g_devs;
+
+  uint32_t find_mem(const Vk &V, uint32_t bits, VkMemoryPropertyFlags want) {
     VkPhysicalDeviceMemoryProperties mp;
     vkGetPhysicalDeviceMemoryProperties(V.phys, &mp);
     for (uint32_t i = 0; i < mp.memoryTypeCount; i++)
@@ -297,37 +319,15 @@ namespace {
     ai.apiVersion = VK_API_VERSION_1_2;
     VkInstanceCreateInfo ici {VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
     ici.pApplicationInfo = &ai;
-    const VkResult r = vkCreateInstance(&ici, nullptr, &V.inst);
+    const VkResult r = vkCreateInstance(&ici, nullptr, &g_inst);
     if (r != VK_SUCCESS) logf("ERROR vkCreateInstance %d", (int) r);
     return r == VK_SUCCESS;
   }
 
-  // InitMsg 的 device_uuid 對到的實體裝置上建 VkDevice（同一個 uuid 就沿用）
-  bool vk_device(const uint8_t uuid[16]) {
-    if (V.dev && !memcmp(V.uuid, uuid, 16)) return true;
-    if (V.dev) {
-      logf("ERROR 擷取換到另一張卡（device_uuid 不同）；這個測試程式只支援一張");
-      return false;
-    }
-    uint32_t n = 0;
-    vkEnumeratePhysicalDevices(V.inst, &n, nullptr);
-    std::vector<VkPhysicalDevice> pds(n);
-    vkEnumeratePhysicalDevices(V.inst, &n, pds.data());
-    for (VkPhysicalDevice pd : pds) {
-      VkPhysicalDeviceIDProperties idp {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES};
-      VkPhysicalDeviceProperties2 p2 {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
-      p2.pNext = &idp;
-      vkGetPhysicalDeviceProperties2(pd, &p2);
-      if (!memcmp(idp.deviceUUID, uuid, 16)) {
-        V.phys = pd;
-        V.name = p2.properties.deviceName;
-        break;
-      }
-    }
-    if (!V.phys) {
-      logf("ERROR 找不到 device_uuid 對得上的 Vulkan 裝置");
-      return false;
-    }
+  // 每個 descriptor pool 放得下幾條連線的環（每條 kSlots 個 set）；同一張卡上同時有兩條（vxr1x2 的同一張卡）再加上重連
+  constexpr uint32_t kRingsPerDevice = 8;
+
+  bool vk_device_init(Vk &V) {
     uint32_t nq = 0;
     vkGetPhysicalDeviceQueueFamilyProperties(V.phys, &nq, nullptr);
     std::vector<VkQueueFamilyProperties> qp(nq);
@@ -351,7 +351,6 @@ namespace {
       logf("ERROR vkCreateDevice %d", (int) r);
       return false;
     }
-    memcpy(V.uuid, uuid, 16);
     vkGetDeviceQueue(V.dev, V.qf, 0, &V.q);
     VkCommandPoolCreateInfo cpi {VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
     cpi.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
@@ -406,10 +405,10 @@ namespace {
       logf("ERROR compute pipeline %d", (int) r);
       return false;
     }
-    VkDescriptorPoolSize ps[2] {{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, kSlots}, {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, kSlots}};
+    VkDescriptorPoolSize ps[2] {{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, kSlots * kRingsPerDevice}, {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, kSlots * kRingsPerDevice}};
     VkDescriptorPoolCreateInfo dpi {VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
     dpi.flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT;
-    dpi.maxSets = kSlots;
+    dpi.maxSets = kSlots * kRingsPerDevice;
     dpi.poolSizeCount = 2;
     dpi.pPoolSizes = ps;
     vkCreateDescriptorPool(V.dev, &dpi, nullptr, &V.dpool);
@@ -417,10 +416,75 @@ namespace {
     return true;
   }
 
-  // 一條擷取連線的匯入環：參數跟 runtime 的 Capture::create_ring 完全一樣（OPAQUE 匯入要求影像參數相同），
-  // 所以沒有 TRANSFER_SRC，讀回用 compute shader 取樣（readback.comp）。
+  // InitMsg 的 device_uuid 對到的實體裝置；同一個 uuid 共用一個 VkDevice。找不到回 nullptr
+  Vk *vk_device(const uint8_t uuid[16]) {
+    std::lock_guard lk(g_devs_m);
+    for (auto &d : g_devs)
+      if (!memcmp(d->uuid, uuid, 16)) return d.get();
+    uint32_t n = 0;
+    vkEnumeratePhysicalDevices(g_inst, &n, nullptr);
+    std::vector<VkPhysicalDevice> pds(n);
+    vkEnumeratePhysicalDevices(g_inst, &n, pds.data());
+    auto V = std::make_unique<Vk>();
+    for (VkPhysicalDevice pd : pds) {
+      VkPhysicalDeviceIDProperties idp {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES};
+      VkPhysicalDeviceProperties2 p2 {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
+      p2.pNext = &idp;
+      vkGetPhysicalDeviceProperties2(pd, &p2);
+      if (!memcmp(idp.deviceUUID, uuid, 16)) {
+        V->phys = pd;
+        V->name = p2.properties.deviceName;
+        break;
+      }
+    }
+    if (!V->phys) {
+      logf("ERROR 找不到 device_uuid 對得上的 Vulkan 裝置");
+      return nullptr;
+    }
+    memcpy(V->uuid, uuid, 16);
+    if (!vk_device_init(*V)) return nullptr;
+    g_devs.push_back(std::move(V));
+    return g_devs.back().get();
+  }
+
+  void vk_device_destroy(Vk &V) {
+    if (!V.dev) return;
+    vkDeviceWaitIdle(V.dev);
+    vkDestroyDescriptorPool(V.dev, V.dpool, nullptr);
+    vkDestroyPipeline(V.dev, V.pipe, nullptr);
+    vkDestroyPipelineLayout(V.dev, V.pl, nullptr);
+    vkDestroyDescriptorSetLayout(V.dev, V.dsl, nullptr);
+    vkDestroySampler(V.dev, V.sampler, nullptr);
+    vkDestroyFence(V.dev, V.fence, nullptr);
+    vkDestroyCommandPool(V.dev, V.pool, nullptr);
+    vkDestroyDevice(V.dev, nullptr);
+    V.dev = VK_NULL_HANDLE;
+  }
+
+  // InitMsg.reserved（server 的 vr_linux_capture.h：[7:0] version、[11:8] source、[15:12] layout、bit16 眼別）
+  struct Reserved {
+    uint32_t version = 0, source = 0, layout = 0;
+    int eye = -1;  ///< layout 是 SeparateEyes（1）時的眼別；並排的是 -1
+  };
+
+  Reserved parse_reserved(uint32_t r) {
+    Reserved x;
+    x.version = r & 0xffu;
+    if (x.version == 0) return x;  // 0＝既有 OpenXR runtime 的並排
+    x.source = (r >> 8) & 0xfu;
+    x.layout = (r >> 12) & 0xfu;
+    if (x.layout == 1) x.eye = (r & (1u << 16)) ? 1 : 0;
+    return x;
+  }
+
+  // 一條擷取連線的匯入環：參數跟擷取端建立時完全一樣（OPAQUE 匯入要求影像參數相同）：
+  //   runtime（Capture::create_ring）：TRANSFER_DST｜SAMPLED｜COLOR_ATTACHMENT
+  //   異色瞳 layer（make_export_image）：TRANSFER_DST｜SAMPLED
+  // 兩者都沒有 TRANSFER_SRC，所以讀回用 compute shader 取樣（readback.comp）。
   struct Ring {
     viple_xr::InitMsg init {};
+    Reserved rsv;
+    Vk *d = nullptr;
     bool ok = false;
     VkImage img[kSlots] {};
     VkDeviceMemory mem[kSlots] {};
@@ -433,8 +497,10 @@ namespace {
   };
 
   void ring_destroy(Ring &r) {
-    if (V.dev) {
-      vkDeviceWaitIdle(V.dev);
+    if (r.d && r.d->dev) {
+      Vk &V = *r.d;
+      std::lock_guard lk(V.mu);
+      vkQueueWaitIdle(V.q);
       for (int i = 0; i < kSlots; i++) {
         if (r.set[i]) vkFreeDescriptorSets(V.dev, V.dpool, 1, &r.set[i]);
         if (r.view[i]) vkDestroyImageView(V.dev, r.view[i], nullptr);
@@ -450,13 +516,19 @@ namespace {
 
   // hs：已經複製進這個行程的 NT handle。匯入 OPAQUE_WIN32 不會接手 handle 的所有權，呼叫端照樣要關。
   bool ring_import(Ring &r, const viple_xr::InitMsg &m, const ipc::PlatformHandle *hs) {
-    if (!vk_device(m.device_uuid)) return false;
+    r.d = vk_device(m.device_uuid);
+    if (!r.d) return false;
+    Vk &V = *r.d;
+    std::lock_guard lk(V.mu);
     r.init = m;
+    r.rsv = parse_reserved(m.reserved);
     const VkFormat fmt = (VkFormat) m.vk_format;
     if (fmt != VK_FORMAT_R8G8B8A8_UNORM && fmt != VK_FORMAT_B8G8R8A8_UNORM) {
       logf("ERROR InitMsg vk_format=%u 不是 37／44", m.vk_format);
       return false;
     }
+    const VkImageUsageFlags usage = r.rsv.source == 1 ? (VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT)
+                                                      : (VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT);
     for (int i = 0; i < kSlots; i++) {
       VkExternalMemoryImageCreateInfo emi {VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO};
       emi.handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_WIN32_BIT;
@@ -469,7 +541,7 @@ namespace {
       ici.arrayLayers = 1;
       ici.samples = VK_SAMPLE_COUNT_1_BIT;
       ici.tiling = VK_IMAGE_TILING_OPTIMAL;
-      ici.usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+      ici.usage = usage;
       ici.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
       ici.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
       VkResult vr = vkCreateImage(V.dev, &ici, nullptr, &r.img[i]);
@@ -492,7 +564,7 @@ namespace {
       VkMemoryAllocateInfo ai {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
       ai.pNext = &imp;
       ai.allocationSize = m.alloc_size[i];
-      ai.memoryTypeIndex = find_mem(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+      ai.memoryTypeIndex = find_mem(V, req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
       vr = ai.memoryTypeIndex == UINT32_MAX ? VK_ERROR_OUT_OF_DEVICE_MEMORY : vkAllocateMemory(V.dev, &ai, nullptr, &r.mem[i]);
       if (vr == VK_SUCCESS) vr = vkBindImageMemory(V.dev, r.img[i], r.mem[i], 0);
       if (vr != VK_SUCCESS) {
@@ -515,8 +587,8 @@ namespace {
     vkGetBufferMemoryRequirements(V.dev, r.buf, &breq);
     VkMemoryAllocateInfo bai {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
     bai.allocationSize = breq.size;
-    bai.memoryTypeIndex = find_mem(breq.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
-    if (bai.memoryTypeIndex == UINT32_MAX) bai.memoryTypeIndex = find_mem(breq.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);
+    bai.memoryTypeIndex = find_mem(V, breq.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
+    if (bai.memoryTypeIndex == UINT32_MAX) bai.memoryTypeIndex = find_mem(V, breq.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);
     if (bai.memoryTypeIndex == UINT32_MAX || vkAllocateMemory(V.dev, &bai, nullptr, &r.buf_mem) != VK_SUCCESS) return false;
     vkBindBufferMemory(V.dev, r.buf, r.buf_mem, 0);
     if (vkMapMemory(V.dev, r.buf_mem, 0, VK_WHOLE_SIZE, 0, &r.map) != VK_SUCCESS) return false;
@@ -545,8 +617,8 @@ namespace {
     return true;
   }
 
-  void image_barrier(VkImage img, uint32_t src_qf, uint32_t dst_qf, VkImageLayout from, VkImageLayout to, VkAccessFlags sa, VkAccessFlags da, VkPipelineStageFlags ss,
-                     VkPipelineStageFlags ds) {
+  void image_barrier(Vk &V, VkImage img, uint32_t src_qf, uint32_t dst_qf, VkImageLayout from, VkImageLayout to, VkAccessFlags sa, VkAccessFlags da,
+                     VkPipelineStageFlags ss, VkPipelineStageFlags ds) {
     VkImageMemoryBarrier b {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
     b.srcAccessMask = sa;
     b.dstAccessMask = da;
@@ -559,13 +631,15 @@ namespace {
     vkCmdPipelineBarrier(V.cb, ss, ds, 0, 0, nullptr, 0, nullptr, 1, &b);
   }
 
-  // slot 的內容讀進 r.map（邏輯上的 RGBA）。runtime 寫完時是 GENERAL；從外部（另一個 VkDevice）接手、讀完再交回去。
+  // slot 的內容讀進 r.map（邏輯上的 RGBA）。擷取端寫完時是 GENERAL；從外部（另一個 VkDevice）接手、讀完再交回去。
   bool readback(Ring &r, uint32_t slot) {
+    Vk &V = *r.d;
+    std::lock_guard lk(V.mu);
     vkResetCommandBuffer(V.cb, 0);
     VkCommandBufferBeginInfo bi {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
     bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     vkBeginCommandBuffer(V.cb, &bi);
-    image_barrier(r.img[slot], VK_QUEUE_FAMILY_EXTERNAL, V.qf, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, 0, VK_ACCESS_SHADER_READ_BIT,
+    image_barrier(V, r.img[slot], VK_QUEUE_FAMILY_EXTERNAL, V.qf, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, 0, VK_ACCESS_SHADER_READ_BIT,
       VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
     vkCmdBindPipeline(V.cb, VK_PIPELINE_BIND_POINT_COMPUTE, V.pipe);
     vkCmdBindDescriptorSets(V.cb, VK_PIPELINE_BIND_POINT_COMPUTE, V.pl, 0, 1, &r.set[slot], 0, nullptr);
@@ -579,7 +653,7 @@ namespace {
     bb.buffer = r.buf;
     bb.size = VK_WHOLE_SIZE;
     vkCmdPipelineBarrier(V.cb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 0, nullptr, 1, &bb, 0, nullptr);
-    image_barrier(r.img[slot], V.qf, VK_QUEUE_FAMILY_EXTERNAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL, VK_ACCESS_SHADER_READ_BIT, 0,
+    image_barrier(V, r.img[slot], V.qf, VK_QUEUE_FAMILY_EXTERNAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL, VK_ACCESS_SHADER_READ_BIT, 0,
       VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT);
     vkEndCommandBuffer(V.cb);
     vkResetFences(V.dev, 1, &V.fence);
@@ -607,63 +681,95 @@ namespace {
     int first_bad_x = -1, first_bad_y = -1, first_bad_eye = -1;
   };
 
-  // 整張（左右並排）逐位元組比對。每眼先讀條碼拿到幀號與眼別，再照 viple_xr_test_pattern.h 算應有的值。
+  // 一眼（eye）在 rgba 裡 [x0, x0+eye_w) 那一段：先讀條碼拿到幀號與眼別，再照 viple_xr_test_pattern.h 算應有的值逐位元組比。
+  // 結果放在 v 的第 slot 格（並排時 slot＝eye；單眼的擷取只有第 0 格）
+  void verify_eye(Verify &v, uint32_t slot, uint32_t eye, const uint8_t *rgba, uint32_t w, uint32_t h, uint32_t x0, uint32_t eye_w) {
+    const size_t pitch = (size_t) w * 4;
+    const uint8_t *base = rgba + (size_t) x0 * 4;
+    const uint64_t code = viple_test::read_code(base, pitch);
+    v.frame[slot] = (uint32_t) code;
+    v.eye[slot] = (uint32_t) (code >> 32) & 15u;
+    const uint32_t cmp = O.ignore_alpha ? 3 : 4;
+    for (uint32_t y = 0; y < h; y++) {
+      const uint8_t *row = base + (size_t) y * pitch;
+      for (uint32_t x = 0; x < eye_w; x++) {
+        uint8_t want[4];
+        viple_test::pixel(eye, v.frame[slot], x, y, eye_w, h, want);
+        for (uint32_t k = 0; k < cmp; k++) {
+          if (row[(size_t) x * 4 + k] != want[k]) {
+            if (v.first_bad_eye < 0) v.first_bad_eye = (int) eye, v.first_bad_x = (int) x, v.first_bad_y = (int) y;
+            v.bad_bytes++;
+          }
+        }
+        v.bytes += cmp;
+      }
+    }
+    if (v.eye[slot] != eye) v.bad_bytes++;  // 這一段要是這一眼的圖
+  }
+
+  // 整張（左右並排）逐位元組比對
   Verify verify(const uint8_t *rgba, uint32_t w, uint32_t h, uint32_t eye_w) {
     Verify v;
-    const size_t pitch = (size_t) w * 4;
-    for (uint32_t e = 0; e < 2; e++) {
-      const uint8_t *base = rgba + (size_t) e * eye_w * 4;
-      const uint64_t code = viple_test::read_code(base, pitch);
-      v.frame[e] = (uint32_t) code;
-      v.eye[e] = (uint32_t) (code >> 32) & 15u;
-      const uint32_t cmp = O.ignore_alpha ? 3 : 4;
-      for (uint32_t y = 0; y < h; y++) {
-        const uint8_t *row = base + (size_t) y * pitch;
-        for (uint32_t x = 0; x < eye_w; x++) {
-          uint8_t want[4];
-          viple_test::pixel(e, v.frame[e], x, y, eye_w, h, want);
-          for (uint32_t k = 0; k < cmp; k++) {
-            if (row[(size_t) x * 4 + k] != want[k]) {
-              if (v.first_bad_eye < 0) v.first_bad_eye = (int) e, v.first_bad_x = (int) x, v.first_bad_y = (int) y;
-              v.bad_bytes++;
-            }
-          }
-          v.bytes += cmp;
-        }
-      }
-      if (v.eye[e] != e) v.bad_bytes++;  // 左半要是左眼的圖、右半要是右眼的
-    }
+    for (uint32_t e = 0; e < 2; e++) verify_eye(v, e, e, rgba, w, h, e * eye_w, eye_w);
     return v;
   }
 
-  void dump_ppm(const uint8_t *rgba, uint32_t w, uint32_t h, uint32_t eye_w, const std::string &prefix) {
-    for (uint32_t e = 0; e < 2; e++) {
-      const std::string path = prefix + "_eye" + std::to_string(e) + ".ppm";
-      FILE *f = fopen(path.c_str(), "wb");
-      if (!f) {
-        logf("dump: cannot write %s", path.c_str());
-        continue;
-      }
-      fprintf(f, "P6\n%u %u\n255\n", eye_w, h);
-      std::vector<uint8_t> row((size_t) eye_w * 3);
-      for (uint32_t y = 0; y < h; y++) {
-        const uint8_t *src = rgba + (size_t) y * w * 4 + (size_t) e * eye_w * 4;
-        for (uint32_t x = 0; x < eye_w; x++) memcpy(&row[(size_t) x * 3], src + (size_t) x * 4, 3);
-        fwrite(row.data(), 1, row.size(), f);
-      }
-      fclose(f);
-      logf("dump: %s", path.c_str());
+  // 單眼的擷取（vxr1x2）：整張都是 eye 那一眼
+  Verify verify_single(const uint8_t *rgba, uint32_t w, uint32_t h, uint32_t eye) {
+    Verify v;
+    verify_eye(v, 0, eye, rgba, w, h, 0, w);
+    return v;
+  }
+
+  void dump_ppm_part(const uint8_t *rgba, uint32_t w, uint32_t h, uint32_t x0, uint32_t eye_w, const std::string &path) {
+    FILE *f = fopen(path.c_str(), "wb");
+    if (!f) {
+      logf("dump: cannot write %s", path.c_str());
+      return;
     }
+    fprintf(f, "P6\n%u %u\n255\n", eye_w, h);
+    std::vector<uint8_t> row((size_t) eye_w * 3);
+    for (uint32_t y = 0; y < h; y++) {
+      const uint8_t *src = rgba + (size_t) y * w * 4 + (size_t) x0 * 4;
+      for (uint32_t x = 0; x < eye_w; x++) memcpy(&row[(size_t) x * 3], src + (size_t) x * 4, 3);
+      fwrite(row.data(), 1, row.size(), f);
+    }
+    fclose(f);
+    logf("dump: %s", path.c_str());
   }
 
   // ---------------------------------------------------------------- 擷取通道（server 端）
 
+  // 每條擷取連線一個執行緒：計數一律用 atomic
   struct Totals {
-    uint64_t frames = 0, verified = 0, matched = 0, mismatched = 0, tick_vs_code = 0;
-    uint32_t conns = 0, inits = 0;
+    std::atomic<uint64_t> frames {0}, verified {0}, matched {0}, mismatched {0}, tick_vs_code {0};
+    std::atomic<uint64_t> eye_verified[2] {}, eye_matched[2] {};  // vxr1x2：各眼
+    std::atomic<uint64_t> pair_checked {0}, pair_mismatch {0};  // vxr1x2：同一個 tick 兩眼的幀號
+    std::atomic<uint32_t> conns {0}, inits {0}, x2_inits {0};
   } T;
 
-  void serve(ipc::Conn &c, uint32_t conn_no) {
+  // vxr1x2 的配對：每眼最近核對過的 tick → 條碼幀號（同一個 tick 兩眼都核對到時比幀號）
+  std::mutex g_pair_m;
+  std::map<uint64_t, uint32_t> g_pair[2];
+
+  void pair_note(int eye, uint64_t tick, uint32_t frame) {
+    std::lock_guard lk(g_pair_m);
+    auto &mine = g_pair[eye], &other = g_pair[eye ^ 1];
+    auto it = other.find(tick);
+    if (it != other.end()) {
+      T.pair_checked++;
+      if (it->second != frame) {
+        T.pair_mismatch++;
+        logf("verify pair tick=%llu: eye%d frame=%u, eye%d frame=%u -> PAIR-MISMATCH", (unsigned long long) tick, eye, frame, eye ^ 1, it->second);
+      }
+      other.erase(it);
+      return;
+    }
+    mine[tick] = frame;
+    while (mine.size() > 256) mine.erase(mine.begin());
+  }
+
+  void serve(ipc::Conn c, uint32_t conn_no) {
     logf("capture: connection #%u from pid %lu", conn_no, (unsigned long) c.peer_pid);
     Ring ring;
     uint64_t frames = 0, first_tick = 0, last_tick = 0;
@@ -704,9 +810,13 @@ namespace {
           T.inits++;
           ring_destroy(ring);
           const bool ok = ring_import(ring, m, hs);
-          logf("capture: InitMsg epoch=%u ring=%ux%u eye_w=%u vk_format=%u pid=%u alloc=%llu,%llu,%llu reserved=%u -> import %s", m.epoch, m.width, m.height,
-            m.eye_width, m.vk_format, m.pid, (unsigned long long) m.alloc_size[0], (unsigned long long) m.alloc_size[1], (unsigned long long) m.alloc_size[2],
-            m.reserved, ok ? "OK" : "FAILED");
+          const Reserved rs = parse_reserved(m.reserved);
+          if (rs.eye >= 0) T.x2_inits++;
+          char uu[40];
+          for (int i = 0; i < 16; i++) snprintf(uu + i * 2, 3, "%02x", m.device_uuid[i]);
+          logf("capture: InitMsg epoch=%u ring=%ux%u eye_w=%u vk_format=%u pid=%u alloc=%llu,%llu,%llu reserved=0x%x (version=%u source=%u layout=%u eye=%d) uuid=%s device='%s' -> import %s",
+            m.epoch, m.width, m.height, m.eye_width, m.vk_format, m.pid, (unsigned long long) m.alloc_size[0], (unsigned long long) m.alloc_size[1],
+            (unsigned long long) m.alloc_size[2], m.reserved, rs.version, rs.source, rs.layout, rs.eye, uu, ring.d ? ring.d->name.c_str() : "?", ok ? "OK" : "FAILED");
           if (!ok) ring_destroy(ring);
         }
         for (int i = 0; i < nh; i++) ipc::close_handle(hs[i]);
@@ -728,7 +838,7 @@ namespace {
       last_frame_ns = now;
       const bool want = usable && O.verify_every && (frames - 1) % O.verify_every == 0;
       const bool rb = want && readback(ring, fm.slot);
-      // 讀完（或不讀）就還 slot；核對在 CPU 上做，不擋 runtime
+      // 讀完（或不讀）就還 slot；核對在 CPU 上做，不擋擷取端
       viple_xr::AckMsg ack {fm.epoch, fm.slot};
       if (!ipc::send_msg(c, &ack, sizeof(ack), nullptr, 0)) {
         const DWORD e = GetLastError();
@@ -737,7 +847,28 @@ namespace {
         break;
       }
       if (!rb) continue;
-      const Verify v = verify((const uint8_t *) ring.map, ring.init.width, ring.init.height, ring.init.eye_width);
+      const uint8_t *px = (const uint8_t *) ring.map;
+      const int single = ring.rsv.eye;
+      const std::string dump_prefix = O.out + "/conn" + std::to_string(conn_no) + "_tick" + std::to_string((unsigned long long) fm.tick);
+      if (single >= 0) {
+        const Verify v = verify_single(px, ring.init.width, ring.init.height, (uint32_t) single);
+        T.verified++;
+        T.eye_verified[single]++;
+        const bool match = v.bad_bytes == 0;
+        if (match) T.matched++, T.eye_matched[single]++;
+        else T.mismatched++;
+        if (v.frame[0] != fm.tick) T.tick_vs_code++;
+        logf("verify conn=#%u eye%d tick=%llu slot=%u: frame=%u eye=%u bad=%llu/%llu bytes%s -> %s", conn_no, single, (unsigned long long) fm.tick, fm.slot, v.frame[0],
+          v.eye[0], (unsigned long long) v.bad_bytes, (unsigned long long) v.bytes,
+          v.first_bad_eye >= 0 ? (" first-bad @" + std::to_string(v.first_bad_x) + "," + std::to_string(v.first_bad_y)).c_str() : "", match ? "MATCH" : "MISMATCH");
+        pair_note(single, fm.tick, v.frame[0]);
+        if (dumps < O.dump) {
+          dumps++;
+          dump_ppm_part(px, ring.init.width, ring.init.height, 0, ring.init.width, dump_prefix + "_eye" + std::to_string(single) + ".ppm");
+        }
+        continue;
+      }
+      const Verify v = verify(px, ring.init.width, ring.init.height, ring.init.eye_width);
       T.verified++;
       const bool match = v.bad_bytes == 0 && v.frame[0] == v.frame[1];
       if (match) T.matched++;
@@ -749,14 +880,15 @@ namespace {
         match ? "MATCH" : "MISMATCH");
       if (dumps < O.dump) {
         dumps++;
-        dump_ppm((const uint8_t *) ring.map, ring.init.width, ring.init.height, ring.init.eye_width,
-          O.out + "/conn" + std::to_string(conn_no) + "_tick" + std::to_string((unsigned long long) fm.tick));
+        for (uint32_t e = 0; e < 2; e++)
+          dump_ppm_part(px, ring.init.width, ring.init.height, e * ring.init.eye_width, ring.init.eye_width, dump_prefix + "_eye" + std::to_string(e) + ".ppm");
       }
     }
     ring_destroy(ring);
     const double secs = (double) (last_frame_ns - first_frame_ns) / 1e9;
     logf("capture: connection #%u summary frames=%llu ticks=%llu..%llu over %.2fs (%.2f fps)", conn_no, (unsigned long long) frames, (unsigned long long) first_tick,
       (unsigned long long) last_tick, secs, secs > 0 ? (double) (frames - 1) / secs : 0.0);
+    ipc::close_conn(c);
   }
 
   void capture_thread() {
@@ -771,16 +903,18 @@ namespace {
       return;
     }
     logf("capture: listening on pipe %s", name.c_str());
+    // 每條連線一個執行緒（vxr1x2 的兩條同時在送）；結束時全部等完
+    std::vector<std::thread> workers;
     while (!g_stop.load()) {
       ipc::Conn c;
       if (!ipc::accept_pipe(L, c, 200, &err)) {
         if (GetLastError() != ERROR_TIMEOUT) logf("capture: accept: %s", err.c_str());
         continue;
       }
-      T.conns++;
-      serve(c, T.conns);
-      ipc::close_conn(c);
+      const uint32_t no = ++T.conns;
+      workers.emplace_back(serve, c, no);
     }
+    for (std::thread &t : workers) t.join();
     ipc::close_listener(L);
   }
 
@@ -796,8 +930,13 @@ namespace {
       else if (a == "--dump" && v) O.dump = (uint32_t) atoi(argv[++i]);
       else if (a == "--ignore-alpha") O.ignore_alpha = true;
       else if (a == "--track-script" && v && (std::string(v) == "hmd" || std::string(v) == "ctl")) O.track_ctl = std::string(argv[++i]) == "ctl";
+      else if (a == "--layer-mode" && v && (std::string(v) == "off" || std::string(v) == "dual"))
+        O.layer_mode = (uint32_t) (std::string(argv[++i]) == "dual" ? ipc::LayerMode::Dual : ipc::LayerMode::Off);
+      else if (a == "--layer-capture") O.layer_capture = true;
+      else if (a == "--expect-x2") O.expect_x2 = true;
       else return false;
     }
+    if (O.layer_capture) O.layer_mode = (uint32_t) ipc::LayerMode::Dual;
     return O.eye_w >= 64 && O.eye_h >= 64 && O.hz >= 10 && O.hz <= 240;
   }
 
@@ -805,7 +944,8 @@ namespace {
 
 int main(int argc, char **argv) {
   if (!parse(argc, argv)) {
-    fprintf(stderr, "usage: viple_vr_recv_win [--eye WxH] [--hz N] [--seconds N] [--out DIR] [--verify-every N] [--dump N] [--ignore-alpha] [--track-script hmd|ctl]\n");
+    fprintf(stderr, "usage: viple_vr_recv_win [--eye WxH] [--hz N] [--seconds N] [--out DIR] [--verify-every N] [--dump N] [--ignore-alpha] [--track-script hmd|ctl]"
+                    " [--layer-mode off|dual] [--layer-capture] [--expect-x2]\n");
     return 2;
   }
   g_session_id = ipc::current_session_id();
@@ -818,7 +958,8 @@ int main(int argc, char **argv) {
     }
   }
   if (!vk_instance()) return 1;
-  logf("session=%u eye=%ux%u hz=%.3f seconds=%d verify_every=%u out=%s", g_session_id, O.eye_w, O.eye_h, O.hz, O.seconds, O.verify_every, O.out.c_str());
+  logf("session=%u eye=%ux%u hz=%.3f seconds=%d verify_every=%u out=%s layer_mode=%u layer_capture=%d", g_session_id, O.eye_w, O.eye_h, O.hz, O.seconds,
+    O.verify_every, O.out.c_str(), O.layer_mode, O.layer_capture ? 1 : 0);
   std::thread tw(track_writer), tc(control_thread), tx(capture_thread);
   const int64_t end = plat::mono_ns() + (int64_t) O.seconds * 1000000000ll;
   while (!g_stop.load() && plat::mono_ns() < end) plat::sleep_ms(100);
@@ -826,24 +967,21 @@ int main(int argc, char **argv) {
   tx.join();
   tc.join();
   tw.join();
-  logf("SUMMARY connections=%u inits=%u frames=%llu verified=%llu match=%llu mismatch=%llu frame_code_vs_tick_differs=%llu last_stamp_tick=%llu", T.conns, T.inits,
-    (unsigned long long) T.frames, (unsigned long long) T.verified, (unsigned long long) T.matched, (unsigned long long) T.mismatched,
+  logf("SUMMARY connections=%u inits=%u frames=%llu verified=%llu match=%llu mismatch=%llu frame_code_vs_tick_differs=%llu last_stamp_tick=%llu", (unsigned) T.conns,
+    (unsigned) T.inits, (unsigned long long) T.frames, (unsigned long long) T.verified, (unsigned long long) T.matched, (unsigned long long) T.mismatched,
     (unsigned long long) T.tick_vs_code, (unsigned long long) read_stamp_tick());
-  if (V.dev) {
-    vkDeviceWaitIdle(V.dev);
-    vkDestroyDescriptorPool(V.dev, V.dpool, nullptr);
-    vkDestroyPipeline(V.dev, V.pipe, nullptr);
-    vkDestroyPipelineLayout(V.dev, V.pl, nullptr);
-    vkDestroyDescriptorSetLayout(V.dev, V.dsl, nullptr);
-    vkDestroySampler(V.dev, V.sampler, nullptr);
-    vkDestroyFence(V.dev, V.fence, nullptr);
-    vkDestroyCommandPool(V.dev, V.pool, nullptr);
-    vkDestroyDevice(V.dev, nullptr);
-  }
-  vkDestroyInstance(V.inst, nullptr);
+  const bool x2_seen = T.x2_inits > 0;
+  if (x2_seen || O.expect_x2)
+    logf("SUMMARY-X2 inits=%u eye0 verified=%llu match=%llu eye1 verified=%llu match=%llu pairs=%llu pair_mismatch=%llu devices=%zu", (unsigned) T.x2_inits,
+      (unsigned long long) T.eye_verified[0], (unsigned long long) T.eye_matched[0], (unsigned long long) T.eye_verified[1], (unsigned long long) T.eye_matched[1],
+      (unsigned long long) T.pair_checked, (unsigned long long) T.pair_mismatch, g_devs.size());
+  for (auto &d : g_devs) vk_device_destroy(*d);
+  vkDestroyInstance(g_inst, nullptr);
   for (uint32_t i = 0; i < ipc::kRegionCount; i++) {
     ipc::region_unmap(g_view[i]);
     ipc::close_handle(g_region[i]);
   }
-  return T.verified > 0 && T.mismatched == 0 ? 0 : 1;
+  bool ok = T.verified > 0 && T.mismatched == 0;
+  if (O.expect_x2) ok = ok && T.eye_verified[0] > 0 && T.eye_verified[1] > 0 && T.pair_checked > 0 && T.pair_mismatch == 0;
+  return ok ? 0 : 1;
 }

@@ -12,6 +12,11 @@
 // 自己的擷取環（各一條 VXR1 連線，帶 device_uuid 與眼別）。tick 用 eye_state 的 frame_tick（runtime 蓋章用同一個值）。
 // 連線斷了（client 斷線時 server 會拆掉 socket）或一開始就連不上：每 0.5 秒試一次，連上重送 InitMsg 與記憶體 FD。
 //
+// 每眼一個 swapchain（§VR-DUALGPU-WIN 2026-12-08）：OpenComposite（Windows 的 OpenVR→OpenXR）與每眼各開一個 swapchain 的
+// OpenXR 程式，兩眼各複製進「自己那個只有一層的 swapchain」的第 0 層，看層數分不出左右。runtime 在投影層第一次用到 swapchain 時
+// 記下它是哪個 view（eye_state 的 proj_eye），這時眼別看 swapchain 本身（mp_sc_eye）；擷取時兩張卡各從自己那一眼的 swapchain 拷。
+// 兩眼共用一個兩層 swapchain（xrizer）的路徑不受影響。
+//
 // 已知限制：
 //   - 眼別是從「複製」學的：第一幀兩張卡都畫，從第二幀開始分。
 //   - 另一張卡上那一眼的貼圖內容是舊的；CPU 讀回眼睛貼圖、或拿另一眼的貼圖當輸入的繪圖會拿到舊內容。
@@ -27,7 +32,7 @@ int mp_mode() {
     }
     if (const char *v = vcfg("VIPLE_MIRROR_MP_VERIFY")) g_mp.verify = v[0] == 'A' ? 1 : (v[0] == 'B' ? 2 : 0);
     if (g_mp.verify) logfmt("多 pass 立體核對：第 %d 張卡兩眼都畫（等於單卡），傾印的 tick 多存它畫的另一眼（t<tick>_ref.raw）", g_mp.verify);
-    if (const char *t = vcfg("VIPLE_MIRROR_PTRACE"); t && t[0] == '1') prctl(PR_SET_PTRACER, PR_SET_PTRACER_ANY);  // 偵錯：讓不是祖先的 gdb 也能附加（ptrace_scope=1）
+    if (const char *t = vcfg("VIPLE_MIRROR_PTRACE"); t && t[0] == '1') vos::allow_any_tracer();  // 偵錯：讓不是祖先的 gdb 也能附加（ptrace_scope=1）
     const char *p = vcfg("VIPLE_MIRROR_MP_PROP");
     g_mp.prop = p && p[0] == '1';
     g_mp.mode = m;
@@ -58,6 +63,19 @@ bool mp_is_sc(uint64_t key) {
   for (uint32_t i = 0; i < n; i++)
     if (g.eye->sc_image[i] == key) return true;
   return false;
+}
+
+// 每眼一個 swapchain：這張 swapchain 影像在投影層是哪一眼（0 左、1 右）。兩眼共用一個兩層 swapchain、runtime 沒給、或不是眼睛的畫面回 -1
+int mp_sc_eye(uint64_t key) {
+  map_eye();
+  if (!g.eye || !(g.eye->flags & kVipleEyeFlagProjEye) || g.eye->pid != (uint32_t) getpid()) return -1;
+  const uint32_t np = std::min(g.eye->proj_count, kVipleEyeMaxImages);
+  for (uint32_t i = 0; i < np; i++)
+    if (g.eye->proj_image[i] == key) {
+      const int e = g.eye->proj_eye[i];
+      return (e == 0 || e == 1) ? e : -1;
+    }
+  return -1;
 }
 
 const char *mp_tag_name(int t) { return t == 1 ? "左眼" : t == 2 ? "右眼" : t == 3 ? "共用" : t == 4 ? "並排" : "未知"; }
@@ -103,17 +121,36 @@ void mp_note_xfer(Cb *c, VkImage src, VkImage dst, const VkImageSubresourceLayer
       ds.baseArrayLayer, ds.layerCount, w, h);
   mvs_note_xfer(K(src), is->second, K(dst), id->second, ss, ds, dsc);
   if (dsc) {
+    const int se = id->second.layers == 1 ? mp_sc_eye(K(dst)) : -1;  // 每眼一個 swapchain：眼別看 swapchain 本身，不看層
     for (uint32_t l = ds.baseArrayLayer; l < ds.baseArrayLayer + ds.layerCount && l < 2; l++) {
+      const uint32_t eye = se >= 0 ? (uint32_t) se : l;
       if (ds.layerCount == 1 && is->second.layers == 1 && is->second.mp_tag != 4 && !mp_is_sc(K(src))) {
         Img &S = is->second;
-        S.mp_lmask |= (uint8_t) (1u << l);
         const uint64_t wide = (uint64_t) S.w * id->second.h, twice = 2ull * S.h * id->second.w;  // 來源的寬高比 ÷ 眼睛的寬高比 ≈ 2
-        if (S.mp_lmask == 3 && wide * 100 >= twice * 95 && wide * 100 <= twice * 105) mp_sbs_set(K(src), S);
+        const bool twice_wide = wide * 100 >= twice * 95 && wide * 100 <= twice * 105;
+        if (se < 0) {
+          S.mp_lmask |= (uint8_t) (1u << eye);
+          if (S.mp_lmask == 3 && twice_wide) mp_sbs_set(K(src), S);
+        } else {
+          // 每眼一個 swapchain：同一張貼圖複製進兩眼各自的 swapchain。寬是眼睛的兩倍＝並排（同上）；不是的話兩眼都要它
+          // （例：OpenComposite 收到 double-wide 的貼圖時，每眼的 swapchain 也開成兩倍寬、整張複製，再用投影層的 imageRect 選半邊），
+          // 照「最近一次」記眼別會每次複製就左右換、畫進它的繪圖只送一張卡；改記「共用」，兩張卡都畫。
+          // 另外記一份（mp_emask）：swapchain 的眼別要第一幀交出去之後才知道，第一幀照層數記的 mp_lmask 不算數
+          S.mp_emask |= (uint8_t) (1u << eye);
+          if (S.mp_emask == 3 && twice_wide) mp_sbs_set(K(src), S);
+          else if (S.mp_emask == 3 && S.mp_tag != 3) {
+            if (g_mp.tag_logs++ < 200)
+              logfmt("多 pass：影像 %llx %ux%u 整張複製進兩眼各自的 XR swapchain（%ux%u），不是並排：記成共用，兩張卡都畫", (unsigned long long) K(src), S.w, S.h, id->second.w, id->second.h);
+            S.mp_tag = 3;
+          }
+        }
       }
-      if (ds.layerCount == 1) mp_tag_set(K(src), is->second, (int) l + 1, "複製到 XR swapchain");
+      if (ds.layerCount == 1 && !(se >= 0 && is->second.mp_tag == 3))
+        mp_tag_set(K(src), is->second, (int) eye + 1, se >= 0 ? "複製到這一眼的 XR swapchain" : "複製到 XR swapchain");
       if (c) {
         c->mp_sc = K(dst);
-        c->mp_sc_mask |= (uint8_t) (1u << l);
+        if (se >= 0) c->mp_sc_e[se] = K(dst);
+        c->mp_sc_mask |= (uint8_t) (1u << eye);
       }
     }
   } else if (g_mp.prop && (id->second.mp_tag == 1 || id->second.mp_tag == 2) && is->second.w == id->second.w && is->second.h == id->second.h) {
@@ -193,11 +230,21 @@ void mp_begin_rp(Cb *c, const VkRenderingInfo *info) {
   // 一次畫兩眼：這一層是不是兩眼一起畫進眼睛陣列（mvs_split）；直接以 XR swapchain 為目標的繪圖也是一幀的結尾
   mvs_rp_decide(c, info, at, n);
   if (g_mp.mode > 0)
-    for (int i = 0; i < n; i++)
+    for (int i = 0; i < n; i++) {
       if (!at[i].depth && at[i].im->layers == 2 && mp_is_sc(at[i].key)) {
         c->mp_sc = at[i].key;
         c->mp_sc_mask |= (uint8_t) ((at[i].base == 0 && at[i].n >= 2) ? 3 : (at[i].n == 1 && at[i].base < 2 ? (1u << at[i].base) : 0));
       }
+      // 直接畫進「每眼一個」的 swapchain（不經複製的 OpenXR 程式）
+      if (!at[i].depth && at[i].im->layers == 1) {
+        const int se = mp_sc_eye(at[i].key);
+        if (se >= 0) {
+          c->mp_sc = at[i].key;
+          c->mp_sc_e[se] = at[i].key;
+          c->mp_sc_mask |= (uint8_t) (1u << se);
+        }
+      }
+    }
   // (a) 目標或 resolve 目標是已知眼別的貼圖（遊戲複製到 XR swapchain 的那幾張），或直接畫進 XR swapchain／眼睛陣列的某一層
   int tag = 0;
   bool conflict = false, layer_tag = false;
@@ -205,6 +252,8 @@ void mp_begin_rp(Cb *c, const VkRenderingInfo *info) {
     if (at[i].depth) continue;
     int t = at[i].im->layers > 1 ? 0 : at[i].im->mp_tag;
     if (t == 0 && at[i].n == 1 && at[i].base < 2 && at[i].im->layers == 2 && (mp_is_sc(at[i].key) || at[i].im->mvs_eye == 1)) t = (int) at[i].base + 1, layer_tag = true;
+    if (t == 0 && at[i].im->layers == 1)
+      if (const int se = mp_sc_eye(at[i].key); se >= 0) t = se + 1, layer_tag = true;  // 每眼一個 swapchain
     if (t != 1 && t != 2) continue;
     if (at[i].resolve && at[i].of >= 0 && at[at[i].of].im->layers == 1) mp_evidence(at[at[i].of].key, *at[at[i].of].im, t);  // (b) 這張中間貼圖這一次是哪一眼
     if (!tag) tag = t;
@@ -293,8 +342,8 @@ void mp_record_eye(bool on_b, VkCommandBuffer cb, VkImage src, uint32_t layer, V
 // 連線斷了：等還在路上的拷貝做完，關掉 socket、放掉所有槽、換一個 epoch，之後定時重連
 void mp_cap_reset(std::unique_lock<DevMu> &lk) {
   s1b_cap_drain(&lk);
-  if (g.cap_sock >= 0) close(g.cap_sock);
-  if (g.cap_sock2 >= 0) close(g.cap_sock2);
+  if (g.cap_sock >= 0) vos::conn_close(g.cap_sock);
+  if (g.cap_sock2 >= 0) vos::conn_close(g.cap_sock2);
   g.cap_sock = g.cap_sock2 = -1;
   g.cap_ready = false;
   for (int k = 0; k < 3; k++) g.slot_state[k] = 0, g.ack_mask[k] = 0;
@@ -312,18 +361,11 @@ int mp_connect_once() {
     const LayerCfg &cfg = layer_cfg();
     if (cfg.ipc && !cfg.capture_name.empty()) {
       std::string err;
-      const int afd = viple_vr_ipc::connect_abstract(cfg.capture_name, getuid(), &err);
+      const int afd = vos::conn_connect_name(cfg.capture_name, &err);
       if (afd >= 0) return afd;
     }
   }
-  const char *xdg = getenv("XDG_RUNTIME_DIR");
-  sockaddr_un addr {};
-  addr.sun_family = AF_UNIX;
-  snprintf(addr.sun_path, sizeof addr.sun_path, "%s/viple-vr/%s", xdg ? xdg : "/tmp", viple_xr::kSocketName);
-  int fd = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
-  if (fd >= 0 && connect(fd, (sockaddr *) &addr, sizeof addr) == 0) return fd;
-  if (fd >= 0) close(fd);
-  return -1;
+  return vos::conn_connect_dir(viple_xr::kSocketName);  // 路徑式（Linux）；Windows 是這個登入工作階段預設的擷取 pipe
 }
 
 void mp_ensure_ring(uint32_t w, uint32_t h, VkFormat fmt) {
@@ -355,8 +397,8 @@ void mp_ensure_ring(uint32_t w, uint32_t h, VkFormat fmt) {
   if (g.cap_sock < 0) g.cap_sock = mp_connect_once();
   if (g.cap_sock >= 0 && g.cap_sock2 < 0) g.cap_sock2 = mp_connect_once();
   if (g.cap_sock < 0 || g.cap_sock2 < 0 || !send_init_x2()) {
-    if (g.cap_sock >= 0) close(g.cap_sock);
-    if (g.cap_sock2 >= 0) close(g.cap_sock2);
+    if (g.cap_sock >= 0) vos::conn_close(g.cap_sock);
+    if (g.cap_sock2 >= 0) vos::conn_close(g.cap_sock2);
     g.cap_sock = g.cap_sock2 = -1;
     if (g_mp.connect_fails++ % 20 == 0) logfmt("多 pass：連不上 %s（第 %llu 次），繼續重試", viple_xr::kSocketName, (unsigned long long) g_mp.connect_fails);
     return;
@@ -378,6 +420,7 @@ void mp_degrade_capture(std::unique_lock<DevMu> &lk) {
   for (int s = 0; s < 3; s++) {
     if (g.s1b_capfen[1][s] && db.destroy_fence) db.destroy_fence(g.dev_b, g.s1b_capfen[1][s], nullptr);
     if (g.cap_img[1][s] && db.destroy_image) db.destroy_image(g.dev_b, g.cap_img[1][s], nullptr);
+    if (g.cap_mem[1][s]) vos::export_forget(g.dev_b, g.cap_mem[1][s]);  // Windows：關掉匯出時留著的 NT handle
     if (g.cap_mem[1][s] && db.free_mem) db.free_mem(g.dev_b, g.cap_mem[1][s], nullptr);
     g.s1b_capfen[1][s] = VK_NULL_HANDLE;
     g.s1b_capcb[1][s] = VK_NULL_HANDLE;  // 屬於第二張卡的 command pool，隨 pool 一起放
@@ -450,9 +493,9 @@ void mp_stats_tick() {
 }
 
 // 核對用：把「兩眼都畫的那張卡」上的另一眼讀回來存檔（和另一張卡擷取環裡的同一眼比，應該逐像素相同）
-void mp_dump_ref(VkQueue queue, uint64_t tick, const Img &im, uint64_t sc, VkImageLayout lay) {
+// layer：im（＝sc）裡要讀的那一層（兩層 swapchain 是另一眼的層；每眼一個 swapchain 時 im 就是另一眼的 swapchain、layer 0）
+void mp_dump_ref(VkQueue queue, uint64_t tick, const Img &im, uint64_t sc, VkImageLayout lay, uint32_t layer) {
   const bool on_b = g_mp.verify == 2;
-  const uint32_t layer = on_b ? 0 : 1;
   const VkDeviceSize bytes = (VkDeviceSize) im.w * im.h * 4;
   if (!split_ensure_pool(on_b) || !split_ensure_buf(on_b, bytes)) return;
   Disp &d = own_disp(on_b);
@@ -495,7 +538,8 @@ void mp_dump_ref(VkQueue queue, uint64_t tick, const Img &im, uint64_t sc, VkIma
 }
 
 // 兩眼都複製進 XR swapchain 的那一筆提交之後：兩張卡各自把自己那一眼拷進擷取環
-void mp_present(std::unique_lock<DevMu> &lk, VkQueue queue, uint64_t sc) {
+// eye_sc：每眼一個 swapchain 時左／右眼各自的 swapchain 影像（兩個都有才用；否則照 sc 的第 0／1 層）
+void mp_present(std::unique_lock<DevMu> &lk, VkQueue queue, uint64_t sc, const uint64_t eye_sc[2]) {
   g_mp.frame.fetch_add(1);
   mp_stats_tick();
   if (g_mp.mode != 1 || !g.out_local || !g.dev_b || g.b_failed) return;
@@ -504,13 +548,26 @@ void mp_present(std::unique_lock<DevMu> &lk, VkQueue queue, uint64_t sc) {
   if (g.split_off && !g.cap_eye1_on_a) mp_degrade_capture(lk);
   s1b_backpressure(lk);
   if (g_mp.cap_broken.load()) mp_cap_reset(lk);
-  auto is = g.images.find(sc);
-  if (is == g.images.end() || !is->second.b || is->second.layers < 2) {
-    miss("多 pass 擷取找不到 XR swapchain 的影子");
+  // 兩眼的來源：兩層 swapchain 的第 0／1 層，或每眼一個 swapchain 各自的第 0 層
+  const bool per_eye = eye_sc && eye_sc[0] && eye_sc[1];
+  const uint64_t src_key[2] = {per_eye ? eye_sc[0] : sc, per_eye ? eye_sc[1] : sc};
+  const uint32_t src_layer[2] = {0, per_eye ? 0u : 1u};
+  Img ims[2];
+  for (int e = 0; e < 2; e++) {
+    auto is = g.images.find(src_key[e]);
+    if (is == g.images.end() || !is->second.b || is->second.layers < (per_eye ? 1u : 2u)) {
+      miss(per_eye ? "多 pass 擷取找不到這一眼 XR swapchain 的影子" : "多 pass 擷取找不到 XR swapchain 的影子");
+      return;
+    }
+    ims[e] = is->second;
+  }
+  if (per_eye && (ims[0].w != ims[1].w || ims[0].h != ims[1].h || ims[0].format != ims[1].format)) {
+    miss("多 pass 擷取：兩眼的 XR swapchain 尺寸或格式不同");
     return;
   }
-  Img im = is->second;
-  if (g_mvs.eyedump_n) mvs_eyedump(queue, im, sc, im.sub_layout != VK_IMAGE_LAYOUT_UNDEFINED ? im.sub_layout : im.layout);
+  if (per_eye && g_mp.caps == 0) logfmt("多 pass：每眼一個 XR swapchain（左 %llx、右 %llx），各卡從自己那一眼的 swapchain 擷取", (unsigned long long) src_key[0], (unsigned long long) src_key[1]);
+  const Img &im = ims[0];  // 尺寸、格式（兩眼相同）
+  if (g_mvs.eyedump_n && !per_eye) mvs_eyedump(queue, im, sc, im.sub_layout != VK_IMAGE_LAYOUT_UNDEFINED ? im.sub_layout : im.layout);
   const bool bgra = im.format == VK_FORMAT_B8G8R8A8_UNORM || im.format == VK_FORMAT_B8G8R8A8_SRGB;
   const bool rgba = im.format == VK_FORMAT_R8G8B8A8_UNORM || im.format == VK_FORMAT_R8G8B8A8_SRGB;
   const VkFormat ring_fmt = bgra ? VK_FORMAT_B8G8R8A8_UNORM : VK_FORMAT_R8G8B8A8_UNORM;
@@ -570,8 +627,10 @@ void mp_present(std::unique_lock<DevMu> &lk, VkQueue queue, uint64_t sc) {
       }).detach();
     }
   }
-  const VkImageLayout lay = im.sub_layout != VK_IMAGE_LAYOUT_UNDEFINED ? im.sub_layout : im.layout;
-  if (g_mp.caps < 3) logfmt("多 pass：擷取 tick=%llu swapchain=%llx %ux%u fmt=%d layout=%d → 環 fmt=%d（%s）", (unsigned long long) tick, (unsigned long long) sc, im.w, im.h, (int) im.format, (int) lay, (int) ring_fmt,
+  VkImageLayout lays[2];
+  for (int e = 0; e < 2; e++) lays[e] = ims[e].sub_layout != VK_IMAGE_LAYOUT_UNDEFINED ? ims[e].sub_layout : ims[e].layout;
+  const VkImageLayout lay = lays[0];
+  if (g_mp.caps < 3) logfmt("多 pass：擷取 tick=%llu swapchain=%llx %ux%u fmt=%d layout=%d → 環 fmt=%d（%s）", (unsigned long long) tick, (unsigned long long) src_key[0], im.w, im.h, (int) im.format, (int) lay, (int) ring_fmt,
     (bgra || rgba) ? "原樣複製" : "blit");
   for (int e = 0; e < 2; e++) {
     bool on_b = cap_on_b(e);  // §VR-DUALGPU B5：停分眼之後兩眼都從第一張卡的 XR swapchain 拷
@@ -587,7 +646,7 @@ void mp_present(std::unique_lock<DevMu> &lk, VkQueue queue, uint64_t sc) {
       logfmt("多 pass：擷取的 command buffer begin 失敗 eye=%d slot=%u %d", e, s, (int) rb);
       return;
     }
-    mp_record_eye(on_b, cb, on_b ? im.b : as_h<VkImage>(sc), (uint32_t) e, lay, im.w, im.h, g.cap_img[e][s], g.cap_layout[e][s], bgra || rgba);
+    mp_record_eye(on_b, cb, on_b ? ims[e].b : as_h<VkImage>(src_key[e]), src_layer[e], lays[e], im.w, im.h, g.cap_img[e][s], g.cap_layout[e][s], bgra || rgba);
     g.cap_layout[e][s] = VK_IMAGE_LAYOUT_GENERAL;
     if (VkResult re = d.end_cb(cb); re != VK_SUCCESS) {
       logfmt("多 pass：擷取的 command buffer end 失敗 eye=%d slot=%u %d", e, s, (int) re);
@@ -607,8 +666,9 @@ void mp_present(std::unique_lock<DevMu> &lk, VkQueue queue, uint64_t sc) {
   g_mp.caps++;
   if (g_mp.verify) {
     s1_parse_dump();
+    const int ref = g_mp.verify == 2 ? 0 : 1;  // 兩眼都畫的那張卡上「另一眼」
     for (uint64_t dt : g.s1_dump_ticks)
-      if (dt == tick) mp_dump_ref(queue, tick, im, sc, lay);
+      if (dt == tick) mp_dump_ref(queue, tick, ims[ref], src_key[ref], lays[ref], src_layer[ref]);
   }
   {
     std::lock_guard ck(g.s1b_cmu);
