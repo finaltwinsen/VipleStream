@@ -428,7 +428,7 @@ namespace {
     g_eye->sc_layers = layers;
     g_eye->sc_format = format;
     __atomic_store_n(&g_eye->sc_count, c, __ATOMIC_RELEASE);
-    __atomic_store_n(&g_eye->flags, kVipleEyeFlagImages | (layer_capture ? kVipleEyeFlagLayerCapture : 0u) | (g_eye->flags & kVipleEyeFlagProj), __ATOMIC_RELEASE);
+    __atomic_store_n(&g_eye->flags, kVipleEyeFlagImages | (layer_capture ? kVipleEyeFlagLayerCapture : 0u) | (g_eye->flags & (kVipleEyeFlagProj | kVipleEyeFlagProjEye)), __ATOMIC_RELEASE);
   }
   // 投影層引用過的顏色 swapchain：overlay 的平面層也是顏色 swapchain，layer 要分得出哪些才是眼睛的畫面。呼叫端持有 inst->m
   // eye：這個 swapchain 在投影層是哪一眼（0 左、1 右、2 兩眼共用一個兩層的 swapchain），layer 分「每眼一個 swapchain」的左右用
@@ -2023,6 +2023,21 @@ namespace {
         memcpy(d.mvp[e], mvp.m, sizeof(mvp.m));
       }
       quads.push_back(d);
+    }
+    // §VR-DUAL-LATEDECLINE（2026-12-08）：layer 的第二張卡常在 xrCreateSession 問過狀態之後才建，建不起來時 runtime
+    // 已經決定交給 layer 擷取、自己不擷取 → 整場零幀。開場 30 秒內每 45 幀重問一次，layer 說不分眼就改回自己擷取並排。
+    // （Windows 的 query_dual_layer 每次都會多一個 DLL 參照，所以只在開場問有限次數。）
+    if (inst->cfg.ipc && inst->cfg.layer_capture && s->frame_seq % 45 == 0 && s->frame_seq <= 45ull * 60ull) {
+      uint32_t queried = (uint32_t) viple_vr_ipc::LayerState::Unknown;
+      viple_vr_ipc::query_dual_layer(&queried);
+      const uint32_t ls = queried != (uint32_t) viple_vr_ipc::LayerState::Unknown ? queried : g_layer_state.load(std::memory_order_acquire);
+      if (ls == (uint32_t) viple_vr_ipc::LayerState::DualDeclined) {
+        inst->cfg.layer_capture = false;
+        if (g_eye) __atomic_fetch_and(&g_eye->flags, ~kVipleEyeFlagLayerCapture, __ATOMIC_RELEASE);
+        publish_layer_info(inst->cfg, g_eye);
+        logf("layer_capture=0：layer 在 session 開始後回報不分眼（state=%u，frame=%llu），改由 runtime 自己擷取並排", ls,
+          (unsigned long long) s->frame_seq);
+      }
     }
     // 蓋章用這一幀 LocateViews 給遊戲的姿態；遊戲沒呼叫（或 displayTime 對不上）才退回當下的 head_world。
     // layer_capture：這一幀由雙卡 layer 擷取，它送出的幀帶 eye_state 的 frame_tick，蓋章用同一個值；平面層（quad）不會被合成
