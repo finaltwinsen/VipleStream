@@ -23,7 +23,7 @@
 //     兩條連線的 device_uuid 可以是同一張卡（開發用的「同一張卡開兩個裝置」）或不同卡：每個 uuid 一個 VkDevice。
 //     匯入參數照擷取端：source PresentLayer＝layer 的擷取環（usage TRANSFER_DST｜SAMPLED），否則是 runtime 的（多 COLOR_ATTACHMENT）。
 //
-// 用法：viple_vr_recv_win [--eye WxH] [--hz N] [--seconds N] [--out DIR] [--verify-every N] [--dump N] [--ignore-alpha] [--track-script hmd|ctl]
+// 用法：viple_vr_recv_win [--eye WxH] [--hz N] [--seconds N] [--out DIR] [--verify-every N] [--dump N] [--ignore-alpha] [--track-script hmd|ctl|ctlview]
 //                         [--layer-mode off|dual] [--layer-capture] [--expect-x2]
 // 結束碼：0＝有核對過的幀而且全部相符（--expect-x2：還要兩眼都核對過、pair 全部相符）。
 #ifndef NOMINMAX
@@ -87,6 +87,7 @@ namespace {
     uint32_t dump = 2;  // 每條連線最多存幾幀（PPM）
     bool ignore_alpha = false;
     bool track_ctl = false;  // --track-script ctl：也寫兩手的姿態與按鍵
+    bool track_view = false;  // --track-script ctlview：按鍵同 ctl，但兩手放在頭前方的視野裡（看遊戲畫面上的手把用）
     uint32_t layer_mode = 0;  // viple_vr_ipc::LayerMode（--layer-mode）
     bool layer_capture = false;  // --layer-capture
     bool expect_x2 = false;  // --expect-x2
@@ -161,8 +162,17 @@ namespace {
       set_pose(t->pose[0], 0.1f, 1.55f, -0.2f, 30.0);
       if (O.track_ctl) {
         t->flags |= viple_xr::kTrkLeft | viple_xr::kTrkRight;
-        set_pose(t->pose[1], -0.25f, 1.0f, -0.3f, 0.0);
-        set_pose(t->pose[2], 0.3f, 1.1f, -0.35f, -20.0);
+        if (O.track_view) {
+          // 頭 (0.1,1.55,-0.2) 繞 Y 轉 30 度：前方 (-sin,0,-cos)、右方 (cos,0,-sin)；手在前 0.45 m、下 0.25 m、左右 0.18 m
+          const double a = 30.0 * M_PI / 180.0;
+          const float fx = (float) -std::sin(a), fz = (float) -std::cos(a), rx = (float) std::cos(a), rz = (float) -std::sin(a);
+          const float cx = 0.1f + 0.45f * fx, cz = -0.2f + 0.45f * fz;
+          set_pose(t->pose[1], cx - 0.18f * rx, 1.30f, cz - 0.18f * rz, 30.0);
+          set_pose(t->pose[2], cx + 0.18f * rx, 1.30f, cz + 0.18f * rz, 30.0);
+        } else {
+          set_pose(t->pose[1], -0.25f, 1.0f, -0.3f, 0.0);
+          set_pose(t->pose[2], 0.3f, 1.1f, -0.35f, -20.0);
+        }
         write_ctl_state(t, (uint32_t) ((now - t0) / 1000000000ll));
       }
       t->cfg_gen = 1;
@@ -929,7 +939,11 @@ namespace {
       else if (a == "--verify-every" && v) O.verify_every = (uint32_t) atoi(argv[++i]);
       else if (a == "--dump" && v) O.dump = (uint32_t) atoi(argv[++i]);
       else if (a == "--ignore-alpha") O.ignore_alpha = true;
-      else if (a == "--track-script" && v && (std::string(v) == "hmd" || std::string(v) == "ctl")) O.track_ctl = std::string(argv[++i]) == "ctl";
+      else if (a == "--track-script" && v && (std::string(v) == "hmd" || std::string(v) == "ctl" || std::string(v) == "ctlview")) {
+        const std::string sc = argv[++i];
+        O.track_ctl = sc != "hmd";
+        O.track_view = sc == "ctlview";
+      }
       else if (a == "--layer-mode" && v && (std::string(v) == "off" || std::string(v) == "dual"))
         O.layer_mode = (uint32_t) (std::string(argv[++i]) == "dual" ? ipc::LayerMode::Dual : ipc::LayerMode::Off);
       else if (a == "--layer-capture") O.layer_capture = true;
@@ -944,7 +958,7 @@ namespace {
 
 int main(int argc, char **argv) {
   if (!parse(argc, argv)) {
-    fprintf(stderr, "usage: viple_vr_recv_win [--eye WxH] [--hz N] [--seconds N] [--out DIR] [--verify-every N] [--dump N] [--ignore-alpha] [--track-script hmd|ctl]"
+    fprintf(stderr, "usage: viple_vr_recv_win [--eye WxH] [--hz N] [--seconds N] [--out DIR] [--verify-every N] [--dump N] [--ignore-alpha] [--track-script hmd|ctl|ctlview]"
                     " [--layer-mode off|dual] [--layer-capture] [--expect-x2]\n");
     return 2;
   }
