@@ -1610,6 +1610,9 @@ VKAPI_ATTR VkResult VKAPI_CALL QueueSubmit2(VkQueue queue, uint32_t n, const VkS
   B8eTrace _t8e(8, "QueueSubmit2");
   note_phase(1);
   arm_segv();
+#if defined(_WIN32)
+  wp_pool_prewarm();  // §SCAN-PAR：先叫醒掃描用的輔助執行緒（拿鎖、等錄製的這段時間就是它們醒來的時間）
+#endif
   std::unique_lock lk(g.mu);
   note_phase(2);
   hit("vkQueueSubmit2");

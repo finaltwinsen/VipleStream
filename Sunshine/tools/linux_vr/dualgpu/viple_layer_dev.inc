@@ -158,6 +158,9 @@ struct DevState {
   std::atomic<int> prescan_busy {0};
   uint64_t prescan_n = 0, prescan_ns = 0, prescan_fb_n = 0, prescan_fb_ns = 0;  // 鎖外掃描次數／時間、因 busy 退回整段比對的次數／時間
   uint64_t prescan_stat[4] {};  // 上一次統計時的值（MP-STAT 視窗差值）
+  // §SCAN-PAR：鎖外掃描掃了幾塊、幾位元組、最大一塊（視窗內）；上一次統計時的值（含 g_wp／g_wpp 的計數）
+  uint64_t prescan_mems = 0, prescan_bytes = 0, prescan_maxb = 0;
+  uint64_t prescan_stat2[10] {};
   HalfSnap snaps[6];
   int snap_rr = 0;
   PresentProbe pprobe;

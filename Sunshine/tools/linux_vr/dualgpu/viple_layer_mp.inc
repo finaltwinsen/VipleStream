@@ -532,7 +532,17 @@ void mp_stats_tick() {
     logfmt("PRESCAN-STAT %.1fs scans=%llu scan_ms_per_frame=%.3f fallback_full_compares=%llu fallback_ms=%.2f busy_now=%d", secs,
       (unsigned long long) (cur[0] - g.prescan_stat[0]), (double) (cur[1] - g.prescan_stat[1]) / 1e6 / d, (unsigned long long) (cur[2] - g.prescan_stat[2]),
       (double) (cur[3] - g.prescan_stat[3]) / 1e6, g.prescan_busy.load());
+    const uint64_t nscan = std::max<uint64_t>(1, cur[0] - g.prescan_stat[0]);
     for (int i = 0; i < 4; i++) g.prescan_stat[i] = cur[i];
+    // §SCAN-PAR：每次鎖外掃描的塊數／大小、所有 wp_scan（含鎖內、各執行緒加總）的 CPU 時間、輔助執行緒分到的比例與喚醒延遲
+    const uint64_t c2[10] = {g.prescan_mems, g.prescan_bytes, g_wp.scans.load(), g_wp.scan_ns.load(), g_wpp.batches.load(), g_wpp.jobs.load(), g_wpp.helper_jobs.load(),
+      g_wpp.lag_ns.load(), g_wpp.lag_n.load(), g_wpp.busy_serial.load()};
+    uint64_t dd[10];
+    for (int i = 0; i < 10; i++) dd[i] = c2[i] - g.prescan_stat2[i], g.prescan_stat2[i] = c2[i];
+    logfmt("PRESCAN-PAR helpers=%d mems_per_scan=%.2f MB_per_scan=%.1f max_mem_MB=%.1f wp_calls_per_frame=%.1f wp_cpu_ms_per_frame=%.3f batches=%llu jobs=%llu helper_share=%.0f%% wake_lag_us=%.0f pool_busy_serial=%llu",
+      g_wpp.nthreads, dd[0] / (double) nscan, dd[1] / 1048576.0 / (double) nscan, g.prescan_maxb / 1048576.0, dd[2] / d, dd[3] / 1e6 / d, (unsigned long long) dd[4], (unsigned long long) dd[5],
+      dd[5] ? 100.0 * dd[6] / dd[5] : 0.0, dd[8] ? dd[7] / 1e3 / dd[8] : 0.0, (unsigned long long) dd[9]);
+    g.prescan_maxb = 0;
   }
 #endif
   g_mp.stat_ns = now;

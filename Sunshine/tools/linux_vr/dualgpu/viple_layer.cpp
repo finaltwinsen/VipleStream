@@ -1927,12 +1927,51 @@ namespace {
     if (ps.v.empty()) return;
     ps.st = t_dev;
     g.prescan_busy.fetch_add(1, std::memory_order_acq_rel);
+    // §SCAN-PAR：每塊切成 32 MB 一段（段界是頁對齊的位移，wp_scan 回報的頁會夾進各段，合起來跟整塊掃一次一樣），
+    // 依「每塊的第 0 段、每塊的第 1 段……」交錯排，讓同時在掃的多半是不同的配置。工作陣列每執行緒一份、重用容量
+    constexpr uint64_t kChunk = 32ull << 20;
+    thread_local std::vector<WpJob> jobs;
+    size_t nj = 0;
+    uint64_t bytes = 0, maxb = 0;
+    for (auto &p : ps.v) bytes += p.hi > p.lo ? p.hi - p.lo : 0, maxb = std::max<uint64_t>(maxb, p.hi > p.lo ? p.hi - p.lo : 0);
+    for (uint64_t r = 0;; r++) {
+      bool any = false;
+      for (size_t i = 0; i < ps.v.size(); i++) {
+        const WpPre &p = ps.v[i];
+        uint64_t a = r == 0 ? p.lo : std::max<uint64_t>(p.lo, (p.lo / kChunk + r) * kChunk);
+        if (r > 0 && a >= p.hi) continue;
+        uint64_t b = p.hi > p.lo ? std::min<uint64_t>(p.hi, (p.lo / kChunk + r + 1) * kChunk) : p.hi;  // 空範圍照舊交給 wp_scan 一次
+        if (nj == jobs.size()) jobs.emplace_back();
+        WpJob &w = jobs[nj++];
+        w.base = p.shadow;
+        w.lo = a;
+        w.hi = b;
+        w.tag = i;
+        w.ok = false;
+        w.rgs.clear();
+        any = true;
+      }
+      if (!any) break;
+    }
     const uint64_t t0 = now_ns();
     g.mu.unlock();
-    for (auto &p : ps.v) p.ok = wp_scan(p.shadow, p.lo, p.hi, p.rgs);
+    wp_scan_par(jobs.data(), nj);
     g.mu.lock_outer();
+    // 合併：同一塊的段在陣列裡照位移遞增出現；任何一段失敗，整塊就當沒掃到（抄的時候整段比對，是超集）
+    for (auto &p : ps.v) p.ok = true;
+    for (size_t j = 0; j < nj; j++) {
+      WpPre &p = ps.v[jobs[j].tag];
+      if (!jobs[j].ok) p.ok = false;
+      for (auto &rg : jobs[j].rgs) {
+        if (!p.rgs.empty() && p.rgs.back().second == rg.first) p.rgs.back().second = rg.second;
+        else p.rgs.push_back(rg);
+      }
+    }
     g.prescan_n++;
     g.prescan_ns += now_ns() - t0;
+    g.prescan_mems += ps.v.size();
+    g.prescan_bytes += bytes;
+    g.prescan_maxb = std::max(g.prescan_maxb, maxb);
 #else
     (void) ps;
 #endif
