@@ -1,0 +1,30 @@
+# 每週第三方弱點檢查（OSV）。只執行 tools/third_party/osv_check.py 並寫 job summary。
+# 不開 issue、不留言、不 push、不用任何 secret；有新的 HIGH/CRITICAL 時 job 失敗（紅燈）就是通知。
+# 清單來源：docs/third_party/inventory.json；已知項目：docs/third_party/osv_baseline.json。
+name: third-party-osv
+
+on:
+  schedule:
+    - cron: '17 3 * * 1'  # 每週一 03:17 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: third-party-osv
+  cancel-in-progress: true
+
+jobs:
+  osv:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+          submodules: false
+
+      - name: Query OSV
+        run: python3 tools/third_party/osv_check.py --summary-md "$GITHUB_STEP_SUMMARY"

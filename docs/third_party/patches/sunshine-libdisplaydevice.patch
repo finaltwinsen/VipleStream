@@ -1,0 +1,142 @@
+diff --git a/src/windows/settings_manager_revert.cpp b/src/windows/settings_manager_revert.cpp
+index 327568c02..a97a69c44 100644
+--- a/src/windows/settings_manager_revert.cpp
++++ b/src/windows/settings_manager_revert.cpp
+@@ -6,6 +6,7 @@
+ #include "display_device/windows/settings_manager.h"
+ 
+ // system includes
++#include <algorithm>
+ #include <boost/scope/scope_exit.hpp>
+ 
+ // local includes
+@@ -167,15 +168,43 @@ namespace display_device {
+     if (!cached_state->m_modified.m_original_primary_device.empty()) {
+       const auto current_primary_device {win_utils::getPrimaryDevice(*m_dd_api, cached_state->m_modified.m_topology)};
+       if (current_primary_device != cached_state->m_modified.m_original_primary_device) {
+-        system_settings_touched = true;
++        // VIPLE patch (§K.dd.revert.1): 在 setAsPrimary 之前先確認原 primary device
++        // 還在 active topology 內。若 user 在 stream 期間手動 disable 該 monitor
++        // (Windows 顯示設定), device 會從 active enumeration 消失但 cached_state
++        // 還記得舊 GUID. 直接 setAsPrimary 到 ghost device 會讓 Windows display
++        // API 卡死, 連帶把 server 整個 web/RTSP listener thread group 拖死
++        // (process 不 crash 但 47984/47989/47990 全部 stop listening, log 停寫).
++        //
++        // 改成: enum available devices, 若原 primary 已不在 → log warning + skip
++        // 這步驟, 繼續其他 revert. 上層收到 Ok 就好, 不需要區分 "primary 真的
++        // restore 回去" vs "primary 因 device 不在而 skip", 因為 Sunshine 主流程
++        // 不會根據 RevertingPrimaryDeviceFailed 做 retry / 額外動作.
++        //
++        // 觀察根據: 2026-05-19 22:33:42 + 23:54:38 兩次 VipleStream-Server log
++        // 在 "Trying to change back the original primary device to {GUID}" 之後
++        // 完全停寫, 確認卡死點在 setAsPrimary call.
++        const auto available_devices {m_dd_api->enumAvailableDevices()};
++        const bool original_still_available {std::ranges::any_of(available_devices, [&](const auto &dev) {
++          return dev.m_device_id == cached_state->m_modified.m_original_primary_device;
++        })};
++
++        if (!original_still_available) {
++          DD_LOG(warning) << "Original primary device " << toJson(cached_state->m_modified.m_original_primary_device)
++                          << " is no longer available in the system (likely manually disabled by user during stream); "
++                          << "skipping primary device revert to avoid Windows API hang.";
++          // Fall through — 不呼叫 setAsPrimary, primary_guard_fn 保持 noopFn
++          // (沒實際改動所以沒東西要 guard).
++        } else {
++          system_settings_touched = true;
+ 
+-        DD_LOG(info) << "Trying to change back the original primary device to: " << toJson(cached_state->m_modified.m_original_primary_device);
+-        if (!m_dd_api->setAsPrimary(cached_state->m_modified.m_original_primary_device)) {
+-          // Error already logged
+-          return RevertResult::RevertingPrimaryDeviceFailed;
+-        }
++          DD_LOG(info) << "Trying to change back the original primary device to: " << toJson(cached_state->m_modified.m_original_primary_device);
++          if (!m_dd_api->setAsPrimary(cached_state->m_modified.m_original_primary_device)) {
++            // Error already logged
++            return RevertResult::RevertingPrimaryDeviceFailed;
++          }
+ 
+-        primary_guard_fn = win_utils::primaryGuardFn(*m_dd_api, current_primary_device);
++          primary_guard_fn = win_utils::primaryGuardFn(*m_dd_api, current_primary_device);
++        }
+       }
+     }
+ 
+diff --git a/src/windows/win_api_layer.cpp b/src/windows/win_api_layer.cpp
+index 64bb3ddd2..97a805dec 100644
+--- a/src/windows/win_api_layer.cpp
++++ b/src/windows/win_api_layer.cpp
+@@ -11,9 +11,12 @@
+ #include <boost/uuid/name_generator_sha1.hpp>
+ #include <boost/uuid/uuid.hpp>
+ #include <boost/uuid/uuid_io.hpp>
++#include <chrono>
+ #include <cmath>
+ #include <cstdint>
+ #include <iomanip>
++#include <mutex>
++#include <string>
+ 
+ // local includes
+ #include "display_device/logging.h"
+@@ -390,7 +393,37 @@ namespace display_device {
+         error << error_code;
+         break;
+     }
+-    error << ", message: " << std::system_category().message(static_cast<int>(error_code)) << "]";
++    // §LOGDROP-1127：std::system_category().message() 在 Windows 回的是 ANSI（例如 cp950），
++    // 直接寫進 UTF-8 日誌會變亂碼。改用 FormatMessageW 取得寬字元訊息，再轉成 UTF-8。
++    std::string system_message;
++    {
++      LPWSTR buffer {nullptr};
++      const DWORD length = FormatMessageW(
++        FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS | FORMAT_MESSAGE_ALLOCATE_BUFFER,
++        nullptr,
++        static_cast<DWORD>(error_code),
++        MAKELANGID(LANG_NEUTRAL, SUBLANG_DEFAULT),
++        reinterpret_cast<LPWSTR>(&buffer),
++        0,
++        nullptr
++      );
++      if (length > 0 && buffer) {
++        std::wstring message {buffer, length};
++        LocalFree(buffer);
++        while (!message.empty() && (message.back() == L'\r' || message.back() == L'\n' || message.back() == L' ')) {
++          message.pop_back();
++        }
++        const int utf8_len = WideCharToMultiByte(CP_UTF8, 0, message.data(), static_cast<int>(message.size()), nullptr, 0, nullptr, nullptr);
++        if (utf8_len > 0) {
++          system_message.resize(static_cast<std::size_t>(utf8_len));
++          WideCharToMultiByte(CP_UTF8, 0, message.data(), static_cast<int>(message.size()), system_message.data(), utf8_len, nullptr, nullptr);
++        }
++      }
++      if (system_message.empty()) {
++        system_message = "unknown error";
++      }
++    }
++    error << ", message: " << system_message << "]";
+     return error.str();
+   }
+ 
+@@ -427,7 +460,21 @@ namespace display_device {
+     } while (result == ERROR_INSUFFICIENT_BUFFER);
+ 
+     if (result != ERROR_SUCCESS) {
+-      DD_LOG(error) << getErrorString(result) << " failed to query display paths and modes!";
++      // §LOGDROP-1127：顯示狀態壞掉時 client 每 1～2 秒輪詢 /serverinfo，這裡會跟著洗版。
++      // 同一原因只印第一次與每 60 秒一行（含被壓掉的次數）；呼叫端另外有 1→5→30 秒的退避。
++      static std::mutex log_mtx;
++      static std::chrono::steady_clock::time_point last_log {};
++      static uint64_t suppressed = 0;
++      std::lock_guard lk {log_mtx};
++      const auto now = std::chrono::steady_clock::now();
++      if (last_log == std::chrono::steady_clock::time_point {} || now - last_log >= std::chrono::seconds(60)) {
++        DD_LOG(error) << getErrorString(result) << " failed to query display paths and modes!"
++                      << (suppressed ? " (suppressed " + std::to_string(suppressed) + " repeats)" : "");
++        last_log = now;
++        suppressed = 0;
++      } else {
++        ++suppressed;
++      }
+       return std::nullopt;
+     }
+ 

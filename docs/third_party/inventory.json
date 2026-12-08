@@ -1,0 +1,4202 @@
+{
+  "schema_version": 1,
+  "as_of": "2026-12-09",
+  "description": "VipleStream 第三方元件清單。tier 0＝解析未驗證網路輸入、核心模式、或以 SYSTEM 處理外部輸入；1＝已驗證網路輸入或解碼 server 影音；2＝本機或只在建置時。",
+  "runs_on_values": [
+    "server-win",
+    "server-linux",
+    "client-win",
+    "client-linux",
+    "android",
+    "headset",
+    "driver/kernel",
+    "build-only"
+  ],
+  "kind_values": [
+    "vendored-source",
+    "gitlink",
+    "build-time-clone",
+    "fetchcontent",
+    "prebuilt-binary",
+    "system-lib",
+    "shipped-runtime-binary",
+    "maven",
+    "npm",
+    "build-tool"
+  ],
+  "fork_bases": [
+    {
+      "project": "Sunshine",
+      "upstream": "https://github.com/LizardByte/Sunshine",
+      "base_commit": "dc2dc61d8cba854b92337798086a6af11af65fed",
+      "base_date": "2026-03-28",
+      "evidence": "我們所有 Sunshine third-party 元件比對出的上游 commit，正好等於上游 Sunshine dc2dc61d（2026-03-28）的 gitlink；建置腳本也寫「上游 Sunshine 2026.328 基底」",
+      "license": "GPL-3.0"
+    },
+    {
+      "project": "moonlight-qt",
+      "upstream": "https://github.com/moonlight-stream/moonlight-qt",
+      "base_commit": null,
+      "base_date": "約 2026-04（moonlight-common-c、qmdnsengine、h264bitstream、SDL_GameControllerDB 四個 gitlink 與上游 2026-04-06～04-08 的 commit 一致）",
+      "evidence": "libs/ 與上游當時的 gitlink（e770a9e）不同：我們把部分 DLL 換成自建版本",
+      "license": "GPL-3.0"
+    },
+    {
+      "project": "moonlight-android",
+      "upstream": "https://github.com/moonlight-stream/moonlight-android",
+      "base_commit": null,
+      "base_date": "不確定",
+      "evidence": "moonlight-common-c 是從 moonlight-qt 副本同步的，不是上游 Android 的 gitlink；openssl／libopus 預建檔與上游 2022-08～2026-09 的版本相同",
+      "license": "GPL-3.0"
+    }
+  ],
+  "components": [
+    {
+      "id": "android-jmdns",
+      "name": "org.jmdns:jmdns",
+      "kind": "maven",
+      "paths": [
+        "moonlight-android/app/build.gradle"
+      ],
+      "upstream": {
+        "url": "https://central.sonatype.com/artifact/org.jmdns/jmdns"
+      },
+      "version": "3.5.9",
+      "match": {
+        "status": "maven dependency"
+      },
+      "provenance": "Gradle 解析（沒有 dependency verification 檔）",
+      "license": "Apache-2.0",
+      "runs_on": [
+        "android"
+      ],
+      "tier": 0,
+      "tier_reason": "解析區網 mDNS 封包",
+      "osv": {
+        "queries": [
+          {
+            "purl": "pkg:maven/org.jmdns/jmdns@3.5.9"
+          }
+        ]
+      },
+      "purl": "pkg:maven/org.jmdns/jmdns@3.5.9"
+    },
+    {
+      "id": "android-moonlight-common-c",
+      "name": "moonlight-common-c（Android 副本）",
+      "kind": "vendored-source",
+      "paths": [
+        "moonlight-android/app/src/main/jni/moonlight-core/moonlight-common-c"
+      ],
+      "upstream": {
+        "url": "https://github.com/moonlight-stream/moonlight-common-c"
+      },
+      "version": "src／enet 與 moonlight-qt 副本相同（check_commonc_sync.ps1 把關）；基底 b187204",
+      "base_commit": "b187204769974b9af9d2a3c3bca83ad40e4f1ac9",
+      "match": {
+        "same_files": 21,
+        "modified_files": 30,
+        "local_only_files": 16,
+        "upstream_only_files": 2,
+        "content_modified": [
+          ".github/workflows/codeql.yml",
+          ".gitignore",
+          ".gitmodules",
+          "CMakeLists.txt",
+          "src/AudioStream.c",
+          "src/Connection.c",
+          "src/ControlStream.c",
+          "src/FakeCallbacks.c",
+          "src/Input.h",
+          "src/InputStream.c",
+          "src/Limelight-internal.h",
+          "src/Limelight.h",
+          "src/Misc.c",
+          "src/Platform.c",
+          "src/PlatformCrypto.c",
+          "src/PlatformCrypto.h",
+          "src/PlatformSockets.c",
+          "src/PlatformThreads.h",
+          "src/RecorderCallbacks.c",
+          "src/RtpAudioQueue.c",
+          "src/RtpVideoQueue.c",
+          "src/RtpVideoQueue.h",
+          "src/RtspConnection.c",
+          "src/RtspParser.c",
+          "src/SdpGenerator.c",
+          "src/SimpleStun.c",
+          "src/Video.h",
+          "src/VideoDepacketizer.c",
+          "src/VideoStream.c",
+          "src/rswrapper.c"
+        ],
+        "eol_only": [],
+        "added_locally": [
+          "appveyor.yml",
+          "reedsolomon/rs.c",
+          "reedsolomon/rs.h",
+          "src/HolePunch.c",
+          "src/HolePunch.h",
+          "src/PlatformNetIf.c",
+          "src/PlatformNetIf.h",
+          "src/QuicTransport.c",
+          "src/QuicTransport.h",
+          "src/StreamGuards.h",
+          "src/UdpTunnel.c",
+          "src/UdpTunnel.h",
+          "src/VipleVr.h",
+          "src/VrMultiLink.c",
+          "src/VrMultiLink.h",
+          "src/VrRepairRtt.h"
+        ],
+        "status": "modified（大量）"
+      },
+      "provenance": "blob-match",
+      "license": "GPL-3.0",
+      "runs_on": [
+        "android"
+      ],
+      "tier": 0,
+      "tier_reason": "同 qt-moonlight-common-c",
+      "delta": {
+        "patch": null,
+        "summary": "同 moonlight-qt 副本，另外留著舊版建置檔（appveyor.yml、reedsolomon/、舊 CMakeLists.txt），Android.mk 不編它們；見 docs/third_party/patches/moonlight-common-c.md"
+      },
+      "osv": {
+        "queries": [
+          {
+            "commit": "b187204769974b9af9d2a3c3bca83ad40e4f1ac9"
+          }
+        ]
+      },
+      "purl": "pkg:github/moonlight-stream/moonlight-common-c@b187204769974b9af9d2a3c3bca83ad40e4f1ac9"
+    },
+    {
+      "id": "android-okhttp",
+      "name": "com.squareup.okhttp3:okhttp",
+      "kind": "maven",
+      "paths": [
+        "moonlight-android/app/build.gradle"
+      ],
+      "upstream": {
+        "url": "https://central.sonatype.com/artifact/com.squareup.okhttp3/okhttp"
+      },
+      "version": "4.12.0",
+      "match": {
+        "status": "maven dependency"
+      },
+      "provenance": "Gradle 解析（沒有 dependency verification 檔）",
+      "license": "Apache-2.0",
+      "runs_on": [
+        "android"
+      ],
+      "tier": 0,
+      "tier_reason": "解析主機未驗證的 HTTP 回應（/serverinfo）",
+      "osv": {
+        "queries": [
+          {
+            "purl": "pkg:maven/com.squareup.okhttp3/okhttp@4.12.0"
+          }
+        ]
+      },
+      "purl": "pkg:maven/com.squareup.okhttp3/okhttp@4.12.0"
+    },
+    {
+      "id": "android-openssl",
+      "name": "OpenSSL 1.1.1q（Android 預建 .a）",
+      "kind": "prebuilt-binary",
+      "paths": [
+        "moonlight-android/app/src/main/jni/moonlight-core/openssl"
+      ],
+      "upstream": {
+        "url": "https://github.com/openssl/openssl",
+        "binary_from": "https://github.com/cgutman/moonlight-mobile-deps"
+      },
+      "version": "1.1.1q（2022-07-05）",
+      "base_commit": "29708a562a1887a91de0fa6ca668c71871accde9",
+      "match": {
+        "status": "exact：與上游 moonlight-android 同路徑的檔案完全相同（2022-08 起沒換過）"
+      },
+      "provenance": "blob-match 上游 moonlight-android（由 moonlight-mobile-deps 的 AppVeyor 建置）",
+      "license": "OpenSSL／SSLeay",
+      "runs_on": [
+        "android"
+      ],
+      "tier": 0,
+      "tier_reason": "配對與 HTTPS／TLS，解析對方憑證",
+      "notes": "OpenSSL 1.1.1 系列 2023-09 已 EOL；1.1.1q 之後還有 1.1.1r～1.1.1w 的安全修正。",
+      "osv": {
+        "queries": [
+          {
+            "commit": "29708a562a1887a91de0fa6ca668c71871accde9"
+          },
+          {
+            "git": {
+              "repo": "https://github.com/openssl/openssl",
+              "tag": "OpenSSL_1_1_1q"
+            }
+          }
+        ]
+      },
+      "purl": "pkg:github/openssl/openssl@OpenSSL_1_1_1q"
+    },
+    {
+      "id": "boost",
+      "name": "Boost",
+      "kind": "system-lib",
+      "paths": [
+        "Sunshine/cmake/dependencies/Boost_Sunshine.cmake"
+      ],
+      "upstream": {
+        "url": "https://github.com/boostorg/boost"
+      },
+      "version": "Windows：MSYS2 1.90.0-3（靜態）；Linux：Ubuntu 26.04 boost-defaults 1.90；都沒有時 FetchContent 1.89.0（URL＋SHA256）",
+      "match": {
+        "status": "system package"
+      },
+      "provenance": "MSYS2／Ubuntu 套件（滾動，沒有鎖版）；FetchContent 備援有 SHA256",
+      "license": "BSL-1.0",
+      "runs_on": [
+        "server-win",
+        "server-linux"
+      ],
+      "tier": 0,
+      "tier_reason": "Boost.Asio 承載 Simple-Web-Server 與 RTSP 的網路 I/O，處理未驗證連線；Windows 以 SYSTEM 執行",
+      "osv": {
+        "queries": [
+          {
+            "git": {
+              "repo": "https://github.com/boostorg/boost",
+              "tag": "boost-1.90.0"
+            }
+          },
+          {
+            "commit": "1bed2b0712b2119f20d66c5053def9173c8462a5"
+          },
+          {
+            "ecosystem": "Ubuntu:26.04:LTS",
+            "name": "boost-defaults",
+            "version": "1.90.0.1ubuntu3"
+          }
+        ]
+      },
+      "purl": "pkg:github/boostorg/boost@boost-1.90.0"
+    },
+    {
+      "id": "enet",
+      "name": "ENet（moonlight 分支，三份）",
+      "kind": "vendored-source",
+      "paths": [
+        "Sunshine/third-party/moonlight-common-c/enet",
+        "moonlight-qt/moonlight-common-c/moonlight-common-c/enet",
+        "moonlight-android/app/src/main/jni/moonlight-core/moonlight-common-c/enet"
+      ],
+      "upstream": {
+        "url": "https://github.com/cgutman/enet",
+        "note": "cgutman 對 lsalzman/enet 的 fork"
+      },
+      "version": "Sunshine：c7353c0（2026-02-20）；client 兩份：78cc9b4（2026-02-06）",
+      "base_commit": "78cc9b4b03bdd4f95c277391cac6e0951407072b",
+      "match": {
+        "same_files": 36,
+        "modified_files": 1,
+        "local_only_files": 0,
+        "upstream_only_files": 1,
+        "content_modified": [],
+        "eol_only": [
+          "enet.dsp"
+        ],
+        "added_locally": [],
+        "status": "eol-only（unix.c 只差換行；三份內容與各自基底相同）"
+      },
+      "provenance": "blob-match",
+      "license": "MIT",
+      "runs_on": [
+        "server-win",
+        "server-linux",
+        "client-win",
+        "client-linux",
+        "android",
+        "headset"
+      ],
+      "tier": 0,
+      "tier_reason": "控制連線的 ENet 協定解析，收未驗證的 UDP 封包",
+      "notes": "上游 78cc9b4 之後 5 個 commit（含 2026-11-29 WSAENOBUFS 處理）。",
+      "osv": {
+        "queries": [
+          {
+            "commit": "78cc9b4b03bdd4f95c277391cac6e0951407072b"
+          },
+          {
+            "commit": "c7353c059373f8d3fc83d451f8f1a477be3dc94e"
+          }
+        ]
+      },
+      "purl": "pkg:github/cgutman/enet@78cc9b4b03bdd4f95c277391cac6e0951407072b"
+    },
+    {
+      "id": "headset-dav1d",
+      "name": "dav1d",
+      "kind": "fetchcontent",
+      "paths": [
+        "moonlight-qt/scripts/steamframe/flatpak/（Flatpak manifest）"
+      ],
+      "upstream": {
+        "url": "https://code.videolan.org/videolan/dav1d"
+      },
+      "version": "1.5.4",
+      "base_commit": "54706fc6bc0cdecab7e9593974a4039cc038fca7",
+      "match": {
+        "status": "flatpak git source（完整 commit）"
+      },
+      "provenance": "Flatpak manifest 以完整 commit 鎖定",
+      "license": "BSD-2-Clause",
+      "runs_on": [
+        "headset"
+      ],
+      "tier": 0,
+      "tier_reason": "解碼 server 影像；影片模式也解碼網際網路上任意來源的 AV1",
+      "osv": {
+        "queries": [
+          {
+            "commit": "54706fc6bc0cdecab7e9593974a4039cc038fca7"
+          }
+        ]
+      }
+    },
+    {
+      "id": "headset-ffmpeg",
+      "name": "FFmpeg（cgutman fork，＋兩個本地 patch）",
+      "kind": "fetchcontent",
+      "paths": [
+        "moonlight-qt/scripts/steamframe/flatpak/（Flatpak manifest）"
+      ],
+      "upstream": {
+        "url": "https://github.com/FFmpeg/FFmpeg",
+        "fork": "https://github.com/cgutman/FFmpeg",
+        "fork_branch": "moonlight_9.0_r1"
+      },
+      "version": "n9.0＋24 個 fork commit（d17de7e）＋ffmpeg-v4l2m2m-last-buffer.patch、ffmpeg-v4l2m2m-av1.patch",
+      "base_commit": "d32b387f2b0a484599d4587d651891f0c63c4238",
+      "fork_commit": "d17de7e33f1332cc2fb3f5afab9ed4f29699c5a0",
+      "match": {
+        "status": "fork：上游 n9.0 之後 24 個 commit，沒有落後 n9.0"
+      },
+      "provenance": "Flatpak manifest 以完整 commit 鎖定",
+      "license": "LGPL-2.1-or-later",
+      "runs_on": [
+        "headset"
+      ],
+      "tier": 0,
+      "tier_reason": "影片模式（§VR-PLAYER）用 libavformat 直接開 yt-dlp 解出的網際網路網址，demuxer 與解碼器處理未驗證的外部內容；平常也解碼 server 影像",
+      "notes": "上游已有 n9.0.3，fork 基於 n9.0。本地 patch 放在 moonlight-qt/scripts/steamframe/flatpak/。",
+      "osv": {
+        "queries": [
+          {
+            "commit": "d32b387f2b0a484599d4587d651891f0c63c4238"
+          },
+          {
+            "git": {
+              "repo": "https://github.com/FFmpeg/FFmpeg",
+              "tag": "n9.0"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "headset-kde-runtime",
+      "name": "Flatpak runtime：org.kde.Platform 6.11＋io.qt.qtwebengine.BaseApp 6.11",
+      "kind": "system-lib",
+      "paths": [
+        "moonlight-qt/scripts/steamframe/flatpak/（Flatpak manifest）"
+      ],
+      "upstream": {
+        "url": "https://flathub.org/"
+      },
+      "version": "runtime-version 6.11（分支，沒有鎖到 commit）",
+      "match": {
+        "status": "flatpak runtime"
+      },
+      "provenance": "Flathub runtime（只鎖分支）",
+      "license": "LGPL-3.0（Qt）＋各元件",
+      "runs_on": [
+        "headset"
+      ],
+      "tier": 0,
+      "tier_reason": "QtWebEngine（Chromium）載入任意網站，且 manifest 設了 QTWEBENGINE_DISABLE_SANDBOX=1；runtime 也提供 OpenSSL、Qt 網路堆疊",
+      "notes": "runtime 內的 OpenSSL、Qt、Chromium 版本隨 Flathub 更新，沒有固定。",
+      "osv": {
+        "queries": []
+      }
+    },
+    {
+      "id": "headset-libplacebo",
+      "name": "libplacebo（＋本地 patch）",
+      "kind": "fetchcontent",
+      "paths": [
+        "moonlight-qt/scripts/steamframe/flatpak/（Flatpak manifest）"
+      ],
+      "upstream": {
+        "url": "https://github.com/haasn/libplacebo"
+      },
+      "version": "v7.360.1＋libplacebo-no-map-imported-dmabuf-tex.patch",
+      "base_commit": "cee9b076f2c63104ccfd497fa79c39a867293ec4",
+      "match": {
+        "status": "flatpak git source（完整 commit）"
+      },
+      "provenance": "Flatpak manifest 以完整 commit 鎖定",
+      "license": "LGPL-2.1-or-later",
+      "runs_on": [
+        "headset"
+      ],
+      "tier": 0,
+      "tier_reason": "處理解碼後的影像，影片模式的來源是網際網路上的任意影片",
+      "osv": {
+        "queries": [
+          {
+            "commit": "cee9b076f2c63104ccfd497fa79c39a867293ec4"
+          }
+        ]
+      }
+    },
+    {
+      "id": "nlohmann-json",
+      "name": "nlohmann/json",
+      "kind": "fetchcontent",
+      "paths": [
+        "Sunshine/cmake/dependencies/nlohmann_json.cmake"
+      ],
+      "upstream": {
+        "url": "https://github.com/nlohmann/json"
+      },
+      "version": "v3.11.3（Windows 用 FetchContent；Linux 用系統 3.11.3）",
+      "base_commit": "9cca280a4d0ccf0c08f47a99aa71d1b0e52f8d03",
+      "match": {
+        "status": "release tarball"
+      },
+      "provenance": "URL＋MD5（只有 MD5）",
+      "license": "MIT",
+      "runs_on": [
+        "server-win",
+        "server-linux"
+      ],
+      "tier": 0,
+      "tier_reason": "self_update.cpp 以 SYSTEM 解析 GitHub API 的回應；也解析 web UI API（需登入）與設定檔",
+      "osv": {
+        "queries": [
+          {
+            "git": {
+              "repo": "https://github.com/nlohmann/json",
+              "tag": "v3.11.3"
+            }
+          },
+          {
+            "commit": "9cca280a4d0ccf0c08f47a99aa71d1b0e52f8d03"
+          }
+        ]
+      },
+      "purl": "pkg:github/nlohmann/json@v3.11.3"
+    },
+    {
+      "id": "picoquic",
+      "name": "picoquic（我們的 fork）",
+      "kind": "gitlink",
+      "paths": [
+        "Sunshine/third-party/picoquic",
+        "moonlight-android/app/src/main/jni/moonlight-core/picoquic"
+      ],
+      "upstream": {
+        "url": "https://github.com/private-octopus/picoquic",
+        "fork_note": "我們的 fork（網址見 repo 根目錄 .gitmodules）",
+        "fork_branch": "viplestream-main"
+      },
+      "version": "fork dda8177c；與上游的 merge-base d9c705a（2026-05-20）",
+      "base_commit": "d9c705a451837a5f05e116726ccc34e93b530cb3",
+      "fork_commit": "dda8177cc62a07f64f031c6c6ec44a6f095c2d9d",
+      "match": {
+        "status": "fork：merge-base 之後 11 個本地 commit；上游已再前進 986 個 commit（到 2026-12-07）"
+      },
+      "provenance": "gitlink（Android 是由 build_picoquic_android.sh 從同一 fork 建出、提交進 repo 的 .a）",
+      "license": "MIT",
+      "runs_on": [
+        "server-win",
+        "server-linux",
+        "client-win",
+        "client-linux",
+        "android",
+        "headset"
+      ],
+      "tier": 0,
+      "tier_reason": "QUIC 封包在交握完成前就要解析（MP-QUIC 傳輸）",
+      "delta": {
+        "patch": "docs/third_party/patches/picoquic.patch",
+        "summary": "§K.11～K.18 BBR／壅塞調校、§MP-PRIMARY、§5d／§DG-FAIR 每路徑 datagram 佇列、§Q-MTU-PIN、MinGW／MSVC 相容"
+      },
+      "osv": {
+        "queries": [
+          {
+            "commit": "d9c705a451837a5f05e116726ccc34e93b530cb3"
+          }
+        ]
+      },
+      "purl": "pkg:github/private-octopus/picoquic@d9c705a451837a5f05e116726ccc34e93b530cb3"
+    },
+    {
+      "id": "picotls",
+      "name": "picotls",
+      "kind": "fetchcontent",
+      "paths": [
+        "（picoquic 的 PICOQUIC_FETCH_PTLS；headset 由 Flatpak manifest 取同一 pin；Android 是 .a）"
+      ],
+      "upstream": {
+        "url": "https://github.com/h2o/picotls"
+      },
+      "version": "bfa6787（2026-04-20）；啟用 AEGIS 時改用 7c32032（2026-05-08）",
+      "base_commit": "bfa67875982afc4c24f21e146cef4747fa189c2f",
+      "match": {
+        "status": "pinned commit"
+      },
+      "provenance": "git commit pin（FetchContent GIT_TAG＝完整 SHA）",
+      "license": "MIT",
+      "runs_on": [
+        "server-win",
+        "server-linux",
+        "client-win",
+        "client-linux",
+        "android",
+        "headset"
+      ],
+      "tier": 0,
+      "tier_reason": "TLS 1.3 交握訊息解析（QUIC 的加密層），交握完成前處理對方輸入",
+      "notes": "pin 之後上游再 223 個 commit。",
+      "osv": {
+        "queries": [
+          {
+            "commit": "bfa67875982afc4c24f21e146cef4747fa189c2f"
+          },
+          {
+            "commit": "7c32032f91449d695b24b82955f20d04d47e6cff"
+          }
+        ]
+      },
+      "purl": "pkg:github/h2o/picotls@bfa67875982afc4c24f21e146cef4747fa189c2f"
+    },
+    {
+      "id": "qt-moonlight-common-c",
+      "name": "moonlight-common-c（moonlight-qt 副本，正本）",
+      "kind": "vendored-source",
+      "paths": [
+        "moonlight-qt/moonlight-common-c/moonlight-common-c"
+      ],
+      "upstream": {
+        "url": "https://github.com/moonlight-stream/moonlight-common-c"
+      },
+      "version": "b187204（2026-02-20；上游 moonlight-qt 2026-04 初的 gitlink）",
+      "base_commit": "b187204769974b9af9d2a3c3bca83ad40e4f1ac9",
+      "match": {
+        "same_files": 26,
+        "modified_files": 27,
+        "local_only_files": 13,
+        "upstream_only_files": 0,
+        "content_modified": [
+          "CMakeLists.txt",
+          "src/AudioStream.c",
+          "src/Connection.c",
+          "src/ControlStream.c",
+          "src/FakeCallbacks.c",
+          "src/Input.h",
+          "src/InputStream.c",
+          "src/Limelight-internal.h",
+          "src/Limelight.h",
+          "src/Misc.c",
+          "src/Platform.c",
+          "src/PlatformCrypto.c",
+          "src/PlatformCrypto.h",
+          "src/PlatformSockets.c",
+          "src/PlatformThreads.h",
+          "src/RecorderCallbacks.c",
+          "src/RtpAudioQueue.c",
+          "src/RtpVideoQueue.c",
+          "src/RtpVideoQueue.h",
+          "src/RtspConnection.c",
+          "src/RtspParser.c",
+          "src/SdpGenerator.c",
+          "src/SimpleStun.c",
+          "src/Video.h",
+          "src/VideoDepacketizer.c",
+          "src/VideoStream.c",
+          "src/rswrapper.c"
+        ],
+        "eol_only": [],
+        "added_locally": [
+          "src/HolePunch.c",
+          "src/HolePunch.h",
+          "src/PlatformNetIf.c",
+          "src/PlatformNetIf.h",
+          "src/QuicTransport.c",
+          "src/QuicTransport.h",
+          "src/StreamGuards.h",
+          "src/UdpTunnel.c",
+          "src/UdpTunnel.h",
+          "src/VipleVr.h",
+          "src/VrMultiLink.c",
+          "src/VrMultiLink.h",
+          "src/VrRepairRtt.h"
+        ],
+        "status": "modified（大量）"
+      },
+      "provenance": "blob-match",
+      "license": "GPL-3.0",
+      "runs_on": [
+        "client-win",
+        "client-linux",
+        "headset"
+      ],
+      "tier": 0,
+      "tier_reason": "client 端解析 RTSP 回應、ENet 控制封包、RTP 影音與 FEC；未加密時 UDP 封包可被同網段偽造",
+      "delta": {
+        "patch": null,
+        "summary": "patch 約 700 KB，改存摘要：docs/third_party/patches/moonlight-common-c.md（27 檔修改＋13 檔新增：MP-QUIC、VR 多連線、補包、ABR、REVIEW-11xx 修正）"
+      },
+      "notes": "上游 b187204 之後還有 85 個 commit，含 2026-11-10～12 一批競態與解析修正（例：18922a1 Reject audio packets with no payload、2b45ee9 Fix PKCS7 padding、dc09c9f isInSubnetV6 mask）。",
+      "osv": {
+        "queries": [
+          {
+            "commit": "b187204769974b9af9d2a3c3bca83ad40e4f1ac9"
+          }
+        ]
+      },
+      "purl": "pkg:github/moonlight-stream/moonlight-common-c@b187204769974b9af9d2a3c3bca83ad40e4f1ac9"
+    },
+    {
+      "id": "qt-qmdnsengine",
+      "name": "qmdnsengine",
+      "kind": "vendored-source",
+      "paths": [
+        "moonlight-qt/qmdnsengine/qmdnsengine"
+      ],
+      "upstream": {
+        "url": "https://github.com/cgutman/qmdnsengine",
+        "note": "cgutman 對 nitroshare/qmdnsengine 的 fork"
+      },
+      "version": "0.1.0-23-gb7a5a9f（2020-09-04 的內容）",
+      "base_commit": "b7a5a9f225d5e14b39f9fd1f905c4f505cf2ee99",
+      "match": {
+        "same_files": 76,
+        "modified_files": 1,
+        "local_only_files": 0,
+        "upstream_only_files": 0,
+        "content_modified": [
+          "src/src/browser.cpp"
+        ],
+        "eol_only": [],
+        "added_locally": [],
+        "status": "modified"
+      },
+      "provenance": "blob-match",
+      "license": "MIT",
+      "runs_on": [
+        "client-win",
+        "client-linux",
+        "headset"
+      ],
+      "tier": 0,
+      "tier_reason": "解析區網上任何人都能送的 mDNS 多播封包",
+      "delta": {
+        "patch": "docs/third_party/patches/qt-qmdnsengine.patch",
+        "summary": "browser.cpp：去抖動計時器 100→500 ms（效能）"
+      },
+      "notes": "上游之後 59 個 commit，含 0bbe56e「Fix use after free in assignment operator」（2025-09-05）；上游 moonlight-qt 已升到 920c097。",
+      "osv": {
+        "queries": [
+          {
+            "commit": "b7a5a9f225d5e14b39f9fd1f905c4f505cf2ee99"
+          }
+        ]
+      },
+      "purl": "pkg:github/cgutman/qmdnsengine@b7a5a9f225d5e14b39f9fd1f905c4f505cf2ee99"
+    },
+    {
+      "id": "sunshine-moonlight-common-c",
+      "name": "moonlight-common-c（Sunshine 副本）",
+      "kind": "vendored-source",
+      "paths": [
+        "Sunshine/third-party/moonlight-common-c"
+      ],
+      "upstream": {
+        "url": "https://github.com/moonlight-stream/moonlight-common-c"
+      },
+      "version": "7022b33（2026-03-28，上游 Sunshine 當時的 gitlink）",
+      "base_commit": "7022b337a9a682f1d974aed69f6065fa57b4164f",
+      "match": {
+        "same_files": 41,
+        "modified_files": 12,
+        "local_only_files": 2,
+        "upstream_only_files": 0,
+        "content_modified": [
+          "src/ControlStream.c",
+          "src/Input.h",
+          "src/InputStream.c",
+          "src/Limelight.h",
+          "src/PlatformThreads.h",
+          "src/RtpVideoQueue.c",
+          "src/RtspConnection.c",
+          "src/RtspParser.c",
+          "src/SdpGenerator.c",
+          "src/Video.h",
+          "src/VideoDepacketizer.c",
+          "src/VideoStream.c"
+        ],
+        "eol_only": [],
+        "added_locally": [
+          "src/VipleVr.h",
+          "src/VrRepairRtt.h"
+        ],
+        "status": "modified"
+      },
+      "provenance": "blob-match",
+      "license": "GPL-3.0",
+      "runs_on": [
+        "server-win",
+        "server-linux"
+      ],
+      "tier": 0,
+      "tier_reason": "server 編譯 RtspParser.c（解析任何人送來的 RTSP）與 ENet（未驗證的 UDP 控制封包）",
+      "delta": {
+        "patch": "docs/third_party/patches/sunshine-moonlight-common-c.patch",
+        "summary": "12 檔修改＋2 檔新增（VipleVr.h、VrRepairRtt.h），主要是 VR 協定、補包、SC-HID、ABR 與 REVIEW-11xx 修正；三份比較見 docs/third_party/patches/moonlight-common-c.md"
+      },
+      "notes": "檔案數比對時 7022b33、7b026e7、2600bea 平手；改比內容行數，7022b33 最少（+4813／−334），所以取它。上游之後 82 個 commit；抽查 7b026e7（RTSP 回應大小上限）、bf71226、18922a1、2b45ee9 的特徵行，三份副本都沒有；dc09c9f（isInSubnetV6 mask）的寫法在 moonlight-qt 副本的 PlatformSockets.c 已經有（本地自行修過）。",
+      "osv": {
+        "queries": [
+          {
+            "commit": "7022b337a9a682f1d974aed69f6065fa57b4164f"
+          }
+        ]
+      },
+      "purl": "pkg:github/moonlight-stream/moonlight-common-c@7022b337a9a682f1d974aed69f6065fa57b4164f"
+    },
+    {
+      "id": "sunshine-simple-web-server",
+      "name": "Simple-Web-Server",
+      "kind": "vendored-source",
+      "paths": [
+        "Sunshine/third-party/Simple-Web-Server"
+      ],
+      "upstream": {
+        "url": "https://github.com/LizardByte-infrastructure/Simple-Web-Server",
+        "note": "LizardByte 對 eidheim/Simple-Web-Server 的 fork"
+      },
+      "version": "546895a（2025-09-13，fork 預設分支最新）",
+      "base_commit": "546895a93a29062bb178367b46c7afb72da9881e",
+      "match": {
+        "same_files": 36,
+        "modified_files": 1,
+        "local_only_files": 0,
+        "upstream_only_files": 0,
+        "content_modified": [
+          "server_http.hpp"
+        ],
+        "eol_only": [],
+        "added_locally": [],
+        "status": "modified"
+      },
+      "provenance": "blob-match",
+      "license": "MIT",
+      "runs_on": [
+        "server-win",
+        "server-linux"
+      ],
+      "tier": 0,
+      "tier_reason": "nvhttp（47984/47989）與 web UI（47990）的 HTTP/HTTPS 伺服器，解析未驗證的請求；Windows 上以 SYSTEM 執行",
+      "delta": {
+        "patch": "docs/third_party/patches/sunshine-simple-web-server.patch",
+        "summary": "server_http.hpp：§M.1 取得連線的 native_handle（讀 TLS 狀態）；REVIEW-1204 handler 例外不再讓整個 process terminate（run_guarded）"
+      },
+      "osv": {
+        "queries": [
+          {
+            "commit": "546895a93a29062bb178367b46c7afb72da9881e"
+          }
+        ]
+      },
+      "purl": "pkg:github/LizardByte-infrastructure/Simple-Web-Server@546895a93a29062bb178367b46c7afb72da9881e"
+    },
+    {
+      "id": "ubuntu-curl",
+      "name": "libcurl（Ubuntu）",
+      "kind": "system-lib",
+      "paths": [
+        "Linux release 容器建置腳本（本機，不在 repo）",
+        "Sunshine/scripts/linux_build.sh"
+      ],
+      "upstream": {
+        "url": "https://launchpad.net/ubuntu/+source/curl"
+      },
+      "version": "8.18.0-1ubuntu2.8（Ubuntu 26.04 resolute 目前的 Security／Updates 版本，2026-12-09 查 Launchpad；容器內實際版本取決於最後一次 apt upgrade）",
+      "match": {
+        "status": "system package"
+      },
+      "provenance": "Ubuntu 26.04 官方套件（client AppImage 內附當時容器的版本；server .deb 用安裝端系統的版本）",
+      "license": "curl",
+      "runs_on": [
+        "server-linux"
+      ],
+      "tier": 0,
+      "tier_reason": "向 GitHub 查更新、下載安裝包",
+      "osv": {
+        "queries": [
+          {
+            "ecosystem": "Ubuntu:26.04:LTS",
+            "name": "curl",
+            "version": "8.18.0-1ubuntu2.8"
+          }
+        ]
+      },
+      "purl": "pkg:deb/ubuntu/curl@8.18.0-1ubuntu2.8?distro=ubuntu-26.04"
+    },
+    {
+      "id": "ubuntu-miniupnpc",
+      "name": "miniupnpc（Ubuntu）",
+      "kind": "system-lib",
+      "paths": [
+        "Linux release 容器建置腳本（本機，不在 repo）",
+        "Sunshine/scripts/linux_build.sh"
+      ],
+      "upstream": {
+        "url": "https://launchpad.net/ubuntu/+source/miniupnpc"
+      },
+      "version": "2.3.3-2build1（Ubuntu 26.04 resolute 目前的 Security／Updates 版本，2026-12-09 查 Launchpad；容器內實際版本取決於最後一次 apt upgrade）",
+      "match": {
+        "status": "system package"
+      },
+      "provenance": "Ubuntu 26.04 官方套件（client AppImage 內附當時容器的版本；server .deb 用安裝端系統的版本）",
+      "license": "BSD-3-Clause",
+      "runs_on": [
+        "server-linux"
+      ],
+      "tier": 0,
+      "tier_reason": "解析區網 SSDP／UPnP 回應",
+      "osv": {
+        "queries": [
+          {
+            "ecosystem": "Ubuntu:26.04:LTS",
+            "name": "miniupnpc",
+            "version": "2.3.3-2build1"
+          }
+        ]
+      },
+      "purl": "pkg:deb/ubuntu/miniupnpc@2.3.3-2build1?distro=ubuntu-26.04"
+    },
+    {
+      "id": "ubuntu-openssl",
+      "name": "OpenSSL（Ubuntu）",
+      "kind": "system-lib",
+      "paths": [
+        "Linux release 容器建置腳本（本機，不在 repo）",
+        "Sunshine/scripts/linux_build.sh"
+      ],
+      "upstream": {
+        "url": "https://launchpad.net/ubuntu/+source/openssl"
+      },
+      "version": "3.5.5-1ubuntu3.8（Ubuntu 26.04 resolute 目前的 Security／Updates 版本，2026-12-09 查 Launchpad；容器內實際版本取決於最後一次 apt upgrade）",
+      "match": {
+        "status": "system package"
+      },
+      "provenance": "Ubuntu 26.04 官方套件（client AppImage 內附當時容器的版本；server .deb 用安裝端系統的版本）",
+      "license": "Apache-2.0",
+      "runs_on": [
+        "client-linux",
+        "server-linux"
+      ],
+      "tier": 0,
+      "tier_reason": "TLS 與配對憑證解析（client 由 AppImage 內附，server 用系統的）",
+      "osv": {
+        "queries": [
+          {
+            "ecosystem": "Ubuntu:26.04:LTS",
+            "name": "openssl",
+            "version": "3.5.5-1ubuntu3.8"
+          }
+        ]
+      },
+      "purl": "pkg:deb/ubuntu/openssl@3.5.5-1ubuntu3.8?distro=ubuntu-26.04"
+    },
+    {
+      "id": "ubuntu-qt6-base",
+      "name": "Qt 6 base（Ubuntu，AppImage 內附）",
+      "kind": "system-lib",
+      "paths": [
+        "Linux release 容器建置腳本（本機，不在 repo）",
+        "Sunshine/scripts/linux_build.sh"
+      ],
+      "upstream": {
+        "url": "https://launchpad.net/ubuntu/+source/qt6-base"
+      },
+      "version": "6.10.2+dfsg-7（Ubuntu 26.04 resolute 目前的 Security／Updates 版本，2026-12-09 查 Launchpad；容器內實際版本取決於最後一次 apt upgrade）",
+      "match": {
+        "status": "system package"
+      },
+      "provenance": "Ubuntu 26.04 官方套件（client AppImage 內附當時容器的版本；server .deb 用安裝端系統的版本）",
+      "license": "LGPL-3.0-only",
+      "runs_on": [
+        "client-linux"
+      ],
+      "tier": 0,
+      "tier_reason": "QtNetwork／XML 解析區網主機未驗證的 HTTP 回應",
+      "osv": {
+        "queries": [
+          {
+            "ecosystem": "Ubuntu:26.04:LTS",
+            "name": "qt6-base",
+            "version": "6.10.2+dfsg-7"
+          }
+        ]
+      },
+      "purl": "pkg:deb/ubuntu/qt6-base@6.10.2+dfsg-7?distro=ubuntu-26.04"
+    },
+    {
+      "id": "ubuntu-zlib",
+      "name": "zlib（Ubuntu）",
+      "kind": "system-lib",
+      "paths": [
+        "Linux release 容器建置腳本（本機，不在 repo）",
+        "Sunshine/scripts/linux_build.sh"
+      ],
+      "upstream": {
+        "url": "https://launchpad.net/ubuntu/+source/zlib"
+      },
+      "version": "1:1.3.dfsg+really1.3.1-1ubuntu3.2（Ubuntu 26.04 resolute 目前的 Security／Updates 版本，2026-12-09 查 Launchpad；容器內實際版本取決於最後一次 apt upgrade）",
+      "match": {
+        "status": "system package"
+      },
+      "provenance": "Ubuntu 26.04 官方套件（client AppImage 內附當時容器的版本；server .deb 用安裝端系統的版本）",
+      "license": "Zlib",
+      "runs_on": [
+        "client-linux",
+        "server-linux"
+      ],
+      "tier": 0,
+      "tier_reason": "curl／Qt 解壓外部 HTTP 回應",
+      "osv": {
+        "queries": [
+          {
+            "ecosystem": "Ubuntu:26.04:LTS",
+            "name": "zlib",
+            "version": "1:1.3.dfsg+really1.3.1-1ubuntu3.2"
+          }
+        ]
+      },
+      "purl": "pkg:deb/ubuntu/zlib@1:1.3.dfsg+really1.3.1-1ubuntu3.2?distro=ubuntu-26.04"
+    },
+    {
+      "id": "vigembus",
+      "name": "ViGEmBus 驅動安裝程式",
+      "kind": "shipped-runtime-binary",
+      "paths": [
+        "Sunshine/cmake/packaging/windows.cmake"
+      ],
+      "upstream": {
+        "url": "https://github.com/nefarius/ViGEmBus"
+      },
+      "version": "v1.21.442.0",
+      "base_commit": "d2ba1096d48983c5c8a9a98f5f05878d0f0eb478",
+      "match": {
+        "status": "release asset"
+      },
+      "provenance": "GitHub release 下載＋SHA256（cmake EXPECTED_HASH）；保留上游簽章",
+      "license": "BSD-3-Clause",
+      "runs_on": [
+        "driver/kernel",
+        "server-win"
+      ],
+      "tier": 0,
+      "tier_reason": "核心模式驅動，接收來自 server（即遠端 client 輸入）的 IOCTL",
+      "notes": "上游已宣布停止維護；最新 tag v1.22.0。",
+      "osv": {
+        "queries": [
+          {
+            "git": {
+              "repo": "https://github.com/nefarius/ViGEmBus",
+              "tag": "v1.21.442.0"
+            }
+          },
+          {
+            "commit": "d2ba1096d48983c5c8a9a98f5f05878d0f0eb478"
+          }
+        ]
+      },
+      "purl": "pkg:github/nefarius/ViGEmBus@v1.21.442.0"
+    },
+    {
+      "id": "win-client-openssl",
+      "name": "OpenSSL 3（libcrypto-3-x64、libssl-3-x64）",
+      "kind": "prebuilt-binary",
+      "paths": [
+        "moonlight-qt/libs/windows/lib/x64/libcrypto-3-x64.dll",
+        "moonlight-qt/libs/windows/lib/x64/libssl-3-x64.dll"
+      ],
+      "upstream": {
+        "url": "https://github.com/openssl/openssl"
+      },
+      "version": "3.6.1",
+      "base_commit": "c9a9e5b10105ad850b6e4d1122c645c67767c341",
+      "match": {
+        "status": "blob-match 上游 prebuilts（1f1ac2e）"
+      },
+      "provenance": "blob-match 上游 prebuilts",
+      "license": "Apache-2.0",
+      "runs_on": [
+        "client-win"
+      ],
+      "tier": 0,
+      "tier_reason": "配對與 HTTPS／TLS（含 Qt 的 TLS 後端），交握時解析對方憑證",
+      "notes": "上游 3.6 系列已到 3.6.5。",
+      "osv": {
+        "queries": [
+          {
+            "commit": "c9a9e5b10105ad850b6e4d1122c645c67767c341"
+          },
+          {
+            "git": {
+              "repo": "https://github.com/openssl/openssl",
+              "tag": "openssl-3.6.1"
+            }
+          }
+        ]
+      },
+      "purl": "pkg:github/openssl/openssl@openssl-3.6.1"
+    },
+    {
+      "id": "win-client-qt",
+      "name": "Qt 6（windeployqt 打包）",
+      "kind": "system-lib",
+      "paths": [
+        "（本機 Qt 安裝；build-config.local.cmd 的 QT_DIR）"
+      ],
+      "upstream": {
+        "url": "https://github.com/qt/qtbase"
+      },
+      "version": "6.10.3 msvc2022_64（2026-12-09 在開發機觀察）",
+      "base_commit": "7ddbc87d8e14ce51d2957ea72d0a6077593d5ff4",
+      "match": {
+        "status": "local install"
+      },
+      "provenance": "Qt 官方安裝程式（沒有鎖版紀錄）",
+      "license": "LGPL-3.0-only（Qt 開源授權）",
+      "runs_on": [
+        "client-win"
+      ],
+      "tier": 0,
+      "tier_reason": "QtNetwork／XML 解析區網主機未驗證的 HTTP 回應（/serverinfo、配對），也做更新檢查",
+      "notes": "Qt 內含 libpng、freetype、harfbuzz、pcre2、zlib、md4c 等第三方，沒有逐一列出。client zip 裡的 icuuc.dll 與 Windows System32 的同名檔逐位元組相同（windeployqt 一起帶走的系統 ICU 轉接 DLL）。",
+      "osv": {
+        "queries": [
+          {
+            "commit": "7ddbc87d8e14ce51d2957ea72d0a6077593d5ff4"
+          },
+          {
+            "git": {
+              "repo": "https://github.com/qt/qtbase",
+              "tag": "v6.10.3"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "win-server-curl",
+      "name": "libcurl（server 靜態連結）",
+      "kind": "system-lib",
+      "paths": [
+        "Sunshine/cmake/dependencies/common.cmake"
+      ],
+      "upstream": {
+        "url": "https://github.com/curl/curl"
+      },
+      "version": "8.19.0-1（MSYS2 ucrt64，2026-12-09 在開發機觀察；滾動更新、沒有鎖版）",
+      "base_commit": "8c908d2d0a6d32abdedda2c52e90bd56ec76c24d",
+      "match": {
+        "status": "system package"
+      },
+      "provenance": "MSYS2 套件",
+      "license": "curl",
+      "runs_on": [
+        "server-win"
+      ],
+      "tier": 0,
+      "tier_reason": "以 SYSTEM 向 GitHub 查更新、下載安裝包，解析外部 HTTP 回應",
+      "osv": {
+        "queries": [
+          {
+            "commit": "8c908d2d0a6d32abdedda2c52e90bd56ec76c24d"
+          },
+          {
+            "git": {
+              "repo": "https://github.com/curl/curl",
+              "tag": "curl-8_19_0"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "win-server-miniupnpc",
+      "name": "miniupnpc（server 靜態連結）",
+      "kind": "system-lib",
+      "paths": [
+        "Sunshine/cmake/dependencies/common.cmake"
+      ],
+      "upstream": {
+        "url": "https://github.com/miniupnp/miniupnp"
+      },
+      "version": "2.3.3-4（MSYS2 ucrt64，2026-12-09 在開發機觀察；滾動更新、沒有鎖版）",
+      "base_commit": "bf4215a7574f88aa55859db9db00e3ae58cf42d6",
+      "match": {
+        "status": "system package"
+      },
+      "provenance": "MSYS2 套件",
+      "license": "BSD-3-Clause",
+      "runs_on": [
+        "server-win"
+      ],
+      "tier": 0,
+      "tier_reason": "以 SYSTEM 解析區網上任何裝置回的 SSDP／UPnP XML",
+      "notes": "上游已有 miniupnpc 2.3.5。",
+      "osv": {
+        "queries": [
+          {
+            "commit": "bf4215a7574f88aa55859db9db00e3ae58cf42d6"
+          },
+          {
+            "git": {
+              "repo": "https://github.com/miniupnp/miniupnp",
+              "tag": "miniupnpc_2_3_3"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "win-server-openssl",
+      "name": "OpenSSL 3（server 靜態連結）",
+      "kind": "system-lib",
+      "paths": [
+        "build-tools/build_sunshine_inner.sh（本機）"
+      ],
+      "upstream": {
+        "url": "https://github.com/openssl/openssl"
+      },
+      "version": "3.6.1-3（MSYS2 ucrt64，2026-12-09 在開發機觀察；滾動更新、沒有鎖版）",
+      "base_commit": "c9a9e5b10105ad850b6e4d1122c645c67767c341",
+      "match": {
+        "status": "system package"
+      },
+      "provenance": "MSYS2 套件",
+      "license": "Apache-2.0",
+      "runs_on": [
+        "server-win"
+      ],
+      "tier": 0,
+      "tier_reason": "47984／47990 的 TLS 與配對憑證解析，以 SYSTEM 處理未驗證連線",
+      "osv": {
+        "queries": [
+          {
+            "commit": "c9a9e5b10105ad850b6e4d1122c645c67767c341"
+          },
+          {
+            "git": {
+              "repo": "https://github.com/openssl/openssl",
+              "tag": "openssl-3.6.1"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "win-server-zlib",
+      "name": "zlib（server 靜態連結）",
+      "kind": "system-lib",
+      "paths": [
+        "Sunshine/cmake/packaging/windows.cmake"
+      ],
+      "upstream": {
+        "url": "https://github.com/madler/zlib"
+      },
+      "version": "1.3.2-2（MSYS2 ucrt64，2026-12-09 在開發機觀察；滾動更新、沒有鎖版）",
+      "base_commit": "da607da739fa6047df13e66a2af6b8bec7c2a498",
+      "match": {
+        "status": "system package"
+      },
+      "provenance": "MSYS2 套件",
+      "license": "Zlib",
+      "runs_on": [
+        "server-win"
+      ],
+      "tier": 0,
+      "tier_reason": "curl 解壓外部 HTTP 回應（SYSTEM）",
+      "osv": {
+        "queries": [
+          {
+            "commit": "da607da739fa6047df13e66a2af6b8bec7c2a498"
+          },
+          {
+            "git": {
+              "repo": "https://github.com/madler/zlib",
+              "tag": "v1.3.2"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "yt-dlp",
+      "name": "yt-dlp",
+      "kind": "shipped-runtime-binary",
+      "paths": [
+        "moonlight-qt/scripts/steamframe/flatpak/（Flatpak manifest）"
+      ],
+      "upstream": {
+        "url": "https://github.com/yt-dlp/yt-dlp"
+      },
+      "version": "2026.08.19",
+      "base_commit": "3a08beaf031ab68f966401ead017ac81fe8486cf",
+      "match": {
+        "status": "release asset"
+      },
+      "provenance": "GitHub release＋SHA256；使用者按「更新」會另外下載最新版到 app 資料夾（不驗 hash）",
+      "license": "Unlicense",
+      "runs_on": [
+        "headset"
+      ],
+      "tier": 0,
+      "tier_reason": "解析網際網路上任意網站的內容（影片模式）",
+      "notes": "上游最新 2026.12.06。",
+      "osv": {
+        "queries": [
+          {
+            "ecosystem": "PyPI",
+            "name": "yt-dlp",
+            "version": "2026.8.19"
+          }
+        ]
+      },
+      "purl": "pkg:pypi/yt-dlp@2026.8.19"
+    },
+    {
+      "id": "android-bouncycastle-pkix",
+      "name": "org.bouncycastle:bcpkix-jdk18on",
+      "kind": "maven",
+      "paths": [
+        "moonlight-android/app/build.gradle"
+      ],
+      "upstream": {
+        "url": "https://central.sonatype.com/artifact/org.bouncycastle/bcpkix-jdk18on"
+      },
+      "version": "1.77",
+      "match": {
+        "status": "maven dependency"
+      },
+      "provenance": "Gradle 解析（沒有 dependency verification 檔）",
+      "license": "MIT",
+      "runs_on": [
+        "android"
+      ],
+      "tier": 1,
+      "tier_reason": "產生與解析 X.509",
+      "osv": {
+        "queries": [
+          {
+            "purl": "pkg:maven/org.bouncycastle/bcpkix-jdk18on@1.77"
+          }
+        ]
+      },
+      "purl": "pkg:maven/org.bouncycastle/bcpkix-jdk18on@1.77"
+    },
+    {
+      "id": "android-bouncycastle-prov",
+      "name": "org.bouncycastle:bcprov-jdk18on",
+      "kind": "maven",
+      "paths": [
+        "moonlight-android/app/build.gradle"
+      ],
+      "upstream": {
+        "url": "https://central.sonatype.com/artifact/org.bouncycastle/bcprov-jdk18on"
+      },
+      "version": "1.77",
+      "match": {
+        "status": "maven dependency"
+      },
+      "provenance": "Gradle 解析（沒有 dependency verification 檔）",
+      "license": "MIT",
+      "runs_on": [
+        "android"
+      ],
+      "tier": 1,
+      "tier_reason": "配對用的金鑰與憑證運算，解析 server 憑證",
+      "osv": {
+        "queries": [
+          {
+            "purl": "pkg:maven/org.bouncycastle/bcprov-jdk18on@1.77"
+          }
+        ]
+      },
+      "purl": "pkg:maven/org.bouncycastle/bcprov-jdk18on@1.77"
+    },
+    {
+      "id": "android-jcodec",
+      "name": "org.jcodec:jcodec",
+      "kind": "maven",
+      "paths": [
+        "moonlight-android/app/build.gradle"
+      ],
+      "upstream": {
+        "url": "https://central.sonatype.com/artifact/org.jcodec/jcodec"
+      },
+      "version": "0.2.5",
+      "match": {
+        "status": "maven dependency"
+      },
+      "provenance": "Gradle 解析（沒有 dependency verification 檔）",
+      "license": "BSD-2-Clause",
+      "runs_on": [
+        "android"
+      ],
+      "tier": 1,
+      "tier_reason": "解析與改寫 server 影像的 SPS",
+      "osv": {
+        "queries": [
+          {
+            "purl": "pkg:maven/org.jcodec/jcodec@0.2.5"
+          }
+        ]
+      },
+      "purl": "pkg:maven/org.jcodec/jcodec@0.2.5"
+    },
+    {
+      "id": "android-libopus",
+      "name": "Opus 1.5.2（Android 預建 .a）",
+      "kind": "prebuilt-binary",
+      "paths": [
+        "moonlight-android/app/src/main/jni/moonlight-core/libopus"
+      ],
+      "upstream": {
+        "url": "https://github.com/xiph/opus",
+        "binary_from": "https://github.com/cgutman/moonlight-mobile-deps"
+      },
+      "version": "1.5.2",
+      "base_commit": "ddbe48383984d56acd9e1ab6a090c54ca6b735a6",
+      "match": {
+        "status": "exact：與上游 moonlight-android 相同"
+      },
+      "provenance": "blob-match 上游 moonlight-android",
+      "license": "BSD-3-Clause",
+      "runs_on": [
+        "android"
+      ],
+      "tier": 1,
+      "tier_reason": "解碼 server 音訊",
+      "osv": {
+        "queries": [
+          {
+            "commit": "ddbe48383984d56acd9e1ab6a090c54ca6b735a6"
+          },
+          {
+            "git": {
+              "repo": "https://github.com/xiph/opus",
+              "tag": "v1.5.2"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "android-pyrowave",
+      "name": "PyroWave（android 副本）",
+      "kind": "vendored-source",
+      "paths": [
+        "moonlight-android/app/src/main/jni/moonlight-core/pyrowave"
+      ],
+      "upstream": {
+        "url": "https://github.com/Themaister/pyrowave"
+      },
+      "version": "819ba83（2026-10-26；與 d7a03df、7fe0e26 只差 CMakeLists.txt，而我們的 CMakeLists.txt 是重寫的）",
+      "base_commit": "819ba83c3fd56a704ba53ffea366d18961f6e533",
+      "match": {
+        "same_files": 11,
+        "modified_files": 2,
+        "local_only_files": 1,
+        "upstream_only_files": 98,
+        "content_modified": [
+          "CMakeLists.txt",
+          "pyrowave_decoder.cpp"
+        ],
+        "eol_only": [],
+        "added_locally": [
+          "pyrowave.pri"
+        ],
+        "status": "subset，modified（三份 patch 相同）"
+      },
+      "provenance": "blob-match",
+      "license": "MIT",
+      "runs_on": [
+        "android"
+      ],
+      "tier": 1,
+      "tier_reason": "解碼 server 送來的 PyroWave 影像",
+      "delta": {
+        "patch": "docs/third_party/patches/pyrowave.patch",
+        "summary": "CMakeLists.txt 改成只建函式庫（加 pyrowave_c.cpp 與 Granite 子集）；pyrowave_decoder.cpp 加一個「非延伸且 payload 為 0 的封包就停止」的防護（避免畸形封包讓解析迴圈不前進）；另加 pyrowave.pri（qt 版再加 pyrowave.pro）"
+      },
+      "osv": {
+        "queries": [
+          {
+            "commit": "819ba83c3fd56a704ba53ffea366d18961f6e533"
+          }
+        ]
+      },
+      "purl": "pkg:github/Themaister/pyrowave@819ba83c3fd56a704ba53ffea366d18961f6e533"
+    },
+    {
+      "id": "granite",
+      "name": "Granite（PyroWave 用的子集，三份）",
+      "kind": "vendored-source",
+      "paths": [
+        "Sunshine/third-party/pyrowave/Granite",
+        "moonlight-qt/3rdparty/pyrowave/Granite",
+        "moonlight-android/app/src/main/jni/moonlight-core/pyrowave/Granite"
+      ],
+      "upstream": {
+        "url": "https://github.com/Themaister/Granite"
+      },
+      "version": "5309042（2026-10-17，pyrowave 的 checkout_granite.sh 指定）",
+      "base_commit": "53090429539bf3404250d18fe58db971f0907c04",
+      "match": {
+        "same_files": 140,
+        "modified_files": 0,
+        "local_only_files": 0,
+        "upstream_only_files": 731,
+        "status": "subset-exact（140 檔，三份相同）"
+      },
+      "provenance": "blob-match",
+      "license": "MIT",
+      "runs_on": [
+        "server-win",
+        "server-linux",
+        "client-win",
+        "client-linux",
+        "android",
+        "headset"
+      ],
+      "tier": 1,
+      "tier_reason": "Vulkan 包裝與 video scaler，在 client 端處理 server 影像",
+      "osv": {
+        "queries": [
+          {
+            "commit": "53090429539bf3404250d18fe58db971f0907c04"
+          }
+        ]
+      },
+      "purl": "pkg:github/Themaister/Granite@53090429539bf3404250d18fe58db971f0907c04"
+    },
+    {
+      "id": "inputtino",
+      "name": "inputtino",
+      "kind": "build-time-clone",
+      "paths": [
+        "Sunshine/third-party/inputtino（不在 repo，建置前 clone）"
+      ],
+      "upstream": {
+        "url": "https://github.com/games-on-whales/inputtino"
+      },
+      "version": "f4ce2b0（上游 Sunshine 2026-03-28 的 gitlink）",
+      "base_commit": "f4ce2b0df536ef309e9ff318f75b460f7097d7c1",
+      "match": {
+        "status": "not vendored；建置腳本以完整 SHA clone"
+      },
+      "provenance": "git commit pin（Linux release 容器建置腳本；本機，不在 repo）",
+      "license": "MIT",
+      "runs_on": [
+        "server-linux"
+      ],
+      "tier": 1,
+      "tier_reason": "把已配對 client 的輸入轉成 uinput 裝置",
+      "osv": {
+        "queries": [
+          {
+            "commit": "f4ce2b0df536ef309e9ff318f75b460f7097d7c1"
+          }
+        ]
+      },
+      "purl": "pkg:github/games-on-whales/inputtino@f4ce2b0df536ef309e9ff318f75b460f7097d7c1"
+    },
+    {
+      "id": "libevdev",
+      "name": "libevdev",
+      "kind": "system-lib",
+      "paths": [
+        "Sunshine/cmake/dependencies/libevdev_Sunshine.cmake"
+      ],
+      "upstream": {
+        "url": "https://gitlab.freedesktop.org/libevdev/libevdev"
+      },
+      "version": "Ubuntu 26.04 1.13.6+dfsg-1（找不到時才下載 1.13.2 tarball）",
+      "match": {
+        "status": "system package"
+      },
+      "provenance": "Ubuntu 套件",
+      "license": "MIT",
+      "runs_on": [
+        "server-linux"
+      ],
+      "tier": 1,
+      "tier_reason": "建立虛擬輸入裝置，資料來自已配對 client",
+      "osv": {
+        "queries": [
+          {
+            "ecosystem": "Ubuntu:26.04:LTS",
+            "name": "libevdev",
+            "version": "1.13.6+dfsg-1"
+          }
+        ]
+      }
+    },
+    {
+      "id": "qt-h264bitstream",
+      "name": "h264bitstream",
+      "kind": "vendored-source",
+      "paths": [
+        "moonlight-qt/h264bitstream/h264bitstream"
+      ],
+      "upstream": {
+        "url": "https://github.com/aizvorski/h264bitstream"
+      },
+      "version": "0.2.0-26-g34f3c58（2018-03-29）",
+      "base_commit": "34f3c58afa3c47b6cf0a49308a68cbf89c5e0bff",
+      "match": {
+        "same_files": 33,
+        "modified_files": 3,
+        "local_only_files": 0,
+        "upstream_only_files": 2,
+        "content_modified": [
+          "h264_stream.c"
+        ],
+        "eol_only": [
+          "h264_nal.c",
+          "h264_slice_data.h",
+          "h264_stream.in.c",
+          "macroize.pl",
+          "process.pl"
+        ],
+        "added_locally": [],
+        "status": "modified"
+      },
+      "provenance": "blob-match",
+      "license": "LGPL-2.1",
+      "runs_on": [
+        "client-win",
+        "client-linux",
+        "headset"
+      ],
+      "tier": 1,
+      "tier_reason": "解析 server 影像串流的 H.264 SPS",
+      "delta": {
+        "patch": "docs/third_party/patches/qt-h264bitstream.patch",
+        "summary": "h264_stream.c：sps_id、num_ref_frames_in_pic_order_cnt_cycle、cpb_cnt_minus1 的界限檢查（§REVIEW-1119，原本可越界寫入）"
+      },
+      "notes": "上游 2024-06 之後沒有更新，實質上無人維護；本地修過的越界寫入沒有回饋上游。",
+      "osv": {
+        "queries": [
+          {
+            "commit": "34f3c58afa3c47b6cf0a49308a68cbf89c5e0bff"
+          }
+        ]
+      },
+      "purl": "pkg:github/aizvorski/h264bitstream@34f3c58afa3c47b6cf0a49308a68cbf89c5e0bff"
+    },
+    {
+      "id": "qt-nvvideoparser",
+      "name": "NvVideoParser（vk_video_samples 移植）",
+      "kind": "vendored-source",
+      "paths": [
+        "moonlight-qt/3rdparty/nvvideoparser"
+      ],
+      "upstream": {
+        "url": "https://github.com/nvpro-samples/vk_video_samples",
+        "subpath": "vk_video_decoder/libs/NvVideoParser 等（重新排目錄）"
+      },
+      "version": "71bcdee（2026-04-15）",
+      "base_commit": "71bcdee8a70735e8790604072cc25a19ca9fa90f",
+      "match": {
+        "status": "restructured-subset：32 檔中 23 檔與 71bcdee 相同，7 檔本地修改，README.md 與 nvvideoparser.pro 是本地新增",
+        "content_modified": [
+          "src/NextStartCodeAVX2.cpp",
+          "src/NextStartCodeAVX512.cpp",
+          "src/NextStartCodeSSSE3.cpp",
+          "src/VulkanAV1Decoder.cpp",
+          "src/VulkanH264Parser.cpp",
+          "src/VulkanVideoDecoder.cpp",
+          "include/vkvideo_parser/VulkanVideoParserIf.h"
+        ]
+      },
+      "provenance": "blob-match（逐檔）",
+      "license": "Apache-2.0",
+      "runs_on": [
+        "client-win",
+        "client-linux"
+      ],
+      "tier": 1,
+      "tier_reason": "解析 server 送來的 H.264／H.265／AV1 位元流（Vulkan Video 解碼路徑）",
+      "delta": {
+        "patch": "docs/third_party/patches/qt-nvvideoparser.patch",
+        "summary": "§J.3.e.2.i.8 上游 AV1 解析 bug（frame_type 沒複製、RefFrameSignBias 沒重設）；§M2a-R4 SIMD 檔改用 #pragma GCC target"
+      },
+      "osv": {
+        "queries": [
+          {
+            "commit": "71bcdee8a70735e8790604072cc25a19ca9fa90f"
+          }
+        ]
+      },
+      "purl": "pkg:github/nvpro-samples/vk_video_samples@71bcdee8a70735e8790604072cc25a19ca9fa90f"
+    },
+    {
+      "id": "qt-pyrowave",
+      "name": "PyroWave（qt 副本）",
+      "kind": "vendored-source",
+      "paths": [
+        "moonlight-qt/3rdparty/pyrowave"
+      ],
+      "upstream": {
+        "url": "https://github.com/Themaister/pyrowave"
+      },
+      "version": "819ba83（2026-10-26；與 d7a03df、7fe0e26 只差 CMakeLists.txt，而我們的 CMakeLists.txt 是重寫的）",
+      "base_commit": "819ba83c3fd56a704ba53ffea366d18961f6e533",
+      "match": {
+        "same_files": 11,
+        "modified_files": 2,
+        "local_only_files": 2,
+        "upstream_only_files": 98,
+        "content_modified": [
+          "CMakeLists.txt",
+          "pyrowave_decoder.cpp"
+        ],
+        "eol_only": [],
+        "added_locally": [
+          "pyrowave.pri",
+          "pyrowave.pro"
+        ],
+        "status": "subset，modified（三份 patch 相同）"
+      },
+      "provenance": "blob-match",
+      "license": "MIT",
+      "runs_on": [
+        "client-win",
+        "client-linux",
+        "headset"
+      ],
+      "tier": 1,
+      "tier_reason": "解碼 server 送來的 PyroWave 影像",
+      "delta": {
+        "patch": "docs/third_party/patches/pyrowave.patch",
+        "summary": "CMakeLists.txt 改成只建函式庫（加 pyrowave_c.cpp 與 Granite 子集）；pyrowave_decoder.cpp 加一個「非延伸且 payload 為 0 的封包就停止」的防護（避免畸形封包讓解析迴圈不前進）；另加 pyrowave.pri（qt 版再加 pyrowave.pro）"
+      },
+      "osv": {
+        "queries": [
+          {
+            "commit": "819ba83c3fd56a704ba53ffea366d18961f6e533"
+          }
+        ]
+      },
+      "purl": "pkg:github/Themaister/pyrowave@819ba83c3fd56a704ba53ffea366d18961f6e533"
+    },
+    {
+      "id": "sunshine-libdisplaydevice",
+      "name": "libdisplaydevice",
+      "kind": "vendored-source",
+      "paths": [
+        "Sunshine/third-party/libdisplaydevice"
+      ],
+      "upstream": {
+        "url": "https://github.com/LizardByte/libdisplaydevice"
+      },
+      "version": "v2026.322.2407",
+      "base_commit": "fe7e6a81f65deae91594702e1a185f47229745b9",
+      "match": {
+        "same_files": 114,
+        "modified_files": 2,
+        "local_only_files": 0,
+        "upstream_only_files": 0,
+        "content_modified": [
+          "src/windows/settings_manager_revert.cpp",
+          "src/windows/win_api_layer.cpp"
+        ],
+        "eol_only": [],
+        "added_locally": [],
+        "status": "modified"
+      },
+      "provenance": "blob-match",
+      "license": "GPL-3.0",
+      "runs_on": [
+        "server-win"
+      ],
+      "tier": 1,
+      "tier_reason": "依已配對 client 要求的解析度／更新率改 Windows 顯示設定（SYSTEM）",
+      "delta": {
+        "patch": "docs/third_party/patches/sunshine-libdisplaydevice.patch",
+        "summary": "settings_manager_revert.cpp：§K.dd.revert.1 還原時原 primary 已被停用就跳過 setAsPrimary（避免 Windows API 卡死整個 server）；win_api_layer.cpp：加鎖"
+      },
+      "osv": {
+        "queries": [
+          {
+            "commit": "fe7e6a81f65deae91594702e1a185f47229745b9"
+          }
+        ]
+      },
+      "purl": "pkg:github/LizardByte/libdisplaydevice@fe7e6a81f65deae91594702e1a185f47229745b9"
+    },
+    {
+      "id": "sunshine-vigemclient",
+      "name": "ViGEmClient",
+      "kind": "vendored-source",
+      "paths": [
+        "Sunshine/third-party/ViGEmClient"
+      ],
+      "upstream": {
+        "url": "https://github.com/LizardByte/Virtual-Gamepad-Emulation-Client",
+        "note": "LizardByte fork；上游 nefarius/ViGEmClient 已封存"
+      },
+      "version": "v1.21.222.0-40-g8d71f67（2024-02-24）",
+      "base_commit": "8d71f6740ffff4671cdadbca255ce528e3cd3fef",
+      "match": {
+        "same_files": 26,
+        "modified_files": 0,
+        "local_only_files": 0,
+        "upstream_only_files": 0,
+        "status": "exact"
+      },
+      "provenance": "blob-match",
+      "license": "MIT",
+      "runs_on": [
+        "server-win"
+      ],
+      "tier": 1,
+      "tier_reason": "把已配對 client 的手把輸入轉成對 ViGEmBus 核心驅動的 IOCTL",
+      "osv": {
+        "queries": [
+          {
+            "commit": "8d71f6740ffff4671cdadbca255ce528e3cd3fef"
+          }
+        ]
+      },
+      "purl": "pkg:github/LizardByte/Virtual-Gamepad-Emulation-Client@8d71f6740ffff4671cdadbca255ce528e3cd3fef"
+    },
+    {
+      "id": "sunshine-web-ui-npm",
+      "name": "Sunshine web UI 的 npm 套件",
+      "kind": "npm",
+      "paths": [
+        "Sunshine/package.json",
+        "Sunshine/package-lock.json"
+      ],
+      "upstream": {
+        "url": "https://www.npmjs.com/"
+      },
+      "version": "直接相依：vue 3.5.31、bootstrap 5.3.8、marked 17.0.5、vue-i18n 11.3.0、date-fns 4.1.0、lucide-vue-next 1.0.0、vue3-simple-icons 16.10.0；建置：vite 6.4.1 等（lockfile 共 223 個套件）",
+      "match": {
+        "status": "lockfile（含 sha512 integrity）"
+      },
+      "provenance": "package-lock.json v3（每個套件有 integrity）",
+      "license": "MIT 為主（各套件見 lockfile）",
+      "runs_on": [
+        "server-win",
+        "server-linux"
+      ],
+      "tier": 1,
+      "tier_reason": "打包成 web UI，在管理者瀏覽器執行（需登入）；開發相依只在建置時",
+      "osv": {
+        "queries": [],
+        "lockfile": "Sunshine/package-lock.json"
+      }
+    },
+    {
+      "id": "ubuntu-dav1d",
+      "name": "dav1d（Ubuntu，AppImage 內附）",
+      "kind": "system-lib",
+      "paths": [
+        "Linux release 容器建置腳本（本機，不在 repo）",
+        "Sunshine/scripts/linux_build.sh"
+      ],
+      "upstream": {
+        "url": "https://launchpad.net/ubuntu/+source/dav1d"
+      },
+      "version": "1.5.3-1（Ubuntu 26.04 resolute 目前的 Security／Updates 版本，2026-12-09 查 Launchpad；容器內實際版本取決於最後一次 apt upgrade）",
+      "match": {
+        "status": "system package"
+      },
+      "provenance": "Ubuntu 26.04 官方套件（client AppImage 內附當時容器的版本；server .deb 用安裝端系統的版本）",
+      "license": "BSD-2-Clause",
+      "runs_on": [
+        "client-linux"
+      ],
+      "tier": 1,
+      "tier_reason": "解碼 server 的 AV1 影像",
+      "osv": {
+        "queries": [
+          {
+            "ecosystem": "Ubuntu:26.04:LTS",
+            "name": "dav1d",
+            "version": "1.5.3-1"
+          }
+        ]
+      },
+      "purl": "pkg:deb/ubuntu/dav1d@1.5.3-1?distro=ubuntu-26.04"
+    },
+    {
+      "id": "ubuntu-ffmpeg",
+      "name": "FFmpeg（Ubuntu，AppImage 內附）",
+      "kind": "system-lib",
+      "paths": [
+        "Linux release 容器建置腳本（本機，不在 repo）",
+        "Sunshine/scripts/linux_build.sh"
+      ],
+      "upstream": {
+        "url": "https://launchpad.net/ubuntu/+source/ffmpeg"
+      },
+      "version": "7:8.0.1-3ubuntu2（Ubuntu 26.04 resolute 目前的 Security／Updates 版本，2026-12-09 查 Launchpad；容器內實際版本取決於最後一次 apt upgrade）",
+      "match": {
+        "status": "system package"
+      },
+      "provenance": "Ubuntu 26.04 官方套件（client AppImage 內附當時容器的版本；server .deb 用安裝端系統的版本）",
+      "license": "LGPL-2.1-or-later／GPL-2.0-or-later",
+      "runs_on": [
+        "client-linux"
+      ],
+      "tier": 1,
+      "tier_reason": "解碼 server 影像",
+      "osv": {
+        "queries": [
+          {
+            "ecosystem": "Ubuntu:26.04:LTS",
+            "name": "ffmpeg",
+            "version": "7:8.0.1-3ubuntu2"
+          }
+        ]
+      },
+      "purl": "pkg:deb/ubuntu/ffmpeg@7:8.0.1-3ubuntu2?distro=ubuntu-26.04"
+    },
+    {
+      "id": "ubuntu-libplacebo",
+      "name": "libplacebo（Ubuntu，AppImage 內附）",
+      "kind": "system-lib",
+      "paths": [
+        "Linux release 容器建置腳本（本機，不在 repo）",
+        "Sunshine/scripts/linux_build.sh"
+      ],
+      "upstream": {
+        "url": "https://launchpad.net/ubuntu/+source/libplacebo"
+      },
+      "version": "7.360.0-3（Ubuntu 26.04 resolute 目前的 Security／Updates 版本，2026-12-09 查 Launchpad；容器內實際版本取決於最後一次 apt upgrade）",
+      "match": {
+        "status": "system package"
+      },
+      "provenance": "Ubuntu 26.04 官方套件（client AppImage 內附當時容器的版本；server .deb 用安裝端系統的版本）",
+      "license": "LGPL-2.1-or-later",
+      "runs_on": [
+        "client-linux"
+      ],
+      "tier": 1,
+      "tier_reason": "處理解碼後的 server 影像",
+      "osv": {
+        "queries": [
+          {
+            "ecosystem": "Ubuntu:26.04:LTS",
+            "name": "libplacebo",
+            "version": "7.360.0-3"
+          }
+        ]
+      },
+      "purl": "pkg:deb/ubuntu/libplacebo@7.360.0-3?distro=ubuntu-26.04"
+    },
+    {
+      "id": "ubuntu-libva",
+      "name": "libva（Ubuntu）",
+      "kind": "system-lib",
+      "paths": [
+        "Linux release 容器建置腳本（本機，不在 repo）",
+        "Sunshine/scripts/linux_build.sh"
+      ],
+      "upstream": {
+        "url": "https://launchpad.net/ubuntu/+source/libva"
+      },
+      "version": "2.23.0-1ubuntu1（Ubuntu 26.04 resolute 目前的 Security／Updates 版本，2026-12-09 查 Launchpad；容器內實際版本取決於最後一次 apt upgrade）",
+      "match": {
+        "status": "system package"
+      },
+      "provenance": "Ubuntu 26.04 官方套件（client AppImage 內附當時容器的版本；server .deb 用安裝端系統的版本）",
+      "license": "MIT",
+      "runs_on": [
+        "client-linux",
+        "server-linux"
+      ],
+      "tier": 1,
+      "tier_reason": "VA-API 解碼／編碼路徑",
+      "osv": {
+        "queries": [
+          {
+            "ecosystem": "Ubuntu:26.04:LTS",
+            "name": "libva",
+            "version": "2.23.0-1ubuntu1"
+          }
+        ]
+      },
+      "purl": "pkg:deb/ubuntu/libva@2.23.0-1ubuntu1?distro=ubuntu-26.04"
+    },
+    {
+      "id": "ubuntu-opus",
+      "name": "Opus（Ubuntu）",
+      "kind": "system-lib",
+      "paths": [
+        "Linux release 容器建置腳本（本機，不在 repo）",
+        "Sunshine/scripts/linux_build.sh"
+      ],
+      "upstream": {
+        "url": "https://launchpad.net/ubuntu/+source/opus"
+      },
+      "version": "1.6.1-1（Ubuntu 26.04 resolute 目前的 Security／Updates 版本，2026-12-09 查 Launchpad；容器內實際版本取決於最後一次 apt upgrade）",
+      "match": {
+        "status": "system package"
+      },
+      "provenance": "Ubuntu 26.04 官方套件（client AppImage 內附當時容器的版本；server .deb 用安裝端系統的版本）",
+      "license": "BSD-3-Clause",
+      "runs_on": [
+        "client-linux",
+        "server-linux"
+      ],
+      "tier": 1,
+      "tier_reason": "client 解碼 server 音訊（server 只編碼）",
+      "osv": {
+        "queries": [
+          {
+            "ecosystem": "Ubuntu:26.04:LTS",
+            "name": "opus",
+            "version": "1.6.1-1"
+          }
+        ]
+      },
+      "purl": "pkg:deb/ubuntu/opus@1.6.1-1?distro=ubuntu-26.04"
+    },
+    {
+      "id": "win-client-dav1d",
+      "name": "dav1d",
+      "kind": "prebuilt-binary",
+      "paths": [
+        "moonlight-qt/libs/windows/lib/x64/libdav1d-7.dll",
+        "moonlight-qt/libs/windows/lib/x64/dav1d.dll"
+      ],
+      "upstream": {
+        "url": "https://code.videolan.org/videolan/dav1d"
+      },
+      "version": "出貨的 libdav1d-7.dll＝1.5.3；未出貨的 dav1d.dll＝1.5.1",
+      "base_commit": "b546257f770768b2c88258c533da38b91a06f737",
+      "match": {
+        "status": "libdav1d-7.dll 不在上游 prebuilts；dav1d.dll 在（a3c9d71）"
+      },
+      "provenance": "libdav1d-7.dll：none（MSYS2 自建）；dav1d.dll：blob-match 上游 prebuilts",
+      "license": "BSD-2-Clause",
+      "runs_on": [
+        "client-win"
+      ],
+      "tier": 1,
+      "tier_reason": "解碼 server 送來的 AV1 影像",
+      "osv": {
+        "queries": [
+          {
+            "commit": "b546257f770768b2c88258c533da38b91a06f737"
+          },
+          {
+            "git": {
+              "repo": "https://code.videolan.org/videolan/dav1d",
+              "tag": "1.5.3"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "win-client-ffmpeg",
+      "name": "FFmpeg DLL（avcodec-62、avutil-60、swscale-9）",
+      "kind": "prebuilt-binary",
+      "paths": [
+        "moonlight-qt/libs/windows/lib/x64/avcodec-62.dll",
+        "moonlight-qt/libs/windows/lib/x64/avutil-60.dll",
+        "moonlight-qt/libs/windows/lib/x64/swscale-9.dll"
+      ],
+      "upstream": {
+        "url": "https://github.com/FFmpeg/FFmpeg"
+      },
+      "version": "n8.1（DLL 版本資源）",
+      "base_commit": "9047fa1b084f76b1b4d065af2d743df1b40dfb56",
+      "match": {
+        "status": "不在上游 moonlight-qt-prebuilts 任何版本中"
+      },
+      "provenance": "none（看起來是 MSYS2 ucrt64 環境自建，repo 沒有建置紀錄）",
+      "license": "LGPL-2.1-or-later 或 GPL（建置選項不明）",
+      "runs_on": [
+        "client-win"
+      ],
+      "tier": 1,
+      "tier_reason": "解碼 server 送來的影像（含 Vulkan hwaccel）",
+      "notes": "上游 FFmpeg 已有 n9.0.3。",
+      "osv": {
+        "queries": [
+          {
+            "commit": "9047fa1b084f76b1b4d065af2d743df1b40dfb56"
+          },
+          {
+            "git": {
+              "repo": "https://github.com/FFmpeg/FFmpeg",
+              "tag": "n8.1"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "win-client-libplacebo",
+      "name": "libplacebo",
+      "kind": "prebuilt-binary",
+      "paths": [
+        "moonlight-qt/libs/windows/lib/x64/libplacebo-360.dll"
+      ],
+      "upstream": {
+        "url": "https://github.com/haasn/libplacebo"
+      },
+      "version": "v7.360.0",
+      "base_commit": "b2ea27dceb6418aabfe9121174c6dbb232942998",
+      "match": {
+        "status": "blob-match 上游 prebuilts（e770a9e）"
+      },
+      "provenance": "blob-match 上游 prebuilts（cgutman/moonlight-deps CI 建置）",
+      "license": "LGPL-2.1-or-later",
+      "runs_on": [
+        "client-win"
+      ],
+      "tier": 1,
+      "tier_reason": "處理解碼後的 server 影像（渲染、色彩、shader）",
+      "osv": {
+        "queries": [
+          {
+            "commit": "b2ea27dceb6418aabfe9121174c6dbb232942998"
+          },
+          {
+            "git": {
+              "repo": "https://github.com/haasn/libplacebo",
+              "tag": "v7.360.0"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "win-client-msys2-runtime",
+      "name": "MSYS2 執行期 DLL（libva、libva_win32、libiconv-2、zlib1、libwinpthread-1）",
+      "kind": "prebuilt-binary",
+      "paths": [
+        "moonlight-qt/libs/windows/lib/x64/libva.dll",
+        "moonlight-qt/libs/windows/lib/x64/libva_win32.dll",
+        "moonlight-qt/libs/windows/lib/x64/libiconv-2.dll",
+        "moonlight-qt/libs/windows/lib/x64/zlib1.dll",
+        "moonlight-qt/libs/windows/lib/x64/libwinpthread-1.dll"
+      ],
+      "upstream": {
+        "url": "https://github.com/msys2/MINGW-packages"
+      },
+      "version": "libva 2.23.0；libiconv 1.19；zlib 1.3.2；winpthread 不明",
+      "match": {
+        "status": "不在上游 prebuilts"
+      },
+      "provenance": "none（MSYS2 ucrt64 套件複製，repo 沒有紀錄）",
+      "license": "MIT（libva）、LGPL-2.1-or-later（libiconv）、Zlib、MIT／ZPL（winpthread）",
+      "runs_on": [
+        "client-win"
+      ],
+      "tier": 1,
+      "tier_reason": "FFmpeg 解碼路徑的相依（libva），zlib 解壓資料",
+      "osv": {
+        "queries": [
+          {
+            "git": {
+              "repo": "https://github.com/intel/libva",
+              "tag": "2.23.0"
+            }
+          },
+          {
+            "commit": "dbf83dc3b1ce6bad46e1628aaf2da5ef731157b8"
+          },
+          {
+            "git": {
+              "repo": "https://github.com/madler/zlib",
+              "tag": "v1.3.2"
+            }
+          },
+          {
+            "commit": "da607da739fa6047df13e66a2af6b8bec7c2a498"
+          }
+        ]
+      }
+    },
+    {
+      "id": "win-client-opus",
+      "name": "Opus（opus.dll）",
+      "kind": "prebuilt-binary",
+      "paths": [
+        "moonlight-qt/libs/windows/lib/x64/opus.dll"
+      ],
+      "upstream": {
+        "url": "https://github.com/xiph/opus"
+      },
+      "version": "不明（DLL 內版本字串是「libopus unknown」）",
+      "match": {
+        "status": "blob-match 上游 prebuilts（a3c9d71）"
+      },
+      "provenance": "blob-match 上游 prebuilts",
+      "license": "BSD-3-Clause",
+      "runs_on": [
+        "client-win"
+      ],
+      "tier": 1,
+      "tier_reason": "解碼 server 送來的音訊",
+      "osv": {
+        "queries": []
+      }
+    },
+    {
+      "id": "android-gradle-wrapper",
+      "name": "Gradle wrapper（gradle-wrapper.jar、Gradle 8.7、AGP 8.5.1）",
+      "kind": "build-tool",
+      "paths": [
+        "moonlight-android/gradle/wrapper",
+        "moonlight-android/build.gradle"
+      ],
+      "upstream": {
+        "url": "https://gradle.org/"
+      },
+      "version": "Gradle 8.7；Android Gradle Plugin 8.5.1",
+      "match": {
+        "status": "build tool"
+      },
+      "provenance": "gradle-wrapper.properties 沒有 distributionSha256Sum；wrapper jar 沒有驗證紀錄",
+      "license": "Apache-2.0",
+      "runs_on": [
+        "build-only"
+      ],
+      "tier": 2,
+      "tier_reason": "建置工具",
+      "osv": {
+        "queries": [
+          {
+            "purl": "pkg:maven/com.android.tools.build/gradle@8.5.1"
+          }
+        ]
+      }
+    },
+    {
+      "id": "android-openxr-loader",
+      "name": "org.khronos.openxr:openxr_loader_for_android",
+      "kind": "maven",
+      "paths": [
+        "moonlight-android/app/build.gradle"
+      ],
+      "upstream": {
+        "url": "https://central.sonatype.com/artifact/org.khronos.openxr/openxr_loader_for_android"
+      },
+      "version": "1.1.36",
+      "match": {
+        "status": "maven dependency"
+      },
+      "provenance": "Gradle 解析（沒有 dependency verification 檔）",
+      "license": "Apache-2.0",
+      "runs_on": [
+        "android"
+      ],
+      "tier": 2,
+      "tier_reason": "載入頭顯的 OpenXR runtime",
+      "osv": {
+        "queries": [
+          {
+            "purl": "pkg:maven/org.khronos.openxr/openxr_loader_for_android@1.1.36"
+          }
+        ]
+      },
+      "purl": "pkg:maven/org.khronos.openxr/openxr_loader_for_android@1.1.36"
+    },
+    {
+      "id": "android-shield-ext",
+      "name": "com.github.cgutman:ShieldControllerExtensions",
+      "kind": "maven",
+      "paths": [
+        "moonlight-android/app/build.gradle"
+      ],
+      "upstream": {
+        "url": "https://jitpack.io/#cgutman/ShieldControllerExtensions"
+      },
+      "version": "1.0.1",
+      "match": {
+        "status": "maven dependency"
+      },
+      "provenance": "Gradle 解析（沒有 dependency verification 檔）",
+      "license": "不明",
+      "runs_on": [
+        "android"
+      ],
+      "tier": 2,
+      "tier_reason": "NVIDIA Shield 手把擴充（本機）",
+      "osv": {
+        "queries": [
+          {
+            "purl": "pkg:maven/com.github.cgutman/ShieldControllerExtensions@1.0.1"
+          }
+        ]
+      },
+      "purl": "pkg:maven/com.github.cgutman/ShieldControllerExtensions@1.0.1"
+    },
+    {
+      "id": "cuda-linux",
+      "name": "CUDA Toolkit（Linux server 建置）",
+      "kind": "build-tool",
+      "paths": [
+        "Sunshine/scripts/linux_build.sh"
+      ],
+      "upstream": {
+        "url": "https://developer.nvidia.com/cuda-toolkit"
+      },
+      "version": "12.9.1（部分發行版 13.1.1）",
+      "match": {
+        "status": "installer download"
+      },
+      "provenance": "NVIDIA 官網 .run 下載，沒有 hash 驗證",
+      "license": "NVIDIA CUDA EULA",
+      "runs_on": [
+        "build-only",
+        "server-linux"
+      ],
+      "tier": 2,
+      "tier_reason": "編譯 NV12 轉換的 CUDA kernel；執行期靠系統驅動",
+      "osv": {
+        "queries": []
+      }
+    },
+    {
+      "id": "dxvk",
+      "name": "DXVK（規劃中，尚未打包）",
+      "kind": "shipped-runtime-binary",
+      "paths": [
+        "Sunshine/src/vr/vr_win_runtime_policy.h"
+      ],
+      "upstream": {
+        "url": "https://github.com/doitsujin/dxvk"
+      },
+      "version": "3.1.1（實驗用）",
+      "match": {
+        "status": "not shipped yet"
+      },
+      "provenance": "未定（還沒進打包）",
+      "license": "Zlib",
+      "runs_on": [
+        "server-win"
+      ],
+      "tier": 2,
+      "tier_reason": "放在遊戲 exe 旁，處理本機 D3D11 呼叫",
+      "osv": {
+        "queries": [
+          {
+            "git": {
+              "repo": "https://github.com/doitsujin/dxvk",
+              "tag": "v3.1.1"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "headset-openxr-loader",
+      "name": "OpenXR loader",
+      "kind": "fetchcontent",
+      "paths": [
+        "moonlight-qt/scripts/steamframe/flatpak/（Flatpak manifest）"
+      ],
+      "upstream": {
+        "url": "https://github.com/KhronosGroup/OpenXR-SDK"
+      },
+      "version": "release-1.1.63",
+      "base_commit": "f2448a8797c85814aa892efc1ab8707900fbcc78",
+      "match": {
+        "status": "flatpak git source（完整 commit）"
+      },
+      "provenance": "Flatpak manifest 以完整 commit 鎖定",
+      "license": "Apache-2.0",
+      "runs_on": [
+        "headset"
+      ],
+      "tier": 2,
+      "tier_reason": "載入本機 OpenXR runtime",
+      "osv": {
+        "queries": [
+          {
+            "commit": "f2448a8797c85814aa892efc1ab8707900fbcc78"
+          }
+        ]
+      }
+    },
+    {
+      "id": "headset-sdl2-compat",
+      "name": "sdl2-compat",
+      "kind": "fetchcontent",
+      "paths": [
+        "moonlight-qt/scripts/steamframe/flatpak/（Flatpak manifest）"
+      ],
+      "upstream": {
+        "url": "https://github.com/libsdl-org/sdl2-compat"
+      },
+      "version": "release-2.32.70",
+      "base_commit": "a53b6ad90ecd2d0ccfe01d5cfd2059793acf8c12",
+      "match": {
+        "status": "flatpak git source（完整 commit）"
+      },
+      "provenance": "Flatpak manifest 以完整 commit 鎖定",
+      "license": "Zlib",
+      "runs_on": [
+        "headset"
+      ],
+      "tier": 2,
+      "tier_reason": "SDL2 API 轉 SDL3",
+      "osv": {
+        "queries": [
+          {
+            "commit": "a53b6ad90ecd2d0ccfe01d5cfd2059793acf8c12"
+          }
+        ]
+      }
+    },
+    {
+      "id": "headset-sdl2-ttf",
+      "name": "SDL2_ttf",
+      "kind": "fetchcontent",
+      "paths": [
+        "moonlight-qt/scripts/steamframe/flatpak/（Flatpak manifest）"
+      ],
+      "upstream": {
+        "url": "https://github.com/libsdl-org/SDL_ttf"
+      },
+      "version": "SDL2 分支 a883e49",
+      "base_commit": "a883e490e30fb44a5336ea3dcb990c6982c5216f",
+      "match": {
+        "status": "flatpak git source（完整 commit）"
+      },
+      "provenance": "Flatpak manifest 以完整 commit 鎖定",
+      "license": "Zlib",
+      "runs_on": [
+        "headset"
+      ],
+      "tier": 2,
+      "tier_reason": "渲染本地字串",
+      "osv": {
+        "queries": [
+          {
+            "commit": "a883e490e30fb44a5336ea3dcb990c6982c5216f"
+          }
+        ]
+      }
+    },
+    {
+      "id": "headset-sdl3",
+      "name": "SDL3",
+      "kind": "fetchcontent",
+      "paths": [
+        "moonlight-qt/scripts/steamframe/flatpak/（Flatpak manifest）"
+      ],
+      "upstream": {
+        "url": "https://github.com/libsdl-org/SDL"
+      },
+      "version": "release-3.4.14",
+      "base_commit": "147a8ee32dbf9ac02f3794964490687b6bbda1bc",
+      "match": {
+        "status": "flatpak git source（完整 commit）"
+      },
+      "provenance": "Flatpak manifest 以完整 commit 鎖定",
+      "license": "Zlib",
+      "runs_on": [
+        "headset"
+      ],
+      "tier": 2,
+      "tier_reason": "視窗與本機輸入",
+      "osv": {
+        "queries": [
+          {
+            "commit": "147a8ee32dbf9ac02f3794964490687b6bbda1bc"
+          }
+        ]
+      }
+    },
+    {
+      "id": "linuxdeploy",
+      "name": "linuxdeploy＋linuxdeploy-plugin-qt（含 AppImage runtime）",
+      "kind": "build-tool",
+      "paths": [
+        "Linux release 容器建置腳本（本機，不在 repo）",
+        "moonlight-qt/scripts/build-appimage-native.sh"
+      ],
+      "upstream": {
+        "url": "https://github.com/linuxdeploy/linuxdeploy"
+      },
+      "version": "continuous（沒有鎖版）",
+      "match": {
+        "status": "unpinned download"
+      },
+      "provenance": "每次從 continuous release 下載，沒有 hash；AppImage 的 runtime 會隨產物出貨",
+      "license": "MIT",
+      "runs_on": [
+        "build-only",
+        "client-linux"
+      ],
+      "tier": 2,
+      "tier_reason": "建置工具；但它的 AppImage runtime 會包進出貨的 AppImage",
+      "osv": {
+        "queries": []
+      }
+    },
+    {
+      "id": "minhook",
+      "name": "MinHook",
+      "kind": "system-lib",
+      "paths": [
+        "Sunshine/cmake/dependencies/windows.cmake"
+      ],
+      "upstream": {
+        "url": "https://github.com/TsudaKageyu/minhook"
+      },
+      "version": "1.3.4（MSYS2 mingw-w64-ucrt-x86_64-MinHook 1.3.4-2，2026-12-09 在開發機觀察）",
+      "match": {
+        "status": "system package"
+      },
+      "provenance": "MSYS2 套件（滾動更新，沒有鎖版）",
+      "license": "BSD-2-Clause",
+      "runs_on": [
+        "server-win"
+      ],
+      "tier": 2,
+      "tier_reason": "在 server 程序內掛 hook，不處理外部輸入",
+      "notes": "ARM64 才改用 FetchContent 的 minhook-detours v1.0.6（URL＋SHA256）；我們不出 ARM64。",
+      "osv": {
+        "queries": [
+          {
+            "git": {
+              "repo": "https://github.com/TsudaKageyu/minhook",
+              "tag": "v1.3.4"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "ncnn-source",
+      "name": "ncnn（Linux AppImage 與頭盔自行建置）",
+      "kind": "fetchcontent",
+      "paths": [
+        "Linux release 容器建置腳本（本機，不在 repo）",
+        "moonlight-qt/scripts/steamframe/flatpak/（Flatpak manifest）"
+      ],
+      "upstream": {
+        "url": "https://github.com/Tencent/ncnn"
+      },
+      "version": "20250503",
+      "base_commit": "305837fd4a722ebc47c5d72e72d8ec9ae970e932",
+      "match": {
+        "status": "source zip"
+      },
+      "provenance": "release 原始碼 zip＋SHA256",
+      "license": "BSD-3-Clause",
+      "runs_on": [
+        "client-linux",
+        "headset"
+      ],
+      "tier": 2,
+      "tier_reason": "在解碼後的畫面上跑補幀模型；模型檔有 SHA256 鎖定",
+      "osv": {
+        "queries": [
+          {
+            "git": {
+              "repo": "https://github.com/Tencent/ncnn",
+              "tag": "20250503"
+            }
+          },
+          {
+            "commit": "305837fd4a722ebc47c5d72e72d8ec9ae970e932"
+          }
+        ]
+      },
+      "purl": "pkg:github/Tencent/ncnn@20250503"
+    },
+    {
+      "id": "nsis",
+      "name": "NSIS（Windows 安裝程式）",
+      "kind": "build-tool",
+      "paths": [
+        "moonlight-qt/scripts/windows/viplestream-client-setup.nsi"
+      ],
+      "upstream": {
+        "url": "https://nsis.sourceforge.io/"
+      },
+      "version": "建置機 winget 安裝的版本（沒有鎖版）",
+      "match": {
+        "status": "build tool"
+      },
+      "provenance": "winget（沒有鎖版）",
+      "license": "Zlib",
+      "runs_on": [
+        "build-only",
+        "client-win",
+        "server-win"
+      ],
+      "tier": 2,
+      "tier_reason": "安裝程式外殼（以管理員權限在使用者機器上執行，但不處理網路輸入）",
+      "osv": {
+        "queries": []
+      }
+    },
+    {
+      "id": "opencomposite",
+      "name": "OpenComposite（規劃中，尚未打包）",
+      "kind": "shipped-runtime-binary",
+      "paths": [
+        "Sunshine/src/vr/vr_win_runtime_policy.h"
+      ],
+      "upstream": {
+        "url": "https://gitlab.com/znixian/OpenOVR"
+      },
+      "version": "cff07db（2025-07-21；2026-12-08 實驗用本機建置）",
+      "base_commit": "cff07db75c4823afe93ed7027b03d5f7bc86f164",
+      "match": {
+        "status": "not shipped yet"
+      },
+      "provenance": "本機從原始碼建置（附最小 atlbase.h 替身）；產物不在 repo",
+      "license": "GPL-3.0",
+      "runs_on": [
+        "server-win"
+      ],
+      "tier": 2,
+      "tier_reason": "載入到遊戲程序內處理本機 OpenVR 呼叫",
+      "notes": "Windows 一卡一眼的 runtime 還沒進打包（cmake/packaging/windows.cmake 註明）。出貨時需附 GPL 原始碼與我們的建置修改。",
+      "osv": {
+        "queries": []
+      }
+    },
+    {
+      "id": "qt-build-exes",
+      "name": "jom.exe、vswhere.exe（moonlight-qt 建置用）",
+      "kind": "build-tool",
+      "paths": [
+        "moonlight-qt/scripts/jom.exe",
+        "moonlight-qt/scripts/vswhere.exe"
+      ],
+      "upstream": {
+        "url": "https://github.com/moonlight-stream/moonlight-qt",
+        "note": "jom 來自 Qt（qt-labs/jom）、vswhere 來自 microsoft/vswhere"
+      },
+      "version": "jom 1.1.4.0；vswhere 3.1.7",
+      "match": {
+        "status": "blob-match 上游 moonlight-qt（6f4db91）"
+      },
+      "provenance": "blob-match 上游 moonlight-qt",
+      "license": "GPL-3.0（jom）、MIT（vswhere）",
+      "runs_on": [
+        "build-only"
+      ],
+      "tier": 2,
+      "tier_reason": "Windows 建置工具",
+      "osv": {
+        "queries": []
+      }
+    },
+    {
+      "id": "qt-libs-vulkan-headers",
+      "name": "Vulkan 標頭（moonlight-qt/libs 內）",
+      "kind": "vendored-source",
+      "paths": [
+        "moonlight-qt/libs/windows/include/vulkan",
+        "moonlight-qt/libs/windows/include/vk_video"
+      ],
+      "upstream": {
+        "url": "https://github.com/KhronosGroup/Vulkan-Headers"
+      },
+      "version": "約 v1.4.321（vulkan/ 等於 4fcc684、vk_video/ 等於 00a7520，2025-07）",
+      "base_commit": "4fcc684c7ed8535b7018830f3f7c3e6c5b8b89f3",
+      "match": {
+        "status": "subset-exact（49 檔，分屬兩個相鄰 commit）"
+      },
+      "provenance": "blob-match",
+      "license": "Apache-2.0 OR MIT",
+      "runs_on": [
+        "build-only"
+      ],
+      "tier": 2,
+      "tier_reason": "只是標頭（Windows client 編譯用）",
+      "osv": {
+        "queries": [
+          {
+            "commit": "4fcc684c7ed8535b7018830f3f7c3e6c5b8b89f3"
+          }
+        ]
+      }
+    },
+    {
+      "id": "qt-sdl-gamecontrollerdb",
+      "name": "SDL_GameControllerDB",
+      "kind": "vendored-source",
+      "paths": [
+        "moonlight-qt/app/SDL_GameControllerDB"
+      ],
+      "upstream": {
+        "url": "https://github.com/mdqinc/SDL_GameControllerDB"
+      },
+      "version": "16ac3e5（2025-12-11）",
+      "base_commit": "16ac3e553e23068e26819971f2cc6cd088a7f2f6",
+      "match": {
+        "same_files": 6,
+        "modified_files": 0,
+        "local_only_files": 0,
+        "upstream_only_files": 0,
+        "status": "exact"
+      },
+      "provenance": "blob-match",
+      "license": "Zlib",
+      "runs_on": [
+        "client-win",
+        "client-linux",
+        "headset"
+      ],
+      "tier": 2,
+      "tier_reason": "手把對應資料檔，本機讀取",
+      "osv": {
+        "queries": []
+      }
+    },
+    {
+      "id": "server-ffmpeg-build-deps",
+      "name": "FFmpeg（server 靜態連結，LizardByte build-deps 預建）",
+      "kind": "prebuilt-binary",
+      "paths": [
+        "Sunshine/cmake/dependencies/ffmpeg.cmake"
+      ],
+      "upstream": {
+        "url": "https://github.com/LizardByte/build-deps",
+        "source": "https://github.com/FFmpeg/FFmpeg"
+      },
+      "version": "Linux：n8.1.2（build-deps v2026.713.132551 的 FFmpeg gitlink 38b8833）；Windows：下載當時的 latest（本機快取 libavcodec 62.28.100，n8.1.x，tag 不明）",
+      "base_commit": "38b88335f99e76ed89ff3c93f877fdefce736c13",
+      "match": {
+        "status": "prebuilt，沒有雜湊"
+      },
+      "provenance": "GitHub release 下載，沒有 hash 驗證；Windows 版連 tag 都沒有記錄",
+      "license": "GPL-2.0-or-later（含 x264／x265）",
+      "runs_on": [
+        "server-win",
+        "server-linux"
+      ],
+      "tier": 2,
+      "tier_reason": "只做編碼，輸入是本機擷取的畫面；但靜態連結進 SYSTEM 程序",
+      "notes": "v2026.713.132551 的巢狀 submodule：x264 b35605a、x265 1d117be、SVT-AV1 c04f951、AMF eadd008、nv-codec-headers e844e5b、Vulkan-Loader 9fd87c3。GPL 對應原始碼要指到確切的 build-deps tag，Windows 版目前指不出來。OSV 查的是 Linux 那份（n8.1.2）。",
+      "osv": {
+        "queries": [
+          {
+            "commit": "38b88335f99e76ed89ff3c93f877fdefce736c13"
+          },
+          {
+            "git": {
+              "repo": "https://github.com/FFmpeg/FFmpeg",
+              "tag": "n8.1.2"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "simde",
+      "name": "SIMDe（simde-no-tests，三份）",
+      "kind": "vendored-source",
+      "paths": [
+        "Sunshine/third-party/moonlight-common-c/nanors/deps/simde",
+        "moonlight-qt/moonlight-common-c/moonlight-common-c/nanors/deps/simde",
+        "moonlight-android/app/src/main/jni/moonlight-core/moonlight-common-c/nanors/deps/simde"
+      ],
+      "upstream": {
+        "url": "https://github.com/simd-everywhere/simde-no-tests"
+      },
+      "version": "v0.8.4-rc1-85-g595b743",
+      "base_commit": "595b743dcebc05756244a66dcd78e9d64c07b3b7",
+      "match": {
+        "same_files": 474,
+        "modified_files": 0,
+        "local_only_files": 0,
+        "upstream_only_files": 0,
+        "status": "exact（三份）"
+      },
+      "provenance": "blob-match",
+      "license": "MIT",
+      "runs_on": [
+        "client-win",
+        "client-linux",
+        "android",
+        "headset"
+      ],
+      "tier": 2,
+      "tier_reason": "只有 SIMD intrinsics 的可攜包裝，不解析輸入",
+      "osv": {
+        "queries": [
+          {
+            "commit": "595b743dcebc05756244a66dcd78e9d64c07b3b7"
+          }
+        ]
+      },
+      "purl": "pkg:github/simd-everywhere/simde-no-tests@595b743dcebc05756244a66dcd78e9d64c07b3b7"
+    },
+    {
+      "id": "steamlink-prebuilts",
+      "name": "Steam Link 預建（libopus、NE10、armasm）",
+      "kind": "prebuilt-binary",
+      "paths": [
+        "moonlight-qt/libs/steamlink"
+      ],
+      "upstream": {
+        "url": "https://github.com/cgutman/moonlight-qt-prebuilts"
+      },
+      "version": "上游 prebuilts aba5ddf",
+      "match": {
+        "status": "blob-match 上游 prebuilts"
+      },
+      "provenance": "blob-match 上游 prebuilts",
+      "license": "BSD-3-Clause（opus、NE10）",
+      "runs_on": [
+        "build-only"
+      ],
+      "tier": 2,
+      "tier_reason": "Steam Link 版，我們不出",
+      "osv": {
+        "queries": []
+      }
+    },
+    {
+      "id": "sunshine-build-deps",
+      "name": "LizardByte build-deps（CMake 腳本與巢狀標頭）",
+      "kind": "vendored-source",
+      "paths": [
+        "Sunshine/third-party/build-deps"
+      ],
+      "upstream": {
+        "url": "https://github.com/LizardByte/build-deps"
+      },
+      "version": "v2026.221.143859",
+      "base_commit": "91ac60f3a051819d7d9975b8757730a9471ee8de",
+      "match": {
+        "same_files": 45,
+        "modified_files": 0,
+        "local_only_files": 0,
+        "upstream_only_files": 0,
+        "status": "exact（不含巢狀 submodule）"
+      },
+      "provenance": "blob-match",
+      "license": "MIT",
+      "runs_on": [
+        "build-only"
+      ],
+      "tier": 2,
+      "tier_reason": "只有 CMake 腳本；Linux 建置取其中的 Vulkan-Headers。FFmpeg 二進位另列（server-ffmpeg-build-deps）",
+      "notes": "巢狀 submodule 只帶進 AMF、Vulkan-Headers、nv-codec-headers 三個（另列）；FFmpeg、x264、x265、SVT-AV1、Vulkan-Loader 沒有 vendor。ffmpeg.cmake 以這個目錄的 git tag 決定下載哪個 FFmpeg release，vendor 後沒有 .git，所以永遠落到 latest（Linux 另外寫死 tag）。",
+      "osv": {
+        "queries": [
+          {
+            "commit": "91ac60f3a051819d7d9975b8757730a9471ee8de"
+          }
+        ]
+      },
+      "purl": "pkg:github/LizardByte/build-deps@91ac60f3a051819d7d9975b8757730a9471ee8de"
+    },
+    {
+      "id": "sunshine-build-deps-amf",
+      "name": "AMD AMF SDK（標頭子集）",
+      "kind": "vendored-source",
+      "paths": [
+        "Sunshine/third-party/build-deps/third-party/FFmpeg/AMF"
+      ],
+      "upstream": {
+        "url": "https://github.com/GPUOpen-LibrariesAndSDKs/AMF"
+      },
+      "version": "v1.5.0",
+      "base_commit": "afed28d37aca1938da2eedc50599bb3535a987ec",
+      "match": {
+        "same_files": 594,
+        "modified_files": 1,
+        "local_only_files": 0,
+        "upstream_only_files": 4612,
+        "content_modified": [],
+        "eol_only": [
+          "LICENSE.txt",
+          "Thirdparty/file_to_header/Linux32/file_to_header",
+          "Thirdparty/file_to_header/Linux64/file_to_header"
+        ],
+        "added_locally": [],
+        "status": "subset，只差換行"
+      },
+      "provenance": "blob-match",
+      "license": "MIT",
+      "runs_on": [
+        "build-only"
+      ],
+      "tier": 2,
+      "tier_reason": "Sunshine 的 CMake 沒有引用；只是 build-deps 巢狀 submodule 的殘留",
+      "osv": {
+        "queries": [
+          {
+            "commit": "afed28d37aca1938da2eedc50599bb3535a987ec"
+          },
+          {
+            "git": {
+              "repo": "https://github.com/GPUOpen-LibrariesAndSDKs/AMF",
+              "tag": "v1.5.0"
+            }
+          }
+        ]
+      },
+      "purl": "pkg:github/GPUOpen-LibrariesAndSDKs/AMF@v1.5.0"
+    },
+    {
+      "id": "sunshine-build-deps-nv-codec-headers",
+      "name": "nv-codec-headers（build-deps 巢狀）",
+      "kind": "vendored-source",
+      "paths": [
+        "Sunshine/third-party/build-deps/third-party/FFmpeg/nv-codec-headers"
+      ],
+      "upstream": {
+        "url": "https://github.com/FFmpeg/nv-codec-headers"
+      },
+      "version": "n12.0.16.1-1-g22441b5",
+      "base_commit": "22441b505d9d9afc1e3002290820909846c24bdc",
+      "match": {
+        "same_files": 9,
+        "modified_files": 0,
+        "local_only_files": 0,
+        "upstream_only_files": 0,
+        "status": "exact"
+      },
+      "provenance": "blob-match",
+      "license": "MIT",
+      "runs_on": [
+        "build-only"
+      ],
+      "tier": 2,
+      "tier_reason": "只是標頭，Sunshine 的 CMake 沒有用這一份",
+      "osv": {
+        "queries": [
+          {
+            "commit": "22441b505d9d9afc1e3002290820909846c24bdc"
+          }
+        ]
+      },
+      "purl": "pkg:github/FFmpeg/nv-codec-headers@22441b505d9d9afc1e3002290820909846c24bdc"
+    },
+    {
+      "id": "sunshine-build-deps-vulkan-headers",
+      "name": "Vulkan-Headers",
+      "kind": "vendored-source",
+      "paths": [
+        "Sunshine/third-party/build-deps/third-party/FFmpeg/Vulkan-Headers"
+      ],
+      "upstream": {
+        "url": "https://github.com/KhronosGroup/Vulkan-Headers"
+      },
+      "version": "v1.4.344",
+      "base_commit": "ad9ce1235e88dc09287e19171dfac384db8ec32c",
+      "match": {
+        "same_files": 88,
+        "modified_files": 0,
+        "local_only_files": 0,
+        "upstream_only_files": 0,
+        "status": "exact"
+      },
+      "provenance": "blob-match",
+      "license": "Apache-2.0 OR MIT",
+      "runs_on": [
+        "build-only"
+      ],
+      "tier": 2,
+      "tier_reason": "只是標頭（Linux server 的 Vulkan 編碼器編譯用）",
+      "osv": {
+        "queries": [
+          {
+            "commit": "ad9ce1235e88dc09287e19171dfac384db8ec32c"
+          }
+        ]
+      },
+      "purl": "pkg:github/KhronosGroup/Vulkan-Headers@v1.4.344"
+    },
+    {
+      "id": "sunshine-doxyconfig",
+      "name": "doxyconfig＋doxygen-awesome-css（三份）",
+      "kind": "vendored-source",
+      "paths": [
+        "Sunshine/third-party/doxyconfig",
+        "Sunshine/third-party/libdisplaydevice/third-party/doxyconfig",
+        "Sunshine/third-party/tray/third-party/doxyconfig"
+      ],
+      "upstream": {
+        "url": "https://github.com/LizardByte/doxyconfig",
+        "nested": "https://github.com/jothepro/doxygen-awesome-css"
+      },
+      "version": "v2026.321.172336（doxygen-awesome-css v2.4.2 d52eafe）",
+      "base_commit": "334ad6a7421663be9edbaf4897c33b524642ca70",
+      "match": {
+        "same_files": 23,
+        "modified_files": 0,
+        "local_only_files": 0,
+        "upstream_only_files": 0,
+        "status": "exact（三份相同；巢狀 doxygen-awesome-css 也 exact）"
+      },
+      "provenance": "blob-match",
+      "license": "GPL-3.0（doxyconfig LICENSE）；MIT（doxygen-awesome-css）",
+      "runs_on": [
+        "build-only"
+      ],
+      "tier": 2,
+      "tier_reason": "只產生文件",
+      "osv": {
+        "queries": [
+          {
+            "commit": "334ad6a7421663be9edbaf4897c33b524642ca70"
+          },
+          {
+            "commit": "d52eafe3e9303399fda15661f3d7bb8fe3d7eabc"
+          }
+        ]
+      },
+      "purl": "pkg:github/LizardByte/doxyconfig@334ad6a7421663be9edbaf4897c33b524642ca70"
+    },
+    {
+      "id": "sunshine-flatpak-builder-tools",
+      "name": "flatpak-builder-tools",
+      "kind": "vendored-source",
+      "paths": [
+        "Sunshine/packaging/linux/flatpak/deps/flatpak-builder-tools"
+      ],
+      "upstream": {
+        "url": "https://github.com/flatpak/flatpak-builder-tools"
+      },
+      "version": "caca92b（2026-03-25）",
+      "base_commit": "caca92bc6898ea40d6521b581fef2402ba3b3aae",
+      "match": {
+        "same_files": 163,
+        "modified_files": 0,
+        "local_only_files": 0,
+        "upstream_only_files": 2,
+        "status": "subset-exact"
+      },
+      "provenance": "blob-match",
+      "license": "MIT",
+      "runs_on": [
+        "build-only"
+      ],
+      "tier": 2,
+      "tier_reason": "上游 Sunshine 的 Flatpak 打包工具；我們的 release 不用",
+      "osv": {
+        "queries": []
+      }
+    },
+    {
+      "id": "sunshine-flatpak-shared-modules",
+      "name": "flathub shared-modules",
+      "kind": "vendored-source",
+      "paths": [
+        "Sunshine/packaging/linux/flatpak/deps/shared-modules"
+      ],
+      "upstream": {
+        "url": "https://github.com/flathub/shared-modules"
+      },
+      "version": "2f1fb18（2026-03-21）",
+      "base_commit": "2f1fb187252a619f4775e3126395584041b071fb",
+      "match": {
+        "same_files": 120,
+        "modified_files": 3,
+        "local_only_files": 0,
+        "upstream_only_files": 0,
+        "content_modified": [],
+        "eol_only": [
+          "SDL/SDL_Pango-0.1.2-API-adds.patch",
+          "update-checker.sh",
+          "vorbisgain/0004-vorbisgain_mtime.patch",
+          "vorbisgain/0009-hardening.patch"
+        ],
+        "added_locally": [],
+        "status": "eol-only"
+      },
+      "provenance": "blob-match",
+      "license": "各模組不同",
+      "runs_on": [
+        "build-only"
+      ],
+      "tier": 2,
+      "tier_reason": "上游 Sunshine 的 Flatpak 打包；我們的 release 不用",
+      "osv": {
+        "queries": []
+      }
+    },
+    {
+      "id": "sunshine-glad",
+      "name": "glad（loader 產生器）",
+      "kind": "vendored-source",
+      "paths": [
+        "Sunshine/third-party/glad"
+      ],
+      "upstream": {
+        "url": "https://github.com/Dav1dde/glad"
+      },
+      "version": "v2.0.8",
+      "base_commit": "73db193f853e2ee079bf3ca8a64aa2eaf6459043",
+      "match": {
+        "same_files": 243,
+        "modified_files": 0,
+        "local_only_files": 0,
+        "upstream_only_files": 0,
+        "status": "exact"
+      },
+      "provenance": "blob-match",
+      "license": "MIT（產生器）；產出的 loader 依規格檔授權",
+      "runs_on": [
+        "server-linux"
+      ],
+      "tier": 2,
+      "tier_reason": "建置時產生 GL/EGL loader 編進 Linux server，不處理外部輸入",
+      "osv": {
+        "queries": [
+          {
+            "commit": "73db193f853e2ee079bf3ca8a64aa2eaf6459043"
+          },
+          {
+            "git": {
+              "repo": "https://github.com/Dav1dde/glad",
+              "tag": "v2.0.8"
+            }
+          }
+        ]
+      },
+      "purl": "pkg:github/Dav1dde/glad@v2.0.8"
+    },
+    {
+      "id": "sunshine-googletest",
+      "name": "googletest（三份）",
+      "kind": "vendored-source",
+      "paths": [
+        "Sunshine/third-party/googletest",
+        "Sunshine/third-party/libdisplaydevice/third-party/googletest",
+        "Sunshine/third-party/tray/third-party/googletest"
+      ],
+      "upstream": {
+        "url": "https://github.com/google/googletest"
+      },
+      "version": "v1.17.0（Sunshine）；v1.14.0（libdisplaydevice、tray 內的巢狀副本）",
+      "base_commit": "52eb8108c5bdec04579160ae17225d66034bd723",
+      "match": {
+        "same_files": 250,
+        "modified_files": 0,
+        "local_only_files": 0,
+        "upstream_only_files": 0,
+        "status": "exact（三份都 exact；巢狀兩份是 v1.14.0 f8d7d77）"
+      },
+      "provenance": "blob-match",
+      "license": "BSD-3-Clause",
+      "runs_on": [
+        "build-only"
+      ],
+      "tier": 2,
+      "tier_reason": "只用於單元測試",
+      "osv": {
+        "queries": [
+          {
+            "commit": "52eb8108c5bdec04579160ae17225d66034bd723"
+          },
+          {
+            "commit": "f8d7d77c06936315286eb55f8de22cd23c188571"
+          }
+        ]
+      },
+      "purl": "pkg:github/google/googletest@v1.17.0"
+    },
+    {
+      "id": "sunshine-kde-protocols",
+      "name": "zkde-screencast-unstable-v1.xml",
+      "kind": "vendored-source",
+      "paths": [
+        "Sunshine/third-party/kde-protocols"
+      ],
+      "upstream": {
+        "url": "https://github.com/KDE/plasma-wayland-protocols",
+        "subpath": "src/protocols"
+      },
+      "version": "18afc45（檔案首次出現的 commit）",
+      "base_commit": "18afc45c092857e998c890afce1e7e71f808d819",
+      "match": {
+        "status": "exact（單一檔案）"
+      },
+      "provenance": "blob-match",
+      "license": "LGPL-2.1-or-later（檔頭 SPDX）",
+      "runs_on": [
+        "build-only"
+      ],
+      "tier": 2,
+      "tier_reason": "XML 協定定義，建置時產生程式碼",
+      "osv": {
+        "queries": []
+      }
+    },
+    {
+      "id": "sunshine-lz4",
+      "name": "LZ4（lz4.c／lz4.h）",
+      "kind": "vendored-source",
+      "paths": [
+        "Sunshine/third-party/lz4"
+      ],
+      "upstream": {
+        "url": "https://github.com/lz4/lz4",
+        "subpath": "lib"
+      },
+      "version": "v1.10.0",
+      "base_commit": "ebb370ca83af193212df4dcbadcc5d87bc0de2f0",
+      "match": {
+        "same_files": 3,
+        "modified_files": 0,
+        "local_only_files": 0,
+        "upstream_only_files": 18,
+        "status": "subset-exact（三個檔與 v1.10.0 相同）"
+      },
+      "provenance": "blob-match",
+      "license": "BSD-2-Clause",
+      "runs_on": [
+        "server-win",
+        "server-linux"
+      ],
+      "tier": 2,
+      "tier_reason": "VR 動態向量編碼（vr_mv_codec.cpp），資料來自本機遊戲端",
+      "osv": {
+        "queries": [
+          {
+            "commit": "ebb370ca83af193212df4dcbadcc5d87bc0de2f0"
+          },
+          {
+            "git": {
+              "repo": "https://github.com/lz4/lz4",
+              "tag": "v1.10.0"
+            }
+          }
+        ]
+      },
+      "purl": "pkg:github/lz4/lz4@v1.10.0"
+    },
+    {
+      "id": "sunshine-nanors",
+      "name": "nanors（server 端 FEC）",
+      "kind": "vendored-source",
+      "paths": [
+        "Sunshine/third-party/nanors"
+      ],
+      "upstream": {
+        "url": "https://github.com/sleepybishop/nanors"
+      },
+      "version": "19f07b5（2024-07-11）",
+      "base_commit": "19f07b513e924e471cadd141943c1ec4adc8d0e0",
+      "match": {
+        "same_files": 20,
+        "modified_files": 1,
+        "local_only_files": 0,
+        "upstream_only_files": 0,
+        "content_modified": [
+          "rs.c"
+        ],
+        "eol_only": [],
+        "added_locally": [],
+        "status": "modified"
+      },
+      "provenance": "blob-match",
+      "license": "MIT",
+      "runs_on": [
+        "server-win",
+        "server-linux"
+      ],
+      "tier": 2,
+      "tier_reason": "server 只做 FEC 編碼（輸入是自己產生的封包）；client 端的 nanors 在 moonlight-common-c 內",
+      "delta": {
+        "patch": "docs/third_party/patches/sunshine-nanors.patch",
+        "summary": "rs.c：MSVC 沒有 VLA，改用 _alloca"
+      },
+      "notes": "上游之後 61 個 commit（2026-11-25 最新）。",
+      "osv": {
+        "queries": [
+          {
+            "commit": "19f07b513e924e471cadd141943c1ec4adc8d0e0"
+          }
+        ]
+      },
+      "purl": "pkg:github/sleepybishop/nanors@19f07b513e924e471cadd141943c1ec4adc8d0e0"
+    },
+    {
+      "id": "sunshine-nv-codec-headers",
+      "name": "nv-codec-headers（NVENC API 標頭）",
+      "kind": "vendored-source",
+      "paths": [
+        "Sunshine/third-party/nv-codec-headers"
+      ],
+      "upstream": {
+        "url": "https://github.com/FFmpeg/nv-codec-headers"
+      },
+      "version": "n12.0.16.1-3-gfe32761；nvEncodeAPI.h 換成 Video Codec SDK 13.0 版",
+      "base_commit": "fe32761e7a8bc79fcf560f356bf3898271bf4d56",
+      "match": {
+        "same_files": 7,
+        "modified_files": 2,
+        "local_only_files": 0,
+        "upstream_only_files": 0,
+        "content_modified": [
+          "README",
+          "include/ffnvcodec/nvEncodeAPI.h"
+        ],
+        "eol_only": [],
+        "added_locally": [],
+        "status": "modified"
+      },
+      "provenance": "blob-match（nvEncodeAPI.h 除外）",
+      "license": "MIT",
+      "runs_on": [
+        "build-only"
+      ],
+      "tier": 2,
+      "tier_reason": "只是標頭（NVENC 介面定義）",
+      "delta": {
+        "patch": null,
+        "summary": "README 註明 nvEncodeAPI.h 換成 NVIDIA Video Codec SDK 13.0 的版本（NVENCAPI 12→13）。差異是 NVIDIA 的整份標頭，沒有存 patch"
+      },
+      "osv": {
+        "queries": [
+          {
+            "commit": "fe32761e7a8bc79fcf560f356bf3898271bf4d56"
+          }
+        ]
+      },
+      "purl": "pkg:github/FFmpeg/nv-codec-headers@fe32761e7a8bc79fcf560f356bf3898271bf4d56"
+    },
+    {
+      "id": "sunshine-nvapi",
+      "name": "NVAPI（標頭）",
+      "kind": "vendored-source",
+      "paths": [
+        "Sunshine/third-party/nvapi"
+      ],
+      "upstream": {
+        "url": "https://github.com/NVIDIA/nvapi"
+      },
+      "version": "R590（9296d67，2026-02-24）",
+      "base_commit": "9296d671e71608d6d6b7749ed93989af4ada8858",
+      "match": {
+        "same_files": 30,
+        "modified_files": 0,
+        "local_only_files": 0,
+        "upstream_only_files": 2,
+        "status": "subset-exact（沒帶 amd64／x86 靜態庫）"
+      },
+      "provenance": "blob-match",
+      "license": "MIT",
+      "runs_on": [
+        "server-win"
+      ],
+      "tier": 2,
+      "tier_reason": "只用標頭動態呼叫驅動的設定 API，不處理外部輸入",
+      "osv": {
+        "queries": [
+          {
+            "commit": "9296d671e71608d6d6b7749ed93989af4ada8858"
+          }
+        ]
+      },
+      "purl": "pkg:github/NVIDIA/nvapi@9296d671e71608d6d6b7749ed93989af4ada8858"
+    },
+    {
+      "id": "sunshine-nvfbc",
+      "name": "NvFBC 標頭",
+      "kind": "vendored-source",
+      "paths": [
+        "Sunshine/third-party/nvfbc"
+      ],
+      "upstream": {
+        "url": "https://github.com/LizardByte/Sunshine",
+        "subpath": "third-party/nvfbc",
+        "note": "原始出處是 NVIDIA Capture SDK（沒有公開 git）"
+      },
+      "version": "與上游 Sunshine 的副本相同（2023-07 起未變）",
+      "base_commit": "dc2dc61d8cba854b92337798086a6af11af65fed",
+      "match": {
+        "same_files": 2,
+        "modified_files": 0,
+        "local_only_files": 0,
+        "upstream_only_files": 0,
+        "status": "exact"
+      },
+      "provenance": "blob-match（對上游 Sunshine）",
+      "license": "MIT 風格（NVIDIA 檔頭）",
+      "runs_on": [
+        "server-linux"
+      ],
+      "tier": 2,
+      "tier_reason": "只是標頭（擷取 API 定義）",
+      "osv": {
+        "queries": []
+      }
+    },
+    {
+      "id": "sunshine-openvr",
+      "name": "OpenVR SDK（標頭＋openvr_api.dll）",
+      "kind": "vendored-source",
+      "paths": [
+        "Sunshine/third-party/openvr"
+      ],
+      "upstream": {
+        "url": "https://github.com/ValveSoftware/openvr"
+      },
+      "version": "v2.15.6",
+      "base_commit": "0924064316de3effbcd1acf1e309182a2deb1c05",
+      "match": {
+        "same_files": 5,
+        "modified_files": 1,
+        "local_only_files": 2,
+        "upstream_only_files": 851,
+        "content_modified": [
+          ".gitattributes"
+        ],
+        "eol_only": [],
+        "added_locally": [
+          ".gitignore",
+          "README.VipleStream.md"
+        ],
+        "status": "subset-exact（上游檔案；本地只改 .gitignore、加 .gitattributes 與 README.VipleStream.md）"
+      },
+      "provenance": "blob-match＋sha256（README.VipleStream.md 有完整核對紀錄；DLL 有 Valve Authenticode 簽章）",
+      "license": "BSD-3-Clause",
+      "runs_on": [
+        "server-win"
+      ],
+      "tier": 2,
+      "tier_reason": "SteamVR driver 只用 openvr_driver.h；DLL 只給開發工具 vr_probe",
+      "delta": {
+        "patch": null,
+        "summary": ".gitignore 以確切路徑放行 openvr_api.dll／.lib；另加 .gitattributes（-text，保持逐位元組）與 README.VipleStream.md；不改上游檔"
+      },
+      "notes": "上游最新 v2.18.4。",
+      "osv": {
+        "queries": [
+          {
+            "commit": "0924064316de3effbcd1acf1e309182a2deb1c05"
+          },
+          {
+            "git": {
+              "repo": "https://github.com/ValveSoftware/openvr",
+              "tag": "v2.15.6"
+            }
+          }
+        ]
+      },
+      "purl": "pkg:github/ValveSoftware/openvr@v2.15.6"
+    },
+    {
+      "id": "sunshine-pyrowave",
+      "name": "PyroWave（sunshine 副本）",
+      "kind": "vendored-source",
+      "paths": [
+        "Sunshine/third-party/pyrowave"
+      ],
+      "upstream": {
+        "url": "https://github.com/Themaister/pyrowave"
+      },
+      "version": "819ba83（2026-10-26；與 d7a03df、7fe0e26 只差 CMakeLists.txt，而我們的 CMakeLists.txt 是重寫的）",
+      "base_commit": "819ba83c3fd56a704ba53ffea366d18961f6e533",
+      "match": {
+        "same_files": 11,
+        "modified_files": 2,
+        "local_only_files": 1,
+        "upstream_only_files": 98,
+        "content_modified": [
+          "CMakeLists.txt",
+          "pyrowave_decoder.cpp"
+        ],
+        "eol_only": [],
+        "added_locally": [
+          "pyrowave.pri"
+        ],
+        "status": "subset，modified（三份 patch 相同）"
+      },
+      "provenance": "blob-match",
+      "license": "MIT",
+      "runs_on": [
+        "server-win",
+        "server-linux"
+      ],
+      "tier": 2,
+      "tier_reason": "server 端只做編碼",
+      "delta": {
+        "patch": "docs/third_party/patches/pyrowave.patch",
+        "summary": "CMakeLists.txt 改成只建函式庫（加 pyrowave_c.cpp 與 Granite 子集）；pyrowave_decoder.cpp 加一個「非延伸且 payload 為 0 的封包就停止」的防護（避免畸形封包讓解析迴圈不前進）；另加 pyrowave.pri（qt 版再加 pyrowave.pro）"
+      },
+      "osv": {
+        "queries": [
+          {
+            "commit": "819ba83c3fd56a704ba53ffea366d18961f6e533"
+          }
+        ]
+      },
+      "purl": "pkg:github/Themaister/pyrowave@819ba83c3fd56a704ba53ffea366d18961f6e533"
+    },
+    {
+      "id": "sunshine-tpcircularbuffer",
+      "name": "TPCircularBuffer",
+      "kind": "vendored-source",
+      "paths": [
+        "Sunshine/third-party/TPCircularBuffer"
+      ],
+      "upstream": {
+        "url": "https://github.com/michaeltyson/TPCircularBuffer"
+      },
+      "version": "1.6.2-1-gcc52039",
+      "base_commit": "cc520397504bb72bc6df79ff03eb72988a6dc50d",
+      "match": {
+        "same_files": 8,
+        "modified_files": 0,
+        "local_only_files": 0,
+        "upstream_only_files": 0,
+        "status": "exact"
+      },
+      "provenance": "blob-match",
+      "license": "Zlib（檔頭授權）",
+      "runs_on": [
+        "build-only"
+      ],
+      "tier": 2,
+      "tier_reason": "只在 macOS 版編譯，我們不出 macOS",
+      "osv": {
+        "queries": [
+          {
+            "commit": "cc520397504bb72bc6df79ff03eb72988a6dc50d"
+          }
+        ]
+      },
+      "purl": "pkg:github/michaeltyson/TPCircularBuffer@cc520397504bb72bc6df79ff03eb72988a6dc50d"
+    },
+    {
+      "id": "sunshine-tray",
+      "name": "tray",
+      "kind": "vendored-source",
+      "paths": [
+        "Sunshine/third-party/tray"
+      ],
+      "upstream": {
+        "url": "https://github.com/LizardByte/tray"
+      },
+      "version": "v2026.323.31823",
+      "base_commit": "563dee475f8878d252ab2b9938d3a014e776ed08",
+      "match": {
+        "same_files": 39,
+        "modified_files": 1,
+        "local_only_files": 0,
+        "upstream_only_files": 0,
+        "content_modified": [
+          "src/tray_windows.c"
+        ],
+        "eol_only": [],
+        "added_locally": [],
+        "status": "modified"
+      },
+      "provenance": "blob-match",
+      "license": "MIT",
+      "runs_on": [
+        "server-win",
+        "server-linux"
+      ],
+      "tier": 2,
+      "tier_reason": "本機常駐圖示選單",
+      "delta": {
+        "patch": "docs/third_party/patches/sunshine-tray.patch",
+        "summary": "tray_windows.c：選單顯示中被別的執行緒 tray_update() 釋放的 use-after-free（加 SRWLOCK 延後釋放）"
+      },
+      "osv": {
+        "queries": [
+          {
+            "commit": "563dee475f8878d252ab2b9938d3a014e776ed08"
+          }
+        ]
+      },
+      "purl": "pkg:github/LizardByte/tray@563dee475f8878d252ab2b9938d3a014e776ed08"
+    },
+    {
+      "id": "sunshine-uevr-api",
+      "name": "UEVR plugin API 標頭",
+      "kind": "vendored-source",
+      "paths": [
+        "Sunshine/tools/uevr_mv_plugin/third_party/uevr"
+      ],
+      "upstream": {
+        "url": "https://github.com/praydog/UEVR",
+        "subpath": "include/uevr"
+      },
+      "version": "三個檔分別出現在 60615d7、65f1ba6、691612b",
+      "base_commit": null,
+      "match": {
+        "status": "subset-exact（三個檔都在上游歷史中，但不在同一個 commit）"
+      },
+      "provenance": "blob-match",
+      "license": "MIT",
+      "runs_on": [
+        "build-only"
+      ],
+      "tier": 2,
+      "tier_reason": "實驗用 UEVR 外掛（tools/），不在 release 打包清單",
+      "osv": {
+        "queries": []
+      }
+    },
+    {
+      "id": "sunshine-wayland-protocols",
+      "name": "wayland-protocols",
+      "kind": "vendored-source",
+      "paths": [
+        "Sunshine/third-party/wayland-protocols"
+      ],
+      "upstream": {
+        "url": "https://github.com/LizardByte-infrastructure/wayland-protocols",
+        "note": "鏡像 gitlab.freedesktop.org/wayland/wayland-protocols"
+      },
+      "version": "1.47",
+      "base_commit": "88223018d1b578d0d8869866da66d9608e05f928",
+      "match": {
+        "same_files": 141,
+        "modified_files": 0,
+        "local_only_files": 0,
+        "upstream_only_files": 0,
+        "status": "exact"
+      },
+      "provenance": "blob-match",
+      "license": "MIT",
+      "runs_on": [
+        "build-only"
+      ],
+      "tier": 2,
+      "tier_reason": "XML 協定定義，建置時產生程式碼",
+      "osv": {
+        "queries": [
+          {
+            "commit": "88223018d1b578d0d8869866da66d9608e05f928"
+          }
+        ]
+      },
+      "purl": "pkg:github/LizardByte-infrastructure/wayland-protocols@1.47"
+    },
+    {
+      "id": "ubuntu-libdrm",
+      "name": "libdrm（Ubuntu）",
+      "kind": "system-lib",
+      "paths": [
+        "Linux release 容器建置腳本（本機，不在 repo）",
+        "Sunshine/scripts/linux_build.sh"
+      ],
+      "upstream": {
+        "url": "https://launchpad.net/ubuntu/+source/libdrm"
+      },
+      "version": "2.4.134-3~ubuntu0.26.04.1（Ubuntu 26.04 resolute 目前的 Security／Updates 版本，2026-12-09 查 Launchpad；容器內實際版本取決於最後一次 apt upgrade）",
+      "match": {
+        "status": "system package"
+      },
+      "provenance": "Ubuntu 26.04 官方套件（client AppImage 內附當時容器的版本；server .deb 用安裝端系統的版本）",
+      "license": "MIT",
+      "runs_on": [
+        "server-linux"
+      ],
+      "tier": 2,
+      "tier_reason": "KMS 擷取",
+      "osv": {
+        "queries": [
+          {
+            "ecosystem": "Ubuntu:26.04:LTS",
+            "name": "libdrm",
+            "version": "2.4.134-3~ubuntu0.26.04.1"
+          }
+        ]
+      },
+      "purl": "pkg:deb/ubuntu/libdrm@2.4.134-3~ubuntu0.26.04.1?distro=ubuntu-26.04"
+    },
+    {
+      "id": "ubuntu-pipewire",
+      "name": "PipeWire（Ubuntu）",
+      "kind": "system-lib",
+      "paths": [
+        "Linux release 容器建置腳本（本機，不在 repo）",
+        "Sunshine/scripts/linux_build.sh"
+      ],
+      "upstream": {
+        "url": "https://launchpad.net/ubuntu/+source/pipewire"
+      },
+      "version": "1.6.2-1ubuntu1.3（Ubuntu 26.04 resolute 目前的 Security／Updates 版本，2026-12-09 查 Launchpad；容器內實際版本取決於最後一次 apt upgrade）",
+      "match": {
+        "status": "system package"
+      },
+      "provenance": "Ubuntu 26.04 官方套件（client AppImage 內附當時容器的版本；server .deb 用安裝端系統的版本）",
+      "license": "MIT",
+      "runs_on": [
+        "server-linux"
+      ],
+      "tier": 2,
+      "tier_reason": "本機音訊與畫面擷取",
+      "osv": {
+        "queries": [
+          {
+            "ecosystem": "Ubuntu:26.04:LTS",
+            "name": "pipewire",
+            "version": "1.6.2-1ubuntu1.3"
+          }
+        ]
+      },
+      "purl": "pkg:deb/ubuntu/pipewire@1.6.2-1ubuntu1.3?distro=ubuntu-26.04"
+    },
+    {
+      "id": "ubuntu-qt6-declarative",
+      "name": "Qt 6 declarative／QML（Ubuntu，AppImage 內附）",
+      "kind": "system-lib",
+      "paths": [
+        "Linux release 容器建置腳本（本機，不在 repo）",
+        "Sunshine/scripts/linux_build.sh"
+      ],
+      "upstream": {
+        "url": "https://launchpad.net/ubuntu/+source/qt6-declarative"
+      },
+      "version": "6.10.2+dfsg-3（Ubuntu 26.04 resolute 目前的 Security／Updates 版本，2026-12-09 查 Launchpad；容器內實際版本取決於最後一次 apt upgrade）",
+      "match": {
+        "status": "system package"
+      },
+      "provenance": "Ubuntu 26.04 官方套件（client AppImage 內附當時容器的版本；server .deb 用安裝端系統的版本）",
+      "license": "LGPL-3.0-only",
+      "runs_on": [
+        "client-linux"
+      ],
+      "tier": 2,
+      "tier_reason": "本機 UI",
+      "osv": {
+        "queries": [
+          {
+            "ecosystem": "Ubuntu:26.04:LTS",
+            "name": "qt6-declarative",
+            "version": "6.10.2+dfsg-3"
+          }
+        ]
+      },
+      "purl": "pkg:deb/ubuntu/qt6-declarative@6.10.2+dfsg-3?distro=ubuntu-26.04"
+    },
+    {
+      "id": "ubuntu-sdl2",
+      "name": "SDL2（Ubuntu，AppImage 內附真正的 SDL2）",
+      "kind": "system-lib",
+      "paths": [
+        "Linux release 容器建置腳本（本機，不在 repo）",
+        "Sunshine/scripts/linux_build.sh"
+      ],
+      "upstream": {
+        "url": "https://launchpad.net/ubuntu/+source/libsdl2"
+      },
+      "version": "2.32.10+dfsg-6（Ubuntu 26.04 resolute 目前的 Security／Updates 版本，2026-12-09 查 Launchpad；容器內實際版本取決於最後一次 apt upgrade）",
+      "match": {
+        "status": "system package"
+      },
+      "provenance": "Ubuntu 26.04 官方套件（client AppImage 內附當時容器的版本；server .deb 用安裝端系統的版本）",
+      "license": "Zlib",
+      "runs_on": [
+        "client-linux"
+      ],
+      "tier": 2,
+      "tier_reason": "視窗與本機輸入",
+      "osv": {
+        "queries": [
+          {
+            "ecosystem": "Ubuntu:26.04:LTS",
+            "name": "libsdl2",
+            "version": "2.32.10+dfsg-6"
+          }
+        ]
+      },
+      "purl": "pkg:deb/ubuntu/libsdl2@2.32.10+dfsg-6?distro=ubuntu-26.04"
+    },
+    {
+      "id": "ubuntu-sdl2-ttf",
+      "name": "SDL2_ttf（Ubuntu，AppImage 內附）",
+      "kind": "system-lib",
+      "paths": [
+        "Linux release 容器建置腳本（本機，不在 repo）",
+        "Sunshine/scripts/linux_build.sh"
+      ],
+      "upstream": {
+        "url": "https://launchpad.net/ubuntu/+source/libsdl2-ttf"
+      },
+      "version": "2.24.0+dfsg-3（Ubuntu 26.04 resolute 目前的 Security／Updates 版本，2026-12-09 查 Launchpad；容器內實際版本取決於最後一次 apt upgrade）",
+      "match": {
+        "status": "system package"
+      },
+      "provenance": "Ubuntu 26.04 官方套件（client AppImage 內附當時容器的版本；server .deb 用安裝端系統的版本）",
+      "license": "Zlib",
+      "runs_on": [
+        "client-linux"
+      ],
+      "tier": 2,
+      "tier_reason": "渲染本地字串",
+      "osv": {
+        "queries": [
+          {
+            "ecosystem": "Ubuntu:26.04:LTS",
+            "name": "libsdl2-ttf",
+            "version": "2.24.0+dfsg-3"
+          }
+        ]
+      },
+      "purl": "pkg:deb/ubuntu/libsdl2-ttf@2.24.0+dfsg-3?distro=ubuntu-26.04"
+    },
+    {
+      "id": "ubuntu-vulkan-loader",
+      "name": "Vulkan loader（Ubuntu）",
+      "kind": "system-lib",
+      "paths": [
+        "Linux release 容器建置腳本（本機，不在 repo）",
+        "Sunshine/scripts/linux_build.sh"
+      ],
+      "upstream": {
+        "url": "https://launchpad.net/ubuntu/+source/vulkan-loader"
+      },
+      "version": "1.4.341.0-1（Ubuntu 26.04 resolute 目前的 Security／Updates 版本，2026-12-09 查 Launchpad；容器內實際版本取決於最後一次 apt upgrade）",
+      "match": {
+        "status": "system package"
+      },
+      "provenance": "Ubuntu 26.04 官方套件（client AppImage 內附當時容器的版本；server .deb 用安裝端系統的版本）",
+      "license": "Apache-2.0",
+      "runs_on": [
+        "client-linux",
+        "server-linux"
+      ],
+      "tier": 2,
+      "tier_reason": "載入本機 GPU 驅動",
+      "osv": {
+        "queries": [
+          {
+            "ecosystem": "Ubuntu:26.04:LTS",
+            "name": "vulkan-loader",
+            "version": "1.4.341.0-1"
+          }
+        ]
+      },
+      "purl": "pkg:deb/ubuntu/vulkan-loader@1.4.341.0-1?distro=ubuntu-26.04"
+    },
+    {
+      "id": "win-client-aftermath",
+      "name": "NVIDIA Nsight Aftermath（GFSDK_Aftermath_Lib.x64.dll）",
+      "kind": "prebuilt-binary",
+      "paths": [
+        "moonlight-qt/3rdparty/aftermath_sdk（gitignore，不在 repo）"
+      ],
+      "upstream": {
+        "url": "https://developer.nvidia.com/nsight-aftermath"
+      },
+      "version": "2.26（GFSDK_Aftermath_Version_API 0x21A）",
+      "match": {
+        "status": "not in repo"
+      },
+      "provenance": "none（gitignore；建置機上有這個目錄就會連結並打包）",
+      "license": "NVIDIA 專有授權",
+      "runs_on": [
+        "client-win"
+      ],
+      "tier": 2,
+      "tier_reason": "GPU 當機傾印，不處理外部輸入",
+      "notes": "2.0.520 的 Windows client zip 裡有這個 DLL。出貨與否取決於建置機本機狀態，release 不可重現。",
+      "osv": {
+        "queries": []
+      }
+    },
+    {
+      "id": "win-client-detours",
+      "name": "Microsoft Detours（detours.lib）",
+      "kind": "prebuilt-binary",
+      "paths": [
+        "moonlight-qt/libs/windows/lib/x64/detours.lib"
+      ],
+      "upstream": {
+        "url": "https://github.com/microsoft/Detours"
+      },
+      "version": "4.0.1（detver.h）",
+      "base_commit": "e4bfd6b03e50de46b47abfbd1e46b384f0c5f833",
+      "match": {
+        "status": "blob-match 上游 prebuilts（a3c9d71）"
+      },
+      "provenance": "blob-match 上游 prebuilts",
+      "license": "MIT",
+      "runs_on": [
+        "client-win"
+      ],
+      "tier": 2,
+      "tier_reason": "靜態連結進 AntiHooking.dll，只攔本程序的 API",
+      "osv": {
+        "queries": [
+          {
+            "commit": "e4bfd6b03e50de46b47abfbd1e46b384f0c5f833"
+          }
+        ]
+      }
+    },
+    {
+      "id": "win-client-discord-rpc",
+      "name": "discord-rpc",
+      "kind": "prebuilt-binary",
+      "paths": [
+        "moonlight-qt/libs/windows/lib/x64/discord-rpc.dll"
+      ],
+      "upstream": {
+        "url": "https://github.com/discord/discord-rpc"
+      },
+      "version": "v3.4.0",
+      "base_commit": "e6390c8c4190b59f1cc98bcec688e0037b84974d",
+      "match": {
+        "status": "blob-match 上游 prebuilts（a3c9d71）"
+      },
+      "provenance": "blob-match 上游 prebuilts",
+      "license": "MIT",
+      "runs_on": [
+        "client-win"
+      ],
+      "tier": 2,
+      "tier_reason": "與本機 Discord 程式走 named pipe",
+      "notes": "上游已封存（deprecated），不再修。",
+      "osv": {
+        "queries": [
+          {
+            "commit": "e6390c8c4190b59f1cc98bcec688e0037b84974d"
+          }
+        ]
+      }
+    },
+    {
+      "id": "win-client-msvc-runtime",
+      "name": "Microsoft Visual C++ 執行元件（msvcp140*、vcruntime140*、vcomp140）",
+      "kind": "prebuilt-binary",
+      "paths": [
+        "（打包時從建置機的 VC 執行元件複製；moonlight-qt/scripts/update-msvcredist.ps1）"
+      ],
+      "upstream": {
+        "url": "https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist"
+      },
+      "version": "14.44.35211.0（2.0.520 client zip 內的 DLL）",
+      "match": {
+        "status": "Microsoft 再散布檔"
+      },
+      "provenance": "Microsoft 簽章的再散布 DLL（沒有在 repo 記錄來源與 hash）",
+      "license": "Microsoft Visual C++ 再散布授權",
+      "runs_on": [
+        "client-win"
+      ],
+      "tier": 2,
+      "tier_reason": "C／C++ 執行期函式庫",
+      "osv": {
+        "queries": []
+      }
+    },
+    {
+      "id": "win-client-ncnn",
+      "name": "ncnn（Windows DLL）",
+      "kind": "prebuilt-binary",
+      "paths": [
+        "moonlight-qt/libs/windows/ncnn"
+      ],
+      "upstream": {
+        "url": "https://github.com/Tencent/ncnn"
+      },
+      "version": "1.0.20260428（NCNN_VERSION_STRING；上游沒有這個 tag）",
+      "match": {
+        "status": "不在上游 prebuilts"
+      },
+      "provenance": "none（版本號對不到任何 release tag）",
+      "license": "BSD-3-Clause",
+      "runs_on": [
+        "client-win"
+      ],
+      "tier": 2,
+      "tier_reason": "對解碼後畫面跑補幀模型；模型檔有 SHA256 鎖定",
+      "osv": {
+        "queries": []
+      }
+    },
+    {
+      "id": "win-client-nvofa",
+      "name": "NVIDIA Optical Flow SDK FRUC（NvOFFRUC.dll＋cudart64_110.dll）",
+      "kind": "prebuilt-binary",
+      "paths": [
+        "moonlight-qt/libs/windows/nvofa"
+      ],
+      "upstream": {
+        "url": "https://developer.nvidia.com/optical-flow-sdk"
+      },
+      "version": "Optical Flow SDK 5.0（DLL 內路徑 rel_5_0）；CUDA runtime 11.8.89",
+      "match": {
+        "status": "不在上游 prebuilts"
+      },
+      "provenance": "none（NVIDIA SDK 下載，repo 沒有記錄 hash）",
+      "license": "NVIDIA 專有授權（SDK 授權條款）",
+      "runs_on": [
+        "client-win"
+      ],
+      "tier": 2,
+      "tier_reason": "對解碼後畫面做光流補幀",
+      "osv": {
+        "queries": []
+      }
+    },
+    {
+      "id": "win-client-onnxruntime",
+      "name": "ONNX Runtime（DirectML 版）",
+      "kind": "prebuilt-binary",
+      "paths": [
+        "moonlight-qt/libs/windows/onnxruntime"
+      ],
+      "upstream": {
+        "url": "https://github.com/microsoft/onnxruntime"
+      },
+      "version": "1.24.4（DLL 版本 1.24.20260316.9.2d92497；commit 2d92497 即 v1.24.4）",
+      "base_commit": "2d924974ef147392ced8409d36bd6d2e7fcc8a74",
+      "match": {
+        "status": "不在上游 prebuilts"
+      },
+      "provenance": "none（從檔案結構看是 NuGet 套件 Microsoft.ML.OnnxRuntime.DirectML；repo 沒有記錄下載來源與 hash）",
+      "license": "MIT",
+      "runs_on": [
+        "client-win"
+      ],
+      "tier": 2,
+      "tier_reason": "對解碼後畫面跑補幀模型；模型檔有 SHA256 鎖定",
+      "notes": "上游已到 v1.29.1。",
+      "osv": {
+        "queries": [
+          {
+            "commit": "2d924974ef147392ced8409d36bd6d2e7fcc8a74"
+          },
+          {
+            "git": {
+              "repo": "https://github.com/microsoft/onnxruntime",
+              "tag": "v1.24.4"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "win-client-openxr-loader",
+      "name": "OpenXR loader＋jsoncpp（vcpkg，只有 --openxr 建置）",
+      "kind": "system-lib",
+      "paths": [
+        "build_moonlight.cmd --openxr（本機）"
+      ],
+      "upstream": {
+        "url": "https://github.com/KhronosGroup/OpenXR-SDK"
+      },
+      "version": "openxr-loader 1.1.59；jsoncpp 1.9.6（vcpkg，2026-12-09 觀察）",
+      "base_commit": "e5df31de6c15b4900aee3092273194e51282000d",
+      "match": {
+        "status": "vcpkg package"
+      },
+      "provenance": "vcpkg（沒有 manifest 鎖版）",
+      "license": "Apache-2.0（loader）、MIT（jsoncpp）",
+      "runs_on": [
+        "client-win"
+      ],
+      "tier": 2,
+      "tier_reason": "載入本機 OpenXR runtime 與其 JSON 設定",
+      "osv": {
+        "queries": [
+          {
+            "commit": "e5df31de6c15b4900aee3092273194e51282000d"
+          },
+          {
+            "commit": "89e2973c754a9c02a49974d839779b151e95afd6"
+          }
+        ]
+      }
+    },
+    {
+      "id": "win-client-sdl",
+      "name": "SDL（SDL2.dll＝sdl2-compat、SDL3.dll、SDL2_ttf.dll）",
+      "kind": "prebuilt-binary",
+      "paths": [
+        "moonlight-qt/libs/windows/lib/x64/SDL2.dll",
+        "moonlight-qt/libs/windows/lib/x64/SDL3.dll",
+        "moonlight-qt/libs/windows/lib/x64/SDL2_ttf.dll"
+      ],
+      "upstream": {
+        "url": "https://github.com/libsdl-org/SDL"
+      },
+      "version": "SDL3 3.4.2；sdl2-compat 2.32.62；SDL2_ttf 2.22.0",
+      "base_commit": "683181b47cfabd293e3ea409f838915b8297a4fd",
+      "match": {
+        "status": "blob-match 上游 prebuilts（6a5f603、e770a9e）"
+      },
+      "provenance": "blob-match 上游 prebuilts",
+      "license": "Zlib",
+      "runs_on": [
+        "client-win"
+      ],
+      "tier": 2,
+      "tier_reason": "視窗、本機輸入與手把 HID；SDL2_ttf 只渲染本地字串",
+      "notes": "上游 SDL 已有 3.4.22、sdl2-compat 2.32.74。",
+      "osv": {
+        "queries": [
+          {
+            "commit": "683181b47cfabd293e3ea409f838915b8297a4fd"
+          },
+          {
+            "commit": "0846ba29413339352e2384b9a56ea04130039a18"
+          },
+          {
+            "commit": "4a318f8dfaa1bb6f10e0c5e54052e25d3c7f3440"
+          }
+        ]
+      }
+    },
+    {
+      "id": "win-server-libvpl",
+      "name": "Intel oneVPL dispatcher",
+      "kind": "system-lib",
+      "paths": [
+        "Sunshine/cmake/dependencies/ffmpeg.cmake"
+      ],
+      "upstream": {
+        "url": "https://github.com/intel/libvpl"
+      },
+      "version": "2.16.0-1（MSYS2 ucrt64，2026-12-09 在開發機觀察；滾動更新、沒有鎖版）",
+      "base_commit": "778a66d6c6537f08eabb91955dbbf1bce3812894",
+      "match": {
+        "status": "system package"
+      },
+      "provenance": "MSYS2 套件",
+      "license": "MIT",
+      "runs_on": [
+        "server-win"
+      ],
+      "tier": 2,
+      "tier_reason": "QSV 編碼的 dispatcher",
+      "osv": {
+        "queries": [
+          {
+            "commit": "778a66d6c6537f08eabb91955dbbf1bce3812894"
+          }
+        ]
+      }
+    },
+    {
+      "id": "win-server-opus",
+      "name": "Opus（server 靜態連結）",
+      "kind": "system-lib",
+      "paths": [
+        "Sunshine/cmake/dependencies/FindOpus.cmake"
+      ],
+      "upstream": {
+        "url": "https://github.com/xiph/opus"
+      },
+      "version": "1.6.1-1（MSYS2 ucrt64，2026-12-09 在開發機觀察；滾動更新、沒有鎖版）",
+      "base_commit": "22244de5a79bd1d6d623c32e72bf1954b56235be",
+      "match": {
+        "status": "system package"
+      },
+      "provenance": "MSYS2 套件",
+      "license": "BSD-3-Clause",
+      "runs_on": [
+        "server-win"
+      ],
+      "tier": 2,
+      "tier_reason": "只編碼本機音訊",
+      "osv": {
+        "queries": [
+          {
+            "commit": "22244de5a79bd1d6d623c32e72bf1954b56235be"
+          }
+        ]
+      }
+    },
+    {
+      "id": "wlr-protocols",
+      "name": "wlr-protocols",
+      "kind": "build-time-clone",
+      "paths": [
+        "Sunshine/third-party/wlr-protocols（不在 repo，建置前 clone）"
+      ],
+      "upstream": {
+        "url": "https://github.com/LizardByte-infrastructure/wlr-protocols"
+      },
+      "version": "a741f0a",
+      "base_commit": "a741f0ac5d655338a5100fc34bc8cec87d237346",
+      "match": {
+        "status": "not vendored；建置腳本以完整 SHA clone"
+      },
+      "provenance": "git commit pin",
+      "license": "MIT",
+      "runs_on": [
+        "build-only"
+      ],
+      "tier": 2,
+      "tier_reason": "XML 協定定義",
+      "osv": {
+        "queries": []
+      }
+    },
+    {
+      "id": "xrizer",
+      "name": "xrizer（OpenVR→OpenXR 轉譯層）",
+      "kind": "shipped-runtime-binary",
+      "paths": [
+        "Sunshine/cmake/compile_definitions/linux.cmake"
+      ],
+      "upstream": {
+        "url": "https://github.com/Supreeeme/xrizer"
+      },
+      "version": "v0.6",
+      "base_commit": "a1216c7b53fb562a5bc4de473163e97a483042af",
+      "match": {
+        "status": "release asset"
+      },
+      "provenance": "GitHub release 下載＋SHA256；.deb 附 GPL 全文與 SOURCE.txt",
+      "license": "GPL-3.0",
+      "runs_on": [
+        "server-linux"
+      ],
+      "tier": 2,
+      "tier_reason": "載入到 Steam 啟動的遊戲程序內，處理本機 OpenVR 呼叫",
+      "notes": "vrclient.so 內含 Rust crates 與 OpenXR loader（見上游 release 的 dependencies.zip），沒有逐一列出。",
+      "osv": {
+        "queries": [
+          {
+            "git": {
+              "repo": "https://github.com/Supreeeme/xrizer",
+              "tag": "v0.6"
+            }
+          },
+          {
+            "commit": "a1216c7b53fb562a5bc4de473163e97a483042af"
+          }
+        ]
+      },
+      "purl": "pkg:github/Supreeeme/xrizer@v0.6"
+    }
+  ]
+}

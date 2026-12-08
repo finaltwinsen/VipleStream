@@ -1,0 +1,222 @@
+diff --git a/src/NextStartCodeAVX2.cpp b/src/NextStartCodeAVX2.cpp
+index 8690ef232..1904f80e2 100644
+--- a/src/NextStartCodeAVX2.cpp
++++ b/src/NextStartCodeAVX2.cpp
+@@ -1,4 +1,11 @@
+ #if defined(__x86_64__) || defined(_M_X64)
++// VipleStream §M2a-R4：gcc 不再對整個 nvvideoparser 加全域 -mavx2 等旗標（見 nvvideoparser.pro），
++// 只有這個 TU 開 AVX2（cpudetect.cpp 選 AVX2 路徑時檢查的就是 avx2；AVX2 已隱含 AVX）。
++// pragma 必須在任何 #include 之前，標頭裡被這裡實體化的 template／inline 函式才會用同一個 target。
++// MSVC 不需要（全域 /arch:AVX2），clang 仍走 .pro 的全域旗標。
++#if defined(__GNUC__) && !defined(__clang__)
++#pragma GCC target("avx2")
++#endif
+ #include <immintrin.h>
+ #include <cpudetect.h>
+ #include "ByteStreamParser.h"
+diff --git a/src/NextStartCodeAVX512.cpp b/src/NextStartCodeAVX512.cpp
+index 1a0792720..9969c6fd4 100644
+--- a/src/NextStartCodeAVX512.cpp
++++ b/src/NextStartCodeAVX512.cpp
+@@ -1,4 +1,11 @@
+ #if defined(__x86_64__) || defined(_M_X64)
++// VipleStream §M2a-R4：gcc 不再對整個 nvvideoparser 加全域 -mavx512* 旗標（見 nvvideoparser.pro），
++// 只有這個 TU 開 AVX-512F/BW（cpudetect.cpp 選 AVX512 路徑時檢查的就是這兩個）。
++// pragma 必須在任何 #include 之前，標頭裡被這裡實體化的 template／inline 函式才會用同一個 target。
++// MSVC 不需要（intrinsic 不受 /arch 限制），clang 仍走 .pro 的全域旗標。
++#if defined(__GNUC__) && !defined(__clang__)
++#pragma GCC target("avx512f,avx512bw")
++#endif
+ #include <immintrin.h>
+ #include <cpudetect.h>
+ #include "ByteStreamParser.h"
+diff --git a/src/NextStartCodeSSSE3.cpp b/src/NextStartCodeSSSE3.cpp
+index 92cf4b637..69478a52f 100644
+--- a/src/NextStartCodeSSSE3.cpp
++++ b/src/NextStartCodeSSSE3.cpp
+@@ -1,4 +1,11 @@
+ #if defined(__x86_64__) || defined(_M_X64)
++// VipleStream §M2a-R4：gcc 不再對整個 nvvideoparser 加全域 -mssse3 等旗標（見 nvvideoparser.pro），
++// 只有這個 TU 開 SSSE3（_mm_alignr_epi8 需要；cpudetect.cpp 選 SSSE3 路徑時檢查的就是 ssse3）。
++// pragma 必須在任何 #include 之前，標頭裡被這裡實體化的 template／inline 函式才會用同一個 target。
++// MSVC 不需要，clang 仍走 .pro 的全域旗標。
++#if defined(__GNUC__) && !defined(__clang__)
++#pragma GCC target("ssse3")
++#endif
+ #include <immintrin.h>
+ #include <cpudetect.h>
+ #include "ByteStreamParser.h"
+diff --git a/src/VulkanAV1Decoder.cpp b/src/VulkanAV1Decoder.cpp
+index 57a8412ed..4d97ad9a8 100644
+--- a/src/VulkanAV1Decoder.cpp
++++ b/src/VulkanAV1Decoder.cpp
+@@ -310,6 +310,19 @@ bool VulkanAV1Decoder::BeginPicture(VkParserPictureData* pnvpd)
+     av1->setupSlot.sType = VK_STRUCTURE_TYPE_VIDEO_DECODE_AV1_DPB_SLOT_INFO_KHR;
+     av1->setupSlotInfo.OrderHint = m_PicData.std_info.OrderHint;
+     memcpy(&av1->setupSlotInfo.SavedOrderHints, m_PicData.std_info.OrderHints, STD_VIDEO_AV1_NUM_REF_FRAMES);
++    // VipleStream §J.3.e.2.i.8 Phase 3d.4f — upstream parser bug: setupSlotInfo
++    // forgets to copy frame_type, while the parallel dpbSlotInfos[i] block
++    // below DOES copy `m_pBuffers[i].frame_type`.  When subsequent inter
++    // frames reference this slot, the decoder sees an inconsistent
++    // frame_type record (its internal memo says X, our descriptor in
++    // pStdReferenceInfo says Y) → alternating valid/corrupt outputs.
++    av1->setupSlotInfo.frame_type = m_PicData.std_info.frame_type;
++    // VipleStream §J.3.e.2.i.8 Phase 3d.4b — upstream parser bug: RefFrameSignBias
++    // is OR-accumulated below without resetting, so bits set on earlier pictures
++    // stick forever and the sign-bias bitmask grows monotonically.  This causes
++    // incorrect inter-frame motion compensation and manifested as alternating
++    // valid/garbage frames in the NV AV1 decoder.  Reset to 0 before the OR.
++    av1->setupSlotInfo.RefFrameSignBias = 0;
+     for (size_t av1name = 0; av1name < STD_VIDEO_AV1_NUM_REF_FRAMES; av1name += 1) {
+         av1->setupSlotInfo.RefFrameSignBias |= (m_pBuffers[0].RefFrameSignBias[av1name] <= 0) << av1name;
+     }
+@@ -324,6 +337,8 @@ bool VulkanAV1Decoder::BeginPicture(VkParserPictureData* pnvpd)
+         av1->dpbSlotInfos[i].flags.segmentation_enabled = m_pBuffers[i].segmentation_enabled;
+         av1->dpbSlotInfos[i].frame_type = m_pBuffers[i].frame_type;
+         av1->dpbSlotInfos[i].OrderHint = m_pBuffers[i].order_hint;
++        // VipleStream §J.3.e.2.i.8 Phase 3d.4b — same accumulation bug as setup slot above.
++        av1->dpbSlotInfos[i].RefFrameSignBias = 0;
+         for (size_t av1name = STD_VIDEO_AV1_REFERENCE_NAME_LAST_FRAME; av1name < STD_VIDEO_AV1_NUM_REF_FRAMES; av1name += 1) {
+             av1->dpbSlotInfos[i].RefFrameSignBias |= (m_pBuffers[i].RefFrameSignBias[av1name] <= 0) << av1name;
+             av1->dpbSlotInfos[i].SavedOrderHints[av1name] = m_pBuffers[i].SavedOrderHints[av1name];
+diff --git a/src/VulkanH264Parser.cpp b/src/VulkanH264Parser.cpp
+index 045e14104..e977d037e 100644
+--- a/src/VulkanH264Parser.cpp
++++ b/src/VulkanH264Parser.cpp
+@@ -283,6 +283,8 @@ bool VulkanH264Decoder::BeginPicture(VkParserPictureData *pnvpd)
+         }
+         // DPB
+         h264->frame_num = dpb[iCur].FrameNum;
++        h264->IdrPicFlag = slh->IdrPicFlag ? 1 : 0;              // VipleStream（B062）
++        h264->idr_pic_id = (uint16_t)slh->idr_pic_id;            // 只在 IdrPicFlag 時有意義（slice header 才會帶）
+         h264->CurrFieldOrderCnt[0] = dpb[iCur].TopFieldOrderCnt;
+         h264->CurrFieldOrderCnt[1] = dpb[iCur].BottomFieldOrderCnt;
+ 
+diff --git a/src/VulkanVideoDecoder.cpp b/src/VulkanVideoDecoder.cpp
+index 91849bc7b..6eeeb27be 100644
+--- a/src/VulkanVideoDecoder.cpp
++++ b/src/VulkanVideoDecoder.cpp
+@@ -648,10 +648,14 @@ void VulkanVideoDecoder::end_of_stream()
+ }
+ 
+ #include "nvVulkanh265ScalingList.h"
++#ifndef VIPLESTREAM_NVPARSER_NO_H264
+ #include "VulkanH264Decoder.h"
++#endif
+ #include "VulkanH265Decoder.h"
+ #include "VulkanAV1Decoder.h"
++#ifndef VIPLESTREAM_NVPARSER_NO_VP9
+ #include "VulkanVP9Decoder.h"
++#endif
+ 
+ static nvParserLogFuncType gParserLogFunc = nullptr;
+ static int gLogLevel = 0;
+@@ -700,6 +704,7 @@ VkResult CreateVulkanVideoDecodeParser(VkVideoCodecOperationFlagBitsKHR videoCod
+     gLogLevel = logLevel;
+     switch((uint32_t)videoCodecOperation)
+     {
++#ifndef VIPLESTREAM_NVPARSER_NO_H264
+     case VK_VIDEO_CODEC_OPERATION_DECODE_H264_BIT_KHR:
+     {
+         if ((pStdExtensionVersion == nullptr) ||
+@@ -717,6 +722,7 @@ VkResult CreateVulkanVideoDecodeParser(VkVideoCodecOperationFlagBitsKHR videoCod
+         nvVideoDecodeParser = nvVideoH264DecodeParser;
+     }
+         break;
++#endif
+     case VK_VIDEO_CODEC_OPERATION_DECODE_H265_BIT_KHR:
+     {
+         if ((pStdExtensionVersion == nullptr) ||
+@@ -745,6 +751,7 @@ VkResult CreateVulkanVideoDecodeParser(VkVideoCodecOperationFlagBitsKHR videoCod
+         }
+         nvVideoDecodeParser =  VkSharedBaseObj<VulkanAV1Decoder>(new VulkanAV1Decoder(videoCodecOperation));
+         break;
++#ifndef VIPLESTREAM_NVPARSER_NO_VP9
+     case VK_VIDEO_CODEC_OPERATION_DECODE_VP9_BIT_KHR:
+         if ((pStdExtensionVersion == nullptr) ||
+                 (0 != strcmp(pStdExtensionVersion->extensionName, VK_STD_VULKAN_VIDEO_CODEC_VP9_DECODE_EXTENSION_NAME)) ||
+@@ -756,9 +763,18 @@ VkResult CreateVulkanVideoDecodeParser(VkVideoCodecOperationFlagBitsKHR videoCod
+         }
+         nvVideoDecodeParser =  VkSharedBaseObj<VulkanVP9Decoder>(new VulkanVP9Decoder(videoCodecOperation));
+         break;
++#endif
+     default:
+         nvParserErrorLog("Unsupported codec type!!!\n");
+     }
++    // §J.3.e.2.i.8 — defensive: when VIPLESTREAM_NVPARSER_NO_H264 / NO_VP9 are
++    // set and caller passes one of those codecs, the switch's #ifdef strips
++    // those cases and we fall through to default with nvVideoDecodeParser
++    // still empty.  Upstream code unconditionally dereferenced it on the next
++    // line → null shared_ptr deref → crash.  Bail with a clear error instead.
++    if (!nvVideoDecodeParser) {
++        return VK_ERROR_FEATURE_NOT_PRESENT;
++    }
+     VkResult result = nvVideoDecodeParser->Initialize(pParserPictureData);
+     if (result != VK_SUCCESS) {
+         nvVideoDecodeParser = nullptr;
+diff --git a/include/vkvideo_parser/VulkanVideoParserIf.h b/include/vkvideo_parser/VulkanVideoParserIf.h
+index 566c28a86..7a4caf45e 100644
+--- a/include/vkvideo_parser/VulkanVideoParserIf.h
++++ b/include/vkvideo_parser/VulkanVideoParserIf.h
+@@ -19,6 +19,24 @@
+ 
+ #include "vk_video/vulkan_video_codecs_common.h"
+ 
++// VipleStream §K.1: VP9 std header is provisional and not shipped in the
++// Vulkan SDK 1.4.313 Linux pkg yet (only AV1 / H.264 / H.265 are GA).  Probe
++// for it via __has_include and ifdef the VP9 PictureData struct out when
++// missing.  VipleStream's wire protocol doesn't use VP9 anyway — it's vendored
++// dead code from upstream nvvideoparser sample that we never exercised.
++#if defined(__has_include)
++#  if __has_include(<vk_video/vulkan_video_codec_vp9std_decode.h>)
++#    include <vk_video/vulkan_video_codec_vp9std_decode.h>
++#    define VIPLE_NVVIDEOPARSER_HAVE_VP9 1
++#  else
++#    define VIPLE_NVVIDEOPARSER_HAVE_VP9 0
++#  endif
++#elif defined(_WIN32)
++#  define VIPLE_NVVIDEOPARSER_HAVE_VP9 1
++#else
++#  define VIPLE_NVVIDEOPARSER_HAVE_VP9 0
++#endif
++
+ #include "vkvideo_parser/PictureBufferBase.h"
+ #include "VkCodecUtils/VkVideoRefCountBase.h"
+ #include "vkvideo_parser/StdVideoPictureParametersSet.h"
+@@ -212,6 +230,10 @@ typedef struct VkParserH264PictureData {
+             };
+         } svcext;
+     };
++    // VipleStream（2026-11-08，審查 B062）：slice header 已經解出來、原本沒交出去的兩個欄位。放在結構最後，前面欄位的位置不變。
++    // Vulkan 的 StdVideoDecodeH264PictureInfo 要正確的 IdrPicFlag／idr_pic_id；之前用 intra_pic_flag 代替、idr_pic_id 填 0
++    uint8_t IdrPicFlag;
++    uint16_t idr_pic_id;
+ } VkParserH264PictureData;
+ 
+ typedef struct VkParserHevcPictureData {
+@@ -318,6 +340,7 @@ struct VkParserAv1PictureData {
+     uint32_t frame_height;
+ };
+ 
++#if VIPLE_NVVIDEOPARSER_HAVE_VP9
+ typedef struct VkParserVp9PictureData {
+ 
+     StdVideoDecodeVP9PictureInfo stdPictureInfo;
+@@ -353,6 +376,7 @@ typedef struct VkParserVp9PictureData {
+     uint32_t compressedHeaderOffset;
+     uint32_t tilesOffset;
+ } VkParserVp9PictureData;
++#endif // VIPLE_NVVIDEOPARSER_HAVE_VP9
+ 
+ typedef struct VkParserPictureData {
+     int32_t PicWidthInMbs;            // Coded Frame Size
+@@ -377,7 +401,9 @@ typedef struct VkParserPictureData {
+         VkParserH264PictureData h264;
+         VkParserHevcPictureData hevc;
+         VkParserAv1PictureData av1;
++#if VIPLE_NVVIDEOPARSER_HAVE_VP9
+         VkParserVp9PictureData vp9;
++#endif
+     } CodecSpecific;
+ 
+     // Dpb Id for the setup (current picture to be reference) slot

@@ -1,0 +1,116 @@
+diff --git a/server_http.hpp b/server_http.hpp
+index baace86b4..398092d30 100644
+--- a/server_http.hpp
++++ b/server_http.hpp
+@@ -297,6 +297,24 @@ namespace SimpleWeb {
+       CaseInsensitiveMultimap parse_query_string() const noexcept {
+         return SimpleWeb::QueryString::parse(query_string);
+       }
++
++      /// VipleStream §M.1 — expose the underlying socket's native handle
++      /// (e.g. SSL* for HTTPS) so request handlers can access per-connection
++      /// TLS state (ex_data, peer cert, etc.).  Mirrors the public-access
++      /// pattern used by remote_endpoint().  Returns null if the connection
++      /// is already gone or has no socket.
++      auto native_handle() const noexcept -> decltype(std::declval<socket_type>().native_handle()) {
++        try {
++          if(auto connection = this->connection.lock()) {
++            if(connection->socket) {
++              return connection->socket->native_handle();
++            }
++          }
++        }
++        catch(...) {
++        }
++        return decltype(std::declval<socket_type>().native_handle()) {};
++      }
+     };
+ 
+   protected:
+@@ -414,6 +432,9 @@ namespace SimpleWeb {
+     /// Called when an error occurs.
+     std::function<void(std::shared_ptr<typename ServerBase<socket_type>::Request>, const error_code &)> on_error;
+ 
++    /// VipleStream REVIEW-1204: called when an exception escapes a connection handler (the server keeps running).
++    std::function<void(const char * /*what*/)> on_exception;
++
+     /// Called on upgrade requests.
+     std::function<void(std::unique_ptr<socket_type> &, std::shared_ptr<typename ServerBase<socket_type>::Request>)> on_upgrade;
+ 
+@@ -481,7 +502,7 @@ namespace SimpleWeb {
+         threads.clear();
+         for(std::size_t c = 1; c < config.thread_pool_size; c++) {
+           threads.emplace_back([this]() {
+-            this->io_service->run();
++            this->run_guarded();
+           });
+         }
+ 
+@@ -489,7 +510,7 @@ namespace SimpleWeb {
+ 
+         // Main thread
+         if(config.thread_pool_size > 0)
+-          io_service->run();
++          run_guarded();
+ 
+         lock.lock();
+ 
+@@ -545,6 +566,26 @@ namespace SimpleWeb {
+     virtual void after_bind() {}
+     virtual void accept() = 0;
+ 
++    /// VipleStream REVIEW-1204: an exception that escapes a handler used to leave this thread and end the whole process
++    /// (std::terminate), so one bad request from an unpaired client took the server down. asio allows run() to be called
++    /// again after a handler threw, without restart().
++    void run_guarded() {
++      for(;;) {
++        try {
++          io_service->run();
++          return;
++        }
++        catch(const std::exception &e) {
++          if(on_exception)
++            on_exception(e.what());
++        }
++        catch(...) {
++          if(on_exception)
++            on_exception("unknown exception");
++        }
++      }
++    }
++
+     template <typename... Args>
+     std::shared_ptr<Connection> create_connection(Args &&...args) noexcept {
+       auto connections = this->connections;
+@@ -722,7 +763,7 @@ namespace SimpleWeb {
+                     return;
+                   if(!ec)
+                     read_next(session, chunk_size_streambuf);
+-                  else
++                  else if(this->on_error) // VipleStream REVIEW-1204: on_error may be unset
+                     this->on_error(session->request, ec);
+                 });
+               }
+@@ -741,7 +782,7 @@ namespace SimpleWeb {
+                 return;
+               if(!ec)
+                 read_next(session, chunk_size_streambuf);
+-              else
++              else if(this->on_error) // VipleStream REVIEW-1204: on_error may be unset
+                 this->on_error(session->request, ec);
+             });
+           }
+@@ -759,6 +800,13 @@ namespace SimpleWeb {
+     }
+ 
+     void find_resource(const std::shared_ptr<Session> &session) {
++      // VipleStream REVIEW-1204: std::regex (Linux) recurses once per character, so a path of about 25 KB from an
++      // unauthenticated client overflowed the stack and ended the process. No resource path comes close to this length.
++      if(session->request->path.size() > 2048) {
++        if(this->on_error)
++          this->on_error(session->request, make_error_code::make_error_code(errc::protocol_error));
++        return;
++      }
+       // Upgrade connection
+       if(on_upgrade) {
+         auto it = session->request->header.find("Upgrade");
