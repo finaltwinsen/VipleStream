@@ -1771,7 +1771,7 @@ Om det står still längre, kontrollera värden — Steam Guard kanske ber om tv
     </message>
     <message>
         <location filename="../streaming/session.cpp" line="1204"/>
-        <source>One GPU per eye: turned off (%1)</source>
+        <source>Dual-GPU VR acceleration: turned off (%1)</source>
         <translation>En GPU per öga: avstängt (%1)</translation>
     </message>
     <message>
@@ -1831,7 +1831,7 @@ Om det står still längre, kontrollera värden — Steam Guard kanske ber om tv
     </message>
     <message>
         <location filename="../streaming/session.cpp" line="1502"/>
-        <source>One GPU per eye failed on the second graphics card on %1, so this session ended. Next time this game will use one graphics card.</source>
+        <source>Dual-GPU VR acceleration failed on the second graphics card on %1, so this session ended. Next time this game will use one graphics card.</source>
         <translation>En GPU per öga misslyckades på det andra grafikkortet på %1, så den här sessionen avslutades. Nästa gång använder det här spelet ett grafikkort.</translation>
     </message>
     <message>

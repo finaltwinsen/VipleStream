@@ -1771,7 +1771,7 @@ Si tarda más, revise el host: puede que Steam Guard esté pidiendo la verificac
     </message>
     <message>
         <location filename="../streaming/session.cpp" line="1204"/>
-        <source>One GPU per eye: turned off (%1)</source>
+        <source>Dual-GPU VR acceleration: turned off (%1)</source>
         <translation>Una GPU por ojo: desactivado (%1)</translation>
     </message>
     <message>
@@ -1831,7 +1831,7 @@ Si tarda más, revise el host: puede que Steam Guard esté pidiendo la verificac
     </message>
     <message>
         <location filename="../streaming/session.cpp" line="1502"/>
-        <source>One GPU per eye failed on the second graphics card on %1, so this session ended. Next time this game will use one graphics card.</source>
+        <source>Dual-GPU VR acceleration failed on the second graphics card on %1, so this session ended. Next time this game will use one graphics card.</source>
         <translation>Una GPU por ojo falló en la segunda tarjeta gráfica de %1, así que esta sesión terminó. La próxima vez este juego usará una sola tarjeta gráfica.</translation>
     </message>
     <message>

@@ -1205,7 +1205,7 @@ void Session::handleVrMessage(const uint8_t* tlv, int length)
                         why = tr("the game used a feature the second graphics card cannot mirror");
                         break;
                     }
-                    text = tr("One GPU per eye: turned off (%1)").arg(why);
+                    text = tr("Dual-GPU VR acceleration: turned off (%1)").arg(why);
 #ifdef HAVE_OPENXR
                     if (m_XrContext != nullptr) {
                         m_XrContext->dualIntroDegraded();  // §VR-DUAL-INTRO：過場還在播的話右眼闔上、不播同調
@@ -1514,7 +1514,7 @@ QString Session::vrServerErrorText(unsigned code) const
                   "Respond to it on the host, then try again.").arg(host);
     case VIPLE_VR_STATE_CODE_DUAL_GPU_FAILED:
         // §VR-DUALGPU B5：一卡一眼場次中第二張顯示卡出錯，host 收掉了這一場
-        return tr("One GPU per eye failed on the second graphics card on %1, so this session ended. "
+        return tr("Dual-GPU VR acceleration failed on the second graphics card on %1, so this session ended. "
                   "Next time this game will use one graphics card.").arg(host);
     default:
         return tr("%1 could not start VR (error %2).").arg(host).arg(code);

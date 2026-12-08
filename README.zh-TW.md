@@ -28,7 +28,7 @@
 | [安裝](docs/install.zh-TW.md) | 元件與檔名、Windows 與 Linux 主機、用戶端、Steam Frame 頭盔、防毒軟體誤判、手動安裝 |
 | [使用](docs/usage.zh-TW.md) | 配對、串流、結束串流、從外面連回家（Tailscale 或中繼伺服器） |
 | [Steam Frame 使用說明](docs/steam_frame_usage.zh-TW.md) | 各種項目點下去會怎樣、影片、Xbox 手把模式、VR 捷徑、方向盤、虛擬鍵盤、VR 設定 |
-| [一卡一眼](docs/dual_gpu.zh-TW.md) | 有兩張 NVIDIA 顯示卡的 Linux 主機：遊戲清單、設定、實測幀數 |
+| [雙顯卡 VR 加速](docs/dual_gpu.zh-TW.md) | 有兩張 NVIDIA 顯示卡的 Linux 主機，每隻眼睛各用一張卡：遊戲清單、設定、實測幀數 |
 | [比較](docs/comparison.zh-TW.md) | VipleStream 與 Steam 內建串流、原版 Sunshine＋Moonlight 的差異 |
 | [功能、架構與安全](docs/features.zh-TW.md) | 比上游多的全部功能、各部分怎麼接起來、安全上要知道的事 |
 | [版本紀錄](docs/version_history.zh-TW.md) | 每次發佈一列；完整說明在 [Releases](https://github.com/finaltwinsen/VipleStream/releases) 頁面 |

@@ -1771,7 +1771,7 @@ Se si blocca più a lungo, controlla l&apos;host: Steam Guard potrebbe richieder
     </message>
     <message>
         <location filename="../streaming/session.cpp" line="1204"/>
-        <source>One GPU per eye: turned off (%1)</source>
+        <source>Dual-GPU VR acceleration: turned off (%1)</source>
         <translation>Una GPU per occhio: disattivato (%1)</translation>
     </message>
     <message>
@@ -1831,7 +1831,7 @@ Se si blocca più a lungo, controlla l&apos;host: Steam Guard potrebbe richieder
     </message>
     <message>
         <location filename="../streaming/session.cpp" line="1502"/>
-        <source>One GPU per eye failed on the second graphics card on %1, so this session ended. Next time this game will use one graphics card.</source>
+        <source>Dual-GPU VR acceleration failed on the second graphics card on %1, so this session ended. Next time this game will use one graphics card.</source>
         <translation>Una GPU per occhio non è riuscita sulla seconda scheda grafica di %1, quindi questa sessione è terminata. La prossima volta questo gioco userà una sola scheda grafica.</translation>
     </message>
     <message>

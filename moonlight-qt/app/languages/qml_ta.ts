@@ -1771,7 +1771,7 @@ If it stalls longer, check the host — Steam Guard 2FA may be prompting.</sourc
     </message>
     <message>
         <location filename="../streaming/session.cpp" line="1204"/>
-        <source>One GPU per eye: turned off (%1)</source>
+        <source>Dual-GPU VR acceleration: turned off (%1)</source>
         <translation>ஒரு கண்ணுக்கு ஒரு GPU: அணைக்கப்பட்டது (%1)</translation>
     </message>
     <message>
@@ -1831,7 +1831,7 @@ If it stalls longer, check the host — Steam Guard 2FA may be prompting.</sourc
     </message>
     <message>
         <location filename="../streaming/session.cpp" line="1502"/>
-        <source>One GPU per eye failed on the second graphics card on %1, so this session ended. Next time this game will use one graphics card.</source>
+        <source>Dual-GPU VR acceleration failed on the second graphics card on %1, so this session ended. Next time this game will use one graphics card.</source>
         <translation>%1 இன் இரண்டாவது கிராஃபிக்ஸ் கார்டில் ஒரு கண்ணுக்கு ஒரு GPU தோல்வியடைந்ததால் இந்த அமர்வு முடிந்தது. அடுத்த முறை இந்த கேம் ஒரு கிராஃபிக்ஸ் கார்டைப் பயன்படுத்தும்.</translation>
     </message>
     <message>

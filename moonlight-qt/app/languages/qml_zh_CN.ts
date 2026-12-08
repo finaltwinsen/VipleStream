@@ -1771,8 +1771,8 @@ If it stalls longer, check the host — Steam Guard 2FA may be prompting.</sourc
     </message>
     <message>
         <location filename="../streaming/session.cpp" line="1204"/>
-        <source>One GPU per eye: turned off (%1)</source>
-        <translation>一卡一眼：已停用（%1）</translation>
+        <source>Dual-GPU VR acceleration: turned off (%1)</source>
+        <translation>双显卡 VR 加速：已停用（%1）</translation>
     </message>
     <message>
         <location filename="../streaming/session.cpp" line="1257"/>
@@ -1831,8 +1831,8 @@ If it stalls longer, check the host — Steam Guard 2FA may be prompting.</sourc
     </message>
     <message>
         <location filename="../streaming/session.cpp" line="1502"/>
-        <source>One GPU per eye failed on the second graphics card on %1, so this session ended. Next time this game will use one graphics card.</source>
-        <translation>%1 的一卡一眼在第二张显卡上出错，本次会话已结束；下次这款游戏会改用单卡。</translation>
+        <source>Dual-GPU VR acceleration failed on the second graphics card on %1, so this session ended. Next time this game will use one graphics card.</source>
+        <translation>%1 的双显卡 VR 加速在第二张显卡上出错，本次会话已结束；下次这款游戏会改用单卡。</translation>
     </message>
     <message>
         <location filename="../streaming/session.cpp" line="2926"/>

@@ -1766,7 +1766,7 @@ Daha uzun sürerse ana bilgisayarı kontrol edin — Steam Guard 2FA onay istiyo
     </message>
     <message>
         <location filename="../streaming/session.cpp" line="1204"/>
-        <source>One GPU per eye: turned off (%1)</source>
+        <source>Dual-GPU VR acceleration: turned off (%1)</source>
         <translation>Göz başına bir GPU: kapatıldı (%1)</translation>
     </message>
     <message>
@@ -1826,7 +1826,7 @@ Daha uzun sürerse ana bilgisayarı kontrol edin — Steam Guard 2FA onay istiyo
     </message>
     <message>
         <location filename="../streaming/session.cpp" line="1502"/>
-        <source>One GPU per eye failed on the second graphics card on %1, so this session ended. Next time this game will use one graphics card.</source>
+        <source>Dual-GPU VR acceleration failed on the second graphics card on %1, so this session ended. Next time this game will use one graphics card.</source>
         <translation>Göz başına bir GPU, %1 üzerindeki ikinci ekran kartında başarısız oldu, bu yüzden bu oturum sona erdi. Bu oyun bir dahaki sefere tek ekran kartı kullanacak.</translation>
     </message>
     <message>

@@ -2,7 +2,7 @@
 
 [English](usage.md) · **繁體中文**
 
-[VipleStream README](../README.zh-TW.md) 的一部分。配對、串流、Steam Frame、一卡一眼，以及從外面連回家。
+[VipleStream README](../README.zh-TW.md) 的一部分。配對、串流、Steam Frame、雙顯卡 VR 加速，以及從外面連回家。
 
 ## 第一次配對
 
@@ -30,7 +30,7 @@ VipleStream 會開在自己的 VR 介面裡（雷射指標：扳機＝點選、�
 
 更多：[`docs/setup_guide.md`](setup_guide.md)（設定與疑難排解）· [`docs/steam_frame_client.md`](steam_frame_client.md)（頭盔用戶端）· [`docs/steamvr_driver.md`](steamvr_driver.md)（主機端 VR） · [`docs/steam_frame_usage.md`](steam_frame_usage.zh-TW.md)（頭盔的使用說明）· [`docs/install.md`](install.zh-TW.md)（安裝細節）。
 
-## Linux 主機一卡一眼（異色瞳驅動 ODD-EYE DRIVE，2.1.1 起）
+## Linux 主機雙顯卡 VR 加速（異色瞳驅動 ODD-EYE DRIVE，2.1.1 起）
 
 Linux 主機有兩張同型號的 NVIDIA 顯示卡時，可以讓每隻眼睛各用一張卡算圖與編碼，清單上的 VR 遊戲會自動啟用。清單、主機設定與實測幀數在 [`docs/dual_gpu.md`](dual_gpu.zh-TW.md)。
 

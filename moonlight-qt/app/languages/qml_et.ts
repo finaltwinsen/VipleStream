@@ -1771,7 +1771,7 @@ Kui see venib kauem, kontrollige hosti — võimalik, et Steam Guardi 2FA ootab 
     </message>
     <message>
         <location filename="../streaming/session.cpp" line="1204"/>
-        <source>One GPU per eye: turned off (%1)</source>
+        <source>Dual-GPU VR acceleration: turned off (%1)</source>
         <translation>Üks GPU silma kohta: välja lülitatud (%1)</translation>
     </message>
     <message>
@@ -1831,7 +1831,7 @@ Kui see venib kauem, kontrollige hosti — võimalik, et Steam Guardi 2FA ootab 
     </message>
     <message>
         <location filename="../streaming/session.cpp" line="1502"/>
-        <source>One GPU per eye failed on the second graphics card on %1, so this session ended. Next time this game will use one graphics card.</source>
+        <source>Dual-GPU VR acceleration failed on the second graphics card on %1, so this session ended. Next time this game will use one graphics card.</source>
         <translation>Üks GPU silma kohta ebaõnnestus %1 teisel graafikakaardil, seega see seanss lõppes. Järgmisel korral kasutab see mäng ühte graafikakaarti.</translation>
     </message>
     <message>
