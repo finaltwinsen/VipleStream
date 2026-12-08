@@ -223,8 +223,6 @@ Host settings (`sunshine.conf`): `vr_dual_gpu = auto` (default) or `disabled`; `
 |---|---|---|
 | Eleven Table Tennis | 488310 | Played on the headset |
 | The Thrill of the Fight | 494150 | Emulated headset, both eyes compared pixel by pixel |
-| Moss | 846470 | Smoke test |
-| Moss: Book II | 2059670 | Smoke test |
 | PowerBeatsVR | 810500 | Smoke test |
 | Toy Trains | 2494440 | Smoke test |
 | Tiny Flock | 3133010 | Smoke test |
@@ -561,8 +559,6 @@ Linux 主機有兩張同型號的 NVIDIA 顯示卡時，可以讓每隻眼睛各
 |---|---|---|
 | Eleven Table Tennis | 488310 | 戴頭盔實際玩過 |
 | The Thrill of the Fight | 494150 | 模擬頭盔，兩眼畫面逐像素比對 |
-| Moss | 846470 | 冒煙測試 |
-| Moss: Book II | 2059670 | 冒煙測試 |
 | PowerBeatsVR | 810500 | 冒煙測試 |
 | Toy Trains | 2494440 | 冒煙測試 |
 | Tiny Flock | 3133010 | 冒煙測試 |

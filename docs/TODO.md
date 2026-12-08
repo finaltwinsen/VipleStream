@@ -27,6 +27,8 @@
   - xrizer 原始碼鏡像放 GitHub 固定 tag（發佈時由使用者決定上傳）；IPC 拆跨平台（Windows：DXVK＋OpenComposite＋自己的 runtime）。
   - 12-08 逐款冒煙測試（模擬頭盔，每眼 1440@90）之後白名單多了六款 `smoke` 級（Moss、Moss: Book II、PowerBeatsVR、Toy Trains、
     Tiny Flock、Sword Trip），用保守設定。要升級的話每款做逐像素核對（`VIPLE_MIRROR_MP_VERIFY`）再調顯示記憶體三項；真頭盔每款戴一次。
+  - **Moss、Moss: Book II 12-08 已從白名單拿掉**：每眼 2160@144 一卡一眼時，測試主機兩次在它們啟動後十幾秒整機斷線（核心紀錄
+    沒有錯誤訊息；其他幾款與單卡沒事）。要先查出原因、能穩定重複啟動才放回來。
   - 兩眼並排的遊戲（Unreal：Moss 兩款）目前幾乎所有 draw 兩張卡都畫（viewport 跨中線，多半是 instanced stereo），第二張卡只分擔
     右眼的擷取與編碼。要省到算圖得認出它的單眼版（像 Unity 那條的 shader 改寫）。先量：`dual-test.conf` 的
     `layer_extra = VIPLE_MIRROR_MVS=2` 看 `MVS-STAT` 的 draw 分類。
