@@ -24,7 +24,7 @@
 //     匯入參數照擷取端：source PresentLayer＝layer 的擷取環（usage TRANSFER_DST｜SAMPLED），否則是 runtime 的（多 COLOR_ATTACHMENT）。
 //
 // 用法：viple_vr_recv_win [--eye WxH] [--hz N] [--seconds N] [--out DIR] [--verify-every N] [--dump N] [--ignore-alpha] [--track-script hmd|ctl|ctlview]
-//                         [--layer-mode off|dual] [--layer-capture] [--expect-x2]
+//                         [--layer-mode off|dual] [--layer-capture] [--layer-profile FILE] [--expect-x2]
 // 結束碼：0＝有核對過的幀而且全部相符（--expect-x2：還要兩眼都核對過、pair 全部相符）。
 #ifndef NOMINMAX
   #define NOMINMAX
@@ -89,6 +89,8 @@ namespace {
     bool track_ctl = false;  // --track-script ctl：也寫兩手的姿態與按鍵
     bool track_view = false;  // --track-script ctlview：按鍵同 ctl，但兩手放在頭前方的視野裡（看遊戲畫面上的手把用）
     uint32_t layer_mode = 0;  // viple_vr_ipc::LayerMode（--layer-mode）
+    std::string layer_profile;  // --layer-profile <檔案>：KEY=VALUE 每行一個，像 server 一樣下發給 layer（不用環境變數）
+    bool has_layer_profile = false;
     bool layer_capture = false;  // --layer-capture
     bool expect_x2 = false;  // --expect-x2
   } O;
@@ -264,6 +266,8 @@ namespace {
       s.hz_milli = (uint32_t) std::lround(O.hz * 1000.0);
       s.layer_mode = O.layer_mode;
       s.flags = O.layer_capture ? ipc::kSessionLayerCapture : 0u;
+      const bool give_profile = O.has_layer_profile && hello.role == (uint32_t) ipc::Role::Layer;
+      if (give_profile) s.flags |= ipc::kSessionLayerProfile;
       s.region_bytes = ipc::kRegionBytes;
       ipc::copy_str(s.capture_name, sizeof(s.capture_name), ipc::capture_name(g_session_id).c_str());
       bool sent;
@@ -274,6 +278,12 @@ namespace {
         sent = ipc::send_msg(c, &s, sizeof(s), g_region, ipc::kRegionCount, access);
       } else {
         sent = ipc::send_msg(c, &s, sizeof(s), nullptr, 0);
+        if (sent && give_profile) {
+          // 跟 server 一樣：Session 之後緊接著一則 LayerProfile
+          ipc::LayerProfile lp;
+          sent = ipc::make_layer_profile(O.layer_profile, lp) && ipc::send_msg(c, &lp, sizeof(lp), nullptr, 0);
+          if (sent) logf("control: layer profile sent to pid %lu (%zu bytes)", (unsigned long) c.peer_pid, O.layer_profile.size());
+        }
       }
       if (!sent) {
         logf("control: send session to pid %lu failed: %s", (unsigned long) c.peer_pid, ipc::last_error_str().c_str());
@@ -947,6 +957,17 @@ namespace {
       else if (a == "--layer-mode" && v && (std::string(v) == "off" || std::string(v) == "dual"))
         O.layer_mode = (uint32_t) (std::string(argv[++i]) == "dual" ? ipc::LayerMode::Dual : ipc::LayerMode::Off);
       else if (a == "--layer-capture") O.layer_capture = true;
+      else if (a == "--layer-profile" && v) {
+        FILE *pf = fopen(argv[++i], "rb");
+        if (!pf) return false;
+        char buf[4096];
+        const size_t n = fread(buf, 1, sizeof(buf), pf);
+        fclose(pf);
+        O.layer_profile.assign(buf, n);
+        O.layer_profile.erase(std::remove(O.layer_profile.begin(), O.layer_profile.end(), '\r'), O.layer_profile.end());
+        O.has_layer_profile = O.layer_profile.size() <= ipc::kLayerProfileMax;
+        if (!O.has_layer_profile) return false;
+      }
       else if (a == "--expect-x2") O.expect_x2 = true;
       else return false;
     }
@@ -959,7 +980,7 @@ namespace {
 int main(int argc, char **argv) {
   if (!parse(argc, argv)) {
     fprintf(stderr, "usage: viple_vr_recv_win [--eye WxH] [--hz N] [--seconds N] [--out DIR] [--verify-every N] [--dump N] [--ignore-alpha] [--track-script hmd|ctl|ctlview]"
-                    " [--layer-mode off|dual] [--layer-capture] [--expect-x2]\n");
+                    " [--layer-mode off|dual] [--layer-capture] [--layer-profile FILE] [--expect-x2]\n");
     return 2;
   }
   g_session_id = ipc::current_session_id();
