@@ -47,6 +47,7 @@
 #include "steam_scanner.h"
 #include "utf_utils.h"
 #include "vdf_parser.h"
+#include "vr_win_user.h"
 
 using namespace std::literals;
 
@@ -1871,5 +1872,49 @@ namespace vr {
       }
       return false;
     }
+
+    // ── 對外薄包裝（vr_win_user.h；給異色瞳守護 vr_win_guard_ops.cpp 用）────────
+    namespace win_user {
+      std::optional<fs::path> local_appdata() {
+        return user_local_appdata();
+      }
+
+      std::wstring console_user_sid() {
+        auto u = console_user();
+        return u ? u->sid : std::wstring();
+      }
+
+      bool run_as_console_user(const std::function<void()> &fn) {
+        return as_user(fn, false);
+      }
+
+      bool local_drive_path(const std::wstring &p) {
+        return is_local_drive_path(p);
+      }
+
+      read_e read_console_user_file(const fs::path &p, size_t cap, std::string &out) {
+        switch (read_user_file(p, cap, false, out)) {
+          case rd_e::ok:
+            return read_e::ok;
+          case rd_e::missing:
+            return read_e::missing;
+          case rd_e::reparse:
+          case rd_e::path:
+            return read_e::unsafe;
+          case rd_e::too_big:
+            return read_e::too_big;
+          default:
+            return read_e::io;
+        }
+      }
+
+      fs::path server_install_dir() {
+        return install_dir();
+      }
+
+      std::optional<std::string> make_protected_dir(const fs::path &p) {
+        return ensure_protected_dir(p);
+      }
+    }  // namespace win_user
   }  // namespace platform
 }  // namespace vr

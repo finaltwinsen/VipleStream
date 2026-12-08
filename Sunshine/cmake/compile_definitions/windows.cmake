@@ -172,6 +172,11 @@ set(PLATFORM_TARGET_FILES
         "${CMAKE_SOURCE_DIR}/src/platform/windows/sc_hid_driver/VipleSCHid.h"
         "${CMAKE_SOURCE_DIR}/src/platform/windows/sc_hid_driver/VipleSCHid.cpp"
         "${CMAKE_SOURCE_DIR}/src/platform/windows/vr_platform_win.cpp"
+        # 異色瞳（Windows 一卡一眼）場次守護：HKLM OpenXR／Vulkan layer、使用者 openvrpaths、遊戲資料夾 DXVK（尚未接上 orchestrator）
+        "${CMAKE_SOURCE_DIR}/src/platform/windows/vr_win_user.h"
+        "${CMAKE_SOURCE_DIR}/src/platform/windows/vr_win_guard.h"
+        "${CMAKE_SOURCE_DIR}/src/platform/windows/vr_win_guard.cpp"
+        "${CMAKE_SOURCE_DIR}/src/platform/windows/vr_win_guard_ops.cpp"
         "${CMAKE_SOURCE_DIR}/src/platform/windows/vr_mic_win.cpp"
         "${CMAKE_SOURCE_DIR}/src/platform/windows/vr_scene_focus_win.cpp"  # §VR-FOCUS
         # §VR M1b V2：vr_bridge（pipe／shm／ring 貼圖／握手）、admin pipe（--vr-selftest 的 server 端）、

@@ -1,0 +1,49 @@
+/**
+ * @file src/platform/windows/vr_win_user.h
+ * @brief vr_platform_win.cpp 裡「主控台使用者」與安全讀檔 helper 的對外薄包裝（給 vr_win_guard_ops.cpp 用，Windows 專屬）。
+ *
+ * 實作就是 vr_platform_win.cpp 匿名 namespace 裡既有的函式（user_local_appdata、as_user、is_local_drive_path、
+ * read_user_file、install_dir、ensure_protected_dir），這裡只換個能從別的 TU 呼叫的名字，行為不變。
+ */
+#pragma once
+
+// standard includes
+#include <cstddef>
+#include <filesystem>
+#include <functional>
+#include <optional>
+#include <string>
+
+namespace vr::platform::win_user {
+
+  /// 主控台使用者的 %LOCALAPPDATA%（SHGetKnownFolderPath＋使用者 token；不建立資料夾）；沒有使用者回 nullopt
+  std::optional<std::filesystem::path> local_appdata();
+
+  /// 主控台使用者的 SID 字串；沒有使用者回空字串
+  std::wstring console_user_sid();
+
+  /// 在主控台使用者的模擬身分下執行 fn；沒有使用者或模擬失敗回 false（fn 沒有執行）
+  bool run_as_console_user(const std::function<void()> &fn);
+
+  /// 「磁碟代號:\」開頭、而且不是網路磁碟的本機路徑
+  bool local_drive_path(const std::wstring &p);
+
+  enum class read_e {
+    ok,
+    missing,
+    unsafe,  ///< reparse point 或最終路徑對不上
+    too_big,
+    io,
+  };
+
+  /// 使用者可寫檔案的安全讀取（FILE_FLAG_OPEN_REPARSE_POINT、拒絕 reparse、最終路徑比對、大小上限）；
+  /// 有主控台使用者時在模擬身分下讀
+  read_e read_console_user_file(const std::filesystem::path &p, size_t cap, std::string &out);
+
+  /// server 執行檔所在目錄
+  std::filesystem::path server_install_dir();
+
+  /// 建 protected 目錄（SY/BA 完全、BU 讀取＋執行）；已存在就驗 owner／非 reparse 後重設 DACL。nullopt＝成功，否則原因
+  std::optional<std::string> make_protected_dir(const std::filesystem::path &p);
+
+}  // namespace vr::platform::win_user
