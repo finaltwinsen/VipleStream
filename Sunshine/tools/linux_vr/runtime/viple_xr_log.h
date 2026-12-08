@@ -7,6 +7,7 @@
 //
 // 佇列有上限（筆數與位元組），滿了就丟掉並計數，寫入執行緒追上後補一行「丟了幾筆」。
 // fork 出來的子行程沒有寫入執行緒（也可能繼承到鎖著的 mutex），在那裡改成直接寫。
+// 實際寫到哪裡由平台層的 plat::log_write_all 決定（Linux：stderr；Windows：stderr＋log 檔，見 viple_xr_platform_win32.h）。
 #pragma once
 
 #include <chrono>
@@ -19,8 +20,7 @@
 #include <string>
 #include <thread>
 
-#include <errno.h>
-#include <unistd.h>
+#include "viple_xr_platform.h"
 
 namespace viple_xr {
 
@@ -30,7 +30,7 @@ namespace viple_xr {
     std::deque<std::string> q;
     size_t bytes = 0;
     bool started = false, busy = false;
-    pid_t owner = 0;
+    uint32_t owner = 0;
     uint64_t dropped = 0, reported = 0;
   };
 
@@ -42,15 +42,7 @@ namespace viple_xr {
   }
 
   inline void log_write_all(const char *p, size_t n) {
-    while (n) {
-      const ssize_t w = write(2, p, n);
-      if (w <= 0) {
-        if (w < 0 && errno == EINTR) continue;
-        return;
-      }
-      p += w;
-      n -= (size_t) w;
-    }
+    plat::log_write_all(p, n);
   }
 
   inline void log_writer() {
@@ -83,7 +75,7 @@ namespace viple_xr {
     std::string line(s);
     line.push_back('\n');
     LogQueue &L = log_queue();
-    const pid_t me = getpid();
+    const uint32_t me = plat::process_id();
     if (L.owner != 0 && L.owner != me) {  // fork 出來的子行程：沒有寫入執行緒，鎖的狀態也不可信
       log_write_all(line.data(), line.size());
       return;
@@ -106,7 +98,7 @@ namespace viple_xr {
   // 等佇列寫完（收尾時用），最多等 timeout_ms。
   inline void log_flush(int timeout_ms) {
     LogQueue &L = log_queue();
-    if (L.owner != getpid()) return;
+    if (L.owner != plat::process_id()) return;
     std::unique_lock lk(L.mu);
     L.idle.wait_for(lk, std::chrono::milliseconds(timeout_ms), [&] { return L.q.empty() && !L.busy; });
   }

@@ -1,0 +1,19 @@
+// §VR-XR-PORT（2026-12-08）viple_vr_recv_win 的讀回：把匯入的擷取環影像（只有 SAMPLED／TRANSFER_DST／COLOR_ATTACHMENT，
+// 跟 runtime 建的參數一樣，所以不能 vkCmdCopyImageToBuffer）逐像素抄進 storage buffer。
+// 輸出一律是 R,G,B,A 位元組順序（BGRA 的影像經 view 取樣後也是邏輯上的 RGBA）。8 位元 UNORM 經 float 再 pack 回來是無損的。
+#version 450
+layout(local_size_x = 16, local_size_y = 16) in;
+layout(binding = 0) uniform sampler2D src;
+layout(std430, binding = 1) writeonly buffer Out {
+  uint px[];
+};
+layout(push_constant) uniform PC {
+  uint w;
+  uint h;
+} pc;
+
+void main() {
+  const uvec2 p = gl_GlobalInvocationID.xy;
+  if (p.x >= pc.w || p.y >= pc.h) return;
+  px[p.y * pc.w + p.x] = packUnorm4x8(texelFetch(src, ivec2(p), 0));
+}

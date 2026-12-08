@@ -9,7 +9,13 @@
 //   每幀：runtime 把左右眼複製進某個空的 slot，等 GPU 複製完成（fence）後送 FrameMsg
 //   接收端讀完那個 slot（轉成 NV12 之後）回 AckMsg，runtime 才會再寫那個 slot
 //   三個 slot 都還沒被讀完時 runtime 丟掉這一幀（不卡遊戲）
+//
+// §VR-XR-PORT（2026-12-08）：這份只有線上格式，只用 C++ 標準標頭，Linux 與 Windows 共用、版面完全相同（下方 static_assert）。
+// 上面講的 socket／SCM_RIGHTS／OPAQUE_FD 是 Linux 的傳輸；Windows 是 named pipe（名稱 viplestream-vr-<工作階段>-cap）
+// ＋OPAQUE_WIN32 的 NT handle（HandleFrame 的 Pull 模式，server 自己 DuplicateHandle；runtime 在擷取環存在期間一直開著）。
+// 兩個傳輸都在 viple_xr_capture_link.h。記憶體 handle 一律在訊息外帶，訊息本體裡沒有 handle 值。
 #pragma once
+#include <cstddef>
 #include <cstdint>
 
 namespace viple_xr {
@@ -46,5 +52,9 @@ namespace viple_xr {
     uint32_t epoch;
     uint32_t slot;
   };
+
+  // 跟 server 端（src/platform/linux/vr_linux_capture.h）的檢查一致：兩個平台、兩個編譯器都必須是這個版面
+  static_assert(sizeof(InitMsg) == 72 && offsetof(InitMsg, alloc_size) == 32 && offsetof(InitMsg, device_uuid) == 56, "InitMsg 版面不可變");
+  static_assert(sizeof(FrameMsg) == 40 && sizeof(AckMsg) == 8, "FrameMsg／AckMsg 版面不可變");
 
 }  // namespace viple_xr

@@ -25,9 +25,36 @@
 //   蓋章的 tick 改用 eye_state 的 frame_tick，layer 送出的幀也帶同一個值）
 //   stall_log（1＝停頓診斷：遊戲交完一幀後超過 20／60／200／500／900 ms 沒有交下一幀時，印出交幀的那條執行緒停在哪個
 //   系統呼叫、哪個模組，以及行程裡還在跑的執行緒；「hitch」行（兩次 xrEndFrame 相隔超過 1.6 個週期）不必開這個就有）
+//
+// §VR-XR-PORT（2026-12-08，異色瞳 Windows 化 W2）同一份原始碼也建 Windows 的 viple_openxr.dll（build_win.sh）：
+//   - 平台相依的部分（時鐘、睡眠、路徑式退路的目錄與共享檔、log 輸出、停頓診斷、匯出修飾）在 viple_xr_platform*.h；
+//     控制通道在 viple_xr_ipc_client.h、擷取通道在 viple_xr_capture_link.h，Windows 走 named pipe。Linux 的行為不變。
+//   - Windows 多一個 XR_KHR_D3D11_enable：只接 DXVK 的 D3D11 裝置（EVAL：Windows 的異色瞳只走 DXVK＋OpenComposite）。
+//     從裝置 QueryInterface DXVK 的 IDXGIVkInteropDevice 拿 VkDevice／VkQueue；swapchain 影像是在遊戲的裝置上建的
+//     ID3D11Texture2D，經 IDXGIVkInteropSurface 拿到 VkImage 交給擷取與 eye_state。runtime 自己送指令（擷取、
+//     vkDeviceWaitIdle）時先 FlushRenderingCommands 再 LockSubmissionQueue；影像的 layout 每幀查一次。
+//     不是 DXVK（原生 D3D11）→ xrCreateSession 回 XR_ERROR_GRAPHICS_DEVICE_INVALID。
+//   - 時間換算：Linux 是 XR_KHR_convert_timespec_time，Windows 是 XR_KHR_win32_convert_performance_counter_time
+//     （XrTime＝QueryPerformanceCounter 換成 ns，跟 server 寫進 tracking 的時鐘相同）。
+//   - 路徑式退路的目錄：Windows 是 %LOCALAPPDATA%\VipleStream\viple-vr（runtime.conf、eye_state、tracking…）。
 
+#if defined(_WIN32)
+  #ifndef NOMINMAX
+    #define NOMINMAX
+  #endif
+  #ifndef WIN32_LEAN_AND_MEAN
+    #define WIN32_LEAN_AND_MEAN
+  #endif
+  #define VK_USE_PLATFORM_WIN32_KHR
+  #define XR_USE_PLATFORM_WIN32
+  #define XR_USE_GRAPHICS_API_D3D11
+  #include <windows.h>
+  #include <d3d11.h>
+  #include <dxgi1_2.h>
+#else
+  #define XR_USE_TIMESPEC
+#endif
 #define XR_USE_GRAPHICS_API_VULKAN
-#define XR_USE_TIMESPEC
 #include <vulkan/vulkan.h>
 #include <openxr/openxr.h>
 #include <openxr/openxr_platform.h>
@@ -44,25 +71,22 @@
 #include <deque>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
-#include <time.h>
-#include <unistd.h>
-#include <fcntl.h>
-#include <sys/mman.h>
-#include <sys/stat.h>
-#include <sys/syscall.h>
-#include <sys/vfs.h>
-
+#include "viple_xr_platform.h"
 #include "viple_eye_state.h"
 #include "viple_xr_log.h"
 #include "viple_xr_capture.h"
 #include "viple_xr_ipc_client.h"
 #include "viple_xr_track.h"
-
-#include <link.h>
+#if defined(_WIN32)
+  #include "viple_xr_dxvk_interop.h"
+#endif
 
 namespace {
+
+  namespace plat = viple_xr::plat;
 
   // ---------------------------------------------------------------- 基礎
 
@@ -79,134 +103,25 @@ namespace {
   }
 
   int64_t mono_ns() {
-    timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (int64_t) ts.tv_sec * 1000000000ll + ts.tv_nsec;
+    return plat::mono_ns();
   }
 
   // ---------------------------------------------------------------- 停頓診斷（stall_log = 1）
   // 遊戲交完一幀（xrEndFrame 返回）之後遲遲沒有交下一幀時，另一條執行緒去看「上次交幀的那條執行緒」現在停在哪：
   // 核心看到的狀態（R 在跑／S 睡著／D 等 I/O）、卡在哪個系統呼叫與它的檔案描述元、程式位置落在哪個模組，
   // 以及行程裡這時還有哪些執行緒在跑。只讀自己行程的 /proc，不送訊號、不碰遊戲的執行緒。
+  // （讀 /proc 的 wd_thread／wd_running 在 viple_xr_platform_posix.h；Windows 版只報執行緒名稱與 CPU 時間）
   std::atomic<int64_t> g_wd_last_end {0};
   std::atomic<uint64_t> g_wd_frame {0};
   std::atomic<int> g_wd_tid {0}, g_wd_wait_tid {0};
   std::atomic<bool> g_wd_active {false}, g_wd_started {false};
-
-  std::string wd_read(const char *path) {
-    char buf[512];
-    std::string out;
-    int fd = open(path, O_RDONLY | O_CLOEXEC);
-    if (fd < 0) return out;
-    ssize_t n = read(fd, buf, sizeof(buf) - 1);
-    close(fd);
-    if (n > 0) out.assign(buf, (size_t) n);
-    while (!out.empty() && (out.back() == '\n' || out.back() == ' ')) out.pop_back();
-    return out;
-  }
-
-  // 程式位置 → "檔名+位移"（從 /proc/self/maps 找）
-  std::string wd_where(unsigned long long pc) {
-    FILE *f = fopen("/proc/self/maps", "r");
-    if (!f) return "?";
-    char line[512];
-    std::string out = "?";
-    while (fgets(line, sizeof(line), f)) {
-      unsigned long long a = 0, b = 0, off = 0;
-      char perm[8] = {}, path[384] = {};
-      if (sscanf(line, "%llx-%llx %7s %llx %*s %*s %383[^\n]", &a, &b, perm, &off, path) < 4) continue;
-      if (pc < a || pc >= b) continue;
-      const char *base = strrchr(path, '/');
-      char tmp[448];
-      snprintf(tmp, sizeof(tmp), "%s+0x%llx", path[0] ? (base ? base + 1 : path) : "[anon]", pc - a + off);
-      out = tmp;
-      break;
-    }
-    fclose(f);
-    return out;
-  }
-
-  std::string wd_thread(int tid) {
-    char path[96];
-    snprintf(path, sizeof(path), "/proc/self/task/%d/comm", tid);
-    const std::string comm = wd_read(path);
-    snprintf(path, sizeof(path), "/proc/self/task/%d/stat", tid);
-    const std::string st = wd_read(path);
-    char state = '?';
-    unsigned long long ut = 0, stt = 0;
-    const auto rp = st.rfind(')');
-    if (rp != std::string::npos) sscanf(st.c_str() + rp + 1, " %c %*d %*d %*d %*d %*d %*u %*u %*u %*u %*u %llu %llu", &state, &ut, &stt);
-    snprintf(path, sizeof(path), "/proc/self/task/%d/syscall", tid);
-    const std::string sc = wd_read(path);
-    std::string detail;
-    long long nr = -2;
-    unsigned long long a[6] {}, sp = 0, pc = 0;
-    if (sc.compare(0, 7, "running") == 0) {
-      detail = "running";
-    } else if (sscanf(sc.c_str(), "%lld %llx %llx %llx %llx %llx %llx %llx %llx", &nr, &a[0], &a[1], &a[2], &a[3], &a[4], &a[5], &sp, &pc) >= 3) {
-      char tmp[640];
-      if (nr == -1) {
-        sscanf(sc.c_str(), "%lld %llx %llx", &nr, &sp, &pc);
-        snprintf(tmp, sizeof(tmp), "not-in-syscall pc=%s", wd_where(pc).c_str());
-      } else {
-        std::string fdinfo;
-        // 第一個參數是檔案描述元的系統呼叫：read write recvfrom sendto recvmsg sendmsg ioctl pread64 fsync fdatasync
-        if (nr == 0 || nr == 1 || nr == 45 || nr == 44 || nr == 47 || nr == 46 || nr == 16 || nr == 17 || nr == 74 || nr == 75) {
-          char lp[64], tgt[256] = {};
-          snprintf(lp, sizeof(lp), "/proc/self/fd/%llu", a[0]);
-          const ssize_t n = readlink(lp, tgt, sizeof(tgt) - 1);
-          if (n > 0) fdinfo = std::string(" fd=") + std::to_string(a[0]) + "->" + std::string(tgt, (size_t) n);
-        }
-        snprintf(tmp, sizeof(tmp), "syscall=%lld(0x%llx,0x%llx,0x%llx)%s pc=%s", nr, a[0], a[1], a[2], fdinfo.c_str(), wd_where(pc).c_str());
-      }
-      detail = tmp;
-    } else {
-      detail = sc;
-    }
-    char out[900];
-    snprintf(out, sizeof(out), "tid=%d(%s) state=%c cpu=%llu+%llu %s", tid, comm.c_str(), state, ut, stt, detail.c_str());
-    return out;
-  }
-
-  // 行程裡正在跑（R）的執行緒名稱
-  std::string wd_running() {
-    std::string out;
-    int fd = open("/proc/self/task", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-    if (fd < 0) return out;
-    char buf[8192];
-    for (;;) {
-      const long n = syscall(SYS_getdents64, fd, buf, sizeof(buf));
-      if (n <= 0) break;
-      for (long off = 0; off < n;) {
-        struct D {
-          uint64_t ino;
-          int64_t offp;
-          unsigned short reclen;
-          unsigned char type;
-          char name[1];
-        };
-        const D *d = (const D *) (buf + off);
-        off += d->reclen;
-        if (d->name[0] < '0' || d->name[0] > '9') continue;
-        char path[96];
-        snprintf(path, sizeof(path), "/proc/self/task/%s/stat", d->name);
-        const std::string st = wd_read(path);
-        const auto lp = st.find('('), rp = st.rfind(')');
-        if (lp == std::string::npos || rp == std::string::npos || rp + 2 >= st.size()) continue;
-        if (st[rp + 2] != 'R') continue;
-        if (out.size() < 300) out += st.substr(lp + 1, rp - lp - 1) + ",";
-      }
-    }
-    close(fd);
-    return out;
-  }
 
   void wd_loop() {
     uint64_t seen_frame = 0;
     int stage = 0;
     static const int64_t kStage[] = {20000000ll, 60000000ll, 200000000ll, 500000000ll, 900000000ll};
     for (;;) {
-      usleep(3000);
+      plat::sleep_ms(3);
       if (!g_wd_active.load(std::memory_order_relaxed)) continue;
       const uint64_t fr = g_wd_frame.load(std::memory_order_relaxed);
       const int64_t last = g_wd_last_end.load(std::memory_order_relaxed);
@@ -215,22 +130,19 @@ namespace {
         seen_frame = fr;
         stage = 0;
       }
-      timespec ts;
-      clock_gettime(CLOCK_MONOTONIC, &ts);
-      const int64_t gap = (int64_t) ts.tv_sec * 1000000000ll + ts.tv_nsec - last;
+      const int64_t gap = mono_ns() - last;
       if (stage >= 5 || gap < kStage[stage]) continue;
       stage++;
       const int tid = g_wd_tid.load(), wtid = g_wd_wait_tid.load();
-      logf("stall frame=%llu +%.0fms end:%s", (unsigned long long) fr, (double) gap / 1e6, wd_thread(tid).c_str());
-      if (wtid && wtid != tid) logf("stall frame=%llu +%.0fms wait:%s", (unsigned long long) fr, (double) gap / 1e6, wd_thread(wtid).c_str());
-      if (stage >= 2) logf("stall frame=%llu +%.0fms main:%s", (unsigned long long) fr, (double) gap / 1e6, wd_thread((int) getpid()).c_str());
-      logf("stall frame=%llu running=[%s]", (unsigned long long) fr, wd_running().c_str());
+      logf("stall frame=%llu +%.0fms end:%s", (unsigned long long) fr, (double) gap / 1e6, plat::wd_thread(tid).c_str());
+      if (wtid && wtid != tid) logf("stall frame=%llu +%.0fms wait:%s", (unsigned long long) fr, (double) gap / 1e6, plat::wd_thread(wtid).c_str());
+      if (stage >= 2 && plat::main_tid()) logf("stall frame=%llu +%.0fms main:%s", (unsigned long long) fr, (double) gap / 1e6, plat::wd_thread(plat::main_tid()).c_str());
+      logf("stall frame=%llu running=[%s]", (unsigned long long) fr, plat::wd_running().c_str());
     }
   }
 
   void sleep_until_ns(int64_t t) {
-    timespec ts {(time_t) (t / 1000000000ll), (long) (t % 1000000000ll)};
-    while (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &ts, nullptr) == EINTR) {}
+    plat::sleep_until_ns(t);
   }
 
   struct Config {
@@ -253,8 +165,7 @@ namespace {
 
   Config load_config() {
     Config c;
-    const char *xdg = getenv("XDG_RUNTIME_DIR");
-    std::string path = std::string(xdg ? xdg : "/tmp") + "/viple-vr/runtime.conf";
+    std::string path = plat::runtime_path("runtime.conf");
     FILE *f = fopen(path.c_str(), "r");
     if (!f) {
       return c;
@@ -305,16 +216,22 @@ namespace {
   std::atomic<uint32_t> g_layer_state {0};
 
 
+#if !defined(_WIN32)
   std::string xdg_viple_dir() {
-    const char *xdg = getenv("XDG_RUNTIME_DIR");
-    return std::string(xdg ? xdg : "/tmp") + "/viple-vr";
+    return plat::runtime_dir();
   }
+#endif
 
   // 只認得路徑式 capture.sock 的雙卡 layer（容器裡連不到 server）：一卡一眼的場次在那個路徑開轉接。冪等。
+  // Windows 沒有容器、也沒有路徑式擷取 socket，不需要轉接。
   void maybe_start_relay(const Config &c) {
+#if defined(_WIN32)
+    (void) c;
+#else
     if (c.ipc && c.layer_mode == (uint32_t) viple_vr_ipc::LayerMode::Dual && !c.capture_name.empty()) {
       viple_xr::capture_relay().start(xdg_viple_dir() + "/capture.sock", c.capture_name);
     }
+#endif
   }
 
   // 給 layer 讀的查詢點（viple_vr_layer_info()）。寫入端持有 g_layer_info_m；layer 讀到的是某一刻的值
@@ -337,7 +254,11 @@ namespace {
     li.steam_appid = viple_xr::ipc_env_appid();
     li.eye_state = eye_state;
     viple_vr_ipc::copy_str(li.capture_name, sizeof(li.capture_name), c.capture_name.c_str());
+#if defined(_WIN32)
+    viple_vr_ipc::copy_str(li.capture_path, sizeof(li.capture_path), "");  // Windows 沒有路徑式擷取 socket（擷取只走 pipe）
+#else
     viple_vr_ipc::copy_str(li.capture_path, sizeof(li.capture_path), (xdg_viple_dir() + "/capture.sock").c_str());
+#endif
   }
 
   // ---------------------------------------------------------------- 姿態運算
@@ -459,6 +380,13 @@ namespace {
     XrSwapchainCreateInfo ci;
     VkImage images[kSwapchainImages] {};
     VkDeviceMemory mems[kSwapchainImages] {};
+    VkFormat vk_format = VK_FORMAT_UNDEFINED;  // 影像的 Vulkan 格式（Vulkan binding＝ci.format；D3D11 binding 由 DXGI 格式換算）
+    bool depth = false;
+#if defined(_WIN32)
+    // D3D11 binding：影像是遊戲裝置上的貼圖（我們持有一個參照）；images[] 是 DXVK 底下的 VkImage（不歸我們管）
+    ID3D11Texture2D *d3d_tex[kSwapchainImages] {};
+    IDXGIVkInteropSurface *d3d_surf[kSwapchainImages] {};
+#endif
     uint32_t next = 0;
     std::deque<uint32_t> acquired;
     int last_released = -1;
@@ -472,23 +400,13 @@ namespace {
   VipleEyeState *g_eye = nullptr;
 
   void eye_open() {
-    const char *xdg = getenv("XDG_RUNTIME_DIR");
-    std::string dir = std::string(xdg ? xdg : "/tmp") + "/viple-vr";
-    mkdir(dir.c_str(), 0700);
-    std::string path = dir + "/eye_state";
-    int fd = open(path.c_str(), O_RDWR | O_CREAT, 0600);
-    if (fd < 0) return;
-    if (ftruncate(fd, sizeof(VipleEyeState)) != 0) {
-      close(fd);
-      return;
-    }
-    void *p = mmap(nullptr, sizeof(VipleEyeState), PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
-    close(fd);
-    if (p == MAP_FAILED) return;
+    plat::ensure_dir(plat::runtime_dir());
+    void *p = plat::map_shared_file(plat::runtime_path("eye_state"), sizeof(VipleEyeState), true);
+    if (!p) return;
     g_eye = (VipleEyeState *) p;
     g_eye->magic = kVipleEyeMagic;
     g_eye->flags = 0;
-    g_eye->pid = (uint32_t) getpid();
+    g_eye->pid = plat::process_id();
     g_eye->sc_count = 0;
     g_eye->proj_count = 0;
     __atomic_store_n(&g_eye->active_eye, -1, __ATOMIC_RELEASE);
@@ -645,7 +563,54 @@ namespace {
     uint64_t haptics = 0;
     std::vector<Swapchain *> swapchains;
     viple_xr::Capture capture;
+#if defined(_WIN32)
+    // D3D11 binding（XR_KHR_D3D11_enable，只接 DXVK）：遊戲的裝置與 DXVK 的 interop（各持有一個參照）
+    bool d3d11 = false;
+    ID3D11Device *d3d_dev = nullptr;
+    IDXGIVkInteropDevice *d3d_iop = nullptr;
+#endif
   };
+
+#if defined(_WIN32)
+  // DXVK 的送出佇列鎖：runtime 自己送指令前，先把 D3D11 累積的指令送出（擷取要看到遊戲剛複製進 swapchain 的內容），再上鎖
+  void d3d_queue_lock(void *ctx) {
+    auto *iop = (IDXGIVkInteropDevice *) ctx;
+    iop->FlushRenderingCommands();
+    iop->LockSubmissionQueue();
+  }
+  void d3d_queue_unlock(void *ctx) {
+    ((IDXGIVkInteropDevice *) ctx)->ReleaseSubmissionQueue();
+  }
+#endif
+
+  // 遊戲的 VkDevice 上等 GPU 閒置。D3D11 binding 的 queue 是 DXVK 在用的，要拿它的鎖（vkDeviceWaitIdle 需要外部同步所有 queue）
+  void session_wait_idle(Session *s) {
+#if defined(_WIN32)
+    if (s->d3d11) {
+      d3d_queue_lock(s->d3d_iop);
+      vkDeviceWaitIdle(s->dev);
+      d3d_queue_unlock(s->d3d_iop);
+      return;
+    }
+#endif
+    vkDeviceWaitIdle(s->dev);
+  }
+
+  // swapchain 影像現在（平常）所在的 layout。Vulkan binding 的遊戲交回來時是 COLOR_ATTACHMENT_OPTIMAL（原本的假設）；
+  // D3D11 binding 每次問 DXVK（NVIDIA 回 GENERAL、Intel 回 SHADER_READ_ONLY_OPTIMAL，不能寫死）
+  VkImageLayout swapchain_layout(const Swapchain *sc, uint32_t idx) {
+#if defined(_WIN32)
+    if (sc->d3d_surf[idx]) {
+      VkImage img = VK_NULL_HANDLE;
+      VkImageLayout lay = VK_IMAGE_LAYOUT_GENERAL;
+      if (SUCCEEDED(sc->d3d_surf[idx]->GetVulkanImageInfo(&img, &lay, nullptr))) return lay;
+      return VK_IMAGE_LAYOUT_GENERAL;
+    }
+#endif
+    (void) sc;
+    (void) idx;
+    return VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+  }
 
   Instance *g_instance = nullptr;  // 同一個行程一次只有一個
 
@@ -668,10 +633,8 @@ namespace {
   // ── 共享檔（版面在 viple_xr_track.h；目錄＝$XDG_RUNTIME_DIR/viple-vr，跟 capture.sock 同一個）──
 
   std::string shm_path(const char *name) {
-    const char *xdg = getenv("XDG_RUNTIME_DIR");
-    const std::string dir = std::string(xdg ? xdg : "/tmp") + "/viple-vr";
-    mkdir(dir.c_str(), 0700);
-    return dir + "/" + name;
+    plat::ensure_dir(plat::runtime_dir());
+    return plat::runtime_path(name);
   }
 
   // create=false：server 還沒建檔時回 nullptr，約每秒重試一次（程式可以比 server 的場次早啟動）
@@ -689,20 +652,8 @@ namespace {
     const int64_t now = mono_ns();
     if (now < retry_ns) return nullptr;
     retry_ns = now + 1000000000ll;
-    int fd = ::open(shm_path(name).c_str(), create ? (O_RDWR | O_CREAT) : O_RDONLY, 0600);
-    if (fd < 0) return nullptr;
-    if (create && ftruncate(fd, viple_xr::kTrackMapBytes) != 0) {
-      ::close(fd);
-      return nullptr;
-    }
-    struct stat st {};
-    if (fstat(fd, &st) != 0 || (size_t) st.st_size < viple_xr::kTrackMapBytes) {
-      ::close(fd);
-      return nullptr;
-    }
-    void *p = ::mmap(nullptr, viple_xr::kTrackMapBytes, create ? (PROT_READ | PROT_WRITE) : PROT_READ, MAP_SHARED, fd, 0);
-    ::close(fd);
-    if (p == MAP_FAILED) return nullptr;
+    void *p = plat::map_shared_file(shm_path(name), viple_xr::kTrackMapBytes, create);
+    if (!p) return nullptr;
     slot = p;
     logf("共享檔 %s 已對映", shm_path(name).c_str());
     return slot;
@@ -926,8 +877,13 @@ namespace {
 
   // ---------------------------------------------------------------- instance
 
+#if defined(_WIN32)
+  const char *const kExtensions[] = {"XR_KHR_vulkan_enable", "XR_KHR_D3D11_enable", "XR_KHR_win32_convert_performance_counter_time"};
+  const uint32_t kExtensionVersions[] = {8, XR_KHR_D3D11_enable_SPEC_VERSION, XR_KHR_win32_convert_performance_counter_time_SPEC_VERSION};
+#else
   const char *const kExtensions[] = {"XR_KHR_vulkan_enable", "XR_KHR_convert_timespec_time"};
   const uint32_t kExtensionVersions[] = {8, 1};
+#endif
 
   XRAPI_ATTR XrResult XRAPI_CALL rt_xrEnumerateInstanceExtensionProperties(const char *layer, uint32_t cap, uint32_t *count, XrExtensionProperties *props) {
     if (layer) return XR_ERROR_API_LAYER_NOT_PRESENT;
@@ -974,17 +930,13 @@ namespace {
     *out = (XrInstance) inst;
     logf("xrCreateInstance app='%s' api=%u.%u ext=%u  eye=%ux%u hz=%.1f fov=%.0f ipd=%.1fmm gpu=%u pid=%d params=%s",
       ci->applicationInfo.applicationName, (unsigned) XR_VERSION_MAJOR(ci->applicationInfo.apiVersion), (unsigned) XR_VERSION_MINOR(ci->applicationInfo.apiVersion),
-      ci->enabledExtensionCount, inst->cfg.width, inst->cfg.height, inst->cfg.hz, inst->cfg.fov_deg, inst->cfg.ipd_mm, inst->cfg.gpu_index, (int) getpid(),
+      ci->enabledExtensionCount, inst->cfg.width, inst->cfg.height, inst->cfg.hz, inst->cfg.fov_deg, inst->cfg.ipd_mm, inst->cfg.gpu_index, (int) plat::process_id(),
       inst->cfg.ipc ? "server(ipc)" : "runtime.conf/default");
     // viple-vr 目錄裡的 tracking／stamp／eye_state 是每幀都在寫的共享記憶體檔。目錄不在記憶體檔案系統上時
-    // （例如測試時把 XDG_RUNTIME_DIR 指到硬碟），寫這些頁有機會被磁碟回寫擋住，遊戲就跟著停。
+    // （例如測試時把 XDG_RUNTIME_DIR 指到硬碟），寫這些頁有機會被磁碟回寫擋住，遊戲就跟著停。（檢查在平台層）
     {
-      const char *xdg = getenv("XDG_RUNTIME_DIR");
-      const std::string dir = std::string(xdg ? xdg : "/tmp") + "/viple-vr";
-      struct statfs sf {};
-      if (statfs(dir.c_str(), &sf) == 0 && sf.f_type != 0x01021994 /* tmpfs */ && sf.f_type != 0x858458f6 /* ramfs */) {
-        logf("WARNING: %s is on a disk-backed filesystem (type 0x%lx); per-frame shared pages can stall on writeback. Point XDG_RUNTIME_DIR at tmpfs.", dir.c_str(), (unsigned long) sf.f_type);
-      }
+      const std::string warn = plat::fs_writeback_warning(plat::runtime_dir());
+      if (!warn.empty()) logf("%s", warn.c_str());
     }
     return XR_SUCCESS;
   }
@@ -1065,7 +1017,11 @@ namespace {
     CHECK_INSTANCE(instance);
     p->systemId = 1;
     p->vendorId = 0x5650;
+#if defined(_WIN32)
+    snprintf(p->systemName, sizeof(p->systemName), "VipleStream VR (Windows)");
+#else
     snprintf(p->systemName, sizeof(p->systemName), "VipleStream VR (Linux)");
+#endif
     p->graphicsProperties.maxSwapchainImageWidth = 8192;
     p->graphicsProperties.maxSwapchainImageHeight = 8192;
     p->graphicsProperties.maxLayerCount = 16;
@@ -1144,7 +1100,12 @@ namespace {
 
   XRAPI_ATTR XrResult XRAPI_CALL rt_xrGetVulkanDeviceExtensionsKHR(XrInstance instance, XrSystemId, uint32_t cap, uint32_t *count, char *buf) {
     CHECK_INSTANCE(instance);
+#if defined(_WIN32)
+    // 擷取環以 OPAQUE_WIN32 匯出（viple_xr_capture_link.h）
+    return two_call_str(cap, count, buf, "VK_KHR_get_memory_requirements2 VK_KHR_dedicated_allocation VK_KHR_external_memory VK_KHR_external_memory_win32 VK_KHR_external_semaphore VK_KHR_external_semaphore_win32 VK_KHR_timeline_semaphore");
+#else
     return two_call_str(cap, count, buf, "VK_KHR_get_memory_requirements2 VK_KHR_dedicated_allocation VK_KHR_external_memory VK_KHR_external_memory_fd VK_KHR_external_semaphore VK_KHR_external_semaphore_fd VK_KHR_timeline_semaphore");
+#endif
   }
 
   XRAPI_ATTR XrResult XRAPI_CALL rt_xrGetVulkanGraphicsDeviceKHR(XrInstance instance, XrSystemId, VkInstance vk, VkPhysicalDevice *out) {
@@ -1169,6 +1130,7 @@ namespace {
     return XR_SUCCESS;
   }
 
+#if !defined(_WIN32)
   XRAPI_ATTR XrResult XRAPI_CALL rt_xrConvertTimespecTimeToTimeKHR(XrInstance, const timespec *ts, XrTime *t) {
     *t = (XrTime) ts->tv_sec * 1000000000ll + ts->tv_nsec;
     return XR_SUCCESS;
@@ -1179,6 +1141,109 @@ namespace {
     ts->tv_nsec = (long) (t % 1000000000ll);
     return XR_SUCCESS;
   }
+#else
+  // ---------------------------------------------------------------- Windows：時間換算（XR_KHR_win32_convert_performance_counter_time）
+  // XrTime 就是 QueryPerformanceCounter 換成的 ns（plat::mono_ns），兩邊只差單位
+
+  XRAPI_ATTR XrResult XRAPI_CALL rt_xrConvertWin32PerformanceCounterToTimeKHR(XrInstance instance, const LARGE_INTEGER *pc, XrTime *t) {
+    CHECK_INSTANCE(instance);
+    if (!pc || !t) return XR_ERROR_VALIDATION_FAILURE;
+    if (pc->QuadPart <= 0) return XR_ERROR_TIME_INVALID;
+    *t = (XrTime) plat::qpc_to_ns((int64_t) pc->QuadPart);
+    return XR_SUCCESS;
+  }
+
+  XRAPI_ATTR XrResult XRAPI_CALL rt_xrConvertTimeToWin32PerformanceCounterKHR(XrInstance instance, XrTime t, LARGE_INTEGER *pc) {
+    CHECK_INSTANCE(instance);
+    if (!pc) return XR_ERROR_VALIDATION_FAILURE;
+    if (t <= 0) return XR_ERROR_TIME_INVALID;
+    pc->QuadPart = (LONGLONG) plat::ns_to_qpc((int64_t) t);
+    return XR_SUCCESS;
+  }
+
+  // ---------------------------------------------------------------- Windows：D3D11 綁定（XR_KHR_D3D11_enable，只接 DXVK）
+
+  template<class Fn>
+  Fn proc_cast(FARPROC p) {
+    return reinterpret_cast<Fn>(reinterpret_cast<void *>(p));
+  }
+
+  // 遊戲（OpenComposite）用這個 LUID 挑 adapter 建 D3D11 裝置。列 adapter 用行程裡已經載入的 dxgi.dll（遊戲旁邊的 DXVK；
+  // 還沒載入就照 DLL 搜尋順序載入，遊戲資料夾優先），這樣挑到的一定是 DXVK 列得出來的那張（DXVK_FILTER_DEVICE_NAME 等選卡
+  // 設定也跟著生效）。gpu_index（runtime.conf）是硬體 adapter 的順序，超出範圍用第一張。
+  XRAPI_ATTR XrResult XRAPI_CALL rt_xrGetD3D11GraphicsRequirementsKHR(XrInstance instance, XrSystemId, XrGraphicsRequirementsD3D11KHR *req) {
+    CHECK_INSTANCE(instance);
+    if (!req) return XR_ERROR_VALIDATION_FAILURE;
+    HMODULE dxgi = GetModuleHandleW(L"dxgi.dll");
+    if (!dxgi) dxgi = LoadLibraryW(L"dxgi.dll");
+    using CreateFactoryFn = HRESULT(WINAPI *)(REFIID, void **);
+    const auto create = dxgi ? proc_cast<CreateFactoryFn>(GetProcAddress(dxgi, "CreateDXGIFactory1")) : nullptr;
+    if (!create) {
+      logf("xrGetD3D11GraphicsRequirementsKHR: 載入不了 dxgi.dll／CreateDXGIFactory1（error %lu）", (unsigned long) GetLastError());
+      return XR_ERROR_RUNTIME_FAILURE;
+    }
+    IDXGIFactory1 *fac = nullptr;
+    HRESULT hr = create(__uuidof(IDXGIFactory1), (void **) &fac);
+    if (FAILED(hr) || !fac) {
+      logf("xrGetD3D11GraphicsRequirementsKHR: CreateDXGIFactory1 hr=0x%08lx", (unsigned long) hr);
+      return XR_ERROR_RUNTIME_FAILURE;
+    }
+    IDXGIVkInteropFactory *ifac = nullptr;
+    const bool dxvk = SUCCEEDED(fac->QueryInterface(__uuidof(IDXGIVkInteropFactory), (void **) &ifac)) && ifac;
+    if (ifac) ifac->Release();
+    std::vector<DXGI_ADAPTER_DESC1> hw;
+    IDXGIAdapter1 *ad = nullptr;
+    for (UINT i = 0; fac->EnumAdapters1(i, &ad) == S_OK; i++) {
+      DXGI_ADAPTER_DESC1 d {};
+      if (SUCCEEDED(ad->GetDesc1(&d)) && !(d.Flags & DXGI_ADAPTER_FLAG_SOFTWARE)) hw.push_back(d);
+      ad->Release();
+    }
+    fac->Release();
+    if (hw.empty()) {
+      logf("xrGetD3D11GraphicsRequirementsKHR: 沒有硬體 adapter");
+      return XR_ERROR_SYSTEM_INVALID;
+    }
+    const uint32_t idx = inst->cfg.gpu_index < hw.size() ? inst->cfg.gpu_index : 0;
+    req->adapterLuid = hw[idx].AdapterLuid;
+    req->minFeatureLevel = D3D_FEATURE_LEVEL_11_0;
+    logf("xrGetD3D11GraphicsRequirementsKHR -> [%u/%u] '%s' LUID=%08lx:%08lx minFeatureLevel=11_0 dxgi=%s", idx, (unsigned) hw.size(),
+      plat::narrow(hw[idx].Description).c_str(), (unsigned long) hw[idx].AdapterLuid.HighPart, (unsigned long) hw[idx].AdapterLuid.LowPart,
+      dxvk ? "DXVK" : "not DXVK");
+    if (!dxvk) logf("WARNING: 這個行程的 dxgi.dll 不是 DXVK；D3D11 裝置若也不是 DXVK，xrCreateSession 會拒絕（XR_ERROR_GRAPHICS_DEVICE_INVALID）");
+    return XR_SUCCESS;
+  }
+
+  // DXGI 格式 → 建貼圖用的格式與擷取用的 Vulkan 格式。有 sRGB／線性兩種 view 的格式建成 TYPELESS（Windows 上 runtime 的
+  // 慣例，hello_xr 等程式建 RTV／SRV 時都會指定格式；OpenComposite 只用 CopySubresourceRegion），擷取的平面層才能用 UNORM view 取樣。
+  struct DxgiFormatInfo {
+    int64_t dxgi;
+    DXGI_FORMAT create;
+    DXGI_FORMAT create_sampled_depth;  // 深度格式又要取樣時改建這個（TYPELESS）
+    VkFormat vk;
+    bool depth;
+  };
+
+  const DxgiFormatInfo kDxgiFormats[] = {
+    {DXGI_FORMAT_R8G8B8A8_UNORM_SRGB, DXGI_FORMAT_R8G8B8A8_TYPELESS, DXGI_FORMAT_UNKNOWN, VK_FORMAT_R8G8B8A8_SRGB, false},
+    {DXGI_FORMAT_B8G8R8A8_UNORM_SRGB, DXGI_FORMAT_B8G8R8A8_TYPELESS, DXGI_FORMAT_UNKNOWN, VK_FORMAT_B8G8R8A8_SRGB, false},
+    {DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R8G8B8A8_TYPELESS, DXGI_FORMAT_UNKNOWN, VK_FORMAT_R8G8B8A8_UNORM, false},
+    {DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_B8G8R8A8_TYPELESS, DXGI_FORMAT_UNKNOWN, VK_FORMAT_B8G8R8A8_UNORM, false},
+    {DXGI_FORMAT_B8G8R8X8_UNORM_SRGB, DXGI_FORMAT_B8G8R8X8_TYPELESS, DXGI_FORMAT_UNKNOWN, VK_FORMAT_B8G8R8A8_SRGB, false},
+    {DXGI_FORMAT_B8G8R8X8_UNORM, DXGI_FORMAT_B8G8R8X8_TYPELESS, DXGI_FORMAT_UNKNOWN, VK_FORMAT_B8G8R8A8_UNORM, false},
+    {DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_UNKNOWN, VK_FORMAT_R16G16B16A16_SFLOAT, false},
+    {DXGI_FORMAT_R10G10B10A2_UNORM, DXGI_FORMAT_R10G10B10A2_UNORM, DXGI_FORMAT_UNKNOWN, VK_FORMAT_A2B10G10R10_UNORM_PACK32, false},
+    {DXGI_FORMAT_D32_FLOAT, DXGI_FORMAT_D32_FLOAT, DXGI_FORMAT_R32_TYPELESS, VK_FORMAT_D32_SFLOAT, true},
+    {DXGI_FORMAT_D24_UNORM_S8_UINT, DXGI_FORMAT_D24_UNORM_S8_UINT, DXGI_FORMAT_R24G8_TYPELESS, VK_FORMAT_D24_UNORM_S8_UINT, true},
+    {DXGI_FORMAT_D16_UNORM, DXGI_FORMAT_D16_UNORM, DXGI_FORMAT_R16_TYPELESS, VK_FORMAT_D16_UNORM, true},
+  };
+
+  const DxgiFormatInfo *dxgi_format(int64_t f) {
+    for (const DxgiFormatInfo &d : kDxgiFormats) {
+      if (d.dxgi == f) return &d;
+    }
+    return nullptr;
+  }
+#endif
 
   // ---------------------------------------------------------------- session
 
@@ -1191,27 +1256,120 @@ namespace {
   XRAPI_ATTR XrResult XRAPI_CALL rt_xrCreateSession(XrInstance instance, const XrSessionCreateInfo *ci, XrSession *out) {
     CHECK_INSTANCE(instance);
     const XrGraphicsBindingVulkanKHR *gb = nullptr;
+#if defined(_WIN32)
+    const XrGraphicsBindingD3D11KHR *gd = nullptr;
+#endif
     for (auto *n = (const XrBaseInStructure *) ci->next; n; n = n->next) {
       if (n->type == XR_TYPE_GRAPHICS_BINDING_VULKAN_KHR) gb = (const XrGraphicsBindingVulkanKHR *) n;
+#if defined(_WIN32)
+      else if (n->type == XR_TYPE_GRAPHICS_BINDING_D3D11_KHR) gd = (const XrGraphicsBindingD3D11KHR *) n;
+#endif
     }
+#if defined(_WIN32)
+    if (gb && gd) {
+      logf("xrCreateSession: 同時帶了 Vulkan 與 D3D11 graphics binding");
+      return XR_ERROR_VALIDATION_FAILURE;
+    }
+    // D3D11：只接 DXVK。從裝置拿 DXVK 的 interop（原生 D3D11 沒有這個介面），再拿它底下的 Vulkan 物件
+    IDXGIVkInteropDevice *iop = nullptr;
+    VkInstance d3d_vk_instance = VK_NULL_HANDLE;
+    VkPhysicalDevice d3d_phys = VK_NULL_HANDLE;
+    VkDevice d3d_vk_dev = VK_NULL_HANDLE;
+    VkQueue d3d_queue = VK_NULL_HANDLE;
+    uint32_t d3d_qfi = 0;
+    if (gd) {
+      if (!gd->device) {
+        logf("xrCreateSession: XrGraphicsBindingD3D11KHR.device 是 NULL");
+        return XR_ERROR_GRAPHICS_DEVICE_INVALID;
+      }
+      const HRESULT hr = gd->device->QueryInterface(__uuidof(IDXGIVkInteropDevice), (void **) &iop);
+      if (FAILED(hr) || !iop) {
+        logf("xrCreateSession: D3D11 裝置不是 DXVK（QueryInterface IDXGIVkInteropDevice hr=0x%08lx）。這個 runtime 的 D3D11 只能接在 DXVK 上"
+             "（遊戲資料夾要放 DXVK 的 d3d11.dll／dxgi.dll）-> XR_ERROR_GRAPHICS_DEVICE_INVALID", (unsigned long) hr);
+        return XR_ERROR_GRAPHICS_DEVICE_INVALID;
+      }
+      iop->GetVulkanHandles(&d3d_vk_instance, &d3d_phys, &d3d_vk_dev);
+      iop->GetSubmissionQueue(&d3d_queue, &d3d_qfi);
+      if (!d3d_vk_instance || !d3d_phys || !d3d_vk_dev || !d3d_queue) {
+        logf("xrCreateSession: DXVK interop 沒有給出完整的 Vulkan 物件（instance=%p phys=%p dev=%p queue=%p）", (void *) d3d_vk_instance, (void *) d3d_phys,
+          (void *) d3d_vk_dev, (void *) d3d_queue);
+        iop->Release();
+        return XR_ERROR_GRAPHICS_DEVICE_INVALID;
+      }
+    }
+    if (!gb && !gd) {
+      logf("xrCreateSession: 沒有 Vulkan 或 D3D11 graphics binding");
+      return XR_ERROR_GRAPHICS_DEVICE_INVALID;
+    }
+#else
     if (!gb) {
       logf("xrCreateSession: 沒有 Vulkan graphics binding");
       return XR_ERROR_GRAPHICS_DEVICE_INVALID;
     }
+#endif
     std::lock_guard lk(inst->m);
-    if (inst->session) return XR_ERROR_LIMIT_REACHED;
+    if (inst->session) {
+#if defined(_WIN32)
+      if (iop) iop->Release();
+#endif
+      return XR_ERROR_LIMIT_REACHED;
+    }
     auto *s = new Session();
     s->inst = inst;
-    s->vk_instance = gb->instance;
-    s->phys = gb->physicalDevice;
-    s->dev = gb->device;
-    s->queue_family = gb->queueFamilyIndex;
-    vkGetDeviceQueue(s->dev, gb->queueFamilyIndex, gb->queueIndex, &s->queue);
+#if defined(_WIN32)
+    if (gd) {
+      s->d3d11 = true;
+      s->d3d_dev = gd->device;
+      s->d3d_dev->AddRef();
+      s->d3d_iop = iop;
+      s->vk_instance = d3d_vk_instance;
+      s->phys = d3d_phys;
+      s->dev = d3d_vk_dev;
+      s->queue_family = d3d_qfi;
+      s->queue = d3d_queue;
+      viple_xr::QueueLock ql;
+      ql.lock = d3d_queue_lock;
+      ql.unlock = d3d_queue_unlock;
+      ql.ctx = iop;
+      s->capture.set_queue_lock(ql);
+    } else
+#endif
+    {
+      s->vk_instance = gb->instance;
+      s->phys = gb->physicalDevice;
+      s->dev = gb->device;
+      s->queue_family = gb->queueFamilyIndex;
+      vkGetDeviceQueue(s->dev, gb->queueFamilyIndex, gb->queueIndex, &s->queue);
+    }
     s->start_ns = mono_ns();
     inst->session = s;
     VkPhysicalDeviceProperties props;
     vkGetPhysicalDeviceProperties(s->phys, &props);
     logf("xrCreateSession gpu='%s' qfi=%u", props.deviceName, s->queue_family);
+#if defined(_WIN32)
+    if (s->d3d11) {
+      // 對一下 D3D11 裝置的 adapter 與 DXVK 底下的 Vulkan 裝置（LUID 應該相同）
+      VkPhysicalDeviceIDProperties idp {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES};
+      VkPhysicalDeviceProperties2 p2 {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
+      p2.pNext = &idp;
+      vkGetPhysicalDeviceProperties2(s->phys, &p2);
+      LUID vk_luid {};
+      memcpy(&vk_luid, idp.deviceLUID, sizeof(vk_luid));
+      LUID d3d_luid {};
+      IDXGIDevice *dd = nullptr;
+      if (SUCCEEDED(s->d3d_dev->QueryInterface(__uuidof(IDXGIDevice), (void **) &dd)) && dd) {
+        IDXGIAdapter *a = nullptr;
+        DXGI_ADAPTER_DESC ad {};
+        if (SUCCEEDED(dd->GetAdapter(&a)) && a && SUCCEEDED(a->GetDesc(&ad))) d3d_luid = ad.AdapterLuid;
+        if (a) a->Release();
+        dd->Release();
+      }
+      const bool same = idp.deviceLUIDValid && vk_luid.LowPart == d3d_luid.LowPart && vk_luid.HighPart == d3d_luid.HighPart;
+      logf("xrCreateSession binding=D3D11(DXVK) featureLevel=0x%x adapterLUID=%08lx:%08lx vkLUID=%08lx:%08lx%s", (unsigned) s->d3d_dev->GetFeatureLevel(),
+        (unsigned long) d3d_luid.HighPart, (unsigned long) d3d_luid.LowPart, (unsigned long) vk_luid.HighPart, (unsigned long) vk_luid.LowPart,
+        same ? "" : " (LUID 不同：DXVK 的 Vulkan 裝置跟 D3D11 的 adapter 對不上)");
+    }
+#endif
     if (inst->cfg.ipc) {
       // §VR-IPC：server 要一卡一眼時，layer 真的在這個行程、而且沒有回報「不分眼」才交給它擷取；否則自己擷取並排
       // layer 自己的狀態（新版 layer 匯出查詢函式）優先；舊版只能看有沒有載入、或它主動回報的
@@ -1235,12 +1393,18 @@ namespace {
 
   void destroy_swapchain_locked(Swapchain *sc) {
     Session *s = sc->session;
-    vkDeviceWaitIdle(s->dev);
+    session_wait_idle(s);
     for (uint32_t i = 0; i < kSwapchainImages; i++) {
       if (sc->images[i]) s->capture.forget_image(sc->images[i]);
     }
     if (sc->eye_role >= 0) eye_remove_images(sc->images, kSwapchainImages);
     for (uint32_t i = 0; i < kSwapchainImages; i++) {
+#if defined(_WIN32)
+      // D3D11：VkImage 屬於 DXVK，放掉貼圖的參照就好（DXVK 自己延後回收）
+      if (sc->d3d_surf[i]) sc->d3d_surf[i]->Release();
+      if (sc->d3d_tex[i]) sc->d3d_tex[i]->Release();
+      if (s->d3d11) continue;
+#endif
       if (sc->images[i]) vkDestroyImage(s->dev, sc->images[i], nullptr);
       if (sc->mems[i]) vkFreeMemory(s->dev, sc->mems[i], nullptr);
     }
@@ -1258,6 +1422,10 @@ namespace {
     std::lock_guard lk(inst->m);
     s->capture.shutdown();
     while (!s->swapchains.empty()) destroy_swapchain_locked(s->swapchains.back());
+#if defined(_WIN32)
+    if (s->d3d_iop) s->d3d_iop->Release();
+    if (s->d3d_dev) s->d3d_dev->Release();
+#endif
     inst->session = nullptr;
     delete s;
     logf("xrDestroySession");
@@ -1477,11 +1645,98 @@ namespace {
 
   XRAPI_ATTR XrResult XRAPI_CALL rt_xrEnumerateSwapchainFormats(XrSession session, uint32_t cap, uint32_t *count, int64_t *formats) {
     CHECK_SESSION(session);
+#if defined(_WIN32)
+    if (s->d3d11) {
+      int64_t f[sizeof(kDxgiFormats) / sizeof(kDxgiFormats[0])];
+      for (size_t i = 0; i < sizeof(kDxgiFormats) / sizeof(kDxgiFormats[0]); i++) f[i] = kDxgiFormats[i].dxgi;
+      return two_call(cap, count, formats, f, (uint32_t) (sizeof(f) / sizeof(f[0])));
+    }
+#endif
     return two_call(cap, count, formats, kFormats, (uint32_t) (sizeof(kFormats) / sizeof(kFormats[0])));
   }
 
+#if defined(_WIN32)
+  // D3D11 binding 的 swapchain：在遊戲的裝置上建 ID3D11Texture2D（OpenComposite 要的是每眼一個、arraySize 1、
+  // TRANSFER_DST|SAMPLED|COLOR_ATTACHMENT；mip 可以大於 1），再從 DXVK 拿底下的 VkImage 給擷取與 eye_state
+  XrResult create_swapchain_d3d11(Session *s, const XrSwapchainCreateInfo *ci, Swapchain *sc) {
+    const DxgiFormatInfo *fi = dxgi_format(ci->format);
+    if (!fi) return XR_ERROR_SWAPCHAIN_FORMAT_UNSUPPORTED;
+    D3D11_TEXTURE2D_DESC td {};
+    td.Width = ci->width;
+    td.Height = ci->height;
+    td.MipLevels = ci->mipCount ? ci->mipCount : 1;
+    td.ArraySize = ci->arraySize ? ci->arraySize : 1;
+    td.SampleDesc.Count = ci->sampleCount ? ci->sampleCount : 1;
+    td.Usage = D3D11_USAGE_DEFAULT;
+    const bool sampled = (ci->usageFlags & XR_SWAPCHAIN_USAGE_SAMPLED_BIT) != 0;
+    if (fi->depth) {
+      td.BindFlags = D3D11_BIND_DEPTH_STENCIL | (sampled ? D3D11_BIND_SHADER_RESOURCE : 0);
+      td.Format = sampled ? fi->create_sampled_depth : fi->create;
+    } else {
+      // 顏色一律可當 render target 與 shader resource（同 Vulkan binding 一律加 COLOR_ATTACHMENT；擷取的平面層要取樣）
+      td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+      if (ci->usageFlags & XR_SWAPCHAIN_USAGE_UNORDERED_ACCESS_BIT) td.BindFlags |= D3D11_BIND_UNORDERED_ACCESS;
+      td.Format = fi->create;
+    }
+    sc->vk_format = fi->vk;
+    sc->depth = fi->depth;
+    VkImageLayout first_layout = VK_IMAGE_LAYOUT_UNDEFINED;
+    int vk_reported = 0;
+    for (uint32_t i = 0; i < kSwapchainImages; i++) {
+      HRESULT hr = s->d3d_dev->CreateTexture2D(&td, nullptr, &sc->d3d_tex[i]);
+      if (SUCCEEDED(hr)) hr = sc->d3d_tex[i]->QueryInterface(__uuidof(IDXGIVkInteropSurface), (void **) &sc->d3d_surf[i]);
+      VkImageCreateInfo vci {VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+      if (SUCCEEDED(hr)) hr = sc->d3d_surf[i]->GetVulkanImageInfo(&sc->images[i], &first_layout, &vci);
+      if (SUCCEEDED(hr) && !sc->images[i]) hr = E_FAIL;
+      if (FAILED(hr)) {
+        logf("xrCreateSwapchain(D3D11): 建貼圖或取 VkImage 失敗 hr=0x%08lx（%ux%u dxgi=%lld create=%d mips=%u array=%u samples=%u bind=0x%x）", (unsigned long) hr,
+          ci->width, ci->height, (long long) ci->format, (int) td.Format, td.MipLevels, td.ArraySize, td.SampleDesc.Count, td.BindFlags);
+        for (uint32_t k = 0; k <= i; k++) {
+          if (sc->d3d_surf[k]) sc->d3d_surf[k]->Release();
+          if (sc->d3d_tex[k]) sc->d3d_tex[k]->Release();
+          sc->d3d_surf[k] = nullptr;
+          sc->d3d_tex[k] = nullptr;
+          sc->images[k] = VK_NULL_HANDLE;
+        }
+        return XR_ERROR_RUNTIME_FAILURE;
+      }
+      vk_reported = (int) vci.format;
+    }
+    logf("xrCreateSwapchain(D3D11) dxgi=%lld create=%d bind=0x%x -> DXVK VkImage format=%d layout=%d（擷取用 vk=%d）", (long long) ci->format, (int) td.Format, td.BindFlags,
+      vk_reported, (int) first_layout, (int) fi->vk);
+    return XR_SUCCESS;
+  }
+#endif
+
   XRAPI_ATTR XrResult XRAPI_CALL rt_xrCreateSwapchain(XrSession session, const XrSwapchainCreateInfo *ci, XrSwapchain *out) {
     CHECK_SESSION(session);
+#if defined(_WIN32)
+    if (s->d3d11) {
+      if (ci->faceCount != 1) return XR_ERROR_FEATURE_UNSUPPORTED;
+      if (!dxgi_format(ci->format)) return XR_ERROR_SWAPCHAIN_FORMAT_UNSUPPORTED;
+      auto *sc = new Swapchain();
+      sc->session = s;
+      sc->ci = *ci;
+      sc->ci.next = nullptr;
+      const XrResult r = create_swapchain_d3d11(s, ci, sc);
+      if (r != XR_SUCCESS) {
+        delete sc;
+        return r;
+      }
+      {
+        std::lock_guard lk(inst->m);
+        sc->id = s->swapchain_count++;
+        sc->eye_role = sc->depth ? -1 : (int) s->color_swapchain_count++;
+        s->swapchains.push_back(sc);
+        if (g_eye && sc->eye_role >= 0) __atomic_store_n(&g_eye->color_swapchains, s->color_swapchain_count, __ATOMIC_RELEASE);
+        if (sc->eye_role >= 0) eye_add_images(sc->images, kSwapchainImages, ci->width, ci->height, ci->arraySize ? ci->arraySize : 1, (uint32_t) sc->vk_format, inst->cfg.layer_capture);
+      }
+      logf("xrCreateSwapchain #%u %ux%u fmt=%lld xrUsage=0x%llx array=%u samples=%u mips=%u", sc->id, ci->width, ci->height,
+        (long long) ci->format, (unsigned long long) ci->usageFlags, ci->arraySize, ci->sampleCount, ci->mipCount);
+      *out = (XrSwapchain) sc;
+      return XR_SUCCESS;
+    }
+#endif
     bool fmt_ok = false;
     for (int64_t f : kFormats) fmt_ok = fmt_ok || f == ci->format;
     if (!fmt_ok) return XR_ERROR_SWAPCHAIN_FORMAT_UNSUPPORTED;
@@ -1498,6 +1753,8 @@ namespace {
     sc->session = s;
     sc->ci = *ci;
     sc->ci.next = nullptr;
+    sc->vk_format = (VkFormat) ci->format;
+    sc->depth = is_depth(ci->format);
 
     VkPhysicalDeviceMemoryProperties mp;
     vkGetPhysicalDeviceMemoryProperties(s->phys, &mp);
@@ -1569,6 +1826,16 @@ namespace {
     *count = kSwapchainImages;
     if (cap == 0) return XR_SUCCESS;
     if (cap < kSwapchainImages || !images) return XR_ERROR_SIZE_INSUFFICIENT;
+#if defined(_WIN32)
+    if (sc->session->d3d11) {
+      auto *d3d = (XrSwapchainImageD3D11KHR *) images;
+      for (uint32_t i = 0; i < kSwapchainImages; i++) {
+        if (d3d[i].type != XR_TYPE_SWAPCHAIN_IMAGE_D3D11_KHR) return XR_ERROR_VALIDATION_FAILURE;
+        d3d[i].texture = sc->d3d_tex[i];
+      }
+      return XR_SUCCESS;
+    }
+#endif
     auto *vk = (XrSwapchainImageVulkanKHR *) images;
     for (uint32_t i = 0; i < kSwapchainImages; i++) {
       if (vk[i].type != XR_TYPE_SWAPCHAIN_IMAGE_VULKAN_KHR) return XR_ERROR_VALIDATION_FAILURE;
@@ -1620,7 +1887,7 @@ namespace {
       std::lock_guard lk(inst->m);
       const int64_t now = mono_ns();
       s->ft_wait_in = now;
-      g_wd_wait_tid.store((int) syscall(SYS_gettid), std::memory_order_relaxed);
+      g_wd_wait_tid.store(plat::current_tid(), std::memory_order_relaxed);
       if (s->next_frame_ns == 0 || s->next_frame_ns < now - 4 * period) s->next_frame_ns = now;  // 第一次或落後太多：重新對齊
       target = s->next_frame_ns > now ? s->next_frame_ns : now;
       s->next_frame_ns = target + period;
@@ -1670,14 +1937,15 @@ namespace {
       auto *psp = (Space *) p->space;
       for (uint32_t v = 0; v < p->viewCount && v < 2; v++) {
         auto *sc = (Swapchain *) p->views[v].subImage.swapchain;
-        if (!sc || sc->last_released < 0 || is_depth(sc->ci.format)) continue;
+        if (!sc || sc->last_released < 0 || sc->depth) continue;
         if (!sc->proj_listed) {
           sc->proj_listed = true;
           eye_add_proj(sc->images, kSwapchainImages);
           logf("投影層用的 swapchain #%u 已記進 eye_state（一卡一眼的 layer 只把這些當成眼睛的畫面）", sc->id);
         }
         eyes[v].image = sc->images[sc->last_released];
-        eyes[v].format = (VkFormat) sc->ci.format;
+        eyes[v].format = sc->vk_format;
+        eyes[v].layout = swapchain_layout(sc, (uint32_t) sc->last_released);
         eyes[v].rect = p->views[v].subImage.imageRect;
         eyes[v].array_index = p->views[v].subImage.imageArrayIndex;
         const XrPosef eye_world = psp ? pmul(space_world(psp, fe->displayTime), p->views[v].pose) : p->views[v].pose;
@@ -1692,10 +1960,11 @@ namespace {
       auto *q = (const XrCompositionLayerQuad *) l;
       auto *sc = (Swapchain *) q->subImage.swapchain;
       auto *qsp = (Space *) q->space;
-      if (!sc || sc->last_released < 0 || is_depth(sc->ci.format) || !qsp || qsp->is_action) continue;
+      if (!sc || sc->last_released < 0 || sc->depth || !qsp || qsp->is_action) continue;
       viple_xr::QuadDraw d;
       d.image = sc->images[sc->last_released];
-      d.format = (VkFormat) sc->ci.format;
+      d.format = sc->vk_format;
+      d.layout = swapchain_layout(sc, (uint32_t) sc->last_released);
       const XrRect2Di &r = q->subImage.imageRect;
       d.uv[0] = (float) r.offset.x / (float) sc->ci.width;
       d.uv[1] = (float) r.offset.y / (float) sc->ci.height;
@@ -1734,19 +2003,18 @@ namespace {
         if (gap > s->hitch_max_ns) s->hitch_max_ns = gap;
         const int64_t z = s->ft_prev_end_out;
         auto ms = [z](int64_t t) { return t ? (double) (t - z) / 1e6 : -1.0; };
-        timespec wall;
-        clock_gettime(CLOCK_REALTIME, &wall);
-        tm tmv;
-        localtime_r(&wall.tv_sec, &tmv);
+        int wh = 0, wm = 0, ws = 0;
+        long wms = 0;
+        plat::wall_clock(&wh, &wm, &ws, &wms);
         logf("hitch #%llu frame=%llu at %02d:%02d:%02d.%03ld gap=%.1fms | wait_in=%.1f wait_out=%.1f begin=%.1f acq=%.1f rel=%.1f end_in=%.1f end=%.2f",
-          (unsigned long long) s->hitches, (unsigned long long) s->frames_ended, tmv.tm_hour, tmv.tm_min, tmv.tm_sec, wall.tv_nsec / 1000000,
+          (unsigned long long) s->hitches, (unsigned long long) s->frames_ended, wh, wm, ws, wms,
           (double) gap / 1e6, ms(s->ft_wait_in), ms(s->ft_wait_out), ms(s->ft_begin), ms(s->ft_acq_first), ms(s->ft_rel_last), ms(end_in), (double) (now - end_in) / 1e6);
       }
     }
     s->ft_prev_end_in = end_in;
     s->ft_prev_end_out = now;
     if (inst->cfg.stall_log) {
-      g_wd_tid.store((int) syscall(SYS_gettid), std::memory_order_relaxed);
+      g_wd_tid.store(plat::current_tid(), std::memory_order_relaxed);
       g_wd_frame.store(s->frames_ended, std::memory_order_relaxed);
       g_wd_last_end.store(now, std::memory_order_relaxed);
       g_wd_active.store(true, std::memory_order_relaxed);
@@ -2231,7 +2499,11 @@ namespace {
     E(xrPollEvent), E(xrResultToString), E(xrStructureTypeToString), E(xrGetSystem), E(xrGetSystemProperties), E(xrEnumerateEnvironmentBlendModes),
     E(xrStringToPath), E(xrPathToString), E(xrEnumerateViewConfigurations), E(xrGetViewConfigurationProperties), E(xrEnumerateViewConfigurationViews),
     E(xrGetVulkanInstanceExtensionsKHR), E(xrGetVulkanDeviceExtensionsKHR), E(xrGetVulkanGraphicsDeviceKHR), E(xrGetVulkanGraphicsRequirementsKHR),
+#if defined(_WIN32)
+    E(xrConvertWin32PerformanceCounterToTimeKHR), E(xrConvertTimeToWin32PerformanceCounterKHR), E(xrGetD3D11GraphicsRequirementsKHR),
+#else
     E(xrConvertTimespecTimeToTimeKHR), E(xrConvertTimeToTimespecTimeKHR),
+#endif
     E(xrCreateSession), E(xrDestroySession), E(xrBeginSession), E(xrEndSession), E(xrRequestExitSession),
     E(xrEnumerateReferenceSpaces), E(xrCreateReferenceSpace), E(xrGetReferenceSpaceBoundsRect), E(xrCreateActionSpace), E(xrDestroySpace), E(xrLocateSpace), E(xrLocateViews),
     E(xrEnumerateSwapchainFormats), E(xrCreateSwapchain), E(xrDestroySwapchain), E(xrEnumerateSwapchainImages),
@@ -2258,18 +2530,18 @@ namespace {
 
 // §VR-IPC：同一個行程裡的雙卡 layer 查這一場的參數（../common/viple_vr_ipc.h 的 LayerInfo、find_runtime_entry()）。
 // 回傳的指標整個行程都有效；內容在 xrCreateInstance／xrGetSystem／xrCreateSession 時更新。還沒有 instance 時 struct_size 為 0。
-extern "C" __attribute__((visibility("default"))) const viple_vr_ipc::LayerInfo *viple_vr_layer_info(void) {
+extern "C" VIPLE_XR_EXPORT const viple_vr_ipc::LayerInfo *viple_vr_layer_info(void) {
   return &g_layer_info;
 }
 
 // layer 回報分眼成立與否（viple_vr_ipc::LayerState）。要在 xrCreateSession 之前回報才影響這一場的 layer_capture；
 // 之後的回報只記 log（中途退回單卡要等 layer 端的 DUAL_DEGRADED 流程，見 docs/specs/linux_vr_backend_v2.md §3.6）。
-extern "C" __attribute__((visibility("default"))) void viple_vr_layer_report(uint32_t state, const char *reason) {
+extern "C" VIPLE_XR_EXPORT void viple_vr_layer_report(uint32_t state, const char *reason) {
   g_layer_state.store(state, std::memory_order_release);
   logf("layer report state=%u reason=%s", state, reason ? reason : "");
 }
 
-extern "C" __attribute__((visibility("default"))) XRAPI_ATTR XrResult XRAPI_CALL xrNegotiateLoaderRuntimeInterface(const XrNegotiateLoaderInfo *li, XrNegotiateRuntimeRequest *rr) {
+extern "C" VIPLE_XR_EXPORT XRAPI_ATTR XrResult XRAPI_CALL xrNegotiateLoaderRuntimeInterface(const XrNegotiateLoaderInfo *li, XrNegotiateRuntimeRequest *rr) {
   if (!li || !rr || li->structType != XR_LOADER_INTERFACE_STRUCT_LOADER_INFO || rr->structType != XR_LOADER_INTERFACE_STRUCT_RUNTIME_REQUEST) {
     return XR_ERROR_INITIALIZATION_FAILED;
   }
@@ -2279,5 +2551,7 @@ extern "C" __attribute__((visibility("default"))) XRAPI_ATTR XrResult XRAPI_CALL
   rr->runtimeInterfaceVersion = XR_CURRENT_LOADER_RUNTIME_VERSION;
   rr->runtimeApiVersion = XR_CURRENT_API_VERSION;
   rr->getInstanceProcAddr = rt_xrGetInstanceProcAddr;
+  // Windows：loader 之後會 FreeLibrary 我們；detached 執行緒還在，釘住不卸載（Linux 是連結參數 -z nodelete）
+  viple_xr::plat::pin_module((const void *) &xrNegotiateLoaderRuntimeInterface);
   return XR_SUCCESS;
 }

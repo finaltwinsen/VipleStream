@@ -1,5 +1,8 @@
 // §VR-IPC runtime 端：連 server 的 abstract 控制 socket、拿場次參數與三個 memfd；給同一個行程裡的雙卡 layer 開一個擷取轉接。
 // 協定在 ../common/viple_vr_ipc.h。連不上（server 不在場次、舊版 server）時呼叫端退回 $XDG_RUNTIME_DIR/viple-vr 路徑式。
+// §VR-XR-PORT（2026-12-08）Windows：控制通道是 named pipe（viple_vr_ipc_win32.h），共享區是 server 複製進來的
+// file mapping handle（tracking 只有讀權限）；路徑式退路是 plat::runtime_dir()。擷取轉接（CaptureRelay）只有 Linux 需要
+// （Steam 容器看不到主機的路徑），Windows 不編譯它。
 #pragma once
 
 #include <atomic>
@@ -13,17 +16,20 @@
 #include <thread>
 #include <vector>
 
-#include <fcntl.h>
-#include <poll.h>
-#include <sys/mman.h>
-#include <sys/socket.h>
-#include <sys/stat.h>
-#include <sys/un.h>
-#include <time.h>
-#include <unistd.h>
+#if !defined(_WIN32)
+  #include <fcntl.h>
+  #include <poll.h>
+  #include <sys/mman.h>
+  #include <sys/socket.h>
+  #include <sys/stat.h>
+  #include <sys/un.h>
+  #include <time.h>
+  #include <unistd.h>
+#endif
 
 #include "../common/viple_vr_ipc.h"
 #include "viple_xr_log.h"
+#include "viple_xr_platform.h"
 
 namespace viple_xr {
 
@@ -49,7 +55,11 @@ namespace viple_xr {
 
   struct IpcState {
     std::mutex m;
+#if defined(_WIN32)
+    ipcn::Conn conn;  ///< 控制連線（named pipe），連上之後保持開著
+#else
     int fd = -1;  ///< 控制連線，連上之後保持開著
+#endif
     bool connected = false;
     bool mismatch = false;
     std::string mismatch_text;
@@ -65,9 +75,7 @@ namespace viple_xr {
   }
 
   inline int64_t ipc_mono_ns() {
-    timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (int64_t) ts.tv_sec * 1000000000ll + ts.tv_nsec;
+    return plat::mono_ns();
   }
 
   inline uint32_t ipc_env_appid() {
@@ -95,6 +103,67 @@ namespace viple_xr {
     if (!force && now < st.next_try_ns) return IpcResult::Unavailable;
     st.next_try_ns = now + 500000000ll;
     st.attempts++;
+#if defined(_WIN32)
+    // Windows：\\.\pipe\viplestream-vr-<登入工作階段>。connect_pipe 核對 pipe 的擁有者（SYSTEM／Administrators／自己）
+    const std::string name = ipcn::control_name(ipcn::current_session_id());
+    std::string err;
+    ipcn::Conn conn;
+    if (!ipcn::connect_pipe(name, conn, 200, &err)) {
+      if (st.attempts <= 3) ipc_logf("%s: control pipe %s not available (%s); using %s", why, name.c_str(), err.c_str(), plat::runtime_dir().c_str());
+      return IpcResult::Unavailable;
+    }
+    ipcn::Hello hello = ipcn::make_hello(ipcn::Role::Runtime, plat::process_id(), ipc_env_appid(), ipc_build());
+    ipcn::HandshakeResult r = ipcn::handshake(conn, hello, 2000);
+    if (!r.ok) {
+      ipcn::close_conn(conn);
+      if (r.version_mismatch) {
+        st.mismatch = true;
+        st.mismatch_text = r.error;
+        ipc_logf("ERROR: %s: %s -- the server and this runtime come from different VipleStream builds; refusing to run", why, r.error.c_str());
+        return IpcResult::Mismatch;
+      }
+      ipc_logf("%s: handshake with pipe %s failed: %s", why, name.c_str(), r.error.c_str());
+      return IpcResult::Unavailable;
+    }
+    // server 複製進來的 file mapping handle → 對映。tracking 只讀（server 複製時只給 FILE_MAP_READ）；stamp、haptic 可寫。
+    // 對映之後 handle 就可以關（view 會把 mapping 留著）。
+    void *maps[ipcn::kRegionCount] = {nullptr, nullptr, nullptr};
+    bool ok = true;
+    for (uint32_t i = 0; i < ipcn::kRegionCount; i++) {
+      const ipcn::PlatformHandle h = r.region_fd[i];
+      if (!ipcn::platform_handle_valid(h)) {
+        ok = false;
+        continue;
+      }
+      void *p = ipcn::region_map(h, ipcn::kRegionBytes, i != ipcn::kRegionTracking);
+      if (!p) {
+        ipc_logf("%s: MapViewOfFile region %u failed: %s", why, i, ipcn::last_error_str().c_str());
+        ok = false;
+      } else {
+        maps[i] = p;
+      }
+      ipcn::close_handle(h);
+    }
+    if (!ok) {
+      for (void *p : maps) ipcn::region_unmap(p);
+      ipcn::close_conn(conn);
+      ipc_logf("%s: server sent incomplete regions (mask=0x%x); using %s", why, r.session.region_mask, plat::runtime_dir().c_str());
+      return IpcResult::Unavailable;
+    }
+    // tracking 必須是唯讀對映（server 給的 handle 只有讀權限；這裡實際查一次頁面保護並記 log）
+    MEMORY_BASIC_INFORMATION mbi {};
+    const bool tracking_ro = VirtualQuery(maps[ipcn::kRegionTracking], &mbi, sizeof(mbi)) == sizeof(mbi) && mbi.Protect == PAGE_READONLY;
+    st.conn = conn;
+    st.session = r.session;
+    for (uint32_t i = 0; i < ipcn::kRegionCount; i++) st.region[i] = maps[i];
+    st.connected = true;
+    ipc_logf("%s: connected pipe %s gen=%u server_pid=%u build=%s eye=%ux%u hz=%.3f layer_mode=%u layer_capture=%u capture=%s tracking=%s",
+      why, name.c_str(), r.session.generation, r.session.server_pid, ipcn::field_str(r.session.build, sizeof(r.session.build)).c_str(),
+      r.session.eye_width, r.session.eye_height, r.session.hz_milli / 1000.0, r.session.layer_mode,
+      (r.session.flags & ipcn::kSessionLayerCapture) ? 1u : 0u, ipcn::field_str(r.session.capture_name, sizeof(r.session.capture_name)).c_str(),
+      tracking_ro ? "read-only" : "WRITABLE(unexpected)");
+    return IpcResult::Connected;
+#else
     const std::string name = ipcn::control_name(getuid());
     std::string err;
     const int fd = ipcn::connect_abstract(name, getuid(), &err);
@@ -159,6 +228,7 @@ namespace viple_xr {
       r.session.eye_width, r.session.eye_height, r.session.hz_milli / 1000.0, r.session.layer_mode,
       (r.session.flags & ipcn::kSessionLayerCapture) ? 1u : 0u, ipcn::field_str(r.session.capture_name, sizeof(r.session.capture_name)).c_str());
     return IpcResult::Connected;
+#endif
   }
 
   inline bool ipc_connected() {
@@ -173,11 +243,20 @@ namespace viple_xr {
     IpcState &st = ipc_state();
     std::lock_guard lk(st.m);
     if (!st.connected) return;
+#if defined(_WIN32)
+    // server 收掉 pipe 之後 PeekNamedPipe 回 ERROR_BROKEN_PIPE（還連著時不會阻塞，也不會讀走資料）
+    DWORD avail = 0;
+    if (PeekNamedPipe(st.conn.pipe, nullptr, 0, nullptr, &avail, nullptr)) return;
+    const DWORD e = GetLastError();
+    if (e != ERROR_BROKEN_PIPE && e != ERROR_PIPE_NOT_CONNECTED && e != ERROR_NO_DATA && e != ERROR_INVALID_HANDLE) return;
+    ipcn::close_conn(st.conn);
+#else
     pollfd p {st.fd, POLLIN | POLLRDHUP, 0};
     if (poll(&p, 1, 0) <= 0) return;
     if (!(p.revents & (POLLHUP | POLLRDHUP | POLLERR | POLLNVAL))) return;
     ::close(st.fd);
     st.fd = -1;
+#endif
     st.connected = false;
     st.next_try_ns = 0;
     st.attempts = 0;
@@ -197,6 +276,7 @@ namespace viple_xr {
     return st.session;
   }
 
+#if !defined(_WIN32)
   // ── 擷取轉接（給同一個行程裡、只認得路徑式 capture.sock 的雙卡 layer）──
   //
   // Steam 容器裡 $XDG_RUNTIME_DIR 是私有的，layer 照舊連 $XDG_RUNTIME_DIR/viple-vr/capture.sock 會連不到 server。
@@ -325,5 +405,6 @@ namespace viple_xr {
     static CaptureRelay *r = new CaptureRelay();  // 不解構：轉接執行緒到行程結束都在用它
     return *r;
   }
+#endif  // !_WIN32（擷取轉接只有 Linux 需要）
 
 }  // namespace viple_xr

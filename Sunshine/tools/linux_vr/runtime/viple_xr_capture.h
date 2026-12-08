@@ -1,7 +1,13 @@
 // §LINUX-VR runtime 的擷取端：xrEndFrame 時把左右眼複製到可匯出的擷取環，交給接收端（見 viple_xr_proto.h）。
 // 接收端不在時什麼都不做（每 2 秒試著連一次），遊戲照跑。
+// §VR-XR-PORT（2026-12-08）：連線與 handle 傳遞在 viple_xr_capture_link.h（Linux OPAQUE_FD＋SCM_RIGHTS、
+// Windows OPAQUE_WIN32＋named pipe）。D3D11（DXVK）binding 用 set_queue_lock() 掛上 DXVK 的送出佇列鎖，
+// EyeSource／QuadDraw 的 layout 由呼叫端每幀查（DXVK 的影像不一定在 COLOR_ATTACHMENT_OPTIMAL）。
 #pragma once
 
+#if defined(_WIN32) && !defined(VK_USE_PLATFORM_WIN32_KHR)
+  #define VK_USE_PLATFORM_WIN32_KHR  // VkMemoryGetWin32HandleInfoKHR（要在第一次 include vulkan.h 之前）
+#endif
 #include <vulkan/vulkan.h>
 #include <openxr/openxr.h>
 
@@ -16,15 +22,10 @@
 #include <unordered_map>
 #include <vector>
 
-#include <fcntl.h>
-#include <poll.h>
-#include <sys/socket.h>
-#include <sys/un.h>
-#include <time.h>
-#include <unistd.h>
-
 #include "../common/viple_vr_ipc.h"
+#include "viple_xr_capture_link.h"
 #include "viple_xr_log.h"
+#include "viple_xr_platform.h"
 #include "viple_xr_proto.h"
 
 namespace viple_xr {
@@ -34,6 +35,7 @@ namespace viple_xr {
     VkFormat format = VK_FORMAT_UNDEFINED;
     XrRect2Di rect {};
     uint32_t array_index = 0;
+    VkImageLayout layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;  ///< 影像平常所在的 layout（複製前後都回到這裡）
   };
 
   // 要疊到眼圖上的平面層（OpenXR quad layer）
@@ -44,7 +46,22 @@ namespace viple_xr {
     float uv[4] {0, 0, 1, 1};
     int blend = 0;         // 0 不透明、1 預乘 alpha、2 一般 alpha
     bool eye[2] {true, true};
+    VkImageLayout layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;  ///< 同 EyeSource::layout
   };
+
+  /// 擷取在遊戲的 VkQueue 上送指令。queue 由別人（DXVK）同時在用時，送出與 vkDeviceWaitIdle 前後要拿它的鎖。
+  /// lock 為空＝呼叫端已經保證獨佔（Vulkan binding；wineopenxr 在 xrEndFrame 期間本來就鎖著 DXVK 的佇列）。
+  struct QueueLock {
+    void (*lock)(void *ctx) = nullptr;
+    void (*unlock)(void *ctx) = nullptr;
+    void *ctx = nullptr;
+  };
+
+#if defined(_WIN32)
+  inline constexpr VkExternalMemoryHandleTypeFlagBits kCaptureMemHandleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_WIN32_BIT;
+#else
+  inline constexpr VkExternalMemoryHandleTypeFlagBits kCaptureMemHandleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT;
+#endif
 
   inline const uint32_t kQuadVertSpv[] =
 #include "quad_vert.inc"
@@ -59,12 +76,20 @@ namespace viple_xr {
       phys_ = phys;
       dev_ = dev;
       queue_ = queue;
+#if defined(_WIN32)
+      get_mem_win32_ = (PFN_vkGetMemoryWin32HandleKHR) vkGetDeviceProcAddr(dev, "vkGetMemoryWin32HandleKHR");
+      const bool can_export = get_mem_win32_ != nullptr;
+      const char *no_export = "[VIPLE-XR-CAP] 停用：裝置沒有 VK_KHR_external_memory_win32 或建不出 command pool";
+#else
       get_mem_fd_ = (PFN_vkGetMemoryFdKHR) vkGetDeviceProcAddr(dev, "vkGetMemoryFdKHR");
+      const bool can_export = get_mem_fd_ != nullptr;
+      const char *no_export = "[VIPLE-XR-CAP] 停用：裝置沒有 VK_KHR_external_memory_fd 或建不出 command pool";
+#endif
       VkCommandPoolCreateInfo pci {VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
       pci.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
       pci.queueFamilyIndex = queue_family;
-      if (!get_mem_fd_ || vkCreateCommandPool(dev, &pci, nullptr, &pool_) != VK_SUCCESS) {
-        note("[VIPLE-XR-CAP] 停用：裝置沒有 VK_KHR_external_memory_fd 或建不出 command pool");
+      if (!can_export || vkCreateCommandPool(dev, &pci, nullptr, &pool_) != VK_SUCCESS) {
+        note(no_export);
         return;
       }
       VkCommandBufferAllocateInfo ai {VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
@@ -98,7 +123,7 @@ namespace viple_xr {
         worker_.join();
       }
       if (!dev_) return;
-      vkDeviceWaitIdle(dev_);
+      wait_idle();
       destroy_ring();
       for (auto &kv : views_) {
         vkDestroyImageView(dev_, kv.second.view, nullptr);
@@ -114,12 +139,16 @@ namespace viple_xr {
         if (fence_[i]) vkDestroyFence(dev_, fence_[i], nullptr);
       }
       if (pool_) vkDestroyCommandPool(dev_, pool_, nullptr);
-      if (sock_ >= 0) close(sock_);
-      sock_ = -1;
+      link_.close();
       enabled_ = false;
     }
 
     void on_begin_frame() {}
+
+    /// D3D11（DXVK）binding：送出與 vkDeviceWaitIdle 前後要拿 DXVK 的送出佇列鎖。init 之前設。
+    void set_queue_lock(const QueueLock &q) {
+      qlock_ = q;
+    }
 
     /// §VR-IPC：server 的 abstract 擷取名稱（空＝只用路徑式）。任何時候都可以設，下一次連線生效。
     void set_abstract_name(const std::string &name) {
@@ -131,7 +160,7 @@ namespace viple_xr {
     void forget_image(VkImage image) {
       auto it = views_.find(image);
       if (it == views_.end()) return;
-      vkDeviceWaitIdle(dev_);
+      wait_idle();
       vkFreeDescriptorSets(dev_, desc_pool_, 1, &it->second.set);
       vkDestroyImageView(dev_, it->second.view, nullptr);
       views_.erase(it);
@@ -150,15 +179,15 @@ namespace viple_xr {
       const VkFormat dst_fmt = (eyes[0].format == VK_FORMAT_B8G8R8A8_SRGB || eyes[0].format == VK_FORMAT_B8G8R8A8_UNORM) ? VK_FORMAT_B8G8R8A8_UNORM : VK_FORMAT_R8G8B8A8_UNORM;
 
       std::unique_lock lk(m_);
-      if (sock_ < 0) {
+      if (!link_.valid()) {
         const int64_t now = mono();
         if (now - last_connect_ns_ < 2000000000ll) return;
         last_connect_ns_ = now;
         lk.unlock();
-        const int fd = try_connect();
+        CaptureLink nl = try_connect();
         lk.lock();
-        if (fd < 0) return;
-        sock_ = fd;
+        if (!nl.valid()) return;
+        link_ = nl;
         ring_sent_ = false;
         for (auto &s : state_) s = FREE;
         note("[VIPLE-XR-CAP] 已連上接收端");
@@ -169,7 +198,7 @@ namespace viple_xr {
           if (state_[i] == COPYING) return;
         }
         lk.unlock();
-        vkDeviceWaitIdle(dev_);
+        wait_idle();
         destroy_ring();
         const bool ok = create_ring(ew * 2, eh, ew, dst_fmt);
         lk.lock();
@@ -212,9 +241,9 @@ namespace viple_xr {
       bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
       vkBeginCommandBuffer(cb, &bi);
       const bool one_src = eyes[0].image == eyes[1].image;
-      // 來源：遊戲（DXVK）交回來時是 COLOR_ATTACHMENT_OPTIMAL，用完還原
-      barrier(cb, eyes[0].image, eyes[0].array_index, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
-      if (!one_src) barrier(cb, eyes[1].image, eyes[1].array_index, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+      // 來源：遊戲（DXVK）交回來時是 COLOR_ATTACHMENT_OPTIMAL（D3D11 binding 由呼叫端查到實際的 layout），用完還原
+      barrier(cb, eyes[0].image, eyes[0].array_index, eyes[0].layout, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+      if (!one_src) barrier(cb, eyes[1].image, eyes[1].array_index, eyes[1].layout, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
       barrier(cb, ring_[slot], 0, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
       for (int e = 0; e < 2; e++) {
         const XrRect2Di &r = eyes[e].rect;
@@ -237,8 +266,8 @@ namespace viple_xr {
           vkCmdBlitImage(cb, eyes[e].image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, ring_[slot], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &b, VK_FILTER_NEAREST);
         }
       }
-      barrier(cb, eyes[0].image, eyes[0].array_index, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
-      if (!one_src) barrier(cb, eyes[1].image, eyes[1].array_index, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+      barrier(cb, eyes[0].image, eyes[0].array_index, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, eyes[0].layout);
+      if (!one_src) barrier(cb, eyes[1].image, eyes[1].array_index, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, eyes[1].layout);
       // 平面層（遊戲介面、UEVR 選單）疊上去
       std::vector<std::pair<const QuadDraw *, VkDescriptorSet>> quads;
       if (quad_ok_) {
@@ -254,7 +283,7 @@ namespace viple_xr {
         for (size_t i = 0; i < quads.size(); i++) {
           bool dup = false;
           for (size_t k = 0; k < i; k++) dup = dup || quads[k].first->image == quads[i].first->image;
-          if (!dup) barrier(cb, quads[i].first->image, 0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+          if (!dup) barrier(cb, quads[i].first->image, 0, quads[i].first->layout, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         }
         VkRenderPassBeginInfo rbi {VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
         rbi.renderPass = render_pass_;
@@ -281,7 +310,7 @@ namespace viple_xr {
         for (size_t i = 0; i < quads.size(); i++) {
           bool dup = false;
           for (size_t k = 0; k < i; k++) dup = dup || quads[k].first->image == quads[i].first->image;
-          if (!dup) barrier(cb, quads[i].first->image, 0, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+          if (!dup) barrier(cb, quads[i].first->image, 0, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, quads[i].first->layout);
         }
         barrier(cb, ring_[slot], 0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL);
         quads_drawn_ += quads.size();
@@ -292,7 +321,9 @@ namespace viple_xr {
       si.commandBufferCount = 1;
       si.pCommandBuffers = &cb;
       const int64_t t_submit = mono();
+      queue_lock();
       const VkResult r = vkQueueSubmit(queue_, 1, &si, fence_[slot]);
+      queue_unlock();
       lk.lock();
       if (r != VK_SUCCESS) {
         state_[slot] = FREE;
@@ -307,7 +338,7 @@ namespace viple_xr {
     std::string stats() {
       std::lock_guard lk(m_);
       char buf[160];
-      snprintf(buf, sizeof(buf), "cap[%s %ux%u sent=%llu acked=%llu dropped=%llu quads=%llu]", sock_ >= 0 ? "on" : "off", width_, height_,
+      snprintf(buf, sizeof(buf), "cap[%s %ux%u sent=%llu acked=%llu dropped=%llu quads=%llu]", link_.valid() ? "on" : "off", width_, height_,
         (unsigned long long) sent_, (unsigned long long) acked_, (unsigned long long) dropped_, (unsigned long long) quads_drawn_);
       return buf;
     }
@@ -321,9 +352,22 @@ namespace viple_xr {
     };
 
     static int64_t mono() {
-      timespec ts;
-      clock_gettime(CLOCK_MONOTONIC, &ts);
-      return (int64_t) ts.tv_sec * 1000000000ll + ts.tv_nsec;
+      return plat::mono_ns();
+    }
+
+    void queue_lock() {
+      if (qlock_.lock) qlock_.lock(qlock_.ctx);
+    }
+
+    void queue_unlock() {
+      if (qlock_.unlock) qlock_.unlock(qlock_.ctx);
+    }
+
+    // vkDeviceWaitIdle 要求外部同步這個裝置的所有 queue：DXVK 的裝置要拿它的送出佇列鎖
+    void wait_idle() {
+      queue_lock();
+      vkDeviceWaitIdle(dev_);
+      queue_unlock();
     }
 
     static void note(const char *s) {
@@ -352,7 +396,7 @@ namespace viple_xr {
       vkGetPhysicalDeviceMemoryProperties(phys_, &mp);
       for (int i = 0; i < kSlots; i++) {
         VkExternalMemoryImageCreateInfo emi {VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO};
-        emi.handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT;
+        emi.handleTypes = kCaptureMemHandleType;
         VkImageCreateInfo ici {VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
         ici.pNext = &emi;
         ici.imageType = VK_IMAGE_TYPE_2D;
@@ -380,7 +424,7 @@ namespace viple_xr {
         ded.image = ring_[i];
         VkExportMemoryAllocateInfo exp {VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO};
         exp.pNext = &ded;
-        exp.handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT;
+        exp.handleTypes = kCaptureMemHandleType;
         VkMemoryAllocateInfo ai {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
         ai.pNext = &exp;
         ai.allocationSize = req.size;
@@ -388,6 +432,15 @@ namespace viple_xr {
         if (vkAllocateMemory(dev_, &ai, nullptr, &ring_mem_[i]) != VK_SUCCESS) return false;
         if (vkBindImageMemory(dev_, ring_[i], ring_mem_[i], 0) != VK_SUCCESS) return false;
         ring_size_[i] = req.size;
+#if defined(_WIN32)
+        // Windows：handle 跟著擷取環活（Pull 模式下 server 收到 InitMsg 才自己複製，送出當下不能關），destroy_ring 才關
+        VkMemoryGetWin32HandleInfoKHR gi {VK_STRUCTURE_TYPE_MEMORY_GET_WIN32_HANDLE_INFO_KHR};
+        gi.memory = ring_mem_[i];
+        gi.handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_WIN32_BIT;
+        HANDLE h = nullptr;
+        if (get_mem_win32_(dev_, &gi, &h) != VK_SUCCESS || !h) return false;
+        ring_handle_[i] = h;
+#endif
       }
       width_ = w;
       height_ = h;
@@ -419,6 +472,10 @@ namespace viple_xr {
         if (ring_mem_[i]) vkFreeMemory(dev_, ring_mem_[i], nullptr);
         ring_[i] = VK_NULL_HANDLE;
         ring_mem_[i] = VK_NULL_HANDLE;
+#if defined(_WIN32)
+        viple_vr_ipc::close_handle(ring_handle_[i]);
+        ring_handle_[i] = viple_vr_ipc::kInvalidPlatformHandle;
+#endif
       }
       width_ = height_ = 0;
     }
@@ -593,34 +650,14 @@ namespace viple_xr {
       return ve.set;
     }
 
-    int try_connect() {
-      // §VR-IPC：控制 socket 給了 abstract 擷取名稱就先連那個（Steam 容器裡看不到下面的路徑）；連不上才試路徑
+    CaptureLink try_connect() {
+      // §VR-IPC：控制通道給的擷取名稱（Linux abstract、Windows pipe）；細節在 CaptureLink::open
       std::string abstract_name;
       {
         std::lock_guard lk(name_m_);
         abstract_name = abstract_name_;
       }
-      if (!abstract_name.empty()) {
-        std::string err;
-        const int afd = viple_vr_ipc::connect_abstract(abstract_name, getuid(), &err);
-        if (afd >= 0) return afd;
-        if (!abstract_logged_) {
-          abstract_logged_ = true;
-          std::string line = "[VIPLE-XR-CAP] @" + abstract_name + " 連不上（" + err + "），改試路徑式 capture.sock";
-          note(line.c_str());
-        }
-      }
-      const char *xdg = getenv("XDG_RUNTIME_DIR");
-      sockaddr_un addr {};
-      addr.sun_family = AF_UNIX;
-      snprintf(addr.sun_path, sizeof(addr.sun_path), "%s/%s/%s", xdg ? xdg : "/tmp", kSocketDir, kSocketName);
-      const int fd = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
-      if (fd < 0) return -1;
-      if (connect(fd, (sockaddr *) &addr, sizeof(addr)) != 0) {
-        close(fd);
-        return -1;
-      }
-      return fd;
+      return CaptureLink::open(abstract_name, &abstract_logged_);
     }
 
     // 持有 m_ 時呼叫
@@ -632,8 +669,12 @@ namespace viple_xr {
       msg.height = height_;
       msg.eye_width = eye_width_;
       msg.vk_format = (uint32_t) format_;
-      msg.pid = (uint32_t) getpid();
+      msg.pid = plat::process_id();
       memcpy(msg.device_uuid, uuid_, 16);
+#if defined(_WIN32)
+      for (int i = 0; i < kSlots; i++) msg.alloc_size[i] = ring_size_[i];
+      return link_.send_init(msg, ring_handle_);
+#else
       int fds[kSlots];
       for (int i = 0; i < kSlots; i++) {
         msg.alloc_size[i] = ring_size_[i];
@@ -645,27 +686,15 @@ namespace viple_xr {
           return false;
         }
       }
-      char ctrl[CMSG_SPACE(sizeof(fds))] {};
-      iovec iov {&msg, sizeof(msg)};
-      msghdr mh {};
-      mh.msg_iov = &iov;
-      mh.msg_iovlen = 1;
-      mh.msg_control = ctrl;
-      mh.msg_controllen = sizeof(ctrl);
-      cmsghdr *cm = CMSG_FIRSTHDR(&mh);
-      cm->cmsg_level = SOL_SOCKET;
-      cm->cmsg_type = SCM_RIGHTS;
-      cm->cmsg_len = CMSG_LEN(sizeof(fds));
-      memcpy(CMSG_DATA(cm), fds, sizeof(fds));
-      const ssize_t n = sendmsg(sock_, &mh, MSG_NOSIGNAL);
+      const bool ok = link_.send_init(msg, fds);
       for (int fd : fds) close(fd);
-      return n == (ssize_t) sizeof(msg);
+      return ok;
+#endif
     }
 
     // 持有 m_ 時呼叫
     void drop_connection_locked(const char *why) {
-      if (sock_ >= 0) close(sock_);
-      sock_ = -1;
+      link_.close();
       ring_sent_ = false;
       for (auto &s : state_) {
         if (s == SENT) s = FREE;
@@ -680,16 +709,15 @@ namespace viple_xr {
       std::unique_lock lk(m_);
       while (!stop_) {
         if (pending_.empty()) {
-          const int fd = sock_;
-          if (fd < 0) {
+          if (!link_.valid()) {
             cv_.wait_for(lk, std::chrono::milliseconds(200));
             continue;
           }
+          const CaptureLink::Token tok = link_.token();
           lk.unlock();
-          pollfd pfd {fd, POLLIN, 0};
-          const int pr = poll(&pfd, 1, 2);
+          const bool readable = CaptureLink::wait_readable(tok, 2);
           lk.lock();
-          if (pr > 0 && sock_ == fd) read_acks_locked();
+          if (readable && link_.valid() && link_.token() == tok) read_acks_locked();
           continue;
         }
         const Pending p = pending_.front();
@@ -698,12 +726,12 @@ namespace viple_xr {
         const VkResult r = vkWaitForFences(dev_, 1, &fence_[p.slot], VK_TRUE, 2000000000ull);
         const int64_t t_ready = mono();
         lk.lock();
-        if (r != VK_SUCCESS || sock_ < 0 || p.epoch != epoch_) {
+        if (r != VK_SUCCESS || !link_.valid() || p.epoch != epoch_) {
           state_[p.slot] = FREE;
           continue;
         }
         FrameMsg fm {p.tick, p.epoch, p.slot, p.t_submit, t_ready, p.display_time};
-        if (send(sock_, &fm, sizeof(fm), MSG_NOSIGNAL) != (ssize_t) sizeof(fm)) {
+        if (!link_.send_frame(fm)) {
           state_[p.slot] = FREE;
           drop_connection_locked("送 FrameMsg 失敗");
           continue;
@@ -718,16 +746,16 @@ namespace viple_xr {
     void read_acks_locked() {
       for (;;) {
         AckMsg a;
-        const ssize_t n = recv(sock_, &a, sizeof(a), MSG_DONTWAIT);
-        if (n == (ssize_t) sizeof(a)) {
+        const LinkRecv n = link_.recv_ack(a);
+        if (n == LinkRecv::Data) {
           if (a.epoch == epoch_ && a.slot < (uint32_t) kSlots && state_[a.slot] == SENT) {
             state_[a.slot] = FREE;
             acked_++;
           }
           continue;
         }
-        if (n == 0) drop_connection_locked("接收端關閉");
-        else if (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) drop_connection_locked("recv 錯誤");
+        if (n == LinkRecv::Closed) drop_connection_locked("接收端關閉");
+        else if (n == LinkRecv::Error) drop_connection_locked("recv 錯誤");
         return;
       }
     }
@@ -735,7 +763,13 @@ namespace viple_xr {
     VkPhysicalDevice phys_ = VK_NULL_HANDLE;
     VkDevice dev_ = VK_NULL_HANDLE;
     VkQueue queue_ = VK_NULL_HANDLE;
+#if defined(_WIN32)
+    PFN_vkGetMemoryWin32HandleKHR get_mem_win32_ = nullptr;
+    viple_vr_ipc::PlatformHandle ring_handle_[kSlots] {};  ///< 匯出的 NT handle，跟擷取環同生命週期
+#else
     PFN_vkGetMemoryFdKHR get_mem_fd_ = nullptr;
+#endif
+    QueueLock qlock_ {};
     VkCommandPool pool_ = VK_NULL_HANDLE;
     VkCommandBuffer cmd_[kSlots] {};
     VkFence fence_[kSlots] {};
@@ -772,7 +806,7 @@ namespace viple_xr {
     std::condition_variable cv_;
     std::thread worker_;
     bool stop_ = false;
-    int sock_ = -1;
+    CaptureLink link_ {};
     bool ring_sent_ = false;
     int64_t last_connect_ns_ = 0;
     uint32_t epoch_ = 0, next_slot_ = 0;
