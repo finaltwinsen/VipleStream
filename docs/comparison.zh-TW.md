@@ -13,6 +13,7 @@ VipleStream 與 Steam 內建串流（Steam Link／遠端暢玩，含串流到 St
 | **用戶端** | Windows、Linux x64、Android 9 以上、Steam Frame | Steam Link app：Windows、macOS、Linux、Android（含電視）、iOS／Apple TV／Vision Pro、樹莓派、Meta Quest；Steam Frame | 平台很多（含 iOS、Apple TV、Chromebook、樹莓派） |
 | **Steam Frame 的 PC VR** | ✓ 自帶 SteamVR driver | ✓ | — |
 | **眼動注視點編碼** | ✓ | ✓ | — |
+| **雙顯卡 VR 加速** | ✓ Linux 主機有兩張同型號的 NVIDIA 顯示卡時，每隻眼睛各用一張卡算圖與編碼（限[清單上的遊戲](dual_gpu.zh-TW.md)），2.0.490 起 | 官方資料沒有提到 | — |
 | **串流任何程式或整個桌面** | ✓ | ✓ | ✓ |
 | **外網免轉送連接埠、免 VPN** | ✓ 中繼＋UDP 打洞，認得 Tailscale | ✓ 2D（遠端暢玩）；VR 只在家用網路（官方沒有外網 VR） | 要轉送連接埠、UPnP 或 VPN |
 | **同時走多條網路** | ✓ 2D：區域網路內自動每條連線各送一份（Windows 主機、電腦版與 Steam Frame 用戶端），其他情況可開啟「啟用 MP-QUIC 多路徑傳輸」走 MP-QUIC 多路徑；VR：每條連線各送一份 | ✓ VR：串流轉接器＋Wi-Fi | — |
