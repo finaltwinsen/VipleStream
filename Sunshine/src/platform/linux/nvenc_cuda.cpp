@@ -1,11 +1,12 @@
 /**
  * @file src/platform/linux/nvenc_cuda.cpp
- * @brief dlopen libcuda.so.1 與 libnvidia-encode.so.1，匯入 opaque fd，PTX 轉 NV12，再交 HEVC。
+ * @brief dlopen libcuda.so.1 與 libnvidia-encode.so.1，匯入 opaque fd，PTX 轉 NV12，再交 HEVC（Windows runtime 路徑另可 AV1，§VR-WIN-AV1）。
  *
  * 函式庫留在行程裡，不 dlclose。匯入失敗的 fd 由我們 close；匯入成功的 fd 歸 CUDA，不能再 close。
  */
 #include "src/platform/linux/nvenc_cuda.h"
 
+#include "src/nvenc/av1_seq_header.h"  // §VR-WIN-AV1：AV1 level 固定（只依賴標準函式庫）
 #include "src/platform/linux/vr_linux_log.h"
 #include "src/vr/vr_dual_tiles.h"
 
@@ -14,6 +15,7 @@
 #include <chrono>
 #include <cstring>
 #include <fstream>
+#include <map>
 #include <mutex>
 #include <sstream>
 #include <utility>
@@ -310,6 +312,83 @@ namespace platf::linux_vr {
       ip.encodeConfig = &cfg;
     }
 
+    // §VR-WIN-AV1：AV1 版的 apply_hevc，欄位照 nvenc_base.cpp 的 case 2（VR、8-bit、4:2:0）。HEVC 的 apply_hevc 不動。
+    // 位元流維持預設的 low-overhead OBU（outputAnnexBFormat=0，含 temporal delimiter），跟 D3D11 的 AV1 一樣原樣進 VR 串流
+    void apply_av1(NV_ENC_CONFIG &cfg, NV_ENC_INITIALIZE_PARAMS &ip, const HevcParams &params) {
+      cfg.version = NV_ENC_CONFIG_VER;
+      cfg.profileGUID = NV_ENC_AV1_PROFILE_MAIN_GUID;
+      cfg.gopLength = params.gop_length;
+      cfg.frameIntervalP = static_cast<int32_t>(params.frame_interval_p);
+      cfg.rcParams.rateControlMode = static_cast<NV_ENC_PARAMS_RC_MODE>(params.rate_control_mode);
+      cfg.rcParams.averageBitRate = params.average_bitrate_bps;
+      cfg.rcParams.maxBitRate = params.max_bitrate_bps;
+      cfg.rcParams.vbvBufferSize = params.vbv_buffer_size;
+      cfg.rcParams.vbvInitialDelay = params.vbv_initial_delay;
+
+      NV_ENC_CONFIG_AV1 &av1 = cfg.encodeCodecConfig.av1Config;
+      av1.repeatSeqHdr = params.repeat_sps_pps ? 1u : 0u;  // 每張 key frame 都帶 sequence header
+      av1.idrPeriod = params.idr_period;
+      av1.chromaFormatIDC = params.chroma_format_idc;
+      av1.maxNumRefFramesInDPB = params.max_num_ref_frames;
+      av1.numFwdRefs = static_cast<NV_ENC_NUM_REF_FRAMES>(params.num_ref_l0);
+      av1.enableIntraRefresh = params.enable_intra_refresh ? 1u : 0u;
+      av1.intraRefreshCnt = params.intra_refresh_cnt;
+      av1.intraRefreshPeriod = params.intra_refresh_period;
+      av1.outputBitDepth = NV_ENC_BIT_DEPTH_8;
+      av1.inputBitDepth = NV_ENC_BIT_DEPTH_8;
+      // §VR-COLOR-RANGE：AV1 的色彩描述在 sequence header（對應 HEVC 的 VUI）
+      av1.colorPrimaries = static_cast<NV_ENC_VUI_COLOR_PRIMARIES>(params.colour_primaries);
+      av1.transferCharacteristics = static_cast<NV_ENC_VUI_TRANSFER_CHARACTERISTIC>(params.transfer_characteristics);
+      av1.matrixCoefficients = static_cast<NV_ENC_VUI_MATRIX_COEFFS>(params.colour_matrix);
+      av1.colorRange = params.full_range ? 1u : 0u;
+      av1.chromaSamplePosition = 1;
+
+      ip.version = NV_ENC_INITIALIZE_PARAMS_VER;
+      ip.encodeGUID = NV_ENC_CODEC_AV1_GUID;
+      ip.presetGUID = NV_ENC_PRESET_P1_GUID;
+      ip.tuningInfo = NV_ENC_TUNING_INFO_ULTRA_LOW_LATENCY;
+      ip.encodeWidth = params.width;
+      ip.darWidth = params.width;
+      ip.maxEncodeWidth = params.width;
+      ip.encodeHeight = params.height;
+      ip.darHeight = params.height;
+      ip.maxEncodeHeight = params.height;
+      ip.frameRateNum = params.fps;
+      ip.frameRateDen = 1;
+      ip.enablePTD = params.enable_ptd ? 1u : 0u;
+      ip.encodeConfig = &cfg;
+    }
+
+    GUID codec_guid(VideoCodec codec) {
+      return codec == VideoCodec::Av1 ? NV_ENC_CODEC_AV1_GUID : NV_ENC_CODEC_HEVC_GUID;
+    }
+
+    const char *codec_label(VideoCodec codec) {
+      return codec == VideoCodec::Av1 ? "av1" : "hevc";
+    }
+
+    /// §VR-WIN-AV1：已開的 NVENC session 支援的 encode GUID 裡有沒有 want。查不到清單回 -1
+    int session_has_codec(NvencApi &nv, void *encoder, const GUID &want) {
+      if (nv.fn.nvEncGetEncodeGUIDCount == nullptr || nv.fn.nvEncGetEncodeGUIDs == nullptr) {
+        return -1;
+      }
+      uint32_t count = 0;
+      if (nv.fn.nvEncGetEncodeGUIDCount(encoder, &count) != NV_ENC_SUCCESS) {
+        return -1;
+      }
+      std::vector<GUID> guids(count);
+      uint32_t got = 0;
+      if (count > 0 && nv.fn.nvEncGetEncodeGUIDs(encoder, guids.data(), count, &got) != NV_ENC_SUCCESS) {
+        return -1;
+      }
+      for (uint32_t i = 0; i < got && i < count; ++i) {
+        if (std::memcmp(&guids[i], &want, sizeof(GUID)) == 0) {
+          return 1;
+        }
+      }
+      return 0;
+    }
+
     void disable_intra(HevcParams &params) {
       params.enable_intra_refresh = false;
       params.single_slice_intra_refresh = false;
@@ -388,6 +467,16 @@ namespace platf::linux_vr {
       params.intra_refresh_period = period;
       params.single_slice_intra_refresh = true;
       params.output_recovery_point_sei = true;
+    }
+    if (request.codec == VideoCodec::Av1) {
+      // §VR-WIN-AV1：比照 nvenc_base.cpp 的 §VR-AV1-CBR（VR 場次的 AV1）。HEVC 上面的值不動
+      params.codec = VideoCodec::Av1;
+      params.average_bitrate_bps = av1_cbr_average_bps(params.max_bitrate_bps);
+      params.vbv_buffer_size = params.average_bitrate_bps / request.fps;
+      params.vbv_initial_delay = params.vbv_buffer_size;
+      // AV1 沒有 singleSliceIntraRefresh／recovery point SEI
+      params.single_slice_intra_refresh = false;
+      params.output_recovery_point_sei = false;
     }
     params.ok = true;
     return params;
@@ -578,6 +667,10 @@ namespace platf::linux_vr {
     // 建立時選出的 level／tier 夠用。讀不到就不固定（照舊自動選），只記 warning。呼叫時 CUDA context 要在目前執行緒上。
     void pin_level_for_reconfigure() {
       level_pinned = false;
+      if (params.codec == VideoCodec::Av1) {
+        pin_av1_level_for_reconfigure();
+        return;
+      }
       NV_ENC_CONFIG_HEVC &hevc = stored_cfg.encodeCodecConfig.hevcConfig;
       if (hevc.level != NV_ENC_LEVEL_AUTOSELECT) {
         return;  // 已經明確指定，本來就不會變
@@ -609,6 +702,43 @@ namespace platf::linux_vr {
       hevc.tier = parsed.high_tier ? NV_ENC_TIER_HEVC_HIGH : NV_ENC_TIER_HEVC_MAIN;
       level_pinned = true;
       BOOST_LOG(info) << "[VIPLE-VR-LINUX] pinned HEVC level_idc=" << parsed.level_idc << " tier=" << (parsed.high_tier ? "high" : "main")
+                      << " for mid-stream bitrate changes";
+    }
+
+    // §VR-WIN-AV1：AV1 版（nvenc_base.cpp 的 pin_level_for_reconfigure 的 AV1 分支）：sequence header 的 seq_level_idx／seq_tier
+    // 寫回 av1Config.level／tier（NVENC 的列舉值與 seq_level_idx 相同）。sequence params 直接是 OBU，不用找起始碼
+    void pin_av1_level_for_reconfigure() {
+      NV_ENC_CONFIG_AV1 &av1 = stored_cfg.encodeCodecConfig.av1Config;
+      if (av1.level != NV_ENC_LEVEL_AV1_AUTOSELECT) {
+        return;
+      }
+      NvencApi &nv = nvenc_api();
+      if (nv.fn.nvEncGetSequenceParams == nullptr) {
+        BOOST_LOG(warning) << "[VIPLE-VR-WINRT] nvEncGetSequenceParams missing; AV1 level not pinned (a bitrate change may change the sequence header)";
+        return;
+      }
+      std::vector<uint8_t> header(1024);
+      uint32_t header_size = 0;
+      NV_ENC_SEQUENCE_PARAM_PAYLOAD payload {};
+      payload.version = NV_ENC_SEQUENCE_PARAM_PAYLOAD_VER;
+      payload.inBufferSize = static_cast<uint32_t>(header.size());
+      payload.spsppsBuffer = header.data();
+      payload.outSPSPPSPayloadSize = &header_size;
+      if (nv.fn.nvEncGetSequenceParams(encoder, &payload) != NV_ENC_SUCCESS) {
+        BOOST_LOG(warning) << "[VIPLE-VR-WINRT] nvEncGetSequenceParams failed; AV1 level not pinned (a bitrate change may change the sequence header)";
+        return;
+      }
+      nvenc_av1::seq_header_info parsed;
+      if (!nvenc_av1::parse_sequence_params(header.data(), std::min<size_t>(header_size, header.size()), parsed) || parsed.seq_level_idx == 0) {
+        BOOST_LOG(warning) << "[VIPLE-VR-WINRT] AV1 sequence header not found (" << header_size << " bytes); AV1 level not pinned";
+        return;
+      }
+      unpinned_level = av1.level;
+      unpinned_tier = av1.tier;
+      av1.level = parsed.seq_level_idx;
+      av1.tier = parsed.seq_tier ? NV_ENC_TIER_AV1_1 : NV_ENC_TIER_AV1_0;
+      level_pinned = true;
+      BOOST_LOG(info) << "[VIPLE-VR-WINRT] pinned AV1 seq_level_idx=" << parsed.seq_level_idx << " tier=" << (parsed.seq_tier ? "high" : "main")
                       << " for mid-stream bitrate changes";
     }
   };
@@ -723,6 +853,76 @@ namespace platf::linux_vr {
       return 0;
     }
     return count;
+  }
+
+  int NvencCuda::av1_support(int cuda_device, std::string *why) {
+    auto set_why = [&](const std::string &text) {
+      if (why != nullptr) {
+        *why = text;
+      }
+    };
+    // 結果只在查到（0 或 1）時快取；查不到（-1）下次再試
+    static std::mutex cache_mu;
+    static std::map<int, int> cache;
+    {
+      std::lock_guard lock(cache_mu);
+      if (const auto it = cache.find(cuda_device); it != cache.end()) {
+        return it->second;
+      }
+    }
+    CudaApi &cu = cuda_api();
+    NvencApi &nv = nvenc_api();
+    if (!cu.ready) {
+      set_why(cu.error.empty() ? "CUDA is not loaded" : cu.error);
+      return -1;
+    }
+    if (!nv.ready) {
+      set_why(nv.error.empty() ? "NVENC is not loaded" : nv.error);
+      return -1;
+    }
+    int count = 0;
+    if (cuda_device < 0 || cu.cuInit(0) != CUDA_SUCCESS || cu.cuDeviceGetCount(&count) != CUDA_SUCCESS || cuda_device >= count) {
+      set_why("cuda device " + std::to_string(cuda_device) + " is not present");
+      return -1;
+    }
+    CUdevice device = 0;
+    if (cu.cuDeviceGet(&device, cuda_device) != CUDA_SUCCESS) {
+      set_why("cuDeviceGet failed");
+      return -1;
+    }
+    CUcontext ctx = nullptr;
+    if (cu.cuCtxCreate(&ctx, 0, device) != CUDA_SUCCESS || ctx == nullptr) {
+      set_why("cuCtxCreate failed");
+      return -1;
+    }
+    int result = -1;
+    NV_ENC_OPEN_ENCODE_SESSION_EX_PARAMS session {};
+    session.version = NV_ENC_OPEN_ENCODE_SESSION_EX_PARAMS_VER;
+    session.deviceType = NV_ENC_DEVICE_TYPE_CUDA;
+    session.device = ctx;
+    session.apiVersion = NVENCAPI_VERSION;
+#if defined(_WIN32)
+    nv.reassert_version();
+#endif
+    void *encoder = nullptr;
+    const NVENCSTATUS opened = nv.fn.nvEncOpenEncodeSessionEx(&session, &encoder);
+    if (opened == NV_ENC_SUCCESS && encoder != nullptr) {
+      result = session_has_codec(nv, encoder, NV_ENC_CODEC_AV1_GUID);
+      if (result < 0) {
+        set_why("nvEncGetEncodeGUIDs failed");
+      }
+      nv.fn.nvEncDestroyEncoder(encoder);
+    } else {
+      set_why("nvEncOpenEncodeSessionEx failed (status " + std::to_string(static_cast<int>(opened)) + ")");
+    }
+    CUcontext dumped = nullptr;
+    cu.cuCtxPopCurrent(&dumped);
+    cu.cuCtxDestroy(ctx);
+    if (result >= 0) {
+      std::lock_guard lock(cache_mu);
+      cache[cuda_device] = result;
+    }
+    return result;
   }
 
   bool NvencCuda::open(const EncoderRequest &request, const std::string &ptx_path) {
@@ -858,12 +1058,18 @@ namespace platf::linux_vr {
       return fail(open_failed("nvEncOpenEncodeSessionEx failed"));
     }
 
+    // §VR-WIN-AV1：這張卡（照擷取環的 UUID 選的那張）的 NVENC 沒有 AV1 就明確失敗，不交給 nvEncInitializeEncoder 回一個籠統的錯
+    const GUID encode_guid = codec_guid(impl_->params.codec);
+    if (impl_->params.codec == VideoCodec::Av1 && session_has_codec(nv, impl_->encoder, encode_guid) == 0) {
+      return fail(std::string("NVENC on ") + device_name + " has no AV1 encoder");
+    }
+
     auto cap_value = [&](NV_ENC_CAPS cap) {
       NV_ENC_CAPS_PARAM query {};
       query.version = NV_ENC_CAPS_PARAM_VER;
       query.capsToQuery = cap;
       int value = -1;
-      if (nv.fn.nvEncGetEncodeCaps(impl_->encoder, NV_ENC_CODEC_HEVC_GUID, &query, &value) != NV_ENC_SUCCESS) {
+      if (nv.fn.nvEncGetEncodeCaps(impl_->encoder, encode_guid, &query, &value) != NV_ENC_SUCCESS) {
         return -1;
       }
       return value;
@@ -913,17 +1119,21 @@ namespace platf::linux_vr {
       NV_ENC_PRESET_CONFIG preset {};
       preset.version = NV_ENC_PRESET_CONFIG_VER;
       preset.presetCfg.version = NV_ENC_CONFIG_VER;
-      if (nv.fn.nvEncGetEncodePresetConfigEx(impl_->encoder, NV_ENC_CODEC_HEVC_GUID, NV_ENC_PRESET_P1_GUID, NV_ENC_TUNING_INFO_ULTRA_LOW_LATENCY, &preset) != NV_ENC_SUCCESS) {
+      if (nv.fn.nvEncGetEncodePresetConfigEx(impl_->encoder, encode_guid, NV_ENC_PRESET_P1_GUID, NV_ENC_TUNING_INFO_ULTRA_LOW_LATENCY, &preset) != NV_ENC_SUCCESS) {
         return fail("nvEncGetEncodePresetConfigEx failed");
       }
       NV_ENC_CONFIG cfg = preset.presetCfg;
       NV_ENC_INITIALIZE_PARAMS ip {};
-      apply_hevc(cfg, ip, attempts[attempt]);
+      if (attempts[attempt].codec == VideoCodec::Av1) {
+        apply_av1(cfg, ip, attempts[attempt]);
+      } else {
+        apply_hevc(cfg, ip, attempts[attempt]);
+      }
       if (nv.fn.nvEncInitializeEncoder(impl_->encoder, &ip) == NV_ENC_SUCCESS) {
         impl_->params = attempts[attempt];
-        // §VR-RFI：要多張參考、而且驅動支援作廢參考才算
-        impl_->params.ref_pic_invalidation = impl_->params.max_num_ref_frames > 1u && cap_value(NV_ENC_CAPS_SUPPORT_REF_PIC_INVALIDATION) > 0 &&
-                                             nv.fn.nvEncInvalidateRefFrames != nullptr;
+        // §VR-RFI：要多張參考、而且驅動支援作廢參考才算。§VR-WIN-AV1：AV1 不用（丟幀照協商的政策走 IDR，協商也只給 HEVC 開 RFI）
+        impl_->params.ref_pic_invalidation = impl_->params.codec != VideoCodec::Av1 && impl_->params.max_num_ref_frames > 1u &&
+                                             cap_value(NV_ENC_CAPS_SUPPORT_REF_PIC_INVALIDATION) > 0 && nv.fn.nvEncInvalidateRefFrames != nullptr;
         impl_->have_last = false;
         impl_->have_idr = false;
         impl_->have_inval = false;
@@ -983,6 +1193,13 @@ namespace platf::linux_vr {
                     << " requested=" << (request.full_range ? "full" : "limited")
                     << " matrix=bt709 vui=" << (impl_->params.video_signal_type_present ? 1 : 0)
                     << " ptx=" << (impl_->kernel_v2 ? "v2" : "legacy");
+    if (impl_->params.codec == VideoCodec::Av1) {
+      // §VR-WIN-AV1：HEVC 的 log 照舊；AV1 另印一行（碼率是 §VR-AV1-CBR 縮放後的 average）
+      BOOST_LOG(info) << "[VIPLE-VR-WINRT] nvenc codec=" << codec_label(impl_->params.codec) << " device=" << request.cuda_device
+                      << " average=" << impl_->params.average_bitrate_bps / 1000u << " kbps max=" << impl_->params.max_bitrate_bps / 1000u
+                      << " kbps vbv=" << impl_->params.vbv_buffer_size << " bits refs=" << impl_->params.max_num_ref_frames
+                      << " level=" << (impl_->level_pinned ? "pinned" : "auto");
+    }
     return true;
   }
 
@@ -1398,7 +1615,12 @@ namespace platf::linux_vr {
     picture.pictureStruct = NV_ENC_PIC_STRUCT_FRAME;
     picture.inputTimeStamp = frame_index;
     picture.encodePicFlags = pic.encode_pic_flags;
-    picture.codecPicParams.hevcPicParams.forceIntraRefreshWithFrameCnt = pic.force_intra_refresh_with_frame_cnt;
+    // codecPicParams 是 union：AV1 要寫 av1PicParams（§VR-WIN-AV1），HEVC 照舊
+    if (impl_->params.codec == VideoCodec::Av1) {
+      picture.codecPicParams.av1PicParams.forceIntraRefreshWithFrameCnt = pic.force_intra_refresh_with_frame_cnt;
+    } else {
+      picture.codecPicParams.hevcPicParams.forceIntraRefreshWithFrameCnt = pic.force_intra_refresh_with_frame_cnt;
+    }
     NVENCSTATUS encoded = nv.fn.nvEncEncodePicture(impl_->encoder, &picture);
 
     NV_ENC_LOCK_BITSTREAM locked {};
@@ -1514,15 +1736,19 @@ namespace platf::linux_vr {
       return false;
     }
     const uint32_t fps = std::max<uint32_t>(1u, impl_->stored_init.frameRateNum);
-    const uint32_t average = bitrate_kbps * 1000u;
+    // §VR-WIN-AV1：AV1 跟建立時同一條 §VR-AV1-CBR 縮放（average 縮、max 用要求值、VBV 用縮放後的一張）；HEVC 照舊
+    const bool av1 = impl_->params.codec == VideoCodec::Av1;
+    const uint32_t requested = bitrate_kbps * 1000u;
+    const uint32_t average = av1 ? av1_cbr_average_bps(requested) : requested;
+    const uint32_t max_bps = av1 ? requested : average;
     const uint32_t vbv = average / fps;
     NV_ENC_CONFIG cfg = impl_->stored_cfg;
-    if (cfg.rcParams.averageBitRate == average && cfg.rcParams.maxBitRate == average && cfg.rcParams.vbvBufferSize == vbv) {
+    if (cfg.rcParams.averageBitRate == average && cfg.rcParams.maxBitRate == max_bps && cfg.rcParams.vbvBufferSize == vbv) {
       return true;  // 編碼器已經是這個值（例如半速換算後重送同一個值），不必再叫驅動
     }
-    const uint32_t old_kbps = cfg.rcParams.averageBitRate / 1000u;
+    const uint32_t old_kbps = (av1 ? cfg.rcParams.maxBitRate : cfg.rcParams.averageBitRate) / 1000u;
     cfg.rcParams.averageBitRate = average;
-    cfg.rcParams.maxBitRate = average;
+    cfg.rcParams.maxBitRate = max_bps;
     cfg.rcParams.vbvBufferSize = vbv;
     cfg.rcParams.vbvInitialDelay = vbv;
 
@@ -1546,8 +1772,13 @@ namespace platf::linux_vr {
       // §SF-PARAMSETS 同一條退路：固定的 level／tier 被拒時改回自動選擇再送一次，碼率控制不因固定而失效
       BOOST_LOG(warning) << "[VIPLE-VR-LINUX] bitrate reconfigure to " << bitrate_kbps << " kbps rejected with pinned level/tier (status="
                          << static_cast<int>(status) << "), retrying with auto-selected level";
-      cfg.encodeCodecConfig.hevcConfig.level = impl_->unpinned_level;
-      cfg.encodeCodecConfig.hevcConfig.tier = impl_->unpinned_tier;
+      if (av1) {
+        cfg.encodeCodecConfig.av1Config.level = impl_->unpinned_level;
+        cfg.encodeCodecConfig.av1Config.tier = impl_->unpinned_tier;
+      } else {
+        cfg.encodeCodecConfig.hevcConfig.level = impl_->unpinned_level;
+        cfg.encodeCodecConfig.hevcConfig.tier = impl_->unpinned_tier;
+      }
       status = send_reconfigure();
       unpinned = status == NV_ENC_SUCCESS;
     }
@@ -1564,7 +1795,7 @@ namespace platf::linux_vr {
       impl_->level_pinned = false;
     }
     impl_->params.average_bitrate_bps = average;
-    impl_->params.max_bitrate_bps = average;
+    impl_->params.max_bitrate_bps = max_bps;
     impl_->params.vbv_buffer_size = vbv;
     impl_->params.vbv_initial_delay = vbv;
     // 平滑過渡在 VR 一秒可能好幾次：第一次印 info（實機驗證看得到這條路有作用），之後 debug（同 Windows）

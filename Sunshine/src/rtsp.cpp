@@ -1484,7 +1484,7 @@ namespace rtsp_stream {
           }
         }
 #endif
-        // §VR-WIN-RUNTIME：CUDA 那份編碼器只出 8-bit HEVC（跟 Linux 一樣），不協商 10-bit
+        // §VR-WIN-RUNTIME：CUDA 那份編碼器只出 8-bit（HEVC，或 §VR-WIN-AV1 的 AV1；AV1 本來就不走這裡的 10-bit），不協商 10-bit
         const bool vr_10bit = config.monitor.dynamicRange != 0 && neg.video_format() == 1 && video::hevc_10bit_supported() && !neg.win_runtime;
         override_field("dynamicRange", config.monitor.dynamicRange, vr_10bit ? 1 : 0);
         if (vr_10bit) {

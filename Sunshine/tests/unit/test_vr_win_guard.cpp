@@ -552,6 +552,35 @@ TEST_F(VrWinGuard, DxvkRemovalIsHashChecked) {
   EXPECT_FALSE(fs::exists(root / "game" / "dxgi.dll"));
 }
 
+TEST_F(VrWinGuard, DxvkLogsCreatedDuringSessionAreRemoved) {
+  // 切換前就有 d3d11 的 log（使用者自己跑過 DXVK）；dxgi 的 log 是這一場才產生的
+  spit(root / "game" / "pong_waves_vr_d3d11.log", "user's earlier log");
+  t.dxvk_log_names = {L"pong_waves_vr_d3d11.log", L"pong_waves_vr_dxgi.log", L"..\\escape.log"};
+  auto o = ops();
+  const auto r = oddeye_guard_switch(o, paths, t);
+  ASSERT_TRUE(r.ok) << r.error;
+  EXPECT_EQ(r.items.size(), 7u);  // log 沒有切換步驟；不安全的檔名直接略過
+  spit(root / "game" / "pong_waves_vr_d3d11.log", "user's earlier log + this session");
+  spit(root / "game" / "pong_waves_vr_dxgi.log", "this session");
+  const auto rr = oddeye_guard_restore(o, paths);
+  ASSERT_TRUE(rr.ok) << rr.error;
+  EXPECT_EQ(action_of(rr, "pong_waves_vr_d3d11.log"), "skipped-existed");
+  EXPECT_EQ(action_of(rr, "pong_waves_vr_dxgi.log"), "removed");
+  EXPECT_EQ(action_of(rr, "escape.log"), "<none>");
+  EXPECT_TRUE(fs::exists(root / "game" / "pong_waves_vr_d3d11.log"));
+  EXPECT_FALSE(fs::exists(root / "game" / "pong_waves_vr_dxgi.log"));
+  EXPECT_FALSE(oddeye_guard_pending(o, paths));
+}
+
+TEST_F(VrWinGuard, DxvkLogNotWrittenIsSkipped) {
+  t.dxvk_log_names = {L"pong_waves_vr_d3d11.log"};
+  auto o = ops();
+  ASSERT_TRUE(oddeye_guard_switch(o, paths, t).ok);
+  const auto rr = oddeye_guard_restore(o, paths);
+  ASSERT_TRUE(rr.ok) << rr.error;
+  EXPECT_EQ(action_of(rr, "pong_waves_vr_d3d11.log"), "skipped-missing");
+}
+
 TEST_F(VrWinGuard, NoDxvkNoLayerTouchesOnlyRuntimes) {
   t.dxvk = false;
   t.layer_dll.clear();

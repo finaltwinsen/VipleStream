@@ -56,6 +56,13 @@ namespace platf::linux_vr {
     Argb10,
   };
 
+  // §VR-WIN-AV1（2026-12-09）：輸出格式。Linux 一律 HEVC（VR 擷取不收 AV1，vr/vr_av1_policy.h）；
+  // AV1 只有 Windows 的 runtime 路徑（異色瞳 M1）在編碼卡有 AV1 NVENC 時才會要求。
+  enum class VideoCodec {
+    Hevc,
+    Av1,
+  };
+
   struct EncoderRequest {
     int cuda_device = 0;
     uint32_t width = 0;
@@ -72,7 +79,18 @@ namespace platf::linux_vr {
     bool full_range = false;
     // §VR-RFI：參考緩衝的張數（0＝預設 5）。丟張後要作廢的範圍必須小於這個數字，才還留著丟張之前那張可以參考
     uint32_t max_ref_frames = 0;
+    // §VR-WIN-AV1：預設 HEVC（Linux 永遠是這個值）
+    VideoCodec codec = VideoCodec::Hevc;
   };
+
+  // §VR-WIN-AV1：照 nvenc_base.cpp 的 §VR-AV1-CBR——AV1 的 CBR 實測比要求多送約 9%，VR 場次的 average 乘 1000/1090、
+  // max 用要求值、VBV 用縮放後的一張。HEVC 不縮
+  inline constexpr uint32_t kAv1CbrNumer = 1000u;
+  inline constexpr uint32_t kAv1CbrDenom = 1090u;
+
+  inline uint32_t av1_cbr_average_bps(uint32_t requested_bps) {
+    return static_cast<uint32_t>(static_cast<uint64_t>(requested_bps) * kAv1CbrNumer / kAv1CbrDenom);
+  }
 
   // §VR-RFI：VR 場次的參考緩衝。7 張參考＋目前這張＝8，是 HEVC level 5.2 在每眼 2160x2160 時的上限
   // （畫面大小超過該 level 上限的一半時 MaxDpbSize＝8）；可以作廢最多 6 張，144 Hz 約 41 ms、90 Hz 約 66 ms
@@ -119,6 +137,9 @@ namespace platf::linux_vr {
     uint32_t colour_primaries = kVuiBt709;
     uint32_t transfer_characteristics = kVuiBt709;
     uint32_t colour_matrix = kVuiBt709;
+    // §VR-WIN-AV1：輸出格式。AV1 時上面的 VUI 欄位寫進 sequence header 的色彩描述，single_slice_intra_refresh 一律 false
+    // （AV1 沒有這個欄位），ref_pic_invalidation 一律 false（AV1 丟幀照協商的政策走 IDR，跟 Windows D3D11 的 AV1 一樣）
+    VideoCodec codec = VideoCodec::Hevc;
   };
 
   struct PicParams {
@@ -170,10 +191,15 @@ namespace platf::linux_vr {
     static int find_device_by_uuid(const uint8_t uuid[16], char *name, size_t name_len, std::string *error);
 
     // pixel 不是 Nv12 直接失敗，不會去動 GPU。ptx_path 是 bgra_to_nv12 的 PTX。
+    // request.codec＝Av1 而這張卡的 NVENC 沒有 AV1 時失敗（last_error 寫明）。
     bool open(const EncoderRequest &request, const std::string &ptx_path);
 
     // 已載入的 CUDA 裝置數。失敗回 0。不會建立 context。
     static int device_count();
+
+    // §VR-WIN-AV1：這個 CUDA 裝置的 NVENC 能不能出 AV1（開一個暫時的 context＋NVENC session 查 encode GUID 清單）。
+    // 1＝能、0＝不能、-1＝查不到（*why 放原因）。結果依裝置編號快取（同一個行程裡編號不變）。會建立並銷毀 context。
+    static int av1_support(int cuda_device, std::string *why);
 
     // 單邊上限。超過就不要匯入（改送等待畫面）。runtime 每眼最大 8192，並排最寬 16384。
     static inline constexpr uint32_t kMaxCaptureEdge = 16384u;

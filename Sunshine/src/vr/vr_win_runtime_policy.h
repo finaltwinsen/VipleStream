@@ -8,6 +8,7 @@
  * DXVK＋OpenComposite），runtime 經 named pipe 連上 server（控制＋擷取），server 把擷取的 OPAQUE_WIN32 影像匯入 CUDA、
  * PTX 轉 NV12、NVENC 編碼（跟 Linux 同一份 display_linux_vr.cpp／nvenc_cuda.cpp）。不經 SteamVR 與我們的 SteamVR driver。
  * 預設 disabled：Windows server 照舊走 SteamVR driver（display_vr_t）。
+ * 編碼格式（§VR-WIN-AV1，2026-12-09）：8-bit HEVC，或協商成 AV1 且編碼卡（runtime 預設交給遊戲的那張）的 NVENC 有 AV1 時出 AV1。
  *
  * 決定只在 /launch 協商時做一次（nvhttp.cpp 的 vr_negotiate），結果存在 negotiated_t::win_runtime，RTSP（選 display）與
  * 編排器（選流程）都讀同一個值：不會一邊建了 CUDA display、另一邊卻開了 SteamVR。條件不成立就照舊走 SteamVR（記一行原因）；
@@ -16,11 +17,15 @@
  * ── 隨附檔放哪裡（server 安裝目錄底下；打包進安裝程式不在 M1 範圍，這裡只定義查找）──
  *   <install>\vr\viple_openxr.json            OpenXR runtime manifest（library_path 指同目錄的 viple_openxr.dll）
  *   <install>\vr\viple_openxr.dll
- *   <install>\vr\opencomposite\bin\vrclient_x64.dll   OpenComposite（openvrpaths.vrpath 的 runtime 指到 <install>\vr\opencomposite）
+ *   <install>\vr\opencomposite\bin\vrclient_x64.dll   OpenComposite 的來源。OC 每次啟動要在自己的 DLL 旁寫 applist.json，
+ *                                                      protected 目錄寫不進去，所以開場前以主控台使用者身分複製到
+ *                                                      %LOCALAPPDATA%\VipleStream\vr\opencomposite\bin\，openvrpaths.vrpath 的 runtime
+ *                                                      指到那一份（vr_win_runtime.h 的 stage_opencomposite_for_user，2.0.513 起）
  *   <install>\vr\dxvk\d3d11.dll、dxgi.dll     DXVK（x64）；只有遊戲表標了 dxvk 的遊戲才需要
  *   <install>\vr\VkLayer_viple_dualgpu.dll    異色瞳 layer（M2；M1 不用）
  *   <install>\vr_bgra_to_nv12.ptx 或 <install>\vr\vr_bgra_to_nv12.ptx   擷取轉 NV12 的 PTX（建置時產生在執行檔旁）
- * 安裝目錄是 server 的 protected 目錄（一般使用者不可寫），HKLM ActiveRuntime 指到這裡的 manifest。
+ * 安裝目錄是 server 的 protected 目錄（一般使用者不可寫），HKLM ActiveRuntime 指到這裡的 manifest；
+ * 使用者可寫的只有上面那份 OpenComposite 副本（它本來就只被那個使用者自己的遊戲載入）。
  */
 #pragma once
 
@@ -32,6 +37,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace vr::win_runtime {
 
@@ -57,13 +63,30 @@ namespace vr::win_runtime {
     bool dxvk;  ///< exe 旁放 DXVK 的 d3d11.dll／dxgi.dll／dxvk.conf
     bool hide_nvidia_gpu;  ///< dxvk.conf 的 dxgi.hideNvidiaGpu（DXVK 預設 True；桌球要 False，否則球桌變白）
     const char *exe_subdir;  ///< 遊戲 exe 所在目錄，相對於 Steam 的安裝目錄（空＝安裝目錄本身）
+    const char *exe_stem;  ///< 遊戲 exe 的主檔名（不含 .exe）：DXVK 的 log 叫 <exe_stem>_d3d11.log／_dxgi.log。空＝不清 log
   };
 
   inline constexpr game_t kGames[] = {
     // Unity、OpenVR、D3D11。12-08 host 經 Steam＋DXVK＋OpenComposite＋viple_openxr.dll 實測出畫面（temp/agents/1208/w3/FINDINGS.md）；
     // exe 是安裝目錄下的 pong_waves_vr.exe
-    {488310, "Eleven Table Tennis", true, false, ""},
+    {488310, "Eleven Table Tennis", true, false, "", "pong_waves_vr"},
   };
+
+  /// DXVK 在 exe 旁寫的兩個 log 的檔名（DXVK_LOG_PATH 沒設時寫在工作目錄，Steam 開的遊戲＝exe 所在目錄）。
+  /// 不用 DXVK 或沒填 exe_stem 的遊戲回空。exe_stem 含路徑字元時也回空（防表寫錯）
+  inline std::vector<std::wstring> dxvk_log_names(const game_t &game) {
+    if (!game.dxvk || game.exe_stem == nullptr || game.exe_stem[0] == '\0') {
+      return {};
+    }
+    std::wstring stem;
+    for (const char *c = game.exe_stem; *c; ++c) {
+      if (*c == '\\' || *c == '/' || *c == ':' || static_cast<unsigned char>(*c) >= 0x80) {
+        return {};
+      }
+      stem.push_back(static_cast<wchar_t>(*c));
+    }
+    return {stem + L"_d3d11.log", stem + L"_dxgi.log"};
+  }
 
   inline const game_t *find_game(uint32_t steam_appid) {
     if (steam_appid == 0) {
@@ -243,7 +266,10 @@ namespace vr::win_runtime {
     bool bench = false;  ///< VR 網路測試（播片段，不開遊戲）
     uint32_t steam_appid = 0;
     bool direct_shortcut = false;  ///< §PALVR-DIRECT 捷徑標了 direct（那條路自己擷取）
-    bool hevc = false;  ///< 協商出來的編碼是 HEVC（NvencCuda 只出 8-bit HEVC）
+    bool hevc = false;  ///< 協商出來的編碼是 HEVC（8-bit）
+    bool av1 = false;  ///< §VR-WIN-AV1：協商出來的編碼是 AV1（8-bit）
+    int av1_gpu = -1;  ///< §VR-WIN-AV1：編碼卡的 NVENC 有沒有 AV1（1 有、0 沒有、-1 查不到）；只在 av1 時查（runtime_decide 填）
+    std::string av1_gpu_why;  ///< 查不到時的原因
     bool dual_eye = false;  ///< 協商成一卡一眼（M2 才做）
     const game_t *game = nullptr;  ///< find_game(steam_appid)
     bool assets_ok = false;
@@ -283,8 +309,14 @@ namespace vr::win_runtime {
       d.reason = "appid " + std::to_string(in.steam_appid) + " is not in the Windows runtime game list";
       return d;
     }
-    if (!in.hevc) {
-      d.reason = "the negotiated codec is not HEVC (the CUDA encoder outputs 8-bit HEVC only)";
+    if (!in.hevc && !in.av1) {
+      d.reason = "the negotiated codec is neither HEVC nor AV1 (the CUDA encoder outputs 8-bit HEVC or AV1)";
+      return d;
+    }
+    if (in.av1 && in.av1_gpu != 1) {
+      // 照舊走 SteamVR（D3D11 那條路自己的 AV1）。查不到也當沒有：寧可走已知可行的路
+      d.reason = in.av1_gpu == 0 ? std::string("AV1 negotiated but the encoding GPU's NVENC has no AV1") :
+                                   "AV1 negotiated but the encoding GPU's AV1 support is unknown (" + (in.av1_gpu_why.empty() ? std::string("not checked") : in.av1_gpu_why) + ")";
       return d;
     }
     if (in.dual_eye) {

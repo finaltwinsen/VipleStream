@@ -1031,6 +1031,7 @@ namespace vr::orchestrator {
       targets.game_exe_dir = exe_dir;
       targets.dxvk_d3d11 = assets.assets.dxvk_d3d11;
       targets.dxvk_dxgi = assets.assets.dxvk_dxgi;
+      targets.dxvk_log_names = wrt::dxvk_log_names(*game);  // 還原時清掉這一場 DXVK 寫的 log
       targets.steam_appid = appid;  // layer_dll 留空：M1 不放異色瞳 layer
       const wvr::oddeye_guard_result_t gr = wvr::oddeye_guard_switch(*ops, gpaths, targets);
       for (const auto &item : gr.items) {

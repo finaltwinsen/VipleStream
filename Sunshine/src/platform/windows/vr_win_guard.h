@@ -9,6 +9,7 @@
  *      （server 自己的 external_drivers 也在裡面）一律保留。**一定是無 BOM 的 UTF-8**：有 BOM 時 OpenVR 回
  *      VRInitError_Init_PathRegistryNotFound、遊戲進桌面模式。
  *   3. 只有 profile 要 DXVK 的遊戲：exe 旁的 `d3d11.dll`、`dxgi.dll`、`dxvk.conf`。任何一個已存在就整個切換失敗（不覆蓋）。
+ *      DXVK 自己在 exe 旁寫的 `<exe>_d3d11.log`／`<exe>_dxgi.log`：切換時不在的，還原時刪掉（不是我們寫的內容，不核對雜湊）。
  *   4. 只有異色瞳場次：Vulkan implicit layer。manifest 寫進 server 自己的目錄，HKLM
  *      `SOFTWARE\Khronos\Vulkan\ImplicitLayers` 加「值名稱＝manifest 路徑、DWORD 0」。
  *
@@ -131,6 +132,9 @@ namespace platf::win_vr {
     std::filesystem::path game_exe_dir;  ///< 遊戲 exe 所在目錄
     std::filesystem::path dxvk_d3d11;  ///< server 安裝的 DXVK d3d11.dll
     std::filesystem::path dxvk_dxgi;  ///< server 安裝的 DXVK dxgi.dll
+    /// DXVK 在遊戲 exe 旁寫的 log 檔名（`<exe 主檔名>_d3d11.log`、`_dxgi.log`）。切換時記下各自原本在不在，
+    /// 還原時只刪「切換時不在」的（＝這一場產生的）；切換時就有的不動。刪不掉（被鎖住等）只記 log，不擋下一場
+    std::vector<std::wstring> dxvk_log_names;
 
     // Vulkan implicit layer（只有異色瞳場次；空＝不放）
     std::filesystem::path layer_dll;

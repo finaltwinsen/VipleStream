@@ -160,8 +160,35 @@ namespace platf::win_vr {
       }
       in.ptx_ok = !find_vr_ptx().empty();
       in.steamvr_running = steamvr_running();
+      if (in.av1) {
+        // §VR-WIN-AV1：其他條件都成立才查編碼卡（要開一個暫時的 CUDA context＋NVENC session，結果依裝置快取）
+        wr::decision_inputs_t assume = in;
+        assume.av1_gpu = 1;
+        if (wr::decide(assume).use) {
+          in.av1_gpu = av1_on_runtime_gpu(&in.av1_gpu_why);
+        }
+      }
     }
     return wr::decide(in);
+  }
+
+  int av1_on_runtime_gpu(std::string *why) {
+    std::string err;
+    const int device = cuda_device_for_first_adapter(&err);
+    if (device < 0) {
+      if (why) {
+        *why = "the runtime's GPU has no CUDA device: " + err;
+      }
+      BOOST_LOG(info) << "[VIPLE-VR-WINRT] AV1 check: " << (why ? *why : err);
+      return -1;
+    }
+    const int av1 = platf::linux_vr::NvencCuda::av1_support(device, &err);
+    if (av1 < 0 && why) {
+      *why = "CUDA device " + std::to_string(device) + ": " + err;
+    }
+    BOOST_LOG(info) << "[VIPLE-VR-WINRT] AV1 check: CUDA device " << device << " (the runtime's GPU) "
+                    << (av1 > 0 ? "has AV1 NVENC" : av1 == 0 ? "has no AV1 NVENC" : "unknown: " + err);
+    return av1;
   }
 
   fs::path steam_install_dir(uint32_t steam_appid) {

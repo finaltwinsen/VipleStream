@@ -853,6 +853,45 @@ namespace platf::win_vr {
       return r;
     }
 
+    /// DXVK 寫在遊戲 exe 旁的 log：切換時就有的不動；這一場產生的刪掉。內容不是我們的，不核對雜湊。
+    /// 刪不掉（被鎖住、讀不完）只回報、不記 failed：一個 log 不該讓標記檔一直留著、擋住下一場
+    oddeye_guard_item_t restore_dxvk_log(guard_ops_t &ops, const json &e, const std::string &marker_sid) {
+      oddeye_guard_item_t r;
+      const fs::path p = path_from_u8(e.at("path").get<std::string>());
+      r.what = tail(p);
+      if (e.at("existed").get<bool>()) {
+        r.action = "skipped-existed";
+        r.detail = "was there before the session; leaving it";
+        return r;
+      }
+      if (!user_matches(ops, marker_sid, r)) {
+        return r;
+      }
+      std::string why;
+      const io_e rm = ops.remove_file_if(zone_e::user, p, kCapDll, [](const std::string &) {
+        return true;
+      },
+                                         &why);
+      switch (rm) {
+        case io_e::ok:
+          r.action = "removed";
+          break;
+        case io_e::missing:
+          r.action = "skipped-missing";
+          r.detail = "DXVK did not write it";
+          break;
+        case io_e::unsafe:
+          r.action = "skipped-changed";
+          r.detail = "not a plain file; leaving it" + (why.empty() ? std::string() : " (" + why + ")");
+          break;
+        default:
+          r.action = "skipped-busy";
+          r.detail = std::string("cannot remove: ") + io_name(rm) + (why.empty() ? std::string() : " " + why);
+          break;
+      }
+      return r;
+    }
+
     oddeye_guard_item_t restore_one(guard_ops_t &ops, const json &e, const std::string &marker_sid) {
       try {
         const std::string type = e.at("type").get<std::string>();
@@ -864,6 +903,9 @@ namespace platf::win_vr {
         }
         if (type == "file") {
           return restore_file(ops, e, marker_sid);
+        }
+        if (type == "dxvk_log") {
+          return restore_dxvk_log(ops, e, marker_sid);
         }
         return {"?", "failed", "unknown entry type " + type};
       } catch (const std::exception &ex) {
@@ -1052,6 +1094,17 @@ namespace platf::win_vr {
         steps.push_back({tail(p), "created", [&ops, p, data = f.data](std::string *why) {
                            return ops.create_new_file(zone_e::user, p, data, why) == io_e::ok;
                          }});
+      }
+      // DXVK 會寫的 log：只記原本在不在（沒有切換步驟；遊戲跑起來才會產生）。名稱只收單純的檔名
+      for (const std::wstring &name : t.dxvk_log_names) {
+        const fs::path n(name);
+        if (name.empty() || name == L"." || name == L".." || n.has_parent_path() || n.has_root_name() || n != n.filename()) {
+          continue;
+        }
+        const fs::path p = t.game_exe_dir / n;
+        const io_e st = ops.stat(zone_e::user, p);
+        // 查不出來的（unsafe 等）當成原本就有：還原時不碰
+        entries.push_back({{"type", "dxvk_log"}, {"zone", "user"}, {"path", path_u8(p)}, {"existed", st != io_e::missing}});
       }
     }
 

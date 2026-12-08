@@ -69,9 +69,24 @@ TEST(VrWinRuntime, GameTable) {
   EXPECT_EQ(wr::find_game(250820), nullptr);  // SteamVR 本身不在表上
 }
 
+TEST(VrWinRuntime, DxvkLogNames) {
+  const wr::game_t *g = wr::find_game(488310);
+  ASSERT_NE(g, nullptr);
+  const auto names = wr::dxvk_log_names(*g);
+  ASSERT_EQ(names.size(), 2u);
+  EXPECT_EQ(names[0], L"pong_waves_vr_d3d11.log");
+  EXPECT_EQ(names[1], L"pong_waves_vr_dxgi.log");
+  wr::game_t no_dxvk {1, "x", false, false, "", "x"};
+  EXPECT_TRUE(wr::dxvk_log_names(no_dxvk).empty());
+  wr::game_t bad {1, "x", true, false, "", "..\\x"};
+  EXPECT_TRUE(wr::dxvk_log_names(bad).empty());
+  wr::game_t empty {1, "x", true, false, "", ""};
+  EXPECT_TRUE(wr::dxvk_log_names(empty).empty());
+}
+
 TEST(VrWinRuntime, GameExeDir) {
   const fs::path install = L"D:\\Steam\\steamapps\\common\\Game";
-  wr::game_t g {1, "x", true, false, ""};
+  wr::game_t g {1, "x", true, false, "", "x"};
   EXPECT_EQ(wr::game_exe_dir(install, g), install);
   g.exe_subdir = "bin\\win64";
   EXPECT_EQ(wr::game_exe_dir(install, g), install / L"bin\\win64");
@@ -168,7 +183,10 @@ TEST(VrWinRuntime, DecideRefusals) {
     {"no appid", [](wr::decision_inputs_t &in) { in.steam_appid = 0; in.game = nullptr; }, "no Steam appid"},
     {"direct", [](wr::decision_inputs_t &in) { in.direct_shortcut = true; }, "direct"},
     {"not listed", [](wr::decision_inputs_t &in) { in.steam_appid = 123; in.game = nullptr; }, "not in the Windows runtime game list"},
-    {"h264", [](wr::decision_inputs_t &in) { in.hevc = false; }, "HEVC"},
+    {"h264", [](wr::decision_inputs_t &in) { in.hevc = false; }, "neither HEVC nor AV1"},
+    // §VR-WIN-AV1：AV1 要編碼卡有 AV1 NVENC；沒有或查不到都照舊走 SteamVR
+    {"av1 no gpu", [](wr::decision_inputs_t &in) { in.hevc = false; in.av1 = true; in.av1_gpu = 0; }, "has no AV1"},
+    {"av1 unknown", [](wr::decision_inputs_t &in) { in.hevc = false; in.av1 = true; in.av1_gpu = -1; in.av1_gpu_why = "cuInit failed"; }, "cuInit failed"},
     {"dual", [](wr::decision_inputs_t &in) { in.dual_eye = true; }, "M2"},
     {"assets", [](wr::decision_inputs_t &in) { in.assets_ok = false; in.assets_why = "missing vr\\viple_openxr.json"; }, "viple_openxr.json"},
     {"ptx", [](wr::decision_inputs_t &in) { in.ptx_ok = false; }, "ptx"},
@@ -181,6 +199,23 @@ TEST(VrWinRuntime, DecideRefusals) {
     EXPECT_FALSE(d.use) << c.name;
     EXPECT_NE(d.reason.find(c.needle), std::string::npos) << c.name << ": " << d.reason;
   }
+}
+
+TEST(VrWinRuntime, DecideAv1WithAv1Gpu) {
+  auto in = good_inputs();
+  in.hevc = false;
+  in.av1 = true;
+  in.av1_gpu = 1;
+  const auto d = wr::decide(in);
+  EXPECT_TRUE(d.use);
+  EXPECT_EQ(d.reason, "ok");
+}
+
+TEST(VrWinRuntime, DecideHevcIgnoresAv1Gpu) {
+  // HEVC 場次不看 AV1 能力（沒查過＝-1 也照走）
+  auto in = good_inputs();
+  in.av1_gpu = -1;
+  EXPECT_TRUE(wr::decide(in).use);
 }
 
 TEST(VrWinRuntime, DecideDisabledWinsOverEverything) {

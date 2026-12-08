@@ -2329,12 +2329,15 @@ editing the `conf` file in a text editor. Use the examples as reference.
             In development. When enabled, PCVR sessions of the games on the Windows runtime list run without
             SteamVR: Steam starts the game with the VipleStream OpenXR runtime (D3D11/OpenVR games through DXVK
             and OpenComposite), the runtime hands its frames to the server over a named pipe, and the server
-            encodes them with CUDA and NVENC (HEVC). The server switches the OpenXR active runtime, the user's
-            OpenVR path registry and the DXVK files next to the game for the session and restores them afterwards.
+            encodes them with CUDA and NVENC (8-bit HEVC, or AV1 when the session negotiates AV1 and the GPU the
+            game renders on has an AV1 encoder). The server switches the OpenXR active runtime, the user's
+            OpenVR path registry and the DXVK files next to the game for the session and restores them afterwards
+            (DXVK's own log files written next to the game during the session are removed too).
             The runtime files must be in the `vr` folder of the server installation (`viple_openxr.json`,
             `viple_openxr.dll`, `opencomposite\bin\vrclient_x64.dll`, `dxvk\d3d11.dll`, `dxvk\dxgi.dll`) and
             `vr_bgra_to_nv12.ptx` beside the server. When any condition is not met (the files are missing,
-            SteamVR is running, the codec is not HEVC, the game is not on the list) the session uses SteamVR as before.
+            SteamVR is running, the codec is H.264, or AV1 on a GPU that cannot encode AV1, the game is not on the list) the
+            session uses SteamVR as before.
             @note{Windows only.}
         </td>
     </tr>

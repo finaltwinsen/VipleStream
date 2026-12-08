@@ -1339,6 +1339,10 @@ namespace platf::linux_vr {
         env_logical_width = config.width;
         env_logical_height = config.height;
         fps_ = std::max(config.framerate, 1);
+#if defined(_WIN32)
+        // §VR-WIN-AV1：Windows runtime 路徑的場次協商成 AV1（編碼卡有 AV1 NVENC 時才會）。Linux 永遠是 HEVC
+        av1_ = config.videoFormat == 2 && !dual_;
+#endif
       }
 
       ~display_linux_vr_t() override {
@@ -1472,7 +1476,13 @@ namespace platf::linux_vr {
           return false;
         }
         if (name.find("av1") != std::string_view::npos) {
+#if defined(_WIN32)
+          // §VR-WIN-AV1：Windows 的 runtime 路徑只在協商時確認過編碼卡有 AV1 NVENC 才會建這個 display（8-bit、單一編碼器）；
+          // 實際那張卡（擷取環的 UUID）沒有 AV1 時由 NvencCuda::open／on_ring 擋下
+          return !config.vrDualEye;
+#else
           return false;
+#endif
         }
         return name.find("h264") != std::string_view::npos || name.find("hevc") != std::string_view::npos || name.find("h265") != std::string_view::npos;
       }
@@ -1575,6 +1585,11 @@ namespace platf::linux_vr {
         request.source_bgr = false;
         // §VR-COLOR-RANGE：照 client 要求的範圍（跟 Windows host 的 VR 一樣看 encoderCscMode 的 bit 0）
         request.full_range = (config.encoderCscMode & 0x1) != 0;
+#if defined(_WIN32)
+        if (av1_) {
+          request.codec = VideoCodec::Av1;  // §VR-WIN-AV1
+        }
+#endif
         const std::string ptx = ptx_beside_executable();
         if (!device->enc.open(request, ptx)) {
           BOOST_LOG(error) << "[VIPLE-VR-LINUX] nvenc open failed: " << device->enc.last_error();
@@ -1634,6 +1649,23 @@ namespace platf::linux_vr {
           ++shared_ring().generation;
           BOOST_LOG(warning) << "[VIPLE-VR-WINRT] capture ring is on a GPU that CUDA cannot find (device UUID not matched); not importing, sending the waiting picture";
           return capture_e::ok;
+        }
+        // §VR-WIN-AV1：協商時看的是 runtime 預設交給遊戲的那張卡；擷取環實際在另一張、而那張的 NVENC 沒有 AV1 時，
+        // 這一場的格式已經定了、中途換不了：不匯入（也不 reinit 到一張開不起 AV1 的卡），送等待畫面並記錯誤
+        if (size_ok && ring.ok && av1_ && uuid_device >= 0) {
+          std::string why;
+          if (NvencCuda::av1_support(uuid_device, &why) == 0) {
+            close_fds(event.fds);
+            std::lock_guard lock(shared_ring().mu);
+            close_fds(shared_ring().fds);
+            shared_ring().pending = false;
+            shared_ring().size_ok = false;
+            shared_ring().slots_live = false;
+            ++shared_ring().generation;
+            BOOST_LOG(error) << "[VIPLE-VR-WINRT] capture ring is on CUDA device " << uuid_device
+                             << " whose NVENC has no AV1, but this session negotiated AV1; not importing, sending the waiting picture";
+            return capture_e::ok;
+          }
         }
 #endif
         const int opened = g_open_device.load();
@@ -2230,6 +2262,7 @@ namespace platf::linux_vr {
       uint64_t gaze_clamped_ = 0;
       std::chrono::steady_clock::time_point gaze_log_at_ {};
       int fps_ = 60;
+      bool av1_ = false;  ///< §VR-WIN-AV1：單一編碼器出 AV1（只有 Windows 會是 true）
       uint64_t pattern_tick_ = 0;
       std::chrono::steady_clock::time_point last_pattern_ {};
     };

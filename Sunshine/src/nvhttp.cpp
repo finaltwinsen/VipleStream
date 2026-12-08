@@ -2224,12 +2224,14 @@ namespace nvhttp {
       wi.steam_appid = steam_appid;
       wi.direct_shortcut = steam_appid != 0 && ::vr::shortcuts::direct_for(config::vr.shortcuts, std::to_string(steam_appid));
       wi.hevc = neg->codec == ::vr::codec_e::hevc;
+      // §VR-WIN-AV1：AV1 也可以，條件是編碼卡的 NVENC 有 AV1（runtime_decide 查）；沒有就照舊走 SteamVR（D3D11 自己的 AV1）
+      wi.av1 = neg->codec == ::vr::codec_e::av1;
       wi.dual_eye = neg->dual_eye;
       wi.game = ::vr::win_runtime::find_game(steam_appid);
       const ::vr::win_runtime::decision_t wd = platf::win_vr::runtime_decide(wi);
       neg->win_runtime = wd.use;
       BOOST_LOG(info) << "[VIPLE-VR-WINRT] decision "sv << (wd.use ? "runtime path"sv : "steamvr"sv) << " appid="sv << steam_appid
-                      << " reason="sv << wd.reason;
+                      << " codec="sv << ::vr::codec_name(neg->codec) << " reason="sv << wd.reason;
     }
 #endif
     // §VR-RFI（2026-12-08）：Linux 的 PCVR 場次（VXR1 擷取＋NvencCuda，單卡與一卡一眼都是）丟張後不跑 intra refresh 波，

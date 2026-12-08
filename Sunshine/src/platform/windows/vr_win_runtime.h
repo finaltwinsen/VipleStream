@@ -65,4 +65,8 @@ namespace platf::win_vr {
   /// runtime 預設把第一張硬體 DXGI adapter 交給遊戲（viple_openxr.cpp）：那張卡的 CUDA 編號。對不到回 -1，*why 放原因
   int cuda_device_for_first_adapter(std::string *why);
 
+  /// §VR-WIN-AV1：上面那張卡（M1 的編碼卡，跟 display_linux_vr 暖機開編碼器的是同一張）的 NVENC 有沒有 AV1。
+  /// 1 有、0 沒有、-1 查不到（*why 放原因）。協商時呼叫；擷取環到了以後照它的 UUID 再驗一次（display_linux_vr.cpp 的 on_ring）
+  int av1_on_runtime_gpu(std::string *why);
+
 }  // namespace platf::win_vr
