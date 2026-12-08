@@ -1281,6 +1281,7 @@ namespace {
   struct MpGlobal {
     int mode = -1;  // 0 關、1 分眼、2 只記錄
     bool prop = false, ring_made = false, size_warned = false;
+    uint32_t ring_rebuilds = 0;  // XR swapchain 換尺寸時重建擷取環的次數（mp_ensure_ring；有上限，免得兩種尺寸來回換時一直重建）
     bool sbs = false;  // 這款遊戲把兩眼並排畫在同一張貼圖（見 mp_sbs_set）：畫進「眼睛 RT 尺寸」的繪圖層改照 viewport 在左半或右半分眼
     uint64_t log_from = 0, log_n = 0;
     std::atomic<uint64_t> frame {0};  // 兩眼都複製進 XR swapchain 的次數
@@ -3389,9 +3390,18 @@ namespace {
     m.key = K(*out);
     AllocExtra ex = parse_alloc(ci->pNext);
     if (ex.import) {
+      // 匯入的記憶體（2026-12-08 Pixel Dungeon VR：同一個行程裡另一個 VkDevice 匯出、繪圖裝置匯入的 1920x1080 fmt=44 影像，
+      // 每塊 8847360 位元組；那個裝置做什麼用的沒有查證）：
+      // FD 是第一張卡的記憶體，第二張卡匯入不了。以前第二張卡這裡什麼都不配，綁在它上面的影像／buffer 在第二張卡上沒有記憶體，
+      // 第二張卡一用到就 MMU fault（2026-12-08 Xid 13「Graphics SM Warp Exception: MMU Fault」，server 記失敗、之後一律單卡）。
+      // 改成第二張卡配一塊同樣大小的一般記憶體（下面照常配置；匯入的 pNext 本來就不會轉給第二張卡）：第二張卡不再存取無效位址，
+      // 代價是這塊的內容在第二張卡上不同步（另一個裝置寫進去的東西不會出現在第二張卡這一份；選單截圖兩眼看不出差異）。
       miss("vkAllocateMemory.import_fd");
-      logf("看到 ImportMemoryFd，這輪不改寫 FD，GPU B 不鏡像這塊記憶體");
-    } else if (g.B.alloc_mem && g.dev_b) {
+      static std::atomic<int> n_imp {0};
+      if (n_imp.fetch_add(1) < 8)
+        logfmt("看到 ImportMemoryFd（%llu 位元組）：第二張卡匯入不了，改配一塊一般記憶體讓綁定有效，內容在第二張卡上不同步", (unsigned long long) ci->allocationSize);
+    }
+    if (g.B.alloc_mem && g.dev_b) {
       uint32_t bits = 0xFFFFFFFFu;
       VkDeviceSize sz = ci->allocationSize;
       const uint64_t ded_img_a = ex.has_ded && ex.ded.image ? K(ex.ded.image) : 0;  // 專屬配置的影像（應用程式的 handle）

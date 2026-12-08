@@ -368,8 +368,45 @@ int mp_connect_once() {
   return vos::conn_connect_dir(viple_xr::kSocketName);  // 路徑式（Linux）；Windows 是這個登入工作階段預設的擷取 pipe
 }
 
-void mp_ensure_ring(uint32_t w, uint32_t h, VkFormat fmt) {
+// XR swapchain 換了尺寸或格式（2026-12-08 All-In-One Sports VR：第一幀用 2160x2160，接著改開 2592x2592 的 swapchain 給投影層）：
+// 收掉兩條擷取連線（新 epoch）、等還在路上的拷貝做完、放掉兩眼的舊擷取環，讓 mp_ensure_ring 照新尺寸重建，0.5 秒後重連時
+// InitMsg 帶新尺寸（server 的編碼尺寸不變，擷取環和編碼尺寸不同時 server 會縮放）。以前這裡停止擷取，頭盔停在第一幀。
+// 拷貝沒做完（s1b_cap_drain 等到上限）就先不放，下一幀再試。回 true＝舊環已放掉
+bool mp_ring_drop(std::unique_lock<DevMu> &lk) {
+  mp_cap_reset(lk);
+  {
+    std::lock_guard ck(g.s1b_cmu);
+    if (!g.s1b_cjobs[0].empty() || !g.s1b_cjobs[1].empty() || g.s1b_cbusy[0] || g.s1b_cbusy[1]) {
+      logf("多 pass：擷取環換尺寸時還有拷貝沒做完，下一幀再放舊環");
+      return false;
+    }
+  }
+  for (int e = 0; e < 2; e++) {
+    const bool on_b = cap_on_b(e);
+    Disp &d = own_disp(on_b);
+    VkDevice dev = on_b ? g.dev_b : devA();
+    for (int s = 0; s < 3; s++) {
+      if (g.cap_img[e][s] && d.destroy_image) d.destroy_image(dev, g.cap_img[e][s], nullptr);
+      if (g.cap_mem[e][s]) vos::export_forget(dev, g.cap_mem[e][s]);  // Windows：關掉匯出時留著的 NT handle
+      if (g.cap_mem[e][s] && d.free_mem) d.free_mem(dev, g.cap_mem[e][s], nullptr);
+      g.cap_img[e][s] = VK_NULL_HANDLE;
+      g.cap_mem[e][s] = VK_NULL_HANDLE;
+      g.cap_size[e][s] = 0;
+      g.cap_layout[e][s] = VK_IMAGE_LAYOUT_UNDEFINED;
+    }
+  }
+  g_mp.ring_made = false;
+  return true;
+}
+
+void mp_ensure_ring(std::unique_lock<DevMu> &lk, uint32_t w, uint32_t h, VkFormat fmt) {
   if (g.cap_failed || !g.dev_b || w == 0 || h == 0) return;
+  if (g_mp.ring_made && (g.cap_w != w || g.cap_h != h || g.cap_fmt != fmt) && g_mp.ring_rebuilds < 8) {
+    logfmt("多 pass：XR swapchain 變成 %ux%u fmt=%d（擷取環是 %ux%u fmt=%d），重建擷取環並重連（第 %u 次）", w, h, (int) fmt, g.cap_w, g.cap_h, (int) g.cap_fmt,
+      g_mp.ring_rebuilds + 1);
+    if (!mp_ring_drop(lk)) return;
+    g_mp.ring_rebuilds++;
+  }
   if (!g_mp.ring_made) {
     for (int e = 0; e < 2; e++)
       for (int s = 0; s < 3; s++) {
@@ -571,7 +608,7 @@ void mp_present(std::unique_lock<DevMu> &lk, VkQueue queue, uint64_t sc, const u
   const bool bgra = im.format == VK_FORMAT_B8G8R8A8_UNORM || im.format == VK_FORMAT_B8G8R8A8_SRGB;
   const bool rgba = im.format == VK_FORMAT_R8G8B8A8_UNORM || im.format == VK_FORMAT_R8G8B8A8_SRGB;
   const VkFormat ring_fmt = bgra ? VK_FORMAT_B8G8R8A8_UNORM : VK_FORMAT_R8G8B8A8_UNORM;
-  mp_ensure_ring(im.w, im.h, ring_fmt);
+  mp_ensure_ring(lk, im.w, im.h, ring_fmt);
   if (!g.cap_ready) return;
   drain_acks();
   if (g_mp.cap_broken.load()) return;
