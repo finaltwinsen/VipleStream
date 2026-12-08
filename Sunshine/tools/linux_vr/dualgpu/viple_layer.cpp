@@ -2404,8 +2404,11 @@ namespace {
       logf("vkCreateDevice 重入（建 GPU B 的鏈不該走到這），只往下傳");
       return next_create ? next_create(phys, ci, alloc, out) : VK_ERROR_INITIALIZATION_FAILED;
     }
-    // 應用程式要 buffer device address 時，多開「位址擷取重播」，第二張卡才能要到同樣的 GPU 位址（見 GetBda）
-    const bool bda = want_split_env() && enable_bda_replay(ci->pNext);
+    // 應用程式要 buffer device address 時，多開「位址擷取重播」，第二張卡才能要到同樣的 GPU 位址（見 GetBda）。
+    // B 不照 A 的位址配置時（vs_no_replay：多 pass 分眼＋BDA_DIFF=ignore＋延後配置／旁觀鏡頭）就不開：
+    // A 的配置帶 CAPTURE_REPLAY 在 NVIDIA 上讓 A 的顯存忙碌暴增（12-09 host 實測 5060 Ti 桌球 90 Hz 每幀
+    // GPU 6.7→2.6 ms、顯存忙碌 5.5→1.0 ms；單卡直通 probe 9.0→3.5 ms），而這時 B 根本不用那些位址。
+    const bool bda = want_split_env() && !vs_no_replay() && enable_bda_replay(ci->pNext);
     VkResult r = next_create ? next_create(phys, ci, alloc, out) : VK_ERROR_INITIALIZATION_FAILED;
     int no = ++g_dev_no;
     logfmt("vkCreateDevice #%d engine='%s' VkResult=%d", no, in.engine.c_str(), (int) r);
