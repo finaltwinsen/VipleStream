@@ -35,7 +35,10 @@ struct VrLaunchConfig {
     // §VR-MV-HALF（2026-12-05）：要協力向量，但只在 host 把串流降成半速的那一段（vrMvHalf=1；設定是「自動」的場次用）。
     // 不和 srvFruc 一起帶：舊 host 不認得這個 key、又沒收到 vrSrvFruc=1，整場就不算不送（全速時不會白付流量）
     bool mvHalf = false;
-    bool dual = false;        // §VR-DUAL-EYE：這個 client 解得了一幀兩張影像（&vrDual=1）
+    bool dual = false;        // §VR-DUAL-EYE：這個 client 解得了一幀兩張影像（&vrDual=1）；只在 codecs 是 HEVC 時設
+    // §VR-DUAL-OFFER（2026-12-09）：codecs 是 AV1 時另外提的「這些格式也解得了、而且解得了一幀兩張」（&vrDualCodecs=；
+    // VIPLE_VR_CODEC_* 遮罩，目前只會是 HEVC）。0＝不帶。不和 dual 一起設：舊 host 只看 vrCodecs、vrDual，兩者維持跟以前一樣
+    uint32_t dualCodecs = 0;
     // §VR-HALF-RATE：頭盔的顯示更新率（Hz）。半速串流時 refreshHz 是串流的更新率（顯示的一半），host 光看
     // vrHz 分不出「60 Hz 的顯示器」和「120 Hz 顯示器跑半速」。0 或等於 refreshHz＝不帶 vrDispHz
     int displayHz = 0;
@@ -57,6 +60,9 @@ struct VrLaunchConfig {
 
     // 以 IPD 重算 eyeToHead 的位置（旋轉維持單位四元數）
     void setIpd(int ipdMmX100);
+
+    // §VR-DUAL-OFFER：這一場有提 HEVC 的一幀兩張（舊的 vrDual=1，或新的 vrDualCodecs 帶 HEVC）
+    bool offeredDualHevc() const;
 
     // "&vr=1&vrEye=…"，直接接在 /launch 的 query 後面
     QString toQuery() const;

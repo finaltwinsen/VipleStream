@@ -85,6 +85,9 @@ namespace vr {
     bool has_seated = false;     ///< 請求是否帶有有效的 vrSeated
     bool srv_fruc = false;       ///< §VR-FRUC-SRV：client 帶 vrSrvFruc=1 要求 server 協力向量補幀
     bool dual = false;           ///< §VR-DUAL-EYE：client 帶 vrDual=1（解得了一幀兩張影像，格式見 VipleVr.h）
+    /// §VR-DUAL-OFFER（2026-12-09）：vrDualCodecs，vrCodecs 之外 client 也解得了、而且解得了一幀兩張的格式
+    /// （VIPLE_VR_CODEC_* 遮罩；目前只認 HEVC，見 vr_codec_offer.h）。0＝沒帶
+    uint32_t dual_codecs = 0;
     bool mv_half = false;        ///< §VR-MV-HALF：client 帶 vrMvHalf=1（要協力向量，但只在主機把串流分頻的那一段；見 vr_mv_half.h）
 
     bool operator==(const launch_params_t &) const = default;

@@ -321,6 +321,13 @@ private:
     };
     std::vector<ProbedDecoderProps> m_ProbedDecoderProps;
 
+    // §VR-DUAL-OFFER（2026-12-09）：VR 鎖定 AV1、又以 vrDualCodecs 提了 HEVC 的一幀兩張時，記下要換過去的 HEVC 格式與它的
+    // 解碼器屬性（initialize() 在主執行緒探測時記；host 回 codec=hevc 時連線執行緒在 LiStartConnection 之前套用）。
+    // 格式 0＝沒提；屬性沒探到時 m_VrDualHevcPropsValid 是 false，換格式時沿用 AV1 那一份
+    int m_VrDualHevcFormat = 0;
+    ProbedDecoderProps m_VrDualHevcProps {};
+    bool m_VrDualHevcPropsValid = false;
+
     static
     bool chooseDecoder(StreamingPreferences::VideoDecoderSelection vds,
                        SDL_Window* window, int videoFormat, int width, int height,

@@ -68,6 +68,7 @@
 #include "video.h"
 #include "pyrowave_encode.h"
 #include "vr/vr_av1_policy.h"
+#include "vr/vr_codec_offer.h"  // §VR-DUAL-OFFER
 #include "vr/vr_dualgpu_decision.h"  // §VR-DUALGPU
 #include "vr/vr_dualgpu_profiles.h"  // §VR-DUALGPU：白名單
 #include "vr/vr_dualgpu_state.h"  // §VR-DUALGPU B5：失敗紀錄
@@ -2115,7 +2116,7 @@ namespace nvhttp {
   }
 
   /**
-   * @brief 步驟 5–7：codec 交集（HEVC 優先、其次 H.264；AV1 等 L1 才接受）、recovery 模式、
+   * @brief 步驟 5–7：codec 交集（vr/vr_codec_offer.h：照 vrCodecs 挑，一卡一眼時改 HEVC）、recovery 模式、
    *        session GUID。必須在 probe_encoders 之後呼叫（codec 與 intra refresh 能力看這次探測）。
    * @return 協商結果；失敗時已寫好錯誤回應並回傳 nullptr。
    */
@@ -2127,31 +2128,43 @@ namespace nvhttp {
 
     auto neg = std::make_shared<::vr::negotiated_t>();
     neg->params = params;
-    // §PYROWAVE-VR：client 只在使用者選了 PyroWave 時才送這一位，所以放最前面
-    if ((params.codecs & VIPLE_VR_CODEC_PYROWAVE) && pyrowave::is_available()) {
-      neg->codec = ::vr::codec_e::pyrowave;
-    } else if ((params.codecs & VIPLE_VR_CODEC_AV1) && server_av1) {
-      neg->codec = ::vr::codec_e::av1;
-    } else if ((params.codecs & VIPLE_VR_CODEC_HEVC) && server_hevc) {
-      neg->codec = ::vr::codec_e::hevc;
-    } else if (params.codecs & VIPLE_VR_CODEC_H264) {
-      neg->codec = ::vr::codec_e::h264;
-    } else {
-      put_vr_error(tree, is_resume, 400, VIPLE_VR_ERR_CODEC_LIMIT, std::format("no common codec (client vrCodecs=0x{:x}, server supports {}; av1={})", params.codecs, server_hevc ? "hevc,h264"sv : "h264"sv, server_av1));
-      return nullptr;
+    // §VR-DUAL-OFFER：先照 vrCodecs 挑（vr/vr_codec_offer.h 的 first_choice；PyroWave、AV1、HEVC、H.264 的順序跟以前一樣）。
+    // §PYROWAVE-VR：client 只在使用者選了 PyroWave 時才送那一位，所以排最前面。is_available() 第一次呼叫會建 Vulkan 裝置，
+    // 跟以前一樣只在 client 要 PyroWave 時才問
+    const ::vr::codec_offer::server_codecs_t server_codecs {(params.codecs & VIPLE_VR_CODEC_PYROWAVE) != 0 && pyrowave::is_available(), server_av1, server_hevc};
+    switch (::vr::codec_offer::first_choice(params.codecs, server_codecs)) {
+      case VIPLE_VR_CODEC_PYROWAVE:
+        neg->codec = ::vr::codec_e::pyrowave;
+        break;
+      case VIPLE_VR_CODEC_AV1:
+        neg->codec = ::vr::codec_e::av1;
+        break;
+      case VIPLE_VR_CODEC_HEVC:
+        neg->codec = ::vr::codec_e::hevc;
+        break;
+      case VIPLE_VR_CODEC_H264:
+        neg->codec = ::vr::codec_e::h264;
+        break;
+      default:
+        put_vr_error(tree, is_resume, 400, VIPLE_VR_ERR_CODEC_LIMIT, std::format("no common codec (client vrCodecs=0x{:x}, server supports {}; av1={})", params.codecs, server_hevc ? "hevc,h264"sv : "h264"sv, server_av1));
+        return nullptr;
     }
+    // §VR-DUAL-OFFER：client 收得了「HEVC＋一幀兩張」——舊 client 是 vrCodecs＝HEVC 時帶 vrDual=1；新 client 選了 AV1 時另帶
+    // vrDualCodecs（HEVC 那一位）。下面的一卡一眼判斷都看這個值
+    const uint32_t client_dual_mask = ::vr::codec_offer::dual_mask(params.codecs, params.dual, params.dual_codecs);
+    const bool client_dual_hevc = (client_dual_mask & VIPLE_VR_CODEC_HEVC) != 0;
 #ifdef _WIN32
     // §VR-WIN-DUAL（異色瞳 Windows M2）：/resume 接回 runtime 路徑的那一場時，路與一卡一眼都照它當初的決定（下面兩段），不重算
     const std::optional<::vr::orchestrator::win_runtime_state_t> win_running = is_resume ? ::vr::orchestrator::current_win_runtime_state() : std::nullopt;
     const bool win_resume_runtime = win_running && win_running->runtime;
     const bool win_direct_shortcut = steam_appid != 0 && ::vr::shortcuts::direct_for(config::vr.shortcuts, std::to_string(steam_appid));
-    // 一卡一眼兩張卡各開一個 NVENC，要兩張都編得了的格式（GTX 1660 Ti 沒有 AV1）。協商先選了 AV1、client 也帶了 HEVC，
+    // 一卡一眼兩張卡各開一個 NVENC，要兩張都編得了的格式（GTX 1660 Ti 沒有 AV1）。協商先選了 AV1、client 也收得了 HEVC 的一幀兩張，
     // 而改成 HEVC 這一場就會一卡一眼（同下面那段的規則，平台＝runtime 路徑收得了一卡一眼）→ 改用 HEVC。
     // 接著的恢復方式、一卡一眼、runtime 路徑都照改過的格式判斷。只有開發開關 vr_dual_eye 成立、runtime 路徑不收的不改
     // （那是 SteamVR 路徑同一張卡編兩次的開發用途，照舊）
-    if (!win_running && neg->codec == ::vr::codec_e::av1 && params.dual) {
+    if (!win_running && neg->codec == ::vr::codec_e::av1 && client_dual_hevc) {
       ::vr::dualgpu::decision_inputs_t wdi;
-      wdi.client_dual = params.dual;
+      wdi.client_dual = true;
       wdi.pcvr = config::vr.pcvr == config::vr_t::pcvr_e::enabled;
       wdi.hevc = true;  // 假設改成 HEVC
       wdi.dev_switch = config::vr.dual_eye;
@@ -2165,13 +2178,20 @@ namespace nvhttp {
       }
       platf::win_vr::fill_dual_inputs(wdi, config::vr.windows_runtime_path, win_direct_shortcut);
       const bool dual_if_hevc = wdi.windows_runtime_host && ::vr::dualgpu::decide(wdi).dual;
-      const bool client_hevc = (params.codecs & VIPLE_VR_CODEC_HEVC) != 0;
-      if (::vr::dualgpu::win::hevc_for_dual(true, client_hevc, server_hevc, dual_if_hevc)) {
+      if (::vr::codec_offer::switch_to_hevc(VIPLE_VR_CODEC_AV1, client_dual_mask, server_hevc, dual_if_hevc)) {
         neg->codec = ::vr::codec_e::hevc;
-        BOOST_LOG(info) << "[VIPLE-VR-DUAL] codec HEVC instead of AV1: one GPU per eye needs a codec both GPUs can encode (appid="sv << steam_appid << ')';
+        BOOST_LOG(info) << "[VIPLE-VR-DUAL] codec HEVC instead of AV1: one GPU per eye needs a codec both GPUs can encode (appid="sv << steam_appid
+                        << (params.dual_codecs != 0 ? ", offered by vrDualCodecs"sv : ""sv) << ')';
       } else if (dual_if_hevc) {
         BOOST_LOG(info) << "[VIPLE-VR-DUAL] one GPU per eye would apply with HEVC, but "sv
-                        << (client_hevc ? "this server has no HEVC encoder"sv : "the client offered only AV1"sv) << "; staying on AV1 with one GPU"sv;
+                        << ::vr::codec_offer::keep_reason(client_dual_mask, server_hevc) << "; staying on AV1 with one GPU"sv;
+      }
+    } else if (win_resume_runtime && win_running->dual_eye && neg->codec == ::vr::codec_e::av1) {
+      // §VR-DUAL-OFFER：/resume 接回一卡一眼的那一場（遊戲裡的 layer 正在分眼、兩張卡各編 HEVC）。這次的 client 偏好 AV1、
+      // 但也提了 HEVC 的一幀兩張 → 用 HEVC，下面照當初的決定接回一卡一眼；沒提就維持 AV1（下面記警告、單路）
+      if (::vr::codec_offer::switch_to_hevc(VIPLE_VR_CODEC_AV1, client_dual_mask, server_hevc, true)) {
+        neg->codec = ::vr::codec_e::hevc;
+        BOOST_LOG(info) << "[VIPLE-VR-DUAL] /resume of a one-GPU-per-eye session: codec HEVC instead of AV1 (offered by the client)"sv;
       }
     }
 #endif
@@ -2219,7 +2239,8 @@ namespace nvhttp {
     // 平台（Linux）、雙卡、遊戲白名單三個條件成立就自動開（vr/vr_dualgpu_decision.h）；開發用的 vr_dual_eye 照舊直接成立
     {
       ::vr::dualgpu::decision_inputs_t di;
-      di.client_dual = params.dual;
+      // §VR-DUAL-OFFER：decide() 另外要求 HEVC，所以這裡只看「HEVC 的一幀兩張」（舊的 vrDual=1 或新的 vrDualCodecs）
+      di.client_dual = client_dual_hevc;
       di.pcvr = neg->pcvr;
       di.hevc = neg->codec == ::vr::codec_e::hevc;
       di.dev_switch = config::vr.dual_eye;
@@ -2263,7 +2284,7 @@ namespace nvhttp {
       const ::vr::dualgpu::decision_t dd = ::vr::dualgpu::decide(di);
 #endif
       neg->dual_eye = dd.dual;
-      if (params.dual) {
+      if (client_dual_hevc) {
         BOOST_LOG(info) << "[VIPLE-VR-DUAL] decision "sv << (dd.dual ? "dual"sv : "single"sv) << " appid="sv << steam_appid
                         << " reason="sv << dd.reason;
       }

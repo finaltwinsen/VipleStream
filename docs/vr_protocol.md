@@ -67,6 +67,14 @@
    兩段照 `VIPLE_VR_DUAL_*` 的格式接在同一幀；client 左眼畫左半、右眼畫右半就拼回上面的 packed。遊戲照 `foveaRender` 算圖。
    沒帶 `0x100` 的 client 拿到 `dual=1` 時沒有注視點（跟以前一樣）。Linux 不是一卡一眼的場次不協商注視點（單一編碼器不做），
    Windows 的一卡一眼（開發用）也不做。
+   **§VR-DUAL-OFFER（2026-12-09）：AV1 的場次另外提 HEVC 的一卡一眼**。一卡一眼（`dual=1`）只用 HEVC（GTX 16 系列沒有 AV1 編碼器）。
+   舊 client 只在 `vrCodecs` 是 HEVC 時帶 `&vrDual=1`。新 client 選了 AV1 時 `vrCodecs` 照舊只帶 AV1、不帶 `vrDual`，另帶選填
+   `&vrDualCodecs=<十進位遮罩>`（目前只會是 `2`＝HEVC）：「這些格式也解得了，而且解得了一幀兩張」。舊 server 不認得這個鍵、略過，
+   收到的 `vrCodecs`／`vrDual` 跟以前一字不差，一定回 `codec=av1`。新 server 先照 `vrCodecs` 挑（PyroWave、AV1、HEVC、H.264），
+   挑到 AV1、而改成 HEVC 這一場就會一卡一眼時改回 `codec=hevc;dual=1`（`/resume` 接回一卡一眼的那一場也一樣）；不會一卡一眼就照舊
+   `codec=av1`。`vrDualCodecs` 不當成 AV1 的退路（`vrCodecs` 都不行時照舊 400 `CODEC_LIMIT`），不認得的位元略過（不回 400）。
+   client 看到回應的 `codec` 不是 `vrCodecs` 裡的、而是 `vrDualCodecs` 提的 HEVC 時，在 RTSP 之前把格式換成 HEVC
+   （`moonlight-qt/app/streaming/vr/vrcodecoffer.h`、`Sunshine/src/vr/vr_codec_offer.h`）。
    `/resume` 沿用進行中那次編排的尺寸；進行中是分塊而 client 沒帶 `0x80` 時回 503 `VR_BUSY`。
    選填 `&vrDispHz=<60–144>`（§VR-PREDICT，2026-10-10）：頭盔的顯示更新率（Hz，整數）。client 只在它和 `vrHz` 不同時才帶，
    也就是半速串流（§VR-HALF-RATE：`vrHz`、`vrPeriodNs` 是 host 的 SteamVR 與串流跑的更新率與週期，頭盔照樣全速顯示）；

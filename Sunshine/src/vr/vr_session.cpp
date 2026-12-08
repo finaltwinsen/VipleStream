@@ -346,6 +346,16 @@ namespace vr {
       p.dual = (d != 0);
     }
 
+    // vrDualCodecs（選填，十進位 bitmask，預設 0）：§VR-DUAL-OFFER，vrCodecs 選了 AV1 的 client 另外提「HEVC 也解得了一幀兩張」。
+    // 範圍跟 vrCodecs 一樣收整個 32 位元：以後的 client 多帶別的位元時這版 server 不回 400，選格式時只看認得的位元
+    if (auto v = lookup("vrDualCodecs")) {
+      int64_t dc = 0;
+      if (!parse_int_field("vrDualCodecs", *v, false, 0, 0xFFFFFFFFLL, dc, error)) {
+        return fail(error);
+      }
+      p.dual_codecs = (uint32_t) dc;
+    }
+
     // vrMvHalf（選填，預設 0）：§VR-MV-HALF，client 要協力向量、但只在半速（主機分頻）的那一段
     if (auto v = lookup("vrMvHalf")) {
       int64_t mh = 0;
@@ -421,7 +431,7 @@ namespace vr {
 
   std::string format_launch_params(const launch_params_t &p) {
     return std::format(
-      "vr=1&vrEye={}x{}&vrHz={}&vrPeriodNs={}&vrFov={}&vrIpd={}&vrEyeToHead={}&vrCaps={:x}&vrCodecs={}&vrCtrl={}&vrOverscan={}&vrForce={}{}{}{}{}{}{}{}{}",
+      "vr=1&vrEye={}x{}&vrHz={}&vrPeriodNs={}&vrFov={}&vrIpd={}&vrEyeToHead={}&vrCaps={:x}&vrCodecs={}&vrCtrl={}&vrOverscan={}&vrForce={}{}{}{}{}{}{}{}{}{}",
       p.eye_width,
       p.eye_height,
       p.hz,
@@ -447,7 +457,9 @@ namespace vr {
       p.srv_fruc ? "&vrSrvFruc=1" : "",
       p.dual ? "&vrDual=1" : "",
       // §VR-MV-HALF：有帶才多這一項（其他時候字串和以前一樣）
-      p.mv_half ? "&vrMvHalf=1" : ""
+      p.mv_half ? "&vrMvHalf=1" : "",
+      // §VR-DUAL-OFFER：有帶才多這一項（其他時候字串和以前一樣）
+      p.dual_codecs != 0 ? std::format("&vrDualCodecs={}", p.dual_codecs) : std::string()
     );
   }
 

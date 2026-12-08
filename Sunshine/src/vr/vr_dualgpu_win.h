@@ -21,8 +21,9 @@
  *
  * ── 編碼格式 ──
  * 兩張卡各開一個 NVENC，兩個都要能編同一種格式：GTX 1660 Ti（Turing）的 NVENC 沒有 AV1，所以一卡一眼一律 HEVC
- * （decide() 本來就要求 HEVC）。協商先選出 AV1、而 client 也帶了 HEVC、改成 HEVC 這一場就會一卡一眼時，改用 HEVC
- * （hevc_for_dual）；client 只帶 AV1 時維持 AV1、這一場單卡。
+ * （decide() 本來就要求 HEVC）。協商先選出 AV1、而 client 也收得了 HEVC 的一幀兩張、改成 HEVC 這一場就會一卡一眼時，改用 HEVC。
+ * §VR-DUAL-OFFER（2026-12-09）起 nvhttp.cpp 用 vr_codec_offer.h 的 switch_to_hevc（client 以 vrDualCodecs 提 HEVC）；
+ * 下面的 hevc_for_dual 規則相同，留給既有的單元測試。client 沒提 HEVC 的一卡一眼時維持 AV1、這一場單卡。
  */
 #pragma once
 

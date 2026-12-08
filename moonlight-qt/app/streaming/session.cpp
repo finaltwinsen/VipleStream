@@ -36,6 +36,7 @@
 #include "HolePunch.h"  // VipleStream: LocalControlPort global
 #include "SDL_compat.h"
 #include "utils.h"
+#include "streaming/vr/vrcodecoffer.h"  // §VR-DUAL-OFFER（只靠 Limelight.h、VipleVr.h）
 
 #include <map>
 #include <memory>
@@ -2190,6 +2191,9 @@ bool Session::initialize(QQuickWindow* qtWindow)
     m_ProbedDecoderProps.clear();
     // §REVIEW-1204 U015#1：探測結果也一樣（原本是行程層級的快取，會把上一場的結果套到這一場）
     m_ProbeCache.clear();
+    // §VR-DUAL-OFFER：同上，只給這一場（下面鎖定格式時才會設）
+    m_VrDualHevcFormat = 0;
+    m_VrDualHevcPropsValid = false;
 
 #ifdef Q_OS_DARWIN
     if (qEnvironmentVariableIntValue("I_WANT_BUGGY_FULLSCREEN") == 0) {
@@ -2963,6 +2967,44 @@ bool Session::initialize(QQuickWindow* qtWindow)
         if (m_VrRequested) {
             if (m_StreamConfig.supportedVideoFormats & VIDEO_FORMAT_MASK_AV1) {
                 m_VrLaunch.codecs = VIPLE_VR_CODEC_AV1;
+                // §VR-DUAL-OFFER（2026-12-09）：一卡一眼只能用 HEVC（GTX 1660 Ti 這類卡沒有 AV1 編碼器）。vrCodecs 照舊只帶 AV1、
+                // 不帶 vrDual（舊 host 看到的跟以前一樣），另外以 vrDualCodecs 提「HEVC 也解得了一幀兩張」；host 判定一卡一眼時
+                // 回 codec=hevc;dual=1，連線前再把格式換成 HEVC（startConnectionAsync）。條件跟 HEVC 那一支相同：驗證後的清單
+                // 還有 HEVC（host 有 HEVC、使用者沒有強制 AV1），而且這個尺寸的 HEVC 是硬體解碼。VCC_AUTO 時 initialize() 已經
+                // 用同一個尺寸探過 HEVC（快取命中）；強制硬體解碼時照 HEVC 那一支的規則直接算數，探測只為了記下解碼器屬性
+                int hevcFormat = 0;
+                for (const int fmt : std::as_const(m_SupportedVideoFormats)) {
+                    if (fmt & VIDEO_FORMAT_MASK_H265) {
+                        hevcFormat = fmt;
+                        break;
+                    }
+                }
+                bool hevcHw = false;
+                if (hevcFormat != 0) {
+                    const DecoderAvailability hevcDA = getDecoderAvailability(testWindow, m_Preferences->videoDecoderSelection, hevcFormat,
+                                                                              m_StreamConfig.width, m_StreamConfig.height, m_StreamConfig.fps);
+                    hevcHw = hevcDA == DecoderAvailability::Hardware ||
+                             (hevcDA != DecoderAvailability::None &&
+                              m_Preferences->videoDecoderSelection == StreamingPreferences::VDS_FORCE_HARDWARE);
+                }
+                m_VrLaunch.dualCodecs = VrCodecOffer::dualCodecsBesideAv1(m_StreamConfig.supportedVideoFormats, hevcFormat, hevcHw);
+                if (m_VrLaunch.dualCodecs != 0) {
+                    m_VrDualHevcFormat = hevcFormat;
+                    for (const ProbedDecoderProps& p : m_ProbedDecoderProps) {
+                        if (p.videoFormat == hevcFormat && p.vds == (int)m_Preferences->videoDecoderSelection &&
+                                p.width == m_StreamConfig.width && p.height == m_StreamConfig.height &&
+                                p.frameRate == m_StreamConfig.fps) {
+                            m_VrDualHevcProps = p;
+                            m_VrDualHevcPropsValid = true;
+                            break;
+                        }
+                    }
+                }
+                SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                            "[VIPLE-VR-DUAL] offer=%d beside AV1 (vrDualCodecs=0x%x; HEVC fmt=0x%x %dx%d@%d hardware decode %s)",
+                            m_VrLaunch.dualCodecs != 0 ? 1 : 0, m_VrLaunch.dualCodecs, hevcFormat,
+                            m_StreamConfig.width, m_StreamConfig.height, m_StreamConfig.fps,
+                            hevcFormat == 0 ? "n/a (no HEVC left for this host or setting)" : (hevcHw ? "yes" : "no"));
             }
             else if (m_StreamConfig.supportedVideoFormats & VIDEO_FORMAT_MASK_H265) {
                 m_VrLaunch.codecs = VIPLE_VR_CODEC_HEVC;
@@ -5650,17 +5692,51 @@ bool Session::startConnectionAsync()
             // <VipleStreamVRSession> 才啟用；不看 IS_SUNSHINE／isVipleStreamPeer
             if (m_VrRequested) {
                 m_VrSession = VrSessionInfo::parse(NvHTTP::getXmlString(launchResponse, "VipleStreamVRSession"));
-                // §VR-DUAL-EYE：我們提了、host 也回 dual=1 才成立；解碼器建立時讀這個旗標（FFmpegVideoDecoder::initialize）
-                VrDualEye::setActive(m_VrSession.valid && m_VrSession.dualEye && m_VrLaunch.dual);
+                // §VR-DUAL-OFFER：host 回的 codec 跟鎖定的不同。我們以 vrDualCodecs 提過 HEVC、host 選了它（一卡一眼）→ 在
+                // LiStartConnection 之前換成 HEVC，RTSP 與解碼器才會照 HEVC 建（host 在 PCVR 場次本來就照協商的格式編碼）。
+                // 解碼器屬性換成探測 HEVC 時記下的那一份（RFI 等能力位元依格式而不同）；色彩空間與範圍有環境變數覆寫時不動
+                if (m_VrSession.valid) {
+                    const QByteArray replyCodec = m_VrSession.codec.toLatin1();
+                    const VrCodecOffer::ReplyAction act = VrCodecOffer::actionForReply(m_VrLaunch.codecs, m_VrLaunch.dualCodecs,
+                                                                                       std::string_view(replyCodec.constData(), (size_t)replyCodec.size()),
+                                                                                       m_VrDualHevcFormat);
+                    if (act == VrCodecOffer::ReplyAction::Switch) {
+                        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                                    "[VIPLE-VR-DUAL] host chose %s (dual=%d) instead of the locked format 0x%x - switching to HEVC format 0x%x%s",
+                                    replyCodec.constData(), m_VrSession.dualEye ? 1 : 0, (unsigned)m_StreamConfig.supportedVideoFormats,
+                                    (unsigned)m_VrDualHevcFormat, m_VrDualHevcPropsValid ? "" : " (no probed HEVC decoder properties, keeping the AV1 ones)");
+                        m_StreamConfig.supportedVideoFormats = m_VrDualHevcFormat;
+                        if (m_VrDualHevcPropsValid) {
+                            m_VideoCallbacks.capabilities = m_VrDualHevcProps.capabilities;
+                            m_VideoCallbacks.submitDecodeUnit = (m_VideoCallbacks.capabilities & CAPABILITY_PULL_RENDERER) ? nullptr : drSubmitDecodeUnit;
+                            int overrideValue = 0;
+                            if (!Utils::getEnvironmentVariableOverride("COLOR_SPACE_OVERRIDE", &overrideValue)) {
+                                m_StreamConfig.colorSpace = m_VrDualHevcProps.colorSpace;
+                            }
+                            if (!Utils::getEnvironmentVariableOverride("COLOR_RANGE_OVERRIDE", &overrideValue)) {
+                                m_StreamConfig.colorRange = m_VrDualHevcProps.colorRange;
+                            }
+                        }
+                    }
+                    else if (act == VrCodecOffer::ReplyAction::Mismatch) {
+                        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                                    "[VIPLE-VR-SESSION] host chose codec %s, which this client did not offer (vrCodecs=0x%x vrDualCodecs=0x%x) - the picture may not decode",
+                                    replyCodec.constData(), m_VrLaunch.codecs, m_VrLaunch.dualCodecs);
+                    }
+                }
+                // §VR-DUAL-EYE：我們提了（HEVC＋vrDual=1，或 AV1＋vrDualCodecs 而 host 改了 HEVC）、host 也回 dual=1 才成立；
+                // 解碼器建立時讀這個旗標（FFmpegVideoDecoder::initialize，另外要求格式是 HEVC）
+                VrDualEye::setActive(m_VrSession.valid && m_VrSession.dualEye && m_VrLaunch.offeredDualHevc());
                 // §VR-LOSS-HOLD-SHOW：intra 恢復的刷新波長度，解碼器用它判斷丟張後哪一個波才洗得乾淨
                 VrLossHold::setWaveFrames(m_VrSession.valid && m_VrSession.recoveryIntra ? m_VrSession.irFrames : 0);
                 if (m_VrSession.valid && m_VrSession.dualEye) {
-                    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VR-DUAL] negotiated: two pictures per frame (asked=%d)%s",
-                                m_VrLaunch.dual ? 1 : 0,
-                                m_VrLaunch.dual ? "" : " - not asked for, the stream cannot be decoded");
+                    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VR-DUAL] negotiated: two pictures per frame (asked=%d%s)%s",
+                                m_VrLaunch.offeredDualHevc() ? 1 : 0,
+                                m_VrLaunch.dualCodecs != 0 ? " via vrDualCodecs" : "",
+                                m_VrLaunch.offeredDualHevc() ? "" : " - not asked for, the stream cannot be decoded");
 #ifdef HAVE_OPENXR
                     // §VR-DUAL-INTRO：一卡一眼場次的過場畫面（遊戲啟動那段原本是全黑）。文字語系看介面語系：中文＝中文詠唱＋英文小字
-                    if (m_VrLaunch.dual && m_XrContext != nullptr) {
+                    if (m_VrLaunch.offeredDualHevc() && m_XrContext != nullptr) {
                         m_XrContext->startDualIntro(m_Computer->gpuModel, m_VrLaunch.eyeWidth, m_VrLaunch.eyeHeight, m_VrLaunch.refreshHz,
                                                     m_Preferences->uiLocaleName().startsWith(QStringLiteral("zh")));
                     }

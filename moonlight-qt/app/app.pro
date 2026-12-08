@@ -448,6 +448,7 @@ HEADERS += \
     streaming/vr/vrdecodeverify.h \
     streaming/vr/vrdecstall.h \
     streaming/vr/vrdualeye.h \
+    streaming/vr/vrcodecoffer.h \
     streaming/vr/vrdualpair.h \
     streaming/vr/vrlosshold.h \
     streaming/vr/vrgamemv.h \

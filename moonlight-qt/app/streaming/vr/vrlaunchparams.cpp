@@ -37,6 +37,11 @@ void VrLaunchConfig::setIpd(int ipdMmX100)
     eyeToHead[10] = 0; eyeToHead[11] = 0; eyeToHead[12] = 0; eyeToHead[13] = 10000;
 }
 
+bool VrLaunchConfig::offeredDualHevc() const
+{
+    return (dual && (codecs & VIPLE_VR_CODEC_HEVC)) || (dualCodecs & VIPLE_VR_CODEC_HEVC);
+}
+
 static QString joinInts(const int* values, int count)
 {
     QStringList parts;
@@ -72,7 +77,9 @@ QString VrLaunchConfig::toQuery() const
            (srvFruc ? "&vrSrvFruc=1" : QString()) +
            // §VR-MV-HALF：只在半速時要向量（整場都要的時候不帶，host 以 vrSrvFruc 為準）
            (mvHalf && !srvFruc ? "&vrMvHalf=1" : QString()) +
-           (dual ? "&vrDual=1" : QString());
+           (dual ? "&vrDual=1" : QString()) +
+           // §VR-DUAL-OFFER：AV1 的場次另外提 HEVC 的一幀兩張（舊 server 不認得的 key 會略過；不帶時字串和以前一樣）
+           (dualCodecs != 0 ? "&vrDualCodecs=" + QString::number(dualCodecs) : QString());
 
     // §VR-PLAYAREA：遊玩區已知時加 &vrPlayArea=<寬mm>x<深mm>
     if (playAreaWidthMm > 0 && playAreaDepthMm > 0) {

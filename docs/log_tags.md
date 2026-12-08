@@ -3532,3 +3532,23 @@ MP-STAT <秒>s frames=<n> fps=<f> draws/frame 左眼=<n> 右眼=<n> 其他=<n> �
   前段至少跑 2.6 秒，所以接回已經在跑的遊戲時整段約 5.5 秒。
 - `draw avg`／`max` 是畫一張（QPainter，1280x720）花的時間，每 33 ms 畫一張、在自己的執行緒；平均超過 25 ms 表示頭盔的 CPU 來不及，動畫會變慢但不影響影像。
 - 不戴頭盔看畫面：開發機跑 `moonlight-qt/tests/xr_intro/intro_test.cmd`，各階段的圖與整段的序列存在 `temp/xr_intro/`。
+
+### 2026-12-09：§VR-DUAL-OFFER（AV1 的 VR 場次另外提 HEVC 的一卡一眼）
+
+client（頭盔、開發機的模擬頭盔）：
+```
+[VIPLE-VR-DUAL] offer=<0|1> beside AV1 (vrDualCodecs=0x<遮罩>; HEVC fmt=0x<格式> <W>x<H>@<hz> hardware decode yes|no|n/a (…))
+[VIPLE-VR-DUAL] host chose hevc (dual=<0|1>) instead of the locked format 0x<AV1 格式> - switching to HEVC format 0x<格式>[ (no probed HEVC decoder properties, keeping the AV1 ones)]
+[VIPLE-VR-DUAL] negotiated: two pictures per frame (asked=1 via vrDualCodecs)
+[VIPLE-VR-SESSION] host chose codec <c>, which this client did not offer (vrCodecs=0x<n> vrDualCodecs=0x<n>) - the picture may not decode        (warning)
+```
+host（Windows）：
+```
+[VIPLE-VR-DUAL] codec HEVC instead of AV1: one GPU per eye needs a codec both GPUs can encode (appid=<n>, offered by vrDualCodecs)
+[VIPLE-VR-DUAL] one GPU per eye would apply with HEVC, but the client did not offer HEVC with two pictures per frame; staying on AV1 with one GPU
+[VIPLE-VR-DUAL] /resume of a one-GPU-per-eye session: codec HEVC instead of AV1 (offered by the client)
+```
+- 第一行只在這一場鎖定 AV1 時印（HEVC 的場次照舊印 `offer=<0|1> (HEVC …)`）。`offer=0`＝這台 host 沒有 HEVC、使用者強制 AV1、或 HEVC 在這個尺寸不是硬解。
+- `switching to HEVC` 之後 RTSP 與解碼器都照 HEVC 建；`dual=0` 是 host 改了 HEVC 之後又退回單卡（兩次判斷之間 runtime 路徑變得不能用），照 HEVC 單路播。
+- 舊 host 不認得 `vrDualCodecs`，回 `codec=av1`，client 不會有 `switching` 那一行；host 端也沒有上面三行。
+- host 端的 `[VIPLE-VR-DUAL] decision single … reason=needs HEVC` 在 AV1 單卡的場次也會出現（client 提了 HEVC 的一卡一眼、但這一場沒改格式）。
