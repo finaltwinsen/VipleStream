@@ -529,4 +529,5 @@
     <string name="update_button_settings">設定</string>
     <string name="update_error_title">更新失敗</string>
     <string name="update_error_message">下載或驗證更新失敗</string>
+    <string name="videoformat_pyrowave">偏好 PyroWave（超低延遲 LAN）</string>
 </resources>

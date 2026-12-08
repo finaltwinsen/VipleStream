@@ -1772,7 +1772,7 @@ If it stalls longer, check the host — Steam Guard 2FA may be prompting.</sourc
     <message>
         <location filename="../streaming/session.cpp" line="1204"/>
         <source>Dual-GPU VR acceleration: turned off (%1)</source>
-        <translation>눈마다 GPU 하나: 꺼짐(%1)</translation>
+        <translation>듀얼 GPU VR 가속: 꺼짐 (%1)</translation>
     </message>
     <message>
         <location filename="../streaming/session.cpp" line="1257"/>
@@ -1832,7 +1832,7 @@ If it stalls longer, check the host — Steam Guard 2FA may be prompting.</sourc
     <message>
         <location filename="../streaming/session.cpp" line="1502"/>
         <source>Dual-GPU VR acceleration failed on the second graphics card on %1, so this session ended. Next time this game will use one graphics card.</source>
-        <translation>%1의 두 번째 그래픽 카드에서 눈마다 GPU 하나 모드가 실패하여 이 세션이 종료되었습니다. 다음에는 이 게임에 그래픽 카드 하나를 사용합니다.</translation>
+        <translation>%1의 두 번째 그래픽 카드에서 듀얼 GPU VR 가속이 실패하여 이 세션이 종료되었습니다. 다음에는 이 게임이 그래픽 카드 하나를 사용합니다.</translation>
     </message>
     <message>
         <location filename="../streaming/session.cpp" line="2926"/>

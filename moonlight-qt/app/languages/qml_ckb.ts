@@ -1772,7 +1772,7 @@ If it stalls longer, check the host — Steam Guard 2FA may be prompting.</sourc
     <message>
         <location filename="../streaming/session.cpp" line="1204"/>
         <source>Dual-GPU VR acceleration: turned off (%1)</source>
-        <translation>یەک GPU بۆ هەر چاوێک: کوژایەوە (%1)</translation>
+        <translation>خێراکردنی VR بە دوو GPU: ناچالاک کرا (%1)</translation>
     </message>
     <message>
         <location filename="../streaming/session.cpp" line="1257"/>
@@ -1832,7 +1832,7 @@ If it stalls longer, check the host — Steam Guard 2FA may be prompting.</sourc
     <message>
         <location filename="../streaming/session.cpp" line="1502"/>
         <source>Dual-GPU VR acceleration failed on the second graphics card on %1, so this session ended. Next time this game will use one graphics card.</source>
-        <translation>یەک GPU بۆ هەر چاوێک لەسەر کارتی گرافیکی دووەمی %1 شکستی هێنا، بۆیە ئەم دانیشتنە کۆتایی هات. جاری داهاتوو ئەم یارییە یەک کارتی گرافیک بەکاردەهێنێت.</translation>
+        <translation>خێراکردنی VR بە دوو GPU لەسەر کارتی گرافیکی دووەم لە %1 شکستی هێنا، بۆیە ئەم دانیشتنە کۆتایی پێهات. جارێکی تر ئەم یارییە بە یەک کارتی گرافیک بەکاردەهێنێت.</translation>
     </message>
     <message>
         <location filename="../streaming/session.cpp" line="2926"/>

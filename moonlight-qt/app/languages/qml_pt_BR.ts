@@ -1772,7 +1772,7 @@ Se demorar mais, verifique o host — o Steam Guard (2FA) pode estar pedindo con
     <message>
         <location filename="../streaming/session.cpp" line="1204"/>
         <source>Dual-GPU VR acceleration: turned off (%1)</source>
-        <translation>Uma GPU por olho: desativado (%1)</translation>
+        <translation>Aceleração de VR com duas GPUs: desativada (%1)</translation>
     </message>
     <message>
         <location filename="../streaming/session.cpp" line="1257"/>
@@ -1832,7 +1832,7 @@ Se demorar mais, verifique o host — o Steam Guard (2FA) pode estar pedindo con
     <message>
         <location filename="../streaming/session.cpp" line="1502"/>
         <source>Dual-GPU VR acceleration failed on the second graphics card on %1, so this session ended. Next time this game will use one graphics card.</source>
-        <translation>Uma GPU por olho falhou na segunda placa de vídeo de %1, então esta sessão foi encerrada. Da próxima vez este jogo usará uma só placa de vídeo.</translation>
+        <translation>A aceleração de VR com duas GPUs falhou na segunda placa de vídeo em %1, então esta sessão foi encerrada. Na próxima vez, este jogo usará uma placa de vídeo.</translation>
     </message>
     <message>
         <location filename="../streaming/session.cpp" line="2926"/>

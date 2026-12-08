@@ -1767,7 +1767,7 @@ If it stalls longer, check the host — Steam Guard 2FA may be prompting.</sourc
     <message>
         <location filename="../streaming/session.cpp" line="1204"/>
         <source>Dual-GPU VR acceleration: turned off (%1)</source>
-        <translation>Одна GPU на око: вимкнено (%1)</translation>
+        <translation>Прискорення VR на двох GPU: вимкнено (%1)</translation>
     </message>
     <message>
         <location filename="../streaming/session.cpp" line="1257"/>
@@ -1827,7 +1827,7 @@ If it stalls longer, check the host — Steam Guard 2FA may be prompting.</sourc
     <message>
         <location filename="../streaming/session.cpp" line="1502"/>
         <source>Dual-GPU VR acceleration failed on the second graphics card on %1, so this session ended. Next time this game will use one graphics card.</source>
-        <translation>Режим «одна GPU на око» дав збій на другій відеокарті %1, тому цей сеанс завершено. Наступного разу ця гра використовуватиме одну відеокарту.</translation>
+        <translation>Прискорення VR на двох GPU не спрацювало на другій відеокарті на %1, тому цю сесію завершено. Наступного разу ця гра використовуватиме одну відеокарту.</translation>
     </message>
     <message>
         <location filename="../streaming/session.cpp" line="2926"/>

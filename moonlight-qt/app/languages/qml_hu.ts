@@ -1767,7 +1767,7 @@ Ha tovább elakad, nézd meg a gazdagépet — lehet, hogy a Steam Guard kétlé
     <message>
         <location filename="../streaming/session.cpp" line="1204"/>
         <source>Dual-GPU VR acceleration: turned off (%1)</source>
-        <translation>Szemenként egy GPU: kikapcsolva (%1)</translation>
+        <translation>Kettős GPU-s VR-gyorsítás: kikapcsolva (%1)</translation>
     </message>
     <message>
         <location filename="../streaming/session.cpp" line="1257"/>
@@ -1827,7 +1827,7 @@ Ha tovább elakad, nézd meg a gazdagépet — lehet, hogy a Steam Guard kétlé
     <message>
         <location filename="../streaming/session.cpp" line="1502"/>
         <source>Dual-GPU VR acceleration failed on the second graphics card on %1, so this session ended. Next time this game will use one graphics card.</source>
-        <translation>A szemenként egy GPU mód hibát jelzett %1 második videokártyáján, ezért ez a munkamenet véget ért. Legközelebb ez a játék egy videokártyát használ.</translation>
+        <translation>A kettős GPU-s VR-gyorsítás meghiúsult a második grafikus kártyán (%1), ezért ez a munkamenet véget ért. Legközelebb ez a játék egyetlen grafikus kártyát fog használni.</translation>
     </message>
     <message>
         <location filename="../streaming/session.cpp" line="2926"/>

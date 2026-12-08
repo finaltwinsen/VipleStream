@@ -1772,7 +1772,7 @@ Om det står still längre, kontrollera värden — Steam Guard kanske ber om tv
     <message>
         <location filename="../streaming/session.cpp" line="1204"/>
         <source>Dual-GPU VR acceleration: turned off (%1)</source>
-        <translation>En GPU per öga: avstängt (%1)</translation>
+        <translation>VR-acceleration med dubbla GPU:er – avstängd (%1)</translation>
     </message>
     <message>
         <location filename="../streaming/session.cpp" line="1257"/>
@@ -1832,7 +1832,7 @@ Om det står still längre, kontrollera värden — Steam Guard kanske ber om tv
     <message>
         <location filename="../streaming/session.cpp" line="1502"/>
         <source>Dual-GPU VR acceleration failed on the second graphics card on %1, so this session ended. Next time this game will use one graphics card.</source>
-        <translation>En GPU per öga misslyckades på det andra grafikkortet på %1, så den här sessionen avslutades. Nästa gång använder det här spelet ett grafikkort.</translation>
+        <translation>VR-acceleration med dubbla GPU:er misslyckades på det andra grafikkortet på %1, så sessionen avslutades. Nästa gång använder det här spelet ett grafikkort.</translation>
     </message>
     <message>
         <location filename="../streaming/session.cpp" line="2926"/>

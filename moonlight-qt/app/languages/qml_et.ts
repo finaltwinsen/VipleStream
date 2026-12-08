@@ -1772,7 +1772,7 @@ Kui see venib kauem, kontrollige hosti — võimalik, et Steam Guardi 2FA ootab 
     <message>
         <location filename="../streaming/session.cpp" line="1204"/>
         <source>Dual-GPU VR acceleration: turned off (%1)</source>
-        <translation>Üks GPU silma kohta: välja lülitatud (%1)</translation>
+        <translation>Kahe GPU-ga VR-kiirendus: välja lülitatud (%1)</translation>
     </message>
     <message>
         <location filename="../streaming/session.cpp" line="1257"/>
@@ -1832,7 +1832,7 @@ Kui see venib kauem, kontrollige hosti — võimalik, et Steam Guardi 2FA ootab 
     <message>
         <location filename="../streaming/session.cpp" line="1502"/>
         <source>Dual-GPU VR acceleration failed on the second graphics card on %1, so this session ended. Next time this game will use one graphics card.</source>
-        <translation>Üks GPU silma kohta ebaõnnestus %1 teisel graafikakaardil, seega see seanss lõppes. Järgmisel korral kasutab see mäng ühte graafikakaarti.</translation>
+        <translation>Kahe GPU-ga VR-kiirendus ebaõnnestus seadmes %1 teisel graafikakaardil, mistõttu see seanss lõppes. Järgmisel korral kasutab see mäng ühte graafikakaarti.</translation>
     </message>
     <message>
         <location filename="../streaming/session.cpp" line="2926"/>

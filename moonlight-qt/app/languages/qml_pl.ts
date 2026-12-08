@@ -1772,7 +1772,7 @@ Jeśli trwa to dłużej, sprawdź hosta — może pojawić się monit Steam Guar
     <message>
         <location filename="../streaming/session.cpp" line="1204"/>
         <source>Dual-GPU VR acceleration: turned off (%1)</source>
-        <translation>Jedno GPU na oko: wyłączone (%1)</translation>
+        <translation>Akceleracja VR z dwoma kartami graficznymi: wyłączona (%1)</translation>
     </message>
     <message>
         <location filename="../streaming/session.cpp" line="1257"/>
@@ -1832,7 +1832,7 @@ Jeśli trwa to dłużej, sprawdź hosta — może pojawić się monit Steam Guar
     <message>
         <location filename="../streaming/session.cpp" line="1502"/>
         <source>Dual-GPU VR acceleration failed on the second graphics card on %1, so this session ended. Next time this game will use one graphics card.</source>
-        <translation>Tryb jednego GPU na oko zawiódł na drugiej karcie graficznej komputera %1, więc ta sesja została zakończona. Następnym razem ta gra użyje jednej karty graficznej.</translation>
+        <translation>Akceleracja VR z dwoma kartami graficznymi nie powiodła się na drugiej karcie graficznej na %1, więc ta sesja została zakończona. Następnym razem ta gra użyje jednej karty graficznej.</translation>
     </message>
     <message>
         <location filename="../streaming/session.cpp" line="2926"/>

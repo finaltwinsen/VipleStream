@@ -1832,7 +1832,7 @@ Jei užtrunka ilgiau, patikrinkite pagrindinį kompiuterį — galbūt Steam Gua
     <message>
         <location filename="../streaming/session.cpp" line="1502"/>
         <source>Dual-GPU VR acceleration failed on the second graphics card on %1, so this session ended. Next time this game will use one graphics card.</source>
-        <translation>Režimas „vienas GPU kiekvienai akiai“ sutriko antrojoje %1 vaizdo plokštėje, todėl šis seansas baigtas. Kitą kartą šis žaidimas naudos vieną vaizdo plokštę.</translation>
+        <translation>Režimas „Vienas GPU kiekvienai akiai“ kompiuteryje %1 nepavyko antrojoje vaizdo plokštėje, todėl šis seansas baigtas. Kitą kartą šis žaidimas naudos vieną vaizdo plokštę.</translation>
     </message>
     <message>
         <location filename="../streaming/session.cpp" line="2926"/>

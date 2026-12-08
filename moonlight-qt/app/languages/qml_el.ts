@@ -1772,7 +1772,7 @@ If it stalls longer, check the host — Steam Guard 2FA may be prompting.</sourc
     <message>
         <location filename="../streaming/session.cpp" line="1204"/>
         <source>Dual-GPU VR acceleration: turned off (%1)</source>
-        <translation>Μία GPU ανά μάτι: απενεργοποιήθηκε (%1)</translation>
+        <translation>Επιτάχυνση VR με διπλή GPU: απενεργοποιημένη (%1)</translation>
     </message>
     <message>
         <location filename="../streaming/session.cpp" line="1257"/>
@@ -1832,7 +1832,7 @@ If it stalls longer, check the host — Steam Guard 2FA may be prompting.</sourc
     <message>
         <location filename="../streaming/session.cpp" line="1502"/>
         <source>Dual-GPU VR acceleration failed on the second graphics card on %1, so this session ended. Next time this game will use one graphics card.</source>
-        <translation>Η λειτουργία μίας GPU ανά μάτι απέτυχε στη δεύτερη κάρτα γραφικών του %1, γι&apos; αυτό αυτή η συνεδρία τερματίστηκε. Την επόμενη φορά αυτό το παιχνίδι θα χρησιμοποιήσει μία κάρτα γραφικών.</translation>
+        <translation>Η επιτάχυνση VR με διπλή GPU απέτυχε στη δεύτερη κάρτα γραφικών στο %1, οπότε αυτή η συνεδρία τερματίστηκε. Την επόμενη φορά αυτό το παιχνίδι θα χρησιμοποιήσει μία κάρτα γραφικών.</translation>
     </message>
     <message>
         <location filename="../streaming/session.cpp" line="2926"/>

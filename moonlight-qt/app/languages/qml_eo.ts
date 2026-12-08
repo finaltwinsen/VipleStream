@@ -1772,7 +1772,7 @@ Se ĝi haltas pli longe, kontrolu la gastiganton — eble Steam Guard petas dufa
     <message>
         <location filename="../streaming/session.cpp" line="1204"/>
         <source>Dual-GPU VR acceleration: turned off (%1)</source>
-        <translation>Unu GPU por okulo: malŝaltita (%1)</translation>
+        <translation>Dugrafikkarta VR-akcelo: malŝaltita (%1)</translation>
     </message>
     <message>
         <location filename="../streaming/session.cpp" line="1257"/>
@@ -1832,7 +1832,7 @@ Se ĝi haltas pli longe, kontrolu la gastiganton — eble Steam Guard petas dufa
     <message>
         <location filename="../streaming/session.cpp" line="1502"/>
         <source>Dual-GPU VR acceleration failed on the second graphics card on %1, so this session ended. Next time this game will use one graphics card.</source>
-        <translation>Unu GPU por okulo malsukcesis sur la dua grafika karto de %1, do ĉi tiu seanco finiĝis. Venontfoje ĉi tiu ludo uzos unu grafikan karton.</translation>
+        <translation>Dugrafikkarta VR-akcelo malsukcesis sur la dua grafikkarto ĉe %1, do ĉi tiu sesio finiĝis. Venontfoje ĉi tiu ludo uzos unu grafikkarton.</translation>
     </message>
     <message>
         <location filename="../streaming/session.cpp" line="2926"/>

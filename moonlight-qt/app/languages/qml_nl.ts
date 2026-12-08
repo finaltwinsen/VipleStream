@@ -1772,7 +1772,7 @@ Als het langer blijft hangen, controleer dan de host — mogelijk vraagt Steam G
     <message>
         <location filename="../streaming/session.cpp" line="1204"/>
         <source>Dual-GPU VR acceleration: turned off (%1)</source>
-        <translation>Eén GPU per oog: uitgeschakeld (%1)</translation>
+        <translation>Dual-GPU VR-versnelling: uitgeschakeld (%1)</translation>
     </message>
     <message>
         <location filename="../streaming/session.cpp" line="1257"/>
@@ -1832,7 +1832,7 @@ Als het langer blijft hangen, controleer dan de host — mogelijk vraagt Steam G
     <message>
         <location filename="../streaming/session.cpp" line="1502"/>
         <source>Dual-GPU VR acceleration failed on the second graphics card on %1, so this session ended. Next time this game will use one graphics card.</source>
-        <translation>Eén GPU per oog is mislukt op de tweede grafische kaart van %1, dus deze sessie is beëindigd. De volgende keer gebruikt dit spel één grafische kaart.</translation>
+        <translation>Dual-GPU VR-versnelling is mislukt op de tweede grafische kaart op %1, dus deze sessie is beëindigd. De volgende keer gebruikt deze game één grafische kaart.</translation>
     </message>
     <message>
         <location filename="../streaming/session.cpp" line="2926"/>
