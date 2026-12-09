@@ -617,6 +617,17 @@ namespace platf::linux_vr {
   namespace {
     std::atomic<int64_t> g_eye_frame_ns[2] = {0, 0};
     std::atomic<int64_t> g_eye_first_ns[2] = {0, 0};  ///< reset 之後第一幀的時刻
+    std::mutex g_eye_uuid_mtx;
+    uint8_t g_eye_uuid[2][16] {};
+
+    bool non_zero_uuid(const uint8_t u[16]) {
+      for (int i = 0; i < 16; ++i) {
+        if (u[i] != 0) {
+          return true;
+        }
+      }
+      return false;
+    }
 
     int64_t steady_ns() {
       return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
@@ -654,6 +665,31 @@ namespace platf::linux_vr {
     g_eye_frame_ns[1].store(0);
     g_eye_first_ns[0].store(0);
     g_eye_first_ns[1].store(0);
+    std::lock_guard lk(g_eye_uuid_mtx);
+    std::memset(g_eye_uuid, 0, sizeof(g_eye_uuid));
+  }
+
+  void note_capture_eye_uuid(int eye, const uint8_t uuid[16]) {
+    if ((eye != 0 && eye != 1) || uuid == nullptr) {
+      return;
+    }
+    std::lock_guard lk(g_eye_uuid_mtx);
+    std::memcpy(g_eye_uuid[eye], uuid, 16);
+  }
+
+  bool capture_second_gpu_uuid(uint8_t out[16]) {
+    if (out == nullptr) {
+      return false;
+    }
+    std::lock_guard lk(g_eye_uuid_mtx);
+    if (!non_zero_uuid(g_eye_uuid[1])) {
+      return false;
+    }
+    if (non_zero_uuid(g_eye_uuid[0]) && std::memcmp(g_eye_uuid[0], g_eye_uuid[1], 16) == 0) {
+      return false;
+    }
+    std::memcpy(out, g_eye_uuid[1], 16);
+    return true;
   }
 
   // ── §VR-COMPAT：任何模式的擷取幀 ─────────────────────────────────────────

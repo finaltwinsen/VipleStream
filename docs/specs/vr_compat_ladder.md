@@ -37,7 +37,7 @@ Windows runtime 路徑原本只收硬編碼表 `kGames` 裡的遊戲；未列在
   - Unity：同時含 `UnityPlayer.dll` 與 `<X>_Data` 資料夾的目錄 → `<X>.exe`。
   - Unreal：`<Proj>/Binaries/Win64/<Proj>-Win64-Shipping.exe` 或 `-Win64-Test.exe`（忽略根目錄 bootstrap 啟動器）。
   - 其他：含 `openvr_api.dll`（或 `openxr_loader.dll`）且恰好只有一個非 helper（略過 `UnityCrashHandler*`、`CrashReportClient*`、`UE4PrereqSetup*`、`vc_redist*`、`dxsetup`、`*setup*`／`*install*`）`.exe` 的目錄。找不到或超過一個候選則不建檔。
-- **圖形 API（安全 PE 匯入表掃描）**：只讀位元組並做完整邊界檢查（不載入或執行），掃描目標 exe（Unity 另掃 `UnityPlayer.dll`、Unreal 另掃同目錄 DLL）是否匯入 `d3d11.dll`、`d3d12.dll`、`vulkan-1.dll`、`opengl32.dll`。有 `d3d12` 且無 `d3d11` → 拒絕（`D3D12`）；純 Vulkan → 不放 DXVK；D3D11 或未知 → 放 DXVK，且自動設定檔預設 `dxgi.hideNvidiaGpu = False`。
+- **圖形 API（安全 PE 匯入表掃描）**：只讀位元組並做完整邊界檢查（不載入或執行），掃描目標 exe（Unity 另掃 `UnityPlayer.dll`、Unreal 另掃同目錄 DLL）是否匯入 `d3d11.dll`、`d3d12.dll`、`vulkan-1.dll`、`opengl32.dll`。有 `d3d12` 且無 `d3d11` → 拒絕（`D3D12`）；純 Vulkan（無 `d3d11`／`d3d12`）→ 不放 DXVK；僅匯入 `opengl32.dll` 不當作 OpenGL 依據，Unity 除純 Vulkan／D3D12 外一律報 `d3d11`、其餘 `d3d11` 或未知均放 DXVK，且自動設定檔預設 `dxgi.hideNvidiaGpu = False`。
 - **OpenVR／OpenXR 與防護**：僅見 `openxr_loader.dll` 而無 `openvr_api.dll` → 拒絕（`OpenXR-native not supported yet`）。目錄內出現反作弊標記（`EasyAntiCheat/`、`BattlEye/`、`EAC*.exe/dll`、`vgk`、`nProtect` 等）→ 拒絕（`anti-cheat`）。需放 DXVK 時若 exe 旁已自帶 `d3d11.dll`／`dxgi.dll`／`dxvk.conf` → 拒絕（`game ships its own d3d11/dxgi`），絕不覆蓋。
 - **log**：`[VIPLE-VR-WINRT] auto profile appid=… exe=… sub=… api=… dxvk=… openvr=…`（只記相對路徑）或 `[VIPLE-VR-WINRT] no auto profile appid=…: <reason>`。
 
@@ -69,10 +69,11 @@ Linux `steam_app_t::buildid`），編排器開場時也會從 appmanifest 讀一
 | `no_first_frame` | Hello 之後 120 秒沒有任何擷取的幀 | 這一步 | 不是最底才收（最底只記 log） |
 | `black_frames` | 有亮度取樣時：送幀之後 60 秒全黑 | 這一步 | 同上 |
 | `dual_not_split` | 有放 layer，幀送了 30 秒、第二張卡那一眼從沒有配對的幀 | `dual` | 否（畫面照常由第一張卡出），之後照單卡判可用 |
-| `dual_not_splitting` | layer 的分眼統計（見下）：進 ACTIVE 10 秒之後，每幀 draw ≥ 20 的視窗裡「分到單眼的 draw」與「因逐眼路由只送一張卡的 draw」都低於 5%，連續 10 秒 | `dual` | 是（同一次啟動裡退單卡） |
-| `dual_degraded` | layer 中途停分眼（既有的 DualDegraded） | `dual` | 否（既有行為） |
+| `dual_not_splitting` | layer 的分眼統計（見下）：進 ACTIVE 10 秒之後，每幀 draw ≥ 20 的視窗裡「分到單眼的 draw」與「因逐眼路由只送一張卡的 draw」都低於 20%，連續 10 秒 | `dual` | 是（同一次啟動裡退單卡） |
+| `dual_overheat` | 一卡一眼期間，NVML 讀到第二張卡溫度 ≥ 85 °C（讀不到 NVML 時略過） | `dual` | 是（同一次啟動裡退單卡） |
+| `dual_degraded` | layer 中途停分眼（既有的 DualDegraded） | `dual` | 否（退成單卡繼續；不記 `works step=dual`，若後續健康則記 `works step=runtime`，outcome 記 `final=runtime result=fallback`） |
 | `second_gpu` | Xid、第二條擷取停送（既有的判斷） | `dual` | 是 |
-| `healthy` | 幀連續送了 20 秒（dual 要兩張卡都送）、有亮度取樣時看過不黑的幀 | 記 `last_ok` | — |
+| `healthy` | 幀連續送了 20 秒（dual 要兩張卡都送）、有亮度取樣時看過不黑的幀 | 記 `last_ok`（不降階覆寫較高階步驟，除非較高階失敗過） | — |
 
 不歸咎（不記、不往下退）：遊戲從沒出現（Steam 在主機等使用者，HOLD）、開場前遊戲就開著、設定沒切到我們的
 runtime（別的 VR runtime 在用）、使用者停止、主控台沒人或鎖定、SteamVR 在跑、控制 socket／pipe 綁不上、隨附檔缺。
@@ -107,10 +108,10 @@ runtime（別的 VR runtime 在用）、使用者停止、主控台沒人或鎖�
 
 ### 亮度取樣
 
-`vr::compat::note_frame_luma(int mean_y)` 接收編排／擷取端的亮度取樣（0–255）：
+`vr::compat::note_frame_luma(int mean_y, int max_y, bool full_range)` 接收編排／擷取端的亮度取樣（0–255），並每 10 秒於 debug 層級記錄一次 `mean`/`max`。只有「最大取樣亮度也全黑」（limited range ≤ 32、full range ≤ 16）才算黑畫面，避免偏暗但正常的遊戲場景被誤判：
 
-- Linux／Windows runtime 與雙卡路徑：在 `Sunshine/src/platform/linux/nvenc_cuda.cpp`（`sample_luma()`）於 `convert` 同步後對 Y 平面取 8 列、每 4 像素取 1 點算術平均，並由 `display_linux_vr.cpp` 餵給 `note_frame_luma()`。
-- Windows SteamVR 路徑：`Sunshine/src/platform/windows/display_vr.cpp`（`luma_maybe_copy()`／`luma_poll_readback()`）約每秒一次將來源 BGRA 貼圖等距 8 列拷貝至小型 staging 貼圖，並以 `D3D11_MAP_FLAG_DO_NOT_WAIT` 非同步讀回、透過 `vr::compat::sample_bgra_luma()` 換算 BT.709 亮度後呼叫 `note_frame_luma()`；編排器 SteamVR `ACTIVE` 迴圈亦使用 `evaluate_active()`（`floor=true`），使全黑畫面（含黑底配小面積手把）不記 `works step=steamvr`，滿 60 秒記 `black_frames`。
+- Linux／Windows runtime 與雙卡路徑：在 `Sunshine/src/platform/linux/nvenc_cuda.cpp`（`sample_luma()`）於 `convert` 同步後對 Y 平面取 8 列、每 4 像素取 1 點計算平均與最大亮度，並由 `display_linux_vr.cpp`（含單卡與 `linux_vr_dual_device_t` 一卡一眼路徑）餵給 `note_frame_luma()`。
+- Windows SteamVR 路徑：`Sunshine/src/platform/windows/display_vr.cpp`（`luma_maybe_copy()`／`luma_poll_readback()`）約每秒一次將來源 BGRA 貼圖等距 8 列拷貝至小型 staging 貼圖，並以 `D3D11_MAP_FLAG_DO_NOT_WAIT` 非同步讀回、透過 `vr::compat::sample_bgra_luma()` 換算 BT.709 平均與最大亮度後呼叫 `note_frame_luma()`；編排器 SteamVR `ACTIVE` 迴圈亦使用 `evaluate_active()`（`floor=true`），使全黑畫面不記 `works step=steamvr`，滿 60 秒記 `black_frames`。
 
 ## 3. 轉換層
 

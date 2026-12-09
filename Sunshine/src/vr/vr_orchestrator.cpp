@@ -167,9 +167,15 @@ namespace vr::orchestrator {
     /// §VR-REUSE-IDLE（只在編排執行緒讀寫）：這一場進 ACTIVE 時的 vrserver；上一場乾淨進 standby 的 vrserver 與時刻；
     /// 試過沿用而失敗的 vrserver（同一個行程不再試）
     uint32_t g_active_vrserver_pid = 0;
-    uint32_t g_standby_vrserver_pid = 0;
+    std::atomic<uint32_t> g_standby_vrserver_pid {0};
     steady::time_point g_standby_at {};
     uint32_t g_idle_rearm_failed_pid = 0;
+    /// §VR-COMPAT：由我們啟動或已送出結束要求的 vrserver PID（跨執行緒讀寫，用來區分使用者自己的 SteamVR）
+    std::atomic<uint32_t> g_our_vrserver_pid {0};
+    std::atomic<uint32_t> g_quitting_vrserver_pid {0};
+    std::mutex g_stuck_wait_mtx;
+    uint32_t g_waited_stuck_pid = 0;
+    steady::time_point g_waited_stuck_at {};
 
     // §VR-HOST-ACTION（docs/specs/vr_host_action.md）：Steam 在主機桌面等使用者處理時的 HOLD。
     // g_hold_mtx 是葉節點鎖：拿著它時不拿別的鎖，也不在拿著 g_mtx 時拿它（HTTP 執行緒的查詢／取消、stop()、start()
@@ -271,6 +277,83 @@ namespace vr::orchestrator {
     bool stop_requested() {
       std::lock_guard lk(g_mtx);
       return g_stop_req || g_quit;
+    }
+
+    /// 若 SteamVR 正在執行且無活躍場次，而且是由我們啟動或正在結束中，最多等 20 秒讓它退出。回傳是否現在已沒在跑。
+    bool wait_exiting_steamvr(bool allow_stop, const char *where) {
+#ifdef _WIN32
+      const uint32_t vs_pid = platform::vrserver_pid();
+      if (vs_pid == 0) {
+        return true;
+      }
+      const auto bs = bridge::status();
+      const uint32_t quit_pid = g_quitting_vrserver_pid.load(std::memory_order_relaxed);
+      const bool active_session = bs.connected && !bs.peer_is_selftest && bs.other_hmd != VRIPC_OTHER_HMD_PRESENT &&
+                                  bs.degraded_code == 0 && !bs.abi_mismatch_seen && quit_pid != vs_pid;
+      const bool started_by_us = vs_pid == g_our_vrserver_pid.load(std::memory_order_relaxed) ||
+                                 vs_pid == g_standby_vrserver_pid.load(std::memory_order_relaxed) ||
+                                 vs_pid == quit_pid || platform::guard_pending();
+      const bool exiting = vs_pid == quit_pid || platform::vrserver_exiting();
+      const orch_gate::exiting_steamvr_input_t in {true, active_session, started_by_us, exiting};
+      if (!orch_gate::should_wait_exiting_steamvr(in)) {
+        return false;
+      }
+      {
+        std::lock_guard lk(g_stuck_wait_mtx);
+        if (g_waited_stuck_pid == vs_pid && steady::now() - g_waited_stuck_at < 5s) {
+          return false;
+        }
+      }
+      BOOST_LOG(info) << "[VIPLE-VR-ORCH] " << where << ": SteamVR pid=" << vs_pid << " ("
+                      << (exiting ? "exiting" : "started by us") << ") is still running without an active session - waiting up to "
+                      << (orch_gate::k_exiting_steamvr_wait_ms / 1000) << " s for it to exit";
+      const auto wt0 = steady::now();
+      const auto limit = std::chrono::milliseconds(orch_gate::k_exiting_steamvr_wait_ms);
+      bool gone = false;
+      for (;;) {
+        if (platform::vrserver_pid() == 0) {
+          gone = true;
+          break;
+        }
+        if (allow_stop && stop_requested()) {
+          break;
+        }
+        if (steady::now() - wt0 >= limit) {
+          break;
+        }
+        if (allow_stop) {
+          std::unique_lock lk(g_mtx);
+          g_cv.wait_for(lk, 200ms);
+        } else {
+          std::this_thread::sleep_for(200ms);
+        }
+      }
+      const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(steady::now() - wt0).count();
+      if (gone) {
+        BOOST_LOG(info) << "[VIPLE-VR-ORCH] " << where << ": SteamVR pid=" << vs_pid << " exited after " << ms << " ms";
+        if (g_our_vrserver_pid.load(std::memory_order_relaxed) == vs_pid) {
+          g_our_vrserver_pid.store(0, std::memory_order_relaxed);
+        }
+        if (g_quitting_vrserver_pid.load(std::memory_order_relaxed) == vs_pid) {
+          g_quitting_vrserver_pid.store(0, std::memory_order_relaxed);
+        }
+        if (g_standby_vrserver_pid.load(std::memory_order_relaxed) == vs_pid) {
+          g_standby_vrserver_pid.store(0, std::memory_order_relaxed);
+        }
+        return true;
+      }
+      {
+        std::lock_guard lk(g_stuck_wait_mtx);
+        g_waited_stuck_pid = platform::vrserver_pid();
+        g_waited_stuck_at = steady::now();
+      }
+      BOOST_LOG(warning) << "[VIPLE-VR-ORCH] " << where << ": SteamVR pid=" << platform::vrserver_pid() << " is still running after " << ms << " ms";
+      return false;
+#else
+      (void) allow_stop;
+      (void) where;
+      return true;
+#endif
     }
 
     // ── §VR-HOST-ACTION ─────────────────────────────────────────────────────────
@@ -877,6 +960,7 @@ namespace vr::orchestrator {
       ::vr::compat::step_e step = ::vr::compat::step_e::runtime;
       bool dual_layer = false;  ///< 這一次放了 layer（期待它分眼）
       bool split_failed = false;  ///< layer 沒分眼（已經記過；之後照單卡算）
+      bool dual_degraded = false;  ///< layer 回報 DualDegraded（不得再記 dual 可用；若退階後健康則記 runtime）
       bool healthy = false;  ///< 已經記過可用
       bool active_failed = false;  ///< 接上之後的判斷已經失敗過（只處理一次）
       bool floor_noted = false;  ///< 最底那一步的「沒有幀／全黑」已經記過 log
@@ -893,6 +977,11 @@ namespace vr::orchestrator {
         buildid = build;
         linux_host = on_linux;
         dual_layer = dual_with_layer;
+        split_failed = false;
+        dual_degraded = false;
+        healthy = false;
+        active_failed = false;
+        floor_noted = false;
         step = dual_with_layer ? ::vr::compat::step_e::dual : ::vr::compat::step_e::runtime;
         outcome = out;
         if (outcome) {
@@ -909,7 +998,7 @@ namespace vr::orchestrator {
         BOOST_LOG(info) << "[VIPLE-VR-COMPAT] attempt appid=" << appid << " step=" << ::vr::compat::step_name(step) << " build=" << (buildid.empty() ? "?" : buildid);
       }
 
-      /// 這一步的錯記進紀錄（一卡一眼的 layer 沒分眼之後算單卡）
+      /// 這一步的錯記進紀錄（一卡一眼的 layer 沒分眼／降級之後算單卡）
       void record(const std::string &check, const std::string &reason, std::optional<::vr::compat::step_e> which = std::nullopt) {
         if (outcome) {
           outcome->add_check(check);
@@ -917,8 +1006,28 @@ namespace vr::orchestrator {
         ::vr::compat::record_failure(appid, name, which ? *which : effective(), buildid, check, reason);
       }
 
+      bool running_dual_layer() const {
+        return dual_layer && !split_failed && !dual_degraded;
+      }
+
+      /// §VR-COMPAT：layer 中途回報 DualDegraded（之後兩條串流皆來自 GPU A）。
+      /// 記下 failed.dual（check=dual_degraded），絕不再為這次啟動記 works step=dual；若繼續健康執行則記 works step=runtime。
+      void note_dual_degraded(const std::string &reason) {
+        record("dual_degraded", reason, ::vr::compat::step_e::dual);
+        if (!dual_degraded) {
+          dual_degraded = true;
+          healthy = false;
+          if (outcome) {
+            outcome->healthy = false;
+            outcome->fell_back = true;
+            outcome->data.final = effective();
+            outcome->data.split_permille.reset();
+          }
+        }
+      }
+
       ::vr::compat::step_e effective() const {
-        return split_failed ? ::vr::compat::step_e::runtime : step;
+        return (split_failed || dual_degraded) ? ::vr::compat::step_e::runtime : step;
       }
 
       bool floor() const {
@@ -966,7 +1075,7 @@ namespace vr::orchestrator {
       }
 
       /// ACTIVE 期間每秒一次。回 failed＝這一次要收場（已經記進紀錄）
-      ::vr::compat::verdict_t tick(bool game_alive) {
+      ::vr::compat::verdict_t tick(bool game_alive, std::optional<int> eye1_temp_c = std::nullopt) {
         using namespace ::vr::compat;
         verdict_t out;
         if (!healthy && !active_failed) {
@@ -981,11 +1090,12 @@ namespace vr::orchestrator {
             return out;
           }
         }
-        if (healthy || active_failed) {
+        if (active_failed) {
           return out;
         }
-        // 一卡一眼名義上成立、layer 卻沒把 draw 分到單眼（兩張卡都畫兩眼：比單卡慢、第二張卡過熱）→ 收這一次、同一次啟動裡退單卡
-        if (dual_layer && !split_failed) {
+        // 一卡一眼名義上成立、layer 卻沒把 draw 分到單眼或第二張卡過熱（>= 85 °C）→ 收這一次、同一次啟動裡退單卡
+        // （即使前面載入／選單曾判過 healthy，進遊戲掉回低分眼或過熱時仍須退單卡）
+        if (running_dual_layer()) {
           platf::linux_vr::layer_split_t ls;
           if (const uint64_t n = platf::linux_vr::ipc_layer_split(&ls); n > split_seen) {
             split_seen = n;
@@ -1014,6 +1124,22 @@ namespace vr::orchestrator {
               return out;
             }
           }
+          if (game_alive && eye1_temp_c) {
+            active_obs_t to;
+            to.game_alive = true;
+            to.dual_layer = true;
+            to.eye1_temp_c = eye1_temp_c;
+            const verdict_t tv = evaluate_active(to);
+            if (tv.kind == verdict_e::failed) {
+              BOOST_LOG(error) << "[VIPLE-VR-COMPAT] " << tv.check << " appid=" << appid << ": " << tv.reason << " - falling back to one GPU";
+              record(tv.check, tv.reason, step_e::dual);
+              active_failed = true;
+              return tv;
+            }
+          }
+        }
+        if (healthy) {
+          return out;
         }
         active_obs_t o;
         o.since_hello_ms = std::chrono::duration_cast<std::chrono::milliseconds>(steady::now() - active_t0).count();
@@ -1023,8 +1149,10 @@ namespace vr::orchestrator {
         o.luma_available = ls.available;
         o.luma_bright_seen = ls.bright_seen;
         o.luma_dark_ms = ls.dark_ms;
-        o.dual_layer = dual_layer && !split_failed;
+        o.dual_layer = running_dual_layer();
+        o.dual_degraded = dual_degraded;
         o.eye1_streamed_ms = platf::linux_vr::capture_streamed_ms(1);
+        o.eye1_temp_c = eye1_temp_c;
         o.split_reports = split_seen;
         o.split_good = split_judge.good_seen;
         o.floor = floor();
@@ -1058,7 +1186,7 @@ namespace vr::orchestrator {
             break;
           case verdict_e::failed:
             active_failed = true;
-            record(v.check, v.reason);
+            record(v.check, v.reason, v.dual_only ? std::optional<step_e>(step_e::dual) : std::nullopt);
             out = v;
             break;
           default:
@@ -1374,7 +1502,16 @@ namespace vr::orchestrator {
         return fail(VIPLE_VR_STATE_CODE_HOST_LOCKED, "console session is locked (sign-in or lock screen)");
       }
       if (wvr::steamvr_running()) {
-        // 使用者自己的 SteamVR 正在用（協商之後才開起來的）：不搶它的 OpenXR／OpenVR 設定
+        wait_exiting_steamvr(true, "runtime-precheck");
+        if (stop_requested()) {
+          return {};
+        }
+        if (!wvr::steamvr_running() && platform::guard_pending()) {
+          platform::guard_restore();
+        }
+      }
+      if (wvr::steamvr_running()) {
+        // 使用者自己的 SteamVR 正在用（協商之後才開起來的，或等了 20 s 仍沒退）：不搶它的 OpenXR／OpenVR 設定
         step("precheck", false, "SteamVR is running", t0);
         return fail(VIPLE_VR_STATE_CODE_VRLINK_ACTIVE, "SteamVR is running; not switching the OpenXR/OpenVR runtime under it");
       }
@@ -1514,7 +1651,7 @@ namespace vr::orchestrator {
         outcome.data.streamed_sec = streamed_ms > 0 ? streamed_ms / 1000 : 0;
         const auto pushed = lvr::capture_pushed_stats();
         outcome.data.mean_fps = ::vr::compat::compute_mean_fps(pushed.frames, pushed.span_ms);
-        if (compat.dual_layer && !compat.split_failed) {
+        if (compat.running_dual_layer()) {
           lvr::layer_split_t ls;
           if (lvr::ipc_layer_split(&ls) > 0) {
             outcome.data.split_permille = ls.split_permille;
@@ -1651,6 +1788,7 @@ namespace vr::orchestrator {
       const auto active_t0 = steady::now();
       const ::vr::dualgpu::dev_fault_t fault = ::vr::dualgpu::parse_dev_fault(config::vr.dual_gpu_dev_fault);
       lvr::xid_watch_t xid_watch;
+      lvr::temp_watch_t temp_watch;
       uint64_t degraded_seen = 0;
       std::string gpu_failure;
       std::optional<::vr::compat::verdict_t> compat_fail;
@@ -1660,6 +1798,8 @@ namespace vr::orchestrator {
         const bool watching = xid_watch.start(2, &why);
         BOOST_LOG(info) << "[VIPLE-VR-DUAL] Xid watch " << (watching ? "on: " : "off: ") << why
                         << (watching ? "" : " - relying on the capture stall check only");
+        const bool temp_on = temp_watch.start();
+        BOOST_LOG(info) << "[VIPLE-VR-DUAL] GPU temperature watch " << (temp_on ? "on (limit >= " + std::to_string(::vr::compat::limits_t {}.dual_overheat_c) + " C)" : "off (NVML unavailable)");
         if (fault.kind == ::vr::dualgpu::dev_fault_t::kind_e::gpu) {
           BOOST_LOG(warning) << "[VIPLE-VR-DUAL] development fault injection: simulated Xid on the second GPU after " << fault.after_s << " s";
         }
@@ -1673,8 +1813,7 @@ namespace vr::orchestrator {
           lvr::layer_degraded_t ld;
           if (const uint64_t n = lvr::ipc_layer_degraded(&ld); n > degraded_seen) {
             degraded_seen = n;
-            compat.record("dual_degraded", std::string("layer stopped splitting the eyes: ") + viple_vr_ipc::degrade_reason_name(ld.reason) + (ld.detail.empty() ? "" : " (" + ld.detail + ")"),
-                          ::vr::compat::step_e::dual);
+            compat.note_dual_degraded(std::string("layer stopped splitting the eyes: ") + viple_vr_ipc::degrade_reason_name(ld.reason) + (ld.detail.empty() ? "" : " (" + ld.detail + ")"));
             const uint32_t seq = (g_dual_notice.load() >> 8) + 1;
             g_dual_notice.store((seq << 8) | (ld.reason & 0xffu));
           }
@@ -1699,8 +1838,8 @@ namespace vr::orchestrator {
           empty_scans = 0;
           // 後備訊號：遊戲活著，第二條擷取連線已經穩定送了一陣子、卻 2 秒沒有新的幀，而第一條還在送
           // （Xid 事件收不到時也抓得到第二張卡卡住；兩條一起停＝遊戲自己停送，不算）
-          const int64_t age = dual ? lvr::capture_frame_age_ms(1) : -1;
-          if (dual && ::vr::dualgpu::capture_stalled(true, age, lvr::capture_streamed_ms(1), lvr::capture_frame_age_ms(0))) {
+          const int64_t age = compat.running_dual_layer() ? lvr::capture_frame_age_ms(1) : -1;
+          if (compat.running_dual_layer() && ::vr::dualgpu::capture_stalled(true, age, lvr::capture_streamed_ms(1), lvr::capture_frame_age_ms(0))) {
             gpu_failure = "the second capture connection had no frames for " + std::to_string(age) + " ms while the game was running";
             break;
           }
@@ -1708,12 +1847,19 @@ namespace vr::orchestrator {
           game_gone = true;
           break;
         }
-        // §VR-COMPAT：接上之後的健康檢查（第一張幀、全黑、layer 有沒有分眼、OpenComposite 放棄）
-        if (const ::vr::compat::verdict_t v = compat.tick(alive); v.kind == ::vr::compat::verdict_e::failed && v.end_session) {
+        std::optional<int> eye1_temp_c;
+        if (compat.running_dual_layer()) {
+          uint8_t uuid[16] {};
+          const bool have_uuid = lvr::capture_second_gpu_uuid(uuid);
+          eye1_temp_c = temp_watch.read_second_gpu_c(have_uuid ? uuid : nullptr);
+        }
+        // §VR-COMPAT：接上之後的健康檢查（第一張幀、全黑、layer 有沒有分眼、過熱、OpenComposite 放棄）
+        if (const ::vr::compat::verdict_t v = compat.tick(alive, eye1_temp_c); v.kind == ::vr::compat::verdict_e::failed && v.end_session) {
           compat_fail = v;
           break;
         }
       }
+      temp_watch.stop();
       xid_watch.stop();
       if (!gpu_failure.empty()) {
         BOOST_LOG(error) << "[VIPLE-VR-DUAL] one GPU per eye failed on the second GPU: " << gpu_failure << " - ending this attempt";
@@ -1936,7 +2082,7 @@ namespace vr::orchestrator {
           outcome.data.streamed_sec = streamed_ms > 0 ? streamed_ms / 1000 : 0;
           const auto pushed = lvr::capture_pushed_stats();
           outcome.data.mean_fps = ::vr::compat::compute_mean_fps(pushed.frames, pushed.span_ms);
-          if (compat.dual_layer && !compat.split_failed) {
+          if (compat.running_dual_layer()) {
             lvr::layer_split_t ls;
             if (lvr::ipc_layer_split(&ls) > 0) {
               outcome.data.split_permille = ls.split_permille;
@@ -2197,6 +2343,7 @@ namespace vr::orchestrator {
       const auto active_t0 = steady::now();
       const ::vr::dualgpu::dev_fault_t fault = ::vr::dualgpu::parse_dev_fault(config::vr.dual_gpu_dev_fault);
       lvr::xid_watch_t xid_watch;
+      lvr::temp_watch_t temp_watch;
       uint64_t degraded_seen = 0;
       std::string gpu_failure;
       std::optional<::vr::compat::verdict_t> compat_fail;
@@ -2206,6 +2353,8 @@ namespace vr::orchestrator {
         const bool watching = xid_watch.start(2, &why);
         BOOST_LOG(info) << "[VIPLE-VR-DUAL] Xid watch " << (watching ? "on: " : "off: ") << why
                         << (watching ? "" : " - relying on the capture stall check only");
+        const bool temp_on = temp_watch.start();
+        BOOST_LOG(info) << "[VIPLE-VR-DUAL] GPU temperature watch " << (temp_on ? "on (limit >= " + std::to_string(::vr::compat::limits_t {}.dual_overheat_c) + " C)" : "off (NVML unavailable)");
         if (fault.kind == ::vr::dualgpu::dev_fault_t::kind_e::gpu) {
           BOOST_LOG(warning) << "[VIPLE-VR-DUAL] development fault injection: simulated Xid on the second GPU after " << fault.after_s << " s";
         }
@@ -2219,8 +2368,7 @@ namespace vr::orchestrator {
           lvr::layer_degraded_t ld;
           if (const uint64_t n = lvr::ipc_layer_degraded(&ld); n > degraded_seen) {
             degraded_seen = n;
-            compat.record("dual_degraded", std::string("layer stopped splitting the eyes: ") + viple_vr_ipc::degrade_reason_name(ld.reason) + (ld.detail.empty() ? "" : " (" + ld.detail + ")"),
-                          ::vr::compat::step_e::dual);
+            compat.note_dual_degraded(std::string("layer stopped splitting the eyes: ") + viple_vr_ipc::degrade_reason_name(ld.reason) + (ld.detail.empty() ? "" : " (" + ld.detail + ")"));
             const uint32_t seq = (g_dual_notice.load() >> 8) + 1;
             g_dual_notice.store((seq << 8) | (ld.reason & 0xffu));
           }
@@ -2244,8 +2392,8 @@ namespace vr::orchestrator {
           empty_scans = 0;
           // 後備訊號：遊戲活著，第二條擷取連線已經穩定送了一陣子、卻 2 秒沒有新的幀，而第一條還在送
           // （Xid 事件收不到時也抓得到第二張卡卡住；兩條一起停＝遊戲自己停送，不算）
-          const int64_t age = dual ? lvr::capture_frame_age_ms(1) : -1;
-          if (dual && ::vr::dualgpu::capture_stalled(true, age, lvr::capture_streamed_ms(1), lvr::capture_frame_age_ms(0))) {
+          const int64_t age = compat.running_dual_layer() ? lvr::capture_frame_age_ms(1) : -1;
+          if (compat.running_dual_layer() && ::vr::dualgpu::capture_stalled(true, age, lvr::capture_streamed_ms(1), lvr::capture_frame_age_ms(0))) {
             gpu_failure = "the second capture connection had no frames for " + std::to_string(age) + " ms while the game was running";
             break;
           }
@@ -2253,12 +2401,19 @@ namespace vr::orchestrator {
           game_gone = true;
           break;
         }
-        // §VR-COMPAT：接上之後的健康檢查（第一張幀、全黑、layer 有沒有分眼、xrizer 放棄）
-        if (const ::vr::compat::verdict_t v = compat.tick(alive); v.kind == ::vr::compat::verdict_e::failed && v.end_session) {
+        std::optional<int> eye1_temp_c;
+        if (compat.running_dual_layer()) {
+          uint8_t uuid[16] {};
+          const bool have_uuid = lvr::capture_second_gpu_uuid(uuid);
+          eye1_temp_c = temp_watch.read_second_gpu_c(have_uuid ? uuid : nullptr);
+        }
+        // §VR-COMPAT：接上之後的健康檢查（第一張幀、全黑、layer 有沒有分眼、過熱、xrizer 放棄）
+        if (const ::vr::compat::verdict_t v = compat.tick(alive, eye1_temp_c); v.kind == ::vr::compat::verdict_e::failed && v.end_session) {
           compat_fail = v;
           break;
         }
       }
+      temp_watch.stop();
       xid_watch.stop();
       if (!gpu_failure.empty()) {
         BOOST_LOG(error) << "[VIPLE-VR-DUAL] one GPU per eye failed on the second GPU: " << gpu_failure << " - ending this attempt";
@@ -2449,12 +2604,14 @@ namespace vr::orchestrator {
         }
         if (ask_driver) {
           // VendorSpecificEvent(DriverRequestedQuit) 實測（V5 T3）沒讓 vrserver 結束：只給 5 s，之後走 vrmonitor
+          g_quitting_vrserver_pid.store(platform::vrserver_pid(), std::memory_order_relaxed);
           bridge::request_steamvr_quit();
           quit = wait_for(5s, []() {
             return platform::vrserver_pid() == 0;
           });
         }
         if (!quit) {
+          g_quitting_vrserver_pid.store(platform::vrserver_pid(), std::memory_order_relaxed);
           const auto q = platform::quit_steamvr(job.force && !platform::guard_pending());
           quit = q == platform::quit_e::exited || q == platform::quit_e::killed || q == platform::quit_e::not_running;
         }
@@ -2517,10 +2674,24 @@ namespace vr::orchestrator {
       };
 
       {
-        const auto bs = bridge::status();
-        const auto c = platform::detect_conflicts(bs.connected && !bs.peer_is_selftest, bs.other_hmd);
-        const uint32_t vs_pid = platform::vrserver_pid();
-        const bool running = vs_pid != 0;
+        auto bs = bridge::status();
+        auto c = platform::detect_conflicts(bs.connected && !bs.peer_is_selftest, bs.other_hmd);
+        uint32_t vs_pid = platform::vrserver_pid();
+        bool running = vs_pid != 0;
+        if (running && !job.force) {
+          const bool ours_now = bs.connected && !bs.peer_is_selftest && bs.other_hmd != VRIPC_OTHER_HMD_PRESENT && bs.degraded_code == 0 && !bs.abi_mismatch_seen;
+          if (!ours_now) {
+            // §VR-COMPAT：若是我們啟動或正在結束中的 SteamVR 尚未完全退出，最多等 20 秒再判衝突（絕不殺使用者自己的 SteamVR）
+            wait_exiting_steamvr(true, "steamvr-conflict");
+            if (stop_requested()) {
+              return;
+            }
+            bs = bridge::status();
+            c = platform::detect_conflicts(bs.connected && !bs.peer_is_selftest, bs.other_hmd);
+            vs_pid = platform::vrserver_pid();
+            running = vs_pid != 0;
+          }
+        }
         if (!running) {
           // 手把型別（Frame／Touch）是 driver 新增裝置時決定的：SteamVR 沒在跑＝接下來由我們啟動，照這一場的設定
           g_live_ctrl_profile.store(cfg.controller_profile);
@@ -2715,7 +2886,11 @@ namespace vr::orchestrator {
           }
           // 實際啟動的 vrserver 映像（與推算的不同時更新；下一次握手生效）
           bridge::set_expected_driver_host_image(platform::expected_driver_host_image());
-          step("launch-steamvr", true, std::format("vrserverPid={}", platform::vrserver_pid()), t0);
+          const uint32_t launched_pid = platform::vrserver_pid();
+          if (launched_pid != 0) {
+            g_our_vrserver_pid.store(launched_pid, std::memory_order_relaxed);
+          }
+          step("launch-steamvr", true, std::format("vrserverPid={}", launched_pid), t0);
 
           // 9 WAIT_DRIVER
           set_state(state_e::wait_driver);
@@ -2877,6 +3052,9 @@ namespace vr::orchestrator {
       // 12 ACTIVE（13 DRIVER_LOST）
       set_state(state_e::active);
       g_active_vrserver_pid = platform::vrserver_pid();  // §VR-REUSE-IDLE
+      if (g_active_vrserver_pid != 0) {
+        g_our_vrserver_pid.store(g_active_vrserver_pid, std::memory_order_relaxed);
+      }
       const uint32_t compat_appid = (uint32_t) std::strtoul(job.app.steam_app_id.c_str(), nullptr, 10);
       std::string compat_buildid = compat_appid ? ::vr::compat::cached_buildid(compat_appid) : std::string();
 #ifdef _WIN32
@@ -3199,6 +3377,7 @@ namespace vr::orchestrator {
       }
       bool quit = false;
       if (bs.hmd_added) {
+        g_quitting_vrserver_pid.store(platform::vrserver_pid(), std::memory_order_relaxed);
         bridge::request_steamvr_quit();
         quit = wait_for(5s, [&superseded]() {
           return platform::vrserver_pid() == 0 || superseded();
@@ -3210,6 +3389,7 @@ namespace vr::orchestrator {
         quit = platform::vrserver_pid() == 0;
       }
       if (!quit) {
+        g_quitting_vrserver_pid.store(platform::vrserver_pid(), std::memory_order_relaxed);
         const auto q = platform::quit_steamvr(false);
         quit = q == platform::quit_e::exited || q == platform::quit_e::killed || q == platform::quit_e::not_running;
       }
@@ -3265,6 +3445,9 @@ namespace vr::orchestrator {
       // 否則衝突偵測會把我們自己的 SteamVR 當成 vrlink）
       if (procs.vrserver_pid != 0) {
         bridge::set_expected_driver_host_image(platform::expected_driver_host_image(procs));
+      } else {
+        g_our_vrserver_pid.store(0, std::memory_order_relaxed);
+        g_quitting_vrserver_pid.store(0, std::memory_order_relaxed);
       }
       const auto bs = bridge::status();
       platform::detect_conflicts(bs.connected && !bs.peer_is_selftest, bs.other_hmd, procs);
@@ -3288,6 +3471,7 @@ namespace vr::orchestrator {
       if (orch_gate::adopt_orphan_steamvr(static_cast<uint8_t>(st), platform::guard_pending(), procs.vrserver_pid != 0, false)) {
         std::lock_guard lk(g_mtx);
         if (orch_gate::adopt_orphan_steamvr(static_cast<uint8_t>(cur()), true, true, g_pending.has_value())) {
+          g_our_vrserver_pid.store(procs.vrserver_pid, std::memory_order_relaxed);
           BOOST_LOG(info) << "[VIPLE-VR-ORCH] SteamVR pid=" << procs.vrserver_pid
                           << " is still running with our guard applied (left by an earlier server run) - closing it when idle";
           set_state(state_e::restore_pending);
@@ -3947,6 +4131,10 @@ namespace vr::orchestrator {
     }
     g_cv.notify_all();
     return token;
+  }
+
+  void wait_exiting_steamvr_before_launch() {
+    wait_exiting_steamvr(false, "pre-launch");
   }
 
   bool wait_idle(std::chrono::milliseconds timeout) {

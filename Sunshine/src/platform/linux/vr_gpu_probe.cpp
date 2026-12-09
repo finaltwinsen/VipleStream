@@ -135,6 +135,7 @@ namespace platf::linux_vr {
 
     constexpr unsigned long long nvmlEventTypeXidCriticalError = 0x0000000000000008ull;
     constexpr int NVML_ERROR_TIMEOUT = 10;
+    constexpr int NVML_TEMPERATURE_GPU = 0;
   }  // namespace
 
   struct xid_watch_t::impl_t {
@@ -308,6 +309,121 @@ namespace platf::linux_vr {
                       << " (" << cached.why << ")";
     }
     return cached;
+  }
+
+  // ── §VR-COMPAT（dual_overheat）：第二張卡溫度監看 ───────────────────────
+
+  struct temp_watch_t::impl_t {
+    struct dev_t {
+      nvmlDevice_t handle = nullptr;
+      bool has_uuid = false;
+      uint8_t uuid[16] {};
+    };
+
+    void *lib = nullptr;
+    nvmlReturn_t (*init)() = nullptr;
+    nvmlReturn_t (*shutdown)() = nullptr;
+    nvmlReturn_t (*count)(unsigned int *) = nullptr;
+    nvmlReturn_t (*handle)(unsigned int, nvmlDevice_t *) = nullptr;
+    nvmlReturn_t (*uuid)(nvmlDevice_t, char *, unsigned int) = nullptr;
+    nvmlReturn_t (*temp)(nvmlDevice_t, int, unsigned int *) = nullptr;
+    bool inited = false;
+    std::vector<dev_t> devs;
+
+    ~impl_t() {
+      if (inited && shutdown) {
+        shutdown();
+      }
+      if (lib) {
+        dlclose(lib);
+      }
+    }
+  };
+
+  temp_watch_t::~temp_watch_t() {
+    stop();
+  }
+
+  bool temp_watch_t::start() {
+    stop();
+    auto *p = new impl_t;
+    p->lib = dlopen("libnvidia-ml.so.1", RTLD_NOW | RTLD_LOCAL);
+    if (!p->lib) {
+      delete p;
+      return false;
+    }
+    p->init = (decltype(p->init)) dlsym(p->lib, "nvmlInit_v2");
+    p->shutdown = (decltype(p->shutdown)) dlsym(p->lib, "nvmlShutdown");
+    p->count = (decltype(p->count)) dlsym(p->lib, "nvmlDeviceGetCount_v2");
+    p->handle = (decltype(p->handle)) dlsym(p->lib, "nvmlDeviceGetHandleByIndex_v2");
+    p->uuid = (decltype(p->uuid)) dlsym(p->lib, "nvmlDeviceGetUUID");
+    p->temp = (decltype(p->temp)) dlsym(p->lib, "nvmlDeviceGetTemperature");
+    if (!p->init || !p->shutdown || !p->count || !p->handle || !p->temp || p->init() != NVML_SUCCESS) {
+      delete p;
+      return false;
+    }
+    p->inited = true;
+    unsigned int n = 0;
+    if (p->count(&n) != NVML_SUCCESS || n < 2) {
+      delete p;
+      return false;
+    }
+    for (unsigned int i = 0; i < n && i < 8; ++i) {
+      nvmlDevice_t d = nullptr;
+      if (p->handle(i, &d) != NVML_SUCCESS || !d) {
+        continue;
+      }
+      impl_t::dev_t item;
+      item.handle = d;
+      char ubuf[96] = {};
+      if (p->uuid && p->uuid(d, ubuf, sizeof(ubuf)) == NVML_SUCCESS) {
+        item.has_uuid = parse_nvml_uuid(ubuf, item.uuid);
+      }
+      p->devs.push_back(item);
+    }
+    if (p->devs.size() < 2) {
+      delete p;
+      return false;
+    }
+    impl_ = p;
+    return true;
+  }
+
+  void temp_watch_t::stop() {
+    delete impl_;
+    impl_ = nullptr;
+  }
+
+  std::optional<int> temp_watch_t::read_second_gpu_c(const uint8_t uuid16[16]) {
+    if (!impl_ || impl_->devs.size() < 2) {
+      return std::nullopt;
+    }
+    nvmlDevice_t target = nullptr;
+    if (uuid16 != nullptr) {
+      bool non_zero = false;
+      for (int i = 0; i < 16; ++i) {
+        if (uuid16[i] != 0) {
+          non_zero = true;
+          break;
+        }
+      }
+      if (non_zero) {
+        for (const auto &d : impl_->devs) {
+          if (d.has_uuid && std::memcmp(d.uuid, uuid16, 16) == 0) {
+            target = d.handle;
+            break;
+          }
+        }
+      }
+    }
+    if (!target) {
+      target = impl_->devs[1].handle;
+    }
+    unsigned int t = 0;
+    if (impl_->temp(target, NVML_TEMPERATURE_GPU, &t) != NVML_SUCCESS) {
+      return std::nullopt;
+    }
+    return static_cast<int>(t);
   }
 
 }  // namespace platf::linux_vr

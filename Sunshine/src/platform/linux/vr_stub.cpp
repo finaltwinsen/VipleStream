@@ -111,6 +111,10 @@ namespace vr::platform {
     return 0;
   }
 
+  bool vrserver_exiting() {
+    return false;
+  }
+
   proc_snapshot_t snapshot_procs() {
     return {};
   }

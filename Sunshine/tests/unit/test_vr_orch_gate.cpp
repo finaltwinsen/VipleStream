@@ -183,3 +183,17 @@ TEST(VrOrchGate, ExistingRulesUnchanged) {
   in = {};
   EXPECT_EQ(decide_ours(in), ours_e::restart);
 }
+
+TEST(VrOrchGate, WaitExitingSteamVrOnlyWhenOursOrExiting) {
+  // 沒在跑：不需等待
+  EXPECT_FALSE(should_wait_exiting_steamvr({false, false, true, true}));
+  // 已有活躍場次：不需當成正在退出等待
+  EXPECT_FALSE(should_wait_exiting_steamvr({true, true, true, false}));
+  // 使用者自己的 SteamVR（非我們啟動且未退出）：絕不等待（也不殺）
+  EXPECT_FALSE(should_wait_exiting_steamvr({true, false, false, false}));
+  // 由我們啟動且目前無活躍場次（例如閒置關閉剛斷開 driver）：應先等待最多 20 s
+  EXPECT_TRUE(should_wait_exiting_steamvr({true, false, true, false}));
+  // 正在退出中且無活躍場次：應先等待最多 20 s
+  EXPECT_TRUE(should_wait_exiting_steamvr({true, false, false, true}));
+  EXPECT_TRUE(should_wait_exiting_steamvr({true, false, true, true}));
+}

@@ -360,7 +360,7 @@ namespace vr::win_game_probe {
     std::string reason;  ///< ok=false 時的原因
     std::string exe_subdir;  ///< 相對路徑（'/' 分隔；根目錄＝空字串）
     std::string exe_stem;  ///< 不含 .exe
-    std::string api;  ///< d3d11｜vulkan｜opengl｜unknown（被 D3D12 拒絕時為 d3d12）
+    std::string api;  ///< d3d11｜vulkan｜unknown（被 D3D12 拒絕時為 d3d12）
     bool dxvk = false;
     bool openvr = false;
   };
@@ -689,14 +689,13 @@ namespace vr::win_game_probe {
 
     std::string api;
     bool dxvk = true;
-    if (has_vulkan && !has_d3d11 && !has_d3d12 && !has_opengl) {
+    // 僅匯入 opengl32.dll（含 UnityPlayer.dll）不足以證明是 OpenGL：Unity D3D11 遊戲常動態載入 d3d11.dll。
+    // 因此純 Vulkan（無 d3d11/d3d12）不因 opengl32 被擋；Unity 除純 Vulkan／D3D12 外皆報 d3d11。
+    if (has_vulkan && !has_d3d11 && !has_d3d12) {
       api = "vulkan";
       dxvk = false;
-    } else if (has_d3d11) {
+    } else if (has_d3d11 || chosen.engine == engine_e::unity) {
       api = "d3d11";
-      dxvk = true;
-    } else if (has_opengl) {
-      api = "opengl";
       dxvk = true;
     } else {
       api = "unknown";

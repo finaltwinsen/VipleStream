@@ -10,6 +10,7 @@
 #include <string>
 
 // local imports
+#include <src/platform/linux/vr_gpu_probe.h>
 #include <src/vr/vr_compat.h>
 #include <src/vr/vr_compat_health.h>
 
@@ -171,6 +172,42 @@ TEST(VrCompatRecord, OkClearsThatStepsFailureAndSetsLastOk) {
   EXPECT_EQ(r.last_ok_time, 50);
 }
 
+TEST(VrCompatRecord, LowerStepDoesNotDowngradeLastOkUnlessHigherStepFailed) {
+  vc::game_record_t r;
+  vc::note_ok(r, vc::step_e::dual, "100", "v2", 10);
+  // 較低階（steamvr / runtime）成功不得蓋掉已知可用的 dual
+  vc::note_ok(r, vc::step_e::steamvr, "100", "v3", 20);
+  ASSERT_TRUE(r.last_ok.has_value());
+  EXPECT_EQ(*r.last_ok, vc::step_e::dual);
+  EXPECT_EQ(r.last_ok_version, "v2");
+  EXPECT_EQ(r.last_ok_time, 10);
+  vc::note_ok(r, vc::step_e::runtime, "100", "v3", 25);
+  EXPECT_EQ(*r.last_ok, vc::step_e::dual);
+
+  // dual 失敗後（例如 DualDegraded）即可改由 runtime 成為 last_ok
+  vc::note_failure(r, vc::step_e::dual, "100", "degraded", "dual_degraded", "v3", 30);
+  EXPECT_FALSE(r.last_ok.has_value());
+  vc::note_ok(r, vc::step_e::runtime, "100", "v3", 35);
+  ASSERT_TRUE(r.last_ok.has_value());
+  EXPECT_EQ(*r.last_ok, vc::step_e::runtime);
+  EXPECT_EQ(r.last_ok_time, 35);
+  EXPECT_EQ(r.failed.count(vc::step_e::dual), 1u);
+
+  // 較高階成功可升級 last_ok（steamvr -> runtime -> dual）
+  vc::game_record_t up;
+  vc::note_ok(up, vc::step_e::steamvr, "200", "v1", 10);
+  vc::note_ok(up, vc::step_e::runtime, "200", "v2", 20);
+  EXPECT_EQ(*up.last_ok, vc::step_e::runtime);
+  vc::note_ok(up, vc::step_e::dual, "200", "v2", 30);
+  EXPECT_EQ(*up.last_ok, vc::step_e::dual);
+
+  // runtime 失敗（例如 shim）也會清掉建在它之上的 last_ok=dual
+  vc::note_failure(up, vc::step_e::runtime, "200", "shim gave up", "shim", "v2", 40);
+  EXPECT_FALSE(up.last_ok.has_value());
+  vc::note_ok(up, vc::step_e::steamvr, "200", "v2", 50);
+  EXPECT_EQ(*up.last_ok, vc::step_e::steamvr);
+}
+
 TEST(VrCompatRecord, MigratedRecordAdoptsTheFirstBuildWithoutReset) {
   vc::game_record_t r;
   r.failed[vc::step_e::dual].reason = "legacy";
@@ -262,9 +299,13 @@ TEST(VrCompatHealth, BlackFramesNeedLumaAndALongWindow) {
   o.luma_bright_seen = true;
   o.luma_dark_ms = -1;
   EXPECT_EQ(vc::evaluate_active(o).kind, vc::verdict_e::healthy);
-  EXPECT_TRUE(vc::luma_dark(16));
-  EXPECT_TRUE(vc::luma_dark(24));
-  EXPECT_FALSE(vc::luma_dark(25));
+  // 依 max 判斷黑畫面：limited range <= 32、full range <= 16
+  EXPECT_TRUE(vc::luma_dark(16, false));
+  EXPECT_TRUE(vc::luma_dark(32, false));
+  EXPECT_FALSE(vc::luma_dark(33, false));
+  EXPECT_TRUE(vc::luma_dark(0, true));
+  EXPECT_TRUE(vc::luma_dark(16, true));
+  EXPECT_FALSE(vc::luma_dark(17, true));
 }
 
 TEST(VrCompatHealth, FloorStepRespectsBlackFrameRule) {
@@ -291,43 +332,95 @@ TEST(VrCompatHealth, FloorStepRespectsBlackFrameRule) {
   EXPECT_EQ(vc::evaluate_active(o).kind, vc::verdict_e::healthy);
 }
 
-TEST(VrCompatHealth, SampleBgraLumaMeanAndThreshold) {
+TEST(VrCompatHealth, SampleBgraLumaMeanMaxAndThreshold) {
   // 32 像素寬 × 2 列（每列每 4 個像素取一點＝8 點，共 16 點）
   constexpr int kW = 32;
   constexpr int kH = 2;
   std::vector<uint8_t> buf(kW * kH * 4u, 0);
   // 全黑：limited range Y=16、full range Y=0
-  EXPECT_EQ(vc::sample_bgra_luma(buf.data(), kW * 4u, kW, kH, false), 16);
-  EXPECT_EQ(vc::sample_bgra_luma(buf.data(), kW * 4u, kW, kH, true), 0);
-  EXPECT_TRUE(vc::luma_dark(vc::sample_bgra_luma(buf.data(), kW * 4u, kW, kH, false)));
+  const auto blk_lim = vc::sample_bgra_luma(buf.data(), kW * 4u, kW, kH, false);
+  EXPECT_EQ(blk_lim.mean, 16);
+  EXPECT_EQ(blk_lim.max, 16);
+  EXPECT_TRUE(vc::luma_dark(blk_lim.max, false));
+  const auto blk_full = vc::sample_bgra_luma(buf.data(), kW * 4u, kW, kH, true);
+  EXPECT_EQ(blk_full.mean, 0);
+  EXPECT_EQ(blk_full.max, 0);
+  EXPECT_TRUE(vc::luma_dark(blk_full.max, true));
 
-  // 黑底上只有 1 個取樣點是亮白（模擬黑畫面只看到小面積手把）：平均仍然算黑（<= 24）
+  // 模擬偏暗但有效的場景（如 Toy Trains 開場：mean <= 24 但最亮取樣點 > 32）：不應誤判為黑畫面
+  std::vector<uint8_t> dark_scene(128 * 2 * 4u, 0);
+  dark_scene[0] = 40;
+  dark_scene[1] = 40;
+  dark_scene[2] = 40;
+  dark_scene[3] = 255;
+  const auto dark_s = vc::sample_bgra_luma(dark_scene.data(), 128 * 4u, 128, 2, false);
+  EXPECT_LE(dark_s.mean, 24);
+  EXPECT_GT(dark_s.max, 32);
+  EXPECT_FALSE(vc::luma_dark(dark_s.max, false));
+
+  // 黑底上只有 1 個取樣點是亮白：max=235，不算全黑
   buf[0] = 255;
   buf[1] = 255;
   buf[2] = 255;
   buf[3] = 255;
-  const int ctrl_only_y = vc::sample_bgra_luma(buf.data(), kW * 4u, kW, kH, false);
-  // 1 個點 235 + 15 個點 16 → 475 / 16 = 29；實務上手把佔比更小，改 128 像素（32 取樣點）中 1 點亮：
-  std::vector<uint8_t> big(128 * 2 * 4u, 0);
-  big[0] = 255;
-  big[1] = 255;
-  big[2] = 255;
-  big[3] = 255;
-  const int small_ctrl_y = vc::sample_bgra_luma(big.data(), 128 * 4u, 128, 2, false);
-  EXPECT_GT(small_ctrl_y, 16);
-  EXPECT_TRUE(vc::luma_dark(small_ctrl_y));
-  EXPECT_GT(ctrl_only_y, 16);
+  const auto ctrl = vc::sample_bgra_luma(buf.data(), kW * 4u, kW, kH, false);
+  EXPECT_GT(ctrl.mean, 16);
+  EXPECT_EQ(ctrl.max, 235);
+  EXPECT_FALSE(vc::luma_dark(ctrl.max, false));
 
   // 整張灰色畫面（BGR = 80,80,80）：不黑
   std::fill(buf.begin(), buf.end(), static_cast<uint8_t>(80));
-  const int gray_y = vc::sample_bgra_luma(buf.data(), kW * 4u, kW, kH, false);
-  EXPECT_FALSE(vc::luma_dark(gray_y));
+  const auto gray = vc::sample_bgra_luma(buf.data(), kW * 4u, kW, kH, false);
+  EXPECT_FALSE(vc::luma_dark(gray.max, false));
 
-  // 無效輸入回 -1
-  EXPECT_EQ(vc::sample_bgra_luma(nullptr, kW * 4u, kW, kH), -1);
-  EXPECT_EQ(vc::sample_bgra_luma(buf.data(), kW * 4u, 8, kH), -1);
-  EXPECT_EQ(vc::sample_bgra_luma(buf.data(), kW * 4u, kW, 0), -1);
-  EXPECT_EQ(vc::sample_bgra_luma(buf.data(), 16, kW, kH), -1);
+  // 無效輸入回 {-1, -1}
+  EXPECT_EQ(vc::sample_bgra_luma(nullptr, kW * 4u, kW, kH).mean, -1);
+  EXPECT_EQ(vc::sample_bgra_luma(buf.data(), kW * 4u, 8, kH).mean, -1);
+  EXPECT_EQ(vc::sample_bgra_luma(buf.data(), kW * 4u, kW, 0).mean, -1);
+  EXPECT_EQ(vc::sample_bgra_luma(buf.data(), 16, kW, kH).mean, -1);
+}
+
+TEST(VrCompatHealth, DualStepRequiresNonBlackFramesAndStopsOnDegradedOrOverheat) {
+  vc::active_obs_t o;
+  o.since_hello_ms = 35000;
+  o.streamed_ms = 30000;
+  o.dual_layer = true;
+  o.eye1_streamed_ms = 30000;
+  o.split_reports = 3;
+  o.split_good = true;
+  // 全黑串流（Tilt Brush 等）不得判 dual healthy，滿 60 秒記 black_frames
+  o.luma_available = true;
+  o.luma_bright_seen = false;
+  o.luma_dark_ms = 30000;
+  EXPECT_EQ(vc::evaluate_active(o).kind, vc::verdict_e::pending);
+  o.luma_dark_ms = 60000;
+  auto v = vc::evaluate_active(o);
+  EXPECT_EQ(v.kind, vc::verdict_e::failed);
+  EXPECT_EQ(v.check, "black_frames");
+
+  // 畫面正常但 DualDegraded 發生過：絕不判 dual healthy
+  o.luma_bright_seen = true;
+  o.luma_dark_ms = -1;
+  o.dual_degraded = true;
+  EXPECT_EQ(vc::evaluate_active(o).kind, vc::verdict_e::pending);
+
+  // 未降級時第二張卡溫度 >= 85 °C → dual_overheat（同次啟動退單卡）
+  o.dual_degraded = false;
+  o.eye1_temp_c = 84;
+  EXPECT_EQ(vc::evaluate_active(o).kind, vc::verdict_e::healthy);
+  o.eye1_temp_c = 85;
+  v = vc::evaluate_active(o);
+  EXPECT_EQ(v.kind, vc::verdict_e::failed);
+  EXPECT_EQ(v.check, "dual_overheat");
+  EXPECT_TRUE(v.end_session);
+  EXPECT_TRUE(v.dual_only);
+
+  // 單卡時不檢查 dual_overheat；沒有溫度（NVML 不可用）時略過
+  o.eye1_temp_c.reset();
+  EXPECT_EQ(vc::evaluate_active(o).kind, vc::verdict_e::healthy);
+  o.dual_layer = false;
+  o.eye1_temp_c = 90;
+  EXPECT_EQ(vc::evaluate_active(o).kind, vc::verdict_e::healthy);
 }
 
 TEST(VrCompatHealth, DualNeedsTheSecondGpuToStream) {
@@ -395,10 +488,28 @@ TEST(VrCompatSplit, SplittingResetsAndMultiviewCounts) {
 
 TEST(VrCompatSplit, RealHostSamplesHealthyAndNonEyeOnly) {
   // 12-09 host h1b_dual.log（健康分眼）：L=1 R=1 mvs=63 A=85 B=1 both=73 draws/frame=159
-  // split=40.6%（406‰），逐眼單卡僅 2/159（13‰）；靠 split_permille >= 50 判為有分眼
+  // split=40.6%（406‰），逐眼單卡僅 2/159（13‰）；靠 split_permille >= 200 判為有分眼
   vc::split_judge_t healthy;
   EXPECT_EQ(vc::judge_split(healthy, sample(10000, 406, 13, 159)), vc::split_verdict_e::splitting);
   EXPECT_TRUE(healthy.good_seen);
+
+  // Round 3 實測健康遊戲皆 >= 200‰（20%）：PowerBeats 32.2%、Tiny Flock 33%、ETT 40%、Toy Trains 45%、AIO 96%、DeoVR 99.6%
+  for (const uint32_t pm : {322u, 330u, 400u, 450u, 960u, 996u}) {
+    vc::split_judge_t j;
+    EXPECT_EQ(vc::judge_split(j, sample(10000, pm, 0, 150)), vc::split_verdict_e::splitting) << "pm=" << pm;
+  }
+  // 逐眼單卡 >= 200‰ 亦成立；兩者皆 < 200‰（如 Arizona Sunshine 10.4%）判為 not_splitting
+  vc::split_judge_t sbs_ok;
+  EXPECT_EQ(vc::judge_split(sbs_ok, sample(10000, 0, 200, 150)), vc::split_verdict_e::splitting);
+  vc::split_judge_t low_split;
+  EXPECT_EQ(vc::judge_split(low_split, sample(10000, 106, 0, 178)), vc::split_verdict_e::suspect);
+  EXPECT_EQ(vc::judge_split(low_split, sample(15000, 104, 0, 181)), vc::split_verdict_e::suspect);
+  EXPECT_EQ(vc::judge_split(low_split, sample(20000, 104, 0, 182)), vc::split_verdict_e::not_splitting);
+  // 可透過 limits_t 覆寫門檻
+  vc::limits_t custom_lim;
+  custom_lim.split_min_permille = 100;
+  vc::split_judge_t custom_j;
+  EXPECT_EQ(vc::judge_split(custom_j, sample(10000, 104, 0, 178), custom_lim), vc::split_verdict_e::splitting);
 
   // 12-09 host h2a_mvs1_nodetect.log（未認出眼睛陣列）：L=0 R=0 mvs=0 A=84 B=0 both=75 draws/frame=159
   // A=84 全來自旁觀鏡頭／前置跳過等非眼別路由，layer 回報 eyeOne=0‰、split=0‰ → 先 suspect，連續 10 秒後判 not_splitting
@@ -565,4 +676,15 @@ TEST(VrCompatScan, IfaceFamily) {
   EXPECT_EQ(vc::iface_family("Foo_022"), "");
   EXPECT_TRUE(vc::core_family("IVRCompositor"));
   EXPECT_FALSE(vc::core_family("IVRInput"));
+}
+
+TEST(VrCompatNvmlUuid, ParseNvmlUuidString) {
+  uint8_t u[16] {};
+  ASSERT_TRUE(platf::linux_vr::parse_nvml_uuid("GPU-01234567-89ab-cdef-0123-456789abcdef", u));
+  EXPECT_EQ(u[0], 0x01);
+  EXPECT_EQ(u[3], 0x67);
+  EXPECT_EQ(u[4], 0x89);
+  EXPECT_EQ(u[15], 0xef);
+  EXPECT_FALSE(platf::linux_vr::parse_nvml_uuid("GPU-1234", u));
+  EXPECT_FALSE(platf::linux_vr::parse_nvml_uuid("GPU-zzzzzzzz-89ab-cdef-0123-456789abcdef", u));
 }

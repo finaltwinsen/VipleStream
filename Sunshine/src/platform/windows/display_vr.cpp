@@ -811,10 +811,10 @@ namespace platf::dxgi {
       return;
     }
     constexpr int kLumaRows = 8;
-    const int mean_y = ::vr::compat::sample_bgra_luma(static_cast<const uint8_t *>(m.pData), m.RowPitch, width, kLumaRows, luma_full_range_);
+    const ::vr::compat::luma_sample_t luma = ::vr::compat::sample_bgra_luma(static_cast<const uint8_t *>(m.pData), m.RowPitch, width, kLumaRows, luma_full_range_);
     device_ctx->Unmap(luma_staging_.get(), 0);
-    if (mean_y >= 0) {
-      ::vr::compat::note_frame_luma(mean_y);
+    if (luma.mean >= 0 && luma.max >= 0) {
+      ::vr::compat::note_frame_luma(luma.mean, luma.max, luma_full_range_);
     }
   }
 

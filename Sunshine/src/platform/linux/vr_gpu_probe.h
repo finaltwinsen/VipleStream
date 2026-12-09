@@ -5,7 +5,10 @@
 #pragma once
 
 // standard includes
+#include <cstdint>
+#include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 // local includes
@@ -45,6 +48,64 @@ namespace platf::linux_vr {
     void stop();
     /// 取出一個還沒取過的事件；沒有回 false
     bool poll(xid_event_t *out);
+
+  private:
+    struct impl_t;
+    impl_t *impl_ = nullptr;
+  };
+
+  /// 解析 NVML 回傳的 "GPU-xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx" 為 16 位元組 UUID；格式不符回 false
+  inline bool parse_nvml_uuid(std::string_view s, uint8_t out[16]) {
+    if (out == nullptr) {
+      return false;
+    }
+    if (s.starts_with("GPU-") || s.starts_with("gpu-")) {
+      s.remove_prefix(4);
+    }
+    int byte_idx = 0;
+    int hi = -1;
+    for (const char ch : s) {
+      if (ch == '-') {
+        continue;
+      }
+      int nib = -1;
+      if (ch >= '0' && ch <= '9') {
+        nib = ch - '0';
+      } else if (ch >= 'a' && ch <= 'f') {
+        nib = ch - 'a' + 10;
+      } else if (ch >= 'A' && ch <= 'F') {
+        nib = ch - 'A' + 10;
+      } else {
+        return false;
+      }
+      if (hi < 0) {
+        hi = nib;
+      } else {
+        if (byte_idx >= 16) {
+          return false;
+        }
+        out[byte_idx++] = static_cast<uint8_t>((hi << 4) | nib);
+        hi = -1;
+      }
+    }
+    return hi < 0 && byte_idx == 16;
+  }
+
+  /**
+   * @brief §VR-COMPAT（dual_overheat）：一卡一眼場次期間讀取第二張 NVIDIA GPU 的核心溫度（°C）。
+   *        載不到 NVML 或不足 2 張卡時 start() 回 false，之後 read_second_gpu_c() 一律回 nullopt（跳過過熱檢查）。
+   */
+  class temp_watch_t {
+  public:
+    temp_watch_t() = default;
+    ~temp_watch_t();
+    temp_watch_t(const temp_watch_t &) = delete;
+    temp_watch_t &operator=(const temp_watch_t &) = delete;
+
+    bool start();
+    void stop();
+    /// 讀第二張卡溫度（°C）。uuid16 非空且非全 0 時優先比對右眼擷取 UUID，否則用 NVML index 1。失敗回 nullopt
+    std::optional<int> read_second_gpu_c(const uint8_t uuid16[16] = nullptr);
 
   private:
     struct impl_t;

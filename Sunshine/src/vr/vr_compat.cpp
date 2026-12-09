@@ -36,6 +36,7 @@ namespace vr::compat {
 
     std::atomic<int64_t> g_luma_first_ns {0};
     std::atomic<int64_t> g_luma_last_ns {0};
+    std::atomic<int64_t> g_luma_log_ns {0};
     std::atomic<bool> g_luma_bright {false};
 
     int64_t steady_ns() {
@@ -297,19 +298,31 @@ namespace vr::compat {
 
   // ── 亮度 ───────────────────────────────────────────────────────────────
 
-  void note_frame_luma(int mean_y) {
+  void note_frame_luma(int mean_y, int max_y, bool full_range) {
+    if (mean_y < 0 || max_y < 0) {
+      return;
+    }
     const int64_t now = steady_ns();
     int64_t zero = 0;
     g_luma_first_ns.compare_exchange_strong(zero, now, std::memory_order_relaxed);
     g_luma_last_ns.store(now, std::memory_order_relaxed);
-    if (!luma_dark(mean_y)) {
+    const bool dark = luma_dark(max_y, full_range);
+    if (!dark) {
       g_luma_bright.store(true, std::memory_order_relaxed);
+    }
+    int64_t prev_log = g_luma_log_ns.load(std::memory_order_relaxed);
+    if (prev_log == 0 || now - prev_log >= 10LL * 1000 * 1000 * 1000) {
+      if (g_luma_log_ns.compare_exchange_strong(prev_log, now, std::memory_order_relaxed)) {
+        BOOST_LOG(debug) << "[VIPLE-VR-COMPAT] luma mean=" << mean_y << " max=" << max_y << " range=" << (full_range ? "full" : "limited")
+                         << " dark=" << (dark ? 1 : 0);
+      }
     }
   }
 
   void reset_luma() {
     g_luma_first_ns.store(0);
     g_luma_last_ns.store(0);
+    g_luma_log_ns.store(0);
     g_luma_bright.store(false);
   }
 

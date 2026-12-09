@@ -204,4 +204,17 @@ namespace vr::orch_gate {
     }
     return ours_e::restart;
   }
+  /// §VR-COMPAT：SteamVR 正在執行、但沒有活躍的 VipleStream 場次，且為我們所啟動或正在結束時，先等它結束
+  inline constexpr uint32_t k_exiting_steamvr_wait_ms = 20000;
+
+  struct exiting_steamvr_input_t {
+    bool vrserver_running = false;
+    bool active_session = false;  ///< 已有活躍的 VipleStream SteamVR 場次
+    bool started_by_us = false;  ///< 由 VipleStream 啟動（已知 PID 相符或 guard_pending）
+    bool exiting = false;  ///< 正在結束中（已送出結束要求或行程已進入結束狀態）
+  };
+
+  constexpr bool should_wait_exiting_steamvr(const exiting_steamvr_input_t &in) {
+    return in.vrserver_running && !in.active_session && (in.started_by_us || in.exiting);
+  }
 }  // namespace vr::orch_gate

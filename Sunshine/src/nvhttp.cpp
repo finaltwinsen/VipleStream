@@ -2940,6 +2940,13 @@ namespace nvhttp {
       // or any number of other factors).
       // M1b S1-11（§C.6）：pcvr 以 VR 形狀探測（display_vr_t），守衛保證任何失敗出口都還原桌面探測狀態
       if (vr_app) {
+#ifdef _WIN32
+        if (pcvr_mode) {
+          if (const auto a = find_app(appid); !(a && a->vr_bench)) {
+            ::vr::orchestrator::wait_exiting_steamvr_before_launch();
+          }
+        }
+#endif
         // §PREWARM：編排器 PRECHECK 要用的環境探測先在它自己的執行緒上跑，和下面的編碼器探測並行（這裡只設旗標）。
         // 擁有權與 VR 獨佔的檢查都過了才走到這裡。網路測試不啟動編排器，不必探。
         if (const auto a = find_app(appid); !(a && a->vr_bench)) {

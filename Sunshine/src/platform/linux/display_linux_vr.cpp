@@ -388,10 +388,9 @@ namespace platf::linux_vr {
           if (converted.ok) {
             pattern = false;
             last_convert_ms = converted.convert_ms;
-            if (converted.luma >= 0) {
+            if (converted.luma >= 0 && converted.luma_max >= 0) {
               // §VR-COMPAT 黑畫面檢查：約每秒一筆（NvencCuda 在 convert 同步後稀疏取樣 Y 平面）。
-              // 一卡一眼的雙 session 各有自己的 device，兩眼都會餵（note_frame_luma 是 atomic、任何執行緒皆可）。
-              ::vr::compat::note_frame_luma(converted.luma);
+              ::vr::compat::note_frame_luma(converted.luma, converted.luma_max, converted.luma_full_range);
             }
             return 0;
           }
@@ -989,6 +988,10 @@ namespace platf::linux_vr {
             }
             ok[index] = converted.ok;
             times.convert_ms[index] = converted.convert_ms;
+            if (converted.ok && converted.luma >= 0 && converted.luma_max >= 0) {
+              // §VR-COMPAT：雙卡（一卡一眼）同樣餵給黑畫面檢查，避免全黑串流仍判為 works
+              ::vr::compat::note_frame_luma(converted.luma, converted.luma_max, converted.luma_full_range);
+            }
             if (!converted.ok) {
               BOOST_LOG(error) << "[VIPLE-VR-DUAL] eye " << index << " convert failed: " << converted.error;
             }
@@ -2169,6 +2172,10 @@ namespace platf::linux_vr {
         dual_src_[0] = src[0];
         dual_src_[1] = src[1];
 
+        if (mode == DualMode::Pair) {
+          note_capture_eye_uuid(0, dual_conn_[src[0]].ring.msg.device_uuid);
+          note_capture_eye_uuid(1, dual_conn_[src[1]].ring.msg.device_uuid);
+        }
         SharedDual &shared = shared_dual();
         std::lock_guard lock(shared.mu);
         ++shared.plan;

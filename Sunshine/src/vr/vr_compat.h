@@ -149,6 +149,11 @@ namespace vr::compat {
     return true;
   }
 
+  /// a 是否比 b 更高階（數字越小越好：dual < runtime < steamvr）
+  inline bool step_better(step_e a, step_e b) {
+    return static_cast<uint8_t>(a) < static_cast<uint8_t>(b);
+  }
+
   inline void note_failure(game_record_t &r, step_e s, const std::string &buildid, const std::string &reason, const std::string &check,
                            const std::string &server_version, int64_t now) {
     adopt_build(r, buildid);
@@ -158,7 +163,8 @@ namespace vr::compat {
     f.server_version = server_version;
     f.time = now;
     f.count = f.count + 1;
-    if (r.last_ok == s) {
+    // dual 建在 runtime 之上：runtime 失敗過時，原本記為 dual 的 last_ok 一併清掉
+    if (r.last_ok == s || (s == step_e::runtime && r.last_ok == step_e::dual)) {
       r.last_ok.reset();
       r.last_ok_version.clear();
       r.last_ok_time = 0;
@@ -168,6 +174,10 @@ namespace vr::compat {
   inline void note_ok(game_record_t &r, step_e s, const std::string &buildid, const std::string &server_version, int64_t now) {
     adopt_build(r, buildid);
     r.failed.erase(s);
+    // 保留同一 build 已知可用的較高階步驟，除非那一步之後失敗過
+    if (r.last_ok && step_better(*r.last_ok, s) && r.failed.find(*r.last_ok) == r.failed.end()) {
+      return;
+    }
     r.last_ok = s;
     r.last_ok_version = server_version;
     r.last_ok_time = now;

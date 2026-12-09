@@ -179,6 +179,10 @@ namespace vr::orchestrator {
    */
   bool steamvr_running();
 
+  /// §VR-COMPAT：/launch 決定路線之前若偵測到我們啟動或正在結束中的 SteamVR 尚未完全退出，最多等待 20 秒。
+  /// 僅在沒有活躍場次時等待；絕不等待或結束使用者自己的 SteamVR。
+  void wait_exiting_steamvr_before_launch();
+
   /**
    * @brief §VR-HOST-ACTION（docs/specs/vr_host_action.md 第 4 節）：呼叫者（配對憑證的 uuid）自己的 HOLD。
    *        別的頭盔、沒有配對身分、沒有 HOLD 一律回 state=none。cancel＝取消這個頭盔的 HOLD（照一般收場），回 none。

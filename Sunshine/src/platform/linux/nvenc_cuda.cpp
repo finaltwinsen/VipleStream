@@ -677,35 +677,46 @@ namespace platf::linux_vr {
       return y == CUDA_SUCCESS && uv == CUDA_SUCCESS && synced == CUDA_SUCCESS;
     }
 
+    struct LumaSample {
+      int mean = -1;
+      int max = -1;
+    };
+
     // §VR-COMPAT：稀疏亮度取樣。約每秒一次，在 convert 剛同步完成、context 還 push 著時呼叫（不用額外同步）。
-    // 取 Y 平面 8 條等距的列（各 params.width bytes，約 4–16 KB 的 D2H），每列再每 4 個 byte 取 1 個，回平均（0–255）。
+    // 取 Y 平面 8 條等距的列（各 params.width bytes，約 4–16 KB 的 D2H），每列再每 4 個 byte 取 1 個，回平均與最大值（0–255）。
     // 讀的是這次 convert 剛寫的那塊（呼叫端傳入 y_plane），不經 front／back，所以不會碰到 encode 正在編的那塊。
-    // 任何失敗回 -1（不影響轉換結果）。
-    int sample_luma(CUdeviceptr y_plane) {
+    // 任何失敗回 {-1, -1}（不影響轉換結果）。
+    LumaSample sample_luma(CUdeviceptr y_plane) {
       const auto now = std::chrono::steady_clock::now();
       if (now < next_luma_time) {
-        return -1;
+        return {};
       }
       next_luma_time = now + std::chrono::seconds(1);
       CudaApi &cu = cuda_api();
       if (cu.cuMemcpyDtoHAsync == nullptr || y_plane == 0 || stream == nullptr || params.width < 16 || params.height < 16) {
-        return -1;
+        return {};
       }
       constexpr int kRows = 8;
       luma_row.resize(params.width);
       uint64_t sum = 0;
       uint64_t count = 0;
+      int max_y = 0;
       for (int i = 0; i < kRows; ++i) {
         const size_t row = (static_cast<size_t>(2 * i + 1) * params.height) / (2 * kRows);
         if (cu.cuMemcpyDtoHAsync(luma_row.data(), y_plane + pitch * row, params.width, stream) != CUDA_SUCCESS || cu.cuStreamSynchronize(stream) != CUDA_SUCCESS) {
-          return -1;
+          return {};
         }
         for (size_t x = 0; x < params.width; x += 4) {
-          sum += luma_row[x];
+          const int v = static_cast<int>(luma_row[x]);
+          sum += static_cast<uint64_t>(v);
+          max_y = std::max(max_y, v);
           ++count;
         }
       }
-      return count == 0 ? -1 : static_cast<int>(sum / count);
+      if (count == 0) {
+        return {};
+      }
+      return {static_cast<int>(sum / count), max_y};
     }
 
     void destroy_slots() {
@@ -1587,7 +1598,10 @@ namespace platf::linux_vr {
     CUresult synced = launched == CUDA_SUCCESS ? cu.cuStreamSynchronize(impl_->stream) : launched;
     result.convert_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
     if (synced == CUDA_SUCCESS) {
-      result.luma = impl_->sample_luma(y_plane);  // 不計入 convert_ms
+      const Impl::LumaSample luma = impl_->sample_luma(y_plane);  // 不計入 convert_ms
+      result.luma = luma.mean;
+      result.luma_max = luma.max;
+      result.luma_full_range = impl_->params.full_range;
     }
     impl_->pop();
     if (synced != CUDA_SUCCESS) {
@@ -1704,7 +1718,10 @@ namespace platf::linux_vr {
     CUresult synced = launched == CUDA_SUCCESS ? cu.cuStreamSynchronize(impl_->stream) : launched;
     result.convert_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
     if (synced == CUDA_SUCCESS) {
-      result.luma = impl_->sample_luma(y_plane);  // 不計入 convert_ms
+      const Impl::LumaSample luma = impl_->sample_luma(y_plane);  // 不計入 convert_ms
+      result.luma = luma.mean;
+      result.luma_max = luma.max;
+      result.luma_full_range = impl_->params.full_range;
     }
     impl_->pop();
     if (synced != CUDA_SUCCESS) {

@@ -66,8 +66,8 @@ namespace vr::compat {
 
   // ── 擷取端的亮度取樣 ─────────────────────────────────────────────────────
 
-  /// 一張擷取幀的平均亮度（Y，0–255）。任何執行緒；很便宜（兩個 atomic）
-  void note_frame_luma(int mean_y);
+  /// 一張擷取幀的亮度取樣（Y，0–255）。任何執行緒；很便宜（atomic）
+  void note_frame_luma(int mean_y, int max_y, bool full_range = false);
 
   struct luma_state_t {
     bool available = false;  ///< reset 之後收過取樣

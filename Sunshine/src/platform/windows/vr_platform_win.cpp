@@ -1038,6 +1038,15 @@ namespace vr {
       return v.empty() ? 0 : v.front().pid;
     }
 
+    bool vrserver_exiting() {
+      const DWORD pid = vrserver_pid();
+      if (!pid) {
+        return false;
+      }
+      handle_t h {OpenProcess(SYNCHRONIZE, FALSE, pid)};
+      return h && WaitForSingleObject(h.h, 0) == WAIT_OBJECT_0;
+    }
+
     proc_snapshot_t snapshot_procs() {
       // 一次走訪取齊；每一欄的取法要和各自的無參數函式一致（vrserver_pid()＝第一個 vrserver.exe，
       // vrserver_image_running()＝第一個查得到映像的，detect_conflicts 的 VirtualDesktop 檢查＝有就算）

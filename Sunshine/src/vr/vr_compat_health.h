@@ -29,6 +29,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <map>
+#include <optional>
 #include <set>
 #include <string>
 #include <string_view>
@@ -50,11 +51,13 @@ namespace vr::compat {
     int64_t healthy_ms = 20000;  ///< 幀連續送了這麼久＝這一步可用（記 ok）
     int64_t black_ms = 60000;  ///< 送幀之後全黑這麼久（載入畫面常是黑的，要夠長）
     int64_t dual_split_ms = 30000;  ///< 幀送了這麼久，第二張卡那一眼還沒有配對過的幀＝layer 沒分眼
-    int dark_luma = 24;  ///< 平均亮度（Y，0–255）不超過這個算黑（limited range 的黑是 16）
+    int dark_luma_limited = 32;  ///< 最大取樣亮度（limited range，黑=16）不超過這個算全黑
+    int dark_luma_full = 16;  ///< 最大取樣亮度（full range，黑=0）不超過這個算全黑
+    int dual_overheat_c = 85;  ///< 一卡一眼第二張卡溫度達到這個（°C）＝過熱，退單卡
     // §VR-COMPAT 分眼統計（layer 的 SplitStats，約 5 秒一則）：名義上一卡一眼、其實兩張卡都畫兩眼
     int64_t split_warmup_ms = 10000;  ///< 進 ACTIVE 之後這段時間的統計不算（剛開始的載入）
     int64_t split_sustain_ms = 10000;  ///< 連續「沒分眼」這麼久才判（第一則壞的到最近一則壞的）
-    uint32_t split_min_permille = 50;  ///< 分到單眼的 draw、因逐眼路由只送一張卡的 draw 都低於 5%＝沒分眼
+    uint32_t split_min_permille = 200;  ///< 分到單眼的 draw、因逐眼路由只送一張卡的 draw 都低於 20%＝沒分眼
     uint32_t split_min_draws = 20;  ///< 每幀 draw 少於這個的視窗不算（載入畫面、黑畫面）
     int64_t split_legacy_ms = 30000;  ///< 舊 layer 不送統計：這麼久都沒收到就照以前（只看第二張卡有沒有幀）
   };
@@ -69,7 +72,9 @@ namespace vr::compat {
     int64_t luma_dark_ms = -1;  ///< 從第一張幀起一直黑了多久（看過不黑的就是 -1）
     // 一卡一眼
     bool dual_layer = false;  ///< 這一次有放 layer、期待它分眼
+    bool dual_degraded = false;  ///< layer 已回報 DualDegraded（不得再判為 dual 可用）
     int64_t eye1_streamed_ms = -1;  ///< 第二張卡那一眼的配對幀送了多久（-1＝從沒有）
+    std::optional<int> eye1_temp_c;  ///< 第二張卡溫度（°C；NVML 不可用或讀不到時為 nullopt）
     uint64_t split_reports = 0;  ///< 收過幾則 layer 的分眼統計（舊 layer＝0）
     bool split_good = false;  ///< 暖機之後看過「有分眼」的統計（split_judge_t::good_seen）
     std::string gpu_failure;  ///< Xid、第二條擷取停送（既有的判斷）
@@ -105,6 +110,14 @@ namespace vr::compat {
     if (!o.game_alive) {
       return v;  // 遊戲自己結束是收場，不是判斷
     }
+    if (o.dual_layer && !o.dual_degraded && o.eye1_temp_c && *o.eye1_temp_c >= lim.dual_overheat_c) {
+      v.kind = verdict_e::failed;
+      v.check = "dual_overheat";
+      v.reason = "the second GPU overheated (" + std::to_string(*o.eye1_temp_c) + " C >= " + std::to_string(lim.dual_overheat_c) + " C)";
+      v.end_session = true;
+      v.dual_only = true;
+      return v;
+    }
     if (o.streamed_ms < 0) {
       if (o.since_hello_ms >= lim.first_frame_ms) {
         v.kind = o.floor ? verdict_e::note : verdict_e::failed;
@@ -130,9 +143,9 @@ namespace vr::compat {
     }
     const bool frames_ok = o.streamed_ms >= lim.healthy_ms;
     const bool luma_ok = !o.luma_available || o.luma_bright_seen;
-    // 一卡一眼：第二張卡要有幀，而且 layer 的分眼統計證實真的有分（舊 layer 不送統計：等 split_legacy_ms 之後照以前）
+    // 一卡一眼：不能已降級、第二張卡要有幀，而且 layer 的分眼統計證實真的有分（舊 layer 不送統計：等 split_legacy_ms 之後照以前）
     const bool split_ok = o.split_reports > 0 ? o.split_good : o.since_hello_ms >= lim.split_legacy_ms;
-    const bool dual_ok = !o.dual_layer || (o.eye1_streamed_ms >= lim.healthy_ms && split_ok);
+    const bool dual_ok = !o.dual_layer || (!o.dual_degraded && o.eye1_streamed_ms >= lim.healthy_ms && split_ok);
     if (frames_ok && luma_ok && dual_ok) {
       v.kind = verdict_e::healthy;
       v.check = "healthy";
@@ -189,19 +202,25 @@ namespace vr::compat {
     return j.bad_last_ms - j.bad_since_ms >= lim.split_sustain_ms ? split_verdict_e::not_splitting : split_verdict_e::suspect;
   }
 
-  /// 一張幀的平均亮度算不算黑
-  inline bool luma_dark(int mean_y, const limits_t &lim = {}) {
-    return mean_y <= lim.dark_luma;
+  struct luma_sample_t {
+    int mean = -1;
+    int max = -1;
+  };
+
+  /// 一張幀是否全黑：只有最大取樣亮度也低於極小門檻才算黑（limited range 黑=16 採 <= 32；full range 黑=0 採 <= 16）
+  inline bool luma_dark(int max_y, bool full_range = false, const limits_t &lim = {}) {
+    return max_y <= (full_range ? lim.dark_luma_full : lim.dark_luma_limited);
   }
 
-  /// §VR-COMPAT：從 BGRA8 取樣列計算平均亮度（BT.709 Y，0–255），與 Linux nvenc_cuda.cpp 的 sample_luma 語意一致：
-  /// 每列每 4 個像素取一點並算術平均；無效輸入回 -1。
-  inline int sample_bgra_luma(const uint8_t *data, size_t row_pitch, int width, int rows, bool full_range = false) {
+  /// §VR-COMPAT：從 BGRA8 取樣列計算平均與最大亮度（BT.709 Y，0–255），與 Linux nvenc_cuda.cpp 的 sample_luma 語意一致：
+  /// 每列每 4 個像素取一點並計算算術平均與最大值；無效輸入回 {-1, -1}。
+  inline luma_sample_t sample_bgra_luma(const uint8_t *data, size_t row_pitch, int width, int rows, bool full_range = false) {
     if (data == nullptr || width < 16 || rows <= 0 || row_pitch < static_cast<size_t>(width) * 4u) {
-      return -1;
+      return {};
     }
     uint64_t sum = 0;
     uint64_t count = 0;
+    int max_y = 0;
     for (int y = 0; y < rows; ++y) {
       const uint8_t *row = data + static_cast<size_t>(y) * row_pitch;
       for (int x = 0; x < width; x += 4) {
@@ -215,10 +234,11 @@ namespace vr::compat {
         }
         const int v = std::clamp(static_cast<int>(luma + 0.5f), 0, 255);
         sum += static_cast<uint64_t>(v);
+        max_y = std::max(max_y, v);
         ++count;
       }
     }
-    return count == 0 ? -1 : static_cast<int>(sum / count);
+    return count == 0 ? luma_sample_t {} : luma_sample_t {static_cast<int>(sum / count), max_y};
   }
 
   // ── 介面名稱 ─────────────────────────────────────────────────────────────

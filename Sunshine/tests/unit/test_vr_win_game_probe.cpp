@@ -405,6 +405,57 @@ TEST(VrWinGameProbe, GraphicsApiAndD3d12) {
     EXPECT_EQ(r.api, "vulkan");
     EXPECT_FALSE(r.dxvk);
   }
+  // UnityPlayer 同時匯入 d3d11.dll 與 opengl32.dll → 應判 d3d11 並放 DXVK
+  {
+    const auto reader = fake_pe_reader({
+      {"G.exe", make_synthetic_pe(true, {"UnityPlayer.dll"})},
+      {"UnityPlayer.dll", make_synthetic_pe(true, {"d3d11.dll", "opengl32.dll"})},
+    });
+    const auto r = gp::probe_listing(entries, reader);
+    ASSERT_TRUE(r.ok) << r.reason;
+    EXPECT_EQ(r.api, "d3d11");
+    EXPECT_TRUE(r.dxvk);
+  }
+  // UnityPlayer 僅靜態匯入 opengl32.dll（D3D11 動態載入，如 Thrill/Arizona/Tilt Brush）→ 仍報 d3d11 並放 DXVK
+  {
+    const auto reader = fake_pe_reader({
+      {"G.exe", make_synthetic_pe(true, {"UnityPlayer.dll"})},
+      {"UnityPlayer.dll", make_synthetic_pe(true, {"opengl32.dll"})},
+    });
+    const auto r = gp::probe_listing(entries, reader);
+    ASSERT_TRUE(r.ok) << r.reason;
+    EXPECT_EQ(r.api, "d3d11");
+    EXPECT_TRUE(r.dxvk);
+  }
+  // Unity 匯入表沒有圖形 API 時也報 d3d11 並放 DXVK
+  {
+    const auto r = gp::probe_listing(entries, {});
+    ASSERT_TRUE(r.ok) << r.reason;
+    EXPECT_EQ(r.api, "d3d11");
+    EXPECT_TRUE(r.dxvk);
+  }
+  // UnityPlayer 同時匯入 vulkan-1.dll 與 opengl32.dll（無 d3d11/d3d12）→ opengl32 不遮蔽純 Vulkan
+  {
+    const auto reader = fake_pe_reader({
+      {"G.exe", make_synthetic_pe(true, {"UnityPlayer.dll"})},
+      {"UnityPlayer.dll", make_synthetic_pe(true, {"vulkan-1.dll", "opengl32.dll"})},
+    });
+    const auto r = gp::probe_listing(entries, reader);
+    ASSERT_TRUE(r.ok) << r.reason;
+    EXPECT_EQ(r.api, "vulkan");
+    EXPECT_FALSE(r.dxvk);
+  }
+  // 非 Unity 遊戲僅匯入 opengl32.dll 不作為 OpenGL 依據 → unknown 並放 DXVK
+  {
+    const auto gen_entries = make_entries({"openvr_api.dll", "App.exe"});
+    const auto reader = fake_pe_reader({
+      {"App.exe", make_synthetic_pe(true, {"opengl32.dll"})},
+    });
+    const auto r = gp::probe_listing(gen_entries, reader);
+    ASSERT_TRUE(r.ok) << r.reason;
+    EXPECT_EQ(r.api, "unknown");
+    EXPECT_TRUE(r.dxvk);
+  }
 }
 
 TEST(VrWinGameProbe, ShipsOwnDxgiOrD3d11OrDxvkConf) {

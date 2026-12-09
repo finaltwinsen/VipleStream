@@ -96,6 +96,9 @@ namespace vr {
     /// 執行中的 vrserver（主控台 session）；沒有回 0
     uint32_t vrserver_pid();
 
+    /// 執行中的 vrserver 是否已進入結束狀態（handle 已 signaled）；沒在跑或查不到回 false
+    bool vrserver_exiting();
+
     /**
      * @brief 編排器一輪維護要看的行程，一次全系統快照取齊（主控台 session）。維護每 2 秒一輪，各自呼叫
      *        vrserver_pid()／expected_driver_host_image()／detect_conflicts() 的話一輪要拍 3～4 次。

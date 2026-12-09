@@ -116,6 +116,11 @@ namespace platf::linux_vr {
   int64_t capture_streamed_ms(int eye);
   void reset_capture_frames();
 
+  /// §VR-COMPAT：記錄雙卡擷取配對模式（DualMode::Pair）下兩眼各自的 GPU device UUID（16 位元組）。
+  /// 供過熱檢查（dual_overheat）以 UUID 精確對應右眼所在的第二張卡。
+  void note_capture_eye_uuid(int eye, const uint8_t uuid[16]);
+  bool capture_second_gpu_uuid(uint8_t out[16]);
+
   /// §VR-COMPAT：擷取 server 收下的每一張幀（任何模式：單卡並排、一卡一眼的兩條連線都算；擷取 server 呼叫）。
   /// 相容性階梯的「runtime 接上之後有沒有幀」判斷用（vr/vr_compat_health.h）
   void note_capture_any();
