@@ -267,6 +267,69 @@ TEST(VrCompatHealth, BlackFramesNeedLumaAndALongWindow) {
   EXPECT_FALSE(vc::luma_dark(25));
 }
 
+TEST(VrCompatHealth, FloorStepRespectsBlackFrameRule) {
+  // SteamVR 是 Windows 最底一步：全黑 20+ 秒不能記 works，滿 60 秒記 black_frames 但不收場；之後變亮才記可用
+  vc::active_obs_t o;
+  o.since_hello_ms = 25000;
+  o.streamed_ms = 25000;
+  o.luma_available = true;
+  o.luma_bright_seen = false;
+  o.luma_dark_ms = 25000;
+  o.floor = true;
+  EXPECT_EQ(vc::evaluate_active(o).kind, vc::verdict_e::pending);
+
+  o.since_hello_ms = 65000;
+  o.streamed_ms = 65000;
+  o.luma_dark_ms = 65000;
+  auto v = vc::evaluate_active(o);
+  EXPECT_EQ(v.kind, vc::verdict_e::note);
+  EXPECT_EQ(v.check, "black_frames");
+  EXPECT_FALSE(v.end_session);
+
+  o.luma_bright_seen = true;
+  o.luma_dark_ms = -1;
+  EXPECT_EQ(vc::evaluate_active(o).kind, vc::verdict_e::healthy);
+}
+
+TEST(VrCompatHealth, SampleBgraLumaMeanAndThreshold) {
+  // 32 像素寬 × 2 列（每列每 4 個像素取一點＝8 點，共 16 點）
+  constexpr int kW = 32;
+  constexpr int kH = 2;
+  std::vector<uint8_t> buf(kW * kH * 4u, 0);
+  // 全黑：limited range Y=16、full range Y=0
+  EXPECT_EQ(vc::sample_bgra_luma(buf.data(), kW * 4u, kW, kH, false), 16);
+  EXPECT_EQ(vc::sample_bgra_luma(buf.data(), kW * 4u, kW, kH, true), 0);
+  EXPECT_TRUE(vc::luma_dark(vc::sample_bgra_luma(buf.data(), kW * 4u, kW, kH, false)));
+
+  // 黑底上只有 1 個取樣點是亮白（模擬黑畫面只看到小面積手把）：平均仍然算黑（<= 24）
+  buf[0] = 255;
+  buf[1] = 255;
+  buf[2] = 255;
+  buf[3] = 255;
+  const int ctrl_only_y = vc::sample_bgra_luma(buf.data(), kW * 4u, kW, kH, false);
+  // 1 個點 235 + 15 個點 16 → 475 / 16 = 29；實務上手把佔比更小，改 128 像素（32 取樣點）中 1 點亮：
+  std::vector<uint8_t> big(128 * 2 * 4u, 0);
+  big[0] = 255;
+  big[1] = 255;
+  big[2] = 255;
+  big[3] = 255;
+  const int small_ctrl_y = vc::sample_bgra_luma(big.data(), 128 * 4u, 128, 2, false);
+  EXPECT_GT(small_ctrl_y, 16);
+  EXPECT_TRUE(vc::luma_dark(small_ctrl_y));
+  EXPECT_GT(ctrl_only_y, 16);
+
+  // 整張灰色畫面（BGR = 80,80,80）：不黑
+  std::fill(buf.begin(), buf.end(), static_cast<uint8_t>(80));
+  const int gray_y = vc::sample_bgra_luma(buf.data(), kW * 4u, kW, kH, false);
+  EXPECT_FALSE(vc::luma_dark(gray_y));
+
+  // 無效輸入回 -1
+  EXPECT_EQ(vc::sample_bgra_luma(nullptr, kW * 4u, kW, kH), -1);
+  EXPECT_EQ(vc::sample_bgra_luma(buf.data(), kW * 4u, 8, kH), -1);
+  EXPECT_EQ(vc::sample_bgra_luma(buf.data(), kW * 4u, kW, 0), -1);
+  EXPECT_EQ(vc::sample_bgra_luma(buf.data(), 16, kW, kH), -1);
+}
+
 TEST(VrCompatHealth, DualNeedsTheSecondGpuToStream) {
   vc::active_obs_t o;
   o.since_hello_ms = 40000;

@@ -144,3 +144,34 @@ TEST(VrCompatOutcome, CharacterFilteringPreventsLeaks) {
     "streamed=10 fps=- split=1000 gpus=2 pair=dual"
   );
 }
+
+TEST(VrCompatOutcome, ComputeMeanFps) {
+  EXPECT_FALSE(vc::compute_mean_fps(0, 10000).has_value());
+  EXPECT_FALSE(vc::compute_mean_fps(1, 10000).has_value());
+  EXPECT_FALSE(vc::compute_mean_fps(144, 999).has_value());
+  EXPECT_FALSE(vc::compute_mean_fps(10, -1).has_value());
+
+  const auto f100 = vc::compute_mean_fps(101, 1000);
+  ASSERT_TRUE(f100.has_value());
+  EXPECT_NEAR(*f100, 100.0, 1e-6);
+
+  // 144 fps × 38 s = 5472 intervals -> 5473 frames
+  const auto f144 = vc::compute_mean_fps(5473, 38000);
+  ASSERT_TRUE(f144.has_value());
+  EXPECT_NEAR(*f144, 144.0, 1e-6);
+
+  vc::outcome_t o;
+  o.appid = 488310;
+  o.build = "27246861";
+  o.os = vc::os_e::win;
+  o.shim = vc::shim_e::opencomposite;
+  o.first = vc::step_e::dual;
+  o.final = vc::step_e::dual;
+  o.result = vc::result_e::ok;
+  o.streamed_sec = 38;
+  o.mean_fps = f144;
+  o.split_permille = 409;
+  o.gpus = 2;
+  o.pair = vc::pair_e::single;
+  EXPECT_NE(vc::format_outcome(o).find("fps=144.0"), std::string::npos);
+}

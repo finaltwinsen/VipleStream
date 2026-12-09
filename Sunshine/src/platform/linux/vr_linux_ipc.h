@@ -123,6 +123,15 @@ namespace platf::linux_vr {
   int64_t capture_any_streamed_ms();
   void reset_capture_any();
 
+  /// §VR-COMPAT-LOGDROP：runtime／雙卡路徑真正推給編碼端的擷取幀（每次推一幀算 1，雙卡配對後也只算 1；
+  /// 由 display_linux_vr.cpp 在單卡 on_frame 與雙卡 dual_push 呼叫）。與 capture_any 共用 reset_capture_any()。
+  void note_capture_pushed();
+  struct capture_pushed_stats_t {
+    uint64_t frames = 0;
+    int64_t span_ms = -1;
+  };
+  capture_pushed_stats_t capture_pushed_stats();
+
   class ControlServer {
   public:
     struct Options {

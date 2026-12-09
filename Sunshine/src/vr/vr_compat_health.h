@@ -24,7 +24,9 @@
 #pragma once
 
 // standard includes
+#include <algorithm>
 #include <cctype>
+#include <cstddef>
 #include <cstdint>
 #include <map>
 #include <set>
@@ -190,6 +192,33 @@ namespace vr::compat {
   /// 一張幀的平均亮度算不算黑
   inline bool luma_dark(int mean_y, const limits_t &lim = {}) {
     return mean_y <= lim.dark_luma;
+  }
+
+  /// §VR-COMPAT：從 BGRA8 取樣列計算平均亮度（BT.709 Y，0–255），與 Linux nvenc_cuda.cpp 的 sample_luma 語意一致：
+  /// 每列每 4 個像素取一點並算術平均；無效輸入回 -1。
+  inline int sample_bgra_luma(const uint8_t *data, size_t row_pitch, int width, int rows, bool full_range = false) {
+    if (data == nullptr || width < 16 || rows <= 0 || row_pitch < static_cast<size_t>(width) * 4u) {
+      return -1;
+    }
+    uint64_t sum = 0;
+    uint64_t count = 0;
+    for (int y = 0; y < rows; ++y) {
+      const uint8_t *row = data + static_cast<size_t>(y) * row_pitch;
+      for (int x = 0; x < width; x += 4) {
+        const size_t off = static_cast<size_t>(x) * 4u;
+        const float b = static_cast<float>(row[off + 0]);
+        const float g = static_cast<float>(row[off + 1]);
+        const float r = static_cast<float>(row[off + 2]);
+        float luma = 0.2126f * r + 0.7152f * g + 0.0722f * b;
+        if (!full_range) {
+          luma = 16.0f + (219.0f / 255.0f) * luma;
+        }
+        const int v = std::clamp(static_cast<int>(luma + 0.5f), 0, 255);
+        sum += static_cast<uint64_t>(v);
+        ++count;
+      }
+    }
+    return count == 0 ? -1 : static_cast<int>(sum / count);
   }
 
   // ── 介面名稱 ─────────────────────────────────────────────────────────────

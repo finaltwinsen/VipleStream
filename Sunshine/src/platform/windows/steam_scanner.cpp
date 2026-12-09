@@ -7,6 +7,7 @@
 
   #include "steam_scanner.h"
   #include "vdf_parser.h"
+  #include "src/vr/vr_list_fresh.h"
 
   #include <algorithm>
   #include <atomic>
@@ -588,7 +589,7 @@ namespace viple::steam {
 
           App a;
           a.app_id      = app_id;
-          a.name        = st->leaf_or("name");
+          a.name        = ::vr::list_fresh::trim_app_name(st->leaf_or("name"));
           auto dir      = st->leaf_or("installdir");
           a.install_dir = path_to_utf8(lib / "steamapps" / "common" / fs::path {utf8_to_wstr(dir)});
           try {

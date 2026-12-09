@@ -660,6 +660,9 @@ namespace platf::linux_vr {
   namespace {
     std::atomic<int64_t> g_any_first_ns {0};
     std::atomic<int64_t> g_any_last_ns {0};
+    std::atomic<int64_t> g_pushed_first_ns {0};
+    std::atomic<int64_t> g_pushed_last_ns {0};
+    std::atomic<uint64_t> g_pushed_frames {0};
   }  // namespace
 
   void note_capture_any() {
@@ -675,9 +678,29 @@ namespace platf::linux_vr {
     return first == 0 || last == 0 ? -1 : (last - first) / 1000000;
   }
 
+  void note_capture_pushed() {
+    const int64_t now = steady_ns();
+    int64_t zero = 0;
+    g_pushed_first_ns.compare_exchange_strong(zero, now, std::memory_order_relaxed);
+    g_pushed_frames.fetch_add(1, std::memory_order_relaxed);
+    g_pushed_last_ns.store(now, std::memory_order_relaxed);
+  }
+
+  capture_pushed_stats_t capture_pushed_stats() {
+    capture_pushed_stats_t s;
+    const int64_t first = g_pushed_first_ns.load(std::memory_order_relaxed);
+    const int64_t last = g_pushed_last_ns.load(std::memory_order_relaxed);
+    s.frames = g_pushed_frames.load(std::memory_order_relaxed);
+    s.span_ms = (first == 0 || last < first) ? -1 : (last - first) / 1000000;
+    return s;
+  }
+
   void reset_capture_any() {
     g_any_first_ns.store(0);
     g_any_last_ns.store(0);
+    g_pushed_first_ns.store(0);
+    g_pushed_last_ns.store(0);
+    g_pushed_frames.store(0);
   }
 
 }  // namespace platf::linux_vr

@@ -1509,6 +1509,8 @@ namespace vr::orchestrator {
       auto finish = [&](const char *why) {
         const int64_t streamed_ms = lvr::capture_any_streamed_ms();
         outcome.data.streamed_sec = streamed_ms > 0 ? streamed_ms / 1000 : 0;
+        const auto pushed = lvr::capture_pushed_stats();
+        outcome.data.mean_fps = ::vr::compat::compute_mean_fps(pushed.frames, pushed.span_ms);
         if (compat.dual_layer && !compat.split_failed) {
           lvr::layer_split_t ls;
           if (lvr::ipc_layer_split(&ls) > 0) {
@@ -1929,6 +1931,8 @@ namespace vr::orchestrator {
         if (launch) {
           const int64_t streamed_ms = lvr::capture_any_streamed_ms();
           outcome.data.streamed_sec = streamed_ms > 0 ? streamed_ms / 1000 : 0;
+          const auto pushed = lvr::capture_pushed_stats();
+          outcome.data.mean_fps = ::vr::compat::compute_mean_fps(pushed.frames, pushed.span_ms);
           if (compat.dual_layer && !compat.split_failed) {
             lvr::layer_split_t ls;
             if (lvr::ipc_layer_split(&ls) > 0) {
@@ -2880,7 +2884,9 @@ namespace vr::orchestrator {
       if (!compat_buildid.empty()) {
         outcome.data.build = compat_buildid;
       }
+      ::vr::compat::reset_luma();
       bool compat_ok = false;
+      bool steamvr_black_noted = false;
       std::optional<steady::time_point> steamvr_ok_since;
       std::optional<steady::time_point> steamvr_stream_t0;
       int64_t steamvr_streamed_ms = 0;
@@ -2908,7 +2914,8 @@ namespace vr::orchestrator {
           launch_hook_ran = hook_ok;
         }
         const auto s = bridge::status();
-        // §VR-COMPAT：SteamVR 路徑連續呈現 20 秒且已有場景程式＝這一步可用（記 works step=steamvr）
+        // §VR-COMPAT：SteamVR 路徑連續呈現 20 秒、已有場景程式且有不黑的畫面＝這一步可用（記 works step=steamvr）；
+        // 若連續 60 秒全黑則記 black_frames（SteamVR 是最底一步，不收場、之後畫面正常照樣記可用）
         if (compat_appid != 0) {
           const auto now = steady::now();
           if (!holding && s.connected && !s.peer_is_selftest && s.hmd_presenting && s.scene_pid != 0) {
@@ -2932,15 +2939,35 @@ namespace vr::orchestrator {
             if (!compat_ok) {
               if (!steamvr_ok_since) {
                 steamvr_ok_since = now;
-              } else if (std::chrono::duration_cast<std::chrono::milliseconds>(now - *steamvr_ok_since).count() >= ::vr::compat::limits_t {}.healthy_ms) {
-                compat_ok = true;
-                outcome.healthy = true;
-                ::vr::compat::record_ok(compat_appid, job.app.name, ::vr::compat::step_e::steamvr, compat_buildid);
+              } else {
+                const int64_t cont_ms = std::chrono::duration_cast<std::chrono::milliseconds>(now - *steamvr_ok_since).count();
+                ::vr::compat::active_obs_t obs;
+                obs.since_hello_ms = cont_ms;
+                obs.game_alive = true;
+                obs.streamed_ms = cont_ms;
+                const ::vr::compat::luma_state_t ls = ::vr::compat::luma_state();
+                obs.luma_available = ls.available;
+                obs.luma_bright_seen = ls.bright_seen;
+                obs.luma_dark_ms = ls.dark_ms;
+                obs.floor = true;
+                const ::vr::compat::verdict_t v = ::vr::compat::evaluate_active(obs);
+                if (v.kind == ::vr::compat::verdict_e::healthy) {
+                  compat_ok = true;
+                  outcome.healthy = true;
+                  ::vr::compat::record_ok(compat_appid, job.app.name, ::vr::compat::step_e::steamvr, compat_buildid);
+                } else if (v.kind == ::vr::compat::verdict_e::note && !steamvr_black_noted) {
+                  steamvr_black_noted = true;
+                  outcome.add_check(v.check);
+                  BOOST_LOG(warning) << "[VIPLE-VR-COMPAT] " << v.reason << " (step steamvr is the last one here - not ending the session)";
+                }
               }
             }
           } else {
             steamvr_stream_t0.reset();
             steamvr_ok_since.reset();
+            if (!compat_ok) {
+              ::vr::compat::reset_luma();
+            }
           }
         }
         if (launch_hook_ran && s.scene_pid != 0) {

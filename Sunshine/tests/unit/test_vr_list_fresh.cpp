@@ -221,3 +221,14 @@ TEST(VrListFresh, DescribeCountsAndNamesTheFirstChange) {
 
   EXPECT_EQ(vr::list_fresh::describe(at_server_start(), at_server_start()), "vrManifest +0/-0 installed +0/-0 storeVrOnly +0/-0");
 }
+
+TEST(VrListFresh, TrimAppNameHandlesAsciiNbspAndFullWidth) {
+  using vr::list_fresh::trim_app_name;
+  EXPECT_EQ(trim_app_name("Dance Dash "), "Dance Dash");
+  EXPECT_EQ(trim_app_name("  \t\r\nDance Dash \v\f "), "Dance Dash");
+  EXPECT_EQ(trim_app_name("\xC2\xA0" "Dance Dash\xC2\xA0"), "Dance Dash");
+  EXPECT_EQ(trim_app_name("\xE3\x80\x80" "Dance Dash\xE3\x80\x80"), "Dance Dash");
+  EXPECT_EQ(trim_app_name("\xEF\xBB\xBF \xC2\xA0\xE2\x80\xAF測試 遊戲\xE3\x80\x80\xE2\x80\x8B "), "測試 遊戲");
+  EXPECT_EQ(trim_app_name("   \xC2\xA0\xE3\x80\x80  "), "");
+  EXPECT_EQ(trim_app_name(""), "");
+}

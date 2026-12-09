@@ -2190,19 +2190,20 @@ namespace proc {
             steam_added++;
             continue;
           }
-          std::string lower = sa.name;
+          const std::string name = ::vr::list_fresh::trim_app_name(sa.name);
+          std::string lower = name;
           std::transform(lower.begin(), lower.end(), lower.begin(), ::tolower);
-          if (manual_names.count(lower)) {
+          if (name.empty() || manual_names.count(lower)) {
             steam_skipped++;
             // 手動 app 同名時這筆 Steam ctx 不會進清單，shortcut 也套不上去
             if (shortcut_for(sa.app_id)) {
-              BOOST_LOG(info) << "[VIPLE-VR-SHORTCUT] app=" << sa.app_id << " \"" << sa.name
+              BOOST_LOG(info) << "[VIPLE-VR-SHORTCUT] app=" << sa.app_id << " \"" << name
                               << "\" skipped: a manual app has the same name";
             }
             continue;
           }
           proc::ctx_t ctx;
-          ctx.name         = sa.name;
+          ctx.name         = name;
           ctx.cmd          = sa.launch_url;
           ctx.steam_install_dir = sa.install_dir;  // §STEAM-QUIT
           ctx.image_path   = !sa.image_library.empty() ? sa.image_library : sa.image_header;
@@ -2350,14 +2351,15 @@ namespace proc {
         }
         int added = 0;
         for (const auto &g : games) {
-          std::string lower = g.name;
+          const std::string name = ::vr::list_fresh::trim_app_name(g.name);
+          std::string lower = name;
           std::transform(lower.begin(), lower.end(), lower.begin(), ::tolower);
-          if (g.name.empty() || manual_names.count(lower)) {
-            BOOST_LOG(info) << "[VIPLE-VR-LINUX] Steam VR game " << g.app_id << " \"" << g.name << "\" skipped (no name, or a manual app has the same name)";
+          if (name.empty() || manual_names.count(lower)) {
+            BOOST_LOG(info) << "[VIPLE-VR-LINUX] Steam VR game " << g.app_id << " \"" << name << "\" skipped (no name, or a manual app has the same name)";
             continue;
           }
           proc::ctx_t gctx;
-          gctx.name = g.name;
+          gctx.name = name;
           gctx.image_path = g.image;
           gctx.source = "steam";
           gctx.steam_app_id = g.app_id;

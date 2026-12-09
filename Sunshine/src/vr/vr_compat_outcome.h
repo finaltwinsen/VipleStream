@@ -155,6 +155,16 @@ namespace vr::compat {
     o.checks.push_back(std::move(clean));
   }
 
+  /// §VR-COMPAT-LOGDROP：由「實際推出的幀數」與「第一張到最近一張的時間差（毫秒）」算平均幀率。
+  /// 幀數不足 2（沒有間隔）或時間不足 1 秒回 nullopt（outcome 印 '-'）。
+  inline std::optional<double> compute_mean_fps(uint64_t frames, int64_t span_ms) {
+    if (frames < 2 || span_ms < 1000) {
+      return std::nullopt;
+    }
+    const double fps = static_cast<double>(frames - 1) / (static_cast<double>(span_ms) / 1000.0);
+    return std::isfinite(fps) && fps >= 0.0 ? std::optional<double>(fps) : std::nullopt;
+  }
+
   /// 組裝單行 [VIPLE-VR-COMPAT] outcome；所有欄位皆嚴格白名單過濾，不含路徑／空白／自由文字
   inline std::string format_outcome(const outcome_t &o) {
     std::string checks_str;

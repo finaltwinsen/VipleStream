@@ -55,6 +55,8 @@
 #include "src/vr/vr_bridge.h"
 #include "src/vr/vr_capture_health.h"
 #include "src/vr/vr_capture_publish.h"
+#include "src/vr/vr_compat_health.h"
+#include "src/vr/vr_compat_host.h"
 #include "src/vr/vr_game_mv_job.h"
 #include "src/vr/vr_ipc_abi.h"
 #include "src/vr/vr_mv_codec.h"
@@ -760,6 +762,62 @@ namespace platf::dxgi {
                     << std::format("{:.0f}", qpc_to_ms(platf::qpc_counter() - t0)) << " ms"sv;
   }
 
+  void display_vr_t::luma_maybe_copy(ID3D11Texture2D *src) {
+    if (luma_disabled_ || luma_pending_ || src == nullptr || width < 16 || height < 16) {
+      return;
+    }
+    const auto now = std::chrono::steady_clock::now();
+    if (now < next_luma_time_) {
+      return;
+    }
+    next_luma_time_ = now + 1s;
+    constexpr int kLumaRows = 8;
+    if (!luma_staging_) {
+      D3D11_TEXTURE2D_DESC desc {};
+      desc.Width = static_cast<UINT>(width);
+      desc.Height = kLumaRows;
+      desc.MipLevels = 1;
+      desc.ArraySize = 1;
+      desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+      desc.SampleDesc = {1, 0};
+      desc.Usage = D3D11_USAGE_STAGING;
+      desc.BindFlags = 0;
+      desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+      desc.MiscFlags = 0;
+      if (FAILED(device->CreateTexture2D(&desc, nullptr, &luma_staging_))) {
+        luma_disabled_ = true;
+        return;
+      }
+    }
+    for (int i = 0; i < kLumaRows; ++i) {
+      const UINT row = static_cast<UINT>((static_cast<size_t>(2 * i + 1) * static_cast<size_t>(height)) / (2 * kLumaRows));
+      const D3D11_BOX box {0, row, 0, static_cast<UINT>(width), row + 1, 1};
+      device_ctx->CopySubresourceRegion(luma_staging_.get(), 0, 0, static_cast<UINT>(i), 0, src, 0, &box);
+    }
+    luma_pending_ = true;
+  }
+
+  void display_vr_t::luma_poll_readback() {
+    if (!luma_pending_ || !luma_staging_) {
+      return;
+    }
+    D3D11_MAPPED_SUBRESOURCE m {};
+    const HRESULT hr = device_ctx->Map(luma_staging_.get(), 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &m);
+    if (hr == DXGI_ERROR_WAS_STILL_DRAWING) {
+      return;
+    }
+    luma_pending_ = false;
+    if (FAILED(hr) || m.pData == nullptr) {
+      return;
+    }
+    constexpr int kLumaRows = 8;
+    const int mean_y = ::vr::compat::sample_bgra_luma(static_cast<const uint8_t *>(m.pData), m.RowPitch, width, kLumaRows, luma_full_range_);
+    device_ctx->Unmap(luma_staging_.get(), 0);
+    if (mean_y >= 0) {
+      ::vr::compat::note_frame_luma(mean_y);
+    }
+  }
+
   int display_vr_t::init(const ::video::config_t &config) {
     if (config.width <= 0 || config.height <= 0 || config.framerate <= 0) {
       BOOST_LOG(error) << "[VIPLE-VR-CAP] init: invalid shape "sv << config.width << 'x' << config.height << '@' << config.framerate;
@@ -841,6 +899,11 @@ namespace platf::dxgi {
 
     // §VR-RAWDUMP（dev）：一個行程只傾印一次；格式不對只警告。不看 live：init 時 driver 常常還沒接上（mode=probe），
     // 之後收到真的影像時沿用同一個物件、不會再 init；probe 階段只有黑幀，走不到 rawdump_copy
+    luma_full_range_ = (config.encoderCscMode & 0x1) != 0;
+    luma_pending_ = false;
+    luma_disabled_ = false;
+    next_luma_time_ = {};
+    luma_staging_.reset();
     rawdump_.reset();
     if (!config::vr.dev_rawdump.empty() && !g_rawdump_written) {
       int start_sec = -1;
@@ -1283,6 +1346,7 @@ namespace platf::dxgi {
       // ── frame source：driver 還沒 READY／generation 換了 ──────────────────────
       auto cur = vr::bridge::frame_source();
       if (!cur || !cur->alive() || cur->generation == abandoned_gen) {
+        luma_poll_readback();
         if (cs) {
           cs.reset();
         }
@@ -1381,6 +1445,7 @@ namespace platf::dxgi {
       // ── 等下一幀 ─────────────────────────────────────────────────────────────
       const DWORD w = WaitForSingleObject(static_cast<HANDLE>(cs->src->evt_frm), 100);
       if (w != WAIT_OBJECT_0) {
+        luma_poll_readback();
         // §VR-RING-RELEASE：100 ms 沒有新幀時，把 ring 裡還沒交還的幀（例：被判不合格）放回，免得 driver 一直沒 slot
         if (const uint64_t f = cs->reader->release_latest()) {
           signal_consumed(f);
@@ -1608,6 +1673,7 @@ namespace platf::dxgi {
           return capture_e::error;
         }
         device_ctx->CopyResource(img->capture_texture.get(), cs->tex[d.tex_idx].get());
+        luma_maybe_copy(cs->tex[d.tex_idx].get());  // §VR-COMPAT：要在 signal_consumed 之前、只拷 8 列進 staging（不 stall）
         if (rawdump_) {
           rawdump_copy(cs->tex[d.tex_idx].get(), d.frame_id);  // §VR-RAWDUMP：要在 signal_consumed 之前（driver 之後才會覆寫這一張）
         }
@@ -1860,6 +1926,7 @@ namespace platf::dxgi {
       if (kick_echo && echo_age_qpc > 0) {
         vr::bridge::report_echo_age(cs->src->generation, d.present_qpc, echo_age_qpc);
       }
+      luma_poll_readback();
       if (!keep_going) {
         return capture_e::ok;
       }

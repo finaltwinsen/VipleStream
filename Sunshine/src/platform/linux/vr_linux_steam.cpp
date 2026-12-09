@@ -16,6 +16,7 @@
 // local includes
 // viple::vdf 是 header-only、只用標準函式庫，Windows 掃描器與這裡共用同一份（原檔不搬、不改）
 #include "src/platform/windows/vdf_parser.h"
+#include "src/vr/vr_list_fresh.h"
 
 namespace platf::linux_vr {
   namespace fs = std::filesystem;
@@ -140,7 +141,7 @@ namespace platf::linux_vr {
     if (!all_digits(a.app_id) || a.app_id.size() > 10) {
       return std::nullopt;
     }
-    a.name = st->leaf_or("name");
+    a.name = ::vr::list_fresh::trim_app_name(st->leaf_or("name"));
     a.install_dir = fs::path(st->leaf_or("installdir"));
     const std::string flags = st->leaf_or("StateFlags", "0");
     a.state_flags = all_digits(flags) && flags.size() <= 10 ? (uint32_t) std::strtoul(flags.c_str(), nullptr, 10) : 0u;

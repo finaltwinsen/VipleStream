@@ -1901,7 +1901,11 @@ namespace platf::linux_vr {
         img->frame_timestamp = std::chrono::steady_clock::now();
         img->width = width;
         img->height = height;
-        return push(std::move(img), true);
+        const bool pushed = push(std::move(img), true);
+        if (pushed && size_ok) {
+          note_capture_pushed();
+        }
+        return pushed;
       }
 
       // ── §VR-DUAL-EYE：擷取端 ──────────────────────────────────────────────────────────────────────
@@ -2267,7 +2271,11 @@ namespace platf::linux_vr {
         img->width = width;
         img->height = height;
         dual_pushed_ = true;
-        return push(std::move(img), true);
+        const bool pushed = push(std::move(img), true);
+        if (pushed) {
+          note_capture_pushed();
+        }
+        return pushed;
       }
 
       // §VR-DUAL-TILES：這一幀注視點那塊的左上角（兩眼各自，算圖座標）。規則同 Windows driver 的 tile_origin_locked

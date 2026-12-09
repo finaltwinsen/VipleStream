@@ -92,12 +92,12 @@ runtime（別的 VR runtime 在用）、使用者停止、主控台沒人或鎖�
 「第一張幀」用新的 `note_capture_any()`：擷取 server（`vr_linux_capture.cpp`、`vr_win_capture.cpp`）每收下一張幀就記，
 任何模式都算（既有的 `note_capture_frame()` 只在一卡一眼配對模式記）。
 
-### 亮度取樣的掛點（還沒接）
+### 亮度取樣
 
-`vr::compat::note_frame_luma(int mean_y)` 已經有了，判斷也寫好（沒有取樣時這一項不判斷）。要接的地方在
-`Sunshine/src/platform/linux/display_linux_vr.cpp`（擷取轉 NV12 之後、交給 NVENC 之前，Linux 與 Windows runtime 路徑共用），
-這次另一個 agent 正在改那個檔，所以沒動。建議做法：每 30 張取一次，在 NV12 的 Y 平面上取 16×16 個點（CUDA 端一個小 kernel
-或 `cuMemcpy2D` 取一小塊回主機），平均後呼叫 `note_frame_luma()`。成本是每秒幾 KB 的拷貝。
+`vr::compat::note_frame_luma(int mean_y)` 接收編排／擷取端的亮度取樣（0–255）：
+
+- Linux／Windows runtime 與雙卡路徑：在 `Sunshine/src/platform/linux/nvenc_cuda.cpp`（`sample_luma()`）於 `convert` 同步後對 Y 平面取 8 列、每 4 像素取 1 點算術平均，並由 `display_linux_vr.cpp` 餵給 `note_frame_luma()`。
+- Windows SteamVR 路徑：`Sunshine/src/platform/windows/display_vr.cpp`（`luma_maybe_copy()`／`luma_poll_readback()`）約每秒一次將來源 BGRA 貼圖等距 8 列拷貝至小型 staging 貼圖，並以 `D3D11_MAP_FLAG_DO_NOT_WAIT` 非同步讀回、透過 `vr::compat::sample_bgra_luma()` 換算 BT.709 亮度後呼叫 `note_frame_luma()`；編排器 SteamVR `ACTIVE` 迴圈亦使用 `evaluate_active()`（`floor=true`），使全黑畫面（含黑底配小面積手把）不記 `works step=steamvr`，滿 60 秒記 `black_frames`。
 
 ## 3. 轉換層
 
@@ -237,6 +237,6 @@ Windows host（RTX 5060 Ti＋GTX 1660 Ti）：
 - `first`／`final`：這次啟動最初選的與最後落點的階梯步驟（`dual`／`runtime`／`steamvr`）。
 - `result`：`ok`＝`final` 記成可用；`fallback`＝同次啟動有退階且最後可用；`failed`＝最後一階仍失敗；`aborted`＝判定前就結束（使用者／client 停止或 server 關閉）。
 - `checks`：啟動期間發生的失敗健康檢查名稱（去重、依發生順序、最多 6 個，無則 `-`）。
-- `streamed`／`fps`／`split`：`final` 那一階的串流秒數、平均幀率（無便宜來源時 `-`，SteamVR 由 `bridge::capture_health().pushed_fps` 取樣）、`final=dual` 時最後一則分眼統計的 `split_permille`（非 dual 時 `-`）。
+- `streamed`／`fps`／`split`：`final` 那一階的串流秒數、平均幀率（SteamVR 由 `bridge::capture_health().pushed_fps` 取樣；runtime／雙卡路徑由 `capture_pushed_stats()` 與 `compute_mean_fps()` 依推出幀數與跨距計算，無足夠資料時 `-`）、`final=dual` 時最後一則分眼統計的 `split_permille`（非 dual 時 `-`）。
 - 隱私：不含路徑、使用者名稱、主機名稱、遊戲名稱或自由文字；`build` 僅留數字、`checks` 僅留 `[a-z0-9_-]`。
 - 匿名 log 摘要：`logdrop.cpp` 的 `scan_summary_body()` 掃描 `[VIPLE-VR-COMPAT] outcome` 行，`build_summary()` 以 `keep_chars()` 過濾後在 `# summary:` 加上 `vrCompat=<appid>:<final>:<result>[,…]`（依出現順序、最多 8 筆）。PCVR 串流場次結束後經 `rtsp.cpp` → `stream::session::join()`（`stream.cpp`）呼叫 `logdrop::auto_upload_async("session-end")`，沿用原本同意設定與節流上限。

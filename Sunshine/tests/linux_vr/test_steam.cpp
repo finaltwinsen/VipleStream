@@ -113,6 +113,9 @@ TEST(LinuxSteam, AppManifest) {
   ASSERT_TRUE(a);
   EXPECT_EQ(a->app_id, "488310");
   EXPECT_EQ(a->name, "Eleven Table Tennis");
+  const auto trimmed = parse_app_manifest(acf("2005050", " \xC2\xA0" "Dance Dash \xE3\x80\x80", "Dance Dash", "4"));
+  ASSERT_TRUE(trimmed);
+  EXPECT_EQ(trimmed->name, "Dance Dash");
   EXPECT_EQ(a->install_dir, fs::path("Eleven Table Tennis VR"));
   EXPECT_EQ(a->state_flags, 4u);
   EXPECT_TRUE(app_fully_installed(a->state_flags));

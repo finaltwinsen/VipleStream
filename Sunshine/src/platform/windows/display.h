@@ -560,6 +560,15 @@ namespace platf::dxgi {
     void rawdump_copy(ID3D11Texture2D *src, uint64_t frame_id);  ///< 在 signal_consumed 之前呼叫（同一個 context，讀到的一定是這一張）
     void rawdump_after_frame(ID3D11Texture2D *src);  ///< signal_consumed 之後：第一次配 staging；抓滿了就讀回寫檔（會停住擷取執行緒幾秒）
 
+    /// §VR-COMPAT：每約 1 秒非同步取樣 8 列亮度（0–255），用 DO_NOT_WAIT 讀回，不拖慢擷取／編碼路徑
+    bool luma_full_range_ = false;
+    bool luma_pending_ = false;
+    bool luma_disabled_ = false;
+    std::chrono::steady_clock::time_point next_luma_time_ {};
+    texture2d_t luma_staging_;
+    void luma_maybe_copy(ID3D11Texture2D *src);
+    void luma_poll_readback();
+
     /// §VR-GAME-MV（M-MV1）：遊戲運動向量配對狀態、10 秒統計與背景傾印（只在擷取執行緒存取）
     struct mv_window_stats_t;
     struct mvdump_t;

@@ -21,6 +21,7 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <string_view>
 
 #include "vr_kind.h"
 
@@ -28,6 +29,63 @@ namespace vr::list_fresh {
 
   /// SteamVR 本身。清單把它合成「SteamVR Home」，不查商店
   inline constexpr const char *k_steamvr_app_id = "250820";
+
+  /// §VR-LIST-FRESH：移除 Steam app 名稱前後的空白（含 ASCII 空白、NBSP U+00A0、全形空白 U+3000 等常見 UTF-8 空白）。
+  inline std::string trim_app_name(std::string_view s) {
+    auto match_ws = [](const unsigned char *p, std::size_t avail) -> std::size_t {
+      if (avail == 0) {
+        return 0;
+      }
+      const unsigned char b0 = p[0];
+      if (b0 == ' ' || b0 == '\t' || b0 == '\r' || b0 == '\n' || b0 == '\v' || b0 == '\f') {
+        return 1;
+      }
+      if (avail >= 2 && b0 == 0xC2 && p[1] == 0xA0) {
+        return 2;  // U+00A0 NBSP
+      }
+      if (avail >= 3) {
+        const unsigned char b1 = p[1];
+        const unsigned char b2 = p[2];
+        if (b0 == 0xE1 && b1 == 0x9A && b2 == 0x80) {
+          return 3;  // U+1680
+        }
+        if (b0 == 0xE2 && b1 == 0x80 && ((b2 >= 0x80 && b2 <= 0x8B) || b2 == 0xA8 || b2 == 0xA9 || b2 == 0xAF)) {
+          return 3;  // U+2000..U+200B, U+2028..U+2029, U+202F
+        }
+        if (b0 == 0xE2 && b1 == 0x81 && b2 == 0x9F) {
+          return 3;  // U+205F
+        }
+        if (b0 == 0xE3 && b1 == 0x80 && b2 == 0x80) {
+          return 3;  // U+3000 全形空白
+        }
+        if (b0 == 0xEF && b1 == 0xBB && b2 == 0xBF) {
+          return 3;  // U+FEFF BOM／ZWNBSP
+        }
+      }
+      return 0;
+    };
+    while (!s.empty()) {
+      const std::size_t n = match_ws(reinterpret_cast<const unsigned char *>(s.data()), s.size());
+      if (n == 0) {
+        break;
+      }
+      s.remove_prefix(n);
+    }
+    while (!s.empty()) {
+      std::size_t n = 0;
+      for (const std::size_t len : {std::size_t {1}, std::size_t {2}, std::size_t {3}}) {
+        if (s.size() >= len && match_ws(reinterpret_cast<const unsigned char *>(s.data() + s.size() - len), len) == len) {
+          n = len;
+          break;
+        }
+      }
+      if (n == 0) {
+        break;
+      }
+      s.remove_suffix(n);
+    }
+    return std::string(s);
+  }
 
   /// 建清單時看到的 Steam 狀態。兩份相同＝清單不必重建
   struct inputs_t {
