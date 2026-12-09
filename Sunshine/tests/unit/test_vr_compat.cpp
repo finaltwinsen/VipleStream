@@ -404,23 +404,130 @@ TEST(VrCompatHealth, DualStepRequiresNonBlackFramesAndStopsOnDegradedOrOverheat)
   o.dual_degraded = true;
   EXPECT_EQ(vc::evaluate_active(o).kind, vc::verdict_e::pending);
 
-  // 未降級時第二張卡溫度 >= 85 °C → dual_overheat（同次啟動退單卡）
+  // 未降級時回報 dual_overheat_reason → dual_overheat（同次啟動退單卡）
   o.dual_degraded = false;
-  o.eye1_temp_c = 84;
+  o.dual_overheat_reason.clear();
   EXPECT_EQ(vc::evaluate_active(o).kind, vc::verdict_e::healthy);
-  o.eye1_temp_c = 85;
+  o.dual_overheat_reason = "the second GPU overheated: temp=90 C >= trigger 90 C for 10 s";
   v = vc::evaluate_active(o);
   EXPECT_EQ(v.kind, vc::verdict_e::failed);
   EXPECT_EQ(v.check, "dual_overheat");
   EXPECT_TRUE(v.end_session);
   EXPECT_TRUE(v.dual_only);
 
-  // 單卡時不檢查 dual_overheat；沒有溫度（NVML 不可用）時略過
-  o.eye1_temp_c.reset();
-  EXPECT_EQ(vc::evaluate_active(o).kind, vc::verdict_e::healthy);
+  // 已降級或單卡時不檢查 dual_overheat
+  o.dual_degraded = true;
+  EXPECT_EQ(vc::evaluate_active(o).kind, vc::verdict_e::pending);
+  o.dual_degraded = false;
   o.dual_layer = false;
-  o.eye1_temp_c = 90;
   EXPECT_EQ(vc::evaluate_active(o).kind, vc::verdict_e::healthy);
+}
+
+TEST(VrCompatOverheat, Follows1660TiLimitsAndIgnoresNormalRegulation) {
+  vc::gpu_thermal_limits_t tl;
+  tl.target_c = 83;
+  tl.max_op_c = 90;
+  tl.slowdown_c = 92;
+  EXPECT_EQ(vc::dual_overheat_trigger_c(tl), 90);
+  EXPECT_EQ(vc::format_thermal_limits(tl), "target=83 max_op=90 slowdown=92 -> trigger 90 C");
+
+  // 83–89 °C 連續 30 秒屬正常 Boost 調控範圍，不得觸發過熱
+  vc::overheat_judge_t j;
+  for (int64_t t = 0; t <= 30000; t += 1000) {
+    const auto v = vc::judge_overheat(j, {t, t % 2000 == 0 ? 85 : 89, std::nullopt}, tl);
+    EXPECT_EQ(v.kind, vc::verdict_e::pending);
+  }
+
+  // 達 90 °C 連續滿 10 秒才觸發
+  for (int64_t t = 31000; t <= 40000; t += 1000) {
+    const auto v = vc::judge_overheat(j, {t, 90, std::nullopt}, tl);
+    EXPECT_EQ(v.kind, vc::verdict_e::pending);
+  }
+  const auto v = vc::judge_overheat(j, {41000, 91, std::nullopt}, tl);
+  EXPECT_EQ(v.kind, vc::verdict_e::failed);
+  EXPECT_EQ(v.check, "dual_overheat");
+  EXPECT_TRUE(v.end_session);
+  EXPECT_TRUE(v.dual_only);
+  EXPECT_NE(v.reason.find("91 C"), std::string::npos);
+  EXPECT_NE(v.reason.find("trigger 90 C"), std::string::npos);
+}
+
+TEST(VrCompatOverheat, MissingThresholdsFallbackAndClamp) {
+  vc::gpu_thermal_limits_t only_slowdown;
+  only_slowdown.target_c = 83;
+  only_slowdown.slowdown_c = 92;
+  EXPECT_EQ(vc::dual_overheat_trigger_c(only_slowdown), 90);
+  EXPECT_EQ(vc::format_thermal_limits(only_slowdown), "target=83 max_op=? slowdown=92 -> trigger 90 C");
+
+  vc::gpu_thermal_limits_t none;
+  EXPECT_EQ(vc::dual_overheat_trigger_c(none), 90);
+  EXPECT_EQ(vc::format_thermal_limits(none), "target=? max_op=? slowdown=? -> trigger 90 C");
+
+  vc::gpu_thermal_limits_t low;
+  low.max_op_c = 75;
+  EXPECT_EQ(vc::dual_overheat_trigger_c(low), 80);
+  low.max_op_c.reset();
+  low.slowdown_c = 80;
+  EXPECT_EQ(vc::dual_overheat_trigger_c(low), 80);
+
+  vc::gpu_thermal_limits_t high;
+  high.max_op_c = 100;
+  EXPECT_EQ(vc::dual_overheat_trigger_c(high), 95);
+  high.max_op_c.reset();
+  high.slowdown_c = 99;
+  EXPECT_EQ(vc::dual_overheat_trigger_c(high), 95);
+}
+
+TEST(VrCompatOverheat, RequiresTenSecondsSustainedAndResetsOnDrop) {
+  vc::gpu_thermal_limits_t tl;
+  tl.max_op_c = 90;
+  vc::overheat_judge_t j;
+
+  // 90 °C 維持 9 秒（1000..10000 ms）不夠久
+  for (int64_t t = 1000; t <= 10000; t += 1000) {
+    EXPECT_EQ(vc::judge_overheat(j, {t, 90, std::nullopt}, tl).kind, vc::verdict_e::pending);
+  }
+  // 掉回 89 °C：計時歸零
+  EXPECT_EQ(vc::judge_overheat(j, {11000, 89, std::nullopt}, tl).kind, vc::verdict_e::pending);
+  // 再從 90 °C 開始：9 秒仍不夠，滿 10 秒才過熱
+  for (int64_t t = 12000; t <= 21000; t += 1000) {
+    EXPECT_EQ(vc::judge_overheat(j, {t, 90, std::nullopt}, tl).kind, vc::verdict_e::pending);
+  }
+  const auto v = vc::judge_overheat(j, {22000, 90, std::nullopt}, tl);
+  EXPECT_EQ(v.kind, vc::verdict_e::failed);
+  EXPECT_EQ(v.check, "dual_overheat");
+}
+
+TEST(VrCompatOverheat, IgnoresSwThermalSlowdownAndTriggersOnHwSlowdown) {
+  vc::gpu_thermal_limits_t tl;
+  tl.target_c = 83;
+  tl.max_op_c = 90;
+  tl.slowdown_c = 92;
+  vc::overheat_judge_t j;
+
+  // 僅 SW thermal slowdown（於 target 附近調控），連續 30 秒也不算過熱
+  for (int64_t t = 0; t <= 30000; t += 1000) {
+    const auto v = vc::judge_overheat(j, {t, 86, vc::kNvmlThrottleSwThermalSlowdown}, tl);
+    EXPECT_EQ(v.kind, vc::verdict_e::pending);
+  }
+
+  // HW thermal slowdown 少於 10 秒不觸發，中斷後歸零
+  for (int64_t t = 31000; t <= 40000; t += 1000) {
+    EXPECT_EQ(vc::judge_overheat(j, {t, 87, vc::kNvmlThrottleHwThermalSlowdown}, tl).kind, vc::verdict_e::pending);
+  }
+  EXPECT_EQ(vc::judge_overheat(j, {41000, 86, vc::kNvmlThrottleSwThermalSlowdown}, tl).kind, vc::verdict_e::pending);
+
+  // HW slowdown 連續 >= 10 秒（即使溫度仍低於 90 °C）獨立觸發
+  for (int64_t t = 42000; t <= 51000; t += 1000) {
+    EXPECT_EQ(vc::judge_overheat(j, {t, 87, vc::kNvmlThrottleHwSlowdown}, tl).kind, vc::verdict_e::pending);
+  }
+  const auto v = vc::judge_overheat(j, {52000, 87, vc::kNvmlThrottleHwSlowdown | vc::kNvmlThrottleHwThermalSlowdown}, tl);
+  EXPECT_EQ(v.kind, vc::verdict_e::failed);
+  EXPECT_EQ(v.check, "dual_overheat");
+  EXPECT_TRUE(v.end_session);
+  EXPECT_TRUE(v.dual_only);
+  EXPECT_NE(v.reason.find("HW_THERMAL_SLOWDOWN|HW_SLOWDOWN"), std::string::npos);
+  EXPECT_NE(v.reason.find("temp=87 C"), std::string::npos);
 }
 
 TEST(VrCompatHealth, DualNeedsTheSecondGpuToStream) {

@@ -12,6 +12,7 @@
 #include <vector>
 
 // local includes
+#include "src/vr/vr_compat_health.h"
 #include "src/vr/vr_dualgpu_decision.h"
 
 namespace platf::linux_vr {
@@ -92,9 +93,16 @@ namespace platf::linux_vr {
   }
 
   /**
-   * @brief §VR-COMPAT（dual_overheat）：一卡一眼場次期間讀取第二張 NVIDIA GPU 的核心溫度（°C）。
-   *        載不到 NVML 或不足 2 張卡時 start() 回 false，之後 read_second_gpu_c() 一律回 nullopt（跳過過熱檢查）。
+   * @brief §VR-COMPAT（dual_overheat）：一卡一眼場次期間讀取第二張 NVIDIA GPU 的溫度、節流狀態與開局門檻（°C）。
+   *        載不到 NVML 或不足 2 張卡時 start() 回 false，之後 read_second_gpu() 一律回 nullopt（跳過過熱檢查）。
    */
+  struct gpu_thermal_reading_t {
+    std::optional<int> temp_c;
+    std::optional<uint64_t> throttle_reasons;
+    ::vr::compat::gpu_thermal_limits_t limits;
+    bool matched_by_uuid = false;
+  };
+
   class temp_watch_t {
   public:
     temp_watch_t() = default;
@@ -104,8 +112,13 @@ namespace platf::linux_vr {
 
     bool start();
     void stop();
-    /// 讀第二張卡溫度（°C）。uuid16 非空且非全 0 時優先比對右眼擷取 UUID，否則用 NVML index 1。失敗回 nullopt
-    std::optional<int> read_second_gpu_c(const uint8_t uuid16[16] = nullptr);
+    /// 讀第二張卡溫度、時脈節流原因與開局讀到的溫度門檻。uuid16 非空且非全 0 時優先比對右眼擷取 UUID，否則用 NVML index 1。失敗回 nullopt
+    std::optional<gpu_thermal_reading_t> read_second_gpu(const uint8_t uuid16[16] = nullptr);
+    /// 相容保留：只回溫度（°C）
+    std::optional<int> read_second_gpu_c(const uint8_t uuid16[16] = nullptr) {
+      const auto r = read_second_gpu(uuid16);
+      return r ? r->temp_c : std::nullopt;
+    }
 
   private:
     struct impl_t;

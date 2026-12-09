@@ -967,6 +967,8 @@ namespace vr::orchestrator {
       uint64_t split_seen = 0;  ///< 收過幾則 layer 的分眼統計（SplitStats）
       ::vr::compat::split_judge_t split_judge;
       bool split_suspect_logged = false;
+      ::vr::compat::overheat_judge_t overheat_judge;
+      bool thermal_limits_logged = false;
       ::vr::compat::shim_watch_t shim;
       steady::time_point active_t0 {};
       outcome_tracker_t *outcome = nullptr;  ///< §VR-COMPAT-LOGDROP：所屬啟動的結果追蹤
@@ -982,6 +984,8 @@ namespace vr::orchestrator {
         healthy = false;
         active_failed = false;
         floor_noted = false;
+        overheat_judge = {};
+        thermal_limits_logged = false;
         step = dual_with_layer ? ::vr::compat::step_e::dual : ::vr::compat::step_e::runtime;
         outcome = out;
         if (outcome) {
@@ -1075,7 +1079,7 @@ namespace vr::orchestrator {
       }
 
       /// ACTIVE 期間每秒一次。回 failed＝這一次要收場（已經記進紀錄）
-      ::vr::compat::verdict_t tick(bool game_alive, std::optional<int> eye1_temp_c = std::nullopt) {
+      ::vr::compat::verdict_t tick(bool game_alive, const std::optional<platf::linux_vr::gpu_thermal_reading_t> &eye1_thermal = std::nullopt) {
         using namespace ::vr::compat;
         verdict_t out;
         if (!healthy && !active_failed) {
@@ -1093,7 +1097,7 @@ namespace vr::orchestrator {
         if (active_failed) {
           return out;
         }
-        // 一卡一眼名義上成立、layer 卻沒把 draw 分到單眼或第二張卡過熱（>= 85 °C）→ 收這一次、同一次啟動裡退單卡
+        // 一卡一眼名義上成立、layer 卻沒把 draw 分到單眼或第二張卡過熱／硬體熱節流持續 >= 10 s → 收這一次、同一次啟動裡退單卡
         // （即使前面載入／選單曾判過 healthy，進遊戲掉回低分眼或過熱時仍須退單卡）
         if (running_dual_layer()) {
           platf::linux_vr::layer_split_t ls;
@@ -1124,12 +1128,17 @@ namespace vr::orchestrator {
               return out;
             }
           }
-          if (game_alive && eye1_temp_c) {
-            active_obs_t to;
-            to.game_alive = true;
-            to.dual_layer = true;
-            to.eye1_temp_c = eye1_temp_c;
-            const verdict_t tv = evaluate_active(to);
+          if (game_alive && eye1_thermal) {
+            const int64_t now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(steady::now() - active_t0).count();
+            if (!thermal_limits_logged && (eye1_thermal->matched_by_uuid || now_ms >= 5000)) {
+              thermal_limits_logged = true;
+              BOOST_LOG(info) << "[VIPLE-VR-COMPAT] second GPU thermal limits: " << format_thermal_limits(eye1_thermal->limits);
+            }
+            gpu_thermal_sample_t ts;
+            ts.now_ms = now_ms;
+            ts.temp_c = eye1_thermal->temp_c;
+            ts.throttle_reasons = eye1_thermal->throttle_reasons;
+            const verdict_t tv = judge_overheat(overheat_judge, ts, eye1_thermal->limits);
             if (tv.kind == verdict_e::failed) {
               BOOST_LOG(error) << "[VIPLE-VR-COMPAT] " << tv.check << " appid=" << appid << ": " << tv.reason << " - falling back to one GPU";
               record(tv.check, tv.reason, step_e::dual);
@@ -1152,7 +1161,6 @@ namespace vr::orchestrator {
         o.dual_layer = running_dual_layer();
         o.dual_degraded = dual_degraded;
         o.eye1_streamed_ms = platf::linux_vr::capture_streamed_ms(1);
-        o.eye1_temp_c = eye1_temp_c;
         o.split_reports = split_seen;
         o.split_good = split_judge.good_seen;
         o.floor = floor();
@@ -1832,7 +1840,7 @@ namespace vr::orchestrator {
         BOOST_LOG(info) << "[VIPLE-VR-DUAL] Xid watch " << (watching ? "on: " : "off: ") << why
                         << (watching ? "" : " - relying on the capture stall check only");
         const bool temp_on = temp_watch.start();
-        BOOST_LOG(info) << "[VIPLE-VR-DUAL] GPU temperature watch " << (temp_on ? "on (limit >= " + std::to_string(::vr::compat::limits_t {}.dual_overheat_c) + " C)" : "off (NVML unavailable)");
+        BOOST_LOG(info) << "[VIPLE-VR-DUAL] GPU temperature watch " << (temp_on ? "on" : "off (NVML unavailable)");
         if (fault.kind == ::vr::dualgpu::dev_fault_t::kind_e::gpu) {
           BOOST_LOG(warning) << "[VIPLE-VR-DUAL] development fault injection: simulated Xid on the second GPU after " << fault.after_s << " s";
         }
@@ -1880,14 +1888,14 @@ namespace vr::orchestrator {
           game_gone = true;
           break;
         }
-        std::optional<int> eye1_temp_c;
+        std::optional<lvr::gpu_thermal_reading_t> eye1_thermal;
         if (compat.running_dual_layer()) {
           uint8_t uuid[16] {};
           const bool have_uuid = lvr::capture_second_gpu_uuid(uuid);
-          eye1_temp_c = temp_watch.read_second_gpu_c(have_uuid ? uuid : nullptr);
+          eye1_thermal = temp_watch.read_second_gpu(have_uuid ? uuid : nullptr);
         }
         // §VR-COMPAT：接上之後的健康檢查（第一張幀、全黑、layer 有沒有分眼、過熱、OpenComposite 放棄）
-        if (const ::vr::compat::verdict_t v = compat.tick(alive, eye1_temp_c); v.kind == ::vr::compat::verdict_e::failed && v.end_session) {
+        if (const ::vr::compat::verdict_t v = compat.tick(alive, eye1_thermal); v.kind == ::vr::compat::verdict_e::failed && v.end_session) {
           compat_fail = v;
           break;
         }
@@ -2387,7 +2395,7 @@ namespace vr::orchestrator {
         BOOST_LOG(info) << "[VIPLE-VR-DUAL] Xid watch " << (watching ? "on: " : "off: ") << why
                         << (watching ? "" : " - relying on the capture stall check only");
         const bool temp_on = temp_watch.start();
-        BOOST_LOG(info) << "[VIPLE-VR-DUAL] GPU temperature watch " << (temp_on ? "on (limit >= " + std::to_string(::vr::compat::limits_t {}.dual_overheat_c) + " C)" : "off (NVML unavailable)");
+        BOOST_LOG(info) << "[VIPLE-VR-DUAL] GPU temperature watch " << (temp_on ? "on" : "off (NVML unavailable)");
         if (fault.kind == ::vr::dualgpu::dev_fault_t::kind_e::gpu) {
           BOOST_LOG(warning) << "[VIPLE-VR-DUAL] development fault injection: simulated Xid on the second GPU after " << fault.after_s << " s";
         }
@@ -2434,14 +2442,14 @@ namespace vr::orchestrator {
           game_gone = true;
           break;
         }
-        std::optional<int> eye1_temp_c;
+        std::optional<lvr::gpu_thermal_reading_t> eye1_thermal;
         if (compat.running_dual_layer()) {
           uint8_t uuid[16] {};
           const bool have_uuid = lvr::capture_second_gpu_uuid(uuid);
-          eye1_temp_c = temp_watch.read_second_gpu_c(have_uuid ? uuid : nullptr);
+          eye1_thermal = temp_watch.read_second_gpu(have_uuid ? uuid : nullptr);
         }
         // §VR-COMPAT：接上之後的健康檢查（第一張幀、全黑、layer 有沒有分眼、過熱、xrizer 放棄）
-        if (const ::vr::compat::verdict_t v = compat.tick(alive, eye1_temp_c); v.kind == ::vr::compat::verdict_e::failed && v.end_session) {
+        if (const ::vr::compat::verdict_t v = compat.tick(alive, eye1_thermal); v.kind == ::vr::compat::verdict_e::failed && v.end_session) {
           compat_fail = v;
           break;
         }

@@ -70,7 +70,7 @@ Linux `steam_app_t::buildid`），編排器開場時也會從 appmanifest 讀一
 | `black_frames` | 有亮度取樣時：送幀之後 60 秒全黑 | 這一步 | 同上 |
 | `dual_not_split` | 有放 layer，幀送了 30 秒、第二張卡那一眼從沒有配對的幀 | `dual` | 否（畫面照常由第一張卡出），之後照單卡判可用 |
 | `dual_not_splitting` | layer 的分眼統計（見下）：進 ACTIVE 10 秒之後，每幀 draw ≥ 20 的視窗裡「分到單眼的 draw」與「因逐眼路由只送一張卡的 draw」都低於 20%，連續 10 秒 | `dual` | 是（同一次啟動裡退單卡） |
-| `dual_overheat` | 一卡一眼期間，NVML 讀到第二張卡溫度 ≥ 85 °C（讀不到 NVML 時略過） | `dual` | 是（同一次啟動裡退單卡） |
+| `dual_overheat` | 一卡一眼期間，NVML 依該第二張卡開局讀到的門檻計出觸發溫度（`GPU_MAX` 優先，否則 `SLOWDOWN - 2`，預設 90 °C，夾在 `[80, 95]`），溫度達觸發值連續 ≥ 10 秒，或 NVML 時脈事件／節流旗標出現 `HW_THERMAL_SLOWDOWN`／`HW_SLOWDOWN` 連續 ≥ 10 秒（單純 `SW_THERMAL_SLOWDOWN` 屬 target 調控，不觸發；讀不到 NVML 時略過） | `dual` | 是（同一次啟動裡退單卡） |
 | `dual_degraded` | layer 中途停分眼（既有的 DualDegraded） | `dual` | 否（退成單卡繼續；不記 `works step=dual`，若後續健康則記 `works step=runtime`，outcome 記 `final=runtime result=fallback`） |
 | `second_gpu` | Xid、第二條擷取停送（既有的判斷） | `dual` | 是 |
 | `healthy` | 幀連續送了 20 秒（dual 要兩張卡都送，且 layer 有送分眼統計時須連續 3 則（約 15 秒）每幀 draw ≥ 60 證實分眼、期間無 suspect）、有亮度取樣時看過不黑的幀 | 記 `last_ok`（不降階覆寫較高階步驟，除非較高階失敗過） | — |

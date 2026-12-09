@@ -53,7 +53,10 @@ namespace vr::compat {
     int64_t dual_split_ms = 30000;  ///< 幀送了這麼久，第二張卡那一眼還沒有配對過的幀＝layer 沒分眼
     int dark_luma_limited = 32;  ///< 最大取樣亮度（limited range，黑=16）不超過這個算全黑
     int dark_luma_full = 16;  ///< 最大取樣亮度（full range，黑=0）不超過這個算全黑
-    int dual_overheat_c = 85;  ///< 一卡一眼第二張卡溫度達到這個（°C）＝過熱，退單卡
+    int dual_overheat_default_c = 90;  ///< NVML 沒給 max_op 與 slowdown 時的預設觸發溫度（°C）
+    int dual_overheat_min_c = 80;  ///< 觸發溫度下限（°C）
+    int dual_overheat_max_c = 95;  ///< 觸發溫度上限（°C）
+    int64_t dual_overheat_sustain_ms = 10000;  ///< 過熱或硬體降頻須連續維持這麼久才觸發（毫秒）
     // §VR-COMPAT 分眼統計（layer 的 SplitStats，約 5 秒一則）：名義上一卡一眼、其實兩張卡都畫兩眼
     int64_t split_warmup_ms = 10000;  ///< 進 ACTIVE 之後這段時間的統計不算（剛開始的載入）
     int64_t split_sustain_ms = 10000;  ///< 連續「沒分眼」這麼久才判（第一則壞的到最近一則壞的）
@@ -76,7 +79,7 @@ namespace vr::compat {
     bool dual_layer = false;  ///< 這一次有放 layer、期待它分眼
     bool dual_degraded = false;  ///< layer 已回報 DualDegraded（不得再判為 dual 可用）
     int64_t eye1_streamed_ms = -1;  ///< 第二張卡那一眼的配對幀送了多久（-1＝從沒有）
-    std::optional<int> eye1_temp_c;  ///< 第二張卡溫度（°C；NVML 不可用或讀不到時為 nullopt）
+    std::string dual_overheat_reason;  ///< 過熱或硬體熱節流判定原因（由 judge_overheat() 填入；非空即退單卡）
     uint64_t split_reports = 0;  ///< 收過幾則 layer 的分眼統計（舊 layer＝0）
     bool split_good = false;  ///< 暖機之後看過「有分眼」的統計（split_judge_t::good_seen）
     std::string gpu_failure;  ///< Xid、第二條擷取停送（既有的判斷）
@@ -112,10 +115,10 @@ namespace vr::compat {
     if (!o.game_alive) {
       return v;  // 遊戲自己結束是收場，不是判斷
     }
-    if (o.dual_layer && !o.dual_degraded && o.eye1_temp_c && *o.eye1_temp_c >= lim.dual_overheat_c) {
+    if (o.dual_layer && !o.dual_degraded && !o.dual_overheat_reason.empty()) {
       v.kind = verdict_e::failed;
       v.check = "dual_overheat";
-      v.reason = "the second GPU overheated (" + std::to_string(*o.eye1_temp_c) + " C >= " + std::to_string(lim.dual_overheat_c) + " C)";
+      v.reason = o.dual_overheat_reason;
       v.end_session = true;
       v.dual_only = true;
       return v;
@@ -153,6 +156,123 @@ namespace vr::compat {
       v.kind = verdict_e::healthy;
       v.check = "healthy";
       v.reason = "frames for " + std::to_string(o.streamed_ms / 1000) + " s" + (o.dual_layer ? " from both GPUs" : "");
+    }
+    return v;
+  }
+
+  // ── 一卡一眼第二張卡過熱與硬體熱節流（NVML）────────────────────────────
+
+  /// NVML 時脈事件／節流原因位元（nvmlClocksEventReason* 與舊名 nvmlClocksThrottleReason* 位元值相同）。
+  /// 只看硬體熱節流與硬體降頻；SW thermal slowdown 是顯示卡在 target 溫度附近的正常調控，不計入過熱。
+  inline constexpr uint64_t kNvmlThrottleHwSlowdown = 0x0000000000000008ull;
+  inline constexpr uint64_t kNvmlThrottleSwThermalSlowdown = 0x0000000000000020ull;
+  inline constexpr uint64_t kNvmlThrottleHwThermalSlowdown = 0x0000000000000040ull;
+  inline constexpr uint64_t kNvmlThrottleHwOverheatMask = kNvmlThrottleHwSlowdown | kNvmlThrottleHwThermalSlowdown;
+
+  /// 開局從 NVML 讀到的第二張卡溫度門檻（°C；舊驅動或不支援該項時為 nullopt）
+  struct gpu_thermal_limits_t {
+    std::optional<int> target_c;  ///< NVML_TEMPERATURE_THRESHOLD_ACOUSTIC_CURR（僅作 log 參考）
+    std::optional<int> max_op_c;  ///< NVML_TEMPERATURE_THRESHOLD_GPU_MAX
+    std::optional<int> slowdown_c;  ///< NVML_TEMPERATURE_THRESHOLD_SLOWDOWN
+  };
+
+  /// 依該卡的門檻計算觸發溫度（°C）：有 max_op 用 max_op，否則 slowdown - 2，都沒有用預設 90 °C，最後夾在 [80, 95]
+  inline int dual_overheat_trigger_c(const gpu_thermal_limits_t &tl, const limits_t &lim = {}) {
+    int t = lim.dual_overheat_default_c;
+    if (tl.max_op_c) {
+      t = *tl.max_op_c;
+    } else if (tl.slowdown_c) {
+      t = *tl.slowdown_c - 2;
+    }
+    return std::clamp(t, lim.dual_overheat_min_c, lim.dual_overheat_max_c);
+  }
+
+  /// 格式化單場開局 log：`target=83 max_op=90 slowdown=92 -> trigger 90 C`
+  inline std::string format_thermal_limits(const gpu_thermal_limits_t &tl, const limits_t &lim = {}) {
+    auto fmt = [](const std::optional<int> &v) {
+      return v ? std::to_string(*v) : std::string("?");
+    };
+    return "target=" + fmt(tl.target_c) + " max_op=" + fmt(tl.max_op_c) + " slowdown=" + fmt(tl.slowdown_c) + " -> trigger " +
+           std::to_string(dual_overheat_trigger_c(tl, lim)) + " C";
+  }
+
+  struct gpu_thermal_sample_t {
+    int64_t now_ms = 0;  ///< 單調遞增時間（毫秒）
+    std::optional<int> temp_c;
+    std::optional<uint64_t> throttle_reasons;
+  };
+
+  struct overheat_judge_t {
+    int64_t temp_since_ms = -1;  ///< 連續達到觸發溫度的起始時間（-1＝目前沒有）
+    int64_t hw_throttle_since_ms = -1;  ///< 連續出現 HW thermal/HW slowdown 的起始時間（-1＝目前沒有）
+  };
+
+  /// 評估第二張卡的溫度與節流狀態：溫度 >= trigger 連續 >= 10 s，或 HW thermal／HW slowdown 連續 >= 10 s，即判 dual_overheat
+  inline verdict_t judge_overheat(
+    overheat_judge_t &j,
+    const gpu_thermal_sample_t &s,
+    const gpu_thermal_limits_t &tl,
+    const limits_t &lim = {}
+  ) {
+    const int trigger = dual_overheat_trigger_c(tl, lim);
+    const bool temp_hot = s.temp_c && *s.temp_c >= trigger;
+    if (temp_hot) {
+      if (j.temp_since_ms < 0 || s.now_ms < j.temp_since_ms) {
+        j.temp_since_ms = s.now_ms;
+      }
+    } else {
+      j.temp_since_ms = -1;
+    }
+
+    const uint64_t hw_bits = s.throttle_reasons ? (*s.throttle_reasons & kNvmlThrottleHwOverheatMask) : 0ull;
+    const bool hw_throttled = hw_bits != 0ull;
+    if (hw_throttled) {
+      if (j.hw_throttle_since_ms < 0 || s.now_ms < j.hw_throttle_since_ms) {
+        j.hw_throttle_since_ms = s.now_ms;
+      }
+    } else {
+      j.hw_throttle_since_ms = -1;
+    }
+
+    const int64_t temp_dur_ms = j.temp_since_ms >= 0 ? (s.now_ms - j.temp_since_ms) : 0;
+    const int64_t thr_dur_ms = j.hw_throttle_since_ms >= 0 ? (s.now_ms - j.hw_throttle_since_ms) : 0;
+    const bool temp_fired = temp_hot && temp_dur_ms >= lim.dual_overheat_sustain_ms;
+    const bool thr_fired = hw_throttled && thr_dur_ms >= lim.dual_overheat_sustain_ms;
+
+    if (!temp_fired && !thr_fired) {
+      return {};
+    }
+
+    auto throttle_desc = [](uint64_t bits) -> std::string {
+      std::string out;
+      if ((bits & kNvmlThrottleHwThermalSlowdown) != 0) {
+        out += "HW_THERMAL_SLOWDOWN";
+      }
+      if ((bits & kNvmlThrottleHwSlowdown) != 0) {
+        if (!out.empty()) {
+          out += "|";
+        }
+        out += "HW_SLOWDOWN";
+      }
+      return out;
+    };
+
+    verdict_t v;
+    v.kind = verdict_e::failed;
+    v.check = "dual_overheat";
+    v.end_session = true;
+    v.dual_only = true;
+    if (temp_fired) {
+      v.reason = "the second GPU overheated: temp=" + std::to_string(*s.temp_c) + " C >= trigger " + std::to_string(trigger) + " C for " +
+                 std::to_string(temp_dur_ms / 1000) + " s";
+      if (hw_throttled) {
+        v.reason += " (throttle=" + throttle_desc(hw_bits) + ")";
+      }
+    } else {
+      v.reason = "the second GPU hit " + throttle_desc(hw_bits) + " for " + std::to_string(thr_dur_ms / 1000) + " s";
+      if (s.temp_c) {
+        v.reason += " (temp=" + std::to_string(*s.temp_c) + " C, trigger=" + std::to_string(trigger) + " C)";
+      }
     }
     return v;
   }

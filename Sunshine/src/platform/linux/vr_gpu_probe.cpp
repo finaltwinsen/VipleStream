@@ -136,6 +136,9 @@ namespace platf::linux_vr {
     constexpr unsigned long long nvmlEventTypeXidCriticalError = 0x0000000000000008ull;
     constexpr int NVML_ERROR_TIMEOUT = 10;
     constexpr int NVML_TEMPERATURE_GPU = 0;
+    constexpr int NVML_TEMPERATURE_THRESHOLD_SLOWDOWN = 1;
+    constexpr int NVML_TEMPERATURE_THRESHOLD_GPU_MAX = 3;
+    constexpr int NVML_TEMPERATURE_THRESHOLD_ACOUSTIC_CURR = 5;
   }  // namespace
 
   struct xid_watch_t::impl_t {
@@ -318,6 +321,7 @@ namespace platf::linux_vr {
       nvmlDevice_t handle = nullptr;
       bool has_uuid = false;
       uint8_t uuid[16] {};
+      ::vr::compat::gpu_thermal_limits_t limits;
     };
 
     void *lib = nullptr;
@@ -327,6 +331,8 @@ namespace platf::linux_vr {
     nvmlReturn_t (*handle)(unsigned int, nvmlDevice_t *) = nullptr;
     nvmlReturn_t (*uuid)(nvmlDevice_t, char *, unsigned int) = nullptr;
     nvmlReturn_t (*temp)(nvmlDevice_t, int, unsigned int *) = nullptr;
+    nvmlReturn_t (*temp_threshold)(nvmlDevice_t, int, unsigned int *) = nullptr;  ///< 舊驅動可能沒有
+    nvmlReturn_t (*clocks_reasons)(nvmlDevice_t, unsigned long long *) = nullptr;  ///< 優先 ClocksEventReasons，舊驅動退回 ClocksThrottleReasons
     bool inited = false;
     std::vector<dev_t> devs;
 
@@ -358,6 +364,11 @@ namespace platf::linux_vr {
     p->handle = (decltype(p->handle)) dlsym(p->lib, "nvmlDeviceGetHandleByIndex_v2");
     p->uuid = (decltype(p->uuid)) dlsym(p->lib, "nvmlDeviceGetUUID");
     p->temp = (decltype(p->temp)) dlsym(p->lib, "nvmlDeviceGetTemperature");
+    p->temp_threshold = (decltype(p->temp_threshold)) dlsym(p->lib, "nvmlDeviceGetTemperatureThreshold");
+    p->clocks_reasons = (decltype(p->clocks_reasons)) dlsym(p->lib, "nvmlDeviceGetCurrentClocksEventReasons");
+    if (!p->clocks_reasons) {
+      p->clocks_reasons = (decltype(p->clocks_reasons)) dlsym(p->lib, "nvmlDeviceGetCurrentClocksThrottleReasons");
+    }
     if (!p->init || !p->shutdown || !p->count || !p->handle || !p->temp || p->init() != NVML_SUCCESS) {
       delete p;
       return false;
@@ -379,6 +390,18 @@ namespace platf::linux_vr {
       if (p->uuid && p->uuid(d, ubuf, sizeof(ubuf)) == NVML_SUCCESS) {
         item.has_uuid = parse_nvml_uuid(ubuf, item.uuid);
       }
+      if (p->temp_threshold) {
+        auto read_thresh = [&](int kind) -> std::optional<int> {
+          unsigned int v = 0;
+          if (p->temp_threshold(d, kind, &v) == NVML_SUCCESS && v > 0 && v < 200) {
+            return static_cast<int>(v);
+          }
+          return std::nullopt;
+        };
+        item.limits.target_c = read_thresh(NVML_TEMPERATURE_THRESHOLD_ACOUSTIC_CURR);
+        item.limits.max_op_c = read_thresh(NVML_TEMPERATURE_THRESHOLD_GPU_MAX);
+        item.limits.slowdown_c = read_thresh(NVML_TEMPERATURE_THRESHOLD_SLOWDOWN);
+      }
       p->devs.push_back(item);
     }
     if (p->devs.size() < 2) {
@@ -394,11 +417,12 @@ namespace platf::linux_vr {
     impl_ = nullptr;
   }
 
-  std::optional<int> temp_watch_t::read_second_gpu_c(const uint8_t uuid16[16]) {
+  std::optional<gpu_thermal_reading_t> temp_watch_t::read_second_gpu(const uint8_t uuid16[16]) {
     if (!impl_ || impl_->devs.size() < 2) {
       return std::nullopt;
     }
-    nvmlDevice_t target = nullptr;
+    const impl_t::dev_t *target = nullptr;
+    bool matched_by_uuid = false;
     if (uuid16 != nullptr) {
       bool non_zero = false;
       for (int i = 0; i < 16; ++i) {
@@ -410,20 +434,30 @@ namespace platf::linux_vr {
       if (non_zero) {
         for (const auto &d : impl_->devs) {
           if (d.has_uuid && std::memcmp(d.uuid, uuid16, 16) == 0) {
-            target = d.handle;
+            target = &d;
+            matched_by_uuid = true;
             break;
           }
         }
       }
     }
     if (!target) {
-      target = impl_->devs[1].handle;
+      target = &impl_->devs[1];
     }
+    gpu_thermal_reading_t out;
+    out.limits = target->limits;
+    out.matched_by_uuid = matched_by_uuid;
     unsigned int t = 0;
-    if (impl_->temp(target, NVML_TEMPERATURE_GPU, &t) != NVML_SUCCESS) {
-      return std::nullopt;
+    if (impl_->temp(target->handle, NVML_TEMPERATURE_GPU, &t) == NVML_SUCCESS) {
+      out.temp_c = static_cast<int>(t);
     }
-    return static_cast<int>(t);
+    if (impl_->clocks_reasons) {
+      unsigned long long reasons = 0;
+      if (impl_->clocks_reasons(target->handle, &reasons) == NVML_SUCCESS) {
+        out.throttle_reasons = static_cast<uint64_t>(reasons);
+      }
+    }
+    return out;
   }
 
 }  // namespace platf::linux_vr
