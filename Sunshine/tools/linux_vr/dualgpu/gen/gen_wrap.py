@@ -230,14 +230,16 @@ for name, c in cmds.items():
         ci, ac, out = ps[1].name, ps[2].name, ps[3].name
         visit(ps[1].type)
         b += ['  std::lock_guard lk(g.mu);', '  hit("%s");' % name, '  ensure_b();', '  VkResult r = %s(%s);' % (A, call),
-              '  if (r == VK_SUCCESS) obj_new(3, K(*%s));' % out if name == 'vkCreateBufferView' else '',
+              '  if (r == VK_SUCCESS) { obj_new(3, K(*%s)); cs_note_bv(K(*%s), %s); }' % (out, out, ci) if name == 'vkCreateBufferView' else '',
               '  if (r == VK_SUCCESS && g.dev_b) {', '    GenTx t;', '    %s bh = VK_NULL_HANDLE;' % ps[3].type, '    auto *bi = t.arr(%s, 1);' % ci, '    auto f = %s;' % B,
               '    if (t.ok && f && f(g.dev_b, bi, nullptr, &bh) == VK_SUCCESS) %s[K(*%s)] = K(bh);' % (CREATE[name], out), '    else miss("%s");' % name, '  }', '  return r;']
     elif name in DESTROY:
         o = ps[1]
         m = DESTROY[name]
         b += ['  std::lock_guard lk(g.mu);', '  hit("%s");' % name, '  auto it = %s.find(K(%s));' % (m, o.name),
-              '  if (it != %s.end()) {' % m, '    if (auto f = %s) s1b_defer([f, d = g.dev_b, b = as_h<%s>(it->second)] { f(d, b, nullptr); });' % (B, o.type), '    %s.erase(it);' % m, '  }', '  obj_dead(3, K(%s));' % o.name if name == 'vkDestroyBufferView' else '', '  %s(%s);' % (A, call)]
+              '  if (it != %s.end()) {' % m, '    if (auto f = %s) s1b_defer([f, d = g.dev_b, b = as_h<%s>(it->second)] { f(d, b, nullptr); });' % (B, o.type), '    %s.erase(it);' % m, '  }',
+              '  obj_dead(3, K(%s));\n  cs_forget_bv(K(%s));' % (o.name, o.name) if name == 'vkDestroyBufferView' else '',
+              '  %s(%s);' % (A, call)]
     elif name in HOST_BOTH:
         b += ['  std::lock_guard lk(g.mu);', '  hit("%s");' % name, '  GenTx t;', '  auto bh = t.h(%s);' % ps[1].name, '  auto f = %s;' % B, '  if (t.ok && bh && f) f(g.dev_b, bh);', '  return %s(%s);' % (A, call)]
     else:
@@ -250,7 +252,18 @@ for name, c in cmds.items():
             b += ['  std::unique_lock lk(g.mu);', '  hit("%s");' % name, '  Cb *c = cb_of(%s);' % h0, '  split_prepare_read(lk, c, %s, VK_NULL_HANDLE);' % h0, '  bool to_a = true, to_b = false;',
                   '  split_draw_flags(c, &to_a, &to_b);', '  if (c) c->rp_draws++;', '  if (to_b) {']
         elif name in DISP:
-            b += ['  std::unique_lock lk(g.mu);', '  hit("%s");' % name, '  Cb *c = cb_of(%s);' % h0, '  split_prepare_read(lk, c, %s, VK_NULL_HANDLE);' % h0, '  img_note_dispatch(c);', '  bind_flush(c, true, true);', '  const bool to_a = true;', '  const bool rp_b = c && c->b_recording && c->b_ok && (PFN_%s) gen_b(%d);' % (pfn, idx), '  const uint8_t rp_s = rp_b ? 2 : 0;', '  if (c && c->b_recording && c->b_ok) {']
+            d_kind = 1 if name == 'vkCmdDispatchIndirect' else 2
+            gx_e, gy_e, gz_e = ('0', '0', '0') if d_kind == 1 else (ps[4].name, ps[5].name, ps[6].name)
+            b += ['  std::unique_lock lk(g.mu);', '  hit("%s");' % name, '  Cb *c = cb_of(%s);' % h0, '  split_prepare_read(lk, c, %s, VK_NULL_HANDLE);' % h0,
+                  '  bool from_cs_split = false;',
+                  '  int eye = c ? cs_dispatch_route(c, %d, %s, %s, %s, &from_cs_split) : 2;' % (d_kind, gx_e, gy_e, gz_e),
+                  '  if (eye == 2 && c) eye = cs_eye(c, %s);' % gx_e,
+                  '  img_note_dispatch(c, eye);',
+                  '  const bool to_a = eye != 1;',
+                  '  bind_flush(c, to_a, eye != 0);',
+                  '  bool did_b = false;',
+                  '  const uint8_t rp_s = (eye != 0 && c && c->b_recording && c->b_ok && (PFN_%s) gen_b(%d)) ? (uint8_t) (eye == 1 ? 1 : 2) : 0;' % (pfn, idx),
+                  '  if (eye != 0 && c && c->b_recording && c->b_ok) {']
         else:
             hot = name not in EXTRA and 'PushDescriptor' not in name
             b += (['  Cb *c = cb_hot(%s);' % h0] + (['  HotLock lk(g.mu);'] if tr else []) + ['  hit("%s");' % name] if hot else ['  std::lock_guard lk(g.mu);', '  hit("%s");' % name, '  Cb *c = cb_of(%s);' % h0]) + (['  bind_flush(c, true, true);'] if 'PushDescriptor' in name else []) + ([] if name in ('vkCmdResolveImage', 'vkCmdResolveImage2') else ['  if (c && c->b_recording) {'])
@@ -293,18 +306,29 @@ for name, c in cmds.items():
                         names.append(a)
                 # t.skip：用到只有第一張卡需要、B 上沒配置的影像（viple_layer_vsave.inc），B 上整筆跳過，不算狀態不完整
                 if name in DISP:
-                    b += ['    if (t.skip) vs_gen_skip("%s");' % name, '    else if (t.ok && f) { if (rptime_cfg()) rptime_disp_pre(c, 1, c->cs_pipe, rp_s, 0, 0, 1); %s%s); }' % (bq, ', '.join(['c->b'] + names)), '    else b_state_bad(c, "%s");' % name]
+                    b += ['    if (t.skip) vs_gen_skip("%s");' % name,
+                          '    else if (t.ok && f) { if (rptime_cfg()) rptime_disp_pre(c, 1, c->cs_pipe, rp_s, %s, %s, %s); %s%s); did_b = true; }' % (gx_e, gy_e, '1' if d_kind == 1 else gz_e, bq, ', '.join(['c->b'] + names)),
+                          '    else b_state_bad(c, "%s");' % name]
                 else:
                     b += ['    if (t.skip) vs_gen_skip("%s");' % name, '    else if (t.ok && f) %s%s);' % (bq, ', '.join(['c->b'] + names)), '    else b_state_bad(c, "%s");' % name]
             else:
                 if name in DISP:
-                    b += ['    if (f) { if (rptime_cfg()) rptime_disp_pre(c, 1, c->cs_pipe, rp_s, 0, 0, 1); %s%s); }' % (bq, bcall), '    else b_state_bad(c, "%s");' % name]
+                    b += ['    if (f) { if (rptime_cfg()) rptime_disp_pre(c, 1, c->cs_pipe, rp_s, %s, %s, %s); %s%s); did_b = true; }' % (gx_e, gy_e, '1' if d_kind == 1 else gz_e, bq, bcall),
+                          '    else b_state_bad(c, "%s");' % name]
                 else:
                     b += ['    if (f) %s%s);' % (bq, bcall), '    else b_state_bad(c, "%s");' % name]
             b += ['  }']
             if name in DISP:
-                b += ['  if (rptime_cfg() && c) rptime_disp_pre(c, 0, c->cs_pipe, rp_s, 0, 0, 1);']
-            b += [('  if (to_a) ' if name in DRAW | DISP else '  ') + '%s(%s);' % (A, call)]
+                b += ['  if (!to_a && !did_b) bind_flush(c, true, false);',
+                      '  const int cs_re = did_b ? eye : (to_a ? 0 : 2);',
+                      '  if (cs_re >= 0 && cs_re <= 2) g.cs_n[cs_re]++;',
+                      '  if (from_cs_split && (eye == 0 || (eye == 1 && did_b))) g_mp.n_cs_half.fetch_add(1, std::memory_order_relaxed);',
+                      '  if (to_a || !did_b) {',
+                      '    if (rptime_cfg() && c) rptime_disp_pre(c, 0, c->cs_pipe, did_b ? (uint8_t) (eye == 1 ? 1 : 2) : 0, %s, %s, %s);' % (gx_e, gy_e, '1' if d_kind == 1 else gz_e),
+                      '    %s(%s);' % (A, call),
+                      '  }']
+            else:
+                b += [('  if (to_a) ' if name in DRAW else '  ') + '%s(%s);' % (A, call)]
     if name in EXTRA:
         b += ['  ' + EXTRA[name]]
     b += ['}', '']

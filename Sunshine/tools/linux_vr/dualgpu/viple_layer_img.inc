@@ -159,7 +159,9 @@ void img_default_sub(Img &im, uint32_t mip, uint32_t nm, uint32_t base, uint32_t
 void img_cleared(VkImage img, uint32_t n, const VkImageSubresourceRange *r) {
   if (!g.out_local) return;
   auto it = g.images.find(K(img));
-  if (it == g.images.end() || !it->second.own_known) return;
+  if (it == g.images.end()) return;
+  if (it->second.eye_scratch) cs_scratch_gone(it->second);
+  if (!it->second.own_known) return;
   const bool vol = it->second.depth > 1;  // 3D 影像只有一個 array layer，清除的是整個深度
   for (uint32_t i = 0; r && i < n; i++) img_default_sub(it->second, r[i].baseMipLevel, r[i].levelCount, vol ? 0 : r[i].baseArrayLayer, vol ? VK_REMAINING_ARRAY_LAYERS : r[i].layerCount);
 }
@@ -281,22 +283,39 @@ void img_draw_mark_halves(Cb *c) {
       if (x1 > mid) img_touch(im->second, s, std::max(x0, mid), y0, x1, y1, 1, false);
     }
 }
-// compute 寫入：看不出寫到哪裡。沒有標記的地方左右各半（兩張卡都有，從哪張讀都對），原來的標記一律留著並計數
+// compute 寫入：看不出寫到哪裡。沒有標記的地方左右各半（兩張卡都有，從哪張讀都對），原來的標記一律留著並計數；
+// 分眼 compute 寫到非並排眼圖的暫存圖時標成「本卡自用、不同步」，不能依中線切。
 void img_note_dispatch(Cb *c, int eye) {
   if (!g.out_local || !c) return;
+  uint32_t set_mask = 0;
+  bool has_mask = false;
+  if (c->cs_pipe) {
+    if (auto pi = g.cs_pipes.find(K(c->cs_pipe)); pi != g.cs_pipes.end() && pi->second.mod_ok) {
+      set_mask = pi->second.set_mask;
+      has_mask = true;
+    }
+  }
   auto one = [&](const ImgSub &s) {
     auto im = g.images.find(s.img);
-    if (im == g.images.end() || !im->second.own_known) return;
+    if (im == g.images.end()) return;
+    if (!s1_is_eye_rt(im->second)) {
+      if (eye == 0 || eye == 1) cs_mark_scratch_img(im->second, K(c->cs_pipe));
+      else if (im->second.eye_scratch) cs_scratch_gone(im->second);
+      return;
+    }
+    if (!im->second.own_known) return;
     g.img_cs_keep++;
     for (uint32_t m = s.mip; m < s.mip + std::max(1u, std::min(s.nm, im->second.mips)); m++) {
       const int32_t mid = (int32_t) ((im->second.w / 2) >> m);
       img_touch(im->second, {s.img, m, 1, s.base, s.n}, eye == 1 ? mid : 0, 0, eye == 0 ? mid : INT32_MAX, INT32_MAX, eye, false);
     }
   };
-  for (VkDescriptorSet s : c->csets)
-    set_each_img(s, [&](bool st, const ImgSub &x) {
+  for (uint32_t si = 0; si < 8; si++) {
+    if (has_mask && !(set_mask & (1u << si))) continue;
+    set_each_img(c->csets[si], [&](bool st, const ImgSub &x) {
       if (st) one(x);
     });
+  }
   for (auto &s : c->push_stor) one(s);
 }
 

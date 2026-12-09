@@ -168,4 +168,21 @@ struct DevState {
   int snap_rr = 0;
   PresentProbe pprobe;
   RpDevState *rptime = nullptr;
+  // §SBS-CS-SPLIT：並排後處理 compute 分眼狀態（viple_layer_cs.inc）
+  struct CsBvInfo {
+    uint64_t buf = 0;
+    uint64_t off = 0;
+    uint64_t rng = 0;
+  };
+  struct CsSetBuf {
+    uint32_t key = 0;
+    VkDescriptorType type = VK_DESCRIPTOR_TYPE_MAX_ENUM;
+    uint64_t bv = 0;
+    uint64_t buf = 0;
+    uint64_t off = 0;
+    uint64_t rng = 0;
+  };
+  std::unordered_map<uint64_t, CsBvInfo> cs_bvs;
+  std::unordered_map<const SetRec *, std::vector<CsSetBuf>> cs_eager_bufs;
+  struct CsSplitState *cs_split = nullptr;
 };

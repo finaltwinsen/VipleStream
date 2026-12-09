@@ -1063,6 +1063,7 @@ VKAPI_ATTR void VKAPI_CALL CmdBeginRendering(VkCommandBuffer cb, const VkRenderi
     }
   }
   if (c && info) mp_begin_rp(c, info);
+  if (c && c->rp_eye && g_mp.mode == 1 && g_mp.sbs.load(std::memory_order_relaxed)) cs_split_on_eye_rp();
   if (rptime_cfg() && c) {
     rptime_flush_disp(c, 0);
     rptime_flush_disp(c, 1);
@@ -1161,6 +1162,7 @@ VKAPI_ATTR void VKAPI_CALL CmdEndRendering(VkCommandBuffer cb) {
   if (c) {
     c->inside_rp = false;
     c->b_rp = false;
+    c->cs_gsets_dirty = false;
   }
   if (g.A.cmd_end_rendering) {
     g.A.cmd_end_rendering(cb);

@@ -237,6 +237,7 @@ void update_sets_b(uint32_t nw, const VkWriteDescriptorSet *writes, uint32_t nc,
     auto &d = *dr.imgs;
     std::erase_if(d, [&](const SetImg &e) { return e.key >= d0 && e.key < d0 + copies[i].descriptorCount; });
     for (auto &e : mv) e.key = e.key - k0 + d0, d.push_back(e);
+    cs_copy_set_bufs(&sr, &dr, k0, d0, copies[i].descriptorCount);
   }
   if (!g.B.update_sets || !g.dev_b || g.split_off) return;
   GenTx t;
@@ -336,6 +337,7 @@ void note_push_imgs(VkCommandBuffer cb, uint32_t n, const VkWriteDescriptorSet *
     }
   }
   ep_push(c);  // §EP-SKIP（viple_layer_ep.inc）
+  c->cs_gsets_dirty = true;
 }
 VKAPI_ATTR void VKAPI_CALL PushSet2(VkCommandBuffer cb, const VkPushDescriptorSetInfo *info) {
   std::lock_guard lk(g.mu);

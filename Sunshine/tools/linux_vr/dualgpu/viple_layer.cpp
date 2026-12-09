@@ -386,6 +386,8 @@ namespace {
     bool vs_spec = false, vs_need = false;     // 當成旁觀鏡頭（只在第一張卡畫）；B 後來要用到它（改回兩張卡都畫）
     uint32_t vs_kb = 0;                        // 延後的那塊在 B 上的大小（KB，統計用）
     uint32_t ep_w = 0;                         // §EP-SKIP：B 上目前的內容是哪一個候選繪圖層寫的（EpFr id；0＝不追蹤，見 viple_layer_ep.inc）
+    bool eye_scratch = false;                  // §SBS-CS-SPLIT：左右串寫在同一區的暫存圖（本卡自用、不同步）
+    uint64_t cs_writer_pipe = 0;               // §SBS-CS-SPLIT：最近寫入這張暫存圖的 compute pipeline
   };
   struct View {
     VkImageView b = VK_NULL_HANDLE;
@@ -560,6 +562,8 @@ namespace {
     bool q_sent = false;
     bool clip_dirty = false, sc_wc = false;    // query 期間夾過 scissor，下一次 draw 要還原；應用程式用哪一種函式設 scissor
     bool rp_eye = false;                       // 這一層繪圖的目標是眼睛 RT
+    bool is_secondary = false;                 // 次級 command buffer（不參與逐幀 compute 分眼學習／改寫）
+    bool cs_gsets_dirty = false;               // 圖形 descriptor set／push descriptor 異動，待 draw 檢查是否讀到暫存圖或監看 buffer
     std::vector<ImgSub> att_pend;              // 這一層繪圖要寫、目前不是預設屬主的影像
     int32_t att_last[6] {};                    // 上一次 draw 記過的範圍（同一塊不用再記）
     struct ResPend {
@@ -743,8 +747,25 @@ namespace {
       b = nullptr;
     }
   };
+  struct CsBufSlot {  // compute shader 在 SPIR-V 裡會寫的 SB／STB 位置（viple_layer_cs.inc）
+    uint8_t set = 0;
+    uint32_t binding = 0;
+  };
+  struct CsModInfo {  // compute shader module 從 SPIR-V 解析出的資訊（viple_layer_cs.inc）
+    uint32_t lx = 0, ly = 0;
+    uint32_t set_mask = 0;
+    uint32_t wbuf_set_mask = 0;
+    bool mod_ok = false;
+    bool has_wbuf = false;
+    std::vector<CsBufSlot> wbuf_slots;
+  };
   struct CsPipe {  // compute pipeline 的分眼證據（viple_layer_cs.inc）
     uint32_t lx = 0, ly = 0;      // 一個 group 的大小；0＝不知道
+    uint32_t set_mask = 0;
+    uint32_t wbuf_set_mask = 0;
+    bool mod_ok = false;
+    bool has_wbuf = false;
+    std::vector<CsBufSlot> wbuf_slots;
     std::vector<uint32_t> prev;   // 上一次 dispatch 看到的常數
     std::vector<uint32_t> cand;   // 還可能是「view rect 左緣」的位置
     int sw = 0, fails = 0;
@@ -809,7 +830,7 @@ namespace {
     struct Bq *bq = nullptr;
     bool bq_on = false, bq_tried = false;
     bool cseye = false;
-    std::unordered_map<uint64_t, std::pair<uint32_t, uint32_t>> cs_mod;  // shader module → group 大小
+    std::unordered_map<uint64_t, CsModInfo> cs_mod;  // shader module → local size／descriptor 資訊
     std::unordered_map<uint64_t, CsPipe> cs_pipes;
     uint64_t cs_n[3] {0, 0, 0};  // dispatch：只在第一張卡、只在第二張卡、兩張都做
     std::atomic<uint64_t> bq_end {0}, bq_err {0};
@@ -1285,9 +1306,23 @@ namespace {
   void bind_flush(Cb *c, bool a, bool b);
   VkDescriptorSet set_b_of(VkDescriptorSet x);
   void bpool_free(BPool *b);
-  void spirv_local_size(const uint32_t *w, size_t n, uint32_t *x, uint32_t *y);
+  void spirv_cs_info(const uint32_t *w, size_t n, CsModInfo &out);
   void cs_note_pipe(VkPipeline p, const VkComputePipelineCreateInfo &ci);
   int cs_eye(Cb *c, uint32_t gx);
+  int cs_dispatch_route(Cb *c, uint8_t kind, uint32_t gx, uint32_t gy, uint32_t gz, bool *from_cs_split);
+  void cs_split_end_frame();
+  void cs_split_on_eye_rp();
+  void cs_split_destroy();
+  void cs_check_gfx_reads(Cb *c);
+  void cs_revoke_scratch_img(uint64_t key, Img &im, const char *why);
+  void cs_mark_scratch_img(Img &im, uint64_t pipe);
+  void cs_scratch_gone(Img &im);
+  void cs_note_bv(uint64_t bv, const VkBufferViewCreateInfo *ci);
+  void cs_forget_bv(uint64_t bv);
+  void cs_note_desc_bufs(const VkWriteDescriptorSet &w);
+  void cs_settle_bufs(SetRec &r);
+  void cs_forget_set_bufs(const SetRec *r);
+  void cs_copy_set_bufs(const SetRec *src, const SetRec *dst, uint32_t k0, uint32_t d0, uint32_t count);
   void set_each_img(VkDescriptorSet s, const std::function<void(bool, const ImgSub &)> &fn);
   void obj_new(int kind, uint64_t h);
   void obj_dead(int kind, uint64_t h);
@@ -1329,6 +1364,8 @@ namespace {
     uint64_t s_side_eye = 0, s_side_noneye = 0;
     std::atomic<uint64_t> n_side_half {0};  // §SBS-ISR：兩張卡都錄、各用 scissor 夾成自己那一眼的 draw
     uint64_t s_side_half = 0;
+    std::atomic<uint64_t> n_cs_half {0};    // §SBS-CS-SPLIT：只送給負責那眼的 compute dispatch
+    uint64_t s_cs_half = 0;
     uint64_t n_eye[3] {}, s_eye[3] {};  // 依這一層繪圖屬於哪一眼算的 draw 數（左、右、其他）
     uint64_t mispredicts = 0, predicts = 0, trusted = 0;
     uint32_t trust_at = 10;
@@ -2831,6 +2868,7 @@ namespace {
       if (g.rptime) {
         rptime_destroy_dev(0);
       }
+      cs_split_destroy();
       void *key = disp_key(dev);
       std::lock_guard rk(g_reg_mu);
       auto it = g_devs.find(key);
@@ -3061,6 +3099,7 @@ namespace {
     auto it = g.images.find(K(h));
     if (it != g.images.end() && it->second.vs) vs_image_gone(K(h), it->second);  // B 上延後配置的影像：B 的影像在這裡銷毀
     if (it != g.images.end() && it->second.ep_w) ep_image_gone(it->second);
+    if (it != g.images.end() && it->second.eye_scratch) cs_scratch_gone(it->second);
     if (it != g.images.end() && it->second.b && g.B.destroy_image) s1b_defer([b = it->second.b] { g.B.destroy_image(g.dev_b, b, nullptr); });
     if (it != g.images.end() && it->second.layers == 2 && (it->second.usage & VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT) && !(it->second.usage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT)) {
       g_mvs.n_depc.fetch_sub(1, std::memory_order_relaxed);
@@ -3141,9 +3180,9 @@ namespace {
     ensure_b();
     VkResult r = g.A.create_shader ? g.A.create_shader(dev, ci, ac, out) : VK_ERROR_INITIALIZATION_FAILED;
     if (r == VK_SUCCESS) {
-      uint32_t x, y;
-      spirv_local_size(ci->pCode, ci->codeSize / 4, &x, &y);
-      if (x) g.cs_mod[K(*out)] = {x, y};
+      CsModInfo mi;
+      spirv_cs_info(ci->pCode, ci->codeSize / 4, mi);
+      if (mi.lx || mi.mod_ok) g.cs_mod[K(*out)] = std::move(mi);
       else g.cs_mod.erase(K(*out));
       if (mvs_need()) mvs_mod_new(K(*out), ci->pCode, ci->codeSize / 4);
     }
@@ -3161,6 +3200,7 @@ namespace {
     auto it = g.shaders.find(K(h));
     if (it != g.shaders.end() && g.B.destroy_shader) g.B.destroy_shader(g.dev_b, as_h<VkShaderModule>(it->second), nullptr);
     g.shaders.erase(K(h));
+    g.cs_mod.erase(K(h));
     if (g.A.destroy_shader) g.A.destroy_shader(dev, h, ac);
   }
 
@@ -3371,6 +3411,7 @@ namespace {
     auto it = g.pipes.find(K(h));
     if (it != g.pipes.end() && g.B.destroy_pipe) s1b_defer([b = as_h<VkPipeline>(it->second)] { g.B.destroy_pipe(g.dev_b, b, nullptr); });
     g.pipes.erase(K(h));
+    g.cs_pipes.erase(K(h));
     if (g_mvs.n_eye_pipe.load(std::memory_order_relaxed)) mvs_pipe_gone(dev, h);
     if (g.A.destroy_pipe) g.A.destroy_pipe(dev, h, ac);
   }
@@ -3441,6 +3482,7 @@ namespace {
     for (uint32_t i = 0; i < ci->commandBufferCount; i++) {
       Cb c;
       c.pool_fam = pool_fam;
+      c.is_secondary = ci && ci->level == VK_COMMAND_BUFFER_LEVEL_SECONDARY;
       if (got) {
         c.ring_n = (int) nring;
         VkFenceCreateInfo fi {VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
@@ -4041,6 +4083,7 @@ namespace {
       c->push_stor.clear();
       for (auto &x : c->csets) x = VK_NULL_HANDLE;
       c->clip_dirty = c->rp_eye = false;
+      c->cs_gsets_dirty = false;
       c->mp_side = 2;
       c->mp_eye_side = false;
       c->exec.clear();
@@ -4287,6 +4330,7 @@ namespace {
       g.A.cmd_copy_img(cb, src, sl_a, dst, dl, n, regions);
       if (rptime_cfg()) rptime_copy_end(c, 0);
     }
+    if (auto is = g.images.find(K(src)); is != g.images.end() && is->second.eye_scratch) cs_revoke_scratch_img(K(src), is->second, "copy");
     for (uint32_t i = 0; regions && i < n; i++) img_note_copy_ext(src, dst, regions[i].srcSubresource, regions[i].dstSubresource, regions[i].srcOffset, regions[i].dstOffset, regions[i].extent);
     for (uint32_t i = 0; regions && i < n; i++) mp_note_xfer(c, src, dst, regions[i].srcSubresource, regions[i].dstSubresource, regions[i].srcOffset, regions[i].extent.width, regions[i].extent.height, "copy");
     s1_note_present_src(src, dst);
@@ -4328,6 +4372,7 @@ namespace {
       g.A.cmd_blit(cb, src, sl, dst, dl, n, regions, filter);
       if (rptime_cfg()) rptime_copy_end(c, 0);
     }
+    if (auto is = g.images.find(K(src)); is != g.images.end() && is->second.eye_scratch) cs_revoke_scratch_img(K(src), is->second, "blit");
     for (uint32_t i = 0; regions && i < n; i++) img_note_copy(src, dst, regions[i].srcSubresource, regions[i].dstSubresource, regions[i].srcOffsets[0], regions[i].srcOffsets[1], regions[i].dstOffsets[0], regions[i].dstOffsets[1]);
     for (uint32_t i = 0; regions && i < n; i++)
       mp_note_xfer(c, src, dst, regions[i].srcSubresource, regions[i].dstSubresource, regions[i].srcOffsets[0], (uint32_t) std::abs(regions[i].dstOffsets[1].x - regions[i].dstOffsets[0].x), (uint32_t) std::abs(regions[i].dstOffsets[1].y - regions[i].dstOffsets[0].y), "blit");
@@ -4469,6 +4514,7 @@ namespace {
     std::lock_guard lk(g.mu);
     hit("vkCmdEndRenderPass");
     Cb *c = cb_of(cb);
+    if (c) c->cs_gsets_dirty = false;
     if (c && c->b_recording && g.B.cmd_end_rp) {
       if (c->b_rp) {
         g.B.cmd_end_rp(c->b);

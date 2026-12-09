@@ -119,6 +119,12 @@ bool s1_draw_flags(Cb *c, bool *to_a, bool *to_b) {
   c->has_draw = true;
   if (!c->mvs_tgt) mvs_depth_draw(c);  // 目標不是眼睛陣列的 pass：mvs_draw_state 不掃取樣，這裡補看深度陣列（有深度候選才會做事）
   if (g_mvs.split > 0 && (c->mvs_split || c->mvs_tgt || c->mvs_bound) && mvs_draw_state(c)) return *to_a = *to_b = false, true;
+  if (c->cs_gsets_dirty) {
+    if (g_mp.sbs.load(std::memory_order_relaxed)) {
+      HotLock lk(g.mu);
+      cs_check_gfx_reads(c);
+    } else c->cs_gsets_dirty = false;
+  }
   if (!c->rp_stat) s1_rp_first(c);
   if (c->rp_proxy) {
     HotLock lk(g.mu);

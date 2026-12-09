@@ -279,6 +279,7 @@ void set_settle(SetRec &r) {
     if (!r.imgs) r.imgs = new std::vector<SetImg>;
     r.imgs->swap(v);
   }
+  cs_settle_bufs(r);
   set_build(r, 0);
   const bool was = r.used;
   if (g.dev_b && !g.split_off && !g.b_failed) {
@@ -385,6 +386,7 @@ VKAPI_ATTR VkResult VKAPI_CALL FreeSets(VkDevice dev, VkDescriptorPool pool, uin
     SetRec *r = set_rec(sets[i]);
     if (r->a) as.push_back(r->a);
     if (r->b && *r->b) bs.push_back(*r->b);
+    cs_forget_set_bufs(r);
     set_init(r, px, nullptr);
     px->freel.push_back(r);
   }
@@ -462,7 +464,7 @@ VKAPI_ATTR void VKAPI_CALL UpdateSets(VkDevice dev, uint32_t nw, const VkWriteDe
     px->eager = true;
     g.dpool_eager++;
   }
-  for (uint32_t i = 0; i < nw; i++) note_desc_images(writes[i]);
+  for (uint32_t i = 0; i < nw; i++) note_desc_images(writes[i]), cs_note_desc_bufs(writes[i]);
   bq_drain();
   update_sets_b(nw, writes, nc, copies);
   std::vector<VkWriteDescriptorSet> ws(writes, writes + nw);
@@ -567,7 +569,7 @@ VKAPI_ATTR void VKAPI_CALL DestroyDPool(VkDevice dev, VkDescriptorPool h, const 
     if (x->b) s1b_defer([b = x->b] { bpool_free(b); });
     for (auto p : x->over) g.A.destroy_dpool(dev, p, nullptr);
     for (SetRec *c : x->chunks) {
-      for (int i = 0; i < 256; i++) set_init(c + i, nullptr, nullptr);
+      for (int i = 0; i < 256; i++) cs_forget_set_bufs(c + i), set_init(c + i, nullptr, nullptr);
       g.set_chunks.push_back(c);
     }
     for (auto b : x->spare) bpool_free(b);
@@ -585,6 +587,8 @@ VKAPI_ATTR VkResult VKAPI_CALL ResetDPool(VkDevice dev, VkDescriptorPool pool, V
   std::lock_guard lk(g.mu);
   auto f = fn2<PFN_vkResetDescriptorPool>(9, "vkResetDescriptorPool");
   if (!x) return f.a ? f.a(dev, pool, fl) : VK_ERROR_INITIALIZATION_FAILED;
+  if (!g.cs_eager_bufs.empty())
+    for (uint32_t i = 0; i < x->n; i++) cs_forget_set_bufs(&x->chunks[i >> 8][i & 255]);
   x->arena.n = x->n = 0;
   x->freel.clear();
   x->refill();
@@ -805,6 +809,7 @@ VKAPI_ATTR void VKAPI_CALL CmdBindSets2(VkCommandBuffer cb, const VkBindDescript
     if (info->stageFlags & VK_SHADER_STAGE_COMPUTE_BIT) c->csets[info->firstSet + i] = info->pDescriptorSets[i];
     if (info->stageFlags & VK_SHADER_STAGE_ALL_GRAPHICS) c->gsets[info->firstSet + i] = info->pDescriptorSets[i];
   }
+  if (info->stageFlags & VK_SHADER_STAGE_ALL_GRAPHICS) c->cs_gsets_dirty = true;
   if (!g.out_local && (info->stageFlags & VK_SHADER_STAGE_ALL_GRAPHICS)) {
     c->has_sets = c->sets2 = true;
     c->set_bp = VK_PIPELINE_BIND_POINT_GRAPHICS;
@@ -851,6 +856,7 @@ VKAPI_ATTR void VKAPI_CALL CmdBindSets(VkCommandBuffer cb, VkPipelineBindPoint b
     return;
   }
   for (uint32_t i = 0; i < n && first + i < 8; i++) (bp == VK_PIPELINE_BIND_POINT_COMPUTE ? c->csets : c->gsets)[first + i] = sets[i];
+  if (bp == VK_PIPELINE_BIND_POINT_GRAPHICS) c->cs_gsets_dirty = true;
   if (!g.out_local && bp == VK_PIPELINE_BIND_POINT_GRAPHICS) {
     c->has_sets = true;
     c->sets2 = false;

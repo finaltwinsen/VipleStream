@@ -542,12 +542,15 @@ void mp_stats_tick() {
   const uint64_t n_half = g_mp.n_side_half.load(std::memory_order_relaxed);
   const uint64_t half = n_half - g_mp.s_side_half;
   g_mp.s_side_half = n_half;
-  logfmt("MP-STAT %.1fs frames=%llu fps=%.1f draws/frame 左眼=%.0f 右眼=%.0f 其他=%.0f 猜=%llu 採用=%llu 猜錯=%llu | 送卡 A=%.0f B=%.0f both=%.0f half=%.0f cap sent=%llu drops=%llu busy=%llu full=%llu connects=%llu disconnects=%llu b_lag_max=%llu", secs, (unsigned long long) df, df / secs,
+  const uint64_t n_cs_half = g_mp.n_cs_half.load(std::memory_order_relaxed);
+  const uint64_t cs_half = n_cs_half - g_mp.s_cs_half;
+  g_mp.s_cs_half = n_cs_half;
+  logfmt("MP-STAT %.1fs frames=%llu fps=%.1f draws/frame 左眼=%.0f 右眼=%.0f 其他=%.0f 猜=%llu 採用=%llu 猜錯=%llu | 送卡 A=%.0f B=%.0f both=%.0f half=%.0f cs_half=%.0f cap sent=%llu drops=%llu busy=%llu full=%llu connects=%llu disconnects=%llu b_lag_max=%llu", secs, (unsigned long long) df, df / secs,
     (g_mp.n_eye[0] - g_mp.s_eye[0]) / d, (g_mp.n_eye[1] - g_mp.s_eye[1]) / d, (g_mp.n_eye[2] - g_mp.s_eye[2]) / d, (unsigned long long) g_mp.predicts, (unsigned long long) g_mp.trusted,
-    (unsigned long long) g_mp.mispredicts, (g_mp.n_side[0] - g_mp.s_side[0]) / d, (g_mp.n_side[1] - g_mp.s_side[1]) / d, (g_mp.n_side[2] - g_mp.s_side[2]) / d, half / d, (unsigned long long) g.cap_sent, (unsigned long long) g.cap_drops,
+    (unsigned long long) g_mp.mispredicts, (g_mp.n_side[0] - g_mp.s_side[0]) / d, (g_mp.n_side[1] - g_mp.s_side[1]) / d, (g_mp.n_side[2] - g_mp.s_side[2]) / d, half / d, cs_half / d, (unsigned long long) g.cap_sent, (unsigned long long) g.cap_drops,
     (unsigned long long) g.cap_drop_busy, (unsigned long long) g.cap_drop_full, (unsigned long long) g_mp.connects, (unsigned long long) g_mp.disconnects, (unsigned long long) g.s1b_lag_max);
   {
-    // §VR-COMPAT：這個視窗的 draw 有沒有真的分到單眼（逐眼分類的左右眼＋multiview 分眼＋§SBS-ISR 夾半，以及因逐眼路由而只送一張卡的 draw），報給 server（viple_layer_cfg.inc）
+    // §VR-COMPAT：這個視窗的 draw 有沒有真的分到單眼（逐眼分類的左右眼＋multiview 分眼＋§SBS-ISR 夾半＋§SBS-CS-SPLIT，以及因逐眼路由而只送一張卡的筆數），報給 server（viple_layer_cfg.inc）
     const uint64_t eye[3] = {g_mp.n_eye[0] - g_mp.s_eye[0], g_mp.n_eye[1] - g_mp.s_eye[1], g_mp.n_eye[2] - g_mp.s_eye[2]};
     const uint64_t side[3] = {g_mp.n_side[0] - g_mp.s_side[0], g_mp.n_side[1] - g_mp.s_side[1], g_mp.n_side[2] - g_mp.s_side[2]};
     const uint64_t n_eye_one = g_mp.n_side_eye.load(std::memory_order_relaxed);
@@ -557,10 +560,10 @@ void mp_stats_tick() {
     g_mp.s_side_eye = n_eye_one;
     g_mp.s_side_noneye = n_noneye_one;
     const uint64_t mvs_split = g_mvs.split > 0 ? g_mvs.s[2].load(std::memory_order_relaxed) : 0;
-    char detail[96];  // 線上的 LayerReport::detail 固定 96 bytes（viple_vr_ipc_proto.h:177），不要加大；多的 " half=NNN" 約 9 字，現在的字串約 75 字放得下
-    std::snprintf(detail, sizeof detail, "fps=%.0f L=%.0f R=%.0f other=%.0f mvs=%.0f half=%.0f A=%.0f B=%.0f both=%.0f eyeOne=%.0f nonEyeOne=%.0f",
-      df / secs, eye[0] / d, eye[1] / d, eye[2] / d, mvs_split / d, half / d, side[0] / d, side[1] / d, side[2] / d, eye_one / d, noneye_one / d);
-    report_split_stats(eye[0] + eye[1] + mvs_split + half, eye[0] + eye[1] + eye[2], eye_one, side[0] + side[1] + side[2], (double) df, detail);
+    char detail[96];  // 線上的 LayerReport::detail 固定 96 bytes（viple_vr_ipc_proto.h:177），不要加大；多的 " cs=NNN" 約 6 字，放得下
+    std::snprintf(detail, sizeof detail, "fps=%.0f L=%.0f R=%.0f other=%.0f mvs=%.0f half=%.0f cs=%.0f A=%.0f B=%.0f both=%.0f eyeOne=%.0f nonEyeOne=%.0f",
+      df / secs, eye[0] / d, eye[1] / d, eye[2] / d, mvs_split / d, half / d, cs_half / d, side[0] / d, side[1] / d, side[2] / d, eye_one / d, noneye_one / d);
+    report_split_stats(eye[0] + eye[1] + mvs_split + half + cs_half, eye[0] + eye[1] + eye[2] + cs_half, eye_one + cs_half, side[0] + side[1] + side[2] + cs_half, (double) df, detail);
   }
   for (int i = 0; i < 3; i++) g_mp.s_side[i] = g_mp.n_side[i], g_mp.s_eye[i] = g_mp.n_eye[i];
   mvs_split_stats((double) df);
@@ -639,6 +642,7 @@ void mp_dump_ref(VkQueue queue, uint64_t tick, const Img &im, uint64_t sc, VkIma
 // 兩眼都複製進 XR swapchain 的那一筆提交之後：兩張卡各自把自己那一眼拷進擷取環
 // eye_sc：每眼一個 swapchain 時左／右眼各自的 swapchain 影像（兩個都有才用；否則照 sc 的第 0／1 層）
 void mp_present(std::unique_lock<DevMu> &lk, VkQueue queue, uint64_t sc, const uint64_t eye_sc[2]) {
+  cs_split_end_frame();
   g_mp.frame.fetch_add(1);
   mp_stats_tick();
   if (g_mp.mode != 1 || !g.out_local || !g.dev_b || g.b_failed) return;

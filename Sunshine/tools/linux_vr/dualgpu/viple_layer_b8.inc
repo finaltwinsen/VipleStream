@@ -811,7 +811,9 @@ VKAPI_ATTR void VKAPI_CALL CmdDispatch(VkCommandBuffer cb, uint32_t x, uint32_t 
     if (c->split_color) mark_complete_img(c->split_color);
     if (g.split_aonly <= 4) logf("dispatch 取樣已貼回的 color，這一筆只在 GPU A");
   }
-  const int eye = c ? cs_eye(c, x) : 2;  // 看得出只屬於一隻眼：只在那張卡做
+  bool from_cs_split = false;
+  int eye = c ? cs_dispatch_route(c, 0, x, y, z, &from_cs_split) : 2;
+  if (eye == 2 && c && g.cseye) eye = cs_eye(c, x);  // 看得出只屬於一隻眼：只在那張卡做
   img_note_dispatch(c, eye);
   bind_flush(c, eye != 1, eye != 0);
   const bool b = !a_only && c && c->b_recording && c->b_ok && g.B.cmd_dispatch;
@@ -821,6 +823,7 @@ VKAPI_ATTR void VKAPI_CALL CmdDispatch(VkCommandBuffer cb, uint32_t x, uint32_t 
     if (rptime_cfg()) rptime_disp_pre(c, 1, c->cs_pipe, rps, x, y, z);
     g.B.cmd_dispatch(c->b, x, y, z);
   }
+  if (from_cs_split && (eye == 0 || (eye == 1 && b))) g_mp.n_cs_half.fetch_add(1, std::memory_order_relaxed);
   if (eye == 1 && b) return;
   if (eye == 1) bind_flush(c, true, false);
   if (g.A.cmd_dispatch) {
