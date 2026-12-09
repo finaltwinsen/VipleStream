@@ -138,6 +138,7 @@ namespace vr::compat {
     std::optional<uint32_t> split_permille;
     int gpus = 1;
     pair_e pair = pair_e::none;
+    std::optional<double> single_fps;  ///< §VR-COMPAT：若已知此 build 的單卡基準幀率則附加 single=
   };
 
   /// 記錄一項失敗檢查名稱：過濾不安全字元、去重、保留發生順序、最多 6 個
@@ -223,6 +224,13 @@ namespace vr::compat {
     out += " split=" + split_str;
     out += " gpus=" + std::to_string(gpus);
     out += " pair=" + std::string(pair_name(o.pair));
+    if (o.single_fps && std::isfinite(*o.single_fps) && *o.single_fps > 0.0) {
+      char buf[32] {};
+      const double clamped = std::min(*o.single_fps, 9999.9);
+      std::snprintf(buf, sizeof(buf), "%.1f", clamped);
+      out += " single=";
+      out += buf;
+    }
     return out;
   }
 

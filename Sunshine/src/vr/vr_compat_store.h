@@ -18,6 +18,7 @@
 
 // standard includes
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
@@ -65,6 +66,14 @@ namespace vr::compat {
       }
       const uint64_t v = o[key].get<uint64_t>();
       return v > 0xffffffffull ? 0xffffffffu : static_cast<uint32_t>(v);
+    }
+
+    inline double f64(const nlohmann::json &o, const char *key) {
+      if (!o.is_object() || !o.contains(key) || !o[key].is_number()) {
+        return 0.0;
+      }
+      const double v = o[key].get<double>();
+      return (std::isfinite(v) && v >= 0.0) ? v : 0.0;
     }
 
     inline bool appid_key(const std::string &k, uint32_t *id) {
@@ -127,6 +136,30 @@ namespace vr::compat {
         r.scan.detail = str(s, "detail");
         r.scan.time = i64(s, "time");
       }
+      r.single_fps = f64(g, "single_fps");
+      r.single_fps_time = i64(g, "single_fps_time");
+      r.single_target_fps = f64(g, "single_target_fps");
+      {
+        const std::string src = str(g, "single_source");
+        if (src == "runtime" || src == "steamvr") {
+          r.single_source = src;
+        }
+      }
+      if (g.contains("single_samples") && g["single_samples"].is_array()) {
+        for (const auto &item : g["single_samples"]) {
+          if (!item.is_object()) {
+            continue;
+          }
+          const double fps = f64(item, "fps");
+          if (fps <= 0.0) {
+            continue;
+          }
+          r.single_samples.push_back({fps, f64(item, "target_fps"), i64(item, "time")});
+        }
+        if (r.single_samples.size() > kMaxBaselineSamples) {
+          r.single_samples.erase(r.single_samples.begin(), r.single_samples.end() - static_cast<std::ptrdiff_t>(kMaxBaselineSamples));
+        }
+      }
       (*out)[id] = std::move(r);
     }
     return true;
@@ -146,6 +179,32 @@ namespace vr::compat {
       g["failed"] = std::move(failed);
       if (!r.scan.verdict.empty()) {
         g["scan"] = {{"buildid", r.scan.buildid}, {"server_version", r.scan.server_version}, {"verdict", r.scan.verdict}, {"detail", r.scan.detail}, {"time", r.scan.time}};
+      }
+      if (std::isfinite(r.single_fps) && r.single_fps > 0.0) {
+        g["single_fps"] = r.single_fps;
+        g["single_fps_time"] = r.single_fps_time;
+        if (std::isfinite(r.single_target_fps) && r.single_target_fps > 0.0) {
+          g["single_target_fps"] = r.single_target_fps;
+        }
+        if (!r.single_source.empty()) {
+          g["single_source"] = r.single_source;
+        }
+        if (!r.single_samples.empty()) {
+          nlohmann::json samples = nlohmann::json::array();
+          for (const auto &sp : r.single_samples) {
+            if (!std::isfinite(sp.fps) || sp.fps <= 0.0) {
+              continue;
+            }
+            nlohmann::json sj = {{"fps", sp.fps}, {"time", sp.time}};
+            if (std::isfinite(sp.target_fps) && sp.target_fps > 0.0) {
+              sj["target_fps"] = sp.target_fps;
+            }
+            samples.push_back(std::move(sj));
+          }
+          if (!samples.empty()) {
+            g["single_samples"] = std::move(samples);
+          }
+        }
       }
       games[std::to_string(id)] = std::move(g);
     }

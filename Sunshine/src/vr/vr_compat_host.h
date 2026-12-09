@@ -62,6 +62,7 @@ namespace vr::compat {
 
   void record_failure(uint32_t appid, const std::string &name, step_e step, const std::string &buildid, const std::string &check, const std::string &reason);
   void record_ok(uint32_t appid, const std::string &name, step_e step, const std::string &buildid);
+  void record_baseline(uint32_t appid, const std::string &name, const std::string &buildid, double fps, double target_fps, const std::string &source);
   void record_scan(uint32_t appid, const std::string &buildid, const iface_verdict_t &v);
 
   // ── 擷取端的亮度取樣 ─────────────────────────────────────────────────────

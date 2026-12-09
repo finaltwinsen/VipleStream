@@ -125,4 +125,13 @@ namespace platf::linux_vr {
     impl_t *impl_ = nullptr;
   };
 
+  /// §VR-COMPAT：檢查跑這一場的 GPU（uuid16 非空且非全 0 時只查該張；否則查全部 NVIDIA GPU）
+  /// 是否被鎖時脈或限功耗低於預設（dev/test 環境）；NVML 不可用時回 eligible=true。
+  struct gpu_baseline_eligibility_t {
+    bool eligible = true;
+    std::string why;
+  };
+
+  gpu_baseline_eligibility_t check_baseline_gpu_eligibility(const uint8_t uuid16[16] = nullptr);
+
 }  // namespace platf::linux_vr

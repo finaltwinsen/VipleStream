@@ -677,6 +677,18 @@ namespace platf::linux_vr {
     std::memcpy(g_eye_uuid[eye], uuid, 16);
   }
 
+  bool capture_first_gpu_uuid(uint8_t out[16]) {
+    if (out == nullptr) {
+      return false;
+    }
+    std::lock_guard lk(g_eye_uuid_mtx);
+    if (!non_zero_uuid(g_eye_uuid[0])) {
+      return false;
+    }
+    std::memcpy(out, g_eye_uuid[0], 16);
+    return true;
+  }
+
   bool capture_second_gpu_uuid(uint8_t out[16]) {
     if (out == nullptr) {
       return false;

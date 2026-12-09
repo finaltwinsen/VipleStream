@@ -19,11 +19,13 @@
 
 // standard includes
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <map>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 // local includes
 #include "src/platform/windows/vdf_parser.h"  // header-only、平台無關（Linux 的 Steam 掃描也用它）
@@ -110,6 +112,15 @@ namespace vr::compat {
     int64_t time = 0;
   };
 
+  inline constexpr std::size_t kMaxBaselineSamples = 3;
+
+  /// §VR-COMPAT：單卡基準平均幀率取樣（近期最多 3 筆取最大值）
+  struct fps_sample_t {
+    double fps = 0.0;
+    double target_fps = 0.0;  ///< 該場協商的顯示更新率／目標幀率（Hz；0＝未知）
+    int64_t time = 0;  ///< unix 秒
+  };
+
   struct game_record_t {
     std::string name;  ///< 給網頁看（可空）
     std::string buildid;  ///< 下面的結果屬於哪一個 build；空＝不知道（移轉來的、或讀不到 appmanifest）
@@ -119,6 +130,12 @@ namespace vr::compat {
     int64_t last_ok_time = 0;
     std::map<step_e, step_result_t> failed;
     scan_t scan;
+    // §VR-COMPAT（dual_slower）：同一 build 的單卡基準幀率（供雙卡比較是否真的較快）
+    double single_fps = 0.0;  ///< 近期最多 kMaxBaselineSamples 筆的最大平均幀率（<= 0＝尚無基準）
+    int64_t single_fps_time = 0;  ///< 對應基準的紀錄時間（unix 秒）
+    double single_target_fps = 0.0;  ///< 該基準場次協商的更新率（Hz；0＝未知）
+    std::string single_source;  ///< "runtime" 或 "steamvr"（優先採用 runtime）
+    std::vector<fps_sample_t> single_samples;
   };
 
   using records_t = std::map<uint32_t, game_record_t>;
@@ -146,6 +163,11 @@ namespace vr::compat {
     r.last_ok.reset();
     r.last_ok_version.clear();
     r.last_ok_time = 0;
+    r.single_fps = 0.0;
+    r.single_fps_time = 0;
+    r.single_target_fps = 0.0;
+    r.single_source.clear();
+    r.single_samples.clear();
     return true;
   }
 
@@ -181,6 +203,47 @@ namespace vr::compat {
     r.last_ok = s;
     r.last_ok_version = server_version;
     r.last_ok_time = now;
+  }
+
+  /// 這個 build 是否有有效的單卡基準平均幀率
+  inline bool has_single_baseline(const game_record_t &r, const std::string &buildid) {
+    return !new_build(r, buildid) && std::isfinite(r.single_fps) && r.single_fps > 0.0;
+  }
+
+  /// §VR-COMPAT：記一筆單卡平均幀率基準（依 buildid 保存；保留近期最多 3 筆的最大值）。
+  /// source 為 "runtime" 或 "steamvr"；已有 runtime 基準時不接受 steamvr 覆寫，runtime 來時則取代先前的 steamvr 基準。
+  inline void note_single_baseline(game_record_t &r, const std::string &buildid, double fps, double target_fps, const std::string &source, int64_t now) {
+    if (!std::isfinite(fps) || fps <= 0.0) {
+      return;
+    }
+    if (source != "runtime" && source != "steamvr") {
+      return;
+    }
+    adopt_build(r, buildid);
+    if (r.single_source == "runtime" && source != "runtime") {
+      return;
+    }
+    if (r.single_source != source) {
+      r.single_samples.clear();
+      r.single_source = source;
+    }
+    if (r.single_samples.empty() && std::isfinite(r.single_fps) && r.single_fps > 0.0) {
+      r.single_samples.push_back({r.single_fps, r.single_target_fps, r.single_fps_time});
+    }
+    const double clean_target = (std::isfinite(target_fps) && target_fps > 0.0) ? target_fps : 0.0;
+    r.single_samples.push_back({fps, clean_target, now});
+    while (r.single_samples.size() > kMaxBaselineSamples) {
+      r.single_samples.erase(r.single_samples.begin());
+    }
+    auto best = r.single_samples.begin();
+    for (auto it = r.single_samples.begin(); it != r.single_samples.end(); ++it) {
+      if (it->fps >= best->fps) {
+        best = it;
+      }
+    }
+    r.single_fps = best->fps;
+    r.single_target_fps = best->target_fps;
+    r.single_fps_time = best->time;
   }
 
   // ── 這一場從哪一步開始 ─────────────────────────────────────────────────

@@ -1824,6 +1824,7 @@ namespace platf::linux_vr {
           std::lock_guard lock(shared_ring().mu);
           close_fds(shared_ring().fds);
           if (size_ok) {
+            note_capture_eye_uuid(0, ring.msg.device_uuid);
             for (int i = 0; i < kSlots; ++i) {
               shared_ring().fds[i] = event.fds[i];
               event.fds[i] = kNoOsHandle;

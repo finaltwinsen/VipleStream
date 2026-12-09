@@ -7,6 +7,7 @@
 #include <atomic>
 #include <cctype>
 #include <chrono>
+#include <cmath>
 #include <cstdlib>
 #include <fstream>
 #include <map>
@@ -276,6 +277,36 @@ namespace vr::compat {
     }, &err);
     BOOST_LOG(info) << "[VIPLE-VR-COMPAT] works appid=" << appid << " step=" << step_name(step) << " build=" << (buildid.empty() ? "?"s : buildid)
                     << (reset ? " (new build: earlier results cleared)" : "") << (ok ? ""s : " - could not save: " + err);
+  }
+
+  void record_baseline(uint32_t appid, const std::string &name, const std::string &buildid, double fps, double target_fps, const std::string &source) {
+    if (appid == 0 || !std::isfinite(fps) || fps <= 0.0) {
+      return;
+    }
+    std::string err;
+    std::string prev_source;
+    double stored_fps = 0.0;
+    std::string stored_source;
+    const bool ok = update_record(store_path(), appid, [&](game_record_t &r) {
+      if (!name.empty()) {
+        r.name = name;
+      }
+      prev_source = r.single_source;
+      note_single_baseline(r, buildid, fps, target_fps, source, unix_now());
+      stored_fps = r.single_fps;
+      stored_source = r.single_source;
+    }, &err);
+    if (!ok) {
+      BOOST_LOG(warning) << "[VIPLE-VR-COMPAT] could not save single-GPU baseline appid=" << appid << ": " << err;
+      return;
+    }
+    if (prev_source == "runtime" && source != "runtime") {
+      BOOST_LOG(info) << "[VIPLE-VR-COMPAT] single-GPU baseline kept from runtime (" << stored_fps << " fps); ignoring " << source << " (" << fps
+                      << " fps) appid=" << appid;
+    } else {
+      BOOST_LOG(info) << "[VIPLE-VR-COMPAT] single-GPU baseline appid=" << appid << " build=" << (buildid.empty() ? "?"s : buildid)
+                      << " source=" << stored_source << " sample=" << fps << " best=" << stored_fps << " cap=" << target_fps;
+    }
   }
 
   void record_scan(uint32_t appid, const std::string &buildid, const iface_verdict_t &v) {

@@ -69,7 +69,8 @@ Linux `steam_app_t::buildid`），編排器開場時也會從 appmanifest 讀一
 | `no_first_frame` | Hello 之後 120 秒沒有任何擷取的幀 | 這一步 | 不是最底才收（最底只記 log） |
 | `black_frames` | 有亮度取樣時：送幀之後 60 秒全黑 | 這一步 | 同上 |
 | `dual_not_split` | 有放 layer，幀送了 30 秒、第二張卡那一眼從沒有配對的幀 | `dual` | 否（畫面照常由第一張卡出），之後照單卡判可用 |
-| `dual_not_splitting` | layer 的分眼統計（見下）：進 ACTIVE 10 秒之後，每幀 draw ≥ 20 的視窗裡「分到單眼的 draw」與「因逐眼路由只送一張卡的 draw」都低於 20%，連續 10 秒 | `dual` | 是（同一次啟動裡退單卡） |
+| `dual_not_splitting` | layer 的分眼統計（見下）：進 ACTIVE 10 秒之後，每幀 draw ≥ 20 的視窗裡「分到單眼的 draw」與「因逐眼路由只送一張卡的 draw」都低於 20%，連續 10 秒（快速「完全沒分眼」篩檢，不代表實際效能） | `dual` | 是（同一次啟動裡退單卡） |
+| `dual_slower` | 分眼確認後再量測一段持續擷取平均幀率（20 秒窗口），若這個 build 有單卡基準且 `dual_fps < single_fps × 0.95`（排除兩者皆在目標更新率 3% 內的頂上限情況） | `dual` | 是（同一次啟動裡退單卡） |
 | `dual_overheat` | 一卡一眼期間，NVML 依該第二張卡開局讀到的門檻計出觸發溫度（`GPU_MAX` 優先，否則 `SLOWDOWN - 2`，預設 90 °C，夾在 `[80, 95]`），溫度達觸發值連續 ≥ 10 秒，或 NVML 時脈事件／節流旗標出現 `HW_THERMAL_SLOWDOWN`／`HW_SLOWDOWN` 連續 ≥ 10 秒（單純 `SW_THERMAL_SLOWDOWN` 屬 target 調控，不觸發；讀不到 NVML 時略過） | `dual` | 是（同一次啟動裡退單卡） |
 | `dual_degraded` | layer 中途停分眼（既有的 DualDegraded） | `dual` | 否（退成單卡繼續；不記 `works step=dual`，若後續健康則記 `works step=runtime`，outcome 記 `final=runtime result=fallback`） |
 | `second_gpu` | Xid、第二條擷取停送（既有的判斷） | `dual` | 是 |
@@ -78,7 +79,13 @@ Linux `steam_app_t::buildid`），編排器開場時也會從 appmanifest 讀一
 不歸咎（不記、不往下退）：遊戲從沒出現（Steam 在主機等使用者，HOLD）、開場前遊戲就開著、設定沒切到我們的
 runtime（別的 VR runtime 在用）、使用者停止、主控台沒人或鎖定、使用者自己的 SteamVR 在跑（若為 VipleStream 上一場留下、無活躍場次的閒置 SteamVR，協商時不擋 runtime 路徑，由 runtime precheck 請它退出並等最多 20 秒）、控制 socket／pipe 綁不上、隨附檔缺。
 
-### 一卡一眼名義上成立、其實沒分眼（`dual_not_splitting`）
+### 一卡一眼名義上成立、其實沒分眼（`dual_not_splitting`）與效能比較（`dual_slower`）
+
+draw 比例（`split_permille`／`one_gpu_permille`）只是「完全沒分眼」的快速篩檢，不是效能指標：例如 Arizona Sunshine 分眼比例可達 74%，但因第二張卡較弱，雙卡仍比單卡慢。因此分眼通過後還須由 `dual_slower` 依實際幀率把關：
+
+- **單卡基準（依 `(appid, buildid)`）**：`runtime`（單卡、我們的 runtime）記下 `works` 且有持續平均幀率（`outcome.mean_fps`）時，將該場的 `single_fps`、`single_fps_time`、目標更新率 `single_target_fps` 與來源 `single_source`（`"runtime"`）存進 `vr_compat_state.json`，保留近期最多 3 筆取最大值；換 build 時隨舊結果一併清除。`steamvr` 也可提供基準，但標記來源為 `"steamvr"` 且不覆寫已有的 `"runtime"` 基準。
+- **測試主機防護**：NVML 若測得跑該場次的 GPU 被限功耗低於預設（`PowerManagementLimit < PowerManagementDefaultLimit`）、Applications Clock 低於預設或處於 `ApplicationsClocksSetting` 節流（鎖時脈），則不寫入基準；另提供設定鍵 `vr_compat_record_baseline = enabled|disabled`（預設 `enabled`）讓測試主機關閉基準紀錄。
+- **比較與退回**：雙卡場次在分眼確認（`split_judge.good_seen`）後，以擷取側推幀計數（`capture_pushed_stats()`）量測 20 秒持續平均幀率，每場記一次 `[VIPLE-VR-COMPAT] dual vs single: dual=… single=… (cap …) -> keep|fallback`。無基準時不動（保留雙卡）；有基準且 `dual_fps < single_fps × 0.95`（排除雙卡已達本場更新率 97% 以上或兩者同在更新率 3% 內的情況）時記 `failed.dual`（check `dual_slower`，reason `"dual X fps vs single Y fps"`）並在同一次啟動裡退回單卡。
 
 12-09 host 實例：Eleven Table Tennis 新版＋OpenComposite 跑一卡一眼，layer 認不出眼睛陣列——MP-STAT 左眼=0 右眼=0、每個 draw
 兩張卡都送。第二張卡畫全部，比單卡還慢（116 對 234 fps），GTX 1660 Ti 約 30 秒就過熱，但沒有任何錯誤、第二張卡也照樣送幀。
@@ -245,12 +252,12 @@ Windows host（RTX 5060 Ti＋GTX 1660 Ti）：
 每一次 PCVR 遊戲 `/launch`（含同一次啟動裡的退階重開；SteamVR、runtime、dual 三階皆涵蓋）結束時，編排器（`vr_orchestrator.cpp` 的 `outcome_tracker_t`）只寫一行（格式與字元白名單過濾在 `vr_compat_outcome.h`）：
 
 ```text
-[VIPLE-VR-COMPAT] outcome appid=<n> build=<id|?> os=<win|linux> shim=<opencomposite|xrizer|native|-> first=<step> final=<step> result=<ok|fallback|failed|aborted> checks=<check[,check…]|-> streamed=<秒> fps=<平均|-> split=<千分比|-> gpus=<1|2> pair=<dual|single|->
+[VIPLE-VR-COMPAT] outcome appid=<n> build=<id|?> os=<win|linux> shim=<opencomposite|xrizer|native|-> first=<step> final=<step> result=<ok|fallback|failed|aborted> checks=<check[,check…]|-> streamed=<秒> fps=<平均|-> split=<千分比|-> gpus=<1|2> pair=<dual|single|-> [single=<基準>]
 ```
 
 - `first`／`final`：這次啟動最初選的與最後落點的階梯步驟（`dual`／`runtime`／`steamvr`）。
 - `result`：`ok`＝`final` 記成可用；`fallback`＝同次啟動有退階且最後可用；`failed`＝最後一階仍失敗；`aborted`＝判定前就結束（使用者／client 停止或 server 關閉）。
 - `checks`：啟動期間發生的失敗健康檢查名稱（去重、依發生順序、最多 6 個，無則 `-`）。
-- `streamed`／`fps`／`split`：`final` 那一階的串流秒數、平均幀率（SteamVR 由 `bridge::capture_health().pushed_fps` 取樣；runtime／雙卡路徑由 `capture_pushed_stats()` 與 `compute_mean_fps()` 依推出幀數與跨距計算，無足夠資料時 `-`）、`final=dual` 時最後一則分眼統計的 `split_permille`（非 dual 時 `-`）。
+- `streamed`／`fps`／`split`：`final` 那一階的串流秒數、平均幀率（SteamVR 由 `bridge::capture_health().pushed_fps` 取樣；runtime／雙卡路徑由 `capture_pushed_stats()` 與 `compute_mean_fps()` 依推出幀數與跨距計算，無足夠資料時 `-`）、`final=dual` 時最後一則分眼統計的 `split_permille`（非 dual 時 `-`）。若此 build 已有單卡基準則附加 `single=<基準>`。
 - 隱私：不含路徑、使用者名稱、主機名稱、遊戲名稱或自由文字；`build` 僅留數字、`checks` 僅留 `[a-z0-9_-]`。
 - 匿名 log 摘要：`logdrop.cpp` 的 `scan_summary_body()` 掃描 `[VIPLE-VR-COMPAT] outcome` 行，`build_summary()` 以 `keep_chars()` 過濾後在 `# summary:` 加上 `vrCompat=<appid>:<final>:<result>[,…]`（依出現順序、最多 8 筆）。PCVR 串流場次結束後經 `rtsp.cpp` → `stream::session::join()`（`stream.cpp`）呼叫 `logdrop::auto_upload_async("session-end")`，沿用原本同意設定與節流上限。

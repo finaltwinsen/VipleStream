@@ -188,3 +188,40 @@ TEST(VrCompatStore, MigrateCorruptLegacyFile) {
   EXPECT_FALSE(fs::exists(t.dir / ::vr::dualgpu::kStateFile));
   EXPECT_FALSE(fs::exists(t.dir / vc::kStoreFile));  // 沒東西可併：不建新檔
 }
+
+TEST(VrCompatStore, BaselineRoundTripAndBackwardCompat) {
+  // 舊檔沒有 single_fps 等欄位：仍可正常載入，single_fps 為 0
+  {
+    const char *old_json = R"({"version":1,"games":{"488310":{"name":"ETT","buildid":"100","prev_buildid":"","last_ok":"runtime","last_ok_version":"2.0.528","last_ok_time":10,"failed":{}}}})";
+    vc::records_t recs;
+    std::string err;
+    ASSERT_TRUE(vc::parse_store(old_json, &recs, &err)) << err;
+    ASSERT_EQ(recs.count(488310), 1u);
+    EXPECT_DOUBLE_EQ(recs.at(488310).single_fps, 0.0);
+    EXPECT_EQ(recs.at(488310).single_fps_time, 0);
+    EXPECT_FALSE(vc::has_single_baseline(recs.at(488310), "100"));
+  }
+
+  // 新欄位讀寫往返：含 single_fps、single_fps_time、single_target_fps、single_source、single_samples
+  temp_dir_t t;
+  const fs::path p = t.dir / vc::kStoreFile;
+  std::string err;
+  ASSERT_TRUE(vc::update_record(p, 342180, [](vc::game_record_t &g) {
+    g.name = "Arizona Sunshine";
+    vc::note_ok(g, vc::step_e::runtime, "999", "2.0.600", 100);
+    vc::note_single_baseline(g, "999", 68.5, 144.0, "runtime", 110);
+    vc::note_single_baseline(g, "999", 70.0, 144.0, "runtime", 120);
+  }, &err)) << err;
+
+  vc::game_record_t back;
+  ASSERT_TRUE(vc::find_record(p, 342180, &back));
+  EXPECT_EQ(back.name, "Arizona Sunshine");
+  EXPECT_EQ(back.buildid, "999");
+  EXPECT_DOUBLE_EQ(back.single_fps, 70.0);
+  EXPECT_EQ(back.single_fps_time, 120);
+  EXPECT_DOUBLE_EQ(back.single_target_fps, 144.0);
+  EXPECT_EQ(back.single_source, "runtime");
+  ASSERT_EQ(back.single_samples.size(), 2u);
+  EXPECT_DOUBLE_EQ(back.single_samples[0].fps, 68.5);
+  EXPECT_DOUBLE_EQ(back.single_samples[1].fps, 70.0);
+}

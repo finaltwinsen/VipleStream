@@ -474,4 +474,108 @@ namespace platf::linux_vr {
     return out;
   }
 
+  gpu_baseline_eligibility_t check_baseline_gpu_eligibility(const uint8_t uuid16[16]) {
+    gpu_baseline_eligibility_t res;
+    HMODULE lib = load_nvml();
+    if (!lib) {
+      return res;
+    }
+    nvmlReturn_t (*init)() = nullptr;
+    nvmlReturn_t (*shutdown)() = nullptr;
+    nvmlReturn_t (*count)(unsigned int *) = nullptr;
+    nvmlReturn_t (*handle)(unsigned int, nvmlDevice_t *) = nullptr;
+    sym(lib, "nvmlInit_v2", init);
+    sym(lib, "nvmlShutdown", shutdown);
+    sym(lib, "nvmlDeviceGetCount_v2", count);
+    sym(lib, "nvmlDeviceGetHandleByIndex_v2", handle);
+    if (!init || !shutdown || !count || !handle || init() != NVML_SUCCESS) {
+      FreeLibrary(lib);
+      return res;
+    }
+    nvmlReturn_t (*get_uuid)(nvmlDevice_t, char *, unsigned int) = nullptr;
+    nvmlReturn_t (*get_pl)(nvmlDevice_t, unsigned int *) = nullptr;
+    nvmlReturn_t (*get_def_pl)(nvmlDevice_t, unsigned int *) = nullptr;
+    nvmlReturn_t (*get_app_clk)(nvmlDevice_t, int, unsigned int *) = nullptr;
+    nvmlReturn_t (*get_def_clk)(nvmlDevice_t, int, unsigned int *) = nullptr;
+    nvmlReturn_t (*get_reasons)(nvmlDevice_t, unsigned long long *) = nullptr;
+    sym(lib, "nvmlDeviceGetUUID", get_uuid);
+    sym(lib, "nvmlDeviceGetPowerManagementLimit", get_pl);
+    sym(lib, "nvmlDeviceGetPowerManagementDefaultLimit", get_def_pl);
+    sym(lib, "nvmlDeviceGetApplicationsClock", get_app_clk);
+    sym(lib, "nvmlDeviceGetDefaultApplicationsClock", get_def_clk);
+    sym(lib, "nvmlDeviceGetCurrentClocksEventReasons", get_reasons);
+    if (!get_reasons) {
+      sym(lib, "nvmlDeviceGetCurrentClocksThrottleReasons", get_reasons);
+    }
+
+    bool want_uuid = false;
+    if (uuid16 != nullptr) {
+      for (int i = 0; i < 16; ++i) {
+        if (uuid16[i] != 0) {
+          want_uuid = true;
+          break;
+        }
+      }
+    }
+
+    constexpr int kNvmlClockMem = 2;
+    constexpr unsigned long long kAppsClockThrottleBit = 0x0000000000000002ull;
+
+    unsigned int n = 0;
+    if (count(&n) == NVML_SUCCESS) {
+      for (unsigned int i = 0; i < n && i < 8; ++i) {
+        nvmlDevice_t d = nullptr;
+        if (handle(i, &d) != NVML_SUCCESS || !d) {
+          continue;
+        }
+        if (want_uuid) {
+          char ubuf[96] = {};
+          uint8_t du[16] {};
+          if (!get_uuid || get_uuid(d, ubuf, sizeof(ubuf)) != NVML_SUCCESS || !parse_nvml_uuid(ubuf, du) ||
+              std::memcmp(du, uuid16, 16) != 0) {
+            continue;
+          }
+        }
+        unsigned int lim_mw = 0;
+        unsigned int def_mw = 0;
+        if (get_pl && get_def_pl && get_pl(d, &lim_mw) == NVML_SUCCESS && get_def_pl(d, &def_mw) == NVML_SUCCESS &&
+            def_mw > 0 && lim_mw > 0 && lim_mw + 1000 < def_mw) {
+          res.eligible = false;
+          res.why = "power limit " + std::to_string(lim_mw / 1000) + " W < default " + std::to_string(def_mw / 1000) + " W";
+          break;
+        }
+        if (get_app_clk && get_def_clk) {
+          for (const int clk_type : {NVML_CLOCK_GRAPHICS, kNvmlClockMem}) {
+            unsigned int app = 0;
+            unsigned int def = 0;
+            if (get_app_clk(d, clk_type, &app) == NVML_SUCCESS && get_def_clk(d, clk_type, &def) == NVML_SUCCESS &&
+                def > 0 && app > 0 && app < def) {
+              res.eligible = false;
+              res.why = std::string(clk_type == NVML_CLOCK_GRAPHICS ? "graphics" : "memory") + " applications clock " +
+                        std::to_string(app) + " MHz < default " + std::to_string(def) + " MHz";
+              break;
+            }
+          }
+          if (!res.eligible) {
+            break;
+          }
+        }
+        if (get_reasons) {
+          unsigned long long reasons = 0;
+          if (get_reasons(d, &reasons) == NVML_SUCCESS && (reasons & kAppsClockThrottleBit) != 0ull) {
+            res.eligible = false;
+            res.why = "GPU clocks locked or limited by applications clock setting";
+            break;
+          }
+        }
+        if (want_uuid) {
+          break;
+        }
+      }
+    }
+    shutdown();
+    FreeLibrary(lib);
+    return res;
+  }
+
 }  // namespace platf::linux_vr

@@ -26,8 +26,10 @@
 // standard includes
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <map>
 #include <optional>
 #include <set>
@@ -65,6 +67,10 @@ namespace vr::compat {
     uint32_t split_good_windows = 3;  ///< 記 works step=dual 前，至少要連續幾則「有分眼」且 draw 夠高的視窗
     uint32_t split_good_min_draws = 60;  ///< 確認分眼統計的每幀 draw 下限（避開載入畫面假高分眼比例）
     int64_t split_legacy_ms = 30000;  ///< 舊 layer 不送統計：這麼久都沒收到就照以前（只看第二張卡有沒有幀）
+    // §VR-COMPAT 雙卡效能比較（dual_slower）：分眼確認後量一段持續平均幀率，與同 build 單卡基準比較
+    int64_t dual_slower_window_ms = 20000;  ///< 確認分眼後量測的窗口長度（毫秒）
+    double dual_slower_min_ratio = 0.95;  ///< dual_fps < single_fps * 0.95 視為較慢
+    double dual_slower_cap_ratio = 0.97;  ///< 達目標更新率 * 0.97（差距 <= 3%）視為頂到更新率上限
   };
 
   struct active_obs_t {
@@ -279,6 +285,10 @@ namespace vr::compat {
 
   // ── 一卡一眼有沒有真的分眼（layer 的 SplitStats）────────────────────────
   //
+  // 這個判斷只做「完全沒分眼」的快速篩檢（draw-count share 是篩檢條件，不是效能指標）：
+  // 實測像 Arizona Sunshine 雖然分眼比例可達 74%，但因第二張卡較弱，雙卡仍跑得比單卡慢；實際有沒有比單卡快由下面的
+  // dual_slower（持續幀率比較）把關，兩者互補。
+  //
   // 12-09 host 實例：Eleven Table Tennis 新版＋OpenComposite 跑一卡一眼，layer 認不出眼睛陣列（MP-STAT 左眼=0 右眼=0、
   // 每個 draw 兩張卡都送）：第二張卡畫全部，比單卡還慢（116 對 234 fps），GTX 1660 Ti 約 30 秒就過熱，但沒有任何錯誤。
   // 此外，旁觀鏡頭（VIPLE_MIRROR_VRAM_SPECTATOR）與前置繪圖層跳過（VIPLE_MIRROR_SKIP_OTHER_EYE_PRE）本來就會在未知眼別時
@@ -338,6 +348,62 @@ namespace vr::compat {
     }
     j.bad_last_ms = s.since_active_ms;
     return j.bad_last_ms - j.bad_since_ms >= lim.split_sustain_ms ? split_verdict_e::not_splitting : split_verdict_e::suspect;
+  }
+
+  // ── 雙卡持續幀率與單卡基準比較（dual_slower）─────────────────────────────
+
+  struct dual_speed_input_t {
+    double dual_fps = 0.0;  ///< 分眼確認後持續窗口量到的雙卡平均幀率
+    double single_fps = 0.0;  ///< 同一 build 的單卡基準幀率（<= 0＝沒有基準）
+    double target_fps = 0.0;  ///< 這一場協商的顯示更新率／目標幀率（Hz；0＝未知）
+    double single_target_fps = 0.0;  ///< 單卡基準那一場的目標更新率（Hz；0＝未知）
+  };
+
+  struct dual_speed_verdict_t {
+    bool has_baseline = false;
+    bool slower = false;  ///< true＝雙卡顯著比單卡慢且非同在更新率上限，應退單卡
+    double cap_fps = 0.0;  ///< 供 log 印出的 (cap …)
+    std::string reason;  ///< "dual X fps vs single Y fps"
+  };
+
+  /// §VR-COMPAT（dual_slower）：比對雙卡與單卡基準平均幀率。
+  /// 無單卡基準→保留；若兩者皆達目標更新率 97% 以上（或雙卡已達本場更新率上限），視為同頂更新率上限、不判較慢；
+  /// 否則 dual_fps < single_fps * 0.95 時判 dual_slower。
+  inline dual_speed_verdict_t judge_dual_speed(const dual_speed_input_t &in, const limits_t &lim = {}) {
+    dual_speed_verdict_t v;
+    if (!std::isfinite(in.single_fps) || in.single_fps <= 0.0) {
+      return v;
+    }
+    v.has_baseline = true;
+    const double cur_cap = (std::isfinite(in.target_fps) && in.target_fps > 0.0) ? in.target_fps : 0.0;
+    const double base_cap = (std::isfinite(in.single_target_fps) && in.single_target_fps > 0.0) ? in.single_target_fps : 0.0;
+    v.cap_fps = cur_cap > 0.0 ? cur_cap : base_cap;
+    if (!std::isfinite(in.dual_fps) || in.dual_fps <= 0.0) {
+      return v;
+    }
+    const bool dual_at_cur_cap = cur_cap > 0.0 && in.dual_fps >= cur_cap * lim.dual_slower_cap_ratio;
+    const bool both_at_cap = v.cap_fps > 0.0 && in.dual_fps >= v.cap_fps * lim.dual_slower_cap_ratio &&
+                             in.single_fps >= v.cap_fps * lim.dual_slower_cap_ratio;
+    if (!dual_at_cur_cap && !both_at_cap && in.dual_fps < in.single_fps * lim.dual_slower_min_ratio) {
+      v.slower = true;
+      char buf[128] {};
+      std::snprintf(buf, sizeof(buf), "dual %.1f fps vs single %.1f fps", in.dual_fps, in.single_fps);
+      v.reason = buf;
+    }
+    return v;
+  }
+
+  inline std::string format_dual_vs_single(const dual_speed_input_t &in, const dual_speed_verdict_t &v) {
+    char dbuf[32] {}, sbuf[32] {}, cbuf[32] {};
+    std::snprintf(dbuf, sizeof(dbuf), "%.1f", std::isfinite(in.dual_fps) ? in.dual_fps : 0.0);
+    std::snprintf(sbuf, sizeof(sbuf), "%.1f", std::isfinite(in.single_fps) ? in.single_fps : 0.0);
+    if (v.cap_fps > 0.0) {
+      std::snprintf(cbuf, sizeof(cbuf), "%.0f", v.cap_fps);
+    } else {
+      std::snprintf(cbuf, sizeof(cbuf), "-");
+    }
+    return std::string("[VIPLE-VR-COMPAT] dual vs single: dual=") + dbuf + " single=" + sbuf + " (cap " + cbuf + ") -> " +
+           (v.slower ? "fallback" : "keep");
   }
 
   struct luma_sample_t {

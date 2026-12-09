@@ -972,6 +972,15 @@ namespace vr::orchestrator {
       ::vr::compat::shim_watch_t shim;
       steady::time_point active_t0 {};
       outcome_tracker_t *outcome = nullptr;  ///< §VR-COMPAT-LOGDROP：所屬啟動的結果追蹤
+      double target_fps = 0.0;
+      double baseline_single_fps = 0.0;
+      double baseline_target_fps = 0.0;
+      bool fps_win_started = false;
+      uint64_t fps_win_frames0 = 0;
+      int64_t fps_win_span0_ms = -1;
+      bool dual_speed_checked = false;
+      bool gpu_baseline_ineligible = false;
+      std::string gpu_baseline_ineligible_why;
 
       void begin(const job_t &job, uint32_t id, bool on_linux, bool dual_with_layer, const std::string &build, outcome_tracker_t *out = nullptr) {
         appid = id;
@@ -986,8 +995,27 @@ namespace vr::orchestrator {
         floor_noted = false;
         overheat_judge = {};
         thermal_limits_logged = false;
+        target_fps = job.neg.params.hz > 0 ? static_cast<double>(job.neg.params.hz) : 0.0;
+        baseline_single_fps = 0.0;
+        baseline_target_fps = 0.0;
+        fps_win_started = false;
+        fps_win_frames0 = 0;
+        fps_win_span0_ms = -1;
+        dual_speed_checked = false;
+        gpu_baseline_ineligible = false;
+        gpu_baseline_ineligible_why.clear();
         step = dual_with_layer ? ::vr::compat::step_e::dual : ::vr::compat::step_e::runtime;
         outcome = out;
+        if (appid != 0) {
+          const ::vr::compat::lookup_t l = ::vr::compat::lookup(appid);
+          if (l.has_record && ::vr::compat::has_single_baseline(l.record, buildid)) {
+            baseline_single_fps = l.record.single_fps;
+            baseline_target_fps = l.record.single_target_fps;
+            if (outcome) {
+              outcome->data.single_fps = baseline_single_fps;
+            }
+          }
+        }
         if (outcome) {
           if (!buildid.empty()) {
             outcome->data.build = buildid;
@@ -997,6 +1025,7 @@ namespace vr::orchestrator {
             outcome->data.first = step;
           }
         }
+        platf::linux_vr::reset_capture_frames();
         platf::linux_vr::reset_capture_any();
         ::vr::compat::reset_luma();
         BOOST_LOG(info) << "[VIPLE-VR-COMPAT] attempt appid=" << appid << " step=" << ::vr::compat::step_name(step) << " build=" << (buildid.empty() ? "?" : buildid);
@@ -1078,6 +1107,36 @@ namespace vr::orchestrator {
         active_t0 = steady::now();
       }
 
+      /// 遊戲還在跑時查一次 GPU 是否鎖時脈或限功耗，免得收場後 GPU 閒置清掉節流原因
+      void check_gpu_eligibility_now() {
+        if (step != ::vr::compat::step_e::runtime || gpu_baseline_ineligible || !config::vr.compat_record_baseline) {
+          return;
+        }
+        uint8_t uuid[16] {};
+        const bool have_uuid = platf::linux_vr::capture_first_gpu_uuid(uuid);
+        const auto elig = platf::linux_vr::check_baseline_gpu_eligibility(have_uuid ? uuid : nullptr);
+        if (!elig.eligible) {
+          gpu_baseline_ineligible = true;
+          gpu_baseline_ineligible_why = elig.why;
+        }
+      }
+
+      /// 單卡 runtime 場次記過 works 且有持續平均幀率時寫入基準
+      void maybe_record_baseline(const outcome_tracker_t &out) const {
+        if (appid == 0 || !healthy || step != ::vr::compat::step_e::runtime || !out.data.mean_fps) {
+          return;
+        }
+        if (!config::vr.compat_record_baseline) {
+          BOOST_LOG(info) << "[VIPLE-VR-COMPAT] skipping single-GPU baseline appid=" << appid << ": vr_compat_record_baseline is disabled";
+          return;
+        }
+        if (gpu_baseline_ineligible) {
+          BOOST_LOG(info) << "[VIPLE-VR-COMPAT] skipping single-GPU baseline appid=" << appid << ": " << gpu_baseline_ineligible_why;
+          return;
+        }
+        ::vr::compat::record_baseline(appid, name, buildid, *out.data.mean_fps, target_fps, "runtime");
+      }
+
       /// ACTIVE 期間每秒一次。回 failed＝這一次要收場（已經記進紀錄）
       ::vr::compat::verdict_t tick(bool game_alive, const std::optional<platf::linux_vr::gpu_thermal_reading_t> &eye1_thermal = std::nullopt) {
         using namespace ::vr::compat;
@@ -1146,6 +1205,45 @@ namespace vr::orchestrator {
               return tv;
             }
           }
+          // §VR-COMPAT（dual_slower）：分眼已確認之後，再量一段持續擷取平均幀率並與同 build 單卡基準比對
+          const limits_t lim {};
+          const int64_t since_active_ms = std::chrono::duration_cast<std::chrono::milliseconds>(steady::now() - active_t0).count();
+          const bool split_accepted = split_seen > 0 ? split_judge.good_seen : (since_active_ms >= lim.split_legacy_ms);
+          if (baseline_single_fps > 0.0 && !dual_speed_checked && game_alive) {
+            if (split_seen > 0 && split_judge.bad_since_ms >= 0) {
+              fps_win_started = false;
+            } else {
+              const auto pushed = platf::linux_vr::capture_pushed_stats();
+              if (!fps_win_started) {
+                if (split_accepted && pushed.frames > 0 && pushed.span_ms >= 0) {
+                  fps_win_started = true;
+                  fps_win_frames0 = pushed.frames;
+                  fps_win_span0_ms = pushed.span_ms;
+                }
+              } else if (pushed.frames > fps_win_frames0 && pushed.span_ms > fps_win_span0_ms) {
+                const uint64_t df = pushed.frames - fps_win_frames0;
+                const int64_t dms = pushed.span_ms - fps_win_span0_ms;
+                if (dms >= lim.dual_slower_window_ms && df >= 2) {
+                  dual_speed_checked = true;
+                  const double dual_fps = static_cast<double>(df) / (static_cast<double>(dms) / 1000.0);
+                  const dual_speed_input_t si {dual_fps, baseline_single_fps, target_fps, baseline_target_fps};
+                  const dual_speed_verdict_t sv = judge_dual_speed(si, lim);
+                  BOOST_LOG(info) << format_dual_vs_single(si, sv);
+                  if (sv.slower) {
+                    BOOST_LOG(error) << "[VIPLE-VR-COMPAT] dual_slower appid=" << appid << ": " << sv.reason << " - falling back to one GPU";
+                    record("dual_slower", sv.reason, step_e::dual);
+                    active_failed = true;
+                    out.kind = verdict_e::failed;
+                    out.check = "dual_slower";
+                    out.reason = sv.reason;
+                    out.end_session = true;
+                    out.dual_only = true;
+                    return out;
+                  }
+                }
+              }
+            }
+          }
         }
         if (healthy) {
           return out;
@@ -1168,6 +1266,7 @@ namespace vr::orchestrator {
         switch (v.kind) {
           case verdict_e::healthy:
             healthy = true;
+            check_gpu_eligibility_now();
             if (outcome) {
               outcome->healthy = true;
               outcome->data.final = effective();
@@ -1688,6 +1787,7 @@ namespace vr::orchestrator {
 
       // 收場：先結束遊戲（還載著我們的 runtime／OpenComposite／DXVK），再 disarm，遊戲都走了才還原守護
       auto finish = [&](const char *why) {
+        compat.check_gpu_eligibility_now();
         const int64_t streamed_ms = lvr::capture_any_streamed_ms();
         outcome.data.streamed_sec = streamed_ms > 0 ? streamed_ms / 1000 : 0;
         const auto pushed = lvr::capture_pushed_stats();
@@ -1919,6 +2019,7 @@ namespace vr::orchestrator {
         BOOST_LOG(info) << "[VIPLE-VR-ORCH] step=game-exited result=ok reason=no runtime connection or process of appid=" << appid << " left - ending the session";
       }
       finish(game_gone ? "game exited" : "session stopped");
+      compat.maybe_record_baseline(outcome);
       return {};
     }
 
@@ -2119,6 +2220,7 @@ namespace vr::orchestrator {
       // 收場：先結束遊戲行程（Proton 只在啟動時讀設定檔，但下一個從 Steam 開的遊戲會讀；遊戲都走了才還原），再 disarm、還原
       auto finish = [&](const char *why) {
         if (launch) {
+          compat.check_gpu_eligibility_now();
           const int64_t streamed_ms = lvr::capture_any_streamed_ms();
           outcome.data.streamed_sec = streamed_ms > 0 ? streamed_ms / 1000 : 0;
           const auto pushed = lvr::capture_pushed_stats();
@@ -2474,6 +2576,7 @@ namespace vr::orchestrator {
         BOOST_LOG(info) << "[VIPLE-VR-ORCH] step=game-exited result=ok reason=no processes of appid=" << appid << " left - ending the session";
       }
       finish(game_gone ? "game exited" : "session stopped");
+      compat.maybe_record_baseline(outcome);
       return {};
     }
 
@@ -3106,15 +3209,56 @@ namespace vr::orchestrator {
       if (!compat_buildid.empty()) {
         outcome.data.build = compat_buildid;
       }
+      if (compat_appid != 0) {
+        const ::vr::compat::lookup_t compat_l = ::vr::compat::lookup(compat_appid);
+        if (compat_l.has_record && ::vr::compat::has_single_baseline(compat_l.record, compat_buildid)) {
+          outcome.data.single_fps = compat_l.record.single_fps;
+        }
+      }
       ::vr::compat::reset_luma();
       bool compat_ok = false;
       bool steamvr_black_noted = false;
+      bool steamvr_gpu_ineligible = false;
+      std::string steamvr_gpu_ineligible_why;
+      auto check_steamvr_gpu_elig = [&]() {
+        if (steamvr_gpu_ineligible || !config::vr.compat_record_baseline) {
+          return;
+        }
+        const auto elig = platf::linux_vr::check_baseline_gpu_eligibility(nullptr);
+        if (!elig.eligible) {
+          steamvr_gpu_ineligible = true;
+          steamvr_gpu_ineligible_why = elig.why;
+        }
+      };
       std::optional<steady::time_point> steamvr_ok_since;
       std::optional<steady::time_point> steamvr_stream_t0;
       int64_t steamvr_streamed_ms = 0;
       double steamvr_fps_sum = 0.0;
       uint64_t steamvr_fps_n = 0;
       steady::time_point steamvr_fps_last {};
+      struct steamvr_baseline_guard_t {
+        std::function<void()> fn;
+        ~steamvr_baseline_guard_t() {
+          if (fn) {
+            fn();
+          }
+        }
+      } steamvr_baseline_guard {[&]() {
+        if (compat_appid == 0 || !compat_ok || !outcome.data.mean_fps) {
+          return;
+        }
+        if (!config::vr.compat_record_baseline) {
+          BOOST_LOG(info) << "[VIPLE-VR-COMPAT] skipping single-GPU baseline appid=" << compat_appid << ": vr_compat_record_baseline is disabled";
+          return;
+        }
+        check_steamvr_gpu_elig();
+        if (steamvr_gpu_ineligible) {
+          BOOST_LOG(info) << "[VIPLE-VR-COMPAT] skipping single-GPU baseline appid=" << compat_appid << ": " << steamvr_gpu_ineligible_why;
+          return;
+        }
+        const double target_hz = job.neg.params.hz > 0 ? static_cast<double>(job.neg.params.hz) : 0.0;
+        ::vr::compat::record_baseline(compat_appid, job.app.name, compat_buildid, *outcome.data.mean_fps, target_hz, "steamvr");
+      }};
       // §VR-HOST-ACTION：HOLD 期間 stop() 不設停止要求（頭盔離開去開桌面串流），這個迴圈照跑、等遊戲接上 SteamVR
       bool holding = false;
       bool hold_ready_exit = false;  // 遊戲接上了：結束這一場（disarm），HOLD 留給頭盔回來接
@@ -3175,6 +3319,7 @@ namespace vr::orchestrator {
                 const ::vr::compat::verdict_t v = ::vr::compat::evaluate_active(obs);
                 if (v.kind == ::vr::compat::verdict_e::healthy) {
                   compat_ok = true;
+                  check_steamvr_gpu_elig();
                   outcome.healthy = true;
                   ::vr::compat::record_ok(compat_appid, job.app.name, ::vr::compat::step_e::steamvr, compat_buildid);
                 } else if (v.kind == ::vr::compat::verdict_e::note && !steamvr_black_noted) {

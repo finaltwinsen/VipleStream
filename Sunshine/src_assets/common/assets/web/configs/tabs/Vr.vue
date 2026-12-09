@@ -109,6 +109,15 @@ function failureTime(t) {
       </select>
       <div class="form-text">{{ $t('config.vr_dual_gpu_try_unlisted_desc') }}</div>
     </div>
+    <!-- §VR-COMPAT：是否從單卡場次紀錄基準幀率供雙卡比較 -->
+    <div class="mb-3">
+      <label for="vr_compat_record_baseline" class="form-label">{{ $t('config.vr_compat_record_baseline') }}</label>
+      <select id="vr_compat_record_baseline" class="form-select" v-model="config.vr_compat_record_baseline">
+        <option value="enabled">{{ $t('config.vr_compat_record_baseline_enabled') }}</option>
+        <option value="disabled">{{ $t('config.vr_compat_record_baseline_disabled') }}</option>
+      </select>
+      <div class="form-text">{{ $t('config.vr_compat_record_baseline_desc') }}</div>
+    </div>
     <!-- §VR-COMPAT：相容性紀錄（每款遊戲、每個 build：哪一種方式失敗過、哪一種可用），單筆或全部清除。單卡主機也顯示 -->
     <div class="mb-3" v-if="dualGpu && dualGpu.compat && dualGpu.compat.length">
       <label class="form-label">{{ $t('config.vr_compat_records') }}</label>

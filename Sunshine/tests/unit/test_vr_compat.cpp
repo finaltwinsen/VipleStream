@@ -883,3 +883,86 @@ TEST(VrCompatNvmlUuid, ParseNvmlUuidString) {
   EXPECT_FALSE(platf::linux_vr::parse_nvml_uuid("GPU-1234", u));
   EXPECT_FALSE(platf::linux_vr::parse_nvml_uuid("GPU-zzzzzzzz-89ab-cdef-0123-456789abcdef", u));
 }
+
+// ── 單卡基準與 dual_slower ─────────────────────────────────────────────────
+
+TEST(VrCompatBaseline, KeepsMaxOfLastThreePrefersRuntimeAndResetsOnNewBuild) {
+  vc::game_record_t r;
+  // 先有 steamvr 基準
+  vc::note_single_baseline(r, "100", 62.0, 90.0, "steamvr", 10);
+  EXPECT_TRUE(vc::has_single_baseline(r, "100"));
+  EXPECT_DOUBLE_EQ(r.single_fps, 62.0);
+  EXPECT_EQ(r.single_source, "steamvr");
+
+  // runtime 基準會取代不同路徑的 steamvr 基準
+  vc::note_single_baseline(r, "100", 70.0, 144.0, "runtime", 20);
+  EXPECT_DOUBLE_EQ(r.single_fps, 70.0);
+  EXPECT_DOUBLE_EQ(r.single_target_fps, 144.0);
+  EXPECT_EQ(r.single_fps_time, 20);
+  EXPECT_EQ(r.single_source, "runtime");
+
+  // 已有 runtime 基準時忽略 steamvr
+  vc::note_single_baseline(r, "100", 95.0, 144.0, "steamvr", 25);
+  EXPECT_DOUBLE_EQ(r.single_fps, 70.0);
+  EXPECT_EQ(r.single_source, "runtime");
+
+  // 保留最近 3 筆的最大值：70 -> 65 -> 68 => 70；再加 66 => 最近 3 筆 [65, 68, 66] => 68
+  vc::note_single_baseline(r, "100", 65.0, 144.0, "runtime", 30);
+  vc::note_single_baseline(r, "100", 68.0, 144.0, "runtime", 40);
+  EXPECT_DOUBLE_EQ(r.single_fps, 70.0);
+  vc::note_single_baseline(r, "100", 66.0, 144.0, "runtime", 50);
+  EXPECT_EQ(r.single_samples.size(), 3u);
+  EXPECT_DOUBLE_EQ(r.single_fps, 68.0);
+  EXPECT_EQ(r.single_fps_time, 40);
+
+  // 換了 build 後舊基準不算有效，寫新結果時清除
+  EXPECT_FALSE(vc::has_single_baseline(r, "101"));
+  vc::note_ok(r, vc::step_e::runtime, "101", "2.0.600", 60);
+  EXPECT_DOUBLE_EQ(r.single_fps, 0.0);
+  EXPECT_EQ(r.single_fps_time, 0);
+  EXPECT_TRUE(r.single_source.empty());
+  EXPECT_TRUE(r.single_samples.empty());
+}
+
+TEST(VrCompatDualSpeed, EvaluatesArizonaEttNoBaselineAndCapMismatch) {
+  // Arizona-like：雙卡 42 fps vs 單卡 70 fps（即使分眼 74%，雙卡明顯更慢 → fallback）
+  {
+    const vc::dual_speed_input_t in {42.0, 70.0, 144.0, 144.0};
+    const auto v = vc::judge_dual_speed(in);
+    EXPECT_TRUE(v.has_baseline);
+    EXPECT_TRUE(v.slower);
+    EXPECT_EQ(v.reason, "dual 42.0 fps vs single 70.0 fps");
+    EXPECT_EQ(vc::format_dual_vs_single(in, v), "[VIPLE-VR-COMPAT] dual vs single: dual=42.0 single=70.0 (cap 144) -> fallback");
+  }
+  // ETT-like：雙卡 144 fps vs 單卡 144 fps、更新率 144 Hz（同頂更新率上限 → keep）
+  {
+    const vc::dual_speed_input_t in {144.0, 144.0, 144.0, 144.0};
+    const auto v = vc::judge_dual_speed(in);
+    EXPECT_TRUE(v.has_baseline);
+    EXPECT_FALSE(v.slower);
+    EXPECT_EQ(vc::format_dual_vs_single(in, v), "[VIPLE-VR-COMPAT] dual vs single: dual=144.0 single=144.0 (cap 144) -> keep");
+  }
+  // 兩者皆在目標更新率 3% 內（即使單卡略高於 144，雙卡 140 亦在 144*0.97=139.68 以上 → keep）
+  {
+    const vc::dual_speed_input_t in {140.0, 148.0, 144.0, 144.0};
+    const auto v = vc::judge_dual_speed(in);
+    EXPECT_TRUE(v.has_baseline);
+    EXPECT_FALSE(v.slower);
+  }
+  // 沒有單卡基準 → keep
+  {
+    const vc::dual_speed_input_t in {42.0, 0.0, 144.0, 0.0};
+    const auto v = vc::judge_dual_speed(in);
+    EXPECT_FALSE(v.has_baseline);
+    EXPECT_FALSE(v.slower);
+  }
+  // 單卡在更新率上限（144）但雙卡低於它（120 < 144*0.95 且不在 144*0.97 內 → fallback）
+  {
+    const vc::dual_speed_input_t in {120.0, 144.0, 144.0, 144.0};
+    const auto v = vc::judge_dual_speed(in);
+    EXPECT_TRUE(v.has_baseline);
+    EXPECT_TRUE(v.slower);
+    EXPECT_EQ(v.reason, "dual 120.0 fps vs single 144.0 fps");
+    EXPECT_EQ(vc::format_dual_vs_single(in, v), "[VIPLE-VR-COMPAT] dual vs single: dual=120.0 single=144.0 (cap 144) -> fallback");
+  }
+}

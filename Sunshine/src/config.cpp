@@ -1829,6 +1829,7 @@ namespace config {
     generic_f(vars, "vr_dual_gpu", vr.dual_gpu_auto, vr_opt::dual_gpu_from_view);  // §VR-DUALGPU：預設 auto
     vr_opt::bool_strict_f(vars, "vr_dual_gpu_try_unlisted", vr.dual_gpu_try_unlisted);  // §VR-DUALGPU：預設關
     string_f(vars, "vr_dual_gpu_dev_fault", vr.dual_gpu_dev_fault);  // §VR-DUALGPU B5：開發用，預設空
+    vr_opt::bool_strict_f(vars, "vr_compat_record_baseline", vr.compat_record_baseline);  // §VR-COMPAT：預設開
     vr_opt::bool_strict_f(vars, "vr_multilink_ctrl", vr.multilink_ctrl);
     vr_opt::bool_strict_f(vars, "vr_multilink_repair", vr.multilink_repair);
     // §VR-REPAIR-RTT：要 vr_multilink_repair（與 vr_multilink_ctrl）也開；只設這一個時在多連線的 VR session 建立時警告、
