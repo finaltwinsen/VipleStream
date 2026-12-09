@@ -3,18 +3,26 @@
  * @brief §VR-GUARD（Linux）：VR 場次期間讓 Steam 開的遊戲改用我們的 OpenXR runtime、xrizer 與雙卡 layer，結束時還原。
  *
  * Steam 開的 Proton 遊戲跑在 pressure-vessel 容器裡，環境變數傳不進去、/usr 是容器自己的，但家目錄是共用的。
- * 所以場次期間改使用者家目錄裡三個標準設定檔（和 WiVRn、Monado 的做法相同），檔案本身也部署在家目錄：
+ * 所以場次期間改使用者家目錄裡四個標準設定檔（和 WiVRn、Monado 的做法相同），檔案本身也部署在家目錄：
  *   - $XDG_CONFIG_HOME/openxr/1/active_runtime.json → 我們的 libviple_openxr.so（OpenXR 遊戲、xrizer 都經它）
  *   - $XDG_CONFIG_HOME/openvr/openvrpaths.vrpath 的 runtime → xrizer（OpenVR 遊戲）；其他欄位保留；檔案不存在就建立
  *     （Proton 看不到這個檔會整段跳過 OpenVR 設定）
  *   - $XDG_DATA_HOME/vulkan/implicit_layer.d/VkLayer_viple_dualgpu.json（只在一卡一眼場次；enable_environment
  *     SteamAppId＝這一場的遊戲，只有那款遊戲的行程會載入）
+ *   - $XDG_CONFIG_HOME/vulkan/loader_settings.d/vk_loader_settings.json（§VR-OVERLAY-OFF，單卡與一卡一眼都放）：
+ *     Vulkan loader 設定檔，把 Steam overlay 的 Vulkan layer 設成 off。overlay 的 vkQueuePresentKHR 在遊戲開場
+ *     （UE4 第一次 present、重建 swapchain 時）會阻塞在 recvmsg 等 gameoverlayui 送來 CEF 貼圖的 fd，gameoverlayui
+ *     卻停在 futex 不送 → dxvk-submit 永遠卡住、120 秒後 UE 報 RenderThread 逾時（12-09 Moss II 模擬頭盔：載入 overlay 時 dual 17/20、單卡 6/6；放這個檔 0/8）。
+ *     頭盔場次用不到桌面 overlay。implicit layer 的 override meta-layer 實測沒有進 pressure-vessel 容器
+ *     （容器的 implicit_layer.d 只看到有 library_path 的 manifest），loader 設定檔則是容器裡的 loader 直接從共用的家目錄讀。
+ *     使用者自己已經有這個檔（vkconfig）就不動、overlay 照舊。
  *
  * 守護規則（同 Windows 的 D8b）：
  *   - 改之前先寫標記檔（每個檔的原狀：不存在／一般檔＋內容／符號連結＋目標，以及我們寫入的內容），之後才改檔。
  *   - 還原時，檔案內容仍等於我們寫的才還原；使用者或 SteamVR 中途改過就不動（記一行）。處理完刪標記檔。
  *   - server 啟動時看到標記檔＝上次沒還原（被 kill、當機）：照同樣規則補還原。
- *   - 寫檔一律暫存檔＋rename（不會留下寫一半的設定檔）。
+ *   - 寫檔一律暫存檔＋fsync＋rename＋目錄 fsync（斷電不留 0 位元組殘檔）；記錄原狀時若看到上次殘留（0 位元組／壞掉的 manifest、
+ *     指到我們自己的 runtime／layer、或與我們完全相同的 loader 設定檔），視為非原狀（absent 或重設為 SteamVR／移除我們的項目）。
  *
  * 不依賴 Boost 與 server 的全域狀態，單元測試直接以暫存目錄當家目錄來打。
  */
@@ -24,6 +32,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace platf::linux_vr {
@@ -32,6 +41,7 @@ namespace platf::linux_vr {
     std::filesystem::path config_home;  ///< $XDG_CONFIG_HOME（預設 ~/.config）
     std::filesystem::path data_home;  ///< $XDG_DATA_HOME（預設 ~/.local/share）
     std::filesystem::path marker;  ///< 標記檔（server 的設定目錄裡的 vr_guard.json）
+    std::filesystem::path home;  ///< 選填：$HOME（由 from_env 填入，用來找 SteamVR；測試未填時只看 data_home/Steam）
 
     /// 依目前行程的環境變數（XDG_CONFIG_HOME、XDG_DATA_HOME、HOME）；marker 放在 state_dir
     static guard_paths_t from_env(const std::filesystem::path &state_dir);
@@ -42,6 +52,7 @@ namespace platf::linux_vr {
     std::filesystem::path xrizer_dir;  ///< 部署後的 xrizer 根目錄（底下有 bin/linux64/vrclient.so）
     std::filesystem::path layer_so;  ///< 部署後的 libVkLayer_viple_dualgpu.so；空＝這一場不放 layer
     uint32_t steam_appid = 0;  ///< layer manifest 的 enable_environment；0＝不限定（不建議）
+    bool steam_overlay_off = false;  ///< §VR-OVERLAY-OFF：場次期間放 loader 設定檔關掉 Steam overlay 的 Vulkan layer（steam_appid≠0 才放）
   };
 
   struct guard_file_result_t {
@@ -56,14 +67,17 @@ namespace platf::linux_vr {
     std::vector<guard_file_result_t> files;
   };
 
-  /// 三個設定檔的路徑（給 log 與測試）
+  /// 四個設定檔的路徑（給 log 與測試）
   std::filesystem::path guard_openxr_path(const guard_paths_t &p);
   std::filesystem::path guard_openvr_path(const guard_paths_t &p);
   std::filesystem::path guard_layer_manifest_path(const guard_paths_t &p);
+  std::filesystem::path guard_loader_settings_path(const guard_paths_t &p);
 
   /// 產生要寫入的內容（純函式，測試用）
   std::string guard_openxr_json(const std::filesystem::path &runtime_so);
   std::string guard_layer_manifest_json(const std::filesystem::path &layer_so, uint32_t steam_appid);
+  /// §VR-OVERLAY-OFF：overlay＝要關掉的 layer（名稱, 它的 manifest 路徑）；其餘 layer 照 loader 原本的找法（unordered_layer_location）
+  std::string guard_loader_settings_json(const std::vector<std::pair<std::string, std::filesystem::path>> &overlay);
   /// 以原本的 openvrpaths 內容（空字串＝不存在）改出新內容：runtime 換成 [xrizer_dir]，其他欄位保留。原本的內容不是合法 JSON 物件時回 false。
   bool guard_openvr_json(const std::string &original, const std::filesystem::path &xrizer_dir, std::string *out, std::string *err);
 

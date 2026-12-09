@@ -229,6 +229,202 @@ TEST(VrGuard, OtherRuntimeNames) {
   (void) other_vr_runtime_running(&who);
 }
 
+namespace {
+  void put_steam_overlay_manifests(const TempHome &h) {
+    put(h.paths.data_home / "vulkan" / "implicit_layer.d" / "steamoverlay_x86_64.json", "{\"layer\":{\"name\":\"VK_LAYER_VALVE_steam_overlay_64\"}}");
+    put(h.paths.data_home / "vulkan" / "implicit_layer.d" / "steamoverlay_i386.json", "{\"layer\":{\"name\":\"VK_LAYER_VALVE_steam_overlay_32\"}}");
+  }
+
+  fs::path put_fake_steamvr(const fs::path &lib_root, const fs::path &steam_root = {}) {
+    if (!steam_root.empty() && steam_root != lib_root) {
+      put(steam_root / "steamapps" / "libraryfolders.vdf",
+          "\"libraryfolders\"\n{\n\t\"0\"\n\t{\n\t\t\"path\"\t\t\"" + steam_root.string() + "\"\n\t}\n\t\"1\"\n\t{\n\t\t\"path\"\t\t\"" + lib_root.string() + "\"\n\t}\n}\n");
+    } else {
+      fs::create_directories(lib_root / "steamapps");
+    }
+    put(lib_root / "steamapps" / "appmanifest_250820.acf",
+        "\"AppState\"\n{\n\t\"appid\"\t\t\"250820\"\n\t\"name\"\t\t\"SteamVR\"\n\t\"StateFlags\"\t\t\"4\"\n\t\"installdir\"\t\t\"SteamVR\"\n}\n");
+    const fs::path svr = lib_root / "steamapps" / "common" / "SteamVR";
+    fs::create_directories(svr / "bin" / "linux64");
+    return svr;
+  }
+}  // namespace
+
+TEST(VrGuard, SteamOverlayOffWritesLoaderSettingsAndRestores) {
+  TempHome h;
+  put_steam_overlay_manifests(h);
+  guard_targets_t t = targets(2059670, false);  // 單卡也要放
+  t.steam_overlay_off = true;
+  const guard_result_t s = guard_switch(h.paths, t);
+  ASSERT_TRUE(s.ok) << s.error;
+  EXPECT_EQ(s.files.size(), 3u);  // openxr、openvr、loader 設定檔（單卡沒有 layer manifest）
+  const json ls = json::parse(slurp(guard_loader_settings_path(h.paths)));
+  const json &layers = ls["settings"]["layers"];
+  ASSERT_EQ(layers.size(), 3u);
+  EXPECT_EQ(layers[0]["name"], "VK_LAYER_VALVE_steam_overlay_64");
+  EXPECT_EQ(layers[0]["control"], "off");
+  EXPECT_EQ(layers[0]["path"], (h.paths.data_home / "vulkan" / "implicit_layer.d" / "steamoverlay_x86_64.json").string());
+  EXPECT_EQ(layers[0]["treat_as_implicit_manifest"], true);
+  EXPECT_EQ(layers[1]["name"], "VK_LAYER_VALVE_steam_overlay_32");
+  EXPECT_EQ(layers[2]["control"], "unordered_layer_location");  // 其他 layer 照常
+
+  ASSERT_TRUE(guard_restore(h.paths).ok);
+  EXPECT_FALSE(fs::exists(guard_loader_settings_path(h.paths)));
+  EXPECT_FALSE(fs::exists(h.paths.config_home / "vulkan"));  // 切換時建的空目錄收掉
+  EXPECT_TRUE(fs::exists(h.paths.data_home / "vulkan" / "implicit_layer.d" / "steamoverlay_x86_64.json"));  // Steam 的不動
+}
+
+TEST(VrGuard, SteamOverlayOffLeavesUserLoaderSettings) {
+  TempHome h;
+  put_steam_overlay_manifests(h);
+  put(guard_loader_settings_path(h.paths), "{\"user\":1}");
+  guard_targets_t t = targets();
+  t.steam_overlay_off = true;
+  const guard_result_t s = guard_switch(h.paths, t);
+  ASSERT_TRUE(s.ok) << s.error;
+  EXPECT_EQ(s.files.size(), 3u);  // openxr、openvr、layer manifest；不碰使用者的設定檔
+  EXPECT_EQ(slurp(guard_loader_settings_path(h.paths)), "{\"user\":1}");
+  ASSERT_TRUE(guard_restore(h.paths).ok);
+  EXPECT_EQ(slurp(guard_loader_settings_path(h.paths)), "{\"user\":1}");
+}
+
+TEST(VrGuard, SteamOverlayOffNeedsAppidAndManifest) {
+  TempHome h;
+  guard_targets_t t = targets(0, false);
+  t.steam_overlay_off = true;
+  put_steam_overlay_manifests(h);
+  ASSERT_TRUE(guard_switch(h.paths, t).ok);
+  EXPECT_FALSE(fs::exists(guard_loader_settings_path(h.paths)));  // 不是 Steam 開的（appid 0）
+  ASSERT_TRUE(guard_restore(h.paths).ok);
+
+  TempHome h2;  // 沒有 Steam overlay 的 manifest：沒東西可關
+  guard_targets_t t2 = targets(2059670, false);
+  t2.steam_overlay_off = true;
+  ASSERT_TRUE(guard_switch(h2.paths, t2).ok);
+  EXPECT_FALSE(fs::exists(guard_loader_settings_path(h2.paths)));
+  ASSERT_TRUE(guard_restore(h2.paths).ok);
+}
+
+TEST(VrGuard, LeftoverZeroAndBrokenManifestsTreatedAsAbsent) {
+  TempHome h;
+  put(guard_layer_manifest_path(h.paths), "");
+  put(guard_openxr_path(h.paths), "{truncated");
+  ASSERT_TRUE(guard_switch(h.paths, targets()).ok);
+  ASSERT_TRUE(guard_restore(h.paths).ok);
+  EXPECT_FALSE(fs::exists(guard_layer_manifest_path(h.paths)));
+  EXPECT_FALSE(fs::exists(guard_openxr_path(h.paths)));
+
+  // 單卡場次也會清掉 0 位元組的 layer manifest 殘留
+  TempHome h2;
+  put(guard_layer_manifest_path(h2.paths), "");
+  ASSERT_TRUE(guard_switch(h2.paths, targets(2059670, false)).ok);
+  EXPECT_FALSE(fs::exists(guard_layer_manifest_path(h2.paths)));
+  ASSERT_TRUE(guard_restore(h2.paths).ok);
+  EXPECT_FALSE(fs::exists(guard_layer_manifest_path(h2.paths)));
+}
+
+TEST(VrGuard, LeftoverOurManifestsTreatedAsAbsentWhileUserManifestKept) {
+  TempHome h;
+  const fs::path old_vr = h.paths.data_home / "viplestream" / "vr" / "2.0.507";
+  put(guard_openxr_path(h.paths), guard_openxr_json(old_vr / kVrRuntimeFile));
+  put(guard_layer_manifest_path(h.paths), guard_layer_manifest_json(old_vr / kVrLayerFile, 488310));
+  ASSERT_TRUE(guard_switch(h.paths, targets()).ok);
+  ASSERT_TRUE(guard_restore(h.paths).ok);
+  EXPECT_FALSE(fs::exists(guard_openxr_path(h.paths)));
+  EXPECT_FALSE(fs::exists(guard_layer_manifest_path(h.paths)));
+
+  // 使用者自己的 OpenXR runtime 不可被誤當成殘留
+  TempHome h2;
+  const std::string monado = "{\"file_format_version\":\"1.0.0\",\"runtime\":{\"library_path\":\"/usr/lib/libopenxr_monado.so\"}}\n";
+  put(guard_openxr_path(h2.paths), monado);
+  ASSERT_TRUE(guard_switch(h2.paths, targets()).ok);
+  ASSERT_TRUE(guard_restore(h2.paths).ok);
+  EXPECT_EQ(slurp(guard_openxr_path(h2.paths)), monado);
+}
+
+TEST(VrGuard, LeftoverVrpathResetsToSteamVrFromLibraryFolder) {
+  TempHome h;
+  const fs::path steam_root = h.paths.data_home / "Steam";
+  const fs::path extra_lib = h.root / "mnt" / "SteamLib";
+  const fs::path steamvr = put_fake_steamvr(extra_lib, steam_root);
+  const fs::path old_xrizer = h.paths.data_home / "viplestream" / "vr" / "2.0.507" / "xrizer";
+  const json stale = {
+    {"config", {"/home/u/.local/share/Steam/config"}},
+    {"external_drivers", nullptr},
+    {"jsonid", "vrpathreg"},
+    {"log", {"/home/u/.local/share/Steam/logs"}},
+    {"runtime", {old_xrizer.string()}},
+    {"version", 1},
+  };
+  put(guard_openvr_path(h.paths), stale.dump(1, '\t') + "\n");
+
+  ASSERT_TRUE(guard_switch(h.paths, targets()).ok);
+  const json switched = json::parse(slurp(guard_openvr_path(h.paths)));
+  EXPECT_EQ(switched["runtime"], json::array({targets().xrizer_dir.string()}));
+
+  ASSERT_TRUE(guard_restore(h.paths).ok);
+  const json restored = json::parse(slurp(guard_openvr_path(h.paths)));
+  EXPECT_EQ(restored["runtime"], json::array({fs::weakly_canonical(steamvr).string()}));
+  EXPECT_EQ(restored["config"], json::array({"/home/u/.local/share/Steam/config"}));
+}
+
+TEST(VrGuard, LeftoverVrpathRemovesOurRuntimeWhenNoSteamVr) {
+  TempHome h;
+  const fs::path old_xrizer = h.paths.data_home / "viplestream" / "vr" / "2.0.507" / "xrizer";
+  put(guard_openvr_path(h.paths), json({{"jsonid", "vrpathreg"}, {"runtime", {old_xrizer.string()}}, {"version", 1}}).dump(1, '\t') + "\n");
+
+  ASSERT_TRUE(guard_switch(h.paths, targets()).ok);
+  ASSERT_TRUE(guard_restore(h.paths).ok);
+  const json restored = json::parse(slurp(guard_openvr_path(h.paths)));
+  ASSERT_TRUE(restored["runtime"].is_array());
+  EXPECT_TRUE(restored["runtime"].empty());
+
+  // 原本除了我們的以外還有別的 runtime 時，只移除我們那一筆
+  TempHome h2;
+  const fs::path old_xrizer2 = h2.paths.data_home / "viplestream" / "vr" / "2.0.507" / "xrizer";
+  put(guard_openvr_path(h2.paths),
+      json({{"jsonid", "vrpathreg"}, {"runtime", {"/opt/other-vr", old_xrizer2.string()}}, {"version", 1}}).dump(1, '\t') + "\n");
+  ASSERT_TRUE(guard_switch(h2.paths, targets()).ok);
+  ASSERT_TRUE(guard_restore(h2.paths).ok);
+  const json restored2 = json::parse(slurp(guard_openvr_path(h2.paths)));
+  EXPECT_EQ(restored2["runtime"], json::array({"/opt/other-vr"}));
+}
+
+TEST(VrGuard, LeftoverLoaderSettingsAndDamagedMarkerRecovery) {
+  TempHome h;
+  const fs::path steamvr = put_fake_steamvr(h.paths.data_home / "Steam");
+  put_steam_overlay_manifests(h);
+  put(guard_openvr_path(h.paths), json({{"jsonid", "vrpathreg"}, {"runtime", {steamvr.string()}}, {"version", 1}}).dump(1, '\t') + "\n");
+
+  guard_targets_t t = targets(2059670, true);
+  t.xrizer_dir = h.paths.data_home / "viplestream" / "vr" / "2.0.507" / "xrizer";
+  t.runtime_so = h.paths.data_home / "viplestream" / "vr" / "2.0.507" / kVrRuntimeFile;
+  t.layer_so = h.paths.data_home / "viplestream" / "vr" / "2.0.507" / kVrLayerFile;
+  t.steam_overlay_off = true;
+  ASSERT_TRUE(guard_switch(h.paths, t).ok);
+
+  // 模擬斷電：marker 與 layer manifest 變成 0 位元組，四個切換過的檔都留在磁碟上
+  put(h.paths.marker, "");
+  put(guard_layer_manifest_path(h.paths), "");
+  const guard_result_t crashed = guard_restore(h.paths);
+  EXPECT_FALSE(crashed.ok);
+  EXPECT_TRUE(fs::exists(h.paths.marker.string() + ".damaged"));
+
+  // 下一次啟動：辨識全部四個檔的殘留（含與我們內容相同的 loader settings）並正確還原
+  guard_targets_t t2 = targets(2059670, true);
+  t2.steam_overlay_off = true;
+  const guard_result_t s2 = guard_switch(h.paths, t2);
+  ASSERT_TRUE(s2.ok) << s2.error;
+  EXPECT_EQ(s2.files.size(), 4u);
+
+  ASSERT_TRUE(guard_restore(h.paths).ok);
+  EXPECT_FALSE(fs::exists(guard_openxr_path(h.paths)));
+  EXPECT_FALSE(fs::exists(guard_layer_manifest_path(h.paths)));
+  EXPECT_FALSE(fs::exists(guard_loader_settings_path(h.paths)));
+  const json vr = json::parse(slurp(guard_openvr_path(h.paths)));
+  EXPECT_EQ(vr["runtime"], json::array({fs::weakly_canonical(steamvr).string()}));
+}
+
 TEST(VrGuard, ManifestWithoutAppid) {
   const json lm = json::parse(guard_layer_manifest_json("/x/libVkLayer_viple_dualgpu.so", 0));
   EXPECT_FALSE(lm["layer"].contains("enable_environment"));

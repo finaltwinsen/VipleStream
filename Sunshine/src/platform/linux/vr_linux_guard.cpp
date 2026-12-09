@@ -6,7 +6,9 @@
 #include "src/platform/linux/vr_linux_guard.h"
 
 #include "src/platform/linux/vr_linux_log.h"
+#include "src/platform/linux/vr_linux_steam.h"
 
+#include <cerrno>
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
@@ -17,6 +19,7 @@
 #include <nlohmann/json.hpp>
 
 // platform includes
+#include <fcntl.h>
 #include <unistd.h>
 
 namespace fs = std::filesystem;
@@ -66,7 +69,36 @@ namespace platf::linux_vr {
       return true;
     }
 
-    /// 暫存檔＋rename。路徑本身是符號連結時，換掉的是連結（不寫到它指的檔）
+    bool fsync_fd(int fd, const fs::path &p, std::string *err) {
+      while (::fsync(fd) < 0) {
+        if (errno == EINTR) {
+          continue;
+        }
+        if (err) {
+          *err = "fsync " + p.string() + ": " + std::strerror(errno);
+        }
+        return false;
+      }
+      return true;
+    }
+
+    bool fsync_dir(const fs::path &dir, std::string *err) {
+      if (dir.empty()) {
+        return true;
+      }
+      const int dfd = ::open(dir.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+      if (dfd < 0) {
+        if (err) {
+          *err = "open dir " + dir.string() + ": " + std::strerror(errno);
+        }
+        return false;
+      }
+      const bool ok = fsync_fd(dfd, dir, err);
+      ::close(dfd);
+      return ok;
+    }
+
+    /// 寫暫存檔 → fsync(檔) → rename → fsync(目錄)。路徑本身是符號連結時，換掉的是連結（不寫到它指的檔）
     bool write_atomic(const fs::path &p, const std::string &data, std::string *err) {
       std::error_code ec;
       fs::create_directories(p.parent_path(), ec);
@@ -75,20 +107,35 @@ namespace platf::linux_vr {
         return false;
       }
       const fs::path tmp = p.string() + ".viple-tmp." + std::to_string(::getpid());
-      {
-        std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
-        if (!out) {
-          *err = "open " + tmp.string();
-          return false;
-        }
-        out << data;
-        out.flush();
-        if (!out) {
-          *err = "write " + tmp.string();
-          out.close();
+      fs::remove(tmp, ec);
+      const int fd = ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC | O_NOFOLLOW, 0644);
+      if (fd < 0) {
+        *err = "open " + tmp.string() + ": " + std::strerror(errno);
+        return false;
+      }
+      size_t off = 0;
+      while (off < data.size()) {
+        const ssize_t n = ::write(fd, data.data() + off, data.size() - off);
+        if (n < 0) {
+          if (errno == EINTR) {
+            continue;
+          }
+          *err = "write " + tmp.string() + ": " + std::strerror(errno);
+          ::close(fd);
           fs::remove(tmp, ec);
           return false;
         }
+        off += (size_t) n;
+      }
+      if (!fsync_fd(fd, tmp, err)) {
+        ::close(fd);
+        fs::remove(tmp, ec);
+        return false;
+      }
+      if (::close(fd) < 0) {
+        *err = "close " + tmp.string() + ": " + std::strerror(errno);
+        fs::remove(tmp, ec);
+        return false;
       }
       fs::rename(tmp, p, ec);
       if (ec) {
@@ -96,7 +143,122 @@ namespace platf::linux_vr {
         fs::remove(tmp, ec);
         return false;
       }
+      return fsync_dir(p.parent_path(), err);
+    }
+
+    void remove_empty_parents(const fs::path &file_path, int max_levels) {
+      fs::path dir = file_path.parent_path();
+      for (int up = 0; up < max_levels && !dir.empty(); ++up, dir = dir.parent_path()) {
+        std::error_code dec;
+        if (!fs::is_directory(dir, dec) || !fs::is_empty(dir, dec) || !fs::remove(dir, dec)) {
+          break;
+        }
+      }
+    }
+
+    std::string json_str(const json &j, const char *key) {
+      const auto it = j.find(key);
+      return (it != j.end() && it->is_string()) ? it->get<std::string>() : std::string();
+    }
+
+    bool is_path_under(const fs::path &p, const fs::path &root) {
+      if (p.empty() || root.empty()) {
+        return false;
+      }
+      std::vector<std::string> pc, rc;
+      for (const auto &part : p.lexically_normal()) {
+        const std::string s = part.string();
+        if (!s.empty() && s != ".") {
+          pc.push_back(s);
+        }
+      }
+      for (const auto &part : root.lexically_normal()) {
+        const std::string s = part.string();
+        if (!s.empty() && s != ".") {
+          rc.push_back(s);
+        }
+      }
+      if (rc.empty() || pc.size() < rc.size()) {
+        return false;
+      }
+      for (size_t i = 0; i < rc.size(); ++i) {
+        if (pc[i] != rc[i]) {
+          return false;
+        }
+      }
       return true;
+    }
+
+    bool is_our_vr_path(const std::string &raw, const fs::path &our_vr_root, const fs::path &target_exact, const char *exact_filename) {
+      if (raw.empty()) {
+        return false;
+      }
+      const fs::path p = fs::path(raw).lexically_normal();
+      if (is_path_under(p, our_vr_root)) {
+        return true;
+      }
+      if (!target_exact.empty() && p == target_exact.lexically_normal()) {
+        return true;
+      }
+      if (exact_filename && p.filename() == exact_filename) {
+        return true;
+      }
+      return false;
+    }
+
+    bool is_manifest_leftover(const orig_t &o, const char *section, const fs::path &our_vr_root, const fs::path &target_exact, const char *exact_filename, std::string *why) {
+      if (o.kind != "file") {
+        return false;
+      }
+      if (o.content.empty()) {
+        *why = "0-byte file";
+        return true;
+      }
+      const json j = json::parse(o.content, nullptr, false);
+      if (j.is_discarded() || !j.is_object()) {
+        *why = "unparsable JSON";
+        return true;
+      }
+      const auto it = j.find(section);
+      if (it != j.end() && it->is_object()) {
+        const std::string lib = json_str(*it, "library_path");
+        if (is_our_vr_path(lib, our_vr_root, target_exact, exact_filename)) {
+          *why = "points at " + lib;
+          return true;
+        }
+      }
+      return false;
+    }
+
+    fs::path find_steamvr_runtime(const guard_paths_t &paths) {
+      const fs::path steam_root = find_steam_root(paths.home, paths.data_home);
+      if (steam_root.empty()) {
+        return {};
+      }
+      std::string vdf;
+      if (!read_all(steam_root / "steamapps" / "libraryfolders.vdf", &vdf)) {
+        read_all(steam_root / "config" / "libraryfolders.vdf", &vdf);
+      }
+      for (const fs::path &lib : parse_library_folders(vdf, steam_root)) {
+        std::string acf;
+        if (!read_all(lib / "steamapps" / "appmanifest_250820.acf", &acf)) {
+          continue;
+        }
+        const auto app = parse_app_manifest(acf);
+        if (!app || !app_fully_installed(app->state_flags) || app->install_dir.empty() || app->install_dir.is_absolute()) {
+          continue;
+        }
+        const std::string dir_str = app->install_dir.string();
+        if (dir_str.find('/') != std::string::npos || dir_str.find("..") != std::string::npos) {
+          continue;
+        }
+        const fs::path cand = lib / "steamapps" / "common" / app->install_dir;
+        std::error_code ec;
+        if (fs::is_directory(cand, ec)) {
+          return cand;
+        }
+      }
+      return {};
     }
 
     json entry_json(const fs::path &path, const orig_t &o, const std::string &written) {
@@ -130,18 +292,16 @@ namespace platf::linux_vr {
         if (!ec) {
           // 原本沒有這個檔：切換時建的目錄（openxr/1、openxr、vulkan/implicit_layer.d…）空了就一起收掉，往上最多兩層。
           // fs::remove 對非空目錄不動，使用者原本就有東西的目錄不受影響（12-07 端到端 F6）
-          fs::path dir = r.path.parent_path();
-          for (int up = 0; up < 2 && !dir.empty(); ++up, dir = dir.parent_path()) {
-            std::error_code dec;
-            if (!fs::is_directory(dir, dec) || !fs::is_empty(dir, dec) || !fs::remove(dir, dec)) {
-              break;
-            }
-          }
+          remove_empty_parents(r.path, 2);
+          fsync_dir(r.path.parent_path(), nullptr);
         }
       } else if (kind == "symlink") {
         fs::remove(r.path, ec);
         if (!ec) {
           fs::create_symlink(e.value("link", std::string()), r.path, ec);
+        }
+        if (!ec) {
+          fsync_dir(r.path.parent_path(), nullptr);
         }
         r.action = ec ? "failed" : "relinked";
         r.detail = ec ? ec.message() : e.value("link", std::string());
@@ -167,6 +327,7 @@ namespace platf::linux_vr {
     p.config_home = !xc.empty() ? fs::path(xc) : fs::path(home) / ".config";
     p.data_home = !xd.empty() ? fs::path(xd) : fs::path(home) / ".local" / "share";
     p.marker = state_dir / "vr_guard.json";
+    p.home = home;
     return p;
   }
 
@@ -180,6 +341,23 @@ namespace platf::linux_vr {
 
   fs::path guard_layer_manifest_path(const guard_paths_t &p) {
     return p.data_home / "vulkan" / "implicit_layer.d" / "VkLayer_viple_dualgpu.json";
+  }
+
+  fs::path guard_loader_settings_path(const guard_paths_t &p) {
+    // 容器裡沒有 XDG_CONFIG_HOME、HOME 是共用的：loader 讀 $HOME/.config/vulkan/loader_settings.d（1.4.363 實測）
+    return p.config_home / "vulkan" / "loader_settings.d" / "vk_loader_settings.json";
+  }
+
+  std::string guard_loader_settings_json(const std::vector<std::pair<std::string, fs::path>> &overlay) {
+    json layers = json::array();
+    for (const auto &[name, manifest] : overlay) {
+      // loader 用 name＋library_path 比對；path 指家目錄裡 Steam 自己的 manifest（容器裡也讀得到，pressure-vessel 匯入的副本 library_path 相同）
+      layers.push_back({{"control", "off"}, {"name", name}, {"path", manifest.string()}, {"treat_as_implicit_manifest", true}});
+    }
+    // 沒列到的 layer（一卡一眼 layer、fossilize、NVIDIA 的）照 loader 原本的找法與順序；少了這一筆它們全都不會載入
+    layers.push_back({{"control", "unordered_layer_location"}});
+    const json j = {{"file_format_version", "1.0.0"}, {"settings", {{"layers", layers}}}};
+    return j.dump(2) + "\n";
   }
 
   std::string guard_openxr_json(const fs::path &runtime_so) {
@@ -289,15 +467,54 @@ namespace platf::linux_vr {
       std::string data;
     };
     std::vector<plan_t> plans;
+    const fs::path our_vr_root = paths.data_home / "viplestream" / "vr";
+    std::string leftover_why;
 
     const fs::path xr = guard_openxr_path(paths);
-    plans.push_back({xr, snapshot(xr), guard_openxr_json(targets.runtime_so)});
+    orig_t xo = snapshot(xr);
+    if (is_manifest_leftover(xo, "runtime", our_vr_root, targets.runtime_so, kVrRuntimeFile, &leftover_why)) {
+      BOOST_LOG(warning) << "[VIPLE-VR-GUARD] " << xr.string() << " looked like a leftover from an earlier session (" << leftover_why << "); treating as absent";
+      xo.kind = "absent";
+      xo.content.clear();
+      xo.link.clear();
+    }
+    plans.push_back({xr, std::move(xo), guard_openxr_json(targets.runtime_so)});
 
     const fs::path vr = guard_openvr_path(paths);
     plan_t vp {vr, snapshot(vr), {}};
     std::string base;
     if (vp.orig.kind != "absent") {
       read_all(vr, &base);  // 符號連結就讀它指的檔（Steam 的安裝有時把整個 openvr 目錄連到別處）
+    }
+    if (vp.orig.kind == "file") {
+      json vj = json::parse(vp.orig.content, nullptr, false);
+      if (!vj.is_discarded() && vj.is_object() && vj.contains("runtime") && vj["runtime"].is_array()) {
+        bool had_ours = false;
+        json kept = json::array();
+        for (const auto &item : vj["runtime"]) {
+          if (item.is_string() && is_our_vr_path(item.get<std::string>(), our_vr_root, targets.xrizer_dir, nullptr)) {
+            had_ours = true;
+          } else {
+            kept.push_back(item);
+          }
+        }
+        if (had_ours) {
+          std::string treated;
+          if (!kept.empty()) {
+            vj["runtime"] = std::move(kept);
+            treated = "the vrpath with our runtime entry removed";
+          } else if (const fs::path steamvr = find_steamvr_runtime(paths); !steamvr.empty()) {
+            vj["runtime"] = json::array({steamvr.string()});
+            treated = "reset to SteamVR runtime (" + steamvr.string() + ")";
+          } else {
+            vj["runtime"] = json::array();
+            treated = "the vrpath with our runtime entry removed";
+          }
+          BOOST_LOG(warning) << "[VIPLE-VR-GUARD] " << vr.string() << " looked like a leftover from an earlier session; treating as " << treated;
+          vp.orig.content = vj.dump(1, '\t') + "\n";
+          base = vp.orig.content;
+        }
+      }
     }
     std::string err;
     if (!guard_openvr_json(base, targets.xrizer_dir, &vp.data, &err)) {
@@ -306,9 +523,54 @@ namespace platf::linux_vr {
     }
     plans.push_back(std::move(vp));
 
+    const fs::path lm = guard_layer_manifest_path(paths);
+    bool remove_stale_lm = false;
     if (!targets.layer_so.empty()) {
-      const fs::path lm = guard_layer_manifest_path(paths);
-      plans.push_back({lm, snapshot(lm), guard_layer_manifest_json(targets.layer_so, targets.steam_appid)});
+      orig_t lo = snapshot(lm);
+      if (is_manifest_leftover(lo, "layer", our_vr_root, targets.layer_so, kVrLayerFile, &leftover_why)) {
+        BOOST_LOG(warning) << "[VIPLE-VR-GUARD] " << lm.string() << " looked like a leftover from an earlier session (" << leftover_why << "); treating as absent";
+        lo.kind = "absent";
+        lo.content.clear();
+        lo.link.clear();
+      }
+      plans.push_back({lm, std::move(lo), guard_layer_manifest_json(targets.layer_so, targets.steam_appid)});
+    } else {
+      const orig_t lo = snapshot(lm);
+      if (is_manifest_leftover(lo, "layer", our_vr_root, targets.layer_so, kVrLayerFile, &leftover_why)) {
+        BOOST_LOG(warning) << "[VIPLE-VR-GUARD] " << lm.string() << " looked like a leftover from an earlier session (" << leftover_why << "); treating as absent";
+        remove_stale_lm = true;
+      }
+    }
+
+    // §VR-OVERLAY-OFF：Steam overlay 的 Vulkan layer 在開場的 present 裡等 gameoverlayui 等到卡死（標頭）。單卡也會卡，不綁 layer_so
+    if (targets.steam_overlay_off && targets.steam_appid != 0) {
+      const fs::path layer_dir = paths.data_home / "vulkan" / "implicit_layer.d";
+      std::vector<std::pair<std::string, fs::path>> overlay;
+      for (const auto &[name, file] : {std::pair {"VK_LAYER_VALVE_steam_overlay_64", "steamoverlay_x86_64.json"},
+                                       std::pair {"VK_LAYER_VALVE_steam_overlay_32", "steamoverlay_i386.json"}}) {
+        std::error_code ec;
+        if (fs::is_regular_file(layer_dir / file, ec)) {
+          overlay.emplace_back(name, layer_dir / file);
+        }
+      }
+      const fs::path ls = guard_loader_settings_path(paths);
+      orig_t lo = snapshot(ls);
+      if (overlay.empty()) {
+        BOOST_LOG(info) << "[VIPLE-VR-GUARD] no Steam overlay layer manifest in " << layer_dir.string() << "; loader settings not needed";
+      } else {
+        const std::string desired = guard_loader_settings_json(overlay);
+        if (lo.kind == "file" && lo.content == desired) {
+          BOOST_LOG(warning) << "[VIPLE-VR-GUARD] " << ls.string() << " looked like a leftover from an earlier session; treating as absent";
+          lo.kind = "absent";
+          lo.content.clear();
+        }
+        if (lo.kind != "absent") {
+          // 使用者自己的（vkconfig 寫的）設定檔：不覆蓋，overlay 照舊載入（可能在開場卡住）
+          BOOST_LOG(warning) << "[VIPLE-VR-GUARD] " << ls.string() << " already exists; leaving it - the Steam overlay stays in the game";
+        } else {
+          plans.push_back({ls, std::move(lo), desired});
+        }
+      }
     }
 
     // 先寫標記檔，之後才改設定檔（中途當掉，下次啟動也知道要還原什麼）
@@ -319,6 +581,15 @@ namespace platf::linux_vr {
     if (!write_atomic(paths.marker, m.dump(1) + "\n", &err)) {
       res.error = "cannot write marker: " + err;
       return res;
+    }
+
+    if (remove_stale_lm) {
+      std::error_code ec;
+      fs::remove(lm, ec);
+      if (!ec) {
+        remove_empty_parents(lm, 2);
+        fsync_dir(lm.parent_path(), nullptr);
+      }
     }
 
     for (size_t i = 0; i < plans.size(); ++i) {
@@ -472,13 +743,25 @@ namespace platf::linux_vr {
         *err = "verify failed for " + to.string();
         return false;
       }
+      const int fd = ::open(tmp.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+      if (fd < 0) {
+        fs::remove(tmp, ec);
+        *err = "open " + tmp.string() + ": " + std::strerror(errno);
+        return false;
+      }
+      const bool synced = fsync_fd(fd, tmp, err);
+      ::close(fd);
+      if (!synced) {
+        fs::remove(tmp, ec);
+        return false;
+      }
       fs::rename(tmp, to, ec);
       if (ec) {
         fs::remove(tmp, ec);
         *err = "rename " + to.string() + ": " + ec.message();
         return false;
       }
-      return true;
+      return fsync_dir(to.parent_path(), err);
     }
   }  // namespace
 

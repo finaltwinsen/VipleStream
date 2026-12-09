@@ -1738,12 +1738,12 @@ namespace vr::orchestrator {
 #endif
 
 #if defined(__linux__)
-    /// §VR-GUARD：標記檔放 server 的設定目錄；三個設定檔照使用者的 XDG 路徑
+    /// §VR-GUARD：標記檔放 server 的設定目錄；家目錄設定檔照使用者的 XDG 路徑
     platf::linux_vr::guard_paths_t linux_guard_paths() {
       return platf::linux_vr::guard_paths_t::from_env(platf::appdata());
     }
 
-    /// §VR-GUARD：server 安裝附的 runtime／xrizer（一卡一眼場次再加 layer）部署到家目錄，切換三個設定檔，
+    /// §VR-GUARD：server 安裝附的 runtime／xrizer（一卡一眼場次再加 layer；Steam 遊戲再關 overlay）部署到家目錄，切換設定檔，
     /// Steam 開的遊戲就會用上。安裝裡沒有這些檔（舊的安裝包、開發建置）時什麼都不改。回傳有沒有切換（收場要還原）。
     bool linux_guard_switch(const platf::linux_vr::ipc_session_t &ipc, bool want_layer) {
       std::string why;
@@ -1773,6 +1773,7 @@ namespace vr::orchestrator {
         return false;
       }
       t.steam_appid = ipc.steam_appid;
+      t.steam_overlay_off = true;  // §VR-OVERLAY-OFF：Steam 開的遊戲（appid≠0）在場次期間不載 Steam overlay 的 Vulkan layer
       const platf::linux_vr::guard_result_t r = platf::linux_vr::guard_switch(paths, t);
       BOOST_LOG(info) << "[VIPLE-VR-GUARD] switch " << (r.ok ? "ok" : "failed: " + r.error) << " (runtime " << t.runtime_so.string()
                       << ", layer " << (t.layer_so.empty() ? std::string("none") : t.layer_so.string()) << ", appid " << t.steam_appid << ")";
@@ -1786,7 +1787,8 @@ namespace vr::orchestrator {
      * LAUNCH_APP（`steam steam://rungameid/<appid>`，接著等遊戲裡的 runtime 送 Hello，上限 90 秒）→ ACTIVE（遊戲行程
      * 全部消失＝這一場結束）→ 收場（結束遊戲行程，都消失後才還原設定檔）。
      * 沒有 Steam appid 的 app（"Linux VR Capture"）不開遊戲：直接 ACTIVE 等 stop，和原本一樣。
-     * 遊戲一律由 Steam 開（雲端存檔、遊玩時數、overlay、DRM 照常），server 不直接跑 Proton。
+     * 遊戲一律由 Steam 開（雲端存檔、遊玩時數、DRM 照常；§VR-OVERLAY-OFF：場次期間不載 Steam overlay 的 Vulkan layer），
+     * server 不直接跑 Proton。
      * §VR-COMPAT（docs/specs/vr_compat_ladder.md）：這是一次嘗試（run_with_ladder 呼叫），失敗回 attempt_result_t；
      * opts.no_layer＝一卡一眼的串流照舊、但不放 layer（同一次啟動裡退單卡）。
      */
