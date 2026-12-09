@@ -1321,6 +1321,17 @@ namespace vr {
       return true;
     }
 
+    bool request_vrmonitor_quit() {
+      const DWORD pid = vrserver_pid();
+      if (!pid) {
+        return false;
+      }
+      // §D.8 第 2 步：結束主控台 session 內的 vrmonitor（WM_CLOSE 實測 30 s 內關不掉）→ vrserver 約 1 s 內 Graceful exit
+      const int n = terminate_all(L"vrmonitor.exe");
+      BOOST_LOG(info) << "[VIPLE-VR-ORCH] step=quit-vrmonitor terminated=" << n << " vrserverPid=" << pid;
+      return n > 0;
+    }
+
     quit_e quit_steamvr(bool allow_kill) {
       const DWORD pid = vrserver_pid();
       if (!pid) {
@@ -1328,9 +1339,7 @@ namespace vr {
       }
       // §QUIT-SETTLE：啟動期就結束 vrmonitor 會讓 vrserver 偶發當掉、下一次進 safe mode（見 wait_steamvr_settled）
       wait_steamvr_settled();
-      // §D.8 第 2 步：結束主控台 session 內的 vrmonitor（WM_CLOSE 實測 30 s 內關不掉）→ vrserver 約 1 s 內 Graceful exit
-      const int n = terminate_all(L"vrmonitor.exe");
-      BOOST_LOG(info) << "[VIPLE-VR-ORCH] step=quit-vrmonitor terminated=" << n << " vrserverPid=" << pid;
+      request_vrmonitor_quit();
       if (wait_pid_exit(pid, 15s)) {
         return quit_e::exited;
       }

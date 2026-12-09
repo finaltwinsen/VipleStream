@@ -288,12 +288,12 @@ namespace vr::orchestrator {
       }
       const auto bs = bridge::status();
       const uint32_t quit_pid = g_quitting_vrserver_pid.load(std::memory_order_relaxed);
+      const bool exiting = vs_pid == quit_pid || platform::vrserver_exiting();
       const bool active_session = bs.connected && !bs.peer_is_selftest && bs.other_hmd != VRIPC_OTHER_HMD_PRESENT &&
-                                  bs.degraded_code == 0 && !bs.abi_mismatch_seen && quit_pid != vs_pid;
+                                  bs.degraded_code == 0 && !bs.abi_mismatch_seen && !exiting;
       const bool started_by_us = vs_pid == g_our_vrserver_pid.load(std::memory_order_relaxed) ||
                                  vs_pid == g_standby_vrserver_pid.load(std::memory_order_relaxed) ||
                                  vs_pid == quit_pid || platform::guard_pending();
-      const bool exiting = vs_pid == quit_pid || platform::vrserver_exiting();
       const orch_gate::exiting_steamvr_input_t in {true, active_session, started_by_us, exiting};
       if (!orch_gate::should_wait_exiting_steamvr(in)) {
         return false;
@@ -1502,16 +1502,49 @@ namespace vr::orchestrator {
         return fail(VIPLE_VR_STATE_CODE_HOST_LOCKED, "console session is locked (sign-in or lock screen)");
       }
       if (wvr::steamvr_running()) {
+        const steamvr_status_t svr = steamvr_status();
+        if (svr.pid != 0 && svr.started_by_us && !svr.active_session && !svr.exiting) {
+          BOOST_LOG(info) << "[VIPLE-VR-ORCH] runtime-precheck: SteamVR pid=" << svr.pid
+                          << " is idle (started by VipleStream, no active session) - asking it to quit";
+          // §QUIT-SETTLE：啟動未滿 20 秒先等滿再請它結束，避免 vrserver 當掉進 safe mode
+          if (!settle_steamvr([]() {
+                return stop_requested();
+              })) {
+            return {};
+          }
+          if (const uint32_t cur_pid = platform::vrserver_pid(); cur_pid != 0) {
+            g_quitting_vrserver_pid.store(cur_pid, std::memory_order_relaxed);
+            if (g_standby_vrserver_pid.load(std::memory_order_relaxed) == cur_pid) {
+              g_standby_vrserver_pid.store(0, std::memory_order_relaxed);
+            }
+            const auto bs = bridge::status();
+            if (bs.connected && bs.hmd_added && !bs.peer_is_selftest) {
+              bridge::request_steamvr_quit();
+              wait_for(5s, []() {
+                return platform::vrserver_pid() == 0;
+              });
+              if (stop_requested()) {
+                return {};
+              }
+            }
+            if (platform::vrserver_pid() != 0) {
+              platform::request_vrmonitor_quit();
+            }
+          }
+        }
         wait_exiting_steamvr(true, "runtime-precheck");
         if (stop_requested()) {
           return {};
         }
         if (!wvr::steamvr_running() && platform::guard_pending()) {
-          platform::guard_restore();
+          const auto g = platform::guard_restore();
+          if (g.result != platform::guard_e::nothing_to_do) {
+            step("guard-restore", g.result == platform::guard_e::ok, g.detail, t0);
+          }
         }
       }
       if (wvr::steamvr_running()) {
-        // 使用者自己的 SteamVR 正在用（協商之後才開起來的，或等了 20 s 仍沒退）：不搶它的 OpenXR／OpenVR 設定
+        // 使用者自己的 SteamVR 正在用（或非我們啟動／等了 20 s 仍沒退）：絕不關閉，也不搶它的 OpenXR／OpenVR 設定
         step("precheck", false, "SteamVR is running", t0);
         return fail(VIPLE_VR_STATE_CODE_VRLINK_ACTIVE, "SteamVR is running; not switching the OpenXR/OpenVR runtime under it");
       }
@@ -4084,6 +4117,34 @@ namespace vr::orchestrator {
 
   bool steamvr_running() {
     return platform::vrserver_pid() != 0;
+  }
+
+  steamvr_status_t steamvr_status() {
+    steamvr_status_t out;
+#ifdef _WIN32
+    const uint32_t vs_pid = platform::vrserver_pid();
+    if (vs_pid == 0) {
+      return out;
+    }
+    out.pid = vs_pid;
+    const uint32_t quit_pid = g_quitting_vrserver_pid.load(std::memory_order_relaxed);
+    out.started_by_us = vs_pid == g_our_vrserver_pid.load(std::memory_order_relaxed) ||
+                        vs_pid == g_standby_vrserver_pid.load(std::memory_order_relaxed) ||
+                        vs_pid == quit_pid ||
+                        platform::guard_pending();
+    out.exiting = vs_pid == quit_pid || platform::vrserver_exiting();
+    bool orch_steamvr = false;
+    {
+      std::lock_guard lk(g_mtx);
+      orch_steamvr = (g_in_session && !g_cur_win_runtime) || (g_pending && !g_pending->neg.win_runtime);
+    }
+    const auto bs = bridge::status();
+    const bool presenting = bs.connected && !bs.peer_is_selftest && bs.hmd_presenting &&
+                            bs.other_hmd != VRIPC_OTHER_HMD_PRESENT && bs.degraded_code == 0 &&
+                            !bs.abi_mismatch_seen && !out.exiting;
+    out.active_session = orch_steamvr || hold_active() || presenting;
+#endif
+    return out;
   }
 
   host_action::hold_info_t hold_query(const std::string &caller_uuid, bool cancel) {

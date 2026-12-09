@@ -73,10 +73,10 @@ Linux `steam_app_t::buildid`），編排器開場時也會從 appmanifest 讀一
 | `dual_overheat` | 一卡一眼期間，NVML 讀到第二張卡溫度 ≥ 85 °C（讀不到 NVML 時略過） | `dual` | 是（同一次啟動裡退單卡） |
 | `dual_degraded` | layer 中途停分眼（既有的 DualDegraded） | `dual` | 否（退成單卡繼續；不記 `works step=dual`，若後續健康則記 `works step=runtime`，outcome 記 `final=runtime result=fallback`） |
 | `second_gpu` | Xid、第二條擷取停送（既有的判斷） | `dual` | 是 |
-| `healthy` | 幀連續送了 20 秒（dual 要兩張卡都送）、有亮度取樣時看過不黑的幀 | 記 `last_ok`（不降階覆寫較高階步驟，除非較高階失敗過） | — |
+| `healthy` | 幀連續送了 20 秒（dual 要兩張卡都送，且 layer 有送分眼統計時須連續 3 則（約 15 秒）每幀 draw ≥ 60 證實分眼、期間無 suspect）、有亮度取樣時看過不黑的幀 | 記 `last_ok`（不降階覆寫較高階步驟，除非較高階失敗過） | — |
 
 不歸咎（不記、不往下退）：遊戲從沒出現（Steam 在主機等使用者，HOLD）、開場前遊戲就開著、設定沒切到我們的
-runtime（別的 VR runtime 在用）、使用者停止、主控台沒人或鎖定、SteamVR 在跑、控制 socket／pipe 綁不上、隨附檔缺。
+runtime（別的 VR runtime 在用）、使用者停止、主控台沒人或鎖定、使用者自己的 SteamVR 在跑（若為 VipleStream 上一場留下、無活躍場次的閒置 SteamVR，協商時不擋 runtime 路徑，由 runtime precheck 請它退出並等最多 20 秒）、控制 socket／pipe 綁不上、隨附檔缺。
 
 ### 一卡一眼名義上成立、其實沒分眼（`dual_not_splitting`）
 
@@ -100,7 +100,7 @@ runtime（別的 VR runtime 在用）、使用者停止、主控台沒人或鎖�
   非眼別原因只送 A 卡的 draw（如 12-09 實例裡眼睛未認出但仍因旁觀／前置跳過送出約半數 draw 給 A）不計入高 16 位，因此不會誤判成有分眼。
   每幀 draw 少於 20 的視窗（載入、黑畫面）不算好也不算壞。第一則可疑記 `[VIPLE-VR-COMPAT] dual may not be splitting`，
   判定時記 `[VIPLE-VR-COMPAT] dual not splitting appid=…`、記進 (appid, buildid) 的 `failed.dual`（check `dual_not_splitting`），
-  結束這一次、同一次啟動裡拿掉 layer 單卡重開。layer 有送統計時，一卡一眼要等統計證實有分眼才記「可用」。
+  結束這一次、同一次啟動裡拿掉 layer 單卡重開。layer 有送統計時，一卡一眼要等連續 3 則（約 15 秒，期間無 `suspect`）每幀 draw ≥ 60 且有分眼的統計證實後才記「可用」（避免載入畫面低 draw 數的短暫高比例誤記 `works step=dual`）。
   以 5 秒一則來算，從進 ACTIVE 到退單卡約 20 秒（第 10、15、20 秒三則都壞）。
 
 「第一張幀」用新的 `note_capture_any()`：擷取 server（`vr_linux_capture.cpp`、`vr_win_capture.cpp`）每收下一張幀就記，

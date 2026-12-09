@@ -417,8 +417,17 @@ namespace vr::win_runtime {
     bool assets_ok = false;
     std::string assets_why;
     bool ptx_ok = false;
-    bool steamvr_running = false;  ///< vrserver.exe 在主控台工作階段跑著（使用者自己的 SteamVR 正在用，不搶它的設定）
+    bool steamvr_running = false;  ///< vrserver.exe 在主控台工作階段跑著
+    bool steamvr_started_by_us = false;  ///< §VR-COMPAT：執行中的 SteamVR 由 VipleStream 啟動（已知 PID 相符或有 guard marker）
+    bool steamvr_active_session = false;  ///< §VR-COMPAT：目前有活躍的 VipleStream SteamVR 場次（含 HOLD／正在呈現）
   };
+
+  /// §VR-COMPAT：執行中的 SteamVR 是否應擋下 runtime 路徑。
+  /// 只有「由 VipleStream 啟動、且目前沒有活躍 VipleStream 場次」的閒置 SteamVR 不擋（由 precheck 請它退出）；
+  /// 使用者自己開啟的 SteamVR 或仍有活躍場次時照舊擋下，絕不關閉使用者自己的 SteamVR。
+  inline bool steamvr_blocks_runtime(const decision_inputs_t &in) {
+    return in.steamvr_running && (!in.steamvr_started_by_us || in.steamvr_active_session);
+  }
 
   struct decision_t {
     bool use = false;
@@ -478,8 +487,10 @@ namespace vr::win_runtime {
       d.reason = "vr_bgra_to_nv12.ptx not found beside the server";
       return d;
     }
-    if (in.steamvr_running) {
-      d.reason = "SteamVR is running (not switching the OpenXR/OpenVR runtime under it)";
+    if (steamvr_blocks_runtime(in)) {
+      d.reason = in.steamvr_active_session ?
+                   "SteamVR is running with an active VipleStream session (not switching the OpenXR/OpenVR runtime under it)" :
+                   "SteamVR is running (not switching the OpenXR/OpenVR runtime under it)";
       return d;
     }
     d.use = true;

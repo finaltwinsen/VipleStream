@@ -25,6 +25,7 @@
 #include "src/platform/windows/steam_scanner.h"
 #include "src/platform/windows/vr_win_runtime.h"
 #include "src/platform/windows/vr_win_user.h"
+#include "src/vr/vr_orchestrator.h"
 #include "src/vr/vr_platform.h"
 
 namespace fs = std::filesystem;
@@ -246,7 +247,10 @@ namespace platf::win_vr {
         in.assets_why = a.why;
       }
       in.ptx_ok = !find_vr_ptx().empty();
-      in.steamvr_running = steamvr_running();
+      const ::vr::orchestrator::steamvr_status_t svr = ::vr::orchestrator::steamvr_status();
+      in.steamvr_running = svr.pid != 0;
+      in.steamvr_started_by_us = svr.started_by_us;
+      in.steamvr_active_session = svr.active_session;
       if (in.av1) {
         // §VR-WIN-AV1：其他條件都成立才查編碼卡（要開一個暫時的 CUDA context＋NVENC session，結果依裝置快取）
         wr::decision_inputs_t assume = in;

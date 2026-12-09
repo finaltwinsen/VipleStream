@@ -59,6 +59,8 @@ namespace vr::compat {
     int64_t split_sustain_ms = 10000;  ///< 連續「沒分眼」這麼久才判（第一則壞的到最近一則壞的）
     uint32_t split_min_permille = 200;  ///< 分到單眼的 draw、因逐眼路由只送一張卡的 draw 都低於 20%＝沒分眼
     uint32_t split_min_draws = 20;  ///< 每幀 draw 少於這個的視窗不算（載入畫面、黑畫面）
+    uint32_t split_good_windows = 3;  ///< 記 works step=dual 前，至少要連續幾則「有分眼」且 draw 夠高的視窗
+    uint32_t split_good_min_draws = 60;  ///< 確認分眼統計的每幀 draw 下限（避開載入畫面假高分眼比例）
     int64_t split_legacy_ms = 30000;  ///< 舊 layer 不送統計：這麼久都沒收到就照以前（只看第二張卡有沒有幀）
   };
 
@@ -144,7 +146,8 @@ namespace vr::compat {
     const bool frames_ok = o.streamed_ms >= lim.healthy_ms;
     const bool luma_ok = !o.luma_available || o.luma_bright_seen;
     // 一卡一眼：不能已降級、第二張卡要有幀，而且 layer 的分眼統計證實真的有分（舊 layer 不送統計：等 split_legacy_ms 之後照以前）
-    const bool split_ok = o.split_reports > 0 ? o.split_good : o.since_hello_ms >= lim.split_legacy_ms;
+    const uint64_t need_split_reports = std::max<uint32_t>(1, lim.split_good_windows);
+    const bool split_ok = o.split_reports > 0 ? (o.split_good && o.split_reports >= need_split_reports) : o.since_hello_ms >= lim.split_legacy_ms;
     const bool dual_ok = !o.dual_layer || (!o.dual_degraded && o.eye1_streamed_ms >= lim.healthy_ms && split_ok);
     if (frames_ok && luma_ok && dual_ok) {
       v.kind = verdict_e::healthy;
@@ -175,7 +178,8 @@ namespace vr::compat {
   struct split_judge_t {
     int64_t bad_since_ms = -1;  ///< 第一則「沒分眼」的時刻（-1＝目前不是）
     int64_t bad_last_ms = -1;
-    bool good_seen = false;  ///< 暖機之後看過有分眼的統計
+    uint32_t good_streak = 0;  ///< 連續「有分眼且每幀 draw >= split_good_min_draws」的視窗數
+    bool good_seen = false;  ///< 暖機之後連續看過 N 則有效分眼統計，且期間沒有 suspect／低 draw 視窗
   };
 
   enum class split_verdict_e : uint8_t {
@@ -187,14 +191,28 @@ namespace vr::compat {
 
   inline split_verdict_e judge_split(split_judge_t &j, const split_sample_t &s, const limits_t &lim = {}) {
     if (s.since_active_ms < lim.split_warmup_ms || s.draws_per_frame < lim.split_min_draws) {
+      j.good_streak = 0;
+      j.good_seen = false;
       return split_verdict_e::ignored;
     }
     if (s.split_permille >= lim.split_min_permille || s.one_gpu_permille >= lim.split_min_permille) {
-      j.good_seen = true;
       j.bad_since_ms = -1;
       j.bad_last_ms = -1;
+      if (s.draws_per_frame >= lim.split_good_min_draws) {
+        ++j.good_streak;
+        if (j.good_streak >= std::max<uint32_t>(1, lim.split_good_windows)) {
+          j.good_seen = true;
+        }
+      } else {
+        // 介於 split_min_draws 與 split_good_min_draws 之間（例：載入畫面 32 draws）：
+        // 照舊重置沒分眼計時（維持既有 not_splitting 判斷），但不算進確認分眼
+        j.good_streak = 0;
+        j.good_seen = false;
+      }
       return split_verdict_e::splitting;
     }
+    j.good_streak = 0;
+    j.good_seen = false;
     if (j.bad_since_ms < 0) {
       j.bad_since_ms = s.since_active_ms;
     }

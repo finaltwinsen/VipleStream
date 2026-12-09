@@ -241,3 +241,48 @@ TEST(VrWinRuntime, DecideAutoRejectReason) {
   EXPECT_FALSE(d.use);
   EXPECT_NE(d.reason.find("D3D12"), std::string::npos) << d.reason;
 }
+
+TEST(VrWinRuntime, IdleSteamVrStartedByUsDoesNotBlockRuntime) {
+  // 使用者自己的 SteamVR（未帶 VipleStream 標記）：照舊擋下，絕不關閉
+  {
+    auto in = good_inputs();
+    in.steamvr_running = true;
+    in.steamvr_started_by_us = false;
+    in.steamvr_active_session = false;
+    EXPECT_TRUE(wr::steamvr_blocks_runtime(in));
+    const auto d = wr::decide(in);
+    EXPECT_FALSE(d.use);
+    EXPECT_NE(d.reason.find("SteamVR is running"), std::string::npos);
+  }
+  // 仍有活躍的 VipleStream SteamVR 場次：照舊擋下
+  {
+    auto in = good_inputs();
+    in.steamvr_running = true;
+    in.steamvr_started_by_us = true;
+    in.steamvr_active_session = true;
+    EXPECT_TRUE(wr::steamvr_blocks_runtime(in));
+    const auto d = wr::decide(in);
+    EXPECT_FALSE(d.use);
+    EXPECT_NE(d.reason.find("active VipleStream session"), std::string::npos);
+  }
+  // 上一場留下的閒置 SteamVR（由 VipleStream 啟動且無活躍場次）：不擋 runtime／dual 路徑（precheck 會請它退出）
+  {
+    auto in = good_inputs();
+    in.steamvr_running = true;
+    in.steamvr_started_by_us = true;
+    in.steamvr_active_session = false;
+    EXPECT_FALSE(wr::steamvr_blocks_runtime(in));
+    EXPECT_TRUE(wr::decide(in).use);
+    in.dual_eye = true;
+    EXPECT_TRUE(wr::decide(in).use);
+  }
+  // SteamVR 沒在跑：無論其他旗標為何都不擋
+  {
+    auto in = good_inputs();
+    in.steamvr_running = false;
+    in.steamvr_started_by_us = true;
+    in.steamvr_active_session = true;
+    EXPECT_FALSE(wr::steamvr_blocks_runtime(in));
+    EXPECT_TRUE(wr::decide(in).use);
+  }
+}

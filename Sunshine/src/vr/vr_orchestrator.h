@@ -179,6 +179,16 @@ namespace vr::orchestrator {
    */
   bool steamvr_running();
 
+  /// §VR-COMPAT：SteamVR 目前歸屬與狀態（任何執行緒可呼叫；只讀 atomic、短暫鎖與 protected 標記）
+  struct steamvr_status_t {
+    uint32_t pid = 0;  ///< vrserver.exe PID（0＝沒在跑）
+    bool started_by_us = false;  ///< 由 VipleStream 啟動（已知 PID 相符或有 guard marker）
+    bool active_session = false;  ///< 目前有活躍的 VipleStream SteamVR 場次（含 HOLD／正在呈現）
+    bool exiting = false;  ///< 已送出結束要求或行程已進入結束狀態
+  };
+
+  steamvr_status_t steamvr_status();
+
   /// §VR-COMPAT：/launch 決定路線之前若偵測到我們啟動或正在結束中的 SteamVR 尚未完全退出，最多等待 20 秒。
   /// 僅在沒有活躍場次時等待；絕不等待或結束使用者自己的 SteamVR。
   void wait_exiting_steamvr_before_launch();

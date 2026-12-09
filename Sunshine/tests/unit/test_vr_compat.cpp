@@ -472,25 +472,37 @@ TEST(VrCompatSplit, EttNotClassifyingTheEyesFallsBackAfterWarmup) {
 TEST(VrCompatSplit, SplittingResetsAndMultiviewCounts) {
   vc::split_judge_t j;
   EXPECT_EQ(vc::judge_split(j, sample(10000, 0, 0)), vc::split_verdict_e::suspect);
-  // 有分眼的視窗：重新起算
+  // 有分眼的視窗：會重置壞統計，但單一視窗尚不足以確認 works step=dual
   EXPECT_EQ(vc::judge_split(j, sample(15000, 600, 550)), vc::split_verdict_e::splitting);
-  EXPECT_TRUE(j.good_seen);
+  EXPECT_FALSE(j.good_seen);
   EXPECT_EQ(vc::judge_split(j, sample(20000, 0, 0)), vc::split_verdict_e::suspect);
   EXPECT_EQ(vc::judge_split(j, sample(25000, 0, 0)), vc::split_verdict_e::suspect);
   EXPECT_EQ(vc::judge_split(j, sample(30000, 0, 0)), vc::split_verdict_e::not_splitting);
-  // multiview：每個 draw 都送兩張卡（只送一張卡＝0），但分到單眼的比例高＝有分
+  EXPECT_FALSE(j.good_seen);
+  // multiview：每個 draw 都送兩張卡（只送一張卡＝0），連續 3 則分到單眼比例高才確認
   vc::split_judge_t m;
   EXPECT_EQ(vc::judge_split(m, sample(10000, 900, 0)), vc::split_verdict_e::splitting);
+  EXPECT_EQ(vc::judge_split(m, sample(15000, 900, 0)), vc::split_verdict_e::splitting);
+  EXPECT_FALSE(m.good_seen);
+  EXPECT_EQ(vc::judge_split(m, sample(20000, 900, 0)), vc::split_verdict_e::splitting);
+  EXPECT_TRUE(m.good_seen);
   // 只送一張卡的比例高（第二張卡有省到）也算
   vc::split_judge_t a;
   EXPECT_EQ(vc::judge_split(a, sample(10000, 0, 400)), vc::split_verdict_e::splitting);
+  EXPECT_EQ(vc::judge_split(a, sample(15000, 0, 400)), vc::split_verdict_e::splitting);
+  EXPECT_EQ(vc::judge_split(a, sample(20000, 0, 400)), vc::split_verdict_e::splitting);
+  EXPECT_TRUE(a.good_seen);
 }
 
 TEST(VrCompatSplit, RealHostSamplesHealthyAndNonEyeOnly) {
   // 12-09 host h1b_dual.log（健康分眼）：L=1 R=1 mvs=63 A=85 B=1 both=73 draws/frame=159
-  // split=40.6%（406‰），逐眼單卡僅 2/159（13‰）；靠 split_permille >= 200 判為有分眼
+  // split=40.6%（406‰），逐眼單卡僅 2/159（13‰）；靠 split_permille >= 200 連過 3 則後確認有分眼
   vc::split_judge_t healthy;
   EXPECT_EQ(vc::judge_split(healthy, sample(10000, 406, 13, 159)), vc::split_verdict_e::splitting);
+  EXPECT_FALSE(healthy.good_seen);
+  EXPECT_EQ(vc::judge_split(healthy, sample(15000, 406, 13, 159)), vc::split_verdict_e::splitting);
+  EXPECT_FALSE(healthy.good_seen);
+  EXPECT_EQ(vc::judge_split(healthy, sample(20000, 406, 13, 159)), vc::split_verdict_e::splitting);
   EXPECT_TRUE(healthy.good_seen);
 
   // Round 3 實測健康遊戲皆 >= 200‰（20%）：PowerBeats 32.2%、Tiny Flock 33%、ETT 40%、Toy Trains 45%、AIO 96%、DeoVR 99.6%
@@ -540,7 +552,10 @@ TEST(VrCompatSplit, DualHealthyNeedsConfirmedSplitWhenTheLayerReports) {
   o.split_reports = 3;
   o.split_good = false;
   EXPECT_EQ(vc::evaluate_active(o).kind, vc::verdict_e::pending);  // 還沒證實有分眼：不記可用
+  o.split_reports = 2;
   o.split_good = true;
+  EXPECT_EQ(vc::evaluate_active(o).kind, vc::verdict_e::pending);  // 統計則數不足 N=3：不記可用
+  o.split_reports = 3;
   EXPECT_EQ(vc::evaluate_active(o).kind, vc::verdict_e::healthy);
   // 舊 layer（不送統計）：30 秒後照以前
   o.split_reports = 0;
@@ -548,6 +563,79 @@ TEST(VrCompatSplit, DualHealthyNeedsConfirmedSplitWhenTheLayerReports) {
   EXPECT_EQ(vc::evaluate_active(o).kind, vc::verdict_e::pending);
   o.since_hello_ms = 31000;
   EXPECT_EQ(vc::evaluate_active(o).kind, vc::verdict_e::healthy);
+}
+
+TEST(VrCompatSplit, ArizonaLoadingWindowDoesNotConfirmDual) {
+  // Round 4 Arizona Sunshine 實測序列：載入畫面有一則 32 draws/frame、60% 分眼，之後真實場景為 180 draws/frame、10%
+  // 該 32-draw 視窗不得累計為確認分眼（仍維持 splitting 以不誤觸 not_splitting，但 good_seen 維持 false）
+  vc::split_judge_t j;
+  EXPECT_EQ(vc::judge_split(j, sample(5000, 0, 0, 8)), vc::split_verdict_e::ignored);
+  EXPECT_EQ(vc::judge_split(j, sample(10000, 0, 0, 9)), vc::split_verdict_e::ignored);
+  EXPECT_EQ(vc::judge_split(j, sample(15000, 475, 0, 16)), vc::split_verdict_e::ignored);
+  EXPECT_EQ(vc::judge_split(j, sample(20000, 600, 0, 32)), vc::split_verdict_e::splitting);
+  EXPECT_FALSE(j.good_seen);
+  EXPECT_EQ(j.good_streak, 0u);
+  EXPECT_EQ(vc::judge_split(j, sample(25000, 100, 0, 180)), vc::split_verdict_e::suspect);
+  EXPECT_FALSE(j.good_seen);
+  EXPECT_EQ(vc::judge_split(j, sample(30000, 100, 0, 180)), vc::split_verdict_e::suspect);
+  EXPECT_EQ(vc::judge_split(j, sample(35000, 100, 0, 180)), vc::split_verdict_e::not_splitting);
+  EXPECT_FALSE(j.good_seen);
+
+  vc::active_obs_t o;
+  o.since_hello_ms = 35000;
+  o.streamed_ms = 30000;
+  o.dual_layer = true;
+  o.eye1_streamed_ms = 30000;
+  o.split_reports = 7;
+  o.split_good = j.good_seen;
+  EXPECT_EQ(vc::evaluate_active(o).kind, vc::verdict_e::pending);
+}
+
+TEST(VrCompatSplit, EttHealthyRequiresThreeConsecutiveHighDrawWindowsWithNoSuspect) {
+  // ETT 健康序列（~150 draws、40%）：暖機後須連續 3 則（~15 秒）才算 good
+  vc::split_judge_t j;
+  EXPECT_EQ(vc::judge_split(j, sample(5000, 400, 0, 150)), vc::split_verdict_e::ignored);
+  EXPECT_EQ(vc::judge_split(j, sample(10000, 400, 0, 150)), vc::split_verdict_e::splitting);
+  EXPECT_FALSE(j.good_seen);
+  EXPECT_EQ(vc::judge_split(j, sample(15000, 400, 0, 150)), vc::split_verdict_e::splitting);
+  EXPECT_FALSE(j.good_seen);
+  EXPECT_EQ(vc::judge_split(j, sample(20000, 400, 0, 150)), vc::split_verdict_e::splitting);
+  EXPECT_TRUE(j.good_seen);
+
+  vc::active_obs_t o;
+  o.since_hello_ms = 25000;
+  o.streamed_ms = 24000;
+  o.dual_layer = true;
+  o.eye1_streamed_ms = 22000;
+  o.split_reports = 4;
+  o.split_good = j.good_seen;
+  EXPECT_EQ(vc::evaluate_active(o).kind, vc::verdict_e::healthy);
+
+  // 中間穿插一則 suspect 會重置連續計數；即使已滿 3 則後遇到 suspect 也會清除確認旗標
+  vc::split_judge_t s;
+  EXPECT_EQ(vc::judge_split(s, sample(10000, 400, 0, 150)), vc::split_verdict_e::splitting);
+  EXPECT_EQ(vc::judge_split(s, sample(15000, 400, 0, 150)), vc::split_verdict_e::splitting);
+  EXPECT_EQ(vc::judge_split(s, sample(20000, 100, 0, 180)), vc::split_verdict_e::suspect);
+  EXPECT_FALSE(s.good_seen);
+  EXPECT_EQ(s.good_streak, 0u);
+  EXPECT_EQ(vc::judge_split(s, sample(25000, 400, 0, 150)), vc::split_verdict_e::splitting);
+  EXPECT_EQ(vc::judge_split(s, sample(30000, 400, 0, 150)), vc::split_verdict_e::splitting);
+  EXPECT_FALSE(s.good_seen);
+  EXPECT_EQ(vc::judge_split(s, sample(35000, 400, 0, 150)), vc::split_verdict_e::splitting);
+  EXPECT_TRUE(s.good_seen);
+  // 確認後若尚未記錄 healthy 前又掉回 suspect，good_seen 重置
+  EXPECT_EQ(vc::judge_split(s, sample(40000, 100, 0, 180)), vc::split_verdict_e::suspect);
+  EXPECT_FALSE(s.good_seen);
+
+  // limits_t 覆寫視窗數與 draw 下限
+  vc::limits_t lim;
+  lim.split_good_windows = 2;
+  lim.split_good_min_draws = 30;
+  vc::split_judge_t custom;
+  EXPECT_EQ(vc::judge_split(custom, sample(10000, 600, 0, 32), lim), vc::split_verdict_e::splitting);
+  EXPECT_FALSE(custom.good_seen);
+  EXPECT_EQ(vc::judge_split(custom, sample(15000, 600, 0, 32), lim), vc::split_verdict_e::splitting);
+  EXPECT_TRUE(custom.good_seen);
 }
 
 // ── 轉換層 log ────────────────────────────────────────────────────────────

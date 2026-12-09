@@ -171,6 +171,10 @@ namespace vr::platform {
     return false;
   }
 
+  bool request_vrmonitor_quit() {
+    return false;
+  }
+
   quit_e quit_steamvr(bool) {
     return quit_e::not_running;
   }

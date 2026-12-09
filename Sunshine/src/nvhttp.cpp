@@ -2403,6 +2403,12 @@ namespace nvhttp {
       neg->win_runtime = wd.use;
       BOOST_LOG(info) << "[VIPLE-VR-WINRT] decision "sv << (wd.use ? "runtime path"sv : "steamvr"sv) << " appid="sv << steam_appid
                       << " codec="sv << ::vr::codec_name(neg->codec) << (neg->dual_eye ? " dual=1"sv : ""sv) << " reason="sv << wd.reason;
+      if (wd.use) {
+        if (const auto svr = ::vr::orchestrator::steamvr_status(); svr.pid != 0 && svr.started_by_us && !svr.active_session) {
+          BOOST_LOG(info) << "[VIPLE-VR-WINRT] idle SteamVR pid=" << svr.pid
+                          << " (started by VipleStream, no active session) does not block runtime path; precheck will ask it to quit";
+        }
+      }
     }
     // §VR-WIN-DUAL：Windows 自動的一卡一眼只在 runtime 路徑上（上面以同樣的輸入問過一次）。兩次之間狀態變了（例：SteamVR
     // 剛被開起來）而這次不收：退回單路走 SteamVR，不讓一卡一眼落到 SteamVR 那條同一張卡編兩次的開發路徑。

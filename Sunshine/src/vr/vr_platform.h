@@ -171,6 +171,9 @@ namespace vr {
       failed,  ///< 時限內沒結束
     };
 
+    /// §VR-COMPAT：送出結束主控台 session 內 vrmonitor.exe 的要求（不阻塞等待，供中斷式 20 s 等待使用）；沒有 vrserver 回 false
+    bool request_vrmonitor_quit();
+
     /**
      * @brief §D.8 關閉鏈的第 2、3 步（第 1 步 `bridge::request_steamvr_quit()` 由編排器視情況先做）：
      *        結束主控台 session 內使用者的 vrmonitor → 等 vrserver 結束 ≤ 15 s；allow_kill 時再強制結束。
