@@ -228,6 +228,24 @@ namespace {
           logf("control: pid %lu disconnected", (unsigned long) conns[i].peer_pid);
           ipc::close_conn(conns[i]);
           conns.erase(conns.begin() + (std::ptrdiff_t) i);
+        } else if (avail > 0) {
+          // 連線上有訊息：目前只有 layer 會送 LayerReport，解碼後記 log（SplitStats 另外印欄位）
+          alignas(8) unsigned char rb[256];
+          ipc::PlatformHandle rh[ipc::kMaxHandles];
+          int rn = 0;
+          const std::ptrdiff_t m = ipc::recv_msg(conns[i], rb, sizeof(rb), rh, ipc::kMaxHandles, &rn, 50);
+          for (int k = 0; k < rn; k++) ipc::close_handle(rh[k]);
+          ipc::LayerReport lr {};
+          if (m > 0 && ipc::decode_layer_report(rb, (size_t) m, lr) == ipc::Decode::Ok) {
+            const std::string detail = ipc::field_str(lr.detail, sizeof(lr.detail));
+            if (lr.state == (uint32_t) ipc::LayerState::SplitStats) {
+              uint32_t sp = 0, og = 0, dpf = 0;
+              ipc::split_stats_fields(lr, &sp, &og, &dpf);
+              logf("[VIPLE-VR-RECV] layer split-stats split=%u side=%u draws=%u pid=%u detail='%s'", sp, og, dpf, lr.pid, detail.c_str());
+            } else {
+              logf("[VIPLE-VR-RECV] layer report state=%u reason=%u pid=%u detail='%s'", lr.state, lr.reason, lr.pid, detail.c_str());
+            }
+          }
         }
       }
       ipc::Conn c;

@@ -302,7 +302,7 @@ void mp_end_rp(Cb *c) {
   if (c->mp_draws) g_mp.n_eye[c->mp_tag == 1 ? 0 : c->mp_tag == 2 ? 1 : 2] += c->mp_draws;
   c->mp_side = 2;
   c->mp_tag = 0;
-  c->mvs_split = c->mvs_tgt = false;
+  c->mvs_split = c->mvs_tgt = c->mvs_shape = c->mvs_undec = false;
   c->mvs_vma = c->mvs_vmb = 0;
 }
 

@@ -1330,6 +1330,7 @@ VKAPI_ATTR void VKAPI_CALL CmdI2B2(VkCommandBuffer cb, const VkCopyImageToBuffer
   std::unique_lock lk(g.mu);
   hit("vkCmdCopyImageToBuffer2");
   Cb *c = cb_of(cb);
+  if (info) mvs_dep_img_use(info->srcImage, "深度陣列被拷貝到 buffer");
   if (info && g.split_viewport && !g.out_local && g.split_mid < 4) logfmt("拷貝到 buffer2 cb=%llx layout=%d img=%llx", (unsigned long long) K(cb), (int) info->srcImageLayout, (unsigned long long) K(info->srcImage));
   // 左右眼在另一條 command buffer。這條只是讀回。先放開鎖，等 DXVK 把畫圖那條送出並貼回，
   // 否則會在常數緩衝還沒更新時就把上一幀拷走。

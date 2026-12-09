@@ -377,6 +377,10 @@ namespace {
     uint8_t mvs_emask = 0;                     // 每眼一個 XR swapchain：這張 2 層陣列的第 k 層已複製進第 k 眼的 swapchain（bit0 第 0 層→左、bit1 第 1 層→右）
     uint8_t mvs_rlayer = 0;                    // 單層的中間貼圖：最近一次是從 mvs_rsrc 的第幾層 resolve 來的
     uint64_t mvs_rsrc = 0;                     // 單層的中間貼圖：最近一次 resolve 的 2 層來源（0＝不是；OpenComposite 收到 MSAA 陣列時先 resolve 再複製）
+    uint64_t mvs_dpend_f = 0;                         // 第一次記待定的幀（待定太久保守標壞）
+    uint8_t mvs_dpend = 0;                            // 被附件還沒認定的 pass 取樣：待定（不標壞），眼睛陣列集合穩定後再判斷
+    uint8_t mvs_dep = 0, mvs_dbad = 0, mvs_dseen = 0;  // 2 層深度陣列只被分眼的繪圖取樣：1＝由取樣規則記成眼睛陣列；mvs_dbad＝看過非分眼的用途；mvs_dseen＝被分眼繪圖取樣過的不同幀數（見 viple_layer_mvx.inc）
+    uint64_t mvs_dlast = 0;                           // 最近一次算進 mvs_dseen 的幀＋1
     uint8_t vs = 0;                            // 第二張卡的顯存節省（viple_layer_vsave.inc）：0 一般、1 B 上延後（還沒配置，b 先是空的）、2 延後之後已配置
     bool vs_spec = false, vs_need = false;     // 當成旁觀鏡頭（只在第一張卡畫）；B 後來要用到它（改回兩張卡都畫）
     uint32_t vs_kb = 0;                        // 延後的那塊在 B 上的大小（KB，統計用）
@@ -479,6 +483,9 @@ namespace {
     // 一次畫兩眼的分眼（viple_layer_mvx.inc）
     bool mvs_split = false;   // 這一層繪圖是「兩眼一起畫進眼睛陣列」：每張卡只留自己那一眼
     bool mvs_tgt = false;     // 這一層繪圖的目標是眼睛陣列（整張或單層）：它取樣的 2 層陣列也算眼睛陣列
+    bool mvs_shape = false;   // 這一層繪圖長得像可分眼的立體繪圖（instancing 或 multiview、附件整張 2 層），不論這一刻第二張卡能不能畫
+    bool mvs_undec = false;   // 這一層繪圖有 2 層 color 附件還沒認定是不是眼睛陣列（深度取樣先記待定）
+    uint64_t mvs_ak[2] {};    // 這一層繪圖前兩個 2 層附件的 key（log 用）
     uint8_t mvs_vma = 0, mvs_vmb = 0;  // multiview：這一層繪圖在第一張／第二張卡用的 viewMask（0＝照原樣）
     uint8_t mvs_pk = 0;       // 目前綁的 pipeline 的單眼版種類：0 沒有、1 instancing（改寫過的 vertex shader）、2 multiview（單眼 viewMask）
     uint8_t mvs_want = 0, mvs_bound = 0;  // bit0 第一張卡、bit1 第二張卡：要用／已經綁了單眼版
@@ -1344,7 +1351,12 @@ namespace {
     std::atomic<uint32_t> n_eye_pipe {0};
     std::atomic<bool> mv_ok {true};
     std::atomic<uint64_t> learn_until {600};
-    uint64_t n_rw_ok = 0, n_rw_fail = 0, n_pk_inst = 0, n_pk_mv = 0, n_pk_fail = 0, n_arr = 0, n_arr_bad = 0, mark_logs = 0, rw_logs = 0;
+    uint64_t n_rw_ok = 0, n_rw_fail = 0, n_pk_inst = 0, n_pk_mv = 0, n_pk_fail = 0, n_arr = 0, n_arr_bad = 0, n_dep = 0, mark_logs = 0, rw_logs = 0;
+    static constexpr uint64_t kDepPendMax = 300;   // 深度取樣待定超過 300 幀仍未認定就保守標壞
+    static constexpr uint64_t kDepStable = 30;     // 眼睛陣列集合連續 30 幀沒變動才算穩定
+    std::atomic<uint64_t> last_mark_f {0}, n_dep_bad {0};  // 眼睛陣列最近一次認定的幀；深度候選被標壞的數量
+    std::atomic<int> n_depc {0};              // 目前存活的 2 層深度陣列（深度候選）數；0 時每筆 draw 的深度取樣檢查直接略過
+    std::atomic<uint64_t> n_dep_rev {0}, dep_logs {0};  // 被非分眼用途撤回的深度眼睛陣列數；非分眼取樣的 log 次數
     static constexpr int kS = 10;
     std::atomic<uint64_t> s[kS] {};  // 0 分眼的立體 RP、1 沒分的立體 RP、2 分眼的 draw、3 立體 RP 裡沒有單眼版的 draw、4 逐層 RP 左、5 逐層 RP 右、6 multiview 不合的 draw、7 query 期間不分的 draw
     uint64_t sp_frame = 0;
@@ -1368,6 +1380,9 @@ namespace {
   void mvs_pipe_eye(VkDevice dev_a, VkPipeline app, const VkGraphicsPipelineCreateInfo &ci, const VkGraphicsPipelineCreateInfo *bi, uint32_t pf);
   void mvs_pipe_gone(VkDevice dev_a, VkPipeline app);
   bool mvs_draw_state(Cb *c);
+  void mvs_depth_draw(Cb *c);
+  void mvs_dep_compute(Cb *c);
+  void mvs_dep_img_use(VkImage img, const char *why);
   void mvs_rp_decide(Cb *c, const VkRenderingInfo *info, MvsAt *at, int n);
   void mvs_eyedump(VkQueue queue, const Img &im, uint64_t sc, VkImageLayout lay);
   bool mvs_on();
@@ -2978,6 +2993,7 @@ namespace {
         logfmt("CreateImage：A=%p B=%p %ux%u fmt=%d samples=%d usage=0x%x flags=0x%x chain=%s tid=%d dev#%d", (void *) *out, (void *) im.b, im.w, im.h, (int) im.format, (int) im.samples, (unsigned) im.usage, (unsigned) ci2.flags, ch.c_str(), (int) vos::tid_now(), g.devno);
       }
     }
+    if (im.layers == 2 && (im.usage & VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT) && !(im.usage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT)) g_mvs.n_depc.fetch_add(1, std::memory_order_relaxed);
     g.images[K(*out)] = im;
     return r;
   }
@@ -2989,6 +3005,7 @@ namespace {
     if (it != g.images.end() && it->second.vs) vs_image_gone(K(h), it->second);  // B 上延後配置的影像：B 的影像在這裡銷毀
     if (it != g.images.end() && it->second.ep_w) ep_image_gone(it->second);
     if (it != g.images.end() && it->second.b && g.B.destroy_image) s1b_defer([b = it->second.b] { g.B.destroy_image(g.dev_b, b, nullptr); });
+    if (it != g.images.end() && it->second.layers == 2 && (it->second.usage & VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT) && !(it->second.usage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT)) g_mvs.n_depc.fetch_sub(1, std::memory_order_relaxed);
     g.images.erase(K(h));
     if (g.A.destroy_image) g.A.destroy_image(dev, h, ac);
   }
@@ -3971,7 +3988,7 @@ namespace {
       c->rp_has_depth = false;
       c->rp_has_stencil = false;
       c->has_pipe = false;
-      c->mvs_split = c->mvs_tgt = false;
+      c->mvs_split = c->mvs_tgt = c->mvs_shape = c->mvs_undec = false;
       c->mvs_vma = c->mvs_vmb = c->mvs_pk = c->mvs_want = c->mvs_bound = 0;
       c->mvs_pa = c->mvs_pb = VK_NULL_HANDLE;
       c->has_sets = false;
@@ -4188,6 +4205,7 @@ namespace {
     std::unique_lock lk(g.mu);
     hit("vkCmdCopyImageToBuffer");
     Cb *c = cb_of(cb);
+    mvs_dep_img_use(src, "深度陣列被拷貝到 buffer");
     if (g.split_viewport && !g.out_local && g.split_mid < 4) logfmt("拷貝到 buffer layout=%d", (int) sl);
     split_prepare_read(lk, c, cb, src);
     VkImageLayout sl_a = sl;

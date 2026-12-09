@@ -14,6 +14,9 @@
 //   根：XR swapchain 的影像；或逐層複製（第 l 層 → 第 l 層）到 swapchain／另一張眼睛陣列的 2 層來源。
 //   附件：和眼睛陣列出現在同一層繪圖裡的 2 層陣列（深度、MSAA color、resolve 目標）。
 //   取樣：目標是眼睛陣列的繪圖所取樣的 2 層 color 陣列（後處理鏈；深度格式的不算——set_each_img 只回報 color attachment）。
+//   深度取樣：2 層的深度（或深度／模板）陣列，若觀察到的用途全是「分眼的繪圖用整張 2 層的 view 取樣它」（至少在兩個不同幀都看到），
+//             也記成眼睛陣列——這樣只畫進它的深度 prepass（沒有 color 附件）也會分眼。看過任何非分眼的用途（非分眼繪圖取樣、只取一層的 view、
+//             push descriptor、複製／blit／resolve、所在的繪圖不是整張 2 層的立體繪圖）就記成不可分。
 //   認定是一層一層往回傳的，還沒認到之前兩張卡都畫兩眼（結果等於單卡）。
 // 只在一層上的繪圖（view 只含眼睛陣列的第 0 層或第 1 層）：只送那一眼的卡（mp_begin_rp 的 tag）。
 // 立體繪圖裡沒有單眼版的 pipeline（沒寫 gl_Layer、有 geometry／tessellation、看不到 shader、改寫不了）：那一筆兩張卡都照原樣畫。
@@ -30,8 +33,13 @@ void mvs_mark(uint64_t key, Img &im, const char *why) {
   im.mvs_eye = 1;
   g_mvs.n_arr++;
   g_mvs.learn_until.store(g_mp.frame.load() + 180);
+  g_mvs.last_mark_f.store(g_mp.frame.load());  // 眼睛陣列集合最近一次變動的幀：深度取樣的「待定」靠它判斷集合是否已穩定
   if (g_mvs.mark_logs++ < 120)
     logfmt("MVS：影像 %llx %ux%u fmt=%d samples=%u 記成眼睛陣列（%s）", (unsigned long long) key, im.w, im.h, (int) im.format, (unsigned) im.samples, why);
+}
+// 2 層的深度（或深度／模板）陣列：只當 depth-stencil attachment 用，不當 color attachment
+bool mvs_is_depth2(const Img &im) {
+  return im.layers == 2 && (im.usage & VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT) && !(im.usage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT);
 }
 void mvs_unmark(uint64_t key, Img &im, const char *why) {
   if (im.mvs_eye == 2) return;
@@ -339,23 +347,36 @@ void mvs_bind(Cb *c, VkPipeline pipe) {
 
 // mp_begin_rp 裡呼叫（拿著 g.mu 的內層）。at：這一層繪圖的附件。
 void mvs_rp_decide(Cb *c, const VkRenderingInfo *info, MvsAt *at, int n) {
-  c->mvs_split = c->mvs_tgt = false;
+  c->mvs_split = c->mvs_tgt = c->mvs_shape = c->mvs_undec = false;
   c->mvs_vma = c->mvs_vmb = 0;
+  c->mvs_ak[0] = c->mvs_ak[1] = 0;
   if (g_mvs.split <= 0 || n == 0) return;
-  bool any_eye = false, all_full = true, bad = false;
+  bool any_eye = false, all_full = true, bad = false, undec = false;
+  int nk = 0;
   for (int i = 0; i < n; i++) {
     Img &im = *at[i].im;
     if (im.layers == 2 && im.mvs_eye == 0 && mp_is_sc(at[i].key)) mvs_mark(at[i].key, im, "XR swapchain");
+    // 記下 2 層附件的 key（log 用）；2 層的 color 附件還沒認定＝這一層繪圖是不是眼睛陣列目標還沒定（深度取樣先記待定）
+    if (im.layers == 2 && nk < 2) c->mvs_ak[nk++] = at[i].key;
+    if (im.layers == 2 && im.mvs_eye == 0 && !mvs_is_depth2(im)) undec = true;
     if (im.mvs_eye == 1) any_eye = true;
     if (im.mvs_eye == 2) bad = true;
     if (!(im.layers == 2 && at[i].base == 0 && at[i].n == 2)) all_full = false;
   }
+  c->mvs_undec = undec && !(any_eye && !bad);
   if (!any_eye || bad) return;
   for (int i = 0; i < n; i++)
     if (at[i].im->layers == 2 && at[i].im->mvs_eye == 0) mvs_mark(at[i].key, *at[i].im, "和眼睛陣列在同一層繪圖");
   c->mvs_tgt = true;
+  c->mvs_undec = false;
   const bool inst = info->viewMask == 0 && info->layerCount == 2, mv = info->viewMask == 3;
-  if (!(inst || mv) || !all_full) return;
+  c->mvs_shape = (inst || mv) && all_full;
+  if (!c->mvs_shape) {
+    // 深度取樣規則記下的深度陣列出現在不是整張 2 層立體繪圖的繪圖裡：不是我們預期的用法，撤回
+    for (int i = 0; i < n; i++)
+      if (at[i].im->mvs_dep && at[i].im->mvs_eye == 1) at[i].im->mvs_dbad = 1, g_mvs.n_dep_rev.fetch_add(1, std::memory_order_relaxed), mvs_unmark(at[i].key, *at[i].im, "深度陣列出現在不是整張 2 層立體繪圖的繪圖");
+    return;
+  }
   if ((mv && !g_mvs.mv_ok.load()) || !c->b_recording || !c->b_ok || g.split_off || g.b_failed) {
     g_mvs.s[1].fetch_add(1, std::memory_order_relaxed);
     return;
@@ -366,6 +387,72 @@ void mvs_rp_decide(Cb *c, const VkRenderingInfo *info, MvsAt *at, int n) {
     c->mvs_vmb = g_mp.verify == 2 ? 0 : 2;
   }
   g_mvs.s[0].fetch_add(1, std::memory_order_relaxed);
+}
+
+// 非分眼的用途：2 層深度陣列（由深度取樣規則記的，或還沒認的候選）從此不可分／不再是候選
+void mvs_dep_other(uint64_t key, Img &im, const char *why) {
+  if (!mvs_is_depth2(im) || !(im.mvs_dep || im.mvs_eye == 0)) return;
+  if (!im.mvs_dbad && im.mvs_eye == 0) {  // 還沒認定的候選被標壞：也算進統計
+    g_mvs.n_dep_bad.fetch_add(1, std::memory_order_relaxed);
+    if (g_mvs.dep_logs.fetch_add(1, std::memory_order_relaxed) < 60) logfmt("MVS：深度候選 %llx %ux%u 標為不可分眼（%s）", (unsigned long long) key, im.w, im.h, why);
+  }
+  im.mvs_dbad = 1;
+  im.mvs_dpend = 0;
+  if (im.mvs_dep && im.mvs_eye == 1) g_mvs.n_dep_rev.fetch_add(1, std::memory_order_relaxed), mvs_unmark(key, im, why);
+}
+
+// 深度取樣規則：目標是眼睛陣列的繪圖取樣到 2 層深度陣列。呼叫端拿著 g.mu。
+// 分眼的用途＝這一層繪圖長得像可分眼的立體繪圖，而且用整張 2 層（第 0 層起、2 層）的 view 取樣；其他一律是非分眼用途。
+void mvs_dep_sample(Cb *c, uint64_t id, const ImgSub *x) {
+  auto it = g.images.find(id);
+  if (it == g.images.end()) return;
+  Img &im = it->second;
+  if (!mvs_is_depth2(im) || im.mvs_eye == 2 || (im.mvs_eye == 1 && !im.mvs_dep)) return;  // 別的規則認定的不管
+  if (!(c->mvs_shape && x && x->base == 0 && x->n == 2)) {
+    // 取樣的這一層繪圖還有 2 層 color 附件沒認定是不是眼睛陣列：眼睛陣列的認定是一層一層往回傳的，
+    // 這時下結論會太早。只要 mvs_undec 為真，這次觀察一律只記待定（不標壞），不看全域穩定計時器；
+    // 之後同一張深度陣列再被取樣時重新判斷：該 pass 的附件已認定（眼睛陣列→走分眼分支；非眼睛→落到下面標壞）。
+    // 待定超過 MvsGlobal::kDepPendMax 幀仍未認定，保守視為非分眼用途。
+    if (im.mvs_eye == 0 && !im.mvs_dbad && !im.mvs_dep && c->mvs_undec) {
+      const uint64_t f = g_mp.frame.load(std::memory_order_relaxed);
+      if (!im.mvs_dpend) {
+        im.mvs_dpend = 1;
+        im.mvs_dpend_f = f;
+        if (g_mvs.dep_logs.fetch_add(1, std::memory_order_relaxed) < 60)
+          logfmt("MVS：深度陣列 %llx %ux%u 被附件還沒認定的 pass 取樣，先記待定（pass %ux%u layers=%u shape=%d pend=1 attach=%llx/%llx）", (unsigned long long) id, im.w, im.h, c->render_w, c->render_h, (unsigned) c->rp_layers, c->mvs_shape ? 1 : 0, (unsigned long long) c->mvs_ak[0], (unsigned long long) c->mvs_ak[1]);
+        return;
+      }
+      if (f < im.mvs_dpend_f + MvsGlobal::kDepPendMax) return;
+      if (g_mvs.dep_logs.fetch_add(1, std::memory_order_relaxed) < 60)
+        logfmt("MVS：深度陣列 %llx %ux%u 待定超過 %u 幀仍未認定，保守視為非分眼（pend=1 attach=%llx/%llx）", (unsigned long long) id, im.w, im.h, (unsigned) MvsGlobal::kDepPendMax, (unsigned long long) c->mvs_ak[0], (unsigned long long) c->mvs_ak[1]);
+    }
+    // 非分眼的取樣：點名這一層繪圖（大小、是否立體形狀、附件 key）和影像（mvs_unmark 另外會記影像撤回的那一行）
+    if ((im.mvs_dep && im.mvs_eye == 1) || (im.mvs_eye == 0 && !im.mvs_dbad)) {
+      if (g_mvs.dep_logs.fetch_add(1, std::memory_order_relaxed) < 60)
+        logfmt("MVS：深度陣列 %llx %ux%u 被非分眼的 pass 取樣（pass %ux%u layers=%u shape=%d push=%d attach=%llx/%llx pend=%d）；不可分眼", (unsigned long long) id, im.w, im.h, c->render_w, c->render_h, (unsigned) c->rp_layers, c->mvs_shape ? 1 : 0, x ? 0 : 1, (unsigned long long) c->mvs_ak[0], (unsigned long long) c->mvs_ak[1], (int) im.mvs_dpend);
+    }
+    return mvs_dep_other(id, im, "深度陣列被非分眼的繪圖或單層 view 取樣");
+  }
+  im.mvs_dpend = 0;  // 這一次是分眼用途：之前的待定作廢
+  if (im.mvs_dbad || im.mvs_dep) return;
+  const uint64_t f = g_mp.frame.load(std::memory_order_relaxed) + 1;
+  if (im.mvs_dlast == f) return;
+  im.mvs_dlast = f;
+  if (++im.mvs_dseen < 2) return;
+  im.mvs_dep = 1;
+  g_mvs.n_dep++;
+  mvs_mark(id, im, "深度陣列只被分眼的繪圖取樣");
+}
+
+void mvs_scan_depth(Cb *c);
+
+// 所有 pass 的每一筆 draw：有深度候選時，學習期每筆、之後每 64 幀的那一幀，檢查綁到的深度陣列
+// 沒有深度候選（n_depc==0）或分眼未啟用時只花兩次 relaxed 讀取
+void mvs_depth_draw(Cb *c) {
+  if (g_mvs.n_depc.load(std::memory_order_relaxed) <= 0 || g_mvs.split <= 0) return;
+  const uint64_t f = g_mp.frame.load(std::memory_order_relaxed);
+  if (f >= g_mvs.learn_until.load(std::memory_order_relaxed) && (f & 63) != 0) return;
+  mvs_scan_depth(c);
 }
 
 // 目標是眼睛陣列的繪圖取樣到的 2 層 color 陣列：也是眼睛陣列（學習期才掃）
@@ -381,6 +468,50 @@ void mvs_scan_samples(Cb *c) {
       if (!st) see(x.img);
     });
   for (uint64_t id : c->push_imgs) see(id);
+  mvs_scan_depth(c);
+}
+
+// 這一筆 draw 的描述子集綁到的 2 層深度陣列（候選或已認的）：逐一檢查是不是非分眼的用途。
+// 呼叫端拿著 g.mu（HotLock 可重入）。沒有深度候選時由呼叫端用 n_depc 提早離開。
+// 走一個描述子集裡綁到的深度附件（set_each_img 不回報深度格式的 attachment，這裡自己走一遍）；fn(影像 id, view 範圍)
+template <class F> void mvs_depth_sets(VkDescriptorSet s, F fn) {
+  if (!s) return;
+  SetRec &r = *set_rec(s);
+  if (!r.px || !r.dsl) return;
+  std::vector<uint32_t> seen;
+  set_arena_imgs(r, seen, [&](uint32_t, bool, const ImgSub &x, bool dep) {
+    if (dep) fn(x.img, &x);
+  }, true);
+  if (r.imgs)
+    for (auto &e : *r.imgs)
+      if (e.dep && std::find(seen.begin(), seen.end(), e.key) == seen.end()) fn(e.sub.img, &e.sub);
+}
+
+void mvs_scan_depth(Cb *c) {
+  if (g_mvs.n_depc.load(std::memory_order_relaxed) <= 0) return;
+  HotLock lk(g.mu);
+  for (VkDescriptorSet s : c->gsets) mvs_depth_sets(s, [&](uint64_t id, const ImgSub *x) { mvs_dep_sample(c, id, x); });
+  for (uint64_t id : c->push_imgs) mvs_dep_sample(c, id, nullptr);  // push descriptor 不知道 view 的範圍：有深度候選就當非分眼用途（保守）
+}
+
+// compute dispatch：compute 描述子集綁到候選或已認定的 2 層深度陣列，一律是非分眼用途。呼叫端拿著 g.mu。
+void mvs_dep_compute(Cb *c) {
+  if (!c || g_mvs.n_depc.load(std::memory_order_relaxed) <= 0 || g_mvs.split <= 0) return;
+  const uint64_t f = g_mp.frame.load(std::memory_order_relaxed);
+  if (f >= g_mvs.learn_until.load(std::memory_order_relaxed) && (f & 63) != 0) return;
+  HotLock lk(g.mu);
+  for (VkDescriptorSet s : c->csets)
+    mvs_depth_sets(s, [&](uint64_t id, const ImgSub *) {
+      auto it = g.images.find(id);
+      if (it != g.images.end()) mvs_dep_other(id, it->second, "深度陣列被 compute 綁定");
+    });
+}
+
+// image→buffer 拷貝：讀走深度陣列的內容，是非分眼用途。呼叫端拿著 g.mu。
+void mvs_dep_img_use(VkImage img, const char *why) {
+  if (g_mvs.n_depc.load(std::memory_order_relaxed) <= 0 || g_mvs.split <= 0) return;
+  auto it = g.images.find(K(img));
+  if (it != g.images.end()) mvs_dep_other(K(img), it->second, why);
 }
 
 // 每一筆 draw 之前：決定兩張卡各自要不要用單眼版；和已經綁的不同就重綁。回傳 true＝這一筆不能畫（multiview 對不上）。
@@ -458,6 +589,8 @@ bool mvs_note_eye_sc(uint64_t skey, Img &src, uint64_t dkey, const VkImageSubres
 // 複製／blit：逐層對到 swapchain 或眼睛陣列的 2 層來源也是眼睛陣列；跨層的複製讓兩邊都不可分
 void mvs_note_xfer(uint64_t skey, Img &src, uint64_t dkey, Img &dst, const VkImageSubresourceLayers &ss, const VkImageSubresourceLayers &ds, bool dst_is_sc) {
   if (g_mvs.split <= 0) return;
+  mvs_dep_other(skey, src, "深度陣列被複製／blit");
+  mvs_dep_other(dkey, dst, "深度陣列被複製／blit");
   if (dst_is_sc && dst.layers == 1) {
     if (ds.layerCount == 1) mvs_note_eye_sc(skey, src, dkey, ss);
     return;
@@ -478,7 +611,10 @@ void mvs_note_xfer(uint64_t skey, Img &src, uint64_t dkey, Img &dst, const VkIma
 void mvs_note_resolve(VkImage src, VkImage dst, const VkImageSubresourceLayers &ss, const VkImageSubresourceLayers &ds) {
   if (mp_mode() <= 0 || g_mvs.split <= 0) return;
   auto is = g.images.find(K(src)), id = g.images.find(K(dst));
-  if (is == g.images.end() || id == g.images.end() || id->second.layers != 1) return;
+  if (is == g.images.end() || id == g.images.end()) return;
+  mvs_dep_other(K(src), is->second, "深度陣列被 resolve");
+  mvs_dep_other(K(dst), id->second, "深度陣列被 resolve");
+  if (id->second.layers != 1) return;
   Img &S = is->second, &D = id->second;
   if (mp_is_sc(K(dst))) {
     if (ds.layerCount == 1) mvs_note_eye_sc(K(src), S, K(dst), ss);
@@ -494,15 +630,15 @@ void mvs_split_stats(double frames) {
   if (g_mvs.split <= 0) return;
   uint64_t v[MvsGlobal::kS];
   for (int i = 0; i < MvsGlobal::kS; i++) v[i] = g_mvs.s[i].exchange(0, std::memory_order_relaxed);
-  uint64_t ni, nm, nf, ro, rf, na, nb;
+  uint64_t ni, nm, nf, ro, rf, na, nb, nd, nr, nbd;
   {
     std::lock_guard lk(g_mvs.mu);
     ni = g_mvs.n_pk_inst, nm = g_mvs.n_pk_mv, nf = g_mvs.n_pk_fail, ro = g_mvs.n_rw_ok, rf = g_mvs.n_rw_fail;
   }
-  na = g_mvs.n_arr, nb = g_mvs.n_arr_bad;
+  na = g_mvs.n_arr, nb = g_mvs.n_arr_bad, nd = g_mvs.n_dep, nr = g_mvs.n_dep_rev.load(std::memory_order_relaxed), nbd = g_mvs.n_dep_bad.load(std::memory_order_relaxed);
   const double d = frames > 0 ? frames : 1.0;
-  logfmt("MVS-SPLIT 每幀：立體RP 分眼=%.1f 沒分=%.1f | 立體RP 裡的 draw 分眼=%.1f 照原樣(沒有單眼版)=%.1f 其中query期間=%.1f multiview不合=%.1f | 逐層RP 左=%.1f 右=%.1f | 累計 眼睛陣列=%llu 不可分=%llu 單眼pipeline instancing=%llu multiview=%llu 失敗=%llu shader改寫 ok=%llu fail=%llu multiview可分=%d",
-    v[0] / d, v[1] / d, v[2] / d, v[3] / d, v[7] / d, v[6] / d, v[4] / d, v[5] / d, (unsigned long long) na, (unsigned long long) nb, (unsigned long long) ni, (unsigned long long) nm, (unsigned long long) nf,
+  logfmt("MVS-SPLIT 每幀：立體RP 分眼=%.1f 沒分=%.1f | 立體RP 裡的 draw 分眼=%.1f 照原樣(沒有單眼版)=%.1f 其中query期間=%.1f multiview不合=%.1f | 逐層RP 左=%.1f 右=%.1f | 累計 眼睛陣列=%llu 其中深度陣列=%llu 深度陣列被非分眼用途撤回=%llu 深度候選被標壞=%llu 不可分=%llu 單眼pipeline instancing=%llu multiview=%llu 失敗=%llu shader改寫 ok=%llu fail=%llu multiview可分=%d",
+    v[0] / d, v[1] / d, v[2] / d, v[3] / d, v[7] / d, v[6] / d, v[4] / d, v[5] / d, (unsigned long long) na, (unsigned long long) nd, (unsigned long long) nr, (unsigned long long) nbd, (unsigned long long) nb, (unsigned long long) ni, (unsigned long long) nm, (unsigned long long) nf,
     (unsigned long long) ro, (unsigned long long) rf, g_mvs.mv_ok.load() ? 1 : 0);
 }
 

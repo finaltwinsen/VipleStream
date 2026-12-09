@@ -792,6 +792,7 @@ VKAPI_ATTR void VKAPI_CALL CmdDispatch(VkCommandBuffer cb, uint32_t x, uint32_t 
   hit("vkCmdDispatch");
   ensure_swap_dispatch();
   Cb *c = cb_of(cb);
+  mvs_dep_compute(c);  // compute 綁到深度候選／已認定的深度陣列：非分眼用途
   split_prepare_read(lk, c, cb, VK_NULL_HANDLE);
   bool a_only = c && g.split_viewport && !g.out_local && bound_samples(c, false, true) && !bound_samples(c, true, false);
   if (a_only) {

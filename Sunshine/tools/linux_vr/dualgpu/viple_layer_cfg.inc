@@ -122,11 +122,12 @@ void report_degraded(uint32_t reason, const char *detail) {
 // split_draws／eye_draws：分到單眼的 draw（逐眼分類的左右眼＋multiview 分眼）／逐眼分類看過的全部；one_gpu_draws／side_draws：只送一張卡的／送卡的全部
 void report_split_stats(uint64_t split_draws, uint64_t eye_draws, uint64_t one_gpu_draws, uint64_t side_draws, double frames, const char *detail) {
   static std::atomic<uint32_t> sent {0};
-  if (eye_draws == 0 || side_draws == 0 || frames <= 0.0 || g_dual_state.load(std::memory_order_acquire) != (uint32_t) viple_vr_ipc::LayerState::DualReady) return;
+  if (side_draws == 0 || frames <= 0.0 || g_dual_state.load(std::memory_order_acquire) != (uint32_t) viple_vr_ipc::LayerState::DualReady) return;
   const LayerCfg &c = layer_cfg();
   if (c.fd < 0 || sent.fetch_add(1) >= 60) return;
-  const uint64_t split = split_draws > eye_draws ? eye_draws : split_draws;
-  const viple_vr_ipc::LayerReport m = viple_vr_ipc::make_split_stats((uint32_t) getpid(), (uint32_t) (split * 1000 / eye_draws),
+  // 沒有逐眼分類（eye_draws==0）時照樣送，split=0：伺服器才看得到「雙卡沒分眼」的情況
+  const uint64_t split = eye_draws == 0 ? 0 : split_draws > eye_draws ? eye_draws : split_draws;
+  const viple_vr_ipc::LayerReport m = viple_vr_ipc::make_split_stats((uint32_t) getpid(), (uint32_t) (eye_draws == 0 ? 0 : split * 1000 / eye_draws),
     (uint32_t) (one_gpu_draws * 1000 / side_draws), (uint32_t) ((double) side_draws / frames + 0.5), detail);
   vos::conn_send_nb(c.fd, &m, sizeof m);
 }
