@@ -64,6 +64,7 @@ struct GenTx {
   VkShaderModule h(VkShaderModule x) { return look(g.shaders, x); }
   VkDescriptorPool h(VkDescriptorPool x) { return x ? (ok = false, x) : x; }
   VkImage h(VkImage x) {
+    if (x) ep_gen_img(x);  // §EP-SKIP：產生的包裝用到追蹤中的輸出，保守當成 B 讀（viple_layer_ep.inc）
     if (x && !g.vs_lazy.empty())
       if (VkImage b = vs_gen_img(*this, x); b || skip) return b;  // B 上延後配置的影像（viple_layer_vsave.inc）
     return lookb(g.images, x);
@@ -334,6 +335,7 @@ void note_push_imgs(VkCommandBuffer cb, uint32_t n, const VkWriteDescriptorSet *
       if (v != g.views.end()) c->push_imgs.push_back(K(v->second.image));
     }
   }
+  ep_push(c);  // §EP-SKIP（viple_layer_ep.inc）
 }
 VKAPI_ATTR void VKAPI_CALL PushSet2(VkCommandBuffer cb, const VkPushDescriptorSetInfo *info) {
   std::lock_guard lk(g.mu);
@@ -449,6 +451,7 @@ VKAPI_ATTR void VKAPI_CALL NextSub2(VkCommandBuffer cb, const VkSubpassBeginInfo
 VKAPI_ATTR void VKAPI_CALL ExecCmds(VkCommandBuffer cb, uint32_t n, const VkCommandBuffer *cbs) {
   std::lock_guard lk(g.mu);
   hit("vkCmdExecuteCommands");
+  ep_disable("次級 command buffer（錄製順序不是執行順序）");  // §EP-SKIP（viple_layer_ep.inc）
   auto f = fn2<PFN_vkCmdExecuteCommands>(5, "vkCmdExecuteCommands");
   Cb *c = cb_of(cb);
   std::vector<VkCommandBuffer> bs;

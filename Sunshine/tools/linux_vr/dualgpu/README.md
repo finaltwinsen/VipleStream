@@ -66,6 +66,21 @@ variable rate shading（`VK_KHR_fragment_shading_rate` 的密度附件）少算�
   （眼睛是 8× MSAA）的 `2x2`、`4x4` 周邊實際都是 1×2，`2x1` 那一圈也是 1×2。
 - log：`[VIPLE-VR-DUAL] asym-vrs ...`（開了沒有、裝置支援的密度、附件建好沒有、每幀掛了幾個繪圖層）。
 
+## 另一眼的前置繪圖層不在第二張卡畫（`VIPLE_MIRROR_SKIP_OTHER_EYE_PRE`，預設關；白名單裡桌球開）
+
+多 pass 遊戲每一眼前面常有自己的前置繪圖層（深度 prepass、陰影圖、螢幕空間陰影）。它們沒有眼別，所以兩張卡都畫，但左眼那一組
+只給左眼的場景層用，B 白畫了。程式在 `viple_layer_ep.inc`。
+
+- 規則：一個兩張卡都畫、沒有眼別的繪圖層，如果它的每個輸出在 B 下一次讀之前都會被 B 自己在同一條 command buffer 裡整張蓋掉
+  （loadOp 不是 LOAD、renderArea 滿版），而且讀它的只有同樣可以跳的繪圖層，就是「另一眼的前置繪圖層」，B 不 begin。
+  B 的讀包括 descriptor 取樣（含深度格式）、以 LOAD 當 attachment、copy 的來源與目的、push descriptor、產生的包裝。
+  綁了 storage 類 descriptor 的繪圖層一律不跳。
+- 學習：繪圖層的鍵＝attachment 與 loadOp、renderArea 的雜湊＋這個雜湊在這條 command buffer 第幾次出現；每條 command buffer
+  結束時結算，連續 30 次乾淨才開始跳。
+- 安全網：跳過之後 B 在蓋掉之前讀到它的輸出、輸出到 command buffer 結束都沒被蓋掉、或被別條 command buffer 蓋掉，這個鍵就
+  永遠改回 B 照畫（那一次 B 讀到舊內容）。舊式 render pass 出現時，還在追蹤的輸出一律當成被讀。
+- log：`[VIPLE-VR-DUAL] ep-skip ...`（學到哪些繪圖層、安全網改回、每 5 秒 B 跳過幾層幾個 draw）。
+
 ## 授權
 
 GPL-3.0，與 VipleStream server 相同。`gen/` 的產生器讀 Khronos 的 `vk.xml`（Apache-2.0）。

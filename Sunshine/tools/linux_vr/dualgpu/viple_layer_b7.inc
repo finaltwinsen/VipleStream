@@ -1055,7 +1055,9 @@ VKAPI_ATTR void VKAPI_CALL CmdBeginRendering(VkCommandBuffer cb, const VkRenderi
   }
   if (c && info) mp_begin_rp(c, info);
   // 第二張卡的顯存節省：只屬於左眼、旁觀鏡頭、第一幀還不知道眼別的繪圖層 B 不 begin（viple_layer_vsave.inc）
-  const bool vs_skip_b = c && info && vs_rp(c, info);
+  const bool vs_skip_v = c && info && vs_rp(c, info);
+  // 另一眼的前置繪圖層（B 之後讀不到它的輸出）B 也不 begin（viple_layer_ep.inc）
+  const bool vs_skip_b = (c && info && ep_rp(c, info, vs_skip_v)) || vs_skip_v;
   if (vs_skip_b && c->b_recording) {
     c->skip_rp++;  // 和 begin 失敗同一套：之後的 draw、clear 不在 B 錄，end 也跳過
     c->b_rp = false;
@@ -1098,6 +1100,7 @@ VKAPI_ATTR void VKAPI_CALL CmdBeginRendering(VkCommandBuffer cb, const VkRenderi
     }
     if (!ok) {
       // 這一層 begin 沒有鏡像。後面的 draw／end 要跟著跳過，否則 B 的 CB 不合法。
+      ep_disable("B 上 begin 失敗");
       c->skip_rp++;
       c->b_rp = false;
       if (c->mvs_vma || c->mvs_vmb) c->mvs_split = false, c->mvs_vma = c->mvs_vmb = 0;  // multiview：第二張卡畫不了，第一張卡照原樣兩眼都畫
@@ -1127,6 +1130,7 @@ VKAPI_ATTR void VKAPI_CALL CmdEndRendering(VkCommandBuffer cb) {
   Cb *c = cb_hot(cb);
   RecLock lk(g.mu, !g.out_local || (c && !c->aq.empty()));
   hit("vkCmdEndRendering");
+  ep_end_rp(c);
   mp_end_rp(c);
   if (c && !c->aq.empty()) s2b_rp_end(c);
   if (c && !c->res_pend.empty()) img_apply_resolves(c);
@@ -1428,6 +1432,7 @@ VKAPI_ATTR void VKAPI_CALL CmdClearColor(VkCommandBuffer cb, VkImage img, VkImag
     auto it = g.images.find(K(img));
     if (it != g.images.end() && it->second.b) g.B.cmd_clear_color(c->b, it->second.b, layout, color, n, ranges);
     else miss("vkCmdClearColorImage");
+    ep_clear(c, img, n, ranges);
   }
   note_clear_img(img);
   img_cleared(img, n, ranges);

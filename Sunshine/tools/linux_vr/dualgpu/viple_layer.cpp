@@ -349,6 +349,7 @@ namespace {
     uint32_t key;
     bool storage;
     ImgSub sub;
+    bool dep = false;  // 深度格式的 attachment（set_each_img 不回報；給 §EP-SKIP 的讀取偵測，viple_layer_ep.inc）
   };
   struct Img {
     VkImage b = VK_NULL_HANDLE;
@@ -376,6 +377,7 @@ namespace {
     uint8_t vs = 0;                            // 第二張卡的顯存節省（viple_layer_vsave.inc）：0 一般、1 B 上延後（還沒配置，b 先是空的）、2 延後之後已配置
     bool vs_spec = false, vs_need = false;     // 當成旁觀鏡頭（只在第一張卡畫）；B 後來要用到它（改回兩張卡都畫）
     uint32_t vs_kb = 0;                        // 延後的那塊在 B 上的大小（KB，統計用）
+    uint32_t ep_w = 0;                         // §EP-SKIP：B 上目前的內容是哪一個候選繪圖層寫的（EpFr id；0＝不追蹤，見 viple_layer_ep.inc）
   };
   struct View {
     VkImageView b = VK_NULL_HANDLE;
@@ -465,6 +467,9 @@ namespace {
     int8_t mp_side = 2;  // 多 pass 立體：這一層繪圖送哪張卡（0 第一張、1 第二張、2 兩張）
     uint32_t vs_seq = 0;  // 第幾層繪圖（每次 BeginRendering 加一；viple_layer_vsave.inc）
     int8_t mp_tag = 0;   // 這一層繪圖屬於哪一眼（1 左、2 右、0 都不是或還不能確定）；只記錄模式也會算
+    uint32_t ep_cur = 0;  // §EP-SKIP：目前這一層是哪個候選繪圖層（EpFr id；0＝不是候選或在繪圖層外；0xffffffff＝B 不畫這一層）
+    bool ep_skip = false; // §EP-SKIP：這一層是另一眼的前置繪圖層、B 跳過
+    std::vector<uint64_t> ep_h;  // §EP-SKIP：這條 command buffer 裡 B 畫過的繪圖層的 attachment 雜湊（算「第幾次出現」）
     uint8_t mp_sc_mask = 0;  // 這條 command buffer 把畫面複製進 XR swapchain 的哪幾層
     uint32_t mp_draws = 0;
     uint32_t mvs_pf = 0;  // 偵查：目前綁的 graphics pipeline 的旗標（viple_layer_mvs.inc）
@@ -1391,6 +1396,19 @@ namespace {
   bool vs_rp(Cb *c, const VkRenderingInfo *info);
   void vs_rp_need(Cb *c, const VkRenderingInfo *info);
   void vs_stats();
+  // §EP-SKIP 另一眼的前置繪圖層不在 B 畫（viple_layer_ep.inc）
+  bool ep_rp(Cb *c, const VkRenderingInfo *info, bool vs_skip);
+  void ep_end_rp(Cb *c);
+  void ep_bind(Cb *c, const BindRec &r);
+  void ep_push(Cb *c);
+  void ep_xfer(Cb *c, VkImage src, VkImage dst);
+  void ep_clear(Cb *c, VkImage img, uint32_t n, const VkImageSubresourceRange *ranges);
+  void ep_gen_img(VkImage x);
+  void ep_image_gone(Img &im);
+  void ep_cb_close(Cb *c, bool ended);
+  void ep_disable(const char *why);
+  void ep_legacy_rp(Cb *c);
+  void ep_stats(double df);
 
   // ---------------------------------------------------------------- 擷取環
 
@@ -2965,6 +2983,7 @@ namespace {
     hit("vkDestroyImage");
     auto it = g.images.find(K(h));
     if (it != g.images.end() && it->second.vs) vs_image_gone(K(h), it->second);  // B 上延後配置的影像：B 的影像在這裡銷毀
+    if (it != g.images.end() && it->second.ep_w) ep_image_gone(it->second);
     if (it != g.images.end() && it->second.b && g.B.destroy_image) s1b_defer([b = it->second.b] { g.B.destroy_image(g.dev_b, b, nullptr); });
     g.images.erase(K(h));
     if (g.A.destroy_image) g.A.destroy_image(dev, h, ac);
@@ -3938,6 +3957,7 @@ namespace {
       c->split_need = false;
       c->n_drawn = 0;
       c->skip_rp = 0;
+      ep_cb_close(c, false);  // §EP-SKIP：沒結束就重錄的，候選層一律不算乾淨
       c->begin_flags = bi ? bi->flags : 0;
       c->inside_rp = false;
       c->b_rp = false;
@@ -4000,6 +4020,7 @@ namespace {
     uint64_t t0 = now_ns();
     Cb *c = cb_of(cb);
     if (c) append_capture(c, cb);
+    if (c) ep_cb_close(c, true);  // §EP-SKIP：這條 command buffer 裡的候選繪圖層結算
     if (c && c->b_recording && g.B.end_cb) {
       g.B.end_cb(c->b);
       c->b_recording = false;
@@ -4182,6 +4203,7 @@ namespace {
     hit("vkCmdBeginRenderPass");
     uint64_t t0 = now_ns();
     Cb *c = cb_of(cb);
+    ep_legacy_rp(c);  // §EP-SKIP：attachment 追蹤不到，還在追蹤的輸出一律當成被 B 讀（viple_layer_ep.inc）
     if (c) {
       c->has_draw = true;
       if (g.out_local) {  // 傳統 render pass 不分眼，兩張卡都畫整張
@@ -5169,6 +5191,7 @@ namespace {
 #include "viple_layer_mvx.inc"
 #include "viple_layer_vsave.inc"
 #include "viple_layer_vrs.inc"
+#include "viple_layer_ep.inc"
 
   struct Hook {
     const char *name;

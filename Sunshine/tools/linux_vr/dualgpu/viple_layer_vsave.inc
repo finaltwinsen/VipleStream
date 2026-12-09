@@ -365,6 +365,7 @@ VKAPI_ATTR void VKAPI_CALL CmdClearDS(VkCommandBuffer cb, VkImage image, VkImage
   auto f = fn2<PFN_vkCmdClearDepthStencilImage>(13, "vkCmdClearDepthStencilImage");
   Cb *c = cb_of(cb);
   if (c && c->b_recording && vs_clear(image, nullptr, v)) {
+    ep_clear(c, image, n, ranges);
     auto it = g.images.find(K(image));
     if (it == g.images.end() || !it->second.b || !f.b || !v) b_state_bad(c, "vkCmdClearDepthStencilImage");
     else if (n <= 4) {  // 編進第二張卡的錄製佇列（參數照值複製）
@@ -388,7 +389,13 @@ bool vs_need_view(const View &v, const char *why) {
 // ---------------------------------------------------------------- 命令
 
 // copy 類（src 或 dst 可以是 0）：回 true＝B 照做，false＝B 上這筆跳過
+bool vs_xfer0(Cb *c, VkImage src, VkImage dst, VkImageLayout dst_layout, const char *why);
 bool vs_xfer(Cb *c, VkImage src, VkImage dst, VkImageLayout dst_layout, const char *why) {
+  const bool r = vs_xfer0(c, src, dst, dst_layout, why);
+  if (r) ep_xfer(c, src, dst);  // B 照做的 copy：讀了 §EP-SKIP 追蹤中的輸出（viple_layer_ep.inc）
+  return r;
+}
+bool vs_xfer0(Cb *c, VkImage src, VkImage dst, VkImageLayout dst_layout, const char *why) {
   auto is = src ? g.images.find(K(src)) : g.images.end();
   auto id = dst ? g.images.find(K(dst)) : g.images.end();
   if (is != g.images.end() && is->second.vs == 1) {

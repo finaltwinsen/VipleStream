@@ -210,9 +210,10 @@ VkDescriptorSet set_b_of(VkDescriptorSet x) {  // 立刻要用到 handle 的少�
   return *set_rec(x)->b;
 }
 
-// 還在 arena 裡的影像 descriptor，由新到舊，蓋掉的不算。fn(鍵, 是不是 storage, 影像子範圍)
+// 還在 arena 裡的影像 descriptor，由新到舊，蓋掉的不算。fn(鍵, 是不是 storage, 影像子範圍, 是不是深度格式的 attachment)
+// with_dep：也回報深度格式的 attachment（set 自己的清單要記，給 §EP-SKIP 的讀取偵測；set_each_img 不要）
 template <class F>
-void set_arena_imgs(SetRec &r, std::vector<uint32_t> &seen, F fn) {
+void set_arena_imgs(SetRec &r, std::vector<uint32_t> &seen, F fn, bool with_dep = false) {
   const uint64_t *A = r.px->arena.p;
   for (uint32_t sg = r.head; sg && sg <= r.px->arena.n; sg = (uint32_t) (A[sg - 1] >> 32))
     seg_each(A, sg, [&](const DescRaw &x, const uint64_t *q) {
@@ -223,7 +224,8 @@ void set_arena_imgs(SetRec &r, std::vector<uint32_t> &seen, F fn) {
         seen.push_back(key);
         const View *v = q[i * 3 + 1] ? g.views.get(q[i * 3 + 1]) : nullptr;
         const bool st = x.type == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
-        if (v && (st || (v->usage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT))) fn(key, st, v->ref());
+        const bool dep = v && !st && !(v->usage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT) && (v->usage & VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT);
+        if (v && (st || (v->usage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT) || (with_dep && dep))) fn(key, st, v->ref(), dep);
       }
     });
 }
@@ -234,10 +236,10 @@ void set_each_img(VkDescriptorSet s, const std::function<void(bool, const ImgSub
   if (!r.px || !r.dsl) return;
   std::vector<uint32_t> seen;
   std::vector<std::pair<bool, ImgSub>> out;
-  set_arena_imgs(r, seen, [&](uint32_t, bool st, const ImgSub &x) { out.push_back({st, x}); });
+  set_arena_imgs(r, seen, [&](uint32_t, bool st, const ImgSub &x, bool) { out.push_back({st, x}); });
   if (r.imgs)
     for (auto &e : *r.imgs)
-      if (std::find(seen.begin(), seen.end(), e.key) == seen.end()) out.push_back({e.storage, e.sub});
+      if (!e.dep && std::find(seen.begin(), seen.end(), e.key) == seen.end()) out.push_back({e.storage, e.sub});
   for (auto &o : out) fn(o.first, o.second);
 }
 
@@ -250,7 +252,8 @@ void note_desc_images(const VkWriteDescriptorSet &w) {
     const uint32_t key = w.dstBinding * 4096u + w.dstArrayElement + i;
     VkImageView view = w.pImageInfo[i].imageView;
     const View *vt = view ? g.views.get(K(view)) : nullptr;
-    const bool want = vt && (stor || (vt->usage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT));
+    const bool dep = vt && !stor && !(vt->usage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT) && (vt->usage & VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT);
+    const bool want = vt && (stor || (vt->usage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT) || dep);
     if (!want && (!r.imgs || r.imgs->empty())) continue;
     if (!r.imgs) r.imgs = new std::vector<SetImg>;
     auto &v = *r.imgs;
@@ -258,7 +261,7 @@ void note_desc_images(const VkWriteDescriptorSet &w) {
     while (k < v.size() && v[k].key != key) k++;
     if (want) {
       if (k == v.size()) v.push_back({});
-      v[k] = {key, stor, vt->ref()};
+      v[k] = {key, stor, vt->ref(), dep};
     } else if (k < v.size()) v.erase(v.begin() + (long) k);
   }
 }
@@ -269,7 +272,7 @@ void set_settle(SetRec &r) {
   if (r.head) {  // 影像資訊搬到 set 自己的清單
     std::vector<SetImg> v;
     std::vector<uint32_t> seen;
-    set_arena_imgs(r, seen, [&](uint32_t key, bool st, const ImgSub &x) { v.push_back({key, st, x}); });
+    set_arena_imgs(r, seen, [&](uint32_t key, bool st, const ImgSub &x, bool dep) { v.push_back({key, st, x, dep}); }, true);
     if (r.imgs)
       for (auto &o : *r.imgs)
         if (std::find(seen.begin(), seen.end(), o.key) == seen.end()) v.push_back(o);
@@ -689,6 +692,7 @@ void bind_emit(Cb *c, const BindRec &r, bool on_b) {
     bs[i] = set_rec(r.sets[i])->b;
   }
   vs_bind_ctx(nullptr, nullptr);
+  if (ok) ep_bind(c, r);  // §EP-SKIP：B 要畫的繪圖層綁了追蹤中的輸出＝B 讀（viple_layer_ep.inc）
   if (!ok) {
     b_state_bad(c, "descriptor set");
     return;

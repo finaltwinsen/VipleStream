@@ -44,11 +44,15 @@ namespace vr::dualgpu {
 
   inline constexpr profile_t kProfiles[] = {
     // DXVK／D3D11、經 xrizer。12-06 真頭盔區網配戴；12-07 顯示記憶體三項（第二張卡省約 400 MB）兩眼逐像素 0 差異
+    // 12-09 另一眼的前置繪圖層（左眼的深度 prepass、陰影圖、螢幕空間陰影，每幀 3 層 18 draw）不在第二張卡畫：
+    // Windows host（recv 代打、練習選單、每場 ≤75 秒）同幀核對（MP_VERIFY=A）右眼逐像素 0 差異、安全網沒有改回；
+    // 240 Hz 第二張卡每幀 4.29→3.76 ms、208→234 fps（同時脈）。90 Hz 時 B 掉一級時脈（1829→1502 MHz），67→45 W
     {488310, "Eleven Table Tennis", "worn",
      "VIPLE_MIRROR_BDA_DIFF=ignore\n"
      "VIPLE_MIRROR_VRAM_SPECTATOR=1\n"
      "VIPLE_MIRROR_VRAM_LAZY=1\n"
-     "VIPLE_MIRROR_VRAM_MINHEAP=1\n"},
+     "VIPLE_MIRROR_VRAM_MINHEAP=1\n"
+     "VIPLE_MIRROR_SKIP_OTHER_EYE_PRE=1\n"},
     // 單一 render pass 畫兩眼（multiview 立體繪圖）：MVS=2 認單眼版才分。顯示記憶體三項還沒在這款驗過，明確關掉
     // （layer 的這三項沒設時預設是開）
     {494150, "The Thrill of the Fight", "emulated",

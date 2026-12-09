@@ -287,6 +287,11 @@ void mp_begin_rp(Cb *c, const VkRenderingInfo *info) {
       o += snprintf(b + o, sizeof b - o, " %s=%llx(%ux%u f%d s%u L%u@%u %s%s%s e=%u%u p=%u c=%u)", at[i].depth ? "depth" : (at[i].resolve ? "res" : "col"), (unsigned long long) at[i].key, at[i].im->w, at[i].im->h,
         (int) at[i].im->format, (unsigned) at[i].im->samples, at[i].im->layers, at[i].base, mp_tag_name(at[i].im->mp_tag), mp_is_sc(at[i].key) ? " XR" : "", at[i].im->mvs_eye == 1 ? " 眼陣列" : (at[i].im->mvs_eye == 2 ? " 不可分" : ""), at[i].im->mp_e1, at[i].im->mp_e2, at[i].im->mp_pend,
         at[i].im->mp_conf);
+    // loadOp（0 LOAD、1 CLEAR、2 DONT_CARE）：color 依序，最後是 depth／stencil
+    if (o < (int) sizeof b - 40) o += snprintf(b + o, sizeof b - o, " load=");
+    for (uint32_t i = 0; info->pColorAttachments && i < info->colorAttachmentCount && o < (int) sizeof b - 8; i++) o += snprintf(b + o, sizeof b - o, "%d", (int) info->pColorAttachments[i].loadOp);
+    if (info->pDepthAttachment && o < (int) sizeof b - 8) o += snprintf(b + o, sizeof b - o, "/d%d", (int) info->pDepthAttachment->loadOp);
+    if (info->pStencilAttachment && o < (int) sizeof b - 8) o += snprintf(b + o, sizeof b - o, "/s%d", (int) info->pStencilAttachment->loadOp);
     logf(b);
   }
 }
@@ -526,6 +531,7 @@ void mp_stats_tick() {
   mvs_split_stats((double) df);
   vs_stats();
   vrs_stats((double) df);
+  ep_stats((double) df);
 #if defined(_WIN32)
   {
     const uint64_t cur[4] = {g.prescan_n, g.prescan_ns, g.prescan_fb_n, g.prescan_fb_ns};
