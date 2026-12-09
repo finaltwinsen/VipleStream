@@ -151,8 +151,9 @@ DISABLE = {'vkCmdBindDescriptorBufferEmbeddedSamplers2EXT', 'vkCmdBindDescriptor
 # 呼叫完兩張卡之後要多做的事（影像屬主、layout 等）
 EXTRA = {
     'vkCmdPushDescriptorSet': 'note_push_imgs(commandBuffer, descriptorWriteCount, pDescriptorWrites);',
-    'vkCmdResolveImage': 'for (uint32_t i = 0; pRegions && i < regionCount; i++) img_note_copy_ext(srcImage, dstImage, pRegions[i].srcSubresource, pRegions[i].dstSubresource, pRegions[i].srcOffset, pRegions[i].dstOffset, pRegions[i].extent);\n  s1_note_present_src(srcImage, dstImage);',
-    'vkCmdResolveImage2': 'for (uint32_t i = 0; i < pResolveImageInfo->regionCount; i++) {\n    const VkImageResolve2 &r = pResolveImageInfo->pRegions[i];\n    img_note_copy_ext(pResolveImageInfo->srcImage, pResolveImageInfo->dstImage, r.srcSubresource, r.dstSubresource, r.srcOffset, r.dstOffset, r.extent);\n  }\n  s1_note_present_src(pResolveImageInfo->srcImage, pResolveImageInfo->dstImage);',
+    # mvs_note_resolve：resolve 進每眼各自的單層 XR swapchain（或先 resolve 到單層中間貼圖）時認眼睛陣列（viple_layer_mvx.inc）
+    'vkCmdResolveImage': 'for (uint32_t i = 0; pRegions && i < regionCount; i++) {\n    img_note_copy_ext(srcImage, dstImage, pRegions[i].srcSubresource, pRegions[i].dstSubresource, pRegions[i].srcOffset, pRegions[i].dstOffset, pRegions[i].extent);\n    mvs_note_resolve(srcImage, dstImage, pRegions[i].srcSubresource, pRegions[i].dstSubresource);\n  }\n  s1_note_present_src(srcImage, dstImage);',
+    'vkCmdResolveImage2': 'for (uint32_t i = 0; i < pResolveImageInfo->regionCount; i++) {\n    const VkImageResolve2 &r = pResolveImageInfo->pRegions[i];\n    img_note_copy_ext(pResolveImageInfo->srcImage, pResolveImageInfo->dstImage, r.srcSubresource, r.dstSubresource, r.srcOffset, r.dstOffset, r.extent);\n    mvs_note_resolve(pResolveImageInfo->srcImage, pResolveImageInfo->dstImage, r.srcSubresource, r.dstSubresource);\n  }\n  s1_note_present_src(pResolveImageInfo->srcImage, pResolveImageInfo->dstImage);',
     'vkCmdClearDepthStencilImage': 'img_cleared(image, rangeCount, pRanges);\n  note_img_layout(image, imageLayout);',
 }
 

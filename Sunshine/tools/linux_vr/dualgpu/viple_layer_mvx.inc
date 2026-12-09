@@ -429,9 +429,40 @@ VkPipeline mvs_pipe_for(Cb *c, const BindRec &r, bool on_b) {
   return ov;
 }
 
+// 每眼一個 XR swapchain（§VR-DUALGPU-WIN，2026-12-09）：OpenComposite 的 DX11 合成器每眼開一個只有一層的 swapchain，
+// 每幀把遊戲 2 層陣列的第 k 層複製（CopySubresourceRegion→vkCmdCopyImage2）進第 k 眼的 swapchain；遊戲送的是 MSAA 陣列時
+// 先 ResolveSubresource 第 k 層到一張單層的中間貼圖、再整張複製進去（中間貼圖記著它是從哪一層 resolve 來的：Img::mvs_rsrc）。
+// swapchain 的眼別看 runtime 給的 proj_eye（mp_sc_eye）；第一幀交出去之前還不知道，這時不記也不撤（從下一幀開始認）。
+// 兩層都各自進了自己那一眼才記成眼睛陣列（複製順序、只複製一部分都不影響）；第 k 層進了另一眼＝不是眼睛陣列，記成不可分。
+// 回傳 true＝這一筆是「進單層 swapchain」的情形，處理完了（不再走下面 2 層 swapchain 的規則）。
+bool mvs_note_eye_sc(uint64_t skey, Img &src, uint64_t dkey, const VkImageSubresourceLayers &ss) {
+  uint64_t rk = skey;
+  Img *r = &src;
+  uint32_t rl = ss.baseArrayLayer;
+  if (src.layers == 1 && src.mvs_rsrc) {  // 單層的中間貼圖：算到它 resolve 來源的那一層
+    auto it = g.images.find(src.mvs_rsrc);
+    if (it == g.images.end() || it->second.layers != 2) return true;
+    rk = src.mvs_rsrc, r = &it->second, rl = src.mvs_rlayer;
+  } else if (src.layers != 2 || ss.layerCount != 1) return true;
+  const int se = mp_sc_eye(dkey);
+  if (se < 0 || rl > 1) return true;
+  if ((int) rl == se) {
+    r->mvs_emask |= (uint8_t) (1u << se);
+    if (r->mvs_emask == 3) mvs_mark(rk, *r, rk == skey ? "逐層複製進每眼各自的 XR swapchain" : "逐層 resolve 後複製進每眼各自的 XR swapchain");
+  } else if (r->mvs_eye != 2) {
+    mvs_unmark(rk, *r, "第 k 層複製進另一眼的 XR swapchain");
+  }
+  return true;
+}
+
 // 複製／blit：逐層對到 swapchain 或眼睛陣列的 2 層來源也是眼睛陣列；跨層的複製讓兩邊都不可分
 void mvs_note_xfer(uint64_t skey, Img &src, uint64_t dkey, Img &dst, const VkImageSubresourceLayers &ss, const VkImageSubresourceLayers &ds, bool dst_is_sc) {
   if (g_mvs.split <= 0) return;
+  if (dst_is_sc && dst.layers == 1) {
+    if (ds.layerCount == 1) mvs_note_eye_sc(skey, src, dkey, ss);
+    return;
+  }
+  if (dst.layers == 1) dst.mvs_rsrc = 0;  // 中間貼圖被別的複製蓋掉：resolve 來源不算數了
   const bool d_eye = dst.layers == 2 && (dst_is_sc || dst.mvs_eye == 1);
   if (dst_is_sc && dst.layers == 2 && dst.mvs_eye == 0) mvs_mark(dkey, dst, "XR swapchain");
   if (src.layers == 2 && d_eye) {
@@ -440,6 +471,21 @@ void mvs_note_xfer(uint64_t skey, Img &src, uint64_t dkey, Img &dst, const VkIma
   } else if (src.layers == 2 && src.mvs_eye == 1 && dst.layers == 2 && (ss.baseArrayLayer != ds.baseArrayLayer || ss.layerCount != ds.layerCount)) {
     mvs_unmark(skey, src, "跨層複製到別的陣列");
   }
+}
+
+// vkCmdResolveImage／2（產生的包裝呼叫，拿著 g.mu）：只管目的是單層的情形——resolve 直接進某一眼的 XR swapchain，
+// 或 resolve 到單層的中間貼圖（記下來源，之後整張複製進 swapchain 時算到來源的那一層）。目的是 2 層的照舊不看（Linux 的路徑不變）。
+void mvs_note_resolve(VkImage src, VkImage dst, const VkImageSubresourceLayers &ss, const VkImageSubresourceLayers &ds) {
+  if (mp_mode() <= 0 || g_mvs.split <= 0) return;
+  auto is = g.images.find(K(src)), id = g.images.find(K(dst));
+  if (is == g.images.end() || id == g.images.end() || id->second.layers != 1) return;
+  Img &S = is->second, &D = id->second;
+  if (mp_is_sc(K(dst))) {
+    if (ds.layerCount == 1) mvs_note_eye_sc(K(src), S, K(dst), ss);
+    return;
+  }
+  if (S.layers == 2 && ss.layerCount == 1 && ss.baseArrayLayer < 2) D.mvs_rsrc = K(src), D.mvs_rlayer = (uint8_t) ss.baseArrayLayer;
+  else D.mvs_rsrc = 0;
 }
 
 // ---------------------------------------------------------------- 統計與核對用的傾印

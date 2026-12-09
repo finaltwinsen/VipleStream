@@ -374,6 +374,9 @@ namespace {
     uint8_t mp_e1 = 0, mp_e2 = 0, mp_pend = 0;  // 多 pass 立體：這張（MSAA）貼圖最近兩次被 resolve 到哪一眼、這一次用它時猜的眼別
     uint16_t mp_conf = 0;                      // 連續猜對幾次
     uint8_t mvs_eye = 0;                       // 一次畫兩眼：0 未知、1 眼睛陣列（第 0 層左眼、第 1 層右眼，每張卡只有自己那一層是對的）、2 不可分（見 viple_layer_mvx.inc）
+    uint8_t mvs_emask = 0;                     // 每眼一個 XR swapchain：這張 2 層陣列的第 k 層已複製進第 k 眼的 swapchain（bit0 第 0 層→左、bit1 第 1 層→右）
+    uint8_t mvs_rlayer = 0;                    // 單層的中間貼圖：最近一次是從 mvs_rsrc 的第幾層 resolve 來的
+    uint64_t mvs_rsrc = 0;                     // 單層的中間貼圖：最近一次 resolve 的 2 層來源（0＝不是；OpenComposite 收到 MSAA 陣列時先 resolve 再複製）
     uint8_t vs = 0;                            // 第二張卡的顯存節省（viple_layer_vsave.inc）：0 一般、1 B 上延後（還沒配置，b 先是空的）、2 延後之後已配置
     bool vs_spec = false, vs_need = false;     // 當成旁觀鏡頭（只在第一張卡畫）；B 後來要用到它（改回兩張卡都畫）
     uint32_t vs_kb = 0;                        // 延後的那塊在 B 上的大小（KB，統計用）
@@ -1359,6 +1362,7 @@ namespace {
   bool mvs_need();
   VkPipeline mvs_pipe_for(Cb *c, const BindRec &r, bool on_b);
   void mvs_note_xfer(uint64_t skey, Img &src, uint64_t dkey, Img &dst, const VkImageSubresourceLayers &ss, const VkImageSubresourceLayers &ds, bool dst_is_sc);
+  void mvs_note_resolve(VkImage src, VkImage dst, const VkImageSubresourceLayers &ss, const VkImageSubresourceLayers &ds);
   void mvs_split_stats(double frames);
   void mvs_bind(Cb *c, VkPipeline pipe);
   void mvs_pipe_eye(VkDevice dev_a, VkPipeline app, const VkGraphicsPipelineCreateInfo &ci, const VkGraphicsPipelineCreateInfo *bi, uint32_t pf);
