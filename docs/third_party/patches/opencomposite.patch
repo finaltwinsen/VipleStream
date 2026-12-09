@@ -1,0 +1,279 @@
+OpenComposite 本地修改（相對 https://gitlab.com/znixian/OpenOVR openxr 分支 cff07db75c4823afe93ed7027b03d5f7bc86f164）。
+GPL-3.0。用 git apply 套用；開頭這段說明會被 git apply 略過。
+
+  0001  ~DX11Compositor 釋放 fs_vshader／fs_pshader／quad_sampleState（否則遊戲的 D3D11 裝置永遠不會被銷毀）
+  0002  Windows 上 VR_InitInternal(VRApplication_Background) 回 VRInitError_Init_InvalidApplicationType，不中止遊戲
+        （DXVK 在遊戲 VR_Init 之前建 D3D11 裝置時會這樣呼叫）
+  0003  OpenVR SDK 2.12.14：IVRSystem_023、IVRCompositor_029、IVROverlay_028
+        - 新增 OpenVRHeaders/openvr-2.12.14.h：ValveSoftware/openvr tag v2.12.14 的 headers/openvr.h，原檔不改，
+          sha256 0c217387163b6e2b7712a9bb650085f4dc8546041270bb3e2d726901a025dc93（BSD-3，不放進這份 patch）
+        - scripts/split_headers.py 加 2.12.14；三個介面各加一行 GEN_INTERFACE
+        - IVRSystem::PollNextEventWithPoseAndOverlays：先系統事件、再各 overlay 的事件佇列
+        - IVROverlay::CreateSubviewOverlay／SetSubviewPosition：不支援，回錯誤碼（不中止）
+        - IVRCompositor::GetSubmitTexture：不支援，回 VRCompositorError_RequestFailed
+        - IVRCompositor::SubmitWithArrayIndex：依標頭簽章解讀成「pTexture 是一張 texture array、索引是 slice」，
+          改成交給 Submit、由 compositor 依眼別取 slice（上游是取 &pTexture[索引]）。Eleven Table Tennis 沒有呼叫這個方法，
+          這段沒有實際執行驗證過
+
+建置（Windows x64）：子模組 libs/openxr-sdk＝KhronosGroup/OpenXR-SDK 91a8a8d9、libs/glm＝g-truc/glm bf71a834；
+libs/vulkan 用 Vulkan SDK 的 Include 與 vulkan-1.lib。cmake -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo，target OCOVR，
+產物 bin/vrclient_x64.dll。沒有 ATL 的 Build Tools 需要一個只含 CComPtr／CComQIPtr 的 atlbase.h 替身（建置環境的檔案，不是 OpenComposite 的修改）。
+
+diff --git a/OCOVR/openvr_api.cpp b/OCOVR/openvr_api.cpp
+index a49444a..8931cba 100644
+--- a/OCOVR/openvr_api.cpp
++++ b/OCOVR/openvr_api.cpp
+@@ -222,6 +222,20 @@ VR_INTERFACE uint32_t VR_CALLTYPE VR_InitInternal(EVRInitError* peError, EVRAppl
+ VR_INTERFACE uint32_t VR_CALLTYPE VR_InitInternal2(EVRInitError* peError, EVRApplicationType eApplicationType, const char* pStartupInfo)
+ {
+ 	OOVR_LOG_ONCEF("Initializing OpenComposite - revision %s", OC_VERSION);
++
++#ifdef _WIN32
++	// DXVK (dxvk_openvr.cpp) calls VR_InitInternal(VRApplication_Background) when openvr_api.dll is loaded but the
++	// application hasn't initialised OpenVR yet at the time it creates its D3D11 device. Background apps aren't
++	// supported on Windows, and aborting here would kill the game: report an error instead, so DXVK just skips
++	// its OpenVR integration.
++	if (eApplicationType == VRApplication_Background && !running) {
++		OOVR_LOG("VRApplication_Background is not supported on Windows, returning VRInitError_Init_InvalidApplicationType");
++		if (peError)
++			*peError = VRInitError_Init_InvalidApplicationType;
++		return 0;
++	}
++#endif
++
+ 	BaseClientCore::appType = eApplicationType;
+ 	if (peError) {
+ 		*peError = VRInitError_None;
+diff --git a/OpenOVR/Compositor/dx11compositor.cpp b/OpenOVR/Compositor/dx11compositor.cpp
+index 2ed44d2..3fe1eb5 100644
+--- a/OpenOVR/Compositor/dx11compositor.cpp
++++ b/OpenOVR/Compositor/dx11compositor.cpp
+@@ -143,6 +143,14 @@ DX11Compositor::~DX11Compositor()
+ 
+ 	resolvedMSAATextures.clear();
+ 
++	// Each of these holds a reference on the device, so not releasing them leaks the application's device
++	if (fs_vshader)
++		fs_vshader->Release();
++	if (fs_pshader)
++		fs_pshader->Release();
++	if (quad_sampleState)
++		quad_sampleState->Release();
++
+ 	context->Release();
+ 	device->Release();
+ }
+diff --git a/OpenOVR/Reimpl/BaseCompositor.cpp b/OpenOVR/Reimpl/BaseCompositor.cpp
+index da173a8..408d1e9 100644
+--- a/OpenOVR/Reimpl/BaseCompositor.cpp
++++ b/OpenOVR/Reimpl/BaseCompositor.cpp
+@@ -292,7 +292,25 @@ ovr_enum_t BaseCompositor::Submit(EVREye eye, const Texture_t* texture, const VR
+ 
+ ovr_enum_t BaseCompositor::SubmitWithArrayIndex(vr::EVREye eye, const vr::Texture_t* texture, uint32_t idx, const vr::VRTextureBounds_t* bounds, vr::EVRSubmitFlags submitFlags)
+ {
+-	return Submit(eye, &texture[idx], bounds, submitFlags);
++	// pTexture is ONE texture array and idx is the slice to show for this eye (it is not an index into an array of
++	// Texture_t). The compositors already pick the slice by eye for array textures, which covers the usual layout
++	// (slice 0 = left, slice 1 = right); other layouts are logged and shown with that same rule.
++	if (idx != (uint32_t)eye)
++		OOVR_LOG_ONCEF("SubmitWithArrayIndex: slice %u for eye %d is not supported, using slice %d", idx, (int)eye, (int)eye);
++	else
++		OOVR_LOG_ONCEF("SubmitWithArrayIndex: eye %d slice %u", (int)eye, idx);
++	return Submit(eye, texture, bounds, submitFlags);
++}
++
++ovr_enum_t BaseCompositor::GetSubmitTexture(vr::Texture_t* pOutTexture, bool* pNeedsFlush, OOVR_EVRCompositorTextureUsage eUsage,
++    const vr::Texture_t* pTexture, const vr::VRTextureBounds_t* pBounds, vr::EVRSubmitFlags nSubmitFlags)
++{
++	OOVR_LOG_ONCEF("GetSubmitTexture(usage %d) is not supported, returning VRCompositorError_RequestFailed", (int)eUsage);
++	if (pOutTexture)
++		memset(pOutTexture, 0, sizeof(*pOutTexture));
++	if (pNeedsFlush)
++		*pNeedsFlush = false;
++	return VRCompositorError_RequestFailed;
+ }
+ 
+ void BaseCompositor::ClearLastSubmittedFrame()
+diff --git a/OpenOVR/Reimpl/BaseCompositor.h b/OpenOVR/Reimpl/BaseCompositor.h
+index 458cc6a..b699b4d 100644
+--- a/OpenOVR/Reimpl/BaseCompositor.h
++++ b/OpenOVR/Reimpl/BaseCompositor.h
+@@ -80,6 +80,13 @@ enum OOVR_EVRCompositorTimingMode {
+ 	VRCompositorTimingMode_Explicit_ApplicationPerformsPostPresentHandoff = 2,
+ };
+ 
++/** Usage types for GetSubmitTexture (IVRCompositor_029) */
++enum OOVR_EVRCompositorTextureUsage {
++	VRCompositorTextureUsage_Left = vr::Eye_Left,
++	VRCompositorTextureUsage_Right = vr::Eye_Right,
++	VRCompositorTextureUsage_Both,
++};
++
+ struct OOVR_Compositor_StageRenderSettings {
+ 	/** Primary color is applied as a tint to (i.e. multiplied with) the model's texture */
+ 	vr::HmdColor_t m_PrimaryColor = { 1, 1, 1, 1 };
+@@ -184,6 +191,10 @@ public:
+ 	ovr_enum_t Submit(vr::EVREye eEye, const vr::Texture_t* pTexture, const vr::VRTextureBounds_t* pBounds, vr::EVRSubmitFlags nSubmitFlags = vr::Submit_Default);
+ 	ovr_enum_t SubmitWithArrayIndex(vr::EVREye eEye, const vr::Texture_t* pTexture, uint32_t unTextureArrayIndex, const vr::VRTextureBounds_t* pBounds, vr::EVRSubmitFlags nSubmitFlags = vr::Submit_Default);
+ 
++	/** IVRCompositor_029: the runtime-owned submit texture is not supported; apps fall back to Submit. */
++	ovr_enum_t GetSubmitTexture(vr::Texture_t* pOutTexture, bool* pNeedsFlush, OOVR_EVRCompositorTextureUsage eUsage,
++	    const vr::Texture_t* pTexture, const vr::VRTextureBounds_t* pBounds, vr::EVRSubmitFlags nSubmitFlags);
++
+ 	/** Clears the frame that was sent with the last call to Submit. This will cause the
+ 	 * compositor to show the grid until Submit is called again. */
+ 	void ClearLastSubmittedFrame();
+diff --git a/OpenOVR/Reimpl/BaseOverlay.cpp b/OpenOVR/Reimpl/BaseOverlay.cpp
+index f095f4e..88cf6fd 100644
+--- a/OpenOVR/Reimpl/BaseOverlay.cpp
++++ b/OpenOVR/Reimpl/BaseOverlay.cpp
+@@ -202,6 +202,36 @@ EVROverlayError BaseOverlay::CreateOverlay(const char* pchOverlayKey, const char
+ 
+ 	return VROverlayError_None;
+ }
++EVROverlayError BaseOverlay::CreateSubviewOverlay(VROverlayHandle_t parentOverlayHandle, const char* pchSubviewOverlayKey,
++    const char* pchSubviewOverlayName, VROverlayHandle_t* pSubviewOverlayHandle)
++{
++	OOVR_LOG_ONCEF("CreateSubviewOverlay(%s) is not supported", pchSubviewOverlayKey ? pchSubviewOverlayKey : "(null)");
++	if (pSubviewOverlayHandle)
++		*pSubviewOverlayHandle = vr::k_ulOverlayHandleInvalid;
++	return VROverlayError_RequestFailed;
++}
++EVROverlayError BaseOverlay::SetSubviewPosition(VROverlayHandle_t ulOverlayHandle, float fX, float fY)
++{
++	OOVR_LOG_ONCE("SetSubviewPosition is not supported");
++	return VROverlayError_InvalidHandle;
++}
++bool BaseOverlay::PollNextAnyOverlayEvent(VREvent_t* pEvent, uint32_t uncbVREvent, VROverlayHandle_t* pulOverlayHandle)
++{
++	for (OverlayData* data : validOverlays) {
++		if (!overlays.count(data->key) || data->eventQueue.empty())
++			continue;
++
++		VREvent_t e = data->eventQueue.front();
++		data->eventQueue.pop();
++
++		memset(pEvent, 0, uncbVREvent);
++		memcpy(pEvent, &e, std::min((uint32_t)sizeof(e), uncbVREvent));
++		if (pulOverlayHandle)
++			*pulOverlayHandle = (VROverlayHandle_t)data;
++		return true;
++	}
++	return false;
++}
+ EVROverlayError BaseOverlay::DestroyOverlay(VROverlayHandle_t ulOverlayHandle)
+ {
+ 	USEH();
+diff --git a/OpenOVR/Reimpl/BaseOverlay.h b/OpenOVR/Reimpl/BaseOverlay.h
+index cb01dba..258f934 100644
+--- a/OpenOVR/Reimpl/BaseOverlay.h
++++ b/OpenOVR/Reimpl/BaseOverlay.h
+@@ -213,6 +213,14 @@ public:
+ 	/** Creates a new named overlay. All overlays start hidden and with default settings. */
+ 	vr::EVROverlayError CreateOverlay(const char* pchOverlayKey, const char* pchOverlayName, vr::VROverlayHandle_t* pOverlayHandle);
+ 
++	/** IVROverlay_028: subview overlays are not supported (the call reports an error instead of aborting). */
++	vr::EVROverlayError CreateSubviewOverlay(vr::VROverlayHandle_t parentOverlayHandle, const char* pchSubviewOverlayKey,
++	    const char* pchSubviewOverlayName, vr::VROverlayHandle_t* pSubviewOverlayHandle);
++	vr::EVROverlayError SetSubviewPosition(vr::VROverlayHandle_t ulOverlayHandle, float fX, float fY);
++
++	/** Pops the next queued event of any of this app's overlays (for IVRSystem::PollNextEventWithPoseAndOverlays). */
++	bool PollNextAnyOverlayEvent(vr::VREvent_t* pEvent, uint32_t uncbVREvent, vr::VROverlayHandle_t* pulOverlayHandle);
++
+ 	/** Destroys the specified overlay. When an application calls VR_Shutdown all overlays created by that app are
+ 	 * automatically destroyed. */
+ 	vr::EVROverlayError DestroyOverlay(vr::VROverlayHandle_t ulOverlayHandle);
+diff --git a/OpenOVR/Reimpl/BaseSystem.cpp b/OpenOVR/Reimpl/BaseSystem.cpp
+index 60b5264..74b4920 100644
+--- a/OpenOVR/Reimpl/BaseSystem.cpp
++++ b/OpenOVR/Reimpl/BaseSystem.cpp
+@@ -635,6 +635,25 @@ bool BaseSystem::PollNextEvent(VREvent_t* pEvent, uint32_t uncbVREvent)
+ 	return PollNextEventWithPose(TrackingUniverseStanding, pEvent, uncbVREvent, NULL);
+ }
+ 
++bool BaseSystem::PollNextEventWithPoseAndOverlays(ETrackingUniverseOrigin eOrigin, VREvent_t* pEvent, uint32_t uncbVREvent,
++    vr::TrackedDevicePose_t* pTrackedDevicePose, vr::VROverlayHandle_t* pulOverlayHandle)
++{
++	if (pulOverlayHandle)
++		*pulOverlayHandle = vr::k_ulOverlayHandleInvalid;
++
++	if (PollNextEventWithPose(eOrigin, pEvent, uncbVREvent, pTrackedDevicePose))
++		return true;
++
++	BaseOverlay* overlay = GetUnsafeBaseOverlay();
++	if (overlay && overlay->PollNextAnyOverlayEvent(pEvent, uncbVREvent, pulOverlayHandle)) {
++		if (pTrackedDevicePose)
++			memset(pTrackedDevicePose, 0, sizeof(*pTrackedDevicePose));
++		return true;
++	}
++
++	return false;
++}
++
+ bool BaseSystem::PollNextEventWithPose(ETrackingUniverseOrigin eOrigin, VREvent_t* pEvent, uint32_t uncbVREvent, vr::TrackedDevicePose_t* pTrackedDevicePose)
+ {
+ 	memset(pEvent, 0, uncbVREvent);
+diff --git a/OpenOVR/Reimpl/BaseSystem.h b/OpenOVR/Reimpl/BaseSystem.h
+index 53ec201..952ed3c 100644
+--- a/OpenOVR/Reimpl/BaseSystem.h
++++ b/OpenOVR/Reimpl/BaseSystem.h
+@@ -268,6 +268,11 @@ public:
+ 	uncbVREvent should be the size in bytes of the VREvent_t struct */
+ 	bool PollNextEventWithPose(vr::ETrackingUniverseOrigin eOrigin, vr::VREvent_t* pEvent, uint32_t uncbVREvent, vr::TrackedDevicePose_t* pTrackedDevicePose);
+ 
++	/** IVRSystem_023: like PollNextEventWithPose, but also drains the event queues of this app's overlays.
++	 * *pulOverlayHandle is set to the target overlay, or k_ulOverlayHandleInvalid for system events. */
++	bool PollNextEventWithPoseAndOverlays(vr::ETrackingUniverseOrigin eOrigin, vr::VREvent_t* pEvent, uint32_t uncbVREvent,
++	    vr::TrackedDevicePose_t* pTrackedDevicePose, vr::VROverlayHandle_t* pulOverlayHandle);
++
+ 	/** returns the name of an EVREvent enum value */
+ 	const char* GetEventTypeNameFromEnum(vr::EVREventType eType);
+ 
+diff --git a/OpenOVR/Reimpl/CVRCompositor.cpp b/OpenOVR/Reimpl/CVRCompositor.cpp
+index dc0cab9..cf67eb4 100644
+--- a/OpenOVR/Reimpl/CVRCompositor.cpp
++++ b/OpenOVR/Reimpl/CVRCompositor.cpp
+@@ -20,6 +20,7 @@ GEN_INTERFACE("Compositor", "024")
+ GEN_INTERFACE("Compositor", "026")
+ GEN_INTERFACE("Compositor", "027")
+ GEN_INTERFACE("Compositor", "028")
++GEN_INTERFACE("Compositor", "029")
+ 
+ #include "generated/GVRCompositor.gen.h"
+ 
+diff --git a/OpenOVR/Reimpl/CVROverlay.cpp b/OpenOVR/Reimpl/CVROverlay.cpp
+index faeea0e..49414b4 100644
+--- a/OpenOVR/Reimpl/CVROverlay.cpp
++++ b/OpenOVR/Reimpl/CVROverlay.cpp
+@@ -21,6 +21,7 @@ GEN_INTERFACE("Overlay", "024")
+ GEN_INTERFACE("Overlay", "025")
+ GEN_INTERFACE("Overlay", "026")
+ GEN_INTERFACE("Overlay", "027")
++GEN_INTERFACE("Overlay", "028")
+ 
+ #include "generated/GVROverlay.gen.h"
+ 
+diff --git a/OpenOVR/Reimpl/CVRSystem.cpp b/OpenOVR/Reimpl/CVRSystem.cpp
+index d0e0a5d..a0f8211 100644
+--- a/OpenOVR/Reimpl/CVRSystem.cpp
++++ b/OpenOVR/Reimpl/CVRSystem.cpp
+@@ -15,6 +15,7 @@ GEN_INTERFACE("System", "019")
+ GEN_INTERFACE("System", "020")
+ GEN_INTERFACE("System", "021")
+ GEN_INTERFACE("System", "022")
++GEN_INTERFACE("System", "023")
+ 
+ #include "generated/GVRSystem.gen.h"
+ 
+diff --git a/scripts/split_headers.py b/scripts/split_headers.py
+index 3fc98b3..659b412 100644
+--- a/scripts/split_headers.py
++++ b/scripts/split_headers.py
+@@ -45,6 +45,7 @@ versions = [
+     "1.16.8",
+     "1.23.7",
+     "2.5.1",
++    "2.12.14",
+ ]
+ 
+ driver_versions = [

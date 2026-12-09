@@ -2592,21 +2592,25 @@
       "upstream": {
         "url": "https://gitlab.com/znixian/OpenOVR"
       },
-      "version": "cff07db（2025-07-21；2026-12-08 實驗用本機建置）",
+      "version": "cff07db（openxr 分支 2025-07-21；2026-12-09 上游仍是同一個 commit）＋本地 3 個修改",
       "base_commit": "cff07db75c4823afe93ed7027b03d5f7bc86f164",
       "match": {
         "status": "not shipped yet"
       },
-      "provenance": "本機從原始碼建置（附最小 atlbase.h 替身）；產物不在 repo",
+      "provenance": "本機從原始碼建置（附最小 atlbase.h 替身）；產物不在 repo。OpenVR 標頭另加 ValveSoftware/openvr v2.12.14 的 headers/openvr.h（原檔，sha256 0c217387…c93）",
       "license": "GPL-3.0",
       "runs_on": [
         "server-win"
       ],
       "tier": 2,
       "tier_reason": "載入到遊戲程序內處理本機 OpenVR 呼叫",
-      "notes": "Windows 一卡一眼的 runtime 還沒進打包（cmake/packaging/windows.cmake 註明）。出貨時需附 GPL 原始碼與我們的建置修改。",
+      "notes": "Windows 一卡一眼的 runtime 還沒進打包（cmake/packaging/windows.cmake 註明）。出貨時需附 GPL 原始碼與我們的建置修改。上游支援到 OpenVR SDK 2.5.1（IVRSystem_022），2026-12-09 Eleven Table Tennis 更新到 SDK 2.12.14 後要 IVRSystem_023，所以本地加上 2.12.14。檢查遊戲需要的介面版本：tools/third_party/openvr_iface_check.py。",
       "osv": {
         "queries": []
+      },
+      "delta": {
+        "patch": "docs/third_party/patches/opencomposite.patch",
+        "summary": "0001 DX11 compositor 釋放 shader 與 sampler（遊戲的 D3D11 裝置才會被銷毀）；0002 Windows 上 Background 類型的 VR_Init 回錯誤碼而不中止（DXVK 會這樣呼叫）；0003 OpenVR SDK 2.12.14：IVRSystem_023、IVRCompositor_029、IVROverlay_028，新方法不支援的回錯誤碼，SubmitWithArrayIndex 依標頭簽章改成依 slice 處理 texture array（未經實際執行驗證）"
       }
     },
     {
