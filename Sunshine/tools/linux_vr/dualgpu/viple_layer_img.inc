@@ -237,9 +237,9 @@ bool samples_eye(Cb *c, bool compute) {
     if (eye(id)) return true;
   return false;
 }
-// 一次 draw 會寫到的範圍：viewport ∩ scissor ∩ render area（沒有動態 viewport 時用整個 render area）
-void img_draw_mark(Cb *c, int side) {
-  int32_t x0 = INT32_MAX, y0 = INT32_MAX, x1 = INT32_MIN, y1 = INT32_MIN;
+// 這一筆 draw 會寫到的範圍（viewport ∩ scissor ∩ renderArea；沒有動態 viewport 時用整個 render area）
+void img_draw_rect(Cb *c, int32_t &x0, int32_t &y0, int32_t &x1, int32_t &y1) {
+  x0 = INT32_MAX, y0 = INT32_MAX, x1 = INT32_MIN, y1 = INT32_MIN;
   const VkRect2D &ra = c->rp_area;
   const int32_t ax1 = ra.offset.x + (int32_t) ra.extent.width, ay1 = ra.offset.y + (int32_t) ra.extent.height;
   for (uint32_t i = 0; i < c->nvp; i++) {
@@ -256,12 +256,30 @@ void img_draw_mark(Cb *c, int side) {
   }
   if (!c->nvp) x0 = ra.offset.x, x1 = ax1, y0 = ra.offset.y, y1 = ay1;
   x0 = std::max(x0, ra.offset.x), y0 = std::max(y0, ra.offset.y), x1 = std::min(x1, ax1), y1 = std::min(y1, ay1);
+}
+void img_draw_mark(Cb *c, int side) {
+  int32_t x0, y0, x1, y1;
+  img_draw_rect(c, x0, y0, x1, y1);
   const bool ei = side == 2 && samples_eye(c, false);
   const int32_t k[6] = {x0, y0, x1, y1, side, ei};
   if (!std::memcmp(k, c->att_last, sizeof k)) return;  // 和上一次 draw 同一塊
   std::memcpy(c->att_last, k, sizeof k);
   for (auto &s : c->att_pend)
     if (auto im = g.images.find(s.img); im != g.images.end()) img_touch(im->second, s, x0, y0, x1, y1, side, ei);
+}
+// §SBS-ISR：夾成兩半的 draw——左半只有 A 寫、右半只有 B 寫（同眼睛 RT 的預設歸屬）
+void img_draw_mark_halves(Cb *c) {
+  int32_t x0, y0, x1, y1;
+  img_draw_rect(c, x0, y0, x1, y1);
+  const int32_t mid = (int32_t) (c->render_w / 2);
+  const int32_t k[6] = {x0, y0, x1, y1, 3, 0};  // side=3：和一般 draw 的快取鍵分開
+  if (!std::memcmp(k, c->att_last, sizeof k)) return;
+  std::memcpy(c->att_last, k, sizeof k);
+  for (auto &s : c->att_pend)
+    if (auto im = g.images.find(s.img); im != g.images.end()) {
+      if (x0 < mid) img_touch(im->second, s, x0, y0, std::min(x1, mid), y1, 0, false);
+      if (x1 > mid) img_touch(im->second, s, std::max(x0, mid), y0, x1, y1, 1, false);
+    }
 }
 // compute 寫入：看不出寫到哪裡。沒有標記的地方左右各半（兩張卡都有，從哪張讀都對），原來的標記一律留著並計數
 void img_note_dispatch(Cb *c, int eye) {

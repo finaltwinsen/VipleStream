@@ -90,6 +90,8 @@ void mp_sbs_set(uint64_t key, Img &im) {
   if (!g_mp.sbs || g.eye_rt_w != im.w || g.eye_rt_h != im.h) {
     logfmt("多 pass：影像 %llx %ux%u fmt=%d 是兩眼並排的貼圖（兩層都從它複製、寬高比是眼睛的兩倍）；眼睛 RT 尺寸定為 %ux%u，畫進這個尺寸的繪圖層照 viewport 分眼",
       (unsigned long long) key, im.w, im.h, (int) im.format, im.w, im.h);
+    g_mp.sbs_xfer_logs.store(0, std::memory_order_relaxed);  // 換了並排尺寸：§SBS-ISR 診斷重新印前 8 筆
+    g_mp.sbs_isr_logs.store(0, std::memory_order_relaxed);
   }
   g_mp.sbs = true;
   g.eye_rt_w = im.w;
@@ -109,15 +111,15 @@ void mp_tag_set(uint64_t key, Img &im, int e, const char *why) {  // e：1 左�
 
 void mp_evidence(uint64_t key, Img &im, int e);
 // copy／blit／resolve：來源、目的、目的層
-void mp_note_xfer(Cb *c, VkImage src, VkImage dst, const VkImageSubresourceLayers &ss, const VkImageSubresourceLayers &ds, uint32_t w, uint32_t h, const char *kind) {
+void mp_note_xfer(Cb *c, VkImage src, VkImage dst, const VkImageSubresourceLayers &ss, const VkImageSubresourceLayers &ds, VkOffset3D src_off, uint32_t w, uint32_t h, const char *kind) {
   if (mp_mode() <= 0) return;
   auto is = g.images.find(K(src)), id = g.images.find(K(dst));
   if (is == g.images.end() || id == g.images.end()) return;
   const bool dsc = mp_is_sc(K(dst));
   if (mp_logging())
-    logfmt("MP f=%llu #%u %s cb=%llx src=%llx(%ux%u f%d s%u L%u %s) layer=%u+%u -> dst=%llx(%ux%u f%d L%u %s%s) layer=%u+%u ext=%ux%u", (unsigned long long) g_mp.frame.load(), g_mp.seq++, kind,
+    logfmt("MP f=%llu #%u %s cb=%llx src=%llx(%ux%u f%d s%u L%u %s) layer=%u+%u srcOff=%d,%d -> dst=%llx(%ux%u f%d L%u %s%s) layer=%u+%u ext=%ux%u", (unsigned long long) g_mp.frame.load(), g_mp.seq++, kind,
       (unsigned long long) K(c), (unsigned long long) K(src), is->second.w, is->second.h, (int) is->second.format, (unsigned) is->second.samples, is->second.layers, mp_tag_name(is->second.mp_tag),
-      ss.baseArrayLayer, ss.layerCount, (unsigned long long) K(dst), id->second.w, id->second.h, (int) id->second.format, id->second.layers, mp_tag_name(id->second.mp_tag), dsc ? " XR-swapchain" : "",
+      ss.baseArrayLayer, ss.layerCount, src_off.x, src_off.y, (unsigned long long) K(dst), id->second.w, id->second.h, (int) id->second.format, id->second.layers, mp_tag_name(id->second.mp_tag), dsc ? " XR-swapchain" : "",
       ds.baseArrayLayer, ds.layerCount, w, h);
   mvs_note_xfer(K(src), is->second, K(dst), id->second, ss, ds, dsc);
   if (dsc) {
@@ -157,6 +159,16 @@ void mp_note_xfer(Cb *c, VkImage src, VkImage dst, const VkImageSubresourceLayer
     mp_tag_set(K(src), is->second, id->second.mp_tag, "整張複製到已知眼別的貼圖");
   } else if (std::strcmp(kind, "resolve") == 0 && is->second.layers == 1 && (id->second.mp_tag == 1 || id->second.mp_tag == 2)) {
     mp_evidence(K(src), is->second, id->second.mp_tag);
+  }
+  // 診斷：並排場次前 8 筆複製到 XR swapchain 時印出 srcOffset／ext，驗證右眼來源偏移（1987 vs 1988）
+  if (dsc && g_mp.sbs) {
+    if (g_mp.sbs_xfer_logs.load(std::memory_order_relaxed) < 8) {
+      const uint32_t idx = g_mp.sbs_xfer_logs.fetch_add(1, std::memory_order_relaxed);
+      if (idx < 8)
+        logfmt("SBS xfer #%u (%s): src=%llx(%ux%u) srcOff=(%d,%d) ext=(%ux%u) -> dst=%llx(%ux%u) layer=%u",
+          idx, kind, (unsigned long long) K(src), is->second.w, is->second.h, src_off.x, src_off.y, w, h,
+          (unsigned long long) K(dst), id->second.w, id->second.h, ds.baseArrayLayer);
+    }
   }
 }
 
@@ -526,12 +538,16 @@ void mp_stats_tick() {
   if (now - g_mp.stat_ns < 5000000000ull) return;
   const uint64_t f = g_mp.frame.load(), df = f - g_mp.stat_frame;
   const double secs = (now - g_mp.stat_ns) / 1e9, d = df ? (double) df : 1.0;
-  logfmt("MP-STAT %.1fs frames=%llu fps=%.1f draws/frame 左眼=%.0f 右眼=%.0f 其他=%.0f 猜=%llu 採用=%llu 猜錯=%llu | 送卡 A=%.0f B=%.0f both=%.0f cap sent=%llu drops=%llu busy=%llu full=%llu connects=%llu disconnects=%llu b_lag_max=%llu", secs, (unsigned long long) df, df / secs,
+  // §SBS-ISR：夾成兩半的 draw 每張卡只畫一眼，和 multiview 分眼一樣算「分到單眼」
+  const uint64_t n_half = g_mp.n_side_half.load(std::memory_order_relaxed);
+  const uint64_t half = n_half - g_mp.s_side_half;
+  g_mp.s_side_half = n_half;
+  logfmt("MP-STAT %.1fs frames=%llu fps=%.1f draws/frame 左眼=%.0f 右眼=%.0f 其他=%.0f 猜=%llu 採用=%llu 猜錯=%llu | 送卡 A=%.0f B=%.0f both=%.0f half=%.0f cap sent=%llu drops=%llu busy=%llu full=%llu connects=%llu disconnects=%llu b_lag_max=%llu", secs, (unsigned long long) df, df / secs,
     (g_mp.n_eye[0] - g_mp.s_eye[0]) / d, (g_mp.n_eye[1] - g_mp.s_eye[1]) / d, (g_mp.n_eye[2] - g_mp.s_eye[2]) / d, (unsigned long long) g_mp.predicts, (unsigned long long) g_mp.trusted,
-    (unsigned long long) g_mp.mispredicts, (g_mp.n_side[0] - g_mp.s_side[0]) / d, (g_mp.n_side[1] - g_mp.s_side[1]) / d, (g_mp.n_side[2] - g_mp.s_side[2]) / d, (unsigned long long) g.cap_sent, (unsigned long long) g.cap_drops,
+    (unsigned long long) g_mp.mispredicts, (g_mp.n_side[0] - g_mp.s_side[0]) / d, (g_mp.n_side[1] - g_mp.s_side[1]) / d, (g_mp.n_side[2] - g_mp.s_side[2]) / d, half / d, (unsigned long long) g.cap_sent, (unsigned long long) g.cap_drops,
     (unsigned long long) g.cap_drop_busy, (unsigned long long) g.cap_drop_full, (unsigned long long) g_mp.connects, (unsigned long long) g_mp.disconnects, (unsigned long long) g.s1b_lag_max);
   {
-    // §VR-COMPAT：這個視窗的 draw 有沒有真的分到單眼（逐眼分類的左右眼＋multiview 分眼，以及因逐眼路由而只送一張卡的 draw），報給 server（viple_layer_cfg.inc）
+    // §VR-COMPAT：這個視窗的 draw 有沒有真的分到單眼（逐眼分類的左右眼＋multiview 分眼＋§SBS-ISR 夾半，以及因逐眼路由而只送一張卡的 draw），報給 server（viple_layer_cfg.inc）
     const uint64_t eye[3] = {g_mp.n_eye[0] - g_mp.s_eye[0], g_mp.n_eye[1] - g_mp.s_eye[1], g_mp.n_eye[2] - g_mp.s_eye[2]};
     const uint64_t side[3] = {g_mp.n_side[0] - g_mp.s_side[0], g_mp.n_side[1] - g_mp.s_side[1], g_mp.n_side[2] - g_mp.s_side[2]};
     const uint64_t n_eye_one = g_mp.n_side_eye.load(std::memory_order_relaxed);
@@ -541,10 +557,10 @@ void mp_stats_tick() {
     g_mp.s_side_eye = n_eye_one;
     g_mp.s_side_noneye = n_noneye_one;
     const uint64_t mvs_split = g_mvs.split > 0 ? g_mvs.s[2].load(std::memory_order_relaxed) : 0;
-    char detail[96];
-    std::snprintf(detail, sizeof detail, "fps=%.0f L=%.0f R=%.0f other=%.0f mvs=%.0f A=%.0f B=%.0f both=%.0f eyeOne=%.0f nonEyeOne=%.0f",
-      df / secs, eye[0] / d, eye[1] / d, eye[2] / d, mvs_split / d, side[0] / d, side[1] / d, side[2] / d, eye_one / d, noneye_one / d);
-    report_split_stats(eye[0] + eye[1] + mvs_split, eye[0] + eye[1] + eye[2], eye_one, side[0] + side[1] + side[2], (double) df, detail);
+    char detail[96];  // 線上的 LayerReport::detail 固定 96 bytes（viple_vr_ipc_proto.h:177），不要加大；多的 " half=NNN" 約 9 字，現在的字串約 75 字放得下
+    std::snprintf(detail, sizeof detail, "fps=%.0f L=%.0f R=%.0f other=%.0f mvs=%.0f half=%.0f A=%.0f B=%.0f both=%.0f eyeOne=%.0f nonEyeOne=%.0f",
+      df / secs, eye[0] / d, eye[1] / d, eye[2] / d, mvs_split / d, half / d, side[0] / d, side[1] / d, side[2] / d, eye_one / d, noneye_one / d);
+    report_split_stats(eye[0] + eye[1] + mvs_split + half, eye[0] + eye[1] + eye[2], eye_one, side[0] + side[1] + side[2], (double) df, detail);
   }
   for (int i = 0; i < 3; i++) g_mp.s_side[i] = g_mp.n_side[i], g_mp.s_eye[i] = g_mp.n_eye[i];
   mvs_split_stats((double) df);

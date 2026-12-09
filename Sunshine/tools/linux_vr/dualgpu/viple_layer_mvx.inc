@@ -334,7 +334,7 @@ void mvs_pipe_gone(VkDevice dev_a, VkPipeline app) {
 
 void mvs_bind(Cb *c, VkPipeline pipe) {
   std::lock_guard lk(g_mvs.mu);
-  if (g_mvs.on > 0) {
+  if (g_mvs.on > 0 || g_mp.sbs) {
     auto it = g_mvs.pipe.find(K(pipe));
     c->mvs_pf = it == g_mvs.pipe.end() ? 0x400u : it->second;
   }

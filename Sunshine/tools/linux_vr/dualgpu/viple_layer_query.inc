@@ -154,17 +154,16 @@ void s2b_set_sc(Cb *c, bool on_b, uint32_t n, const VkRect2D *sc) {
     if (d.cmd_sc_count) d.cmd_sc_count(cb, n, sc);
   } else if (d.cmd_scissor) d.cmd_scissor(cb, 0, n, sc);
 }
-bool s2b_clip(Cb *c) {
-  bool seg = false;
-  for (auto &a : c->aq)
-    if (a.slot >= 0) seg = true;
-  if (!seg) return false;
-  if (!c->nsc || c->nsc > 8) {
-    if (g.q_noclip++ == 0) logf("query 期間跨中線的 draw 沒有動態 scissor，兩張卡都算整張（結果偏大）");
-    return false;
-  }
+// 跨中線的 draw：每張卡的 scissor 夾成自己那一半（A＝[0,mid)、B＝[mid,w)）。query 期間（s2b_clip）與 §SBS-ISR 共用。
+// mask：bit0＝夾 A、bit1＝夾 B（VERIFY 時當參考的那張不夾，維持應用程式的 scissor）
+bool s2b_clip_halves(Cb *c, int mask) {
+  if (!c->nsc || c->nsc > 8) return false;
   const int32_t mid = (int32_t) (c->render_w / 2);
   for (int b = 0; b < 2; b++) {
+    if (!(mask & (1 << b))) {
+      s2b_set_sc(c, b, c->nsc, c->scissors);
+      continue;
+    }
     VkRect2D r[8];
     for (uint32_t i = 0; i < c->nsc; i++) {
       r[i] = c->scissors[i];
@@ -177,6 +176,18 @@ bool s2b_clip(Cb *c) {
     s2b_set_sc(c, b, c->nsc, r);
   }
   c->clip_dirty = true;
+  return true;
+}
+bool s2b_clip(Cb *c) {
+  bool seg = false;
+  for (auto &a : c->aq)
+    if (a.slot >= 0) seg = true;
+  if (!seg) return false;
+  if (!c->nsc || c->nsc > 8) {
+    if (g.q_noclip++ == 0) logf("query 期間跨中線的 draw 沒有動態 scissor，兩張卡都算整張（結果偏大）");
+    return false;
+  }
+  s2b_clip_halves(c);
   g.q_clip++;
   return true;
 }

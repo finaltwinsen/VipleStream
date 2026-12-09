@@ -1189,7 +1189,7 @@ VKAPI_ATTR void VKAPI_CALL CmdCopyImg2(VkCommandBuffer cb, const VkCopyImageInfo
   for (uint32_t i = 0; info && info->pRegions && i < info->regionCount; i++) {
     const VkImageCopy2 &r = info->pRegions[i];
     img_note_copy_ext(info->srcImage, info->dstImage, r.srcSubresource, r.dstSubresource, r.srcOffset, r.dstOffset, r.extent);
-    mp_note_xfer(c, info->srcImage, info->dstImage, r.srcSubresource, r.dstSubresource, r.extent.width, r.extent.height, "copy2");
+    mp_note_xfer(c, info->srcImage, info->dstImage, r.srcSubresource, r.dstSubresource, r.srcOffset, r.extent.width, r.extent.height, "copy2");
   }
   if (info) s1_note_present_src(info->srcImage, info->dstImage);
 }
@@ -1396,7 +1396,7 @@ VKAPI_ATTR void VKAPI_CALL CmdBlit2(VkCommandBuffer cb, const VkBlitImageInfo2 *
   for (uint32_t i = 0; info && info->pRegions && i < info->regionCount; i++) {
     const VkImageBlit2 &r = info->pRegions[i];
     img_note_copy(info->srcImage, info->dstImage, r.srcSubresource, r.dstSubresource, r.srcOffsets[0], r.srcOffsets[1], r.dstOffsets[0], r.dstOffsets[1]);
-    mp_note_xfer(c, info->srcImage, info->dstImage, r.srcSubresource, r.dstSubresource, (uint32_t) std::abs(r.dstOffsets[1].x - r.dstOffsets[0].x), (uint32_t) std::abs(r.dstOffsets[1].y - r.dstOffsets[0].y), "blit2");
+    mp_note_xfer(c, info->srcImage, info->dstImage, r.srcSubresource, r.dstSubresource, r.srcOffsets[0], (uint32_t) std::abs(r.dstOffsets[1].x - r.dstOffsets[0].x), (uint32_t) std::abs(r.dstOffsets[1].y - r.dstOffsets[0].y), "blit2");
   }
   if (info) s1_note_present_src(info->srcImage, info->dstImage);
 }

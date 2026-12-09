@@ -481,6 +481,7 @@ namespace {
     uint8_t mp_sc_mask = 0;  // 這條 command buffer 把畫面複製進 XR swapchain 的哪幾層
     uint32_t mp_draws = 0;
     uint32_t mvs_pf = 0;  // 偵查：目前綁的 graphics pipeline 的旗標（viple_layer_mvs.inc）
+    uint32_t draw_inst = 0;  // §SBS-ISR：這一筆直接繪製的 instance 數（間接繪製＝0，看不到）
     // 一次畫兩眼的分眼（viple_layer_mvx.inc）
     bool mvs_split = false;   // 這一層繪圖是「兩眼一起畫進眼睛陣列」：每張卡只留自己那一眼
     bool mvs_tgt = false;     // 這一層繪圖的目標是眼睛陣列（整張或單層）：它取樣的 2 層陣列也算眼睛陣列
@@ -1305,13 +1306,18 @@ namespace {
     int mode = -1;  // 0 關、1 分眼、2 只記錄
     bool prop = false, ring_made = false, size_warned = false;
     uint32_t ring_rebuilds = 0;  // XR swapchain 換尺寸時重建擷取環的次數（mp_ensure_ring；有上限，免得兩種尺寸來回換時一直重建）
-    bool sbs = false;  // 這款遊戲把兩眼並排畫在同一張貼圖（見 mp_sbs_set）：畫進「眼睛 RT 尺寸」的繪圖層改照 viewport 在左半或右半分眼
+    std::atomic<bool> sbs {false};  // 這款遊戲把兩眼並排畫在同一張貼圖（見 mp_sbs_set）：畫進「眼睛 RT 尺寸」的繪圖層改照 viewport 在左半或右半分眼
     uint64_t log_from = 0, log_n = 0;
     std::atomic<uint64_t> frame {0};  // 兩眼都複製進 XR swapchain 的次數
     uint32_t seq = 0, tag_logs = 0;
+    // §SBS-ISR 診斷（SBS xfer／SBS-ISR clip）的限流計數：並排尺寸換了（mp_sbs_set）就歸零重印。
+    // Moss II 開場先有 3 秒 4320x2160 的並排貼圖、之後才換成 3975x1988，固定只印前 8 筆會全花在開場
+    std::atomic<uint32_t> sbs_xfer_logs {0}, sbs_isr_logs {0};
     uint64_t n_side[3] {}, s_side[3] {};
     std::atomic<uint64_t> n_side_eye {0}, n_side_noneye {0};  // 只送一張卡的 draw：因逐眼路由／因非眼別原因（旁觀、前置跳過、退單卡等）
     uint64_t s_side_eye = 0, s_side_noneye = 0;
+    std::atomic<uint64_t> n_side_half {0};  // §SBS-ISR：兩張卡都錄、各用 scissor 夾成自己那一眼的 draw
+    uint64_t s_side_half = 0;
     uint64_t n_eye[3] {}, s_eye[3] {};  // 依這一層繪圖屬於哪一眼算的 draw 數（左、右、其他）
     uint64_t mispredicts = 0, predicts = 0, trusted = 0;
     uint32_t trust_at = 10;
@@ -1325,7 +1331,7 @@ namespace {
   };
   MpGlobal g_mp;
   int mp_mode();
-  void mp_note_xfer(Cb *c, VkImage src, VkImage dst, const VkImageSubresourceLayers &ss, const VkImageSubresourceLayers &ds, uint32_t w, uint32_t h, const char *kind);
+  void mp_note_xfer(Cb *c, VkImage src, VkImage dst, const VkImageSubresourceLayers &ss, const VkImageSubresourceLayers &ds, VkOffset3D src_off, uint32_t w, uint32_t h, const char *kind);
   void mp_begin_rp(Cb *c, const VkRenderingInfo *info);
   void mp_end_rp(Cb *c);
   void mp_present(std::unique_lock<DevMu> &lk, VkQueue queue, uint64_t sc, const uint64_t eye_sc[2]);
@@ -3992,6 +3998,8 @@ namespace {
       c->rp_has_depth = false;
       c->rp_has_stencil = false;
       c->has_pipe = false;
+      c->mvs_pf = 0;
+      c->draw_inst = 0;
       c->mvs_split = c->mvs_tgt = c->mvs_shape = c->mvs_undec = false;
       c->mvs_vma = c->mvs_vmb = c->mvs_pk = c->mvs_want = c->mvs_bound = 0;
       c->mvs_pa = c->mvs_pb = VK_NULL_HANDLE;
@@ -4168,7 +4176,7 @@ namespace {
     }
     if (g.A.cmd_copy_img) g.A.cmd_copy_img(cb, src, sl_a, dst, dl, n, regions);
     for (uint32_t i = 0; regions && i < n; i++) img_note_copy_ext(src, dst, regions[i].srcSubresource, regions[i].dstSubresource, regions[i].srcOffset, regions[i].dstOffset, regions[i].extent);
-    for (uint32_t i = 0; regions && i < n; i++) mp_note_xfer(c, src, dst, regions[i].srcSubresource, regions[i].dstSubresource, regions[i].extent.width, regions[i].extent.height, "copy");
+    for (uint32_t i = 0; regions && i < n; i++) mp_note_xfer(c, src, dst, regions[i].srcSubresource, regions[i].dstSubresource, regions[i].srcOffset, regions[i].extent.width, regions[i].extent.height, "copy");
     s1_note_present_src(src, dst);
     add_cpu(now_ns() - t0);
   }
@@ -4187,7 +4195,7 @@ namespace {
     if (g.A.cmd_blit) g.A.cmd_blit(cb, src, sl, dst, dl, n, regions, filter);
     for (uint32_t i = 0; regions && i < n; i++) img_note_copy(src, dst, regions[i].srcSubresource, regions[i].dstSubresource, regions[i].srcOffsets[0], regions[i].srcOffsets[1], regions[i].dstOffsets[0], regions[i].dstOffsets[1]);
     for (uint32_t i = 0; regions && i < n; i++)
-      mp_note_xfer(c, src, dst, regions[i].srcSubresource, regions[i].dstSubresource, (uint32_t) std::abs(regions[i].dstOffsets[1].x - regions[i].dstOffsets[0].x), (uint32_t) std::abs(regions[i].dstOffsets[1].y - regions[i].dstOffsets[0].y), "blit");
+      mp_note_xfer(c, src, dst, regions[i].srcSubresource, regions[i].dstSubresource, regions[i].srcOffsets[0], (uint32_t) std::abs(regions[i].dstOffsets[1].x - regions[i].dstOffsets[0].x), (uint32_t) std::abs(regions[i].dstOffsets[1].y - regions[i].dstOffsets[0].y), "blit");
     s1_note_present_src(src, dst);
   }
 
@@ -4289,7 +4297,8 @@ namespace {
       c->has_pipe = true;
       c->cur_pipe = pipe;
       c->cur_pipe_bp = bp;
-      if (g_mvs.on > 0 || g_mvs.n_eye_pipe.load(std::memory_order_relaxed)) mvs_bind(c, pipe);
+      // §SBS-ISR：認出並排之後要知道 pipeline 是不是 instanced stereo（mvs_pf），統計關著也要查
+      if (g_mvs.on > 0 || g_mp.sbs || g_mvs.n_eye_pipe.load(std::memory_order_relaxed)) mvs_bind(c, pipe);
     }
     if (c && bp == VK_PIPELINE_BIND_POINT_COMPUTE) c->cs_pipe = pipe;
     if (c) bind_pipe_lazy(c, bp, pipe);
@@ -4427,6 +4436,7 @@ namespace {
 
   bool s1_draw_flags(Cb *c, bool *to_a, bool *to_b);
   void split_draw_flags(Cb *c, bool *to_a, bool *to_b) {
+    if (c) c->draw_inst = 0;  // 間接繪製看不到 instance 數：不當 instanced stereo
     if (g_mvs.on > 0 && g.out_local) mvs_draw(c, 0, 0, 2);  // OUT=local 時只有間接繪製走到這裡
     if (s1_draw_flags(c, to_a, to_b)) return;
     int side = draw_side(c);
@@ -4482,6 +4492,7 @@ namespace {
       hit("vkCmdDraw");
       Cb *c = cb_hot(cb);
       if (g_mvs.on > 0) mvs_draw(c, ic, fi, 0);
+      if (c) c->draw_inst = ic;
       bool a = true, b = false;
       if (g.bq_on && c && c->side_c != 0) {  // 第二張卡可能要畫：descriptor、綁定、draw 一起編
         HotLock lk(g.mu);
@@ -4511,6 +4522,7 @@ namespace {
       hit("vkCmdDrawIndexed");
       Cb *c = cb_hot(cb);
       if (g_mvs.on > 0) mvs_draw(c, inst, fi, 1);
+      if (c) c->draw_inst = inst;
       bool a = true, b = false;
       if (g.bq_on && c && c->side_c != 0) {  // 第二張卡可能要畫：descriptor、綁定、draw 一起編
         HotLock lk(g.mu);

@@ -8,7 +8,7 @@ struct OwnSeg {
 };
 using OwnMap = std::map<uint64_t, OwnSeg>;
 struct S1RtStat {
-  uint64_t left = 0, right = 0, both = 0, forced_both = 0;
+  uint64_t left = 0, right = 0, both = 0, forced_both = 0, half = 0;  // half：§SBS-ISR 夾成兩半的 draw
 };
 struct S1bOp {  // 錄進 command buffer 的一次 buffer 寫入
   bool copy;                   // true＝從 (smem,soff) 拷來，屬主跟著來源走

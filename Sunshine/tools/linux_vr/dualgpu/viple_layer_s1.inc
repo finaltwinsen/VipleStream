@@ -37,14 +37,37 @@ bool s1_is_eye_rt(const Img &im) {
   if (g.eye_rt_w == 0) s1b_env();
   if (g.eye_rt_w == 0) return false;
   if (im.w == g.eye_rt_w && im.h == g.eye_rt_h) return true;
+  // §SBS-QUANT：並排貼圖（複製進 XR swapchain 的那張）寬高不是 4 的倍數時，UE4 的場景 RT 往上取到 4 的倍數
+  //（QuantizeSceneBufferSize）：Moss II 送 3975x1988，場景 color／depth 是 3976x1988。只在認出並排之後放寬，
+  // 而且只多認「各自往上取 4 的倍數」那一個尺寸
+  if (g_mp.sbs) {
+    const uint32_t qw = (g.eye_rt_w + 3u) & ~3u, qh = (g.eye_rt_h + 3u) & ~3u;
+    if ((qw != g.eye_rt_w || qh != g.eye_rt_h) && im.w == qw && im.h == qh) return true;
+  }
   for (auto &x : g.eye_extra)  // VIPLE_MIRROR_EYE_RT_EXTRA：場景解析度和 backbuffer 不同（畫面百分比）時另外指定
     if (im.w == x.first && im.h == x.second) return true;
+  // 診斷：g_mp.sbs 時，高度相同、寬度差 1–8 像素卻沒認到的尺寸各印一次
+  if (g_mp.sbs && im.h == g.eye_rt_h) {
+    const uint32_t dw = im.w > g.eye_rt_w ? im.w - g.eye_rt_w : g.eye_rt_w - im.w;
+    if (dw >= 1 && dw <= 8) {
+      static std::mutex dmu;
+      static std::vector<std::pair<uint32_t, uint32_t>> dseen;
+      std::lock_guard dlk(dmu);
+      const std::pair<uint32_t, uint32_t> wh {im.w, im.h};
+      if (dseen.size() < 32 && std::find(dseen.begin(), dseen.end(), wh) == dseen.end()) {
+        dseen.push_back(wh);
+        logfmt("SBS s1_is_eye_rt near-width miss: img=%ux%u eye_rt=%ux%u", im.w, im.h, g.eye_rt_w, g.eye_rt_h);
+      }
+    }
+  }
   return false;
 }
 
 void img_draw_mark(Cb *c, int side);
+void img_draw_mark_halves(Cb *c);
 std::string s2b_stats();
 bool s2b_clip(Cb *c);
+bool s2b_clip_halves(Cb *c, int mask = 3);  // 預設引數只寫在這個宣告，定義那邊不要重複寫
 void s2b_unclip(Cb *c);
 void s1_note_present_src(VkImage src, VkImage dst);
 // DXVK 的 present 是「取樣 backbuffer 畫一個全畫面三角形進 swapchain」，不是 copy／blit：從綁著的 descriptor 找出來源
@@ -76,6 +99,20 @@ void s1_rp_first(Cb *c) {
   c->rp_stat = &g.s1_rt[{fmt, w, h}];
   if (c->rp_eye && c->rp_ncol) g.s1b_last_eye = c->split_color;
 }
+// §SBS-ISR（2026-12-09，Moss／Moss II＝UE4.27 instanced stereo 經 DXVK）：並排眼睛 RT 裡一筆 draw 同時畫兩眼——
+// viewport 是全寬、instance 數成對、vertex shader 讀 InstanceIndex 並寫 ClipDistance（或 ViewportIndex），
+// 偶數 instance 落在左半、奇數落在右半。viewport 跨中線，draw_side 只能判「兩邊」，兩張卡都畫兩眼。
+// 做法：兩張卡都錄，各用 scissor 夾成自己那一半（和 query 期間跨中線的 draw 同一招，s2b_clip_halves）。
+// fragment／ROP 各省一半；vertex 與圖元設定兩張卡都做（要省 vertex 得改寫 InstanceIndex，第二階段）。
+bool sbs_isr_draw(const Cb *c) {
+  // VERIFY（g.verify＝VIPLE_MIRROR_VERIFY；並排路徑不看 g_mp.verify）照樣夾，只是「當參考的那張卡」不夾，見 s2b_clip_halves 的 mask
+  if (g_mp.mode != 1 || !g_mp.sbs || !c->rp_eye || c->mp_tag != 0 || c->mp_side != 2 || c->mvs_split) return false;
+  if (c->q_active > 0 || c->nsc == 0 || c->nsc > 8) return false;  // 管線統計 query 要整張；沒有動態 scissor 夾不了
+  if (!(c->b_recording && c->b_ok && c->skip_rp == 0)) return false;  // 第二張卡錄不了：A 照畫整張
+  const uint32_t pf = c->mvs_pf;
+  if (pf & 0x400) return false;  // 看不到 shader
+  return (pf & 0x004) && (pf & 0x012) && c->draw_inst >= 2 && (c->draw_inst & 1) == 0;
+}
 bool s1_draw_flags(Cb *c, bool *to_a, bool *to_b) {
   if (!g.out_local) return false;
   if (!c) return *to_a = true, *to_b = false, true;
@@ -94,12 +131,15 @@ bool s1_draw_flags(Cb *c, bool *to_a, bool *to_b) {
     if (st.forced_both++ < 2) logfmt("非眼睛 RT 出現單側 viewport：%ux%u side=%d（照樣兩張卡都畫）", c->render_w, c->render_h, side);
     side = 2;
   }
+  const bool isr = side == 2 && !g.split_off && !g.b_failed && sbs_isr_draw(c);
   if (side == 0) st.left++, g.split_l++;
   else if (side == 1) st.right++, g.split_r++;
+  else if (isr) st.half++;
   else st.both++, g.split_both++;
   if (!c->att_pend.empty()) {
     HotLock lk(g.mu);
-    img_draw_mark(c, side);
+    if (isr) img_draw_mark_halves(c);  // 左半只有 A 寫、右半只有 B 寫
+    else img_draw_mark(c, side);
   }
   if (g.split_off || g.b_failed) {  // 退成單卡直通
     if (c->clip_dirty) s2b_unclip(c);
@@ -114,18 +154,33 @@ bool s1_draw_flags(Cb *c, bool *to_a, bool *to_b) {
     return true;
   }
   if (c->q_active > 0) side = 2;  // 管線統計等只在第一張卡算：兩張卡都畫，結果才完整
-  // occlusion query 期間跨中線的 draw：每張卡只畫自己那一半，兩邊的樣本數相加才不會重複算
-  const bool clip = !c->aq.empty() && c->rp_eye && side == 2 && s2b_clip(c);
-  if (c->clip_dirty && !clip) s2b_unclip(c);
   // VERIFY=A：A 畫整張、B 只畫右半；VERIFY=B：B 畫整張、A 只畫左半
   *to_a = side != 1 || g.verify == 1;
   if (c->bneed) bind_flush(c, *to_a, c->b_recording && c->b_ok && c->skip_rp == 0 && (side != 0 || g.verify == 2));
   const bool b_can = c->b_recording && c->b_ok && c->skip_rp == 0;  // 綁定失敗會讓 b_ok 變成 false，所以在 flush 之後才看
+  // occlusion query 期間跨中線的 draw：每張卡只畫自己那一半，兩邊的樣本數相加才不會重複算。
+  // §SBS-ISR：instanced stereo 的 draw 也夾（b_can 要在 flush 之後才準：B 錄不了就不夾，A 照畫整張）
+  // VERIFY=A（g.verify==1）：A 畫整張當參考、只夾 B；VERIFY=B：只夾 A
+  const bool isr_clip = isr && b_can && s2b_clip_halves(c, g.verify == 1 ? 2 : (g.verify == 2 ? 1 : 3));
+  if (isr_clip) {
+    if (g_mp.sbs_isr_logs.load(std::memory_order_relaxed) < 8) {
+      const uint32_t idx = g_mp.sbs_isr_logs.fetch_add(1, std::memory_order_relaxed);
+      if (idx < 8) {
+        logfmt("SBS-ISR clip #%u: render_w=%u render_h=%u mid=%u pf=%03x inst=%u nvp=%u vp0=(%.1f,%.1f) nsc=%u sc0=(%d,%d,%ux%u)",
+          idx, c->render_w, c->render_h, c->render_w / 2, c->mvs_pf, c->draw_inst,
+          c->nvp, c->nvp ? c->vps[0].x : 0.f, c->nvp ? c->vps[0].width : 0.f,
+          c->nsc, c->scissors[0].offset.x, c->scissors[0].offset.y, c->scissors[0].extent.width, c->scissors[0].extent.height);
+      }
+    }
+  }
+  const bool clip = isr_clip || (!c->aq.empty() && c->rp_eye && side == 2 && s2b_clip(c));
+  if (c->clip_dirty && !clip) s2b_unclip(c);
   if (side == 1 && !b_can && g.lost_right++ < 4) logf("右眼的 draw 沒辦法在第二張卡錄（狀態不完整），這一筆右眼會缺");
   *to_b = b_can && (side != 0 || g.verify == 2);
   if (g_mp.mode > 0) {
     c->mp_draws++;
     g_mp.n_side[*to_a && *to_b ? 2 : (*to_b ? 1 : 0)]++;
+    if (isr_clip && *to_a && *to_b) g_mp.n_side_half.fetch_add(1, std::memory_order_relaxed);
     if (*to_a != *to_b) {
       // 只計因逐眼路由而只送一張卡的 draw；旁觀鏡頭、前置跳過、B 錄製失敗等非眼別路由計入 n_side_noneye
       const bool sbs_eye_side = g_mp.mode == 1 && g_mp.sbs && c->rp_eye && c->mp_tag == 0 && c->mp_side == 2 && (side == 0 || side == 1);
@@ -364,8 +419,8 @@ std::vector<std::string> s1_stats_lines() {
     return s1_is_eye_rt(im);
   };
   for (auto &kv : g.s1_rt) {
-    snprintf(b, sizeof b, "rt fmt=%d %ux%u eye_rt=%d left=%llu right=%llu both=%llu noneye_onesided=%llu", std::get<0>(kv.first), std::get<1>(kv.first), std::get<2>(kv.first),
-      eye(std::get<1>(kv.first), std::get<2>(kv.first)) ? 1 : 0, (unsigned long long) kv.second.left, (unsigned long long) kv.second.right,
+    snprintf(b, sizeof b, "rt fmt=%d %ux%u eye_rt=%d left=%llu right=%llu half=%llu both=%llu noneye_onesided=%llu", std::get<0>(kv.first), std::get<1>(kv.first), std::get<2>(kv.first),
+      eye(std::get<1>(kv.first), std::get<2>(kv.first)) ? 1 : 0, (unsigned long long) kv.second.left, (unsigned long long) kv.second.right, (unsigned long long) kv.second.half,
       (unsigned long long) kv.second.both, (unsigned long long) kv.second.forced_both);
     wr(b);
   }
