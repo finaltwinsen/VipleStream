@@ -283,11 +283,13 @@ void s1b_poll() {
       if (!s.fa) s.a_done = true;
       else if (g.A.fence_status && g.A.fence_status(devA(), s.fa) == VK_SUCCESS) s.a_done = true;
     }
+    if (s.a_done && !s.rp_a.empty()) rptime_enqueue_done(0, s.frame, s.rp_a);
     if (!s.b_done) {
       if (!s.fb) s.b_done = true;
       else if (g.B.fence_status && g.B.fence_status(g.dev_b, s.fb) == VK_SUCCESS) s.b_done = true;
       if (s.b_done) s1b_retire_slots(s);
     }
+    if (s.b_done && !s.rp_b.empty()) rptime_enqueue_done(1, s.frame, s.rp_b);
     if (s.a_done && !s.a_synced) {
       for (auto &r : s.ranges) s1b_sync_range(r, false);
       s.a_synced = true;
@@ -308,6 +310,7 @@ void s1b_poll() {
     g.s1b_subs.pop_front();
   }
   s1b_run_dead();
+  if (rptime_cfg()) rptime_poll(false);
 }
 
 bool s1b_wait_fb(VkFence f, const char *why) {
@@ -1198,6 +1201,7 @@ VkResult s1b_submit2(std::unique_lock<DevMu> &lk, VkQueue queue, uint32_t n, con
       Cb *c = cb_of(app);
       if (c && c->has_draw) has_eye_draw = true;
       if (!c) continue;
+      if (rptime_cfg()) rptime_collect_cb(c, 0, sub.rp_a);
       if (c->mp_sc_mask) {  // 這一筆把畫面複製進 XR swapchain：兩層（或每眼一個 swapchain 的兩眼）都到齊就是一幀的結尾
         g_mp.pend_sc = c->mp_sc;
         for (int e = 0; e < 2; e++)
@@ -1209,7 +1213,9 @@ VkResult s1b_submit2(std::unique_lock<DevMu> &lk, VkQueue queue, uint32_t n, con
       for (auto &l : c->lays)
         if (auto ii = g.images.find(l.first); ii != g.images.end()) ii->second.sub_layout = l.second;
       if (!c->b) {
+        const size_t prev_b = binfs.size();
         s1b_resend(c, app, sub, binfs);
+        if (rptime_cfg() && binfs.size() > prev_b) rptime_collect_cb(c, 1, sub.rp_b);
         continue;
       }
       int slot = c->cur;
@@ -1223,6 +1229,7 @@ VkResult s1b_submit2(std::unique_lock<DevMu> &lk, VkQueue queue, uint32_t n, con
         if (g.b_skip_n++ < 6) logfmt("影子 CB 還沒 end（slot=%d st=%u），這一筆不送 B", slot, (unsigned) c->ring_st[slot]);
         continue;
       }
+      if (rptime_cfg()) rptime_collect_cb(c, 1, sub.rp_b);
       VkCommandBufferSubmitInfo inf {VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO};
       inf.commandBuffer = c->b;
       binfs.push_back(inf);
@@ -1270,6 +1277,8 @@ VkResult s1b_submit2(std::unique_lock<DevMu> &lk, VkQueue queue, uint32_t n, con
     logfmt("第 1b 階段：GPU A vkQueueSubmit2 失敗 %d", (int) ra);
     s1b_fence_put(false, fa);
     s1b_retire_slots(*me);
+    me->rp_a.clear();
+    me->rp_b.clear();
     me->sent = me->a_done = me->b_done = me->a_synced = me->b_synced = true;
     return ra;
   }
@@ -1317,6 +1326,7 @@ VkResult s1b_submit2(std::unique_lock<DevMu> &lk, VkQueue queue, uint32_t n, con
   }
   if (!me->fb) {
     me->b_done = true;
+    me->rp_b.clear();
     s1b_retire_slots(*me);
   }
   me->sent = true;
@@ -1502,6 +1512,13 @@ void s1b_reset_dev() {
     if (!s.b_done && s.fb) s1b_wait_fb(s.fb, "關裝置");
   }
   for (auto &s : g.s1b_subs) s.b_done = true;  // 上面已經等過
+  if (rptime_cfg()) {
+    for (auto &s : g.s1b_subs) {
+      if (!s.rp_a.empty()) rptime_enqueue_done(0, s.frame, s.rp_a);
+      if (!s.rp_b.empty()) rptime_enqueue_done(1, s.frame, s.rp_b);
+    }
+    rptime_poll(true);
+  }
   s1b_run_dead();
   for (auto &s : g.s1b_subs) {
     if (s.fa && g.A.destroy_fence) g.A.destroy_fence(devA(), s.fa, nullptr);
@@ -1590,6 +1607,7 @@ std::vector<std::string> s1b_stats_lines() {
 
 // 關裝置：把 B 上這個 layer 建的物件全部銷毀（呼叫端已等 B 閒置）。順序：先用到別人的、再被用的。
 void destroy_b_objects(VkDevice db) {
+  if (g.rptime) rptime_destroy_dev(1);
   Disp &d = g.B;
   auto each = [&](auto &m, auto fn, auto tag) {
     using T = decltype(tag);

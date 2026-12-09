@@ -364,6 +364,7 @@ VKAPI_ATTR void VKAPI_CALL CmdClearDS(VkCommandBuffer cb, VkImage image, VkImage
   hit("vkCmdClearDepthStencilImage");
   auto f = fn2<PFN_vkCmdClearDepthStencilImage>(13, "vkCmdClearDepthStencilImage");
   Cb *c = cb_of(cb);
+  if (rptime_cfg() && c) rptime_flush_disp(c, 0), rptime_flush_disp(c, 1);
   if (c && c->b_recording && vs_clear(image, nullptr, v)) {
     ep_clear(c, image, n, ranges);
     auto it = g.images.find(K(image));

@@ -36,6 +36,8 @@ struct QCopy {  // query 結果拷進主機 buffer：第二張卡那一部分由
   bool w64;
   std::vector<int> slots;
 };
+struct RpRec;
+struct RpDevState;
 struct S1bSub {
   uint64_t seq = 0, frame = 0;
   uint64_t q = 0;       // 應用程式的 queue
@@ -50,6 +52,7 @@ struct S1bSub {
   std::vector<S1bRange> ranges;
   std::vector<QCopy> qcopies;
   std::vector<std::pair<uint64_t, int>> slots;  // (應用程式 CB, 影子槽)
+  std::vector<std::shared_ptr<RpRec>> rp_a, rp_b;
   uint64_t t_submit = 0;
 };
 struct S1bBind {
@@ -164,4 +167,5 @@ struct DevState {
   HalfSnap snaps[6];
   int snap_rr = 0;
   PresentProbe pprobe;
+  RpDevState *rptime = nullptr;
 };

@@ -455,6 +455,7 @@ VKAPI_ATTR void VKAPI_CALL ExecCmds(VkCommandBuffer cb, uint32_t n, const VkComm
   ep_disable("次級 command buffer（錄製順序不是執行順序）");  // §EP-SKIP（viple_layer_ep.inc）
   auto f = fn2<PFN_vkCmdExecuteCommands>(5, "vkCmdExecuteCommands");
   Cb *c = cb_of(cb);
+  if (rptime_cfg() && c) rptime_exec_cmds(c, n, cbs);
   std::vector<VkCommandBuffer> bs;
   for (uint32_t i = 0; i < n; i++) {
     Cb *s = cb_of(cbs[i]);
@@ -501,6 +502,7 @@ VKAPI_ATTR VkResult VKAPI_CALL ResetCPool(VkDevice dev, VkCommandPool pool, VkCo
         Cb &c = ci->second;
         s1b_cb_reset(as_h<VkCommandBuffer>(k));
         s2b_cb_drop(&c);
+        if (rptime_cfg()) rptime_reset_cb(&c);
         for (int i = 0; i < c.ring_n; i++)
           if (c.ring_st[i] == 1 || c.ring_st[i] == 2) c.ring_st[i] = 0;
         c.b = VK_NULL_HANDLE;

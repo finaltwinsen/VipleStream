@@ -394,9 +394,12 @@ namespace {
     uint32_t mip = 0, nm = 1, base = 0, n = 1;
     ImgSub ref() const { return {K(image), mip, nm, base, n}; }
   };
+  struct RpRec;
   struct Fb {
     VkFramebuffer b = VK_NULL_HANDLE;
     VkImage image = VK_NULL_HANDLE;
+    uint32_t w = 0, h = 0, layers = 1;
+    std::vector<uint64_t> imgs;
   };
   struct VsView {  // B 上延後建立的 view（影像還沒配置記憶體）
     uint64_t key = 0;
@@ -479,6 +482,8 @@ namespace {
     uint32_t ep_cur = 0;  // §EP-SKIP：目前這一層是哪個候選繪圖層（EpFr id；0＝不是候選或在繪圖層外；0xffffffff＝B 不畫這一層）
     bool ep_skip = false; // §EP-SKIP：這一層是另一眼的前置繪圖層、B 跳過
     std::vector<uint64_t> ep_h;  // §EP-SKIP：這條 command buffer 裡 B 畫過的繪圖層的 attachment 雜湊（算「第幾次出現」）
+    std::shared_ptr<RpRec> rp_rec[2];  // VIPLE_MIRROR_RPTIME：A／B 逐 pass 計時錄製紀錄
+    std::vector<uint64_t> rp_hashes;   // VIPLE_MIRROR_RPTIME：本 CB 出現過的 pass 鍵雜湊（算第幾次出現）
     uint8_t mp_sc_mask = 0;  // 這條 command buffer 把畫面複製進 XR swapchain 的哪幾層
     uint32_t mp_draws = 0;
     uint32_t mvs_pf = 0;  // 偵查：目前綁的 graphics pipeline 的旗標（viple_layer_mvs.inc）
@@ -641,6 +646,7 @@ namespace {
     VkQueue queue = VK_NULL_HANDLE;
     uint32_t nsignal = 0;
     VkSemaphore signals[4] {};
+    std::vector<std::shared_ptr<RpRec>> rp_a;
   };
   struct Qp {
     VkQueryPool b = VK_NULL_HANDLE;
@@ -894,6 +900,7 @@ namespace {
       VkQueue queue_b = VK_NULL_HANDLE;  // 這批右眼在 B 上對應 family 的 queue
       uint64_t t_submit_b = 0;
       uint64_t t_submit_a = 0;
+      std::vector<std::shared_ptr<RpRec>> rp_b;
     };
     Held park, fly;
     VkQueue queue_a = VK_NULL_HANDLE;
@@ -1441,6 +1448,25 @@ namespace {
   void ep_disable(const char *why);
   void ep_legacy_rp(Cb *c);
   void ep_stats(double df);
+  // 逐 pass GPU 計時（viple_layer_rptime.inc）
+  bool rptime_cfg();
+  void rptime_reset_cb(Cb *c);
+  void rptime_end_cb(Cb *c);
+  void rptime_rp_begin(Cb *c, const VkRenderingInfo *info, bool to_a, bool to_b);
+  void rptime_rp_begin_legacy(Cb *c, const VkRenderPassBeginInfo *bi, bool to_a, bool to_b);
+  void rptime_rp_end(Cb *c, int side);
+  void rptime_note_draw(Cb *c, bool to_a, bool to_b, bool isr_clip);
+  void rptime_on_bind_compute(Cb *c, VkPipeline pipe);
+  void rptime_flush_disp(Cb *c, int side);
+  void rptime_disp_pre(Cb *c, int side, VkPipeline pipe, uint8_t rp_side, uint32_t gx, uint32_t gy, uint32_t gz);
+  uint64_t rptime_copy_key(Cb *c, uint64_t src_key, uint64_t dst_key, uint8_t op_tag);
+  void rptime_copy_begin(Cb *c, int side, uint64_t key, uint32_t w, uint32_t h, uint32_t layers, uint32_t count, uint8_t rp_side);
+  void rptime_copy_end(Cb *c, int side);
+  void rptime_exec_cmds(Cb *c, uint32_t n, const VkCommandBuffer *cbs);
+  void rptime_collect_cb(Cb *c, int side, std::vector<std::shared_ptr<RpRec>> &out);
+  void rptime_enqueue_done(int side, uint64_t frame, std::vector<std::shared_ptr<RpRec>> &recs);
+  void rptime_poll(bool force_print = false);
+  void rptime_destroy_dev(int side);
 
   // ---------------------------------------------------------------- 擷取環
 
@@ -2776,6 +2802,10 @@ namespace {
       }
       bq_stop();
       s1b_reset_dev();
+      if (g.rptime && !g.out_local) {
+        if (g.A.device_wait) g.A.device_wait(dev);
+        rptime_poll(true);
+      }
       slow_free_flush(5000);  // 交給背景執行緒的記憶體釋放要在關 GPU B 的裝置之前做完
       for (auto l : g.dead_dsls_a)
         if (g.A.destroy_dsl) g.A.destroy_dsl(dev, l, nullptr);
@@ -2798,6 +2828,9 @@ namespace {
           logfmt("裝置 #%d 結束：GPU B 的裝置也關了", g.devno);
         }
       } else logfmt("裝置 #%d 結束：沒有建過 GPU B", g.devno);
+      if (g.rptime) {
+        rptime_destroy_dev(0);
+      }
       void *key = disp_key(dev);
       std::lock_guard rk(g_reg_mu);
       auto it = g_devs.find(key);
@@ -3189,9 +3222,16 @@ namespace {
     VkResult r = g.A.create_fb ? g.A.create_fb(dev, ci, ac, out) : VK_ERROR_INITIALIZATION_FAILED;
     if (r != VK_SUCCESS) return r;
     Fb fb;
-    if (ci->attachmentCount > 0) {
-      auto vt = g.views.find(K(ci->pAttachments[0]));
-      if (vt != g.views.end()) fb.image = vt->second.image;
+    fb.w = ci->width;
+    fb.h = ci->height;
+    fb.layers = ci->layers ? ci->layers : 1;
+    fb.imgs.reserve(ci->attachmentCount);
+    for (uint32_t i = 0; i < ci->attachmentCount; i++) {
+      auto vt = g.views.find(K(ci->pAttachments[i]));
+      if (vt != g.views.end()) {
+        if (!fb.image) fb.image = vt->second.image;
+        fb.imgs.push_back(K(vt->second.image));
+      }
     }
     if (g.B.create_fb && g.dev_b) {
       std::vector<VkImageView> at(ci->attachmentCount);
@@ -4018,6 +4058,7 @@ namespace {
       c->n_drawn = 0;
       c->skip_rp = 0;
       ep_cb_close(c, false);  // §EP-SKIP：沒結束就重錄的，候選層一律不算乾淨
+      if (rptime_cfg()) rptime_reset_cb(c);
       c->begin_flags = bi ? bi->flags : 0;
       c->inside_rp = false;
       c->b_rp = false;
@@ -4083,6 +4124,7 @@ namespace {
     Cb *c = cb_of(cb);
     if (c) append_capture(c, cb);
     if (c) ep_cb_close(c, true);  // §EP-SKIP：這條 command buffer 裡的候選繪圖層結算
+    if (c && rptime_cfg()) rptime_end_cb(c);
     if (c && c->b_recording && g.B.end_cb) {
       g.B.end_cb(c->b);
       c->b_recording = false;
@@ -4118,6 +4160,7 @@ namespace {
       c->b_recording = false;
       c->has_draw = false;
       c->closed_draw = false;
+      if (rptime_cfg()) rptime_reset_cb(c);
     }
     return g.A.reset_cb ? g.A.reset_cb(cb, fl) : VK_SUCCESS;
   }
@@ -4179,14 +4222,27 @@ namespace {
     hit("vkCmdCopyBuffer");
     uint64_t t0 = now_ns();
     Cb *c = cb_of(cb);
+    VkBuffer bs = VK_NULL_HANDLE, bd = VK_NULL_HANDLE;
     if (c && c->b_recording && g.B.cmd_copy_buf) {
-      VkBuffer bs = tr_u(g.buffers, src, "vkCmdCopyBuffer.src");
-      VkBuffer bd = tr_u(g.buffers, dst, "vkCmdCopyBuffer.dst");
-      if (bs && bd) g.B.cmd_copy_buf(c->b, bs, bd, n, regions);
+      bs = tr_u(g.buffers, src, "vkCmdCopyBuffer.src");
+      bd = tr_u(g.buffers, dst, "vkCmdCopyBuffer.dst");
+    }
+    const bool do_b = bs && bd;
+    const bool do_a = g.A.cmd_copy_buf != nullptr;
+    const uint64_t rpk = rptime_cfg() ? rptime_copy_key(c, K(src), K(dst), 1) : 0;
+    const uint8_t rps = (do_a && do_b) ? 2 : (do_b ? 1 : 0);
+    if (do_b) {
+      if (rptime_cfg()) rptime_copy_begin(c, 1, rpk, 0, 0, 0, n, rps);
+      g.B.cmd_copy_buf(c->b, bs, bd, n, regions);
+      if (rptime_cfg()) rptime_copy_end(c, 1);
     }
     add_cpu(now_ns() - t0);
     s1b_note_copy_buf(cb, src, dst, n, regions);
-    if (g.A.cmd_copy_buf) g.A.cmd_copy_buf(cb, src, dst, n, regions);
+    if (do_a) {
+      if (rptime_cfg()) rptime_copy_begin(c, 0, rpk, 0, 0, 0, n, rps);
+      g.A.cmd_copy_buf(cb, src, dst, n, regions);
+      if (rptime_cfg()) rptime_copy_end(c, 0);
+    }
   }
 
   VKAPI_ATTR void VKAPI_CALL CmdCopyImg(VkCommandBuffer cb, VkImage src, VkImageLayout sl, VkImage dst, VkImageLayout dl, uint32_t n, const VkImageCopy *regions) {
@@ -4197,13 +4253,40 @@ namespace {
     split_prepare_read(lk, c, cb, src);
     VkImageLayout sl_a = sl;
     prepare_transfer_read(cb, src, &sl_a);
+    VkImage bs = VK_NULL_HANDLE, bd = VK_NULL_HANDLE;
     if (c && c->b_recording && g.B.cmd_copy_img && vs_xfer(c, src, dst, dl, "copy")) {
       auto is = g.images.find(K(src));
       auto id = g.images.find(K(dst));
-      if (is != g.images.end() && id != g.images.end() && is->second.b && id->second.b) g.B.cmd_copy_img(c->b, is->second.b, sl, id->second.b, dl, n, regions);
+      if (is != g.images.end() && id != g.images.end() && is->second.b && id->second.b) bs = is->second.b, bd = id->second.b;
       else miss("vkCmdCopyImage");
     }
-    if (g.A.cmd_copy_img) g.A.cmd_copy_img(cb, src, sl_a, dst, dl, n, regions);
+    const bool do_b = bs && bd;
+    const bool do_a = g.A.cmd_copy_img != nullptr;
+    uint32_t rpw = 0, rph = 0, rpl = 1;
+    uint64_t rpk = 0;
+    const uint8_t rps = (do_a && do_b) ? 2 : (do_b ? 1 : 0);
+    if (rptime_cfg()) {
+      rpk = rptime_copy_key(c, K(src), K(dst), 2);
+      if (n && regions) {
+        rpw = regions[0].extent.width;
+        rph = regions[0].extent.height;
+        rpl = regions[0].dstSubresource.layerCount ? regions[0].dstSubresource.layerCount : 1;
+      } else if (auto id = g.images.find(K(dst)); id != g.images.end()) {
+        rpw = id->second.w;
+        rph = id->second.h;
+        rpl = id->second.layers;
+      }
+    }
+    if (do_b) {
+      if (rptime_cfg()) rptime_copy_begin(c, 1, rpk, rpw, rph, rpl, n, rps);
+      g.B.cmd_copy_img(c->b, bs, sl, bd, dl, n, regions);
+      if (rptime_cfg()) rptime_copy_end(c, 1);
+    }
+    if (do_a) {
+      if (rptime_cfg()) rptime_copy_begin(c, 0, rpk, rpw, rph, rpl, n, rps);
+      g.A.cmd_copy_img(cb, src, sl_a, dst, dl, n, regions);
+      if (rptime_cfg()) rptime_copy_end(c, 0);
+    }
     for (uint32_t i = 0; regions && i < n; i++) img_note_copy_ext(src, dst, regions[i].srcSubresource, regions[i].dstSubresource, regions[i].srcOffset, regions[i].dstOffset, regions[i].extent);
     for (uint32_t i = 0; regions && i < n; i++) mp_note_xfer(c, src, dst, regions[i].srcSubresource, regions[i].dstSubresource, regions[i].srcOffset, regions[i].extent.width, regions[i].extent.height, "copy");
     s1_note_present_src(src, dst);
@@ -4215,13 +4298,36 @@ namespace {
     hit("vkCmdBlitImage");
     Cb *c = cb_of(cb);
     split_prepare_read(lk, c, cb, src);
+    VkImage bs = VK_NULL_HANDLE, bd = VK_NULL_HANDLE;
     if (c && c->b_recording && g.B.cmd_blit && vs_xfer(c, src, dst, dl, "blit")) {
       auto is = g.images.find(K(src));
       auto id = g.images.find(K(dst));
-      if (is != g.images.end() && id != g.images.end() && is->second.b && id->second.b) g.B.cmd_blit(c->b, is->second.b, sl, id->second.b, dl, n, regions, filter);
+      if (is != g.images.end() && id != g.images.end() && is->second.b && id->second.b) bs = is->second.b, bd = id->second.b;
       else miss("vkCmdBlitImage");
     }
-    if (g.A.cmd_blit) g.A.cmd_blit(cb, src, sl, dst, dl, n, regions, filter);
+    const bool do_b = bs && bd;
+    const bool do_a = g.A.cmd_blit != nullptr;
+    uint32_t rpw = 0, rph = 0, rpl = 1;
+    uint64_t rpk = 0;
+    const uint8_t rps = (do_a && do_b) ? 2 : (do_b ? 1 : 0);
+    if (rptime_cfg()) {
+      rpk = rptime_copy_key(c, K(src), K(dst), 5);
+      if (n && regions) {
+        rpw = (uint32_t) std::abs(regions[0].dstOffsets[1].x - regions[0].dstOffsets[0].x);
+        rph = (uint32_t) std::abs(regions[0].dstOffsets[1].y - regions[0].dstOffsets[0].y);
+        rpl = regions[0].dstSubresource.layerCount ? regions[0].dstSubresource.layerCount : 1;
+      }
+    }
+    if (do_b) {
+      if (rptime_cfg()) rptime_copy_begin(c, 1, rpk, rpw, rph, rpl, n, rps);
+      g.B.cmd_blit(c->b, bs, sl, bd, dl, n, regions, filter);
+      if (rptime_cfg()) rptime_copy_end(c, 1);
+    }
+    if (do_a) {
+      if (rptime_cfg()) rptime_copy_begin(c, 0, rpk, rpw, rph, rpl, n, rps);
+      g.A.cmd_blit(cb, src, sl, dst, dl, n, regions, filter);
+      if (rptime_cfg()) rptime_copy_end(c, 0);
+    }
     for (uint32_t i = 0; regions && i < n; i++) img_note_copy(src, dst, regions[i].srcSubresource, regions[i].dstSubresource, regions[i].srcOffsets[0], regions[i].srcOffsets[1], regions[i].dstOffsets[0], regions[i].dstOffsets[1]);
     for (uint32_t i = 0; regions && i < n; i++)
       mp_note_xfer(c, src, dst, regions[i].srcSubresource, regions[i].dstSubresource, regions[i].srcOffsets[0], (uint32_t) std::abs(regions[i].dstOffsets[1].x - regions[i].dstOffsets[0].x), (uint32_t) std::abs(regions[i].dstOffsets[1].y - regions[i].dstOffsets[0].y), "blit");
@@ -4232,14 +4338,38 @@ namespace {
     std::lock_guard lk(g.mu);
     hit("vkCmdCopyBufferToImage");
     Cb *c = cb_of(cb);
+    VkBuffer bs = VK_NULL_HANDLE;
+    VkImage bd = VK_NULL_HANDLE;
     if (c && c->b_recording && g.B.cmd_b2i && vs_xfer(c, VK_NULL_HANDLE, dst, dl, "buffer→image")) {
-      VkBuffer bs = tr_u(g.buffers, src, "vkCmdCopyBufferToImage.src");
+      bs = tr_u(g.buffers, src, "vkCmdCopyBufferToImage.src");
       auto id = g.images.find(K(dst));
-      if (bs && id != g.images.end() && id->second.b) g.B.cmd_b2i(c->b, bs, id->second.b, dl, n, regions);
+      if (bs && id != g.images.end() && id->second.b) bd = id->second.b;
       else miss("vkCmdCopyBufferToImage");
     }
+    const bool do_b = bs && bd;
+    const bool do_a = g.A.cmd_b2i != nullptr;
+    uint32_t rpw = 0, rph = 0, rpl = 1;
+    uint64_t rpk = 0;
+    const uint8_t rps = (do_a && do_b) ? 2 : (do_b ? 1 : 0);
+    if (rptime_cfg()) {
+      rpk = rptime_copy_key(c, K(src), K(dst), 3);
+      if (n && regions) {
+        rpw = regions[0].imageExtent.width;
+        rph = regions[0].imageExtent.height;
+        rpl = regions[0].imageSubresource.layerCount ? regions[0].imageSubresource.layerCount : 1;
+      }
+    }
+    if (do_b) {
+      if (rptime_cfg()) rptime_copy_begin(c, 1, rpk, rpw, rph, rpl, n, rps);
+      g.B.cmd_b2i(c->b, bs, bd, dl, n, regions);
+      if (rptime_cfg()) rptime_copy_end(c, 1);
+    }
     for (uint32_t i = 0; regions && i < n; i++) img_note_b2i(dst, regions[i].imageSubresource, regions[i].imageOffset, regions[i].imageExtent);
-    if (g.A.cmd_b2i) g.A.cmd_b2i(cb, src, dst, dl, n, regions);
+    if (do_a) {
+      if (rptime_cfg()) rptime_copy_begin(c, 0, rpk, rpw, rph, rpl, n, rps);
+      g.A.cmd_b2i(cb, src, dst, dl, n, regions);
+      if (rptime_cfg()) rptime_copy_end(c, 0);
+    }
   }
 
   VKAPI_ATTR void VKAPI_CALL CmdI2B(VkCommandBuffer cb, VkImage src, VkImageLayout sl, VkBuffer dst, uint32_t n, const VkBufferImageCopy *regions) {
@@ -4251,14 +4381,38 @@ namespace {
     split_prepare_read(lk, c, cb, src);
     VkImageLayout sl_a = sl;
     prepare_transfer_read(cb, src, &sl_a);
+    VkImage bs = VK_NULL_HANDLE;
+    VkBuffer bd = VK_NULL_HANDLE;
     if (c && c->b_recording && g.B.cmd_i2b && vs_xfer(c, src, VK_NULL_HANDLE, VK_IMAGE_LAYOUT_UNDEFINED, "image→buffer")) {
       auto is = g.images.find(K(src));
-      VkBuffer bd = tr_u(g.buffers, dst, "vkCmdCopyImageToBuffer.dst");
-      if (bd && is != g.images.end() && is->second.b) g.B.cmd_i2b(c->b, is->second.b, sl, bd, n, regions);
+      bd = tr_u(g.buffers, dst, "vkCmdCopyImageToBuffer.dst");
+      if (bd && is != g.images.end() && is->second.b) bs = is->second.b;
       else miss("vkCmdCopyImageToBuffer");
     }
+    const bool do_b = bs && bd;
+    const bool do_a = g.A.cmd_i2b != nullptr;
+    uint32_t rpw = 0, rph = 0, rpl = 1;
+    uint64_t rpk = 0;
+    const uint8_t rps = (do_a && do_b) ? 2 : (do_b ? 1 : 0);
+    if (rptime_cfg()) {
+      rpk = rptime_copy_key(c, K(src), K(dst), 4);
+      if (n && regions) {
+        rpw = regions[0].imageExtent.width;
+        rph = regions[0].imageExtent.height;
+        rpl = regions[0].imageSubresource.layerCount ? regions[0].imageSubresource.layerCount : 1;
+      }
+    }
+    if (do_b) {
+      if (rptime_cfg()) rptime_copy_begin(c, 1, rpk, rpw, rph, rpl, n, rps);
+      g.B.cmd_i2b(c->b, bs, sl, bd, n, regions);
+      if (rptime_cfg()) rptime_copy_end(c, 1);
+    }
     s1b_note_i2b(cb, src, dst, n, regions);
-    if (g.A.cmd_i2b) g.A.cmd_i2b(cb, src, sl_a, dst, n, regions);
+    if (do_a) {
+      if (rptime_cfg()) rptime_copy_begin(c, 0, rpk, rpw, rph, rpl, n, rps);
+      g.A.cmd_i2b(cb, src, sl_a, dst, n, regions);
+      if (rptime_cfg()) rptime_copy_end(c, 0);
+    }
   }
 
   VKAPI_ATTR void VKAPI_CALL CmdBeginRP(VkCommandBuffer cb, const VkRenderPassBeginInfo *bi, VkSubpassContents contents) {
@@ -4267,6 +4421,8 @@ namespace {
     uint64_t t0 = now_ns();
     Cb *c = cb_of(cb);
     ep_legacy_rp(c);  // §EP-SKIP：attachment 追蹤不到，還在追蹤的輸出一律當成被 B 讀（viple_layer_ep.inc）
+    bool do_b = false;
+    VkRenderPassBeginInfo bb {};
     if (c) {
       c->has_draw = true;
       if (g.out_local) {  // 傳統 render pass 不分眼，兩張卡都畫整張
@@ -4281,15 +4437,14 @@ namespace {
       auto ft = g.fbs.find(K(bi->framebuffer));
       if (ft != g.fbs.end()) c->color = ft->second.image;
       if (c->b_recording && g.B.cmd_begin_rp) {
-        VkRenderPassBeginInfo bb = *bi;
+        bb = *bi;
         bb.renderPass = tr_u(g.rps, bi->renderPass, "vkCmdBeginRenderPass.rp");
         bb.framebuffer = ft == g.fbs.end() ? VK_NULL_HANDLE : ft->second.b;
         // B8e：render pass 或 framebuffer 沒有鏡像時，這一層 B 的 begin 要跟著跳過。
         // 舊版只 miss()、draw 照樣錄進 B 的影子 CB，B 就在 render pass 外執行 draw，
         // 推入緩衝讀到 0（Xid 31 HUBCLIENT_PD @ 0x0），整張 B 直接 lost。
         if (bb.renderPass && bb.framebuffer) {
-          g.B.cmd_begin_rp(c->b, &bb, contents);
-          c->b_rp = true;
+          do_b = true;
         } else {
           miss("vkCmdBeginRenderPass");
           c->skip_rp++;
@@ -4300,8 +4455,14 @@ namespace {
         c->b_rp = false;
       }
     }
+    const bool do_a = g.A.cmd_begin_rp != nullptr;
+    if (rptime_cfg() && c) rptime_rp_begin_legacy(c, bi, do_a, do_b);
+    if (do_b) {
+      g.B.cmd_begin_rp(c->b, &bb, contents);
+      c->b_rp = true;
+    }
     add_cpu(now_ns() - t0);
-    if (g.A.cmd_begin_rp) g.A.cmd_begin_rp(cb, bi, contents);
+    if (do_a) g.A.cmd_begin_rp(cb, bi, contents);
   }
 
   VKAPI_ATTR void VKAPI_CALL CmdEndRP(VkCommandBuffer cb) {
@@ -4312,9 +4473,13 @@ namespace {
       if (c->b_rp) {
         g.B.cmd_end_rp(c->b);
         c->b_rp = false;
+        if (rptime_cfg()) rptime_rp_end(c, 1);
       } else if (c->skip_rp > 0) c->skip_rp--;
     }
-    if (g.A.cmd_end_rp) g.A.cmd_end_rp(cb);
+    if (g.A.cmd_end_rp) {
+      g.A.cmd_end_rp(cb);
+      if (rptime_cfg()) rptime_rp_end(c, 0);
+    }
   }
 
   void bind_pipe_lazy(Cb *c, VkPipelineBindPoint bp, VkPipeline pipe);
@@ -4329,7 +4494,10 @@ namespace {
       // §SBS-ISR：認出並排之後要知道 pipeline 是不是 instanced stereo（mvs_pf），統計關著也要查
       if (g_mvs.on > 0 || g_mp.sbs || g_mvs.n_eye_pipe.load(std::memory_order_relaxed)) mvs_bind(c, pipe);
     }
-    if (c && bp == VK_PIPELINE_BIND_POINT_COMPUTE) c->cs_pipe = pipe;
+    if (c && bp == VK_PIPELINE_BIND_POINT_COMPUTE) {
+      if (rptime_cfg()) rptime_on_bind_compute(c, pipe);
+      c->cs_pipe = pipe;
+    }
     if (c) bind_pipe_lazy(c, bp, pipe);
     else if (g.A.cmd_bind_pipe) g.A.cmd_bind_pipe(cb, bp, pipe);
   }
@@ -4514,6 +4682,7 @@ namespace {
     }
     *to_b = c && c->b_recording && c->b_ok && c->skip_rp == 0 && (!g.split_viewport || side != 0);
     *to_a = !g.split_viewport || side != 1;
+    if (rptime_cfg()) rptime_note_draw(c, *to_a, *to_b, false);
   }
 
   VKAPI_ATTR void VKAPI_CALL CmdDraw(VkCommandBuffer cb, uint32_t vc, uint32_t ic, uint32_t fv, uint32_t fi) {
@@ -5260,6 +5429,7 @@ namespace {
 #include "viple_layer_vsave.inc"
 #include "viple_layer_vrs.inc"
 #include "viple_layer_ep.inc"
+#include "viple_layer_rptime.inc"
 
   struct Hook {
     const char *name;

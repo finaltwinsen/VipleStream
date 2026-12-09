@@ -250,13 +250,23 @@ for name, c in cmds.items():
             b += ['  std::unique_lock lk(g.mu);', '  hit("%s");' % name, '  Cb *c = cb_of(%s);' % h0, '  split_prepare_read(lk, c, %s, VK_NULL_HANDLE);' % h0, '  bool to_a = true, to_b = false;',
                   '  split_draw_flags(c, &to_a, &to_b);', '  if (c) c->rp_draws++;', '  if (to_b) {']
         elif name in DISP:
-            b += ['  std::unique_lock lk(g.mu);', '  hit("%s");' % name, '  Cb *c = cb_of(%s);' % h0, '  split_prepare_read(lk, c, %s, VK_NULL_HANDLE);' % h0, '  img_note_dispatch(c);', '  bind_flush(c, true, true);', '  const bool to_a = true;', '  if (c && c->b_recording && c->b_ok) {']
+            b += ['  std::unique_lock lk(g.mu);', '  hit("%s");' % name, '  Cb *c = cb_of(%s);' % h0, '  split_prepare_read(lk, c, %s, VK_NULL_HANDLE);' % h0, '  img_note_dispatch(c);', '  bind_flush(c, true, true);', '  const bool to_a = true;', '  const bool rp_b = c && c->b_recording && c->b_ok && (PFN_%s) gen_b(%d);' % (pfn, idx), '  const uint8_t rp_s = rp_b ? 2 : 0;', '  if (c && c->b_recording && c->b_ok) {']
         else:
             hot = name not in EXTRA and 'PushDescriptor' not in name
-            b += (['  Cb *c = cb_hot(%s);' % h0] + (['  HotLock lk(g.mu);'] if tr else []) + ['  hit("%s");' % name] if hot else ['  std::lock_guard lk(g.mu);', '  hit("%s");' % name, '  Cb *c = cb_of(%s);' % h0]) + (['  bind_flush(c, true, true);'] if 'PushDescriptor' in name else []) + ['  if (c && c->b_recording) {']
-        b += ['    auto f = %s;' % B]
-        if tr:
-            b += ['    GenTx t;']
+            b += (['  Cb *c = cb_hot(%s);' % h0] + (['  HotLock lk(g.mu);'] if tr else []) + ['  hit("%s");' % name] if hot else ['  std::lock_guard lk(g.mu);', '  hit("%s");' % name, '  Cb *c = cb_of(%s);' % h0]) + (['  bind_flush(c, true, true);'] if 'PushDescriptor' in name else []) + ([] if name in ('vkCmdResolveImage', 'vkCmdResolveImage2') else ['  if (c && c->b_recording) {'])
+        if name in ('vkCmdResolveImage', 'vkCmdResolveImage2'):
+            if name == 'vkCmdResolveImage':
+                src_e, dst_e, reg_n = 'srcImage', 'dstImage', 'regionCount'
+                sz_b = ['    if (rptime_cfg()) {', '      rpk = rptime_copy_key(c, K(srcImage), K(dstImage), 6);',
+                        '      if (regionCount && pRegions) { rpw = pRegions[0].extent.width; rph = pRegions[0].extent.height; rpl = pRegions[0].dstSubresource.layerCount ? pRegions[0].dstSubresource.layerCount : 1; }',
+                        '    }']
+            else:
+                src_e, dst_e, reg_n = 'pResolveImageInfo->srcImage', 'pResolveImageInfo->dstImage', 'pResolveImageInfo->regionCount'
+                sz_b = ['    if (rptime_cfg() && pResolveImageInfo) {', '      rpk = rptime_copy_key(c, K(pResolveImageInfo->srcImage), K(pResolveImageInfo->dstImage), 6);',
+                        '      if (pResolveImageInfo->regionCount && pResolveImageInfo->pRegions) { rpw = pResolveImageInfo->pRegions[0].extent.width; rph = pResolveImageInfo->pRegions[0].extent.height; rpl = pResolveImageInfo->pRegions[0].dstSubresource.layerCount ? pResolveImageInfo->pRegions[0].dstSubresource.layerCount : 1; }',
+                        '    }']
+            b += ['  uint64_t rpk = 0; uint32_t rpw = 0, rph = 0, rpl = 1;', '  bool rp_b = false;'] + sz_b
+            b += ['  if (c && c->b_recording) {', '    auto f = %s;' % B, '    GenTx t;']
             names = []
             for k, a in enumerate(args):
                 if a.startswith('t.'):
@@ -264,12 +274,37 @@ for name, c in cmds.items():
                     names.append('v%d' % k)
                 else:
                     names.append(a)
-            # t.skip：用到只有第一張卡需要、B 上沒配置的影像（viple_layer_vsave.inc），B 上整筆跳過，不算狀態不完整
-            b += ['    if (t.skip) vs_gen_skip("%s");' % name, '    else if (t.ok && f) %s%s);' % (bq, ', '.join(['c->b'] + names)), '    else b_state_bad(c, "%s");' % name]
+            b += ['    if (t.skip) vs_gen_skip("%s");' % name,
+                  '    else if (t.ok && f) { rp_b = true; if (rptime_cfg()) rptime_copy_begin(c, 1, rpk, rpw, rph, rpl, %s, 2); bq_drain(); f(%s); if (rptime_cfg()) rptime_copy_end(c, 1); }' % (reg_n, ', '.join(['c->b'] + names)),
+                  '    else b_state_bad(c, "%s");' % name, '  }']
+            b += ['  if (rptime_cfg()) rptime_copy_begin(c, 0, rpk, rpw, rph, rpl, %s, rp_b ? 2 : 0);' % reg_n,
+                  '  %s(%s);' % (A, call),
+                  '  if (rptime_cfg()) rptime_copy_end(c, 0);']
         else:
-            b += ['    if (f) %s%s);' % (bq, bcall), '    else b_state_bad(c, "%s");' % name]
-        b += ['  }']
-        b += [('  if (to_a) ' if name in DRAW | DISP else '  ') + '%s(%s);' % (A, call)]
+            b += ['    auto f = %s;' % B]
+            if tr:
+                b += ['    GenTx t;']
+                names = []
+                for k, a in enumerate(args):
+                    if a.startswith('t.'):
+                        b += ['    auto v%d = %s;' % (k, a)]
+                        names.append('v%d' % k)
+                    else:
+                        names.append(a)
+                # t.skip：用到只有第一張卡需要、B 上沒配置的影像（viple_layer_vsave.inc），B 上整筆跳過，不算狀態不完整
+                if name in DISP:
+                    b += ['    if (t.skip) vs_gen_skip("%s");' % name, '    else if (t.ok && f) { if (rptime_cfg()) rptime_disp_pre(c, 1, c->cs_pipe, rp_s, 0, 0, 1); %s%s); }' % (bq, ', '.join(['c->b'] + names)), '    else b_state_bad(c, "%s");' % name]
+                else:
+                    b += ['    if (t.skip) vs_gen_skip("%s");' % name, '    else if (t.ok && f) %s%s);' % (bq, ', '.join(['c->b'] + names)), '    else b_state_bad(c, "%s");' % name]
+            else:
+                if name in DISP:
+                    b += ['    if (f) { if (rptime_cfg()) rptime_disp_pre(c, 1, c->cs_pipe, rp_s, 0, 0, 1); %s%s); }' % (bq, bcall), '    else b_state_bad(c, "%s");' % name]
+                else:
+                    b += ['    if (f) %s%s);' % (bq, bcall), '    else b_state_bad(c, "%s");' % name]
+            b += ['  }']
+            if name in DISP:
+                b += ['  if (rptime_cfg() && c) rptime_disp_pre(c, 0, c->cs_pipe, rp_s, 0, 0, 1);']
+            b += [('  if (to_a) ' if name in DRAW | DISP else '  ') + '%s(%s);' % (A, call)]
     if name in EXTRA:
         b += ['  ' + EXTRA[name]]
     b += ['}', '']

@@ -710,11 +710,13 @@ VkResult split_submit2(std::unique_lock<DevMu> &lk, VkQueue queue, uint32_t n, c
   };
   std::vector<VkCommandBufferSubmitInfo> binfs;
   std::vector<Ref> refs;
+  std::vector<std::shared_ptr<RpRec>> rp_a, rp_b;
   note_phase(14);
   for (uint32_t s = 0; s < n; s++) {
     for (uint32_t i = 0; i < si[s].commandBufferInfoCount; i++) {
       VkCommandBuffer app = si[s].pCommandBufferInfos[i].commandBuffer;
       Cb *c = cb_of(app);
+      if (rptime_cfg() && c) rptime_collect_cb(c, 0, rp_a);
       if (!c || !c->b) continue;
       int slot = c->cur;
       if (slot < 0 || slot >= c->ring_n || c->ring[slot] != c->b) {
@@ -730,6 +732,7 @@ VkResult split_submit2(std::unique_lock<DevMu> &lk, VkQueue queue, uint32_t n, c
         if (g.b_skip_n++ < 6) logfmt("影子 CB 還沒 end（slot=%d st=%u），這一筆不送 B", slot, (unsigned) c->ring_st[slot]);
         continue;
       }
+      if (rptime_cfg()) rptime_collect_cb(c, 1, rp_b);
       VkCommandBufferSubmitInfo inf {VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO};
       inf.commandBuffer = c->b;
       binfs.push_back(inf);
@@ -826,6 +829,12 @@ VkResult split_submit2(std::unique_lock<DevMu> &lk, VkQueue queue, uint32_t n, c
   }
   for (auto &r : refs) {
     if (r.c && r.slot >= 0 && r.slot < r.c->ring_n) r.c->ring_st[r.slot] = 0;
+  }
+  if (rptime_cfg()) {
+    const uint64_t fnum = g.present_calls + 1;
+    if (wa == VK_SUCCESS && !rp_a.empty()) rptime_enqueue_done(0, fnum, rp_a);
+    if (did_b && wb == VK_SUCCESS && !rp_b.empty()) rptime_enqueue_done(1, fnum, rp_b);
+    rptime_poll(false);
   }
   // B8e：只有應用程式自己的裝置真的 lost 才把 DEVICE_LOST 傳回去。
   // 等 B 逾時或 B lost 時若照樣回 -4，DXVK 會以為應用程式的裝置死掉、整個提交緒卡住，
@@ -1054,10 +1063,15 @@ VKAPI_ATTR void VKAPI_CALL CmdBeginRendering(VkCommandBuffer cb, const VkRenderi
     }
   }
   if (c && info) mp_begin_rp(c, info);
+  if (rptime_cfg() && c) {
+    rptime_flush_disp(c, 0);
+    rptime_flush_disp(c, 1);
+  }
   // 第二張卡的顯存節省：只屬於左眼、旁觀鏡頭、第一幀還不知道眼別的繪圖層 B 不 begin（viple_layer_vsave.inc）
   const bool vs_skip_v = c && info && vs_rp(c, info);
   // 另一眼的前置繪圖層（B 之後讀不到它的輸出）B 也不 begin（viple_layer_ep.inc）
   const bool vs_skip_b = (c && info && ep_rp(c, info, vs_skip_v)) || vs_skip_v;
+  bool rp_do_b = false;
   if (vs_skip_b && c->b_recording) {
     c->skip_rp++;  // 和 begin 失敗同一套：之後的 draw、clear 不在 B 錄，end 也跳過
     c->b_rp = false;
@@ -1105,6 +1119,7 @@ VKAPI_ATTR void VKAPI_CALL CmdBeginRendering(VkCommandBuffer cb, const VkRenderi
       c->b_rp = false;
       if (c->mvs_vma || c->mvs_vmb) c->mvs_split = false, c->mvs_vma = c->mvs_vmb = 0;  // multiview：第二張卡畫不了，第一張卡照原樣兩眼都畫
     } else {
+      rp_do_b = true;
       VkRenderingInfo bi = *info;
       if (c->mvs_vmb) bi.viewMask = c->mvs_vmb;
       bi.pColorAttachments = cols.empty() ? nullptr : cols.data();
@@ -1112,10 +1127,12 @@ VKAPI_ATTR void VKAPI_CALL CmdBeginRendering(VkCommandBuffer cb, const VkRenderi
       bi.pStencilAttachment = ps;
       VkRenderingFragmentShadingRateAttachmentInfoKHR fsr {};
       if (vrs_ok()) vrs_attach(c, info, bi, fsr);  // 弱卡那隻眼：只在第二張卡掛密度附件（viple_layer_vrs.inc）
+      if (rptime_cfg()) rptime_rp_begin(c, info, g.A.cmd_begin_rendering != nullptr, true);
       g.B.cmd_begin_rendering(c->b, &bi);
       c->b_rp = true;
     }
   }
+  if (rptime_cfg() && !rp_do_b && c && info && g.A.cmd_begin_rendering) rptime_rp_begin(c, info, true, false);
   if (c && info && c->mvs_vma && g.A.cmd_begin_rendering) {
     VkRenderingInfo ai = *info;
     ai.viewMask = c->mvs_vma;
@@ -1136,31 +1153,48 @@ VKAPI_ATTR void VKAPI_CALL CmdEndRendering(VkCommandBuffer cb) {
   if (c && !c->res_pend.empty()) img_apply_resolves(c);
   if (c && c->b_recording && g.B.cmd_end_rendering) {
     if (c->skip_rp > 0) c->skip_rp--;
-    else g.B.cmd_end_rendering(c->b);
+    else {
+      g.B.cmd_end_rendering(c->b);
+      if (rptime_cfg()) rptime_rp_end(c, 1);
+    }
   }
   if (c) {
     c->inside_rp = false;
     c->b_rp = false;
   }
-  if (g.A.cmd_end_rendering) g.A.cmd_end_rendering(cb);
+  if (g.A.cmd_end_rendering) {
+    g.A.cmd_end_rendering(cb);
+    if (rptime_cfg()) rptime_rp_end(c, 0);
+  }
 }
 
 VKAPI_ATTR void VKAPI_CALL CmdCopyBuf2(VkCommandBuffer cb, const VkCopyBufferInfo2 *info) {
   std::lock_guard lk(g.mu);
   hit("vkCmdCopyBuffer2");
   Cb *c = cb_of(cb);
+  VkBuffer bs = VK_NULL_HANDLE, bd = VK_NULL_HANDLE;
   if (c && c->b_recording && g.B.cmd_copy_buf2 && info) {
-    VkBuffer bs = tr_u(g.buffers, info->srcBuffer, "vkCmdCopyBuffer2.src");
-    VkBuffer bd = tr_u(g.buffers, info->dstBuffer, "vkCmdCopyBuffer2.dst");
-    if (bs && bd) {
-      VkCopyBufferInfo2 bi = *info;
-      bi.srcBuffer = bs;
-      bi.dstBuffer = bd;
-      g.B.cmd_copy_buf2(c->b, &bi);
-    }
+    bs = tr_u(g.buffers, info->srcBuffer, "vkCmdCopyBuffer2.src");
+    bd = tr_u(g.buffers, info->dstBuffer, "vkCmdCopyBuffer2.dst");
+  }
+  const bool do_b = c && c->b_recording && g.B.cmd_copy_buf2 && info && bs && bd;
+  const bool do_a = g.A.cmd_copy_buf2 != nullptr;
+  const uint64_t rpk = (rptime_cfg() && info) ? rptime_copy_key(c, K(info->srcBuffer), K(info->dstBuffer), 1) : 0;
+  const uint8_t rps = (do_a && do_b) ? 2 : (do_b ? 1 : 0);
+  if (do_b) {
+    VkCopyBufferInfo2 bi = *info;
+    bi.srcBuffer = bs;
+    bi.dstBuffer = bd;
+    if (rptime_cfg()) rptime_copy_begin(c, 1, rpk, 0, 0, 0, info->regionCount, rps);
+    g.B.cmd_copy_buf2(c->b, &bi);
+    if (rptime_cfg()) rptime_copy_end(c, 1);
   }
   s1b_note_copy_buf2(cb, info);
-  if (g.A.cmd_copy_buf2) g.A.cmd_copy_buf2(cb, info);
+  if (do_a) {
+    if (rptime_cfg() && info) rptime_copy_begin(c, 0, rpk, 0, 0, 0, info->regionCount, rps);
+    g.A.cmd_copy_buf2(cb, info);
+    if (rptime_cfg() && info) rptime_copy_end(c, 0);
+  }
 }
 
 VKAPI_ATTR void VKAPI_CALL CmdCopyImg2(VkCommandBuffer cb, const VkCopyImageInfo2 *info) {
@@ -1175,17 +1209,43 @@ VKAPI_ATTR void VKAPI_CALL CmdCopyImg2(VkCommandBuffer cb, const VkCopyImageInfo
     prepare_transfer_read(cb, info->srcImage, &ai.srcImageLayout);
     use_a = &ai;
   }
+  VkImage bs = VK_NULL_HANDLE, bd = VK_NULL_HANDLE;
   if (c && c->b_recording && g.B.cmd_copy_img2 && info && vs_xfer(c, info->srcImage, info->dstImage, info->dstImageLayout, "copy2")) {
     auto is = g.images.find(K(info->srcImage));
     auto id = g.images.find(K(info->dstImage));
-    if (is != g.images.end() && id != g.images.end() && is->second.b && id->second.b) {
-      VkCopyImageInfo2 bi = *info;
-      bi.srcImage = is->second.b;
-      bi.dstImage = id->second.b;
-      g.B.cmd_copy_img2(c->b, &bi);
-    } else miss("vkCmdCopyImage2");
+    if (is != g.images.end() && id != g.images.end() && is->second.b && id->second.b) bs = is->second.b, bd = id->second.b;
+    else miss("vkCmdCopyImage2");
   }
-  if (g.A.cmd_copy_img2) g.A.cmd_copy_img2(cb, use_a);
+  const bool do_b = bs && bd;
+  const bool do_a = g.A.cmd_copy_img2 != nullptr;
+  uint32_t rpw = 0, rph = 0, rpl = 1;
+  uint64_t rpk = 0;
+  const uint8_t rps = (do_a && do_b) ? 2 : (do_b ? 1 : 0);
+  if (rptime_cfg() && info) {
+    rpk = rptime_copy_key(c, K(info->srcImage), K(info->dstImage), 2);
+    if (info->regionCount && info->pRegions) {
+      rpw = info->pRegions[0].extent.width;
+      rph = info->pRegions[0].extent.height;
+      rpl = info->pRegions[0].dstSubresource.layerCount ? info->pRegions[0].dstSubresource.layerCount : 1;
+    } else if (auto id = g.images.find(K(info->dstImage)); id != g.images.end()) {
+      rpw = id->second.w;
+      rph = id->second.h;
+      rpl = id->second.layers;
+    }
+  }
+  if (do_b) {
+    VkCopyImageInfo2 bi = *info;
+    bi.srcImage = bs;
+    bi.dstImage = bd;
+    if (rptime_cfg()) rptime_copy_begin(c, 1, rpk, rpw, rph, rpl, info->regionCount, rps);
+    g.B.cmd_copy_img2(c->b, &bi);
+    if (rptime_cfg()) rptime_copy_end(c, 1);
+  }
+  if (do_a) {
+    if (rptime_cfg() && info) rptime_copy_begin(c, 0, rpk, rpw, rph, rpl, info->regionCount, rps);
+    g.A.cmd_copy_img2(cb, use_a);
+    if (rptime_cfg() && info) rptime_copy_end(c, 0);
+  }
   for (uint32_t i = 0; info && info->pRegions && i < info->regionCount; i++) {
     const VkImageCopy2 &r = info->pRegions[i];
     img_note_copy_ext(info->srcImage, info->dstImage, r.srcSubresource, r.dstSubresource, r.srcOffset, r.dstOffset, r.extent);
@@ -1198,18 +1258,41 @@ VKAPI_ATTR void VKAPI_CALL CmdB2I2(VkCommandBuffer cb, const VkCopyBufferToImage
   std::lock_guard lk(g.mu);
   hit("vkCmdCopyBufferToImage2");
   Cb *c = cb_of(cb);
+  VkBuffer bs = VK_NULL_HANDLE;
+  VkImage bd = VK_NULL_HANDLE;
   if (c && c->b_recording && g.B.cmd_b2i2 && info && vs_xfer(c, VK_NULL_HANDLE, info->dstImage, info->dstImageLayout, "buffer→image2")) {
-    VkBuffer bs = tr_u(g.buffers, info->srcBuffer, "vkCmdCopyBufferToImage2.src");
+    bs = tr_u(g.buffers, info->srcBuffer, "vkCmdCopyBufferToImage2.src");
     auto id = g.images.find(K(info->dstImage));
-    if (bs && id != g.images.end() && id->second.b) {
-      VkCopyBufferToImageInfo2 bi = *info;
-      bi.srcBuffer = bs;
-      bi.dstImage = id->second.b;
-      g.B.cmd_b2i2(c->b, &bi);
-    } else miss("vkCmdCopyBufferToImage2");
+    if (bs && id != g.images.end() && id->second.b) bd = id->second.b;
+    else miss("vkCmdCopyBufferToImage2");
+  }
+  const bool do_b = bs && bd;
+  const bool do_a = g.A.cmd_b2i2 != nullptr;
+  uint32_t rpw = 0, rph = 0, rpl = 1;
+  uint64_t rpk = 0;
+  const uint8_t rps = (do_a && do_b) ? 2 : (do_b ? 1 : 0);
+  if (rptime_cfg() && info) {
+    rpk = rptime_copy_key(c, K(info->srcBuffer), K(info->dstImage), 3);
+    if (info->regionCount && info->pRegions) {
+      rpw = info->pRegions[0].imageExtent.width;
+      rph = info->pRegions[0].imageExtent.height;
+      rpl = info->pRegions[0].imageSubresource.layerCount ? info->pRegions[0].imageSubresource.layerCount : 1;
+    }
+  }
+  if (do_b) {
+    VkCopyBufferToImageInfo2 bi = *info;
+    bi.srcBuffer = bs;
+    bi.dstImage = bd;
+    if (rptime_cfg()) rptime_copy_begin(c, 1, rpk, rpw, rph, rpl, info->regionCount, rps);
+    g.B.cmd_b2i2(c->b, &bi);
+    if (rptime_cfg()) rptime_copy_end(c, 1);
   }
   for (uint32_t i = 0; info && info->pRegions && i < info->regionCount; i++) img_note_b2i(info->dstImage, info->pRegions[i].imageSubresource, info->pRegions[i].imageOffset, info->pRegions[i].imageExtent);
-  if (g.A.cmd_b2i2) g.A.cmd_b2i2(cb, info);
+  if (do_a) {
+    if (rptime_cfg() && info) rptime_copy_begin(c, 0, rpk, rpw, rph, rpl, info->regionCount, rps);
+    g.A.cmd_b2i2(cb, info);
+    if (rptime_cfg() && info) rptime_copy_end(c, 0);
+  }
 }
 
 void align_read_layout(VkCommandBuffer cb, VkImage img, VkImageLayout want) {
@@ -1363,18 +1446,41 @@ VKAPI_ATTR void VKAPI_CALL CmdI2B2(VkCommandBuffer cb, const VkCopyImageToBuffer
     prepare_transfer_read(cb, info->srcImage, &ai.srcImageLayout);
     use_a = &ai;
   }
+  VkImage bs = VK_NULL_HANDLE;
+  VkBuffer bd = VK_NULL_HANDLE;
   if (c && c->b_recording && g.B.cmd_i2b2 && info && vs_xfer(c, info->srcImage, VK_NULL_HANDLE, VK_IMAGE_LAYOUT_UNDEFINED, "image→buffer2")) {
     auto is = g.images.find(K(info->srcImage));
-    VkBuffer bd = tr_u(g.buffers, info->dstBuffer, "vkCmdCopyImageToBuffer2.dst");
-    if (bd && is != g.images.end() && is->second.b) {
-      VkCopyImageToBufferInfo2 bi = *info;
-      bi.srcImage = is->second.b;
-      bi.dstBuffer = bd;
-      g.B.cmd_i2b2(c->b, &bi);
-    } else miss("vkCmdCopyImageToBuffer2");
+    bd = tr_u(g.buffers, info->dstBuffer, "vkCmdCopyImageToBuffer2.dst");
+    if (bd && is != g.images.end() && is->second.b) bs = is->second.b;
+    else miss("vkCmdCopyImageToBuffer2");
+  }
+  const bool do_b = bs && bd;
+  const bool do_a = !copied && g.A.cmd_i2b2 != nullptr;
+  uint32_t rpw = 0, rph = 0, rpl = 1;
+  uint64_t rpk = 0;
+  const uint8_t rps = (do_a && do_b) ? 2 : (do_b ? 1 : 0);
+  if (rptime_cfg() && info && (do_a || do_b)) {
+    rpk = rptime_copy_key(c, K(info->srcImage), K(info->dstBuffer), 4);
+    if (info->regionCount && info->pRegions) {
+      rpw = info->pRegions[0].imageExtent.width;
+      rph = info->pRegions[0].imageExtent.height;
+      rpl = info->pRegions[0].imageSubresource.layerCount ? info->pRegions[0].imageSubresource.layerCount : 1;
+    }
+  }
+  if (do_b) {
+    VkCopyImageToBufferInfo2 bi = *info;
+    bi.srcImage = bs;
+    bi.dstBuffer = bd;
+    if (rptime_cfg()) rptime_copy_begin(c, 1, rpk, rpw, rph, rpl, info->regionCount, rps);
+    g.B.cmd_i2b2(c->b, &bi);
+    if (rptime_cfg()) rptime_copy_end(c, 1);
   }
   s1b_note_i2b2(cb, info);
-  if (!copied && g.A.cmd_i2b2) g.A.cmd_i2b2(cb, use_a);
+  if (do_a) {
+    if (rptime_cfg() && info) rptime_copy_begin(c, 0, rpk, rpw, rph, rpl, info->regionCount, rps);
+    g.A.cmd_i2b2(cb, use_a);
+    if (rptime_cfg() && info) rptime_copy_end(c, 0);
+  }
 }
 
 VKAPI_ATTR void VKAPI_CALL CmdBlit2(VkCommandBuffer cb, const VkBlitImageInfo2 *info) {
@@ -1382,17 +1488,40 @@ VKAPI_ATTR void VKAPI_CALL CmdBlit2(VkCommandBuffer cb, const VkBlitImageInfo2 *
   hit("vkCmdBlitImage2");
   Cb *c = cb_of(cb);
   if (info) split_prepare_read(lk, c, cb, info->srcImage);
+  VkImage bs = VK_NULL_HANDLE, bd = VK_NULL_HANDLE;
   if (c && c->b_recording && g.B.cmd_blit2 && info && vs_xfer(c, info->srcImage, info->dstImage, info->dstImageLayout, "blit2")) {
     auto is = g.images.find(K(info->srcImage));
     auto id = g.images.find(K(info->dstImage));
-    if (is != g.images.end() && id != g.images.end() && is->second.b && id->second.b) {
-      VkBlitImageInfo2 bi = *info;
-      bi.srcImage = is->second.b;
-      bi.dstImage = id->second.b;
-      g.B.cmd_blit2(c->b, &bi);
-    } else miss("vkCmdBlitImage2");
+    if (is != g.images.end() && id != g.images.end() && is->second.b && id->second.b) bs = is->second.b, bd = id->second.b;
+    else miss("vkCmdBlitImage2");
   }
-  if (g.A.cmd_blit2) g.A.cmd_blit2(cb, info);
+  const bool do_b = bs && bd;
+  const bool do_a = g.A.cmd_blit2 != nullptr;
+  uint32_t rpw = 0, rph = 0, rpl = 1;
+  uint64_t rpk = 0;
+  const uint8_t rps = (do_a && do_b) ? 2 : (do_b ? 1 : 0);
+  if (rptime_cfg() && info) {
+    rpk = rptime_copy_key(c, K(info->srcImage), K(info->dstImage), 5);
+    if (info->regionCount && info->pRegions) {
+      const auto &r = info->pRegions[0];
+      rpw = (uint32_t) std::abs(r.dstOffsets[1].x - r.dstOffsets[0].x);
+      rph = (uint32_t) std::abs(r.dstOffsets[1].y - r.dstOffsets[0].y);
+      rpl = r.dstSubresource.layerCount ? r.dstSubresource.layerCount : 1;
+    }
+  }
+  if (do_b) {
+    VkBlitImageInfo2 bi = *info;
+    bi.srcImage = bs;
+    bi.dstImage = bd;
+    if (rptime_cfg()) rptime_copy_begin(c, 1, rpk, rpw, rph, rpl, info->regionCount, rps);
+    g.B.cmd_blit2(c->b, &bi);
+    if (rptime_cfg()) rptime_copy_end(c, 1);
+  }
+  if (do_a) {
+    if (rptime_cfg() && info) rptime_copy_begin(c, 0, rpk, rpw, rph, rpl, info->regionCount, rps);
+    g.A.cmd_blit2(cb, info);
+    if (rptime_cfg() && info) rptime_copy_end(c, 0);
+  }
   for (uint32_t i = 0; info && info->pRegions && i < info->regionCount; i++) {
     const VkImageBlit2 &r = info->pRegions[i];
     img_note_copy(info->srcImage, info->dstImage, r.srcSubresource, r.dstSubresource, r.srcOffsets[0], r.srcOffsets[1], r.dstOffsets[0], r.dstOffsets[1]);
@@ -1405,6 +1534,7 @@ VKAPI_ATTR void VKAPI_CALL CmdUpdateBuf(VkCommandBuffer cb, VkBuffer dst, VkDevi
   std::lock_guard lk(g.mu);
   hit("vkCmdUpdateBuffer");
   Cb *c = cb_of(cb);
+  if (rptime_cfg() && c) rptime_flush_disp(c, 0), rptime_flush_disp(c, 1);
   if (c && c->b_recording && g.B.cmd_update_buf) {
     VkBuffer b = tr_u(g.buffers, dst, "vkCmdUpdateBuffer");
     if (b) g.B.cmd_update_buf(c->b, b, off, sz, data);
@@ -1417,6 +1547,7 @@ VKAPI_ATTR void VKAPI_CALL CmdFillBuf(VkCommandBuffer cb, VkBuffer dst, VkDevice
   std::lock_guard lk(g.mu);
   hit("vkCmdFillBuffer");
   Cb *c = cb_of(cb);
+  if (rptime_cfg() && c) rptime_flush_disp(c, 0), rptime_flush_disp(c, 1);
   if (c && c->b_recording && g.B.cmd_fill) {
     VkBuffer b = tr_u(g.buffers, dst, "vkCmdFillBuffer");
     if (b) g.B.cmd_fill(c->b, b, off, sz, data);
@@ -1429,6 +1560,7 @@ VKAPI_ATTR void VKAPI_CALL CmdClearColor(VkCommandBuffer cb, VkImage img, VkImag
   std::lock_guard lk(g.mu);
   hit("vkCmdClearColorImage");
   Cb *c = cb_of(cb);
+  if (rptime_cfg() && c) rptime_flush_disp(c, 0), rptime_flush_disp(c, 1);
   if (c && c->b_recording && c->skip_rp == 0 && g.B.cmd_clear_color && vs_clear(img, color, nullptr)) {
     auto it = g.images.find(K(img));
     if (it != g.images.end() && it->second.b) g.B.cmd_clear_color(c->b, it->second.b, layout, color, n, ranges);

@@ -567,6 +567,7 @@ void mp_stats_tick() {
   vs_stats();
   vrs_stats((double) df);
   ep_stats((double) df);
+  if (rptime_cfg()) rptime_poll(false);
 #if defined(_WIN32)
   {
     const uint64_t cur[4] = {g.prescan_n, g.prescan_ns, g.prescan_fb_n, g.prescan_fb_ns};

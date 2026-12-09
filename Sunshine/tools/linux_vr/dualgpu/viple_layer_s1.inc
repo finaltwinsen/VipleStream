@@ -151,6 +151,7 @@ bool s1_draw_flags(Cb *c, bool *to_a, bool *to_b) {
       g_mp.n_side[0]++;
       g_mp.n_side_noneye.fetch_add(1, std::memory_order_relaxed);
     }
+    if (rptime_cfg()) rptime_note_draw(c, true, false, false);
     return true;
   }
   if (c->q_active > 0) side = 2;  // 管線統計等只在第一張卡算：兩張卡都畫，結果才完整
@@ -188,6 +189,7 @@ bool s1_draw_flags(Cb *c, bool *to_a, bool *to_b) {
       (eye_one ? g_mp.n_side_eye : g_mp.n_side_noneye).fetch_add(1, std::memory_order_relaxed);
     }
   }
+  if (rptime_cfg()) rptime_note_draw(c, *to_a, *to_b, isr_clip);
   return true;
 }
 

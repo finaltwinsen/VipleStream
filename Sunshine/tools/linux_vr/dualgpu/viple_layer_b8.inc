@@ -191,6 +191,12 @@ void split_prepare_read(std::unique_lock<DevMu> &lk, Cb *c, VkCommandBuffer app,
     c->inside_rp = false;
     c->b_rp = false;
   }
+  if (rptime_cfg()) rptime_end_cb(c);
+  std::vector<std::shared_ptr<RpRec>> cut_rpa, cut_rpb;
+  if (rptime_cfg()) {
+    rptime_collect_cb(c, 0, cut_rpa);
+    if (had_b) rptime_collect_cb(c, 1, cut_rpb);
+  }
   if (had_b && c->b_recording && g.B.end_cb && bcb) {
     g.B.end_cb(bcb);
     c->b_recording = false;
@@ -245,6 +251,11 @@ void split_prepare_read(std::unique_lock<DevMu> &lk, Cb *c, VkCommandBuffer app,
   }
   uint64_t dt = now_ns() - t0;
   if (slot >= 0 && slot < c->ring_n) c->ring_st[slot] = 0;
+  if (rptime_cfg()) {
+    if (a_ok && wr == VK_SUCCESS && !cut_rpa.empty()) rptime_enqueue_done(0, g.present_calls + 1, cut_rpa);
+    if (did_b && wr == VK_SUCCESS && !cut_rpb.empty()) rptime_enqueue_done(1, g.present_calls + 1, cut_rpb);
+    rptime_poll(false);
+  }
   if (wr != VK_SUCCESS || dt > 1000000000ull) logfmt("中途切斷等待結果 %d，耗時 %.1f ms", (int) wr, (double) dt / 1e6);
   if (wr != VK_SUCCESS) {
     logf("中途切斷等待失敗，仍嘗試把 command buffer 接著錄");
@@ -805,8 +816,15 @@ VKAPI_ATTR void VKAPI_CALL CmdDispatch(VkCommandBuffer cb, uint32_t x, uint32_t 
   bind_flush(c, eye != 1, eye != 0);
   const bool b = !a_only && c && c->b_recording && c->b_ok && g.B.cmd_dispatch;
   if (c) g.cs_n[eye]++;
-  if (eye != 0 && b) g.B.cmd_dispatch(c->b, x, y, z);
+  const uint8_t rps = (eye == 0 || !b) ? 0 : (eye == 1 ? 1 : 2);
+  if (eye != 0 && b) {
+    if (rptime_cfg()) rptime_disp_pre(c, 1, c->cs_pipe, rps, x, y, z);
+    g.B.cmd_dispatch(c->b, x, y, z);
+  }
   if (eye == 1 && b) return;
   if (eye == 1) bind_flush(c, true, false);
-  if (g.A.cmd_dispatch) g.A.cmd_dispatch(cb, x, y, z);
+  if (g.A.cmd_dispatch) {
+    if (rptime_cfg()) rptime_disp_pre(c, 0, c->cs_pipe, rps, x, y, z);
+    g.A.cmd_dispatch(cb, x, y, z);
+  }
 }
