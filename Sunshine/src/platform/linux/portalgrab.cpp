@@ -316,6 +316,12 @@ namespace portal {
       }
       cap_free(caps);
 
+  #ifdef SUNSHINE_BUILD_DRM
+      // capability 是每條執行緒各自一份。下面的 PR_SET_DUMPABLE 是整個行程的設定，設之前讓保留 CAP_SYS_ADMIN 的
+      // DRM 執行緒也降權（依上游 Sunshine c553565b：portal 擷取時 display() 已讓它降權；這裡再確認一次）。
+      platf::kms::drop_drm_worker_privileges("portal capture");
+  #endif
+
       // Reset dumpable AFTER the caps have been pruned to ensure the Portal can
       // access /proc/pid/root.
       if (prctl(PR_SET_DUMPABLE, 1) != 0) {

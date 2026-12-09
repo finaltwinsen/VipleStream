@@ -34,10 +34,25 @@
 namespace QMdnsEngine
 {
 
+// 名稱的 wire 長度上限（RFC 1035 §2.3.4）：各 label 的長度位元組與內容，加上結尾的
+// root 位元組，總共不得超過 255。換成本檔的文字表示（每個 label 後接一個 '.'）是 254 字元。
+static const int MaxNameWireLength = 255;
+
+// 單一名稱可跟隨的壓縮指標數上限。255 位元組的名稱最多 127 個 label，
+// 正常的壓縮不會超過這個數量。
+static const int MaxNamePointers = 128;
+
+// 解析時可讀到的最遠位置。offset 是 quint16，所有讀取的結尾都不超過這個值，
+// offset 的加法就不會繞回。
+static int readLimit(const QByteArray &packet)
+{
+    return packet.length() < 0xFFFF ? static_cast<int>(packet.length()) : 0xFFFF;
+}
+
 template<class T>
 bool parseInteger(const QByteArray &packet, quint16 &offset, T &value)
 {
-    if (offset + sizeof(T) > static_cast<unsigned int>(packet.length())) {
+    if (offset + sizeof(T) > static_cast<unsigned int>(readLimit(packet))) {
         return false;  // out-of-bounds
     }
     value = qFromBigEndian<T>(reinterpret_cast<const uchar*>(packet.constData() + offset));
@@ -57,6 +72,8 @@ bool parseName(const QByteArray &packet, quint16 &offset, QByteArray &name)
 {
     quint16 offsetEnd = 0;
     quint16 offsetPtr = offset;
+    int wireLength = 1;  // 結尾的 root 位元組
+    int nPointers = 0;
     forever {
         quint8 nBytes;
         if (!parseInteger<quint8>(packet, offset, nBytes)) {
@@ -67,8 +84,12 @@ bool parseName(const QByteArray &packet, quint16 &offset, QByteArray &name)
         }
         switch (nBytes & 0xc0) {
         case 0x00:
-            if (offset + nBytes > packet.length()) {
+            if (offset + nBytes > readLimit(packet)) {
                 return false;  // length exceeds message
+            }
+            wireLength += 1 + nBytes;
+            if (wireLength > MaxNameWireLength) {
+                return false;  // 名稱超過 DNS 的長度上限
             }
             name.append(packet.mid(offset, nBytes));
             name.append('.');
@@ -84,6 +105,9 @@ bool parseName(const QByteArray &packet, quint16 &offset, QByteArray &name)
             newOffset = ((nBytes & ~0xc0) << 8) | nBytes2;
             if (newOffset >= offsetPtr) {
                 return false;  // prevent infinite loop
+            }
+            if (++nPointers > MaxNamePointers) {
+                return false;  // 單一名稱的壓縮指標太多
             }
             offsetPtr = newOffset;
             if (!offsetEnd) {
@@ -138,6 +162,12 @@ bool parseRecord(const QByteArray &packet, quint16 &offset, Record &record)
             !parseInteger<quint16>(packet, offset, dataLen)) {
         return false;
     }
+    // rdata 佔 [rdataStart, rdataEnd)，用 int 計算；超出封包就失敗
+    const int rdataStart = offset;
+    const int rdataEnd = rdataStart + dataLen;
+    if (rdataEnd > readLimit(packet)) {
+        return false;
+    }
     record.setName(name);
     record.setType(type);
     record.setFlushCache(class_ & 0x8000);
@@ -154,7 +184,7 @@ bool parseRecord(const QByteArray &packet, quint16 &offset, Record &record)
     }
     case AAAA:
     {
-        if (offset + 16 > packet.length()) {
+        if (offset + 16 > readLimit(packet)) {
             return false;
         }
         record.setAddress(QHostAddress(
@@ -172,7 +202,7 @@ bool parseRecord(const QByteArray &packet, quint16 &offset, Record &record)
                 !parseInteger<quint8>(packet, offset, number) ||
                 !parseInteger<quint8>(packet, offset, length) ||
                 number != 0 ||
-                offset + length > packet.length()) {
+                offset + length > readLimit(packet)) {
             return false;
         }
         Bitmap bitmap;
@@ -209,11 +239,10 @@ bool parseRecord(const QByteArray &packet, quint16 &offset, Record &record)
     }
     case TXT:
     {
-        quint16 start = offset;
-        while (offset < start + dataLen) {
+        while (offset < rdataEnd) {
             quint8 nBytes;
             if (!parseInteger<quint8>(packet, offset, nBytes) ||
-                    offset + nBytes > packet.length()) {
+                    offset + nBytes > rdataEnd) {
                 return false;
             }
             if (nBytes == 0) {
@@ -231,9 +260,14 @@ bool parseRecord(const QByteArray &packet, quint16 &offset, Record &record)
         break;
     }
     default:
-        offset += dataLen;
         break;
     }
+    // 記錄一律結束在 rdataEnd：解析的內容超出 dataLen 就失敗，
+    // 沒有用完 dataLen（例如未知型別、NSEC 的其他 window）就跳到結尾
+    if (offset > rdataEnd) {
+        return false;
+    }
+    offset = rdataEnd;
     return true;
 }
 
@@ -324,7 +358,7 @@ bool fromPacket(const QByteArray &packet, Message &message)
         query.setUnicastResponse(class_ & 0x8000);
         message.addQuery(query);
     }
-    quint16 nRecord = nAnswer + nAuthority + nAdditional;
+    const int nRecord = nAnswer + nAuthority + nAdditional;
     for (int i = 0; i < nRecord; ++i) {
         Record record;
         if (!parseRecord(packet, offset, record)) {

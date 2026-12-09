@@ -76,6 +76,10 @@ namespace SimpleWeb {
         auto session = std::make_shared<Session>(config.max_request_streambuf_size, connection);
 
         if(!ec) {
+          if(!this->admit_connection(connection)) {
+            connection->close();  // VipleStream §HTTP-LIMIT
+            return;
+          }
           asio::ip::tcp::no_delay option(true);
           error_code ec;
           session->connection->socket->lowest_layer().set_option(option, ec);

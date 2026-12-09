@@ -2649,6 +2649,25 @@ namespace confighttp {
     server.config.max_request_streambuf_size = 32 * 1024 * 1024;
     server.config.address = net::get_bind_address(address_family);
     server.config.port = port_https;
+    // §HTTP-LIMIT：連線數上限（握手前就檢查；瀏覽器每個來源約開 6 條，多開幾個分頁也夠）；
+    // 收本體最多 120 秒（之後的 handler 仍是 timeout_content）；讀本體之前先做來源範圍檢查，
+    // 範圍外的連線不會被讀本體。只有封面上傳需要大本體（base64 上限約 14 MB，見 uploadCover），其他上限 1 MB。
+    server.config.max_connections = http::k_max_connections;
+    server.config.max_connections_per_address = 32;
+    server.config.timeout_body = 120;
+    server.on_connection_limit = [](const std::string &address, bool per_address) {
+      http::log_connection_limit("confighttp", address, per_address);
+    };
+    server.check_content = [](const req_https_t &request, unsigned long long content_length) {
+      const auto address = net::addr_to_normalized_string(request->remote_endpoint().address());
+      if (net::from_address(address) > http::origin_web_ui_allowed) {
+        return SimpleWeb::StatusCode::client_error_forbidden;
+      }
+      constexpr unsigned long long k_cover_body_max = 16ULL * 1024 * 1024;
+      constexpr unsigned long long k_body_max = 1024 * 1024;
+      const auto limit = request->path == "/api/covers/upload" ? k_cover_body_max : k_body_max;
+      return content_length <= limit ? SimpleWeb::StatusCode::unknown : SimpleWeb::StatusCode::client_error_payload_too_large;
+    };
     // §REVIEW-1204：處理常式丟出沒接住的例外，原本整個行程結束；現在記下來繼續服務。
     server.on_exception = [](const char *what) {
       BOOST_LOG(error) << "[VIPLE-HTTP] config UI request handler threw: "sv << what;

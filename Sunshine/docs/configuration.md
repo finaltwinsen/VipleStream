@@ -843,6 +843,37 @@ editing the `conf` file in a text editor. Use the examples as reference.
     </tr>
 </table>
 
+### sc_hid_auto_install
+
+<table>
+    <tr>
+        <td>Description</td>
+        <td colspan="2">
+            Whether the server installs the Steam Controller passthrough driver by itself when a client's Steam
+            Controller is first seen during a stream and the driver is not installed on this PC.
+            <br>
+            <br>
+            The driver is normally installed by the server installer (the component is selected by default).
+            When this option is disabled and the driver is missing, the client's Steam Controller is not forwarded
+            and the log says so; install the driver with the server installer, or enable this option.
+            @note{This option is not available in the UI.}
+            @caution{Applies to Windows only.}
+        </td>
+    </tr>
+    <tr>
+        <td>Default</td>
+        <td colspan="2">@code{}
+            disabled
+            @endcode</td>
+    </tr>
+    <tr>
+        <td>Example</td>
+        <td colspan="2">@code{}
+            sc_hid_auto_install = enabled
+            @endcode</td>
+    </tr>
+</table>
+
 ### keybindings
 
 <table>

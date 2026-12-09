@@ -230,6 +230,16 @@ namespace nvhttp {
   std::optional<bool> client_enabled(std::string_view uuid);
 
   /**
+   * @brief §RELAY-AUTH：用配對清單驗證 relay 代理請求的簽章（說明見 relay_auth.h）。
+   * @param cert_fingerprint client 宣告的憑證指紋（DER 的 SHA-256，小寫 hex）。
+   * @param message relay_auth::message() 組出的簽章內容。
+   * @param signature 簽章（二進位）。
+   * @param reason 失敗時填原因（給 log 用），可為 nullptr。
+   * @return 通過時回配對裝置的 uuid；找不到憑證、該憑證有任何一筆紀錄停用、或簽章不對時回空字串。
+   */
+  std::string relay_signature_uuid(std::string_view cert_fingerprint, std::string_view message, std::string_view signature, const char **reason);
+
+  /**
    * @brief Get information about the currently running app, if any.
    * @return JSON describing the session — fields:
    *   - active:           bool, whether a session is currently active

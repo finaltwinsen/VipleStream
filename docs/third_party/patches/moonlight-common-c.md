@@ -99,3 +99,13 @@ S3 的基底在比檔案數時有三個 commit 平手（`7022b33`、`7b026e7`、
 - `e64327c` Add a lock to fix races in the VideoDepacketizer；`a0262e7`、`541e396`、`eac4c46` 等一批競態修正（2026-11-10～12）
 
 我們的 §REVIEW-1103／1127 已經在 `RtspParser.c` 加了界限檢查，但和上游的做法不同；要逐一比對才知道哪些已經涵蓋。
+
+### 已回移（2026-12-09，Q 與 A；S3 不編這兩個檔，未修改）
+
+- `41cedb8`＋`e80a786`（`src/ControlStream.c`）：斷線攔截只認定址到本端 peer 的單一 DISCONNECT（peerID、sessionID、來源位址都要相符），
+  長短兩種標頭都支援；不符合的交回 ENet 處理。本地調整：peer 從 host 的 peer 表查，重連試用期間（新連線還沒發布）也認得 host 的拒絕。
+  Sunshine 用短標頭的 DISCONNECT 斷線，攔下之後要等斷線事件逾時（約 1.1 秒）才處理，與上游相同。
+- `bf71226`（`src/VideoDepacketizer.c`）：單幀重組大小與片段數有上限，release 建置也拒收沒有 SOF 的封包。大小上限由上游固定的 32 MiB
+  改為 max(32 MiB, 4×1024×packetSize)（最高 512 MiB），涵蓋自訂的大封包；片段數上限 65536。SOF 檢查放在 assert 與 PyroWave 部分幀標記之前，
+  恢復請求沿用本地的 `reportFrameLossToHost`。上游的 h4、h10 兩段與本地修改手動合併。
+

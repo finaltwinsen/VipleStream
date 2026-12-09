@@ -5,7 +5,9 @@
 #define BOOST_BIND_GLOBAL_PLACEHOLDERS
 
 // standard includes
+#include <chrono>
 #include <filesystem>
+#include <map>
 #include <mutex>
 #include <sstream>
 #include <stdexcept>
@@ -312,6 +314,28 @@ namespace http {
     // §REVIEW-1127 web_sec #7：函式內 static 的初始化是執行緒安全的（relay 執行緒與 nvhttp 執行緒都會呼叫）
     static const std::string token = crypto::rand_alphabet(32);
     return token;
+  }
+
+  void log_connection_limit(const char *server, const std::string &address, bool per_address) {
+    // 被灌連線時不要讓 log 也跟著灌：每個伺服器每 10 秒最多一行
+    static std::mutex mtx;
+    static std::map<std::string, std::pair<std::chrono::steady_clock::time_point, std::uint64_t>> last;
+    std::uint64_t dropped = 0;
+    {
+      std::lock_guard<std::mutex> lg(mtx);
+      auto &entry = last[server];
+      ++entry.second;
+      const auto now = std::chrono::steady_clock::now();
+      if (entry.first != std::chrono::steady_clock::time_point {} && now - entry.first < std::chrono::seconds(10)) {
+        return;
+      }
+      entry.first = now;
+      dropped = entry.second;
+      entry.second = 0;
+    }
+    BOOST_LOG(warning) << "[VIPLE-HTTP-LIMIT] "sv << server << ": closed new connection from "sv << address
+                       << (per_address ? " (too many connections from this address)"sv : " (too many connections in total)"sv)
+                       << ", "sv << dropped << " closed since the last report"sv;
   }
 
   bool local_proxy_token_matches(std::string_view provided) {

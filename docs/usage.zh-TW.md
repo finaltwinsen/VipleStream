@@ -37,5 +37,5 @@ Linux 主機有兩張同型號的 NVIDIA 顯示卡時，可以讓每隻眼睛各
 ## 從外面連回家
 
 - **Tailscale（建議）：** 主機和用戶端都裝 Tailscale。主機會公告自己的 Tailscale 位址，用戶端記下來當備用，在家和出門用同一組配對。連線退到 Tailscale 中繼（DERP）時，串流不中斷，有直連路徑時會自動換回直連。
-- **中繼伺服器（不用 VPN）：** 在一台有公網位址、常開的機器跑 `tools/viplestream-relay/relay_server.py`（TLS 可交給 Cloudflare Tunnel 或 nginx）。把它的位址填到主機（`relay_url`，網頁設定 Network 頁的「Signaling Relay URL」）和用戶端的設定（電腦版：「NAT 穿透 (訊令中繼)」；Android：「中繼伺服器 URL」）。之後用戶端經中繼找到主機，RTSP 握手走一條 WebSocket，影音與輸入再用 UDP 打洞直連。請用預先共享的金鑰啟動中繼（`--psk`），主機（`relay_psk`）和用戶端（「中繼 PSK」）都填同一把；沒有金鑰時，知道主機 UUID 的人都能連上中繼，主機也不會經它啟動 App。
+- **中繼伺服器（不用 VPN）：** 在一台有公網位址、常開的機器跑 `tools/viplestream-relay/relay_server.py`（TLS 可交給 Cloudflare Tunnel 或 nginx）。把它的位址填到主機（`relay_url`，網頁設定 Network 頁的「Signaling Relay URL」）和用戶端的設定（電腦版：「NAT 穿透 (訊令中繼)」；Android：「中繼伺服器 URL」）。之後用戶端經中繼找到主機，RTSP 握手走一條 WebSocket，影音與輸入再用 UDP 打洞直連。請用預先共享的金鑰啟動中繼（`--psk`），主機（`relay_psk`）和用戶端（「中繼 PSK」）都填同一把；沒有金鑰時，知道主機 UUID 的人都能連上中繼，主機也不會經它啟動 App。2.0.527 起，經中繼送到主機的請求（App 清單、啟動、繼續、結束、完整的主機資訊）都要用已配對用戶端的金鑰簽章，所以要先在區網配對，用戶端也要和主機一起更新；舊版用戶端經中繼仍看得到主機，但無法開始串流。
 - **外網玩 VR：** 可以，但走中繼會增加延遲；進 VR 前用戶端會先量往返時間，太慢時會明確告訴你。

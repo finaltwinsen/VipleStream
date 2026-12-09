@@ -9,9 +9,55 @@
 // Uncomment to test 3 byte Annex B start sequences with GFE
 //#define FORCE_3_BYTE_START_SEQUENCES
 
+// §VIDEO-REASM-CAP（上游 bf71226）：一張幀重組後的大小上限，與協商的碼率無關。
+// DECODE_UNIT.fullLength 是 int，上限要遠低於 INT_MAX。這是單一 NAL chain 的上限，不是解碼佇列的總量。
+// 本地調整：上游固定 32 MiB；這裡取 max(32 MiB, 線路格式能送的最大幀)。RtpVideoQueue 只交出整幀
+// （PyroWave 搶救的部分幀更小），一幀最多 4 個 FEC block、每個 block 的封包序號是 10 bit（≤1024 個），
+// 每個封包的負載不超過 packetSize，所以合法幀不會超過 4 × 1024 × packetSize。packetSize 1392 時是
+// 約 5.4 MiB，下限 32 MiB 起作用；自訂的大封包（> 8 KiB）才會把上限往上推。
+#define MAX_VIDEO_REASSEMBLED_FRAME_SIZE_FLOOR (32 * 1024 * 1024)
+#define MAX_VIDEO_REASSEMBLED_FRAME_SIZE_CEIL (512 * 1024 * 1024)
+#define MAX_VIDEO_FEC_BLOCKS_PER_FRAME 4
+#define MAX_VIDEO_PACKETS_PER_FEC_BLOCK 1024
+// 每幀的片段數上限，零長度或極小的封包也不會讓清單無限增長
+#define MAX_VIDEO_REASSEMBLED_FRAGMENTS 65536u
+
+static int maxReassembledFrameSize = MAX_VIDEO_REASSEMBLED_FRAME_SIZE_FLOOR;
+
+static int computeMaxReassembledFrameSize(int pktSize) {
+    int64_t wireMax = (int64_t)MAX_VIDEO_FEC_BLOCKS_PER_FRAME * MAX_VIDEO_PACKETS_PER_FEC_BLOCK *
+                      (int64_t)(pktSize > 0 ? pktSize : 0);
+
+    if (wireMax < MAX_VIDEO_REASSEMBLED_FRAME_SIZE_FLOOR) {
+        return MAX_VIDEO_REASSEMBLED_FRAME_SIZE_FLOOR;
+    }
+    if (wireMax > MAX_VIDEO_REASSEMBLED_FRAME_SIZE_CEIL) {
+        return MAX_VIDEO_REASSEMBLED_FRAME_SIZE_CEIL;
+    }
+    return (int)wireMax;
+}
+
+static inline bool canAppendVideoFrameFragment(int currentLength, int fragmentLength,
+                                               unsigned int fragmentCount, int maxFrameSize) {
+    return currentLength >= 0 &&
+           currentLength <= maxFrameSize &&
+           fragmentLength > 0 &&
+           fragmentLength <= maxFrameSize - currentLength &&
+           fragmentCount < MAX_VIDEO_REASSEMBLED_FRAGMENTS;
+}
+
+// 後續封包（非 SOF）必須屬於已經看到 SOF 的那一幀；上一幀還沒結束又來一個 SOF 也不合法。
+// RtpVideoQueue 一次交出一整幀（或以 SOF 開頭、強制 EOF 結尾的 PyroWave 部分幀），合法串流兩條都成立。
+static inline bool isValidVideoFramePacket(bool firstPacket, bool decodingFrame,
+                                           uint32_t frameIndex, uint32_t nextFrameNumber) {
+    return firstPacket ? !decodingFrame
+                       : decodingFrame && frameIndex == nextFrameNumber;
+}
+
 static PLENTRY nalChainHead;
 static PLENTRY nalChainTail;
 static int nalChainDataLength;
+static unsigned int nalChainFragmentCount;
 
 static unsigned int nextFrameNumber;
 static unsigned int startFrameNumber;
@@ -277,6 +323,8 @@ void initializeVideoDepacketizer(int pktSize) {
     // 避免 ring 溢出導致的幀丟失。
     LbqInitializeLinkedBlockingQueue(&decodeUnitQueue, 240);
 
+    maxReassembledFrameSize = computeMaxReassembledFrameSize(pktSize);  // §VIDEO-REASM-CAP
+    nalChainFragmentCount = 0;
     nextFrameNumber = 1;
     startFrameNumber = 0;
     waitingForNextSuccessfulFrame = false;
@@ -367,6 +415,7 @@ static void cleanupFrameState(void) {
     nalChainTail = NULL;
 
     nalChainDataLength = 0;
+    nalChainFragmentCount = 0;
 }
 
 // Cleanup frame state and set that we're waiting for an IDR Frame
@@ -806,6 +855,8 @@ static void reassembleFrame(int frameNumber, bool frameIsLTR) {
         if (qdu == NULL) {
             Limelog("Failed to allocate decode unit holder\n");
             dropFrameState();
+            // §VIDEO-REASM-CAP（上游 bf71226）：這一幀丟了，照掉幀的方式要求恢復
+            reportFrameLossToHost(startFrameNumber, (uint32_t)frameNumber);
             return;
         }
 
@@ -845,6 +896,7 @@ static void reassembleFrame(int frameNumber, bool frameIsLTR) {
 
             nalChainHead = nalChainTail = NULL;
             nalChainDataLength = 0;
+            nalChainFragmentCount = 0;
 
             if ((VideoCallbacks.capabilities & CAPABILITY_DIRECT_SUBMIT) == 0) {
                 if (LbqOfferQueueItem(&decodeUnitQueue, qdu, &qdu->entry) == LBQ_BOUND_EXCEEDED) {
@@ -948,8 +1000,18 @@ static int getBufferFlags(char* data, int length) {
 
 // As an optimization, we can cast the existing packet buffer to a PLENTRY and avoid
 // a malloc() and a memcpy() of the packet data.
-static void queueFragment(PLENTRY_INTERNAL* existingEntry, char* data, int offset, int length) {
+// 回傳 false＝這一幀不能再接（超過上限或配置失敗），呼叫端要丟掉整幀，不可把殘缺的幀交給解碼器。
+static bool queueFragment(PLENTRY_INTERNAL* existingEntry, char* data, int offset, int length) {
     PLENTRY_INTERNAL entry;
+
+    // §VIDEO-REASM-CAP：在配置記憶體與累加 int 長度之前檢查；多 NAL 的慢速路徑一個封包可能接好幾段，也走這裡
+    if (length == 0) {
+        // 空片段沒有資料，不為它配置清單節點
+        return true;
+    }
+    if (!canAppendVideoFrameFragment(nalChainDataLength, length, nalChainFragmentCount, maxReassembledFrameSize)) {
+        return false;
+    }
 
     if (existingEntry == NULL || *existingEntry == NULL) {
         entry = (PLENTRY_INTERNAL)malloc(sizeof(*entry) + length);
@@ -983,6 +1045,7 @@ static void queueFragment(PLENTRY_INTERNAL* existingEntry, char* data, int offse
         entry->entry.bufferType = getBufferFlags(entry->entry.data, entry->entry.length);
 
         nalChainDataLength += entry->entry.length;
+        nalChainFragmentCount++;
 
         if (nalChainTail == NULL) {
             LC_ASSERT(nalChainHead == NULL);
@@ -993,11 +1056,14 @@ static void queueFragment(PLENTRY_INTERNAL* existingEntry, char* data, int offse
             nalChainTail->next = (PLENTRY)entry;
             nalChainTail = nalChainTail->next;
         }
+        return true;
     }
+
+    return false;  // 配置失敗：不交出截斷的幀
 }
 
 // Process an RTP Payload using the slow path that handles multiple NALUs per packet
-static void processAvcHevcRtpPayloadSlow(PBUFFER_DESC currentPos, PLENTRY_INTERNAL* existingEntry) {
+static bool processAvcHevcRtpPayloadSlow(PBUFFER_DESC currentPos, PLENTRY_INTERNAL* existingEntry) {
     // We should not have any NALUs when processing the first packet in an IDR frame
     LC_ASSERT(nalChainHead == NULL);
     LC_ASSERT(nalChainTail == NULL);
@@ -1057,9 +1123,12 @@ static void processAvcHevcRtpPayloadSlow(PBUFFER_DESC currentPos, PLENTRY_INTERN
 
         // To minimize copies, we'll allocate for SPS, PPS, and VPS to allow
         // us to reuse the packet buffer for the picture data in the I-frame.
-        queueFragment(containsPicData ? existingEntry : NULL,
-                      currentPos->data, start, currentPos->offset - start);
+        if (!queueFragment(containsPicData ? existingEntry : NULL,
+                           currentPos->data, start, currentPos->offset - start)) {
+            return false;
+        }
     }
+    return true;
 }
 
 // Dumps the decode unit queue and ensures the next frame submitted to the decoder will be
@@ -1099,6 +1168,15 @@ static bool isFirstPacket(uint8_t flags, uint8_t fecBlockNumber) {
 
     // Check if it's just the start or both start and end of a frame
     return (flags == (FLAG_SOF | FLAG_EOF) || flags == FLAG_SOF) && fecBlockNumber == 0;
+}
+
+// 丟掉不合法的封包或不完整的幀，恢復方式和掉幀相同（上游 bf71226 的 discardCorruptFrame；
+// 本地用 reportFrameLossToHost，保留 §VR-AV1-LOSS 的 lossHold 語意）
+static void discardCorruptFrame(uint32_t frameIndex) {
+    decodingFrame = false;
+    nextFrameNumber = frameIndex + 1;
+    dropFrameState();
+    reportFrameLossToHost(startFrameNumber, frameIndex);
 }
 
 // Process an RTP Payload
@@ -1158,11 +1236,17 @@ static void processRtpPayload(PNV_VIDEO_PACKET videoPacket, int length,
     if (isBefore24(streamPacketIndex, U24(lastPacketInStream + 1)) ||
             (!(flags & FLAG_SOF) && streamPacketIndex != U24(lastPacketInStream + 1) &&
              !(NegotiatedVideoFormat & VIDEO_FORMAT_MASK_PYROWAVE))) {
-        Limelog("Depacketizer detected corrupt frame: %d", frameIndex);
-        decodingFrame = false;
-        nextFrameNumber = frameIndex + 1;
-        dropFrameState();
-        reportFrameLossToHost(startFrameNumber, frameIndex);
+        Limelog("Depacketizer detected corrupt frame: %u\n", frameIndex);
+        discardCorruptFrame(frameIndex);
+        return;
+    }
+
+    // §VIDEO-REASM-CAP（上游 bf71226）：release 建置也要檢查「幀從 SOF 開始」。沒有 SOF、序號連續的
+    // 後續封包原本會一路接到 NAL chain 上，跨幀也不會停。檢查放在 assert 之前（Android 的 native 帶
+    // LC_DEBUG，assert 會生效），也放在 PyroWave 部分幀標記之前，被丟掉的封包不會改到目前這一幀的狀態。
+    if (!isValidVideoFramePacket(firstPacket, decodingFrame, frameIndex, nextFrameNumber)) {
+        Limelog("Depacketizer detected invalid frame start: %u\n", frameIndex);
+        discardCorruptFrame(frameIndex);
         return;
     }
 
@@ -1171,7 +1255,7 @@ static void processRtpPayload(PNV_VIDEO_PACKET videoPacket, int length,
         currentFrameIsPartial = true;
     }
 
-    // Verify that we didn't receive an incomplete frame
+    // Verify that we didn't receive an incomplete frame（上面已在執行期擋掉）
     LC_ASSERT(firstPacket ^ decodingFrame);
 
     // Check sequencing of this frame to ensure we didn't
@@ -1447,7 +1531,9 @@ static void processRtpPayload(PNV_VIDEO_PACKET videoPacket, int length,
     if (NegotiatedVideoFormat & (VIDEO_FORMAT_MASK_H264 | VIDEO_FORMAT_MASK_H265)) {
         if (firstPacket && isIdrFrameStart(&currentPos)) {
             // SPS and PPS prefix is padded between NALs, so we must decode it with the slow path
-            processAvcHevcRtpPayloadSlow(&currentPos, existingEntry);
+            if (!processAvcHevcRtpPayloadSlow(&currentPos, existingEntry)) {
+                goto corruptFrame;
+            }
         }
         else {
             // Intel's H.264 Media Foundation encoder prepends a PPS to each P-frame.
@@ -1463,7 +1549,9 @@ static void processRtpPayload(PNV_VIDEO_PACKET videoPacket, int length,
             }
 #endif
 
-            queueFragment(existingEntry, currentPos.data, currentPos.offset, currentPos.length);
+            if (!queueFragment(existingEntry, currentPos.data, currentPos.offset, currentPos.length)) {
+                goto corruptFrame;
+            }
         }
     }
     else {
@@ -1506,7 +1594,9 @@ static void processRtpPayload(PNV_VIDEO_PACKET videoPacket, int length,
         }
 
         // Other codecs are just passed through as is.
-        queueFragment(existingEntry, currentPos.data, currentPos.offset, currentPos.length);
+        if (!queueFragment(existingEntry, currentPos.data, currentPos.offset, currentPos.length)) {
+            goto corruptFrame;
+        }
     }
 
     if (lastPacket) {
@@ -1608,6 +1698,11 @@ static void processRtpPayload(PNV_VIDEO_PACKET videoPacket, int length,
 
         reassembleFrame(frameIndex, extraFlags & NV_VIDEO_PACKET_EXTRA_FLAG_LTR_FRAME);
     }
+    return;
+
+corruptFrame:
+    Limelog("Depacketizer rejected oversized or unallocatable frame: %u\n", frameIndex);
+    discardCorruptFrame(frameIndex);
 }
 
 // Called by the video RTP FEC queue to notify us of a lost frame

@@ -4,10 +4,21 @@
  */
 // standard includes
 #include <algorithm>
+#include <atomic>
+#include <csignal>
 #include <errno.h>
+#include <exception>
 #include <fcntl.h>
 #include <filesystem>
+#include <functional>
+#include <future>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <stdexcept>
 #include <string>
+#include <type_traits>
+#include <utility>
 #include <vector>
 #include <thread>
 #include <unistd.h>
@@ -15,6 +26,7 @@
 // platform includes
 #include <drm_fourcc.h>
 #include <linux/dma-buf.h>
+#include <pthread.h>
 #include <sys/capability.h>
 #include <sys/mman.h>
 #include <xf86drm.h>
@@ -23,6 +35,7 @@
 // local includes
 #include "cuda.h"
 #include "graphics.h"
+#include "misc.h"
 #include "src/config.h"
 #include "src/logging.h"
 #include "src/platform/common.h"
@@ -61,27 +74,221 @@ namespace platf {
       return cards;
     }
 
-    class cap_sys_admin {
-    public:
-      cap_sys_admin() {
-        caps = cap_get_proc();
+    namespace {  // 權限相關的實作只留在這個編譯單元
 
-        cap_value_t sys_admin = CAP_SYS_ADMIN;
-        if (cap_set_flag(caps, CAP_EFFECTIVE, 1, &sys_admin, CAP_SET) || cap_set_proc(caps)) {
-          BOOST_LOG(error) << "Failed to gain CAP_SYS_ADMIN";
+#if !defined(__FreeBSD__)
+      /**
+       * @brief 在這個物件存活期間，把呼叫這條執行緒的 CAP_SYS_ADMIN 拉進 effective（permitted 裡要有）。
+       */
+      class cap_sys_admin {
+      public:
+        cap_sys_admin() {
+          caps = cap_get_proc();
+
+          cap_value_t sys_admin = CAP_SYS_ADMIN;
+          if (cap_set_flag(caps, CAP_EFFECTIVE, 1, &sys_admin, CAP_SET) || cap_set_proc(caps)) {
+            BOOST_LOG(error) << "Failed to gain CAP_SYS_ADMIN";
+          }
         }
-      }
 
-      ~cap_sys_admin() {
-        cap_value_t sys_admin = CAP_SYS_ADMIN;
-        if (cap_set_flag(caps, CAP_EFFECTIVE, 1, &sys_admin, CAP_CLEAR) || cap_set_proc(caps)) {
-          BOOST_LOG(error) << "Failed to drop CAP_SYS_ADMIN";
+        ~cap_sys_admin() {
+          cap_value_t sys_admin = CAP_SYS_ADMIN;
+          if (cap_set_flag(caps, CAP_EFFECTIVE, 1, &sys_admin, CAP_CLEAR) || cap_set_proc(caps)) {
+            BOOST_LOG(error) << "Failed to drop CAP_SYS_ADMIN";
+          }
+          cap_free(caps);
         }
-        cap_free(caps);
-      }
 
-      cap_t caps;
-    };
+        cap_sys_admin(const cap_sys_admin &) = delete;
+        cap_sys_admin &operator=(const cap_sys_admin &) = delete;
+
+        cap_t caps;
+      };
+#endif
+
+      /**
+       * @brief 專門處理 DRM 的執行緒（依上游 Sunshine c553565b）。
+       *
+       * main() 開頭、主執行緒還持有 CAP_SYS_ADMIN 時建立，之後主執行緒丟掉 CAP_SYS_ADMIN，只有這條執行緒保留（permitted）。
+       * 需要 CAP_SYS_ADMIN 的 DRM 呼叫（開 card 節點、drmModeGetFB2／drmModeGetFB 取得 GEM handle）一律排進這條執行緒，
+       * 每個工作執行期間才拉 effective。佇列滿或執行緒已停止時拒收，呼叫端得到失敗值。
+       * drop_privileges() 之後不可逆：工作照常執行，但以一般權限執行。
+       */
+      class privileged_drm_worker {
+      public:
+        static void ensure_started() {
+          instance();
+        }
+
+        static void drop_worker_privileges(const char *why) {
+          instance().drop_privileges(why);
+        }
+
+        static int open_drm_card_fd_privileged(const char *path) {
+          try {
+            return instance().run([path]() -> int {
+              // 沿用這個 fork 原本的開法（原本在 card_t::init() 的 cap_sys_admin 範圍內呼叫 open）
+              return open(path, O_RDWR | O_CLOEXEC);
+            });
+          } catch (const std::exception &) {
+            errno = EAGAIN;
+            return -1;
+          }
+        }
+
+        static drmModeFB2Ptr drmModeGetFB2_privileged(int fd, uint32_t buffer_id) {
+          try {
+            return instance().run([fd, buffer_id]() -> drmModeFB2Ptr {
+              return drmModeGetFB2(fd, buffer_id);
+            });
+          } catch (const std::exception &) {
+            return nullptr;
+          }
+        }
+
+        static drmModeFBPtr drmModeGetFB_privileged(int fd, uint32_t buffer_id) {
+          try {
+            return instance().run([fd, buffer_id]() -> drmModeFBPtr {
+              return drmModeGetFB(fd, buffer_id);
+            });
+          } catch (const std::exception &) {
+            return nullptr;
+          }
+        }
+
+        static void log_worker_caps(const char *where) {
+          try {
+            instance().run_unprivileged([where]() {
+              platf::log_thread_cap_sets(where);
+            });
+          } catch (const std::exception &) {
+            BOOST_LOG(warning) << "[VIPLE-CAP] DRM worker is not running ("sv << where << ")"sv;
+          }
+        }
+
+      private:
+        static privileged_drm_worker &instance() {
+          static privileged_drm_worker w;
+          return w;
+        }
+
+        void drop_privileges(const char *why) {
+          // 後到的呼叫端等到降權真的做完才返回（portal 路徑接著要設 PR_SET_DUMPABLE）
+          std::lock_guard lk {drop_mtx_};
+          if (dropped_.exchange(true)) {
+            return;
+          }
+          try {
+            run_unprivileged([why]() {
+#if !defined(__FreeBSD__)
+              const bool ok = platf::drop_elevated_privileges(true);
+#else
+              const bool ok = true;
+#endif
+              BOOST_LOG(info) << "[VIPLE-CAP] DRM worker dropped CAP_SYS_ADMIN/CAP_SYS_NICE ("sv << why << ")"sv
+                              << (ok ? ""sv : " FAILED"sv);
+              platf::log_thread_cap_sets("drm_worker after drop");
+            });
+          } catch (const std::exception &) {
+            BOOST_LOG(warning) << "[VIPLE-CAP] DRM worker is not running; nothing to drop ("sv << why << ")"sv;
+          }
+        }
+
+        privileged_drm_worker() {
+          // 在呼叫端（main() 開頭，主執行緒）建立，繼承它當時的 capability
+          thread_ = std::thread([this] {
+            sigset_t all;
+            sigfillset(&all);
+            if (pthread_sigmask(SIG_BLOCK, &all, nullptr) != 0) {
+              BOOST_LOG(error) << "Failed to block signals in drm_worker"sv;
+              queue_.stop();
+              return;
+            }
+
+            platf::set_thread_name("drm_worker");
+            for (;;) {
+              auto task = queue_.pop();
+              if (!task) {
+                break;
+              }
+              (*task)();
+            }
+          });
+        }
+
+        ~privileged_drm_worker() {
+          queue_.stop();
+          if (thread_.joinable()) {
+            thread_.join();
+          }
+        }
+
+        /// 排進佇列並等結果。拒收時丟 std::runtime_error；工作沒執行就被丟棄時 future 丟 std::future_error。
+        template<class F>
+        auto submit(F &&f) -> std::invoke_result_t<F> {
+          using R = std::invoke_result_t<F>;
+          auto task = std::make_shared<std::packaged_task<R()>>(std::forward<F>(f));
+          auto fut = task->get_future();
+
+          if (!queue_.raise([task]() {
+                (*task)();
+              })) {
+            throw std::runtime_error("privileged_drm_worker: task rejected");
+          }
+
+          return fut.get();
+        }
+
+        /// 工作期間拉 CAP_SYS_ADMIN 到 effective；DRM 執行緒已降權時不拉（避免每次都印 Failed to gain）。
+        /// errno 是每條執行緒各自一份：工作結束時的 errno 帶回呼叫端，呼叫端照舊用 strerror(errno) 記錄失敗原因。
+        template<class F>
+        auto run(F &&f) -> std::invoke_result_t<F> {
+          using R = std::invoke_result_t<F>;
+          auto [result, err] = submit([this, f = std::forward<F>(f)]() mutable -> std::pair<R, int> {
+#if !defined(__FreeBSD__)
+            std::optional<cap_sys_admin> admin;
+            if (!dropped_.load()) {
+              admin.emplace();
+            }
+#endif
+            errno = 0;
+            R r = f();
+            const int e = errno;  // 在 cap_sys_admin 解構（cap_set_proc）之前取
+            return {r, e};
+          });
+          errno = err;
+          return result;
+        }
+
+        template<class F>
+        auto run_unprivileged(F &&f) -> std::invoke_result_t<F> {
+          return submit(std::forward<F>(f));
+        }
+
+        safe::queue_t<std::function<void()>> queue_ {32, safe::queue_t<std::function<void()>>::overflow_policy_e::reject};
+        std::atomic<bool> dropped_ {false};
+        std::mutex drop_mtx_;
+        std::thread thread_;
+      };
+    }  // namespace
+
+#if defined(__linux__)
+    int privileged_open_drm_card_fd(const char *path) {
+      return privileged_drm_worker::open_drm_card_fd_privileged(path);
+    }
+
+    void ensure_privileged_drm_worker_started() {
+      privileged_drm_worker::ensure_started();
+    }
+
+    void drop_drm_worker_privileges(const char *why) {
+      privileged_drm_worker::drop_worker_privileges(why);
+    }
+
+    void log_drm_worker_caps(const char *where) {
+      privileged_drm_worker::log_worker_caps(where);
+    }
+#endif
 
     class wrapper_fb {
     public:
@@ -343,8 +550,9 @@ namespace platf {
       using connector_interal_t = util::safe_ptr<drmModeConnector, drmModeFreeConnector>;
 
       int init(const char *path) {
-        cap_sys_admin admin;
-        fd.el = open(path, O_RDWR | O_CLOEXEC);
+        // 依上游 Sunshine c553565b：open 在 DRM 執行緒上、帶 CAP_SYS_ADMIN 執行（這樣開出來的 fd 才能讀別人的 framebuffer）。
+        // 之後的 drmSetClientCap／drmModeGetPlaneResources 不需要 CAP_SYS_ADMIN，留在呼叫端執行緒。
+        fd.el = privileged_drm_worker::open_drm_card_fd_privileged(path);
 
         if (fd.el < 0) {
           BOOST_LOG(error) << "Couldn't open: "sv << path << ": "sv << strerror(errno);
@@ -398,14 +606,13 @@ namespace platf {
       }
 
       fb_t fb(plane_t::pointer plane) {
-        cap_sys_admin admin;
-
-        auto fb2 = drmModeGetFB2(fd.el, plane->fb_id);
+        // 依上游 Sunshine c553565b：取 GEM handle 要 CAP_SYS_ADMIN，改在 DRM 執行緒上執行
+        auto fb2 = privileged_drm_worker::drmModeGetFB2_privileged(fd.el, plane->fb_id);
         if (fb2) {
           return std::make_unique<wrapper_fb>(fd.el, fb2);
         }
 
-        auto fb = drmModeGetFB(fd.el, plane->fb_id);
+        auto fb = privileged_drm_worker::drmModeGetFB_privileged(fd.el, plane->fb_id);
         if (fb) {
           return std::make_unique<wrapper_fb>(fd.el, fb);
         }

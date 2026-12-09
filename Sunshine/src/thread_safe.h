@@ -289,16 +289,33 @@ namespace safe {
   public:
     using status_t = util::optional_t<T>;
 
-    queue_t(std::uint32_t max_elements = 32):
-        _max_elements {max_elements} {
+    /**
+     * @brief 佇列已滿時 raise() 的處理方式（依上游 Sunshine c553565b）。
+     */
+    enum class overflow_policy_e {
+      drop_oldest,  ///< 整批清掉再放入新項目（原本的行為、預設值）
+      reject  ///< 不收新項目，已排隊的保留；raise() 回 false
+    };
+
+    queue_t(std::uint32_t max_elements = 32, overflow_policy_e overflow = overflow_policy_e::drop_oldest):
+        _max_elements {max_elements},
+        _overflow_policy {overflow} {
     }
 
+    /**
+     * @return 有放進佇列時回 true；佇列已停止、或 reject 策略下佇列已滿時回 false。
+     *         drop_oldest（預設）的行為與回傳值加入前完全相同，既有呼叫端可以忽略回傳值。
+     */
     template<class... Args>
-    void raise(Args &&...args) {
+    bool raise(Args &&...args) {
       std::lock_guard ul {_lock};
 
       if (!_continue) {
-        return;
+        return false;
+      }
+
+      if (_overflow_policy == overflow_policy_e::reject && _queue.size() >= _max_elements) {
+        return false;
       }
 
       if (_queue.size() == _max_elements) {
@@ -310,6 +327,7 @@ namespace safe {
       _queue.emplace_back(std::forward<Args>(args)...);
 
       _cv.notify_all();
+      return true;
     }
 
     bool peek() {
@@ -388,6 +406,7 @@ namespace safe {
 
     std::vector<T> _queue;
     std::atomic<std::uint64_t> _cleared {0};
+    overflow_policy_e _overflow_policy;
   };
 
   template<class T>

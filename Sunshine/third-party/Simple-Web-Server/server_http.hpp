@@ -11,6 +11,7 @@
 #include <map>
 #include <sstream>
 #include <thread>
+#include <unordered_map>
 #include <unordered_set>
 
 // Late 2017 TODO: remove the following checks and always use std::regex
@@ -335,6 +336,10 @@ namespace SimpleWeb {
 
       std::unique_ptr<asio::steady_timer> timer;
 
+      /// VipleStream §HTTP-LIMIT: set by admit_connection() when this connection is counted against the limits.
+      std::string limit_address;
+      bool limit_counted = false;
+
       void close() noexcept {
         error_code ec;
         socket->lowest_layer().shutdown(asio::ip::tcp::socket::shutdown_both, ec);
@@ -395,6 +400,14 @@ namespace SimpleWeb {
       long timeout_request = 5;
       /// Timeout on request/response content completion. Defaults to 300 seconds.
       long timeout_content = 300;
+      /// VipleStream §HTTP-LIMIT: timeout for receiving the request body only. 0 (default) keeps the original
+      /// behaviour (timeout_content covers the body). When set, timeout_content applies again once the body is in,
+      /// so handlers that answer late (pairing waits for the PIN) are not cut short.
+      long timeout_body = 0;
+      /// VipleStream §HTTP-LIMIT: maximum simultaneous connections, in total and per remote address (loopback is not
+      /// limited per address). 0 = unlimited. New connections over the limit are closed before anything is read.
+      std::size_t max_connections = 0;
+      std::size_t max_connections_per_address = 0;
       /// Maximum size of request stream buffer. Defaults to architecture maximum.
       /// Reaching this limit will result in a message_size error code.
       std::size_t max_request_streambuf_size = (std::numeric_limits<std::size_t>::max)();
@@ -434,6 +447,14 @@ namespace SimpleWeb {
 
     /// VipleStream REVIEW-1204: called when an exception escapes a connection handler (the server keeps running).
     std::function<void(const char * /*what*/)> on_exception;
+
+    /// VipleStream §HTTP-LIMIT: called after the request header is parsed and before the body is read, when the
+    /// request has a body (Content-Length > 0, or chunked: content_length is then the maximum value). Return
+    /// StatusCode::unknown to read the body, or another status code to answer it and close the connection.
+    std::function<StatusCode(const std::shared_ptr<typename ServerBase<socket_type>::Request> &, unsigned long long /*content_length*/)> check_content;
+
+    /// VipleStream §HTTP-LIMIT: called when a new connection is closed because of max_connections(_per_address).
+    std::function<void(const std::string & /*address*/, bool /*per_address*/)> on_connection_limit;
 
     /// Called on upgrade requests.
     std::function<void(std::unique_ptr<socket_type> &, std::shared_ptr<typename ServerBase<socket_type>::Request>)> on_upgrade;
@@ -556,6 +577,9 @@ namespace SimpleWeb {
     struct Connections {
       Mutex mutex;
       std::unordered_set<Connection *> set GUARDED_BY(mutex);
+      /// VipleStream §HTTP-LIMIT: connections counted by admit_connection(), released in the connection deleter.
+      std::size_t counted GUARDED_BY(mutex) = 0;
+      std::unordered_map<std::string, std::size_t> per_address GUARDED_BY(mutex);
     };
     std::shared_ptr<Connections> connections;
 
@@ -595,6 +619,14 @@ namespace SimpleWeb {
           auto it = connections->set.find(connection);
           if(it != connections->set.end())
             connections->set.erase(it);
+          // VipleStream §HTTP-LIMIT: every way a connection ends goes through this deleter
+          if(connection->limit_counted) {
+            auto pit = connections->per_address.find(connection->limit_address);
+            if(pit != connections->per_address.end() && --pit->second == 0)
+              connections->per_address.erase(pit);
+            if(connections->counted > 0)
+              --connections->counted;
+          }
         }
         delete connection;
       });
@@ -603,6 +635,50 @@ namespace SimpleWeb {
         connections->set.emplace(connection.get());
       }
       return connection;
+    }
+
+    /// VipleStream §HTTP-LIMIT: call right after a connection is accepted, before reading or handshaking.
+    /// Returns false when the connection is over the limits; the caller then closes it and returns.
+    bool admit_connection(const std::shared_ptr<Connection> &connection) noexcept {
+      if(config.max_connections == 0 && config.max_connections_per_address == 0)
+        return true;
+      std::string address;
+      bool loopback = false;
+      try {
+        auto addr = connection->socket->lowest_layer().remote_endpoint().address();
+        loopback = addr.is_loopback();
+        address = addr.to_string();
+        // An IPv4 client on a dual-stack socket shows up as ::ffff:a.b.c.d
+        if(address.rfind("::ffff:", 0) == 0 && address.find('.') != std::string::npos)
+          address = address.substr(7);
+        if(address.rfind("127.", 0) == 0)
+          loopback = true;
+      }
+      catch(...) {
+        return false;
+      }
+      bool per_address = false;
+      {
+        LockGuard lock(connections->mutex);
+        auto count_it = connections->per_address.find(address);
+        const std::size_t from_address = count_it == connections->per_address.end() ? 0 : count_it->second;
+        if(config.max_connections != 0 && connections->counted >= config.max_connections) {
+          per_address = false;
+        }
+        else if(!loopback && config.max_connections_per_address != 0 && from_address >= config.max_connections_per_address) {
+          per_address = true;
+        }
+        else {
+          ++connections->per_address[address];
+          ++connections->counted;
+          connection->limit_address = address;
+          connection->limit_counted = true;
+          return true;
+        }
+      }
+      if(on_connection_limit)
+        on_connection_limit(address, per_address);
+      return false;
     }
 
     void read(const std::shared_ptr<Session> &session) {
@@ -614,7 +690,7 @@ namespace SimpleWeb {
         session->request->header_read_time = std::chrono::system_clock::now();
 
         if(!ec) {
-          session->connection->set_timeout(this->config.timeout_content);
+          session->connection->set_timeout(this->config.timeout_body != 0 ? this->config.timeout_body : this->config.timeout_content);
           // request->streambuf->size() is not necessarily the same as bytes_transferred, from Boost-docs:
           // "After a successful async_read_until operation, the streambuf may contain additional data beyond the delimiter"
           // The chosen solution is to extract lines from the stream directly when parsing the header. What is left of the
@@ -648,6 +724,8 @@ namespace SimpleWeb {
                 this->on_error(session->request, make_error_code::make_error_code(errc::message_size));
               return;
             }
+            if(content_length > 0 && !this->content_allowed(session, content_length))
+              return;
 
             if(num_additional_bytes > 0) {
               auto content_bytes = std::min<std::size_t>(content_length, (unsigned long long)num_additional_bytes);
@@ -674,6 +752,8 @@ namespace SimpleWeb {
             }
           }
           else if((header_it = session->request->header.find("Transfer-Encoding")) != session->request->header.end() && header_it->second == "chunked") {
+            if(!this->content_allowed(session, (std::numeric_limits<unsigned long long>::max)()))
+              return;
             // Expect hex number to not exceed 16 bytes (64-bit number), but take into account previous additional read bytes
             auto chunk_size_streambuf = std::make_shared<asio::streambuf>(std::max<std::size_t>(16 + 2, session->request->streambuf->size()));
 
@@ -799,7 +879,25 @@ namespace SimpleWeb {
       });
     }
 
+    /// VipleStream §HTTP-LIMIT: asks check_content (if set) whether to read this body. When refused, answers with the
+    /// returned status and closes the connection after the response (the unread body must not be parsed as a request).
+    bool content_allowed(const std::shared_ptr<Session> &session, unsigned long long content_length) {
+      if(!check_content)
+        return true;
+      const StatusCode status = check_content(session->request, content_length);
+      if(status == StatusCode::unknown)
+        return true;
+      auto response = std::shared_ptr<Response>(new Response(session, this->config.timeout_content));
+      response->close_connection_after_response = true;
+      response->write(status);
+      response->send();  // nothing reads from this connection again; it closes once the response is written
+      return false;
+    }
+
     void find_resource(const std::shared_ptr<Session> &session) {
+      // VipleStream §HTTP-LIMIT: the body is in; the handler and the response get timeout_content again
+      if(config.timeout_body != 0)
+        session->connection->set_timeout(config.timeout_content);
       // VipleStream REVIEW-1204: std::regex (Linux) recurses once per character, so a path of about 25 KB from an
       // unauthenticated client overflowed the stack and ended the process. No resource path comes close to this length.
       if(session->request->path.size() > 2048) {
@@ -909,6 +1007,10 @@ namespace SimpleWeb {
         auto session = std::make_shared<Session>(config.max_request_streambuf_size, connection);
 
         if(!ec) {
+          if(!this->admit_connection(connection)) {
+            connection->close();  // VipleStream §HTTP-LIMIT
+            return;
+          }
           asio::ip::tcp::no_delay option(true);
           error_code ec;
           session->connection->socket->set_option(option, ec);

@@ -42,6 +42,10 @@ typedef void* VIPLE_SCHID_HANDLE;
 // Returns NULL on failure.
 VIPLE_SCHID_HANDLE VipleSCHidOpen(void);
 
+// §SC-HID-INSTALL: whether VipleSCHidOpen may start Install-VipleSCHid.ps1 when the device is missing.
+// Default 0 (off). The server sets it from its config (sc_hid_auto_install) before streaming starts.
+void VipleSCHidSetAutoInstall(int allowed);
+
 // §SC-HID Phase 2C — transparent feature proxy.
 //
 // Poll the driver for the next pending Steam feature op (GET_FEATURE(0x03)).

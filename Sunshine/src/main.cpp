@@ -13,6 +13,11 @@
 #ifdef __APPLE__
   #include <mach-o/dyld.h>
 #endif
+#ifdef __linux__
+  #include <cerrno>
+  #include <cstring>
+  #include <sys/auxv.h>
+#endif
 
 // local includes
 #include "confighttp.h"
@@ -191,6 +196,21 @@ void mainThreadLoop(const std::shared_ptr<safe::event_t<bool>> &shutdown_event) 
 }
 
 int main(int argc, char *argv[]) {
+#ifdef __linux__
+  // 依上游 Sunshine c553565b：帶 capability（setcap）或 AT_SECURE 執行時，先清掉 GUI 函式庫的模組載入變數，
+  // 清不掉就不啟動。要在任何執行緒建立、任何 GUI 函式庫初始化之前。
+  {
+    const bool privileged_execution = getauxval(AT_SECURE) != 0 || platf::has_elevated_privileges(true);
+    if (privileged_execution && !platf::sanitize_process_environment()) {
+      std::cerr << "Failed to sanitize the environment for privileged execution: " << std::strerror(errno) << '\n';
+      return 1;
+    }
+  }
+  // 依上游 Sunshine c553565b：DRM 執行緒保留 CAP_SYS_ADMIN，主執行緒（與之後建立的執行緒）丟掉 CAP_SYS_ADMIN、保留 CAP_SYS_NICE。
+  // 新執行緒繼承建立者當下的 capability，所以這一步要維持在 main() 最前面（config 解析、logging 之前）。
+  platf::drop_startup_privileges();
+#endif
+
 #ifdef __APPLE__
   // Bundle assets are referenced relative to the executable
   // (e.g. ../Resources/assets), so anchor cwd to Contents/MacOS.
@@ -285,8 +305,10 @@ int main(int argc, char *argv[]) {
 
 #ifdef __linux__
   // systemd 的 AmbientCapabilities 會穿過 exec。子程式（xdg-open、prep／undo、遊戲）不該帶著。
-  // permitted 留在這個行程，KMS 與 setpriority 仍在 ioctl／自己身上暫時拉 effective。
+  // permitted 留在這個行程，KMS（DRM 執行緒）與 setpriority 仍在 ioctl／自己身上暫時拉 effective。
+  // 這裡印的是主執行緒：main() 開頭已丟掉 CAP_SYS_ADMIN，CapPrm 預期只剩 CAP_SYS_NICE（0x800000）。
   platf::clear_ambient_caps();
+  platf::log_startup_privilege_drop();
 #endif
 
 #if defined(__linux__) && defined(SUNSHINE_BUILD_PORTABLE)

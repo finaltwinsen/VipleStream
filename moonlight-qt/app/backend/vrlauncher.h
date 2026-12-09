@@ -4,6 +4,7 @@
 #include <QObject>
 #include <QProcess>
 #include <QString>
+#include <QUrl>
 
 #include <functional>
 
@@ -152,6 +153,13 @@ public:
     QString devVideoHost() const;
     QString devVideoDir() const;
     QString devLaunchHide() const;
+
+    // §VR-PLAYER-ALLOW：影片模式內建瀏覽器的主框架網址要不要放行（VideoBrowser.qml 的網址列、
+    // onNavigationRequested、onNewWindowRequested、onFullScreenRequested 呼叫）。名單與比對規則在
+    // browserallowlist.h；--dev-video url= 指定的那一個來源也放行
+    Q_INVOKABLE bool browserUrlAllowed(const QUrl& url) const;
+    // 被擋時給介面與 log 用的 host（小寫 ACE）；沒有 host 時回 scheme。不回整個網址（可能帶登入參數）
+    Q_INVOKABLE QString browserUrlHost(const QUrl& url) const;
 
     // 這一次啟動是 VR 還是虛擬螢幕。回傳值是否真的改變。
     // 頭盔的清單不再靠它重抓（融合清單固定 vr=1）。blockedReason 不空時設不了 true（launch() 也會拒絕）。

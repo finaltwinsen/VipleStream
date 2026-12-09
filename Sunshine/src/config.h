@@ -621,6 +621,11 @@ namespace config {
     /// 不顯示 Windows 的電源選單，改顯示串流控制選單（中斷串流、結束 App、鎖定、睡眠、關機、重新啟動）。
     /// disabled＝完全不介入，行為與之前相同。只有 Windows 有作用；VR session 不介入。
     bool stream_menu;
+
+    /// §SC-HID-INSTALL：sc_hid_auto_install。client 的 Steam Controller 第一次在串流裡出現、而這台電腦沒裝 Steam Controller
+    /// 轉發驅動時，是否由 server（SYSTEM）自動執行安裝腳本。預設 disabled：驅動由安裝程式（預設勾選）或管理員安裝；
+    /// enabled＝照舊自動安裝。只有 Windows 有作用。
+    bool sc_hid_auto_install;
   };
 
   namespace flag {

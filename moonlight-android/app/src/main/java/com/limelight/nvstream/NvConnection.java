@@ -412,7 +412,7 @@ public class NvConnection {
                         + directFail.getMessage() + "), falling back to relay HTTP proxy");
                 String resp = com.limelight.relay.RelayClient.httpProxy(context.relayUrl,
                         context.relayPsk, context.serverUuid,
-                        "/serverinfo?uniqueid=0123456789ABCDEF", 8000);
+                        "/serverinfo?uniqueid=0123456789ABCDEF", 8000, cryptoProvider);
                 if (resp == null || resp.isEmpty()) {
                     throw directFail;
                 }
@@ -669,7 +669,7 @@ public class NvConnection {
 
         String launchPath = buildRelayLaunchPath(verb, appId, ctx);
         String launchResp = RelayClient.httpProxy(ctx.relayUrl, ctx.relayPsk,
-                ctx.serverUuid, launchPath, 45000);
+                ctx.serverUuid, launchPath, 45000, cryptoProvider);
 
         // VipleStream: /launch response contains <gamesession>, /resume contains
         // <resume>1</resume> — both have <sessionUrl0>. Check that instead of

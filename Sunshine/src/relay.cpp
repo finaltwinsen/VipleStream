@@ -13,6 +13,8 @@
 #include "httpcommon.h"
 #include "logging.h"
 #include "network.h"
+#include "nvhttp.h"
+#include "relay_auth.h"  // §RELAY-AUTH
 #include "rtsp.h"
 #include "stun.h"
 #include "udp_tunnel.h"
@@ -955,8 +957,42 @@ namespace relay {
           std::string fromUuid = extractField("from_uuid");
           std::string path = extractField("path");
           if (path.empty() || path[0] != '/' || path.find_first_of("\r\n") != std::string::npos) {
-            BOOST_LOG(warning) << "[RELAY-PROXY] Malformed or unsafe path rejected: " << path;
+            BOOST_LOG(warning) << "[RELAY-PROXY] Malformed or unsafe path rejected: " << path.substr(0, path.find('?'));
             continue;
+          }
+
+          // §RELAY-AUTH：路徑尾端有簽章參數時先驗證（nonce＋已配對 client 的簽章），通過就去掉參數、記下配對裝置的 uuid，
+          // 轉給 nvhttp 時以 X-Viple-Relay-Client 帶過去。/applist、/launch、/resume、/cancel 與完整 /serverinfo 都要這個身分。
+          std::string relayClientUuid;
+          const char *relayAuthDeny = nullptr;
+          {
+            auto signedPath = relay_auth::split_signed_path(path);
+            if (signedPath.present) {
+              const auto now = std::chrono::steady_clock::now();
+              const char *reason = nullptr;
+              if (!signedPath.well_formed) {
+                relayAuthDeny = "malformed";
+              } else if (const auto nc = relay_auth::book().check(signedPath.nonce, now); nc != relay_auth::nonce_check_e::ok) {
+                relayAuthDeny = relay_auth::to_string(nc);
+              } else if (auto uuid = nvhttp::relay_signature_uuid(signedPath.cert_fingerprint,
+                                                                  relay_auth::message(server_uuid, signedPath.nonce, signedPath.target),
+                                                                  signedPath.signature, &reason);
+                         uuid.empty()) {
+                relayAuthDeny = reason ? reason : "denied";
+              } else if (const auto used = relay_auth::book().consume(signedPath.nonce, now); used != relay_auth::nonce_check_e::ok) {
+                relayAuthDeny = relay_auth::to_string(used);
+              } else {
+                relayClientUuid = std::move(uuid);
+                path = std::move(signedPath.target);
+              }
+              if (relayAuthDeny) {
+                BOOST_LOG(warning) << "[VIPLE-RELAY-AUTH] " << path.substr(0, path.find('?')) << " signature rejected: " << relayAuthDeny
+                                   << " (from=" << fromUuid.substr(0, 12) << ")";
+              } else {
+                BOOST_LOG(info) << "[VIPLE-RELAY-AUTH] " << path.substr(0, path.find('?')) << " signed by paired client uuid="
+                                << relayClientUuid.substr(0, 8) << "..";
+              }
+            }
           }
           // §REVIEW-1103：proxy 是從 127.0.0.1 打本機 HTTP，等於幫 relay 對端繞過 nvhttp 的
           // localhost 檢查 → 只放行 client 經 relay 會用到的端點（Qt／Android 的 relay 路徑只用這幾個）。
@@ -989,7 +1025,10 @@ namespace relay {
           std::string responseBody;
           int httpStatus = 500;
 
-          if (proxyDeniedNoPsk) {
+          if (relayAuthDeny) {
+            httpStatus = 401;
+            responseBody = "relay request signature rejected";
+          } else if (proxyDeniedNoPsk) {
             BOOST_LOG(warning) << "[RELAY-PROXY] " << path.substr(0, path.find('?'))
                                << " refused: relay_psk is not set on this host (set relay_psk to allow launch/resume/cancel via relay)";
             httpStatus = 403;
@@ -1020,8 +1059,12 @@ namespace relay {
               if (::connect(localSock, (struct sockaddr *)&localAddr, sizeof(localAddr)) == 0) {
                 // §REVIEW-1127 web_sec #7：帶行程內的隨機 token。nvhttp 的 HTTP 本機端點（/applist、/launch、/resume、/cancel）
                 // 只認這個 token，主機上的網頁（no-cors <img>／fetch 帶不了自訂標頭）與其他程式就打不進來。
-                std::string httpReq = "GET " + path + " HTTP/1.0\r\nHost: localhost\r\nX-Viple-Relay: " + http::local_proxy_token() +
-                                      "\r\nConnection: close\r\n\r\n";
+                std::string httpReq = "GET " + path + " HTTP/1.0\r\nHost: localhost\r\nX-Viple-Relay: " + http::local_proxy_token() + "\r\n";
+                if (!relayClientUuid.empty()) {
+                  // §RELAY-AUTH：上面驗過簽章的配對裝置（uuid 來自配對清單，不是 client 送來的字串）
+                  httpReq += std::string(relay_auth::kClientHeader) + ": " + relayClientUuid + "\r\n";
+                }
+                httpReq += "Connection: close\r\n\r\n";
                 ::send(localSock, httpReq.c_str(), (int)httpReq.size(), 0);
                 char buf[65536];
                 std::string rawResp;

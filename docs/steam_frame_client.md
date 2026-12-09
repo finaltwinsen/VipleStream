@@ -3153,7 +3153,11 @@ SteamVR 的合成器手上有沒有一張「遊戲上一格已經交、還沒送
 - **內建瀏覽器＝YouTube 分頁**（2026-11-02 起；之前是另一個「Browser」分頁，YouTube 分頁是搜尋清單）：Flatpak 建置的 YouTube
   分頁就是開著 youtube.com 的瀏覽器（`gui/VideoBrowser.qml`，Qt WebEngine＝Chromium；manifest 用
   `io.qt.qtwebengine.BaseApp` 6.11 當 base）。上一頁／下一頁／重新整理／首頁、網址列（不像網址的字當 YouTube 搜尋）、cookie
-  與登入會留著。Google 登入會擋內嵌瀏覽器（看 User-Agent 的 `QtWebEngine/x.y`），所以設定檔的 User-Agent
+  與登入會留著。§VR-PLAYER-ALLOW（2026-12-09）：瀏覽器只用來選 YouTube 影片，主框架（網址列、點連結、target=_blank、
+  轉址、全螢幕）只放行 https 的 `youtube.com`、`youtu.be`、`accounts.google.com`、`consent.google.com`、
+  `myaccount.google.com`、`gds.google.com`（與其子網域；名單在 `backend/browserallowlist.cpp`），
+  其他網站顯示說明、不換頁，log `[VIPLE-PLAYER] browser blocked <種類> host=<host>`；iframe 與子資源不受限制。
+  `--dev-video url=` 的來源（scheme／host／埠完全相同）也放行。Google 登入會擋內嵌瀏覽器（看 User-Agent 的 `QtWebEngine/x.y`），所以設定檔的 User-Agent
   拿掉那一段（＝一般 Chrome），YouTube 也因此給完整的桌面版網頁。頭盔（Adreno）上 Chromium 用 GPU 畫網頁會缺塊（YouTube 頁首、登入鈕整條不見）並冒出彩色三角形，`main.cpp` 在 WebEngine 初始化前固定加 `--disable-gpu`（2026-11-02 頭盔對照：只關光柵化不夠）。「Play in VR」：先暫停網頁裡的影片；影片是直接的 http(s) 網址就直接播，不是（YouTube 等用 MediaSource 的
   `blob:`）就把這一頁的網址交給播放器經 yt-dlp 解析，所以 180°／360°／EAC 的判斷與 VR 播放和其他來源一樣。最後一個分頁一律是「Link」
   （貼網址）。Chromium 自己的沙箱在頭盔上起不來（`bwrap: Setting pidns failed`，建立網頁時 UI 執行緒

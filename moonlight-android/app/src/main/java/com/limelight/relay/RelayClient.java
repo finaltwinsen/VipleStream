@@ -13,12 +13,18 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.net.Socket;
+import java.security.MessageDigest;
+import java.security.PrivateKey;
 import java.security.SecureRandom;
+import java.security.Signature;
+import java.security.cert.X509Certificate;
 
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
 
 import org.json.JSONObject;
+
+import com.limelight.nvstream.http.LimelightCryptoProvider;
 
 public class RelayClient {
 
@@ -184,9 +190,12 @@ public class RelayClient {
 
     /**
      * Proxy an HTTP GET request to a server through the relay.
+     * §RELAY-AUTH：crypto 是這台 client 的配對身分，用來對請求簽章（server 端說明見 Sunshine/src/relay_auth.h）；
+     * 新版 host 只接受附上已配對 client 簽章的 /applist、/launch、/resume、/cancel 與完整 /serverinfo。
      */
     public static String httpProxy(String relayUrl, String psk,
-                                   String serverUuid, String path, int timeoutMs) {
+                                   String serverUuid, String path, int timeoutMs,
+                                   LimelightCryptoProvider crypto) {
         if (relayUrl == null || relayUrl.isEmpty() ||
                 serverUuid == null || serverUuid.isEmpty()) {
             return null;
@@ -273,38 +282,42 @@ public class RelayClient {
                 return null;
             }
 
-            // Send http_proxy request
-            String reqId = randomHex(8);
-            JSONObject proxyMsg = new JSONObject();
-            proxyMsg.put("type", "http_proxy");
-            proxyMsg.put("target_uuid", serverUuid);
-            proxyMsg.put("request_id", reqId);
-            proxyMsg.put("method", "GET");
-            proxyMsg.put("path", path);
-            out.write(wsFrameMasked(proxyMsg.toString().getBytes("UTF-8")));
-            out.flush();
-
-            // §REVIEW-1103：/launch、/resume 的查詢字串帶 rikey（串流金鑰），只記 '?' 之前的路徑。
-            int q = path.indexOf('?');
-            Log.i(TAG, "Proxy sent: " + serverUuid.substring(0, Math.min(8, serverUuid.length()))
-                    + " -> " + (q >= 0 ? path.substring(0, q) + "?..." : path));
-
-            // Wait for http_proxy_response with matching request_id
-            for (int attempt = 0; attempt < 10; attempt++) {
-                String resp = wsRead(in, timeoutMs);
-                if (resp == null || resp.isEmpty()) {
-                    Log.w(TAG, "Proxy timeout waiting for response");
+            // §RELAY-AUTH：先拿 host 發的一次性 nonce（未簽章 /serverinfo 精簡版裡的 VipleRelayNonce），
+            // 再用配對私鑰對要送的請求簽章。舊版 host 不發 nonce：照舊送不簽章的請求。
+            int infoWaitMs = Math.min(timeoutMs, 10000);
+            ProxyResponse info = sendProxy(in, out, serverUuid,
+                    "/serverinfo?uniqueid=0123456789ABCDEF", infoWaitMs);
+            if (info == null || info.status != 200) {
+                return null;
+            }
+            String nonce = xmlString(info.body, "VipleRelayNonce");
+            String finalPath = path;
+            if (nonce == null || nonce.isEmpty()) {
+                if (path.startsWith("/serverinfo")) {
+                    return info.body;  // 舊版 host：這份就是完整版
+                }
+                Log.w(TAG, "[VIPLE-RELAY-AUTH] host did not offer a relay nonce (older host); sending the request unsigned");
+            } else {
+                if (nonce.length() != 64 || !nonce.matches("[0-9a-f]+")) {
+                    Log.w(TAG, "[VIPLE-RELAY-AUTH] host sent a malformed relay nonce");
                     return null;
                 }
-                JSONObject respObj = new JSONObject(resp);
-                if ("http_proxy_response".equals(respObj.optString("type", ""))
-                        && reqId.equals(respObj.optString("request_id", ""))) {
-                    int status = respObj.optInt("status", 0);
-                    String body = respObj.optString("body", "");
-                    Log.i(TAG, "Proxy response: " + status + " (" + body.length() + " bytes)");
-                    return (status == 200) ? body : null;
+                String suffix = relayAuthSuffix(crypto, serverUuid, nonce, path);
+                if (suffix == null) {
+                    Log.w(TAG, "[VIPLE-RELAY-AUTH] unable to sign the relay request");
+                    return null;
                 }
+                finalPath = path + (path.indexOf('?') >= 0 ? "&" : "?") + suffix;
             }
+
+            ProxyResponse resp = sendProxy(in, out, serverUuid, finalPath, timeoutMs);
+            if (resp == null) {
+                return null;
+            }
+            if (resp.status == 401) {
+                Log.w(TAG, "[VIPLE-RELAY-AUTH] host rejected the relay request signature");
+            }
+            return (resp.status == 200) ? resp.body : null;
 
         } catch (Exception e) {
             Log.w(TAG, "httpProxy failed: " + e.getMessage());
@@ -439,6 +452,100 @@ public class RelayClient {
             // fall through
         }
         return null;
+    }
+
+    private static class ProxyResponse {
+        int status;
+        String body;
+    }
+
+    /** 在同一條 relay 連線上送一個 http_proxy，等對應 request_id 的回應。 */
+    private static ProxyResponse sendProxy(InputStream in, OutputStream out, String serverUuid,
+                                           String reqPath, int timeoutMs) throws Exception {
+        String reqId = randomHex(8);
+        JSONObject proxyMsg = new JSONObject();
+        proxyMsg.put("type", "http_proxy");
+        proxyMsg.put("target_uuid", serverUuid);
+        proxyMsg.put("request_id", reqId);
+        proxyMsg.put("method", "GET");
+        proxyMsg.put("path", reqPath);
+        out.write(wsFrameMasked(proxyMsg.toString().getBytes("UTF-8")));
+        out.flush();
+
+        // §REVIEW-1103：查詢字串帶 rikey（串流金鑰）與簽章，只記 '?' 之前的路徑。
+        int q = reqPath.indexOf('?');
+        Log.i(TAG, "Proxy sent: " + serverUuid.substring(0, Math.min(8, serverUuid.length()))
+                + " -> " + (q >= 0 ? reqPath.substring(0, q) + "?..." : reqPath));
+
+        for (int attempt = 0; attempt < 10; attempt++) {
+            String resp = wsRead(in, timeoutMs);
+            if (resp == null || resp.isEmpty()) {
+                Log.w(TAG, "Proxy timeout waiting for response");
+                return null;
+            }
+            JSONObject respObj = new JSONObject(resp);
+            if ("http_proxy_response".equals(respObj.optString("type", ""))
+                    && reqId.equals(respObj.optString("request_id", ""))) {
+                ProxyResponse r = new ProxyResponse();
+                r.status = respObj.optInt("status", 0);
+                r.body = respObj.optString("body", "");
+                Log.i(TAG, "Proxy response: " + r.status + " (" + r.body.length() + " bytes)");
+                return r;
+            }
+        }
+        return null;
+    }
+
+    /** 取出 XML 裡第一個 <tag>值</tag>（只用在 host 回的 serverinfo）。 */
+    private static String xmlString(String xml, String tag) {
+        if (xml == null) {
+            return null;
+        }
+        String open = "<" + tag + ">";
+        int a = xml.indexOf(open);
+        if (a < 0) {
+            return null;
+        }
+        int b = xml.indexOf("</" + tag + ">", a + open.length());
+        return b < 0 ? null : xml.substring(a + open.length(), b).trim();
+    }
+
+    /**
+     * §RELAY-AUTH：用這台 client 的配對私鑰對請求簽章，回傳要加在路徑後面的三個參數（不含開頭的 '?' 或 '&'）。
+     * 沒有配對身分或簽章失敗時回 null。
+     */
+    private static String relayAuthSuffix(LimelightCryptoProvider crypto, String serverUuid,
+                                          String nonce, String target) {
+        if (crypto == null) {
+            return null;
+        }
+        try {
+            X509Certificate cert = crypto.getClientCertificate();
+            PrivateKey key = crypto.getClientPrivateKey();
+            if (cert == null || key == null) {
+                return null;
+            }
+            String fingerprint = bytesToHex(MessageDigest.getInstance("SHA-256").digest(cert.getEncoded()));
+            String message = "VIPLE-RELAY-AUTH-1\n" + serverUuid + "\n" + nonce + "\n" + target;
+            Signature sig;
+            switch (key.getAlgorithm()) {
+                case "RSA":
+                    sig = Signature.getInstance("SHA256withRSA");
+                    break;
+                case "EC":
+                    sig = Signature.getInstance("SHA256withECDSA");
+                    break;
+                default:
+                    return null;
+            }
+            sig.initSign(key);
+            sig.update(message.getBytes("UTF-8"));
+            return "viplerelay_nonce=" + nonce + "&viplerelay_cert=" + fingerprint
+                    + "&viplerelay_sig=" + bytesToHex(sig.sign());
+        } catch (Exception e) {
+            Log.w(TAG, "relay request signing failed: " + e.getMessage());
+            return null;
+        }
     }
 
     /**

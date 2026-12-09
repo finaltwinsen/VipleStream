@@ -49,11 +49,12 @@ Maven 7、隨產品出貨的外部執行檔 5、建置工具 5、建置前 clone
 3. **三份 moonlight-common-c 的基底比上游舊 82～85 個 commit，而且本地修改很大**（約 1 萬行修改＋1 萬行新增，tier 0）。之後上游有
    RTSP 回應大小上限（`7b026e7`）、RTSP 解析器重寫、重送偵測、frame reassembly 界限、2026-11 一批競態修正。抽查四個 commit 的特徵行，
    三份副本都沒有（另一個 `dc09c9f` 的修正在 moonlight-qt 副本已經有相同寫法）；其餘沒有逐一核對是否另行移植。
-   修改量讓同步成本很高。細節見 [`patches/moonlight-common-c.md`](patches/moonlight-common-c.md)。
+   修改量讓同步成本很高。2026-12-09 已在兩份 client 副本回移 frame reassembly 界限（`bf71226`）與斷線封包的對象檢查（`41cedb8`、`e80a786`）。
+   細節見 [`patches/moonlight-common-c.md`](patches/moonlight-common-c.md)。
 4. **picoquic 是我們的 fork，與上游的 merge-base 在 2026-05-20，上游之後又前進 986 個 commit**；picotls 鎖在 2026-04-20，
    之後 223 個 commit（tier 0，每個產品都有）。OSV 對這兩個 repo 幾乎沒有資料，所以「查無弱點」沒有參考價值。
 5. **qmdnsengine 的內容停在 2020-09**（`qt-qmdnsengine`，tier 0，解析區網上任何人都能送的 mDNS）。上游 2025-09 修了 use-after-free
-   （`0bbe56e`），上游 moonlight-qt 已經更新到 `920c097`，我們沒有。
+   （`0bbe56e`），2026-12 已回移；另外本地加上解析器的位移與名稱長度界限（上游沒有）。上游 moonlight-qt 已經更新到 `920c097`，其餘 commit 沒有同步。
 6. **FFmpeg 有三個來源，都落後或沒有來源紀錄**：Windows client 的 n8.1 DLL 不在上游 prebuilts、repo 沒有建置紀錄；server 從
    LizardByte build-deps 下載、沒有 hash 驗證，Linux 寫死的 tag 對到 n8.1.2，Windows 則是下載當時的 latest、tag 不明；頭盔是 cgutman fork
    （n9.0＋24 commit）。OSV：n8.1／n8.1.2 有 13 個 HIGH（8.1.3 修正），n9.0 有 34 個 HIGH（9.0.2 以後修正），其中包括 NVDEC double-free、
@@ -158,7 +159,7 @@ moonlight-android 相同；`openvr_api.dll` 有逐檔 sha256 與 Valve 簽章紀
 
 | 元件 | 上游基底 | 結果 | 本地修改 |
 |---|---|---|---|
-| Simple-Web-Server | `546895a` | 1 檔修改 | [patch](patches/sunshine-simple-web-server.patch)：取 TLS handle、handler 例外不再結束 server |
+| Simple-Web-Server | `546895a` | 2 檔修改 | [patch](patches/sunshine-simple-web-server.patch)：取 TLS handle、handler 例外不再結束 server、連線數上限、收本體的逾時與讀本體前的檢查 |
 | TPCircularBuffer、build-deps、Vulkan-Headers、nv-codec-headers（build-deps 內）、doxyconfig、doxygen-awesome-css、glad、googletest（三份）、wayland-protocols、SDL_GameControllerDB、SIMDe、Granite（子集） | 見 inventory | 完全相同 | 無 |
 | AMF（build-deps 內，子集）、flathub shared-modules | 見 inventory | 只差換行 | 無 |
 | enet（三份） | 見 inventory | 1 檔修改（三份相同；另 `unix.c` 只差換行） | [patch](patches/enet.patch)：unreliable fragment 的長度檢查，回移 lsalzman/enet `657eaf9` 的對應部分 |
@@ -173,7 +174,7 @@ moonlight-android 相同；`openvr_api.dll` 有逐檔 sha256 與 Valve 簽章紀
 | OpenVR | v2.15.6 | 子集，上游檔案完全相同 | 只改 `.gitignore`（放行兩個二進位），沒存 patch |
 | PyroWave（三份） | `819ba83`（與 `d7a03df`、`7fe0e26` 只差 CMakeLists.txt，取行數最少的） | 子集，2 檔修改（三份相同） | [patch](patches/pyrowave.patch) |
 | tray | v2026.323.31823 | 1 檔修改 | [patch](patches/sunshine-tray.patch)：use-after-free |
-| qmdnsengine | `b7a5a9f` | 1 檔修改 | [patch](patches/qt-qmdnsengine.patch)：計時器 |
+| qmdnsengine | `b7a5a9f` | 3 檔修改 | [patch](patches/qt-qmdnsengine.patch)：計時器；解析器的位移與名稱長度界限；回移上游 `0bbe56e` |
 | h264bitstream | `34f3c58` | 1 檔修改（另 5 檔只差換行） | [patch](patches/qt-h264bitstream.patch)：越界寫入 |
 | NvVideoParser | vk_video_samples `71bcdee` | 目錄重排；23／32 檔相同、7 檔修改 | [patch](patches/qt-nvvideoparser.patch) |
 | picoquic（gitlink） | merge-base `d9c705a` | fork 多 11 個 commit | [patch](patches/picoquic.patch) |

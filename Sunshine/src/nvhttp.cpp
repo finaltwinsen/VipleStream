@@ -67,6 +67,7 @@
 #include "uuid.h"
 #include "video.h"
 #include "pyrowave_encode.h"
+#include "relay_auth.h"  // §RELAY-AUTH
 #include "vr/vr_av1_policy.h"
 #include "vr/vr_codec_offer.h"  // §VR-DUAL-OFFER
 #include "vr/vr_dualgpu_decision.h"  // §VR-DUALGPU
@@ -166,6 +167,10 @@ namespace nvhttp {
         auto session = std::make_shared<Session>(config.max_request_streambuf_size, connection);
 
         if (!ec) {
+          if (!this->admit_connection(connection)) {
+            connection->close();  // §HTTP-LIMIT：連線數超過上限，握手前就關掉
+            return;
+          }
           boost::asio::ip::tcp::no_delay option(true);
           SimpleWeb::error_code ec;
           session->connection->socket->lowest_layer().set_option(option, ec);
@@ -301,9 +306,13 @@ namespace nvhttp {
     return uuid ? *uuid : std::string {};
   }
 
-  std::string caller_uuid_for(const req_http_t & /*request*/) {
+  static bool is_relay_proxy_request(const req_http_t &request);
+  static std::string relay_client_uuid(const req_http_t &request);
+
+  std::string caller_uuid_for(const req_http_t &request) {
     // HTTP listener has no client certificate (relay localhost path or pair handshake).
-    return {};
+    // §RELAY-AUTH：relay 代理驗過簽章的請求，身分就是簽章對到的配對裝置（owner／takeover 規則與直連相同）。
+    return relay_client_uuid(request);
   }
 
   std::string caller_name_for(const std::string &uuid) {
@@ -1459,11 +1468,13 @@ namespace nvhttp {
 
     // §SERVERINFO-MIN（2026-11-12）：沒有配對憑證的 HTTP 請求只回配對需要的欄位。原本區網上任何人都拿得到
     // 所有網卡與 VPN 位址、公網位址、session 擁有者的裝置名稱、顯示器模式與編碼能力。
-    // 完整內容只給 HTTPS（已配對）與 localhost 的 HTTP（同一個行程裡的 relay 代理，已用 PSK 驗過）。
+    // 完整內容只給 HTTPS（已配對）、relay 代理附上已配對 client 簽章的請求（§RELAY-AUTH），以及 host 本機的其他程式。
     // client 配對後下一輪輪詢走 HTTPS 就拿到完整內容。
     if constexpr (!std::is_same_v<SunshineHTTPS, T>) {
       const auto remote = net::addr_to_normalized_string(request->remote_endpoint().address());
-      if (remote != "127.0.0.1" && remote != "::1") {
+      // §RELAY-AUTH：relay 代理的請求只有在附上已配對 client 的簽章時才拿完整版；沒有簽章的回精簡版，並帶一個 nonce 讓 client 簽下一個請求
+      const bool relay_unsigned = is_relay_proxy_request(request) && relay_client_uuid(request).empty();
+      if ((remote != "127.0.0.1" && remote != "::1") || relay_unsigned) {
         const auto appid = proc::proc.running();
         tree.put("root.<xmlattr>.status_code", 200);
         tree.put("root.hostname", config::nvhttp.sunshine_name);
@@ -1484,6 +1495,11 @@ namespace nvhttp {
         tree.put("root.PairStatus", 0);
         tree.put("root.currentgame", appid);  // client 靠它擋「遊戲執行中不能配對」
         tree.put("root.state", appid > 0 ? "SUNSHINE_SERVER_BUSY" : "SUNSHINE_SERVER_FREE");
+        if (relay_unsigned) {
+          if (auto nonce = relay_auth::book().issue(std::chrono::steady_clock::now()); !nonce.empty()) {
+            tree.put("root.VipleRelayNonce", nonce);
+          }
+        }
 
         std::ostringstream min_data;
         pt::write_xml(min_data, tree);
@@ -5118,6 +5134,19 @@ namespace nvhttp {
     https_server.config.reuse_address = true;
     https_server.config.address = net::get_bind_address(address_family);
     https_server.config.port = port_https;
+    // §HTTP-LIMIT：連線數上限（握手前就檢查）。這個埠只有通過配對憑證驗證的連線才會被讀本體；
+    // 只有 /transfer/blob（檔案傳輸）需要大本體，其他請求本體上限 1 MB。
+    https_server.config.max_connections = http::k_max_connections;
+    https_server.config.max_connections_per_address = http::k_max_connections_per_address;
+    https_server.on_connection_limit = [](const std::string &address, bool per_address) {
+      http::log_connection_limit("nvhttp https", address, per_address);
+    };
+    https_server.check_content = [](const auto &request, unsigned long long content_length) {
+      if (request->path == "/transfer/blob" || content_length <= 1024 * 1024) {
+        return SimpleWeb::StatusCode::unknown;
+      }
+      return SimpleWeb::StatusCode::client_error_payload_too_large;
+    };
 
     http_server.default_resource["GET"] = not_found<SimpleWeb::HTTP>;
     http_server.resource["^/serverinfo$"]["GET"] = serverinfo<SimpleWeb::HTTP>;
@@ -5144,6 +5173,12 @@ namespace nvhttp {
       const auto tok = req->header.find("X-Viple-Relay");
       if (tok == req->header.end() || !http::local_proxy_token_matches(tok->second)) {
         BOOST_LOG(warning) << "[VIPLE-RELAY-TOKEN] Rejected HTTP /" << what << " from localhost without the relay token"sv;
+        *resp << "HTTP/1.0 403 Forbidden\r\n\r\n";
+        return false;
+      }
+      // §RELAY-AUTH：和 HTTPS 一樣要求已配對、未停用的 client——relay 代理只在簽章驗過時才帶這個身分
+      if (relay_client_uuid(req).empty()) {
+        BOOST_LOG(warning) << "[VIPLE-RELAY-AUTH] Rejected HTTP /" << what << " via relay without a paired client signature"sv;
         *resp << "HTTP/1.0 403 Forbidden\r\n\r\n";
         return false;
       }
@@ -5177,7 +5212,18 @@ namespace nvhttp {
 
     http_server.config.reuse_address = true;
     // §REVIEW-1111：這個埠不用配對就連得到，處理的全是 GET；請求本體原本沒有上限（先整段讀進記憶體才進 handler）。
-    http_server.config.max_request_streambuf_size = 1024 * 1024;
+    // §HTTP-LIMIT：最長的合法請求是 /pair 帶 hex 的用戶端憑證（約 3 KB），上限改 64 KB；帶本體的請求一律 400
+    // （這個埠沒有收本體的端點）；收本體只給 10 秒（handler 之後仍是 timeout_content，配對等 PIN 不受影響）；連線數上限。
+    http_server.config.max_request_streambuf_size = 64 * 1024;
+    http_server.config.timeout_body = 10;
+    http_server.config.max_connections = http::k_max_connections;
+    http_server.config.max_connections_per_address = http::k_max_connections_per_address;
+    http_server.on_connection_limit = [](const std::string &address, bool per_address) {
+      http::log_connection_limit("nvhttp http", address, per_address);
+    };
+    http_server.check_content = [](const auto &, unsigned long long) {
+      return SimpleWeb::StatusCode::client_error_bad_request;
+    };
     http_server.config.address = net::get_bind_address(address_family);
     http_server.config.port = port_http;
 
@@ -5266,6 +5312,74 @@ namespace nvhttp {
       }
     }
     return std::nullopt;
+  }
+
+  std::string relay_signature_uuid(const std::string_view cert_fingerprint, const std::string_view message, const std::string_view signature, const char **reason) {
+    const char *why = "not_paired";
+    std::string uuid;
+    {
+      // 規則和 HTTPS 的 §CERT-EXACT 相同：同一張憑證的紀錄任何一筆停用就拒絕，uuid 取第一筆
+      std::lock_guard<std::recursive_mutex> lg(client_root_mtx);
+      crypto::x509_t matched;
+      bool enabled = true;
+      for (const auto &nc : client_root.named_devices) {
+        auto stored = crypto::x509(nc.cert);
+        if (!stored || relay_auth::cert_fingerprint(stored.get()) != cert_fingerprint) {
+          continue;
+        }
+        if (!matched) {
+          matched = std::move(stored);
+          uuid = nc.uuid;
+        }
+        enabled = enabled && nc.enabled;
+      }
+      if (!matched) {
+        uuid.clear();
+      } else if (!enabled) {
+        why = "client_disabled";
+        uuid.clear();
+      } else if (uuid.empty()) {
+        why = "no_uuid";
+      } else if (!crypto::verify256(matched, message, signature)) {
+        why = "bad_signature";
+        uuid.clear();
+      }
+    }
+    if (reason) {
+      *reason = uuid.empty() ? why : "ok";
+    }
+    return uuid;
+  }
+
+  /**
+   * §RELAY-AUTH：這個 HTTP 請求是不是同行程的 relay 代理送來的（loopback＋行程內 token）。
+   */
+  static bool is_relay_proxy_request(const req_http_t &request) {
+    if (!request) {
+      return false;
+    }
+    const auto remote = net::addr_to_normalized_string(request->remote_endpoint().address());
+    if (remote != "127.0.0.1" && remote != "::1") {
+      return false;
+    }
+    const auto tok = request->header.find("X-Viple-Relay");
+    return tok != request->header.end() && http::local_proxy_token_matches(tok->second);
+  }
+
+  /**
+   * §RELAY-AUTH：relay 代理驗過簽章的配對裝置 uuid；不是 relay 代理的請求、沒有簽章、或裝置已不存在／停用時回空字串。
+   * 標頭只有 relay.cpp 會加（它帶著行程內 token），而且送出前已經驗過簽章；這裡再確認一次裝置仍然有效。
+   */
+  static std::string relay_client_uuid(const req_http_t &request) {
+    if (!is_relay_proxy_request(request)) {
+      return {};
+    }
+    const auto it = request->header.find(std::string(relay_auth::kClientHeader));
+    if (it == request->header.end() || it->second.empty()) {
+      return {};
+    }
+    const auto enabled = client_enabled(it->second);
+    return enabled.value_or(false) ? it->second : std::string {};
   }
 
   client_change_e set_client_admin(const std::string_view uuid, bool is_admin) {

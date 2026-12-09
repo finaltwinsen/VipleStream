@@ -689,12 +689,14 @@
       "version": "0.1.0-23-gb7a5a9f（2020-09-04 的內容）",
       "base_commit": "b7a5a9f225d5e14b39f9fd1f905c4f505cf2ee99",
       "match": {
-        "same_files": 76,
-        "modified_files": 1,
+        "same_files": 74,
+        "modified_files": 3,
         "local_only_files": 0,
         "upstream_only_files": 0,
         "content_modified": [
-          "src/src/browser.cpp"
+          "src/src/bitmap.cpp",
+          "src/src/browser.cpp",
+          "src/src/dns.cpp"
         ],
         "eol_only": [],
         "added_locally": [],
@@ -711,9 +713,9 @@
       "tier_reason": "解析區網上任何人都能送的 mDNS 多播封包",
       "delta": {
         "patch": "docs/third_party/patches/qt-qmdnsengine.patch",
-        "summary": "browser.cpp：去抖動計時器 100→500 ms（效能）"
+        "summary": "browser.cpp：去抖動計時器 100→500 ms（效能）；dns.cpp：解析器的位移不超過封包長度（不會 16 位元繞回）、每筆紀錄結束在 rdata 起點＋dataLen、名稱 wire 長度上限 255、每個名稱最多 128 個壓縮指標；bitmap.cpp：回移上游 0bbe56e（自我指派）"
       },
-      "notes": "上游之後 59 個 commit，含 0bbe56e「Fix use after free in assignment operator」（2025-09-05）；上游 moonlight-qt 已升到 920c097。",
+      "notes": "上游之後 59 個 commit，其中 0bbe56e「Fix use after free in assignment operator」（2025-09-05）已回移；上游的 dns.cpp 沒有解析界限的修正。上游 moonlight-qt 已升到 920c097。",
       "osv": {
         "queries": [
           {
@@ -797,12 +799,13 @@
       "version": "546895a（2025-09-13，fork 預設分支最新）",
       "base_commit": "546895a93a29062bb178367b46c7afb72da9881e",
       "match": {
-        "same_files": 36,
-        "modified_files": 1,
+        "same_files": 35,
+        "modified_files": 2,
         "local_only_files": 0,
         "upstream_only_files": 0,
         "content_modified": [
-          "server_http.hpp"
+          "server_http.hpp",
+          "server_https.hpp"
         ],
         "eol_only": [],
         "added_locally": [],
@@ -818,7 +821,7 @@
       "tier_reason": "nvhttp（47984/47989）與 web UI（47990）的 HTTP/HTTPS 伺服器，解析未驗證的請求；Windows 上以 SYSTEM 執行",
       "delta": {
         "patch": "docs/third_party/patches/sunshine-simple-web-server.patch",
-        "summary": "server_http.hpp：§M.1 取得連線的 native_handle（讀 TLS 狀態）；REVIEW-1204 handler 例外不再讓整個 process terminate（run_guarded）"
+        "summary": "server_http.hpp：§M.1 取得連線的 native_handle（讀 TLS 狀態）；REVIEW-1204 handler 例外不再讓整個 process terminate（run_guarded）；§HTTP-LIMIT 連線數上限（總數與每個來源位址，accept 後、讀任何資料前檢查，計數在連線解構時釋放）、收本體的獨立逾時（timeout_body）、讀本體前的檢查回呼（check_content）。server_https.hpp：accept 後套用同一個連線數檢查"
       },
       "osv": {
         "queries": [

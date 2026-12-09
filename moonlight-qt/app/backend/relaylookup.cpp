@@ -14,7 +14,16 @@
 #include <QJsonObject>
 #include <QUrl>
 #include <QRandomGenerator>
+#include <QRegularExpression>
 #include <SDL_log.h>
+
+#include "identitymanager.h"
+#include "nvhttp.h"
+
+#include <openssl/bio.h>
+#include <openssl/evp.h>
+#include <openssl/pem.h>
+#include <openssl/x509.h>
 
 // Minimal WebSocket frame helpers
 static QByteArray wsFrame(const QByteArray &payload) {
@@ -267,6 +276,73 @@ RelayLookup::Result RelayLookup::lookup(const QString &relayUrl, const QString &
     return result;
 }
 
+// §RELAY-AUTH：經 relay 的請求要附上自己配對私鑰的簽章（server 端說明見 Sunshine/src/relay_auth.h）。
+// 回傳要加在路徑後面的三個參數（不含開頭的 '?' 或 '&'）；讀不到配對憑證或私鑰時回空字串。
+static QString relayAuthSuffix(const QString &serverUuid, const QString &nonce, const QString &target)
+{
+    const QByteArray certPem = IdentityManager::get()->getCertificate();
+    const QByteArray keyPem = IdentityManager::get()->getPrivateKey();
+    if (certPem.isEmpty() || keyPem.isEmpty()) {
+        return QString();
+    }
+
+    QByteArray certFingerprint;
+    {
+        BIO *bio = BIO_new_mem_buf(certPem.data(), (int)certPem.size());
+        X509 *cert = bio ? PEM_read_bio_X509(bio, nullptr, nullptr, nullptr) : nullptr;
+        if (bio) {
+            BIO_free_all(bio);
+        }
+        if (!cert) {
+            return QString();
+        }
+        unsigned char *der = nullptr;
+        const int derLen = i2d_X509(cert, &der);
+        X509_free(cert);
+        if (derLen <= 0 || !der) {
+            return QString();
+        }
+        certFingerprint = QCryptographicHash::hash(QByteArray(reinterpret_cast<const char *>(der), derLen),
+                                                   QCryptographicHash::Sha256).toHex();
+        OPENSSL_free(der);
+    }
+
+    const QByteArray message = "VIPLE-RELAY-AUTH-1\n" + serverUuid.toUtf8() + "\n" + nonce.toUtf8() + "\n" + target.toUtf8();
+    QByteArray signature;
+    {
+        BIO *bio = BIO_new_mem_buf(keyPem.data(), (int)keyPem.size());
+        EVP_PKEY *key = bio ? PEM_read_bio_PrivateKey(bio, nullptr, nullptr, nullptr) : nullptr;
+        if (bio) {
+            BIO_free_all(bio);
+        }
+        if (!key) {
+            return QString();
+        }
+        EVP_MD_CTX *ctx = EVP_MD_CTX_create();
+        size_t sigLen = 0;
+        bool ok = ctx &&
+                  EVP_DigestSignInit(ctx, nullptr, EVP_sha256(), nullptr, key) == 1 &&
+                  EVP_DigestSignUpdate(ctx, message.constData(), (size_t)message.size()) == 1 &&
+                  EVP_DigestSignFinal(ctx, nullptr, &sigLen) == 1 && sigLen > 0;
+        if (ok) {
+            signature.resize((int)sigLen);
+            ok = EVP_DigestSignFinal(ctx, reinterpret_cast<unsigned char *>(signature.data()), &sigLen) == 1;
+            signature.resize((int)sigLen);
+        }
+        if (ctx) {
+            EVP_MD_CTX_destroy(ctx);
+        }
+        EVP_PKEY_free(key);
+        if (!ok) {
+            return QString();
+        }
+    }
+
+    return QStringLiteral("viplerelay_nonce=") + nonce +
+           QStringLiteral("&viplerelay_cert=") + QString::fromLatin1(certFingerprint) +
+           QStringLiteral("&viplerelay_sig=") + QString::fromLatin1(signature.toHex());
+}
+
 QString RelayLookup::httpProxy(const QString &relayUrl, const QString &relayPsk,
                                 const QString &serverUuid, const QString &path,
                                 int timeoutMs) {
@@ -347,39 +423,83 @@ QString RelayLookup::httpProxy(const QString &relayUrl, const QString &relayPsk,
     QByteArray regResp = wsRead(sock, timeoutMs);
     if (!regResp.contains("registered")) { delete sock; return QString(); }
 
-    // Send http_proxy request
-    QString reqId = QString::number(QRandomGenerator::global()->generate());
-    QJsonObject proxyMsg;
-    proxyMsg["type"] = "http_proxy";
-    proxyMsg["target_uuid"] = serverUuid;
-    proxyMsg["request_id"] = reqId;
-    proxyMsg["method"] = "GET";
-    proxyMsg["path"] = path;
-    sock->write(wsFrame(QJsonDocument(proxyMsg).toJson(QJsonDocument::Compact)));
-    sock->waitForBytesWritten(timeoutMs);
+    // §RELAY-AUTH：同一條 relay 連線上依序送請求，等回應時比對 request_id
+    auto sendProxy = [&](const QString &reqPath, int waitMs, int &status) -> QString {
+        status = 0;
+        QString reqId = QString::number(QRandomGenerator::global()->generate());
+        QJsonObject proxyMsg;
+        proxyMsg["type"] = "http_proxy";
+        proxyMsg["target_uuid"] = serverUuid;
+        proxyMsg["request_id"] = reqId;
+        proxyMsg["method"] = "GET";
+        proxyMsg["path"] = reqPath;
+        sock->write(wsFrame(QJsonDocument(proxyMsg).toJson(QJsonDocument::Compact)));
+        sock->waitForBytesWritten(waitMs);
 
-    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-PROXY] Sent: %s -> %s",
-                qPrintable(serverUuid.left(8)), qPrintable(path));
+        // 查詢字串可能帶 rikey 與簽章，log 只記端點
+        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-PROXY] Sent: %s -> %s",
+                    qPrintable(serverUuid.left(8)), qPrintable(reqPath.section('?', 0, 0)));
 
-    // Wait for http_proxy_response
-    QByteArray proxyResp = wsRead(sock, timeoutMs);
-    delete sock;
+        for (int attempt = 0; attempt < 10; attempt++) {
+            QByteArray proxyResp = wsRead(sock, waitMs);
+            if (proxyResp.isEmpty()) {
+                SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-PROXY] Timeout waiting for response");
+                return QString();
+            }
+            QJsonObject respObj = QJsonDocument::fromJson(proxyResp).object();
+            if (respObj["type"].toString() != "http_proxy_response") {
+                continue;
+            }
+            // 舊版 relay 不一定把 request_id 帶回來：有帶才比對
+            if (respObj.contains("request_id") && respObj["request_id"].toString() != reqId) {
+                continue;
+            }
+            status = respObj["status"].toInt();
+            QString body = respObj["body"].toString();
+            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-PROXY] Response: %d (%d bytes)",
+                        status, (int)body.size());
+            return body;
+        }
+        return QString();
+    };
 
-    if (proxyResp.isEmpty()) {
-        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-PROXY] Timeout waiting for response");
+    // §RELAY-AUTH：先拿 server 發的一次性 nonce（未簽章的 /serverinfo 精簡版裡的 VipleRelayNonce），
+    // 再用自己的配對私鑰對要送的請求簽章。舊版 server 不發 nonce：照舊送不簽章的請求。
+    int status = 0;
+    const int infoWaitMs = qMin(timeoutMs, 10000);
+    QString info = sendProxy(QStringLiteral("/serverinfo?uniqueid=0123456789ABCDEF"), infoWaitMs, status);
+    if (info.isEmpty() || status != 200) {
+        delete sock;
         return QString();
     }
-
-    QJsonDocument respDoc = QJsonDocument::fromJson(proxyResp);
-    QJsonObject respObj = respDoc.object();
-
-    if (respObj["type"].toString() == "http_proxy_response") {
-        int status = respObj["status"].toInt();
-        QString body = respObj["body"].toString();
-        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-PROXY] Response: %d (%d bytes)",
-                    status, body.size());
-        return (status == 200) ? body : QString();
+    QString nonce = NvHTTP::getXmlString(info, "VipleRelayNonce");
+    if (!nonce.isEmpty() && (nonce.size() != 64 || !QRegularExpression(QStringLiteral("^[0-9a-f]+$")).match(nonce).hasMatch())) {
+        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-RELAY-AUTH] host sent a malformed relay nonce");
+        delete sock;
+        return QString();
+    }
+    QString finalPath = path;
+    if (nonce.isEmpty()) {
+        if (path.startsWith("/serverinfo")) {
+            delete sock;
+            return info;  // 舊版 server：這份就是完整版
+        }
+        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                    "[VIPLE-RELAY-AUTH] host did not offer a relay nonce (older host); sending the request unsigned");
+    } else {
+        QString suffix = relayAuthSuffix(serverUuid, nonce, path);
+        if (suffix.isEmpty()) {
+            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-RELAY-AUTH] unable to sign the relay request");
+            delete sock;
+            return QString();
+        }
+        finalPath = path + (path.contains('?') ? "&" : "?") + suffix;
     }
 
-    return QString();
+    QString body = sendProxy(finalPath, timeoutMs, status);
+    delete sock;
+    if (status == 401) {
+        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-RELAY-AUTH] host rejected the relay request signature");
+    }
+    return (status == 200) ? body : QString();
 }

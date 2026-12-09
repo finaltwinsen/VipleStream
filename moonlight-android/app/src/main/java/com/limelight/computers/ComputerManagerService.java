@@ -129,7 +129,8 @@ public class ComputerManagerService extends Service {
                         if (result != null && result.success) {
                             // Server is on relay. Get serverinfo via HTTP proxy.
                             String serverInfoResp = RelayClient.httpProxy(prefs.relayUrl, prefs.relayPsk, details.uuid,
-                                    "/serverinfo?uniqueid=0123456789ABCDEF", 8000);
+                                    "/serverinfo?uniqueid=0123456789ABCDEF", 8000,
+                                    PlatformBinding.getCryptoProvider(ComputerManagerService.this));
                             if (serverInfoResp != null && !serverInfoResp.isEmpty()) {
                                 // Parse serverinfo but preserve cached pair state
                                 // (relay proxy can't present client TLS cert, so PairStatus is always 0)

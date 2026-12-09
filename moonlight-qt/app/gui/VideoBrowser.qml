@@ -10,7 +10,11 @@ import VrLauncher 1.0
 //   - 網頁裡的 <video> 直接用 http(s) 網址播的（不是 blob:／MediaSource）：用那個網址直接播；
 //   - 其他（YouTube 等用 MediaSource 的網站）：用這一頁的網址，播放器經 yt-dlp 解析（180°／360°／EAC 的判斷照舊）。
 // 只在有 Qt WebEngine 的建置（Flatpak 用 io.qt.qtwebengine.BaseApp）由 VideoView 的 Loader 載入；沒有的建置不會碰到這個檔。
-// 2026-11-02 起它就是影片模式的 YouTube 分頁（使用者要「跟網頁版一模一樣、可以登入」）：首頁 youtube.com、網址列仍可去別的網站。
+// 2026-11-02 起它就是影片模式的 YouTube 分頁（使用者要「跟網頁版一模一樣、可以登入」）：首頁 youtube.com。
+// §VR-PLAYER-ALLOW（2026-12-09）：這個瀏覽器只用來在 YouTube 上選片，主框架（網址列、點連結、新視窗、
+// 轉址、全螢幕）只放行白名單上的網站（YouTube 與 Google 登入／同意頁，名單在 backend/browserallowlist.cpp）；
+// 擋下時不換頁、顯示說明，log 記 "[VIPLE-PLAYER] browser blocked <種類> host=<host>"（只記 host）。
+// 網頁裡的子資源與 iframe 不受限制（擋了播放器會壞）。
 Item {
     id: browser
 
@@ -30,7 +34,27 @@ Item {
             t = (t.indexOf(".") > 0 && t.indexOf(" ") < 0) ? "https://" + t
                                                          : "https://www.youtube.com/results?search_query=" + encodeURIComponent(t)
         }
+        // 先檢查一次好馬上給說明；真正的把關在 onNavigationRequested（Chromium 正規化後的網址）
+        if (!VrLauncher.browserUrlAllowed(t)) {
+            browser.blocked("typed", t)
+            return
+        }
         view.url = t
+    }
+
+    // §VR-PLAYER-ALLOW：主框架網址不在白名單上。只記 host（網址可能帶登入參數）
+    function blocked(kind, url) {
+        var host = VrLauncher.browserUrlHost(url)
+        console.warn("[VIPLE-PLAYER] browser blocked " + kind + " host=" + host)
+        blockedNotice.text = qsTr("%1 can't be opened in the built-in browser. Only YouTube and Google sign-in pages are allowed.").arg(host)
+        blockedNotice.visible = true
+        blockedTimer.restart()
+    }
+
+    Timer {
+        id: blockedTimer
+        interval: 6000
+        onTriggered: blockedNotice.visible = false
     }
 
     // 網頁裡正在播（或最大的）那一個 <video>：回傳 {src, title}
@@ -150,6 +174,20 @@ Item {
             to: 100
             value: view.loadProgress
         }
+        Label {
+            // §VR-PLAYER-ALLOW：被擋下的網址（PlainText：host 是網頁給的字串，不當 rich text 解讀）
+            id: blockedNotice
+            Layout.fillWidth: true
+            visible: false
+            wrapMode: Text.Wrap
+            textFormat: Text.PlainText
+            color: "white"
+            padding: 8
+            background: Rectangle {
+                color: "#8a2a2a"
+                radius: 4
+            }
+        }
 
         WebEngineView {
             id: view
@@ -173,8 +211,20 @@ Item {
                     address.text = url.toString()
                 }
             }
-            // 新視窗（target=_blank）在同一頁打開
+            // §VR-PLAYER-ALLOW：主框架的每一次換頁（點連結、網址列、轉址、上一頁、重新整理）都檢查白名單；
+            // iframe 與子資源（isMainFrame＝false）不管
+            onNavigationRequested: function(request) {
+                if (request.isMainFrame && !VrLauncher.browserUrlAllowed(request.url)) {
+                    browser.blocked("navigation", request.url)
+                    request.reject()
+                }
+            }
+            // 新視窗（target=_blank）在同一頁打開；不在白名單上就不開（不處理＝這次載入失敗）
             onNewWindowRequested: function(request) {
+                if (!VrLauncher.browserUrlAllowed(request.requestedUrl)) {
+                    browser.blocked("newwindow", request.requestedUrl)
+                    return
+                }
                 view.url = request.requestedUrl
             }
             onLoadingChanged: function(info) {
@@ -184,7 +234,17 @@ Item {
             onRenderProcessTerminated: function(status, code) {
                 console.warn("[VIPLE-PLAYER] browser render process terminated: status=" + status + " code=" + code)
             }
+            // 離開全螢幕一律接受（不然會卡在全螢幕）；進入全螢幕要發出要求的來源與目前這一頁都在白名單上
             onFullScreenRequested: function(request) {
+                if (!request.toggleOn) {
+                    request.accept()
+                    return
+                }
+                if (!VrLauncher.browserUrlAllowed(request.origin) || !VrLauncher.browserUrlAllowed(view.url)) {
+                    browser.blocked("fullscreen", request.origin)
+                    request.reject()
+                    return
+                }
                 request.accept()
             }
         }

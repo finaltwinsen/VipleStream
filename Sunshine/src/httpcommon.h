@@ -48,6 +48,16 @@ namespace http {
   /// 請求帶的 `X-Viple-Relay` 值是否等於 local_proxy_token()（常數時間比較）。
   bool local_proxy_token_matches(std::string_view provided);
 
+  /**
+   * @brief §HTTP-LIMIT：三個 HTTP(S) 伺服器共用的連線上限（Simple-Web-Server 的 max_connections／max_connections_per_address）。
+   * 一般 client 同時只開幾條（輪詢 serverinfo、配對、串流前的 launch），瀏覽器每個來源約 6 條；超過的新連線在讀任何資料前就關掉。
+   */
+  inline constexpr std::size_t k_max_connections = 64;
+  inline constexpr std::size_t k_max_connections_per_address = 16;
+
+  /// §HTTP-LIMIT：連線因為超過上限被關掉時記一行 log（每個伺服器最多每 10 秒一行，附上這段期間被關掉的數量）。
+  void log_connection_limit(const char *server, const std::string &address, bool per_address);
+
   extern std::string unique_id;
   extern net::net_e origin_web_ui_allowed;
 

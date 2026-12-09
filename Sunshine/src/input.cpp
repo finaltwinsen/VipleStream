@@ -1439,6 +1439,12 @@ namespace input {
     int reopen_fail_streak = 0;
     int reopen_cooldown = 0;   // 還要跳過幾輪才再嘗試 reopen
 
+    // §SC-HID-INSTALL：沒裝驅動時是否自動安裝，照 sc_hid_auto_install（預設不自動安裝）
+    VipleSCHidSetAutoInstall(config::input.sc_hid_auto_install ? 1 : 0);
+    // 驅動沒裝時（VipleSCHidSetEnabled 回 -1）多久再檢查一次；這段期間裝置不算啟用，input 路徑不開 handle
+    std::chrono::steady_clock::time_point driver_missing_retry_at {};
+    bool driver_missing_logged = false;
+
     // §SC-HID-GATE：裝置平常停用著，這裡不開；等 client 的實體手把有回應（迴圈開頭）才啟用、開 handle
     VIPLE_SCHID_HANDLE poll_h = nullptr;
 
@@ -1486,8 +1492,35 @@ namespace input {
           std::this_thread::sleep_for(std::chrono::milliseconds(20));
           continue;
         }
+        if (driver_missing_retry_at != std::chrono::steady_clock::time_point {} &&
+            std::chrono::steady_clock::now() < driver_missing_retry_at) {
+          inp.reset();
+          std::this_thread::sleep_for(std::chrono::milliseconds(20));
+          continue;
+        }
         sc_hid_gate_acquire();
         int rc = VipleSCHidSetEnabled(1);
+        if (rc == -1) {
+          // §SC-HID-INSTALL：沒裝驅動。不把裝置當成已啟用（ready 會讓 input 路徑去開 handle）；設定允許時才要求安裝，
+          // 之後每 5 秒再檢查一次（安裝完成就照常啟用）
+          sc_hid_gate_release();
+          if (config::input.sc_hid_auto_install) {
+            if (auto h = VipleSCHidOpen()) {
+              VipleSCHidClose(h);  // 剛好裝好了：下一輪 SetEnabled 會成功
+            }
+          }
+          if (!driver_missing_logged) {
+            driver_missing_logged = true;
+            BOOST_LOG(warning) << "[SC-HID] client has a Steam Controller, but the passthrough driver is not installed on this PC"
+                               << (config::input.sc_hid_auto_install ?
+                                     " - installing it (sc_hid_auto_install = enabled): "sv :
+                                     " - install it with the server installer, or set sc_hid_auto_install = enabled: "sv)
+                               << VipleSCHidLastDiag();
+          }
+          driver_missing_retry_at = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+          inp.reset();
+          continue;
+        }
         if (rc == 2) {
           // 裝置本來就啟用著（另一場啟用的、或 service 啟動時沒停用成功）：照舊重連一次，讓 Steam 重跑握手
           rc = VipleSCHidForceReconnect() ? 3 : 2;

@@ -2488,11 +2488,48 @@ static bool sendMessageAndDiscardReply(short ptype, short paylen, const void* pa
 // This intercept function drops disconnect events to allow us to process
 // pending receives first. It works around what appears to be a bug in ENet
 // where pending disconnects can cause loss of unprocessed received data.
+//
+// §ENET-DISC-PEER（上游 41cedb8＋e80a786）：這個 hook 在 ENet 驗證封包之前就會看到每一個收到的
+// datagram，所以只認「單一 DISCONNECT 命令、peerID／sessionID 對得上這個 host 的 peer、來源位址
+// 等於該 peer 目前的位址」的封包。其餘一律交給 ENet 自己處理：真正的斷線（例如從 host 的另一個
+// 位址送來）仍會變成 DISCONNECT 事件或改變 peer 狀態，只是少了等待未處理資料的那段緩衝。
+// 標頭有兩種長度（帶不帶 sentTime），有 checksum 時再多 4 bytes，和 enet/protocol.c 的算法相同。
+// 本地調整：上游比對全域 peer；這裡改從 host->peers[] 找，因為 §Q-ENET-RECONNECT 的 probation
+// 期間 newClient／newPeer 還沒發布（全域 peer 是 NULL），仍要靠這個 hook 辨識 host 的拒絕。
 static int ignoreDisconnectIntercept(ENetHost* host, ENetEvent* event) {
-    if (host->receivedDataLength == sizeof(ENetProtocolHeader) + sizeof(ENetProtocolDisconnect)) {
+    if (host->receivedDataLength >= sizeof(ENetProtocolCommandHeader)) {
         ENetProtocolHeader* protoHeader = (ENetProtocolHeader*)host->receivedData;
-        ENetProtocolDisconnect* disconnect = (ENetProtocolDisconnect*)(protoHeader + 1);
+        enet_uint16 peerID = ENET_NET_TO_HOST_16(protoHeader->peerID);
+        enet_uint8 sessionID = (peerID & ENET_PROTOCOL_HEADER_SESSION_MASK) >> ENET_PROTOCOL_HEADER_SESSION_SHIFT;
+        size_t headerSize = (peerID & ENET_PROTOCOL_HEADER_FLAG_SENT_TIME) ?
+                            sizeof(ENetProtocolHeader) :
+                            sizeof(ENetProtocolHeader) - sizeof(protoHeader->sentTime);
+        ENetProtocolDisconnect* disconnect;
+        ENetPeer* targetPeer;
 
+        // ENet 把 checksum 放在（可有可無的）sentTime 之後
+        if (host->checksum != NULL) {
+            headerSize += sizeof(enet_uint32);
+        }
+
+        // DISCONNECT datagram 只含一個 DISCONNECT 命令
+        if (host->receivedDataLength != headerSize + sizeof(ENetProtocolDisconnect)) {
+            return 0;
+        }
+
+        peerID &= ~(ENET_PROTOCOL_HEADER_FLAG_MASK | ENET_PROTOCOL_HEADER_SESSION_MASK);
+        if (peerID >= host->peerCount) {
+            return 0;
+        }
+        targetPeer = &host->peers[peerID];
+        if (targetPeer->state == ENET_PEER_STATE_DISCONNECTED ||
+            peerID != targetPeer->incomingPeerID ||
+            sessionID != targetPeer->incomingSessionID ||
+            !enet_address_equal(&host->receivedPeerAddress, &targetPeer->address)) {
+            return 0;
+        }
+
+        disconnect = (ENetProtocolDisconnect*)(host->receivedData + headerSize);
         if ((disconnect->header.command & ENET_PROTOCOL_COMMAND_MASK) == ENET_PROTOCOL_COMMAND_DISCONNECT) {
             Limelog("ENet disconnect event pending\n");
             disconnectPending = true;

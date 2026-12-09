@@ -1,4 +1,5 @@
 #include "vrlauncher.h"
+#include "browserallowlist.h"         // §VR-PLAYER-ALLOW
 #include "streaming/vr/vrnetbench.h"  // §VR-NETBENCH
 #include "streaming/framehotspot.h"   // §FRAME-HOTSPOT-PAUSE
 #include "streaming/session.h"        // §FRAME-HOTSPOT-EARLY：readVrHotspotCreds
@@ -456,6 +457,19 @@ int VrLauncher::devVideoPlaySec() const { return s_DevVideo.playSec; }
 QString VrLauncher::devVideoHost() const { return s_DevVideo.host; }
 QString VrLauncher::devVideoDir() const { return s_DevVideo.dir; }
 QString VrLauncher::devLaunchHide() const { return s_DevVideo.hide; }
+
+bool VrLauncher::browserUrlAllowed(const QUrl& url) const
+{
+    // dev 的測試頁（--dev-video url=）只放行完全相同的來源；沒帶時是空的 QUrl
+    const QUrl devOrigin = s_DevVideo.url.isEmpty() ? QUrl() : QUrl(s_DevVideo.url);
+    return BrowserAllowlist::isAllowed(url, devOrigin);
+}
+
+QString VrLauncher::browserUrlHost(const QUrl& url) const
+{
+    const QString host = BrowserAllowlist::normalizedHost(url);
+    return host.isEmpty() ? url.scheme().toLower() : host;
+}
 
 bool VrLauncher::shellActive() const
 {

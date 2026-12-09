@@ -318,7 +318,17 @@ static void setInstallDiag(const char* text) {
 static void installDriverWorker(std::wstring scriptPath) {
     wchar_t params[MAX_PATH * 2] = {};
     StringCchPrintfW(params, MAX_PATH * 2,
-        L"-ExecutionPolicy Bypass -NonInteractive -File \"%ls\"", scriptPath.c_str());
+        L"-NoProfile -ExecutionPolicy Bypass -NonInteractive -File \"%ls\"", scriptPath.c_str());
+
+    // §SC-HID-INSTALL：powershell.exe 用系統目錄下的完整路徑（不靠搜尋路徑），-NoProfile 不載入任何設定檔
+    wchar_t psPath[MAX_PATH] = {};
+    const UINT sysLen = GetSystemDirectoryW(psPath, MAX_PATH);
+    if (sysLen == 0 || sysLen >= MAX_PATH ||
+        FAILED(StringCchCatW(psPath, MAX_PATH, L"\\WindowsPowerShell\\v1.0\\powershell.exe"))) {
+        setInstallDiag("installer: system directory unresolved");
+        g_installDone.store(true, std::memory_order_release);
+        return;
+    }
 
     // ShellExecuteEx 可能委派給 COM shell extension，MS 文件建議先初始化 COM；
     // 這是我們自己的執行緒，apartment 由我們決定。
@@ -329,7 +339,7 @@ static void installDriverWorker(std::wstring scriptPath) {
     sei.cbSize       = sizeof(sei);
     sei.fMask        = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI;
     sei.lpVerb       = nullptr;   // 不 runas（見上方說明）
-    sei.lpFile       = L"powershell.exe";
+    sei.lpFile       = psPath;
     sei.lpParameters = params;
     sei.nShow        = SW_HIDE;
     if (ShellExecuteExW(&sei) && sei.hProcess) {
@@ -419,6 +429,13 @@ static const char* tryInstallDriverAsync(void) {
     }
     snprintf(status, sizeof(status), "installer launched async: %ls (wait<=60s)", scriptPath);
     return status;
+}
+
+// §SC-HID-INSTALL：沒裝驅動時是否允許自動執行安裝腳本（server 依 sc_hid_auto_install 設定；預設不允許）
+static std::atomic<bool> g_autoInstallAllowed{false};
+
+void VipleSCHidSetAutoInstall(int allowed) {
+    g_autoInstallAllowed.store(allowed != 0, std::memory_order_release);
 }
 
 // Throttle timestamp for VipleSCHidOpen (file-scope so VipleSCHidResetOpenThrottle can reset it).
@@ -604,7 +621,11 @@ VIPLE_SCHID_HANDLE VipleSCHidOpen(void) {
         // task_pool thread and must not stall the pipeline (§SC-HID WP2.4 審查
         // 修正 major). The next (throttled, >=5 s later) VipleSCHidOpen retries
         // the probe naturally and picks up the result below.
-        if (!g_installLaunched.exchange(true)) {
+        // §SC-HID-INSTALL：只有設定允許時才自動安裝
+        if (!g_autoInstallAllowed.load(std::memory_order_acquire)) {
+            diagAppend(" | %s", "driver not installed; automatic install is off (sc_hid_auto_install)");
+        }
+        else if (!g_installLaunched.exchange(true)) {
             diagAppend(" | %s", tryInstallDriverAsync());
         }
     }

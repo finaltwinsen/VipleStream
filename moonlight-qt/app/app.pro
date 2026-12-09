@@ -341,6 +341,7 @@ SOURCES += \
     backend/medialibrary.cpp \
     backend/videothumbs.cpp \
     backend/webresolver.cpp \
+    backend/browserallowlist.cpp \
     backend/vrpreflightcheck.cpp \
     backend/qrcodegen.cpp \
     backend/qrcodeprovider.cpp \
@@ -469,6 +470,7 @@ HEADERS += \
     backend/medialibrary.h \
     backend/videothumbs.h \
     backend/webresolver.h \
+    backend/browserallowlist.h \
     backend/vrpreflight.h \
     backend/vrpreflightcheck.h \
     backend/qrcodegen.h \

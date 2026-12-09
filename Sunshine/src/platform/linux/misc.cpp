@@ -17,6 +17,7 @@
 #include <iomanip>
 #include <iostream>
 #include <mutex>
+#include <span>
 #include <sstream>
 
 // platform includes
@@ -45,6 +46,7 @@
 #include <unistd.h>
 
 #ifdef __linux__
+  #include <dirent.h>
   #include <sys/capability.h>
   #include <sys/prctl.h>
   #ifndef PR_CAP_AMBIENT
@@ -181,10 +183,144 @@ namespace platf {
                       << " CapAmb="sv << cap_status_field("CapAmb")
                       << " CapInh="sv << cap_status_field("CapInh");
     }
+
+    /// 同 cap_status_field，但讀呼叫這條執行緒自己的 /proc/thread-self/status（/proc/self 是主執行緒）
+    std::string thread_cap_status_field(const char *key) {
+      std::ifstream in("/proc/thread-self/status");
+      std::string line;
+      const std::string prefix = std::string(key) + ":";
+      while (std::getline(in, line)) {
+        if (line.compare(0, prefix.size(), prefix) != 0) {
+          continue;
+        }
+        auto pos = line.find_first_not_of(" \t", prefix.size());
+        if (pos == std::string::npos) {
+          return "?"s;
+        }
+        return line.substr(pos);
+      }
+      return "?"s;
+    }
+
+    // 依上游 Sunshine ecba5c3c：CAP_SYS_ADMIN 只給 KMS 讀 framebuffer；CAP_SYS_NICE 給 EGL 高優先權 context 與排程優先權。
+    constexpr cap_value_t k_full_caps[] = {CAP_SYS_ADMIN, CAP_SYS_NICE};
+    constexpr cap_value_t k_admin_caps[] = {CAP_SYS_ADMIN};
+
+    std::span<const cap_value_t> elevated_caps(bool all_caps) {
+      if (all_caps) {
+        return std::span<const cap_value_t> {k_full_caps};
+      }
+      return std::span<const cap_value_t> {k_admin_caps};
+    }
+
+    /// drop_startup_privileges() 在 logging 起來之前執行，結果先存在這裡
+    struct startup_drop_note_t {
+      bool ran = false;
+      int threads_before = -1;  ///< 降權前行程內的執行緒數（/proc/self/task）；-1＝讀不到
+      bool had_admin = false;  ///< 主執行緒原本持有 CAP_SYS_ADMIN
+      bool dropped = false;  ///< 主執行緒的 CAP_SYS_ADMIN 已移除
+    };
+
+    startup_drop_note_t startup_drop_note;
+
+    int count_process_threads() {
+      DIR *dir = opendir("/proc/self/task");
+      if (!dir) {
+        return -1;
+      }
+      int n = 0;
+      while (const dirent *ent = readdir(dir)) {
+        if (ent->d_name[0] != '.') {
+          ++n;
+        }
+      }
+      closedir(dir);
+      return n;
+    }
   }  // namespace
 
+  void log_thread_cap_sets(const char *where) {
+    BOOST_LOG(info) << "[VIPLE-CAP] "sv << where
+                    << " thread CapPrm="sv << thread_cap_status_field("CapPrm")
+                    << " CapEff="sv << thread_cap_status_field("CapEff")
+                    << " CapAmb="sv << thread_cap_status_field("CapAmb");
+  }
+
+  bool has_elevated_privileges(bool all_caps) {
+    // 依上游 Sunshine ecba5c3c；另外每條路徑都 cap_free，也不寫 log（main() 開頭 logging 還沒起來）
+    const cap_t caps = cap_get_proc();
+    if (!caps) {
+      return false;
+    }
+    bool found = false;
+    for (const auto c : elevated_caps(all_caps)) {
+      for (const auto set : {CAP_EFFECTIVE, CAP_PERMITTED}) {
+        cap_flag_value_t value = CAP_CLEAR;
+        if (cap_get_flag(caps, c, set, &value) == 0 && value == CAP_SET) {
+          found = true;
+        }
+      }
+    }
+    cap_free(caps);
+    return found;
+  }
+
+  bool drop_elevated_privileges(bool all_caps) {
+    // 依上游 Sunshine ecba5c3c。capability 是每條執行緒各自一份，這裡只改呼叫這條執行緒。
+    // 上游在這裡另外設 PR_SET_DUMPABLE=1；這裡不設，portal 路徑在 finalize_portal_security() 自己處理。
+    const auto to_drop = elevated_caps(all_caps);
+    const cap_t caps = cap_get_proc();
+    if (!caps) {
+      return false;
+    }
+    bool ok = cap_set_flag(caps, CAP_EFFECTIVE, (int) to_drop.size(), to_drop.data(), CAP_CLEAR) == 0 &&
+              cap_set_flag(caps, CAP_PERMITTED, (int) to_drop.size(), to_drop.data(), CAP_CLEAR) == 0 &&
+              cap_set_proc(caps) == 0;
+    cap_free(caps);
+    return ok;
+  }
+
+  void drop_startup_privileges() {
+    // 依上游 Sunshine c553565b：DRM 執行緒先在主執行緒還持有 CAP_SYS_ADMIN 時建立（繼承當時的集合），
+    // 接著主執行緒丟掉 CAP_SYS_ADMIN。CAP_SYS_NICE 保留（EGL 高優先權 context、setpriority）。
+    // 這之後主執行緒建立的執行緒（logging、HTTP、串流、子程式的 fork 等）都不帶 CAP_SYS_ADMIN。
+    startup_drop_note.ran = true;
+    startup_drop_note.threads_before = count_process_threads();
+  #ifdef SUNSHINE_BUILD_DRM
+    kms::ensure_privileged_drm_worker_started();
+  #endif
+    startup_drop_note.had_admin = has_elevated_privileges(false);
+    if (startup_drop_note.had_admin) {
+      startup_drop_note.dropped = drop_elevated_privileges(false) && !has_elevated_privileges(false);
+    }
+  }
+
+  void log_startup_privilege_drop() {
+    if (!startup_drop_note.ran) {
+      return;
+    }
+    if (!startup_drop_note.had_admin) {
+      BOOST_LOG(info) << "[VIPLE-CAP] main thread started without CAP_SYS_ADMIN (KMS capture needs setcap)"sv;
+    }
+    else if (startup_drop_note.dropped) {
+      BOOST_LOG(info) << "[VIPLE-CAP] main thread dropped CAP_SYS_ADMIN at startup; kept CAP_SYS_NICE. threads before drop="sv
+                      << startup_drop_note.threads_before;
+    }
+    else {
+      BOOST_LOG(error) << "[VIPLE-CAP] main thread failed to drop CAP_SYS_ADMIN at startup"sv;
+    }
+  #ifdef SUNSHINE_BUILD_DRM
+    kms::log_drm_worker_caps("drm_worker at startup");
+  #endif
+    if (startup_drop_note.threads_before > 1) {
+      // DRM 執行緒之外，降權之前就存在的執行緒會留著 CAP_SYS_ADMIN
+      BOOST_LOG(warning) << "[VIPLE-CAP] "sv << startup_drop_note.threads_before
+                         << " threads existed before the startup capability drop; they keep their capabilities"sv;
+    }
+  }
+
   void clear_ambient_caps() {
-    // 只清 ambient。permitted／inheritable 留著：KMS 與 EGL 在行程內拉 CAP_EFFECTIVE，
+    // 只清 ambient。permitted／inheritable 留著：KMS（在 DRM 執行緒上，見 drop_startup_privileges）與 EGL 在行程內拉 CAP_EFFECTIVE，
     // setpriority／RTKit 也是對自己，子程式不需要 CAP_SYS_NICE。
     // 沒有 file capability 的 exec 只會繼承 ambient，清掉之後子程式的 CapPrm／CapEff／CapAmb 都是 0。
     if (prctl(PR_CAP_AMBIENT, PR_CAP_AMBIENT_CLEAR_ALL, 0, 0, 0) != 0) {
@@ -1391,6 +1527,21 @@ namespace platf {
     }
 #endif
     const auto src = ensure_capture_sources("capture");
+#if defined(__linux__) && defined(SUNSHINE_BUILD_DRM)
+    {
+      // 依上游 Sunshine c553565b：這個行程不會再用 KMS 擷取時，DRM 執行緒也丟掉 CAP_SYS_ADMIN（不可逆）。
+      // sources 只會增加（detect_capture_sources() 只在全空時執行、結果以 |= 併入），所以「非空且沒有 KMS」之後不會再變。
+      // 全空時（例如啟動時螢幕休眠，之後叫醒才偵測得到 KMS）不降權。VR 與 KWin 虛擬螢幕在上面就 return，不經過這裡。
+      // NvFBC 搭配 CUDA 時照上游保留。
+      bool keep = src.none() || src[source::KMS];
+  #ifdef SUNSHINE_BUILD_CUDA
+      keep = keep || (src[source::NVFBC] && hwdevice_type == mem_type_e::cuda);
+  #endif
+      if (!keep) {
+        kms::drop_drm_worker_privileges("no KMS capture source");
+      }
+    }
+#endif
 #ifdef SUNSHINE_BUILD_CUDA
     if (src[source::NVFBC] && hwdevice_type == mem_type_e::cuda) {
       BOOST_LOG(info) << "Screencasting with NvFBC"sv;

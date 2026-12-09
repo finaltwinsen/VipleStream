@@ -3552,3 +3552,25 @@ host（Windows）：
 - `switching to HEVC` 之後 RTSP 與解碼器都照 HEVC 建；`dual=0` 是 host 改了 HEVC 之後又退回單卡（兩次判斷之間 runtime 路徑變得不能用），照 HEVC 單路播。
 - 舊 host 不認得 `vrDualCodecs`，回 `codec=av1`，client 不會有 `switching` 那一行；host 端也沒有上面三行。
 - host 端的 `[VIPLE-VR-DUAL] decision single … reason=needs HEVC` 在 AV1 單卡的場次也會出現（client 提了 HEVC 的一卡一眼、但這一場沒改格式）。
+
+### 2026-12-09：§RELAY-AUTH、§HTTP-LIMIT、§SC-HID-INSTALL、Linux 權限收斂
+
+host：
+```
+[VIPLE-RELAY-AUTH] /<端點> signed by paired client uuid=<前 8 碼>..
+[VIPLE-RELAY-AUTH] /<端點> signature rejected: <malformed|bad_mac|expired|replayed|full|not_paired|client_disabled|bad_signature|no_uuid> (from=<relay 上的 client id>)   (warning)
+[VIPLE-RELAY-AUTH] Rejected HTTP /<applist|launch|resume|cancel> via relay without a paired client signature   (warning)
+[VIPLE-HTTP-LIMIT] <nvhttp http|nvhttp https|confighttp>: closed new connection from <位址> (too many connections from this address|too many connections in total), <n> closed since the last report   (warning，每個伺服器最多每 10 秒一行)
+[SC-HID] client has a Steam Controller, but the passthrough driver is not installed on this PC - <installing it|install it with the server installer, or set sc_hid_auto_install = enabled>: <診斷>   (warning，每場一次)
+[VIPLE-CAP] main thread dropped CAP_SYS_ADMIN at startup; kept CAP_SYS_NICE. threads before drop=<n>   (Linux)
+[VIPLE-CAP] drm_worker at startup thread CapPrm=<hex> CapEff=<hex> CapAmb=<hex>   (Linux)
+```
+client：
+```
+[VIPLE-RELAY-AUTH] host did not offer a relay nonce (older host); sending the request unsigned   (warning)
+[VIPLE-RELAY-AUTH] host rejected the relay request signature   (warning)
+[VIPLE-PLAYER] browser blocked <typed|navigation|newwindow|fullscreen> host=<host>   (頭盔影片模式)
+```
+- 經 relay 的請求：client 先拿一份沒簽章的 `/serverinfo`（精簡版，帶一次性的 `VipleRelayNonce`），再用配對金鑰簽下一個請求。
+  `not_paired`／`client_disabled`＝那張憑證沒配對或被停用；`replayed`＝同一個 nonce 用了第二次；`expired`＝拿到 nonce 之後超過 120 秒才送。
+- `[VIPLE-HTTP-LIMIT]`：同一個來源位址最多 16 條（web UI 32 條）、全部最多 64 條同時連線；loopback 不算每位址的上限。正常使用不會出現。
