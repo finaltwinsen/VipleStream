@@ -489,19 +489,188 @@ TEST(VrWinGameProbe, ShipsOwnDxgiOrD3d11OrDxvkConf) {
   }
 }
 
-TEST(VrWinGameProbe, OpenXrNativeRefusedUnlessOpenVrPresent) {
+TEST(VrWinGameProbe, OpenXrNativeSupportedAndVulkanRefused) {
+  // 純 OpenXR＋D3D11（或 Unity）→ ok、dxvk=1、openxr=1、openvr=0
   {
     const auto entries = make_entries({"openxr_loader.dll", "XrGame.exe"});
-    const auto r = gp::probe_listing(entries, {});
-    EXPECT_FALSE(r.ok);
-    EXPECT_EQ(r.reason, "OpenXR-native not supported yet");
+    const auto reader = fake_pe_reader({
+      {"XrGame.exe", make_synthetic_pe(true, {"d3d11.dll"})},
+    });
+    const auto r = gp::probe_listing(entries, reader);
+    ASSERT_TRUE(r.ok) << r.reason;
+    EXPECT_EQ(r.api, "d3d11");
+    EXPECT_TRUE(r.dxvk);
+    EXPECT_FALSE(r.openvr);
+    EXPECT_TRUE(r.openxr);
   }
-  // 同時有 openvr_api.dll 與 openxr_loader.dll → 走 OpenVR
+  // Toy Trains 目錄清單（照 r3_layouts.txt）：Unity＋openxr_loader.dll
+  {
+    const auto entries = make_entries({
+      "ToyTrains_Data/",
+      "ToyTrains.exe",
+      "UnityCrashHandler64.exe",
+      "UnityPlayer.dll",
+      "ToyTrains_Data/Plugins/x86_64/openxr_loader.dll",
+      "ToyTrains_Data/Plugins/x86_64/steam_api64.dll",
+    });
+    const auto reader = fake_pe_reader({
+      {"ToyTrains.exe", make_synthetic_pe(true, {"UnityPlayer.dll"})},
+      {"UnityPlayer.dll", make_synthetic_pe(true, {"opengl32.dll"})},
+    });
+    const auto r = gp::probe_listing(entries, reader);
+    ASSERT_TRUE(r.ok) << r.reason;
+    EXPECT_EQ(r.exe_subdir, "");
+    EXPECT_EQ(r.exe_stem, "ToyTrains");
+    EXPECT_EQ(r.api, "d3d11");
+    EXPECT_TRUE(r.dxvk);
+    EXPECT_FALSE(r.openvr);
+    EXPECT_TRUE(r.openxr);
+  }
+  // 純 OpenXR＋純 Vulkan → 暫拒（runtime lacks XR_KHR_vulkan_enable2）
+  {
+    const auto entries = make_entries({"openxr_loader.dll", "XrVkGame.exe"});
+    const auto reader = fake_pe_reader({
+      {"XrVkGame.exe", make_synthetic_pe(true, {"vulkan-1.dll"})},
+    });
+    const auto r = gp::probe_listing(entries, reader);
+    EXPECT_FALSE(r.ok);
+    EXPECT_EQ(r.reason, "runtime lacks XR_KHR_vulkan_enable2");
+    EXPECT_EQ(r.api, "vulkan");
+    EXPECT_FALSE(r.dxvk);
+    EXPECT_TRUE(r.openxr);
+    EXPECT_FALSE(r.openvr);
+  }
+  // 同時有 openvr_api.dll 與 openxr_loader.dll（無 openxr_hint）→ 走 OpenVR
   {
     const auto entries = make_entries({"openvr_api.dll", "openxr_loader.dll", "DualXrGame.exe"});
     const auto r = gp::probe_listing(entries, {});
     ASSERT_TRUE(r.ok) << r.reason;
     EXPECT_TRUE(r.openvr);
+    EXPECT_FALSE(r.openxr);
+  }
+  // appinfo 設 openxr_hint=true 時就算有 openvr_api.dll 也視同 OpenXR 原生
+  {
+    const auto entries = make_entries({"openvr_api.dll", "openxr_loader.dll", "DualXrGame.exe"});
+    gp::probe_opts_t opts;
+    opts.preferred_exe = "DualXrGame.exe";
+    opts.openxr_hint = true;
+    const auto r = gp::probe_listing(entries, {}, opts);
+    ASSERT_TRUE(r.ok) << r.reason;
+    EXPECT_FALSE(r.openvr);
+    EXPECT_TRUE(r.openxr);
+  }
+}
+
+TEST(VrWinGameProbe, HalfLifeAlyxAndDanceDashLayouts) {
+  // HL:Alyx（照 r3_layouts.txt）：game\bin\win64\ 下有 hlvr.exe 與 vconsole2.exe
+  {
+    const auto entries = make_entries({
+      "game/",
+      "game/bin/",
+      "game/bin/win64/",
+      "game/bin/win64/hlvr.exe",
+      "game/bin/win64/hlvrcfg.exe",
+      "game/bin/win64/openvr_api.dll",
+      "game/bin/win64/steam_api64.dll",
+      "game/bin/win64/vconsole2.exe",
+    });
+    const auto reader = fake_pe_reader({
+      {"game/bin/win64/hlvr.exe", make_synthetic_pe(true, {"d3d11.dll"})},
+    });
+    // 讀不到 appinfo 時的退路：vconsole* 與 *cfg 皆被排除 → 唯一剩 hlvr.exe
+    const auto fb = gp::probe_listing(entries, reader);
+    ASSERT_TRUE(fb.ok) << fb.reason;
+    EXPECT_EQ(fb.exe_subdir, "game/bin/win64");
+    EXPECT_EQ(fb.exe_stem, "hlvr");
+    EXPECT_TRUE(fb.dxvk);
+    EXPECT_TRUE(fb.openvr);
+    EXPECT_FALSE(fb.openxr);
+
+    // 有 appinfo preferred_exe 時直接選用
+    gp::probe_opts_t opts;
+    opts.preferred_exe = "game/bin/win64/hlvr.exe";
+    const auto pref = gp::probe_listing(entries, reader, opts);
+    ASSERT_TRUE(pref.ok) << pref.reason;
+    EXPECT_EQ(pref.exe_subdir, "game/bin/win64");
+    EXPECT_EQ(pref.exe_stem, "hlvr");
+  }
+
+  // Dance Dash（照 r3_layouts.txt）：根目錄 VR 版＋Desktop\ 非 VR 複本
+  {
+    const auto entries = make_entries({
+      "Dance Dash_Data/",
+      "Desktop/",
+      "Dance Dash.exe",
+      "UnityCrashHandler64.exe",
+      "UnityPlayer.dll",
+      "Dance Dash_Data/Plugins/x86_64/openvr_api.dll",
+      "Dance Dash_Data/Plugins/x86_64/openxr_loader.dll",
+      "Dance Dash_Data/Plugins/x86_64/steam_api64.dll",
+      "Dance Dash_Data/StreamingAssets/Plugins/DanceDashFBT/DanceDashFBT.exe",
+      "Desktop/Dance Dash_Data/",
+      "Desktop/Dance Dash.exe",
+      "Desktop/UnityCrashHandler64.exe",
+      "Desktop/UnityPlayer.dll",
+      "Desktop/Dance Dash_Data/Plugins/x86_64/openxr_loader.dll",
+    });
+    const auto reader = fake_pe_reader({
+      {"Dance Dash.exe", make_synthetic_pe(true, {"UnityPlayer.dll"})},
+      {"UnityPlayer.dll", make_synthetic_pe(true, {"d3d11.dll"})},
+    });
+    // 退路：排除 Desktop/、取最淺層 → 選根目錄 Dance Dash.exe
+    const auto fb = gp::probe_listing(entries, reader);
+    ASSERT_TRUE(fb.ok) << fb.reason;
+    EXPECT_EQ(fb.exe_subdir, "");
+    EXPECT_EQ(fb.exe_stem, "Dance Dash");
+    EXPECT_EQ(fb.api, "d3d11");
+    EXPECT_TRUE(fb.dxvk);
+    EXPECT_TRUE(fb.openvr);
+    EXPECT_FALSE(fb.openxr);
+
+    // 有 appinfo preferred_exe 時直接選用
+    gp::probe_opts_t opts;
+    opts.preferred_exe = "Dance Dash.exe";
+    const auto pref = gp::probe_listing(entries, reader, opts);
+    ASSERT_TRUE(pref.ok) << pref.reason;
+    EXPECT_EQ(pref.exe_subdir, "");
+    EXPECT_EQ(pref.exe_stem, "Dance Dash");
+    EXPECT_EQ(pref.api, "d3d11");
+    EXPECT_TRUE(pref.openvr);
+  }
+}
+
+TEST(VrWinGameProbe, UnityFallbackPrefersVrAndShallowest) {
+  // 同深度有 NonVR 與 VR → 排除 NonVR
+  {
+    const auto entries = make_entries({
+      "VR/UnityPlayer.dll",
+      "VR/Game_Data/",
+      "VR/Game.exe",
+      "VR/Game_Data/Plugins/openvr_api.dll",
+      "NonVR/UnityPlayer.dll",
+      "NonVR/Game_Data/",
+      "NonVR/Game.exe",
+    });
+    const auto r = gp::probe_listing(entries, {});
+    ASSERT_TRUE(r.ok) << r.reason;
+    EXPECT_EQ(r.exe_subdir, "VR");
+    EXPECT_EQ(r.exe_stem, "Game");
+  }
+  // 兩處都不含排除關鍵字時取最淺一層
+  {
+    const auto entries = make_entries({
+      "UnityPlayer.dll",
+      "Game_Data/",
+      "Game.exe",
+      "Game_Data/Plugins/openvr_api.dll",
+      "Sub/UnityPlayer.dll",
+      "Sub/Game_Data/",
+      "Sub/Game.exe",
+    });
+    const auto r = gp::probe_listing(entries, {});
+    ASSERT_TRUE(r.ok) << r.reason;
+    EXPECT_EQ(r.exe_subdir, "");
+    EXPECT_EQ(r.exe_stem, "Game");
   }
 }
 
@@ -552,6 +721,27 @@ TEST(VrWinGameProbe, ResolveGamePolicyAndFilesystemWrapper) {
   ASSERT_EQ(logs.size(), 2u);
   EXPECT_EQ(logs[0], L"Proj-Win64-Shipping_d3d11.log");
   EXPECT_EQ(logs[1], L"Proj-Win64-Shipping_dxgi.log");
+  EXPECT_FALSE(g->openxr_native);
+
+  // OpenXR 原生遊戲經 resolve_game() 帶出 openxr_native=true
+  {
+    const auto oxr_dir = base / "oxr_game";
+    fs::create_directories(oxr_dir);
+    {
+      std::ofstream f(oxr_dir / "XrOnly.exe", std::ios::binary);
+      f << make_synthetic_pe(true, {"d3d11.dll"});
+    }
+    {
+      std::ofstream f(oxr_dir / "openxr_loader.dll", std::ios::binary);
+      f << "stub";
+    }
+    const auto oxr_res = wr::resolve_game(888888, oxr_dir, true);
+    ASSERT_TRUE(oxr_res);
+    EXPECT_TRUE(oxr_res.openxr);
+    EXPECT_FALSE(oxr_res.openvr);
+    EXPECT_TRUE(oxr_res.game()->openxr_native);
+    EXPECT_TRUE(oxr_res.game()->dxvk);
+  }
 
   fs::remove_all(base, ec);
 }

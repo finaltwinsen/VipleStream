@@ -32,7 +32,7 @@ namespace platf::win_vr {
   std::filesystem::path find_vr_ptx();
 
   /// <install>\vr 底下的隨附檔（vr_win_runtime_policy.h 的 find_assets）
-  ::vr::win_runtime::assets_result_t find_runtime_assets(bool need_dxvk, bool want_layer);
+  ::vr::win_runtime::assets_result_t find_runtime_assets(bool need_dxvk, bool want_layer, bool need_opencomposite = true);
 
   /// 協商用（HTTP 執行緒可呼叫：只看 server 自己的安裝目錄與行程清單，不讀使用者可寫的檔案）。
   /// in 的設定、場次、遊戲那幾項由呼叫端填；隨附檔、PTX、SteamVR 由這裡補。設定鍵關著時什麼都不查

@@ -620,6 +620,36 @@ TEST_F(VrWinGuard, NoDxvkNoLayerTouchesOnlyRuntimes) {
   ASSERT_TRUE(oddeye_guard_restore(o, paths).ok);
 }
 
+TEST_F(VrWinGuard, OpenXrNativeSkipsVrpathSwitchAndRestore) {
+  const std::string vrpath_before = slurp(vrpath);
+  t.opencomposite_dir.clear();
+  t.layer_dll.clear();
+  auto o = ops();
+  const auto r = oddeye_guard_switch(o, paths, t);
+  ASSERT_TRUE(r.ok) << r.error;
+  // 只有 ActiveRuntime + 3 個 DXVK 檔；不寫 vrpath、也沒有 layer
+  EXPECT_EQ(r.items.size(), 4u);
+  EXPECT_EQ(action_of(r, "openvrpaths.vrpath"), "<none>");
+  EXPECT_EQ(slurp(vrpath), vrpath_before);
+  EXPECT_EQ(reg.keys[kOpenXrKey][kOpenXrValue].sz, path_u8(t.runtime_json));
+  EXPECT_TRUE(fs::exists(root / "game" / "d3d11.dll"));
+
+  // 標記檔裡沒有 vrpath 項
+  const json marker = parse_file(paths.marker);
+  for (const auto &e : marker["entries"]) {
+    EXPECT_NE(e.value("type", std::string()), "vrpath");
+  }
+
+  const auto rr = oddeye_guard_restore(o, paths);
+  ASSERT_TRUE(rr.ok) << rr.error;
+  EXPECT_EQ(rr.items.size(), 4u);
+  EXPECT_EQ(action_of(rr, "openvrpaths.vrpath"), "<none>");
+  EXPECT_EQ(slurp(vrpath), vrpath_before);
+  EXPECT_EQ(reg.keys[kOpenXrKey][kOpenXrValue].sz, kSteamVrRuntime + "\\steamxr_win64.json");
+  EXPECT_FALSE(fs::exists(root / "game" / "d3d11.dll"));
+  EXPECT_FALSE(oddeye_guard_pending(o, paths));
+}
+
 TEST_F(VrWinGuard, LayerKeyCreatedIsRemoved) {
   reg.keys.erase(kVkImplicitKey);
   reg.keys.erase("SOFTWARE\\Khronos\\Vulkan");

@@ -133,6 +133,21 @@ TEST(VrWinRuntime, FindAssetsOptionalParts) {
   EXPECT_NE(r3.why.find("VkLayer"), std::string::npos);
 }
 
+TEST(VrWinRuntime, FindAssetsSkipsOpenCompositeForOpenXrNative) {
+  auto files = full_set();
+  files.erase((kExe / L"vr" / L"opencomposite" / L"bin" / L"vrclient_x64.dll").wstring());
+  // 一般 OpenVR 遊戲缺 vrclient_x64.dll 會失敗
+  const auto ovr = wr::find_assets(kExe, true, false, true, fake_fs(files));
+  EXPECT_FALSE(ovr.ok);
+  EXPECT_NE(ovr.why.find("vrclient_x64.dll"), std::string::npos);
+  // OpenXR 原生遊戲（need_opencomposite=false）不檢查 vrclient_x64.dll，opencomposite_dir 留空
+  const auto oxr = wr::find_assets(kExe, true, false, false, fake_fs(files));
+  ASSERT_TRUE(oxr.ok) << oxr.why;
+  EXPECT_TRUE(oxr.assets.opencomposite_dir.empty());
+  EXPECT_EQ(oxr.assets.runtime_json, kExe / L"vr" / L"viple_openxr.json");
+  EXPECT_EQ(oxr.assets.dxvk_d3d11, kExe / L"vr" / L"dxvk" / L"d3d11.dll");
+}
+
 TEST(VrWinRuntime, FindAssetsMissingCore) {
   const auto none = wr::find_assets(kExe, false, false, fake_fs({}));
   EXPECT_FALSE(none.ok);

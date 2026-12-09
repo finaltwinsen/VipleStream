@@ -34,12 +34,14 @@ Windows runtime 路徑原本只收硬編碼表 `kGames` 裡的遊戲；未列在
 
 - **優先順序與開關**：`kGames` 維持人工覆寫（有寫一律優先）。不在表上的遊戲只在 `vr_dual_gpu_try_unlisted = enabled` 時才自動探測（與 Linux 閘門一致）。
 - **找遊戲執行檔目錄與主檔名**：
-  - Unity：同時含 `UnityPlayer.dll` 與 `<X>_Data` 資料夾的目錄 → `<X>.exe`。
-  - Unreal：`<Proj>/Binaries/Win64/<Proj>-Win64-Shipping.exe` 或 `-Win64-Test.exe`（忽略根目錄 bootstrap 啟動器）。
-  - 其他：含 `openvr_api.dll`（或 `openxr_loader.dll`）且恰好只有一個非 helper（略過 `UnityCrashHandler*`、`CrashReportClient*`、`UE4PrereqSetup*`、`vc_redist*`、`dxsetup`、`*setup*`／`*install*`）`.exe` 的目錄。找不到或超過一個候選則不建檔。
-- **圖形 API（安全 PE 匯入表掃描）**：只讀位元組並做完整邊界檢查（不載入或執行），掃描目標 exe（Unity 另掃 `UnityPlayer.dll`、Unreal 另掃同目錄 DLL）是否匯入 `d3d11.dll`、`d3d12.dll`、`vulkan-1.dll`、`opengl32.dll`。有 `d3d12` 且無 `d3d11` → 拒絕（`D3D12`）；純 Vulkan（無 `d3d11`／`d3d12`）→ 不放 DXVK；僅匯入 `opengl32.dll` 不當作 OpenGL 依據，Unity 除純 Vulkan／D3D12 外一律報 `d3d11`、其餘 `d3d11` 或未知均放 DXVK，且自動設定檔預設 `dxgi.hideNvidiaGpu = False`。
-- **OpenVR／OpenXR 與防護**：僅見 `openxr_loader.dll` 而無 `openvr_api.dll` → 拒絕（`OpenXR-native not supported yet`）。目錄內出現反作弊標記（`EasyAntiCheat/`、`BattlEye/`、`EAC*.exe/dll`、`vgk`、`nProtect` 等）→ 拒絕（`anti-cheat`）。需放 DXVK 時若 exe 旁已自帶 `d3d11.dll`／`dxgi.dll`／`dxvk.conf` → 拒絕（`game ships its own d3d11/dxgi`），絕不覆蓋。
-- **log**：`[VIPLE-VR-WINRT] auto profile appid=… exe=… sub=… api=… dxvk=… openvr=…`（只記相對路徑）或 `[VIPLE-VR-WINRT] no auto profile appid=…: <reason>`。
+  - 優先以 `steam_appinfo`（`appcache\appinfo.vdf` v28／v29，僅取指定 appid 且全程邊界檢查）篩選 `oslist` 為空或含 `windows`、`osarch` 為空或 `64` 的 `config/launch` 項，依 `type` 優先序 `openxr > vr > 空`（空僅於唯一一項時採用）選出 `preferred_exe` 直接比對清單；`type=openxr` 同步設 OpenXR 提示。
+  - 讀不到 appinfo 時退回目錄結構規則：
+    - Unity：同時含 `UnityPlayer.dll` 與 `<X>_Data` 資料夾的目錄 → `<X>.exe`；多候選時先排除路徑含 `desktop`／`nonvr`／`flat` 的，再取最淺一層。
+    - Unreal：`<Proj>/Binaries/Win64/<Proj>-Win64-Shipping.exe` 或 `-Win64-Test.exe`（忽略根目錄 bootstrap 啟動器）。
+    - 其他：含 `openvr_api.dll`（或 `openxr_loader.dll`）且恰好只有一個非 helper（略過 `UnityCrashHandler*`、`CrashReportClient*`、`UE4PrereqSetup*`、`vc_redist*`、`vconsole*`、`*cfg`、`dxsetup`、`*setup*`／`*install*`）`.exe` 的目錄。找不到或超過一個候選則不建檔。
+- **圖形 API（安全 PE 匯入表掃描）**：只讀位元組並做完整邊界檢查（不載入或執行），掃描目標 exe（Unity 另掃 `UnityPlayer.dll`、Unreal 另掃同目錄 DLL）是否匯入 `d3d11.dll`、`d3d12.dll`、`vulkan-1.dll`、`opengl32.dll`。有 `d3d12` 且無 `d3d11` → 拒絕（`D3D12`）；純 Vulkan（無 `d3d11`／`d3d12`）→ OpenVR 不放 DXVK、OpenXR 原生暫拒（`runtime lacks XR_KHR_vulkan_enable2`）；僅匯入 `opengl32.dll` 不當作 OpenGL 依據，Unity 除純 Vulkan／D3D12 外一律報 `d3d11`、其餘 `d3d11` 或未知均放 DXVK，且自動設定檔預設 `dxgi.hideNvidiaGpu = False`。
+- **OpenVR／OpenXR 與防護**：僅見 `openxr_loader.dll` 而無 `openvr_api.dll`（或 appinfo `type=openxr`）→ 設 `openxr=true`、`openvr=false`（`game_t::openxr_native=true`），不檢查／複製 OpenComposite（不切換 `openvrpaths.vrpath`、不跑 OpenVR 介面掃描與 shim log 監看，outcome `shim=-`）。目錄內出現反作弊標記（`EasyAntiCheat/`、`BattlEye/`、`EAC*.exe/dll`、`vgk`、`nProtect` 等）→ 拒絕（`anti-cheat`）。需放 DXVK 時若 exe 旁已自帶 `d3d11.dll`／`dxgi.dll`／`dxvk.conf` → 拒絕（`game ships its own d3d11/dxgi`），絕不覆蓋。
+- **log**：`[VIPLE-VR-WINRT] auto profile appid=… exe=… sub=… api=… dxvk=… openvr=… openxr=…`（只記相對路徑）或 `[VIPLE-VR-WINRT] no auto profile appid=…: <reason>`。
 
 規則（`vr_compat.h` 的 `choose()`）：
 

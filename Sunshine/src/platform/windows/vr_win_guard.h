@@ -124,7 +124,7 @@ namespace platf::win_vr {
 
   struct oddeye_guard_targets_t {
     std::filesystem::path runtime_json;  ///< 我們的 OpenXR runtime manifest（server 安裝的絕對路徑）
-    std::filesystem::path opencomposite_dir;  ///< OpenComposite 根目錄（底下有 bin\vrclient_x64.dll）
+    std::filesystem::path opencomposite_dir;  ///< OpenComposite 根目錄（底下有 bin\vrclient_x64.dll；空＝OpenXR 原生，不切 vrpath）
 
     // DXVK（遊戲 profile 決定）
     bool dxvk = false;

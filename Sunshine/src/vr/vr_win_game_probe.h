@@ -355,6 +355,11 @@ namespace vr::win_game_probe {
 
   using read_bytes_fn = std::function<bool(std::string_view rel_path, size_t max_bytes, std::string &out)>;
 
+  struct probe_opts_t {
+    std::string preferred_exe;  ///< 來自 Steam appinfo 的相對 exe 路徑（例 "game/bin/win64/hlvr.exe"）
+    bool openxr_hint = false;   ///< appinfo 的 launch type 為 openxr
+  };
+
   struct result_t {
     bool ok = false;
     std::string reason;  ///< ok=false 時的原因
@@ -363,6 +368,7 @@ namespace vr::win_game_probe {
     std::string api;  ///< d3d11｜vulkan｜unknown（被 D3D12 拒絕時為 d3d12）
     bool dxvk = false;
     bool openvr = false;
+    bool openxr = false;
   };
 
   namespace detail {
@@ -403,15 +409,30 @@ namespace vr::win_game_probe {
              stem_lower.starts_with("ueprereq") ||
              stem_lower.starts_with("vc_redist") ||
              stem_lower.starts_with("vcredist") ||
+             stem_lower.starts_with("vconsole") ||
+             stem_lower.ends_with("cfg") ||
              stem_lower.find("dxsetup") != std::string_view::npos ||
              stem_lower.find("setup") != std::string_view::npos ||
              stem_lower.find("install") != std::string_view::npos;
     }
 
+    inline bool is_nonvr_unity_path(std::string_view rel_lower) {
+      return rel_lower.find("desktop") != std::string_view::npos ||
+             rel_lower.find("nonvr") != std::string_view::npos ||
+             rel_lower.find("flat") != std::string_view::npos;
+    }
+
+    inline size_t rel_depth(std::string_view dir_lower) {
+      if (dir_lower.empty()) {
+        return 0;
+      }
+      return 1u + static_cast<size_t>(std::count(dir_lower.begin(), dir_lower.end(), '/'));
+    }
+
   }  // namespace detail
 
   /// 從目錄清單與讀檔回呼探測遊戲的執行資訊與圖形／VR API
-  inline result_t probe_listing(const std::vector<dir_entry_t> &entries, const read_bytes_fn &read_bytes = {}) {
+  inline result_t probe_listing(const std::vector<dir_entry_t> &entries, const read_bytes_fn &read_bytes, const probe_opts_t &opts) {
     struct file_info_t {
       std::string dir_orig;
       std::string dir_lower;
@@ -465,7 +486,7 @@ namespace vr::win_game_probe {
         const std::string_view seg(lower.data() + pos, slash - pos);
         const bool is_leaf_file = !e.is_dir && slash == lower.size();
         if (is_leaf_file ? detail::is_anticheat_filename(seg) : detail::is_anticheat_segment(seg)) {
-          return {false, "anti-cheat", {}, {}, {}, false, false};
+          return {false, "anti-cheat", {}, {}, {}, false, false, false};
         }
         pos = slash + 1;
       }
@@ -503,45 +524,101 @@ namespace vr::win_game_probe {
       std::string dir_lower;
       std::string stem_orig;
       std::string exe_rel_orig;
+      std::string exe_rel_lower;
     };
 
     std::vector<candidate_t> candidates;
 
-    // 2a. Unity：同目錄有 UnityPlayer.dll 與 <X>_Data 資料夾 → <X>.exe
-    for (const auto &[dir_low, flist] : files_in_dir) {
-      bool has_unity_player = false;
-      for (const file_info_t *f : flist) {
-        if (f->name_lower == "unityplayer.dll") {
-          has_unity_player = true;
+    // 2.0 Steam appinfo 指定的首選 exe（清單找得到就直接用）
+    if (!opts.preferred_exe.empty()) {
+      std::string pref_orig, pref_lower;
+      if (detail::norm_rel(opts.preferred_exe, pref_orig, pref_lower) &&
+          pref_lower.ends_with(".exe") && pref_lower.size() > 4) {
+        for (const file_info_t &f : files) {
+          if (f.rel_lower != pref_lower) {
+            continue;
+          }
+          engine_e eng = engine_e::generic;
+          if (const auto it = files_in_dir.find(f.dir_lower); it != files_in_dir.end()) {
+            for (const file_info_t *sib : it->second) {
+              if (sib->name_lower == "unityplayer.dll") {
+                eng = engine_e::unity;
+                break;
+              }
+            }
+          }
+          if (eng == engine_e::generic &&
+              (f.dir_lower == "binaries/win64" || f.dir_lower.ends_with("/binaries/win64"))) {
+            eng = engine_e::unreal;
+          }
+          const std::string stem_orig = f.name_orig.substr(0, f.name_orig.size() - 4);
+          candidates.push_back({eng, f.dir_orig, f.dir_lower, stem_orig, f.rel_orig, f.rel_lower});
           break;
         }
       }
-      if (!has_unity_player) {
-        continue;
-      }
-      const auto cd_it = child_dirs.find(dir_low);
-      if (cd_it == child_dirs.end()) {
-        continue;
-      }
-      for (const std::string &child : cd_it->second) {
-        if (child.size() <= 5 || !child.ends_with("_data")) {
+    }
+
+    // 2a. Unity：同目錄有 UnityPlayer.dll 與 <X>_Data 資料夾 → <X>.exe
+    if (candidates.empty()) {
+      for (const auto &[dir_low, flist] : files_in_dir) {
+        bool has_unity_player = false;
+        for (const file_info_t *f : flist) {
+          if (f->name_lower == "unityplayer.dll") {
+            has_unity_player = true;
+            break;
+          }
+        }
+        if (!has_unity_player) {
           continue;
         }
-        const std::string prefix = child.substr(0, child.size() - 5);
-        const std::string want_exe = prefix + ".exe";
-        for (const file_info_t *f : flist) {
-          if (f->name_lower == want_exe) {
-            const std::string stem_orig = f->name_orig.substr(0, f->name_orig.size() - 4);
-            const std::string stem_low = f->name_lower.substr(0, f->name_lower.size() - 4);
-            if (!detail::is_helper_exe_stem(stem_low)) {
-              candidates.push_back({engine_e::unity, dir_orig_map[dir_low], dir_low, stem_orig, f->rel_orig});
+        const auto cd_it = child_dirs.find(dir_low);
+        if (cd_it == child_dirs.end()) {
+          continue;
+        }
+        for (const std::string &child : cd_it->second) {
+          if (child.size() <= 5 || !child.ends_with("_data")) {
+            continue;
+          }
+          const std::string prefix = child.substr(0, child.size() - 5);
+          const std::string want_exe = prefix + ".exe";
+          for (const file_info_t *f : flist) {
+            if (f->name_lower == want_exe) {
+              const std::string stem_orig = f->name_orig.substr(0, f->name_orig.size() - 4);
+              const std::string stem_low = f->name_lower.substr(0, f->name_lower.size() - 4);
+              if (!detail::is_helper_exe_stem(stem_low)) {
+                candidates.push_back({engine_e::unity, dir_orig_map[dir_low], dir_low, stem_orig, f->rel_orig, f->rel_lower});
+              }
             }
           }
         }
       }
-    }
-    if (candidates.size() > 1) {
-      return {false, "ambiguous Unity layout (multiple exe candidates)", {}, {}, {}, false, false};
+      if (candidates.size() > 1) {
+        std::vector<candidate_t> vr_only;
+        for (const candidate_t &c : candidates) {
+          if (!detail::is_nonvr_unity_path(c.exe_rel_lower)) {
+            vr_only.push_back(c);
+          }
+        }
+        if (!vr_only.empty()) {
+          candidates = std::move(vr_only);
+        }
+      }
+      if (candidates.size() > 1) {
+        size_t min_depth = detail::rel_depth(candidates[0].dir_lower);
+        for (size_t i = 1; i < candidates.size(); ++i) {
+          min_depth = std::min(min_depth, detail::rel_depth(candidates[i].dir_lower));
+        }
+        std::vector<candidate_t> shallow;
+        for (candidate_t &c : candidates) {
+          if (detail::rel_depth(c.dir_lower) == min_depth) {
+            shallow.push_back(std::move(c));
+          }
+        }
+        candidates = std::move(shallow);
+      }
+      if (candidates.size() > 1) {
+        return {false, "ambiguous Unity layout (multiple exe candidates)", {}, {}, {}, false, false, false};
+      }
     }
 
     // 2b. Unreal：<Proj>/Binaries/Win64/<Proj>-Win64-Shipping.exe（或 -Win64-Test.exe）
@@ -561,10 +638,10 @@ namespace vr::win_game_probe {
         if (detail::is_helper_exe_stem(stem_low)) {
           continue;
         }
-        candidates.push_back({engine_e::unreal, f.dir_orig, f.dir_lower, stem_orig, f.rel_orig});
+        candidates.push_back({engine_e::unreal, f.dir_orig, f.dir_lower, stem_orig, f.rel_orig, f.rel_lower});
       }
       if (candidates.size() > 1) {
-        return {false, "ambiguous Unreal layout (multiple shipping exe candidates)", {}, {}, {}, false, false};
+        return {false, "ambiguous Unreal layout (multiple shipping exe candidates)", {}, {}, {}, false, false, false};
       }
     }
 
@@ -590,14 +667,14 @@ namespace vr::win_game_probe {
           if (detail::is_helper_exe_stem(stem_low)) {
             continue;
           }
-          candidates.push_back({engine_e::generic, f->dir_orig, f->dir_lower, stem_orig, f->rel_orig});
+          candidates.push_back({engine_e::generic, f->dir_orig, f->dir_lower, stem_orig, f->rel_orig, f->rel_lower});
         }
       }
       if (candidates.size() > 1) {
-        return {false, "ambiguous layout (multiple exe candidates)", {}, {}, {}, false, false};
+        return {false, "ambiguous layout (multiple exe candidates)", {}, {}, {}, false, false, false};
       }
       if (candidates.empty()) {
-        return {false, "no game exe found", {}, {}, {}, false, false};
+        return {false, "no game exe found", {}, {}, {}, false, false, false};
       }
     }
 
@@ -629,10 +706,8 @@ namespace vr::win_game_probe {
     }
     const bool has_openvr = openvr_under_exe || openvr_anywhere;
     const bool has_openxr = openxr_under_exe || openxr_anywhere;
-    if (!has_openvr && has_openxr) {
-      return {false, "OpenXR-native not supported yet", {}, {}, {}, false, false};
-    }
-    const bool openvr = true;
+    const bool openxr = opts.openxr_hint || (!has_openvr && has_openxr);
+    const bool openvr = !openxr;
 
     // 4. 圖形 API：掃 chosen exe（＋Unity 的 UnityPlayer.dll、Unreal 同目錄模組 DLL）的 PE 匯入表
     std::vector<std::string> pe_targets;
@@ -684,7 +759,7 @@ namespace vr::win_game_probe {
     }
 
     if (has_d3d12 && !has_d3d11) {
-      return {false, "D3D12", {}, {}, "d3d12", false, openvr};
+      return {false, "D3D12", {}, {}, "d3d12", false, openvr, openxr};
     }
 
     std::string api;
@@ -702,12 +777,16 @@ namespace vr::win_game_probe {
       dxvk = true;
     }
 
+    if (openxr && api == "vulkan") {
+      return {false, "runtime lacks XR_KHR_vulkan_enable2", {}, {}, api, false, openvr, openxr};
+    }
+
     // 5. 遊戲 exe 旁如果已經自帶 d3d11.dll／dxgi.dll／dxvk.conf，絕不覆蓋
     if (dxvk) {
       if (const auto it = files_in_dir.find(chosen.dir_lower); it != files_in_dir.end()) {
         for (const file_info_t *f : it->second) {
           if (f->name_lower == "d3d11.dll" || f->name_lower == "dxgi.dll" || f->name_lower == "dxvk.conf") {
-            return {false, "game ships its own d3d11/dxgi", {}, {}, api, false, openvr};
+            return {false, "game ships its own d3d11/dxgi", {}, {}, api, false, openvr, openxr};
           }
         }
       }
@@ -721,19 +800,24 @@ namespace vr::win_game_probe {
     r.api = api;
     r.dxvk = dxvk;
     r.openvr = openvr;
+    r.openxr = openxr;
     return r;
+  }
+
+  inline result_t probe_listing(const std::vector<dir_entry_t> &entries, const read_bytes_fn &read_bytes = {}) {
+    return probe_listing(entries, read_bytes, probe_opts_t {});
   }
 
   /// 檔案系統薄包裝：枚舉 install_dir（跳過符號連結、限制深度與數量）並交給 probe_listing()。
   /// read_bytes 未提供時以 std::ifstream 讀檔（供純測試與非特權環境用；Windows server 端應傳入安全讀檔回呼）。
-  inline result_t probe_directory(const std::filesystem::path &install_dir, const read_bytes_fn &read_bytes = {}) {
+  inline result_t probe_directory(const std::filesystem::path &install_dir, const read_bytes_fn &read_bytes, const probe_opts_t &opts) {
     if (install_dir.empty()) {
-      return {false, "game install folder unknown", {}, {}, {}, false, false};
+      return {false, "game install folder unknown", {}, {}, {}, false, false, false};
     }
     std::error_code ec;
     const auto st = std::filesystem::symlink_status(install_dir, ec);
     if (ec || std::filesystem::is_symlink(st) || !std::filesystem::is_directory(st)) {
-      return {false, "game install folder unavailable", {}, {}, {}, false, false};
+      return {false, "game install folder unavailable", {}, {}, {}, false, false, false};
     }
     std::vector<dir_entry_t> entries;
     int seen = 0;
@@ -790,7 +874,11 @@ namespace vr::win_game_probe {
       };
     }
 
-    return probe_listing(entries, reader);
+    return probe_listing(entries, reader, opts);
+  }
+
+  inline result_t probe_directory(const std::filesystem::path &install_dir, const read_bytes_fn &read_bytes = {}) {
+    return probe_directory(install_dir, read_bytes, probe_opts_t {});
   }
 
 }  // namespace vr::win_game_probe

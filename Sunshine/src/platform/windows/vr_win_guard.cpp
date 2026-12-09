@@ -994,12 +994,15 @@ namespace platf::win_vr {
         return fail("previous session's changes are not restored: " + prev.error);
       }
     }
-    if (t.runtime_json.empty() || !t.runtime_json.is_absolute() || t.opencomposite_dir.empty() || !t.opencomposite_dir.is_absolute()) {
-      return fail("runtime json or OpenComposite path missing or not absolute");
+    if (t.runtime_json.empty() || !t.runtime_json.is_absolute()) {
+      return fail("runtime json path missing or not absolute");
+    }
+    if (!t.opencomposite_dir.empty() && !t.opencomposite_dir.is_absolute()) {
+      return fail("OpenComposite path is not absolute");
     }
     const std::string sid = ops.user_sid();
     const auto appdata = ops.user_local_appdata();
-    if (sid.empty() || !appdata || appdata->empty()) {
+    if (sid.empty() || (!t.opencomposite_dir.empty() && (!appdata || appdata->empty()))) {
       return fail("no console user (cannot find the user's openvrpaths.vrpath)");
     }
 
@@ -1029,8 +1032,8 @@ namespace platf::win_vr {
                        }});
     }
 
-    // 2. openvrpaths.vrpath（使用者的 %LOCALAPPDATA%）
-    {
+    // 2. openvrpaths.vrpath（使用者的 %LOCALAPPDATA%；opencomposite_dir 為空＝OpenXR 原生遊戲，跳過）
+    if (!t.opencomposite_dir.empty()) {
       const fs::path dir = *appdata / L"openvr";
       const fs::path vp = dir / L"openvrpaths.vrpath";
       std::string base, why;

@@ -1,0 +1,345 @@
+/**
+ * @file tests/unit/test_steam_appinfo.cpp
+ * @brief Test src/vr/steam_appinfo.{h,cpp}（v28 與 v29 二進位 appinfo.vdf 解析、launch 選取規則與壞資料邊界檢查）。
+ */
+// test imports
+#include "../tests_common.h"
+
+// standard includes
+#include <cstdint>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+// local imports
+#include <src/vr/steam_appinfo.h>
+
+namespace sa = vr::steam_appinfo;
+
+namespace {
+
+  void append_u32(std::string &out, uint32_t v) {
+    out.push_back(static_cast<char>(v & 0xFFu));
+    out.push_back(static_cast<char>((v >> 8) & 0xFFu));
+    out.push_back(static_cast<char>((v >> 16) & 0xFFu));
+    out.push_back(static_cast<char>((v >> 24) & 0xFFu));
+  }
+
+  void append_u64(std::string &out, uint64_t v) {
+    append_u32(out, static_cast<uint32_t>(v & 0xFFFFFFFFu));
+    append_u32(out, static_cast<uint32_t>((v >> 32) & 0xFFFFFFFFu));
+  }
+
+  void append_cstr(std::string &out, std::string_view s) {
+    out.append(s);
+    out.push_back('\0');
+  }
+
+  struct vdf_writer_t {
+    bool is_v29 = false;
+    std::vector<std::string> strings;
+    std::unordered_map<std::string, uint32_t> str_idx;
+    std::string buf;
+
+    void write_key(std::string_view k) {
+      if (is_v29) {
+        std::string ks(k);
+        auto [it, inserted] = str_idx.emplace(ks, static_cast<uint32_t>(strings.size()));
+        if (inserted) {
+          strings.push_back(ks);
+        }
+        append_u32(buf, it->second);
+      } else {
+        append_cstr(buf, k);
+      }
+    }
+
+    void begin_map(std::string_view k) {
+      buf.push_back('\x00');
+      write_key(k);
+    }
+
+    void end_map() {
+      buf.push_back('\x08');
+    }
+
+    void write_str(std::string_view k, std::string_view v) {
+      buf.push_back('\x01');
+      write_key(k);
+      append_cstr(buf, v);
+    }
+
+    void write_int(std::string_view k, int32_t v) {
+      buf.push_back('\x02');
+      write_key(k);
+      append_u32(buf, static_cast<uint32_t>(v));
+    }
+  };
+
+  struct synth_launch_t {
+    std::string key;
+    std::string executable;
+    std::string type;
+    std::string oslist;
+    std::string osarch;
+    bool osarch_as_int = false;
+  };
+
+  struct synth_app_t {
+    uint32_t appid = 0;
+    std::vector<synth_launch_t> launches;
+  };
+
+  std::string build_appinfo_vdf(bool is_v29, const std::vector<synth_app_t> &apps) {
+    vdf_writer_t shared_strings {is_v29, {}, {}, {}};
+
+    std::string entries;
+    for (const auto &app : apps) {
+      vdf_writer_t w {is_v29, std::move(shared_strings.strings), std::move(shared_strings.str_idx), {}};
+      w.begin_map("appinfo");
+      w.write_int("appid", static_cast<int32_t>(app.appid));
+      w.begin_map("common");
+      w.write_str("name", "Synthetic App");
+      w.end_map();
+      w.begin_map("config");
+      w.begin_map("launch");
+      for (const auto &l : app.launches) {
+        w.begin_map(l.key);
+        if (!l.executable.empty()) {
+          w.write_str("executable", l.executable);
+        }
+        if (!l.type.empty()) {
+          w.write_str("type", l.type);
+        }
+        if (!l.oslist.empty() || !l.osarch.empty()) {
+          w.begin_map("config");
+          if (!l.oslist.empty()) {
+            w.write_str("oslist", l.oslist);
+          }
+          if (!l.osarch.empty()) {
+            if (l.osarch_as_int) {
+              w.write_int("osarch", std::stoi(l.osarch));
+            } else {
+              w.write_str("osarch", l.osarch);
+            }
+          }
+          w.end_map();
+        }
+        w.end_map();
+      }
+      w.end_map();  // launch
+      w.end_map();  // config
+      w.end_map();  // appinfo
+      w.end_map();  // root
+
+      shared_strings.strings = std::move(w.strings);
+      shared_strings.str_idx = std::move(w.str_idx);
+
+      append_u32(entries, app.appid);
+      const uint32_t entry_size = 60u + static_cast<uint32_t>(w.buf.size());
+      append_u32(entries, entry_size);
+      entries.append(60, '\0');  // info_state / last_updated / pics_token / sha1 / change / bin_sha1
+      entries.append(w.buf);
+    }
+    append_u32(entries, 0);  // EOF sentinel
+
+    std::string out;
+    append_u32(out, is_v29 ? sa::kMagicV29 : sa::kMagicV28);
+    append_u32(out, 1);  // universe
+    if (is_v29) {
+      const uint64_t str_off = 16u + static_cast<uint64_t>(entries.size());
+      append_u64(out, str_off);
+      out.append(entries);
+      append_u32(out, static_cast<uint32_t>(shared_strings.strings.size()));
+      for (const std::string &s : shared_strings.strings) {
+        append_cstr(out, s);
+      }
+    } else {
+      out.append(entries);
+    }
+    return out;
+  }
+
+}  // namespace
+
+TEST(SteamAppinfo, ParsesV28AndV29Samples) {
+  const std::vector<synth_app_t> sample_apps = {
+    {546560,
+     {
+       {"0", "game/bin/win64/hlvr.exe", "vr", "windows", "64", false},
+       {"1", "game/bin/win64/hlvrcfg.exe", "editor", "windows", "64", false},
+       {"2", "game/hlvr.sh", "vr", "linux", "64", true},
+     }},
+    {2005050,
+     {
+       {"0", "Dance Dash.exe", "vr", "windows", "64", true},
+       {"1", "Desktop/Dance Dash.exe", "", "windows", "64", false},
+     }},
+    {2494440,
+     {
+       {"0", "ToyTrains.exe", "openxr", "", "", false},
+     }},
+  };
+
+  for (const bool v29 : {false, true}) {
+    const std::string bin = build_appinfo_vdf(v29, sample_apps);
+
+    // Half-Life: Alyx
+    {
+      const auto r = sa::parse_app_launches(bin, 546560);
+      ASSERT_TRUE(r.ok);
+      ASSERT_TRUE(r.found);
+      ASSERT_EQ(r.launches.size(), 3u);
+      const auto sel = sa::select_vr_launch(r.launches);
+      EXPECT_EQ(sel.executable, "game/bin/win64/hlvr.exe");
+      EXPECT_FALSE(sel.openxr);
+    }
+
+    // Dance Dash
+    {
+      const auto r = sa::parse_app_launches(bin, 2005050);
+      ASSERT_TRUE(r.ok);
+      ASSERT_TRUE(r.found);
+      const auto sel = sa::select_vr_launch(r.launches);
+      EXPECT_EQ(sel.executable, "Dance Dash.exe");
+      EXPECT_FALSE(sel.openxr);
+    }
+
+    // Toy Trains
+    {
+      const auto r = sa::parse_app_launches(bin, 2494440);
+      ASSERT_TRUE(r.ok);
+      ASSERT_TRUE(r.found);
+      const auto sel = sa::select_vr_launch(r.launches);
+      EXPECT_EQ(sel.executable, "ToyTrains.exe");
+      EXPECT_TRUE(sel.openxr);
+    }
+
+    // 不存在的 appid：檔格式正常，ok=true、found=false
+    {
+      const auto r = sa::parse_app_launches(bin, 9999999);
+      EXPECT_TRUE(r.ok);
+      EXPECT_FALSE(r.found);
+      EXPECT_TRUE(r.launches.empty());
+    }
+  }
+}
+
+TEST(SteamAppinfo, LaunchSelectionPriorityAndFilters) {
+  // openxr 優先於 vr 與空；android／linux／32-bit 被過濾
+  {
+    const std::vector<sa::launch_entry_t> entries = {
+      {"eleven.apk", "openxr", "android", ""},
+      {"game32.exe", "openxr", "windows", "32"},
+      {"game_vr.exe", "vr", "windows", "64"},
+      {"game_oxr.exe", "openxr", "windows", "64"},
+    };
+    const auto sel = sa::select_vr_launch(entries);
+    EXPECT_EQ(sel.executable, "game_oxr.exe");
+    EXPECT_TRUE(sel.openxr);
+  }
+  // 只有唯一一項 type="" 時採用
+  {
+    const std::vector<sa::launch_entry_t> entries = {
+      {"Main.exe", "", "windows", "64"},
+      {"Server.exe", "server", "windows", "64"},
+    };
+    const auto sel = sa::select_vr_launch(entries);
+    EXPECT_EQ(sel.executable, "Main.exe");
+    EXPECT_FALSE(sel.openxr);
+  }
+  // 多個 type="" 時不猜測（回空交給目錄探測）
+  {
+    const std::vector<sa::launch_entry_t> entries = {
+      {"AppA.exe", "", "windows", "64"},
+      {"AppB.exe", "", "windows", "64"},
+    };
+    const auto sel = sa::select_vr_launch(entries);
+    EXPECT_TRUE(sel.executable.empty());
+    EXPECT_FALSE(sel.openxr);
+  }
+}
+
+TEST(SteamAppinfo, MalformedAndTruncatedInputsNeverCrash) {
+  EXPECT_FALSE(sa::parse_app_launches("", 546560).ok);
+
+  const std::string good28 = build_appinfo_vdf(false, {{546560, {{"0", "hlvr.exe", "vr", "windows", "64", false}}}});
+  const std::string good29 = build_appinfo_vdf(true, {{546560, {{"0", "hlvr.exe", "vr", "windows", "64", false}}}});
+
+  // 任一截斷點都必須安全不當掉；在目標項目完整結束前截斷不可回 found=true
+  for (size_t cut = 0; cut < good28.size(); ++cut) {
+    const auto r = sa::parse_app_launches(std::string_view(good28.data(), cut), 546560);
+    if (cut < good28.size() - 4) {
+      EXPECT_FALSE(r.found) << "cut=" << cut;
+    }
+  }
+  for (size_t cut = 0; cut < good29.size(); ++cut) {
+    const auto r = sa::parse_app_launches(std::string_view(good29.data(), cut), 546560);
+    EXPECT_FALSE(r.found) << "cut=" << cut;
+  }
+
+  // 錯誤 magic
+  {
+    auto b = good29;
+    b[0] = 'X';
+    EXPECT_FALSE(sa::parse_app_launches(b, 546560).ok);
+  }
+  // v29 字串表偏移越界／指向檔頭
+  {
+    auto b = good29;
+    b[8] = '\x04';
+    for (int i = 9; i < 16; ++i) {
+      b[i] = '\0';
+    }
+    EXPECT_FALSE(sa::parse_app_launches(b, 546560).ok);
+
+    auto b2 = good29;
+    for (int i = 8; i < 16; ++i) {
+      b2[i] = '\x7F';
+    }
+    EXPECT_FALSE(sa::parse_app_launches(b2, 546560).ok);
+  }
+  // 項目 size 亂寫（超大／小於 60）
+  {
+    auto b = good28;
+    // offset 8: appid(4), offset 12: size(4)
+    b[12] = '\xFF';
+    b[13] = '\xFF';
+    b[14] = '\xFF';
+    b[15] = '\x7F';
+    EXPECT_FALSE(sa::parse_app_launches(b, 546560).ok);
+
+    auto b2 = good28;
+    b2[12] = 10;
+    b2[13] = 0;
+    b2[14] = 0;
+    b2[15] = 0;
+    EXPECT_FALSE(sa::parse_app_launches(b2, 546560).ok);
+  }
+  // v29 字串表計數超大（防 OOM）
+  {
+    std::string b;
+    append_u32(b, sa::kMagicV29);
+    append_u32(b, 1);
+    append_u64(b, 16 + 8 + 61);  // entries_end
+    append_u32(b, 546560);
+    append_u32(b, 61);
+    b.append(60, '\0');
+    b.push_back('\x08');
+    append_u32(b, 0xFFFFFFFFu);  // string_count 亂寫
+    EXPECT_FALSE(sa::parse_app_launches(b, 546560).ok);
+  }
+  // VDF 未知型別與超深巢狀
+  {
+    std::string vdf(64, '\x00');  // 連續 0x00（深度超過 kMaxVdfDepth）
+    std::string b;
+    append_u32(b, sa::kMagicV28);
+    append_u32(b, 1);
+    append_u32(b, 546560);
+    append_u32(b, static_cast<uint32_t>(60 + vdf.size()));
+    b.append(60, '\0');
+    b.append(vdf);
+    append_u32(b, 0);
+    EXPECT_FALSE(sa::parse_app_launches(b, 546560).ok);
+  }
+}

@@ -12,9 +12,10 @@
  * ── 遊戲表與自動設定檔（resolve_game）──
  *   - kGames 是人工覆寫表（find_game 只查這張表），表上有寫一律優先。
  *   - 不在表上的遊戲，只有 vr_dual_gpu_try_unlisted = enabled（allow_auto=true）時才由 Steam 安裝目錄自動探測設定檔
- *     （vr_win_game_probe.h）：找實際 exe 目錄／主檔名（Unity／Unreal／OpenVR）、掃 PE 匯入表判繪圖 API（D3D12 拒絕、
- *     Vulkan-only 免 DXVK、D3D11／未知放 DXVK 且 hide_nvidia_gpu=false）、擋下反作弊與遊戲自帶的 d3d11／dxgi／dxvk.conf、
- *     不支援純 OpenXR-native。失敗時透過相容性階梯（docs/specs/vr_compat_ladder.md）以 (appid, buildid) 記錄並退回 SteamVR。
+ *     （vr_win_game_probe.h）：找實際 exe 目錄／主檔名（搭配 Steam appinfo.vdf 或 Unity／Unreal／OpenVR／OpenXR）、
+ *     掃 PE 匯入表判繪圖 API（D3D12 拒絕、Vulkan-only 免 DXVK、D3D11／未知放 DXVK 且 hide_nvidia_gpu=false）、
+ *     擋下反作弊與遊戲自帶的 d3d11／dxgi／dxvk.conf、支援 OpenXR 原生遊戲（不需 OpenComposite，純 Vulkan 暫拒）。
+ *     失敗時透過相容性階梯（docs/specs/vr_compat_ladder.md）以 (appid, buildid) 記錄並退回 SteamVR。
  *
  * 編碼格式（§VR-WIN-AV1，2026-12-09）：8-bit HEVC，或協商成 AV1 且編碼卡（runtime 預設交給遊戲的那張）的 NVENC 有 AV1 時出 AV1。
  * 一卡一眼（§VR-WIN-DUAL，M2）：一律 HEVC（兩張卡各開一個 NVENC，第二張可能沒有 AV1），隨附檔多要 layer；
@@ -81,6 +82,7 @@ namespace vr::win_runtime {
     bool hide_nvidia_gpu;  ///< dxvk.conf 的 dxgi.hideNvidiaGpu（DXVK 預設 True；桌球要 False，否則球桌變白）
     const char *exe_subdir;  ///< 遊戲 exe 所在目錄，相對於 Steam 的安裝目錄（空＝安裝目錄本身）
     const char *exe_stem;  ///< 遊戲 exe 的主檔名（不含 .exe）：DXVK 的 log 叫 <exe_stem>_d3d11.log／_dxgi.log。空＝不清 log
+    bool openxr_native = false;  ///< OpenXR 原生遊戲（不放 OpenComposite、不切 openvrpaths.vrpath）
   };
 
   inline constexpr game_t kGames[] = {
@@ -129,6 +131,7 @@ namespace vr::win_runtime {
     bool probed = false;
     std::string api;
     bool openvr = true;
+    bool openxr = false;
     std::string reject_reason;  ///< probe 拒絕或沒建檔的原因（空＝沒有）
 
     resolved_game_t() = default;
@@ -152,6 +155,7 @@ namespace vr::win_runtime {
         probed = o.probed;
         api = o.api;
         openvr = o.openvr;
+        openxr = o.openxr;
         reject_reason = o.reject_reason;
         rebind();
       }
@@ -169,6 +173,7 @@ namespace vr::win_runtime {
         probed = o.probed;
         api = std::move(o.api);
         openvr = o.openvr;
+        openxr = o.openxr;
         reject_reason = std::move(o.reject_reason);
         rebind();
       }
@@ -212,6 +217,7 @@ namespace vr::win_runtime {
     out.probed = true;
     out.api = pr.api;
     out.openvr = pr.openvr;
+    out.openxr = pr.openxr;
     if (!pr.ok) {
       out.reject_reason = pr.reason;
       return out;
@@ -226,6 +232,7 @@ namespace vr::win_runtime {
       false,  // 自動設定檔預設不偽裝成 AMD（讓遊戲原生看到 NVIDIA GPU）
       nullptr,
       nullptr,
+      pr.openxr,
     };
     out.rebind();
     return out;
@@ -288,8 +295,8 @@ namespace vr::win_runtime {
 
   using exists_fn = std::function<bool(const std::filesystem::path &)>;
 
-  /// 找 <exe_dir>\vr 底下的隨附檔。need_dxvk／want_layer 決定要不要檢查那幾個檔。exists 由呼叫端提供（測試用假的）。
-  inline assets_result_t find_assets(const std::filesystem::path &exe_dir, bool need_dxvk, bool want_layer, const exists_fn &exists) {
+  /// 找 <exe_dir>\vr 底下的隨附檔。need_dxvk／want_layer／need_opencomposite 決定要不要檢查那幾個檔。exists 由呼叫端提供（測試用假的）。
+  inline assets_result_t find_assets(const std::filesystem::path &exe_dir, bool need_dxvk, bool want_layer, bool need_opencomposite, const exists_fn &exists) {
     assets_result_t r;
     if (exe_dir.empty()) {
       r.why = "server directory unknown";
@@ -299,7 +306,9 @@ namespace vr::win_runtime {
     assets_t a;
     a.dir = dir;
     a.runtime_json = dir / kRuntimeJson;
-    a.opencomposite_dir = dir / kOpenCompositeDir;
+    if (need_opencomposite) {
+      a.opencomposite_dir = dir / kOpenCompositeDir;
+    }
     std::string missing;
     auto need = [&](const std::filesystem::path &p, const char *label) {
       if (!exists(p)) {
@@ -309,7 +318,9 @@ namespace vr::win_runtime {
     };
     need(a.runtime_json, "vr\\viple_openxr.json");
     need(dir / kRuntimeDll, "vr\\viple_openxr.dll");
-    need(a.opencomposite_dir / L"bin" / L"vrclient_x64.dll", "vr\\opencomposite\\bin\\vrclient_x64.dll");
+    if (need_opencomposite) {
+      need(a.opencomposite_dir / L"bin" / L"vrclient_x64.dll", "vr\\opencomposite\\bin\\vrclient_x64.dll");
+    }
     if (need_dxvk) {
       a.dxvk_d3d11 = dir / kDxvkDir / L"d3d11.dll";
       a.dxvk_dxgi = dir / kDxvkDir / L"dxgi.dll";
@@ -327,6 +338,10 @@ namespace vr::win_runtime {
     r.ok = true;
     r.assets = a;
     return r;
+  }
+
+  inline assets_result_t find_assets(const std::filesystem::path &exe_dir, bool need_dxvk, bool want_layer, const exists_fn &exists) {
+    return find_assets(exe_dir, need_dxvk, want_layer, true, exists);
   }
 
   /// 擷取用的 PTX：<exe_dir>\vr_bgra_to_nv12.ptx（建置輸出），再 <exe_dir>\vr\vr_bgra_to_nv12.ptx。找不到回空路徑

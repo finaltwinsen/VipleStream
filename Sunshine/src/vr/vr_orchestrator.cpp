@@ -846,7 +846,13 @@ namespace vr::orchestrator {
         data.os = ::vr::compat::os_e::win;
         data.first = job.neg.win_runtime ? (job.neg.dual_eye ? ::vr::compat::step_e::dual : ::vr::compat::step_e::runtime) :
                                            ::vr::compat::step_e::steamvr;
-        data.shim = data.first == ::vr::compat::step_e::steamvr ? ::vr::compat::shim_e::native : ::vr::compat::shim_e::opencomposite;
+        if (data.first == ::vr::compat::step_e::steamvr) {
+          data.shim = ::vr::compat::shim_e::native;
+        } else {
+          const auto rg = platf::win_vr::resolve_game(appid, {}, config::vr.dual_gpu_try_unlisted);
+          const auto *g = rg.game();
+          data.shim = (g && g->openxr_native) ? ::vr::compat::shim_e::none : ::vr::compat::shim_e::opencomposite;
+        }
 #elif defined(__linux__)
         data.os = ::vr::compat::os_e::linux_os;
         data.first = job.neg.dual_eye ? ::vr::compat::step_e::dual : ::vr::compat::step_e::runtime;
@@ -1594,6 +1600,7 @@ namespace vr::orchestrator {
       // resolved 持有自動設定檔的字串，整個 attempt 期間 game 指標都有效
       const wrt::resolved_game_t resolved_game = wvr::resolve_game(appid, {}, config::vr.dual_gpu_try_unlisted);
       const wrt::game_t *game = resolved_game.game();
+      outcome.data.shim = (game && game->openxr_native) ? ::vr::compat::shim_e::none : ::vr::compat::shim_e::opencomposite;
       auto t0 = steady::now();
       hold_scope_t hold_scope;
       set_state(state_e::precheck);
@@ -1695,7 +1702,7 @@ namespace vr::orchestrator {
                                                      std::string("not on the list - no layer, the runtime captures both eyes side by side"));
       }
       const bool want_layer = dual && !layer_profile.empty();
-      const wrt::assets_result_t assets = wvr::find_runtime_assets(game->dxvk, want_layer);
+      const wrt::assets_result_t assets = wvr::find_runtime_assets(game->dxvk, want_layer, !game->openxr_native);
       if (!assets.ok) {
         step("precheck", false, "runtime files: " + assets.why, t0);
         return fail(VIPLE_VR_STATE_CODE_DEPLOY_REFUSED, "runtime files beside the server: " + assets.why);
@@ -1711,23 +1718,29 @@ namespace vr::orchestrator {
         step("precheck", false, "the game is already running: " + wvr::describe_procs(already), t0);
         return fail(VIPLE_VR_STATE_CODE_VR_APP_RUNNING, "the game was already running before this session (" + wvr::describe_procs(already) + ")");
       }
-      // OpenComposite 要在自己 DLL 旁寫 applist.json，protected 的安裝目錄寫不進去（會 abort 卡住遊戲）→ 用使用者目錄裡的副本
-      std::string oc_why;
-      const std::filesystem::path oc_dir = wvr::stage_opencomposite_for_user(assets.assets.opencomposite_dir, &oc_why);
-      if (oc_dir.empty()) {
-        step("precheck", false, "OpenComposite copy for the user: " + oc_why, t0);
-        return fail(VIPLE_VR_STATE_CODE_DEPLOY_REFUSED, "OpenComposite copy for the user: " + oc_why);
+      std::filesystem::path oc_dir;
+      if (!game->openxr_native) {
+        // OpenComposite 要在自己 DLL 旁寫 applist.json，protected 的安裝目錄寫不進去（會 abort 卡住遊戲）→ 用使用者目錄裡的副本
+        std::string oc_why;
+        oc_dir = wvr::stage_opencomposite_for_user(assets.assets.opencomposite_dir, &oc_why);
+        if (oc_dir.empty()) {
+          step("precheck", false, "OpenComposite copy for the user: " + oc_why, t0);
+          return fail(VIPLE_VR_STATE_CODE_DEPLOY_REFUSED, "OpenComposite copy for the user: " + oc_why);
+        }
       }
       step("precheck", true,
            std::format("game={} assets={} opencomposite={} dual={} layer={}", platf::win_vr::path_u8(exe_dir), platf::win_vr::path_u8(assets.assets.dir),
-                       platf::win_vr::path_u8(oc_dir), dual ? 1 : 0, want_layer ? platf::win_vr::path_u8(assets.assets.layer_dll) : std::string("none")),
+                       oc_dir.empty() ? std::string("none") : platf::win_vr::path_u8(oc_dir), dual ? 1 : 0,
+                       want_layer ? platf::win_vr::path_u8(assets.assets.layer_dll) : std::string("none")),
            t0);
-      // §VR-COMPAT：這一次算哪一步；開場前的介面掃描（這個 build 第一次開時讀遊戲檔案，轉換層缺核心介面就不開遊戲、下一場走 SteamVR）
+      // §VR-COMPAT：這一次算哪一步；開場前的介面掃描（這個 build 第一次開時讀遊戲檔案，轉換層缺核心介面就不開遊戲、下一場走 SteamVR；OpenXR 原生跳過）
       compat_track_t compat;
       compat.begin(job, appid, false, want_layer, ::vr::compat::app_info(appid, install_dir).buildid, &outcome);
-      if (std::string scan_why; compat.scan_blocks(install_dir, assets.assets.opencomposite_dir / L"bin" / L"vrclient_x64.dll", &scan_why)) {
-        step("compat-scan", false, scan_why, t0);
-        return fail_compat(VIPLE_VR_STATE_CODE_COMPAT_NEXT_MODE, scan_why, false, true);
+      if (!game->openxr_native) {
+        if (std::string scan_why; compat.scan_blocks(install_dir, assets.assets.opencomposite_dir / L"bin" / L"vrclient_x64.dll", &scan_why)) {
+          step("compat-scan", false, scan_why, t0);
+          return fail_compat(VIPLE_VR_STATE_CODE_COMPAT_NEXT_MODE, scan_why, false, true);
+        }
       }
 
       // 2 GUARD：Steam 開的遊戲拿不到 server 設的環境變數，場次期間改 HKLM／使用者的 vrpath／遊戲資料夾（vr_win_guard.h）
@@ -1837,7 +1850,9 @@ namespace vr::orchestrator {
       }
       // steam://launch/<appid>/VR：遊戲有好幾個啟動選項時 Steam 直接開登記成 VR 的那一個（同 Linux 的 §VR-LINUX-LAUNCH-VR）
       const std::string url = "steam://launch/" + std::to_string(appid) + "/VR";
-      compat.shim.begin();  // §VR-COMPAT：送出啟動之前記下 OpenComposite log 的狀態，之後只看這一次寫的
+      if (!game->openxr_native) {
+        compat.shim.begin();  // §VR-COMPAT：送出啟動之前記下 OpenComposite log 的狀態，之後只看這一次寫的
+      }
       const bool launched = platform::launch_vr_app(url);
       step("launch-app", launched, url, t0);
       if (!launched) {

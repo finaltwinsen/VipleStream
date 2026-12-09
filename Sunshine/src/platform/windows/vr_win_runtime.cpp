@@ -25,6 +25,7 @@
 #include "src/platform/windows/steam_scanner.h"
 #include "src/platform/windows/vr_win_runtime.h"
 #include "src/platform/windows/vr_win_user.h"
+#include "src/vr/steam_appinfo.h"
 #include "src/vr/vr_orchestrator.h"
 #include "src/vr/vr_platform.h"
 
@@ -75,8 +76,8 @@ namespace platf::win_vr {
     return wr::find_ptx(server_exe_dir(), is_file);
   }
 
-  wr::assets_result_t find_runtime_assets(bool need_dxvk, bool want_layer) {
-    return wr::find_assets(server_exe_dir(), need_dxvk, want_layer, is_file);
+  wr::assets_result_t find_runtime_assets(bool need_dxvk, bool want_layer, bool need_opencomposite) {
+    return wr::find_assets(server_exe_dir(), need_dxvk, want_layer, need_opencomposite, is_file);
   }
 
   bool steamvr_running() {
@@ -183,6 +184,36 @@ namespace platf::win_vr {
       }
       return {};
     }
+
+    ::vr::win_game_probe::probe_opts_t appinfo_probe_opts(uint32_t steam_appid) {
+      ::vr::win_game_probe::probe_opts_t opts;
+      if (steam_appid == 0) {
+        return opts;
+      }
+      const auto scan = ::viple::steam::scan_cached();
+      if (!scan || scan->steam_root.empty()) {
+        return opts;
+      }
+      const fs::path appinfo_path = path_from_u8(scan->steam_root) / L"appcache" / L"appinfo.vdf";
+      if (!::vr::platform::win_user::local_drive_path(appinfo_path.wstring())) {
+        return opts;
+      }
+      std::string bytes;
+      if (::vr::platform::win_user::read_console_user_file(appinfo_path, ::vr::steam_appinfo::kMaxAppinfoBytes, bytes) !=
+          ::vr::platform::win_user::read_e::ok) {
+        return opts;
+      }
+      const auto parsed = ::vr::steam_appinfo::parse_app_launches(bytes, steam_appid);
+      if (!parsed.ok || parsed.launches.empty()) {
+        return opts;
+      }
+      const auto sel = ::vr::steam_appinfo::select_vr_launch(parsed.launches);
+      if (!sel.executable.empty()) {
+        opts.preferred_exe = sel.executable;
+        opts.openxr_hint = sel.openxr;
+      }
+      return opts;
+    }
   }  // namespace
 
   wr::resolved_game_t resolve_game(uint32_t steam_appid, const fs::path &install_dir, bool allow_auto) {
@@ -214,8 +245,9 @@ namespace platf::win_vr {
         const fs::path p = dir / path_from_u8(std::string(rel));
         return ::vr::platform::win_user::read_console_user_file(p, max_bytes, bytes) == ::vr::platform::win_user::read_e::ok;
       };
+      const ::vr::win_game_probe::probe_opts_t probe_opts = appinfo_probe_opts(steam_appid);
       out = wr::resolve_game(steam_appid, dir, true, [&](const fs::path &d) {
-        return ::vr::win_game_probe::probe_directory(d, safe_read);
+        return ::vr::win_game_probe::probe_directory(d, safe_read, probe_opts);
       });
     }
 
@@ -225,7 +257,8 @@ namespace platf::win_vr {
                       << " sub=" << (out.exe_subdir.empty() ? "." : out.exe_subdir)
                       << " api=" << out.api
                       << " dxvk=" << (g->dxvk ? 1 : 0)
-                      << " openvr=" << (out.openvr ? 1 : 0);
+                      << " openvr=" << (out.openvr ? 1 : 0)
+                      << " openxr=" << (out.openxr ? 1 : 0);
     } else {
       BOOST_LOG(info) << "[VIPLE-VR-WINRT] no auto profile appid=" << steam_appid
                       << ": " << (out.reject_reason.empty() ? std::string("unknown") : out.reject_reason);
@@ -242,7 +275,7 @@ namespace platf::win_vr {
     if (in.mode_enabled) {
       if (in.game) {
         // DXVK 照遊戲表；§VR-WIN-DUAL：一卡一眼的場次另外要 layer（編排器 precheck 用同樣的 want_layer 再查一次）
-        const wr::assets_result_t a = find_runtime_assets(in.game->dxvk, in.dual_eye);
+        const wr::assets_result_t a = find_runtime_assets(in.game->dxvk, in.dual_eye, !in.game->openxr_native);
         in.assets_ok = a.ok;
         in.assets_why = a.why;
       }
