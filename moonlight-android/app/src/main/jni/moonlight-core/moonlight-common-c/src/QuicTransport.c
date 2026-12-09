@@ -4394,7 +4394,9 @@ static void quicIoThreadProc(void* context) {
                 SOCK_RET recvLen = recvfrom(serverSock, (char*)recvBuf,
                     sizeof(recvBuf), 0,
                     (struct sockaddr*)&peerAddr, &peerLen);
-                if (recvLen > 0) {
+                // §QUIC-MAXPKT（對應上游 picoquic 06c9eebe／132ba611）：picoquic 能處理的封包上限是
+                // PICOQUIC_MAX_PACKET_SIZE，更大的 datagram 不交給它。
+                if (recvLen > 0 && recvLen <= (SOCK_RET)PICOQUIC_MAX_PACKET_SIZE) {
                     picoquic_incoming_packet(ctx->quic,
                         recvBuf, (size_t)recvLen,
                         (struct sockaddr*)&peerAddr,
@@ -4425,6 +4427,9 @@ static void quicIoThreadProc(void* context) {
                         if (recvLen <= 0)
                             break;
                         pktsThisSocket++;
+                        // §QUIC-MAXPKT：同上；太大的 datagram 也不算進這條路徑的統計與存活時間
+                        if (recvLen > (SOCK_RET)PICOQUIC_MAX_PACKET_SIZE)
+                            continue;
                         ctx->subflows[i].lastRecvTime = currentTime;
                         ctx->subflows[i].bytesRecv += (uint64_t)recvLen;
                         ctx->subflows[i].pktsRecv++;  // §Q-ACCT

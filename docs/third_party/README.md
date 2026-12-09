@@ -159,8 +159,10 @@ moonlight-android 相同；`openvr_api.dll` 有逐檔 sha256 與 Valve 簽章紀
 | 元件 | 上游基底 | 結果 | 本地修改 |
 |---|---|---|---|
 | Simple-Web-Server | `546895a` | 1 檔修改 | [patch](patches/sunshine-simple-web-server.patch)：取 TLS handle、handler 例外不再結束 server |
-| TPCircularBuffer、ViGEmClient、build-deps、Vulkan-Headers、nv-codec-headers（build-deps 內）、doxyconfig、doxygen-awesome-css、glad、googletest（三份）、wayland-protocols、SDL_GameControllerDB、SIMDe、Granite（子集） | 見 inventory | 完全相同 | 無 |
-| AMF（build-deps 內，子集）、enet（三份）、flathub shared-modules | 見 inventory | 只差換行 | 無 |
+| TPCircularBuffer、build-deps、Vulkan-Headers、nv-codec-headers（build-deps 內）、doxyconfig、doxygen-awesome-css、glad、googletest（三份）、wayland-protocols、SDL_GameControllerDB、SIMDe、Granite（子集） | 見 inventory | 完全相同 | 無 |
+| AMF（build-deps 內，子集）、flathub shared-modules | 見 inventory | 只差換行 | 無 |
+| enet（三份） | 見 inventory | 1 檔修改（三份相同；另 `unix.c` 只差換行） | [patch](patches/enet.patch)：unreliable fragment 的長度檢查，回移 lsalzman/enet `657eaf9` 的對應部分 |
+| ViGEmClient | `8d71f67` | 1 檔修改 | [patch](patches/sunshine-vigemclient.patch)：DS4 output report 的序號先檢查範圍再當索引 |
 | lz4 | v1.10.0 | 三個檔完全相同 | 無 |
 | libdisplaydevice | v2026.322.2407 | 2 檔修改 | [patch](patches/sunshine-libdisplaydevice.patch) |
 | moonlight-common-c（三份） | `7022b33`／`b187204` | 大量修改 | [摘要](patches/moonlight-common-c.md)、[Sunshine 份 patch](patches/sunshine-moonlight-common-c.patch) |

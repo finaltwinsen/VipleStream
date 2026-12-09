@@ -253,6 +253,8 @@ static DWORD WINAPI vigem_internal_ds4_output_report_pickup_handler(LPVOID Param
 		}
 #endif
 
+		if (await.SerialNo == 0 || await.SerialNo >= VIGEM_TARGETS_MAX) continue; // VipleStream: index must be inside pTargetsList
+
 		const PVIGEM_TARGET pTarget = pClient->pTargetsList[await.SerialNo];
 
 		if (pTarget && !pTarget->IsDisposing && pTarget->Type == DualShock4Wired)
@@ -559,7 +561,7 @@ VIGEM_ERROR vigem_target_add(PVIGEM_CLIENT vigem, PVIGEM_TARGET target)
 		//
 		// TODO: this is mad stupid, redesign, so that the bus fills the assigned slot
 		// 
-		for (target->SerialNo = 1; target->SerialNo <= VIGEM_TARGETS_MAX; target->SerialNo++)
+		for (target->SerialNo = 1; target->SerialNo < VIGEM_TARGETS_MAX; target->SerialNo++)
 		{
 			VIGEM_PLUGIN_TARGET_INIT(&plugin, target->SerialNo, target->Type);
 

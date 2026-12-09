@@ -2,6 +2,9 @@
  * @file src/crypto.cpp
  * @brief Definitions for cryptography functions.
  */
+// standard includes
+#include <cstring>
+
 // lib includes
 #include <openssl/crypto.h>
 #include <openssl/pem.h>
@@ -19,6 +22,9 @@ namespace crypto {
   }
 
   void cert_chain_t::add(x509_t &&cert) {
+    if (!cert) {
+      return;  // 讀不懂的憑證不加入（verify 也不會拿它比對）
+    }
     x509_store_t x509_store {X509_STORE_new()};
 
     X509_STORE_add_cert(x509_store.get(), cert.get());
@@ -36,8 +42,7 @@ namespace crypto {
       // Expired or not-yet-valid certificates are fine. Sometimes Moonlight is running on embedded devices
       // that don't have accurate clocks (or haven't yet synchronized by the time Moonlight first runs).
       // This behavior also matches what GeForce Experience does.
-      // TODO: Checking for X509_V_ERR_UNABLE_TO_GET_ISSUER_CERT_LOCALLY is a temporary workaround to get moonlight-embedded to work on the raspberry pi
-      case X509_V_ERR_UNABLE_TO_GET_ISSUER_CERT_LOCALLY:
+      // §CERT-EXACT（上游 888a6bb0）：只容許時間相關的錯誤；其他錯誤一律照 OpenSSL 的判定。
       case X509_V_ERR_CERT_NOT_YET_VALID:
       case X509_V_ERR_CERT_HAS_EXPIRED:
         return 1;
@@ -54,12 +59,25 @@ namespace crypto {
    * Moonlight to be able to use Sunshine
    *
    * To circumvent this, x509_store_t instance will be created for each instance of the certificates.
+   *
+   * §CERT-EXACT（上游 888a6bb0、4d768847）：連進來的憑證必須和某一張已加入的憑證完全相同（same_certificate）才算通過。
+   * 只對那張相同憑證自己的 store 跑 X509_verify_cert（保留過期／尚未生效的寬容），
+   * 不相同的 store 直接跳過，所以結果與加入的順序無關。
    * @param cert The certificate to verify.
    * @return nullptr if the certificate is valid, otherwise an error string.
    */
   const char *cert_chain_t::verify(x509_t::element_type *cert) {
+    static constexpr char not_paired[] = "Client certificate is not a paired certificate";
+    if (!cert) {
+      return not_paired;
+    }
+
     int err_code = 0;
-    for (auto &[_, x509_store] : _certs) {
+    for (auto &[trusted_cert, x509_store] : _certs) {
+      if (!same_certificate(trusted_cert.get(), cert)) {
+        continue;
+      }
+
       auto fg = util::fail_guard([this]() {
         X509_STORE_CTX_cleanup(_cert_ctx.get());
       });
@@ -79,13 +97,25 @@ namespace crypto {
       }
 
       err_code = X509_STORE_CTX_get_error(_cert_ctx.get());
-
-      if (err_code != X509_V_ERR_DEPTH_ZERO_SELF_SIGNED_CERT && err_code != X509_V_ERR_INVALID_CA) {
-        return X509_verify_cert_error_string(err_code);
-      }
     }
 
-    return X509_verify_cert_error_string(err_code);
+    return err_code == 0 ? not_paired : X509_verify_cert_error_string(err_code);
+  }
+
+  bool same_certificate(const x509_t::element_type *a, const x509_t::element_type *b) {
+    if (!a || !b || X509_cmp(a, b) != 0) {
+      return false;
+    }
+
+    // X509_cmp 比的是整份 DER 的雜湊與 TBS 的編碼；再比一次完整的 DER，確保兩張是同一份位元組
+    unsigned char *der_a = nullptr;
+    unsigned char *der_b = nullptr;
+    const int len_a = i2d_X509(a, &der_a);
+    const int len_b = i2d_X509(b, &der_b);
+    const bool same = len_a > 0 && len_a == len_b && std::memcmp(der_a, der_b, (std::size_t) len_a) == 0;
+    OPENSSL_free(der_a);
+    OPENSSL_free(der_b);
+    return same;
   }
 
   namespace cipher {

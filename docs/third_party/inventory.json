@@ -298,16 +298,18 @@
       "version": "Sunshine：c7353c0（2026-02-20）；client 兩份：78cc9b4（2026-02-06）",
       "base_commit": "78cc9b4b03bdd4f95c277391cac6e0951407072b",
       "match": {
-        "same_files": 36,
-        "modified_files": 1,
+        "same_files": 35,
+        "modified_files": 2,
         "local_only_files": 0,
         "upstream_only_files": 1,
-        "content_modified": [],
+        "content_modified": [
+          "protocol.c"
+        ],
         "eol_only": [
           "enet.dsp"
         ],
         "added_locally": [],
-        "status": "eol-only（unix.c 只差換行；三份內容與各自基底相同）"
+        "status": "1 檔修改（protocol.c，三份相同：回移 lsalzman/enet 657eaf9 的 unreliable fragment 檢查）；unix.c 只差換行；其餘內容與各自基底相同"
       },
       "provenance": "blob-match",
       "license": "MIT",
@@ -332,7 +334,11 @@
           }
         ]
       },
-      "purl": "pkg:github/cgutman/enet@78cc9b4b03bdd4f95c277391cac6e0951407072b"
+      "purl": "pkg:github/cgutman/enet@78cc9b4b03bdd4f95c277391cac6e0951407072b",
+      "delta": {
+        "patch": "docs/third_party/patches/enet.patch",
+        "summary": "unreliable fragment 的長度檢查（lsalzman/enet 657eaf9 的對應部分）"
+      }
     },
     {
       "id": "headset-dav1d",
@@ -1770,11 +1776,14 @@
       "version": "v1.21.222.0-40-g8d71f67（2024-02-24）",
       "base_commit": "8d71f6740ffff4671cdadbca255ce528e3cd3fef",
       "match": {
-        "same_files": 26,
-        "modified_files": 0,
+        "same_files": 25,
+        "modified_files": 1,
         "local_only_files": 0,
         "upstream_only_files": 0,
-        "status": "exact"
+        "status": "1 檔修改",
+        "content_modified": [
+          "src/ViGEmClient.cpp"
+        ]
       },
       "provenance": "blob-match",
       "license": "MIT",
@@ -1790,7 +1799,11 @@
           }
         ]
       },
-      "purl": "pkg:github/LizardByte/Virtual-Gamepad-Emulation-Client@8d71f6740ffff4671cdadbca255ce528e3cd3fef"
+      "purl": "pkg:github/LizardByte/Virtual-Gamepad-Emulation-Client@8d71f6740ffff4671cdadbca255ce528e3cd3fef",
+      "delta": {
+        "patch": "docs/third_party/patches/sunshine-vigemclient.patch",
+        "summary": "DS4 output report 的序號先檢查範圍再當陣列索引；plugin 迴圈的序號上限不超過陣列大小"
+      }
     },
     {
       "id": "sunshine-web-ui-npm",

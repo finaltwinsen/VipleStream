@@ -2528,6 +2528,12 @@ namespace quic_server {
           memcpy(&localDest, &listenAddr, sizeof(listenAddr));
         }
 
+        // §QUIC-MAXPKT（對應上游 picoquic 06c9eebe／132ba611）：picoquic 能處理的封包上限是 PICOQUIC_MAX_PACKET_SIZE，
+        // 更大的 datagram 不交給它（直接丟掉、不記 log）。
+        if (recvLen > (int) PICOQUIC_MAX_PACKET_SIZE) {
+          recvLen = 0;
+        }
+
         if (recvLen > 0) {
           totalRecv++;
 

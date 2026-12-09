@@ -14,7 +14,7 @@ repo 裡有三份 moonlight-common-c，都是展平後的檔案（不是 submodu
 
 | 子元件 | Q、A 的基底 | S3 的基底 | 本地修改 |
 |---|---|---|---|
-| `enet`（https://github.com/cgutman/enet） | `78cc9b4`（2026-02-06） | `c7353c0`（2026-02-20） | 沒有。`unix.c` 只差換行 |
+| `enet`（https://github.com/cgutman/enet） | `78cc9b4`（2026-02-06） | `c7353c0`（2026-02-20） | `protocol.c` 1 處（三份相同）：unreliable fragment 的長度檢查，回移 lsalzman/enet `657eaf9` 的對應部分，見 [`enet.patch`](enet.patch)。`unix.c` 只差換行 |
 | `nanors/deps/simde`（https://github.com/simd-everywhere/simde-no-tests） | `595b743` | `595b743` | 沒有 |
 
 基底的找法：把每份副本的 git tree（blob SHA）拿去和上游每一個 commit 比，取「修改＋本地新增」最少的 commit。

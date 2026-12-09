@@ -327,12 +327,35 @@ namespace nvhttp {
     return false;
   }
 
-  static std::string named_cert_uuid_for_pem(const std::string_view cert_pem) {
+  /**
+   * §CERT-EXACT（上游 4d768847 的 is_client_enabled 部分）：在配對清單裡找和這張憑證完全相同的紀錄。
+   * 用解析後的憑證比對（crypto::same_certificate），不比 PEM 字串：存檔裡的 PEM 換行或空白不同時照樣認得。
+   * 同一張憑證可能有多筆紀錄（重新配對會再加一筆）：任何一筆停用就算停用，uuid 取第一筆。
+   */
+  struct paired_match_t {
+    bool found = false;
+    bool enabled = true;
+    std::string uuid;
+  };
+
+  static paired_match_t find_paired_client(const X509 *cert) {
+    paired_match_t match;
+    if (!cert) {
+      return match;
+    }
     std::lock_guard<std::recursive_mutex> lg(client_root_mtx);  // §REVIEW-1103
     for (const auto &nc : client_root.named_devices) {
-      if (nc.cert == cert_pem) return nc.uuid;
+      auto stored = crypto::x509(nc.cert);
+      if (!crypto::same_certificate(stored.get(), cert)) {
+        continue;
+      }
+      if (!match.found) {
+        match.found = true;
+        match.uuid = nc.uuid;
+      }
+      match.enabled = match.enabled && nc.enabled;
     }
-    return {};
+    return match;
   }
 
   // §STATE-FILE：啟動時主檔讀不到，記憶體裡的清單改用 .bak（沒有就是空的），這裡記著那份清單。之後主檔變得可讀、
@@ -4415,8 +4438,6 @@ namespace nvhttp {
     conf_intern.servercert = cert;
   }
 
-  bool is_client_enabled(const std::string_view cert_pem);
-
   // ── VipleStream §N — In-stream 雙向檔案傳輸 endpoints ────────────────────
   //
   // 全部走既有 https_server，cert 驗證 + caller_uuid 識別。任一 endpoint 進入
@@ -4996,29 +5017,37 @@ namespace nvhttp {
         cert_chain.add(std::move(cert));
       }
 
+      // §CERT-EXACT：cert_chain 的檢查與配對清單的比對在同一次持鎖內完成（中間不會有人改清單）。
+      // 兩邊都要求「和某一張已配對憑證完全相同」；不在清單裡的憑證一律拒絕。
       const char *err_str;
+      paired_match_t match;
       {
         std::lock_guard<std::recursive_mutex> lg(client_root_mtx);  // §REVIEW-1103
         err_str = cert_chain.verify(x509.get());
+        if (!err_str) {
+          match = find_paired_client(x509.get());
+        }
       }
       if (err_str) {
         BOOST_LOG(warning) << "[VIPLE-VERIFY] DENY chain_verify_fail ssl="sv << (void *)ssl
                            << " err="sv << err_str;
         return verified;
       }
+      if (!match.found) {
+        BOOST_LOG(warning) << "[VIPLE-VERIFY] DENY not_paired ssl="sv << (void *)ssl;
+        return verified;
+      }
 
       // Check if this client is enabled
-      auto pem = crypto::pem(x509);
-      if (!is_client_enabled(pem)) {
+      if (!match.enabled) {
         BOOST_LOG(info) << "[VIPLE-VERIFY] DENY client_disabled ssl="sv << (void *)ssl;
         return verified;
       }
 
       // VipleStream §M.1 — stash the caller's paired-device uuid on the SSL object
       // so handlers can later identify who is making this request without re-walking
-      // the cert chain.  Empty uuid is possible for legacy/un-named entries; we still
-      // verify the cert in that case, just no ownership identity is established.
-      auto matched_uuid = named_cert_uuid_for_pem(pem);
+      // the cert chain.  §CERT-EXACT 之後通過的連線一定對得到一筆配對紀錄。
+      const auto &matched_uuid = match.uuid;
       set_caller_uuid_on_ssl(ssl, matched_uuid);
 
       verified = 1;
@@ -5280,17 +5309,6 @@ namespace nvhttp {
     ::vr::clear_reservation();  // §REVIEW-1111：同 /cancel——還沒建立 session 的 VR 預約一併作廢，否則之後的 /launch 會被當成 VR 忙碌
     proc::proc.terminate();
     display_device::revert_configuration();
-    return true;
-  }
-
-  bool is_client_enabled(const std::string_view cert_pem) {
-    std::lock_guard<std::recursive_mutex> lg(client_root_mtx);  // §REVIEW-1103
-    const client_t &client = client_root;
-    for (const auto &named_cert : client.named_devices) {
-      if (named_cert.cert == cert_pem) {
-        return named_cert.enabled;
-      }
-    }
     return true;
   }
 }  // namespace nvhttp

@@ -60,6 +60,11 @@ namespace crypto {
   std::string rand(std::size_t bytes);
   std::string rand_alphabet(std::size_t bytes, const std::string_view &alphabet = std::string_view {"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789!%&()=-"});
 
+  /**
+   * @brief 兩張憑證是不是同一份（X509_cmp 相同且完整的 DER 位元組相同）。任一個是 nullptr 時回 false。
+   */
+  bool same_certificate(const x509_t::element_type *a, const x509_t::element_type *b);
+
   class cert_chain_t {
   public:
     KITTY_DECL_CONSTR(cert_chain_t)

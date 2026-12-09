@@ -460,7 +460,14 @@ namespace rtsp_stream {
     }
 
     void handle_msg(tcp::socket &sock, launch_session_t &session, msg_t &&req) {
-      if (!req || !req->message.request.command) {
+      if (!req) {
+        boost::system::error_code ec;
+        sock.shutdown(boost::asio::socket_base::shutdown_type::shutdown_both, ec);
+        return;
+      }
+      // §RTSP-TYPE：message 是 request／response 共用的 union，只有 TYPE_REQUEST 的訊息才能讀 request 的欄位
+      // （client 送來的一定是請求；回應格式的訊息一律當成找不到的命令）
+      if (req->type != TYPE_REQUEST || !req->message.request.command) {
         cmd_not_found(sock, session, std::move(req));
         boost::system::error_code ec;
         sock.shutdown(boost::asio::socket_base::shutdown_type::shutdown_both, ec);
