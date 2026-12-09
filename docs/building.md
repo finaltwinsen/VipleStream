@@ -410,6 +410,7 @@ exe 旁邊的執行元件優先於 System32 的。包內的第三方 DLL 若是�
 - ❌ 用「一次性的 copy 命令」把新 shader 丟進 release zip — 改
   `build-tools\build_moonlight_package.cmd` 的 shader 清單（`[pkg 2/5]` 區段裡以
   `for %%F in (d3d11_vertex.fxc` 開頭那一行），**讓 script 記住**這個檔案，下次建置才會自動包進去
+- ❌ 在 Windows 會編進的程式碼新增帶非平凡解構子的 `thread_local` 物件（例如 `std::vector`、`std::string`、`std::unique_ptr` 或 RAII guard）— MinGW（emutls＋winpthreads）在執行緒結束時會先跑 `emutls_destroy` 釋放儲存區，之後 CRT 的 TLS callback 才呼叫解構子（use-after-free 崩潰）。要每執行緒重複使用的物件改用 `util::thread_scratch<T, Tag>()`（`Sunshine/src/thread_scratch.h`），或改由執行緒函式的區域變數持有；平凡解構型別（`int`、指標、`HANDLE`、`std::array` 等）不在此限
 
 ### 5.1 鐵律（任何改動都不能破壞）
 

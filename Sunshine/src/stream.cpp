@@ -1491,9 +1491,22 @@ namespace stream {
       }
     };
 
-    static fec_t &encode(const std::string_view &payload, size_t blocksize, size_t fecpercentage, size_t minparityshards, size_t prefixsize) {
-      // §PERF-R3（2026-11-26）：重複使用本執行緒的實例（容量留著），見 fec_t 的說明
-      static thread_local fec_t out;
+    // §TLS-EXIT（2026-12-09）：encode() 重複使用的狀態（輸出緩衝＋Reed-Solomon 編碼矩陣）由呼叫端持有，
+    // 不再是 static thread_local。MinGW 上 thread_local 物件的解構子在 emutls 已經 free 掉物件儲存區之後才跑：
+    // winpthreads 的執行緒外殼在執行緒函式回傳後先跑 pthread key 解構子（emutls_destroy 釋放這條執行緒所有
+    // thread_local 的儲存區），_endthreadex 之後 mingw-w64 CRT 的 TLS callback（tls_atexit.c）才拿原位址呼叫解構子
+    // ＝每次執行緒結束都 use-after-free。2.0.545 場次結束時 videoBroadcast 執行緒結束，~fec_t 讀 this+0x70 就 AV
+    // （0xc0000005、位移 0x21a8728）。改成 videoBroadcastThread 的區域變數，執行緒函式回傳時照一般 RAII 解構。
+    struct encoder_t {
+      fec_t out;
+      rs_t rs {nullptr};
+      int rs_data_shards = 0;
+      int rs_parity_shards = 0;
+    };
+
+    static fec_t &encode(encoder_t &enc, const std::string_view &payload, size_t blocksize, size_t fecpercentage, size_t minparityshards, size_t prefixsize) {
+      // §PERF-R3（2026-11-26）：重複使用呼叫端的實例（容量留著），見 fec_t 的說明
+      auto &out = enc.out;
       // 不合法的輸入回空結果（與原本的 return {} 相同：0 片、沒有 payload 描述、沒有 header）
       auto empty_result = [&]() -> fec_t & {
         out.data_shards = 0;
@@ -1585,20 +1598,19 @@ namespace stream {
         // blocks nearly always use the same (data_shards, parity_shards) pair.
         // reed_solomon_encode() only reads the encoding matrix via gemm(), so
         // reuse across calls is safe.
-        static thread_local rs_t s_rs{nullptr};
-        static thread_local int  s_ds = 0, s_ps = 0;
-        if ((int) data_shards != s_ds || (int) parity_shards != s_ps) {
-          s_rs.reset(reed_solomon_new((int) data_shards, (int) parity_shards));
-          s_ds = (int) data_shards;
-          s_ps = (int) parity_shards;
+        // §TLS-EXIT：快取放在呼叫端的 encoder_t（原本是 static thread_local，見 encoder_t 的說明）
+        if ((int) data_shards != enc.rs_data_shards || (int) parity_shards != enc.rs_parity_shards) {
+          enc.rs.reset(reed_solomon_new((int) data_shards, (int) parity_shards));
+          enc.rs_data_shards = (int) data_shards;
+          enc.rs_parity_shards = (int) parity_shards;
         }
 
-        if (!s_rs) {
+        if (!enc.rs) {
           // 片數組合不合法（不該發生：上游已限制每區塊的資料片數）：這一塊不送，不要對空指標編碼
-          s_ds = s_ps = 0;
+          enc.rs_data_shards = enc.rs_parity_shards = 0;
           return empty_result();
         }
-        reed_solomon_encode(s_rs.get(), shards_p.data(), (int) nr_shards, (int) blocksize);
+        reed_solomon_encode(enc.rs.get(), shards_p.data(), (int) nr_shards, (int) blocksize);
       }
 
       out.data_shards = data_shards;
@@ -6987,6 +6999,10 @@ namespace stream {
     // subsequent frames of similar size avoid heap allocation entirely.
     std::vector<uint8_t> payloadAssemblyBuf;
 
+    // §TLS-EXIT（2026-12-09）：FEC 的重複使用緩衝與 Reed-Solomon 快取。必須是這個函式的區域變數、不可改回
+    // thread_local（MinGW 上 thread_local 的解構子在儲存區釋放後才跑，見 fec::encoder_t 的說明）。
+    fec::encoder_t fecEncoder;
+
     // §BCAST-GUARD：編碼→廣播佇列整批清掉的次數，看到增加就要關鍵幀
     uint64_t bcastQueueClearedSeen = packets->cleared_count();
 
@@ -7552,7 +7568,7 @@ namespace stream {
           frame_fec_latency_logger.first_point_now();
           // If video encryption is enabled, we allocate space for the encryption header before each shard
           // §PERF-R3（2026-11-26）：拿參考（本執行緒重複使用的緩衝），只在這一個 block 的送出期間使用，下一次 encode() 前就用完
-          auto &shards = fec::encode(current_payload, blocksize, fecPercentage, session->config.minRequiredFecPackets, session->video.cipher ? sizeof(video_packet_enc_prefix_t) : 0);
+          auto &shards = fec::encode(fecEncoder, current_payload, blocksize, fecPercentage, session->config.minRequiredFecPackets, session->video.cipher ? sizeof(video_packet_enc_prefix_t) : 0);
           frame_fec_latency_logger.second_point_now_and_log();
 
           auto peer_address = session->video.peer.address();

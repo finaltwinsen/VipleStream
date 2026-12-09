@@ -29,6 +29,7 @@
 #include "src/globals.h"
 #include "src/logging.h"
 #include "src/platform/common.h"
+#include "src/thread_scratch.h"
 #include "ime_state.h"
 #include "stream_menu.h"
 
@@ -36,7 +37,12 @@ namespace platf {
   using namespace std::literals;
 
   // §REVIEW-1103：原本存 HDESK，但 syncThreadDesktop 回傳前已 CloseDesktop，數值會被重用；改存桌面名稱。
-  thread_local std::wstring _lastKnownInputDesktop;
+  // §TLS-EXIT（2026-12-09）：原本是 thread_local std::wstring（會在使用到的函式各註冊一次 __cxa_thread_atexit），
+  // MinGW 上執行緒結束時 use-after-free，改用 util::thread_scratch（見 src/thread_scratch.h）。
+  struct last_known_desktop_tag;
+  inline std::wstring &last_known_input_desktop() {
+    return util::thread_scratch<std::wstring, last_known_desktop_tag>();
+  }
 
   constexpr touch_port_t target_touch_port {
     0,
@@ -596,8 +602,9 @@ namespace platf {
     if (send != 1) {
       std::wstring desk_name;
       syncThreadDesktop(&desk_name);
-      if (_lastKnownInputDesktop != desk_name && ++retries <= 2) {
-        _lastKnownInputDesktop = desk_name;
+      auto &last_desktop = last_known_input_desktop();
+      if (last_desktop != desk_name && ++retries <= 2) {
+        last_desktop = desk_name;
         goto retry;
       }
       BOOST_LOG(error) << "Couldn't send input"sv;
@@ -622,8 +629,9 @@ namespace platf {
     if (!input->fnInjectSyntheticPointerInput(device, pointerInfo, count)) {
       std::wstring desk_name;
       syncThreadDesktop(&desk_name);
-      if (_lastKnownInputDesktop != desk_name && ++retries <= 2) {
-        _lastKnownInputDesktop = desk_name;
+      auto &last_desktop = last_known_input_desktop();
+      if (last_desktop != desk_name && ++retries <= 2) {
+        last_desktop = desk_name;
         goto retry;
       }
       return false;

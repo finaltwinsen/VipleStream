@@ -9,6 +9,7 @@
 #include <cstring>
 #include <utility>
 
+#include "src/thread_scratch.h"
 #include "third-party/lz4/lz4.h"
 
 namespace vr::mv_codec {
@@ -381,14 +382,14 @@ namespace vr::mv_codec {
     out_vy.resize(static_cast<size_t>(ow) * oh);
 
     // 工作緩衝區重複使用。先取成參考：MinGW 的 thread_local 每次存取都是一次函式呼叫
+    // §TLS-EXIT（2026-12-09）：改用 util::thread_scratch 避開 MinGW thread_local 解構 use-after-free（見 src/thread_scratch.h）
     struct scratch_t {
       std::vector<int16_t> src[2];
       std::vector<uint32_t> xs;
       uint32_t net_n = 0;
       sort_net_t net {0};
     };
-    thread_local scratch_t tls;
-    scratch_t &t = tls;
+    scratch_t &t = util::thread_scratch<scratch_t>();
     const size_t cells = static_cast<size_t>(grid_w) * grid_h;
     t.src[0].resize(cells);
     t.src[1].resize(cells);
@@ -527,9 +528,11 @@ namespace vr::mv_codec {
     uint16_t &out_grid_h,
     std::vector<uint8_t> *scratch_planar
   ) {
-    thread_local std::vector<int16_t> tls_x, tls_y;
-    std::vector<int16_t> &rx = tls_x;
-    std::vector<int16_t> &ry = tls_y;
+    // §TLS-EXIT（2026-12-09）：改用 util::thread_scratch 避開 MinGW thread_local 解構 use-after-free（見 src/thread_scratch.h）
+    struct encode_budgeted_x_tag;
+    struct encode_budgeted_y_tag;
+    std::vector<int16_t> &rx = util::thread_scratch<std::vector<int16_t>, encode_budgeted_x_tag>();
+    std::vector<int16_t> &ry = util::thread_scratch<std::vector<int16_t>, encode_budgeted_y_tag>();
     int lvl = budget.level();
     for (;;) {
       const auto &l = ::vr::mv_budget::k_levels[lvl];
@@ -571,9 +574,14 @@ namespace vr::mv_codec {
       return false;
     }
     const size_t n = static_cast<size_t>(ow) * oh;
-    // 量化後的平面放在 thread_local（每個呼叫執行緒各一份：擷取端的壓縮執行緒，以及 palvr 的晚到補送）
-    thread_local std::vector<int16_t> vx, vy;
-    thread_local std::vector<uint8_t> dz;
+    // 量化後的平面放在每執行緒緩衝（每個呼叫執行緒各一份：擷取端的壓縮執行緒，以及 palvr 的晚到補送）
+    // §TLS-EXIT（2026-12-09）：改用 util::thread_scratch 避開 MinGW thread_local 解構 use-after-free（見 src/thread_scratch.h）
+    struct encode_rgba16f_vx_tag;
+    struct encode_rgba16f_vy_tag;
+    struct encode_rgba16f_dz_tag;
+    auto &vx = util::thread_scratch<std::vector<int16_t>, encode_rgba16f_vx_tag>();
+    auto &vy = util::thread_scratch<std::vector<int16_t>, encode_rgba16f_vy_tag>();
+    auto &dz = util::thread_scratch<std::vector<uint8_t>, encode_rgba16f_dz_tag>();
     vx.resize(n);
     vy.resize(n);
     const bool has_depth = (desc.flags & VRMV_F_HAS_DEPTH) != 0;

@@ -7,6 +7,7 @@
  * wired up in stream.cpp and relay.cpp in later phases.
  */
 #include "udp_tunnel.h"
+#include "thread_scratch.h"
 
 #include <cstring>
 
@@ -74,7 +75,10 @@ namespace udp_tunnel {
         }
       }
     };
-    static thread_local hmac_ctx_holder s_holder;
+    // §TLS-EXIT（2026-12-09）：原本是 static thread_local hmac_ctx_holder。MinGW 上帶解構子的 thread_local 在執行緒
+    // 結束、儲存區已被 emutls 釋放之後才解構（HMAC_CTX_free 拿到的是已釋放記憶體裡的指標），改用 util::thread_scratch。
+    // 下面的 s_key／s_keyed 是平凡型別，留在 thread_local 沒問題。
+    auto &s_holder = util::thread_scratch<hmac_ctx_holder>();
     HMAC_CTX *s_ctx = s_holder.ctx;
 
     // §PERF-R3（2026-11-26）：同一條 flow 的 token 不變，每包重新帶 key 呼叫 HMAC_Init_ex 會重算 ipad／opad

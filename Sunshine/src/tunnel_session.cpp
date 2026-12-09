@@ -7,6 +7,7 @@
 #include <chrono>
 
 #include "logging.h"
+#include "thread_scratch.h"
 #include "relay.h"
 
 namespace tunnel_session {
@@ -232,7 +233,10 @@ namespace tunnel_session {
 
     // [VIPLE-PERF] thread_local buffer reuses heap allocation across
     // packets — send() is called per shard (3000+ times/sec at 120fps).
-    static thread_local std::vector<uint8_t> buf;
+    // §TLS-EXIT（2026-12-09）：原本是 static thread_local std::vector<uint8_t>（videoBroadcast／audio 執行緒會走到這裡），
+    // MinGW 上執行緒結束時 use-after-free，改用 util::thread_scratch（見 src/thread_scratch.h）
+    struct tunnel_send_buf_tag;
+    auto &buf = util::thread_scratch<std::vector<uint8_t>, tunnel_send_buf_tag>();
     udp_tunnel::encode_packet(_flow, src_port, dst_port,
                               payload, len, buf);
 

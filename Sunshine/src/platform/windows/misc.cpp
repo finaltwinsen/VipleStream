@@ -57,6 +57,7 @@
 #include "src/logging.h"
 #include "src/platform/common.h"
 #include "src/send_deadline.h"
+#include "src/thread_scratch.h"
 #include "src/utility.h"
 #include "stream_menu.h"
 #include "utf_utils.h"
@@ -1350,25 +1351,20 @@ namespace platf {
     if (mmcss_task) {
       // §K2：每條執行緒只持有一組 MMCSS handle 並在離開時 RAII 歸還；先取 GetLastError() 避免被 BOOST_LOG 覆寫，
       // err=1552（同執行緒已加入例如 mic_wasapi_t 的 "Pro Audio" 任務）屬於預期共存，不印偽失敗警告。
-      struct mmcss_guard_t {
-        HANDLE h = nullptr;
-        ~mmcss_guard_t() {
-          if (h) {
-            AvRevertMmThreadCharacteristics(h);
-            h = nullptr;
-          }
-        }
-      };
-      static thread_local mmcss_guard_t tl_mmcss;
-      if (tl_mmcss.h) {
-        AvRevertMmThreadCharacteristics(tl_mmcss.h);
-        tl_mmcss.h = nullptr;
+      // §TLS-EXIT（2026-12-09）：handle 改用平凡解構的 thread_local（不註冊執行緒結束解構子）。原本的 RAII
+      // guard 在 MinGW 上於儲存區被 emutls 釋放之後才解構（use-after-free，見 stream.cpp fec::encoder_t）。
+      // 執行緒結束時不再主動 AvRevertMmThreadCharacteristics：與 §K2 之前（上游 Sunshine）相同，
+      // 同一條執行緒重新設定優先權時仍先歸還舊的 handle。
+      static thread_local HANDLE tl_mmcss_h = nullptr;
+      if (tl_mmcss_h) {
+        AvRevertMmThreadCharacteristics(tl_mmcss_h);
+        tl_mmcss_h = nullptr;
       }
       DWORD task_index = 0;
       HANDLE handle = AvSetMmThreadCharacteristics(mmcss_task, &task_index);
       const DWORD mmerr = handle ? 0 : GetLastError();
       if (handle) {
-        tl_mmcss.h = handle;
+        tl_mmcss_h = handle;
       } else if (mmerr == 1552) {
         BOOST_LOG(debug) << "AvSetMmThreadCharacteristics(\""sv << mmcss_task << "\") skipped: thread already joined MMCSS task (err=1552)"sv;
       } else {
@@ -1826,9 +1822,12 @@ namespace platf {
 
     auto const max_bufs_per_msg = send_info.payload_buffers.size() + (send_info.headers ? 1 : 0);
 
-    // [VIPLE-PERF] thread_local buffer retains capacity across batches —
+    // [VIPLE-PERF] per-thread buffer retains capacity across batches —
     // send_batch is called once per ~64-packet batch at 30-100 Hz.
-    static thread_local std::vector<WSABUF> bufs;
+    // §TLS-EXIT（2026-12-09）：原本是 static thread_local std::vector<WSABUF>，MinGW 上執行緒結束時 use-after-free，
+    // 改用 util::thread_scratch（見 src/thread_scratch.h）
+    struct send_batch_bufs_tag;
+    auto &bufs = util::thread_scratch<std::vector<WSABUF>, send_batch_bufs_tag>();
     bufs.resize((send_info.headers ? send_info.block_count : 1) * max_bufs_per_msg);
     DWORD bufcount = 0;
     if (send_info.headers) {

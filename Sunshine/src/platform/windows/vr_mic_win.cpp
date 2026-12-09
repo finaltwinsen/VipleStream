@@ -41,6 +41,7 @@
 
 // local includes
 #include "src/logging.h"
+#include "src/thread_scratch.h"
 #include "src/utility.h"
 #include "src/vr/vr_mic.h"
 #include "utf_utils.h"
@@ -475,7 +476,9 @@ namespace vr::mic {
     stats_.packets.fetch_add(1, std::memory_order_relaxed);
 
     // §REVIEW-1111：重複使用同一塊（原本每 20 ms 在控制執行緒上配置、釋放約 27 KB）
-    static thread_local std::vector<float> decoded;
+    // §TLS-EXIT（2026-12-09）：改用 util::thread_scratch 避開 MinGW thread_local 解構 use-after-free（見 src/thread_scratch.h）
+    struct vr_mic_decoded_tag;
+    auto &decoded = util::thread_scratch<std::vector<float>, vr_mic_decoded_tag>();
     decoded.clear();
     decoded.reserve(960 * 7);
 

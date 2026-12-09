@@ -17,6 +17,7 @@
 #include "relay_auth.h"  // §RELAY-AUTH
 #include "rtsp.h"
 #include "stun.h"
+#include "thread_scratch.h"
 #include "udp_tunnel.h"
 
 #include <cerrno>
@@ -262,9 +263,12 @@ namespace relay {
   // Returns true iff the full frame was written to the transport.
   static bool ws_send_frame(Transport &tr, uint8_t opcode,
                             const uint8_t *data, size_t len) {
-    // [VIPLE-PERF] thread_local buffer reuses heap allocation across
+    // [VIPLE-PERF] per-thread buffer reuses heap allocation across
     // frames — ws_send_frame is called per tunnel packet at kHz rates.
-    static thread_local std::vector<uint8_t> frame;
+    // §TLS-EXIT（2026-12-09）：MinGW 上帶解構子的 thread_local 在執行緒結束時會 use-after-free，
+    // 改用 util::thread_scratch（見 src/thread_scratch.h）
+    struct ws_send_frame_tag;
+    auto &frame = util::thread_scratch<std::vector<uint8_t>, ws_send_frame_tag>();
     frame.clear();
     if (frame.capacity() < len + 14) frame.reserve(len + 14);
     frame.push_back(0x80 | (opcode & 0x0F));  // FIN + opcode

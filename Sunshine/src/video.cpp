@@ -34,6 +34,7 @@ extern "C" {
 #include "nvenc/nvenc_base.h"
 #include "platform/common.h"
 #include "sync.h"
+#include "thread_scratch.h"
 #include "video.h"
 #include "pyrowave_encode.h"
 #include "vr/vr_av1_policy.h"
@@ -1661,7 +1662,10 @@ namespace video {
     // 免掉 std::string 的 data race；capture thread 在最後一個 client 離線時銷毀，
     // 狀態自然歸零 → 每場串流的 log 至少會帶到一次診斷。
     // unit separator (0x1f) 不可能出現在顯示器名稱裡，避免拼接歧義。
-    static thread_local std::string last_warned_state;
+    // §TLS-EXIT（2026-12-09）：原本是 static thread_local std::string，MinGW 上執行緒結束時 use-after-free，
+    // 改用 util::thread_scratch（見 src/thread_scratch.h）
+    struct refresh_displays_warn_tag;
+    auto &last_warned_state = util::thread_scratch<std::string, refresh_displays_warn_tag>();
     std::string warned_state {config::video.output_name};
     warned_state += '\x1f';
     warned_state += output_name;
