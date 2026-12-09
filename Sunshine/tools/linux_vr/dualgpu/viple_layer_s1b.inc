@@ -703,6 +703,13 @@ void slow_free_flush(int timeout_ms) {
   Q.idle.wait_for(lk, std::chrono::milliseconds(timeout_ms), [&] { return Q.q.empty() && !Q.busy; });
   Q.hurry.fetch_sub(1);
 }
+// 等 B 上提交、錄製佇列、延後銷毀與背景釋放全數完成，讓 B 真正歸還已釋放的 GPU 位址（呼叫端持有 g.mu）
+void s1b_flush_all_frees() {
+  s1b_drain_b();
+  bq_drain();
+  s1b_run_dead();
+  slow_free_flush(2000);
+}
 // 應用程式依 A 的完成時機改寫（descriptor set 等）：B 可能還在讀，先等 B 做完應用程式已確認的提交
 void s1b_wait_seen() {
   if (!g.out_local) return;

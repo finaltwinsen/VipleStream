@@ -317,7 +317,7 @@ void mp_end_rp(Cb *c) {
   c->mp_side = 2;
   c->mp_eye_side = false;
   c->mp_tag = 0;
-  c->mvs_split = c->mvs_tgt = c->mvs_shape = c->mvs_undec = false;
+  c->mvs_split = c->mvs_tgt = c->mvs_shape = c->mvs_undec = c->mvs_all_full = false;
   c->mvs_vma = c->mvs_vmb = 0;
 }
 

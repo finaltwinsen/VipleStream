@@ -417,7 +417,8 @@ VKAPI_ATTR VkDeviceAddress VKAPI_CALL GetBda(VkDevice dev, const VkBufferDeviceA
   }
   if (a == b) g.bda_same++;
   else {
-    if (g.bda_diff++ < 4) logfmt("buffer device address 兩張卡不同：A=%llx B=%llx", (unsigned long long) a, (unsigned long long) b);
+    if (g.bda_diff++ < 4) logfmt("buffer device address 兩張卡不同：A=%llx B=%llx（bda_same=%llu retry=%llu alloc_fail=%llu img_skip=%llu）", (unsigned long long) a, (unsigned long long) b,
+      (unsigned long long) g.bda_same, (unsigned long long) g.bda_retry, (unsigned long long) g.bda_alloc_fail, (unsigned long long) g.bda_img_skip);
     // VIPLE_MIRROR_BDA_DIFF=ignore：照樣分眼。只適用於「拿了位址但不會交給 GPU 用」的程式（DXVK 的 D3D11 在沒有 descriptor buffer 時就是這樣）
     static const bool ign = [] {
       const char *e = vcfg("VIPLE_MIRROR_BDA_DIFF");

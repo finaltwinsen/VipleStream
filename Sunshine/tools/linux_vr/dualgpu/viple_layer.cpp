@@ -381,6 +381,7 @@ namespace {
     uint8_t mvs_dpend = 0;                            // 被附件還沒認定的 pass 取樣：待定（不標壞），眼睛陣列集合穩定後再判斷
     uint8_t mvs_dep = 0, mvs_dbad = 0, mvs_dseen = 0;  // 2 層深度陣列只被分眼的繪圖取樣：1＝由取樣規則記成眼睛陣列；mvs_dbad＝看過非分眼的用途；mvs_dseen＝被分眼繪圖取樣過的不同幀數（見 viple_layer_mvx.inc）
     uint64_t mvs_dlast = 0;                           // 最近一次算進 mvs_dseen 的幀＋1
+    uint64_t mvs_fwd_src = 0;                         // 由深度取樣正向規則記成眼睛陣列時，來源深度影像的 key（被撤回時連帶撤回深度）
     uint8_t vs = 0;                            // 第二張卡的顯存節省（viple_layer_vsave.inc）：0 一般、1 B 上延後（還沒配置，b 先是空的）、2 延後之後已配置
     bool vs_spec = false, vs_need = false;     // 當成旁觀鏡頭（只在第一張卡畫）；B 後來要用到它（改回兩張卡都畫）
     uint32_t vs_kb = 0;                        // 延後的那塊在 B 上的大小（KB，統計用）
@@ -487,7 +488,8 @@ namespace {
     bool mvs_tgt = false;     // 這一層繪圖的目標是眼睛陣列（整張或單層）：它取樣的 2 層陣列也算眼睛陣列
     bool mvs_shape = false;   // 這一層繪圖長得像可分眼的立體繪圖（instancing 或 multiview、附件整張 2 層），不論這一刻第二張卡能不能畫
     bool mvs_undec = false;   // 這一層繪圖有 2 層 color 附件還沒認定是不是眼睛陣列（深度取樣先記待定）
-    uint64_t mvs_ak[2] {};    // 這一層繪圖前兩個 2 層附件的 key（log 用）
+    bool mvs_all_full = false;  // 這一層繪圖的所有附件 view 都覆蓋整張 2 層影像
+    uint64_t mvs_ak[2] {};    // 這一層繪圖前兩個 2 層附件的 key（log 與深度正向傳遞用）
     uint8_t mvs_vma = 0, mvs_vmb = 0;  // multiview：這一層繪圖在第一張／第二張卡用的 viewMask（0＝照原樣）
     uint8_t mvs_pk = 0;       // 目前綁的 pipeline 的單眼版種類：0 沒有、1 instancing（改寫過的 vertex shader）、2 multiview（單眼 viewMask）
     uint8_t mvs_want = 0, mvs_bound = 0;  // bit0 第一張卡、bit1 第二張卡：要用／已經綁了單眼版
@@ -982,6 +984,8 @@ namespace {
   void s2b_release(Qp &q, uint32_t first, uint32_t n);
   VkResult s2b_get_query(std::unique_lock<DevMu> &lk, VkDevice dev, VkQueryPool qp, uint32_t first, uint32_t count, VkDeviceSize sz, void *data, VkDeviceSize stride, VkQueryResultFlags fl);
   void s1b_drain_b();
+  void s1b_run_dead();
+  void s1b_flush_all_frees();
   void s1b_defer(std::function<void()> f);
   void slow_free_post(std::function<void()> f);
   void slow_free_flush(int timeout_ms);
@@ -1367,7 +1371,7 @@ namespace {
     std::atomic<int> n_depc {0};              // 目前存活的 2 層深度陣列（深度候選）數；0 時每筆 draw 的深度取樣檢查直接略過
     std::atomic<uint64_t> n_dep_rev {0}, dep_logs {0};  // 被非分眼用途撤回的深度眼睛陣列數；非分眼取樣的 log 次數
     static constexpr int kS = 10;
-    std::atomic<uint64_t> s[kS] {};  // 0 分眼的立體 RP、1 沒分的立體 RP、2 分眼的 draw、3 立體 RP 裡沒有單眼版的 draw、4 逐層 RP 左、5 逐層 RP 右、6 multiview 不合的 draw、7 query 期間不分的 draw
+    std::atomic<uint64_t> s[kS] {};  // 0 分眼的立體 RP、1 沒分的立體 RP、2 分眼的 draw、3 立體 RP 裡沒有單眼版的 draw、4 逐層 RP 左、5 逐層 RP 右、6 multiview 不合的 draw、7 query 期間不分的 draw、8 因不可分附件沒分的立體 RP
     uint64_t sp_frame = 0;
     std::string eyedump_dir;
     uint64_t eyedump_from = 0, eyedump_n = 0;
@@ -2939,13 +2943,24 @@ namespace {
     if (r == VK_SUCCESS && g.B.create_buffer && g.dev_b) {
       VkBuffer bh = VK_NULL_HANDLE;
       VkResult br = g.B.create_buffer(g.dev_b, ci, nullptr, &bh);
-      if (br != VK_SUCCESS && addr) {
+      if (br != VK_SUCCESS && addr && !vs_no_replay()) {
+        // 第一張卡剛釋放又重用了這段 GPU 位址，第二張卡的釋放卻可能還留在錄製佇列、延後銷毀或背景釋放執行緒裡：全部清空再要一次
+        const VkResult br0 = br;
+        const uint64_t tr0 = now_ns();
         g.bda_retry++;
-        s1b_drain_b();
+        s1b_flush_all_frees();
         br = g.B.create_buffer(g.dev_b, ci, nullptr, &bh);
-        if (br != VK_SUCCESS) {
+        if (br == VK_SUCCESS) {
+          if (g.bda_retry <= 8)
+            logfmt("CreateBuffer B capture-replay addr=0x%llx size=%llu init failed (%d), retry succeeded in %.1f ms",
+              (unsigned long long) oc.opaqueCaptureAddress, (unsigned long long) c2.size, (int) br0, (now_ns() - tr0) / 1e6);
+        } else {
           g.bda_alloc_fail++;
+          if (g.bda_alloc_fail <= 32)
+            logfmt("CreateBuffer B capture-replay addr=0x%llx size=%llu failed (init=%d retry=%d, %.1f ms); fallback without replay bit",
+              (unsigned long long) oc.opaqueCaptureAddress, (unsigned long long) c2.size, (int) br0, (int) br, (now_ns() - tr0) / 1e6);
           c2.pNext = oc.pNext;
+          c2.flags &= ~(VkBufferCreateFlags) VK_BUFFER_CREATE_DEVICE_ADDRESS_CAPTURE_REPLAY_BIT;
           br = g.B.create_buffer(g.dev_b, ci, nullptr, &bh);
         }
       }
@@ -3014,7 +3029,11 @@ namespace {
     if (it != g.images.end() && it->second.vs) vs_image_gone(K(h), it->second);  // B 上延後配置的影像：B 的影像在這裡銷毀
     if (it != g.images.end() && it->second.ep_w) ep_image_gone(it->second);
     if (it != g.images.end() && it->second.b && g.B.destroy_image) s1b_defer([b = it->second.b] { g.B.destroy_image(g.dev_b, b, nullptr); });
-    if (it != g.images.end() && it->second.layers == 2 && (it->second.usage & VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT) && !(it->second.usage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT)) g_mvs.n_depc.fetch_sub(1, std::memory_order_relaxed);
+    if (it != g.images.end() && it->second.layers == 2 && (it->second.usage & VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT) && !(it->second.usage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT)) {
+      g_mvs.n_depc.fetch_sub(1, std::memory_order_relaxed);
+      for (auto &kv : g.images)
+        if (kv.second.mvs_fwd_src == K(h)) kv.second.mvs_fwd_src = 0;  // 避免 handle 重用時誤撤回新影像
+    }
     g.images.erase(K(h));
     if (g.A.destroy_image) g.A.destroy_image(dev, h, ac);
   }
@@ -3671,13 +3690,23 @@ namespace {
           br = g.B.alloc_mem(g.dev_b, &bi, nullptr, &m.b);
         }
         if (br != VK_SUCCESS && moc.opaqueCaptureAddress) {
-          // 第一張卡剛釋放又重用了這段 GPU 位址，第二張卡的釋放卻還延後著：等它真的放掉再要一次
+          // 第一張卡剛釋放又重用了這段 GPU 位址，第二張卡的釋放卻可能還留在錄製佇列、延後銷毀或背景執行緒裡：全部清空再要一次
+          const VkResult br0 = br;
+          const uint64_t tr0 = now_ns();
           g.bda_retry++;
-          s1b_drain_b();
+          s1b_flush_all_frees();
           br = g.B.alloc_mem(g.dev_b, &bi, nullptr, &m.b);
-          if (br != VK_SUCCESS) {
+          if (br == VK_SUCCESS) {
+            if (g.bda_retry <= 8)
+              logfmt("AllocMem B capture-replay addr=0x%llx size=%llu init failed (%d), retry succeeded in %.1f ms",
+                (unsigned long long) moc.opaqueCaptureAddress, (unsigned long long) sz, (int) br0, (now_ns() - tr0) / 1e6);
+          } else {
             g.bda_alloc_fail++;
-            bi.pNext = moc.pNext;  // 要不到同樣的位址就隨便給；真的有人拿位址時 GetBda 會發現不同、停用分眼
+            if (g.bda_alloc_fail <= 32)
+              logfmt("AllocMem B capture-replay addr=0x%llx size=%llu failed (init=%d retry=%d, %.1f ms); fallback without replay bit",
+                (unsigned long long) moc.opaqueCaptureAddress, (unsigned long long) sz, (int) br0, (int) br, (now_ns() - tr0) / 1e6);
+            bi.pNext = moc.pNext;  // 要不到同樣的位址就隨便給，並拿掉 capture-replay 旗標以免佔住 A 之後要用的位址區間；真的有人拿位址時 GetBda 會發現不同、停用分眼
+            if (ex.has_flags) ex.flags.flags &= ~(VkMemoryAllocateFlags) VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_CAPTURE_REPLAY_BIT;
             br = g.B.alloc_mem(g.dev_b, &bi, nullptr, &m.b);
           }
         }
@@ -4000,7 +4029,7 @@ namespace {
       c->has_pipe = false;
       c->mvs_pf = 0;
       c->draw_inst = 0;
-      c->mvs_split = c->mvs_tgt = c->mvs_shape = c->mvs_undec = false;
+      c->mvs_split = c->mvs_tgt = c->mvs_shape = c->mvs_undec = c->mvs_all_full = false;
       c->mvs_vma = c->mvs_vmb = c->mvs_pk = c->mvs_want = c->mvs_bound = 0;
       c->mvs_pa = c->mvs_pb = VK_NULL_HANDLE;
       c->has_sets = false;
