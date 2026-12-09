@@ -1,0 +1,463 @@
+/**
+ * @file tests/unit/test_vr_compat.cpp
+ * @brief Test §VR-COMPAT 相容性階梯的純邏輯：src/vr/vr_compat.h（從哪一步開始、結果怎麼記、換 build）與
+ *        src/vr/vr_compat_health.h（等 runtime 的失敗歸咎、接上之後的判斷、轉換層 log、介面掃描）。
+ */
+// test imports
+#include "../tests_common.h"
+
+// standard includes
+#include <string>
+
+// local imports
+#include <src/vr/vr_compat.h>
+#include <src/vr/vr_compat_health.h>
+
+namespace vc = vr::compat;
+
+namespace {
+  vc::avail_list_t avail(bool dual, bool runtime, bool steamvr) {
+    vc::avail_list_t a;
+    a[0] = {dual, dual ? "" : "dual not available"};
+    a[1] = {runtime, runtime ? "" : "runtime not available"};
+    a[2] = {steamvr, steamvr ? "" : "no SteamVR"};
+    return a;
+  }
+
+  vc::avail_list_t windows_all() {
+    return avail(true, true, true);
+  }
+
+  vc::avail_list_t linux_all() {
+    return avail(true, true, false);
+  }
+
+  vc::game_record_t failed_on(const std::string &build, std::initializer_list<vc::step_e> steps) {
+    vc::game_record_t r;
+    r.buildid = build;
+    for (const auto s : steps) {
+      r.failed[s].reason = std::string(vc::step_name(s)) + " broke";
+      r.failed[s].count = 1;
+    }
+    return r;
+  }
+}  // namespace
+
+// ── 從哪一步開始 ──────────────────────────────────────────────────────────
+
+TEST(VrCompatLadder, NoRecordPicksTheBestAvailableStep) {
+  EXPECT_EQ(vc::choose(windows_all(), {}).step, vc::step_e::dual);
+  EXPECT_EQ(vc::choose(linux_all(), {}).step, vc::step_e::dual);
+  // Windows：一卡一眼不可用（單卡主機、不在清單）→ runtime；runtime 路徑也關著 → SteamVR
+  EXPECT_EQ(vc::choose(avail(false, true, true), {}).step, vc::step_e::runtime);
+  EXPECT_EQ(vc::choose(avail(false, false, true), {}).step, vc::step_e::steamvr);
+  // Linux 單卡主機
+  EXPECT_EQ(vc::choose(avail(false, true, false), {}).step, vc::step_e::runtime);
+  const auto none = vc::choose(avail(false, false, false), {});
+  EXPECT_FALSE(none.any);
+}
+
+TEST(VrCompatLadder, FailedStepIsSkippedOnTheSameBuild) {
+  const auto r = failed_on("100", {vc::step_e::dual});
+  const vc::ladder_ctx_t ctx {&r, "100", "2.0.528"};
+  const auto c = vc::choose(windows_all(), ctx);
+  EXPECT_EQ(c.step, vc::step_e::runtime);
+  EXPECT_FALSE(c.floor_forced);
+  EXPECT_FALSE(c.retry_new_build);
+  EXPECT_NE(c.skipped.find("dual failed before on build 100"), std::string::npos) << c.skipped;
+  EXPECT_EQ(vc::choose(linux_all(), ctx).step, vc::step_e::runtime);
+}
+
+TEST(VrCompatLadder, RuntimeFailureAlsoSkipsDual) {
+  // 一卡一眼跑在同一套 runtime 上：單卡 runtime 失敗過，dual 也跳過，Windows 直接走 SteamVR
+  const auto r = failed_on("100", {vc::step_e::runtime});
+  const vc::ladder_ctx_t ctx {&r, "100", "v"};
+  const auto c = vc::choose(windows_all(), ctx);
+  EXPECT_EQ(c.step, vc::step_e::steamvr);
+  EXPECT_NE(c.skipped.find("the runtime path it builds on failed"), std::string::npos) << c.skipped;
+  std::string why;
+  EXPECT_TRUE(vc::step_blocked(ctx, vc::step_e::dual, &why));
+  EXPECT_FALSE(vc::step_blocked(ctx, vc::step_e::steamvr, &why));
+}
+
+TEST(VrCompatLadder, EveryStepFailedStillReturnsTheFloor) {
+  const auto w = failed_on("100", {vc::step_e::dual, vc::step_e::runtime, vc::step_e::steamvr});
+  const auto cw = vc::choose(windows_all(), {&w, "100", "v"});
+  EXPECT_TRUE(cw.any);
+  EXPECT_TRUE(cw.floor_forced);
+  EXPECT_EQ(cw.step, vc::step_e::steamvr);
+  // Linux：最底是 runtime（SteamVR 不可用）
+  const auto l = failed_on("100", {vc::step_e::dual, vc::step_e::runtime});
+  const auto cl = vc::choose(linux_all(), {&l, "100", "v"});
+  EXPECT_TRUE(cl.floor_forced);
+  EXPECT_EQ(cl.step, vc::step_e::runtime);
+  // 只有一卡一眼可用又失敗過（理論上不會，但不能回「沒有」）
+  const auto cd = vc::choose(avail(true, false, false), {&l, "100", "v"});
+  EXPECT_TRUE(cd.any);
+  EXPECT_EQ(cd.step, vc::step_e::dual);
+}
+
+TEST(VrCompatLadder, NewBuildRetriesTheBestStepOnce) {
+  auto r = failed_on("100", {vc::step_e::dual, vc::step_e::runtime});
+  // 遊戲更新成 101：再試最好的那一步
+  const auto c = vc::choose(windows_all(), {&r, "101", "v"});
+  EXPECT_EQ(c.step, vc::step_e::dual);
+  EXPECT_TRUE(c.retry_new_build);
+  // 這一次 dual 又失敗：寫回紀錄時舊 build 的結果清掉，只剩這一次的
+  vc::note_failure(r, vc::step_e::dual, "101", "layer declined", "dual_degraded", "2.0.528", 50);
+  EXPECT_EQ(r.buildid, "101");
+  EXPECT_EQ(r.prev_buildid, "100");
+  EXPECT_EQ(r.failed.size(), 1u);
+  EXPECT_EQ(r.failed.at(vc::step_e::dual).count, 1u);
+  // 下一場同一個 build：dual 跳過、runtime 再試（runtime 的舊失敗已經清掉）
+  const auto c2 = vc::choose(windows_all(), {&r, "101", "v"});
+  EXPECT_EQ(c2.step, vc::step_e::runtime);
+  EXPECT_FALSE(c2.retry_new_build);
+}
+
+TEST(VrCompatLadder, UnknownBuildKeepsTheRecord) {
+  const auto r = failed_on("100", {vc::step_e::dual});
+  // 協商時還不知道現在的 build（快取沒有）：照紀錄原樣
+  EXPECT_EQ(vc::choose(windows_all(), {&r, "", "v"}).step, vc::step_e::runtime);
+  // 紀錄沒有 build（舊的一卡一眼失敗紀錄移轉來的）：照樣擋
+  const auto m = failed_on("", {vc::step_e::dual});
+  const auto c = vc::choose(linux_all(), {&m, "555", "v"});
+  EXPECT_EQ(c.step, vc::step_e::runtime);
+  EXPECT_FALSE(c.retry_new_build);
+}
+
+TEST(VrCompatLadder, ScanVerdictBlocksTheRuntimeStepsForThatBuildAndVersion) {
+  vc::game_record_t r;
+  r.buildid = "100";
+  r.scan = {"100", "2.0.528", "unsupported", "IVRSystem_026 (shim has 022)", 1};
+  const auto c = vc::choose(windows_all(), {&r, "100", "2.0.528"});
+  EXPECT_EQ(c.step, vc::step_e::steamvr);
+  // server 換版（轉換層跟著換）→ 不再擋
+  EXPECT_EQ(vc::choose(windows_all(), {&r, "100", "2.0.529"}).step, vc::step_e::dual);
+  // 遊戲換 build → 不再擋（再掃一次）
+  EXPECT_EQ(vc::choose(windows_all(), {&r, "101", "2.0.528"}).step, vc::step_e::dual);
+  // Linux 沒有 SteamVR：還是用最底的 runtime
+  const auto cl = vc::choose(linux_all(), {&r, "100", "2.0.528"});
+  EXPECT_EQ(cl.step, vc::step_e::runtime);
+  EXPECT_TRUE(cl.floor_forced);
+}
+
+// ── 結果怎麼記 ────────────────────────────────────────────────────────────
+
+TEST(VrCompatRecord, OkClearsThatStepsFailureAndSetsLastOk) {
+  vc::game_record_t r;
+  vc::note_failure(r, vc::step_e::runtime, "100", "no frames", "no_first_frame", "v1", 10);
+  vc::note_failure(r, vc::step_e::runtime, "100", "no frames again", "no_first_frame", "v1", 20);
+  EXPECT_EQ(r.failed.at(vc::step_e::runtime).count, 2u);
+  EXPECT_EQ(r.failed.at(vc::step_e::runtime).reason, "no frames again");
+  EXPECT_EQ(r.failed.at(vc::step_e::runtime).time, 20);
+  vc::note_ok(r, vc::step_e::runtime, "100", "v2", 30);
+  EXPECT_TRUE(r.failed.empty());
+  ASSERT_TRUE(r.last_ok.has_value());
+  EXPECT_EQ(*r.last_ok, vc::step_e::runtime);
+  EXPECT_EQ(r.last_ok_version, "v2");
+  // 可用的那一步之後失敗了：last_ok 清掉
+  vc::note_failure(r, vc::step_e::runtime, "100", "black", "black_frames", "v2", 40);
+  EXPECT_FALSE(r.last_ok.has_value());
+}
+
+TEST(VrCompatRecord, MigratedRecordAdoptsTheFirstBuildWithoutReset) {
+  vc::game_record_t r;
+  r.failed[vc::step_e::dual].reason = "legacy";
+  EXPECT_FALSE(vc::adopt_build(r, "777"));
+  EXPECT_EQ(r.buildid, "777");
+  EXPECT_EQ(r.failed.count(vc::step_e::dual), 1u);
+  vc::note_ok(r, vc::step_e::runtime, "777", "v", 1);
+  EXPECT_EQ(r.failed.count(vc::step_e::dual), 1u);  // 移轉來的失敗留到遊戲更新或網頁清除
+  EXPECT_TRUE(vc::adopt_build(r, "778"));
+  EXPECT_TRUE(r.failed.empty());
+  EXPECT_EQ(r.prev_buildid, "777");
+  // 記結果時不知道 build：不動 build 號
+  vc::note_failure(r, vc::step_e::dual, "", "x", "y", "v", 2);
+  EXPECT_EQ(r.buildid, "778");
+}
+
+TEST(VrCompatRecord, StepNamesRoundTrip) {
+  for (const auto s : {vc::step_e::dual, vc::step_e::runtime, vc::step_e::steamvr}) {
+    const auto p = vc::parse_step(vc::step_name(s));
+    ASSERT_TRUE(p.has_value());
+    EXPECT_EQ(*p, s);
+  }
+  EXPECT_FALSE(vc::parse_step("Dual").has_value());
+  EXPECT_TRUE(vc::is_floor(vc::step_e::runtime, true));
+  EXPECT_FALSE(vc::is_floor(vc::step_e::runtime, false));
+  EXPECT_TRUE(vc::is_floor(vc::step_e::steamvr, false));
+}
+
+TEST(VrCompatRecord, AcfBuildid) {
+  const char *acf = "\"AppState\"\n{\n\t\"appid\"\t\t\"488310\"\n\t\"name\"\t\t\"Eleven Table Tennis\"\n\t\"buildid\"\t\t\"16754321\"\n\t\"StateFlags\"\t\t\"4\"\n}\n";
+  EXPECT_EQ(vc::acf_buildid(acf), "16754321");
+  EXPECT_EQ(vc::acf_buildid("\"AppState\"\n{\n\"buildid\" \"12a\"\n}\n"), "");
+  EXPECT_EQ(vc::acf_buildid("\"AppState\"\n{\n\"appid\" \"1\"\n}\n"), "");
+  EXPECT_EQ(vc::acf_buildid("garbage"), "");
+}
+
+// ── 等 runtime 的失敗歸咎 ─────────────────────────────────────────────────
+
+TEST(VrCompatHealth, WaitFailureAttribution) {
+  EXPECT_TRUE(vc::wait_failure_attributable(true, false, true));  // 遊戲起來了卻沒接上／接上前就結束
+  EXPECT_FALSE(vc::wait_failure_attributable(false, false, true));  // 遊戲從沒出現（Steam 在主機等使用者）
+  EXPECT_FALSE(vc::wait_failure_attributable(true, true, true));  // 開場前就開著
+  EXPECT_FALSE(vc::wait_failure_attributable(true, false, false));  // 設定沒切到我們的 runtime
+}
+
+// ── 接上之後的判斷 ────────────────────────────────────────────────────────
+
+TEST(VrCompatHealth, NoFirstFrameFailsOnlyAboveTheFloor) {
+  vc::active_obs_t o;
+  o.since_hello_ms = 119000;
+  EXPECT_EQ(vc::evaluate_active(o).kind, vc::verdict_e::pending);
+  o.since_hello_ms = 121000;
+  auto v = vc::evaluate_active(o);
+  EXPECT_EQ(v.kind, vc::verdict_e::failed);
+  EXPECT_EQ(v.check, "no_first_frame");
+  EXPECT_TRUE(v.end_session);
+  o.floor = true;
+  v = vc::evaluate_active(o);
+  EXPECT_EQ(v.kind, vc::verdict_e::note);
+  EXPECT_FALSE(v.end_session);
+  // 遊戲已經結束：不判斷（那是收場）
+  o.floor = false;
+  o.game_alive = false;
+  EXPECT_EQ(vc::evaluate_active(o).kind, vc::verdict_e::pending);
+}
+
+TEST(VrCompatHealth, HealthyAfterFramesFlowLongEnough) {
+  vc::active_obs_t o;
+  o.since_hello_ms = 30000;
+  o.streamed_ms = 19000;
+  EXPECT_EQ(vc::evaluate_active(o).kind, vc::verdict_e::pending);
+  o.streamed_ms = 21000;
+  EXPECT_EQ(vc::evaluate_active(o).kind, vc::verdict_e::healthy);
+}
+
+TEST(VrCompatHealth, BlackFramesNeedLumaAndALongWindow) {
+  vc::active_obs_t o;
+  o.since_hello_ms = 90000;
+  o.streamed_ms = 70000;
+  // 沒有亮度取樣：不判黑，照幀算可用
+  EXPECT_EQ(vc::evaluate_active(o).kind, vc::verdict_e::healthy);
+  o.luma_available = true;
+  o.luma_dark_ms = 50000;
+  EXPECT_EQ(vc::evaluate_active(o).kind, vc::verdict_e::pending);  // 載入畫面常是黑的：還沒到上限、也不能算可用
+  o.luma_dark_ms = 61000;
+  auto v = vc::evaluate_active(o);
+  EXPECT_EQ(v.kind, vc::verdict_e::failed);
+  EXPECT_EQ(v.check, "black_frames");
+  o.luma_bright_seen = true;
+  o.luma_dark_ms = -1;
+  EXPECT_EQ(vc::evaluate_active(o).kind, vc::verdict_e::healthy);
+  EXPECT_TRUE(vc::luma_dark(16));
+  EXPECT_TRUE(vc::luma_dark(24));
+  EXPECT_FALSE(vc::luma_dark(25));
+}
+
+TEST(VrCompatHealth, DualNeedsTheSecondGpuToStream) {
+  vc::active_obs_t o;
+  o.since_hello_ms = 40000;
+  o.streamed_ms = 25000;
+  o.dual_layer = true;
+  // 第二張卡那一眼還沒有幀、整體才 25 秒：等
+  EXPECT_EQ(vc::evaluate_active(o).kind, vc::verdict_e::pending);
+  o.streamed_ms = 31000;
+  auto v = vc::evaluate_active(o);
+  EXPECT_EQ(v.kind, vc::verdict_e::note);
+  EXPECT_EQ(v.check, "dual_not_split");
+  EXPECT_TRUE(v.dual_only);
+  EXPECT_FALSE(v.end_session);
+  o.eye1_streamed_ms = 21000;
+  EXPECT_EQ(vc::evaluate_active(o).kind, vc::verdict_e::healthy);
+  o.gpu_failure = "Xid 79 on GPU 1";
+  v = vc::evaluate_active(o);
+  EXPECT_EQ(v.kind, vc::verdict_e::failed);
+  EXPECT_EQ(v.check, "second_gpu");
+  EXPECT_TRUE(v.dual_only);
+  EXPECT_TRUE(v.end_session);
+}
+
+// ── 一卡一眼有沒有真的分眼（layer 的 SplitStats）─────────────────────────
+
+namespace {
+  vc::split_sample_t sample(int64_t t_ms, uint32_t split_pm, uint32_t one_gpu_pm, uint32_t draws = 1200) {
+    vc::split_sample_t s;
+    s.since_active_ms = t_ms;
+    s.split_permille = split_pm;
+    s.one_gpu_permille = one_gpu_pm;
+    s.draws_per_frame = draws;
+    return s;
+  }
+}  // namespace
+
+TEST(VrCompatSplit, EttNotClassifyingTheEyesFallsBackAfterWarmup) {
+  // 12-09 host：左眼=0 右眼=0、每個 draw 兩張卡都送（只送一張卡的 draw＝0）
+  vc::split_judge_t j;
+  EXPECT_EQ(vc::judge_split(j, sample(5000, 0, 0)), vc::split_verdict_e::ignored);  // 暖機中
+  EXPECT_EQ(vc::judge_split(j, sample(10000, 0, 0)), vc::split_verdict_e::suspect);
+  EXPECT_EQ(vc::judge_split(j, sample(15000, 0, 0)), vc::split_verdict_e::suspect);
+  EXPECT_EQ(vc::judge_split(j, sample(20000, 0, 0)), vc::split_verdict_e::not_splitting);
+  EXPECT_FALSE(j.good_seen);
+}
+
+TEST(VrCompatSplit, SplittingResetsAndMultiviewCounts) {
+  vc::split_judge_t j;
+  EXPECT_EQ(vc::judge_split(j, sample(10000, 0, 0)), vc::split_verdict_e::suspect);
+  // 有分眼的視窗：重新起算
+  EXPECT_EQ(vc::judge_split(j, sample(15000, 600, 550)), vc::split_verdict_e::splitting);
+  EXPECT_TRUE(j.good_seen);
+  EXPECT_EQ(vc::judge_split(j, sample(20000, 0, 0)), vc::split_verdict_e::suspect);
+  EXPECT_EQ(vc::judge_split(j, sample(25000, 0, 0)), vc::split_verdict_e::suspect);
+  EXPECT_EQ(vc::judge_split(j, sample(30000, 0, 0)), vc::split_verdict_e::not_splitting);
+  // multiview：每個 draw 都送兩張卡（只送一張卡＝0），但分到單眼的比例高＝有分
+  vc::split_judge_t m;
+  EXPECT_EQ(vc::judge_split(m, sample(10000, 900, 0)), vc::split_verdict_e::splitting);
+  // 只送一張卡的比例高（第二張卡有省到）也算
+  vc::split_judge_t a;
+  EXPECT_EQ(vc::judge_split(a, sample(10000, 0, 400)), vc::split_verdict_e::splitting);
+}
+
+TEST(VrCompatSplit, FewDrawsDoNotCount) {
+  vc::split_judge_t j;
+  // 載入畫面：每幀 draw 很少的視窗不算壞也不算好
+  for (int64_t t = 10000; t <= 60000; t += 5000) {
+    EXPECT_EQ(vc::judge_split(j, sample(t, 0, 0, 8)), vc::split_verdict_e::ignored);
+  }
+  EXPECT_FALSE(j.good_seen);
+  EXPECT_EQ(j.bad_since_ms, -1);
+}
+
+TEST(VrCompatSplit, DualHealthyNeedsConfirmedSplitWhenTheLayerReports) {
+  vc::active_obs_t o;
+  o.since_hello_ms = 25000;
+  o.streamed_ms = 24000;
+  o.dual_layer = true;
+  o.eye1_streamed_ms = 23000;
+  o.split_reports = 3;
+  o.split_good = false;
+  EXPECT_EQ(vc::evaluate_active(o).kind, vc::verdict_e::pending);  // 還沒證實有分眼：不記可用
+  o.split_good = true;
+  EXPECT_EQ(vc::evaluate_active(o).kind, vc::verdict_e::healthy);
+  // 舊 layer（不送統計）：30 秒後照以前
+  o.split_reports = 0;
+  o.split_good = false;
+  EXPECT_EQ(vc::evaluate_active(o).kind, vc::verdict_e::pending);
+  o.since_hello_ms = 31000;
+  EXPECT_EQ(vc::evaluate_active(o).kind, vc::verdict_e::healthy);
+}
+
+// ── 轉換層 log ────────────────────────────────────────────────────────────
+
+TEST(VrCompatShim, XrizerUnknownInterfaces) {
+  const char *log =
+    "[2026-12-09T10:00:00Z INFO  xrizer] xrizer v0.6\n"
+    "[2026-12-09T10:00:01Z WARN  xrizer::clientcore] app requested unknown interface \"IVRHeadsetView_001\"\n"
+    "[2026-12-09T10:00:01Z WARN  xrizer::clientcore] app asked about unknown interface \"FnTable:IVRIOBuffer_002\"\n";
+  auto r = vc::parse_shim_log(log);
+  EXPECT_FALSE(r.fatal);
+  EXPECT_EQ(r.unknown.size(), 2u);
+  EXPECT_EQ(r.unknown.count("IVRHeadsetView_001"), 1u);
+  EXPECT_EQ(r.unknown.count("IVRIOBuffer_002"), 1u);
+  auto v = vc::judge_shim(r, "xrizer");
+  EXPECT_FALSE(v.fail);  // 非核心介面：只記下來
+  EXPECT_EQ(v.unknown_list, "IVRHeadsetView_001,IVRIOBuffer_002");
+  // 核心介面沒有：這一場不會起來
+  r = vc::parse_shim_log("WARN xrizer::clientcore] app requested unknown interface \"IVRSystem_027\"\n");
+  v = vc::judge_shim(r, "xrizer");
+  EXPECT_TRUE(v.fail);
+  EXPECT_NE(v.reason.find("IVRSystem_027"), std::string::npos);
+  r = vc::parse_shim_log("ERROR xrizer::clientcore] Application requested unknown ClientCore version: \"IVRClientCore_004\"\n");
+  EXPECT_TRUE(r.fatal);
+  EXPECT_TRUE(vc::judge_shim(r, "xrizer").fail);
+}
+
+TEST(VrCompatShim, OpenCompositeAbortAndStub) {
+  auto r = vc::parse_shim_log("[12:00:00] main:10\t- starting\r\n[12:00:01] oovr_abort_raw:55\t- Abort!\r\n[12:00:01] x:1\t- Hit stubbed file at OpenOVR/Reimpl/BaseInput.cpp:900 func GetFoo\r\n");
+  EXPECT_TRUE(r.fatal);
+  EXPECT_NE(r.fatal_line.find("Abort!"), std::string::npos);
+  EXPECT_EQ(r.fatal_line.find('\r'), std::string::npos);  // 不可印的字換掉
+  EXPECT_TRUE(vc::judge_shim(r, "OpenComposite").fail);
+  // 一般的 log 不算
+  r = vc::parse_shim_log("[12:00:00] init:1\t- Using OpenXR runtime VipleStream\n");
+  EXPECT_FALSE(r.fatal);
+  EXPECT_TRUE(r.unknown.empty());
+  EXPECT_FALSE(vc::judge_shim(r, "OpenComposite").fail);
+}
+
+// ── 介面掃描 ──────────────────────────────────────────────────────────────
+
+TEST(VrCompatScan, ExtractAsciiAndUtf16) {
+  std::string bin;
+  for (const char *piece : {"IVRSystem_022", "IVRCompositor_027", "FnTable:IVRInput_010", "IVRFoo_1234"}) {
+    bin.push_back('\0');
+    bin.push_back('\x01');
+    bin += piece;
+  }
+  bin.push_back('\0');
+  // UTF-16LE "IVRChaperone_004"
+  const std::string u16name = "IVRChaperone_004";
+  for (const char c : u16name) {
+    bin.push_back(c);
+    bin.push_back('\0');
+  }
+  vc::iface_map_t m;
+  vc::extract_ifaces(bin, m);
+  EXPECT_EQ(m["IVRSystem"].count(22), 1u);
+  EXPECT_EQ(m["IVRCompositor"].count(27), 1u);
+  EXPECT_EQ(m["IVRInput"].count(10), 1u);
+  EXPECT_EQ(m.count("IVRFoo"), 0u);  // 四位數不是版本
+  EXPECT_EQ(m["IVRChaperone"].count(4), 1u);
+  // Rust 的字串常數沒有結尾 0、一個接一個
+  vc::iface_map_t rust;
+  vc::extract_ifaces("IVRSystem_026IVRSystem_023IVRCompositor_028", rust);
+  EXPECT_EQ(rust["IVRSystem"].size(), 2u);
+  EXPECT_EQ(rust["IVRCompositor"].count(28), 1u);
+}
+
+TEST(VrCompatScan, CompareCoreInterfaces) {
+  vc::iface_map_t shim {{"IVRSystem", {19, 22}}, {"IVRCompositor", {22, 26, 27}}, {"IVRInput", {7, 10}}};
+  vc::iface_map_t game {{"IVRSystem", {22}}, {"IVRCompositor", {27}}, {"IVRInput", {10}}, {"IVRClientCore", {3}}};
+  EXPECT_EQ(vc::compare_ifaces(game, shim).verdict, "ok");
+  game["IVRSystem"] = {23};
+  auto v = vc::compare_ifaces(game, shim);
+  EXPECT_EQ(v.verdict, "unsupported");
+  EXPECT_NE(v.detail.find("IVRSystem_023"), std::string::npos) << v.detail;
+  // 一款遊戲裡有好幾個版本（Unity 舊內建 VR＋XR 外掛）：有一個對得上就算
+  game["IVRSystem"] = {19, 23};
+  EXPECT_EQ(vc::compare_ifaces(game, shim).verdict, "ok");
+  // 非核心介面缺版本：只寫在 detail
+  game["IVRInput"] = {11};
+  v = vc::compare_ifaces(game, shim);
+  EXPECT_EQ(v.verdict, "ok");
+  EXPECT_NE(v.detail.find("IVRInput_011"), std::string::npos);
+  // 只有 openvr_api.dll（IVRClientCore）：不是能判斷的檔
+  EXPECT_EQ(vc::compare_ifaces({{"IVRClientCore", {3}}}, shim).verdict, "not_openvr");
+  // 轉換層的字串找不到：不判
+  EXPECT_EQ(vc::compare_ifaces(game, {{"IVRClientCore", {3}}}).verdict, "unknown");
+}
+
+TEST(VrCompatScan, CandidateFiles) {
+  EXPECT_TRUE(vc::scan_candidate("openvr_api.dll", 0));
+  EXPECT_TRUE(vc::scan_candidate("game_data/plugins/x86_64/openvr_api.dll", 3));
+  EXPECT_TRUE(vc::scan_candidate("game_data/plugins/x86_64/xrsdkopenvr.dll", 3));
+  EXPECT_TRUE(vc::scan_candidate("game_data/il2cpp_data/metadata/global-metadata.dat", 3));
+  EXPECT_TRUE(vc::scan_candidate("game_data/managed/assembly-csharp.dll", 2));
+  EXPECT_TRUE(vc::scan_candidate("unityplayer.dll", 0));
+  EXPECT_TRUE(vc::scan_candidate("pong_waves_vr.exe", 0));
+  EXPECT_TRUE(vc::scan_candidate("bin/game.exe", 1));
+  EXPECT_TRUE(vc::scan_candidate("mygame/binaries/win64/mygame-win64-shipping.exe", 3));
+  EXPECT_FALSE(vc::scan_candidate("tools/deep/helper.exe", 2));
+  EXPECT_FALSE(vc::scan_candidate("game_data/plugins/fmod.dll", 2));
+  EXPECT_FALSE(vc::scan_candidate("readme.txt", 0));
+}
+
+TEST(VrCompatScan, IfaceFamily) {
+  EXPECT_EQ(vc::iface_family("IVRSystem_022"), "IVRSystem");
+  EXPECT_EQ(vc::iface_family("IVRSystem_22"), "");
+  EXPECT_EQ(vc::iface_family("Foo_022"), "");
+  EXPECT_TRUE(vc::core_family("IVRCompositor"));
+  EXPECT_FALSE(vc::core_family("IVRInput"));
+}

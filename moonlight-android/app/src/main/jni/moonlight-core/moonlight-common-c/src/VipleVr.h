@@ -402,6 +402,9 @@ typedef struct _VIPLE_VR_FRAME_HEADER_GAZE {
 // §VR-DUALGPU B5：一卡一眼中途停了（第一張卡改畫兩眼，畫面不斷）。payload {u8 code, u8 reason}，reason＝DegradeReason
 // （Sunshine/tools/linux_vr/common/viple_vr_ipc.h：1 不支援的功能、2 兩張卡記憶體位址不同、3 立體繪圖認不出、4 核對不符、5 開發注入）
 #define VIPLE_VR_NOTICE_DUAL_GPU_DEGRADED 6
+// §VR-COMPAT（2026-12-09）：NOTICE 6 的 reason 0x80 起是 host 自己的判斷（不是 layer 回報的 DegradeReason）。
+// 0x80＝一卡一眼在這款遊戲起不來，host 在同一次啟動裡結束遊戲、改用單卡重開（頭盔繼續等）
+#define VIPLE_VR_DUAL_NOTICE_RELAUNCH_ONE_GPU 0x80
 
 // LOSS.reason
 #define VIPLE_VR_LOSS_NETWORK       1  // depacketizer 偵測到掉幀
@@ -454,6 +457,12 @@ typedef struct _VIPLE_VR_FRAME_HEADER_GAZE {
 // §VR-DUALGPU B5（2026-12-07）：ERROR。一卡一眼場次中第二張顯示卡出錯（驅動回報 Xid，或第二條擷取連線 2 秒沒有幀）：
 // host 記下失敗、結束遊戲並收掉這一場，下一場這款遊戲改用單卡。不認得的 client 顯示成一般錯誤
 #define VIPLE_VR_STATE_CODE_DUAL_GPU_FAILED        25
+// §VR-COMPAT（2026-12-09）：ERROR。這款遊戲用 host 自己的 VR runtime 起不來（健康檢查判定，見 Sunshine docs/specs/vr_compat_ladder.md）。
+// host 記下來了，下一次啟動自動改用較相容的方式（Windows：SteamVR）。不認得的 client 顯示成一般錯誤
+#define VIPLE_VR_STATE_CODE_COMPAT_NEXT_MODE       26
+// §VR-COMPAT：ERROR。這款遊戲要的 OpenVR 介面，host 隨附的轉換層（Linux 的 xrizer）沒有，也沒有別的方式可退。
+// 不認得的 client 顯示成一般錯誤
+#define VIPLE_VR_STATE_CODE_COMPAT_UNSUPPORTED     27
 
 typedef struct _VIPLE_VR_TLV_LOSS {
     uint32_t firstLost;  // 幀號（含）

@@ -28,6 +28,7 @@ namespace platf::linux_vr {
     std::string name;
     std::filesystem::path install_dir;  ///< <收藏庫>/steamapps/common/<installdir>
     uint32_t state_flags = 0;
+    std::string buildid;  ///< §VR-COMPAT：appmanifest 的 buildid（相容性紀錄以它分 build；沒有＝空）
     std::string image;  ///< librarycache 的直式封面（沒有就橫幅），都沒有＝空
   };
 

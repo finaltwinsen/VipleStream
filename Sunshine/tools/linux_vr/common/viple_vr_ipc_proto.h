@@ -333,6 +333,10 @@ namespace viple_vr_ipc {
     DualDeclined = 2,  ///< 不分眼（只看到一張卡、擴充不夠……）：runtime 自己擷取並排
     /// §VR-DUALGPU B5：分眼成立過、場次中途停了。layer 改成第一張卡畫兩眼、兩條擷取連線都從第一張卡送（runtime 不必換）
     DualDegraded = 3,
+    /// §VR-COMPAT（2026-12-09）：只走 LayerReport（viple_vr_layer_report 不收）。分眼成立的 layer 每個 MP-STAT 視窗（約 5 秒）
+    /// 報一次「draw 真的有沒有分到單眼」（欄位的意義見 make_split_stats）。server 看它判斷一卡一眼名義上成立、實際上兩張卡都在
+    /// 畫兩眼（例：認不出眼睛陣列，每個 draw 都送兩張卡）。版面不變、kVersion 不變；舊 server 只記一行 log
+    SplitStats = 4,
   };
 
   inline LayerReport make_layer_report(LayerState state, DegradeReason reason, uint32_t pid, const char *detail) {
@@ -350,6 +354,22 @@ namespace viple_vr_ipc {
     if (d != Decode::Ok) return d;
     std::memcpy(&out, bytes, sizeof(out));
     return Decode::Ok;
+  }
+
+  /// §VR-COMPAT：SplitStats 的欄位。reason 低 16 位＝分到單眼的 draw 佔全部的千分比（逐眼分類的左／右眼＋multiview 分眼的 draw），
+  /// 高 16 位＝只送一張卡的 draw 佔全部的千分比；reserved＝每幀 draw 數（上限 65535）；detail＝給 log 的每幀數字
+  inline LayerReport make_split_stats(uint32_t pid, uint32_t split_permille, uint32_t one_gpu_permille, uint32_t draws_per_frame, const char *detail) {
+    LayerReport m = make_layer_report(LayerState::SplitStats, DegradeReason::Unknown, pid, detail);
+    m.reason = (split_permille > 1000 ? 1000u : split_permille) | ((one_gpu_permille > 1000 ? 1000u : one_gpu_permille) << 16);
+    m.reserved = draws_per_frame > 65535 ? 65535u : draws_per_frame;
+    return m;
+  }
+
+  inline void split_stats_fields(const LayerReport &m, uint32_t *split_permille, uint32_t *one_gpu_permille, uint32_t *draws_per_frame) {
+    const uint32_t s = m.reason & 0xffffu, o = m.reason >> 16;
+    if (split_permille) *split_permille = s > 1000 ? 1000u : s;
+    if (one_gpu_permille) *one_gpu_permille = o > 1000 ? 1000u : o;
+    if (draws_per_frame) *draws_per_frame = m.reserved;
   }
 
   struct LayerInfo {

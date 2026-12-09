@@ -9,6 +9,10 @@
  * 驅動），網頁 VR 分頁列出並可清除（單筆或全部）。
  *
  * 這個檔只用標準函式庫與 nlohmann::json，不碰 log：server 與 tests/linux_vr 都直接 include。
+ *
+ * §VR-COMPAT（2026-12-09）：失敗紀錄改由相容性紀錄 vr_compat_state.json 管（vr_compat_store.h，以 appid＋Steam buildid 記
+ * 每一步的結果）。server 啟動時把這個舊檔併過去並改名成 .migrated；server 不再寫這個檔。下面的讀寫函式留給移轉（load_state）
+ * 與既有的測試；故障注入與第二條擷取停送的判斷照舊在這裡。
  */
 #pragma once
 

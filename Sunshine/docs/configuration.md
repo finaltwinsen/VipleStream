@@ -2372,7 +2372,12 @@ editing the `conf` file in a text editor. Use the examples as reference.
             <br><br>
             One GPU per eye: on this path the server also uses two NVIDIA graphics cards, one per eye, under the same
             rules as a Linux host (`vr_dual_gpu`, `vr_dual_gpu_try_unlisted`, the list of games, the two cards being
-            close enough in speed, the local failure records). The dual-GPU layer `VkLayer_viple_dualgpu.dll` must then be in
+            close enough in speed, the local compatibility records). Compatibility records: every PCVR launch starts with
+            the best available mode (one GPU per eye, then one GPU on this path, then SteamVR) and checks it (the game
+            connects to the runtime, frames arrive, the translation layer does not give up). A mode that fails is
+            remembered for that game's Steam build and skipped next time; one GPU per eye that fails falls back to one GPU
+            within the same launch, while this path falls back to SteamVR at the next launch. A game update tries the best
+            mode again. The records are listed on the VR tab, where they can be cleared. The dual-GPU layer `VkLayer_viple_dualgpu.dll` must then be in
             the same `vr` folder; for the session the server registers it as a Vulkan implicit layer limited to that game
             and removes it afterwards. Each card encodes its own eye, so these sessions always use HEVC (some cards
             have no AV1 encoder); when the client offers both AV1 and HEVC and one GPU per eye applies, HEVC is chosen.

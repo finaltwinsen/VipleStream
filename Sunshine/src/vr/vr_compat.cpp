@@ -1,0 +1,468 @@
+/**
+ * @file src/vr/vr_compat.cpp
+ * @brief §VR-COMPAT（2026-12-09）相容性階梯在 server 裡的部分（說明在 vr_compat_host.h、docs/specs/vr_compat_ladder.md）。
+ */
+// standard includes
+#include <algorithm>
+#include <atomic>
+#include <cctype>
+#include <chrono>
+#include <cstdlib>
+#include <fstream>
+#include <map>
+#include <mutex>
+#include <sstream>
+#include <system_error>
+#include <vector>
+
+// local includes
+#include "src/logging.h"
+#include "src/platform/common.h"
+#include "vr_compat_host.h"
+#include "vr_compat_store.h"
+#if defined(_WIN32)
+  #include "src/platform/windows/vr_win_user.h"
+#elif defined(__linux__)
+  #include "src/platform/linux/vr_linux_steam.h"
+#endif
+
+using namespace std::literals;
+namespace fs = std::filesystem;
+
+namespace vr::compat {
+  namespace {
+    std::mutex g_build_mtx;
+    std::map<uint32_t, std::string> g_buildids;
+
+    std::atomic<int64_t> g_luma_first_ns {0};
+    std::atomic<int64_t> g_luma_last_ns {0};
+    std::atomic<bool> g_luma_bright {false};
+
+    int64_t steady_ns() {
+      return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    }
+
+    int64_t steady_ms() {
+      return steady_ns() / 1000000;
+    }
+
+    int64_t unix_now() {
+      return std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+    }
+
+    /// 讀使用者可寫的檔案：Windows 走主控台使用者身分＋reparse 檢查（vr_win_user.h）；Linux server 本來就是那個使用者。
+    /// cap 以內讀整個檔；tail＝超過 cap 時讀尾端。回 false＝讀不到或不安全
+    bool read_user_bytes(const fs::path &p, size_t cap, bool tail, std::string &out) {
+      out.clear();
+#if defined(_WIN32)
+      namespace wu = ::vr::platform::win_user;
+      const wu::read_e r = tail ? wu::read_console_user_file_tail(p, cap, out) : wu::read_console_user_file(p, cap, out);
+      return r == wu::read_e::ok;
+#else
+      std::error_code ec;
+      if (!fs::is_regular_file(fs::symlink_status(p, ec)) || ec) {
+        return false;
+      }
+      std::ifstream f(p, std::ios::binary);
+      if (!f) {
+        return false;
+      }
+      f.seekg(0, std::ios::end);
+      const std::streamoff size = f.tellg();
+      if (size < 0) {
+        return false;
+      }
+      std::streamoff from = 0;
+      if (static_cast<uint64_t>(size) > cap) {
+        if (!tail) {
+          return false;
+        }
+        from = size - static_cast<std::streamoff>(cap);
+      }
+      f.seekg(from, std::ios::beg);
+      out.resize(static_cast<size_t>(size - from));
+      f.read(out.data(), static_cast<std::streamsize>(out.size()));
+      out.resize(static_cast<size_t>(std::max<std::streamsize>(f.gcount(), 0)));
+      return true;
+#endif
+    }
+
+    std::string path_str(const fs::path &p) {
+#if defined(_WIN32)
+      const auto u8 = p.u8string();
+      return std::string(u8.begin(), u8.end());
+#else
+      return p.string();
+#endif
+    }
+
+    /// 轉換層 log 的候選路徑
+    std::vector<fs::path> shim_log_paths() {
+      std::vector<fs::path> out;
+#if defined(_WIN32)
+      if (const auto lad = ::vr::platform::win_user::local_appdata()) {
+        out.push_back(*lad / L"OpenComposite" / L"logs" / L"opencomposite.log");
+      }
+#elif defined(__linux__)
+      if (const char *x = std::getenv("XDG_STATE_HOME"); x && *x == '/') {
+        out.push_back(fs::path(x) / "xrizer" / "xrizer.txt");
+      }
+      if (const char *h = std::getenv("HOME"); h && *h == '/') {
+        const fs::path p = fs::path(h) / ".local" / "state" / "xrizer" / "xrizer.txt";
+        if (std::find(out.begin(), out.end(), p) == out.end()) {
+          out.push_back(p);
+        }
+      }
+#endif
+      return out;
+    }
+
+    constexpr size_t kShimLogCap = 4u << 20;
+    constexpr size_t kShimHead = 256;
+
+    struct shim_base_t {
+      fs::path path;
+      std::string head;  ///< begin() 時檔案的前 256 位元組（轉換層重寫檔案時會不同）
+      size_t size = 0;
+    };
+
+    std::mutex g_shim_mtx;
+    std::vector<shim_base_t> g_shim_base;  ///< 只在編排執行緒用；鎖只是保險
+  }  // namespace
+
+  fs::path store_path() {
+    return platf::appdata() / kStoreFile;
+  }
+
+  std::string server_version() {
+#ifdef PROJECT_VERSION
+    return PROJECT_VERSION;
+#else
+    return {};
+#endif
+  }
+
+  void migrate_legacy_records() {
+    std::lock_guard lk(store_mutex());
+    const migrate_result_t m = migrate_legacy_file_locked(platf::appdata());
+    if (m.done) {
+      BOOST_LOG(info) << "[VIPLE-VR-COMPAT] migrated " << m.records << " one-GPU-per-eye failure record(s) from " << ::vr::dualgpu::kStateFile << " into "
+                      << kStoreFile << " (old file kept as " << ::vr::dualgpu::kStateFile << ".migrated)";
+    } else if (!m.error.empty()) {
+      BOOST_LOG(warning) << "[VIPLE-VR-COMPAT] migrating " << ::vr::dualgpu::kStateFile << " failed: " << m.error << " (will retry at the next start)";
+    }
+  }
+
+  // ── buildid ────────────────────────────────────────────────────────────
+
+  void note_buildid(uint32_t appid, const std::string &buildid) {
+    if (appid == 0 || buildid.empty() || buildid.size() > 20) {
+      return;
+    }
+    std::lock_guard lk(g_build_mtx);
+    auto &cur = g_buildids[appid];
+    if (cur != buildid) {
+      if (!cur.empty()) {
+        BOOST_LOG(info) << "[VIPLE-VR-COMPAT] appid=" << appid << " Steam build changed " << cur << " -> " << buildid;
+      }
+      cur = buildid;
+    }
+  }
+
+  std::string cached_buildid(uint32_t appid) {
+    std::lock_guard lk(g_build_mtx);
+    const auto it = g_buildids.find(appid);
+    return it == g_buildids.end() ? std::string() : it->second;
+  }
+
+  app_info_t app_info(uint32_t appid, const fs::path &install_dir_hint) {
+    app_info_t a;
+    if (appid == 0) {
+      return a;
+    }
+    a.install_dir = install_dir_hint;
+#if defined(__linux__)
+    if (a.install_dir.empty()) {
+      const auto root = platf::linux_vr::find_steam_root_from_env();
+      if (!root.empty()) {
+        const std::string id = std::to_string(appid);
+        for (const auto &app : platf::linux_vr::scan_steam_apps(root)) {
+          if (app.app_id == id) {
+            a.install_dir = app.install_dir;
+            a.buildid = app.buildid;
+            break;
+          }
+        }
+      }
+    }
+#endif
+    if (a.buildid.empty() && !a.install_dir.empty() && a.install_dir.has_parent_path()) {
+      // <收藏庫>/steamapps/common/<目錄> → <收藏庫>/steamapps/appmanifest_<appid>.acf
+      const fs::path manifest = a.install_dir.parent_path().parent_path() / ("appmanifest_" + std::to_string(appid) + ".acf");
+      std::string text;
+      if (read_user_bytes(manifest, 1u << 20, false, text)) {
+        a.buildid = acf_buildid(text);
+      }
+    }
+    note_buildid(appid, a.buildid);
+    return a;
+  }
+
+  // ── 協商 ───────────────────────────────────────────────────────────────
+
+  lookup_t lookup(uint32_t appid) {
+    lookup_t l;
+    l.server_version = server_version();
+    if (appid == 0) {
+      return l;
+    }
+    l.buildid = cached_buildid(appid);
+    l.has_record = find_record(store_path(), appid, &l.record);
+    return l;
+  }
+
+  void log_choice(uint32_t appid, const lookup_t &l, const choice_t &c, const char *applied) {
+    std::string failed;
+    if (l.has_record) {
+      for (const auto &[s, f] : l.record.failed) {
+        failed += failed.empty() ? "" : ",";
+        failed += step_name(s);
+      }
+    }
+    BOOST_LOG(info) << "[VIPLE-VR-COMPAT] ladder appid=" << appid << " build=" << (l.buildid.empty() ? "?"s : l.buildid)
+                    << " record=" << (l.has_record ? "build " + (l.record.buildid.empty() ? "?"s : l.record.buildid) + " failed=[" + failed + "]" +
+                                                       (l.record.last_ok ? " last_ok="s + step_name(*l.record.last_ok) : ""s) :
+                                                     "none"s)
+                    << " choice=" << (c.any ? step_name(c.step) : "none") << (c.floor_forced ? " (floor, every step failed before)" : "")
+                    << (c.retry_new_build ? " (new build: retrying)" : "") << " applied=" << applied << " reason=" << c.reason
+                    << (c.skipped.empty() ? ""s : " skipped=[" + c.skipped + "]");
+  }
+
+  // ── 編排器記結果 ────────────────────────────────────────────────────────
+
+  void record_failure(uint32_t appid, const std::string &name, step_e step, const std::string &buildid, const std::string &check, const std::string &reason) {
+    if (appid == 0) {
+      return;
+    }
+    const std::string ver = server_version();
+    std::string err;
+    bool reset = false;
+    const bool ok = update_record(store_path(), appid, [&](game_record_t &r) {
+      if (!name.empty()) {
+        r.name = name;
+      }
+      reset = new_build(r, buildid);
+      note_failure(r, step, buildid, reason, check, ver, unix_now());
+    }, &err);
+    BOOST_LOG(warning) << "[VIPLE-VR-COMPAT] failure recorded appid=" << appid << " step=" << step_name(step) << " build=" << (buildid.empty() ? "?"s : buildid)
+                       << " check=" << check << " reason=" << reason << (reset ? " (new build: earlier results cleared)" : "")
+                       << (ok ? ""s : " - could not save: " + err);
+  }
+
+  void record_ok(uint32_t appid, const std::string &name, step_e step, const std::string &buildid) {
+    if (appid == 0) {
+      return;
+    }
+    const std::string ver = server_version();
+    std::string err;
+    bool reset = false;
+    const bool ok = update_record(store_path(), appid, [&](game_record_t &r) {
+      if (!name.empty()) {
+        r.name = name;
+      }
+      reset = new_build(r, buildid);
+      note_ok(r, step, buildid, ver, unix_now());
+    }, &err);
+    BOOST_LOG(info) << "[VIPLE-VR-COMPAT] works appid=" << appid << " step=" << step_name(step) << " build=" << (buildid.empty() ? "?"s : buildid)
+                    << (reset ? " (new build: earlier results cleared)" : "") << (ok ? ""s : " - could not save: " + err);
+  }
+
+  void record_scan(uint32_t appid, const std::string &buildid, const iface_verdict_t &v) {
+    if (appid == 0) {
+      return;
+    }
+    const std::string ver = server_version();
+    std::string err;
+    const bool ok = update_record(store_path(), appid, [&](game_record_t &r) {
+      r.scan.buildid = buildid.empty() ? r.buildid : buildid;
+      r.scan.server_version = ver;
+      r.scan.verdict = v.verdict;
+      r.scan.detail = v.detail.size() > kMaxField ? v.detail.substr(0, kMaxField) : v.detail;
+      r.scan.time = unix_now();
+    }, &err);
+    if (!ok) {
+      BOOST_LOG(warning) << "[VIPLE-VR-COMPAT] could not save the interface scan of appid=" << appid << ": " << err;
+    }
+  }
+
+  // ── 亮度 ───────────────────────────────────────────────────────────────
+
+  void note_frame_luma(int mean_y) {
+    const int64_t now = steady_ns();
+    int64_t zero = 0;
+    g_luma_first_ns.compare_exchange_strong(zero, now, std::memory_order_relaxed);
+    g_luma_last_ns.store(now, std::memory_order_relaxed);
+    if (!luma_dark(mean_y)) {
+      g_luma_bright.store(true, std::memory_order_relaxed);
+    }
+  }
+
+  void reset_luma() {
+    g_luma_first_ns.store(0);
+    g_luma_last_ns.store(0);
+    g_luma_bright.store(false);
+  }
+
+  luma_state_t luma_state() {
+    luma_state_t s;
+    const int64_t first = g_luma_first_ns.load(std::memory_order_relaxed);
+    const int64_t last = g_luma_last_ns.load(std::memory_order_relaxed);
+    s.available = first != 0;
+    s.bright_seen = g_luma_bright.load(std::memory_order_relaxed);
+    s.dark_ms = !s.available || s.bright_seen ? -1 : (last - first) / 1000000;
+    return s;
+  }
+
+  // ── 轉換層 log ─────────────────────────────────────────────────────────
+
+  const char *shim_watch_t::shim_name() const {
+#if defined(_WIN32)
+    return "OpenComposite";
+#else
+    return "xrizer";
+#endif
+  }
+
+  void shim_watch_t::begin() {
+    on_ = true;
+    reported_ = false;
+    unknown_.clear();
+    last_poll_ms_ = 0;
+    since_ = fs::file_time_type::clock::now() - 2s;
+    std::lock_guard lk(g_shim_mtx);
+    g_shim_base.clear();
+    for (const auto &p : shim_log_paths()) {
+      shim_base_t b;
+      b.path = p;
+      std::string text;
+      if (read_user_bytes(p, kShimLogCap, false, text)) {
+        b.size = text.size();
+        b.head = text.substr(0, kShimHead);
+      }
+      g_shim_base.push_back(std::move(b));
+    }
+  }
+
+  bool shim_watch_t::poll(shim_verdict_t *v) {
+    if (!on_ || reported_) {
+      return false;
+    }
+    const int64_t now = steady_ms();
+    if (now - last_poll_ms_ < 1000) {
+      return false;
+    }
+    last_poll_ms_ = now;
+    std::lock_guard lk(g_shim_mtx);
+    for (const auto &b : g_shim_base) {
+      std::error_code ec;
+      const auto mt = fs::last_write_time(b.path, ec);
+      if (ec || mt < since_) {
+        continue;  // 這一次啟動沒寫過
+      }
+      std::string text;
+      if (!read_user_bytes(b.path, kShimLogCap, false, text) && !read_user_bytes(b.path, kShimLogCap, true, text)) {
+        continue;
+      }
+      // 轉換層重寫了檔案（開頭不同）＝整份都是這一次的；開頭一樣＝接在後面寫，只看 begin() 之後多出來的
+      std::string_view fresh(text);
+      if (text.size() >= b.size && !b.head.empty() && text.compare(0, b.head.size(), b.head) == 0) {
+        fresh.remove_prefix(b.size);
+      }
+      const shim_report_t r = parse_shim_log(fresh);
+      const shim_verdict_t sv = judge_shim(r, shim_name());
+      if (!sv.unknown_list.empty() && sv.unknown_list != unknown_) {
+        unknown_ = sv.unknown_list;
+        BOOST_LOG(warning) << "[VIPLE-VR-COMPAT] " << shim_name() << " reports interfaces it does not implement: " << unknown_ << " (" << path_str(b.path) << ")";
+      }
+      if (sv.fail) {
+        reported_ = true;
+        if (v) {
+          *v = sv;
+        }
+        return true;
+      }
+    }
+    return false;
+  }
+
+  // ── 介面掃描 ───────────────────────────────────────────────────────────
+
+  iface_verdict_t scan_game(const fs::path &install_dir, const fs::path &shim_binary, std::string *files) {
+    constexpr int kMaxDepth = 6;
+    constexpr int kMaxFiles = 32;
+    constexpr size_t kFileCap = 128u << 20;
+    constexpr uint64_t kTotalCap = 512ull << 20;
+    constexpr int kMaxEntries = 50000;
+    iface_map_t shim;
+    {
+      // 轉換層在 server 自己的安裝目錄（protected）：直接讀
+      std::ifstream f(shim_binary, std::ios::binary);
+      if (f) {
+        std::stringstream ss;
+        ss << f.rdbuf();
+        extract_ifaces(ss.str(), shim);
+      }
+    }
+    iface_map_t game;
+    if (install_dir.empty()) {
+      return {"unknown", "game install folder unknown"};
+    }
+    std::error_code ec;
+    int entries = 0;
+    int read = 0;
+    uint64_t total = 0;
+    std::string list;
+    // 不跟目錄符號連結（directory_options::none）；Windows 的讀檔另外拒絕 reparse point
+    for (fs::recursive_directory_iterator it(install_dir, fs::directory_options::skip_permission_denied, ec), end; !ec && it != end; it.increment(ec)) {
+      if (++entries > kMaxEntries || read >= kMaxFiles || total >= kTotalCap) {
+        break;
+      }
+      if (it.depth() > kMaxDepth) {
+        it.disable_recursion_pending();
+        continue;
+      }
+      std::error_code sec;
+      if (!it->is_regular_file(sec) || sec || it->is_symlink(sec)) {
+        continue;
+      }
+      std::string rel = path_str(it->path().lexically_relative(install_dir));  // 不碰檔案系統
+      if (rel.empty()) {
+        continue;
+      }
+      for (auto &c : rel) {
+        c = c == '\\' ? '/' : static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+      }
+      if (!scan_candidate(rel, it.depth())) {
+        continue;
+      }
+      const uint64_t size = it->file_size(sec);
+      if (sec || size > kFileCap || total + size > kTotalCap) {
+        continue;
+      }
+      std::string bytes;
+      if (!read_user_bytes(it->path(), kFileCap, false, bytes)) {
+        continue;
+      }
+      ++read;
+      total += bytes.size();
+      extract_ifaces(bytes, game);
+      list += list.empty() ? "" : ", ";
+      list += rel;
+    }
+    if (files) {
+      *files = list.empty() ? std::string("none") : list;
+    }
+    return compare_ifaces(game, shim);
+  }
+
+}  // namespace vr::compat

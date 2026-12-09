@@ -43,6 +43,7 @@ namespace viple::steam {
     std::string              image_library;  ///< local path to library_600x900.jpg, "" if absent
     std::vector<std::string> owners;         ///< steam_id3 list — which profiles own this app
     std::string              launch_url;     ///< "steam://rungameid/<AppID>"
+    std::string              buildid;        ///< §VR-COMPAT: appmanifest "buildid" ("" if absent)
 
     // VipleStream H Phase 2.2: per-user playtime data aggregated across
     // all owners on this machine. Steam tracks per (user, app) in the

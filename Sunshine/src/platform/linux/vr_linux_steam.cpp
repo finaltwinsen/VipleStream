@@ -144,6 +144,8 @@ namespace platf::linux_vr {
     a.install_dir = fs::path(st->leaf_or("installdir"));
     const std::string flags = st->leaf_or("StateFlags", "0");
     a.state_flags = all_digits(flags) && flags.size() <= 10 ? (uint32_t) std::strtoul(flags.c_str(), nullptr, 10) : 0u;
+    const std::string build = st->leaf_or("buildid");
+    a.buildid = all_digits(build) && build.size() <= 20 ? build : std::string();  // §VR-COMPAT
     return a;
   }
 

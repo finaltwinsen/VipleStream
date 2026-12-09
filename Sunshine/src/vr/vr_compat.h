@@ -1,0 +1,273 @@
+/**
+ * @file src/vr/vr_compat.h
+ * @brief §VR-COMPAT（2026-12-09）PCVR 遊戲啟動的相容性階梯：純邏輯——階梯的三個步驟、每款遊戲（appid＋Steam buildid）的紀錄、
+ *        這一場從哪一步開始、結果怎麼記。不依賴 Boost、nlohmann 與 server 全域狀態，單元測試直接打（tests/unit/test_vr_compat.cpp）。
+ *        設計說明在 docs/specs/vr_compat_ladder.md。
+ *
+ * 階梯（最好的在前；哪幾步可用由平台與設定決定，可用的判斷沿用既有的 decide()，這裡只看「可不可用」的結果）：
+ *   1. dual     異色瞳：我們的 runtime＋一卡一眼 layer（Linux；Windows 走 runtime 路徑 M2）
+ *   2. runtime  單卡、我們的 runtime（Linux；Windows 的 runtime 路徑 M1，vr_windows_runtime_path）
+ *   3. steamvr  傳統 SteamVR 路徑（只有 Windows）。Linux 的最底一步是 runtime
+ *
+ * 紀錄只記「能歸咎於這一步」的失敗（健康檢查的判斷在 vr_compat_health.h）。同一個 build 失敗過的步驟下一場跳過；
+ * dual 建在 runtime 上，runtime 失敗過的話 dual 也跳過。遊戲換了 build（buildid 跟紀錄不同）就從最好的那一步再試一次，
+ * 那一次的結果寫回紀錄時把舊 build 的結果清掉（舊 build 號留在 prev_buildid）。紀錄沒有 build 號（從舊的一卡一眼
+ * 失敗紀錄移轉過來的）時，第一次記結果只蓋上 build 號、不清紀錄：移轉來的失敗維持到下一次遊戲更新或網頁清除。
+ * 每一步都被擋的話還是選最底的那一步（不能因為紀錄就不開遊戲）。
+ */
+#pragma once
+
+// standard includes
+#include <array>
+#include <cstdint>
+#include <map>
+#include <optional>
+#include <string>
+#include <string_view>
+
+// local includes
+#include "src/platform/windows/vdf_parser.h"  // header-only、平台無關（Linux 的 Steam 掃描也用它）
+
+namespace vr::compat {
+
+  /// appmanifest_<appid>.acf 的 AppState.buildid（只收 1–20 位數字；沒有或不像回空）
+  inline std::string acf_buildid(std::string_view acf_text) {
+    const auto root = viple::vdf::parse(acf_text);
+    if (!root) {
+      return {};
+    }
+    const auto *st = root->child("AppState");
+    if (!st || !st->is_map()) {
+      return {};
+    }
+    std::string b = st->leaf_or("buildid");
+    if (b.empty() || b.size() > 20) {
+      return {};
+    }
+    for (const char c : b) {
+      if (c < '0' || c > '9') {
+        return {};
+      }
+    }
+    return b;
+  }
+
+  enum class step_e : uint8_t {
+    dual = 0,
+    runtime = 1,
+    steamvr = 2,
+  };
+
+  inline constexpr int kSteps = 3;
+
+  /// log 與紀錄檔用的名稱
+  inline const char *step_name(step_e s) {
+    switch (s) {
+      case step_e::dual:
+        return "dual";
+      case step_e::runtime:
+        return "runtime";
+      case step_e::steamvr:
+        return "steamvr";
+    }
+    return "?";
+  }
+
+  inline std::optional<step_e> parse_step(std::string_view s) {
+    if (s == "dual") {
+      return step_e::dual;
+    }
+    if (s == "runtime") {
+      return step_e::runtime;
+    }
+    if (s == "steamvr") {
+      return step_e::steamvr;
+    }
+    return std::nullopt;
+  }
+
+  /// 這一步之下還有沒有別的步驟可退（Linux 的 runtime、Windows 的 steamvr 是最底）
+  inline bool is_floor(step_e s, bool linux_host) {
+    return linux_host ? s == step_e::runtime : s == step_e::steamvr;
+  }
+
+  // ── 紀錄 ────────────────────────────────────────────────────────────────
+
+  struct step_result_t {
+    std::string reason;
+    std::string check;  ///< 哪一項健康檢查（vr_compat_health.h 的 check 名稱）
+    std::string server_version;
+    int64_t time = 0;  ///< 最近一次（unix 秒）
+    uint32_t count = 0;
+  };
+
+  /// 開場前的 OpenVR 介面掃描結果（vr_compat_health.h 的 compare_ifaces），以 (buildid, server 版號) 為準
+  struct scan_t {
+    std::string buildid;
+    std::string server_version;  ///< 隨附的 OpenComposite／xrizer 跟著 server 版號走
+    std::string verdict;  ///< ok｜unsupported｜unknown｜not_openvr；空＝沒掃過
+    std::string detail;
+    int64_t time = 0;
+  };
+
+  struct game_record_t {
+    std::string name;  ///< 給網頁看（可空）
+    std::string buildid;  ///< 下面的結果屬於哪一個 build；空＝不知道（移轉來的、或讀不到 appmanifest）
+    std::string prev_buildid;  ///< 上一次因為換 build 而清掉的結果是哪一個 build
+    std::optional<step_e> last_ok;
+    std::string last_ok_version;
+    int64_t last_ok_time = 0;
+    std::map<step_e, step_result_t> failed;
+    scan_t scan;
+  };
+
+  using records_t = std::map<uint32_t, game_record_t>;
+
+  /// 紀錄的 build 跟現在的不同（兩邊都知道才算）
+  inline bool new_build(const game_record_t &r, const std::string &current) {
+    return !r.buildid.empty() && !current.empty() && r.buildid != current;
+  }
+
+  /// 要寫進一個結果之前呼叫：換了 build 就把舊的結果清掉（回 true）；紀錄沒有 build 號就蓋上（不清）
+  inline bool adopt_build(game_record_t &r, const std::string &buildid) {
+    if (buildid.empty()) {
+      return false;
+    }
+    if (r.buildid.empty()) {
+      r.buildid = buildid;
+      return false;
+    }
+    if (r.buildid == buildid) {
+      return false;
+    }
+    r.prev_buildid = r.buildid;
+    r.buildid = buildid;
+    r.failed.clear();
+    r.last_ok.reset();
+    r.last_ok_version.clear();
+    r.last_ok_time = 0;
+    return true;
+  }
+
+  inline void note_failure(game_record_t &r, step_e s, const std::string &buildid, const std::string &reason, const std::string &check,
+                           const std::string &server_version, int64_t now) {
+    adopt_build(r, buildid);
+    step_result_t &f = r.failed[s];
+    f.reason = reason;
+    f.check = check;
+    f.server_version = server_version;
+    f.time = now;
+    f.count = f.count + 1;
+    if (r.last_ok == s) {
+      r.last_ok.reset();
+    }
+  }
+
+  inline void note_ok(game_record_t &r, step_e s, const std::string &buildid, const std::string &server_version, int64_t now) {
+    adopt_build(r, buildid);
+    r.failed.erase(s);
+    r.last_ok = s;
+    r.last_ok_version = server_version;
+    r.last_ok_time = now;
+  }
+
+  // ── 這一場從哪一步開始 ─────────────────────────────────────────────────
+
+  struct ladder_ctx_t {
+    const game_record_t *record = nullptr;  ///< 沒有紀錄＝nullptr
+    std::string buildid;  ///< 現在的 build（不知道＝空：照紀錄原樣）
+    std::string server_version;  ///< 掃描結果要同一個 server 版號才算（隨附的轉換層跟著版號）
+  };
+
+  /// 這一步被紀錄擋下（*why 放原因）。換了 build 一律不擋（再試一次）
+  inline bool step_blocked(const ladder_ctx_t &ctx, step_e s, std::string *why) {
+    auto say = [&](std::string w) {
+      if (why) {
+        *why = std::move(w);
+      }
+      return true;
+    };
+    if (!ctx.record) {
+      return false;
+    }
+    const game_record_t &r = *ctx.record;
+    if (new_build(r, ctx.buildid)) {
+      return false;
+    }
+    const std::string build = r.buildid.empty() ? std::string("unknown build") : "build " + r.buildid;
+    if (const auto it = r.failed.find(s); it != r.failed.end()) {
+      return say(std::string(step_name(s)) + " failed before on " + build + ": " + (it->second.reason.empty() ? std::string("no reason recorded") : it->second.reason));
+    }
+    if (s == step_e::dual) {
+      // 一卡一眼跑在同一套 runtime／轉換層上：單卡的 runtime 都不行，分眼也不會行
+      if (const auto it = r.failed.find(step_e::runtime); it != r.failed.end()) {
+        return say("the runtime path it builds on failed before on " + build + ": " + (it->second.reason.empty() ? std::string("no reason recorded") : it->second.reason));
+      }
+    }
+    if (s != step_e::steamvr && r.scan.verdict == "unsupported" && !ctx.server_version.empty() && r.scan.server_version == ctx.server_version) {
+      const std::string &cur = ctx.buildid.empty() ? r.buildid : ctx.buildid;
+      if (!cur.empty() && r.scan.buildid == cur) {
+        return say("the game uses OpenVR interfaces the shipped translation layer lacks (" + r.scan.detail + ")");
+      }
+    }
+    return false;
+  }
+
+  struct avail_t {
+    bool ok = false;
+    std::string why;  ///< 不可用的原因（log 用）
+  };
+
+  using avail_list_t = std::array<avail_t, kSteps>;
+
+  struct choice_t {
+    bool any = false;  ///< 有可用的步驟（沒有＝呼叫端照原本的流程，例：不是 PCVR）
+    step_e step = step_e::steamvr;
+    bool floor_forced = false;  ///< 每一步都被紀錄擋下，照樣用最底那一步
+    bool retry_new_build = false;  ///< 換了 build：被舊紀錄擋的步驟這一次再試
+    std::string reason;
+    std::string skipped;  ///< 跳過的步驟與原因（log 用）
+  };
+
+  /// 從最好的可用步驟往下找第一個沒被紀錄擋下的；都被擋就用最底（最後一個可用的）那一步
+  inline choice_t choose(const avail_list_t &avail, const ladder_ctx_t &ctx) {
+    choice_t c;
+    int floor = -1;
+    for (int i = 0; i < kSteps; ++i) {
+      if (avail[i].ok) {
+        floor = i;
+      }
+    }
+    if (floor < 0) {
+      c.reason = "no step is available";
+      return c;
+    }
+    c.any = true;
+    c.retry_new_build = ctx.record && new_build(*ctx.record, ctx.buildid);
+    auto add_skip = [&](step_e s, const std::string &why) {
+      c.skipped += c.skipped.empty() ? "" : "; ";
+      c.skipped += std::string(step_name(s)) + ": " + why;
+    };
+    for (int i = 0; i < kSteps; ++i) {
+      const step_e s = static_cast<step_e>(i);
+      if (!avail[i].ok) {
+        add_skip(s, avail[i].why.empty() ? std::string("not available") : avail[i].why);
+        continue;
+      }
+      std::string why;
+      if (step_blocked(ctx, s, &why)) {
+        add_skip(s, why);
+        continue;
+      }
+      c.step = s;
+      c.reason = c.retry_new_build ? "new build " + ctx.buildid + " (was " + ctx.record->buildid + "): trying the best step again" :
+                                     std::string("best available step");
+      return c;
+    }
+    c.step = static_cast<step_e>(floor);
+    c.floor_forced = true;
+    c.reason = "every available step failed before; using the last one anyway";
+    return c;
+  }
+
+}  // namespace vr::compat

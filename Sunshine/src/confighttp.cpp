@@ -60,7 +60,8 @@
 #include "uuid.h"
 #include "vr/vr_link_bind.h"  // §ML-LINUX：設定頁的網卡清單
 #include "vr/vr_dualgpu_profiles.h"  // §VR-DUALGPU：設定頁的一卡一眼狀態
-#include "vr/vr_dualgpu_state.h"  // §VR-DUALGPU B5：失敗紀錄
+#include "vr/vr_compat_host.h"  // §VR-COMPAT：相容性紀錄（取代一卡一眼的失敗紀錄）
+#include "vr/vr_compat_store.h"
 #if defined(__linux__) || defined(_WIN32)
   #include "platform/linux/vr_gpu_probe.h"  // Windows：§VR-WIN-DUAL 的實作在 platform/windows/vr_win_gpu_probe.cpp
 #endif
@@ -2169,18 +2170,39 @@ namespace confighttp {
       games.push_back({{"appid", p.steam_appid}, {"name", p.name}, {"verified", p.verified}});
     }
     output_tree["games"] = std::move(games);
-    // §VR-DUALGPU B5：本機失敗紀錄（這些遊戲下一場一律單卡）
+    // §VR-COMPAT：相容性紀錄（取代 §VR-DUALGPU B5 的一卡一眼失敗紀錄，舊檔已移轉）。failures 照舊只列一卡一眼失敗過的
+    // （給舊的網頁）；compat 列每一款有紀錄的遊戲：各步驟的失敗、最近可用的步驟、build、開場前的介面掃描
     nlohmann::json failures = nlohmann::json::array();
-    for (const auto &[appid, f] : ::vr::dualgpu::all_failures(platf::appdata() / ::vr::dualgpu::kStateFile)) {
+    nlohmann::json compat = nlohmann::json::array();
+    for (const auto &[appid, r] : ::vr::compat::all_records(::vr::compat::store_path())) {
       const auto *p = ::vr::dualgpu::find(appid);
-      failures.push_back({{"appid", appid},
-                          {"name", p ? std::string(p->name) : std::string()},
-                          {"reason", f.reason},
-                          {"server_version", f.server_version},
-                          {"time", f.time},
-                          {"count", f.count}});
+      const std::string name = !r.name.empty() ? r.name : p ? std::string(p->name) : std::string();
+      if (const auto it = r.failed.find(::vr::compat::step_e::dual); it != r.failed.end()) {
+        failures.push_back({{"appid", appid},
+                            {"name", name},
+                            {"reason", it->second.reason},
+                            {"server_version", it->second.server_version},
+                            {"time", it->second.time},
+                            {"count", it->second.count}});
+      }
+      nlohmann::json failed = nlohmann::json::array();
+      for (const auto &[s, f] : r.failed) {
+        failed.push_back({{"step", ::vr::compat::step_name(s)}, {"reason", f.reason}, {"check", f.check}, {"server_version", f.server_version}, {"time", f.time}, {"count", f.count}});
+      }
+      const std::string current = ::vr::compat::cached_buildid(appid);
+      compat.push_back({{"appid", appid},
+                        {"name", name},
+                        {"buildid", r.buildid},
+                        {"current_buildid", current},
+                        {"new_build", ::vr::compat::new_build(r, current)},
+                        {"last_ok", r.last_ok ? ::vr::compat::step_name(*r.last_ok) : ""},
+                        {"last_ok_time", r.last_ok_time},
+                        {"failed", std::move(failed)},
+                        {"scan_verdict", r.scan.verdict},
+                        {"scan_detail", r.scan.detail}});
     }
     output_tree["failures"] = std::move(failures);
+    output_tree["compat"] = std::move(compat);
     send_response(response, output_tree);
   }
 
@@ -2224,9 +2246,10 @@ namespace confighttp {
           throw std::invalid_argument("appid must be a number");
         }
       }
+      // §VR-COMPAT：清的是相容性紀錄（整款遊戲的紀錄；下一場從最好的那一步重新試）
       std::string err;
-      const int n = ::vr::dualgpu::clear_failures(platf::appdata() / ::vr::dualgpu::kStateFile, appid, &err);
-      BOOST_LOG(info) << "[VIPLE-VR-DUAL] web UI cleared " << (n < 0 ? 0 : n) << " failure record(s) for " << (appid ? std::to_string(appid) : std::string("all games"))
+      const int n = ::vr::compat::clear_records(::vr::compat::store_path(), appid, &err);
+      BOOST_LOG(info) << "[VIPLE-VR-COMPAT] web UI cleared " << (n < 0 ? 0 : n) << " compatibility record(s) for " << (appid ? std::to_string(appid) : std::string("all games"))
                       << (n < 0 ? " - write failed: " + err : std::string());
       nlohmann::json output_tree;
       output_tree["status"] = n >= 0;
@@ -2634,6 +2657,8 @@ namespace confighttp {
     server.resource["^/api/net-interfaces$"]["GET"] = getNetInterfaces;  // §ML-LINUX
     server.resource["^/api/vr-dualgpu$"]["GET"] = getVrDualGpu;  // §VR-DUALGPU
     server.resource["^/api/vr-dualgpu/clear$"]["POST"] = clearVrDualGpuFailures;  // §VR-DUALGPU B5
+    server.resource["^/api/vr-compat$"]["GET"] = getVrDualGpu;  // §VR-COMPAT：同一份（compat 欄位）
+    server.resource["^/api/vr-compat/clear$"]["POST"] = clearVrDualGpuFailures;  // §VR-COMPAT：清相容性紀錄
     server.resource["^/api/vigembus/status$"]["GET"] = getViGEmBusStatus;
     server.resource["^/api/vigembus/install$"]["POST"] = installViGEmBus;
 

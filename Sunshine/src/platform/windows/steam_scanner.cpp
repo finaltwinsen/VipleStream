@@ -595,6 +595,7 @@ namespace viple::steam {
             a.size_on_disk = std::stoll(st->leaf_or("SizeOnDisk", "0"));
           } catch (...) {}
           a.launch_url = "steam://rungameid/" + app_id;
+          a.buildid    = st->leaf_or("buildid");  // §VR-COMPAT：相容性紀錄以它分 build
 
           // §STEAM-ART：三種快取格式＋檔名變體都要找（原本只找 <appid>/ 與 <appid>_ 兩種固定檔名，
           // 新版 Steam 放在雜湊子資料夾或只有 library_capsule／語系版的遊戲就沒有封面）。

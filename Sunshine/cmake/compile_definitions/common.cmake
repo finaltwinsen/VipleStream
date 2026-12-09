@@ -325,6 +325,12 @@ set(SUNSHINE_TARGET_FILES
         "${CMAKE_SOURCE_DIR}/src/vr/vr_selftest.cpp"
         "${CMAKE_SOURCE_DIR}/src/vr/vr_orchestrator.h"
         "${CMAKE_SOURCE_DIR}/src/vr/vr_orchestrator.cpp"
+        # §VR-COMPAT：PCVR 遊戲啟動的相容性階梯（docs/specs/vr_compat_ladder.md）
+        "${CMAKE_SOURCE_DIR}/src/vr/vr_compat.h"
+        "${CMAKE_SOURCE_DIR}/src/vr/vr_compat_health.h"
+        "${CMAKE_SOURCE_DIR}/src/vr/vr_compat_store.h"
+        "${CMAKE_SOURCE_DIR}/src/vr/vr_compat_host.h"
+        "${CMAKE_SOURCE_DIR}/src/vr/vr_compat.cpp"
         ${PLATFORM_TARGET_FILES})
 
 # 可攜版不定義 SUNSHINE_ASSETS_DIR。呼叫端在沒有這個巨集時改走 portable_asset()。

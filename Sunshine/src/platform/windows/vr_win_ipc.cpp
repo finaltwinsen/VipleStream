@@ -263,6 +263,18 @@ namespace platf::linux_vr {
         BOOST_LOG(info) << "[VIPLE-VR-IPC] pid=" << c.conn.peer_pid << " layer report state=" << r.state << " ignored (not this session's game layer)";
         return;
       }
+      if (r.state == (uint32_t) ipc::LayerState::SplitStats) {
+        // §VR-COMPAT：分眼統計（約 5 秒一則）。編排器的健康檢查判斷一卡一眼是不是真的有分眼
+        layer_split_t ls;
+        ipc::split_stats_fields(r, &ls.split_permille, &ls.one_gpu_permille, &ls.draws_per_frame);
+        ls.detail = detail;
+        BOOST_LOG(info) << "[VIPLE-VR-COMPAT] layer pid=" << c.conn.peer_pid << " split stats: split=" << ls.split_permille / 10.0 << "% one-GPU="
+                        << ls.one_gpu_permille / 10.0 << "% draws/frame=" << ls.draws_per_frame << " (" << detail << ")";
+        std::lock_guard lk(mu);
+        ++st.layer_split;
+        st.last_split = std::move(ls);
+        return;
+      }
       if (r.state != (uint32_t) ipc::LayerState::DualDegraded) {
         BOOST_LOG(info) << "[VIPLE-VR-IPC] pid=" << c.conn.peer_pid << " layer report state=" << r.state << " (" << detail << ")";
         return;
@@ -633,6 +645,21 @@ namespace platf::linux_vr {
     return st.runtime_hellos;
   }
 
+  uint64_t ipc_layer_split(layer_split_t *last) {
+    std::lock_guard lk(g_arm_mu);
+    if (!g_server) {
+      if (last) {
+        *last = {};
+      }
+      return 0;
+    }
+    const auto st = g_server->stats();
+    if (last) {
+      *last = st.last_split;
+    }
+    return st.layer_split;
+  }
+
   uint64_t ipc_layer_degraded(layer_degraded_t *last) {
     std::lock_guard lk(g_arm_mu);
     if (!g_server) {
@@ -705,6 +732,30 @@ namespace platf::linux_vr {
     g_eye_frame_ns[1].store(0);
     g_eye_first_ns[0].store(0);
     g_eye_first_ns[1].store(0);
+  }
+
+  // ── §VR-COMPAT：任何模式的擷取幀（同 vr_linux_ipc.cpp）──────────────────────
+  namespace {
+    std::atomic<int64_t> g_any_first_ns {0};
+    std::atomic<int64_t> g_any_last_ns {0};
+  }  // namespace
+
+  void note_capture_any() {
+    const int64_t now = steady_ns();
+    int64_t zero = 0;
+    g_any_first_ns.compare_exchange_strong(zero, now, std::memory_order_relaxed);
+    g_any_last_ns.store(now, std::memory_order_relaxed);
+  }
+
+  int64_t capture_any_streamed_ms() {
+    const int64_t first = g_any_first_ns.load(std::memory_order_relaxed);
+    const int64_t last = g_any_last_ns.load(std::memory_order_relaxed);
+    return first == 0 || last == 0 ? -1 : (last - first) / 1000000;
+  }
+
+  void reset_capture_any() {
+    g_any_first_ns.store(0);
+    g_any_last_ns.store(0);
   }
 
 }  // namespace platf::linux_vr

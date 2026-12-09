@@ -97,6 +97,17 @@ namespace platf::linux_vr {
   /// 這一次 arm 以來收到幾則屬於這一場遊戲的 DualDegraded（沒有 arm＝0）；*last 放最後一則（可為 nullptr）
   uint64_t ipc_layer_degraded(layer_degraded_t *last = nullptr);
 
+  /// §VR-COMPAT：layer 每個 MP-STAT 視窗（約 5 秒）報的分眼統計（viple_vr_ipc::LayerState::SplitStats）
+  struct layer_split_t {
+    uint32_t split_permille = 0;  ///< 分到單眼的 draw 佔全部的千分比
+    uint32_t one_gpu_permille = 0;  ///< 只送一張卡的 draw 佔全部的千分比
+    uint32_t draws_per_frame = 0;
+    std::string detail;
+  };
+
+  /// 這一次 arm 以來收到幾則這一場遊戲的 SplitStats（沒有 arm＝0；舊 layer 不送）；*last 放最後一則
+  uint64_t ipc_layer_split(layer_split_t *last = nullptr);
+
   /// §VR-DUALGPU B5：雙卡擷取的每一眼最近一次收到幀的時刻（擷取端呼叫；eye 0／1）。給「第二條擷取連線 2 秒沒有幀」的後備判斷
   void note_capture_frame(int eye);
   /// 多久沒收到這一眼的幀（毫秒）；reset 之後還沒收到過回 -1
@@ -104,6 +115,13 @@ namespace platf::linux_vr {
   /// reset 之後第一幀到最近一幀隔了多久（毫秒）：這一眼已經穩定送了多久；還沒收到過回 -1
   int64_t capture_streamed_ms(int eye);
   void reset_capture_frames();
+
+  /// §VR-COMPAT：擷取 server 收下的每一張幀（任何模式：單卡並排、一卡一眼的兩條連線都算；擷取 server 呼叫）。
+  /// 相容性階梯的「runtime 接上之後有沒有幀」判斷用（vr/vr_compat_health.h）
+  void note_capture_any();
+  /// reset 之後第一張到最近一張隔多久（毫秒）；還沒收到過回 -1
+  int64_t capture_any_streamed_ms();
+  void reset_capture_any();
 
   class ControlServer {
   public:
@@ -133,6 +151,9 @@ namespace platf::linux_vr {
       /// §VR-DUALGPU B5：這一場遊戲的 layer 送來的 DualDegraded 則數與最後一則
       uint64_t layer_degraded = 0;
       layer_degraded_t last_degraded;
+      /// §VR-COMPAT：SplitStats 則數與最後一則
+      uint64_t layer_split = 0;
+      layer_split_t last_split;
     };
 
     ControlServer();

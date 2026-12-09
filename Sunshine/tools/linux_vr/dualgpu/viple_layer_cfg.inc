@@ -116,6 +116,21 @@ void report_degraded(uint32_t reason, const char *detail) {
     n == (ssize_t) sizeof m ? "" : " - send failed");
 }
 
+// §VR-COMPAT（2026-12-09）：分眼成立時每個 MP-STAT 視窗報一次「draw 真的有沒有分到單眼」（viple_vr_ipc::make_split_stats），
+// server 看它抓「名義上一卡一眼、其實兩張卡都畫兩眼」（12-09 host：ETT 新版＋OpenComposite 認不出眼睛陣列，左眼=0 右眼=0，
+// 第二張卡畫全部、比單卡還慢又過熱）。只報前 60 次（約 5 分鐘）：判斷只看開場那一段，也免得舊 server 一直記 log
+// split_draws／eye_draws：分到單眼的 draw（逐眼分類的左右眼＋multiview 分眼）／逐眼分類看過的全部；one_gpu_draws／side_draws：只送一張卡的／送卡的全部
+void report_split_stats(uint64_t split_draws, uint64_t eye_draws, uint64_t one_gpu_draws, uint64_t side_draws, double frames, const char *detail) {
+  static std::atomic<uint32_t> sent {0};
+  if (eye_draws == 0 || side_draws == 0 || frames <= 0.0 || g_dual_state.load(std::memory_order_acquire) != (uint32_t) viple_vr_ipc::LayerState::DualReady) return;
+  const LayerCfg &c = layer_cfg();
+  if (c.fd < 0 || sent.fetch_add(1) >= 60) return;
+  const uint64_t split = split_draws > eye_draws ? eye_draws : split_draws;
+  const viple_vr_ipc::LayerReport m = viple_vr_ipc::make_split_stats((uint32_t) getpid(), (uint32_t) (split * 1000 / eye_draws),
+    (uint32_t) (one_gpu_draws * 1000 / side_draws), (uint32_t) ((double) side_draws / frames + 0.5), detail);
+  vos::conn_send_nb(c.fd, &m, sizeof m);
+}
+
 void log_cfg_once() {
   static std::atomic<bool> done {false};
   if (done.exchange(true)) return;

@@ -45,6 +45,9 @@ namespace vr::platform::win_user {
   /// 有主控台使用者時在模擬身分下讀
   read_e read_console_user_file(const std::filesystem::path &p, size_t cap, std::string &out);
 
+  /// §VR-COMPAT：同上，但檔案超過 cap 時只讀尾端 cap 位元組（log 檔用）
+  read_e read_console_user_file_tail(const std::filesystem::path &p, size_t cap, std::string &out);
+
   /// server 執行檔所在目錄
   std::filesystem::path server_install_dir();
 

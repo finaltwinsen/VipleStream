@@ -1202,6 +1202,10 @@ void Session::handleVrMessage(const uint8_t* tlv, int length)
                     case 5:
                         why = tr("test injection");
                         break;
+                    case VIPLE_VR_DUAL_NOTICE_RELAUNCH_ONE_GPU:
+                        // §VR-COMPAT：一卡一眼在這款遊戲起不來，host 在同一次啟動裡改用單卡重開（繼續等）
+                        why = tr("it did not work with this game; restarting the game on one graphics card");
+                        break;
                     default:
                         why = tr("the game used a feature the second graphics card cannot mirror");
                         break;
@@ -1517,6 +1521,14 @@ QString Session::vrServerErrorText(unsigned code) const
         // §VR-DUALGPU B5：一卡一眼場次中第二張顯示卡出錯，host 收掉了這一場
         return tr("Dual-GPU VR acceleration failed on the second graphics card on %1, so this session ended. "
                   "Next time this game will use one graphics card.").arg(host);
+    case VIPLE_VR_STATE_CODE_COMPAT_NEXT_MODE:
+        // §VR-COMPAT：這款遊戲用 host 自己的 VR runtime 起不來；host 記下來了，下一次啟動改用較相容的方式（Windows：SteamVR）
+        return tr("This game did not start correctly with the VipleStream VR runtime on %1. "
+                  "The host remembered this and will use a more compatible mode next time. Start the game again.").arg(host);
+    case VIPLE_VR_STATE_CODE_COMPAT_UNSUPPORTED:
+        // §VR-COMPAT：遊戲要的 OpenVR 介面，host 隨附的轉換層沒有，也沒有別的方式可退
+        return tr("This game uses OpenVR features that the VipleStream VR runtime on %1 does not support yet. "
+                  "Details are on the host's web UI, VR tab.").arg(host);
     default:
         return tr("%1 could not start VR (error %2).").arg(host).arg(code);
     }

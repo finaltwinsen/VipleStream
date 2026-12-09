@@ -1,0 +1,464 @@
+/**
+ * @file src/vr/vr_compat_health.h
+ * @brief §VR-COMPAT（2026-12-09）相容性階梯的健康檢查：純函式——等 runtime 失敗算不算這一步的錯、接上之後的判斷
+ *        （第一張擷取的幀、全黑、一卡一眼有沒有真的分眼、第二張卡出錯）、OpenVR→OpenXR 轉換層的 log、開場前的介面掃描。
+ *        不依賴 Boost、nlohmann 與 server 全域狀態（tests/unit/test_vr_compat.cpp）。log 標籤 [VIPLE-VR-COMPAT]。
+ *
+ * 轉換層（2026-12-09 查原始碼）：
+ *   xrizer v0.6（Linux）：log 寫 $XDG_STATE_HOME/xrizer/xrizer.txt（沒設時 ~/.local/state/xrizer/xrizer.txt），同時印 stderr；
+ *     遊戲要它沒有的介面版本時記 `app requested unknown interface "IVRxxx_nnn"`（回 NULL，不當掉）、
+ *     IsInterfaceVersionValid 記 `app asked about unknown interface "..."`、ClientCore 版本不認得記
+ *     `Application requested unknown ClientCore version`；panic 會記 log、跳對話框、abort。
+ *   OpenComposite（Windows）：log 寫 %LOCALAPPDATA%\OpenComposite\logs\opencomposite.log。不認得的介面版本由產生的
+ *     CreateInterfaceByName 直接回 NULL、不記 log（README：「會跳出對話框然後當掉」）；OOVR_ABORT 記 "Abort!" 與訊息、
+ *     跳 "OpenComposite Error" 對話框後 abort；STUBBED() 的訊息是 "Hit stubbed file at ..."。
+ *   所以 Windows 主要靠開場前的介面掃描，log 只認上面這幾行確定會出現的字。
+ *
+ * 介面掃描（跟 tools/third_party/openvr_iface_check.py 同一套規則）：在二進位檔裡找 ASCII 與 UTF-16LE 的
+ * "IVR<名稱>_<三位數>"（可帶 "FnTable:" 前綴）。Valve 的 openvr_api.dll 只有載入器自己的介面（IVRClientCore_*），
+ * 遊戲用的版本在遊戲本體、Unity 的 XR 外掛（XRSDKOpenVR.dll）、IL2CPP 的 global-metadata.dat、C# 組件裡。
+ * 只有核心介面（IVRSystem、IVRCompositor）的版本轉換層一個都沒有時才判 unsupported；其他介面（綁定表會列出 SDK 的
+ * 全部介面，用不用都在）只記下來。
+ */
+#pragma once
+
+// standard includes
+#include <cctype>
+#include <cstdint>
+#include <map>
+#include <set>
+#include <string>
+#include <string_view>
+
+namespace vr::compat {
+
+  // ── 等 runtime 的失敗算不算這一步的錯 ───────────────────────────────────
+
+  /// game_seen＝等待期間看過遊戲行程；pre_running＝開場前遊戲就開著；guarded＝設定有切到我們的 runtime。
+  /// 遊戲從沒出現（Steam 在主機等使用者）、開場前就開著、設定沒切換：都是環境，不是這一步的錯
+  inline bool wait_failure_attributable(bool game_seen, bool pre_running, bool guarded) {
+    return game_seen && !pre_running && guarded;
+  }
+
+  // ── 接上之後（ACTIVE）的判斷 ────────────────────────────────────────────
+
+  struct limits_t {
+    int64_t first_frame_ms = 120000;  ///< runtime 接上之後這麼久都沒有擷取的幀（Proton 第一次編著色器、大遊戲載入要很久）
+    int64_t healthy_ms = 20000;  ///< 幀連續送了這麼久＝這一步可用（記 ok）
+    int64_t black_ms = 60000;  ///< 送幀之後全黑這麼久（載入畫面常是黑的，要夠長）
+    int64_t dual_split_ms = 30000;  ///< 幀送了這麼久，第二張卡那一眼還沒有配對過的幀＝layer 沒分眼
+    int dark_luma = 24;  ///< 平均亮度（Y，0–255）不超過這個算黑（limited range 的黑是 16）
+    // §VR-COMPAT 分眼統計（layer 的 SplitStats，約 5 秒一則）：名義上一卡一眼、其實兩張卡都畫兩眼
+    int64_t split_warmup_ms = 10000;  ///< 進 ACTIVE 之後這段時間的統計不算（剛開始的載入）
+    int64_t split_sustain_ms = 10000;  ///< 連續「沒分眼」這麼久才判（第一則壞的到最近一則壞的）
+    uint32_t split_min_permille = 50;  ///< 分到單眼的 draw、只送一張卡的 draw 都低於 5%＝沒分眼
+    uint32_t split_min_draws = 20;  ///< 每幀 draw 少於這個的視窗不算（載入畫面、黑畫面）
+    int64_t split_legacy_ms = 30000;  ///< 舊 layer 不送統計：這麼久都沒收到就照以前（只看第二張卡有沒有幀）
+  };
+
+  struct active_obs_t {
+    int64_t since_hello_ms = 0;  ///< 進 ACTIVE（runtime 接上）多久了
+    bool game_alive = true;
+    int64_t streamed_ms = -1;  ///< 第一張擷取的幀到最近一張隔多久（任何模式；-1＝還沒有）
+    // 亮度（擷取端的取樣；沒接上時 luma_available=false，這一項不判斷）
+    bool luma_available = false;
+    bool luma_bright_seen = false;  ///< 看過不黑的幀
+    int64_t luma_dark_ms = -1;  ///< 從第一張幀起一直黑了多久（看過不黑的就是 -1）
+    // 一卡一眼
+    bool dual_layer = false;  ///< 這一次有放 layer、期待它分眼
+    int64_t eye1_streamed_ms = -1;  ///< 第二張卡那一眼的配對幀送了多久（-1＝從沒有）
+    uint64_t split_reports = 0;  ///< 收過幾則 layer 的分眼統計（舊 layer＝0）
+    bool split_good = false;  ///< 暖機之後看過「有分眼」的統計（split_judge_t::good_seen）
+    std::string gpu_failure;  ///< Xid、第二條擷取停送（既有的判斷）
+    bool floor = false;  ///< 這一步已經是最底：沒有幀、全黑都只記 log、不收場（沒有別的路可走）
+  };
+
+  enum class verdict_e : uint8_t {
+    pending,
+    healthy,  ///< 記 ok
+    note,  ///< 記一筆失敗但不收場（例：layer 沒分眼，畫面照常由第一張卡出）
+    failed,  ///< 記失敗；end_session＝收掉這一次（有下一步就換下一步）
+  };
+
+  struct verdict_t {
+    verdict_e kind = verdict_e::pending;
+    std::string check;
+    std::string reason;
+    bool end_session = false;
+    bool dual_only = false;  ///< 只是一卡一眼的錯（退單卡）
+  };
+
+  /// 一次回一個判斷；呼叫端每個 check 只處理一次（同一個 check 之後再回也忽略）
+  inline verdict_t evaluate_active(const active_obs_t &o, const limits_t &lim = {}) {
+    verdict_t v;
+    if (!o.gpu_failure.empty()) {
+      v.kind = verdict_e::failed;
+      v.check = "second_gpu";
+      v.reason = "second GPU failed: " + o.gpu_failure;
+      v.end_session = true;
+      v.dual_only = true;
+      return v;
+    }
+    if (!o.game_alive) {
+      return v;  // 遊戲自己結束是收場，不是判斷
+    }
+    if (o.streamed_ms < 0) {
+      if (o.since_hello_ms >= lim.first_frame_ms) {
+        v.kind = o.floor ? verdict_e::note : verdict_e::failed;
+        v.check = "no_first_frame";
+        v.reason = "no captured frame " + std::to_string(o.since_hello_ms / 1000) + " s after the runtime connected";
+        v.end_session = !o.floor;
+      }
+      return v;
+    }
+    if (o.luma_available && !o.luma_bright_seen && o.luma_dark_ms >= lim.black_ms) {
+      v.kind = o.floor ? verdict_e::note : verdict_e::failed;
+      v.check = "black_frames";
+      v.reason = "every captured frame was black for " + std::to_string(o.luma_dark_ms / 1000) + " s";
+      v.end_session = !o.floor;
+      return v;
+    }
+    if (o.dual_layer && o.eye1_streamed_ms < 0 && o.streamed_ms >= lim.dual_split_ms) {
+      v.kind = verdict_e::note;
+      v.check = "dual_not_split";
+      v.reason = "the layer did not split the eyes (" + std::to_string(o.streamed_ms / 1000) + " s of frames, none from the second GPU)";
+      v.dual_only = true;
+      return v;
+    }
+    const bool frames_ok = o.streamed_ms >= lim.healthy_ms;
+    const bool luma_ok = !o.luma_available || o.luma_bright_seen;
+    // 一卡一眼：第二張卡要有幀，而且 layer 的分眼統計證實真的有分（舊 layer 不送統計：等 split_legacy_ms 之後照以前）
+    const bool split_ok = o.split_reports > 0 ? o.split_good : o.since_hello_ms >= lim.split_legacy_ms;
+    const bool dual_ok = !o.dual_layer || (o.eye1_streamed_ms >= lim.healthy_ms && split_ok);
+    if (frames_ok && luma_ok && dual_ok) {
+      v.kind = verdict_e::healthy;
+      v.check = "healthy";
+      v.reason = "frames for " + std::to_string(o.streamed_ms / 1000) + " s" + (o.dual_layer ? " from both GPUs" : "");
+    }
+    return v;
+  }
+
+  // ── 一卡一眼有沒有真的分眼（layer 的 SplitStats）────────────────────────
+  //
+  // 12-09 host 實例：Eleven Table Tennis 新版＋OpenComposite 跑一卡一眼，layer 認不出眼睛陣列（MP-STAT 左眼=0 右眼=0、
+  // 每個 draw 兩張卡都送）：第二張卡畫全部，比單卡還慢（116 對 234 fps），GTX 1660 Ti 約 30 秒就過熱，但沒有任何錯誤。
+  // 判斷：暖機之後，每幀 draw 夠多的視窗裡「分到單眼的 draw」與「只送一張卡的 draw」都低於門檻，連續 split_sustain_ms。
+  // 兩個都要低：multiview 的遊戲每個 draw 都送兩張卡（各畫一眼），但分到單眼的比例高，不算；只送一張卡的比例高＝第二張卡有省到。
+
+  struct split_sample_t {
+    int64_t since_active_ms = 0;  ///< 收到這則統計時進 ACTIVE 多久
+    uint32_t split_permille = 0;
+    uint32_t one_gpu_permille = 0;
+    uint32_t draws_per_frame = 0;
+  };
+
+  struct split_judge_t {
+    int64_t bad_since_ms = -1;  ///< 第一則「沒分眼」的時刻（-1＝目前不是）
+    int64_t bad_last_ms = -1;
+    bool good_seen = false;  ///< 暖機之後看過有分眼的統計
+  };
+
+  enum class split_verdict_e : uint8_t {
+    ignored,  ///< 暖機中、或這個視窗 draw 太少
+    splitting,
+    suspect,  ///< 沒分眼，但還不夠久
+    not_splitting,  ///< 判定：退單卡
+  };
+
+  inline split_verdict_e judge_split(split_judge_t &j, const split_sample_t &s, const limits_t &lim = {}) {
+    if (s.since_active_ms < lim.split_warmup_ms || s.draws_per_frame < lim.split_min_draws) {
+      return split_verdict_e::ignored;
+    }
+    if (s.split_permille >= lim.split_min_permille || s.one_gpu_permille >= lim.split_min_permille) {
+      j.good_seen = true;
+      j.bad_since_ms = -1;
+      j.bad_last_ms = -1;
+      return split_verdict_e::splitting;
+    }
+    if (j.bad_since_ms < 0) {
+      j.bad_since_ms = s.since_active_ms;
+    }
+    j.bad_last_ms = s.since_active_ms;
+    return j.bad_last_ms - j.bad_since_ms >= lim.split_sustain_ms ? split_verdict_e::not_splitting : split_verdict_e::suspect;
+  }
+
+  /// 一張幀的平均亮度算不算黑
+  inline bool luma_dark(int mean_y, const limits_t &lim = {}) {
+    return mean_y <= lim.dark_luma;
+  }
+
+  // ── 介面名稱 ─────────────────────────────────────────────────────────────
+
+  /// "IVRSystem_022" → "IVRSystem"（不是這種形狀回空）
+  inline std::string iface_family(std::string_view iface) {
+    const size_t us = iface.rfind('_');
+    if (us == std::string_view::npos || us < 4 || iface.size() - us != 4 || iface.substr(0, 3) != "IVR") {
+      return {};
+    }
+    for (size_t i = us + 1; i < iface.size(); ++i) {
+      if (!std::isdigit(static_cast<unsigned char>(iface[i]))) {
+        return {};
+      }
+    }
+    return std::string(iface.substr(0, us));
+  }
+
+  /// 沒有它遊戲一定起不來的介面：初始化、繪圖、提交畫面
+  inline bool core_family(std::string_view family) {
+    return family == "IVRSystem" || family == "IVRCompositor" || family == "IVRClientCore";
+  }
+
+  // ── 轉換層的 log ─────────────────────────────────────────────────────────
+
+  struct shim_report_t {
+    std::set<std::string> unknown;  ///< 遊戲要了、轉換層沒有的介面
+    bool fatal = false;  ///< 轉換層自己放棄了（abort／panic／對話框）
+    std::string fatal_line;  ///< 第一行致命的訊息（已過濾成可印的 ASCII、截短）
+  };
+
+  namespace detail {
+    inline std::string printable(std::string_view s, size_t max) {
+      std::string out;
+      for (const char ch : s) {
+        if (out.size() >= max) {
+          out += "...";
+          break;
+        }
+        const unsigned char c = static_cast<unsigned char>(ch);
+        out.push_back(c >= 0x20 && c < 0x7f ? ch : '?');
+      }
+      return out;
+    }
+
+    inline bool icontains(std::string_view hay, std::string_view needle) {
+      if (needle.size() > hay.size()) {
+        return false;
+      }
+      for (size_t i = 0; i + needle.size() <= hay.size(); ++i) {
+        size_t j = 0;
+        while (j < needle.size() && std::tolower(static_cast<unsigned char>(hay[i + j])) == std::tolower(static_cast<unsigned char>(needle[j]))) {
+          ++j;
+        }
+        if (j == needle.size()) {
+          return true;
+        }
+      }
+      return false;
+    }
+
+    inline bool is_name_char(char c) {
+      return std::isalpha(static_cast<unsigned char>(c)) != 0;
+    }
+
+    /// 一行裡所有 IVR<字母>_<三位數>（後面不再接數字）
+    inline void find_ifaces(std::string_view line, std::set<std::string> &out) {
+      size_t pos = 0;
+      while ((pos = line.find("IVR", pos)) != std::string_view::npos) {
+        size_t i = pos + 3;
+        while (i < line.size() && is_name_char(line[i])) {
+          ++i;
+        }
+        if (i > pos + 3 && i + 4 <= line.size() && line[i] == '_' && std::isdigit(static_cast<unsigned char>(line[i + 1])) &&
+            std::isdigit(static_cast<unsigned char>(line[i + 2])) && std::isdigit(static_cast<unsigned char>(line[i + 3])) &&
+            (i + 4 == line.size() || !std::isdigit(static_cast<unsigned char>(line[i + 4])))) {
+          out.insert(std::string(line.substr(pos, i + 4 - pos)));
+          pos = i + 4;
+        } else {
+          pos += 3;
+        }
+      }
+    }
+  }  // namespace detail
+
+  /// 讀轉換層的 log（xrizer 或 OpenComposite，認得的字見檔頭）。text 是這一次啟動寫的內容（檔案的修改時間由呼叫端核對）
+  inline shim_report_t parse_shim_log(std::string_view text) {
+    shim_report_t r;
+    size_t pos = 0;
+    while (pos < text.size()) {
+      const size_t nl = text.find('\n', pos);
+      const std::string_view line = text.substr(pos, nl == std::string_view::npos ? std::string_view::npos : nl - pos);
+      pos = nl == std::string_view::npos ? text.size() : nl + 1;
+      const bool unknown_iface = detail::icontains(line, "unknown interface") || detail::icontains(line, "unsupported interface");
+      if (unknown_iface) {
+        detail::find_ifaces(line, r.unknown);
+      }
+      const bool fatal = detail::icontains(line, "requested unknown ClientCore version") || detail::icontains(line, "panicked at") ||
+                         line.find("Abort!") != std::string_view::npos || line.find("Hit stubbed file at") != std::string_view::npos ||
+                         line.find("OpenComposite Error") != std::string_view::npos;
+      if (fatal && !r.fatal) {
+        r.fatal = true;
+        r.fatal_line = detail::printable(line, 200);
+      }
+    }
+    return r;
+  }
+
+  struct shim_verdict_t {
+    bool fail = false;
+    std::string reason;
+    std::string unknown_list;  ///< 全部不認得的介面（log 與失敗原因用）
+  };
+
+  /// 轉換層放棄了，或遊戲要的核心介面它沒有 → 這一場不會起來（不必等 90 秒）
+  inline shim_verdict_t judge_shim(const shim_report_t &r, const char *shim_name) {
+    shim_verdict_t v;
+    std::string core;
+    for (const auto &i : r.unknown) {
+      v.unknown_list += v.unknown_list.empty() ? "" : ",";
+      v.unknown_list += i;
+      if (core_family(iface_family(i))) {
+        core += core.empty() ? "" : ",";
+        core += i;
+      }
+    }
+    if (r.fatal) {
+      v.fail = true;
+      v.reason = std::string(shim_name) + " gave up: " + r.fatal_line;
+    } else if (!core.empty()) {
+      v.fail = true;
+      v.reason = "the game needs " + core + ", which " + shim_name + " does not implement";
+    }
+    return v;
+  }
+
+  // ── 開場前的介面掃描 ─────────────────────────────────────────────────────
+
+  using iface_map_t = std::map<std::string, std::set<int>>;
+
+  /// 二進位內容裡的 ASCII 與 UTF-16LE "IVR<字母>_<三位數>"，併進 out（名稱 → 版本）
+  inline void extract_ifaces(std::string_view b, iface_map_t &out) {
+    const size_t n = b.size();
+    auto digit = [](char c) {
+      return c >= '0' && c <= '9';
+    };
+    // ASCII
+    for (size_t pos = 0; (pos = b.find("IVR", pos)) != std::string_view::npos;) {
+      size_t i = pos + 3;
+      while (i < n && detail::is_name_char(b[i]) && i - pos < 64) {
+        ++i;
+      }
+      if (i > pos + 3 && i + 4 <= n && b[i] == '_' && digit(b[i + 1]) && digit(b[i + 2]) && digit(b[i + 3]) && (i + 4 == n || !digit(b[i + 4]))) {
+        out[std::string(b.substr(pos, i - pos))].insert((b[i + 1] - '0') * 100 + (b[i + 2] - '0') * 10 + (b[i + 3] - '0'));
+        pos = i + 4;
+      } else {
+        pos += 3;
+      }
+    }
+    // UTF-16LE（C# 的字串常數）
+    static constexpr char kU16[] = {'I', '\0', 'V', '\0', 'R', '\0'};
+    const std::string_view u16(kU16, sizeof(kU16));
+    for (size_t pos = 0; (pos = b.find(u16, pos)) != std::string_view::npos;) {
+      size_t i = pos + 6;
+      std::string name = "IVR";
+      while (i + 1 < n && detail::is_name_char(b[i]) && b[i + 1] == '\0' && name.size() < 64) {
+        name.push_back(b[i]);
+        i += 2;
+      }
+      auto u16digit = [&](size_t k) {
+        return k + 1 < n && digit(b[k]) && b[k + 1] == '\0';
+      };
+      if (name.size() > 3 && i + 8 <= n && b[i] == '_' && b[i + 1] == '\0' && u16digit(i + 2) && u16digit(i + 4) && u16digit(i + 6) && !u16digit(i + 8)) {
+        out[name].insert((b[i + 2] - '0') * 100 + (b[i + 4] - '0') * 10 + (b[i + 6] - '0'));
+        pos = i + 8;
+      } else {
+        pos += 6;
+      }
+    }
+  }
+
+  struct iface_verdict_t {
+    std::string verdict;  ///< ok｜unsupported｜unknown｜not_openvr
+    std::string detail;
+  };
+
+  namespace detail {
+    inline std::string versions(const std::set<int> &v) {
+      std::string s;
+      for (const int x : v) {
+        char buf[8];
+        const int n = x < 0 || x > 999 ? 0 : x;
+        buf[0] = static_cast<char>('0' + n / 100);
+        buf[1] = static_cast<char>('0' + n / 10 % 10);
+        buf[2] = static_cast<char>('0' + n % 10);
+        buf[3] = '\0';
+        s += s.empty() ? "" : "/";
+        s += buf;
+      }
+      return s;
+    }
+  }  // namespace detail
+
+  /// 遊戲那邊的核心介面（IVRSystem、IVRCompositor）每一種都要至少有一個版本是轉換層有的；轉換層整種都沒有時不判
+  /// （多半是它的字串沒有原樣放在檔案裡）。遊戲那邊沒有核心介面＝不是 OpenVR 遊戲、或掃的檔案不含遊戲的呼叫
+  inline iface_verdict_t compare_ifaces(const iface_map_t &game, const iface_map_t &shim) {
+    iface_verdict_t v;
+    bool game_core = false;
+    std::string missing;
+    std::string other;
+    for (const auto &[name, vers] : game) {
+      const bool core = core_family(name) && name != "IVRClientCore";
+      const auto it = shim.find(name);
+      bool covered = false;
+      if (it != shim.end()) {
+        for (const int x : vers) {
+          covered = covered || it->second.count(x) != 0;
+        }
+      }
+      if (core) {
+        game_core = true;
+        if (it != shim.end() && !it->second.empty() && !covered) {
+          missing += missing.empty() ? "" : ", ";
+          missing += name + "_" + detail::versions(vers) + " (shim has " + detail::versions(it->second) + ")";
+        }
+      } else if (!covered && it != shim.end() && !it->second.empty()) {
+        other += other.empty() ? "" : ", ";
+        other += name + "_" + detail::versions(vers);
+      }
+    }
+    if (shim.find("IVRSystem") == shim.end() && shim.find("IVRCompositor") == shim.end()) {
+      v.verdict = "unknown";
+      v.detail = "no interface versions found in the translation layer";
+      return v;
+    }
+    if (!game_core) {
+      v.verdict = "not_openvr";
+      v.detail = "no IVRSystem/IVRCompositor version found in the scanned game files";
+      return v;
+    }
+    if (!missing.empty()) {
+      v.verdict = "unsupported";
+      v.detail = missing;
+      return v;
+    }
+    v.verdict = "ok";
+    v.detail = other.empty() ? std::string() : "other versions the translation layer lacks (may be unused): " + other;
+    return v;
+  }
+
+  /// 要不要讀這個檔（rel_lower：相對遊戲安裝目錄、小寫、'/' 分隔；depth：0＝安裝目錄本身那一層）
+  inline bool scan_candidate(std::string_view rel_lower, int depth) {
+    const size_t slash = rel_lower.rfind('/');
+    const std::string_view name = slash == std::string_view::npos ? rel_lower : rel_lower.substr(slash + 1);
+    auto ends = [&](std::string_view suf) {
+      return name.size() >= suf.size() && name.substr(name.size() - suf.size()) == suf;
+    };
+    const bool binary = ends(".dll") || ends(".so") || ends(".exe");
+    if (name == "global-metadata.dat") {
+      return true;  // IL2CPP 的字串表
+    }
+    if (!binary) {
+      return false;
+    }
+    for (const char *key : {"openvr", "steamvr", "xrsdk", "unityplayer", "assembly-csharp"}) {
+      if (name.find(key) != std::string_view::npos) {
+        return true;
+      }
+    }
+    // 遊戲本體：安裝目錄與下一層的 exe（Unreal 在 <專案>/Binaries/Win64，深一點）
+    if (ends(".exe")) {
+      return depth <= 1 || rel_lower.find("/binaries/win64/") != std::string_view::npos;
+    }
+    return false;
+  }
+
+}  // namespace vr::compat

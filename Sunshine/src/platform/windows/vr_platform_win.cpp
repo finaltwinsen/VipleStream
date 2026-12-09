@@ -1911,8 +1911,18 @@ namespace vr {
         return is_local_drive_path(p);
       }
 
+      static read_e read_console_user_file_mode(const fs::path &p, size_t cap, bool tail_mode, std::string &out);
+
       read_e read_console_user_file(const fs::path &p, size_t cap, std::string &out) {
-        switch (read_user_file(p, cap, false, out)) {
+        return read_console_user_file_mode(p, cap, false, out);
+      }
+
+      read_e read_console_user_file_tail(const fs::path &p, size_t cap, std::string &out) {
+        return read_console_user_file_mode(p, cap, true, out);
+      }
+
+      static read_e read_console_user_file_mode(const fs::path &p, size_t cap, bool tail_mode, std::string &out) {
+        switch (read_user_file(p, cap, tail_mode, out)) {
           case rd_e::ok:
             return read_e::ok;
           case rd_e::missing:

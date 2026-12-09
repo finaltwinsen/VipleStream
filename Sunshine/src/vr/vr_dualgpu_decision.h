@@ -10,6 +10,8 @@
  *   - 遊戲：在白名單（vr/vr_dualgpu_profiles.h），或設定開了「不在清單也試用」。
  * 開發用的 vr_dual_eye = enabled 照舊直接成立（Windows 用它驗 client 的兩路解碼）。
  * §VR-DUALGPU B5：本機失敗紀錄（vr_dualgpu_state.json）裡的遊戲一律單卡，不論在不在白名單。
+ * §VR-COMPAT（2026-12-09）：failed_before 改由相容性階梯（vr_compat.h 的 step_blocked）填：同一個 build 的一卡一眼或單卡
+ * runtime 失敗過才算；遊戲更新（buildid 變了）就再試一次。協商時先以 failed_before=false 問「可不可用」，再交給階梯挑。
  */
 #pragma once
 

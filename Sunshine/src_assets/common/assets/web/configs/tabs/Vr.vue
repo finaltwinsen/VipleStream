@@ -99,22 +99,7 @@ function failureTime(t) {
           <li v-for="g in dualGpu.games" :key="g.appid">{{ g.name }} ({{ g.appid }})</li>
         </ul>
       </div>
-      <!-- §VR-DUALGPU B5：出錯過的遊戲（下一場一律單卡），可清除 -->
-      <div class="form-text" v-if="dualGpu.failures && dualGpu.failures.length">
-        {{ $t('config.vr_dual_gpu_failures') }}
-        <ul class="mb-1">
-          <li v-for="f in dualGpu.failures" :key="f.appid">
-            {{ f.name || f.appid }} ({{ f.appid }}):
-            {{ $t('config.vr_dual_gpu_failure_detail', { reason: f.reason, version: f.server_version, time: failureTime(f.time), count: f.count }) }}
-            <button type="button" class="btn btn-sm btn-outline-secondary ms-2" :disabled="clearing" @click="clearFailure(f.appid)">
-              {{ $t('config.vr_dual_gpu_failure_clear') }}
-            </button>
-          </li>
-        </ul>
-        <button type="button" class="btn btn-sm btn-outline-danger" :disabled="clearing" @click="clearFailure(0)">
-          {{ $t('config.vr_dual_gpu_failure_clear_all') }}
-        </button>
-      </div>
+      <!-- §VR-DUALGPU B5 的失敗清單併進下面的相容性紀錄（§VR-COMPAT） -->
     </div>
     <div class="mb-3" v-if="dualGpu && dualGpu.platform_supported">
       <label for="vr_dual_gpu_try_unlisted" class="form-label">{{ $t('config.vr_dual_gpu_try_unlisted') }}</label>
@@ -123,6 +108,30 @@ function failureTime(t) {
         <option value="enabled">{{ $t('config.vr_dual_gpu_try_unlisted_enabled') }}</option>
       </select>
       <div class="form-text">{{ $t('config.vr_dual_gpu_try_unlisted_desc') }}</div>
+    </div>
+    <!-- §VR-COMPAT：相容性紀錄（每款遊戲、每個 build：哪一種方式失敗過、哪一種可用），單筆或全部清除。單卡主機也顯示 -->
+    <div class="mb-3" v-if="dualGpu && dualGpu.compat && dualGpu.compat.length">
+      <label class="form-label">{{ $t('config.vr_compat_records') }}</label>
+      <div class="form-text">{{ $t('config.vr_compat_records_desc') }}</div>
+      <ul class="form-text mb-1">
+        <li v-for="g in dualGpu.compat" :key="g.appid">
+          {{ g.name || g.appid }} ({{ g.appid }}<span v-if="g.buildid">, build {{ g.buildid }}</span>)
+          <span v-if="g.last_ok"> — {{ $t('config.vr_compat_works', { step: $t('config.vr_compat_step_' + g.last_ok) }) }}</span>
+          <span v-if="g.new_build"> — {{ $t('config.vr_compat_new_build', { build: g.current_buildid }) }}</span>
+          <button type="button" class="btn btn-sm btn-outline-secondary ms-2" :disabled="clearing" @click="clearFailure(g.appid)">
+            {{ $t('config.vr_dual_gpu_failure_clear') }}
+          </button>
+          <ul class="mb-0">
+            <li v-for="f in g.failed" :key="f.step">
+              {{ $t('config.vr_compat_failed', { step: $t('config.vr_compat_step_' + f.step), reason: f.reason, version: f.server_version, time: failureTime(f.time), count: f.count }) }}
+            </li>
+            <li v-if="g.scan_verdict === 'unsupported'">{{ $t('config.vr_compat_scan_unsupported', { detail: g.scan_detail }) }}</li>
+          </ul>
+        </li>
+      </ul>
+      <button type="button" class="btn btn-sm btn-outline-danger" :disabled="clearing" @click="clearFailure(0)">
+        {{ $t('config.vr_dual_gpu_failure_clear_all') }}
+      </button>
     </div>
   </div>
 </template>

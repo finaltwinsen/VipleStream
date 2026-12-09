@@ -11,6 +11,7 @@
 
 #include "src/platform/linux/vr_linux_log.h"
 #if !defined(_WIN32)
+  #include "src/platform/linux/vr_linux_ipc.h"  // §VR-COMPAT：note_capture_any
   #include "tools/linux_vr/common/viple_vr_ipc.h"
 #endif
 
@@ -448,6 +449,7 @@ namespace platf::linux_vr {
         return;
       }
       ++stats.frames;
+      note_capture_any();  // §VR-COMPAT：相容性階梯看「接上之後有沒有幀」
       Event event;
       event.kind = Kind::Frame;
       event.conn = conn;

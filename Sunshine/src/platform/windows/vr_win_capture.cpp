@@ -273,6 +273,7 @@ namespace platf::linux_vr {
         return;
       }
       ++stats.frames;
+      note_capture_any();  // §VR-COMPAT：相容性階梯看「接上之後有沒有幀」
       Event event;
       event.kind = Kind::Frame;
       event.conn = conn;

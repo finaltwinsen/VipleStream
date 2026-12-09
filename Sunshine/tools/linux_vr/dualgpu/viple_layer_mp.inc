@@ -527,6 +527,16 @@ void mp_stats_tick() {
     (g_mp.n_eye[0] - g_mp.s_eye[0]) / d, (g_mp.n_eye[1] - g_mp.s_eye[1]) / d, (g_mp.n_eye[2] - g_mp.s_eye[2]) / d, (unsigned long long) g_mp.predicts, (unsigned long long) g_mp.trusted,
     (unsigned long long) g_mp.mispredicts, (g_mp.n_side[0] - g_mp.s_side[0]) / d, (g_mp.n_side[1] - g_mp.s_side[1]) / d, (g_mp.n_side[2] - g_mp.s_side[2]) / d, (unsigned long long) g.cap_sent, (unsigned long long) g.cap_drops,
     (unsigned long long) g.cap_drop_busy, (unsigned long long) g.cap_drop_full, (unsigned long long) g_mp.connects, (unsigned long long) g_mp.disconnects, (unsigned long long) g.s1b_lag_max);
+  {
+    // §VR-COMPAT：這個視窗的 draw 有沒有真的分到單眼（逐眼分類的左右眼＋multiview 分眼），報給 server（viple_layer_cfg.inc）
+    const uint64_t eye[3] = {g_mp.n_eye[0] - g_mp.s_eye[0], g_mp.n_eye[1] - g_mp.s_eye[1], g_mp.n_eye[2] - g_mp.s_eye[2]};
+    const uint64_t side[3] = {g_mp.n_side[0] - g_mp.s_side[0], g_mp.n_side[1] - g_mp.s_side[1], g_mp.n_side[2] - g_mp.s_side[2]};
+    const uint64_t mvs_split = g_mvs.split > 0 ? g_mvs.s[2].load(std::memory_order_relaxed) : 0;
+    char detail[96];
+    std::snprintf(detail, sizeof detail, "fps=%.0f draws/frame L=%.0f R=%.0f other=%.0f mvs=%.0f A=%.0f B=%.0f both=%.0f", df / secs, eye[0] / d, eye[1] / d,
+      eye[2] / d, mvs_split / d, side[0] / d, side[1] / d, side[2] / d);
+    report_split_stats(eye[0] + eye[1] + mvs_split, eye[0] + eye[1] + eye[2], side[0] + side[1], side[0] + side[1] + side[2], (double) df, detail);
+  }
   for (int i = 0; i < 3; i++) g_mp.s_side[i] = g_mp.n_side[i], g_mp.s_eye[i] = g_mp.n_eye[i];
   mvs_split_stats((double) df);
   vs_stats();

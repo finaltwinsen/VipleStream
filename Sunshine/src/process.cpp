@@ -38,6 +38,7 @@
 #endif
 #include "vr/vr_netbench.h"
 #include "vr/vr_bridge.h"
+#include "vr/vr_compat_host.h"  // §VR-COMPAT：buildid 快取
 #include "vr/vr_game_exit.h"
 #include "vr/vr_orchestrator.h"
 #include "vr/vr_padmode.h"
@@ -1952,6 +1953,8 @@ namespace proc {
         return out;
       }
       for (auto &a : platf::linux_vr::scan_steam_apps(root)) {
+        // §VR-COMPAT：協商時查相容性紀錄要知道遊戲現在的 build（這裡在編排器的維護執行緒上，協商只讀記憶體）
+        ::vr::compat::note_buildid((uint32_t) std::strtoul(a.app_id.c_str(), nullptr, 10), a.buildid);
         if (platf::linux_vr::is_steam_tool(a) || !::vr::storecats::app_id_ok(a.app_id)) {
           continue;
         }
@@ -2462,6 +2465,10 @@ namespace proc {
     const auto scan = viple::steam::scan_cached();  // 5 分鐘內沿用上一次的掃描
     if (!scan) {
       return false;
+    }
+    // §VR-COMPAT：協商時查相容性紀錄要知道遊戲現在的 build（這裡在編排器的維護執行緒上，協商只讀記憶體）
+    for (const auto &a : scan->apps) {
+      ::vr::compat::note_buildid((uint32_t) std::strtoul(a.app_id.c_str(), nullptr, 10), a.buildid);
     }
     const auto now_in = steam_list_inputs(*scan, ::vr::platform::vr_manifest_app_ids(true), true, true);
     // 比較、重建、記錄當成一個動作：Web UI 存檔（refresh()）同時在跑的話等它做完再比，它剛照新狀態建過就不必再建一次
