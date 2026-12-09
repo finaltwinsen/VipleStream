@@ -65,4 +65,97 @@ namespace logdrop {
   std::string gpu_summary();
   std::string redact_with_host_secrets(std::string_view text);
 
+  namespace detail {
+
+    inline std::string keep_chars(std::string_view text, std::string_view allowed, std::size_t max) {
+      std::string out;
+      out.reserve(max < text.size() ? max : text.size());
+      for (const char c : text) {
+        if (allowed.find(c) != std::string_view::npos && out.size() < max) {
+          out.push_back(c);
+        }
+      }
+      return out;
+    }
+
+    struct vr_compat_entry_t {
+      std::string appid;
+      std::string final_step;
+      std::string result;
+    };
+
+    inline constexpr std::size_t kMaxVrCompatEntries = 8;
+
+    /// 掃描單行 `[VIPLE-VR-COMPAT] outcome ...`，依出現順序收集最多 8 筆 (appid, final, result)
+    inline void scan_vr_compat_line(std::string_view line, std::vector<vr_compat_entry_t> &entries) {
+      if (entries.size() >= kMaxVrCompatEntries) {
+        return;
+      }
+      constexpr std::string_view kPrefix = "[VIPLE-VR-COMPAT] outcome";
+      const auto at = line.find(kPrefix);
+      if (at == std::string_view::npos) {
+        return;
+      }
+      std::size_t pos = at + kPrefix.size();
+      if (pos < line.size() && line[pos] != ' ' && line[pos] != '\t') {
+        return;
+      }
+      vr_compat_entry_t entry;
+      while (pos < line.size()) {
+        while (pos < line.size() && (line[pos] == ' ' || line[pos] == '\t')) {
+          ++pos;
+        }
+        const std::size_t begin = pos;
+        while (pos < line.size() && line[pos] != ' ' && line[pos] != '\t' && line[pos] != '\r') {
+          ++pos;
+        }
+        const auto tok = line.substr(begin, pos - begin);
+        if (tok.size() > 6 && tok.substr(0, 6) == "appid=") {
+          entry.appid = std::string {tok.substr(6)};
+        } else if (tok.size() > 6 && tok.substr(0, 6) == "final=") {
+          entry.final_step = std::string {tok.substr(6)};
+        } else if (tok.size() > 7 && tok.substr(0, 7) == "result=") {
+          entry.result = std::string {tok.substr(7)};
+        }
+      }
+      if (!keep_chars(entry.appid, "0123456789", 16).empty() &&
+          !keep_chars(entry.final_step, "abcdefghijklmnopqrstuvwxyz0123456789_-", 16).empty() &&
+          !keep_chars(entry.result, "abcdefghijklmnopqrstuvwxyz0123456789_-", 16).empty()) {
+        entries.push_back(std::move(entry));
+      }
+    }
+
+    /// 組合摘要的 `vrCompat=` 欄位值（每個欄位以 keep_chars 限制字元集、最多 8 筆）
+    inline std::string build_vr_compat_summary(const std::vector<vr_compat_entry_t> &entries) {
+      std::string out;
+      std::size_t count = 0;
+      for (const auto &e : entries) {
+        if (count >= kMaxVrCompatEntries) {
+          break;
+        }
+        const auto appid = keep_chars(e.appid, "0123456789", 16);
+        const auto final_step = keep_chars(e.final_step, "abcdefghijklmnopqrstuvwxyz0123456789_-", 16);
+        const auto result = keep_chars(e.result, "abcdefghijklmnopqrstuvwxyz0123456789_-", 16);
+        if (appid.empty() || final_step.empty() || result.empty()) {
+          continue;
+        }
+        if (!out.empty()) {
+          out.push_back(',');
+        }
+        out += appid;
+        out.push_back(':');
+        out += final_step;
+        out.push_back(':');
+        out += result;
+        ++count;
+      }
+      return out;
+    }
+
+  }  // namespace detail
+
+#ifdef SUNSHINE_TESTS
+  std::string build_summary_for_test(std::string_view head, std::string_view body, bool session_end);
+#endif
+
 }  // namespace logdrop

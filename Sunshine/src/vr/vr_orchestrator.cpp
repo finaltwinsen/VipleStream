@@ -27,6 +27,7 @@
 #include "src/steam_relaunch.h"  // §STEAM-RELAUNCH：proc::steam_game_closing()
 #include "vr_bridge.h"
 #include "vr_compat_host.h"  // §VR-COMPAT：相容性階梯（紀錄、健康檢查）
+#include "vr_compat_outcome.h"  // §VR-COMPAT-LOGDROP：單次啟動結果行
 #include "vr_list_fresh.h"  // §VR-LIST-FRESH：proc::refresh_steam_if_changed()
 #include "vr_orch_gate.h"  // §VR-RELAUNCH
 #include "vr_orchestrator.h"
@@ -130,6 +131,7 @@ namespace vr::orchestrator {
     bool g_in_session = false;
     bool g_session_ending = false;  ///< §VR-RELAUNCH：run_session 已返回、正在收尾（g_mtx 下）
     std::optional<job_t> g_pending;
+    std::vector<job_t> g_aborted_pending;  ///< §VR-COMPAT-LOGDROP：排隊中就被 stop() 取消的 PCVR 啟動（g_mtx 下）
     std::optional<launch_params_t> g_cur_params;
     bool g_cur_win_runtime = false;  ///< §VR-WIN-RUNTIME：最近一次 start() 的 negotiated_t::win_runtime（g_mtx 下）
     bool g_cur_dual_eye = false;  ///< §VR-WIN-DUAL：最近一次 start() 的 negotiated_t::dual_eye（g_mtx 下）
@@ -740,15 +742,89 @@ namespace vr::orchestrator {
       int index = 0;  ///< 第幾次嘗試（log 用）
     };
 
+    /// §VR-COMPAT-LOGDROP：一次 PCVR 遊戲 /launch（含同一次啟動裡的退階重開）的結果追蹤，結束時只寫一行 outcome
+    struct outcome_tracker_t {
+      ::vr::compat::outcome_t data;
+      bool active = false;
+      bool emitted = false;
+      bool fell_back = false;
+      bool healthy = false;
+      bool failed = false;
+
+      void init(const job_t &job) {
+        const uint32_t appid = (uint32_t) std::strtoul(job.app.steam_app_id.c_str(), nullptr, 10);
+        if (appid == 0 || !job.neg.pcvr || job.neg.bench) {
+          return;
+        }
+#ifdef _WIN32
+        if (::vr::shortcuts::direct_for(config::vr.shortcuts, job.app.steam_app_id)) {
+          return;
+        }
+        data.os = ::vr::compat::os_e::win;
+        data.first = job.neg.win_runtime ? (job.neg.dual_eye ? ::vr::compat::step_e::dual : ::vr::compat::step_e::runtime) :
+                                           ::vr::compat::step_e::steamvr;
+        data.shim = data.first == ::vr::compat::step_e::steamvr ? ::vr::compat::shim_e::native : ::vr::compat::shim_e::opencomposite;
+#elif defined(__linux__)
+        data.os = ::vr::compat::os_e::linux_os;
+        data.first = job.neg.dual_eye ? ::vr::compat::step_e::dual : ::vr::compat::step_e::runtime;
+        data.shim = ::vr::compat::shim_e::xrizer;
+#else
+        return;
+#endif
+        active = true;
+        data.appid = appid;
+        data.build = ::vr::compat::cached_buildid(appid);
+        data.final = data.first;
+#if defined(__linux__) || defined(_WIN32)
+        const auto probe = platf::linux_vr::probe_dual_gpu();
+        data.gpus = probe.gpus.size() >= 2 ? 2 : 1;
+        if (probe.nvml && probe.gpus.size() >= 2) {
+          data.pair = probe.ok ? ::vr::compat::pair_e::dual : ::vr::compat::pair_e::single;
+        } else {
+          data.pair = ::vr::compat::pair_e::none;
+        }
+#endif
+      }
+
+      void add_check(std::string_view check) {
+        if (active) {
+          ::vr::compat::add_outcome_check(data, check);
+        }
+      }
+
+      void emit() {
+        if (!active || emitted) {
+          return;
+        }
+        emitted = true;
+        if (healthy) {
+          data.result = fell_back ? ::vr::compat::result_e::fallback : ::vr::compat::result_e::ok;
+        } else if (failed || cur() == state_e::error) {
+          data.result = ::vr::compat::result_e::failed;
+        } else {
+          data.result = ::vr::compat::result_e::aborted;
+        }
+        if (data.final != ::vr::compat::step_e::dual) {
+          data.split_permille.reset();
+        }
+        BOOST_LOG(info) << ::vr::compat::format_outcome(data);
+      }
+
+      ~outcome_tracker_t() {
+        emit();
+      }
+    };
+
     /// 這一場：先照協商試一次；一卡一眼的錯而且還沒被要求停 → 同一次啟動裡拿掉 layer 再試一次（頭盔繼續等，STATE 維持
     /// ORCHESTRATING；舊 client 看到的只是進度又走一遍）。最後還是失敗才送 STATE ERROR：能歸咎於這一步、而且下一場有別的路
     /// （Windows：SteamVR）時用 COMPAT_NEXT_MODE；轉換層不支援、沒有別的路（Linux）時用 COMPAT_UNSUPPORTED
     template<class Attempt>
-    void run_with_ladder(const job_t &job, bool linux_host, Attempt &&attempt) {
+    void run_with_ladder(const job_t &job, bool linux_host, outcome_tracker_t &outcome, Attempt &&attempt) {
       attempt_opts_t opts;
-      attempt_result_t r = attempt(job, opts);
+      attempt_result_t r = attempt(job, opts, outcome);
       if (r.failed && r.compat && r.dual_only && job.neg.dual_eye && !stop_requested()) {
         BOOST_LOG(warning) << "[VIPLE-VR-COMPAT] fallback in the same launch: dual -> runtime (one GPU, no layer) after: " << r.why;
+        outcome.fell_back = true;
         const uint32_t seq = (g_dual_notice.load() >> 8) + 1;
         g_dual_notice.store((seq << 8) | VIPLE_VR_DUAL_NOTICE_RELAUNCH_ONE_GPU);
         opts.no_layer = true;
@@ -774,11 +850,12 @@ namespace vr::orchestrator {
         if (stop_requested()) {
           return;
         }
-        r = attempt(job, opts);
+        r = attempt(job, opts, outcome);
       }
       if (!r.failed) {
         return;
       }
+      outcome.failed = true;
       uint16_t code = r.code;
       if (r.compat) {
         if (r.shim && linux_host) {
@@ -808,14 +885,25 @@ namespace vr::orchestrator {
       bool split_suspect_logged = false;
       ::vr::compat::shim_watch_t shim;
       steady::time_point active_t0 {};
+      outcome_tracker_t *outcome = nullptr;  ///< §VR-COMPAT-LOGDROP：所屬啟動的結果追蹤
 
-      void begin(const job_t &job, uint32_t id, bool on_linux, bool dual_with_layer, const std::string &build) {
+      void begin(const job_t &job, uint32_t id, bool on_linux, bool dual_with_layer, const std::string &build, outcome_tracker_t *out = nullptr) {
         appid = id;
         name = job.app.name;
         buildid = build;
         linux_host = on_linux;
         dual_layer = dual_with_layer;
         step = dual_with_layer ? ::vr::compat::step_e::dual : ::vr::compat::step_e::runtime;
+        outcome = out;
+        if (outcome) {
+          if (!buildid.empty()) {
+            outcome->data.build = buildid;
+          }
+          outcome->data.final = step;
+          if (!outcome->fell_back && outcome->data.checks.empty()) {
+            outcome->data.first = step;
+          }
+        }
         platf::linux_vr::reset_capture_any();
         ::vr::compat::reset_luma();
         BOOST_LOG(info) << "[VIPLE-VR-COMPAT] attempt appid=" << appid << " step=" << ::vr::compat::step_name(step) << " build=" << (buildid.empty() ? "?" : buildid);
@@ -823,6 +911,9 @@ namespace vr::orchestrator {
 
       /// 這一步的錯記進紀錄（一卡一眼的 layer 沒分眼之後算單卡）
       void record(const std::string &check, const std::string &reason, std::optional<::vr::compat::step_e> which = std::nullopt) {
+        if (outcome) {
+          outcome->add_check(check);
+        }
         ::vr::compat::record_failure(appid, name, which ? *which : effective(), buildid, check, reason);
       }
 
@@ -941,15 +1032,27 @@ namespace vr::orchestrator {
         switch (v.kind) {
           case verdict_e::healthy:
             healthy = true;
+            if (outcome) {
+              outcome->healthy = true;
+              outcome->data.final = effective();
+            }
             record_ok(appid, name, effective(), buildid);
             break;
           case verdict_e::note:
             if (v.check == "dual_not_split") {
               split_failed = true;
+              if (outcome) {
+                outcome->fell_back = true;
+                outcome->data.final = effective();
+                outcome->data.split_permille.reset();
+              }
               record(v.check, v.reason, step_e::dual);
             } else if (!floor_noted) {
               // 最底那一步沒有幀、全黑：只記 log 一次（沒有別的路可走，不收場；之後幀來了照樣記可用）
               floor_noted = true;
+              if (outcome) {
+                outcome->add_check(v.check);
+              }
               BOOST_LOG(warning) << "[VIPLE-VR-COMPAT] " << v.reason << " (step " << step_name(effective()) << " is the last one here - not ending the session)";
             }
             break;
@@ -1215,10 +1318,20 @@ namespace vr::orchestrator {
      * attempt_result_t；能歸咎於這一步的（轉換層不支援、遊戲沒接上 runtime 就結束、接上之後沒有幀、第二張卡出錯）先記進相容性紀錄。
      * opts.no_layer：一卡一眼的串流照舊，但這一次不放 layer（runtime 自己擷取並排）——同一次啟動裡退單卡用。
      */
-    attempt_result_t windows_runtime_attempt(const job_t &job, const attempt_opts_t &opts) {
+    attempt_result_t windows_runtime_attempt(const job_t &job, const attempt_opts_t &opts, outcome_tracker_t &outcome) {
       namespace lvr = platf::linux_vr;
       namespace wvr = platf::win_vr;
       namespace wrt = ::vr::win_runtime;
+      outcome.healthy = false;
+      outcome.failed = false;
+      outcome.data.streamed_sec = 0;
+      outcome.data.mean_fps.reset();
+      outcome.data.split_permille.reset();
+      if (opts.index > 0) {
+        outcome.fell_back = true;
+      }
+      outcome.data.final = (job.neg.dual_eye && !opts.no_layer) ? ::vr::compat::step_e::dual : ::vr::compat::step_e::runtime;
+      outcome.data.shim = ::vr::compat::shim_e::opencomposite;
       // 這一次嘗試裡的「失敗」只回結果，STATE ERROR 由 run_with_ladder 在最後送（遮住外層的 fail()）
       auto fail = [](uint16_t code, const std::string &why) {
         attempt_result_t r;
@@ -1325,7 +1438,7 @@ namespace vr::orchestrator {
            t0);
       // §VR-COMPAT：這一次算哪一步；開場前的介面掃描（這個 build 第一次開時讀遊戲檔案，轉換層缺核心介面就不開遊戲、下一場走 SteamVR）
       compat_track_t compat;
-      compat.begin(job, appid, false, want_layer, ::vr::compat::app_info(appid, install_dir).buildid);
+      compat.begin(job, appid, false, want_layer, ::vr::compat::app_info(appid, install_dir).buildid, &outcome);
       if (std::string scan_why; compat.scan_blocks(install_dir, assets.assets.opencomposite_dir / L"bin" / L"vrclient_x64.dll", &scan_why)) {
         step("compat-scan", false, scan_why, t0);
         return fail_compat(VIPLE_VR_STATE_CODE_COMPAT_NEXT_MODE, scan_why, false, true);
@@ -1394,6 +1507,14 @@ namespace vr::orchestrator {
 
       // 收場：先結束遊戲（還載著我們的 runtime／OpenComposite／DXVK），再 disarm，遊戲都走了才還原守護
       auto finish = [&](const char *why) {
+        const int64_t streamed_ms = lvr::capture_any_streamed_ms();
+        outcome.data.streamed_sec = streamed_ms > 0 ? streamed_ms / 1000 : 0;
+        if (compat.dual_layer && !compat.split_failed) {
+          lvr::layer_split_t ls;
+          if (lvr::ipc_layer_split(&ls) > 0) {
+            outcome.data.split_permille = ls.split_permille;
+          }
+        }
         const auto st0 = steady::now();
         std::string held;
         const int by_handle = lvr::ipc_terminate_runtimes(&held);
@@ -1609,9 +1730,9 @@ namespace vr::orchestrator {
       return {};
     }
 
-    void run_windows_runtime_session(const job_t &job) {
-      run_with_ladder(job, false, [](const job_t &j, const attempt_opts_t &o) {
-        return windows_runtime_attempt(j, o);
+    void run_windows_runtime_session(const job_t &job, outcome_tracker_t &outcome) {
+      run_with_ladder(job, false, outcome, [](const job_t &j, const attempt_opts_t &o, outcome_tracker_t &out) {
+        return windows_runtime_attempt(j, o, out);
       });
     }
 #endif
@@ -1669,8 +1790,18 @@ namespace vr::orchestrator {
      * §VR-COMPAT（docs/specs/vr_compat_ladder.md）：這是一次嘗試（run_with_ladder 呼叫），失敗回 attempt_result_t；
      * opts.no_layer＝一卡一眼的串流照舊、但不放 layer（同一次啟動裡退單卡）。
      */
-    attempt_result_t linux_attempt(const job_t &job, const attempt_opts_t &opts) {
+    attempt_result_t linux_attempt(const job_t &job, const attempt_opts_t &opts, outcome_tracker_t &outcome) {
       namespace lvr = platf::linux_vr;
+      outcome.healthy = false;
+      outcome.failed = false;
+      outcome.data.streamed_sec = 0;
+      outcome.data.mean_fps.reset();
+      outcome.data.split_permille.reset();
+      if (opts.index > 0) {
+        outcome.fell_back = true;
+      }
+      outcome.data.final = (job.neg.dual_eye && !opts.no_layer) ? ::vr::compat::step_e::dual : ::vr::compat::step_e::runtime;
+      outcome.data.shim = ::vr::compat::shim_e::xrizer;
       // 這一次嘗試裡的「失敗」只回結果，STATE ERROR 由 run_with_ladder 在最後送（遮住外層的 fail()）
       auto fail = [](uint16_t code, const std::string &why) {
         attempt_result_t r;
@@ -1776,7 +1907,7 @@ namespace vr::orchestrator {
       compat_track_t compat;
       if (launch) {
         const ::vr::compat::app_info_t ai = ::vr::compat::app_info(appid, {});
-        compat.begin(job, appid, true, job.neg.dual_eye && !ipc.layer_profile.empty(), ai.buildid);
+        compat.begin(job, appid, true, job.neg.dual_eye && !ipc.layer_profile.empty(), ai.buildid, &outcome);
         std::string assets_why;
         if (const auto assets = lvr::find_vr_assets(lvr::server_exe_dir(), &assets_why); !assets.empty()) {
           compat.scan_blocks(ai.install_dir, assets / lvr::kVrXrizerClient, nullptr);
@@ -1794,6 +1925,14 @@ namespace vr::orchestrator {
       // 收場：先結束遊戲行程（Proton 只在啟動時讀設定檔，但下一個從 Steam 開的遊戲會讀；遊戲都走了才還原），再 disarm、還原
       auto finish = [&](const char *why) {
         if (launch) {
+          const int64_t streamed_ms = lvr::capture_any_streamed_ms();
+          outcome.data.streamed_sec = streamed_ms > 0 ? streamed_ms / 1000 : 0;
+          if (compat.dual_layer && !compat.split_failed) {
+            lvr::layer_split_t ls;
+            if (lvr::ipc_layer_split(&ls) > 0) {
+              outcome.data.split_permille = ls.split_permille;
+            }
+          }
           const auto st0 = steady::now();
           const auto r = lvr::terminate_game(appid);
           if (r.found == 0) {
@@ -2133,9 +2272,9 @@ namespace vr::orchestrator {
       return {};
     }
 
-    void run_linux_session(const job_t &job) {
-      run_with_ladder(job, true, [](const job_t &j, const attempt_opts_t &o) {
-        return linux_attempt(j, o);
+    void run_linux_session(const job_t &job, outcome_tracker_t &outcome) {
+      run_with_ladder(job, true, outcome, [](const job_t &j, const attempt_opts_t &o, outcome_tracker_t &out) {
+        return linux_attempt(j, o, out);
       });
     }
 #endif
@@ -2150,10 +2289,12 @@ namespace vr::orchestrator {
       fail(VIPLE_VR_STATE_CODE_IPC_UNAVAILABLE, "no IPC ABI on this architecture");
       return;
 #else
+      outcome_tracker_t outcome;
+      outcome.init(job);
 #if defined(__linux__)
       // Linux 沒有 SteamVR：遊戲經我們的 OpenXR runtime／xrizer 直接接上 server（§VR-LINUX-GAME）
       if (job.neg.pcvr) {
-        run_linux_session(job);
+        run_linux_session(job, outcome);
         return;
       }
 #endif
@@ -2174,7 +2315,7 @@ namespace vr::orchestrator {
       }
       // §VR-WIN-RUNTIME（異色瞳 Windows M1）：/launch 協商成 runtime 路徑的場次（rtsp.cpp 照同一個值建 CUDA 那份 display）
       if (job.neg.win_runtime) {
-        run_windows_runtime_session(job);
+        run_windows_runtime_session(job, outcome);
         return;
       }
       // 跟 rtsp.cpp 同一個判斷：pcvr、不是網路測試、捷徑有 direct。沒有就整段維持原流程。
@@ -2734,8 +2875,16 @@ namespace vr::orchestrator {
         compat_buildid = ::vr::compat::app_info(compat_appid, platf::win_vr::steam_install_dir(compat_appid)).buildid;
       }
 #endif
+      if (!compat_buildid.empty()) {
+        outcome.data.build = compat_buildid;
+      }
       bool compat_ok = false;
       std::optional<steady::time_point> steamvr_ok_since;
+      std::optional<steady::time_point> steamvr_stream_t0;
+      int64_t steamvr_streamed_ms = 0;
+      double steamvr_fps_sum = 0.0;
+      uint64_t steamvr_fps_n = 0;
+      steady::time_point steamvr_fps_last {};
       // §VR-HOST-ACTION：HOLD 期間 stop() 不設停止要求（頭盔離開去開桌面串流），這個迴圈照跑、等遊戲接上 SteamVR
       bool holding = false;
       bool hold_ready_exit = false;  // 遊戲接上了：結束這一場（disarm），HOLD 留給頭盔回來接
@@ -2758,16 +2907,37 @@ namespace vr::orchestrator {
         }
         const auto s = bridge::status();
         // §VR-COMPAT：SteamVR 路徑連續呈現 20 秒且已有場景程式＝這一步可用（記 works step=steamvr）
-        if (compat_appid != 0 && !compat_ok) {
+        if (compat_appid != 0) {
+          const auto now = steady::now();
           if (!holding && s.connected && !s.peer_is_selftest && s.hmd_presenting && s.scene_pid != 0) {
-            const auto now = steady::now();
-            if (!steamvr_ok_since) {
-              steamvr_ok_since = now;
-            } else if (std::chrono::duration_cast<std::chrono::milliseconds>(now - *steamvr_ok_since).count() >= ::vr::compat::limits_t {}.healthy_ms) {
-              compat_ok = true;
-              ::vr::compat::record_ok(compat_appid, job.app.name, ::vr::compat::step_e::steamvr, compat_buildid);
+            if (!steamvr_stream_t0) {
+              steamvr_stream_t0 = now;
+              steamvr_fps_last = now;
+            } else {
+              steamvr_streamed_ms += std::chrono::duration_cast<std::chrono::milliseconds>(now - *steamvr_stream_t0).count();
+              steamvr_stream_t0 = now;
+            }
+            outcome.data.streamed_sec = steamvr_streamed_ms / 1000;
+            if (now - steamvr_fps_last >= 1s) {
+              steamvr_fps_last = now;
+              const auto ch = bridge::capture_health();
+              if (ch.pushed_fps > 0) {
+                steamvr_fps_sum += static_cast<double>(ch.pushed_fps);
+                ++steamvr_fps_n;
+                outcome.data.mean_fps = steamvr_fps_sum / static_cast<double>(steamvr_fps_n);
+              }
+            }
+            if (!compat_ok) {
+              if (!steamvr_ok_since) {
+                steamvr_ok_since = now;
+              } else if (std::chrono::duration_cast<std::chrono::milliseconds>(now - *steamvr_ok_since).count() >= ::vr::compat::limits_t {}.healthy_ms) {
+                compat_ok = true;
+                outcome.healthy = true;
+                ::vr::compat::record_ok(compat_appid, job.app.name, ::vr::compat::step_e::steamvr, compat_buildid);
+              }
             }
           } else {
+            steamvr_stream_t0.reset();
             steamvr_ok_since.reset();
           }
         }
@@ -3161,14 +3331,26 @@ namespace vr::orchestrator {
       maintenance(last_env);
       for (;;) {
         std::optional<job_t> job;
+        std::vector<job_t> aborted_jobs;
         std::optional<uint64_t> prewarm_seq;
         bool unreg = false;
         {
           std::unique_lock lk(g_mtx);
           g_cv.wait_for(lk, 2s, []() {
-            return g_quit || g_pending.has_value() || g_kick || g_prewarm_req || g_unreg_req;
+            return g_quit || g_pending.has_value() || !g_aborted_pending.empty() || g_kick || g_prewarm_req || g_unreg_req;
           });
+          aborted_jobs.swap(g_aborted_pending);
           if (g_quit) {
+            if (g_pending) {
+              aborted_jobs.push_back(std::move(*g_pending));
+              g_pending.reset();
+            }
+            lk.unlock();
+            for (const auto &aj : aborted_jobs) {
+              outcome_tracker_t out;
+              out.init(aj);
+              out.emit();
+            }
             break;
           }
           // `--steamvr-driver uninstall`：job 已經排進來就不做（它馬上要部署、註冊），直接回覆
@@ -3208,6 +3390,11 @@ namespace vr::orchestrator {
             set_session_steam_app_id({});
             set_state(platform::guard_pending() ? state_e::restore_pending : state_e::idle);
           }
+        }
+        for (const auto &aj : aborted_jobs) {
+          outcome_tracker_t out;
+          out.init(aj);
+          out.emit();
         }
         if (prewarm_seq) {
           // §PREWARM：只探測環境、不跑這一輪維護——job 隨後就到，不讓它排在維護（行程快照、可能的 guard 還原）後面。
@@ -3550,7 +3737,10 @@ namespace vr::orchestrator {
     {
       std::lock_guard lk(g_mtx);
       g_stop_req = true;
-      g_pending.reset();
+      if (g_pending) {
+        g_aborted_pending.push_back(std::move(*g_pending));
+        g_pending.reset();
+      }
     }
     if (s == state_e::error) {
       g_error_until_ms.store(0);

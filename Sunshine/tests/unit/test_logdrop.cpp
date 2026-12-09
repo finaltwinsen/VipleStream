@@ -202,3 +202,15 @@ TEST(LogdropRedact, LongBlankRunAfterName) {
   EXPECT_EQ(redacted(R"(C:\Users\john)" + blanks + "tail\nnext"), R"(C:\Users\<user>)" "\nnext");
   EXPECT_EQ(redacted(R"(C:\Users\john)" + blanks + "\nnext"), R"(C:\Users\<user>)" + blanks + "\nnext");
 }
+
+#ifdef SUNSHINE_TESTS
+TEST(LogdropSummary, VrCompatField) {
+  const std::string body =
+    "CLIENT CONNECTED\n"
+    "[VIPLE-VR-COMPAT] outcome appid=488310 build=16754321 os=win shim=opencomposite "
+    "first=dual final=runtime result=fallback checks=dual_not_splitting streamed=20 fps=- split=- gpus=2 pair=single\n";
+  const std::string summary = logdrop::build_summary_for_test("", body, true);
+  EXPECT_NE(summary.find("sessions=1"), std::string::npos) << summary;
+  EXPECT_NE(summary.find("vrCompat=488310:runtime:fallback"), std::string::npos) << summary;
+}
+#endif

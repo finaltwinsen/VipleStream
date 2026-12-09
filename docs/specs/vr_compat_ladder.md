@@ -11,10 +11,12 @@ Linux 與 Windows server 共用同一套規則。
 | `Sunshine/src/vr/vr_compat.h` | 純邏輯：三個步驟、每款遊戲的紀錄模型、`step_blocked()`／`choose()`、結果怎麼記（`note_failure`／`note_ok`／換 build）、appmanifest 的 buildid |
 | `Sunshine/src/vr/vr_compat_health.h` | 純邏輯：等 runtime 失敗的歸咎、接上之後的判斷（`evaluate_active`）、轉換層 log 的解析、開場前的介面掃描（ASCII＋UTF-16LE） |
 | `Sunshine/src/vr/vr_compat_store.h` | 紀錄檔 `vr_compat_state.json` 的讀寫、清除、舊紀錄移轉 |
+| `Sunshine/src/vr/vr_compat_outcome.h` | 純邏輯：單次 PCVR 啟動結果行的組裝與字元過濾（`format_outcome()`） |
 | `Sunshine/src/vr/vr_compat_host.h`、`vr_compat.cpp` | server 端：檔案位置、buildid 快取、協商時查紀錄、記結果（log 標籤 `[VIPLE-VR-COMPAT]`）、亮度取樣介面、轉換層 log 監看、介面掃描的讀檔 |
 | `Sunshine/src/nvhttp.cpp`（`vr_negotiate`） | 協商時照階梯決定這一場走哪一步 |
-| `Sunshine/src/vr/vr_orchestrator.cpp` | `run_with_ladder()`＋兩條 runtime 路徑的「一次嘗試」（`linux_attempt`、`windows_runtime_attempt`）與 `compat_track_t` |
-| `Sunshine/tests/unit/test_vr_compat.cpp`、`test_vr_compat_store.cpp` | 單元測試 |
+| `Sunshine/src/vr/vr_orchestrator.cpp` | `run_with_ladder()`＋兩條 runtime 路徑的「一次嘗試」（`linux_attempt`、`windows_runtime_attempt`）與 `compat_track_t`、`outcome_tracker_t` |
+| `Sunshine/src/logdrop.h`、`logdrop.cpp` | `# summary:` 掃描 outcome 行並加上 `vrCompat=` |
+| `Sunshine/tests/unit/test_vr_compat.cpp`、`test_vr_compat_store.cpp`、`test_vr_compat_outcome.cpp`、`test_logdrop_summary.cpp` | 單元測試 |
 
 ## 1. 階梯
 
@@ -223,3 +225,18 @@ Windows host（RTX 5060 Ti＋GTX 1660 Ti）：
 6. 介面掃描在 SYSTEM＋模擬使用者身分下讀得到 Steam 收藏庫的遊戲檔案，`verdict` 合理；對 ETT（Unity）看讀了
    `XRSDKOpenVR.dll`／`global-metadata.dat` 哪些。
 7. 舊 client（2.0.528 以前）連新 server：錯誤 26 顯示成一般錯誤、NOTICE 0x80 顯示成既有的「雙顯卡已關閉」，不當掉。
+
+## 8. 單次啟動結果行與匿名 log 摘要（§VR-COMPAT-LOGDROP）
+
+每一次 PCVR 遊戲 `/launch`（含同一次啟動裡的退階重開；SteamVR、runtime、dual 三階皆涵蓋）結束時，編排器（`vr_orchestrator.cpp` 的 `outcome_tracker_t`）只寫一行（格式與字元白名單過濾在 `vr_compat_outcome.h`）：
+
+```text
+[VIPLE-VR-COMPAT] outcome appid=<n> build=<id|?> os=<win|linux> shim=<opencomposite|xrizer|native|-> first=<step> final=<step> result=<ok|fallback|failed|aborted> checks=<check[,check…]|-> streamed=<秒> fps=<平均|-> split=<千分比|-> gpus=<1|2> pair=<dual|single|->
+```
+
+- `first`／`final`：這次啟動最初選的與最後落點的階梯步驟（`dual`／`runtime`／`steamvr`）。
+- `result`：`ok`＝`final` 記成可用；`fallback`＝同次啟動有退階且最後可用；`failed`＝最後一階仍失敗；`aborted`＝判定前就結束（使用者／client 停止或 server 關閉）。
+- `checks`：啟動期間發生的失敗健康檢查名稱（去重、依發生順序、最多 6 個，無則 `-`）。
+- `streamed`／`fps`／`split`：`final` 那一階的串流秒數、平均幀率（無便宜來源時 `-`，SteamVR 由 `bridge::capture_health().pushed_fps` 取樣）、`final=dual` 時最後一則分眼統計的 `split_permille`（非 dual 時 `-`）。
+- 隱私：不含路徑、使用者名稱、主機名稱、遊戲名稱或自由文字；`build` 僅留數字、`checks` 僅留 `[a-z0-9_-]`。
+- 匿名 log 摘要：`logdrop.cpp` 的 `scan_summary_body()` 掃描 `[VIPLE-VR-COMPAT] outcome` 行，`build_summary()` 以 `keep_chars()` 過濾後在 `# summary:` 加上 `vrCompat=<appid>:<final>:<result>[,…]`（依出現順序、最多 8 筆）。PCVR 串流場次結束後經 `rtsp.cpp` → `stream::session::join()`（`stream.cpp`）呼叫 `logdrop::auto_upload_async("session-end")`，沿用原本同意設定與節流上限。

@@ -869,14 +869,7 @@ namespace logdrop {
     }
 
     std::string keep_chars(std::string_view text, std::string_view allowed, std::size_t max) {
-      std::string out;
-      out.reserve(max < text.size() ? max : text.size());
-      for (const char c : text) {
-        if (allowed.find(c) != std::string_view::npos && out.size() < max) {
-          out.push_back(c);
-        }
-      }
-      return out;
+      return detail::keep_chars(text, allowed, max);
     }
 
     // 只留可見 ASCII；GPU 名稱可能是中文，逐位元組過濾會留下殘缺的 UTF-8，所以整段略過。
@@ -945,6 +938,7 @@ namespace logdrop {
       std::string loss;
       std::string audio;
       int sessions = 0;
+      std::vector<detail::vr_compat_entry_t> vr_compat;
     };
 
     // 音訊狀態只在變化時送出；監控中的那一筆（status 0）在開場，所以檔頭與檔尾都要看。
@@ -1064,6 +1058,7 @@ namespace logdrop {
         if (const auto p = line.find("sent audio status "); p != npos && p + 18 < line.size()) {
           scan_audio_status(line, s);
         }
+        detail::scan_vr_compat_line(line, s.vr_compat);
       });
       if (bcast_n > 0) {
         s.avg_fps = format_one_decimal(bcast_sum / bcast_n);
@@ -1101,6 +1096,7 @@ namespace logdrop {
       add("avgFps", s.avg_fps);
       add("loss", s.loss);
       add("audio", s.audio);
+      add("vrCompat", detail::build_vr_compat_summary(s.vr_compat));
       return out;
     }
 
@@ -2897,6 +2893,15 @@ namespace logdrop {
   std::string redact(std::string_view text, const std::vector<std::string> &extra_secrets) {
     return apply_secrets(redact_structural(text), extra_secrets);
   }
+
+#ifdef SUNSHINE_TESTS
+  std::string build_summary_for_test(std::string_view head, std::string_view body, bool session_end) {
+    summary_t summary;
+    scan_summary_head(head, summary);
+    scan_summary_body(body, summary);
+    return build_summary(summary, session_end);
+  }
+#endif
 
   result_t upload(const std::string &note, const std::string &trigger, bool prefer_previous) {
     if (ENDPOINT.empty()) {
