@@ -11,7 +11,8 @@
  *     `Application requested unknown ClientCore version`；panic 會記 log、跳對話框、abort。
  *   OpenComposite（Windows）：log 寫 %LOCALAPPDATA%\OpenComposite\logs\opencomposite.log。不認得的介面版本由產生的
  *     CreateInterfaceByName 直接回 NULL、不記 log（README：「會跳出對話框然後當掉」）；OOVR_ABORT 記 "Abort!" 與訊息、
- *     跳 "OpenComposite Error" 對話框後 abort；STUBBED() 的訊息是 "Hit stubbed file at ..."。
+ *     跳 "OpenComposite Error" 對話框後 abort；STUBBED() 的訊息是 "Hit stubbed file at ..."；OpenXR 初始化失敗可能只記
+ *     "Failed to enumerate XR extensions: ..." 或 xrCreateInstance 失敗而沒印 Abort!。
  *   所以 Windows 主要靠開場前的介面掃描，log 只認上面這幾行確定會出現的字。
  *
  * 介面掃描（跟 tools/third_party/openvr_iface_check.py 同一套規則）：在二進位檔裡找 ASCII 與 UTF-16LE 的
@@ -51,7 +52,7 @@ namespace vr::compat {
     // §VR-COMPAT 分眼統計（layer 的 SplitStats，約 5 秒一則）：名義上一卡一眼、其實兩張卡都畫兩眼
     int64_t split_warmup_ms = 10000;  ///< 進 ACTIVE 之後這段時間的統計不算（剛開始的載入）
     int64_t split_sustain_ms = 10000;  ///< 連續「沒分眼」這麼久才判（第一則壞的到最近一則壞的）
-    uint32_t split_min_permille = 50;  ///< 分到單眼的 draw、只送一張卡的 draw 都低於 5%＝沒分眼
+    uint32_t split_min_permille = 50;  ///< 分到單眼的 draw、因逐眼路由只送一張卡的 draw 都低於 5%＝沒分眼
     uint32_t split_min_draws = 20;  ///< 每幀 draw 少於這個的視窗不算（載入畫面、黑畫面）
     int64_t split_legacy_ms = 30000;  ///< 舊 layer 不送統計：這麼久都沒收到就照以前（只看第二張卡有沒有幀）
   };
@@ -142,8 +143,12 @@ namespace vr::compat {
   //
   // 12-09 host 實例：Eleven Table Tennis 新版＋OpenComposite 跑一卡一眼，layer 認不出眼睛陣列（MP-STAT 左眼=0 右眼=0、
   // 每個 draw 兩張卡都送）：第二張卡畫全部，比單卡還慢（116 對 234 fps），GTX 1660 Ti 約 30 秒就過熱，但沒有任何錯誤。
-  // 判斷：暖機之後，每幀 draw 夠多的視窗裡「分到單眼的 draw」與「只送一張卡的 draw」都低於門檻，連續 split_sustain_ms。
-  // 兩個都要低：multiview 的遊戲每個 draw 都送兩張卡（各畫一眼），但分到單眼的比例高，不算；只送一張卡的比例高＝第二張卡有省到。
+  // 此外，旁觀鏡頭（VIPLE_MIRROR_VRAM_SPECTATOR）與前置繪圖層跳過（VIPLE_MIRROR_SKIP_OTHER_EYE_PRE）本來就會在未知眼別時
+  // 把部分非眼別 draw 只送給 A 卡（約佔半數），所以 layer 回報的 one_gpu_permille 只計「因逐眼路由（左右眼貼圖或 SBS viewport）
+  // 而只送一張卡的 draw」，不含非眼別原因只送一張卡的 draw。
+  // 判斷：暖機之後，每幀 draw 夠多的視窗裡「分到單眼的 draw」與「因逐眼路由只送一張卡的 draw」都低於門檻，連續 split_sustain_ms。
+  // 兩個都要低：multiview 的遊戲每個 draw 都送兩張卡（各畫一眼），但分到單眼的比例高，不算沒分；SBS 遊戲分到單眼為 0，
+  // 但逐眼只送一張卡的比例高（第二張卡有省到），也不算沒分。而眼睛沒認出、僅非眼別 draw 送單卡時兩個比例皆為 0 → 判沒分眼。
 
   struct split_sample_t {
     int64_t since_active_ms = 0;  ///< 收到這則統計時進 ACTIVE 多久
@@ -284,7 +289,10 @@ namespace vr::compat {
       }
       const bool fatal = detail::icontains(line, "requested unknown ClientCore version") || detail::icontains(line, "panicked at") ||
                          line.find("Abort!") != std::string_view::npos || line.find("Hit stubbed file at") != std::string_view::npos ||
-                         line.find("OpenComposite Error") != std::string_view::npos;
+                         line.find("OpenComposite Error") != std::string_view::npos ||
+                         detail::icontains(line, "Failed to enumerate XR extensions") ||
+                         detail::icontains(line, "Failed to create XR instance") ||
+                         detail::icontains(line, "xrCreateInstance failed");
       if (fatal && !r.fatal) {
         r.fatal = true;
         r.fatal_line = detail::printable(line, 200);

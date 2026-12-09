@@ -357,7 +357,7 @@ namespace viple_vr_ipc {
   }
 
   /// §VR-COMPAT：SplitStats 的欄位。reason 低 16 位＝分到單眼的 draw 佔全部的千分比（逐眼分類的左／右眼＋multiview 分眼的 draw），
-  /// 高 16 位＝只送一張卡的 draw 佔全部的千分比；reserved＝每幀 draw 數（上限 65535）；detail＝給 log 的每幀數字
+  /// 高 16 位＝因逐眼路由而只送一張卡的 draw 佔全部的千分比（不含旁觀鏡頭、前置繪圖層跳過等非眼別單卡繪製）；reserved＝每幀 draw 數（上限 65535）；detail＝給 log 的每幀數字
   inline LayerReport make_split_stats(uint32_t pid, uint32_t split_permille, uint32_t one_gpu_permille, uint32_t draws_per_frame, const char *detail) {
     LayerReport m = make_layer_report(LayerState::SplitStats, DegradeReason::Unknown, pid, detail);
     m.reason = (split_permille > 1000 ? 1000u : split_permille) | ((one_gpu_permille > 1000 ? 1000u : one_gpu_permille) << 16);

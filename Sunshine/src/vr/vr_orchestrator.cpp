@@ -2727,6 +2727,15 @@ namespace vr::orchestrator {
       // 12 ACTIVE（13 DRIVER_LOST）
       set_state(state_e::active);
       g_active_vrserver_pid = platform::vrserver_pid();  // §VR-REUSE-IDLE
+      const uint32_t compat_appid = (uint32_t) std::strtoul(job.app.steam_app_id.c_str(), nullptr, 10);
+      std::string compat_buildid = compat_appid ? ::vr::compat::cached_buildid(compat_appid) : std::string();
+#ifdef _WIN32
+      if (compat_appid != 0 && compat_buildid.empty()) {
+        compat_buildid = ::vr::compat::app_info(compat_appid, platf::win_vr::steam_install_dir(compat_appid)).buildid;
+      }
+#endif
+      bool compat_ok = false;
+      std::optional<steady::time_point> steamvr_ok_since;
       // §VR-HOST-ACTION：HOLD 期間 stop() 不設停止要求（頭盔離開去開桌面串流），這個迴圈照跑、等遊戲接上 SteamVR
       bool holding = false;
       bool hold_ready_exit = false;  // 遊戲接上了：結束這一場（disarm），HOLD 留給頭盔回來接
@@ -2748,6 +2757,20 @@ namespace vr::orchestrator {
           launch_hook_ran = hook_ok;
         }
         const auto s = bridge::status();
+        // §VR-COMPAT：SteamVR 路徑連續呈現 20 秒且已有場景程式＝這一步可用（記 works step=steamvr）
+        if (compat_appid != 0 && !compat_ok) {
+          if (!holding && s.connected && !s.peer_is_selftest && s.hmd_presenting && s.scene_pid != 0) {
+            const auto now = steady::now();
+            if (!steamvr_ok_since) {
+              steamvr_ok_since = now;
+            } else if (std::chrono::duration_cast<std::chrono::milliseconds>(now - *steamvr_ok_since).count() >= ::vr::compat::limits_t {}.healthy_ms) {
+              compat_ok = true;
+              ::vr::compat::record_ok(compat_appid, job.app.name, ::vr::compat::step_e::steamvr, compat_buildid);
+            }
+          } else {
+            steamvr_ok_since.reset();
+          }
+        }
         if (launch_hook_ran && s.scene_pid != 0) {
           hooked_scene_pid = s.scene_pid;
         }

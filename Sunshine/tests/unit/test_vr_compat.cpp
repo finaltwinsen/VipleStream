@@ -156,9 +156,19 @@ TEST(VrCompatRecord, OkClearsThatStepsFailureAndSetsLastOk) {
   ASSERT_TRUE(r.last_ok.has_value());
   EXPECT_EQ(*r.last_ok, vc::step_e::runtime);
   EXPECT_EQ(r.last_ok_version, "v2");
-  // 可用的那一步之後失敗了：last_ok 清掉
+  EXPECT_EQ(r.last_ok_time, 30);
+  // 可用的那一步之後失敗了：last_ok 與時間、版號一併清掉
   vc::note_failure(r, vc::step_e::runtime, "100", "black", "black_frames", "v2", 40);
   EXPECT_FALSE(r.last_ok.has_value());
+  EXPECT_TRUE(r.last_ok_version.empty());
+  EXPECT_EQ(r.last_ok_time, 0);
+  // 其他步驟失敗時保留既有的 last_ok 紀錄
+  vc::note_ok(r, vc::step_e::steamvr, "100", "v2", 50);
+  vc::note_failure(r, vc::step_e::dual, "100", "xid", "second_gpu", "v2", 60);
+  ASSERT_TRUE(r.last_ok.has_value());
+  EXPECT_EQ(*r.last_ok, vc::step_e::steamvr);
+  EXPECT_EQ(r.last_ok_version, "v2");
+  EXPECT_EQ(r.last_ok_time, 50);
 }
 
 TEST(VrCompatRecord, MigratedRecordAdoptsTheFirstBuildWithoutReset) {
@@ -320,6 +330,23 @@ TEST(VrCompatSplit, SplittingResetsAndMultiviewCounts) {
   EXPECT_EQ(vc::judge_split(a, sample(10000, 0, 400)), vc::split_verdict_e::splitting);
 }
 
+TEST(VrCompatSplit, RealHostSamplesHealthyAndNonEyeOnly) {
+  // 12-09 host h1b_dual.log（健康分眼）：L=1 R=1 mvs=63 A=85 B=1 both=73 draws/frame=159
+  // split=40.6%（406‰），逐眼單卡僅 2/159（13‰）；靠 split_permille >= 50 判為有分眼
+  vc::split_judge_t healthy;
+  EXPECT_EQ(vc::judge_split(healthy, sample(10000, 406, 13, 159)), vc::split_verdict_e::splitting);
+  EXPECT_TRUE(healthy.good_seen);
+
+  // 12-09 host h2a_mvs1_nodetect.log（未認出眼睛陣列）：L=0 R=0 mvs=0 A=84 B=0 both=75 draws/frame=159
+  // A=84 全來自旁觀鏡頭／前置跳過等非眼別路由，layer 回報 eyeOne=0‰、split=0‰ → 先 suspect，連續 10 秒後判 not_splitting
+  vc::split_judge_t broken;
+  EXPECT_EQ(vc::judge_split(broken, sample(5000, 0, 0, 159)), vc::split_verdict_e::ignored);
+  EXPECT_EQ(vc::judge_split(broken, sample(10000, 0, 0, 159)), vc::split_verdict_e::suspect);
+  EXPECT_EQ(vc::judge_split(broken, sample(15000, 0, 0, 159)), vc::split_verdict_e::suspect);
+  EXPECT_EQ(vc::judge_split(broken, sample(20000, 0, 0, 159)), vc::split_verdict_e::not_splitting);
+  EXPECT_FALSE(broken.good_seen);
+}
+
 TEST(VrCompatSplit, FewDrawsDoNotCount) {
   vc::split_judge_t j;
   // 載入畫面：每幀 draw 很少的視窗不算壞也不算好
@@ -385,6 +412,21 @@ TEST(VrCompatShim, OpenCompositeAbortAndStub) {
   EXPECT_FALSE(r.fatal);
   EXPECT_TRUE(r.unknown.empty());
   EXPECT_FALSE(vc::judge_shim(r, "OpenComposite").fail);
+}
+
+TEST(VrCompatShim, OpenCompositeXrInitFailuresAreFatal) {
+  auto r = vc::parse_shim_log("[12:00:00] DrvOpenXR::Setup:123\t- Failed to enumerate XR extensions: -13\r\n");
+  EXPECT_TRUE(r.fatal);
+  EXPECT_NE(r.fatal_line.find("Failed to enumerate XR extensions: -13"), std::string::npos);
+  EXPECT_TRUE(vc::judge_shim(r, "OpenComposite").fail);
+
+  r = vc::parse_shim_log("[12:00:00] DrvOpenXR::CreateOpenXRBackend:55\t- xrCreateInstance failed: -2\n");
+  EXPECT_TRUE(r.fatal);
+  EXPECT_TRUE(vc::judge_shim(r, "OpenComposite").fail);
+
+  r = vc::parse_shim_log("[12:00:00] init:10\t- Failed to create XR instance (-9)\n");
+  EXPECT_TRUE(r.fatal);
+  EXPECT_TRUE(vc::judge_shim(r, "OpenComposite").fail);
 }
 
 // ── 介面掃描 ──────────────────────────────────────────────────────────────

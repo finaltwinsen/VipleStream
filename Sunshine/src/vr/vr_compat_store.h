@@ -172,6 +172,8 @@ namespace vr::compat {
       d.count = std::max(d.count, f.count);
       if (r.last_ok == step_e::dual) {
         r.last_ok.reset();
+        r.last_ok_version.clear();
+        r.last_ok_time = 0;
       }
       ++n;
     }

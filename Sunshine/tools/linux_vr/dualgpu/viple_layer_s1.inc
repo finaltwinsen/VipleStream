@@ -106,7 +106,11 @@ bool s1_draw_flags(Cb *c, bool *to_a, bool *to_b) {
     *to_a = true;
     *to_b = false;
     bind_flush(c, true, false);
-    if (g_mp.mode > 0) c->mp_draws++, g_mp.n_side[0]++;
+    if (g_mp.mode > 0) {
+      c->mp_draws++;
+      g_mp.n_side[0]++;
+      g_mp.n_side_noneye.fetch_add(1, std::memory_order_relaxed);
+    }
     return true;
   }
   if (c->q_active > 0) side = 2;  // 管線統計等只在第一張卡算：兩張卡都畫，結果才完整
@@ -119,7 +123,16 @@ bool s1_draw_flags(Cb *c, bool *to_a, bool *to_b) {
   const bool b_can = c->b_recording && c->b_ok && c->skip_rp == 0;  // 綁定失敗會讓 b_ok 變成 false，所以在 flush 之後才看
   if (side == 1 && !b_can && g.lost_right++ < 4) logf("右眼的 draw 沒辦法在第二張卡錄（狀態不完整），這一筆右眼會缺");
   *to_b = b_can && (side != 0 || g.verify == 2);
-  if (g_mp.mode > 0) c->mp_draws++, g_mp.n_side[*to_a && *to_b ? 2 : (*to_b ? 1 : 0)]++;
+  if (g_mp.mode > 0) {
+    c->mp_draws++;
+    g_mp.n_side[*to_a && *to_b ? 2 : (*to_b ? 1 : 0)]++;
+    if (*to_a != *to_b) {
+      // 只計因逐眼路由而只送一張卡的 draw；旁觀鏡頭、前置跳過、B 錄製失敗等非眼別路由計入 n_side_noneye
+      const bool sbs_eye_side = g_mp.mode == 1 && g_mp.sbs && c->rp_eye && c->mp_tag == 0 && c->mp_side == 2 && (side == 0 || side == 1);
+      const bool eye_one = (c->mp_eye_side || sbs_eye_side) && ((side == 0 && *to_a && !*to_b) || (side == 1 && !*to_a && *to_b));
+      (eye_one ? g_mp.n_side_eye : g_mp.n_side_noneye).fetch_add(1, std::memory_order_relaxed);
+    }
+  }
   return true;
 }
 

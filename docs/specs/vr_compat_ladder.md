@@ -48,13 +48,13 @@ Linux `steam_app_t::buildid`），編排器開場時也會從 appmanifest 讀一
 | check | 什麼時候 | 歸咎 | 收場 |
 |---|---|---|---|
 | `shim_scan` | 開場前介面掃描：遊戲的 IVRSystem／IVRCompositor 版本，隨附的轉換層一個都沒有 | `runtime`（dual 跟著擋） | Windows：不開遊戲，直接結束這一場；Linux：最底一步，只記 log、照開 |
-| `shim` | 轉換層 log：放棄（xrizer 的 ClientCore 版本不認得／panic；OpenComposite 的 `Abort!`、`Hit stubbed file at`），或遊戲要的核心介面它沒有 | `runtime` | 是（等 Hello 期間幾秒內就判，不必等 90 秒） |
+| `shim` | 轉換層 log：放棄（xrizer 的 ClientCore 版本不認得／panic；OpenComposite 的 `Abort!`、`Hit stubbed file at`、`Failed to enumerate XR extensions`／`xrCreateInstance` 失敗），或遊戲要的核心介面它沒有 | `runtime` | 是（等 Hello 期間幾秒內就判，不必等 90 秒） |
 | `game_exited` | 遊戲起來過、接上 runtime 之前就結束 | 這一步 | 是 |
 | `hello_timeout` | 遊戲在跑，90 秒內 runtime 沒送 Hello | 這一步 | 是 |
 | `no_first_frame` | Hello 之後 120 秒沒有任何擷取的幀 | 這一步 | 不是最底才收（最底只記 log） |
 | `black_frames` | 有亮度取樣時：送幀之後 60 秒全黑 | 這一步 | 同上 |
 | `dual_not_split` | 有放 layer，幀送了 30 秒、第二張卡那一眼從沒有配對的幀 | `dual` | 否（畫面照常由第一張卡出），之後照單卡判可用 |
-| `dual_not_splitting` | layer 的分眼統計（見下）：進 ACTIVE 10 秒之後，每幀 draw ≥ 20 的視窗裡「分到單眼的 draw」與「只送一張卡的 draw」都低於 5%，連續 10 秒 | `dual` | 是（同一次啟動裡退單卡） |
+| `dual_not_splitting` | layer 的分眼統計（見下）：進 ACTIVE 10 秒之後，每幀 draw ≥ 20 的視窗裡「分到單眼的 draw」與「因逐眼路由只送一張卡的 draw」都低於 5%，連續 10 秒 | `dual` | 是（同一次啟動裡退單卡） |
 | `dual_degraded` | layer 中途停分眼（既有的 DualDegraded） | `dual` | 否（既有行為） |
 | `second_gpu` | Xid、第二條擷取停送（既有的判斷） | `dual` | 是 |
 | `healthy` | 幀連續送了 20 秒（dual 要兩張卡都送）、有亮度取樣時看過不黑的幀 | 記 `last_ok` | — |
@@ -70,15 +70,18 @@ runtime（別的 VR runtime 在用）、使用者停止、主控台沒人或鎖�
 以前 layer 給 server 的只有「中途停分眼」（LayerReport 的 DualDegraded），MP-STAT 只寫在 layer 自己的 log。這次加一個最小的訊號：
 
 - 線上格式（`Sunshine/tools/linux_vr/common/viple_vr_ipc_proto.h`）：`LayerState::SplitStats = 4`，走既有的 LayerReport（版面、大小、
-  `kVersion` 都不變）。`reason` 低 16 位＝分到單眼的 draw 千分比（逐眼分類的左／右眼＋multiview 分眼的 draw）、高 16 位＝只送一張卡的
-  draw 千分比、`reserved`＝每幀 draw 數、`detail`＝每幀數字（給 log）。`make_split_stats()`／`split_stats_fields()` 編解碼。
-  舊 server 收到只記一行 log；舊 layer 不送，server 就照以前判（30 秒後只看第二張卡有沒有幀）。
-- layer 端的掛點（兩處，約 25 行）：`viple_layer_mp.inc` 的 `mp_stats_tick()`（MP-STAT 每 5 秒）把這個視窗的 `n_eye`／`n_side` 差值與
-  `g_mvs.s[2]`（multiview 分眼的 draw）交給 `viple_layer_cfg.inc` 新的 `report_split_stats()`，它在分眼成立（DualReady）、有控制連線時
-  經同一條連線送出；每個行程最多 60 則（約 5 分鐘：判斷只看開場那一段，也免得舊 server 一直記 log）。
+  `kVersion` 都不變）。`reason` 低 16 位＝分到單眼的 draw 千分比（逐眼分類的左／右眼＋multiview 分眼的 draw）、高 16 位＝因逐眼路由
+  （左右眼貼圖或 SBS viewport）而只送一張卡的 draw 千分比（不含旁觀鏡頭、桌面鏡像、`VIPLE_MIRROR_VRAM_SPECTATOR`、前置繪圖層跳過
+  `VIPLE_MIRROR_SKIP_OTHER_EYE_PRE` 等非眼別單卡繪製）、`reserved`＝每幀 draw 數、`detail`＝每幀數字（含 `eyeOne=… nonEyeOne=…` 供 log 診斷）。
+  `make_split_stats()`／`split_stats_fields()` 編解碼。舊 server 收到只記一行 log；舊 layer 不送，server 就照以前判（30 秒後只看第二張卡有沒有幀）。
+- layer 端的掛點（`viple_layer_s1.inc`、`viple_layer_mp.inc`、`viple_layer_cfg.inc`）：`s1_draw_flags()` 區分每個單卡 draw 是逐眼路由
+  （`n_side_eye`）或非眼別路由（`n_side_noneye`）；`viple_layer_mp.inc` 的 `mp_stats_tick()`（MP-STAT 每 5 秒）把這個視窗的
+  `n_eye` 差值、`g_mvs.s[2]`（multiview 分眼的 draw）與 `n_side_eye` 差值交給 `viple_layer_cfg.inc` 的 `report_split_stats()`，
+  它在分眼成立（DualReady）、有控制連線時經同一條連線送出；每個行程最多 60 則（約 5 分鐘：判斷只看開場那一段，也免得舊 server 一直記 log）。
 - server 端：`vr_linux_ipc.cpp`／`vr_win_ipc.cpp` 收下記在 `Stats::last_split`，`ipc_layer_split()` 給編排器；判斷是
   `vr_compat_health.h` 的 `judge_split()`：兩個比例都要低才算「沒分」——multiview 的遊戲每個 draw 都送兩張卡（各畫一眼），
-  只看「只送一張卡」會誤判；「分到單眼」高就算有分。只送一張卡的比例高＝第二張卡有省到，也算有分。
+  只看「逐眼只送一張卡」會誤判，要靠「分到單眼」高；並排（SBS）遊戲分到單眼為 0，則靠「逐眼只送一張卡」高來證實第二張卡有省到眼別工作。
+  非眼別原因只送 A 卡的 draw（如 12-09 實例裡眼睛未認出但仍因旁觀／前置跳過送出約半數 draw 給 A）不計入高 16 位，因此不會誤判成有分眼。
   每幀 draw 少於 20 的視窗（載入、黑畫面）不算好也不算壞。第一則可疑記 `[VIPLE-VR-COMPAT] dual may not be splitting`，
   判定時記 `[VIPLE-VR-COMPAT] dual not splitting appid=…`、記進 (appid, buildid) 的 `failed.dual`（check `dual_not_splitting`），
   結束這一次、同一次啟動裡拿掉 layer 單卡重開。layer 有送統計時，一卡一眼要等統計證實有分眼才記「可用」。
@@ -100,7 +103,7 @@ runtime（別的 VR runtime 在用）、使用者停止、主控台沒人或鎖�
 |---|---|---|
 | log | 主控台使用者的 `%LOCALAPPDATA%\OpenComposite\logs\opencomposite.log` | `$XDG_STATE_HOME/xrizer/xrizer.txt`，沒設時 `~/.local/state/xrizer/xrizer.txt`（也印 stderr） |
 | 不認得的介面 | 產生的 `CreateInterfaceByName` 直接回 NULL、**不記 log**；README 說會跳對話框然後當掉 | `app requested unknown interface "IVR…_nnn"`（回 NULL、不當掉） |
-| 放棄 | `Abort!`＋訊息、"OpenComposite Error" 對話框、`Hit stubbed file at …` | `Application requested unknown ClientCore version`、panic（記 log、對話框、abort） |
+| 放棄 | `Abort!`＋訊息、"OpenComposite Error" 對話框、`Hit stubbed file at …`、`Failed to enumerate XR extensions`／`xrCreateInstance` 失敗 | `Application requested unknown ClientCore version`、panic（記 log、對話框、abort） |
 
 server 怎麼看：送出啟動之前記下 log 的大小與開頭 256 位元組（`shim_watch_t::begin()`），之後每秒讀一次修改時間在那之後的檔：
 開頭不同＝轉換層重寫了檔案，整份都是這一次的；開頭相同＝接在後面寫，只看多出來的部分。Windows 以主控台使用者身分、
@@ -205,10 +208,10 @@ CachyOS（雙 1660 Ti，Linux server）：
 Windows host（RTX 5060 Ti＋GTX 1660 Ti）：
 
 1. runtime 路徑正常：ETT 單卡 → `works step=runtime`；M2 一卡一眼（`force_gpu_pair`）→ `works step=dual`。
-2. 沒分眼（12-09 的實例）：ETT 新版＋OpenComposite 跑一卡一眼 → layer log 有 MP-STAT 左眼=0 右眼=0；server log 每 5 秒一行
-   `split stats: split=0% one-GPU=0%`、約第 10 秒 `dual may not be splitting`、約第 20 秒 `dual not splitting` → 遊戲重開成單卡
-   （`attempt 2, one GPU without the layer`）→ fps 回到單卡水準、1660 Ti 不再滿載（`nvidia-smi`）；網頁紀錄 dual 失敗
-   （check dual_not_splitting），下一場協商 `choice=runtime`。對照：分得開的 build（或 Linux 上已驗證的遊戲）統計是 split 高、
+2. 沒分眼（12-09 的實例）：ETT 新版＋OpenComposite 跑一卡一眼（含旁觀鏡頭／前置跳過讓 `A≈84`）→ layer log 有 MP-STAT 左眼=0 右眼=0；
+   server log 每 5 秒一行 `split stats: split=0% one-GPU=0%`（括號內 `detail` 顯示 `eyeOne=0 nonEyeOne=84` 等）、約第 10 秒 `dual may not be splitting`、
+   約第 20 秒 `dual not splitting` → 遊戲重開成單卡（`attempt 2, one GPU without the layer`）→ fps 回到單卡水準、1660 Ti 不再滿載（`nvidia-smi`）；
+   網頁紀錄 dual 失敗（check dual_not_splitting），下一場協商 `choice=runtime`。對照：分得開的 build（或 Linux 上已驗證的遊戲）統計是 split 高、
    不會觸發，20 多秒後 `works step=dual`。
 3. 同一次啟動退單卡：M2 下 `vr_dual_gpu_dev_fault=gpu:20` → 同 CachyOS 2，確認 Windows 的 HKLM implicit layer 在重試前已撤掉、
    重試那一次 `layer=none`、畫面由 runtime 並排擷取正常。

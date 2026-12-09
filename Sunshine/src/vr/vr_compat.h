@@ -160,6 +160,8 @@ namespace vr::compat {
     f.count = f.count + 1;
     if (r.last_ok == s) {
       r.last_ok.reset();
+      r.last_ok_version.clear();
+      r.last_ok_time = 0;
     }
   }
 

@@ -197,6 +197,7 @@ int mp_predict(Img &im) {  // 回傳可以相信的眼別（1／2），還不能
 void mp_begin_rp(Cb *c, const VkRenderingInfo *info) {
   if (!c) return;
   c->mp_side = 2;
+  c->mp_eye_side = false;
   c->mp_draws = 0;
   if (mp_mode() <= 0 || !info) return;
   if (mvs_on()) mvs_rp(c, info);
@@ -275,6 +276,7 @@ void mp_begin_rp(Cb *c, const VkRenderingInfo *info) {
     int side = tag - 1;
     if ((g_mp.verify == 1 && tag == 2) || (g_mp.verify == 2 && tag == 1)) side = 2;  // 核對：這張卡另一眼也畫
     c->mp_side = (int8_t) side;
+    c->mp_eye_side = side != 2;
     c->rp_eye = side != 2;  // occlusion query 在只有第二張卡畫的時候要在第二張卡上算
   }
   c->mp_tag = (int8_t) tag;
@@ -301,6 +303,7 @@ void mp_end_rp(Cb *c) {
   if (mp_logging()) logfmt("MP f=%llu #%u RPEND cb=%llx draws=%u side=%d", (unsigned long long) g_mp.frame.load(), g_mp.seq++, (unsigned long long) K(c), c->mp_draws, (int) c->mp_side);
   if (c->mp_draws) g_mp.n_eye[c->mp_tag == 1 ? 0 : c->mp_tag == 2 ? 1 : 2] += c->mp_draws;
   c->mp_side = 2;
+  c->mp_eye_side = false;
   c->mp_tag = 0;
   c->mvs_split = c->mvs_tgt = c->mvs_shape = c->mvs_undec = false;
   c->mvs_vma = c->mvs_vmb = 0;
@@ -528,14 +531,20 @@ void mp_stats_tick() {
     (unsigned long long) g_mp.mispredicts, (g_mp.n_side[0] - g_mp.s_side[0]) / d, (g_mp.n_side[1] - g_mp.s_side[1]) / d, (g_mp.n_side[2] - g_mp.s_side[2]) / d, (unsigned long long) g.cap_sent, (unsigned long long) g.cap_drops,
     (unsigned long long) g.cap_drop_busy, (unsigned long long) g.cap_drop_full, (unsigned long long) g_mp.connects, (unsigned long long) g_mp.disconnects, (unsigned long long) g.s1b_lag_max);
   {
-    // §VR-COMPAT：這個視窗的 draw 有沒有真的分到單眼（逐眼分類的左右眼＋multiview 分眼），報給 server（viple_layer_cfg.inc）
+    // §VR-COMPAT：這個視窗的 draw 有沒有真的分到單眼（逐眼分類的左右眼＋multiview 分眼，以及因逐眼路由而只送一張卡的 draw），報給 server（viple_layer_cfg.inc）
     const uint64_t eye[3] = {g_mp.n_eye[0] - g_mp.s_eye[0], g_mp.n_eye[1] - g_mp.s_eye[1], g_mp.n_eye[2] - g_mp.s_eye[2]};
     const uint64_t side[3] = {g_mp.n_side[0] - g_mp.s_side[0], g_mp.n_side[1] - g_mp.s_side[1], g_mp.n_side[2] - g_mp.s_side[2]};
+    const uint64_t n_eye_one = g_mp.n_side_eye.load(std::memory_order_relaxed);
+    const uint64_t n_noneye_one = g_mp.n_side_noneye.load(std::memory_order_relaxed);
+    const uint64_t eye_one = n_eye_one - g_mp.s_side_eye;
+    const uint64_t noneye_one = n_noneye_one - g_mp.s_side_noneye;
+    g_mp.s_side_eye = n_eye_one;
+    g_mp.s_side_noneye = n_noneye_one;
     const uint64_t mvs_split = g_mvs.split > 0 ? g_mvs.s[2].load(std::memory_order_relaxed) : 0;
     char detail[96];
-    std::snprintf(detail, sizeof detail, "fps=%.0f draws/frame L=%.0f R=%.0f other=%.0f mvs=%.0f A=%.0f B=%.0f both=%.0f", df / secs, eye[0] / d, eye[1] / d,
-      eye[2] / d, mvs_split / d, side[0] / d, side[1] / d, side[2] / d);
-    report_split_stats(eye[0] + eye[1] + mvs_split, eye[0] + eye[1] + eye[2], side[0] + side[1], side[0] + side[1] + side[2], (double) df, detail);
+    std::snprintf(detail, sizeof detail, "fps=%.0f L=%.0f R=%.0f other=%.0f mvs=%.0f A=%.0f B=%.0f both=%.0f eyeOne=%.0f nonEyeOne=%.0f",
+      df / secs, eye[0] / d, eye[1] / d, eye[2] / d, mvs_split / d, side[0] / d, side[1] / d, side[2] / d, eye_one / d, noneye_one / d);
+    report_split_stats(eye[0] + eye[1] + mvs_split, eye[0] + eye[1] + eye[2], eye_one, side[0] + side[1] + side[2], (double) df, detail);
   }
   for (int i = 0; i < 3; i++) g_mp.s_side[i] = g_mp.n_side[i], g_mp.s_eye[i] = g_mp.n_eye[i];
   mvs_split_stats((double) df);

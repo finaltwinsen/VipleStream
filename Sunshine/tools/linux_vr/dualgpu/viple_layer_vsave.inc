@@ -604,6 +604,7 @@ bool vs_rp(Cb *c, const VkRenderingInfo *info) {
   if (eye_known && !eyeish && vs_spec_on()) {
     for (int i = 0; i < n; i++) at[i].im->vs_spec = true;
     c->mp_side = 0;
+    c->mp_eye_side = false;
     c->rp_eye = false;
     if (g_vs.spec_rp++ < 6) logfmt("[VIPLE-VRAM] 不屬於任何一眼的繪圖層 %ux%u（%d 個 attachment，第 %llu 幀）先只在第一張卡畫（旁觀鏡頭；B 要用到時改回兩張卡都畫）", info->renderArea.extent.width,
       info->renderArea.extent.height, n, (unsigned long long) g_mp.frame.load());
@@ -612,6 +613,7 @@ bool vs_rp(Cb *c, const VkRenderingInfo *info) {
   // 第一幀（還沒看到遊戲把畫面複製進 XR swapchain）：還不知道眼別，眼睛尺寸的、或連眼睛尺寸都還不知道時的繪圖層只在第一張卡畫
   if (g_mp.frame.load() == 0 && ((eye_known && eyeish && vs_lazy_on()) || (!eye_known && (vs_lazy_on() || vs_spec_on())))) {
     c->mp_side = 0;
+    c->mp_eye_side = false;
     c->rp_eye = false;
     if (g_vs.warm_rp++ < 6) logfmt("[VIPLE-VRAM] 第一幀：繪圖層 %ux%u 只在第一張卡畫（還不知道眼別%s）", info->renderArea.extent.width, info->renderArea.extent.height, eye_known ? "" : "、也還不知道眼睛尺寸");
     return true;

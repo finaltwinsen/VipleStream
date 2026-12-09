@@ -120,8 +120,13 @@ TEST(VrCompatStore, MigrateLegacyRecords) {
   vc::records_t recs;
   // 新檔已經有一款比較新的 dual 結果：留新的，次數取大的
   vc::note_failure(recs[494150], vc::step_e::dual, "9", "newer reason", "second_gpu", "2.0.528", 900);
+  // 舊檔 dual 失敗清掉 last_ok 時，時間與版號也一併清掉
+  vc::note_ok(recs[488310], vc::step_e::dual, "", "2.0.528", 50);
   EXPECT_EQ(vc::migrate_legacy(recs, legacy), 2);
   const auto &a = recs.at(488310);
+  EXPECT_FALSE(a.last_ok.has_value());
+  EXPECT_TRUE(a.last_ok_version.empty());
+  EXPECT_EQ(a.last_ok_time, 0);
   EXPECT_EQ(a.buildid, "");  // 舊紀錄不知道是哪個 build
   ASSERT_EQ(a.failed.count(vc::step_e::dual), 1u);
   EXPECT_EQ(a.failed.at(vc::step_e::dual).count, 2u);

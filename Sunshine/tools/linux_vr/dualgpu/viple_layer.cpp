@@ -472,6 +472,7 @@ namespace {
     uint8_t bneed = 0;
     int8_t side_c = -1;  // 這次 viewport／scissor 落在哪一邊（-1＝還沒算）
     int8_t mp_side = 2;  // 多 pass 立體：這一層繪圖送哪張卡（0 第一張、1 第二張、2 兩張）
+    bool mp_eye_side = false;  // 這一層的單卡 mp_side 是因逐眼分類決定的（非旁觀鏡頭、前置跳過等非眼別原因）
     uint32_t vs_seq = 0;  // 第幾層繪圖（每次 BeginRendering 加一；viple_layer_vsave.inc）
     int8_t mp_tag = 0;   // 這一層繪圖屬於哪一眼（1 左、2 右、0 都不是或還不能確定）；只記錄模式也會算
     uint32_t ep_cur = 0;  // §EP-SKIP：目前這一層是哪個候選繪圖層（EpFr id；0＝不是候選或在繪圖層外；0xffffffff＝B 不畫這一層）
@@ -1309,6 +1310,8 @@ namespace {
     std::atomic<uint64_t> frame {0};  // 兩眼都複製進 XR swapchain 的次數
     uint32_t seq = 0, tag_logs = 0;
     uint64_t n_side[3] {}, s_side[3] {};
+    std::atomic<uint64_t> n_side_eye {0}, n_side_noneye {0};  // 只送一張卡的 draw：因逐眼路由／因非眼別原因（旁觀、前置跳過、退單卡等）
+    uint64_t s_side_eye = 0, s_side_noneye = 0;
     uint64_t n_eye[3] {}, s_eye[3] {};  // 依這一層繪圖屬於哪一眼算的 draw 數（左、右、其他）
     uint64_t mispredicts = 0, predicts = 0, trusted = 0;
     uint32_t trust_at = 10;
@@ -3964,6 +3967,7 @@ namespace {
       for (auto &x : c->csets) x = VK_NULL_HANDLE;
       c->clip_dirty = c->rp_eye = false;
       c->mp_side = 2;
+      c->mp_eye_side = false;
       c->exec.clear();
       c->push_imgs.clear();
       c->lays.clear();
@@ -4235,6 +4239,7 @@ namespace {
         c->rp_stat = nullptr;
         c->side_c = -1;
         c->mp_side = 2;
+        c->mp_eye_side = false;
       }
       auto ft = g.fbs.find(K(bi->framebuffer));
       if (ft != g.fbs.end()) c->color = ft->second.image;

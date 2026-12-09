@@ -282,6 +282,7 @@ bool ep_rp(Cb *c, const VkRenderingInfo *info, bool vs_skip) {
     c->ep_cur = kEpSkipCtx;
     c->ep_skip = true;
     c->mp_side = 0;
+    c->mp_eye_side = false;
     c->rp_eye = false;
     k->n_skip++;
     g_ep.n_pass_skip++;
