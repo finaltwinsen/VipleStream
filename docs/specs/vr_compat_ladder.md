@@ -44,7 +44,7 @@ Windows runtime 路徑原本只收硬編碼表 `kGames` 裡的遊戲；未列在
 規則（`vr_compat.h` 的 `choose()`）：
 
 - 從最好的可用步驟往下，挑第一個沒被紀錄擋下的。
-- 被擋＝這個 build 在這一步失敗過；`dual` 另外在 `runtime` 失敗過時也擋（同一套 runtime 與轉換層）；
+- 被擋＝這個 build 在這一步失敗過（`vr_compat_perf_fallback = disabled` 時先前記下的 `dual_slower`／`dual_not_splitting` 不擋 `dual`）；`dual` 另外在 `runtime` 失敗過時也擋（同一套 runtime 與轉換層）；
   非 `steamvr` 的步驟在「開場前介面掃描判 unsupported、而且掃描的 build 與 server 版號都對得上」時也擋。
 - 每一步都被擋還是用最底那一步（不能因為紀錄就不開遊戲），log 標 `floor`。
 - 遊戲換了 build（快取裡現在的 buildid 跟紀錄的不同）：一律不擋，從最好的那一步再試一次；那一次的結果寫回紀錄時，
@@ -69,12 +69,12 @@ Linux `steam_app_t::buildid`），編排器開場時也會從 appmanifest 讀一
 | `no_first_frame` | Hello 之後 120 秒沒有任何擷取的幀 | 這一步 | 不是最底才收（最底只記 log） |
 | `black_frames` | 有亮度取樣時：送幀之後 60 秒全黑 | 這一步 | 同上 |
 | `dual_not_split` | 有放 layer，幀送了 30 秒、第二張卡那一眼從沒有配對的幀 | `dual` | 否（畫面照常由第一張卡出），之後照單卡判可用 |
-| `dual_not_splitting` | layer 的分眼統計（見下）：進 ACTIVE 10 秒之後，每幀 draw ≥ 20 的視窗裡「分到單眼的 draw」與「因逐眼路由只送一張卡的 draw」都低於 20%，連續 10 秒（快速「完全沒分眼」篩檢，不代表實際效能） | `dual` | 是（同一次啟動裡退單卡） |
-| `dual_slower` | 分眼確認後再量測一段持續擷取平均幀率（20 秒窗口），若這個 build 有單卡基準且 `dual_fps < single_fps × 0.95`（排除兩者皆在目標更新率 3% 內的頂上限情況） | `dual` | 是（同一次啟動裡退單卡） |
+| `dual_not_splitting` | layer 的分眼統計（見下）：進 ACTIVE 10 秒之後，每幀 draw ≥ 20 的視窗裡「分到單眼的 draw」與「因逐眼路由只送一張卡的 draw」都低於 20%，連續 10 秒（快速「完全沒分眼」篩檢，不代表實際效能）。**僅在 `vr_compat_perf_fallback = enabled` 時記失敗並退回**；預設 `disabled` 時只記 log（`- would fall back (perf fallback disabled)`），不記失敗也不阻擋 `works` | `dual`（僅 `enabled` 時） | 僅 `enabled` 時（同一次啟動裡退單卡） |
+| `dual_slower` | 持續擷取平均幀率（20 秒窗口）比對同 build 單卡基準，若 `dual_fps < single_fps × 0.95`（排除兩者皆在目標更新率 3% 內的頂上限情況）。**僅在 `vr_compat_perf_fallback = enabled` 時記失敗並退回**；預設 `disabled` 時照樣量測並記 log（`-> would fall back (perf fallback disabled)`），不記失敗也不退回 | `dual`（僅 `enabled` 時） | 僅 `enabled` 時（同一次啟動裡退單卡） |
 | `dual_overheat` | 一卡一眼期間，NVML 依該第二張卡開局讀到的門檻計出觸發溫度（`GPU_MAX` 優先，否則 `SLOWDOWN - 2`，預設 90 °C，夾在 `[80, 95]`），溫度達觸發值連續 ≥ 10 秒，或 NVML 時脈事件／節流旗標出現 `HW_THERMAL_SLOWDOWN`／`HW_SLOWDOWN` 連續 ≥ 10 秒（單純 `SW_THERMAL_SLOWDOWN` 屬 target 調控，不觸發；讀不到 NVML 時略過） | `dual` | 是（同一次啟動裡退單卡） |
 | `dual_degraded` | layer 中途停分眼（既有的 DualDegraded） | `dual` | 否（退成單卡繼續；不記 `works step=dual`，若後續健康則記 `works step=runtime`，outcome 記 `final=runtime result=fallback`） |
 | `second_gpu` | Xid、第二條擷取停送（既有的判斷） | `dual` | 是 |
-| `healthy` | 幀連續送了 20 秒（dual 要兩張卡都送，且 layer 有送分眼統計時須連續 3 則（約 15 秒）每幀 draw ≥ 60 證實分眼、期間無 suspect）、有亮度取樣時看過不黑的幀 | 記 `last_ok`（不降階覆寫較高階步驟，除非較高階失敗過） | — |
+| `healthy` | 幀連續送了 20 秒（dual 要兩張卡都送；`vr_compat_perf_fallback = enabled` 且 layer 有送分眼統計時須另等連續 3 則（約 15 秒）每幀 draw ≥ 60 證實分眼、期間無 suspect）、有亮度取樣時看過不黑的幀 | 記 `last_ok`（不降階覆寫較高階步驟，除非較高階失敗過） | — |
 
 不歸咎（不記、不往下退）：遊戲從沒出現（Steam 在主機等使用者，HOLD）、開場前遊戲就開著、設定沒切到我們的
 runtime（別的 VR runtime 在用）、使用者停止、主控台沒人或鎖定、使用者自己的 SteamVR 在跑（若為 VipleStream 上一場留下、無活躍場次的閒置 SteamVR，協商時不擋 runtime 路徑，由 runtime precheck 請它退出並等最多 20 秒）、控制 socket／pipe 綁不上、隨附檔缺。
@@ -83,9 +83,14 @@ runtime（別的 VR runtime 在用）、使用者停止、主控台沒人或鎖�
 
 draw 比例（`split_permille`／`one_gpu_permille`）只是「完全沒分眼」的快速篩檢，不是效能指標：例如 Arizona Sunshine 分眼比例可達 74%，但因第二張卡較弱，雙卡仍比單卡慢。因此分眼通過後還須由 `dual_slower` 依實際幀率把關：
 
+- **開關與開發期預設（`vr_compat_perf_fallback = disabled|enabled`，預設 `disabled`）**：在最佳化雙顯卡模式期間預設為 `disabled`（可在網頁 VR 分頁調整），讓分眼差或較慢的遊戲也留在雙顯卡模式以便觀察與最佳化。`disabled` 時：
+  - `dual_slower` 仍會在進 ACTIVE 滿 20 秒後量測 20 秒並記 `[VIPLE-VR-COMPAT] dual vs single: … -> would fall back (perf fallback disabled)`（或 `-> keep`），但**不記 `failed.dual`、不退單卡**。
+  - `dual_not_splitting`／`dual may not be splitting` 仍會記 log（`split stats` 亦照舊每 5 秒印出），但**不記 `failed.dual`、不退單卡、也不阻擋 `works step=dual`**（`works step=dual` 只須雙卡都有幀、亮度正常且未降級即可）。
+  - 單卡基準紀錄（`vr_compat_record_baseline`）維持正常蒐集（僅為資料），但 `disabled` 時不依它觸發退階。
+  - 安全與正確性檢查（`dual_degraded`、`dual_overheat`、`black_frames`、`second_gpu`、`shim`、`shim_scan`、`game_exited`、`hello_timeout`、`no_first_frame`、`dual_not_split`）無論是否啟用皆照常運作。
 - **單卡基準（依 `(appid, buildid)`）**：`runtime`（單卡、我們的 runtime）記下 `works` 且有持續平均幀率（`outcome.mean_fps`）時，將該場的 `single_fps`、`single_fps_time`、目標更新率 `single_target_fps` 與來源 `single_source`（`"runtime"`）存進 `vr_compat_state.json`，保留近期最多 3 筆取最大值；換 build 時隨舊結果一併清除。`steamvr` 也可提供基準，但標記來源為 `"steamvr"` 且不覆寫已有的 `"runtime"` 基準。
 - **測試主機防護**：NVML 若測得跑該場次的 GPU 被限功耗低於預設（`PowerManagementLimit < PowerManagementDefaultLimit`）、Applications Clock 低於預設或處於 `ApplicationsClocksSetting` 節流（鎖時脈），則不寫入基準；另提供設定鍵 `vr_compat_record_baseline = enabled|disabled`（預設 `enabled`）讓測試主機關閉基準紀錄。
-- **比較與退回**：雙卡場次在分眼確認（`split_judge.good_seen`）後，以擷取側推幀計數（`capture_pushed_stats()`）量測 20 秒持續平均幀率，每場記一次 `[VIPLE-VR-COMPAT] dual vs single: dual=… single=… (cap …) -> keep|fallback`。無基準時不動（保留雙卡）；有基準且 `dual_fps < single_fps × 0.95`（排除雙卡已達本場更新率 97% 以上或兩者同在更新率 3% 內的情況）時記 `failed.dual`（check `dual_slower`，reason `"dual X fps vs single Y fps"`）並在同一次啟動裡退回單卡。
+- **比較與退回**：雙卡場次在確認條件成立後（`vr_compat_perf_fallback = enabled` 時須先過 `split_judge.good_seen`；`disabled` 時進 ACTIVE 滿 20 秒即可），以擷取側推幀計數（`capture_pushed_stats()`）量測 20 秒持續平均幀率，每場記一次 `[VIPLE-VR-COMPAT] dual vs single: dual=… single=… (cap …) -> keep|fallback|would fall back (perf fallback disabled)`。無基準時不動（保留雙卡）；有基準且 `dual_fps < single_fps × 0.95`（排除雙卡已達本場更新率 97% 以上或兩者同在更新率 3% 內的情況）時，若 `vr_compat_perf_fallback = enabled` 才記 `failed.dual`（check `dual_slower`，reason `"dual X fps vs single Y fps"`）並在同一次啟動裡退回單卡。
 
 12-09 host 實例：Eleven Table Tennis 新版＋OpenComposite 跑一卡一眼，layer 認不出眼睛陣列——MP-STAT 左眼=0 右眼=0、每個 draw
 兩張卡都送。第二張卡畫全部，比單卡還慢（116 對 234 fps），GTX 1660 Ti 約 30 秒就過熱，但沒有任何錯誤、第二張卡也照樣送幀。
@@ -106,8 +111,8 @@ draw 比例（`split_permille`／`one_gpu_permille`）只是「完全沒分眼�
   只看「逐眼只送一張卡」會誤判，要靠「分到單眼」高；並排（SBS）遊戲分到單眼為 0，則靠「逐眼只送一張卡」高來證實第二張卡有省到眼別工作。
   非眼別原因只送 A 卡的 draw（如 12-09 實例裡眼睛未認出但仍因旁觀／前置跳過送出約半數 draw 給 A）不計入高 16 位，因此不會誤判成有分眼。
   每幀 draw 少於 20 的視窗（載入、黑畫面）不算好也不算壞。第一則可疑記 `[VIPLE-VR-COMPAT] dual may not be splitting`，
-  判定時記 `[VIPLE-VR-COMPAT] dual not splitting appid=…`、記進 (appid, buildid) 的 `failed.dual`（check `dual_not_splitting`），
-  結束這一次、同一次啟動裡拿掉 layer 單卡重開。layer 有送統計時，一卡一眼要等連續 3 則（約 15 秒，期間無 `suspect`）每幀 draw ≥ 60 且有分眼的統計證實後才記「可用」（避免載入畫面低 draw 數的短暫高比例誤記 `works step=dual`）。
+  判定時記 `[VIPLE-VR-COMPAT] dual not splitting appid=…`；僅在 `vr_compat_perf_fallback = enabled` 時記進 (appid, buildid) 的 `failed.dual`（check `dual_not_splitting`）、
+  結束這一次、同一次啟動裡拿掉 layer 單卡重開，且 layer 有送統計時須等連續 3 則（約 15 秒，期間無 `suspect`）每幀 draw ≥ 60 且有分眼的統計證實後才記「可用」（避免載入畫面低 draw 數的短暫高比例誤記 `works step=dual`）。`vr_compat_perf_fallback = disabled`（預設）時僅記 warning log（`- would fall back (perf fallback disabled)`），不記失敗、不退單卡也不阻擋 `works step=dual`。
   以 5 秒一則來算，從進 ACTIVE 到退單卡約 20 秒（第 10、15、20 秒三則都壞）。
 
 「第一張幀」用新的 `note_capture_any()`：擷取 server（`vr_linux_capture.cpp`、`vr_win_capture.cpp`）每收下一張幀就記，

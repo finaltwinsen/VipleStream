@@ -2344,11 +2344,11 @@ namespace nvhttp {
         }
         compat_avail[(int) ::vr::compat::step_e::steamvr] = {true, ""};
 #endif
-        compat_choice = ::vr::compat::choose(compat_avail, compat_l.ctx());
+        compat_choice = ::vr::compat::choose(compat_avail, compat_l.ctx(config::vr.compat_perf_fallback));
         if (dd_raw.dual && !di.dev_switch && compat_choice->any && compat_choice->step != ::vr::compat::step_e::dual) {
           // 紀錄擋下一卡一眼（這個 build 失敗過，或 runtime 路徑失敗過）。開發開關 vr_dual_eye 照舊不看紀錄
           std::string why;
-          ::vr::compat::step_blocked(compat_l.ctx(), ::vr::compat::step_e::dual, &why);
+          ::vr::compat::step_blocked(compat_l.ctx(config::vr.compat_perf_fallback), ::vr::compat::step_e::dual, &why);
           dd = {false, why.empty() ? std::string("the compatibility ladder chose ") + ::vr::compat::step_name(compat_choice->step) : why + "; clear it on the web UI's VR tab to try again"};
         }
       }

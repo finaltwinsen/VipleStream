@@ -248,10 +248,15 @@ namespace vr::compat {
 
   // ── 這一場從哪一步開始 ─────────────────────────────────────────────────
 
+  inline bool is_perf_check(std::string_view check) {
+    return check == "dual_slower" || check == "dual_not_splitting";
+  }
+
   struct ladder_ctx_t {
     const game_record_t *record = nullptr;  ///< 沒有紀錄＝nullptr
     std::string buildid;  ///< 現在的 build（不知道＝空：照紀錄原樣）
     std::string server_version;  ///< 掃描結果要同一個 server 版號才算（隨附的轉換層跟著版號）
+    bool perf_fallback = false;  ///< false＝不讓先前記下的 dual_slower／dual_not_splitting 擋掉 dual
   };
 
   /// 這一步被紀錄擋下（*why 放原因）。換了 build 一律不擋（再試一次）
@@ -271,7 +276,11 @@ namespace vr::compat {
     }
     const std::string build = r.buildid.empty() ? std::string("unknown build") : "build " + r.buildid;
     if (const auto it = r.failed.find(s); it != r.failed.end()) {
-      return say(std::string(step_name(s)) + " failed before on " + build + ": " + (it->second.reason.empty() ? std::string("no reason recorded") : it->second.reason));
+      if (s == step_e::dual && !ctx.perf_fallback && is_perf_check(it->second.check)) {
+        // 開發期間關閉效能退回時，先前記下的 dual_slower／dual_not_splitting 不擋 dual，讓雙顯卡可持續測試與最佳化
+      } else {
+        return say(std::string(step_name(s)) + " failed before on " + build + ": " + (it->second.reason.empty() ? std::string("no reason recorded") : it->second.reason));
+      }
     }
     if (s == step_e::dual) {
       // 一卡一眼跑在同一套 runtime／轉換層上：單卡的 runtime 都不行，分眼也不會行

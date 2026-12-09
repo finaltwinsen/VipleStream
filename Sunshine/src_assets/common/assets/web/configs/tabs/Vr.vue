@@ -118,6 +118,15 @@ function failureTime(t) {
       </select>
       <div class="form-text">{{ $t('config.vr_compat_record_baseline_desc') }}</div>
     </div>
+    <!-- §VR-COMPAT：雙顯卡效能不足或沒分眼時是否自動退回單卡（開發期間預設關閉） -->
+    <div class="mb-3">
+      <label for="vr_compat_perf_fallback" class="form-label">{{ $t('config.vr_compat_perf_fallback') }}</label>
+      <select id="vr_compat_perf_fallback" class="form-select" v-model="config.vr_compat_perf_fallback">
+        <option value="disabled">{{ $t('config.vr_compat_perf_fallback_disabled') }}</option>
+        <option value="enabled">{{ $t('config.vr_compat_perf_fallback_enabled') }}</option>
+      </select>
+      <div class="form-text">{{ $t('config.vr_compat_perf_fallback_desc') }}</div>
+    </div>
     <!-- §VR-COMPAT：相容性紀錄（每款遊戲、每個 build：哪一種方式失敗過、哪一種可用），單筆或全部清除。單卡主機也顯示 -->
     <div class="mb-3" v-if="dualGpu && dualGpu.compat && dualGpu.compat.length">
       <label class="form-label">{{ $t('config.vr_compat_records') }}</label>

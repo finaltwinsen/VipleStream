@@ -143,6 +143,29 @@ TEST(VrCompatLadder, ScanVerdictBlocksTheRuntimeStepsForThatBuildAndVersion) {
   EXPECT_TRUE(cl.floor_forced);
 }
 
+TEST(VrCompatLadder, PerfFailuresBlockedOnlyWhenPerfFallbackEnabled) {
+  for (const char *chk : {"dual_slower", "dual_not_splitting"}) {
+    vc::game_record_t r;
+    vc::note_failure(r, vc::step_e::dual, "100", "perf", chk, "2.0.551", 10);
+    // 預設停用 vr_compat_perf_fallback：先前記下的效能失敗不擋 dual
+    vc::ladder_ctx_t ctx_off {&r, "100", "2.0.552", false};
+    EXPECT_FALSE(vc::step_blocked(ctx_off, vc::step_e::dual, nullptr)) << chk;
+    EXPECT_EQ(vc::choose(windows_all(), ctx_off).step, vc::step_e::dual) << chk;
+    // 啟用後照舊擋 dual
+    vc::ladder_ctx_t ctx_on {&r, "100", "2.0.552", true};
+    EXPECT_TRUE(vc::step_blocked(ctx_on, vc::step_e::dual, nullptr)) << chk;
+    EXPECT_EQ(vc::choose(windows_all(), ctx_on).step, vc::step_e::runtime) << chk;
+  }
+  // 安全性／正確性失敗即使停用 perf_fallback 仍照常擋住 dual
+  for (const char *chk : {"dual_overheat", "dual_degraded", "second_gpu"}) {
+    vc::game_record_t r;
+    vc::note_failure(r, vc::step_e::dual, "100", "safety", chk, "2.0.552", 10);
+    vc::ladder_ctx_t ctx_off {&r, "100", "2.0.552", false};
+    EXPECT_TRUE(vc::step_blocked(ctx_off, vc::step_e::dual, nullptr)) << chk;
+    EXPECT_EQ(vc::choose(windows_all(), ctx_off).step, vc::step_e::runtime) << chk;
+  }
+}
+
 // ── 結果怎麼記 ────────────────────────────────────────────────────────────
 
 TEST(VrCompatRecord, OkClearsThatStepsFailureAndSetsLastOk) {
@@ -650,7 +673,9 @@ TEST(VrCompatSplit, FewDrawsDoNotCount) {
   EXPECT_EQ(j.bad_since_ms, -1);
 }
 
-TEST(VrCompatSplit, DualHealthyNeedsConfirmedSplitWhenTheLayerReports) {
+TEST(VrCompatSplit, DualHealthyNeedsConfirmedSplitWhenPerfFallbackEnabled) {
+  vc::limits_t lim_on;
+  lim_on.perf_fallback = true;
   vc::active_obs_t o;
   o.since_hello_ms = 25000;
   o.streamed_ms = 24000;
@@ -658,18 +683,25 @@ TEST(VrCompatSplit, DualHealthyNeedsConfirmedSplitWhenTheLayerReports) {
   o.eye1_streamed_ms = 23000;
   o.split_reports = 3;
   o.split_good = false;
-  EXPECT_EQ(vc::evaluate_active(o).kind, vc::verdict_e::pending);  // 還沒證實有分眼：不記可用
+  EXPECT_EQ(vc::evaluate_active(o, lim_on).kind, vc::verdict_e::pending);  // 啟用 perf_fallback 時沒證實有分眼：不記可用
+  // 預設停用 perf_fallback：只要兩張卡都有幀與正常亮度即可記 works step=dual，不受分眼門檻阻擋
+  EXPECT_EQ(vc::evaluate_active(o).kind, vc::verdict_e::healthy);
+  o.eye1_streamed_ms = 19000;
+  EXPECT_EQ(vc::evaluate_active(o).kind, vc::verdict_e::pending);  // 第二張卡還沒滿 20 秒仍不能記可用
+  o.eye1_streamed_ms = 23000;
+
   o.split_reports = 2;
   o.split_good = true;
-  EXPECT_EQ(vc::evaluate_active(o).kind, vc::verdict_e::pending);  // 統計則數不足 N=3：不記可用
+  EXPECT_EQ(vc::evaluate_active(o, lim_on).kind, vc::verdict_e::pending);  // 統計則數不足 N=3：不記可用
   o.split_reports = 3;
-  EXPECT_EQ(vc::evaluate_active(o).kind, vc::verdict_e::healthy);
-  // 舊 layer（不送統計）：30 秒後照以前
+  EXPECT_EQ(vc::evaluate_active(o, lim_on).kind, vc::verdict_e::healthy);
+  // 舊 layer（不送統計）：啟用 perf_fallback 時 30 秒後照以前；停用時 20 秒兩張卡都有幀即 healthy
   o.split_reports = 0;
   o.split_good = false;
-  EXPECT_EQ(vc::evaluate_active(o).kind, vc::verdict_e::pending);
-  o.since_hello_ms = 31000;
+  EXPECT_EQ(vc::evaluate_active(o, lim_on).kind, vc::verdict_e::pending);
   EXPECT_EQ(vc::evaluate_active(o).kind, vc::verdict_e::healthy);
+  o.since_hello_ms = 31000;
+  EXPECT_EQ(vc::evaluate_active(o, lim_on).kind, vc::verdict_e::healthy);
 }
 
 TEST(VrCompatSplit, ArizonaLoadingWindowDoesNotConfirmDual) {
@@ -685,7 +717,8 @@ TEST(VrCompatSplit, ArizonaLoadingWindowDoesNotConfirmDual) {
   EXPECT_EQ(vc::judge_split(j, sample(25000, 100, 0, 180)), vc::split_verdict_e::suspect);
   EXPECT_FALSE(j.good_seen);
   EXPECT_EQ(vc::judge_split(j, sample(30000, 100, 0, 180)), vc::split_verdict_e::suspect);
-  EXPECT_EQ(vc::judge_split(j, sample(35000, 100, 0, 180)), vc::split_verdict_e::not_splitting);
+  const auto last_sv = vc::judge_split(j, sample(35000, 100, 0, 180));
+  EXPECT_EQ(last_sv, vc::split_verdict_e::not_splitting);
   EXPECT_FALSE(j.good_seen);
 
   vc::active_obs_t o;
@@ -695,7 +728,23 @@ TEST(VrCompatSplit, ArizonaLoadingWindowDoesNotConfirmDual) {
   o.eye1_streamed_ms = 30000;
   o.split_reports = 7;
   o.split_good = j.good_seen;
-  EXPECT_EQ(vc::evaluate_active(o).kind, vc::verdict_e::pending);
+
+  // 預設停用 perf_fallback：仍會判出 not_splitting 供 log 記錄，但不失敗、不退單卡，且不阻擋 works step=dual
+  const auto v_off = vc::evaluate_split_verdict(last_sv, 100, 0, "eyeOne=0 nonEyeOne=0");
+  EXPECT_EQ(v_off.kind, vc::verdict_e::pending);
+  EXPECT_EQ(v_off.check, "dual_not_splitting");
+  EXPECT_FALSE(v_off.end_session);
+  EXPECT_EQ(vc::evaluate_active(o).kind, vc::verdict_e::healthy);
+
+  // 啟用 perf_fallback：維持既有行為——判失敗退單卡，且在 good_seen=false 時阻擋 works step=dual
+  vc::limits_t lim_on;
+  lim_on.perf_fallback = true;
+  const auto v_on = vc::evaluate_split_verdict(last_sv, 100, 0, "eyeOne=0 nonEyeOne=0", lim_on);
+  EXPECT_EQ(v_on.kind, vc::verdict_e::failed);
+  EXPECT_EQ(v_on.check, "dual_not_splitting");
+  EXPECT_TRUE(v_on.end_session);
+  EXPECT_TRUE(v_on.dual_only);
+  EXPECT_EQ(vc::evaluate_active(o, lim_on).kind, vc::verdict_e::pending);
 }
 
 TEST(VrCompatSplit, EttHealthyRequiresThreeConsecutiveHighDrawWindowsWithNoSuspect) {
@@ -925,14 +974,27 @@ TEST(VrCompatBaseline, KeepsMaxOfLastThreePrefersRuntimeAndResetsOnNewBuild) {
 }
 
 TEST(VrCompatDualSpeed, EvaluatesArizonaEttNoBaselineAndCapMismatch) {
-  // Arizona-like：雙卡 42 fps vs 單卡 70 fps（即使分眼 74%，雙卡明顯更慢 → fallback）
+  vc::limits_t lim_on;
+  lim_on.perf_fallback = true;
+
+  // Arizona-like：雙卡 42 fps vs 單卡 70 fps
+  // 預設停用 perf_fallback：照常測得 slower=true 並記 log，但不退單卡（fallback=false）
   {
     const vc::dual_speed_input_t in {42.0, 70.0, 144.0, 144.0};
-    const auto v = vc::judge_dual_speed(in);
-    EXPECT_TRUE(v.has_baseline);
-    EXPECT_TRUE(v.slower);
-    EXPECT_EQ(v.reason, "dual 42.0 fps vs single 70.0 fps");
-    EXPECT_EQ(vc::format_dual_vs_single(in, v), "[VIPLE-VR-COMPAT] dual vs single: dual=42.0 single=70.0 (cap 144) -> fallback");
+    const auto v_off = vc::judge_dual_speed(in);
+    EXPECT_TRUE(v_off.has_baseline);
+    EXPECT_TRUE(v_off.slower);
+    EXPECT_FALSE(v_off.fallback);
+    EXPECT_EQ(v_off.reason, "dual 42.0 fps vs single 70.0 fps");
+    EXPECT_EQ(vc::format_dual_vs_single(in, v_off), "[VIPLE-VR-COMPAT] dual vs single: dual=42.0 single=70.0 (cap 144) -> would fall back (perf fallback disabled)");
+
+    // 啟用 perf_fallback：維持既有退單卡行為
+    const auto v_on = vc::judge_dual_speed(in, lim_on);
+    EXPECT_TRUE(v_on.has_baseline);
+    EXPECT_TRUE(v_on.slower);
+    EXPECT_TRUE(v_on.fallback);
+    EXPECT_EQ(v_on.reason, "dual 42.0 fps vs single 70.0 fps");
+    EXPECT_EQ(vc::format_dual_vs_single(in, v_on), "[VIPLE-VR-COMPAT] dual vs single: dual=42.0 single=70.0 (cap 144) -> fallback");
   }
   // ETT-like：雙卡 144 fps vs 單卡 144 fps、更新率 144 Hz（同頂更新率上限 → keep）
   {
@@ -940,6 +1002,7 @@ TEST(VrCompatDualSpeed, EvaluatesArizonaEttNoBaselineAndCapMismatch) {
     const auto v = vc::judge_dual_speed(in);
     EXPECT_TRUE(v.has_baseline);
     EXPECT_FALSE(v.slower);
+    EXPECT_FALSE(v.fallback);
     EXPECT_EQ(vc::format_dual_vs_single(in, v), "[VIPLE-VR-COMPAT] dual vs single: dual=144.0 single=144.0 (cap 144) -> keep");
   }
   // 兩者皆在目標更新率 3% 內（即使單卡略高於 144，雙卡 140 亦在 144*0.97=139.68 以上 → keep）
@@ -948,6 +1011,7 @@ TEST(VrCompatDualSpeed, EvaluatesArizonaEttNoBaselineAndCapMismatch) {
     const auto v = vc::judge_dual_speed(in);
     EXPECT_TRUE(v.has_baseline);
     EXPECT_FALSE(v.slower);
+    EXPECT_FALSE(v.fallback);
   }
   // 沒有單卡基準 → keep
   {
@@ -955,14 +1019,22 @@ TEST(VrCompatDualSpeed, EvaluatesArizonaEttNoBaselineAndCapMismatch) {
     const auto v = vc::judge_dual_speed(in);
     EXPECT_FALSE(v.has_baseline);
     EXPECT_FALSE(v.slower);
+    EXPECT_FALSE(v.fallback);
   }
-  // 單卡在更新率上限（144）但雙卡低於它（120 < 144*0.95 且不在 144*0.97 內 → fallback）
+  // 單卡在更新率上限（144）但雙卡低於它（120 < 144*0.95 且不在 144*0.97 內）
   {
     const vc::dual_speed_input_t in {120.0, 144.0, 144.0, 144.0};
-    const auto v = vc::judge_dual_speed(in);
-    EXPECT_TRUE(v.has_baseline);
-    EXPECT_TRUE(v.slower);
-    EXPECT_EQ(v.reason, "dual 120.0 fps vs single 144.0 fps");
-    EXPECT_EQ(vc::format_dual_vs_single(in, v), "[VIPLE-VR-COMPAT] dual vs single: dual=120.0 single=144.0 (cap 144) -> fallback");
+    const auto v_off = vc::judge_dual_speed(in);
+    EXPECT_TRUE(v_off.has_baseline);
+    EXPECT_TRUE(v_off.slower);
+    EXPECT_FALSE(v_off.fallback);
+    EXPECT_EQ(vc::format_dual_vs_single(in, v_off), "[VIPLE-VR-COMPAT] dual vs single: dual=120.0 single=144.0 (cap 144) -> would fall back (perf fallback disabled)");
+
+    const auto v_on = vc::judge_dual_speed(in, lim_on);
+    EXPECT_TRUE(v_on.has_baseline);
+    EXPECT_TRUE(v_on.slower);
+    EXPECT_TRUE(v_on.fallback);
+    EXPECT_EQ(v_on.reason, "dual 120.0 fps vs single 144.0 fps");
+    EXPECT_EQ(vc::format_dual_vs_single(in, v_on), "[VIPLE-VR-COMPAT] dual vs single: dual=120.0 single=144.0 (cap 144) -> fallback");
   }
 }

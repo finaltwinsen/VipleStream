@@ -48,8 +48,8 @@ namespace vr::compat {
     std::string buildid;  ///< cached_buildid()
     std::string server_version;
 
-    ladder_ctx_t ctx() const {
-      return ladder_ctx_t {has_record ? &record : nullptr, buildid, server_version};
+    ladder_ctx_t ctx(bool perf_fallback = false) const {
+      return ladder_ctx_t {has_record ? &record : nullptr, buildid, server_version, perf_fallback};
     }
   };
 

@@ -498,6 +498,10 @@ namespace config {
     /// §VR-COMPAT（dual_slower）：vr_compat_record_baseline = enabled（預設）｜disabled。
     /// 是否從單卡場次紀錄基準幀率供雙卡比較；手動鎖定時脈或限制功耗的測試主機可設為 disabled。
     bool compat_record_baseline = true;
+    /// §VR-COMPAT：vr_compat_perf_fallback = disabled（預設）｜enabled。
+    /// 開發／最佳化雙顯卡模式期間預設關閉：效能相關檢查（dual_slower 與 layer 分眼統計 dual_not_splitting）
+    /// 只測只記 log，不記 failed.dual、不退回單卡，也不阻擋 works step=dual；安全性／正確性檢查仍照常作用。
+    bool compat_perf_fallback = false;
 
     /// §VR-FENCE-LATE（2026-10-09）：vr_capture_late（2.0.30 起 enabled 預設）。enabled＝擷取端等 driver 的 fence 逾時後不丟這一張，
     /// 繼續等到它到值或超過等待預算（晚到照收）；拆線改由「完成值 3 s 不動」「5 s 沒有一張複製成功」判定並有退避，

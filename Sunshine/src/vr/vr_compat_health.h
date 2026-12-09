@@ -71,6 +71,7 @@ namespace vr::compat {
     int64_t dual_slower_window_ms = 20000;  ///< 確認分眼後量測的窗口長度（毫秒）
     double dual_slower_min_ratio = 0.95;  ///< dual_fps < single_fps * 0.95 視為較慢
     double dual_slower_cap_ratio = 0.97;  ///< 達目標更新率 * 0.97（差距 <= 3%）視為頂到更新率上限
+    bool perf_fallback = false;  ///< 是否啟用依效能自動退回單卡（vr_compat_perf_fallback；預設關：只測只記 log，不退回也不擋 works step=dual）
   };
 
   struct active_obs_t {
@@ -154,9 +155,9 @@ namespace vr::compat {
     }
     const bool frames_ok = o.streamed_ms >= lim.healthy_ms;
     const bool luma_ok = !o.luma_available || o.luma_bright_seen;
-    // 一卡一眼：不能已降級、第二張卡要有幀，而且 layer 的分眼統計證實真的有分（舊 layer 不送統計：等 split_legacy_ms 之後照以前）
+    // 一卡一眼：不能已降級、第二張卡要有幀；啟用 perf_fallback 時才要求分眼統計證實真的有分（舊 layer 不送統計：等 split_legacy_ms 之後照以前）
     const uint64_t need_split_reports = std::max<uint32_t>(1, lim.split_good_windows);
-    const bool split_ok = o.split_reports > 0 ? (o.split_good && o.split_reports >= need_split_reports) : o.since_hello_ms >= lim.split_legacy_ms;
+    const bool split_ok = !lim.perf_fallback || (o.split_reports > 0 ? (o.split_good && o.split_reports >= need_split_reports) : o.since_hello_ms >= lim.split_legacy_ms);
     const bool dual_ok = !o.dual_layer || (!o.dual_degraded && o.eye1_streamed_ms >= lim.healthy_ms && split_ok);
     if (frames_ok && luma_ok && dual_ok) {
       v.kind = verdict_e::healthy;
@@ -350,6 +351,25 @@ namespace vr::compat {
     return j.bad_last_ms - j.bad_since_ms >= lim.split_sustain_ms ? split_verdict_e::not_splitting : split_verdict_e::suspect;
   }
 
+  /// §VR-COMPAT：依 perf_fallback 設定決定 judge_split() 回報 not_splitting 時是否真的退回單卡。
+  /// perf_fallback 關閉時回 pending 並帶上 check="dual_not_splitting" 與原因（供記 log），不記失敗也不結束場次。
+  inline verdict_t evaluate_split_verdict(split_verdict_e sv, uint32_t split_permille, uint32_t one_gpu_permille, std::string_view detail,
+                                          const limits_t &lim = {}) {
+    verdict_t v;
+    if (sv != split_verdict_e::not_splitting) {
+      return v;
+    }
+    v.check = "dual_not_splitting";
+    v.reason = "the layer is not splitting the eyes: " + std::to_string(split_permille / 10) + "% of draws for one eye, " +
+               std::to_string(one_gpu_permille / 10) + "% on one GPU (" + std::string(detail) + ")";
+    v.dual_only = true;
+    if (lim.perf_fallback) {
+      v.kind = verdict_e::failed;
+      v.end_session = true;
+    }
+    return v;
+  }
+
   // ── 雙卡持續幀率與單卡基準比較（dual_slower）─────────────────────────────
 
   struct dual_speed_input_t {
@@ -361,14 +381,15 @@ namespace vr::compat {
 
   struct dual_speed_verdict_t {
     bool has_baseline = false;
-    bool slower = false;  ///< true＝雙卡顯著比單卡慢且非同在更新率上限，應退單卡
+    bool slower = false;  ///< true＝雙卡顯著比單卡慢且非同在更新率上限
+    bool fallback = false;  ///< true＝實際應退單卡（slower && lim.perf_fallback）
     double cap_fps = 0.0;  ///< 供 log 印出的 (cap …)
     std::string reason;  ///< "dual X fps vs single Y fps"
   };
 
   /// §VR-COMPAT（dual_slower）：比對雙卡與單卡基準平均幀率。
   /// 無單卡基準→保留；若兩者皆達目標更新率 97% 以上（或雙卡已達本場更新率上限），視為同頂更新率上限、不判較慢；
-  /// 否則 dual_fps < single_fps * 0.95 時判 dual_slower。
+  /// 否則 dual_fps < single_fps * 0.95 時判 slower，且僅在 perf_fallback 啟用時設 fallback = true。
   inline dual_speed_verdict_t judge_dual_speed(const dual_speed_input_t &in, const limits_t &lim = {}) {
     dual_speed_verdict_t v;
     if (!std::isfinite(in.single_fps) || in.single_fps <= 0.0) {
@@ -386,6 +407,7 @@ namespace vr::compat {
                              in.single_fps >= v.cap_fps * lim.dual_slower_cap_ratio;
     if (!dual_at_cur_cap && !both_at_cap && in.dual_fps < in.single_fps * lim.dual_slower_min_ratio) {
       v.slower = true;
+      v.fallback = lim.perf_fallback;
       char buf[128] {};
       std::snprintf(buf, sizeof(buf), "dual %.1f fps vs single %.1f fps", in.dual_fps, in.single_fps);
       v.reason = buf;
@@ -402,8 +424,8 @@ namespace vr::compat {
     } else {
       std::snprintf(cbuf, sizeof(cbuf), "-");
     }
-    return std::string("[VIPLE-VR-COMPAT] dual vs single: dual=") + dbuf + " single=" + sbuf + " (cap " + cbuf + ") -> " +
-           (v.slower ? "fallback" : "keep");
+    const char *action = !v.slower ? "keep" : (v.fallback ? "fallback" : "would fall back (perf fallback disabled)");
+    return std::string("[VIPLE-VR-COMPAT] dual vs single: dual=") + dbuf + " single=" + sbuf + " (cap " + cbuf + ") -> " + action;
   }
 
   struct luma_sample_t {

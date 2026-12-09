@@ -967,6 +967,7 @@ namespace vr::orchestrator {
       uint64_t split_seen = 0;  ///< 收過幾則 layer 的分眼統計（SplitStats）
       ::vr::compat::split_judge_t split_judge;
       bool split_suspect_logged = false;
+      bool split_not_splitting_logged = false;
       ::vr::compat::overheat_judge_t overheat_judge;
       bool thermal_limits_logged = false;
       ::vr::compat::shim_watch_t shim;
@@ -993,6 +994,10 @@ namespace vr::orchestrator {
         healthy = false;
         active_failed = false;
         floor_noted = false;
+        split_seen = 0;
+        split_judge = {};
+        split_suspect_logged = false;
+        split_not_splitting_logged = false;
         overheat_judge = {};
         thermal_limits_logged = false;
         target_fps = job.neg.params.hz > 0 ? static_cast<double>(job.neg.params.hz) : 0.0;
@@ -1156,8 +1161,10 @@ namespace vr::orchestrator {
         if (active_failed) {
           return out;
         }
-        // 一卡一眼名義上成立、layer 卻沒把 draw 分到單眼或第二張卡過熱／硬體熱節流持續 >= 10 s → 收這一次、同一次啟動裡退單卡
-        // （即使前面載入／選單曾判過 healthy，進遊戲掉回低分眼或過熱時仍須退單卡）
+        limits_t lim {};
+        lim.perf_fallback = config::vr.compat_perf_fallback;
+        // 一卡一眼名義上成立、layer 卻沒把 draw 分到單眼或第二張卡過熱／硬體熱節流持續 >= 10 s → 依設定退單卡或僅記 log
+        // （即使前面載入／選單曾判過 healthy，進遊戲掉回低分眼或過熱時仍須檢查）
         if (running_dual_layer()) {
           platf::linux_vr::layer_split_t ls;
           if (const uint64_t n = platf::linux_vr::ipc_layer_split(&ls); n > split_seen) {
@@ -1167,24 +1174,22 @@ namespace vr::orchestrator {
             s.split_permille = ls.split_permille;
             s.one_gpu_permille = ls.one_gpu_permille;
             s.draws_per_frame = ls.draws_per_frame;
-            const split_verdict_e sv = judge_split(split_judge, s);
+            const split_verdict_e sv = judge_split(split_judge, s, lim);
             if (sv == split_verdict_e::suspect && !split_suspect_logged) {
               split_suspect_logged = true;
               BOOST_LOG(warning) << "[VIPLE-VR-COMPAT] dual may not be splitting: split=" << ls.split_permille / 10.0 << "% one-GPU=" << ls.one_gpu_permille / 10.0
                                  << "% (" << ls.detail << ") - watching";
             }
-            if (sv == split_verdict_e::not_splitting) {
-              const std::string reason = "the layer is not splitting the eyes: " + std::to_string(ls.split_permille / 10) + "% of draws for one eye, " +
-                                         std::to_string(ls.one_gpu_permille / 10) + "% on one GPU (" + ls.detail + ")";
-              BOOST_LOG(error) << "[VIPLE-VR-COMPAT] dual not splitting appid=" << appid << ": " << reason << " - both GPUs render both eyes; falling back to one GPU";
-              record("dual_not_splitting", reason, step_e::dual);
+            const verdict_t sv_act = evaluate_split_verdict(sv, ls.split_permille, ls.one_gpu_permille, ls.detail, lim);
+            if (sv_act.kind == verdict_e::failed) {
+              BOOST_LOG(error) << "[VIPLE-VR-COMPAT] dual not splitting appid=" << appid << ": " << sv_act.reason << " - both GPUs render both eyes; falling back to one GPU";
+              record("dual_not_splitting", sv_act.reason, step_e::dual);
               active_failed = true;
-              out.kind = verdict_e::failed;
-              out.check = "dual_not_splitting";
-              out.reason = reason;
-              out.end_session = true;
-              out.dual_only = true;
-              return out;
+              return sv_act;
+            }
+            if (sv_act.check == "dual_not_splitting" && !split_not_splitting_logged) {
+              split_not_splitting_logged = true;
+              BOOST_LOG(warning) << "[VIPLE-VR-COMPAT] dual not splitting appid=" << appid << ": " << sv_act.reason << " - would fall back (perf fallback disabled)";
             }
           }
           if (game_alive && eye1_thermal) {
@@ -1197,7 +1202,7 @@ namespace vr::orchestrator {
             ts.now_ms = now_ms;
             ts.temp_c = eye1_thermal->temp_c;
             ts.throttle_reasons = eye1_thermal->throttle_reasons;
-            const verdict_t tv = judge_overheat(overheat_judge, ts, eye1_thermal->limits);
+            const verdict_t tv = judge_overheat(overheat_judge, ts, eye1_thermal->limits, lim);
             if (tv.kind == verdict_e::failed) {
               BOOST_LOG(error) << "[VIPLE-VR-COMPAT] " << tv.check << " appid=" << appid << ": " << tv.reason << " - falling back to one GPU";
               record(tv.check, tv.reason, step_e::dual);
@@ -1205,17 +1210,18 @@ namespace vr::orchestrator {
               return tv;
             }
           }
-          // §VR-COMPAT（dual_slower）：分眼已確認之後，再量一段持續擷取平均幀率並與同 build 單卡基準比對
-          const limits_t lim {};
+          // §VR-COMPAT（dual_slower）：量測持續擷取平均幀率並與同 build 單卡基準比對；
+          // 啟用 perf_fallback 時須先確認分眼且有壞分眼時重置窗口；停用時照舊量測並記 log，但不退單卡也不記失敗
           const int64_t since_active_ms = std::chrono::duration_cast<std::chrono::milliseconds>(steady::now() - active_t0).count();
           const bool split_accepted = split_seen > 0 ? split_judge.good_seen : (since_active_ms >= lim.split_legacy_ms);
+          const bool speed_ready = lim.perf_fallback ? split_accepted : (since_active_ms >= lim.healthy_ms);
           if (baseline_single_fps > 0.0 && !dual_speed_checked && game_alive) {
-            if (split_seen > 0 && split_judge.bad_since_ms >= 0) {
+            if (lim.perf_fallback && split_seen > 0 && split_judge.bad_since_ms >= 0) {
               fps_win_started = false;
             } else {
               const auto pushed = platf::linux_vr::capture_pushed_stats();
               if (!fps_win_started) {
-                if (split_accepted && pushed.frames > 0 && pushed.span_ms >= 0) {
+                if (speed_ready && pushed.frames > 0 && pushed.span_ms >= 0) {
                   fps_win_started = true;
                   fps_win_frames0 = pushed.frames;
                   fps_win_span0_ms = pushed.span_ms;
@@ -1229,7 +1235,7 @@ namespace vr::orchestrator {
                   const dual_speed_input_t si {dual_fps, baseline_single_fps, target_fps, baseline_target_fps};
                   const dual_speed_verdict_t sv = judge_dual_speed(si, lim);
                   BOOST_LOG(info) << format_dual_vs_single(si, sv);
-                  if (sv.slower) {
+                  if (sv.fallback) {
                     BOOST_LOG(error) << "[VIPLE-VR-COMPAT] dual_slower appid=" << appid << ": " << sv.reason << " - falling back to one GPU";
                     record("dual_slower", sv.reason, step_e::dual);
                     active_failed = true;
@@ -1262,7 +1268,7 @@ namespace vr::orchestrator {
         o.split_reports = split_seen;
         o.split_good = split_judge.good_seen;
         o.floor = floor();
-        const verdict_t v = evaluate_active(o);
+        const verdict_t v = evaluate_active(o, lim);
         switch (v.kind) {
           case verdict_e::healthy:
             healthy = true;
