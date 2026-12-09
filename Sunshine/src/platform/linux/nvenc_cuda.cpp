@@ -573,6 +573,26 @@ namespace platf::linux_vr {
     bool bitstream_live = false;
     bool registered_live = false;
 
+    // §VR-DUAL-PIPE：第二塊 NV12（enable_double_nv12）。nv12／registered 是第 0 塊、nv12_alt／registered_alt 是第 1 塊。
+    // front＝encode_copied／fill 用的那塊，back＝convert 寫的那塊；只有一塊時兩者都是 0
+    CUdeviceptr nv12_alt = 0;
+    NV_ENC_REGISTER_RESOURCE registered_alt {};
+    bool registered_alt_live = false;
+    int front = 0;
+    int back = 0;
+
+    CUdeviceptr nv12_at(int index) const {
+      return index == 0 ? nv12 : nv12_alt;
+    }
+
+    // §VR-DUAL-PIPE：有兩塊時 convert（擷取那條執行緒）跟 encode（管線執行緒）可能同時失敗、同時寫 error
+    mutable std::mutex error_mu;
+
+    void store_error(const std::string &text) {
+      std::lock_guard lock(error_mu);
+      error = text;
+    }
+
     // §REVIEW-1204 U002#2：nvEncReconfigureEncoder 要整份初始化參數，open() 成功時留一份（只在 reconfigure 成功時更新）。
     // stored_init.encodeConfig 指向 stored_cfg；Impl 在 heap 上，位址在整個生命期不變。
     NV_ENC_CONFIG stored_cfg {};
@@ -610,7 +630,7 @@ namespace platf::linux_vr {
     Slot slots[3] {};
 
     void set_error(const std::string &text) {
-      error = text;
+      store_error(text);
       // 成員 error 會蓋掉 logging.h 的全域 logger。
       BOOST_LOG(::error) << "[VIPLE-VR-LINUX] " << text;
     }
@@ -633,12 +653,17 @@ namespace platf::linux_vr {
     // 但使用者在頭盔裡等遊戲開起來時看到一條白條掃過去會以為壞了；串流是否活著改看 log 與 client 的連線狀態。
     bool fill_current(uint64_t phase) {
       (void) phase;
+      return fill_buffer(nv12_at(front));
+    }
+
+    // §VR-DUAL-PIPE：指定哪一塊（enable_double_nv12 清第二塊也用這個）
+    bool fill_buffer(CUdeviceptr target) {
       CudaApi &cu = cuda_api();
-      if (cu.cuMemsetD2D8Async == nullptr || nv12 == 0 || stream == nullptr || params.width == 0 || params.height < 2) {
+      if (cu.cuMemsetD2D8Async == nullptr || target == 0 || stream == nullptr || params.width == 0 || params.height < 2) {
         return false;
       }
-      const CUresult y = cu.cuMemsetD2D8Async(nv12, pitch, params.full_range ? 0 : 16, params.width, params.height, stream);
-      const CUresult uv = cu.cuMemsetD2D8Async(nv12 + pitch * params.height, pitch, 128, params.width, params.height / 2, stream);
+      const CUresult y = cu.cuMemsetD2D8Async(target, pitch, params.full_range ? 0 : 16, params.width, params.height, stream);
+      const CUresult uv = cu.cuMemsetD2D8Async(target + pitch * params.height, pitch, 128, params.width, params.height / 2, stream);
       const CUresult synced = cu.cuStreamSynchronize(stream);
       return y == CUDA_SUCCESS && uv == CUDA_SUCCESS && synced == CUDA_SUCCESS;
     }
@@ -1400,6 +1425,76 @@ namespace platf::linux_vr {
     return used_width != impl_->params.width || impl_->src_height != impl_->params.height;
   }
 
+  bool NvencCuda::enable_double_nv12() {
+    if (impl_->encoder == nullptr || !impl_->registered_live || impl_->nv12 == 0) {
+      impl_->set_error("enable_double_nv12 before open");
+      return false;
+    }
+    if (impl_->registered_alt_live) {
+      return true;
+    }
+    if (!impl_->push()) {
+      return false;
+    }
+    CudaApi &cu = cuda_api();
+    NvencApi &nv = nvenc_api();
+    const uint32_t width = impl_->params.width;
+    const uint32_t height = impl_->params.height;
+    size_t alt_pitch = 0;
+    CUdeviceptr alt = 0;
+    std::string failed;
+    if (cu.cuMemAllocPitch(&alt, &alt_pitch, width, static_cast<size_t>(height) * 3u / 2u, 16) != CUDA_SUCCESS) {
+      alt = 0;
+      failed = "cuMemAllocPitch failed";
+    } else if (alt_pitch != impl_->pitch) {
+      // 兩塊共用同一個 pitch（convert／fill／encode 都只記一個）；同尺寸照理一定相同
+      failed = "second NV12 pitch " + std::to_string(alt_pitch) + " differs from " + std::to_string(impl_->pitch);
+    } else {
+      impl_->nv12_alt = alt;
+      if (!impl_->fill_buffer(alt)) {
+        failed = "clearing the second NV12 failed";
+      } else {
+        impl_->registered_alt = {};
+        impl_->registered_alt.version = NV_ENC_REGISTER_RESOURCE_VER;
+        impl_->registered_alt.resourceType = NV_ENC_INPUT_RESOURCE_TYPE_CUDADEVICEPTR;
+        impl_->registered_alt.width = width;
+        impl_->registered_alt.height = height;
+        impl_->registered_alt.pitch = static_cast<uint32_t>(impl_->pitch);
+        impl_->registered_alt.resourceToRegister = reinterpret_cast<void *>(alt);
+        impl_->registered_alt.bufferFormat = NV_ENC_BUFFER_FORMAT_NV12;
+        impl_->registered_alt.bufferUsage = NV_ENC_INPUT_IMAGE;
+        if (nv.fn.nvEncRegisterResource(impl_->encoder, &impl_->registered_alt) != NV_ENC_SUCCESS) {
+          impl_->registered_alt = {};
+          failed = "nvEncRegisterResource (second NV12) failed";
+        }
+      }
+    }
+    if (!failed.empty()) {
+      if (alt != 0) {
+        cu.cuMemFree(alt);
+      }
+      impl_->nv12_alt = 0;
+      impl_->pop();
+      impl_->set_error("enable_double_nv12: " + failed);
+      return false;
+    }
+    impl_->registered_alt_live = true;
+    impl_->front = 0;
+    impl_->back = 1;
+    impl_->pop();
+    return true;
+  }
+
+  bool NvencCuda::double_nv12() const {
+    return impl_ != nullptr && impl_->registered_alt_live;
+  }
+
+  void NvencCuda::swap_nv12() {
+    if (impl_->registered_alt_live) {
+      std::swap(impl_->front, impl_->back);
+    }
+  }
+
   bool NvencCuda::fill_nv12(uint64_t phase) {
     if (impl_->ctx == nullptr || impl_->nv12 == 0) {
       impl_->set_error("fill_nv12 before open");
@@ -1420,17 +1515,17 @@ namespace platf::linux_vr {
     ConvertResult result;
     if (slot < 0 || slot >= 3 || impl_->slots[slot].surf == 0 || impl_->kernel == nullptr) {
       result.error = "convert_slot: slot is not imported";
-      impl_->error = result.error;
+      impl_->store_error(result.error);
       return result;
     }
     if (!impl_->push()) {
-      result.error = impl_->error;
+      result.error = last_error();
       return result;
     }
     const auto t0 = std::chrono::steady_clock::now();
     CUsurfObject surf = impl_->slots[slot].surf;
-    CUdeviceptr y_plane = impl_->nv12;
-    CUdeviceptr uv_plane = impl_->nv12 + impl_->pitch * impl_->params.height;
+    CUdeviceptr y_plane = impl_->nv12_at(impl_->back);  // §VR-DUAL-PIPE：有兩塊時寫後面那塊
+    CUdeviceptr uv_plane = y_plane + impl_->pitch * impl_->params.height;
     int pitch = static_cast<int>(impl_->pitch);
     int width = static_cast<int>(impl_->params.width);
     int height = static_cast<int>(impl_->params.height);
@@ -1454,7 +1549,7 @@ namespace platf::linux_vr {
     impl_->pop();
     if (synced != CUDA_SUCCESS) {
       result.error = "bgra_to_nv12 launch or sync failed";
-      impl_->error = result.error;
+      impl_->store_error(result.error);
       return result;
     }
     result.ok = true;
@@ -1508,7 +1603,7 @@ namespace platf::linux_vr {
     }
     if (slot < 0 || slot >= 3 || impl_->slots[slot].surf == 0) {
       result.error = "convert_slot_tiles: slot is not imported";
-      impl_->error = result.error;
+      impl_->store_error(result.error);
       return result;
     }
     // 來源範圍：有設 rect（一張並排影像的其中一隻眼）就是那一段，否則整張
@@ -1518,7 +1613,7 @@ namespace platf::linux_vr {
     const ::vr::dual_tiles::crop_t crop = ::vr::dual_tiles::source_crop(org_x, org_y, static_cast<int>(impl_->tile_w), static_cast<int>(impl_->tile_h), static_cast<int>(impl_->tile_render_w), static_cast<int>(impl_->tile_render_h), src_w, src_h);
     if (crop.w <= 0 || crop.h <= 0) {
       result.error = "convert_slot_tiles: empty source";
-      impl_->error = result.error;
+      impl_->store_error(result.error);
       return result;
     }
     if (crop_out != nullptr) {
@@ -1530,13 +1625,13 @@ namespace platf::linux_vr {
       crop_out->src_h = src_h;
     }
     if (!impl_->push()) {
-      result.error = impl_->error;
+      result.error = last_error();
       return result;
     }
     const auto t0 = std::chrono::steady_clock::now();
     CUsurfObject surf = impl_->slots[slot].surf;
-    CUdeviceptr y_plane = impl_->nv12;
-    CUdeviceptr uv_plane = impl_->nv12 + impl_->pitch * impl_->params.height;
+    CUdeviceptr y_plane = impl_->nv12_at(impl_->back);  // §VR-DUAL-PIPE：有兩塊時寫後面那塊
+    CUdeviceptr uv_plane = y_plane + impl_->pitch * impl_->params.height;
     int pitch = static_cast<int>(impl_->pitch);
     int width = static_cast<int>(impl_->params.width);
     int bgr = impl_->source_bgr ? 1 : 0;
@@ -1568,7 +1663,7 @@ namespace platf::linux_vr {
     impl_->pop();
     if (synced != CUDA_SUCCESS) {
       result.error = "bgra_to_nv12_tile_v2 launch or sync failed";
-      impl_->error = result.error;
+      impl_->store_error(result.error);
       return result;
     }
     result.ok = true;
@@ -1579,28 +1674,28 @@ namespace platf::linux_vr {
     EncodedFrame frame;
     if (impl_->encoder == nullptr || !impl_->registered_live) {
       frame.error = "encode_copied: encoder is not open";
-      impl_->error = frame.error;
+      impl_->store_error(frame.error);
       return frame;
     }
     PicParams pic = assemble_pic_params(impl_->params, force_idr, force_intra_refresh_frames);
     if (!pic.ok) {
       frame.error = pic.error != nullptr ? pic.error : "assemble_pic_params failed";
-      impl_->error = frame.error;
+      impl_->store_error(frame.error);
       return frame;
     }
     if (!impl_->push()) {
-      frame.error = impl_->error;
+      frame.error = last_error();
       return frame;
     }
     const auto t0 = std::chrono::steady_clock::now();
     NvencApi &nv = nvenc_api();
     NV_ENC_MAP_INPUT_RESOURCE mapped {};
     mapped.version = NV_ENC_MAP_INPUT_RESOURCE_VER;
-    mapped.registeredResource = impl_->registered.registeredResource;
+    mapped.registeredResource = impl_->front == 0 ? impl_->registered.registeredResource : impl_->registered_alt.registeredResource;  // §VR-DUAL-PIPE
     if (nv.fn.nvEncMapInputResource(impl_->encoder, &mapped) != NV_ENC_SUCCESS) {
       impl_->pop();
       frame.error = "nvEncMapInputResource failed";
-      impl_->error = frame.error;
+      impl_->store_error(frame.error);
       return frame;
     }
 
@@ -1655,7 +1750,7 @@ namespace platf::linux_vr {
     if (!frame.ok) {
       const char *detail = nv.fn.nvEncGetLastErrorString != nullptr ? nv.fn.nvEncGetLastErrorString(impl_->encoder) : "";
       frame.error = std::string("nvEncEncodePicture failed ") + (detail != nullptr ? detail : "");
-      impl_->error = frame.error;
+      impl_->store_error(frame.error);
     }
     return frame;
   }
@@ -1822,6 +1917,9 @@ namespace platf::linux_vr {
       if (impl_->registered_live && nv.fn.nvEncUnregisterResource != nullptr) {
         nv.fn.nvEncUnregisterResource(impl_->encoder, impl_->registered.registeredResource);
       }
+      if (impl_->registered_alt_live && nv.fn.nvEncUnregisterResource != nullptr) {
+        nv.fn.nvEncUnregisterResource(impl_->encoder, impl_->registered_alt.registeredResource);
+      }
       if (impl_->bitstream_live && nv.fn.nvEncDestroyBitstreamBuffer != nullptr) {
         nv.fn.nvEncDestroyBitstreamBuffer(impl_->encoder, impl_->bitstream.bitstreamBuffer);
       }
@@ -1843,6 +1941,15 @@ namespace platf::linux_vr {
       cu.cuMemFree(impl_->nv12);
       impl_->nv12 = 0;
     }
+    // §VR-DUAL-PIPE
+    impl_->registered_alt_live = false;
+    impl_->registered_alt = {};
+    if (impl_->nv12_alt != 0 && cu.cuMemFree != nullptr) {
+      cu.cuMemFree(impl_->nv12_alt);
+    }
+    impl_->nv12_alt = 0;
+    impl_->front = 0;
+    impl_->back = 0;
     impl_->destroy_slots();
     impl_->src_width = 0;
     impl_->src_height = 0;
@@ -1881,6 +1988,7 @@ namespace platf::linux_vr {
   }
 
   std::string NvencCuda::last_error() const {
+    std::lock_guard lock(impl_->error_mu);
     return impl_->error;
   }
 

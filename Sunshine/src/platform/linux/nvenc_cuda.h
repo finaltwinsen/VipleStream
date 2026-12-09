@@ -248,13 +248,24 @@ namespace platf::linux_vr {
     // 分塊時的 convert_slot：org＝注視點那塊的左上角（算圖座標）。沒設分塊時等同 convert_slot。
     ConvertResult convert_slot_tiles(int slot, int org_x, int org_y, TileCrop *crop_out = nullptr);
 
-    // 把 NV12 清成黑（照 params().full_range 選 0 或 16），沒有相符的 slot 時用來出畫面（phase 不再使用，2026-12-07 拿掉亮條）。
+    // §VR-DUAL-PIPE（2026-12-09）：多一塊 NV12（各自向 NVENC 註冊），讓「轉下一張」跟「編這一張」可以同時進行。
+    // 開啟之後：convert_slot*() 寫後面那塊，encode_copied()／fill_nv12() 用前面那塊，swap_nv12() 交換兩塊。
+    // 沒開（預設）時兩者是同一塊、swap_nv12() 什麼都不做，行為跟以前一樣。
+    // open() 之後、沒有編碼在進行時呼叫；close()／重新 open() 會收掉。失敗回 false（維持單塊，可照常使用）。
+    bool enable_double_nv12();
+    bool double_nv12() const;
+
+    // §VR-DUAL-PIPE：剛轉好的那塊換到前面（下一次 encode_copied() 編它）。不可以跟 encode_copied()／fill_nv12() 同時呼叫。
+    void swap_nv12();
+
+    // 把 NV12（前面那塊）清成黑（照 params().full_range 選 0 或 16），沒有相符的 slot 時用來出畫面（phase 不再使用，2026-12-07 拿掉亮條）。
     bool fill_nv12(uint64_t phase);
 
-    // 把 slot 轉成 NV12 並同步。成功之後呼叫端才可以 release 這個 slot。
+    // 把 slot 轉成 NV12（有兩塊時寫後面那塊）並同步。成功之後呼叫端才可以 release 這個 slot。
+    // §VR-DUAL-PIPE：有兩塊時可以跟另一條執行緒上的 encode_copied() 同時跑（兩者碰的是不同塊）。
     ConvertResult convert_slot(int slot);
 
-    // 編已經在 NV12 裡的那張。process_ms 只含編碼。
+    // 編已經在 NV12（前面那塊）裡的那張。process_ms 只含編碼。
     EncodedFrame encode_copied(uint64_t frame_index, bool force_idr, uint32_t force_intra_refresh_frames);
 
     // convert 加 encode，不送 ack。process_ms 是兩段加總。slot 在整段結束前都不能還。

@@ -644,6 +644,7 @@ namespace platf::linux_vr {
       bool assume_dual_tiles = false;  ///< §VR-DUAL-TILES：協商時當作 client 懂一卡一眼＋分塊（display_linux_vr.h）
       bool synthetic_gaze = false;  ///< §VR-DUAL-TILES：分塊時不看 client 的視線，改用主機自己合成的（緩慢繞圈＋每 3 秒跳一次）
       std::string layer_extra;  ///< 開發用：接在這一場 layer 設定後面的 KEY=VALUE（以 ; 分隔），試新遊戲的設定用
+      bool pipeline = true;  ///< §VR-DUAL-PIPE：編這一張的同時轉下一張（pipeline=0＝照以前先轉再編，A/B 用）
     };
 
     DualTest read_dual_test() {
@@ -694,6 +695,8 @@ namespace platf::linux_vr {
         } else if (key == "layer_extra") {
           // 值本身含 '='（KEY=VALUE;KEY=VALUE）：取第一個 '=' 之後的整段
           test.layer_extra = value;
+        } else if (key == "pipeline") {
+          test.pipeline = value != "0";
         }
       }
       return test;
@@ -769,6 +772,7 @@ namespace platf::linux_vr {
       double pair_skew_ms = 0;  ///< 兩隻眼的幀到達 server 的時間差
       double submit_to_done_ms = -1;  ///< 擷取端佔到 slot → 兩段都編好、接好
       double ready_to_done_ms = -1;  ///< 兩眼的畫面都寫完 → 兩段都編好、接好
+      double pipe_wait_ms = -1;  ///< §VR-DUAL-PIPE：encode_one 開頭等上一張編完的時間（轉完這一張時上一張還在編）
     };
 
     class linux_vr_dual_device_t: public encode_device_t {
@@ -785,7 +789,13 @@ namespace platf::linux_vr {
       Eye eye[2];
       EncoderRequest base;  ///< 單眼尺寸；cuda_device 與碼率每隻眼自己填
       std::string ptx;
-      EyeWorker worker;
+      EyeWorker worker;  ///< convert 的右眼
+      // §VR-DUAL-PIPE（2026-12-09）：編碼在自己的兩條執行緒跑（enc_lane＝左眼＋接起來送出，enc_right＝右眼），
+      // encode_run 送出這一張就回去拿下一張來轉；每隻眼的 NV12 有兩塊（NvencCuda::enable_double_nv12），轉跟編碰不同塊。
+      // 一次只有一張在編：下一次 encode_one、換來源（apply_eye）、改碼率、作廢參考、拆掉之前都先 wait_encode()。
+      EyeWorker enc_lane;
+      EyeWorker enc_right;
+      bool fresh = false;  ///< §VR-DUAL-PIPE：這次 convert 兩眼都轉出新的一張（在後面那塊），下一次 encode_one 換到前面
       uint64_t plan_seen = 0;
       DualMode mode = DualMode::Pattern;
       bool pattern = true;  ///< 這一幀兩隻眼都送等待畫面（純黑）
@@ -812,10 +822,21 @@ namespace platf::linux_vr {
       }
 
       ~linux_vr_dual_device_t() override {
+        wait_encode();
         eye[0].enc.close();
         eye[1].enc.close();
         std::lock_guard lock(shared_dual().mu);
         shared_dual().applied_ok = false;
+      }
+
+      /// §VR-DUAL-PIPE：等在途的那一張編完、送出（沒有在途時立刻回來）
+      void wait_encode() {
+        enc_lane.wait();
+      }
+
+      /// §VR-DUAL-PIPE：兩隻眼都有兩塊 NV12 才交給編碼執行緒；否則照以前在呼叫端先轉再編
+      bool pipelined() const {
+        return test.pipeline && eye[0].enc.double_nv12() && eye[1].enc.double_nv12();
       }
 
       bool open_eye(int index, int cuda_device) {
@@ -832,6 +853,11 @@ namespace platf::linux_vr {
           return false;
         }
         e.device_index = e.enc.cuda_device();
+        if (test.pipeline && !e.enc.enable_double_nv12()) {
+          // 多一塊 NV12 開不起來：這隻眼維持一塊，整個場次照以前先轉再編（pipelined() 會是 false）
+          BOOST_LOG(warning) << "[VIPLE-VR-DUAL] eye " << index << " second NV12 unavailable (" << e.enc.last_error()
+                             << "); converting and encoding one after the other";
+        }
         if (tile_w > 0 && !e.enc.set_tiles(static_cast<uint32_t>(tile_w), static_cast<uint32_t>(tile_h), static_cast<uint32_t>(tile_render_w), static_cast<uint32_t>(tile_render_h))) {
           // 編碼尺寸已經是分塊的版面，沒辦法退回整張：這一隻眼當作開不起來（上層重建／結束場次）
           BOOST_LOG(error) << "[VIPLE-VR-DUAL] eye " << index << " foveation tiles unavailable on device " << cuda_device << ": " << e.enc.last_error();
@@ -844,6 +870,7 @@ namespace platf::linux_vr {
                         << " kbps=" << e.kbps
                         << " intra=" << (e.enc.params().enable_intra_refresh ? 1 : 0)
                         << " refs=" << e.enc.params().max_num_ref_frames << " rfi=" << (e.enc.params().ref_pic_invalidation ? 1 : 0)
+                        << " nv12_buffers=" << (e.enc.double_nv12() ? 2 : 1)
                         << (tile_w > 0 ? " tiles=" + std::to_string(tile_w) + "x" + std::to_string(tile_h) + " (full view on top, gaze tile below; render " +
                                            std::to_string(tile_render_w) + "x" + std::to_string(tile_render_h) + ")" :
                                          std::string());
@@ -909,6 +936,8 @@ namespace platf::linux_vr {
           }
         }
         if (take) {
+          // §VR-DUAL-PIPE：換來源可能要重開編碼器、換擷取環：在途的那一張先編完
+          wait_encode();
           worker.start([&] {
             apply_eye(1, spec[1], mode);
           });
@@ -965,6 +994,7 @@ namespace platf::linux_vr {
           worker.wait();
           if (ok[0] && ok[1]) {
             eye[0].has_picture = eye[1].has_picture = true;
+            fresh = true;  // §VR-DUAL-PIPE：新的一張在後面那塊，encode_one 送出時兩眼一起換到前面
             std::memcpy(pic_org, org, sizeof(pic_org));
             if (tile_w > 0 && !logged_tile_scale && (last_crop[0].src_w != tile_render_w || last_crop[0].src_h != tile_render_h)) {
               // 遊戲交出的不是協商的算圖尺寸（自己又乘了算圖倍率）：裁切照比例換算，注視點那塊不再剛好 1:1
@@ -1006,6 +1036,18 @@ namespace platf::linux_vr {
     public:
       explicit linux_vr_dual_session_t(std::unique_ptr<linux_vr_dual_device_t> device):
           device_(std::move(device)) {
+        if (device_) {
+          BOOST_LOG(info) << "[VIPLE-VR-DUAL] encode pipeline " << (device_->pipelined() ? "on" : "off")
+                          << " (convert the next picture while both GPUs encode this one"
+                          << (device_->test.pipeline ? "" : "; disabled by dual-test.conf pipeline=0") << ")";
+        }
+      }
+
+      ~linux_vr_dual_session_t() override {
+        // §VR-DUAL-PIPE：在途的那一張用到 device_ 與這個物件的成員：編完、送出才拆
+        if (device_) {
+          device_->wait_encode();
+        }
       }
 
       int convert(img_t &img) override {
@@ -1037,7 +1079,12 @@ namespace platf::linux_vr {
 
       // §VR-RFI：兩隻眼都做得到才算（兩邊幀號相同、一起作廢）。真正作廢在 encode_one 編下一張之前
       bool vr_invalidate_refs(uint32_t first_lost) override {
-        if (!device_ || !device_->eye[0].enc.can_invalidate_from(first_lost) || !device_->eye[1].enc.can_invalidate_from(first_lost)) {
+        if (!device_) {
+          return false;
+        }
+        // §VR-DUAL-PIPE：「最後編好的是哪一張」由編碼執行緒寫，在途那一張編完再算
+        device_->wait_encode();
+        if (!device_->eye[0].enc.can_invalidate_from(first_lost) || !device_->eye[1].enc.can_invalidate_from(first_lost)) {
           return false;
         }
         rfi_first_ = first_lost;
@@ -1049,6 +1096,8 @@ namespace platf::linux_vr {
         if (!device_ || kbps <= 1 || !device_->eye[0].enc.is_open() || !device_->eye[1].enc.is_open()) {
           return false;
         }
+        // §VR-DUAL-PIPE：nvEncReconfigureEncoder 不跟編碼同時呼叫
+        device_->wait_encode();
         const uint32_t want[2] = {
           static_cast<uint32_t>(nvenc::dual_eye_kbps(kbps, true)),
           static_cast<uint32_t>(nvenc::dual_eye_kbps(kbps, false)),
@@ -1080,6 +1129,15 @@ namespace platf::linux_vr {
           return -1;
         }
         linux_vr_dual_device_t &dev = *device_;
+        // §VR-DUAL-PIPE：上一張還在編就等它編完、送出。每隻眼一次只編一張，封包順序與 NV12 交換都靠這個點
+        const auto wait_t0 = std::chrono::steady_clock::now();
+        dev.wait_encode();
+        const double waited_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - wait_t0).count();
+        if (job_failed_.exchange(false)) {
+          // 上一張在編碼執行緒上編壞了（log 已寫）：跟以前同步時一樣，下一次兩眼一起從 IDR 開始，並讓上層重建
+          force_idr_ = true;
+          return -1;
+        }
         const DualTest &test = dev.test;
         if (test.idr_every > 0 && frame_nr > 0 && (frame_nr % test.idr_every) == 0) {
           force_idr_ = true;
@@ -1104,9 +1162,85 @@ namespace platf::linux_vr {
           }
           rfi_first_.reset();
         }
-        const bool want_idr = want_idr_now;
-        const uint32_t want_intra = intra_frames_;
-        const bool pattern = dev.pattern;
+        // §VR-DUAL-PIPE：這一張要用到的東西在這裡抄一份交給編碼執行緒。convert 下一張時會改 dev.times／pattern／
+        // pic_org／frame_*，vr_meta 指向 encode_run 的區域變數，packets 是呼叫端的參考
+        auto job = std::make_shared<DualJob>();
+        job->frame_nr = frame_nr;
+        job->want_idr = want_idr_now;
+        job->want_intra = intra_frames_;
+        job->pattern = dev.pattern;
+        job->mode = dev.mode;
+        job->times = dev.times;
+        job->times.pipe_wait_ms = waited_ms;
+        job->frame_submit_ns = dev.frame_submit_ns;
+        job->frame_ready_ns = dev.frame_ready_ns;
+        job->frame_tick = dev.frame_tick;
+        std::memcpy(job->pic_org, dev.pic_org, sizeof(job->pic_org));
+        job->packets = packets;
+        job->channel_data = channel_data;
+        job->frame_timestamp = frame_timestamp;
+        if (vr_meta) {
+          job->vr_meta = *vr_meta;
+        }
+        job->enc_start = enc_start;
+        // 每個 session 的第一張同步編：video.cpp 的編碼器探測是「while (!packets->peek()) encode(...)」，第一張非同步的話
+        // 迴圈會多送一張，編好的那張留在全域的 video_packets 佇列裡
+        job->async = dev.pipelined() && first_done_;
+        first_done_ = true;
+        // 剛轉好的那一張（後面那塊）兩眼一起換到前面；這次沒有新的一張（重編上一張、等待畫面）就沿用前面那塊
+        if (dev.fresh) {
+          dev.eye[0].enc.swap_nv12();
+          dev.eye[1].enc.swap_nv12();
+          dev.fresh = false;
+        }
+        // 旗標在送出時就取走（以前是編好才清）；編壞時下一次 encode_one 回 -1 並補 IDR，跟以前一樣
+        force_idr_ = false;
+        intra_frames_ = 0;
+        if (job->async) {
+          // 封包在兩眼編完的當下由編碼執行緒送出，不等下一次 encode_one
+          dev.enc_lane.start([this, job] {
+            run_job(*job);
+          });
+          return 0;
+        }
+        run_job(*job);
+        if (job_failed_.exchange(false)) {
+          force_idr_ = true;
+          return -1;
+        }
+        return 0;
+      }
+
+    private:
+      /// §VR-DUAL-PIPE：encode_one 交給編碼執行緒的一張（全部是送出當下的值）
+      struct DualJob {
+        int64_t frame_nr = 0;
+        bool want_idr = false;
+        uint32_t want_intra = 0;
+        bool pattern = true;
+        DualMode mode = DualMode::Pattern;
+        DualTimes times;
+        int64_t frame_submit_ns = 0;
+        int64_t frame_ready_ns = 0;
+        uint64_t frame_tick = 0;
+        int pic_org[2][2] = {{0, 0}, {0, 0}};
+        safe::mail_raw_t::queue_t<video::packet_t> packets;
+        void *channel_data = nullptr;
+        std::optional<std::chrono::steady_clock::time_point> frame_timestamp;
+        std::optional<video::vr_frame_meta_t> vr_meta;
+        std::chrono::steady_clock::time_point enc_start;
+        bool async = false;
+      };
+
+      /// §VR-DUAL-PIPE：編一張、接起來、送出。管線開著時在 enc_lane 上跑（一次只有一張），否則在 encode_run 上。
+      /// 不碰 force_idr_／intra_frames_／rfi_first_（那些只在 encode_run 上改）；失敗設 job_failed_。
+      void run_job(DualJob &j) {
+        linux_vr_dual_device_t &dev = *device_;
+        const int64_t frame_nr = j.frame_nr;
+        const bool want_idr = j.want_idr;
+        const uint32_t want_intra = j.want_intra;
+        const bool pattern = j.pattern;
+        const auto enc_start = j.enc_start;
         auto one = [&](int index) {
           linux_vr_dual_device_t::Eye &e = dev.eye[index];
           const auto t0 = std::chrono::steady_clock::now();
@@ -1116,22 +1250,22 @@ namespace platf::linux_vr {
           } else {
             e.out = e.enc.encode_copied(static_cast<uint64_t>(frame_nr), want_idr, want_intra);
           }
-          dev.times.encode_ms[index] = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+          j.times.encode_ms[index] = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
         };
-        dev.worker.start([&] {
+        dev.enc_right.start([&] {
           one(1);
         });
         one(0);
-        dev.worker.wait();
+        dev.enc_right.wait();
         EncodedFrame &left = dev.eye[0].out;
         EncodedFrame &right = dev.eye[1].out;
-        // 任一邊失敗整幀算失敗：下一次兩眼一起從 IDR 開始，並讓上層重建。
+        // 任一邊失敗整幀算失敗：不送出；下一次 encode_one 回 -1、兩眼一起從 IDR 開始，並讓上層重建。
         if (!left.ok || !right.ok || left.bitstream.empty() || right.bitstream.empty()) {
           BOOST_LOG(error) << "[VIPLE-VR-DUAL] encode failed f=" << frame_nr
                            << " left=" << (left.ok ? "ok" : left.error)
                            << " right=" << (right.ok ? "ok" : right.error);
-          force_idr_ = true;
-          return -1;
+          job_failed_.store(true);
+          return;
         }
         const uint32_t pic[2] = {left.picture_type, right.picture_type};
         const size_t bytes[2] = {left.bitstream.size(), right.bitstream.size()};
@@ -1150,15 +1284,13 @@ namespace platf::linux_vr {
         if (joined.data.empty()) {
           BOOST_LOG(error) << "[VIPLE-VR-DUAL] the two eyes disagree f=" << frame_nr
                            << " picture=" << pic[0] << "/" << pic[1] << " bytes=" << bytes[0] << "/" << bytes[1];
-          force_idr_ = true;
-          return -1;
+          job_failed_.store(true);
+          return;
         }
         const auto enc_end = std::chrono::steady_clock::now();
-        force_idr_ = false;
-        intra_frames_ = 0;
         const bool idr = joined.idr;
 
-        DualTimes &t = dev.times;
+        DualTimes &t = j.times;
         t.encode_wall_ms = std::chrono::duration<double, std::milli>(enc_end - enc_start).count();
 #if defined(_WIN32)
         // §VR-WIN-RUNTIME：frame_submit_ns／frame_ready_ns 是 runtime 的時鐘（QPC 換成的 ns），不是 steady_clock
@@ -1166,11 +1298,11 @@ namespace platf::linux_vr {
 #else
         const int64_t done_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(enc_end.time_since_epoch()).count();
 #endif
-        if (!pattern && dev.frame_submit_ns > 0) {
-          t.submit_to_done_ms = static_cast<double>(done_ns - dev.frame_submit_ns) / 1e6;
+        if (!pattern && j.frame_submit_ns > 0) {
+          t.submit_to_done_ms = static_cast<double>(done_ns - j.frame_submit_ns) / 1e6;
         }
-        if (!pattern && dev.frame_ready_ns > 0) {
-          t.ready_to_done_ms = static_cast<double>(done_ns - dev.frame_ready_ns) / 1e6;
+        if (!pattern && j.frame_ready_ns > 0) {
+          t.ready_to_done_ms = static_cast<double>(done_ns - j.frame_ready_ns) / 1e6;
         }
         if (idr) {
           BOOST_LOG(info) << "[VIPLE-QLOG] f=" << frame_nr << " sz=" << joined.data.size() << " IDR";
@@ -1179,7 +1311,7 @@ namespace platf::linux_vr {
           BOOST_LOG(info) << "[VIPLE-VR-DUAL] f=" << frame_nr << " intra refresh wave starts on both eyes frames=" << want_intra
                           << " picture=" << pic[0] << "/" << pic[1];
         }
-        note_times(frame_nr, t, pattern, bytes);
+        note_times(frame_nr, t, pattern, bytes, j.mode, j.async);
         if (dev.dump_bin.is_open()) {
           // 存檔在量完時間之後才寫，不算進上面的數字。內容就是送出去的那一幀（含尾巴）。
           struct {
@@ -1192,45 +1324,43 @@ namespace platf::linux_vr {
             uint8_t pattern;
             uint64_t frame_nr;
             uint64_t tick;
-          } header {0x31464456u, static_cast<uint32_t>(joined.data.size()), static_cast<uint32_t>(bytes[0]), static_cast<uint8_t>(idr ? 1 : 0), static_cast<uint8_t>(pic[0]), static_cast<uint8_t>(pic[1]), static_cast<uint8_t>(pattern ? 1 : 0), static_cast<uint64_t>(frame_nr), dev.frame_tick};
+          } header {0x31464456u, static_cast<uint32_t>(joined.data.size()), static_cast<uint32_t>(bytes[0]), static_cast<uint8_t>(idr ? 1 : 0), static_cast<uint8_t>(pic[0]), static_cast<uint8_t>(pic[1]), static_cast<uint8_t>(pattern ? 1 : 0), static_cast<uint64_t>(frame_nr), j.frame_tick};
           dev.dump_bin.write(reinterpret_cast<const char *>(&header), sizeof(header));
           dev.dump_bin.write(reinterpret_cast<const char *>(joined.data.data()), static_cast<std::streamsize>(joined.data.size()));
-          dev.dump_csv << frame_nr << ',' << dev.frame_tick << ',' << joined.data.size() << ',' << bytes[0] << ',' << bytes[1] << ','
+          dev.dump_csv << frame_nr << ',' << j.frame_tick << ',' << joined.data.size() << ',' << bytes[0] << ',' << bytes[1] << ','
                        << (idr ? 1 : 0) << ',' << pic[0] << ',' << pic[1] << ',' << (pattern ? 1 : 0) << ',' << want_intra << ','
                        << t.convert_ms[0] << ',' << t.convert_ms[1] << ',' << t.convert_wall_ms << ','
                        << t.encode_ms[0] << ',' << t.encode_ms[1] << ',' << t.encode_wall_ms << ','
                        << t.pair_skew_ms << ',' << t.submit_to_done_ms << ',' << t.ready_to_done_ms << ','
-                       << dev.eye[0].device_index << ',' << dev.eye[1].device_index << ',' << dual_mode_name(dev.mode) << '\n';
+                       << dev.eye[0].device_index << ',' << dev.eye[1].device_index << ',' << dual_mode_name(j.mode) << '\n';
         }
 
         auto packet = std::make_unique<video::packet_raw_generic>(std::move(joined.data), frame_nr, idr);
-        packet->channel_data = channel_data;
-        packet->frame_timestamp = frame_timestamp;
+        packet->channel_data = j.channel_data;
+        packet->frame_timestamp = j.frame_timestamp;
         packet->encode_start = enc_start;
         packet->encode_end = enc_end;
-        if (vr_meta) {
-          packet->vr_meta = *vr_meta;
+        if (j.vr_meta) {
+          packet->vr_meta = *j.vr_meta;
         }
         if (dev.tile_w > 0) {
           // §VR-DUAL-TILES：0x82 的四欄＝這張影像（NV12 裡實際編的那一張，重送上一張時也是它）的注視點左上角，
           // 算圖像素除以 65535（stream.cpp 乘回去四捨五入就是原值）。等待畫面沒有注視點那塊：不標 foveated，client 只畫全視野
           packet->vr_meta.foveated = !pattern;
           for (int e = 0; e < 2; ++e) {
-            packet->vr_meta.fovea_centre[e][0] = static_cast<float>(dev.pic_org[e][0]) / 65535.0f;
-            packet->vr_meta.fovea_centre[e][1] = static_cast<float>(dev.pic_org[e][1]) / 65535.0f;
+            packet->vr_meta.fovea_centre[e][0] = static_cast<float>(j.pic_org[e][0]) / 65535.0f;
+            packet->vr_meta.fovea_centre[e][1] = static_cast<float>(j.pic_org[e][1]) / 65535.0f;
           }
         }
-        packets->raise(std::move(packet));
-        return 0;
+        j.packets->raise(std::move(packet));
       }
 
-    private:
       bool both_intra() const {
         return device_ && device_->eye[0].enc.params().enable_intra_refresh && device_->eye[1].enc.params().enable_intra_refresh;
       }
 
       // 每 300 幀印一次這段期間的平均與最大值。
-      void note_times(int64_t frame_nr, const DualTimes &t, bool pattern, const size_t bytes[2]) {
+      void note_times(int64_t frame_nr, const DualTimes &t, bool pattern, const size_t bytes[2], DualMode mode, bool async) {
         auto add = [](Acc &acc, double value) {
           if (value < 0) {
             return;
@@ -1248,6 +1378,7 @@ namespace platf::linux_vr {
         add(skew_, pattern ? -1 : t.pair_skew_ms);
         add(submit_, t.submit_to_done_ms);
         add(ready_, t.ready_to_done_ms);
+        add(wait_, t.pipe_wait_ms);
         bytes_[0] += bytes[0];
         bytes_[1] += bytes[1];
         ++frames_;
@@ -1262,15 +1393,16 @@ namespace platf::linux_vr {
           std::snprintf(text, sizeof(text), "%.2f/%.2f", acc.sum / static_cast<double>(acc.n), acc.max);
           return std::string(text);
         };
-        BOOST_LOG(info) << "[VIPLE-VR-DUAL] f=" << frame_nr << " mode=" << dual_mode_name(device_->mode)
+        BOOST_LOG(info) << "[VIPLE-VR-DUAL] f=" << frame_nr << " mode=" << dual_mode_name(mode)
                         << " pattern=" << (pattern ? 1 : 0)
                         << " gpu=" << device_->eye[0].device_index << "/" << device_->eye[1].device_index
                         << " avg/max ms: convert L=" << show(conv_[0]) << " R=" << show(conv_[1]) << " both=" << show(conv_wall_)
                         << " encode L=" << show(enc_[0]) << " R=" << show(enc_[1]) << " both=" << show(enc_wall_)
                         << " pair_skew=" << show(skew_)
                         << " submit_to_done=" << show(submit_) << " ready_to_done=" << show(ready_)
+                        << " pipe=" << (async ? 1 : 0) << " pipe_wait=" << show(wait_)  // §VR-DUAL-PIPE（放在 bytes 前，srvsum.py 的比對不變）
                         << " bytes L=" << bytes_[0] << " R=" << bytes_[1];
-        conv_[0] = conv_[1] = conv_wall_ = enc_[0] = enc_[1] = enc_wall_ = skew_ = submit_ = ready_ = Acc {};
+        conv_[0] = conv_[1] = conv_wall_ = enc_[0] = enc_[1] = enc_wall_ = skew_ = submit_ = ready_ = wait_ = Acc {};
         bytes_[0] = bytes_[1] = 0;
       }
 
@@ -1284,8 +1416,10 @@ namespace platf::linux_vr {
       bool force_idr_ = false;
       uint32_t intra_frames_ = 0;
       std::optional<uint64_t> rfi_first_;  ///< §VR-RFI：下一張編碼前要從這一張開始作廢參考
-      uint64_t frames_ = 0;
-      Acc conv_[2], conv_wall_, enc_[2], enc_wall_, skew_, submit_, ready_;
+      std::atomic<bool> job_failed_ {false};  ///< §VR-DUAL-PIPE：編碼執行緒上那一張編壞了，下一次 encode_one 回 -1
+      bool first_done_ = false;  ///< §VR-DUAL-PIPE：已經送出過一張（之後才交給編碼執行緒）
+      uint64_t frames_ = 0;  // 以下只在 run_job 裡用（一次只有一張，不需要鎖）
+      Acc conv_[2], conv_wall_, enc_[2], enc_wall_, skew_, submit_, ready_, wait_;
       uint64_t bytes_[2] {};
     };
 
