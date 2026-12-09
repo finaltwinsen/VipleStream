@@ -32,6 +32,7 @@
   #include "src/platform/windows/vr_win_runtime.h"
   #include "src/vr/vr_clock.h"
 #endif
+#include "src/vr/vr_compat_host.h"
 #include "src/vr/vr_dual_tiles.h"
 #include "src/vr/vr_game_mv_job.h"
 #if defined(SUNSHINE_BUILD_VULKAN)
@@ -387,6 +388,11 @@ namespace platf::linux_vr {
           if (converted.ok) {
             pattern = false;
             last_convert_ms = converted.convert_ms;
+            if (converted.luma >= 0) {
+              // §VR-COMPAT 黑畫面檢查：約每秒一筆（NvencCuda 在 convert 同步後稀疏取樣 Y 平面）。
+              // 一卡一眼的雙 session 各有自己的 device，兩眼都會餵（note_frame_luma 是 atomic、任何執行緒皆可）。
+              ::vr::compat::note_frame_luma(converted.luma);
+            }
             return 0;
           }
           BOOST_LOG(error) << "[VIPLE-VR-LINUX] convert_slot failed: " << converted.error;

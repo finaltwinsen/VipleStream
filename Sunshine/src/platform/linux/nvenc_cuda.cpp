@@ -47,6 +47,8 @@ typedef CUresult CUDAAPI tcuSurfObjectCreate(CUsurfObject *, const CUDA_RESOURCE
 typedef CUresult CUDAAPI tcuSurfObjectDestroy(CUsurfObject);
 // §REVIEW-1203 #27：自己宣告，不依賴 ffnvcodec 的版本（符號在 libcuda.so.1）。
 typedef CUresult CUDAAPI viple_tcuMipmappedArrayDestroy(CUmipmappedArray);
+// §VR-COMPAT：亮度取樣用的小拷貝（自己宣告，符號在 libcuda.so.1／nvcuda.dll）。
+typedef CUresult CUDAAPI viple_tcuMemcpyDtoHAsync(void *dstHost, CUdeviceptr srcDevice, size_t ByteCount, CUstream hStream);
 
 namespace platf::linux_vr {
   namespace {
@@ -81,6 +83,7 @@ namespace platf::linux_vr {
       tcuSurfObjectDestroy *cuSurfObjectDestroy = nullptr;
       viple_tcuMemsetD2D8Async *cuMemsetD2D8Async = nullptr;
       viple_tcuMipmappedArrayDestroy *cuMipmappedArrayDestroy = nullptr;
+      viple_tcuMemcpyDtoHAsync *cuMemcpyDtoHAsync = nullptr;  // 找不到只是不取亮度
 #if defined(_WIN32)
       tcuDeviceGetLuid *cuDeviceGetLuid = nullptr;
 #endif
@@ -131,10 +134,12 @@ namespace platf::linux_vr {
         if (ok) {
 #if defined(_WIN32)
           cuMipmappedArrayDestroy = reinterpret_cast<viple_tcuMipmappedArrayDestroy *>(reinterpret_cast<void *>(GetProcAddress(static_cast<HMODULE>(lib), "cuMipmappedArrayDestroy")));
+          cuMemcpyDtoHAsync = reinterpret_cast<viple_tcuMemcpyDtoHAsync *>(reinterpret_cast<void *>(GetProcAddress(static_cast<HMODULE>(lib), "cuMemcpyDtoHAsync_v2")));
           // §VR-WIN-RUNTIME：暖機時用 LUID 對 DXGI adapter（找不到只是少了這個猜測，不擋）
           cuDeviceGetLuid = reinterpret_cast<tcuDeviceGetLuid *>(reinterpret_cast<void *>(GetProcAddress(static_cast<HMODULE>(lib), "cuDeviceGetLuid")));
 #else
           cuMipmappedArrayDestroy = reinterpret_cast<viple_tcuMipmappedArrayDestroy *>(dlsym(lib, "cuMipmappedArrayDestroy"));
+          cuMemcpyDtoHAsync = reinterpret_cast<viple_tcuMemcpyDtoHAsync *>(dlsym(lib, "cuMemcpyDtoHAsync_v2"));
 #endif
         }
         ready = ok;
@@ -581,6 +586,10 @@ namespace platf::linux_vr {
     int front = 0;
     int back = 0;
 
+    // §VR-COMPAT：亮度取樣的節流與暫存列（只在 convert 那條執行緒用）
+    std::chrono::steady_clock::time_point next_luma_time {};
+    std::vector<uint8_t> luma_row;
+
     CUdeviceptr nv12_at(int index) const {
       return index == 0 ? nv12 : nv12_alt;
     }
@@ -666,6 +675,37 @@ namespace platf::linux_vr {
       const CUresult uv = cu.cuMemsetD2D8Async(target + pitch * params.height, pitch, 128, params.width, params.height / 2, stream);
       const CUresult synced = cu.cuStreamSynchronize(stream);
       return y == CUDA_SUCCESS && uv == CUDA_SUCCESS && synced == CUDA_SUCCESS;
+    }
+
+    // §VR-COMPAT：稀疏亮度取樣。約每秒一次，在 convert 剛同步完成、context 還 push 著時呼叫（不用額外同步）。
+    // 取 Y 平面 8 條等距的列（各 params.width bytes，約 4–16 KB 的 D2H），每列再每 4 個 byte 取 1 個，回平均（0–255）。
+    // 讀的是這次 convert 剛寫的那塊（呼叫端傳入 y_plane），不經 front／back，所以不會碰到 encode 正在編的那塊。
+    // 任何失敗回 -1（不影響轉換結果）。
+    int sample_luma(CUdeviceptr y_plane) {
+      const auto now = std::chrono::steady_clock::now();
+      if (now < next_luma_time) {
+        return -1;
+      }
+      next_luma_time = now + std::chrono::seconds(1);
+      CudaApi &cu = cuda_api();
+      if (cu.cuMemcpyDtoHAsync == nullptr || y_plane == 0 || stream == nullptr || params.width < 16 || params.height < 16) {
+        return -1;
+      }
+      constexpr int kRows = 8;
+      luma_row.resize(params.width);
+      uint64_t sum = 0;
+      uint64_t count = 0;
+      for (int i = 0; i < kRows; ++i) {
+        const size_t row = (static_cast<size_t>(2 * i + 1) * params.height) / (2 * kRows);
+        if (cu.cuMemcpyDtoHAsync(luma_row.data(), y_plane + pitch * row, params.width, stream) != CUDA_SUCCESS || cu.cuStreamSynchronize(stream) != CUDA_SUCCESS) {
+          return -1;
+        }
+        for (size_t x = 0; x < params.width; x += 4) {
+          sum += luma_row[x];
+          ++count;
+        }
+      }
+      return count == 0 ? -1 : static_cast<int>(sum / count);
     }
 
     void destroy_slots() {
@@ -1546,6 +1586,9 @@ namespace platf::linux_vr {
     CUresult launched = cu.cuLaunchKernel(use_rect ? impl_->kernel_rect : impl_->kernel, grid_x, grid_y, 1, 16, 16, 1, 0, impl_->stream, use_rect ? rect_args : args, nullptr);
     CUresult synced = launched == CUDA_SUCCESS ? cu.cuStreamSynchronize(impl_->stream) : launched;
     result.convert_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    if (synced == CUDA_SUCCESS) {
+      result.luma = impl_->sample_luma(y_plane);  // 不計入 convert_ms
+    }
     impl_->pop();
     if (synced != CUDA_SUCCESS) {
       result.error = "bgra_to_nv12 launch or sync failed";
@@ -1660,6 +1703,9 @@ namespace platf::linux_vr {
     }
     CUresult synced = launched == CUDA_SUCCESS ? cu.cuStreamSynchronize(impl_->stream) : launched;
     result.convert_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    if (synced == CUDA_SUCCESS) {
+      result.luma = impl_->sample_luma(y_plane);  // 不計入 convert_ms
+    }
     impl_->pop();
     if (synced != CUDA_SUCCESS) {
       result.error = "bgra_to_nv12_tile_v2 launch or sync failed";

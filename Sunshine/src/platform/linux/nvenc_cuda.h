@@ -167,6 +167,9 @@ namespace platf::linux_vr {
   struct ConvertResult {
     bool ok = false;
     double convert_ms = 0;
+    // §VR-COMPAT 黑畫面檢查：這一張剛轉好的 NV12 Y 平面的稀疏平均亮度（0–255）。
+    // 約每秒才取一次（其餘幀與取樣失敗都是 -1）；由 convert 這一側在同步完成後取，不碰編碼路徑。
+    int luma = -1;
     std::string error;
   };
 
