@@ -25,8 +25,21 @@ Linux 與 Windows server 共用同一套規則。
 | 步驟 | 名稱（紀錄、log） | Linux | Windows |
 |---|---|---|---|
 | 1 | `dual`（異色瞳：我們的 runtime＋一卡一眼 layer） | `vr_dualgpu_decision.h` 的 `decide()` 成立 | 同左，平台條件是 runtime 路徑收得了一卡一眼（M2，`vr_dualgpu_win.h`） |
-| 2 | `runtime`（單卡、我們的 runtime） | 一定可用（**最底一步**） | `vr_win_runtime_policy.h` 的 `decide()`（`vr_windows_runtime_path`、遊戲表 `kGames`、隨附檔…） |
+| 2 | `runtime`（單卡、我們的 runtime） | 一定可用（**最底一步**） | `vr_win_runtime_policy.h` 的 `decide()`（`vr_windows_runtime_path`、遊戲表 `kGames` 或自動設定檔、隨附檔…） |
 | 3 | `steamvr`（傳統 SteamVR 路徑） | 沒有 | 一定可用（**最底一步**） |
+
+### Windows 自動遊戲設定檔（`vr_win_game_probe.h`／`vr_win_runtime_policy.h`）
+
+Windows runtime 路徑原本只收硬編碼表 `kGames` 裡的遊戲；未列在表上的遊戲可由 `resolve_game()` 自動從 Steam 安裝目錄探測建立設定檔，讓相容性階梯能嘗試 `dual`／`runtime`（失敗同樣依 `(appid, buildid)` 記下並退回 `steamvr`）：
+
+- **優先順序與開關**：`kGames` 維持人工覆寫（有寫一律優先）。不在表上的遊戲只在 `vr_dual_gpu_try_unlisted = enabled` 時才自動探測（與 Linux 閘門一致）。
+- **找遊戲執行檔目錄與主檔名**：
+  - Unity：同時含 `UnityPlayer.dll` 與 `<X>_Data` 資料夾的目錄 → `<X>.exe`。
+  - Unreal：`<Proj>/Binaries/Win64/<Proj>-Win64-Shipping.exe` 或 `-Win64-Test.exe`（忽略根目錄 bootstrap 啟動器）。
+  - 其他：含 `openvr_api.dll`（或 `openxr_loader.dll`）且恰好只有一個非 helper（略過 `UnityCrashHandler*`、`CrashReportClient*`、`UE4PrereqSetup*`、`vc_redist*`、`dxsetup`、`*setup*`／`*install*`）`.exe` 的目錄。找不到或超過一個候選則不建檔。
+- **圖形 API（安全 PE 匯入表掃描）**：只讀位元組並做完整邊界檢查（不載入或執行），掃描目標 exe（Unity 另掃 `UnityPlayer.dll`、Unreal 另掃同目錄 DLL）是否匯入 `d3d11.dll`、`d3d12.dll`、`vulkan-1.dll`、`opengl32.dll`。有 `d3d12` 且無 `d3d11` → 拒絕（`D3D12`）；純 Vulkan → 不放 DXVK；D3D11 或未知 → 放 DXVK，且自動設定檔預設 `dxgi.hideNvidiaGpu = False`。
+- **OpenVR／OpenXR 與防護**：僅見 `openxr_loader.dll` 而無 `openvr_api.dll` → 拒絕（`OpenXR-native not supported yet`）。目錄內出現反作弊標記（`EasyAntiCheat/`、`BattlEye/`、`EAC*.exe/dll`、`vgk`、`nProtect` 等）→ 拒絕（`anti-cheat`）。需放 DXVK 時若 exe 旁已自帶 `d3d11.dll`／`dxgi.dll`／`dxvk.conf` → 拒絕（`game ships its own d3d11/dxgi`），絕不覆蓋。
+- **log**：`[VIPLE-VR-WINRT] auto profile appid=… exe=… sub=… api=… dxvk=… openvr=…`（只記相對路徑）或 `[VIPLE-VR-WINRT] no auto profile appid=…: <reason>`。
 
 規則（`vr_compat.h` 的 `choose()`）：
 

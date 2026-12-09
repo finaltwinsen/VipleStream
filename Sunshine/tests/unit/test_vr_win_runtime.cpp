@@ -90,6 +90,10 @@ TEST(VrWinRuntime, GameExeDir) {
   EXPECT_EQ(wr::game_exe_dir(install, g), install);
   g.exe_subdir = "bin\\win64";
   EXPECT_EQ(wr::game_exe_dir(install, g), install / L"bin\\win64");
+  g.exe_subdir = "Proj/Binaries/Win64";
+  EXPECT_EQ(wr::game_exe_dir(install, g), install / L"Proj" / L"Binaries" / L"Win64");
+  g.exe_subdir = ".";
+  EXPECT_EQ(wr::game_exe_dir(install, g), install);
   g.exe_subdir = "..\\other";
   EXPECT_TRUE(wr::game_exe_dir(install, g).empty());
   g.exe_subdir = "C:\\Windows";
@@ -226,4 +230,14 @@ TEST(VrWinRuntime, DecideDisabledWinsOverEverything) {
   const auto d = wr::decide(in);
   EXPECT_FALSE(d.use);
   EXPECT_NE(d.reason.find("disabled"), std::string::npos);
+}
+
+TEST(VrWinRuntime, DecideAutoRejectReason) {
+  auto in = good_inputs();
+  in.steam_appid = 999999;
+  in.game = nullptr;
+  in.game_why = "D3D12";
+  const auto d = wr::decide(in);
+  EXPECT_FALSE(d.use);
+  EXPECT_NE(d.reason.find("D3D12"), std::string::npos) << d.reason;
 }

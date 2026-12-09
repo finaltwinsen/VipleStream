@@ -1349,7 +1349,10 @@ namespace vr::orchestrator {
         return r;
       };
       const uint32_t appid = (uint32_t) std::strtoul(job.app.steam_app_id.c_str(), nullptr, 10);
-      const wrt::game_t *game = wrt::find_game(appid);
+      // §VR-WIN-AUTO：表上沒有的遊戲，vr_dual_gpu_try_unlisted 開著時用自動設定檔（跟 /launch 協商同一個探測快取）；
+      // resolved 持有自動設定檔的字串，整個 attempt 期間 game 指標都有效
+      const wrt::resolved_game_t resolved_game = wvr::resolve_game(appid, {}, config::vr.dual_gpu_try_unlisted);
+      const wrt::game_t *game = resolved_game.game();
       auto t0 = steady::now();
       hold_scope_t hold_scope;
       set_state(state_e::precheck);

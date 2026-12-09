@@ -581,6 +581,31 @@ TEST_F(VrWinGuard, DxvkLogNotWrittenIsSkipped) {
   EXPECT_EQ(action_of(rr, "pong_waves_vr_d3d11.log"), "skipped-missing");
 }
 
+TEST_F(VrWinGuard, DxvkSubdirPlacementAndCleanup) {
+  const fs::path sub = root / "game" / "Proj" / "Binaries" / "Win64";
+  fs::create_directories(sub);
+  t.game_exe_dir = sub;
+  t.hide_nvidia_gpu = false;
+  t.dxvk_log_names = {L"Proj-Win64-Shipping_d3d11.log", L"Proj-Win64-Shipping_dxgi.log"};
+  auto o = ops();
+  ASSERT_TRUE(oddeye_guard_switch(o, paths, t).ok);
+  EXPECT_TRUE(fs::exists(sub / "d3d11.dll"));
+  EXPECT_TRUE(fs::exists(sub / "dxgi.dll"));
+  EXPECT_TRUE(fs::exists(sub / "dxvk.conf"));
+  EXPECT_NE(slurp(sub / "dxvk.conf").find("dxgi.hideNvidiaGpu = False"), std::string::npos);
+  spit(sub / "Proj-Win64-Shipping_d3d11.log", "dxvk log");
+  spit(sub / "Proj-Win64-Shipping_dxgi.log", "dxgi log");
+
+  const auto rr = oddeye_guard_restore(o, paths);
+  ASSERT_TRUE(rr.ok) << rr.error;
+  EXPECT_FALSE(fs::exists(sub / "d3d11.dll"));
+  EXPECT_FALSE(fs::exists(sub / "dxgi.dll"));
+  EXPECT_FALSE(fs::exists(sub / "dxvk.conf"));
+  EXPECT_FALSE(fs::exists(sub / "Proj-Win64-Shipping_d3d11.log"));
+  EXPECT_FALSE(fs::exists(sub / "Proj-Win64-Shipping_dxgi.log"));
+  EXPECT_FALSE(oddeye_guard_pending(o, paths));
+}
+
 TEST_F(VrWinGuard, NoDxvkNoLayerTouchesOnlyRuntimes) {
   t.dxvk = false;
   t.layer_dll.clear();

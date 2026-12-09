@@ -180,6 +180,7 @@ set(PLATFORM_TARGET_FILES
         # §VR-WIN-RUNTIME（異色瞳 Windows M1，設定鍵 vr_windows_runtime_path，預設關）：我們的 OpenXR runtime 經 named pipe 交
         # OPAQUE_WIN32 擷取環 → CUDA 匯入、PTX 轉 NV12、NVENC。display／編碼器／姿態與 Linux 共用 src/platform/linux 的那幾份
         # （平台差異用 #if _WIN32），控制與擷取 pipe 的 server 端、行程與隨附檔在下面的 Windows 檔
+        "${CMAKE_SOURCE_DIR}/src/vr/vr_win_game_probe.h"
         "${CMAKE_SOURCE_DIR}/src/vr/vr_win_runtime_policy.h"
         "${CMAKE_SOURCE_DIR}/src/platform/windows/vr_win_runtime.h"
         "${CMAKE_SOURCE_DIR}/src/platform/windows/vr_win_runtime.cpp"

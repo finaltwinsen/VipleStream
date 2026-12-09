@@ -38,6 +38,11 @@ namespace platf::win_vr {
   /// in 的設定、場次、遊戲那幾項由呼叫端填；隨附檔、PTX、SteamVR 由這裡補。設定鍵關著時什麼都不查
   ::vr::win_runtime::decision_t runtime_decide(::vr::win_runtime::decision_inputs_t in);
 
+  /// 解析遊戲設定檔：先查人工覆寫表 kGames；不在表上且 allow_auto=true（vr_dual_gpu_try_unlisted）時從 Steam 安裝目錄
+  /// 自動探測（install_dir 為空時由 scan_cached 取得；讀 PE 檔經 read_console_user_file 防 reparse point）。
+  /// 結果短暫快取，避免單次協商重複探測與寫 log。
+  ::vr::win_runtime::resolved_game_t resolve_game(uint32_t steam_appid, const std::filesystem::path &install_dir, bool allow_auto);
+
   /// §VR-WIN-DUAL（異色瞳 Windows M2）：開發覆寫檔 <install>\config\vr\dual-test.conf 的 force_gpu_pair（vr_dualgpu_win.h）。
   /// 只讀 server 自己的 protected 設定目錄（跟 display_linux_vr.cpp 的 read_dual_test 同一個檔），不讀環境變數。沒有檔＝全關
   ::vr::dualgpu::win::dev_override_t read_dual_override();

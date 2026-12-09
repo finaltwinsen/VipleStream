@@ -2334,7 +2334,9 @@ namespace nvhttp {
           wi.hevc = neg->codec == ::vr::codec_e::hevc;
           wi.av1 = neg->codec == ::vr::codec_e::av1;
           wi.dual_eye = false;
-          wi.game = ::vr::win_runtime::find_game(steam_appid);
+          const ::vr::win_runtime::resolved_game_t win_game = platf::win_vr::resolve_game(steam_appid, {}, config::vr.dual_gpu_try_unlisted);
+          wi.game = win_game.game();
+          wi.game_why = win_game.reject_reason;
           const ::vr::win_runtime::decision_t wd = platf::win_vr::runtime_decide(wi);
           compat_avail[(int) ::vr::compat::step_e::runtime] = {wd.use, wd.reason};
         } else {
@@ -2394,7 +2396,9 @@ namespace nvhttp {
       // §VR-WIN-AV1：AV1 也可以，條件是編碼卡的 NVENC 有 AV1（runtime_decide 查）；沒有就照舊走 SteamVR（D3D11 自己的 AV1）
       wi.av1 = neg->codec == ::vr::codec_e::av1;
       wi.dual_eye = neg->dual_eye;
-      wi.game = ::vr::win_runtime::find_game(steam_appid);
+      const ::vr::win_runtime::resolved_game_t win_game = platf::win_vr::resolve_game(steam_appid, {}, config::vr.dual_gpu_try_unlisted);
+      wi.game = win_game.game();
+      wi.game_why = win_game.reject_reason;
       const ::vr::win_runtime::decision_t wd = platf::win_vr::runtime_decide(wi);
       neg->win_runtime = wd.use;
       BOOST_LOG(info) << "[VIPLE-VR-WINRT] decision "sv << (wd.use ? "runtime path"sv : "steamvr"sv) << " appid="sv << steam_appid

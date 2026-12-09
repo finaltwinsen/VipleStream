@@ -1,0 +1,797 @@
+/**
+ * @file src/vr/vr_win_game_probe.h
+ * @brief 異色瞳 Windows 自動遊戲設定檔探測（§VR-WIN-RUNTIME）：
+ *        從 Steam 安裝目錄清單自動判斷遊戲 exe 目錄與主檔名、掃描 PE 匯入表判斷繪圖 API（D3D11／D3D12／Vulkan／OpenGL）、
+ *        區分 OpenVR 與 OpenXR-native、並擋下反作弊與遊戲自帶 d3d11.dll／dxgi.dll／dxvk.conf 的遊戲。
+ *
+ * 純邏輯函式（parse_pe_imports、probe_listing）不依賴 Windows API、Boost 或全域狀態，單元測試直接呼叫；
+ * 另有薄的 std::filesystem 包裝 probe_directory()（server 端在 vr_win_runtime.cpp 搭配 read_console_user_file 安全讀檔）。
+ */
+#pragma once
+
+// standard includes
+#include <algorithm>
+#include <cctype>
+#include <cstddef>
+#include <cstdint>
+#include <filesystem>
+#include <fstream>
+#include <functional>
+#include <set>
+#include <string>
+#include <string_view>
+#include <unordered_map>
+#include <unordered_set>
+#include <vector>
+
+namespace vr::win_game_probe {
+
+  inline constexpr size_t kMaxPeBytes = 128u << 20;  ///< 單一 PE 檔讀取上限（128 MiB）
+  inline constexpr int kMaxScanDepth = 6;
+  inline constexpr int kMaxScanEntries = 50000;
+
+  namespace detail {
+
+    inline std::string to_lower(std::string_view s) {
+      std::string out;
+      out.reserve(s.size());
+      for (const char ch : s) {
+        out.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(ch))));
+      }
+      return out;
+    }
+
+    inline bool read_u16(std::string_view b, size_t off, uint16_t &out) {
+      if (off > b.size() || b.size() - off < 2) {
+        return false;
+      }
+      const auto *p = reinterpret_cast<const unsigned char *>(b.data() + off);
+      out = static_cast<uint16_t>(p[0]) | (static_cast<uint16_t>(p[1]) << 8);
+      return true;
+    }
+
+    inline bool read_u32(std::string_view b, size_t off, uint32_t &out) {
+      if (off > b.size() || b.size() - off < 4) {
+        return false;
+      }
+      const auto *p = reinterpret_cast<const unsigned char *>(b.data() + off);
+      out = static_cast<uint32_t>(p[0]) |
+            (static_cast<uint32_t>(p[1]) << 8) |
+            (static_cast<uint32_t>(p[2]) << 16) |
+            (static_cast<uint32_t>(p[3]) << 24);
+      return true;
+    }
+
+    inline bool read_cstr(std::string_view b, size_t off, size_t max_len, std::string &out) {
+      out.clear();
+      if (off >= b.size()) {
+        return false;
+      }
+      const size_t limit = std::min(b.size() - off, max_len);
+      for (size_t i = 0; i < limit; ++i) {
+        const char ch = b[off + i];
+        if (ch == '\0') {
+          return true;
+        }
+        out.push_back(ch);
+      }
+      return false;
+    }
+
+    /// 正規化相對路徑：'\' → '/'、去掉前後 '/'，含 ".." 節點回 false
+    inline bool norm_rel(std::string_view raw, std::string &orig_out, std::string &lower_out) {
+      orig_out.clear();
+      lower_out.clear();
+      std::string s(raw);
+      for (char &c : s) {
+        if (c == '\\') {
+          c = '/';
+        }
+      }
+      size_t start = 0;
+      while (start < s.size() && s[start] == '/') {
+        ++start;
+      }
+      size_t end = s.size();
+      while (end > start && s[end - 1] == '/') {
+        --end;
+      }
+      if (start >= end) {
+        return false;
+      }
+      // 逐段檢查，去除多餘斜線與 "."，拒絕 ".."
+      size_t pos = start;
+      while (pos < end) {
+        size_t slash = s.find('/', pos);
+        if (slash == std::string::npos || slash > end) {
+          slash = end;
+        }
+        const std::string_view seg(s.data() + pos, slash - pos);
+        if (!seg.empty() && seg != ".") {
+          if (seg == "..") {
+            return false;
+          }
+          if (!orig_out.empty()) {
+            orig_out.push_back('/');
+          }
+          orig_out.append(seg);
+        }
+        pos = slash + 1;
+      }
+      if (orig_out.empty()) {
+        return false;
+      }
+      lower_out = to_lower(orig_out);
+      return true;
+    }
+
+    inline std::string path_u8(const std::filesystem::path &p) {
+      const std::u8string s = p.u8string();
+      return std::string(s.begin(), s.end());
+    }
+
+    inline std::filesystem::path path_from_u8(std::string_view s) {
+      return std::filesystem::path(std::u8string(s.begin(), s.end()));
+    }
+
+  }  // namespace detail
+
+  // ── 安全 PE 匯入表解析器（僅讀位元組、全邊界檢查，不載入或執行）────────
+
+  struct pe_imports_t {
+    bool ok = false;  ///< false＝非合法 PE、截斷或偏移越界
+    bool has_d3d11 = false;
+    bool has_d3d12 = false;
+    bool has_vulkan = false;
+    bool has_opengl = false;
+    std::vector<std::string> dlls;  ///< 小寫、去重
+  };
+
+  /// 解析 PE32／PE32+ 匯入表（含 delay-load 匯入表），回傳匯入的 DLL 名稱與圖形 API 旗標
+  inline pe_imports_t parse_pe_imports(std::string_view bytes) {
+    pe_imports_t res;
+    if (bytes.size() < 64) {
+      return res;
+    }
+    uint16_t e_magic = 0;
+    uint32_t e_lfanew = 0;
+    if (!detail::read_u16(bytes, 0, e_magic) || e_magic != 0x5A4Du ||
+        !detail::read_u32(bytes, 0x3C, e_lfanew)) {
+      return res;
+    }
+    if (e_lfanew < 0x40 || e_lfanew > bytes.size() || bytes.size() - e_lfanew < 24) {
+      return res;
+    }
+    if (bytes[e_lfanew] != 'P' || bytes[e_lfanew + 1] != 'E' ||
+        bytes[e_lfanew + 2] != '\0' || bytes[e_lfanew + 3] != '\0') {
+      return res;
+    }
+    const size_t coff = static_cast<size_t>(e_lfanew) + 4;
+    uint16_t num_sections = 0;
+    uint16_t opt_size = 0;
+    if (!detail::read_u16(bytes, coff + 2, num_sections) ||
+        !detail::read_u16(bytes, coff + 16, opt_size)) {
+      return res;
+    }
+    if (num_sections == 0 || num_sections > 256) {
+      return res;
+    }
+    const size_t opt_off = coff + 20;
+    if (opt_off > bytes.size() || opt_size > bytes.size() - opt_off) {
+      return res;
+    }
+    const size_t sec_off = opt_off + opt_size;
+    if (sec_off > bytes.size() || static_cast<size_t>(num_sections) * 40 > bytes.size() - sec_off) {
+      return res;
+    }
+    if (opt_size < 2) {
+      return res;
+    }
+    uint16_t magic = 0;
+    if (!detail::read_u16(bytes, opt_off, magic)) {
+      return res;
+    }
+    size_t dd_count_rel = 0;
+    size_t dd_rel = 0;
+    if (magic == 0x010Bu) {  // PE32
+      dd_count_rel = 92;
+      dd_rel = 96;
+    } else if (magic == 0x020Bu) {  // PE32+
+      dd_count_rel = 108;
+      dd_rel = 112;
+    } else {
+      return res;
+    }
+    if (opt_size < dd_rel) {
+      return res;
+    }
+    uint32_t num_rva = 0;
+    if (!detail::read_u32(bytes, opt_off + dd_count_rel, num_rva)) {
+      return res;
+    }
+    if (num_rva > 16 || static_cast<size_t>(num_rva) * 8 > opt_size - dd_rel) {
+      return res;
+    }
+    const size_t dd_off = opt_off + dd_rel;
+
+    struct section_t {
+      uint32_t va = 0;
+      uint32_t raw_size = 0;
+      uint32_t raw_ptr = 0;
+    };
+    std::vector<section_t> sections;
+    sections.reserve(num_sections);
+    for (uint16_t i = 0; i < num_sections; ++i) {
+      const size_t s = sec_off + static_cast<size_t>(i) * 40;
+      section_t sec;
+      if (!detail::read_u32(bytes, s + 12, sec.va) ||
+          !detail::read_u32(bytes, s + 16, sec.raw_size) ||
+          !detail::read_u32(bytes, s + 20, sec.raw_ptr)) {
+        return res;
+      }
+      sections.push_back(sec);
+    }
+
+    auto rva_to_off = [&](uint32_t rva, size_t &off) -> bool {
+      for (const section_t &sec : sections) {
+        if (rva >= sec.va && rva - sec.va < sec.raw_size) {
+          const uint32_t delta = rva - sec.va;
+          if (sec.raw_ptr <= bytes.size() && delta < bytes.size() - sec.raw_ptr) {
+            off = static_cast<size_t>(sec.raw_ptr) + delta;
+            return true;
+          }
+          return false;
+        }
+      }
+      return false;
+    };
+
+    std::set<std::string> seen;
+    auto record_dll = [&](std::string_view name) {
+      std::string low = detail::to_lower(name);
+      if (!low.empty() && seen.insert(low).second) {
+        res.dlls.push_back(low);
+        if (low == "d3d11.dll") {
+          res.has_d3d11 = true;
+        } else if (low == "d3d12.dll") {
+          res.has_d3d12 = true;
+        } else if (low == "vulkan-1.dll") {
+          res.has_vulkan = true;
+        } else if (low == "opengl32.dll") {
+          res.has_opengl = true;
+        }
+      }
+    };
+
+    constexpr int kMaxImportDescs = 4096;
+    if (num_rva >= 2) {
+      uint32_t imp_rva = 0;
+      if (!detail::read_u32(bytes, dd_off + 8, imp_rva)) {
+        return res;
+      }
+      if (imp_rva != 0) {
+        size_t desc_off = 0;
+        if (!rva_to_off(imp_rva, desc_off)) {
+          return res;
+        }
+        bool terminated = false;
+        for (int i = 0; i < kMaxImportDescs; ++i) {
+          if (desc_off > bytes.size() || bytes.size() - desc_off < 20) {
+            return res;
+          }
+          uint32_t oft = 0;
+          uint32_t name_rva = 0;
+          uint32_t ft = 0;
+          if (!detail::read_u32(bytes, desc_off, oft) ||
+              !detail::read_u32(bytes, desc_off + 12, name_rva) ||
+              !detail::read_u32(bytes, desc_off + 16, ft)) {
+            return res;
+          }
+          if (oft == 0 && name_rva == 0 && ft == 0) {
+            terminated = true;
+            break;
+          }
+          if (name_rva == 0) {
+            return res;
+          }
+          size_t name_off = 0;
+          std::string dll_name;
+          if (!rva_to_off(name_rva, name_off) ||
+              !detail::read_cstr(bytes, name_off, 256, dll_name)) {
+            return res;
+          }
+          record_dll(dll_name);
+          desc_off += 20;
+        }
+        if (!terminated) {
+          return res;
+        }
+      }
+    }
+
+    // 選用：Delay-load 匯入表（index 13；grAttrs & 1 表示使用 RVA）
+    if (num_rva > 13) {
+      uint32_t del_rva = 0;
+      if (detail::read_u32(bytes, dd_off + 13 * 8, del_rva) && del_rva != 0) {
+        size_t desc_off = 0;
+        if (rva_to_off(del_rva, desc_off)) {
+          for (int i = 0; i < kMaxImportDescs; ++i) {
+            if (desc_off > bytes.size() || bytes.size() - desc_off < 32) {
+              break;
+            }
+            uint32_t gr_attrs = 0;
+            uint32_t name_rva = 0;
+            if (!detail::read_u32(bytes, desc_off, gr_attrs) ||
+                !detail::read_u32(bytes, desc_off + 4, name_rva)) {
+              break;
+            }
+            if (gr_attrs == 0 && name_rva == 0) {
+              break;
+            }
+            if ((gr_attrs & 1u) != 0 && name_rva != 0) {
+              size_t name_off = 0;
+              std::string dll_name;
+              if (rva_to_off(name_rva, name_off) &&
+                  detail::read_cstr(bytes, name_off, 256, dll_name)) {
+                record_dll(dll_name);
+              }
+            }
+            desc_off += 32;
+          }
+        }
+      }
+    }
+
+    res.ok = true;
+    return res;
+  }
+
+  // ── 遊戲目錄探測（純函式）────────────────────────────────────────────────
+
+  struct dir_entry_t {
+    std::string rel_path;  ///< 相對於遊戲安裝目錄（保留原大小寫）
+    bool is_dir = false;
+  };
+
+  using read_bytes_fn = std::function<bool(std::string_view rel_path, size_t max_bytes, std::string &out)>;
+
+  struct result_t {
+    bool ok = false;
+    std::string reason;  ///< ok=false 時的原因
+    std::string exe_subdir;  ///< 相對路徑（'/' 分隔；根目錄＝空字串）
+    std::string exe_stem;  ///< 不含 .exe
+    std::string api;  ///< d3d11｜vulkan｜opengl｜unknown（被 D3D12 拒絕時為 d3d12）
+    bool dxvk = false;
+    bool openvr = false;
+  };
+
+  namespace detail {
+
+    inline bool is_anticheat_segment(std::string_view seg) {
+      return seg.starts_with("easyanticheat") ||
+             seg.starts_with("battleye") ||
+             seg.find("nprotect") != std::string_view::npos ||
+             seg.find("gameguard") != std::string_view::npos ||
+             seg.find("vgk") != std::string_view::npos ||
+             seg.find("xigncode") != std::string_view::npos ||
+             seg.starts_with("equ8") ||
+             seg.find("anticheat") != std::string_view::npos ||
+             seg.find("anti-cheat") != std::string_view::npos;
+    }
+
+    inline bool is_anticheat_filename(std::string_view name_lower) {
+      if (is_anticheat_segment(name_lower)) {
+        return true;
+      }
+      if (name_lower.starts_with("eac") &&
+          (name_lower.ends_with(".exe") || name_lower.ends_with(".dll"))) {
+        return true;
+      }
+      if (name_lower.starts_with("beservice") && name_lower.ends_with(".exe")) {
+        return true;
+      }
+      if (name_lower.starts_with("beclient") && name_lower.ends_with(".dll")) {
+        return true;
+      }
+      return false;
+    }
+
+    inline bool is_helper_exe_stem(std::string_view stem_lower) {
+      return stem_lower.starts_with("unitycrashhandler") ||
+             stem_lower.starts_with("crashreportclient") ||
+             stem_lower.starts_with("ue4prereq") ||
+             stem_lower.starts_with("ueprereq") ||
+             stem_lower.starts_with("vc_redist") ||
+             stem_lower.starts_with("vcredist") ||
+             stem_lower.find("dxsetup") != std::string_view::npos ||
+             stem_lower.find("setup") != std::string_view::npos ||
+             stem_lower.find("install") != std::string_view::npos;
+    }
+
+  }  // namespace detail
+
+  /// 從目錄清單與讀檔回呼探測遊戲的執行資訊與圖形／VR API
+  inline result_t probe_listing(const std::vector<dir_entry_t> &entries, const read_bytes_fn &read_bytes = {}) {
+    struct file_info_t {
+      std::string dir_orig;
+      std::string dir_lower;
+      std::string name_orig;
+      std::string name_lower;
+      std::string rel_orig;
+      std::string rel_lower;
+    };
+
+    std::vector<file_info_t> files;
+    // dir_lower -> list of direct child dir names (lower)
+    std::unordered_map<std::string, std::set<std::string>> child_dirs;
+    std::unordered_map<std::string, std::string> dir_orig_map;
+    dir_orig_map[""] = "";
+
+    auto register_dir = [&](std::string_view orig, std::string_view lower) {
+      if (!dir_orig_map.contains(std::string(lower))) {
+        dir_orig_map[std::string(lower)] = std::string(orig);
+      }
+      size_t cur = lower.size();
+      while (cur > 0) {
+        const size_t slash = lower.rfind('/', cur - 1);
+        const std::string_view parent = slash == std::string_view::npos ? std::string_view() : lower.substr(0, slash);
+        const std::string_view child = slash == std::string_view::npos ? lower.substr(0, cur) : lower.substr(slash + 1, cur - slash - 1);
+        if (!child.empty()) {
+          child_dirs[std::string(parent)].insert(std::string(child));
+        }
+        if (slash == std::string_view::npos) {
+          break;
+        }
+        const std::string_view parent_orig = orig.substr(0, slash);
+        if (!dir_orig_map.contains(std::string(parent))) {
+          dir_orig_map[std::string(parent)] = std::string(parent_orig);
+        }
+        cur = slash;
+      }
+    };
+
+    for (const dir_entry_t &e : entries) {
+      std::string orig, lower;
+      if (!detail::norm_rel(e.rel_path, orig, lower)) {
+        continue;
+      }
+      // 1. 反作弊檢查（任一層目錄名或檔名符合即拒絕）
+      size_t pos = 0;
+      while (pos < lower.size()) {
+        size_t slash = lower.find('/', pos);
+        if (slash == std::string::npos) {
+          slash = lower.size();
+        }
+        const std::string_view seg(lower.data() + pos, slash - pos);
+        const bool is_leaf_file = !e.is_dir && slash == lower.size();
+        if (is_leaf_file ? detail::is_anticheat_filename(seg) : detail::is_anticheat_segment(seg)) {
+          return {false, "anti-cheat", {}, {}, {}, false, false};
+        }
+        pos = slash + 1;
+      }
+
+      if (e.is_dir) {
+        register_dir(orig, lower);
+      } else {
+        const size_t slash = lower.rfind('/');
+        const std::string dir_orig = slash == std::string::npos ? std::string() : orig.substr(0, slash);
+        const std::string dir_low = slash == std::string::npos ? std::string() : lower.substr(0, slash);
+        const std::string name_orig = slash == std::string::npos ? orig : orig.substr(slash + 1);
+        const std::string name_low = slash == std::string::npos ? lower : lower.substr(slash + 1);
+        if (!dir_low.empty()) {
+          register_dir(dir_orig, dir_low);
+        }
+        files.push_back({dir_orig, dir_low, name_orig, name_low, orig, lower});
+      }
+    }
+
+    // 依目錄索引檔案
+    std::unordered_map<std::string, std::vector<const file_info_t *>> files_in_dir;
+    for (const file_info_t &f : files) {
+      files_in_dir[f.dir_lower].push_back(&f);
+    }
+
+    enum class engine_e {
+      unity,
+      unreal,
+      generic,
+    };
+
+    struct candidate_t {
+      engine_e engine = engine_e::generic;
+      std::string dir_orig;
+      std::string dir_lower;
+      std::string stem_orig;
+      std::string exe_rel_orig;
+    };
+
+    std::vector<candidate_t> candidates;
+
+    // 2a. Unity：同目錄有 UnityPlayer.dll 與 <X>_Data 資料夾 → <X>.exe
+    for (const auto &[dir_low, flist] : files_in_dir) {
+      bool has_unity_player = false;
+      for (const file_info_t *f : flist) {
+        if (f->name_lower == "unityplayer.dll") {
+          has_unity_player = true;
+          break;
+        }
+      }
+      if (!has_unity_player) {
+        continue;
+      }
+      const auto cd_it = child_dirs.find(dir_low);
+      if (cd_it == child_dirs.end()) {
+        continue;
+      }
+      for (const std::string &child : cd_it->second) {
+        if (child.size() <= 5 || !child.ends_with("_data")) {
+          continue;
+        }
+        const std::string prefix = child.substr(0, child.size() - 5);
+        const std::string want_exe = prefix + ".exe";
+        for (const file_info_t *f : flist) {
+          if (f->name_lower == want_exe) {
+            const std::string stem_orig = f->name_orig.substr(0, f->name_orig.size() - 4);
+            const std::string stem_low = f->name_lower.substr(0, f->name_lower.size() - 4);
+            if (!detail::is_helper_exe_stem(stem_low)) {
+              candidates.push_back({engine_e::unity, dir_orig_map[dir_low], dir_low, stem_orig, f->rel_orig});
+            }
+          }
+        }
+      }
+    }
+    if (candidates.size() > 1) {
+      return {false, "ambiguous Unity layout (multiple exe candidates)", {}, {}, {}, false, false};
+    }
+
+    // 2b. Unreal：<Proj>/Binaries/Win64/<Proj>-Win64-Shipping.exe（或 -Win64-Test.exe）
+    if (candidates.empty()) {
+      for (const file_info_t &f : files) {
+        if (f.dir_lower == "engine" || f.dir_lower.starts_with("engine/")) {
+          continue;
+        }
+        if (f.dir_lower != "binaries/win64" && !f.dir_lower.ends_with("/binaries/win64")) {
+          continue;
+        }
+        if (!f.name_lower.ends_with("-win64-shipping.exe") && !f.name_lower.ends_with("-win64-test.exe")) {
+          continue;
+        }
+        const std::string stem_orig = f.name_orig.substr(0, f.name_orig.size() - 4);
+        const std::string stem_low = f.name_lower.substr(0, f.name_lower.size() - 4);
+        if (detail::is_helper_exe_stem(stem_low)) {
+          continue;
+        }
+        candidates.push_back({engine_e::unreal, f.dir_orig, f.dir_lower, stem_orig, f.rel_orig});
+      }
+      if (candidates.size() > 1) {
+        return {false, "ambiguous Unreal layout (multiple shipping exe candidates)", {}, {}, {}, false, false};
+      }
+    }
+
+    // 2c. 其他：含 openvr_api.dll 或 openxr_loader.dll 的目錄內恰好有一個非 helper .exe
+    if (candidates.empty()) {
+      for (const auto &[dir_low, flist] : files_in_dir) {
+        bool has_vr_loader = false;
+        for (const file_info_t *f : flist) {
+          if (f->name_lower == "openvr_api.dll" || f->name_lower == "openxr_loader.dll") {
+            has_vr_loader = true;
+            break;
+          }
+        }
+        if (!has_vr_loader) {
+          continue;
+        }
+        for (const file_info_t *f : flist) {
+          if (!f->name_lower.ends_with(".exe") || f->name_lower.size() <= 4) {
+            continue;
+          }
+          const std::string stem_orig = f->name_orig.substr(0, f->name_orig.size() - 4);
+          const std::string stem_low = f->name_lower.substr(0, f->name_lower.size() - 4);
+          if (detail::is_helper_exe_stem(stem_low)) {
+            continue;
+          }
+          candidates.push_back({engine_e::generic, f->dir_orig, f->dir_lower, stem_orig, f->rel_orig});
+        }
+      }
+      if (candidates.size() > 1) {
+        return {false, "ambiguous layout (multiple exe candidates)", {}, {}, {}, false, false};
+      }
+      if (candidates.empty()) {
+        return {false, "no game exe found", {}, {}, {}, false, false};
+      }
+    }
+
+    const candidate_t chosen = std::move(candidates[0]);
+
+    // 3. OpenVR vs OpenXR：exe 目錄底下（或 Unreal 等引擎第三方目錄）有無 openvr_api.dll / openxr_loader.dll
+    auto under_dir = [&](std::string_view file_dir, std::string_view base_dir) {
+      if (base_dir.empty()) {
+        return true;
+      }
+      return file_dir == base_dir || (file_dir.size() > base_dir.size() && file_dir.starts_with(base_dir) && file_dir[base_dir.size()] == '/');
+    };
+    bool openvr_under_exe = false;
+    bool openvr_anywhere = false;
+    bool openxr_under_exe = false;
+    bool openxr_anywhere = false;
+    for (const file_info_t &f : files) {
+      if (f.name_lower == "openvr_api.dll") {
+        openvr_anywhere = true;
+        if (under_dir(f.dir_lower, chosen.dir_lower)) {
+          openvr_under_exe = true;
+        }
+      } else if (f.name_lower == "openxr_loader.dll") {
+        openxr_anywhere = true;
+        if (under_dir(f.dir_lower, chosen.dir_lower)) {
+          openxr_under_exe = true;
+        }
+      }
+    }
+    const bool has_openvr = openvr_under_exe || openvr_anywhere;
+    const bool has_openxr = openxr_under_exe || openxr_anywhere;
+    if (!has_openvr && has_openxr) {
+      return {false, "OpenXR-native not supported yet", {}, {}, {}, false, false};
+    }
+    const bool openvr = true;
+
+    // 4. 圖形 API：掃 chosen exe（＋Unity 的 UnityPlayer.dll、Unreal 同目錄模組 DLL）的 PE 匯入表
+    std::vector<std::string> pe_targets;
+    pe_targets.push_back(chosen.exe_rel_orig);
+    if (chosen.engine == engine_e::unity) {
+      if (const auto it = files_in_dir.find(chosen.dir_lower); it != files_in_dir.end()) {
+        for (const file_info_t *f : it->second) {
+          if (f->name_lower == "unityplayer.dll") {
+            pe_targets.push_back(f->rel_orig);
+            break;
+          }
+        }
+      }
+    } else if (chosen.engine == engine_e::unreal) {
+      if (const auto it = files_in_dir.find(chosen.dir_lower); it != files_in_dir.end()) {
+        constexpr size_t kMaxUnrealDlls = 32;
+        size_t count = 0;
+        for (const file_info_t *f : it->second) {
+          if (f->name_lower.ends_with(".dll")) {
+            pe_targets.push_back(f->rel_orig);
+            if (++count >= kMaxUnrealDlls) {
+              break;
+            }
+          }
+        }
+      }
+    }
+
+    bool has_d3d11 = false;
+    bool has_d3d12 = false;
+    bool has_vulkan = false;
+    bool has_opengl = false;
+    if (read_bytes) {
+      std::string buf;
+      for (const std::string &rel : pe_targets) {
+        buf.clear();
+        if (!read_bytes(rel, kMaxPeBytes, buf)) {
+          continue;
+        }
+        const pe_imports_t imp = parse_pe_imports(buf);
+        if (!imp.ok) {
+          continue;
+        }
+        has_d3d11 |= imp.has_d3d11;
+        has_d3d12 |= imp.has_d3d12;
+        has_vulkan |= imp.has_vulkan;
+        has_opengl |= imp.has_opengl;
+      }
+    }
+
+    if (has_d3d12 && !has_d3d11) {
+      return {false, "D3D12", {}, {}, "d3d12", false, openvr};
+    }
+
+    std::string api;
+    bool dxvk = true;
+    if (has_vulkan && !has_d3d11 && !has_d3d12 && !has_opengl) {
+      api = "vulkan";
+      dxvk = false;
+    } else if (has_d3d11) {
+      api = "d3d11";
+      dxvk = true;
+    } else if (has_opengl) {
+      api = "opengl";
+      dxvk = true;
+    } else {
+      api = "unknown";
+      dxvk = true;
+    }
+
+    // 5. 遊戲 exe 旁如果已經自帶 d3d11.dll／dxgi.dll／dxvk.conf，絕不覆蓋
+    if (dxvk) {
+      if (const auto it = files_in_dir.find(chosen.dir_lower); it != files_in_dir.end()) {
+        for (const file_info_t *f : it->second) {
+          if (f->name_lower == "d3d11.dll" || f->name_lower == "dxgi.dll" || f->name_lower == "dxvk.conf") {
+            return {false, "game ships its own d3d11/dxgi", {}, {}, api, false, openvr};
+          }
+        }
+      }
+    }
+
+    result_t r;
+    r.ok = true;
+    r.reason = "ok";
+    r.exe_subdir = chosen.dir_orig;
+    r.exe_stem = chosen.stem_orig;
+    r.api = api;
+    r.dxvk = dxvk;
+    r.openvr = openvr;
+    return r;
+  }
+
+  /// 檔案系統薄包裝：枚舉 install_dir（跳過符號連結、限制深度與數量）並交給 probe_listing()。
+  /// read_bytes 未提供時以 std::ifstream 讀檔（供純測試與非特權環境用；Windows server 端應傳入安全讀檔回呼）。
+  inline result_t probe_directory(const std::filesystem::path &install_dir, const read_bytes_fn &read_bytes = {}) {
+    if (install_dir.empty()) {
+      return {false, "game install folder unknown", {}, {}, {}, false, false};
+    }
+    std::error_code ec;
+    const auto st = std::filesystem::symlink_status(install_dir, ec);
+    if (ec || std::filesystem::is_symlink(st) || !std::filesystem::is_directory(st)) {
+      return {false, "game install folder unavailable", {}, {}, {}, false, false};
+    }
+    std::vector<dir_entry_t> entries;
+    int seen = 0;
+    for (std::filesystem::recursive_directory_iterator it(install_dir, std::filesystem::directory_options::skip_permission_denied, ec), end;
+         !ec && it != end; it.increment(ec)) {
+      if (++seen > kMaxScanEntries) {
+        break;
+      }
+      if (it.depth() > kMaxScanDepth) {
+        it.disable_recursion_pending();
+        continue;
+      }
+      std::error_code sec;
+      const auto fst = it->symlink_status(sec);
+      if (sec || std::filesystem::is_symlink(fst)) {
+        if (std::filesystem::is_directory(fst)) {
+          it.disable_recursion_pending();
+        }
+        continue;
+      }
+      const bool is_dir = std::filesystem::is_directory(fst);
+      if (!is_dir && !std::filesystem::is_regular_file(fst)) {
+        continue;
+      }
+      const std::string rel = detail::path_u8(it->path().lexically_relative(install_dir));
+      if (rel.empty()) {
+        continue;
+      }
+      entries.push_back({rel, is_dir});
+    }
+
+    read_bytes_fn reader = read_bytes;
+    if (!reader) {
+      reader = [&](std::string_view rel, size_t max_bytes, std::string &out) -> bool {
+        out.clear();
+        const std::filesystem::path p = install_dir / detail::path_from_u8(rel);
+        std::error_code fec;
+        const auto fst = std::filesystem::symlink_status(p, fec);
+        if (fec || std::filesystem::is_symlink(fst) || !std::filesystem::is_regular_file(fst)) {
+          return false;
+        }
+        const auto sz = std::filesystem::file_size(p, fec);
+        if (fec || sz > max_bytes) {
+          return false;
+        }
+        std::ifstream f(p, std::ios::binary);
+        if (!f) {
+          return false;
+        }
+        out.resize(static_cast<size_t>(sz));
+        f.read(out.data(), static_cast<std::streamsize>(out.size()));
+        out.resize(static_cast<size_t>(std::max<std::streamsize>(f.gcount(), 0)));
+        return true;
+      };
+    }
+
+    return probe_listing(entries, reader);
+  }
+
+}  // namespace vr::win_game_probe

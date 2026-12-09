@@ -4,8 +4,11 @@
  */
 // standard includes
 #include <algorithm>
+#include <chrono>
 #include <cstring>
 #include <fstream>
+#include <map>
+#include <mutex>
 #include <system_error>
 
 // platform includes
@@ -152,6 +155,88 @@ namespace platf::win_vr {
     return dst_dir;
   }
 
+  namespace {
+    struct probe_cache_entry_t {
+      std::chrono::steady_clock::time_point at {};
+      fs::path install_dir;
+      wr::resolved_game_t resolved;
+    };
+
+    std::mutex g_probe_cache_mtx;
+    std::map<uint32_t, probe_cache_entry_t> g_probe_cache;
+    constexpr auto kProbeCacheTtl = std::chrono::seconds(30);
+
+    fs::path cached_steam_install_dir(uint32_t steam_appid) {
+      if (steam_appid == 0) {
+        return {};
+      }
+      const auto scan = ::viple::steam::scan_cached();
+      if (!scan) {
+        return {};
+      }
+      const std::string id = std::to_string(steam_appid);
+      for (const auto &app : scan->apps) {
+        if (app.app_id == id && !app.install_dir.empty()) {
+          return path_from_u8(app.install_dir);
+        }
+      }
+      return {};
+    }
+  }  // namespace
+
+  wr::resolved_game_t resolve_game(uint32_t steam_appid, const fs::path &install_dir, bool allow_auto) {
+    if (wr::find_game(steam_appid) != nullptr) {
+      return wr::resolve_game(steam_appid, {}, false, nullptr);
+    }
+    if (!allow_auto || steam_appid == 0) {
+      return {};
+    }
+    const fs::path dir = install_dir.empty() ? cached_steam_install_dir(steam_appid) : install_dir;
+    const auto now = std::chrono::steady_clock::now();
+    {
+      std::lock_guard lk(g_probe_cache_mtx);
+      if (const auto it = g_probe_cache.find(steam_appid);
+          it != g_probe_cache.end() && it->second.install_dir == dir && (now - it->second.at) < kProbeCacheTtl) {
+        return it->second.resolved;
+      }
+    }
+
+    wr::resolved_game_t out;
+    if (dir.empty()) {
+      out.probed = true;
+      out.reject_reason = "Steam install folder not found";
+    } else if (!::vr::platform::win_user::local_drive_path(dir.wstring())) {
+      out.probed = true;
+      out.reject_reason = "install folder is not on a local drive";
+    } else {
+      auto safe_read = [&](std::string_view rel, size_t max_bytes, std::string &bytes) -> bool {
+        const fs::path p = dir / path_from_u8(std::string(rel));
+        return ::vr::platform::win_user::read_console_user_file(p, max_bytes, bytes) == ::vr::platform::win_user::read_e::ok;
+      };
+      out = wr::resolve_game(steam_appid, dir, true, [&](const fs::path &d) {
+        return ::vr::win_game_probe::probe_directory(d, safe_read);
+      });
+    }
+
+    if (const wr::game_t *g = out.game()) {
+      BOOST_LOG(info) << "[VIPLE-VR-WINRT] auto profile appid=" << steam_appid
+                      << " exe=" << (g->exe_stem ? g->exe_stem : "")
+                      << " sub=" << (out.exe_subdir.empty() ? "." : out.exe_subdir)
+                      << " api=" << out.api
+                      << " dxvk=" << (g->dxvk ? 1 : 0)
+                      << " openvr=" << (out.openvr ? 1 : 0);
+    } else {
+      BOOST_LOG(info) << "[VIPLE-VR-WINRT] no auto profile appid=" << steam_appid
+                      << ": " << (out.reject_reason.empty() ? std::string("unknown") : out.reject_reason);
+    }
+
+    {
+      std::lock_guard lk(g_probe_cache_mtx);
+      g_probe_cache[steam_appid] = {now, dir, out};
+    }
+    return out;
+  }
+
   wr::decision_t runtime_decide(wr::decision_inputs_t in) {
     if (in.mode_enabled) {
       if (in.game) {
@@ -201,7 +286,9 @@ namespace platf::win_vr {
     wi.direct_shortcut = direct_shortcut;
     wi.hevc = true;
     wi.dual_eye = true;
-    wi.game = wr::find_game(di.steam_appid);
+    const wr::resolved_game_t resolved = resolve_game(di.steam_appid, {}, di.try_unlisted);
+    wi.game = resolved.game();
+    wi.game_why = resolved.reject_reason;
     const wr::decision_t wd = runtime_decide(wi);
     di.windows_runtime_host = wd.use;
     di.platform_why = wd.use ? std::string() : wd.reason;

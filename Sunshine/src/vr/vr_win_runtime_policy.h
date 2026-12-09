@@ -1,13 +1,21 @@
 /**
  * @file src/vr/vr_win_runtime_policy.h
  * @brief 異色瞳 Windows M1（§VR-WIN-RUNTIME，2026-12-08）：Windows server 走「我們的 OpenXR runtime＋CUDA 編碼」那條路的
- *        純邏輯——設定鍵解析、遊戲表、隨附檔位置、這一場要不要走這條路。不依賴 Boost、Windows API 與 server 全域狀態，
- *        單元測試直接打（tests/unit/test_vr_win_runtime.cpp）。
+ *        純邏輯——設定鍵解析、遊戲表（與自動設定檔）、隨附檔位置、這一場要不要走這條路。不依賴 Boost、Windows API 與
+ *        server 全域狀態，單元測試直接打（tests/unit/test_vr_win_runtime.cpp、test_vr_win_game_probe.cpp）。
  *
  * 這條路（設定鍵 vr_windows_runtime_path = enabled 才會考慮）：Steam 開的遊戲載入 viple_openxr.dll（D3D11／OpenVR 的遊戲經
  * DXVK＋OpenComposite），runtime 經 named pipe 連上 server（控制＋擷取），server 把擷取的 OPAQUE_WIN32 影像匯入 CUDA、
  * PTX 轉 NV12、NVENC 編碼（跟 Linux 同一份 display_linux_vr.cpp／nvenc_cuda.cpp）。不經 SteamVR 與我們的 SteamVR driver。
  * 預設 disabled：Windows server 照舊走 SteamVR driver（display_vr_t）。
+ *
+ * ── 遊戲表與自動設定檔（resolve_game）──
+ *   - kGames 是人工覆寫表（find_game 只查這張表），表上有寫一律優先。
+ *   - 不在表上的遊戲，只有 vr_dual_gpu_try_unlisted = enabled（allow_auto=true）時才由 Steam 安裝目錄自動探測設定檔
+ *     （vr_win_game_probe.h）：找實際 exe 目錄／主檔名（Unity／Unreal／OpenVR）、掃 PE 匯入表判繪圖 API（D3D12 拒絕、
+ *     Vulkan-only 免 DXVK、D3D11／未知放 DXVK 且 hide_nvidia_gpu=false）、擋下反作弊與遊戲自帶的 d3d11／dxgi／dxvk.conf、
+ *     不支援純 OpenXR-native。失敗時透過相容性階梯（docs/specs/vr_compat_ladder.md）以 (appid, buildid) 記錄並退回 SteamVR。
+ *
  * 編碼格式（§VR-WIN-AV1，2026-12-09）：8-bit HEVC，或協商成 AV1 且編碼卡（runtime 預設交給遊戲的那張）的 NVENC 有 AV1 時出 AV1。
  * 一卡一眼（§VR-WIN-DUAL，M2）：一律 HEVC（兩張卡各開一個 NVENC，第二張可能沒有 AV1），隨附檔多要 layer；
  * 要不要一卡一眼照 Linux 的規則（vr_dualgpu_decision.h，Windows 的部分見 vr_dualgpu_win.h）。
@@ -23,7 +31,7 @@
  *                                                      protected 目錄寫不進去，所以開場前以主控台使用者身分複製到
  *                                                      %LOCALAPPDATA%\VipleStream\vr\opencomposite\bin\，openvrpaths.vrpath 的 runtime
  *                                                      指到那一份（vr_win_runtime.h 的 stage_opencomposite_for_user，2.0.513 起）
- *   <install>\vr\dxvk\d3d11.dll、dxgi.dll     DXVK（x64）；只有遊戲表標了 dxvk 的遊戲才需要
+ *   <install>\vr\dxvk\d3d11.dll、dxgi.dll     DXVK（x64）；只有遊戲表或自動設定檔標了 dxvk 的遊戲才需要
  *   <install>\vr\VkLayer_viple_dualgpu.dll    異色瞳 layer（M2，一卡一眼的場次才需要）。場次期間守護在
  *                                              <install>\config\oddeye\layer\VkLayer_viple_dualgpu.json 寫 manifest（library_path
  *                                              指這個 DLL、enable_environment SteamAppId＝這一場的遊戲），並在 HKLM
@@ -42,7 +50,11 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
+
+// local includes
+#include "vr_win_game_probe.h"
 
 namespace vr::win_runtime {
 
@@ -105,12 +117,136 @@ namespace vr::win_runtime {
     return nullptr;
   }
 
+  /// 持有遊戲表指標或自動設定檔的儲存空間（壽命須長於使用 game_t 指標的場次／決策）。
+  /// 複製或移動時會自動重綁 auto_game 內的字串指標，不會產生懸空指標。
+  struct resolved_game_t {
+    const game_t *table = nullptr;
+    std::optional<game_t> auto_game;
+    std::string name;
+    std::string exe_subdir;
+    std::string exe_stem;
+    bool from_table = false;
+    bool probed = false;
+    std::string api;
+    bool openvr = true;
+    std::string reject_reason;  ///< probe 拒絕或沒建檔的原因（空＝沒有）
+
+    resolved_game_t() = default;
+
+    resolved_game_t(const resolved_game_t &o) {
+      *this = o;
+    }
+
+    resolved_game_t(resolved_game_t &&o) noexcept {
+      *this = std::move(o);
+    }
+
+    resolved_game_t &operator=(const resolved_game_t &o) {
+      if (this != &o) {
+        table = o.table;
+        auto_game = o.auto_game;
+        name = o.name;
+        exe_subdir = o.exe_subdir;
+        exe_stem = o.exe_stem;
+        from_table = o.from_table;
+        probed = o.probed;
+        api = o.api;
+        openvr = o.openvr;
+        reject_reason = o.reject_reason;
+        rebind();
+      }
+      return *this;
+    }
+
+    resolved_game_t &operator=(resolved_game_t &&o) noexcept {
+      if (this != &o) {
+        table = o.table;
+        auto_game = std::move(o.auto_game);
+        name = std::move(o.name);
+        exe_subdir = std::move(o.exe_subdir);
+        exe_stem = std::move(o.exe_stem);
+        from_table = o.from_table;
+        probed = o.probed;
+        api = std::move(o.api);
+        openvr = o.openvr;
+        reject_reason = std::move(o.reject_reason);
+        rebind();
+      }
+      return *this;
+    }
+
+    void rebind() {
+      if (auto_game) {
+        auto_game->name = name.c_str();
+        auto_game->exe_subdir = exe_subdir.c_str();
+        auto_game->exe_stem = exe_stem.c_str();
+      }
+    }
+
+    const game_t *game() const {
+      if (table) {
+        return table;
+      }
+      return auto_game ? &*auto_game : nullptr;
+    }
+
+    explicit operator bool() const {
+      return game() != nullptr;
+    }
+  };
+
+  using probe_fn = std::function<win_game_probe::result_t(const std::filesystem::path &)>;
+
+  /// 先查人工覆寫表 kGames；表上沒有且 allow_auto=true 時，用 probe 從 Steam 安裝目錄建自動設定檔。
+  inline resolved_game_t resolve_game(uint32_t steam_appid, const std::filesystem::path &install_dir, bool allow_auto, const probe_fn &probe) {
+    resolved_game_t out;
+    if (const game_t *g = find_game(steam_appid)) {
+      out.table = g;
+      out.from_table = true;
+      return out;
+    }
+    if (!allow_auto || steam_appid == 0 || install_dir.empty() || !probe) {
+      return out;
+    }
+    const win_game_probe::result_t pr = probe(install_dir);
+    out.probed = true;
+    out.api = pr.api;
+    out.openvr = pr.openvr;
+    if (!pr.ok) {
+      out.reject_reason = pr.reason;
+      return out;
+    }
+    out.name = pr.exe_stem;
+    out.exe_subdir = pr.exe_subdir;
+    out.exe_stem = pr.exe_stem;
+    out.auto_game = game_t {
+      steam_appid,
+      nullptr,
+      pr.dxvk,
+      false,  // 自動設定檔預設不偽裝成 AMD（讓遊戲原生看到 NVIDIA GPU）
+      nullptr,
+      nullptr,
+    };
+    out.rebind();
+    return out;
+  }
+
+  inline resolved_game_t resolve_game(uint32_t steam_appid, const std::filesystem::path &install_dir, bool allow_auto) {
+    return resolve_game(steam_appid, install_dir, allow_auto, [](const std::filesystem::path &dir) {
+      return win_game_probe::probe_directory(dir);
+    });
+  }
+
   /// 遊戲 exe 目錄＝Steam 的安裝目錄＋exe_subdir。exe_subdir 不可以是絕對路徑或含 ".."（防表寫錯跑出遊戲資料夾）
   inline std::filesystem::path game_exe_dir(const std::filesystem::path &install_dir, const game_t &game) {
     if (install_dir.empty()) {
       return {};
     }
-    const std::filesystem::path sub = game.exe_subdir ? std::filesystem::path(game.exe_subdir) : std::filesystem::path();
+    if (!game.exe_subdir || game.exe_subdir[0] == '\0' || std::string_view(game.exe_subdir) == ".") {
+      return install_dir;
+    }
+    const std::string_view sv(game.exe_subdir);
+    const std::filesystem::path sub = std::filesystem::path(std::u8string_view(reinterpret_cast<const char8_t *>(sv.data()), sv.size())).make_preferred();
     if (sub.empty()) {
       return install_dir;
     }
@@ -276,7 +412,8 @@ namespace vr::win_runtime {
     int av1_gpu = -1;  ///< §VR-WIN-AV1：編碼卡的 NVENC 有沒有 AV1（1 有、0 沒有、-1 查不到）；只在 av1 時查（runtime_decide 填）
     std::string av1_gpu_why;  ///< 查不到時的原因
     bool dual_eye = false;  ///< §VR-WIN-DUAL：一卡一眼（要 HEVC；隨附檔要含 layer，assets_ok 由呼叫端以 want_layer 查）
-    const game_t *game = nullptr;  ///< find_game(steam_appid)
+    const game_t *game = nullptr;  ///< find_game(steam_appid) 或 resolve_game(...)
+    std::string game_why;  ///< 自動設定檔被拒時的原因（空＝照舊未列在遊戲表）
     bool assets_ok = false;
     std::string assets_why;
     bool ptx_ok = false;
@@ -311,7 +448,11 @@ namespace vr::win_runtime {
       return d;
     }
     if (!in.game) {
-      d.reason = "appid " + std::to_string(in.steam_appid) + " is not in the Windows runtime game list";
+      if (!in.game_why.empty()) {
+        d.reason = "appid " + std::to_string(in.steam_appid) + " cannot use automatic Windows runtime profile (" + in.game_why + ")";
+      } else {
+        d.reason = "appid " + std::to_string(in.steam_appid) + " is not in the Windows runtime game list";
+      }
       return d;
     }
     if (!in.hevc && !in.av1) {
