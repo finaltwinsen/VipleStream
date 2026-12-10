@@ -33,6 +33,7 @@
 #pragma once
 
 #include <cctype>
+#include <cstring>
 #include <filesystem>
 #include <functional>
 #include <optional>
@@ -235,6 +236,58 @@ namespace self_update {
       return server_asset_download_url(version, chosen_name);
     }
     return previous_url;
+  }
+
+  /// 從本機發行套件檔名解析版號（支援 `-windows-x64.zip`、舊名 `.zip`、`-linux-x64.deb`、`-linux-x64.tar.zst`）。
+  /// 檔名格式或版號不合法回傳空字串。
+  inline std::string parse_server_package_version(const std::string &filename) {
+    static constexpr const char kPrefix[] = "VipleStream-Server-";
+    static constexpr std::size_t kPrefixLen = sizeof(kPrefix) - 1;
+    if (filename.size() <= kPrefixLen || filename.compare(0, kPrefixLen, kPrefix) != 0) {
+      return {};
+    }
+    static constexpr const char *kSuffixes[] = {
+      "-windows-x64.zip",
+      "-linux-x64.deb",
+      "-linux-x64.tar.zst",
+      ".zip",
+    };
+    std::string ver;
+    for (const char *suf : kSuffixes) {
+      const std::size_t slen = std::strlen(suf);
+      if (filename.size() > kPrefixLen + slen &&
+          filename.compare(filename.size() - slen, slen, suf) == 0) {
+        ver = filename.substr(kPrefixLen, filename.size() - kPrefixLen - slen);
+        break;
+      }
+    }
+    if (ver.empty()) {
+      return {};
+    }
+    int parts = 0;
+    std::size_t i = 0;
+    while (i < ver.size()) {
+      const std::size_t dot = ver.find('.', i);
+      const std::size_t end = (dot == std::string::npos) ? ver.size() : dot;
+      const std::size_t len = end - i;
+      if (len == 0 || len > 9) {
+        return {};
+      }
+      for (std::size_t k = i; k < end; ++k) {
+        if (ver[k] < '0' || ver[k] > '9') {
+          return {};
+        }
+      }
+      ++parts;
+      if (dot == std::string::npos) {
+        break;
+      }
+      i = dot + 1;
+      if (i == ver.size()) {
+        return {};
+      }
+    }
+    return parts >= 2 ? ver : std::string {};
   }
 
   enum class state_e {

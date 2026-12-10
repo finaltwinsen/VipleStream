@@ -829,8 +829,9 @@ if ($needAdmin -and -not $isAdmin) {
     try {
         $argList = @('-NoProfile','-ExecutionPolicy','Bypass','-File',('"' + $PSCommandPath + '"'),
                      '-ZipPath',('"' + $ZipPath + '"'),'-InstallPath',('"' + $InstallPath + '"'),'-WorkDir',('"' + $WorkDir + '"'),
-                     '-ServiceName',$ServiceName,'-ParentPid',$ParentPid,'-Version',$Version,'-Sha256',$Sha256,
-                     '-ProceedMarker',('"' + $ProceedMarker + '"'),'-CallerPid',$CallerPid)
+                     '-ServiceName',$ServiceName,'-ParentPid',$ParentPid)
+        if ($Version) { $argList += @('-Version',('"' + $Version + '"')) }
+        $argList += @('-Sha256',$Sha256,'-ProceedMarker',('"' + $ProceedMarker + '"'),'-CallerPid',$CallerPid)
         $p = Start-Process -FilePath 'powershell.exe' -ArgumentList $argList -Verb RunAs -WindowStyle Hidden -Wait -PassThru
         Log ("elevated child exit=" + $p.ExitCode)
         exit $p.ExitCode
@@ -1073,10 +1074,14 @@ catch {
       const auto install = install_dir();
       // 空雜湊用 "none"：單獨一個 "-" 會被 PowerShell 當成空名稱的參數（PSArgumentException "name"）
       const std::wstring sha = rel.asset_sha256.empty() ? L"none" : std::filesystem::path(rel.asset_sha256).wstring();
+      // 空版號不傳 -Version，避免 PowerShell 把下一個 -Sha256 當成 $Version 的值
+      const std::wstring ver_arg = rel.version.empty()
+        ? L""
+        : L" -Version \"" + std::filesystem::path(rel.version).wstring() + L"\"";
       std::wstring cmd = L"\"" + ps + L"\" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"" + script.wstring() +
                          L"\" -ZipPath \"" + package.wstring() + L"\" -InstallPath \"" + install.wstring() +
                          L"\" -WorkDir \"" + work.wstring() + L"\" -ServiceName VipleStreamServer -ParentPid " +
-                         std::to_wstring(parent_pid) + L" -Version " + std::filesystem::path(rel.version).wstring() +
+                         std::to_wstring(parent_pid) + ver_arg +
                          L" -Sha256 " + sha + L" -ProceedMarker \"" + marker.wstring() + L"\" -CallerPid " + std::to_wstring(caller_pid);
       STARTUPINFOW si {};
       si.cb = sizeof(si);
@@ -1297,8 +1302,9 @@ catch {
       }
       const auto cmp = compare_versions(current_version(), rel.version);
       // 審查 F6：helper 一律拒絕降版（比對 dpkg 已安裝版本，或可攜版的 current 版號），這個旗標只決定「同版時要不要重裝」。
-      // 同版重裝的明確情況：`--self-update --force` 在已是最新版時重裝最新版，以及 `--self-update <本機檔案>`
-      // （target.version＝目前版本）。可攜版的版號目錄以壓縮檔裡的 VERSION 為準，不信這個行程的版號。
+      // 同版重裝的情況：`--self-update --force` 在已是最新版時重裝最新版，或 `--self-update <本機檔案>` 從檔名解析到的版號
+      // 與目前版本相同時才會重裝（檔名解析不到時 rel.version 為空字串，compare_versions 回傳 nullopt，不重裝同版）。
+      // 可攜版的版號目錄以壓縮檔裡的 VERSION 為準，不信這個行程的版號。
       const std::string reinstall = (cmp && *cmp == 0) ? "1" : "0";
 
       // helper 要求絕對路徑（審查 F5）；CLI 的本機檔案可能是相對路徑，這裡先轉成絕對路徑
@@ -2046,10 +2052,13 @@ catch {
         // 呼叫端已經指定本機套件。--update-url 若仍拿去查版，會蓋掉他要裝的那一份。
         BOOST_LOG(info) << "[VIPLE-UPDATE] --update-url ignored because a local package was given";
       }
+      // 本機套件：從檔名解析版號；解析不到就傳空版號（腳本不寫 DisplayVersion，take_last_result 忽略空字串）
+      const std::string pkg_ver = parse_server_package_version(package.filename().string());
+      target = pkg_ver.empty() ? release_info {} : make_release(pkg_ver);
       // 本機套件：不驗 digest（來源由使用者負責），但腳本仍驗套件形式
       target.asset_sha256.clear();
     }
-    std::cout << "applying " << package.string() << " (version " << target.version << ")" << std::endl;
+    std::cout << "applying " << package.string() << " (version " << (target.version.empty() ? "unknown" : target.version) << ")" << std::endl;
     if (!apply_package(package, target, false, &err)) {
       std::cout << "apply failed: " << err << std::endl;
       return 1;

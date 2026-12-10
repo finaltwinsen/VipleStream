@@ -987,4 +987,31 @@ TEST_F(VrWinGuard, RestoreRetryExhaustedKeepsMarkerForNextTry) {
   EXPECT_FALSE(oddeye_guard_pending(o, paths));
 }
 
+TEST_F(VrWinGuard, RestoreNoWaitThenSucceedsAfterUserLogin) {
+  auto o = ops();
+  ASSERT_TRUE(oddeye_guard_switch(o, paths, t).ok);
+  // 模擬當機重開時沒有使用者登入，且呼叫端用 max_wait_ms=0（不等待）補還原
+  o.user_present = false;
+  restore_retry_t retry;
+  retry.max_wait_ms = 0;
+  bool slept = false;
+  retry.sleep_fn = [&](int) {
+    slept = true;
+  };
+  const auto r1 = oddeye_guard_restore(o, paths, retry);
+  EXPECT_FALSE(r1.ok);
+  EXPECT_FALSE(slept);
+  EXPECT_TRUE(oddeye_guard_pending(o, paths));
+  EXPECT_TRUE(fs::exists(root / "game" / "d3d11.dll"));
+  // 使用者登入後再次用 max_wait_ms=0 呼叫即可把剩下的使用者項目清掉
+  o.user_present = true;
+  const auto r2 = oddeye_guard_restore(o, paths, retry);
+  ASSERT_TRUE(r2.ok) << r2.error;
+  EXPECT_FALSE(slept);
+  EXPECT_FALSE(oddeye_guard_pending(o, paths));
+  EXPECT_FALSE(fs::exists(root / "game" / "d3d11.dll"));
+  EXPECT_FALSE(fs::exists(root / "game" / "dxgi.dll"));
+  EXPECT_FALSE(fs::exists(root / "game" / "dxvk.conf"));
+}
+
 #endif  // _WIN32

@@ -1577,6 +1577,20 @@ namespace vr::orchestrator {
       }
     }
 
+    const char *quit_result_name(platform::quit_e q) {
+      switch (q) {
+        case platform::quit_e::not_running:
+          return "not_running";
+        case platform::quit_e::exited:
+          return "exited";
+        case platform::quit_e::killed:
+          return "killed";
+        case platform::quit_e::failed:
+          return "failed";
+      }
+      return "failed";
+    }
+
     /**
      * @brief §VR-WIN-RUNTIME（異色瞳 Windows M1）：Windows 走「我們的 OpenXR runtime＋CUDA 編碼」的一場（照 run_linux_session）。
      *
@@ -1882,11 +1896,21 @@ namespace vr::orchestrator {
       if (const std::string &steam_root = platform::cached_environment().steam_root; !steam_root.empty()) {
         watch.begin(std::filesystem::path(utf_utils::from_utf8(steam_root)) / L"logs" / L"console_log.txt", appid);
       }
-      // steam://launch/<appid>/VR：遊戲有好幾個啟動選項時 Steam 直接開登記成 VR 的那一個（同 Linux 的 §VR-LINUX-LAUNCH-VR）
-      const std::string url = "steam://launch/" + std::to_string(appid) + "/VR";
+      // steam://launch/<appid>/<VR|openxr>：照 steamapps.vrmanifest 登記的啟動選項，查不到才退回 /VR
+      const std::string url = wrt::steam_vr_launch_url(appid, platform::vr_manifest_app_ids(false));
       if (!game->openxr_native) {
         compat.shim.begin();  // §VR-COMPAT：送出啟動之前記下 OpenComposite log 的狀態，之後只看這一次寫的
       }
+      // PRECHECK 已確認 SteamVR 沒在跑；啟動遊戲前再記一次，避免誤關這段空檔才由使用者手動開起的 SteamVR
+      const bool steamvr_before_launch = wvr::steamvr_running();
+      auto quit_game_steamvr = [&]() {
+        if (steamvr_before_launch) {
+          return;
+        }
+        g_quitting_vrserver_pid.store(platform::vrserver_pid(), std::memory_order_relaxed);
+        const auto q = platform::quit_steamvr(false);
+        BOOST_LOG(info) << "[VIPLE-VR-ORCH] quit SteamVR started by the game: " << quit_result_name(q);
+      };
       const bool launched = platform::launch_vr_app(url);
       step("launch-app", launched, url, t0);
       if (!launched) {
@@ -1956,7 +1980,7 @@ namespace vr::orchestrator {
             }
           }
           // 遊戲自己帶起 host 的 SteamVR（PRECHECK 時沒有在跑），不會連上我們的 OpenXR runtime：早點收場並記失敗
-          if (game_seen && wvr::steamvr_running()) {
+          if (!steamvr_before_launch && game_seen && wvr::steamvr_running()) {
             if (!steamvr_since) {
               steamvr_since = now;
             } else if (now - *steamvr_since >= 3s) {
@@ -1984,6 +2008,19 @@ namespace vr::orchestrator {
         return fail_compat(VIPLE_VR_STATE_CODE_COMPAT_NEXT_MODE, shim_fail->reason, false, true);
       }
       if (!connected && stop_requested()) {
+        // client 因 host 開出 SteamVR 而先送 stop：不需等滿 3 秒穩定期，仍記相容失敗並收掉遊戲帶起的 SteamVR
+        if (!game_seen && !steamvr_before_launch && wvr::steamvr_running()) {
+          game_seen = !wvr::find_game_processes(install_dir).empty();
+        }
+        if (!steamvr_before_launch && (started_steamvr || (game_seen && wvr::steamvr_running()))) {
+          const std::string why = "the game started SteamVR on the host instead of connecting to the VipleStream runtime";
+          step("wait-runtime", false, "stop requested while waiting (" + why + ")", t0);
+          finish("stopped while waiting (game started SteamVR)");
+          quit_game_steamvr();
+          const auto route = ::vr::compat::route_compat_failure(compat.effective(), "game_exited_early");
+          compat.record("game_exited_early", why, route.record_step);
+          return {};
+        }
         step("wait-runtime", false, "stop requested while waiting", t0);
         finish("stopped while waiting");
         return {};
@@ -1998,6 +2035,7 @@ namespace vr::orchestrator {
         const std::string why = "the game started SteamVR on the host instead of connecting to the VipleStream runtime";
         step("wait-runtime", false, why, t0);
         finish("game started SteamVR");
+        quit_game_steamvr();
         const auto route = ::vr::compat::route_compat_failure(compat.effective(), "game_exited_early");
         compat.record("game_exited_early", why, route.record_step);
         return fail_compat(VIPLE_VR_STATE_CODE_COMPAT_NEXT_MODE, why, route.relaunch_one_gpu, false);
@@ -3763,6 +3801,133 @@ namespace vr::orchestrator {
     }
 
     /// 維護（IDLE／RESTORE_PENDING／ERROR 時）：環境、衝突快取、guard 還原
+#ifdef _WIN32
+    /// 靜音包裝：避免 maintenance 每 30 秒呼叫 oddeye_guard_restore 時由內部 ops.log 洗版，統一由外層依結果變化與 10 分鐘節流輸出單行 log
+    class quiet_win_guard_ops_t final: public platf::win_vr::guard_ops_t {
+    public:
+      explicit quiet_win_guard_ops_t(platf::win_vr::guard_ops_t &inner):
+          inner_(inner) {}
+
+      platf::win_vr::reg_value_t reg_get(const std::string &key, const std::string &value) override {
+        return inner_.reg_get(key, value);
+      }
+      bool reg_key_exists(const std::string &key) override {
+        return inner_.reg_key_exists(key);
+      }
+      bool reg_set(const std::string &key, const std::string &value, const platf::win_vr::reg_value_t &v, std::string *why) override {
+        return inner_.reg_set(key, value, v, why);
+      }
+      bool reg_delete_value(const std::string &key, const std::string &value, std::string *why) override {
+        return inner_.reg_delete_value(key, value, why);
+      }
+      bool reg_delete_key_if_empty(const std::string &key) override {
+        return inner_.reg_delete_key_if_empty(key);
+      }
+      platf::win_vr::io_e read_file(platf::win_vr::zone_e z, const std::filesystem::path &p, size_t cap, std::string &out, std::string *why) override {
+        return inner_.read_file(z, p, cap, out, why);
+      }
+      platf::win_vr::io_e write_file(platf::win_vr::zone_e z, const std::filesystem::path &p, const std::string &data, std::string *why) override {
+        return inner_.write_file(z, p, data, why);
+      }
+      platf::win_vr::io_e create_new_file(platf::win_vr::zone_e z, const std::filesystem::path &p, const std::string &data, std::string *why) override {
+        return inner_.create_new_file(z, p, data, why);
+      }
+      platf::win_vr::io_e remove_file_if(platf::win_vr::zone_e z, const std::filesystem::path &p, size_t cap, const std::function<bool(const std::string &)> &match, std::string *why) override {
+        return inner_.remove_file_if(z, p, cap, match, why);
+      }
+      platf::win_vr::io_e stat(platf::win_vr::zone_e z, const std::filesystem::path &p) override {
+        return inner_.stat(z, p);
+      }
+      platf::win_vr::io_e create_dir(platf::win_vr::zone_e z, const std::filesystem::path &p, std::string *why) override {
+        return inner_.create_dir(z, p, why);
+      }
+      platf::win_vr::io_e remove_dir_if_empty(platf::win_vr::zone_e z, const std::filesystem::path &p) override {
+        return inner_.remove_dir_if_empty(z, p);
+      }
+      std::optional<std::filesystem::path> user_local_appdata() override {
+        return inner_.user_local_appdata();
+      }
+      std::string user_sid() override {
+        return inner_.user_sid();
+      }
+      void log(bool, const std::string &) override {}
+
+    private:
+      platf::win_vr::guard_ops_t &inner_;
+    };
+
+    std::string format_oddeye_guard_failure(const platf::win_vr::oddeye_guard_result_t &r) {
+      std::string out = r.error.empty() ? "unknown error" : r.error;
+      std::string reasons;
+      size_t shown = 0;
+      size_t total_failed = 0;
+      for (const auto &it : r.items) {
+        if (it.action != "failed") {
+          continue;
+        }
+        ++total_failed;
+        if (shown < 4) {
+          if (!reasons.empty()) {
+            reasons += ", ";
+          }
+          reasons += it.what;
+          if (!it.detail.empty()) {
+            reasons += ": " + it.detail;
+          }
+          ++shown;
+        }
+      }
+      if (!reasons.empty()) {
+        if (total_failed > shown) {
+          reasons += ", ...";
+        }
+        out += " (" + reasons + ")";
+      }
+      return out;
+    }
+
+    void maintenance_win_oddeye_guard() {
+      struct state_t {
+        steady::time_point last_try {};
+        bool has_last_try = false;
+        std::string last_fail_key;
+        steady::time_point last_fail_log {};
+        bool has_last_fail_log = false;
+      };
+      static state_t s;
+      const auto ops = platf::win_vr::make_system_guard_ops();
+      const platf::win_vr::oddeye_guard_paths_t paths = platf::win_vr::oddeye_guard_system_paths();
+      if (!platf::win_vr::oddeye_guard_pending(*ops, paths)) {
+        s.last_fail_key.clear();
+        s.has_last_fail_log = false;
+        return;
+      }
+      const auto now = steady::now();
+      if (s.has_last_try && (now - s.last_try < 30s)) {
+        return;
+      }
+      s.last_try = now;
+      s.has_last_try = true;
+      quiet_win_guard_ops_t qops(*ops);
+      platf::win_vr::restore_retry_t retry;
+      retry.max_wait_ms = 0;  // maintenance 跑在編排執行緒，不可 sleep 等待鎖定的檔案
+      const auto r = platf::win_vr::oddeye_guard_restore(qops, paths, retry);
+      if (r.ok) {
+        BOOST_LOG(info) << "[VIPLE-VR-GUARD] maintenance: restored the previous Windows runtime session's switch ok";
+        s.last_fail_key.clear();
+        s.has_last_fail_log = false;
+        return;
+      }
+      const std::string fail_key = format_oddeye_guard_failure(r);
+      if (!s.has_last_fail_log || fail_key != s.last_fail_key || (now - s.last_fail_log >= 10min)) {
+        BOOST_LOG(warning) << "[VIPLE-VR-GUARD] maintenance: restored the previous Windows runtime session's switch incomplete: " << fail_key;
+        s.last_fail_key = fail_key;
+        s.last_fail_log = now;
+        s.has_last_fail_log = true;
+      }
+    }
+#endif
+
     void maintenance(steady::time_point &last_env) {
       if (steady::now() - last_env >= 60s) {
         last_env = steady::now();
@@ -3818,6 +3983,10 @@ namespace vr::orchestrator {
           step("guard-restore", g.result == platform::guard_e::ok, g.detail, t0);
         }
       }
+#ifdef _WIN32
+      // §VR-WIN-RUNTIME：開機未登入時 startup 刪不掉遊戲目錄裡的 DXVK，待使用者登入後由 maintenance 每 30 秒補還原一次（不阻塞）
+      maintenance_win_oddeye_guard();
+#endif
       // §REVIEW-1111：用現在的狀態判斷，而且新的 job 已經排進來（start() 把狀態改成 PRECHECK）就不要蓋回 IDLE
       {
         std::unique_lock lk(g_mtx);

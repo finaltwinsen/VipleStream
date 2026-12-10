@@ -1630,6 +1630,8 @@ void destroy_b_objects(VkDevice db) {
     if (g.cap_img[1][s] && d.destroy_image) d.destroy_image(db, g.cap_img[1][s], nullptr);
     if (g.cap_mem[1][s] && d.free_mem) d.free_mem(db, g.cap_mem[1][s], nullptr);
   }
+  for (int e = 0; e < 2; e++)
+    if (g.cap_scale_tmp[e].on_b) drop_scale_tmp_eye(e, db);
   for (VkFence f : g.s1b_fpool[1])
     if (d.destroy_fence) d.destroy_fence(db, f, nullptr);
   g.s1b_fpool[1].clear();

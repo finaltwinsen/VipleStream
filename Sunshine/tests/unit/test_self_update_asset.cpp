@@ -225,3 +225,25 @@ TEST(PortableArchiveMember, AcceptsTreeAndRejectsEscapes) {
   EXPECT_FALSE(self_update::portable_archive_member_ok("ok/file", "inside", true));
   EXPECT_FALSE(self_update::portable_archive_member_ok("has\nnewline", ""));
 }
+
+TEST(LocalPackageVersion, ParsesKnownFormatsAndRejectsInvalid) {
+  EXPECT_EQ(self_update::parse_server_package_version("VipleStream-Server-2.0.566-windows-x64.zip"), "2.0.566");
+  EXPECT_EQ(self_update::parse_server_package_version("VipleStream-Server-2.0.566.zip"), "2.0.566");
+  EXPECT_EQ(self_update::parse_server_package_version("VipleStream-Server-2.0.566-linux-x64.deb"), "2.0.566");
+  EXPECT_EQ(self_update::parse_server_package_version("VipleStream-Server-2.0.566-linux-x64.tar.zst"), "2.0.566");
+  EXPECT_EQ(self_update::parse_server_package_version("VipleStream-Server-2.1.1-windows-x64.zip"), "2.1.1");
+
+  EXPECT_TRUE(self_update::parse_server_package_version("").empty());
+  EXPECT_TRUE(self_update::parse_server_package_version("custom-build.zip").empty());
+  EXPECT_TRUE(self_update::parse_server_package_version("viplestream-server-2.0.566-windows-x64.zip").empty());
+  EXPECT_TRUE(self_update::parse_server_package_version("XVipleStream-Server-2.0.566.zip").empty());
+  EXPECT_TRUE(self_update::parse_server_package_version("VipleStream-Server-2.0.566-windows-x64.ZIP").empty());
+  EXPECT_TRUE(self_update::parse_server_package_version("VipleStream-Server-2.0.566-debug.zip").empty());
+  EXPECT_TRUE(self_update::parse_server_package_version("VipleStream-Server-2.0.566-windows-x64-evil.zip").empty());
+  EXPECT_TRUE(self_update::parse_server_package_version("VipleStream-Server-2.0.566.zip.bak").empty());
+  EXPECT_TRUE(self_update::parse_server_package_version("VipleStream-Server-2.0.566.deb").empty());
+  EXPECT_TRUE(self_update::parse_server_package_version("VipleStream-Server-latest.zip").empty());
+  EXPECT_TRUE(self_update::parse_server_package_version("VipleStream-Server-2.zip").empty());
+  EXPECT_TRUE(self_update::parse_server_package_version("VipleStream-Server-2..0.zip").empty());
+  EXPECT_TRUE(self_update::parse_server_package_version("VipleStream-Server-2.0.566..zip").empty());
+}

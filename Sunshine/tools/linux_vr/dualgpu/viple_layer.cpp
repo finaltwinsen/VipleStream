@@ -58,6 +58,7 @@
 
 #include "../runtime/viple_eye_state.h"
 #include "viple_dual_proto.h"
+#include "viple_layer_ring_policy.h"
 #include "../runtime/viple_xr_proto.h"
 #include "../common/viple_vr_ipc.h"
 
@@ -884,10 +885,19 @@ namespace {
     uint32_t cap_ring_fails = 0;
     uint64_t cap_ring_fail_t0 = 0, cap_ring_retry_at = 0;
     VkFormat cap_fmt = VK_FORMAT_UNDEFINED;
+    std::unordered_map<uint32_t, VkFormatFeatureFlags> cap_fmt_feats[2];  // 快取兩張卡各格式的 optimalTilingFeatures
     VkImage cap_img[2][3] {};
     VkDeviceMemory cap_mem[2][3] {};
     VkDeviceSize cap_size[2][3] {};
     VkImageLayout cap_layout[2][3] {};
+    // BlitScale 來源為 sRGB 時的暫存圖（每眼一張，尺寸與通道順序對齊擷取環，不匯出）
+    struct ScaleTmp {
+      VkImage img = VK_NULL_HANDLE;
+      VkDeviceMemory mem = VK_NULL_HANDLE;
+      uint32_t w = 0, h = 0;
+      VkFormat fmt = VK_FORMAT_UNDEFINED;
+      bool on_b = false;
+    } cap_scale_tmp[2];
     int slot_state[3] {0, 0, 0};  // 0 空、1 已佔、2 已送等 ack
     struct CapFrame {
       uint64_t tick = 0;
@@ -1374,8 +1384,17 @@ namespace {
   // ---------------------------------------------------------------- 多 pass 立體（viple_layer_mp.inc）
   struct MpGlobal {
     int mode = -1;  // 0 關、1 分眼、2 只記錄
-    bool prop = false, ring_made = false, size_warned = false;
-    uint32_t ring_rebuilds = 0;  // XR swapchain 換尺寸時重建擷取環的次數（mp_ensure_ring；有上限，免得兩種尺寸來回換時一直重建）
+    bool prop = false, ring_made = false;
+    uint32_t ring_rebuilds = 0;  // XR swapchain 換尺寸／格式時重建擷取環的次數（無永久上限，受冷卻時間節流）
+    uint64_t last_rebuild_ns = 0;
+    uint32_t pend_w = 0, pend_h = 0;
+    VkFormat pend_fmt = VK_FORMAT_UNDEFINED;
+    uint32_t pend_stable = 0;
+    uint64_t last_pend_tick = ~0ull;
+    bool scaling_active = false;
+    uint64_t scale_frames_total = 0, scale_frames_window = 0, scale_log_ns = 0;
+    uint64_t skip_frames = 0, skip_log_ns = 0;
+    uint64_t scale_tmp_log_ns = 0;
     uint32_t ring_fails = 0;
     uint64_t ring_fail_t0 = 0, ring_retry_at = 0;
     std::atomic<bool> sbs {false};  // 這款遊戲把兩眼並排畫在同一張貼圖（見 mp_sbs_set）：畫進「眼睛 RT 尺寸」的繪圖層改照 viewport 在左半或右半分眼
@@ -1842,8 +1861,84 @@ namespace {
     return true;
   }
 
+  /// 建立 BlitScale sRGB 暫存圖（optimal tiling、TRANSFER_DST｜TRANSFER_SRC，不必匯出）
+  bool make_scale_tmp_image(bool on_b, uint32_t w, uint32_t h, VkFormat fmt, VkImage *img, VkDeviceMemory *mem, ExportImgFail *fail = nullptr) {
+    Disp &d = own_disp(on_b);
+    VkDevice dev = on_b ? g.dev_b : devA();
+    const VkPhysicalDeviceMemoryProperties &mp = on_b ? g.mem_b : g.mem_a;
+    const VkDeviceSize est = (VkDeviceSize) w * h * 4;
+    if (!d.create_image || !d.alloc_mem || !d.bind_img || !d.img_req || !dev) {
+      if (fail) *fail = {"missing_fn", VK_ERROR_EXTENSION_NOT_PRESENT, est};
+      return false;
+    }
+    VkImageCreateInfo ici {VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+    ici.imageType = VK_IMAGE_TYPE_2D;
+    ici.format = fmt;
+    ici.extent = {w, h, 1};
+    ici.mipLevels = 1;
+    ici.arrayLayers = 1;
+    ici.samples = VK_SAMPLE_COUNT_1_BIT;
+    ici.tiling = VK_IMAGE_TILING_OPTIMAL;
+    ici.usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+    ici.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    VkImage im = VK_NULL_HANDLE;
+    VkResult r = d.create_image(dev, &ici, nullptr, &im);
+    if (r != VK_SUCCESS) {
+      if (fail) *fail = {"vkCreateImage", r, est};
+      return false;
+    }
+    VkMemoryRequirements req {};
+    d.img_req(dev, im, &req);
+    uint32_t ty = pick_type(mp, req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    if (ty == UINT32_MAX) {
+      if (d.destroy_image) d.destroy_image(dev, im, nullptr);
+      if (fail) *fail = {"pick_type", VK_ERROR_FEATURE_NOT_PRESENT, req.size};
+      return false;
+    }
+    VkMemoryAllocateInfo ai {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+    ai.allocationSize = req.size;
+    ai.memoryTypeIndex = ty;
+    VkDeviceMemory mm = VK_NULL_HANDLE;
+    r = d.alloc_mem(dev, &ai, nullptr, &mm);
+    if (r != VK_SUCCESS) {
+      if (d.destroy_image) d.destroy_image(dev, im, nullptr);
+      if (fail) *fail = {"vkAllocateMemory", r, req.size};
+      return false;
+    }
+    r = d.bind_img(dev, im, mm, 0);
+    if (r != VK_SUCCESS) {
+      if (d.destroy_image) d.destroy_image(dev, im, nullptr);
+      if (d.free_mem) d.free_mem(dev, mm, nullptr);
+      if (fail) *fail = {"vkBindImageMemory", r, req.size};
+      return false;
+    }
+    *img = im;
+    *mem = mm;
+    return true;
+  }
+
+  /// 釋放單眼的 BlitScale sRGB 暫存圖（依 t.on_b 決定所屬裝置；dev_override 用於關裝置時）
+  void drop_scale_tmp_eye(int e, VkDevice dev_override = VK_NULL_HANDLE) {
+    State::ScaleTmp &t = g.cap_scale_tmp[e];
+    if (t.img || t.mem) {
+      Disp &d = own_disp(t.on_b);
+      VkDevice dev = dev_override ? dev_override : (t.on_b ? g.dev_b : devA());
+      if (dev) {
+        if (t.img && d.destroy_image) d.destroy_image(dev, t.img, nullptr);
+        if (t.mem && d.free_mem) d.free_mem(dev, t.mem, nullptr);
+      }
+    }
+    t = {};
+  }
+
+  /// 釋放兩眼的 BlitScale sRGB 暫存圖
+  void drop_scale_tmp() {
+    for (int e = 0; e < 2; e++) drop_scale_tmp_eye(e);
+  }
+
   /// 釋放兩張卡上已建立的擷取環影像與記憶體（含部分建立失敗時的清理）
   void drop_cap_ring_slots() {
+    drop_scale_tmp();
     for (int e = 0; e < 2; e++) {
       const bool on_b = cap_on_b(e);
       Disp &d = own_disp(on_b);
@@ -3099,6 +3194,16 @@ namespace {
       for (int e = 0; e < 2; e++)
         for (int s = 0; s < 3; s++)
           if (g.cap_mem[e][s]) vos::export_forget(cap_on_b(e) ? g.dev_b : devA(), g.cap_mem[e][s]);
+      {
+        bool has_tmp_a = false;
+        for (int e = 0; e < 2; e++)
+          if (!g.cap_scale_tmp[e].on_b && (g.cap_scale_tmp[e].img || g.cap_scale_tmp[e].mem)) has_tmp_a = true;
+        if (has_tmp_a) {
+          if (g.A.device_wait) g.A.device_wait(dev);
+          for (int e = 0; e < 2; e++)
+            if (!g.cap_scale_tmp[e].on_b) drop_scale_tmp_eye(e, dev);
+        }
+      }
       if (g.dev_b) {
         if (g.B.device_wait) g.B.device_wait(g.dev_b);
         if (g.layer_destroy && g.B.destroy_device) {

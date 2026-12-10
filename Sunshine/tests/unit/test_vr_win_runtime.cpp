@@ -471,3 +471,13 @@ TEST(VrWinRuntime, VerifyVrPackage) {
     EXPECT_NE(r.why.find("missing"), std::string::npos);
   }
 }
+
+TEST(VrWinRuntime, SteamVrLaunchUrl) {
+  const std::map<std::string, std::string> vr_ids {
+    {"488310", "VR"},
+    {"1341490", "openxr"},
+  };
+  EXPECT_EQ(wr::steam_vr_launch_url(488310, vr_ids), "steam://launch/488310/VR");
+  EXPECT_EQ(wr::steam_vr_launch_url(1341490, vr_ids), "steam://launch/1341490/openxr");
+  EXPECT_EQ(wr::steam_vr_launch_url(999999, vr_ids), "steam://launch/999999/VR");
+}

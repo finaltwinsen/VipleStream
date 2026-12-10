@@ -7,6 +7,7 @@
 #include "src/vr/vr_dualgpu_profiles.h"
 #include "src/vr/vr_dualgpu_state.h"
 #include "tools/linux_vr/common/viple_vr_ipc.h"
+#include "tools/linux_vr/dualgpu/viple_layer_ring_policy.h"
 
 #include <filesystem>
 #include <fstream>
@@ -245,4 +246,169 @@ TEST(DualGpu, XidWatchSmoke) {
   EXPECT_FALSE(w.poll(&e));  // 測試期間不該有 Xid
   w.stop();
   EXPECT_FALSE(w.poll(&e));
+}
+
+namespace {
+  struct MpRingSim {
+    uint32_t ring_w = 2160;
+    uint32_t ring_h = 2160;
+    uint32_t ring_fmt = 44;  // VK_FORMAT_B8G8R8A8_UNORM
+    uint32_t pend_w = 0;
+    uint32_t pend_h = 0;
+    uint32_t pend_fmt = 0;
+    uint32_t stable = 0;
+    uint32_t rebuilds = 0;
+    uint64_t last_rebuild_ns = 0;
+    uint64_t now_ns = 100000000000ull;
+
+    MpRingAction step(uint32_t rect_w, uint32_t rect_h, uint32_t fmt, bool blit_ok, uint64_t dt_ns = 11111111ull) {
+      now_ns += dt_ns;
+      if (ring_w == rect_w && ring_h == rect_h && ring_fmt == fmt) {
+        pend_w = pend_h = pend_fmt = stable = 0;
+      } else {
+        if (pend_w == rect_w && pend_h == rect_h && pend_fmt == fmt) {
+          ++stable;
+        } else {
+          pend_w = rect_w;
+          pend_h = rect_h;
+          pend_fmt = fmt;
+          stable = 1;
+        }
+      }
+      const uint64_t ns_since = last_rebuild_ns ? (now_ns - last_rebuild_ns) : 0;
+      const MpRingAction act = mp_ring_action(ring_w, ring_h, ring_fmt, rect_w, rect_h, fmt, stable, rebuilds, ns_since, blit_ok);
+      if (act == MpRingAction::Rebuild) {
+        ring_w = rect_w;
+        ring_h = rect_h;
+        ring_fmt = fmt;
+        pend_w = pend_h = pend_fmt = stable = 0;
+        ++rebuilds;
+        last_rebuild_ns = now_ns;
+      }
+      return act;
+    }
+  };
+}  // namespace
+
+TEST(DualGpu, MpRingPolicyBasics) {
+  EXPECT_EQ(mp_ring_action(0, 0, 0, 2160, 2160, 44, 1, 0, 0, true), MpRingAction::Rebuild);
+  EXPECT_EQ(mp_ring_action(2160, 2160, 44, 0, 2160, 44, 1, 0, 0, true), MpRingAction::Skip);
+  EXPECT_EQ(mp_ring_action(2160, 2160, 44, 2160, 2160, 44, 0, 0, 0, false), MpRingAction::Copy);
+}
+
+TEST(DualGpu, MpRingOneTimeResizeRebuildsAtFrame30) {
+  MpRingSim sim;
+  EXPECT_EQ(sim.step(2160, 2160, 44, true), MpRingAction::Copy);
+  for (int i = 1; i <= 29; ++i) {
+    EXPECT_EQ(sim.step(2592, 2592, 44, true), MpRingAction::BlitScale) << "frame " << i;
+  }
+  EXPECT_EQ(sim.rebuilds, 0u);
+  EXPECT_EQ(sim.step(2592, 2592, 44, true), MpRingAction::Rebuild);
+  EXPECT_EQ(sim.rebuilds, 1u);
+  EXPECT_EQ(sim.ring_w, 2592u);
+  EXPECT_EQ(sim.ring_h, 2592u);
+  EXPECT_EQ(sim.step(2592, 2592, 44, true), MpRingAction::Copy);
+}
+
+TEST(DualGpu, MpRingDynamicJitterEvery5FramesScalesForever) {
+  MpRingSim sim;
+  int copies = 0, blits = 0;
+  for (int f = 0; f < 300; ++f) {
+    const uint32_t side = (f / 5) % 2 == 0 ? 1944u : 1816u;
+    const MpRingAction act = sim.step(side, side, 44, true);
+    ASSERT_NE(act, MpRingAction::Rebuild) << "frame " << f;
+    ASSERT_NE(act, MpRingAction::Skip) << "frame " << f;
+    if (act == MpRingAction::Copy) ++copies;
+    else if (act == MpRingAction::BlitScale) ++blits;
+  }
+  EXPECT_EQ(copies, 0);
+  EXPECT_EQ(blits, 300);
+  EXPECT_EQ(sim.rebuilds, 0u);
+}
+
+TEST(DualGpu, MpRingRebuildRateLimitAndNoPermanentCap) {
+  MpRingSim sim;
+  // 前 2 次重建（各自穩定 30 幀）立即允許，不受 10 秒限制
+  for (int i = 0; i < 29; ++i) EXPECT_EQ(sim.step(2000, 2000, 44, true, 10000000ull), MpRingAction::BlitScale);
+  EXPECT_EQ(sim.step(2000, 2000, 44, true, 10000000ull), MpRingAction::Rebuild);
+  EXPECT_EQ(sim.rebuilds, 1u);
+
+  for (int i = 0; i < 29; ++i) EXPECT_EQ(sim.step(2200, 2200, 44, true, 10000000ull), MpRingAction::BlitScale);
+  EXPECT_EQ(sim.step(2200, 2200, 44, true, 10000000ull), MpRingAction::Rebuild);
+  EXPECT_EQ(sim.rebuilds, 2u);
+
+  // 第 3 次之後需距上次重建至少 10 秒；10 秒內即使穩定超過 30 幀仍先縮放
+  for (int i = 0; i < 40; ++i) {
+    EXPECT_EQ(sim.step(2400, 2400, 44, true, 100000000ull), MpRingAction::BlitScale);  // 4 秒
+  }
+  EXPECT_EQ(sim.rebuilds, 2u);
+  // 滿 10 秒後立刻重建，且之後（包含超過 8 次）永遠不會永久停止
+  EXPECT_EQ(sim.step(2400, 2400, 44, true, 6000000000ull), MpRingAction::Rebuild);
+  EXPECT_EQ(sim.rebuilds, 3u);
+
+  for (uint32_t k = 4; k <= 12; ++k) {
+    const uint32_t sz = 2000u + k * 16u;
+    for (int i = 0; i < 29; ++i) EXPECT_EQ(sim.step(sz, sz, 44, true, 100000000ull), MpRingAction::BlitScale);
+    EXPECT_EQ(sim.step(sz, sz, 44, true, 10000000000ull), MpRingAction::Rebuild);
+    EXPECT_EQ(sim.rebuilds, k);
+  }
+}
+
+TEST(DualGpu, MpRingFormatMismatchWithoutBlitSkipsUntilStableRebuild) {
+  MpRingSim sim;
+  // 格式不同（44 -> 37）且不支援 blit：前 29 幀跳過、不崩不永久停，第 30 幀重建成新格式後恢復 Copy
+  for (int i = 1; i <= 29; ++i) {
+    EXPECT_EQ(sim.step(2160, 2160, 37, false), MpRingAction::Skip) << "frame " << i;
+  }
+  EXPECT_EQ(sim.step(2160, 2160, 37, false), MpRingAction::Rebuild);
+  EXPECT_EQ(sim.ring_fmt, 37u);
+  EXPECT_EQ(sim.step(2160, 2160, 37, false), MpRingAction::Copy);
+
+  // 格式不同但支援 blit 時，前 29 幀先走 BlitScale，第 30 幀重建
+  for (int i = 1; i <= 29; ++i) {
+    EXPECT_EQ(sim.step(2160, 2160, 44, true), MpRingAction::BlitScale) << "frame " << i;
+  }
+  EXPECT_EQ(sim.step(2160, 2160, 44, true), MpRingAction::Rebuild);
+  EXPECT_EQ(sim.ring_fmt, 44u);
+}
+
+TEST(DualGpu, MpScaleTmpFormatPolicy) {
+  // sRGB 來源 → B8G8R8A8_UNORM 環（44）：暫存圖為 B8G8R8A8_SRGB（50）
+  EXPECT_EQ(mp_scale_tmp_format(kVkFormatB8G8R8A8Srgb, kVkFormatB8G8R8A8Unorm), kVkFormatB8G8R8A8Srgb);
+  // sRGB 來源 → R8G8B8A8_UNORM 環（37）：暫存圖為 R8G8B8A8_SRGB（43）
+  EXPECT_EQ(mp_scale_tmp_format(kVkFormatR8G8B8A8Srgb, kVkFormatR8G8B8A8Unorm), kVkFormatR8G8B8A8Srgb);
+  // 通道順序不同的 sRGB 來源：暫存圖必須對齊擷取環的通道順序，交由 blit 轉換通道、copy 維持同序
+  EXPECT_EQ(mp_scale_tmp_format(kVkFormatR8G8B8A8Srgb, kVkFormatB8G8R8A8Unorm), kVkFormatB8G8R8A8Srgb);
+  EXPECT_EQ(mp_scale_tmp_format(kVkFormatB8G8R8A8Srgb, kVkFormatR8G8B8A8Unorm), kVkFormatR8G8B8A8Srgb);
+  // UNORM 來源直接 blit 進 UNORM 環，不需要暫存圖
+  EXPECT_EQ(mp_scale_tmp_format(kVkFormatB8G8R8A8Unorm, kVkFormatB8G8R8A8Unorm), kVkFormatUndefined);
+  EXPECT_EQ(mp_scale_tmp_format(kVkFormatR8G8B8A8Unorm, kVkFormatR8G8B8A8Unorm), kVkFormatUndefined);
+  EXPECT_EQ(mp_scale_tmp_format(kVkFormatR8G8B8A8Unorm, kVkFormatB8G8R8A8Unorm), kVkFormatUndefined);
+  // 非 8 位元格式或非 UNORM 環皆不使用暫存圖
+  EXPECT_EQ(mp_scale_tmp_format(97u /* R16G16B16A16_SFLOAT */, kVkFormatR8G8B8A8Unorm), kVkFormatUndefined);
+  EXPECT_EQ(mp_scale_tmp_format(kVkFormatB8G8R8A8Srgb, kVkFormatB8G8R8A8Srgb), kVkFormatUndefined);
+  EXPECT_EQ(mp_scale_tmp_format(kVkFormatB8G8R8A8Srgb, kVkFormatUndefined), kVkFormatUndefined);
+}
+
+TEST(DualGpu, MpRectJitterPolicy) {
+  for (uint64_t f = 0; f < 7; ++f) EXPECT_EQ(mp_rect_jitter_pct(f), 100);
+  for (uint64_t f = 7; f < 14; ++f) EXPECT_EQ(mp_rect_jitter_pct(f), 94);
+  for (uint64_t f = 14; f < 21; ++f) EXPECT_EQ(mp_rect_jitter_pct(f), 88);
+  EXPECT_EQ(mp_rect_jitter_pct(21), 100);
+
+  int32_t w = 2161, h = 2160;
+  mp_apply_rect_jitter(w, h, 100);
+  EXPECT_EQ(w, 2161);
+  EXPECT_EQ(h, 2160);
+
+  mp_apply_rect_jitter(w, h, 94);
+  // 2161 * 94 / 100 = 2031 -> 偶數 2030；2160 * 94 / 100 = 2030 -> 2030
+  EXPECT_EQ(w, 2030);
+  EXPECT_EQ(h, 2030);
+
+  w = 2;
+  h = 1;
+  mp_apply_rect_jitter(w, h, 88);
+  EXPECT_EQ(w, 2);
+  EXPECT_EQ(h, 1);
 }

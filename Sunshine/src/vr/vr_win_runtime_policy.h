@@ -48,6 +48,7 @@
 #include <cwctype>
 #include <filesystem>
 #include <functional>
+#include <map>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -809,6 +810,15 @@ namespace vr::win_runtime {
         return single_rt_ok;
     }
     return false;
+  }
+
+  /// 依 steamapps.vrmanifest（appid → "VR" / "openxr"）決定 Windows runtime 路徑要送給 Steam 的啟動網址；
+  /// 查得到這款就用它的選項（"VR" 或 "openxr"），查不到才退回 "VR"。
+  inline std::string steam_vr_launch_url(uint32_t appid, const std::map<std::string, std::string> &vr_ids) {
+    const std::string id = std::to_string(appid);
+    const auto it = vr_ids.find(id);
+    const std::string_view suffix = (it != vr_ids.end() && !it->second.empty()) ? std::string_view(it->second) : std::string_view("VR");
+    return "steam://launch/" + id + "/" + std::string(suffix);
   }
 
 }  // namespace vr::win_runtime

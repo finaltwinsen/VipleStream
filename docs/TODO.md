@@ -34,6 +34,18 @@
     右眼的擷取與編碼。要省到算圖得認出它的單眼版（像 Unity 那條的 shader 改寫）。先量：`dual-test.conf` 的
     `layer_extra = VIPLE_MIRROR_MVS=2` 看 `MVS-STAT` 的 draw 分類。
   - 有 EULA 的遊戲第一次要使用者自己在主機上接受（All-In-One Sports VR、Pixel Dungeon VR 還沒測到遊戲本體）。
+  - **Windows 雙卡（12-10 host 實測，5060 Ti＋降頻的 1660 Ti）**：
+    - Moss 兩款裁切正確，但兩張卡沒有分工（`notSplitting`），fps 很低；
+    - Assetto Corsa Competizione 右眼明顯比左眼暗（平均亮度約 27 對 51），推測是遊戲的自動曝光在兩張卡上算得不一樣；
+    - Sword Trip 在遊戲卸載 OpenXR 時當掉，下一場會自動退回 SteamVR；
+    - Tilt Brush 只看到黑底和控制器；
+    - 頭盔裡的協商提示（notice 7）要戴上才看得到，還沒有人看過。
+  - runtime 單卡路徑遇到動態解析度時，每次 imageRect 改變都重建擷取環，沒有次數上限（`viple_xr_capture.h`）。
+    要改成 layer 2.0.569 的做法：新尺寸穩定 30 幀才重建，其餘時間縮放進現有的環。
+  - 「自動」之後要對所有遊戲走相容階梯（12-10 使用者決定；2.1.1 先只對清單上的遊戲開雙卡）。要先補兩樣：
+    - 兩眼一致性檢查：定期比左右眼縮圖的亮度與結構，抓「一隻眼畫錯但不是全黑」；
+    - 匿名 log 回傳的相容結果。
+  - CachyOS 12-10 在 2.0.562 出現過一次 Xid 31，之後沒再出現，原因沒查。
   驗：使用者從頭盔的 App 清單選桌球、CachyOS 常駐 server 自動一卡一眼，兩眼同步、延遲不高於單路。
 - **§VR-RFI 丟張後作廢參考（Linux host，2.0.482）** — 恢復從等 8 張的波降到一兩張；12-08 配戴「停頓確實縮短，但還感覺得到輕微的停頓」。剩：
   - 參考緩衝 7 張偏緊：真實丟包下回報晚到時 `span` 常落在 5～6，再多就退回 IDR（12-08 一場 110 秒有 2 次）。評估加深
@@ -52,6 +64,8 @@
 依優先順序。標「等一卡一眼」的會動到同一批檔案（`session.cpp`、`streaming/xr/`、`video.cpp`），要等那一段提交後再開始。
 
 ### 主機（Sunshine）
+- **Linux 一卡一眼開擷取失敗時重試** — 現在開一次失敗就放棄。重試要用收場打得斷的等待，目前沒有可以等的收場事件。
+- **SC-HID 溫和模式的腳本把「被閘門停用」與 pnputil 回 259 當成失敗** — 兩者都是正常狀態。驗：對已停用的裝置跑一次，結果要是成功。
 - **遊戲離開 VR 後卡住時告訴頭盔（§VR-GAME-STUCK 只在 host 收場）** — 2.0.439 起 host 會在遊戲退出 VR、行程卡住 10～60 秒後收場並關遊戲，
   但頭盔只看到串流結束、沒有說明。沿用 §VR-GAME-CRASH 的 STATE code 管道加一個新 code，client 顯示「遊戲沒有正常關閉，已幫你關掉」。
   驗：假遊戲呼叫 VR_Shutdown 後不結束（CPU 0 與忙迴圈各一次），頭盔顯示訊息；桌球正常結束不受影響。
@@ -80,6 +94,12 @@
 
 ### Qt client（Windows／Linux／頭盔）
 
+- **經中繼的串流（12-10 跟 2.0.417 對照，原本就這樣）**：
+  - client 經中繼時 RTSP 埠寫死 48010（`session.cpp`）；
+  - 只能經中繼連到主機時，命令列 `quit` 會卡 3 分鐘以上；
+  - 兩端都選 UDP，中繼卻把 server 端綁成 WebSocket，所以影像走 WebSocket 隧道：約 30～45 fps，碼率停在 1 Mbps 的下限。
+
+  驗：經中繼跑 REMNANT 60 秒，fps 與丟幀接近直連。
 - **Windows 更新不再經過 PowerShell** — 未簽章的程式用 PowerShell 編碼指令覆蓋自己，疑似是被 Defender 判成木馬的原因（11-29、12-04）。
   改成執行中的 exe 先改名，由程式自己解壓、核對 sha256、覆蓋、失敗還原。驗：`update_e2e.sh pre`；誤判有沒有消失要觀察幾版。
 - **Windows client 帶上 VC 執行元件（`vcruntime140*.dll`、`msvcp140*.dll`）** — 沒裝過執行元件的 Windows 開不起來，README 與安裝包

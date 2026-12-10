@@ -81,6 +81,7 @@ int mp_sc_eye(uint64_t key) {
 bool mp_read_proj_views(VipleEyeState::ProjView out[2]) {
   map_eye();
   if (!g.eye || !(g.eye->flags & kVipleEyeFlagProjRect) || g.eye->pid != (uint32_t) getpid()) return false;
+  bool ok = false;
   for (int tries = 0; tries < 16; tries++) {
     const uint32_t s1 = __atomic_load_n(&g.eye->proj_rect_seq, __ATOMIC_ACQUIRE);
     if (s1 & 1u) continue;
@@ -88,9 +89,32 @@ bool mp_read_proj_views(VipleEyeState::ProjView out[2]) {
     out[1] = g.eye->proj_view[1];
     std::atomic_thread_fence(std::memory_order_acquire);
     const uint32_t s2 = __atomic_load_n(&g.eye->proj_rect_seq, __ATOMIC_RELAXED);
-    if (s1 == s2) return out[0].valid != 0 || out[1].valid != 0;
+    if (s1 == s2) {
+      ok = out[0].valid != 0 || out[1].valid != 0;
+      break;
+    }
   }
-  return false;
+  if (!ok) return false;
+  // 測試鉤子：從 server 下發的 profile（含 dual-test.conf）讀一次設定，只縮裁切與建環寬高，偏移不變
+  static const bool kRectJitter = [] {
+    const char *e = vcfg("VIPLE_TEST_RECT_JITTER");
+    const bool on = e && e[0] && e[0] != '0';
+    if (on) {
+      logf("test hook VIPLE_TEST_RECT_JITTER enabled: proj_view width/height rotates 100%/94%/88% every 7 frames");
+    }
+    return on;
+  }();
+  if (kRectJitter) {
+    static uint64_t jitter_frames = 0;
+    const int pct = mp_rect_jitter_pct(jitter_frames++);
+    if (pct != 100) {
+      for (int e = 0; e < 2; e++) {
+        if (!out[e].valid || out[e].w <= 0 || out[e].h <= 0) continue;
+        mp_apply_rect_jitter(out[e].w, out[e].h, pct);
+      }
+    }
+  }
+  return true;
 }
 
 const char *mp_tag_name(int t) { return t == 1 ? "左眼" : t == 2 ? "右眼" : t == 3 ? "共用" : t == 4 ? "並排" : "未知"; }
@@ -338,7 +362,7 @@ void mp_end_rp(Cb *c) {
 
 // ---------------------------------------------------------------- 擷取
 
-void mp_record_eye(bool on_b, VkCommandBuffer cb, VkImage src, uint32_t layer, VkImageLayout src_layout, int32_t src_x, int32_t src_y, uint32_t w, uint32_t h, VkImage dst, VkImageLayout dst_old, bool raw_copy) {
+void mp_record_eye(bool on_b, VkCommandBuffer cb, VkImage src, uint32_t layer, VkImageLayout src_layout, int32_t src_x, int32_t src_y, uint32_t src_w, uint32_t src_h, VkImage dst, VkImageLayout dst_old, uint32_t dst_w, uint32_t dst_h, bool raw_copy, VkFilter blit_filter, VkImage scale_tmp = VK_NULL_HANDLE) {
   Disp &d = own_disp(on_b);
   if (!d.cmd_barrier) return;
   VkImageLayout sl = src_layout == VK_IMAGE_LAYOUT_UNDEFINED || src_layout == VK_IMAGE_LAYOUT_PREINITIALIZED ? VK_IMAGE_LAYOUT_GENERAL : src_layout;
@@ -354,23 +378,45 @@ void mp_record_eye(bool on_b, VkCommandBuffer cb, VkImage src, uint32_t layer, V
     d.cmd_barrier(cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, nullptr, 0, nullptr, 1, &b);
   };
   barrier(src, layer, sl, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT);
-  barrier(dst, 0, dst_old == VK_IMAGE_LAYOUT_UNDEFINED ? VK_IMAGE_LAYOUT_UNDEFINED : VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_ACCESS_MEMORY_READ_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
-  if (raw_copy && d.cmd_copy_img) {
-    // 同樣是 32 位元、通道順序相同（UNORM／SRGB）：位元原樣搬，擷取環裡是 sRGB 編碼過的值
-    VkImageCopy cp {};
-    cp.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, layer, 1};
-    cp.srcOffset = {src_x, src_y, 0};
-    cp.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-    cp.extent = {w, h, 1};
-    d.cmd_copy_img(cb, src, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &cp);
-  } else if (d.cmd_blit) {
+  if (scale_tmp != VK_NULL_HANDLE && d.cmd_blit && d.cmd_copy_img) {
+    // sRGB 來源縮放：先 blit（LINEAR）進同通道順序的 sRGB 暫存圖讓硬體編碼回 sRGB，再逐位元複製進 UNORM 擷取環。
+    // 同一張暫存圖在同一個 queue 上連幀重複使用：blit 前等前一幀的 TRANSFER 讀取做完，copy 前轉為 TRANSFER_SRC。
+    barrier(scale_tmp, 0, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_ACCESS_TRANSFER_READ_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
     VkImageBlit bl {};
     bl.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, layer, 1};
     bl.srcOffsets[0] = {src_x, src_y, 0};
-    bl.srcOffsets[1] = {src_x + (int32_t) w, src_y + (int32_t) h, 1};
+    bl.srcOffsets[1] = {src_x + (int32_t) src_w, src_y + (int32_t) src_h, 1};
     bl.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-    bl.dstOffsets[1] = {(int32_t) w, (int32_t) h, 1};
-    d.cmd_blit(cb, src, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &bl, VK_FILTER_NEAREST);
+    bl.dstOffsets[0] = {0, 0, 0};
+    bl.dstOffsets[1] = {(int32_t) dst_w, (int32_t) dst_h, 1};
+    d.cmd_blit(cb, src, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, scale_tmp, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &bl, blit_filter);
+    barrier(scale_tmp, 0, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT);
+    barrier(dst, 0, dst_old == VK_IMAGE_LAYOUT_UNDEFINED ? VK_IMAGE_LAYOUT_UNDEFINED : VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_ACCESS_MEMORY_READ_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
+    VkImageCopy cp {};
+    cp.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    cp.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    cp.extent = {dst_w, dst_h, 1};
+    d.cmd_copy_img(cb, scale_tmp, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &cp);
+  } else {
+    barrier(dst, 0, dst_old == VK_IMAGE_LAYOUT_UNDEFINED ? VK_IMAGE_LAYOUT_UNDEFINED : VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_ACCESS_MEMORY_READ_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
+    if (raw_copy && src_w == dst_w && src_h == dst_h && d.cmd_copy_img) {
+      // 同樣是 32 位元、通道順序相同（UNORM／SRGB）且尺寸 1:1：位元原樣搬，擷取環裡是 sRGB 編碼過的值
+      VkImageCopy cp {};
+      cp.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, layer, 1};
+      cp.srcOffset = {src_x, src_y, 0};
+      cp.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+      cp.extent = {dst_w, dst_h, 1};
+      d.cmd_copy_img(cb, src, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &cp);
+    } else if (d.cmd_blit) {
+      VkImageBlit bl {};
+      bl.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, layer, 1};
+      bl.srcOffsets[0] = {src_x, src_y, 0};
+      bl.srcOffsets[1] = {src_x + (int32_t) src_w, src_y + (int32_t) src_h, 1};
+      bl.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+      bl.dstOffsets[0] = {0, 0, 0};
+      bl.dstOffsets[1] = {(int32_t) dst_w, (int32_t) dst_h, 1};
+      d.cmd_blit(cb, src, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &bl, blit_filter);
+    }
   }
   barrier(dst, 0, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_MEMORY_READ_BIT);
   barrier(src, layer, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, sl, VK_ACCESS_TRANSFER_READ_BIT, VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT);
@@ -390,6 +436,12 @@ void mp_cap_reset(std::unique_lock<DevMu> &lk) {
   g_mp.disconnects++;
   g_mp.reconnect_at = now_ns() + 500000000ull;
   logfmt("多 pass：擷取連線中斷（第 %llu 次），之後每 0.5 秒重連一次；下一個 epoch=%u", (unsigned long long) g_mp.disconnects, g.cap_epoch);
+  {
+    std::lock_guard ck(g.s1b_cmu);
+    if (g.s1b_cjobs[0].empty() && g.s1b_cjobs[1].empty() && !g.s1b_cbusy[0] && !g.s1b_cbusy[1]) {
+      drop_scale_tmp();
+    }
+  }
 }
 
 int mp_connect_once() {
@@ -435,62 +487,175 @@ void mp_note_ring_fail(const char *where, int eye, bool on_b, uint32_t w, uint32
     g_mp.ring_fails, (unsigned long long) (delay_ns / 1000000000ull));
 }
 
-void mp_ensure_ring(std::unique_lock<DevMu> &lk, uint32_t w, uint32_t h, VkFormat fmt) {
-  if (g.cap_failed || !g.dev_b || w == 0 || h == 0) return;
-  if (g_mp.ring_made && (g.cap_w != w || g.cap_h != h || g.cap_fmt != fmt) && g_mp.ring_rebuilds < 8) {
-    logfmt("多 pass：XR swapchain 變成 %ux%u fmt=%d（擷取環是 %ux%u fmt=%d），重建擷取環並重連（第 %u 次）", w, h, (int) fmt, g.cap_w, g.cap_h, (int) g.cap_fmt,
-      g_mp.ring_rebuilds + 1);
-    if (!mp_ring_drop(lk)) return;
-    g_mp.ring_rebuilds++;
+VkFormatFeatureFlags mp_format_opt_features(bool on_b, VkFormat fmt) {
+  const int idx = on_b ? 1 : 0;
+  auto &cache = g.cap_fmt_feats[idx];
+  auto it = cache.find((uint32_t) fmt);
+  if (it != cache.end()) return it->second;
+  VkFormatFeatureFlags feats = 0;
+  VkPhysicalDevice phys = on_b ? g.phys_b : g.phys_a;
+  if (phys && g.next_gipa && g.instance) {
+    auto fp = (PFN_vkGetPhysicalDeviceFormatProperties) g.next_gipa(g.instance, "vkGetPhysicalDeviceFormatProperties");
+    if (fp) {
+      VkFormatProperties props {};
+      fp(phys, fmt, &props);
+      feats = props.optimalTilingFeatures;
+    }
+  }
+  cache[(uint32_t) fmt] = feats;
+  return feats;
+}
+
+bool mp_blit_supported(bool on_b, VkFormat src_fmt, VkFormat dst_fmt) {
+  Disp &d = own_disp(on_b);
+  if (!d.cmd_blit) return false;
+  const VkFormat tmp_fmt = (VkFormat) mp_scale_tmp_format((uint32_t) src_fmt, (uint32_t) dst_fmt);
+  if (tmp_fmt != VK_FORMAT_UNDEFINED && !d.cmd_copy_img) return false;
+  const VkFormat blit_dst = tmp_fmt != VK_FORMAT_UNDEFINED ? tmp_fmt : dst_fmt;
+  const bool src_ok = (mp_format_opt_features(on_b, src_fmt) & VK_FORMAT_FEATURE_BLIT_SRC_BIT) != 0;
+  const bool dst_ok = (mp_format_opt_features(on_b, blit_dst) & VK_FORMAT_FEATURE_BLIT_DST_BIT) != 0;
+  return src_ok && dst_ok;
+}
+
+bool mp_ensure_scale_tmp(std::unique_lock<DevMu> &lk, int e, VkFormat tmp_fmt, ExportImgFail *fail) {
+  const bool on_b = cap_on_b(e);
+  State::ScaleTmp &t = g.cap_scale_tmp[e];
+  if (t.img && t.w == g.cap_w && t.h == g.cap_h && t.fmt == tmp_fmt && t.on_b == on_b) return true;
+  if (t.img || t.mem) {
+    s1b_cap_drain(&lk);
+    {
+      std::lock_guard ck(g.s1b_cmu);
+      if (!g.s1b_cjobs[0].empty() || !g.s1b_cjobs[1].empty() || g.s1b_cbusy[0] || g.s1b_cbusy[1]) {
+        if (fail) *fail = {"drain_timeout", VK_TIMEOUT, 0};
+        return false;
+      }
+    }
+    drop_scale_tmp_eye(e);
+    if (!g.cap_ready || !g.dev_b) {
+      if (fail) *fail = {"ring_reset", VK_ERROR_DEVICE_LOST, 0};
+      return false;
+    }
+  }
+  VkImage im = VK_NULL_HANDLE;
+  VkDeviceMemory mm = VK_NULL_HANDLE;
+  if (!make_scale_tmp_image(on_b, g.cap_w, g.cap_h, tmp_fmt, &im, &mm, fail)) return false;
+  t.img = im;
+  t.mem = mm;
+  t.w = g.cap_w;
+  t.h = g.cap_h;
+  t.fmt = tmp_fmt;
+  t.on_b = on_b;
+  return true;
+}
+
+void mp_note_scale_leave(const char *why) {
+  if (!g_mp.scaling_active) return;
+  logfmt("多 pass：離開縮放模式（累計縮放 %llu 幀，原因：%s）", (unsigned long long) g_mp.scale_frames_total, why);
+  g_mp.scaling_active = false;
+  g_mp.scale_frames_total = 0;
+  g_mp.scale_frames_window = 0;
+  g_mp.scale_log_ns = 0;
+}
+
+MpRingAction mp_ensure_ring(std::unique_lock<DevMu> &lk, uint32_t w, uint32_t h, VkFormat ring_fmt, VkFormat src_fmt0, VkFormat src_fmt1, uint64_t tick) {
+  if (g.cap_failed || !g.dev_b || w == 0 || h == 0) return MpRingAction::Skip;
+  MpRingAction act = MpRingAction::Copy;
+  if (g_mp.ring_made) {
+    if (g.cap_w == w && g.cap_h == h && g.cap_fmt == ring_fmt) {
+      g_mp.pend_w = 0;
+      g_mp.pend_h = 0;
+      g_mp.pend_fmt = VK_FORMAT_UNDEFINED;
+      g_mp.pend_stable = 0;
+      mp_note_scale_leave("尺寸與格式恢復一致");
+    } else {
+      if (g_mp.last_pend_tick != tick) {
+        g_mp.last_pend_tick = tick;
+        if (g_mp.pend_w == w && g_mp.pend_h == h && g_mp.pend_fmt == ring_fmt) {
+          if (g_mp.pend_stable < UINT32_MAX) g_mp.pend_stable++;
+        } else {
+          g_mp.pend_w = w;
+          g_mp.pend_h = h;
+          g_mp.pend_fmt = ring_fmt;
+          g_mp.pend_stable = 1;
+        }
+      }
+      const bool blit_ok = mp_blit_supported(cap_on_b(0), src_fmt0, g.cap_fmt) && mp_blit_supported(cap_on_b(1), src_fmt1, g.cap_fmt);
+      const uint64_t now = now_ns();
+      const uint64_t ns_since_rebuild = g_mp.last_rebuild_ns ? (now >= g_mp.last_rebuild_ns ? now - g_mp.last_rebuild_ns : 0) : 0;
+      act = mp_ring_action(g.cap_w, g.cap_h, (uint32_t) g.cap_fmt, w, h, (uint32_t) ring_fmt, g_mp.pend_stable, g_mp.ring_rebuilds, ns_since_rebuild, blit_ok);
+      if (act == MpRingAction::Rebuild) {
+        const uint32_t old_w = g.cap_w, old_h = g.cap_h;
+        const VkFormat old_fmt = g.cap_fmt;
+        mp_note_scale_leave("重建擷取環");
+        if (!mp_ring_drop(lk)) return MpRingAction::Skip;
+        g_mp.ring_rebuilds++;
+        g_mp.last_rebuild_ns = now_ns();
+        g_mp.pend_w = 0;
+        g_mp.pend_h = 0;
+        g_mp.pend_fmt = VK_FORMAT_UNDEFINED;
+        g_mp.pend_stable = 0;
+        logfmt("多 pass：擷取環重建（第 %u 次，%ux%u fmt=%d → %ux%u fmt=%d）", g_mp.ring_rebuilds, old_w, old_h, (int) old_fmt, w, h, (int) ring_fmt);
+        act = MpRingAction::Copy;  // 重建完成後直接 1:1 複製
+      } else if (act == MpRingAction::Skip) {
+        mp_note_scale_leave("無法 blit 且尚未達重建條件");
+        g_mp.skip_frames++;
+        if (!g_mp.skip_log_ns || now - g_mp.skip_log_ns >= 10000000000ull) {
+          logfmt("多 pass：略過擷取（來源 %ux%u fmt=%d 與環 %ux%u fmt=%d 不符且不支援 blit，等穩定後重建；已略過 %llu 幀）",
+            w, h, (int) src_fmt0, g.cap_w, g.cap_h, (int) g.cap_fmt, (unsigned long long) g_mp.skip_frames);
+          g_mp.skip_log_ns = now;
+        }
+        return MpRingAction::Skip;
+      }
+    }
   }
   if (!g_mp.ring_made) {
     const uint64_t now = now_ns();
-    if (g_mp.ring_retry_at && now < g_mp.ring_retry_at) return;
+    if (g_mp.ring_retry_at && now < g_mp.ring_retry_at) return MpRingAction::Skip;
     ExportImgFail fail {};
     for (int e = 0; e < 2; e++)
       for (int s = 0; s < 3; s++) {
         g.cap_layout[e][s] = VK_IMAGE_LAYOUT_UNDEFINED;
-        if (!make_export_image(cap_on_b(e), w, h, fmt, &g.cap_img[e][s], &g.cap_mem[e][s], &g.cap_size[e][s], &fail)) {
+        if (!make_export_image(cap_on_b(e), w, h, ring_fmt, &g.cap_img[e][s], &g.cap_mem[e][s], &g.cap_size[e][s], &fail)) {
           drop_cap_ring_slots();
-          mp_note_ring_fail("多 pass：建擷取環失敗", e, cap_on_b(e), w, h, fmt, s, fail);
-          return;
+          mp_note_ring_fail("多 pass：建擷取環失敗", e, cap_on_b(e), w, h, ring_fmt, s, fail);
+          return MpRingAction::Skip;
         }
       }
-    g.cap_w = w, g.cap_h = h, g.cap_fmt = fmt;
+    g.cap_w = w, g.cap_h = h, g.cap_fmt = ring_fmt;
     g_mp.ring_made = true;
+    g_mp.pend_w = 0;
+    g_mp.pend_h = 0;
+    g_mp.pend_fmt = VK_FORMAT_UNDEFINED;
+    g_mp.pend_stable = 0;
     if (g_mp.ring_fails > 0) {
-      logfmt("多 pass：建擷取環重試成功（重試 %u 次，%ux%u fmt=%d）", g_mp.ring_fails, w, h, (int) fmt);
+      logfmt("多 pass：建擷取環重試成功（重試 %u 次，%ux%u fmt=%d）", g_mp.ring_fails, w, h, (int) ring_fmt);
     }
     g_mp.ring_fails = 0;
     g_mp.ring_fail_t0 = 0;
     g_mp.ring_retry_at = 0;
-    logfmt("多 pass：擷取環 %ux%u fmt=%d，兩張卡各 3 張", w, h, (int) fmt);
+    logfmt("多 pass：擷取環 %ux%u fmt=%d，兩張卡各 3 張", w, h, (int) ring_fmt);
   }
-  if (g.cap_w != w || g.cap_h != h || g.cap_fmt != fmt) {
-    if (!g_mp.size_warned) logfmt("多 pass：XR swapchain 變成 %ux%u fmt=%d，和擷取環 %ux%u 不同，停止擷取（要重開遊戲）", w, h, (int) fmt, g.cap_w, g.cap_h);
-    g_mp.size_warned = true;
-    g.cap_ready = false;
-    return;
+  if (!g.cap_ready) {
+    const uint64_t now = now_ns();
+    if (now < g_mp.reconnect_at) return MpRingAction::Skip;
+    g_mp.reconnect_at = now + 500000000ull;
+    if (g.cap_sock < 0) g.cap_sock = mp_connect_once();
+    if (g.cap_sock >= 0 && g.cap_sock2 < 0) g.cap_sock2 = mp_connect_once();
+    if (g.cap_sock < 0 || g.cap_sock2 < 0 || !send_init_x2()) {
+      if (g.cap_sock >= 0) vos::conn_close(g.cap_sock);
+      if (g.cap_sock2 >= 0) vos::conn_close(g.cap_sock2);
+      g.cap_sock = g.cap_sock2 = -1;
+      if (g_mp.connect_fails++ % 20 == 0) logfmt("多 pass：連不上 %s（第 %llu 次），繼續重試", viple_xr::kSocketName, (unsigned long long) g_mp.connect_fails);
+      return MpRingAction::Skip;
+    }
+    for (int e = 0; e < 2; e++)
+      for (int s = 0; s < 3; s++) g.cap_layout[e][s] = VK_IMAGE_LAYOUT_UNDEFINED;
+    g.cap_ready = true;
+    g_mp.connects++;
+    logfmt("多 pass：兩條 VXR1 連線已連上（第 %llu 次，epoch=%u；左＝第一張卡、右＝%s）", (unsigned long long) g_mp.connects, g.cap_epoch,
+      g.cap_eye1_on_a ? "也是第一張卡（已停分眼）" : "第二張卡");
   }
-  if (g.cap_ready) return;
-  const uint64_t now = now_ns();
-  if (now < g_mp.reconnect_at) return;
-  g_mp.reconnect_at = now + 500000000ull;
-  if (g.cap_sock < 0) g.cap_sock = mp_connect_once();
-  if (g.cap_sock >= 0 && g.cap_sock2 < 0) g.cap_sock2 = mp_connect_once();
-  if (g.cap_sock < 0 || g.cap_sock2 < 0 || !send_init_x2()) {
-    if (g.cap_sock >= 0) vos::conn_close(g.cap_sock);
-    if (g.cap_sock2 >= 0) vos::conn_close(g.cap_sock2);
-    g.cap_sock = g.cap_sock2 = -1;
-    if (g_mp.connect_fails++ % 20 == 0) logfmt("多 pass：連不上 %s（第 %llu 次），繼續重試", viple_xr::kSocketName, (unsigned long long) g_mp.connect_fails);
-    return;
-  }
-  for (int e = 0; e < 2; e++)
-    for (int s = 0; s < 3; s++) g.cap_layout[e][s] = VK_IMAGE_LAYOUT_UNDEFINED;
-  g.cap_ready = true;
-  g_mp.connects++;
-  logfmt("多 pass：兩條 VXR1 連線已連上（第 %llu 次，epoch=%u；左＝第一張卡、右＝%s）", (unsigned long long) g_mp.connects, g.cap_epoch,
-    g.cap_eye1_on_a ? "也是第一張卡（已停分眼）" : "第二張卡");
+  return act;
 }
 
 // §VR-DUALGPU B5：分眼中途停了（split_off）。第一張卡已經兩眼都畫，XR swapchain 兩層在第一張卡上都是對的：
@@ -512,6 +677,7 @@ void mp_degrade_capture(std::unique_lock<DevMu> &lk) {
     g.cap_layout[1][s] = VK_IMAGE_LAYOUT_UNDEFINED;
   }
   g.cap_eye1_on_a = true;
+  if (g.cap_scale_tmp[1].on_b) drop_scale_tmp_eye(1);
   if (g_mp.ring_made) {
     ExportImgFail fail {};
     for (int s = 0; s < 3; s++) {
@@ -723,8 +889,28 @@ void mp_present(std::unique_lock<DevMu> &lk, VkQueue queue, uint64_t sc, const u
   const bool bgra = im.format == VK_FORMAT_B8G8R8A8_UNORM || im.format == VK_FORMAT_B8G8R8A8_SRGB;
   const bool rgba = im.format == VK_FORMAT_R8G8B8A8_UNORM || im.format == VK_FORMAT_R8G8B8A8_SRGB;
   const VkFormat ring_fmt = bgra ? VK_FORMAT_B8G8R8A8_UNORM : VK_FORMAT_R8G8B8A8_UNORM;
-  mp_ensure_ring(lk, cap_w, cap_h, ring_fmt);
-  if (!g.cap_ready) return;
+  map_eye();
+  const uint64_t tick = (g.eye && g.eye->frame_tick) ? g.eye->frame_tick : g.present_calls;
+  if (tick == g_mp.last_tick) return;  // 同一幀又複製了一次
+  const MpRingAction act = mp_ensure_ring(lk, cap_w, cap_h, ring_fmt, ims[0].format, ims[1].format, tick);
+  if (!g.cap_ready || act == MpRingAction::Skip) return;
+  const VkFormat tmp_fmt = (act == MpRingAction::BlitScale) ? (VkFormat) mp_scale_tmp_format((uint32_t) im.format, (uint32_t) g.cap_fmt) : VK_FORMAT_UNDEFINED;
+  if (tmp_fmt != VK_FORMAT_UNDEFINED) {
+    for (int e = 0; e < 2; e++) {
+      ExportImgFail fail {};
+      if (!mp_ensure_scale_tmp(lk, e, tmp_fmt, &fail)) {
+        mp_note_scale_leave("縮放暫存圖建立失敗");
+        g_mp.skip_frames++;
+        const uint64_t now = now_ns();
+        if (!g_mp.scale_tmp_log_ns || now - g_mp.scale_tmp_log_ns >= 10000000000ull) {
+          logfmt("多 pass：略過縮放擷取（建 sRGB 暫存圖失敗 eye=%d %s %ux%u fmt=%d %s VkResult=%d；已略過 %llu 幀）",
+            e, cap_on_b(e) ? "GPU-B" : "GPU-A", g.cap_w, g.cap_h, (int) tmp_fmt, fail.step, (int) fail.res, (unsigned long long) g_mp.skip_frames);
+          g_mp.scale_tmp_log_ns = now;
+        }
+        return;
+      }
+    }
+  }
   drain_acks();
   if (g_mp.cap_broken.load()) return;
   {
@@ -746,9 +932,6 @@ void mp_present(std::unique_lock<DevMu> &lk, VkQueue queue, uint64_t sc, const u
       drain_acks();
     }
   }
-  map_eye();
-  uint64_t tick = (g.eye && g.eye->frame_tick) ? g.eye->frame_tick : g.present_calls;
-  if (tick == g_mp.last_tick) return;  // 同一幀又複製了一次
   g_mp.last_tick = tick;
   State::CapFrame *cf = s1b_cap_claim(tick);
   if (!cf) {
@@ -782,10 +965,31 @@ void mp_present(std::unique_lock<DevMu> &lk, VkQueue queue, uint64_t sc, const u
   VkImageLayout lays[2];
   for (int e = 0; e < 2; e++) lays[e] = ims[e].sub_layout != VK_IMAGE_LAYOUT_UNDEFINED ? ims[e].sub_layout : ims[e].layout;
   const VkImageLayout lay = lays[0];
+  const bool use_raw_copy = (act == MpRingAction::Copy) && (bgra || rgba);
+  const VkFilter blit_filter = (act == MpRingAction::BlitScale) ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;
+  if (act == MpRingAction::BlitScale) {
+    const uint64_t now = now_ns();
+    if (!g_mp.scaling_active) {
+      g_mp.scaling_active = true;
+      g_mp.scale_frames_total = 0;
+      g_mp.scale_frames_window = 0;
+      g_mp.scale_log_ns = now;
+      logfmt("多 pass：進入縮放模式（來源 %ux%u fmt=%d → 擷取環 %ux%u fmt=%d）", cap_w, cap_h, (int) im.format, g.cap_w, g.cap_h, (int) g.cap_fmt);
+    }
+    g_mp.scale_frames_total++;
+    g_mp.scale_frames_window++;
+    if (now - g_mp.scale_log_ns >= 10000000000ull) {
+      logfmt("多 pass：縮放模式摘要（過去 %.1f 秒縮放了 %llu 幀，累計 %llu 幀；來源 %ux%u → 環 %ux%u）",
+        (now - g_mp.scale_log_ns) / 1e9, (unsigned long long) g_mp.scale_frames_window, (unsigned long long) g_mp.scale_frames_total,
+        cap_w, cap_h, g.cap_w, g.cap_h);
+      g_mp.scale_log_ns = now;
+      g_mp.scale_frames_window = 0;
+    }
+  }
   if (g_mp.caps < 3) logfmt("多 pass：擷取 tick=%llu swapchain=%llx %ux%u L=(%d,%d %ux%u arr=%u) R=(%d,%d %ux%u arr=%u) fmt=%d layout=%d → 環 %ux%u fmt=%d（%s）",
     (unsigned long long) tick, (unsigned long long) src_key[0], im.w, im.h,
     src_x[0], src_y[0], cap_w, cap_h, src_layer[0], src_x[1], src_y[1], cap_w, cap_h, src_layer[1],
-    (int) im.format, (int) lay, cap_w, cap_h, (int) ring_fmt, (bgra || rgba) ? "原樣複製" : "blit");
+    (int) im.format, (int) lay, g.cap_w, g.cap_h, (int) g.cap_fmt, use_raw_copy ? "原樣複製" : (act == MpRingAction::BlitScale ? "blit縮放" : "blit"));
   for (int e = 0; e < 2; e++) {
     bool on_b = cap_on_b(e);  // §VR-DUALGPU B5：停分眼之後兩眼都從第一張卡的 XR swapchain 拷
     Disp &d = own_disp(on_b);
@@ -800,7 +1004,8 @@ void mp_present(std::unique_lock<DevMu> &lk, VkQueue queue, uint64_t sc, const u
       logfmt("多 pass：擷取的 command buffer begin 失敗 eye=%d slot=%u %d", e, s, (int) rb);
       return;
     }
-    mp_record_eye(on_b, cb, on_b ? ims[e].b : as_h<VkImage>(src_key[e]), src_layer[e], lays[e], src_x[e], src_y[e], cap_w, cap_h, g.cap_img[e][s], g.cap_layout[e][s], bgra || rgba);
+    const VkImage scale_tmp = (tmp_fmt != VK_FORMAT_UNDEFINED) ? g.cap_scale_tmp[e].img : VK_NULL_HANDLE;
+    mp_record_eye(on_b, cb, on_b ? ims[e].b : as_h<VkImage>(src_key[e]), src_layer[e], lays[e], src_x[e], src_y[e], cap_w, cap_h, g.cap_img[e][s], g.cap_layout[e][s], g.cap_w, g.cap_h, use_raw_copy, blit_filter, scale_tmp);
     g.cap_layout[e][s] = VK_IMAGE_LAYOUT_GENERAL;
     if (VkResult re = d.end_cb(cb); re != VK_SUCCESS) {
       logfmt("多 pass：擷取的 command buffer end 失敗 eye=%d slot=%u %d", e, s, (int) re);
