@@ -185,6 +185,9 @@ TEST(VrWinRuntime, ClassifyWaitFailure) {
   EXPECT_EQ(wr::classify_wait_failure(true, false), wr::wait_fail_e::game_exited);
   EXPECT_EQ(wr::classify_wait_failure(true, true), wr::wait_fail_e::runtime_not_connected);
   EXPECT_STRNE(wr::wait_failure_name(wr::wait_fail_e::game_exited), "?");
+  const std::string timeout_msg = wr::wait_failure_name(wr::wait_fail_e::host_action_required);
+  EXPECT_EQ(timeout_msg.find("waiting for the user"), std::string::npos);
+  EXPECT_NE(timeout_msg.find("90 s"), std::string::npos);
 }
 
 TEST(VrWinRuntime, DecideOk) {

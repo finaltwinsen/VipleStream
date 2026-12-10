@@ -30,17 +30,26 @@
 
 namespace vr::host_action {
   /// 規格第 2 節：`waiting for user response` 之後這麼久沒有 `continues`＝要使用者在主機上處理
-  /// （正常啟動的 ShowInterstitials／CreatingProcess 同一秒內就 continues）
   constexpr int64_t k_grace_ms = 2000;
+  /// Premium Bowling 等遊戲第一次啟動時 ShowInterstitials 會跑 2～3 秒，寬限放寬到 8 秒避免誤判成對話框
+  constexpr int64_t k_interstitial_grace_ms = 8000;
   /// 規格第 3 節：HOLD 最久等這麼久（使用者一直沒去主機桌面處理）
   constexpr int64_t k_hold_max_ms = 10LL * 60 * 1000;
   /// 規格第 3 節：遊戲接上之後（ready）等頭盔回來接的上限
   constexpr int64_t k_ready_max_ms = 2LL * 60 * 1000;
 
+  inline int64_t grace_for_task(std::string_view task, int64_t default_grace_ms = k_grace_ms) {
+    if (task == "ShowInterstitials") {
+      return std::max(default_grace_ms, k_interstitial_grace_ms);
+    }
+    return default_grace_ms;
+  }
+
   enum class line_kind_e : uint8_t {
     waiting,  ///< `LaunchApp waiting for user response to <Task> "<細節>"`
     continues,  ///< `LaunchApp continues with user response "<回應>"`（回應不一定等於 Task：ShowLaunchOption 回 "0"）
     changed,  ///< `LaunchApp changed task to <Task> with ""`
+    failed,  ///< `LaunchApp changed task to Failed …`／`LaunchApp failed …`／含 `AppError`
     other,  ///< 其他 GameAction 行
   };
 
@@ -100,6 +109,40 @@ namespace vr::host_action {
       }
       return s.substr(pos, e - pos);
     }
+
+    /// 清理可印 ASCII 原因字串（去頭尾空白、引號改單引號、限制長度）
+    inline std::string sanitize_reason(std::string_view s) {
+      std::string out;
+      out.reserve(std::min<size_t>(s.size(), 96));
+      for (const char c : s) {
+        if (out.size() >= 96) {
+          break;
+        }
+        if (c >= 0x20 && c <= 0x7E) {
+          out.push_back(c == '"' ? '\'' : c);
+        }
+      }
+      while (!out.empty() && out.front() == ' ') {
+        out.erase(out.begin());
+      }
+      while (!out.empty() && out.back() == ' ') {
+        out.pop_back();
+      }
+      return out;
+    }
+
+    /// 取出 `Failed with "..."` 裡的內容
+    inline std::string extract_quoted(std::string_view s) {
+      const size_t q1 = s.find('"');
+      if (q1 == std::string_view::npos) {
+        return {};
+      }
+      const size_t q2 = s.find('"', q1 + 1);
+      if (q2 == std::string_view::npos || q2 <= q1 + 1) {
+        return {};
+      }
+      return sanitize_reason(s.substr(q1 + 1, q2 - q1 - 1));
+    }
   }  // namespace detail
 
   /**
@@ -122,6 +165,7 @@ namespace vr::host_action {
     constexpr std::string_view k_waiting = "LaunchApp waiting for user response to ";
     constexpr std::string_view k_continues = "LaunchApp continues with user response ";
     constexpr std::string_view k_changed = "LaunchApp changed task to ";
+    constexpr std::string_view k_failed = "LaunchApp failed";
     if (rest.substr(0, k_waiting.size()) == k_waiting) {
       r.kind = line_kind_e::waiting;
       r.task = sanitize_task(detail::word(rest, k_waiting.size()));
@@ -129,8 +173,22 @@ namespace vr::host_action {
       r.kind = line_kind_e::continues;
       r.task = sanitize_task(rest.substr(k_continues.size()));
     } else if (rest.substr(0, k_changed.size()) == k_changed) {
-      r.kind = line_kind_e::changed;
       r.task = sanitize_task(detail::word(rest, k_changed.size()));
+      if (r.task == "Failed") {
+        r.kind = line_kind_e::failed;
+        const std::string detail = detail::extract_quoted(rest.substr(k_changed.size()));
+        if (!detail.empty()) {
+          r.task = detail;
+        }
+      } else {
+        r.kind = line_kind_e::changed;
+      }
+    } else if (rest.substr(0, k_failed.size()) == k_failed || rest.find("AppError") != std::string_view::npos) {
+      r.kind = line_kind_e::failed;
+      r.task = detail::sanitize_reason(rest);
+      if (r.task.empty()) {
+        r.task = "Failed";
+      }
     } else {
       r.kind = line_kind_e::other;
     }
@@ -189,9 +247,10 @@ namespace vr::host_action {
   struct event_t {
     enum class kind_e : uint8_t {
       none,
-      needs_user,  ///< 等使用者回應超過 k_grace_ms：要在主機上處理，原因＝task
+      needs_user,  ///< 等使用者回應超過寬限：要在主機上處理，原因＝task
       user_responded,  ///< 之前回報過的那一次等待結束了（continues，或使用者取消後又開了一次＝換了 ActionID）
-      steam_busy,  ///< §VR-HOLD-AUTOTASK：Steam 自己在做事超過 k_grace_ms（task＝在做什麼）；不用使用者處理，只是要多等
+      steam_busy,  ///< §VR-HOLD-AUTOTASK：Steam 自己在做事超過寬限（task＝在做什麼）；不用使用者處理，只是要多等
+      launch_failed,  ///< Steam 啟動這個 app 失敗（Failed／AppError），不必再等滿 90 秒
     };
     kind_e kind = kind_e::none;
     std::string task;
@@ -237,6 +296,10 @@ namespace vr::host_action {
             ev = end_pending();
           }
           break;
+        case line_kind_e::failed:
+          pending_.reset();
+          ev = {event_t::kind_e::launch_failed, a->task, a->action};
+          break;
         default:
           break;
       }
@@ -245,7 +308,7 @@ namespace vr::host_action {
 
     /// 沒有新行時也要定期呼叫：等待超過 grace 才回報（同一次等待只回報一次）
     event_t tick(int64_t now_ms) {
-      if (pending_ && !pending_->reported && now_ms - pending_->since_ms >= grace_ms_) {
+      if (pending_ && !pending_->reported && now_ms - pending_->since_ms >= grace_for_task(pending_->task, grace_ms_)) {
         pending_->reported = true;
         if (is_auto_task(pending_->task)) {
           pending_->busy = true;

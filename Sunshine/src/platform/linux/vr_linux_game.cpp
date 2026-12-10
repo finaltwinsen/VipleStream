@@ -479,7 +479,7 @@ namespace platf::linux_vr {
   const char *wait_failure_name(wait_fail_e f) {
     switch (f) {
       case wait_fail_e::host_action_required:
-        return "game never started - Steam is probably waiting for a dialog on the host desktop (EULA, first-run setup)";
+        return "the game did not connect within 90 s";
       case wait_fail_e::game_exited:
         return "the game exited before its VR runtime connected";
       case wait_fail_e::game_was_running:

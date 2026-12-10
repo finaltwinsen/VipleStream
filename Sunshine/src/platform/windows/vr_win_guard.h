@@ -186,10 +186,19 @@ namespace platf::win_vr {
 
   // ── 守護 ──────────────────────────────────────────────────────────────
 
+  struct restore_retry_t {
+    int max_wait_ms = 10000;  ///< 刪除 DXVK 等檔案遇到暫時鎖定（err=5 等）時最多重試多久（毫秒）
+    int interval_ms = 500;  ///< 每次重試間隔（毫秒）
+    std::function<void(int ms)> sleep_fn;  ///< 空＝std::this_thread::sleep_for
+  };
+
   /// 切換。有上次留下的標記檔會先還原（還原不完就拒絕）。任何一步失敗都會把已經改的還原、回 ok=false。
   oddeye_guard_result_t oddeye_guard_switch(guard_ops_t &ops, const oddeye_guard_paths_t &paths, const oddeye_guard_targets_t &targets);
-  /// 還原（沒有標記檔＝沒事，回 ok=true、items 空）。可重複呼叫。
-  oddeye_guard_result_t oddeye_guard_restore(guard_ops_t &ops, const oddeye_guard_paths_t &paths);
+  /// 還原（沒有標記檔＝沒事，回 ok=true、items 空）。可重複呼叫；刪檔遇到暫時失敗會短暫重試。
+  oddeye_guard_result_t oddeye_guard_restore(guard_ops_t &ops, const oddeye_guard_paths_t &paths, const restore_retry_t &retry);
+  inline oddeye_guard_result_t oddeye_guard_restore(guard_ops_t &ops, const oddeye_guard_paths_t &paths) {
+    return oddeye_guard_restore(ops, paths, restore_retry_t {});
+  }
   /// 有沒有還沒還原的標記檔
   bool oddeye_guard_pending(guard_ops_t &ops, const oddeye_guard_paths_t &paths);
 

@@ -294,6 +294,69 @@ TEST(VrWinGameProbe, UnrealLayoutWithLauncherAndShippingExe) {
   EXPECT_TRUE(rt.dxvk);
 }
 
+TEST(VrWinGameProbe, UnrealPreferredLauncherResolvesToShippingExe) {
+  // GRIP：appinfo 指定根目錄 Grip.exe（Unreal 啟動器），應改選 Grip/Binaries/Win64/Grip-Win64-Shipping.exe
+  {
+    const auto entries = make_entries({
+      "Grip.exe",
+      "Engine/Binaries/ThirdParty/OpenVR/OpenVRv1_0_16/Win64/openvr_api.dll",
+      "Engine/Binaries/Win64/CrashReportClient.exe",
+      "Grip/Binaries/Win64/Grip-Win64-Shipping.exe",
+    });
+    const auto reader = fake_pe_reader({
+      {"Grip.exe", make_synthetic_pe(true, {"KERNEL32.dll"})},
+      {"Grip/Binaries/Win64/Grip-Win64-Shipping.exe", make_synthetic_pe(true, {"d3d11.dll"})},
+    });
+    gp::probe_opts_t opts;
+    opts.preferred_exe = "Grip.exe";
+    const auto r = gp::probe_listing(entries, reader, opts);
+    ASSERT_TRUE(r.ok) << r.reason;
+    EXPECT_EQ(r.exe_subdir, "Grip/Binaries/Win64");
+    EXPECT_EQ(r.exe_stem, "Grip-Win64-Shipping");
+    EXPECT_EQ(r.api, "d3d11");
+    EXPECT_TRUE(r.dxvk);
+    EXPECT_TRUE(r.openvr);
+  }
+
+  // ACC：appinfo 指定根目錄 acc.exe，真正的專案目錄與 Shipping exe 為 AC2/Binaries/Win64/AC2-Win64-Shipping.exe
+  {
+    const auto entries = make_entries({
+      "acc.exe",
+      "Engine/Binaries/ThirdParty/OpenVR/OpenVRv1_5_17/Win64/openvr_api.dll",
+      "Engine/Binaries/Win64/CrashReportClient-Win64-Shipping.exe",
+      "AC2/Binaries/Win64/AC2-Win64-Shipping.exe",
+    });
+    const auto reader = fake_pe_reader({
+      {"acc.exe", make_synthetic_pe(true, {"KERNEL32.dll"})},
+      {"AC2/Binaries/Win64/AC2-Win64-Shipping.exe", make_synthetic_pe(true, {"d3d11.dll"})},
+    });
+    gp::probe_opts_t opts;
+    opts.preferred_exe = "acc.exe";
+    const auto r = gp::probe_listing(entries, reader, opts);
+    ASSERT_TRUE(r.ok) << r.reason;
+    EXPECT_EQ(r.exe_subdir, "AC2/Binaries/Win64");
+    EXPECT_EQ(r.exe_stem, "AC2-Win64-Shipping");
+    EXPECT_EQ(r.api, "d3d11");
+    EXPECT_TRUE(r.dxvk);
+    EXPECT_TRUE(r.openvr);
+  }
+
+  // 非 Unreal 遊戲（同目錄無 Engine/）：appinfo preferred_exe 照常選用根目錄 exe
+  {
+    const auto entries = make_entries({
+      "CustomLauncher.exe",
+      "Sub/Binaries/Win64/Sub-Win64-Shipping.exe",
+      "openvr_api.dll",
+    });
+    gp::probe_opts_t opts;
+    opts.preferred_exe = "CustomLauncher.exe";
+    const auto r = gp::probe_listing(entries, {}, opts);
+    ASSERT_TRUE(r.ok) << r.reason;
+    EXPECT_EQ(r.exe_subdir, "");
+    EXPECT_EQ(r.exe_stem, "CustomLauncher");
+  }
+}
+
 TEST(VrWinGameProbe, GenericLayoutIgnoresHelpers) {
   const auto entries = make_entries({
     "bin/openvr_api.dll",

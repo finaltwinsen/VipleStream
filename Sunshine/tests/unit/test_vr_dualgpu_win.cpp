@@ -323,12 +323,13 @@ TEST(VrDualGpuWin, WinDxvkD3d11AutoProfileUsesAggressiveLayer) {
   ASSERT_TRUE(ett);
   EXPECT_FALSE(wr::is_auto_dxvk_d3d11(ett));
 
-  // 白名單 verified 等級（worn／emulated）仍維持原本設定，不被覆寫
-  const auto verified_sel = dg::select_layer_profile(494150, true, true);
+  // 白名單 verified 等級（worn／emulated）仍維持原本設定，不被覆寫（494150 僅限 Linux、488310 跨平台）
+  const auto verified_sel = dg::select_layer_profile(494150, true, true, dg::platform_e::linux_os);
   EXPECT_NE(verified_sel.listed, nullptr);
   EXPECT_FALSE(verified_sel.win_dxvk_d3d11_auto);
   EXPECT_FALSE(verified_sel.win_dxvk_d3d11_smoke);
-  EXPECT_EQ(verified_sel.layer_profile, dg::layer_profile(494150));
+  EXPECT_EQ(verified_sel.layer_profile, dg::layer_profile(494150, dg::platform_e::linux_os));
+  EXPECT_EQ(dg::find(494150, dg::platform_e::windows), nullptr);
 
   const auto ett_sel = dg::select_layer_profile(488310, true, true);
   EXPECT_NE(ett_sel.listed, nullptr);
@@ -590,4 +591,33 @@ TEST(VrDualGpuModes, ClassifyUnavailableReasonFromDecide) {
   // 0：其他
   EXPECT_EQ(dg::classify_unavailable_reason(""), VIPLE_VR_DUAL_UNAVAIL_OTHER);
   EXPECT_EQ(dg::classify_unavailable_reason("some unknown reason"), VIPLE_VR_DUAL_UNAVAIL_OTHER);
+}
+
+TEST(VrDualGpuProfiles, PlatformSpecificWhitelist) {
+  // 跨平台（both）：Eleven Table Tennis、PowerBeatsVR、Toy Trains、Tiny Flock、All-In-One Sports VR、Pixel Dungeon VR、Dance Dash
+  for (const uint32_t appid : {488310u, 810500u, 2494440u, 3133010u, 1514840u, 3063750u, 2005050u}) {
+    EXPECT_NE(dg::find(appid, dg::platform_e::linux_os), nullptr) << appid;
+    EXPECT_NE(dg::find(appid, dg::platform_e::windows), nullptr) << appid;
+    EXPECT_NE(dg::find(appid), nullptr) << appid;
+  }
+
+  // 僅限 Linux：The Thrill of the Fight、Sword Trip、Moss、Moss: Book II
+  for (const uint32_t appid : {494150u, 2899670u, 846470u, 2059670u}) {
+    EXPECT_NE(dg::find(appid, dg::platform_e::linux_os), nullptr) << appid;
+    EXPECT_EQ(dg::find(appid, dg::platform_e::windows), nullptr) << appid;
+#ifdef _WIN32
+    EXPECT_EQ(dg::find(appid), nullptr) << appid;
+#else
+    EXPECT_NE(dg::find(appid), nullptr) << appid;
+#endif
+  }
+
+  // 僅限 Windows：DeoVR Classic - VR Video Player
+  EXPECT_EQ(dg::find(837380u, dg::platform_e::linux_os), nullptr);
+  EXPECT_NE(dg::find(837380u, dg::platform_e::windows), nullptr);
+#ifdef _WIN32
+  EXPECT_NE(dg::find(837380u), nullptr);
+#else
+  EXPECT_EQ(dg::find(837380u), nullptr);
+#endif
 }

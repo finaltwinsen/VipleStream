@@ -81,7 +81,8 @@ Linux `steam_app_t::buildid`），編排器開場時也會從 appmanifest 讀一
 |---|---|---|---|
 | `shim_scan` | 開場前介面掃描：遊戲的 IVRSystem／IVRCompositor 版本，隨附的轉換層一個都沒有 | `runtime`（dual 跟著擋） | Windows：不開遊戲，直接結束這一場；Linux：最底一步，只記 log、照開 |
 | `shim` | 轉換層 log：放棄（xrizer 的 ClientCore 版本不認得／panic；OpenComposite 的 `Abort!`、`Hit stubbed file at`、`Failed to enumerate XR extensions`／`xrCreateInstance` 失敗），或遊戲要的核心介面它沒有 | `runtime` | 是（等 Hello 期間幾秒內就判，不必等 90 秒） |
-| `game_exited` | 遊戲起來過、接上 runtime 之前就結束 | 這一步 | 是 |
+| `game_exited` | 遊戲起來過、接上 runtime 之前就結束（或自行啟動主機 SteamVR） | 這一步（同次啟動不重試） | 是 |
+| `game_exited_early` | 遊戲接上 runtime 後、尚未通過健康檢查（`works`）前就自己結束（非使用者或 client 結束） | 這一步（安全類，同次啟動不重試） | 是 |
 | `hello_timeout` | 遊戲在跑，90 秒內 runtime 沒送 Hello | `runtime`（不從 `dual` 同次退單卡） | 是 |
 | `no_first_frame` | Hello 之後 120 秒沒有任何擷取的幀 | 這一步 | 不是最底才收（最底只記 log） |
 | `frames_stalled` | 進 ACTIVE 且該眼（一卡一眼時兩眼各自）已有幀之後，連續 10 秒沒有新幀 | `dual`（一卡一眼）／`runtime`（單卡） | 是（一卡一眼同次啟動退單卡；單卡或最底一步也結束並通知 client） |
@@ -173,8 +174,8 @@ OpenComposite 不記不認得的介面，所以 Windows 主要靠開場前的介
 client 在 ORCHESTRATING 期間沒有逾時：server 的 display 送等待畫面（`DualMode::Pattern`），client 停在 loading，
 直到 HMD_ACTIVE 或 ERROR。所以：
 
-- **dual → runtime：同一次啟動裡退。** 一卡一眼的錯（`second_gpu`、`game_exited`／`no_first_frame`／`frames_stalled`／`black_frames` 發生在
-  dual 那一次；`hello_timeout` 與 `shim` 跟一卡一眼無關，直接記在 `runtime` 並結束）時，`run_with_ladder()` 結束遊戲、還原守護，再以「不放 layer」重跑一次（`attempt_opts_t::no_layer`）。
+- **dual → runtime：同一次啟動裡退。** 一卡一眼的錯（`second_gpu`、`no_first_frame`／`frames_stalled`／`black_frames` 發生在
+  dual 那一次；`hello_timeout` 與 `shim` 跟一卡一眼無關，直接記在 `runtime` 並結束；`game_exited`／`game_exited_early` 記在當下這一步且同一次啟動不重試，避免遊戲被開兩次）時，`run_with_ladder()` 結束遊戲、還原守護，再以「不放 layer」重跑一次（`attempt_opts_t::no_layer`）。
   串流形狀照協商（兩段位元流、HEVC），runtime 在 xrCreateSession 看到 layer 沒載入就自己擷取並排，display 走 `DualMode::Sbs`
   切成兩眼——跟開發開關 `vr_dual_eye` 不放 layer 的那條路相同。STATE 回到 ORCHESTRATING 從 PRECHECK 再走一遍（舊 client 只看到
   進度又走一次）；另外送 NOTICE 6（`VIPLE_VR_NOTICE_DUAL_GPU_DEGRADED`），reason `0x80`（`VIPLE_VR_DUAL_NOTICE_RELAUNCH_ONE_GPU`），

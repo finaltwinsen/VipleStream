@@ -366,7 +366,7 @@ TEST(DualGpuProfiles, Whitelist) {
   EXPECT_EQ(find(1), nullptr);
   EXPECT_TRUE(layer_profile(1).empty());
   for (const profile_t &p : kProfiles) {
-    const std::string t = layer_profile(p.steam_appid);
+    const std::string t = layer_profile(p.steam_appid, p.platforms);
     std::string v;
     // 共同設定一定在
     EXPECT_TRUE(ipc::profile_get(t, "VIPLE_MIRROR_SPLIT", &v)) << p.name;
@@ -387,6 +387,9 @@ TEST(DualGpuProfiles, Whitelist) {
   }
   EXPECT_NE(find(488310), nullptr);
   EXPECT_STREQ(find(488310)->verified, "worn");
+  EXPECT_NE(find(494150, platform_e::linux_os), nullptr);
+  EXPECT_EQ(find(837380, platform_e::linux_os), nullptr);
+  EXPECT_NE(find(837380, platform_e::windows), nullptr);
 }
 
 TEST(IpcHandshake, VersionMismatchFailsExplicitly) {

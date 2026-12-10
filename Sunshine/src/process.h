@@ -257,6 +257,7 @@ namespace proc {
 
     // VipleStream 2.0 §VR M1b V5：這次 execute 是 pcvr session（app 生命週期由 vr_orchestrator 負責）
     bool _vr_pcvr {};
+    bool _vr_win_runtime {};  ///< Windows runtime／雙卡路徑由 vr_orchestrator 自行監看遊戲結束
 
     boost::process::v1::child _process;
     boost::process::v1::group _process_group;

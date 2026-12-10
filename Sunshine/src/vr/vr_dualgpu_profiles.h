@@ -22,10 +22,32 @@
 
 namespace vr::dualgpu {
 
+  enum class platform_e : uint8_t {
+    none = 0,
+    linux_os = 1 << 0,
+    windows = 1 << 1,
+    both = linux_os | windows,
+  };
+
+  inline constexpr platform_e operator|(platform_e a, platform_e b) {
+    return static_cast<platform_e>(static_cast<uint8_t>(a) | static_cast<uint8_t>(b));
+  }
+
+  inline constexpr platform_e operator&(platform_e a, platform_e b) {
+    return static_cast<platform_e>(static_cast<uint8_t>(a) & static_cast<uint8_t>(b));
+  }
+
+#ifdef _WIN32
+  inline constexpr platform_e kCurrentPlatform = platform_e::windows;
+#else
+  inline constexpr platform_e kCurrentPlatform = platform_e::linux_os;
+#endif
+
   struct profile_t {
     uint32_t steam_appid;
     const char *name;
     const char *verified;  ///< "worn"＝真頭盔配戴過、"emulated"＝只在模擬頭盔驗過、"smoke"＝只做過冒煙測試（見上）
+    platform_e platforms;  ///< 這個設定檔適用的作業系統（linux_os／windows／both）
     const char *layer;  ///< 這款遊戲額外的 layer 設定（每行 KEY=VALUE），接在共同設定之後
   };
 
@@ -57,7 +79,7 @@ namespace vr::dualgpu {
     // 12-09 另一眼的前置繪圖層（左眼的深度 prepass、陰影圖、螢幕空間陰影，每幀 3 層 18 draw）不在第二張卡畫：
     // Windows host（recv 代打、練習選單、每場 ≤75 秒）同幀核對（MP_VERIFY=A）右眼逐像素 0 差異、安全網沒有改回；
     // 240 Hz 第二張卡每幀 4.29→3.76 ms、208→234 fps（同時脈）。90 Hz 時 B 掉一級時脈（1829→1502 MHz），67→45 W
-    {488310, "Eleven Table Tennis", "worn",
+    {488310, "Eleven Table Tennis", "worn", platform_e::both,
      "VIPLE_MIRROR_BDA_DIFF=ignore\n"
      "VIPLE_MIRROR_VRAM_SPECTATOR=1\n"
      "VIPLE_MIRROR_VRAM_LAZY=1\n"
@@ -65,7 +87,8 @@ namespace vr::dualgpu {
      "VIPLE_MIRROR_SKIP_OTHER_EYE_PRE=1\n"},
     // 單一 render pass 畫兩眼（multiview 立體繪圖）：MVS=2 認單眼版才分。顯示記憶體三項還沒在這款驗過，明確關掉
     // （layer 的這三項沒設時預設是開）
-    {494150, "The Thrill of the Fight", "emulated",
+    // 僅限 Linux：Windows 這條路 OpenComposite 會中止
+    {494150, "The Thrill of the Fight", "emulated", platform_e::linux_os,
      "VIPLE_MIRROR_BDA_DIFF=ignore\n"
      "VIPLE_MIRROR_MVS=2\n"
      "VIPLE_MIRROR_VRAM_SPECTATOR=0\n"
@@ -77,32 +100,41 @@ namespace vr::dualgpu {
     // （06:32 Moss: Book II、08:58 Moss；核心紀錄沒有錯誤訊息）。同一台機器其他幾款與單卡模式都沒有發生。原因查清楚、
     // 能穩定重複啟動之前不放回來——不在清單的遊戲自動走單卡
     // Unity：立體繪圖一次畫兩眼，layer 改寫出單眼版（MVS 統計：立體繪圖層全部分眼）
-    {810500, "PowerBeatsVR", "smoke", kTrialLayer},
-    {2494440, "Toy Trains", "smoke", kTrialLayer},
-    {3133010, "Tiny Flock", "smoke", kTrialLayer},
-    {2899670, "Sword Trip", "smoke", kTrialLayer},
+    {810500, "PowerBeatsVR", "smoke", platform_e::both, kTrialLayer},
+    {2494440, "Toy Trains", "smoke", platform_e::both, kTrialLayer},
+    {3133010, "Tiny Flock", "smoke", platform_e::both, kTrialLayer},
+    // 僅限 Linux：Windows 上遊戲 13 秒後自己結束
+    {2899670, "Sword Trip", "smoke", platform_e::linux_os, kTrialLayer},
     // ── 12-10 遊戲庫全測（CachyOS 兩張 GTX 1660 Ti、模擬頭盔每眼 2160@144、選單畫面；Windows host 真頭盔）加入 ──
     // 都用保守設定（kTrialLayer）；Windows 的 DXVK D3D11 遊戲在 smoke 等級另外疊 kWinDxvkTrialLayer（select_layer_profile）。
     // Moss／Moss: Book II（Unreal，兩眼並排、instanced stereo，§SBS-ISR 起才分得開）：12-08 拿掉的原因是測試主機兩次整機斷電，
-    // 後來查明是那台的電源（450 W、兩張卡共用一條分岔供電線、同時滿載的瞬間功耗），與遊戲無關；12-10 兩款雙卡分眼 93%／85%、
-    // 先前的逐像素核對 0 差異。
-    {846470, "Moss", "smoke", kTrialLayer},
-    {2059670, "Moss: Book II", "smoke", kTrialLayer},
+    // 後來查明是那台的電源（450 W、兩張卡共用一條分岔供電線、同時滿載的瞬間功耗），與遊戲無關；12-10 Linux 雙卡分眼 93%／85%、
+    // 先前的逐像素核對 0 差異。僅限 Linux：Windows 雙卡時每隻眼都顯示整張左右並排畫面，待修
+    {846470, "Moss", "smoke", platform_e::linux_os, kTrialLayer},
+    {2059670, "Moss: Book II", "smoke", platform_e::linux_os, kTrialLayer},
     // All-In-One Sports VR 分眼 95%～96%、Pixel Dungeon VR 98%（Linux 與 Windows 都跑過）
-    {1514840, "All-In-One Sports VR", "smoke", kTrialLayer},
-    {3063750, "Pixel Dungeon VR", "smoke", kTrialLayer},
-    // Dance Dash 分眼約 55%（Linux 與 Windows）；DeoVR 99.6%（Windows）
-    {2005050, "Dance Dash", "smoke", kTrialLayer},
-    {837380, "DeoVR Classic - VR Video Player", "smoke", kTrialLayer},
+    {1514840, "All-In-One Sports VR", "smoke", platform_e::both, kTrialLayer},
+    {3063750, "Pixel Dungeon VR", "smoke", platform_e::both, kTrialLayer},
+    // Dance Dash 分眼約 55%（Linux 與 Windows）
+    {2005050, "Dance Dash", "smoke", platform_e::both, kTrialLayer},
+    // 僅限 Windows：DeoVR 99.6%（Windows 已驗過，Linux 沒測）
+    {837380, "DeoVR Classic - VR Video Player", "smoke", platform_e::windows, kTrialLayer},
+    // The Light Brigade: Definitive Edition（12-10 使用者新裝）：Linux 雙卡分眼 70.6%、Windows 72%，兩邊畫面都正確
+    {1579880, "The Light Brigade: Definitive Edition", "smoke", platform_e::both, kTrialLayer},
   };
 
-  /// 白名單裡的這款遊戲；不在清單回 nullptr
-  inline const profile_t *find(uint32_t steam_appid) {
+  /// 這個設定檔是否適用於指定平台（預設為目前編譯的平台）
+  inline constexpr bool supports_platform(const profile_t &p, platform_e platform = kCurrentPlatform) {
+    return (p.platforms & platform) != platform_e::none;
+  }
+
+  /// 白名單裡的這款遊戲（依目前編譯平台或指定平台過濾）；不在清單或不適用回 nullptr
+  inline const profile_t *find(uint32_t steam_appid, platform_e platform = kCurrentPlatform) {
     if (steam_appid == 0) {
       return nullptr;
     }
     for (const profile_t &p : kProfiles) {
-      if (p.steam_appid == steam_appid) {
+      if (p.steam_appid == steam_appid && supports_platform(p, platform)) {
         return &p;
       }
     }
@@ -177,9 +209,9 @@ namespace vr::dualgpu {
 
   /// 依白名單、不在清單試用旗標與是否為 Windows DXVK D3D11 路徑，選出下發給 layer 的設定與 log 描述。
   /// Windows DXVK D3D11 上 verified="smoke" 的遊戲改以 kWinDxvkTrialLayer 疊在原本設定上；"worn"／"emulated" 維持原樣。
-  inline selected_profile_t select_layer_profile(uint32_t steam_appid, bool try_unlisted, bool win_dxvk_d3d11 = false) {
+  inline selected_profile_t select_layer_profile(uint32_t steam_appid, bool try_unlisted, bool win_dxvk_d3d11 = false, platform_e platform = kCurrentPlatform) {
     selected_profile_t out;
-    out.listed = find(steam_appid);
+    out.listed = find(steam_appid, platform);
     if (out.listed) {
       if (win_dxvk_d3d11 && out.listed->verified && std::string_view(out.listed->verified) == "smoke") {
         out.win_dxvk_d3d11_smoke = true;
@@ -206,9 +238,9 @@ namespace vr::dualgpu {
     return out;
   }
 
-  /// 這款遊戲要下發給 layer 的完整設定（共同設定＋遊戲專屬）。不在白名單回空字串。
-  inline std::string layer_profile(uint32_t steam_appid) {
-    const profile_t *p = find(steam_appid);
+  /// 這款遊戲要下發給 layer 的完整設定（共同設定＋遊戲專屬）。不在白名單（或非指定平台）回空字串。
+  inline std::string layer_profile(uint32_t steam_appid, platform_e platform = kCurrentPlatform) {
+    const profile_t *p = find(steam_appid, platform);
     if (!p) {
       return {};
     }

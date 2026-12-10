@@ -407,7 +407,7 @@ namespace proc {
     // `proc` is a global singleton with static lifetime so the
     // capture is safe even though the thread is detached and may
     // outlive any call frame.
-    std::thread([this, app_id, my_gen, launch = std::move(launch), vr_launch_pending = _vr_pcvr]() mutable {
+    std::thread([this, app_id, my_gen, launch = std::move(launch), vr_launch_pending = _vr_pcvr, vr_win_runtime = _vr_win_runtime]() mutable {
       // 250 ms poll: balances "snappy detection of game exit" against
       // CPU cost (registry read is ~µs but we only need sub-second
       // detection). Shorter = less time the host desktop is visible
@@ -483,6 +483,15 @@ namespace proc {
             steam_launches().issued(app_id, std::chrono::steady_clock::now());
             vr_launch_pending = false;
           }
+        }
+        // Windows runtime／雙卡路徑由 vr_orchestrator 自行監看遊戲結束；
+        // 避免 steam-watchdog 在遊戲提早自己結束時先叫 proc.terminate()，讓編排器誤判為使用者／client 停止而不記失敗
+        if (vr_win_runtime) {
+          if (!vr_launch_pending) {
+            return;
+          }
+          std::this_thread::sleep_for(poll_interval);
+          continue;
         }
 
         if (!game_started) {
@@ -680,6 +689,7 @@ namespace proc {
     // VipleStream 2.0 §VR M1b V5（§D.12）：pcvr 不跑 cmd、prep_cmd（含全域，避免切顯示器解析度）、detached，
     // 也不啟 Steam 遊戲 watchdog；SteamVR 與 VR 遊戲由 nvhttp 在 execute 成功後交給 vr_orchestrator 啟動
     _vr_pcvr = launch_session && launch_session->vr && launch_session->vr->pcvr;
+    _vr_win_runtime = _vr_pcvr && launch_session->vr->win_runtime && !launch_session->vr->bench;
     if (_vr_pcvr) {
       _app.cmd.clear();
       _app.prep_cmds.clear();
@@ -971,6 +981,7 @@ namespace proc {
     placebo = false;
     if (_vr_pcvr) {
       _vr_pcvr = false;
+      _vr_win_runtime = false;
       ::vr::orchestrator::stop(::vr::orchestrator::stop_reason_e::terminated);
     }
     // VipleStream H Phase 2.4: cancel any in-flight Steam game-exit
@@ -1314,6 +1325,7 @@ namespace proc {
     std::lock_guard<std::recursive_mutex> state_lk(_state_mutex);  // §REVIEW-1103
     if (_vr_pcvr) {
       _vr_pcvr = false;
+      _vr_win_runtime = false;
       ::vr::orchestrator::stop(::vr::orchestrator::stop_reason_e::user_ended);
     }
     // VipleStream §M.1 — soft handover.  End the streaming session and forget

@@ -1877,6 +1877,11 @@ namespace vr::orchestrator {
         finish("stopped before launch");
         return {};
       }
+      // 監看 Steam console_log：遇到 AppError／Failed 就早點結束並回報正確原因，不必等滿 90 秒
+      host_watch_t watch;
+      if (const std::string &steam_root = platform::cached_environment().steam_root; !steam_root.empty()) {
+        watch.begin(std::filesystem::path(utf_utils::from_utf8(steam_root)) / L"logs" / L"console_log.txt", appid);
+      }
       // steam://launch/<appid>/VR：遊戲有好幾個啟動選項時 Steam 直接開登記成 VR 的那一個（同 Linux 的 §VR-LINUX-LAUNCH-VR）
       const std::string url = "steam://launch/" + std::to_string(appid) + "/VR";
       if (!game->openxr_native) {
@@ -1890,21 +1895,45 @@ namespace vr::orchestrator {
       }
       constexpr auto k_wait_runtime = 90s;
       constexpr auto k_exit_grace = 5s;
+      constexpr auto k_steam_busy_max = std::chrono::minutes(20);
       t0 = steady::now();
+      auto wait_t0 = t0;
       bool connected = false;
       bool game_seen = false;
       bool running_now = false;
+      bool started_steamvr = false;
+      std::string steam_launch_err;
+      std::string seen_dialog;
       uint32_t runtime_pid = 0;
       steady::time_point last_scan {};
       std::optional<steady::time_point> gone_since;
+      std::optional<steady::time_point> steamvr_since;
       std::optional<::vr::compat::shim_verdict_t> shim_fail;  // §VR-COMPAT：OpenComposite 放棄了（不必等滿 90 秒）
       while (!stop_requested()) {
         if (lvr::ipc_runtime_hellos(&runtime_pid) > 0) {
           connected = true;
+          watch.end();
           break;
         }
         if (::vr::compat::shim_verdict_t sv; compat.shim.poll(&sv)) {
           shim_fail = sv;
+          break;
+        }
+        for (const auto &ev : watch.poll()) {
+          if (ev.kind == host_action::event_t::kind_e::launch_failed) {
+            steam_launch_err = ev.task;
+            break;
+          }
+          if (ev.kind == host_action::event_t::kind_e::needs_user) {
+            seen_dialog = ev.task;
+            BOOST_LOG(warning) << "[VIPLE-VR-HOLD] Steam appears to be waiting for user response (" << ev.task << ") appid=" << appid;
+          } else if (ev.kind == host_action::event_t::kind_e::user_responded) {
+            seen_dialog.clear();
+          } else if (ev.kind == host_action::event_t::kind_e::steam_busy) {
+            BOOST_LOG(info) << "[VIPLE-VR-HOLD] Steam is busy with " << ev.task << " before it starts the game - waiting";
+          }
+        }
+        if (!steam_launch_err.empty()) {
           break;
         }
         const auto now = steady::now();
@@ -1926,8 +1955,22 @@ namespace vr::orchestrator {
               break;
             }
           }
+          // 遊戲自己帶起 host 的 SteamVR（PRECHECK 時沒有在跑），不會連上我們的 OpenXR runtime：早點收場並記失敗
+          if (game_seen && wvr::steamvr_running()) {
+            if (!steamvr_since) {
+              steamvr_since = now;
+            } else if (now - *steamvr_since >= 3s) {
+              started_steamvr = true;
+              break;
+            }
+          } else {
+            steamvr_since.reset();
+          }
         }
-        if (now - t0 >= k_wait_runtime) {
+        if (watch.on && watch.det && watch.det->steam_busy() && now - t0 < k_steam_busy_max) {
+          wait_t0 = now;
+        }
+        if (now - wait_t0 >= k_wait_runtime) {
           break;
         }
         std::unique_lock lk(g_mtx);
@@ -1945,17 +1988,34 @@ namespace vr::orchestrator {
         finish("stopped while waiting");
         return {};
       }
+      if (!connected && !steam_launch_err.empty()) {
+        const std::string why = "Steam failed to launch the game: " + steam_launch_err;
+        step("wait-runtime", false, why, t0);
+        finish("steam launch failed");
+        return fail(VIPLE_VR_STATE_CODE_STEAMVR_LAUNCH_FAILED, why);
+      }
+      if (!connected && started_steamvr) {
+        const std::string why = "the game started SteamVR on the host instead of connecting to the VipleStream runtime";
+        step("wait-runtime", false, why, t0);
+        finish("game started SteamVR");
+        const auto route = ::vr::compat::route_compat_failure(compat.effective(), "game_exited_early");
+        compat.record("game_exited_early", why, route.record_step);
+        return fail_compat(VIPLE_VR_STATE_CODE_COMPAT_NEXT_MODE, why, route.relaunch_one_gpu, false);
+      }
       if (!connected) {
         // 卡在 OpenComposite 的對話框、或走了別的 runtime 的遊戲，finish 會照安裝目錄把它結束
         const wrt::wait_fail_e f = wrt::classify_wait_failure(game_seen, running_now);
-        step("wait-runtime", false, std::format("{} (seen={} running={})", wrt::wait_failure_name(f), game_seen ? 1 : 0, running_now ? 1 : 0), t0);
+        const std::string base_why = (f == wrt::wait_fail_e::host_action_required && !seen_dialog.empty()) ?
+                                       ("Steam is waiting for the user on the host (" + seen_dialog + ")") :
+                                       std::string(wrt::wait_failure_name(f));
+        step("wait-runtime", false, std::format("{} (seen={} running={})", base_why, game_seen ? 1 : 0, running_now ? 1 : 0), t0);
         finish("runtime never connected");
-        const uint16_t code = f == wrt::wait_fail_e::host_action_required ? VIPLE_VR_STATE_CODE_HOST_ACTION_REQUIRED :
-                              f == wrt::wait_fail_e::game_exited          ? VIPLE_VR_STATE_CODE_GAME_CRASHED :
-                                                                            VIPLE_VR_STATE_CODE_IPC_UNAVAILABLE;
-        // §VR-COMPAT：遊戲起來了卻沒接上（或接上之前就結束）＝這一步的錯；遊戲從沒出現（Steam 在主機等使用者）不算
+        const uint16_t code = (f == wrt::wait_fail_e::host_action_required && !seen_dialog.empty()) ? VIPLE_VR_STATE_CODE_HOST_ACTION_REQUIRED :
+                              f == wrt::wait_fail_e::game_exited                                   ? VIPLE_VR_STATE_CODE_GAME_CRASHED :
+                                                                                                     VIPLE_VR_STATE_CODE_IPC_UNAVAILABLE;
+        // §VR-COMPAT：遊戲起來了卻沒接上（或接上之前就結束）＝這一步的錯；遊戲從沒出現（Steam 等使用者或逾時）不算
         if (::vr::compat::wait_failure_attributable(game_seen, false, true)) {
-          std::string why = wrt::wait_failure_name(f);
+          std::string why = base_why;
           if (!compat.shim.unknown_list().empty()) {
             why += " (OpenComposite lacks " + compat.shim.unknown_list() + ")";
           }
@@ -1964,7 +2024,7 @@ namespace vr::orchestrator {
           compat.record(chk, why, route.record_step);
           return fail_compat(code, why, route.relaunch_one_gpu, false);
         }
-        return fail(code, wrt::wait_failure_name(f));
+        return fail(code, base_why);
       }
       step("wait-runtime", true, std::format("runtime pid={}", runtime_pid), t0);
 
@@ -2067,6 +2127,14 @@ namespace vr::orchestrator {
         const bool shim = compat_fail->check == "shim";
         const auto route = ::vr::compat::route_compat_failure(compat.effective(), compat_fail->check);
         return fail_compat(VIPLE_VR_STATE_CODE_COMPAT_NEXT_MODE, compat_fail->reason, route.relaunch_one_gpu, shim);
+      }
+      const auto early_exit = ::vr::compat::judge_early_exit(game_gone, compat.healthy, stop_requested());
+      if (early_exit.kind == ::vr::compat::verdict_e::failed) {
+        BOOST_LOG(warning) << "[VIPLE-VR-COMPAT] " << early_exit.check << " appid=" << appid << ": " << early_exit.reason << " - ending this attempt";
+        const auto route = ::vr::compat::route_compat_failure(compat.effective(), early_exit.check);
+        compat.record(early_exit.check, early_exit.reason, route.record_step);
+        finish("game exited early");
+        return fail_compat(VIPLE_VR_STATE_CODE_COMPAT_NEXT_MODE, early_exit.reason, route.relaunch_one_gpu, false);
       }
       if (game_gone) {
         BOOST_LOG(info) << "[VIPLE-VR-ORCH] step=game-exited result=ok reason=no runtime connection or process of appid=" << appid << " left - ending the session";
@@ -2366,6 +2434,7 @@ namespace vr::orchestrator {
         std::optional<steady::time_point> answered_at;
         auto wait_t0 = t0;
         std::optional<::vr::compat::shim_verdict_t> shim_fail;  // §VR-COMPAT
+        std::string steam_launch_err;
         for (;;) {
           if ((!connected || (holding && !hold_ready)) && lvr::ipc_runtime_hellos(&runtime_pid) > 0) {
             connected = true;
@@ -2410,6 +2479,10 @@ namespace vr::orchestrator {
             }
           }
           for (const auto &ev : watch.poll()) {
+            if (ev.kind == host_action::event_t::kind_e::launch_failed) {
+              steam_launch_err = ev.task;
+              break;
+            }
             if (ev.kind == host_action::event_t::kind_e::steam_busy) {
               BOOST_LOG(info) << "[VIPLE-VR-HOLD] Steam is busy with " << ev.task << " before it starts the game - not a dialog, waiting (up to "
                               << std::chrono::duration_cast<std::chrono::minutes>(k_steam_busy_max).count() << " min)";
@@ -2424,6 +2497,9 @@ namespace vr::orchestrator {
                 answered_at = steady::now();
               }
             }
+          }
+          if (!steam_launch_err.empty()) {
+            break;
           }
           const auto now = steady::now();
           if (watch.take_eula_complete()) {
@@ -2498,6 +2574,12 @@ namespace vr::orchestrator {
           step("wait-runtime", false, "stop requested while waiting", t0);
           finish("stopped while waiting");
           return {};
+        }
+        if (!connected && !steam_launch_err.empty()) {
+          const std::string why = "Steam failed to launch the game: " + steam_launch_err;
+          step("wait-runtime", false, why, t0);
+          finish("steam launch failed");
+          return fail(VIPLE_VR_STATE_CODE_STEAMVR_LAUNCH_FAILED, why);
         }
         if (!connected) {
           const auto f = lvr::classify_wait_failure(game_seen, running_now, pre_running, guarded);
@@ -2623,6 +2705,14 @@ namespace vr::orchestrator {
                               route.relaunch_one_gpu ? VIPLE_VR_STATE_CODE_DUAL_GPU_FAILED :
                                                        VIPLE_VR_STATE_CODE_IPC_UNAVAILABLE;
         return fail_compat(code, compat_fail->reason, route.relaunch_one_gpu, shim);
+      }
+      const auto early_exit = ::vr::compat::judge_early_exit(game_gone, compat.healthy, stop_requested());
+      if (early_exit.kind == ::vr::compat::verdict_e::failed) {
+        BOOST_LOG(warning) << "[VIPLE-VR-COMPAT] " << early_exit.check << " appid=" << appid << ": " << early_exit.reason << " - ending this attempt";
+        const auto route = ::vr::compat::route_compat_failure(compat.effective(), early_exit.check);
+        compat.record(early_exit.check, early_exit.reason, route.record_step);
+        finish("game exited early");
+        return fail_compat(VIPLE_VR_STATE_CODE_GAME_CRASHED, early_exit.reason, route.relaunch_one_gpu, false);
       }
       if (game_gone) {
         BOOST_LOG(info) << "[VIPLE-VR-ORCH] step=game-exited result=ok reason=no processes of appid=" << appid << " left - ending the session";

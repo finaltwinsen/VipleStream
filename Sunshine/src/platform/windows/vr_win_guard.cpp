@@ -9,8 +9,10 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstring>
 #include <cwctype>
+#include <thread>
 
 // lib includes
 #include <nlohmann/json.hpp>
@@ -818,7 +820,10 @@ namespace platf::win_vr {
       return r;
     }
 
-    oddeye_guard_item_t restore_file(guard_ops_t &ops, const json &e, const std::string &marker_sid) {
+    oddeye_guard_item_t restore_file(guard_ops_t &ops, const json &e, const std::string &marker_sid, bool *retryable = nullptr) {
+      if (retryable) {
+        *retryable = false;
+      }
       oddeye_guard_item_t r;
       const fs::path p = path_from_u8(e.at("path").get<std::string>());
       const zone_e z = e.at("zone").get<std::string>() == "user" ? zone_e::user : zone_e::server;
@@ -848,6 +853,9 @@ namespace platf::win_vr {
         default:
           r.action = "failed";
           r.detail = std::string(io_name(rm)) + " " + why;
+          if (retryable && rm == io_e::failed) {
+            *retryable = true;
+          }
           break;
       }
       return r;
@@ -892,7 +900,10 @@ namespace platf::win_vr {
       return r;
     }
 
-    oddeye_guard_item_t restore_one(guard_ops_t &ops, const json &e, const std::string &marker_sid) {
+    oddeye_guard_item_t restore_one(guard_ops_t &ops, const json &e, const std::string &marker_sid, bool *retryable = nullptr) {
+      if (retryable) {
+        *retryable = false;
+      }
       try {
         const std::string type = e.at("type").get<std::string>();
         if (type == "reg_sz" || type == "reg_dword") {
@@ -902,7 +913,7 @@ namespace platf::win_vr {
           return restore_vrpath(ops, e, marker_sid);
         }
         if (type == "file") {
-          return restore_file(ops, e, marker_sid);
+          return restore_file(ops, e, marker_sid, retryable);
         }
         if (type == "dxvk_log") {
           return restore_dxvk_log(ops, e, marker_sid);
@@ -926,7 +937,7 @@ namespace platf::win_vr {
     return ops.stat(zone_e::server, paths.marker) != io_e::missing;
   }
 
-  oddeye_guard_result_t oddeye_guard_restore(guard_ops_t &ops, const oddeye_guard_paths_t &paths) {
+  oddeye_guard_result_t oddeye_guard_restore(guard_ops_t &ops, const oddeye_guard_paths_t &paths, const restore_retry_t &retry) {
     oddeye_guard_result_t res;
     if (!oddeye_guard_pending(ops, paths)) {
       res.ok = true;
@@ -950,16 +961,64 @@ namespace platf::win_vr {
       return res;
     }
     const std::string sid = m.value("user_sid", std::string());
-    std::vector<json> remaining;
+    auto log_item = [&](const oddeye_guard_item_t &r) {
+      ops.log(r.action == "failed", kTag + "restore " + r.what + " result=" + r.action + (r.detail.empty() ? "" : " (" + r.detail + ")"));
+    };
+    struct tracked_t {
+      json entry;
+      size_t item_idx = 0;
+      bool retryable = false;
+    };
+    std::vector<tracked_t> tracked;
+    std::vector<size_t> pending_retry;
     // 反向還原（後改的先還）
     const json &entries = m["entries"];
+    tracked.reserve(entries.size());
     for (auto it = entries.rbegin(); it != entries.rend(); ++it) {
-      oddeye_guard_item_t r = restore_one(ops, *it, sid);
-      ops.log(r.action == "failed", kTag + "restore " + r.what + " result=" + r.action + (r.detail.empty() ? "" : " (" + r.detail + ")"));
-      if (r.action == "failed") {
-        remaining.push_back(*it);
+      bool retryable = false;
+      oddeye_guard_item_t r = restore_one(ops, *it, sid, &retryable);
+      const size_t idx = res.items.size();
+      tracked.push_back({*it, idx, retryable});
+      if (r.action == "failed" && retryable && retry.max_wait_ms > 0 && retry.interval_ms > 0) {
+        pending_retry.push_back(idx);
+      } else {
+        log_item(r);
       }
       res.items.push_back(std::move(r));
+    }
+    // 遊戲剛被結束時可能還握著 DXVK 等檔案（err=5）：短暫重試幾秒，仍不行才記 log 並留進標記檔給下次啟動／下一場清
+    if (!pending_retry.empty()) {
+      int waited_ms = 0;
+      while (!pending_retry.empty() && waited_ms < retry.max_wait_ms) {
+        const int step_ms = std::min(retry.interval_ms, retry.max_wait_ms - waited_ms);
+        if (retry.sleep_fn) {
+          retry.sleep_fn(step_ms);
+        } else {
+          std::this_thread::sleep_for(std::chrono::milliseconds(step_ms));
+        }
+        waited_ms += step_ms;
+        std::vector<size_t> still_pending;
+        for (const size_t idx : pending_retry) {
+          bool retryable = false;
+          oddeye_guard_item_t r = restore_one(ops, tracked[idx].entry, sid, &retryable);
+          res.items[idx] = std::move(r);
+          if (res.items[idx].action == "failed" && retryable) {
+            still_pending.push_back(idx);
+          } else {
+            log_item(res.items[idx]);
+          }
+        }
+        pending_retry = std::move(still_pending);
+      }
+      for (const size_t idx : pending_retry) {
+        log_item(res.items[idx]);
+      }
+    }
+    std::vector<json> remaining;
+    for (const tracked_t &tr : tracked) {
+      if (res.items[tr.item_idx].action == "failed") {
+        remaining.push_back(tr.entry);
+      }
     }
     if (remaining.empty()) {
       if (!remove_marker(ops, paths, &why)) {

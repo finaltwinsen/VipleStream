@@ -669,7 +669,7 @@ namespace vr::win_runtime {
   inline const char *wait_failure_name(wait_fail_e f) {
     switch (f) {
       case wait_fail_e::host_action_required:
-        return "the game never started (Steam may be waiting for the user on the host)";
+        return "the game did not connect within 90 s";
       case wait_fail_e::game_exited:
         return "the game exited before its runtime connected";
       case wait_fail_e::runtime_not_connected:

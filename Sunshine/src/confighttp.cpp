@@ -2168,6 +2168,9 @@ namespace confighttp {
 #endif
     nlohmann::json games = nlohmann::json::array();
     for (const auto &p : ::vr::dualgpu::kProfiles) {
+      if (!::vr::dualgpu::supports_platform(p)) {
+        continue;
+      }
       games.push_back({{"appid", p.steam_appid}, {"name", p.name}, {"verified", p.verified}});
     }
     output_tree["games"] = std::move(games);
@@ -2176,7 +2179,7 @@ namespace confighttp {
     nlohmann::json failures = nlohmann::json::array();
     nlohmann::json compat = nlohmann::json::array();
     for (const auto &[appid, r] : ::vr::compat::all_records(::vr::compat::store_path())) {
-      const auto *p = ::vr::dualgpu::find(appid);
+      const auto *p = ::vr::dualgpu::find(appid, ::vr::dualgpu::platform_e::both);
       const std::string name = !r.name.empty() ? r.name : p ? std::string(p->name) : std::string();
       if (const auto it = r.failed.find(::vr::compat::step_e::dual); it != r.failed.end()) {
         failures.push_back({{"appid", appid},

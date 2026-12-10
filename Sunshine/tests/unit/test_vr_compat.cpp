@@ -1174,7 +1174,8 @@ TEST(VrCompatLadder, PerfFallbackThreeModesAndWinAutoLadder) {
       << perf_chk;
   }
 
-  for (const char *safety_chk : {"dual_degraded", "dual_overheat", "game_exited", "hello_timeout", "frames_stalled"}) {
+  for (const char *safety_chk : {"dual_degraded", "dual_overheat", "game_exited", "game_exited_early", "hello_timeout", "frames_stalled"}) {
+    EXPECT_FALSE(vc::is_perf_check(safety_chk)) << safety_chk;
     vc::game_record_t r;
     vc::note_failure(r, vc::step_e::dual, "100", "safety", safety_chk, "2.1.1", 10);
     // client on 照擋
@@ -1209,16 +1210,42 @@ TEST(VrCompatLadder, FailureRouteSkipsOneGpuRelaunchForHelloTimeoutAndShim) {
     EXPECT_EQ(r.record_step, vc::step_e::runtime) << chk;
     EXPECT_FALSE(r.relaunch_one_gpu) << chk;
   }
-  // dual 階段發生的其餘問題（含 frames_stalled、game_exited、second_gpu 等）才記 dual 並同次退單卡
-  for (const char *chk : {"game_exited", "frames_stalled", "no_first_frame", "black_frames", "second_gpu", "dual_overheat"}) {
+  // 遊戲提早自己結束（game_exited／game_exited_early）：記在目前那一步，但同一次啟動不重開（避免遊戲被開兩次）
+  for (const char *chk : {"game_exited", "game_exited_early"}) {
+    const auto rd = vc::route_compat_failure(vc::step_e::dual, chk);
+    EXPECT_EQ(rd.record_step, vc::step_e::dual) << chk;
+    EXPECT_FALSE(rd.relaunch_one_gpu) << chk;
+    const auto rr = vc::route_compat_failure(vc::step_e::runtime, chk);
+    EXPECT_EQ(rr.record_step, vc::step_e::runtime) << chk;
+    EXPECT_FALSE(rr.relaunch_one_gpu) << chk;
+  }
+  // dual 階段發生的其餘問題（frames_stalled、no_first_frame、black_frames、second_gpu、dual_overheat 等）才記 dual 並同次退單卡
+  for (const char *chk : {"frames_stalled", "no_first_frame", "black_frames", "second_gpu", "dual_overheat"}) {
     const auto r = vc::route_compat_failure(vc::step_e::dual, chk);
     EXPECT_EQ(r.record_step, vc::step_e::dual) << chk;
     EXPECT_TRUE(r.relaunch_one_gpu) << chk;
   }
   // 本身已在 runtime 階段：一律記 runtime 且不再重開
-  for (const char *chk : {"hello_timeout", "game_exited", "frames_stalled", "shim"}) {
+  for (const char *chk : {"hello_timeout", "game_exited", "game_exited_early", "frames_stalled", "shim"}) {
     const auto r = vc::route_compat_failure(vc::step_e::runtime, chk);
     EXPECT_EQ(r.record_step, vc::step_e::runtime) << chk;
     EXPECT_FALSE(r.relaunch_one_gpu) << chk;
   }
+}
+
+TEST(VrCompatHealth, JudgeEarlyExitBeforeHealthy) {
+  // 未健康時遊戲自己結束（非使用者／client 停止）→ 記 game_exited_early
+  {
+    const auto v = vc::judge_early_exit(true, false, false);
+    EXPECT_EQ(v.kind, vc::verdict_e::failed);
+    EXPECT_EQ(v.check, "game_exited_early");
+    EXPECT_TRUE(v.end_session);
+    EXPECT_FALSE(v.dual_only);
+  }
+  // 已經健康（works）後正常結束 → 不算失敗
+  EXPECT_EQ(vc::judge_early_exit(true, true, false).kind, vc::verdict_e::pending);
+  // 使用者或 client 主動停止 → 不算失敗
+  EXPECT_EQ(vc::judge_early_exit(true, false, true).kind, vc::verdict_e::pending);
+  // 遊戲還活著 → 不觸發
+  EXPECT_EQ(vc::judge_early_exit(false, false, false).kind, vc::verdict_e::pending);
 }

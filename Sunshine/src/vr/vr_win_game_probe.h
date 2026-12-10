@@ -529,7 +529,43 @@ namespace vr::win_game_probe {
 
     std::vector<candidate_t> candidates;
 
-    // 2.0 Steam appinfo 指定的首選 exe（清單找得到就直接用）
+    auto under_dir = [&](std::string_view file_dir, std::string_view base_dir) {
+      if (base_dir.empty()) {
+        return true;
+      }
+      return file_dir == base_dir || (file_dir.size() > base_dir.size() && file_dir.starts_with(base_dir) && file_dir[base_dir.size()] == '/');
+    };
+
+    auto find_unreal_candidates = [&](std::string_view base_dir_lower) {
+      std::vector<candidate_t> out;
+      for (const file_info_t &f : files) {
+        if (!under_dir(f.dir_lower, base_dir_lower)) {
+          continue;
+        }
+        const std::string_view rel_dir =
+          base_dir_lower.empty() ? std::string_view(f.dir_lower) :
+          f.dir_lower.size() == base_dir_lower.size() ? std::string_view() :
+                                                        std::string_view(f.dir_lower).substr(base_dir_lower.size() + 1);
+        if (rel_dir == "engine" || rel_dir.starts_with("engine/")) {
+          continue;
+        }
+        if (rel_dir != "binaries/win64" && !rel_dir.ends_with("/binaries/win64")) {
+          continue;
+        }
+        if (!f.name_lower.ends_with("-win64-shipping.exe") && !f.name_lower.ends_with("-win64-test.exe")) {
+          continue;
+        }
+        const std::string stem_orig = f.name_orig.substr(0, f.name_orig.size() - 4);
+        const std::string stem_low = f.name_lower.substr(0, f.name_lower.size() - 4);
+        if (detail::is_helper_exe_stem(stem_low)) {
+          continue;
+        }
+        out.push_back({engine_e::unreal, f.dir_orig, f.dir_lower, stem_orig, f.rel_orig, f.rel_lower});
+      }
+      return out;
+    };
+
+    // 2.0 Steam appinfo 指定的首選 exe（若是 Unreal 根目錄啟動器則改選 <Proj>/Binaries/Win64/*-Win64-Shipping.exe）
     if (!opts.preferred_exe.empty()) {
       std::string pref_orig, pref_lower;
       if (detail::norm_rel(opts.preferred_exe, pref_orig, pref_lower) &&
@@ -537,6 +573,20 @@ namespace vr::win_game_probe {
         for (const file_info_t &f : files) {
           if (f.rel_lower != pref_lower) {
             continue;
+          }
+          // 同目錄有 Engine\ 且有 <專案>\Binaries\Win64\*-Win64-Shipping.exe → 根目錄是 Unreal 啟動器，改用真正的遊戲 exe
+          const bool in_binaries_win64 = f.dir_lower == "binaries/win64" || f.dir_lower.ends_with("/binaries/win64");
+          const auto cd_it = child_dirs.find(f.dir_lower);
+          const bool has_engine_dir = cd_it != child_dirs.end() && cd_it->second.contains("engine");
+          if (!in_binaries_win64 && has_engine_dir) {
+            auto unreal = find_unreal_candidates(f.dir_lower);
+            if (unreal.size() > 1) {
+              return {false, "ambiguous Unreal layout (multiple shipping exe candidates)", {}, {}, {}, false, false, false};
+            }
+            if (unreal.size() == 1) {
+              candidates.push_back(std::move(unreal[0]));
+              break;
+            }
           }
           engine_e eng = engine_e::generic;
           if (const auto it = files_in_dir.find(f.dir_lower); it != files_in_dir.end()) {
@@ -547,8 +597,7 @@ namespace vr::win_game_probe {
               }
             }
           }
-          if (eng == engine_e::generic &&
-              (f.dir_lower == "binaries/win64" || f.dir_lower.ends_with("/binaries/win64"))) {
+          if (eng == engine_e::generic && in_binaries_win64) {
             eng = engine_e::unreal;
           }
           const std::string stem_orig = f.name_orig.substr(0, f.name_orig.size() - 4);
@@ -623,23 +672,7 @@ namespace vr::win_game_probe {
 
     // 2b. Unreal：<Proj>/Binaries/Win64/<Proj>-Win64-Shipping.exe（或 -Win64-Test.exe）
     if (candidates.empty()) {
-      for (const file_info_t &f : files) {
-        if (f.dir_lower == "engine" || f.dir_lower.starts_with("engine/")) {
-          continue;
-        }
-        if (f.dir_lower != "binaries/win64" && !f.dir_lower.ends_with("/binaries/win64")) {
-          continue;
-        }
-        if (!f.name_lower.ends_with("-win64-shipping.exe") && !f.name_lower.ends_with("-win64-test.exe")) {
-          continue;
-        }
-        const std::string stem_orig = f.name_orig.substr(0, f.name_orig.size() - 4);
-        const std::string stem_low = f.name_lower.substr(0, f.name_lower.size() - 4);
-        if (detail::is_helper_exe_stem(stem_low)) {
-          continue;
-        }
-        candidates.push_back({engine_e::unreal, f.dir_orig, f.dir_lower, stem_orig, f.rel_orig, f.rel_lower});
-      }
+      candidates = find_unreal_candidates("");
       if (candidates.size() > 1) {
         return {false, "ambiguous Unreal layout (multiple shipping exe candidates)", {}, {}, {}, false, false, false};
       }
@@ -681,12 +714,6 @@ namespace vr::win_game_probe {
     const candidate_t chosen = std::move(candidates[0]);
 
     // 3. OpenVR vs OpenXR：exe 目錄底下（或 Unreal 等引擎第三方目錄）有無 openvr_api.dll / openxr_loader.dll
-    auto under_dir = [&](std::string_view file_dir, std::string_view base_dir) {
-      if (base_dir.empty()) {
-        return true;
-      }
-      return file_dir == base_dir || (file_dir.size() > base_dir.size() && file_dir.starts_with(base_dir) && file_dir[base_dir.size()] == '/');
-    };
     bool openvr_under_exe = false;
     bool openvr_anywhere = false;
     bool openxr_under_exe = false;

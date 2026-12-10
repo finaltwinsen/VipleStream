@@ -216,6 +216,28 @@ TEST(HostActionDetector, TwoDialogsInARow) {
   EXPECT_EQ(ev.task, "ShowEula");
 }
 
+TEST(HostActionDetector, ShowInterstitialsUsesEightSecondGrace) {
+  detector_t d(898580);
+  EXPECT_EQ(d.feed("GameAction [AppID 898580, ActionID 1] : LaunchApp waiting for user response to ShowInterstitials \"\"", 0).kind, kind::none);
+  EXPECT_EQ(d.tick(2500).kind, kind::none);
+  EXPECT_EQ(d.tick(7999).kind, kind::none);
+  EXPECT_EQ(d.feed("GameAction [AppID 898580, ActionID 1] : LaunchApp continues with user response \"ShowInterstitials\"", 3000).kind, kind::none);
+
+  detector_t stuck(898580);
+  stuck.feed("GameAction [AppID 898580, ActionID 2] : LaunchApp waiting for user response to ShowInterstitials \"\"", 0);
+  EXPECT_EQ(stuck.tick(7999).kind, kind::none);
+  auto ev = stuck.tick(8000);
+  EXPECT_EQ(ev.kind, kind::needs_user);
+  EXPECT_EQ(ev.task, "ShowInterstitials");
+}
+
+TEST(HostActionDetector, SteamLaunchFailedAndAppError) {
+  detector_t d(2897700);
+  auto ev = d.feed("GameAction [AppID 2897700, ActionID 1] : LaunchApp changed task to Failed with \"AppError\"", 100);
+  EXPECT_EQ(ev.kind, kind::launch_failed);
+  EXPECT_EQ(ev.task, "AppError");
+}
+
 // ── hold_t ──────────────────────────────────────────────────────────────────
 
 namespace {

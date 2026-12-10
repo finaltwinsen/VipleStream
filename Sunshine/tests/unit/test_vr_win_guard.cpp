@@ -52,6 +52,8 @@ namespace {
     bool user_present = true;
     std::string sid = "S-1-5-21-1000-2000-3000-1001";
     std::string fail_create_name;  ///< create_new_file 遇到這個檔名就失敗（模擬切換中途出錯）
+    std::string fail_remove_name;  ///< remove_file_if 遇到這個檔名就回 io_e::failed（模擬 err=5 鎖定）
+    int fail_remove_count = 0;  ///< 剩餘要失敗幾次（< 0＝永遠失敗）
     std::vector<std::string> logs;
 
     reg_value_t reg_get(const std::string &key, const std::string &value) override {
@@ -114,6 +116,15 @@ namespace {
     }
 
     io_e remove_file_if(zone_e z, const fs::path &p, size_t cap, const std::function<bool(const std::string &)> &match, std::string *why) override {
+      if (!fail_remove_name.empty() && p.filename() == fail_remove_name && fail_remove_count != 0) {
+        if (fail_remove_count > 0) {
+          --fail_remove_count;
+        }
+        if (why) {
+          *why = "failed delete err=5";
+        }
+        return io_e::failed;
+      }
       return no_user(z) ? io_e::no_user : safefs::remove_if(p, cap, match, why);
     }
 
@@ -919,6 +930,61 @@ TEST_F(VrWinGuard, SafefsRejectsUncAndRelative) {
   EXPECT_EQ(safefs::write_replace("//server/share/x.txt", "x", &why), io_e::unsafe);
   EXPECT_EQ(safefs::read("relative\\x.txt", 10, out, &why), io_e::unsafe);
   EXPECT_EQ(safefs::create_new(root / "game" / ".." / "x.txt", "x", &why), io_e::unsafe);
+}
+
+TEST_F(VrWinGuard, RestoreRetriesTransientDeleteFailureAndSucceeds) {
+  auto o = ops();
+  ASSERT_TRUE(oddeye_guard_switch(o, paths, t).ok);
+  // 模擬遊戲行程還在結束中：前 3 次刪 dxgi.dll 回 err=5，第 4 次成功
+  o.fail_remove_name = "dxgi.dll";
+  o.fail_remove_count = 3;
+  std::vector<int> sleeps;
+  restore_retry_t retry;
+  retry.max_wait_ms = 10000;
+  retry.interval_ms = 500;
+  retry.sleep_fn = [&](int ms) {
+    sleeps.push_back(ms);
+  };
+  const auto r = oddeye_guard_restore(o, paths, retry);
+  ASSERT_TRUE(r.ok) << r.error;
+  EXPECT_EQ(sleeps.size(), 3u);
+  EXPECT_EQ(action_of(r, "dxgi.dll"), "removed");
+  EXPECT_FALSE(fs::exists(root / "game" / "dxgi.dll"));
+  EXPECT_FALSE(oddeye_guard_pending(o, paths));
+}
+
+TEST_F(VrWinGuard, RestoreRetryExhaustedKeepsMarkerForNextTry) {
+  auto o = ops();
+  ASSERT_TRUE(oddeye_guard_switch(o, paths, t).ok);
+  // 超過 10 秒仍被鎖住：重試上限到就記 log、把沒清掉的留在標記檔，下一場或下次啟動再清
+  o.fail_remove_name = "dxgi.dll";
+  o.fail_remove_count = -1;
+  int total_ms = 0;
+  int sleep_calls = 0;
+  restore_retry_t retry;
+  retry.max_wait_ms = 10000;
+  retry.interval_ms = 500;
+  retry.sleep_fn = [&](int ms) {
+    total_ms += ms;
+    ++sleep_calls;
+  };
+  const auto r = oddeye_guard_restore(o, paths, retry);
+  EXPECT_FALSE(r.ok);
+  EXPECT_EQ(total_ms, 10000);
+  EXPECT_EQ(sleep_calls, 20);
+  EXPECT_EQ(action_of(r, "dxgi.dll"), "failed");
+  EXPECT_EQ(action_of(r, "d3d11.dll"), "removed");
+  EXPECT_TRUE(fs::exists(root / "game" / "dxgi.dll"));
+  EXPECT_TRUE(oddeye_guard_pending(o, paths));
+
+  // 下一次再呼叫（已解鎖）就能清掉剩下的 dxgi.dll 與標記檔
+  o.fail_remove_count = 0;
+  const auto r2 = oddeye_guard_restore(o, paths, retry);
+  ASSERT_TRUE(r2.ok) << r2.error;
+  EXPECT_EQ(r2.items.size(), 1u);
+  EXPECT_EQ(action_of(r2, "dxgi.dll"), "removed");
+  EXPECT_FALSE(fs::exists(root / "game" / "dxgi.dll"));
+  EXPECT_FALSE(oddeye_guard_pending(o, paths));
 }
 
 #endif  // _WIN32

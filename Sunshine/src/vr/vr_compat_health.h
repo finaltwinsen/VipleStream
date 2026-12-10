@@ -175,6 +175,21 @@ namespace vr::compat {
     return j.dark_ms;
   }
 
+  /// §VR-COMPAT：遊戲在通過健康檢查（works）之前就自己結束（不是使用者／client 停止）。
+  /// 記這一階的失敗（check = "game_exited_early"，屬於安全類），同一次啟動不重試。
+  inline verdict_t judge_early_exit(bool game_gone, bool healthy, bool stop_requested) {
+    verdict_t v;
+    if (!game_gone || healthy || stop_requested) {
+      return v;
+    }
+    v.kind = verdict_e::failed;
+    v.check = "game_exited_early";
+    v.reason = "the game exited before passing the health check";
+    v.end_session = true;
+    v.dual_only = false;
+    return v;
+  }
+
   /// 一次回一個判斷；呼叫端每個 check 只處理一次（同一個 check 之後再回也忽略）
   inline verdict_t evaluate_active(const active_obs_t &o, const limits_t &lim = {}) {
     verdict_t v;

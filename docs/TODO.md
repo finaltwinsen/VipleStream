@@ -10,6 +10,7 @@
 
 ## A. 進行中
 
+- **The Forest 在 Linux 主機的 VR 畫面上下顛倒（12-10 遊戲庫全測發現，使用者決定 2.1.1 之後再處理）** — 自動（單卡）與啟用（雙卡）都一樣；可能是遊戲送的紋理方向（OpenGL 原點或 VRTextureBounds 的 vMin>vMax）在轉換層或我們的 runtime 沒有翻回來。驗：方向正確、其他 Unity OpenVR 遊戲（The Thrill of the Fight、Pixel Dungeon VR）不受影響。
 - **一卡一眼做成常駐 server 的正式功能（Linux 先，之後 Windows）** — 雙路編碼／解碼、雙卡 layer 都已能用（12-06 CachyOS 雙 1660 Ti
   真頭盔配戴桌球）。12-07 進 repo 的：layer 原始碼（`Sunshine/tools/linux_vr/dualgpu/`，開源前做過相似度比對）、server 握手時下發
   每款遊戲的 layer 設定與遊戲過濾（白名單 `Sunshine/src/vr/vr_dualgpu_profiles.h`）、場次期間切換 OpenXR／OpenVR／implicit layer 設定檔

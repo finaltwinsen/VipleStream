@@ -101,6 +101,7 @@ namespace vr::compat {
 
   /// §VR-COMPAT：決定一個可歸咎的失敗要記在階梯的哪一步、以及是否應在同一次啟動裡從 dual 退回單卡重開。
   /// shim／shim_scan／hello_timeout 與一卡一眼無關：記在 runtime、不重開成單卡；
+  /// game_exited／game_exited_early（遊戲開了又自己結束）記在目前這一步且同次啟動不再重開（避免遊戲被開兩次）；
   /// 其餘於 dual 步驟發生的失敗才記在 dual 並允許同次退單卡。
   inline failure_route_t route_compat_failure(step_e current_step, std::string_view check) {
     failure_route_t r;
@@ -110,7 +111,7 @@ namespace vr::compat {
       return r;
     }
     r.record_step = current_step;
-    r.relaunch_one_gpu = (current_step == step_e::dual);
+    r.relaunch_one_gpu = (current_step == step_e::dual) && check != "game_exited" && check != "game_exited_early";
     return r;
   }
 
