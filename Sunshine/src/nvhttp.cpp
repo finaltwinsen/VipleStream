@@ -2192,6 +2192,17 @@ namespace nvhttp {
     // vrDualCodecs（HEVC 那一位）。下面的一卡一眼判斷都看這個值
     const uint32_t client_dual_mask = ::vr::codec_offer::dual_mask(params.codecs, params.dual, params.dual_codecs);
     const bool client_dual_hevc = (client_dual_mask & VIPLE_VR_CODEC_HEVC) != 0;
+    // §VR-DUALGPU（2026-12-10）：client 選的模式（auto｜on｜off）與這一場的效能退回開關
+    const bool client_dual_on = params.dual_gpu == ::vr::dual_gpu_req_e::on;
+    const ::vr::dualgpu::client_mode_e client_dual_mode =
+      params.dual_gpu == ::vr::dual_gpu_req_e::on ? ::vr::dualgpu::client_mode_e::on :
+      params.dual_gpu == ::vr::dual_gpu_req_e::off ? ::vr::dualgpu::client_mode_e::off :
+                                                      ::vr::dualgpu::client_mode_e::automatic;
+    neg->pcvr = config::vr.pcvr == config::vr_t::pcvr_e::enabled;  // M1b V5：enabled 才是真的 SteamVR 串流
+    neg->perf_fallback = ::vr::compat::resolve_perf_fallback(config::vr.compat_perf_fallback, client_dual_on);
+    neg->allow_unlisted_profile = config::vr.dual_gpu_try_unlisted || client_dual_on;
+    BOOST_LOG(info) << "[VIPLE-VR-DUAL] client mode="sv << ::vr::dual_gpu_req_name(params.dual_gpu)
+                    << " perf_fallback="sv << (neg->perf_fallback ? 1 : 0);
     // §VR-COMPAT：這款遊戲的相容性紀錄（server 自己設定目錄裡的檔＋記憶體裡的 buildid，不讀使用者可寫的檔）
     const ::vr::compat::lookup_t compat_l = ::vr::compat::lookup(steam_appid);
 #ifdef _WIN32
@@ -2199,26 +2210,54 @@ namespace nvhttp {
     const std::optional<::vr::orchestrator::win_runtime_state_t> win_running = is_resume ? ::vr::orchestrator::current_win_runtime_state() : std::nullopt;
     const bool win_resume_runtime = win_running && win_running->runtime;
     const bool win_direct_shortcut = steam_appid != 0 && ::vr::shortcuts::direct_for(config::vr.shortcuts, std::to_string(steam_appid));
+    const auto win_rt_mode = config::vr.windows_runtime_path;
+    const bool win_rt_mode_enabled = win_rt_mode != ::vr::win_runtime::mode_e::disabled;
+    const bool dual_listed = ::vr::dualgpu::find(steam_appid) != nullptr;
+    const bool win_allow_auto = ::vr::win_runtime::allow_auto_profile(dual_listed, config::vr.dual_gpu_try_unlisted, client_dual_on);
+    ::vr::win_runtime::resolved_game_t win_resolved;
+    if (!win_running && win_rt_mode_enabled && neg->pcvr && steam_appid != 0 && !win_direct_shortcut) {
+      win_resolved = platf::win_vr::resolve_game(steam_appid, {}, win_allow_auto);
+    }
+    auto eval_win_rt = [&](bool for_dual, ::vr::codec_e codec) -> ::vr::win_runtime::decision_t {
+      if (!win_rt_mode_enabled) {
+        return {false, "vr_windows_runtime_path is disabled"};
+      }
+      ::vr::win_runtime::decision_inputs_t wi;
+      wi.mode_enabled = true;
+      wi.pcvr = neg->pcvr;
+      wi.steam_appid = steam_appid;
+      wi.direct_shortcut = win_direct_shortcut;
+      wi.hevc = codec == ::vr::codec_e::hevc;
+      wi.av1 = codec == ::vr::codec_e::av1;
+      wi.dual_eye = for_dual;
+      wi.game = win_resolved.game();
+      wi.game_why = win_resolved.reject_reason;
+      return platf::win_vr::runtime_decide(wi);
+    };
     // 一卡一眼兩張卡各開一個 NVENC，要兩張都編得了的格式（GTX 1660 Ti 沒有 AV1）。協商先選了 AV1、client 也收得了 HEVC 的一幀兩張，
     // 而改成 HEVC 這一場就會一卡一眼（同下面那段的規則，平台＝runtime 路徑收得了一卡一眼）→ 改用 HEVC。
     // 接著的恢復方式、一卡一眼、runtime 路徑都照改過的格式判斷。只有開發開關 vr_dual_eye 成立、runtime 路徑不收的不改
     // （那是 SteamVR 路徑同一張卡編兩次的開發用途，照舊）
     if (!win_running && neg->codec == ::vr::codec_e::av1 && client_dual_hevc) {
+      const ::vr::win_runtime::decision_t wd_hevc = eval_win_rt(true, ::vr::codec_e::hevc);
       ::vr::dualgpu::decision_inputs_t wdi;
       wdi.client_dual = true;
-      wdi.pcvr = config::vr.pcvr == config::vr_t::pcvr_e::enabled;
+      wdi.client_mode = client_dual_mode;
+      wdi.pcvr = neg->pcvr;
       wdi.hevc = true;  // 假設改成 HEVC
       wdi.dev_switch = config::vr.dual_eye;
       wdi.auto_enabled = config::vr.dual_gpu_auto;
       wdi.try_unlisted = config::vr.dual_gpu_try_unlisted;
       wdi.steam_appid = steam_appid;
-      wdi.listed = ::vr::dualgpu::find(steam_appid) != nullptr;
+      wdi.listed = dual_listed;
+      wdi.windows_runtime_host = wd_hevc.use;
+      wdi.platform_why = wd_hevc.use ? std::string() : wd_hevc.reason;
       // §VR-COMPAT：跟下面的階梯同一個判斷（紀錄擋下一卡一眼就不為它改 HEVC）
-      if (std::string why; ::vr::compat::step_blocked(compat_l.ctx(), ::vr::compat::step_e::dual, &why)) {
+      if (std::string why; ::vr::compat::step_blocked(compat_l.ctx(neg->perf_fallback), ::vr::compat::step_e::dual, &why)) {
         wdi.failed_before = true;
         wdi.failed_reason = why;
       }
-      platf::win_vr::fill_dual_inputs(wdi, config::vr.windows_runtime_path, win_direct_shortcut);
+      platf::win_vr::fill_gpu_pair_inputs(wdi);
       const bool dual_if_hevc = wdi.windows_runtime_host && ::vr::dualgpu::decide(wdi).dual;
       if (::vr::codec_offer::switch_to_hevc(VIPLE_VR_CODEC_AV1, client_dual_mask, server_hevc, dual_if_hevc)) {
         neg->codec = ::vr::codec_e::hevc;
@@ -2242,9 +2281,9 @@ namespace nvhttp {
     // （platform/linux/misc.cpp 的 display()），那支編碼器只出 HEVC。協商成 H.264（client 只帶 H.264，或 hevc_mode 關掉）
     // 時以前照收，整場送 HEVC 給 H.264 解碼器＝黑畫面、server 沒有錯誤 log；PyroWave 同樣接不到擷取的畫面。這裡明確拒絕。
     // 不改 display_linux_vr 的 is_codec_supported：探測會把「H.264 不支援」當成整顆編碼器失敗，HEVC 也一起被判掉。
-    // pcvr 用設定值判斷（neg->pcvr 在下面才填，條件相同）；網路測試（bench）只在 Windows 合成，Linux 不會走到這裡；
+    // pcvr 用設定值判斷；網路測試（bench）只在 Windows 合成，Linux 不會走到這裡；
     // AV1 在 Linux 已被上面的 av1_capture_supported 擋掉。
-    if (config::vr.pcvr == config::vr_t::pcvr_e::enabled && config::vr.linux_capture && neg->codec != ::vr::codec_e::hevc) {
+    if (neg->pcvr && config::vr.linux_capture && neg->codec != ::vr::codec_e::hevc) {
       put_vr_error(tree, is_resume, 400, VIPLE_VR_ERR_CODEC_LIMIT, std::format("Linux VR capture encodes HEVC only (negotiated {}; client vrCodecs=0x{:x}, server hevc={})", ::vr::codec_name(neg->codec), params.codecs, server_hevc));
       return nullptr;
     }
@@ -2269,7 +2308,6 @@ namespace nvhttp {
     neg->owner_uuid = caller_uuid;
     // §VR-MULTILINK：雙方都支援才啟用
     neg->multilink = (params.caps & VIPLE_VR_CLIENT_CAP_MULTILINK) && config::vr.multilink != config::vr_t::multilink_e::disabled;
-    neg->pcvr = config::vr.pcvr == config::vr_t::pcvr_e::enabled;  // M1b V5：enabled 才是真的 SteamVR 串流
     neg->haptic_redundancy = config::vr.haptic_redundancy;
     // §VR-GAZE-FOVEA：三方同時成立才啟用：client 支援 gaze + gaze fovea、server 開啟 vr_gaze_fovea、pcvr 模式、vrFovea > 100
     neg->gaze_fovea = (params.caps & VIPLE_VR_CLIENT_CAP_GAZE_FOVEA) &&
@@ -2278,16 +2316,30 @@ namespace nvhttp {
                       neg->pcvr &&
                       (params.fovea > 100);
     // §VR-DUAL-EYE／§VR-DUALGPU：左右眼各一段位元流（一卡一眼）。只用 HEVC，不和注視點、分塊、協力向量並用。
-    // 平台（Linux）、雙卡、遊戲白名單三個條件成立就自動開（vr/vr_dualgpu_decision.h）；開發用的 vr_dual_eye 照舊直接成立
+    // 平台（Linux／Windows runtime）、雙卡、遊戲白名單（或 try_unlisted／client on）三個條件成立就開（vr/vr_dualgpu_decision.h）；
+    // 開發用的 vr_dual_eye 照舊直接成立。
     // §VR-COMPAT（docs/specs/vr_compat_ladder.md）：相容性階梯——dual／runtime／steamvr 三步各自「可不可用」照既有的 decide()
-    // （不看紀錄），再由 vr::compat::choose() 照這款遊戲（appid＋Steam buildid）的紀錄挑第一個沒失敗過的；舊的一卡一眼失敗紀錄
-    // （vr_dualgpu_state.json）已移轉進相容性紀錄。/resume 照進行中那一場的決定，不走階梯（compat_l 在上面查）
+    // （不看紀錄），再由 vr::compat::choose() 照這款遊戲（appid＋Steam buildid）的紀錄挑第一個沒失敗過的；
+    // Windows vr_windows_runtime_path = auto 下，單卡 runtime 不單獨選為第一階（只當一卡一眼同一次啟動退回用）。
     std::optional<::vr::compat::choice_t> compat_choice;
     ::vr::compat::avail_list_t compat_avail;
+#ifdef _WIN32
+    // §VR-WIN-RUNTIME：協商順序——先判斷這款遊戲「runtime 路徑可不可用」（隨附檔、SteamVR、codec、resolve_game），
+    // 再做一卡一眼判斷，auto 時 neg->win_runtime ＝ 一卡一眼的結果
+    ::vr::win_runtime::decision_t wd_dual;
+    ::vr::win_runtime::decision_t wd_single;
+    if (!win_running) {
+      wd_dual = eval_win_rt(true, neg->codec);
+      if (win_rt_mode == ::vr::win_runtime::mode_e::enabled) {
+        wd_single = eval_win_rt(false, neg->codec);
+      }
+    }
+#endif
     {
       ::vr::dualgpu::decision_inputs_t di;
       // §VR-DUAL-OFFER：decide() 另外要求 HEVC，所以這裡只看「HEVC 的一幀兩張」（舊的 vrDual=1 或新的 vrDualCodecs）
       di.client_dual = client_dual_hevc;
+      di.client_mode = client_dual_mode;
       di.pcvr = neg->pcvr;
       di.hevc = neg->codec == ::vr::codec_e::hevc;
       di.dev_switch = config::vr.dual_eye;
@@ -2297,17 +2349,24 @@ namespace nvhttp {
       di.listed = ::vr::dualgpu::find(steam_appid) != nullptr;
 #if defined(__linux__)
       di.linux_host = true;
-      if (di.client_dual && di.pcvr && di.hevc && !di.dev_switch && di.auto_enabled) {
+      if (di.client_dual && di.pcvr && di.hevc && !di.dev_switch && di.auto_enabled && di.client_mode != ::vr::dualgpu::client_mode_e::off) {
         const platf::linux_vr::dual_gpu_probe_t probe = platf::linux_vr::probe_dual_gpu();
-        di.gpus_ok = probe.ok;
-        di.gpus_why = probe.why;
+        if (di.client_mode == ::vr::dualgpu::client_mode_e::on) {
+          const auto rel = ::vr::dualgpu::relax_pair_for_on(probe.nvml, probe.gpus.size(), probe.ok, probe.why);
+          di.gpus_ok = rel.ok;
+          di.gpus_why = rel.why;
+        } else {
+          di.gpus_ok = probe.ok;
+          di.gpus_why = probe.why;
+        }
       }
 #elif defined(_WIN32)
-      // §VR-WIN-DUAL（異色瞳 Windows M2）：平台＝這一場以一卡一眼的條件走得了 runtime 路徑；雙卡＝NVML＋pair_ok（同 Linux），
-      // 加上開發覆寫檔 dual-test.conf 的 force_gpu_pair（vr_dualgpu_win.h）
-      // /resume 接回任何一場（runtime 路徑或 SteamVR）都不重算平台：runtime 路徑的照下面它當初的決定，SteamVR 的不會變成一卡一眼
+      // §VR-WIN-DUAL（異色瞳 Windows M2）：平台＝上面先判好的 runtime 路徑收不收一卡一眼；雙卡＝NVML＋pair_ok（client on 放寬）
+      // ＋開發覆寫 force_gpu_pair（vr_dualgpu_win.h）
       if (!win_running) {
-        platf::win_vr::fill_dual_inputs(di, config::vr.windows_runtime_path, win_direct_shortcut);
+        di.windows_runtime_host = wd_dual.use;
+        di.platform_why = wd_dual.use ? std::string() : wd_dual.reason;
+        platf::win_vr::fill_gpu_pair_inputs(di);
       }
 #endif
 #ifdef _WIN32
@@ -2324,31 +2383,15 @@ namespace nvhttp {
         compat_avail[(int) ::vr::compat::step_e::runtime] = {true, ""};
         compat_avail[(int) ::vr::compat::step_e::steamvr] = {false, "no SteamVR path on Linux"};
 #elif defined(_WIN32)
-        // 單卡的 runtime 路徑可不可用（不看紀錄）；SteamVR 路徑一直都在（最底一步）
-        if (config::vr.windows_runtime_path) {
-          ::vr::win_runtime::decision_inputs_t wi;
-          wi.mode_enabled = true;
-          wi.pcvr = neg->pcvr;
-          wi.steam_appid = steam_appid;
-          wi.direct_shortcut = win_direct_shortcut;
-          wi.hevc = neg->codec == ::vr::codec_e::hevc;
-          wi.av1 = neg->codec == ::vr::codec_e::av1;
-          wi.dual_eye = false;
-          const ::vr::win_runtime::resolved_game_t win_game = platf::win_vr::resolve_game(steam_appid, {}, config::vr.dual_gpu_try_unlisted);
-          wi.game = win_game.game();
-          wi.game_why = win_game.reject_reason;
-          const ::vr::win_runtime::decision_t wd = platf::win_vr::runtime_decide(wi);
-          compat_avail[(int) ::vr::compat::step_e::runtime] = {wd.use, wd.reason};
-        } else {
-          compat_avail[(int) ::vr::compat::step_e::runtime] = {false, "vr_windows_runtime_path is disabled"};
-        }
+        const ::vr::win_runtime::decision_t rt_step = ::vr::win_runtime::runtime_step_avail(win_rt_mode, wd_single);
+        compat_avail[(int) ::vr::compat::step_e::runtime] = {rt_step.use, rt_step.reason};
         compat_avail[(int) ::vr::compat::step_e::steamvr] = {true, ""};
 #endif
-        compat_choice = ::vr::compat::choose(compat_avail, compat_l.ctx(config::vr.compat_perf_fallback));
+        compat_choice = ::vr::compat::choose(compat_avail, compat_l.ctx(neg->perf_fallback));
         if (dd_raw.dual && !di.dev_switch && compat_choice->any && compat_choice->step != ::vr::compat::step_e::dual) {
           // 紀錄擋下一卡一眼（這個 build 失敗過，或 runtime 路徑失敗過）。開發開關 vr_dual_eye 照舊不看紀錄
           std::string why;
-          ::vr::compat::step_blocked(compat_l.ctx(config::vr.compat_perf_fallback), ::vr::compat::step_e::dual, &why);
+          ::vr::compat::step_blocked(compat_l.ctx(neg->perf_fallback), ::vr::compat::step_e::dual, &why);
           dd = {false, why.empty() ? std::string("the compatibility ladder chose ") + ::vr::compat::step_name(compat_choice->step) : why + "; clear it on the web UI's VR tab to try again"};
         }
       }
@@ -2366,53 +2409,43 @@ namespace nvhttp {
       }
 #endif
       neg->dual_eye = dd.dual;
-      if (client_dual_hevc) {
+      if (client_dual_hevc || client_dual_mode == ::vr::dualgpu::client_mode_e::off) {
         BOOST_LOG(info) << "[VIPLE-VR-DUAL] decision "sv << (dd.dual ? "dual"sv : "single"sv) << " appid="sv << steam_appid
                         << " reason="sv << dd.reason;
       }
     }
 #ifdef _WIN32
-    // §VR-WIN-RUNTIME（異色瞳 Windows M1）：這一場走不走「我們的 runtime＋CUDA 編碼」。只在這裡決定一次（RTSP 與編排器都照
+    // §VR-WIN-RUNTIME（異色瞳 Windows M1/M2）：這一場走不走「我們的 runtime＋CUDA 編碼」。只在這裡決定一次（RTSP 與編排器都照
     // neg->win_runtime），不成立就照舊走 SteamVR。網路測試在 /launch 之後才標 bench，那裡會把這個值清掉
     // （§VR-WIN-DUAL：跟上面一卡一眼的判斷用同一份 /resume 快照）
     if (win_running) {
       // /resume 接回進行中的那一場：照它當初的決定（判斷裡有會變的狀態，重算可能跟編排器不同路），也不看設定鍵現在的值
       neg->win_runtime = win_running->runtime;
       BOOST_LOG(info) << "[VIPLE-VR-WINRT] /resume keeps the running session's path: "sv << (win_running->runtime ? "runtime path"sv : "steamvr"sv);
-    } else if (compat_choice && compat_choice->any && compat_choice->step == ::vr::compat::step_e::steamvr) {
-      // §VR-COMPAT：相容性紀錄說這款遊戲（這個 build）在 runtime 路徑起不來，或 runtime 路徑本來就不可用
-      neg->win_runtime = false;
-      if (config::vr.windows_runtime_path) {
-        BOOST_LOG(info) << "[VIPLE-VR-WINRT] decision steamvr appid="sv << steam_appid << " reason=compatibility ladder: "sv
-                        << (compat_choice->skipped.empty() ? compat_choice->reason : compat_choice->skipped);
+    } else {
+      const bool ladder_steamvr = compat_choice && compat_choice->any && compat_choice->step == ::vr::compat::step_e::steamvr;
+      neg->win_runtime = ::vr::win_runtime::should_use_runtime(win_rt_mode, neg->dual_eye, wd_dual.use, wd_single.use, config::vr.dual_eye, ladder_steamvr);
+      if (win_rt_mode_enabled) {
+        const std::string &rt_reason = neg->win_runtime ? std::string("ok") :
+                                       (win_rt_mode == ::vr::win_runtime::mode_e::automatic) ?
+                                         (wd_dual.use ? std::string("vr_windows_runtime_path is auto and dual-GPU VR did not apply") : wd_dual.reason) :
+                                       (ladder_steamvr && compat_choice && (!compat_choice->skipped.empty() || !compat_choice->reason.empty())) ?
+                                         ("compatibility ladder: " + (compat_choice->skipped.empty() ? compat_choice->reason : compat_choice->skipped)) :
+                                         wd_single.reason;
+        BOOST_LOG(info) << "[VIPLE-VR-WINRT] decision "sv << (neg->win_runtime ? "runtime path"sv : "steamvr"sv)
+                        << " mode="sv << ::vr::win_runtime::mode_name(win_rt_mode)
+                        << " appid="sv << steam_appid
+                        << " codec="sv << ::vr::codec_name(neg->codec) << (neg->dual_eye ? " dual=1"sv : ""sv)
+                        << " reason="sv << rt_reason;
       }
-    } else if (config::vr.windows_runtime_path) {
-      ::vr::win_runtime::decision_inputs_t wi;
-      wi.mode_enabled = true;
-      wi.pcvr = neg->pcvr;
-      wi.steam_appid = steam_appid;
-      wi.direct_shortcut = win_direct_shortcut;
-      wi.hevc = neg->codec == ::vr::codec_e::hevc;
-      // §VR-WIN-AV1：AV1 也可以，條件是編碼卡的 NVENC 有 AV1（runtime_decide 查）；沒有就照舊走 SteamVR（D3D11 自己的 AV1）
-      wi.av1 = neg->codec == ::vr::codec_e::av1;
-      wi.dual_eye = neg->dual_eye;
-      const ::vr::win_runtime::resolved_game_t win_game = platf::win_vr::resolve_game(steam_appid, {}, config::vr.dual_gpu_try_unlisted);
-      wi.game = win_game.game();
-      wi.game_why = win_game.reject_reason;
-      const ::vr::win_runtime::decision_t wd = platf::win_vr::runtime_decide(wi);
-      neg->win_runtime = wd.use;
-      BOOST_LOG(info) << "[VIPLE-VR-WINRT] decision "sv << (wd.use ? "runtime path"sv : "steamvr"sv) << " appid="sv << steam_appid
-                      << " codec="sv << ::vr::codec_name(neg->codec) << (neg->dual_eye ? " dual=1"sv : ""sv) << " reason="sv << wd.reason;
-      if (wd.use) {
+      if (neg->win_runtime) {
         if (const auto svr = ::vr::orchestrator::steamvr_status(); svr.pid != 0 && svr.started_by_us && !svr.active_session) {
           BOOST_LOG(info) << "[VIPLE-VR-WINRT] idle SteamVR pid=" << svr.pid
                           << " (started by VipleStream, no active session) does not block runtime path; precheck will ask it to quit";
         }
       }
     }
-    // §VR-WIN-DUAL：Windows 自動的一卡一眼只在 runtime 路徑上（上面以同樣的輸入問過一次）。兩次之間狀態變了（例：SteamVR
-    // 剛被開起來）而這次不收：退回單路走 SteamVR，不讓一卡一眼落到 SteamVR 那條同一張卡編兩次的開發路徑。
-    // 開發開關 vr_dual_eye 成立的照舊（那條開發路徑就是它的用途）
+    // §VR-WIN-DUAL：Windows 自動的一卡一眼只在 runtime 路徑上。若因為某些條件沒走 runtime 路徑，退回單路走 SteamVR
     if (!neg->win_runtime && neg->dual_eye && !config::vr.dual_eye) {
       neg->dual_eye = false;
       BOOST_LOG(warning) << "[VIPLE-VR-DUAL] decision changed to single: one GPU per eye needs the runtime path, which this session does not use"sv;

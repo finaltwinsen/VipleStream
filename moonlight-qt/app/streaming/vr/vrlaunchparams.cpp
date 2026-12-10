@@ -79,7 +79,9 @@ QString VrLaunchConfig::toQuery() const
            (mvHalf && !srvFruc ? "&vrMvHalf=1" : QString()) +
            (dual ? "&vrDual=1" : QString()) +
            // §VR-DUAL-OFFER：AV1 的場次另外提 HEVC 的一幀兩張（舊 server 不認得的 key 會略過；不帶時字串和以前一樣）
-           (dualCodecs != 0 ? "&vrDualCodecs=" + QString::number(dualCodecs) : QString());
+           (dualCodecs != 0 ? "&vrDualCodecs=" + QString::number(dualCodecs) : QString()) +
+           // §VR-DUALGPU（2026-12-10）：雙顯卡 VR 加速模式（auto|on|off；只在 VR 場次帶）
+           QStringLiteral("&vrDualGpu=") + (dualGpuMode == 1 ? QStringLiteral("on") : (dualGpuMode == 2 ? QStringLiteral("off") : QStringLiteral("auto")));
 
     // §VR-PLAYAREA：遊玩區已知時加 &vrPlayArea=<寬mm>x<深mm>
     if (playAreaWidthMm > 0 && playAreaDepthMm > 0) {

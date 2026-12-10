@@ -863,6 +863,10 @@ void StreamCommandLineParser::parse(const QStringList &args, StreamingPreference
                            {"on", "off"});
     parser.addToggleOption("vr-half-rate", "PCVR: run the game and the stream at half the headset refresh rate (the headset still displays at full rate)");
     parser.addToggleOption("vr-rate-auto", "PCVR at full rate: drop to half rate automatically while the network is unstable and go back when it recovers (default on)");
+    parser.addChoiceOption("vr-dual-gpu", "PCVR: dual-GPU VR acceleration (auto = known-working games with a suitable GPU pair, "
+                           "on = use whenever possible including untested games and mismatched NVIDIA GPUs, "
+                           "off = always use one GPU; this run only, the saved setting is not changed)",
+                           {"auto", "on", "off"});
     parser.addToggleOption("vr-synth", "PCVR with --vr-half-rate: show a motion-extrapolated frame on the display refreshes that have no new stream frame");
     parser.addChoiceOption("vr-game-mv", "PCVR with --vr-synth: use the game's own motion vectors and depth for the extrapolated frame when the host "
                            "sends them (they are more accurate than the image block search); any failure falls back to the block search. "
@@ -1471,6 +1475,10 @@ void StreamCommandLineParser::parse(const QStringList &args, StreamingPreference
     }
     preferences->vrHalfRate = parser.getToggleOptionValue("vr-half-rate", preferences->vrHalfRate);
     preferences->vrRateAuto = parser.getToggleOptionValue("vr-rate-auto", preferences->vrRateAuto);
+    if (parser.isSet("vr-dual-gpu")) {
+        const QString mode = parser.getChoiceOptionValue("vr-dual-gpu").toLower();
+        preferences->vrDualGpuMode = (mode == "on") ? 1 : (mode == "off" ? 2 : 0);
+    }
     preferences->vr10Bit = parser.getToggleOptionValue("vr-10bit", preferences->vr10Bit);
     preferences->vrTrackLock = parser.getToggleOptionValue("vr-track-lock", preferences->vrTrackLock);
     if (parser.isSet("vr-track-relock")) {

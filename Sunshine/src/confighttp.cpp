@@ -2144,10 +2144,11 @@ namespace confighttp {
     output_tree["gpus_ok"] = probe.ok;
     output_tree["reason"] = probe.why;
 #elif defined(_WIN32)
-    // §VR-WIN-DUAL（異色瞳 Windows M2）：Windows 的一卡一眼只在 runtime 路徑上（vr_windows_runtime_path）；關著時跟以前一樣
-    output_tree["platform_supported"] = config::vr.windows_runtime_path;
+    // §VR-WIN-DUAL（異色瞳 Windows M2）：Windows 的一卡一眼只在 runtime 路徑上（vr_windows_runtime_path != disabled）；關著時跟以前一樣
+    const bool win_rt_allowed = config::vr.windows_runtime_path != ::vr::win_runtime::mode_e::disabled;
+    output_tree["platform_supported"] = win_rt_allowed;
     nlohmann::json gpus = nlohmann::json::array();
-    if (config::vr.windows_runtime_path) {
+    if (win_rt_allowed) {
       const platf::linux_vr::dual_gpu_probe_t probe = platf::linux_vr::probe_dual_gpu();
       for (const auto &g : probe.gpus) {
         gpus.push_back({{"name", g.name}, {"vram_mb", g.vram_bytes >> 20}});

@@ -16,6 +16,8 @@
 // local includes
 #include "nvenc/nvenc_config.h"
 #include "vr/vr_av1_policy.h"
+#include "vr/vr_compat.h"
+#include "vr/vr_win_runtime_policy.h"
 
 namespace config {
   // track modified config options
@@ -274,11 +276,11 @@ namespace config {
     /// vr_linux_capture_socket：Linux VR 擷取聽的 socket 路徑（絕對路徑）。空的＝預設 $XDG_RUNTIME_DIR/viple-vr/capture.sock。
     /// 同一台機器要另外開一個測試用的 server 時用：兩個 server 聽同一個路徑，後開的會把先開的那個 socket 檔換掉。
     std::string linux_capture_socket;
-    /// vr_windows_runtime_path（§VR-WIN-RUNTIME，異色瞳 Windows M1）：disabled（預設）｜enabled。enabled 時，遊戲表裡的遊戲
-    /// （vr/vr_win_runtime_policy.h）改走「我們的 OpenXR runtime＋CUDA 編碼」：不開 SteamVR，Steam 開的遊戲經 DXVK＋OpenComposite
-    /// 載入 viple_openxr.dll。條件不成立（隨附檔不在、SteamVR 正在跑、編碼不是 HEVC…）照舊走 SteamVR driver。
+    /// vr_windows_runtime_path（§VR-WIN-RUNTIME，異色瞳 Windows M1/M2）：auto（預設）｜enabled｜disabled。
+    /// auto＝只有這一場走一卡一眼時才用「我們的 OpenXR runtime＋CUDA 編碼」（單卡照舊走 SteamVR）；
+    /// enabled＝遊戲可用時一律走這條路（含單卡）；disabled＝永不（也就沒有 Windows 一卡一眼）。
     /// 所有平台都解析這個鍵，只有 Windows 會讀。
-    bool windows_runtime_path = false;
+    ::vr::win_runtime::mode_e windows_runtime_path = ::vr::win_runtime::mode_e::automatic;
     int intra_refresh_frames = 8;  ///< vr_intra_refresh_frames：LOSS 觸發的 intra-refresh wave 長度（2–60 幀）
     int intra_refresh_safety_ms = 2000;  ///< vr_intra_refresh_safety_ms：週期性 intra refresh 安全網（0 = 關閉；否則 500–10000 ms）
     /// vr_vsync_to_photons_us：HMD 的 Prop_SecondsFromVsyncToPhotons（µs）。SteamVR 依它決定遊戲的姿態要預測到多久之後。
@@ -498,10 +500,11 @@ namespace config {
     /// §VR-COMPAT（dual_slower）：vr_compat_record_baseline = enabled（預設）｜disabled。
     /// 是否從單卡場次紀錄基準幀率供雙卡比較；手動鎖定時脈或限制功耗的測試主機可設為 disabled。
     bool compat_record_baseline = true;
-    /// §VR-COMPAT：vr_compat_perf_fallback = disabled（預設）｜enabled。
-    /// 開發／最佳化雙顯卡模式期間預設關閉：效能相關檢查（dual_slower 與 layer 分眼統計 dual_not_splitting）
-    /// 只測只記 log，不記 failed.dual、不退回單卡，也不阻擋 works step=dual；安全性／正確性檢查仍照常作用。
-    bool compat_perf_fallback = false;
+    /// §VR-COMPAT：vr_compat_perf_fallback = auto（預設）｜enabled｜disabled。
+    /// auto＝照 client 模式（auto 開、on 關）；enabled／disabled＝強制（給開發測試）。
+    /// 啟用時，效能相關檢查（dual_slower 與 layer 分眼統計 dual_not_splitting）會記 failed.dual、退回單卡並擋下
+    /// 同一 build 的雙卡；停用時只測只記 log。安全性／正確性檢查無論如何皆照常運作。
+    ::vr::compat::perf_fallback_mode_e compat_perf_fallback = ::vr::compat::perf_fallback_mode_e::automatic;
 
     /// §VR-FENCE-LATE（2026-10-09）：vr_capture_late（2.0.30 起 enabled 預設）。enabled＝擷取端等 driver 的 fence 逾時後不丟這一張，
     /// 繼續等到它到值或超過等待預算（晚到照收）；拆線改由「完成值 3 s 不動」「5 s 沒有一張複製成功」判定並有退避，

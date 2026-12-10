@@ -395,6 +395,7 @@ public:
     Q_PROPERTY(int vrWheelRange MEMBER vrWheelRange NOTIFY vrSettingsChanged)
     Q_PROPERTY(int vrFoveation MEMBER vrFoveation NOTIFY vrSettingsChanged)
     Q_PROPERTY(int vrFoveaTiles MEMBER vrFoveaTiles NOTIFY vrSettingsChanged)
+    Q_PROPERTY(int vrDualGpuMode MEMBER vrDualGpuMode NOTIFY vrSettingsChanged)
     Q_PROPERTY(CaptureSysKeysMode captureSysKeysMode MEMBER captureSysKeysMode NOTIFY captureSysKeysModeChanged)
     Q_PROPERTY(Language language MEMBER language NOTIFY languageChanged);
 
@@ -579,6 +580,8 @@ public:
     // §VR-NETSEL（2026-11-05）：Steam Frame 的網路狀態。0＝自動測試並選擇（預設）、1＝一律保留家用 Wi-Fi、2＝一律只用轉接器
     // （vrnetmode）。vrNetRetest＝下一場重新測（測完自動清掉，vrnetretest）
     int  vrNetMode = 0;
+    // §VR-DUALGPU（2026-12-10）：雙顯卡 VR 加速（一卡一眼）的模式。0＝自動（預設）、1＝啟用、2＝關閉（vrdualgpumode）
+    int  vrDualGpuMode = 0;
     bool vrMic = true;  // §VR-MIC（2026-11-05）：串流 VR 時把頭盔麥克風送到主機（vrmic）
     bool vrNetRetest = false;
     int  vrWheelRange = 180;

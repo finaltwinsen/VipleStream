@@ -39,6 +39,8 @@ struct VrLaunchConfig {
     // §VR-DUAL-OFFER（2026-12-09）：codecs 是 AV1 時另外提的「這些格式也解得了、而且解得了一幀兩張」（&vrDualCodecs=；
     // VIPLE_VR_CODEC_* 遮罩，目前只會是 HEVC）。0＝不帶。不和 dual 一起設：舊 host 只看 vrCodecs、vrDual，兩者維持跟以前一樣
     uint32_t dualCodecs = 0;
+    // §VR-DUALGPU（2026-12-10）：client 選的雙顯卡模式（0＝auto、1＝on、2＝off；/launch 帶 vrDualGpu=auto|on|off）
+    int dualGpuMode = 0;
     // §VR-HALF-RATE：頭盔的顯示更新率（Hz）。半速串流時 refreshHz 是串流的更新率（顯示的一半），host 光看
     // vrHz 分不出「60 Hz 的顯示器」和「120 Hz 顯示器跑半速」。0 或等於 refreshHz＝不帶 vrDispHz
     int displayHz = 0;

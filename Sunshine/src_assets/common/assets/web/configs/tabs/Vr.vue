@@ -81,7 +81,17 @@ function failureTime(t) {
       </select>
       <div class="form-text">{{ $t('config.vr_fruc_srv_desc') }}</div>
     </div>
-    <!-- §VR-DUALGPU：一卡一眼（Linux 雙 NVIDIA） -->
+    <!-- §VR-WIN-RUNTIME（Windows）：是否改走 VipleStream OpenXR runtime＋CUDA 編碼（不經 SteamVR） -->
+    <div class="mb-3" v-if="platform === 'windows'">
+      <label for="vr_windows_runtime_path" class="form-label">{{ $t('config.vr_windows_runtime_path') }}</label>
+      <select id="vr_windows_runtime_path" class="form-select" v-model="config.vr_windows_runtime_path">
+        <option value="auto">{{ $t('config.vr_windows_runtime_path_auto') }}</option>
+        <option value="enabled">{{ $t('config.vr_windows_runtime_path_enabled') }}</option>
+        <option value="disabled">{{ $t('config.vr_windows_runtime_path_disabled') }}</option>
+      </select>
+      <div class="form-text">{{ $t('config.vr_windows_runtime_path_desc') }}</div>
+    </div>
+    <!-- §VR-DUALGPU：一卡一眼（Linux／Windows 雙 NVIDIA） -->
     <div class="mb-3" v-if="dualGpu && dualGpu.platform_supported">
       <label for="vr_dual_gpu" class="form-label">{{ $t('config.vr_dual_gpu') }}</label>
       <select id="vr_dual_gpu" class="form-select" v-model="config.vr_dual_gpu">
@@ -118,12 +128,13 @@ function failureTime(t) {
       </select>
       <div class="form-text">{{ $t('config.vr_compat_record_baseline_desc') }}</div>
     </div>
-    <!-- §VR-COMPAT：雙顯卡效能不足或沒分眼時是否自動退回單卡（開發期間預設關閉） -->
+    <!-- §VR-COMPAT：雙顯卡效能不足或沒分眼時是否自動退回單卡（auto＝依頭盔模式，enabled／disabled＝強制） -->
     <div class="mb-3">
       <label for="vr_compat_perf_fallback" class="form-label">{{ $t('config.vr_compat_perf_fallback') }}</label>
       <select id="vr_compat_perf_fallback" class="form-select" v-model="config.vr_compat_perf_fallback">
-        <option value="disabled">{{ $t('config.vr_compat_perf_fallback_disabled') }}</option>
+        <option value="auto">{{ $t('config.vr_compat_perf_fallback_auto') }}</option>
         <option value="enabled">{{ $t('config.vr_compat_perf_fallback_enabled') }}</option>
+        <option value="disabled">{{ $t('config.vr_compat_perf_fallback_disabled') }}</option>
       </select>
       <div class="form-text">{{ $t('config.vr_compat_perf_fallback_desc') }}</div>
     </div>

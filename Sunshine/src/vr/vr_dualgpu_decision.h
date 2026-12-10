@@ -64,8 +64,51 @@ namespace vr::dualgpu {
     return true;
   }
 
+  /// §VR-DUALGPU（2026-12-10）：client 送來的雙顯卡模式
+  enum class client_mode_e : uint8_t {
+    automatic,
+    on,
+    off,
+  };
+
+  inline const char *client_mode_name(client_mode_e m) {
+    switch (m) {
+      case client_mode_e::automatic:
+        return "auto";
+      case client_mode_e::on:
+        return "on";
+      case client_mode_e::off:
+        return "off";
+    }
+    return "auto";
+  }
+
+  struct pair_relax_result_t {
+    bool ok = false;
+    std::string why;
+    bool relaxed = false;
+  };
+
+  /// client 選 "on" 時放寬 GPU 配對條件：只要有兩張可用的 NVIDIA 卡（NVML 找得到 ≥ 2 張），
+  /// 速度或記憶體比例不符也允許；只有 0 或 1 張 NVIDIA 卡（例如內顯＋一張 NVIDIA 獨顯）仍然不允許
+  inline pair_relax_result_t relax_pair_for_on(bool nvml_ok, size_t gpu_count, bool probe_ok, const std::string &probe_why) {
+    pair_relax_result_t r {probe_ok, probe_why, false};
+    if (probe_ok) {
+      return r;
+    }
+    if (!nvml_ok || gpu_count < 2) {
+      return r;
+    }
+    r.ok = true;
+    r.relaxed = true;
+    r.why = "client enabled dual-GPU VR (allowing mismatched NVIDIA GPUs: " +
+            (probe_why.empty() ? std::string("pair check did not pass") : probe_why) + ")";
+    return r;
+  }
+
   struct decision_inputs_t {
     bool client_dual = false;  ///< client 帶了 vrDual（解得了兩路）
+    client_mode_e client_mode = client_mode_e::automatic;  ///< client 帶的 vrDualGpu（auto｜on｜off）
     bool pcvr = false;
     bool hevc = false;
     bool dev_switch = false;  ///< vr_dual_eye = enabled（開發用）
@@ -90,11 +133,14 @@ namespace vr::dualgpu {
   };
 
   inline decision_t decide(const decision_inputs_t &in) {
-    if (!in.client_dual) {
-      return {false, "client does not decode two pictures per frame"};
-    }
     if (!in.pcvr) {
       return {false, "not a PC VR session"};
+    }
+    if (in.client_mode == client_mode_e::off) {
+      return {false, "client turned dual-GPU VR off"};
+    }
+    if (!in.client_dual) {
+      return {false, "client does not decode two pictures per frame"};
     }
     if (!in.hevc) {
       return {false, "needs HEVC"};
@@ -102,12 +148,12 @@ namespace vr::dualgpu {
     if (in.dev_switch) {
       return {true, "development switch vr_dual_eye is on"};
     }
+    if (!in.auto_enabled) {
+      return {false, "vr_dual_gpu is disabled"};
+    }
     if (!in.linux_host && !in.windows_runtime_host) {
       return {false, "one GPU per eye needs Linux, or the Windows runtime path (vr_windows_runtime_path)" +
                        (in.platform_why.empty() ? std::string() : " which this session cannot use: " + in.platform_why)};
-    }
-    if (!in.auto_enabled) {
-      return {false, "vr_dual_gpu is disabled"};
     }
     if (!in.gpus_ok) {
       return {false, in.gpus_why.empty() ? std::string("no usable pair of GPUs") : in.gpus_why};
@@ -122,8 +168,10 @@ namespace vr::dualgpu {
     if (in.listed) {
       return {true, "game is on the list; " + in.gpus_why};
     }
-    if (in.try_unlisted) {
-      return {true, "trying a game that is not on the list; " + in.gpus_why};
+    if (in.try_unlisted || in.client_mode == client_mode_e::on) {
+      return {true, (in.client_mode == client_mode_e::on && !in.try_unlisted ?
+                       "client enabled dual-GPU VR for unlisted game; " : "trying a game that is not on the list; ") +
+                      in.gpus_why};
     }
     return {false, "game is not on the one-GPU-per-eye list"};
   }

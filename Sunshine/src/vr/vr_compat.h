@@ -252,6 +252,25 @@ namespace vr::compat {
     return check == "dual_slower" || check == "dual_not_splitting";
   }
 
+  /// §VR-COMPAT（2026-12-10）：vr_compat_perf_fallback＝auto（預設）｜enabled｜disabled
+  enum class perf_fallback_mode_e : uint8_t {
+    automatic,  ///< 照 client 模式（auto 開、on 關）
+    enabled,
+    disabled,
+  };
+
+  inline bool resolve_perf_fallback(perf_fallback_mode_e mode, bool client_on) {
+    switch (mode) {
+      case perf_fallback_mode_e::enabled:
+        return true;
+      case perf_fallback_mode_e::disabled:
+        return false;
+      case perf_fallback_mode_e::automatic:
+        return !client_on;
+    }
+    return !client_on;
+  }
+
   struct ladder_ctx_t {
     const game_record_t *record = nullptr;  ///< 沒有紀錄＝nullptr
     std::string buildid;  ///< 現在的 build（不知道＝空：照紀錄原樣）

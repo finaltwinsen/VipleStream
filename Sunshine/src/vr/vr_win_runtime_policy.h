@@ -61,15 +61,42 @@ namespace vr::win_runtime {
 
   // ── 設定鍵 vr_windows_runtime_path ───────────────────────────────────────
 
-  /// 只收 disabled／enabled（大小寫要相符）。其他值回 nullopt（呼叫端警告並維持預設 disabled）
-  inline std::optional<bool> parse_mode(std::string_view value) {
-    if (value == "disabled") {
-      return false;
+  /// §VR-WIN-RUNTIME（2026-12-10）：auto（預設，只有一卡一眼時才走 runtime 路徑）｜enabled（單卡也走）｜disabled（永不）
+  enum class mode_e : uint8_t {
+    disabled,
+    automatic,
+    enabled,
+  };
+
+  inline const char *mode_name(mode_e m) {
+    switch (m) {
+      case mode_e::disabled:
+        return "disabled";
+      case mode_e::automatic:
+        return "auto";
+      case mode_e::enabled:
+        return "enabled";
+    }
+    return "auto";
+  }
+
+  /// 只收 auto／enabled／disabled（大小寫要相符）。其他值回 nullopt（呼叫端警告並維持預設 auto）
+  inline std::optional<mode_e> parse_mode(std::string_view value) {
+    if (value == "auto") {
+      return mode_e::automatic;
     }
     if (value == "enabled") {
-      return true;
+      return mode_e::enabled;
+    }
+    if (value == "disabled") {
+      return mode_e::disabled;
     }
     return std::nullopt;
+  }
+
+  /// resolve_game 的 allow_auto：遊戲在一卡一眼白名單、vr_dual_gpu_try_unlisted 開著、或 client 選了 on 時成立
+  inline bool allow_auto_profile(bool dual_listed, bool try_unlisted, bool client_on) {
+    return dual_listed || try_unlisted || client_on;
   }
 
   // ── 遊戲表 ───────────────────────────────────────────────────────────────
@@ -546,6 +573,40 @@ namespace vr::win_runtime {
     d.use = true;
     d.reason = "ok";
     return d;
+  }
+
+  /// 相容階梯的單卡 runtime 步驟（step_e::runtime）在各種 vr_windows_runtime_path 模式下的可用性：
+  /// auto 下單卡不單獨作為第一階（只當一卡一眼同一次啟動退回用）；enabled 看 single_rt；disabled 不可用
+  inline decision_t runtime_step_avail(mode_e mode, const decision_t &single_rt) {
+    switch (mode) {
+      case mode_e::enabled:
+        return single_rt;
+      case mode_e::automatic:
+        return {false, "vr_windows_runtime_path is auto (single-GPU uses SteamVR)"};
+      case mode_e::disabled:
+        return {false, "vr_windows_runtime_path is disabled"};
+    }
+    return {false, "vr_windows_runtime_path is disabled"};
+  }
+
+  /// 協商後這一場最終要不要走 Windows runtime 路徑（neg->win_runtime）
+  inline bool should_use_runtime(mode_e mode, bool dual_eye, bool dual_rt_ok, bool single_rt_ok, bool dev_dual_eye, bool ladder_chose_steamvr = false) {
+    switch (mode) {
+      case mode_e::disabled:
+        return false;
+      case mode_e::automatic:
+        // auto：只有這一場會走一卡一眼（且非開發開關 vr_dual_eye 單卡模擬）時才用 runtime 路徑
+        return !dev_dual_eye && dual_eye && dual_rt_ok;
+      case mode_e::enabled:
+        if (ladder_chose_steamvr) {
+          return false;
+        }
+        if (dual_eye && !dev_dual_eye) {
+          return dual_rt_ok;
+        }
+        return single_rt_ok;
+    }
+    return false;
   }
 
 }  // namespace vr::win_runtime

@@ -849,7 +849,7 @@ namespace vr::orchestrator {
         if (data.first == ::vr::compat::step_e::steamvr) {
           data.shim = ::vr::compat::shim_e::native;
         } else {
-          const auto rg = platf::win_vr::resolve_game(appid, {}, config::vr.dual_gpu_try_unlisted);
+          const auto rg = platf::win_vr::resolve_game(appid, {}, ::vr::win_runtime::allow_auto_profile(::vr::dualgpu::find(appid) != nullptr, job.neg.allow_unlisted_profile, false));
           const auto *g = rg.game();
           data.shim = (g && g->openxr_native) ? ::vr::compat::shim_e::none : ::vr::compat::shim_e::opencomposite;
         }
@@ -988,6 +988,7 @@ namespace vr::orchestrator {
       bool dual_speed_checked = false;
       bool gpu_baseline_ineligible = false;
       std::string gpu_baseline_ineligible_why;
+      bool perf_fallback = false;
 
       void begin(const job_t &job, uint32_t id, bool on_linux, bool dual_with_layer, const std::string &build, outcome_tracker_t *out = nullptr) {
         appid = id;
@@ -1015,6 +1016,7 @@ namespace vr::orchestrator {
         dual_speed_checked = false;
         gpu_baseline_ineligible = false;
         gpu_baseline_ineligible_why.clear();
+        perf_fallback = job.neg.perf_fallback;
         step = dual_with_layer ? ::vr::compat::step_e::dual : ::vr::compat::step_e::runtime;
         outcome = out;
         if (appid != 0) {
@@ -1168,7 +1170,7 @@ namespace vr::orchestrator {
           return out;
         }
         limits_t lim {};
-        lim.perf_fallback = config::vr.compat_perf_fallback;
+        lim.perf_fallback = perf_fallback;
         // 一卡一眼名義上成立、layer 卻沒把 draw 分到單眼或第二張卡過熱／硬體熱節流持續 >= 10 s → 依設定退單卡或僅記 log
         // （即使前面載入／選單曾判過 healthy，進遊戲掉回低分眼或過熱時仍須檢查）
         if (running_dual_layer()) {
@@ -1596,9 +1598,10 @@ namespace vr::orchestrator {
         return r;
       };
       const uint32_t appid = (uint32_t) std::strtoul(job.app.steam_app_id.c_str(), nullptr, 10);
-      // §VR-WIN-AUTO：表上沒有的遊戲，vr_dual_gpu_try_unlisted 開著時用自動設定檔（跟 /launch 協商同一個探測快取）；
+      // §VR-WIN-AUTO：表上沒有的遊戲，白名單／vr_dual_gpu_try_unlisted／client on 時用自動設定檔（跟 /launch 協商同一個探測快取）；
       // resolved 持有自動設定檔的字串，整個 attempt 期間 game 指標都有效
-      const wrt::resolved_game_t resolved_game = wvr::resolve_game(appid, {}, config::vr.dual_gpu_try_unlisted);
+      const bool win_allow_auto = wrt::allow_auto_profile(::vr::dualgpu::find(appid) != nullptr, job.neg.allow_unlisted_profile, false);
+      const wrt::resolved_game_t resolved_game = wvr::resolve_game(appid, {}, win_allow_auto);
       const wrt::game_t *game = resolved_game.game();
       outcome.data.shim = (game && game->openxr_native) ? ::vr::compat::shim_e::none : ::vr::compat::shim_e::opencomposite;
       auto t0 = steady::now();
@@ -1678,7 +1681,7 @@ namespace vr::orchestrator {
       std::string layer_profile;
       if (dual) {
         const bool win_dxvk_d3d11_auto = wrt::is_auto_dxvk_d3d11(resolved_game);
-        const ::vr::dualgpu::selected_profile_t sel = ::vr::dualgpu::select_layer_profile(appid, config::vr.dual_gpu_try_unlisted, win_dxvk_d3d11_auto);
+        const ::vr::dualgpu::selected_profile_t sel = ::vr::dualgpu::select_layer_profile(appid, job.neg.allow_unlisted_profile, win_dxvk_d3d11_auto);
         layer_profile = sel.layer_profile;
         // §VR-DUALGPU B5 開發用：layer 端的故障注入（中途停分眼／停送擷取幀）
         const ::vr::dualgpu::dev_fault_t fault = ::vr::dualgpu::parse_dev_fault(config::vr.dual_gpu_dev_fault);
@@ -2185,7 +2188,7 @@ namespace vr::orchestrator {
       // §VR-COMPAT：同一次啟動裡退單卡（opts.no_layer）＝沒有設定、不部署 layer，runtime 自己擷取並排
       ipc.steam_appid = appid;
       if (job.neg.dual_eye && !opts.no_layer) {
-        const ::vr::dualgpu::selected_profile_t sel = ::vr::dualgpu::select_layer_profile(ipc.steam_appid, config::vr.dual_gpu_try_unlisted, false);
+        const ::vr::dualgpu::selected_profile_t sel = ::vr::dualgpu::select_layer_profile(ipc.steam_appid, job.neg.allow_unlisted_profile, false);
         ipc.layer_profile = sel.layer_profile;
         // §VR-DUALGPU B5 開發用：layer 端的故障注入（中途停分眼／停送擷取幀）
         const ::vr::dualgpu::dev_fault_t fault = ::vr::dualgpu::parse_dev_fault(config::vr.dual_gpu_dev_fault);

@@ -469,8 +469,6 @@ protected:
     // （同一台機器另開測試用 server 時才要改）
     "vr_linux_capture",
     "vr_linux_capture_socket",
-    // §VR-WIN-RUNTIME：異色瞳 Windows M1（我們的 OpenXR runtime＋CUDA 編碼，不經 SteamVR），開發中，預設 disabled
-    "vr_windows_runtime_path",
     // §VR-AV1-LOSS：vr_av1、vr_av1_recovery 是比較 AV1 丟幀恢復方式的開發開關，預設關；
     // 頭盔上驗過之前 VR 一律不用 AV1，不給一般使用者開
     "vr_av1",

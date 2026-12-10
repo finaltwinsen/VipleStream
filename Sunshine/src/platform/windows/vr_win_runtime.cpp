@@ -309,13 +309,34 @@ namespace platf::win_vr {
     return dw::parse_dev_override(text);
   }
 
-  void fill_dual_inputs(::vr::dualgpu::decision_inputs_t &di, bool mode_enabled, bool direct_shortcut) {
+  void fill_gpu_pair_inputs(::vr::dualgpu::decision_inputs_t &di) {
     namespace dw = ::vr::dualgpu::win;
-    if (!mode_enabled || !di.client_dual || !di.pcvr || !di.hevc) {
+    if (!di.windows_runtime_host || !di.client_dual || !di.pcvr || !di.hevc || di.dev_switch || !di.auto_enabled ||
+        di.client_mode == ::vr::dualgpu::client_mode_e::off) {
       return;
     }
-    // 平台：以一卡一眼的條件（HEVC、隨附檔含 layer）問 runtime 路徑收不收這一場。之後 nvhttp 用真正協商的結果再問一次，
-    // 輸入相同，結果也相同
+    const platf::linux_vr::dual_gpu_probe_t probe = platf::linux_vr::probe_dual_gpu();
+    bool gpus_ok = probe.ok;
+    std::string gpus_why = probe.why;
+    if (di.client_mode == ::vr::dualgpu::client_mode_e::on) {
+      const auto rel = ::vr::dualgpu::relax_pair_for_on(probe.nvml, probe.gpus.size(), gpus_ok, gpus_why);
+      gpus_ok = rel.ok;
+      gpus_why = rel.why;
+    }
+    const dw::dev_override_t ov = read_dual_override();
+    const dw::pair_result_t pr = dw::apply_pair_override(ov, probe.gpus.size(), gpus_ok, gpus_why);
+    di.gpus_ok = pr.ok;
+    di.gpus_why = pr.why;
+    if (pr.overridden) {
+      BOOST_LOG(warning) << "[VIPLE-VR-DUAL] " << pr.why;
+    }
+  }
+
+  void fill_dual_inputs(::vr::dualgpu::decision_inputs_t &di, bool mode_enabled, bool direct_shortcut) {
+    if (!mode_enabled || !di.client_dual || !di.pcvr || !di.hevc || di.client_mode == ::vr::dualgpu::client_mode_e::off) {
+      return;
+    }
+    // 平台：以一卡一眼的條件（HEVC、隨附檔含 layer）問 runtime 路徑收不收這一場
     wr::decision_inputs_t wi;
     wi.mode_enabled = true;
     wi.pcvr = di.pcvr;
@@ -323,24 +344,14 @@ namespace platf::win_vr {
     wi.direct_shortcut = direct_shortcut;
     wi.hevc = true;
     wi.dual_eye = true;
-    const wr::resolved_game_t resolved = resolve_game(di.steam_appid, {}, di.try_unlisted);
+    const bool allow_auto = wr::allow_auto_profile(di.listed, di.try_unlisted, di.client_mode == ::vr::dualgpu::client_mode_e::on);
+    const wr::resolved_game_t resolved = resolve_game(di.steam_appid, {}, allow_auto);
     wi.game = resolved.game();
     wi.game_why = resolved.reject_reason;
     const wr::decision_t wd = runtime_decide(wi);
     di.windows_runtime_host = wd.use;
     di.platform_why = wd.use ? std::string() : wd.reason;
-    // 雙卡：跟 Linux 一樣只在會用到時才探（開發開關 vr_dual_eye 直接成立、vr_dual_gpu 關著都不必探）
-    if (!wd.use || di.dev_switch || !di.auto_enabled) {
-      return;
-    }
-    const platf::linux_vr::dual_gpu_probe_t probe = platf::linux_vr::probe_dual_gpu();
-    const dw::dev_override_t ov = read_dual_override();
-    const dw::pair_result_t pr = dw::apply_pair_override(ov, probe.gpus.size(), probe.ok, probe.why);
-    di.gpus_ok = pr.ok;
-    di.gpus_why = pr.why;
-    if (pr.overridden) {
-      BOOST_LOG(warning) << "[VIPLE-VR-DUAL] " << pr.why;
-    }
+    fill_gpu_pair_inputs(di);
   }
 
   int av1_on_runtime_gpu(std::string *why) {

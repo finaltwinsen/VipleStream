@@ -213,6 +213,21 @@ namespace config {
       return true;
     }
 
+    // §VR-COMPAT：vr_compat_perf_fallback＝auto（預設）｜enabled｜disabled
+    ::vr::compat::perf_fallback_mode_e compat_perf_fallback_from_view(const std::string_view value, const std::string_view key) {
+      if (value == "auto"sv) {
+        return ::vr::compat::perf_fallback_mode_e::automatic;
+      }
+      if (value == "enabled"sv) {
+        return ::vr::compat::perf_fallback_mode_e::enabled;
+      }
+      if (value == "disabled"sv) {
+        return ::vr::compat::perf_fallback_mode_e::disabled;
+      }
+      warn_config(std::format("config: invalid value for '{}': '{}' -- accepted values: auto, enabled, disabled. Falling back to 'auto'", key, value));
+      return ::vr::compat::perf_fallback_mode_e::automatic;
+    }
+
     vr_t::multilink_e multilink_from_view(const std::string_view value, const std::string_view key) {
       if (value == "disabled"sv) {
         return vr_t::multilink_e::disabled;
@@ -1760,7 +1775,7 @@ namespace config {
       warn_config(std::format("config: 'vr_linux_capture_socket' must be an absolute path, got '{}' -- using the default socket path", vr.linux_capture_socket));
       vr.linux_capture_socket.clear();
     }
-    // §VR-WIN-RUNTIME：異色瞳 Windows M1。所有平台都解析；只有 Windows 會讀。寫錯就維持預設（關）
+    // §VR-WIN-RUNTIME：異色瞳 Windows M1/M2。所有平台都解析；只有 Windows 會讀。寫錯就維持預設（auto）
     {
       std::string mode;
       string_f(vars, "vr_windows_runtime_path", mode);
@@ -1768,8 +1783,8 @@ namespace config {
         if (const auto v = ::vr::win_runtime::parse_mode(mode)) {
           vr.windows_runtime_path = *v;
         } else {
-          warn_config(std::format("config: invalid value for 'vr_windows_runtime_path': '{}' -- accepted values: disabled, enabled. Keeping 'disabled'", mode));
-          vr.windows_runtime_path = false;
+          warn_config(std::format("config: invalid value for 'vr_windows_runtime_path': '{}' -- accepted values: auto, enabled, disabled. Keeping 'auto'", mode));
+          vr.windows_runtime_path = ::vr::win_runtime::mode_e::automatic;
         }
       }
     }
@@ -1830,7 +1845,7 @@ namespace config {
     vr_opt::bool_strict_f(vars, "vr_dual_gpu_try_unlisted", vr.dual_gpu_try_unlisted);  // §VR-DUALGPU：預設關
     string_f(vars, "vr_dual_gpu_dev_fault", vr.dual_gpu_dev_fault);  // §VR-DUALGPU B5：開發用，預設空
     vr_opt::bool_strict_f(vars, "vr_compat_record_baseline", vr.compat_record_baseline);  // §VR-COMPAT：預設開
-    vr_opt::bool_strict_f(vars, "vr_compat_perf_fallback", vr.compat_perf_fallback);  // §VR-COMPAT：預設關
+    generic_f(vars, "vr_compat_perf_fallback", vr.compat_perf_fallback, vr_opt::compat_perf_fallback_from_view);  // §VR-COMPAT：預設 auto
     vr_opt::bool_strict_f(vars, "vr_multilink_ctrl", vr.multilink_ctrl);
     vr_opt::bool_strict_f(vars, "vr_multilink_repair", vr.multilink_repair);
     // §VR-REPAIR-RTT：要 vr_multilink_repair（與 vr_multilink_ctrl）也開；只設這一個時在多連線的 VR session 建立時警告、

@@ -47,6 +47,25 @@ namespace vr {
 
   // ── /launch 參數（docs/vr_protocol.md §4.2）──────────────────────────
 
+  /// §VR-DUALGPU（2026-12-10）：client 帶來的 vrDualGpu=auto|on|off
+  enum class dual_gpu_req_e : uint8_t {
+    automatic,
+    on,
+    off,
+  };
+
+  inline const char *dual_gpu_req_name(dual_gpu_req_e m) {
+    switch (m) {
+      case dual_gpu_req_e::automatic:
+        return "auto";
+      case dual_gpu_req_e::on:
+        return "on";
+      case dual_gpu_req_e::off:
+        return "off";
+    }
+    return "auto";
+  }
+
   /**
    * @brief client 在 /launch 帶來的 VR 參數（全部是十進位定點數，vrCaps 是十六進位）。
    */
@@ -89,6 +108,8 @@ namespace vr {
     /// （VIPLE_VR_CODEC_* 遮罩；目前只認 HEVC，見 vr_codec_offer.h）。0＝沒帶
     uint32_t dual_codecs = 0;
     bool mv_half = false;        ///< §VR-MV-HALF：client 帶 vrMvHalf=1（要協力向量，但只在主機把串流分頻的那一段；見 vr_mv_half.h）
+    /// §VR-DUALGPU（2026-12-10）：client 帶 vrDualGpu=auto|on|off（沒帶或看不懂＝auto）
+    dual_gpu_req_e dual_gpu = dual_gpu_req_e::automatic;
 
     bool operator==(const launch_params_t &) const = default;
   };
@@ -186,6 +207,10 @@ namespace vr {
     /// §VR-WIN-RUNTIME（異色瞳 Windows M1）：這一場走「我們的 OpenXR runtime＋CUDA 編碼」，不經 SteamVR（只在 host 內部用，不上線）。
     /// /launch 協商時決定一次（vr/vr_win_runtime_policy.h），RTSP 選 display 與編排器選流程都讀這個值。Linux 永遠是 false
     bool win_runtime = false;
+    /// §VR-COMPAT（2026-12-10）：這一場協商出來的「依效能退回單卡」開關（vr_compat_perf_fallback 與 client vrDualGpu 合併結果）
+    bool perf_fallback = false;
+    /// §VR-DUALGPU（2026-12-10）：這一場允許不在清單／kGames 的遊戲嘗試（vr_dual_gpu_try_unlisted 或 client vrDualGpu=on）
+    bool allow_unlisted_profile = false;
 
     /// §VR-FOVEA-TILES：每眼兩塊影像（上排全視野、下排注視點）
     bool tiles() const {

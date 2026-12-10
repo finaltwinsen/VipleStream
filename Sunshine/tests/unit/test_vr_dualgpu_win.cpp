@@ -328,3 +328,98 @@ TEST(VrDualGpuWin, WinDxvkD3d11AutoProfileUsesAggressiveLayer) {
   EXPECT_FALSE(listed_sel.win_dxvk_d3d11_auto);
   EXPECT_EQ(listed_sel.layer_profile, dg::layer_profile(810500));
 }
+
+// ── 三種模式 × Linux／Windows × 白名單／非白名單 × GPU 配對 ──────────────
+
+TEST(VrDualGpuModes, ThreeModesMatrixLinuxAndWindows) {
+  const dg::gpu_info_t k1660b = gpu("NVIDIA GeForce GTX 1660 Ti", 6, 1536, 2100);
+  std::string good_why;
+  ASSERT_TRUE(dg::pair_ok(k1660, k1660b, &good_why));
+  std::string mismatch_why;
+  ASSERT_FALSE(dg::pair_ok(k5060, k1660, &mismatch_why));
+
+  enum class gpu_case_e { suitable_pair, mismatched_pair, single_nvidia };
+
+  auto eval = [&](bool is_linux, dg::client_mode_e mode, bool listed, gpu_case_e gpu_case, bool server_auto_enabled = true,
+                  wr::mode_e win_rt_mode = wr::mode_e::automatic) {
+    dg::decision_inputs_t in;
+    in.client_dual = true;
+    in.client_mode = mode;
+    in.pcvr = true;
+    in.hevc = true;
+    in.auto_enabled = server_auto_enabled;
+    in.steam_appid = listed ? 488310u : 999999u;
+    in.listed = listed;
+    if (is_linux) {
+      in.linux_host = true;
+    } else {
+      // Windows：runtime_decide（auto／enabled 下都先檢查可不可用；disabled 下不可用）
+      wr::decision_inputs_t wi = runtime_ok();
+      wi.mode_enabled = (win_rt_mode != wr::mode_e::disabled);
+      wi.steam_appid = in.steam_appid;
+      wi.dual_eye = true;
+      wr::game_t dummy_unlisted {999999, "Unlisted", true, false, "", "game"};
+      wi.game = listed ? wr::find_game(488310) : (wr::allow_auto_profile(false, false, mode == dg::client_mode_e::on) ? &dummy_unlisted : nullptr);
+      const auto wd = wr::decide(wi);
+      in.windows_runtime_host = wd.use;
+      in.platform_why = wd.reason;
+    }
+
+    const bool nvml_ok = true;
+    const size_t n_gpus = (gpu_case == gpu_case_e::single_nvidia) ? 1u : 2u;
+    bool probe_ok = (gpu_case == gpu_case_e::suitable_pair);
+    std::string probe_why = (gpu_case == gpu_case_e::suitable_pair) ? good_why :
+                            (gpu_case == gpu_case_e::mismatched_pair) ? mismatch_why : "only 1 NVIDIA GPU";
+    if (mode == dg::client_mode_e::on) {
+      const auto rel = dg::relax_pair_for_on(nvml_ok, n_gpus, probe_ok, probe_why);
+      probe_ok = rel.ok;
+      probe_why = rel.why;
+    }
+    in.gpus_ok = probe_ok;
+    in.gpus_why = probe_why;
+    return dg::decide(in);
+  };
+
+  for (const bool is_linux : {true, false}) {
+    // off：任何條件都不走一卡一眼，理由明確
+    for (const bool listed : {true, false}) {
+      for (const auto gc : {gpu_case_e::suitable_pair, gpu_case_e::mismatched_pair, gpu_case_e::single_nvidia}) {
+        const auto d = eval(is_linux, dg::client_mode_e::off, listed, gc);
+        EXPECT_FALSE(d.dual) << is_linux << " " << listed;
+        EXPECT_EQ(d.reason, "client turned dual-GPU VR off");
+      }
+    }
+
+    // auto：只有白名單＋合適配對才開
+    EXPECT_TRUE(eval(is_linux, dg::client_mode_e::automatic, true, gpu_case_e::suitable_pair).dual);
+    EXPECT_FALSE(eval(is_linux, dg::client_mode_e::automatic, false, gpu_case_e::suitable_pair).dual);
+    EXPECT_FALSE(eval(is_linux, dg::client_mode_e::automatic, true, gpu_case_e::mismatched_pair).dual);
+    EXPECT_FALSE(eval(is_linux, dg::client_mode_e::automatic, true, gpu_case_e::single_nvidia).dual);
+
+    // on：白名單外與不合適配對（兩張 NVIDIA 但比例不符）都允許，但只有一張 NVIDIA（例：內顯＋獨顯）仍拒絕
+    EXPECT_TRUE(eval(is_linux, dg::client_mode_e::on, true, gpu_case_e::suitable_pair).dual);
+    EXPECT_TRUE(eval(is_linux, dg::client_mode_e::on, false, gpu_case_e::suitable_pair).dual);
+    EXPECT_TRUE(eval(is_linux, dg::client_mode_e::on, true, gpu_case_e::mismatched_pair).dual);
+    EXPECT_TRUE(eval(is_linux, dg::client_mode_e::on, false, gpu_case_e::mismatched_pair).dual);
+    EXPECT_FALSE(eval(is_linux, dg::client_mode_e::on, true, gpu_case_e::single_nvidia).dual);
+    EXPECT_FALSE(eval(is_linux, dg::client_mode_e::on, false, gpu_case_e::single_nvidia).dual);
+
+    // server vr_dual_gpu = disabled 蓋過 client on
+    const auto srv_off = eval(is_linux, dg::client_mode_e::on, true, gpu_case_e::suitable_pair, false);
+    EXPECT_FALSE(srv_off.dual);
+    EXPECT_EQ(srv_off.reason, "vr_dual_gpu is disabled");
+  }
+
+  // Windows vr_windows_runtime_path = disabled 時，client on 也沒有一卡一眼
+  const auto win_rt_off = eval(false, dg::client_mode_e::on, true, gpu_case_e::suitable_pair, true, wr::mode_e::disabled);
+  EXPECT_FALSE(win_rt_off.dual);
+  EXPECT_NE(win_rt_off.reason.find("disabled"), std::string::npos);
+
+  // Windows vr_windows_runtime_path = auto 只在一卡一眼時成立，單卡照舊走 SteamVR
+  EXPECT_TRUE(wr::should_use_runtime(wr::mode_e::automatic,
+                                     eval(false, dg::client_mode_e::on, false, gpu_case_e::mismatched_pair).dual, true, true, false));
+  EXPECT_FALSE(wr::should_use_runtime(wr::mode_e::automatic,
+                                      eval(false, dg::client_mode_e::automatic, false, gpu_case_e::suitable_pair).dual, true, true, false));
+  EXPECT_FALSE(wr::should_use_runtime(wr::mode_e::automatic,
+                                      eval(false, dg::client_mode_e::off, true, gpu_case_e::suitable_pair).dual, true, true, false));
+}

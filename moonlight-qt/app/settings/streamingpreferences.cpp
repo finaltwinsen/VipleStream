@@ -105,6 +105,7 @@
 #define SER_VRSYNTH "vrsynth"
 #define SER_VRWHEEL "vrwheel"
 #define SER_VRNETMODE "vrnetmode"
+#define SER_VRDUALGPUMODE "vrdualgpumode"
 #define SER_VRMIC "vrmic"
 #define SER_VRNETRETEST "vrnetretest"
 #define SER_VRWHEELRANGE "vrwheelrange"
@@ -390,6 +391,7 @@ void StreamingPreferences::reload()
     vrSynth = settings.value(SER_VRSYNTH, false).toBool();
     vrWheel = settings.value(SER_VRWHEEL, false).toBool();
     vrNetMode = qBound(0, settings.value(SER_VRNETMODE, 0).toInt(), 2);
+    vrDualGpuMode = qBound(0, settings.value(SER_VRDUALGPUMODE, 0).toInt(), 2);
     vrMic = settings.value(SER_VRMIC, true).toBool();
     vrNetRetest = settings.value(SER_VRNETRETEST, false).toBool();
     vrWheelRange = qBound(90, settings.value(SER_VRWHEELRANGE, 180).toInt(), 900);
@@ -743,6 +745,7 @@ QVariantMap StreamingPreferences::settingsMap() const
     kv.insert(SER_VRSYNTH, vrSynth);
     kv.insert(SER_VRWHEEL, vrWheel);
     kv.insert(SER_VRNETMODE, vrNetMode);
+    kv.insert(SER_VRDUALGPUMODE, vrDualGpuMode);
     kv.insert(SER_VRMIC, vrMic);
     kv.insert(SER_VRNETRETEST, vrNetRetest);
     kv.insert(SER_VRWHEELRANGE, vrWheelRange);

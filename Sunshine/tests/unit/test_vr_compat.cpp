@@ -1038,3 +1038,55 @@ TEST(VrCompatDualSpeed, EvaluatesArizonaEttNoBaselineAndCapMismatch) {
     EXPECT_EQ(vc::format_dual_vs_single(in, v_on), "[VIPLE-VR-COMPAT] dual vs single: dual=120.0 single=144.0 (cap 144) -> fallback");
   }
 }
+
+// §VR-DUALGPU（2026-12-10）：vr_compat_perf_fallback＝auto｜enabled｜disabled，以及 client on 對效能／安全紀錄的處理
+TEST(VrCompatLadder, PerfFallbackThreeModesAndWinAutoLadder) {
+  // auto：client auto 開效能退回，client on 關效能退回；enabled／disabled 強制覆蓋
+  EXPECT_TRUE(vc::resolve_perf_fallback(vc::perf_fallback_mode_e::automatic, false));
+  EXPECT_FALSE(vc::resolve_perf_fallback(vc::perf_fallback_mode_e::automatic, true));
+  EXPECT_TRUE(vc::resolve_perf_fallback(vc::perf_fallback_mode_e::enabled, false));
+  EXPECT_TRUE(vc::resolve_perf_fallback(vc::perf_fallback_mode_e::enabled, true));
+  EXPECT_FALSE(vc::resolve_perf_fallback(vc::perf_fallback_mode_e::disabled, false));
+  EXPECT_FALSE(vc::resolve_perf_fallback(vc::perf_fallback_mode_e::disabled, true));
+
+  // on 模式（perf_fallback=false）不被效能類紀錄（dual_slower／dual_not_splitting）擋，
+  // 但安全類（dual_degraded／dual_overheat／shim／game_exited／hello_timeout）照擋
+  for (const char *perf_chk : {"dual_slower", "dual_not_splitting"}) {
+    vc::game_record_t r;
+    vc::note_failure(r, vc::step_e::dual, "100", "slow", perf_chk, "2.1.1", 10);
+    // client auto（perf_fallback=true）：擋 dual
+    EXPECT_EQ(vc::choose(windows_all(), {&r, "100", "2.1.1", vc::resolve_perf_fallback(vc::perf_fallback_mode_e::automatic, false)}).step,
+              vc::step_e::runtime)
+      << perf_chk;
+    // client on（perf_fallback=false）：不擋 dual
+    EXPECT_EQ(vc::choose(windows_all(), {&r, "100", "2.1.1", vc::resolve_perf_fallback(vc::perf_fallback_mode_e::automatic, true)}).step,
+              vc::step_e::dual)
+      << perf_chk;
+  }
+
+  for (const char *safety_chk : {"dual_degraded", "dual_overheat", "game_exited", "hello_timeout"}) {
+    vc::game_record_t r;
+    vc::note_failure(r, vc::step_e::dual, "100", "safety", safety_chk, "2.1.1", 10);
+    // client on 照擋
+    EXPECT_NE(vc::choose(windows_all(), {&r, "100", "2.1.1", vc::resolve_perf_fallback(vc::perf_fallback_mode_e::automatic, true)}).step,
+              vc::step_e::dual)
+      << safety_chk;
+  }
+  {
+    vc::game_record_t r;
+    vc::note_failure(r, vc::step_e::runtime, "100", "shim panic", "shim", "2.1.1", 10);
+    // shim 記在 runtime，dual 建在 runtime 上，client on 一樣照擋 dual
+    EXPECT_EQ(vc::choose(windows_all(), {&r, "100", "2.1.1", vc::resolve_perf_fallback(vc::perf_fallback_mode_e::automatic, true)}).step,
+              vc::step_e::steamvr);
+  }
+
+  // Windows vr_windows_runtime_path = auto 下的階梯：runtime 不單獨成為第一階，dual 不可用或被擋時直接走 SteamVR
+  const auto win_auto_avail = avail(true, false, true);
+  EXPECT_EQ(vc::choose(win_auto_avail, {}).step, vc::step_e::dual);
+  EXPECT_EQ(vc::choose(avail(false, false, true), {}).step, vc::step_e::steamvr);
+  {
+    vc::game_record_t r;
+    vc::note_failure(r, vc::step_e::dual, "100", "overheat", "dual_overheat", "2.1.1", 10);
+    EXPECT_EQ(vc::choose(win_auto_avail, {&r, "100", "2.1.1", false}).step, vc::step_e::steamvr);
+  }
+}

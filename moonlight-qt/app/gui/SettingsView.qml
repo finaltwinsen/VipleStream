@@ -547,6 +547,34 @@ Flickable {
                     ToolTip.text: qsTr("Automatic streams at full rate and switches to half rate without restarting the game while the network keeps delaying frames, then tries full rate again once it is stable. Half rate streams every other frame while the headset still displays at full rate: half the network traffic and more time to repair lost packets. Synthesized frames make motion look smoother but can wobble or tear on fast objects.")
                 }
 
+                // §VR-DUALGPU（2026-12-10）：雙顯卡 VR 加速模式（自動／啟用／關閉）
+                Label {
+                    width: parent.width
+                    text: qsTr("Dual-GPU VR acceleration")
+                    font.pointSize: 12
+                    wrapMode: Text.Wrap
+                }
+
+                AutoResizingComboBox {
+                    id: vrDualGpuComboBox
+                    model: [qsTr("Automatic"), qsTr("On"), qsTr("Off")]
+                    Component.onCompleted: {
+                        currentIndex = Math.max(0, Math.min(2, StreamingPreferences.vrDualGpuMode))
+                        recalculateWidth()
+                    }
+                    onActivated: {
+                        StreamingPreferences.vrDualGpuMode = currentIndex
+                    }
+                }
+
+                Label {
+                    width: parent.width
+                    text: qsTr("Automatic uses one GPU per eye when the host has two suitable graphics cards and the game is known to work, switching back to one GPU if it is slower or hits an issue. On uses it whenever possible (including untested games and mismatched cards) and only switches back on errors; Off always uses one GPU.")
+                    font.pointSize: 10
+                    opacity: 0.75
+                    wrapMode: Text.Wrap
+                }
+
                 // §SETTINGS-MODE：VR 串流也照這個開關決定要不要自動調位元率（和 2D 共用同一個設定）
                 CheckBox {
                     id: vrAdaptiveBitrateCheck

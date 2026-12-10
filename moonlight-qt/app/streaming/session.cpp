@@ -1580,6 +1580,7 @@ void Session::decideVrRequest()
     m_VrLaunch.eyeHeight = m_Preferences->vrEyeHeight;
     m_VrLaunch.refreshHz = m_Preferences->vrRefreshHz;
     m_VrLaunch.fovea = m_Preferences->vrFoveation;  // §VR-FOVEA
+    m_VrLaunch.dualGpuMode = m_Preferences->vrDualGpuMode;  // §VR-DUALGPU
     // §VR-FOVEA-TILES：注視點開著時帶上設定頁選的大小（1 小、2 中、3 大）；dev 的 --vr-fovea-tiles 優先（0＝這一場不分塊）。
     // 注視點關著就不帶。舊 host 不認得這個參數（略過），照它原本的注視點做法
     m_VrLaunch.foveaTilesReq = m_Preferences->vrFoveaTilesReq >= 0 ? m_Preferences->vrFoveaTilesReq

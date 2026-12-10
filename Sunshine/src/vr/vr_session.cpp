@@ -365,6 +365,17 @@ namespace vr {
       p.mv_half = (mh != 0);
     }
 
+    // vrDualGpu（選填，預設 auto）：§VR-DUALGPU（2026-12-10），auto｜on｜off；沒帶或看不懂＝auto（不回 400）
+    if (auto v = lookup("vrDualGpu")) {
+      if (*v == "on") {
+        p.dual_gpu = dual_gpu_req_e::on;
+      } else if (*v == "off") {
+        p.dual_gpu = dual_gpu_req_e::off;
+      } else {
+        p.dual_gpu = dual_gpu_req_e::automatic;
+      }
+    }
+
     // §VR-PLAYAREA（選填）：vrPlayArea=<寬mm>x<深mm>
     bool play_area_ok = false;
     if (auto v = lookup("vrPlayArea")) {
@@ -431,7 +442,7 @@ namespace vr {
 
   std::string format_launch_params(const launch_params_t &p) {
     return std::format(
-      "vr=1&vrEye={}x{}&vrHz={}&vrPeriodNs={}&vrFov={}&vrIpd={}&vrEyeToHead={}&vrCaps={:x}&vrCodecs={}&vrCtrl={}&vrOverscan={}&vrForce={}{}{}{}{}{}{}{}{}{}",
+      "vr=1&vrEye={}x{}&vrHz={}&vrPeriodNs={}&vrFov={}&vrIpd={}&vrEyeToHead={}&vrCaps={:x}&vrCodecs={}&vrCtrl={}&vrOverscan={}&vrForce={}{}{}{}{}{}{}{}{}{}{}",
       p.eye_width,
       p.eye_height,
       p.hz,
@@ -459,7 +470,9 @@ namespace vr {
       // §VR-MV-HALF：有帶才多這一項（其他時候字串和以前一樣）
       p.mv_half ? "&vrMvHalf=1" : "",
       // §VR-DUAL-OFFER：有帶才多這一項（其他時候字串和以前一樣）
-      p.dual_codecs != 0 ? std::format("&vrDualCodecs={}", p.dual_codecs) : std::string()
+      p.dual_codecs != 0 ? std::format("&vrDualCodecs={}", p.dual_codecs) : std::string(),
+      // §VR-DUALGPU（2026-12-10）：非預設才帶，預設（auto）字串維持和以前一樣
+      p.dual_gpu != dual_gpu_req_e::automatic ? std::format("&vrDualGpu={}", dual_gpu_req_name(p.dual_gpu)) : std::string()
     );
   }
 

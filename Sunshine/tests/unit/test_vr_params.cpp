@@ -642,3 +642,29 @@ TEST(VrSessionStateTest, ActiveAndBusy) {
   vr::clear_reservation();
   EXPECT_FALSE(vr::busy_for("other"));
 }
+
+// §VR-DUALGPU（2026-12-10）：vrDualGpu=auto|on|off（沒帶或看不懂＝auto）
+TEST(VrParamsTest, DualGpuMode) {
+  EXPECT_EQ(parse_map(minimal_args()).params->dual_gpu, vr::dual_gpu_req_e::automatic);
+  EXPECT_EQ(vr::format_launch_params(*parse_map(minimal_args()).params).find("vrDualGpu"), std::string::npos);
+
+  for (const char *unknown : {"", "yes", "1", "AUTO", "true"}) {
+    auto r = parse_map(with(minimal_args(), "vrDualGpu", unknown));
+    ASSERT_TRUE(r.params.has_value()) << unknown << ": " << r.error;
+    EXPECT_EQ(r.params->dual_gpu, vr::dual_gpu_req_e::automatic) << unknown;
+  }
+
+  for (const auto [str, expected] : {
+         std::pair {"auto", vr::dual_gpu_req_e::automatic},
+         std::pair {"on", vr::dual_gpu_req_e::on},
+         std::pair {"off", vr::dual_gpu_req_e::off},
+       }) {
+    auto r = parse_map(with(minimal_args(), "vrDualGpu", str));
+    ASSERT_TRUE(r.params.has_value()) << str << ": " << r.error;
+    EXPECT_EQ(r.params->dual_gpu, expected) << str;
+    const auto q = vr::format_launch_params(*r.params);
+    auto back = parse_map(split_query(q));
+    ASSERT_TRUE(back.params.has_value()) << back.error;
+    EXPECT_EQ(*back.params, *r.params);
+  }
+}
