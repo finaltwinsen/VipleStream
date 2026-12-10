@@ -81,6 +81,19 @@ namespace vr::dualgpu {
     {2494440, "Toy Trains", "smoke", kTrialLayer},
     {3133010, "Tiny Flock", "smoke", kTrialLayer},
     {2899670, "Sword Trip", "smoke", kTrialLayer},
+    // ── 12-10 遊戲庫全測（CachyOS 兩張 GTX 1660 Ti、模擬頭盔每眼 2160@144、選單畫面；Windows host 真頭盔）加入 ──
+    // 都用保守設定（kTrialLayer）；Windows 的 DXVK D3D11 遊戲在 smoke 等級另外疊 kWinDxvkTrialLayer（select_layer_profile）。
+    // Moss／Moss: Book II（Unreal，兩眼並排、instanced stereo，§SBS-ISR 起才分得開）：12-08 拿掉的原因是測試主機兩次整機斷電，
+    // 後來查明是那台的電源（450 W、兩張卡共用一條分岔供電線、同時滿載的瞬間功耗），與遊戲無關；12-10 兩款雙卡分眼 93%／85%、
+    // 先前的逐像素核對 0 差異。
+    {846470, "Moss", "smoke", kTrialLayer},
+    {2059670, "Moss: Book II", "smoke", kTrialLayer},
+    // All-In-One Sports VR 分眼 95%～96%、Pixel Dungeon VR 98%（Linux 與 Windows 都跑過）
+    {1514840, "All-In-One Sports VR", "smoke", kTrialLayer},
+    {3063750, "Pixel Dungeon VR", "smoke", kTrialLayer},
+    // Dance Dash 分眼約 55%（Linux 與 Windows）；DeoVR 99.6%（Windows）
+    {2005050, "Dance Dash", "smoke", kTrialLayer},
+    {837380, "DeoVR Classic - VR Video Player", "smoke", kTrialLayer},
   };
 
   /// 白名單裡的這款遊戲；不在清單回 nullptr
