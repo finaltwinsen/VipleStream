@@ -197,16 +197,44 @@ namespace viple_xr {
         for (int i = 0; i < kSlots; i++) {
           if (state_[i] == COPYING) return;
         }
+        const int64_t now = mono();
+        if (ring_next_retry_ns_ != 0 && now < ring_next_retry_ns_) return;
+        const bool had_ring = (width_ != 0 || height_ != 0);
         lk.unlock();
-        wait_idle();
-        destroy_ring();
-        const bool ok = create_ring(ew * 2, eh, ew, dst_fmt);
+        if (had_ring) {
+          wait_idle();
+          destroy_ring();
+        }
+        const char *fail_step = "";
+        VkResult fail_res = VK_SUCCESS;
+        VkDeviceSize fail_bytes = 0;
+        int fail_slot = 0;
+        const bool ok = create_ring(ew * 2, eh, ew, dst_fmt, &fail_step, &fail_res, &fail_bytes, &fail_slot);
         lk.lock();
         if (!ok) {
-          enabled_ = false;
-          note("[VIPLE-XR-CAP] 停用：建不出擷取環");
+          const int64_t fail_now = mono();
+          if (ring_first_fail_ns_ == 0) ring_first_fail_ns_ = fail_now;
+          ring_fail_count_++;
+          // 前 60 秒每 1 秒重試，之後每 5 秒重試直到成功或場次結束
+          const int64_t delay_ns = (fail_now - ring_first_fail_ns_ < 60000000000ll) ? 1000000000ll : 5000000000ll;
+          ring_next_retry_ns_ = fail_now + delay_ns;
+          char buf[240];
+          snprintf(buf, sizeof(buf),
+            "[VIPLE-XR-CAP] 建擷取環失敗（%ux%u fmt=%d slot=%d %s VkResult=%d size=%llu bytes，第 %u 次，%lld 秒後重試）",
+            ew * 2, eh, (int) dst_fmt, fail_slot, fail_step, (int) fail_res, (unsigned long long) fail_bytes,
+            ring_fail_count_, (long long) (delay_ns / 1000000000ll));
+          note(buf);
           return;
         }
+        if (ring_fail_count_ > 0) {
+          char buf[160];
+          snprintf(buf, sizeof(buf), "[VIPLE-XR-CAP] 建擷取環重試成功（重試 %u 次，%ux%u fmt=%d）",
+            ring_fail_count_, ew * 2, eh, (int) dst_fmt);
+          note(buf);
+        }
+        ring_fail_count_ = 0;
+        ring_first_fail_ns_ = 0;
+        ring_next_retry_ns_ = 0;
         epoch_++;
         ring_sent_ = false;
         for (auto &s : state_) s = FREE;
@@ -391,9 +419,19 @@ namespace viple_xr {
       vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, nullptr, 0, nullptr, 1, &b);
     }
 
-    bool create_ring(uint32_t w, uint32_t h, uint32_t eye_w, VkFormat fmt) {
+    bool create_ring(uint32_t w, uint32_t h, uint32_t eye_w, VkFormat fmt,
+                     const char **fail_step, VkResult *fail_res, VkDeviceSize *fail_bytes, int *fail_slot) {
       VkPhysicalDeviceMemoryProperties mp;
       vkGetPhysicalDeviceMemoryProperties(phys_, &mp);
+      const VkDeviceSize est_bytes = (VkDeviceSize) w * h * 4;
+      auto fail = [&](int slot, const char *step, VkResult res, VkDeviceSize bytes) {
+        if (fail_slot) *fail_slot = slot;
+        if (fail_step) *fail_step = step;
+        if (fail_res) *fail_res = res;
+        if (fail_bytes) *fail_bytes = bytes;
+        destroy_ring();
+        return false;
+      };
       for (int i = 0; i < kSlots; i++) {
         VkExternalMemoryImageCreateInfo emi {VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO};
         emi.handleTypes = kCaptureMemHandleType;
@@ -409,7 +447,8 @@ namespace viple_xr {
         ici.usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
         ici.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
         ici.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-        if (vkCreateImage(dev_, &ici, nullptr, &ring_[i]) != VK_SUCCESS) return false;
+        VkResult r = vkCreateImage(dev_, &ici, nullptr, &ring_[i]);
+        if (r != VK_SUCCESS) return fail(i, "vkCreateImage", r, est_bytes);
         VkMemoryRequirements req;
         vkGetImageMemoryRequirements(dev_, ring_[i], &req);
         uint32_t type = UINT32_MAX;
@@ -419,7 +458,7 @@ namespace viple_xr {
             break;
           }
         }
-        if (type == UINT32_MAX) return false;
+        if (type == UINT32_MAX) return fail(i, "pick_mem_type", VK_ERROR_FEATURE_NOT_PRESENT, req.size);
         VkMemoryDedicatedAllocateInfo ded {VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO};
         ded.image = ring_[i];
         VkExportMemoryAllocateInfo exp {VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO};
@@ -429,8 +468,10 @@ namespace viple_xr {
         ai.pNext = &exp;
         ai.allocationSize = req.size;
         ai.memoryTypeIndex = type;
-        if (vkAllocateMemory(dev_, &ai, nullptr, &ring_mem_[i]) != VK_SUCCESS) return false;
-        if (vkBindImageMemory(dev_, ring_[i], ring_mem_[i], 0) != VK_SUCCESS) return false;
+        r = vkAllocateMemory(dev_, &ai, nullptr, &ring_mem_[i]);
+        if (r != VK_SUCCESS) return fail(i, "vkAllocateMemory", r, req.size);
+        r = vkBindImageMemory(dev_, ring_[i], ring_mem_[i], 0);
+        if (r != VK_SUCCESS) return fail(i, "vkBindImageMemory", r, req.size);
         ring_size_[i] = req.size;
 #if defined(_WIN32)
         // Windows：handle 跟著擷取環活（Pull 模式下 server 收到 InitMsg 才自己複製，送出當下不能關），destroy_ring 才關
@@ -438,7 +479,8 @@ namespace viple_xr {
         gi.memory = ring_mem_[i];
         gi.handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_WIN32_BIT;
         HANDLE h = nullptr;
-        if (get_mem_win32_(dev_, &gi, &h) != VK_SUCCESS || !h) return false;
+        r = get_mem_win32_(dev_, &gi, &h);
+        if (r != VK_SUCCESS || !h) return fail(i, "vkGetMemoryWin32HandleKHR", r != VK_SUCCESS ? r : VK_ERROR_INVALID_EXTERNAL_HANDLE, req.size);
         ring_handle_[i] = h;
 #endif
       }
@@ -477,7 +519,8 @@ namespace viple_xr {
         ring_handle_[i] = viple_vr_ipc::kInvalidPlatformHandle;
 #endif
       }
-      width_ = height_ = 0;
+      width_ = height_ = eye_width_ = 0;
+      format_ = VK_FORMAT_UNDEFINED;
     }
 
     // ---- 平面層：固定物件（sampler、layout、shader），跟擷取環的尺寸無關
@@ -809,6 +852,9 @@ namespace viple_xr {
     CaptureLink link_ {};
     bool ring_sent_ = false;
     int64_t last_connect_ns_ = 0;
+    uint32_t ring_fail_count_ = 0;
+    int64_t ring_first_fail_ns_ = 0;
+    int64_t ring_next_retry_ns_ = 0;
     uint32_t epoch_ = 0, next_slot_ = 0;
     SlotState state_[kSlots] {FREE, FREE, FREE};
     std::deque<Pending> pending_;

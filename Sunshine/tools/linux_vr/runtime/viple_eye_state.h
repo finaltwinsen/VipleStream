@@ -11,6 +11,7 @@ inline constexpr uint32_t kVipleEyeFlagImages = 1u;        // pid 之後的欄�
 inline constexpr uint32_t kVipleEyeFlagLayerCapture = 2u;  // runtime 不自己擷取（runtime.conf 的 layer_capture = 1），由雙卡 layer 擷取
 inline constexpr uint32_t kVipleEyeFlagProj = 4u;          // proj_* 有效：投影層（兩眼的畫面）引用過的 swapchain
 inline constexpr uint32_t kVipleEyeFlagProjEye = 8u;       // proj_eye 有效（§VR-DUALGPU-WIN，2026-12-08）
+inline constexpr uint32_t kVipleEyeFlagProjRect = 16u;     // proj_view 有效：每眼的 imageRect 與 imageArrayIndex
 
 inline constexpr uint32_t kVipleEyeMaxImages = 16;
 
@@ -39,4 +40,16 @@ struct VipleEyeState {
   // proj_image[i] 在投影層裡是哪一眼：0 左、1 右、2 兩眼共用一個 swapchain（xrizer 的兩層 swapchain，眼別看複製到第幾層）、-1 不知道。
   // OpenComposite（Windows）與每眼各開一個 swapchain 的 OpenXR 程式，兩個 swapchain 都只有一層，layer 要靠這個才分得出左右。
   int8_t proj_eye[kVipleEyeMaxImages];
+  // ── 以下 flags 有 kVipleEyeFlagProjRect 才有效（加在最後面，舊的讀取端不受影響）──
+  // 每眼在投影層裡的 subImage.imageRect 與 imageArrayIndex（0 左眼、1 右眼）。
+  // OpenComposite 在 Windows 常把兩眼並排畫在同一張雙倍寬影像，兩眼的 swapchain 也開成雙倍寬，只靠 imageRect 選左／右半；
+  // 雙卡 layer 擷取時要照這個區域裁切並以它的大小建擷取環。proj_rect_seq 為偶數表示穩定（seqlock）。
+  uint32_t proj_rect_seq;
+  uint32_t proj_rect_reserved;
+  struct ProjView {
+    int32_t x, y;
+    int32_t w, h;
+    uint32_t array_index;
+    uint32_t valid;
+  } proj_view[2];
 };

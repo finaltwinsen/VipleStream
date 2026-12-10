@@ -881,6 +881,8 @@ namespace {
     uint8_t ack_mask[3] {0, 0, 0};
     bool cap_ready = false, cap_failed = false, cap_closed = false;
     uint32_t cap_w = 0, cap_h = 0;
+    uint32_t cap_ring_fails = 0;
+    uint64_t cap_ring_fail_t0 = 0, cap_ring_retry_at = 0;
     VkFormat cap_fmt = VK_FORMAT_UNDEFINED;
     VkImage cap_img[2][3] {};
     VkDeviceMemory cap_mem[2][3] {};
@@ -1374,6 +1376,8 @@ namespace {
     int mode = -1;  // 0 關、1 分眼、2 只記錄
     bool prop = false, ring_made = false, size_warned = false;
     uint32_t ring_rebuilds = 0;  // XR swapchain 換尺寸時重建擷取環的次數（mp_ensure_ring；有上限，免得兩種尺寸來回換時一直重建）
+    uint32_t ring_fails = 0;
+    uint64_t ring_fail_t0 = 0, ring_retry_at = 0;
     std::atomic<bool> sbs {false};  // 這款遊戲把兩眼並排畫在同一張貼圖（見 mp_sbs_set）：畫進「眼睛 RT 尺寸」的繪圖層改照 viewport 在左半或右半分眼
     uint64_t log_from = 0, log_n = 0;
     std::atomic<uint64_t> frame {0};  // 兩眼都複製進 XR swapchain 的次數
@@ -1767,11 +1771,21 @@ namespace {
     send_cap(f);
   }
 
-  bool make_export_image(bool on_b, uint32_t w, uint32_t h, VkFormat fmt, VkImage *img, VkDeviceMemory *mem, VkDeviceSize *sz) {
+  struct ExportImgFail {
+    const char *step = "";
+    VkResult res = VK_SUCCESS;
+    VkDeviceSize bytes = 0;
+  };
+
+  bool make_export_image(bool on_b, uint32_t w, uint32_t h, VkFormat fmt, VkImage *img, VkDeviceMemory *mem, VkDeviceSize *sz, ExportImgFail *fail = nullptr) {
     Disp &d = own_disp(on_b);
     VkDevice dev = on_b ? g.dev_b : devA();
     const VkPhysicalDeviceMemoryProperties &mp = on_b ? g.mem_b : g.mem_a;
-    if (!d.create_image || !d.alloc_mem || !d.bind_img || !d.img_req || !dev) return false;
+    const VkDeviceSize est = (VkDeviceSize) w * h * 4;
+    if (!d.create_image || !d.alloc_mem || !d.bind_img || !d.img_req || !dev) {
+      if (fail) *fail = {"missing_fn", VK_ERROR_EXTENSION_NOT_PRESENT, est};
+      return false;
+    }
     VkExternalMemoryImageCreateInfo emi {VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO};
     emi.handleTypes = vos::kExtMemType;  // Linux：OPAQUE_FD；Windows：OPAQUE_WIN32
     VkImageCreateInfo ici {VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
@@ -1786,11 +1800,19 @@ namespace {
     ici.usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
     ici.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
     VkImage im = VK_NULL_HANDLE;
-    if (d.create_image(dev, &ici, nullptr, &im) != VK_SUCCESS) return false;
+    VkResult r = d.create_image(dev, &ici, nullptr, &im);
+    if (r != VK_SUCCESS) {
+      if (fail) *fail = {"vkCreateImage", r, est};
+      return false;
+    }
     VkMemoryRequirements req {};
     d.img_req(dev, im, &req);
     uint32_t ty = pick_type(mp, req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-    if (ty == UINT32_MAX) return false;
+    if (ty == UINT32_MAX) {
+      if (d.destroy_image) d.destroy_image(dev, im, nullptr);
+      if (fail) *fail = {"pick_type", VK_ERROR_FEATURE_NOT_PRESENT, req.size};
+      return false;
+    }
     VkMemoryDedicatedAllocateInfo ded {VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO};
     ded.image = im;
     VkExportMemoryAllocateInfo ex {VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO};
@@ -1801,12 +1823,41 @@ namespace {
     ai.allocationSize = req.size;
     ai.memoryTypeIndex = ty;
     VkDeviceMemory mm = VK_NULL_HANDLE;
-    if (d.alloc_mem(dev, &ai, nullptr, &mm) != VK_SUCCESS) return false;
-    if (d.bind_img(dev, im, mm, 0) != VK_SUCCESS) return false;
+    r = d.alloc_mem(dev, &ai, nullptr, &mm);
+    if (r != VK_SUCCESS) {
+      if (d.destroy_image) d.destroy_image(dev, im, nullptr);
+      if (fail) *fail = {"vkAllocateMemory", r, req.size};
+      return false;
+    }
+    r = d.bind_img(dev, im, mm, 0);
+    if (r != VK_SUCCESS) {
+      if (d.destroy_image) d.destroy_image(dev, im, nullptr);
+      if (d.free_mem) d.free_mem(dev, mm, nullptr);
+      if (fail) *fail = {"vkBindImageMemory", r, req.size};
+      return false;
+    }
     *img = im;
     *mem = mm;
     *sz = req.size;
     return true;
+  }
+
+  /// 釋放兩張卡上已建立的擷取環影像與記憶體（含部分建立失敗時的清理）
+  void drop_cap_ring_slots() {
+    for (int e = 0; e < 2; e++) {
+      const bool on_b = cap_on_b(e);
+      Disp &d = own_disp(on_b);
+      VkDevice dev = on_b ? g.dev_b : devA();
+      for (int s = 0; s < 3; s++) {
+        if (g.cap_img[e][s] && d.destroy_image) d.destroy_image(dev, g.cap_img[e][s], nullptr);
+        if (g.cap_mem[e][s]) vos::export_forget(dev, g.cap_mem[e][s]);
+        if (g.cap_mem[e][s] && d.free_mem) d.free_mem(dev, g.cap_mem[e][s], nullptr);
+        g.cap_img[e][s] = VK_NULL_HANDLE;
+        g.cap_mem[e][s] = VK_NULL_HANDLE;
+        g.cap_size[e][s] = 0;
+        g.cap_layout[e][s] = VK_IMAGE_LAYOUT_UNDEFINED;
+      }
+    }
   }
 
   int connect_one(const char *name) {
@@ -1912,17 +1963,26 @@ namespace {
 
   void ensure_ring(uint32_t w, uint32_t h, VkFormat fmt) {
     if (g.cap_ready || g.cap_failed || !g.dev_b || w == 0 || h == 0) return;
+    const uint64_t now = now_ns();
+    if (g.cap_ring_retry_at && now < g.cap_ring_retry_at) return;
     if (!connect_recv()) {
       g.cap_failed = true;
       logf("連不上 capture-dual.sock，右眼擷取停用");
       return;
     }
+    ExportImgFail fail {};
     for (int e = 0; e < 2; e++) {
       for (int s = 0; s < 3; s++) {
         g.cap_layout[e][s] = VK_IMAGE_LAYOUT_UNDEFINED;
-        if (!make_export_image(e == 1, w, h, fmt, &g.cap_img[e][s], &g.cap_mem[e][s], &g.cap_size[e][s])) {
-          g.cap_failed = true;
-          logf("建擷取環失敗");
+        if (!make_export_image(e == 1, w, h, fmt, &g.cap_img[e][s], &g.cap_mem[e][s], &g.cap_size[e][s], &fail)) {
+          drop_cap_ring_slots();
+          if (!g.cap_ring_fail_t0) g.cap_ring_fail_t0 = now;
+          g.cap_ring_fails++;
+          const uint64_t delay_ns = (now - g.cap_ring_fail_t0 < 60000000000ull) ? 1000000000ull : 5000000000ull;
+          g.cap_ring_retry_at = now + delay_ns;
+          logfmt("建擷取環失敗（eye=%d %s %ux%u fmt=%d slot=%d %s VkResult=%d size=%llu bytes，第 %u 次，%llu 秒後重試）",
+            e, e == 1 ? "GPU-B" : "GPU-A", w, h, (int) fmt, s, fail.step, (int) fail.res, (unsigned long long) fail.bytes,
+            g.cap_ring_fails, (unsigned long long) (delay_ns / 1000000000ull));
           return;
         }
       }
@@ -1931,10 +1991,17 @@ namespace {
     g.cap_h = h;
     g.cap_fmt = fmt;
     if (!send_init()) {
+      drop_cap_ring_slots();
       g.cap_failed = true;
       logf("送 DualInit 失敗");
       return;
     }
+    if (g.cap_ring_fails > 0) {
+      logfmt("建擷取環重試成功（重試 %u 次，%ux%u fmt=%d）", g.cap_ring_fails, w, h, (int) fmt);
+    }
+    g.cap_ring_fails = 0;
+    g.cap_ring_fail_t0 = 0;
+    g.cap_ring_retry_at = 0;
     g.cap_ready = true;
     logfmt("擷取環 %ux%u fmt=%d 兩卡各 3 張，已送 FD", w, h, (int) fmt);
   }

@@ -409,6 +409,9 @@ namespace {
     g_eye->pid = plat::process_id();
     g_eye->sc_count = 0;
     g_eye->proj_count = 0;
+    g_eye->proj_rect_seq = 0;
+    g_eye->proj_rect_reserved = 0;
+    memset(g_eye->proj_view, 0, sizeof(g_eye->proj_view));
     __atomic_store_n(&g_eye->active_eye, -1, __ATOMIC_RELEASE);
     __atomic_store_n(&g_eye->color_swapchains, 0u, __ATOMIC_RELEASE);
     __atomic_store_n(&g_eye->frame_tick, 0ull, __ATOMIC_RELEASE);
@@ -428,7 +431,7 @@ namespace {
     g_eye->sc_layers = layers;
     g_eye->sc_format = format;
     __atomic_store_n(&g_eye->sc_count, c, __ATOMIC_RELEASE);
-    __atomic_store_n(&g_eye->flags, kVipleEyeFlagImages | (layer_capture ? kVipleEyeFlagLayerCapture : 0u) | (g_eye->flags & (kVipleEyeFlagProj | kVipleEyeFlagProjEye)), __ATOMIC_RELEASE);
+    __atomic_store_n(&g_eye->flags, kVipleEyeFlagImages | (layer_capture ? kVipleEyeFlagLayerCapture : 0u) | (g_eye->flags & (kVipleEyeFlagProj | kVipleEyeFlagProjEye | kVipleEyeFlagProjRect)), __ATOMIC_RELEASE);
   }
   // 投影層引用過的顏色 swapchain：overlay 的平面層也是顏色 swapchain，layer 要分得出哪些才是眼睛的畫面。呼叫端持有 inst->m
   // eye：這個 swapchain 在投影層是哪一眼（0 左、1 右、2 兩眼共用一個兩層的 swapchain），layer 分「每眼一個 swapchain」的左右用
@@ -441,6 +444,37 @@ namespace {
     }
     __atomic_store_n(&g_eye->proj_count, c, __ATOMIC_RELEASE);
     __atomic_store_n(&g_eye->flags, g_eye->flags | kVipleEyeFlagProj | kVipleEyeFlagProjEye, __ATOMIC_RELEASE);
+  }
+  // 投影層每眼的 imageRect 與 imageArrayIndex（0 左、1 右）。只在有變動時以 seqlock 更新，供雙卡 layer 裁切與重建擷取環。呼叫端持有 inst->m
+  void eye_set_proj_views(const viple_xr::EyeSource eyes[2], const bool valid[2]) {
+    if (!g_eye) return;
+    bool changed = !(g_eye->flags & kVipleEyeFlagProjRect);
+    for (int v = 0; v < 2; v++) {
+      if (!valid[v]) continue;
+      const auto &pv = g_eye->proj_view[v];
+      const XrRect2Di &r = eyes[v].rect;
+      if (!pv.valid || pv.x != r.offset.x || pv.y != r.offset.y || pv.w != r.extent.width || pv.h != r.extent.height || pv.array_index != eyes[v].array_index) {
+        changed = true;
+      }
+    }
+    if (!changed) return;
+    const uint32_t seq = g_eye->proj_rect_seq;
+    __atomic_store_n(&g_eye->proj_rect_seq, seq + 1u, __ATOMIC_RELAXED);
+    std::atomic_thread_fence(std::memory_order_release);
+    for (int v = 0; v < 2; v++) {
+      if (!valid[v]) continue;
+      g_eye->proj_view[v].x = eyes[v].rect.offset.x;
+      g_eye->proj_view[v].y = eyes[v].rect.offset.y;
+      g_eye->proj_view[v].w = eyes[v].rect.extent.width;
+      g_eye->proj_view[v].h = eyes[v].rect.extent.height;
+      g_eye->proj_view[v].array_index = eyes[v].array_index;
+      g_eye->proj_view[v].valid = 1u;
+    }
+    __atomic_store_n(&g_eye->proj_rect_seq, seq + 2u, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_eye->flags, g_eye->flags | kVipleEyeFlagProjRect, __ATOMIC_RELEASE);
+    logf("投影層每眼區域更新進 eye_state：L=(%d,%d %dx%d arr=%u) R=(%d,%d %dx%d arr=%u)",
+      g_eye->proj_view[0].x, g_eye->proj_view[0].y, g_eye->proj_view[0].w, g_eye->proj_view[0].h, g_eye->proj_view[0].array_index,
+      g_eye->proj_view[1].x, g_eye->proj_view[1].y, g_eye->proj_view[1].w, g_eye->proj_view[1].h, g_eye->proj_view[1].array_index);
   }
   void eye_remove_images(const VkImage *images, uint32_t n) {
     if (!g_eye) return;
@@ -1975,8 +2009,9 @@ namespace {
     for (uint32_t i = 0; i < fe->layerCount && !have_proj; i++) {
       const XrCompositionLayerBaseHeader *l = fe->layers[i];
       if (!l || l->type != XR_TYPE_COMPOSITION_LAYER_PROJECTION) continue;
-      auto *p = (const XrCompositionLayerProjection *) l;
+      const XrCompositionLayerProjection *p = (const XrCompositionLayerProjection *) l;
       auto *psp = (Space *) p->space;
+      bool eye_valid[2] {false, false};
       for (uint32_t v = 0; v < p->viewCount && v < 2; v++) {
         auto *sc = (Swapchain *) p->views[v].subImage.swapchain;
         if (!sc || sc->last_released < 0 || sc->depth) continue;
@@ -1992,9 +2027,11 @@ namespace {
         eyes[v].layout = swapchain_layout(sc, (uint32_t) sc->last_released);
         eyes[v].rect = p->views[v].subImage.imageRect;
         eyes[v].array_index = p->views[v].subImage.imageArrayIndex;
+        eye_valid[v] = true;
         const XrPosef eye_world = psp ? pmul(space_world(psp, fe->displayTime), p->views[v].pose) : p->views[v].pose;
         view_proj[v] = mmul(proj_matrix(p->views[v].fov), pose_matrix(pinv(eye_world)));
       }
+      if (eye_valid[0] || eye_valid[1]) eye_set_proj_views(eyes, eye_valid);
       have_proj = true;
     }
     std::vector<viple_xr::QuadDraw> quads;

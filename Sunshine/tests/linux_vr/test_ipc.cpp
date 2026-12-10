@@ -10,6 +10,7 @@
 #include "src/platform/linux/vr_linux_ipc.h"
 #include "src/vr/vr_dualgpu_profiles.h"
 #include "tools/linux_vr/common/viple_vr_ipc.h"
+#include "viple_eye_state.h"
 #include "viple_xr_ipc_client.h"
 #include "viple_xr_proto.h"
 #include "viple_xr_track.h"
@@ -798,4 +799,13 @@ TEST(IpcCaptureClock, EyeFrameAge) {
   note_capture_frame(5);  // 越界：忽略
   reset_capture_frames();
   EXPECT_EQ(capture_frame_age_ms(1), -1);
+}
+
+TEST(IpcProto, EyeStateLayout) {
+  // 新欄位只能接在舊版結尾（proj_eye 之後），既有偏移不可動
+  EXPECT_EQ(offsetof(VipleEyeState, proj_eye), 312u);
+  EXPECT_EQ(offsetof(VipleEyeState, proj_rect_seq), 328u);
+  EXPECT_EQ(sizeof(VipleEyeState::ProjView), 24u);
+  EXPECT_EQ(sizeof(VipleEyeState), 328u + 8u + 2u * 24u);
+  EXPECT_EQ(kVipleEyeFlagProjRect, 16u);
 }
