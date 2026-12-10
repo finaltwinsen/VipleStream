@@ -2238,6 +2238,7 @@ namespace nvhttp {
     // 而改成 HEVC 這一場就會一卡一眼（同下面那段的規則，平台＝runtime 路徑收得了一卡一眼）→ 改用 HEVC。
     // 接著的恢復方式、一卡一眼、runtime 路徑都照改過的格式判斷。只有開發開關 vr_dual_eye 成立、runtime 路徑不收的不改
     // （那是 SteamVR 路徑同一張卡編兩次的開發用途，照舊）
+    std::string av1_kept_dual_reason;
     if (!win_running && neg->codec == ::vr::codec_e::av1 && client_dual_hevc) {
       const ::vr::win_runtime::decision_t wd_hevc = eval_win_rt(true, ::vr::codec_e::hevc);
       ::vr::dualgpu::decision_inputs_t wdi;
@@ -2258,7 +2259,8 @@ namespace nvhttp {
         wdi.failed_reason = why;
       }
       platf::win_vr::fill_gpu_pair_inputs(wdi);
-      const bool dual_if_hevc = wdi.windows_runtime_host && ::vr::dualgpu::decide(wdi).dual;
+      const ::vr::dualgpu::decision_t wd_dec = ::vr::dualgpu::decide(wdi);
+      const bool dual_if_hevc = wdi.windows_runtime_host && wd_dec.dual;
       if (::vr::codec_offer::switch_to_hevc(VIPLE_VR_CODEC_AV1, client_dual_mask, server_hevc, dual_if_hevc)) {
         neg->codec = ::vr::codec_e::hevc;
         BOOST_LOG(info) << "[VIPLE-VR-DUAL] codec HEVC instead of AV1: one GPU per eye needs a codec both GPUs can encode (appid="sv << steam_appid
@@ -2266,6 +2268,9 @@ namespace nvhttp {
       } else if (dual_if_hevc) {
         BOOST_LOG(info) << "[VIPLE-VR-DUAL] one GPU per eye would apply with HEVC, but "sv
                         << ::vr::codec_offer::keep_reason(client_dual_mask, server_hevc) << "; staying on AV1 with one GPU"sv;
+      } else if (server_hevc) {
+        // client 選了 AV1 且提了 HEVC 雙路、server 也有 HEVC，但沒切換是因為假設 HEVC 也走不成一卡一眼：保留真正原因
+        av1_kept_dual_reason = wd_dec.reason;
       }
     } else if (win_resume_runtime && win_running->dual_eye && neg->codec == ::vr::codec_e::av1) {
       // §VR-DUAL-OFFER：/resume 接回一卡一眼的那一場（遊戲裡的 layer 正在分眼、兩張卡各編 HEVC）。這次的 client 偏好 AV1、
@@ -2335,6 +2340,7 @@ namespace nvhttp {
       }
     }
 #endif
+    std::string dual_decision_reason;
     {
       ::vr::dualgpu::decision_inputs_t di;
       // §VR-DUAL-OFFER：decide() 另外要求 HEVC，所以這裡只看「HEVC 的一幀兩張」（舊的 vrDual=1 或新的 vrDualCodecs）
@@ -2409,7 +2415,8 @@ namespace nvhttp {
       }
 #endif
       neg->dual_eye = dd.dual;
-      if (client_dual_hevc || client_dual_mode == ::vr::dualgpu::client_mode_e::off) {
+      dual_decision_reason = dd.reason;
+      if (client_dual_hevc || client_dual_mode != ::vr::dualgpu::client_mode_e::automatic) {
         BOOST_LOG(info) << "[VIPLE-VR-DUAL] decision "sv << (dd.dual ? "dual"sv : "single"sv) << " appid="sv << steam_appid
                         << " reason="sv << dd.reason;
       }
@@ -2448,9 +2455,22 @@ namespace nvhttp {
     // §VR-WIN-DUAL：Windows 自動的一卡一眼只在 runtime 路徑上。若因為某些條件沒走 runtime 路徑，退回單路走 SteamVR
     if (!neg->win_runtime && neg->dual_eye && !config::vr.dual_eye) {
       neg->dual_eye = false;
+      dual_decision_reason = "one GPU per eye needs the runtime path, which this session does not use";
       BOOST_LOG(warning) << "[VIPLE-VR-DUAL] decision changed to single: one GPU per eye needs the runtime path, which this session does not use"sv;
     }
 #endif
+    // §VR-DUALGPU（2026-12-10）：client 選 on 且有提兩路解碼卻沒走成一卡一眼 → 存下分類代碼，VR 通道建好後送 NOTICE 7
+    if (client_dual_mode == ::vr::dualgpu::client_mode_e::on && !neg->dual_eye && client_dual_hevc) {
+      std::string why_src = dual_decision_reason;
+#ifdef _WIN32
+      if (!av1_kept_dual_reason.empty() && neg->codec == ::vr::codec_e::av1) {
+        why_src = av1_kept_dual_reason;
+      }
+#endif
+      const uint8_t code = ::vr::dualgpu::classify_unavailable_reason(why_src);
+      neg->dual_gpu_unavailable_reason = code;
+      BOOST_LOG(info) << "[VIPLE-VR-DUAL] client asked on, single GPU used (notice reason="sv << (int) code << "): "sv << why_src;
+    }
     // §VR-COMPAT：這一場實際走哪一步（一行，給相容性紀錄對照）
     if (compat_choice && compat_choice->any) {
 #ifdef _WIN32

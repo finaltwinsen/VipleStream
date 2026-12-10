@@ -33,7 +33,9 @@ Linux 腳本。
 |---|---|---|
 | **Visual Studio 2022 Build Tools** | MSVC 編譯 moonlight-qt + Sunshine 某些目標 | 勾選「Desktop development with C++」|
 | **Qt 6.10+ msvc2022_64** | moonlight-qt 的 Qt6 SDK | `C:\Qt\6.10.3\msvc2022_64\bin\qmake.exe` 存在 |
-| **MSYS2 / UCRT64** | Sunshine 用 GCC 交叉工具鏈編譯 | `C:\msys64\usr\bin\bash.exe` 存在 |
+| **MSYS2 / UCRT64** | Sunshine 用 GCC 交叉工具鏈編譯，以及 `mingw-w64-ucrt-x86_64-clang`（具 `nvptx64`）產生 VR PTX | `C:\msys64\usr\bin\bash.exe` 與 `C:\msys64\ucrt64\bin\clang.exe` 存在 |
+| **Vulkan SDK** | `1.4.341.1`（`VULKAN_SDK`）：編譯 Windows OpenXR runtime、一卡一眼 Vulkan layer（依 `vk.xml` 產生包裝）與 OpenComposite | `%VULKAN_SDK%\Include\vulkan\vulkan.h`、`%VULKAN_SDK%\Lib\vulkan-1.lib`、`%VULKAN_SDK%\Bin\glslc.exe` 存在 |
+| **Git** | 建置 SteamVR／VR build id，以及首次建置 OpenComposite 時 clone 上游並套用 patch | `git --version` 可執行 |
 | **7-Zip** | 打包 release zip | `C:\Program Files\7-Zip\7z.exe` 存在 |
 | **Windows SDK** | `compile_d3d11_shaders.ps1` 用裡面的 `fxc.exe` 把 `.hlsl` 重編成 `.fxc`（找不到只警告，沿用 repo 裡現有的 `.fxc`）。§SLIM 起已不再打包 `dxcompiler.dll` / `dxil.dll` | `C:\Program Files (x86)\Windows Kits\10\bin\<ver>\x64\fxc.exe` 存在 |
 | **Android SDK + NDK** | moonlight-android | `ANDROID_HOME` 指向 SDK；NDK 在 `%ANDROID_HOME%\ndk\<ver>` |
@@ -133,11 +135,14 @@ MSVCRTD 與其他程式庫衝突`，而且 MP-QUIC 整條路徑跑的是未最�
 ```cmd
 build_sunshine.cmd
 build_sunshine.cmd --no-bump
+build_sunshine.cmd --allow-incomplete-vr   :: 開發過渡用：缺 VR 工具鏈時允許產出 -incomplete（不可發佈）
 ```
 
-做 version bump（或 `--no-bump` 只同步）+ MSYS2 UCRT64 GCC 編譯 + 打包 Server zip。大約
+做 version bump（或 `--no-bump` 只同步）+ MSYS2 UCRT64 GCC 編譯（主建置完成後另以 `--target viple_vr_pkg --parallel 1` 串行建置 Windows VR runtime／layer／DXVK，避免與本體搶記憶體）+ 打包 Server zip 與 setup.exe。大約
 5-12 分鐘。編譯產物是 `Sunshine\build_mingw\viplestream-server.exe`，打包 staging 在
 `temp\sunshine\`。
+
+Windows VR 加速隨附檔（`vr\`，含 `viple_openxr.dll`／`.json`、`VkLayer_viple_dualgpu.dll`、`vr_bgra_to_nv12.ptx`、OpenComposite `/MT` 版 `vrclient_x64.dll`、DXVK 3.1.1 與授權／雜湊清單）由 `Sunshine\tools\win_vr\Stage-VipleVrRuntime.ps1` 收集、剝除除錯符號與驗證，預設缺任何一件即失敗；若要產出 OpenComposite GPL-3.0 對應原始碼壓縮檔上傳至永久 tag，執行 `Sunshine\tools\win_vr\opencomposite\Export-OpenCompositeSource.ps1`。
 
 打包前會檢查 SC-HID driver（`Sunshine\src\platform\windows\sc_hid_driver\`）：5 個檔案
 （`.dll`／`.inf`／`.cat`／`.cer`／`Install-VipleSCHid.ps1`）缺一個、或 DLL 比原始碼舊，
@@ -432,7 +437,8 @@ exe 旁邊的執行元件優先於 System32 的。包內的第三方 DLL 若是�
 | 新的 DLL（其他來源，例如 onnxruntime、NvOFFRUC、ncnn、Aftermath） | 同檔 windeployqt（`[pkg 3/5]`）之後，比照既有的 `set "XXX_DLL=…"` 加一個獨立區塊 |
 | 新的 Sunshine 輸出檔 | `build_sunshine.cmd` 的 `[3/4]` 收集區段：`tools\` 下的 exe 加進 `for %%F in (viplestream-svc.exe …)`；主目錄的 exe 比照 `viple-splash.exe` 加 `if exist` 區塊；SC-HID driver 檔在 `for %%F in (VipleSCHid_Driver.dll …)` |
 | VC 執行元件（`vcruntime140*.dll`、`msvcp140*.dll`、`vcomp140.dll` 等） | **不用手動加**。同檔 `[pkg 4c/5]` 的 `stage_vc_runtime.ps1` 依匯入表自動複製（§4 情境 F）。新增 DLL 的區塊要放在 `[pkg 4c/5]` **之前**，它才掃得到 |
-| 新的、我們自己產出、要進 Windows 發行包的 exe／dll | 打包清單加完之後，把**檔名**加進 `build-tools\sign_artifacts.cmd` 的白名單。第三方、`vigembus_installer.exe`、`VipleSCHid_Driver.dll` 不要加。見 §10 |
+| 新的、我們自己產出、要進 Windows 發行包的 exe／dll | 打包清單加完之後，把**檔名**加進 `build-tools\sign_artifacts.cmd` 的白名單。第三方（含 DXVK `d3d11.dll`／`dxgi.dll`、OpenComposite `vrclient_x64.dll`）、`vigembus_installer.exe`、`VipleSCHid_Driver.dll` 不要加。見 §10 |
+| 升級 Windows VR 第三方隨附檔（DXVK／OpenComposite／OpenXR 標頭） | 只改 `Sunshine/tools/win_vr/vr_pkg_pins.json` 與 `docs/third_party/inventory.json`；若改 OpenComposite 上游或 patch，同步以 `Export-OpenCompositeSource.ps1` 重產對應原始碼包並上傳對應 tag |
 | 新的子專案要同步版號 | `build-tools\version.ps1` 的 `Propagate-Version` 新增 block，並更新 `docs/versioning.md` §2 的表格 |
 | 新的建置目標（如 iOS） | 建立 `build_ios.cmd`，呼叫 `build-tools\version.ps1 propagate` + 實際建置 |
 | Linux AppImage／`.deb` 的內容 | `moonlight-qt/scripts/build-appimage-native.sh`（linuxdeploy 參數）／`Sunshine/cmake/packaging/linux.cmake` |
@@ -617,7 +623,7 @@ Windows 發行檔目前**預設不簽**。`SIGN_MODE` 留空或根本沒有這�
 
 zip 裡的 exe 也要簽。使用者從 zip 解出來執行時，檔案仍帶著 Mark of the Web，SmartScreen 檢查的是那個 exe，不是 zip。安裝程式執行後，Defender 與 Smart App Control 還會看解出來的 exe，所以內層與外層都要簽。
 
-白名單只含我們自己的檔名（`VipleStream.exe`、`AntiHooking.dll`、`viplestream-server.exe`、`viplestream-svc.exe`、`dxgi-info.exe`、`audio-info.exe`、`viple-splash.exe`、`viple-fs-picker.exe`、`driver_viplestream.dll`，以及上面兩個 setup）。`vigembus_installer.exe` 維持上游簽章，不重簽。`VipleSCHid_Driver.dll` 與 `.cat` 仍由 `Build-ScHidDriver.ps1` 自簽，不進這份白名單。Qt、FFmpeg、SDL 與其餘第三方 DLL 也不簽。
+白名單只含我們自己的檔名（`VipleStream.exe`、`AntiHooking.dll`、`viplestream-server.exe`、`viplestream-svc.exe`、`dxgi-info.exe`、`audio-info.exe`、`viple-splash.exe`、`viple-fs-picker.exe`、`driver_viplestream.dll`、`viple_openxr.dll`、`VkLayer_viple_dualgpu.dll`，以及上面兩個 setup）。`vigembus_installer.exe` 維持上游簽章，不重簽。`VipleSCHid_Driver.dll` 與 `.cat` 仍由 `Build-ScHidDriver.ps1` 自簽，不進這份白名單。OpenComposite（`vrclient_x64.dll`）、DXVK（`d3d11.dll`／`dxgi.dll`）、Qt、FFmpeg、SDL 與其餘第三方 DLL 也不簽。
 
 `signtool` 的參數是 `sign /fd SHA256 /sha1 <指紋> /tr <時間戳 URL> /td SHA256`。不帶 `/sm`。
 

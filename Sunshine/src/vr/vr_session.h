@@ -211,6 +211,9 @@ namespace vr {
     bool perf_fallback = false;
     /// §VR-DUALGPU（2026-12-10）：這一場允許不在清單／kGames 的遊戲嘗試（vr_dual_gpu_try_unlisted 或 client vrDualGpu=on）
     bool allow_unlisted_profile = false;
+    /// §VR-DUALGPU（2026-12-10）：client 帶 vrDualGpu=on 且也提了兩路解碼，但這一場沒走成一卡一眼時的原因代碼
+    /// （VIPLE_VR_DUAL_UNAVAIL_*）；nullopt＝不送 NOTICE 7（client 不是 on、已走成一卡一眼、或 client 沒提兩路解碼）
+    std::optional<uint8_t> dual_gpu_unavailable_reason;
 
     /// §VR-FOVEA-TILES：每眼兩塊影像（上排全視野、下排注視點）
     bool tiles() const {

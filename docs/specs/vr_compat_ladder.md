@@ -34,7 +34,7 @@ client 設定頁（Settings → VR Streaming）提供「Dual-GPU VR acceleration
 
 - **`off`**：不走一卡一眼（理由 `"client turned dual-GPU VR off"`）。
 - **`auto`**：照既有規則（白名單或 `vr_dual_gpu_try_unlisted`、`pair_ok`、相容紀錄），且這一場在 `vr_compat_perf_fallback = auto` 時**啟用效能退回**（`dual_slower`、`dual_not_splitting` 會記失敗並退回單卡）。
-- **`on`**：白名單外的遊戲也試（等同 `vr_dual_gpu_try_unlisted`）；GPU 配對放寬為只要有兩張可用的 NVIDIA 卡（NVML ≥ 2 張），速度或記憶體比例不符也允許（僅一張 NVIDIA 卡如內顯＋獨顯仍不允許；CUDA／NVENC 硬性條件照舊）；相容紀錄只被安全類失敗（`dual_degraded`、`dual_overheat`、`shim`、`shim_scan`、`game_exited`、`hello_timeout`、`no_first_frame`、`black_frames`、`second_gpu`、`dual_not_split`）擋下、不被效能類（`dual_slower`、`dual_not_splitting`）擋；這一場在 `vr_compat_perf_fallback = auto` 時**關閉效能退回**。
+- **`on`**：白名單外的遊戲也試（等同 `vr_dual_gpu_try_unlisted`）；GPU 配對放寬為只要有兩張可用的 NVIDIA 卡（NVML ≥ 2 張），速度或記憶體比例不符也允許（僅一張 NVIDIA 卡如內顯＋獨顯仍不允許；CUDA／NVENC 硬性條件照舊）；相容紀錄只被安全類失敗（`dual_degraded`、`dual_overheat`、`shim`、`shim_scan`、`game_exited`、`hello_timeout`、`no_first_frame`、`black_frames`、`second_gpu`、`dual_not_split`）擋下、不被效能類（`dual_slower`、`dual_not_splitting`）擋；這一場在 `vr_compat_perf_fallback = auto` 時**關閉效能退回**。協商改用單卡時，server 於 VR 通道建好後送出 `VIPLE_VR_NOTICE_DUAL_GPU_UNAVAILABLE`（NOTICE 7，帶原因代碼 0–5），頭盔顯示提示；若本機不支援兩路解碼或 10 秒內未收到 NOTICE 7（舊版主機），由 client 自行提示。
 - **server 總開關優先**：`vr_dual_gpu = disabled` 優先於 client（client 選 `on` 也不走）。
 - **Windows `vr_windows_runtime_path = auto|enabled|disabled`（預設 `auto`）**：
   - `auto`：協商時先檢查這款遊戲是否走得了 runtime 路徑（隨附檔、SteamVR 非使用者自開、HEVC、`resolve_game`），再做一卡一眼判斷；只有這一場會走一卡一眼時 `neg->win_runtime` 才成立，單卡場次照舊走 SteamVR。相容階梯裡單卡 `runtime` 步驟不單獨選為第一階（只作 `dual -> runtime` 同一次啟動的退回用）；一卡一眼不可用或被紀錄擋下時直接走 SteamVR。
@@ -47,7 +47,7 @@ client 設定頁（Settings → VR Streaming）提供「Dual-GPU VR acceleration
 Windows runtime 路徑原本只收硬編碼表 `kGames` 裡的遊戲；未列在表上的遊戲可由 `resolve_game()` 自動從 Steam 安裝目錄探測建立設定檔，讓相容性階梯能嘗試 `dual`／`runtime`（失敗同樣依 `(appid, buildid)` 記下並退回 `steamvr`）：
 
 - **優先順序與開關**：`kGames` 維持人工覆寫（有寫一律優先）；其次查 `kRejectedGames` 拒絕清單（目前含 Half-Life: Alyx `546560`，理由：`Source 2 does not use DXVK D3D11`，遇見即直接拒絕、不跑探測也不走 runtime／雙卡）。不在兩表上的遊戲在「在一卡一眼白名單 `kProfiles`」、「`vr_dual_gpu_try_unlisted = enabled`」或「client 選 `on`」時自動探測。
-- **一卡一眼 layer 設定（Windows DXVK D3D11 自動設定檔）**：白名單外遊戲走 Windows runtime 路徑且經 `resolve_game()` 自動設定檔判為 `dxvk=true`、`api=d3d11` 時，採用 `win_dxvk_trial_profile()`（`VIPLE_MIRROR_BDA_DIFF=ignore`、`VIPLE_MIRROR_VRAM_SPECTATOR=1`、`VIPLE_MIRROR_VRAM_LAZY=1`，`VRAM_MINHEAP=1` 等維持保守設定），避免 DXVK D3D11 因兩張卡 BDA 位址不同偶發退階並減輕第二張卡負擔；純 Vulkan、`unknown` API 與 Linux 的白名單外遊戲維持保守 `trial_profile()`。
+- **一卡一眼 layer 設定（Windows DXVK D3D11）**：走 Windows runtime 路徑且為 DXVK D3D11（`is_auto_dxvk_d3d11()` 或 `kGames` 標 `dxvk=true`）時，白名單外遊戲與白名單 `verified="smoke"` 的遊戲皆以 `kWinDxvkTrialLayer`（`VIPLE_MIRROR_BDA_DIFF=ignore`、`VIPLE_MIRROR_VRAM_SPECTATOR=1`、`VIPLE_MIRROR_VRAM_LAZY=1`、`VIPLE_MIRROR_VRAM_MINHEAP=1`）疊加於原設定上（衝突鍵以 `kWinDxvkTrialLayer` 為準），避免 DXVK D3D11 因兩張卡 BDA 位址不同偶發退階並減輕第二張卡負擔；`verified="worn"`／`"emulated"`、純 Vulkan、`unknown` API 與 Linux 皆維持原本設定。
 - **找遊戲執行檔目錄與主檔名**：
   - 優先以 `steam_appinfo`（`appcache\appinfo.vdf` v28／v29，僅取指定 appid 且全程邊界檢查）篩選 `oslist` 為空或含 `windows`、`osarch` 為空或 `64` 的 `config/launch` 項，依 `type` 優先序 `openxr > vr > 空`（空僅於唯一一項時採用）選出 `preferred_exe` 直接比對清單；`type=openxr` 同步設 OpenXR 提示。
   - 讀不到 appinfo 時退回目錄結構規則：

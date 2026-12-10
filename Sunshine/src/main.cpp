@@ -41,6 +41,7 @@
 #ifdef _WIN32
   #include "platform/windows/config_acl.h"
   #include "platform/windows/vr_admin_pipe.h"
+  #include "platform/windows/vr_win_runtime.h"
 #endif
 #if defined(__linux__) && defined(SUNSHINE_BUILD_PORTABLE)
   #include "src/platform/linux/portable.h"
@@ -365,6 +366,8 @@ int main(int argc, char *argv[]) {
   }
   // conf 收緊後，一般使用者的 `--shortcut` 讀不到 conf 裡的 port；另外發佈一份不含機密的 webui_port 給它讀
   platf::config_acl::publish_webui_port(platf::appdata(), config::sunshine.port);
+  // §4.11：啟動時檢查一次 vr\ 隨附檔版本與 sha256 清單並記 [VIPLE-VR-PKG] log（依檔案大小與時間快取，協商時沿用）
+  platf::win_vr::verify_vr_package_cached();
 #endif
 
   // Adding guard here first as it also performs recovery after crash,

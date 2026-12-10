@@ -109,8 +109,10 @@ moonlight-android 相同；`openvr_api.dll` 有逐檔 sha256 與 Valve 簽章紀
   這是一個缺口。
 - **隨產品出貨的 GPL 第三方**：moonlight-common-c（GPL-3.0，三個產品都有）、libdisplaydevice（GPL-3.0，Windows server）、
   xrizer（GPL-3.0，Linux server .deb；打包時已附 GPL 全文與 `SOURCE.txt`，做法正確）、server 的 FFmpeg（含 x264、x265，GPL-2.0-or-later，
-  靜態連結）。FFmpeg 的對應原始碼要能指到確切的 build-deps release；Windows 版目前指不出來。OpenComposite（GPL-3.0）還沒出貨，
-  出貨時要附原始碼與我們的建置修改（目前用了自製的 `atlbase.h` 替身）。
+  靜態連結）。FFmpeg 的對應原始碼要能指到確切的 build-deps release；Windows 版目前指不出來。OpenComposite（GPL-3.0）已隨 Windows server
+  的 `vr\opencomposite\` 出貨，附有 GPL 全文與元件授權（`LICENSE.txt` 等）、`SOURCE.txt`（指向永久 release tag `assets-opencomposite-cff07db75c48`），
+  建置腳本（`Sunshine/tools/win_vr/opencomposite/Build-OpenComposite.ps1`、`Export-OpenCompositeSource.ps1`）、`atlbase_shim/atlbase.h` 與 patch 皆已入 git；
+  DXVK 3.1.1（zlib/libpng）亦隨 `vr\dxvk\` 出貨並附 `LICENSE` 與 `SOURCE.txt`，`vr\THIRD_PARTY_NOTICES.md` 彙整其子元件授權。
 - **LGPL**：Qt（LGPL-3.0，動態連結；要讓使用者能替換、附授權與原始碼取得方式）、libplacebo、FFmpeg client DLL（LGPL 或 GPL，
   要看建置選項，目前不知道）、h264bitstream（LGPL-2.1，靜態連結進 GPL 程式沒有問題）、libiconv。
 - **與 GPL 程式一起散布的專有元件**：NVIDIA Optical Flow SDK（NvOFFRUC、cudart）、Nsight Aftermath、NvFBC／NVAPI 標頭（MIT 風格，沒問題）。

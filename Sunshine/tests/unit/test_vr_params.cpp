@@ -613,6 +613,20 @@ TEST(VrSessionStateTest, OutboxAndTlv) {
   EXPECT_FALSE(next[0].reliable);
   EXPECT_EQ(next[0].tlv, msgs[1].tlv);
   EXPECT_TRUE(st.drain_s2c().empty());
+
+  // §VR-DUALGPU：NOTICE 7（{code, reason}）走 reliable
+  neg.dual_gpu_unavailable_reason = VIPLE_VR_DUAL_UNAVAIL_NO_SECOND_GPU;
+  vr::session_state_t st2 {neg, nullptr};
+  ASSERT_TRUE(st2.negotiated().dual_gpu_unavailable_reason.has_value());
+  st2.queue_notice(VIPLE_VR_NOTICE_DUAL_GPU_UNAVAILABLE, *st2.negotiated().dual_gpu_unavailable_reason);
+  auto nmsgs = st2.drain_s2c();
+  ASSERT_EQ(nmsgs.size(), 1u);
+  EXPECT_TRUE(nmsgs[0].reliable);
+  ASSERT_EQ(nmsgs[0].tlv.size(), 4u);
+  EXPECT_EQ(nmsgs[0].tlv[0], VIPLE_VR_S2C_NOTICE);
+  EXPECT_EQ(nmsgs[0].tlv[1], 2u);
+  EXPECT_EQ(nmsgs[0].tlv[2], VIPLE_VR_NOTICE_DUAL_GPU_UNAVAILABLE);
+  EXPECT_EQ(nmsgs[0].tlv[3], VIPLE_VR_DUAL_UNAVAIL_NO_SECOND_GPU);
 }
 
 TEST(VrSessionStateTest, ActiveAndBusy) {

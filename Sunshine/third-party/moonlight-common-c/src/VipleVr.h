@@ -405,6 +405,14 @@ typedef struct _VIPLE_VR_FRAME_HEADER_GAZE {
 // §VR-COMPAT（2026-12-09）：NOTICE 6 的 reason 0x80 起是 host 自己的判斷（不是 layer 回報的 DegradeReason）。
 // 0x80＝一卡一眼在這款遊戲起不來，host 在同一次啟動裡結束遊戲、改用單卡重開（頭盔繼續等）
 #define VIPLE_VR_DUAL_NOTICE_RELAUNCH_ONE_GPU 0x80
+// §VR-DUALGPU（2026-12-10）：client 選「啟用」（vrDualGpu=on）但這一場協商改用單卡。payload {u8 code, u8 reason}
+#define VIPLE_VR_NOTICE_DUAL_GPU_UNAVAILABLE 7
+#define VIPLE_VR_DUAL_UNAVAIL_OTHER            0  // 其他原因
+#define VIPLE_VR_DUAL_UNAVAIL_DISABLED         1  // 主機關閉了雙顯卡 VR 加速（vr_dual_gpu=disabled 或 Windows 的 vr_windows_runtime_path=disabled）
+#define VIPLE_VR_DUAL_UNAVAIL_NO_SECOND_GPU    2  // 主機沒有兩張可用的 NVIDIA 顯示卡
+#define VIPLE_VR_DUAL_UNAVAIL_GAME_UNSUPPORTED 3  // 這款遊戲不支援（反作弊、只用 D3D12、拒絕清單、不是 Steam 遊戲、無自動設定檔等）
+#define VIPLE_VR_DUAL_UNAVAIL_FAILED_BEFORE    4  // 這款遊戲這個版本先前用雙顯卡出過問題（主機網頁的 VR 分頁可清除紀錄）
+#define VIPLE_VR_DUAL_UNAVAIL_HOST_CONDITION   5  // 主機這次無法使用（隨附檔不在、使用者自己開著 SteamVR、編碼格式等 runtime 路徑條件不成立）
 
 // LOSS.reason
 #define VIPLE_VR_LOSS_NETWORK       1  // depacketizer 偵測到掉幀

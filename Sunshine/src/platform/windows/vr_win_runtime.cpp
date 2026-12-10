@@ -22,9 +22,11 @@
 #include "src/platform/common.h"  // appdata()
 #include "src/platform/linux/nvenc_cuda.h"
 #include "src/platform/linux/vr_gpu_probe.h"  // §VR-WIN-DUAL：probe_dual_gpu（Windows 實作在 vr_win_gpu_probe.cpp）
+#include "src/platform/windows/misc.h"  // getFileVersionInfo
 #include "src/platform/windows/steam_scanner.h"
 #include "src/platform/windows/vr_win_runtime.h"
 #include "src/platform/windows/vr_win_user.h"
+#include "src/self_update.h"  // sha256_file
 #include "src/vr/steam_appinfo.h"
 #include "src/vr/vr_orchestrator.h"
 #include "src/vr/vr_platform.h"
@@ -78,6 +80,131 @@ namespace platf::win_vr {
 
   wr::assets_result_t find_runtime_assets(bool need_dxvk, bool want_layer, bool need_opencomposite) {
     return wr::find_assets(server_exe_dir(), need_dxvk, want_layer, need_opencomposite, is_file);
+  }
+
+  namespace {
+    struct pkg_file_stamp_t {
+      std::string rel;
+      std::uintmax_t size = 0;
+      fs::file_time_type mtime {};
+
+      bool operator==(const pkg_file_stamp_t &o) const = default;
+    };
+
+    struct pkg_cache_t {
+      bool initialized = false;
+      fs::path exe_dir;
+      std::vector<pkg_file_stamp_t> stamps;
+      wr::pkg_check_result_t result;
+    };
+
+    std::mutex g_pkg_cache_mtx;
+    pkg_cache_t g_pkg_cache;
+
+    std::vector<pkg_file_stamp_t> snapshot_vr_dir(const fs::path &vr_dir) {
+      std::vector<pkg_file_stamp_t> out;
+      std::error_code ec;
+      if (!fs::is_directory(vr_dir, ec)) {
+        return out;
+      }
+      for (fs::recursive_directory_iterator it(vr_dir, fs::directory_options::skip_permission_denied, ec), end; it != end; it.increment(ec)) {
+        if (ec) {
+          continue;
+        }
+        if (!it->is_regular_file(ec)) {
+          continue;
+        }
+        std::error_code ec_rel, ec_sz, ec_tm;
+        const fs::path rel = fs::relative(it->path(), vr_dir, ec_rel);
+        const auto sz = it->file_size(ec_sz);
+        const auto tm = it->last_write_time(ec_tm);
+        out.push_back({
+          ec_rel ? path_u8(it->path()) : path_u8(rel),
+          ec_sz ? 0 : sz,
+          ec_tm ? fs::file_time_type {} : tm,
+        });
+      }
+      std::sort(out.begin(), out.end(), [](const pkg_file_stamp_t &a, const pkg_file_stamp_t &b) {
+        return a.rel < b.rel;
+      });
+      return out;
+    }
+
+    std::optional<std::string> read_text_file(const fs::path &p) {
+      std::ifstream in(p, std::ios::binary);
+      if (!in) {
+        return std::nullopt;
+      }
+      std::string buf((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+      if (in.bad()) {
+        return std::nullopt;
+      }
+      return buf;
+    }
+  }  // namespace
+
+  wr::pkg_check_result_t verify_vr_package_cached() {
+    const fs::path exe_dir = server_exe_dir();
+    const fs::path vr_dir = exe_dir / wr::kAssetDir;
+    std::vector<pkg_file_stamp_t> stamps = snapshot_vr_dir(vr_dir);
+    {
+      std::lock_guard lk(g_pkg_cache_mtx);
+      if (g_pkg_cache.initialized && g_pkg_cache.exe_dir == exe_dir && g_pkg_cache.stamps == stamps) {
+        return g_pkg_cache.result;
+      }
+    }
+
+    const wr::pkg_check_result_t res = wr::verify_vr_package(exe_dir, PROJECT_VERSION, read_text_file, self_update::sha256_file);
+
+    std::string fv_rt, fv_layer;
+    if (!exe_dir.empty()) {
+      platf::getFileVersionInfo(vr_dir / wr::kRuntimeDll, fv_rt);
+      platf::getFileVersionInfo(vr_dir / wr::kLayerDll, fv_layer);
+    }
+
+    if (!res.ok) {
+      BOOST_LOG(warning) << "[VIPLE-VR-PKG] version=" << (res.version_text.empty() ? std::string("missing") : res.version_text)
+                         << " files=0 refused=" << res.why
+                         << " viple_openxr=" << (fv_rt.empty() ? std::string("none") : fv_rt)
+                         << " VkLayer_viple_dualgpu=" << (fv_layer.empty() ? std::string("none") : fv_layer);
+    } else {
+      for (const std::string &d : res.differs) {
+        BOOST_LOG(warning) << "[VIPLE-VR-PKG] file differs from package: " << d;
+      }
+      std::string status;
+      if (res.incomplete) {
+        status = "incomplete";
+      }
+      if (!res.differs.empty()) {
+        if (!status.empty()) {
+          status += ",";
+        }
+        status += "differs:";
+        for (size_t i = 0; i < res.differs.size(); ++i) {
+          if (i > 0) {
+            status += ",";
+          }
+          status += res.differs[i];
+        }
+      }
+      if (status.empty()) {
+        status = "ok";
+      }
+      BOOST_LOG(info) << "[VIPLE-VR-PKG] version=" << res.version_text
+                      << " files=" << res.file_count
+                      << " " << status
+                      << " viple_openxr=" << (fv_rt.empty() ? std::string("none") : fv_rt)
+                      << " VkLayer_viple_dualgpu=" << (fv_layer.empty() ? std::string("none") : fv_layer);
+    }
+
+    {
+      std::lock_guard lk(g_pkg_cache_mtx);
+      g_pkg_cache.initialized = true;
+      g_pkg_cache.exe_dir = exe_dir;
+      g_pkg_cache.stamps = std::move(stamps);
+      g_pkg_cache.result = res;
+    }
+    return res;
   }
 
   bool steamvr_running() {
@@ -278,6 +405,13 @@ namespace platf::win_vr {
         const wr::assets_result_t a = find_runtime_assets(in.game->dxvk, in.dual_eye, !in.game->openxr_native);
         in.assets_ok = a.ok;
         in.assets_why = a.why;
+        if (in.assets_ok) {
+          const wr::pkg_check_result_t pkg = verify_vr_package_cached();
+          if (!pkg.ok) {
+            in.assets_ok = false;
+            in.assets_why = pkg.why;
+          }
+        }
       }
       in.ptx_ok = !find_vr_ptx().empty();
       const ::vr::orchestrator::steamvr_status_t svr = ::vr::orchestrator::steamvr_status();

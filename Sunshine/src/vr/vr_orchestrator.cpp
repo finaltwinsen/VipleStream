@@ -1672,16 +1672,16 @@ namespace vr::orchestrator {
         step("precheck", false, "SteamVR is running", t0);
         return fail(VIPLE_VR_STATE_CODE_VRLINK_ACTIVE, "SteamVR is running; not switching the OpenXR/OpenVR runtime under it");
       }
-      // §VR-WIN-DUAL：一卡一眼的 layer 設定（照 run_linux_session）。白名單的遊戲用它的設定；「不在清單也試用」時，
-      // Windows 自動設定檔的 DXVK D3D11 遊戲用較積極設定（kWinDxvkTrialLayer），純 Vulkan 或未知 API 維持保守設定；
-      // 都沒有（只有開發開關 vr_dual_eye 成立）＝不放 layer，runtime 自己擷取並排、display 切成兩眼
+      // §VR-WIN-DUAL：一卡一眼的 layer 設定（照 run_linux_session）。白名單已驗證（worn／emulated）的遊戲維持原本設定；
+      // Windows DXVK D3D11 路徑上白名單 smoke 等級與「不在清單也試用」的自動設定檔改用／疊加 kWinDxvkTrialLayer；
+      // 純 Vulkan 或未知 API 維持保守設定；都沒有（只有開發開關 vr_dual_eye 成立）＝不放 layer，runtime 自己擷取並排、display 切成兩眼
       // §VR-COMPAT：opts.no_layer＝同一次啟動裡退單卡：串流形狀照協商（dual_stream），但不放 layer（dual＝false）
       const bool dual_stream = job.neg.dual_eye;
       const bool dual = dual_stream && !opts.no_layer;
       std::string layer_profile;
       if (dual) {
-        const bool win_dxvk_d3d11_auto = wrt::is_auto_dxvk_d3d11(resolved_game);
-        const ::vr::dualgpu::selected_profile_t sel = ::vr::dualgpu::select_layer_profile(appid, job.neg.allow_unlisted_profile, win_dxvk_d3d11_auto);
+        const bool win_dxvk_d3d11 = wrt::is_auto_dxvk_d3d11(resolved_game) || (resolved_game.from_table && game->dxvk);
+        const ::vr::dualgpu::selected_profile_t sel = ::vr::dualgpu::select_layer_profile(appid, job.neg.allow_unlisted_profile, win_dxvk_d3d11);
         layer_profile = sel.layer_profile;
         // §VR-DUALGPU B5 開發用：layer 端的故障注入（中途停分眼／停送擷取幀）
         const ::vr::dualgpu::dev_fault_t fault = ::vr::dualgpu::parse_dev_fault(config::vr.dual_gpu_dev_fault);

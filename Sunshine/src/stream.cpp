@@ -997,6 +997,7 @@ namespace stream {
       uint64_t stateSeq = UINT64_MAX;  // M1b V5：pcvr 最近一次送出的編排器快照 seq
       uint64_t rscaleSeq = UINT64_MAX;  // §VR-RSCALE-AUTO：最近一次送出的算圖比例快照 seq（換 peer 也重送）
       uint32_t dualNoticeSeq = UINT32_MAX;  // §VR-DUALGPU B5：看過的一卡一眼通知 seq（UINT32_MAX＝還沒看過；第一次只記下、不送舊的）
+      bool dualUnavailableSent = false;  // §VR-DUALGPU：client 選 on 卻改用單卡的 NOTICE 7 是否已送出
       std::chrono::steady_clock::time_point lastRscalePersist {};  // §VR-RSCALE-AUTO：上一次寫檔的時間
       std::chrono::steady_clock::time_point lastStats {};  // 上次排 STATS 的時間（1 Hz）
       std::chrono::steady_clock::time_point lastLog {};  // 上次印 10 秒統計的時間
@@ -3699,6 +3700,15 @@ namespace stream {
       } else {
         ctl.stateSeq = UINT64_MAX;  // 換 peer：重送目前的編排狀態
         ctl.rscaleSeq = UINT64_MAX;  // §VR-RSCALE-AUTO：算圖比例也重送
+      }
+      // §VR-DUALGPU：client 選 on 卻改用單卡 → VR 控制通道建好後送一次 NOTICE 7
+      if (!ctl.dualUnavailableSent) {
+        ctl.dualUnavailableSent = true;
+        if (const auto reason = vr_state.negotiated().dual_gpu_unavailable_reason) {
+          vr_state.queue_notice(VIPLE_VR_NOTICE_DUAL_GPU_UNAVAILABLE, *reason);
+          BOOST_LOG(info) << "[VIPLE-VR-DUAL] NOTICE dual-unavailable reason=" << (int) *reason
+                          << " (session=" << ::vr::log_guid(vr_state.negotiated().guid) << ')';
+        }
       }
     }
     // §VR-NETBENCH：網路測試不經過編排器，直接回報 HMD_ACTIVE（client 等這個才開始顯示）

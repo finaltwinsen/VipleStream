@@ -12,6 +12,7 @@
 #include <string>
 
 // local imports
+#include <src/vr/vr_compat.h>
 #include <src/vr/vr_dualgpu_decision.h>
 #include <src/vr/vr_dualgpu_profiles.h>
 #include <src/vr/vr_dualgpu_win.h>
@@ -322,11 +323,49 @@ TEST(VrDualGpuWin, WinDxvkD3d11AutoProfileUsesAggressiveLayer) {
   ASSERT_TRUE(ett);
   EXPECT_FALSE(wr::is_auto_dxvk_d3d11(ett));
 
-  // 白名單內的遊戲仍走白名單設定，不被自動設定檔覆寫
-  const auto listed_sel = dg::select_layer_profile(810500, true, true);
-  EXPECT_NE(listed_sel.listed, nullptr);
-  EXPECT_FALSE(listed_sel.win_dxvk_d3d11_auto);
-  EXPECT_EQ(listed_sel.layer_profile, dg::layer_profile(810500));
+  // 白名單 verified 等級（worn／emulated）仍維持原本設定，不被覆寫
+  const auto verified_sel = dg::select_layer_profile(494150, true, true);
+  EXPECT_NE(verified_sel.listed, nullptr);
+  EXPECT_FALSE(verified_sel.win_dxvk_d3d11_auto);
+  EXPECT_FALSE(verified_sel.win_dxvk_d3d11_smoke);
+  EXPECT_EQ(verified_sel.layer_profile, dg::layer_profile(494150));
+
+  const auto ett_sel = dg::select_layer_profile(488310, true, true);
+  EXPECT_NE(ett_sel.listed, nullptr);
+  EXPECT_FALSE(ett_sel.win_dxvk_d3d11_smoke);
+  EXPECT_EQ(ett_sel.layer_profile, dg::layer_profile(488310));
+}
+
+TEST(VrDualGpuWin, WinDxvkD3d11SmokeProfileOverlaysAggressiveLayer) {
+  // PowerBeatsVR（810500，smoke）：Windows DXVK D3D11 改用 kWinDxvkTrialLayer 疊在原設定上
+  for (const uint32_t appid : {810500u, 2494440u}) {
+    const auto win_smoke = dg::select_layer_profile(appid, false, true);
+    ASSERT_NE(win_smoke.listed, nullptr);
+    EXPECT_FALSE(win_smoke.win_dxvk_d3d11_auto);
+    EXPECT_TRUE(win_smoke.win_dxvk_d3d11_smoke);
+    EXPECT_EQ(win_smoke.layer_profile, dg::win_dxvk_trial_profile());
+    EXPECT_NE(win_smoke.layer_profile.find("VIPLE_MIRROR_BDA_DIFF=ignore\n"), std::string::npos);
+    EXPECT_NE(win_smoke.layer_profile.find("VIPLE_MIRROR_VRAM_SPECTATOR=1\n"), std::string::npos);
+    EXPECT_NE(win_smoke.layer_profile.find("VIPLE_MIRROR_VRAM_LAZY=1\n"), std::string::npos);
+    EXPECT_NE(win_smoke.layer_profile.find("VIPLE_MIRROR_VRAM_MINHEAP=1\n"), std::string::npos);
+    EXPECT_EQ(win_smoke.layer_profile.find("VIPLE_MIRROR_VRAM_SPECTATOR=0"), std::string::npos);
+    EXPECT_NE(win_smoke.description.find("Windows DXVK D3D11 overlay"), std::string::npos);
+
+    // Linux（或非 DXVK D3D11）維持原本的 smoke 保守設定
+    const auto linux_smoke = dg::select_layer_profile(appid, false, false);
+    EXPECT_FALSE(linux_smoke.win_dxvk_d3d11_smoke);
+    EXPECT_EQ(linux_smoke.layer_profile, dg::layer_profile(appid));
+    EXPECT_NE(linux_smoke.layer_profile.find("VIPLE_MIRROR_VRAM_SPECTATOR=0\n"), std::string::npos);
+  }
+
+  // merge_layer_lines：保留不衝突的鍵、衝突的鍵以 kWinDxvkTrialLayer 為準
+  const std::string merged = dg::detail::merge_layer_lines(
+    "VIPLE_MIRROR_MVS=2\nVIPLE_MIRROR_VRAM_SPECTATOR=0\nVIPLE_MIRROR_VRAM_LAZY=0\nVIPLE_MIRROR_VRAM_MINHEAP=0\n",
+    dg::kWinDxvkTrialLayer);
+  EXPECT_NE(merged.find("VIPLE_MIRROR_MVS=2\n"), std::string::npos);
+  EXPECT_NE(merged.find("VIPLE_MIRROR_BDA_DIFF=ignore\n"), std::string::npos);
+  EXPECT_NE(merged.find("VIPLE_MIRROR_VRAM_SPECTATOR=1\n"), std::string::npos);
+  EXPECT_EQ(merged.find("VIPLE_MIRROR_VRAM_SPECTATOR=0"), std::string::npos);
 }
 
 // ── 三種模式 × Linux／Windows × 白名單／非白名單 × GPU 配對 ──────────────
@@ -422,4 +461,133 @@ TEST(VrDualGpuModes, ThreeModesMatrixLinuxAndWindows) {
                                       eval(false, dg::client_mode_e::automatic, false, gpu_case_e::suitable_pair).dual, true, true, false));
   EXPECT_FALSE(wr::should_use_runtime(wr::mode_e::automatic,
                                       eval(false, dg::client_mode_e::off, true, gpu_case_e::suitable_pair).dual, true, true, false));
+}
+
+// ── client 選 on 但沒走成一卡一眼的原因分類（NOTICE 7）──────────────────────
+
+TEST(VrDualGpuModes, ClassifyUnavailableReasonFromDecide) {
+  auto base_on = []() {
+    dg::decision_inputs_t in;
+    in.client_dual = true;
+    in.client_mode = dg::client_mode_e::on;
+    in.pcvr = true;
+    in.hevc = true;
+    in.linux_host = true;
+    in.gpus_ok = true;
+    in.gpus_why = "two GeForce GTX 1660 Ti";
+    in.auto_enabled = true;
+    in.steam_appid = 488310;
+    in.listed = true;
+    return in;
+  };
+
+  // 1：主機關閉了雙顯卡 VR 加速（vr_dual_gpu=disabled 或 Windows vr_windows_runtime_path=disabled）
+  {
+    auto in = base_on();
+    in.auto_enabled = false;
+    EXPECT_EQ(dg::classify_unavailable_reason(dg::decide(in)), VIPLE_VR_DUAL_UNAVAIL_DISABLED);
+  }
+  {
+    auto in = base_on();
+    in.linux_host = false;
+    in.windows_runtime_host = false;
+    auto wi = runtime_ok();
+    wi.mode_enabled = false;
+    in.platform_why = wr::decide(wi).reason;
+    EXPECT_EQ(dg::classify_unavailable_reason(dg::decide(in)), VIPLE_VR_DUAL_UNAVAIL_DISABLED);
+  }
+
+  // 2：主機沒有兩張可用的 NVIDIA 顯示卡
+  for (const char *why : {"only 1 NVIDIA GPU", "NVIDIA driver library (libnvidia-ml.so.1) not available",
+                          "NVML did not initialise", "a GPU has less than 4 GiB of video memory (A, B)",
+                          "GPUs too different (A, B, speed ratio 0.38)", ""}) {
+    auto in = base_on();
+    in.gpus_ok = false;
+    in.gpus_why = why;
+    EXPECT_EQ(dg::classify_unavailable_reason(dg::decide(in)), VIPLE_VR_DUAL_UNAVAIL_NO_SECOND_GPU) << why;
+  }
+
+  // 3：遊戲不支援（非 Steam、拒絕清單、反作弊、D3D12、OpenVR 介面缺漏、不在清單等）
+  {
+    auto in = base_on();
+    in.steam_appid = 0;
+    EXPECT_EQ(dg::classify_unavailable_reason(dg::decide(in)), VIPLE_VR_DUAL_UNAVAIL_GAME_UNSUPPORTED);
+  }
+  for (const char *gwhy : {"Source 2 does not use DXVK D3D11", "anti-cheat", "D3D12", "game ships its own d3d11/dxgi"}) {
+    auto in = base_on();
+    in.linux_host = false;
+    in.windows_runtime_host = false;
+    auto wi = runtime_ok();
+    wi.game = nullptr;
+    wi.game_why = gwhy;
+    in.platform_why = wr::decide(wi).reason;
+    EXPECT_EQ(dg::classify_unavailable_reason(dg::decide(in)), VIPLE_VR_DUAL_UNAVAIL_GAME_UNSUPPORTED) << gwhy;
+  }
+  {
+    auto in = base_on();
+    in.linux_host = false;
+    in.windows_runtime_host = false;
+    auto wi = runtime_ok();
+    wi.direct_shortcut = true;
+    in.platform_why = wr::decide(wi).reason;
+    EXPECT_EQ(dg::classify_unavailable_reason(dg::decide(in)), VIPLE_VR_DUAL_UNAVAIL_GAME_UNSUPPORTED);
+  }
+  {
+    vr::compat::game_record_t rec;
+    rec.buildid = "100";
+    rec.scan = {"100", "2.0.560", "unsupported", "IVRSystem_026", 1};
+    std::string why;
+    ASSERT_TRUE(vr::compat::step_blocked({&rec, "100", "2.0.560", false}, vr::compat::step_e::dual, &why));
+    EXPECT_EQ(dg::classify_unavailable_reason(why), VIPLE_VR_DUAL_UNAVAIL_GAME_UNSUPPORTED);
+    // 經 decide() 包裝在 failed_before 裡的介面掃描不支援仍分類成 3
+    auto in = base_on();
+    in.failed_before = true;
+    in.failed_reason = why;
+    EXPECT_EQ(dg::classify_unavailable_reason(dg::decide(in)), VIPLE_VR_DUAL_UNAVAIL_GAME_UNSUPPORTED);
+  }
+
+  // 4：這款遊戲這個版本先前用雙顯卡出過問題（內文含 "GPU" 字樣也不誤判成 2）
+  {
+    auto in = base_on();
+    in.failed_before = true;
+    in.failed_reason = "second GPU failed: Xid 79 on GPU 1";
+    EXPECT_EQ(dg::classify_unavailable_reason(dg::decide(in)), VIPLE_VR_DUAL_UNAVAIL_FAILED_BEFORE);
+  }
+  {
+    vr::compat::game_record_t rec;
+    vr::compat::note_failure(rec, vr::compat::step_e::dual, "100", "second GPU failed", "second_gpu", "2.0.560", 10);
+    std::string why;
+    ASSERT_TRUE(vr::compat::step_blocked({&rec, "100", "2.0.560", false}, vr::compat::step_e::dual, &why));
+    EXPECT_EQ(dg::classify_unavailable_reason(why), VIPLE_VR_DUAL_UNAVAIL_FAILED_BEFORE);
+  }
+
+  // 5：主機這次無法使用（隨附檔不在、SteamVR 執行中、編碼格式、非 PCVR 等）
+  {
+    auto in = base_on();
+    in.hevc = false;
+    EXPECT_EQ(dg::classify_unavailable_reason(dg::decide(in)), VIPLE_VR_DUAL_UNAVAIL_HOST_CONDITION);
+  }
+  {
+    auto in = base_on();
+    in.pcvr = false;
+    EXPECT_EQ(dg::classify_unavailable_reason(dg::decide(in)), VIPLE_VR_DUAL_UNAVAIL_HOST_CONDITION);
+  }
+  for (auto mutate : {
+         +[](wr::decision_inputs_t &wi) { wi.assets_ok = false; wi.assets_why = "missing vr\\VkLayer_viple_dualgpu.dll"; },
+         +[](wr::decision_inputs_t &wi) { wi.ptx_ok = false; },
+         +[](wr::decision_inputs_t &wi) { wi.steamvr_running = true; },
+         +[](wr::decision_inputs_t &wi) { wi.hevc = false; wi.av1 = true; wi.av1_gpu = 1; wi.dual_eye = true; },
+       }) {
+    auto in = base_on();
+    in.linux_host = false;
+    in.windows_runtime_host = false;
+    auto wi = runtime_ok();
+    mutate(wi);
+    in.platform_why = wr::decide(wi).reason;
+    EXPECT_EQ(dg::classify_unavailable_reason(dg::decide(in)), VIPLE_VR_DUAL_UNAVAIL_HOST_CONDITION);
+  }
+
+  // 0：其他
+  EXPECT_EQ(dg::classify_unavailable_reason(""), VIPLE_VR_DUAL_UNAVAIL_OTHER);
+  EXPECT_EQ(dg::classify_unavailable_reason("some unknown reason"), VIPLE_VR_DUAL_UNAVAIL_OTHER);
 }

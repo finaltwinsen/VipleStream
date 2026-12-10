@@ -28,7 +28,8 @@
 param(
     [Parameter(Mandatory = $true)][string]$DriverDir,
     [Parameter(Mandatory = $true)][string]$OutDir,
-    [Parameter(Mandatory = $true)][string]$ExpectVersion
+    [Parameter(Mandatory = $true)][string]$ExpectVersion,
+    [ValidateSet('stage', 'seal', 'all')][string]$Phase = 'all'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -63,8 +64,10 @@ $DriverDir = (Resolve-Path -LiteralPath $DriverDir).Path
 $SunshineDir = (Resolve-Path (Join-Path $DriverDir '..\..\..\..')).Path
 $Dll = Join-Path $DriverDir 'out\x64\Release\driver_viplestream.dll'
 $Pkg = Join-Path $DriverDir 'package'
+$Root = Join-Path $OutDir 'viplestream'
 $Whitelist = @('KERNEL32.dll', 'ADVAPI32.dll', 'd3d11.dll', 'dxgi.dll')
 
+if ($Phase -in @('stage', 'all')) {
 # ── 1. 重建 OutDir ────────────────────────────────────────────────────────
 if (Test-Path -LiteralPath $OutDir) { Remove-Item -LiteralPath $OutDir -Recurse -Force }
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
@@ -161,7 +164,6 @@ foreach ($d in $deps) {
 Say "dumpbin OK：exports=HmdDriverFactory dependents=$($deps -join ',')"
 
 # ── 4. 版面 ───────────────────────────────────────────────────────────────
-$Root = Join-Path $OutDir 'viplestream'
 $layout = @(
     @{ Src = (Join-Path $Pkg 'driver.vrdrivermanifest'); Dst = 'driver.vrdrivermanifest' },
     @{ Src = $Dll; Dst = 'bin\win64\driver_viplestream.dll' },
@@ -190,7 +192,9 @@ foreach ($f in $scan) {
     $hit = Select-String -LiteralPath $f.FullName -Pattern 'nvEncodeAPI', 'NvEncoder', 'NVIDIA CORPORATION' -SimpleMatch -List
     if ($hit) { Fail "NVIDIA EULA 內容：$($f.FullName)" }
 }
+}
 
+if ($Phase -in @('seal', 'all')) {
 # ── 6. sha256 清單與 hash8 ────────────────────────────────────────────────
 $rows = New-Object System.Collections.Generic.List[string]
 $files = @(Get-ChildItem -LiteralPath $Root -Recurse -File | ForEach-Object {
@@ -207,4 +211,5 @@ $ver = "$ExpectVersion-h$hash8"
 [System.IO.File]::WriteAllText((Join-Path $OutDir 'viplestream.version'), "$ver`n", [System.Text.Encoding]::ASCII)
 Say "staged $($files.Count) 個檔 -> $OutDir"
 Say "hash8=$hash8 ver=$ver"
+}
 exit 0

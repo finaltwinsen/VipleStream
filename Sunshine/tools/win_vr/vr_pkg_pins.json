@@ -1,0 +1,61 @@
+{
+  "dxvk": {
+    "version": "3.1.1",
+    "url": "https://github.com/doitsujin/dxvk/releases/download/v3.1.1/dxvk-3.1.1.tar.gz",
+    "sha256": "40565b4a724aadc4433fa4e010b4b23916d9b1f1baeee64e17186db94f54e608",
+    "tag_commit": "b1a1c99ab52b687cf950d62c88bc2fa316b41663",
+    "files": {
+      "x64/d3d11.dll": "0a203b6255c893430f0a8461c618962df04e62aa41538d5a875b21868317cf9f",
+      "x64/dxgi.dll": "e3c1178eb7f0dd59f91bcfcc257549e5b9cfdb5e8508719293de7f8704f53160"
+    },
+    "license_sha256": "8221f636c9298344a6a98a4aa38c15b616d62126d2b0cf40ddc0ba50a57f1f3c"
+  },
+  "opencomposite": {
+    "upstream": "https://gitlab.com/znixian/OpenOVR.git",
+    "commit": "cff07db75c4823afe93ed7027b03d5f7bc86f164",
+    "source_tag": "assets-opencomposite-cff07db75c48",
+    "source_archive": "opencomposite-cff07db75c48-source.tar.gz",
+    "patch": "docs/third_party/patches/opencomposite.patch",
+    "oc_version": "cff07db7-viple-sdk2.12.14",
+    "openvr_header": {
+      "url": "https://raw.githubusercontent.com/ValveSoftware/openvr/v2.12.14/headers/openvr.h",
+      "dest": "OpenVRHeaders/openvr-2.12.14.h",
+      "sha256": "0c217387163b6e2b7712a9bb650085f4dc8546041270bb3e2d726901a025dc93"
+    },
+    "submodules": {
+      "libs/openxr-sdk": {
+        "repo": "https://github.com/KhronosGroup/OpenXR-SDK",
+        "commit": "91a8a8d9d70f4b469bca0726122c3b5a6096010e",
+        "archive_url": "https://github.com/KhronosGroup/OpenXR-SDK/archive/91a8a8d9d70f4b469bca0726122c3b5a6096010e.tar.gz",
+        "archive_sha256": "3b615f994adfa6184c6ff3b1b6af24965048ea1ddd3c3cf15c2b042282e74c05"
+      },
+      "libs/glm": {
+        "repo": "https://github.com/g-truc/glm",
+        "commit": "bf71a834948186f4097caa076cd2663c69a10e1e",
+        "archive_url": "https://github.com/g-truc/glm/archive/bf71a834948186f4097caa076cd2663c69a10e1e.tar.gz",
+        "archive_sha256": "70ad78e872c145f0164d54da833b651914c184edc65958906937b9739fb8fb1b"
+      }
+    },
+    "crt": "MultiThreaded"
+  },
+  "openxr_headers": {
+    "version": "1.1.65",
+    "url": "https://github.com/KhronosGroup/OpenXR-SDK/archive/refs/tags/release-1.1.65.tar.gz",
+    "sha256": "27aa797baf680c5f836b6138e78e59e2f72d6becfef6d4587ed9a57756d6d3b3"
+  },
+  "vulkan_sdk": {
+    "version": "1.4.341.1",
+    "vk_xml_sha256": "6839cfab5984681a9d589ce3eeb27501df8a0fe902148fee736397925dea5b68"
+  },
+  "ptx": {
+    "max_version": "7.8",
+    "target": "sm_75",
+    "entries": [
+      "bgra_to_nv12",
+      "bgra_to_nv12_rect",
+      "bgra_to_nv12_v2",
+      "bgra_to_nv12_rect_v2",
+      "bgra_to_nv12_tile_v2"
+    ]
+  }
+}

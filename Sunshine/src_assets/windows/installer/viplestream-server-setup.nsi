@@ -15,6 +15,10 @@
 ;   5. 不覆蓋 config\（設定、配對憑證、帳密）。解除安裝預設也保留它。
 ;   6. 不動其他廠商的服務：偵測到 Sunshine／Apollo 服務只詢問，使用者同意才停用（不刪除）。
 ;
+; vr\ 隨附檔：由 build_sunshine.cmd 呼叫 Stage-VipleVrRuntime.ps1 收進暫存目錄（含 OpenXR runtime、
+; 一卡一眼 Vulkan layer、PTX、OpenComposite、DXVK 與授權／雜湊清單），File /r 會一併包進安裝程式。
+; 升級時先確認沒有行程載入 $INSTDIR\vr\ 下的 DLL，再整棵移除舊的 vr\ 後覆蓋，避免殘留開發備份或舊版檔。
+;
 ; 建置：build_sunshine.cmd 在打完 zip 之後呼叫
 ;   makensis /DVERSION=X.Y.Z /DSTAGE=<zip 的暫存目錄> /DOUTFILE=<輸出 exe> /DICON=<ico> 本檔
 
@@ -89,6 +93,8 @@ LangString TXT_ALREADY ${LANG_ENGLISH} "Setup is already running."
 LangString TXT_ALREADY ${LANG_TRADCHINESE} "安裝程式已經在執行中。"
 LangString TXT_STOP_FAIL ${LANG_ENGLISH} "The ${PRODUCT} service did not stop. Nothing was changed. Close any stream, then run Setup again."
 LangString TXT_STOP_FAIL ${LANG_TRADCHINESE} "${PRODUCT} 服務停不下來，沒有變更任何檔案。請先結束串流，再重新執行安裝程式。"
+LangString TXT_VR_IN_USE ${LANG_ENGLISH} "A VR game or application is still using files in $INSTDIR\vr\.$\r$\n$\r$\nNothing was changed. Close any running VR game, then run Setup again."
+LangString TXT_VR_IN_USE ${LANG_TRADCHINESE} "仍有 VR 遊戲或程式正在使用 $INSTDIR\vr\ 中的檔案。$\r$\n$\r$\n沒有變更任何檔案。請先結束執行中的 VR 遊戲，再重新執行安裝程式。"
 LangString TXT_FOREIGN ${LANG_ENGLISH} "Another copy of ${PRODUCT} is running from a different folder:$\r$\n$0$\r$\n$\r$\nIt uses the same network ports. End it now?"
 LangString TXT_FOREIGN ${LANG_TRADCHINESE} "另一份 ${PRODUCT} 正從別的資料夾執行：$\r$\n$0$\r$\n$\r$\n它會佔用相同的連接埠。要現在結束它嗎？"
 LangString TXT_OTHER_SVC ${LANG_ENGLISH} "The $0 service is installed and uses the same network ports as ${PRODUCT}.$\r$\n$\r$\nStop it and set it to Disabled? (It is not removed; you can turn it back on in Services.)"
@@ -283,6 +289,18 @@ Function StopOwnService
   !insertmacro PS "Get-Process -Name 'viplestream-server' -ErrorAction SilentlyContinue | Where-Object { $$_.Path -like '$INSTDIR\*' } | Stop-Process -Force -ErrorAction SilentlyContinue"
 FunctionEnd
 
+; 檢查有沒有行程載入了 $INSTDIR\vr\ 底下的模組（例如卡住的 VR 遊戲）。有就中止、不動任何檔案。
+Function CheckVrInUse
+  ${If} ${FileExists} "$INSTDIR\vr\*.*"
+    !insertmacro PS_STACK "$$vrPrefix = ('$INSTDIR\vr\').ToLowerInvariant(); $$hit = $$false; foreach ($$p in (Get-Process -ErrorAction SilentlyContinue)) { try { foreach ($$m in $$p.Modules) { if ($$m.FileName -and $$m.FileName.ToLowerInvariant().StartsWith($$vrPrefix)) { $$hit = $$true; break } } } catch {}; if ($$hit) { break } }; if ($$hit) { 'in_use' } else { 'ok' }"
+    ${If} $0 == "in_use$\r$\n"
+    ${OrIf} $0 == "in_use"
+      MessageBox MB_ICONSTOP "$(TXT_VR_IN_USE)" /SD IDOK
+      Abort
+    ${EndIf}
+  ${EndIf}
+FunctionEnd
+
 ; 從別的資料夾執行的 server（例如直接在「下載」裡開的）會搶連接埠。先問，同意才結束。
 Function HandleForeignServer
   !insertmacro PS_STACK "(Get-Process -Name 'viplestream-server' -ErrorAction SilentlyContinue | Where-Object { $$_.Path -and $$_.Path -notlike '$INSTDIR\*' } | Select-Object -ExpandProperty Path -Unique) -join ', '"
@@ -320,6 +338,10 @@ Section "!$(DESC_CORE)" SecCore
   !insertmacro OTHER_SERVICE "SunshineService"
   !insertmacro OTHER_SERVICE "ApolloService"
   Call StopOwnService
+  Call CheckVrInUse
+
+  ; 升級時整棵清掉舊的 vr\（File /r 只覆蓋不刪舊檔，會留下舊版本或開發備份）
+  RMDir /r "$INSTDIR\vr"
 
   ; config\ 不在暫存目錄裡，既有的設定、配對與帳密不會被覆蓋
   SetOutPath "$INSTDIR"
@@ -459,6 +481,9 @@ Section "Uninstall"
   ${Else}
     DetailPrint "Steam Controller driver: Install-VipleSCHid.ps1 not found, uninstall skipped"
   ${EndIf}
+
+  ; 刪檔之前清掉指向 $INSTDIR\ 的 OpenXR ActiveRuntime 與 Vulkan ImplicitLayers（server 當機後直接解除安裝的保險）
+  !insertmacro PS "$$instPrefix = ('$INSTDIR\').ToLowerInvariant(); $$oxr = 'HKLM:\SOFTWARE\Khronos\OpenXR\1'; try { $$v = (Get-ItemProperty -Path $$oxr -Name 'ActiveRuntime' -ErrorAction SilentlyContinue).ActiveRuntime; if ($$v -and $$v.ToString().ToLowerInvariant().StartsWith($$instPrefix)) { Remove-ItemProperty -Path $$oxr -Name 'ActiveRuntime' -Force -ErrorAction SilentlyContinue } } catch {}; $$vkl = 'HKLM:\SOFTWARE\Khronos\Vulkan\ImplicitLayers'; try { $$it = Get-Item -Path $$vkl -ErrorAction SilentlyContinue; if ($$it) { foreach ($$n in $$it.GetValueNames()) { if ($$n.ToLowerInvariant().StartsWith($$instPrefix)) { Remove-ItemProperty -Path $$vkl -Name $$n -Force -ErrorAction SilentlyContinue } } } } catch {}"
 
   ; 刪掉 config 以外的全部內容
   !insertmacro PS "Get-ChildItem -LiteralPath '$INSTDIR' -Force | Where-Object { $$_.Name -ne 'config' -and $$_.Name -ne 'uninstall.exe' } | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue"

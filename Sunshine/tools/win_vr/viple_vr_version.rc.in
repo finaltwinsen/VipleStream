@@ -1,0 +1,29 @@
+#include "winver.h"
+
+VS_VERSION_INFO VERSIONINFO
+FILEVERSION     @PROJECT_VERSION_MAJOR@,@PROJECT_VERSION_MINOR@,@PROJECT_VERSION_PATCH@,0
+PRODUCTVERSION  @PROJECT_VERSION_MAJOR@,@PROJECT_VERSION_MINOR@,@PROJECT_VERSION_PATCH@,0
+FILEOS          VOS__WINDOWS32
+FILETYPE        VFT_DLL
+FILESUBTYPE     VFT2_UNKNOWN
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904E4"
+        BEGIN
+            VALUE "CompanyName",      "VipleStream"
+            VALUE "FileDescription",  "@VIPLE_VR_FILE_DESCRIPTION@"
+            VALUE "FileVersion",      "@PROJECT_VERSION@.0"
+            VALUE "InternalName",     "@VIPLE_VR_INTERNAL_NAME@"
+            VALUE "OriginalFilename", "@VIPLE_VR_ORIGINAL_FILENAME@"
+            VALUE "ProductName",      "@VIPLE_VR_PRODUCT_NAME@"
+            VALUE "ProductVersion",   "@PROJECT_VERSION@.0"
+            VALUE "LegalCopyright",   "GPL-3.0"
+        END
+    END
+
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x409, 1252
+    END
+END

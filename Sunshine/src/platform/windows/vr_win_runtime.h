@@ -34,6 +34,10 @@ namespace platf::win_vr {
   /// <install>\vr 底下的隨附檔（vr_win_runtime_policy.h 的 find_assets）
   ::vr::win_runtime::assets_result_t find_runtime_assets(bool need_dxvk, bool want_layer, bool need_opencomposite = true);
 
+  /// §4.11：檢查 <install>\vr\ 的版本檔（viple-vr.version）與雜湊清單（viple-vr.sha256），
+  /// 結果依 vr\ 檔案的大小＋修改時間快取，變動時才重算與寫 [VIPLE-VR-PKG] log。
+  ::vr::win_runtime::pkg_check_result_t verify_vr_package_cached();
+
   /// 協商用（HTTP 執行緒可呼叫：只看 server 自己的安裝目錄與行程清單，不讀使用者可寫的檔案）。
   /// in 的設定、場次、遊戲那幾項由呼叫端填；隨附檔、PTX、SteamVR 由這裡補。設定鍵關著時什麼都不查
   ::vr::win_runtime::decision_t runtime_decide(::vr::win_runtime::decision_inputs_t in);

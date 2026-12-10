@@ -560,6 +560,7 @@ private:
     uint8_t m_VrRscaleMode = 0;
     uint8_t m_VrRscaleReason = 0;
     bool m_VrRscaleToasted = false;
+    std::atomic<bool> m_VrDualUnavailableNoticed {false};  // §VR-DUALGPU：已顯示過「選用雙顯卡卻改用單卡」的提示（VR 訊息執行緒寫、串流迴圈讀）
     // M4a R2：HAPTIC 接收／交給 XrContext 的計數；--vr-test-haptic（dev）的注入計時器與序號
     uint32_t m_VrHapticRx = 0;
     uint32_t m_VrHapticQueued = 0;

@@ -1172,6 +1172,7 @@ void Session::handleVrMessage(const uint8_t* tlv, int length)
             // §VR-PADMODE：server 切換了 Xbox 手把模式（或建不了虛擬手把），頭盔裡提示 3 秒
             if (len >= 1) {
                 QString text;
+                int toastMs = 3000;
                 switch (payload[0]) {
                 case VIPLE_VR_NOTICE_PAD_ON_AUTO:
                     text = tr("This game doesn't use VR controllers - switched to Xbox controller mode");
@@ -1221,13 +1222,48 @@ void Session::handleVrMessage(const uint8_t* tlv, int length)
                                 reason);
                     break;
                 }
+                case VIPLE_VR_NOTICE_DUAL_GPU_UNAVAILABLE: {
+                    // §VR-DUALGPU（2026-12-10）：client 選「啟用」但這一場協商改用單卡
+                    m_VrDualUnavailableNoticed = true;
+                    const unsigned reason = len >= 2 ? payload[1] : VIPLE_VR_DUAL_UNAVAIL_OTHER;
+                    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                                "[VIPLE-VR-DUAL] host chose single GPU despite Dual-GPU VR=On (reason=%u)",
+                                reason);
+                    if (m_VrLaunch.dualGpuMode != 1) {
+                        break;
+                    }
+                    QString why;
+                    switch (reason) {
+                    case VIPLE_VR_DUAL_UNAVAIL_DISABLED:
+                        why = tr("it is disabled on the host");
+                        break;
+                    case VIPLE_VR_DUAL_UNAVAIL_NO_SECOND_GPU:
+                        why = tr("the host lacks a second usable NVIDIA GPU");
+                        break;
+                    case VIPLE_VR_DUAL_UNAVAIL_GAME_UNSUPPORTED:
+                        why = tr("this game is not supported");
+                        break;
+                    case VIPLE_VR_DUAL_UNAVAIL_FAILED_BEFORE:
+                        why = tr("this game failed before (clear in host VR tab)");
+                        break;
+                    case VIPLE_VR_DUAL_UNAVAIL_HOST_CONDITION:
+                        why = tr("host requirements are not met this session");
+                        break;
+                    default:
+                        why = tr("unavailable on the host");
+                        break;
+                    }
+                    text = tr("Dual-GPU VR acceleration is on, but this session uses one GPU: %1").arg(why);
+                    toastMs = 5000;
+                    break;
+                }
                 default:
                     break;
                 }
                 SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VR-PADMODE] server notice %u", payload[0]);
 #ifdef HAVE_OPENXR
                 if (!text.isEmpty() && m_XrContext != nullptr) {
-                    m_XrContext->showToast(text, 3000);
+                    m_XrContext->showToast(text, toastMs);
                 }
 #endif
             }
@@ -7257,6 +7293,27 @@ void Session::exec()
     const void* batteryIconCtx = nullptr;  // 上一次送圖示的 XrContext
     // §VR-NETSEL：Steam Frame 的網路狀態自動選擇（解構時交還家用 Wi-Fi）
     std::unique_ptr<VrNetMode> netMode;
+    // §VR-DUALGPU：client 選了「啟用」（On）卻走單卡（dual=0）時，本機端可判斷的情況與 10 秒舊版主機後備提示
+    Uint32 dualUnavailableFallbackTime = 0;
+    bool dualUnavailableFallbackPending = false;
+    if (m_VrRequested && m_VrSession.valid && m_VrLaunch.dualGpuMode == 1 && !m_VrSession.dualEye) {
+        if (!m_VrLaunch.offeredDualHevc()) {
+            m_VrDualUnavailableNoticed = true;
+            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                        "[VIPLE-VR-DUAL] Dual-GPU VR is on, but this device cannot decode two streams at once");
+#ifdef HAVE_OPENXR
+            if (m_XrContext != nullptr) {
+                m_XrContext->showToast(
+                    tr("Dual-GPU VR acceleration is on, but this device cannot decode two streams at once"),
+                    5000);
+            }
+#endif
+        }
+        else if (!m_VrDualUnavailableNoticed) {
+            dualUnavailableFallbackPending = true;
+            dualUnavailableFallbackTime = SDL_GetTicks() + 10000;
+        }
+    }
 
     for (;;) {
         s_LoopBeat.fetch_add(1);
@@ -7380,6 +7437,24 @@ void Session::exec()
                             "[VIPLE-AUD] No audio traffic in the first 60 seconds "
                             "(host silent, or capture broken — server status %d)",
                             LiGetServerAudioStatus(nullptr));
+            }
+        }
+        if (dualUnavailableFallbackPending) {
+            if (m_VrDualUnavailableNoticed) {
+                dualUnavailableFallbackPending = false;
+            }
+            else if (SDL_TICKS_PASSED(SDL_GetTicks(), dualUnavailableFallbackTime)) {
+                dualUnavailableFallbackPending = false;
+                m_VrDualUnavailableNoticed = true;
+                SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                            "[VIPLE-VR-DUAL] Dual-GPU VR is on and host chose dual=0 without NOTICE 7 (host may be too old)");
+#ifdef HAVE_OPENXR
+                if (m_XrContext != nullptr) {
+                    m_XrContext->showToast(
+                        tr("Dual-GPU VR acceleration is on, but the host did not give a reason (host may be too old)"),
+                        5000);
+                }
+#endif
             }
         }
         // §STREAM-ID：Qt event loop 在這段被 starve，QTimer 不會動，所以跟音訊檢查一樣掛在 SDL 迴圈。

@@ -25,7 +25,7 @@
  * 編排器（選流程）都讀同一個值：不會一邊建了 CUDA display、另一邊卻開了 SteamVR。條件不成立就照舊走 SteamVR（記一行原因）；
  * 協商之後才出問題（例：SteamVR 中途被開起來）就讓這一場失敗，不中途換路。
  *
- * ── 隨附檔放哪裡（server 安裝目錄底下；打包進安裝程式不在 M1 範圍，這裡只定義查找）──
+ * ── 隨附檔放哪裡（server 安裝目錄底下，隨正式安裝包／zip 打包於 vr\；由 tools/win_vr/Stage-VipleVrRuntime.ps1 收集）──
  *   <install>\vr\viple_openxr.json            OpenXR runtime manifest（library_path 指同目錄的 viple_openxr.dll）
  *   <install>\vr\viple_openxr.dll
  *   <install>\vr\opencomposite\bin\vrclient_x64.dll   OpenComposite 的來源。OC 每次啟動要在自己的 DLL 旁寫 applist.json，
@@ -339,6 +339,208 @@ namespace vr::win_runtime {
   inline constexpr const wchar_t *kDxvkDir = L"dxvk";
   inline constexpr const wchar_t *kLayerDll = L"VkLayer_viple_dualgpu.dll";
   inline constexpr const wchar_t *kPtxFile = L"vr_bgra_to_nv12.ptx";
+  inline constexpr const wchar_t *kPkgVersionFile = L"viple-vr.version";
+  inline constexpr const wchar_t *kPkgSha256File = L"viple-vr.sha256";
+
+  /// 讀取檔案全文的回呼（回 nullopt 表示不存在或無法讀取）；供 vr\ 套件版本核對單元測試注入
+  using read_text_fn = std::function<std::optional<std::string>(const std::filesystem::path &)>;
+  /// 計算檔案 SHA-256 小寫 64 hex 的回呼（失敗或不存在回空字串）
+  using sha256_fn = std::function<std::string(const std::filesystem::path &)>;
+
+  struct pkg_version_t {
+    bool valid = false;
+    bool incomplete = false;
+    std::string version;  ///< X.Y.Z
+    std::string hash8;  ///< 8 hex（incomplete 時為空）
+  };
+
+  /// 解析 vr\viple-vr.version：接受 ^(\d+\.\d+\.\d+)-h([0-9a-f]{8})$ 或 ^(\d+\.\d+\.\d+)-incomplete$
+  inline pkg_version_t parse_pkg_version(std::string_view raw) {
+    while (!raw.empty() && (raw.back() == '\n' || raw.back() == '\r' || raw.back() == ' ' || raw.back() == '\t')) {
+      raw.remove_suffix(1);
+    }
+    pkg_version_t out;
+    const size_t dash = raw.find('-');
+    if (dash == std::string_view::npos || dash == 0) {
+      return out;
+    }
+    const std::string_view ver = raw.substr(0, dash);
+    const std::string_view suf = raw.substr(dash + 1);
+    // 驗證 X.Y.Z 三段純數字
+    int dots = 0;
+    size_t seg_len = 0;
+    for (char c : ver) {
+      if (c == '.') {
+        if (seg_len == 0) {
+          return out;
+        }
+        ++dots;
+        seg_len = 0;
+      } else if (c >= '0' && c <= '9') {
+        ++seg_len;
+      } else {
+        return out;
+      }
+    }
+    if (dots != 2 || seg_len == 0) {
+      return out;
+    }
+    auto is_lower_hex = [](char c) {
+      return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
+    };
+    if (suf == "incomplete") {
+      out.valid = true;
+      out.incomplete = true;
+      out.version = std::string(ver);
+      return out;
+    }
+    if (suf.size() == 9 && suf[0] == 'h') {
+      for (size_t i = 1; i < 9; ++i) {
+        if (!is_lower_hex(suf[i])) {
+          return out;
+        }
+      }
+      out.valid = true;
+      out.version = std::string(ver);
+      out.hash8 = std::string(suf.substr(1));
+      return out;
+    }
+    return out;
+  }
+
+  struct pkg_check_result_t {
+    bool ok = false;  ///< false＝版號檔案遺失、格式不符或版號 != server（協商須拒走 runtime 路徑）
+    bool incomplete = false;  ///< true＝標為 -incomplete（僅記 log，仍可用）
+    std::string version_text;  ///< 讀到的 viple-vr.version 原文（去空白）
+    std::string why;  ///< ok=false 時的拒絕理由
+    size_t file_count = 0;
+    std::vector<std::string> differs;  ///< 與 viple-vr.sha256 不符或遺失的項目（只記 log，不拒走）
+  };
+
+  /// §4.11 server 端 vr\ 隨附檔版本與雜湊核對：
+  /// 只有 viple-vr.version 遺失、格式錯誤或主版號 != expected_version 才拒走；
+  /// 清單雜湊不符、個別檔案雜湊不符或 -incomplete 僅記 log，不擋開發抽換。
+  inline pkg_check_result_t verify_vr_package(
+    const std::filesystem::path &exe_dir,
+    std::string_view expected_version,
+    const read_text_fn &read_text,
+    const sha256_fn &sha256_file
+  ) {
+    pkg_check_result_t r;
+    if (exe_dir.empty()) {
+      r.why = "server directory unknown";
+      return r;
+    }
+    const std::filesystem::path dir = exe_dir / kAssetDir;
+    const std::filesystem::path ver_path = dir / kPkgVersionFile;
+    const std::optional<std::string> ver_raw = read_text ? read_text(ver_path) : std::nullopt;
+    if (!ver_raw) {
+      r.why = "missing vr\\viple-vr.version";
+      return r;
+    }
+    std::string ver_trimmed = *ver_raw;
+    while (!ver_trimmed.empty() && (ver_trimmed.back() == '\n' || ver_trimmed.back() == '\r' || ver_trimmed.back() == ' ' || ver_trimmed.back() == '\t')) {
+      ver_trimmed.pop_back();
+    }
+    r.version_text = ver_trimmed;
+    const pkg_version_t pv = parse_pkg_version(ver_trimmed);
+    if (!pv.valid) {
+      r.why = "invalid vr\\viple-vr.version (" + ver_trimmed + ")";
+      return r;
+    }
+    if (!expected_version.empty() && pv.version != expected_version) {
+      r.why = "vr\\viple-vr.version mismatch (got " + pv.version + ", expected " + std::string(expected_version) + ")";
+      return r;
+    }
+    r.ok = true;
+    r.incomplete = pv.incomplete;
+
+    const std::filesystem::path manifest_path = dir / kPkgSha256File;
+    const std::optional<std::string> manifest_raw = read_text ? read_text(manifest_path) : std::nullopt;
+    if (!manifest_raw) {
+      r.differs.emplace_back("vr/viple-vr.sha256");
+      return r;
+    }
+    if (!pv.incomplete && sha256_file) {
+      const std::string mhash = sha256_file(manifest_path);
+      if (mhash.size() < 8 || mhash.substr(0, 8) != pv.hash8) {
+        r.differs.emplace_back("vr/viple-vr.sha256");
+      }
+    }
+
+    auto is_lower_hex = [](char c) {
+      return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
+    };
+    auto is_rel_char = [](char c) {
+      return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
+             c == '_' || c == '.' || c == '-' || c == '/';
+    };
+
+    const std::string &mtext = *manifest_raw;
+    size_t pos = 0;
+    while (pos < mtext.size()) {
+      size_t eol = mtext.find('\n', pos);
+      if (eol == std::string::npos) {
+        eol = mtext.size();
+      }
+      std::string_view line(mtext.data() + pos, eol - pos);
+      pos = eol + 1;
+      if (!line.empty() && line.back() == '\r') {
+        line.remove_suffix(1);
+      }
+      if (line.empty()) {
+        continue;
+      }
+      // 格式：^([0-9a-f]{64})  vr/([A-Za-z0-9_.\-/]+)$
+      if (line.size() <= 69 || line.substr(64, 5) != "  vr/") {
+        r.differs.emplace_back("vr/viple-vr.sha256");
+        break;
+      }
+      bool hex_ok = true;
+      for (size_t i = 0; i < 64; ++i) {
+        if (!is_lower_hex(line[i])) {
+          hex_ok = false;
+          break;
+        }
+      }
+      const std::string_view rel = line.substr(69);
+      bool rel_ok = !rel.empty() && rel.front() != '/' && rel.find("..") == std::string_view::npos;
+      if (rel_ok) {
+        for (char c : rel) {
+          if (!is_rel_char(c)) {
+            rel_ok = false;
+            break;
+          }
+        }
+      }
+      if (!hex_ok || !rel_ok) {
+        r.differs.emplace_back("vr/viple-vr.sha256");
+        break;
+      }
+      ++r.file_count;
+      if (sha256_file) {
+        const std::string expected_sha(line.substr(0, 64));
+        std::filesystem::path file_path = dir;
+        size_t s = 0;
+        while (s < rel.size()) {
+          size_t slash = rel.find('/', s);
+          if (slash == std::string_view::npos) {
+            slash = rel.size();
+          }
+          if (slash > s) {
+            const std::string part(rel.substr(s, slash - s));
+            file_path /= std::filesystem::path(std::u8string_view(reinterpret_cast<const char8_t *>(part.data()), part.size()));
+          }
+          s = slash + 1;
+        }
+        const std::string got_sha = sha256_file(file_path);
+        if (got_sha != expected_sha) {
+          r.differs.emplace_back("vr/" + std::string(rel));
+        }
+      }
+    }
+    return r;
+  }
 
   struct assets_t {
     std::filesystem::path dir;  ///< <install>\vr

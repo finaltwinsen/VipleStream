@@ -19,6 +19,10 @@
 #include <cstdint>
 #include <cstdio>
 #include <string>
+#include <string_view>
+
+// lib includes
+#include <moonlight-common-c/src/VipleVr.h>
 
 namespace vr::dualgpu {
 
@@ -174,6 +178,69 @@ namespace vr::dualgpu {
                       in.gpus_why};
     }
     return {false, "game is not on the one-GPU-per-eye list"};
+  }
+
+  /// §VR-DUALGPU（2026-12-10）：把沒走成一卡一眼的原因（decide() 或相容性階梯的 reason 字串）
+  /// 分類成 NOTICE 7 的 reason 代碼（VIPLE_VR_DUAL_UNAVAIL_*）。純函式。
+  inline uint8_t classify_unavailable_reason(std::string_view reason) {
+    if (reason.empty()) {
+      return VIPLE_VR_DUAL_UNAVAIL_OTHER;
+    }
+    // 1：主機關閉了雙顯卡 VR 加速（vr_dual_gpu=disabled 或 Windows 的 vr_windows_runtime_path=disabled）
+    if (reason.find("vr_dual_gpu is disabled") != std::string_view::npos ||
+        reason.find("vr_windows_runtime_path is disabled") != std::string_view::npos) {
+      return VIPLE_VR_DUAL_UNAVAIL_DISABLED;
+    }
+    // 3（介面掃描不支援）：先於失敗紀錄比對，避免 wrapped reason 被判成 4
+    if (reason.find("uses OpenVR interfaces the shipped translation layer lacks") != std::string_view::npos) {
+      return VIPLE_VR_DUAL_UNAVAIL_GAME_UNSUPPORTED;
+    }
+    // 4：先於 GPU／遊戲／runtime 子字串比對，避免失敗紀錄本身的 reason 文字誤中其他類別
+    if (reason.find("failed for this game before") != std::string_view::npos ||
+        reason.find("failed before on ") != std::string_view::npos ||
+        reason.starts_with("the compatibility ladder chose ")) {
+      return VIPLE_VR_DUAL_UNAVAIL_FAILED_BEFORE;
+    }
+    // 3：這款遊戲不支援（反作弊、只用 D3D12、拒絕清單、不是 Steam 遊戲、無自動設定檔等）
+    if (reason == "not a Steam game" ||
+        reason == "game is not on the one-GPU-per-eye list" ||
+        reason.find("the app has no Steam appid") != std::string_view::npos ||
+        reason.find("the shortcut is marked direct") != std::string_view::npos ||
+        reason.find("cannot use automatic Windows runtime profile") != std::string_view::npos ||
+        reason.find("is not in the Windows runtime game list") != std::string_view::npos) {
+      return VIPLE_VR_DUAL_UNAVAIL_GAME_UNSUPPORTED;
+    }
+    // 2：主機沒有兩張可用的 NVIDIA 顯示卡
+    if (reason == "no usable pair of GPUs" ||
+        reason.find("NVIDIA GPU") != std::string_view::npos ||
+        reason.find("NVIDIA driver library") != std::string_view::npos ||
+        reason.find("NVML did not initialise") != std::string_view::npos ||
+        reason.find("less than 4 GiB of video memory") != std::string_view::npos ||
+        reason.find("different GPUs") != std::string_view::npos ||
+        reason.find("GPUs too different") != std::string_view::npos ||
+        reason.find("pair check did not pass") != std::string_view::npos) {
+      return VIPLE_VR_DUAL_UNAVAIL_NO_SECOND_GPU;
+    }
+    // 5：主機這次無法使用（隨附檔不在、使用者自己開著 SteamVR、編碼格式、非 PCVR 等 runtime 路徑條件不成立）
+    if (reason == "not a PC VR session" ||
+        reason == "not a PCVR session" ||
+        reason == "network test session" ||
+        reason == "needs HEVC" ||
+        reason.find("one GPU per eye needs Linux, or the Windows runtime path") != std::string_view::npos ||
+        reason.find("one GPU per eye needs the runtime path") != std::string_view::npos ||
+        reason.find("one GPU per eye needs HEVC") != std::string_view::npos ||
+        reason.find("neither HEVC nor AV1") != std::string_view::npos ||
+        reason.find("AV1 negotiated but") != std::string_view::npos ||
+        reason.find("runtime files beside the server") != std::string_view::npos ||
+        reason.find("vr_bgra_to_nv12.ptx not found") != std::string_view::npos ||
+        reason.find("SteamVR is running") != std::string_view::npos) {
+      return VIPLE_VR_DUAL_UNAVAIL_HOST_CONDITION;
+    }
+    return VIPLE_VR_DUAL_UNAVAIL_OTHER;
+  }
+
+  inline uint8_t classify_unavailable_reason(const decision_t &d) {
+    return classify_unavailable_reason(d.reason);
   }
 
 }  // namespace vr::dualgpu

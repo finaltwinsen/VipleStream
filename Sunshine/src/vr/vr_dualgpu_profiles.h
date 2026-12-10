@@ -18,6 +18,7 @@
 // standard includes
 #include <cstdint>
 #include <string>
+#include <string_view>
 
 namespace vr::dualgpu {
 
@@ -108,21 +109,78 @@ namespace vr::dualgpu {
   struct selected_profile_t {
     const profile_t *listed = nullptr;
     bool win_dxvk_d3d11_auto = false;
+    bool win_dxvk_d3d11_smoke = false;
     std::string layer_profile;
     std::string description;  ///< log 用：描述採用哪一組設定
   };
 
-  /// 依白名單、不在清單試用旗標與是否為 Windows DXVK D3D11 自動設定檔，選出下發給 layer 的設定與 log 描述
-  inline selected_profile_t select_layer_profile(uint32_t steam_appid, bool try_unlisted, bool win_dxvk_d3d11_auto = false) {
+  namespace detail {
+    inline std::string_view line_key(std::string_view line) {
+      const size_t eq = line.find('=');
+      return eq == std::string_view::npos ? std::string_view() : line.substr(0, eq);
+    }
+
+    inline bool contains_key(std::string_view block, std::string_view key) {
+      if (key.empty()) {
+        return false;
+      }
+      size_t pos = 0;
+      while (pos < block.size()) {
+        const size_t nl = block.find('\n', pos);
+        const std::string_view line = block.substr(pos, nl == std::string_view::npos ? std::string_view::npos : nl - pos);
+        pos = nl == std::string_view::npos ? block.size() : nl + 1;
+        if (line_key(line) == key) {
+          return true;
+        }
+      }
+      return false;
+    }
+
+    /// 把 overlay 的設定行疊在 base 之上；相同的鍵以 overlay 為準
+    inline std::string merge_layer_lines(std::string_view base, std::string_view overlay) {
+      std::string out;
+      size_t pos = 0;
+      while (pos < base.size()) {
+        const size_t nl = base.find('\n', pos);
+        const std::string_view line = base.substr(pos, nl == std::string_view::npos ? std::string_view::npos : nl - pos);
+        pos = nl == std::string_view::npos ? base.size() : nl + 1;
+        if (line.empty()) {
+          continue;
+        }
+        const std::string_view k = line_key(line);
+        if (!k.empty() && contains_key(overlay, k)) {
+          continue;
+        }
+        out.append(line);
+        out.push_back('\n');
+      }
+      out.append(overlay);
+      if (!out.empty() && out.back() != '\n') {
+        out.push_back('\n');
+      }
+      return out;
+    }
+  }  // namespace detail
+
+  /// 依白名單、不在清單試用旗標與是否為 Windows DXVK D3D11 路徑，選出下發給 layer 的設定與 log 描述。
+  /// Windows DXVK D3D11 上 verified="smoke" 的遊戲改以 kWinDxvkTrialLayer 疊在原本設定上；"worn"／"emulated" 維持原樣。
+  inline selected_profile_t select_layer_profile(uint32_t steam_appid, bool try_unlisted, bool win_dxvk_d3d11 = false) {
     selected_profile_t out;
     out.listed = find(steam_appid);
     if (out.listed) {
-      out.layer_profile = std::string(kCommonLayer) + out.listed->layer;
-      out.description = std::string(out.listed->name) + " (verified " + out.listed->verified + ")";
+      if (win_dxvk_d3d11 && out.listed->verified && std::string_view(out.listed->verified) == "smoke") {
+        out.win_dxvk_d3d11_smoke = true;
+        out.layer_profile = std::string(kCommonLayer) + detail::merge_layer_lines(out.listed->layer, kWinDxvkTrialLayer);
+        out.description = std::string(out.listed->name) +
+                          " (verified smoke; Windows DXVK D3D11 overlay: BDA_DIFF=ignore, VRAM_SPECTATOR=1, VRAM_LAZY=1, VRAM_MINHEAP=1)";
+      } else {
+        out.layer_profile = std::string(kCommonLayer) + out.listed->layer;
+        out.description = std::string(out.listed->name) + " (verified " + out.listed->verified + ")";
+      }
       return out;
     }
     if (steam_appid != 0 && try_unlisted) {
-      if (win_dxvk_d3d11_auto) {
+      if (win_dxvk_d3d11) {
         out.win_dxvk_d3d11_auto = true;
         out.layer_profile = win_dxvk_trial_profile();
         out.description = "not on the list - trying Windows DXVK D3D11 auto profile (BDA_DIFF=ignore, VRAM_SPECTATOR=1, VRAM_LAZY=1, VRAM_MINHEAP=1)";

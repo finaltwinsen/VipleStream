@@ -884,6 +884,19 @@ try {
     # 收掉 InstallPath 下其他 server 行程；發起更新的 CLI 行程（CallerPid）除外——它在等我們回報
     Get-Process -Name 'viplestream-server' -ErrorAction SilentlyContinue | Where-Object { $_.Path -like ($InstallPath + '*') -and $_.Id -ne $CallerPid } | Stop-Process -Force -ErrorAction SilentlyContinue
     Start-Sleep -Milliseconds 500
+    # §4.10：先試著獨佔開啟 vr\ 下的 DLL，若有 VR 遊戲還鎖著就立刻中止，不動任何已安裝檔案（catch 會寫結果並重啟服務）
+    $vrDir = Join-Path $InstallPath 'vr'
+    if (Test-Path -LiteralPath $vrDir -PathType Container) {
+        foreach ($vf in (Get-ChildItem -LiteralPath $vrDir -Recurse -Filter '*.dll' -File -ErrorAction SilentlyContinue)) {
+            try {
+                $fs = [IO.File]::Open($vf.FullName, [IO.FileMode]::Open, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
+                $fs.Dispose()
+            } catch {
+                Log ("ERROR: VR file locked before update: " + $vf.FullName + " (" + $_.Exception.Message + ")")
+                throw 'vr files in use'
+            }
+        }
+    }
     Get-ChildItem -Path $InstallPath -Force -ErrorAction SilentlyContinue | Where-Object { $_.Name -like '*.old' } | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
     $copied = 0
     Get-ChildItem -Path $root -Force | ForEach-Object {

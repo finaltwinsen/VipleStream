@@ -2306,19 +2306,23 @@
     },
     {
       "id": "dxvk",
-      "name": "DXVK（規劃中，尚未打包）",
+      "name": "DXVK（Windows VR 隨附檔）",
       "kind": "shipped-runtime-binary",
       "paths": [
+        "Sunshine/tools/win_vr/vr_pkg_pins.json",
+        "Sunshine/tools/win_vr/Stage-VipleVrRuntime.ps1",
+        "Sunshine/cmake/compile_definitions/windows.cmake",
         "Sunshine/src/vr/vr_win_runtime_policy.h"
       ],
       "upstream": {
         "url": "https://github.com/doitsujin/dxvk"
       },
-      "version": "3.1.1（實驗用）",
+      "version": "3.1.1",
+      "base_commit": "b1a1c99ab52b687cf950d62c88bc2fa316b41663",
       "match": {
-        "status": "not shipped yet"
+        "status": "release asset (unmodified upstream x64 DLLs)"
       },
-      "provenance": "未定（還沒進打包）",
+      "provenance": "GitHub release tarball＋SHA256 固定於 vr_pkg_pins.json（40565b4a…e608）；vr/dxvk/ 附 zlib LICENSE 與 SOURCE.txt",
       "license": "Zlib",
       "runs_on": [
         "server-win"
@@ -2332,9 +2336,13 @@
               "repo": "https://github.com/doitsujin/dxvk",
               "tag": "v3.1.1"
             }
+          },
+          {
+            "commit": "b1a1c99ab52b687cf950d62c88bc2fa316b41663"
           }
         ]
-      }
+      },
+      "purl": "pkg:github/doitsujin/dxvk@v3.1.1"
     },
     {
       "id": "headset-openxr-loader",
@@ -2584,27 +2592,32 @@
     },
     {
       "id": "opencomposite",
-      "name": "OpenComposite（規劃中，尚未打包）",
+      "name": "OpenComposite（OpenOVR，Windows VR 隨附檔）",
       "kind": "shipped-runtime-binary",
       "paths": [
+        "Sunshine/tools/win_vr/vr_pkg_pins.json",
+        "Sunshine/tools/win_vr/Stage-VipleVrRuntime.ps1",
+        "Sunshine/tools/win_vr/opencomposite/Build-OpenComposite.ps1",
+        "Sunshine/tools/win_vr/opencomposite/Export-OpenCompositeSource.ps1",
+        "Sunshine/tools/win_vr/opencomposite/atlbase_shim/atlbase.h",
         "Sunshine/src/vr/vr_win_runtime_policy.h"
       ],
       "upstream": {
         "url": "https://gitlab.com/znixian/OpenOVR"
       },
-      "version": "cff07db（openxr 分支 2025-07-21；2026-12-09 上游仍是同一個 commit）＋本地 3 個修改",
+      "version": "cff07db7-viple-sdk2.12.14",
       "base_commit": "cff07db75c4823afe93ed7027b03d5f7bc86f164",
       "match": {
-        "status": "not shipped yet"
+        "status": "patched upstream commit (built from source with /MT)"
       },
-      "provenance": "本機從原始碼建置（附最小 atlbase.h 替身）；產物不在 repo。OpenVR 標頭另加 ValveSoftware/openvr v2.12.14 的 headers/openvr.h（原檔，sha256 0c217387…c93）",
+      "provenance": "Build-OpenComposite.ps1 從固定 commit cff07db7＋opencomposite.patch＋openvr.h v2.12.14（sha256 0c217387…dc93）＋atlbase_shim 靜態 /MT 建置；對應原始碼包由 Export-OpenCompositeSource.ps1 產出並發佈至永久 tag assets-opencomposite-cff07db75c48",
       "license": "GPL-3.0",
       "runs_on": [
         "server-win"
       ],
       "tier": 2,
       "tier_reason": "載入到遊戲程序內處理本機 OpenVR 呼叫",
-      "notes": "Windows 一卡一眼的 runtime 還沒進打包（cmake/packaging/windows.cmake 註明）。出貨時需附 GPL 原始碼與我們的建置修改。上游支援到 OpenVR SDK 2.5.1（IVRSystem_022），2026-12-09 Eleven Table Tennis 更新到 SDK 2.12.14 後要 IVRSystem_023，所以本地加上 2.12.14。檢查遊戲需要的介面版本：tools/third_party/openvr_iface_check.py。",
+      "notes": "隨 server zip／setup.exe 打包於 vr/opencomposite/，附 GPL-3.0 全文、元件授權檔與 SOURCE.txt。上游支援到 OpenVR SDK 2.5.1（IVRSystem_022），2026-12-09 Eleven Table Tennis 更新到 SDK 2.12.14 後要 IVRSystem_023，所以本地加上 2.12.14。檢查遊戲需要的介面版本：tools/third_party/openvr_iface_check.py。",
       "osv": {
         "queries": []
       },
@@ -2612,6 +2625,38 @@
         "patch": "docs/third_party/patches/opencomposite.patch",
         "summary": "0001 DX11 compositor 釋放 shader 與 sampler（遊戲的 D3D11 裝置才會被銷毀）；0002 Windows 上 Background 類型的 VR_Init 回錯誤碼而不中止（DXVK 會這樣呼叫）；0003 OpenVR SDK 2.12.14：IVRSystem_023、IVRCompositor_029、IVROverlay_028，新方法不支援的回錯誤碼，SubmitWithArrayIndex 依標頭簽章改成依 slice 處理 texture array（未經實際執行驗證）"
       }
+    },
+    {
+      "id": "opencomposite-openxr-loader",
+      "name": "OpenXR SDK Loader（OpenComposite 內建靜態連結）",
+      "kind": "build-time-clone",
+      "paths": [
+        "Sunshine/tools/win_vr/vr_pkg_pins.json",
+        "Sunshine/tools/win_vr/opencomposite/Build-OpenComposite.ps1"
+      ],
+      "upstream": {
+        "url": "https://github.com/KhronosGroup/OpenXR-SDK"
+      },
+      "version": "1.0.12",
+      "base_commit": "91a8a8d9d70f4b469bca0726122c3b5a6096010e",
+      "match": {
+        "status": "pinned submodule archive sha256"
+      },
+      "provenance": "Build-OpenComposite.ps1 依 vr_pkg_pins.json 下載並驗 sha256（3b615f99…74c05）後靜態連入 vrclient_x64.dll",
+      "license": "Apache-2.0",
+      "runs_on": [
+        "server-win"
+      ],
+      "tier": 2,
+      "tier_reason": "OpenComposite 內含的 OpenXR loader，載入本機已登錄的 OpenXR runtime",
+      "osv": {
+        "queries": [
+          {
+            "commit": "91a8a8d9d70f4b469bca0726122c3b5a6096010e"
+          }
+        ]
+      },
+      "purl": "pkg:github/KhronosGroup/OpenXR-SDK@91a8a8d9d70f4b469bca0726122c3b5a6096010e"
     },
     {
       "id": "qt-build-exes",

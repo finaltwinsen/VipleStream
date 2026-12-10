@@ -302,11 +302,11 @@ else()
     )
 endif()
 
-# §VR-WIN-RUNTIME（異色瞳 Windows M1）：擷取轉 NV12 的 PTX，跟 Linux 同一份原始碼、同一組參數（linux.cmake 的 viple_vr_ptx）。
+# §VR-WIN-RUNTIME（異色瞳 Windows M1）：擷取轉 NV12 的 PTX，跟 Linux 同一份原始碼（linux.cmake 的 viple_vr_ptx）。
 # 產在執行檔旁邊（server 執行期在 <install>\vr_bgra_to_nv12.ptx 或 <install>\vr\ 找，vr/vr_win_runtime_policy.h）。
-# 要有能產 nvptx64 的 clang（例：MSYS2 的 mingw-w64-ucrt-x86_64-clang）；找不到或那支 clang 沒有 nvptx64 目標就跳過並警告：
-# 少了 PTX，vr_windows_runtime_path 協商時一律不成立（照舊走 SteamVR），server 其他功能不受影響。
-find_program(VIPLE_VR_CLANG NAMES clang)
+# 要有能產 nvptx64 的 clang（MSYS2 的 mingw-w64-ucrt-x86_64-clang）；找不到或那支 clang 沒有 nvptx64 目標就跳過並警告：
+# 少了 PTX，release stage 預設會擋下，開發期可用 --allow-incomplete-vr 過渡。
+find_program(VIPLE_VR_CLANG NAMES clang HINTS "C:/msys64/ucrt64/bin")
 set(_viple_vr_clang_nvptx FALSE)
 if(VIPLE_VR_CLANG)
     execute_process(COMMAND "${VIPLE_VR_CLANG}" --print-targets
@@ -323,16 +323,253 @@ else()
     set(VIPLE_VR_PTX "${CMAKE_BINARY_DIR}/vr_bgra_to_nv12.ptx")
     add_custom_command(
             OUTPUT "${VIPLE_VR_PTX}"
-            # -O2 必開（同 linux.cmake：沒開時 clang 不內聯 device 函式，轉換會慢幾十倍）
-            COMMAND ${VIPLE_VR_CLANG} -O2 -x cuda --cuda-device-only -nocudainc -nocudalib --cuda-gpu-arch=sm_75 -S
+            # 明確鎖定 +ptx78（不依賴建置機 PATH 上的 ptxas／CUDA 版本，維持 PTX ISA 7.8）
+            COMMAND ${VIPLE_VR_CLANG} -x cuda --cuda-device-only --cuda-gpu-arch=sm_75 -nocudainc -nocudalib -Xclang -target-feature -Xclang +ptx78 -O3 -S
                     -o "${VIPLE_VR_PTX}"
                     "${CMAKE_SOURCE_DIR}/src/platform/linux/vr_bgra_to_nv12.cu"
             DEPENDS "${CMAKE_SOURCE_DIR}/src/platform/linux/vr_bgra_to_nv12.cu"
                     "${CMAKE_SOURCE_DIR}/src/platform/linux/vr_nv12_color.h"
-            COMMENT "Compiling VR BGRA to NV12 PTX (sm_75)"
+            COMMENT "Compiling VR BGRA to NV12 PTX (sm_75, ptx78)"
             VERBATIM)
     add_custom_target(viple_vr_ptx DEPENDS "${VIPLE_VR_PTX}")
     set(SUNSHINE_TARGET_DEPENDENCIES ${SUNSHINE_TARGET_DEPENDENCIES} viple_vr_ptx)
+endif()
+
+# §VR-WIN-PKG（Windows 雙顯卡 VR 加速隨附檔）：runtime、layer、DXVK 建到 ${CMAKE_BINARY_DIR}/vr/。
+# 不掛進 ALL 也不加進 SUNSHINE_TARGET_DEPENDENCIES（layer 單一 TU 尖峰記憶體較高，由 build_sunshine_inner.sh 在主建置後另跑 --target viple_vr_pkg --parallel 1）。
+# OpenComposite（MSVC 工具鏈）由 Stage-VipleVrRuntime.ps1 呼叫 Build-OpenComposite.ps1 另建並快取。
+set(VIPLE_VR_PKG_DIR "${CMAKE_BINARY_DIR}/vr")
+set(VIPLE_VR_PINS_FILE "${CMAKE_SOURCE_DIR}/tools/win_vr/vr_pkg_pins.json")
+set(_viple_vr_pkg_outputs "")
+if(NOT MSVC AND EXISTS "${VIPLE_VR_PINS_FILE}")
+    file(READ "${VIPLE_VR_PINS_FILE}" _viple_vr_pins_json)
+    string(JSON _viple_dxvk_ver GET "${_viple_vr_pins_json}" "dxvk" "version")
+    string(JSON _viple_dxvk_url GET "${_viple_vr_pins_json}" "dxvk" "url")
+    string(JSON _viple_dxvk_sha256 GET "${_viple_vr_pins_json}" "dxvk" "sha256")
+    string(JSON _viple_dxvk_d3d11_sha256 GET "${_viple_vr_pins_json}" "dxvk" "files" "x64/d3d11.dll")
+    string(JSON _viple_dxvk_dxgi_sha256 GET "${_viple_vr_pins_json}" "dxvk" "files" "x64/dxgi.dll")
+    string(JSON _viple_vkxml_pin_sha256 GET "${_viple_vr_pins_json}" "vulkan_sdk" "vk_xml_sha256")
+
+    find_program(VIPLE_VR_BASH NAMES bash HINTS "C:/msys64/usr/bin")
+    find_program(VIPLE_VR_PYTHON3 NAMES python3 python HINTS "C:/msys64/ucrt64/bin")
+    find_program(VIPLE_VR_WINDRES NAMES windres HINTS "C:/msys64/ucrt64/bin")
+
+    set(_viple_vksdk "")
+    if(DEFINED ENV{VULKAN_SDK} AND NOT "$ENV{VULKAN_SDK}" STREQUAL "")
+        cmake_path(CONVERT "$ENV{VULKAN_SDK}" TO_CMAKE_PATH_LIST _viple_vksdk)
+    endif()
+    set(_viple_vksdk_ok FALSE)
+    if(_viple_vksdk
+            AND EXISTS "${_viple_vksdk}/Include/vulkan/vulkan.h"
+            AND EXISTS "${_viple_vksdk}/Lib/vulkan-1.lib"
+            AND EXISTS "${_viple_vksdk}/share/vulkan/registry/vk.xml")
+        set(_viple_vksdk_ok TRUE)
+        file(SHA256 "${_viple_vksdk}/share/vulkan/registry/vk.xml" _viple_vkxml_got)
+        if(NOT _viple_vkxml_got STREQUAL _viple_vkxml_pin_sha256)
+            message(WARNING "§VR-WIN-PKG: vk.xml sha256 (${_viple_vkxml_got}) differs from pins (${_viple_vkxml_pin_sha256})")
+        endif()
+    endif()
+
+    set(_viple_vr_glslc "")
+    if(_viple_vksdk_ok AND EXISTS "${_viple_vksdk}/Bin/glslc.exe")
+        set(_viple_vr_glslc "${_viple_vksdk}/Bin/glslc.exe")
+    else()
+        find_program(_viple_vr_glslc NAMES glslc HINTS "C:/msys64/ucrt64/bin")
+    endif()
+
+    get_filename_component(_viple_repo_root "${CMAKE_SOURCE_DIR}/.." ABSOLUTE)
+    set(_viple_vr_bld "${CMAKE_BINARY_DIR}/vr_build")
+
+    if(VIPLE_VR_BASH AND VIPLE_VR_WINDRES AND _viple_vksdk_ok AND _viple_vr_glslc)
+        file(GLOB _viple_rt_src LIST_DIRECTORIES false CONFIGURE_DEPENDS
+                "${CMAKE_SOURCE_DIR}/tools/linux_vr/runtime/*"
+                "${CMAKE_SOURCE_DIR}/tools/linux_vr/common/*")
+        set(_viple_rt_bld "${_viple_vr_bld}/runtime")
+        set(_viple_rt_obj "${_viple_rt_bld}/viple_openxr.o")
+        set(_viple_rt_rc "${_viple_vr_bld}/runtime_version.rc")
+        set(_viple_rt_rc_obj "${_viple_vr_bld}/runtime_version.o")
+        set(_viple_rt_bid_c "${_viple_vr_bld}/runtime_build_id.c")
+        set(_viple_rt_bid_obj "${_viple_vr_bld}/runtime_build_id.o")
+
+        add_custom_command(
+                OUTPUT "${_viple_rt_obj}"
+                COMMAND "${CMAKE_COMMAND}" -E env
+                        "VIPLE_STAGE=compile"
+                        "VIPLE_OBJ_OUT=${_viple_rt_obj}"
+                        "VIPLE_REPO_ROOT=${_viple_repo_root}"
+                        "${VIPLE_VR_BASH}" "${CMAKE_SOURCE_DIR}/tools/linux_vr/runtime/build_win.sh" "${_viple_rt_bld}"
+                DEPENDS ${_viple_rt_src}
+                COMMENT "Compiling VipleStream Windows OpenXR runtime (viple_openxr.o)"
+                VERBATIM)
+
+        set(VIPLE_VR_FILE_DESCRIPTION "VipleStream VR runtime")
+        set(VIPLE_VR_INTERNAL_NAME "viple_openxr")
+        set(VIPLE_VR_ORIGINAL_FILENAME "viple_openxr.dll")
+        set(VIPLE_VR_PRODUCT_NAME "VipleStream VR runtime")
+        configure_file("${CMAKE_SOURCE_DIR}/tools/win_vr/viple_vr_version.rc.in" "${_viple_rt_rc}" @ONLY)
+        add_custom_command(
+                OUTPUT "${_viple_rt_rc_obj}"
+                COMMAND "${VIPLE_VR_WINDRES}" -i "${_viple_rt_rc}" -o "${_viple_rt_rc_obj}"
+                DEPENDS "${_viple_rt_rc}"
+                COMMENT "Compiling viple_openxr version resource"
+                VERBATIM)
+
+        execute_process(
+                COMMAND "${CMAKE_COMMAND}"
+                        "-DSOURCE_DIR=${CMAKE_SOURCE_DIR}"
+                        "-DBID_PATHS=tools/linux_vr/runtime,tools/linux_vr/common"
+                        "-DOUT=${_viple_rt_bid_c}"
+                        -P "${CMAKE_SOURCE_DIR}/tools/win_vr/write_viple_vr_build_id.cmake")
+        add_custom_command(
+                OUTPUT "${_viple_rt_bid_obj}"
+                COMMAND "${CMAKE_C_COMPILER}" -c -O2 "${_viple_rt_bid_c}" -o "${_viple_rt_bid_obj}"
+                DEPENDS "${_viple_rt_bid_c}"
+                COMMENT "Compiling viple_openxr build id"
+                VERBATIM)
+
+        add_custom_command(
+                OUTPUT "${VIPLE_VR_PKG_DIR}/viple_openxr.dll" "${VIPLE_VR_PKG_DIR}/viple_openxr.json"
+                COMMAND "${CMAKE_COMMAND}" -E env
+                        "VIPLE_STAGE=link"
+                        "VIPLE_OBJ_OUT=${_viple_rt_obj}"
+                        "VIPLE_EXTRA_OBJS=${_viple_rt_rc_obj} ${_viple_rt_bid_obj}"
+                        "${VIPLE_VR_BASH}" "${CMAKE_SOURCE_DIR}/tools/linux_vr/runtime/build_win.sh" "${_viple_rt_bld}"
+                COMMAND "${CMAKE_COMMAND}" -E make_directory "${VIPLE_VR_PKG_DIR}"
+                COMMAND "${CMAKE_COMMAND}" -E copy "${_viple_rt_bld}/viple_openxr.dll" "${VIPLE_VR_PKG_DIR}/viple_openxr.dll"
+                COMMAND "${CMAKE_COMMAND}" -E copy "${_viple_rt_bld}/viple_openxr.json" "${VIPLE_VR_PKG_DIR}/viple_openxr.json"
+                DEPENDS "${_viple_rt_obj}" "${_viple_rt_rc_obj}" "${_viple_rt_bid_obj}"
+                COMMENT "Linking VipleStream Windows OpenXR runtime (viple_openxr.dll)"
+                VERBATIM)
+        list(APPEND _viple_vr_pkg_outputs "${VIPLE_VR_PKG_DIR}/viple_openxr.dll" "${VIPLE_VR_PKG_DIR}/viple_openxr.json")
+    else()
+        message(WARNING "§VR-WIN-PKG: bash, windres, or Vulkan SDK not found; skipping viple_openxr.dll")
+    endif()
+
+    if(VIPLE_VR_BASH AND VIPLE_VR_WINDRES AND VIPLE_VR_PYTHON3 AND _viple_vksdk_ok)
+        file(GLOB_RECURSE _viple_layer_src LIST_DIRECTORIES false CONFIGURE_DEPENDS
+                "${CMAKE_SOURCE_DIR}/tools/linux_vr/dualgpu/*.cpp"
+                "${CMAKE_SOURCE_DIR}/tools/linux_vr/dualgpu/*.inc"
+                "${CMAKE_SOURCE_DIR}/tools/linux_vr/dualgpu/*.h"
+                "${CMAKE_SOURCE_DIR}/tools/linux_vr/dualgpu/gen/*"
+                "${CMAKE_SOURCE_DIR}/tools/linux_vr/common/*")
+        set(_viple_layer_bld "${_viple_vr_bld}/dualgpu")
+        set(_viple_layer_obj "${_viple_layer_bld}/VkLayer_viple_dualgpu.o")
+        set(_viple_layer_rc "${_viple_vr_bld}/dualgpu_version.rc")
+        set(_viple_layer_rc_obj "${_viple_vr_bld}/dualgpu_version.o")
+        set(_viple_layer_bid_c "${_viple_vr_bld}/dualgpu_build_id.c")
+        set(_viple_layer_bid_obj "${_viple_vr_bld}/dualgpu_build_id.o")
+
+        add_custom_command(
+                OUTPUT "${_viple_layer_obj}"
+                COMMAND "${CMAKE_COMMAND}" -E env
+                        "VIPLE_STAGE=compile"
+                        "VIPLE_OBJ_OUT=${_viple_layer_obj}"
+                        "VIPLE_REPO_ROOT=${_viple_repo_root}"
+                        "PYTHON=${VIPLE_VR_PYTHON3}"
+                        "${VIPLE_VR_BASH}" "${CMAKE_SOURCE_DIR}/tools/linux_vr/dualgpu/build_win.sh" "${_viple_layer_bld}"
+                DEPENDS ${_viple_layer_src}
+                COMMENT "Compiling VipleStream Windows dual-GPU layer (VkLayer_viple_dualgpu.o)"
+                VERBATIM)
+
+        set(VIPLE_VR_FILE_DESCRIPTION "VipleStream dual-GPU layer")
+        set(VIPLE_VR_INTERNAL_NAME "VkLayer_viple_dualgpu")
+        set(VIPLE_VR_ORIGINAL_FILENAME "VkLayer_viple_dualgpu.dll")
+        set(VIPLE_VR_PRODUCT_NAME "VipleStream dual-GPU layer")
+        configure_file("${CMAKE_SOURCE_DIR}/tools/win_vr/viple_vr_version.rc.in" "${_viple_layer_rc}" @ONLY)
+        add_custom_command(
+                OUTPUT "${_viple_layer_rc_obj}"
+                COMMAND "${VIPLE_VR_WINDRES}" -i "${_viple_layer_rc}" -o "${_viple_layer_rc_obj}"
+                DEPENDS "${_viple_layer_rc}"
+                COMMENT "Compiling VkLayer_viple_dualgpu version resource"
+                VERBATIM)
+
+        execute_process(
+                COMMAND "${CMAKE_COMMAND}"
+                        "-DSOURCE_DIR=${CMAKE_SOURCE_DIR}"
+                        "-DBID_PATHS=tools/linux_vr/dualgpu,tools/linux_vr/common"
+                        "-DOUT=${_viple_layer_bid_c}"
+                        -P "${CMAKE_SOURCE_DIR}/tools/win_vr/write_viple_vr_build_id.cmake")
+        add_custom_command(
+                OUTPUT "${_viple_layer_bid_obj}"
+                COMMAND "${CMAKE_C_COMPILER}" -c -O2 "${_viple_layer_bid_c}" -o "${_viple_layer_bid_obj}"
+                DEPENDS "${_viple_layer_bid_c}"
+                COMMENT "Compiling VkLayer_viple_dualgpu build id"
+                VERBATIM)
+
+        add_custom_command(
+                OUTPUT "${VIPLE_VR_PKG_DIR}/VkLayer_viple_dualgpu.dll"
+                COMMAND "${CMAKE_COMMAND}" -E env
+                        "VIPLE_STAGE=link"
+                        "VIPLE_OBJ_OUT=${_viple_layer_obj}"
+                        "VIPLE_EXTRA_OBJS=${_viple_layer_rc_obj} ${_viple_layer_bid_obj}"
+                        "${VIPLE_VR_BASH}" "${CMAKE_SOURCE_DIR}/tools/linux_vr/dualgpu/build_win.sh" "${_viple_layer_bld}"
+                COMMAND "${CMAKE_COMMAND}" -E make_directory "${VIPLE_VR_PKG_DIR}"
+                COMMAND "${CMAKE_COMMAND}" -E copy "${_viple_layer_bld}/VkLayer_viple_dualgpu.dll" "${VIPLE_VR_PKG_DIR}/VkLayer_viple_dualgpu.dll"
+                DEPENDS "${_viple_layer_obj}" "${_viple_layer_rc_obj}" "${_viple_layer_bid_obj}"
+                COMMENT "Linking VipleStream Windows dual-GPU layer (VkLayer_viple_dualgpu.dll)"
+                VERBATIM)
+        list(APPEND _viple_vr_pkg_outputs "${VIPLE_VR_PKG_DIR}/VkLayer_viple_dualgpu.dll")
+    else()
+        message(WARNING "§VR-WIN-PKG: bash, windres, python3, or Vulkan SDK not found; skipping VkLayer_viple_dualgpu.dll")
+    endif()
+
+    # DXVK 預建 DLL：下載官方 tarball 並驗 sha256（支援 -DVIPLE_DXVK_TARBALL=<離線路徑>）
+    set(VIPLE_DXVK_TARBALL "" CACHE FILEPATH "Pre-downloaded DXVK release tarball (offline builds)")
+    set(_viple_dxvk_tarball "${CMAKE_BINARY_DIR}/_deps/dxvk-${_viple_dxvk_ver}.tar.gz")
+    if(VIPLE_DXVK_TARBALL)
+        set(_viple_dxvk_tarball "${VIPLE_DXVK_TARBALL}")
+    else()
+        set(_viple_dxvk_need_dl TRUE)
+        if(EXISTS "${_viple_dxvk_tarball}")
+            file(SHA256 "${_viple_dxvk_tarball}" _viple_dxvk_got)
+            if(_viple_dxvk_got STREQUAL _viple_dxvk_sha256)
+                set(_viple_dxvk_need_dl FALSE)
+            else()
+                file(REMOVE "${_viple_dxvk_tarball}")
+            endif()
+        endif()
+        if(_viple_dxvk_need_dl)
+            file(MAKE_DIRECTORY "${CMAKE_BINARY_DIR}/_deps")
+            file(DOWNLOAD "${_viple_dxvk_url}" "${_viple_dxvk_tarball}" STATUS _viple_dxvk_dl TIMEOUT 120)
+            list(GET _viple_dxvk_dl 0 _viple_dxvk_rc)
+            if(NOT _viple_dxvk_rc EQUAL 0)
+                file(REMOVE "${_viple_dxvk_tarball}")
+            endif()
+        endif()
+    endif()
+    set(_viple_dxvk_ok OFF)
+    if(EXISTS "${_viple_dxvk_tarball}")
+        file(SHA256 "${_viple_dxvk_tarball}" _viple_dxvk_got)
+        if(_viple_dxvk_got STREQUAL _viple_dxvk_sha256)
+            set(_viple_dxvk_ok ON)
+        else()
+            message(WARNING "§VR-WIN-PKG: DXVK tarball sha256 mismatch (${_viple_dxvk_got}); skipping DXVK")
+        endif()
+    endif()
+    if(_viple_dxvk_ok)
+        set(_viple_dxvk_tmp "${CMAKE_BINARY_DIR}/_deps/dxvk-extract")
+        file(REMOVE_RECURSE "${_viple_dxvk_tmp}")
+        file(ARCHIVE_EXTRACT INPUT "${_viple_dxvk_tarball}" DESTINATION "${_viple_dxvk_tmp}")
+        set(_viple_dxvk_d3d11 "${_viple_dxvk_tmp}/dxvk-${_viple_dxvk_ver}/x64/d3d11.dll")
+        set(_viple_dxvk_dxgi "${_viple_dxvk_tmp}/dxvk-${_viple_dxvk_ver}/x64/dxgi.dll")
+        file(SHA256 "${_viple_dxvk_d3d11}" _viple_got_d3d11)
+        file(SHA256 "${_viple_dxvk_dxgi}" _viple_got_dxgi)
+        if(_viple_got_d3d11 STREQUAL _viple_dxvk_d3d11_sha256 AND _viple_got_dxgi STREQUAL _viple_dxvk_dxgi_sha256)
+            file(MAKE_DIRECTORY "${VIPLE_VR_PKG_DIR}/dxvk")
+            file(COPY_FILE "${_viple_dxvk_d3d11}" "${VIPLE_VR_PKG_DIR}/dxvk/d3d11.dll")
+            file(COPY_FILE "${_viple_dxvk_dxgi}" "${VIPLE_VR_PKG_DIR}/dxvk/dxgi.dll")
+            list(APPEND _viple_vr_pkg_outputs "${VIPLE_VR_PKG_DIR}/dxvk/d3d11.dll" "${VIPLE_VR_PKG_DIR}/dxvk/dxgi.dll")
+        else()
+            message(WARNING "§VR-WIN-PKG: extracted DXVK DLL sha256 mismatch; skipping DXVK")
+        endif()
+        file(REMOVE_RECURSE "${_viple_dxvk_tmp}")
+    else()
+        message(WARNING "§VR-WIN-PKG: DXVK ${_viple_dxvk_ver} not available; skipping vr/dxvk")
+    endif()
+
+    if(_viple_vr_pkg_outputs)
+        add_custom_target(viple_vr_pkg DEPENDS ${_viple_vr_pkg_outputs})
+    endif()
 endif()
 
 if(SUNSHINE_ENABLE_TRAY)

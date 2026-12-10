@@ -7,6 +7,8 @@
 
 // standard includes
 #include <filesystem>
+#include <map>
+#include <optional>
 #include <set>
 #include <string>
 
@@ -348,4 +350,121 @@ TEST(VrWinRuntime, AutoModeOnlyUsesRuntimeForDualGpuAndAllowAutoProfile) {
   // disabled：永不用
   EXPECT_FALSE(wr::should_use_runtime(wr::mode_e::disabled, true, true, true, false, false));
   EXPECT_FALSE(wr::should_use_runtime(wr::mode_e::disabled, false, true, true, false, false));
+}
+
+TEST(VrWinRuntime, ParsePkgVersion) {
+  {
+    const auto v = wr::parse_pkg_version("2.1.1-h0123abcd\n");
+    EXPECT_TRUE(v.valid);
+    EXPECT_FALSE(v.incomplete);
+    EXPECT_EQ(v.version, "2.1.1");
+    EXPECT_EQ(v.hash8, "0123abcd");
+  }
+  {
+    const auto v = wr::parse_pkg_version("2.0.560-incomplete\r\n");
+    EXPECT_TRUE(v.valid);
+    EXPECT_TRUE(v.incomplete);
+    EXPECT_EQ(v.version, "2.0.560");
+    EXPECT_TRUE(v.hash8.empty());
+  }
+  EXPECT_FALSE(wr::parse_pkg_version("").valid);
+  EXPECT_FALSE(wr::parse_pkg_version("2.1.1").valid);
+  EXPECT_FALSE(wr::parse_pkg_version("2.1-h0123abcd").valid);
+  EXPECT_FALSE(wr::parse_pkg_version("2.1.1-h0123abc").valid);
+  EXPECT_FALSE(wr::parse_pkg_version("2.1.1-h0123ABCD").valid);
+  EXPECT_FALSE(wr::parse_pkg_version("2.1.1-h0123abcdx").valid);
+  EXPECT_FALSE(wr::parse_pkg_version("2.1.x-h0123abcd").valid);
+}
+
+TEST(VrWinRuntime, VerifyVrPackage) {
+  const std::string h_rt(64, 'a');
+  const std::string h_dx(64, 'b');
+  const std::string h_manifest = "deadbeef" + std::string(56, '0');
+  const std::string manifest_body =
+    h_rt + "  vr/viple_openxr.dll\n" +
+    h_dx + "  vr/dxvk/d3d11.dll\n";
+
+  std::map<std::wstring, std::string> texts {
+    {(kExe / L"vr" / L"viple-vr.version").wstring(), "2.1.1-hdeadbeef\n"},
+    {(kExe / L"vr" / L"viple-vr.sha256").wstring(), manifest_body},
+  };
+  std::map<std::wstring, std::string> hashes {
+    {(kExe / L"vr" / L"viple-vr.sha256").wstring(), h_manifest},
+    {(kExe / L"vr" / L"viple_openxr.dll").wstring(), h_rt},
+    {(kExe / L"vr" / L"dxvk" / L"d3d11.dll").wstring(), h_dx},
+  };
+
+  auto read_fn = [&](const fs::path &p) -> std::optional<std::string> {
+    if (const auto it = texts.find(p.wstring()); it != texts.end()) {
+      return it->second;
+    }
+    return std::nullopt;
+  };
+  auto sha_fn = [&](const fs::path &p) -> std::string {
+    if (const auto it = hashes.find(p.wstring()); it != hashes.end()) {
+      return it->second;
+    }
+    return {};
+  };
+
+  // 1. 全部相符
+  {
+    const auto r = wr::verify_vr_package(kExe, "2.1.1", read_fn, sha_fn);
+    EXPECT_TRUE(r.ok) << r.why;
+    EXPECT_FALSE(r.incomplete);
+    EXPECT_EQ(r.file_count, 2u);
+    EXPECT_TRUE(r.differs.empty());
+  }
+
+  // 2. 個別檔案雜湊不符 → 仍 ok（僅記 log）
+  {
+    hashes[(kExe / L"vr" / L"viple_openxr.dll").wstring()] = std::string(64, 'f');
+    const auto r = wr::verify_vr_package(kExe, "2.1.1", read_fn, sha_fn);
+    EXPECT_TRUE(r.ok);
+    ASSERT_EQ(r.differs.size(), 1u);
+    EXPECT_EQ(r.differs[0], "vr/viple_openxr.dll");
+    hashes[(kExe / L"vr" / L"viple_openxr.dll").wstring()] = h_rt;
+  }
+
+  // 3. 清單雜湊與 version 的 h8 不符 → 仍 ok（僅記 log）
+  {
+    hashes[(kExe / L"vr" / L"viple-vr.sha256").wstring()] = "12345678" + std::string(56, '0');
+    const auto r = wr::verify_vr_package(kExe, "2.1.1", read_fn, sha_fn);
+    EXPECT_TRUE(r.ok);
+    ASSERT_EQ(r.differs.size(), 1u);
+    EXPECT_EQ(r.differs[0], "vr/viple-vr.sha256");
+    hashes[(kExe / L"vr" / L"viple-vr.sha256").wstring()] = h_manifest;
+  }
+
+  // 4. -incomplete 且主版號相符 → ok=true, incomplete=true
+  {
+    texts[(kExe / L"vr" / L"viple-vr.version").wstring()] = "2.1.1-incomplete\n";
+    const auto r = wr::verify_vr_package(kExe, "2.1.1", read_fn, sha_fn);
+    EXPECT_TRUE(r.ok);
+    EXPECT_TRUE(r.incomplete);
+  }
+
+  // 5. 版號不符 → 拒絕
+  {
+    texts[(kExe / L"vr" / L"viple-vr.version").wstring()] = "2.0.999-hdeadbeef\n";
+    const auto r = wr::verify_vr_package(kExe, "2.1.1", read_fn, sha_fn);
+    EXPECT_FALSE(r.ok);
+    EXPECT_NE(r.why.find("mismatch"), std::string::npos);
+  }
+
+  // 6. 格式錯誤 → 拒絕
+  {
+    texts[(kExe / L"vr" / L"viple-vr.version").wstring()] = "bad-version\n";
+    const auto r = wr::verify_vr_package(kExe, "2.1.1", read_fn, sha_fn);
+    EXPECT_FALSE(r.ok);
+    EXPECT_NE(r.why.find("invalid"), std::string::npos);
+  }
+
+  // 7. 缺 viple-vr.version → 拒絕
+  {
+    texts.erase((kExe / L"vr" / L"viple-vr.version").wstring());
+    const auto r = wr::verify_vr_package(kExe, "2.1.1", read_fn, sha_fn);
+    EXPECT_FALSE(r.ok);
+    EXPECT_NE(r.why.find("missing"), std::string::npos);
+  }
 }
