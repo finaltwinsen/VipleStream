@@ -38,7 +38,7 @@
     - Moss 兩款裁切正確，但兩張卡沒有分工（`notSplitting`），fps 很低；
     - Assetto Corsa Competizione 右眼明顯比左眼暗（平均亮度約 27 對 51），推測是遊戲的自動曝光在兩張卡上算得不一樣；
     - Sword Trip 在遊戲卸載 OpenXR 時當掉，下一場會自動退回 SteamVR；
-    - Tilt Brush 只看到黑底和控制器；
+    - Tilt Brush 只看到黑底和控制器（使用者 12-11：先不處理）；
     - 頭盔裡的協商提示（notice 7）要戴上才看得到，還沒有人看過。
   - runtime 單卡路徑遇到動態解析度時，每次 imageRect 改變都重建擷取環，沒有次數上限（`viple_xr_capture.h`）。
     要改成 layer 2.0.569 的做法：新尺寸穩定 30 幀才重建，其餘時間縮放進現有的環。

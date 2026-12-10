@@ -96,17 +96,18 @@ bool mp_read_proj_views(VipleEyeState::ProjView out[2]) {
   }
   if (!ok) return false;
   // 測試鉤子：從 server 下發的 profile（含 dual-test.conf）讀一次設定，只縮裁切與建環寬高，偏移不變
-  static const bool kRectJitter = [] {
+  static const uint32_t kJitterPeriod = [] {
     const char *e = vcfg("VIPLE_TEST_RECT_JITTER");
-    const bool on = e && e[0] && e[0] != '0';
-    if (on) {
-      logf("test hook VIPLE_TEST_RECT_JITTER enabled: proj_view width/height rotates 100%/94%/88% every 7 frames");
+    const uint32_t p = mp_rect_jitter_period(e);
+    if (p) {
+      const int mode = (p == kMpRectJitterPeriod2) ? 2 : 1;
+      logfmt("test hook VIPLE_TEST_RECT_JITTER=%d enabled: proj_view width/height rotates 100%%/94%%/88%% every %u frames", mode, p);
     }
-    return on;
+    return p;
   }();
-  if (kRectJitter) {
+  if (kJitterPeriod) {
     static uint64_t jitter_frames = 0;
-    const int pct = mp_rect_jitter_pct(jitter_frames++);
+    const int pct = mp_rect_jitter_pct(jitter_frames++, kJitterPeriod);
     if (pct != 100) {
       for (int e = 0; e < 2; e++) {
         if (!out[e].valid || out[e].w <= 0 || out[e].h <= 0) continue;
@@ -548,13 +549,27 @@ bool mp_ensure_scale_tmp(std::unique_lock<DevMu> &lk, int e, VkFormat tmp_fmt, E
   return true;
 }
 
+void mp_emit_scale_log(const MpScaleLogResult &r, uint32_t src_w, uint32_t src_h, VkFormat src_fmt, const char *leave_why) {
+  if (r.log_enter) {
+    logfmt("多 pass：進入縮放模式（來源 %ux%u fmt=%d → 擷取環 %ux%u fmt=%d）",
+      src_w, src_h, (int) src_fmt, g.cap_w, g.cap_h, (int) g.cap_fmt);
+  }
+  if (r.log_summary) {
+    const MpScaleSummary &s = r.summary;
+    logfmt("多 pass：縮放模式摘要（過去 %.1f 秒：縮放 %llu 幀、原樣複製 %llu 幀，進入 %llu 次、離開 %llu 次；來源 %ux%u～%ux%u → 環 %ux%u；累計縮放 %llu 幀）",
+      s.window_ns / 1e9, (unsigned long long) s.scale_frames, (unsigned long long) s.copy_frames,
+      (unsigned long long) s.enters, (unsigned long long) s.leaves,
+      s.min_w, s.min_h, s.max_w, s.max_h, g.cap_w, g.cap_h, (unsigned long long) s.total_scale_frames);
+  }
+  if (r.log_leave) {
+    logfmt("多 pass：離開縮放模式（累計縮放 %llu 幀，原因：%s）",
+      (unsigned long long) r.leave_total_scale_frames, leave_why);
+  }
+}
+
 void mp_note_scale_leave(const char *why) {
-  if (!g_mp.scaling_active) return;
-  logfmt("多 pass：離開縮放模式（累計縮放 %llu 幀，原因：%s）", (unsigned long long) g_mp.scale_frames_total, why);
-  g_mp.scaling_active = false;
-  g_mp.scale_frames_total = 0;
-  g_mp.scale_frames_window = 0;
-  g_mp.scale_log_ns = 0;
+  const MpScaleLogResult r = g_mp.scale_log.leave(now_ns());
+  mp_emit_scale_log(r, 0, 0, VK_FORMAT_UNDEFINED, why);
 }
 
 MpRingAction mp_ensure_ring(std::unique_lock<DevMu> &lk, uint32_t w, uint32_t h, VkFormat ring_fmt, VkFormat src_fmt0, VkFormat src_fmt1, uint64_t tick) {
@@ -566,7 +581,6 @@ MpRingAction mp_ensure_ring(std::unique_lock<DevMu> &lk, uint32_t w, uint32_t h,
       g_mp.pend_h = 0;
       g_mp.pend_fmt = VK_FORMAT_UNDEFINED;
       g_mp.pend_stable = 0;
-      mp_note_scale_leave("尺寸與格式恢復一致");
     } else {
       if (g_mp.last_pend_tick != tick) {
         g_mp.last_pend_tick = tick;
@@ -967,24 +981,9 @@ void mp_present(std::unique_lock<DevMu> &lk, VkQueue queue, uint64_t sc, const u
   const VkImageLayout lay = lays[0];
   const bool use_raw_copy = (act == MpRingAction::Copy) && (bgra || rgba);
   const VkFilter blit_filter = (act == MpRingAction::BlitScale) ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;
-  if (act == MpRingAction::BlitScale) {
-    const uint64_t now = now_ns();
-    if (!g_mp.scaling_active) {
-      g_mp.scaling_active = true;
-      g_mp.scale_frames_total = 0;
-      g_mp.scale_frames_window = 0;
-      g_mp.scale_log_ns = now;
-      logfmt("多 pass：進入縮放模式（來源 %ux%u fmt=%d → 擷取環 %ux%u fmt=%d）", cap_w, cap_h, (int) im.format, g.cap_w, g.cap_h, (int) g.cap_fmt);
-    }
-    g_mp.scale_frames_total++;
-    g_mp.scale_frames_window++;
-    if (now - g_mp.scale_log_ns >= 10000000000ull) {
-      logfmt("多 pass：縮放模式摘要（過去 %.1f 秒縮放了 %llu 幀，累計 %llu 幀；來源 %ux%u → 環 %ux%u）",
-        (now - g_mp.scale_log_ns) / 1e9, (unsigned long long) g_mp.scale_frames_window, (unsigned long long) g_mp.scale_frames_total,
-        cap_w, cap_h, g.cap_w, g.cap_h);
-      g_mp.scale_log_ns = now;
-      g_mp.scale_frames_window = 0;
-    }
+  {
+    const MpScaleLogResult r = g_mp.scale_log.on_frame(act, cap_w, cap_h, now_ns());
+    mp_emit_scale_log(r, cap_w, cap_h, im.format, "尺寸與格式恢復一致");
   }
   if (g_mp.caps < 3) logfmt("多 pass：擷取 tick=%llu swapchain=%llx %ux%u L=(%d,%d %ux%u arr=%u) R=(%d,%d %ux%u arr=%u) fmt=%d layout=%d → 環 %ux%u fmt=%d（%s）",
     (unsigned long long) tick, (unsigned long long) src_key[0], im.w, im.h,

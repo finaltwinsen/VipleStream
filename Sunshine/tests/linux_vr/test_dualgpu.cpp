@@ -14,6 +14,7 @@
 #include <gtest/gtest.h>
 #include <iostream>
 #include <unistd.h>
+#include <vector>
 
 using namespace vr::dualgpu;
 
@@ -411,4 +412,137 @@ TEST(DualGpu, MpRectJitterPolicy) {
   mp_apply_rect_jitter(w, h, 88);
   EXPECT_EQ(w, 2);
   EXPECT_EQ(h, 1);
+}
+
+TEST(DualGpu, MpRectJitterMode2AndPeriod) {
+  EXPECT_EQ(mp_rect_jitter_period(nullptr), 0u);
+  EXPECT_EQ(mp_rect_jitter_period(""), 0u);
+  EXPECT_EQ(mp_rect_jitter_period("0"), 0u);
+  EXPECT_EQ(mp_rect_jitter_period("1"), kMpRectJitterPeriod1);
+  EXPECT_EQ(mp_rect_jitter_period("3"), kMpRectJitterPeriod1);
+  EXPECT_EQ(mp_rect_jitter_period("true"), kMpRectJitterPeriod1);
+  EXPECT_EQ(mp_rect_jitter_period("20"), kMpRectJitterPeriod1);
+  EXPECT_EQ(mp_rect_jitter_period("2"), kMpRectJitterPeriod2);
+
+  for (uint64_t f = 0; f < 45; ++f) EXPECT_EQ(mp_rect_jitter_pct(f, kMpRectJitterPeriod2), 100);
+  for (uint64_t f = 45; f < 90; ++f) EXPECT_EQ(mp_rect_jitter_pct(f, kMpRectJitterPeriod2), 94);
+  for (uint64_t f = 90; f < 135; ++f) EXPECT_EQ(mp_rect_jitter_pct(f, kMpRectJitterPeriod2), 88);
+  EXPECT_EQ(mp_rect_jitter_pct(135, kMpRectJitterPeriod2), 100);
+  EXPECT_EQ(mp_rect_jitter_pct(7, 0), 94);  // 0 回退為預設週期 7
+}
+
+TEST(DualGpu, MpScaleLogJitterMode1For30s) {
+  MpScaleLog log;
+  int enters = 0, leaves = 0, summaries = 0;
+  constexpr uint64_t kT0 = 100000000000ull;
+  for (uint64_t f = 0; f < 120u * 30u; ++f) {
+    const uint64_t now = kT0 + (f * 1000000000ull) / 120u;
+    const int pct = mp_rect_jitter_pct(f, kMpRectJitterPeriod1);
+    int32_t w = 2160, h = 2160;
+    mp_apply_rect_jitter(w, h, pct);
+    const MpRingAction act = (pct == 100) ? MpRingAction::Copy : MpRingAction::BlitScale;
+    const MpScaleLogResult r = log.on_frame(act, static_cast<uint32_t>(w), static_cast<uint32_t>(h), now);
+    if (r.log_enter) ++enters;
+    if (r.log_leave) ++leaves;
+    if (r.log_summary) {
+      ++summaries;
+      EXPECT_GE(r.summary.window_ns, kMpScaleLogIntervalNs);
+      EXPECT_GT(r.summary.scale_frames, 0u);
+      EXPECT_GT(r.summary.copy_frames, 0u);
+      EXPECT_EQ(r.summary.min_w, 1900u);
+      EXPECT_EQ(r.summary.max_w, 2160u);
+    }
+  }
+  EXPECT_EQ(enters, 1);
+  EXPECT_EQ(leaves, 0);
+  EXPECT_GE(summaries, 2);
+  EXPECT_LE(summaries, 3);
+  EXPECT_TRUE(log.active);
+}
+
+TEST(DualGpu, MpScaleLogOneTimeResizeThenStable) {
+  MpScaleLog log;
+  int enters = 0, leaves = 0, summaries = 0;
+  constexpr uint64_t kT0 = 100000000000ull;
+  uint64_t f = 0;
+  auto step = [&](MpRingAction act, uint32_t w, uint32_t h) {
+    const uint64_t now = kT0 + (f++ * 1000000000ull) / 120u;
+    const MpScaleLogResult r = log.on_frame(act, w, h, now);
+    if (r.log_enter) ++enters;
+    if (r.log_leave) ++leaves;
+    if (r.log_summary) ++summaries;
+    return r;
+  };
+
+  for (int i = 0; i < 10; ++i) step(MpRingAction::Copy, 2160, 2160);
+  EXPECT_FALSE(log.active);
+  EXPECT_EQ(enters, 0);
+
+  for (int i = 0; i < 5; ++i) step(MpRingAction::BlitScale, 2030, 2030);
+  EXPECT_TRUE(log.active);
+  EXPECT_EQ(enters, 1);
+  EXPECT_EQ(leaves, 0);
+
+  for (uint32_t i = 1; i < kMpScaleLeaveFrames; ++i) {
+    step(MpRingAction::Copy, 2160, 2160);
+    EXPECT_TRUE(log.active);
+    EXPECT_EQ(leaves, 0);
+  }
+  const MpScaleLogResult left = step(MpRingAction::Copy, 2160, 2160);
+  EXPECT_FALSE(log.active);
+  EXPECT_TRUE(left.log_leave);
+  EXPECT_EQ(left.leave_total_scale_frames, 5u);
+  EXPECT_EQ(leaves, 1);
+
+  // 離開後穩定 30 秒：不再印進入、離開或摘要
+  for (uint64_t i = 0; i < 120u * 30u; ++i) {
+    step(MpRingAction::Copy, 2160, 2160);
+  }
+  EXPECT_EQ(enters, 1);
+  EXPECT_EQ(leaves, 1);
+  EXPECT_EQ(summaries, 0);
+
+  // 10 秒以上後再進入縮放：累計縮放幀數接續累計，且不補印過期摘要
+  const MpScaleLogResult reenter = step(MpRingAction::BlitScale, 1900, 1900);
+  EXPECT_TRUE(reenter.log_enter);
+  EXPECT_FALSE(reenter.log_summary);
+  EXPECT_EQ(log.total_scale_frames, 6u);
+}
+
+TEST(DualGpu, MpScaleLog50CyclesIn10s) {
+  MpScaleLog log;
+  int enters = 0, leaves = 0;
+  std::vector<MpScaleSummary> summaries;
+  constexpr uint64_t kT0 = 100000000000ull;
+  uint64_t f = 0;
+  auto step = [&](MpRingAction act, uint32_t w, uint32_t h) {
+    const uint64_t now = kT0 + (f++ * 1000000000ull) / 120u;
+    const MpScaleLogResult r = log.on_frame(act, w, h, now);
+    if (r.log_enter) ++enters;
+    if (r.log_leave) ++leaves;
+    if (r.log_summary) summaries.push_back(r.summary);
+    return r;
+  };
+
+  // 第 1 次以 30 幀 Copy 離開（約 0.25 秒），使「離開」在第 10 秒內不會重複印出
+  step(MpRingAction::BlitScale, 2030, 2030);
+  for (uint32_t i = 0; i < kMpScaleLeaveFrames; ++i) step(MpRingAction::Copy, 2160, 2160);
+  // 第 2～49 次在 10 秒內快速進出（立即離開）
+  for (int c = 2; c <= 49; ++c) {
+    step(MpRingAction::BlitScale, 1900, 1900);
+    step(MpRingAction::Rebuild, 2160, 2160);
+  }
+  // 第 50 次進入後持續縮放到滿 10 秒（第 1200 幀）並於第 10 秒剛好觸發第 50 次離開
+  while (f < 1200u) {
+    step(MpRingAction::BlitScale, 2030, 2030);
+  }
+  step(MpRingAction::Rebuild, 2160, 2160);
+
+  EXPECT_EQ(enters, 1);
+  EXPECT_EQ(leaves, 1);
+  ASSERT_EQ(summaries.size(), 1u);
+  EXPECT_EQ(summaries[0].enters, 50u);
+  EXPECT_EQ(summaries[0].leaves, 50u);
+  EXPECT_EQ(summaries[0].min_w, 1900u);
+  EXPECT_EQ(summaries[0].max_w, 2160u);
 }

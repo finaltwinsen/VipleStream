@@ -47,7 +47,7 @@ Windows 或 Linux 主機有兩張 NVIDIA 顯示卡時，可以讓每隻眼睛各
 
 ### 在清單上：「自動」會用兩張卡
 
-「自動」在 Windows 主機用 9 款、在 Linux 主機用 12 款。「清單」欄是這款遊戲在哪個系統的清單上。
+「自動」在 Windows 主機用 10 款、在 Linux 主機用 13 款。「清單」欄是這款遊戲在哪個系統的清單上。
 
 | 遊戲 | Steam 程式編號 | 清單 | 驗證方式 | Linux | Windows（「啟用」） |
 |---|---|---|---|---|---|
@@ -59,26 +59,26 @@ Windows 或 Linux 主機有兩張 NVIDIA 顯示卡時，可以讓每隻眼睛各
 | Pixel Dungeon VR | 3063750 | 兩個系統 | 冒煙測試 | 雙卡 | 雙卡 |
 | Dance Dash | 2005050 | 兩個系統 | 冒煙測試 | 雙卡 | 雙卡 |
 | The Light Brigade: Definitive Edition | 1579880 | 兩個系統 | 冒煙測試 | 雙卡 | 雙卡 |
+| Hellsweeper VR | 1341490 | 兩個系統 | 冒煙測試 | 雙卡 | 雙卡 |
 | The Thrill of the Fight | 494150 | 只有 Linux | 模擬頭盔，兩眼畫面逐像素比對 | 雙卡 | 不在清單：OpenComposite 在 VipleStream 的 runtime 上會中止，改經 SteamVR |
-| 劍途（Sword Trip） | 2899670 | 只有 Linux | 冒煙測試 | 雙卡 | 不在清單：遊戲幾秒後自己結束 |
-| Moss | 846470 | 只有 Linux | 冒煙測試 | 雙卡 | 不在清單：雙卡畫面錯誤，2.0.566 已修，Windows 還沒實測 |
+| 劍途（Sword Trip） | 2899670 | 只有 Linux | 冒煙測試 | 雙卡 | 不在清單：雙卡時遊戲幾秒後自己結束，下一次啟動改走 SteamVR |
+| Moss | 846470 | 只有 Linux | 冒煙測試 | 雙卡 | 不在清單：2.0.566 起畫面正確，但兩張卡沒有分工，跑得很慢 |
 | Moss: Book II | 2059670 | 只有 Linux | 冒煙測試 | 雙卡 | 不在清單：同 Moss |
 | DeoVR Classic - VR Video Player | 837380 | 只有 Windows | 冒煙測試 | 未測 | 雙卡 |
 
-「驗證方式」是這款遊戲進清單的依據。冒煙測試是指：用模擬頭盔跑五分鐘，兩張卡都有出幀、沒有掉幀、沒有顯示卡錯誤，畫面只用目視檢查。不在某個系統清單上的遊戲，在那個系統上仍可以選「啟用」來試。
+「驗證方式」是這款遊戲進清單的依據。冒煙測試是指：在遊戲選單跑幾分鐘，兩張卡都有出幀、沒有掉幀、沒有顯示卡錯誤（Linux 用模擬頭盔、Windows 用真頭盔），畫面只用目視檢查。不在某個系統清單上的遊戲，在那個系統上仍可以選「啟用」來試。
 
 ### 測過、不在清單上：要選「啟用」
 
 | 遊戲 | Steam 程式編號 | Linux | Windows（「啟用」） |
 |---|---|---|---|
 | Arizona Sunshine Remake | 2897700 | 雙卡會被判定退回一張卡 | 分得開，但在較弱的那張卡上比一張卡慢，不划算 |
-| Hellsweeper VR | 1341490 | 單卡與雙卡都能出畫面（2.0.566 起） | 經 SteamVR 正常；選「啟用」時遊戲會自己開 SteamVR、場次隨即結束，之後的啟動改走 SteamVR |
 | Tilt Brush | 327140 | 未測 | 中途改回一張卡 |
 | Half-Life: Alyx | 546560 | Linux 主機跑不起來 | 不支援，一律經 SteamVR 用一張卡 |
 | HITMAN World of Assassination | 1659040 | Linux 主機跑不起來 | 要在遊戲裡切到 VR；測試時沒進到 VR |
 | The Forest | 242760 | 畫面上下顛倒（之後處理） | 經 SteamVR 正常；選「啟用」時雙卡與我們 runtime 的單卡都沒有畫面 |
-| GRIP: Combat Racing | 396900 | 未測 | 2.0.565 修了執行檔判斷，還沒重測 |
-| Assetto Corsa Competizione | 805550 | 未測 | 2.0.565 修了執行檔判斷，還沒重測 |
+| GRIP: Combat Racing | 396900 | 未測 | 能用雙卡跑，但兩張卡沒有分工 |
+| Assetto Corsa Competizione | 805550 | 未測 | 能用雙卡跑，但右眼明顯比左眼暗 |
 | Assetto Corsa | 244210 | 未測 | 要在遊戲裡切到 VR；測試時沒進到 VR |
 | CarX Drift Racing Online | 635260 | 未測 | 要在遊戲裡切到 VR；測試時沒進到 VR |
 | PixARK | 593600 | 未測 | 要在遊戲裡切到 VR；測試時沒進到 VR |

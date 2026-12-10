@@ -109,7 +109,7 @@ namespace vr::dualgpu {
     // 都用保守設定（kTrialLayer）；Windows 的 DXVK D3D11 遊戲在 smoke 等級另外疊 kWinDxvkTrialLayer（select_layer_profile）。
     // Moss／Moss: Book II（Unreal，兩眼並排、instanced stereo，§SBS-ISR 起才分得開）：12-08 拿掉的原因是測試主機兩次整機斷電，
     // 後來查明是那台的電源（450 W、兩張卡共用一條分岔供電線、同時滿載的瞬間功耗），與遊戲無關；12-10 Linux 雙卡分眼 93%／85%、
-    // 先前的逐像素核對 0 差異。僅限 Linux：Windows 雙卡時每隻眼都顯示整張左右並排畫面，待修
+    // 先前的逐像素核對 0 差異。僅限 Linux：Windows 2.0.566 起畫面正確，但兩張卡沒有分工（notSplitting）、fps 很低，所以仍只限 Linux
     {846470, "Moss", "smoke", platform_e::linux_os, kTrialLayer},
     {2059670, "Moss: Book II", "smoke", platform_e::linux_os, kTrialLayer},
     // All-In-One Sports VR 分眼 95%～96%、Pixel Dungeon VR 98%（Linux 與 Windows 都跑過）
@@ -121,6 +121,9 @@ namespace vr::dualgpu {
     {837380, "DeoVR Classic - VR Video Player", "smoke", platform_e::windows, kTrialLayer},
     // The Light Brigade: Definitive Edition（12-10 使用者新裝）：Linux 雙卡分眼 70.6%、Windows 72%，兩邊畫面都正確
     {1579880, "The Light Brigade: Definitive Edition", "smoke", platform_e::both, kTrialLayer},
+    // Hellsweeper VR：vrmanifest 同時登記 /VR 與 /openxr，Windows 2.0.569 起照 vrmanifest 走 /openxr；
+    // Linux 雙卡分眼 83.0%（模擬頭盔），Windows 83.1%（真頭盔），兩邊畫面都正確
+    {1341490, "Hellsweeper VR", "smoke", platform_e::both, kTrialLayer},
   };
 
   /// 這個設定檔是否適用於指定平台（預設為目前編譯的平台）

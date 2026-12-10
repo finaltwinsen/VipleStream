@@ -1391,8 +1391,7 @@ namespace {
     VkFormat pend_fmt = VK_FORMAT_UNDEFINED;
     uint32_t pend_stable = 0;
     uint64_t last_pend_tick = ~0ull;
-    bool scaling_active = false;
-    uint64_t scale_frames_total = 0, scale_frames_window = 0, scale_log_ns = 0;
+    MpScaleLog scale_log;
     uint64_t skip_frames = 0, skip_log_ns = 0;
     uint64_t scale_tmp_log_ns = 0;
     uint32_t ring_fails = 0;

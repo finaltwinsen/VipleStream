@@ -47,7 +47,7 @@ Test hosts: **Linux**, two GeForce GTX 1660 Ti (the same model, so "Automatic" a
 
 ### On the list: "Automatic" uses two cards
 
-"Automatic" uses 9 games on a Windows host and 12 on a Linux host. "List" says where a game is on the list.
+"Automatic" uses 10 games on a Windows host and 13 on a Linux host. "List" says where a game is on the list.
 
 | Game | Steam app | List | Checked how | Linux | Windows ("On") |
 |---|---|---|---|---|---|
@@ -59,26 +59,26 @@ Test hosts: **Linux**, two GeForce GTX 1660 Ti (the same model, so "Automatic" a
 | Pixel Dungeon VR | 3063750 | Both | Smoke test | Two cards | Two cards |
 | Dance Dash | 2005050 | Both | Smoke test | Two cards | Two cards |
 | The Light Brigade: Definitive Edition | 1579880 | Both | Smoke test | Two cards | Two cards |
+| Hellsweeper VR | 1341490 | Both | Smoke test | Two cards | Two cards |
 | The Thrill of the Fight | 494150 | Linux only | Emulated headset, both eyes compared pixel by pixel | Two cards | Not on the list: OpenComposite aborts on VipleStream's runtime, so it runs through SteamVR |
-| Sword Trip | 2899670 | Linux only | Smoke test | Two cards | Not on the list: the game ends by itself within seconds |
-| Moss | 846470 | Linux only | Smoke test | Two cards | Not on the list: the picture on two cards was wrong, fixed in 2.0.566, not tested on Windows yet |
+| Sword Trip | 2899670 | Linux only | Smoke test | Two cards | Not on the list: on two cards the game closes by itself within seconds, and the next launch runs through SteamVR |
+| Moss | 846470 | Linux only | Smoke test | Two cards | Not on the list: the picture is right from 2.0.566, but the two cards do not split the work, so it runs slowly |
 | Moss: Book II | 2059670 | Linux only | Smoke test | Two cards | Not on the list: same as Moss |
 | DeoVR Classic - VR Video Player | 837380 | Windows only | Smoke test | Not tested | Two cards |
 
-"Checked how" is how the game got on the list. A smoke test means five minutes on an emulated headset with both cards producing frames, no dropped frames and no GPU errors; the picture was only checked by eye. A game that is not on the list for a system can still be tried there with "On".
+"Checked how" is how the game got on the list. A smoke test means a few minutes in the game's menus with both cards producing frames, no dropped frames and no GPU errors (an emulated headset on Linux, a real headset on Windows); the picture was only checked by eye. A game that is not on the list for a system can still be tried there with "On".
 
 ### Tested, not on the list: choose "On"
 
 | Game | Steam app | Linux | Windows ("On") |
 |---|---|---|---|
 | Arizona Sunshine Remake | 2897700 | Judged slower or not shared, so it goes back to one card | Splits, but slower than one card on the weaker card: not worth it |
-| Hellsweeper VR | 1341490 | Works on one card and on two cards (the picture shows from 2.0.566) | Runs through SteamVR; with "On" the game starts SteamVR by itself and the session ends, so later launches use SteamVR |
 | Tilt Brush | 327140 | Not tested | Goes back to one card partway through |
 | Half-Life: Alyx | 546560 | Does not run on a Linux host | Not supported: always SteamVR on one card |
 | HITMAN World of Assassination | 1659040 | Does not run on a Linux host | Has to be switched to VR inside the game; the test did not get into VR |
 | The Forest | 242760 | The picture is upside down (to be fixed) | Runs through SteamVR; with "On" there was no picture on two cards or on one card with VipleStream's runtime |
-| GRIP: Combat Racing | 396900 | Not tested | The executable check was fixed in 2.0.565; not retested |
-| Assetto Corsa Competizione | 805550 | Not tested | The executable check was fixed in 2.0.565; not retested |
+| GRIP: Combat Racing | 396900 | Not tested | Runs on two cards, but the cards do not split the work |
+| Assetto Corsa Competizione | 805550 | Not tested | Runs on two cards, but the right eye is clearly darker than the left |
 | Assetto Corsa | 244210 | Not tested | Has to be switched to VR inside the game; the test did not get into VR |
 | CarX Drift Racing Online | 635260 | Not tested | Has to be switched to VR inside the game; the test did not get into VR |
 | PixARK | 593600 | Not tested | Has to be switched to VR inside the game; the test did not get into VR |

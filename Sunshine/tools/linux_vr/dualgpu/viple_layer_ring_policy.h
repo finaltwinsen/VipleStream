@@ -15,6 +15,11 @@ inline constexpr uint32_t kMpRingStableFrames = 30u;
 inline constexpr uint32_t kMpRingImmediateRebuilds = 2u;
 inline constexpr uint64_t kMpRingRebuildCooldownNs = 10000000000ull;
 
+inline constexpr uint32_t kMpScaleLeaveFrames = 30u;
+inline constexpr uint64_t kMpScaleLogIntervalNs = 10000000000ull;
+inline constexpr uint32_t kMpRectJitterPeriod1 = 7u;
+inline constexpr uint32_t kMpRectJitterPeriod2 = 45u;
+
 inline constexpr uint32_t kVkFormatUndefined = 0u;
 inline constexpr uint32_t kVkFormatR8G8B8A8Unorm = 37u;
 inline constexpr uint32_t kVkFormatR8G8B8A8Srgb = 43u;
@@ -78,11 +83,216 @@ inline MpRingAction mp_ring_action(uint32_t ring_w, uint32_t ring_h, uint32_t ri
 }
 
 /**
- * @brief 測試鉤子 VIPLE_TEST_RECT_JITTER：回傳每 7 幀在 100、94、88 之間輪替的縮放百分比。
+ * @brief 縮放模式每 10 秒摘要的統計資料。
  */
-inline constexpr int mp_rect_jitter_pct(uint64_t frame) {
+struct MpScaleSummary {
+  uint64_t window_ns = 0;
+  uint64_t scale_frames = 0;
+  uint64_t copy_frames = 0;
+  uint64_t enters = 0;
+  uint64_t leaves = 0;
+  uint32_t min_w = 0;
+  uint32_t min_h = 0;
+  uint32_t max_w = 0;
+  uint32_t max_h = 0;
+  uint64_t total_scale_frames = 0;
+};
+
+/**
+ * @brief 縮放模式 log 狀態機單幀回傳結果，指示這一幀應印出哪些行。
+ */
+struct MpScaleLogResult {
+  bool log_enter = false;
+  bool log_leave = false;
+  bool log_summary = false;
+  uint64_t leave_total_scale_frames = 0;
+  MpScaleSummary summary {};
+};
+
+/**
+ * @brief 雙卡擷取縮放模式的 log 狀態機（純結構，含離開遲滯、牆上時鐘摘要與進入／離開限流）。
+ */
+struct MpScaleLog {
+  bool active = false;
+  uint32_t copy_streak = 0;
+  uint64_t total_scale_frames = 0;
+  bool has_summary = false;
+  uint64_t summary_ns = 0;
+  bool has_enter_log = false;
+  uint64_t last_enter_log_ns = 0;
+  bool has_leave_log = false;
+  uint64_t last_leave_log_ns = 0;
+  bool has_activity = false;
+  uint64_t last_activity_ns = 0;
+  uint64_t win_scale_frames = 0;
+  uint64_t win_copy_frames = 0;
+  uint64_t win_enters = 0;
+  uint64_t win_leaves = 0;
+  uint32_t min_w = 0;
+  uint32_t min_h = 0;
+  uint32_t max_w = 0;
+  uint32_t max_h = 0;
+
+  static bool elapsed(uint64_t now_ns, uint64_t since_ns) {
+    return now_ns >= since_ns && (now_ns - since_ns >= kMpScaleLogIntervalNs);
+  }
+
+  void note_size(uint32_t w, uint32_t h) {
+    if (w == 0 || h == 0) {
+      return;
+    }
+    if (min_w == 0 || w < min_w) {
+      min_w = w;
+    }
+    if (min_h == 0 || h < min_h) {
+      min_h = h;
+    }
+    if (w > max_w) {
+      max_w = w;
+    }
+    if (h > max_h) {
+      max_h = h;
+    }
+  }
+
+  MpScaleSummary make_summary(uint64_t now_ns) const {
+    return {
+      now_ns >= summary_ns ? (now_ns - summary_ns) : 0,
+      win_scale_frames,
+      win_copy_frames,
+      win_enters,
+      win_leaves,
+      min_w,
+      min_h,
+      max_w,
+      max_h,
+      total_scale_frames,
+    };
+  }
+
+  void reset_window(uint64_t now_ns) {
+    has_summary = true;
+    summary_ns = now_ns;
+    win_scale_frames = 0;
+    win_copy_frames = 0;
+    win_enters = 0;
+    win_leaves = 0;
+    min_w = 0;
+    min_h = 0;
+    max_w = 0;
+    max_h = 0;
+  }
+
+  void clear_window() {
+    reset_window(0);
+    has_summary = false;
+  }
+
+  void maybe_emit_summary(uint64_t now_ns, MpScaleLogResult &res) {
+    if (has_summary && elapsed(now_ns, summary_ns)) {
+      res.log_summary = true;
+      res.summary = make_summary(now_ns);
+      reset_window(now_ns);
+    }
+  }
+
+  /**
+   * @brief 立即離開縮放模式（用於重建擷取環、無法 blit 或暫存圖建立失敗）。
+   */
+  MpScaleLogResult leave(uint64_t now_ns) {
+    MpScaleLogResult res {};
+    if (!active) {
+      return res;
+    }
+    active = false;
+    copy_streak = 0;
+    win_leaves++;
+    has_activity = true;
+    last_activity_ns = now_ns;
+    maybe_emit_summary(now_ns, res);
+    if (!has_leave_log || elapsed(now_ns, last_leave_log_ns)) {
+      res.log_leave = true;
+      res.leave_total_scale_frames = total_scale_frames;
+      has_leave_log = true;
+      last_leave_log_ns = now_ns;
+    }
+    return res;
+  }
+
+  /**
+   * @brief 依本幀擷取動作、來源尺寸與目前時間推進狀態機，回傳這幀要印的 log。
+   */
+  MpScaleLogResult on_frame(MpRingAction action, uint32_t w, uint32_t h, uint64_t now_ns) {
+    if (action == MpRingAction::Rebuild || action == MpRingAction::Skip) {
+      return leave(now_ns);
+    }
+    MpScaleLogResult res {};
+    if (action == MpRingAction::Copy) {
+      if (!active) {
+        return res;
+      }
+      win_copy_frames++;
+      note_size(w, h);
+      has_activity = true;
+      last_activity_ns = now_ns;
+      copy_streak++;
+      if (copy_streak >= kMpScaleLeaveFrames) {
+        return leave(now_ns);
+      }
+      maybe_emit_summary(now_ns, res);
+      return res;
+    }
+    // BlitScale
+    if (!active) {
+      // 離開後若超過 10 秒沒有新的縮放活動，舊視窗直接作廢，不補印過期摘要
+      if (has_summary && has_activity && elapsed(now_ns, last_activity_ns)) {
+        clear_window();
+      }
+      active = true;
+      copy_streak = 0;
+      win_enters++;
+      if (!has_summary) {
+        has_summary = true;
+        summary_ns = now_ns;
+      }
+      if (!has_enter_log || elapsed(now_ns, last_enter_log_ns)) {
+        res.log_enter = true;
+        has_enter_log = true;
+        last_enter_log_ns = now_ns;
+      }
+    } else {
+      copy_streak = 0;
+    }
+    total_scale_frames++;
+    win_scale_frames++;
+    note_size(w, h);
+    has_activity = true;
+    last_activity_ns = now_ns;
+    maybe_emit_summary(now_ns, res);
+    return res;
+  }
+};
+
+/**
+ * @brief 解析測試鉤子 VIPLE_TEST_RECT_JITTER 的切換週期（"2" 為 45 幀、其他非 "0" 為 7 幀、未設或 "0" 為 0）。
+ */
+inline constexpr uint32_t mp_rect_jitter_period(const char *val) {
+  if (!val || !val[0] || val[0] == '0') {
+    return 0u;
+  }
+  if (val[0] == '2' && val[1] == '\0') {
+    return kMpRectJitterPeriod2;
+  }
+  return kMpRectJitterPeriod1;
+}
+
+/**
+ * @brief 測試鉤子 VIPLE_TEST_RECT_JITTER：依指定週期在 100、94、88 之間輪替縮放百分比。
+ */
+inline constexpr int mp_rect_jitter_pct(uint64_t frame, uint32_t period = kMpRectJitterPeriod1) {
   constexpr int kPcts[3] = {100, 94, 88};
-  return kPcts[(frame / 7u) % 3u];
+  const uint32_t p = period == 0u ? kMpRectJitterPeriod1 : period;
+  return kPcts[(frame / p) % 3u];
 }
 
 /**
