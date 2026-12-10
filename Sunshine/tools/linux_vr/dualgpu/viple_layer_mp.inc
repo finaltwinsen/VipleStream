@@ -545,10 +545,10 @@ void mp_stats_tick() {
   const uint64_t n_cs_half = g_mp.n_cs_half.load(std::memory_order_relaxed);
   const uint64_t cs_half = n_cs_half - g_mp.s_cs_half;
   g_mp.s_cs_half = n_cs_half;
-  logfmt("MP-STAT %.1fs frames=%llu fps=%.1f draws/frame 左眼=%.0f 右眼=%.0f 其他=%.0f 猜=%llu 採用=%llu 猜錯=%llu | 送卡 A=%.0f B=%.0f both=%.0f half=%.0f cs_half=%.0f cap sent=%llu drops=%llu busy=%llu full=%llu connects=%llu disconnects=%llu b_lag_max=%llu", secs, (unsigned long long) df, df / secs,
+  logfmt("MP-STAT %.1fs frames=%llu fps=%.1f draws/frame 左眼=%.0f 右眼=%.0f 其他=%.0f 猜=%llu 採用=%llu 猜錯=%llu | 送卡 A=%.0f B=%.0f both=%.0f half=%.0f cs_half=%.0f cap sent=%llu drops=%llu busy=%llu full=%llu connects=%llu disconnects=%llu b_lag_max=%llu spec_skip=%llu", secs, (unsigned long long) df, df / secs,
     (g_mp.n_eye[0] - g_mp.s_eye[0]) / d, (g_mp.n_eye[1] - g_mp.s_eye[1]) / d, (g_mp.n_eye[2] - g_mp.s_eye[2]) / d, (unsigned long long) g_mp.predicts, (unsigned long long) g_mp.trusted,
     (unsigned long long) g_mp.mispredicts, (g_mp.n_side[0] - g_mp.s_side[0]) / d, (g_mp.n_side[1] - g_mp.s_side[1]) / d, (g_mp.n_side[2] - g_mp.s_side[2]) / d, half / d, cs_half / d, (unsigned long long) g.cap_sent, (unsigned long long) g.cap_drops,
-    (unsigned long long) g.cap_drop_busy, (unsigned long long) g.cap_drop_full, (unsigned long long) g_mp.connects, (unsigned long long) g_mp.disconnects, (unsigned long long) g.s1b_lag_max);
+    (unsigned long long) g.cap_drop_busy, (unsigned long long) g.cap_drop_full, (unsigned long long) g_mp.connects, (unsigned long long) g_mp.disconnects, (unsigned long long) g.s1b_lag_max, (unsigned long long) g.spec_skip);
   {
     // §VR-COMPAT：這個視窗的 draw 有沒有真的分到單眼（逐眼分類的左右眼＋multiview 分眼＋§SBS-ISR 夾半＋§SBS-CS-SPLIT，以及因逐眼路由而只送一張卡的筆數），報給 server（viple_layer_cfg.inc）
     const uint64_t eye[3] = {g_mp.n_eye[0] - g_mp.s_eye[0], g_mp.n_eye[1] - g_mp.s_eye[1], g_mp.n_eye[2] - g_mp.s_eye[2]};

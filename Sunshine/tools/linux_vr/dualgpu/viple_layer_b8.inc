@@ -358,6 +358,21 @@ void ensure_swap_dispatch() {
   grab(g.A.destroy_swap, "vkDestroySwapchainKHR");
   grab(g.A.get_swap_imgs, "vkGetSwapchainImagesKHR");
   grab(g.A.present, "vkQueuePresentKHR");
+  grab(g.A.release_swap, "vkReleaseSwapchainImagesEXT");
+  grab(g.A.acquire_next, "vkAcquireNextImageKHR");
+  grab(g.A.acquire_next2, "vkAcquireNextImage2KHR");
+  grab(g.A.wait_present, "vkWaitForPresentKHR");
+  grab(g.A.wait_present2, "vkWaitForPresent2KHR");
+  grab(g.A.create_fence, "vkCreateFence");
+  grab(g.A.destroy_fence, "vkDestroyFence");
+  grab(g.A.reset_fences, "vkResetFences");
+  grab(g.A.wait_fences, "vkWaitForFences");
+  grab(g.A.fence_status, "vkGetFenceStatus");
+  grab(g.A.queue_submit, "vkQueueSubmit");
+  if (!g.A.queue_submit2) {
+    grab(g.A.queue_submit2, "vkQueueSubmit2");
+    if (!g.A.queue_submit2) grab(g.A.queue_submit2, "vkQueueSubmit2KHR");
+  }
   grab(g.A.create_sem, "vkCreateSemaphore");
   grab(g.A.destroy_sem, "vkDestroySemaphore");
   grab(g.A.cmd_dispatch, "vkCmdDispatch");
@@ -538,17 +553,128 @@ VKAPI_ATTR VkResult VKAPI_CALL CreateSwapchain(VkDevice dev, const VkSwapchainCr
   return r;
 }
 
+void spec_free_swap_rel(State::SwapInf &s) {
+  VkDevice dev = devA();
+  while (!s.pending_rel.empty()) {
+    VkFence fen = s.pending_rel.front().fen;
+    VkSemaphore sem = s.pending_rel.front().sem;
+    s.pending_rel.pop_front();
+    if (fen) {
+      if (g.A.wait_fences) g.A.wait_fences(dev, 1, &fen, VK_TRUE, split_wait_ns());
+      if (g.A.destroy_fence) g.A.destroy_fence(dev, fen, nullptr);
+    }
+    if (sem && g.A.destroy_sem) g.A.destroy_sem(dev, sem, nullptr);
+  }
+  for (VkFence f : s.free_fences)
+    if (f && g.A.destroy_fence) g.A.destroy_fence(dev, f, nullptr);
+  s.free_fences.clear();
+  for (VkSemaphore m : s.free_sems)
+    if (m && g.A.destroy_sem) g.A.destroy_sem(dev, m, nullptr);
+  s.free_sems.clear();
+}
+
+void spec_destroy_all() {
+  for (auto &kv : g.swaps) {
+    free_swap_proxies(kv.second);
+    free_swap_blit(kv.second);
+    spec_free_swap_rel(kv.second);
+  }
+  g.swaps.clear();
+}
+
+void spec_release_indices(VkSwapchainKHR swap, const std::vector<uint32_t> &indices) {
+  if (indices.empty() || !g.A.release_swap) return;
+  VkReleaseSwapchainImagesInfoEXT ri {VK_STRUCTURE_TYPE_RELEASE_SWAPCHAIN_IMAGES_INFO_EXT};
+  ri.swapchain = swap;
+  ri.imageIndexCount = (uint32_t) indices.size();
+  ri.pImageIndices = indices.data();
+  VkResult rr = g.A.release_swap(devA(), &ri);
+  if (rr != VK_SUCCESS && rr != VK_ERROR_OUT_OF_DATE_KHR && rr != VK_SUBOPTIMAL_KHR) {
+    if (!g.spec_disabled) {
+      g.spec_disabled = true;
+      if (!g.spec_log_off) {
+        g.spec_log_off = true;
+        logfmt("[VIPLE-VR-DUAL] spectator-throttle: disabled (vkReleaseSwapchainImagesEXT failed: %d)", (int) rr);
+      }
+    }
+  }
+}
+
+bool spec_drain_swap(std::unique_lock<DevMu> &lk, VkSwapchainKHR swap, bool wait_oldest, uint64_t wait_ns) {
+  auto it = g.swaps.find(K(swap));
+  if (it == g.swaps.end() || it->second.pending_rel.empty()) return false;
+  VkDevice dev = devA();
+  std::vector<uint32_t> ready;
+  while (!it->second.pending_rel.empty()) {
+    auto front = it->second.pending_rel.front();
+    bool done = !front.fen;
+    if (!done && g.A.fence_status) done = (g.A.fence_status(dev, front.fen) == VK_SUCCESS);
+    if (!done) {
+      if (!wait_oldest || !ready.empty()) break;
+      VkFence fen = front.fen;
+      lk.unlock();
+      VkResult wr = g.A.wait_fences ? g.A.wait_fences(dev, 1, &fen, VK_TRUE, wait_ns) : VK_ERROR_DEVICE_LOST;
+      lk.lock();
+      it = g.swaps.find(K(swap));
+      if (it == g.swaps.end()) return false;
+      if (wr != VK_SUCCESS) break;
+      wait_oldest = false;
+    }
+    if (it->second.pending_rel.empty()) break;
+    auto rel = it->second.pending_rel.front();
+    it->second.pending_rel.pop_front();
+    ready.push_back(rel.idx);
+    if (rel.fen) it->second.free_fences.push_back(rel.fen);
+    if (rel.sem) it->second.free_sems.push_back(rel.sem);
+  }
+  if (ready.empty()) return false;
+  spec_release_indices(swap, ready);
+  return true;
+}
+
+bool swap_is_xr_eye(const State::SwapInf &s) {
+  if (s.is_xr_eye) return true;
+  for (VkImage img : s.real)
+    if (mp_is_sc(K(img))) return true;
+  for (VkImage img : s.proxy)
+    if (mp_is_sc(K(img))) return true;
+  return false;
+}
+
 VKAPI_ATTR void VKAPI_CALL DestroySwapchain(VkDevice dev, VkSwapchainKHR swap, const VkAllocationCallbacks *ac) {
-  std::lock_guard lk(g.mu);
+  std::unique_lock lk(g.mu);
   hit("vkDestroySwapchainKHR");
   ensure_swap_dispatch();
   auto it = g.swaps.find(K(swap));
   if (it != g.swaps.end()) {
+    while (!it->second.pending_rel.empty()) {
+      VkFence fen = it->second.pending_rel.front().fen;
+      VkSemaphore sem = it->second.pending_rel.front().sem;
+      it->second.pending_rel.pop_front();
+      if (fen) {
+        if (g.A.wait_fences) {
+          lk.unlock();
+          g.A.wait_fences(devA(), 1, &fen, VK_TRUE, split_wait_ns());
+          lk.lock();
+        }
+        if (g.A.destroy_fence) g.A.destroy_fence(devA(), fen, nullptr);
+      }
+      if (sem && g.A.destroy_sem) g.A.destroy_sem(devA(), sem, nullptr);
+      it = g.swaps.find(K(swap));
+      if (it == g.swaps.end()) break;
+    }
+  }
+  it = g.swaps.find(K(swap));
+  if (it != g.swaps.end()) {
     free_swap_proxies(it->second);
     free_swap_blit(it->second);
+    spec_free_swap_rel(it->second);
     g.swaps.erase(it);
   }
-  if (g.A.destroy_swap) g.A.destroy_swap(dev, swap, ac);
+  if (g.A.destroy_swap) {
+    lk.unlock();
+    g.A.destroy_swap(dev, swap, ac);
+  }
 }
 
 VKAPI_ATTR VkResult VKAPI_CALL GetSwapchainImages(VkDevice dev, VkSwapchainKHR swap, uint32_t *count, VkImage *imgs) {
@@ -675,9 +801,368 @@ void record_proxy_blit(State::SwapInf &s, uint32_t index, bool *probe_out) {
   if (index < s.real_layout.size()) s.real_layout[index] = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
 }
 
+// present 的 pNext 裡的 present ID（VkPresentIdKHR／VkPresentId2KHR 結構相同：sType、pNext、count、ID 陣列）
+struct SpecPresentIds {
+  VkStructureType sType;
+  const void *pNext;
+  uint32_t swapchainCount;
+  const uint64_t *pPresentIds;
+};
+constexpr uint32_t kSpecStPresentId = 1000294000u, kSpecStPresentId2 = 1000479001u, kSpecStPresentFence = 1000275001u;
+// VkSwapchainPresentFenceInfoKHR：sType、pNext、swapchainCount、pFences
+struct SpecPresentFences {
+  VkStructureType sType;
+  const void *pNext;
+  uint32_t swapchainCount;
+  const VkFence *pFences;
+};
+
+const SpecPresentIds *spec_present_ids(const VkPresentInfoKHR *pi, bool *has_fence, const SpecPresentFences **fences = nullptr) {
+  const SpecPresentIds *ids = nullptr;
+  for (auto *n = (const VkBaseInStructure *) pi->pNext; n; n = n->pNext) {
+    const uint32_t st = (uint32_t) n->sType;
+    if ((st == kSpecStPresentId || st == kSpecStPresentId2) && !ids) ids = (const SpecPresentIds *) n;
+    else if (st == kSpecStPresentFence) {
+      if (has_fence) *has_fence = true;
+      if (fences && !*fences) *fences = (const SpecPresentFences *) n;
+    }
+  }
+  return ids;
+}
+
+// 真的 present（沒略過）時記下 present ID，給 WaitForPresent 判斷被略過的 ID 該改等哪一個
+void spec_note_real_ids(const VkPresentInfoKHR *pi) {
+  if (!pi || !pi->pSwapchains) return;
+  const SpecPresentIds *ids = spec_present_ids(pi, nullptr);
+  if (!ids || !ids->pPresentIds) return;
+  for (uint32_t i = 0; i < pi->swapchainCount && i < ids->swapchainCount; i++) {
+    auto it = g.swaps.find(K(pi->pSwapchains[i]));
+    if (it != g.swaps.end() && ids->pPresentIds[i] > it->second.spec_real_id) it->second.spec_real_id = ids->pPresentIds[i];
+  }
+}
+
+// 被略過的 present ID 沒有真的 present，下層永遠不會回報完成：改等最後一個真的 present 的 ID（沒有就直接完成）。
+// 規格上 present wait 是「該 swapchain 的 present ID 到達 >= id」，所以 ID 比被略過的大的真 present 完成時，原本的等待也會一起完成。
+uint64_t spec_wait_target(VkSwapchainKHR swap, uint64_t id, bool *fake) {
+  *fake = false;
+  auto it = g.swaps.find(K(swap));
+  if (it == g.swaps.end()) return id;
+  const auto &s = it->second;
+  if (id > s.spec_real_id && id <= s.spec_skip_id) {
+    *fake = true;
+    return s.spec_real_id;
+  }
+  return id;
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL WaitForPresent(VkDevice dev, VkSwapchainKHR swap, uint64_t id, uint64_t timeout) {
+  std::unique_lock lk(g.mu);
+  hit("vkWaitForPresentKHR");
+  ensure_swap_dispatch();
+  bool fake = false;
+  const uint64_t tgt = spec_wait_target(swap, id, &fake);
+  auto fn = g.A.wait_present;
+  lk.unlock();
+  if (fake && tgt == 0) return VK_SUCCESS;
+  return fn ? fn(dev, swap, tgt, timeout) : VK_ERROR_EXTENSION_NOT_PRESENT;
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL WaitForPresent2(VkDevice dev, VkSwapchainKHR swap, const void *info) {
+  // VkPresentWait2InfoKHR：sType、pNext、presentId、timeout
+  struct Wait2 {
+    VkStructureType sType;
+    const void *pNext;
+    uint64_t presentId;
+    uint64_t timeout;
+  };
+  std::unique_lock lk(g.mu);
+  hit("vkWaitForPresent2KHR");
+  ensure_swap_dispatch();
+  auto fn = g.A.wait_present2;
+  if (!info) {
+    lk.unlock();
+    return fn ? fn(dev, swap, info) : VK_ERROR_EXTENSION_NOT_PRESENT;
+  }
+  Wait2 w = *(const Wait2 *) info;
+  bool fake = false;
+  w.presentId = spec_wait_target(swap, w.presentId, &fake);
+  lk.unlock();
+  if (fake && w.presentId == 0) return VK_SUCCESS;
+  return fn ? fn(dev, swap, fake ? (const void *) &w : info) : VK_ERROR_EXTENSION_NOT_PRESENT;
+}
+
+bool spec_try_skip(std::unique_lock<DevMu> &lk, VkQueue queue, const VkPresentInfoKHR *pi, VkResult *out_res) {
+  if (!g.split_viewport || g_mp.mode == 2 || g.spec_disabled || !g.spec_maint1 || !g.A.release_swap) return false;
+  const uint32_t hz = spec_hz();
+  if (hz == 0 || !pi->swapchainCount || !pi->pSwapchains) return false;
+  bool has_fence = false;
+  const SpecPresentFences *pfen = nullptr;
+  const SpecPresentIds *pids = spec_present_ids(pi, &has_fence, &pfen);
+  static std::atomic<bool> pnext_logged {false};
+  if (!pnext_logged.exchange(true)) {
+    std::string st;
+    for (auto *n = (const VkBaseInStructure *) pi->pNext; n; n = n->pNext) st += " " + std::to_string((uint32_t) n->sType);
+    logfmt("[VIPLE-VR-DUAL] spectator-throttle: present pNext sTypes:%s (present_id=%d present_fence=%d wait_present=%d wait_present2=%d)",
+      st.empty() ? " none" : st.c_str(), pids ? 1 : 0, has_fence ? 1 : 0, g.A.wait_present ? 1 : 0, g.A.wait_present2 ? 1 : 0);
+  }
+  // present fence：略過時由空提交代為 signal（要 vkQueueSubmit2 與建立 semaphore）；做不到就不降頻
+  if (has_fence && (!g.A.queue_submit2 || !g.A.create_sem || !pfen || !pfen->pFences || pfen->swapchainCount < pi->swapchainCount)) return false;
+  // 先歸還已完成 GPU 等待的延後影像
+  for (uint32_t i = 0; i < pi->swapchainCount; i++) spec_drain_swap(lk, pi->pSwapchains[i], false, 0);
+  // 只對「不是 XR 眼睛輸出」的桌面代理 swapchain 降頻
+  const State::SwapInf *s0 = nullptr;
+  for (uint32_t i = 0; i < pi->swapchainCount; i++) {
+    auto it = g.swaps.find(K(pi->pSwapchains[i]));
+    if (it == g.swaps.end() || it->second.passthrough || it->second.proxy.empty() || swap_is_xr_eye(it->second)) return false;
+    uint32_t idx = pi->pImageIndices ? pi->pImageIndices[i] : 0;
+    if (idx >= it->second.real.size()) return false;
+    if (!s0) s0 = &it->second;
+  }
+  if (!g.spec_log_on) {
+    g.spec_log_on = true;
+    logfmt("[VIPLE-VR-DUAL] spectator-throttle: enabled (%u Hz cap via VIPLE_MIRROR_SPECTATOR_HZ, %ux%u desktop swapchain, skipping proxy blit and releasing image via VK_EXT_swapchain_maintenance1)",
+      hz, s0->w, s0->h);
+  }
+  const uint64_t now = now_ns();
+  const uint64_t interval_ns = 1000000000ull / hz;
+  bool all_due_skip = true;
+  for (uint32_t i = 0; i < pi->swapchainCount; i++) {
+    auto &s = g.swaps[K(pi->pSwapchains[i])];
+    if (s.spec_next_ns == 0 || now >= s.spec_next_ns) {
+      all_due_skip = false;
+      break;
+    }
+  }
+  if (!all_due_skip) {
+    for (uint32_t i = 0; i < pi->swapchainCount; i++) {
+      auto &s = g.swaps[K(pi->pSwapchains[i])];
+      if (s.spec_next_ns == 0 || now - s.spec_next_ns >= interval_ns) s.spec_next_ns = now + interval_ns;
+      else s.spec_next_ns += interval_ns;
+    }
+    return false;
+  }
+  // 被略過的幀：若有 wait semaphore，先用空提交等它們完成，待 fence 就緒後再透過 vkReleaseSwapchainImagesEXT 歸還影像
+  VkQueue q = queue ? queue : g.queue_a;
+  VkDevice dev = devA();
+  if (pi->waitSemaphoreCount > 0 || has_fence) {
+    if (!g.A.create_fence || !g.A.reset_fences || (!g.A.queue_submit2 && !g.A.queue_submit)) {
+      g.spec_disabled = true;
+      if (!g.spec_log_off) {
+        g.spec_log_off = true;
+        logf("[VIPLE-VR-DUAL] spectator-throttle: disabled (missing fence/submit entry points to consume wait semaphores)");
+      }
+      return false;
+    }
+    std::vector<VkFence> fens(pi->swapchainCount, VK_NULL_HANDLE);
+    for (uint32_t i = 0; i < pi->swapchainCount; i++) {
+      auto &s = g.swaps[K(pi->pSwapchains[i])];
+      VkFence fen = VK_NULL_HANDLE;
+      if (!s.free_fences.empty()) {
+        fen = s.free_fences.back();
+        s.free_fences.pop_back();
+        g.A.reset_fences(dev, 1, &fen);
+      } else {
+        VkFenceCreateInfo fi {VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+        if (g.A.create_fence(dev, &fi, nullptr, &fen) != VK_SUCCESS) fen = VK_NULL_HANDLE;
+      }
+      if (!fen) {
+        for (uint32_t j = 0; j < i; j++) g.swaps[K(pi->pSwapchains[j])].free_fences.push_back(fens[j]);
+        g.spec_disabled = true;
+        if (!g.spec_log_off) {
+          g.spec_log_off = true;
+          logf("[VIPLE-VR-DUAL] spectator-throttle: disabled (failed to create fence for semaphore drain)");
+        }
+        return false;
+      }
+      fens[i] = fen;
+    }
+    // 有 present fence 的 swapchain 另配一個 binary semaphore 串兩筆提交
+    std::vector<VkSemaphore> sems(pi->swapchainCount, VK_NULL_HANDLE);
+    bool sem_fail = false;
+    for (uint32_t i = 0; i < pi->swapchainCount && has_fence; i++) {
+      if (!pfen->pFences[i]) continue;
+      auto &s = g.swaps[K(pi->pSwapchains[i])];
+      if (!s.free_sems.empty()) {
+        sems[i] = s.free_sems.back();
+        s.free_sems.pop_back();
+      } else {
+        VkSemaphoreCreateInfo sci {VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
+        if (g.A.create_sem(dev, &sci, nullptr, &sems[i]) != VK_SUCCESS) {
+          sems[i] = VK_NULL_HANDLE;
+          sem_fail = true;
+          break;
+        }
+      }
+    }
+    if (sem_fail) {
+      for (uint32_t i = 0; i < pi->swapchainCount; i++) {
+        auto &s = g.swaps[K(pi->pSwapchains[i])];
+        s.free_fences.push_back(fens[i]);
+        if (sems[i]) s.free_sems.push_back(sems[i]);
+      }
+      g.spec_disabled = true;
+      if (!g.spec_log_off) {
+        g.spec_log_off = true;
+        logf("[VIPLE-VR-DUAL] spectator-throttle: disabled (failed to create semaphore for present fence)");
+      }
+      return false;
+    }
+    std::vector<VkSemaphoreSubmitInfo> waits(pi->waitSemaphoreCount);
+    for (uint32_t i = 0; i < pi->waitSemaphoreCount; i++) {
+      waits[i] = VkSemaphoreSubmitInfo {VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO};
+      waits[i].semaphore = pi->pWaitSemaphores[i];
+      waits[i].stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+    }
+    lk.unlock();
+    VkResult rs = VK_SUCCESS;
+    for (uint32_t i = 0; i < pi->swapchainCount && rs == VK_SUCCESS; i++) {
+      const uint32_t wc = (i == 0) ? (uint32_t) waits.size() : 0u;
+      if (sems[i]) {
+        // 第一筆：等應用程式的 semaphore → signal S，fence＝應用程式的 present fence；第二筆：等 S，fence＝我們的
+        VkSemaphoreSubmitInfo sig {VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO};
+        sig.semaphore = sems[i];
+        sig.stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+        VkSubmitInfo2 s1 {VK_STRUCTURE_TYPE_SUBMIT_INFO_2};
+        s1.waitSemaphoreInfoCount = wc;
+        s1.pWaitSemaphoreInfos = wc ? waits.data() : nullptr;
+        s1.signalSemaphoreInfoCount = 1;
+        s1.pSignalSemaphoreInfos = &sig;
+        rs = g.A.queue_submit2(q, 1, &s1, pfen->pFences[i]);
+        if (rs != VK_SUCCESS) break;
+        VkSubmitInfo2 s2 {VK_STRUCTURE_TYPE_SUBMIT_INFO_2};
+        s2.waitSemaphoreInfoCount = 1;
+        s2.pWaitSemaphoreInfos = &sig;
+        rs = g.A.queue_submit2(q, 1, &s2, fens[i]);
+      } else if (g.A.queue_submit2) {
+        VkSubmitInfo2 si {VK_STRUCTURE_TYPE_SUBMIT_INFO_2};
+        si.waitSemaphoreInfoCount = wc;
+        si.pWaitSemaphoreInfos = wc ? waits.data() : nullptr;
+        rs = g.A.queue_submit2(q, 1, &si, fens[i]);
+      } else {
+        std::vector<VkPipelineStageFlags> stages(wc, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT);
+        VkSubmitInfo si1 {VK_STRUCTURE_TYPE_SUBMIT_INFO};
+        si1.waitSemaphoreCount = wc;
+        si1.pWaitSemaphores = wc ? pi->pWaitSemaphores : nullptr;
+        si1.pWaitDstStageMask = wc ? stages.data() : nullptr;
+        rs = g.A.queue_submit(q, 1, &si1, fens[i]);
+      }
+    }
+    lk.lock();
+    if (rs != VK_SUCCESS) {
+      for (uint32_t i = 0; i < pi->swapchainCount; i++) {
+        auto it = g.swaps.find(K(pi->pSwapchains[i]));
+        if (it != g.swaps.end()) it->second.free_fences.push_back(fens[i]);
+        else if (g.A.destroy_fence) g.A.destroy_fence(dev, fens[i], nullptr);
+      }
+      g.spec_disabled = true;
+      if (!g.spec_log_off) {
+        g.spec_log_off = true;
+        logfmt("[VIPLE-VR-DUAL] spectator-throttle: disabled (empty submit to consume wait semaphores failed: %d)", (int) rs);
+      }
+      *out_res = rs;
+      return true;
+    }
+    for (uint32_t i = 0; i < pi->swapchainCount; i++) {
+      auto it = g.swaps.find(K(pi->pSwapchains[i]));
+      uint32_t idx = pi->pImageIndices ? pi->pImageIndices[i] : 0;
+      if (it != g.swaps.end()) it->second.pending_rel.push_back({idx, fens[i], sems[i]});
+    }
+  } else {
+    for (uint32_t i = 0; i < pi->swapchainCount; i++) {
+      uint32_t idx = pi->pImageIndices ? pi->pImageIndices[i] : 0;
+      spec_release_indices(pi->pSwapchains[i], {idx});
+    }
+  }
+  if (pi->pResults) {
+    for (uint32_t i = 0; i < pi->swapchainCount; i++) pi->pResults[i] = VK_SUCCESS;
+  }
+  if (pids && pids->pPresentIds) {
+    for (uint32_t i = 0; i < pi->swapchainCount && i < pids->swapchainCount; i++) {
+      auto it = g.swaps.find(K(pi->pSwapchains[i]));
+      if (it != g.swaps.end() && pids->pPresentIds[i] > it->second.spec_skip_id) it->second.spec_skip_id = pids->pPresentIds[i];
+    }
+  }
+  g.spec_skip++;
+  *out_res = VK_SUCCESS;
+  return true;
+}
+
+VkResult acquire_proxy(std::unique_lock<DevMu> &lk, VkDevice dev, VkSwapchainKHR swap, uint64_t timeout, VkSemaphore sem, VkFence fen, const VkAcquireNextImageInfoKHR *info2, uint32_t *idx) {
+  ensure_swap_dispatch();
+  auto call_next = [&](uint64_t t) -> VkResult {
+    if (info2) {
+      if (!g.A.acquire_next2) return VK_ERROR_EXTENSION_NOT_PRESENT;
+      VkAcquireNextImageInfoKHR i2 = *info2;
+      i2.timeout = t;
+      return g.A.acquire_next2(dev, &i2, idx);
+    }
+    if (!g.A.acquire_next) return VK_ERROR_EXTENSION_NOT_PRESENT;
+    return g.A.acquire_next(dev, swap, t, sem, fen, idx);
+  };
+  spec_drain_swap(lk, swap, false, 0);
+  auto it = g.swaps.find(K(swap));
+  if (it == g.swaps.end() || it->second.pending_rel.empty()) {
+    lk.unlock();
+    return call_next(timeout);
+  }
+  const uint64_t deadline = (timeout == UINT64_MAX) ? UINT64_MAX : now_ns() + timeout;
+  for (;;) {
+    lk.unlock();
+    VkResult r = call_next(0);
+    lk.lock();
+    if (r != VK_NOT_READY && r != VK_TIMEOUT) return r;
+    if (timeout == 0) return r;
+    const uint64_t now = now_ns();
+    if (deadline != UINT64_MAX && now >= deadline) return VK_TIMEOUT;
+    const uint64_t rem = (deadline == UINT64_MAX) ? split_wait_ns() : std::min<uint64_t>(deadline - now, split_wait_ns());
+    if (!spec_drain_swap(lk, swap, true, rem)) {
+      it = g.swaps.find(K(swap));
+      if (it == g.swaps.end() || it->second.pending_rel.empty()) {
+        const uint64_t now2 = now_ns();
+        const uint64_t rem2 = (deadline == UINT64_MAX) ? UINT64_MAX : (now2 < deadline ? deadline - now2 : 0);
+        lk.unlock();
+        return call_next(rem2);
+      }
+      return VK_TIMEOUT;
+    }
+    it = g.swaps.find(K(swap));
+    if (it == g.swaps.end() || it->second.pending_rel.empty()) {
+      const uint64_t now2 = now_ns();
+      const uint64_t rem2 = (deadline == UINT64_MAX) ? UINT64_MAX : (now2 < deadline ? deadline - now2 : 0);
+      lk.unlock();
+      return call_next(rem2);
+    }
+  }
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL AcquireNextImage(VkDevice dev, VkSwapchainKHR swap, uint64_t timeout, VkSemaphore sem, VkFence fen, uint32_t *idx) {
+  B8eTrace _t8e(22, "AcquireNextImage");
+  std::unique_lock lk(g.mu);
+  hit("vkAcquireNextImageKHR");
+  seen_dev(dev);
+  return acquire_proxy(lk, dev, swap, timeout, sem, fen, nullptr, idx);
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL AcquireNextImage2(VkDevice dev, const VkAcquireNextImageInfoKHR *info, uint32_t *idx) {
+  B8eTrace _t8e(23, "AcquireNextImage2");
+  std::unique_lock lk(g.mu);
+  hit("vkAcquireNextImage2KHR");
+  seen_dev(dev);
+  if (!info) return VK_ERROR_INITIALIZATION_FAILED;
+  return acquire_proxy(lk, dev, info->swapchain, info->timeout, info->semaphore, info->fence, info, idx);
+}
+
 VkResult present_proxy(std::unique_lock<DevMu> &lk, VkQueue queue, const VkPresentInfoKHR *pi) {
   ensure_swap_dispatch();
   if (!pi || !g.A.present) return VK_ERROR_INITIALIZATION_FAILED;
+  // 幀邊界的工作（B 背壓、擷取、輪詢）每次 present 都要做，略過旁觀視窗的那幾次也一樣（§SPECTATOR-THROTTLE）
+  s1_capture_present(lk, queue);
+  VkResult skip_res = VK_SUCCESS;
+  if (spec_try_skip(lk, queue, pi, &skip_res)) {
+    lk.unlock();
+    return skip_res;
+  }
+  spec_note_real_ids(pi);
   State::SwapInf *host = nullptr;
   bool need = false;
   for (uint32_t i = 0; i < pi->swapchainCount; i++) {
@@ -686,7 +1171,6 @@ VkResult present_proxy(std::unique_lock<DevMu> &lk, VkQueue queue, const VkPrese
     need = true;
     if (!host) host = &it->second;
   }
-  s1_capture_present(lk, queue);
   if (!need || !host) {
     lk.unlock();
     return g.A.present(queue, pi);

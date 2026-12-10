@@ -204,6 +204,15 @@ void s1_note_present_src(VkImage src, VkImage dst) {
   if (g_mp.mode > 0) return;  // 多 pass 立體：桌面視窗的 backbuffer 不是並排的眼睛 RT，不靠它定尺寸、不從 present 擷取
   auto id = g.images.find(K(dst));
   if (id == g.images.end() || !id->second.proxy) return;
+  for (auto &kv : g.swaps) {
+    if (kv.second.is_xr_eye) continue;
+    for (VkImage p : kv.second.proxy) {
+      if (p == dst) {
+        kv.second.is_xr_eye = true;
+        break;
+      }
+    }
+  }
   auto is = g.images.find(K(src));
   if (is == g.images.end()) return;
   if (g.present_src != src) {

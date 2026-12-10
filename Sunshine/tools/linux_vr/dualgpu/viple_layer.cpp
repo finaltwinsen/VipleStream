@@ -300,6 +300,11 @@ namespace {
     PFN_vkCreateSwapchainKHR create_swap = nullptr;
     PFN_vkDestroySwapchainKHR destroy_swap = nullptr;
     PFN_vkGetSwapchainImagesKHR get_swap_imgs = nullptr;
+    PFN_vkReleaseSwapchainImagesEXT release_swap = nullptr;
+    PFN_vkAcquireNextImageKHR acquire_next = nullptr;
+    PFN_vkAcquireNextImage2KHR acquire_next2 = nullptr;
+    PFN_vkWaitForPresentKHR wait_present = nullptr;
+    VkResult (VKAPI_PTR *wait_present2)(VkDevice, VkSwapchainKHR, const void *) = nullptr;  // vkWaitForPresent2KHR（不靠新標頭）
     PFN_vkCreateSemaphore create_sem = nullptr;
     PFN_vkDestroySemaphore destroy_sem = nullptr;
     PFN_vkQueueSubmit2 queue_submit2 = nullptr;
@@ -962,10 +967,17 @@ namespace {
     VkDeviceSize split_cap = 0;
     std::vector<uint64_t> dirty_ids;
     uint64_t split_mid = 0, split_aonly = 0, present_blit_n = 0;
+    bool spec_maint1 = false, spec_disabled = false, spec_log_on = false, spec_log_off = false;
+    uint64_t spec_skip = 0;
     bool splitting = false;
     uint64_t last_present_ns = 0;
     std::vector<double> present_ms;
     struct SwapInf {
+      struct PendingRel {
+        uint32_t idx = 0;
+        VkFence fen = VK_NULL_HANDLE;
+        VkSemaphore sem = VK_NULL_HANDLE;  // 有 present fence 時串兩筆空提交用（§SPECTATOR-THROTTLE）
+      };
       VkFormat format = VK_FORMAT_UNDEFINED;
       uint32_t w = 0, h = 0, layers = 1;
       VkImageUsageFlags usage = 0;
@@ -978,6 +990,12 @@ namespace {
       bool fence_pending = false;
       bool live = false;
       bool passthrough = false;
+      bool is_xr_eye = false;
+      uint64_t spec_next_ns = 0;
+      uint64_t spec_real_id = 0, spec_skip_id = 0;  // present ID：最後一個真的 present／最大的被略過（§SPECTATOR-THROTTLE）
+      std::deque<PendingRel> pending_rel;
+      std::vector<VkFence> free_fences;
+      std::vector<VkSemaphore> free_sems;
     };
     std::unordered_map<uint64_t, SwapInf> swaps;
   };
@@ -1220,6 +1238,9 @@ namespace {
     L(create_swap, "vkCreateSwapchainKHR");
     L(destroy_swap, "vkDestroySwapchainKHR");
     L(get_swap_imgs, "vkGetSwapchainImagesKHR");
+    L(release_swap, "vkReleaseSwapchainImagesEXT");
+    L(acquire_next, "vkAcquireNextImageKHR");
+    L(acquire_next2, "vkAcquireNextImage2KHR");
     L(create_sem, "vkCreateSemaphore");
     L(destroy_sem, "vkDestroySemaphore");
 #define L2(field, a, b) do { d.field = (decltype(d.field)) gdpa(dev, a); if (!d.field) d.field = (decltype(d.field)) gdpa(dev, b); } while (0)
@@ -1341,6 +1362,7 @@ namespace {
   void prepare_transfer_read(VkCommandBuffer cb, VkImage img, VkImageLayout *layout);
   void note_present_interval();
   VkResult present_proxy(std::unique_lock<DevMu> &lk, VkQueue queue, const VkPresentInfoKHR *pi);
+  void spec_destroy_all();
   bool s1_draw_flags(Cb *c, bool *to_a, bool *to_b);
   void s1_note_present_src(VkImage src, VkImage dst);
   void s1_capture_present(std::unique_lock<DevMu> &lk, VkQueue queue);
@@ -1379,6 +1401,7 @@ namespace {
   };
   MpGlobal g_mp;
   int mp_mode();
+  bool mp_is_sc(uint64_t key);
   void mp_note_xfer(Cb *c, VkImage src, VkImage dst, const VkImageSubresourceLayers &ss, const VkImageSubresourceLayers &ds, VkOffset3D src_off, uint32_t w, uint32_t h, const char *kind);
   void mp_begin_rp(Cb *c, const VkRenderingInfo *info);
   void mp_end_rp(Cb *c);
@@ -2470,9 +2493,9 @@ namespace {
       (unsigned long long) g.submits_defer, (unsigned long long) g.overlap_n, (unsigned long long) g.b_running_n, (unsigned long long) g.b_done_early_n,
       (unsigned long long) g.skip_b_begin, (unsigned long long) g.record_b_begin, (unsigned long long) g.vary_n);
     wr(b);
-    snprintf(b, sizeof b, "split viewport=%d left=%llu right=%llu both=%llu composite=%llu mid_cut=%llu a_only=%llu present_blit=%llu", g.split_viewport ? 1 : 0,
+    snprintf(b, sizeof b, "split viewport=%d left=%llu right=%llu both=%llu composite=%llu mid_cut=%llu a_only=%llu present_blit=%llu spec_skip=%llu", g.split_viewport ? 1 : 0,
       (unsigned long long) g.split_l, (unsigned long long) g.split_r, (unsigned long long) g.split_both, (unsigned long long) g.split_composite,
-      (unsigned long long) g.split_mid, (unsigned long long) g.split_aonly, (unsigned long long) g.present_blit_n);
+      (unsigned long long) g.split_mid, (unsigned long long) g.split_aonly, (unsigned long long) g.present_blit_n, (unsigned long long) g.spec_skip);
     wr(b);
     auto wr_stat = [&](const char *name, const std::vector<double> &v) {
       snprintf(b, sizeof b, "%s n=%zu avg=%.3f p50=%.3f p95=%.3f p99=%.3f", name, v.size(), avg_of(v), pct_of(v, 0.5), pct_of(v, 0.95), pct_of(v, 0.99));
@@ -2514,6 +2537,23 @@ namespace {
 
   // ---------------------------------------------------------------- 建立／銷毀
 
+  bool want_split_env();
+  // 桌面旁觀視窗降頻上限（Hz）；預設 30，0＝不限（§SPECTATOR-THROTTLE）
+  uint32_t spec_hz() {
+    static const uint32_t hz = []() -> uint32_t {
+      const char *e = vcfg("VIPLE_MIRROR_SPECTATOR_HZ");
+      if (!e || !e[0]) return 30;
+      char *end = nullptr;
+      long v = std::strtol(e, &end, 10);
+      if (end == e || *end != '\0' || v < 0) {
+        logfmt("[VIPLE-VR-DUAL] spectator-throttle: invalid VIPLE_MIRROR_SPECTATOR_HZ='%s', using default 30 Hz", e);
+        return 30;
+      }
+      return v > 1000 ? 1000u : (uint32_t) v;
+    }();
+    return hz;
+  }
+
   VKAPI_ATTR VkResult VKAPI_CALL CreateInstance(const VkInstanceCreateInfo *ci, const VkAllocationCallbacks *alloc, VkInstance *out) {
     InstInfo in;
     for (auto *n = (const VkBaseInStructure *) ci->pNext; n; n = n->pNext) {
@@ -2530,8 +2570,38 @@ namespace {
     in.gipa = link->pfnNextGetInstanceProcAddr;
     chain->u.pLayerInfo = link->pNext;
     auto next = (PFN_vkCreateInstance) in.gipa(nullptr, "vkCreateInstance");
-    VkResult r = next ? next(ci, alloc, out) : VK_ERROR_INITIALIZATION_FAILED;
+    bool has_surface = false, has_surf_caps2 = false, has_surf_maint1 = false;
+    for (uint32_t i = 0; i < ci->enabledExtensionCount; i++) {
+      const char *en = ci->ppEnabledExtensionNames[i];
+      if (!en) continue;
+      if (std::strcmp(en, VK_KHR_SURFACE_EXTENSION_NAME) == 0) has_surface = true;
+      else if (std::strcmp(en, VK_KHR_GET_SURFACE_CAPABILITIES_2_EXTENSION_NAME) == 0) has_surf_caps2 = true;
+      else if (std::strcmp(en, VK_EXT_SURFACE_MAINTENANCE_1_EXTENSION_NAME) == 0) has_surf_maint1 = true;
+    }
+    VkInstanceCreateInfo ci_mod = *ci;
+    std::vector<const char *> ext_mod;
+    bool added_surf_maint1 = false;
+    if (want_split_env() && spec_hz() > 0 && has_surface && !has_surf_maint1) {
+      // 不先列舉：layer 往下呼叫 vkEnumerateInstanceExtensionProperties 拿到的是下一層 layer（或 NULL），
+      // 不是驅動的清單（12-10 CachyOS 實測 NVIDIA 620 有這個擴充卻判成不支援）。直接加上，被拒就退回原本的清單重建。
+      ext_mod.reserve(ci->enabledExtensionCount + 2);
+      for (uint32_t i = 0; i < ci->enabledExtensionCount; i++) ext_mod.push_back(ci->ppEnabledExtensionNames[i]);
+      if (!has_surf_caps2) ext_mod.push_back(VK_KHR_GET_SURFACE_CAPABILITIES_2_EXTENSION_NAME);
+      ext_mod.push_back(VK_EXT_SURFACE_MAINTENANCE_1_EXTENSION_NAME);
+      ci_mod.enabledExtensionCount = (uint32_t) ext_mod.size();
+      ci_mod.ppEnabledExtensionNames = ext_mod.data();
+      added_surf_maint1 = true;
+    } else if (want_split_env() && spec_hz() > 0 && !has_surface) {
+      logf("[VIPLE-VR-DUAL] spectator-throttle: instance has no VK_KHR_surface, not adding VK_EXT_surface_maintenance1");
+    }
+    VkResult r = next ? next(added_surf_maint1 ? &ci_mod : ci, alloc, out) : VK_ERROR_INITIALIZATION_FAILED;
+    if (r != VK_SUCCESS && added_surf_maint1 && next) {
+      logfmt("[VIPLE-VR-DUAL] spectator-throttle: vkCreateInstance rejected VK_EXT_surface_maintenance1 (%d), retrying without it", (int) r);
+      added_surf_maint1 = false;
+      r = next(ci, alloc, out);
+    }
     if (r != VK_SUCCESS) return r;
+    in.has_surf_maint1 = has_surf_maint1 || added_surf_maint1;
     in.inst = *out;
     if (ci->pApplicationInfo) {
       if (ci->pApplicationInfo->pApplicationName) in.app = ci->pApplicationInfo->pApplicationName;
@@ -2638,7 +2708,96 @@ namespace {
     // A 的配置帶 CAPTURE_REPLAY 在 NVIDIA 上讓 A 的顯存忙碌暴增（12-09 host 實測 5060 Ti 桌球 90 Hz 每幀
     // GPU 6.7→2.6 ms、顯存忙碌 5.5→1.0 ms；單卡直通 probe 9.0→3.5 ms），而這時 B 根本不用那些位址。
     const bool bda = want_split_env() && !vs_no_replay() && enable_bda_replay(ci->pNext);
-    VkResult r = next_create ? next_create(phys, ci, alloc, out) : VK_ERROR_INITIALIZATION_FAILED;
+    bool has_khr_swap = false;
+    for (uint32_t i = 0; i < ci->enabledExtensionCount; i++) {
+      if (ci->ppEnabledExtensionNames[i] && std::strcmp(ci->ppEnabledExtensionNames[i], VK_KHR_SWAPCHAIN_EXTENSION_NAME) == 0) {
+        has_khr_swap = true;
+        break;
+      }
+    }
+    VkDeviceCreateInfo ci_mod = *ci;
+    std::vector<const char *> ext_mod;
+    VkPhysicalDeviceSwapchainMaintenance1FeaturesEXT sm1_feat {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SWAPCHAIN_MAINTENANCE_1_FEATURES_EXT};
+    bool spec_tried = false, spec_maint1 = false;
+    std::string spec_off_why;
+    const uint32_t target_hz = want_split_env() ? spec_hz() : 0;
+    if (want_split_env() && has_khr_swap) {
+      if (target_hz == 0) {
+        spec_off_why = "VIPLE_MIRROR_SPECTATOR_HZ=0";
+      } else if (!in.has_surf_maint1) {
+        spec_off_why = "VK_EXT_surface_maintenance1 not available on instance";
+      } else {
+        auto enum_dev = (PFN_vkEnumerateDeviceExtensionProperties) next_gipa(in.inst, "vkEnumerateDeviceExtensionProperties");
+        auto feat2 = (PFN_vkGetPhysicalDeviceFeatures2) next_gipa(in.inst, "vkGetPhysicalDeviceFeatures2");
+        if (!feat2) feat2 = (PFN_vkGetPhysicalDeviceFeatures2) next_gipa(in.inst, "vkGetPhysicalDeviceFeatures2KHR");
+        bool ext_sup = false;
+        if (enum_dev) {
+          uint32_t ne = 0;
+          if (enum_dev(phys, nullptr, &ne, nullptr) == VK_SUCCESS && ne) {
+            std::vector<VkExtensionProperties> props(ne);
+            if (enum_dev(phys, nullptr, &ne, props.data()) >= VK_SUCCESS) {
+              for (uint32_t i = 0; i < ne; i++) {
+                if (std::strcmp(props[i].extensionName, VK_EXT_SWAPCHAIN_MAINTENANCE_1_EXTENSION_NAME) == 0) {
+                  ext_sup = true;
+                  break;
+                }
+              }
+            }
+          }
+        }
+        bool feat_sup = false;
+        if (ext_sup && feat2) {
+          VkPhysicalDeviceSwapchainMaintenance1FeaturesEXT qf {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SWAPCHAIN_MAINTENANCE_1_FEATURES_EXT};
+          VkPhysicalDeviceFeatures2 qf2 {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+          qf2.pNext = &qf;
+          feat2(phys, &qf2);
+          feat_sup = (qf.swapchainMaintenance1 == VK_TRUE);
+        }
+        if (!ext_sup) spec_off_why = "VK_EXT_swapchain_maintenance1 extension not supported";
+        else if (!feat_sup) spec_off_why = "swapchainMaintenance1 feature not supported";
+        else {
+          bool has_ext = false;
+          for (uint32_t i = 0; i < ci->enabledExtensionCount; i++) {
+            if (ci->ppEnabledExtensionNames[i] && std::strcmp(ci->ppEnabledExtensionNames[i], VK_EXT_SWAPCHAIN_MAINTENANCE_1_EXTENSION_NAME) == 0) {
+              has_ext = true;
+              break;
+            }
+          }
+          bool has_feat_node = false, feat_node_on = false;
+          for (const auto *n = (const VkBaseInStructure *) ci->pNext; n; n = n->pNext) {
+            if (n->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SWAPCHAIN_MAINTENANCE_1_FEATURES_EXT) {
+              has_feat_node = true;
+              feat_node_on = (((const VkPhysicalDeviceSwapchainMaintenance1FeaturesEXT *) n)->swapchainMaintenance1 == VK_TRUE);
+              break;
+            }
+          }
+          if (has_feat_node && !feat_node_on) {
+            spec_off_why = "application provided swapchainMaintenance1=VK_FALSE";
+          } else {
+            if (!has_ext) {
+              ext_mod.reserve(ci->enabledExtensionCount + 1);
+              for (uint32_t i = 0; i < ci->enabledExtensionCount; i++) ext_mod.push_back(ci->ppEnabledExtensionNames[i]);
+              ext_mod.push_back(VK_EXT_SWAPCHAIN_MAINTENANCE_1_EXTENSION_NAME);
+              ci_mod.enabledExtensionCount = (uint32_t) ext_mod.size();
+              ci_mod.ppEnabledExtensionNames = ext_mod.data();
+            }
+            if (!has_feat_node) {
+              sm1_feat.swapchainMaintenance1 = VK_TRUE;
+              sm1_feat.pNext = (void *) ci_mod.pNext;
+              ci_mod.pNext = &sm1_feat;
+            }
+            spec_tried = true;
+          }
+        }
+      }
+    }
+    VkResult r = next_create ? next_create(phys, spec_tried ? &ci_mod : ci, alloc, out) : VK_ERROR_INITIALIZATION_FAILED;
+    if (r != VK_SUCCESS && spec_tried && next_create) {
+      r = next_create(phys, ci, alloc, out);
+      spec_tried = false;
+      spec_off_why = "vkCreateDevice rejected VK_EXT_swapchain_maintenance1";
+    }
+    spec_maint1 = spec_tried && r == VK_SUCCESS;
     int no = ++g_dev_no;
     logfmt("vkCreateDevice #%d engine='%s' VkResult=%d", no, in.engine.c_str(), (int) r);
     if (r != VK_SUCCESS) return r;
@@ -2714,6 +2873,25 @@ namespace {
       g.has_features = true;
     }
     init_split();
+    g.spec_maint1 = spec_maint1;
+    if (g.spec_maint1) {
+      auto rel_fn = (PFN_vkReleaseSwapchainImagesEXT) next_gdpa(*out, "vkReleaseSwapchainImagesEXT");
+      if (!rel_fn) {
+        g.spec_maint1 = false;
+        spec_off_why = "vkReleaseSwapchainImagesEXT entry point missing";
+      }
+    }
+    if (g.split_viewport && has_khr_swap) {
+      if (mp_mode() == 2) {
+        g.spec_disabled = true;
+        g.spec_log_off = true;
+        logf("[VIPLE-VR-DUAL] spectator-throttle: disabled (VIPLE_MIRROR_MP=probe pass-through)");
+      } else if (!g.spec_maint1) {
+        g.spec_disabled = true;
+        g.spec_log_off = true;
+        logfmt("[VIPLE-VR-DUAL] spectator-throttle: disabled (%s)", spec_off_why.empty() ? "unsupported" : spec_off_why.c_str());
+      }
+    }
     if (!g.feat_captured) {
       capture_device_features(ci->pNext);
       g.feat_captured = true;
@@ -2869,6 +3047,7 @@ namespace {
         rptime_destroy_dev(0);
       }
       cs_split_destroy();
+      spec_destroy_all();
       void *key = disp_key(dev);
       std::lock_guard rk(g_reg_mu);
       auto it = g_devs.find(key);
@@ -5641,6 +5820,10 @@ namespace {
     {"vkCreateSwapchainKHR", (PFN_vkVoidFunction) Ent<CreateSwapchain>::call},
     {"vkDestroySwapchainKHR", (PFN_vkVoidFunction) Ent<DestroySwapchain>::call},
     {"vkGetSwapchainImagesKHR", (PFN_vkVoidFunction) Ent<GetSwapchainImages>::call},
+    {"vkAcquireNextImageKHR", (PFN_vkVoidFunction) Ent<AcquireNextImage>::call},
+    {"vkAcquireNextImage2KHR", (PFN_vkVoidFunction) Ent<AcquireNextImage2>::call},
+    {"vkWaitForPresentKHR", (PFN_vkVoidFunction) Ent<WaitForPresent>::call},
+    {"vkWaitForPresent2KHR", (PFN_vkVoidFunction) Ent<WaitForPresent2>::call},
   };
 
   PFN_vkVoidFunction find_hook(const char *name) {

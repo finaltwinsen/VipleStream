@@ -10,6 +10,7 @@ struct InstInfo {
   PFN_vkLayerCreateDevice create = nullptr;
   PFN_vkLayerDestroyDevice destroy = nullptr;
   std::string app, engine;
+  bool has_surf_maint1 = false;
 };
 std::mutex g_reg_mu;
 std::unordered_map<void *, InstInfo> g_insts;
