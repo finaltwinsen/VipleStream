@@ -8,7 +8,7 @@ A self-hosted game-streaming stack for Windows, Linux, Android and the **Steam F
 
 ## What it adds
 
-- **Steam Frame / VR** — PC VR streaming with its own SteamVR driver, eye-tracked foveated streaming, and a full VR interface on the headset with one game list and a video player.
+- **Steam Frame / VR** — PC VR streaming from Windows and Linux hosts, eye-tracked foveated streaming, dual-GPU VR acceleration (one graphics card per eye), and a full VR interface on the headset with one game list and a video player.
 - **Networking** — internet play without port forwarding or a VPN, several network links at once on the local network, adaptive bitrate.
 - **Image** — frame interpolation for flat streams, HDR on Android, the PyroWave low-latency codec for local networks.
 - **Steam and host** — automatic Steam library import, automatic updates on every platform, 30 UI languages.
@@ -28,7 +28,7 @@ A self-hosted game-streaming stack for Windows, Linux, Android and the **Steam F
 | [Install](docs/install.md) | Components and file names, host on Windows and Linux, clients, the Steam Frame headset, antivirus false positives, installing by hand |
 | [Using it](docs/usage.md) | Pairing, streaming, ending a stream, playing from outside (Tailscale or the relay server) |
 | [Steam Frame user guide](docs/steam_frame_usage.md) | What each tile does, video, Xbox controller mode, VR shortcuts, steering wheel, virtual keyboard, VR settings |
-| [Dual-GPU VR acceleration](docs/dual_gpu.md) | Linux hosts with two NVIDIA cards, one card per eye: game list, settings, measured frame rates |
+| [Dual-GPU VR acceleration](docs/dual_gpu.md) | Windows and Linux hosts with two NVIDIA cards, one card per eye: the three modes, what the host needs, tested games, measured frame rates |
 | [Comparison](docs/comparison.md) | VipleStream next to Steam's built-in streaming and upstream Sunshine + Moonlight |
 | [Features, architecture and security](docs/features.md) | Everything added on top of upstream, how the parts connect, security notes |
 | [Version history](docs/version_history.md) | One line per release; full notes are on the [Releases](https://github.com/finaltwinsen/VipleStream/releases) page |

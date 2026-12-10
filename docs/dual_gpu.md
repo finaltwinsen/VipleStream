@@ -1,32 +1,101 @@
-# Dual-GPU VR acceleration on a Linux host (ODD-EYE DRIVE, 2.1.1+)
+# Dual-GPU VR acceleration (ODD-EYE DRIVE, 2.1.1+)
 
 **English** · [繁體中文](dual_gpu.zh-TW.md)
 
 Part of the [VipleStream README](../README.md).
 
-A Linux host with two NVIDIA cards of the same model can render and encode each eye on its own card. NVIDIA calls this technique VR SLI and AMD calls it Affinity Multi-GPU; here a Vulkan layer on the host does it, so a game needs no support of its own, but each game has to be checked first. It turns on by itself for a VR game on the list below; any other game runs on one card as before. When a session starts in this mode the headset shows the ODD-EYE DRIVE intro instead of a black screen. If the game turns out not to work split across two cards, the first card takes over both eyes and the session carries on, with a notice in the headset. If the second card itself fails, the session ends with a message. Either way the host remembers it, and that game uses one card from then on until you clear the entry on the host's web page.
+A Windows or Linux host with two NVIDIA graphics cards can render and encode each eye on its own card. NVIDIA calls this technique VR SLI and AMD calls it Affinity Multi-GPU; here a Vulkan layer on the host does it, so a game needs no support of its own. Not every game splits cleanly, so the host checks every session and goes back to one card when two cards do not work or do not help. When a session starts on two cards, the headset shows the ODD-EYE DRIVE intro instead of a black screen.
 
-Host settings (`sunshine.conf`): `vr_dual_gpu = auto` (default) or `disabled`; `vr_dual_gpu_try_unlisted = enabled` also tries games that are not on the list, with the cautious settings.
+- **Linux host:** comes with PC VR from a Linux host (2.1.1+).
+- **Windows host (2.1.1+, on by default):** a session on two cards runs the game on VipleStream's own OpenXR runtime instead of SteamVR: OpenVR games go through OpenComposite, Direct3D 11 games through DXVK. The server installs these parts (VipleStream's OpenXR runtime, the dual-GPU Vulkan layer, OpenComposite, DXVK and a CUDA colour-conversion kernel) in the `vr` folder of its install directory, with their licenses in `vr\LICENSE` and `vr\THIRD_PARTY_NOTICES.md`. A Windows host with one card, and every session that does not use two cards, goes through SteamVR as before.
 
-| Game | Steam app | Checked how |
-|---|---|---|
-| Eleven Table Tennis | 488310 | Played on the headset |
-| The Thrill of the Fight | 494150 | Emulated headset, both eyes compared pixel by pixel |
-| PowerBeatsVR | 810500 | Smoke test |
-| Toy Trains | 2494440 | Smoke test |
-| Tiny Flock | 3133010 | Smoke test |
-| Sword Trip | 2899670 | Smoke test |
+## Choosing the mode
 
-A smoke test means five minutes on an emulated headset with both cards producing frames, no dropped frames and no GPU errors; the picture was only checked by eye. These games use cautious settings in which both cards still draw most of the scene, so the gain comes from capturing and encoding each eye on its own card.
+On the Steam Frame: **Settings → VR Streaming (Steam Frame) → Dual-GPU VR acceleration**.
 
-**Measured frame rates (2026-12-08).** 2160×2160 per eye at 144 Hz, HEVC, on a real Steam Frame left unworn with a scripted head turning left and right. Each run is measured for 90 seconds, starting 100 seconds after launch. *Rendered* is what the game delivers to the VR runtime; *sent* is what the host encodes and sends to the headset.
+| Mode | What it does |
+|---|---|
+| **Automatic** (default) | Uses two cards when the host has two suitable cards and the game is on the list below. Goes back to one card if two cards turn out slower than one, do not really share the work, or run into a problem. |
+| **On** | Uses two cards whenever the host can, also for games that are not on the list and for two cards of different speed. Goes back to one card only on errors. If a session still has to use one card, the headset says why. |
+| **Off** | Always one card. |
+
+On the host, the VR page of the web settings has:
+
+- **Dual-GPU VR acceleration**: "Automatic (recommended)" or "Disabled" (`vr_dual_gpu`). "Disabled" turns it off for every client, whatever the headset is set to.
+- **Try games that are not on the list** (`vr_dual_gpu_try_unlisted`): "Automatic" then also tries games that are not on the list (the cards still have to be suitable).
+- Whether this host can do it, and the reason if it cannot.
+
+## What it needs
+
+- **Two NVIDIA cards.** For "Automatic" each needs at least 4 GB of video memory, and the two have to be the same model or close in speed (the slower one at least half as fast, counted as CUDA cores × top clock). "On" accepts any two NVIDIA cards. An integrated GPU plus one NVIDIA card does not count.
+- **A VR game started through Steam**, streamed as HEVC (the default for VR).
+- **The Steam Frame** with the 2.1.1 client or newer.
+- **Linux:** what PC VR from a Linux host needs anyway, an NVIDIA card and a signed-in desktop session (see [Install](install.md)). Games run through Steam, Proton included.
+- **Windows:** the game has to run on VipleStream's runtime. That covers OpenVR games and Direct3D 11 games that use OpenXR directly. Games with anti-cheat, games that only use Direct3D 12, games that ship their own `d3d11.dll` or `dxgi.dll`, and Half-Life: Alyx always run through SteamVR on one card. So does every session if you started SteamVR yourself before it.
+
+## When it goes back to one card
+
+- **During a launch.** If the second card fails or gets too hot, or the game does not start or show a picture on two cards, the host closes the game and starts it again on one card in the same launch; the headset tells you. If the game stops splitting partway through, the first card takes over both eyes and the picture carries on.
+- **Slower than one card ("Automatic" only).** The host compares the frame rate on two cards with the one-card frame rate it has recorded for the same version of the game, and goes back to one card when two cards are slower or the work is not really shared. Until it has a one-card frame rate for that version, it keeps two cards.
+- **Windows, the game cannot run on VipleStream's runtime.** That launch ends with a message; start the game again and it runs through SteamVR.
+- **It remembers.** The result is kept for each game and Steam build. The next launch skips what failed (on Windows, a game that failed on two cards then runs through SteamVR), and after the game updates the host tries the best way once more.
+- **Clearing.** The VR page of the host's web settings lists these games under **VR game compatibility**, with what works and what failed. **Clear** lets one game try every way again; **Clear all** does it for every game.
+
+## Games we have tested
+
+Test hosts: **Linux**, two GeForce GTX 1660 Ti (the same model, so "Automatic" applies); **Windows**, a GeForce RTX 5060 Ti and a GeForce GTX 1660 Ti. The two Windows cards are far apart in speed, so "Automatic" does not use them: every Windows result below was run with "On", the games on the list included.
+
+### On the list: "Automatic" uses two cards
+
+| Game | Steam app | Checked how | Linux | Windows ("On") |
+|---|---|---|---|---|
+| Eleven Table Tennis | 488310 | Played on the headset | Two cards | Two cards |
+| The Thrill of the Fight | 494150 | Emulated headset, both eyes compared pixel by pixel | Two cards | Does not start on VipleStream's runtime; runs through SteamVR from the next launch |
+| PowerBeatsVR | 810500 | Smoke test | Two cards | Two cards |
+| Toy Trains | 2494440 | Smoke test | Two cards | Two cards |
+| Tiny Flock | 3133010 | Smoke test | Two cards | Two cards |
+| Sword Trip | 2899670 | Smoke test | Two cards | Not tested |
+
+"Checked how" is how the game got on the list, on the Linux host. A smoke test means five minutes on an emulated headset with both cards producing frames, no dropped frames and no GPU errors; the picture was only checked by eye.
+
+### Tested, not on the list: choose "On"
+
+| Game | Steam app | Linux | Windows ("On") |
+|---|---|---|---|
+| Moss | 846470 | Two cards | Not tested |
+| Moss: Book II | 2059670 | Two cards | Not tested |
+| All-In-One Sports VR | 1514840 | Two cards | Two cards |
+| Pixel Dungeon VR | 3063750 | Two cards | Two cards |
+| DeoVR | 837380 | Not tested | Two cards |
+| Dance Dash | 2005050 | Not tested | Two cards |
+| Arizona Sunshine Remake | 2897700 | Not tested | Splits, but slower than one card: not worth it |
+| Tilt Brush | 327140 | Not tested | Goes back to one card partway through |
+| Half-Life: Alyx | 546560 | Not tested | Not supported: always SteamVR on one card |
+
+"Two cards" means the game ran with each eye on its own card and the picture looked right in our checks. It does not mean more frames: the slower card sets the pace, so with two cards of very different speed a game can run slower on two cards than on the faster card alone, as Arizona Sunshine Remake did on our Windows host. With a pair like that, keep "Automatic" (which does not use it), or choose "Off" for games that get slower.
+
+## Measured frame rates
+
+**2026-12-08, Linux test host.** 2160×2160 per eye at 144 Hz, HEVC, on a real Steam Frame left unworn with a scripted head turning left and right. Each run is measured for 90 seconds, starting 100 seconds after launch. *Rendered* is what the game delivers to the VR runtime; *sent* is what the host encodes and sends to the headset.
 
 | Game | One card: rendered / sent | Two cards: rendered / sent | Reaches 144 |
 |---|---|---|---|
-| Eleven Table Tennis | 99.5 / 66.4 fps | 135.1 / 127.4 fps | No, 135 on average |
+| Eleven Table Tennis | 99.5 / 66.4 fps | 135.1 / 127.4 fps | No, 135 on average (older version of the game, see below) |
 | The Thrill of the Fight | 144.0 / 107.6 fps | 144.0 / 144.0 fps | Yes |
 | PowerBeatsVR | 142.2 / 81.8 fps | 144.0 / 144.0 fps | Yes |
 
 With one card the same card also encodes both eyes, and the stream did not keep up with the game even where the game itself reached 144.
 
-Test host, for reference: Intel Xeon E3-1230 v3 (4 cores / 8 threads, 2013), 32 GB RAM, two GeForce GTX 1660 Ti 6 GB, CachyOS (Linux 7.3), games through Proton, server 2.0.492, headset client 2.0.493 on the local network.
+**Later, same host:**
+- Eleven Table Tennis has since been updated and now draws both eyes in one pass. With the host converting the next frame while it encodes the current one, two cards send about 142 fps at 144 Hz (real headset, 2026-12-09; one card was not measured on this version).
+- Moss and Moss: Book II, which draw both eyes into one side-by-side picture, now split across the two cards as well. On an emulated headset: Moss about 72 fps on one card and 102–107 on two; Moss: Book II about 62 on one card and about 107 on two (2026-12-09 and 12-10).
+- In sessions on two cards, the game's own window on the host desktop, which nobody in the headset sees, is refreshed 30 times a second instead of at the game's frame rate: about 9% more frames in Toy Trains (125 → 136.5 fps) and 11% in Moss: Book II (96 → 107 fps).
+
+Test hosts, for reference. Linux: Intel Xeon E3-1230 v3 (4 cores / 8 threads, 2013), 32 GB RAM, two GeForce GTX 1660 Ti 6 GB, CachyOS (Linux 7.3), games through Proton, local network; the 2026-12-08 table with server 2.0.492 and headset client 2.0.493, the later numbers and the game tests with development builds of 2.1.1. Windows: GeForce RTX 5060 Ti and GeForce GTX 1660 Ti, development builds of 2.1.1, a real headset on the local network.
+
+## What the host changes during a session
+
+- **Windows:** the system's OpenXR runtime, the OpenVR runtime path in your user profile, a Vulkan layer registration that applies to that game only, and DXVK next to the game's executable when the game needs it (never over files the game ships itself).
+- **Linux** (every PC VR session): `active_runtime.json` and `openvrpaths.vrpath` in your home folder, a Vulkan implicit layer for sessions on two cards, and a Vulkan loader settings file that turns Steam's overlay off for the game (a loader settings file of your own is left alone, and the overlay then stays on).
+
+Everything is put back when the session ends, or at the next start if the server stopped in between. Anything that another program changed in the meantime is left as it is.

@@ -8,7 +8,7 @@
 
 ## 多了什麼
 
-- **Steam Frame／VR** — 自帶 SteamVR driver 的 PC VR 串流、眼動注視點串流；頭盔上有完整的 VR 介面、單一遊戲清單與影片播放。
+- **Steam Frame／VR** — 從 Windows 與 Linux 主機串流 PC VR、眼動注視點串流、雙顯卡 VR 加速（每隻眼睛各用一張顯示卡）；頭盔上有完整的 VR 介面、單一遊戲清單與影片播放。
 - **網路** — 不必設定連接埠轉送或 VPN 的外網連線、區域網路內多條連線同時傳、自適應碼率。
 - **畫面** — 2D 串流的補幀、Android HDR、給區域網路用的 PyroWave 超低延遲編碼。
 - **Steam 與主機** — 自動匯入 Steam 遊戲庫、各平台自動更新、30 種介面語言。
@@ -28,7 +28,7 @@
 | [安裝](docs/install.zh-TW.md) | 元件與檔名、Windows 與 Linux 主機、用戶端、Steam Frame 頭盔、防毒軟體誤判、手動安裝 |
 | [使用](docs/usage.zh-TW.md) | 配對、串流、結束串流、從外面連回家（Tailscale 或中繼伺服器） |
 | [Steam Frame 使用說明](docs/steam_frame_usage.zh-TW.md) | 各種項目點下去會怎樣、影片、Xbox 手把模式、VR 捷徑、方向盤、虛擬鍵盤、VR 設定 |
-| [雙顯卡 VR 加速](docs/dual_gpu.zh-TW.md) | 有兩張 NVIDIA 顯示卡的 Linux 主機，每隻眼睛各用一張卡：遊戲清單、設定、實測幀數 |
+| [雙顯卡 VR 加速](docs/dual_gpu.zh-TW.md) | 有兩張 NVIDIA 顯示卡的 Windows 與 Linux 主機，每隻眼睛各用一張卡：三種模式、主機需要什麼、測過的遊戲、實測幀數 |
 | [比較](docs/comparison.zh-TW.md) | VipleStream 與 Steam 內建串流、原版 Sunshine＋Moonlight 的差異 |
 | [功能、架構與安全](docs/features.zh-TW.md) | 比上游多的全部功能、各部分怎麼接起來、安全上要知道的事 |
 | [版本紀錄](docs/version_history.zh-TW.md) | 每次發佈一列；完整說明在 [Releases](https://github.com/finaltwinsen/VipleStream/releases) 頁面 |

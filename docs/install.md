@@ -30,24 +30,27 @@ The **host** is the PC that runs your games; every device you play on is a **cli
 
 Windows 10/11 with an NVIDIA, AMD or Intel GPU that has a hardware video encoder.
 
-1. Run `VipleStream-Server-X.Y.Z-windows-x64-setup.exe`. It registers the service, adds firewall rules, installs ViGEmBus (for the Xbox controller mode) and the Steam Controller passthrough driver, and asks once about anonymous logs. Clearing the Steam Controller checkbox only skips it during setup: the server still installs the driver the first time a client forwards a Steam Controller.
+1. Run `VipleStream-Server-X.Y.Z-windows-x64-setup.exe`. It registers the service, adds firewall rules, installs ViGEmBus (for the Xbox controller mode) and the Steam Controller passthrough driver, and asks once about anonymous logs. Keep the Steam Controller driver ticked if you will forward a Steam Controller: from 2.1.1 the server no longer installs it by itself (run the installer again, run `.\Install-VipleSCHid.ps1` from the install folder in an Administrator PowerShell, or set `sc_hid_auto_install = enabled`).
 2. Open `https://localhost:47990`, accept the self-signed certificate warning, and create the Web UI login.
 
 Optional extras:
 
 - *VR on the Steam Frame:* install Steam and SteamVR, and keep a Windows user signed in and unlocked (VR refuses to start on the lock screen or when nobody is at the console). The server installs and registers its own SteamVR driver when a VR session starts.
+- *Dual-GPU VR acceleration (2.1.1+):* with two NVIDIA cards, a VR session can render and encode each eye on its own card, and on Windows it is on by default; see [Dual-GPU VR acceleration](dual_gpu.md). There is nothing extra to install: the server package carries what it needs in `vr\` (VipleStream's OpenXR runtime `viple_openxr.dll`, the dual-GPU Vulkan layer `VkLayer_viple_dualgpu.dll`, the colour-conversion kernel `vr_bgra_to_nv12.ptx`, OpenComposite and DXVK), with their licenses and notices in `vr\LICENSE` and `vr\THIRD_PARTY_NOTICES.md`.
 
 **Updating:** automatic by default. The server checks GitHub once a day and installs a new version, verified against its sha256, once nobody has streamed for 10 minutes. Change this under **Automatic updates** in the Web UI (General tab): off, notify only, or install automatically. You can also right-click the tray icon → **Check for updates...**.
 
 ### Host on Linux
 
-Ubuntu 26.04 x64. Flat streaming, and from 2.1.1 PC VR to the Steam Frame when the host has an NVIDIA GPU. With two NVIDIA cards of the same model, [Dual-GPU VR acceleration](dual_gpu.md) turns on for the games on its list.
+Ubuntu 26.04 x64. Flat streaming, and from 2.1.1 PC VR to the Steam Frame when the host has an NVIDIA GPU. With two NVIDIA cards, [Dual-GPU VR acceleration](dual_gpu.md) can render and encode each eye on its own card.
 
 ```bash
 sudo apt install ./VipleStream-Server-X.Y.Z-linux-x64.deb
 ```
 
 The package enables a systemd user service for the installing user, and enables lingering; the unit is tied to the graphical session, so the server starts once that user is logged into a desktop session. The Web UI is at `https://localhost:47990`. On a headless GNOME/Wayland host, set `capture = kms`.
+
+From 2.1.1 the server keeps the extra permission that screen capture needs only on its capture thread; the package sets this up when it installs, so there is nothing to do. During a PC VR session the server turns Steam's overlay off for the game (it can freeze some games right after they start, and it cannot be seen in the headset) and turns it back on afterwards.
 
 ### Clients
 
@@ -59,6 +62,8 @@ The package enables a systemd user service for the installing user, and enables 
 | Steam Frame | One file, see below. |
 
 Clients update themselves by default: on Windows and Linux (the `.deb` and the AppImage) they download, verify and install a new version when they start (never during a stream; the `.deb` asks for an administrator password to install it); Android downloads it on an unmetered network and asks you to tap **Install** (the first time, allow VipleStream to install apps). Change this under **App updates** in the settings.
+
+Update the clients together with the host. From 2.1.1 a host only accepts requests that come through a relay server when they are signed by a paired client, so older clients can still see the host through a relay but cannot start a stream. If you run your own relay server, update `relay_server.py` too.
 
 <a id="antivirus-en"></a>
 ### If antivirus removes VipleStream on Windows
@@ -108,7 +113,7 @@ You only need this if you cannot or do not want to use the installers.
    ```
 3. Open `https://localhost:47990` and create the Web UI login. Settings are stored in `config\sunshine.conf`.
 4. The Xbox controller mode needs [ViGEmBus](https://github.com/nefarius/ViGEmBus/releases) on the host (the installer adds it for you; the zip does not).
-5. You do not need to install the Steam Controller passthrough driver by hand. The server installs it the first time it sees a Steam Controller. To install it beforehand, run `.\Install-VipleSCHid.ps1` from that folder in an Administrator PowerShell.
+5. The zip does not install the Steam Controller passthrough driver, and from 2.1.1 the server does not install it by itself either. If you will forward a Steam Controller, run `.\Install-VipleSCHid.ps1` from that folder in an Administrator PowerShell, or set `sc_hid_auto_install = enabled` so that the server installs it the first time it sees one.
 
 </details>
 
@@ -123,6 +128,6 @@ You only need this if you cannot or do not want to use the installers.
 <details>
 <summary>Steam Frame from the two separate files</summary>
 
-Put `VipleStream-Client-X.Y.Z-linux-arm64.flatpak` and `VipleStream-SteamFrame-X.Y.Z-linux-arm64-install.sh` in the same folder on the headset and run `bash VipleStream-SteamFrame-X.Y.Z-linux-arm64-install.sh` as your normal user. This is what the `.run` file does for you. The same script is also attached as `VipleStream-SteamFrame-Install-X.Y.Z.sh`.
+Put `VipleStream-Client-X.Y.Z-linux-arm64.flatpak` and `VipleStream-SteamFrame-X.Y.Z-linux-arm64-install.sh` in the same folder on the headset and run `bash VipleStream-SteamFrame-X.Y.Z-linux-arm64-install.sh` as your normal user. This is what the `.run` file does for you.
 
 </details>

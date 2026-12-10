@@ -30,12 +30,12 @@ VipleStream 會開在自己的 VR 介面裡（雷射指標：扳機＝點選、�
 
 更多：[`docs/setup_guide.md`](setup_guide.md)（設定與疑難排解）· [`docs/steam_frame_client.md`](steam_frame_client.md)（頭盔用戶端）· [`docs/steamvr_driver.md`](steamvr_driver.md)（主機端 VR） · [`docs/steam_frame_usage.md`](steam_frame_usage.zh-TW.md)（頭盔的使用說明）· [`docs/install.md`](install.zh-TW.md)（安裝細節）。
 
-## Linux 主機雙顯卡 VR 加速（異色瞳驅動 ODD-EYE DRIVE，2.1.1 起）
+## 雙顯卡 VR 加速（異色瞳驅動 ODD-EYE DRIVE，2.1.1 起）
 
-Linux 主機有兩張同型號的 NVIDIA 顯示卡時，可以讓每隻眼睛各用一張卡算圖與編碼，清單上的 VR 遊戲會自動啟用。清單、主機設定與實測幀數在 [`docs/dual_gpu.md`](dual_gpu.zh-TW.md)。
+Windows 或 Linux 主機有兩張 NVIDIA 顯示卡時，可以讓每隻眼睛各用一張卡算圖與編碼。在 Steam Frame 上選**設定 →「VR 串流（Steam Frame）」→「雙顯卡 VR 加速」**：**「自動」**（預設）在主機的顯示卡合適時對清單上的遊戲使用，**「啟用」**也會試其他遊戲與速度不同的兩張卡，**「關閉」**一律用一張卡。遊戲用兩張卡跑不起來或比較慢時，主機會自己改回一張卡並記住；主機網頁設定的 VR 頁在「**VR 遊戲相容性**」列出這些遊戲，按「**清除**」可以讓遊戲再試一次。清單、我們測過的遊戲、主機需要什麼與實測幀數在 [`docs/dual_gpu.md`](dual_gpu.zh-TW.md)。
 
 ## 從外面連回家
 
 - **Tailscale（建議）：** 主機和用戶端都裝 Tailscale。主機會公告自己的 Tailscale 位址，用戶端記下來當備用，在家和出門用同一組配對。連線退到 Tailscale 中繼（DERP）時，串流不中斷，有直連路徑時會自動換回直連。
-- **中繼伺服器（不用 VPN）：** 在一台有公網位址、常開的機器跑 `tools/viplestream-relay/relay_server.py`（TLS 可交給 Cloudflare Tunnel 或 nginx）。把它的位址填到主機（`relay_url`，網頁設定 Network 頁的「Signaling Relay URL」）和用戶端的設定（電腦版：「NAT 穿透 (訊令中繼)」；Android：「中繼伺服器 URL」）。之後用戶端經中繼找到主機，RTSP 握手走一條 WebSocket，影音與輸入再用 UDP 打洞直連。請用預先共享的金鑰啟動中繼（`--psk`），主機（`relay_psk`）和用戶端（「中繼 PSK」）都填同一把；沒有金鑰時，知道主機 UUID 的人都能連上中繼，主機也不會經它啟動 App。2.0.527 起，經中繼送到主機的請求（App 清單、啟動、繼續、結束、完整的主機資訊）都要用已配對用戶端的金鑰簽章，所以要先在區網配對，用戶端也要和主機一起更新；舊版用戶端經中繼仍看得到主機，但無法開始串流。
+- **中繼伺服器（不用 VPN）：** 在一台有公網位址、常開的機器跑 `tools/viplestream-relay/relay_server.py`（TLS 可交給 Cloudflare Tunnel 或 nginx）。把它的位址填到主機（`relay_url`，網頁設定 Network 頁的「Signaling Relay URL」）和用戶端的設定（電腦版：「NAT 穿透 (訊令中繼)」；Android：「中繼伺服器 URL」）。之後用戶端經中繼找到主機，RTSP 握手走一條 WebSocket，影音與輸入再用 UDP 打洞直連。請用預先共享的金鑰啟動中繼（`--psk`），主機（`relay_psk`）和用戶端（「中繼 PSK」）都填同一把；沒有金鑰時，知道主機 UUID 的人都能連上中繼，主機也不會經它啟動 App。2.1.1 起，經中繼送到主機的請求（App 清單、啟動、繼續、結束、完整的主機資訊）都要用已配對用戶端的金鑰簽章，所以要先在區網配對，用戶端也要和主機一起更新；舊版用戶端經中繼仍看得到主機，但無法開始串流。
 - **外網玩 VR：** 可以，但走中繼會增加延遲；進 VR 前用戶端會先量往返時間，太慢時會明確告訴你。

@@ -30,24 +30,27 @@
 
 Windows 10／11，顯示卡（NVIDIA、AMD 或 Intel）要有硬體影像編碼器。
 
-1. 執行 `VipleStream-Server-X.Y.Z-windows-x64-setup.exe`。它會註冊服務、加防火牆規則、安裝 ViGEmBus（Xbox 手把模式要用）與 Steam Controller 轉發驅動，並詢問一次是否提供匿名 log。取消勾選 Steam Controller 轉發驅動只是安裝時先不裝；之後第一次有用戶端轉發 Steam Controller 時，server 仍會自己安裝。
+1. 執行 `VipleStream-Server-X.Y.Z-windows-x64-setup.exe`。它會註冊服務、加防火牆規則、安裝 ViGEmBus（Xbox 手把模式要用）與 Steam Controller 轉發驅動，並詢問一次是否提供匿名 log。要轉發 Steam Controller 的話，請保持勾選 Steam Controller 轉發驅動：2.1.1 起 server 不會再自己安裝它（之後要補裝，可以再執行一次安裝程式、在安裝資料夾用系統管理員 PowerShell 執行 `.\Install-VipleSCHid.ps1`，或設定 `sc_hid_auto_install = enabled`）。
 2. 開啟 `https://localhost:47990`，接受自簽憑證的警告，建立 Web UI 的帳號密碼。
 
 選用項目：
 
 - *要在 Steam Frame 玩 VR：* 裝好 Steam 與 SteamVR，並保持有 Windows 使用者登入且未鎖定（鎖定畫面或主控台沒有使用者時 VR 會拒絕開始）。VR 串流開始時，server 會自己部署並註冊 SteamVR driver，不必手動安裝。
+- *雙顯卡 VR 加速（2.1.1 起）：* 有兩張 NVIDIA 顯示卡時，VR 場次可以讓每隻眼睛各用一張卡算圖與編碼，Windows 上預設啟用，見[雙顯卡 VR 加速](dual_gpu.zh-TW.md)。不必另外安裝任何東西：server 安裝包在 `vr\` 裡附上需要的元件（VipleStream 的 OpenXR runtime `viple_openxr.dll`、雙顯卡 Vulkan layer `VkLayer_viple_dualgpu.dll`、轉色程式 `vr_bgra_to_nv12.ptx`、OpenComposite 與 DXVK），授權與聲明在 `vr\LICENSE` 與 `vr\THIRD_PARTY_NOTICES.md`。
 
 **更新：** 預設自動更新。server 每天向 GitHub 檢查一次，有新版就在連續 10 分鐘沒有人串流時下載、用 sha256 驗證後安裝。可以在 Web UI 的 General 分頁「**自動更新**」改成關閉、只通知或自動安裝；也可以在系統匣圖示按右鍵 →「**Check for updates...**」手動檢查。
 
 ### Linux 主機
 
-Ubuntu 26.04 x64。支援平面串流；2.1.1 起主機有 NVIDIA 顯示卡時，也能把 PC VR 串流到 Steam Frame。有兩張同型號的 NVIDIA 顯示卡時，清單上的遊戲會自動啟用[雙顯卡 VR 加速](dual_gpu.zh-TW.md)。
+Ubuntu 26.04 x64。支援平面串流；2.1.1 起主機有 NVIDIA 顯示卡時，也能把 PC VR 串流到 Steam Frame。有兩張 NVIDIA 顯示卡時，[雙顯卡 VR 加速](dual_gpu.zh-TW.md)可以讓每隻眼睛各用一張卡算圖與編碼。
 
 ```bash
 sudo apt install ./VipleStream-Server-X.Y.Z-linux-x64.deb
 ```
 
 安裝時會替安裝者啟用 systemd 使用者服務，並開啟 linger；這個服務掛在圖形工作階段上，要等該使用者登入桌面才會啟動。Web UI 在 `https://localhost:47990`。沒接螢幕的 GNOME／Wayland 主機請設 `capture = kms`。
+
+2.1.1 起，server 只在擷取畫面的執行緒保留擷取需要的額外權限；安裝包安裝時會自動設定，不必另外處理。PC VR 場次期間，server 會關掉這款遊戲的 Steam overlay（它可能讓部分遊戲一開始就凍住，戴頭盔也看不到），結束後再打開。
 
 ### 用戶端
 
@@ -59,6 +62,8 @@ sudo apt install ./VipleStream-Server-X.Y.Z-linux-x64.deb
 | Steam Frame | 一個檔案，見下方。 |
 
 用戶端預設會自動更新：Windows 與 Linux（`.deb` 與 AppImage）啟動時下載、驗證並安裝新版（串流中不會；`.deb` 安裝時會要求輸入系統管理員密碼）；Android 在不計流量的網路下載好之後，請你按「**安裝**」（第一次要允許 VipleStream 安裝應用程式）。可以在設定的「**軟體更新**」修改。
+
+用戶端請和主機一起更新。2.1.1 起，經中繼伺服器送到主機的請求要由已配對的用戶端簽章，主機才接受，所以舊版用戶端經中繼仍看得到主機，但無法開始串流。自己架中繼伺服器的話，`relay_server.py` 也要更新。
 
 <a id="antivirus-zh"></a>
 ### Windows 上被防毒軟體移走時
@@ -108,7 +113,7 @@ Windows 版目前還沒有程式碼簽章。Microsoft Defender 有幾次在自�
    ```
 3. 開啟 `https://localhost:47990`，建立 Web UI 的帳號密碼。設定存在 `config\sunshine.conf`。
 4. 「Xbox 手把模式」需要在主機裝 [ViGEmBus](https://github.com/nefarius/ViGEmBus/releases)（安裝程式會幫你裝，zip 不會）。
-5. Steam Controller 轉發驅動不必手動裝。server 第一次遇到 Steam Controller 時會自己安裝。想先裝好，可以在這個資料夾用系統管理員 PowerShell 執行 `.\Install-VipleSCHid.ps1`。
+5. zip 不會安裝 Steam Controller 轉發驅動，2.1.1 起 server 也不會自己安裝。要轉發 Steam Controller 的話，在這個資料夾用系統管理員 PowerShell 執行 `.\Install-VipleSCHid.ps1`，或設定 `sc_hid_auto_install = enabled`，讓 server 第一次遇到 Steam Controller 時自己安裝。
 
 </details>
 
@@ -123,6 +128,6 @@ Windows 版目前還沒有程式碼簽章。Microsoft Defender 有幾次在自�
 <details>
 <summary>用拆開的兩個檔案安裝 Steam Frame</summary>
 
-把 `VipleStream-Client-X.Y.Z-linux-arm64.flatpak` 和 `VipleStream-SteamFrame-X.Y.Z-linux-arm64-install.sh` 放在頭盔上的同一個資料夾，以一般使用者執行 `bash VipleStream-SteamFrame-X.Y.Z-linux-arm64-install.sh`。`.run` 做的就是這件事。同一份腳本也以 `VipleStream-SteamFrame-Install-X.Y.Z.sh` 再附一次。
+把 `VipleStream-Client-X.Y.Z-linux-arm64.flatpak` 和 `VipleStream-SteamFrame-X.Y.Z-linux-arm64-install.sh` 放在頭盔上的同一個資料夾，以一般使用者執行 `bash VipleStream-SteamFrame-X.Y.Z-linux-arm64-install.sh`。`.run` 做的就是這件事。
 
 </details>

@@ -1,22 +1,27 @@
 <!--
-2.1.1 的 release notes 草稿（2.0.417 之後的全部改動；版號從 2.0.x 跳到 2.1.x）。發佈時：
-1. 定稿後存成 docs/releases/v2.1.1.md（格式見 v2.0.417.md：英文在前、`# 繁體中文` 分隔行不可改）；
-2. 把這個檔清回只剩這段說明，給再下一版用。
-每一條都要兩種語言對等，功能名稱照介面上的字。這個檔不是已發佈版本的紀錄，可以隨時改。
+2.1.1 的 release notes 草稿（2.0.417 之後的全部改動，寫到 2.0.560；版號從 2.0.x 跳到 2.1.x）。發佈時：
+1. 定稿後存成 docs/releases/v2.1.1.md（格式見 v2.0.417.md：英文在前、`# 繁體中文` 分隔行不可改）。
+   語言切換連結已經照 CLAUDE.md（2026-11-27）寫成 v2.1.1.md 的完整網址，release 內文直接用；
+   存成 v2.1.1.md 時可以照留，或像 v2.0.417.md 改成頁內的 #zh-tw／#en。
+2. release 標題（--title）：v2.1.1 — Dual-GPU VR acceleration on Windows and Linux, PC VR from Linux hosts, security fixes ｜ Windows 與 Linux 的雙顯卡 VR 加速、Linux 主機的 PC VR、安全性修正
+3. 發佈前要確認：Windows server 的安裝程式與 zip 真的帶了 vr\（OpenXR runtime、雙顯卡 layer、OpenComposite、DXVK、PTX 與授權檔）；
+   已知限制裡寫「還沒在實機上驗」的項目，驗過就拿掉；頭盔的新字串補好翻譯後，改掉已知限制裡翻譯那一條。
+4. 把這個檔清回只剩這段說明，給再下一版用。
+每一條都要兩種語言對等，功能名稱照介面上的字。安全性修正只寫到影響與強化的層級，不寫觸發方式。這個檔不是已發佈版本的紀錄，可以隨時改。
 -->
 
-## v2.1.1 — PC VR from Linux hosts, dual-GPU VR acceleration, security fixes
+## v2.1.1 — Dual-GPU VR acceleration on Windows and Linux, PC VR from Linux hosts, security fixes
 
-<a id="en"></a>**English** · [繁體中文](#zh-tw)
+<a id="en"></a>**English** · [繁體中文](https://github.com/finaltwinsen/VipleStream/blob/main/docs/releases/v2.1.1.md#zh-tw)
 
-This release collects everything since 2.0.417 and starts the 2.1 series. A Linux host can now stream PC VR to the Steam Frame, and a Linux host with two NVIDIA cards of the same model can render and encode each eye on its own card. It also fixes a flaw in 2.0.417 that let any device on the local network, without pairing, crash the host again and again, so please update your host. The Windows client now uses OpenSSL for TLS, the headset takes you to the host desktop when Steam is waiting for an answer there, streams hold up better when the host's upload stalls, and the web UI and the Android app are translated into many more languages.
+This release collects everything since 2.0.417 and starts the 2.1 series. A host with two NVIDIA graphics cards can now render and encode each eye on its own card, on Windows and on Linux ("Dual-GPU VR acceleration"); a new headset setting chooses Automatic, On or Off. A Linux host can now stream PC VR to the Steam Frame. When a way of running a VR game does not work, the host now falls back by itself and remembers what works for that game. Security fixes tighten pairing, the host's HTTP ports, QUIC and the relay. 2.0.417 could be crashed by a device on the local network without pairing, so please update the host, and update the clients with it: connections through a relay now need a paired client's signature. The Windows client now uses OpenSSL for TLS, the headset takes you to the host desktop when Steam is waiting for an answer there, streams hold up better when the host's upload stalls, and the web UI and the Android app are translated into many more languages.
 
 ### Assets
 Release files use one naming pattern: `VipleStream-<component>-<version>-<system>-<architecture>`. From this release the old short file names are no longer uploaded; see Upgrade.
 
 | File | Description |
 |---|---|
-| `VipleStream-Server-2.1.1-windows-x64-setup.exe` | **Windows server installer (recommended for a first install)**: registers the service, adds firewall rules, installs ViGEmBus and the Steam Controller forwarding driver (selected by default, can be unticked), and asks once about anonymous logs |
+| `VipleStream-Server-2.1.1-windows-x64-setup.exe` | **Windows server installer (recommended for a first install)**: registers the service, adds firewall rules, installs ViGEmBus and the Steam Controller forwarding driver (selected by default, can be unticked), and asks once about anonymous logs. Also installs the parts that dual-GPU VR acceleration needs on Windows |
 | `VipleStream-Client-2.1.1-windows-x64-setup.exe` | Windows client installer |
 | `VipleStream-Client-2.1.1-windows-x64.zip` | Windows client (portable) |
 | `VipleStream-Server-2.1.1-windows-x64.zip` | Windows server (portable; also used by self-update) |
@@ -30,15 +35,22 @@ Release files use one naming pattern: `VipleStream-<component>-<version>-<system
 | `VipleStream-Drivers-2.1.1-windows-x64.zip` | Windows drivers on their own (same content as in the Server zip, with a README) |
 
 ### What's new
-- **PC VR from a Linux host**: a Linux host with an NVIDIA graphics card can now stream PC VR to the Steam Frame. It turns itself on when the host has an NVIDIA card (`vr_linux_capture = disabled` turns it off). The headset's game list shows the VR games in the host's Steam library, checked again every 15 seconds; games are started through Steam as usual (Proton games included) and closed when the session ends. Head and controller tracking, buttons and vibration reach the game, and OpenVR games connect through xrizer. The server package now carries everything this needs. Bitrate changes now reach the Linux VR encoder during a session; before, it stayed at the starting bitrate (150 Mbps by default) for the whole session.
-- **Dual-GPU VR acceleration** (Linux host): with two NVIDIA cards of the same model (at least 4 GB each), each eye is rendered and encoded on its own card. It turns on by itself for the games on the list: Eleven Table Tennis, The Thrill of the Fight, PowerBeatsVR, Toy Trains, Tiny Flock and Sword Trip; other games use one card as before. Measured at 2160×2160 per eye and 144 Hz: Eleven Table Tennis went from 99.5 to 135.1 rendered fps, and The Thrill of the Fight and PowerBeatsVR reach 144. With one card the host sent fewer frames than the game rendered (66–108 fps); with two cards both numbers matched.
-  - If a game turns out not to work across two cards, the first card takes over both eyes without breaking the picture and the headset shows "Dual-GPU VR acceleration: turned off (…)". If the second card itself fails, the session ends with a message. Either way the host remembers the game and uses one card for it until you clear the entry.
-  - The VR page of the host's web settings has "Dual-GPU VR acceleration" ("Automatic (recommended)" / "Disabled"), "Try games that are not on the list", whether this host qualifies and why, and the failed games with "Clear". While the game starts, the headset shows the ODD-EYE DRIVE intro instead of a black screen. Details: [Dual-GPU VR acceleration](https://github.com/finaltwinsen/VipleStream/blob/main/docs/dual_gpu.md).
+- **Dual-GPU VR acceleration** (Windows and Linux hosts): with two NVIDIA graphics cards, each eye is rendered and encoded on its own card. A Vulkan layer on the host does this, so games need no support of their own. On a Linux host it comes with PC VR (below); on a Windows host it is new and on by default.
+  - New headset setting **"Dual-GPU VR acceleration"** (under "VR Streaming (Steam Frame)"): **"Automatic"** (default) uses two cards when the host has two suitable cards (at least 4 GB each, the same model or close in speed) and the game is on the list of checked games, and goes back to one card if two cards are slower or something goes wrong. **"On"** uses two cards whenever possible, also for games that have not been checked and for two cards of different speed, goes back only on errors, and tells you when a session still has to use one card. **"Off"** always uses one card. On the host, "Dual-GPU VR acceleration" set to "Disabled" on the VR page of the web settings turns it off for every client.
+  - The list of checked games: Eleven Table Tennis, The Thrill of the Fight, PowerBeatsVR, Toy Trains, Tiny Flock and Sword Trip. With "On" we also ran Moss, Moss: Book II, All-In-One Sports VR, Pixel Dungeon VR, DeoVR and Dance Dash on two cards. Which games ran on which system, and what the host needs: [Dual-GPU VR acceleration](https://github.com/finaltwinsen/VipleStream/blob/main/docs/dual_gpu.md).
+  - **Windows host**: a session on two cards runs the game on VipleStream's own OpenXR runtime instead of SteamVR, with OpenVR games going through OpenComposite and Direct3D 11 games through DXVK. Games that use OpenXR directly work too, and the host finds each game's real executable and graphics API in its Steam folder, so games that are not on the list can be tried with "On". The server now installs these parts (VipleStream's OpenXR runtime, the dual-GPU Vulkan layer, OpenComposite and DXVK) in the `vr` folder of its install directory, with their licenses. A Windows host with one card, and every session that does not use two cards, goes through SteamVR as before.
+  - On our Linux test host (two GTX 1660 Ti, 2160×2160 per eye, 144 Hz, real headset), The Thrill of the Fight and PowerBeatsVR send 144 fps on two cards against 108 and 82 fps on one, and Eleven Table Tennis (after its latest update) about 142 fps. Moss and Moss: Book II, Unreal Engine games that draw both eyes into one side-by-side picture, split across the two cards as well: on an emulated headset about 72 → 102–107 fps and 62 → 107 fps. During these sessions the game's window on the host desktop, which nobody in the headset sees, is refreshed 30 times a second instead of at the game's frame rate, which gave about 9–11% more frames in Toy Trains and Moss: Book II.
+  - While the game starts, the headset shows the ODD-EYE DRIVE intro instead of a black screen.
+- **VR games fall back by themselves and remember what works**: each PC VR launch starts with the best way the host has for the game (two cards, then one card on VipleStream's own VR runtime, then SteamVR on Windows) and steps down when a check fails: the game does not connect or shows no picture, the picture stays black, the second card fails or gets too hot, or, with "Automatic", two cards turn out slower than one or do not really share the work. Going from two cards to one happens in the same launch: the first card takes over both eyes without a break, or the game is started again on one card and the headset says so. On Windows, a game that cannot run on VipleStream's runtime ends that launch with a message and runs through SteamVR from the next launch. The host keeps the result for each game and Steam build, skips what failed next time, and tries the best way again after the game updates. The VR page of the host's web settings lists these games under "VR game compatibility", with "Clear" and "Clear all". If you share anonymous logs, each PC VR launch adds one line with the game's Steam ID and build, how it ended up running and why (no names or paths).
+- **PC VR from a Linux host**: a Linux host with an NVIDIA graphics card can now stream PC VR to the Steam Frame. It turns itself on when the host has an NVIDIA card (`vr_linux_capture = disabled` turns it off). The headset's game list shows the VR games in the host's Steam library, checked again every 15 seconds; games are started through Steam as usual (Proton games included) and closed when the session ends. Head and controller tracking, buttons and vibration reach the game, and OpenVR games connect through xrizer. The server package now carries everything this needs. Bitrate changes now reach the Linux VR encoder during a session; before, it stayed at the starting bitrate (150 Mbps by default) for the whole session. During a VR session Steam's overlay is turned off for the game: it could freeze some games (Moss: Book II among them) right after the first frame, and it cannot be seen in the headset anyway.
 - **Security fixes**:
-  - In 2.0.417 any device on the local network could make the host's server exit, without pairing, by disconnecting in the middle of a request to the HTTP, web UI or RTSP port: all streams dropped, the service restarted about 3 seconds later, and it could be repeated. Fixed, together with related hardening of the RTSP and web UI handling and of input checks.
-  - "Receive file from client..." in the host's tray menu let the host browse the client's folders and take any file, without the client agreeing. Now the client opens its own file dialog and only the file you pick is sent.
-  - Relay server: a connection that had not registered could overwrite another device's STUN endpoint, and WebSocket frames had no size limit (now 1 MiB). The Windows client now verifies the relay server's TLS certificate (system trust plus host name, or a pinned self-signed certificate).
-  - From a full code review: the desktop client could read past a too-short pairing reply, a host ID could make the Android client write outside its cache folder, and several crashes in the server (stream shutdown, thumbnails, Linux virtual gamepads, Linux audio and NVFBC capture) are fixed.
+  - A flaw in 2.0.417 let a device on the local network crash the host's server without pairing. Fixed; please update the host.
+  - Stricter checks of paired client certificates, limits on request size and on connections for the host's HTTP ports, and stricter checks of data that arrives over QUIC, the control connection, RTSP and mDNS. These come from a full code review and a review of the third-party code we ship.
+  - **Connections through a relay now need a paired client's signature**: requests that reach the host through a relay (app list, launch, resume, quit, full host details) must be signed by a paired client, as on a direct connection, and the Windows client now verifies the relay server's TLS certificate. **Older clients can still see the host through a relay but cannot start a stream: update the clients together with the host.** The relay server (`relay_server.py`) also checks what it receives more strictly.
+  - "Receive file from client..." in the host's tray menu now asks the client: the client opens its own file dialog, and only the file you pick is sent.
+  - The Linux server keeps the extra permission that screen capture needs only on its capture thread; the `.deb` sets this up when it installs.
+  - The Windows server no longer installs the Steam Controller forwarding driver by itself when it is missing; the installer does (see Upgrade).
+  - The headset's built-in browser only opens YouTube and Google sign-in pages.
 - **Windows client uses OpenSSL for TLS**: an anonymous log showed a Windows client crashing inside Windows' own TLS library (Schannel) while idle. The Windows client now uses OpenSSL, like the Linux client and the headset; pairing, HTTPS requests to the host, certificate pinning for file transfer and the update check were tested with it, and relay certificate checks with a test program. If the OpenSSL plug-in is missing it falls back to Schannel.
 - **Windows client starts on a clean Windows install**: the client zip and installer now carry the Microsoft Visual C++ runtime files they need (`vcruntime140.dll`, `vcruntime140_1.dll`, `msvcp140.dll` and the others the program imports). Before, a PC that never had the "Visual C++ Redistributable" installed showed a missing-DLL error when starting VipleStream. Nothing changes if you already had it; the download grows by under 1 MB.
 - **Steam dialogs on the host while you wear the headset**: the first time a game starts, Steam may show a dialog on the host desktop (for example a license agreement) that you cannot see in the headset. The host now notices it, and the headset shows the game and what Steam is asking, then opens the host desktop after 3 seconds ("Open now" or "Cancel") so you can answer with the laser pointer; VR comes back by itself when you are done. Desktop and Android clients explain what to do instead. On Linux hosts, games that offer a choice of launch modes start in their VR mode directly, and Steam's first-time shader processing is no longer taken for a dialog.
@@ -57,25 +69,31 @@ Release files use one naming pattern: `VipleStream-<component>-<version>-<system
 - **Headset**: half-rate VR with frame synthesis no longer flashes a whole wrong frame now and then (confirmed on the local network; not yet over a remote link).
 - **Desktop client**: command-line options (`--quic`, `--video-codec`, frame interpolation, `--display-mode` and others) apply to that session only and are no longer saved as your settings. Server-assisted interpolation that switched off because frames arrived late is retried only once frames arrive on time again. On a PC whose graphics driver has no HEVC decoder, the client no longer spends 340–570 ms on HEVC at every start before using H.264. The Windows client updates itself without running a PowerShell script: it checks the sha256, replaces the files itself and restores the old version if anything fails.
 - **Translations**: the 18 client strings that were English in every language in 2.0.417 are translated into all 30 languages. The host web UI got 143 more strings in each of 18 languages and the Android app 154 in each of 25 languages.
-- **Fixes**: the upstream "Featured Apps" page is removed from the host web UI (it downloaded a list from the upstream website); the tray menu's Donate links, which did nothing, are removed; USB controller rumble on Android no longer blocks the main thread, and the Android app no longer hangs when the launcher's shortcut list is full.
+- **Fixes**: the Windows server could crash now and then when one of its threads ended (for example at the end of a PC VR session); a VR game whose Steam name ends with a space (Dance Dash) did not start from the headset and showed no error; the upstream "Featured Apps" page is removed from the host web UI (it downloaded a list from the upstream website); the tray menu's Donate links, which did nothing, are removed; USB controller rumble on Android no longer blocks the main thread, and the Android app no longer hangs when the launcher's shortcut list is full.
 
 ### Known limitations
 - VR streams use HEVC (or H.264). AV1 in VR stays switched off, and Linux hosts do not offer it for VR either. Flat streams are not affected.
 - Linux host PC VR needs an NVIDIA card and a signed-in desktop session, and uses HEVC only. With one card there is no foveated streaming.
-- Dual-GPU VR acceleration works only on Linux hosts and only for the listed games. PowerBeatsVR, Toy Trains, Tiny Flock and Sword Trip have only had a five-minute smoke test on an emulated headset and use cautious settings in which both cards still draw most of the scene, so the gain comes from capturing and encoding each eye on its own card. Eleven Table Tennis averages about 135 fps, not 144. Foveated streaming with two cards has so far been checked only on an emulated headset, and the ODD-EYE DRIVE intro has only run on a headset nobody was wearing; its text is in English (Chinese plus English in the Chinese UI).
+- Dual-GPU VR acceleration needs two NVIDIA cards; an integrated GPU plus one NVIDIA card does not count. "Automatic" uses it only for the six games on the list, and PowerBeatsVR, Toy Trains, Tiny Flock and Sword Trip got on the list with a five-minute smoke test on an emulated headset.
+- The slower card sets the pace, so with two cards of very different speed a game can run slower on two cards than on the faster card alone: Arizona Sunshine Remake did on our Windows test host (an RTX 5060 Ti and a much slower GTX 1660 Ti). The Windows results only show that the games run correctly on two cards. "Automatic" does not use such a pair; "On" does not go back to one card for speed, so choose "Automatic" or "Off" for games that get slower.
+- Windows host: Half-Life: Alyx always runs through SteamVR. The Thrill of the Fight does not start on VipleStream's runtime: its first launch ends with a message, and later launches go through SteamVR. Tilt Brush goes back to one card partway through. Games with anti-cheat, games that only use Direct3D 12 and games that ship their own `d3d11.dll` or `dxgi.dll` are not run on VipleStream's runtime.
+- Going back to one card because two cards are slower needs a one-card frame rate for the same version of the game, recorded in earlier sessions. This check and the three choices of the new headset setting have so far been tested with unit tests only, not yet on real hardware.
+- Foveated streaming with two cards has so far been checked only on an emulated headset, and the ODD-EYE DRIVE intro has only run on a headset nobody was wearing; its text is in English (Chinese plus English in the Chinese UI).
+- The new texts for dual-GPU VR acceleration and for falling back are in English in the headset for now; on the host's web page they are in English and Traditional Chinese.
 - Answering Steam dialogs from the headset has so far been tried with a headset only against a Linux host. If Steam does not carry on after you accept a license agreement, a Linux host starts the game again; that case could not be reproduced to test it again.
 - If you walk out of the SteamVR boundary, the periphery shows your surroundings but the foveated centre still shows the game.
 - A 2D session on a single network link still ends if the host's upload is completely blocked for about 5 seconds or more; multi-link sessions survive it.
 - Remote VR bitrate was tuned with simulated links and a limited number of headset sessions; in some cases it can still climb back faster than the link allows.
 - Most of the new web UI and Android translations are machine translations; only a few languages were spot-checked.
 - One anonymous log from a Linux host still shows a session where audio sent over multipath QUIC did not arrive for a long time while video was fine; the cause is being investigated. Turning off "Enable MP-QUIC multipath transport" avoids it.
-- The Windows builds are still not code-signed, and Microsoft Defender has occasionally flagged one version's `VipleStream.exe` by mistake. What to do is now written down: [If antivirus removes VipleStream on Windows](https://github.com/finaltwinsen/VipleStream/blob/main/docs/install.md#antivirus-en).
 
 ### Upgrade
-- **Update the host**: 2.0.417 can be crashed by any device on the local network (see Security fixes). Windows server: run `VipleStream-Server-2.1.1-windows-x64-setup.exe`, or use "Check for updates..." in the tray menu.
+- **Update the host and the clients together**: 2.0.417 can be crashed by a device on the local network without pairing (see Security fixes), and through a relay a 2.1.1 host only starts streams for 2.1.1 clients. Windows server: run `VipleStream-Server-2.1.1-windows-x64-setup.exe`, or use "Check for updates..." in the tray menu. If you run your own relay server, replace `relay_server.py` with the one from this release.
 - From 2.1.1 only the file names in the table above are uploaded. Installs still on v2.0.338 or earlier look for the old names and cannot update themselves to 2.1.1: install it by hand once ([Install](https://github.com/finaltwinsen/VipleStream/blob/main/docs/install.md)), and automatic updates work again from there.
-- "Receive file from client..." works only when both the host and the client are 2.1.1: a new client refuses the old way of browsing its files. Update them together.
-- Linux host: PC VR turns itself on when an NVIDIA card is present. During a VR session the server points `active_runtime.json` and `openvrpaths.vrpath` in your home folder (and, for dual-GPU sessions, a Vulkan implicit layer) at its own files and puts them back afterwards, unless something else changed them in the meantime; it does not switch them while your own SteamVR, Monado or WiVRn is running. On KDE, `linux_virtual_display = auto` switches the physical screens off during 2D streams; set it to `disabled` to keep the old behaviour.
+- "Receive file from client..." works only when both the host and the client are 2.1.1. Update them together.
+- **Steam Controller forwarding driver (Windows host)**: the server no longer installs it by itself. If you unticked it when you installed the server, run the installer again and keep it ticked, run `Install-VipleSCHid.ps1` from the install folder in an Administrator PowerShell, or set `sc_hid_auto_install = enabled`.
+- **Windows host with two NVIDIA cards**: dual-GPU VR acceleration is on by default for the games on the list when the two cards are the same model or close in speed. During such a session the server points the system's OpenXR runtime and your OpenVR runtime path at its own files, registers its Vulkan layer for that game only, and puts DXVK next to the game's executable when the game needs it (it never replaces files the game ships). Everything is put back when the session ends, or at the next start if the server stopped in between. To keep the old behaviour, choose "Off" in the headset, or set "Dual-GPU VR acceleration" to "Disabled" on the host.
+- Linux host: PC VR turns itself on when an NVIDIA card is present. During a VR session the server points `active_runtime.json` and `openvrpaths.vrpath` in your home folder (and, for sessions on two cards, a Vulkan implicit layer) at its own files, and adds a Vulkan loader settings file that turns Steam's overlay off for the game; it puts them back afterwards, unless something else changed them in the meantime. It does not switch them while your own SteamVR, Monado or WiVRn is running, and it leaves a loader settings file of your own alone. On KDE, `linux_virtual_display = auto` switches the physical screens off during 2D streams; set it to `disabled` to keep the old behaviour.
 - **Android, if your app is called "VipleStream (Debug)"**: that is the debug build that the 1.x releases shipped (package `com.piinsta.debug`). Since 2.0.0 the release APK is a different app, "VipleStream" (package `com.piinsta`), signed with a different key, so installing it does **not** upgrade the old one in place and the old one will never update itself. Install `VipleStream-Android-2.1.1-android-arm.apk`, pair it with each PC again (pairing is stored per app and cannot be carried over), then uninstall "VipleStream (Debug)". If your app is already called "VipleStream", it updates as usual.
 - Other clients update themselves, the Steam Frame included. For a first install use one file per device: the `setup` installers on Windows, the `.deb` packages on Linux, the `.apk` on Android and the `.run` file on the Steam Frame.
 
@@ -85,18 +103,18 @@ Release files use one naming pattern: `VipleStream-<component>-<version>-<system
 
 # 繁體中文
 
-## v2.1.1 — Linux 主機的 PC VR、雙顯卡 VR 加速、安全性修正
+## v2.1.1 — Windows 與 Linux 的雙顯卡 VR 加速、Linux 主機的 PC VR、安全性修正
 
-[English](#en) · **繁體中文**
+[English](https://github.com/finaltwinsen/VipleStream/blob/main/docs/releases/v2.1.1.md#en) · **繁體中文**
 
-這版收錄 2.0.417 之後的所有改動，版號進入 2.1。Linux 主機現在可以把 PC VR 串流到 Steam Frame；Linux 主機有兩張同型號的 NVIDIA 顯示卡時，每隻眼睛可以各用一張卡算圖與編碼。這版也修正 2.0.417 的一個漏洞：區網上任何裝置不用配對就能讓主機一再當掉，請更新主機。Windows client 改用 OpenSSL 處理 TLS；Steam 在主機上等你回答時，頭盔會帶你到主機桌面處理；主機上行卡住時串流撐得比較住；主機網頁介面與 Android App 多了很多語系的翻譯。
+這版收錄 2.0.417 之後的所有改動，版號進入 2.1。主機有兩張 NVIDIA 顯示卡時，現在可以讓每隻眼睛各用一張卡算圖與編碼，Windows 與 Linux 都支援（「雙顯卡 VR 加速」）；頭盔設定多了自動、啟用、關閉三種選擇。Linux 主機現在可以把 PC VR 串流到 Steam Frame。VR 遊戲某種跑法不行時，主機現在會自己退到可行的跑法，並記住這款遊戲用哪種可以。安全性修正收緊了配對、主機的 HTTP 埠、QUIC 與中繼（relay）的檢查。2.0.417 在區網上不用配對就能被弄當，請更新主機，也請一起更新 client：經中繼的連線現在需要已配對 client 的簽章。Windows client 改用 OpenSSL 處理 TLS；Steam 在主機上等你回答時，頭盔會帶你到主機桌面處理；主機上行卡住時串流撐得比較住；主機網頁介面與 Android App 多了很多語系的翻譯。
 
 ### Asset
 發行檔名統一成 `VipleStream-<元件>-<版號>-<系統>-<架構>`。這版起不再上傳舊的短檔名，見 Upgrade。
 
 | 檔案 | 說明 |
 |---|---|
-| `VipleStream-Server-2.1.1-windows-x64-setup.exe` | **Windows server 安裝程式（第一次安裝建議用這個）**：註冊服務、加防火牆規則、安裝 ViGEmBus 與 Steam Controller 轉發驅動（預設勾選，可取消），並詢問一次是否提供匿名 log |
+| `VipleStream-Server-2.1.1-windows-x64-setup.exe` | **Windows server 安裝程式（第一次安裝建議用這個）**：註冊服務、加防火牆規則、安裝 ViGEmBus 與 Steam Controller 轉發驅動（預設勾選，可取消），並詢問一次是否提供匿名 log。也會安裝 Windows 上雙顯卡 VR 加速需要的元件 |
 | `VipleStream-Client-2.1.1-windows-x64-setup.exe` | Windows client 安裝程式 |
 | `VipleStream-Client-2.1.1-windows-x64.zip` | Windows client（免安裝） |
 | `VipleStream-Server-2.1.1-windows-x64.zip` | Windows server（免安裝；自動更新也用這個） |
@@ -110,15 +128,22 @@ Release files use one naming pattern: `VipleStream-<component>-<version>-<system
 | `VipleStream-Drivers-2.1.1-windows-x64.zip` | Windows 驅動程式獨立包（內容與 Server zip 裡的相同，附 README） |
 
 ### What's new
-- **Linux 主機的 PC VR**：有 NVIDIA 顯示卡的 Linux 主機現在可以把 PC VR 串流到 Steam Frame。主機有 NVIDIA 卡就會自動開啟（`vr_linux_capture = disabled` 可以關掉）。頭盔的遊戲清單會列出主機 Steam 收藏庫裡的 VR 遊戲，每 15 秒重新檢查；遊戲照常由 Steam 開啟（含 Proton 遊戲），場次結束時關閉。頭部與手把的追蹤、按鍵與震動都會傳到遊戲，OpenVR 遊戲經 xrizer 接上。server 安裝包現在附上需要的所有元件。串流中調整碼率現在真的會套用到 Linux 的 VR 編碼器；以前整場停在開場的碼率（預設 150 Mbps）。
-- **雙顯卡 VR 加速**（Linux 主機）：有兩張同型號的 NVIDIA 顯示卡（各至少 4 GB）時，每隻眼睛各用一張卡算圖與編碼。清單上的遊戲會自動啟用：Eleven Table Tennis、The Thrill of the Fight、PowerBeatsVR、Toy Trains、Tiny Flock、Sword Trip；其他遊戲照舊用一張卡。每眼 2160×2160、144 Hz 實測：Eleven Table Tennis 的算圖幀數從 99.5 升到 135.1，The Thrill of the Fight 與 PowerBeatsVR 達到 144。單卡時主機送出的幀數比遊戲算出來的少（66～108 fps），雙顯卡時兩者一致。
-  - 遊戲不適合分到兩張卡時，第一張卡會接手兩隻眼，畫面不中斷，頭盔顯示「雙顯卡 VR 加速：已停用（…）」；第二張卡本身出錯時，這一場會結束並顯示原因。兩種情況主機都會記下來，這款遊戲之後改用一張卡，直到你清除紀錄。
-  - 主機網頁設定的 VR 頁有「雙顯卡 VR 加速」（「自動（建議）」／「關閉」）、「不在清單的遊戲也試用」、這台主機符不符合條件與原因，以及出錯過的遊戲與「清除」鈕。遊戲啟動期間頭盔會播 ODD-EYE DRIVE 過場，不是黑畫面。詳見[雙顯卡 VR 加速](https://github.com/finaltwinsen/VipleStream/blob/main/docs/dual_gpu.zh-TW.md)。
+- **雙顯卡 VR 加速**（Windows 與 Linux 主機）：有兩張 NVIDIA 顯示卡時，每隻眼睛各用一張卡算圖與編碼。這由主機上的 Vulkan layer 完成，遊戲本身不必支援。Linux 主機跟著 PC VR 一起提供（見下）；Windows 主機是新功能，預設啟用。
+  - 頭盔新設定**「雙顯卡 VR 加速」**（在「VR 串流（Steam Frame）」裡）：**「自動」**（預設）在主機有兩張合適的卡（每張至少 4 GB、同型號或速度相近）、遊戲在驗證清單上時用兩張卡，兩張卡比較慢或出問題時改回一張卡。**「啟用」**能用就用，沒驗證過的遊戲、速度不同的兩張卡也用，只有出錯才改回，這一場還是只能用一張卡時會告訴你原因。**「關閉」**一律用一張卡。主機網頁設定 VR 頁的「雙顯卡 VR 加速」設成「關閉」時，所有 client 都不用。
+  - 驗證清單：Eleven Table Tennis、The Thrill of the Fight、PowerBeatsVR、Toy Trains、Tiny Flock、劍途（Sword Trip）。另外選「啟用」實際用兩張卡跑過 Moss、Moss: Book II、All-In-One Sports VR、Pixel Dungeon VR、DeoVR、Dance Dash。哪些遊戲在哪個系統跑過、主機需要什麼：[雙顯卡 VR 加速](https://github.com/finaltwinsen/VipleStream/blob/main/docs/dual_gpu.zh-TW.md)。
+  - **Windows 主機**：用兩張卡的場次，遊戲改跑在 VipleStream 自己的 OpenXR runtime 上、不經 SteamVR；OpenVR 遊戲經 OpenComposite，Direct3D 11 遊戲經 DXVK。直接用 OpenXR 的遊戲也可以；主機會從遊戲的 Steam 資料夾找出實際的執行檔與繪圖 API，所以不在清單上的遊戲也能選「啟用」試。server 現在會把這些元件（VipleStream 的 OpenXR runtime、雙顯卡 Vulkan layer、OpenComposite、DXVK）連同授權裝在安裝目錄的 `vr` 資料夾。只有一張卡的 Windows 主機，以及沒有用兩張卡的場次，照舊經 SteamVR。
+  - 我們的 Linux 測試主機（兩張 GTX 1660 Ti、每眼 2160×2160、144 Hz、真頭盔）：The Thrill of the Fight 與 PowerBeatsVR 用兩張卡送出 144 fps，單卡時是 108 與 82 fps；Eleven Table Tennis（最近一次更新後）約 142 fps。把兩眼並排畫在同一張圖上的 Unreal Engine 遊戲 Moss 與 Moss: Book II 也分得到兩張卡：模擬頭盔上約 72 → 102～107 fps 與 62 → 107 fps。這些場次裡，遊戲在主機桌面上的視窗（戴頭盔的人看不到）改成每秒更新 30 次，不再跟著遊戲幀率，Toy Trains 與 Moss: Book II 因此多了約 9～11% 的幀數。
+  - 遊戲啟動期間頭盔會播 ODD-EYE DRIVE 過場，不是黑畫面。
+- **VR 遊戲會自己退到可行的跑法，並記住**：每次啟動 PC VR 遊戲，都先用主機能用的最好跑法（兩張卡，再來是一張卡跑 VipleStream 自己的 VR runtime，最後是 SteamVR（Windows）），檢查沒過就往下退：遊戲沒接上或沒有畫面、畫面一直全黑、第二張卡出錯或過熱，或在「自動」下兩張卡反而比一張慢、工作沒有真的分開。從兩張卡退到一張在同一次啟動裡完成：第一張卡接手兩隻眼、畫面不中斷，或改用一張卡重開遊戲並在頭盔上說明。Windows 上跑不了 VipleStream 的 runtime 的遊戲，那一次啟動會結束並顯示訊息，下一次啟動起經 SteamVR。主機依遊戲與 Steam 版本（build）記下結果，下次略過失敗過的跑法，遊戲更新後再試一次最好的跑法。主機網頁設定的 VR 頁在「VR 遊戲相容性」列出這些遊戲，有「清除」與「全部清除」。有提供匿名 log 的話，每次啟動 PC VR 遊戲會多一行：遊戲的 Steam 編號與版本、最後用哪種跑法、為什麼（不含名稱與路徑）。
+- **Linux 主機的 PC VR**：有 NVIDIA 顯示卡的 Linux 主機現在可以把 PC VR 串流到 Steam Frame。主機有 NVIDIA 卡就會自動開啟（`vr_linux_capture = disabled` 可以關掉）。頭盔的遊戲清單會列出主機 Steam 收藏庫裡的 VR 遊戲，每 15 秒重新檢查；遊戲照常由 Steam 開啟（含 Proton 遊戲），場次結束時關閉。頭部與手把的追蹤、按鍵與震動都會傳到遊戲，OpenVR 遊戲經 xrizer 接上。server 安裝包現在附上需要的所有元件。串流中調整碼率現在真的會套用到 Linux 的 VR 編碼器；以前整場停在開場的碼率（預設 150 Mbps）。VR 場次期間，這款遊戲的 Steam overlay 會關掉：它可能讓部分遊戲（例如 Moss: Book II）在第一張畫面之後就凍住，而且戴頭盔本來就看不到。
 - **安全性修正**：
-  - 2.0.417 的 HTTP、網頁管理、RTSP 三個埠，區網上任何裝置不用配對，只要在請求送到一半時斷線，就能讓主機的 server 結束：所有串流中斷，服務約 3 秒後重啟，而且可以一再重複。已修正，並一起補強 RTSP、網頁管理與輸入檢查。
-  - 主機常駐圖示選單的「Receive file from client...」原本可以讓主機瀏覽 client 的資料夾、取走任意檔案，client 端不必同意。現在改由 client 開自己的選檔視窗，只會送出你選的那個檔案。
-  - 中繼伺服器：沒有註冊的連線能改寫別台裝置的 STUN 端點，WebSocket frame 也沒有大小上限（現在是 1 MiB）。Windows client 現在會驗證中繼伺服器的 TLS 憑證（系統信任加主機名稱，或釘選自簽憑證）。
-  - 全盤程式碼審查找到的問題：桌面 client 遇到過短的配對回應會越界讀取、主機 ID 能讓 Android client 寫到快取資料夾外面，以及 server 的幾個當機（結束串流、縮圖、Linux 虛擬手把、Linux 音訊與 NVFBC 擷取）都已修正。
+  - 2.0.417 有一個漏洞，區網上的裝置不用配對就能讓主機的 server 當掉。已修正，請更新主機。
+  - 更嚴格地檢查已配對 client 的憑證、限制主機 HTTP 埠的請求大小與連線數，並更嚴格地檢查經 QUIC、控制連線、RTSP 與 mDNS 收到的資料。這些來自全盤程式碼審查，以及對隨附第三方程式碼的審查。
+  - **經中繼的連線現在需要已配對 client 的簽章**：經中繼送到主機的請求（App 清單、啟動、繼續、結束、完整的主機資訊）都要由已配對的 client 簽章，條件跟直連相同；Windows client 現在也會驗證中繼伺服器的 TLS 憑證。**舊版 client 經中繼仍看得到主機，但無法開始串流：請和主機一起更新 client。** 中繼伺服器（`relay_server.py`）本身對收到的資料也檢查得更嚴格。
+  - 主機常駐圖示選單的「Receive file from client...」現在會先問 client：由 client 開自己的選檔視窗，只會送出你選的那個檔案。
+  - Linux server 只在擷取畫面的執行緒保留擷取需要的額外權限；`.deb` 安裝時會自動設定。
+  - Windows server 不會再在缺少 Steam Controller 轉發驅動時自己安裝，改由安裝程式安裝（見 Upgrade）。
+  - 頭盔內建的瀏覽器只開 YouTube 與 Google 登入頁。
 - **Windows client 改用 OpenSSL 處理 TLS**：匿名 log 裡有一次 Windows client 閒置時在 Windows 內建的 TLS 函式庫（Schannel）裡當掉。Windows client 現在和 Linux client、頭盔一樣用 OpenSSL；配對、對主機的 HTTPS、檔案傳輸的憑證比對與更新檢查都用它實際測過，中繼連線的憑證檢查用測試程式驗過。OpenSSL 外掛不在時會退回 Schannel。
 - **Windows client 在全新安裝的 Windows 上也開得起來**：client 的 zip 與安裝程式現在自帶需要的 Microsoft Visual C++ 執行元件（`vcruntime140.dll`、`vcruntime140_1.dll`、`msvcp140.dll`，以及程式匯入的其他幾個）。以前沒裝過「Visual C++ 可轉散發套件」的電腦，啟動 VipleStream 會跳出找不到 DLL 的錯誤。原本就裝過的電腦沒有差別；下載檔多不到 1 MB。
 - **戴著頭盔處理主機上的 Steam 對話框**：第一次開某款遊戲時，Steam 可能在主機桌面跳出對話框（例如授權合約），戴著頭盔看不到。現在主機會偵測到，頭盔顯示遊戲名稱與 Steam 在問什麼，3 秒後開啟主機桌面（可按「立即開啟」或「取消」），讓你用雷射指標處理；處理完會自動回到 VR。桌面與 Android client 則會說明該怎麼做。Linux 主機上，有多種啟動方式可選的遊戲會直接用 VR 模式開啟，Steam 第一次處理著色器也不會再被當成對話框。
@@ -137,24 +162,30 @@ Release files use one naming pattern: `VipleStream-<component>-<version>-<system
 - **頭盔**：半速 VR 補幀時不再偶爾閃一整張錯的畫面（區網上戴著頭盔確認過，外地線路還沒）。
 - **桌面 client**：命令列參數（`--quic`、`--video-codec`、補幀、`--display-mode` 等）只用在那一場，不會再被存成你的設定。主機協力補幀因為收到的幀太慢而停用後，要等收幀恢復準時才會再試。顯示卡驅動沒有 HEVC 解碼的電腦，每次啟動不再先花 340～570 ms 試 HEVC 才改用 H.264。Windows client 自動更新不再執行 PowerShell 腳本：由程式自己核對 sha256、換檔，任何一步失敗就還原舊版。
 - **翻譯**：2.0.417 在所有語系都顯示英文的 18 句 client 字串，30 個語系都補齊了。主機網頁介面 18 個語系各補 143 句，Android App 25 個語系各補 154 句。
-- **修正**：主機網頁介面拿掉上游的「精選應用程式」頁（它會向上游網站下載清單）；常駐圖示選單裡點了沒反應的 Donate 連結拿掉；Android 的 USB 手把震動不再卡住主執行緒，桌面捷徑滿了時 App 也不會再卡住。
+- **修正**：Windows server 在某個執行緒結束時偶爾會當掉（例如 PC VR 場次結束時）；Steam 上名稱結尾多一個空白的 VR 遊戲（Dance Dash）從頭盔開不起來，也沒有任何錯誤；主機網頁介面拿掉上游的「精選應用程式」頁（它會向上游網站下載清單）；常駐圖示選單裡點了沒反應的 Donate 連結拿掉；Android 的 USB 手把震動不再卡住主執行緒，桌面捷徑滿了時 App 也不會再卡住。
 
 ### 已知限制
 - VR 串流用 HEVC（或 H.264）。VR 的 AV1 仍然關閉，Linux 主機的 VR 也不提供 AV1。平面串流不受影響。
 - Linux 主機的 PC VR 需要 NVIDIA 顯示卡與已登入的桌面工作階段，只用 HEVC。單卡時沒有注視點串流。
-- 雙顯卡 VR 加速只支援 Linux 主機與清單上的遊戲。PowerBeatsVR、Toy Trains、Tiny Flock、Sword Trip 只在模擬頭盔上做過五分鐘的冒煙測試，用的是保守設定，兩張卡仍然各自畫大部分的場景，好處來自每隻眼睛在自己那張卡上擷取與編碼。Eleven Table Tennis 平均約 135 fps，沒有到 144。雙顯卡下的注視點串流目前只在模擬頭盔上驗過，ODD-EYE DRIVE 過場也只在沒有人戴的頭盔上跑過；過場文字是英文（中文介面是中文加英文）。
+- 雙顯卡 VR 加速需要兩張 NVIDIA 顯示卡，內顯加一張 NVIDIA 卡不算。「自動」只對清單上的六款遊戲使用；其中 PowerBeatsVR、Toy Trains、Tiny Flock、劍途（Sword Trip）是憑模擬頭盔上五分鐘的冒煙測試進清單的。
+- 速度由較慢的那張卡決定，所以兩張卡速度差很多時，遊戲用兩張卡可能比只用較快那張還慢：Arizona Sunshine Remake 在我們的 Windows 測試主機（一張 RTX 5060 Ti 加一張慢很多的 GTX 1660 Ti）上就是這樣。Windows 的結果只證明了這些遊戲能正確地用兩張卡跑。「自動」不會用這種組合；「啟用」不會因為速度改回一張卡，變慢的遊戲請選「自動」或「關閉」。
+- Windows 主機：Half-Life: Alyx 一律經 SteamVR。The Thrill of the Fight 在 VipleStream 的 runtime 上起不來：第一次啟動會結束並顯示訊息，之後的啟動經 SteamVR。Tilt Brush 會中途改回一張卡。有反作弊的遊戲、只用 Direct3D 12 的遊戲，以及自帶 `d3d11.dll` 或 `dxgi.dll` 的遊戲，不會跑在 VipleStream 的 runtime 上。
+- 因為兩張卡比較慢而改回一張卡，需要同一版遊戲在之前的場次記下的單卡幀率。這項檢查與頭盔新設定的三個選項目前只用單元測試驗過，還沒在實機上驗。
+- 雙顯卡下的注視點串流目前只在模擬頭盔上驗過，ODD-EYE DRIVE 過場也只在沒有人戴的頭盔上跑過；過場文字是英文（中文介面是中文加英文）。
+- 雙顯卡 VR 加速與退回單卡的新字串，頭盔上目前是英文；主機網頁上有英文與繁體中文。
 - 在頭盔裡處理 Steam 對話框，目前只有連 Linux 主機時戴著頭盔用過。接受授權合約後 Steam 沒有繼續啟動時，Linux 主機會重新啟動遊戲；這個情況沒能再重現來測。
 - 走出 SteamVR 邊界時，周邊會顯示現實環境，但中間的注視點仍是遊戲畫面。
 - 只有一條網路連線的 2D 場次，主機上行完全卡住約 5 秒以上時仍會結束；多連線的場次撐得住。
 - 外地 VR 的碼率控制是用模擬線路與有限的頭盔場次調的；某些情況下回升仍可能比線路承受得了的快。
 - 主機網頁介面與 Android 新補的翻譯大多是機器翻譯，只抽查了少數幾個語系。
 - 有一份 Linux 主機的匿名 log，音訊走 MP-QUIC 時有很長一段時間沒送到，影像正常；原因調查中。關掉「啟用 MP-QUIC 多路徑傳輸」可以避開。
-- Windows 版仍然沒有程式碼簽章，Microsoft Defender 偶爾會把某一版的 `VipleStream.exe` 誤判成惡意程式。處理方式已寫成文件：[Windows 上被防毒軟體移走時](https://github.com/finaltwinsen/VipleStream/blob/main/docs/install.zh-TW.md#antivirus-zh)。
 
 ### Upgrade
-- **請更新主機**：2.0.417 可以被區網上任何裝置弄當（見「安全性修正」）。Windows server：執行 `VipleStream-Server-2.1.1-windows-x64-setup.exe`，或用常駐圖示選單的「Check for updates...」。
+- **請一起更新主機與 client**：2.0.417 在區網上不用配對就能被弄當（見「安全性修正」），而 2.1.1 的主機經中繼只會替 2.1.1 的 client 開始串流。Windows server：執行 `VipleStream-Server-2.1.1-windows-x64-setup.exe`，或用常駐圖示選單的「Check for updates...」。自己架中繼伺服器的話，`relay_server.py` 也換成這一版的。
 - 2.1.1 起只上傳上表的檔名。還停在 v2.0.338 或更早的已安裝程式只會找舊檔名，沒辦法自動更新到 2.1.1：請手動安裝一次（[安裝說明](https://github.com/finaltwinsen/VipleStream/blob/main/docs/install.zh-TW.md)），之後就能照常自動更新。
-- 「Receive file from client...」要主機與 client 都是 2.1.1 才能用：新版 client 會拒絕舊的瀏覽檔案方式。請一起更新。
-- Linux 主機：有 NVIDIA 卡時 PC VR 會自動開啟。VR 場次期間，server 會把你家目錄裡的 `active_runtime.json`、`openvrpaths.vrpath`（雙顯卡場次還有一個 Vulkan implicit layer）指向自己的檔案，結束後改回來；中途被別的程式改過就不動。你自己的 SteamVR、Monado 或 WiVRn 正在跑時不會切換。KDE 上 `linux_virtual_display = auto` 會在 2D 串流期間關掉實體螢幕；想維持舊行為請設成 `disabled`。
+- 「Receive file from client...」要主機與 client 都是 2.1.1 才能用。請一起更新。
+- **Steam Controller 轉發驅動（Windows 主機）**：server 不會再自己安裝。安裝 server 時取消勾選過的話，請再執行一次安裝程式並保持勾選、在安裝資料夾用系統管理員 PowerShell 執行 `Install-VipleSCHid.ps1`，或設定 `sc_hid_auto_install = enabled`。
+- **有兩張 NVIDIA 顯示卡的 Windows 主機**：兩張卡同型號或速度相近時，清單上的遊戲預設會用雙顯卡 VR 加速。這種場次期間，server 會把系統的 OpenXR runtime 與你的 OpenVR runtime 路徑指向自己的檔案、只替那款遊戲登錄自己的 Vulkan layer，遊戲需要時在遊戲執行檔旁放 DXVK（不會蓋掉遊戲自己帶的檔案）。場次結束時全部改回；server 中途停掉的話，下次啟動時改回。想維持舊行為，在頭盔選「關閉」，或在主機把「雙顯卡 VR 加速」設成「關閉」。
+- Linux 主機：有 NVIDIA 卡時 PC VR 會自動開啟。VR 場次期間，server 會把你家目錄裡的 `active_runtime.json`、`openvrpaths.vrpath`（兩張卡的場次還有一個 Vulkan implicit layer）指向自己的檔案，並加一個讓 Steam overlay 對這款遊戲關閉的 Vulkan loader 設定檔；結束後改回來，中途被別的程式改過就不動。你自己的 SteamVR、Monado 或 WiVRn 正在跑時不會切換；你自己已經有 loader 設定檔時也不動它。KDE 上 `linux_virtual_display = auto` 會在 2D 串流期間關掉實體螢幕；想維持舊行為請設成 `disabled`。
 - **Android：你的 App 名稱是「VipleStream (Debug)」時**：那是 1.x 版發佈的偵錯建置（套件名稱 `com.piinsta.debug`）。2.0.0 起發佈的 APK 是另一個 App「VipleStream」（套件名稱 `com.piinsta`），簽章金鑰也不同，所以安裝它**不會**原地升級舊的那一個，舊的也永遠不會自己更新。請安裝 `VipleStream-Android-2.1.1-android-arm.apk`，跟每一台電腦重新配對（配對資料跟著 App、帶不過去），再解除安裝「VipleStream (Debug)」。App 名稱已經是「VipleStream」的話，照常更新即可。
 - 其他 client 會自動更新，Steam Frame 也是。第一次安裝每台裝置用一個檔案：Windows 用 `setup` 安裝程式、Linux 用 `.deb`、Android 用 `.apk`、Steam Frame 用 `.run`。
