@@ -743,5 +743,27 @@ TEST(VrWinGameProbe, ResolveGamePolicyAndFilesystemWrapper) {
     EXPECT_TRUE(oxr_res.game()->dxvk);
   }
 
+  // HL:Alyx（546560）：在拒絕清單內，不論 allow_auto 與目錄是否出現 hlvr.exe 都不建檔且回報 Source 2 理由
+  {
+    const auto *rej = wr::find_rejected_game(546560);
+    ASSERT_NE(rej, nullptr);
+    EXPECT_NE(std::string(rej->reason).find("Source 2"), std::string::npos);
+
+    bool probe_called = false;
+    const auto alyx_auto = wr::resolve_game(546560, base, true, [&](const fs::path &) {
+      probe_called = true;
+      return gp::result_t {true, "ok", "", "hlvr", "d3d11", true, true, false};
+    });
+    EXPECT_FALSE(probe_called);
+    EXPECT_FALSE(alyx_auto);
+    EXPECT_EQ(alyx_auto.game(), nullptr);
+    EXPECT_NE(alyx_auto.reject_reason.find("Source 2"), std::string::npos) << alyx_auto.reject_reason;
+    EXPECT_NE(alyx_auto.reject_reason.find("DXVK D3D11"), std::string::npos) << alyx_auto.reject_reason;
+
+    const auto alyx_manual = wr::resolve_game(546560, {}, false);
+    EXPECT_FALSE(alyx_manual);
+    EXPECT_EQ(alyx_manual.reject_reason, alyx_auto.reject_reason);
+  }
+
   fs::remove_all(base, ec);
 }

@@ -91,6 +91,30 @@ namespace vr::win_runtime {
     {488310, "Eleven Table Tennis", true, false, "", "pong_waves_vr"},
   };
 
+  /// 已知無法走 Windows runtime 路徑的遊戲拒絕清單（appid → 理由），resolve_game 遇到直接回 reject_reason
+  struct rejected_game_t {
+    uint32_t steam_appid;
+    const char *name;
+    const char *reason;
+  };
+
+  inline constexpr rejected_game_t kRejectedGames[] = {
+    // Half-Life: Alyx：Source 2 不用我們放的 DXVK D3D11（OpenComposite 中止，XR_ERROR_GRAPHICS_DEVICE_INVALID）；之後可研究 -vulkan
+    {546560, "Half-Life: Alyx", "Source 2 does not use DXVK D3D11"},
+  };
+
+  inline const rejected_game_t *find_rejected_game(uint32_t steam_appid) {
+    if (steam_appid == 0) {
+      return nullptr;
+    }
+    for (const rejected_game_t &r : kRejectedGames) {
+      if (r.steam_appid == steam_appid) {
+        return &r;
+      }
+    }
+    return nullptr;
+  }
+
   /// DXVK 在 exe 旁寫的兩個 log 的檔名（DXVK_LOG_PATH 沒設時寫在工作目錄，Steam 開的遊戲＝exe 所在目錄）。
   /// 不用 DXVK 或沒填 exe_stem 的遊戲回空。exe_stem 含路徑字元時也回空（防表寫錯）
   inline std::vector<std::wstring> dxvk_log_names(const game_t &game) {
@@ -202,12 +226,17 @@ namespace vr::win_runtime {
 
   using probe_fn = std::function<win_game_probe::result_t(const std::filesystem::path &)>;
 
-  /// 先查人工覆寫表 kGames；表上沒有且 allow_auto=true 時，用 probe 從 Steam 安裝目錄建自動設定檔。
+  /// 先查人工覆寫表 kGames 與拒絕清單 kRejectedGames；都不在且 allow_auto=true 時，用 probe 從 Steam 安裝目錄建自動設定檔。
   inline resolved_game_t resolve_game(uint32_t steam_appid, const std::filesystem::path &install_dir, bool allow_auto, const probe_fn &probe) {
     resolved_game_t out;
     if (const game_t *g = find_game(steam_appid)) {
       out.table = g;
       out.from_table = true;
+      return out;
+    }
+    if (const rejected_game_t *rej = find_rejected_game(steam_appid)) {
+      out.name = rej->name ? rej->name : "";
+      out.reject_reason = rej->reason ? rej->reason : "excluded from Windows runtime path";
       return out;
     }
     if (!allow_auto || steam_appid == 0 || install_dir.empty() || !probe) {
@@ -242,6 +271,12 @@ namespace vr::win_runtime {
     return resolve_game(steam_appid, install_dir, allow_auto, [](const std::filesystem::path &dir) {
       return win_game_probe::probe_directory(dir);
     });
+  }
+
+  /// 經自動設定檔探測成立、且使用 DXVK 跑 D3D11 的遊戲（Windows runtime 一卡一眼用來選擇較積極的 layer 設定）
+  inline bool is_auto_dxvk_d3d11(const resolved_game_t &r) {
+    const game_t *g = r.game();
+    return g != nullptr && !r.from_table && r.probed && g->dxvk && r.api == "d3d11";
   }
 
   /// 遊戲 exe 目錄＝Steam 的安裝目錄＋exe_subdir。exe_subdir 不可以是絕對路徑或含 ".."（防表寫錯跑出遊戲資料夾）

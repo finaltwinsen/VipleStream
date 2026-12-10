@@ -270,3 +270,61 @@ TEST(VrDualGpuWin, RuntimePathDualNeedsTheLayerFile) {
   EXPECT_FALSE(d.use);
   EXPECT_NE(d.reason.find("VkLayer_viple_dualgpu.dll"), std::string::npos) << d.reason;
 }
+
+TEST(VrDualGpuWin, WinDxvkD3d11AutoProfileUsesAggressiveLayer) {
+  // Windows DXVK D3D11 自動設定檔：resolve_game 建立、dxvk=true、api=d3d11 → 選用 kWinDxvkTrialLayer
+  wr::resolved_game_t dxvk_d3d11 = wr::resolve_game(999999, L"C:\\Games\\Test", true, [](const std::filesystem::path &) {
+    return vr::win_game_probe::result_t {true, "ok", "", "Game", "d3d11", true, true, false};
+  });
+  ASSERT_TRUE(dxvk_d3d11);
+  EXPECT_TRUE(wr::is_auto_dxvk_d3d11(dxvk_d3d11));
+
+  const auto win_sel = dg::select_layer_profile(999999, true, wr::is_auto_dxvk_d3d11(dxvk_d3d11));
+  EXPECT_TRUE(win_sel.win_dxvk_d3d11_auto);
+  EXPECT_EQ(win_sel.listed, nullptr);
+  EXPECT_EQ(win_sel.layer_profile, dg::win_dxvk_trial_profile());
+  EXPECT_NE(win_sel.layer_profile.find("VIPLE_MIRROR_BDA_DIFF=ignore\n"), std::string::npos);
+  EXPECT_NE(win_sel.layer_profile.find("VIPLE_MIRROR_VRAM_SPECTATOR=1\n"), std::string::npos);
+  EXPECT_NE(win_sel.layer_profile.find("VIPLE_MIRROR_VRAM_LAZY=1\n"), std::string::npos);
+  EXPECT_NE(win_sel.layer_profile.find("VIPLE_MIRROR_VRAM_MINHEAP=1\n"), std::string::npos);
+  EXPECT_NE(win_sel.description.find("Windows DXVK D3D11 auto profile"), std::string::npos);
+
+  // 純 Vulkan 自動設定檔（dxvk=false, api=vulkan）：維持保守設定
+  wr::resolved_game_t vulkan_game = wr::resolve_game(999998, L"C:\\Games\\VkGame", true, [](const std::filesystem::path &) {
+    return vr::win_game_probe::result_t {true, "ok", "", "VkGame", "vulkan", false, true, false};
+  });
+  ASSERT_TRUE(vulkan_game);
+  EXPECT_FALSE(wr::is_auto_dxvk_d3d11(vulkan_game));
+  const auto vk_sel = dg::select_layer_profile(999998, true, wr::is_auto_dxvk_d3d11(vulkan_game));
+  EXPECT_FALSE(vk_sel.win_dxvk_d3d11_auto);
+  EXPECT_EQ(vk_sel.layer_profile, dg::trial_profile());
+  EXPECT_EQ(vk_sel.layer_profile.find("VIPLE_MIRROR_BDA_DIFF=ignore"), std::string::npos);
+  EXPECT_NE(vk_sel.layer_profile.find("VIPLE_MIRROR_VRAM_SPECTATOR=0\n"), std::string::npos);
+  EXPECT_NE(vk_sel.layer_profile.find("VIPLE_MIRROR_VRAM_LAZY=0\n"), std::string::npos);
+  EXPECT_NE(vk_sel.layer_profile.find("VIPLE_MIRROR_VRAM_MINHEAP=1\n"), std::string::npos);
+  EXPECT_NE(vk_sel.description.find("conservative"), std::string::npos);
+
+  // unknown API（dxvk=true, api=unknown）：維持保守設定
+  wr::resolved_game_t unknown_api = wr::resolve_game(999997, L"C:\\Games\\UnkGame", true, [](const std::filesystem::path &) {
+    return vr::win_game_probe::result_t {true, "ok", "", "UnkGame", "unknown", true, true, false};
+  });
+  ASSERT_TRUE(unknown_api);
+  EXPECT_FALSE(wr::is_auto_dxvk_d3d11(unknown_api));
+
+  // Linux 白名單外遊戲（win_dxvk_d3d11_auto=false）：維持保守設定
+  const auto linux_sel = dg::select_layer_profile(999999, true, false);
+  EXPECT_FALSE(linux_sel.win_dxvk_d3d11_auto);
+  EXPECT_EQ(linux_sel.layer_profile, dg::trial_profile());
+  EXPECT_NE(linux_sel.description.find("conservative"), std::string::npos);
+
+  // 人工表 kGames 不算自動設定檔
+  const auto ett = wr::resolve_game(488310, {}, true);
+  ASSERT_TRUE(ett);
+  EXPECT_FALSE(wr::is_auto_dxvk_d3d11(ett));
+
+  // 白名單內的遊戲仍走白名單設定，不被自動設定檔覆寫
+  const auto listed_sel = dg::select_layer_profile(810500, true, true);
+  EXPECT_NE(listed_sel.listed, nullptr);
+  EXPECT_FALSE(listed_sel.win_dxvk_d3d11_auto);
+  EXPECT_EQ(listed_sel.layer_profile, dg::layer_profile(810500));
+}

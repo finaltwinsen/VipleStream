@@ -42,6 +42,15 @@ namespace vr::dualgpu {
     "VIPLE_MIRROR_VRAM_LAZY=0\n"
     "VIPLE_MIRROR_VRAM_MINHEAP=1\n";
 
+  /// 「不在清單也試用」Windows DXVK D3D11 自動設定檔專用（vr_win_game_probe 的 dxvk=true、api=d3d11）：
+  /// DXVK D3D11 取得 buffer 位址不會交給 GPU 使用，因此設 BDA_DIFF=ignore 避免兩張卡位址差異誤退階，
+  /// 並開啟 SPECTATOR 與 LAZY 省下第二張卡工作與顯示記憶體；其餘（MINHEAP 等）照保守設定
+  inline constexpr const char *kWinDxvkTrialLayer =
+    "VIPLE_MIRROR_BDA_DIFF=ignore\n"
+    "VIPLE_MIRROR_VRAM_SPECTATOR=1\n"
+    "VIPLE_MIRROR_VRAM_LAZY=1\n"
+    "VIPLE_MIRROR_VRAM_MINHEAP=1\n";
+
   inline constexpr profile_t kProfiles[] = {
     // DXVK／D3D11、經 xrizer。12-06 真頭盔區網配戴；12-07 顯示記憶體三項（第二張卡省約 400 MB）兩眼逐像素 0 差異
     // 12-09 另一眼的前置繪圖層（左眼的深度 prepass、陰影圖、螢幕空間陰影，每幀 3 層 18 draw）不在第二張卡畫：
@@ -89,6 +98,41 @@ namespace vr::dualgpu {
   /// 「不在清單也試用」：共同設定＋保守設定（kTrialLayer，定義在白名單前面）
   inline std::string trial_profile() {
     return std::string(kCommonLayer) + kTrialLayer;
+  }
+
+  /// 「不在清單也試用」Windows DXVK D3D11 自動設定檔：共同設定＋較積極設定（kWinDxvkTrialLayer）
+  inline std::string win_dxvk_trial_profile() {
+    return std::string(kCommonLayer) + kWinDxvkTrialLayer;
+  }
+
+  struct selected_profile_t {
+    const profile_t *listed = nullptr;
+    bool win_dxvk_d3d11_auto = false;
+    std::string layer_profile;
+    std::string description;  ///< log 用：描述採用哪一組設定
+  };
+
+  /// 依白名單、不在清單試用旗標與是否為 Windows DXVK D3D11 自動設定檔，選出下發給 layer 的設定與 log 描述
+  inline selected_profile_t select_layer_profile(uint32_t steam_appid, bool try_unlisted, bool win_dxvk_d3d11_auto = false) {
+    selected_profile_t out;
+    out.listed = find(steam_appid);
+    if (out.listed) {
+      out.layer_profile = std::string(kCommonLayer) + out.listed->layer;
+      out.description = std::string(out.listed->name) + " (verified " + out.listed->verified + ")";
+      return out;
+    }
+    if (steam_appid != 0 && try_unlisted) {
+      if (win_dxvk_d3d11_auto) {
+        out.win_dxvk_d3d11_auto = true;
+        out.layer_profile = win_dxvk_trial_profile();
+        out.description = "not on the list - trying Windows DXVK D3D11 auto profile (BDA_DIFF=ignore, VRAM_SPECTATOR=1, VRAM_LAZY=1, VRAM_MINHEAP=1)";
+      } else {
+        out.layer_profile = trial_profile();
+        out.description = "not on the list - trying with conservative settings";
+      }
+      return out;
+    }
+    return out;
   }
 
   /// 這款遊戲要下發給 layer 的完整設定（共同設定＋遊戲專屬）。不在白名單回空字串。

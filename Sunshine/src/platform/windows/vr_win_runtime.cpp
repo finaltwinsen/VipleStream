@@ -217,7 +217,7 @@ namespace platf::win_vr {
   }  // namespace
 
   wr::resolved_game_t resolve_game(uint32_t steam_appid, const fs::path &install_dir, bool allow_auto) {
-    if (wr::find_game(steam_appid) != nullptr) {
+    if (wr::find_game(steam_appid) != nullptr || wr::find_rejected_game(steam_appid) != nullptr) {
       return wr::resolve_game(steam_appid, {}, false, nullptr);
     }
     if (!allow_auto || steam_appid == 0) {

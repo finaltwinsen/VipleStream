@@ -32,7 +32,8 @@ Linux 與 Windows server 共用同一套規則。
 
 Windows runtime 路徑原本只收硬編碼表 `kGames` 裡的遊戲；未列在表上的遊戲可由 `resolve_game()` 自動從 Steam 安裝目錄探測建立設定檔，讓相容性階梯能嘗試 `dual`／`runtime`（失敗同樣依 `(appid, buildid)` 記下並退回 `steamvr`）：
 
-- **優先順序與開關**：`kGames` 維持人工覆寫（有寫一律優先）。不在表上的遊戲只在 `vr_dual_gpu_try_unlisted = enabled` 時才自動探測（與 Linux 閘門一致）。
+- **優先順序與開關**：`kGames` 維持人工覆寫（有寫一律優先）；其次查 `kRejectedGames` 拒絕清單（目前含 Half-Life: Alyx `546560`，理由：`Source 2 does not use DXVK D3D11`，遇見即直接拒絕、不跑探測也不走 runtime／雙卡）。不在兩表上的遊戲只在 `vr_dual_gpu_try_unlisted = enabled` 時才自動探測（與 Linux 閘門一致）。
+- **一卡一眼 layer 設定（Windows DXVK D3D11 自動設定檔）**：白名單外遊戲走 Windows runtime 路徑且經 `resolve_game()` 自動設定檔判為 `dxvk=true`、`api=d3d11` 時，採用 `win_dxvk_trial_profile()`（`VIPLE_MIRROR_BDA_DIFF=ignore`、`VIPLE_MIRROR_VRAM_SPECTATOR=1`、`VIPLE_MIRROR_VRAM_LAZY=1`，`VRAM_MINHEAP=1` 等維持保守設定），避免 DXVK D3D11 因兩張卡 BDA 位址不同偶發退階並減輕第二張卡負擔；純 Vulkan、`unknown` API 與 Linux 的白名單外遊戲維持保守 `trial_profile()`。
 - **找遊戲執行檔目錄與主檔名**：
   - 優先以 `steam_appinfo`（`appcache\appinfo.vdf` v28／v29，僅取指定 appid 且全程邊界檢查）篩選 `oslist` 為空或含 `windows`、`osarch` 為空或 `64` 的 `config/launch` 項，依 `type` 優先序 `openxr > vr > 空`（空僅於唯一一項時採用）選出 `preferred_exe` 直接比對清單；`type=openxr` 同步設 OpenXR 提示。
   - 讀不到 appinfo 時退回目錄結構規則：

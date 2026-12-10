@@ -1609,8 +1609,9 @@ namespace vr::orchestrator {
 
       // 1 PRECHECK
       if (!game) {
-        step("precheck", false, "appid is not in the Windows runtime game list", t0);
-        return fail(VIPLE_VR_STATE_CODE_DEPLOY_REFUSED, "appid " + std::to_string(appid) + " is not in the Windows runtime game list");
+        const std::string why = resolved_game.reject_reason.empty() ? "appid is not in the Windows runtime game list" : resolved_game.reject_reason;
+        step("precheck", false, why, t0);
+        return fail(VIPLE_VR_STATE_CODE_DEPLOY_REFUSED, "appid " + std::to_string(appid) + ": " + why);
       }
       const auto console = platf::console::query();
       if (!console.user_on_console || !platform::console_user_present()) {
@@ -1668,19 +1669,17 @@ namespace vr::orchestrator {
         step("precheck", false, "SteamVR is running", t0);
         return fail(VIPLE_VR_STATE_CODE_VRLINK_ACTIVE, "SteamVR is running; not switching the OpenXR/OpenVR runtime under it");
       }
-      // §VR-WIN-DUAL：一卡一眼的 layer 設定（照 run_linux_session）。白名單的遊戲用它的設定；「不在清單也試用」用保守設定；
+      // §VR-WIN-DUAL：一卡一眼的 layer 設定（照 run_linux_session）。白名單的遊戲用它的設定；「不在清單也試用」時，
+      // Windows 自動設定檔的 DXVK D3D11 遊戲用較積極設定（kWinDxvkTrialLayer），純 Vulkan 或未知 API 維持保守設定；
       // 都沒有（只有開發開關 vr_dual_eye 成立）＝不放 layer，runtime 自己擷取並排、display 切成兩眼
       // §VR-COMPAT：opts.no_layer＝同一次啟動裡退單卡：串流形狀照協商（dual_stream），但不放 layer（dual＝false）
       const bool dual_stream = job.neg.dual_eye;
       const bool dual = dual_stream && !opts.no_layer;
       std::string layer_profile;
-      const ::vr::dualgpu::profile_t *dual_prof = nullptr;
       if (dual) {
-        layer_profile = ::vr::dualgpu::layer_profile(appid);
-        dual_prof = ::vr::dualgpu::find(appid);
-        if (!dual_prof && appid != 0 && config::vr.dual_gpu_try_unlisted) {
-          layer_profile = ::vr::dualgpu::trial_profile();
-        }
+        const bool win_dxvk_d3d11_auto = wrt::is_auto_dxvk_d3d11(resolved_game);
+        const ::vr::dualgpu::selected_profile_t sel = ::vr::dualgpu::select_layer_profile(appid, config::vr.dual_gpu_try_unlisted, win_dxvk_d3d11_auto);
+        layer_profile = sel.layer_profile;
         // §VR-DUALGPU B5 開發用：layer 端的故障注入（中途停分眼／停送擷取幀）
         const ::vr::dualgpu::dev_fault_t fault = ::vr::dualgpu::parse_dev_fault(config::vr.dual_gpu_dev_fault);
         if (!layer_profile.empty()) {
@@ -1697,9 +1696,8 @@ namespace vr::orchestrator {
           }
         }
         BOOST_LOG(info) << "[VIPLE-VR-DUAL] layer profile for appid=" << appid << ": "
-                        << (dual_prof                ? std::string(dual_prof->name) + " (verified " + dual_prof->verified + ")" :
-                            !layer_profile.empty() ? std::string("not on the list - trying with conservative settings") :
-                                                     std::string("not on the list - no layer, the runtime captures both eyes side by side"));
+                        << (!sel.description.empty() ? sel.description :
+                                                       std::string("not on the list - no layer, the runtime captures both eyes side by side"));
       }
       const bool want_layer = dual && !layer_profile.empty();
       const wrt::assets_result_t assets = wvr::find_runtime_assets(game->dxvk, want_layer, !game->openxr_native);
@@ -2187,12 +2185,8 @@ namespace vr::orchestrator {
       // §VR-COMPAT：同一次啟動裡退單卡（opts.no_layer）＝沒有設定、不部署 layer，runtime 自己擷取並排
       ipc.steam_appid = appid;
       if (job.neg.dual_eye && !opts.no_layer) {
-        ipc.layer_profile = ::vr::dualgpu::layer_profile(ipc.steam_appid);
-        const ::vr::dualgpu::profile_t *prof = ::vr::dualgpu::find(ipc.steam_appid);
-        if (!prof && ipc.steam_appid != 0 && config::vr.dual_gpu_try_unlisted) {
-          // 「不在清單也試用」：協商已經成立（vr_dualgpu_decision.h），用保守設定
-          ipc.layer_profile = ::vr::dualgpu::trial_profile();
-        }
+        const ::vr::dualgpu::selected_profile_t sel = ::vr::dualgpu::select_layer_profile(ipc.steam_appid, config::vr.dual_gpu_try_unlisted, false);
+        ipc.layer_profile = sel.layer_profile;
         // §VR-DUALGPU B5 開發用：layer 端的故障注入（中途停分眼／停送擷取幀）
         const ::vr::dualgpu::dev_fault_t fault = ::vr::dualgpu::parse_dev_fault(config::vr.dual_gpu_dev_fault);
         if (!ipc.layer_profile.empty()) {
@@ -2208,9 +2202,8 @@ namespace vr::orchestrator {
           }
         }
         BOOST_LOG(info) << "[VIPLE-VR-DUAL] layer profile for appid=" << ipc.steam_appid << ": "
-                        << (prof                       ? std::string(prof->name) + " (verified " + prof->verified + ")" :
-                            !ipc.layer_profile.empty() ? std::string("not on the list - trying with conservative settings") :
-                                                         std::string("not on the list - the layer will not split"));
+                        << (!sel.description.empty() ? sel.description :
+                                                       std::string("not on the list - the layer will not split"));
       }
       set_state(state_e::guard);
       t0 = steady::now();

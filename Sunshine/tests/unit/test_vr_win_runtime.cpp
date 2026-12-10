@@ -257,6 +257,21 @@ TEST(VrWinRuntime, DecideAutoRejectReason) {
   EXPECT_NE(d.reason.find("D3D12"), std::string::npos) << d.reason;
 }
 
+TEST(VrWinRuntime, DecideRejectsHalfLifeAlyx) {
+  const auto rg = wr::resolve_game(546560, L"C:\\Steam\\Half-Life Alyx", true);
+  EXPECT_FALSE(rg);
+  EXPECT_NE(rg.reject_reason.find("Source 2"), std::string::npos) << rg.reject_reason;
+
+  auto in = good_inputs();
+  in.steam_appid = 546560;
+  in.game = rg.game();
+  in.game_why = rg.reject_reason;
+  const auto d = wr::decide(in);
+  EXPECT_FALSE(d.use);
+  EXPECT_NE(d.reason.find("Source 2"), std::string::npos) << d.reason;
+  EXPECT_NE(d.reason.find("DXVK D3D11"), std::string::npos) << d.reason;
+}
+
 TEST(VrWinRuntime, IdleSteamVrStartedByUsDoesNotBlockRuntime) {
   // 使用者自己的 SteamVR（未帶 VipleStream 標記）：照舊擋下，絕不關閉
   {
