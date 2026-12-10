@@ -917,52 +917,77 @@ Jei užtrunka ilgiau, patikrinkite pagrindinį kompiuterį — galbūt Steam Gua
 <context>
     <name>FileTransferClient</name>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="201"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="238"/>
         <source>File transfer: nothing to cancel</source>
         <translation>Failų perdavimas: nėra ką atšaukti</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="219"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="255"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="760"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="826"/>
         <source>File transfer cancelled</source>
         <translation>Failų perdavimas atšauktas</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="435"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="456"/>
         <source>Receiving file: %1 (0%)</source>
         <translation>Gaunamas failas: %1 (0%)</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="459"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="480"/>
         <source>Receiving file: %1 (%2%)</source>
         <translation>Gaunamas failas: %1 (%2%)</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="504"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="525"/>
         <source>Received: %1 → Downloads</source>
         <translation>Gauta: %1 → Atsisiuntimai</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="583"/>
-        <source>Zipping folder: %1…</source>
-        <translation>Glaudinamas aplankas: %1…</translation>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="677"/>
+        <source>Choose a file on this device to send to the host…</source>
+        <translation>Pasirinkite šiame įrenginyje failą, kurį norite siųsti į pagrindinį kompiuterį…</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="686"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="711"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="994"/>
+        <source>VipleStream — Choose a file to send to the host</source>
+        <translation>VipleStream — Pasirinkite failą, kurį siųsti į pagrindinį kompiuterį</translation>
+    </message>
+    <message>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="763"/>
+        <source>Choosing a file to send isn&apos;t available in VR</source>
+        <translation>Failo siuntimui pasirinkti VR režimu negalima</translation>
+    </message>
+    <message>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="766"/>
+        <source>No file picker available on this device (install zenity or kdialog)</source>
+        <translation>Šiame įrenginyje nėra failų pasirinkimo dialogo (įdiekite zenity arba kdialog)</translation>
+    </message>
+    <message>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="769"/>
+        <source>File picker failed (%1)</source>
+        <translation>Failų pasirinkimo dialoge įvyko klaida (%1)</translation>
+    </message>
+    <message>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="597"/>
         <source>Sending: %1 (0%)</source>
         <translation>Siunčiama: %1 (0%)</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="701"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="611"/>
         <source>Sending: %1 (%2%)</source>
         <translation>Siunčiama: %1 (%2%)</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="725"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="630"/>
         <source>Sent: %1</source>
         <translation>Išsiųsta: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="727"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="573"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="632"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="778"/>
         <source>Send failed: %1 (%2)</source>
         <translation>Siuntimas nepavyko: %1 (%2)</translation>
     </message>
@@ -1385,27 +1410,27 @@ Jei užtrunka ilgiau, patikrinkite pagrindinį kompiuterį — galbūt Steam Gua
 <context>
     <name>QPlatformTheme</name>
     <message>
-        <location filename="../main.cpp" line="2161"/>
+        <location filename="../main.cpp" line="2183"/>
         <source>&amp;Yes</source>
         <translation>&amp;Taip</translation>
     </message>
     <message>
-        <location filename="../main.cpp" line="2162"/>
+        <location filename="../main.cpp" line="2184"/>
         <source>&amp;No</source>
         <translation>&amp;Ne</translation>
     </message>
     <message>
-        <location filename="../main.cpp" line="2163"/>
+        <location filename="../main.cpp" line="2185"/>
         <source>OK</source>
         <translation>Gerai</translation>
     </message>
     <message>
-        <location filename="../main.cpp" line="2164"/>
+        <location filename="../main.cpp" line="2186"/>
         <source>Help</source>
         <translation>Pagalba</translation>
     </message>
     <message>
-        <location filename="../main.cpp" line="2165"/>
+        <location filename="../main.cpp" line="2187"/>
         <source>Cancel</source>
         <translation>Atšaukti</translation>
     </message>
@@ -1519,526 +1544,586 @@ Jei užtrunka ilgiau, patikrinkite pagrindinį kompiuterį — galbūt Steam Gua
 <context>
     <name>Session</name>
     <message>
-        <location filename="../streaming/session.cpp" line="832"/>
+        <location filename="../streaming/session.cpp" line="837"/>
         <source>No video received from host.</source>
         <translation>Video negautas iš kompiuterio.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="833"/>
+        <location filename="../streaming/session.cpp" line="838"/>
         <source>Check your firewall and port forwarding rules for port(s): %1</source>
         <translation>Patikrinkite prievadų persiuntimo taisykles ir Firewall prievadui(ams): %1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="838"/>
+        <location filename="../streaming/session.cpp" line="843"/>
         <source>Your network connection isn&apos;t performing well. Reduce your video bitrate setting or try a faster connection.</source>
         <translation>Jūsų tinklo ryšys neveikia gerai. Sumažinkite vaizdo kokybę (Bitrate) arba pabandykite greitesnį tinklą.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="844"/>
+        <location filename="../streaming/session.cpp" line="849"/>
         <source>Something went wrong on your host PC when starting the stream.</source>
         <translation>kažkas nutiko ne taip jūsų host kompiuteryje pradedant transliaciją.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="845"/>
+        <location filename="../streaming/session.cpp" line="850"/>
         <source>Make sure you don&apos;t have any DRM-protected content open on your host PC. You can also try restarting your host PC.</source>
         <translation>Įsitikinkite, kad šiuo metu jūsų host kompiuteryje neatidarytas joks DRM apsaugotas tūrinys. Taip pat galite pabandyti paleisti kompiuterį iš naujo.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="850"/>
+        <location filename="../streaming/session.cpp" line="855"/>
         <source>The host PC reported a fatal video encoding error.</source>
         <translation>Host kompiuteris pranešė apie vaizdo kodavimo klaidą.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="851"/>
+        <location filename="../streaming/session.cpp" line="856"/>
         <source>Try disabling HDR mode, changing the streaming resolution, or changing your host PC&apos;s display resolution.</source>
         <translation>Pabandykite išjungti HDR režimą, pakeisti transliacijos kokybę arba pagrindinio kompiuterio ekrano skiriamąją gebą.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="858"/>
+        <location filename="../streaming/session.cpp" line="863"/>
         <source>The control connection to the host was lost. The network may have dropped briefly or the host went offline. You can try to resume the stream later.</source>
         <translation>Nutrūko valdymo ryšys su serveriu — galbūt trumpam dingo tinklas arba serveris neprisijungęs. Vėliau galite bandyti tęsti transliaciją (resume).</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="867"/>
+        <location filename="../streaming/session.cpp" line="872"/>
         <source>Connection terminated</source>
         <translation>Ryšys nutrauktas</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="868"/>
+        <location filename="../streaming/session.cpp" line="873"/>
         <source>Error code: %1</source>
         <translation>Klaidos kodas: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3029"/>
+        <location filename="../streaming/session.cpp" line="3136"/>
         <source>The version of GeForce Experience on %1 is not supported by this build of Moonlight. You must update Moonlight to stream from %1.</source>
         <translation>Jūsų Moonlight nepalaiko %1 GeForce Experience versijos. Norėdami transliuoti iš %1, turite atnaujinti Moonlight.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3035"/>
+        <location filename="../streaming/session.cpp" line="3142"/>
         <source>Your selection to enable remote desktop mouse mode may cause problems in games.</source>
         <translation>Jūsų pasirinkimas įjungti nuotolinio darbastalio pėlę gali sukelti problemų žaidimuose.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3039"/>
+        <location filename="../streaming/session.cpp" line="3146"/>
         <source>Your settings selection to force software decoding may cause poor streaming performance.</source>
         <translation>Jūsų pasirinktas priverstinis programinis dekodavimas gali pabloginti transliacijos našumą.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3135"/>
+        <location filename="../streaming/session.cpp" line="3242"/>
         <source>Your host PC doesn&apos;t support encoding HEVC.</source>
         <translation>Jūsų pagrindinis kompiuteris nepalaiko HEVC kodavimo.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3153"/>
+        <location filename="../streaming/session.cpp" line="3260"/>
         <source>Using software decoding due to your selection to force HEVC without GPU support. This may cause poor streaming performance.</source>
         <translation>Naudojamas programinis dekodavimas, nes pasirinkote priverstinį HEVC be GPU palaikymo. Tai gali pabloginti transliacijos našumą.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3080"/>
+        <location filename="../streaming/session.cpp" line="3187"/>
         <source>Your host software or GPU doesn&apos;t support encoding AV1.</source>
         <translation>Pagrindinio kompiuterio programinė įranga arba GPU nepalaiko AV1 kodavimo.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3098"/>
+        <location filename="../streaming/session.cpp" line="3205"/>
         <source>Using software decoding due to your selection to force AV1 without GPU support. This may cause poor streaming performance.</source>
         <translation>Naudojamas programinis dekodavimas, nes pasirinkote priverstinį AV1 be GPU palaikymo. Tai gali pabloginti transliacijos našumą.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3200"/>
+        <location filename="../streaming/session.cpp" line="3307"/>
         <source>Your host PC doesn&apos;t support HDR streaming.</source>
         <translation>Jūsų pagrindinis kompiuteris nepalaiko HDR transliacijos.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3192"/>
+        <location filename="../streaming/session.cpp" line="3299"/>
         <source>HDR is not supported using the H.264 codec.</source>
         <translation>Naudojant H.264 kodeką HDR nepalaikomas.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3227"/>
+        <location filename="../streaming/session.cpp" line="3334"/>
         <source>This PC&apos;s GPU doesn&apos;t support AV1 Main10 decoding for HDR streaming.</source>
         <translation>Šio kompiuterio GPU nepalaiko AV1 Main10 dekodavimo HDR transliacijai.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3196"/>
+        <location filename="../streaming/session.cpp" line="3303"/>
         <source>This PC&apos;s GPU doesn&apos;t support 10-bit HEVC or AV1 decoding for HDR streaming.</source>
         <translation>Šio kompiuterio GPU nepalaiko 10 bitų HEVC ar AV1 dekodavimo HDR transliacijai.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3260"/>
+        <location filename="../streaming/session.cpp" line="3367"/>
         <source>Your host PC and client PC don&apos;t support the same HDR video codecs.</source>
         <translation>Jūsų pagrindinis ir kliento kompiuteriai nepalaiko tų pačių HDR vaizdo kodekų.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3364"/>
+        <location filename="../streaming/session.cpp" line="3471"/>
         <source>Video resolutions over 4K are not supported by the H.264 codec.</source>
         <translation>H.264 kodekas nepalaiko didesnės nei 4K raiškos.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5715"/>
+        <location filename="../streaming/session.cpp" line="5913"/>
         <source>Host returned error: %1</source>
         <translation>Pagrindinis kompiuteris grąžino klaidą: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3172"/>
+        <location filename="../streaming/session.cpp" line="3279"/>
         <source>Using software decoding due to your selection to force H.264 without GPU support. This may cause poor streaming performance.</source>
         <translation>Naudojamas programinis dekodavimas, nes pasirinkote priverstinį H.264 be GPU palaikymo. Tai gali pabloginti transliacijos našumą.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1172"/>
+        <location filename="../streaming/session.cpp" line="1178"/>
         <source>This game doesn&apos;t use VR controllers - switched to Xbox controller mode</source>
         <translation>Šis žaidimas nenaudoja VR valdiklių – perjungta į Xbox valdiklio režimą</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1176"/>
+        <location filename="../streaming/session.cpp" line="1182"/>
         <source>Xbox controller mode: on</source>
         <translation>Xbox valdiklio režimas: įjungtas</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1180"/>
+        <location filename="../streaming/session.cpp" line="1186"/>
         <source>Xbox controller mode: off (VR controllers)</source>
         <translation>Xbox valdiklio režimas: išjungtas (VR valdikliai)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1184"/>
+        <location filename="../streaming/session.cpp" line="1190"/>
         <source>Xbox controller mode unavailable: install ViGEmBus on the host</source>
         <translation>Xbox valdiklio režimas nepasiekiamas: įdiekite ViGEmBus pagrindiniame kompiuteryje</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1187"/>
+        <location filename="../streaming/session.cpp" line="1193"/>
         <source>Microphone not available on the host: Steam&apos;s &quot;Steam Streaming Microphone&quot; device was not found</source>
         <translation>Mikrofonas nepasiekiamas pagrindiniame kompiuteryje: „Steam“ įrenginys „Steam Streaming Microphone“ nerastas</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1477"/>
+        <location filename="../streaming/session.cpp" line="1533"/>
         <source>Another headset is using SteamVR on %1 (for example Steam Link). Disconnect it, then try again.</source>
         <translation>Kitas šalmas naudoja SteamVR kompiuteryje %1 (pavyzdžiui, Steam Link). Atjunkite jį ir bandykite dar kartą.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1479"/>
+        <location filename="../streaming/session.cpp" line="1535"/>
         <source>A VR game is already running on %1 without VipleStream. Quit it, then try again.</source>
         <translation>Kompiuteryje %1 jau veikia VR žaidimas be VipleStream. Išeikite iš jo ir bandykite dar kartą.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1481"/>
+        <location filename="../streaming/session.cpp" line="1537"/>
         <source>SteamVR on %1 has to restart, but a VR game is still running there. Quit the game first (Quit Game in the app list), then try again.</source>
         <translation>SteamVR kompiuteryje %1 turi būti paleistas iš naujo, bet ten vis dar veikia VR žaidimas. Pirmiausia išeikite iš žaidimo (programėlių sąraše „Išeiti Iš Žaidimo“) ir bandykite dar kartą.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1484"/>
+        <location filename="../streaming/session.cpp" line="1540"/>
         <source>SteamVR on %1 started in safe mode and blocked the VipleStream driver. Restart SteamVR on the host, then try again.</source>
         <translation>SteamVR kompiuteryje %1 paleistas saugiuoju režimu ir užblokavo VipleStream tvarkyklę. Iš naujo paleiskite SteamVR pagrindiniame kompiuteryje ir bandykite dar kartą.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1486"/>
+        <location filename="../streaming/session.cpp" line="1542"/>
         <source>SteamVR is not installed on %1.</source>
         <translation>Kompiuteryje %1 neįdiegta SteamVR.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1488"/>
+        <location filename="../streaming/session.cpp" line="1544"/>
         <source>Steam is not signed in on %1. Sign in to Steam on the host (for example in desktop mode), then try again.</source>
         <translation>Kompiuteryje %1 neprisijungta prie Steam. Prisijunkite prie Steam pagrindiniame kompiuteryje (pavyzdžiui, darbalaukio režimu) ir bandykite dar kartą.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1490"/>
+        <location filename="../streaming/session.cpp" line="1546"/>
         <source>Nobody is signed in to Windows on %1.</source>
         <translation>Kompiuteryje %1 niekas neprisijungęs prie Windows.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1492"/>
+        <location filename="../streaming/session.cpp" line="1548"/>
         <source>%1 is on the Windows sign-in or lock screen. Sign in on the host, then try again.</source>
         <translation>%1 rodo Windows prisijungimo arba užrakinimo ekraną. Prisijunkite pagrindiniame kompiuteryje ir bandykite dar kartą.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1495"/>
+        <location filename="../streaming/session.cpp" line="1551"/>
         <source>SteamVR on %1 did not start in time. Try again.</source>
         <translation>SteamVR kompiuteryje %1 laiku nepasileido. Bandykite dar kartą.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1505"/>
+        <location filename="../streaming/session.cpp" line="1569"/>
         <source>%1 could not start VR (error %2).</source>
         <translation>%1 nepavyko paleisti VR (klaida %2).</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1531"/>
+        <location filename="../streaming/session.cpp" line="1596"/>
         <source>%1 doesn&apos;t offer VR streaming. It needs VipleStream Server 2.0 or later with PCVR enabled.</source>
         <translation>%1 nesiūlo VR transliacijos. Reikia VipleStream Server 2.0 ar naujesnės versijos su įjungtu PCVR.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1541"/>
-        <location filename="../streaming/session.cpp" line="5347"/>
+        <location filename="../streaming/session.cpp" line="1606"/>
+        <location filename="../streaming/session.cpp" line="5502"/>
         <source>%1 is only reachable through the relay. VR streaming needs a direct connection.</source>
         <translation>%1 pasiekiamas tik per relę. VR transliacijai reikia tiesioginio ryšio.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2240"/>
+        <location filename="../streaming/session.cpp" line="2309"/>
         <source>Failed to initialize video subsystem: %1</source>
         <translation>Nepavyko inicializuoti vaizdo posistemės: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2361"/>
+        <location filename="../streaming/session.cpp" line="2430"/>
         <source>Failed to create window for hardware decode test: %1</source>
         <translation>Nepavyko sukurti lango aparatinio dekodavimo testui: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2529"/>
+        <location filename="../streaming/session.cpp" line="2598"/>
         <source>Invalid stream frame rate (%1 FPS).</source>
         <translation>Netinkamas transliacijos kadrų dažnis (%1 FPS).</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2987"/>
+        <location filename="../streaming/session.cpp" line="3094"/>
         <source>Failed to initialize video decoder.</source>
         <translation>Nepavyko inicializuoti vaizdo dekoderio.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2627"/>
+        <location filename="../streaming/session.cpp" line="2696"/>
         <source>Failed to generate input encryption key.</source>
         <translation>Nepavyko sugeneruoti įvesties šifravimo rakto.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1195"/>
+        <location filename="../streaming/session.cpp" line="1201"/>
         <source>the two graphics cards use different memory addresses</source>
         <translation>dvi vaizdo plokštės naudoja skirtingus atminties adresus</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1198"/>
+        <location filename="../streaming/session.cpp" line="1204"/>
         <source>test injection</source>
         <translation>bandomoji injekcija</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1201"/>
+        <location filename="../streaming/session.cpp" line="1208"/>
+        <source>it did not work with this game; restarting the game on one graphics card</source>
+        <translation>jis neveikė su šiuo žaidimu; žaidimas paleidžiamas iš naujo vienoje vaizdo plokštėje</translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="1211"/>
         <source>the game used a feature the second graphics card cannot mirror</source>
         <translation>žaidimas panaudojo funkciją, kurios antroji vaizdo plokštė negali atkartoti</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1204"/>
+        <location filename="../streaming/session.cpp" line="1214"/>
         <source>Dual-GPU VR acceleration: turned off (%1)</source>
         <translation>Vienas GPU kiekvienai akiai: išjungta (%1)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1257"/>
+        <location filename="../streaming/session.cpp" line="1238"/>
+        <source>it is disabled on the host</source>
+        <translation>jis išjungtas pagrindiniame kompiuteryje</translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="1241"/>
+        <source>the host lacks a second usable NVIDIA GPU</source>
+        <translation>pagrindiniame kompiuteryje nėra antro tinkamo naudoti NVIDIA GPU</translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="1244"/>
+        <source>this game is not supported</source>
+        <translation>šis žaidimas nepalaikomas</translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="1247"/>
+        <source>this game failed before (clear in host VR tab)</source>
+        <translation>šis žaidimas jau anksčiau nepavyko (išvalykite pagrindinio kompiuterio VR skirtuke)</translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="1250"/>
+        <source>host requirements are not met this session</source>
+        <translation>šioje sesijoje pagrindinio kompiuterio reikalavimai netenkinami</translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="1253"/>
+        <source>unavailable on the host</source>
+        <translation>nepasiekiama pagrindiniame kompiuteryje</translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="1256"/>
+        <source>Dual-GPU VR acceleration is on, but this session uses one GPU: %1</source>
+        <translation>Dviejų GPU VR spartinimas įjungtas, tačiau ši sesija naudoja vieną GPU: %1</translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="1313"/>
         <source>The game crashed on %1, so the stream ended. This came from the game itself, not from the connection.</source>
         <translation>Žaidimas kompiuteryje %1 užstrigo, todėl transliacija baigta. Tai paties žaidimo, o ne ryšio problema.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1313"/>
+        <location filename="../streaming/session.cpp" line="1369"/>
         <source>auto: kept from the previous session</source>
         <translation>automatiškai: išlaikyta iš ankstesnės sesijos</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1315"/>
+        <location filename="../streaming/session.cpp" line="1371"/>
         <source>auto: the host measured dropped frames</source>
         <translation>automatiškai: kompiuteris išmatavo praleistus kadrus</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1317"/>
+        <location filename="../streaming/session.cpp" line="1373"/>
         <source>auto: the host had headroom again</source>
         <translation>automatiškai: kompiuteris vėl turi rezervo</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1319"/>
+        <location filename="../streaming/session.cpp" line="1375"/>
         <source>auto: already at the minimum</source>
         <translation>automatiškai: jau minimume</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1321"/>
+        <location filename="../streaming/session.cpp" line="1377"/>
         <source>auto: limited by the configured maximum</source>
         <translation>automatiškai: apribota nustatytu maksimumu</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1323"/>
+        <location filename="../streaming/session.cpp" line="1379"/>
         <source>auto: the higher scale did not hold</source>
         <translation>automatiškai: aukštesnis mastelis neišsilaikė</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1325"/>
+        <location filename="../streaming/session.cpp" line="1381"/>
         <source>fixed by the host setting</source>
         <translation>nustatyta kompiuterio nustatymu</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1334"/>
+        <location filename="../streaming/session.cpp" line="1390"/>
         <source>Render scale: %1% now, %2% next time (%3)</source>
         <translation>Atvaizdavimo mastelis: dabar %1%, kitą kartą %2% (%3)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1336"/>
+        <location filename="../streaming/session.cpp" line="1392"/>
         <source>Render scale: %1% (%2)</source>
         <translation>Atvaizdavimo mastelis: %1% (%2)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1498"/>
+        <location filename="../streaming/session.cpp" line="1554"/>
         <source>Steam on %1 is waiting for you to respond to a dialog on the host (for example a license agreement). Respond to it on the host, then try again.</source>
         <translation>Steam kompiuteryje %1 laukia, kol atsakysite į dialogo langą pagrindiniame kompiuteryje (pavyzdžiui, licencijos sutartį). Atsakykite pagrindiniame kompiuteryje ir bandykite dar kartą.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1502"/>
+        <location filename="../streaming/session.cpp" line="1558"/>
         <source>Dual-GPU VR acceleration failed on the second graphics card on %1, so this session ended. Next time this game will use one graphics card.</source>
         <translation>Režimas „Vienas GPU kiekvienai akiai“ kompiuteryje %1 nepavyko antrojoje vaizdo plokštėje, todėl šis seansas baigtas. Kitą kartą šis žaidimas naudos vieną vaizdo plokštę.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2926"/>
+        <location filename="../streaming/session.cpp" line="1562"/>
+        <source>This game did not start correctly with the VipleStream VR runtime on %1. The host remembered this and will use a more compatible mode next time. Start the game again.</source>
+        <translation>Šis žaidimas tinkamai nepaleistas naudojant VipleStream VR vykdymo aplinką %1. Pagrindinis kompiuteris tai įsiminė ir kitą kartą naudos suderinamesnį režimą. Paleiskite žaidimą dar kartą.</translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="1566"/>
+        <source>This game uses OpenVR features that the VipleStream VR runtime on %1 does not support yet. Details are on the host&apos;s web UI, VR tab.</source>
+        <translation>Šis žaidimas naudoja OpenVR funkcijas, kurių VipleStream VR vykdymo aplinka %1 dar nepalaiko. Išsami informacija pateikta pagrindinio kompiuterio žiniatinklio sąsajoje, VR skirtuke.</translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="2995"/>
         <source>This device has no 8-bit AV1, HEVC, or H.264 video decoder for VR streaming.</source>
         <translation>Šis įrenginys neturi 8 bitų AV1, HEVC ar H.264 vaizdo dekoderio VR transliacijai.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3045"/>
+        <location filename="../streaming/session.cpp" line="3152"/>
         <source>Your host software or GPU doesn&apos;t support encoding PyroWave.</source>
         <translation>Pagrindinio kompiuterio programinė įranga arba GPU nepalaiko PyroWave kodavimo.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3056"/>
+        <location filename="../streaming/session.cpp" line="3163"/>
         <source>Your client GPU doesn&apos;t support PyroWave Vulkan 1.3 decoding. Falling back to HEVC/H.264.</source>
         <translation>Jūsų kliento GPU nepalaiko PyroWave dekodavimo per Vulkan 1.3. Naudojamas HEVC/H.264.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3070"/>
+        <location filename="../streaming/session.cpp" line="3177"/>
         <source>PyroWave needs a much higher bitrate than other codecs and is meant for a wired LAN. At %1 Mbps the picture will be blurry: raise the bitrate to at least %2 Mbps, or set the video codec to Automatic.</source>
         <translation>PyroWave reikia daug didesnės bitų spartos nei kitiems kodekams ir jis skirtas laidiniam vietiniam tinklui. Esant %1 Mbps, vaizdas bus neryškus: padidinkite bitų spartą bent iki %2 Mbps arba nustatykite vaizdo kodeką į „Automatinis“.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3182"/>
+        <location filename="../streaming/session.cpp" line="3289"/>
         <source>Your host PC and client PC don&apos;t support the same video codecs. This may cause poor streaming performance.</source>
         <translation>Jūsų pagrindinis ir kliento kompiuteriai nepalaiko tų pačių vaizdo kodekų. Tai gali pabloginti transliacijos našumą.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3185"/>
+        <location filename="../streaming/session.cpp" line="3292"/>
         <source>Your client GPU doesn&apos;t support H.264 decoding. This may cause poor streaming performance.</source>
         <translation>Kliento GPU nepalaiko H.264 dekodavimo. Tai gali pabloginti transliacijos našumą.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3215"/>
+        <location filename="../streaming/session.cpp" line="3322"/>
         <source>This PC&apos;s GPU doesn&apos;t support PyroWave Main10 decoding for HDR streaming.</source>
         <translation>Šio kompiuterio GPU nepalaiko PyroWave Main10 dekodavimo HDR transliacijai.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3233"/>
-        <location filename="../streaming/session.cpp" line="3251"/>
+        <location filename="../streaming/session.cpp" line="3340"/>
+        <location filename="../streaming/session.cpp" line="3358"/>
         <source>Using software decoding due to your selection to force HDR without GPU support. This may cause poor streaming performance.</source>
         <translation>Naudojamas programinis dekodavimas, nes pasirinkote priverstinį HDR be GPU palaikymo. Tai gali pabloginti transliacijos našumą.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3245"/>
+        <location filename="../streaming/session.cpp" line="3352"/>
         <source>This PC&apos;s GPU doesn&apos;t support HEVC Main10 decoding for HDR streaming.</source>
         <translation>Šio kompiuterio GPU nepalaiko HEVC Main10 dekodavimo HDR transliacijai.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3267"/>
+        <location filename="../streaming/session.cpp" line="3374"/>
         <source>Your host PC doesn&apos;t support YUV 4:4:4 streaming.</source>
         <translation>Jūsų pagrindinis kompiuteris nepalaiko YUV 4:4:4 transliacijos.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3275"/>
+        <location filename="../streaming/session.cpp" line="3382"/>
         <source>Your host PC doesn&apos;t support YUV 4:4:4 streaming for selected video codec.</source>
         <translation>Jūsų pagrindinis kompiuteris nepalaiko YUV 4:4:4 transliacijos pasirinktu vaizdo kodeku.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3290"/>
+        <location filename="../streaming/session.cpp" line="3397"/>
         <source>Using software decoding due to your selection to force YUV 4:4:4 without GPU support. This may cause poor streaming performance.</source>
         <translation>Naudojamas programinis dekodavimas, nes pasirinkote priverstinį YUV 4:4:4 be GPU palaikymo. Tai gali pabloginti transliacijos našumą.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3296"/>
+        <location filename="../streaming/session.cpp" line="3403"/>
         <source>This PC&apos;s GPU doesn&apos;t support YUV 4:4:4 decoding for selected video codec.</source>
         <translation>Šio kompiuterio GPU nepalaiko YUV 4:4:4 dekodavimo pasirinktu vaizdo kodeku.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3305"/>
+        <location filename="../streaming/session.cpp" line="3412"/>
         <source>GeForce Experience 3.0 or higher is required for 4K streaming.</source>
         <translation>4K transliacijai reikia GeForce Experience 3.0 ar naujesnės versijos.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3323"/>
+        <location filename="../streaming/session.cpp" line="3430"/>
         <source>Your selected surround sound setting is not supported by the current audio device.</source>
         <translation>Dabartinis garso įrenginys nepalaiko jūsų pasirinkto erdvinio garso nustatymo.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3329"/>
+        <location filename="../streaming/session.cpp" line="3436"/>
         <source>Failed to open audio device. Audio will be unavailable during this session.</source>
         <translation>Nepavyko atidaryti garso įrenginio. Šios sesijos metu garso nebus.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3338"/>
+        <location filename="../streaming/session.cpp" line="3445"/>
         <source>A HID device is not responding (%1). Gamepad input and Steam Controller passthrough are disabled for this session. Unplug and replug the device, then start the stream again.</source>
         <translation>HID įrenginys nereaguoja (%1). Šiai sesijai valdiklio įvestis ir Steam Controller persiuntimas išjungti. Atjunkite ir vėl prijunkite įrenginį, tada vėl pradėkite transliaciją.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3342"/>
+        <location filename="../streaming/session.cpp" line="3449"/>
         <source>An attached gamepad has no mapping and won&apos;t be usable. Visit the Moonlight help to resolve this.</source>
         <translation>Prijungtas valdiklis neturi konfigūracijos ir negalės būti naudojamas. Sprendimo ieškokite Moonlight pagalboje.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3360"/>
+        <location filename="../streaming/session.cpp" line="3467"/>
         <source>Your host PC&apos;s GPU doesn&apos;t support streaming video resolutions over 4K.</source>
         <translation>Pagrindinio kompiuterio GPU nepalaiko didesnės nei 4K raiškos transliacijos.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3378"/>
+        <location filename="../streaming/session.cpp" line="3485"/>
         <source>Your selection to force hardware decoding cannot be satisfied due to missing hardware decoding support on this PC&apos;s GPU.</source>
         <translation>Priverstinio aparatinio dekodavimo įvykdyti negalima, nes šio kompiuterio GPU nepalaiko aparatinio dekodavimo.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3381"/>
+        <location filename="../streaming/session.cpp" line="3488"/>
         <source>Your codec selection and force hardware decoding setting are not compatible. This PC&apos;s GPU lacks support for decoding your chosen codec.</source>
         <translation>Jūsų pasirinktas kodekas ir priverstinis aparatinis dekodavimas nesuderinami. Šio kompiuterio GPU nepalaiko pasirinkto kodeko dekodavimo.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4601"/>
+        <location filename="../streaming/session.cpp" line="4746"/>
         <source>The XR runtime %1 after the VR session started, so the stream was ended.</source>
         <translation>Prasidėjus VR sesijai XR vykdymo aplinka %1, todėl transliacija baigta.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4602"/>
+        <location filename="../streaming/session.cpp" line="4747"/>
         <source>exited</source>
         <translation>baigė darbą</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4602"/>
+        <location filename="../streaming/session.cpp" line="4747"/>
         <source>stopped responding or was lost</source>
         <translation>nustojo reaguoti arba buvo prarasta</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4845"/>
+        <location filename="../streaming/session.cpp" line="4990"/>
         <source>Screen size: %1% (largest)</source>
         <translation>Ekrano dydis: %1% (didžiausias)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4846"/>
+        <location filename="../streaming/session.cpp" line="4991"/>
         <source>Screen size: %1% (smallest)</source>
         <translation>Ekrano dydis: %1% (mažiausias)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4847"/>
+        <location filename="../streaming/session.cpp" line="4992"/>
         <source>Screen size: %1%</source>
         <translation>Ekrano dydis: %1%</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5062"/>
+        <location filename="../streaming/session.cpp" line="5213"/>
         <source>Could not start VR on this headset (%1). Make sure SteamVR is running, then try again.</source>
         <translation>Nepavyko paleisti VR šiame šalme (%1). Įsitikinkite, kad SteamVR veikia, ir bandykite dar kartą.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5071"/>
+        <location filename="../streaming/session.cpp" line="5222"/>
         <source>The headset&apos;s VR runtime did not respond in time. Make sure SteamVR is running, then try again.</source>
         <translation>Šalmo VR vykdymo aplinka laiku neatsakė. Įsitikinkite, kad SteamVR veikia, ir bandykite dar kartą.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5352"/>
+        <location filename="../streaming/session.cpp" line="5507"/>
         <source>Failed to launch via relay proxy</source>
         <translation>Nepavyko paleisti per relės tarpinį serverį</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5684"/>
+        <location filename="../streaming/session.cpp" line="5882"/>
         <source>%1 did not start a VR session. Make sure PCVR is enabled on the host, then try again.</source>
         <translation>%1 nepradėjo VR sesijos. Įsitikinkite, kad pagrindiniame kompiuteryje įjungtas PCVR, ir bandykite dar kartą.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5696"/>
-        <location filename="../streaming/session.cpp" line="5703"/>
+        <location filename="../streaming/session.cpp" line="5894"/>
+        <location filename="../streaming/session.cpp" line="5901"/>
         <source>Connection to host failed</source>
         <translation>Nepavyko prisijungti prie pagrindinio kompiuterio</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="7288"/>
+        <location filename="../streaming/session.cpp" line="7307"/>
+        <source>Dual-GPU VR acceleration is on, but this device cannot decode two streams at once</source>
+        <translation>Dviejų GPU VR spartinimas įjungtas, tačiau šis įrenginys negali vienu metu dekoduoti dviejų srautų</translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="7454"/>
+        <source>Dual-GPU VR acceleration is on, but the host did not give a reason (host may be too old)</source>
+        <translation>Dviejų GPU VR spartinimas įjungtas, tačiau pagrindinis kompiuteris nenurodė priežasties (pagrindinio kompiuterio programinė įranga gali būti per sena)</translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="7548"/>
         <source>When you have answered Steam&apos;s dialog, VR comes back automatically. To cancel, end this stream.</source>
         <translation>Atsakius į Steam dialogo langą, automatiškai grįšite į VR. Norėdami atšaukti, baikite šį srautą.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="7460"/>
+        <location filename="../streaming/session.cpp" line="7720"/>
         <source>Steering wheel: off (left stick steers)</source>
         <translation>Vairas: išjungtas (vairuoja kairioji svirtelė)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="7461"/>
+        <location filename="../streaming/session.cpp" line="7721"/>
         <source>Steering wheel: on - turn both controllers like a wheel</source>
         <translation>Vairas: įjungtas - sukite abu valdiklius kaip vairą</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="7462"/>
+        <location filename="../streaming/session.cpp" line="7722"/>
         <source>Steering wheel: on (works in Xbox controller mode)</source>
         <translation>Vairas: įjungtas (veikia: Xbox valdiklio režimas)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="7482"/>
+        <location filename="../streaming/session.cpp" line="7742"/>
         <source>Xbox controller mode: on (hold both menu buttons to switch back)</source>
         <translation>Xbox valdiklio režimas: įjungtas (norėdami grįžti, laikykite abu meniu mygtukus)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="7483"/>
+        <location filename="../streaming/session.cpp" line="7743"/>
         <source>Xbox controller mode: off (laser pointer)</source>
         <translation>Xbox valdiklio režimas: išjungtas (lazerio rodyklė)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="7734"/>
+        <location filename="../streaming/session.cpp" line="7997"/>
         <source>Unable to initialize video decoder. Please check your streaming settings and try again.</source>
         <translation>Nepavyko inicijuoti vaizdo dekoderio. Patikrinkite transliacijos nustatymus ir bandykite dar kartą.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="7633"/>
-        <location filename="../streaming/session.cpp" line="7729"/>
+        <location filename="../streaming/session.cpp" line="7896"/>
+        <location filename="../streaming/session.cpp" line="7992"/>
         <source>The hardware video decoder could not allocate memory. Restart this device and try again.</source>
         <translation>Aparatinis vaizdo dekoderis negalėjo paskirti atminties. Paleiskite šį įrenginį iš naujo ir bandykite dar kartą.</translation>
     </message>
     <message>
-        <location filename="../streaming/xr/xrcontext.cpp" line="2136"/>
+        <location filename="../streaming/xr/xrcontext.cpp" line="2245"/>
         <source>Waiting for video from the host</source>
         <translation>Laukiama vaizdo iš pagrindinio kompiuterio</translation>
     </message>
@@ -2051,98 +2136,98 @@ Jei užtrunka ilgiau, patikrinkite pagrindinį kompiuterį — galbūt Steam Gua
         <translation>Nustatymai</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="844"/>
+        <location filename="../gui/SettingsView.qml" line="872"/>
         <source>Resolution and FPS</source>
         <translation>Raiška ir FPS</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="852"/>
+        <location filename="../gui/SettingsView.qml" line="880"/>
         <source>Setting values too high for your PC or network connection may cause lag, stuttering, or errors.</source>
         <translation>Per didelės jūsų kompiuteriui ar tinklo ryšiui reikšmės gali sukelti vėlavimą, strigimą arba klaidas.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="834"/>
+        <location filename="../gui/SettingsView.qml" line="862"/>
         <source>Basic Settings</source>
         <translation>Pagrindiniai nustatymai</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1051"/>
+        <location filename="../gui/SettingsView.qml" line="1079"/>
         <source>720p</source>
         <translation>720p</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1057"/>
+        <location filename="../gui/SettingsView.qml" line="1085"/>
         <source>1080p</source>
         <translation>1080p</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1063"/>
+        <location filename="../gui/SettingsView.qml" line="1091"/>
         <source>1440p</source>
         <translation>1440p</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1069"/>
+        <location filename="../gui/SettingsView.qml" line="1097"/>
         <source>4K</source>
         <translation>4K</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1186"/>
+        <location filename="../gui/SettingsView.qml" line="1214"/>
         <source>Custom resolutions are not officially supported by GeForce Experience, so it will not set your host display resolution. You will need to set it manually while in game.</source>
         <translation>GeForce Experience oficialiai nepalaiko pasirinktinių raiškų, todėl ji nenustatys pagrindinio kompiuterio ekrano raiškos. Ją reikės nustatyti rankiniu būdu žaidimo metu.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1187"/>
+        <location filename="../gui/SettingsView.qml" line="1215"/>
         <source>Resolutions that are not supported by your client or host PC may cause streaming errors.</source>
         <translation>Raiškos, kurių nepalaiko jūsų kliento ar pagrindinis kompiuteris, gali sukelti transliacijos klaidų.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1193"/>
+        <location filename="../gui/SettingsView.qml" line="1221"/>
         <source>Enter a custom resolution:</source>
         <translation>Įveskite pasirinktinę raišką:</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1456"/>
+        <location filename="../gui/SettingsView.qml" line="1484"/>
         <source>%1 FPS</source>
         <translation>%1 FPS</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2082"/>
+        <location filename="../gui/SettingsView.qml" line="2110"/>
         <source>Video bitrate:</source>
         <translation>Vaizdo pralaidumas (bitrate):</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2090"/>
+        <location filename="../gui/SettingsView.qml" line="2118"/>
         <source>Lower the bitrate on slower connections. Raise the bitrate to increase image quality.</source>
         <translation>Lėtesniame ryšyje sumažinkite pralaidumą. Padidinkite pralaidumą, kad pagerintumėte vaizdo kokybę.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2112"/>
+        <location filename="../gui/SettingsView.qml" line="2140"/>
         <source>Video bitrate: %1 Mbps</source>
         <translation>Vaizdo pralaidumas: %1 Mbps</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2220"/>
+        <location filename="../gui/SettingsView.qml" line="2248"/>
         <source>Display mode</source>
         <translation>Rodymo režimas</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2250"/>
+        <location filename="../gui/SettingsView.qml" line="2278"/>
         <source>(Recommended)</source>
         <translation>(Rekomenduojama)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2231"/>
-        <location filename="../gui/SettingsView.qml" line="2800"/>
+        <location filename="../gui/SettingsView.qml" line="2259"/>
+        <location filename="../gui/SettingsView.qml" line="2828"/>
         <source>Fullscreen</source>
         <translation>Visas ekranas</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2300"/>
+        <location filename="../gui/SettingsView.qml" line="2328"/>
         <source>Fullscreen generally provides the best performance, but borderless windowed may work better with features like macOS Spaces, Alt+Tab, screenshot tools, on-screen overlays, etc.</source>
         <translation>Visas ekranas paprastai užtikrina geriausią našumą, tačiau langas be rėmelių gali geriau veikti su tokiomis funkcijomis kaip macOS Spaces, Alt+Tab, ekrano kopijų įrankiai, ekrano perdangos ir pan.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2236"/>
+        <location filename="../gui/SettingsView.qml" line="2264"/>
         <source>Borderless windowed</source>
         <translation>Langas be rėmelių</translation>
     </message>
@@ -2212,117 +2297,132 @@ Jei užtrunka ilgiau, patikrinkite pagrindinį kompiuterį — galbūt Steam Gua
         <translation>Automatinis režimas transliuoja pilnu dažniu ir, kol tinklas nuolat vėlina kadrus, nepaleidžiant žaidimo iš naujo perjungia į pusę dažnio, o jam tapus stabiliam vėl bando pilną dažnį. Pusės dažnio režimu transliuojamas kas antras kadras, o šalmas vis tiek rodo pilnu dažniu: perpus mažesnis tinklo srautas ir daugiau laiko prarastiems paketams atkurti. Sintezuoti kadrai suteikia sklandesnį judesį, tačiau greiti objektai gali banguoti ar plyšinėti.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="564"/>
+        <location filename="../gui/SettingsView.qml" line="553"/>
+        <source>Dual-GPU VR acceleration</source>
+        <translation>Dviejų GPU VR spartinimas</translation>
+    </message>
+    <message>
+        <location filename="../gui/SettingsView.qml" line="560"/>
+        <source>On</source>
+        <translation>Įjungta</translation>
+    </message>
+    <message>
+        <location filename="../gui/SettingsView.qml" line="572"/>
+        <source>Automatic uses one GPU per eye when the host has two suitable graphics cards and the game is known to work, switching back to one GPU if it is slower or hits an issue. On uses it whenever possible (including untested games and mismatched cards) and only switches back on errors; Off always uses one GPU.</source>
+        <translation>Automatiškai naudoja po vieną GPU kiekvienai akiai, kai pagrindiniame kompiuteryje yra dvi tinkamos vaizdo plokštės ir žinoma, kad žaidimas veikia, o jei taip lėčiau arba kyla problema, grįžtama prie vieno GPU. Įjungta naudoja šį režimą, kai tik įmanoma (įskaitant neišbandytus žaidimus ir netinkamas plokštes), ir grįžta tik įvykus klaidoms; Išjungta visada naudoja vieną GPU.</translation>
+    </message>
+    <message>
+        <location filename="../gui/SettingsView.qml" line="592"/>
         <source>Lowers the bitrate when the network drops packets and raises it back when the network recovers.</source>
         <translation>Sumažina pralaidumą (bitrate), kai tinklas praranda paketus, ir vėl padidina, kai tinklas atsigauna.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="570"/>
+        <location filename="../gui/SettingsView.qml" line="598"/>
         <source>Steering wheel with the controllers (Xbox controller mode)</source>
         <translation>Vairas su valdikliais (Xbox valdiklio režimas)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="580"/>
+        <location filename="../gui/SettingsView.qml" line="608"/>
         <source>In games that use the virtual Xbox controller, hold both controllers like a steering wheel and turn them to steer (replaces the left stick&apos;s left/right). While streaming, hold both thumbsticks pressed for 1.5 seconds to switch it on or off.</source>
         <translation>Žaidimuose, kuriuose naudojamas virtualus Xbox valdiklis, laikykite abu valdiklius kaip vairą ir sukite juos vairuodami (pakeičia kairiosios svirtelės kairę / dešinę). Transliacijos metu laikykite nuspaudę abi nykščio svirteles 1.5 sekundės, kad įjungtumėte arba išjungtumėte.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="585"/>
+        <location filename="../gui/SettingsView.qml" line="613"/>
         <source>Steering wheel rotation (full left to full right)</source>
         <translation>Vairo pasukimas (nuo kraštutinės kairės iki kraštutinės dešinės)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="617"/>
+        <location filename="../gui/SettingsView.qml" line="645"/>
         <source>How far you turn the controllers for full lock. 180° means a quarter turn either way reaches the stick&apos;s end.</source>
         <translation>Kiek pasukate valdiklius iki visiško užrakto. 180° reiškia, kad ketvirtis pasukimo į bet kurią pusę pasiekia svirtelės kraštą.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="623"/>
+        <location filename="../gui/SettingsView.qml" line="651"/>
         <source>Headset network during VR (Steam Frame with the streaming adapter)</source>
         <translation>Šalmo tinklas VR metu („Steam Frame“ su transliacijos adapteriu)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="630"/>
+        <location filename="../gui/SettingsView.qml" line="658"/>
         <source>Always keep home Wi-Fi</source>
         <translation>Visada išlaikyti namų „Wi-Fi“</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="630"/>
+        <location filename="../gui/SettingsView.qml" line="658"/>
         <source>Pause home Wi-Fi while streaming</source>
         <translation>Pristabdyti namų „Wi-Fi“ transliacijos metu</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="740"/>
+        <location filename="../gui/SettingsView.qml" line="768"/>
         <source>Send the headset microphone to the PC</source>
         <translation>Siųsti šalmo mikrofoną į kompiuterį</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="750"/>
+        <location filename="../gui/SettingsView.qml" line="778"/>
         <source>During a VR stream your voice goes to the PC&apos;s &quot;Microphone (Steam Streaming Microphone)&quot; device (installed with Steam). Select it in the game or voice chat app.</source>
         <translation>VR transliacijos metu jūsų balsas nukreipiamas į kompiuterio įrenginį „Microphone (Steam Streaming Microphone)“ (įdiegtą kartu su „Steam“). Pasirinkite jį žaidime arba balso pokalbių programėlėje.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="769"/>
+        <location filename="../gui/SettingsView.qml" line="797"/>
         <source>Virtual screen (2D streaming in the headset)</source>
         <translation>Virtualus ekranas (2D transliacija ausinėse)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="779"/>
+        <location filename="../gui/SettingsView.qml" line="807"/>
         <source>Screen size: %1%</source>
         <translation>Ekrano dydis: %1%</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="786"/>
+        <location filename="../gui/SettingsView.qml" line="814"/>
         <source>While streaming: Ctrl+Alt+Shift and + or -, hold the controller&apos;s Menu button and push the stick up or down, or Back+LB+RB and Up or Down on a gamepad.</source>
         <translation>Transliacijos metu: Ctrl+Alt+Shift ir + arba -, laikykite valdiklio meniu mygtuką ir stumkite svirtelę aukštyn arba žemyn, arba Back+LB+RB ir aukštyn arba žemyn ant valdiklio.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="806"/>
+        <location filename="../gui/SettingsView.qml" line="834"/>
         <source>Shortcut list under the screen</source>
         <translation>Spartiųjų klavišų sąrašas po ekranu</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="813"/>
+        <location filename="../gui/SettingsView.qml" line="841"/>
         <source>Always show</source>
         <translation>Visada rodyti</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="825"/>
+        <location filename="../gui/SettingsView.qml" line="853"/>
         <source>Automatic: shown for a few seconds when the stream starts or you switch to another controller or the keyboard, and while you hold the first keys of a shortcut. The shortcut for showing or hiding the list works in every mode.</source>
         <translation>Automatiškai: rodoma kelias sekundes, kai prasideda transliacija arba perjungiate į kitą valdiklį ar klaviatūrą, ir kol laikote pirmuosius spartusiojo klavišo klavišus. Sąrašo rodymo ar slėpimo spartusis klavišas veikia visais režimais.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="925"/>
+        <location filename="../gui/SettingsView.qml" line="953"/>
         <source>Native</source>
         <translation>Savoji</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="926"/>
+        <location filename="../gui/SettingsView.qml" line="954"/>
         <source>Native (Excluding Notch)</source>
         <translation>Savoji (be iškirpimo)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1620"/>
+        <location filename="../gui/SettingsView.qml" line="1648"/>
         <source>Renderer</source>
         <translation>Atvaizdavimo variklis (renderer)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1638"/>
+        <location filename="../gui/SettingsView.qml" line="1666"/>
         <source>Auto (recommended) — let the system pick the most stable hardware decoding path</source>
         <translation>Automatiškai (Auto) — rekomenduojama: sistema parenka stabiliausią aparatinio dekodavimo kelią</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1639"/>
+        <location filename="../gui/SettingsView.qml" line="1667"/>
         <source>Direct3D 11 — always use D3D11VA; works with the NV-OF / DirectML / NCNN interpolation engines</source>
         <translation>Direct3D 11 — visada D3D11VA, galima naudoti su NV-OF / DirectML / NCNN kadrų interpoliavimo varikliais</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1640"/>
+        <location filename="../gui/SettingsView.qml" line="1668"/>
         <source>Vulkan [experimental] — built-in frame interpolation; compatibility issues on some systems (AMD APU / older NVIDIA drivers)</source>
         <translation>Vulkan [eksperimentinis] — integruotas kadrų interpoliavimas, kai kuriuose įrenginiuose (AMD APU / senos NV tvarkyklės) galimos suderinamumo problemos</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1667"/>
+        <location filename="../gui/SettingsView.qml" line="1695"/>
         <source>Auto (recommended): same as upstream Moonlight&apos;s hwaccel cascade. ffmpeg picks the first hardware decoder that initializes (usually D3D11VA on Windows). Choose this unless you have a specific need.
 
 Direct3D 11: always use D3D11VA; the interpolation engine can be Generic / NV-OF / DirectML / NCNN. It currently behaves the same as Auto, but is kept as a hard pin for a future option that stops the helper from switching to Vulkan.
@@ -2335,27 +2435,27 @@ Direct3D 11: aiškiai fiksuoja D3D11VA, kadrų interpoliavimo variklį galima ri
 Vulkan [eksperimentinis]: priverstinis Vulkan-first cascade + savas Vulkan atvaizdavimo konvejeris + dual-present, integruotas kadrų interpoliavimo variklis (tas pats kaip Generic). Žinomos problemos: su NV tvarkykle 596.36 savasis vkCmdDecodeVideoKHR ONLY režimu sukelia NVDEC device-lost; AMD APU tvarkyklė lūžta video session memory bind 226 MB etape; PARALLEL+SW upload kelias lėtas (80+ ms/kadrui). Kai taps stabilus, vėl bus rekomenduojamas.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1678"/>
+        <location filename="../gui/SettingsView.qml" line="1706"/>
         <source>Linux video output (frontend)</source>
         <translation>Linux vaizdo pateikimas (frontend)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1693"/>
+        <location filename="../gui/SettingsView.qml" line="1721"/>
         <source>Auto (recommended) — Vulkan on aarch64 or Zink, otherwise the original order</source>
         <translation>Automatiškai (Auto) — rekomenduojama: aarch64 arba Zink naudoja Vulkan, kitiems paliekama įprasta tvarka</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1694"/>
+        <location filename="../gui/SettingsView.qml" line="1722"/>
         <source>Vulkan (libplacebo) — prefer Vulkan output</source>
         <translation>Vulkan (libplacebo) — pirmenybė Vulkan pateikimui</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1695"/>
+        <location filename="../gui/SettingsView.qml" line="1723"/>
         <source>EGL — keep the original order (EGL / DRM / SDL)</source>
         <translation>EGL — paliekama įprasta tvarka (EGL / DRM / SDL)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1711"/>
+        <location filename="../gui/SettingsView.qml" line="1739"/>
         <source>Only chooses the frontend that presents the picture; the decoding path is still set by Renderer above.
 
 Auto (recommended): prefers Vulkan (libplacebo) on aarch64 (e.g. Steam Frame) or when GL runs on Zink; other platforms keep the original EGL / DRM / SDL order.
@@ -2372,52 +2472,52 @@ Vulkan: visada pirmenybė Vulkan (libplacebo) pateikimui, nepavykus automatiška
 EGL: paliekama įprasta tvarka, Vulkan aktyviai neteikiama pirmenybė.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1757"/>
+        <location filename="../gui/SettingsView.qml" line="1785"/>
         <source>This adds a little latency, except with the low-latency engine.</source>
         <translation>Tai šiek tiek padidina delsą, išskyrus mažos delsos variklį.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1786"/>
+        <location filename="../gui/SettingsView.qml" line="1814"/>
         <source>Interpolation mode:</source>
         <translation>Interpoliavimo režimas:</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1792"/>
+        <location filename="../gui/SettingsView.qml" line="1820"/>
         <source>Active (recommended)</source>
         <translation>Aktyvus (rekomenduojama)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1813"/>
+        <location filename="../gui/SettingsView.qml" line="1841"/>
         <source>The host streams at the UI frame rate / 2 (or / 3 on high-refresh displays) and the client always interpolates 2x/3x. Low host load; needs a strong client GPU.</source>
         <translation>Serveris siunčia UI fps / 2 (arba / 3 didelio dažnio ekranams), klientas visada atlieka dual/triple interpoliavimą. Maža serverio apkrova, reikia pakankamai galingo kliento GPU.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1817"/>
+        <location filename="../gui/SettingsView.qml" line="1845"/>
         <source>Passive</source>
         <translation>Pasyvus</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1838"/>
+        <location filename="../gui/SettingsView.qml" line="1866"/>
         <source>The host streams at the full UI frame rate. The client raises the ratio based on how many frames arrive: ≥ 70% pass-through, 40-70% 2x, &lt; 40% 3x. Good when the host cannot always keep up.</source>
         <translation>Serveris siunčia visą UI fps. Klientas pagal recv% dinamiškai didina santykį: ≥ 70% pass-through, 40-70% 2x, &lt; 40% 3x. Tinka, kai serveris ne visada pasiekia pilną dažnį.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1868"/>
+        <location filename="../gui/SettingsView.qml" line="1896"/>
         <source>Generic Compute (fallback — used automatically when the host is too slow)</source>
         <translation>Generic Compute (atsarginis, naudojamas automatiškai, kai kompiuteris per lėtas)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1874"/>
+        <location filename="../gui/SettingsView.qml" line="1902"/>
         <source>Server-assisted (recommended — host computes motion; light on any GPU)</source>
         <translation>Padedama kompiuterio (rekomenduojama: kompiuteris skaičiuoja judesį; lengva bet kurioje GPU)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1887"/>
+        <location filename="../gui/SettingsView.qml" line="1915"/>
         <source>Server-assisted (default for new installs): the host computes motion vectors from the original frames before encoding and sends them with the video (about 1-5 Mbps); this device only shifts and blends, so it runs on any GPU including integrated ones. If the host measures that the vector computation no longer fits its frame budget, it turns this off and the client smoothly falls back to Generic; it retries later. Scenes where motion is unreliable (fast whips, lots of new content) are repeated instead of warped. The low-latency variant extrapolates from the newest frame instead of waiting for the next one.</source>
         <translation>Padedama kompiuterio (numatytoji naujoms diegimams): prieš koduojant kompiuteris apskaičiuoja judesio vektorius iš originalių kadrų ir siunčia juos kartu su vaizdu (apie 1–5 Mbps). Šis įrenginys tik perstumia ir sumaišo kadrus, todėl veikia bet kurioje GPU, įskaitant integruotąsias. Jei kompiuteris nustato, kad vektorių skaičiavimas nebetelpa į kadro biudžetą, jį išjungia, o klientas sklandžiai pereina prie Generic Compute; vėliau bandoma iš naujo. Scenose, kur judesys nepatikimas (greiti pasukimai, daug naujo turinio), kadrai kartojami vietoj iškraipymo. Mažos delsos variantas ekstrapoliuoja iš naujausio kadro, o nelaukia kito.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1887"/>
+        <location filename="../gui/SettingsView.qml" line="1915"/>
         <source>Generic Compute: D3D11/GLES motion-estimation + warp shader. ~1-2ms latency, scales to 240 fps, works on every D3D11 GPU including iGPU. Used automatically when server-assisted is unavailable or the host is too slow.
 
 NVIDIA Optical Flow: dedicated NVOFA hardware on Turing+ (RTX 20/30/40 series). ~5ms on consumer cards, ~13ms on workstation Ampere (A1000-class). HW-accelerated optical flow gives slightly different artefact profile from Generic on disocclusion edges.
@@ -2430,77 +2530,77 @@ NVIDIA Optical Flow: specialus NVOFA aparatinis blokas Turing+ (RTX 20/30/40 ser
 DirectML: paleidžia pridėtą RIFE 4.25 lite ONNX modelį D3D12 DirectML EP. Tai *tikra* judesio kompensavimu grįsta mašininio mokymosi interpoliacija, geriausia vaizdo kokybė dinaminiam turiniui. Dėl kiekvienos operacijos branduolio paleidimo papildomų išlaidų (apie 25 ms bazinė vertė, nepriklausomai nuo raiškos) reikia Tensor Core klasės GPU (RTX 30/40 vidutinės klasės ar geresnės), kad tikru laiku sektų 720p ir aukštesnę raišką. Silpnesnėse GPU klientas automatiškai mažina išvedimo raišką (1080p → 720p → 540p → 480p → 360p) ir grįžta prie Generic Compute, jei net 360p netelpa į kadro biudžetą.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1941"/>
+        <location filename="../gui/SettingsView.qml" line="1969"/>
         <source>ENTRY (integrated / older GPUs)</source>
         <translation>ENTRY (integruoti / senesni GPU)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1945"/>
+        <location filename="../gui/SettingsView.qml" line="1973"/>
         <source>UNKNOWN (not detected; restart the client to detect)</source>
         <translation>UNKNOWN (neaptikta; norėdami aptikti, paleiskite klientą iš naujo)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1947"/>
+        <location filename="../gui/SettingsView.qml" line="1975"/>
         <source>(not detected yet)</source>
         <translation>(dar neaptikta)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1951"/>
+        <location filename="../gui/SettingsView.qml" line="1979"/>
         <source>(not measured)</source>
         <translation>(neišmatuota)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1952"/>
+        <location filename="../gui/SettingsView.qml" line="1980"/>
         <source>FRUC auto tiering (Vulkan unified autotier v1.4.127):</source>
         <translation>FRUC automatinis lygių parinkimas (Vulkan unified autotier v1.4.127):</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1953"/>
+        <location filename="../gui/SettingsView.qml" line="1981"/>
         <source>   GPU: </source>
         <translation>   GPU: </translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1954"/>
+        <location filename="../gui/SettingsView.qml" line="1982"/>
         <source>   Detected tier: </source>
         <translation>   Aptiktas tier: </translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1955"/>
+        <location filename="../gui/SettingsView.qml" line="1983"/>
         <source>   Benchmark: </source>
         <translation>   Našumo testas: </translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1956"/>
+        <location filename="../gui/SettingsView.qml" line="1984"/>
         <source>At runtime it moves up and down 7 tiers (T-1..T5):</source>
         <translation>Veikimo metu automatiškai keičiama per 7 lygius (T-1..T5):</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1959"/>
+        <location filename="../gui/SettingsView.qml" line="1987"/>
         <source>  T3 = NVOF + chain_lv2 (NVOF GPU, chain-heavy)</source>
         <translation>  T3 = NVOF + chain_lv2 (NVOF GPU, chain apkrova didesnė)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1960"/>
+        <location filename="../gui/SettingsView.qml" line="1988"/>
         <source>  T2 = chain_lv2 (AMD/Intel, no NVOF)</source>
         <translation>  T2 = chain_lv2 (AMD/Intel be NVOF)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1962"/>
+        <location filename="../gui/SettingsView.qml" line="1990"/>
         <source>  T0 = SYNC chain (minimum FRUC)</source>
         <translation>  T0 = SYNC chain (mažiausias FRUC)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1963"/>
+        <location filename="../gui/SettingsView.qml" line="1991"/>
         <source>  T-1 = FRUC paused (GPU too slow; retry after 5 min)</source>
         <translation>  T-1 = FRUC pristabdytas (GPU nespėja, po 5 min bandoma vėl)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1975"/>
+        <location filename="../gui/SettingsView.qml" line="2003"/>
         <source>Edge MV threshold:</source>
         <translation>Kraštų MV slenkstis (Edge MV threshold):</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1991"/>
+        <location filename="../gui/SettingsView.qml" line="2019"/>
         <source>Edge-detection threshold for motion vectors in the warp shader (in L² diff units).
 Default 8 (= 2.83 px L2 diff).
 Lower (4): more edge protection and less blocky mosaic, but edges may look softer.
@@ -2513,511 +2613,512 @@ Didelė reikšmė (12-16): ryškesni kraštai, bet ties kontrastingomis judesio 
 Pradžiai naudokite numatytąją reikšmę; jei interpoliuotų kadrų kraštuose matosi kvadratėliai, sumažinkite iki 4-6.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2073"/>
+        <location filename="../gui/SettingsView.qml" line="2101"/>
         <source>PyroWave needs a much higher bitrate than other codecs and is meant for a wired LAN. At the current %1 Mbps the picture will be blurry: raise the bitrate to at least %2 Mbps, or use Automatic.</source>
         <translation>PyroWave reikia daug didesnės bitų spartos nei kitiems kodekams ir jis skirtas laidiniam vietiniam tinklui. Esant dabartiniams %1 Mbps, vaizdas bus neryškus: padidinkite bitų spartą bent iki %2 Mbps arba naudokite „Automatinis“.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2128"/>
+        <location filename="../gui/SettingsView.qml" line="2156"/>
         <source>Use Default (%1 Mbps)</source>
         <translation>Naudoti numatytąjį (%1 Mbps)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2160"/>
+        <location filename="../gui/SettingsView.qml" line="2188"/>
         <source>Upscaling quality</source>
         <translation>Didinimo kokybė</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2169"/>
+        <location filename="../gui/SettingsView.qml" line="2197"/>
         <source>Quality — automatic, best upscaler that fits the GPU budget</source>
         <translation>Kokybė: automatiškai, geriausias didintuvas, telpantis į GPU biudžetą</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2173"/>
+        <location filename="../gui/SettingsView.qml" line="2201"/>
         <source>Balanced — automatic, capped at Catmull-Rom</source>
         <translation>Subalansuota: automatiškai, apribota iki Catmull-Rom</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2177"/>
+        <location filename="../gui/SettingsView.qml" line="2205"/>
         <source>Off — bilinear (old behaviour)</source>
         <translation>Išjungta: bilinijinis (senas elgesys)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2214"/>
+        <location filename="../gui/SettingsView.qml" line="2242"/>
         <source>Used only when the stream resolution is lower than the window or display. The client measures the real GPU cost of each upscaler when a stream starts and whenever the resolution changes, then keeps the sharpest one that fits 6% of the frame time (about 1 ms at 60 fps, 0.5 ms at 120 fps). Quality allows every tier up to EWA Lanczos + CAS; Balanced caps the search at Catmull-Rom; Off always uses bilinear. If the GPU cannot report timestamps, the client falls back to a conservative fixed tier instead of guessing from the GPU model.</source>
         <translation>Naudojama tik tada, kai transliacijos raiška mažesnė už langą ar ekraną. Klientas paleidus transliaciją ir kiekvieną kartą pakeitus raišką išmatuoja kiekvieno didintuvo tikrąsias GPU sąnaudas ir pasilieka ryškiausią, telpantį į 6 % kadro laiko (apie 1 ms esant 60 fps, 0,5 ms esant 120 fps). Kokybė leidžia visas pakopas iki EWA Lanczos + CAS; Subalansuota ieškojimą riboja Catmull-Rom; Išjungta visada naudoja bilinijinį. Jei GPU negali pateikti laiko žymų, klientas grįžta prie konservatyvios fiksuotos pakopos, o ne spėja pagal GPU modelį.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3383"/>
+        <location filename="../gui/SettingsView.qml" line="3411"/>
         <source>Anonymous logs</source>
         <translation>Anoniminiai žurnalai</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3393"/>
+        <location filename="../gui/SettingsView.qml" line="3421"/>
         <source>Automatically send anonymous logs</source>
         <translation>Automatiškai siųsti anoniminius žurnalus</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3404"/>
+        <location filename="../gui/SettingsView.qml" line="3432"/>
         <source>Anonymous ID: %1. Tell the developer this ID when reporting a problem.</source>
         <translation>Anoniminis ID: %1. Pranešdami apie problemą, nurodykite šį ID kūrėjui.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3412"/>
+        <location filename="../gui/SettingsView.qml" line="3440"/>
         <source>Last upload: %1 (%2)</source>
         <translation>Paskutinis įkėlimas: %1 (%2)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3416"/>
+        <location filename="../gui/SettingsView.qml" line="3444"/>
         <source>Sending…</source>
         <translation>Siunčiama…</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3416"/>
+        <location filename="../gui/SettingsView.qml" line="3444"/>
         <source>Send logs now</source>
         <translation>Siųsti žurnalus dabar</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3453"/>
+        <location filename="../gui/SettingsView.qml" line="3481"/>
         <source>Upload code: %1</source>
         <translation>Įkėlimo kodas: %1</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3456"/>
+        <location filename="../gui/SettingsView.qml" line="3484"/>
         <source>Couldn&apos;t send logs (%1)</source>
         <translation>Nepavyko išsiųsti žurnalų (%1)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="554"/>
-        <location filename="../gui/SettingsView.qml" line="2143"/>
+        <location filename="../gui/SettingsView.qml" line="582"/>
+        <location filename="../gui/SettingsView.qml" line="2171"/>
         <source>Adjust bitrate automatically while streaming</source>
         <translation>Automatiškai koreguoti pralaidumą (bitrate) transliacijos metu</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2153"/>
+        <location filename="../gui/SettingsView.qml" line="2181"/>
         <source>Lowers the bitrate when the network drops packets and raises it back when the network recovers. The bitrate above is the maximum.</source>
         <translation>Sumažina pralaidumą (bitrate), kai tinklas praranda paketus, ir vėl padidina, kai tinklas atsigauna. Aukščiau nurodytas pralaidumas yra didžiausias.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2241"/>
-        <location filename="../gui/SettingsView.qml" line="2792"/>
+        <location filename="../gui/SettingsView.qml" line="2269"/>
+        <location filename="../gui/SettingsView.qml" line="2820"/>
         <source>Windowed</source>
         <translation>Lange</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2307"/>
+        <location filename="../gui/SettingsView.qml" line="2335"/>
         <source>V-Sync</source>
         <translation>V-Sync</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2317"/>
+        <location filename="../gui/SettingsView.qml" line="2345"/>
         <source>Disabling V-Sync allows sub-frame rendering latency, but it can display visible tearing</source>
         <translation>Išjungus V-Sync atvaizdavimo delsa gali būti trumpesnė nei kadras, tačiau gali matytis vaizdo plyšimas</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2324"/>
+        <location filename="../gui/SettingsView.qml" line="2352"/>
         <source>Frame pacing</source>
         <translation>Kadrų tempas</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2347"/>
+        <location filename="../gui/SettingsView.qml" line="2375"/>
         <source>Audio Settings</source>
         <translation>Garso nustatymai</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2382"/>
+        <location filename="../gui/SettingsView.qml" line="2410"/>
         <source>Stereo</source>
         <translation>Stereo</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2386"/>
+        <location filename="../gui/SettingsView.qml" line="2414"/>
         <source>5.1 surround sound</source>
         <translation>5.1 erdvinis garsas</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2390"/>
+        <location filename="../gui/SettingsView.qml" line="2418"/>
         <source>7.1 surround sound</source>
         <translation>7.1 erdvinis garsas</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2404"/>
+        <location filename="../gui/SettingsView.qml" line="2432"/>
         <source>Mute host PC speakers while streaming</source>
         <translation>Transliuojant nutildyti pagrindinio kompiuterio garsiakalbius</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2414"/>
+        <location filename="../gui/SettingsView.qml" line="2442"/>
         <source>You must restart any game currently in progress for this setting to take effect</source>
         <translation>Kad šis nustatymas įsigaliotų, turite iš naujo paleisti šiuo metu vykstantį žaidimą</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2536"/>
+        <location filename="../gui/SettingsView.qml" line="2564"/>
         <source>UI Settings</source>
         <translation>Sąsajos nustatymai</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2581"/>
+        <location filename="../gui/SettingsView.qml" line="2609"/>
         <source>Language</source>
         <translation>Kalba</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="813"/>
-        <location filename="../gui/SettingsView.qml" line="2607"/>
+        <location filename="../gui/SettingsView.qml" line="560"/>
+        <location filename="../gui/SettingsView.qml" line="841"/>
+        <location filename="../gui/SettingsView.qml" line="2635"/>
         <source>Automatic</source>
         <translation>Automatiškai</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2759"/>
+        <location filename="../gui/SettingsView.qml" line="2787"/>
         <source>GUI display mode</source>
         <translation>Sąsajos rodymo režimas</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2796"/>
+        <location filename="../gui/SettingsView.qml" line="2824"/>
         <source>Maximized</source>
         <translation>Išdidintas</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2824"/>
+        <location filename="../gui/SettingsView.qml" line="2852"/>
         <source>Show configuration warnings</source>
         <translation>Rodyti konfigūracijos įspėjimus</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2852"/>
+        <location filename="../gui/SettingsView.qml" line="2880"/>
         <source>App updates</source>
         <translation>Programėlės atnaujinimai</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2859"/>
+        <location filename="../gui/SettingsView.qml" line="2887"/>
         <source>Don&apos;t check automatically</source>
         <translation>Netikrinti automatiškai</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2859"/>
+        <location filename="../gui/SettingsView.qml" line="2887"/>
         <source>Notify me</source>
         <translation>Pranešti man</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2859"/>
+        <location filename="../gui/SettingsView.qml" line="2887"/>
         <source>Install automatically</source>
         <translation>Įdiegti automatiškai</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2871"/>
+        <location filename="../gui/SettingsView.qml" line="2899"/>
         <source>Checks for a new version when VipleStream starts. Install automatically downloads and verifies the update and restarts VipleStream, but never while you are streaming.</source>
         <translation>Paleidus VipleStream patikrina, ar yra nauja versija. „Įdiegti automatiškai“ atsisiunčia ir patvirtina atnaujinimą bei iš naujo paleidžia VipleStream, bet niekada transliacijos metu.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2905"/>
+        <location filename="../gui/SettingsView.qml" line="2933"/>
         <source>Input Settings</source>
         <translation>Įvesties nustatymai</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2926"/>
+        <location filename="../gui/SettingsView.qml" line="2954"/>
         <source>This enables seamless mouse control without capturing the client&apos;s mouse cursor. It is ideal for remote desktop usage but will not work in most games.</source>
         <translation>Tai leidžia sklandžiai valdyti pelę neužfiksuojant kliento pelės žymeklio. Puikiai tinka nuotoliniam darbalaukiui, bet daugumoje žaidimų neveiks.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2928"/>
+        <location filename="../gui/SettingsView.qml" line="2956"/>
         <source>NOTE: Due to a bug in GeForce Experience, this option may not work properly if your host PC has multiple monitors.</source>
         <translation>PASTABA: dėl GeForce Experience klaidos ši parinktis gali veikti netinkamai, jei pagrindinis kompiuteris turi kelis monitorius.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3252"/>
+        <location filename="../gui/SettingsView.qml" line="3280"/>
         <source>Enable HDR (Experimental)</source>
         <translation>Įjungti HDR (eksperimentinis)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3270"/>
+        <location filename="../gui/SettingsView.qml" line="3298"/>
         <source>The stream will be HDR-capable, but some games may require an HDR monitor on your host PC to enable HDR mode.</source>
         <translation>Transliacija palaikys HDR, tačiau kai kuriems žaidimams HDR režimui įjungti gali reikėti HDR monitoriaus pagrindiniame kompiuteryje.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3272"/>
+        <location filename="../gui/SettingsView.qml" line="3300"/>
         <source>HDR streaming is not supported on this PC.</source>
         <translation>Šis kompiuteris nepalaiko HDR transliacijos.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3324"/>
+        <location filename="../gui/SettingsView.qml" line="3352"/>
         <source>This unlocks extremely high video bitrates for use with VipleStream-Server hosts. It should only be used when streaming over an Ethernet LAN connection.</source>
         <translation>Tai atrakina itin didelį vaizdo pralaidumą, skirtą VipleStream-Server pagrindiniams kompiuteriams. Naudokite tik transliuodami per laidinį Ethernet LAN ryšį.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3362"/>
+        <location filename="../gui/SettingsView.qml" line="3390"/>
         <source>Show performance stats while streaming</source>
         <translation>Transliuojant rodyti našumo statistiką</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3372"/>
+        <location filename="../gui/SettingsView.qml" line="3400"/>
         <source>Display real-time stream performance information while streaming.</source>
         <translation>Transliuojant rodyti transliacijos našumo informaciją realiuoju laiku.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3373"/>
+        <location filename="../gui/SettingsView.qml" line="3401"/>
         <source>You can toggle it at any time while streaming using Ctrl+Alt+Shift+S or Select+L1+R1+X.</source>
         <translation>Transliuojant bet kada galite ją įjungti ar išjungti naudodami Ctrl+Alt+Shift+S arba Select+L1+R1+X.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3374"/>
+        <location filename="../gui/SettingsView.qml" line="3402"/>
         <source>The performance overlay is not supported on Steam Link or Raspberry Pi.</source>
         <translation>Našumo perdanga nepalaikoma Steam Link ir Raspberry Pi.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3011"/>
+        <location filename="../gui/SettingsView.qml" line="3039"/>
         <source>Use touchscreen as a virtual trackpad</source>
         <translation>Naudoti jutiklinį ekraną kaip virtualų jutiklinį kilimėlį</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3028"/>
+        <location filename="../gui/SettingsView.qml" line="3056"/>
         <source>Swap left and right mouse buttons</source>
         <translation>Sukeisti kairįjį ir dešinįjį pelės mygtukus</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3040"/>
+        <location filename="../gui/SettingsView.qml" line="3068"/>
         <source>Reverse mouse scrolling direction</source>
         <translation>Apversti pelės slinkimo kryptį</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3054"/>
+        <location filename="../gui/SettingsView.qml" line="3082"/>
         <source>Gamepad Settings</source>
         <translation>Valdiklio nustatymai</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3064"/>
+        <location filename="../gui/SettingsView.qml" line="3092"/>
         <source>Swap A/B and X/Y gamepad buttons</source>
         <translation>Sukeisti valdiklio A/B ir X/Y mygtukus</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3074"/>
+        <location filename="../gui/SettingsView.qml" line="3102"/>
         <source>This switches gamepads into a Nintendo-style button layout</source>
         <translation>Tai perjungia valdiklius į Nintendo stiliaus mygtukų išdėstymą</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3080"/>
+        <location filename="../gui/SettingsView.qml" line="3108"/>
         <source>Force gamepad #1 always connected</source>
         <translation>Valdiklis Nr. 1 visada prijungtas</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3090"/>
+        <location filename="../gui/SettingsView.qml" line="3118"/>
         <source>Forces a single gamepad to always stay connected to the host, even if no gamepads are actually connected to this PC.</source>
         <translation>Priverčia vieną valdiklį visada likti prijungtą prie pagrindinio kompiuterio, net jei prie šio kompiuterio iš tikrųjų neprijungtas joks valdiklis.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2927"/>
+        <location filename="../gui/SettingsView.qml" line="2955"/>
         <source>You can toggle this while streaming using Ctrl+Alt+Shift+M.</source>
         <translation>Transliuojant tai galite įjungti ar išjungti naudodami Ctrl+Alt+Shift+M.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3098"/>
+        <location filename="../gui/SettingsView.qml" line="3126"/>
         <source>Enable mouse control with gamepads by holding the &apos;Start&apos; button</source>
         <translation>Įjungti pelės valdymą valdikliu laikant „Start“ mygtuką</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2440"/>
+        <location filename="../gui/SettingsView.qml" line="2468"/>
         <source>Host Settings</source>
         <translation>Pagrindinio kompiuterio nustatymai</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3192"/>
+        <location filename="../gui/SettingsView.qml" line="3220"/>
         <source>Advanced Settings</source>
         <translation>Išplėstiniai nustatymai</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2357"/>
+        <location filename="../gui/SettingsView.qml" line="2385"/>
         <source>Audio configuration</source>
         <translation>Garso konfigūracija</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2813"/>
+        <location filename="../gui/SettingsView.qml" line="2841"/>
         <source>Show connection quality warnings</source>
         <translation>Rodyti ryšio kokybės įspėjimus</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2836"/>
+        <location filename="../gui/SettingsView.qml" line="2864"/>
         <source>Discord Rich Presence integration</source>
         <translation>Discord Rich Presence integracija</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3091"/>
+        <location filename="../gui/SettingsView.qml" line="3119"/>
         <source>Only enable this option when streaming a game that doesn&apos;t support gamepads being connected after startup.</source>
         <translation>Įjunkite šią parinktį tik transliuodami žaidimą, kuris nepalaiko valdiklių prijungimo po paleidimo.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2916"/>
+        <location filename="../gui/SettingsView.qml" line="2944"/>
         <source>Optimize mouse for remote desktop instead of games</source>
         <translation>Optimizuoti pelę nuotoliniam darbalaukiui, o ne žaidimams</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1350"/>
-        <location filename="../gui/SettingsView.qml" line="1541"/>
+        <location filename="../gui/SettingsView.qml" line="1378"/>
+        <location filename="../gui/SettingsView.qml" line="1569"/>
         <source>Custom (%1 FPS)</source>
         <translation>Pasirinktinis (%1 FPS)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1365"/>
+        <location filename="../gui/SettingsView.qml" line="1393"/>
         <source>Enter a custom frame rate:</source>
         <translation>Įveskite pasirinktinį kadrų dažnį:</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="967"/>
-        <location filename="../gui/SettingsView.qml" line="1014"/>
-        <location filename="../gui/SettingsView.qml" line="1023"/>
-        <location filename="../gui/SettingsView.qml" line="1479"/>
+        <location filename="../gui/SettingsView.qml" line="995"/>
+        <location filename="../gui/SettingsView.qml" line="1042"/>
+        <location filename="../gui/SettingsView.qml" line="1051"/>
+        <location filename="../gui/SettingsView.qml" line="1507"/>
         <source>Custom</source>
         <translation>Pasirinktinis</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1586"/>
+        <location filename="../gui/SettingsView.qml" line="1614"/>
         <source>30 FPS</source>
         <translation>30 FPS</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1591"/>
+        <location filename="../gui/SettingsView.qml" line="1619"/>
         <source>60 FPS</source>
         <translation>60 FPS</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2877"/>
+        <location filename="../gui/SettingsView.qml" line="2905"/>
         <source>Keep the display awake while streaming</source>
         <translation>Transliuojant neleisti ekranui užmigti</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2887"/>
+        <location filename="../gui/SettingsView.qml" line="2915"/>
         <source>Prevents the screensaver from starting or the display from going to sleep while streaming.</source>
         <translation>Transliuojant neleidžia įsijungti ekrano užsklandai ar ekranui užmigti.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2938"/>
+        <location filename="../gui/SettingsView.qml" line="2966"/>
         <source>Capture system keyboard shortcuts</source>
         <translation>Fiksuoti sistemos klaviatūros sparčiuosius klavišus</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2946"/>
+        <location filename="../gui/SettingsView.qml" line="2974"/>
         <source>This enables the capture of system-wide keyboard shortcuts like Alt+Tab that would normally be handled by the client OS while streaming.</source>
         <translation>Tai leidžia transliuojant fiksuoti visos sistemos sparčiuosius klavišus, pvz., Alt+Tab, kuriuos paprastai apdorotų kliento operacinė sistema.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2976"/>
+        <location filename="../gui/SettingsView.qml" line="3004"/>
         <source>in fullscreen</source>
         <translation>viso ekrano režimu</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2980"/>
+        <location filename="../gui/SettingsView.qml" line="3008"/>
         <source>always</source>
         <translation>visada</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3021"/>
+        <location filename="../gui/SettingsView.qml" line="3049"/>
         <source>When checked, the touchscreen acts like a trackpad. When unchecked, the touchscreen will directly control the mouse pointer.</source>
         <translation>Pažymėjus jutiklinis ekranas veikia kaip jutiklinis kilimėlis. Nepažymėjus jutiklinis ekranas tiesiogiai valdo pelės žymeklį.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2450"/>
+        <location filename="../gui/SettingsView.qml" line="2478"/>
         <source>Optimize game settings for streaming</source>
         <translation>Optimizuoti žaidimo nustatymus transliacijai</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1045"/>
+        <location filename="../gui/SettingsView.qml" line="1073"/>
         <source>Auto (best for this display)</source>
         <translation>Automatiškai (geriausia šiam ekranui)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1581"/>
+        <location filename="../gui/SettingsView.qml" line="1609"/>
         <source>Auto (this display)</source>
         <translation>Automatiškai (šis ekranas)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1717"/>
+        <location filename="../gui/SettingsView.qml" line="1745"/>
         <source>Frame interpolation (FRUC)</source>
         <translation>Kadrų interpoliavimas (FRUC)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1757"/>
+        <location filename="../gui/SettingsView.qml" line="1785"/>
         <source>Inserts an interpolated frame between each real frame, doubling the effective output frame rate. The actual server frame rate is halved (e.g. 120 FPS setting → request 60 FPS → output 120 FPS).</source>
         <translation>Tarp kiekvieno tikro kadro įterpia interpoliuotą kadrą, taip padvigubindamas faktinį išvesties kadrų dažnį. Tikrasis serverio kadrų dažnis sumažinamas perpus (pvz., nustatymas 120 FPS → užklausa 60 FPS → išvestis 120 FPS).</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1869"/>
+        <location filename="../gui/SettingsView.qml" line="1897"/>
         <source>NVIDIA Optical Flow (HW flow + warp; NVIDIA RTX 20+)</source>
         <translation>NVIDIA Optical Flow (aparatinis srautas + warp; NVIDIA RTX 20+)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1870"/>
+        <location filename="../gui/SettingsView.qml" line="1898"/>
         <source>DirectML — RIFE ML model (needs strong GPU; Tensor Core RTX 30/40+)</source>
         <translation>DirectML — RIFE ML modelis (reikia galingo GPU; Tensor Core RTX 30/40+)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1871"/>
+        <location filename="../gui/SettingsView.qml" line="1899"/>
         <source>NCNN-Vulkan RIFE (experimental; cross-vendor: NV/AMD/Intel)</source>
         <translation>NCNN-Vulkan RIFE (eksperimentinis; įvairių gamintojų: NV/AMD/Intel)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1957"/>
+        <location filename="../gui/SettingsView.qml" line="1985"/>
         <source>  T5 = NVOF + TRIPLE + chain_lv3 + RIFE 256 (QUALITY GPU)</source>
         <translation>  T5 = NVOF + TRIPLE + chain_lv3 + RIFE 256 (QUALITY GPU)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1958"/>
+        <location filename="../gui/SettingsView.qml" line="1986"/>
         <source>  T4 = NVOF + chain_lv3 + RIFE 128 (BALANCED GPU)</source>
         <translation>  T4 = NVOF + chain_lv3 + RIFE 128 (BALANCED GPU)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1961"/>
+        <location filename="../gui/SettingsView.qml" line="1989"/>
         <source>  T1 = chain_lv1 (PERFORMANCE GPU)</source>
         <translation>  T1 = chain_lv1 (PERFORMANCE GPU)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2337"/>
+        <location filename="../gui/SettingsView.qml" line="2365"/>
         <source>Frame pacing reduces micro-stutter by delaying frames that come in too early. It works with V-Sync off too, so you keep low latency while smoothing out uneven frame arrival.</source>
         <translation>Kadrų tempas mažina mikrostrigimą atidėdamas per anksti atėjusius kadrus. Jis veikia ir išjungus V-Sync, todėl išlaikoma maža delsa, o netolygus kadrų gavimas išlyginamas.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2420"/>
+        <location filename="../gui/SettingsView.qml" line="2448"/>
         <source>Mute audio stream when VipleStream is not the active window</source>
         <translation>Nutildyti garsą, kai VipleStream nėra aktyvus langas</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2431"/>
+        <location filename="../gui/SettingsView.qml" line="2459"/>
         <source>Mutes VipleStream&apos;s audio when you Alt+Tab out of the stream or click on a different window.</source>
         <translation>Nutildo VipleStream garsą, kai išeinate iš transliacijos su Alt+Tab arba spustelėjate kitą langą.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2461"/>
+        <location filename="../gui/SettingsView.qml" line="2489"/>
         <source>Quit app on host PC after ending stream</source>
         <translation>Baigus transliaciją uždaryti programėlę pagrindiniame kompiuteryje</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2471"/>
+        <location filename="../gui/SettingsView.qml" line="2499"/>
         <source>This will close the app or game you are streaming when you end your stream. You will lose any unsaved progress!</source>
         <translation>Baigus transliaciją bus uždaryta transliuojama programėlė ar žaidimas. Neišsaugotas progresas bus prarastas!</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2550"/>
+        <location filename="../gui/SettingsView.qml" line="2578"/>
         <source>Design</source>
         <translation>Dizainas</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2557"/>
+        <location filename="../gui/SettingsView.qml" line="2585"/>
         <source>Safe: editorial grid, quieter masthead.
 Bold: magazine-cover energy, oversized display titles.</source>
         <translation>Ramus: redakcinis tinklelis, santūresnė antraštė.
 Ryškus: žurnalo viršelio energija, itin dideli antraščių šriftai.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2573"/>
+        <location filename="../gui/SettingsView.qml" line="2601"/>
         <source>Safe</source>
         <translation>Ramus</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2574"/>
+        <location filename="../gui/SettingsView.qml" line="2602"/>
         <source>Bold</source>
         <translation>Ryškus</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2742"/>
+        <location filename="../gui/SettingsView.qml" line="2770"/>
         <source>You must restart VipleStream for this change to take effect</source>
         <translation>Kad šis pakeitimas įsigaliotų, turite iš naujo paleisti VipleStream</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2846"/>
+        <location filename="../gui/SettingsView.qml" line="2874"/>
         <source>Updates your Discord status to display the name of the game you&apos;re streaming. The status reads &quot;Playing &lt;game&gt; · via VipleStream&quot; with the VipleStream icon.</source>
         <translation>Atnaujina jūsų Discord būseną, kad būtų rodomas transliuojamo žaidimo pavadinimas. Būsena rodoma kaip „Playing &lt;game&gt; · via VipleStream“ su VipleStream piktograma.</translation>
     </message>
@@ -3045,7 +3146,8 @@ Ryškus: žurnalo viršelio energija, itin dideli antraščių šriftai.</transl
         <location filename="../gui/SettingsView.qml" line="415"/>
         <location filename="../gui/SettingsView.qml" line="451"/>
         <location filename="../gui/SettingsView.qml" line="488"/>
-        <location filename="../gui/SettingsView.qml" line="813"/>
+        <location filename="../gui/SettingsView.qml" line="560"/>
+        <location filename="../gui/SettingsView.qml" line="841"/>
         <source>Off</source>
         <translation>Išjungta</translation>
     </message>
@@ -3065,273 +3167,273 @@ Ryškus: žurnalo viršelio energija, itin dideli antraščių šriftai.</transl
         <translation>Prieš pasirenkant, kurį kadrą rodyti, palaukia kelias milisekundes, kad kadras būtų šviežesnis. Per ilgas laukimas priverčia šalmą praleisti kadrus.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="630"/>
+        <location filename="../gui/SettingsView.qml" line="658"/>
         <source>Use the network test result</source>
         <translation>Naudoti tinklo testo rezultatą</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="642"/>
+        <location filename="../gui/SettingsView.qml" line="670"/>
         <source>The headset has one Wi-Fi radio, so staying on home Wi-Fi while streaming over the adapter makes it switch back and forth and drop video. &quot;Test network&quot; below compares both and remembers the result for this place; until then home Wi-Fi is kept. While home Wi-Fi is paused the headset itself is offline; it reconnects when you stop streaming.</source>
         <translation>Šalmas turi vieną „Wi-Fi“ radijo modulį, todėl liekant prisijungus prie namų „Wi-Fi“ ir transliuojant per adapterį, ryšys nuolat perjunginėjamas ir prarandami vaizdo kadrai. Žemiau esantis mygtukas „Tikrinti tinklą“ palygina abu būdus ir įsimena rezultatą šiai vietai; iki tol paliekamas namų „Wi-Fi“. Kol namų „Wi-Fi“ pristabdytas, pats šalmas yra neprisijungęs prie interneto; sustabdžius transliaciją jis vėl prisijungia.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="650"/>
+        <location filename="../gui/SettingsView.qml" line="678"/>
         <source>Cancel test</source>
         <translation>Atšaukti testą</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="650"/>
+        <location filename="../gui/SettingsView.qml" line="678"/>
         <source>Test network</source>
         <translation>Tikrinti tinklą</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="664"/>
+        <location filename="../gui/SettingsView.qml" line="692"/>
         <source>Plays a recorded table tennis clip from the host at 144 Hz and raises the resolution step by step, first with home Wi-Fi + adapter, then adapter only, then home Wi-Fi again. Takes about 10-20 minutes; you can keep the headset on or take it off. The headset&apos;s home Wi-Fi pauses for part of the test and Steam may sign in again afterwards.</source>
         <translation>Iš pagrindinio kompiuterio 144 Hz dažniu leidžia įrašytą stalo teniso vaizdo klipą ir žingsnis po žingsnio didina raišką: pirmiausia su namų „Wi-Fi“ + adapteriu, tada tik su adapteriu, o paskui vėl su namų „Wi-Fi“. Tai trunka apie 10–20 minučių; šalmą galite laikyti užsidėję arba nusiimti. Daliai testo šalmo namų „Wi-Fi“ pristabdomas, o po to Steam gali prisijungti iš naujo.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="669"/>
+        <location filename="../gui/SettingsView.qml" line="697"/>
         <source>Apply</source>
         <translation>Taikyti</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="689"/>
+        <location filename="../gui/SettingsView.qml" line="717"/>
         <source>Last test: %1</source>
         <translation>Paskutinis testas: %1</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="711"/>
+        <location filename="../gui/SettingsView.qml" line="739"/>
         <source>Network</source>
         <translation>Tinklas</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="711"/>
+        <location filename="../gui/SettingsView.qml" line="739"/>
         <source>Per eye</source>
         <translation>Vienai akiai</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="711"/>
+        <location filename="../gui/SettingsView.qml" line="739"/>
         <source>Missed frames</source>
         <translation>Praleisti kadrai</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="711"/>
+        <location filename="../gui/SettingsView.qml" line="739"/>
         <source>Latency p95 (ms)</source>
         <translation>Delsa p95 (ms)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="711"/>
+        <location filename="../gui/SettingsView.qml" line="739"/>
         <source>Mbps</source>
         <translation>Mbps</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="711"/>
+        <location filename="../gui/SettingsView.qml" line="739"/>
         <source>144 Hz</source>
         <translation>144 Hz</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="732"/>
+        <location filename="../gui/SettingsView.qml" line="760"/>
         <source>yes</source>
         <translation>taip</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="732"/>
+        <location filename="../gui/SettingsView.qml" line="760"/>
         <source>no</source>
         <translation>ne</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1768"/>
+        <location filename="../gui/SettingsView.qml" line="1796"/>
         <source>The Vulkan renderer uses the built-in interpolation engine (same as Generic). Switch to Direct3D 11 to choose a different engine. Server-assisted modes switch the stream to Direct3D 11 automatically.</source>
         <translation>Vulkan atvaizdavimo variklis naudoja integruotą kadrų interpoliavimo variklį (tas pats kaip Generic). Norėdami pasirinkti kitą variklį, persijunkite į Direct3D 11. Serverio padedami režimai automatiškai perjungia srautą į Direct3D 11.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1875"/>
+        <location filename="../gui/SettingsView.qml" line="1903"/>
         <source>Server-assisted, low latency (extrapolate; no added delay)</source>
         <translation>Serverio pagalba, maža delsa (ekstrapoliacija; jokios papildomos delsos)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2947"/>
+        <location filename="../gui/SettingsView.qml" line="2975"/>
         <source>NOTE: Certain keyboard shortcuts like Ctrl+Alt+Del on Windows cannot be intercepted by any application, including VipleStream.</source>
         <translation>PASTABA: kai kurių sparčiųjų klavišų, pvz., Ctrl+Alt+Del sistemoje Windows, negali perimti jokia programa, įskaitant VipleStream.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3109"/>
+        <location filename="../gui/SettingsView.qml" line="3137"/>
         <source>Process gamepad input when VipleStream is in the background</source>
         <translation>Apdoroti valdiklio įvestį, kai VipleStream veikia fone</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3120"/>
+        <location filename="../gui/SettingsView.qml" line="3148"/>
         <source>Allows VipleStream to capture gamepad inputs even if it&apos;s not the current window in focus</source>
         <translation>Leidžia VipleStream fiksuoti valdiklio įvestį, net jei jis nėra aktyvus langas</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3129"/>
+        <location filename="../gui/SettingsView.qml" line="3157"/>
         <source>Network (MP-QUIC)</source>
         <translation>Tinklas (MP-QUIC)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3139"/>
+        <location filename="../gui/SettingsView.qml" line="3167"/>
         <source>Enable MP-QUIC multipath transport</source>
         <translation>Įjungti MP-QUIC daugiakelį perdavimą</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3149"/>
+        <location filename="../gui/SettingsView.qml" line="3177"/>
         <source>Uses QUIC multipath (RFC 9443) for streaming. Enables WiFi + cellular failover and dual-NIC bandwidth aggregation. Requires server support.</source>
         <translation>Transliacijai naudoja QUIC multipath (RFC 9443). Įgalina WiFi + mobiliojo ryšio atsarginį perjungimą ir dviejų tinklo plokščių pralaidumo sujungimą. Reikia serverio palaikymo.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3154"/>
+        <location filename="../gui/SettingsView.qml" line="3182"/>
         <source>Path scheduler</source>
         <translation>Kelių planuoklis</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3170"/>
+        <location filename="../gui/SettingsView.qml" line="3198"/>
         <source>Auto (per stream type)</source>
         <translation>Automatiškai (pagal srauto tipą)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3171"/>
+        <location filename="../gui/SettingsView.qml" line="3199"/>
         <source>Lowest latency</source>
         <translation>Mažiausia delsa</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3172"/>
+        <location filename="../gui/SettingsView.qml" line="3200"/>
         <source>Bandwidth aggregation</source>
         <translation>Pralaidumo sujungimas</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3173"/>
+        <location filename="../gui/SettingsView.qml" line="3201"/>
         <source>Redundant (all paths)</source>
         <translation>Perteklinis (visi keliai)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3174"/>
+        <location filename="../gui/SettingsView.qml" line="3202"/>
         <source>Earliest completion</source>
         <translation>Anksčiausias užbaigimas</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3183"/>
+        <location filename="../gui/SettingsView.qml" line="3211"/>
         <source>Auto: video=ECF, audio=redundant, control=min-RTT. Aggregation: round-robin across all NICs for maximum bandwidth.</source>
         <translation>Automatiškai: vaizdas=ECF, garsas=perteklinis, valdymas=min-RTT. Sujungimas: round-robin per visas tinklo plokštes didžiausiam pralaidumui.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3203"/>
+        <location filename="../gui/SettingsView.qml" line="3231"/>
         <source>Video decoder</source>
         <translation>Vaizdo dekoderis</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2038"/>
-        <location filename="../gui/SettingsView.qml" line="3229"/>
+        <location filename="../gui/SettingsView.qml" line="2066"/>
+        <location filename="../gui/SettingsView.qml" line="3257"/>
         <source>Automatic (Recommended)</source>
         <translation>Automatiškai (rekomenduojama)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3233"/>
+        <location filename="../gui/SettingsView.qml" line="3261"/>
         <source>Force software decoding</source>
         <translation>Priverstinis programinis dekodavimas</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3237"/>
+        <location filename="../gui/SettingsView.qml" line="3265"/>
         <source>Force hardware decoding</source>
         <translation>Priverstinis aparatinis dekodavimas</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2008"/>
+        <location filename="../gui/SettingsView.qml" line="2036"/>
         <source>Video codec</source>
         <translation>Vaizdo kodekas</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2042"/>
+        <location filename="../gui/SettingsView.qml" line="2070"/>
         <source>H.264</source>
         <translation>H.264</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2046"/>
+        <location filename="../gui/SettingsView.qml" line="2074"/>
         <source>HEVC (H.265)</source>
         <translation>HEVC (H.265)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2050"/>
+        <location filename="../gui/SettingsView.qml" line="2078"/>
         <source>AV1 (Experimental)</source>
         <translation>AV1 (eksperimentinis)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2054"/>
+        <location filename="../gui/SettingsView.qml" line="2082"/>
         <source>PyroWave (Ultra-Low Latency LAN)</source>
         <translation>PyroWave (itin maža delsa, LAN)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3279"/>
+        <location filename="../gui/SettingsView.qml" line="3307"/>
         <source>Enable YUV 4:4:4 (Experimental)</source>
         <translation>Įjungti YUV 4:4:4 (eksperimentinis)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3302"/>
+        <location filename="../gui/SettingsView.qml" line="3330"/>
         <source>Good for streaming desktop and text-heavy games, but not recommended for fast-paced games.</source>
         <translation>Tinka darbalaukio ir daug teksto turinčių žaidimų transliacijai, bet nerekomenduojama dinamiškiems žaidimams.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3304"/>
+        <location filename="../gui/SettingsView.qml" line="3332"/>
         <source>YUV 4:4:4 is not supported on this PC.</source>
         <translation>Šis kompiuteris nepalaiko YUV 4:4:4.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3311"/>
+        <location filename="../gui/SettingsView.qml" line="3339"/>
         <source>Unlock bitrate limit (Experimental)</source>
         <translation>Atrakinti pralaidumo ribą (eksperimentinis)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3330"/>
+        <location filename="../gui/SettingsView.qml" line="3358"/>
         <source>Automatically find PCs on the local network (Recommended)</source>
         <translation>Automatiškai rasti kompiuterius vietiniame tinkle (rekomenduojama)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3351"/>
+        <location filename="../gui/SettingsView.qml" line="3379"/>
         <source>Automatically detect blocked connections (Recommended)</source>
         <translation>Automatiškai aptikti užblokuotus ryšius (rekomenduojama)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1908"/>
+        <location filename="../gui/SettingsView.qml" line="1936"/>
         <source>Quality — Best visual quality, higher GPU load</source>
         <translation>Kokybė — Geriausia vaizdo kokybė, didesnė GPU apkrova</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1909"/>
+        <location filename="../gui/SettingsView.qml" line="1937"/>
         <source>Balanced — Recommended (default)</source>
         <translation>Subalansuotas — Rekomenduojama (numatytoji)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1910"/>
+        <location filename="../gui/SettingsView.qml" line="1938"/>
         <source>Performance — Lowest latency, suitable for iGPU</source>
         <translation>Našumas — Mažiausia delsa, tinka iGPU</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2476"/>
+        <location filename="../gui/SettingsView.qml" line="2504"/>
         <source>NAT Traversal (Signaling Relay)</source>
         <translation>NAT perėjimas (signalizacijos relė)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2486"/>
+        <location filename="../gui/SettingsView.qml" line="2514"/>
         <source>Relay URL (e.g. ws://relay.example.com:9999)</source>
         <translation>Relės URL (pvz. ws://relay.example.com:9999)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2497"/>
+        <location filename="../gui/SettingsView.qml" line="2525"/>
         <source>Relay PSK (pre-shared key, leave empty if none)</source>
         <translation>Relės PSK (iš anksto dalintas raktas, palikite tuščią jei nėra)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2507"/>
+        <location filename="../gui/SettingsView.qml" line="2535"/>
         <source>Optional: helps connect when both sides are behind NAT. Run viplestream-relay on a server with a public IP.</source>
         <translation>Papildoma: padeda prisijungti, kai abi pusės yra už NAT. Paleiskite viplestream-relay serveryje su viešu IP.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2517"/>
+        <location filename="../gui/SettingsView.qml" line="2545"/>
         <source>Force streaming via relay (for testing UDP tunnel)</source>
         <translation>Priverstinai transliuoti per relę (UDP tunelio testavimui)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1920"/>
+        <location filename="../gui/SettingsView.qml" line="1948"/>
         <source>Quality: 8-neighbor search + sub-pixel + adaptive blend (~12ms on iGPU)
 Balanced: 8-neighbor search + temporal smoothing (~8ms on iGPU)
 Performance: 4-neighbor search + minimal processing (~6ms on iGPU)</source>
@@ -3340,7 +3442,7 @@ Subalansuotas: 8 kaimynų paieška + laikinis išlyginimas (~8 ms iGPU)
 Našumas: 4 kaimynų paieška + minimalus apdorojimas (~6 ms iGPU)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2527"/>
+        <location filename="../gui/SettingsView.qml" line="2555"/>
         <source>Always stream via the relay even when the host is directly reachable. Useful for verifying the relay UDP tunnel when a VPN (e.g. Cloudflare WARP) would otherwise keep direct /launch working.</source>
         <translation>Visada transliuoti per relę net kai pagrindinis kompiuteris pasiekiamas tiesiogiai. Naudinga relės UDP tunelio tikrinimui, kai VPN (pvz. Cloudflare WARP) kitu atveju paliktų tiesioginį /launch veikti.</translation>
     </message>
@@ -3747,42 +3849,47 @@ Našumas: 4 kaimynų paieška + minimalus apdorojimas (~6 ms iGPU)</translation>
 <context>
     <name>VideoBrowser</name>
     <message>
-        <location filename="../gui/VideoBrowser.qml" line="79"/>
+        <location filename="../gui/VideoBrowser.qml" line="49"/>
+        <source>%1 can&apos;t be opened in the built-in browser. Only YouTube and Google sign-in pages are allowed.</source>
+        <translation>%1 negalima atidaryti įtaisytąja naršykle. Leidžiami tik YouTube ir Google prisijungimo puslapiai.</translation>
+    </message>
+    <message>
+        <location filename="../gui/VideoBrowser.qml" line="103"/>
         <source>Could not start the video player.</source>
         <translation>Nepavyko paleisti vaizdo grotuvo.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoBrowser.qml" line="126"/>
+        <location filename="../gui/VideoBrowser.qml" line="150"/>
         <source>Back</source>
         <translation>Atgal</translation>
     </message>
     <message>
-        <location filename="../gui/VideoBrowser.qml" line="127"/>
+        <location filename="../gui/VideoBrowser.qml" line="151"/>
         <source>Forward</source>
         <translation>Pirmyn</translation>
     </message>
     <message>
-        <location filename="../gui/VideoBrowser.qml" line="128"/>
+        <location filename="../gui/VideoBrowser.qml" line="152"/>
         <source>Stop</source>
         <translation>Stabdyti</translation>
     </message>
     <message>
-        <location filename="../gui/VideoBrowser.qml" line="128"/>
+        <location filename="../gui/VideoBrowser.qml" line="152"/>
         <source>Reload</source>
         <translation>Įkelti iš naujo</translation>
     </message>
     <message>
-        <location filename="../gui/VideoBrowser.qml" line="129"/>
+        <location filename="../gui/VideoBrowser.qml" line="153"/>
         <source>Home</source>
         <translation>Pradžia</translation>
     </message>
     <message>
-        <location filename="../gui/VideoBrowser.qml" line="135"/>
+        <location filename="../gui/VideoBrowser.qml" line="159"/>
         <source>Search or type a web address</source>
         <translation>Ieškokite arba įveskite žiniatinklio adresą</translation>
     </message>
     <message>
-        <location filename="../gui/VideoBrowser.qml" line="140"/>
+        <location filename="../gui/VideoBrowser.qml" line="164"/>
         <source>Play in VR</source>
         <translation>Leisti VR</translation>
     </message>
@@ -4145,12 +4252,12 @@ Našumas: 4 kaimynų paieška + minimalus apdorojimas (~6 ms iGPU)</translation>
 <context>
     <name>VrLauncher</name>
     <message>
-        <location filename="../backend/vrlauncher.cpp" line="516"/>
+        <location filename="../backend/vrlauncher.cpp" line="530"/>
         <source>VR and video mode are not available when VipleStream is started this way (Flatpak PID sandbox). Start it from the VipleStream shortcut in your Steam library, which the Steam Frame installer (install-steamframe.sh) adds.</source>
         <translation>Taip paleidus VipleStream, VR ir vaizdo įrašų režimai negalimi (Flatpak PID smėlio dėžė). Paleiskite jį iš VipleStream nuorodos savo Steam bibliotekoje, kurią prideda Steam Frame diegimo programa (install-steamframe.sh).</translation>
     </message>
     <message>
-        <location filename="../backend/vrlauncher.cpp" line="522"/>
+        <location filename="../backend/vrlauncher.cpp" line="536"/>
         <source>VR mode is not supported on this platform.</source>
         <translation>Šioje platformoje VR režimas nepalaikomas.</translation>
     </message>
@@ -4160,22 +4267,22 @@ Našumas: 4 kaimynų paieška + minimalus apdorojimas (~6 ms iGPU)</translation>
         <translation>Nepavyko pradėti VR transliacijos.</translation>
     </message>
     <message>
-        <location filename="../backend/vrlauncher.cpp" line="866"/>
+        <location filename="../backend/vrlauncher.cpp" line="880"/>
         <source>The video player stopped unexpectedly.</source>
         <translation>Vaizdo grotuvas netikėtai sustojo.</translation>
     </message>
     <message>
-        <location filename="../backend/vrlauncher.cpp" line="869"/>
+        <location filename="../backend/vrlauncher.cpp" line="883"/>
         <source>Could not start VR for the video player.</source>
         <translation>Nepavyko paleisti VR vaizdo grotuvui.</translation>
     </message>
     <message>
-        <location filename="../backend/vrlauncher.cpp" line="872"/>
+        <location filename="../backend/vrlauncher.cpp" line="886"/>
         <source>Could not play this video.</source>
         <translation>Nepavyko paleisti šio vaizdo įrašo.</translation>
     </message>
     <message>
-        <location filename="../backend/vrlauncher.cpp" line="875"/>
+        <location filename="../backend/vrlauncher.cpp" line="889"/>
         <source>The video player ended with an error (code %1).</source>
         <translation>Vaizdo grotuvas baigė darbą su klaida (kodas %1).</translation>
     </message>

@@ -917,52 +917,77 @@ Kui see venib kauem, kontrollige hosti — võimalik, et Steam Guardi 2FA ootab 
 <context>
     <name>FileTransferClient</name>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="201"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="238"/>
         <source>File transfer: nothing to cancel</source>
         <translation>Failiedastus: pole midagi tühistada</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="219"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="255"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="760"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="826"/>
         <source>File transfer cancelled</source>
         <translation>Failiedastus tühistatud</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="435"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="456"/>
         <source>Receiving file: %1 (0%)</source>
         <translation>Faili vastuvõtmine: %1 (0%)</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="459"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="480"/>
         <source>Receiving file: %1 (%2%)</source>
         <translation>Faili vastuvõtmine: %1 (%2%)</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="504"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="525"/>
         <source>Received: %1 → Downloads</source>
         <translation>Vastu võetud: %1 → Allalaadimised</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="583"/>
-        <source>Zipping folder: %1…</source>
-        <translation>Kausta pakkimine: %1…</translation>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="677"/>
+        <source>Choose a file on this device to send to the host…</source>
+        <translation>Valige sellel seadmel fail, mille hostile saata…</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="686"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="711"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="994"/>
+        <source>VipleStream — Choose a file to send to the host</source>
+        <translation>VipleStream — Valige fail, mille hostile saata</translation>
+    </message>
+    <message>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="763"/>
+        <source>Choosing a file to send isn&apos;t available in VR</source>
+        <translation>Saatmiseks faili valimine pole VR-is saadaval</translation>
+    </message>
+    <message>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="766"/>
+        <source>No file picker available on this device (install zenity or kdialog)</source>
+        <translation>Sellel seadmel pole failivalijat saadaval (installige zenity või kdialog)</translation>
+    </message>
+    <message>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="769"/>
+        <source>File picker failed (%1)</source>
+        <translation>Failivalija nurjus (%1)</translation>
+    </message>
+    <message>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="597"/>
         <source>Sending: %1 (0%)</source>
         <translation>Saatmine: %1 (0%)</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="701"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="611"/>
         <source>Sending: %1 (%2%)</source>
         <translation>Saatmine: %1 (%2%)</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="725"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="630"/>
         <source>Sent: %1</source>
         <translation>Saadetud: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="727"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="573"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="632"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="778"/>
         <source>Send failed: %1 (%2)</source>
         <translation>Saatmine ebaõnnestus: %1 (%2)</translation>
     </message>
@@ -1385,27 +1410,27 @@ Kui see venib kauem, kontrollige hosti — võimalik, et Steam Guardi 2FA ootab 
 <context>
     <name>QPlatformTheme</name>
     <message>
-        <location filename="../main.cpp" line="2161"/>
+        <location filename="../main.cpp" line="2183"/>
         <source>&amp;Yes</source>
         <translation>&amp;Jah</translation>
     </message>
     <message>
-        <location filename="../main.cpp" line="2162"/>
+        <location filename="../main.cpp" line="2184"/>
         <source>&amp;No</source>
         <translation>&amp;Ei</translation>
     </message>
     <message>
-        <location filename="../main.cpp" line="2163"/>
+        <location filename="../main.cpp" line="2185"/>
         <source>OK</source>
         <translation>OK</translation>
     </message>
     <message>
-        <location filename="../main.cpp" line="2164"/>
+        <location filename="../main.cpp" line="2186"/>
         <source>Help</source>
         <translation>Abi</translation>
     </message>
     <message>
-        <location filename="../main.cpp" line="2165"/>
+        <location filename="../main.cpp" line="2187"/>
         <source>Cancel</source>
         <translation>Loobu</translation>
     </message>
@@ -1519,526 +1544,586 @@ Kui see venib kauem, kontrollige hosti — võimalik, et Steam Guardi 2FA ootab 
 <context>
     <name>Session</name>
     <message>
-        <location filename="../streaming/session.cpp" line="832"/>
+        <location filename="../streaming/session.cpp" line="837"/>
         <source>No video received from host.</source>
         <translation>Hostilt ei saadud videot.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="833"/>
+        <location filename="../streaming/session.cpp" line="838"/>
         <source>Check your firewall and port forwarding rules for port(s): %1</source>
         <translation>Kontrollige tulemüüri ja pordi edastamise reegleid järgmiste portide jaoks: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="838"/>
+        <location filename="../streaming/session.cpp" line="843"/>
         <source>Your network connection isn&apos;t performing well. Reduce your video bitrate setting or try a faster connection.</source>
         <translation>Teie võrguühendus ei tööta hästi. Vähendage video bitikiiruse seadet või kasutage kiiremat ühendust.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="844"/>
+        <location filename="../streaming/session.cpp" line="849"/>
         <source>Something went wrong on your host PC when starting the stream.</source>
         <translation>Voogesituse käivitamisel läks teie host-PC-s midagi valesti.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="845"/>
+        <location filename="../streaming/session.cpp" line="850"/>
         <source>Make sure you don&apos;t have any DRM-protected content open on your host PC. You can also try restarting your host PC.</source>
         <translation>Veenduge, et teie host-PC-s poleks avatud DRM-kaitsega sisu. Võite proovida ka host-PC taaskäivitada.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="850"/>
+        <location filename="../streaming/session.cpp" line="855"/>
         <source>The host PC reported a fatal video encoding error.</source>
         <translation>Host-PC teatas saatuslikust video kodeerimise veast.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="851"/>
+        <location filename="../streaming/session.cpp" line="856"/>
         <source>Try disabling HDR mode, changing the streaming resolution, or changing your host PC&apos;s display resolution.</source>
         <translation>Proovige keelata HDR-režiim, muuta voogesituse eraldusvõimet või muuta host-PC ekraani eraldusvõimet.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="858"/>
+        <location filename="../streaming/session.cpp" line="863"/>
         <source>The control connection to the host was lost. The network may have dropped briefly or the host went offline. You can try to resume the stream later.</source>
         <translation>Juhtühendus serveriga katkes — võimalik, et tegu on lühiajalise võrgukatkestusega või server on võrgust väljas. Võite hiljem proovida voogesitust jätkata (resume).</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="867"/>
+        <location filename="../streaming/session.cpp" line="872"/>
         <source>Connection terminated</source>
         <translation>Ühendus katkestati</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="868"/>
+        <location filename="../streaming/session.cpp" line="873"/>
         <source>Error code: %1</source>
         <translation>Veakood: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3029"/>
+        <location filename="../streaming/session.cpp" line="3136"/>
         <source>The version of GeForce Experience on %1 is not supported by this build of Moonlight. You must update Moonlight to stream from %1.</source>
         <translation>GeForce Experience&apos;i versioon hostis %1 ei ole selle Moonlighti versiooniga toetatud. Hostist %1 voogesitamiseks peate Moonlighti uuendama.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3035"/>
+        <location filename="../streaming/session.cpp" line="3142"/>
         <source>Your selection to enable remote desktop mouse mode may cause problems in games.</source>
         <translation>Teie valik lubada kaugtöölaua hiirerežiim võib mängudes probleeme tekitada.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3039"/>
+        <location filename="../streaming/session.cpp" line="3146"/>
         <source>Your settings selection to force software decoding may cause poor streaming performance.</source>
         <translation>Teie valik sundida tarkvaralist dekodeerimist võib põhjustada kehva voogesituse jõudlust.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3135"/>
+        <location filename="../streaming/session.cpp" line="3242"/>
         <source>Your host PC doesn&apos;t support encoding HEVC.</source>
         <translation>Teie host-PC ei toeta HEVC kodeerimist.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3153"/>
+        <location filename="../streaming/session.cpp" line="3260"/>
         <source>Using software decoding due to your selection to force HEVC without GPU support. This may cause poor streaming performance.</source>
         <translation>Kasutatakse tarkvaralist dekodeerimist, sest valisite HEVC sundimise ilma GPU toeta. See võib põhjustada kehva voogesituse jõudlust.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3080"/>
+        <location filename="../streaming/session.cpp" line="3187"/>
         <source>Your host software or GPU doesn&apos;t support encoding AV1.</source>
         <translation>Teie hosti tarkvara või GPU ei toeta AV1 kodeerimist.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3098"/>
+        <location filename="../streaming/session.cpp" line="3205"/>
         <source>Using software decoding due to your selection to force AV1 without GPU support. This may cause poor streaming performance.</source>
         <translation>Kasutatakse tarkvaralist dekodeerimist, sest valisite AV1 sundimise ilma GPU toeta. See võib põhjustada kehva voogesituse jõudlust.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3200"/>
+        <location filename="../streaming/session.cpp" line="3307"/>
         <source>Your host PC doesn&apos;t support HDR streaming.</source>
         <translation>Teie host-PC ei toeta HDR-voogesitust.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3192"/>
+        <location filename="../streaming/session.cpp" line="3299"/>
         <source>HDR is not supported using the H.264 codec.</source>
         <translation>HDR-i ei toetata H.264 koodekiga.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3227"/>
+        <location filename="../streaming/session.cpp" line="3334"/>
         <source>This PC&apos;s GPU doesn&apos;t support AV1 Main10 decoding for HDR streaming.</source>
         <translation>Selle PC GPU ei toeta HDR-voogesituse jaoks AV1 Main10 dekodeerimist.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3196"/>
+        <location filename="../streaming/session.cpp" line="3303"/>
         <source>This PC&apos;s GPU doesn&apos;t support 10-bit HEVC or AV1 decoding for HDR streaming.</source>
         <translation>Selle PC GPU ei toeta HDR-voogesituse jaoks 10-bitist HEVC ega AV1 dekodeerimist.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3260"/>
+        <location filename="../streaming/session.cpp" line="3367"/>
         <source>Your host PC and client PC don&apos;t support the same HDR video codecs.</source>
         <translation>Teie host-PC ja klient-PC ei toeta samu HDR-videokoodekeid.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3364"/>
+        <location filename="../streaming/session.cpp" line="3471"/>
         <source>Video resolutions over 4K are not supported by the H.264 codec.</source>
         <translation>H.264 koodek ei toeta üle 4K videoeraldusvõimeid.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5715"/>
+        <location filename="../streaming/session.cpp" line="5913"/>
         <source>Host returned error: %1</source>
         <translation>Host tagastas vea: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3172"/>
+        <location filename="../streaming/session.cpp" line="3279"/>
         <source>Using software decoding due to your selection to force H.264 without GPU support. This may cause poor streaming performance.</source>
         <translation>Kasutatakse tarkvaralist dekodeerimist, sest valisite H.264 sundimise ilma GPU toeta. See võib põhjustada kehva voogesituse jõudlust.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1172"/>
+        <location filename="../streaming/session.cpp" line="1178"/>
         <source>This game doesn&apos;t use VR controllers - switched to Xbox controller mode</source>
         <translation>See mäng ei kasuta VR-kontrollereid – lülitati Xboxi kontrolleri režiimi</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1176"/>
+        <location filename="../streaming/session.cpp" line="1182"/>
         <source>Xbox controller mode: on</source>
         <translation>Xboxi kontrolleri režiim: sees</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1180"/>
+        <location filename="../streaming/session.cpp" line="1186"/>
         <source>Xbox controller mode: off (VR controllers)</source>
         <translation>Xboxi kontrolleri režiim: väljas (VR-kontrollerid)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1184"/>
+        <location filename="../streaming/session.cpp" line="1190"/>
         <source>Xbox controller mode unavailable: install ViGEmBus on the host</source>
         <translation>Xboxi kontrolleri režiim pole saadaval: installige hostile ViGEmBus</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1187"/>
+        <location filename="../streaming/session.cpp" line="1193"/>
         <source>Microphone not available on the host: Steam&apos;s &quot;Steam Streaming Microphone&quot; device was not found</source>
         <translation>Mikrofon pole hostis saadaval: Steami seadet „Steam Streaming Microphone“ ei leitud</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1477"/>
+        <location filename="../streaming/session.cpp" line="1533"/>
         <source>Another headset is using SteamVR on %1 (for example Steam Link). Disconnect it, then try again.</source>
         <translation>Teine peakomplekt kasutab hostis %1 SteamVR-i (näiteks Steam Link). Katkestage selle ühendus ja proovige uuesti.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1479"/>
+        <location filename="../streaming/session.cpp" line="1535"/>
         <source>A VR game is already running on %1 without VipleStream. Quit it, then try again.</source>
         <translation>Hostis %1 töötab juba VR-mäng ilma VipleStreamita. Sulgege see ja proovige uuesti.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1481"/>
+        <location filename="../streaming/session.cpp" line="1537"/>
         <source>SteamVR on %1 has to restart, but a VR game is still running there. Quit the game first (Quit Game in the app list), then try again.</source>
         <translation>SteamVR peab hostis %1 taaskäivituma, kuid seal töötab veel VR-mäng. Sulgege kõigepealt mäng (äppide loendis Välju Mängust) ja proovige uuesti.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1484"/>
+        <location filename="../streaming/session.cpp" line="1540"/>
         <source>SteamVR on %1 started in safe mode and blocked the VipleStream driver. Restart SteamVR on the host, then try again.</source>
         <translation>SteamVR käivitus hostis %1 turvarežiimis ja blokeeris VipleStreami draiveri. Taaskäivitage SteamVR hostis ja proovige uuesti.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1486"/>
+        <location filename="../streaming/session.cpp" line="1542"/>
         <source>SteamVR is not installed on %1.</source>
         <translation>SteamVR pole hostis %1 installitud.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1488"/>
+        <location filename="../streaming/session.cpp" line="1544"/>
         <source>Steam is not signed in on %1. Sign in to Steam on the host (for example in desktop mode), then try again.</source>
         <translation>Steam pole hostis %1 sisse logitud. Logige hostis Steami sisse (näiteks töölauarežiimis) ja proovige uuesti.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1490"/>
+        <location filename="../streaming/session.cpp" line="1546"/>
         <source>Nobody is signed in to Windows on %1.</source>
         <translation>Hostis %1 pole keegi Windowsi sisse logitud.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1492"/>
+        <location filename="../streaming/session.cpp" line="1548"/>
         <source>%1 is on the Windows sign-in or lock screen. Sign in on the host, then try again.</source>
         <translation>%1 on Windowsi sisselogimis- või lukustuskuval. Logige hostis sisse ja proovige uuesti.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1495"/>
+        <location filename="../streaming/session.cpp" line="1551"/>
         <source>SteamVR on %1 did not start in time. Try again.</source>
         <translation>SteamVR ei käivitunud hostis %1 õigel ajal. Proovige uuesti.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1505"/>
+        <location filename="../streaming/session.cpp" line="1569"/>
         <source>%1 could not start VR (error %2).</source>
         <translation>%1 ei saanud VR-i käivitada (viga %2).</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1531"/>
+        <location filename="../streaming/session.cpp" line="1596"/>
         <source>%1 doesn&apos;t offer VR streaming. It needs VipleStream Server 2.0 or later with PCVR enabled.</source>
         <translation>%1 ei paku VR-voogesitust. Selleks on vaja VipleStream Server 2.0 või uuemat, kus PCVR on lubatud.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1541"/>
-        <location filename="../streaming/session.cpp" line="5347"/>
+        <location filename="../streaming/session.cpp" line="1606"/>
+        <location filename="../streaming/session.cpp" line="5502"/>
         <source>%1 is only reachable through the relay. VR streaming needs a direct connection.</source>
         <translation>%1 on kättesaadav ainult relee kaudu. VR-voogesitus vajab otseühendust.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2240"/>
+        <location filename="../streaming/session.cpp" line="2309"/>
         <source>Failed to initialize video subsystem: %1</source>
         <translation>Videoalamsüsteemi lähtestamine ebaõnnestus: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2361"/>
+        <location filename="../streaming/session.cpp" line="2430"/>
         <source>Failed to create window for hardware decode test: %1</source>
         <translation>Riistvaralise dekodeerimise testi akna loomine ebaõnnestus: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2529"/>
+        <location filename="../streaming/session.cpp" line="2598"/>
         <source>Invalid stream frame rate (%1 FPS).</source>
         <translation>Vale voogesituse kaadrisagedus (%1 FPS).</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2987"/>
+        <location filename="../streaming/session.cpp" line="3094"/>
         <source>Failed to initialize video decoder.</source>
         <translation>Videodekooderi lähtestamine ebaõnnestus.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2627"/>
+        <location filename="../streaming/session.cpp" line="2696"/>
         <source>Failed to generate input encryption key.</source>
         <translation>Sisendi krüpteerimisvõtme loomine ebaõnnestus.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1195"/>
+        <location filename="../streaming/session.cpp" line="1201"/>
         <source>the two graphics cards use different memory addresses</source>
         <translation>kaks graafikakaarti kasutavad erinevaid mäluaadresse</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1198"/>
+        <location filename="../streaming/session.cpp" line="1204"/>
         <source>test injection</source>
         <translation>testsüst</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1201"/>
+        <location filename="../streaming/session.cpp" line="1208"/>
+        <source>it did not work with this game; restarting the game on one graphics card</source>
+        <translation>see ei töötanud selle mänguga; mängu taaskäivitamine ühel graafikakaardil</translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="1211"/>
         <source>the game used a feature the second graphics card cannot mirror</source>
         <translation>mäng kasutas funktsiooni, mida teine graafikakaart ei suuda peegeldada</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1204"/>
+        <location filename="../streaming/session.cpp" line="1214"/>
         <source>Dual-GPU VR acceleration: turned off (%1)</source>
         <translation>Kahe GPU-ga VR-kiirendus: välja lülitatud (%1)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1257"/>
+        <location filename="../streaming/session.cpp" line="1238"/>
+        <source>it is disabled on the host</source>
+        <translation>see on hostis keelatud</translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="1241"/>
+        <source>the host lacks a second usable NVIDIA GPU</source>
+        <translation>hostil puudub teine kasutatav NVIDIA GPU</translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="1244"/>
+        <source>this game is not supported</source>
+        <translation>see mäng pole toetatud</translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="1247"/>
+        <source>this game failed before (clear in host VR tab)</source>
+        <translation>see mäng ebaõnnestus varem (lähtestage hosti VR-vahekaardil)</translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="1250"/>
+        <source>host requirements are not met this session</source>
+        <translation>hosti nõuded pole selles seansis täidetud</translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="1253"/>
+        <source>unavailable on the host</source>
+        <translation>hostis pole saadaval</translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="1256"/>
+        <source>Dual-GPU VR acceleration is on, but this session uses one GPU: %1</source>
+        <translation>Kahe GPU VR-kiirendus on sees, kuid see seanss kasutab ühte GPU-d: %1</translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="1313"/>
         <source>The game crashed on %1, so the stream ended. This came from the game itself, not from the connection.</source>
         <translation>Mäng jooksis hostis %1 kokku, seega voogesitus lõppes. Põhjus oli mängus endas, mitte ühenduses.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1313"/>
+        <location filename="../streaming/session.cpp" line="1369"/>
         <source>auto: kept from the previous session</source>
         <translation>auto: jäeti eelmisest seansist</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1315"/>
+        <location filename="../streaming/session.cpp" line="1371"/>
         <source>auto: the host measured dropped frames</source>
         <translation>auto: host mõõtis kadunud kaadreid</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1317"/>
+        <location filename="../streaming/session.cpp" line="1373"/>
         <source>auto: the host had headroom again</source>
         <translation>auto: hostil on jälle varu</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1319"/>
+        <location filename="../streaming/session.cpp" line="1375"/>
         <source>auto: already at the minimum</source>
         <translation>auto: on juba miinimumil</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1321"/>
+        <location filename="../streaming/session.cpp" line="1377"/>
         <source>auto: limited by the configured maximum</source>
         <translation>auto: piirab seadistatud maksimum</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1323"/>
+        <location filename="../streaming/session.cpp" line="1379"/>
         <source>auto: the higher scale did not hold</source>
         <translation>auto: kõrgem skaala ei püsinud</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1325"/>
+        <location filename="../streaming/session.cpp" line="1381"/>
         <source>fixed by the host setting</source>
         <translation>määratud hosti seadistusega</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1334"/>
+        <location filename="../streaming/session.cpp" line="1390"/>
         <source>Render scale: %1% now, %2% next time (%3)</source>
         <translation>Renderdusskaala: praegu %1%, järgmisel korral %2% (%3)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1336"/>
+        <location filename="../streaming/session.cpp" line="1392"/>
         <source>Render scale: %1% (%2)</source>
         <translation>Renderdusskaala: %1% (%2)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1498"/>
+        <location filename="../streaming/session.cpp" line="1554"/>
         <source>Steam on %1 is waiting for you to respond to a dialog on the host (for example a license agreement). Respond to it on the host, then try again.</source>
         <translation>Steam hostis %1 ootab, et vastaksid hosti dialoogile (näiteks litsentsileping). Vasta hostis ja proovi uuesti.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1502"/>
+        <location filename="../streaming/session.cpp" line="1558"/>
         <source>Dual-GPU VR acceleration failed on the second graphics card on %1, so this session ended. Next time this game will use one graphics card.</source>
         <translation>Kahe GPU-ga VR-kiirendus ebaõnnestus seadmes %1 teisel graafikakaardil, mistõttu see seanss lõppes. Järgmisel korral kasutab see mäng ühte graafikakaarti.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2926"/>
+        <location filename="../streaming/session.cpp" line="1562"/>
+        <source>This game did not start correctly with the VipleStream VR runtime on %1. The host remembered this and will use a more compatible mode next time. Start the game again.</source>
+        <translation>See mäng ei käivitunud õigesti VipleStreami VR-runtime&apos;iga hostis %1. Host jättis selle meelde ja kasutab järgmisel korral ühilduvamat režiimi. Käivitage mäng uuesti.</translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="1566"/>
+        <source>This game uses OpenVR features that the VipleStream VR runtime on %1 does not support yet. Details are on the host&apos;s web UI, VR tab.</source>
+        <translation>See mäng kasutab OpenVR-i funktsioone, mida VipleStreami VR-runtime hostis %1 veel ei toeta. Üksikasjad on hosti veebiliideses, VR-vahekaardil.</translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="2995"/>
         <source>This device has no 8-bit AV1, HEVC, or H.264 video decoder for VR streaming.</source>
         <translation>Sellel seadmel pole VR-voogesituseks 8-bitist AV1, HEVC ega H.264 videodekoodrit.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3045"/>
+        <location filename="../streaming/session.cpp" line="3152"/>
         <source>Your host software or GPU doesn&apos;t support encoding PyroWave.</source>
         <translation>Teie hosti tarkvara või GPU ei toeta PyroWave kodeerimist.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3056"/>
+        <location filename="../streaming/session.cpp" line="3163"/>
         <source>Your client GPU doesn&apos;t support PyroWave Vulkan 1.3 decoding. Falling back to HEVC/H.264.</source>
         <translation>Sinu kliendi GPU ei toeta PyroWave&apos;i dekodeerimist Vulkan 1.3 abil. Kasutatakse HEVC/H.264.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3070"/>
+        <location filename="../streaming/session.cpp" line="3177"/>
         <source>PyroWave needs a much higher bitrate than other codecs and is meant for a wired LAN. At %1 Mbps the picture will be blurry: raise the bitrate to at least %2 Mbps, or set the video codec to Automatic.</source>
         <translation>PyroWave vajab teistest koodekitest palju suuremat bitikiirust ja on mõeldud juhtmega kohtvõrgu jaoks. Kiirusel %1 Mbps jääb pilt häguseks: tõstke bitikiirus vähemalt %2 Mbps-ni või seadke videokoodek väärtusele Automaatne.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3182"/>
+        <location filename="../streaming/session.cpp" line="3289"/>
         <source>Your host PC and client PC don&apos;t support the same video codecs. This may cause poor streaming performance.</source>
         <translation>Teie host-PC ja klient-PC ei toeta samu videokoodekeid. See võib põhjustada kehva voogesituse jõudlust.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3185"/>
+        <location filename="../streaming/session.cpp" line="3292"/>
         <source>Your client GPU doesn&apos;t support H.264 decoding. This may cause poor streaming performance.</source>
         <translation>Teie kliendi GPU ei toeta H.264 dekodeerimist. See võib põhjustada kehva voogesituse jõudlust.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3215"/>
+        <location filename="../streaming/session.cpp" line="3322"/>
         <source>This PC&apos;s GPU doesn&apos;t support PyroWave Main10 decoding for HDR streaming.</source>
         <translation>Selle PC GPU ei toeta HDR-voogesituse jaoks PyroWave Main10 dekodeerimist.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3233"/>
-        <location filename="../streaming/session.cpp" line="3251"/>
+        <location filename="../streaming/session.cpp" line="3340"/>
+        <location filename="../streaming/session.cpp" line="3358"/>
         <source>Using software decoding due to your selection to force HDR without GPU support. This may cause poor streaming performance.</source>
         <translation>Kasutatakse tarkvaralist dekodeerimist, sest valisite HDR-i sundimise ilma GPU toeta. See võib põhjustada kehva voogesituse jõudlust.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3245"/>
+        <location filename="../streaming/session.cpp" line="3352"/>
         <source>This PC&apos;s GPU doesn&apos;t support HEVC Main10 decoding for HDR streaming.</source>
         <translation>Selle PC GPU ei toeta HDR-voogesituse jaoks HEVC Main10 dekodeerimist.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3267"/>
+        <location filename="../streaming/session.cpp" line="3374"/>
         <source>Your host PC doesn&apos;t support YUV 4:4:4 streaming.</source>
         <translation>Teie host-PC ei toeta YUV 4:4:4 voogesitust.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3275"/>
+        <location filename="../streaming/session.cpp" line="3382"/>
         <source>Your host PC doesn&apos;t support YUV 4:4:4 streaming for selected video codec.</source>
         <translation>Teie host-PC ei toeta valitud videokoodekiga YUV 4:4:4 voogesitust.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3290"/>
+        <location filename="../streaming/session.cpp" line="3397"/>
         <source>Using software decoding due to your selection to force YUV 4:4:4 without GPU support. This may cause poor streaming performance.</source>
         <translation>Kasutatakse tarkvaralist dekodeerimist, sest valisite YUV 4:4:4 sundimise ilma GPU toeta. See võib põhjustada kehva voogesituse jõudlust.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3296"/>
+        <location filename="../streaming/session.cpp" line="3403"/>
         <source>This PC&apos;s GPU doesn&apos;t support YUV 4:4:4 decoding for selected video codec.</source>
         <translation>Selle PC GPU ei toeta valitud videokoodekiga YUV 4:4:4 dekodeerimist.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3305"/>
+        <location filename="../streaming/session.cpp" line="3412"/>
         <source>GeForce Experience 3.0 or higher is required for 4K streaming.</source>
         <translation>4K-voogesituseks on vaja GeForce Experience 3.0 või uuemat.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3323"/>
+        <location filename="../streaming/session.cpp" line="3430"/>
         <source>Your selected surround sound setting is not supported by the current audio device.</source>
         <translation>Praegune heliseade ei toeta valitud ruumilise heli seadet.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3329"/>
+        <location filename="../streaming/session.cpp" line="3436"/>
         <source>Failed to open audio device. Audio will be unavailable during this session.</source>
         <translation>Heliseadme avamine ebaõnnestus. Heli pole selle seansi ajal saadaval.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3338"/>
+        <location filename="../streaming/session.cpp" line="3445"/>
         <source>A HID device is not responding (%1). Gamepad input and Steam Controller passthrough are disabled for this session. Unplug and replug the device, then start the stream again.</source>
         <translation>HID-seade ei vasta (%1). Mängupuldi sisend ja Steam Controlleri edastus on selle seansi jaoks keelatud. Ühendage seade lahti ja uuesti ning käivitage voogesitus uuesti.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3342"/>
+        <location filename="../streaming/session.cpp" line="3449"/>
         <source>An attached gamepad has no mapping and won&apos;t be usable. Visit the Moonlight help to resolve this.</source>
         <translation>Ühendatud mängupuldil pole kaardistust ja seda ei saa kasutada. Selle lahendamiseks vaadake Moonlighti abi.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3360"/>
+        <location filename="../streaming/session.cpp" line="3467"/>
         <source>Your host PC&apos;s GPU doesn&apos;t support streaming video resolutions over 4K.</source>
         <translation>Teie host-PC GPU ei toeta üle 4K videoeraldusvõimega voogesitust.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3378"/>
+        <location filename="../streaming/session.cpp" line="3485"/>
         <source>Your selection to force hardware decoding cannot be satisfied due to missing hardware decoding support on this PC&apos;s GPU.</source>
         <translation>Teie valikut sundida riistvaralist dekodeerimist ei saa täita, sest selle PC GPU-l puudub riistvaralise dekodeerimise tugi.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3381"/>
+        <location filename="../streaming/session.cpp" line="3488"/>
         <source>Your codec selection and force hardware decoding setting are not compatible. This PC&apos;s GPU lacks support for decoding your chosen codec.</source>
         <translation>Teie koodekivalik ja riistvaralise dekodeerimise sundimise seade ei ühildu. Selle PC GPU ei toeta valitud koodeki dekodeerimist.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4601"/>
+        <location filename="../streaming/session.cpp" line="4746"/>
         <source>The XR runtime %1 after the VR session started, so the stream was ended.</source>
         <translation>XR-käituskeskkond %1 pärast VR-seansi algust, seega voogesitus lõpetati.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4602"/>
+        <location filename="../streaming/session.cpp" line="4747"/>
         <source>exited</source>
         <translation>sulgus</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4602"/>
+        <location filename="../streaming/session.cpp" line="4747"/>
         <source>stopped responding or was lost</source>
         <translation>lakkas vastamast või kadus</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4845"/>
+        <location filename="../streaming/session.cpp" line="4990"/>
         <source>Screen size: %1% (largest)</source>
         <translation>Ekraani suurus: %1% (suurim)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4846"/>
+        <location filename="../streaming/session.cpp" line="4991"/>
         <source>Screen size: %1% (smallest)</source>
         <translation>Ekraani suurus: %1% (väikseim)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4847"/>
+        <location filename="../streaming/session.cpp" line="4992"/>
         <source>Screen size: %1%</source>
         <translation>Ekraani suurus: %1%</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5062"/>
+        <location filename="../streaming/session.cpp" line="5213"/>
         <source>Could not start VR on this headset (%1). Make sure SteamVR is running, then try again.</source>
         <translation>VR-i ei saanud selles peakomplektis käivitada (%1). Veenduge, et SteamVR töötab, ja proovige uuesti.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5071"/>
+        <location filename="../streaming/session.cpp" line="5222"/>
         <source>The headset&apos;s VR runtime did not respond in time. Make sure SteamVR is running, then try again.</source>
         <translation>Peakomplekti VR-käituskeskkond ei vastanud õigel ajal. Veenduge, et SteamVR töötab, ja proovige uuesti.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5352"/>
+        <location filename="../streaming/session.cpp" line="5507"/>
         <source>Failed to launch via relay proxy</source>
         <translation>Käivitamine relee puhverserveri kaudu ebaõnnestus</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5684"/>
+        <location filename="../streaming/session.cpp" line="5882"/>
         <source>%1 did not start a VR session. Make sure PCVR is enabled on the host, then try again.</source>
         <translation>%1 ei alustanud VR-seanssi. Veenduge, et hostis on PCVR lubatud, ja proovige uuesti.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5696"/>
-        <location filename="../streaming/session.cpp" line="5703"/>
+        <location filename="../streaming/session.cpp" line="5894"/>
+        <location filename="../streaming/session.cpp" line="5901"/>
         <source>Connection to host failed</source>
         <translation>Ühendus hostiga ebaõnnestus</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="7288"/>
+        <location filename="../streaming/session.cpp" line="7307"/>
+        <source>Dual-GPU VR acceleration is on, but this device cannot decode two streams at once</source>
+        <translation>Kahe GPU VR-kiirendus on sees, kuid see seade ei suuda korraga kahte voogu dekodeerida</translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="7454"/>
+        <source>Dual-GPU VR acceleration is on, but the host did not give a reason (host may be too old)</source>
+        <translation>Kahe GPU VR-kiirendus on sees, kuid host ei andnud põhjust (host võib olla liiga vana)</translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="7548"/>
         <source>When you have answered Steam&apos;s dialog, VR comes back automatically. To cancel, end this stream.</source>
         <translation>Kui oled Steami dialoogile vastanud, naased automaatselt VR-i. Tühistamiseks lõpeta see voog.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="7460"/>
+        <location filename="../streaming/session.cpp" line="7720"/>
         <source>Steering wheel: off (left stick steers)</source>
         <translation>Rool: väljas (vasak kang juhib)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="7461"/>
+        <location filename="../streaming/session.cpp" line="7721"/>
         <source>Steering wheel: on - turn both controllers like a wheel</source>
         <translation>Rool: sees - pöörake mõlemat kontrollerit nagu rooli</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="7462"/>
+        <location filename="../streaming/session.cpp" line="7722"/>
         <source>Steering wheel: on (works in Xbox controller mode)</source>
         <translation>Rool: sees (töötab režiimis: Xboxi kontrolleri režiim)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="7482"/>
+        <location filename="../streaming/session.cpp" line="7742"/>
         <source>Xbox controller mode: on (hold both menu buttons to switch back)</source>
         <translation>Xboxi kontrolleri režiim: sees (tagasi lülitamiseks hoidke all mõlemat menüünuppu)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="7483"/>
+        <location filename="../streaming/session.cpp" line="7743"/>
         <source>Xbox controller mode: off (laser pointer)</source>
         <translation>Xboxi kontrolleri režiim: väljas (laserosuti)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="7734"/>
+        <location filename="../streaming/session.cpp" line="7997"/>
         <source>Unable to initialize video decoder. Please check your streaming settings and try again.</source>
         <translation>Videodekoodrit ei õnnestunud lähtestada. Kontrollige voogesituse seadeid ja proovige uuesti.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="7633"/>
-        <location filename="../streaming/session.cpp" line="7729"/>
+        <location filename="../streaming/session.cpp" line="7896"/>
+        <location filename="../streaming/session.cpp" line="7992"/>
         <source>The hardware video decoder could not allocate memory. Restart this device and try again.</source>
         <translation>Riistvaraline videodekooder ei saanud mälu eraldada. Taaskäivitage see seade ja proovige uuesti.</translation>
     </message>
     <message>
-        <location filename="../streaming/xr/xrcontext.cpp" line="2136"/>
+        <location filename="../streaming/xr/xrcontext.cpp" line="2245"/>
         <source>Waiting for video from the host</source>
         <translation>Oodatakse videot hostilt</translation>
     </message>
@@ -2051,98 +2136,98 @@ Kui see venib kauem, kontrollige hosti — võimalik, et Steam Guardi 2FA ootab 
         <translation>Seaded</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="844"/>
+        <location filename="../gui/SettingsView.qml" line="872"/>
         <source>Resolution and FPS</source>
         <translation>Eraldusvõime ja FPS</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="852"/>
+        <location filename="../gui/SettingsView.qml" line="880"/>
         <source>Setting values too high for your PC or network connection may cause lag, stuttering, or errors.</source>
         <translation>Teie PC või võrguühenduse jaoks liiga kõrged seaded võivad põhjustada viivitust, hakkimist või vigu.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="834"/>
+        <location filename="../gui/SettingsView.qml" line="862"/>
         <source>Basic Settings</source>
         <translation>Põhiseaded</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1051"/>
+        <location filename="../gui/SettingsView.qml" line="1079"/>
         <source>720p</source>
         <translation>720p</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1057"/>
+        <location filename="../gui/SettingsView.qml" line="1085"/>
         <source>1080p</source>
         <translation>1080p</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1063"/>
+        <location filename="../gui/SettingsView.qml" line="1091"/>
         <source>1440p</source>
         <translation>1440p</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1069"/>
+        <location filename="../gui/SettingsView.qml" line="1097"/>
         <source>4K</source>
         <translation>4K</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1186"/>
+        <location filename="../gui/SettingsView.qml" line="1214"/>
         <source>Custom resolutions are not officially supported by GeForce Experience, so it will not set your host display resolution. You will need to set it manually while in game.</source>
         <translation>GeForce Experience ei toeta ametlikult kohandatud eraldusvõimeid, seega ei määra see teie hosti ekraani eraldusvõimet. Peate selle mängus olles käsitsi määrama.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1187"/>
+        <location filename="../gui/SettingsView.qml" line="1215"/>
         <source>Resolutions that are not supported by your client or host PC may cause streaming errors.</source>
         <translation>Eraldusvõimed, mida teie klient- või host-PC ei toeta, võivad põhjustada voogesituse vigu.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1193"/>
+        <location filename="../gui/SettingsView.qml" line="1221"/>
         <source>Enter a custom resolution:</source>
         <translation>Sisestage kohandatud eraldusvõime:</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1456"/>
+        <location filename="../gui/SettingsView.qml" line="1484"/>
         <source>%1 FPS</source>
         <translation>%1 FPS</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2082"/>
+        <location filename="../gui/SettingsView.qml" line="2110"/>
         <source>Video bitrate:</source>
         <translation>Video bitikiirus:</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2090"/>
+        <location filename="../gui/SettingsView.qml" line="2118"/>
         <source>Lower the bitrate on slower connections. Raise the bitrate to increase image quality.</source>
         <translation>Aeglasemate ühenduste korral vähendage bitikiirust. Pildikvaliteedi parandamiseks suurendage bitikiirust.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2112"/>
+        <location filename="../gui/SettingsView.qml" line="2140"/>
         <source>Video bitrate: %1 Mbps</source>
         <translation>Video bitikiirus: %1 Mbps</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2220"/>
+        <location filename="../gui/SettingsView.qml" line="2248"/>
         <source>Display mode</source>
         <translation>Kuvarežiim</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2250"/>
+        <location filename="../gui/SettingsView.qml" line="2278"/>
         <source>(Recommended)</source>
         <translation>(Soovitatav)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2231"/>
-        <location filename="../gui/SettingsView.qml" line="2800"/>
+        <location filename="../gui/SettingsView.qml" line="2259"/>
+        <location filename="../gui/SettingsView.qml" line="2828"/>
         <source>Fullscreen</source>
         <translation>Täisekraan</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2300"/>
+        <location filename="../gui/SettingsView.qml" line="2328"/>
         <source>Fullscreen generally provides the best performance, but borderless windowed may work better with features like macOS Spaces, Alt+Tab, screenshot tools, on-screen overlays, etc.</source>
         <translation>Täisekraan pakub üldiselt parimat jõudlust, kuid ääristeta aken võib paremini töötada selliste funktsioonidega nagu macOS Spaces, Alt+Tab, ekraanipildi tööriistad, ekraaniülekatted jne.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2236"/>
+        <location filename="../gui/SettingsView.qml" line="2264"/>
         <source>Borderless windowed</source>
         <translation>Ääristeta aken</translation>
     </message>
@@ -2212,117 +2297,132 @@ Kui see venib kauem, kontrollige hosti — võimalik, et Steam Guardi 2FA ootab 
         <translation>Automaatne voogesitab täissagedusel ja lülitub mängu taaskäivitamata poolele sagedusele, kui võrk kaadreid pidevalt viivitab, ning proovib stabiilsuse taastudes uuesti täissagedust. Pool sagedust edastab iga teise kaadri, samal ajal kui peakomplekt kuvab endiselt täissagedusel: poole vähem võrguliiklust ja rohkem aega kaotatud pakettide parandamiseks. Sünteesitud kaadrid muudavad liikumise sujuvamaks, kuid võivad kiirete objektide puhul võbiseda või rebeneda.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="564"/>
+        <location filename="../gui/SettingsView.qml" line="553"/>
+        <source>Dual-GPU VR acceleration</source>
+        <translation>Kahe GPU VR-kiirendus</translation>
+    </message>
+    <message>
+        <location filename="../gui/SettingsView.qml" line="560"/>
+        <source>On</source>
+        <translation>Sees</translation>
+    </message>
+    <message>
+        <location filename="../gui/SettingsView.qml" line="572"/>
+        <source>Automatic uses one GPU per eye when the host has two suitable graphics cards and the game is known to work, switching back to one GPU if it is slower or hits an issue. On uses it whenever possible (including untested games and mismatched cards) and only switches back on errors; Off always uses one GPU.</source>
+        <translation>Automaatne kasutab ühte GPU-d silma kohta, kui hostil on kaks sobivat graafikakaarti ja mäng on teadaolevalt töökindel, ning lülitub tagasi ühele GPU-le, kui see on aeglasem või tekib probleem. Sees kasutab seda alati, kui võimalik (sealhulgas testimata mängud ja sobimatud kaardid), ja lülitub tagasi ainult vigade korral; Väljas kasutab alati ühte GPU-d.</translation>
+    </message>
+    <message>
+        <location filename="../gui/SettingsView.qml" line="592"/>
         <source>Lowers the bitrate when the network drops packets and raises it back when the network recovers.</source>
         <translation>Vähendab bitikiirust, kui võrk kaotab pakette, ja tõstab selle uuesti, kui võrk taastub.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="570"/>
+        <location filename="../gui/SettingsView.qml" line="598"/>
         <source>Steering wheel with the controllers (Xbox controller mode)</source>
         <translation>Rool kontrolleritega (Xboxi kontrolleri režiim)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="580"/>
+        <location filename="../gui/SettingsView.qml" line="608"/>
         <source>In games that use the virtual Xbox controller, hold both controllers like a steering wheel and turn them to steer (replaces the left stick&apos;s left/right). While streaming, hold both thumbsticks pressed for 1.5 seconds to switch it on or off.</source>
         <translation>Virtuaalset Xboxi kontrollerit kasutavates mängudes hoidke mõlemat kontrollerit nagu rooli ja pöörake neid juhtimiseks (asendab vasaku kangi vasakule/paremale). Voogesituse ajal hoidke mõlemat pöidlakangi 1.5 sekundit all, et see sisse või välja lülitada.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="585"/>
+        <location filename="../gui/SettingsView.qml" line="613"/>
         <source>Steering wheel rotation (full left to full right)</source>
         <translation>Rooli pööramine (täielikult vasakult täielikult paremale)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="617"/>
+        <location filename="../gui/SettingsView.qml" line="645"/>
         <source>How far you turn the controllers for full lock. 180° means a quarter turn either way reaches the stick&apos;s end.</source>
         <translation>Kui palju te kontrollereid täispöörde saavutamiseks pöörate. 180° tähendab, et veerandpööre kummaski suunas jõuab kangi lõpuni.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="623"/>
+        <location filename="../gui/SettingsView.qml" line="651"/>
         <source>Headset network during VR (Steam Frame with the streaming adapter)</source>
         <translation>Peakomplekti võrk VR-i ajal (Steam Frame koos voogesituse adapteriga)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="630"/>
+        <location filename="../gui/SettingsView.qml" line="658"/>
         <source>Always keep home Wi-Fi</source>
         <translation>Säilita alati kodune Wi-Fi</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="630"/>
+        <location filename="../gui/SettingsView.qml" line="658"/>
         <source>Pause home Wi-Fi while streaming</source>
         <translation>Peata kodune Wi-Fi voogesituse ajaks</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="740"/>
+        <location filename="../gui/SettingsView.qml" line="768"/>
         <source>Send the headset microphone to the PC</source>
         <translation>Saada peakomplekti mikrofon arvutisse</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="750"/>
+        <location filename="../gui/SettingsView.qml" line="778"/>
         <source>During a VR stream your voice goes to the PC&apos;s &quot;Microphone (Steam Streaming Microphone)&quot; device (installed with Steam). Select it in the game or voice chat app.</source>
         <translation>VR-voogesituse ajal läheb teie hääl arvuti seadmesse „Microphone (Steam Streaming Microphone)“ (installitud koos Steamiga). Valige see mängus või häälvestluse rakenduses.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="769"/>
+        <location filename="../gui/SettingsView.qml" line="797"/>
         <source>Virtual screen (2D streaming in the headset)</source>
         <translation>Virtuaalne ekraan (2D-voogesitus peakomplektis)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="779"/>
+        <location filename="../gui/SettingsView.qml" line="807"/>
         <source>Screen size: %1%</source>
         <translation>Ekraani suurus: %1%</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="786"/>
+        <location filename="../gui/SettingsView.qml" line="814"/>
         <source>While streaming: Ctrl+Alt+Shift and + or -, hold the controller&apos;s Menu button and push the stick up or down, or Back+LB+RB and Up or Down on a gamepad.</source>
         <translation>Voogesituse ajal: Ctrl+Alt+Shift ja + või -, hoidke kontrolleri menüünuppu ja lükake kangi üles või alla, või Back+LB+RB ja üles või alla mängupuldil.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="806"/>
+        <location filename="../gui/SettingsView.qml" line="834"/>
         <source>Shortcut list under the screen</source>
         <translation>Kiirklahvide loend ekraani all</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="813"/>
+        <location filename="../gui/SettingsView.qml" line="841"/>
         <source>Always show</source>
         <translation>Kuva alati</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="825"/>
+        <location filename="../gui/SettingsView.qml" line="853"/>
         <source>Automatic: shown for a few seconds when the stream starts or you switch to another controller or the keyboard, and while you hold the first keys of a shortcut. The shortcut for showing or hiding the list works in every mode.</source>
         <translation>Automaatne: kuvatakse paar sekundit voogesituse alguses või teisele kontrollerile või klaviatuurile lülitamisel ning samal ajal, kui hoiate kiirklahvi esimesi klahve. Loendi näitamise või peitmise kiirklahv töötab igas režiimis.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="925"/>
+        <location filename="../gui/SettingsView.qml" line="953"/>
         <source>Native</source>
         <translation>Natiivne</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="926"/>
+        <location filename="../gui/SettingsView.qml" line="954"/>
         <source>Native (Excluding Notch)</source>
         <translation>Natiivne (v.a sälk)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1620"/>
+        <location filename="../gui/SettingsView.qml" line="1648"/>
         <source>Renderer</source>
         <translation>Renderdaja</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1638"/>
+        <location filename="../gui/SettingsView.qml" line="1666"/>
         <source>Auto (recommended) — let the system pick the most stable hardware decoding path</source>
         <translation>Automaatne (Auto) — soovitatav: süsteem valib kõige stabiilsema riistvaralise dekodeerimise tee</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1639"/>
+        <location filename="../gui/SettingsView.qml" line="1667"/>
         <source>Direct3D 11 — always use D3D11VA; works with the NV-OF / DirectML / NCNN interpolation engines</source>
         <translation>Direct3D 11 — lukustab D3D11VA, saab kasutada koos NV-OF / DirectML / NCNN kaadrite interpoleerimise mootoritega</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1640"/>
+        <location filename="../gui/SettingsView.qml" line="1668"/>
         <source>Vulkan [experimental] — built-in frame interpolation; compatibility issues on some systems (AMD APU / older NVIDIA drivers)</source>
         <translation>Vulkan [eksperimentaalne] — sisseehitatud kaadrite interpoleerimine, mõnel seadmel (AMD APU / vanad NV draiverid) esineb ühilduvusprobleeme</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1667"/>
+        <location filename="../gui/SettingsView.qml" line="1695"/>
         <source>Auto (recommended): same as upstream Moonlight&apos;s hwaccel cascade. ffmpeg picks the first hardware decoder that initializes (usually D3D11VA on Windows). Choose this unless you have a specific need.
 
 Direct3D 11: always use D3D11VA; the interpolation engine can be Generic / NV-OF / DirectML / NCNN. It currently behaves the same as Auto, but is kept as a hard pin for a future option that stops the helper from switching to Vulkan.
@@ -2335,27 +2435,27 @@ Direct3D 11: lukustab selgesõnaliselt D3D11VA; kaadrite interpoleerimise mootor
 Vulkan [eksperimentaalne]: sunnib Vulkan-first cascade&apos;i + natiivse Vulkani renderdustoru + dual-present; kaadrite interpoleerimise mootor on sisseehitatud (sama mis Generic). Teadaolevad probleemid: NV draiveril 596.36 põhjustab natiivne vkCmdDecodeVideoKHR ONLY-režiimis NVDEC device-lost vea; AMD APU-l jookseb draiver kokku video session memory bind 226MB etapis; PARALLEL+SW upload tee jõudlus on madal (80+ ms/kaader). Kui see stabiliseerub, saab sellest taas soovitatav valik.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1678"/>
+        <location filename="../gui/SettingsView.qml" line="1706"/>
         <source>Linux video output (frontend)</source>
         <translation>Linuxi video esitlus (frontend)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1693"/>
+        <location filename="../gui/SettingsView.qml" line="1721"/>
         <source>Auto (recommended) — Vulkan on aarch64 or Zink, otherwise the original order</source>
         <translation>Automaatne (Auto) — soovitatav: aarch64 või Zink kasutab Vulkanit, muud säilitavad algse järjekorra</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1694"/>
+        <location filename="../gui/SettingsView.qml" line="1722"/>
         <source>Vulkan (libplacebo) — prefer Vulkan output</source>
         <translation>Vulkan (libplacebo) — eelista Vulkaniga esitlust</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1695"/>
+        <location filename="../gui/SettingsView.qml" line="1723"/>
         <source>EGL — keep the original order (EGL / DRM / SDL)</source>
         <translation>EGL — säilita algne järjekord (EGL / DRM / SDL)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1711"/>
+        <location filename="../gui/SettingsView.qml" line="1739"/>
         <source>Only chooses the frontend that presents the picture; the decoding path is still set by Renderer above.
 
 Auto (recommended): prefers Vulkan (libplacebo) on aarch64 (e.g. Steam Frame) or when GL runs on Zink; other platforms keep the original EGL / DRM / SDL order.
@@ -2372,52 +2472,52 @@ Vulkan: eelistab alati Vulkaniga (libplacebo) esitlust; ebaõnnestumise korral n
 EGL: säilitab algse järjekorra ega eelista Vulkanit.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1757"/>
+        <location filename="../gui/SettingsView.qml" line="1785"/>
         <source>This adds a little latency, except with the low-latency engine.</source>
         <translation>See lisab veidi latentsust, välja arvatud madala latentsusega mootori puhul.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1786"/>
+        <location filename="../gui/SettingsView.qml" line="1814"/>
         <source>Interpolation mode:</source>
         <translation>Interpoleerimise režiim:</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1792"/>
+        <location filename="../gui/SettingsView.qml" line="1820"/>
         <source>Active (recommended)</source>
         <translation>Aktiivne (soovitatav)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1813"/>
+        <location filename="../gui/SettingsView.qml" line="1841"/>
         <source>The host streams at the UI frame rate / 2 (or / 3 on high-refresh displays) and the client always interpolates 2x/3x. Low host load; needs a strong client GPU.</source>
         <translation>Server saadab UI fps / 2 (või / 3 kõrge värskendussagedusega ekraanidel), klient teeb alati dual/triple interpoleerimist. Väike serveri koormus, vajab piisavalt võimsat kliendi GPU-d.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1817"/>
+        <location filename="../gui/SettingsView.qml" line="1845"/>
         <source>Passive</source>
         <translation>Passiivne</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1838"/>
+        <location filename="../gui/SettingsView.qml" line="1866"/>
         <source>The host streams at the full UI frame rate. The client raises the ratio based on how many frames arrive: ≥ 70% pass-through, 40-70% 2x, &lt; 40% 3x. Good when the host cannot always keep up.</source>
         <translation>Server saadab täie UI fps-iga. Klient tõstab suhet dünaamiliselt recv% järgi: ≥ 70% pass-through, 40-70% 2x, &lt; 40% 3x. Sobib, kui server ei pruugi alati täit kiirust suuta.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1868"/>
+        <location filename="../gui/SettingsView.qml" line="1896"/>
         <source>Generic Compute (fallback — used automatically when the host is too slow)</source>
         <translation>Generic Compute (varuvariant – kasutatakse automaatselt, kui host on liiga aeglane)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1874"/>
+        <location filename="../gui/SettingsView.qml" line="1902"/>
         <source>Server-assisted (recommended — host computes motion; light on any GPU)</source>
         <translation>Server-assisted (soovitatav – host arvutab liikumise; kerge igal GPU-l)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1887"/>
+        <location filename="../gui/SettingsView.qml" line="1915"/>
         <source>Server-assisted (default for new installs): the host computes motion vectors from the original frames before encoding and sends them with the video (about 1-5 Mbps); this device only shifts and blends, so it runs on any GPU including integrated ones. If the host measures that the vector computation no longer fits its frame budget, it turns this off and the client smoothly falls back to Generic; it retries later. Scenes where motion is unreliable (fast whips, lots of new content) are repeated instead of warped. The low-latency variant extrapolates from the newest frame instead of waiting for the next one.</source>
         <translation>Server-assisted (uute paigalduste vaikeseade): host arvutab liikumisvektorid algsetest kaadritest enne kodeerimist ja saadab need koos videoga (umbes 1–5 Mbps); see seade ainult nihutab ja segab, seega töötab see igal GPU-l, sh integreeritud GPU-del. Kui host leiab, et vektorite arvutamine enam ei mahu tema kaadrieelarvesse, lülitab ta selle välja ja klient läheb sujuvalt üle režiimile Generic Compute; hiljem proovib uuesti. Stseene, kus liikumine ei ole usaldusväärne (kiired pöörded, palju uut sisu), korratakse moonutamise asemel. Madala latentsusega variant ekstrapoleerib viimasest kaadrist, selle asemel et oodata järgmist.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1887"/>
+        <location filename="../gui/SettingsView.qml" line="1915"/>
         <source>Generic Compute: D3D11/GLES motion-estimation + warp shader. ~1-2ms latency, scales to 240 fps, works on every D3D11 GPU including iGPU. Used automatically when server-assisted is unavailable or the host is too slow.
 
 NVIDIA Optical Flow: dedicated NVOFA hardware on Turing+ (RTX 20/30/40 series). ~5ms on consumer cards, ~13ms on workstation Ampere (A1000-class). HW-accelerated optical flow gives slightly different artefact profile from Generic on disocclusion edges.
@@ -2430,77 +2530,77 @@ NVIDIA Optical Flow: spetsiaalne NVOFA riistvara Turingi ja uuematel (RTX 20/30/
 DirectML: käitab kaasasolevat RIFE 4.25 lite ONNX mudelit D3D12 DirectML EP-l – *päris* liikumiskompenseeritud ML-interpoleerimine, parim pildikvaliteet dünaamilise sisu puhul. Operatsioonipõhine käivituskulu (umbes 25 ms baas, sõltumata eraldusvõimest) tähendab, et reaalajas 720p+ jaoks on vaja Tensor Core klassi GPU-d (RTX 30/40 keskklass või parem). Nõrgematel GPU-del vähendab klient automaatselt järeldusresolutsiooni (1080p → 720p → 540p → 480p → 360p) ja läheb üle režiimile Generic Compute, kui isegi 360p ei mahu kaadrieelarvesse.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1941"/>
+        <location filename="../gui/SettingsView.qml" line="1969"/>
         <source>ENTRY (integrated / older GPUs)</source>
         <translation>ENTRY (integreeritud / vanemad GPU-d)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1945"/>
+        <location filename="../gui/SettingsView.qml" line="1973"/>
         <source>UNKNOWN (not detected; restart the client to detect)</source>
         <translation>UNKNOWN (tuvastamata; tuvastamiseks taaskäivitage klient)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1947"/>
+        <location filename="../gui/SettingsView.qml" line="1975"/>
         <source>(not detected yet)</source>
         <translation>(veel tuvastamata)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1951"/>
+        <location filename="../gui/SettingsView.qml" line="1979"/>
         <source>(not measured)</source>
         <translation>(mõõtmata)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1952"/>
+        <location filename="../gui/SettingsView.qml" line="1980"/>
         <source>FRUC auto tiering (Vulkan unified autotier v1.4.127):</source>
         <translation>FRUC automaatne tasemestamine (Vulkan unified autotier v1.4.127):</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1953"/>
+        <location filename="../gui/SettingsView.qml" line="1981"/>
         <source>   GPU: </source>
         <translation>   GPU: </translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1954"/>
+        <location filename="../gui/SettingsView.qml" line="1982"/>
         <source>   Detected tier: </source>
         <translation>   Tuvastatud tase: </translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1955"/>
+        <location filename="../gui/SettingsView.qml" line="1983"/>
         <source>   Benchmark: </source>
         <translation>   Jõudlustest: </translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1956"/>
+        <location filename="../gui/SettingsView.qml" line="1984"/>
         <source>At runtime it moves up and down 7 tiers (T-1..T5):</source>
         <translation>Käitusajal automaatne üles-/allaliikumine 7 taseme vahel (T-1..T5):</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1959"/>
+        <location filename="../gui/SettingsView.qml" line="1987"/>
         <source>  T3 = NVOF + chain_lv2 (NVOF GPU, chain-heavy)</source>
         <translation>  T3 = NVOF + chain_lv2 (NVOF GPU, rõhk chain&apos;il)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1960"/>
+        <location filename="../gui/SettingsView.qml" line="1988"/>
         <source>  T2 = chain_lv2 (AMD/Intel, no NVOF)</source>
         <translation>  T2 = chain_lv2 (AMD/Intel ilma NVOF-ita)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1962"/>
+        <location filename="../gui/SettingsView.qml" line="1990"/>
         <source>  T0 = SYNC chain (minimum FRUC)</source>
         <translation>  T0 = SYNC chain (minimaalne FRUC)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1963"/>
+        <location filename="../gui/SettingsView.qml" line="1991"/>
         <source>  T-1 = FRUC paused (GPU too slow; retry after 5 min)</source>
         <translation>  T-1 = FRUC peatatud (GPU ei jõua, uus katse 5 min pärast)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1975"/>
+        <location filename="../gui/SettingsView.qml" line="2003"/>
         <source>Edge MV threshold:</source>
         <translation>Servade MV-lävi (Edge MV threshold):</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1991"/>
+        <location filename="../gui/SettingsView.qml" line="2019"/>
         <source>Edge-detection threshold for motion vectors in the warp shader (in L² diff units).
 Default 8 (= 2.83 px L2 diff).
 Lower (4): more edge protection and less blocky mosaic, but edges may look softer.
@@ -2513,511 +2613,512 @@ Kõrge väärtus (12-16): teravamad servad, kuid kõrge kontrastiga liikumispiir
 Kasutage esmalt vaikeväärtust; kui interpoleeritud servad on plokilised, langetage väärtus 4-6 peale.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2073"/>
+        <location filename="../gui/SettingsView.qml" line="2101"/>
         <source>PyroWave needs a much higher bitrate than other codecs and is meant for a wired LAN. At the current %1 Mbps the picture will be blurry: raise the bitrate to at least %2 Mbps, or use Automatic.</source>
         <translation>PyroWave vajab teistest koodekitest palju suuremat bitikiirust ja on mõeldud juhtmega kohtvõrgu jaoks. Praegusel kiirusel %1 Mbps jääb pilt häguseks: tõstke bitikiirus vähemalt %2 Mbps-ni või kasutage valikut Automaatne.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2128"/>
+        <location filename="../gui/SettingsView.qml" line="2156"/>
         <source>Use Default (%1 Mbps)</source>
         <translation>Kasuta vaikeväärtust (%1 Mbps)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2160"/>
+        <location filename="../gui/SettingsView.qml" line="2188"/>
         <source>Upscaling quality</source>
         <translation>Skaleerimise kvaliteet</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2169"/>
+        <location filename="../gui/SettingsView.qml" line="2197"/>
         <source>Quality — automatic, best upscaler that fits the GPU budget</source>
         <translation>Kvaliteet – automaatne, parim skaleerija, mis mahub GPU eelarvesse</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2173"/>
+        <location filename="../gui/SettingsView.qml" line="2201"/>
         <source>Balanced — automatic, capped at Catmull-Rom</source>
         <translation>Tasakaalustatud – automaatne, piiratud Catmull-Rom&apos;iga</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2177"/>
+        <location filename="../gui/SettingsView.qml" line="2205"/>
         <source>Off — bilinear (old behaviour)</source>
         <translation>Väljas – bilineaarne (vana käitumine)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2214"/>
+        <location filename="../gui/SettingsView.qml" line="2242"/>
         <source>Used only when the stream resolution is lower than the window or display. The client measures the real GPU cost of each upscaler when a stream starts and whenever the resolution changes, then keeps the sharpest one that fits 6% of the frame time (about 1 ms at 60 fps, 0.5 ms at 120 fps). Quality allows every tier up to EWA Lanczos + CAS; Balanced caps the search at Catmull-Rom; Off always uses bilinear. If the GPU cannot report timestamps, the client falls back to a conservative fixed tier instead of guessing from the GPU model.</source>
         <translation>Kasutatakse ainult siis, kui voo resolutsioon on madalam kui aken või ekraan. Klient mõõdab voo alguses ja iga resolutsioonimuutuse korral iga skaleerija tegelikku GPU-kulu ning jätab alles kõige teravama, mis mahub 6% kaadriajast (umbes 1 ms 60 fps juures, 0,5 ms 120 fps juures). Kvaliteet lubab kõik tasemed kuni EWA Lanczos + CAS-ni; Tasakaalustatud piirab otsingu Catmull-Rom&apos;iga; Väljas kasutab alati bilineaarset. Kui GPU ei suuda ajatempleid esitada, kasutab klient konservatiivset fikseeritud taset, selle asemel et oletada GPU mudeli järgi.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3383"/>
+        <location filename="../gui/SettingsView.qml" line="3411"/>
         <source>Anonymous logs</source>
         <translation>Anonüümsed logid</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3393"/>
+        <location filename="../gui/SettingsView.qml" line="3421"/>
         <source>Automatically send anonymous logs</source>
         <translation>Saada anonüümsed logid automaatselt</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3404"/>
+        <location filename="../gui/SettingsView.qml" line="3432"/>
         <source>Anonymous ID: %1. Tell the developer this ID when reporting a problem.</source>
         <translation>Anonüümne ID: %1. Teatage see ID arendajale, kui annate probleemist teada.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3412"/>
+        <location filename="../gui/SettingsView.qml" line="3440"/>
         <source>Last upload: %1 (%2)</source>
         <translation>Viimane üleslaadimine: %1 (%2)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3416"/>
+        <location filename="../gui/SettingsView.qml" line="3444"/>
         <source>Sending…</source>
         <translation>Saatmine…</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3416"/>
+        <location filename="../gui/SettingsView.qml" line="3444"/>
         <source>Send logs now</source>
         <translation>Saada logid kohe</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3453"/>
+        <location filename="../gui/SettingsView.qml" line="3481"/>
         <source>Upload code: %1</source>
         <translation>Üleslaadimiskood: %1</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3456"/>
+        <location filename="../gui/SettingsView.qml" line="3484"/>
         <source>Couldn&apos;t send logs (%1)</source>
         <translation>Logide saatmine ebaõnnestus (%1)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="554"/>
-        <location filename="../gui/SettingsView.qml" line="2143"/>
+        <location filename="../gui/SettingsView.qml" line="582"/>
+        <location filename="../gui/SettingsView.qml" line="2171"/>
         <source>Adjust bitrate automatically while streaming</source>
         <translation>Kohanda bitikiirust voogesituse ajal automaatselt</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2153"/>
+        <location filename="../gui/SettingsView.qml" line="2181"/>
         <source>Lowers the bitrate when the network drops packets and raises it back when the network recovers. The bitrate above is the maximum.</source>
         <translation>Vähendab bitikiirust, kui võrk kaotab pakette, ja tõstab selle uuesti, kui võrk taastub. Ülal olev bitikiirus on maksimum.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2241"/>
-        <location filename="../gui/SettingsView.qml" line="2792"/>
+        <location filename="../gui/SettingsView.qml" line="2269"/>
+        <location filename="../gui/SettingsView.qml" line="2820"/>
         <source>Windowed</source>
         <translation>Aknas</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2307"/>
+        <location filename="../gui/SettingsView.qml" line="2335"/>
         <source>V-Sync</source>
         <translation>V-Sync</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2317"/>
+        <location filename="../gui/SettingsView.qml" line="2345"/>
         <source>Disabling V-Sync allows sub-frame rendering latency, but it can display visible tearing</source>
         <translation>V-Synci keelamine võimaldab kaadrist lühemat renderdamislatentsust, kuid võib tekitada nähtavat pildi rebenemist</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2324"/>
+        <location filename="../gui/SettingsView.qml" line="2352"/>
         <source>Frame pacing</source>
         <translation>Kaadrite ajastus</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2347"/>
+        <location filename="../gui/SettingsView.qml" line="2375"/>
         <source>Audio Settings</source>
         <translation>Heliseaded</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2382"/>
+        <location filename="../gui/SettingsView.qml" line="2410"/>
         <source>Stereo</source>
         <translation>Stereo</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2386"/>
+        <location filename="../gui/SettingsView.qml" line="2414"/>
         <source>5.1 surround sound</source>
         <translation>5.1 ruumiline heli</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2390"/>
+        <location filename="../gui/SettingsView.qml" line="2418"/>
         <source>7.1 surround sound</source>
         <translation>7.1 ruumiline heli</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2404"/>
+        <location filename="../gui/SettingsView.qml" line="2432"/>
         <source>Mute host PC speakers while streaming</source>
         <translation>Vaigista voogesituse ajal host-PC kõlarid</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2414"/>
+        <location filename="../gui/SettingsView.qml" line="2442"/>
         <source>You must restart any game currently in progress for this setting to take effect</source>
         <translation>Selle seade jõustumiseks peate käimasoleva mängu taaskäivitama</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2536"/>
+        <location filename="../gui/SettingsView.qml" line="2564"/>
         <source>UI Settings</source>
         <translation>Kasutajaliidese seaded</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2581"/>
+        <location filename="../gui/SettingsView.qml" line="2609"/>
         <source>Language</source>
         <translation>Keel</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="813"/>
-        <location filename="../gui/SettingsView.qml" line="2607"/>
+        <location filename="../gui/SettingsView.qml" line="560"/>
+        <location filename="../gui/SettingsView.qml" line="841"/>
+        <location filename="../gui/SettingsView.qml" line="2635"/>
         <source>Automatic</source>
         <translation>Automaatne</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2759"/>
+        <location filename="../gui/SettingsView.qml" line="2787"/>
         <source>GUI display mode</source>
         <translation>Kasutajaliidese kuvarežiim</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2796"/>
+        <location filename="../gui/SettingsView.qml" line="2824"/>
         <source>Maximized</source>
         <translation>Maksimeeritud</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2824"/>
+        <location filename="../gui/SettingsView.qml" line="2852"/>
         <source>Show configuration warnings</source>
         <translation>Kuva konfiguratsioonihoiatusi</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2852"/>
+        <location filename="../gui/SettingsView.qml" line="2880"/>
         <source>App updates</source>
         <translation>Rakenduse uuendused</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2859"/>
+        <location filename="../gui/SettingsView.qml" line="2887"/>
         <source>Don&apos;t check automatically</source>
         <translation>Ära kontrolli automaatselt</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2859"/>
+        <location filename="../gui/SettingsView.qml" line="2887"/>
         <source>Notify me</source>
         <translation>Teavita mind</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2859"/>
+        <location filename="../gui/SettingsView.qml" line="2887"/>
         <source>Install automatically</source>
         <translation>Paigalda automaatselt</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2871"/>
+        <location filename="../gui/SettingsView.qml" line="2899"/>
         <source>Checks for a new version when VipleStream starts. Install automatically downloads and verifies the update and restarts VipleStream, but never while you are streaming.</source>
         <translation>Kontrollib uut versiooni VipleStreami käivitumisel. „Paigalda automaatselt“ laadib uuenduse alla, kontrollib seda ja taaskäivitab VipleStreami, kuid mitte kunagi voogesituse ajal.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2905"/>
+        <location filename="../gui/SettingsView.qml" line="2933"/>
         <source>Input Settings</source>
         <translation>Sisendi seaded</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2926"/>
+        <location filename="../gui/SettingsView.qml" line="2954"/>
         <source>This enables seamless mouse control without capturing the client&apos;s mouse cursor. It is ideal for remote desktop usage but will not work in most games.</source>
         <translation>See võimaldab sujuvat hiirejuhtimist ilma kliendi hiirekursorit haaramata. See sobib ideaalselt kaugtöölaua kasutamiseks, kuid ei tööta enamikus mängudes.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2928"/>
+        <location filename="../gui/SettingsView.qml" line="2956"/>
         <source>NOTE: Due to a bug in GeForce Experience, this option may not work properly if your host PC has multiple monitors.</source>
         <translation>MÄRKUS: GeForce Experience&apos;i vea tõttu ei pruugi see valik korralikult töötada, kui teie host-PC-l on mitu monitori.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3252"/>
+        <location filename="../gui/SettingsView.qml" line="3280"/>
         <source>Enable HDR (Experimental)</source>
         <translation>Luba HDR (eksperimentaalne)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3270"/>
+        <location filename="../gui/SettingsView.qml" line="3298"/>
         <source>The stream will be HDR-capable, but some games may require an HDR monitor on your host PC to enable HDR mode.</source>
         <translation>Voogesitus toetab HDR-i, kuid mõned mängud võivad HDR-režiimi lubamiseks vajada host-PC-l HDR-monitori.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3272"/>
+        <location filename="../gui/SettingsView.qml" line="3300"/>
         <source>HDR streaming is not supported on this PC.</source>
         <translation>HDR-voogesitust selles PC-s ei toetata.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3324"/>
+        <location filename="../gui/SettingsView.qml" line="3352"/>
         <source>This unlocks extremely high video bitrates for use with VipleStream-Server hosts. It should only be used when streaming over an Ethernet LAN connection.</source>
         <translation>See avab väga kõrged video bitikiirused VipleStream-Serveri hostide jaoks. Kasutage seda ainult Etherneti kohtvõrguühenduse kaudu voogesitades.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3362"/>
+        <location filename="../gui/SettingsView.qml" line="3390"/>
         <source>Show performance stats while streaming</source>
         <translation>Kuva voogesituse ajal jõudlusstatistikat</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3372"/>
+        <location filename="../gui/SettingsView.qml" line="3400"/>
         <source>Display real-time stream performance information while streaming.</source>
         <translation>Kuva voogesituse ajal reaalajas voo jõudlusteavet.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3373"/>
+        <location filename="../gui/SettingsView.qml" line="3401"/>
         <source>You can toggle it at any time while streaming using Ctrl+Alt+Shift+S or Select+L1+R1+X.</source>
         <translation>Saate seda voogesituse ajal igal ajal sisse/välja lülitada klahvidega Ctrl+Alt+Shift+S või Select+L1+R1+X.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3374"/>
+        <location filename="../gui/SettingsView.qml" line="3402"/>
         <source>The performance overlay is not supported on Steam Link or Raspberry Pi.</source>
         <translation>Jõudluse ülekatet ei toetata Steam Linkis ega Raspberry Pis.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3011"/>
+        <location filename="../gui/SettingsView.qml" line="3039"/>
         <source>Use touchscreen as a virtual trackpad</source>
         <translation>Kasuta puuteekraani virtuaalse puuteplaadina</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3028"/>
+        <location filename="../gui/SettingsView.qml" line="3056"/>
         <source>Swap left and right mouse buttons</source>
         <translation>Vaheta hiire vasak ja parem nupp</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3040"/>
+        <location filename="../gui/SettingsView.qml" line="3068"/>
         <source>Reverse mouse scrolling direction</source>
         <translation>Pööra hiire kerimissuund ümber</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3054"/>
+        <location filename="../gui/SettingsView.qml" line="3082"/>
         <source>Gamepad Settings</source>
         <translation>Mängupuldi seaded</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3064"/>
+        <location filename="../gui/SettingsView.qml" line="3092"/>
         <source>Swap A/B and X/Y gamepad buttons</source>
         <translation>Vaheta mängupuldi nupud A/B ja X/Y</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3074"/>
+        <location filename="../gui/SettingsView.qml" line="3102"/>
         <source>This switches gamepads into a Nintendo-style button layout</source>
         <translation>See lülitab mängupuldid Nintendo-stiilis nupupaigutusele</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3080"/>
+        <location filename="../gui/SettingsView.qml" line="3108"/>
         <source>Force gamepad #1 always connected</source>
         <translation>Sunni mängupult nr 1 alati ühendatuks</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3090"/>
+        <location filename="../gui/SettingsView.qml" line="3118"/>
         <source>Forces a single gamepad to always stay connected to the host, even if no gamepads are actually connected to this PC.</source>
         <translation>Sunnib üht mängupulti olema hostiga alati ühendatud, isegi kui selle PC-ga pole tegelikult ühtegi mängupulti ühendatud.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2927"/>
+        <location filename="../gui/SettingsView.qml" line="2955"/>
         <source>You can toggle this while streaming using Ctrl+Alt+Shift+M.</source>
         <translation>Saate seda voogesituse ajal lülitada klahvidega Ctrl+Alt+Shift+M.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3098"/>
+        <location filename="../gui/SettingsView.qml" line="3126"/>
         <source>Enable mouse control with gamepads by holding the &apos;Start&apos; button</source>
         <translation>Luba hiire juhtimine mängupuldiga, hoides all nuppu &apos;Start&apos;</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2440"/>
+        <location filename="../gui/SettingsView.qml" line="2468"/>
         <source>Host Settings</source>
         <translation>Hosti seaded</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3192"/>
+        <location filename="../gui/SettingsView.qml" line="3220"/>
         <source>Advanced Settings</source>
         <translation>Täpsemad seaded</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2357"/>
+        <location filename="../gui/SettingsView.qml" line="2385"/>
         <source>Audio configuration</source>
         <translation>Helikonfiguratsioon</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2813"/>
+        <location filename="../gui/SettingsView.qml" line="2841"/>
         <source>Show connection quality warnings</source>
         <translation>Kuva ühenduse kvaliteedi hoiatusi</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2836"/>
+        <location filename="../gui/SettingsView.qml" line="2864"/>
         <source>Discord Rich Presence integration</source>
         <translation>Discord Rich Presence&apos;i integratsioon</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3091"/>
+        <location filename="../gui/SettingsView.qml" line="3119"/>
         <source>Only enable this option when streaming a game that doesn&apos;t support gamepads being connected after startup.</source>
         <translation>Lubage see valik ainult siis, kui voogesitate mängu, mis ei toeta pärast käivitamist ühendatud mängupulte.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2916"/>
+        <location filename="../gui/SettingsView.qml" line="2944"/>
         <source>Optimize mouse for remote desktop instead of games</source>
         <translation>Optimeeri hiir kaugtöölaua, mitte mängude jaoks</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1350"/>
-        <location filename="../gui/SettingsView.qml" line="1541"/>
+        <location filename="../gui/SettingsView.qml" line="1378"/>
+        <location filename="../gui/SettingsView.qml" line="1569"/>
         <source>Custom (%1 FPS)</source>
         <translation>Kohandatud (%1 FPS)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1365"/>
+        <location filename="../gui/SettingsView.qml" line="1393"/>
         <source>Enter a custom frame rate:</source>
         <translation>Sisestage kohandatud kaadrisagedus:</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="967"/>
-        <location filename="../gui/SettingsView.qml" line="1014"/>
-        <location filename="../gui/SettingsView.qml" line="1023"/>
-        <location filename="../gui/SettingsView.qml" line="1479"/>
+        <location filename="../gui/SettingsView.qml" line="995"/>
+        <location filename="../gui/SettingsView.qml" line="1042"/>
+        <location filename="../gui/SettingsView.qml" line="1051"/>
+        <location filename="../gui/SettingsView.qml" line="1507"/>
         <source>Custom</source>
         <translation>Kohandatud</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1586"/>
+        <location filename="../gui/SettingsView.qml" line="1614"/>
         <source>30 FPS</source>
         <translation>30 FPS</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1591"/>
+        <location filename="../gui/SettingsView.qml" line="1619"/>
         <source>60 FPS</source>
         <translation>60 FPS</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2877"/>
+        <location filename="../gui/SettingsView.qml" line="2905"/>
         <source>Keep the display awake while streaming</source>
         <translation>Hoia ekraan voogesituse ajal ärkvel</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2887"/>
+        <location filename="../gui/SettingsView.qml" line="2915"/>
         <source>Prevents the screensaver from starting or the display from going to sleep while streaming.</source>
         <translation>Takistab voogesituse ajal ekraanisäästja käivitumist ja ekraani unerežiimi minekut.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2938"/>
+        <location filename="../gui/SettingsView.qml" line="2966"/>
         <source>Capture system keyboard shortcuts</source>
         <translation>Haara süsteemi kiirklahvid</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2946"/>
+        <location filename="../gui/SettingsView.qml" line="2974"/>
         <source>This enables the capture of system-wide keyboard shortcuts like Alt+Tab that would normally be handled by the client OS while streaming.</source>
         <translation>See võimaldab haarata süsteemiüleseid kiirklahve, nagu Alt+Tab, mida voogesituse ajal tavaliselt töötleks kliendi operatsioonisüsteem.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2976"/>
+        <location filename="../gui/SettingsView.qml" line="3004"/>
         <source>in fullscreen</source>
         <translation>täisekraanil</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2980"/>
+        <location filename="../gui/SettingsView.qml" line="3008"/>
         <source>always</source>
         <translation>alati</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3021"/>
+        <location filename="../gui/SettingsView.qml" line="3049"/>
         <source>When checked, the touchscreen acts like a trackpad. When unchecked, the touchscreen will directly control the mouse pointer.</source>
         <translation>Kui see on märgitud, toimib puuteekraan puuteplaadina. Kui see pole märgitud, juhib puuteekraan otse hiirekursorit.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2450"/>
+        <location filename="../gui/SettingsView.qml" line="2478"/>
         <source>Optimize game settings for streaming</source>
         <translation>Optimeeri mänguseaded voogesituseks</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1045"/>
+        <location filename="../gui/SettingsView.qml" line="1073"/>
         <source>Auto (best for this display)</source>
         <translation>Automaatne (parim selle ekraani jaoks)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1581"/>
+        <location filename="../gui/SettingsView.qml" line="1609"/>
         <source>Auto (this display)</source>
         <translation>Automaatne (see ekraan)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1717"/>
+        <location filename="../gui/SettingsView.qml" line="1745"/>
         <source>Frame interpolation (FRUC)</source>
         <translation>Kaadrite interpoleerimine (FRUC)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1757"/>
+        <location filename="../gui/SettingsView.qml" line="1785"/>
         <source>Inserts an interpolated frame between each real frame, doubling the effective output frame rate. The actual server frame rate is halved (e.g. 120 FPS setting → request 60 FPS → output 120 FPS).</source>
         <translation>Lisab iga päris kaadri vahele interpoleeritud kaadri, kahekordistades tegeliku väljundi kaadrisageduse. Serveri tegelik kaadrisagedus poolitatakse (nt seade 120 FPS → päring 60 FPS → väljund 120 FPS).</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1869"/>
+        <location filename="../gui/SettingsView.qml" line="1897"/>
         <source>NVIDIA Optical Flow (HW flow + warp; NVIDIA RTX 20+)</source>
         <translation>NVIDIA Optical Flow (riistvaraline flow + warp; NVIDIA RTX 20+)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1870"/>
+        <location filename="../gui/SettingsView.qml" line="1898"/>
         <source>DirectML — RIFE ML model (needs strong GPU; Tensor Core RTX 30/40+)</source>
         <translation>DirectML — RIFE ML-mudel (vajab võimsat GPU-d; Tensor Core RTX 30/40+)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1871"/>
+        <location filename="../gui/SettingsView.qml" line="1899"/>
         <source>NCNN-Vulkan RIFE (experimental; cross-vendor: NV/AMD/Intel)</source>
         <translation>NCNN-Vulkan RIFE (eksperimentaalne; tootjaülene: NV/AMD/Intel)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1957"/>
+        <location filename="../gui/SettingsView.qml" line="1985"/>
         <source>  T5 = NVOF + TRIPLE + chain_lv3 + RIFE 256 (QUALITY GPU)</source>
         <translation>  T5 = NVOF + TRIPLE + chain_lv3 + RIFE 256 (QUALITY GPU)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1958"/>
+        <location filename="../gui/SettingsView.qml" line="1986"/>
         <source>  T4 = NVOF + chain_lv3 + RIFE 128 (BALANCED GPU)</source>
         <translation>  T4 = NVOF + chain_lv3 + RIFE 128 (BALANCED GPU)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1961"/>
+        <location filename="../gui/SettingsView.qml" line="1989"/>
         <source>  T1 = chain_lv1 (PERFORMANCE GPU)</source>
         <translation>  T1 = chain_lv1 (PERFORMANCE GPU)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2337"/>
+        <location filename="../gui/SettingsView.qml" line="2365"/>
         <source>Frame pacing reduces micro-stutter by delaying frames that come in too early. It works with V-Sync off too, so you keep low latency while smoothing out uneven frame arrival.</source>
         <translation>Kaadrite ajastus vähendab mikrohakkimist, viivitades liiga vara saabuvaid kaadreid. See töötab ka V-Synci väljalülitamisel, nii et latentsus jääb madalaks ja ebaühtlane kaadrite saabumine silutakse.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2420"/>
+        <location filename="../gui/SettingsView.qml" line="2448"/>
         <source>Mute audio stream when VipleStream is not the active window</source>
         <translation>Vaigista voogesituse heli, kui VipleStream pole aktiivne aken</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2431"/>
+        <location filename="../gui/SettingsView.qml" line="2459"/>
         <source>Mutes VipleStream&apos;s audio when you Alt+Tab out of the stream or click on a different window.</source>
         <translation>Vaigistab VipleStreami heli, kui lülitute Alt+Tabiga voogesitusest välja või klõpsate muul aknal.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2461"/>
+        <location filename="../gui/SettingsView.qml" line="2489"/>
         <source>Quit app on host PC after ending stream</source>
         <translation>Sulge äpp host-PC-s pärast voogesituse lõpetamist</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2471"/>
+        <location filename="../gui/SettingsView.qml" line="2499"/>
         <source>This will close the app or game you are streaming when you end your stream. You will lose any unsaved progress!</source>
         <translation>See sulgeb voogesitatava äpi või mängu, kui lõpetate voogesituse. Kõik salvestamata edusammud lähevad kaotsi!</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2550"/>
+        <location filename="../gui/SettingsView.qml" line="2578"/>
         <source>Design</source>
         <translation>Kujundus</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2557"/>
+        <location filename="../gui/SettingsView.qml" line="2585"/>
         <source>Safe: editorial grid, quieter masthead.
 Bold: magazine-cover energy, oversized display titles.</source>
         <translation>Rahulik: toimetuslik ruudustik, vaoshoitum päis.
 Julge: ajakirjakaane energia, ülisuured pealkirjad.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2573"/>
+        <location filename="../gui/SettingsView.qml" line="2601"/>
         <source>Safe</source>
         <translation>Rahulik</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2574"/>
+        <location filename="../gui/SettingsView.qml" line="2602"/>
         <source>Bold</source>
         <translation>Julge</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2742"/>
+        <location filename="../gui/SettingsView.qml" line="2770"/>
         <source>You must restart VipleStream for this change to take effect</source>
         <translation>Selle muudatuse jõustumiseks peate VipleStreami taaskäivitama</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2846"/>
+        <location filename="../gui/SettingsView.qml" line="2874"/>
         <source>Updates your Discord status to display the name of the game you&apos;re streaming. The status reads &quot;Playing &lt;game&gt; · via VipleStream&quot; with the VipleStream icon.</source>
         <translation>Uuendab teie Discordi olekut, et kuvada voogesitatava mängu nime. Olek on kujul &quot;Playing &lt;game&gt; · via VipleStream&quot; koos VipleStreami ikooniga.</translation>
     </message>
@@ -3045,7 +3146,8 @@ Julge: ajakirjakaane energia, ülisuured pealkirjad.</translation>
         <location filename="../gui/SettingsView.qml" line="415"/>
         <location filename="../gui/SettingsView.qml" line="451"/>
         <location filename="../gui/SettingsView.qml" line="488"/>
-        <location filename="../gui/SettingsView.qml" line="813"/>
+        <location filename="../gui/SettingsView.qml" line="560"/>
+        <location filename="../gui/SettingsView.qml" line="841"/>
         <source>Off</source>
         <translation>Väljas</translation>
     </message>
@@ -3065,273 +3167,273 @@ Julge: ajakirjakaane energia, ülisuured pealkirjad.</translation>
         <translation>Ootab enne kuvatava kaadri valimist mõne millisekundi, et kaader oleks värskem. Liiga pikk ooteaeg paneb peakomplekti kaadreid vahele jätma.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="630"/>
+        <location filename="../gui/SettingsView.qml" line="658"/>
         <source>Use the network test result</source>
         <translation>Kasuta võrgutesti tulemust</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="642"/>
+        <location filename="../gui/SettingsView.qml" line="670"/>
         <source>The headset has one Wi-Fi radio, so staying on home Wi-Fi while streaming over the adapter makes it switch back and forth and drop video. &quot;Test network&quot; below compares both and remembers the result for this place; until then home Wi-Fi is kept. While home Wi-Fi is paused the headset itself is offline; it reconnects when you stop streaming.</source>
         <translation>Peakomplektil on üks Wi-Fi-raadio, mistõttu koduse Wi-Fi-ga ühenduses püsimine adapteri kaudu voogesitamise ajal paneb selle edasi-tagasi lülituma ja tekitab videokatkestusi. Allolev „Testi võrku“ võrdleb mõlemat ja jätab selle asukoha tulemuse meelde; seni säilitatakse kodune Wi-Fi. Kui kodune Wi-Fi on peatatud, pole peakomplekt ise võrgus; see ühendub uuesti, kui lõpetate voogesituse.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="650"/>
+        <location filename="../gui/SettingsView.qml" line="678"/>
         <source>Cancel test</source>
         <translation>Tühista test</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="650"/>
+        <location filename="../gui/SettingsView.qml" line="678"/>
         <source>Test network</source>
         <translation>Testi võrku</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="664"/>
+        <location filename="../gui/SettingsView.qml" line="692"/>
         <source>Plays a recorded table tennis clip from the host at 144 Hz and raises the resolution step by step, first with home Wi-Fi + adapter, then adapter only, then home Wi-Fi again. Takes about 10-20 minutes; you can keep the headset on or take it off. The headset&apos;s home Wi-Fi pauses for part of the test and Steam may sign in again afterwards.</source>
         <translation>Esitab hostist salvestatud lauatenniseklippi sagedusel 144 Hz ja tõstab samm-sammult eraldusvõimet: esmalt koduse Wi-Fi + adapteriga, seejärel ainult adapteriga ning lõpuks taas koduse Wi-Fi-ga. Võtab umbes 10–20 minutit; võite peakomplekti pähe jätta või ära võtta. Peakomplekti kodune Wi-Fi peatatakse osa testi ajaks ja Steam võib pärast uuesti sisse logida.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="669"/>
+        <location filename="../gui/SettingsView.qml" line="697"/>
         <source>Apply</source>
         <translation>Rakenda</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="689"/>
+        <location filename="../gui/SettingsView.qml" line="717"/>
         <source>Last test: %1</source>
         <translation>Viimane test: %1</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="711"/>
+        <location filename="../gui/SettingsView.qml" line="739"/>
         <source>Network</source>
         <translation>Võrk</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="711"/>
+        <location filename="../gui/SettingsView.qml" line="739"/>
         <source>Per eye</source>
         <translation>Silma kohta</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="711"/>
+        <location filename="../gui/SettingsView.qml" line="739"/>
         <source>Missed frames</source>
         <translation>Vahelejäänud kaadrid</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="711"/>
+        <location filename="../gui/SettingsView.qml" line="739"/>
         <source>Latency p95 (ms)</source>
         <translation>Latentsus p95 (ms)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="711"/>
+        <location filename="../gui/SettingsView.qml" line="739"/>
         <source>Mbps</source>
         <translation>Mbps</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="711"/>
+        <location filename="../gui/SettingsView.qml" line="739"/>
         <source>144 Hz</source>
         <translation>144 Hz</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="732"/>
+        <location filename="../gui/SettingsView.qml" line="760"/>
         <source>yes</source>
         <translation>jah</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="732"/>
+        <location filename="../gui/SettingsView.qml" line="760"/>
         <source>no</source>
         <translation>ei</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1768"/>
+        <location filename="../gui/SettingsView.qml" line="1796"/>
         <source>The Vulkan renderer uses the built-in interpolation engine (same as Generic). Switch to Direct3D 11 to choose a different engine. Server-assisted modes switch the stream to Direct3D 11 automatically.</source>
         <translation>Vulkani renderdaja kasutab sisseehitatud kaadrite interpoleerimise mootorit (sama mis Generic). Muu mootori valimiseks lülituge Direct3D 11-le. Serveri abiga režiimid lülitavad voo automaatselt Direct3D 11-le.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1875"/>
+        <location filename="../gui/SettingsView.qml" line="1903"/>
         <source>Server-assisted, low latency (extrapolate; no added delay)</source>
         <translation>Serveri abiga, madal latentsus (ekstrapoleerimine; lisaviivitust pole)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2947"/>
+        <location filename="../gui/SettingsView.qml" line="2975"/>
         <source>NOTE: Certain keyboard shortcuts like Ctrl+Alt+Del on Windows cannot be intercepted by any application, including VipleStream.</source>
         <translation>MÄRKUS: teatud kiirklahve, nagu Ctrl+Alt+Del Windowsis, ei saa ükski rakendus, sh VipleStream, kinni püüda.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3109"/>
+        <location filename="../gui/SettingsView.qml" line="3137"/>
         <source>Process gamepad input when VipleStream is in the background</source>
         <translation>Töötle mängupuldi sisendit, kui VipleStream on taustal</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3120"/>
+        <location filename="../gui/SettingsView.qml" line="3148"/>
         <source>Allows VipleStream to capture gamepad inputs even if it&apos;s not the current window in focus</source>
         <translation>Võimaldab VipleStreamil püüda mängupuldi sisendit ka siis, kui see pole fookuses olev aken</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3129"/>
+        <location filename="../gui/SettingsView.qml" line="3157"/>
         <source>Network (MP-QUIC)</source>
         <translation>Võrk (MP-QUIC)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3139"/>
+        <location filename="../gui/SettingsView.qml" line="3167"/>
         <source>Enable MP-QUIC multipath transport</source>
         <translation>Luba MP-QUIC mitmeteeline transport</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3149"/>
+        <location filename="../gui/SettingsView.qml" line="3177"/>
         <source>Uses QUIC multipath (RFC 9443) for streaming. Enables WiFi + cellular failover and dual-NIC bandwidth aggregation. Requires server support.</source>
         <translation>Kasutab voogesituseks QUIC multipath&apos;i (RFC 9443). Võimaldab WiFi + mobiilivõrgu tõrkesiiret ja kahe võrgukaardi ribalaiuse liitmist. Nõuab serveri tuge.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3154"/>
+        <location filename="../gui/SettingsView.qml" line="3182"/>
         <source>Path scheduler</source>
         <translation>Teede ajastaja</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3170"/>
+        <location filename="../gui/SettingsView.qml" line="3198"/>
         <source>Auto (per stream type)</source>
         <translation>Automaatne (voo tüübi järgi)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3171"/>
+        <location filename="../gui/SettingsView.qml" line="3199"/>
         <source>Lowest latency</source>
         <translation>Madalaim latentsus</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3172"/>
+        <location filename="../gui/SettingsView.qml" line="3200"/>
         <source>Bandwidth aggregation</source>
         <translation>Ribalaiuse liitmine</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3173"/>
+        <location filename="../gui/SettingsView.qml" line="3201"/>
         <source>Redundant (all paths)</source>
         <translation>Dubleeritud (kõik teed)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3174"/>
+        <location filename="../gui/SettingsView.qml" line="3202"/>
         <source>Earliest completion</source>
         <translation>Varaseim lõpetamine</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3183"/>
+        <location filename="../gui/SettingsView.qml" line="3211"/>
         <source>Auto: video=ECF, audio=redundant, control=min-RTT. Aggregation: round-robin across all NICs for maximum bandwidth.</source>
         <translation>Automaatne: video=ECF, heli=dubleeritud, juhtimine=min-RTT. Liitmine: round-robin kõigi võrgukaartide vahel maksimaalse ribalaiuse jaoks.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3203"/>
+        <location filename="../gui/SettingsView.qml" line="3231"/>
         <source>Video decoder</source>
         <translation>Videodekooder</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2038"/>
-        <location filename="../gui/SettingsView.qml" line="3229"/>
+        <location filename="../gui/SettingsView.qml" line="2066"/>
+        <location filename="../gui/SettingsView.qml" line="3257"/>
         <source>Automatic (Recommended)</source>
         <translation>Automaatne (soovitatav)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3233"/>
+        <location filename="../gui/SettingsView.qml" line="3261"/>
         <source>Force software decoding</source>
         <translation>Sunni tarkvaraline dekodeerimine</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3237"/>
+        <location filename="../gui/SettingsView.qml" line="3265"/>
         <source>Force hardware decoding</source>
         <translation>Sunni riistvaraline dekodeerimine</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2008"/>
+        <location filename="../gui/SettingsView.qml" line="2036"/>
         <source>Video codec</source>
         <translation>Videokoodek</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2042"/>
+        <location filename="../gui/SettingsView.qml" line="2070"/>
         <source>H.264</source>
         <translation>H.264</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2046"/>
+        <location filename="../gui/SettingsView.qml" line="2074"/>
         <source>HEVC (H.265)</source>
         <translation>HEVC (H.265)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2050"/>
+        <location filename="../gui/SettingsView.qml" line="2078"/>
         <source>AV1 (Experimental)</source>
         <translation>AV1 (eksperimentaalne)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2054"/>
+        <location filename="../gui/SettingsView.qml" line="2082"/>
         <source>PyroWave (Ultra-Low Latency LAN)</source>
         <translation>PyroWave (ülimadal latentsus, LAN)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3279"/>
+        <location filename="../gui/SettingsView.qml" line="3307"/>
         <source>Enable YUV 4:4:4 (Experimental)</source>
         <translation>Luba YUV 4:4:4 (eksperimentaalne)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3302"/>
+        <location filename="../gui/SettingsView.qml" line="3330"/>
         <source>Good for streaming desktop and text-heavy games, but not recommended for fast-paced games.</source>
         <translation>Sobib töölaua ja tekstirohkete mängude voogesitamiseks, kuid pole soovitatav kiiretempoliste mängude puhul.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3304"/>
+        <location filename="../gui/SettingsView.qml" line="3332"/>
         <source>YUV 4:4:4 is not supported on this PC.</source>
         <translation>YUV 4:4:4 pole selles PC-s toetatud.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3311"/>
+        <location filename="../gui/SettingsView.qml" line="3339"/>
         <source>Unlock bitrate limit (Experimental)</source>
         <translation>Eemalda bitikiiruse piirang (eksperimentaalne)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3330"/>
+        <location filename="../gui/SettingsView.qml" line="3358"/>
         <source>Automatically find PCs on the local network (Recommended)</source>
         <translation>Leia kohtvõrgus PC-d automaatselt (soovitatav)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3351"/>
+        <location filename="../gui/SettingsView.qml" line="3379"/>
         <source>Automatically detect blocked connections (Recommended)</source>
         <translation>Tuvasta blokeeritud ühendused automaatselt (soovitatav)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1908"/>
+        <location filename="../gui/SettingsView.qml" line="1936"/>
         <source>Quality — Best visual quality, higher GPU load</source>
         <translation>Kvaliteet — Parim pilt, suurem GPU koormus</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1909"/>
+        <location filename="../gui/SettingsView.qml" line="1937"/>
         <source>Balanced — Recommended (default)</source>
         <translation>Tasakaalustatud — Soovitatud (vaikimisi)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1910"/>
+        <location filename="../gui/SettingsView.qml" line="1938"/>
         <source>Performance — Lowest latency, suitable for iGPU</source>
         <translation>Jõudlus — Madalaim latentsus, sobib iGPU-le</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2476"/>
+        <location filename="../gui/SettingsView.qml" line="2504"/>
         <source>NAT Traversal (Signaling Relay)</source>
         <translation>NAT-läbimine (signaali relee)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2486"/>
+        <location filename="../gui/SettingsView.qml" line="2514"/>
         <source>Relay URL (e.g. ws://relay.example.com:9999)</source>
         <translation>Relee URL (nt ws://relay.example.com:9999)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2497"/>
+        <location filename="../gui/SettingsView.qml" line="2525"/>
         <source>Relay PSK (pre-shared key, leave empty if none)</source>
         <translation>Relee PSK (jagatud võti, tühi kui puudub)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2507"/>
+        <location filename="../gui/SettingsView.qml" line="2535"/>
         <source>Optional: helps connect when both sides are behind NAT. Run viplestream-relay on a server with a public IP.</source>
         <translation>Valikuline: aitab ühendust luua, kui mõlemad pooled on NAT-i taga. Käivitage viplestream-relay avaliku IP-ga serveris.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2517"/>
+        <location filename="../gui/SettingsView.qml" line="2545"/>
         <source>Force streaming via relay (for testing UDP tunnel)</source>
         <translation>Sunni voogesitus relee kaudu (UDP tunneli testimiseks)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1920"/>
+        <location filename="../gui/SettingsView.qml" line="1948"/>
         <source>Quality: 8-neighbor search + sub-pixel + adaptive blend (~12ms on iGPU)
 Balanced: 8-neighbor search + temporal smoothing (~8ms on iGPU)
 Performance: 4-neighbor search + minimal processing (~6ms on iGPU)</source>
@@ -3340,7 +3442,7 @@ Tasakaalustatud: 8-naabri otsing + ajaline silumine (~8 ms iGPU-l)
 Jõudlus: 4-naabri otsing + minimaalne töötlus (~6 ms iGPU-l)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2527"/>
+        <location filename="../gui/SettingsView.qml" line="2555"/>
         <source>Always stream via the relay even when the host is directly reachable. Useful for verifying the relay UDP tunnel when a VPN (e.g. Cloudflare WARP) would otherwise keep direct /launch working.</source>
         <translation>Alati voogesitada relee kaudu, isegi kui host on otse ligipääsetav. Kasulik relee UDP tunneli kontrollimiseks, kui VPN (nt Cloudflare WARP) muidu hoiaks otse /launch töötamas.</translation>
     </message>
@@ -3747,42 +3849,47 @@ Jõudlus: 4-naabri otsing + minimaalne töötlus (~6 ms iGPU-l)</translation>
 <context>
     <name>VideoBrowser</name>
     <message>
-        <location filename="../gui/VideoBrowser.qml" line="79"/>
+        <location filename="../gui/VideoBrowser.qml" line="49"/>
+        <source>%1 can&apos;t be opened in the built-in browser. Only YouTube and Google sign-in pages are allowed.</source>
+        <translation>%1 ei saa sisseehitatud brauseris avada. Lubatud on ainult YouTube ja Google&apos;i sisselogimislehed.</translation>
+    </message>
+    <message>
+        <location filename="../gui/VideoBrowser.qml" line="103"/>
         <source>Could not start the video player.</source>
         <translation>Videopleierit ei õnnestunud käivitada.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoBrowser.qml" line="126"/>
+        <location filename="../gui/VideoBrowser.qml" line="150"/>
         <source>Back</source>
         <translation>Tagasi</translation>
     </message>
     <message>
-        <location filename="../gui/VideoBrowser.qml" line="127"/>
+        <location filename="../gui/VideoBrowser.qml" line="151"/>
         <source>Forward</source>
         <translation>Edasi</translation>
     </message>
     <message>
-        <location filename="../gui/VideoBrowser.qml" line="128"/>
+        <location filename="../gui/VideoBrowser.qml" line="152"/>
         <source>Stop</source>
         <translation>Peata</translation>
     </message>
     <message>
-        <location filename="../gui/VideoBrowser.qml" line="128"/>
+        <location filename="../gui/VideoBrowser.qml" line="152"/>
         <source>Reload</source>
         <translation>Laadi uuesti</translation>
     </message>
     <message>
-        <location filename="../gui/VideoBrowser.qml" line="129"/>
+        <location filename="../gui/VideoBrowser.qml" line="153"/>
         <source>Home</source>
         <translation>Kodu</translation>
     </message>
     <message>
-        <location filename="../gui/VideoBrowser.qml" line="135"/>
+        <location filename="../gui/VideoBrowser.qml" line="159"/>
         <source>Search or type a web address</source>
         <translation>Otsige või sisestage veebiaadress</translation>
     </message>
     <message>
-        <location filename="../gui/VideoBrowser.qml" line="140"/>
+        <location filename="../gui/VideoBrowser.qml" line="164"/>
         <source>Play in VR</source>
         <translation>Esita VR-is</translation>
     </message>
@@ -4145,12 +4252,12 @@ Jõudlus: 4-naabri otsing + minimaalne töötlus (~6 ms iGPU-l)</translation>
 <context>
     <name>VrLauncher</name>
     <message>
-        <location filename="../backend/vrlauncher.cpp" line="516"/>
+        <location filename="../backend/vrlauncher.cpp" line="530"/>
         <source>VR and video mode are not available when VipleStream is started this way (Flatpak PID sandbox). Start it from the VipleStream shortcut in your Steam library, which the Steam Frame installer (install-steamframe.sh) adds.</source>
         <translation>VR- ja videorežiim pole saadaval, kui VipleStream käivitatakse sel viisil (Flatpaki PID-liivakast). Käivitage see Steami teegis olevast VipleStreami otseteest, mille lisab Steam Frame&apos;i installija (install-steamframe.sh).</translation>
     </message>
     <message>
-        <location filename="../backend/vrlauncher.cpp" line="522"/>
+        <location filename="../backend/vrlauncher.cpp" line="536"/>
         <source>VR mode is not supported on this platform.</source>
         <translation>VR-režiimi sellel platvormil ei toetata.</translation>
     </message>
@@ -4160,22 +4267,22 @@ Jõudlus: 4-naabri otsing + minimaalne töötlus (~6 ms iGPU-l)</translation>
         <translation>VR-voogesitust ei õnnestunud käivitada.</translation>
     </message>
     <message>
-        <location filename="../backend/vrlauncher.cpp" line="866"/>
+        <location filename="../backend/vrlauncher.cpp" line="880"/>
         <source>The video player stopped unexpectedly.</source>
         <translation>Videopleier peatus ootamatult.</translation>
     </message>
     <message>
-        <location filename="../backend/vrlauncher.cpp" line="869"/>
+        <location filename="../backend/vrlauncher.cpp" line="883"/>
         <source>Could not start VR for the video player.</source>
         <translation>Videopleieri jaoks ei õnnestunud VR-i käivitada.</translation>
     </message>
     <message>
-        <location filename="../backend/vrlauncher.cpp" line="872"/>
+        <location filename="../backend/vrlauncher.cpp" line="886"/>
         <source>Could not play this video.</source>
         <translation>Seda videot ei õnnestunud esitada.</translation>
     </message>
     <message>
-        <location filename="../backend/vrlauncher.cpp" line="875"/>
+        <location filename="../backend/vrlauncher.cpp" line="889"/>
         <source>The video player ended with an error (code %1).</source>
         <translation>Videopleier lõpetas veaga (kood %1).</translation>
     </message>

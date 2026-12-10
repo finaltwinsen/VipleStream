@@ -917,52 +917,77 @@ Pokud to trvá déle, zkontrolujte hostitele — může se ptát Steam Guard 2FA
 <context>
     <name>FileTransferClient</name>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="201"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="238"/>
         <source>File transfer: nothing to cancel</source>
         <translation>Přenos souboru: není co zrušit</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="219"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="255"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="760"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="826"/>
         <source>File transfer cancelled</source>
         <translation>Přenos souboru zrušen</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="435"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="456"/>
         <source>Receiving file: %1 (0%)</source>
         <translation>Přijímání souboru: %1 (0%)</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="459"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="480"/>
         <source>Receiving file: %1 (%2%)</source>
         <translation>Přijímání souboru: %1 (%2%)</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="504"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="525"/>
         <source>Received: %1 → Downloads</source>
         <translation>Přijato: %1 → Stažené soubory</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="583"/>
-        <source>Zipping folder: %1…</source>
-        <translation>Komprimace složky: %1…</translation>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="677"/>
+        <source>Choose a file on this device to send to the host…</source>
+        <translation>Vyberte soubor v tomto zařízení, který chcete odeslat na hostitele…</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="686"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="711"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="994"/>
+        <source>VipleStream — Choose a file to send to the host</source>
+        <translation>VipleStream — Výběr souboru k odeslání na hostitele</translation>
+    </message>
+    <message>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="763"/>
+        <source>Choosing a file to send isn&apos;t available in VR</source>
+        <translation>Výběr souboru k odeslání není ve VR dostupný</translation>
+    </message>
+    <message>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="766"/>
+        <source>No file picker available on this device (install zenity or kdialog)</source>
+        <translation>V tomto zařízení není k dispozici žádné okno pro výběr souboru (nainstalujte zenity nebo kdialog)</translation>
+    </message>
+    <message>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="769"/>
+        <source>File picker failed (%1)</source>
+        <translation>Výběr souboru selhal (%1)</translation>
+    </message>
+    <message>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="597"/>
         <source>Sending: %1 (0%)</source>
         <translation>Odesílání: %1 (0%)</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="701"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="611"/>
         <source>Sending: %1 (%2%)</source>
         <translation>Odesílání: %1 (%2%)</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="725"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="630"/>
         <source>Sent: %1</source>
         <translation>Odesláno: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="727"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="573"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="632"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="778"/>
         <source>Send failed: %1 (%2)</source>
         <translation>Odeslání selhalo: %1 (%2)</translation>
     </message>
@@ -1385,27 +1410,27 @@ Pokud to trvá déle, zkontrolujte hostitele — může se ptát Steam Guard 2FA
 <context>
     <name>QPlatformTheme</name>
     <message>
-        <location filename="../main.cpp" line="2161"/>
+        <location filename="../main.cpp" line="2183"/>
         <source>&amp;Yes</source>
         <translation>&amp;Ano</translation>
     </message>
     <message>
-        <location filename="../main.cpp" line="2162"/>
+        <location filename="../main.cpp" line="2184"/>
         <source>&amp;No</source>
         <translation>&amp;Ne</translation>
     </message>
     <message>
-        <location filename="../main.cpp" line="2163"/>
+        <location filename="../main.cpp" line="2185"/>
         <source>OK</source>
         <translation>OK</translation>
     </message>
     <message>
-        <location filename="../main.cpp" line="2164"/>
+        <location filename="../main.cpp" line="2186"/>
         <source>Help</source>
         <translation>Nápověda</translation>
     </message>
     <message>
-        <location filename="../main.cpp" line="2165"/>
+        <location filename="../main.cpp" line="2187"/>
         <source>Cancel</source>
         <translation>Zrušit</translation>
     </message>
@@ -1519,526 +1544,586 @@ Pokud to trvá déle, zkontrolujte hostitele — může se ptát Steam Guard 2FA
 <context>
     <name>Session</name>
     <message>
-        <location filename="../streaming/session.cpp" line="832"/>
+        <location filename="../streaming/session.cpp" line="837"/>
         <source>No video received from host.</source>
         <translation>Od hostitele nebylo přijato žádné video.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="833"/>
+        <location filename="../streaming/session.cpp" line="838"/>
         <source>Check your firewall and port forwarding rules for port(s): %1</source>
         <translation>Zkontrolujte svůj firewall a přesměrování těchto portů: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="838"/>
+        <location filename="../streaming/session.cpp" line="843"/>
         <source>Your network connection isn&apos;t performing well. Reduce your video bitrate setting or try a faster connection.</source>
         <translation>Vaše připojení k síti není stabilní. Snižte datový tok videa nebo použijte rychlejší připojeni.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="844"/>
+        <location filename="../streaming/session.cpp" line="849"/>
         <source>Something went wrong on your host PC when starting the stream.</source>
         <translation>Na vašem hostitelském počítači se něco pokazilo při spouštění streamu.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="845"/>
+        <location filename="../streaming/session.cpp" line="850"/>
         <source>Make sure you don&apos;t have any DRM-protected content open on your host PC. You can also try restarting your host PC.</source>
         <translation>Ujistěte se, že na vašem hostitelském počítači není otevřený žádný obsah s ochranou DRM. Můžete také zkusit restartovat hostitelský počítač.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="850"/>
+        <location filename="../streaming/session.cpp" line="855"/>
         <source>The host PC reported a fatal video encoding error.</source>
         <translation>Hostitelský počítač hlásí fatální chybu při enkódování videa.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="851"/>
+        <location filename="../streaming/session.cpp" line="856"/>
         <source>Try disabling HDR mode, changing the streaming resolution, or changing your host PC&apos;s display resolution.</source>
         <translation>Zkuste vypnout HDR, změňte rozlišení streamu nebo změňte rozlišení displeje hostitelského počítače.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="858"/>
+        <location filename="../streaming/session.cpp" line="863"/>
         <source>The control connection to the host was lost. The network may have dropped briefly or the host went offline. You can try to resume the stream later.</source>
         <translation>Řídicí spojení se serverem bylo přerušeno — možná krátký výpadek sítě nebo je server offline. Později můžete zkusit ve streamování pokračovat (resume).</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="867"/>
+        <location filename="../streaming/session.cpp" line="872"/>
         <source>Connection terminated</source>
         <translation>Připojení ukončeno</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="868"/>
+        <location filename="../streaming/session.cpp" line="873"/>
         <source>Error code: %1</source>
         <translation>Chybový kód: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3029"/>
+        <location filename="../streaming/session.cpp" line="3136"/>
         <source>The version of GeForce Experience on %1 is not supported by this build of Moonlight. You must update Moonlight to stream from %1.</source>
         <translation>Verze GeForce Experience na %1 není touto verzí Moonlightu podporována. Abyste mohli streamovat z %1, musíte aktualizovat Moonlight na novější verzi.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3035"/>
+        <location filename="../streaming/session.cpp" line="3142"/>
         <source>Your selection to enable remote desktop mouse mode may cause problems in games.</source>
         <translation>Vybrali jste režim myši pro vzdálenou plochu, to může způsobit problémy ve hrách.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3039"/>
+        <location filename="../streaming/session.cpp" line="3146"/>
         <source>Your settings selection to force software decoding may cause poor streaming performance.</source>
         <translation>Vybrali jste, že chcete vynutit softwarové dekódování, to může způsobit špatný výkon streamování.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3135"/>
+        <location filename="../streaming/session.cpp" line="3242"/>
         <source>Your host PC doesn&apos;t support encoding HEVC.</source>
         <translation>Váš hostitelský počítač nepodporuje enkódování HEVC.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3153"/>
+        <location filename="../streaming/session.cpp" line="3260"/>
         <source>Using software decoding due to your selection to force HEVC without GPU support. This may cause poor streaming performance.</source>
         <translation>Využívá se softwarové dekódování, protože jste vynutili HEVC bez podpory GPU. To může způsobit špatný výkon při streamování.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3080"/>
+        <location filename="../streaming/session.cpp" line="3187"/>
         <source>Your host software or GPU doesn&apos;t support encoding AV1.</source>
         <translation>Software nebo GPU vašeho hostitele nepodporuje enkódování AV1.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3098"/>
+        <location filename="../streaming/session.cpp" line="3205"/>
         <source>Using software decoding due to your selection to force AV1 without GPU support. This may cause poor streaming performance.</source>
         <translation>Využívá se softwarové dekódování, protože jste vynutili AV1 bez podpory GPU. To může způsobit špatný výkon streamování.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3200"/>
+        <location filename="../streaming/session.cpp" line="3307"/>
         <source>Your host PC doesn&apos;t support HDR streaming.</source>
         <translation>Váš hostitelský počítač nepodporuje streamování v režimu HDR.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3192"/>
+        <location filename="../streaming/session.cpp" line="3299"/>
         <source>HDR is not supported using the H.264 codec.</source>
         <translation>HDR není s kodekem H.264 podporováno.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3227"/>
+        <location filename="../streaming/session.cpp" line="3334"/>
         <source>This PC&apos;s GPU doesn&apos;t support AV1 Main10 decoding for HDR streaming.</source>
         <translation>GPU tohoto počítače nepodporuje dekódování AV1 Main10 pro HDR streamování.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3196"/>
+        <location filename="../streaming/session.cpp" line="3303"/>
         <source>This PC&apos;s GPU doesn&apos;t support 10-bit HEVC or AV1 decoding for HDR streaming.</source>
         <translation>GPU tohoto počítače nepodporuje 10bitové dekódování HEVC ani AV1 pro HDR streamování.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3260"/>
+        <location filename="../streaming/session.cpp" line="3367"/>
         <source>Your host PC and client PC don&apos;t support the same HDR video codecs.</source>
         <translation>Váš hostitelský a klientský počítač nepodporují stejné video kodeky pro HDR.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3364"/>
+        <location filename="../streaming/session.cpp" line="3471"/>
         <source>Video resolutions over 4K are not supported by the H.264 codec.</source>
         <translation>Kodek H.264 nepodporuje rozlišení videa nad 4K.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5715"/>
+        <location filename="../streaming/session.cpp" line="5913"/>
         <source>Host returned error: %1</source>
         <translation>Host vrátil chybu: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3172"/>
+        <location filename="../streaming/session.cpp" line="3279"/>
         <source>Using software decoding due to your selection to force H.264 without GPU support. This may cause poor streaming performance.</source>
         <translation>Využívá se softwarové dekódování, protože jste zvolili vynucené H.264 bez podpory GPU. To může způsobit špatný výkon streamování.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1172"/>
+        <location filename="../streaming/session.cpp" line="1178"/>
         <source>This game doesn&apos;t use VR controllers - switched to Xbox controller mode</source>
         <translation>Hra nepoužívá ovladače VR – přepnuto na režim ovladače Xbox</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1176"/>
+        <location filename="../streaming/session.cpp" line="1182"/>
         <source>Xbox controller mode: on</source>
         <translation>Režim ovladače Xbox: zapnuto</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1180"/>
+        <location filename="../streaming/session.cpp" line="1186"/>
         <source>Xbox controller mode: off (VR controllers)</source>
         <translation>Režim ovladače Xbox: vypnuto (ovladače VR)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1184"/>
+        <location filename="../streaming/session.cpp" line="1190"/>
         <source>Xbox controller mode unavailable: install ViGEmBus on the host</source>
         <translation>Režim ovladače Xbox není dostupný: nainstalujte na hostiteli ViGEmBus</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1187"/>
+        <location filename="../streaming/session.cpp" line="1193"/>
         <source>Microphone not available on the host: Steam&apos;s &quot;Steam Streaming Microphone&quot; device was not found</source>
         <translation>Mikrofon není na hostiteli dostupný: zařízení „Steam Streaming Microphone“ od Steamu nebylo nalezeno</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1477"/>
+        <location filename="../streaming/session.cpp" line="1533"/>
         <source>Another headset is using SteamVR on %1 (for example Steam Link). Disconnect it, then try again.</source>
         <translation>Na %1 používá SteamVR jiný headset (například Steam Link). Odpojte ho a zkuste to znovu.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1479"/>
+        <location filename="../streaming/session.cpp" line="1535"/>
         <source>A VR game is already running on %1 without VipleStream. Quit it, then try again.</source>
         <translation>Na %1 už běží VR hra mimo VipleStream. Ukončete ji a zkuste to znovu.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1481"/>
+        <location filename="../streaming/session.cpp" line="1537"/>
         <source>SteamVR on %1 has to restart, but a VR game is still running there. Quit the game first (Quit Game in the app list), then try again.</source>
         <translation>SteamVR na %1 se musí restartovat, ale stále tam běží VR hra. Nejprve hru ukončete (Ukončit hru v seznamu aplikací) a zkuste to znovu.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1484"/>
+        <location filename="../streaming/session.cpp" line="1540"/>
         <source>SteamVR on %1 started in safe mode and blocked the VipleStream driver. Restart SteamVR on the host, then try again.</source>
         <translation>SteamVR na %1 se spustil v nouzovém režimu a zablokoval ovladač VipleStream. Restartujte SteamVR na hostiteli a zkuste to znovu.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1486"/>
+        <location filename="../streaming/session.cpp" line="1542"/>
         <source>SteamVR is not installed on %1.</source>
         <translation>SteamVR není na %1 nainstalován.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1488"/>
+        <location filename="../streaming/session.cpp" line="1544"/>
         <source>Steam is not signed in on %1. Sign in to Steam on the host (for example in desktop mode), then try again.</source>
         <translation>Steam není na %1 přihlášen. Přihlaste se do Steamu na hostiteli (například v režimu plochy) a zkuste to znovu.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1490"/>
+        <location filename="../streaming/session.cpp" line="1546"/>
         <source>Nobody is signed in to Windows on %1.</source>
         <translation>Na %1 není nikdo přihlášen do Windows.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1492"/>
+        <location filename="../streaming/session.cpp" line="1548"/>
         <source>%1 is on the Windows sign-in or lock screen. Sign in on the host, then try again.</source>
         <translation>%1 je na přihlašovací nebo zamykací obrazovce Windows. Přihlaste se na hostiteli a zkuste to znovu.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1495"/>
+        <location filename="../streaming/session.cpp" line="1551"/>
         <source>SteamVR on %1 did not start in time. Try again.</source>
         <translation>SteamVR na %1 se nespustil včas. Zkuste to znovu.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1505"/>
+        <location filename="../streaming/session.cpp" line="1569"/>
         <source>%1 could not start VR (error %2).</source>
         <translation>%1 nemohl spustit VR (chyba %2).</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1531"/>
+        <location filename="../streaming/session.cpp" line="1596"/>
         <source>%1 doesn&apos;t offer VR streaming. It needs VipleStream Server 2.0 or later with PCVR enabled.</source>
         <translation>%1 nenabízí streamování VR. Je potřeba VipleStream Server 2.0 nebo novější se zapnutým PCVR.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1541"/>
-        <location filename="../streaming/session.cpp" line="5347"/>
+        <location filename="../streaming/session.cpp" line="1606"/>
+        <location filename="../streaming/session.cpp" line="5502"/>
         <source>%1 is only reachable through the relay. VR streaming needs a direct connection.</source>
         <translation>%1 je dostupný pouze přes relé. Streamování VR vyžaduje přímé připojení.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2240"/>
+        <location filename="../streaming/session.cpp" line="2309"/>
         <source>Failed to initialize video subsystem: %1</source>
         <translation>Nepodařilo se inicializovat video subsystém: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2361"/>
+        <location filename="../streaming/session.cpp" line="2430"/>
         <source>Failed to create window for hardware decode test: %1</source>
         <translation>Nepodařilo se vytvořit okno pro test hardwarového dekódování: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2529"/>
+        <location filename="../streaming/session.cpp" line="2598"/>
         <source>Invalid stream frame rate (%1 FPS).</source>
         <translation>Neplatná snímková frekvence streamu (%1 FPS).</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2987"/>
+        <location filename="../streaming/session.cpp" line="3094"/>
         <source>Failed to initialize video decoder.</source>
         <translation>Nepodařilo se inicializovat video dekodér.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2627"/>
+        <location filename="../streaming/session.cpp" line="2696"/>
         <source>Failed to generate input encryption key.</source>
         <translation>Nepodařilo se vygenerovat šifrovací klíč pro vstup.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1195"/>
+        <location filename="../streaming/session.cpp" line="1201"/>
         <source>the two graphics cards use different memory addresses</source>
         <translation>obě grafické karty používají různé adresy paměti</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1198"/>
+        <location filename="../streaming/session.cpp" line="1204"/>
         <source>test injection</source>
         <translation>testovací vložení</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1201"/>
+        <location filename="../streaming/session.cpp" line="1208"/>
+        <source>it did not work with this game; restarting the game on one graphics card</source>
+        <translation>s touto hrou to nefungovalo; hra se restartuje na jedné grafické kartě</translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="1211"/>
         <source>the game used a feature the second graphics card cannot mirror</source>
         <translation>hra použila funkci, kterou druhá grafická karta nedokáže zrcadlit</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1204"/>
+        <location filename="../streaming/session.cpp" line="1214"/>
         <source>Dual-GPU VR acceleration: turned off (%1)</source>
         <translation>Akcelerace VR se dvěma GPU: vypnuto (%1)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1257"/>
+        <location filename="../streaming/session.cpp" line="1238"/>
+        <source>it is disabled on the host</source>
+        <translation>na hostiteli je to vypnuto</translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="1241"/>
+        <source>the host lacks a second usable NVIDIA GPU</source>
+        <translation>hostiteli chybí druhá použitelná GPU NVIDIA</translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="1244"/>
+        <source>this game is not supported</source>
+        <translation>tato hra není podporována</translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="1247"/>
+        <source>this game failed before (clear in host VR tab)</source>
+        <translation>tato hra už dříve selhala (vymažte na kartě VR hostitele)</translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="1250"/>
+        <source>host requirements are not met this session</source>
+        <translation>požadavky hostitele nejsou v této relaci splněny</translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="1253"/>
+        <source>unavailable on the host</source>
+        <translation>na hostiteli není k dispozici</translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="1256"/>
+        <source>Dual-GPU VR acceleration is on, but this session uses one GPU: %1</source>
+        <translation>Zrychlení VR se dvěma GPU je zapnuté, ale tato relace používá jednu GPU: %1</translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="1313"/>
         <source>The game crashed on %1, so the stream ended. This came from the game itself, not from the connection.</source>
         <translation>Hra na %1 spadla, proto byl stream ukončen. Příčinou byla samotná hra, ne připojení.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1313"/>
+        <location filename="../streaming/session.cpp" line="1369"/>
         <source>auto: kept from the previous session</source>
         <translation>auto: zachováno z předchozí relace</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1315"/>
+        <location filename="../streaming/session.cpp" line="1371"/>
         <source>auto: the host measured dropped frames</source>
         <translation>auto: hostitel naměřil ztracené snímky</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1317"/>
+        <location filename="../streaming/session.cpp" line="1373"/>
         <source>auto: the host had headroom again</source>
         <translation>auto: hostitel má zase rezervu</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1319"/>
+        <location filename="../streaming/session.cpp" line="1375"/>
         <source>auto: already at the minimum</source>
         <translation>auto: už je na minimu</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1321"/>
+        <location filename="../streaming/session.cpp" line="1377"/>
         <source>auto: limited by the configured maximum</source>
         <translation>auto: omezeno nastavenou maximální hodnotou</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1323"/>
+        <location filename="../streaming/session.cpp" line="1379"/>
         <source>auto: the higher scale did not hold</source>
         <translation>auto: vyšší měřítko se neudrželo</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1325"/>
+        <location filename="../streaming/session.cpp" line="1381"/>
         <source>fixed by the host setting</source>
         <translation>pevně nastaveno nastavením hostitele</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1334"/>
+        <location filename="../streaming/session.cpp" line="1390"/>
         <source>Render scale: %1% now, %2% next time (%3)</source>
         <translation>Měřítko vykreslení: %1%, nyní; %2%, příště (%3)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1336"/>
+        <location filename="../streaming/session.cpp" line="1392"/>
         <source>Render scale: %1% (%2)</source>
         <translation>Měřítko vykreslení: %1% (%2)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1498"/>
+        <location filename="../streaming/session.cpp" line="1554"/>
         <source>Steam on %1 is waiting for you to respond to a dialog on the host (for example a license agreement). Respond to it on the host, then try again.</source>
         <translation>Steam na %1 čeká, až odpovíte na dialog na hostiteli (například licenční smlouvu). Odpovězte na hostiteli a zkuste to znovu.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1502"/>
+        <location filename="../streaming/session.cpp" line="1558"/>
         <source>Dual-GPU VR acceleration failed on the second graphics card on %1, so this session ended. Next time this game will use one graphics card.</source>
         <translation>Akcelerace VR se dvěma GPU selhala na druhé grafické kartě na %1, a proto byla tato relace ukončena. Příště tato hra použije jednu grafickou kartu.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2926"/>
+        <location filename="../streaming/session.cpp" line="1562"/>
+        <source>This game did not start correctly with the VipleStream VR runtime on %1. The host remembered this and will use a more compatible mode next time. Start the game again.</source>
+        <translation>Tato hra se nespustila správně s VR runtime VipleStream na %1. Hostitel si to zapamatoval a příště použije kompatibilnější režim. Spusťte hru znovu.</translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="1566"/>
+        <source>This game uses OpenVR features that the VipleStream VR runtime on %1 does not support yet. Details are on the host&apos;s web UI, VR tab.</source>
+        <translation>Tato hra používá funkce OpenVR, které VR runtime VipleStream na %1 zatím nepodporuje. Podrobnosti najdete ve webovém uživatelském rozhraní hostitele na kartě VR.</translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="2995"/>
         <source>This device has no 8-bit AV1, HEVC, or H.264 video decoder for VR streaming.</source>
         <translation>Toto zařízení nemá 8bitový dekodér videa AV1, HEVC ani H.264 pro VR streaming.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3045"/>
+        <location filename="../streaming/session.cpp" line="3152"/>
         <source>Your host software or GPU doesn&apos;t support encoding PyroWave.</source>
         <translation>Software nebo GPU vašeho hostitele nepodporuje enkódování PyroWave.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3056"/>
+        <location filename="../streaming/session.cpp" line="3163"/>
         <source>Your client GPU doesn&apos;t support PyroWave Vulkan 1.3 decoding. Falling back to HEVC/H.264.</source>
         <translation>GPU vašeho klienta nepodporuje dekódování PyroWave přes Vulkan 1.3. Použije se HEVC/H.264.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3070"/>
+        <location filename="../streaming/session.cpp" line="3177"/>
         <source>PyroWave needs a much higher bitrate than other codecs and is meant for a wired LAN. At %1 Mbps the picture will be blurry: raise the bitrate to at least %2 Mbps, or set the video codec to Automatic.</source>
         <translation>PyroWave potřebuje mnohem vyšší datový tok než ostatní kodeky a je určen pro kabelovou místní síť. Při %1 Mbps bude obraz rozmazaný: zvyšte datový tok alespoň na %2 Mbps, nebo nastavte videokodek na Automaticky.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3182"/>
+        <location filename="../streaming/session.cpp" line="3289"/>
         <source>Your host PC and client PC don&apos;t support the same video codecs. This may cause poor streaming performance.</source>
         <translation>Váš hostitelský a klientský počítač nepodporují stejné video kodeky. To může způsobit špatný výkon streamování.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3185"/>
+        <location filename="../streaming/session.cpp" line="3292"/>
         <source>Your client GPU doesn&apos;t support H.264 decoding. This may cause poor streaming performance.</source>
         <translation>Vaše GPU na klientovi nepodporuje dekódování H.264. To může způsobit špatný výkon streamování.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3215"/>
+        <location filename="../streaming/session.cpp" line="3322"/>
         <source>This PC&apos;s GPU doesn&apos;t support PyroWave Main10 decoding for HDR streaming.</source>
         <translation>GPU tohoto počítače nepodporuje dekódování PyroWave Main10 pro HDR streamování.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3233"/>
-        <location filename="../streaming/session.cpp" line="3251"/>
+        <location filename="../streaming/session.cpp" line="3340"/>
+        <location filename="../streaming/session.cpp" line="3358"/>
         <source>Using software decoding due to your selection to force HDR without GPU support. This may cause poor streaming performance.</source>
         <translation>Používání softwarového dekódování v důsledku volby používat režim HDR bez podpory grafické karty. Může způsobovat špatnou kvalitu streamu.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3245"/>
+        <location filename="../streaming/session.cpp" line="3352"/>
         <source>This PC&apos;s GPU doesn&apos;t support HEVC Main10 decoding for HDR streaming.</source>
         <translation>GPU tohoto počítače nepodporuje dekódování HEVC Main10 pro HDR streamování.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3267"/>
+        <location filename="../streaming/session.cpp" line="3374"/>
         <source>Your host PC doesn&apos;t support YUV 4:4:4 streaming.</source>
         <translation>Váš hostitelský počítač nepodporuje streamování YUV 4:4:4.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3275"/>
+        <location filename="../streaming/session.cpp" line="3382"/>
         <source>Your host PC doesn&apos;t support YUV 4:4:4 streaming for selected video codec.</source>
         <translation>Váš hostitelský počítač nepodporuje streamování YUV 4:4:4 pro zvolený kodek videa.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3290"/>
+        <location filename="../streaming/session.cpp" line="3397"/>
         <source>Using software decoding due to your selection to force YUV 4:4:4 without GPU support. This may cause poor streaming performance.</source>
         <translation>Využívá se softwarové dekódování, protože jste vynutili YUV 4:4:4 bez podpory GPU. To může způsobit špatný výkon streamování.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3296"/>
+        <location filename="../streaming/session.cpp" line="3403"/>
         <source>This PC&apos;s GPU doesn&apos;t support YUV 4:4:4 decoding for selected video codec.</source>
         <translation>GPU tohoto počítače nepodporuje dekódování YUV 4:4:4 pro zvolený kodek videa.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3305"/>
+        <location filename="../streaming/session.cpp" line="3412"/>
         <source>GeForce Experience 3.0 or higher is required for 4K streaming.</source>
         <translation>Pro 4K streamování je vyžadováno GeForce Experience 3.0 nebo novější.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3323"/>
+        <location filename="../streaming/session.cpp" line="3430"/>
         <source>Your selected surround sound setting is not supported by the current audio device.</source>
         <translation>Vámi zvolené nastavení prostorového zvuku není podporováno současným zvukovým zařízením.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3329"/>
+        <location filename="../streaming/session.cpp" line="3436"/>
         <source>Failed to open audio device. Audio will be unavailable during this session.</source>
         <translation>Nezdařilo se otevřít zvukové zařízení. Během tohoto připojení nebude k dispozici zvuk.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3338"/>
+        <location filename="../streaming/session.cpp" line="3445"/>
         <source>A HID device is not responding (%1). Gamepad input and Steam Controller passthrough are disabled for this session. Unplug and replug the device, then start the stream again.</source>
         <translation>Zařízení HID nereaguje (%1). Vstup z gamepadu a předávání Steam Controlleru jsou pro tuto relaci vypnuty. Odpojte a znovu připojte zařízení a poté stream spusťte znovu.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3342"/>
+        <location filename="../streaming/session.cpp" line="3449"/>
         <source>An attached gamepad has no mapping and won&apos;t be usable. Visit the Moonlight help to resolve this.</source>
         <translation>Připojený gamepad nemá žádné mapování a není použitelný. Navštivte nápovědu Moonlightu pro pomoc s řešením.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3360"/>
+        <location filename="../streaming/session.cpp" line="3467"/>
         <source>Your host PC&apos;s GPU doesn&apos;t support streaming video resolutions over 4K.</source>
         <translation>GPU vašeho hostitelského počítače nepodporuje stremování v rozlišení větším než 4K.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3378"/>
+        <location filename="../streaming/session.cpp" line="3485"/>
         <source>Your selection to force hardware decoding cannot be satisfied due to missing hardware decoding support on this PC&apos;s GPU.</source>
         <translation>Zvolili jste vynucené hardwarové dekódování, které ale nelze vynutit, protože na GPU tohoto počítače chybí hardwarova podpora dekódování tohoto kodeku.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3381"/>
+        <location filename="../streaming/session.cpp" line="3488"/>
         <source>Your codec selection and force hardware decoding setting are not compatible. This PC&apos;s GPU lacks support for decoding your chosen codec.</source>
         <translation>Váš výběr kodeku a vynucení hardwarového dekódování nejsou kompatibilní. GPU tohoto počítače nepodporuje dekódování vámi zvoleného kodeku.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4601"/>
+        <location filename="../streaming/session.cpp" line="4746"/>
         <source>The XR runtime %1 after the VR session started, so the stream was ended.</source>
         <translation>Běhové prostředí XR %1 po spuštění relace VR, proto byl stream ukončen.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4602"/>
+        <location filename="../streaming/session.cpp" line="4747"/>
         <source>exited</source>
         <translation>se ukončilo</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4602"/>
+        <location filename="../streaming/session.cpp" line="4747"/>
         <source>stopped responding or was lost</source>
         <translation>přestalo reagovat nebo bylo ztraceno</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4845"/>
+        <location filename="../streaming/session.cpp" line="4990"/>
         <source>Screen size: %1% (largest)</source>
         <translation>Velikost obrazovky: %1% (největší)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4846"/>
+        <location filename="../streaming/session.cpp" line="4991"/>
         <source>Screen size: %1% (smallest)</source>
         <translation>Velikost obrazovky: %1% (nejmenší)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4847"/>
+        <location filename="../streaming/session.cpp" line="4992"/>
         <source>Screen size: %1%</source>
         <translation>Velikost obrazovky: %1%</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5062"/>
+        <location filename="../streaming/session.cpp" line="5213"/>
         <source>Could not start VR on this headset (%1). Make sure SteamVR is running, then try again.</source>
         <translation>Na tomto headsetu nelze spustit VR (%1). Ujistěte se, že běží SteamVR, a zkuste to znovu.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5071"/>
+        <location filename="../streaming/session.cpp" line="5222"/>
         <source>The headset&apos;s VR runtime did not respond in time. Make sure SteamVR is running, then try again.</source>
         <translation>Běhové prostředí VR headsetu neodpovědělo včas. Ujistěte se, že běží SteamVR, a zkuste to znovu.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5352"/>
+        <location filename="../streaming/session.cpp" line="5507"/>
         <source>Failed to launch via relay proxy</source>
         <translation>Spuštění přes proxy relé selhalo</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5684"/>
+        <location filename="../streaming/session.cpp" line="5882"/>
         <source>%1 did not start a VR session. Make sure PCVR is enabled on the host, then try again.</source>
         <translation>%1 nespustil relaci VR. Ujistěte se, že je na hostiteli zapnuto PCVR, a zkuste to znovu.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5696"/>
-        <location filename="../streaming/session.cpp" line="5703"/>
+        <location filename="../streaming/session.cpp" line="5894"/>
+        <location filename="../streaming/session.cpp" line="5901"/>
         <source>Connection to host failed</source>
         <translation>Připojení k hostiteli selhalo</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="7288"/>
+        <location filename="../streaming/session.cpp" line="7307"/>
+        <source>Dual-GPU VR acceleration is on, but this device cannot decode two streams at once</source>
+        <translation>Zrychlení VR se dvěma GPU je zapnuté, ale toto zařízení nedokáže dekódovat dva streamy najednou</translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="7454"/>
+        <source>Dual-GPU VR acceleration is on, but the host did not give a reason (host may be too old)</source>
+        <translation>Zrychlení VR se dvěma GPU je zapnuté, ale hostitel neuvedl důvod (hostitel může být příliš starý)</translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="7548"/>
         <source>When you have answered Steam&apos;s dialog, VR comes back automatically. To cancel, end this stream.</source>
         <translation>Po odpovědi na dialog Steam se automaticky vrátíte do VR. Pro zrušení ukončete tento stream.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="7460"/>
+        <location filename="../streaming/session.cpp" line="7720"/>
         <source>Steering wheel: off (left stick steers)</source>
         <translation>Volant: vypnuto (zatáčí levá páčka)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="7461"/>
+        <location filename="../streaming/session.cpp" line="7721"/>
         <source>Steering wheel: on - turn both controllers like a wheel</source>
         <translation>Volant: zapnuto - otáčejte oběma ovladači jako volantem</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="7462"/>
+        <location filename="../streaming/session.cpp" line="7722"/>
         <source>Steering wheel: on (works in Xbox controller mode)</source>
         <translation>Volant: zapnuto (funguje v: Režim ovladače Xbox)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="7482"/>
+        <location filename="../streaming/session.cpp" line="7742"/>
         <source>Xbox controller mode: on (hold both menu buttons to switch back)</source>
         <translation>Režim ovladače Xbox: zapnuto (pro návrat podržte obě tlačítka menu)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="7483"/>
+        <location filename="../streaming/session.cpp" line="7743"/>
         <source>Xbox controller mode: off (laser pointer)</source>
         <translation>Režim ovladače Xbox: vypnuto (laserové ukazovátko)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="7734"/>
+        <location filename="../streaming/session.cpp" line="7997"/>
         <source>Unable to initialize video decoder. Please check your streaming settings and try again.</source>
         <translation>Nezdařilo se inicializovat dekodér videa. Prosím zkontrolujte nastavení streamování a zkuste to znovu.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="7633"/>
-        <location filename="../streaming/session.cpp" line="7729"/>
+        <location filename="../streaming/session.cpp" line="7896"/>
+        <location filename="../streaming/session.cpp" line="7992"/>
         <source>The hardware video decoder could not allocate memory. Restart this device and try again.</source>
         <translation>Hardwarový dekodér videa nemohl přidělit paměť. Restartujte toto zařízení a zkuste to znovu.</translation>
     </message>
     <message>
-        <location filename="../streaming/xr/xrcontext.cpp" line="2136"/>
+        <location filename="../streaming/xr/xrcontext.cpp" line="2245"/>
         <source>Waiting for video from the host</source>
         <translation>Čekání na video od hostitele</translation>
     </message>
@@ -2051,454 +2136,455 @@ Pokud to trvá déle, zkontrolujte hostitele — může se ptát Steam Guard 2FA
         <translation>Nastavení</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="844"/>
+        <location filename="../gui/SettingsView.qml" line="872"/>
         <source>Resolution and FPS</source>
         <translation>Rozlišení a FPS</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="852"/>
+        <location filename="../gui/SettingsView.qml" line="880"/>
         <source>Setting values too high for your PC or network connection may cause lag, stuttering, or errors.</source>
         <translation>Nastavení těchto hodnot příliš vysoko na váš počítač nebo síť může způsobit zasekávání, zadrhávání nebo chyby.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="834"/>
+        <location filename="../gui/SettingsView.qml" line="862"/>
         <source>Basic Settings</source>
         <translation>Základní nastavení</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1045"/>
+        <location filename="../gui/SettingsView.qml" line="1073"/>
         <source>Auto (best for this display)</source>
         <translation>Automaticky (nejlepší pro tento displej)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1051"/>
+        <location filename="../gui/SettingsView.qml" line="1079"/>
         <source>720p</source>
         <translation>720p</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1057"/>
+        <location filename="../gui/SettingsView.qml" line="1085"/>
         <source>1080p</source>
         <translation>1080p</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1063"/>
+        <location filename="../gui/SettingsView.qml" line="1091"/>
         <source>1440p</source>
         <translation>1440p</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1069"/>
+        <location filename="../gui/SettingsView.qml" line="1097"/>
         <source>4K</source>
         <translation>4K</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1186"/>
+        <location filename="../gui/SettingsView.qml" line="1214"/>
         <source>Custom resolutions are not officially supported by GeForce Experience, so it will not set your host display resolution. You will need to set it manually while in game.</source>
         <translation>GeForce Experience oficiálně nepodporuje vlastní rozlišení, rozlišení vašeho hostitele tedy nebude změneno. Budete ho muset změnit ručně ve hře.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1187"/>
+        <location filename="../gui/SettingsView.qml" line="1215"/>
         <source>Resolutions that are not supported by your client or host PC may cause streaming errors.</source>
         <translation>Rozlišení, která nejsou podporována vašim klientským nebo hostitelským počítačem mohou způsobovat chyby při streamování.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1193"/>
+        <location filename="../gui/SettingsView.qml" line="1221"/>
         <source>Enter a custom resolution:</source>
         <translation>Zadejte vlastní rozlišení:</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1456"/>
+        <location filename="../gui/SettingsView.qml" line="1484"/>
         <source>%1 FPS</source>
         <translation>%1 FPS</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1581"/>
+        <location filename="../gui/SettingsView.qml" line="1609"/>
         <source>Auto (this display)</source>
         <translation>Automaticky (tento displej)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1717"/>
+        <location filename="../gui/SettingsView.qml" line="1745"/>
         <source>Frame interpolation (FRUC)</source>
         <translation>Interpolace snímků (FRUC)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1757"/>
+        <location filename="../gui/SettingsView.qml" line="1785"/>
         <source>Inserts an interpolated frame between each real frame, doubling the effective output frame rate. The actual server frame rate is halved (e.g. 120 FPS setting → request 60 FPS → output 120 FPS).</source>
         <translation>Vloží interpolovaný snímek mezi každé dva skutečné snímky, čímž zdvojnásobí efektivní výstupní snímkovou frekvenci. Skutečná snímková frekvence serveru se sníží na polovinu (např. nastavení 120 FPS → požadavek 60 FPS → výstup 120 FPS).</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1869"/>
+        <location filename="../gui/SettingsView.qml" line="1897"/>
         <source>NVIDIA Optical Flow (HW flow + warp; NVIDIA RTX 20+)</source>
         <translation>NVIDIA Optical Flow (HW flow + warp; NVIDIA RTX 20+)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1870"/>
+        <location filename="../gui/SettingsView.qml" line="1898"/>
         <source>DirectML — RIFE ML model (needs strong GPU; Tensor Core RTX 30/40+)</source>
         <translation>DirectML — ML model RIFE (vyžaduje výkonnou GPU; Tensor Core RTX 30/40+)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1871"/>
+        <location filename="../gui/SettingsView.qml" line="1899"/>
         <source>NCNN-Vulkan RIFE (experimental; cross-vendor: NV/AMD/Intel)</source>
         <translation>NCNN-Vulkan RIFE (experimentální; napříč výrobci: NV/AMD/Intel)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1957"/>
+        <location filename="../gui/SettingsView.qml" line="1985"/>
         <source>  T5 = NVOF + TRIPLE + chain_lv3 + RIFE 256 (QUALITY GPU)</source>
         <translation>  T5 = NVOF + TRIPLE + chain_lv3 + RIFE 256 (GPU QUALITY)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1958"/>
+        <location filename="../gui/SettingsView.qml" line="1986"/>
         <source>  T4 = NVOF + chain_lv3 + RIFE 128 (BALANCED GPU)</source>
         <translation>  T4 = NVOF + chain_lv3 + RIFE 128 (GPU BALANCED)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1961"/>
+        <location filename="../gui/SettingsView.qml" line="1989"/>
         <source>  T1 = chain_lv1 (PERFORMANCE GPU)</source>
         <translation>  T1 = chain_lv1 (GPU PERFORMANCE)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2082"/>
+        <location filename="../gui/SettingsView.qml" line="2110"/>
         <source>Video bitrate:</source>
         <translation>Datový tok videa:</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2090"/>
+        <location filename="../gui/SettingsView.qml" line="2118"/>
         <source>Lower the bitrate on slower connections. Raise the bitrate to increase image quality.</source>
         <translation>Snižte datový tok na pomalejších připojeních. Zvyšte datový tok pro kvalitnější obraz.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2112"/>
+        <location filename="../gui/SettingsView.qml" line="2140"/>
         <source>Video bitrate: %1 Mbps</source>
         <translation>Datový tok videa: %1 Mbps</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2220"/>
+        <location filename="../gui/SettingsView.qml" line="2248"/>
         <source>Display mode</source>
         <translation>Režim zobrazení</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2231"/>
-        <location filename="../gui/SettingsView.qml" line="2800"/>
+        <location filename="../gui/SettingsView.qml" line="2259"/>
+        <location filename="../gui/SettingsView.qml" line="2828"/>
         <source>Fullscreen</source>
         <translation>Celá obrazovka</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2300"/>
+        <location filename="../gui/SettingsView.qml" line="2328"/>
         <source>Fullscreen generally provides the best performance, but borderless windowed may work better with features like macOS Spaces, Alt+Tab, screenshot tools, on-screen overlays, etc.</source>
         <translation>Celá obrazovka obecně umožňuje nejlepší výkon, ale bezokrajové okno může lépe fungovat s funkcemi jako macOS Spaces, Alt+Tab, nástroje na screenshoty, překrytí obrazovky atd.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2236"/>
+        <location filename="../gui/SettingsView.qml" line="2264"/>
         <source>Borderless windowed</source>
         <translation>Bezokrajové okno</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="925"/>
+        <location filename="../gui/SettingsView.qml" line="953"/>
         <source>Native</source>
         <translation>Nativní</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="926"/>
+        <location filename="../gui/SettingsView.qml" line="954"/>
         <source>Native (Excluding Notch)</source>
         <translation>Nativní (bez výřezu)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2128"/>
+        <location filename="../gui/SettingsView.qml" line="2156"/>
         <source>Use Default (%1 Mbps)</source>
         <translation>Použít výchozí (%1 Mbps)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2241"/>
-        <location filename="../gui/SettingsView.qml" line="2792"/>
+        <location filename="../gui/SettingsView.qml" line="2269"/>
+        <location filename="../gui/SettingsView.qml" line="2820"/>
         <source>Windowed</source>
         <translation>V okně</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2307"/>
+        <location filename="../gui/SettingsView.qml" line="2335"/>
         <source>V-Sync</source>
         <translation>V-Sync</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2317"/>
+        <location filename="../gui/SettingsView.qml" line="2345"/>
         <source>Disabling V-Sync allows sub-frame rendering latency, but it can display visible tearing</source>
         <translation>Vypnutí V-Sync umožňuje sub-frame latenci vykreslování, ale může se zobrazovat okem viditelné trhání obrazu</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2324"/>
+        <location filename="../gui/SettingsView.qml" line="2352"/>
         <source>Frame pacing</source>
         <translation>Frame pacing</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2347"/>
+        <location filename="../gui/SettingsView.qml" line="2375"/>
         <source>Audio Settings</source>
         <translation>Nastavení zvuku</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2382"/>
+        <location filename="../gui/SettingsView.qml" line="2410"/>
         <source>Stereo</source>
         <translation>Stereo</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2386"/>
+        <location filename="../gui/SettingsView.qml" line="2414"/>
         <source>5.1 surround sound</source>
         <translation>5.1 prostorový zvuk</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2390"/>
+        <location filename="../gui/SettingsView.qml" line="2418"/>
         <source>7.1 surround sound</source>
         <translation>7.1 prostorový zvuk</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2404"/>
+        <location filename="../gui/SettingsView.qml" line="2432"/>
         <source>Mute host PC speakers while streaming</source>
         <translation>Vypnout zvuk hostitelského počítače během streamování</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2414"/>
+        <location filename="../gui/SettingsView.qml" line="2442"/>
         <source>You must restart any game currently in progress for this setting to take effect</source>
         <translation>Musíte restartovat jakoukoliv spuštěnou hru, aby toto nastavení mělo nějaký efekt</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2536"/>
+        <location filename="../gui/SettingsView.qml" line="2564"/>
         <source>UI Settings</source>
         <translation>Nastavení zobrazení aplikace</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2581"/>
+        <location filename="../gui/SettingsView.qml" line="2609"/>
         <source>Language</source>
         <translation>Jazyk</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="813"/>
-        <location filename="../gui/SettingsView.qml" line="2607"/>
+        <location filename="../gui/SettingsView.qml" line="560"/>
+        <location filename="../gui/SettingsView.qml" line="841"/>
+        <location filename="../gui/SettingsView.qml" line="2635"/>
         <source>Automatic</source>
         <translation>Automaticky</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2759"/>
+        <location filename="../gui/SettingsView.qml" line="2787"/>
         <source>GUI display mode</source>
         <translation>Režim zobrazení aplikace</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2796"/>
+        <location filename="../gui/SettingsView.qml" line="2824"/>
         <source>Maximized</source>
         <translation>Maximalizováno</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2824"/>
+        <location filename="../gui/SettingsView.qml" line="2852"/>
         <source>Show configuration warnings</source>
         <translation>Zobrazovat varování konfigurace</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2905"/>
+        <location filename="../gui/SettingsView.qml" line="2933"/>
         <source>Input Settings</source>
         <translation>Nastavení vstupu</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2926"/>
+        <location filename="../gui/SettingsView.qml" line="2954"/>
         <source>This enables seamless mouse control without capturing the client&apos;s mouse cursor. It is ideal for remote desktop usage but will not work in most games.</source>
         <translation>Umožňuje ovládání myši aniž by se zachycoval kurzor klienta. Ideální pro vzdálenou plochu, ale ve většině her nebude fungovat.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2928"/>
+        <location filename="../gui/SettingsView.qml" line="2956"/>
         <source>NOTE: Due to a bug in GeForce Experience, this option may not work properly if your host PC has multiple monitors.</source>
         <translation>Poznámka: Kvůli chybě v GeForce Experience nemusí tato možnost dobře fungovat, pokud má hostitelský počítač více monitorů.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3252"/>
+        <location filename="../gui/SettingsView.qml" line="3280"/>
         <source>Enable HDR (Experimental)</source>
         <translation>Povolit HDR (experimentální)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3270"/>
+        <location filename="../gui/SettingsView.qml" line="3298"/>
         <source>The stream will be HDR-capable, but some games may require an HDR monitor on your host PC to enable HDR mode.</source>
         <translation>Stream bude podporovat HDR, některé hry však mohou vyžadovat, aby byl váš hostitelský počítač připojen k HDR monitoru, aby HDR fungovalo.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3272"/>
+        <location filename="../gui/SettingsView.qml" line="3300"/>
         <source>HDR streaming is not supported on this PC.</source>
         <translation>Tento počítač nepodporuje HDR streamování.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3324"/>
+        <location filename="../gui/SettingsView.qml" line="3352"/>
         <source>This unlocks extremely high video bitrates for use with VipleStream-Server hosts. It should only be used when streaming over an Ethernet LAN connection.</source>
         <translation>Odemkne extrémně vysoké datové toky videa pro hostitele s VipleStream-Server. Používejte pouze při streamování přes kabelové připojení Ethernet LAN.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3362"/>
+        <location filename="../gui/SettingsView.qml" line="3390"/>
         <source>Show performance stats while streaming</source>
         <translation>Zobrazovat statistiky výkonu během streamování</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3372"/>
+        <location filename="../gui/SettingsView.qml" line="3400"/>
         <source>Display real-time stream performance information while streaming.</source>
         <translation>Během streamování zobrazuje informace o výkonu streamu v reálném čase.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3373"/>
+        <location filename="../gui/SettingsView.qml" line="3401"/>
         <source>You can toggle it at any time while streaming using Ctrl+Alt+Shift+S or Select+L1+R1+X.</source>
         <translation>Během streamování to můžete kdykoliv přepnout pomocí Ctrl+Alt+Shift+S nebo Select+L1+R1+X.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3374"/>
+        <location filename="../gui/SettingsView.qml" line="3402"/>
         <source>The performance overlay is not supported on Steam Link or Raspberry Pi.</source>
         <translation>Překryv s výkonem není na Steam Link ani Raspberry Pi podporován.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3011"/>
+        <location filename="../gui/SettingsView.qml" line="3039"/>
         <source>Use touchscreen as a virtual trackpad</source>
         <translation>Použít dotykovou obrazovku jako trackpad</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3028"/>
+        <location filename="../gui/SettingsView.qml" line="3056"/>
         <source>Swap left and right mouse buttons</source>
         <translation>Prohodit levé a pravé tlačítko myši</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3040"/>
+        <location filename="../gui/SettingsView.qml" line="3068"/>
         <source>Reverse mouse scrolling direction</source>
         <translation>Opačný směr skrolování myši</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3054"/>
+        <location filename="../gui/SettingsView.qml" line="3082"/>
         <source>Gamepad Settings</source>
         <translation>Nastavení gamepadu</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3064"/>
+        <location filename="../gui/SettingsView.qml" line="3092"/>
         <source>Swap A/B and X/Y gamepad buttons</source>
         <translation>Prohodit tlačítka gamepadu A/B a X/Y</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3074"/>
+        <location filename="../gui/SettingsView.qml" line="3102"/>
         <source>This switches gamepads into a Nintendo-style button layout</source>
         <translation>Přepne gamepady do rozvržení jako mívá Nintendo</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3080"/>
+        <location filename="../gui/SettingsView.qml" line="3108"/>
         <source>Force gamepad #1 always connected</source>
         <translation>Vynutit, aby byl gamepad č. 1 vždy připojen</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3090"/>
+        <location filename="../gui/SettingsView.qml" line="3118"/>
         <source>Forces a single gamepad to always stay connected to the host, even if no gamepads are actually connected to this PC.</source>
         <translation>Vynutí, aby byl aspoň jeden gamepad vždy připojen k hostiteli, i když ve skutečnosti žádný gamepad k tomuto počítači připojen není.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2927"/>
+        <location filename="../gui/SettingsView.qml" line="2955"/>
         <source>You can toggle this while streaming using Ctrl+Alt+Shift+M.</source>
         <translation>Toto nastavení lze přepnout během streamování pomocí Ctrl+Alt+Shift+M.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3098"/>
+        <location filename="../gui/SettingsView.qml" line="3126"/>
         <source>Enable mouse control with gamepads by holding the &apos;Start&apos; button</source>
         <translation>Povolit ovládání myši pomocí gamepadu podržením tlačítka &apos;Start&apos;</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2440"/>
+        <location filename="../gui/SettingsView.qml" line="2468"/>
         <source>Host Settings</source>
         <translation>Nastavení hostitele</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3192"/>
+        <location filename="../gui/SettingsView.qml" line="3220"/>
         <source>Advanced Settings</source>
         <translation>Pokročilá nastavení</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2357"/>
+        <location filename="../gui/SettingsView.qml" line="2385"/>
         <source>Audio configuration</source>
         <translation>Nastavení zvuku</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2813"/>
+        <location filename="../gui/SettingsView.qml" line="2841"/>
         <source>Show connection quality warnings</source>
         <translation>Zobrazovat varování ohledně kvality připojení</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2836"/>
+        <location filename="../gui/SettingsView.qml" line="2864"/>
         <source>Discord Rich Presence integration</source>
         <translation>Integrace s Discord Rich Presence</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3091"/>
+        <location filename="../gui/SettingsView.qml" line="3119"/>
         <source>Only enable this option when streaming a game that doesn&apos;t support gamepads being connected after startup.</source>
         <translation>Povolte toto nastavení jen, pokud streamujete hru, která nepodporuje připojení gamepadu po zapnutí hry.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2916"/>
+        <location filename="../gui/SettingsView.qml" line="2944"/>
         <source>Optimize mouse for remote desktop instead of games</source>
         <translation>Optimalizovat myš na vzdálenou plochu namísto her</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1350"/>
-        <location filename="../gui/SettingsView.qml" line="1541"/>
+        <location filename="../gui/SettingsView.qml" line="1378"/>
+        <location filename="../gui/SettingsView.qml" line="1569"/>
         <source>Custom (%1 FPS)</source>
         <translation>Vlastní (%1 FPS)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1365"/>
+        <location filename="../gui/SettingsView.qml" line="1393"/>
         <source>Enter a custom frame rate:</source>
         <translation>Zadejte vlastní snímkovou frekvenci:</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="967"/>
-        <location filename="../gui/SettingsView.qml" line="1014"/>
-        <location filename="../gui/SettingsView.qml" line="1023"/>
-        <location filename="../gui/SettingsView.qml" line="1479"/>
+        <location filename="../gui/SettingsView.qml" line="995"/>
+        <location filename="../gui/SettingsView.qml" line="1042"/>
+        <location filename="../gui/SettingsView.qml" line="1051"/>
+        <location filename="../gui/SettingsView.qml" line="1507"/>
         <source>Custom</source>
         <translation>Vlastní</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1586"/>
+        <location filename="../gui/SettingsView.qml" line="1614"/>
         <source>30 FPS</source>
         <translation>30 FPS</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1591"/>
+        <location filename="../gui/SettingsView.qml" line="1619"/>
         <source>60 FPS</source>
         <translation>60 FPS</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2250"/>
+        <location filename="../gui/SettingsView.qml" line="2278"/>
         <source>(Recommended)</source>
         <translation>(doporučeno)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2877"/>
+        <location filename="../gui/SettingsView.qml" line="2905"/>
         <source>Keep the display awake while streaming</source>
         <translation>Během streamování udržet displej vzhůru</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2887"/>
+        <location filename="../gui/SettingsView.qml" line="2915"/>
         <source>Prevents the screensaver from starting or the display from going to sleep while streaming.</source>
         <translation>Zabraňuje, aby se během streamování zobrazil spořič obrazovky, nebo se obrazovka vypnula.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2938"/>
+        <location filename="../gui/SettingsView.qml" line="2966"/>
         <source>Capture system keyboard shortcuts</source>
         <translation>Zachytávat systémové klávesové zkratky</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2946"/>
+        <location filename="../gui/SettingsView.qml" line="2974"/>
         <source>This enables the capture of system-wide keyboard shortcuts like Alt+Tab that would normally be handled by the client OS while streaming.</source>
         <translation>Toto nastavení umožňuje zachycení systémových klávesových zkratek jako například Alt+Tab, které by normálně byly zachyceny klientským operačním systémem.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2976"/>
+        <location filename="../gui/SettingsView.qml" line="3004"/>
         <source>in fullscreen</source>
         <translation>v režimu celé obrazovky</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2980"/>
+        <location filename="../gui/SettingsView.qml" line="3008"/>
         <source>always</source>
         <translation>vždy</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3021"/>
+        <location filename="../gui/SettingsView.qml" line="3049"/>
         <source>When checked, the touchscreen acts like a trackpad. When unchecked, the touchscreen will directly control the mouse pointer.</source>
         <translation>Pokud je zaškrtnuto, dotykový displej funguje jako trackpad. Pokud je odškrtnuto, dotykový displej bude kontrolovat kurzor myši napřímo.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2450"/>
+        <location filename="../gui/SettingsView.qml" line="2478"/>
         <source>Optimize game settings for streaming</source>
         <translation>Optimalizovat hry pro streamování</translation>
     </message>
@@ -2568,107 +2654,122 @@ Pokud to trvá déle, zkontrolujte hostitele — může se ptát Steam Guard 2FA
         <translation>Automatický režim streamuje plnou frekvencí a při opakovaném zpožďování snímků v síti přepne na poloviční frekvenci bez restartu hry; jakmile je síť opět stabilní, zkusí se vrátit na plnou frekvenci. Poloviční frekvence přenáší každý druhý snímek, zatímco headset stále zobrazuje plnou frekvencí: poloviční síťový provoz a více času na opravu ztracených paketů. Dopočítávané snímky zajišťují plynulejší pohyb, ale u rychlých objektů se mohou vlnit nebo trhat.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="564"/>
+        <location filename="../gui/SettingsView.qml" line="553"/>
+        <source>Dual-GPU VR acceleration</source>
+        <translation>Zrychlení VR se dvěma GPU</translation>
+    </message>
+    <message>
+        <location filename="../gui/SettingsView.qml" line="560"/>
+        <source>On</source>
+        <translation>Zapnuto</translation>
+    </message>
+    <message>
+        <location filename="../gui/SettingsView.qml" line="572"/>
+        <source>Automatic uses one GPU per eye when the host has two suitable graphics cards and the game is known to work, switching back to one GPU if it is slower or hits an issue. On uses it whenever possible (including untested games and mismatched cards) and only switches back on errors; Off always uses one GPU.</source>
+        <translation>Automaticky používá jednu GPU na oko, když má hostitel dvě vhodné grafické karty a hra je známá jako funkční, a vrací se k jedné GPU, pokud je pomalejší nebo dojde k problému. Zapnuto to používá, kdykoli je to možné (včetně neotestovaných her a nestejnorodých karet), a zpět se vrací jen při chybách; Vypnuto vždy používá jednu GPU.</translation>
+    </message>
+    <message>
+        <location filename="../gui/SettingsView.qml" line="592"/>
         <source>Lowers the bitrate when the network drops packets and raises it back when the network recovers.</source>
         <translation>Snižuje datový tok, když síť ztrácí pakety, a po zlepšení sítě jej opět zvyšuje.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="570"/>
+        <location filename="../gui/SettingsView.qml" line="598"/>
         <source>Steering wheel with the controllers (Xbox controller mode)</source>
         <translation>Volant pomocí ovladačů (Režim ovladače Xbox)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="580"/>
+        <location filename="../gui/SettingsView.qml" line="608"/>
         <source>In games that use the virtual Xbox controller, hold both controllers like a steering wheel and turn them to steer (replaces the left stick&apos;s left/right). While streaming, hold both thumbsticks pressed for 1.5 seconds to switch it on or off.</source>
         <translation>Ve hrách, které používají virtuální ovladač Xbox, držte oba ovladače jako volant a otáčejte jimi pro zatáčení (nahrazuje vlevo/vpravo na levé páčce). Během streamování podržte obě páčky stisknuté po dobu 1.5 sekundy pro zapnutí nebo vypnutí.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="585"/>
+        <location filename="../gui/SettingsView.qml" line="613"/>
         <source>Steering wheel rotation (full left to full right)</source>
         <translation>Otáčení volantu (z plného levého do plného pravého rejdu)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="617"/>
+        <location filename="../gui/SettingsView.qml" line="645"/>
         <source>How far you turn the controllers for full lock. 180° means a quarter turn either way reaches the stick&apos;s end.</source>
         <translation>O kolik otočíte ovladače pro plný rejd. 180° znamená, že čtvrt otáčky v obou směrech dosáhne na konec páčky.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="623"/>
+        <location filename="../gui/SettingsView.qml" line="651"/>
         <source>Headset network during VR (Steam Frame with the streaming adapter)</source>
         <translation>Síť headsetu během VR (Steam Frame se streamovacím adaptérem)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="630"/>
+        <location filename="../gui/SettingsView.qml" line="658"/>
         <source>Always keep home Wi-Fi</source>
         <translation>Vždy zachovat domácí Wi-Fi</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="630"/>
+        <location filename="../gui/SettingsView.qml" line="658"/>
         <source>Pause home Wi-Fi while streaming</source>
         <translation>Během streamování pozastavit domácí Wi-Fi</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="740"/>
+        <location filename="../gui/SettingsView.qml" line="768"/>
         <source>Send the headset microphone to the PC</source>
         <translation>Odesílat mikrofon headsetu do PC</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="750"/>
+        <location filename="../gui/SettingsView.qml" line="778"/>
         <source>During a VR stream your voice goes to the PC&apos;s &quot;Microphone (Steam Streaming Microphone)&quot; device (installed with Steam). Select it in the game or voice chat app.</source>
         <translation>Během VR streamu směřuje váš hlas do zařízení „Microphone (Steam Streaming Microphone)“ v PC (nainstalovaného se Steamem). Vyberte jej ve hře nebo v aplikaci pro hlasový chat.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="769"/>
+        <location filename="../gui/SettingsView.qml" line="797"/>
         <source>Virtual screen (2D streaming in the headset)</source>
         <translation>Virtuální obrazovka (2D streamování v headsetu)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="779"/>
+        <location filename="../gui/SettingsView.qml" line="807"/>
         <source>Screen size: %1%</source>
         <translation>Velikost obrazovky: %1%</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="786"/>
+        <location filename="../gui/SettingsView.qml" line="814"/>
         <source>While streaming: Ctrl+Alt+Shift and + or -, hold the controller&apos;s Menu button and push the stick up or down, or Back+LB+RB and Up or Down on a gamepad.</source>
         <translation>Během streamování: Ctrl+Alt+Shift a + nebo -, podržte tlačítko menu ovladače a posuňte páčku nahoru nebo dolů, nebo Back+LB+RB a nahoru či dolů na gamepadu.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="806"/>
+        <location filename="../gui/SettingsView.qml" line="834"/>
         <source>Shortcut list under the screen</source>
         <translation>Seznam zkratek pod obrazovkou</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="813"/>
+        <location filename="../gui/SettingsView.qml" line="841"/>
         <source>Always show</source>
         <translation>Vždy zobrazovat</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="825"/>
+        <location filename="../gui/SettingsView.qml" line="853"/>
         <source>Automatic: shown for a few seconds when the stream starts or you switch to another controller or the keyboard, and while you hold the first keys of a shortcut. The shortcut for showing or hiding the list works in every mode.</source>
         <translation>Automaticky: zobrazí se na několik sekund při spuštění streamu nebo při přepnutí na jiný ovladač či klávesnici a také když držíte první klávesy zkratky. Zkratka pro zobrazení nebo skrytí seznamu funguje v každém režimu.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1620"/>
+        <location filename="../gui/SettingsView.qml" line="1648"/>
         <source>Renderer</source>
         <translation>Renderer (vykreslovač)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1638"/>
+        <location filename="../gui/SettingsView.qml" line="1666"/>
         <source>Auto (recommended) — let the system pick the most stable hardware decoding path</source>
         <translation>Automaticky (Auto) — doporučeno: systém vybere nejstabilnější cestu hardwarového dekódování</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1639"/>
+        <location filename="../gui/SettingsView.qml" line="1667"/>
         <source>Direct3D 11 — always use D3D11VA; works with the NV-OF / DirectML / NCNN interpolation engines</source>
         <translation>Direct3D 11 — pevně D3D11VA, lze kombinovat s moduly interpolace snímků NV-OF / DirectML / NCNN</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1640"/>
+        <location filename="../gui/SettingsView.qml" line="1668"/>
         <source>Vulkan [experimental] — built-in frame interpolation; compatibility issues on some systems (AMD APU / older NVIDIA drivers)</source>
         <translation>Vulkan [experimentální] — vestavěná interpolace snímků, na některých strojích (AMD APU / starší ovladač NV) problémy s kompatibilitou</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1667"/>
+        <location filename="../gui/SettingsView.qml" line="1695"/>
         <source>Auto (recommended): same as upstream Moonlight&apos;s hwaccel cascade. ffmpeg picks the first hardware decoder that initializes (usually D3D11VA on Windows). Choose this unless you have a specific need.
 
 Direct3D 11: always use D3D11VA; the interpolation engine can be Generic / NV-OF / DirectML / NCNN. It currently behaves the same as Auto, but is kept as a hard pin for a future option that stops the helper from switching to Vulkan.
@@ -2681,27 +2782,27 @@ Direct3D 11: pevně nastaví D3D11VA, modul interpolace snímků lze zvolit Gene
 Vulkan [experimentální]: vynutí cascade s prioritou Vulkanu + nativní vykreslovací pipeline Vulkan + dual-present, vestavěný modul interpolace snímků (odpovídá Generic). Známé problémy: na ovladači NV 596.36 způsobuje nativní vkCmdDecodeVideoKHR v režimu ONLY NVDEC device-lost; na AMD APU ovladač spadne při bind paměti video session 226MB; cesta PARALLEL+SW upload má nízký výkon (80+ ms/snímek). Po stabilizaci se vrátí mezi doporučené možnosti.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1678"/>
+        <location filename="../gui/SettingsView.qml" line="1706"/>
         <source>Linux video output (frontend)</source>
         <translation>Zobrazení videa v Linuxu (frontend)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1693"/>
+        <location filename="../gui/SettingsView.qml" line="1721"/>
         <source>Auto (recommended) — Vulkan on aarch64 or Zink, otherwise the original order</source>
         <translation>Automaticky (Auto) — doporučeno: aarch64 nebo Zink používá Vulkan, jinak se zachová původní pořadí</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1694"/>
+        <location filename="../gui/SettingsView.qml" line="1722"/>
         <source>Vulkan (libplacebo) — prefer Vulkan output</source>
         <translation>Vulkan (libplacebo) — přednostně zobrazovat přes Vulkan</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1695"/>
+        <location filename="../gui/SettingsView.qml" line="1723"/>
         <source>EGL — keep the original order (EGL / DRM / SDL)</source>
         <translation>EGL — zachovat původní pořadí (EGL / DRM / SDL)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1711"/>
+        <location filename="../gui/SettingsView.qml" line="1739"/>
         <source>Only chooses the frontend that presents the picture; the decoding path is still set by Renderer above.
 
 Auto (recommended): prefers Vulkan (libplacebo) on aarch64 (e.g. Steam Frame) or when GL runs on Zink; other platforms keep the original EGL / DRM / SDL order.
@@ -2718,52 +2819,52 @@ Vulkan: vždy přednostně zobrazovat přes Vulkan (libplacebo), při selhání 
 EGL: zachovat původní pořadí, Vulkan se aktivně neupřednostňuje.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1757"/>
+        <location filename="../gui/SettingsView.qml" line="1785"/>
         <source>This adds a little latency, except with the low-latency engine.</source>
         <translation>Přidává to malou latenci, s výjimkou enginu s nízkou latencí.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1786"/>
+        <location filename="../gui/SettingsView.qml" line="1814"/>
         <source>Interpolation mode:</source>
         <translation>Režim interpolace:</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1792"/>
+        <location filename="../gui/SettingsView.qml" line="1820"/>
         <source>Active (recommended)</source>
         <translation>Aktivní (doporučeno)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1813"/>
+        <location filename="../gui/SettingsView.qml" line="1841"/>
         <source>The host streams at the UI frame rate / 2 (or / 3 on high-refresh displays) and the client always interpolates 2x/3x. Low host load; needs a strong client GPU.</source>
         <translation>Server posílá FPS rozhraní / 2 (nebo / 3 u displejů s vysokou obnovovací frekvencí), klient má interpolaci 2×/3× vždy zapnutou. Nízká zátěž serveru, vyžaduje dostatečně výkonnou GPU klienta.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1817"/>
+        <location filename="../gui/SettingsView.qml" line="1845"/>
         <source>Passive</source>
         <translation>Pasivní</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1838"/>
+        <location filename="../gui/SettingsView.qml" line="1866"/>
         <source>The host streams at the full UI frame rate. The client raises the ratio based on how many frames arrive: ≥ 70% pass-through, 40-70% 2x, &lt; 40% 3x. Good when the host cannot always keep up.</source>
         <translation>Server posílá plné FPS rozhraní. Klient dynamicky zvyšuje poměr podle recv%: ≥ 70% pass-through, 40-70% 2x, &lt; 40% 3x. Vhodné, když server nemusí vždy stíhat plnou frekvenci.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1868"/>
+        <location filename="../gui/SettingsView.qml" line="1896"/>
         <source>Generic Compute (fallback — used automatically when the host is too slow)</source>
         <translation>Generic Compute (záložní režim – použije se automaticky, když je hostitel příliš pomalý)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1874"/>
+        <location filename="../gui/SettingsView.qml" line="1902"/>
         <source>Server-assisted (recommended — host computes motion; light on any GPU)</source>
         <translation>Server-assisted (doporučeno – pohyb počítá hostitel; nenáročné na jakoukoli GPU)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1887"/>
+        <location filename="../gui/SettingsView.qml" line="1915"/>
         <source>Server-assisted (default for new installs): the host computes motion vectors from the original frames before encoding and sends them with the video (about 1-5 Mbps); this device only shifts and blends, so it runs on any GPU including integrated ones. If the host measures that the vector computation no longer fits its frame budget, it turns this off and the client smoothly falls back to Generic; it retries later. Scenes where motion is unreliable (fast whips, lots of new content) are repeated instead of warped. The low-latency variant extrapolates from the newest frame instead of waiting for the next one.</source>
         <translation>Server-assisted (výchozí pro nové instalace): hostitel vypočítá vektory pohybu z původních snímků před kódováním a odešle je spolu s videem (přibližně 1–5 Mbps); toto zařízení pouze posouvá a míchá, takže běží na libovolné GPU, včetně integrovaných. Pokud hostitel zjistí, že výpočet vektorů se už nevejde do jeho rozpočtu na snímek, vypne jej a klient plynule přejde na Generic; později to zkusí znovu. Scény, kde je pohyb nespolehlivý (rychlé záběry, hodně nového obsahu), se opakují místo deformace. Varianta s nízkou latencí extrapoluje z nejnovějšího snímku, místo aby čekala na další.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1887"/>
+        <location filename="../gui/SettingsView.qml" line="1915"/>
         <source>Generic Compute: D3D11/GLES motion-estimation + warp shader. ~1-2ms latency, scales to 240 fps, works on every D3D11 GPU including iGPU. Used automatically when server-assisted is unavailable or the host is too slow.
 
 NVIDIA Optical Flow: dedicated NVOFA hardware on Turing+ (RTX 20/30/40 series). ~5ms on consumer cards, ~13ms on workstation Ampere (A1000-class). HW-accelerated optical flow gives slightly different artefact profile from Generic on disocclusion edges.
@@ -2776,77 +2877,77 @@ NVIDIA Optical Flow: vyhrazený hardware NVOFA od architektury Turing výše (ř
 DirectML: spouští přiložený model RIFE 4.25 lite ONNX na D3D12 DirectML EP – *skutečná* ML interpolace s kompenzací pohybu, nejlepší vizuální kvalita u dynamického obsahu. Režie na každou operaci (přibližně 25 ms základu bez ohledu na rozlišení) znamená, že pro plynulých 720p+ v reálném čase je potřeba GPU třídy Tensor Core (RTX 30/40 střední třída nebo lepší). Na slabších GPU klient automaticky snižuje rozlišení inference (1080p → 720p → 540p → 480p → 360p) a pokud se nevejde ani 360p do rozpočtu snímku, přejde na Generic.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1941"/>
+        <location filename="../gui/SettingsView.qml" line="1969"/>
         <source>ENTRY (integrated / older GPUs)</source>
         <translation>ENTRY (integrované / starší GPU)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1945"/>
+        <location filename="../gui/SettingsView.qml" line="1973"/>
         <source>UNKNOWN (not detected; restart the client to detect)</source>
         <translation>UNKNOWN (nezjištěno; pro zjištění restartujte klienta)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1947"/>
+        <location filename="../gui/SettingsView.qml" line="1975"/>
         <source>(not detected yet)</source>
         <translation>(zatím nezjištěno)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1951"/>
+        <location filename="../gui/SettingsView.qml" line="1979"/>
         <source>(not measured)</source>
         <translation>(neměřeno)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1952"/>
+        <location filename="../gui/SettingsView.qml" line="1980"/>
         <source>FRUC auto tiering (Vulkan unified autotier v1.4.127):</source>
         <translation>Automatické stupně FRUC (Vulkan unified autotier v1.4.127):</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1953"/>
+        <location filename="../gui/SettingsView.qml" line="1981"/>
         <source>   GPU: </source>
         <translation>   GPU: </translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1954"/>
+        <location filename="../gui/SettingsView.qml" line="1982"/>
         <source>   Detected tier: </source>
         <translation>   Zjištěný tier: </translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1955"/>
+        <location filename="../gui/SettingsView.qml" line="1983"/>
         <source>   Benchmark: </source>
         <translation>   Benchmark: </translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1956"/>
+        <location filename="../gui/SettingsView.qml" line="1984"/>
         <source>At runtime it moves up and down 7 tiers (T-1..T5):</source>
         <translation>Za běhu se automaticky posouvá v 7 stupních (T-1..T5):</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1959"/>
+        <location filename="../gui/SettingsView.qml" line="1987"/>
         <source>  T3 = NVOF + chain_lv2 (NVOF GPU, chain-heavy)</source>
         <translation>  T3 = NVOF + chain_lv2 (GPU s NVOF, chain spíše náročný)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1960"/>
+        <location filename="../gui/SettingsView.qml" line="1988"/>
         <source>  T2 = chain_lv2 (AMD/Intel, no NVOF)</source>
         <translation>  T2 = chain_lv2 (AMD/Intel bez NVOF)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1962"/>
+        <location filename="../gui/SettingsView.qml" line="1990"/>
         <source>  T0 = SYNC chain (minimum FRUC)</source>
         <translation>  T0 = SYNC chain (nejnižší FRUC)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1963"/>
+        <location filename="../gui/SettingsView.qml" line="1991"/>
         <source>  T-1 = FRUC paused (GPU too slow; retry after 5 min)</source>
         <translation>  T-1 = FRUC pozastaveno (GPU nestíhá, nový pokus za 5 min)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1975"/>
+        <location filename="../gui/SettingsView.qml" line="2003"/>
         <source>Edge MV threshold:</source>
         <translation>Práh MV hran (Edge MV threshold):</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1991"/>
+        <location filename="../gui/SettingsView.qml" line="2019"/>
         <source>Edge-detection threshold for motion vectors in the warp shader (in L² diff units).
 Default 8 (= 2.83 px L2 diff).
 Lower (4): more edge protection and less blocky mosaic, but edges may look softer.
@@ -2859,135 +2960,135 @@ Vysoká hodnota (12-16): ostřejší hrany, ale na kontrastních hranicích pohy
 Doporučujeme začít výchozí hodnotou; pokud mají interpolované hrany blokový vzhled, snižte na 4-6.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2160"/>
+        <location filename="../gui/SettingsView.qml" line="2188"/>
         <source>Upscaling quality</source>
         <translation>Kvalita změny měřítka</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2169"/>
+        <location filename="../gui/SettingsView.qml" line="2197"/>
         <source>Quality — automatic, best upscaler that fits the GPU budget</source>
         <translation>Kvalita – automaticky, nejlepší měřítko, které se vejde do rozpočtu GPU</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2173"/>
+        <location filename="../gui/SettingsView.qml" line="2201"/>
         <source>Balanced — automatic, capped at Catmull-Rom</source>
         <translation>Vyváženě – automaticky, omezeno na Catmull-Rom</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2177"/>
+        <location filename="../gui/SettingsView.qml" line="2205"/>
         <source>Off — bilinear (old behaviour)</source>
         <translation>Vypnuto – bilineární (původní chování)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2214"/>
+        <location filename="../gui/SettingsView.qml" line="2242"/>
         <source>Used only when the stream resolution is lower than the window or display. The client measures the real GPU cost of each upscaler when a stream starts and whenever the resolution changes, then keeps the sharpest one that fits 6% of the frame time (about 1 ms at 60 fps, 0.5 ms at 120 fps). Quality allows every tier up to EWA Lanczos + CAS; Balanced caps the search at Catmull-Rom; Off always uses bilinear. If the GPU cannot report timestamps, the client falls back to a conservative fixed tier instead of guessing from the GPU model.</source>
         <translation>Použije se jen tehdy, když je rozlišení streamu nižší než okno nebo displej. Klient při spuštění streamu a při každé změně rozlišení změří skutečnou cenu GPU každého měřítka a pak ponechá nejostřejší, které se vejde do 6 % času snímku (přibližně 1 ms při 60 fps, 0,5 ms při 120 fps). Kvalita povoluje všechny úrovně až po EWA Lanczos + CAS; Vyváženě omezuje hledání na Catmull-Rom; Vypnuto vždy používá bilineární. Pokud GPU nedokáže hlásit časová razítka, klient použije konzervativní pevnou úroveň místo odhadu podle modelu GPU.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3383"/>
+        <location filename="../gui/SettingsView.qml" line="3411"/>
         <source>Anonymous logs</source>
         <translation>Anonymní protokoly</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3393"/>
+        <location filename="../gui/SettingsView.qml" line="3421"/>
         <source>Automatically send anonymous logs</source>
         <translation>Automaticky odesílat anonymní protokoly</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3404"/>
+        <location filename="../gui/SettingsView.qml" line="3432"/>
         <source>Anonymous ID: %1. Tell the developer this ID when reporting a problem.</source>
         <translation>Anonymní ID: %1. Toto ID sdělte vývojáři, když nahlásíte problém.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3412"/>
+        <location filename="../gui/SettingsView.qml" line="3440"/>
         <source>Last upload: %1 (%2)</source>
         <translation>Poslední odeslání: %1 (%2)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3416"/>
+        <location filename="../gui/SettingsView.qml" line="3444"/>
         <source>Sending…</source>
         <translation>Odesílání…</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3416"/>
+        <location filename="../gui/SettingsView.qml" line="3444"/>
         <source>Send logs now</source>
         <translation>Odeslat protokoly nyní</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3453"/>
+        <location filename="../gui/SettingsView.qml" line="3481"/>
         <source>Upload code: %1</source>
         <translation>Kód odeslání: %1</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3456"/>
+        <location filename="../gui/SettingsView.qml" line="3484"/>
         <source>Couldn&apos;t send logs (%1)</source>
         <translation>Protokoly se nepodařilo odeslat (%1)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="554"/>
-        <location filename="../gui/SettingsView.qml" line="2143"/>
+        <location filename="../gui/SettingsView.qml" line="582"/>
+        <location filename="../gui/SettingsView.qml" line="2171"/>
         <source>Adjust bitrate automatically while streaming</source>
         <translation>Automaticky upravovat datový tok během streamování</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2153"/>
+        <location filename="../gui/SettingsView.qml" line="2181"/>
         <source>Lowers the bitrate when the network drops packets and raises it back when the network recovers. The bitrate above is the maximum.</source>
         <translation>Snižuje datový tok, když síť ztrácí pakety, a po zlepšení sítě jej opět zvyšuje. Datový tok výše je maximální.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2337"/>
+        <location filename="../gui/SettingsView.qml" line="2365"/>
         <source>Frame pacing reduces micro-stutter by delaying frames that come in too early. It works with V-Sync off too, so you keep low latency while smoothing out uneven frame arrival.</source>
         <translation>Frame pacing snižuje mikrozasekávání tím, že zdrží snímky, které dorazí příliš brzy. Funguje i s vypnutým V-Sync, takže si zachováte nízkou latenci a zároveň vyhladíte nepravidelný příchod snímků.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2420"/>
+        <location filename="../gui/SettingsView.qml" line="2448"/>
         <source>Mute audio stream when VipleStream is not the active window</source>
         <translation>Ztlumit zvuk streamu, když VipleStream není aktivní okno</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2431"/>
+        <location filename="../gui/SettingsView.qml" line="2459"/>
         <source>Mutes VipleStream&apos;s audio when you Alt+Tab out of the stream or click on a different window.</source>
         <translation>Ztlumí zvuk VipleStream, když se ze streamu přepnete pomocí Alt+Tab nebo kliknete na jiné okno.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2461"/>
+        <location filename="../gui/SettingsView.qml" line="2489"/>
         <source>Quit app on host PC after ending stream</source>
         <translation>Vypnout aplikaci na hostitelském počítači po ukončení streamování</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2471"/>
+        <location filename="../gui/SettingsView.qml" line="2499"/>
         <source>This will close the app or game you are streaming when you end your stream. You will lose any unsaved progress!</source>
         <translation>Toto nastavení zavře aplikaci nebo hru, kterou streamujete, pokud ukončíte stream. Přijdete o neuložený postup!</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2550"/>
+        <location filename="../gui/SettingsView.qml" line="2578"/>
         <source>Design</source>
         <translation>Vzhled</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2557"/>
+        <location filename="../gui/SettingsView.qml" line="2585"/>
         <source>Safe: editorial grid, quieter masthead.
 Bold: magazine-cover energy, oversized display titles.</source>
         <translation>Klidný: redakční mřížka, decentnější záhlaví.
 Výrazný: styl obálky časopisu, nadrozměrné nadpisy.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2573"/>
+        <location filename="../gui/SettingsView.qml" line="2601"/>
         <source>Safe</source>
         <translation>Klidný</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2574"/>
+        <location filename="../gui/SettingsView.qml" line="2602"/>
         <source>Bold</source>
         <translation>Výrazný</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2742"/>
+        <location filename="../gui/SettingsView.qml" line="2770"/>
         <source>You must restart VipleStream for this change to take effect</source>
         <translation>Aby se změna projevila, musíte VipleStream restartovat</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2846"/>
+        <location filename="../gui/SettingsView.qml" line="2874"/>
         <source>Updates your Discord status to display the name of the game you&apos;re streaming. The status reads &quot;Playing &lt;game&gt; · via VipleStream&quot; with the VipleStream icon.</source>
         <translation>Aktualizuje váš stav na Discordu, aby zobrazoval název hry, kterou streamujete. Stav zní &quot;Playing &lt;game&gt; · via VipleStream&quot; s ikonou VipleStream.</translation>
     </message>
@@ -3015,7 +3116,8 @@ Výrazný: styl obálky časopisu, nadrozměrné nadpisy.</translation>
         <location filename="../gui/SettingsView.qml" line="415"/>
         <location filename="../gui/SettingsView.qml" line="451"/>
         <location filename="../gui/SettingsView.qml" line="488"/>
-        <location filename="../gui/SettingsView.qml" line="813"/>
+        <location filename="../gui/SettingsView.qml" line="560"/>
+        <location filename="../gui/SettingsView.qml" line="841"/>
         <source>Off</source>
         <translation>Vypnuto</translation>
     </message>
@@ -3035,303 +3137,303 @@ Výrazný: styl obálky časopisu, nadrozměrné nadpisy.</translation>
         <translation>Počká několik milisekund, než vybere, který snímek zobrazit, takže je snímek čerstvější. Příliš dlouhé čekání způsobí, že headset bude snímky přeskakovat.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="630"/>
+        <location filename="../gui/SettingsView.qml" line="658"/>
         <source>Use the network test result</source>
         <translation>Použít výsledek testu sítě</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="642"/>
+        <location filename="../gui/SettingsView.qml" line="670"/>
         <source>The headset has one Wi-Fi radio, so staying on home Wi-Fi while streaming over the adapter makes it switch back and forth and drop video. &quot;Test network&quot; below compares both and remembers the result for this place; until then home Wi-Fi is kept. While home Wi-Fi is paused the headset itself is offline; it reconnects when you stop streaming.</source>
         <translation>Headset má pouze jedno rádio Wi-Fi, takže pokud během streamování přes adaptér zůstane připojený k domácí Wi-Fi, přepíná tam a zpět a obraz vypadává. Tlačítko „Otestovat síť“ níže porovná obě možnosti a zapamatuje si výsledek pro toto místo; do té doby se domácí Wi-Fi ponechá. Během pozastavení domácí Wi-Fi je samotný headset offline; po ukončení streamování se znovu připojí.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="650"/>
+        <location filename="../gui/SettingsView.qml" line="678"/>
         <source>Cancel test</source>
         <translation>Zrušit test</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="650"/>
+        <location filename="../gui/SettingsView.qml" line="678"/>
         <source>Test network</source>
         <translation>Otestovat síť</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="664"/>
+        <location filename="../gui/SettingsView.qml" line="692"/>
         <source>Plays a recorded table tennis clip from the host at 144 Hz and raises the resolution step by step, first with home Wi-Fi + adapter, then adapter only, then home Wi-Fi again. Takes about 10-20 minutes; you can keep the headset on or take it off. The headset&apos;s home Wi-Fi pauses for part of the test and Steam may sign in again afterwards.</source>
         <translation>Přehraje z hostitele nahranou ukázku stolního tenisu při 144 Hz a postupně zvyšuje rozlišení – nejprve s domácí Wi-Fi + adaptérem, poté pouze s adaptérem a nakonec znovu s domácí Wi-Fi. Trvá to asi 10–20 minut; headset si můžete nechat nasazený nebo ho sundat. Domácí Wi-Fi headsetu se během části testu pozastaví a Steam se poté může znovu přihlásit.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="669"/>
+        <location filename="../gui/SettingsView.qml" line="697"/>
         <source>Apply</source>
         <translation>Použít</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="689"/>
+        <location filename="../gui/SettingsView.qml" line="717"/>
         <source>Last test: %1</source>
         <translation>Poslední test: %1</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="711"/>
+        <location filename="../gui/SettingsView.qml" line="739"/>
         <source>Network</source>
         <translation>Síť</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="711"/>
+        <location filename="../gui/SettingsView.qml" line="739"/>
         <source>Per eye</source>
         <translation>Na oko</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="711"/>
+        <location filename="../gui/SettingsView.qml" line="739"/>
         <source>Missed frames</source>
         <translation>Ztracené snímky</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="711"/>
+        <location filename="../gui/SettingsView.qml" line="739"/>
         <source>Latency p95 (ms)</source>
         <translation>Latence p95 (ms)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="711"/>
+        <location filename="../gui/SettingsView.qml" line="739"/>
         <source>Mbps</source>
         <translation>Mbps</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="711"/>
+        <location filename="../gui/SettingsView.qml" line="739"/>
         <source>144 Hz</source>
         <translation>144 Hz</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="732"/>
+        <location filename="../gui/SettingsView.qml" line="760"/>
         <source>yes</source>
         <translation>ano</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="732"/>
+        <location filename="../gui/SettingsView.qml" line="760"/>
         <source>no</source>
         <translation>ne</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1768"/>
+        <location filename="../gui/SettingsView.qml" line="1796"/>
         <source>The Vulkan renderer uses the built-in interpolation engine (same as Generic). Switch to Direct3D 11 to choose a different engine. Server-assisted modes switch the stream to Direct3D 11 automatically.</source>
         <translation>Renderer Vulkan používá vestavěný modul interpolace snímků (odpovídá Generic). Pro výběr jiného modulu přepněte na Direct3D 11. Režimy s asistencí serveru automaticky přepnou stream na Direct3D 11.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1875"/>
+        <location filename="../gui/SettingsView.qml" line="1903"/>
         <source>Server-assisted, low latency (extrapolate; no added delay)</source>
         <translation>S asistencí serveru, nízká latence (extrapolace; bez přidaného zpoždění)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2073"/>
+        <location filename="../gui/SettingsView.qml" line="2101"/>
         <source>PyroWave needs a much higher bitrate than other codecs and is meant for a wired LAN. At the current %1 Mbps the picture will be blurry: raise the bitrate to at least %2 Mbps, or use Automatic.</source>
         <translation>PyroWave potřebuje mnohem vyšší datový tok než ostatní kodeky a je určen pro kabelovou místní síť. Při aktuálních %1 Mbps bude obraz rozmazaný: zvyšte datový tok alespoň na %2 Mbps, nebo použijte Automaticky.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2852"/>
+        <location filename="../gui/SettingsView.qml" line="2880"/>
         <source>App updates</source>
         <translation>Aktualizace aplikace</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2859"/>
+        <location filename="../gui/SettingsView.qml" line="2887"/>
         <source>Don&apos;t check automatically</source>
         <translation>Nekontrolovat automaticky</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2859"/>
+        <location filename="../gui/SettingsView.qml" line="2887"/>
         <source>Notify me</source>
         <translation>Upozornit mě</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2859"/>
+        <location filename="../gui/SettingsView.qml" line="2887"/>
         <source>Install automatically</source>
         <translation>Instalovat automaticky</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2871"/>
+        <location filename="../gui/SettingsView.qml" line="2899"/>
         <source>Checks for a new version when VipleStream starts. Install automatically downloads and verifies the update and restarts VipleStream, but never while you are streaming.</source>
         <translation>Při spuštění VipleStream zkontroluje novou verzi. „Instalovat automaticky“ stáhne a ověří aktualizaci a restartuje VipleStream, ale nikdy během streamování.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2947"/>
+        <location filename="../gui/SettingsView.qml" line="2975"/>
         <source>NOTE: Certain keyboard shortcuts like Ctrl+Alt+Del on Windows cannot be intercepted by any application, including VipleStream.</source>
         <translation>POZNÁMKA: Některé klávesové zkratky, jako Ctrl+Alt+Del ve Windows, nemůže zachytit žádná aplikace, ani VipleStream.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3109"/>
+        <location filename="../gui/SettingsView.qml" line="3137"/>
         <source>Process gamepad input when VipleStream is in the background</source>
         <translation>Zpracovávat vstup z gamepadu, když je VipleStream na pozadí</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3120"/>
+        <location filename="../gui/SettingsView.qml" line="3148"/>
         <source>Allows VipleStream to capture gamepad inputs even if it&apos;s not the current window in focus</source>
         <translation>Umožňuje VipleStream zachytávat vstupy z gamepadu, i když není aktivním oknem</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3129"/>
+        <location filename="../gui/SettingsView.qml" line="3157"/>
         <source>Network (MP-QUIC)</source>
         <translation>Síť (MP-QUIC)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3139"/>
+        <location filename="../gui/SettingsView.qml" line="3167"/>
         <source>Enable MP-QUIC multipath transport</source>
         <translation>Povolit vícecestný přenos MP-QUIC</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3149"/>
+        <location filename="../gui/SettingsView.qml" line="3177"/>
         <source>Uses QUIC multipath (RFC 9443) for streaming. Enables WiFi + cellular failover and dual-NIC bandwidth aggregation. Requires server support.</source>
         <translation>Pro streamování používá vícecestný QUIC (RFC 9443). Umožňuje přepnutí mezi Wi-Fi a mobilními daty při výpadku a sloučení šířky pásma dvou síťových karet. Vyžaduje podporu serveru.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3154"/>
+        <location filename="../gui/SettingsView.qml" line="3182"/>
         <source>Path scheduler</source>
         <translation>Plánovač cest</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3170"/>
+        <location filename="../gui/SettingsView.qml" line="3198"/>
         <source>Auto (per stream type)</source>
         <translation>Automaticky (podle typu proudu)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3171"/>
+        <location filename="../gui/SettingsView.qml" line="3199"/>
         <source>Lowest latency</source>
         <translation>Nejnižší latence</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3172"/>
+        <location filename="../gui/SettingsView.qml" line="3200"/>
         <source>Bandwidth aggregation</source>
         <translation>Sloučení šířky pásma</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3173"/>
+        <location filename="../gui/SettingsView.qml" line="3201"/>
         <source>Redundant (all paths)</source>
         <translation>Redundantní (všechny cesty)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3174"/>
+        <location filename="../gui/SettingsView.qml" line="3202"/>
         <source>Earliest completion</source>
         <translation>Nejdřívější dokončení</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3183"/>
+        <location filename="../gui/SettingsView.qml" line="3211"/>
         <source>Auto: video=ECF, audio=redundant, control=min-RTT. Aggregation: round-robin across all NICs for maximum bandwidth.</source>
         <translation>Automaticky: video=ECF, zvuk=redundantní, ovládání=min-RTT. Sloučení: round-robin přes všechny síťové karty pro maximální šířku pásma.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3203"/>
+        <location filename="../gui/SettingsView.qml" line="3231"/>
         <source>Video decoder</source>
         <translation>Dekodér videa</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2038"/>
-        <location filename="../gui/SettingsView.qml" line="3229"/>
+        <location filename="../gui/SettingsView.qml" line="2066"/>
+        <location filename="../gui/SettingsView.qml" line="3257"/>
         <source>Automatic (Recommended)</source>
         <translation>Automatický (doporučeno)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3233"/>
+        <location filename="../gui/SettingsView.qml" line="3261"/>
         <source>Force software decoding</source>
         <translation>Vynutit softwarové dekódování</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3237"/>
+        <location filename="../gui/SettingsView.qml" line="3265"/>
         <source>Force hardware decoding</source>
         <translation>Vynutit hardwarové dekódování</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2008"/>
+        <location filename="../gui/SettingsView.qml" line="2036"/>
         <source>Video codec</source>
         <translation>Kodek videa</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2042"/>
+        <location filename="../gui/SettingsView.qml" line="2070"/>
         <source>H.264</source>
         <translation>H.264</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2046"/>
+        <location filename="../gui/SettingsView.qml" line="2074"/>
         <source>HEVC (H.265)</source>
         <translation>HEVC (H.265)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2050"/>
+        <location filename="../gui/SettingsView.qml" line="2078"/>
         <source>AV1 (Experimental)</source>
         <translation>AV1 (experimentální)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2054"/>
+        <location filename="../gui/SettingsView.qml" line="2082"/>
         <source>PyroWave (Ultra-Low Latency LAN)</source>
         <translation>PyroWave (ultranízká latence v LAN)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3279"/>
+        <location filename="../gui/SettingsView.qml" line="3307"/>
         <source>Enable YUV 4:4:4 (Experimental)</source>
         <translation>Povolit YUV 4:4:4 (experimentální)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3302"/>
+        <location filename="../gui/SettingsView.qml" line="3330"/>
         <source>Good for streaming desktop and text-heavy games, but not recommended for fast-paced games.</source>
         <translation>Vhodné pro streamování plochy a her s velkým množstvím textu, ale nedoporučuje se pro rychlé hry.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3304"/>
+        <location filename="../gui/SettingsView.qml" line="3332"/>
         <source>YUV 4:4:4 is not supported on this PC.</source>
         <translation>YUV 4:4:4 není na tomto počítači podporováno.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3311"/>
+        <location filename="../gui/SettingsView.qml" line="3339"/>
         <source>Unlock bitrate limit (Experimental)</source>
         <translation>Odemknout limit datového toku (experimentální)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3330"/>
+        <location filename="../gui/SettingsView.qml" line="3358"/>
         <source>Automatically find PCs on the local network (Recommended)</source>
         <translation>Automaticky najít počítače na místní síti (doporučeno)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="3351"/>
+        <location filename="../gui/SettingsView.qml" line="3379"/>
         <source>Automatically detect blocked connections (Recommended)</source>
         <translation>Automaticky detekovat zablokovaná připojení (doporučeno)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1908"/>
+        <location filename="../gui/SettingsView.qml" line="1936"/>
         <source>Quality — Best visual quality, higher GPU load</source>
         <translation>Kvalita — Nejlepší obraz, vyšší zátěž GPU</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1909"/>
+        <location filename="../gui/SettingsView.qml" line="1937"/>
         <source>Balanced — Recommended (default)</source>
         <translation>Vyvážené — Doporučeno (výchozí)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1910"/>
+        <location filename="../gui/SettingsView.qml" line="1938"/>
         <source>Performance — Lowest latency, suitable for iGPU</source>
         <translation>Výkon — Nejnižší latence, vhodné pro iGPU</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2476"/>
+        <location filename="../gui/SettingsView.qml" line="2504"/>
         <source>NAT Traversal (Signaling Relay)</source>
         <translation>Průchod NAT (signální relé)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2486"/>
+        <location filename="../gui/SettingsView.qml" line="2514"/>
         <source>Relay URL (e.g. ws://relay.example.com:9999)</source>
         <translation>URL relé (např. ws://relay.example.com:9999)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2497"/>
+        <location filename="../gui/SettingsView.qml" line="2525"/>
         <source>Relay PSK (pre-shared key, leave empty if none)</source>
         <translation>Relay PSK (sdílený klíč, prázdné pokud žádný)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2507"/>
+        <location filename="../gui/SettingsView.qml" line="2535"/>
         <source>Optional: helps connect when both sides are behind NAT. Run viplestream-relay on a server with a public IP.</source>
         <translation>Volitelné: pomáhá navázat spojení, když jsou obě strany za NAT. Spusťte viplestream-relay na serveru s veřejnou IP.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2517"/>
+        <location filename="../gui/SettingsView.qml" line="2545"/>
         <source>Force streaming via relay (for testing UDP tunnel)</source>
         <translation>Vynutit streamování přes relé (pro testování UDP tunelu)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1920"/>
+        <location filename="../gui/SettingsView.qml" line="1948"/>
         <source>Quality: 8-neighbor search + sub-pixel + adaptive blend (~12ms on iGPU)
 Balanced: 8-neighbor search + temporal smoothing (~8ms on iGPU)
 Performance: 4-neighbor search + minimal processing (~6ms on iGPU)</source>
@@ -3340,7 +3442,7 @@ Vyvážené: 8-sousední vyhledávání + časové vyhlazení (~8 ms na iGPU)
 Výkon: 4-sousední vyhledávání + minimální zpracování (~6 ms na iGPU)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2527"/>
+        <location filename="../gui/SettingsView.qml" line="2555"/>
         <source>Always stream via the relay even when the host is directly reachable. Useful for verifying the relay UDP tunnel when a VPN (e.g. Cloudflare WARP) would otherwise keep direct /launch working.</source>
         <translation>Streamovat přes relé i když je hostitel přímo dostupný. Užitečné pro ověření UDP tunelu relé, když VPN (např. Cloudflare WARP) jinak udržuje přímý /launch funkční.</translation>
     </message>
@@ -3747,42 +3849,47 @@ Výkon: 4-sousední vyhledávání + minimální zpracování (~6 ms na iGPU)</t
 <context>
     <name>VideoBrowser</name>
     <message>
-        <location filename="../gui/VideoBrowser.qml" line="79"/>
+        <location filename="../gui/VideoBrowser.qml" line="49"/>
+        <source>%1 can&apos;t be opened in the built-in browser. Only YouTube and Google sign-in pages are allowed.</source>
+        <translation>%1 nelze otevřít ve vestavěném prohlížeči. Povoleny jsou pouze stránky YouTube a přihlašovací stránky Google.</translation>
+    </message>
+    <message>
+        <location filename="../gui/VideoBrowser.qml" line="103"/>
         <source>Could not start the video player.</source>
         <translation>Nelze spustit přehrávač videa.</translation>
     </message>
     <message>
-        <location filename="../gui/VideoBrowser.qml" line="126"/>
+        <location filename="../gui/VideoBrowser.qml" line="150"/>
         <source>Back</source>
         <translation>Zpět</translation>
     </message>
     <message>
-        <location filename="../gui/VideoBrowser.qml" line="127"/>
+        <location filename="../gui/VideoBrowser.qml" line="151"/>
         <source>Forward</source>
         <translation>Vpřed</translation>
     </message>
     <message>
-        <location filename="../gui/VideoBrowser.qml" line="128"/>
+        <location filename="../gui/VideoBrowser.qml" line="152"/>
         <source>Stop</source>
         <translation>Zastavit</translation>
     </message>
     <message>
-        <location filename="../gui/VideoBrowser.qml" line="128"/>
+        <location filename="../gui/VideoBrowser.qml" line="152"/>
         <source>Reload</source>
         <translation>Znovu načíst</translation>
     </message>
     <message>
-        <location filename="../gui/VideoBrowser.qml" line="129"/>
+        <location filename="../gui/VideoBrowser.qml" line="153"/>
         <source>Home</source>
         <translation>Domovská složka</translation>
     </message>
     <message>
-        <location filename="../gui/VideoBrowser.qml" line="135"/>
+        <location filename="../gui/VideoBrowser.qml" line="159"/>
         <source>Search or type a web address</source>
         <translation>Hledejte nebo zadejte webovou adresu</translation>
     </message>
     <message>
-        <location filename="../gui/VideoBrowser.qml" line="140"/>
+        <location filename="../gui/VideoBrowser.qml" line="164"/>
         <source>Play in VR</source>
         <translation>Přehrát ve VR</translation>
     </message>
@@ -4145,12 +4252,12 @@ Výkon: 4-sousední vyhledávání + minimální zpracování (~6 ms na iGPU)</t
 <context>
     <name>VrLauncher</name>
     <message>
-        <location filename="../backend/vrlauncher.cpp" line="516"/>
+        <location filename="../backend/vrlauncher.cpp" line="530"/>
         <source>VR and video mode are not available when VipleStream is started this way (Flatpak PID sandbox). Start it from the VipleStream shortcut in your Steam library, which the Steam Frame installer (install-steamframe.sh) adds.</source>
         <translation>Režimy VR a videa nejsou k dispozici, když je VipleStream spuštěn tímto způsobem (sandbox PID Flatpaku). Spusťte ho ze zástupce VipleStream ve vaší knihovně Steam, kterého přidává instalátor pro Steam Frame (install-steamframe.sh).</translation>
     </message>
     <message>
-        <location filename="../backend/vrlauncher.cpp" line="522"/>
+        <location filename="../backend/vrlauncher.cpp" line="536"/>
         <source>VR mode is not supported on this platform.</source>
         <translation>Režim VR není na této platformě podporován.</translation>
     </message>
@@ -4160,22 +4267,22 @@ Výkon: 4-sousední vyhledávání + minimální zpracování (~6 ms na iGPU)</t
         <translation>Stream VR nelze spustit.</translation>
     </message>
     <message>
-        <location filename="../backend/vrlauncher.cpp" line="866"/>
+        <location filename="../backend/vrlauncher.cpp" line="880"/>
         <source>The video player stopped unexpectedly.</source>
         <translation>Přehrávač videa se neočekávaně zastavil.</translation>
     </message>
     <message>
-        <location filename="../backend/vrlauncher.cpp" line="869"/>
+        <location filename="../backend/vrlauncher.cpp" line="883"/>
         <source>Could not start VR for the video player.</source>
         <translation>Pro přehrávač videa nelze spustit VR.</translation>
     </message>
     <message>
-        <location filename="../backend/vrlauncher.cpp" line="872"/>
+        <location filename="../backend/vrlauncher.cpp" line="886"/>
         <source>Could not play this video.</source>
         <translation>Toto video nelze přehrát.</translation>
     </message>
     <message>
-        <location filename="../backend/vrlauncher.cpp" line="875"/>
+        <location filename="../backend/vrlauncher.cpp" line="889"/>
         <source>The video player ended with an error (code %1).</source>
         <translation>Přehrávač videa skončil s chybou (kód %1).</translation>
     </message>

@@ -441,7 +441,7 @@
     "vr_dual_gpu": "雙顯卡 VR 加速",
     "vr_dual_gpu_auto": "自動（建議）",
     "vr_dual_gpu_disabled": "關閉",
-    "vr_dual_gpu_desc": "Linux 主機有兩張相近的 NVIDIA 顯示卡時，支援的遊戲每隻眼睛各由一張卡繪圖與編碼，同樣的幀率下每眼可以更清楚。只有頭盔支援、而且遊戲在下面的清單裡才會使用。",
+    "vr_dual_gpu_desc": "主機有兩張合適的 NVIDIA 顯示卡時（Windows 或 Linux），每隻眼睛各由一張卡繪圖與編碼，同樣的幀率下每眼可以更清楚。client 設定為「自動」時只用在下面清單裡的遊戲；在 client 選「啟用」，其他遊戲與兩張不同等級的卡也會試用。某款遊戲用不了時，主機會自動把那款遊戲改回單卡。",
     "vr_dual_gpu_ready": "這台主機可以使用：{reason}。",
     "vr_dual_gpu_not_ready": "這台主機無法使用：{reason}。",
     "vr_dual_gpu_games": "清單裡的遊戲：",
