@@ -34,7 +34,7 @@ client 設定頁（Settings → VR Streaming）提供「Dual-GPU VR acceleration
 
 - **`off`**：不走一卡一眼（理由 `"client turned dual-GPU VR off"`）。
 - **`auto`**：照既有規則（白名單或 `vr_dual_gpu_try_unlisted`、`pair_ok`、相容紀錄），且這一場在 `vr_compat_perf_fallback = auto` 時**啟用效能退回**（`dual_slower`、`dual_not_splitting` 會記失敗並退回單卡）。
-- **`on`**：白名單外的遊戲也試（等同 `vr_dual_gpu_try_unlisted`）；GPU 配對放寬為只要有兩張可用的 NVIDIA 卡（NVML ≥ 2 張），速度或記憶體比例不符也允許（僅一張 NVIDIA 卡如內顯＋獨顯仍不允許；CUDA／NVENC 硬性條件照舊）；相容紀錄只被安全類失敗（`dual_degraded`、`dual_overheat`、`shim`、`shim_scan`、`game_exited`、`hello_timeout`、`no_first_frame`、`black_frames`、`second_gpu`、`dual_not_split`）擋下、不被效能類（`dual_slower`、`dual_not_splitting`）擋；這一場在 `vr_compat_perf_fallback = auto` 時**關閉效能退回**。協商改用單卡時，server 於 VR 通道建好後送出 `VIPLE_VR_NOTICE_DUAL_GPU_UNAVAILABLE`（NOTICE 7，帶原因代碼 0–5），頭盔顯示提示；若本機不支援兩路解碼或 10 秒內未收到 NOTICE 7（舊版主機），由 client 自行提示。
+- **`on`**：白名單外的遊戲也試（等同 `vr_dual_gpu_try_unlisted`）；GPU 配對放寬為只要有兩張可用的 NVIDIA 卡（NVML ≥ 2 張），速度或記憶體比例不符也允許（僅一張 NVIDIA 卡如內顯＋獨顯仍不允許；CUDA／NVENC 硬性條件照舊）；相容紀錄只被安全類失敗（`dual_degraded`、`dual_overheat`、`shim`、`shim_scan`、`game_exited`、`hello_timeout`、`no_first_frame`、`frames_stalled`、`black_frames`、`second_gpu`、`dual_not_split`）擋下、不被效能類（`dual_slower`、`dual_not_splitting`）擋；這一場在 `vr_compat_perf_fallback = auto` 時**關閉效能退回**。協商改用單卡時，server 於 VR 通道建好後送出 `VIPLE_VR_NOTICE_DUAL_GPU_UNAVAILABLE`（NOTICE 7，帶原因代碼 0–5），頭盔顯示提示；若本機不支援兩路解碼或 10 秒內未收到 NOTICE 7（舊版主機），由 client 自行提示。
 - **server 總開關優先**：`vr_dual_gpu = disabled` 優先於 client（client 選 `on` 也不走）。
 - **Windows `vr_windows_runtime_path = auto|enabled|disabled`（預設 `auto`）**：
   - `auto`：協商時先檢查這款遊戲是否走得了 runtime 路徑（隨附檔、SteamVR 非使用者自開、HEVC、`resolve_game`），再做一卡一眼判斷；只有這一場會走一卡一眼時 `neg->win_runtime` 才成立，單卡場次照舊走 SteamVR。相容階梯裡單卡 `runtime` 步驟不單獨選為第一階（只作 `dual -> runtime` 同一次啟動的退回用）；一卡一眼不可用或被紀錄擋下時直接走 SteamVR。
@@ -82,16 +82,17 @@ Linux `steam_app_t::buildid`），編排器開場時也會從 appmanifest 讀一
 | `shim_scan` | 開場前介面掃描：遊戲的 IVRSystem／IVRCompositor 版本，隨附的轉換層一個都沒有 | `runtime`（dual 跟著擋） | Windows：不開遊戲，直接結束這一場；Linux：最底一步，只記 log、照開 |
 | `shim` | 轉換層 log：放棄（xrizer 的 ClientCore 版本不認得／panic；OpenComposite 的 `Abort!`、`Hit stubbed file at`、`Failed to enumerate XR extensions`／`xrCreateInstance` 失敗），或遊戲要的核心介面它沒有 | `runtime` | 是（等 Hello 期間幾秒內就判，不必等 90 秒） |
 | `game_exited` | 遊戲起來過、接上 runtime 之前就結束 | 這一步 | 是 |
-| `hello_timeout` | 遊戲在跑，90 秒內 runtime 沒送 Hello | 這一步 | 是 |
+| `hello_timeout` | 遊戲在跑，90 秒內 runtime 沒送 Hello | `runtime`（不從 `dual` 同次退單卡） | 是 |
 | `no_first_frame` | Hello 之後 120 秒沒有任何擷取的幀 | 這一步 | 不是最底才收（最底只記 log） |
-| `black_frames` | 有亮度取樣時：送幀之後 60 秒全黑 | 這一步 | 同上 |
+| `frames_stalled` | 進 ACTIVE 且該眼（一卡一眼時兩眼各自）已有幀之後，連續 10 秒沒有新幀 | `dual`（一卡一眼）／`runtime`（單卡） | 是（一卡一眼同次啟動退單卡；單卡或最底一步也結束並通知 client） |
+| `black_frames` | 有亮度取樣時：在幀率 ≥ 15 fps 的期間累計全黑滿 120 秒（低於 15 fps 的慢載入畫面不累計） | 這一步 | 不是最底才收（最底只記 log） |
 | `dual_not_split` | 有放 layer，幀送了 30 秒、第二張卡那一眼從沒有配對的幀 | `dual` | 否（畫面照常由第一張卡出），之後照單卡判可用 |
 | `dual_not_splitting` | layer 的分眼統計（見下）：進 ACTIVE 10 秒之後，每幀 draw ≥ 20 的視窗裡「分到單眼的 draw」與「因逐眼路由只送一張卡的 draw」都低於 20%，連續 10 秒（快速「完全沒分眼」篩檢，不代表實際效能）。**僅在這一場啟用效能退回（`vr_compat_perf_fallback = enabled` 或 `auto` 搭配 client `auto`）時記失敗並退回**；關閉時只記 log（`- would fall back (perf fallback disabled)`），不記失敗也不阻擋 `works` | `dual`（僅啟用效能退回時） | 僅啟用效能退回時（同一次啟動裡退單卡） |
 | `dual_slower` | 持續擷取平均幀率（20 秒窗口）比對同 build 單卡基準，若 `dual_fps < single_fps × 0.95`（排除兩者皆在目標更新率 3% 內的頂上限情況）。**僅在這一場啟用效能退回時記失敗並退回**；關閉時照樣量測並記 log（`-> would fall back (perf fallback disabled)`），不記失敗也不退回 | `dual`（僅啟用效能退回時） | 僅啟用效能退回時（同一次啟動裡退單卡） |
 | `dual_overheat` | 一卡一眼期間，NVML 依該第二張卡開局讀到的門檻計出觸發溫度（`GPU_MAX` 優先，否則 `SLOWDOWN - 2`，預設 90 °C，夾在 `[80, 95]`），溫度達觸發值連續 ≥ 10 秒，或 NVML 時脈事件／節流旗標出現 `HW_THERMAL_SLOWDOWN`／`HW_SLOWDOWN` 連續 ≥ 10 秒（單純 `SW_THERMAL_SLOWDOWN` 屬 target 調控，不觸發；讀不到 NVML 時略過） | `dual` | 是（同一次啟動裡退單卡） |
 | `dual_degraded` | layer 中途停分眼（既有的 DualDegraded） | `dual` | 否（退成單卡繼續；不記 `works step=dual`，若後續健康則記 `works step=runtime`，outcome 記 `final=runtime result=fallback`） |
 | `second_gpu` | Xid、第二條擷取停送（既有的判斷） | `dual` | 是 |
-| `healthy` | 幀連續送了 20 秒（dual 要兩張卡都送；啟用效能退回且 layer 有送分眼統計時須另等連續 3 則（約 15 秒）每幀 draw ≥ 60 證實分眼、期間無 suspect）、有亮度取樣時看過不黑的幀 | 記 `last_ok`（不降階覆寫較高階步驟，除非較高階失敗過） | — |
+| `healthy` | 幀連續送了 20 秒（dual 要兩張卡都送；啟用效能退回且 layer 有送分眼統計時須另等連續 3 則（約 15 秒）每幀 draw ≥ 20 證實分眼、期間無 suspect）、有亮度取樣時看過不黑的幀、且未發生 `frames_stalled` | 記 `last_ok`（不降階覆寫較高階步驟，除非較高階失敗過） | — |
 
 不歸咎（不記、不往下退）：遊戲從沒出現（Steam 在主機等使用者，HOLD）、開場前遊戲就開著、設定沒切到我們的
 runtime（別的 VR runtime 在用）、使用者停止、主控台沒人或鎖定、使用者自己的 SteamVR 在跑（若為 VipleStream 上一場留下、無活躍場次的閒置 SteamVR，協商時不擋 runtime 路徑，由 runtime precheck 請它退出並等最多 20 秒）、控制 socket／pipe 綁不上、隨附檔缺。
@@ -129,7 +130,7 @@ draw 比例（`split_permille`／`one_gpu_permille`）只是「完全沒分眼�
   非眼別原因只送 A 卡的 draw（如 12-09 實例裡眼睛未認出但仍因旁觀／前置跳過送出約半數 draw 給 A）不計入高 16 位，因此不會誤判成有分眼。
   每幀 draw 少於 20 的視窗（載入、黑畫面）不算好也不算壞。第一則可疑記 `[VIPLE-VR-COMPAT] dual may not be splitting`，
   判定時記 `[VIPLE-VR-COMPAT] dual not splitting appid=…`；僅在 `vr_compat_perf_fallback = enabled` 時記進 (appid, buildid) 的 `failed.dual`（check `dual_not_splitting`）、
-  結束這一次、同一次啟動裡拿掉 layer 單卡重開，且 layer 有送統計時須等連續 3 則（約 15 秒，期間無 `suspect`）每幀 draw ≥ 60 且有分眼的統計證實後才記「可用」（避免載入畫面低 draw 數的短暫高比例誤記 `works step=dual`）。`vr_compat_perf_fallback = disabled`（預設）時僅記 warning log（`- would fall back (perf fallback disabled)`），不記失敗、不退單卡也不阻擋 `works step=dual`。
+  結束這一次、同一次啟動裡拿掉 layer 單卡重開，且 layer 有送統計時須等連續 3 則（約 15 秒，期間無 `suspect`）每幀 draw ≥ 20 且有分眼的統計證實後才記「可用」（與 `split_min_draws` 一致；若進到真正場景後分眼不足仍會觸發 `dual_not_splitting` 記失敗並退回）。`vr_compat_perf_fallback = disabled`（預設）時僅記 warning log（`- would fall back (perf fallback disabled)`），不記失敗、不退單卡也不阻擋 `works step=dual`。
   以 5 秒一則來算，從進 ACTIVE 到退單卡約 20 秒（第 10、15、20 秒三則都壞）。
 
 「第一張幀」用新的 `note_capture_any()`：擷取 server（`vr_linux_capture.cpp`、`vr_win_capture.cpp`）每收下一張幀就記，
@@ -140,7 +141,7 @@ draw 比例（`split_permille`／`one_gpu_permille`）只是「完全沒分眼�
 `vr::compat::note_frame_luma(int mean_y, int max_y, bool full_range)` 接收編排／擷取端的亮度取樣（0–255），並每 10 秒於 debug 層級記錄一次 `mean`/`max`。只有「最大取樣亮度也全黑」（limited range ≤ 32、full range ≤ 16）才算黑畫面，避免偏暗但正常的遊戲場景被誤判：
 
 - Linux／Windows runtime 與雙卡路徑：在 `Sunshine/src/platform/linux/nvenc_cuda.cpp`（`sample_luma()`）於 `convert` 同步後對 Y 平面取 8 列、每 4 像素取 1 點計算平均與最大亮度，並由 `display_linux_vr.cpp`（含單卡與 `linux_vr_dual_device_t` 一卡一眼路徑）餵給 `note_frame_luma()`。
-- Windows SteamVR 路徑：`Sunshine/src/platform/windows/display_vr.cpp`（`luma_maybe_copy()`／`luma_poll_readback()`）約每秒一次將來源 BGRA 貼圖等距 8 列拷貝至小型 staging 貼圖，並以 `D3D11_MAP_FLAG_DO_NOT_WAIT` 非同步讀回、透過 `vr::compat::sample_bgra_luma()` 換算 BT.709 平均與最大亮度後呼叫 `note_frame_luma()`；編排器 SteamVR `ACTIVE` 迴圈亦使用 `evaluate_active()`（`floor=true`），使全黑畫面不記 `works step=steamvr`，滿 60 秒記 `black_frames`。
+- Windows SteamVR 路徑：`Sunshine/src/platform/windows/display_vr.cpp`（`luma_maybe_copy()`／`luma_poll_readback()`）約每秒一次將來源 BGRA 貼圖等距 8 列拷貝至小型 staging 貼圖，並以 `D3D11_MAP_FLAG_DO_NOT_WAIT` 非同步讀回、透過 `vr::compat::sample_bgra_luma()` 換算 BT.709 平均與最大亮度後呼叫 `note_frame_luma()`；編排器 SteamVR `ACTIVE` 迴圈亦使用 `evaluate_active()`（`floor=true`），使全黑畫面不記 `works step=steamvr`，累計有效幀率全黑滿 120 秒記 `black_frames`。
 
 ## 3. 轉換層
 
@@ -172,8 +173,8 @@ OpenComposite 不記不認得的介面，所以 Windows 主要靠開場前的介
 client 在 ORCHESTRATING 期間沒有逾時：server 的 display 送等待畫面（`DualMode::Pattern`），client 停在 loading，
 直到 HMD_ACTIVE 或 ERROR。所以：
 
-- **dual → runtime：同一次啟動裡退。** 一卡一眼的錯（`second_gpu`、`game_exited`／`hello_timeout`／`no_first_frame` 發生在
-  dual 那一次）時，`run_with_ladder()` 結束遊戲、還原守護，再以「不放 layer」重跑一次（`attempt_opts_t::no_layer`）。
+- **dual → runtime：同一次啟動裡退。** 一卡一眼的錯（`second_gpu`、`game_exited`／`no_first_frame`／`frames_stalled`／`black_frames` 發生在
+  dual 那一次；`hello_timeout` 與 `shim` 跟一卡一眼無關，直接記在 `runtime` 並結束）時，`run_with_ladder()` 結束遊戲、還原守護，再以「不放 layer」重跑一次（`attempt_opts_t::no_layer`）。
   串流形狀照協商（兩段位元流、HEVC），runtime 在 xrCreateSession 看到 layer 沒載入就自己擷取並排，display 走 `DualMode::Sbs`
   切成兩眼——跟開發開關 `vr_dual_eye` 不放 layer 的那條路相同。STATE 回到 ORCHESTRATING 從 PRECHECK 再走一遍（舊 client 只看到
   進度又走一次）；另外送 NOTICE 6（`VIPLE_VR_NOTICE_DUAL_GPU_DEGRADED`），reason `0x80`（`VIPLE_VR_DUAL_NOTICE_RELAUNCH_ONE_GPU`），
@@ -188,7 +189,7 @@ client 在 ORCHESTRATING 期間沒有逾時：server 的 display 送等待畫面
   「could not start VR (error 26)」。
 - **Linux 沒有下一步。** 單卡的 runtime 失敗照既有的錯誤碼結束；轉換層不支援（`shim`）時用
   `VIPLE_VR_STATE_CODE_COMPAT_UNSUPPORTED`（27）：「這款遊戲用到 VipleStream 的 VR runtime 還不支援的 OpenVR 功能」。
-  最底一步的 `no_first_frame`／`black_frames` 只記 log、不收場（沒有別的路，收了也只是黑畫面變錯誤畫面）。
+  最底一步的 `no_first_frame`／`black_frames` 只記 log、不收場（沒有別的路，收了也只是黑畫面變錯誤畫面）；`frames_stalled` 則記失敗、結束這一次並通知 client。
 
 client 改動只有 `moonlight-qt/app/streaming/session.cpp` 的兩個錯誤訊息與一個 NOTICE 原因；三份 `VipleVr.h` 加了定義。
 Android（Quest）client 沒改：新代碼照「一般錯誤」顯示。

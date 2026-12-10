@@ -93,6 +93,27 @@ namespace vr::compat {
     return linux_host ? s == step_e::runtime : s == step_e::steamvr;
   }
 
+  /// §VR-COMPAT：可歸咎失敗的紀錄步驟與同次啟動退單卡決策
+  struct failure_route_t {
+    step_e record_step = step_e::runtime;
+    bool relaunch_one_gpu = false;
+  };
+
+  /// §VR-COMPAT：決定一個可歸咎的失敗要記在階梯的哪一步、以及是否應在同一次啟動裡從 dual 退回單卡重開。
+  /// shim／shim_scan／hello_timeout 與一卡一眼無關：記在 runtime、不重開成單卡；
+  /// 其餘於 dual 步驟發生的失敗才記在 dual 並允許同次退單卡。
+  inline failure_route_t route_compat_failure(step_e current_step, std::string_view check) {
+    failure_route_t r;
+    if (check == "shim" || check == "shim_scan" || check == "hello_timeout") {
+      r.record_step = step_e::runtime;
+      r.relaunch_one_gpu = false;
+      return r;
+    }
+    r.record_step = current_step;
+    r.relaunch_one_gpu = (current_step == step_e::dual);
+    return r;
+  }
+
   // ── 紀錄 ────────────────────────────────────────────────────────────────
 
   struct step_result_t {

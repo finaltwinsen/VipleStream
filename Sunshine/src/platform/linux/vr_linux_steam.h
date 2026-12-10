@@ -16,6 +16,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <initializer_list>
+#include <map>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -50,9 +51,14 @@ namespace platf::linux_vr {
     return (state_flags & 4u) != 0;
   }
 
-  /// Steam 自己的工具（Proton、Steam Linux Runtime、Steamworks 共用元件、SteamVR）：商店查不到它們時快取記成
-  /// tracked=true，不排除會被當成 VR 遊戲列出來
+  /// Steam 自己的工具（Proton、Steam Linux Runtime、Legacy Steam Runtime、Steamworks 共用元件、SteamVR）
   bool is_steam_tool(const steam_app_t &app);
+
+  /// 解析 steamapps.vrmanifest 內容，回傳 appid → "VR"｜"openxr"
+  std::map<std::string, std::string> parse_vr_manifest(std::string_view json_text);
+
+  /// 讀 <steam_root>/config/steamapps.vrmanifest（讀不到或解析失敗回空 map）
+  std::map<std::string, std::string> vr_manifest_app_ids(const std::filesystem::path &steam_root);
 
   /// librarycache 的圖：<appid>/<base>.jpg、<appid>/<雜湊>/<base>.jpg、<appid>_<base>.jpg，以及語系版 <base>_<語系>.jpg。
   /// 依 bases 順序找，同名多處取最新。找不到回空字串（同 Windows 掃描器的規則）

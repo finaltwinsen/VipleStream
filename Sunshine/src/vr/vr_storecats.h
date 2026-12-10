@@ -31,6 +31,12 @@ namespace vr::storecats {
   /// §VR-LIST-FRESH：同 vr_only()，但只讀快取、不排查詢（建 app 清單時用）
   std::optional<bool> vr_only_cached(const std::string &appid);
 
+  /**
+   * @brief §VR-LINUX-STEAM：商店明確標示為 VR 遊戲（分類 52 Tracked Controller Support、53 VR Supported 或 54 VR Only）。
+   * @return true＝商店有 VR 分類；false＝商店查不到或無 VR 分類；nullopt＝尚未查到（或舊快取缺此欄），已排背景查詢。
+   */
+  std::optional<bool> store_vr(const std::string &appid, bool background = false);
+
   /// 手動手把選擇（與商店快取同一個檔的 "manual"）
   std::optional<bool> manual_override(const std::string &key);
   void set_manual_override(const std::string &key, bool pad);

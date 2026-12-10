@@ -142,8 +142,26 @@ TEST(LinuxSteam, SteamTools) {
   EXPECT_TRUE(is_steam_tool(app("1628350", "Steam Linux Runtime 3.0 (sniper)")));
   EXPECT_TRUE(is_steam_tool(app("228980", "Steamworks Common Redistributables")));
   EXPECT_TRUE(is_steam_tool(app("250820", "SteamVR")));
+  EXPECT_TRUE(is_steam_tool(app("4690330", "Legacy Steam Runtime")));
+  EXPECT_TRUE(is_steam_tool(app("4690330", "LEGACY STEAM RUNTIME 1.0")));
   EXPECT_FALSE(is_steam_tool(app("488310", "Eleven Table Tennis")));
   EXPECT_FALSE(is_steam_tool(app("494150", "The Thrill of the Fight")));
+}
+
+TEST(LinuxSteam, ParseVrManifestAppIds) {
+  const char *manifest = R"({
+    "applications": [
+      {"app_key": "steam.app.488310", "url": "steam://launch/488310/VR"},
+      {"app_key": "steam.app.546560", "url": "steam://launch/546560/openxr"},
+      {"app_key": "steam.app.250820", "url": "steam://rungameid/250820"},
+      {"app_key": "steam.app.100", "url": "steam://launch/200/VR"}
+    ]
+  })";
+  const auto ids = parse_vr_manifest(manifest);
+  EXPECT_EQ(ids.size(), 2u);
+  EXPECT_EQ(ids.at("488310"), "VR");
+  EXPECT_EQ(ids.at("546560"), "openxr");
+  EXPECT_TRUE(parse_vr_manifest("not json").empty());
 }
 
 TEST(LinuxSteam, ScanMultipleLibraries) {

@@ -127,6 +127,8 @@ namespace platf::linux_vr {
   void note_capture_any();
   /// reset 之後第一張到最近一張隔多久（毫秒）；還沒收到過回 -1
   int64_t capture_any_streamed_ms();
+  /// 任何一眼最近一次收到幀距今多久（毫秒）；reset 之後還沒收到過回 -1
+  int64_t capture_any_frame_age_ms();
   void reset_capture_any();
 
   /// §VR-COMPAT-LOGDROP：runtime／雙卡路徑真正推給編碼端的擷取幀（每次推一幀算 1，雙卡配對後也只算 1；

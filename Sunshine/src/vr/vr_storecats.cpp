@@ -125,10 +125,11 @@ namespace vr::storecats {
     struct fetched_t {
       bool tracked = true;
       bool vr_only = false;
+      bool store_vr = false;  ///< 商店明確有 VR 分類（52/53/54）；查不到或沒有 categories 時為 false
     };
 
-    /// @return 查到的兩個分類；nullopt＝連網或 JSON 失敗（稍後重試，不寫快取）。
-    ///         商店沒有這款、或沒有 categories：tracked=true、vr_only=false（寫進快取，不要一直重查）。
+    /// @return 查到的分類；nullopt＝連網或 JSON 失敗（稍後重試，不寫快取）。
+    ///         商店沒有這款、或沒有 categories：tracked=true（手把維持 VR）、vr_only=false、store_vr=false（不算 VR 遊戲）。
     std::optional<fetched_t> fetch_store(const std::string &appid, std::string *why) {
       CURL *curl = curl_easy_init();  // NOSONAR
       if (!curl) {
@@ -169,32 +170,37 @@ namespace vr::storecats {
       }
       const auto &e = j[appid];
       if (!e.is_object() || !e.value("success", false)) {
-        // 商店沒有這個 app（下架、地區限制）：手把維持 VR（tracked=true）。vrOnly 記 false，否則每次 applist 都重查
+        // 商店沒有這個 app（下架、地區限制、Steam 工具）：手把維持 VR（tracked=true）；store_vr／vrOnly 記 false，避免被當成 VR 遊戲
         *why = "not in store";
-        return fetched_t {true, false};
+        return fetched_t {true, false, false};
       }
       const auto data = e.find("data");
       if (data == e.end() || !data->is_object()) {
         *why = "no categories";
-        return fetched_t {true, false};
+        return fetched_t {true, false, false};
       }
       const auto cats = data->find("categories");
       if (cats == data->end() || !cats->is_array()) {
         *why = "no categories";
-        return fetched_t {true, false};
+        return fetched_t {true, false, false};
       }
-      fetched_t out {false, false};
+      fetched_t out {false, false, false};
       for (const auto &c : *cats) {
         if (!c.is_object()) {
           continue;
         }
-        // 52＝Tracked Controller Support。54＝VR Only（出處不確定，見檔頭）
+        // 52＝Tracked Controller Support、53＝VR Supported、54＝VR Only
         const int id = c.value("id", 0);
         if (id == 52) {
           out.tracked = true;
+          out.store_vr = true;
+        }
+        if (id == 53) {
+          out.store_vr = true;
         }
         if (id == 54) {
           out.vr_only = true;
+          out.store_vr = true;
         }
       }
       if (!out.tracked) {
@@ -265,6 +271,7 @@ namespace vr::storecats {
         BOOST_LOG(info) << "[VIPLE-VR-PADMODE] store lookup " << appid
                         << ": tracked=" << (fetched->tracked ? "yes" : "no")
                         << " vrOnly=" << (fetched->vr_only ? "yes" : "no")
+                        << " storeVr=" << (fetched->store_vr ? "yes" : "no")
                         << (why.empty() ? "" : " (" + why + ")");
         reload_locked();
         if (!g_db.is_object()) {
@@ -273,7 +280,7 @@ namespace vr::storecats {
         if (!g_db.contains("store") || !g_db["store"].is_object()) {
           g_db["store"] = nlohmann::json::object();
         }
-        g_db["store"][appid] = {{"tracked", fetched->tracked}, {"vrOnly", fetched->vr_only}, {"t", unix_now()}};
+        g_db["store"][appid] = {{"tracked", fetched->tracked}, {"vrOnly", fetched->vr_only}, {"storeVr", fetched->store_vr}, {"t", unix_now()}};
         g_retry_after.erase(appid);
         save_locked();
       }
@@ -361,6 +368,26 @@ namespace vr::storecats {
         return (*e)["vrOnly"].get<bool>();
       }
     }
+    return std::nullopt;
+  }
+
+  std::optional<bool> store_vr(const std::string &appid, bool background) {
+    if (!app_id_ok(appid)) {
+      return false;
+    }
+    std::lock_guard lk(g_mtx);
+    load_locked();
+    if (const auto *e = store_entry_locked(appid)) {
+      if (e->contains("storeVr") && (*e)["storeVr"].is_boolean()) {
+        return (*e)["storeVr"].get<bool>();
+      }
+      // 舊快取已知 vrOnly=true 時直接視為 VR 遊戲，避免已知 VR Only 遊戲在補查完成前掉出清單；
+      // 若為舊快取且 vrOnly!=true，無法區分「確實有分類 52」與「當時查不到商店預設 tracked=true」，須排背景重查
+      if (e->contains("vrOnly") && (*e)["vrOnly"].is_boolean() && (*e)["vrOnly"].get<bool>()) {
+        return true;
+      }
+    }
+    enqueue_locked(appid, background);
     return std::nullopt;
   }
 

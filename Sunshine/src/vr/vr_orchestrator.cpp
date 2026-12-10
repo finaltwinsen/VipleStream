@@ -976,6 +976,9 @@ namespace vr::orchestrator {
       bool split_not_splitting_logged = false;
       ::vr::compat::overheat_judge_t overheat_judge;
       bool thermal_limits_logged = false;
+      ::vr::compat::black_judge_t black_judge;
+      int64_t black_fps_prev_ms = -1;
+      uint64_t black_fps_prev_frames = 0;
       ::vr::compat::shim_watch_t shim;
       steady::time_point active_t0 {};
       outcome_tracker_t *outcome = nullptr;  ///< §VR-COMPAT-LOGDROP：所屬啟動的結果追蹤
@@ -1007,6 +1010,9 @@ namespace vr::orchestrator {
         split_not_splitting_logged = false;
         overheat_judge = {};
         thermal_limits_logged = false;
+        black_judge = {};
+        black_fps_prev_ms = -1;
+        black_fps_prev_frames = 0;
         target_fps = job.neg.params.hz > 0 ? static_cast<double>(job.neg.params.hz) : 0.0;
         baseline_single_fps = 0.0;
         baseline_target_fps = 0.0;
@@ -1162,7 +1168,8 @@ namespace vr::orchestrator {
             out.kind = verdict_e::failed;
             out.check = "shim";
             out.reason = sv.reason;
-            out.end_session = !::vr::compat::is_floor(step_e::runtime, linux_host);
+            // 轉換層已放棄或缺少核心介面：即使在最底一步也結束場次並通知 client，不再留在 ACTIVE 卡住且阻斷後續判斷
+            out.end_session = true;
             return out;
           }
         }
@@ -1259,23 +1266,44 @@ namespace vr::orchestrator {
             }
           }
         }
-        if (healthy) {
-          return out;
+        const int64_t now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(steady::now() - active_t0).count();
+        const auto pushed_now = platf::linux_vr::capture_pushed_stats();
+        double recent_fps = -1.0;
+        if (black_fps_prev_ms >= 0 && now_ms > black_fps_prev_ms && pushed_now.frames >= black_fps_prev_frames) {
+          recent_fps = static_cast<double>(pushed_now.frames - black_fps_prev_frames) * 1000.0 /
+                       static_cast<double>(now_ms - black_fps_prev_ms);
         }
+        black_fps_prev_ms = now_ms;
+        black_fps_prev_frames = pushed_now.frames;
+
         active_obs_t o;
-        o.since_hello_ms = std::chrono::duration_cast<std::chrono::milliseconds>(steady::now() - active_t0).count();
+        o.since_hello_ms = now_ms;
         o.game_alive = game_alive;
         o.streamed_ms = platf::linux_vr::capture_any_streamed_ms();
-        const luma_state_t ls = luma_state();
-        o.luma_available = ls.available;
-        o.luma_bright_seen = ls.bright_seen;
-        o.luma_dark_ms = ls.dark_ms;
+        o.any_frame_age_ms = platf::linux_vr::capture_any_frame_age_ms();
         o.dual_layer = running_dual_layer();
         o.dual_degraded = dual_degraded;
+        if (o.dual_layer) {
+          o.eye0_frame_age_ms = platf::linux_vr::capture_frame_age_ms(0);
+          o.eye1_frame_age_ms = platf::linux_vr::capture_frame_age_ms(1);
+        }
         o.eye1_streamed_ms = platf::linux_vr::capture_streamed_ms(1);
         o.split_reports = split_seen;
         o.split_good = split_judge.good_seen;
         o.floor = floor();
+
+        if (healthy) {
+          if (const verdict_t sv = judge_frames_stalled(o, lim); sv.kind == verdict_e::failed) {
+            active_failed = true;
+            record(sv.check, sv.reason, sv.dual_only ? std::optional<step_e>(step_e::dual) : std::nullopt);
+            return sv;
+          }
+          return out;
+        }
+        const luma_state_t ls = luma_state();
+        o.luma_available = ls.available;
+        o.luma_bright_seen = ls.bright_seen;
+        o.luma_dark_ms = judge_black_step(black_judge, {now_ms, ls.available, ls.bright_seen, recent_fps}, lim);
         const verdict_t v = evaluate_active(o, lim);
         switch (v.kind) {
           case verdict_e::healthy:
@@ -1931,8 +1959,10 @@ namespace vr::orchestrator {
           if (!compat.shim.unknown_list().empty()) {
             why += " (OpenComposite lacks " + compat.shim.unknown_list() + ")";
           }
-          compat.record(f == wrt::wait_fail_e::game_exited ? "game_exited" : "hello_timeout", why);
-          return fail_compat(code, why, compat.step == ::vr::compat::step_e::dual, false);
+          const char *chk = f == wrt::wait_fail_e::game_exited ? "game_exited" : "hello_timeout";
+          const auto route = ::vr::compat::route_compat_failure(compat.effective(), chk);
+          compat.record(chk, why, route.record_step);
+          return fail_compat(code, why, route.relaunch_one_gpu, false);
         }
         return fail(code, wrt::wait_failure_name(f));
       }
@@ -2035,7 +2065,8 @@ namespace vr::orchestrator {
         finish("health check failed");
         // 一卡一眼那一次的錯（轉換層除外）同一次啟動裡可以退單卡再試；單卡的錯下一場換 SteamVR
         const bool shim = compat_fail->check == "shim";
-        return fail_compat(VIPLE_VR_STATE_CODE_COMPAT_NEXT_MODE, compat_fail->reason, !shim && compat.effective() == ::vr::compat::step_e::dual, shim);
+        const auto route = ::vr::compat::route_compat_failure(compat.effective(), compat_fail->check);
+        return fail_compat(VIPLE_VR_STATE_CODE_COMPAT_NEXT_MODE, compat_fail->reason, route.relaunch_one_gpu, shim);
       }
       if (game_gone) {
         BOOST_LOG(info) << "[VIPLE-VR-ORCH] step=game-exited result=ok reason=no runtime connection or process of appid=" << appid << " left - ending the session";
@@ -2481,8 +2512,10 @@ namespace vr::orchestrator {
             if (!compat.shim.unknown_list().empty()) {
               why += " (xrizer lacks " + compat.shim.unknown_list() + ")";
             }
-            compat.record(f == lvr::wait_fail_e::game_exited ? "game_exited" : "hello_timeout", why);
-            return fail_compat(lvr::wait_failure_code(f), why, compat.step == ::vr::compat::step_e::dual, false);
+            const char *chk = f == lvr::wait_fail_e::game_exited ? "game_exited" : "hello_timeout";
+            const auto route = ::vr::compat::route_compat_failure(compat.effective(), chk);
+            compat.record(chk, why, route.record_step);
+            return fail_compat(lvr::wait_failure_code(f), why, route.relaunch_one_gpu, false);
           }
           return fail(lvr::wait_failure_code(f), lvr::wait_failure_name(f));
         }
@@ -2584,10 +2617,12 @@ namespace vr::orchestrator {
       if (compat_fail) {
         BOOST_LOG(error) << "[VIPLE-VR-COMPAT] " << compat_fail->check << ": " << compat_fail->reason << " - ending this attempt";
         finish("health check failed");
-        // Linux 只有一卡一眼那一次會走到這裡（單卡是最底一步，健康檢查不收場）：同一次啟動裡退單卡再試
         const bool shim = compat_fail->check == "shim";
-        return fail_compat(shim ? VIPLE_VR_STATE_CODE_COMPAT_UNSUPPORTED : VIPLE_VR_STATE_CODE_DUAL_GPU_FAILED, compat_fail->reason,
-                           !shim && compat.effective() == ::vr::compat::step_e::dual, shim);
+        const auto route = ::vr::compat::route_compat_failure(compat.effective(), compat_fail->check);
+        const uint16_t code = shim                   ? VIPLE_VR_STATE_CODE_COMPAT_UNSUPPORTED :
+                              route.relaunch_one_gpu ? VIPLE_VR_STATE_CODE_DUAL_GPU_FAILED :
+                                                       VIPLE_VR_STATE_CODE_IPC_UNAVAILABLE;
+        return fail_compat(code, compat_fail->reason, route.relaunch_one_gpu, shim);
       }
       if (game_gone) {
         BOOST_LOG(info) << "[VIPLE-VR-ORCH] step=game-exited result=ok reason=no processes of appid=" << appid << " left - ending the session";
@@ -3248,6 +3283,7 @@ namespace vr::orchestrator {
         }
       };
       std::optional<steady::time_point> steamvr_ok_since;
+      ::vr::compat::black_judge_t steamvr_black_judge;
       std::optional<steady::time_point> steamvr_stream_t0;
       int64_t steamvr_streamed_ms = 0;
       double steamvr_fps_sum = 0.0;
@@ -3298,7 +3334,7 @@ namespace vr::orchestrator {
         }
         const auto s = bridge::status();
         // §VR-COMPAT：SteamVR 路徑連續呈現 20 秒、已有場景程式且有不黑的畫面＝這一步可用（記 works step=steamvr）；
-        // 若連續 60 秒全黑則記 black_frames（SteamVR 是最底一步，不收場、之後畫面正常照樣記可用）
+        // 若全黑於有效幀率期間累計滿 120 秒則記 black_frames（SteamVR 是最底一步，不收場、之後畫面正常照樣記可用）
         if (compat_appid != 0) {
           const auto now = steady::now();
           if (!holding && s.connected && !s.peer_is_selftest && s.hmd_presenting && s.scene_pid != 0) {
@@ -3310,11 +3346,11 @@ namespace vr::orchestrator {
               steamvr_stream_t0 = now;
             }
             outcome.data.streamed_sec = steamvr_streamed_ms / 1000;
+            const auto ch_now = bridge::capture_health();
             if (now - steamvr_fps_last >= 1s) {
               steamvr_fps_last = now;
-              const auto ch = bridge::capture_health();
-              if (ch.pushed_fps > 0) {
-                steamvr_fps_sum += static_cast<double>(ch.pushed_fps);
+              if (ch_now.pushed_fps > 0) {
+                steamvr_fps_sum += static_cast<double>(ch_now.pushed_fps);
                 ++steamvr_fps_n;
                 outcome.data.mean_fps = steamvr_fps_sum / static_cast<double>(steamvr_fps_n);
               }
@@ -3331,7 +3367,8 @@ namespace vr::orchestrator {
                 const ::vr::compat::luma_state_t ls = ::vr::compat::luma_state();
                 obs.luma_available = ls.available;
                 obs.luma_bright_seen = ls.bright_seen;
-                obs.luma_dark_ms = ls.dark_ms;
+                obs.luma_dark_ms = ::vr::compat::judge_black_step(
+                  steamvr_black_judge, {cont_ms, ls.available, ls.bright_seen, static_cast<double>(ch_now.pushed_fps)});
                 obs.floor = true;
                 const ::vr::compat::verdict_t v = ::vr::compat::evaluate_active(obs);
                 if (v.kind == ::vr::compat::verdict_e::healthy) {
@@ -3351,6 +3388,7 @@ namespace vr::orchestrator {
             steamvr_ok_since.reset();
             if (!compat_ok) {
               ::vr::compat::reset_luma();
+              steamvr_black_judge = {};
             }
           }
         }

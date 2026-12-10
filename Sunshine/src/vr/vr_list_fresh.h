@@ -17,6 +17,7 @@
  */
 #pragma once
 
+#include <cctype>
 #include <map>
 #include <optional>
 #include <set>
@@ -133,6 +134,59 @@ namespace vr::list_fresh {
       }
     }
     return true;
+  }
+
+  /// §VR-LINUX-STEAM：判斷名稱是否為 Steam 自己的工具（不分大小寫的前綴比對）
+  inline bool is_steam_tool_name(std::string_view name) {
+    static constexpr const char *kPrefixes[] = {"proton", "steam linux runtime", "steamworks common", "steamvr", "legacy steam runtime"};
+    std::string lower;
+    lower.reserve(name.size());
+    for (const char ch : name) {
+      lower.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(ch))));
+    }
+    for (const char *p : kPrefixes) {
+      if (lower.rfind(p, 0) == 0) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /// §VR-LINUX-STEAM：判斷 Steam app 是否為平台工具（250820 SteamVR、228980 共用元件、或名稱符合工具前綴）
+  inline bool is_steam_tool(std::string_view app_id, std::string_view name) {
+    if (app_id == k_steamvr_app_id || app_id == "228980") {
+      return true;
+    }
+    return is_steam_tool_name(name);
+  }
+
+  /// §VR-LINUX-STEAM：Linux VR 清單的納入證據（純資料）
+  struct linux_vr_evidence_t {
+    bool steam_tool = false;
+    bool in_vrmanifest = false;  ///< 在 steamapps.vrmanifest 裡
+    bool in_vr_shortcut = false;  ///< 在 vr_shortcuts 裡
+    /// 商店明確有 VR 分類（52/53/54）＝true；商店沒 VR 分類或查不到（not in store／no categories）＝false；還沒查到＝nullopt
+    std::optional<bool> store_vr;
+  };
+
+  enum class linux_vr_decision_e {
+    exclude,  ///< 不是 VR 遊戲或屬 Steam 工具
+    wait_store,  ///< 商店尚未查到且無其他證據，暫不列入
+    include,  ///< 列入 Linux VR 清單
+  };
+
+  /// §VR-LINUX-STEAM：商店查不到時預設不算 VR，除非有 vrmanifest 或 vr_shortcuts 等其他 VR 證據；Steam 工具一律排除
+  inline linux_vr_decision_e linux_vr_decide(const linux_vr_evidence_t &ev) {
+    if (ev.steam_tool) {
+      return linux_vr_decision_e::exclude;
+    }
+    if (ev.in_vrmanifest || ev.in_vr_shortcut) {
+      return linux_vr_decision_e::include;
+    }
+    if (!ev.store_vr) {
+      return linux_vr_decision_e::wait_store;
+    }
+    return *ev.store_vr ? linux_vr_decision_e::include : linux_vr_decision_e::exclude;
   }
 
   /// 要問商店「是不是 VR Only」的遊戲：裝了、不在 vrmanifest、不是 SteamVR 本身

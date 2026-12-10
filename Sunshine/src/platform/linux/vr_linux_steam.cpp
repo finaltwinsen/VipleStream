@@ -13,6 +13,8 @@
 #include <sstream>
 #include <system_error>
 
+#include <nlohmann/json.hpp>
+
 // local includes
 // viple::vdf 是 header-only、只用標準函式庫，Windows 掃描器與這裡共用同一份（原檔不搬、不改）
 #include "src/platform/windows/vdf_parser.h"
@@ -151,18 +153,53 @@ namespace platf::linux_vr {
   }
 
   bool is_steam_tool(const steam_app_t &app) {
-    // 250820＝SteamVR（Linux 的 VR 場次不經過它）；228980＝Steamworks Common Redistributables
-    if (app.app_id == "250820" || app.app_id == "228980") {
-      return true;
+    return ::vr::list_fresh::is_steam_tool(app.app_id, app.name);
+  }
+
+  std::map<std::string, std::string> parse_vr_manifest(std::string_view json_text) {
+    std::map<std::string, std::string> ids;
+    const auto j = nlohmann::json::parse(json_text, nullptr, false);
+    if (j.is_discarded() || !j.is_object() || !j.contains("applications") || !j["applications"].is_array()) {
+      return ids;
     }
-    static const char *const kPrefixes[] = {"proton", "steam linux runtime", "steamworks common", "steamvr"};
-    const std::string n = lower(app.name);
-    for (const char *p : kPrefixes) {
-      if (n.rfind(p, 0) == 0) {
-        return true;
+    constexpr std::string_view kKeyPrefix = "steam.app.";
+    constexpr std::string_view kUrlPrefix = "steam://launch/";
+    for (const auto &a : j["applications"]) {
+      if (!a.is_object() || !a.contains("app_key") || !a["app_key"].is_string() || !a.contains("url") || !a["url"].is_string()) {
+        continue;
+      }
+      const std::string key = a["app_key"].get<std::string>();
+      const std::string url = a["url"].get<std::string>();
+      if (key.rfind(kKeyPrefix, 0) != 0 || url.rfind(kUrlPrefix, 0) != 0) {
+        continue;
+      }
+      const std::string key_id = key.substr(kKeyPrefix.size());
+      if (!::vr::list_fresh::numeric_app_id(key_id)) {
+        continue;
+      }
+      const std::string rest = url.substr(kUrlPrefix.size());
+      const size_t slash = rest.find('/');
+      if (slash == std::string::npos) {
+        continue;
+      }
+      const std::string url_id = rest.substr(0, slash);
+      const std::string mode = rest.substr(slash + 1);
+      if (url_id == key_id && (mode == "VR" || mode == "openxr")) {
+        ids[key_id] = mode;
       }
     }
-    return false;
+    return ids;
+  }
+
+  std::map<std::string, std::string> vr_manifest_app_ids(const fs::path &steam_root) {
+    if (steam_root.empty()) {
+      return {};
+    }
+    std::string text;
+    if (!read_text(steam_root / "config" / "steamapps.vrmanifest", &text, 4u << 20)) {
+      return {};
+    }
+    return parse_vr_manifest(text);
   }
 
   std::string find_librarycache_image(const fs::path &lc, const std::string &app_id, std::initializer_list<const char *> bases) {

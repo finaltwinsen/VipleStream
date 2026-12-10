@@ -726,6 +726,11 @@ namespace platf::linux_vr {
     return first == 0 || last == 0 ? -1 : (last - first) / 1000000;
   }
 
+  int64_t capture_any_frame_age_ms() {
+    const int64_t t = g_any_last_ns.load(std::memory_order_relaxed);
+    return t == 0 ? -1 : (steady_ns() - t) / 1000000;
+  }
+
   void note_capture_pushed() {
     const int64_t now = steady_ns();
     int64_t zero = 0;

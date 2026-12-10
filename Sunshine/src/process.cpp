@@ -1941,10 +1941,11 @@ namespace proc {
     };
 
     /**
-     * @brief §VR-LINUX-STEAM：這台主機的 Steam 收藏庫裡、商店分類是 VR 的遊戲（54 VR Only 或 52 Tracked Controller Support）。
+     * @brief §VR-LINUX-STEAM：這台主機的 Steam 收藏庫裡的 VR 遊戲（商店分類 52/53/54，或 steamapps.vrmanifest／vr_shortcuts）。
      *
      * 只讀檔與商店分類快取：快取沒有的遊戲排進不急的背景查詢（不在這個執行緒上連網），查到之後由
-     * refresh_steam_if_changed() 重建清單。Proton、Steam Linux Runtime 等工具先排除（商店查不到時快取記成 tracked）。
+     * refresh_steam_if_changed() 重建清單。Proton、Steam Linux Runtime、Legacy Steam Runtime 等工具一律排除；
+     * 商店查不到時不算 VR，除非有 vrmanifest 或 vr_shortcuts 等其他 VR 證據。
      */
     std::vector<linux_vr_game_t> linux_steam_vr_games() {
       std::vector<linux_vr_game_t> out;
@@ -1952,23 +1953,30 @@ namespace proc {
       if (root.empty()) {
         return out;
       }
+      const auto vr_ids = platf::linux_vr::vr_manifest_app_ids(root);
+      const auto vr_shortcuts = ::vr::shortcuts::parse_warned(config::vr.shortcuts, {});
+      const auto has_shortcut = [&](const std::string &app_id) {
+        for (const auto &e : vr_shortcuts) {
+          if (e.app_id == app_id) {
+            return true;
+          }
+        }
+        return false;
+      };
       for (auto &a : platf::linux_vr::scan_steam_apps(root)) {
         // §VR-COMPAT：協商時查相容性紀錄要知道遊戲現在的 build（這裡在編排器的維護執行緒上，協商只讀記憶體）
         ::vr::compat::note_buildid((uint32_t) std::strtoul(a.app_id.c_str(), nullptr, 10), a.buildid);
-        if (platf::linux_vr::is_steam_tool(a) || !::vr::storecats::app_id_ok(a.app_id)) {
+        if (!::vr::storecats::app_id_ok(a.app_id)) {
           continue;
         }
-        const auto only = ::vr::storecats::vr_only(a.app_id, true);
-        if (!only) {
-          continue;  // 還不知道：已排背景查詢
+        ::vr::list_fresh::linux_vr_evidence_t ev;
+        ev.steam_tool = platf::linux_vr::is_steam_tool(a);
+        ev.in_vrmanifest = vr_ids.count(a.app_id) != 0;
+        ev.in_vr_shortcut = has_shortcut(a.app_id);
+        if (!ev.steam_tool) {
+          ev.store_vr = ::vr::storecats::store_vr(a.app_id, true);
         }
-        bool vr = *only;
-        if (!vr) {
-          // 快取已經有這一筆（vrOnly 有值），tracked() 不會再排查詢
-          const auto tracked = ::vr::storecats::tracked(a.app_id);
-          vr = tracked && *tracked;
-        }
-        if (vr) {
+        if (::vr::list_fresh::linux_vr_decide(ev) == ::vr::list_fresh::linux_vr_decision_e::include) {
           out.push_back({a.app_id, a.name, a.image, a.install_dir.string()});
         }
       }

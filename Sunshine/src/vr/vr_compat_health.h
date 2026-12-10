@@ -50,8 +50,10 @@ namespace vr::compat {
 
   struct limits_t {
     int64_t first_frame_ms = 120000;  ///< runtime 接上之後這麼久都沒有擷取的幀（Proton 第一次編著色器、大遊戲載入要很久）
+    int64_t frames_stalled_ms = 10000;  ///< ACTIVE 且已有幀之後，任一眼連續這麼久沒有新幀（毫秒）
     int64_t healthy_ms = 20000;  ///< 幀連續送了這麼久＝這一步可用（記 ok）
-    int64_t black_ms = 60000;  ///< 送幀之後全黑這麼久（載入畫面常是黑的，要夠長）
+    int64_t black_ms = 120000;  ///< 送幀之後全黑這麼久（載入畫面常是黑的，要夠長）
+    double black_min_fps = 15.0;  ///< 幀率低於這個（慢的載入畫面）不累計全黑時間
     int64_t dual_split_ms = 30000;  ///< 幀送了這麼久，第二張卡那一眼還沒有配對過的幀＝layer 沒分眼
     int dark_luma_limited = 32;  ///< 最大取樣亮度（limited range，黑=16）不超過這個算全黑
     int dark_luma_full = 16;  ///< 最大取樣亮度（full range，黑=0）不超過這個算全黑
@@ -65,7 +67,7 @@ namespace vr::compat {
     uint32_t split_min_permille = 200;  ///< 分到單眼的 draw、因逐眼路由只送一張卡的 draw 都低於 20%＝沒分眼
     uint32_t split_min_draws = 20;  ///< 每幀 draw 少於這個的視窗不算（載入畫面、黑畫面）
     uint32_t split_good_windows = 3;  ///< 記 works step=dual 前，至少要連續幾則「有分眼」且 draw 夠高的視窗
-    uint32_t split_good_min_draws = 60;  ///< 確認分眼統計的每幀 draw 下限（避開載入畫面假高分眼比例）
+    uint32_t split_good_min_draws = 20;  ///< 確認分眼統計的每幀 draw 下限（與 split_min_draws 一致；低於 20 的載入畫面不算）
     int64_t split_legacy_ms = 30000;  ///< 舊 layer 不送統計：這麼久都沒收到就照以前（只看第二張卡有沒有幀）
     // §VR-COMPAT 雙卡效能比較（dual_slower）：分眼確認後量一段持續平均幀率，與同 build 單卡基準比較
     int64_t dual_slower_window_ms = 20000;  ///< 確認分眼後量測的窗口長度（毫秒）
@@ -78,6 +80,9 @@ namespace vr::compat {
     int64_t since_hello_ms = 0;  ///< 進 ACTIVE（runtime 接上）多久了
     bool game_alive = true;
     int64_t streamed_ms = -1;  ///< 第一張擷取的幀到最近一張隔多久（任何模式；-1＝還沒有）
+    int64_t any_frame_age_ms = -1;  ///< 任何一眼最近一幀距今多久（毫秒；-1＝還沒有）
+    int64_t eye0_frame_age_ms = -1;  ///< 一卡一眼左眼最近一幀距今多久（毫秒；-1＝還沒有）
+    int64_t eye1_frame_age_ms = -1;  ///< 一卡一眼右眼最近一幀距今多久（毫秒；-1＝還沒有）
     // 亮度（擷取端的取樣；沒接上時 luma_available=false，這一項不判斷）
     bool luma_available = false;
     bool luma_bright_seen = false;  ///< 看過不黑的幀
@@ -108,6 +113,68 @@ namespace vr::compat {
     bool dual_only = false;  ///< 只是一卡一眼的錯（退單卡）
   };
 
+  /// §VR-COMPAT：ACTIVE 且已有幀之後，任一眼（一卡一眼時兩眼各自）連續 frames_stalled_ms 沒有新幀 → 判 frames_stalled。
+  /// 一卡一眼時記 failed.dual 並同次退單卡；單卡或已是最後一階時也記失敗、結束這一次並通知 client。
+  inline verdict_t judge_frames_stalled(const active_obs_t &o, const limits_t &lim = {}) {
+    verdict_t v;
+    if (!o.game_alive || lim.frames_stalled_ms <= 0) {
+      return v;
+    }
+    const bool eye0_stalled = o.dual_layer && o.eye0_frame_age_ms >= lim.frames_stalled_ms;
+    const bool eye1_stalled = o.dual_layer && o.eye1_frame_age_ms >= lim.frames_stalled_ms;
+    const bool any_stalled = o.any_frame_age_ms >= lim.frames_stalled_ms;
+    if (!eye0_stalled && !eye1_stalled && !any_stalled) {
+      return v;
+    }
+    v.kind = verdict_e::failed;
+    v.check = "frames_stalled";
+    v.end_session = true;
+    v.dual_only = o.dual_layer;
+    if (eye0_stalled && eye1_stalled) {
+      const int64_t s = std::min(o.eye0_frame_age_ms, o.eye1_frame_age_ms) / 1000;
+      v.reason = "captured frames stalled on both eyes (" + std::to_string(s) + " s without a new frame)";
+    } else if (eye0_stalled) {
+      v.reason = "captured frames stalled on the left eye (" + std::to_string(o.eye0_frame_age_ms / 1000) + " s without a new frame)";
+    } else if (eye1_stalled) {
+      v.reason = "captured frames stalled on the right eye (" + std::to_string(o.eye1_frame_age_ms / 1000) + " s without a new frame)";
+    } else {
+      v.reason = "captured frames stalled (" + std::to_string(o.any_frame_age_ms / 1000) + " s without a new frame)";
+    }
+    return v;
+  }
+
+  /// §VR-COMPAT：累計全黑時間——只在亮度取樣可用、未看過亮幀且幀還在正常進來（fps >= black_min_fps）時才累計，
+  /// 避免把低幀率的慢載入畫面誤判成全黑。回傳給 active_obs_t::luma_dark_ms 的毫秒數（不可用或看過亮幀＝-1）。
+  struct black_sample_t {
+    int64_t now_ms = 0;
+    bool luma_available = false;
+    bool bright_seen = false;
+    double fps = -1.0;  ///< < 0＝未知／不累計；>= 0 時需達 black_min_fps 才累計
+  };
+
+  struct black_judge_t {
+    int64_t last_ms = -1;
+    int64_t dark_ms = 0;
+  };
+
+  inline int64_t judge_black_step(black_judge_t &j, const black_sample_t &s, const limits_t &lim = {}) {
+    if (!s.luma_available || s.bright_seen) {
+      j.dark_ms = 0;
+      j.last_ms = s.luma_available ? s.now_ms : -1;
+      return -1;
+    }
+    if (j.last_ms < 0 || s.now_ms < j.last_ms) {
+      j.last_ms = s.now_ms;
+      return j.dark_ms;
+    }
+    const int64_t dt = s.now_ms - j.last_ms;
+    j.last_ms = s.now_ms;
+    if (dt > 0 && std::isfinite(s.fps) && s.fps >= lim.black_min_fps) {
+      j.dark_ms += dt;
+    }
+    return j.dark_ms;
+  }
+
   /// 一次回一個判斷；呼叫端每個 check 只處理一次（同一個 check 之後再回也忽略）
   inline verdict_t evaluate_active(const active_obs_t &o, const limits_t &lim = {}) {
     verdict_t v;
@@ -130,7 +197,8 @@ namespace vr::compat {
       v.dual_only = true;
       return v;
     }
-    if (o.streamed_ms < 0) {
+    const bool has_any_frame = o.streamed_ms >= 0 || o.any_frame_age_ms >= 0 || (o.dual_layer && (o.eye0_frame_age_ms >= 0 || o.eye1_frame_age_ms >= 0));
+    if (!has_any_frame) {
       if (o.since_hello_ms >= lim.first_frame_ms) {
         v.kind = o.floor ? verdict_e::note : verdict_e::failed;
         v.check = "no_first_frame";
@@ -138,6 +206,9 @@ namespace vr::compat {
         v.end_session = !o.floor;
       }
       return v;
+    }
+    if (const verdict_t stalled = judge_frames_stalled(o, lim); stalled.kind == verdict_e::failed) {
+      return stalled;
     }
     if (o.luma_available && !o.luma_bright_seen && o.luma_dark_ms >= lim.black_ms) {
       v.kind = o.floor ? verdict_e::note : verdict_e::failed;

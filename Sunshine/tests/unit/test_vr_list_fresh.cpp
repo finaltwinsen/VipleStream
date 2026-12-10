@@ -232,3 +232,34 @@ TEST(VrListFresh, TrimAppNameHandlesAsciiNbspAndFullWidth) {
   EXPECT_EQ(trim_app_name("   \xC2\xA0\xE3\x80\x80  "), "");
   EXPECT_EQ(trim_app_name(""), "");
 }
+
+TEST(VrListFresh, SteamToolsExcludeLegacySteamRuntimeCaseInsensitively) {
+  using vr::list_fresh::is_steam_tool;
+  EXPECT_TRUE(is_steam_tool("4690330", "Legacy Steam Runtime"));
+  EXPECT_TRUE(is_steam_tool("4690330", "legacy steam runtime (sniper)"));
+  EXPECT_TRUE(is_steam_tool("1493710", "Proton Experimental"));
+  EXPECT_TRUE(is_steam_tool("1628350", "Steam Linux Runtime 3.0 (sniper)"));
+  EXPECT_TRUE(is_steam_tool("228980", "Steamworks Common Redistributables"));
+  EXPECT_TRUE(is_steam_tool("250820", "SteamVR"));
+  EXPECT_FALSE(is_steam_tool("488310", "Eleven Table Tennis"));
+  EXPECT_FALSE(is_steam_tool("494150", "The Thrill of the Fight"));
+}
+
+TEST(VrListFresh, LinuxVrListRejectsStoreLookupMissUnlessOtherEvidenceExists) {
+  using vr::list_fresh::linux_vr_decide;
+  using vr::list_fresh::linux_vr_decision_e;
+
+  // 商店查不到（store_vr = false）且無其他 VR 證據 → 不算 VR（不再因預設 tracked=true 混進清單）
+  EXPECT_EQ(linux_vr_decide({false, false, false, false}), linux_vr_decision_e::exclude);
+  // 還沒查到（nullopt）且無其他證據 → 等待補查
+  EXPECT_EQ(linux_vr_decide({false, false, false, std::nullopt}), linux_vr_decision_e::wait_store);
+  // 商店有明確 VR 分類 → 列入
+  EXPECT_EQ(linux_vr_decide({false, false, false, true}), linux_vr_decision_e::include);
+  // 商店查不到或還沒查到，但有 vrmanifest 或 vr_shortcuts 證據 → 列入（已知 VR 遊戲不掉出清單）
+  EXPECT_EQ(linux_vr_decide({false, true, false, false}), linux_vr_decision_e::include);
+  EXPECT_EQ(linux_vr_decide({false, false, true, false}), linux_vr_decision_e::include);
+  EXPECT_EQ(linux_vr_decide({false, true, false, std::nullopt}), linux_vr_decision_e::include);
+  EXPECT_EQ(linux_vr_decide({false, false, true, std::nullopt}), linux_vr_decision_e::include);
+  // Steam 工具即使有其他旗標仍一律排除
+  EXPECT_EQ(linux_vr_decide({true, true, true, true}), linux_vr_decision_e::exclude);
+}
