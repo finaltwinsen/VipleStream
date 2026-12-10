@@ -290,11 +290,15 @@ Function StopOwnService
 FunctionEnd
 
 ; 檢查有沒有行程載入了 $INSTDIR\vr\ 底下的模組（例如卡住的 VR 遊戲）。有就中止、不動任何檔案。
+; 這時 StopOwnService 已經把服務停了：中止前把它啟回來，原本安裝的版本照常提供服務
+; （2.1.1 驗收實測：沒啟回來的話 host 的服務會一直停著，靜默安裝時使用者也看不到原因）。
 Function CheckVrInUse
   ${If} ${FileExists} "$INSTDIR\vr\*.*"
     !insertmacro PS_STACK "$$vrPrefix = ('$INSTDIR\vr\').ToLowerInvariant(); $$hit = $$false; foreach ($$p in (Get-Process -ErrorAction SilentlyContinue)) { try { foreach ($$m in $$p.Modules) { if ($$m.FileName -and $$m.FileName.ToLowerInvariant().StartsWith($$vrPrefix)) { $$hit = $$true; break } } } catch {}; if ($$hit) { break } }; if ($$hit) { 'in_use' } else { 'ok' }"
     ${If} $0 == "in_use$\r$\n"
     ${OrIf} $0 == "in_use"
+      DetailPrint "Files in $INSTDIR\vr\ are in use; restarting ${SVC} and stopping Setup"
+      !insertmacro PS "Start-Service -Name '${SVC}' -ErrorAction SilentlyContinue"
       MessageBox MB_ICONSTOP "$(TXT_VR_IN_USE)" /SD IDOK
       Abort
     ${EndIf}
