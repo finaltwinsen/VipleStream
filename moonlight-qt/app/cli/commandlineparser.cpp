@@ -278,7 +278,8 @@ const ActionEntry k_Actions[] = {
     {"stream",       GlobalCommandLineParser::StreamRequested,      false},
     {"pair",         GlobalCommandLineParser::PairRequested,        false},
     {"list",         GlobalCommandLineParser::ListRequested,        false},
-    {"fruc-offline", GlobalCommandLineParser::FrucOfflineRequested, false},
+    {"fruc-offline",     GlobalCommandLineParser::FrucOfflineRequested,    false},
+    {"xr-toast-preview", GlobalCommandLineParser::XrToastPreviewRequested, false},
     {"xr-probe",     GlobalCommandLineParser::XrProbeRequested,     true},
     {"v4l2-probe",   GlobalCommandLineParser::V4l2ProbeRequested,   true},
     {"decode-bench", GlobalCommandLineParser::DecodeBenchRequested, true},
@@ -397,6 +398,7 @@ GlobalCommandLineParser::ParseResult GlobalCommandLineParser::parse(const QStrin
         "  stream          Start streaming an app\n"
         "  pair            Pair a new host\n"
         "  fruc-offline    Offline FRUC quality measurement (dev-only)\n"
+        "  xr-toast-preview  Render a headset toast image to PNG (dev-only)\n"
         "  xr-probe        Probe the OpenXR runtime (Steam Frame bring-up)\n"
         "  v4l2-probe      Probe V4L2 stateful video decoders (Steam Frame bring-up)\n"
         "  decode-bench    Benchmark a video decoder on a recorded bitstream (dev)\n"
@@ -1936,6 +1938,37 @@ QString FrucOfflineCommandLineParser::getInputDir() const { return m_InputDir; }
 QString FrucOfflineCommandLineParser::getDumpDir() const { return m_DumpDir; }
 int FrucOfflineCommandLineParser::getWidth() const { return m_Width; }
 int FrucOfflineCommandLineParser::getHeight() const { return m_Height; }
+
+void XrToastPreviewCommandLineParser::parse(const QStringList &args)
+{
+    CommandLineParser parser;
+    parser.setupCommonOptions();
+    parser.setApplicationDescription(
+        "\n"
+        "Render a headset toast image to PNG (dev-only)."
+    );
+    parser.addPositionalArgument("xr-toast-preview", "render a headset toast PNG");
+    parser.addPositionalArgument("out_png", "output PNG file path", "<out.png>");
+    parser.addPositionalArgument("text", "toast text to render", "<text>");
+
+    if (!parser.parse(args)) {
+        parser.showError(parser.errorText());
+    }
+
+    parser.handleUnknownOptions();
+    parser.handleHelpAndVersionOptions();
+
+    const QStringList posArgs = parser.positionalArguments();
+    if (posArgs.length() < 3) {
+        parser.showError("Usage: xr-toast-preview <out.png> <text>");
+    }
+    rejectExtraPositionals(parser, 3);
+    m_OutPath = posArgs.at(1);
+    m_Text = posArgs.at(2);
+    if (m_OutPath.isEmpty()) {
+        parser.showError("Usage: xr-toast-preview <out.png> <text>");
+    }
+}
 
 // §SF-PROBE（M2a）：--json 的共用處理（相對路徑以目前目錄解析成絕對路徑，結尾印的就是實際位置）。
 static QString getJsonPathOption(const CommandLineParser& parser)

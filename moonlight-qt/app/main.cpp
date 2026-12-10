@@ -70,6 +70,7 @@
 #include "cli/probeutil.h"
 #include "cli/v4l2probe.h"
 #include "cli/xrprobe.h"
+#include "streaming/xr/toastimage.h"
 #ifdef HAVE_VR_PLAYER
 #include "streaming/player/playersession.h"  // §VR-PLAYER
 #endif
@@ -1243,7 +1244,8 @@ int main(int argc, char *argv[])
         {
             bool anyAction = isInfoOnly || isCliMode || s_ProbeAction != nullptr;
             for (int i = 1; i < argc && !anyAction; i++) {
-                anyAction = strcmp(argv[i], "fruc-offline") == 0;
+                anyAction = strcmp(argv[i], "fruc-offline") == 0
+                            || strcmp(argv[i], "xr-toast-preview") == 0;
             }
             s_GuiStart = !anyAction;
         }
@@ -2149,6 +2151,7 @@ int main(int argc, char *argv[])
     GlobalCommandLineParser::ParseResult commandLineParserResult = parser.parse(app.arguments());
     switch (commandLineParserResult) {
     case GlobalCommandLineParser::ListRequested:
+    case GlobalCommandLineParser::XrToastPreviewRequested:
         // Don't log to the console since it will jumble the command output
         s_SuppressVerboseOutput = true;
         break;
@@ -2629,6 +2632,22 @@ int main(int argc, char *argv[])
             frucParser.parse(app.arguments());
             int rc = runFrucOffline(frucParser);
             std::_Exit(rc);
+        }
+    case GlobalCommandLineParser::XrToastPreviewRequested:
+        {
+            // 開發用（dev-only）：必須在 QGuiApplication 與內建字型載入之後畫圖
+            XrToastPreviewCommandLineParser toastParser;
+            toastParser.parse(app.arguments());
+            ToastFit fit;
+            const QImage img = renderToastImage(toastParser.text(), 1280, 160, QImage::Format_ARGB32, &fit);
+            if (img.isNull() || !img.save(toastParser.outPath(), "PNG")) {
+                fprintf(stderr, "Error: failed to save toast PNG to %s\n", qPrintable(toastParser.outPath()));
+                fflush(stderr);
+                std::_Exit(1);
+            }
+            printf("font=%d lines=%d fits=%d\n", fit.fontPx, fit.lines, fit.fits ? 1 : 0);
+            fflush(stdout);
+            std::_Exit(0);
         }
     case GlobalCommandLineParser::PlayRequested:
         {

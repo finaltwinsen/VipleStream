@@ -1,6 +1,7 @@
 // VipleStream 2.0 §VR M3a X1 — XrContext 實作。設計見 xrcontext.h。
 
 #include "xrcontext.h"
+#include "toastimage.h"
 #include "xrhotkeyspanel.h"
 #include "backend/sfenv.h"  // §XR-HMD-WAIT：isSteamFrame()
 #include "xrdesktopscreen.h"
@@ -330,21 +331,12 @@ void XrContext::setPlayerSubtitle(const QImage& img)
 void XrContext::showToast(const QString& text, int durationMs)
 {
     // 深色半透明圓角底、白字置中；格式跟 swapchain 對齊，frame thread 上傳時不必轉換
-    QImage img(kToastW, kToastH, shellImageFormat());
-    img.fill(Qt::transparent);
-    {
-        QPainter p(&img);
-        p.setRenderHint(QPainter::Antialiasing, true);
-        p.setRenderHint(QPainter::TextAntialiasing, true);
-        QPainterPath bg;
-        bg.addRoundedRect(QRectF(4, 4, kToastW - 8, kToastH - 8), 36, 36);
-        p.fillPath(bg, QColor(20, 20, 24, 215));
-        QFont f = p.font();
-        f.setPixelSize(52);
-        f.setBold(true);
-        p.setFont(f);
-        p.setPen(Qt::white);
-        p.drawText(QRect(40, 0, kToastW - 80, kToastH), Qt::AlignCenter | Qt::TextWordWrap, text);
+    ToastFit fit;
+    const QImage img = renderToastImage(text, kToastW, kToastH, shellImageFormat(), &fit);
+    if (fit.fontPx < 52) {
+        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                    "[VIPLE-XR-TOAST] fitted font=%d lines=%d fits=%d len=%lld",
+                    fit.fontPx, fit.lines, fit.fits ? 1 : 0, static_cast<long long>(text.size()));
     }
     {
         std::lock_guard<std::mutex> lk(m_ToastMutex);

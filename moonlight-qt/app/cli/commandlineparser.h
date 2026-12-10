@@ -19,6 +19,8 @@ public:
         ListRequested,
         // VipleStream §FRUC-VALIDATE — 離線 FRUC 品質量測模式（dev-only）。
         FrucOfflineRequested,
+        // VipleStream — 頭盔提示框圖片離線預覽（dev-only）。
+        XrToastPreviewRequested,
         // VipleStream 2.0 §SF-PROBE（M2a）— Steam Frame 探測動作。main.cpp 在
         // QGuiApplication 之前就以 QCoreApplication 派發（見 earlyProbeAction），
         // 一般（QGuiApplication）路徑不會看到這三個值。
@@ -198,6 +200,21 @@ private:
     QString m_DumpDir;
     int m_Width = 0;
     int m_Height = 0;
+};
+
+// 開發用（dev-only）：把頭盔提示圖算繪成 1280x160 PNG，檢查自動縮字與換行結果。
+// 用法：viplestream xr-toast-preview <out.png> <text>
+class XrToastPreviewCommandLineParser
+{
+public:
+    void parse(const QStringList &args);
+
+    QString outPath() const { return m_OutPath; }
+    QString text() const { return m_Text; }
+
+private:
+    QString m_OutPath;
+    QString m_Text;
 };
 
 // VipleStream 2.0 §SF-PROBE（M2a）— Steam Frame 探測動作的命令列（dev）。

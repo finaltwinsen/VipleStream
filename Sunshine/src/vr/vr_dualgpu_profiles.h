@@ -95,10 +95,7 @@ namespace vr::dualgpu {
      "VIPLE_MIRROR_VRAM_LAZY=0\n"
      "VIPLE_MIRROR_VRAM_MINHEAP=0\n"},
     // ── 以下 12-08 冒煙測試（模擬頭盔、每眼 1440@90、各 5 分鐘），都是 DXVK／D3D11 經 xrizer ──
-    // Moss（846470）與 Moss: Book II（2059670）12-08 先拿掉：這兩款（Unreal，兩眼並排畫在同一張貼圖，走 layer 的並排判斷
-    // mp_sbs_set）每眼 1440@90 的冒煙測試有過，但當天每眼 2160@144 一卡一眼時，測試主機兩次在它們啟動後十幾秒整機斷線
-    // （06:32 Moss: Book II、08:58 Moss；核心紀錄沒有錯誤訊息）。同一台機器其他幾款與單卡模式都沒有發生。原因查清楚、
-    // 能穩定重複啟動之前不放回來——不在清單的遊戲自動走單卡
+    // Moss 兩款 12-08 曾因測試主機整機斷線拿掉，查明原因後重新加入，見下面 12-10 那段
     // Unity：立體繪圖一次畫兩眼，layer 改寫出單眼版（MVS 統計：立體繪圖層全部分眼）
     {810500, "PowerBeatsVR", "smoke", platform_e::both, kTrialLayer},
     {2494440, "Toy Trains", "smoke", platform_e::both, kTrialLayer},

@@ -28,8 +28,8 @@
   - xrizer 原始碼鏡像放 GitHub 固定 tag（發佈時由使用者決定上傳）；IPC 拆跨平台（Windows：DXVK＋OpenComposite＋自己的 runtime）。
   - 12-08 逐款冒煙測試（模擬頭盔，每眼 1440@90）之後白名單多了六款 `smoke` 級（Moss、Moss: Book II、PowerBeatsVR、Toy Trains、
     Tiny Flock、Sword Trip），用保守設定。要升級的話每款做逐像素核對（`VIPLE_MIRROR_MP_VERIFY`）再調顯示記憶體三項；真頭盔每款戴一次。
-  - **Moss、Moss: Book II 12-08 已從白名單拿掉**：每眼 2160@144 一卡一眼時，測試主機兩次在它們啟動後十幾秒整機斷線（核心紀錄
-    沒有錯誤訊息；其他幾款與單卡沒事）。要先查出原因、能穩定重複啟動才放回來。
+  - Moss、Moss: Book II：12-08 測試主機兩次整機斷線，後來查明是那台的電源（兩張卡同時滿載的瞬間功耗），與遊戲無關；
+    2.0.564 起放回清單，但只限 Linux（Windows 兩張卡沒有分工，見下面）。
   - 兩眼並排的遊戲（Unreal：Moss 兩款）目前幾乎所有 draw 兩張卡都畫（viewport 跨中線，多半是 instanced stereo），第二張卡只分擔
     右眼的擷取與編碼。要省到算圖得認出它的單眼版（像 Unity 那條的 shader 改寫）。先量：`dual-test.conf` 的
     `layer_extra = VIPLE_MIRROR_MVS=2` 看 `MVS-STAT` 的 draw 分類。
@@ -39,7 +39,8 @@
     - Assetto Corsa Competizione 右眼明顯比左眼暗（平均亮度約 27 對 51），推測是遊戲的自動曝光在兩張卡上算得不一樣；
     - Sword Trip 在遊戲卸載 OpenXR 時當掉，下一場會自動退回 SteamVR；
     - Tilt Brush 只看到黑底和控制器（使用者 12-11：先不處理）；
-    - 頭盔裡的協商提示（notice 7）要戴上才看得到，還沒有人看過。
+    - 頭盔裡的協商提示（notice 7）要戴上才看得到，還沒有人看過。2.0.571 起提示框會自動縮字（原本英文多數要三行、
+      超出框被切掉），用 `xr-toast-preview` 把 30 個語系都畫過、全部放得下；實際頭盔畫面等使用者戴上看。
   - runtime 單卡路徑遇到動態解析度時，每次 imageRect 改變都重建擷取環，沒有次數上限（`viple_xr_capture.h`）。
     要改成 layer 2.0.569 的做法：新尺寸穩定 30 幀才重建，其餘時間縮放進現有的環。
   - 「自動」之後要對所有遊戲走相容階梯（12-10 使用者決定；2.1.1 先只對清單上的遊戲開雙卡）。要先補兩樣：
