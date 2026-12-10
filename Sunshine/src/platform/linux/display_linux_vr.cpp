@@ -37,6 +37,9 @@
 #include "src/vr/vr_game_mv_job.h"
 #if defined(SUNSHINE_BUILD_VULKAN)
   #include "src/platform/linux/vr_fruc_mv_vk.h"
+  #if !defined(_WIN32)
+    #include <vulkan/vulkan.h>
+  #endif
 #endif
 
 #include <optional>
@@ -137,6 +140,92 @@ namespace platf::linux_vr {
     }
 #endif
 
+#if !defined(_WIN32)
+    /// 暖機時依 runtime 預設交給遊戲的 Vulkan 實體裝置（列舉順序第 gpu_index 張）比對 CUDA UUID；行程內快取。
+    int warmup_cuda_device_from_vulkan(std::string *why) {
+      struct Cache {
+        std::once_flag once;
+        int cuda_dev = -1;
+        std::string note;
+      };
+      static Cache cache;
+      std::call_once(cache.once, [] {
+  #if !defined(SUNSHINE_BUILD_VULKAN)
+        cache.note = "Vulkan support disabled at build time";
+  #else
+        VkApplicationInfo app {VK_STRUCTURE_TYPE_APPLICATION_INFO};
+        app.pApplicationName = "sunshine-vr-warmup";
+        app.apiVersion = VK_API_VERSION_1_1;
+        const char *iext[] = {
+          VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME,
+          VK_KHR_EXTERNAL_MEMORY_CAPABILITIES_EXTENSION_NAME,
+        };
+        VkInstanceCreateInfo ici {VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
+        ici.pApplicationInfo = &app;
+        ici.enabledExtensionCount = 2;
+        ici.ppEnabledExtensionNames = iext;
+        VkInstance inst = VK_NULL_HANDLE;
+        VkResult r = vkCreateInstance(&ici, nullptr, &inst);
+        if (r != VK_SUCCESS) {
+          ici.enabledExtensionCount = 0;
+          ici.ppEnabledExtensionNames = nullptr;
+          r = vkCreateInstance(&ici, nullptr, &inst);
+        }
+        if (r != VK_SUCCESS || inst == VK_NULL_HANDLE) {
+          cache.note = "vkCreateInstance failed (" + std::to_string(static_cast<int>(r)) + ")";
+          return;
+        }
+        uint32_t count = 0;
+        r = vkEnumeratePhysicalDevices(inst, &count, nullptr);
+        if (r != VK_SUCCESS || count == 0) {
+          vkDestroyInstance(inst, nullptr);
+          cache.note = "vkEnumeratePhysicalDevices found no devices";
+          return;
+        }
+        std::vector<VkPhysicalDevice> devs(count);
+        r = vkEnumeratePhysicalDevices(inst, &count, devs.data());
+        if (r != VK_SUCCESS || count == 0) {
+          vkDestroyInstance(inst, nullptr);
+          cache.note = "vkEnumeratePhysicalDevices failed (" + std::to_string(static_cast<int>(r)) + ")";
+          return;
+        }
+        // runtime 預設交給遊戲的是 Vulkan 列舉第 gpu_index 張（server 未使用 runtime.conf，預設為 0）
+        constexpr uint32_t gpu_index = 0;
+        const uint32_t idx = gpu_index < count ? gpu_index : 0;
+        VkPhysicalDeviceIDProperties id {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES};
+        VkPhysicalDeviceProperties2 p2 {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
+        p2.pNext = &id;
+        vkGetPhysicalDeviceProperties2(devs[idx], &p2);
+        const std::string vk_name = p2.properties.deviceName;
+        vkDestroyInstance(inst, nullptr);
+        bool all_zero = true;
+        for (uint8_t b : id.deviceUUID) {
+          if (b != 0) {
+            all_zero = false;
+            break;
+          }
+        }
+        if (all_zero) {
+          cache.note = "Vulkan device[" + std::to_string(idx) + "] '" + vk_name + "' has zero UUID";
+          return;
+        }
+        std::string cuda_err;
+        const int found = NvencCuda::find_device_by_uuid(id.deviceUUID, nullptr, 0, &cuda_err);
+        if (found < 0) {
+          cache.note = "Vulkan device[" + std::to_string(idx) + "] '" + vk_name + "' has no CUDA match (" + cuda_err + ")";
+          return;
+        }
+        cache.cuda_dev = found;
+        cache.note = "Vulkan device[" + std::to_string(idx) + "] '" + vk_name + "' -> CUDA " + std::to_string(found);
+  #endif
+      });
+      if (why) {
+        *why = cache.note;
+      }
+      return cache.cuda_dev;
+    }
+#endif
+
     int choose_cuda_device() {
       uint8_t uuid[16];
       bool have = false;
@@ -169,11 +258,17 @@ namespace platf::linux_vr {
       }
       return 0;
 #else
-      const int count = NvencCuda::device_count();
-      if (count >= 2) {
-        return 1;
+      std::string why;
+      const int guess = warmup_cuda_device_from_vulkan(&why);
+      if (guess >= 0) {
+        BOOST_LOG(info) << "[VIPLE-VR-LINUX] warm-up GPU guess: CUDA device " << guess << " (" << why << ")";
+        return guess;
       }
-      return 0;
+      const int count = NvencCuda::device_count();
+      const int fallback = count >= 2 ? 1 : 0;
+      BOOST_LOG(info) << "[VIPLE-VR-LINUX] warm-up GPU guess: fallback to CUDA device " << fallback
+                      << " of " << count << " (" << why << ")";
+      return fallback;
 #endif
     }
 
