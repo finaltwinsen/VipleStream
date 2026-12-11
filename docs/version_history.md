@@ -4,7 +4,6 @@
 
 Part of the [VipleStream README](../README.md). One line per release, newest first.
 
-<!-- 2.1.1 這一列的日期是暫定，發佈時改成實際日期 -->
 
 | Version | Highlights |
 |---|---|
