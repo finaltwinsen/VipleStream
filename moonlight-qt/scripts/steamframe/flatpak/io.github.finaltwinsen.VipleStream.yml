@@ -315,6 +315,23 @@ modules:
         url: https://github.com/yt-dlp/yt-dlp/releases/download/2026.08.19/yt-dlp
         sha256: 1fa6733c37ea6fb51c99ad8fe785e7b7e5f3246c9b980230329d4fb72ed8d4d6
 
+  # 舊版 flatpak-builder（Ubuntu 24.04 的 1.4.2）會把上面的 cmake 模組裝到 /app/lib64，SDK 的 pkg-config 與動態連結器
+  # 只找 /app/lib，viplestream 的 qmake 就找不到 SDL2_ttf 等套件。這裡把 /app/lib64 的函式庫、.pc、cmake 設定連到
+  # /app/lib。新版 flatpak-builder 裝在 /app/lib，沒有 /app/lib64，這個模組什麼都不做
+  - name: lib64-compat
+    buildsystem: simple
+    build-commands:
+      - |
+        if [ -d /app/lib64 ]; then
+          mkdir -p /app/lib/pkgconfig /app/lib/cmake
+          for f in /app/lib64/*.so* /app/lib64/*.a; do [ -e "$f" ] && ln -sf "$f" /app/lib/; done
+          for f in /app/lib64/pkgconfig/*.pc; do [ -e "$f" ] && ln -sf "$f" /app/lib/pkgconfig/; done
+          for d in /app/lib64/cmake/*; do [ -d "$d" ] && ln -sfn "$d" /app/lib/cmake/; done
+          echo "lib64-compat: linked $(ls /app/lib64 | wc -l) entries from /app/lib64"
+        else
+          echo "lib64-compat: no /app/lib64, nothing to do"
+        fi
+
   - name: viplestream
     buildsystem: simple
     build-options:
