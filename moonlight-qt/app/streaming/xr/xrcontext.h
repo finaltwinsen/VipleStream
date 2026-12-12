@@ -313,6 +313,11 @@ public:
     void queueHaptic(uint8_t device, uint32_t durationUs, float frequencyHz, float amplitude);
 #ifdef Q_OS_ANDROID
     void noteQuestHapticRx() { m_QuestHapticRx.fetch_add(1, std::memory_order_relaxed); }
+    // §VIPLE-QUEST-P3：使用者有沒有戴（XR_EXT_user_presence；-1＝runtime 沒回報過、0＝沒戴、1＝戴著）
+    int questUserPresent() const { return m_UserPresent.load(std::memory_order_relaxed); }
+    // §VIPLE-QUEST-P3：結束串流前請 frame thread 送一格全視野黑；ack 之後才可以關 session（shutdown 用）
+    void requestQuestExitBlank() { m_ExitBlankRequested.store(true, std::memory_order_release); }
+    bool questExitBlankShown() const { return m_ExitBlankShown.load(std::memory_order_acquire); }
 #endif
     // §VR-FOVEA：server 在協商回應裡確認的注視點編碼強度（%，100＝關）。main thread 在 /launch 之後設，frame thread 讀
     void setPcvrFoveation(int pct) { m_PcvrFoveaPct.store(pct, std::memory_order_relaxed); }
@@ -1219,5 +1224,26 @@ private:
     void pcvrFlightAfterFrame(bool latched, uint64_t seq);
 #ifdef Q_OS_ANDROID
     std::atomic<uint32_t> m_QuestHapticRx{0};
+    // §VIPLE-QUEST-P3：Quest（Android）的邊界情況
+    // 1) 收尾黑畫面：main thread 設 requested，frame thread 送完之後設 shown
+    std::atomic<bool> m_ExitBlankRequested{false};
+    std::atomic<bool> m_ExitBlankShown{false};
+    bool m_QuestBlackShown = false;  // frame thread：目前送的是不是黑畫面（進入／離開只印一次）
+    XrSwapchain m_QuestBlackSwapchain = XR_NULL_HANDLE;
+    uint32_t m_QuestBlackImageCount = 0;
+    VkImage* m_QuestBlackImages = nullptr;
+    bool m_QuestBlackReady = false;
+    // 2) 有沒有戴（XR_EXT_user_presence 事件）
+    std::atomic<int> m_UserPresent{-1};
+    // 3) 最近一次 xrLocateViews 的 viewStateFlags（frame thread 寫、10 s 行讀）
+    std::atomic<uint64_t> m_LastViewFlags{0};
+    std::atomic<uint64_t> m_LastSpaceFlags{0};
+    // 4) 姿態被擋下／送出的次數（tracking thread 累計），以及 10 s 行上次印到的值
+    std::atomic<uint32_t> m_QuestPoseRejected{0};
+    std::atomic<uint32_t> m_QuestPoseAccepted{0};
+    uint32_t m_QuestPoseRejectedLogged = 0;
+    uint32_t m_QuestPoseAcceptedLogged = 0;
+    // 5) subImage 內縮的第一次 log（一場一次）
+    bool m_LoggedQuestInset = false;
 #endif
 };

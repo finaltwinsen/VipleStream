@@ -6706,14 +6706,58 @@ bool Session::startConnectionAsync()
                 SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                             "[VIPLE-VR-GAZE] dev: --vr-synthetic-gaze - the gaze sent to the host is synthetic (saccades every 0.7 s, pursuit, blinks), not the tracked one");
             }
-            m_VrTracking.setSource([xr, syntheticHmd, syntheticHands, syntheticToss, syntheticGaze, syntheticMenuAt, synthHead, synthStart, puppetPath](VIPLE_VR_TRACKING* s) {
+#ifdef Q_OS_ANDROID
+            // §VIPLE-QUEST-P3：頭盔拿下時維持最後一筆有效 HMD 姿態（只在這條追蹤執行緒存取）
+            struct QuestPoseHold {
+                bool valid = false;
+                VIPLE_VR_POSE pose = {};
+                uint32_t predictNs = 20000000;
+            };
+            auto questHold = std::make_shared<QuestPoseHold>();
+#endif
+            m_VrTracking.setSource([xr, syntheticHmd, syntheticHands, syntheticToss, syntheticGaze, syntheticMenuAt, synthHead, synthStart, puppetPath
+#ifdef Q_OS_ANDROID
+                                    , questHold
+#endif
+                                    ](VIPLE_VR_TRACKING* s) {
                 uint32_t predict = 0;
                 VIPLE_VR_POSE& hmd = s->pose[VIPLE_VR_POSE_HMD];
-                if (!xr->sampleHmd(hmd.pos, hmd.rot, hmd.linVel, hmd.angVel, &predict)) {
-                    return false;
+                const bool sampled = xr->sampleHmd(hmd.pos, hmd.rot, hmd.linVel, hmd.angVel, &predict);
+                if (sampled) {
+                    s->predictNs = predict;
+#ifdef Q_OS_ANDROID
+                    // 有效樣本：記起來，戴回時就是從這裡自然恢復
+                    questHold->valid = true;
+                    questHold->pose = hmd;
+                    questHold->predictNs = predict;
+                    // 明確沒戴（XR_EXT_user_presence＝0）就不宣稱 PRESENCE，讓 host 進入待機／暫停
+                    s->flags = VIPLE_VR_TRK_HMD;
+                    if (xr->questUserPresent() != 0) {
+                        s->flags |= VIPLE_VR_TRK_PRESENCE;
+                    }
+#else
+                    s->flags = VIPLE_VR_TRK_HMD | VIPLE_VR_TRK_PRESENCE;
+#endif
                 }
-                s->flags = VIPLE_VR_TRK_HMD | VIPLE_VR_TRK_PRESENCE;
-                s->predictNs = predict;
+                else {
+#ifdef Q_OS_ANDROID
+                    // 姿態無效或全零（頭盔拿下）：不把 0,0,0 當成有效姿態送出去（host 的鏡頭會跳到地板或原點）。
+                    // 維持最後一筆有效姿態、一筆都還沒有就不送。
+                    // PRESENCE 只在 runtime 明確說有人戴（user presence＝1，例如鏡頭被遮住短暫失去追蹤）時保留；
+                    // 不知道（-1）或沒戴（0）都清掉，讓 host 知道沒有人在看。
+                    if (!questHold->valid) {
+                        return false;
+                    }
+                    hmd = questHold->pose;
+                    s->predictNs = questHold->predictNs;
+                    s->flags = VIPLE_VR_TRK_HMD;
+                    if (xr->questUserPresent() == 1) {
+                        s->flags |= VIPLE_VR_TRK_PRESENCE;
+                    }
+#else
+                    return false;
+#endif
+                }
                 // M4a R2：左右控制器（pose、按鍵、pressCtr、flags active／focused）
                 xr->sampleControllers(s);
                 if (xr->pcvrGazeFovea()) {  // §VR-GAZE-FOVEA：協商成功才取樣（沒開時省掉每秒 ~576 次 xrLocateSpace）

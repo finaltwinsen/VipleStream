@@ -73,6 +73,8 @@ const char* const kExtEyeGaze = "XR_EXT_eye_gaze_interaction";
 #ifdef Q_OS_ANDROID
 const char* const kExtAndroidCreateInstance = "XR_KHR_android_create_instance";
 const char* const kExtTouchControllerPlus = "XR_META_touch_controller_plus";
+// §VIPLE-QUEST-P3：Quest 的「有沒有戴」事件（XR_EXT_user_presence）。沒有這個擴充時用 session state／view flags 推測
+const char* const kExtUserPresence = "XR_EXT_user_presence";
 
 // XR loader 初始化只做一次（整個行程留著 Application context global ref）
 std::mutex g_XrAndroidLoaderMu;
@@ -983,7 +985,7 @@ bool XrContext::createInstance(QString* error)
         return false;
     }
     enable.push_back(kExtAndroidCreateInstance);
-    for (const char* opt : {kExtRefresh, kExtCylinder, kExtLocalFloor, kExtTouchControllerPlus}) {
+    for (const char* opt : {kExtRefresh, kExtCylinder, kExtLocalFloor, kExtTouchControllerPlus, kExtUserPresence}) {
         if (has(opt)) {
             enable.push_back(opt);
         }
@@ -1091,6 +1093,10 @@ bool XrContext::createInstance(QString* error)
                 static_cast<unsigned>(XR_VERSION_PATCH(ip.runtimeVersion)),
                 static_cast<unsigned>(XR_VERSION_MAJOR(m_ApiVersion)),
                 static_cast<unsigned>(XR_VERSION_MINOR(m_ApiVersion)));
+    // §VIPLE-QUEST-P3：cylinder 有沒有得用、有沒有 user_presence 擴充（沒有的話「有沒有戴」只能用 state／flags 推測）
+    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-QUEST-P3] extensions: cylinder=%d user_presence=%d",
+                m_EnabledExtensions.contains(QLatin1String(kExtCylinder)) ? 1 : 0,
+                m_EnabledExtensions.contains(QLatin1String(kExtUserPresence)) ? 1 : 0);
 #endif
     return true;
 }
@@ -1916,6 +1922,10 @@ bool XrContext::createQuadSwapchain(QString* error)
     if (m_Options.pcvr) {
         createSolidSwapchain(8, 8, &m_FadeSwapchain, &m_FadeImages, &m_FadeImageCount, "pcvr fade");
     }
+#ifdef Q_OS_ANDROID
+    // §VIPLE-QUEST-P3：沒有影像時的全視野黑（8×8 純色，頭部鎖定）
+    createSolidSwapchain(8, 8, &m_QuestBlackSwapchain, &m_QuestBlackImages, &m_QuestBlackImageCount, "quest blank");
+#endif
     return true;
 }
 
@@ -2055,6 +2065,18 @@ bool XrContext::pollEvents()
                 m_VrCtl->onProfileChanged();
             }
             break;
+#ifdef Q_OS_ANDROID
+        case XR_TYPE_EVENT_DATA_USER_PRESENCE_CHANGED_EXT: {
+            // §VIPLE-QUEST-P3：頭盔戴上／拿下（XR_EXT_user_presence）
+            auto* up = reinterpret_cast<XrEventDataUserPresenceChangedEXT*>(&ev);
+            const int now = up->isUserPresent ? 1 : 0;
+            const int prev = m_UserPresent.exchange(now, std::memory_order_relaxed);
+            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                        "[VIPLE-QUEST-P3] headset %s: user presence %d -> %d (XR_EXT_user_presence)",
+                        now ? "worn" : "taken off", prev, now);
+            break;
+        }
+#endif
         default:
             break;
         }
@@ -2070,6 +2092,10 @@ void XrContext::handleStateChange(XrSessionState state)
 #ifdef Q_OS_ANDROID
     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-QUEST-XR] session state %s -> %s",
                 sessionStateName(m_State.load()), sessionStateName(state));
+    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-QUEST-P3] session state %s -> %s userPresent=%d viewFlags=0x%llx",
+                sessionStateName(m_State.load()), sessionStateName(state),
+                m_UserPresent.load(std::memory_order_relaxed),
+                static_cast<unsigned long long>(m_LastViewFlags.load(std::memory_order_relaxed)));
     if (state == XR_SESSION_STATE_FOCUSED) {
         if (m_VrCtl != nullptr) {
             m_VrCtl->onProfileChanged();
@@ -2870,6 +2896,21 @@ bool XrContext::maybeLogStats(uint64_t nowNs, bool deferPrint)
                          static_cast<unsigned long long>(qImported),
                          static_cast<unsigned long long>(d.frames),
                          sessionStateName(cur.currentState));
+        // §VIPLE-QUEST-P3：有沒有戴（user presence）與 viewStateFlags 的觀察；姿態被擋下的次數有變化才印
+        const uint32_t rejected = m_QuestPoseRejected.load(std::memory_order_relaxed);
+        const uint32_t accepted = m_QuestPoseAccepted.load(std::memory_order_relaxed);
+        const int present = m_UserPresent.load(std::memory_order_relaxed);
+        const uint64_t flags = m_LastViewFlags.load(std::memory_order_relaxed);
+        const uint64_t spaceFlags = m_LastSpaceFlags.load(std::memory_order_relaxed);
+        if (rejected != m_QuestPoseRejectedLogged || accepted != m_QuestPoseAcceptedLogged) {
+            m_QuestPoseRejectedLogged = rejected;
+            m_QuestPoseAcceptedLogged = accepted;
+            m_AsyncLog.postf(
+                "[VIPLE-QUEST-P3] 10s poseRejected=%u (%.2f%% of %u) userPresent=%d viewFlags=0x%llx spaceFlags=0x%llx state=%s",
+                rejected, (rejected + accepted) > 0 ? 100.0 * rejected / (rejected + accepted) : 0.0, rejected + accepted,
+                present, static_cast<unsigned long long>(flags), static_cast<unsigned long long>(spaceFlags),
+                sessionStateName(cur.currentState));
+        }
     }
 #endif
     byLap(1);
@@ -2980,6 +3021,22 @@ bool renderPoseUsable(const float renderRot[4], const float renderPos[3])
     return true;
 }
 }  // namespace
+
+#ifdef Q_OS_ANDROID
+// §VIPLE-QUEST-P3：Quest 的合成器在 subImage.imageRect 貼齊 swapchain 邊緣時，取樣會吃到邊緣外的像素
+// （細線／閃邊）。照 WiVRn 的行為四邊各內縮 1 px。只在 Android 生效；Frame（Linux）維持原本的 rect。
+XrRect2Di questInsetSubRect(const XrRect2Di& r)
+{
+    XrRect2Di out = r;
+    if (out.extent.width > 4 && out.extent.height > 4) {
+        out.offset.x += 1;
+        out.offset.y += 1;
+        out.extent.width -= 2;
+        out.extent.height -= 2;
+    }
+    return out;
+}
+#endif
 
 // §VRDUAL-11A：friend。只包住 xrWaitFrame／xrBeginFrame／xrEndFrame 本體，返回（含例外）就清相位。
 struct XrPhaseScope {
@@ -3373,6 +3430,10 @@ void XrContext::frameThreadMain()
             xrStruct<XrCompositionLayerProjectionView>(XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW)};
         XrCompositionLayerQuad fade = xrStruct<XrCompositionLayerQuad>(XR_TYPE_COMPOSITION_LAYER_QUAD);
         XrCompositionLayerQuad quad = xrStruct<XrCompositionLayerQuad>(XR_TYPE_COMPOSITION_LAYER_QUAD);
+#ifdef Q_OS_ANDROID
+        // §VIPLE-QUEST-P3：沒有影像時的全視野黑（頭部鎖定）
+        XrCompositionLayerQuad questBlack = xrStruct<XrCompositionLayerQuad>(XR_TYPE_COMPOSITION_LAYER_QUAD);
+#endif
         XrCompositionLayerCylinderKHR cyl = xrStruct<XrCompositionLayerCylinderKHR>(XR_TYPE_COMPOSITION_LAYER_CYLINDER_KHR);
         XrCompositionLayerQuad status = xrStruct<XrCompositionLayerQuad>(XR_TYPE_COMPOSITION_LAYER_QUAD);
         XrCompositionLayerQuad quadEye2 = xrStruct<XrCompositionLayerQuad>(XR_TYPE_COMPOSITION_LAYER_QUAD);  // §VR-PLAYER 右眼
@@ -3414,6 +3475,7 @@ void XrContext::frameThreadMain()
         const float screenW = m_Screen->quadWidthM();
         bool videoLayer = false;
         bool loadingLayer = false;
+        bool questBlackLayer = false;  // §VIPLE-QUEST-P3：這一格送的是全視野黑（Android）
         float screenAspect = static_cast<float>(m_Options.quadWidth) / static_cast<float>(m_Options.quadHeight);
         uint64_t videoGen = 0;
 #ifdef HAVE_XR_VIDEO
@@ -3466,7 +3528,13 @@ void XrContext::frameThreadMain()
             m_Video->setEyeFovTan(std::tan(-m_Fov[0].angleLeft) + std::tan(m_Fov[0].angleRight),
                                   std::tan(m_Fov[0].angleUp) + std::tan(-m_Fov[0].angleDown));
         }
-        const bool haveVideo = !shellOn && fs.shouldRender && m_Video != nullptr && m_Video->current(&vcur);
+        bool haveVideo = !shellOn && fs.shouldRender && m_Video != nullptr && m_Video->current(&vcur);
+#ifdef Q_OS_ANDROID
+        // §VIPLE-QUEST-P3：收尾要求（shutdown 已等過黑畫面）時這一格不送串流影像，改送全視野黑
+        if (m_ExitBlankRequested.load(std::memory_order_acquire)) {
+            haveVideo = false;
+        }
+#endif
         int stale = 0;
         if (haveVideo) {
             const uint64_t nowUs = cpuT0 / 1000ull;
@@ -3580,6 +3648,18 @@ void XrContext::frameThreadMain()
                                       vcur.meta.echoSampleId, cpuT0, periodUs, vcur.fbSeq, vcur.fbDrawnUs, true, vcur.hostGapCum);
                     pcvrPoseErr(vcur.meta.renderRot, vcur.meta.renderPos, vcur.seq != m_PoseErrLastSeq);
                     m_PoseErrLastSeq = vcur.seq;
+#ifdef Q_OS_ANDROID
+                    // §VIPLE-QUEST-P3：projection 每眼的 subImage（已內縮 1 px）。一場一次
+                    if (!m_LoggedQuestInset) {
+                        m_LoggedQuestInset = true;
+                        const XrRect2Di& l = projViews[0].subImage.imageRect;
+                        const XrRect2Di& r = projViews[1].subImage.imageRect;
+                        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                                    "[VIPLE-QUEST-P3] video layer=projection subImage L=(%d,%d %dx%d) R=(%d,%d %dx%d) (android 1 px inset)",
+                                    l.offset.x, l.offset.y, l.extent.width, l.extent.height, r.offset.x, r.offset.y,
+                                    r.extent.width, r.extent.height);
+                    }
+#endif
                     std::lock_guard<std::mutex> lk(m_StatsMutex);
                     m_ProjFrames++;
                 }
@@ -3808,11 +3888,27 @@ void XrContext::frameThreadMain()
         if (!m_Options.pcvr && haveVideo && stale != 3 && playerProj == 0) {
             const float screenH = (useCylinder ? m_Screen->cylinderRadiusM() * m_Screen->cylinderAngleRad() : screenW) /
                                   vcur.aspect;
+#ifdef Q_OS_ANDROID
+            // §VIPLE-QUEST-P3：2D／vr_screen 走的是 cylinder 還是 quad，以及 subImage 內縮前後的值（一場一次）
+            if (!m_LoggedQuestInset) {
+                m_LoggedQuestInset = true;
+                const XrRect2Di src = vcur.subImage.imageRect;
+                const XrRect2Di ins = questInsetSubRect(src);
+                SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                            "[VIPLE-QUEST-P3] video layer=%s (cylinder ext=%d) subImage src=(%d,%d %dx%d) inset=(%d,%d %dx%d)",
+                            useCylinder ? "cylinder" : "quad", m_EnabledExtensions.contains(QLatin1String(kExtCylinder)) ? 1 : 0,
+                            src.offset.x, src.offset.y, src.extent.width, src.extent.height, ins.offset.x, ins.offset.y,
+                            ins.extent.width, ins.extent.height);
+            }
+#endif
             if (useCylinder) {
                 cyl.layerFlags = 0;
                 cyl.space = m_LocalSpace;
                 cyl.eyeVisibility = XR_EYE_VISIBILITY_BOTH;
                 cyl.subImage = vcur.subImage;
+#ifdef Q_OS_ANDROID
+                cyl.subImage.imageRect = questInsetSubRect(cyl.subImage.imageRect);
+#endif
                 cyl.pose = m_Screen->cylinderPose();
                 cyl.radius = m_Screen->cylinderRadiusM();
                 cyl.centralAngle = m_Screen->cylinderAngleRad();
@@ -3847,6 +3943,9 @@ void XrContext::frameThreadMain()
                         q.subImage.imageRect.extent.height = full.extent.height / 2;
                         q.subImage.imageRect.offset.y = full.offset.y + (e == 0 ? 0 : full.extent.height / 2);
                     }
+#ifdef Q_OS_ANDROID
+                    q.subImage.imageRect = questInsetSubRect(q.subImage.imageRect);
+#endif
                     q.pose = m_Screen->quadPose();
                     q.size = {screenW, screenW / playerEyeAspect};
                     layers[layerCount++] = reinterpret_cast<const XrCompositionLayerBaseHeader*>(&q);
@@ -3857,6 +3956,9 @@ void XrContext::frameThreadMain()
                 quad.space = m_LocalSpace;
                 quad.eyeVisibility = XR_EYE_VISIBILITY_BOTH;
                 quad.subImage = vcur.subImage;
+#ifdef Q_OS_ANDROID
+                quad.subImage.imageRect = questInsetSubRect(quad.subImage.imageRect);
+#endif
                 quad.pose = m_Screen->quadPose();
                 quad.size = {screenW, screenW / vcur.aspect};
                 layers[layerCount++] = reinterpret_cast<const XrCompositionLayerBaseHeader*>(&quad);
@@ -3937,21 +4039,43 @@ void XrContext::frameThreadMain()
                 }
             }
         }
-        if (fs.shouldRender && !videoLayer && !shellLayer &&
-            ensureSolidQuad(m_QuadSwapchain, m_QuadImages, m_QuadImageCount, &m_QuadReady, 0.08f, 0.08f, 0.08f)) {
-            // loading 環境：深灰 quad（只清一次色）
-            quad.layerFlags = 0;
-            quad.space = m_LocalSpace;
-            quad.eyeVisibility = XR_EYE_VISIBILITY_BOTH;
-            quad.subImage.swapchain = m_QuadSwapchain;
-            quad.subImage.imageRect.offset = {0, 0};
-            quad.subImage.imageRect.extent = {static_cast<int32_t>(m_Options.quadWidth),
-                                              static_cast<int32_t>(m_Options.quadHeight)};
-            quad.subImage.imageArrayIndex = 0;
-            quad.pose = m_Screen->quadPose();
-            quad.size = {screenW, screenW * static_cast<float>(m_Options.quadHeight) / static_cast<float>(m_Options.quadWidth)};
-            layers[layerCount++] = reinterpret_cast<const XrCompositionLayerBaseHeader*>(&quad);
-            loadingLayer = true;
+        if (fs.shouldRender && !videoLayer && !shellLayer) {
+#ifdef Q_OS_ANDROID
+            // §VIPLE-QUEST-P3：沒有影像可顯示的空檔（開場第一張之前、斷線、解碼器重建、收尾）一律送一個
+            // 頭部鎖定的全視野黑 quad（眼前 0.3 m、3 m × 3 m）。Quest 收到 0 個 layer 會退回系統載入畫面／殘影。
+            if (m_ViewSpace != XR_NULL_HANDLE &&
+                ensureSolidQuad(m_QuestBlackSwapchain, m_QuestBlackImages, m_QuestBlackImageCount, &m_QuestBlackReady,
+                                0.0f, 0.0f, 0.0f, 1.0f)) {
+                questBlack.layerFlags = 0;
+                questBlack.space = m_ViewSpace;
+                questBlack.eyeVisibility = XR_EYE_VISIBILITY_BOTH;
+                questBlack.subImage.swapchain = m_QuestBlackSwapchain;
+                questBlack.subImage.imageRect.offset = {0, 0};
+                questBlack.subImage.imageRect.extent = {8, 8};
+                questBlack.subImage.imageArrayIndex = 0;
+                questBlack.pose.orientation.w = 1.0f;
+                questBlack.pose.position = {0.0f, 0.0f, -0.3f};
+                questBlack.size = {3.0f, 3.0f};
+                layers[layerCount++] = reinterpret_cast<const XrCompositionLayerBaseHeader*>(&questBlack);
+                questBlackLayer = true;
+            }
+#endif
+            if (!questBlackLayer &&
+                ensureSolidQuad(m_QuadSwapchain, m_QuadImages, m_QuadImageCount, &m_QuadReady, 0.08f, 0.08f, 0.08f)) {
+                // loading 環境：深灰 quad（只清一次色）
+                quad.layerFlags = 0;
+                quad.space = m_LocalSpace;
+                quad.eyeVisibility = XR_EYE_VISIBILITY_BOTH;
+                quad.subImage.swapchain = m_QuadSwapchain;
+                quad.subImage.imageRect.offset = {0, 0};
+                quad.subImage.imageRect.extent = {static_cast<int32_t>(m_Options.quadWidth),
+                                                  static_cast<int32_t>(m_Options.quadHeight)};
+                quad.subImage.imageArrayIndex = 0;
+                quad.pose = m_Screen->quadPose();
+                quad.size = {screenW, screenW * static_cast<float>(m_Options.quadHeight) / static_cast<float>(m_Options.quadWidth)};
+                layers[layerCount++] = reinterpret_cast<const XrCompositionLayerBaseHeader*>(&quad);
+                loadingLayer = true;
+            }
         }
 
         // 虛擬鍵盤：影像螢幕下方 6 cm、往使用者拉近 30 cm、後仰 30°（像筆電鍵盤），寬為螢幕 62%
@@ -4492,6 +4616,10 @@ void XrContext::frameThreadMain()
                         m_EyePose[e] = views[e].pose;
                     }
                     m_HaveViews = true;
+#ifdef Q_OS_ANDROID
+                    // §VIPLE-QUEST-P3：最近一次 xrLocateViews 的 viewStateFlags（10 s 行與「有沒有戴」的推測用）
+                    m_LastViewFlags.store(static_cast<uint64_t>(vs.viewStateFlags), std::memory_order_relaxed);
+#endif
                 }
                 if (m_Options.pcvr && m_ViewSpace != XR_NULL_HANDLE) {
                     // M4a R1：eyeToHead（每眼相對頭）＝以 VIEW space locate
@@ -4774,6 +4902,24 @@ void XrContext::frameThreadMain()
         if (m_XrApiStuck.load(std::memory_order_acquire) || !epochLive()) {
             break;  // §VRDUAL-11A：這一格已經送出，或這條執行緒已經被新的 bringUp 取代
         }
+#ifdef Q_OS_ANDROID
+        {
+            // §VIPLE-QUEST-P3：黑畫面狀態的進入／離開（開場到第一張影像、斷線、收尾），附這一格的 layer 數
+            const bool blankNow = (questBlackLayer || loadingLayer) && XR_SUCCEEDED(er);
+            if (blankNow != m_QuestBlackShown) {
+                m_QuestBlackShown = blankNow;
+                const char* why = blankNow ? (m_ExitBlankRequested.load(std::memory_order_acquire) ? "session-end"
+                                                                                                 : "no-video")
+                                           : "video";
+                SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                            "[VIPLE-QUEST-P3] black-screen %s: reason=%s layers=%u state=%s pcvrVideo=%d",
+                            blankNow ? "on" : "off", why, layerCount, sessionStateName(m_State.load()), m_PcvrStale);
+            }
+            if (blankNow && m_ExitBlankRequested.load(std::memory_order_acquire)) {
+                m_ExitBlankShown.store(true, std::memory_order_release);
+            }
+        }
+#endif
 #ifdef HAVE_XR_VIDEO
         if (videoLayer && XR_SUCCEEDED(er) && m_Video != nullptr) {
             m_Video->frameEnded(videoGen, subRelNo, vcur.synthShown && !subTop);
@@ -6683,10 +6829,28 @@ void XrContext::pcvrAfterWaitFrame(XrTime predictedDisplayTime, uint64_t periodN
     XrSpaceVelocity vel = xrStruct<XrSpaceVelocity>(XR_TYPE_SPACE_VELOCITY);
     XrSpaceLocation loc = xrStruct<XrSpaceLocation>(XR_TYPE_SPACE_LOCATION);
     loc.next = &vel;
-    if (XR_FAILED(xrLocateSpace(m_ViewSpace, m_TrackSpace, predictedDisplayTime, &loc)) ||
+    const XrResult viewLoc = xrLocateSpace(m_ViewSpace, m_TrackSpace, predictedDisplayTime, &loc);
+#ifdef Q_OS_ANDROID
+    // §VIPLE-QUEST-P3：這一格 locate 的 locationFlags（頭盔拿下的證據；0xffff…＝呼叫失敗）
+    m_LastSpaceFlags.store(viewLoc == XR_SUCCESS ? static_cast<uint64_t>(loc.locationFlags) : ~0ull,
+                           std::memory_order_relaxed);
+#endif
+    if (XR_FAILED(viewLoc) ||
         !(loc.locationFlags & XR_SPACE_LOCATION_ORIENTATION_VALID_BIT)) {
         return;
     }
+#ifdef Q_OS_ANDROID
+    {
+        // §VIPLE-QUEST-P3：位置無效或全零（頭盔拿下）時不更新，維持最後一筆有效姿態
+        const XrPosef& q = loc.pose;
+        const bool allZero = q.position.x == 0.0f && q.position.y == 0.0f && q.position.z == 0.0f &&
+                             q.orientation.x == 0.0f && q.orientation.y == 0.0f && q.orientation.z == 0.0f &&
+                             q.orientation.w == 0.0f;
+        if (!(loc.locationFlags & XR_SPACE_LOCATION_POSITION_VALID_BIT) || allZero) {
+            return;
+        }
+    }
+#endif
     HmdSample s;
     s.valid = true;
     s.pos[0] = loc.pose.position.x;
@@ -6771,6 +6935,19 @@ bool XrContext::sampleHmd(float pos[3], float rot[4], float linVel[3], float ang
         loc.next = &vel;
         if (XR_SUCCEEDED(xrLocateSpace(m_ViewSpace, m_TrackSpace, xrNow + ahead, &loc)) &&
             (loc.locationFlags & XR_SPACE_LOCATION_ORIENTATION_VALID_BIT)) {
+#ifdef Q_OS_ANDROID
+            // §VIPLE-QUEST-P3：頭盔拿下（沒有人戴）時 runtime 可能只給方向、位置無效，或回全零的姿態。
+            // 這種姿態送給 host 會讓遊戲鏡頭跳到地板或原點：擋下來回 false，由呼叫端維持最後一筆並清掉 PRESENCE。
+            const XrPosef& q = loc.pose;
+            const bool allZero = q.position.x == 0.0f && q.position.y == 0.0f && q.position.z == 0.0f &&
+                                 q.orientation.x == 0.0f && q.orientation.y == 0.0f && q.orientation.z == 0.0f &&
+                                 q.orientation.w == 0.0f;
+            if (!(loc.locationFlags & XR_SPACE_LOCATION_POSITION_VALID_BIT) || allZero) {
+                m_QuestPoseRejected.fetch_add(1, std::memory_order_relaxed);
+                return false;
+            }
+            m_QuestPoseAccepted.fetch_add(1, std::memory_order_relaxed);
+#endif
             pos[0] = loc.pose.position.x;
             pos[1] = loc.pose.position.y;
             pos[2] = loc.pose.position.z;
@@ -7148,6 +7325,10 @@ bool XrContext::buildProjection(XrSwapchain swapchain, const XrRect2Di& rect, co
         views[e].subImage.imageArrayIndex = 0;
         views[e].subImage.imageRect.offset = {rect.offset.x + (e == 0 ? 0 : w / 2), rect.offset.y};
         views[e].subImage.imageRect.extent = {w / 2, h};
+#ifdef Q_OS_ANDROID
+        // §VIPLE-QUEST-P3：每眼各內縮 1 px（見 questInsetSubRect）
+        views[e].subImage.imageRect = questInsetSubRect(views[e].subImage.imageRect);
+#endif
     }
     proj->layerFlags = 0;
     proj->space = m_TrackSpace;
@@ -7526,6 +7707,30 @@ void XrContext::shutdown()
 {
     // §VRDUAL-11A：先設，看門狗若在下面的等待期間才判定卡住，就不會再走一次 onEnded。不在這裡清 m_XrApiStuck。
     m_ShutdownStarted.store(true, std::memory_order_release);
+#ifdef Q_OS_ANDROID
+    // §VIPLE-QUEST-P3：串流結束到行程退出之間不要讓 runtime 退回系統環境／留下殘影。先請 frame thread
+    // 送一格頭部鎖定的全視野黑（不是 0 個 layer），確認送出後再往下關 session。
+    if (m_FrameThreadRunning.load(std::memory_order_acquire) && m_SessionBegun.load() && !m_Lost.load() &&
+        !m_XrApiStuck.load() && m_ViewSpace != XR_NULL_HANDLE) {
+        m_ExitBlankShown.store(false, std::memory_order_release);
+        m_ExitBlankRequested.store(true, std::memory_order_release);
+        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-QUEST-P3] black-screen on: reason=session-end (asking the frame loop)");
+        const auto t0 = std::chrono::steady_clock::now();
+        const auto deadline = t0 + std::chrono::milliseconds(400);
+        while (!m_ExitBlankShown.load(std::memory_order_acquire) && std::chrono::steady_clock::now() < deadline) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+        const bool shown = m_ExitBlankShown.load(std::memory_order_acquire);
+        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-QUEST-P3] black-screen %s: reason=session-end (%lld ms)",
+                    shown ? "shown" : "timeout",
+                    static_cast<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                                               std::chrono::steady_clock::now() - t0).count()));
+        if (shown) {
+            // 讓合成器真的顯示到這格黑畫面（frame thread 會繼續送，請求還沒清）
+            std::this_thread::sleep_for(std::chrono::milliseconds(250));
+        }
+    }
+#endif
     // §VR-RATE-HZ：這一場把面板的更新率降過 → 結束前要求回開場的值（runtime 不理會也無妨；runtime 已經失效或卡住時不碰它）
     if (const float backHz = m_RateHzRestore.exchange(0.0f, std::memory_order_acq_rel);
         backHz > 0.0f && m_HasRefreshRate && m_Session != XR_NULL_HANDLE && !m_Lost.load() && !m_XrApiStuck.load() &&
@@ -7608,6 +7813,11 @@ void XrContext::shutdown()
         }
     }
     m_AsyncLog.stop();  // §VR-LOGASYNC：印完 frame thread 留下的 10 s 行
+#ifdef Q_OS_ANDROID
+    if (m_ExitBlankRequested.load(std::memory_order_acquire)) {
+        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-QUEST-P3] black-screen off: reason=session-closed");
+    }
+#endif
     // §VR-RATE-HZ-SETTING：frame thread 已經結束（或已放掉）：讀回確認面板的設定回到開場前的值，對了才刪還原標記
     if (const std::string confirmed = m_PanelSetting.restoreConfirm(); !confirmed.empty()) {
         SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VR-HZ] session ended: %s", confirmed.c_str());
@@ -7847,6 +8057,23 @@ void XrContext::destroyAll()
     m_FadeImages = nullptr;
     m_FadeImageCount = 0;
     m_FadeReady = false;
+#ifdef Q_OS_ANDROID
+    if (m_QuestBlackSwapchain != XR_NULL_HANDLE) {
+        xrDestroySwapchain(m_QuestBlackSwapchain);
+        m_QuestBlackSwapchain = XR_NULL_HANDLE;
+    }
+    delete[] m_QuestBlackImages;
+    m_QuestBlackImages = nullptr;
+    m_QuestBlackImageCount = 0;
+    m_QuestBlackReady = false;
+    // §VIPLE-QUEST-P3：下一場重新來（收尾的請求絕對不能留到下一場）
+    m_ExitBlankRequested.store(false, std::memory_order_release);
+    m_ExitBlankShown.store(false, std::memory_order_release);
+    m_QuestBlackShown = false;
+    m_LoggedQuestInset = false;
+    m_QuestPoseRejectedLogged = 0;
+    m_QuestPoseAcceptedLogged = 0;
+#endif
     if (m_TrackSpace != XR_NULL_HANDLE) {
         xrDestroySpace(m_TrackSpace);
         m_TrackSpace = XR_NULL_HANDLE;
