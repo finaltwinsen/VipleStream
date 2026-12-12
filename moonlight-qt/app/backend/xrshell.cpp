@@ -2,10 +2,13 @@
 
 #include "vrlauncher.h"
 #include "hostactionflow.h"  // §VR-HOST-ACTION（dev 腳本 hostaction）
+#include "computermanager.h"
 
 #include "gui/sdlgamepadkeynavigation.h"
 
 #include "streaming/session.h"
+#include "settings/streamingpreferences.h"
+#include "cli/startstream.h"
 
 #include <QCoreApplication>
 #include <QDateTime>
@@ -22,6 +25,7 @@
 #include <QQuickRenderControl>
 #include <QQuickRenderTarget>
 #include <QQuickWindow>
+#include <QSurfaceFormat>
 #include <QThread>
 #include <QWheelEvent>
 
@@ -222,6 +226,7 @@ void XrShell::prepareExit()
     m_TestTimer.stop();
     VrLauncher::setChildHook(nullptr);
     VrLauncher::setPlayerHandler(nullptr);
+    VrLauncher::setStreamHandler(nullptr);
     Session::setXrOwnerHook(nullptr);
 #ifdef HAVE_VR_PLAYER
     if (m_Player != nullptr) {
@@ -288,6 +293,19 @@ bool XrShell::start(QString* error)
 
     // ── 離屏的 OpenGL 與 Qt Quick ──
     m_Gl = new QOpenGLContext();
+#ifdef Q_OS_ANDROID
+    // §VIPLE-QUEST-SHELL（P4）：Quest 的沉浸式 Activity 沒有 2D 視窗，Qt 的 Android QPA 只有 GLES；離屏畫面用
+    // QOffscreenSurface（QAndroidPlatformOffscreenSurface＝EGL pbuffer）。ES 3.0 才有 GL_RGBA8 framebuffer
+    {
+        QSurfaceFormat fmt;
+        fmt.setRenderableType(QSurfaceFormat::OpenGLES);
+        fmt.setProfile(QSurfaceFormat::NoProfile);
+        fmt.setVersion(3, 0);
+        fmt.setDepthBufferSize(0);
+        fmt.setStencilBufferSize(0);
+        m_Gl->setFormat(fmt);
+    }
+#endif
     if (QOpenGLContext::globalShareContext() != nullptr) {
         m_Gl->setShareContext(QOpenGLContext::globalShareContext());  // Qt WebEngine（內建瀏覽器）要共用
     }
@@ -298,10 +316,18 @@ bool XrShell::start(QString* error)
     m_Surface = new QOffscreenSurface();
     m_Surface->setFormat(m_Gl->format());
     m_Surface->create();
+#ifdef Q_OS_ANDROID
+    // Android 的 pbuffer 建不起來時 makeCurrent 不一定回 false，先看 isValid
+    if (!m_Surface->isValid() || !m_Gl->makeCurrent(m_Surface)) {
+        *error = QStringLiteral("could not make the OpenGL context current (offscreen surface invalid)");
+        return false;
+    }
+#else
     if (!m_Gl->makeCurrent(m_Surface)) {
         *error = QStringLiteral("could not make the OpenGL context current");
         return false;
     }
+#endif
 
     m_Rc = new QQuickRenderControl();
     m_Win = new QQuickWindow(m_Rc);
@@ -369,6 +395,12 @@ bool XrShell::start(QString* error)
     }
     // VR 串流還是子行程。它要自己的 XR session，開之前先把這邊的關掉
     VrLauncher::setChildHook([this](VrLauncher::ChildEvent e) { onChild(static_cast<int>(e)); });
+#ifdef Q_OS_ANDROID
+    // §VIPLE-QUEST-SHELL：Android 開不了子行程（單一 Activity），介面點的串流改在同一個行程裡開
+    VrLauncher::setStreamHandler([this](const VrLauncher::StreamRequest& r) {
+        return startStream(r.hostAddress, r.appName, r.takeover, r.desktop);
+    });
+#endif
     // 桌面模式的串流在這個程式裡，但用它自己的 XrContext（第一次要 XR 時在連線執行緒呼叫，這時主執行緒照常跑事件迴圈）
     Session::setXrOwnerHook([this](bool wantsXr) {
         if (QThread::currentThread() == thread()) {
@@ -394,6 +426,10 @@ bool XrShell::start(QString* error)
         connect(&m_TestTimer, &QTimer::timeout, this, &XrShell::runTest);
         m_TestTimer.start(100);
     }
+#ifdef Q_OS_ANDROID
+    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-QUEST-SHELL] interface started: panel %dx%d, XR session %s", kWidth,
+                kHeight, m_Config.noXr ? "off (noxr)" : "up");
+#endif
     return true;
 }
 
@@ -734,6 +770,13 @@ bool XrShell::renderFrame()
 #ifdef HAVE_OPENXR
     if (m_Xr != nullptr) {
         m_Xr->setShellImage(img.convertToFormat(m_Xr->shellImageFormat()), true);
+#ifdef Q_OS_ANDROID
+        if (!m_PanelSent) {
+            m_PanelSent = true;
+            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-QUEST-SHELL] first panel frame rendered and handed to XR (%dx%d)",
+                        kWidth, kHeight);
+        }
+#endif
     }
 #endif
     // 網頁裡換欄位不會發 activeFocusItemChanged（見 focusChanged()），每畫一張重查一次要不要鍵盤
@@ -886,6 +929,161 @@ void XrShell::back()
     sendKeyPress(Qt::Key_Escape, QString(), Qt::NoModifier, false);
 }
 
+void XrShell::scheduleEndStream(int seconds)
+{
+#ifdef Q_OS_ANDROID
+    Session* session = nullptr;
+    {
+        std::lock_guard<std::mutex> lk(m_StreamSlot->mu);
+        session = m_StreamSlot->session;
+    }
+    if (session == nullptr) {
+        // 腳本在串流開始之前就跑到 endstream：記下來，session 建好（startStream）再排
+        m_PendingEndStreamSec = seconds <= 0 ? 60 : seconds;
+        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                    "[VIPLE-QUEST-SHELL] dev: no stream yet; will end it %d s after it starts", m_PendingEndStreamSec);
+        return;
+    }
+    const int sec = std::clamp(seconds <= 0 ? 60 : seconds, 1, 600);
+    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-QUEST-SHELL] dev: ending the stream in %d s", sec);
+    // 串流期間 Qt 主執行緒被 Session::exec 佔住（腳本計時器不會跑），改用背景執行緒；slot 是 shared_ptr，
+    // 介面先結束時執行緒不會碰到已釋放的物件
+    std::shared_ptr<StreamSlot> slot = m_StreamSlot;
+    std::thread([slot, session, sec]() {
+        std::this_thread::sleep_for(std::chrono::seconds(sec));
+        std::lock_guard<std::mutex> lk(slot->mu);
+        if (slot->session != session) {
+            return;  // 這一場已經結束了
+        }
+        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-QUEST-SHELL] dev: ending the stream now");
+        session->interrupt();  // 使用者主動結束：主迴圈收到 SDL_QUIT 後正常收尾
+    }).detach();
+#else
+    Q_UNUSED(seconds)
+#endif
+}
+
+bool XrShell::startStream(const QString& hostAddress, const QString& appName, bool takeover, bool desktop)
+{
+#ifdef Q_OS_ANDROID
+    if (m_StreamLauncher != nullptr || m_StreamSlot->session != nullptr) {
+        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-QUEST-SHELL] a stream is already starting or running; ignoring \"%s\"",
+                    qPrintable(appName));
+        return false;
+    }
+    // 同 `stream --display-target pcvr`：Session 從偏好設定讀顯示目標（CLI 也是改這一份記憶體）
+    StreamingPreferences* prefs = StreamingPreferences::get();
+    prefs->displayTarget = desktop ? StreamingPreferences::DT_XR_DESKTOP : StreamingPreferences::DT_PCVR;
+    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                "[VIPLE-QUEST-SHELL] game selected: app=\"%s\" host=%s -> %s, starting in this process", qPrintable(appName),
+                qPrintable(hostAddress), desktop ? "XR desktop" : "PCVR");
+
+    auto* launcher = new CliStartStream::Launcher(hostAddress, appName, prefs, this);
+    launcher->setTakeover(takeover);
+    m_StreamLauncher = launcher;
+    m_StreamResult = 0;
+    connect(launcher, &CliStartStream::Launcher::searchingComputer, this, []() {
+        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-QUEST-SHELL] stream: looking for the host");
+    });
+    connect(launcher, &CliStartStream::Launcher::searchingApp, this, []() {
+        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-QUEST-SHELL] stream: loading the app list");
+    });
+    connect(launcher, &CliStartStream::Launcher::sessionCreated, this, [this, launcher](QString sessionAppName, Session* session) {
+        if (m_StreamLauncher == launcher) {
+            m_StreamLauncher = nullptr;
+        }
+        launcher->deleteLater();
+        {
+            std::lock_guard<std::mutex> lk(m_StreamSlot->mu);
+            m_StreamSlot->session = session;
+        }
+        connect(session, &Session::sessionFinished, this, [this](int rc) { m_StreamResult = rc; });
+        connect(session, &Session::readyForDeletion, this, &XrShell::onStreamEnded, Qt::QueuedConnection);
+        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-QUEST-SHELL] handing the headset to the stream for \"%s\"",
+                    qPrintable(sessionAppName));
+        // QML 的 StreamSegue 在 start() 之前先呼叫 initialize()（探測解碼器、PCVR 的 XR bring-up、/launch 的參數）；
+        // 少了這一步 displayTarget 不會生效，host 會用平面模式開 VR-only 的遊戲（VR_NEEDS_VR_CLIENT）。
+        // 傳離屏的 QQuickWindow：initialize() 會用它找「Qt 介面在哪個螢幕」（沒有視窗平台時只是查一下）
+        if (!session->initialize(m_Win)) {
+            SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
+                         "[VIPLE-QUEST-SHELL] the stream could not initialize; back to the VR interface");
+            {
+                std::lock_guard<std::mutex> lk(m_StreamSlot->mu);
+                m_StreamSlot->session = nullptr;
+            }
+            session->deleteLater();
+            VrLauncher::inProcessStreamEnded(-1, tr("Could not start the stream."));
+            m_RenderTimer.stop();
+            scheduleRender(true);
+            return;
+        }
+        if (m_PendingEndStreamSec > 0) {
+            const int sec = m_PendingEndStreamSec;
+            m_PendingEndStreamSec = 0;
+            scheduleEndStream(sec);
+        }
+        session->start();
+    });
+    auto fail = [this, launcher](const QString& text) {
+        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-QUEST-SHELL] could not start the stream: %s", qPrintable(text));
+        if (m_StreamLauncher == launcher) {
+            m_StreamLauncher = nullptr;
+        }
+        launcher->deleteLater();
+        VrLauncher::inProcessStreamEnded(-1, text);
+        m_RenderTimer.stop();
+        scheduleRender(true);
+    };
+    connect(launcher, &CliStartStream::Launcher::failed, this, fail);
+    connect(launcher, &CliStartStream::Launcher::appQuitRequired, this, [this, launcher](QString runningApp) {
+        const QString text = tr("Another app ('%1') is running on the host.").arg(runningApp);
+        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-QUEST-SHELL] %s", qPrintable(text));
+        if (m_StreamLauncher == launcher) {
+            m_StreamLauncher = nullptr;
+        }
+        launcher->deleteLater();
+        VrLauncher::inProcessStreamEnded(-1, text);
+        m_RenderTimer.stop();
+        scheduleRender(true);
+    });
+    m_StreamCm = new ComputerManager(prefs);
+    launcher->execute(m_StreamCm);
+    return true;
+#else
+    Q_UNUSED(hostAddress)
+    Q_UNUSED(appName)
+    Q_UNUSED(takeover)
+    Q_UNUSED(desktop)
+    return false;
+#endif
+}
+
+void XrShell::onStreamEnded()
+{
+#ifdef Q_OS_ANDROID
+    Session* session = nullptr;
+    {
+        std::lock_guard<std::mutex> lk(m_StreamSlot->mu);
+        session = m_StreamSlot->session;
+        m_StreamSlot->session = nullptr;
+    }
+    // 介面的結束鍵、主機結束遊戲、斷線都走這裡：回到 VR 介面，不是整個程式結束
+    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-QUEST-SHELL] the stream ended (rc=%d); back to the VR interface",
+                m_StreamResult);
+    if (session != nullptr) {
+        // 解構會關掉串流的 XrContext；Session::releaseXrOwner 再經 setXrOwnerHook 把 XR 還給介面（reopenXr）
+        session->deleteLater();
+    }
+    if (m_StreamCm != nullptr) {
+        m_StreamCm->deleteLater();
+        m_StreamCm = nullptr;
+    }
+    VrLauncher::inProcessStreamEnded(m_StreamResult, QString());
+    m_RenderTimer.stop();
+    scheduleRender(true);
+#endif
+}
+
 void XrShell::focusChanged()
 {
     // 要不要文字輸入：用 Qt 的輸入法查詢，不看類別名稱。2026-11-02 使用者回報影片模式的瀏覽器點網頁裡的欄位（YouTube 搜尋、
@@ -977,6 +1175,12 @@ void XrShell::runTest()
             const bool ok = !m_Last.isNull() && shellDumpImage(m_Last).save(a.mid(2).join(QLatin1Char(':')), "PNG");
             SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-SHELL] dev dump %s", ok ? "ok" : "FAILED");
         }
+#ifdef Q_OS_ANDROID
+        else if (cmd == QLatin1String("endstream")) {
+            // §VIPLE-QUEST-SHELL（dev）：串流期間 Qt 主執行緒被佔住，這裡只排一個背景執行緒去結束那一場
+            scheduleEndStream(a.value(2).toInt());
+        }
+#endif
         else if (cmd == QLatin1String("hostaction")) {
             // §VR-HOST-ACTION（dev）：假裝 VR 串流剛被主機上的 Steam 對話框擋下，驗提示面板與倒數。沒有主機位址，
             // 倒數完開桌面會失敗、面板換成「還在等」那一版

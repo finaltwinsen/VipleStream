@@ -4036,6 +4036,12 @@ void XrContext::frameThreadMain()
                     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-XR] shell layer: quad %ux%u, %.2f x %.2f m",
                                 m_Options.shellWidth, m_Options.shellHeight, static_cast<double>(screenW),
                                 static_cast<double>(screenW / screenAspect));
+#ifdef Q_OS_ANDROID
+                    // §VIPLE-QUEST-SHELL：面板第一次真的送進 compositor（log 驗收要看這一行）
+                    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                                "[VIPLE-QUEST-SHELL] panel layer submitted to the runtime (%ux%u)", m_Options.shellWidth,
+                                m_Options.shellHeight);
+#endif
                 }
             }
         }

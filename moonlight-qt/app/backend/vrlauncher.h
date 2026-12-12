@@ -143,6 +143,18 @@ public:
     // §VR-SHELL：VR 介面裡的那一場播完（GUI 執行緒）。exitCode 同 viplestream play 的結束碼，error 是播放器給的說明
     static void playerFinished(int exitCode, const QString& error);
 
+    // §VIPLE-QUEST-SHELL（P4）：Android 沒有子行程（同一個行程只有一個 Qt Activity），VR 介面點遊戲時改把
+    // `stream …` 那一場交給這個 handler 在同一個行程裡開（desktop＝--display-target xr-desktop）。
+    // handler 回 false＝沒接受；串流結束由 VR 介面呼叫 inProcessStreamEnded()。nullptr＝取消（走子行程）
+    struct StreamRequest {
+        QString hostAddress, appName;
+        bool takeover = false;
+        bool desktop = false;
+    };
+    static void setStreamHandler(std::function<bool(const StreamRequest&)> handler);
+    // §VIPLE-QUEST-SHELL：同一個行程裡的那一場串流結束（GUI 執行緒）。exitCode 同子行程的結束碼
+    static void inProcessStreamEnded(int exitCode, const QString& error);
+
     // §FRAME-HOTSPOT-EARLY：已配對、能跑 VR 的 host 在區網上線（介面執行緒呼叫）。這個行程第一次看到時先把頭盔的熱點開起來
     static void lanVrHostOnline();
     int devVideoTab() const;
@@ -227,6 +239,7 @@ private:
     bool m_ChildIsPlayer = false; // 目前（或剛結束）的子行程是影片模式（結束碼的意思不同）
     bool m_ChildIsDesktop = false; // 目前（或剛結束）的子行程是 2D 串流的 XR 虛擬螢幕（錯誤訊息不寫「VR 串流」）
     bool m_InProcessPlayer = false; // §VR-SHELL：影片模式正在 VR 介面的 session 裡播（沒有子行程）
+    bool m_InProcessStream = false; // §VIPLE-QUEST-SHELL：PCVR／XR 桌面串流在同一個行程裡跑（Android，沒有子行程）
     bool m_Launching = false;       // §VR-SHELL-LAUNCHING
     // §REVIEW-1119：start() 失敗時 errorOccurred(FailedToStart) 是同步進來的。用來讓 startChild 回 false。
     bool m_StartFailed = false;

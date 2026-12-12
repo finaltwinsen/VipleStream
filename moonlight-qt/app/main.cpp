@@ -2805,11 +2805,29 @@ int main(int argc, char *argv[])
             if (!vrShell->start(&shellErr)) {
                 // SteamVR 沒在跑、runtime 出錯等：退回平面視窗，不要讓程式開不起來
                 VrLauncher::setNoxrShell(false);
+#ifdef Q_OS_ANDROID
+                SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-SHELL] could not start the VR interface (%s)", qPrintable(shellErr));
+#else
                 SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-SHELL] could not start the VR interface (%s); using the window",
                              qPrintable(shellErr));
+#endif
                 vrShell.reset();
+#ifdef Q_OS_ANDROID
+                // §VIPLE-QUEST-SHELL（P4）：沉浸式 Activity 沒有 2D 視窗可以退回（建了也只會 makeCurrent(): no EGLSurface），
+                // 記下原因就乾淨結束；下一次從 App 清單開會重試
+                SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
+                             "[VIPLE-QUEST-SHELL] VR interface failed to start (%s); there is no 2D window to fall back to",
+                             qPrintable(shellErr));
+                return -1;
+#else
                 wantShell = false;
+#endif
             }
+#ifdef Q_OS_ANDROID
+            else {
+                SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-QUEST-SHELL] VR interface is up; no 2D window is created");
+            }
+#endif
         }
         if (!wantShell) {
             // Load the main.qml file

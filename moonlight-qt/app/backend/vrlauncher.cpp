@@ -86,6 +86,9 @@ QMutex s_HotspotDecisionMu;
 
 std::function<void(VrLauncher::ChildEvent)> s_ChildHook;  // §VR-SHELL
 std::function<bool(const VrLauncher::PlayRequest&)> s_PlayerHandler;  // §VR-SHELL（A2）
+#ifdef Q_OS_ANDROID
+std::function<bool(const VrLauncher::StreamRequest&)> s_StreamHandler;  // §VIPLE-QUEST-SHELL（P4）
+#endif
 VrLauncher* s_Instance = nullptr;  // QML singleton（playerFinished 用）
 bool s_ShellFocused = true;        // §PERF-1113：見 VrLauncher::setShellFocused
 bool s_LanVrHostSeen = false;      // §FRAME-HOTSPOT-EARLY：VrLauncher 建立之前就看到區網上的 host 了
@@ -226,6 +229,31 @@ void VrLauncher::lanVrHostOnline()
 void VrLauncher::setPlayerHandler(std::function<bool(const PlayRequest&)> handler)
 {
     s_PlayerHandler = std::move(handler);
+}
+
+void VrLauncher::setStreamHandler(std::function<bool(const StreamRequest&)> handler)
+{
+#ifdef Q_OS_ANDROID
+    s_StreamHandler = std::move(handler);
+#else
+    // 只有 Android 用同一個行程的串流；其他平台照舊開子行程（Frame 的換手流程不變）
+    Q_UNUSED(handler)
+#endif
+}
+
+void VrLauncher::inProcessStreamEnded(int exitCode, const QString& error)
+{
+    if (s_Instance == nullptr || !s_Instance->m_InProcessStream) {
+        return;
+    }
+    VrLauncher* self = s_Instance;
+    self->m_InProcessStream = false;
+    self->m_LastError = error;
+    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VR-LAUNCHER] in-process stream finished exit=%d%s%s", exitCode,
+                error.isEmpty() ? "" : " error=", qPrintable(logSafe(error)));
+    self->setLaunching(false, QString(), "in-process stream ended");
+    emit self->runningChanged();
+    emit self->finished(exitCode, error);
 }
 
 void VrLauncher::playerFinished(int exitCode, const QString& error)
@@ -372,7 +400,10 @@ VrLauncher::~VrLauncher()
 
 bool VrLauncher::vrShellByDefault()
 {
-#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID) && defined(HAVE_OPENXR)
+#if defined(Q_OS_ANDROID) && defined(HAVE_OPENXR)
+    // §VIPLE-QUEST-SHELL（P4）：Quest 版是沉浸式 app，沒有 2D 視窗可以畫介面；一般啟動一律進 VR 介面
+    return true;
+#elif defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID) && defined(HAVE_OPENXR)
     return !qEnvironmentVariableIsEmpty("GAMESCOPE_WAYLAND_DISPLAY") && !inPidNamespacedSandbox();
 #else
     return false;
@@ -390,7 +421,10 @@ bool VrLauncher::available() const
     if (s_NoxrShell) {
         return true;
     }
-#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID) && defined(HAVE_OPENXR)
+#if defined(Q_OS_ANDROID) && defined(HAVE_OPENXR)
+    // §VIPLE-QUEST-SHELL：Quest 版的介面本身就畫在 XR 面板上，VR 選項一律可用
+    return true;
+#elif defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID) && defined(HAVE_OPENXR)
     // Frame 從收藏庫開的 app 都跑在 gamescope 裡；一般 Linux 桌面不進頭盔介面
     return !qEnvironmentVariableIsEmpty("GAMESCOPE_WAYLAND_DISPLAY");
 #else
@@ -524,7 +558,10 @@ bool VrLauncher::playerAvailable() const
 
 QString VrLauncher::blockedReason() const
 {
-#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID) && defined(HAVE_OPENXR)
+#if defined(Q_OS_ANDROID) && defined(HAVE_OPENXR)
+    // §VIPLE-QUEST-SHELL：Quest 版只有 XR，沒有「這個平台不支援 VR」這回事
+    return QString();
+#elif defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID) && defined(HAVE_OPENXR)
     if (inPidNamespacedSandbox()) {
         // 正式的入口是 install-steamframe.sh 裝的啟動器（Steam 收藏庫的捷徑、選單裡的 VipleStream）；直接 flatpak run 才會走到這裡
         return tr("VR and video mode are not available when VipleStream is started this way (Flatpak PID sandbox). "
@@ -539,12 +576,12 @@ QString VrLauncher::blockedReason() const
 
 bool VrLauncher::running() const
 {
-    return m_InProcessPlayer || (m_Proc != nullptr && m_Proc->state() != QProcess::NotRunning);
+    return m_InProcessPlayer || m_InProcessStream || (m_Proc != nullptr && m_Proc->state() != QProcess::NotRunning);
 }
 
 bool VrLauncher::streamRunning() const
 {
-    return !m_ChildIsPlayer && m_Proc != nullptr && m_Proc->state() != QProcess::NotRunning;
+    return m_InProcessStream || (!m_ChildIsPlayer && m_Proc != nullptr && m_Proc->state() != QProcess::NotRunning);
 }
 
 bool VrLauncher::setVrMode(bool on)
@@ -790,8 +827,29 @@ bool VrLauncher::childGuardActive()
 bool VrLauncher::startChild(const QStringList& args, const QString& what)
 {
 #ifdef Q_OS_ANDROID
-    // Android App 為單一行程模型，不可透過 QProcess 重新啟動自己（同行程 VR 串流留待 P1）
-    Q_UNUSED(args);
+    // §VIPLE-QUEST-SHELL（P4）：Android 是單一 Activity 的行程模型，不能再開自己（子行程拿不到 Activity 的
+    // OpenXR）。VR 介面在跑時改把這一場交給 setStreamHandler()，在同一個行程裡開 Session。
+    if (s_StreamHandler && !args.isEmpty() && args.first() == QLatin1String("stream") &&
+        !args.contains(QLatin1String("--vr-netbench"))) {
+        const int sep = args.indexOf(QStringLiteral("--"));
+        if (sep >= 0 && sep + 2 < args.size()) {
+            StreamRequest req;
+            req.hostAddress = args.at(sep + 1);
+            req.appName = args.at(sep + 2);
+            req.takeover = args.contains(QLatin1String("--takeover"));
+            req.desktop = args.contains(QLatin1String("xr-desktop"));
+            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                        "[VIPLE-QUEST-SHELL] %s in the same process: app=\"%s\" host=%s%s", qPrintable(what),
+                        qPrintable(logSafe(req.appName)), qPrintable(logSafe(req.hostAddress)),
+                        req.desktop ? " (XR desktop)" : "");
+            if (!s_StreamHandler(req)) {
+                return false;
+            }
+            m_InProcessStream = true;
+            emit runningChanged();
+            return true;
+        }
+    }
     Q_UNUSED(what);
     return false;
 #else

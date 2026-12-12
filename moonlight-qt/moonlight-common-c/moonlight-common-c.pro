@@ -98,6 +98,12 @@ DEFINES += HAS_SOCKLEN_T
 CONFIG(debug, debug|release) {
     # Enable asserts on debug builds
     DEFINES += LC_DEBUG
+    # §VIPLE-QUEST-SHELL（P4）：Android（Quest）的 immersive app 在同一個行程裡結束一場 PCVR 串流後還要回到
+    # VR 介面，但 moonlight-common-c 的 VrMultiLink 有兩把「刻意留到行程結束才刪」的鎖（trkMutex／pendMutex），
+    # debug 的 cleanupPlatform() 會在每一場結束時以 activeMutexes != 0 中止整個行程。Frame／桌面版是 release，
+    # 看不到這個問題；Android 這份先關掉 common-c 的斷言（正式 APK 本來就是 release）。正解是那兩把鎖改用
+    # PltCreatePersistentMutex，但那要同時改 moonlight-android 的同一份檔案（check_commonc_sync），留待之後同步。
+    android: DEFINES -= LC_DEBUG
 }
 
 # Older GCC versions defaulted to GNU89

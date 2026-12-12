@@ -9,6 +9,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <memory>
 #include <mutex>
 
 class QOffscreenSurface;
@@ -18,6 +19,11 @@ class QQuickItem;
 class QQuickRenderControl;
 class QQuickWindow;
 class XrContext;
+class Session;
+class ComputerManager;
+namespace CliStartStream {
+class Launcher;
+}
 namespace player {
 class PlayerSession;
 }
@@ -115,6 +121,13 @@ private:
 
     void runTest();
 
+    // §VIPLE-QUEST-SHELL（P4）：Android 同一個行程裡開 PCVR／XR 桌面串流（VrLauncher::setStreamHandler 的實作）。
+    // 串流結束（介面的結束鍵、主機結束遊戲、斷線）回到 VR 介面，不是整個程式結束
+    bool startStream(const QString& hostAddress, const QString& appName, bool takeover, bool desktop);
+    void onStreamEnded();
+    // dev（--vr-shell test 腳本）：幾秒後結束這一場串流（Qt 主執行緒在串流期間被 Session::exec 佔住，用背景執行緒）
+    void scheduleEndStream(int seconds);
+
     QQmlEngine* m_Engine;
     Config m_Config;
     QOpenGLContext* m_Gl = nullptr;
@@ -150,6 +163,17 @@ private:
 
     // §VR-SHELL（A2）：在這個 session 裡播的那一場。m_Route 是 XR frame thread 轉輸入用的（m_RouteMutex）
     player::PlayerSession* m_Player = nullptr;
+    // §VIPLE-QUEST-SHELL：Android 同一個行程裡的串流
+    struct StreamSlot {
+        std::mutex mu;
+        Session* session = nullptr;
+    };
+    std::shared_ptr<StreamSlot> m_StreamSlot = std::make_shared<StreamSlot>();  // dev 的結束計時器跨執行緒共用
+    CliStartStream::Launcher* m_StreamLauncher = nullptr;
+    ComputerManager* m_StreamCm = nullptr;
+    int m_StreamResult = 0;
+    int m_PendingEndStreamSec = 0;  // dev：串流還沒開始時先記下來，session 建好再排結束計時器
+    bool m_PanelSent = false;   // 第一張面板畫面上交給 XR 了（log 用）
     // §REVIEW-1104：載入中按 B 取消時，結束碼不要顯示成播放失敗
     bool m_PlayerCancel = false;
     std::mutex m_RouteMutex;
