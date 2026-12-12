@@ -222,6 +222,16 @@ namespace xrrate {
         // 偶爾一個 5 秒冒出十幾格就會判失敗（離線模擬重現），白白退回半速再等兩倍時間
         static constexpr uint32_t kProbeFail = 12;
         static constexpr uint32_t kProbeFailSum = 22;
+        // §VR-RATE-QUEST（2026-12-12）：上面這些「N 格」的門檻（kDownSum、kDownEach、kUpMax、kUpSum15、kProbeFail）
+        // 是在 Steam Frame 144 Hz 的格數上量的。Quest 用 72 Hz 時每秒只有一半的格子；縮放（144 Hz＝1.0、72 Hz＝0.5）
+        // 讓門檻維持跟 Frame 一樣的「重複格佔全部格數的比例」。注意：縮小門檻＝72 Hz 更容易降速、更難升回，
+        // 並不會減少誤判降速；2026-12-13 Quest 72／90／120 Hz 各一場都是 rep=0、downs=0，門檻沒被碰到，縮放的效果
+        // 未經驗證；12-13 決定 Quest 先不呼叫（見 xrcontext.cpp 的 pcvrRateSlot），目前沒有任何呼叫端＝1.0。
+        void setSlotThresholdScale(double scale)
+        {
+            m_Scale = scale > 0.0 ? scale : 1.0;
+        }
+        double slotThresholdScale() const { return m_Scale; }
         // 11-08 使用者：網路中斷不要觸發降速（半速救不了）。一個視窗裡斷流 ≥ kOutageStalls 次＝這段是中斷，
         // 降速與試升失敗都不拿它判斷；最近 3 個視窗有中斷就先等（中斷過後 15 秒再看）。只有零星 1～2 次斷流的
         // 視窗照算——一直很差的網路（11-08 00:33）也常有零星長空檔，那正是半速有用的情況
@@ -240,7 +250,9 @@ namespace xrrate {
 
         void reset(uint64_t nowUs)
         {
+            const double scale = m_Scale;
             *this = AutoRate();
+            m_Scale = scale;
             m_StartUs = nowUs;
             m_SettleUntilUs = nowUs + kStartSettleUs;
         }
@@ -614,6 +626,21 @@ namespace xrrate {
             m_WinStartUs = nowUs;
         }
 
+        uint32_t scaledSlotThreshold(uint32_t count) const
+        {
+            if (m_Scale == 1.0) {
+                return count;
+            }
+            const double v = m_Scale * static_cast<double>(count);
+            const uint32_t r = static_cast<uint32_t>(v + 0.5);
+            return r < 1u ? 1u : r;
+        }
+
+    public:
+        // §VR-RATE-QUEST：縮放後的降速門檻（給呼叫端判斷 host 沒出畫格的那一段用）
+        uint32_t downSumThreshold() const { return scaledSlotThreshold(kDownSum); }
+
+    private:
         void decide(uint64_t nowUs)
         {
             if (m_PendingDiv != 0 || m_Decision.div != 0) {
@@ -629,7 +656,8 @@ namespace xrrate {
                 if (m_ProbeUntilUs != 0) {
                     if (nowUs < m_ProbeUntilUs) {
                         const uint32_t prev = m_HistN >= 2 && !outage(hist(1)) ? hist(1).shortRep : 0;
-                        if (!outage(hist(0)) && hist(0).shortRep >= kProbeFail && hist(0).shortRep + prev >= kProbeFailSum) {
+                        if (!outage(hist(0)) && hist(0).shortRep >= scaledSlotThreshold(kProbeFail) &&
+                            hist(0).shortRep + prev >= scaledSlotThreshold(kProbeFailSum)) {
                             m_Decision = Request {2, Reason::ProbeFail, false};
                         }
                         return;
@@ -650,9 +678,9 @@ namespace xrrate {
                 int each = 0;
                 for (int i = 0; i < 3; ++i) {
                     sum += hist(i).shortRep;
-                    each += hist(i).shortRep >= kDownEach ? 1 : 0;
+                    each += hist(i).shortRep >= scaledSlotThreshold(kDownEach) ? 1 : 0;
                 }
-                if (sum >= kDownSum && each >= 2 && static_cast<double>(recentHostSum(3)) >= kHostDominant * static_cast<double>(sum)) {
+                if (sum >= scaledSlotThreshold(kDownSum) && each >= 2 && static_cast<double>(recentHostSum(3)) >= kHostDominant * static_cast<double>(sum)) {
                     // §VR-RATE-HOST-DOMINANT（2026-12-07）：host 沒出的格是短重複的好幾倍＝瓶頸在 host（遊戲或伺服器畫不動）。
                     // HostCadence 寧可少算，host 節奏不穩時一部分 host 的缺格會漏進 shortRep，看起來像網路。12-07 一卡一眼
                     // 每眼 2160@144：15 秒 host 565 格、短重複 117 格、網路 0 丟包，舊規則降成半速＝每張顯示兩次，配戴時
@@ -660,7 +688,7 @@ namespace xrrate {
                     ++m_HostDominantSkips;
                     return;
                 }
-                if (sum >= kDownSum && each >= 2) {
+                if (sum >= scaledSlotThreshold(kDownSum) && each >= 2) {
                     // §VR-RATE-CAUSE：頭盔端佔大多數就記成 HeadsetDown（一樣降速，只是原因與試升等待不同）
                     const bool headset = static_cast<double>(recentHeadsetSum(3)) >= kHeadsetShare * static_cast<double>(sum);
                     m_Decision = Request {2, headset ? Reason::HeadsetDown : Reason::Down, false};
@@ -673,18 +701,19 @@ namespace xrrate {
             }
             uint32_t sumA = 0, sumB = 0;
             for (int i = 0; i < kUpWindows; ++i) {
-                if (hist(i).shortRep > kUpMax || hist(i).stalls > 0) {
+                if (hist(i).shortRep > scaledSlotThreshold(kUpMax) || hist(i).stalls > 0) {
                     return;
                 }
                 (i < kUpWindows / 2 ? sumA : sumB) += hist(i).shortRep;
             }
-            if (sumA > kUpSum15 || sumB > kUpSum15) {
+            if (sumA > scaledSlotThreshold(kUpSum15) || sumB > scaledSlotThreshold(kUpSum15)) {
                 return;
             }
             m_Decision = Request {1, Reason::Up, false};
         }
 
         int m_Div = 1;
+        double m_Scale = 1.0;  // §VR-RATE-QUEST：格數門檻的縮放（Frame 不設定＝1.0）
         uint64_t m_StartUs = 0;
         uint64_t m_SettleUntilUs = 0;
         uint64_t m_SwitchUs = 0;

@@ -15,6 +15,8 @@
  */
 #pragma once
 
+#include "pollretrypolicy.h"
+
 #include <QFile>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
@@ -200,6 +202,7 @@ private:
     QNetworkAccessManager *m_Nam = nullptr;   ///< Heap-allocated 才能 moveToThread + lazy init
     QTimer *m_PollTimer = nullptr;
     int m_PollIntervalMs = 2000;  // §PERF-1113：見 setPollIntervalMs
+    TransferPollPolicy::UnsupportedGuard m_PollUnsupported;  ///< §LOGFIX-1212：連續不支援就停止輪詢
     QPointer<QNetworkReply> m_PollReply;
     QPointer<QNetworkReply> m_ActiveTransferReply;
     QString m_ActiveToken;

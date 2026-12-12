@@ -307,6 +307,25 @@ int main()
     expectNoMatch("android quest only evil", quest,
                   releaseOf(std::vector<const char*>(kQuestEvil, kQuestEvil + sizeof kQuestEvil / sizeof kQuestEvil[0])));
 
+    // Quest 更新下載檔的啟動清理（Updater::cleanupStaleDownloads 的判斷）
+    {
+        const QString cur = QStringLiteral("2.1.13");
+        const qint64 day = 24 * 60 * 60;
+        beginCase("quest stale download: version parse");
+        CHECK(versionFromQuestApkName("VipleStream-Quest-2.1.14-android-arm64.apk") == "2.1.14");
+        CHECK(versionFromQuestApkName("VipleStream-Android-2.1.14-android-arm.apk").isEmpty());
+        CHECK(versionFromQuestApkName("VipleStream-Quest--android-arm64.apk").isEmpty());
+        beginCase("quest stale download: decisions");
+        CHECK(!shouldDeleteStaleDownload("VipleStream-Quest-2.1.14-android-arm64.apk", 60, cur));
+        CHECK(shouldDeleteStaleDownload("VipleStream-Quest-2.1.14-android-arm64.apk", day + 1, cur));
+        CHECK(!shouldDeleteStaleDownload("VipleStream-Quest-2.1.14-android-arm64.apk", day, cur));
+        CHECK(shouldDeleteStaleDownload("VipleStream-Quest-2.1.13-android-arm64.apk", 60, cur));
+        CHECK(shouldDeleteStaleDownload("VipleStream-Quest-2.1.12-android-arm64.apk", 60, cur));
+        CHECK(!shouldDeleteStaleDownload("VipleStream-Quest-2.2.0-android-arm64.apk", 60, cur));
+        CHECK(!shouldDeleteStaleDownload("unknown.bin", 60, cur));
+        CHECK(shouldDeleteStaleDownload("unknown.bin", day + 1, cur));
+    }
+
     std::printf("update asset rules: %d checks, %d failure(s)\n", g_Checks, g_Failures);
     std::fflush(stdout);
     std::quick_exit(g_Failures == 0 ? 0 : 1);

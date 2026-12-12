@@ -14,18 +14,18 @@
         <translation>VipleStream 有可用的更新：版本 %1</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="492"/>
+        <location filename="../gui/AppContent.qml" line="493"/>
         <source>Help</source>
         <translation>說明</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="535"/>
+        <location filename="../gui/AppContent.qml" line="536"/>
         <source>Gamepad Mapper</source>
         <translation>手把對應</translation>
     </message>
     <message>
         <location filename="../gui/AppContent.qml" line="266"/>
-        <location filename="../gui/AppContent.qml" line="566"/>
+        <location filename="../gui/AppContent.qml" line="567"/>
         <source>Settings</source>
         <translation>設定</translation>
     </message>
@@ -60,420 +60,420 @@
         <translation>影片</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="519"/>
+        <location filename="../gui/AppContent.qml" line="520"/>
         <source>Report a problem</source>
         <translation>問題回報</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="573"/>
+        <location filename="../gui/AppContent.qml" line="574"/>
         <source>No functioning hardware accelerated video decoder was detected by VipleStream. Your streaming performance may be severely degraded in this configuration.</source>
         <translation>VipleStream 沒有偵測到有效的硬體加速視訊解碼器。在這種組態下，你的串流效能可能會嚴重下降。</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="575"/>
+        <location filename="../gui/AppContent.qml" line="576"/>
         <source>Click the Help button for more information on solving this problem.</source>
         <translation>按下說明按鈕以瞭解更多如何解決此問題的資訊。</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="581"/>
+        <location filename="../gui/AppContent.qml" line="582"/>
         <source>Hardware acceleration doesn&apos;t work on XWayland. Continuing on XWayland may result in poor streaming performance. Try running with QT_QPA_PLATFORM=wayland or switch to X11.</source>
         <translation>硬體加速無法在 XWayland 運作。若繼續使用 XWayland 可能會造成串流品質降低。請嘗試以 QT_QPA_PLATFORM=wayland 執行或切換至 X11。</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="583"/>
+        <location filename="../gui/AppContent.qml" line="584"/>
         <source>Click the Help button for more information.</source>
         <translation>按下說明按鈕以瞭解更多資訊。</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="590"/>
+        <location filename="../gui/AppContent.qml" line="591"/>
         <source>This version of VipleStream isn&apos;t optimized for your PC. Please download the &apos;%1&apos; version of VipleStream for the best streaming performance.</source>
         <translation>此版本的 VipleStream 尚未針對你的電腦最佳化。請下載「%1」版本的 VipleStream，以獲得最佳的串流效能。</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="608"/>
+        <location filename="../gui/AppContent.qml" line="609"/>
         <source>VipleStream detected gamepads without a mapping:</source>
         <translation>VipleStream 偵測到沒有對應的手把：</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="610"/>
+        <location filename="../gui/AppContent.qml" line="611"/>
         <source>Click the Help button for information on how to map your gamepads.</source>
         <translation>按下說明按鈕以取得有關如何對應手把的資訊。</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="620"/>
+        <location filename="../gui/AppContent.qml" line="621"/>
         <source>VipleStream found a HID device that is not responding:</source>
         <translation>VipleStream 偵測到沒有回應的 HID 裝置：</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="621"/>
+        <location filename="../gui/AppContent.qml" line="622"/>
         <source>Gamepad detection and Steam Controller passthrough are disabled until it responds again. Unplug and replug the device; if VipleStream still does not see it, restart VipleStream.</source>
         <translation>在它恢復回應之前，手把偵測與 Steam Controller 轉發都會停用。請拔除並重新插上該裝置；若 VipleStream 仍看不到它，請重新啟動 VipleStream。</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="628"/>
+        <location filename="../gui/AppContent.qml" line="629"/>
         <source>Are you sure you want to quit?</source>
         <translation>您確定要結束嗎？</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="672"/>
+        <location filename="../gui/AppContent.qml" line="673"/>
         <source>VR controllers - flat-screen and VR streams</source>
         <translation>VR 控制器－2D 串流與 VR 串流共用</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="673"/>
+        <location filename="../gui/AppContent.qml" line="674"/>
         <source>A + X + trigger + grip</source>
         <translation>A＋X＋扳機＋握把</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="673"/>
-        <location filename="../gui/AppContent.qml" line="693"/>
-        <location filename="../gui/AppContent.qml" line="703"/>
+        <location filename="../gui/AppContent.qml" line="674"/>
+        <location filename="../gui/AppContent.qml" line="694"/>
+        <location filename="../gui/AppContent.qml" line="704"/>
         <source>End the stream</source>
         <translation>結束串流</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="674"/>
+        <location filename="../gui/AppContent.qml" line="675"/>
         <source>Both menu buttons, 2 seconds</source>
         <translation>兩支選單鍵同時按住 2 秒</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="674"/>
+        <location filename="../gui/AppContent.qml" line="675"/>
         <source>Switch Xbox controller mode</source>
         <translation>切換 Xbox 手把模式</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="675"/>
+        <location filename="../gui/AppContent.qml" line="676"/>
         <source>Both thumbsticks pressed, 1.5 seconds</source>
         <translation>兩支搖桿同時按下 1.5 秒</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="675"/>
+        <location filename="../gui/AppContent.qml" line="676"/>
         <source>Switch steering wheel mode (in Xbox controller mode)</source>
         <translation>切換方向盤模式（在 Xbox 手把模式下有作用）</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="676"/>
+        <location filename="../gui/AppContent.qml" line="677"/>
         <source>VR controllers - flat-screen stream only</source>
         <translation>VR 控制器－只有 2D 串流</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="677"/>
+        <location filename="../gui/AppContent.qml" line="678"/>
         <source>Trigger / grip</source>
         <translation>扳機／握把</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="677"/>
+        <location filename="../gui/AppContent.qml" line="678"/>
         <source>Left click / right click</source>
         <translation>滑鼠左鍵／右鍵</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="678"/>
+        <location filename="../gui/AppContent.qml" line="679"/>
         <source>Thumbstick up / down</source>
         <translation>搖桿上／下</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="678"/>
+        <location filename="../gui/AppContent.qml" line="679"/>
         <source>Scroll</source>
         <translation>捲動</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="679"/>
+        <location filename="../gui/AppContent.qml" line="680"/>
         <source>Left menu button</source>
         <translation>左手選單鍵</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="679"/>
-        <location filename="../gui/AppContent.qml" line="683"/>
+        <location filename="../gui/AppContent.qml" line="680"/>
+        <location filename="../gui/AppContent.qml" line="684"/>
         <source>Open or close the virtual keyboard</source>
         <translation>開啟或關閉虛擬鍵盤</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="680"/>
+        <location filename="../gui/AppContent.qml" line="681"/>
         <source>Left menu button, 1 second</source>
         <translation>左手選單鍵按住 1 秒</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="680"/>
+        <location filename="../gui/AppContent.qml" line="681"/>
         <source>Bring the screen back in front of you</source>
         <translation>把螢幕重新擺到正前方</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="681"/>
+        <location filename="../gui/AppContent.qml" line="682"/>
         <source>VR controllers - VR stream only</source>
         <translation>VR 控制器－只有 VR 串流</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="682"/>
+        <location filename="../gui/AppContent.qml" line="683"/>
         <source>Menu + trigger on one hand, 1 second</source>
         <translation>同一手的選單鍵＋扳機按住 1 秒</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="682"/>
+        <location filename="../gui/AppContent.qml" line="683"/>
         <source>Open the SteamVR dashboard on the PC</source>
         <translation>開啟電腦上的 SteamVR 主控台</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="683"/>
+        <location filename="../gui/AppContent.qml" line="684"/>
         <source>Menu + grip on one hand, 1 second</source>
         <translation>同一手的選單鍵＋握把按住 1 秒</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="684"/>
+        <location filename="../gui/AppContent.qml" line="685"/>
         <source>Trigger on the white bar under the keyboard</source>
         <translation>指著鍵盤下方的白條按住扳機</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="684"/>
+        <location filename="../gui/AppContent.qml" line="685"/>
         <source>Drag the virtual keyboard</source>
         <translation>拖動虛擬鍵盤</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="685"/>
+        <location filename="../gui/AppContent.qml" line="686"/>
         <source>Xbox controller mode</source>
         <translation>Xbox 手把模式</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="686"/>
+        <location filename="../gui/AppContent.qml" line="687"/>
         <source>Right A / B / X / Y</source>
         <translation>右手 A／B／X／Y</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="686"/>
+        <location filename="../gui/AppContent.qml" line="687"/>
         <source>A / B / X / Y</source>
         <translation>A／B／X／Y</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="687"/>
+        <location filename="../gui/AppContent.qml" line="688"/>
         <source>Left D-pad buttons</source>
         <translation>左手方向鍵</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="687"/>
+        <location filename="../gui/AppContent.qml" line="688"/>
         <source>D-pad</source>
         <translation>十字鍵</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="688"/>
+        <location filename="../gui/AppContent.qml" line="689"/>
         <source>Thumbsticks, triggers, shoulder buttons</source>
         <translation>搖桿、扳機、肩鍵</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="688"/>
+        <location filename="../gui/AppContent.qml" line="689"/>
         <source>Sticks, LT / RT, LB / RB</source>
         <translation>搖桿、LT／RT、LB／RB</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="689"/>
+        <location filename="../gui/AppContent.qml" line="690"/>
         <source>Right menu / left menu</source>
         <translation>右手選單鍵／左手選單鍵</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="689"/>
+        <location filename="../gui/AppContent.qml" line="690"/>
         <source>Start / Back</source>
         <translation>Start／Back</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="692"/>
+        <location filename="../gui/AppContent.qml" line="693"/>
         <source>Keyboard</source>
         <translation>鍵盤</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="693"/>
+        <location filename="../gui/AppContent.qml" line="694"/>
         <source>Ctrl+Alt+Shift+Q</source>
         <translation>Ctrl+Alt+Shift+Q</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="694"/>
+        <location filename="../gui/AppContent.qml" line="695"/>
         <source>Ctrl+Alt+Shift+E</source>
         <translation>Ctrl+Alt+Shift+E</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="694"/>
+        <location filename="../gui/AppContent.qml" line="695"/>
         <source>End the stream and close VipleStream</source>
         <translation>結束串流並關閉 VipleStream</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="695"/>
+        <location filename="../gui/AppContent.qml" line="696"/>
         <source>Ctrl+Alt+Shift+S</source>
         <translation>Ctrl+Alt+Shift+S</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="695"/>
+        <location filename="../gui/AppContent.qml" line="696"/>
         <source>Show or hide the performance overlay</source>
         <translation>顯示或隱藏效能資訊</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="696"/>
+        <location filename="../gui/AppContent.qml" line="697"/>
         <source>Ctrl+Alt+Shift+X</source>
         <translation>Ctrl+Alt+Shift+X</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="696"/>
+        <location filename="../gui/AppContent.qml" line="697"/>
         <source>Switch between windowed and full-screen</source>
         <translation>切換視窗與全螢幕</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="697"/>
+        <location filename="../gui/AppContent.qml" line="698"/>
         <source>Ctrl+Alt+Shift+Z</source>
         <translation>Ctrl+Alt+Shift+Z</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="697"/>
+        <location filename="../gui/AppContent.qml" line="698"/>
         <source>Release or capture the mouse and keyboard</source>
         <translation>釋放或擷取滑鼠與鍵盤</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="698"/>
+        <location filename="../gui/AppContent.qml" line="699"/>
         <source>Ctrl+Alt+Shift+M</source>
         <translation>Ctrl+Alt+Shift+M</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="698"/>
+        <location filename="../gui/AppContent.qml" line="699"/>
         <source>Switch the mouse between game mode and remote desktop mode</source>
         <translation>切換滑鼠的遊戲模式與遠端桌面模式</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="699"/>
+        <location filename="../gui/AppContent.qml" line="700"/>
         <source>Ctrl+Alt+Shift+C</source>
         <translation>Ctrl+Alt+Shift+C</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="699"/>
+        <location filename="../gui/AppContent.qml" line="700"/>
         <source>Show or hide the local mouse cursor</source>
         <translation>顯示或隱藏本機滑鼠游標</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="700"/>
+        <location filename="../gui/AppContent.qml" line="701"/>
         <source>Ctrl+Alt+Shift+V</source>
         <translation>Ctrl+Alt+Shift+V</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="700"/>
+        <location filename="../gui/AppContent.qml" line="701"/>
         <source>Type the clipboard text on the host</source>
         <translation>把剪貼簿的文字打到主機上</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="701"/>
+        <location filename="../gui/AppContent.qml" line="702"/>
         <source>Ctrl+Alt+Shift+D</source>
         <translation>Ctrl+Alt+Shift+D</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="701"/>
+        <location filename="../gui/AppContent.qml" line="702"/>
         <source>Minimize the stream window</source>
         <translation>把串流視窗最小化</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="702"/>
+        <location filename="../gui/AppContent.qml" line="703"/>
         <source>Gamepad</source>
         <translation>手把</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="703"/>
+        <location filename="../gui/AppContent.qml" line="704"/>
         <source>Start+Select+L1+R1</source>
         <translation>Start+Select+L1+R1</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="704"/>
+        <location filename="../gui/AppContent.qml" line="705"/>
         <source>Hold Start</source>
         <translation>長按 Start</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="704"/>
+        <location filename="../gui/AppContent.qml" line="705"/>
         <source>Use the gamepad as a mouse</source>
         <translation>把手把當成滑鼠用</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="712"/>
+        <location filename="../gui/AppContent.qml" line="713"/>
         <source>Shortcuts while streaming</source>
         <translation>串流中的快捷鍵</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="727"/>
+        <location filename="../gui/AppContent.qml" line="728"/>
         <source>Enter the IP address of your host PC:</source>
         <translation>輸入您的主機電腦 IP 位址：</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="872"/>
+        <location filename="../gui/AppContent.qml" line="873"/>
         <source>Starting %1...</source>
         <translation>正在啟動 %1...</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="873"/>
+        <location filename="../gui/AppContent.qml" line="874"/>
         <source>Starting the stream...</source>
         <translation>正在啟動串流...</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="881"/>
+        <location filename="../gui/AppContent.qml" line="882"/>
         <source>The headset switches to the stream when it is ready. This can take a few seconds.</source>
         <translation>串流準備好後，頭盔會自動切換過去，可能需要幾秒鐘。</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="882"/>
+        <location filename="../gui/AppContent.qml" line="883"/>
         <source>Tip:</source>
         <translation>提示：</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="882"/>
+        <location filename="../gui/AppContent.qml" line="883"/>
         <source>To end the stream, hold A+X+trigger+grip on the VR controller</source>
         <translation>要結束串流，請在 VR 控制器上同時按住 A+X+扳機+握把</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="921"/>
+        <location filename="../gui/AppContent.qml" line="922"/>
         <source>Steam on the host is waiting for you: %1 (%2)</source>
         <translation>主機上的 Steam 在等你處理：%1（%2）</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="931"/>
+        <location filename="../gui/AppContent.qml" line="932"/>
         <source>Steam is still waiting. Open the host desktop again to answer it with the laser pointer, or cancel.</source>
         <translation>Steam 還在等你處理。可以再開一次主機桌面、用雷射指標處理，或是取消。</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="932"/>
+        <location filename="../gui/AppContent.qml" line="933"/>
         <source>Opening the host desktop in %1 s so you can answer it with the laser pointer. VR comes back automatically when you are done.</source>
         <translation>%1 秒後開啟主機桌面，讓你用雷射指標處理。處理完會自動回到 VR。</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="939"/>
+        <location filename="../gui/AppContent.qml" line="940"/>
         <source>Open the host desktop</source>
         <translation>開啟主機桌面</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="939"/>
+        <location filename="../gui/AppContent.qml" line="940"/>
         <source>Open now</source>
         <translation>立即開啟</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="944"/>
+        <location filename="../gui/AppContent.qml" line="945"/>
         <source>Cancel</source>
         <translation>取消</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="1000"/>
+        <location filename="../gui/AppContent.qml" line="1001"/>
         <source>Opening the video...</source>
         <translation>正在開啟影片...</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="1008"/>
+        <location filename="../gui/AppContent.qml" line="1009"/>
         <source>Press B to cancel.</source>
         <translation>按 B 鍵取消。</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="772"/>
+        <location filename="../gui/AppContent.qml" line="773"/>
         <source>Help improve VipleStream</source>
         <translation>協助改善 VipleStream</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="788"/>
+        <location filename="../gui/AppContent.qml" line="789"/>
         <source>When a stream ends, or this program exits unexpectedly, anonymous logs are sent automatically. The content is the program&apos;s runtime log, the version, and the operating system. IP addresses, computer names, and the user name are hidden first. It does not include an account or personal data. Logs are stored in the developer&apos;s Google Drive. You can change this anytime on the Settings page.</source>
         <translation>串流結束或這個程式異常結束時，會自動傳送匿名 log。內容是程式的執行紀錄、版本與作業系統。IP、電腦名稱與使用者名稱會先遮掉。不含帳號或個人資料。log 存在開發者的 Google 雲端硬碟。可以隨時在設定頁更改。</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="796"/>
+        <location filename="../gui/AppContent.qml" line="797"/>
         <source>Don&apos;t allow</source>
         <translation>不允許</translation>
     </message>
     <message>
-        <location filename="../gui/AppContent.qml" line="806"/>
+        <location filename="../gui/AppContent.qml" line="807"/>
         <source>Allow</source>
         <translation>允許</translation>
     </message>
@@ -917,77 +917,77 @@ If it stalls longer, check the host — Steam Guard 2FA may be prompting.</sourc
 <context>
     <name>FileTransferClient</name>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="238"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="240"/>
         <source>File transfer: nothing to cancel</source>
         <translation>檔案傳輸：沒有可取消的項目</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="255"/>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="760"/>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="826"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="257"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="782"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="848"/>
         <source>File transfer cancelled</source>
         <translation>已取消檔案傳輸</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="456"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="478"/>
         <source>Receiving file: %1 (0%)</source>
         <translation>正在接收檔案：%1（0%）</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="480"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="502"/>
         <source>Receiving file: %1 (%2%)</source>
         <translation>正在接收檔案：%1（%2%）</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="525"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="547"/>
         <source>Received: %1 → Downloads</source>
         <translation>已接收：%1 → 下載</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="597"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="619"/>
         <source>Sending: %1 (0%)</source>
         <translation>正在傳送：%1（0%）</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="611"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="633"/>
         <source>Sending: %1 (%2%)</source>
         <translation>正在傳送：%1（%2%）</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="630"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="652"/>
         <source>Sent: %1</source>
         <translation>已傳送：%1</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="573"/>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="632"/>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="778"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="595"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="654"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="800"/>
         <source>Send failed: %1 (%2)</source>
         <translation>傳送失敗：%1（%2）</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="677"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="699"/>
         <source>Choose a file on this device to send to the host…</source>
         <translation>請在這台裝置上選擇要傳給主機的檔案…</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="711"/>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="994"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="733"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="1016"/>
         <source>VipleStream — Choose a file to send to the host</source>
         <translation>VipleStream — 選擇要傳給主機的檔案</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="763"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="785"/>
         <source>Choosing a file to send isn&apos;t available in VR</source>
         <translation>VR 模式下無法選擇要傳送的檔案</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="766"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="788"/>
         <source>No file picker available on this device (install zenity or kdialog)</source>
         <translation>這台裝置沒有可用的選檔視窗（請安裝 zenity 或 kdialog）</translation>
     </message>
     <message>
-        <location filename="../streaming/transfer/filetransferclient.cpp" line="769"/>
+        <location filename="../streaming/transfer/filetransferclient.cpp" line="791"/>
         <source>File picker failed (%1)</source>
         <translation>選檔視窗發生錯誤（%1）</translation>
     </message>
@@ -1026,27 +1026,27 @@ If it stalls longer, check the host — Steam Guard 2FA may be prompting.</sourc
         <translation>下載</translation>
     </message>
     <message>
-        <location filename="../backend/medialibrary.cpp" line="102"/>
+        <location filename="../backend/medialibrary.cpp" line="104"/>
         <source>Home</source>
         <translation>主資料夾</translation>
     </message>
     <message>
-        <location filename="../backend/medialibrary.cpp" line="256"/>
+        <location filename="../backend/medialibrary.cpp" line="258"/>
         <source>The PC is not online.</source>
         <translation>這台電腦不在線上。</translation>
     </message>
     <message>
-        <location filename="../backend/medialibrary.cpp" line="297"/>
+        <location filename="../backend/medialibrary.cpp" line="299"/>
         <source>This PC doesn&apos;t share its videos. Update VipleStream Server on that PC, and check that media_share isn&apos;t disabled in its configuration.</source>
         <translation>這台電腦沒有分享影片。請更新那台電腦上的 VipleStream Server，並確認設定裡沒有停用 media_share。</translation>
     </message>
     <message>
-        <location filename="../backend/medialibrary.cpp" line="344"/>
+        <location filename="../backend/medialibrary.cpp" line="346"/>
         <source>Could not reach the PC. Make sure VipleStream Server is running.</source>
         <translation>連不到這台電腦。請確認 VipleStream Server 正在執行。</translation>
     </message>
     <message>
-        <location filename="../backend/medialibrary.cpp" line="345"/>
+        <location filename="../backend/medialibrary.cpp" line="347"/>
         <source>Could not read this folder from the PC.</source>
         <translation>無法從這台電腦讀取這個資料夾。</translation>
     </message>
@@ -1410,27 +1410,27 @@ If it stalls longer, check the host — Steam Guard 2FA may be prompting.</sourc
 <context>
     <name>QPlatformTheme</name>
     <message>
-        <location filename="../main.cpp" line="2183"/>
+        <location filename="../main.cpp" line="2259"/>
         <source>&amp;Yes</source>
         <translation>是(&amp;Y)</translation>
     </message>
     <message>
-        <location filename="../main.cpp" line="2184"/>
+        <location filename="../main.cpp" line="2260"/>
         <source>&amp;No</source>
         <translation>否(&amp;N)</translation>
     </message>
     <message>
-        <location filename="../main.cpp" line="2185"/>
+        <location filename="../main.cpp" line="2261"/>
         <source>OK</source>
         <translation>確定</translation>
     </message>
     <message>
-        <location filename="../main.cpp" line="2186"/>
+        <location filename="../main.cpp" line="2262"/>
         <source>Help</source>
         <translation>說明</translation>
     </message>
     <message>
-        <location filename="../main.cpp" line="2187"/>
+        <location filename="../main.cpp" line="2263"/>
         <source>Cancel</source>
         <translation>取消</translation>
     </message>
@@ -1729,401 +1729,401 @@ If it stalls longer, check the host — Steam Guard 2FA may be prompting.</sourc
         <translation>算圖比例：%1%（%2）</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1554"/>
+        <location filename="../streaming/session.cpp" line="1559"/>
         <source>Steam on %1 is waiting for you to respond to a dialog on the host (for example a license agreement). Respond to it on the host, then try again.</source>
         <translation>%1 上的 Steam 正在等你回應主機上的對話框（例如授權合約）。請到主機上處理後再試一次。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1558"/>
+        <location filename="../streaming/session.cpp" line="1563"/>
         <source>Dual-GPU VR acceleration failed on the second graphics card on %1, so this session ended. Next time this game will use one graphics card.</source>
         <translation>%1 的雙顯卡 VR 加速在第二張顯示卡上出錯，這一場已結束；下次這款遊戲會改用單卡。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1562"/>
+        <location filename="../streaming/session.cpp" line="1567"/>
         <source>This game did not start correctly with the VipleStream VR runtime on %1. The host remembered this and will use a more compatible mode next time. Start the game again.</source>
         <translation>%1 上的 VipleStream VR runtime 無法正確啟動這款遊戲。主機已記住這點，下次會改用相容性更高的模式。請重新啟動遊戲。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1566"/>
+        <location filename="../streaming/session.cpp" line="1571"/>
         <source>This game uses OpenVR features that the VipleStream VR runtime on %1 does not support yet. Details are on the host&apos;s web UI, VR tab.</source>
         <translation>這款遊戲使用的 OpenVR 功能，%1 上的 VipleStream VR runtime 尚未支援。詳細資訊請見主機 Web UI 的「VR」分頁。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2309"/>
+        <location filename="../streaming/session.cpp" line="2315"/>
         <source>Failed to initialize video subsystem: %1</source>
         <translation>無法初始化視訊子系統：%1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2430"/>
+        <location filename="../streaming/session.cpp" line="2436"/>
         <source>Failed to create window for hardware decode test: %1</source>
         <translation>無法建立硬體解碼測試視窗：%1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2598"/>
+        <location filename="../streaming/session.cpp" line="2604"/>
         <source>Invalid stream frame rate (%1 FPS).</source>
         <translation>串流影格率無效（%1 FPS）。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2995"/>
+        <location filename="../streaming/session.cpp" line="3001"/>
         <source>This device has no 8-bit AV1, HEVC, or H.264 video decoder for VR streaming.</source>
         <translation>這台裝置沒有可用於 VR 串流的 8 位元 AV1、HEVC 或 H.264 視訊解碼器。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3094"/>
+        <location filename="../streaming/session.cpp" line="3100"/>
         <source>Failed to initialize video decoder.</source>
         <translation>無法初始化視訊解碼器。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2696"/>
+        <location filename="../streaming/session.cpp" line="2702"/>
         <source>Failed to generate input encryption key.</source>
         <translation>無法產生輸入加密金鑰。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3136"/>
+        <location filename="../streaming/session.cpp" line="3142"/>
         <source>The version of GeForce Experience on %1 is not supported by this build of Moonlight. You must update Moonlight to stream from %1.</source>
         <translation>此 Moonlight 版本不支援 %1 上的 GeForce Experience 版本。您必須更新 Moonlight 才能從 %1 串流傳輸。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3142"/>
+        <location filename="../streaming/session.cpp" line="3148"/>
         <source>Your selection to enable remote desktop mouse mode may cause problems in games.</source>
         <translation>您選取啟動遠端桌面游標模式可能會導致遊戲出現問題。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3146"/>
+        <location filename="../streaming/session.cpp" line="3152"/>
         <source>Your settings selection to force software decoding may cause poor streaming performance.</source>
         <translation>您選取強制軟體解碼的設定可能會導致串流媒體效能不佳。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3152"/>
+        <location filename="../streaming/session.cpp" line="3158"/>
         <source>Your host software or GPU doesn&apos;t support encoding PyroWave.</source>
         <translation>您的主機軟體或 GPU 不支援編碼 PyroWave。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3163"/>
+        <location filename="../streaming/session.cpp" line="3169"/>
         <source>Your client GPU doesn&apos;t support PyroWave Vulkan 1.3 decoding. Falling back to HEVC/H.264.</source>
         <translation>您的用戶端 GPU 不支援以 Vulkan 1.3 解碼 PyroWave，將改用 HEVC/H.264。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3177"/>
+        <location filename="../streaming/session.cpp" line="3183"/>
         <source>PyroWave needs a much higher bitrate than other codecs and is meant for a wired LAN. At %1 Mbps the picture will be blurry: raise the bitrate to at least %2 Mbps, or set the video codec to Automatic.</source>
         <translation>PyroWave 需要的位元率遠高於其他編解碼器，適合有線區域網路使用。以 %1 Mbps 串流畫面會模糊：請將位元率調高到至少 %2 Mbps，或將視訊編解碼器改為「自動」。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3242"/>
+        <location filename="../streaming/session.cpp" line="3248"/>
         <source>Your host PC doesn&apos;t support encoding HEVC.</source>
         <translation>您的主機不支援 HEVC 編碼。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3260"/>
+        <location filename="../streaming/session.cpp" line="3266"/>
         <source>Using software decoding due to your selection to force HEVC without GPU support. This may cause poor streaming performance.</source>
         <translation>由於你選取使用 GPU 不支援的 HEVC 格式，因此使用軟體進行解碼。這可能會導致串流效能不佳。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3187"/>
+        <location filename="../streaming/session.cpp" line="3193"/>
         <source>Your host software or GPU doesn&apos;t support encoding AV1.</source>
         <translation>您的主機軟體或 GPU 不支援編碼 AV1。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3205"/>
+        <location filename="../streaming/session.cpp" line="3211"/>
         <source>Using software decoding due to your selection to force AV1 without GPU support. This may cause poor streaming performance.</source>
         <translation>使用軟體解碼係依您的選取項目以強制啟用沒有 GPU 支援的 AV1，這可能導致較低的串流效能。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3307"/>
+        <location filename="../streaming/session.cpp" line="3313"/>
         <source>Your host PC doesn&apos;t support HDR streaming.</source>
         <translation>您的主機電腦不支援 HDR 串流。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3299"/>
+        <location filename="../streaming/session.cpp" line="3305"/>
         <source>HDR is not supported using the H.264 codec.</source>
         <translation>使用 H.264 轉碼器不支援 HDR。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3334"/>
+        <location filename="../streaming/session.cpp" line="3340"/>
         <source>This PC&apos;s GPU doesn&apos;t support AV1 Main10 decoding for HDR streaming.</source>
         <translation>這個電腦的 GPU 不支援 AV1 Main10 HDR 串流解碼。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3303"/>
+        <location filename="../streaming/session.cpp" line="3309"/>
         <source>This PC&apos;s GPU doesn&apos;t support 10-bit HEVC or AV1 decoding for HDR streaming.</source>
         <translation>這個電腦的 GPU 不支援 10-bit HEVC 或 AV1 HDR 串流解碼。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3367"/>
+        <location filename="../streaming/session.cpp" line="3373"/>
         <source>Your host PC and client PC don&apos;t support the same HDR video codecs.</source>
         <translation>您的主機電腦和用戶端電腦不支援相同的 HDR 視訊轉碼器。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3471"/>
+        <location filename="../streaming/session.cpp" line="3477"/>
         <source>Video resolutions over 4K are not supported by the H.264 codec.</source>
         <translation>H.264 轉碼器不支援超過 4K 的視訊解析度。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5913"/>
+        <location filename="../streaming/session.cpp" line="5921"/>
         <source>Host returned error: %1</source>
         <translation>主機返回錯誤：%1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3279"/>
+        <location filename="../streaming/session.cpp" line="3285"/>
         <source>Using software decoding due to your selection to force H.264 without GPU support. This may cause poor streaming performance.</source>
         <translation>由於你選取強制使用 GPU 不支援的 HEVC 格式，因此使用軟體進行解碼。這可能會導致串流效能不佳。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3289"/>
+        <location filename="../streaming/session.cpp" line="3295"/>
         <source>Your host PC and client PC don&apos;t support the same video codecs. This may cause poor streaming performance.</source>
         <translation>您的主機電腦和用戶端電腦不支援相同的視訊編解碼器。這可能會導致串流效能不佳。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3292"/>
+        <location filename="../streaming/session.cpp" line="3298"/>
         <source>Your client GPU doesn&apos;t support H.264 decoding. This may cause poor streaming performance.</source>
         <translation>您的用戶端 GPU 不支援 H.264 解碼。這能會導致串流效能不佳。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3322"/>
+        <location filename="../streaming/session.cpp" line="3328"/>
         <source>This PC&apos;s GPU doesn&apos;t support PyroWave Main10 decoding for HDR streaming.</source>
         <translation>這個電腦的 GPU 不支援 PyroWave Main10 HDR 串流解碼。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3340"/>
-        <location filename="../streaming/session.cpp" line="3358"/>
+        <location filename="../streaming/session.cpp" line="3346"/>
+        <location filename="../streaming/session.cpp" line="3364"/>
         <source>Using software decoding due to your selection to force HDR without GPU support. This may cause poor streaming performance.</source>
         <translation>由於您選擇在GPU不支援的情況強制啟用 HDR，正在使用軟體解碼。這可能會導致串流效能不佳。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3352"/>
+        <location filename="../streaming/session.cpp" line="3358"/>
         <source>This PC&apos;s GPU doesn&apos;t support HEVC Main10 decoding for HDR streaming.</source>
         <translation>此電腦的 GPU 不支援 HEVC Main10 解碼器來進行 HDR 串流。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3374"/>
+        <location filename="../streaming/session.cpp" line="3380"/>
         <source>Your host PC doesn&apos;t support YUV 4:4:4 streaming.</source>
         <translation>您的主機不支援 YUV 4:4:4 串流格式。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3382"/>
+        <location filename="../streaming/session.cpp" line="3388"/>
         <source>Your host PC doesn&apos;t support YUV 4:4:4 streaming for selected video codec.</source>
         <translation>您的主機不支援所選視訊編碼器的 YUV 4:4:4 串流格式。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3397"/>
+        <location filename="../streaming/session.cpp" line="3403"/>
         <source>Using software decoding due to your selection to force YUV 4:4:4 without GPU support. This may cause poor streaming performance.</source>
         <translation>由於您選擇在GPU不支援的情況強制啟用 YUV 4:4:4，正在使用軟體解碼。這可能會導致串流效能不佳。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3403"/>
+        <location filename="../streaming/session.cpp" line="3409"/>
         <source>This PC&apos;s GPU doesn&apos;t support YUV 4:4:4 decoding for selected video codec.</source>
         <translation>您的主機的 GPU 不支援所選視訊編碼器的 YUV 4:4:4 串流格式。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3412"/>
+        <location filename="../streaming/session.cpp" line="3418"/>
         <source>GeForce Experience 3.0 or higher is required for 4K streaming.</source>
         <translation>4K 串流需要 GeForce Experience 3.0 或更高的版本。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3430"/>
+        <location filename="../streaming/session.cpp" line="3436"/>
         <source>Your selected surround sound setting is not supported by the current audio device.</source>
         <translation>您選取的環場音效設定並不支援目前的音訊裝置。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3436"/>
+        <location filename="../streaming/session.cpp" line="3442"/>
         <source>Failed to open audio device. Audio will be unavailable during this session.</source>
         <translation>無法開啟音訊裝置。音訊在本次工作階段中將無法使用。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3449"/>
+        <location filename="../streaming/session.cpp" line="3455"/>
         <source>An attached gamepad has no mapping and won&apos;t be usable. Visit the Moonlight help to resolve this.</source>
         <translation>附加的手把沒有對應，將無法使用。請造訪 Moonlight 協助解決問題。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3445"/>
+        <location filename="../streaming/session.cpp" line="3451"/>
         <source>A HID device is not responding (%1). Gamepad input and Steam Controller passthrough are disabled for this session. Unplug and replug the device, then start the stream again.</source>
         <translation>有 HID 裝置沒有回應（%1）。本場串流已停用手把輸入與 Steam Controller 轉發。請拔除並重新插上該裝置，然後重新開始串流。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3467"/>
+        <location filename="../streaming/session.cpp" line="3473"/>
         <source>Your host PC&apos;s GPU doesn&apos;t support streaming video resolutions over 4K.</source>
         <translation>您的主機電腦 GPU 不支援 4K 視訊串流。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3485"/>
+        <location filename="../streaming/session.cpp" line="3491"/>
         <source>Your selection to force hardware decoding cannot be satisfied due to missing hardware decoding support on this PC&apos;s GPU.</source>
         <translation>由於此電腦的 GPU 缺乏硬體解碼支援，故無法強制使用硬體解碼。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3488"/>
+        <location filename="../streaming/session.cpp" line="3494"/>
         <source>Your codec selection and force hardware decoding setting are not compatible. This PC&apos;s GPU lacks support for decoding your chosen codec.</source>
         <translation>你選取的編解碼器和強制硬體解碼設定不相容。此電腦的顯示卡不支援解碼你選取的解編碼器。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4990"/>
+        <location filename="../streaming/session.cpp" line="4998"/>
         <source>Screen size: %1% (largest)</source>
         <translation>螢幕大小：%1%（最大）</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4991"/>
+        <location filename="../streaming/session.cpp" line="4999"/>
         <source>Screen size: %1% (smallest)</source>
         <translation>螢幕大小：%1%（最小）</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4992"/>
+        <location filename="../streaming/session.cpp" line="5000"/>
         <source>Screen size: %1%</source>
         <translation>螢幕大小：%1%</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5894"/>
-        <location filename="../streaming/session.cpp" line="5901"/>
+        <location filename="../streaming/session.cpp" line="5902"/>
+        <location filename="../streaming/session.cpp" line="5909"/>
         <source>Connection to host failed</source>
         <translation>連線到主機失敗</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="7307"/>
+        <location filename="../streaming/session.cpp" line="7359"/>
         <source>Dual-GPU VR acceleration is on, but this device cannot decode two streams at once</source>
         <translation>雙顯卡 VR 加速設為「啟用」，但這台裝置無法同時解兩路影像</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="7454"/>
+        <location filename="../streaming/session.cpp" line="7506"/>
         <source>Dual-GPU VR acceleration is on, but the host did not give a reason (host may be too old)</source>
         <translation>雙顯卡 VR 加速設為「啟用」，但主機沒有說明原因（主機版本可能太舊）</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="7548"/>
+        <location filename="../streaming/session.cpp" line="7600"/>
         <source>When you have answered Steam&apos;s dialog, VR comes back automatically. To cancel, end this stream.</source>
         <translation>處理完 Steam 的對話框後會自動回到 VR。要取消請結束這次串流。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="7720"/>
+        <location filename="../streaming/session.cpp" line="7772"/>
         <source>Steering wheel: off (left stick steers)</source>
         <translation>方向盤：關（改用左搖桿轉向）</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="7721"/>
+        <location filename="../streaming/session.cpp" line="7773"/>
         <source>Steering wheel: on - turn both controllers like a wheel</source>
         <translation>方向盤：開（像握方向盤一樣轉動兩支控制器）</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="7722"/>
+        <location filename="../streaming/session.cpp" line="7774"/>
         <source>Steering wheel: on (works in Xbox controller mode)</source>
         <translation>方向盤：開（在 Xbox 控制器模式下才有作用）</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="7742"/>
+        <location filename="../streaming/session.cpp" line="7794"/>
         <source>Xbox controller mode: on (hold both menu buttons to switch back)</source>
         <translation>Xbox 手把模式：開（再按住兩支選單鍵可切回）</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="7743"/>
+        <location filename="../streaming/session.cpp" line="7795"/>
         <source>Xbox controller mode: off (laser pointer)</source>
         <translation>Xbox 手把模式：關（雷射指標）</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="7997"/>
+        <location filename="../streaming/session.cpp" line="8049"/>
         <source>Unable to initialize video decoder. Please check your streaming settings and try again.</source>
         <translation>無法初始化畫面解碼器。請檢查您的串流設定並再試一次。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1596"/>
+        <location filename="../streaming/session.cpp" line="1601"/>
         <source>%1 doesn&apos;t offer VR streaming. It needs VipleStream Server 2.0 or later with PCVR enabled.</source>
         <translation>%1 沒有提供 VR 串流。需要 VipleStream Server 2.0 以上的版本，並在主機上開啟 PCVR。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1606"/>
-        <location filename="../streaming/session.cpp" line="5502"/>
+        <location filename="../streaming/session.cpp" line="1611"/>
+        <location filename="../streaming/session.cpp" line="5510"/>
         <source>%1 is only reachable through the relay. VR streaming needs a direct connection.</source>
         <translation>%1 只能經由中繼伺服器連線。VR 串流需要直接連線。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4746"/>
+        <location filename="../streaming/session.cpp" line="4754"/>
         <source>The XR runtime %1 after the VR session started, so the stream was ended.</source>
         <translation>XR runtime 在 VR 工作階段開始後%1，所以串流已結束。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4747"/>
+        <location filename="../streaming/session.cpp" line="4755"/>
         <source>exited</source>
         <translation>結束了</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4747"/>
+        <location filename="../streaming/session.cpp" line="4755"/>
         <source>stopped responding or was lost</source>
         <translation>停止回應或連線中斷</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5213"/>
+        <location filename="../streaming/session.cpp" line="5221"/>
         <source>Could not start VR on this headset (%1). Make sure SteamVR is running, then try again.</source>
         <translation>無法在這台頭戴裝置上啟動 VR（%1）。請確認 SteamVR 正在執行，再試一次。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5222"/>
+        <location filename="../streaming/session.cpp" line="5230"/>
         <source>The headset&apos;s VR runtime did not respond in time. Make sure SteamVR is running, then try again.</source>
         <translation>頭戴裝置的 VR 執行環境沒有及時回應。請確認 SteamVR 正在執行，再試一次。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5507"/>
+        <location filename="../streaming/session.cpp" line="5515"/>
         <source>Failed to launch via relay proxy</source>
         <translation>無法透過中繼代理啟動</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5882"/>
+        <location filename="../streaming/session.cpp" line="5890"/>
         <source>%1 did not start a VR session. Make sure PCVR is enabled on the host, then try again.</source>
         <translation>%1 沒有開始 VR 工作階段。請確認主機已開啟 PCVR，再試一次。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1533"/>
+        <location filename="../streaming/session.cpp" line="1538"/>
         <source>Another headset is using SteamVR on %1 (for example Steam Link). Disconnect it, then try again.</source>
         <translation>%1 的 SteamVR 正由另一台頭戴裝置使用（例如 Steam Link）。請先中斷它，再試一次。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1535"/>
+        <location filename="../streaming/session.cpp" line="1540"/>
         <source>A VR game is already running on %1 without VipleStream. Quit it, then try again.</source>
         <translation>%1 上已有一個不是經由 VipleStream 開啟的 VR 遊戲正在執行。請先結束它，再試一次。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1537"/>
+        <location filename="../streaming/session.cpp" line="1542"/>
         <source>SteamVR on %1 has to restart, but a VR game is still running there. Quit the game first (Quit Game in the app list), then try again.</source>
         <translation>%1 的 SteamVR 需要重新啟動，但那裡還有 VR 遊戲在執行。請先結束遊戲（應用程式清單中的「結束遊戲」），再試一次。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1540"/>
+        <location filename="../streaming/session.cpp" line="1545"/>
         <source>SteamVR on %1 started in safe mode and blocked the VipleStream driver. Restart SteamVR on the host, then try again.</source>
         <translation>%1 的 SteamVR 以安全模式啟動，擋下了 VipleStream 驅動程式。請在主機上重新啟動 SteamVR，再試一次。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1542"/>
+        <location filename="../streaming/session.cpp" line="1547"/>
         <source>SteamVR is not installed on %1.</source>
         <translation>%1 沒有安裝 SteamVR。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1544"/>
+        <location filename="../streaming/session.cpp" line="1549"/>
         <source>Steam is not signed in on %1. Sign in to Steam on the host (for example in desktop mode), then try again.</source>
         <translation>%1 的 Steam 尚未登入。請先在主機上登入 Steam（例如用桌面模式連進去），再試一次。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1546"/>
+        <location filename="../streaming/session.cpp" line="1551"/>
         <source>Nobody is signed in to Windows on %1.</source>
         <translation>%1 目前沒有使用者登入 Windows。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1548"/>
+        <location filename="../streaming/session.cpp" line="1553"/>
         <source>%1 is on the Windows sign-in or lock screen. Sign in on the host, then try again.</source>
         <translation>%1 停在 Windows 的登入或鎖定畫面。請先在主機上登入，再試一次。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1551"/>
+        <location filename="../streaming/session.cpp" line="1556"/>
         <source>SteamVR on %1 did not start in time. Try again.</source>
         <translation>%1 的 SteamVR 沒有及時啟動。請再試一次。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1569"/>
+        <location filename="../streaming/session.cpp" line="1574"/>
         <source>%1 could not start VR (error %2).</source>
         <translation>%1 無法啟動 VR（錯誤 %2）。</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="7896"/>
-        <location filename="../streaming/session.cpp" line="7992"/>
+        <location filename="../streaming/session.cpp" line="7948"/>
+        <location filename="../streaming/session.cpp" line="8044"/>
         <source>The hardware video decoder could not allocate memory. Restart this device and try again.</source>
         <translation>硬體視訊解碼器配置不到記憶體。請重新啟動這台裝置後再試一次。</translation>
     </message>
     <message>
-        <location filename="../streaming/xr/xrcontext.cpp" line="2245"/>
+        <location filename="../streaming/xr/xrcontext.cpp" line="2452"/>
         <source>Waiting for video from the host</source>
         <translation>等待主機送來畫面</translation>
     </message>
@@ -3605,77 +3605,87 @@ Performance: 4-neighbor search + minimal processing (~6ms on iGPU)</source>
 <context>
     <name>UpdateDialog</name>
     <message>
-        <location filename="../gui/UpdateDialog.qml" line="79"/>
+        <location filename="../gui/UpdateDialog.qml" line="83"/>
         <source>Download and install VipleStream %1?</source>
         <translation>要下載並安裝 VipleStream %1 嗎？</translation>
     </message>
     <message>
-        <location filename="../gui/UpdateDialog.qml" line="82"/>
+        <location filename="../gui/UpdateDialog.qml" line="86"/>
         <source>Working…</source>
         <translation>處理中…</translation>
     </message>
     <message>
-        <location filename="../gui/UpdateDialog.qml" line="85"/>
+        <location filename="../gui/UpdateDialog.qml" line="89"/>
         <source>VipleStream %1 is available.</source>
         <translation>VipleStream %1 已推出。</translation>
     </message>
     <message>
-        <location filename="../gui/UpdateDialog.qml" line="87"/>
+        <location filename="../gui/UpdateDialog.qml" line="92"/>
+        <source>The Android installer is open. Confirm there to finish updating to VipleStream %1.</source>
+        <translation>Android 安裝程式已開啟，請在該處確認以完成更新至 VipleStream %1。</translation>
+    </message>
+    <message>
+        <location filename="../gui/UpdateDialog.qml" line="94"/>
         <source>Update failed</source>
         <translation>更新失敗</translation>
     </message>
     <message>
-        <location filename="../gui/UpdateDialog.qml" line="99"/>
+        <location filename="../gui/UpdateDialog.qml" line="106"/>
         <source>Loading release notes…</source>
         <translation>正在載入更新摘要…</translation>
     </message>
     <message>
-        <location filename="../gui/UpdateDialog.qml" line="100"/>
+        <location filename="../gui/UpdateDialog.qml" line="107"/>
         <source>Couldn&apos;t load the release notes.</source>
         <translation>無法載入更新摘要。</translation>
     </message>
     <message>
-        <location filename="../gui/UpdateDialog.qml" line="137"/>
+        <location filename="../gui/UpdateDialog.qml" line="145"/>
+        <source>VipleStream will download the new APK, verify it, and open the Android installer. Confirm there to finish updating.</source>
+        <translation>VipleStream 會下載新的 APK、驗證後開啟 Android 安裝程式，請在該處確認以完成更新。</translation>
+    </message>
+    <message>
+        <location filename="../gui/UpdateDialog.qml" line="146"/>
         <source>VipleStream will close and relaunch automatically after the update is applied. On Windows you may be prompted by UAC if installed to Program Files.</source>
         <translation>套用更新後，VipleStream 會自動關閉並重新啟動。在 Windows 上，若安裝在 Program Files，可能會跳出 UAC 提示。</translation>
     </message>
     <message>
-        <location filename="../gui/UpdateDialog.qml" line="173"/>
+        <location filename="../gui/UpdateDialog.qml" line="182"/>
         <source>%1 / %2 MB</source>
         <translation>%1 / %2 MB</translation>
     </message>
     <message>
-        <location filename="../gui/UpdateDialog.qml" line="175"/>
+        <location filename="../gui/UpdateDialog.qml" line="184"/>
         <source>Connecting…</source>
         <translation>連線中…</translation>
     </message>
     <message>
-        <location filename="../gui/UpdateDialog.qml" line="198"/>
+        <location filename="../gui/UpdateDialog.qml" line="207"/>
         <source>Click &apos;Open release page&apos; to download manually.</source>
         <translation>請按「開啟發行頁面」手動下載。</translation>
     </message>
     <message>
-        <location filename="../gui/UpdateDialog.qml" line="218"/>
+        <location filename="../gui/UpdateDialog.qml" line="227"/>
         <source>Yes</source>
         <translation>是</translation>
     </message>
     <message>
-        <location filename="../gui/UpdateDialog.qml" line="233"/>
+        <location filename="../gui/UpdateDialog.qml" line="242"/>
         <source>No</source>
         <translation>否</translation>
     </message>
     <message>
-        <location filename="../gui/UpdateDialog.qml" line="245"/>
+        <location filename="../gui/UpdateDialog.qml" line="254"/>
         <source>Cancel</source>
         <translation>取消</translation>
     </message>
     <message>
-        <location filename="../gui/UpdateDialog.qml" line="258"/>
+        <location filename="../gui/UpdateDialog.qml" line="267"/>
         <source>Open release page</source>
         <translation>開啟發行頁面</translation>
     </message>
     <message>
-        <location filename="../gui/UpdateDialog.qml" line="296"/>
+        <location filename="../gui/UpdateDialog.qml" line="305"/>
         <source>Close</source>
         <translation>關閉</translation>
     </message>
@@ -3683,165 +3693,176 @@ Performance: 4-neighbor search + minimal processing (~6ms on iGPU)</source>
 <context>
     <name>Updater</name>
     <message>
-        <location filename="../backend/updater.cpp" line="82"/>
+        <location filename="../backend/updater.cpp" line="105"/>
         <source>On the Steam Frame, VipleStream updates itself in the background while it is closed (when installed with the installer script). To update right away, close VipleStream and run the new installer script from the release page.</source>
         <translation>在 Steam Frame 上，VipleStream 關著時會在背景自動更新（用安裝腳本安裝時）。想馬上更新，請關閉 VipleStream，從發佈頁面執行新的安裝腳本。</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="86"/>
+        <location filename="../backend/updater.cpp" line="109"/>
         <source>This copy of VipleStream is installed as a Flatpak. Download the new .flatpak from the release page and install it with &quot;flatpak install --bundle &lt;file&gt;&quot;. If you installed it from a Flatpak repository, run &quot;flatpak update&quot; instead.</source>
         <translation>這份 VipleStream 是以 Flatpak 安裝的。請到發行頁面下載新的 .flatpak，再用「flatpak install --bundle &lt;file&gt;」安裝。如果是從 Flatpak 套件庫安裝的，請改執行「flatpak update」。</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="92"/>
+        <location filename="../backend/updater.cpp" line="115"/>
         <source>VipleStream is not running from an AppImage, so it cannot replace itself. Download the new version from the release page.</source>
         <translation>VipleStream 不是從 AppImage 執行的，無法自行替換。請到發行頁面下載新版本。</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="95"/>
+        <location filename="../backend/updater.cpp" line="118"/>
         <source>Automatic install is not available for Linux arm64 yet. Download the new version from the release page.</source>
         <translation>Linux arm64 目前還不支援自動安裝。請到發行頁面下載新版本。</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="99"/>
+        <location filename="../backend/updater.cpp" line="122"/>
         <source>Automatic install is not available on this platform (%1). Download the new version from the release page.</source>
         <translation>這個平台（%1）不支援自動安裝。請到發行頁面下載新版本。</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="198"/>
+        <location filename="../backend/updater.cpp" line="221"/>
         <source>Querying release assets…</source>
         <translation>正在查詢發行檔案…</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="363"/>
-        <location filename="../backend/updater.cpp" line="584"/>
+        <location filename="../backend/updater.cpp" line="386"/>
+        <location filename="../backend/updater.cpp" line="614"/>
         <source>Update cancelled.</source>
         <translation>已取消更新。</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="368"/>
-        <location filename="../backend/updater.cpp" line="372"/>
+        <location filename="../backend/updater.cpp" line="391"/>
+        <location filename="../backend/updater.cpp" line="395"/>
         <source>Failed to query release info: %1</source>
         <translation>無法查詢發行資訊：%1</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="378"/>
-        <location filename="../backend/updater.cpp" line="384"/>
+        <location filename="../backend/updater.cpp" line="401"/>
+        <location filename="../backend/updater.cpp" line="407"/>
         <source>Release JSON malformed: %1</source>
         <translation>發行資訊 JSON 格式錯誤：%1</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="409"/>
+        <location filename="../backend/updater.cpp" line="432"/>
         <source>Release info from GitHub has no tag.</source>
         <translation>GitHub 的發行資訊沒有標籤。</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="412"/>
+        <location filename="../backend/updater.cpp" line="435"/>
         <source>The latest release tag &quot;%1&quot; is not a version number.</source>
         <translation>最新發行標籤「%1」不是版本號碼。</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="417"/>
+        <location filename="../backend/updater.cpp" line="440"/>
         <source>GitHub&apos;s release information is not up to date yet: it still reports %1, which is not newer than this version (%2). Please try again in a few minutes.</source>
         <translation>GitHub 的發行資訊還沒更新：它仍顯示 %1，沒有比目前版本（%2）新。請過幾分鐘再試。</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="422"/>
+        <location filename="../backend/updater.cpp" line="445"/>
         <source>Release %1 has no files attached yet. Please try again in a few minutes.</source>
         <translation>發行版本 %1 還沒有附上檔案。請過幾分鐘再試。</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="429"/>
+        <location filename="../backend/updater.cpp" line="452"/>
         <source>Release %1 has no installable package for this platform (%2).</source>
         <translation>發行版本 %1 沒有適用於這個平台（%2）的安裝套件。</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="439"/>
+        <location filename="../backend/updater.cpp" line="462"/>
         <source>VipleStream %1 is available as %2, but it has to be installed manually. %3</source>
         <translation>VipleStream %1 已推出（%2），但必須手動安裝。%3</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="495"/>
-        <location filename="../backend/updater.cpp" line="504"/>
+        <location filename="../backend/updater.cpp" line="525"/>
+        <location filename="../backend/updater.cpp" line="534"/>
         <source>Cannot open download file: %1</source>
         <translation>無法開啟下載檔案：%1</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="508"/>
+        <location filename="../backend/updater.cpp" line="538"/>
         <source>Downloading %1…</source>
         <translation>正在下載 %1…</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="477"/>
-        <location filename="../backend/updater.cpp" line="482"/>
-        <location filename="../backend/updater.cpp" line="604"/>
-        <location filename="../backend/updater.cpp" line="612"/>
-        <location filename="../backend/updater.cpp" line="624"/>
+        <location filename="../backend/updater.cpp" line="500"/>
+        <location filename="../backend/updater.cpp" line="505"/>
+        <location filename="../backend/updater.cpp" line="634"/>
+        <location filename="../backend/updater.cpp" line="642"/>
+        <location filename="../backend/updater.cpp" line="654"/>
         <source>Download failed: %1</source>
         <translation>下載失敗：%1</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="593"/>
+        <location filename="../backend/updater.cpp" line="623"/>
         <source>Could not save the downloaded update. The disk may be full.</source>
         <translation>無法儲存已下載的更新。磁碟可能已滿。</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="635"/>
+        <location filename="../backend/updater.cpp" line="665"/>
         <source>Preparing installer…</source>
         <translation>正在準備安裝程式…</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="641"/>
+        <location filename="../backend/updater.cpp" line="673"/>
+        <source>Opening the Android installer…</source>
+        <translation>正在開啟 Android 安裝程式…</translation>
+    </message>
+    <message>
+        <location filename="../backend/updater.cpp" line="676"/>
         <source>Restarting to apply update…</source>
         <translation>正在重新啟動以套用更新…</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="703"/>
+        <location filename="../backend/updater.cpp" line="726"/>
+        <location filename="../backend/updater.cpp" line="736"/>
+        <source>Failed to open the Android installer.</source>
+        <translation>無法開啟 Android 安裝程式。</translation>
+    </message>
+    <message>
+        <location filename="../backend/updater.cpp" line="760"/>
         <source>The update was not installed because VipleStream did not exit in time. Please close VipleStream and try updating again.</source>
         <translation>由於 VipleStream 未能及時結束，更新尚未安裝。請關閉 VipleStream 後再重新嘗試更新。</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="731"/>
+        <location filename="../backend/updater.cpp" line="788"/>
         <source>This install cannot update itself yet. Install the new .deb from the release page once, then try again.</source>
         <translation>此安裝尚無法自行更新。請先從發行頁面安裝一次新的 .deb，然後再試一次。</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="736"/>
+        <location filename="../backend/updater.cpp" line="793"/>
         <source>pkexec is not installed, so the update cannot be applied automatically.</source>
         <translation>未安裝 pkexec，因此無法自動套用更新。</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="811"/>
-        <location filename="../backend/updater.cpp" line="819"/>
-        <location filename="../backend/updater.cpp" line="884"/>
-        <location filename="../backend/updater.cpp" line="893"/>
+        <location filename="../backend/updater.cpp" line="868"/>
+        <location filename="../backend/updater.cpp" line="876"/>
+        <location filename="../backend/updater.cpp" line="941"/>
+        <location filename="../backend/updater.cpp" line="950"/>
         <source>Cannot write helper script: %1</source>
         <translation>無法寫入輔助指令碼：%1</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="707"/>
-        <location filename="../backend/updater.cpp" line="715"/>
+        <location filename="../backend/updater.cpp" line="764"/>
+        <location filename="../backend/updater.cpp" line="772"/>
         <source>Failed to launch updater (UAC denied or PowerShell missing).</source>
         <translation>無法啟動更新程式（UAC 遭拒或缺少 PowerShell）。</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="841"/>
+        <location filename="../backend/updater.cpp" line="898"/>
         <source>Not running from AppImage — APPIMAGE env not set. Please reinstall manually.</source>
         <translation>不是從 AppImage 執行——沒有設定 APPIMAGE 環境變數。請手動重新安裝。</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="851"/>
+        <location filename="../backend/updater.cpp" line="908"/>
         <source>AppImage directory not writable: %1. Move VipleStream to a user-writable location (e.g. ~/Applications/) and retry.</source>
         <translation>AppImage 所在的目錄無法寫入：%1。請把 VipleStream 移到使用者可寫入的位置（例如 ~/Applications/）後再試一次。</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="830"/>
-        <location filename="../backend/updater.cpp" line="905"/>
+        <location filename="../backend/updater.cpp" line="887"/>
+        <location filename="../backend/updater.cpp" line="962"/>
         <source>Failed to launch updater helper script.</source>
         <translation>無法啟動更新輔助指令碼。</translation>
     </message>
     <message>
-        <location filename="../backend/updater.cpp" line="911"/>
+        <location filename="../backend/updater.cpp" line="968"/>
         <source>Automatic update not supported on this platform.</source>
         <translation>這個平台不支援自動更新。</translation>
     </message>
@@ -4252,32 +4273,32 @@ Performance: 4-neighbor search + minimal processing (~6ms on iGPU)</source>
 <context>
     <name>VrLauncher</name>
     <message>
-        <location filename="../backend/vrlauncher.cpp" line="530"/>
+        <location filename="../backend/vrlauncher.cpp" line="567"/>
         <source>VR and video mode are not available when VipleStream is started this way (Flatpak PID sandbox). Start it from the VipleStream shortcut in your Steam library, which the Steam Frame installer (install-steamframe.sh) adds.</source>
         <translation>用這種方式啟動 VipleStream 時無法使用 VR 模式與影片模式（Flatpak 的 PID 沙盒）。請改從 Steam 收藏庫裡的 VipleStream 捷徑啟動（由 Steam Frame 安裝腳本 install-steamframe.sh 加入）。</translation>
     </message>
     <message>
-        <location filename="../backend/vrlauncher.cpp" line="536"/>
+        <location filename="../backend/vrlauncher.cpp" line="573"/>
         <source>VR mode is not supported on this platform.</source>
         <translation>這個平台不支援 VR 模式。</translation>
     </message>
     <message>
-        <location filename="../backend/vrlauncher.cpp" line="880"/>
+        <location filename="../backend/vrlauncher.cpp" line="944"/>
         <source>The video player stopped unexpectedly.</source>
         <translation>影片播放器意外停止。</translation>
     </message>
     <message>
-        <location filename="../backend/vrlauncher.cpp" line="883"/>
+        <location filename="../backend/vrlauncher.cpp" line="947"/>
         <source>Could not start VR for the video player.</source>
         <translation>無法為影片播放器啟動 VR。</translation>
     </message>
     <message>
-        <location filename="../backend/vrlauncher.cpp" line="886"/>
+        <location filename="../backend/vrlauncher.cpp" line="950"/>
         <source>Could not play this video.</source>
         <translation>無法播放這部影片。</translation>
     </message>
     <message>
-        <location filename="../backend/vrlauncher.cpp" line="889"/>
+        <location filename="../backend/vrlauncher.cpp" line="953"/>
         <source>The video player ended with an error (code %1).</source>
         <translation>影片播放器因錯誤而結束（代碼 %1）。</translation>
     </message>
@@ -4881,6 +4902,19 @@ Performance: 4-neighbor search + minimal processing (~6ms on iGPU)</source>
         <location filename="../streaming/xr/xrhotkeys.h" line="203"/>
         <source>Shortcuts: keyboard</source>
         <translation>快捷鍵：鍵盤</translation>
+    </message>
+</context>
+<context>
+    <name>XrShell</name>
+    <message>
+        <location filename="../backend/xrshell.cpp" line="1015"/>
+        <source>Could not start the stream.</source>
+        <translation>無法開始串流。</translation>
+    </message>
+    <message>
+        <location filename="../backend/xrshell.cpp" line="1039"/>
+        <source>Another app (&apos;%1&apos;) is running on the host.</source>
+        <translation>主機上正在執行另一個應用程式（「%1」）。</translation>
     </message>
 </context>
 <context>

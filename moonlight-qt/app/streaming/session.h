@@ -17,6 +17,7 @@
 #include "framehotspot.h"   // §FRAME-HOTSPOT-PAUSE
 #include "video/decoder.h"
 #include "audio/renderers/renderer.h"
+#include "audio/audioretrypolicy.h"  // §LOGFIX-1212
 #include "audio/miccapture.h"  // §VR-MIC
 #include "video/overlaymanager.h"
 #include "vr/vrlaunchparams.h"
@@ -492,6 +493,9 @@ private:
     // 改 atomic 消除跨執行緒讀寫 race（relaxed 語意即可，僅計數用途）。
     std::atomic<int> m_AudioSampleCount;
     Uint32 m_DropAudioEndTime;
+    // §LOGFIX-1212：音訊裝置開啟失敗的退避狀態（1→5→30 秒，原因只印一次）
+    AudioRetryPolicy::Backoff m_AudioRetryBackoff;
+    Uint32 m_AudioRetryAt = 0;  // 0＝尚未排定下一次重試
 
     Overlay::OverlayManager m_OverlayManager;
 

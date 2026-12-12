@@ -54,6 +54,9 @@ public:
     // 任何時間呼叫都安全 — 進度未過 readyToRestart 之前都能取消。
     Q_INVOKABLE void cancel();
 
+    // Quest（Android）：啟動時清掉 files 目錄裡過期或不比目前新的更新下載檔（約 85 MB）。其他平台什麼都不做。
+    static void cleanupStaleDownloads(const QString& currentVersion);
+
     // §UPDATE-NOTES：抓 v<version> 的 release notes 並整理成摘要。只在使用者打開
     // 更新對話框時呼叫（吃一次 GitHub API 配額）；同一版已抓到就不再打。
     // 摘要規則在 updatenotes.h。

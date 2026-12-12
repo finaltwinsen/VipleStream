@@ -1,9 +1,12 @@
 #include "session.h"
 #include "video/flatmvstore.h"  // §FLAT-FRUC-SRV
 #include "flatmlpolicy.h"        // §FLAT-ML／§FLAT-REPAIR-TS
+#include "displaymodepolicy.h"   // §STALL-MODESET
 #include <chrono>
 #include <cstdlib>
 #include <thread>
+#include <mutex>
+#include <condition_variable>
 #include "backend/nvcomputer.h"
 #include "backend/identitymanager.h"
 #include "backend/relaylookup.h"
@@ -500,9 +503,35 @@ static int inputStallWatchdogProc(void*)
     // §LOGHYG-STALL：完整堆疊（每次 20 幾行）只在這次執行第一次停頓、之後每 60 秒最多一筆。
     // 其餘停頓只印觸發行與 recovered 行（時間、時長、phase 都在裡面），單檔 454 行降到約 50 行。
     // 真正的證據仍有 input-stall.log；但只在真的抄堆疊的那幾次寫，避免同一個檔案也被洗版。
+    // §STALL-ONE-PER-PHASE（12-12）：改成「同一個相位，這次連線只抄一份堆疊」。停在同一種相位
+    // （例如全部是 SDL_WaitEventTimeout）時，第 2 次以後的堆疊幾乎一樣，抄了只是洗版；時長與次數
+    // 每一筆都還在（觸發行的 phaseStalls、recovered 行的總長）。不同相位（SDL 等待 vs 我們自己的
+    // 事件處理 vs loop-top）各留一份，才看得出是哪一條路徑。
     bool captureStacks = false;
     int stackDumpCount = 0;
     uint32_t lastStackDumpMs = 0;
+    struct PhaseTally {
+        int32_t phase;
+        int dumps;
+        int stalls;
+    };
+    PhaseTally phaseTallies[16] = {};
+    int phaseTallyCount = 0;
+    auto tallyFor = [&](int32_t phase) -> PhaseTally& {
+        for (int i = 0; i < phaseTallyCount; i++) {
+            if (phaseTallies[i].phase == phase) {
+                return phaseTallies[i];
+            }
+        }
+        if (phaseTallyCount < (int)(sizeof(phaseTallies) / sizeof(phaseTallies[0]))) {
+            PhaseTally& t = phaseTallies[phaseTallyCount++];
+            t.phase = phase;
+            t.dumps = 0;
+            t.stalls = 0;
+            return t;
+        }
+        return phaseTallies[sizeof(phaseTallies) / sizeof(phaseTallies[0]) - 1];   // 相位種類太多就共用最後一格
+    };
     while (s_StallWatchdogRun.load()) {
         SDL_Delay(10);
         uint32_t now = stallNowMs();
@@ -516,9 +545,9 @@ static int inputStallWatchdogProc(void*)
                 const int wk = s_WakeKind.load();
                 const int rel = s_WakeRelMouse.load();
                 stallEmit(captures > 0 ? &rec : nullptr,
-                          "recovered: main loop was unresponsive %u ms (phase=%s) #%u wake=%s waited=%u ms "
+                          "recovered: main loop was unresponsive %u ms (phase=%s) #%u phaseStalls=%d wake=%s waited=%u ms "
                           "queuedInput=%d oldestQueued=%u ms firstInputWaited=%u ms relMouse=%s",
-                          now - lastBeatChangeMs, pn, stallCount,
+                          now - lastBeatChangeMs, pn, stallCount, tallyFor(reportedPhase).stalls,
                           wk == 1 ? "event" : wk == 2 ? "timeout" : "none", s_WakeWaitMs.load(),
                           s_WakeQueuedInput.load(), s_WakeOldestQueuedMs.load(),
                           firstInputAfterStallMs != 0 ? now - firstInputAfterStallMs : 0u,
@@ -564,6 +593,8 @@ static int inputStallWatchdogProc(void*)
                 firstStack = st;
                 stackDumpCount++;
                 lastStackDumpMs = now;
+                // §STALL-ONE-PER-PHASE：這個相位已經留過一份堆疊，之後只記時長與次數
+                tallyFor(reportedPhase).dumps++;
             }
             captures++;
         }
@@ -588,12 +619,14 @@ static int inputStallWatchdogProc(void*)
         reported = true;
         reportedPhase = s_LoopPhase.load();
         stallCount++;
-        // §LOGHYG-STALL：這次停頓要不要抄完整堆疊（第一次一定抄，之後每 60 秒一次）。
-        captureStacks = (stackDumpCount == 0) || (now - lastStackDumpMs >= 60000);
+        PhaseTally& tally = tallyFor(reportedPhase);
+        tally.stalls++;
+        // §STALL-ONE-PER-PHASE：這個相位這次連線還沒抄過堆疊才抄（另外仍保留「每 60 秒最多一份」的上限）
+        captureStacks = tally.dumps == 0 && (stackDumpCount == 0 || now - lastStackDumpMs >= 60000);
         char pn[48]; stallPhaseName(reportedPhase, pn, sizeof(pn));
         SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
-                    "[VIPLE-INPUT-STALL] main loop unresponsive %u ms with user input pending (phase=%s) #%u",
-                    stale, pn, stallCount);
+                    "[VIPLE-INPUT-STALL] main loop unresponsive %u ms with user input pending (phase=%s) #%u phaseStalls=%d",
+                    stale, pn, stallCount, tally.stalls);
     }
     return 0;
 }
@@ -2469,15 +2502,33 @@ bool Session::initialize(QQuickWindow* qtWindow)
     {
         // §VIPLE-SRV-VER（12-03）：上面那行的四段版號（7.1.431.-1 這類）會被 log 匿名化當成 IPv4 遮成 <ip>，
         // 匿名 log 看不出 server 版本。另印一行：VipleStream 版號（三段，不會被遮）與點換成底線的 GFE 版號。
+        //
+        // §HOST-PLATFORM（12-12）：音訊整場無聲要先分清 host 是 Windows 還是 Linux（Linux 的擷取／sink 行為不同）。
+        // /serverinfo 沒有作業系統欄位，只能用「只有 Windows 會宣告」的能力推：PCVR 位（VipleVr.h 註明只有 Windows）
+        // 與 DisplayModeSwitchable（顯示器切換只有 Windows 有）。兩個都沒有、但對方是 VipleStream server 時視為 Linux
+        //（VipleStream 只發 Windows 與 Linux）。推不出來就寫 unknown，不猜。整行不含主機名稱、IP、uniqueid。
         QString vipleVer;
+        unsigned vrCaps = 0;
+        bool switchable = false;
+        bool viplePeer = false;
         {
             QReadLocker computerLock(&m_Computer->lock);
             vipleVer = m_Computer->vipleStreamVersion;
+            vrCaps = (unsigned) m_Computer->vipleStreamVr;
+            switchable = m_Computer->displayModeSwitchable;
+            viplePeer = m_Computer->isVipleStreamPeer;
         }
+        const bool windowsCaps = (vrCaps & VIPLE_VR_SERVER_CAP_PCVR) != 0 || switchable;
+        const char *hostPlatform = windowsCaps ? "windows" : (viplePeer ? "linux" : "unknown");
         QString gfeSafe = scrubServerLog(hostGfeVersion);
         gfeSafe.replace(QLatin1Char('.'), QLatin1Char('_'));
-        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-SRV-VER] viplestream=%s gfe=%s",
-                    vipleVer.isEmpty() ? "none" : qPrintable(scrubServerLog(vipleVer)), qPrintable(gfeSafe));
+        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                    "[VIPLE-SRV-VER] viplestream=%s gfe=%s platform=%s (pcvr=%d switchable=%d viple=%d)",
+                    vipleVer.isEmpty() ? "none" : qPrintable(scrubServerLog(vipleVer)), qPrintable(gfeSafe),
+                    hostPlatform,
+                    (vrCaps & VIPLE_VR_SERVER_CAP_PCVR) ? 1 : 0,
+                    switchable ? 1 : 0,
+                    viplePeer ? 1 : 0);
     }
 
     LiInitializeVideoCallbacks(&m_VideoCallbacks);
@@ -4131,28 +4182,295 @@ void Session::getWindowDimensions(int& x, int& y,
     x = y = SDL_WINDOWPOS_CENTERED_DISPLAY(displayIndex);
 }
 
-void Session::updateOptimalWindowDisplayMode()
-{
-    SDL_DisplayMode desktopMode, bestMode, mode;
-    int displayIndex = SDL_GetWindowDisplayIndex(m_Window);
+// §STALL-MODESET（2026-12-12）：Windows client 主執行緒卡頓的第二條路徑。
+// 匿名 log KKYG47WFBH（2.0.417）的停頓堆疊是：
+//   SDL3 → ChangeDisplaySettingsExW →（同步回呼）→ EnumDisplayDevicesW／DXGI GetDisplayModeList
+// 那一次停了 1313 ms，恢復時 queuedInput=1、那一筆輸入等了 1219 ms；同機的 DPT3PCR9VF 另一次
+// 203 ms 也是「SDL_WaitEventTimeout 回報 waited=0」＝時間花在事件處理而不是等待。也就是說：
+// 串流中收到顯示器相關的視窗事件時，主執行緒在換顯示模式，而換模式會同步回呼、重新列舉監視器
+// 與更新率，鍵鼠在這段期間完全進不來。
+//
+// 這裡的作法：
+//   1. 顯示裝置與模式列舉搬到背景執行緒（只用 Win32 API）並快取，主執行緒只讀數字。
+//      SDL video 的 API 一律留在主執行緒（SDL 規定只能在建立 video 子系統的執行緒呼叫），
+//      所以快取只存「寬、高、Hz」，真正要套用前才用 SDL 自己的模式清單核對一次。
+//   2. 換模式（SDL_SetWindowDisplayMode → ChangeDisplaySettingsExW）不在事件處理裡做，改成
+//      記下目標，等主迴圈裡「沒有鍵鼠在排隊、而且安靜 400 ms」才做。目標與目前模式相同就完全
+//      不做——一次換模式會引發 WM_DISPLAYCHANGE，SDL 又發出視窗事件，很容易變成回授迴圈。
+//   3. 真的換了模式時量耗時，超過 50 ms 印一行警告，之後的匿名 log 就有現場數字。
+namespace {
 
-    // Try the current display mode first. On macOS, this will be the normal
-    // scaled desktop resolution setting.
-    if (SDL_GetDesktopDisplayMode(displayIndex, &desktopMode) == 0) {
-        // If this doesn't fit the selected resolution, use the native
-        // resolution of the panel (unscaled).
-        if (desktopMode.w < m_ActiveVideoWidth || desktopMode.h < m_ActiveVideoHeight) {
-            SDL_Rect safeArea;
-            if (!StreamUtils::getNativeDesktopMode(displayIndex, &desktopMode, &safeArea)) {
-                return;
+bool s_PendingModeApply = false;
+DisplayModePolicy::Mode s_PendingModeWanted;
+Uint32 s_PendingModeSinceMs = 0;
+Uint32 s_LastInputEventMs = 0;
+DisplayModePolicy::ModeSetGate s_ModeSetGate;
+bool s_ModeSnapshotMismatchLogged = false;
+bool s_ModeApplyUnavailableLogged = false;
+
+const char* modeSetReasonName(DisplayModePolicy::Reason reason)
+{
+    switch (reason) {
+    case DisplayModePolicy::Reason::DesktopResolution: return "desktop-resolution";
+    case DisplayModePolicy::Reason::VideoResolution: return "video-resolution";
+    case DisplayModePolicy::Reason::Fallback: return "fallback-desktop";
+    case DisplayModePolicy::Reason::None: break;
+    }
+    return "none";
+}
+
+// SDL 自己的模式清單裡找同一個（寬、高、Hz）。SDL 會快取整份清單，實測 37 個模式全走一遍 0.01 ms。
+bool sdlFindDisplayMode(int displayIndex, const DisplayModePolicy::Mode& want, SDL_DisplayMode* out)
+{
+    if (displayIndex < 0) {
+        return false;
+    }
+    const int count = SDL_GetNumDisplayModes(displayIndex);
+    for (int i = 0; i < count; i++) {
+        SDL_DisplayMode mode;
+        if (SDL_GetDisplayMode(displayIndex, i, &mode) != 0) {
+            continue;
+        }
+        if (mode.w == want.width && mode.h == want.height && mode.refresh_rate == want.refreshHz) {
+            if (out != nullptr) {
+                *out = mode;
+            }
+            return true;
+        }
+    }
+    return false;
+}
+
+#ifdef Q_OS_WIN32
+// 背景列舉執行緒：主執行緒只丟視窗與 display index 進來，慢的 Win32 呼叫都在這裡。
+// Win32 的顯示列舉沒有「只能在建立它的執行緒呼叫」的限制（SDL 有），所以搬得動。
+class DisplayModeProbeWorker {
+public:
+    struct Snapshot {
+        bool ready = false;
+        int displayIndex = -1;
+        DisplayModePolicy::Mode desktop;
+        std::vector<DisplayModePolicy::Mode> modes;
+    };
+
+    static DisplayModeProbeWorker& instance()
+    {
+        // 第一次用到才建執行緒；解構時 join（等最後一次列舉做完）
+        static DisplayModeProbeWorker worker;
+        return worker;
+    }
+
+    ~DisplayModeProbeWorker()
+    {
+        {
+            std::lock_guard<std::mutex> lk(m_Lock);
+            m_Quit = true;
+        }
+        m_Cv.notify_all();
+        if (m_Thread.joinable()) {
+            m_Thread.join();
+        }
+    }
+
+    /// 主執行緒：請背景重探一次。連續呼叫會合併（只留最後一個視窗／display index）。
+    void request(HWND window, int displayIndex)
+    {
+        bool start = false;
+        {
+            std::lock_guard<std::mutex> lk(m_Lock);
+            m_PendingWindow = window;
+            m_PendingDisplayIndex = displayIndex;
+            m_HasPending = true;
+            start = !m_Thread.joinable();
+        }
+        if (start) {
+            m_Thread = std::thread(&DisplayModeProbeWorker::run, this);
+        }
+        m_Cv.notify_all();
+    }
+
+    /// 主執行緒：讀最近一次完成的快照（只接受同一個 display index）。
+    bool read(int displayIndex, DisplayModePolicy::Mode* desktop,
+              std::vector<DisplayModePolicy::Mode>* modes)
+    {
+        std::lock_guard<std::mutex> lk(m_Lock);
+        if (!m_Snapshot.ready || m_Snapshot.displayIndex != displayIndex) {
+            return false;
+        }
+        *desktop = m_Snapshot.desktop;
+        if (modes != nullptr) {
+            *modes = m_Snapshot.modes;
+        }
+        return true;
+    }
+
+private:
+    void run()
+    {
+        for (;;) {
+            HWND window = nullptr;
+            int displayIndex = -1;
+            {
+                std::unique_lock<std::mutex> lk(m_Lock);
+                m_Cv.wait(lk, [this] { return m_Quit || m_HasPending; });
+                if (m_Quit) {
+                    return;
+                }
+                window = m_PendingWindow;
+                displayIndex = m_PendingDisplayIndex;
+                m_HasPending = false;
+            }
+
+            Snapshot snap;
+            snap.displayIndex = displayIndex;
+            probe(window, &snap);
+
+            {
+                std::lock_guard<std::mutex> lk(m_Lock);
+                if (m_Quit) {
+                    return;
+                }
+                m_Snapshot = std::move(snap);
             }
         }
     }
-    else {
+
+    // 慢的都在這裡：MonitorFromWindow／GetMonitorInfoW／EnumDisplaySettingsExW 各一次（清單是上百次）
+    static void probe(HWND window, Snapshot* snap)
+    {
+        HMONITOR monitor = MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST);
+        MONITORINFOEXW info;
+        memset(&info, 0, sizeof(info));
+        info.cbSize = sizeof(info);
+        if (monitor == nullptr || !GetMonitorInfoW(monitor, &info)) {
+            return;   // ready 保持 false：主執行緒照舊用 SDL 的列舉
+        }
+
+        DEVMODEW current;
+        memset(&current, 0, sizeof(current));
+        current.dmSize = sizeof(current);
+        if (EnumDisplaySettingsExW(info.szDevice, ENUM_CURRENT_SETTINGS, &current, 0)) {
+            snap->desktop.width = (int)current.dmPelsWidth;
+            snap->desktop.height = (int)current.dmPelsHeight;
+            snap->desktop.refreshHz = (int)current.dmDisplayFrequency;
+        }
+
+        std::vector<DisplayModePolicy::Mode> modes;
+        for (DWORD i = 0; i < 4096; i++) {
+            DEVMODEW mode;
+            memset(&mode, 0, sizeof(mode));
+            mode.dmSize = sizeof(mode);
+            if (!EnumDisplaySettingsExW(info.szDevice, i, &mode, 0)) {
+                break;
+            }
+            if (mode.dmBitsPerPel != 32) {
+                continue;   // 與 SDL 的清單一致（只列 32-bit）
+            }
+            int hz = (int)mode.dmDisplayFrequency;
+            if (hz <= 1) {
+                hz = 60;    // DEVMODE 的 0／1 是「硬體預設」
+            }
+            DisplayModePolicy::Mode entry;
+            entry.width = (int)mode.dmPelsWidth;
+            entry.height = (int)mode.dmPelsHeight;
+            entry.refreshHz = hz;
+            modes.push_back(entry);
+        }
+        snap->modes = std::move(modes);
+        snap->ready = true;
+    }
+
+    std::mutex m_Lock;
+    std::condition_variable m_Cv;
+    std::thread m_Thread;
+    bool m_Quit = false;
+    bool m_HasPending = false;
+    HWND m_PendingWindow = nullptr;
+    int m_PendingDisplayIndex = -1;
+    Snapshot m_Snapshot;
+};
+
+/// 主執行緒：請背景重探（視窗或 display index 有變化時呼叫；連續呼叫會合併）
+void requestDisplayModeProbe(SDL_Window* window, int displayIndex)
+{
+    if (window == nullptr) {
+        return;
+    }
+    SDL_SysWMinfo info;
+    SDL_VERSION(&info.version);
+    if (!SDL_GetWindowWMInfo(window, &info)) {
+        return;
+    }
+    DisplayModeProbeWorker::instance().request(info.info.win.window, displayIndex);
+}
+
+/// 主執行緒：讀快取。沒有可用快照就回 false，呼叫端照舊用 SDL 的列舉。
+bool readDisplayModeSnapshot(int displayIndex, DisplayModePolicy::Mode* desktop,
+                             std::vector<DisplayModePolicy::Mode>* modes)
+{
+    return DisplayModeProbeWorker::instance().read(displayIndex, desktop, modes);
+}
+#else
+void requestDisplayModeProbe(SDL_Window* window, int displayIndex)
+{
+    Q_UNUSED(window);
+    Q_UNUSED(displayIndex);
+}
+
+bool readDisplayModeSnapshot(int displayIndex, DisplayModePolicy::Mode* desktop,
+                             std::vector<DisplayModePolicy::Mode>* modes)
+{
+    Q_UNUSED(displayIndex);
+    Q_UNUSED(desktop);
+    Q_UNUSED(modes);
+    return false;
+}
+#endif
+
+/// 主執行緒：算出「進全螢幕時該用哪個模式」。有快取就只讀數字，沒有才用 SDL 的列舉。
+bool resolveDesiredWindowDisplayMode(SDL_Window* window, int videoW, int videoH, int fps,
+                                    DisplayModePolicy::Mode* out, DisplayModePolicy::Reason* reasonOut)
+{
+    if (window == nullptr) {
+        return false;
+    }
+    const int displayIndex = SDL_GetWindowDisplayIndex(window);
+    if (displayIndex < 0) {
+        return false;
+    }
+
+    // Try the current display mode first. On macOS, this will be the normal
+    // scaled desktop resolution setting.
+    SDL_DisplayMode sdlDesktop;
+    if (SDL_GetDesktopDisplayMode(displayIndex, &sdlDesktop) != 0) {
         SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
                     "SDL_GetDesktopDisplayMode() failed: %s",
                     SDL_GetError());
-        return;
+        return false;
+    }
+    DisplayModePolicy::Mode desktop;
+    desktop.width = sdlDesktop.w;
+    desktop.height = sdlDesktop.h;
+    desktop.refreshHz = sdlDesktop.refresh_rate;
+
+    std::vector<DisplayModePolicy::Mode> modes;
+    bool usedSnapshot = false;
+    DisplayModePolicy::Mode cachedDesktop;
+    if (readDisplayModeSnapshot(displayIndex, &cachedDesktop, &modes)) {
+        // Win32 的桌面模式要跟 SDL 對得上才敢用快取（高 DPI 縮放時 SDL 可能回報邏輯點）
+        if (cachedDesktop.width == desktop.width && cachedDesktop.height == desktop.height) {
+            usedSnapshot = true;
+            if (desktop.refreshHz <= 0) {
+                desktop.refreshHz = cachedDesktop.refreshHz;
+            }
+        }
+        else if (!s_ModeSnapshotMismatchLogged) {
+            s_ModeSnapshotMismatchLogged = true;
+            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                        "[VIPLE-MODESET] cached display list does not match SDL's desktop mode "
+                        "(%dx%d vs %dx%d) - using SDL's own enumeration",
+                        cachedDesktop.width, cachedDesktop.height, desktop.width, desktop.height);
+        }
     }
 
     // On devices with slow GPUs, we will try to match the display mode
@@ -4175,75 +4493,164 @@ void Session::updateOptimalWindowDisplayMode()
                 SDL_GetCurrentVideoDriver() ? SDL_GetCurrentVideoDriver() : "?");
 #endif
 
-    bestMode = desktopMode;
-    bestMode.refresh_rate = 0;
-    if (!matchVideo) {
-        // Start with the native desktop resolution and try to find
-        // the highest refresh rate that our stream FPS evenly divides.
-        int numDisplayModes = SDL_GetNumDisplayModes(displayIndex);
-        for (int i = 0; i < numDisplayModes; i++) {
-            if (SDL_GetDisplayMode(displayIndex, i, &mode) == 0) {
-                // §REVIEW-1104：取餘數前先確認 m_StreamConfig.fps > 0，避免除以零
-                if (mode.w == desktopMode.w && mode.h == desktopMode.h &&
-                    m_StreamConfig.fps > 0 && mode.refresh_rate % m_StreamConfig.fps == 0) {
-                    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                                "Found display mode with desktop resolution: %dx%dx%d",
-                                mode.w, mode.h, mode.refresh_rate);
-                    if (mode.refresh_rate > bestMode.refresh_rate) {
-                        bestMode = mode;
-                    }
-                }
-            }
+    for (int attempt = 0; attempt < 2; attempt++) {
+        const DisplayModePolicy::Pick pick = DisplayModePolicy::pickBestMode(
+            desktop, modes.empty() ? nullptr : modes.data(), (int)modes.size(),
+            videoW, videoH, fps, matchVideo);
+        if (pick.reason == DisplayModePolicy::Reason::None) {
+            return false;
         }
-    }
-
-    // If we didn't find a mode that matched the current resolution and
-    // had a high enough refresh rate, start looking for lower resolution
-    // modes that can meet the required refresh rate and minimum video
-    // resolution. We will also try to pick a display mode that matches
-    // aspect ratio closest to the video stream.
-    if (bestMode.refresh_rate == 0) {
-        float bestModeAspectRatio = 0;
-        float videoAspectRatio = m_ActiveVideoHeight > 0 ? (float)m_ActiveVideoWidth / (float)m_ActiveVideoHeight : 16.0f / 9.0f;
-        int numDisplayModes = SDL_GetNumDisplayModes(displayIndex);
-        for (int i = 0; i < numDisplayModes; i++) {
-            if (SDL_GetDisplayMode(displayIndex, i, &mode) == 0) {
-                float modeAspectRatio = (float)mode.w / (float)mode.h;
-                // §REVIEW-1104：取餘數前先確認 m_StreamConfig.fps > 0，避免除以零
-                if (mode.w >= m_ActiveVideoWidth && mode.h >= m_ActiveVideoHeight &&
-                        m_StreamConfig.fps > 0 && mode.refresh_rate % m_StreamConfig.fps == 0) {
-                    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                                "Found display mode with video resolution: %dx%dx%d",
-                                mode.w, mode.h, mode.refresh_rate);
-                    if (mode.refresh_rate >= bestMode.refresh_rate &&
-                            (bestModeAspectRatio == 0 || fabs(videoAspectRatio - modeAspectRatio) <= fabs(videoAspectRatio - bestModeAspectRatio))) {
-                        bestMode = mode;
-                        bestModeAspectRatio = modeAspectRatio;
-                    }
-                }
-            }
+        if (!usedSnapshot || sdlFindDisplayMode(displayIndex, pick.mode, nullptr)) {
+            *out = pick.mode;
+            *reasonOut = pick.reason;
+            return true;
         }
-    }
 
-    if (bestMode.refresh_rate == 0) {
-        // We may find no match if the user has moved a 120 FPS
-        // stream onto a 60 Hz monitor (since no refresh rate can
-        // divide our FPS setting). We'll stick to the default in
-        // this case.
-        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
-                    "No matching display mode found; using desktop mode");
-        bestMode = desktopMode;
-    }
-
-    if ((SDL_GetWindowFlags(m_Window) & SDL_WINDOW_FULLSCREEN_DESKTOP) == SDL_WINDOW_FULLSCREEN) {
-        // Only print when the window is actually in full-screen exclusive mode,
-        // otherwise we're not actually using the mode we've set here
+        // 快取（Win32）挑到的模式 SDL 的清單裡沒有：改用 SDL 的清單再算一次
         SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                    "Chosen best display mode: %dx%dx%d",
-                    bestMode.w, bestMode.h, bestMode.refresh_rate);
+                    "[VIPLE-MODESET] %dx%d@%d from the cached list is unknown to SDL - recomputing",
+                    pick.mode.width, pick.mode.height, pick.mode.refreshHz);
+        modes.clear();
+        const int count = SDL_GetNumDisplayModes(displayIndex);
+        for (int i = 0; i < count; i++) {
+            SDL_DisplayMode mode;
+            if (SDL_GetDisplayMode(displayIndex, i, &mode) == 0) {
+                DisplayModePolicy::Mode entry;
+                entry.width = mode.w;
+                entry.height = mode.h;
+                entry.refreshHz = mode.refresh_rate;
+                modes.push_back(entry);
+            }
+        }
+        usedSnapshot = false;
+    }
+    return false;
+}
+
+/// 主執行緒：唯一會呼叫 SDL_SetWindowDisplayMode 的地方（換模式是阻塞的）。
+/// allowBlocking＝true 只在開場（還沒進主迴圈、使用者還沒在操作）使用。
+void tickPendingWindowDisplayMode(SDL_Window* window, bool allowBlocking)
+{
+    if (!s_PendingModeApply || window == nullptr) {
+        return;
     }
 
-    SDL_SetWindowDisplayMode(m_Window, &bestMode);
+    const Uint32 now = SDL_GetTicks();
+    const int displayIndex = SDL_GetWindowDisplayIndex(window);
+    SDL_DisplayMode currentMode;
+    DisplayModePolicy::Mode current;
+    current.width = current.height = current.refreshHz = 0;
+    if (SDL_GetWindowDisplayMode(window, &currentMode) == 0) {
+        current.width = currentMode.w;
+        current.height = currentMode.h;
+        current.refreshHz = currentMode.refresh_rate;
+    }
+
+    // 等太久（遊戲中相對滑鼠一直在送事件，「安靜期」永遠等不到）就照換：更新率停在錯的檔位
+    // 會讓補幀與節拍全部跟著錯，換一次、把耗時寫進 log 比一直不換好。
+    const bool waitedLong = (Uint32)(now - s_PendingModeSinceMs) >= DisplayModePolicy::kModeSetMaxWaitMs;
+
+    const Uint32 lastInputMs = (allowBlocking || waitedLong)
+                               ? now - DisplayModePolicy::kModeSetQuietMs
+                               : s_LastInputEventMs;
+    DisplayModePolicy::ModeSetGate::Decision decision =
+        s_ModeSetGate.evaluate(s_PendingModeWanted, current, now, lastInputMs);
+
+    if (decision == DisplayModePolicy::ModeSetGate::Decision::Apply &&
+        (SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN) != 0) {
+        // 全螢幕時：顯示器現在真的跑的模式已經就是目標（例如使用者自己先換過）→ 不必再換一次。
+        // 視窗模式時不做這個判斷：那時 SDL_SetWindowDisplayMode 只是把模式記下來給進全螢幕用，
+        // 略過會讓記住的值過期、之後進全螢幕反而換錯 Hz。
+        SDL_DisplayMode actualMode;
+        if (SDL_GetCurrentDisplayMode(displayIndex, &actualMode) == 0) {
+            DisplayModePolicy::Mode actual;
+            actual.width = actualMode.w;
+            actual.height = actualMode.h;
+            actual.refreshHz = actualMode.refresh_rate;
+            if (DisplayModePolicy::sameMode(actual, s_PendingModeWanted)) {
+                decision = DisplayModePolicy::ModeSetGate::Decision::SkipSameMode;
+            }
+        }
+    }
+
+    if (decision == DisplayModePolicy::ModeSetGate::Decision::Apply && !allowBlocking && !waitedLong) {
+        // 佇列裡還有鍵鼠事件就先處理完：那些是使用者等一下就會感覺到的輸入
+        SDL_Event queued[8];
+        if (SDL_PeepEvents(queued, 8, SDL_PEEKEVENT, SDL_KEYDOWN, SDL_MOUSEWHEEL) > 0) {
+            decision = DisplayModePolicy::ModeSetGate::Decision::SkipNotQuiet;
+        }
+    }
+
+    if (decision != DisplayModePolicy::ModeSetGate::Decision::Apply) {
+        if (decision == DisplayModePolicy::ModeSetGate::Decision::SkipSameMode) {
+            // 目標就是目前模式：不要換。這一步是斷開 WM_DISPLAYCHANGE 回授迴圈的關鍵。
+            s_PendingModeApply = false;
+        }
+        return;
+    }
+
+    SDL_DisplayMode target;
+    if (!sdlFindDisplayMode(displayIndex, s_PendingModeWanted, &target)) {
+        if (!s_ModeApplyUnavailableLogged) {
+            s_ModeApplyUnavailableLogged = true;
+            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                        "[VIPLE-MODESET] %dx%d@%d is not in SDL's display mode list - not changing the mode",
+                        s_PendingModeWanted.width, s_PendingModeWanted.height, s_PendingModeWanted.refreshHz);
+        }
+        s_PendingModeApply = false;
+        return;
+    }
+
+    const Uint32 startedMs = SDL_GetTicks();
+    const int rc = SDL_SetWindowDisplayMode(window, &target);
+    const Uint32 costMs = SDL_GetTicks() - startedMs;
+    s_PendingModeApply = false;
+
+    if (rc != 0) {
+        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                    "[VIPLE-MODESET] SDL_SetWindowDisplayMode(%dx%d@%d) failed: %s",
+                    target.w, target.h, target.refresh_rate, SDL_GetError());
+        return;
+    }
+    s_ModeSetGate.noteApplied(now);
+
+    // 現場若還是幾百 ms，這裡就會留數字（換模式是同步的，鍵鼠在這段期間進不來）
+    if (costMs >= 50) {
+        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                    "[VIPLE-MODESET] SDL_SetWindowDisplayMode(%dx%d@%d, was %dx%d@%d) blocked the main thread %u ms",
+                    target.w, target.h, target.refresh_rate,
+                    current.width, current.height, current.refreshHz, costMs);
+    }
+    else {
+        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                    "[VIPLE-MODESET] applied %dx%d@%d (was %dx%d@%d) in %u ms, %u ms after the last input",
+                    target.w, target.h, target.refresh_rate,
+                    current.width, current.height, current.refreshHz,
+                    costMs, now - lastInputMs);
+    }
+}
+
+} // namespace
+
+void Session::updateOptimalWindowDisplayMode()
+{
+    DisplayModePolicy::Mode want;
+    DisplayModePolicy::Reason reason = DisplayModePolicy::Reason::None;
+    if (!resolveDesiredWindowDisplayMode(m_Window, m_ActiveVideoWidth, m_ActiveVideoHeight,
+                                         m_StreamConfig.fps, &want, &reason)) {
+        return;
+    }
+
+    // §STALL-MODESET：這裡只排隊，不換。真正的 SDL_SetWindowDisplayMode 在主迴圈
+    // 等到鍵鼠安靜之後才做（見 tickPendingWindowDisplayMode）。
+    s_PendingModeWanted = want;
+    s_PendingModeApply = true;
+    s_PendingModeSinceMs = SDL_GetTicks();
+    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                "[VIPLE-MODESET] queued %dx%d@%d (%s) - the mode set waits for a quiet input period",
+                want.width, want.height, want.refreshHz, modeSetReasonName(reason));
+
+    tickPendingWindowDisplayMode(m_Window, false);
 }
 
 void Session::handleXferPickerUi(bool open)
@@ -5297,6 +5704,13 @@ bool Session::setupXrPcvr()
     if (m_XrContext != nullptr && m_XrContext->eyeGazeSupported()) {
         m_VrLaunch.caps |= VIPLE_VR_CLIENT_CAP_GAZE | VIPLE_VR_CLIENT_CAP_GAZE_FOVEA;
     }
+#ifdef Q_OS_ANDROID
+    else if (m_XrContext != nullptr) {
+        // §VR-FOVEA-TILES（Quest）：Quest 3 沒有眼動追蹤。仍然宣告「懂注視點」，host 會開注視點分塊，
+        // 但我們在追蹤執行緒改送固定正前方（下面），效果就是固定在畫面中心，而不是整個關掉。
+        m_VrLaunch.caps |= VIPLE_VR_CLIENT_CAP_GAZE | VIPLE_VR_CLIENT_CAP_GAZE_FOVEA;
+    }
+#endif
     m_VrLaunch.caps |= VIPLE_VR_CLIENT_CAP_FOVEA_INSET;  // §VR-FOVEA-INSET：懂分段注視點曲線
     // §VR-FOVEA-TILES：懂「每眼兩塊影像」。要兩個圖層＋直接讀 YUV 平面那一趟才畫得出來：dev 選項把那兩條路關掉時
     // 不宣告，host 就照舊用注視點曲線。2.0.128 起開著補幀也可以（swapchain 兩倍高，下半是合成的那一張、同樣的排法）
@@ -6761,7 +7175,21 @@ bool Session::startConnectionAsync()
                 // M4a R2：左右控制器（pose、按鍵、pressCtr、flags active／focused）
                 xr->sampleControllers(s);
                 if (xr->pcvrGazeFovea()) {  // §VR-GAZE-FOVEA：協商成功才取樣（沒開時省掉每秒 ~576 次 xrLocateSpace）
+#ifdef Q_OS_ANDROID
+                    const bool trackedGaze = xr->sampleEyeGaze(s);
+                    if (!trackedGaze && !syntheticGaze) {
+                        // Quest 3 沒有眼動追蹤：送固定正前方（信心 255），host 的注視點就固定在畫面中心。
+                        // 只影響 Android；Frame 沒有眼動資料時維持原本的不送。
+                        s->gaze.yawF16 = 0;
+                        s->gaze.pitchF16 = 0;
+                        s->gaze.confidence = 255;
+                        s->gaze.sampleAgeMs = 0;
+                        s->gaze.flags = 0;
+                        s->flags |= VIPLE_VR_TRK_GAZE;
+                    }
+#else
                     xr->sampleEyeGaze(s);
+#endif
                     if (syntheticGaze) {
                         // dev（--vr-synthetic-gaze）：視線換成合成的掃視／追視（沒人戴時真的視線無效）
                         vrSyntheticGaze(std::chrono::duration<double>(std::chrono::steady_clock::now() - synthStart).count(), s);
@@ -7224,9 +7652,21 @@ void Session::exec()
     }
 #endif
 
+    // §STALL-MODESET：每次連線重新開始（上一次的節流紀錄、待套用的模式都不留）
+    s_PendingModeApply = false;
+    s_ModeSetGate.reset();
+    s_ModeApplyUnavailableLogged = false;
+    s_ModeSnapshotMismatchLogged = false;
+    s_LastInputEventMs = SDL_GetTicks();
+    s_PendingModeSinceMs = s_LastInputEventMs;
+
     // Update the window display mode based on our current monitor
     // for if/when we enter full-screen mode.
     updateOptimalWindowDisplayMode();
+    // §STALL-MODESET：開場還沒進主迴圈、使用者還沒在操作，這一步可以同步做完（之後都只排隊）
+    tickPendingWindowDisplayMode(m_Window, true);
+    // 同時先請背景列舉一次顯示模式，串流中接到視窗事件時主執行緒就只讀快取
+    requestDisplayModeProbe(m_Window, SDL_GetWindowDisplayIndex(m_Window));
 
     // Enter full screen if requested
     if (m_IsFullScreen) {
@@ -7371,6 +7811,8 @@ void Session::exec()
         s_LoopBeat.fetch_add(1);
         s_LoopPhase.store(-3);
         pollScHidHotplug();
+        // §STALL-MODESET：待套用的顯示模式（換模式會阻塞主執行緒，只在鍵鼠安靜時做）
+        tickPendingWindowDisplayMode(m_Window, false);
 #ifdef HAVE_OPENXR
 #if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID)
         // §VR-NETBENCH：網路測試的子行程不碰網路狀態（由 GUI 的測試流程切換、送心跳）
@@ -7635,6 +8077,9 @@ void Session::exec()
         // 逾時才處理。縮短上限讓這種漏叫最多晚 16 ms。迴圈開頭的定期工作都用自己的 SDL_TICKS_PASSED 計時
         // （SC 熱插拔 1 秒、熱點 1／5 秒、心跳 60 秒等），醒得比較頻繁不改變它們的週期。根因（SDL 為什麼沒被叫醒）
         // 仍未確認，見 docs/TODO.md §INPUT-STALL-WAKE。其他平台沒有這個現象，維持 1 秒（頭盔省電）。
+        // §STALL-MODESET（12-12）：2.0.417 的殘餘停頓主要不是這裡的等待，而是顯示模式套用
+        // （ChangeDisplaySettingsExW 與它同步引發的列舉，見本檔 updateOptimalWindowDisplayMode 上方的說明）。
+        // 這裡的 16 ms 上限仍然保留：它把「等待沒被叫醒」那一類壓到最多晚 16 ms。
 #ifdef Q_OS_WIN32
         constexpr int kMainLoopWaitMs = 16;
 #else
@@ -7683,6 +8128,10 @@ void Session::exec()
 #endif
         s_LoopBeat.fetch_add(1);
         s_LoopPhase.store(event.type == SDL_USEREVENT ? (0x10000 | (event.user.code & 0xFFFF)) : (int32_t)event.type);
+        // §STALL-MODESET：記下鍵鼠活動時刻，換顯示模式要等它安靜下來
+        if (event.type >= SDL_KEYDOWN && event.type <= SDL_MOUSEWHEEL) {
+            s_LastInputEventMs = SDL_GetTicks();
+        }
         xrHelpNoteEvent(event);  // §XR-HOTKEYS：目前在用哪一種輸入工具
         switch (event.type) {
         case SDL_QUIT:
@@ -7840,6 +8289,13 @@ void Session::exec()
 
             presence.runCallbacks();
 
+            // §STALL-MODESET：顯示器或視窗尺寸變了 → 請背景更新顯示模式快取（合併成一次，
+            // 主執行緒不列舉）。真正要換模式時由主迴圈在鍵鼠安靜時做。
+            if (event.window.event == SDL_WINDOWEVENT_DISPLAY_CHANGED ||
+                event.window.event == SDL_WINDOWEVENT_SIZE_CHANGED) {
+                requestDisplayModeProbe(m_Window, SDL_GetWindowDisplayIndex(m_Window));
+            }
+
             // Capture the mouse on SDL_WINDOWEVENT_ENTER if needed
             if (needsFirstEnterCapture && event.window.event == SDL_WINDOWEVENT_ENTER) {
                 m_InputHandler->setCaptureActive(true);
@@ -7925,6 +8381,9 @@ void Session::exec()
                     // NB: Avoid a useless modeset by only doing this if it changed.
                     if (newDisplayIndex != currentDisplayIndex) {
                         currentDisplayIndex = newDisplayIndex;
+                        // §STALL-MODESET：先請背景重探這台監視器的模式（主執行緒不列舉），
+                        // 要換的模式由 updateOptimalWindowDisplayMode() 排隊、主迴圈安靜時才套用
+                        requestDisplayModeProbe(m_Window, newDisplayIndex);
                         updateOptimalWindowDisplayMode();
                     }
 
@@ -7973,6 +8432,8 @@ void Session::exec()
             // NB: Avoid a useless modeset by only doing this if it changed.
             if (currentDisplayIndex != SDL_GetWindowDisplayIndex(m_Window)) {
                 currentDisplayIndex = SDL_GetWindowDisplayIndex(m_Window);
+                // §STALL-MODESET：同上面的視窗事件路徑（背景重探 + 排隊套用）
+                requestDisplayModeProbe(m_Window, currentDisplayIndex);
                 updateOptimalWindowDisplayMode();
             }
 

@@ -366,6 +366,34 @@ inline int compareVersions(const QVector<int>& a, const QVector<int>& b)
     return 0;
 }
 
+// ── Quest 更新下載檔的啟動清理（只是純函式，Updater::cleanupStaleDownloads 呼叫）。
+//    下載檔約 85 MB，留在 app 的 files 目錄；啟動時刪掉：
+//    ① 超過 maxAgeSecs（預設 1 天）；② 檔名帶的版號不高於目前版號（已裝過或更舊）。
+//    檔名不是 VipleStream-Quest-X.Y.Z-android-arm64.apk 格式的只看年齡。
+inline QString versionFromQuestApkName(const QString& fileName)
+{
+    const QString prefix = QStringLiteral("VipleStream-Quest-");
+    const QString suffix = QStringLiteral("-android-arm64.apk");
+    if (!fileName.startsWith(prefix) || !fileName.endsWith(suffix) ||
+        fileName.size() <= prefix.size() + suffix.size()) {
+        return QString();
+    }
+    return fileName.mid(prefix.size(), fileName.size() - prefix.size() - suffix.size());
+}
+
+inline bool shouldDeleteStaleDownload(const QString& fileName, qint64 ageSecs, const QString& currentVersion,
+                                      qint64 maxAgeSecs = 24 * 60 * 60)
+{
+    if (ageSecs > maxAgeSecs) {
+        return true;
+    }
+    QVector<int> fileVer, curVer;
+    if (parseVersion(versionFromQuestApkName(fileName), &fileVer) && parseVersion(currentVersion, &curVer)) {
+        return compareVersions(fileVer, curVer) <= 0;
+    }
+    return false;
+}
+
 // ── 整個 release 的決策：Updater 收到 GET /releases/latest 的 JSON 之後只呼叫這個。
 //    放在這裡（而不是 Updater 裡）是為了讓離線測試直接餵 JSON，連
 //    「expectedVersion 從哪裡來」也一起驗到。

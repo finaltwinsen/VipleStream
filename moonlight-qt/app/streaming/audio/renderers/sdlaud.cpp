@@ -41,9 +41,9 @@ bool SdlAudioRenderer::prepareForPlayback(const OPUS_MULTISTREAM_CONFIGURATION* 
 
     m_AudioDevice = SDL_OpenAudioDevice(NULL, 0, &want, &have, 0);
     if (m_AudioDevice == 0) {
-        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
-                     "Failed to open audio device: %s",
-                     SDL_GetError());
+        // §LOGFIX-1212：這裡每次重試都印一行，WASAPI 失敗時把 log 洗掉。
+        // 改由 audio.cpp 的退避邏輯統一印（第一次完整原因、之後只印退避行）；
+        // SDL_GetError() 在回傳 false 後仍然有效。
         return false;
     }
 

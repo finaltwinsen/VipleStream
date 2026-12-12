@@ -1,4 +1,5 @@
 #include "nvcomputer.h"
+#include "reachabilitypolicy.h"
 #include <QHostAddress>
 #include "nvapp.h"
 #include "settings/compatfetcher.h"
@@ -830,7 +831,8 @@ NvComputer::ReachabilityType NvComputer::getActiveAddressReachability(int* mtuOu
 #endif
                     const bool logNic = logOnceOnChange(QStringLiteral("reach-nic:") + hostUuid, nicSig);
                     if (logNic) {
-                        qInfo() << "Found matching interface:" << nic.humanReadableName() << nic.hardwareAddress() << nic.flags();
+                        // §LOGFIX-1212：簽章仍保留硬體位址（只做變化比對），但不再寫進 log。
+                        qInfo() << "Found matching interface:" << nic.humanReadableName() << nic.flags();
                     }
 
                     // §PERF-1113 A22：對端位址與這張介面的 MTU 交給呼叫端（在下面任何一個 return 之前填）
@@ -838,75 +840,77 @@ NvComputer::ReachabilityType NvComputer::getActiveAddressReachability(int* mtuOu
                         *peerOut = routePeer;
                     }
 
+                    // §P4-TUNNEL-1212：目標是不是私網、是不是同子網，先算好交給純邏輯判斷。
+                    const bool sameSubnet =
+                        addr.prefixLength() >= 0 && routeLocal.isInSubnet(routePeer, addr.prefixLength());
+                    bool peerIsRfc1918 = false;
+                    {
+                        bool ipv4Ok = false;
+                        const quint32 peer4 = routePeer.toIPv4Address(&ipv4Ok);
+                        if (ipv4Ok) {
+                            peerIsRfc1918 = ((peer4 & 0xff000000u) == 0x0a000000u) ||  // 10.0.0.0/8
+                                            ((peer4 & 0xfff00000u) == 0xac100000u) ||  // 172.16.0.0/12
+                                            ((peer4 & 0xffff0000u) == 0xc0a80000u);    // 192.168.0.0/16
+                        }
+                    }
+                    // 明確的 VPN 特徵（只做判斷，不印 MAC）。
+                    const bool explicitVpn =
+                        nic.hardwareAddress().startsWith("00:FF", Qt::CaseInsensitive) ||
+                        nic.humanReadableName().startsWith("ZeroTier") ||
+                        nic.humanReadableName().contains("VPN")
+#ifdef Q_OS_WINDOWS
+                        || nic.name().startsWith("iftype53_") || nic.name().startsWith("iftype131_")
+#endif
+                        ;
+
 #if QT_VERSION >= QT_VERSION_CHECK(5, 11, 0)
                     if (mtuOut != nullptr) {
                         *mtuOut = nic.maximumTransmissionUnit();
                     }
 
+                    ReachabilityPolicy::Inputs in;
+                    in.isVirtual = nic.type() == QNetworkInterface::Virtual;
+                    in.isPpp = nic.type() == QNetworkInterface::Ppp;
+                    in.isPointToPoint = (nic.flags() & QNetworkInterface::IsPointToPoint) != 0;
+                    in.hasExplicitVpnEvidence = explicitVpn;
+                    in.peerIsRfc1918 = peerIsRfc1918;
+                    in.sameSubnet = sameSubnet;
+                    in.mtu = nic.maximumTransmissionUnit();
+                    const int ifaceType = int(nic.type());
+#else
+                    ReachabilityPolicy::Inputs in;
+                    in.isPointToPoint = (nic.flags() & QNetworkInterface::IsPointToPoint) != 0;
+                    in.hasExplicitVpnEvidence = explicitVpn;
+                    in.peerIsRfc1918 = peerIsRfc1918;
+                    in.sameSubnet = sameSubnet;
+                    const int ifaceType = -1;
+#endif
+
+                    const auto decision = ReachabilityPolicy::classify(in);
                     if (logNic) {
-                        qInfo() << "Interface Type:" << nic.type();
-                        qInfo() << "Interface MTU:" << nic.maximumTransmissionUnit();
+                        // §P4-TUNNEL-1212：只印判斷依據（介面類型、MTU、是否同子網），不印 MAC／硬體位址／IP。
+                        qInfo().nospace().noquote()
+                            << "[VIPLE-REACH] reachability=" << ReachabilityPolicy::kindCode(decision.kind)
+                            << " reason=" << ReachabilityPolicy::reasonCode(decision.reason)
+                            << " type=" << ifaceType
+                            << " mtu=" << in.mtu
+                            << " sameSubnet=" << (sameSubnet ? 1 : 0)
+                            << " peerPrivate=" << (peerIsRfc1918 ? 1 : 0);
                     }
 
-                    if (nic.type() == QNetworkInterface::Virtual ||
-                            nic.type() == QNetworkInterface::Ppp) {
-                        // Treat PPP and virtual interfaces as likely VPNs
+                    if (decision.kind == ReachabilityPolicy::Kind::Vpn) {
                         return ReachabilityType::RI_VPN;
                     }
-
-                    if (nic.maximumTransmissionUnit() != 0 && nic.maximumTransmissionUnit() < 1500) {
-                        // Treat MTUs under 1500 as likely VPNs
-                        return ReachabilityType::RI_VPN;
-                    }
-#endif
-
-                    if (nic.flags() & QNetworkInterface::IsPointToPoint) {
-                        // Treat point-to-point links as likely VPNs.
-                        // This check detects OpenVPN on Unix-like OSes.
-                        return ReachabilityType::RI_VPN;
-                    }
-
-#ifdef Q_OS_WINDOWS
-                    if (nic.name().startsWith("iftype53_") || nic.name().startsWith("iftype131_")) {
-                        // Match by NDIS interface type. These values are Microsoft's recommended values for VPN connections:
-                        // https://learn.microsoft.com/en-US/troubleshoot/windows-client/networking/windows-connection-manager-disconnects-wlan#more-information
-                        //
-                        // The following VPNs use IF_TYPE_PROP_VIRTUAL under Windows:
-                        //  - WireguardNT VPNs
-                        //  - All WinTun-based VPNs (such as Slack Nebula)
-                        //  - OpenVPN with tap-windows6
-                        return ReachabilityType::RI_VPN;
-                    }
-#endif
-
-                    if (nic.hardwareAddress().startsWith("00:FF", Qt::CaseInsensitive)) {
-                        // OpenVPN TAP interfaces have a MAC address starting with 00:FF on Windows
-                        return ReachabilityType::RI_VPN;
-                    }
-
-                    if (nic.humanReadableName().startsWith("ZeroTier")) {
-                        // ZeroTier interfaces always start with "ZeroTier"
-                        return ReachabilityType::RI_VPN;
-                    }
-
-                    if (nic.humanReadableName().contains("VPN")) {
-                        // This one is just a final VPN heuristic if all else fails
-                        return ReachabilityType::RI_VPN;
-                    }
-
-                    // Didn't meet any of our VPN heuristics. Let's see if the peer address is on-link.
-                    Q_ASSERT(addr.prefixLength() >= 0);
-                    if (addr.prefixLength() >= 0 && routeLocal.isInSubnet(routePeer, addr.prefixLength())) {
+                    if (decision.kind == ReachabilityPolicy::Kind::Lan) {
                         return ReachabilityType::RI_LAN;
                     }
-
-                    // Default to unknown if nothing else matched
                     return ReachabilityType::RI_UNKNOWN;
                 }
             }
         }
 
-        qWarning() << "No match found for address:" << routeLocal;
+        // §LOGFIX-1212：原本會把 routeLocal 的 IP 寫進 log；匿名 log 不需要這個位址。
+        qWarning() << "No matching local interface for the active route";
         return ReachabilityType::RI_UNKNOWN;
     }
     else {

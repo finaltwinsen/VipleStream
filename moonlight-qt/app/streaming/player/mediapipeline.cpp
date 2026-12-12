@@ -429,7 +429,19 @@ bool MediaPipeline::openVideoDecoder(bool allowHw, std::string* error)
     AVStream* vs = m_Inputs[0]->fmt->streams[m_VideoStream];
     const AVCodecParameters* vp = vs->codecpar;
     std::vector<const AVCodec*> candidates;
-#if defined(__linux__)
+#if defined(__ANDROID__)
+    // Quest：MediaCodec 硬解（FFmpeg 已開 mediacodec）。不指定 surface，FFmpeg 會輸出 NV12／YUV420P 這類
+    // 系統記憶體格式，XrVideo 的軟體上傳路徑照常畫；P1 的 AHB 零拷貝那條留給 PCVR 串流。
+    const bool mcOk = allowHw && m_Info.videoBits <= 8 &&
+                      (vp->codec_id == AV_CODEC_ID_H264 || vp->codec_id == AV_CODEC_ID_HEVC ||
+                       vp->codec_id == AV_CODEC_ID_AV1 || vp->codec_id == AV_CODEC_ID_VP9);
+    if (mcOk) {
+        const std::string name = std::string(avcodec_get_name(vp->codec_id)) + "_mediacodec";
+        if (const AVCodec* c = avcodec_find_decoder_by_name(name.c_str())) {
+            candidates.push_back(c);
+        }
+    }
+#elif defined(__linux__)
     // 頭盔的硬體解碼器（iris）：H.264／HEVC 8-bit、VP9 profile 0；10-bit 實際用不了（vr 文件：Frame 解不了 Main10）
     const bool hwOk = allowHw && m_Info.videoBits <= 8 &&
                       (vp->codec_id == AV_CODEC_ID_H264 || vp->codec_id == AV_CODEC_ID_HEVC ||
@@ -461,12 +473,17 @@ bool MediaPipeline::openVideoDecoder(bool allowHw, std::string* error)
         ctx->pkt_timebase = vs->time_base;
         AVDictionary* opts = nullptr;
         const bool m2m = std::strstr(codec->name, "_v4l2m2m") != nullptr;
+        const bool mc = std::strstr(codec->name, "_mediacodec") != nullptr;
         if (m2m) {
             ctx->get_format = drmGetFormat;
             ctx->pix_fmt = AV_PIX_FMT_DRM_PRIME;
             ctx->thread_count = 1;
             av_dict_set_int(&opts, "num_capture_buffers", kCaptureBuffers, 0);
             av_dict_set_int(&opts, "num_output_buffers", 8, 0);
+        }
+        else if (mc) {
+            // MediaCodec 自己有一條執行緒；不要讓 FFmpeg 的 frame/slice 多執行緒再拆
+            ctx->thread_count = 1;
         }
         else {
             ctx->thread_count = 0;  // 自動：CPU 數
@@ -480,7 +497,7 @@ bool MediaPipeline::openVideoDecoder(bool allowHw, std::string* error)
             continue;
         }
         m_VideoCtx = ctx;
-        m_VideoHw = m2m;
+        m_VideoHw = m2m || mc;
         m_Info.decoder = codec->name;
         if (m2m && vp->codec_id == AV_CODEC_ID_VP9) {
             // VP9 的「超級幀」（一包裡一張隱藏的參考幀＋一張要顯示的幀，YouTube 的串流幾乎每包都是）拆成一包一張再給硬體

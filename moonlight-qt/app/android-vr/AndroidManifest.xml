@@ -7,6 +7,9 @@
     <!-- %%INSERT_PERMISSIONS -->
     <!-- Quest 自動更新：下載 APK 後交給系統安裝程式 -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!-- Quest 影片模式：讀取共用儲存區 Movies／Download 的影片（Android 13 起用 READ_MEDIA_VIDEO） -->
+    <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
     <uses-permission android:name="org.khronos.openxr.permission.OPENXR" />

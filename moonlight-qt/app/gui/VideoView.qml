@@ -57,6 +57,9 @@ Item {
     Keys.onBackPressed: function(event) { youTubeBack(event) }
     readonly property bool gridMode: viewSettings.grid
     readonly property int gridColumns: 4
+    // Quest：Android 的共用儲存區要 MediaStore 權限才讀得到（其他平台永遠是 true，這個提示不會出現）
+    property bool mediaPermOk: MediaLibrary.mediaPermissionGranted()
+    property bool mediaPermAsked: false
     // 同 VideoThumbProvider::encodeId()
     function thumbKey(s) { return encodeURIComponent(s).replace(/~/g, "%7E").replace(/%/g, "~") }
     function localThumb(path) { return "image://vthumb/local/" + thumbKey(path) }
@@ -508,6 +511,12 @@ Item {
             console.warn("[VIPLE-PLAYER] dev video page activated: tab=" + VrLauncher.devVideoTab)
         }
         openDir("")
+        // Quest：第一次打開影片庫就跳系統的媒體讀取權限對話框（只問一次；拒絕後上方仍有按鈕可以再按）
+        if (!videoView.mediaPermOk && !videoView.mediaPermAsked) {
+            videoView.mediaPermAsked = true
+            MediaLibrary.requestMediaPermission()
+            mediaPermissionPoll.restart()
+        }
         refreshHosts()
         if (!scopedOpened && !hostScoped && videoView.StackView.index > 0) {
             var prev = videoView.StackView.view.get(videoView.StackView.index - 1, StackView.DontLoad)
@@ -679,8 +688,17 @@ Item {
             Layout.fillWidth: true
             TabButton { text: qsTr("This headset") }
             TabButton { text: qsTr("PC") }
-            TabButton { text: "YouTube" }
-            TabButton { text: qsTr("Link") }
+            TabButton {
+                text: "YouTube"
+                // Quest：沒有內建瀏覽器、也不做 YouTube 解析（使用者 12-11 定案），這一頁直接不顯示
+                visible: VrLauncher.mediaWebAvailable
+                enabled: visible
+            }
+            TabButton {
+                text: qsTr("Link")
+                visible: VrLauncher.mediaWebAvailable
+                enabled: visible
+            }
             onCurrentIndexChanged: {
                 if (currentIndex === videoView.tabYouTube) {
                     videoView.browserWanted = true
@@ -714,6 +732,37 @@ Item {
                 // ── 這台頭盔上的檔案 ──
                 ColumnLayout {
                     spacing: 6
+                    // Quest：還沒有讀取影片的權限時，這裡直接按了跳系統對話框（讀 Movies／Download 的影片）
+                    RowLayout {
+                        Layout.fillWidth: true
+                        visible: !videoView.mediaPermOk
+                        spacing: 8
+                        Label {
+                            Layout.fillWidth: true
+                            wrapMode: Text.Wrap
+                            text: qsTr("VipleStream needs permission to read videos in Movies and Download.")
+                        }
+                        Button {
+                            text: qsTr("Allow access to videos")
+                            onClicked: {
+                                MediaLibrary.requestMediaPermission()
+                                mediaPermissionPoll.restart()
+                            }
+                        }
+                    }
+                    Timer {
+                        id: mediaPermissionPoll
+                        interval: 800
+                        repeat: true
+                        running: !videoView.mediaPermOk
+                        onTriggered: {
+                            if (MediaLibrary.mediaPermissionGranted()) {
+                                videoView.mediaPermOk = true
+                                stop()
+                                videoView.openDir(videoView.currentDir)
+                            }
+                        }
+                    }
                     RowLayout {
                         Layout.fillWidth: true
                         Button {

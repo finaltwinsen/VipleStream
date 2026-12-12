@@ -315,22 +315,45 @@ void Session::arDecodeAndPlaySample(char* sampleData, int sampleLength)
         }
     }
 
-    // Only try to recreate the audio renderer every 200 samples (1 second)
-    // to avoid thrashing if the audio device is unavailable. It is
-    // safe to reinitialize here because we can't be torn down while
-    // the audio decoder/playback thread is still alive.
-    if (s_ActiveSession->m_AudioRenderer == nullptr && (s_ActiveSession->m_AudioSampleCount % 200) == 0) {
-        // Since we're doing this inline and audio initialization takes time, we need
-        // to drop samples to account for the time we've spent blocking audio rendering
-        // so we return to real-time playback and don't accumulate latency.
-        Uint32 audioReinitStartTime = SDL_GetTicks();
-        if (s_ActiveSession->initializeAudioRenderer()) {
-            Uint32 audioReinitStopTime = SDL_GetTicks();
+    // §LOGFIX-1212：原本每 200 個樣本（約 1 秒）就重開一次音訊裝置，失敗時每次印一行，
+    // WASAPI 裝置不在時 log 被洗版（報告量到每秒約 80 次）。改成 1→5→30 秒退避；
+    // 失敗原因只印一次，之後每次退避印一行。仍在音訊執行緒上同步重試：
+    // 解碼／播放執行緒活著時才會走到這裡，teardown 不會同時拆掉 renderer。
+    if (s_ActiveSession->m_AudioRenderer == nullptr) {
+        const Uint32 now = SDL_GetTicks();
+        if (s_ActiveSession->m_AudioRetryAt == 0) {
+            s_ActiveSession->m_AudioRetryAt = now + AudioRetryPolicy::kFirstDelayMs;
+        }
+        if (SDL_TICKS_PASSED(now, s_ActiveSession->m_AudioRetryAt)) {
+            // Since we're doing this inline and audio initialization takes time, we need
+            // to drop samples to account for the time we've spent blocking audio rendering
+            // so we return to real-time playback and don't accumulate latency.
+            const Uint32 audioReinitStartTime = now;
+            if (s_ActiveSession->initializeAudioRenderer()) {
+                const Uint32 audioReinitStopTime = SDL_GetTicks();
 
-            s_ActiveSession->m_DropAudioEndTime = audioReinitStopTime + (audioReinitStopTime - audioReinitStartTime);
-            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                        "Audio reinitialization took %d ms - starting drop window",
-                        audioReinitStopTime - audioReinitStartTime);
+                s_ActiveSession->m_AudioRetryAt = 0;
+                s_ActiveSession->m_AudioRetryBackoff.reset();
+                s_ActiveSession->m_DropAudioEndTime = audioReinitStopTime + (audioReinitStopTime - audioReinitStartTime);
+                SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                            "Audio reinitialization took %d ms - starting drop window",
+                            audioReinitStopTime - audioReinitStartTime);
+            }
+            else {
+                const int delayMs = s_ActiveSession->m_AudioRetryBackoff.noteFailure();
+                const int attempt = s_ActiveSession->m_AudioRetryBackoff.attempts();
+                s_ActiveSession->m_AudioRetryAt = SDL_GetTicks() + static_cast<Uint32>(delayMs);
+                if (s_ActiveSession->m_AudioRetryBackoff.shouldLogReason()) {
+                    SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                                "[VIPLE-AUDIO-RETRY] audio device open failed: %s (backoff 1/5/30 s)",
+                                SDL_GetError());
+                }
+                else {
+                    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                                "[VIPLE-AUDIO-RETRY] audio device still unavailable (attempt %d), next retry in %d ms",
+                                attempt, delayMs);
+                }
+            }
         }
     }
 }

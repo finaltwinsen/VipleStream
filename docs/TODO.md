@@ -15,6 +15,9 @@
   做好之前，閘門的 win-client 每跑一次都可能讓上一版再被判。
 - **Quest 版改成移植 Frame 版（12-11 決定）** — moonlight-qt 用 Qt for Android 建給 Quest，跟 Frame 一模一樣、列入正式發佈；影片模式只留播放器。
   P0 設計初稿在 temp/quest_port/P0_design.md：行程模型（PCVR 在子行程）、SDL、AHardwareBuffer 影像匯入、Vulkan 1.2 門檻、Android 上 Q_OS_LINUX 也成立。P1 做完是檢查點。
+  P6（12-13）：影片模式只留播放器（MediaStore 本機影片庫＋READ_MEDIA_VIDEO、MediaCodec 硬解）、Quest 3 沒有眼動仍固定送正前方的注視點分塊、
+  更新下載檔清理都做完並在 Quest 實機驗過；自動半速門檻 Quest 不依更新率縮放（縮小會更容易誤判降速，見 xrcontext.cpp）。
+  剩：配戴看注視點位置與接縫、影片庫雷射操作；區網影片庫實測；AHB 零拷貝；VideoView 兩句權限提示沒進 .ts。
 - **異色瞳研究借鑒六項（12-12 起）** — 依序：弱卡編一隻眼（§VR-ENC-OFFLOAD，M1 量完、暫不做 M2：host 的 1660 Ti 鎖在 600 MHz，單眼 HEVC p95 約 9 ms，強卡自己編兩眼只要 3.1 ms；D3D12 跨卡搬 NV12 在這版驅動做不到，只能搬 BGRA，約 3 ms。量測程式在 `Sunshine/tools/enc_offload_probe/`，弱卡解除降頻或換卡後再重測）、
   PCIe 鏈路檢查（§VR-PCIE-LINK，2.1.8 已做：門檻 3.0 GB/s，host 與 CachyOS 實機都合格；Windows 判斷不了晶片組）、
   依 swapchain 的 LUID 選卡、1660 Ti 的 NVOF 光流、Quest 照 WiVRn 的行為（無 layer 送黑、姿態全零不送、cylinder 退 quad）、
@@ -48,8 +51,11 @@
     - Tilt Brush 只看到黑底和控制器（使用者 12-11：先不處理）；
     - 頭盔裡的協商提示（notice 7）要戴上才看得到，還沒有人看過。2.0.571 起提示框會自動縮字（原本英文多數要三行、
       超出框被切掉），用 `xr-toast-preview` 把 30 個語系都畫過、全部放得下；實際頭盔畫面等使用者戴上看。
-  - CachyOS 模擬頭盔的 VR 場次有時整場 ABR 停在 75 Mbps（12-10 五場都是、12-11 四場裡兩場；另兩場有升到 179 Mbps），
-    跟抖動測試無關，原因沒查。
+  - CachyOS 模擬頭盔的 VR 場次「ABR 停在 75 Mbps」12-13 查明：是單連線上限 `kVrSingleLinkCapKbps`（10-30 為家用 Wi-Fi 加的），
+    開發機 Wi-Fi 有連上（兩條連線）的場次才會放寬到約 179 Mbps；ABR 本身沒卡。**跨場比碼率要註明連線數**。
+    衍生問題：上限只數連線條數、不看品質——有線單連線被誤壓在 75；「有線＋很差的 Wi-Fi」（送達率 53～91%、RTT 300～1000 ms）
+    反而放寬，那條差的 Wi-Fi 還照送完整碼率。12-13 使用者決定**只看實測品質**：品質差的第二條連線不算數；
+    單連線要持續乾淨一段時間才放寬，一掉包就壓回 75。要配戴走動驗。
   - 「自動」之後要對所有遊戲走相容階梯（12-10 使用者決定；2.1.1 先只對清單上的遊戲開雙卡）。兩眼一致性檢查（§VR-DUAL-CONSIST）
     與匿名 log 的相容結果（`vrCompat=…:<consist>`）12-13 已做，目前**只記錄、不退回單卡**；CachyOS 兩款遊戲各約 90 秒、0 誤判。
     剩：累積各款遊戲的 `consist` 結果後決定 `bad` 要不要觸發退回，再對清單外的遊戲開放。
@@ -117,8 +123,9 @@
 
 ### 測試工具
 
-- **網路回歸框架改用 host 端注入** — 頭盔系統更新後 `sudo` 要密碼，頭盔端限速不能用了。改成 host 注入或開發機防火牆，
-  做不到的案例標成跳過，門檻用 `--baseline` 重量。驗：開發機當 server 的六案跑完。
+- **網路回歸框架改用 host 端注入** — 12-13：開發機當 client 的 2D 案例已改成 host 注入（`run_devclient.sh`、`lib/hostblock.sh`
+  排程計時一定移除；FG-1/2/3、SF-1/2、SAN-1），使用者使用狀態的守衛拿掉、改成 agent 之間看 `/serverinfo` 協調。剩：頭盔案例還是舊流程
+  （改完只做過語法檢查）；Windows host 做不出「只擋出口」（防火牆擋不到進行中的 UDP、QoS 會漏包），要撐大 RTT 的案例改用 Linux host 的 tc。
 - **12-04 靜態審查剩下的項目，只查最前面約 60 項** — 依「不用配對就能觸發、當機、資料遺失」排序查證，成立的開成上面的條目，其餘結案。
 
 ## C. 只差驗證（程式已在）
@@ -126,6 +133,11 @@
 無人場次就能做；驗完整條刪掉，發現問題改開成 B 的條目。VR 一律用桌球（Eleven Table Tennis），2D 用 REMNANT。
 
 ### 12-13 待辦批次（程式已在，差實機）
+- **匿名 log 兩批的 client／server 修正（12-12～13）** — 連線檢查與檔案傳輸輪詢的重試、音訊裝置重開退避、Android 解碼統計與縮圖快取、
+  主機補幀在內顯（UMA）上的 GPU 選擇、server 版本回報。開發機 REMNANT 串流正常（122 fps、無 qml 錯誤）。驗：log 上傳關著，
+  逐項的觸發條件要另外製造（拔音訊裝置、內顯主機開補幀）。
+- **切換顯示模式不卡主執行緒（§MODESET）** — 12-13 兩場都只有 `queued … (fallback-desktop)`，沒有真的切換。驗：開一場要換解析度／
+  更新率的串流，看 `[VIPLE-MODESET]` 沒有 blocked 警告、畫面不凍。
 - **Linux 一卡一眼開擷取失敗時重試＋重建 log 分類** — 擷取 socket 最多重試 6 次（收場即放棄）、兩眼編碼器在 VR 場次中最多 4 次；
   server 把兩眼恢復分成 planned ring rebuild／reconnect／new process。CachyOS 用 `fail_open=2` 驗過重試成功。剩：收場打斷重試、
   socket 重試、重試用完放棄三條沒實測；編碼器重試收場時打不斷（訊號在 video.cpp，最多慢 1.75 秒）；**Windows pipe**：layer 計畫內重建
@@ -133,14 +145,13 @@
 - **兩條連線同時短暫不通時，一次送不出去不結束整場（§CTRL-SENDFAIL-GRACE）** — 關鍵幀／RFI／LTR 請求、FEC 狀態與定期 ping、
   輸入送不出去時，影像或多連線 PONG 最近 10 秒內還有進來就只丟這一則；控制接收執行緒的 socket 錯誤在寬限內改走重連迴圈。
   第一張畫面前影像停住的逾時（§FIRST-FRAME-STALL）2.0.428 就已實作，這次補了時間軸測試。common-c 測試過。
-  驗：模擬頭盔兩條同斷 1.5 秒不結束（log 有 `transient outage grace`）；封鎖 30 秒約 10～12 秒結束；啟動後封鎖影像 15 秒約 10 秒跳網路錯誤。
+  12-13 從 host 端丟包注入碰不到這條（client 的 sendto 不會失敗）；同斷 1.7 秒不斷、斷 30 秒 9.7 秒收場，但舊版很可能也一樣。
+  驗：要讓 client 的 sendto 真的失敗——頭盔換頻道或熱點搶無線電時看 client log 的 `transient outage grace`。
 - **Android 捷徑帶隨機碼（§SCUT-TOKEN，2.0.434 已實作，12-13 查證沒有缺口）** — 驗：`adb shell am start` 不帶 `ScutToken`
   要先詢問；同意後同一捷徑可直接開；帶錯碼不可直接開。
-- **單一路徑 2D 場次的控制連線寬限與遲到 RTT 防護（§CTRL-FLAT-GRACE、§ABR-RTT-GUARD）** — host 用 client 的影像／音訊
-  UDP PING（只走上行）判斷 client 還在，ENet 斷線時最多保留 10 秒等重連，同一 connect data 的重連直接接手；client 在沒有 VR、
-  多連線、QUIC 的場次斷線時進重連迴圈，10 秒或影像 4 秒沒進來就結束。遲到 ACK 撐大的 RTT（≥4 倍基線且多 200 ms）不給 ABR
-  判延遲，最多 60 秒。單元測試與 common-c 測試過。驗：client 關多連線開 REMNANT，host 掐出口 7 秒（規則要自動解除）→ 場次不斷、
-  10 秒內看到 `[VIPLE-ABR-RTT] action=RESUME` 與碼率回升；結束 client 或雙向封鎖 30 秒 → 約 10 秒收場、下一場連得上；連跑 3 次。
+- **單一路徑 2D 場次的遲到 RTT 防護（§ABR-RTT-GUARD）** — §CTRL-FLAT-GRACE 12-13 實機六場全過（出口掐 7 秒 ×3 不斷線、約 1.9 秒重連；
+  雙向斷 30 秒 ×3 約 10 秒收場、下一場連得上）。RTT 防護沒走到：Windows host 擋不出「只擋出口、ACK 遲到」的狀況（防火牆擋不到進行中的
+  UDP、QoS 限速每秒還漏約 1 包），ENet 4.5 秒就重連了。驗：找得到真正撐大 ENet RTT 的注入（例如 Linux host 的 tc netem 延遲 5 秒）再驗。
 - **一卡一眼的第二張卡出錯歸屬（§XID-ATTRIB）** — Xid 事件那張卡的 PCI 位址（nvmlDeviceGetPciInfo）對照右眼編碼器那張卡
   （cuDeviceGetPCIBusId），只有第二張卡的 Xid 才記成這款遊戲的失敗；查不到 PCI 時照舊。單元測試過。驗：實際出現 Xid 時看
   `[VIPLE-VR-DUAL]` 記的卡與失敗紀錄（Xid 不能刻意製造，等自然發生；CachyOS 12-10 有過一次 Xid 31）。

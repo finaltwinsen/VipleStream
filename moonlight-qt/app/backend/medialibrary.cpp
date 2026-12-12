@@ -18,6 +18,15 @@
 #include <QVariantMap>
 #include <QXmlStreamReader>
 
+#ifdef Q_OS_ANDROID
+#include <QCoreApplication>
+#include <QDebug>
+#include <QJniObject>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#endif
+
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -51,6 +60,21 @@ QString timeText(double sec)
     return h > 0 ? QString::asprintf("%d:%02d:%02d", h, m, s) : QString::asprintf("%d:%02d", m, s);
 }
 
+#ifdef Q_OS_ANDROID
+// Quest：Android 的分區儲存拿不到 /sdcard/Movies 的真實路徑，起點改用假路徑，列目錄時再走 MediaStore。
+const QString kMediaStorePrefix = QStringLiteral("mediastore:");
+
+bool isMediaStorePath(const QString& path)
+{
+    return path.startsWith(kMediaStorePrefix);
+}
+
+QString mediaStoreBucket(const QString& path)
+{
+    return path.mid(kMediaStorePrefix.size());
+}
+#endif
+
 }  // namespace
 
 MediaLibrary::MediaLibrary(QObject* parent) : QObject(parent)
@@ -77,6 +101,22 @@ QString MediaLibrary::webVersion()
 QVariantList MediaLibrary::roots() const
 {
     QVariantList out;
+#ifdef Q_OS_ANDROID
+    // Quest：MediaStore 的兩個共用資料夾（清單內容由 listDir 查 MediaStore 產生）。
+    // MoviesLocation／DownloadLocation 在 Android 指向 app 自己的目錄，看不到使用者放進 /sdcard 的影片。
+    {
+        QVariantMap m;
+        m[QStringLiteral("name")] = tr("Videos");
+        m[QStringLiteral("path")] = kMediaStorePrefix + QStringLiteral("Movies");
+        out.append(m);
+    }
+    {
+        QVariantMap m;
+        m[QStringLiteral("name")] = tr("Downloads");
+        m[QStringLiteral("path")] = kMediaStorePrefix + QStringLiteral("Download");
+        out.append(m);
+    }
+#else
     auto add = [&](const QString& name, const QString& path) {
         if (!path.isEmpty() && QFileInfo(path).isDir()) {
             QVariantMap m;
@@ -87,7 +127,6 @@ QVariantList MediaLibrary::roots() const
     };
     add(tr("Videos"), QStandardPaths::writableLocation(QStandardPaths::MoviesLocation));
     add(tr("Downloads"), QStandardPaths::writableLocation(QStandardPaths::DownloadLocation));
-#ifndef Q_OS_ANDROID
     // 外接儲存裝置（SteamOS 掛在 /run/media/<使用者>/<標籤>，有時直接在 /run/media/<標籤>）
     const QDir media(QStringLiteral("/run/media"));
     for (const QFileInfo& fi : media.entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot)) {
@@ -100,13 +139,59 @@ QVariantList MediaLibrary::roots() const
             add(fi.fileName(), fi.absoluteFilePath());
         }
     }
-#endif
     add(tr("Home"), QDir::homePath());
+#endif
     return out;
+
 }
 
 QVariantList MediaLibrary::listDir(const QString& path) const
 {
+#ifdef Q_OS_ANDROID
+    if (isMediaStorePath(path)) {
+        // Quest：MediaStore 查到的每一筆都有實際檔案路徑，播放器（FFmpeg）直接開；沒有權限時回空清單，
+        // QML 另外顯示「允許讀取影片」的按鈕。
+        QVariantList files;
+        const QJniObject context = QNativeInterface::QAndroidApplication::context();
+        if (!context.isValid()) {
+            return files;
+        }
+        const QJniObject bucket = QJniObject::fromString(mediaStoreBucket(path));
+        const QJniObject result = QJniObject::callStaticObjectMethod(
+            "io/github/finaltwinsen/viplestream/MediaQuery", "listVideos",
+            "(Landroid/content/Context;Ljava/lang/String;)Ljava/lang/String;", context.object(), bucket.object());
+        qInfo("[VIPLE-MEDIA] listDir bucket=%s context=%d result=%d perm=%d jsonLen=%d",
+              qPrintable(mediaStoreBucket(path)), context.isValid() ? 1 : 0, result.isValid() ? 1 : 0,
+              mediaPermissionGranted() ? 1 : 0, result.isValid() ? result.toString().size() : -1);
+        if (!result.isValid()) {
+            return files;
+        }
+        QJsonParseError parseError{};
+        const QJsonDocument doc = QJsonDocument::fromJson(result.toString().toUtf8(), &parseError);
+        if (parseError.error != QJsonParseError::NoError || !doc.isArray()) {
+            return files;
+        }
+        for (const QJsonValue& value : doc.array()) {
+            const QJsonObject entry = value.toObject();
+            const QString filePath = entry.value(QStringLiteral("path")).toString();
+            const QString name = entry.value(QStringLiteral("name")).toString();
+            if (filePath.isEmpty()) {
+                continue;
+            }
+            if (!videoSuffixes().contains(QFileInfo(name).suffix().toLower())) {
+                continue;
+            }
+            QVariantMap m;
+            m[QStringLiteral("name")] = name;
+            m[QStringLiteral("path")] = filePath;
+            m[QStringLiteral("isDir")] = false;
+            m[QStringLiteral("detail")] = sizeText(static_cast<qint64>(entry.value(QStringLiteral("size")).toDouble()));
+            m[QStringLiteral("format")] = guessFormat(name);
+            files.append(m);
+        }
+        return files;
+    }
+#endif
     QVariantList dirs, files;
     const QDir dir(path);
     if (!dir.exists()) {
@@ -138,11 +223,44 @@ QVariantList MediaLibrary::listDir(const QString& path) const
 
 QString MediaLibrary::parentDir(const QString& path) const
 {
+#ifdef Q_OS_ANDROID
+    if (isMediaStorePath(path)) {
+        return QString();
+    }
+#endif
     QDir d(path);
     if (!d.cdUp()) {
         return QString();
     }
     return d.absolutePath() == QDir(path).absolutePath() ? QString() : d.absolutePath();
+}
+
+bool MediaLibrary::mediaPermissionGranted() const
+{
+#ifdef Q_OS_ANDROID
+    const QJniObject context = QNativeInterface::QAndroidApplication::context();
+    if (!context.isValid()) {
+        return false;
+    }
+    return QJniObject::callStaticMethod<jboolean>(
+        "io/github/finaltwinsen/viplestream/MediaQuery", "hasVideoPermission",
+        "(Landroid/content/Context;)Z", context.object());
+#else
+    return true;
+#endif
+}
+
+void MediaLibrary::requestMediaPermission()
+{
+#ifdef Q_OS_ANDROID
+    const QJniObject context = QNativeInterface::QAndroidApplication::context();
+    if (!context.isValid()) {
+        return;
+    }
+    QJniObject::callStaticMethod<void>(
+        "io/github/finaltwinsen/viplestream/MediaQuery", "requestVideoPermission",
+        "(Landroid/content/Context;)V", context.object());
+#endif
 }
 
 QVariantList MediaLibrary::recent() const

@@ -5194,6 +5194,9 @@ void XrContext::pcvrRateSlot(bool newFrame, uint64_t nowUs, uint32_t periodUs, u
     if (!m_Options.pcvrRateAuto) {
         return;
     }
+    // §VR-RATE-QUEST（2026-12-13 決定）：Quest 先不依顯示週期縮放門檻（setSlotThresholdScale 維持 1.0）。
+    // 縮小門檻會讓 72 Hz 更容易降速，跟要解決的「72 Hz 誤判降速」方向相反；72／90／120 Hz 實測都沒碰到門檻，
+    // 也重現不出誤判。之後有降速的實測證據再決定要不要縮放、往哪個方向。
     if (m_RateResetReq.exchange(false, std::memory_order_acquire)) {
         m_RateAuto = xrrate::AutoRate();
         m_RateDisabledLogged = false;
@@ -5298,14 +5301,14 @@ void XrContext::pcvrRateSlot(bool newFrame, uint64_t nowUs, uint32_t periodUs, u
     if (newFrame) {
         const uint32_t host15 = m_RateAuto.recentHostSum(3);
         const uint32_t other15 = m_RateAuto.recentSum(3);
-        if (!m_RateHostEpisode && host15 >= xrrate::AutoRate::kDownSum &&
+        if (!m_RateHostEpisode && host15 >= m_RateAuto.downSumThreshold() &&
             static_cast<double>(host15) >= xrrate::AutoRate::kHeadsetShare * static_cast<double>(host15 + other15)) {
             m_RateHostEpisode = true;
             m_AsyncLog.postf("[VIPLE-VR-RATE] host is not producing frames (lateHost %u slots in 15 s, network+headset %u): "
                              "not counted as network trouble, rate stays at div=%d",
                              host15, other15, m_RateAuto.div());
         }
-        else if (m_RateHostEpisode && m_RateAuto.hostHistoryReady(3) && host15 < xrrate::AutoRate::kDownSum / 2) {
+        else if (m_RateHostEpisode && m_RateAuto.hostHistoryReady(3) && host15 < m_RateAuto.downSumThreshold() / 2) {
             // §REVIEW-1120 第三輪 C48：換分頻會清掉歷史視窗，那時的 0 是「還沒有資料」，要等 3 個新視窗才判斷結束
             m_RateHostEpisode = false;
             m_AsyncLog.postf("[VIPLE-VR-RATE] host is producing frames again (lateHost %u slots in 15 s, total %llu)", host15,

@@ -52,6 +52,8 @@ class VrLauncher : public QObject
     Q_PROPERTY(bool shellFocused READ shellFocused NOTIFY shellFocusedChanged)
     // §VR-PLAYER：這個建置有內建瀏覽器（Qt WebEngine）
     Q_PROPERTY(bool browserAvailable READ browserAvailable CONSTANT)
+    // §VR-PLAYER：這個建置要不要顯示 YouTube／連結分頁（Quest 沒有瀏覽器、也不做 YouTube 解析，固定 false）
+    Q_PROPERTY(bool mediaWebAvailable READ mediaWebAvailable CONSTANT)
     // §VR-PLAYER（dev，--dev-video）：見 commandlineparser.h。devVideoTab＝-1＝沒帶
     Q_PROPERTY(int devVideoTab READ devVideoTab CONSTANT)
     Q_PROPERTY(QString devVideoUrl READ devVideoUrl CONSTANT)
@@ -108,6 +110,15 @@ public:
         return true;
 #else
         return false;
+#endif
+    }
+    bool mediaWebAvailable() const
+    {
+#ifdef Q_OS_ANDROID
+        // Quest：內建瀏覽器與 YouTube 解析都不做（使用者 12-11 定案），只留下本機與區網影片庫
+        return false;
+#else
+        return true;
 #endif
     }
 

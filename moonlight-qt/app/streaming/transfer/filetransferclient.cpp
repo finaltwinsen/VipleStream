@@ -23,7 +23,9 @@
 
 #include <chrono>
 #include <condition_variable>
+#include <cstddef>
 #include <mutex>
+#include <string_view>
 #include <thread>
 
 #ifdef Q_OS_WIN
@@ -324,26 +326,46 @@ void FileTransferClient::onPollFinished()
     m_PollReply.clear();
     auto cleanup = qScopeGuard([reply] { reply->deleteLater(); });
 
+    const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+    const QByteArray body = reply->readAll();
+
+    // §LOGFIX-1212：舊 host 沒有 /transfer/poll。除了真正的 404，舊版 server 的 not_found() 還會
+    // 回一份 200＋XML（status_code="404"），兩種都算「主機不支援」。連續 3 次就停掉 timer，
+    // 只印一行；中間出現可正常解讀的回應（204／JSON）才把次數歸零。
+    const bool unsupported = TransferPollPolicy::isUnsupportedResponse(
+        status, std::string_view(body.constData(), static_cast<std::size_t>(body.size())));
+    if (unsupported) {
+        if (m_PollUnsupported.noteUnsupported() == TransferPollPolicy::UnsupportedGuard::Note::Stop) {
+            if (m_PollTimer) {
+                m_PollTimer->stop();
+            }
+            qCWarning(lcXfer) << "[VIPLE-XFER] host does not support /transfer/poll ("
+                              << TransferPollPolicy::kStopAfterConsecutiveUnsupported
+                              << " consecutive unsupported responses); polling stopped — update the host to use file transfer";
+        }
+        return;
+    }
+
     if (reply->error() != QNetworkReply::NoError) {
         // Bump 到 warning 讓 default log level 看得到（diagnosing 失敗用）
         qCWarning(lcXfer) << "[VIPLE-XFER] poll error" << reply->error() << reply->errorString();
         return;
     }
-    int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
     if (status == 204) {
+        m_PollUnsupported.noteValidResponse();
         return;  // no command
     }
     if (status != 200) {
         qCWarning(lcXfer) << "[VIPLE-XFER] poll non-200" << status;
         return;
     }
-    QByteArray body = reply->readAll();
     QJsonParseError err;
     QJsonDocument doc = QJsonDocument::fromJson(body, &err);
     if (err.error != QJsonParseError::NoError || !doc.isObject()) {
         qCWarning(lcXfer) << "[VIPLE-XFER] poll bad JSON" << err.errorString() << body;
         return;
     }
+    m_PollUnsupported.noteValidResponse();
     QJsonObject obj = doc.object();
     PendingCommand cmd;
     cmd.token = obj.value("token").toString();

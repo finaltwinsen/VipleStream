@@ -6,6 +6,7 @@
 #include <QCoreApplication>
 #include <QStandardPaths>
 #include <QDir>
+#include <QDateTime>
 #include <QFileInfo>
 #include <QTemporaryDir>
 #include <QTemporaryFile>
@@ -64,6 +65,39 @@ Updater::Updater(QObject *parent)
         qDebug() << "[VIPLE-UPDATE] running under emulation — cpu" << m_Platform.currentArch
                  << "build" << m_Platform.buildArch << "; assets follow the build architecture";
     }
+}
+
+void Updater::cleanupStaleDownloads(const QString& currentVersion)
+{
+#ifdef Q_OS_ANDROID
+    // 下載目錄結構：<AppDataLocation>/viplestream-update-XXXXXX/<asset>（見 startUpdate 的 staging）
+    const QDir root(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation));
+    const QFileInfoList stages = root.entryInfoList({QStringLiteral("viplestream-update-*")},
+                                                    QDir::Dirs | QDir::NoDotAndDotDot);
+    int removedDirs = 0;
+    qint64 removedBytes = 0;
+    for (const QFileInfo& stage : stages) {
+        QDir dir(stage.absoluteFilePath());
+        const QFileInfoList files = dir.entryInfoList(QDir::Files);
+        int kept = 0;
+        for (const QFileInfo& f : files) {
+            const qint64 age = f.lastModified().secsTo(QDateTime::currentDateTime());
+            if (UpdateAssetRules::shouldDeleteStaleDownload(f.fileName(), age, currentVersion)) {
+                removedBytes += f.size();
+                QFile::remove(f.absoluteFilePath());
+            } else {
+                kept++;
+            }
+        }
+        if (kept == 0 && dir.removeRecursively()) {
+            removedDirs++;
+        }
+    }
+    qInfo("[VIPLE-UPDATE] stale download cleanup: stages=%d removedDirs=%d freed=%lld bytes current=%s",
+          int(stages.size()), removedDirs, (long long)removedBytes, qPrintable(currentVersion));
+#else
+    Q_UNUSED(currentVersion);
+#endif
 }
 
 bool Updater::autoInstallSupported() const

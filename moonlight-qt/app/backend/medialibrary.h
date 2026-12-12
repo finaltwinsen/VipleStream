@@ -36,6 +36,11 @@ public:
     // 看起來像不像能播的網址（http／https 開頭）
     Q_INVOKABLE bool isUrl(const QString& text) const;
 
+    // §VR-PLAYER（Quest）：Android 的分區儲存要用 MediaStore 列 Movies／Download 的影片。
+    // 這兩個給 QML 用：沒有讀取權限時顯示按鈕，按下去跳系統的權限對話框。其他平台一律回 true／不做任何事。
+    Q_INVOKABLE bool mediaPermissionGranted() const;
+    Q_INVOKABLE void requestMediaPermission();
+
     // ── §VR-PLAYER（V3）：host 上的影片（VipleStream Server 的 /viple/media/*，經 HTTPS、用配對憑證）──
     // §REVIEW-1104：主機改用 uuid 識別，避免主機排序變動後指到錯的電腦
     // [{uuid, name, online}]：配對過的主機

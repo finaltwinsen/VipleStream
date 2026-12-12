@@ -2072,6 +2072,11 @@ int main(int argc, char *argv[])
 
     QGuiApplication app(argc, argv);
 
+#ifdef Q_OS_ANDROID
+    // Quest：清掉過期或不比目前新的更新下載檔（約 85 MB）。
+    Updater::cleanupStaleDownloads(QStringLiteral(VERSION_STR));
+#endif
+
     // §TLS-OPENSSL（2026-12-08）：Windows 也用 OpenSSL 當 Qt 的 TLS 後端，跟 Linux、Android、頭盔一致
     // （配對憑證、對主機憑證的比對這些邏輯原本只有 Windows 走 schannel）。外部匿名 log 有一次 Windows client
     // 閒置時在 schannel（qschannelbackend → CRYPT32 → ncrypt）讀取違規當掉。OpenSSL 的 DLL 本來就隨包附上，
