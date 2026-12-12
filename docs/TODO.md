@@ -11,11 +11,11 @@
 ## A. 進行中
 
 - **Windows 更新被 Defender 誤判（2.1.1 發佈後第一優先）** — 三次都是「執行自我更新的那一版」約一小時後被判成 Bearfoos.A!ml（結尾的 `!ml`＝機器學習模型判的）。
-  推測是沒簽章的程式下載 zip、用編碼過的 PowerShell 覆蓋自己再重開。要做：程式碼簽章；更新流程不用編碼 PowerShell（改用簽章過的小更新程式或直接跑安裝程式）。
+  推測是沒簽章的程式下載 zip、用編碼過的 PowerShell 覆蓋自己再重開。client 的更新 2.0.428 起已不用 PowerShell（§UPDATE-SELF），2.1.1 就是這版；server 的 self_update.ps1（腳本檔、不是編碼指令）四個版本從沒被判，host 也連續自我更新多次沒事，改寫風險大於效益，暫不改，有被判再處理。12-12 已用未發佈的 2.0.571 端到端驗過新流程（2.0.571 → 2.1.1 PASS）。程式碼簽章使用者 12-12 決定先觀察：2.1.1 更新到下一版後用 av_probe 看會不會被判。
   做好之前，閘門的 win-client 每跑一次都可能讓上一版再被判。
 - **Quest 版改成移植 Frame 版（12-11 決定）** — moonlight-qt 用 Qt for Android 建給 Quest，跟 Frame 一模一樣、列入正式發佈；影片模式只留播放器。
   P0 設計初稿在 temp/quest_port/P0_design.md：行程模型（PCVR 在子行程）、SDL、AHardwareBuffer 影像匯入、Vulkan 1.2 門檻、Android 上 Q_OS_LINUX 也成立。P1 做完是檢查點。
-- **ONNX 模型的永久 tag `assets-onnx-v2` 在 GitHub 上不存在** — ModelFetcher 寫死的下載網址回 404，DirectML FRUC 抓不到模型（既有問題，12-12 發佈時發現）。
+- **拿掉 DirectML 補幀（使用者 12-12 決定）** — ONNX 模型的下載點 `assets-onnx-v2` 在 GitHub 上不存在（404），使用者決定不補傳，之後整個拿掉 DirectML 這個補幀方式（ModelFetcher、DirectML 後端、設定選項與翻譯、文件）。排在異色瞳與 Quest 之後。
 - **頭盔安裝程式更新時把其他 VipleStream 捷徑改指向正式啟動器** — 12-12 開發用捷徑被改掉（使用者的其他捷徑沒事）。查 install-steamframe.sh 的捷徑處理。
 - **The Forest 在 Linux 主機的 VR 畫面上下顛倒（12-10 遊戲庫全測發現，使用者決定 2.1.1 之後再處理）** — 自動（單卡）與啟用（雙卡）都一樣；可能是遊戲送的紋理方向（OpenGL 原點或 VRTextureBounds 的 vMin>vMax）在轉換層或我們的 runtime 沒有翻回來。驗：方向正確、其他 Unity OpenVR 遊戲（The Thrill of the Fight、Pixel Dungeon VR）不受影響。
 - **一卡一眼做成常駐 server 的正式功能（Linux 先，之後 Windows）** — 雙路編碼／解碼、雙卡 layer 都已能用（12-06 CachyOS 雙 1660 Ti
