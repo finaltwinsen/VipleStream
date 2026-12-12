@@ -7,6 +7,8 @@
 #include <string.h>
 #include <stdlib.h>
 #include <math.h>
+#include <stdarg.h>
+#include <stdio.h>
 
 #include <picoquic.h>
 #include <picoquic_internal.h>
@@ -343,7 +345,34 @@ static volatile uint64_t g_dgramsRecvByFlow[QUIC_FLOW_COUNT] = {};
 static volatile uint64_t g_bytesRecvByFlow[QUIC_FLOW_COUNT] = {};
 static uint64_t g_prevBytesRecvByFlow[QUIC_FLOW_COUNT] = {};
 static uint64_t g_lastDiagLogTime = 0;
-#define DIAG_LOG_INTERVAL_US 5000000  // 5 秒
+// §LOGRATE-1212：原本 5 秒印 ~10 行（一場 1 小時 41 分 3.6 MB）。改成 30 秒一行摘要。
+#define DIAG_LOG_INTERVAL_US 30000000  // 30 秒
+
+// §VIPLE-AUDIO-RX（2026-12-12）：client 連續 10 秒一個音訊 datagram 都沒收到就警告一次，
+// 恢復時再印一行。計數器由 picoquic callback 寫、IO thread 讀，所以用 volatile。
+#define AUDIO_RX_STALL_US 10000000ULL
+static uint64_t g_audioRxLastCount = 0;
+static uint64_t g_audioRxLastChangeUs = 0;
+static uint64_t g_audioRxStallStartUs = 0;
+static int g_audioRxStarved = 0;
+
+// §LOGRATE-1212：把多行診斷併成一行時的安全 append（超過緩衝就截斷，不越界）。
+static void quicDiagAppend(char *buf, size_t cap, int *off, const char *fmt, ...) {
+    va_list ap;
+    int n;
+    if (*off < 0 || (size_t) *off >= cap) {
+        return;
+    }
+    va_start(ap, fmt);
+    n = vsnprintf(buf + *off, cap - (size_t) *off, fmt, ap);
+    va_end(ap);
+    if (n > 0) {
+        *off += n;
+        if ((size_t) *off >= cap) {
+            *off = (int) cap - 1;
+        }
+    }
+}
 
 // ── §5a Jitter buffer ───────────────────────────────────────
 // Sliding-window reorder buffer for multipath QUIC datagrams.
@@ -544,6 +573,12 @@ int quicTransportInit(void) {
     memset((void*)g_bytesRecvByFlow, 0, sizeof(g_bytesRecvByFlow));
     memset(g_prevBytesRecvByFlow, 0, sizeof(g_prevBytesRecvByFlow));
     g_lastDiagLogTime = 0;
+
+    // §VIPLE-AUDIO-RX：新連線重新計時
+    g_audioRxLastCount = 0;
+    g_audioRxLastChangeUs = 0;
+    g_audioRxStallStartUs = 0;
+    g_audioRxStarved = 0;
 
     // §5a: reset jitter buffers
     memset(g_jitterBufs, 0, sizeof(g_jitterBufs));
@@ -4592,94 +4627,112 @@ static void quicIoThreadProc(void* context) {
         // §Q.path-recovery 自帶日誌）完整取代。
         quicJitterPoll(ctx); // §Q-PERF.4: jitter timeout 上界輪詢
 
-        // §K.10 diag: 每 5 秒印出 per-flow 接收統計 + per-path 品質
+        // §VIPLE-AUDIO-RX：client 端音訊餓死偵測。音訊封包數連續 10 秒沒變就警告一次，
+        // 恢復時印一行（含停了多久）。server 端沒有要收的音訊，跳過。
+        if (!ctx->isServer) {
+            const uint64_t nowAudio = picoquic_current_time();
+            const uint64_t audioCount = g_dgramsRecvByFlow[QUIC_FLOW_AUDIO];
+            if (g_audioRxLastChangeUs == 0) {
+                g_audioRxLastChangeUs = nowAudio;
+                g_audioRxLastCount = audioCount;
+            } else if (audioCount != g_audioRxLastCount) {
+                if (g_audioRxStarved) {
+                    g_audioRxStarved = 0;
+                    Limelog("[VIPLE-AUDIO-RX] audio datagrams resumed after %.1f s (total=%llu)\n",
+                            (double)(nowAudio - g_audioRxStallStartUs) / 1e6,
+                            (unsigned long long)audioCount);
+                }
+                g_audioRxLastCount = audioCount;
+                g_audioRxLastChangeUs = nowAudio;
+            } else if (!g_audioRxStarved && nowAudio - g_audioRxLastChangeUs >= AUDIO_RX_STALL_US) {
+                g_audioRxStarved = 1;
+                g_audioRxStallStartUs = g_audioRxLastChangeUs;
+                Limelog("[VIPLE-AUDIO-RX] no audio datagrams for %.0f s (total=%llu, audio bytes=%llu) - the host may not be sending audio or the path is dropping it\n",
+                        (double)(nowAudio - g_audioRxLastChangeUs) / 1e6,
+                        (unsigned long long)audioCount,
+                        (unsigned long long)g_bytesRecvByFlow[QUIC_FLOW_AUDIO]);
+            }
+        }
+
+        // §K.10 diag / §LOGRATE-1212：每 30 秒印一行 per-flow 接收統計 + per-path 品質
         {
             uint64_t nowDiag = picoquic_current_time();
             if (g_lastDiagLogTime == 0) g_lastDiagLogTime = nowDiag;
             if (nowDiag - g_lastDiagLogTime >= DIAG_LOG_INTERVAL_US) {
                 double dtSec = (double)(nowDiag - g_lastDiagLogTime) / 1e6;
+                char line[3072];
+                int off = 0;
+                int ringDepth = 0, ringCap = 0;
+                uint64_t ringDrops = 0;
                 if (dtSec < 0.1) dtSec = 0.1;
 
-                Limelog("[VIPLE-MPQUIC] §K.10 RECV VIDEO: %llu dgrams %llu B (%.1f Mbps) | "
-                        "AUDIO: %llu dgrams %llu B (%.1f Mbps) | "
-                        "CTRL: %llu dgrams | INPUT: %llu dgrams\n",
-                        (unsigned long long)g_dgramsRecvByFlow[1],
-                        (unsigned long long)g_bytesRecvByFlow[1],
-                        (double)(g_bytesRecvByFlow[1] - g_prevBytesRecvByFlow[1]) * 8.0 / dtSec / 1e6,
-                        (unsigned long long)g_dgramsRecvByFlow[2],
-                        (unsigned long long)g_bytesRecvByFlow[2],
-                        (double)(g_bytesRecvByFlow[2] - g_prevBytesRecvByFlow[2]) * 8.0 / dtSec / 1e6,
-                        (unsigned long long)g_dgramsRecvByFlow[3],
-                        (unsigned long long)g_dgramsRecvByFlow[4]);
+                quicVideoGetRingStats(&ringDepth, &ringCap, &ringDrops);
+                quicDiagAppend(line, sizeof(line), &off,
+                               "[VIPLE-MPQUIC] §K.10 30s summary: VIDEO %llu dgrams %llu B %.1f Mbps | "
+                               "AUDIO %llu dgrams %.1f Mbps | CTRL %llu | INPUT %llu | ring %d/%d drops=%llu",
+                               (unsigned long long)g_dgramsRecvByFlow[1],
+                               (unsigned long long)g_bytesRecvByFlow[1],
+                               (double)(g_bytesRecvByFlow[1] - g_prevBytesRecvByFlow[1]) * 8.0 / dtSec / 1e6,
+                               (unsigned long long)g_dgramsRecvByFlow[2],
+                               (double)(g_bytesRecvByFlow[2] - g_prevBytesRecvByFlow[2]) * 8.0 / dtSec / 1e6,
+                               (unsigned long long)g_dgramsRecvByFlow[3],
+                               (unsigned long long)g_dgramsRecvByFlow[4],
+                               ringDepth, ringCap, (unsigned long long)ringDrops);
 
-                // Video ring buffer 診斷
+                // §5a Jitter buffer 摘要（只印有活動的 flow；累計值與 timeout 訊號保留）
                 {
-                    int ringDepth = 0, ringCap = 0;
-                    uint64_t ringDrops = 0;
-                    quicVideoGetRingStats(&ringDepth, &ringCap, &ringDrops);
-                    Limelog("[VIPLE-MPQUIC] §K.10 videoRing depth=%d/%d drops=%llu\n",
-                            ringDepth, ringCap,
-                            (unsigned long long)ringDrops);
-                }
-
-                // §5a Jitter buffer 診斷
-                {
-                    const char* flowNames[] = {"(none)", "VIDEO", "AUDIO", "CTRL", "INPUT"};
-                    for (int ji = 0; ji < QUIC_FLOW_COUNT; ji++) {
+                    static const char* flowNames[] = {"(none)", "VIDEO", "AUDIO", "CTRL", "INPUT"};
+                    for (int ji = 1; ji < QUIC_FLOW_COUNT; ji++) {
                         QUIC_JITTER_BUF* jb = &g_jitterBufs[ji];
                         if (jb->delivered || jb->reordered || jb->dropped || jb->timedOut) {
-                            // §5a.r3 v1.5.198 Fix Q：加印 maxWait（實際採用的
-                            // RTT 自適應 timeout）、maxReorder（reorder 距離峰值）、
-                            // toEvents（timeout 事件數）、lateAfterSkip（過早跳過偵測）
-                            Limelog("[VIPLE-MPQUIC] §5a Jitter[%s]: delivered=%llu reordered=%llu dropped=%llu timedOut=%llu maxWait=%uus maxReorder=%u toEvents=%llu lateAfterSkip=%llu fecRedundantLate=%llu fecDeferred=%llu fecRecoveredLate=%llu\n",
-                                    flowNames[ji],
-                                    (unsigned long long)jb->delivered,
-                                    (unsigned long long)jb->reordered,
-                                    (unsigned long long)jb->dropped,
-                                    (unsigned long long)jb->timedOut,
-                                    jb->lastJitterMaxWait,
-                                    jb->maxReorderDist,
-                                    (unsigned long long)jb->timeoutEvents,
-                                    (unsigned long long)jb->lateAfterSkip,
-                                    (unsigned long long)jb->fecRedundantLate,
-                                    (unsigned long long)jb->fecDeferred,
-                                    (unsigned long long)jb->fecRecoveredLate);
+                            quicDiagAppend(line, sizeof(line), &off,
+                                           " | jitter[%s] d=%llu r=%llu x=%llu to=%llu maxWait=%uus late=%llu",
+                                           flowNames[ji],
+                                           (unsigned long long)jb->delivered,
+                                           (unsigned long long)jb->reordered,
+                                           (unsigned long long)jb->dropped,
+                                           (unsigned long long)jb->timedOut,
+                                           jb->lastJitterMaxWait,
+                                           (unsigned long long)jb->lateAfterSkip);
                         }
                     }
                 }
 
-                // §5b FEC 診斷（§Q-PERF.3：加 evictedIncomplete——群組
-                // 未湊齊就被驅逐/過期的次數，bucket 碰撞與過期窗調參依據）
+                // §5b FEC 摘要（evictedIncomplete 是 bucket 碰撞與過期窗調參依據）
                 if (g_fecRecovered || g_fecFailed || g_fecEvictedIncomplete) {
-                    Limelog("[VIPLE-MPQUIC] §5b FEC: recovered=%llu failed=%llu evictedIncomplete=%llu\n",
-                            (unsigned long long)g_fecRecovered,
-                            (unsigned long long)g_fecFailed,
-                            (unsigned long long)g_fecEvictedIncomplete);
+                    quicDiagAppend(line, sizeof(line), &off,
+                                   " | FEC rec=%llu fail=%llu evict=%llu",
+                                   (unsigned long long)g_fecRecovered,
+                                   (unsigned long long)g_fecFailed,
+                                   (unsigned long long)g_fecEvictedIncomplete);
                 }
 
-                // Per-path 摘要
+                // Per-path 摘要（路徑數上限 8，整行仍在緩衝內）
                 for (int pi = 0; pi < ctx->subflowCount; pi++) {
                     QUIC_SUBFLOW* sf = &ctx->subflows[pi];
-                    Limelog("[VIPLE-MPQUIC] §K.10 path[%d] if=%d %s RTT=%.1fms %.1fMbps loss=%.1f%% tx=%lluKB rx=%lluKB rxPkts=%llu sent=%llu lost=%llu timerLost=%llu spurious=%llu\n",
-                            pi, sf->interfaceIndex,
-                            sf->active ? "ACTIVE" : "DEAD",
-                            sf->rttMs, sf->throughputMbps, sf->lossPercent,
-                            (unsigned long long)(sf->bytesSent / 1024),
-                            (unsigned long long)(sf->bytesRecv / 1024),
-                            (unsigned long long)sf->pktsRecv,
-                            (unsigned long long)sf->pqSentTotal,
-                            (unsigned long long)sf->pqLostTotal,
-                            (unsigned long long)sf->pqTimerLosses,
-                            (unsigned long long)sf->pqSpuriousLosses);
+                    quicDiagAppend(line, sizeof(line), &off,
+                                   " | path[%d] if=%d %s rtt=%.1f mbps=%.1f loss=%.1f tx=%lluKB rx=%lluKB rxPkts=%llu sent=%llu lost=%llu timerLost=%llu",
+                                   pi, sf->interfaceIndex,
+                                   sf->active ? "ACTIVE" : "DEAD",
+                                   sf->rttMs, sf->throughputMbps, sf->lossPercent,
+                                   (unsigned long long)(sf->bytesSent / 1024),
+                                   (unsigned long long)(sf->bytesRecv / 1024),
+                                   (unsigned long long)sf->pktsRecv,
+                                   (unsigned long long)sf->pqSentTotal,
+                                   (unsigned long long)sf->pqLostTotal,
+                                   (unsigned long long)sf->pqTimerLosses);
                 }
                 // §Q-ACCT 2026-09-29：和 server 的 pqSent 對帳。Σ rxPkts（socket 取得）
                 // 與 pqRecv（picoquic 成功處理）的差＝client picoquic 丟掉的封包
                 //（解密失敗、未知 CID、重複）；server pqSent − Σ rxPkts ＝ 網路／OS 遺失。
                 if (ctx->cnx != NULL) {
-                    Limelog("[VIPLE-MPQUIC] §Q-ACCT client: pqRecv=%llu pqSent=%llu\n",
-                            (unsigned long long)ctx->cnx->nb_packets_received,
-                            (unsigned long long)ctx->cnx->nb_packets_sent);
+                    quicDiagAppend(line, sizeof(line), &off,
+                                   " | pqRecv=%llu pqSent=%llu",
+                                   (unsigned long long)ctx->cnx->nb_packets_received,
+                                   (unsigned long long)ctx->cnx->nb_packets_sent);
                 }
+                quicDiagAppend(line, sizeof(line), &off, "\n");
+                Limelog("%s", line);
 
                 for (int bi = 1; bi < QUIC_FLOW_COUNT; bi++) {
                     g_prevBytesRecvByFlow[bi] = g_bytesRecvByFlow[bi];

@@ -28,6 +28,7 @@ extern "C" {
 #include "cbs.h"
 #include "config.h"
 #include "display_device.h"
+#include "flat_fruc_gpu_policy.h"
 #include "globals.h"
 #include "input.h"
 #include "logging.h"
@@ -2658,6 +2659,7 @@ namespace video {
       software_encode_device->flat_mv_fps = encode_device->flat_mv_fps;
       // 事件驅動擷取（portal）走軟體編碼備援時也要帶著，不然自動停用又回頭看出幀間隔
       software_encode_device->flat_mv_content_paced = encode_device->flat_mv_content_paced;
+      software_encode_device->flat_mv_gpu_integrated = encode_device->flat_mv_gpu_integrated;
       software_encode_device->flat_mv_test_delay_ms = encode_device->flat_mv_test_delay_ms;
       software_encode_device->flat_mv_test_delay_secs = encode_device->flat_mv_test_delay_secs;
       software_encode_device->flat_mv_origin_x = encode_device->flat_mv_origin_x;
@@ -3918,15 +3920,20 @@ namespace video {
       // §FLAT-FRUC-SRV：平面桌面擷取（不是 VR）且編碼為 H.264／HEVC／AV1 才算向量（AV1 包成 OBU_PADDING，H.264/HEVC 包成 SEI）
       if (config.flatFrucSrv && config.captureSource == 0 && (config.videoFormat == 0 || config.videoFormat == 1 || config.videoFormat == 2)) {
         result->flat_mv_codec = config.videoFormat;
-        // 碼率低時用 32 px 一格（向量約 0.5～1.4 Mbps），否則 16 px（約 2～5 Mbps）；離線量測見 docs/specs/flat_fruc_server_assist.md
-        result->flat_mv_cell_log2 = config.bitrate > 0 && config.bitrate < 15000 ? 5 : 4;
+        // §FLAT-FRUC-SRV-IGPU：內顯的向量成本幾乎必定超支（分析：28.7～54.7 ms，預算 33.3 ms），
+        // 開場直接把格子加粗一級（16→32、32→64 px），先降低負擔；真的還超支由 estimator 再加粗或停用。
+        // 獨顯（或判定不了）走原本的 16／32 px 規則，行為不變。
+        const bool igpu = disp.is_integrated_gpu();
+        result->flat_mv_gpu_integrated = igpu;
+        result->flat_mv_cell_log2 = flat_fruc_gpu::initial_cell_log2(igpu, config.bitrate);
         result->flat_mv_fps = config.framerateX100 > 0 ? (config.framerateX100 + 50) / 100 : config.framerate;
         // 診斷用（模擬慢主機）：只在 sunshine.conf 明確設定時生效，正式預設 0。
         result->flat_mv_test_delay_ms = config::video.flat_fruc_srv_test_delay_ms;
         result->flat_mv_test_delay_secs = config::video.flat_fruc_srv_test_delay_secs;
         const char *codec_name = config.videoFormat == 2 ? "AV1" : (config.videoFormat == 1 ? "HEVC" : "H.264");
         BOOST_LOG(info) << "[VIPLE-FRUC-SRV] this session computes motion vectors on the server (codec="sv
-                        << codec_name << ", cell="sv << (1 << result->flat_mv_cell_log2) << " px)"sv;
+                        << codec_name << ", cell="sv << (1 << result->flat_mv_cell_log2) << " px, gpu="sv
+                        << (igpu ? "integrated" : "discrete") << ", budget="sv << (1000.0 / std::max(1, result->flat_mv_fps)) << " ms)"sv;
       } else if (config.flatFrucSrv) {
         BOOST_LOG(info) << "[VIPLE-FRUC-SRV] requested but not available for this session (codec="sv << config.videoFormat
                         << " captureSource="sv << config.captureSource << "); the client falls back to its own interpolation"sv;

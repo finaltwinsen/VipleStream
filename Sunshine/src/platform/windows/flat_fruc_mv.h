@@ -26,11 +26,13 @@ namespace platf::dxgi {
     /// fps：這一場主機的目標出幀率（自動停用的每幀預算＝1000/fps）；
     /// test_delay_ms／test_delay_secs：診斷用（模擬慢主機；0＝關閉，secs>0＝只在前 N 秒加延遲）。
     /// content_paced：擷取是事件驅動（節拍由內容決定）時為 true，自動停用不看出幀間隔（§REVIEW-1203 #5）。
-    void configure(int codec, int cell_log2, int fps = 60, int test_delay_ms = 0, int test_delay_secs = 0, bool content_paced = false) {
+    /// gpu_integrated：內顯時為 true（§FLAT-FRUC-SRV-IGPU）。成本超支先加粗格子，最粗仍超支才停用。
+    void configure(int codec, int cell_log2, int fps = 60, int test_delay_ms = 0, int test_delay_secs = 0, bool content_paced = false, bool gpu_integrated = false) {
       codec_ = codec;
       cell_log2_ = cell_log2;
       fps_ = fps > 0 ? fps : 60;
       content_paced_ = content_paced;
+      gpu_integrated_ = gpu_integrated;
       test_delay_ms_ = test_delay_ms > 0 ? test_delay_ms : 0;
       test_delay_until_ = std::chrono::steady_clock::now() + std::chrono::seconds(test_delay_secs > 0 ? test_delay_secs : 0);
       test_delay_secs_ = test_delay_secs;
@@ -103,6 +105,8 @@ namespace platf::dxgi {
     bool ok_ = false;
     int codec_ = 1;
     int cell_log2_ = 4;
+    // §FLAT-FRUC-SRV-IGPU：內顯時成本超支先加粗格子，最粗（64 px）仍超支才自動停用。
+    bool gpu_integrated_ = false;
     int src_w_ = 0;
     int src_h_ = 0;
     int g8w_ = 0;  // 1/8 網格

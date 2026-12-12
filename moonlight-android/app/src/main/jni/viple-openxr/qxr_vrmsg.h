@@ -74,4 +74,11 @@ private:
     uint32_t hapticOk = 0;
     uint32_t hapticDup = 0;
     uint32_t hapticExpired = 0;
+    // §LOG-1212：震動逐顆印會洗版（91 秒 881 行）。改成每 10 秒一行彙總，欄位只在 onMessage 的鎖內累加。
+    uint32_t hapticLogPulses = 0;
+    uint32_t hapticLogLeft = 0;
+    uint32_t hapticLogRight = 0;
+    uint32_t hapticLogExpired = 0;
+    uint32_t hapticLogMaxDurUs = 0;
+    uint64_t hapticLogAtNs = 0;
 };

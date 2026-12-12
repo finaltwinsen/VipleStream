@@ -321,16 +321,18 @@ public class DiskAssetLoader {
 
 
                 */ if (success) {
-                    if (!tempFile.renameTo(targetFile)) {
+                    boolean renamed = tempFile.renameTo(targetFile);
+                    if (!renamed) {
+                        // Android 的 File.renameTo 不會覆蓋既有檔：先刪目標再試一次
                         targetFile.delete();
-                        tempFile.renameTo(targetFile);
-        
-
-
+                        renamed = tempFile.renameTo(targetFile);
                     }
-
-                    LimeLog.warning("Unable to populate cache with tuple: "+tuple);
-                    tempFile.delete();
+                    if (!renamed) {
+                        // §LOG-1212：原本 rename 成功也會走到這裡印警告，屬於誤報；而且訊息帶 host UUID。
+                        // 改成只有真的失敗才印，且不再附上 tuple（含 computer uuid／app 名稱）。
+                        LimeLog.warning("Unable to populate asset cache file");
+                        tempFile.delete();
+                    }
                 }
             }
         }

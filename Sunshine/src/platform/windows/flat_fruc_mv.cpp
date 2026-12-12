@@ -15,6 +15,7 @@
 // local includes
 #include "cs_set.h"
 #include "flat_fruc_mv.h"
+#include "src/flat_fruc_gpu_policy.h"
 #include "src/flat_mv_wire.h"
 #include "src/logging.h"
 #include "src/utility.h"
@@ -143,7 +144,8 @@ namespace platf::dxgi {
     stat_t0_ = std::chrono::steady_clock::now();
     const char *codec_name = codec_ == 2 ? "AV1" : (codec_ == 1 ? "HEVC" : "H.264");
     BOOST_LOG(info) << "[VIPLE-FRUC-SRV] server motion estimation ready: codec="sv << codec_name
-                    << " cell="sv << (1 << cell_log2_) << "px, ready in "sv
+                    << " cell="sv << (1 << cell_log2_) << "px gpu="sv << (gpu_integrated_ ? "integrated" : "discrete")
+                    << ", ready in "sv
                     << std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count() << " ms"sv;
     return true;
   }
@@ -379,7 +381,8 @@ namespace platf::dxgi {
     ++auto_retries_;
     BOOST_LOG(warning) << "[VIPLE-FRUC-SRV] server auto-disabled: vector work "sv << (int) (cpu_ms + gpu_ms)
                        << " ms/frame (gpu="sv << gpu_ms << " cpu="sv << cpu_ms << ", budget="sv << budget_ms
-                       << ", load="sv << load_pct << "%, reason="sv << (reason == flat_mv_wire::k_host_off_reason_fps ? "fps" : "cost")
+                       << ", load="sv << load_pct << "%, gpuType="sv << (gpu_integrated_ ? "integrated" : "discrete")
+                       << ", reason="sv << (reason == flat_mv_wire::k_host_off_reason_fps ? "fps" : "cost")
                        << "); client falls back to its own interpolation, retry in "sv << delay_s << " s"sv;
   }
 
@@ -410,16 +413,35 @@ namespace platf::dxgi {
     const bool warm = auto_warm_secs_ > 3;
     const bool bad = warm && (avg_cost > 0.40 * budget || avg_int > 1.25 * budget);
     if (bad) {
-      ++auto_bad_secs_;
-      auto_good_secs_ = 0;
-      if (auto_bad_secs_ == 1 || auto_bad_secs_ % 5 == 0) {
-        BOOST_LOG(warning) << "[VIPLE-FRUC-SRV] server vector work over budget for "sv << auto_bad_secs_
-                           << " s: cost avg="sv << avg_cost << " ms p95="sv << p95_cost << " budget="sv << budget
-                           << " ms load="sv << load_pct << "% frame_interval="sv << avg_int << " ms"sv;
-      }
-      if (auto_bad_secs_ >= 15) {
-        set_auto_off(avg_int > 1.25 * budget ? flat_mv_wire::k_host_off_reason_fps : flat_mv_wire::k_host_off_reason_cost,
-                     latest_gpu_ms_, avg_cost - latest_gpu_ms_, budget, load_pct);
+      // §FLAT-FRUC-SRV-IGPU：內顯先加粗一級再觀察（16→32→64 px），不要一開始就停用。
+      // release_sized() 讓下一張用新格子重建紋理與網格；獨顯（gpu_integrated_＝false）不會進這條。
+      // 只有「成本」超支才加粗；單純主機出幀變慢（interval）加粗沒有幫助，照原本的 15 秒計數。
+      const bool cost_over_budget = avg_cost > 0.40 * budget;
+      if (cost_over_budget && flat_fruc_gpu::can_coarsen(gpu_integrated_, cell_log2_)) {
+        const int before_log2 = cell_log2_;
+        cell_log2_ = flat_fruc_gpu::coarser(cell_log2_);
+        release_sized();
+        prev_qx_.clear();
+        prev_qy_.clear();
+        prev_gw_ = prev_gh_ = 0;
+        auto_bad_secs_ = 0;
+        auto_warm_secs_ = 0;
+        BOOST_LOG(warning) << "[VIPLE-FRUC-SRV] integrated GPU: vector work over budget for "sv << (1 << before_log2)
+                           << " px cells (cost avg="sv << avg_cost << " ms p95="sv << p95_cost
+                           << " budget="sv << budget << " ms load="sv << load_pct << "%); coarsening to "sv
+                           << (1 << cell_log2_) << " px before disabling"sv;
+      } else {
+        ++auto_bad_secs_;
+        auto_good_secs_ = 0;
+        if (auto_bad_secs_ == 1 || auto_bad_secs_ % 5 == 0) {
+          BOOST_LOG(warning) << "[VIPLE-FRUC-SRV] server vector work over budget for "sv << auto_bad_secs_
+                             << " s: cost avg="sv << avg_cost << " ms p95="sv << p95_cost << " budget="sv << budget
+                             << " ms load="sv << load_pct << "% frame_interval="sv << avg_int << " ms"sv;
+        }
+        if (auto_bad_secs_ >= 15) {
+          set_auto_off(avg_int > 1.25 * budget ? flat_mv_wire::k_host_off_reason_fps : flat_mv_wire::k_host_off_reason_cost,
+                       latest_gpu_ms_, avg_cost - latest_gpu_ms_, budget, load_pct);
+        }
       }
     } else {
       auto_good_secs_++;

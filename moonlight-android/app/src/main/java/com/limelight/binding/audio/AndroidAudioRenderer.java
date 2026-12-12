@@ -246,7 +246,11 @@ public class AndroidAudioRenderer implements AudioRenderer {
                         break;
                     }
                 } else {
-                    LimeLog.warning("AudioTrack write failed with code: " + ret);
+                    // §LOG-1212：ret == 0 代表這次沒有寫入任何樣本（例如 track 正要暫停），不是錯誤。
+                    // 原本會印「write failed with code: 0」，一份 log 數十行，屬誤報。
+                    if (ret != 0) {
+                        LimeLog.warning("AudioTrack write failed with code: " + ret);
+                    }
                     break;
                 }
             }

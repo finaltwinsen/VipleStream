@@ -36,6 +36,7 @@ typedef enum _D3DKMT_GPU_PREFERENCE_QUERY_STATE: DWORD {
 #include "misc.h"
 #include "src/config.h"
 #include "src/display_device.h"
+#include "src/flat_fruc_gpu_policy.h"
 #include "src/logging.h"
 #include "src/platform/common.h"
 #include "src/platform/linux/display_linux_vr.h"  // §VR-WIN-RUNTIME：跟 Linux 共用的 runtime 擷取＋CUDA 編碼 display
@@ -957,8 +958,37 @@ namespace platf::dxgi {
     return 0;
   }
 
-  bool display_base_t::is_hdr() {
-    dxgi::output6_t output6 {};
+  bool display_base_t::is_integrated_gpu() {
+    if (!adapter) {
+      return false;
+    }
+
+    DXGI_ADAPTER_DESC1 desc {};
+    if (FAILED(adapter->GetDesc1(&desc))) {
+      BOOST_LOG(warning) << "[VIPLE-FRUC-SRV] cannot read DXGI adapter description; assuming a discrete GPU"sv;
+      return false;
+    }
+
+    const bool software = (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) != 0;
+    // UMA 旗標比 DedicatedVideoMemory 準：AMD APU 在 BIOS 分到較多專用記憶體時，只看大小會誤判成獨顯。
+    int uma = -1;
+    if (device) {
+      D3D11_FEATURE_DATA_D3D11_OPTIONS2 opt2 {};
+      if (SUCCEEDED(device->CheckFeatureSupport(D3D11_FEATURE_D3D11_OPTIONS2, &opt2, sizeof(opt2)))) {
+        uma = opt2.UnifiedMemoryArchitecture ? 1 : 0;
+      }
+    }
+    const auto kind = flat_fruc_gpu::classify(desc.VendorId, desc.DedicatedVideoMemory, software, uma);
+    const char *kind_name = kind == flat_fruc_gpu::kind_e::integrated ? "integrated" :
+                            kind == flat_fruc_gpu::kind_e::discrete   ? "discrete" :
+                                                                        "unknown";
+    BOOST_LOG(info) << "[VIPLE-FRUC-SRV] capture adapter vendor=0x"sv << std::hex << desc.VendorId << std::dec
+                    << " dedicated="sv << (desc.DedicatedVideoMemory / (1024 * 1024)) << " MB uma="sv << uma << " gpu="sv << kind_name;
+
+    return flat_fruc_gpu::is_integrated(kind);
+  }
+
+  bool display_base_t::is_hdr() {    dxgi::output6_t output6 {};
 
     auto status = output->QueryInterface(IID_IDXGIOutput6, (void **) &output6);
     if (FAILED(status)) {

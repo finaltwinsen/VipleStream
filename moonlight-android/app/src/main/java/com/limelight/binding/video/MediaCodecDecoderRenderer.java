@@ -233,6 +233,7 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
     private final long[] inFlightPts = new long[IN_FLIGHT_CAPACITY];
     private final long[] inFlightRecvNs = new long[IN_FLIGHT_CAPACITY];
     private final long[] inFlightSubmitNs = new long[IN_FLIGHT_CAPACITY];
+    private final int[] inFlightFrame = new int[IN_FLIGHT_CAPACITY];
     private int inFlightHead = 0;
 
     // §QUEST-VR：VR 的 PTS 是 frameNumber，不能拿來當牆上時鐘。64 格從最新往回找；
@@ -251,10 +252,12 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
     // 依 MediaCodec 輸出緩衝區索引 (outIndex) 記錄出列與接收時間
     private final long[] outBufferDequeueNs = new long[MAX_OUT_BUFFERS];
     private final long[] outBufferRecvNs = new long[MAX_OUT_BUFFERS];
+    // §PERF-1212：輸出緩衝區對應的串流影格編號，摘要用來分辨重複幀（0＝查不到）
+    private final int[] outBufferFrame = new int[MAX_OUT_BUFFERS];
 
-    private int perfRenderedFramesCount = 0;
+    // §PERF-1212：2D 摘要的視窗統計（只看送出不重複影格的 fps、重複幀與 pacer 丟棄）
+    private final PerfWindowStats perfWindow = new PerfWindowStats();
     private int perfNetDrops = 0;
-    private long perfSummaryWindowStartMs = 0;
 
     // §PERF-1113：統計摘要與效能浮層的排序／字串格式化不再佔用送幀執行緒（direct submit 時就是
     // 收包執行緒，做完才把這一幀送進解碼器）。第一次用到才建，prepareForStop／stop 收掉。
@@ -296,12 +299,13 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
     }
 
     // 記錄輸入緩衝區排入 MediaCodec (submit) 事件
-    private void onInputBufferQueued(long timestampUs, long recvNs, long submitNs, char hostLatency) {
+    private void onInputBufferQueued(long timestampUs, long recvNs, long submitNs, char hostLatency, int frameNumber) {
         synchronized (perfLock) {
             int slot = inFlightHead & (IN_FLIGHT_CAPACITY - 1);
             inFlightPts[slot] = timestampUs;
             inFlightRecvNs[slot] = recvNs;
             inFlightSubmitNs[slot] = submitNs;
+            inFlightFrame[slot] = frameNumber;
             inFlightHead++;
 
             if (hostLatency != 0) {
@@ -366,12 +370,14 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
     private void onOutputBufferDequeued(int outIndex, long presentationTimeUs, long dequeueTimeNs) {
         long matchedSubmitNs = 0;
         long matchedRecvNs = 0;
+        int matchedFrame = 0;
         synchronized (perfLock) {
             for (int i = 0; i < IN_FLIGHT_CAPACITY; i++) {
                 int slot = (inFlightHead - 1 - i) & (IN_FLIGHT_CAPACITY - 1);
                 if (inFlightPts[slot] == presentationTimeUs) {
                     matchedSubmitNs = inFlightSubmitNs[slot];
                     matchedRecvNs = inFlightRecvNs[slot];
+                    matchedFrame = inFlightFrame[slot];
                     inFlightPts[slot] = 0; // 配對成功，清空該槽位避免重複使用
                     break;
                 }
@@ -385,6 +391,7 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
             if (outIndex >= 0 && outIndex < outBufferDequeueNs.length) {
                 outBufferDequeueNs[outIndex] = dequeueTimeNs;
                 outBufferRecvNs[outIndex] = matchedRecvNs;
+                outBufferFrame[outIndex] = matchedFrame;
             }
         }
     }
@@ -393,14 +400,18 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
     private void onOutputBufferReleased(int outIndex, boolean rendered) {
         if (outIndex >= 0 && outIndex < outBufferDequeueNs.length) {
             long releaseTimeNs = System.nanoTime();
+            long releaseTimeMs = SystemClock.uptimeMillis();
             synchronized (perfLock) {
                 long dequeueNs = outBufferDequeueNs[outIndex];
                 long recvNs = outBufferRecvNs[outIndex];
+                int frameNumber = outBufferFrame[outIndex];
                 outBufferDequeueNs[outIndex] = 0;
                 outBufferRecvNs[outIndex] = 0;
+                outBufferFrame[outIndex] = 0;
 
                 if (rendered) {
-                    perfRenderedFramesCount++;
+                    // §PERF-1212：重複幀只計數、不算進 fps；fps 的分子是實際不重複的影格。
+                    perfWindow.onFramePresented(frameNumber, releaseTimeMs);
                     if (dequeueNs > 0 && recvNs > 0) {
                         long queueNs = releaseTimeNs - dequeueNs;
                         long totalNs = releaseTimeNs - recvNs;
@@ -412,30 +423,32 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
                         }
                     }
                 }
+                else {
+                    // 節拍器或佇列上限丟掉的輸出緩衝區（沒有送去顯示）
+                    perfWindow.onPacerDrop();
+                }
             }
         }
     }
 
     // 每 10 秒輸出 [VIPLE-2D-PERF] 統計摘要至 logcat
     // §PERF-1113：這裡（送幀執行緒）只做快照，五次排序＋格式化＋log 丟到 perfReportThread。
+    // §PERF-1212：視窗統計移到 PerfWindowStats；fps 用不重複影格除以實測視窗長度。
     // 回傳 false 表示上一份摘要還沒處理完、這次沒有快照；呼叫端不要推進視窗起點，下一幀再試
     // （樣本留在環狀緩衝裡併入下一份）。
     private boolean emit2DPerfSummary(long nowMs) {
-        final long elapsedMs = (nowMs - perfSummaryWindowStartMs) > 0 ? (nowMs - perfSummaryWindowStartMs) : 10000;
-
         // 快照陣列在背景執行緒用完之前不能再被 snapshotAndReset 換回去當 ring
         if (!perfSummaryBusy.compareAndSet(false, true)) {
             return false;
         }
 
-        final int frames;
+        final PerfWindowStats.Snapshot win;
         final int netDrop;
         final int hostN, rttN, decN, qN, totN;
         final long[] hostArr, rttArr, decArr, qArr, totArr;
 
         synchronized (perfLock) {
-            frames = perfRenderedFramesCount;
-            perfRenderedFramesCount = 0;
+            win = perfWindow.snapshot(nowMs);
 
             netDrop = perfNetDrops;
             perfNetDrops = 0;
@@ -458,7 +471,8 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
             @Override
             public void run() {
                 try {
-                    double fps = (double) frames / (elapsedMs / 1000.0);
+                    final double fps = win.fps();
+                    final double renderedFps = win.renderedFps();
 
                     Arrays.sort(hostArr, 0, hostN);
                     double hostP50 = hostN > 0 ? hostArr[Math.min((int) (hostN * 0.50), hostN - 1)] / 1_000_000.0 : 0.0;
@@ -485,8 +499,11 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
                     double totMax = totN > 0 ? totArr[totN - 1] / 1_000_000.0 : 0.0;
 
                     String logLine = String.format(Locale.US,
-                            "[VIPLE-2D-PERF] 10s: frames=%d fps=%.1f | host=%.2f/%.2f/%.2f | rtt p50/p95=%.2f/%.2f | decode(submit->output)=%.2f/%.2f/%.2f | queue(output->release)=%.2f/%.2f/%.2f | total(recv->release)=%.2f/%.2f/%.2f | netDrop=%d",
-                            frames, fps,
+                            "[VIPLE-2D-PERF] %.1fs: frames=%d fps=%.1f | rendered=%d (%.1f fps) dup=%d pacerDrop=%d | host=%.2f/%.2f/%.2f | rtt p50/p95=%.2f/%.2f | decode(submit->output) p50/p95/max=%.2f/%.2f/%.2f | queue(output->release) p50/p95/max=%.2f/%.2f/%.2f | total(recv->release)=%.2f/%.2f/%.2f | netDrop=%d",
+                            win.elapsedMs / 1000.0,
+                            win.uniqueFrames, fps,
+                            win.renderedFrames, renderedFps,
+                            win.duplicateFrames, win.pacerDrops,
                             hostP50, hostP95, hostMax,
                             rttP50, rttP95,
                             decP50, decP95, decMax,
@@ -1541,8 +1558,10 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
                 synchronized (perfLock) {
                     inFlightHead = 0;
                     Arrays.fill(inFlightPts, 0);
+                    Arrays.fill(inFlightFrame, 0);
                     Arrays.fill(outBufferDequeueNs, 0);
                     Arrays.fill(outBufferRecvNs, 0);
+                    Arrays.fill(outBufferFrame, 0);
                 }
 
                 // If we just need a flush, do so now with all threads quiesced.
@@ -2189,6 +2208,11 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
         }
         // §FRUC-PACE：兩條執行緒啟動前定好，這一場不再變（frucEnabled 在 setup 階段就決定了）
         choreographerPacing = FramePacingPolicy.usesChoreographer(prefs.framePacing, frucEnabled);
+        // §PERF-1212：上一場的視窗與計數不要帶進來（同一個 renderer 可能被重複 start）
+        synchronized (perfLock) {
+            perfWindow.begin(0);
+            perfNetDrops = 0;
+        }
         if (frucEnabled && prefs.framePacing == PreferenceConfiguration.FRAME_PACING_BALANCED) {
             LimeLog.info("[VIPLE-FRUC-PACE] balanced pacing with frame interpolation: presenting from the decoder output thread (no Choreographer wait)");
         }
@@ -2565,12 +2589,10 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
 
         // 每 10 秒輸出一次 [VIPLE-2D-PERF] 效能統計至 logcat
         long currentUptimeMs = SystemClock.uptimeMillis();
-        if (perfSummaryWindowStartMs == 0) {
-            perfSummaryWindowStartMs = currentUptimeMs;
-        } else if (currentUptimeMs >= perfSummaryWindowStartMs + 10000) {
-            if (emit2DPerfSummary(currentUptimeMs)) {
-                perfSummaryWindowStartMs = currentUptimeMs;
-            }
+        if (!perfWindow.started()) {
+            perfWindow.begin(currentUptimeMs);
+        } else if (currentUptimeMs >= perfWindow.windowStartMs() + PerfWindowStats.DEFAULT_WINDOW_MS) {
+            emit2DPerfSummary(currentUptimeMs);
         }
 
         boolean csdSubmittedForThisFrame = false;
@@ -2977,7 +2999,7 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
             return MoonBridge.DR_NEED_IDR;
         }
 
-        onInputBufferQueued(timestampUs, recvTimeNs, submitTimeNs, frameHostProcessingLatency);
+        onInputBufferQueued(timestampUs, recvTimeNs, submitTimeNs, frameHostProcessingLatency, frameNumber);
 
         return MoonBridge.DR_OK;
     }

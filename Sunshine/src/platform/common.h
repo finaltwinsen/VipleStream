@@ -474,6 +474,9 @@ namespace platf {
     /// §REVIEW-1203 #5：擷取是事件驅動（節拍由內容決定，例如 Linux portal）時為 true，
     /// 自動停用不看「出幀間隔」，只看成本。由建立編碼裝置的擷取端設定。
     bool flat_mv_content_paced = false;
+    /// §FLAT-FRUC-SRV-IGPU：擷取／編碼用的顯示卡是內顯。內顯開場就用粗一級的格子，
+    /// 超支時先加粗、加不上去才停用。只有 Windows 會設，其他平台維持 false。
+    bool flat_mv_gpu_integrated = false;
     /// §FLAT-FRUC-SRV Linux：VRAM 的 dmabuf 是整張 framebuffer，向量只算這個內容矩形。寬或高為 0＝影像本身已是內容（RAM 路徑）。
     int flat_mv_origin_x = 0;
     int flat_mv_origin_y = 0;
@@ -626,6 +629,12 @@ namespace platf {
     }
 
     virtual bool is_event_driven() {
+      return false;
+    }
+
+    // §FLAT-FRUC-SRV-IGPU：擷取／編碼用的顯示卡是不是內顯。Windows 以 DXGI 的
+    // VendorId／DedicatedVideoMemory 判定；其他平台回 false（行為與以前相同）。
+    virtual bool is_integrated_gpu() {
       return false;
     }
 

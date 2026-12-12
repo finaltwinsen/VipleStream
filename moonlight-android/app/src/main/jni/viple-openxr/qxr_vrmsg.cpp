@@ -36,17 +36,6 @@ void addNs(timespec* ts, uint64_t ns)
     }
 }
 
-const char* handName(uint8_t device)
-{
-    if (device == VIPLE_VR_POSE_LEFT) {
-        return "left";
-    }
-    if (device == VIPLE_VR_POSE_RIGHT) {
-        return "right";
-    }
-    return "other";
-}
-
 }  // namespace
 
 QxrVrMsg::QxrVrMsg(int hz)
@@ -430,6 +419,7 @@ void QxrVrMsg::onMessage(const uint8_t* tlv, int length)
                         }
                         if (expired) {
                             hapticExpired++;
+                            hapticLogExpired++;
                             expiredNow++;
                         }
                         else {
@@ -504,13 +494,41 @@ void QxrVrMsg::onMessage(const uint8_t* tlv, int length)
     }
     for (int i = 0; i < pendingCount; i++) {
         const VIPLE_VR_TLV_HAPTIC& haptic = pending[i];
-        __android_log_print(ANDROID_LOG_INFO, "viple-openxr",
-                            "[VIPLE-VR-HAPTIC] hand=%s durationUs=%u freq=%.1f Hz amp=%.2f id=%u",
-                            handName(haptic.device), haptic.durationUs,
-                            static_cast<double>(haptic.frequencyHz),
-                            static_cast<double>(haptic.amplitude), haptic.eventId);
+        hapticLogPulses++;
+        if (haptic.device == VIPLE_VR_POSE_LEFT) {
+            hapticLogLeft++;
+        }
+        else if (haptic.device == VIPLE_VR_POSE_RIGHT) {
+            hapticLogRight++;
+        }
+        if (haptic.durationUs > hapticLogMaxDurUs) {
+            hapticLogMaxDurUs = haptic.durationUs;
+        }
         if (callback) {
             callback(haptic);
+        }
+    }
+
+    // §LOG-1212：原本每顆震動印一行（91 秒 881 行）。改成每 10 秒一行彙總；
+    // 沒有震動就不印，欄位不含 eventId 等可追蹤值。
+    if (hapticLogPulses > 0) {
+        timespec nowTs{};
+        clock_gettime(CLOCK_MONOTONIC, &nowTs);
+        const uint64_t nowNs = monoNs(nowTs);
+        if (hapticLogAtNs == 0) {
+            hapticLogAtNs = nowNs;
+        }
+        else if (nowNs - hapticLogAtNs >= kSummaryPeriodNs) {
+            __android_log_print(ANDROID_LOG_INFO, "viple-openxr",
+                                "[VIPLE-VR-HAPTIC] 10s: pulses=%u (left=%u right=%u) maxDur=%uus expired=%u",
+                                hapticLogPulses, hapticLogLeft, hapticLogRight,
+                                hapticLogMaxDurUs, hapticLogExpired);
+            hapticLogAtNs = nowNs;
+            hapticLogPulses = 0;
+            hapticLogLeft = 0;
+            hapticLogRight = 0;
+            hapticLogExpired = 0;
+            hapticLogMaxDurUs = 0;
         }
     }
 }
