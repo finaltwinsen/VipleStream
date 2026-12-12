@@ -35,6 +35,7 @@ extern "C" {
 #include "desktop_fec.h"
 #include "display_device.h"
 #include "flat_mv_wire.h"
+#include "flat_path_guard.h"
 #include "globals.h"
 #include "input.h"
 #include "logging.h"
@@ -330,6 +331,9 @@ namespace stream {
   using av_session_id_t = std::variant<asio::ip::address, std::string>;  // IP address or SS-Ping-Payload from RTSP handshake
   using message_queue_t = std::shared_ptr<safe::queue_t<std::pair<udp::endpoint, std::string>>>;
   using message_queue_queue_t = std::shared_ptr<safe::queue_t<std::tuple<socket_e, av_session_id_t, message_queue_t>>>;
+  // §CTRL-FLAT-GRACE（2026-12-13）：client 影像／音訊 UDP PING 的最近時刻（steady 毫秒，0＝還沒收過）。
+  // 接收執行緒寫、控制執行緒讀；session 與 broadcast_ctx 各持一份 shared_ptr，拆除時不會留下懸空指標。
+  using udp_alive_t = std::shared_ptr<std::atomic<int64_t>>;
 
   // return bytes written on success
   // return -1 on error
@@ -557,6 +561,11 @@ namespace stream {
   struct broadcast_ctx_t {
     message_queue_queue_t message_queue_queue;
 
+    // §CTRL-FLAT-GRACE：單一路徑場次的 client UDP PING 存活時刻（key 是影像 ping payload 或 legacy 的來源位址）。
+    // 只有 ping 封包（約 2 個／秒）與場次開始／結束會碰這把鎖，不在每個影像封包上鎖。
+    std::mutex udp_ping_mutex;
+    std::map<av_session_id_t, udp_alive_t> udp_ping;
+
     std::thread recv_thread;
     std::thread video_thread;
     std::thread audio_thread;
@@ -613,6 +622,11 @@ namespace stream {
     std::atomic<std::chrono::steady_clock::time_point> pingTimeout;
     // §CTRL-PING-GRACE（2026-12-06）：控制連線斷了、多連線不可用但 client 的 PING 還在進來時保留場次的計時。只在控制執行緒存取
     ::bcast_guard::ctrl_loss_grace_t ctrlLossGrace;
+    // §CTRL-FLAT-GRACE（2026-12-13）：沒有多連線的 2D 場次，控制連線斷掉／ping 逾時時的寬限。只在控制執行緒存取
+    ::flat_path::ctrl_grace_t flatCtrlGrace;
+    // §CTRL-FLAT-GRACE：client 的影像／音訊 UDP PING 最近時刻（接收執行緒寫、控制執行緒讀）
+    udp_alive_t clientUdpPing;
+    std::optional<av_session_id_t> clientUdpPingKey;
 
     safe::shared_t<broadcast_ctx_t>::ptr_t broadcast_ref;
 
@@ -798,6 +812,11 @@ namespace stream {
       // bcastStallMs＝送完才知道的卡住長度（取最大值，控制迴圈 exchange 取走）。兩者都交給 abr_local_tick 當送出端飽和
       std::atomic<long long> bcastSendSinceUs {0};
       std::atomic<long long> bcastStallMs {0};
+      // §ABR-RTT-GUARD（2026-12-13）：最近一次路徑出問題（本機送出卡住或大量丟包）的時刻；握 abrMutex。控制迴圈在
+      // abr_local_tick 看到 bcastStallMs、run_abr_aimd 看到大量丟包回報時寫：這段時間內的 ENet RTT 可能只是遲到的舊 ACK。
+      std::chrono::steady_clock::time_point abrPathTroubleAt{};
+      ::flat_path::rtt_guard_t abrRttGuard;  // 遲到 ACK 防護狀態（握 abrMutex；規則在 flat_path_guard.h）
+      bool abrRttGuardLogged{false};  // 這一輪 IGNORE 的 log 是否已印（握 abrMutex）
 
       // §VR-ABR-OUTAGE（2026-10-04）：VR 斷訊事件（斷訊前的位元率，恢復後直接拉回）。abrMutex 保護。
       vr::abr::outage_state_t vrOutage;
@@ -862,6 +881,8 @@ namespace stream {
 
       std::uint32_t connect_data;  // Used for new clients with ML_FF_SESSION_ID_V1
       std::string expected_peer_address;  // Only used for legacy clients without ML_FF_SESSION_ID_V1
+      // §CTRL-FLAT-GRACE：這一場的控制連線曾經連上過（用來區分「開場還沒連上」與「連上後又斷掉」）。只在控制執行緒存取
+      bool was_connected {false};
 
       net::peer_t peer;
       std::uint32_t seq;
@@ -1192,26 +1213,50 @@ namespace stream {
         // 拒絕——11-17 配戴的 VR 場次被拒 20 多次、控制通道斷了 77 秒；平面場次輸入斷 8 秒。
         // 連線識別碼（connect data，每場隨機、經 RTSP 協商）相同、多連線還有連線活著、來源和舊 peer 不同：就是同一個
         // client 換路，舊 peer 直接作廢、由新的接手。控制訊息本身仍要通過加密驗證，光有識別碼只能打斷一次連線
-        const bool takeover = session_p->vrLinks && session_p->vrLinks->any_alive() &&
-                              (session_p->config.mlFeatureFlags & ML_FF_SESSION_ID_V1) &&
-                              connect_data != 0 && session_p->control.connect_data == connect_data &&
-                              session_p->control.peer != peer;
+        const bool vrTakeover = session_p->vrLinks && session_p->vrLinks->any_alive() &&
+                                (session_p->config.mlFeatureFlags & ML_FF_SESSION_ID_V1) &&
+                                connect_data != 0 && session_p->control.connect_data == connect_data &&
+                                session_p->control.peer != peer;
+        // §CTRL-FLAT-GRACE（2026-12-13）：沒有多連線的 2D 場次也一樣。host 出口被掐住時，client 的 ENet 可能先逾時，
+        // 重連卻被 host 還掛著的舊 peer 拒絕（host 這端只擋送出，進來的 PING 與 ACK 都正常，peer 不會逾時）。
+        // 同一個 connect data、同一場、舊 peer 不是這一個：就是 client 重連，直接接手。connect data 每場隨機，
+        // 控制訊息仍要通過加密驗證；沒帶 session id 的舊 client 不適用（行為不變）。
+        const bool flatTakeover = !session_p->vrLinks && !session_p->vr &&
+                                  session_p->state == session::state_e::RUNNING &&
+                                  (session_p->config.mlFeatureFlags & ML_FF_SESSION_ID_V1) &&
+                                  connect_data != 0 && session_p->control.connect_data == connect_data &&
+                                  session_p->control.peer != peer;
+        const bool takeover = vrTakeover || flatTakeover;
         if (!takeover) {
           continue;
         }
-        BOOST_LOG(info) << "[VIPLE-VR-LINK] control connection taken over by a new connection from the same client ("sv
-                        << peer_addr << ':' << peer_port << ") - the old one is dropped"sv;
+        if (vrTakeover) {
+          BOOST_LOG(info) << "[VIPLE-VR-LINK] control connection taken over by a new connection from the same client ("sv
+                          << peer_addr << ':' << peer_port << ") - the old one is dropped"sv;
+        }
+        else {
+          BOOST_LOG(info) << "[VIPLE-CTRL-GRACE] single-path control connection taken over by a new connection from the same client ("sv
+                          << peer_addr << ':' << peer_port << ") - the old one is dropped"sv;
+        }
         {
           auto ptslg = _peer_to_session.lock();
           _peer_to_session->erase(session_p->control.peer);
         }
         enet_peer_reset(session_p->control.peer);
         session_p->control.peer = nullptr;
-        // §ABR-RTT-STALE／§ABR-TAKEOVER-HOLD：回傳非 0 才是 2D、而且舊樣本還新鮮或還在原本的維持窗裡。
-        // 樣本早就逾時、等級已歸零時不重新開窗。換的是控制路徑，等級先維持。
-        if (const int takeoverHoldMs = abr_forget_enet_rtt(session_p, true)) {
-          BOOST_LOG(info) << "[VIPLE-ABR] control takeover: congestion state is held until the new connection has an RTT sample (up to "
-                          << takeoverHoldMs << " ms)";
+        if (vrTakeover) {
+          // §ABR-RTT-STALE／§ABR-TAKEOVER-HOLD：回傳非 0 才是 2D、而且舊樣本還新鮮或還在原本的維持窗裡。
+          // 樣本早就逾時、等級已歸零時不重新開窗。換的是控制路徑，等級先維持。
+          if (const int takeoverHoldMs = abr_forget_enet_rtt(session_p, true)) {
+            BOOST_LOG(info) << "[VIPLE-ABR] control takeover: congestion state is held until the new connection has an RTT sample (up to "
+                            << takeoverHoldMs << " ms)";
+          }
+        }
+        else {
+          // §ABR-RTT-GUARD：單一路徑的接手是因為出口被掐住，舊 peer 的 RTT 正是遲到 ACK 撐大的值，不能帶進新連線。
+          // 不設維持窗：新連線的第一筆樣本就是真實的往返，讓零丟包回升立刻開始。
+          abr_forget_enet_rtt(session_p);
+          BOOST_LOG(info) << "[VIPLE-ABR] single-path control takeover: stale ENet RTT sample dropped, ramp may start as soon as the new connection is sampled";
         }
       }
 
@@ -1368,11 +1413,15 @@ namespace stream {
             call(type, session, payload, false);
           }
           session->ctrlLossGrace.reset();  // §CTRL-PING-GRACE：控制連線有東西進來
+          session->flatCtrlGrace.reset();  // §CTRL-FLAT-GRACE：控制連線恢復
+          session->control.was_connected = true;
           set_ctrl_gone(session, false);  // §CTRL-HOST-GONE
           break;
         case ENET_EVENT_TYPE_CONNECT:
           BOOST_LOG(info) << "CLIENT CONNECTED"sv;
           session->ctrlLossGrace.reset();  // §CTRL-PING-GRACE：client 重連成功
+          session->flatCtrlGrace.reset();  // §CTRL-FLAT-GRACE：client 重連成功
+          session->control.was_connected = true;
           set_ctrl_gone(session, false);  // §CTRL-HOST-GONE
           break;
         case ENET_EVENT_TYPE_DISCONNECT:
@@ -1447,6 +1496,28 @@ namespace stream {
             }
           }
 #endif
+          // §CTRL-FLAT-GRACE（2026-12-13）：沒有多連線、沒有 QUIC 的 2D 場次。client 的影像／音訊 UDP PING 只走上行，
+          // host 出口阻塞時照樣進來；它還在就代表 client 還活著，只是 PONG 與 ACK 送不出去。保留場次等控制連線重連
+          // （最多 flat_path::k_ctrl_grace），PING 一停就照原規則收尾。VR 的單一路徑不動（§VR-LINK-GRACE 的既有行為）。
+          if (!session->vrLinks && !session->vr && session->state == session::state_e::RUNNING) {
+            const auto now_flat = std::chrono::steady_clock::now();
+            const bool pings = session->clientUdpPing &&
+                               ::flat_path::ping_recent(session->clientUdpPing->load(std::memory_order_relaxed), now_flat, ::flat_path::k_ping_recent);
+            if (session->flatCtrlGrace.step(pings, now_flat) == ::flat_path::ctrl_keep_e::keep) {
+              BOOST_LOG(info) << "[VIPLE-CTRL-GRACE] ENet disconnected; single path with client UDP PINGs still arriving "
+                                 "(local egress choked?) - keeping the session up to "
+                              << ::flat_path::k_ctrl_grace.count() << " ms for the control connection to reconnect"sv;
+              {
+                auto ptslg = _peer_to_session.lock();
+                _peer_to_session->erase(session->control.peer);
+              }
+              enet_peer_reset(session->control.peer);
+              session->control.peer = nullptr;
+              abr_forget_enet_rtt(session);  // §ABR-RTT-GUARD：不要讓遲到 ACK 撐大的 RTT 帶進重連後的 ABR
+              session->pingTimeout = now_flat + ::flat_path::k_ctrl_step;
+              break;
+            }
+          }
           // No more clients to send video data to ^_^
           if (session->state == session::state_e::RUNNING) {
             session::stop(*session);
@@ -4175,6 +4246,9 @@ namespace stream {
     // takeover 但樣本已經不新鮮、也不在維持窗：不記。第二次換路、中間沒有新樣本時，上面的條件不成立
     // （旗標已清），沿用上一次記下的起算，不會因為一直換路把維持窗往後推。
     session->video.abrRttSampled = false;
+    // §ABR-RTT-GUARD：新 peer 的 RTT 是重新量的，可以重新信任；舊的遲到 ACK 防護不要帶進新連線
+    session->video.abrRttGuard.reset();
+    session->video.abrRttGuardLogged = false;
     return holdLogMs;
   }
 
@@ -4457,8 +4531,45 @@ namespace stream {
     // peer 逾時（abr_forget_enet_rtt）之前 abrRttLastMs 會凍結在最後一個膨脹的值，§P2 會拿它每 2～3 秒連砍到下限。
     // 2D 超過 3 秒沒有新樣本就當成沒有樣本（走既有的 NO-SAMPLE／QUIC-only 規則）；下一個 ping 一到自動恢復。
     // VR 不看新鮮度（行為不變）；abrRttSampled 本身不改（ENet ping 與 VR 的控制器還在用）。
-    const bool rttFresh = session->vr ? session->video.abrRttSampled :
-                                        ::abr_cong::rtt_sample_fresh(session->video.abrRttSampled, session->video.abrRttSampleAt, abrNow);
+    bool rttFresh = session->vr ? session->video.abrRttSampled :
+                                  ::abr_cong::rtt_sample_fresh(session->video.abrRttSampled, session->video.abrRttSampleAt, abrNow);
+    // §ABR-RTT-GUARD（2026-12-13）：沒有多連線的 2D 場次，路徑剛出問題（§BCAST-GUARD 的送出卡住，或大量丟包回報）時，
+    // ENet 的平滑 RTT 可能只是出口佇列裡遲到的舊 ACK 撐大的——不是現在的壅塞。這種樣本不交給延遲判斷（當成沒有樣本），
+    // 等零丟包回升。防護會一直擋到樣本回到正常或滿 k_rtt_guard_max，避免 ENet 的平滑值拖了幾十秒時又砍一次。
+    // 只擋「膨脹到 4 倍基線且多 200 ms」的樣本；正常往返照用，真的壅塞時丟包回報仍會降碼。多連線／VR 行為不變。
+    bool rttLateAck = false;
+    if (!session->vr && !session->vrLinks) {
+      if (lossCount >= ::flat_path::k_trouble_loss_packets) {
+        session->video.abrPathTroubleAt = abrNow;  // 大量丟包也是路徑出問題的證據（黑線不一定會讓送出卡住）
+      }
+      if (session->video.abrRttSampled && rttFresh) {
+        const bool trouble = ::flat_path::trouble_recent(session->video.abrPathTroubleAt, abrNow);
+        rttLateAck = session->video.abrRttGuard.update(trouble, session->video.abrRttLastMs, abr_rtt_baseline(session), abrNow);
+        if (rttLateAck) {
+          rttFresh = false;
+        }
+      }
+      if (session->video.abrRttGuardLogged != rttLateAck) {
+        if (rttLateAck) {
+          session->video.abrRttGuardLogged = true;
+          const long long trouble_age_ms = session->video.abrPathTroubleAt != std::chrono::steady_clock::time_point{} &&
+                                                   abrNow >= session->video.abrPathTroubleAt ?
+                                             std::chrono::duration_cast<std::chrono::milliseconds>(abrNow - session->video.abrPathTroubleAt).count() :
+                                             -1;
+          BOOST_LOG(info) << "[VIPLE-ABR-RTT] action=IGNORE rtt=" << session->video.abrRttLastMs
+                          << "ms baseline=" << abr_rtt_baseline(session) << "ms - looks like a late ACK left over from the path trouble "
+                          << trouble_age_ms << " ms ago (delay-based cuts suppressed while the sample stays inflated, up to "
+                          << ::flat_path::k_rtt_guard_max.count() << " ms; loss feedback still applies)";
+        }
+        else {
+          session->video.abrRttGuardLogged = false;
+          if (rttFresh) {
+            BOOST_LOG(info) << "[VIPLE-ABR-RTT] action=RESUME using ENet RTT samples again (rtt=" << session->video.abrRttLastMs
+                            << "ms baseline=" << abr_rtt_baseline(session) << "ms)";
+          }
+        }
+      }
+    }
     // §VR-LINK-REPAIR：這段時間補包救回來的缺包。不算丟包；比例高時暫停回升。
     // §RATE-UNIFIED 第 0 期（2026-11-20）：原本在下面才算，而且只接到舊 AIMD 的回升（VR 有控制器時那個回升本來就關著），
     // 控制器的 RAMP 完全看不到。搬到 tick() 之前、交給控制器（on_repair_load），這一輪的回升就會被擋。算式沒有改；
@@ -5318,6 +5429,7 @@ namespace stream {
     if (stallMs > 0) {
       std::lock_guard<std::mutex> lk(session->video.abrMutex);
       auto &v = session->video;
+      v.abrPathTroubleAt = now;  // §ABR-RTT-GUARD：之後 10 秒內的 ENet RTT 可能還在消化遲到的舊 ACK
       const bool stale = v.abrClientFeedbackSeen && now >= v.abrClientFeedbackAt &&
                          now - v.abrClientFeedbackAt >= ::abr_local::k_feedback_stale;
       const auto out = v.abrLocal.note_stall(stallMs, stale, now);
@@ -6231,6 +6343,29 @@ namespace stream {
                               << (pings ? "control connection did not come back within the limit" : "client PINGs stopped");
             }
           }
+          // §CTRL-FLAT-GRACE（2026-12-13）：沒有多連線、沒有 QUIC 的 2D 場次。控制連線的 ping 逾時，但 client 的影像／
+          // 音訊 UDP PING 還在進來（只走上行）＝client 還活著、出口被掐住。每次延 1 秒，總長最多 flat_path::k_ctrl_grace；
+          // PING 一停就照原規則收尾。開場還沒連上過（was_connected＝false）不適用，避免拖慢第一次連線失敗的收尾。
+          if (now > session->pingTimeout.load() && !session->vrLinks && !session->vr && session->control.was_connected) {
+            const bool pings = session->clientUdpPing &&
+                               ::flat_path::ping_recent(session->clientUdpPing->load(std::memory_order_relaxed), now, ::flat_path::k_ping_recent);
+            const bool was_started = session->flatCtrlGrace.started();
+            const long long grace_ms = session->flatCtrlGrace.elapsed_ms(now);
+            const auto keep = session->flatCtrlGrace.step(pings, now);
+            if (keep == ::flat_path::ctrl_keep_e::keep) {
+              if (!was_started) {
+                abr_forget_enet_rtt(session);  // §ABR-RTT-GUARD：這個 peer 的 RTT 可能只是遲到 ACK 撐大的值
+                BOOST_LOG(info) << "[VIPLE-CTRL-GRACE] control ping timeout; single path with client UDP PINGs still arriving "
+                                   "- keeping the session up to "
+                                << ::flat_path::k_ctrl_grace.count() << " ms";
+              }
+              session->pingTimeout = now + ::flat_path::k_ctrl_step;
+            }
+            else if (was_started) {
+              BOOST_LOG(info) << "[VIPLE-CTRL-GRACE] ending the single-path session after " << grace_ms << " ms: "
+                              << (pings ? "control connection did not come back within the limit" : "client UDP PINGs stopped");
+            }
+          }
           if (now > session->pingTimeout.load()) {
 #ifdef VIPLE_MPQUIC
             // §Q-SERVER-GRACE: QUIC 仍活著時延長 ping timeout，不 teardown。
@@ -6458,6 +6593,23 @@ namespace stream {
       }
     };
 
+    // §CTRL-FLAT-GRACE（2026-12-13）：client 的影像／音訊 UDP PING 每 500 ms 一個，只走上行。recv_ping 在第一個 PING
+    // 之後就會把訊息佇列拆掉（後續 PING 不再有人收），但控制連線斷掉時需要知道它還在不在。這裡只對 PING 封包更新存活時刻
+    // （約 2 個／秒），不碰每個影像封包。shared_ptr 由 session 與 ctx 各持一份，拆除時不會留下懸空指標。
+    auto note_udp_ping = [&](const av_session_id_t &key) {
+      udp_alive_t alive;
+      {
+        std::lock_guard<std::mutex> lk(ctx.udp_ping_mutex);
+        auto it = ctx.udp_ping.find(key);
+        if (it != ctx.udp_ping.end()) {
+          alive = it->second;
+        }
+      }
+      if (alive) {
+        alive->store(::flat_path::stamp_ms(std::chrono::steady_clock::now()), std::memory_order_relaxed);
+      }
+    };
+
     auto recv_func_init = [&](udp::socket &sock, int buf_elem, std::map<av_session_id_t, message_queue_t> &peer_to_session) {
       recv_func[buf_elem] = [&, buf_elem](const boost::system::error_code &ec, size_t bytes) {
         auto fg = util::fail_guard([&]() {
@@ -6481,6 +6633,7 @@ namespace stream {
 
         if (bytes == 4) {
           // For legacy PING packets, find the matching session by address.
+          note_udp_ping(peer.address());
           auto it = peer_to_session.find(peer.address());
           if (it != std::end(peer_to_session)) {
             BOOST_LOG(debug) << "RAISE: "sv << peer.address().to_string() << ':' << peer.port() << " :: " << type_str;
@@ -6488,6 +6641,7 @@ namespace stream {
           }
         } else if (bytes >= sizeof(SS_PING)) {
           auto ping = (PSS_PING) buf[buf_elem].data();
+          note_udp_ping(std::string {ping->payload, sizeof(ping->payload)});
 
           // For new PING packets that include a client identifier, search by payload.
           auto it = peer_to_session.find(std::string {ping->payload, sizeof(ping->payload)});
@@ -8722,6 +8876,15 @@ namespace stream {
       }
       BOOST_LOG(debug) << "Waiting for control to end..."sv;
       session.controlEnd.view();
+      // §CTRL-FLAT-GRACE：影像／音訊都收了，不再有 UDP PING；把存活登記撤掉（shared_ptr 讓執行緒間不會懸空）
+      if (session.broadcast_ref && session.clientUdpPingKey) {
+        {
+          std::lock_guard<std::mutex> ping_lk(session.broadcast_ref->udp_ping_mutex);
+          session.broadcast_ref->udp_ping.erase(*session.clientUdpPingKey);
+        }
+        session.clientUdpPingKey.reset();
+        session.clientUdpPing.reset();
+      }
       // Reset input on session stop to avoid stuck repeated keys
       BOOST_LOG(debug) << "Resetting Input..."sv;
       input::reset(session.input);
@@ -9033,6 +9196,20 @@ namespace stream {
       session.audio.peer.port(0);
 
       session.pingTimeout = std::chrono::steady_clock::now() + config::stream.ping_timeout;
+
+      // §CTRL-FLAT-GRACE（2026-12-13）：登記這一場的影像／音訊 UDP PING 存活時刻。只走上行，host 出口阻塞時照樣進來，
+      // 控制連線斷掉時用它分辨「出口被掐住、client 還活著」與「client 真的離開」。舊 client 用來源位址、新 client 用 ping payload。
+      session.clientUdpPing = std::make_shared<std::atomic<int64_t>>(0);
+      if (session.broadcast_ref) {
+        if (session.config.mlFeatureFlags & ML_FF_SESSION_ID_V1) {
+          session.clientUdpPingKey = std::string {session.video.ping_payload};
+        }
+        else {
+          session.clientUdpPingKey = addr;
+        }
+        std::lock_guard<std::mutex> ping_lk(session.broadcast_ref->udp_ping_mutex);
+        session.broadcast_ref->udp_ping[*session.clientUdpPingKey] = session.clientUdpPing;
+      }
 
 #ifdef VIPLE_MPQUIC
       // §F3：閘門必須在 video/audio 執行緒啟動前建好（見 quic_f3_prepare_gate）。

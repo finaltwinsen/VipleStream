@@ -167,6 +167,68 @@ static int ctrlGoneTimeline(bool newHost) {
     return -1;
 }
 
+// §CTRL-FLAT-GRACE 的時間軸模型：單一路徑 2D。
+// disconnectAtMs：控制連線斷掉的時刻；resumeVideoAtMs：影像恢復／持續進來的時刻（-1＝一直沒有）；
+// reconnectAtMs >= 0：那一刻重連成功（host 出口阻塞解除）；-1：一直連不回來（真的斷線）。
+// 回傳結束場次的時刻（ms）；-1＝場次活著。
+static int flatCtrlTimeline(int disconnectAtMs, int resumeVideoAtMs, int reconnectAtMs) {
+    int t;
+    int lastVideo = resumeVideoAtMs;
+    for (t = 0; t <= 25000; t += 100) {
+        if (reconnectAtMs >= 0 && t >= reconnectAtMs) {
+            return -1;
+        }
+        if (resumeVideoAtMs >= 0 && t >= resumeVideoAtMs) {
+            lastVideo = t;  // 影像持續進來
+        }
+        if (t >= disconnectAtMs) {
+            const uint32_t videoAgeMs = lastVideo < 0 ? UINT32_MAX : (uint32_t)(t - lastVideo);
+            if (sgCtrlDownTerminate(true, (uint64_t)disconnectAtMs, 0, (uint64_t)t, videoAgeMs)) {
+                return t;
+            }
+        }
+    }
+    return -1;
+}
+
+static void testFlatCtrlGrace(void) {
+    // 只有「沒有 VR、沒有多連線、沒有 QUIC」的 2D 場次適用
+    CHECK(sgFlatCtrlSession(false, false, false));
+    CHECK(!sgFlatCtrlSession(true, false, false));   // 單一路徑 VR：既有行為
+    CHECK(!sgFlatCtrlSession(false, true, false));   // 平面多連線
+    CHECK(!sgFlatCtrlSession(false, false, true));   // QUIC 可當控制通道
+
+    // A. host 出口阻塞 7 秒：10 秒時控制連線才逾時（影像已經回來 3 秒），重連成功 → 場次不能結束
+    CHECK(flatCtrlTimeline(10000, 7000, 10000) < 0);
+    // B. 真的斷線：控制連線 10 秒逾時，影像也一直沒回來 → 當下就結束（不會多等 10 秒）
+    CHECK(flatCtrlTimeline(10000, -1, -1) == 10000);
+    // C. 控制連線斷了、影像一直在到（只有控制路徑壞）：最多等到 10 秒上限
+    CHECK(flatCtrlTimeline(10000, 0, -1) == 20000);
+
+    // 影像年齡：0＝還沒收過；另一條執行緒剛寫入（比 now 新）當成 0；計時器迴繞
+    CHECK(sgAgeMs(0, 12345) == UINT32_MAX);
+    CHECK(sgAgeMs(12345, 12345) == 0);
+    CHECK(sgAgeMs(12000, 12345) == 345);
+    CHECK(sgAgeMs(12346, 12345) == 0);
+    CHECK(sgAgeMs(0xFFFFFF00u, 0x00000010u) == 0x110u);
+
+    // 期限邊界
+    CHECK(!sgCtrlDownTerminate(true, 0, 0, SG_FLAT_CTRL_GRACE_MS - 1, 0));
+    CHECK(sgCtrlDownTerminate(true, 0, 0, SG_FLAT_CTRL_GRACE_MS, 0));
+    CHECK(!sgCtrlDownTerminate(true, 0, 0, SG_FLAT_CTRL_NO_VIDEO_MS - 1, SG_FLAT_CTRL_NO_VIDEO_MS - 1));
+    CHECK(sgCtrlDownTerminate(true, 0, 0, SG_FLAT_CTRL_NO_VIDEO_MS - 1, SG_FLAT_CTRL_NO_VIDEO_MS));
+    CHECK(!sgCtrlDownTerminate(true, 5000, 0, 6000, 0));   // 時間倒退不算滿
+    // 非單一路徑的場次維持原本的「其他傳輸連續 2 秒不通才結束」
+    CHECK(!sgCtrlDownTerminate(false, 0, 0, 999999, UINT32_MAX));    // 還沒開始計時
+    CHECK(!sgCtrlDownTerminate(false, 0, 1000, 2999, UINT32_MAX));
+    CHECK(sgCtrlDownTerminate(false, 0, 1000, 3000, UINT32_MAX));
+    // 單一路徑的寬限要比 client 的重連嘗試（5 秒一輪＋退避）長，又不能無限
+    CHECK(SG_FLAT_CTRL_GRACE_MS >= 10000u);
+    CHECK(SG_FLAT_CTRL_GRACE_MS <= 15000u);
+    CHECK(SG_FLAT_CTRL_NO_VIDEO_MS > 3000u);   // 蓋得住「阻塞解除後影像已經回來 3 秒」
+    CHECK(SG_FLAT_CTRL_NO_VIDEO_MS < SG_FLAT_CTRL_GRACE_MS);
+}
+
 static void testCtrlHostGoneTimeline(void) {
     const int tNew = ctrlGoneTimeline(true);
     const int tOld = ctrlGoneTimeline(false);
@@ -710,6 +772,7 @@ int main(void) {
     printf("timeline model:\n");
     testTimeline();
     testCtrlHostGoneTimeline();
+    testFlatCtrlGrace();
     printf("%s: %d checks, %d failed\n", g_fail == 0 ? "PASS" : "FAIL", g_checks, g_fail);
     return g_fail == 0 ? 0 : 1;
 }

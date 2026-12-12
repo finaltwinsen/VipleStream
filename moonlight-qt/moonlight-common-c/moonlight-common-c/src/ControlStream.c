@@ -208,15 +208,28 @@ static bool vrLinksAlive(void) {
                         anyConfirmed ? 0 : vrmlLinksQuietMs());
 }
 
-// 壓住 connectionTerminated、改進 ENet 重連的條件：QUIC 可當控制通道，或多連線還活著
+// 壓住 connectionTerminated、改進 ENet 重連的條件：QUIC 可當控制通道，或多連線還活著，或單一路徑的 2D 寬限
+// §CTRL-FLAT-GRACE（2026-12-13）：最後一項是新的；前兩項的行為不變。
+static bool flatCtrlGraceAvailable(void) {
+    const bool vr = (VrFlags & VIPLE_VR_SF_ENABLED) != 0;
+    const bool multilink = vr || StreamConfig.flatMultilink != 0;
+    return sgFlatCtrlSession(vr, multilink, quicControlFallbackAvailable());
+}
+
 static bool controlGraceAvailable(void) {
-    return quicControlFallbackAvailable() || vrLinksAlive();
+    return quicControlFallbackAvailable() || vrLinksAlive() || flatCtrlGraceAvailable();
 }
 
 // §Q-ENET-GRACE 的 log 用：這一次撐住場次的是哪一種傳輸。2.0.441 實測平面多連線場次（沒有 QUIC）也印成
 // 「QUIC transport alive」，判讀時會以為 QUIC 有開
 static const char* controlGraceReason(void) {
-    return quicControlFallbackAvailable() ? "QUIC transport alive" : "multi-link alive (PONG or video in the last second)";
+    if (quicControlFallbackAvailable()) {
+        return "QUIC transport alive";
+    }
+    if (vrLinksAlive()) {
+        return "multi-link alive (PONG or video in the last second)";
+    }
+    return "single-path control reconnect grace (up to 10 s)";
 }
 
 // ENet 以外還有傳輸活著（重連迴圈用它決定要不要繼續等）
@@ -3593,6 +3606,14 @@ enet_reconnect_wait:
         enetHealthLogAtMs = 0;
 
         uint64_t waitStartMs = PltGetMillis();
+        // §CTRL-FLAT-GRACE（2026-12-13）：單一路徑的 2D 場次沒有 QUIC、沒有多連線，原本一斷線就直接結束整場。
+        // 改成在 SG_FLAT_CTRL_GRACE_MS 內重試（host 出口阻塞解除就用同一組 connect data 接回來）；
+        // 真的斷線就在期限到時照原本的 ML_ERROR_CONTROL_STREAM_DISCONNECT 結束。
+        const bool flatGrace = flatCtrlGraceAvailable();
+        if (flatGrace) {
+            Limelog("[VIPLE-CTRL-GRACE] single-path control connection is down - retrying for up to %u ms before ending the session\n",
+                    (unsigned int)SG_FLAT_CTRL_GRACE_MS);
+        }
         uint64_t nextAttemptMs = waitStartMs;
         uint64_t quicDeadSinceMs = 0;
         uint32_t backoffMs = 1000;      // 連線嘗試失敗後指數退避 1→2→4→8→10 s
@@ -3636,16 +3657,33 @@ enet_reconnect_wait:
             // 離開 ready 就不會回來；ioDead 也算），2 s debounce 後終止 session。
             // ClInternalConnectionTerminated 本身有去重，與 lossStats 的 ping
             // 失敗終止同時發生也無害。
+            // §CTRL-FLAT-GRACE（2026-12-13）：單一路徑的 2D 場次沒有其他傳輸可等，改用固定寬限：
+            // 期間照常重連（host 出口阻塞解除就會接回來），滿 SG_FLAT_CTRL_GRACE_MS 才結束。
             if (!altTransportAlive()) {  // §VR-LINK-GRACE：多連線活著也算
-                if (quicDeadSinceMs == 0) {
-                    quicDeadSinceMs = nowMs;
+                if (!flatGrace) {
+                    if (quicDeadSinceMs == 0) {
+                        quicDeadSinceMs = nowMs;
+                    }
                 }
-                if (nowMs - quicDeadSinceMs >= 2000) {
-                    // §CTRL-LINKS-STALE：多連線場次也走這裡（原本一律印成 QUIC），附上連線多久沒有 PONG
-                    Limelog("[VIPLE-MPQUIC] §M01-C: no other transport alive (QUIC %s, links quiet %d ms) while ENet down "
-                            "— terminating (ENet down %llu ms, attempts=%d rejects=%d)\n",
-                            quicIsConnected() ? "up" : "down", vrmlLinksQuietMs(),
-                            (unsigned long long)(nowMs - waitStartMs), attempts, rejects);
+                else {
+                    quicDeadSinceMs = 0;  // 單一路徑的寬限自己計時，不用 2 秒的 altTransport 規則
+                }
+                // §CTRL-FLAT-GRACE：真的斷線時影像也早就停了。ENet 逾時是 10 秒、出口阻塞只有 5～7 秒，
+                // 阻塞解除後影像至少已經回來 3 秒；影像年齡超過 SG_FLAT_CTRL_NO_VIDEO_MS 就是真的斷線，不必等滿寬限。
+                const uint32_t videoAgeMs = flatGrace ? sgAgeMs(videoStreamLastRxMs(), (uint32_t)nowMs) : UINT32_MAX;
+                if (sgCtrlDownTerminate(flatGrace, waitStartMs, quicDeadSinceMs, nowMs, videoAgeMs)) {
+                    if (flatGrace) {
+                        Limelog("[VIPLE-CTRL-GRACE] single-path control connection did not come back within the grace "
+                                "(ENet down %llu ms, video age %u ms) — terminating (attempts=%d rejects=%d)\n",
+                                (unsigned long long)(nowMs - waitStartMs), (unsigned int)videoAgeMs, attempts, rejects);
+                    }
+                    else {
+                        // §CTRL-LINKS-STALE：多連線場次也走這裡（原本一律印成 QUIC），附上連線多久沒有 PONG
+                        Limelog("[VIPLE-MPQUIC] §M01-C: no other transport alive (QUIC %s, links quiet %d ms) while ENet down "
+                                "— terminating (ENet down %llu ms, attempts=%d rejects=%d)\n",
+                                quicIsConnected() ? "up" : "down", vrmlLinksQuietMs(),
+                                (unsigned long long)(nowMs - waitStartMs), attempts, rejects);
+                    }
                     ListenerCallbacks.connectionTerminated(ML_ERROR_CONTROL_STREAM_DISCONNECT);
                     return;
                 }
@@ -3880,7 +3918,7 @@ enet_reconnect_wait:
                     if (cErr != 0) {
                         break;
                     }
-                    if (!altTransportAlive()) {  // §VR-LINK-GRACE
+                    if (!altTransportAlive() && !flatGrace) {  // §VR-LINK-GRACE；§CTRL-FLAT-GRACE 要等完整的 5 秒嘗試
                         quicDiedDuringAttempt = true;
                         break;
                     }

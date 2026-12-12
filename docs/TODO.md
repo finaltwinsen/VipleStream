@@ -84,9 +84,6 @@
 
 - **主機端動態向量（等一卡一眼）** — 向量壓縮移到影像送出之後（省 0.1～0.9 ms）、Linux 讀回改非同步、改幀率後通知估計器、
   「成本超標」與「來源比目標慢」分開記、Linux 連續停用的等待不要歸零。驗：比送出延遲；停用兩次等待 60→180 秒。
-- **沒有多連線的 2D 場次：host 出口阻塞約 5 秒就因 ENet 逾時收場；解除後碼率約 88 秒才回升** — 控制連線 RTT 被遲到的樣本拖到
-  17～30 秒，碼率一路壓到地板（2.0.450 實測）；§CTRL-PING-GRACE、§RTT-LINK-MIN、§CTRL-HOST-GONE 都只在多連線場次生效，單一路徑沒有對應。
-  驗：關多連線、限速 7 秒，場次不斷；解除後 10 秒內碼率回升。
 
 ### client 共用網路程式（moonlight-common-c，Qt 與 Android 兩份要同步）
 
@@ -139,6 +136,11 @@
 無人場次就能做；驗完整條刪掉，發現問題改開成 B 的條目。VR 一律用桌球（Eleven Table Tennis），2D 用 REMNANT。
 
 ### 12-13 待辦批次（程式已在，差實機）
+- **單一路徑 2D 場次的控制連線寬限與遲到 RTT 防護（§CTRL-FLAT-GRACE、§ABR-RTT-GUARD）** — host 用 client 的影像／音訊
+  UDP PING（只走上行）判斷 client 還在，ENet 斷線時最多保留 10 秒等重連，同一 connect data 的重連直接接手；client 在沒有 VR、
+  多連線、QUIC 的場次斷線時進重連迴圈，10 秒或影像 4 秒沒進來就結束。遲到 ACK 撐大的 RTT（≥4 倍基線且多 200 ms）不給 ABR
+  判延遲，最多 60 秒。單元測試與 common-c 測試過。驗：client 關多連線開 REMNANT，host 掐出口 7 秒（規則要自動解除）→ 場次不斷、
+  10 秒內看到 `[VIPLE-ABR-RTT] action=RESUME` 與碼率回升；結束 client 或雙向封鎖 30 秒 → 約 10 秒收場、下一場連得上；連跑 3 次。
 - **一卡一眼的第二張卡出錯歸屬（§XID-ATTRIB）** — Xid 事件那張卡的 PCI 位址（nvmlDeviceGetPciInfo）對照右眼編碼器那張卡
   （cuDeviceGetPCIBusId），只有第二張卡的 Xid 才記成這款遊戲的失敗；查不到 PCI 時照舊。單元測試過。驗：實際出現 Xid 時看
   `[VIPLE-VR-DUAL]` 記的卡與失敗紀錄（Xid 不能刻意製造，等自然發生；CachyOS 12-10 有過一次 Xid 31）。

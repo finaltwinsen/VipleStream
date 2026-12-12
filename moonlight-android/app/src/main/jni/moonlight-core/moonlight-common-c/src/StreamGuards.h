@@ -4,6 +4,7 @@
 //   §CTRL-ALIVE-VIDEO     多連線的存活判斷加計「最近收到影像封包」（§CTRL-LINKS-STALE：PONG 斷太久就不算）
 //   §CTRL-STALE-ENET      控制連線只靠遲到的舊 ACK 撐著：主動重連
 //   §CTRL-HOST-GONE       host 在 PONG 說控制連線已經不在：主動重連
+//   §CTRL-FLAT-GRACE      沒有多連線的 2D 場次：控制連線斷掉時先試著重連，不要立刻結束整場
 //   §RTT-LINK-MIN         2D 復原用的 RTT 取 ENet 與多連線 PONG 較小者
 //   §CTRL-RECONNECT-DROP  控制連線重連期間，送不出去的 IDR／RFI／LTR ACK 丟掉，不結束整場
 //   §FIRST-FRAME-STALL    第一張完整畫面之前影像就停住：逾時結束
@@ -152,6 +153,57 @@ static inline int sgCtrlGoneHeldMs(const SG_CTRL_GONE* s, uint64_t nowMs) {
 static inline bool sgCtrlHostGone(bool multilinkSession, int heldMs, uint64_t nowMs, uint64_t lastTriggerMs) {
     return multilinkSession && heldMs >= 0 && (uint32_t)heldMs >= SG_CTRL_GONE_HOLD_MS &&
            (lastTriggerMs == 0 || nowMs < lastTriggerMs || nowMs - lastTriggerMs >= SG_CTRL_GONE_MIN_GAP_MS);
+}
+
+// §CTRL-FLAT-GRACE（2026-12-13）：沒有多連線、沒有 QUIC 的 2D 場次（單一路徑）在控制連線斷掉時，不要立刻結束整場。
+// host 出口阻塞 5～7 秒時，client 的 ENet 可能先逾時（10 秒），但影像其實還在到、host 也還在收 client 的影像 UDP PING；
+// 多連線場次有 §CTRL-PING-GRACE 與 §VR-LINK-GRACE 撐住，單一路徑以前直接 connectionTerminated。
+// 這裡用既有的 ENet 重連迴圈試 SG_FLAT_CTRL_GRACE_MS（host 還在就會用同一組 connect data 接手）；
+// 真的斷線（host 不在）就在這段時間內重連失敗、照原本的錯誤結束。VR 或平面多連線場次仍走 altTransportAlive 的
+// 「連續 2 秒沒有其他傳輸才結束」，行為不變。
+#define SG_FLAT_CTRL_GRACE_MS 10000u
+// 單一路徑寬限期間，影像也連續這麼久沒有進來就結束。ENet 的逾時是 10 秒：host 出口阻塞 5～7 秒時，
+// 阻塞解除後影像至少已經回來約 3 秒（10 秒減 7 秒），影像年齡遠小於這個值；真的斷線（影像與控制都不通）
+// 則在 ENet 逾時當下影像年齡已經 10 秒，直接結束，不必多等。
+#define SG_FLAT_CTRL_NO_VIDEO_MS 4000u
+// 「最近收過影像」的判定窗（和 §CTRL-ALIVE-VIDEO 同一個值）
+#define SG_FLAT_CTRL_VIDEO_ALIVE_MS 1000u
+
+// 這個場次是不是單一路徑的 2D：沒有 VR、沒有多連線、也沒有 QUIC 可當控制通道
+static inline bool sgFlatCtrlSession(bool vrSession, bool multilinkSession, bool quicAvailable) {
+    return !vrSession && !multilinkSession && !quicAvailable;
+}
+
+// sgStampMs 記下的時刻距離 now 多久（毫秒）。last 為 0＝還沒收過（回 UINT32_MAX）；
+// 另一條執行緒剛寫入、比 now 新時當成剛收到（回 0），避免無號減法變成天文數字。
+static inline uint32_t sgAgeMs(uint32_t lastMs, uint32_t nowMs) {
+    uint32_t age;
+    if (lastMs == 0) {
+        return UINT32_MAX;
+    }
+    age = nowMs - lastMs;
+    return age >= 0x80000000u ? 0 : age;
+}
+
+// 重連迴圈這一圈要不要結束場次。
+// flatGrace＝單一路徑寬限（sgFlatCtrlSession 成立）；downSinceMs＝控制連線斷掉的時刻；
+// altDeadSinceMs＝沒有其他傳輸的第一個時刻（單一路徑不用，傳 0）；videoAgeMs＝最近一次收到影像距今多久
+// （sgAgeMs；UINT32_MAX＝這一場還沒收過）。單一路徑：滿 SG_FLAT_CTRL_GRACE_MS 一定結束；
+// 影像已經 SG_FLAT_CTRL_NO_VIDEO_MS 沒有進來（真的斷線）也直接結束。
+// 其他場次維持原本的 2 秒規則（altDeadSinceMs 為 0＝還沒開始計時）。
+static inline bool sgCtrlDownTerminate(bool flatGrace, uint64_t downSinceMs, uint64_t altDeadSinceMs, uint64_t nowMs,
+                                       uint32_t videoAgeMs) {
+    if (flatGrace) {
+        if (nowMs < downSinceMs) {
+            return false;
+        }
+        const uint64_t downMs = nowMs - downSinceMs;
+        if (downMs >= SG_FLAT_CTRL_GRACE_MS) {
+            return true;
+        }
+        return videoAgeMs >= SG_FLAT_CTRL_NO_VIDEO_MS;
+    }
+    return altDeadSinceMs != 0 && nowMs >= altDeadSinceMs && nowMs - altDeadSinceMs >= 2000u;
 }
 
 // §RTT-LINK-MIN（2026-12-06）：2D 復原（IDR 重試、凍結 watchdog）用的往返時間。ENet 的平滑 RTT 在出口被掐過之後會被遲到的舊 ACK
