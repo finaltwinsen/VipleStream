@@ -27,6 +27,7 @@
 #include "viple_xr_log.h"
 #include "viple_xr_platform.h"
 #include "viple_xr_proto.h"
+#include "viple_xr_ring_policy.h"
 
 namespace viple_xr {
 
@@ -193,51 +194,95 @@ namespace viple_xr {
         note("[VIPLE-XR-CAP] 已連上接收端");
       }
       if (ew * 2 != width_ || eh != height_ || dst_fmt != format_) {
-        // 尺寸或格式變了：等還在路上的幀結束再重建
+        // 尺寸或格式變了：跟雙卡 layer 2.0.569 一樣，新尺寸要連續 30 幀不變才重建（前 2 次立即、之後每 10 秒最多一次），
+        // 其餘時間把這一幀縮放進現有的環，不再每次 imageRect 改變就重建。等還在路上的幀結束再動。
         for (int i = 0; i < kSlots; i++) {
           if (state_[i] == COPYING) return;
         }
         const int64_t now = mono();
         if (ring_next_retry_ns_ != 0 && now < ring_next_retry_ns_) return;
         const bool had_ring = (width_ != 0 || height_ != 0);
-        lk.unlock();
-        if (had_ring) {
-          wait_idle();
-          destroy_ring();
-        }
-        const char *fail_step = "";
-        VkResult fail_res = VK_SUCCESS;
-        VkDeviceSize fail_bytes = 0;
-        int fail_slot = 0;
-        const bool ok = create_ring(ew * 2, eh, ew, dst_fmt, &fail_step, &fail_res, &fail_bytes, &fail_slot);
-        lk.lock();
-        if (!ok) {
-          const int64_t fail_now = mono();
-          if (ring_first_fail_ns_ == 0) ring_first_fail_ns_ = fail_now;
-          ring_fail_count_++;
-          // 前 60 秒每 1 秒重試，之後每 5 秒重試直到成功或場次結束
-          const int64_t delay_ns = (fail_now - ring_first_fail_ns_ < 60000000000ll) ? 1000000000ll : 5000000000ll;
-          ring_next_retry_ns_ = fail_now + delay_ns;
-          char buf[240];
-          snprintf(buf, sizeof(buf),
-            "[VIPLE-XR-CAP] 建擷取環失敗（%ux%u fmt=%d slot=%d %s VkResult=%d size=%llu bytes，第 %u 次，%lld 秒後重試）",
-            ew * 2, eh, (int) dst_fmt, fail_slot, fail_step, (int) fail_res, (unsigned long long) fail_bytes,
-            ring_fail_count_, (long long) (delay_ns / 1000000000ll));
-          note(buf);
+        const bool blit_ok = is_rgba8(eyes[0].format) && is_rgba8(eyes[1].format) && is_bgra8(eyes[0].format) == is_bgra8(eyes[1].format);
+        const MpRingAction act = ring_policy_.decide(width_, height_, (uint32_t) format_, ew * 2, eh, (uint32_t) dst_fmt, now, blit_ok);
+        if (act == MpRingAction::Skip) {
+          scaling_ = false;
           return;
         }
-        if (ring_fail_count_ > 0) {
-          char buf[160];
-          snprintf(buf, sizeof(buf), "[VIPLE-XR-CAP] 建擷取環重試成功（重試 %u 次，%ux%u fmt=%d）",
-            ring_fail_count_, ew * 2, eh, (int) dst_fmt);
-          note(buf);
+        if (act == MpRingAction::BlitScale) {
+          lk.unlock();
+          const bool tmp_ok = ensure_scale_tmp(eyes[0].format, eyes[1].format, dst_fmt);
+          lk.lock();
+          if (!tmp_ok) return;
+          if (!scaling_) {
+            scaling_ = true;
+            scale_enters_++;
+            char buf[192];
+            snprintf(buf, sizeof(buf), "[VIPLE-XR-CAP] 進入縮放模式（來源 %ux%u → 環每眼 %ux%u，第 %u 次；環再穩定 30 幀才重建）", ew, eh, eye_width_,
+              height_, scale_enters_);
+            note(buf);
+          }
+          scale_frames_++;
+          if (scale_log_ns_ == 0 || now - scale_log_ns_ >= 10000000000ll) {
+            scale_log_ns_ = now;
+            char buf[192];
+            snprintf(buf, sizeof(buf), "[VIPLE-XR-CAP] 縮放模式摘要（本視窗 %llu 幀，累計 %llu 幀，來源 %ux%u → 環每眼 %ux%u）",
+              (unsigned long long) scale_win_, (unsigned long long) scale_frames_, ew, eh, eye_width_, height_);
+            note(buf);
+            scale_win_ = 0;
+          }
+          scale_win_++;
+        } else {
+          scaling_ = false;
+          lk.unlock();
+          if (had_ring) {
+            wait_idle();
+            destroy_ring();
+          }
+          const char *fail_step = "";
+          VkResult fail_res = VK_SUCCESS;
+          VkDeviceSize fail_bytes = 0;
+          int fail_slot = 0;
+          const bool ok = create_ring(ew * 2, eh, ew, dst_fmt, &fail_step, &fail_res, &fail_bytes, &fail_slot);
+          lk.lock();
+          if (!ok) {
+            const int64_t fail_now = mono();
+            if (ring_first_fail_ns_ == 0) ring_first_fail_ns_ = fail_now;
+            ring_fail_count_++;
+            // 前 60 秒每 1 秒重試，之後每 5 秒重試直到成功或場次結束
+            const int64_t delay_ns = (fail_now - ring_first_fail_ns_ < 60000000000ll) ? 1000000000ll : 5000000000ll;
+            ring_next_retry_ns_ = fail_now + delay_ns;
+            char buf[240];
+            snprintf(buf, sizeof(buf),
+              "[VIPLE-XR-CAP] 建擷取環失敗（%ux%u fmt=%d slot=%d %s VkResult=%d size=%llu bytes，第 %u 次，%lld 秒後重試）",
+              ew * 2, eh, (int) dst_fmt, fail_slot, fail_step, (int) fail_res, (unsigned long long) fail_bytes,
+              ring_fail_count_, (long long) (delay_ns / 1000000000ll));
+            note(buf);
+            return;
+          }
+          if (ring_fail_count_ > 0) {
+            char buf[160];
+            snprintf(buf, sizeof(buf), "[VIPLE-XR-CAP] 建擷取環重試成功（重試 %u 次，%ux%u fmt=%d）",
+              ring_fail_count_, ew * 2, eh, (int) dst_fmt);
+            note(buf);
+          }
+          ring_fail_count_ = 0;
+          ring_first_fail_ns_ = 0;
+          ring_next_retry_ns_ = 0;
+          if (had_ring) {
+            ring_policy_.note_rebuilt(mono());
+            char buf[160];
+            snprintf(buf, sizeof(buf), "[VIPLE-XR-CAP] 擷取環重建（第 %u 次，每眼 %ux%u fmt=%d）", ring_policy_.rebuilds, ew, eh, (int) dst_fmt);
+            note(buf);
+          } else {
+            ring_policy_.note_created(mono());
+          }
+          epoch_++;
+          ring_sent_ = false;
+          for (auto &s : state_) s = FREE;
         }
-        ring_fail_count_ = 0;
-        ring_first_fail_ns_ = 0;
-        ring_next_retry_ns_ = 0;
-        epoch_++;
-        ring_sent_ = false;
-        for (auto &s : state_) s = FREE;
+      } else {
+        ring_policy_.reset_pending();
+        scaling_ = false;
       }
       if (!ring_sent_) {
         if (!send_init()) {
@@ -263,6 +308,7 @@ namespace viple_xr {
       lk.unlock();
 
       const bool same_class = is_rgba8(eyes[0].format) && is_rgba8(eyes[1].format);
+      const bool exact = (!scaling_ && (int32_t) eye_width_ == ew && (int32_t) height_ == eh);
       VkCommandBuffer cb = cmd_[slot];
       vkResetCommandBuffer(cb, 0);
       VkCommandBufferBeginInfo bi {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
@@ -275,23 +321,48 @@ namespace viple_xr {
       barrier(cb, ring_[slot], 0, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
       for (int e = 0; e < 2; e++) {
         const XrRect2Di &r = eyes[e].rect;
-        if (same_class) {
+        if (exact && same_class) {
           VkImageCopy c {};
           c.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, eyes[e].array_index, 1};
           c.srcOffset = {r.offset.x, r.offset.y, 0};
           c.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-          c.dstOffset = {(int32_t) (e * ew), 0, 0};
+          c.dstOffset = {(int32_t) (e * eye_width_), 0, 0};
           c.extent = {ew, eh, 1};
           vkCmdCopyImage(cb, eyes[e].image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, ring_[slot], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &c);
         } else {
+          // 縮放模式或來源格式要轉換：縮／放大到環的每眼區域，線性濾波（縮小不閃爍）
+          const VkImage tmp = scaling_ ? scale_tmp_img_[e] : VK_NULL_HANDLE;
+          VkImage blit_dst = ring_[slot];
+          VkImageLayout blit_dst_layout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+          int32_t dx = (int32_t) (e * eye_width_);
+          int32_t dy = 0;
+          int32_t dw = (int32_t) eye_width_;
+          int32_t dh = (int32_t) height_;
+          if (tmp) {
+            // sRGB 來源：先 blit 進同格式（sRGB）的暫存圖，再逐位元複製進 UNORM 的環，避免 blit 順便解碼而變暗
+            barrier(cb, tmp, 0, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+            blit_dst = tmp;
+            dx = 0;
+            dw = (int32_t) eye_width_;
+          }
           VkImageBlit b {};
           b.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, eyes[e].array_index, 1};
           b.srcOffsets[0] = {r.offset.x, r.offset.y, 0};
-          b.srcOffsets[1] = {r.offset.x + (int32_t) ew, r.offset.y + (int32_t) eh, 1};
+          b.srcOffsets[1] = {r.offset.x + r.extent.width, r.offset.y + r.extent.height, 1};
           b.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-          b.dstOffsets[0] = {(int32_t) (e * ew), 0, 0};
-          b.dstOffsets[1] = {(int32_t) (e * ew + ew), (int32_t) eh, 1};
-          vkCmdBlitImage(cb, eyes[e].image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, ring_[slot], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &b, VK_FILTER_NEAREST);
+          b.dstOffsets[0] = {dx, dy, 0};
+          b.dstOffsets[1] = {dx + dw, dy + dh, 1};
+          vkCmdBlitImage(cb, eyes[e].image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, blit_dst, blit_dst_layout, 1, &b, VK_FILTER_LINEAR);
+          if (tmp) {
+            barrier(cb, tmp, 0, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+            VkImageCopy c {};
+            c.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+            c.srcOffset = {0, 0, 0};
+            c.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+            c.dstOffset = {(int32_t) (e * eye_width_), 0, 0};
+            c.extent = {eye_width_, height_, 1};
+            vkCmdCopyImage(cb, tmp, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, ring_[slot], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &c);
+          }
         }
       }
       barrier(cb, eyes[0].image, eyes[0].array_index, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, eyes[0].layout);
@@ -406,6 +477,10 @@ namespace viple_xr {
       return f == VK_FORMAT_R8G8B8A8_UNORM || f == VK_FORMAT_R8G8B8A8_SRGB || f == VK_FORMAT_B8G8R8A8_UNORM || f == VK_FORMAT_B8G8R8A8_SRGB;
     }
 
+    static bool is_bgra8(VkFormat f) {
+      return f == VK_FORMAT_B8G8R8A8_UNORM || f == VK_FORMAT_B8G8R8A8_SRGB;
+    }
+
     static void barrier(VkCommandBuffer cb, VkImage img, uint32_t layer, VkImageLayout from, VkImageLayout to) {
       VkImageMemoryBarrier b {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
       b.srcAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
@@ -417,6 +492,68 @@ namespace viple_xr {
       b.image = img;
       b.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, layer, 1};
       vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, nullptr, 0, nullptr, 1, &b);
+    }
+
+    // 縮放用的 sRGB 暫存圖（來源是 sRGB、環是 UNORM 時才需要）：每眼一張，尺寸與環的每眼區域相同。
+    // 建立失敗就當作不需要（直接 blit 進環，畫面可能略暗），不讓縮放模式整個停掉。
+    bool ensure_scale_tmp(VkFormat src0, VkFormat src1, VkFormat ring_fmt) {
+      if (!dev_ || eye_width_ == 0 || height_ == 0) return false;
+      const VkFormat want[2] = {(VkFormat) mp_scale_tmp_format((uint32_t) src0, (uint32_t) ring_fmt),
+        (VkFormat) mp_scale_tmp_format((uint32_t) src1, (uint32_t) ring_fmt)};
+      for (int e = 0; e < 2; e++) {
+        if (scale_tmp_img_[e] && scale_tmp_fmt_[e] == want[e]) continue;
+        if (scale_tmp_img_[e]) {
+          vkDestroyImage(dev_, scale_tmp_img_[e], nullptr);
+          scale_tmp_img_[e] = VK_NULL_HANDLE;
+        }
+        if (scale_tmp_mem_[e]) {
+          vkFreeMemory(dev_, scale_tmp_mem_[e], nullptr);
+          scale_tmp_mem_[e] = VK_NULL_HANDLE;
+        }
+        scale_tmp_fmt_[e] = VK_FORMAT_UNDEFINED;
+        if (want[e] == VK_FORMAT_UNDEFINED) continue;
+        VkImageCreateInfo ici {VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+        ici.imageType = VK_IMAGE_TYPE_2D;
+        ici.format = want[e];
+        ici.extent = {eye_width_, height_, 1};
+        ici.mipLevels = 1;
+        ici.arrayLayers = 1;
+        ici.samples = VK_SAMPLE_COUNT_1_BIT;
+        ici.tiling = VK_IMAGE_TILING_OPTIMAL;
+        ici.usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+        ici.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+        ici.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+        if (vkCreateImage(dev_, &ici, nullptr, &scale_tmp_img_[e]) != VK_SUCCESS) {
+          scale_tmp_img_[e] = VK_NULL_HANDLE;
+          note("[VIPLE-XR-CAP] 縮放暫存圖建立失敗，改直接 blit 進擷取環（sRGB 畫面可能略暗）");
+          continue;
+        }
+        VkMemoryRequirements req;
+        vkGetImageMemoryRequirements(dev_, scale_tmp_img_[e], &req);
+        VkPhysicalDeviceMemoryProperties mp;
+        vkGetPhysicalDeviceMemoryProperties(phys_, &mp);
+        uint32_t type = UINT32_MAX;
+        for (uint32_t t = 0; t < mp.memoryTypeCount; t++) {
+          if ((req.memoryTypeBits & (1u << t)) && (mp.memoryTypes[t].propertyFlags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)) {
+            type = t;
+            break;
+          }
+        }
+        VkMemoryAllocateInfo ai {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+        ai.allocationSize = req.size;
+        ai.memoryTypeIndex = type;
+        if (type == UINT32_MAX || vkAllocateMemory(dev_, &ai, nullptr, &scale_tmp_mem_[e]) != VK_SUCCESS ||
+            vkBindImageMemory(dev_, scale_tmp_img_[e], scale_tmp_mem_[e], 0) != VK_SUCCESS) {
+          if (scale_tmp_mem_[e]) vkFreeMemory(dev_, scale_tmp_mem_[e], nullptr);
+          vkDestroyImage(dev_, scale_tmp_img_[e], nullptr);
+          scale_tmp_mem_[e] = VK_NULL_HANDLE;
+          scale_tmp_img_[e] = VK_NULL_HANDLE;
+          note("[VIPLE-XR-CAP] 縮放暫存圖配置失敗，改直接 blit 進擷取環（sRGB 畫面可能略暗）");
+          continue;
+        }
+        scale_tmp_fmt_[e] = want[e];
+      }
+      return true;
     }
 
     bool create_ring(uint32_t w, uint32_t h, uint32_t eye_w, VkFormat fmt,
@@ -496,6 +633,13 @@ namespace viple_xr {
     }
 
     void destroy_ring() {
+      for (int i = 0; i < 2; i++) {
+        if (scale_tmp_img_[i]) vkDestroyImage(dev_, scale_tmp_img_[i], nullptr);
+        if (scale_tmp_mem_[i]) vkFreeMemory(dev_, scale_tmp_mem_[i], nullptr);
+        scale_tmp_img_[i] = VK_NULL_HANDLE;
+        scale_tmp_mem_[i] = VK_NULL_HANDLE;
+        scale_tmp_fmt_[i] = VK_FORMAT_UNDEFINED;
+      }
       for (int i = 0; i < 3; i++) {
         if (pipeline_[i]) vkDestroyPipeline(dev_, pipeline_[i], nullptr);
         pipeline_[i] = VK_NULL_HANDLE;
@@ -821,6 +965,14 @@ namespace viple_xr {
     uint64_t ring_size_[kSlots] {};
     uint32_t width_ = 0, height_ = 0, eye_width_ = 0;
     VkFormat format_ = VK_FORMAT_UNDEFINED;
+    ring_policy_t ring_policy_;             ///< §VR-XR-RING：尺寸穩定 30 幀才重建（同 layer 2.0.569）
+    bool scaling_ = false;                  ///< 這幾幀是縮放進現有的環
+    uint64_t scale_frames_ = 0, scale_win_ = 0;
+    uint32_t scale_enters_ = 0;
+    int64_t scale_log_ns_ = 0;
+    VkImage scale_tmp_img_[2] {};
+    VkDeviceMemory scale_tmp_mem_[2] {};
+    VkFormat scale_tmp_fmt_[2] {VK_FORMAT_UNDEFINED, VK_FORMAT_UNDEFINED};
     uint8_t uuid_[16] {};
     bool enabled_ = false;
 

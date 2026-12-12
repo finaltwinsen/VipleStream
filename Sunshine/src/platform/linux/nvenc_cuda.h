@@ -26,6 +26,10 @@
 
 // local includes
 #include "src/platform/linux/vr_os_handle.h"
+// §LOGFIX-1212 建置解鎖：這個 include 原本放在 namespace platf::linux_vr 內，會把
+// vr::compat 定義成 platf::linux_vr::vr::compat；#pragma once 之後讓 vr_compat_host.h
+// 找不到全域的 thumb_t／consist_status_e。暫時移到 namespace 外（內容未改）。
+#include "src/vr/vr_dual_consist.h"
 
 namespace platf::linux_vr {
 
@@ -172,6 +176,12 @@ namespace platf::linux_vr {
     int luma = -1;
     int luma_max = -1;
     bool luma_full_range = false;
+    // §VR-DUAL-CONSIST：同一幀兩眼一起取樣用的序號。由 display 的雙眼轉換迴圈每 2 秒發一次，兩眼帶同一個值；
+    // 0＝這一幀不取樣（單眼路徑與 encode_slot 都不取）。has_thumb 時 thumb_seq 就是那個序號，兩眼相等才算一對。
+    bool has_thumb = false;
+    uint64_t thumb_seq = 0;
+    double thumb_ms = 0;
+    vr::compat::thumb_t thumb {};
     std::string error;
   };
 
@@ -201,6 +211,9 @@ namespace platf::linux_vr {
 
     // 已載入的 CUDA 裝置數。失敗回 0。不會建立 context。
     static int device_count();
+
+    // §XID-ATTRIB：用 CUDA 的 cuDeviceGetPCIBusId 取得裝置的 PCI 位址（成功時 out 形如 "0000:01:00.0"）。不會建立 context。
+    static bool device_pci_bus_id(int device, char *out, size_t len);
 
     // §VR-WIN-AV1：這個 CUDA 裝置的 NVENC 能不能出 AV1（開一個暫時的 context＋NVENC session 查 encode GUID 清單）。
     // 1＝能、0＝不能、-1＝查不到（*why 放原因）。結果依裝置編號快取（同一個行程裡編號不變）。會建立並銷毀 context。
@@ -251,7 +264,8 @@ namespace platf::linux_vr {
     };
 
     // 分塊時的 convert_slot：org＝注視點那塊的左上角（算圖座標）。沒設分塊時等同 convert_slot。
-    ConvertResult convert_slot_tiles(int slot, int org_x, int org_y, TileCrop *crop_out = nullptr);
+    // consist_seq 非 0 時，這一張轉完順便抓兩眼一致性縮圖（同一個序號兩眼都要取）。
+    ConvertResult convert_slot_tiles(int slot, int org_x, int org_y, TileCrop *crop_out = nullptr, uint64_t consist_seq = 0);
 
     // §VR-DUAL-PIPE（2026-12-09）：多一塊 NV12（各自向 NVENC 註冊），讓「轉下一張」跟「編這一張」可以同時進行。
     // 開啟之後：convert_slot*() 寫後面那塊，encode_copied()／fill_nv12() 用前面那塊，swap_nv12() 交換兩塊。
@@ -268,7 +282,8 @@ namespace platf::linux_vr {
 
     // 把 slot 轉成 NV12（有兩塊時寫後面那塊）並同步。成功之後呼叫端才可以 release 這個 slot。
     // §VR-DUAL-PIPE：有兩塊時可以跟另一條執行緒上的 encode_copied() 同時跑（兩者碰的是不同塊）。
-    ConvertResult convert_slot(int slot);
+    // §VR-DUAL-CONSIST：consist_seq 非 0 時順便抓 64×64 縮圖；同一個序號只取一次、兩眼由呼叫端帶同一個值。
+    ConvertResult convert_slot(int slot, uint64_t consist_seq = 0);
 
     // 編已經在 NV12（前面那塊）裡的那張。process_ms 只含編碼。
     EncodedFrame encode_copied(uint64_t frame_index, bool force_idr, uint32_t force_intra_refresh_frames);

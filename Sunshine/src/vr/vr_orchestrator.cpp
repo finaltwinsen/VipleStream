@@ -36,6 +36,7 @@
 #include "vr_predict.h"
 #include "vr_render_scale.h"
 #include "vr_shortcuts.h"  // §VR-LAUNCH-HOOK
+#include "vr_xid_attrib.h"  // §XID-ATTRIB：Xid 是哪一張卡（右眼編碼器那張才算第二張卡）
 #if defined(__linux__)
   #include <cstdlib>
   #include <filesystem>
@@ -84,6 +85,25 @@
 using namespace std::literals;
 
 namespace vr::orchestrator {
+  /// §XID-ATTRIB：把 Xid 事件歸給「第二張卡（右眼編碼器那張卡）」才回傳失敗字串；第一張卡的 Xid 只記 log、回空字串，
+  /// 不記成這款遊戲在一卡一眼上的失敗。PCI 查不到時沿用舊行為（保守地當成第二張卡），避免第二張卡的 Xid 完全抓不到。
+  static std::string xid_failure_detail(const platf::linux_vr::xid_event_t &xe) {
+    std::string eye1_pci;
+    std::string why;
+    const bool have_pci = platf::linux_vr::second_eye_gpu_pci(&eye1_pci, &why);
+    const auto target = ::vr::xid::classify(xe.pci, eye1_pci);
+    if (!::vr::xid::counts_as_second_gpu(target)) {
+      BOOST_LOG(warning) << "[VIPLE-VR-DUAL] Xid " << xe.xid << " on GPU " << xe.gpu_index << " pci=" << xe.pci << " is not the right-eye GPU ("
+                         << eye1_pci << ") - not attributing it to the second GPU";
+      return {};
+    }
+    if (target == ::vr::xid::target_e::unknown) {
+      BOOST_LOG(warning) << "[VIPLE-VR-DUAL] Xid " << xe.xid << " on GPU " << xe.gpu_index << " pci=" << (xe.pci.empty() ? "?" : xe.pci)
+                         << ": cannot match the right-eye GPU (" << (have_pci ? eye1_pci : why) << ") - treating it as the second GPU";
+    }
+    return "Xid " + std::to_string(xe.xid) + " on GPU " + std::to_string((int) xe.gpu_index) + (xe.pci.empty() ? std::string() : " pci=" + xe.pci);
+  }
+
   // §VR-RELAUNCH：vr_orch_gate.h 用數值傳狀態
   static_assert(static_cast<uint8_t>(state_e::idle) == orch_gate::k_idle);
   static_assert(static_cast<uint8_t>(state_e::precheck) == orch_gate::k_precheck);
@@ -896,6 +916,14 @@ namespace vr::orchestrator {
         if (data.final != ::vr::compat::step_e::dual) {
           data.split_permille.reset();
         }
+        // §VR-DUAL-CONSIST：一卡一眼場次的兩眼一致性（先只記錄、不退回單卡）：寫進 outcome 與匿名 log 的 vrCompat 摘要
+        const ::vr::compat::consist_state_t cs = ::vr::compat::dual_consist_state();
+        if (data.final == ::vr::compat::step_e::dual && cs.available) {
+          data.consist = ::vr::compat::consist_outcome_name(cs.any_warning, cs.any_bad);
+          if (cs.any_warning) {
+            ::vr::compat::add_outcome_check(data, "dual_inconsistent");
+          }
+        }
         BOOST_LOG(info) << ::vr::compat::format_outcome(data);
       }
 
@@ -1047,6 +1075,7 @@ namespace vr::orchestrator {
         platf::linux_vr::reset_capture_frames();
         platf::linux_vr::reset_capture_any();
         ::vr::compat::reset_luma();
+        ::vr::compat::reset_dual_consist();
         BOOST_LOG(info) << "[VIPLE-VR-COMPAT] attempt appid=" << appid << " step=" << ::vr::compat::step_name(step) << " build=" << (buildid.empty() ? "?" : buildid);
       }
 
@@ -2110,7 +2139,7 @@ namespace vr::orchestrator {
           }
           lvr::xid_event_t xe;
           while (gpu_failure.empty() && xid_watch.poll(&xe)) {
-            gpu_failure = "Xid " + std::to_string(xe.xid) + " on GPU " + std::to_string((int) xe.gpu_index);
+            gpu_failure = xid_failure_detail(xe);  // §XID-ATTRIB：第一張卡的 Xid 不算這一場的 second_gpu 失敗
           }
           if (gpu_failure.empty() && fault.kind == ::vr::dualgpu::dev_fault_t::kind_e::gpu && steady::now() - active_t0 >= std::chrono::seconds(fault.after_s)) {
             gpu_failure = "simulated Xid on GPU 1 (development fault injection)";
@@ -2687,7 +2716,7 @@ namespace vr::orchestrator {
           }
           lvr::xid_event_t xe;
           while (gpu_failure.empty() && xid_watch.poll(&xe)) {
-            gpu_failure = "Xid " + std::to_string(xe.xid) + " on GPU " + std::to_string((int) xe.gpu_index);
+            gpu_failure = xid_failure_detail(xe);  // §XID-ATTRIB：第一張卡的 Xid 不算這一場的 second_gpu 失敗
           }
           if (gpu_failure.empty() && fault.kind == ::vr::dualgpu::dev_fault_t::kind_e::gpu && steady::now() - active_t0 >= std::chrono::seconds(fault.after_s)) {
             gpu_failure = "simulated Xid on GPU 1 (development fault injection)";

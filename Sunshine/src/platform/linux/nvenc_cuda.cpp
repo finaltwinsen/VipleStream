@@ -49,6 +49,9 @@ typedef CUresult CUDAAPI tcuSurfObjectDestroy(CUsurfObject);
 typedef CUresult CUDAAPI viple_tcuMipmappedArrayDestroy(CUmipmappedArray);
 // §VR-COMPAT：亮度取樣用的小拷貝（自己宣告，符號在 libcuda.so.1／nvcuda.dll）。
 typedef CUresult CUDAAPI viple_tcuMemcpyDtoHAsync(void *dstHost, CUdeviceptr srcDevice, size_t ByteCount, CUstream hStream);
+// §VR-DUAL-CONSIST：釘住的 host 緩衝（pageable 記憶體的 D2H 會由驅動先轉到暫存，32 次小拷貝約 0.5 ms）。
+typedef CUresult CUDAAPI viple_tcuMemHostAlloc(void **pp, size_t bytesize, unsigned int Flags);
+typedef CUresult CUDAAPI viple_tcuMemFreeHost(void *p);
 
 namespace platf::linux_vr {
   namespace {
@@ -84,6 +87,9 @@ namespace platf::linux_vr {
       viple_tcuMemsetD2D8Async *cuMemsetD2D8Async = nullptr;
       viple_tcuMipmappedArrayDestroy *cuMipmappedArrayDestroy = nullptr;
       viple_tcuMemcpyDtoHAsync *cuMemcpyDtoHAsync = nullptr;  // 找不到只是不取亮度
+      viple_tcuMemHostAlloc *cuMemHostAlloc = nullptr;        // §VR-DUAL-CONSIST：找不到就退回 pageable
+      viple_tcuMemFreeHost *cuMemFreeHost = nullptr;
+      tcuDeviceGetPCIBusId *cuDeviceGetPCIBusId = nullptr;    // §XID-ATTRIB：找不到只是判斷不了 Xid 是哪張卡
 #if defined(_WIN32)
       tcuDeviceGetLuid *cuDeviceGetLuid = nullptr;
 #endif
@@ -135,11 +141,17 @@ namespace platf::linux_vr {
 #if defined(_WIN32)
           cuMipmappedArrayDestroy = reinterpret_cast<viple_tcuMipmappedArrayDestroy *>(reinterpret_cast<void *>(GetProcAddress(static_cast<HMODULE>(lib), "cuMipmappedArrayDestroy")));
           cuMemcpyDtoHAsync = reinterpret_cast<viple_tcuMemcpyDtoHAsync *>(reinterpret_cast<void *>(GetProcAddress(static_cast<HMODULE>(lib), "cuMemcpyDtoHAsync_v2")));
+          cuMemHostAlloc = reinterpret_cast<viple_tcuMemHostAlloc *>(reinterpret_cast<void *>(GetProcAddress(static_cast<HMODULE>(lib), "cuMemHostAlloc")));
+          cuMemFreeHost = reinterpret_cast<viple_tcuMemFreeHost *>(reinterpret_cast<void *>(GetProcAddress(static_cast<HMODULE>(lib), "cuMemFreeHost")));
+          cuDeviceGetPCIBusId = reinterpret_cast<tcuDeviceGetPCIBusId *>(reinterpret_cast<void *>(GetProcAddress(static_cast<HMODULE>(lib), "cuDeviceGetPCIBusId")));
           // §VR-WIN-RUNTIME：暖機時用 LUID 對 DXGI adapter（找不到只是少了這個猜測，不擋）
           cuDeviceGetLuid = reinterpret_cast<tcuDeviceGetLuid *>(reinterpret_cast<void *>(GetProcAddress(static_cast<HMODULE>(lib), "cuDeviceGetLuid")));
 #else
           cuMipmappedArrayDestroy = reinterpret_cast<viple_tcuMipmappedArrayDestroy *>(dlsym(lib, "cuMipmappedArrayDestroy"));
           cuMemcpyDtoHAsync = reinterpret_cast<viple_tcuMemcpyDtoHAsync *>(dlsym(lib, "cuMemcpyDtoHAsync_v2"));
+          cuMemHostAlloc = reinterpret_cast<viple_tcuMemHostAlloc *>(dlsym(lib, "cuMemHostAlloc"));
+          cuMemFreeHost = reinterpret_cast<viple_tcuMemFreeHost *>(dlsym(lib, "cuMemFreeHost"));
+          cuDeviceGetPCIBusId = reinterpret_cast<tcuDeviceGetPCIBusId *>(dlsym(lib, "cuDeviceGetPCIBusId"));
 #endif
         }
         ready = ok;
@@ -590,6 +602,12 @@ namespace platf::linux_vr {
     std::chrono::steady_clock::time_point next_luma_time {};
     std::vector<uint8_t> luma_row;
 
+    // §VR-DUAL-CONSIST：兩眼一致性縮圖。只在呼叫端帶 consist_seq（同一幀兩眼共用）時取，不再各自計時。
+    uint64_t last_thumb_seq = 0;
+    std::vector<uint8_t> thumb_rows;   ///< pageable 退路（cuMemHostAlloc 不可用時）
+    void *thumb_pinned = nullptr;      ///< 釘住的 host 緩衝：D2H 才是真正的非同步
+    size_t thumb_pinned_bytes = 0;
+
     CUdeviceptr nv12_at(int index) const {
       return index == 0 ? nv12 : nv12_alt;
     }
@@ -717,6 +735,58 @@ namespace platf::linux_vr {
         return {};
       }
       return {static_cast<int>(sum / count), max_y};
+    }
+
+    // §VR-DUAL-CONSIST：抓 16 條等距的 Y 列（各 params.width bytes，2160 時約 35 KB）回 CPU，組成 64×64 縮圖。
+    // 跟亮度取樣同一個時機（convert 剛同步完、context 還 push 著），24 次非同步複製後只同步一次。
+    // 緩衝用 cuMemHostAlloc 釘住：pageable 的 D2H 由驅動暫存，32 次小拷貝實測平均 0.55 ms、最大 1.50 ms；
+    // 釘住後才是真正的 DMA（16 列），成本降到約 0.05–0.1 ms。符號找不到時退回 pageable vector。
+    // 只有呼叫端帶 consist_seq（兩眼同一個序號）時才取；同一個序號在這隻眼只取一次。任何失敗回 ok=false（不影響轉換結果）。
+    struct ThumbSample {
+      bool ok = false;
+      uint64_t seq = 0;
+      double ms = 0;
+      vr::compat::thumb_t thumb {};
+    };
+
+    ThumbSample sample_thumb(CUdeviceptr y_plane, uint64_t consist_seq) {
+      ThumbSample r;
+      if (consist_seq == 0 || consist_seq == last_thumb_seq) {
+        return r;
+      }
+      last_thumb_seq = consist_seq;
+      const auto t0 = std::chrono::steady_clock::now();
+      CudaApi &cu = cuda_api();
+      if (cu.cuMemcpyDtoHAsync == nullptr || y_plane == 0 || stream == nullptr || params.width < 128 || params.height < 128) {
+        return r;
+      }
+      constexpr int kRows = 16;
+      const size_t bytes = static_cast<size_t>(kRows) * params.width;
+      uint8_t *dst = nullptr;
+      if (thumb_pinned != nullptr && thumb_pinned_bytes >= bytes) {
+        dst = static_cast<uint8_t *>(thumb_pinned);
+      } else {
+        thumb_rows.resize(bytes);
+        dst = thumb_rows.data();
+      }
+      for (int i = 0; i < kRows; ++i) {
+        const size_t row = (static_cast<size_t>(2 * i + 1) * params.height) / (2 * kRows);
+        if (cu.cuMemcpyDtoHAsync(dst + static_cast<std::size_t>(i) * params.width, y_plane + pitch * row, params.width, stream) != CUDA_SUCCESS) {
+          cu.cuStreamSynchronize(stream);  // 不要讓後續的緩衝重用／釋放碰到還在跑的複製
+          return r;
+        }
+      }
+      if (cu.cuStreamSynchronize(stream) != CUDA_SUCCESS) {
+        return r;
+      }
+      if (!vr::compat::thumb_from_y_rows(dst, params.width, static_cast<int>(params.width), static_cast<int>(params.height), kRows, r.thumb)) {
+        return r;
+      }
+      const auto t1 = std::chrono::steady_clock::now();
+      r.ok = true;
+      r.seq = consist_seq;
+      r.ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
+      return r;
     }
 
     void destroy_slots() {
@@ -931,6 +1001,27 @@ namespace platf::linux_vr {
     return count;
   }
 
+  // §XID-ATTRIB：CUDA 裝置的 PCI 位址（"0000:01:00.0"）。不需要 context。
+  bool NvencCuda::device_pci_bus_id(int device, char *out, size_t len) {
+    if (out == nullptr || len == 0) {
+      return false;
+    }
+    out[0] = '\0';
+    CudaApi &cu = cuda_api();
+    if (!cu.ready || !cu.cuDeviceGetPCIBusId || cu.cuInit(0) != CUDA_SUCCESS) {
+      return false;
+    }
+    CUdevice dev = 0;
+    if (cu.cuDeviceGet(&dev, device) != CUDA_SUCCESS) {
+      return false;
+    }
+    if (cu.cuDeviceGetPCIBusId(out, static_cast<int>(len), dev) != CUDA_SUCCESS) {
+      out[0] = '\0';
+      return false;
+    }
+    return out[0] != '\0';
+  }
+
   int NvencCuda::av1_support(int cuda_device, std::string *why) {
     auto set_why = [&](const std::string &text) {
       if (why != nullptr) {
@@ -1102,6 +1193,16 @@ namespace platf::linux_vr {
     if (cu.cuMemAllocPitch(&impl_->nv12, &impl_->pitch, request.width, static_cast<size_t>(request.height) * 3u / 2u, 16) != CUDA_SUCCESS) {
       impl_->nv12 = 0;
       return fail("cuMemAllocPitch failed");
+    }
+    // §VR-DUAL-CONSIST：先在 open() 配好釘住的縮圖緩衝（16 列），不要等到第一次取樣才配
+    // （cuMemHostAlloc 第一次要幾毫秒，會讓第一個 thumb= 爆到 4 ms）。
+    if (cu.cuMemHostAlloc != nullptr && cu.cuMemFreeHost != nullptr) {
+      void *pinned = nullptr;
+      const size_t bytes = static_cast<size_t>(16) * request.width;
+      if (cu.cuMemHostAlloc(&pinned, bytes, 0) == CUDA_SUCCESS) {
+        impl_->thumb_pinned = pinned;
+        impl_->thumb_pinned_bytes = bytes;
+      }
     }
 
     NVENCSTATUS open_status = NV_ENC_SUCCESS;
@@ -1562,7 +1663,7 @@ namespace platf::linux_vr {
     return ok;
   }
 
-  ConvertResult NvencCuda::convert_slot(int slot) {
+  ConvertResult NvencCuda::convert_slot(int slot, uint64_t consist_seq) {
     ConvertResult result;
     if (slot < 0 || slot >= 3 || impl_->slots[slot].surf == 0 || impl_->kernel == nullptr) {
       result.error = "convert_slot: slot is not imported";
@@ -1602,6 +1703,13 @@ namespace platf::linux_vr {
       result.luma = luma.mean;
       result.luma_max = luma.max;
       result.luma_full_range = impl_->params.full_range;
+      const Impl::ThumbSample thumb = impl_->sample_thumb(y_plane, consist_seq);  // §VR-DUAL-CONSIST：同一個序號兩眼一起取
+      if (thumb.ok) {
+        result.has_thumb = true;
+        result.thumb_seq = thumb.seq;
+        result.thumb_ms = thumb.ms;
+        result.thumb = thumb.thumb;
+      }
     }
     impl_->pop();
     if (synced != CUDA_SUCCESS) {
@@ -1653,10 +1761,10 @@ namespace platf::linux_vr {
     return impl_ != nullptr && impl_->tile_w > 0;
   }
 
-  ConvertResult NvencCuda::convert_slot_tiles(int slot, int org_x, int org_y, TileCrop *crop_out) {
+  ConvertResult NvencCuda::convert_slot_tiles(int slot, int org_x, int org_y, TileCrop *crop_out, uint64_t consist_seq) {
     ConvertResult result;
     if (impl_->tile_w == 0 || impl_->kernel_tile == nullptr) {
-      return convert_slot(slot);
+      return convert_slot(slot, consist_seq);
     }
     if (slot < 0 || slot >= 3 || impl_->slots[slot].surf == 0) {
       result.error = "convert_slot_tiles: slot is not imported";
@@ -1722,6 +1830,13 @@ namespace platf::linux_vr {
       result.luma = luma.mean;
       result.luma_max = luma.max;
       result.luma_full_range = impl_->params.full_range;
+      const Impl::ThumbSample thumb = impl_->sample_thumb(y_plane, consist_seq);  // §VR-DUAL-CONSIST：同一個序號兩眼一起取
+      if (thumb.ok) {
+        result.has_thumb = true;
+        result.thumb_seq = thumb.seq;
+        result.thumb_ms = thumb.ms;
+        result.thumb = thumb.thumb;
+      }
     }
     impl_->pop();
     if (synced != CUDA_SUCCESS) {
@@ -2031,6 +2146,14 @@ namespace platf::linux_vr {
       cu.cuStreamDestroy(impl_->stream);
       impl_->stream = nullptr;
     }
+    // §VR-DUAL-CONSIST：stream 銷毀（會等排隊的複製做完）之後才放掉釘住的緩衝。
+    if (impl_->thumb_pinned != nullptr && cu.cuMemFreeHost != nullptr) {
+      cu.cuMemFreeHost(impl_->thumb_pinned);
+    }
+    impl_->thumb_pinned = nullptr;
+    impl_->thumb_pinned_bytes = 0;
+    impl_->thumb_rows.clear();
+    impl_->thumb_rows.shrink_to_fit();
     if (pushed) {
       impl_->pop();
     }
@@ -2060,3 +2183,7 @@ namespace platf::linux_vr {
   }
 
 }  // namespace platf::linux_vr
+
+
+
+

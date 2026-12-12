@@ -139,6 +139,7 @@ namespace vr::compat {
     int gpus = 1;
     pair_e pair = pair_e::none;
     std::optional<double> single_fps;  ///< §VR-COMPAT：若已知此 build 的單卡基準幀率則附加 single=
+    std::string consist;  ///< §VR-DUAL-CONSIST：ok／warn／bad（只有一卡一眼場次有；空＝沒有取樣）
   };
 
   /// 記錄一項失敗檢查名稱：過濾不安全字元、去重、保留發生順序、最多 6 個
@@ -224,6 +225,18 @@ namespace vr::compat {
     out += " split=" + split_str;
     out += " gpus=" + std::to_string(gpus);
     out += " pair=" + std::string(pair_name(o.pair));
+    if (!o.consist.empty()) {
+      std::string consist_v;
+      for (const char c : o.consist) {
+        if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-') {
+          consist_v.push_back(c);
+        }
+      }
+      if (!consist_v.empty()) {
+        out += " consist=";
+        out += consist_v;
+      }
+    }
     if (o.single_fps && std::isfinite(*o.single_fps) && *o.single_fps > 0.0) {
       char buf[32] {};
       const double clamped = std::min(*o.single_fps, 9999.9);

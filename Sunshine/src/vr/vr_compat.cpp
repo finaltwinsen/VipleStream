@@ -10,6 +10,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <fstream>
+#include <future>
 #include <map>
 #include <mutex>
 #include <sstream>
@@ -17,6 +18,7 @@
 #include <vector>
 
 // local includes
+#include "src/config.h"
 #include "src/logging.h"
 #include "src/platform/common.h"
 #include "vr_compat_host.h"
@@ -39,6 +41,14 @@ namespace vr::compat {
     std::atomic<int64_t> g_luma_last_ns {0};
     std::atomic<int64_t> g_luma_log_ns {0};
     std::atomic<bool> g_luma_bright {false};
+
+    // §VR-DUAL-CONSIST：兩眼一致性的狀態（取樣在任何執行緒；編排器只讀）
+    std::mutex g_consist_mtx;
+    consist_tracker_t g_consist;
+    bool g_consist_available = false;
+    consist_status_e g_consist_last = consist_status_e::ok;
+    double g_consist_last_ratio = 0.0;
+    double g_consist_last_corr = 0.0;
 
     int64_t steady_ns() {
       return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
@@ -364,6 +374,104 @@ namespace vr::compat {
     s.available = first != 0;
     s.bright_seen = g_luma_bright.load(std::memory_order_relaxed);
     s.dark_ms = !s.available || s.bright_seen ? -1 : (last - first) / 1000000;
+    return s;
+  }
+
+  // ── §VR-DUAL-CONSIST：兩眼一致性 ──────────────────────────────────────────
+
+  consist_limits_t dual_consist_limits() {
+    consist_limits_t lim {};
+    lim.min_ratio = ::config::vr.dual_consist_min_ratio;
+    lim.min_corr = ::config::vr.dual_consist_min_corr;
+    lim.warn_after = ::config::vr.dual_consist_warn_after;
+    if (!(lim.min_ratio > 0.05 && lim.min_ratio < 1.0)) {
+      lim.min_ratio = consist_limits_t {}.min_ratio;
+    }
+    if (!(lim.min_corr > 0.0 && lim.min_corr <= 1.0)) {
+      lim.min_corr = consist_limits_t {}.min_corr;
+    }
+    // 舊的區塊 p25 只記錄（正常一卡一眼會低到 0.01）；判定改用梯度區塊相關，門檻是固定 0.25，
+    // 不跟著 min_corr 走（min_corr 0.50 的 0.6 倍是 0.30，C3 實測太嚴）。
+    lim.min_block_corr = lim.min_corr * 0.6;
+    return lim;
+  }
+
+  void note_dual_thumbs(const thumb_t &left, const thumb_t &right, double thumb_ms) {
+    // 比對（21 個水平位移的相關係數）放到背景執行緒，不佔轉換／編碼那條執行緒；上一個還在跑就跳過這一組
+    static std::future<void> job;
+    if (job.valid() && job.wait_for(std::chrono::milliseconds(0)) != std::future_status::ready) {
+      return;
+    }
+    if (job.valid()) {
+      job.get();
+    }
+    try {
+      job = std::async(std::launch::async, [left, right, thumb_ms] {
+      const consist_limits_t lim = dual_consist_limits();
+      const consist_compare_t cmp = compare_thumbs(left, right, lim);
+      consist_sample_t s;
+      s.now_ms = steady_ms();
+      s.ok = cmp.status == consist_status_e::ok;
+      s.ratio = cmp.ratio;
+      s.corr = cmp.corr;
+      s.corr_raw = cmp.corr_raw;
+      s.block_corr = cmp.block_corr;
+      s.block_corr_p50 = cmp.block_corr_p50;
+      s.block_valid = cmp.block_valid;
+      s.grad_corr = cmp.grad_corr;
+      s.grad_valid = cmp.grad_valid;
+      s.shift = cmp.shift;
+      s.mean_l = cmp.mean_l;
+      s.mean_r = cmp.mean_r;
+      s.status = cmp.status;
+      s.thumb_ms = thumb_ms;
+
+      std::lock_guard lk(g_consist_mtx);
+      g_consist_available = true;
+      g_consist_last = cmp.status;
+      g_consist_last_ratio = cmp.ratio;
+      g_consist_last_corr = cmp.corr;
+      const consist_tick_t t = g_consist.on_sample(s, lim);
+      if (!s.ok) {
+        BOOST_LOG(info) << format_consist_sample(s, t.bad_streak);
+      } else if (::config::vr.dual_consist_log_samples) {
+        BOOST_LOG(info) << format_consist_sample(s, t.bad_streak);
+      } else {
+        BOOST_LOG(debug) << format_consist_sample(s, t.bad_streak);
+      }
+      if (t.log_warning) {
+        BOOST_LOG(warning) << format_consist_warning(s, t.bad_streak, g_consist.warnings);
+      }
+      if (t.log_summary) {
+        BOOST_LOG(info) << format_consist_summary(t.window, g_consist.warnings);
+      }
+    });
+    } catch (...) {
+      // 背景工作建立失敗（資源不足）：這一組就跳過，不影響串流
+    }
+  }
+
+  void reset_dual_consist() {
+    std::lock_guard lk(g_consist_mtx);
+    g_consist.reset();
+    g_consist_available = false;
+    g_consist_last = consist_status_e::ok;
+    g_consist_last_ratio = 0.0;
+    g_consist_last_corr = 0.0;
+  }
+
+  consist_state_t dual_consist_state() {
+    std::lock_guard lk(g_consist_mtx);
+    consist_state_t s;
+    s.available = g_consist_available;
+    s.samples = g_consist.samples;
+    s.bad_samples = g_consist.bad_samples;
+    s.warnings = g_consist.warnings;
+    s.any_bad = g_consist.any_bad;
+    s.any_warning = g_consist.any_warning;
+    s.last = g_consist_last;
+    s.last_ratio = g_consist_last_ratio;
+    s.last_corr = g_consist_last_corr;
     return s;
   }
 

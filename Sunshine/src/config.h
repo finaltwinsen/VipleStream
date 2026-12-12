@@ -505,6 +505,16 @@ namespace config {
     /// 啟用時，效能相關檢查（dual_slower 與 layer 分眼統計 dual_not_splitting）會記 failed.dual、退回單卡並擋下
     /// 同一 build 的雙卡；停用時只測只記 log。安全性／正確性檢查無論如何皆照常運作。
     ::vr::compat::perf_fallback_mode_e compat_perf_fallback = ::vr::compat::perf_fallback_mode_e::automatic;
+    /// §VR-DUAL-CONSIST（2026-12-12）：兩眼一致性檢查的門檻（見 vr/vr_dual_consist.h；預設值由 CachyOS 白名單遊戲的
+    /// 一卡一眼正常場次分布訂）。min_ratio＝右／左平均亮度比下限（上限是倒數）；min_corr＝容許水平位移後的相關係數下限；
+    /// warn_after＝連續幾次不一致才印警告（約 2 秒一次）。
+    /// 12-13 CachyOS 實測（ETT／Moss II／Toy Trains／Pixel Dungeon，73 個有內容的樣本）：亮度比 p1=0.98、p99=1.02，
+    /// 相關係數 p1=0.61（Pixel Dungeon 的高頻場景）、p99=0.92；留餘裕後取 0.85／0.50（見報告）。
+    double dual_consist_min_ratio = 0.85;
+    double dual_consist_min_corr = 0.50;
+    int dual_consist_warn_after = 5;
+    /// 開發用：每個樣本都印一行（調門檻時開，預設關；正式只印每 10 秒摘要與警告）
+    bool dual_consist_log_samples = false;
 
     /// §VR-FENCE-LATE（2026-10-09）：vr_capture_late（2.0.30 起 enabled 預設）。enabled＝擷取端等 driver 的 fence 逾時後不丟這一張，
     /// 繼續等到它到值或超過等待預算（晚到照收）；拆線改由「完成值 3 s 不動」「5 s 沒有一張複製成功」判定並有退避，

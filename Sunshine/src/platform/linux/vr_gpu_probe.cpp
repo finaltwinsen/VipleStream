@@ -6,10 +6,13 @@
 #include "src/platform/linux/vr_gpu_probe.h"
 
 #include "src/platform/linux/vr_linux_log.h"
+#include "src/platform/linux/vr_linux_ipc.h"
+#include "src/platform/linux/nvenc_cuda.h"
 #include "src/platform/linux/vr_pcie_sysfs.h"
 
 #include <atomic>
 #include <chrono>
+#include <cstdio>
 #include <cstring>
 #include <mutex>
 #include <thread>
@@ -215,9 +218,11 @@ namespace platf::linux_vr {
     nvmlReturn_t (*set_free)(nvmlEventSet_t) = nullptr;
     nvmlReturn_t (*reg)(nvmlDevice_t, unsigned long long, nvmlEventSet_t) = nullptr;
     nvmlReturn_t (*wait)(nvmlEventSet_t, nvmlEventData_t *, unsigned int) = nullptr;
+    nvmlReturn_t (*pci_info)(nvmlDevice_t, nvmlPciInfo_t *) = nullptr;  ///< §XID-ATTRIB：事件那張卡的 PCI
     bool inited = false;
     nvmlEventSet_t set = nullptr;
     std::vector<nvmlDevice_t> devs;
+    std::vector<std::string> pci;  ///< 跟 devs 對齊（"00000000:01:00.0"；查不到＝空字串）
     std::thread thread;
     std::atomic<bool> quit {false};
     std::mutex mu;
@@ -260,9 +265,12 @@ namespace platf::linux_vr {
         for (size_t i = 0; i < devs.size(); ++i) {
           if (devs[i] == ev.device) {
             x.gpu_index = (unsigned int) i;
+            if (i < pci.size()) {
+              x.pci = pci[i];
+            }
           }
         }
-        BOOST_LOG(error) << "[VIPLE-VR-DUAL] Xid " << x.xid << " on GPU " << (int) x.gpu_index;
+        BOOST_LOG(error) << "[VIPLE-VR-DUAL] Xid " << x.xid << " on GPU " << (int) x.gpu_index << " pci=" << (x.pci.empty() ? "?" : x.pci);
         std::lock_guard lk(mu);
         pending.push_back(x);
       }
@@ -294,6 +302,10 @@ namespace platf::linux_vr {
     p->set_free = (decltype(p->set_free)) dlsym(p->lib, "nvmlEventSetFree");
     p->reg = (decltype(p->reg)) dlsym(p->lib, "nvmlDeviceRegisterEvents");
     p->wait = (decltype(p->wait)) dlsym(p->lib, "nvmlEventSetWait_v2");
+    p->pci_info = (decltype(p->pci_info)) dlsym(p->lib, "nvmlDeviceGetPciInfo_v3");
+    if (!p->pci_info) {
+      p->pci_info = (decltype(p->pci_info)) dlsym(p->lib, "nvmlDeviceGetPciInfo_v2");
+    }
     if (!p->wait) {
       p->wait = (decltype(p->wait)) dlsym(p->lib, "nvmlEventSetWait");
     }
@@ -320,10 +332,23 @@ namespace platf::linux_vr {
       nvmlDevice_t d = nullptr;
       if (p->handle(i, &d) != NVML_SUCCESS) {
         p->devs.push_back(nullptr);
+        p->pci.emplace_back();
         fails += " gpu" + std::to_string(i) + ":no-handle";
         continue;
       }
       p->devs.push_back(d);
+      std::string pci;
+      nvmlPciInfo_t pi {};
+      if (p->pci_info && p->pci_info(d, &pi) == NVML_SUCCESS) {
+        char buf[40];
+        if (pi.busId[0] != '\0') {
+          pci = pi.busId;
+        } else {
+          std::snprintf(buf, sizeof(buf), "%04x:%02x:%02x.0", pi.domain, pi.bus, pi.device);
+          pci = buf;
+        }
+      }
+      p->pci.push_back(pci);
       const nvmlReturn_t r = p->reg(d, nvmlEventTypeXidCriticalError, p->set);
       if (r == NVML_SUCCESS) {
         ++registered;
@@ -623,6 +648,39 @@ namespace platf::linux_vr {
     shutdown();
     close_lib();
     return res;
+  }
+
+  // §XID-ATTRIB：右眼編碼器那張卡的 PCI 位址。右眼編碼器跟著右眼的擷取環走（layer 送來的 device UUID），
+  // 所以先用 UUID 對到 CUDA 裝置，再問它的 PCI 位址。
+  bool second_eye_gpu_pci(std::string *out, std::string *why) {
+    auto say = [&](const std::string &s) {
+      if (why) {
+        *why = s;
+      }
+    };
+    if (out) {
+      out->clear();
+    }
+    uint8_t uuid[16] {};
+    if (!capture_second_gpu_uuid(uuid)) {
+      say("no second-eye capture GPU UUID yet");
+      return false;
+    }
+    std::string err;
+    const int dev = NvencCuda::find_device_by_uuid(uuid, nullptr, 0, &err);
+    if (dev < 0) {
+      say("the second-eye capture GPU has no CUDA device (" + err + ")");
+      return false;
+    }
+    char pci[32] = {};
+    if (!NvencCuda::device_pci_bus_id(dev, pci, sizeof(pci))) {
+      say("cuDeviceGetPCIBusId failed for CUDA device " + std::to_string(dev));
+      return false;
+    }
+    if (out) {
+      *out = pci;
+    }
+    return true;
   }
 
 }  // namespace platf::linux_vr

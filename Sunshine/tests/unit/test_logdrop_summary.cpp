@@ -58,3 +58,18 @@ TEST(LogdropSummaryVrCompat, KeepCharsFiltersUnsafeCharactersAndSkipsMalformed) 
   // 正常無行時的輸出為空（build_summary 不輸出 vrCompat=）
   EXPECT_EQ(ld::build_vr_compat_summary({}), "");
 }
+
+TEST(LogdropSummaryVrCompat, ConsistFieldIsAppendedForDualSessions) {
+  std::vector<ld::vr_compat_entry_t> entries;
+  ld::scan_vr_compat_line(
+    "[VIPLE-VR-COMPAT] outcome appid=1002 build=1 os=linux shim=xrizer first=dual final=dual result=ok checks=dual_inconsistent streamed=30 fps=- split=500 gpus=2 pair=dual consist=bad",
+    entries);
+  ld::scan_vr_compat_line(
+    "[VIPLE-VR-COMPAT] outcome appid=1003 build=2 os=linux shim=xrizer first=dual final=dual result=ok checks=- streamed=30 fps=- split=500 gpus=2 pair=dual consist=ok",
+    entries);
+  // 沒有 consist= 的舊行維持三段格式
+  ld::scan_vr_compat_line(
+    "[VIPLE-VR-COMPAT] outcome appid=1004 build=3 os=linux shim=xrizer first=runtime final=runtime result=ok checks=- streamed=30 fps=- split=- gpus=1 pair=-",
+    entries);
+  EXPECT_EQ(ld::build_vr_compat_summary(entries), "1002:dual:ok:bad,1003:dual:ok:ok,1004:runtime:ok");
+}

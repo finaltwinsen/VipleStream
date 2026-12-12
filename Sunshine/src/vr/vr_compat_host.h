@@ -21,6 +21,7 @@
 // local includes
 #include "vr_compat.h"
 #include "vr_compat_health.h"
+#include "vr_dual_consist.h"
 
 namespace vr::compat {
 
@@ -78,6 +79,28 @@ namespace vr::compat {
 
   void reset_luma();
   luma_state_t luma_state();
+
+  // ── §VR-DUAL-CONSIST：兩眼一致性（擷取／編碼端取樣，任何執行緒）────────────
+
+  /// 一組左右眼縮圖（64×64，見 vr_dual_consist.h）。thumb_ms＝這一組取樣的成本（毫秒，只做記錄）。
+  void note_dual_thumbs(const thumb_t &left, const thumb_t &right, double thumb_ms = 0.0);
+
+  struct consist_state_t {
+    bool available = false;    ///< reset 之後收過樣本
+    uint32_t samples = 0;
+    uint32_t bad_samples = 0;
+    uint32_t warnings = 0;
+    bool any_bad = false;      ///< 至少一次不一致（consist=warn）
+    bool any_warning = false;  ///< 至少一次「連續 N 次不一致」（consist=bad）
+    consist_status_e last = consist_status_e::ok;
+    double last_ratio = 0.0;
+    double last_corr = 0.0;
+  };
+
+  void reset_dual_consist();
+  consist_state_t dual_consist_state();
+  /// 目前使用的門檻（給 log／測試）
+  consist_limits_t dual_consist_limits();
 
   // ── 轉換層 log（編排執行緒）─────────────────────────────────────────────
 

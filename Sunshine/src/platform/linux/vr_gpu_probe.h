@@ -27,10 +27,15 @@ namespace platf::linux_vr {
   /// 探一次（約幾十毫秒）；結果快取 30 秒
   dual_gpu_probe_t probe_dual_gpu();
 
+  /// §XID-ATTRIB：右眼編碼器那張卡的 PCI 位址（"0000:01:00.0" 這種字串）。查不到回 false、*why 放原因。
+  /// Linux／Windows 共用同一支介面，實作在各自的 vr_gpu_probe.cpp／vr_win_gpu_probe.cpp。
+  bool second_eye_gpu_pci(std::string *out, std::string *why = nullptr);
+
   /// §VR-DUALGPU B5：顯示卡的 Xid（驅動回報的 GPU 錯誤）
   struct xid_event_t {
-    unsigned int gpu_index = 0;  ///< NVML 編號
+    unsigned int gpu_index = 0;      ///< NVML 編號
     unsigned long long xid = 0;
+    std::string pci;                 ///< 出事那張卡的 PCI 位址（NVML busId；查不到＝空）。§XID-ATTRIB：跟右眼編碼器那張卡比對
   };
 
   /**

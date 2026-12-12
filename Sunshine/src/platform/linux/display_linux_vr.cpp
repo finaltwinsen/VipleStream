@@ -876,6 +876,8 @@ namespace platf::linux_vr {
       DualMode mode = DualMode::Pattern;
       bool pattern = true;  ///< 這一幀兩隻眼都送等待畫面（純黑）
       DualTimes times;
+      // §VR-DUAL-CONSIST：兩眼共用的 2 秒取樣排程。由下面的 convert 迴圈每幀問一次，序號同時交給兩隻眼。
+      vr::compat::dual_sample_scheduler_t consist_sched;
       int64_t frame_submit_ns = 0;
       int64_t frame_ready_ns = 0;
       uint64_t frame_tick = 0;
@@ -1042,6 +1044,10 @@ namespace platf::linux_vr {
                             vr->holds[vr->eye_hold[0]].active && vr->holds[vr->eye_hold[1]].active;
         if (usable) {
           bool ok[2] = {false, false};
+          ConvertResult res[2];
+          // §VR-DUAL-CONSIST：同一個迴圈決定這一幀要不要取樣，序號同時交給兩隻眼（同一幀一對，不再靠兩眼各自計時）。
+          const int64_t consist_now_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+          const uint64_t consist_seq = consist_sched.due(consist_now_ns);
           // §VR-DUAL-TILES：擷取端沒算位置（不該發生）就用正前方
           int org[2][2];
           for (int i = 0; i < 2; ++i) {
@@ -1051,13 +1057,14 @@ namespace platf::linux_vr {
           auto one = [&](int index) {
             const int hold = vr->eye_hold[index];
             const ConvertResult converted = tile_w > 0 ?
-                                              eye[index].enc.convert_slot_tiles(static_cast<int>(vr->holds[hold].slot), org[index][0], org[index][1], &last_crop[index]) :
-                                              eye[index].enc.convert_slot(static_cast<int>(vr->holds[hold].slot));
+                                              eye[index].enc.convert_slot_tiles(static_cast<int>(vr->holds[hold].slot), org[index][0], org[index][1], &last_crop[index], consist_seq) :
+                                              eye[index].enc.convert_slot(static_cast<int>(vr->holds[hold].slot), consist_seq);
             // 各有各的 slot 時，這隻眼讀完就還，不等另一張卡。
             if (!vr->shared_hold) {
               vr->release_hold(hold);
             }
             ok[index] = converted.ok;
+            res[index] = converted;
             times.convert_ms[index] = converted.convert_ms;
             if (converted.ok && converted.luma >= 0 && converted.luma_max >= 0) {
               // §VR-COMPAT：雙卡（一卡一眼）同樣餵給黑畫面檢查，避免全黑串流仍判為 works
@@ -1073,6 +1080,10 @@ namespace platf::linux_vr {
           one(0);
           worker.wait();
           if (ok[0] && ok[1]) {
+            // §VR-DUAL-CONSIST：兩眼的縮圖帶同一個取樣序號才是同一幀的一對；一眼取樣失敗就跳過這一對。
+            if (res[0].has_thumb && res[1].has_thumb && res[0].thumb_seq != 0 && res[0].thumb_seq == res[1].thumb_seq) {
+              ::vr::compat::note_dual_thumbs(res[0].thumb, res[1].thumb, res[0].thumb_ms + res[1].thumb_ms);
+            }
             eye[0].has_picture = eye[1].has_picture = true;
             fresh = true;  // §VR-DUAL-PIPE：新的一張在後面那塊，encode_one 送出時兩眼一起換到前面
             std::memcpy(pic_org, org, sizeof(pic_org));

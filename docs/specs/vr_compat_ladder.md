@@ -283,5 +283,6 @@ Windows host（RTX 5060 Ti＋GTX 1660 Ti）：
 - `result`：`ok`＝`final` 記成可用；`fallback`＝同次啟動有退階且最後可用；`failed`＝最後一階仍失敗；`aborted`＝判定前就結束（使用者／client 停止或 server 關閉）。
 - `checks`：啟動期間發生的失敗健康檢查名稱（去重、依發生順序、最多 6 個，無則 `-`）。
 - `streamed`／`fps`／`split`：`final` 那一階的串流秒數、平均幀率（SteamVR 由 `bridge::capture_health().pushed_fps` 取樣；runtime／雙卡路徑由 `capture_pushed_stats()` 與 `compute_mean_fps()` 依推出幀數與跨距計算，無足夠資料時 `-`）、`final=dual` 時最後一則分眼統計的 `split_permille`（非 dual 時 `-`）。若此 build 已有單卡基準則附加 `single=<基準>`。
+- `consist`：§VR-DUAL-CONSIST 的兩眼一致性（只有 `final=dual` 且場次中有取樣時才有）：`ok`＝全部一致、`warn`＝零星不一致、`bad`＝曾有連續 N 次不一致（`checks` 會同時帶 `dual_inconsistent`）。先只記錄、不自動退回單卡，門檻 `vr_dual_consist_min_ratio`／`vr_dual_consist_min_corr`／`vr_dual_consist_warn_after` 在 `sunshine.conf`。
 - 隱私：不含路徑、使用者名稱、主機名稱、遊戲名稱或自由文字；`build` 僅留數字、`checks` 僅留 `[a-z0-9_-]`。
-- 匿名 log 摘要：`logdrop.cpp` 的 `scan_summary_body()` 掃描 `[VIPLE-VR-COMPAT] outcome` 行，`build_summary()` 以 `keep_chars()` 過濾後在 `# summary:` 加上 `vrCompat=<appid>:<final>:<result>[,…]`（依出現順序、最多 8 筆）。PCVR 串流場次結束後經 `rtsp.cpp` → `stream::session::join()`（`stream.cpp`）呼叫 `logdrop::auto_upload_async("session-end")`，沿用原本同意設定與節流上限。
+- 匿名 log 摘要：`logdrop.cpp` 的 `scan_summary_body()` 掃描 `[VIPLE-VR-COMPAT] outcome` 行，`build_summary()` 以 `keep_chars()` 過濾後在 `# summary:` 加上 `vrCompat=<appid>:<final>:<result>[:<consist>][,…]`（依出現順序、最多 8 筆；consist 只有一卡一眼場次才有）。PCVR 串流場次結束後經 `rtsp.cpp` → `stream::session::join()`（`stream.cpp`）呼叫 `logdrop::auto_upload_async("session-end")`，沿用原本同意設定與節流上限。

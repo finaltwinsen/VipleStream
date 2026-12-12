@@ -82,6 +82,7 @@ namespace logdrop {
       std::string appid;
       std::string final_step;
       std::string result;
+      std::string consist;  ///< §VR-DUAL-CONSIST：ok／warn／bad（一卡一眼場次才有）
     };
 
     inline constexpr std::size_t kMaxVrCompatEntries = 8;
@@ -116,6 +117,8 @@ namespace logdrop {
           entry.final_step = std::string {tok.substr(6)};
         } else if (tok.size() > 7 && tok.substr(0, 7) == "result=") {
           entry.result = std::string {tok.substr(7)};
+        } else if (tok.size() > 8 && tok.substr(0, 8) == "consist=") {
+          entry.consist = std::string {tok.substr(8)};
         }
       }
       if (!keep_chars(entry.appid, "0123456789", 16).empty() &&
@@ -147,6 +150,12 @@ namespace logdrop {
         out += final_step;
         out.push_back(':');
         out += result;
+        // §VR-DUAL-CONSIST：一卡一眼場次的一致性結果（沒有取樣就不加，維持舊格式）
+        const auto consist = keep_chars(e.consist, "abcdefghijklmnopqrstuvwxyz0123456789_-", 16);
+        if (!consist.empty()) {
+          out.push_back(':');
+          out += consist;
+        }
         ++count;
       }
       return out;
