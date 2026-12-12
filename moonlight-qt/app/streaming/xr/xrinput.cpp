@@ -519,6 +519,18 @@ bool XrInput::create(XrInstance instance, XrSession session, const QStringList& 
                    {m_PadStickClick, "/user/hand/left/input/thumbstick/click"},
                    {m_PadStickClick, "/user/hand/right/input/thumbstick/click"},
                    {m_PadBack, "/user/hand/left/input/menu/click"}});
+#ifdef Q_OS_ANDROID
+    if (enabledExts.contains(QStringLiteral("XR_META_touch_controller_plus"))) {
+        suggestWithKb("/interaction_profiles/meta/touch_controller_plus", touchLike, "/user/hand/left/input/menu/click",
+                      {{m_PadA, "/user/hand/right/input/a/click"},
+                       {m_PadB, "/user/hand/right/input/b/click"},
+                       {m_PadX, "/user/hand/left/input/x/click"},
+                       {m_PadY, "/user/hand/left/input/y/click"},
+                       {m_PadStickClick, "/user/hand/left/input/thumbstick/click"},
+                       {m_PadStickClick, "/user/hand/right/input/thumbstick/click"},
+                       {m_PadBack, "/user/hand/left/input/menu/click"}});
+    }
+#endif
     suggestWithKb("/interaction_profiles/valve/index_controller",
             {{m_Aim, "/user/hand/left/input/aim/pose"},
              {m_Aim, "/user/hand/right/input/aim/pose"},
@@ -667,6 +679,9 @@ void XrInput::onProfileChanged()
             xrPathToString(m_Instance, st.interactionProfile, sizeof(buf), &n, buf);
         }
         SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-XR-INPUT] interaction profile %s: %s", h ? "right" : "left", buf);
+#ifdef Q_OS_ANDROID
+        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-QUEST-INPUT] interaction profile %s: %s", h ? "right" : "left", buf);
+#endif
     }
 }
 

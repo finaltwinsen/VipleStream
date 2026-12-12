@@ -245,6 +245,11 @@ bool XrVrControllers::create(XrInstance instance, XrSession session, const QStri
         });
         full.insert(full.end(), aim.begin(), aim.end());
         suggest("/interaction_profiles/oculus/touch_controller", full, core);
+#ifdef Q_OS_ANDROID
+        if (enabledExts.contains(QStringLiteral("XR_META_touch_controller_plus"))) {
+            suggest("/interaction_profiles/meta/touch_controller_plus", full, core);
+        }
+#endif
     }
     // ── valve/index_controller：兩手 a/b、system、trigger click/value/touch、squeeze value ──
     {
@@ -1128,6 +1133,11 @@ void XrVrControllers::fill(_VIPLE_VR_TRACKING* sample, XrSpace trackSpace, XrTim
                                         ((focused || m_TestInput) ? VIPLE_VR_CTRL_FOCUSED : 0));
         in.profile = m_Profile[h].load(std::memory_order_relaxed);  // M4a 收尾：server 選控制器外觀
         in.reserved = h == 0 ? m_Wheel.load(std::memory_order_relaxed) : 0;  // §VR-WHEEL：只放在左手
+#ifdef Q_OS_ANDROID
+        if (active) {
+            m_QuestPoseValid[h].fetch_add(1, std::memory_order_relaxed);
+        }
+#endif
         if (active) {
             // 2026-10-05：速度有效率與最大值（拍子外插只靠這兩個速度；無效時送 0＝SteamVR 不外插）
             const float lin = std::sqrt(hd.linVel[0] * hd.linVel[0] + hd.linVel[1] * hd.linVel[1] + hd.linVel[2] * hd.linVel[2]);
@@ -1141,6 +1151,9 @@ void XrVrControllers::fill(_VIPLE_VR_TRACKING* sample, XrSpace trackSpace, XrTim
             vs.angMax = (std::max)(vs.angMax, ang);
         }
     }
+#ifdef Q_OS_ANDROID
+    m_QuestPackets.fetch_add(1, std::memory_order_relaxed);
+#endif
 }
 
 void XrVrControllers::queueHaptic(uint8_t device, uint32_t durationUs, float frequencyHz, float amplitude)
@@ -1164,6 +1177,9 @@ void XrVrControllers::applyPendingHaptics()
         const int h = r.device == VIPLE_VR_POSE_RIGHT ? 1 : (r.device == VIPLE_VR_POSE_LEFT ? 0 : -1);
         if (h < 0 || m_Haptic == XR_NULL_HANDLE) {
             m_StatHapticFailed++;
+#ifdef Q_OS_ANDROID
+            m_QuestHapticFailed.fetch_add(1, std::memory_order_relaxed);
+#endif
             continue;
         }
         XrHapticActionInfo hai = xrStruct<XrHapticActionInfo>(XR_TYPE_HAPTIC_ACTION_INFO);
@@ -1179,9 +1195,15 @@ void XrVrControllers::applyPendingHaptics()
                                                   reinterpret_cast<const XrHapticBaseHeader*>(&vib));
         if (XR_SUCCEEDED(rr)) {
             m_StatHapticApplied++;
+#ifdef Q_OS_ANDROID
+            m_QuestHapticApplied.fetch_add(1, std::memory_order_relaxed);
+#endif
         }
         else {
             m_StatHapticFailed++;
+#ifdef Q_OS_ANDROID
+            m_QuestHapticFailed.fetch_add(1, std::memory_order_relaxed);
+#endif
             if (m_StatHapticFailed <= 3) {
                 SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VR-HAPTIC] xrApplyHapticFeedback(%s): %s",
                             handName(h), qUtf8Printable(xrStr(m_Instance, rr)));
@@ -1211,6 +1233,10 @@ void XrVrControllers::onProfileChanged()
         m_Profile[h].store(profile, std::memory_order_relaxed);
         SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VR-INPUT] interaction profile %s: %s (wire profile %u)",
                     handName(h), buf, static_cast<unsigned>(profile));
+#ifdef Q_OS_ANDROID
+        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-QUEST-INPUT] interaction profile %s: %s (wire profile %u)",
+                    handName(h), buf, static_cast<unsigned>(profile));
+#endif
     }
 }
 
@@ -1286,5 +1312,47 @@ QString XrVrControllers::takeStatsLine()
         .arg(m_TestInput ? QStringLiteral(" [dev test-input]") : QString())
         .arg(velLine);
 }
+
+#ifdef Q_OS_ANDROID
+QString XrVrControllers::takeQuestStatsLine(uint32_t hapticRx)
+{
+    const uint32_t pkts = m_QuestPackets.exchange(0, std::memory_order_relaxed);
+    const uint32_t validL = m_QuestPoseValid[0].exchange(0, std::memory_order_relaxed);
+    const uint32_t validR = m_QuestPoseValid[1].exchange(0, std::memory_order_relaxed);
+    const uint32_t hapOk = m_QuestHapticApplied.exchange(0, std::memory_order_relaxed);
+    const uint32_t hapFail = m_QuestHapticFailed.exchange(0, std::memory_order_relaxed);
+    const double pctL = pkts > 0 ? (100.0 * validL / pkts) : 0.0;
+    const double pctR = pkts > 0 ? (100.0 * validR / pkts) : 0.0;
+
+    // 每 10 秒順便問一次 runtime 目前選了哪個 interaction profile。onProfileChanged 只在
+    // FOCUSED 與 runtime 的 profile 變更事件時跑；手把睡著／喚醒不一定會產生事件，
+    // 由這裡補上最新值，profile 一變就印一行（Quest 3 應該會從 (none) 變成
+    // /interaction_profiles/meta/touch_controller_plus）。
+    for (int h = 0; h < 2; h++) {
+        XrInteractionProfileState st = xrStruct<XrInteractionProfileState>(XR_TYPE_INTERACTION_PROFILE_STATE);
+        if (XR_FAILED(xrGetCurrentInteractionProfile(m_Session, m_Hands[h], &st))) {
+            continue;
+        }
+        char buf[XR_MAX_PATH_LENGTH] = "(none)";
+        uint32_t n = 0;
+        if (st.interactionProfile != XR_NULL_PATH) {
+            xrPathToString(m_Instance, st.interactionProfile, sizeof(buf), &n, buf);
+        }
+        const QString name = QString::fromUtf8(buf);
+        if (name != m_QuestProfileName[h]) {
+            m_QuestProfileName[h] = name;
+            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-QUEST-INPUT] interaction profile %s: %s",
+                        handName(h), buf);
+        }
+    }
+
+    return QStringLiteral("poseValid L=%1/%2 (%3%) R=%4/%5 (%6%) packets=%7 hapticRx=%8 hapticOut=%9 failed=%10 "
+                          "profile L=%11 R=%12")
+        .arg(validL).arg(pkts).arg(pctL, 0, 'f', 1)
+        .arg(validR).arg(pkts).arg(pctR, 0, 'f', 1)
+        .arg(pkts).arg(hapticRx).arg(hapOk).arg(hapFail)
+        .arg(m_QuestProfileName[0], m_QuestProfileName[1]);
+}
+#endif
 
 #endif // HAVE_OPENXR

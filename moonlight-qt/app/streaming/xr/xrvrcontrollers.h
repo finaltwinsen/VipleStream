@@ -78,7 +78,9 @@ public:
 
     void onProfileChanged();
     QString takeStatsLine();
-
+#ifdef Q_OS_ANDROID
+    QString takeQuestStatsLine(uint32_t hapticRx);
+#endif
     // §VR-WHEEL：方向盤模式。wire＝input[0].reserved 的值（VIPLE_VR_WHEEL_ON | 轉向範圍/10，0＝關）；
     // toggled：兩支搖桿同時按住 1.5 秒切換時呼叫（frame thread），空＝不偵測快捷鍵
     void setWheel(uint8_t wire, std::function<void(bool on)> toggled);
@@ -262,6 +264,14 @@ private:
         float linMax = 0.0f;  // m/s
         float angMax = 0.0f;  // rad/s
     } m_VelStat[2];
+#ifdef Q_OS_ANDROID
+    std::atomic<uint32_t> m_QuestPackets{0};
+    std::atomic<uint32_t> m_QuestPoseValid[2]{{0}, {0}};
+    std::atomic<uint32_t> m_QuestHapticApplied{0};
+    std::atomic<uint32_t> m_QuestHapticFailed{0};
+    // 最近一次的 interaction profile 路徑字串（frame thread 更新、frame thread 讀）
+    QString m_QuestProfileName[2];
+#endif
 };
 
 #endif // HAVE_OPENXR

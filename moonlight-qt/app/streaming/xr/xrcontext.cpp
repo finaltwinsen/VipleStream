@@ -72,6 +72,7 @@ const char* const kExtQpc = "XR_KHR_win32_convert_performance_counter_time";
 const char* const kExtEyeGaze = "XR_EXT_eye_gaze_interaction";
 #ifdef Q_OS_ANDROID
 const char* const kExtAndroidCreateInstance = "XR_KHR_android_create_instance";
+const char* const kExtTouchControllerPlus = "XR_META_touch_controller_plus";
 
 // XR loader 初始化只做一次（整個行程留著 Application context global ref）
 std::mutex g_XrAndroidLoaderMu;
@@ -982,7 +983,7 @@ bool XrContext::createInstance(QString* error)
         return false;
     }
     enable.push_back(kExtAndroidCreateInstance);
-    for (const char* opt : {kExtRefresh, kExtCylinder, kExtLocalFloor}) {
+    for (const char* opt : {kExtRefresh, kExtCylinder, kExtLocalFloor, kExtTouchControllerPlus}) {
         if (has(opt)) {
             enable.push_back(opt);
         }
@@ -2069,6 +2070,14 @@ void XrContext::handleStateChange(XrSessionState state)
 #ifdef Q_OS_ANDROID
     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-QUEST-XR] session state %s -> %s",
                 sessionStateName(m_State.load()), sessionStateName(state));
+    if (state == XR_SESSION_STATE_FOCUSED) {
+        if (m_VrCtl != nullptr) {
+            m_VrCtl->onProfileChanged();
+        }
+        if (m_Input != nullptr) {
+            m_Input->onProfileChanged();
+        }
+    }
 #endif
     if (state == XR_SESSION_STATE_VISIBLE || state == XR_SESSION_STATE_FOCUSED) {
         // §VR-LAUNCHER：GUI（父行程）讀 stderr，知道 VR 畫面什麼時候接手（決定主視窗什麼時候讓開）
@@ -2939,6 +2948,10 @@ bool XrContext::maybeLogStats(uint64_t nowNs, bool deferPrint)
     }
     if (m_VrCtl != nullptr) {
         m_AsyncLog.postf("[VIPLE-VR-INPUT] 10s %s", qUtf8Printable(m_VrCtl->takeStatsLine()));
+#ifdef Q_OS_ANDROID
+        m_AsyncLog.postf("[VIPLE-QUEST-INPUT] 10s %s",
+                         qUtf8Printable(m_VrCtl->takeQuestStatsLine(m_QuestHapticRx.exchange(0, std::memory_order_relaxed))));
+#endif
     }
     byLap(3);
     return true;

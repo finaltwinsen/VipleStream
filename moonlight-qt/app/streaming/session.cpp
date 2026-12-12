@@ -1442,6 +1442,11 @@ void Session::handleVrMessage(const uint8_t* tlv, int length)
                 memset(&h, 0, sizeof(h));
                 memcpy(&h, payload, (std::min)((size_t)len, sizeof(h)));
                 m_VrHapticRx++;
+#if defined(Q_OS_ANDROID) && defined(HAVE_OPENXR)
+                if (m_XrPcvr && m_XrContext != nullptr) {
+                    m_XrContext->noteQuestHapticRx();
+                }
+#endif
 
                 // §VR-HAPTIC-REDUNDANT：去重（分左右手，32-bit 序號安全迴繞比對）。device 是 VIPLE_VR_POSE_LEFT(1)／RIGHT(2)
                 const unsigned dev = (unsigned)h.device - VIPLE_VR_POSE_LEFT;

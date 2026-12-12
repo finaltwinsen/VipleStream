@@ -311,6 +311,9 @@ public:
     // M4a R2：main thread 放進 haptic 佇列，XR frame thread 呼叫 xrApplyHapticFeedback。
     // device 1＝左、2＝右（VIPLE_VR_POSE_LEFT/RIGHT）
     void queueHaptic(uint8_t device, uint32_t durationUs, float frequencyHz, float amplitude);
+#ifdef Q_OS_ANDROID
+    void noteQuestHapticRx() { m_QuestHapticRx.fetch_add(1, std::memory_order_relaxed); }
+#endif
     // §VR-FOVEA：server 在協商回應裡確認的注視點編碼強度（%，100＝關）。main thread 在 /launch 之後設，frame thread 讀
     void setPcvrFoveation(int pct) { m_PcvrFoveaPct.store(pct, std::memory_order_relaxed); }
     // §VR-FOVEA-INSET：server 回的 foveaInset（u0×10000，0＝三次曲線）
@@ -1214,4 +1217,7 @@ private:
     void pcvrFlightResolvePending(uint64_t nowUs);
     // frame thread，這一格送出去之後：記這一格顯示了哪一張，印延後到這裡的 log
     void pcvrFlightAfterFrame(bool latched, uint64_t seq);
+#ifdef Q_OS_ANDROID
+    std::atomic<uint32_t> m_QuestHapticRx{0};
+#endif
 };

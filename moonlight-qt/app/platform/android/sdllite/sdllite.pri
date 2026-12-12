@@ -7,7 +7,7 @@ SOURCES += \
     $$PWD/sdllite_core.cpp \
     $$PWD/sdllite_thread.cpp \
     $$PWD/sdllite_events_timer.cpp \
-    $$PWD/sdllite_audio_stub.cpp \
+    $$PWD/sdllite_audio.cpp \
     $$PWD/sdllite_stubs.cpp
 
-LIBS += -llog
+LIBS += -llog -laaudio

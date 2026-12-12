@@ -185,12 +185,8 @@ int SDLCALL SDL_InitSubSystem(Uint32 flags) {
     std::lock_guard<std::mutex> lock(g_InitMutex);
     (void)g_MainReady;
 
-    // 音訊子系統於 P2 實作 AAudio，P0 一律回報未實作
-    if (flags & SDL_INIT_AUDIO) {
-        return SDL_SetError("audio not implemented on Quest yet");
-    }
-    // SDL_INIT_TIMER、SDL_INIT_EVENTS 與無頭虛擬視窗 SDL_INIT_VIDEO（給 Session::exec 事件迴圈用）
-    const Uint32 supported = flags & (SDL_INIT_TIMER | SDL_INIT_EVENTS | SDL_INIT_VIDEO);
+    // 支援音訊（AAudio）、計時器、事件與無頭虛擬視窗（給 Session::exec 事件迴圈用）
+    const Uint32 supported = flags & (SDL_INIT_AUDIO | SDL_INIT_TIMER | SDL_INIT_EVENTS | SDL_INIT_VIDEO);
     for (int i = 0; i < 32; ++i) {
         if (supported & (1u << i)) {
             g_SubsysRefs[i]++;
@@ -223,6 +219,7 @@ Uint32 SDLCALL SDL_WasInit(Uint32 flags) {
 }
 
 void SDLCALL SDL_Quit(void) {
+    SDL_AudioQuit();
     sdllite::resetEventsAndTimers();
     SDL_LogResetPriorities();
     SDL_ClearHints();

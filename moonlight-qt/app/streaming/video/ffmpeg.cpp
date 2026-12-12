@@ -1690,13 +1690,32 @@ bool FFmpegVideoDecoder::completeInitialization(const AVCodec* decoder, enum AVP
     // (prepareToRender, setOverlayRenderer, etc.) at the bottom runs.
     const bool skipFFmpegTestPacket = (testMode != TestMode::NoTesting
         && m_BackendRenderer && m_BackendRenderer->acceptsNativeDecode());
+#ifdef Q_OS_ANDROID
+    // §P2-AV1（12-12）：Quest 的 c2.qti.av1.decoder 不吃我們的 160-byte 合成 AV1 測試幀
+    // （送 5 次、每次等 100 ms 都沒有輸出，之後整批輸入緩衝被當成 unknown buffer 丟掉），
+    // 但 MediaCodec 本身開得起來（raw.size 也從 sequence header 拿到 1280x720）。
+    // 這裡只跳過合成幀的測試解碼，真正的串流幀照常走；第一次真實解碼失敗仍走既有錯誤路徑。
+    const bool skipAndroidAv1MediacodecTest = testMode != TestMode::NoTesting &&
+        (params->videoFormat & VIDEO_FORMAT_MASK_AV1) && m_VideoDecoderCtx->codec != nullptr &&
+        QString::fromUtf8(m_VideoDecoderCtx->codec->name).contains(QStringLiteral("mediacodec"));
+#else
+    const bool skipAndroidAv1MediacodecTest = false;
+#endif
     if (skipFFmpegTestPacket) {
         SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                     "[VIPLE-DIAG] Test decode SKIPPED — backend renderer "
                     "claims native decode (format=0x%x, testMode=%d)",
                     params->videoFormat, (int)testMode);
     }
-    if (testMode != TestMode::NoTesting && !skipFFmpegTestPacket) {
+#ifdef Q_OS_ANDROID
+    else if (skipAndroidAv1MediacodecTest) {
+        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                    "[VIPLE-DIAG] Test decode SKIPPED — Android mediacodec AV1 (%s) does not take the synthetic frame; "
+                    "the real stream is validated on the first decoded frame",
+                    m_VideoDecoderCtx->codec->name);
+    }
+#endif
+    if (testMode != TestMode::NoTesting && !skipFFmpegTestPacket && !skipAndroidAv1MediacodecTest) {
         switch (params->videoFormat) {
         case VIDEO_FORMAT_H264:
             m_Pkt->data = (uint8_t*)k_H264TestFrame;
