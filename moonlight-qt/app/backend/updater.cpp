@@ -21,6 +21,10 @@
 #include "updateapply_win.h"
 #endif
 
+#ifdef Q_OS_ANDROID
+#include <QJniObject>
+#endif
+
 // GitHub 對未認證 IP 限 60 req/hr；只在 startUpdate()（使用者點更新）內
 // 主動觸發一次。AutoUpdateChecker（§UPDATE-HEAD）平常走 github.com 網頁端的
 // HEAD/302，不吃這個配額，只有備援路徑才會打同一個 API。
@@ -65,6 +69,25 @@ Updater::Updater(QObject *parent)
 bool Updater::autoInstallSupported() const
 {
     return UpdateAssetRules::installMode(m_Platform) == UpdateAssetRules::InstallMode::AutoInstall;
+}
+
+bool Updater::backgroundInstallSupported() const
+{
+#ifdef Q_OS_ANDROID
+    // Quest：更新一定要經過使用者按「更新」，不能在啟動時自動下載。
+    return false;
+#else
+    return autoInstallSupported();
+#endif
+}
+
+bool Updater::usesSystemInstaller() const
+{
+#ifdef Q_OS_ANDROID
+    return true;
+#else
+    return false;
+#endif
 }
 
 QString Updater::manualUpdateHint() const
@@ -488,8 +511,15 @@ void Updater::handleAssetListFinished()
     // 用隨機名稱的目錄（QTemporaryDir：只有自己可讀寫）：原本是暫存根目錄下的固定檔名，Linux 的 /tmp 是共用的，
     // 別的使用者可以先放一個同名的檔案或符號連結。
     {
+#ifdef Q_OS_ANDROID
+        // Quest：FileProvider 的 qtprovider_paths 只放行 files 目錄，下載檔要放在那裡才拿得到 content:// URI。
+        const QString stageRoot = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+        QDir().mkpath(stageRoot);
+        QTemporaryDir stage(QDir(stageRoot).filePath(QStringLiteral("viplestream-update-XXXXXX")));
+#else
         QTemporaryDir stage(QDir(QStandardPaths::writableLocation(QStandardPaths::TempLocation))
                                 .filePath(QStringLiteral("viplestream-update-XXXXXX")));
+#endif
         stage.setAutoRemove(false);
         if (!stage.isValid()) {
             fail(tr("Cannot open download file: %1").arg(stage.errorString()));
@@ -638,8 +668,14 @@ void Updater::handleDownloadFinished()
         return;
     }
 
+#ifdef Q_OS_ANDROID
+    // Quest：系統安裝畫面已經叫出來，app 不結束；使用者在系統畫面確認後才會換版。
+    setStatus(tr("Opening the Android installer…"));
+    emit installerOpened();
+#else
     setStatus(tr("Restarting to apply update…"));
     emit readyToRestart();
+#endif
 }
 
 #ifdef Q_OS_WIN
@@ -682,7 +718,28 @@ static bool shellExecuteRunas(const QString& exe, const QString& args, bool elev
 
 bool Updater::spawnHelperAndQuit()
 {
-#if defined(Q_OS_WIN)
+#ifdef Q_OS_ANDROID
+    // Quest：沒有可以替自己換檔的 helper。下載、驗 sha256 完之後用 ACTION_VIEW＋
+    // FileProvider 把 APK 交給系統的套件安裝程式；app 留在背景，不自己結束。
+    const QJniObject context = QNativeInterface::QAndroidApplication::context();
+    if (!context.isValid()) {
+        fail(tr("Failed to open the Android installer."));
+        return false;
+    }
+    const QJniObject path = QJniObject::fromString(m_DownloadPath);
+    const jboolean opened = QJniObject::callStaticMethod<jboolean>(
+        "io/github/finaltwinsen/viplestream/QuestUpdateInstaller",
+        "install",
+        "(Landroid/content/Context;Ljava/lang/String;)Z",
+        context.object(), path.object());
+    if (!opened) {
+        fail(tr("Failed to open the Android installer."));
+        return false;
+    }
+    qDebug() << "[VIPLE-UPDATE] handed the APK to the system package installer";
+    return true;
+
+#elif defined(Q_OS_WIN)
     const QString installDir = QCoreApplication::applicationDirPath();
     const QString exePath    = QCoreApplication::applicationFilePath();
 

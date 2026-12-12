@@ -13,6 +13,7 @@ Part of the [VipleStream README](../README.md). Which file goes on which machine
 | **VipleStream** (PC client) | Moonlight-Qt | Windows x64 | `VipleStream-Client-X.Y.Z-windows-x64-setup.exe` | `C:\Program Files\VipleStream\` |
 | | | Linux x64 (Ubuntu 26.04 or newer) | `VipleStream-Client-X.Y.Z-linux-x64.deb` | `/opt/viplestream` |
 | **VipleStream Android** | Moonlight-Android | Android 9+ | `VipleStream-Android-X.Y.Z-android-arm.apk` (`com.piinsta`) | sideload |
+| **VipleStream for Quest** | — | Meta Quest 3/3S | `VipleStream-Quest-X.Y.Z-android-arm64.apk` (`io.github.finaltwinsen.viplestream.quest`) | sideload |
 | **VipleStream for Steam Frame** | — | Steam Frame (Linux arm64) | `VipleStream-SteamFrame-X.Y.Z-linux-arm64.run` | per-user Flatpak |
 | **viplestream-relay** | — | any, Python 3.7+ | `tools/viplestream-relay/relay_server.py` (source only) | an always-on machine |
 
@@ -59,6 +60,7 @@ From 2.1.1 the server keeps the extra permission that screen capture needs only 
 | Windows | Run `VipleStream-Client-X.Y.Z-windows-x64-setup.exe`. |
 | Linux x64 (Ubuntu 26.04 or newer) | `sudo apt install ./VipleStream-Client-X.Y.Z-linux-x64.deb` |
 | Android 9+ | Open `VipleStream-Android-X.Y.Z-android-arm.apk` on the device and allow the install (or `adb install -r`). |
+| Meta Quest 3/3S | Sideload `VipleStream-Quest-X.Y.Z-android-arm64.apk`; see [below](#quest-en). |
 | Steam Frame | One file, see below. |
 
 Clients update themselves by default: on Windows and Linux (the `.deb` and the AppImage) they download, verify and install a new version when they start (never during a stream; the `.deb` asks for an administrator password to install it); Android downloads it on an unmetered network and asks you to tap **Install** (the first time, allow VipleStream to install apps). Change this under **App updates** in the settings.
@@ -90,6 +92,39 @@ Other antivirus products can do the same to new, unsigned programs; the same ste
 Do not install the `.flatpak` with `flatpak install` alone. That only gives you the virtual screen: Flatpak always runs apps in their own process-ID sandbox, and the headset's SteamVR cannot work with an app inside one, so VipleStream turns VR and Video off. The installer adds a launcher that drops only that one isolation (the rest of the Flatpak sandbox stays) and gives access to SteamVR.
 
 **Updating:** automatic. The installer sets up a background check (every 6 hours) that downloads the new release, verifies it, and installs it while VipleStream is closed. To update right away, run the new release's `.run` file the same way. Choose **App updates** in VipleStream's settings to turn this off. **Removing:** `bash VipleStream-SteamFrame-X.Y.Z-linux-arm64.run --uninstall`, then delete the shortcut from your Steam library.
+
+<a id="quest-en"></a>
+### Meta Quest 3/3S headset (sideload)
+
+The Quest build is its own app: `VipleStream-Quest-X.Y.Z-android-arm64.apk`, package
+`io.github.finaltwinsen.viplestream.quest`. It uses a different package name from the phone
+build (`com.piinsta`), so the two can be installed side by side and keep separate data.
+Both are signed with the same release key, so future Quest releases update over the Quest app.
+
+1. **Turn on Developer Mode.** In the Meta Horizon phone app, open **Menu → Devices**, select your
+   headset, open **Headset settings → Developer Mode**, and turn it on. Reboot the headset if it asks.
+2. **Install with adb.** Connect the headset over USB, accept **Allow USB debugging** inside the
+   headset, then:
+   ```bash
+   adb install -r VipleStream-Quest-X.Y.Z-android-arm64.apk
+   ```
+   Wireless adb works too if you have already paired it (`adb connect <headset-ip>:5555`).
+3. **Or install with SideQuest.** Start SideQuest, connect the headset over USB and allow debugging,
+   then drag the APK into the SideQuest window (or use **Install APK** in the toolbar).
+4. **Open it in the headset.** In the headset, open **Library**, choose **Unknown Sources** in the
+   search/filter menu, and start **VipleStream**. It opens the VR interface directly; from there you
+   can pair a host and start PC VR like on the Steam Frame.
+
+**Updating:** when a new release is available the VR interface shows an update prompt. Press
+**Update**: the app downloads `VipleStream-Quest-X.Y.Z-android-arm64.apk` from GitHub, checks the
+SHA-256 from the release, and opens the Android installer for you to confirm. The first time,
+allow VipleStream to install unknown apps. The app does not install anything silently, and it never
+uninstalls the old version.
+
+If the headset currently has a **debug** build from development, do not try to install the release
+APK over it: the signing key is different, so `adb install -r` fails. Switching to the release build
+requires uninstalling the debug app first, which also erases its pairing data; decide when to do that
+on the headset.
 
 <a id="manual-en"></a>
 ### Installing by hand

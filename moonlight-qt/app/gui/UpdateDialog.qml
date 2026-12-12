@@ -24,7 +24,7 @@ NavigableDialog {
 
     property string newVersion: ""
     property string releasePageUrl: ""
-    property string mode: "confirm"           // "confirm" / "downloading" / "failed" / "notify"
+    property string mode: "confirm"           // "confirm" / "downloading" / "failed" / "notify" / "installer"
     property string errorMessage: ""
 
     function openForVersion(version, pageUrl) {
@@ -63,6 +63,10 @@ NavigableDialog {
         function onReadyToRestart() {
             Qt.quit()
         }
+        // Quest：APK 已交給系統安裝程式，app 不結束；留在 VR 介面等使用者確認。
+        function onInstallerOpened() {
+            dialog.mode = "installer"
+        }
     }
 
     ColumnLayout {
@@ -83,6 +87,9 @@ NavigableDialog {
                 }
                 if (dialog.mode === "notify") {
                     return qsTr("VipleStream %1 is available.").arg(dialog.newVersion)
+                }
+                if (dialog.mode === "installer") {
+                    return qsTr("The Android installer is open. Confirm there to finish updating to VipleStream %1.").arg(dialog.newVersion)
                 }
                 return qsTr("Update failed")
             }
@@ -134,8 +141,10 @@ NavigableDialog {
             Layout.maximumWidth: 480
             wrapMode: Text.Wrap
             visible: dialog.mode === "confirm"
-            text: qsTr("VipleStream will close and relaunch automatically after the update is applied. " +
-                       "On Windows you may be prompted by UAC if installed to Program Files.")
+            text: Updater.usesSystemInstaller
+                  ? qsTr("VipleStream will download the new APK, verify it, and open the Android installer. Confirm there to finish updating.")
+                  : qsTr("VipleStream will close and relaunch automatically after the update is applied. " +
+                         "On Windows you may be prompted by UAC if installed to Program Files.")
         }
 
         // §F9：只通知模式的說明（例如 Flatpak／非 AppImage 該怎麼手動更新）
@@ -291,7 +300,7 @@ NavigableDialog {
                 id: btnClose
                 Keys.onUpPressed:   dialog.scrollNotes(-0.15)
                 Keys.onDownPressed: dialog.scrollNotes(0.15)
-                visible: dialog.mode === "failed" || dialog.mode === "notify"
+                visible: dialog.mode === "failed" || dialog.mode === "notify" || dialog.mode === "installer"
                 flat: true
                 text: qsTr("Close")
                 onClicked: dialog.close()
@@ -307,6 +316,7 @@ NavigableDialog {
         Qt.callLater(function() {
             if (mode === "confirm")        btnYes.forceActiveFocus(Qt.TabFocus)
             else if (mode === "downloading") btnCancel.forceActiveFocus(Qt.TabFocus)
+            else if (mode === "installer") btnClose.forceActiveFocus(Qt.TabFocus)
             else if (mode === "failed" || mode === "notify") btnOpen.forceActiveFocus(Qt.TabFocus)
         })
     }

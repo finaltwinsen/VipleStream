@@ -46,6 +46,7 @@ const char* kDebName = "VipleStream-Client-2.0.400-linux-x64.deb";
 const char* kFlatpak = "VipleStream-Client-2.0.400-linux-arm64.flatpak";
 const char* kRunNew = "VipleStream-SteamFrame-2.0.400-linux-arm64.run";
 const char* kRunOld = "VipleStream-SteamFrame-2.0.400.run";
+const char* kQuestApk = "VipleStream-Quest-2.0.400-android-arm64.apk";
 
 const char* kWinEvil[] = {
     "VipleStream-Client-2.0.400-evil.zip",
@@ -89,6 +90,18 @@ const char* kRunEvil[] = {
     "VipleStream-SteamFrame-Install-2.0.400.sh",
     "VipleStream-SteamFrame-2.0.400-linux-arm64-install.sh",
     "VipleStream-Client-2.0.400-linux-arm64-evil.flatpak",
+};
+
+const char* kQuestEvil[] = {
+    "VipleStream-Quest-2.0.400-android-arm64-debug.apk",
+    "VipleStream-Quest-2.0.400-android-arm.apk",
+    "VipleStream-Quest-2.0.400-android-arm64-evil.apk",
+    "VipleStream-Quest-2.0.400-Android-arm64.apk",
+    "VipleStream-Quest-2.0.400-android-arm64.APK",
+    "VipleStream-Quest-2.0.399-android-arm64.apk",
+    "VipleStream-Quest-2.0.400-android-arm64.apk.bak",
+    "VipleStream-Android-2.0.400-android-arm.apk",
+    "VipleStream-Android-2.0.400.apk",
 };
 
 QJsonObject releaseOf(const std::vector<const char*>& names)
@@ -169,6 +182,8 @@ int main()
                                       QStringLiteral("x86_64"), Packaging::Deb);
     const Platform arm = makePlatform(Os::Linux, QStringLiteral("aarch64"),
                                       QStringLiteral("aarch64"), Packaging::Flatpak);
+    const Platform quest = makePlatform(Os::Android, QStringLiteral("arm64"),
+                                        QStringLiteral("arm64"), Packaging::Plain);
 
     expectClassify("classify windows canonical", kWinNew, win, AssetAction::AutoInstall, true);
     expectClassify("classify windows legacy", kWinOld, win, AssetAction::AutoInstall, false);
@@ -177,6 +192,7 @@ int main()
     expectClassify("classify arm64 canonical run", kRunNew, arm, AssetAction::NotifyOnly, true);
     expectClassify("classify arm64 legacy run", kRunOld, arm, AssetAction::NotifyOnly, false);
     expectClassify("classify arm64 flatpak", kFlatpak, arm, AssetAction::NotifyOnly, false);
+    expectClassify("classify android quest apk", kQuestApk, quest, AssetAction::AutoInstall, false);
 
     for (const char* name : kWinEvil) {
         expectClassify("classify windows rejects extra segment", name, win, AssetAction::Skip, false);
@@ -190,6 +206,16 @@ int main()
     for (const char* name : kRunEvil) {
         expectClassify("classify arm64 rejects extra segment", name, arm, AssetAction::Skip, false);
     }
+    for (const char* name : kQuestEvil) {
+        expectClassify("classify android rejects other APKs", name, quest, AssetAction::Skip, false);
+    }
+
+    beginCase("install mode android arm64 installs");
+    CHECK(installMode(quest) == InstallMode::AutoInstall);
+    beginCase("install mode android other arch unsupported");
+    CHECK(installMode(makePlatform(Os::Android, QStringLiteral("x86_64"),
+                                   QStringLiteral("x86_64"), Packaging::Plain))
+          == InstallMode::Unsupported);
 
     beginCase("classify version mismatch clears canonical");
     {
@@ -270,6 +296,16 @@ int main()
         "VipleStream-SteamFrame-2.0.400-linux-arm64-install.sh",
         "VipleStream-SteamFrame-Install-2.0.400.sh",
     }));
+
+    expectOk("android quest only its APK", quest, releaseOf({kQuestApk}),
+             kQuestApk, AssetAction::AutoInstall);
+    expectOk("android quest ignores phone APK and debris", quest,
+             releaseOf(listed(kQuestEvil, sizeof kQuestEvil / sizeof kQuestEvil[0], {kQuestApk})),
+             kQuestApk, AssetAction::AutoInstall);
+    expectNoMatch("android quest only phone APK", quest,
+                  releaseOf({"VipleStream-Android-2.0.400-android-arm.apk"}));
+    expectNoMatch("android quest only evil", quest,
+                  releaseOf(std::vector<const char*>(kQuestEvil, kQuestEvil + sizeof kQuestEvil / sizeof kQuestEvil[0])));
 
     std::printf("update asset rules: %d checks, %d failure(s)\n", g_Checks, g_Failures);
     std::fflush(stdout);

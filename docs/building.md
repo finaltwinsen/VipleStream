@@ -184,6 +184,51 @@ keyPassword=<密碼>
 新版號就先跑 `build_moonlight.cmd` 或 `build_sunshine.cmd`，再跑 `build_android.cmd`
 帶上新版號。
 
+### 2.4.1 Quest 3（Android arm64）
+
+Quest 版是另一個 APK（`io.github.finaltwinsen.viplestream.quest`），跟手機版的
+`com.piinsta` 各自獨立、可以並存；用**同一把** release keystore 簽章。建置腳本在
+`moonlight-qt/scripts/quest/`（入 git），版號一樣取自 `version.json`，versionCode
+照 `major*10000 + minor*1000 + patch`。
+
+```bash
+# 正式發佈用（不可 debuggable，release keystore 簽章）
+bash moonlight-qt/scripts/quest/build-quest.sh --release --clean
+
+# 開發用 debug APK
+bash moonlight-qt/scripts/quest/build-quest.sh --clean
+```
+
+輸出：
+
+- release：`release/VipleStream-Quest-X.Y.Z-android-arm64.apk`
+- debug：`temp/quest_port/p0_app/out/VipleStream-Quest-debug.apk`
+
+需求：Qt 6.10.3（`android_arm64_v8a` 與 `mingw_64`）、JDK 21、Android SDK／NDK
+27.2.12479018、`temp/quest_port/deps/install/arm64-v8a` 的相依套件；細節在腳本開頭。
+
+**簽章**：`--release` 在執行時讀 gitignored 的
+`moonlight-android/keystore.properties`（欄位同 §2.4 的 `storeFile`／
+`storePassword`／`keyAlias`／`keyPassword`），只透過 `QT_ANDROID_KEYSTORE_*`
+環境變數交給 androiddeployqt，不印出內容。缺檔或欄位不齊時直接 `[ERROR]` 停下，
+不會產出未簽章或 debug 簽章的 release。signing key 與手機版相同，之後才能直接
+覆蓋升級 Quest 上的 release 版。
+
+**驗證**（發佈前）：
+
+```bash
+APKSIGNER="$LOCALAPPDATA/Android/Sdk/build-tools/36.0.0/apksigner.bat"
+AAPT2="$LOCALAPPDATA/Android/Sdk/build-tools/36.0.0/aapt2.exe"
+
+"$APKSIGNER" verify --print-certs release/VipleStream-Quest-X.Y.Z-android-arm64.apk
+"$AAPT2" dump badging release/VipleStream-Quest-X.Y.Z-android-arm64.apk | grep -E "package:|application-debuggable"
+```
+
+憑證的 SHA-256 摘要要跟手機版 release APK（`release/VipleStream-Android-*-
+android-arm.apk`）相同；`application-debuggable` 不可以出現。**不要把 release APK
+用 `install -r` 裝到已經有 debug 版的 Quest**：簽章不同會失敗，而解除安裝會清掉
+配對資料，要由使用者決定什麼時候換。
+
 ### 2.5 只同步版號、不建置
 
 ```cmd
@@ -240,7 +285,8 @@ service → 覆蓋 → 確認 SC-HID driver 版號 → 啟 service；預設挑 `
 │   ├── VipleStream-Server-X.Y.Z-windows-x64.zip      ← Windows Server（可直接解壓安裝）
 │   ├── VipleStream-Client-X.Y.Z-windows-x64.zip      ← Windows Client
 │   ├── VipleStream-Client-X.Y.Z-debug.zip            ← Client 的 PDB（當機分析用，不上 release）
-│   ├── VipleStream-Android-X.Y.Z-android-arm.apk     ← Android
+│   ├── VipleStream-Android-X.Y.Z-android-arm.apk     ← Android（手機版）
+│   ├── VipleStream-Quest-X.Y.Z-android-arm64.apk     ← Quest 3（2.1.12 起，見 §2.4.1）
 │   ├── VipleStream-Client-X.Y.Z-linux-x64.AppImage   ← Linux Client（build_all 的 WSL 步驟，或從 Linux 機 scp 回來）
 │   ├── VipleStream-Client-X.Y.Z-linux-x64.deb        ← Linux Client 安裝包（由 AppImage 再包，見 §7）
 │   ├── VipleStream-Client-X.Y.Z-linux-arm64.flatpak  ← Steam Frame Client（2.0.0 起；從 Linux 機 scp 回來，見 §8）
@@ -281,6 +327,7 @@ service → 覆蓋 → 確認 SC-HID driver 版號 → 啟 service；預設挑 `
 | — | `VipleStream-Client-X.Y.Z-linux-x64.deb` |
 | — | `VipleStream-Client-X.Y.Z-linux-x64.AppImage` |
 | — | `VipleStream-Client-X.Y.Z-linux-arm64.flatpak` |
+| — | `VipleStream-Quest-X.Y.Z-android-arm64.apk`（2.1.12 起；Quest 3） |
 
 不要把同一個套件用別的名字再傳一次。`-debug.zip`、`-debug.apk`、`-unpublished`、`-dev`、`-snapshot` 不上 release。
 
@@ -297,6 +344,7 @@ service → 覆蓋 → 確認 SC-HID driver 版號 → 啟 service；預設挑 `
 - Windows server：先 `VipleStream-Server-X.Y.Z-windows-x64.zip`，沒有才 `VipleStream-Server-X.Y.Z.zip`。預期下載網址跟著實際選到的檔名。
 - Linux server：只有 `VipleStream-Server-X.Y.Z-linux-x64.deb`。
 - Android：先 `VipleStream-Android-X.Y.Z-android-arm.apk`，沒有才 `VipleStream-Android-X.Y.Z.apk`。
+- Quest（Qt for Android）：只有 `VipleStream-Quest-X.Y.Z-android-arm64.apk`，下載後用 GitHub API 的 digest（sha256）驗證，再交給系統安裝程式。
 - 頭盔：先正規名 `.run`，沒有才舊名 `.run`。兩個都沒有才下載 flatpak（檔名不變）與安裝腳本；安裝腳本先 `VipleStream-SteamFrame-X.Y.Z-linux-arm64-install.sh`，沒有才 `VipleStream-SteamFrame-Install-X.Y.Z.sh`。
 
 產生處（2.1.1 起每一處都只產正規名，不再複製舊名）。`-debug.zip`、`-debug.apk` 不上 release，檔名維持現狀。`-unpublished` 仍只產不會被更新程式接受的名字。
@@ -304,11 +352,12 @@ service → 覆蓋 → 確認 SC-HID driver 版號 → 啟 service；預設挑 `
 1. `build_sunshine.cmd`：Server zip `VipleStream-Server-%VER%-windows-x64.zip` 與 Setup exe。`-debug.zip` 不改。
 2. `build-tools/build_moonlight_package.cmd`：Client zip `VipleStream-Client-%VER%-windows-x64.zip` 與 Setup exe。`-debug.zip` 不改。`build_all.cmd` 只檢查兩個正規名 zip。
 3. `build_android.cmd`：release 是 `VipleStream-Android-%VER%-android-arm.apk`。`--debug` 仍是 `-debug.apk`。
+3a. `moonlight-qt/scripts/quest/build-quest.sh --release`：`release/VipleStream-Quest-%VER%-android-arm64.apk`（同一把 release keystore，2.1.12 起）。
 4. `moonlight-qt/scripts/steamframe/make-frame-run.sh`：`VipleStream-SteamFrame-${version}-linux-arm64.run`（附 `.sha256`）。輸入的 flatpak 必須是 `VipleStream-Client-<版>-linux-*.flatpak`。`-unpublished` 只產 `…-unpublished.run`。
 5. `moonlight-qt/scripts/build-steamframe.sh`：安裝腳本 `VipleStream-SteamFrame-$VERSION-linux-arm64-install.sh`、flatpak `VipleStream-Client-$VERSION-linux-arm64.flatpak`。unpublished 規則不變。
 6. `scripts/make_release_extras.py`：只寫正規名的安裝腳本。Drivers zip 只讀 `VipleStream-Server-<版>-windows-x64.zip`，沒有就報錯停下（不再退回舊名）。
 7. Server `.deb` 的 cpack 可以繼續產出沒有版號的 `VipleStream-Server.deb`。上 release 前改名的那一步繼續用 `VipleStream-Server-X.Y.Z-linux-x64.deb`。Linux 四個檔名不變。
-8. `scripts/release/update_e2e.sh` 的 `pre` 必備檔檢查只看五個正規名（Server／Client zip、Android apk、`.run`、安裝腳本）。挑檔的部分不改（本機舊的 `release\` 可能只有舊名）：它挑這一版的 Server zip、`scripts/deploy_server_to_host.ps1` 與 `scripts/deploy_server_local_elevated.ps1` 挑 Server zip，都是先正規名、沒有才舊名；它挑上一版的 Client zip 是先舊名再正規名，兩個都試，結果一樣。
+8. `scripts/release/update_e2e.sh` 的 `pre` 必備檔檢查：2.1.12 以前看五個正規名（Server／Client zip、Android apk、`.run`、安裝腳本）；2.1.12 起再加 Quest APK（共六個），更舊的版本沒有 Quest 這一件也不會判失敗。挑檔的部分不改（本機舊的 `release\` 可能只有舊名）：它挑這一版的 Server zip、`scripts/deploy_server_to_host.ps1` 與 `scripts/deploy_server_local_elevated.ps1` 挑 Server zip，都是先正規名、沒有才舊名；它挑上一版的 Client zip 是先舊名再正規名，兩個都試，結果一樣。
 9. 自我更新挑檔（client `updateassetrules.h`、server `self_update.h`、Android `ReleaseAssetNames`、頭盔 `install-steamframe.sh`）在 2.1.1 維持先正規名、沒有才舊名，不要在 2.1.1 刪掉舊名比對（見上面「再留一版」）。
 
 `build_*.cmd`、`build-tools/`、頂層 `scripts/` 不入 git。進 git 的是頭盔腳本、更新程式與這份文件。待辦也記在 `docs/TODO.md` 的 §RELEASE-NAMES。不要改 `docs/releases/` 裡已發佈版本的紀錄，也不要改 `release-notes.md` 的歷史段落。

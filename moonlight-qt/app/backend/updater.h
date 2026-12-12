@@ -30,6 +30,12 @@ class Updater : public QObject
     // §F9：本平台能不能自動下載安裝（Windows x64、AppImage 或 /opt 的 .deb 的 Linux x64）。
     // false 時 UpdateDialog 只通知新版＋顯示 manualUpdateHint，不下載。
     Q_PROPERTY(bool autoInstallSupported READ autoInstallSupported CONSTANT)
+    // Quest（Android）：可以下載並交給系統安裝程式，但一定要使用者按下更新才做，
+    // 不做「啟動就自動下載」。Windows／Linux 維持原本的自動安裝行為。
+    Q_PROPERTY(bool backgroundInstallSupported READ backgroundInstallSupported CONSTANT)
+    // Quest（Android）：按下更新後是叫出系統安裝程式，app 不會自己關閉重啟；
+    // 更新對話框要顯示對應的說明，而不是 Windows／Linux 的「自動重啟」。
+    Q_PROPERTY(bool usesSystemInstaller READ usesSystemInstaller CONSTANT)
     Q_PROPERTY(QString manualUpdateHint  READ manualUpdateHint     CONSTANT)
     // §UPDATE-NOTES：更新對話框顯示的更新摘要（Markdown）。
     // releaseNotesState："" 未查／"loading"／"ready"／"failed"
@@ -59,6 +65,8 @@ public:
     QString releaseNotes()      const { return m_NotesText; }
     QString releaseNotesState() const { return m_NotesState; }
     bool autoInstallSupported() const;
+    bool backgroundInstallSupported() const;
+    bool usesSystemInstaller() const;
     QString manualUpdateHint() const;
 
 signals:
@@ -66,6 +74,9 @@ signals:
     void statusChanged();
     void updateFailed(QString errorMessage);
     void readyToRestart();
+    // Quest：下載、驗 sha256 後已把 APK 交給系統安裝程式；app 不結束，等使用者在
+    // 系統畫面確認。QML 收到後顯示「安裝程式已開啟」的說明。
+    void installerOpened();
     void releaseNotesChanged();
 
 private slots:

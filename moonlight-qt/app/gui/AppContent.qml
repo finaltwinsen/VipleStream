@@ -452,7 +452,8 @@ Page {
                     updateButton.visible = true
                     // §AUTO-UPDATE：設定成自動安裝、本平台能自己裝、一般介面啟動（不是命令列串流／結束），而且還停在電腦清單、
                     // 程式清單或設定頁（串流畫面在第 3 層以上）時直接下載安裝；其他情況維持右上角的更新按鈕
-                    if (StreamingPreferences.updateMode === 2 && Updater.autoInstallSupported &&
+                    // Quest（Android）：backgroundInstallSupported 為 false，一定要使用者按下更新才下載。
+                    if (StreamingPreferences.updateMode === 2 && Updater.backgroundInstallSupported &&
                             initialView === "qrc:/gui/PcView.qml" && stackView.depth <= 2) {
                         updateDialog.startAutomatic(version, url)
                     }

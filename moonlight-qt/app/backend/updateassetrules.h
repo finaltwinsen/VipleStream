@@ -62,7 +62,7 @@
 
 namespace UpdateAssetRules {
 
-enum class Os { Windows, Linux, Other };
+enum class Os { Windows, Linux, Android, Other };
 enum class Arch { X64, Arm64, Other };
 enum class Packaging { Plain, AppImage, Flatpak, Deb };
 
@@ -128,6 +128,9 @@ inline Platform detectPlatform()
 {
 #if defined(Q_OS_WIN)
     const Os os = Os::Windows;
+#elif defined(Q_OS_ANDROID)
+    // Quest 版：Qt for Android 的 arm64 APK，跟手機版（moonlight-android）各自獨立。
+    const Os os = Os::Android;
 #elif defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID)
     const Os os = Os::Linux;
 #else
@@ -166,6 +169,10 @@ inline InstallMode installMode(const Platform& p)
     if (p.os == Os::Linux && p.arch == Arch::Arm64) {
         return InstallMode::NotifyOnly;
     }
+    if (p.os == Os::Android && p.arch == Arch::Arm64) {
+        // Quest：下載後交給系統安裝程式，app 不會自己換檔。
+        return InstallMode::AutoInstall;
+    }
     return InstallMode::Unsupported;
 }
 
@@ -197,6 +204,9 @@ inline AssetAction classifyAsset(const QString& name, const Platform& p,
         QStringLiteral("^VipleStream-SteamFrame-(\\d+\\.\\d+\\.\\d+)-linux-arm64\\.run$"));
     static const QRegularExpression linuxArm64Run(
         QStringLiteral("^VipleStream-SteamFrame-(\\d+\\.\\d+\\.\\d+)\\.run$"));
+    // Quest（Android arm64）：獨立套件名稱的 APK，跟手機版 com.piinsta 並存。
+    static const QRegularExpression androidQuestApk(
+        QStringLiteral("^VipleStream-Quest-(\\d+\\.\\d+\\.\\d+)-android-arm64\\.apk$"));
 
     struct Pattern {
         const QRegularExpression* re;
@@ -226,6 +236,11 @@ inline AssetAction classifyAsset(const QString& name, const Platform& p,
         patterns[patternCount++] = Pattern{&linuxArm64RunCanonical, true};
         patterns[patternCount++] = Pattern{&linuxArm64Run, false};
         action = AssetAction::NotifyOnly;
+    }
+    else if (p.os == Os::Android && p.arch == Arch::Arm64) {
+        // Quest 只有這一個 asset；跟手機版的 VipleStream-Android-* 不同檔名。
+        patterns[patternCount++] = Pattern{&androidQuestApk, false};
+        action = AssetAction::AutoInstall;
     }
     else {
         if (reason) *reason = QStringLiteral("platform not supported");
@@ -451,6 +466,7 @@ inline const char* toString(Os v)
     switch (v) {
     case Os::Windows: return "windows";
     case Os::Linux:   return "linux";
+    case Os::Android: return "android";
     default:          return "other";
     }
 }
