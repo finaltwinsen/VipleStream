@@ -26,15 +26,159 @@
 
 namespace vr::dualgpu {
 
+  enum class chipset_e : uint8_t {
+    unknown = 0,
+    no,
+    yes,
+  };
+
+  inline const char *chipset_name(chipset_e c) {
+    switch (c) {
+      case chipset_e::yes:
+        return "yes";
+      case chipset_e::no:
+        return "no";
+      case chipset_e::unknown:
+        return "unknown";
+    }
+    return "unknown";
+  }
+
+  /**
+   * @brief §VR-PCIE-LINK：依 PCIe 世代與通道數換算大約的單向理論資料傳輸頻寬（GB/s，10^9 B/s；已扣除實體層編碼開銷）。
+   *
+   * 各代單通道（x1）單向有效速率：
+   *   - Gen1 (2.5 GT/s, 8b/10b 編碼, 80% 效率):        2.5  * 0.8        / 8 = 0.2500 GB/s
+   *   - Gen2 (5.0 GT/s, 8b/10b 編碼, 80% 效率):        5.0  * 0.8        / 8 = 0.5000 GB/s
+   *   - Gen3 (8.0 GT/s, 128b/130b 編碼, 98.46% 效率):  8.0  * 128 / 130  / 8 ≈ 0.9846 GB/s
+   *   - Gen4 (16.0 GT/s, 128b/130b 編碼):              16.0 * 128 / 130  / 8 ≈ 1.9692 GB/s
+   *   - Gen5 (32.0 GT/s, 128b/130b 編碼):              32.0 * 128 / 130  / 8 ≈ 3.9385 GB/s
+   *   - Gen6 (64.0 GT/s, PAM4 / 242B/256B FLIT):       64.0 * 242 / 256  / 8 = 7.5625 GB/s
+   * 世代或通道數為 0（未知）時回傳 0.0。
+   */
+  inline double pcie_bandwidth_gbps(uint32_t gen, uint32_t width) {
+    if (gen == 0 || width == 0) {
+      return 0.0;
+    }
+    double per_lane_gbps = 0.0;
+    switch (gen) {
+      case 1:
+        per_lane_gbps = 2.5 * 0.8 / 8.0;
+        break;
+      case 2:
+        per_lane_gbps = 5.0 * 0.8 / 8.0;
+        break;
+      case 3:
+        per_lane_gbps = 8.0 * (128.0 / 130.0) / 8.0;
+        break;
+      case 4:
+        per_lane_gbps = 16.0 * (128.0 / 130.0) / 8.0;
+        break;
+      case 5:
+        per_lane_gbps = 32.0 * (128.0 / 130.0) / 8.0;
+        break;
+      case 6:
+        per_lane_gbps = 64.0 * (242.0 / 256.0) / 8.0;
+        break;
+      default:
+        return 0.0;
+    }
+    return per_lane_gbps * static_cast<double>(width);
+  }
+
   struct gpu_info_t {
     std::string name;
     uint64_t vram_bytes = 0;
     uint32_t cores = 0;  ///< CUDA 核心數（0＝驅動不回報）
     uint32_t max_clock_mhz = 0;  ///< 最高繪圖時脈（0＝不知道）
+    uint32_t pcie_cur_gen = 0;  ///< 目前 PCIe 世代（0＝未知；閒置時可能省電降速）
+    uint32_t pcie_cur_width = 0;  ///< 目前 PCIe 寬度（xN，0＝未知）
+    uint32_t pcie_max_gen = 0;  ///< 裝置最高 PCIe 世代（0＝未知）
+    uint32_t pcie_max_width = 0;  ///< 裝置最高 PCIe 寬度（0＝未知）
+    uint32_t pcie_narrowest_gen = 0;  ///< 路徑上最窄一段的最高世代（以 max 計算，避免閒置降速誤判；0＝未知）
+    uint32_t pcie_narrowest_width = 0;  ///< 路徑上最窄一段的最高寬度（0＝未知）
+    chipset_e pcie_chipset = chipset_e::unknown;  ///< 是否經過晶片組或 PCIe switch
+    double pcie_bw_gbps = 0.0;  ///< 最窄段換算成大約的單向頻寬（GB/s；0＝未知）
   };
 
   inline constexpr uint64_t kMinVramBytes = 4ull << 30;
   inline constexpr double kMinPerfRatio = 0.5;
+  /**
+   * @brief §VR-PCIE-LINK：雙卡跨 GPU 搬移畫面的最低單向 PCIe 頻寬門檻（GB/s）。
+   *
+   * 計算依據（單眼 2160×2160 @ 144 Hz）：
+   *   - 每秒像素數：2160 × 2160 × 144 = 671,846,400 pixels/s（約 671.85 MP/s）
+   *   - NV12 (1.5 B/px)：671,846,400 × 1.5 = 1,007,769,600 B/s ≈ 1.01 GB/s
+   *   - RGBA8 / BGRA8 (4 B/px)：671,846,400 × 4 = 2,687,385,600 B/s ≈ 2.69 GB/s
+   * 實際需要的跨卡流量（2026-12-12 核對）：
+   *   - 一卡一眼（Linux layer 正式設定是各卡就地擷取自己那一半，見 viple_layer.cpp 的 VIPLE_MIRROR_OUT=local）
+   *     不搬整張畫面；跨卡的是遊戲上傳資料的鏡像（髒頁），量依遊戲而定、還沒實測。
+   *   - 「弱卡編一隻眼」（§VR-ENC-OFFLOAD）在強卡轉成 NV12 後才搬：約 1.01 GB/s。
+   * 沒有實測數字之前，門檻只擋「明顯過窄」的鏈路：NV12 一隻眼 1.01 GB/s 的兩倍、再加協定開銷與遊戲上傳的餘裕，
+   * 取 3.0 GB/s。Gen3 x4（3.94）、Gen2 x8（4.0）合格；Gen3 x2（1.97）、Gen2 x4（2.0）、Gen1 x8（2.0）不合格。
+   * 門檻刻意用「能力上限」（max）而不是目前速率：GPU 閒置時 current_link_speed 會降到 Gen1
+   * （CachyOS 實測閒置 Gen1 x8、上限 Gen3 x8），用 current 會把正常主機誤判成不合格。
+   * 之後量到一卡一眼的實際上傳流量，再依數據調整。
+   */
+  inline constexpr double kMinPcieBandwidthGbps = 3.0;
+
+  /// 取得最窄段的有效單向頻寬（GB/s）；永遠只看能力上限（narrowest／max），絕不看會因省電降速的 current
+  inline double effective_pcie_bw_gbps(const gpu_info_t &g) {
+    if (g.pcie_bw_gbps > 0.0) {
+      return g.pcie_bw_gbps;
+    }
+    if (g.pcie_narrowest_gen > 0 && g.pcie_narrowest_width > 0) {
+      return pcie_bandwidth_gbps(g.pcie_narrowest_gen, g.pcie_narrowest_width);
+    }
+    if (g.pcie_max_gen > 0 && g.pcie_max_width > 0) {
+      return pcie_bandwidth_gbps(g.pcie_max_gen, g.pcie_max_width);
+    }
+    return 0.0;
+  }
+
+  /// 單張卡的 PCIe 鏈路是否達標（未知 0.0 時保守放行，不誤判）
+  inline bool gpu_pcie_ok(const gpu_info_t &g) {
+    const double bw = effective_pcie_bw_gbps(g);
+    return bw <= 0.0 || bw >= kMinPcieBandwidthGbps;
+  }
+
+  /// §VR-PCIE-LINK：格式化每張卡的 [VIPLE-PCIE] log 行
+  inline std::string format_pcie_log_line(const gpu_info_t &g) {
+    const uint32_t ng = g.pcie_narrowest_gen > 0 ? g.pcie_narrowest_gen : g.pcie_max_gen;
+    const uint32_t nw = g.pcie_narrowest_width > 0 ? g.pcie_narrowest_width : g.pcie_max_width;
+    const double bw = effective_pcie_bw_gbps(g);
+    char link[32];
+    if (g.pcie_cur_gen > 0 && g.pcie_cur_width > 0) {
+      std::snprintf(link, sizeof(link), "Gen%u x%u", g.pcie_cur_gen, g.pcie_cur_width);
+    } else {
+      std::snprintf(link, sizeof(link), "unknown");
+    }
+    char max_link[32];
+    if (g.pcie_max_gen > 0 && g.pcie_max_width > 0) {
+      std::snprintf(max_link, sizeof(max_link), "Gen%u x%u", g.pcie_max_gen, g.pcie_max_width);
+    } else {
+      std::snprintf(max_link, sizeof(max_link), "unknown");
+    }
+    char narrow[32];
+    if (ng > 0 && nw > 0) {
+      std::snprintf(narrow, sizeof(narrow), "Gen%u x%u", ng, nw);
+    } else {
+      std::snprintf(narrow, sizeof(narrow), "unknown");
+    }
+    char buf[256];
+    std::snprintf(
+      buf,
+      sizeof(buf),
+      "[VIPLE-PCIE] gpu=%s link=%s (max %s) narrowest=%s chipset=%s bw=%.2f",
+      g.name.empty() ? "unknown" : g.name.c_str(),
+      link,
+      max_link,
+      narrow,
+      chipset_name(g.pcie_chipset),
+      bw
+    );
+    return std::string(buf);
+  }
 
   /// 兩張卡夠不夠一卡一眼。*why 放原因（成立時是描述）
   inline bool pair_ok(const gpu_info_t &a, const gpu_info_t &b, std::string *why) {
@@ -47,8 +191,46 @@ namespace vr::dualgpu {
       say("a GPU has less than 4 GiB of video memory (" + a.name + ", " + b.name + ")");
       return false;
     }
+    {
+      std::string bad;
+      auto check_link = [&](const gpu_info_t &g) {
+        const double bw = effective_pcie_bw_gbps(g);
+        if (bw > 0.0 && bw < kMinPcieBandwidthGbps) {
+          const uint32_t ng = g.pcie_narrowest_gen > 0 ? g.pcie_narrowest_gen : g.pcie_max_gen;
+          const uint32_t nw = g.pcie_narrowest_width > 0 ? g.pcie_narrowest_width : g.pcie_max_width;
+          char bbuf[32];
+          std::snprintf(bbuf, sizeof(bbuf), "%.2f", bw);
+          if (!bad.empty()) {
+            bad += ", ";
+          }
+          bad += (g.name.empty() ? std::string("GPU") : g.name) + ": Gen" + std::to_string(ng) + " x" + std::to_string(nw) +
+                 " (" + bbuf + " GB/s" + (g.pcie_chipset == chipset_e::yes ? ", behind chipset" : "") + ")";
+        }
+      };
+      check_link(a);
+      check_link(b);
+      if (!bad.empty()) {
+        char req_buf[32];
+        std::snprintf(req_buf, sizeof(req_buf), "%.1f", kMinPcieBandwidthGbps);
+        say("PCIe link too narrow (" + bad + "; needs >= " + req_buf + " GB/s)");
+        return false;
+      }
+    }
+    auto chipset_note = [&]() -> std::string {
+      std::string who;
+      if (a.pcie_chipset == chipset_e::yes) {
+        who += a.name;
+      }
+      if (b.pcie_chipset == chipset_e::yes) {
+        if (!who.empty()) {
+          who += ", ";
+        }
+        who += b.name;
+      }
+      return who.empty() ? std::string() : "; note: behind chipset (" + who + ")";
+    };
     if (a.name == b.name) {
-      say("two " + a.name);
+      say("two " + a.name + chipset_note());
       return true;
     }
     if (a.cores == 0 || b.cores == 0 || a.max_clock_mhz == 0 || b.max_clock_mhz == 0) {
@@ -64,7 +246,7 @@ namespace vr::dualgpu {
       say("GPUs too different (" + a.name + ", " + b.name + ", speed ratio " + buf + ")");
       return false;
     }
-    say(a.name + " + " + b.name + " (speed ratio " + buf + ")");
+    say(a.name + " + " + b.name + " (speed ratio " + buf + ")" + chipset_note());
     return true;
   }
 
@@ -101,6 +283,10 @@ namespace vr::dualgpu {
       return r;
     }
     if (!nvml_ok || gpu_count < 2) {
+      return r;
+    }
+    // §VR-PCIE-LINK：PCIe 鏈路頻寬是實體限制，不是「卡種不同」那種可以放寬的偏好；client 選 On 也不繞過
+    if (probe_why.find("PCIe link too narrow") != std::string::npos) {
       return r;
     }
     r.ok = true;
@@ -218,6 +404,7 @@ namespace vr::dualgpu {
         reason.find("less than 4 GiB of video memory") != std::string_view::npos ||
         reason.find("different GPUs") != std::string_view::npos ||
         reason.find("GPUs too different") != std::string_view::npos ||
+        reason.find("PCIe link too narrow") != std::string_view::npos ||
         reason.find("pair check did not pass") != std::string_view::npos) {
       return VIPLE_VR_DUAL_UNAVAIL_NO_SECOND_GPU;
     }

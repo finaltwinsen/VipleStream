@@ -6,6 +6,7 @@
 #include "src/platform/linux/vr_gpu_probe.h"
 
 #include "src/platform/linux/vr_linux_log.h"
+#include "src/platform/linux/vr_pcie_sysfs.h"
 
 #include <atomic>
 #include <chrono>
@@ -29,6 +30,16 @@ namespace platf::linux_vr {
       unsigned long long used;
     };
 
+    struct nvmlPciInfo_t {
+      char busIdLegacy[16];
+      unsigned int domain;
+      unsigned int bus;
+      unsigned int device;
+      unsigned int pciDeviceId;
+      unsigned int pciSubSystemId;
+      char busId[32];
+    };
+
     constexpr int NVML_SUCCESS = 0;
     constexpr int NVML_CLOCK_GRAPHICS = 0;
 
@@ -42,6 +53,11 @@ namespace platf::linux_vr {
       nvmlReturn_t (*memory)(nvmlDevice_t, nvmlMemory_t *) = nullptr;
       nvmlReturn_t (*max_clock)(nvmlDevice_t, int, unsigned int *) = nullptr;
       nvmlReturn_t (*cores)(nvmlDevice_t, unsigned int *) = nullptr;  ///< 較新的驅動才有
+      nvmlReturn_t (*pci_info)(nvmlDevice_t, nvmlPciInfo_t *) = nullptr;
+      nvmlReturn_t (*cur_pcie_gen)(nvmlDevice_t, unsigned int *) = nullptr;
+      nvmlReturn_t (*max_pcie_gen)(nvmlDevice_t, unsigned int *) = nullptr;
+      nvmlReturn_t (*cur_pcie_width)(nvmlDevice_t, unsigned int *) = nullptr;
+      nvmlReturn_t (*max_pcie_width)(nvmlDevice_t, unsigned int *) = nullptr;
 
       bool load() {
         lib = dlopen("libnvidia-ml.so.1", RTLD_NOW | RTLD_LOCAL);
@@ -56,6 +72,14 @@ namespace platf::linux_vr {
         memory = (decltype(memory)) dlsym(lib, "nvmlDeviceGetMemoryInfo");
         max_clock = (decltype(max_clock)) dlsym(lib, "nvmlDeviceGetMaxClockInfo");
         cores = (decltype(cores)) dlsym(lib, "nvmlDeviceGetNumGpuCores");
+        pci_info = (decltype(pci_info)) dlsym(lib, "nvmlDeviceGetPciInfo_v3");
+        if (!pci_info) {
+          pci_info = (decltype(pci_info)) dlsym(lib, "nvmlDeviceGetPciInfo_v2");
+        }
+        cur_pcie_gen = (decltype(cur_pcie_gen)) dlsym(lib, "nvmlDeviceGetCurrPcieLinkGeneration");
+        max_pcie_gen = (decltype(max_pcie_gen)) dlsym(lib, "nvmlDeviceGetMaxPcieLinkGeneration");
+        cur_pcie_width = (decltype(cur_pcie_width)) dlsym(lib, "nvmlDeviceGetCurrPcieLinkWidth");
+        max_pcie_width = (decltype(max_pcie_width)) dlsym(lib, "nvmlDeviceGetMaxPcieLinkWidth");
         return init && shutdown && count && handle && name && memory;
       }
 
@@ -102,6 +126,47 @@ namespace platf::linux_vr {
           if (n.cores && n.cores(d, &v) == NVML_SUCCESS) {
             g.cores = v;
           }
+          // §VR-PCIE-LINK：優先走 /sys/bus/pci/devices/<BDF> 沿 parent 爬整條拓撲，NVML 作為補齊
+          unsigned int nv_cur_gen = 0;
+          unsigned int nv_cur_width = 0;
+          unsigned int nv_max_gen = 0;
+          unsigned int nv_max_width = 0;
+          if (n.cur_pcie_gen && n.cur_pcie_gen(d, &v) == NVML_SUCCESS) {
+            nv_cur_gen = v;
+          }
+          if (n.cur_pcie_width && n.cur_pcie_width(d, &v) == NVML_SUCCESS) {
+            nv_cur_width = v;
+          }
+          if (n.max_pcie_gen && n.max_pcie_gen(d, &v) == NVML_SUCCESS) {
+            nv_max_gen = v;
+          }
+          if (n.max_pcie_width && n.max_pcie_width(d, &v) == NVML_SUCCESS) {
+            nv_max_width = v;
+          }
+          pcie_sysfs::result_t sys;
+          if (n.pci_info) {
+            nvmlPciInfo_t pci {};
+            if (n.pci_info(d, &pci) == NVML_SUCCESS) {
+              uint32_t dom = 0, bus = 0, dev = 0, fn = 0;
+              std::string bdf;
+              if (pcie_sysfs::parse_bdf(pci.busId, dom, bus, dev, fn)) {
+                bdf = pcie_sysfs::format_bdf(dom, bus, dev, fn);
+              } else {
+                bdf = pcie_sysfs::format_bdf(pci.domain, pci.bus, pci.device, 0);
+              }
+              sys = pcie_sysfs::probe_sysfs("/sys", bdf);
+            }
+          }
+          g.pcie_cur_gen = sys.cur_gen ? sys.cur_gen : nv_cur_gen;
+          g.pcie_cur_width = sys.cur_width ? sys.cur_width : nv_cur_width;
+          g.pcie_max_gen = sys.max_gen ? sys.max_gen : nv_max_gen;
+          g.pcie_max_width = sys.max_width ? sys.max_width : nv_max_width;
+          g.pcie_narrowest_gen = sys.narrowest_gen ? sys.narrowest_gen : g.pcie_max_gen;
+          g.pcie_narrowest_width = sys.narrowest_width ? sys.narrowest_width : g.pcie_max_width;
+          g.pcie_chipset = sys.chipset;
+          g.pcie_bw_gbps = sys.narrowest_bw_gbps > 0.0
+                             ? sys.narrowest_bw_gbps
+                             : ::vr::dualgpu::pcie_bandwidth_gbps(g.pcie_narrowest_gen, g.pcie_narrowest_width);
           r.gpus.push_back(std::move(g));
         }
       }
@@ -308,6 +373,9 @@ namespace platf::linux_vr {
     if (at.time_since_epoch().count() == 0 || now - at > std::chrono::seconds(30)) {
       cached = probe_now();
       at = now;
+      for (const auto &g : cached.gpus) {
+        BOOST_LOG(info) << ::vr::dualgpu::format_pcie_log_line(g);
+      }
       BOOST_LOG(info) << "[VIPLE-VR-DUAL] GPUs: " << cached.gpus.size() << " NVIDIA, one GPU per eye " << (cached.ok ? "possible" : "not possible")
                       << " (" << cached.why << ")";
     }

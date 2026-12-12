@@ -103,6 +103,33 @@ function failureTime(t) {
         <span v-if="dualGpu.gpus_ok">{{ $t('config.vr_dual_gpu_ready', { reason: dualGpu.reason }) }}</span>
         <span v-else>{{ $t('config.vr_dual_gpu_not_ready', { reason: dualGpu.reason }) }}</span>
       </div>
+      <div class="form-text" v-if="dualGpu.gpus && dualGpu.gpus.length">
+        {{ $t('config.vr_dual_gpu_pcie_links') }}
+        <ul class="mb-0">
+          <li v-for="(gpu, idx) in dualGpu.gpus" :key="idx">
+            {{ gpu.name }} —
+            <template v-if="gpu.pcie_narrowest_gen > 0 && gpu.pcie_narrowest_width > 0">
+              {{ $t('config.vr_dual_gpu_pcie_detail', {
+                cur_gen: gpu.pcie_cur_gen,
+                cur_width: gpu.pcie_cur_width,
+                max_gen: gpu.pcie_max_gen,
+                max_width: gpu.pcie_max_width,
+                narrow_gen: gpu.pcie_narrowest_gen,
+                narrow_width: gpu.pcie_narrowest_width,
+                bw: Number(gpu.pcie_bw_gbps || 0).toFixed(2),
+                chipset: $t('config.vr_dual_gpu_pcie_chipset_' + (gpu.pcie_chipset || 'unknown'))
+              }) }}
+              —
+              <span :class="gpu.pcie_ok ? 'text-success' : 'text-danger'">
+                {{ gpu.pcie_ok ? $t('config.vr_dual_gpu_pcie_ok') : $t('config.vr_dual_gpu_pcie_narrow', { min_bw: Number(dualGpu.pcie_min_bw_gbps || 5).toFixed(1) }) }}
+              </span>
+            </template>
+            <template v-else>
+              {{ $t('config.vr_dual_gpu_pcie_unknown') }}
+            </template>
+          </li>
+        </ul>
+      </div>
       <div class="form-text" v-if="dualGpu.games && dualGpu.games.length">
         {{ $t('config.vr_dual_gpu_games') }}
         <ul class="mb-0">

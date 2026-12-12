@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <atomic>
 #include <charconv>
+#include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
@@ -2133,12 +2134,34 @@ namespace confighttp {
 
     nlohmann::json output_tree;
     output_tree["status"] = true;
+#if defined(__linux__) || defined(_WIN32)
+    // §VR-PCIE-LINK：門檻值一併回給網頁，讓「頻寬不足」的字串跟程式用同一個數值
+    output_tree["pcie_min_bw_gbps"] = ::vr::dualgpu::kMinPcieBandwidthGbps;
+    auto build_gpu_json = [](const ::vr::dualgpu::gpu_info_t &g) {
+      const double bw = ::vr::dualgpu::effective_pcie_bw_gbps(g);
+      const uint32_t ng = g.pcie_narrowest_gen > 0 ? g.pcie_narrowest_gen : g.pcie_max_gen;
+      const uint32_t nw = g.pcie_narrowest_width > 0 ? g.pcie_narrowest_width : g.pcie_max_width;
+      return nlohmann::json {
+        {"name", g.name},
+        {"vram_mb", g.vram_bytes >> 20},
+        {"pcie_cur_gen", g.pcie_cur_gen},
+        {"pcie_cur_width", g.pcie_cur_width},
+        {"pcie_max_gen", g.pcie_max_gen},
+        {"pcie_max_width", g.pcie_max_width},
+        {"pcie_narrowest_gen", ng},
+        {"pcie_narrowest_width", nw},
+        {"pcie_chipset", ::vr::dualgpu::chipset_name(g.pcie_chipset)},
+        {"pcie_bw_gbps", std::round(bw * 100.0) / 100.0},
+        {"pcie_ok", ::vr::dualgpu::gpu_pcie_ok(g)},
+      };
+    };
+#endif
 #if defined(__linux__)
     output_tree["platform_supported"] = true;
     const platf::linux_vr::dual_gpu_probe_t probe = platf::linux_vr::probe_dual_gpu();
     nlohmann::json gpus = nlohmann::json::array();
     for (const auto &g : probe.gpus) {
-      gpus.push_back({{"name", g.name}, {"vram_mb", g.vram_bytes >> 20}});
+      gpus.push_back(build_gpu_json(g));
     }
     output_tree["gpus"] = std::move(gpus);
     output_tree["gpus_ok"] = probe.ok;
@@ -2151,7 +2174,7 @@ namespace confighttp {
     if (win_rt_allowed) {
       const platf::linux_vr::dual_gpu_probe_t probe = platf::linux_vr::probe_dual_gpu();
       for (const auto &g : probe.gpus) {
-        gpus.push_back({{"name", g.name}, {"vram_mb", g.vram_bytes >> 20}});
+        gpus.push_back(build_gpu_json(g));
       }
       output_tree["gpus_ok"] = probe.ok;
       output_tree["reason"] = probe.why;

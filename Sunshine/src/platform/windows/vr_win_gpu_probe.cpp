@@ -76,6 +76,10 @@ namespace platf::linux_vr {
       nvmlReturn_t (*memory)(nvmlDevice_t, nvmlMemory_t *) = nullptr;
       nvmlReturn_t (*max_clock)(nvmlDevice_t, int, unsigned int *) = nullptr;
       nvmlReturn_t (*cores)(nvmlDevice_t, unsigned int *) = nullptr;  ///< 較新的驅動才有
+      nvmlReturn_t (*cur_pcie_gen)(nvmlDevice_t, unsigned int *) = nullptr;
+      nvmlReturn_t (*max_pcie_gen)(nvmlDevice_t, unsigned int *) = nullptr;
+      nvmlReturn_t (*cur_pcie_width)(nvmlDevice_t, unsigned int *) = nullptr;
+      nvmlReturn_t (*max_pcie_width)(nvmlDevice_t, unsigned int *) = nullptr;
 
       bool load() {
         lib = load_nvml();
@@ -90,6 +94,10 @@ namespace platf::linux_vr {
         sym(lib, "nvmlDeviceGetMemoryInfo", memory);
         sym(lib, "nvmlDeviceGetMaxClockInfo", max_clock);
         sym(lib, "nvmlDeviceGetNumGpuCores", cores);
+        sym(lib, "nvmlDeviceGetCurrPcieLinkGeneration", cur_pcie_gen);
+        sym(lib, "nvmlDeviceGetMaxPcieLinkGeneration", max_pcie_gen);
+        sym(lib, "nvmlDeviceGetCurrPcieLinkWidth", cur_pcie_width);
+        sym(lib, "nvmlDeviceGetMaxPcieLinkWidth", max_pcie_width);
         return init && shutdown && count && handle && name && memory;
       }
 
@@ -136,6 +144,27 @@ namespace platf::linux_vr {
           if (n.cores && n.cores(d, &v) == NVML_SUCCESS) {
             g.cores = v;
           }
+          // §VR-PCIE-LINK：Windows 以 NVML 讀目前與最高 PCIe 鏈路；晶片組位置在 Windows 無法可靠判斷，保持 unknown
+          v = 0;
+          if (n.cur_pcie_gen && n.cur_pcie_gen(d, &v) == NVML_SUCCESS) {
+            g.pcie_cur_gen = v;
+          }
+          v = 0;
+          if (n.cur_pcie_width && n.cur_pcie_width(d, &v) == NVML_SUCCESS) {
+            g.pcie_cur_width = v;
+          }
+          v = 0;
+          if (n.max_pcie_gen && n.max_pcie_gen(d, &v) == NVML_SUCCESS) {
+            g.pcie_max_gen = v;
+          }
+          v = 0;
+          if (n.max_pcie_width && n.max_pcie_width(d, &v) == NVML_SUCCESS) {
+            g.pcie_max_width = v;
+          }
+          g.pcie_narrowest_gen = g.pcie_max_gen;
+          g.pcie_narrowest_width = g.pcie_max_width;
+          g.pcie_chipset = ::vr::dualgpu::chipset_e::unknown;
+          g.pcie_bw_gbps = ::vr::dualgpu::pcie_bandwidth_gbps(g.pcie_narrowest_gen, g.pcie_narrowest_width);
           r.gpus.push_back(std::move(g));
         }
       }
@@ -322,6 +351,9 @@ namespace platf::linux_vr {
     if (at.time_since_epoch().count() == 0 || now - at > std::chrono::seconds(30)) {
       cached = probe_now();
       at = now;
+      for (const auto &g : cached.gpus) {
+        BOOST_LOG(info) << ::vr::dualgpu::format_pcie_log_line(g);
+      }
       BOOST_LOG(info) << "[VIPLE-VR-DUAL] GPUs: " << cached.gpus.size() << " NVIDIA, one GPU per eye " << (cached.ok ? "possible" : "not possible")
                       << " (" << cached.why << ")";
     }

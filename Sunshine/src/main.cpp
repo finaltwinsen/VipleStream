@@ -49,6 +49,9 @@
 #ifdef __linux__
   #include "src/platform/linux/misc.h"
 #endif
+#if defined(__linux__) || defined(_WIN32)
+  #include "platform/linux/vr_gpu_probe.h"
+#endif
 
 extern "C" {
 #include "rswrapper.h"
@@ -542,6 +545,11 @@ int main(int argc, char *argv[]) {
   if (video::probe_encoders()) {
     BOOST_LOG(error) << "Video failed to find working encoder"sv;
   }
+
+#if defined(__linux__) || defined(_WIN32)
+  // §VR-PCIE-LINK：server 啟動時先探測一次雙卡與每張卡的 PCIe 鏈路（印出 [VIPLE-PCIE] 與 [VIPLE-VR-DUAL]）
+  platf::linux_vr::probe_dual_gpu();
+#endif
 
   if (http::init()) {
     BOOST_LOG(fatal) << "HTTP interface failed to initialize"sv;
