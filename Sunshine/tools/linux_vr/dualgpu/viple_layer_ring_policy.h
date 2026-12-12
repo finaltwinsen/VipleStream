@@ -39,6 +39,36 @@ inline constexpr MpCapResetPolicy mp_cap_reset_policy(MpCapResetKind kind) {
   return {kMpCapReconnectDelayNs, true};
 }
 
+// 計畫內重建的第一次連線一定立即（mp_cap_reset 把 reconnect_at 設成 0）；連不上時再給幾次
+// 不用等 0.5 秒的機會，讓 server 把舊連線收完。前 3 次失敗後才退回 0.5 秒，避免一直空轉。
+inline constexpr uint32_t kMpPlannedRebuildImmediateRetries = 3u;
+
+/**
+ * @brief 雙卡擷取連線失敗後的重連延遲。
+ *
+ * @param kind 這次重置的原因（計畫內重建／真的斷線）
+ * @param failed_attempts 這次重置以來已經失敗幾次（0＝還沒試過）
+ */
+inline constexpr uint64_t mp_reconnect_retry_delay_ns(MpCapResetKind kind, uint32_t failed_attempts) {
+  if (kind == MpCapResetKind::PlannedRebuild && failed_attempts <= kMpPlannedRebuildImmediateRetries) {
+    return 0ull;
+  }
+  return kMpCapReconnectDelayNs;
+}
+
+/**
+ * @brief 雙卡擷取連線（重）連時 log 用的原因。
+ *
+ * @param kind 最近一次重置的原因
+ * @param connects_before 這次之前已經連上過幾次（0＝場次的第一次連線，還沒有「重」連）
+ */
+inline constexpr const char *mp_cap_connect_reason_name(MpCapResetKind kind, uint64_t connects_before) {
+  if (connects_before == 0) {
+    return "首次連線";
+  }
+  return kind == MpCapResetKind::PlannedRebuild ? "計畫內重建" : "斷線後重連";
+}
+
 inline constexpr uint32_t kMpScaleLeaveFrames = 30u;
 inline constexpr uint64_t kMpScaleLogIntervalNs = 10000000000ull;
 inline constexpr uint32_t kMpRectJitterPeriod1 = 7u;

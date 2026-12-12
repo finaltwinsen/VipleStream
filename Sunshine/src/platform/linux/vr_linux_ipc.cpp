@@ -13,6 +13,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstring>
 #include <mutex>
 #include <thread>
@@ -515,9 +516,36 @@ namespace platf::linux_vr {
     std::mutex g_arm_mu;
     ControlServer *g_server = nullptr;
     uint32_t g_generation = 0;
+
+    // §VR-CAP-RETRY：場次世代號。只有 arm／disarm 會動它；開擷取失敗的重試在
+    // ipc_wait_session_change() 等它變，收場時立刻醒來，不必等完退避。
+    std::mutex g_session_mu;
+    std::condition_variable g_session_cv;
+    uint64_t g_session_epoch = 1;
+
+    void bump_session_epoch() {
+      std::lock_guard lk(g_session_mu);
+      if (++g_session_epoch == 0) {
+        ++g_session_epoch;
+      }
+      g_session_cv.notify_all();
+    }
   }  // namespace
 
+  uint64_t ipc_session_epoch() {
+    std::lock_guard lk(g_session_mu);
+    return g_session_epoch;
+  }
+
+  bool ipc_wait_session_change(uint64_t epoch, std::chrono::milliseconds timeout) {
+    std::unique_lock lk(g_session_mu);
+    return g_session_cv.wait_for(lk, timeout, [&] {
+      return g_session_epoch != epoch;
+    });
+  }
+
   void ipc_arm(const ipc_session_t &session) {
+    bump_session_epoch();
     std::lock_guard lk(g_arm_mu);
     if (g_server) {
       g_server->stop();
@@ -551,6 +579,7 @@ namespace platf::linux_vr {
   }
 
   void ipc_disarm() {
+    bump_session_epoch();
     std::lock_guard lk(g_arm_mu);
     if (!g_server) {
       return;

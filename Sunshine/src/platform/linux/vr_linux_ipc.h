@@ -12,6 +12,7 @@
 #pragma once
 
 // standard includes
+#include <chrono>
 #include <cstdint>
 #include <string>
 
@@ -107,6 +108,15 @@ namespace platf::linux_vr {
 
   /// 這一次 arm 以來收到幾則這一場遊戲的 SplitStats（沒有 arm＝0；舊 layer 不送）；*last 放最後一則
   uint64_t ipc_layer_split(layer_split_t *last = nullptr);
+
+#if !defined(_WIN32)
+  /// §VR-CAP-RETRY：場次事件（收場或換場）用的世代號。開擷取失敗要重試時先記下它，
+  /// 等待期間世代變了（ipc_arm／ipc_disarm）就代表這一場已經不是原來那一場，立刻放棄重試。
+  /// 目前只有 Linux 的擷取 socket／雙卡編碼器重試在用；Windows 的收場由各層自己的 stop 標記處理。
+  uint64_t ipc_session_epoch();
+  /// 等到世代號不等於 epoch 或逾時；回 true＝場次已收場／換場。
+  bool ipc_wait_session_change(uint64_t epoch, std::chrono::milliseconds timeout);
+#endif
 
   /// §VR-DUALGPU B5：雙卡擷取的每一眼最近一次收到幀的時刻（擷取端呼叫；eye 0／1）。給「第二條擷取連線 2 秒沒有幀」的後備判斷
   void note_capture_frame(int eye);

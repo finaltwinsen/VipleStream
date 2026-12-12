@@ -436,6 +436,8 @@ void mp_cap_reset(std::unique_lock<DevMu> &lk, MpCapResetKind kind = MpCapResetK
   g_mp.cap_broken.store(false);
   const MpCapResetPolicy pol = mp_cap_reset_policy(kind);
   const uint64_t now = now_ns();
+  g_mp.cap_reset_kind = kind;
+  g_mp.connect_attempts = 0;
   if (pol.count_disconnect) {
     g_mp.disconnects++;
     g_mp.reconnect_at = now + pol.reconnect_delay_ns;
@@ -473,8 +475,10 @@ bool mp_ring_drop(std::unique_lock<DevMu> &lk) {
   if (g.cap_sock >= 0 || g.cap_sock2 >= 0 || g.cap_ready) {
     mp_cap_reset(lk, MpCapResetKind::PlannedRebuild);
   } else {
+    // 還沒連上（開場第一個環，或斷線後還在等 0.5 秒重連）：照舊立即重連；原因標籤不改，斷線的就還是斷線
     s1b_cap_drain(&lk);
     g_mp.reconnect_at = 0ull;
+    g_mp.connect_attempts = 0;
   }
   {
     std::lock_guard ck(g.s1b_cmu);
@@ -666,21 +670,28 @@ MpRingAction mp_ensure_ring(std::unique_lock<DevMu> &lk, uint32_t w, uint32_t h,
   if (!g.cap_ready) {
     const uint64_t now = now_ns();
     if (now < g_mp.reconnect_at) return MpRingAction::Skip;
-    g_mp.reconnect_at = now + 500000000ull;
+    g_mp.connect_attempts++;
     if (g.cap_sock < 0) g.cap_sock = mp_connect_once();
     if (g.cap_sock >= 0 && g.cap_sock2 < 0) g.cap_sock2 = mp_connect_once();
     if (g.cap_sock < 0 || g.cap_sock2 < 0 || !send_init_x2()) {
       if (g.cap_sock >= 0) vos::conn_close(g.cap_sock);
       if (g.cap_sock2 >= 0) vos::conn_close(g.cap_sock2);
       g.cap_sock = g.cap_sock2 = -1;
-      if (g_mp.connect_fails++ % 20 == 0) logfmt("多 pass：連不上 %s（第 %llu 次），繼續重試", viple_xr::kSocketName, (unsigned long long) g_mp.connect_fails);
+      const uint64_t retry_delay_ns = mp_reconnect_retry_delay_ns(g_mp.cap_reset_kind, g_mp.connect_attempts);
+      g_mp.reconnect_at = retry_delay_ns ? now + retry_delay_ns : 0ull;
+      if (g_mp.connect_fails++ % 20 == 0)
+        logfmt("多 pass：連不上 %s（第 %llu 次；%s，這次已試 %u 次，%llu ms 後再試），繼續重試", viple_xr::kSocketName, (unsigned long long) g_mp.connect_fails,
+          mp_cap_connect_reason_name(g_mp.cap_reset_kind, g_mp.connects), g_mp.connect_attempts, (unsigned long long) (retry_delay_ns / 1000000ull));
       return MpRingAction::Skip;
     }
     for (int e = 0; e < 2; e++)
       for (int s = 0; s < 3; s++) g.cap_layout[e][s] = VK_IMAGE_LAYOUT_UNDEFINED;
     g.cap_ready = true;
+    g_mp.reconnect_at = 0;
+    g_mp.connect_attempts = 0;
     g_mp.connects++;
-    logfmt("多 pass：兩條 VXR1 連線已連上（第 %llu 次，epoch=%u；左＝第一張卡、右＝%s）", (unsigned long long) g_mp.connects, g.cap_epoch,
+    logfmt("多 pass：兩條 VXR1 連線已連上（第 %llu 次，epoch=%u；%s；左＝第一張卡、右＝%s）", (unsigned long long) g_mp.connects, g.cap_epoch,
+      mp_cap_connect_reason_name(g_mp.cap_reset_kind, g_mp.connects - 1),
       g.cap_eye1_on_a ? "也是第一張卡（已停分眼）" : "第二張卡");
   }
   return act;

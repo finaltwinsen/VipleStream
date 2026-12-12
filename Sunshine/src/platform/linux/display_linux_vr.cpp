@@ -36,6 +36,7 @@
 #include "src/vr/vr_compat_host.h"
 #include "src/vr/vr_dual_tiles.h"
 #include "src/vr/vr_game_mv_job.h"
+#include "tools/linux_vr/common/viple_vr_retry_policy.h"
 #if defined(SUNSHINE_BUILD_VULKAN)
   #include "src/platform/linux/vr_fruc_mv_vk.h"
   #if !defined(_WIN32)
@@ -721,6 +722,7 @@ namespace platf::linux_vr {
       bool synthetic_gaze = false;  ///< §VR-DUAL-TILES：分塊時不看 client 的視線，改用主機自己合成的（緩慢繞圈＋每 3 秒跳一次）
       std::string layer_extra;  ///< 開發用：接在這一場 layer 設定後面的 KEY=VALUE（以 ; 分隔），試新遊戲的設定用
       bool pipeline = true;  ///< §VR-DUAL-PIPE：編這一張的同時轉下一張（pipeline=0＝照以前先轉再編，A/B 用）
+      int fail_open = 0;  ///< §VR-CAP-RETRY：測試用，開兩眼編碼器的前幾次直接當成失敗（驗重試與收場打斷）
     };
 
     DualTest read_dual_test() {
@@ -773,6 +775,8 @@ namespace platf::linux_vr {
           test.layer_extra = value;
         } else if (key == "pipeline") {
           test.pipeline = value != "0";
+        } else if (key == "fail_open") {
+          test.fail_open = std::max(0, std::atoi(value.c_str()));
         }
       }
       return test;
@@ -1582,6 +1586,14 @@ namespace platf::linux_vr {
       }
 
       capture_e capture(const push_captured_image_cb_t &push, const pull_free_image_cb_t &pull, bool *) override {
+        // §VR-CAP-RETRY：不管從哪裡返回，都讓還在重試開編碼器的編碼執行緒知道擷取停了
+        struct capture_end_notice_t {
+          display_linux_vr_t *self;
+
+          ~capture_end_notice_t() {
+            self->note_capture_ended();
+          }
+        } capture_end_notice {this};
         if (!server_) {
           server_ = std::make_shared<CaptureServer>();
           CaptureServer::Options options;
@@ -1590,8 +1602,34 @@ namespace platf::linux_vr {
           // §VR-IPC：Steam 容器裡的遊戲看不到上面的路徑，同一套 VXR1 另外聽 abstract 名稱（runtime 從控制 socket 拿到這個名稱）
           options.abstract_name = ipc_capture_name();
           if (!server_->start(options)) {
+#if !defined(_WIN32)
+            // §VR-CAP-RETRY：擷取 socket 一次建不起來（例：server 比登入工作階段早起來，/run/user/<uid> 還沒建好）就結束整場
+            // 太嚴苛。有限次退避重試；等待切成 50 ms 一片，每片看兩個收場訊號：串流收場（push 回 false，擷取執行緒唯一
+            // 看得到的訊號）與 VR 場次結束（ipc_disarm／下一場 ipc_arm 推進的場次世代號，條件變數會立刻叫醒）。
+            const uint64_t session_epoch = ipc_session_epoch();
+            uint32_t failures = 0;
+            bool started = false;
+            while (!started && viple_vr::dual_capture_socket_retry_should_continue(++failures)) {
+              const uint64_t delay_ms = viple_vr::dual_capture_socket_retry_delay_ms(failures);
+              BOOST_LOG(warning) << "[VIPLE-VR-LINUX] capture socket failed: " << server_->last_error() << "; retrying in " << delay_ms
+                                 << " ms (attempt " << failures << '/' << viple_vr::kDualCaptureSocketMaxAttempts << ")";
+              const char *ended = wait_retry_or_end(session_epoch, delay_ms, &push);
+              if (ended != nullptr) {
+                BOOST_LOG(warning) << "[VIPLE-VR-LINUX] " << ended << " while retrying the capture socket; giving up";
+                return capture_e::ok;
+              }
+              started = server_->start(options);
+            }
+            if (!started) {
+              BOOST_LOG(error) << "[VIPLE-VR-LINUX] capture socket failed: " << server_->last_error() << " (" << failures
+                               << " attempts); ending capture";
+              return capture_e::error;
+            }
+            BOOST_LOG(info) << "[VIPLE-VR-LINUX] capture socket ready after " << failures << " failed attempt(s)";
+#else
             BOOST_LOG(error) << "[VIPLE-VR-LINUX] capture socket failed: " << server_->last_error();
             return capture_e::error;
+#endif
           }
           BOOST_LOG(info) << "[VIPLE-VR-LINUX] capture listening " << server_->socket_path()
                           << " encode=" << width << "x" << height;
@@ -1722,11 +1760,90 @@ namespace platf::linux_vr {
 
       // §VR-DUAL-EYE：兩個編碼器，各是單眼尺寸、碼率各半。一開始開在目前來源所在的卡；還沒有來源時
       // 左眼開第 0 張、右眼開第 1 張（只有一張卡就都開在同一張）。之後來源在哪張卡，編碼器就地搬過去。
+      // §VR-CAP-RETRY：Linux 上兩眼編碼器開一次失敗不再直接結束串流（上一個場次的 NVENC session 可能還沒拆完），
+      // 在 VR 場次中（ipc 已 arm）有限次退避重試。等待在編碼執行緒上：串流收場的訊號在 video.cpp，這裡拿不到，
+      // 只能靠場次世代號（ipc_disarm／下一場 ipc_arm）與擷取執行緒結束（capture() 返回）叫醒，所以總等待壓在約 1.75 秒。
+      // 不在場次中（編碼器探測）照舊只開一次。Windows 照舊只開一次（ipc 的場次世代號只有 Linux 有）。
       std::unique_ptr<linux_vr_dual_device_t> open_dual_device(const video::config_t &config) {
         if (width <= 0 || height <= 0 || (width % 4) != 0 || (height % 2) != 0) {
           BOOST_LOG(error) << "[VIPLE-VR-DUAL] packed size " << width << "x" << height << " cannot be split into two even-sized eyes";
           return nullptr;
         }
+#if !defined(_WIN32)
+        const bool retry = ipc_armed();
+        const uint64_t session_epoch = ipc_session_epoch();
+        uint32_t failures = 0;
+        for (;;) {
+          std::unique_ptr<linux_vr_dual_device_t> device;
+          if (forced_open_failures_ < dual_test_.fail_open) {
+            ++forced_open_failures_;
+            BOOST_LOG(warning) << "[VIPLE-VR-DUAL] dual-test.conf fail_open: treating encoder open " << forced_open_failures_ << '/'
+                               << dual_test_.fail_open << " as failed";
+          } else {
+            device = open_dual_device_once(config);
+          }
+          if (device) {
+            if (failures > 0) {
+              BOOST_LOG(info) << "[VIPLE-VR-DUAL] two encoders ready after " << (failures + 1) << " attempts";
+            }
+            return device;
+          }
+          failures++;
+          if (!retry || !viple_vr::dual_capture_open_retry_should_continue(failures)) {
+            if (retry) {
+              BOOST_LOG(error) << "[VIPLE-VR-DUAL] could not open the two encoders after " << failures << " attempts; ending this stream";
+            }
+            return nullptr;
+          }
+          const uint64_t delay_ms = viple_vr::dual_capture_open_retry_delay_ms(failures);
+          BOOST_LOG(warning) << "[VIPLE-VR-DUAL] opening the two encoders failed (attempt " << failures << '/' << viple_vr::kDualCaptureOpenMaxAttempts
+                             << "); retrying in " << delay_ms << " ms";
+          const auto wait_started = std::chrono::steady_clock::now();
+          const char *ended = wait_retry_or_end(session_epoch, delay_ms, nullptr);
+          if (ended != nullptr) {
+            BOOST_LOG(warning) << "[VIPLE-VR-DUAL] " << ended << " while retrying the encoders (after "
+                               << std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - wait_started).count()
+                               << " ms); giving up";
+            return nullptr;
+          }
+        }
+#else
+        return open_dual_device_once(config);
+#endif
+      }
+
+#if !defined(_WIN32)
+      // §VR-CAP-RETRY：重試之間的等待。等 delay_ms，切成 kRetryWaitSliceMs 一片；回傳收場原因（nullptr＝等滿了，可以再試）。
+      //   - VR 場次結束：ipc 的場次世代號變了（條件變數，disarm 時立刻叫醒）；
+      //   - 擷取執行緒結束：capture() 返回時設的旗標（每片檢查一次）；
+      //   - 串流收場：只有擷取執行緒自己看得到（push(nullptr, false) 回 false），所以只在傳了 push 時檢查。
+      const char *wait_retry_or_end(uint64_t session_epoch, uint64_t delay_ms, const push_captured_image_cb_t *push) {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(delay_ms);
+        for (;;) {
+          if (capture_ended_.load()) {
+            return "capture stopped";
+          }
+          if (push != nullptr && !(*push)(nullptr, false)) {
+            return "stream ended";
+          }
+          const auto now = std::chrono::steady_clock::now();
+          if (now >= deadline) {
+            return nullptr;
+          }
+          const auto slice = std::min<std::chrono::steady_clock::duration>(deadline - now, std::chrono::milliseconds(viple_vr::kRetryWaitSliceMs));
+          if (ipc_wait_session_change(session_epoch, std::chrono::duration_cast<std::chrono::milliseconds>(slice) + std::chrono::milliseconds(1))) {
+            return "VR session ended";
+          }
+        }
+      }
+#endif
+
+      // capture() 返回（任何原因）時通知還在重試開編碼器的編碼執行緒（它每 50 ms 看一次）
+      void note_capture_ended() {
+        capture_ended_.store(true);
+      }
+
+      std::unique_ptr<linux_vr_dual_device_t> open_dual_device_once(const video::config_t &config) {
         auto device = std::make_unique<linux_vr_dual_device_t>();
         device->test = dual_test_;
         device->ptx = ptx_beside_executable();
@@ -2220,12 +2337,34 @@ namespace platf::linux_vr {
           BOOST_LOG(warning) << "[VIPLE-VR-DUAL] left and right captures do not belong together (pid " << l.pid << "/" << r.pid
                              << ", " << l.width << "x" << l.height << " vs " << r.width << "x" << r.height << "); showing the left eye to both";
         }
+        // §VR-DUAL-REBUILD-LOG：兩眼同時斷開時先 Hold（vr_dual_mode.h）。恢復時比對斷開前後的 InitMsg，
+        // 分出「layer 計畫內重建擷取環」「同尺寸重連」「換了程式」；寬限內沒回來才是真的掉了擷取。
         if (decision.log_both_hold) {
+          both_gap_open_ = true;
+          gap_before_ = last_pair_shape_;
           BOOST_LOG(info) << "[VIPLE-VR-DUAL] both eyes reconnecting: holding last frame (up to "
-                          << std::chrono::duration_cast<std::chrono::milliseconds>(kLoneEyeGrace).count() << " ms)";
+                          << std::chrono::duration_cast<std::chrono::milliseconds>(kLoneEyeGrace).count() << " ms; last pair "
+                          << gap_before_.width << "x" << gap_before_.height << " fmt=" << gap_before_.vk_format << " pid=" << gap_before_.pid << ")";
         }
-        if (decision.log_both_resumed) {
-          BOOST_LOG(info) << "[VIPLE-VR-DUAL] both eyes reconnecting: resumed after " << decision.resumed_ms << " ms";
+        if (decision.mode == DualMode::Pair) {
+          const InitMsg &l = dual_conn_[decision.src[0]].ring.msg;
+          const viple_vr::EyeShape now_shape {l.pid, l.width, l.height, l.vk_format};
+          if (decision.log_both_resumed) {
+            const viple_vr::BothEyesGap gap = viple_vr::classify_both_eyes_gap(gap_before_, now_shape);
+            BOOST_LOG(info) << "[VIPLE-VR-DUAL] both eyes reconnecting: resumed after " << decision.resumed_ms << " ms ("
+                            << viple_vr::both_eyes_gap_name(gap) << ": " << gap_before_.width << "x" << gap_before_.height << " fmt="
+                            << gap_before_.vk_format << " -> " << now_shape.width << "x" << now_shape.height << " fmt=" << now_shape.vk_format
+                            << (gap == viple_vr::BothEyesGap::NewProcess ? " pid " + std::to_string(gap_before_.pid) + " -> " + std::to_string(now_shape.pid) : std::string())
+                            << ")";
+          }
+          last_pair_shape_ = now_shape;
+          both_gap_open_ = false;
+        } else if (both_gap_open_ && decision.mode != DualMode::Hold) {
+          // 寬限內兩眼沒有一起回來：Pattern＝真的掉了擷取（client 看到等待畫面）；Mono／Sbs＝只回來一隻眼或換成並排
+          BOOST_LOG(warning) << "[VIPLE-VR-DUAL] both eyes reconnecting: no pair within "
+                             << std::chrono::duration_cast<std::chrono::milliseconds>(kLoneEyeGrace).count() << " ms (capture lost; now "
+                             << dual_mode_name(decision.mode) << ")";
+          both_gap_open_ = false;
         }
         const DualMode mode = decision.mode;
         const int (&src)[2] = decision.src;
@@ -2464,6 +2603,8 @@ namespace platf::linux_vr {
       // §VR-DUAL-EYE
       bool dual_ = false;
       DualTest dual_test_;
+      int forced_open_failures_ = 0;  ///< §VR-CAP-RETRY：dual-test.conf fail_open 已經假裝失敗幾次
+      std::atomic<bool> capture_ended_ {false};  ///< §VR-CAP-RETRY：capture() 已經返回
       DualConn dual_conn_[kMaxConns];
       DualMode dual_mode_ = DualMode::Pattern;
       int dual_src_[2] = {-1, -1};  ///< 左、右眼的來源連線（Sbs、Mono 時兩個相同）
@@ -2471,6 +2612,10 @@ namespace platf::linux_vr {
       std::string dual_signature_;
       EyePairer pairer_;
       DualModeTracker dual_tracker_;
+      // §VR-DUAL-REBUILD-LOG：最後一次配對成功時左眼的形狀、兩眼同時斷開那一刻的形狀
+      viple_vr::EyeShape last_pair_shape_ {};
+      viple_vr::EyeShape gap_before_ {};
+      bool both_gap_open_ = false;
       bool logged_mismatch_ = false;
       uint64_t dual_stray_ = 0;
       bool dual_pushed_ = false;  ///< 剛處理的那個事件有沒有推出影像

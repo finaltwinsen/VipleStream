@@ -1416,6 +1416,8 @@ namespace {
     int verify = 0;  // 1＝第一張卡兩眼都畫、2＝第二張卡兩眼都畫（同一幀逐像素核對用）
     uint64_t caps = 0, connects = 0, disconnects = 0, connect_fails = 0, last_tick = ~0ull;
     uint64_t reconnect_at = 0, stat_ns = 0, stat_frame = 0;
+    MpCapResetKind cap_reset_kind = MpCapResetKind::Disconnect;  // 這次的重置是計畫內重建還是真的斷線
+    uint32_t connect_attempts = 0;  ///< 這次重置以來連過幾次（連不上時用來決定要不要沿用 0.5 秒）
     uint64_t pend_sc = 0;
     uint64_t pend_eye_sc[2] {};  // 每眼一個 XR swapchain 時，左／右眼各自的 swapchain 影像（兩個都有才走這條；否則照 pend_sc 的兩層）
     uint8_t pend_mask = 0;
