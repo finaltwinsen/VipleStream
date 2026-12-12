@@ -930,6 +930,9 @@ public class NvHTTP {
                     app.setHdrSupported(xpp.getText().equals("1"));
                 } else if (currentTag.peek().equals("IsVr")) {
                     app.setVr(xpp.getText().equals("1"));
+                } else if (currentTag.peek().equals("VrKind")) {
+                    // §VR-UNIFY：only／optional；平面 app host 不送這個元素。
+                    app.setVrKind(xpp.getText());
                 }
                 // VipleStream H Phase 2: parse provenance + Steam fields
                 // emitted by Sunshine when the app comes from the

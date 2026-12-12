@@ -27,8 +27,8 @@ android {
         minSdk 28  // 2026-11-04：最低支援 Android 9（使用者指示）
         targetSdk 34
 
-        versionName "2.1.8"
-        versionCode = 21008
+        versionName "2.1.13"
+        versionCode = 21013
 
         // Generate native debug symbols to allow Google Play to symbolicate our native crashes
         ndk.debugSymbolLevel = 'FULL'
@@ -158,4 +158,7 @@ dependencies {
     implementation 'com.squareup.okhttp3:okhttp:4.12.0'
     implementation 'org.jmdns:jmdns:3.5.9'
     implementation 'com.github.cgutman:ShieldControllerExtensions:1.0.1'
+
+    // §VR-LAUNCH：JVM 單元測試（VrLaunchPolicy 等純 Java 決策）。
+    testImplementation 'junit:junit:4.13.2'
 }

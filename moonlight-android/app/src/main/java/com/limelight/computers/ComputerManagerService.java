@@ -111,7 +111,11 @@ public class ComputerManagerService extends Service {
 
         // Poll the machine
         try {
-            if (!pollComputer(details)) {
+            if (pollComputer(details)) {
+                // §VR-LAUNCH：直連成功就不算 relay-only。
+                details.onlineViaRelay = false;
+            }
+            else {
                 if (!newPc && offlineCount < pollTriesBeforeOffline) {
                     // Return without calling the listener
                     releaseLocalDatabaseReference();
@@ -119,6 +123,8 @@ public class ComputerManagerService extends Service {
                 }
 
                 details.state = ComputerDetails.State.OFFLINE;
+                // §VR-LAUNCH：先清掉 relay 標記；下面 relay 成功會再設回 true。
+                details.onlineViaRelay = false;
 
                 // VipleStream: If all direct addresses failed, try relay
                 if (!details.state.equals(ComputerDetails.State.ONLINE)) {
@@ -148,6 +154,7 @@ public class ComputerManagerService extends Service {
                                         // Update fields but preserve security state
                                         details.name = relayDetails.name;
                                         details.state = ComputerDetails.State.ONLINE;
+                                        details.onlineViaRelay = true;
                                         details.serverCert = details.serverCert; // keep cached
 
                                         // Preserve pair state: relay shows unpaired, but we trust cache
@@ -178,6 +185,7 @@ public class ComputerManagerService extends Service {
                                 } catch (Exception e) {
                                     // Parsing failed but server is reachable via relay
                                     details.state = ComputerDetails.State.ONLINE;
+                                    details.onlineViaRelay = true;
                                     // §REVIEW-1104（使用者決策 B）：有釘選憑證＝配對過，冷啟動也成立
                                     if (cachedPairState == PairingManager.PairState.PAIRED || details.serverCert != null) {
                                         details.pairState = PairingManager.PairState.PAIRED;

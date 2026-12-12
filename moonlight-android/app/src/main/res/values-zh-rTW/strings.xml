@@ -339,6 +339,17 @@
     <string name="applist_menu_vr_pcvr">以 VR 模式串流（PCVR）</string>
     <string name="applist_menu_vr_screen">在頭盔裡以大螢幕串流</string>
     <string name="applist_menu_glasses_vr">以眼鏡 VR 模式串流（3DoF）</string>
+    <!-- §VR-LAUNCH（2026-12-12）：VR／平面啟動決策。 -->
+    <string name="vr_launch_choice_title">您想如何遊玩？</string>
+    <string name="vr_launch_choice_message">「%1$s」可以用 VR 或平面畫面遊玩。</string>
+    <string name="vr_launch_play_vr">在 VR 中遊玩</string>
+    <string name="vr_launch_play_flat">在虛擬螢幕上遊玩</string>
+    <string name="vr_launch_blocked_title">無法用 VR 啟動</string>
+    <string name="vr_launch_need_display">這是 VR 專用遊戲，需要接上支援 VR 的眼鏡或在 VR 頭盔上執行。</string>
+    <string name="vr_launch_no_native">VR 程式庫沒有載入，無法啟動 VR。</string>
+    <string name="vr_launch_host_no_pcvr">%1$s 沒有提供 VR 串流。需要 VipleStream Server 2.0 以上的版本，並在主機上開啟 PCVR。</string>
+    <string name="vr_launch_host_relay">%1$s 只能經由中繼伺服器連線。VR 串流需要直接連線。</string>
+    <string name="vr_launch_host_offline">%1$s 目前離線。</string>
     <string name="vr_pcvr_view_timeout">頭盔沒有在時間內回報 VR 視角。</string>
     <string name="vr_pcvr_enable_failed">無法啟用 VR 模式。</string>
     <string name="vr_pcvr_tracking_failed">無法開始 VR 追蹤。</string>

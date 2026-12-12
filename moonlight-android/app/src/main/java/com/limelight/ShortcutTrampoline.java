@@ -13,6 +13,7 @@ import android.os.IBinder;
 import com.limelight.computers.ComputerDatabaseManager;
 import com.limelight.computers.ComputerManagerListener;
 import com.limelight.computers.ComputerManagerService;
+import com.limelight.glasses.GlassesVrLaunch;
 import com.limelight.nvstream.http.ComputerDetails;
 import com.limelight.nvstream.http.NvApp;
 import com.limelight.nvstream.http.NvHTTP;
@@ -25,6 +26,7 @@ import com.limelight.utils.ShortcutHelper;
 import com.limelight.utils.ShortcutToken;
 import com.limelight.utils.SpinnerDialog;
 import com.limelight.utils.UiHelper;
+import com.limelight.utils.VrLaunch;
 
 import org.xmlpull.v1.XmlPullParserException;
 
@@ -173,42 +175,46 @@ public class ShortcutTrampoline extends Activity {
                                             
                                             // Launch game if provided app ID, otherwise launch app view
                                             if (app != null) {
-                                                if (details.runningGameId == 0 || details.runningGameId == app.getAppId()) {
-                                                    intentStack.add(ServerHelper.createStartIntent(ShortcutTrampoline.this, app, details, managerBinder));
+                                                // §VR-LAUNCH：捷徑也是啟動入口，先過跟 AppView 一樣的決策。
+                                                final NvApp shortcutApp = app;
+                                                final ComputerDetails shortcutDetails = details;
+                                                final ComputerManagerService.ComputerManagerBinder shortcutBinder = managerBinder;
+                                                VrLaunch.launch(ShortcutTrampoline.this, shortcutApp, shortcutDetails,
+                                                        shortcutDetails.runningGameId == shortcutApp.getAppId(),
+                                                        new VrLaunch.Target() {
+                                                            @Override
+                                                            public void startFlat(NvApp targetApp) {
+                                                                addStreamAndStart(ServerHelper.createStartIntent(
+                                                                        ShortcutTrampoline.this, targetApp,
+                                                                        shortcutDetails, shortcutBinder),
+                                                                        shortcutDetails, targetApp);
+                                                            }
 
-                                                    // Close this activity
-                                                                                        finish();
+                                                            @Override
+                                                            public void startQuestVr(NvApp targetApp) {
+                                                                addStreamAndStart(ServerHelper.createQuestVrStartIntent(
+                                                                        ShortcutTrampoline.this, targetApp,
+                                                                        shortcutDetails, shortcutBinder),
+                                                                        shortcutDetails, targetApp);
+                                                            }
 
-                                                    // Now start the activities
-                                                    startActivities(intentStack.toArray(new Intent[]{}));
-                                                } else {
-                                                    // Create the start intent immediately, so we can safely unbind the managerBinder
-                                                    // below before we return.
-                                                    final Intent startIntent = ServerHelper.createStartIntent(ShortcutTrampoline.this, app, details, managerBinder);
+                                                            @Override
+                                                            public void startGlassesVr(NvApp targetApp) {
+                                                                Intent vrIntent = ServerHelper.createStartIntent(
+                                                                        ShortcutTrampoline.this, targetApp,
+                                                                        shortcutDetails, shortcutBinder);
+                                                                GlassesVrLaunch.applyExtras(vrIntent, null,
+                                                                        GlassesVrLaunch.DEFAULT_HZ);
+                                                                addStreamAndStart(vrIntent, shortcutDetails, targetApp);
+                                                            }
 
-                                                    UiHelper.displayQuitConfirmationDialog(ShortcutTrampoline.this, new Runnable() {
-                                                        @Override
-                                                        public void run() {
-                                                            intentStack.add(startIntent);
-
-                                                            // Close this activity
-                                                                                                finish();
-
-                                                            // Now start the activities
-                                                            startActivities(intentStack.toArray(new Intent[]{}));
-                                                        }
-                                                    }, new Runnable() {
-                                                        @Override
-                                                        public void run() {
-                                                            // Close this activity
-                                                                                                finish();
-                                                        }
-                                                    });
-                                                }
+                                                            @Override
+                                                            public void onAborted() {
+                                                                finish();
+                                                            }
+                                                        });
                                             } else {
-                                                // Close this activity
-                                                                                    finish();
-
+                                                // §VR-LAUNCH：先不要 finish，執行中的遊戲可能要跳 VR／平面選擇。
                                                 // Add the PC view at the back (and clear the task)
                                                 Intent i;
                                                 i = new Intent(ShortcutTrampoline.this, PcView.class);
@@ -221,14 +227,54 @@ public class ShortcutTrampoline extends Activity {
                                                 i.setClass(ShortcutTrampoline.this, AppView.class);
                                                 intentStack.add(i);
 
-                                                // If a game is running, we'll make the stream the top level activity
+                                                // If a game is running, we'll make the stream the top level activity.
+                                                // §VR-LAUNCH：執行中的 VR-only 遊戲也要用 VR 接回去；沒有顯示裝置就
+                                                // 只顯示原因，不要送到 host 被 400 拒絕。
                                                 if (details.runningGameId != 0) {
-                                                    intentStack.add(ServerHelper.createStartIntent(ShortcutTrampoline.this,
-                                                            new NvApp(null, details.runningGameId, false), details, managerBinder));
-                                                }
+                                                    NvApp running = lookupCachedApp(uuidString, details.runningGameId);
+                                                    if (running == null) {
+                                                        running = new NvApp(null, details.runningGameId, false);
+                                                    }
+                                                    final ComputerDetails shortcutDetails = details;
+                                                    final ComputerManagerService.ComputerManagerBinder shortcutBinder = managerBinder;
+                                                    VrLaunch.launch(ShortcutTrampoline.this, running, shortcutDetails, true,
+                                                            new VrLaunch.Target() {
+                                                                @Override
+                                                                public void startFlat(NvApp targetApp) {
+                                                                    addStreamAndStart(ServerHelper.createStartIntent(
+                                                                            ShortcutTrampoline.this, targetApp,
+                                                                            shortcutDetails, shortcutBinder),
+                                                                            shortcutDetails, targetApp);
+                                                                }
 
-                                                // Now start the activities
-                                                startActivities(intentStack.toArray(new Intent[]{}));
+                                                                @Override
+                                                                public void startQuestVr(NvApp targetApp) {
+                                                                    addStreamAndStart(ServerHelper.createQuestVrStartIntent(
+                                                                            ShortcutTrampoline.this, targetApp,
+                                                                            shortcutDetails, shortcutBinder),
+                                                                            shortcutDetails, targetApp);
+                                                                }
+
+                                                                @Override
+                                                                public void startGlassesVr(NvApp targetApp) {
+                                                                    Intent vrIntent = ServerHelper.createStartIntent(
+                                                                            ShortcutTrampoline.this, targetApp,
+                                                                            shortcutDetails, shortcutBinder);
+                                                                    GlassesVrLaunch.applyExtras(vrIntent, null,
+                                                                            GlassesVrLaunch.DEFAULT_HZ);
+                                                                    addStreamAndStart(vrIntent, shortcutDetails, targetApp);
+                                                                }
+
+                                                                @Override
+                                                                public void onAborted() {
+                                                                    finish();
+                                                                }
+                                                            });
+                                                } else {
+                                                    // Now start the activities
+                                                    finish();
+                                                    startActivities(intentStack.toArray(new Intent[]{}));
+                                                }
                                             }
                                             
                                         }
@@ -418,6 +464,17 @@ public class ShortcutTrampoline extends Activity {
             }
         }
 
+        // §VR-LAUNCH：用快取補齊捷徑缺少的 VR 欄位。appName 路徑已經是快取解析出來的，
+        // 這裡重設一次結果相同；appId 路徑才真的需要。
+        if (app != null) {
+            NvApp cached = lookupCachedApp(uuidString, app.getAppId());
+            if (cached != null) {
+                app.setVr(cached.isVr());
+                app.setVrKind(cached.getVrKind());
+                app.setSource(cached.getSource());
+            }
+        }
+
         // §SCUT-TOKEN：這個入口對所有 App 匯出（啟動器、電視首頁要能叫它），接下來會喚醒主機、
         // 甚至直接開遊戲。只有我們自己發的捷徑帶著對得上的碼；碼是對「解析後」的主機與 app 算的，
         // 拿主機捷徑的碼另外塞一個 app 名稱進來也對不上。
@@ -507,6 +564,53 @@ public class ShortcutTrampoline extends Activity {
             // 沒有快取或讀不懂：呼叫端改顯示 ID
         }
         return null;
+    }
+
+    /**
+     * §VR-LAUNCH：捷徑的 intent 只有 appId，沒有 VrKind／IsVr。啟動前從 app 清單快取補齊，
+     * 決策才知道這是 VR-only、optional 還是平面。
+     */
+    private NvApp lookupCachedApp(String uuid, int appId) {
+        if (uuid == null || uuid.isEmpty()) {
+            return null;
+        }
+        try {
+            String rawAppList = CacheHelper.readInputStreamToString(
+                    CacheHelper.openCacheFileForInput(getCacheDir(), "applist", uuid));
+            if (rawAppList.isEmpty()) {
+                return null;
+            }
+            for (NvApp cached : NvHTTP.getAppListByReader(new StringReader(rawAppList))) {
+                if (cached.getAppId() == appId) {
+                    return cached;
+                }
+            }
+        } catch (IOException | XmlPullParserException | RuntimeException e) {
+            // 沒有快取或讀不懂：呼叫端改用既有的 app 物件（當成平面）。
+        }
+        return null;
+    }
+
+    /** §VR-LAUNCH：把串流 intent 疊在既有堆疊上；有別的遊戲在跑時先問要不要結束。 */
+    private void addStreamAndStart(final Intent streamIntent, ComputerDetails details, NvApp targetApp) {
+        Runnable start = new Runnable() {
+            @Override
+            public void run() {
+                intentStack.add(streamIntent);
+                finish();
+                startActivities(intentStack.toArray(new Intent[]{}));
+            }
+        };
+        if (details.runningGameId != 0 && details.runningGameId != targetApp.getAppId()) {
+            UiHelper.displayQuitConfirmationDialog(this, start, new Runnable() {
+                @Override
+                public void run() {
+                    finish();
+                }
+            });
+        } else {
+            start.run();
+        }
     }
 
     private void startConnecting() {

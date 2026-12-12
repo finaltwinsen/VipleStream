@@ -91,13 +91,81 @@ public class ServerHelper {
         return intent;
     }
 
+    public static Intent createQuestVrStartIntent(Activity parent, NvApp app, ComputerDetails computer,
+                                                   ComputerManagerService.ComputerManagerBinder managerBinder) {
+        Intent intent = new Intent(parent, com.limelight.vr.VrStreamActivity.class);
+        intent.putExtra(Game.EXTRA_HOST, computer.activeAddress.address);
+        intent.putExtra(Game.EXTRA_PORT, computer.activeAddress.port);
+        intent.putExtra(Game.EXTRA_HTTPS_PORT, computer.httpsPort);
+        intent.putExtra(Game.EXTRA_APP_NAME, app.getAppName());
+        intent.putExtra(Game.EXTRA_APP_ID, app.getAppId());
+        intent.putExtra(Game.EXTRA_APP_HDR, app.isHdrSupported());
+        intent.putExtra(Game.EXTRA_UNIQUEID, managerBinder.getUniqueId());
+        intent.putExtra(Game.EXTRA_PC_UUID, computer.uuid);
+        intent.putExtra(Game.EXTRA_PC_NAME, computer.name);
+        intent.putExtra(Game.EXTRA_SERVER_CODEC_MODE_SUPPORT, computer.serverCodecModeSupport);
+        if (computer.stunAddress != null) {
+            intent.putExtra(Game.EXTRA_STUN_ADDRESS, computer.stunAddress);
+            intent.putExtra(Game.EXTRA_STUN_PUNCH_PORT, computer.stunPunchPort);
+        }
+        try {
+            if (computer.serverCert != null) {
+                intent.putExtra(Game.EXTRA_SERVER_CERT, computer.serverCert.getEncoded());
+            }
+        } catch (CertificateEncodingException e) {
+            e.printStackTrace();
+        }
+        intent.putExtra("vr_pcvr", true);
+        return intent;
+    }
+
     public static void doStart(Activity parent, NvApp app, ComputerDetails computer,
                                ComputerManagerService.ComputerManagerBinder managerBinder) {
-        if (computer.state == ComputerDetails.State.OFFLINE || computer.activeAddress == null) {
+        // §VR-LAUNCH：所有一般啟動（點擊、長按「開始／繼續」、捷徑、主機清單的執行中遊戲）
+        // 都先過同一個決策。接續與否看主機回報的執行中 app，和 AppView 的 selectedApp 無關。
+        final boolean resuming = computer != null && computer.runningGameId != 0
+                && computer.runningGameId == app.getAppId();
+        VrLaunch.launch(parent, app, computer, resuming, new VrLaunch.Target() {
+            @Override
+            public void startFlat(NvApp targetApp) {
+                doStartFlat(parent, targetApp, computer, managerBinder);
+            }
+
+            @Override
+            public void startQuestVr(NvApp targetApp) {
+                doStartQuestVr(parent, targetApp, computer, managerBinder);
+            }
+
+            @Override
+            public void startGlassesVr(NvApp targetApp) {
+                doStartGlassesVr(parent, targetApp, computer, managerBinder);
+            }
+        });
+    }
+
+    /** 平面串流。決策已經做完，這裡不再判斷 VrKind。 */
+    public static void doStartFlat(Activity parent, NvApp app, ComputerDetails computer,
+                                   ComputerManagerService.ComputerManagerBinder managerBinder) {
+        if (computer == null || computer.state == ComputerDetails.State.OFFLINE || computer.activeAddress == null) {
             Toast.makeText(parent, parent.getResources().getString(R.string.pair_pc_offline), Toast.LENGTH_SHORT).show();
             return;
         }
         parent.startActivity(createStartIntent(parent, app, computer, managerBinder));
+    }
+
+    /** §QUEST-PCVR：Quest 頭盔上的 VR 模式（原本是長按選單的「以 VR 模式串流」）。 */
+    public static void doStartQuestVr(Activity parent, NvApp app, ComputerDetails computer,
+                                      ComputerManagerService.ComputerManagerBinder managerBinder) {
+        if (computer == null || computer.state == ComputerDetails.State.OFFLINE || computer.activeAddress == null) {
+            Toast.makeText(parent, parent.getResources().getString(R.string.pair_pc_offline), Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if (managerBinder == null) {
+            return;
+        }
+        VrLaunch.remember(parent, computer, app, true);
+        LimeLog.info("[VIPLE-QXR-ACT] app menu vr_pcvr appId=" + app.getAppId());
+        parent.startActivity(createQuestVrStartIntent(parent, app, computer, managerBinder));
     }
 
     public static void doStartGlassesVr(Activity parent, NvApp app, ComputerDetails computer,
@@ -113,6 +181,7 @@ public class ServerHelper {
         Intent intent = createStartIntent(parent, app, computer, managerBinder);
         // §VITURE：介面沒有 adb 的 vr_eye／vr_hz，跟 CLI 沒帶這兩個參數時用同一組預設。
         GlassesVrLaunch.applyExtras(intent, null, GlassesVrLaunch.DEFAULT_HZ);
+        VrLaunch.remember(parent, computer, app, true);
         LimeLog.info("[VIPLE-VITURE] glasses_vr start appId=" + app.getAppId() + " name=" + app.getAppName());
         parent.startActivity(intent);
     }

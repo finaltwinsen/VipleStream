@@ -27,6 +27,7 @@ import com.limelight.ui.AdapterFragmentCallbacks;
 import com.limelight.utils.CacheHelper;
 import com.limelight.utils.Dialog;
 import com.limelight.utils.QuestSupport;
+import com.limelight.utils.VrLaunch;
 import com.limelight.utils.ServerHelper;
 import com.limelight.vr.VrStreamActivity;
 import com.limelight.utils.ShortcutHelper;
@@ -845,13 +846,8 @@ public class AppView extends Activity implements AdapterFragmentCallbacks {
                 return true;
 
             case START_OR_RESUME_ID:
-                // Resume is the same as start for us
-                if (app.app.isVr() && GlassesVrLaunch.canShowMenu(AppView.this)) {
-                    // §VITURE：繼續一個 VR 遊戲也要走眼鏡 VR，否則接上的是 2D session，SteamVR 沒人接姿態與畫面
-                    ServerHelper.doStartGlassesVr(AppView.this, app.app, computer, managerBinder);
-                } else {
-                    ServerHelper.doStart(AppView.this, app.app, computer, managerBinder);
-                }
+                // §VR-LAUNCH：接續也走同一個決策（optional 看上次開法，only 一定 VR）。
+                ServerHelper.doStart(AppView.this, app.app, computer, managerBinder);
                 return true;
 
             case QUIT_ID:
@@ -892,7 +888,7 @@ public class AppView extends Activity implements AdapterFragmentCallbacks {
                 return true;
 
             case VR_PCVR_ID:
-                startHeadsetStream(app.app, true);
+                ServerHelper.doStartQuestVr(AppView.this, app.app, computer, managerBinder);
                 return true;
 
             case VR_SCREEN_ID:
@@ -948,6 +944,9 @@ public class AppView extends Activity implements AdapterFragmentCallbacks {
         }
         if (pcvr) {
             intent.putExtra("vr_pcvr", true);
+        } else {
+            // §VR-LAUNCH：頭盔裡的大螢幕是平面 session，接續 optional 時要記得這次不是 VR。
+            VrLaunch.remember(this, computer, app, false);
         }
         LimeLog.info("[VIPLE-QXR-ACT] app menu " + (pcvr ? "vr_pcvr" : "vr_screen") + " appId=" + app.getAppId());
         startActivity(intent);
@@ -1122,12 +1121,9 @@ public class AppView extends Activity implements AdapterFragmentCallbacks {
                 // Only open the context menu if something is running, otherwise start it
                 if (lastRunningAppId != 0) {
                     openContextMenu(arg1);
-                } else if (app.app.isVr() && GlassesVrLaunch.canShowMenu(AppView.this)) {
-                    // §VITURE：接著眼鏡時點 VR 遊戲就用眼鏡 VR 開（同 Frame）。以前會開成 2D 串流，遊戲照樣把 SteamVR
-                    // 帶起來卻沒有 VR session 接姿態與畫面，使用者看到的是「SteamVR 開不起來」（11-25 實機）。
-                    // 要用 2D 看的話，長按選單的「開始」仍是一般串流。
-                    ServerHelper.doStartGlassesVr(AppView.this, app.app, computer, managerBinder);
                 } else {
+                    // §VR-LAUNCH：點擊一律走集中決策。Quest 走 PCVR、接眼鏡走眼鏡 VR、
+                    // 都沒有時 VR-only 只顯示原因（不再送出會被 host 以 400 拒絕的請求）。
                     ServerHelper.doStart(AppView.this, app.app, computer, managerBinder);
                 }
             }

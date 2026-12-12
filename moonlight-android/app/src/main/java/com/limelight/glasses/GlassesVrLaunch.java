@@ -114,4 +114,34 @@ public final class GlassesVrLaunch {
             return false;
         }
     }
+
+    /**
+     * §VR-LAUNCH：啟動入口在「點下去的當下」直接列 USB 裝置，不用 onResume 的快取。
+     * 眼鏡可能剛插上或剛拔掉，快取會落後一個廣播；選單建立時仍在主執行緒避免 Binder，
+     * 所以只有真的要啟動時才呼叫這個。
+     */
+    public static boolean hasGlassesNow(Context context) {
+        if (context == null) {
+            return false;
+        }
+        boolean present = false;
+        try {
+            UsbManager usb = (UsbManager) context.getApplicationContext()
+                    .getSystemService(Context.USB_SERVICE);
+            present = VitureUsb.findGlassesDevice(usb) != null;
+        } catch (RuntimeException error) {
+            VitureUsb.logW("glasses launch-time scan failed", error);
+        }
+        // 順手更新選單用的快取，下一次長按不必等廣播。
+        glassesPresent = present;
+        if (!present) {
+            return false;
+        }
+        try {
+            return QxrNative.isAvailable();
+        } catch (Throwable error) {
+            VitureUsb.logW("glasses launch native check failed", error);
+            return false;
+        }
+    }
 }

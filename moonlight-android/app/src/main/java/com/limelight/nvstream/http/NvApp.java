@@ -82,6 +82,36 @@ public class NvApp {
         return this.vr;
     }
 
+    // §VR-UNIFY：server 的 <VrKind>only|optional。沒有這個元素就是 UNSET，
+    // 不能當下寫死成 flat／optional，否則分不出「舊 server 沒說」和「server 說是平面」。
+    public static final String VR_KIND_UNSET = "";
+    public static final String VR_KIND_ONLY = "only";
+    public static final String VR_KIND_OPTIONAL = "optional";
+    public static final String VR_KIND_FLAT = "flat";
+
+    private String vrKind = VR_KIND_UNSET;
+
+    public void setVrKind(String vrKind) {
+        if (VR_KIND_ONLY.equals(vrKind) || VR_KIND_OPTIONAL.equals(vrKind) || VR_KIND_FLAT.equals(vrKind)) {
+            this.vrKind = vrKind;
+        } else {
+            // 認不得的值當成沒說，避免未來的值讓舊 client 誤判。
+            this.vrKind = VR_KIND_UNSET;
+        }
+    }
+
+    /**
+     * §VR-UNIFY：給啟動決策用的種類。
+     * 有 VrKind 就照它；舊 server 沒有欄位時，IsVr＝1 當 optional，其餘 flat
+     * （對齊 moonlight-qt NvApp::effectiveVrKind）。
+     */
+    public String getVrKind() {
+        if (VR_KIND_ONLY.equals(vrKind) || VR_KIND_OPTIONAL.equals(vrKind) || VR_KIND_FLAT.equals(vrKind)) {
+            return vrKind;
+        }
+        return vr ? VR_KIND_OPTIONAL : VR_KIND_FLAT;
+    }
+
     // VipleStream: setters parse the raw XML text — null/blank is OK,
     // we just preserve the default "" / 0L. Numeric setters use the
     // String overload so XML pull-parser callers don't need to do the

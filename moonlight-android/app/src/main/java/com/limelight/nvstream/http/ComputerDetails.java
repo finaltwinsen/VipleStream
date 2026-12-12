@@ -127,6 +127,10 @@ public class ComputerDetails {
     public int vipleStreamVr;
     public int vipleStreamVrProto;
 
+    // §VR-LAUNCH：這一輪只有 relay 連得到（直接輪詢全失敗、改走 relay HTTP 代理）。
+    // VR 串流需要直連，決策用它擋下「只能經 relay」的主機。
+    public boolean onlineViaRelay;
+
     public ComputerDetails() {
         // Use defaults
         state = State.UNKNOWN;
@@ -212,6 +216,7 @@ public class ComputerDetails {
         // §QUEST-VR：漏複製的話，輪詢換過一份 ComputerDetails 之後能力會變回 0。
         this.vipleStreamVr = details.vipleStreamVr;
         this.vipleStreamVrProto = details.vipleStreamVrProto;
+        this.onlineViaRelay = details.onlineViaRelay;
         if (details.supportedDisplayModes != null && !details.supportedDisplayModes.isEmpty()) {
             this.supportedDisplayModes = details.supportedDisplayModes;
         }

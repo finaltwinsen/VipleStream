@@ -1,7 +1,9 @@
 package com.limelight;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.Context;
+import android.content.DialogInterface;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.hardware.usb.UsbDevice;
@@ -22,6 +24,9 @@ import com.limelight.nvstream.http.NvHTTP;
 import com.limelight.utils.AppUpdater;
 import com.limelight.utils.CacheHelper;
 import com.limelight.utils.QuestSupport;
+import com.limelight.utils.VrLaunch;
+import com.limelight.utils.VrLaunchHistory;
+import com.limelight.utils.VrLaunchPolicy;
 import com.limelight.vr.QxrNative;
 import com.limelight.vr.VrStreamActivity;
 
@@ -31,6 +36,9 @@ import java.io.IOException;
 import java.io.StringReader;
 import java.security.cert.CertificateEncodingException;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * VipleStream CLI streaming entry point — launch streaming directly via adb.
@@ -124,6 +132,10 @@ public class CliStreamActivity extends Activity {
         IdentityManager idManager = new IdentityManager(this);
         String uniqueId = idManager.getUniqueId();
 
+        // §VR-LAUNCH：點下去的當下判斷這台裝置有沒有 VR 顯示裝置（Quest／眼鏡／都沒有）。
+        // 眼鏡插拔會變，不在 Activity 建立時快取。
+        VrLaunchPolicy.VrDisplay vrDisplay = VrLaunch.vrDisplayNow(this);
+
         // §QUEST-VR：VR 專用的 app 只在 applist?vr=1 裡，快取的 2D 清單找不到。
         // §VITURE：眼鏡 VR 同樣要開 PCVR session，所以也走 VR app 清單。條件不成立就不改原本的清單。
         // §QUEST-PCVR：條件不成立就不要改清單，後面仍照原本的方式開 Game。
@@ -139,7 +151,8 @@ public class CliStreamActivity extends Activity {
                 vrPcvr = true;
             }
         }
-        boolean wantVrApps = forwardGlasses || getIntent().getBooleanExtra("vr_emulate", false);
+        boolean wantVrApps = forwardGlasses || getIntent().getBooleanExtra("vr_emulate", false)
+                || vrDisplay != VrLaunchPolicy.VrDisplay.NONE;
         NvApp app = vrPcvr
                 ? resolveApp(computer, appName, uniqueId, false)
                 : resolveApp(computer, appName, uniqueId, wantVrApps);
@@ -177,6 +190,25 @@ public class CliStreamActivity extends Activity {
             }
         }
 
+        // §VR-LAUNCH：資料庫沒有暫存的 VR 能力（vipleStreamVr 只活在輪詢物件），
+        // CLI 一定要先抓一次完整 serverinfo，否則每台主機都會被當成不能串 VR。
+        try {
+            NvHTTP probe = new NvHTTP(addr, httpsPort, uniqueId, computer.serverCert,
+                    PlatformBinding.getCryptoProvider(this));
+            ComputerDetails fresh = probe.getComputerDetails(true);
+            if (fresh != null) {
+                computer.vipleStreamVr = fresh.vipleStreamVr;
+                computer.vipleStreamVrProto = fresh.vipleStreamVrProto;
+                computer.state = fresh.state;
+                computer.onlineViaRelay = false;
+                if (httpsPort == 0 && fresh.httpsPort != 0) {
+                    httpsPort = fresh.httpsPort;
+                }
+            }
+        } catch (Exception e) {
+            LimeLog.warning("[VIPLE-CLI] VR capability serverinfo fetch failed: " + e.getMessage());
+        }
+
         boolean forwardVrEmulate = getIntent().getBooleanExtra("vr_emulate", false);
         if (forwardGlasses) {
             // §VITURE：眼鏡路徑自己帶姿態。不要再把合成的 vr_emulate 傳進 Game。
@@ -188,6 +220,57 @@ public class CliStreamActivity extends Activity {
             forwardVrEmulate = false;
         }
         boolean vrScreen = getIntent().getBooleanExtra("vr_screen", false);
+
+        // §VR-LAUNCH：跟 AppView／長按選單／捷徑同一套決策。vr_emulate 與 vr_screen 是
+        // 明確的開發／替代路徑（不是一般「點遊戲」），照舊不套用，只記一行 log。
+        VrLaunchPolicy.Kind vrKind = VrLaunchPolicy.kindOf(app.isVr(), app.getVrKind());
+        if ("Desktop".equalsIgnoreCase(app.getAppName()) && app.isManualEntry()) {
+            vrKind = VrLaunchPolicy.Kind.FLAT;
+        }
+        VrLaunchPolicy.HostVr hostVr = VrLaunch.hostVr(computer);
+        boolean resuming = computer.runningGameId != 0 && computer.runningGameId == app.getAppId();
+        VrLaunchPolicy.LastMode lastMode = VrLaunchHistory.get(this, computer.uuid, app.getAppId());
+        VrLaunchPolicy.Result policy = VrLaunchPolicy.decide(vrKind, resuming, lastMode, vrDisplay, hostVr);
+        LimeLog.info("[VIPLE-VR-LAUNCH] app=" + app.getAppName()
+                + " kind=" + VrLaunchPolicy.kindTag(vrKind)
+                + " resume=" + (resuming ? 1 : 0)
+                + " vrDisplay=" + VrLaunchPolicy.displayTag(vrDisplay)
+                + " hostVr=" + VrLaunchPolicy.hostVrTag(hostVr)
+                + " decision=" + VrLaunchPolicy.decisionTag(policy.decision));
+
+        boolean explicitDevPath = forwardVrEmulate || vrScreen;
+        if (!explicitDevPath) {
+            VrLaunchPolicy.Decision decision = policy.decision;
+            if (decision == VrLaunchPolicy.Decision.ASK) {
+                decision = askPlayChoice(app.getAppName());
+                if (decision == null) {
+                    runOnUiThread(this::finish);
+                    return;
+                }
+            }
+            if (decision == VrLaunchPolicy.Decision.BLOCKED) {
+                showError(blockedText(policy.reason, computer.name));
+                return;
+            }
+            if (decision == VrLaunchPolicy.Decision.VR) {
+                if (vrDisplay == VrLaunchPolicy.VrDisplay.QUEST && !QxrNative.isAvailable()) {
+                    showError(getString(R.string.vr_launch_no_native));
+                    return;
+                }
+                vrPcvr = vrDisplay == VrLaunchPolicy.VrDisplay.QUEST;
+                forwardGlasses = vrDisplay == VrLaunchPolicy.VrDisplay.GLASSES;
+                VrLaunchHistory.remember(this, computer.uuid, app.getAppId(), true);
+            } else {
+                vrPcvr = false;
+                forwardGlasses = false;
+                VrLaunchHistory.remember(this, computer.uuid, app.getAppId(), false);
+            }
+        } else {
+            LimeLog.info("[VIPLE-CLI] VR launch policy skipped: explicit vr_emulate="
+                    + forwardVrEmulate + " vr_screen=" + vrScreen);
+            VrLaunchHistory.remember(this, computer.uuid, app.getAppId(), forwardVrEmulate);
+        }
+
         Class<?> streamActivity = Game.class;
         if (vrPcvr) {
             // §QUEST-PCVR：條件已經在上面擋過。這裡成立才進頭盔，不成立時下面的分支跟以前一樣。
@@ -391,6 +474,64 @@ public class CliStreamActivity extends Activity {
         }
         prefs.edit().putString(VitureAxisMap.PREFS_KEY, canonical).commit();
         LimeLog.info("[VIPLE-VITURE] glasses_axis=" + canonical);
+    }
+
+    private String blockedText(VrLaunchPolicy.Reason reason, String hostName) {
+        switch (reason) {
+            case HOST_NO_PCVR:
+                return getString(R.string.vr_launch_host_no_pcvr, hostName);
+            case HOST_RELAY_ONLY:
+                return getString(R.string.vr_launch_host_relay, hostName);
+            case HOST_OFFLINE:
+                return getString(R.string.vr_launch_host_offline, hostName);
+            case NO_VR_DISPLAY:
+            default:
+                return getString(R.string.vr_launch_need_display);
+        }
+    }
+
+    /**
+     * §VR-LAUNCH：CLI 沒有互動式畫面流程，背景執行緒停在這裡等使用者在 UI 執行緒選完。
+     * 回傳 null 代表取消或逾時，呼叫端不要啟動任何串流。
+     */
+    private VrLaunchPolicy.Decision askPlayChoice(final String appName) {
+        if (isFinishing() || isDestroyed()) {
+            return null;
+        }
+        final CountDownLatch latch = new CountDownLatch(1);
+        final AtomicReference<VrLaunchPolicy.Decision> picked = new AtomicReference<>(null);
+        runOnUiThread(() -> {
+            if (isFinishing() || isDestroyed()) {
+                latch.countDown();
+                return;
+            }
+            new AlertDialog.Builder(this)
+                    .setTitle(R.string.vr_launch_choice_title)
+                    .setMessage(getString(R.string.vr_launch_choice_message, appName))
+                    .setPositiveButton(R.string.vr_launch_play_vr, (dialog, which) -> {
+                        picked.set(VrLaunchPolicy.Decision.VR);
+                        latch.countDown();
+                    })
+                    .setNegativeButton(R.string.vr_launch_play_flat, (dialog, which) -> {
+                        picked.set(VrLaunchPolicy.Decision.FLAT);
+                        latch.countDown();
+                    })
+                    .setNeutralButton(android.R.string.cancel, new DialogInterface.OnClickListener() {
+                        @Override
+                        public void onClick(DialogInterface dialog, int which) {
+                            latch.countDown();
+                        }
+                    })
+                    .setOnCancelListener(dialog -> latch.countDown())
+                    .show();
+        });
+        try {
+            latch.await(60, TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return null;
+        }
+        return picked.get();
     }
 
     private void showError(String msg) {

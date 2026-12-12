@@ -153,6 +153,17 @@
     <string name="applist_menu_vr_pcvr">Stream in VR Mode (PCVR)</string>
     <string name="applist_menu_vr_screen">Stream on a Big Screen in the Headset</string>
     <string name="applist_menu_glasses_vr">Stream in Glasses VR (3DoF)</string>
+    <!-- §VR-LAUNCH（2026-12-12）：VR／平面啟動決策。 -->
+    <string name="vr_launch_choice_title">How do you want to play?</string>
+    <string name="vr_launch_choice_message">%1$s can run in VR or on a flat screen.</string>
+    <string name="vr_launch_play_vr">Play in VR</string>
+    <string name="vr_launch_play_flat">Play on virtual screen</string>
+    <string name="vr_launch_blocked_title">Can\'t start in VR</string>
+    <string name="vr_launch_need_display">This VR-only game needs VR glasses connected or a VR headset.</string>
+    <string name="vr_launch_no_native">The VR library did not load, so VR cannot start.</string>
+    <string name="vr_launch_host_no_pcvr">%1$s doesn\'t offer VR streaming. It needs VipleStream Server 2.0 or later with PCVR enabled.</string>
+    <string name="vr_launch_host_relay">%1$s is only reachable through the relay. VR streaming needs a direct connection.</string>
+    <string name="vr_launch_host_offline">%1$s is offline.</string>
     <string name="vr_pcvr_view_timeout">The headset did not report a VR view in time.</string>
     <string name="vr_pcvr_enable_failed">Could not enable VR mode.</string>
     <string name="vr_pcvr_tracking_failed">Could not start VR tracking.</string>

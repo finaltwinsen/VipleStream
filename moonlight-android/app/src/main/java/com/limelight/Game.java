@@ -4921,6 +4921,8 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         connected = false;
         // Game 是 singleTask，而且沒有 onNewIntent。還活著時 doStart 會送回這個 Activity，接著被 finish 一起關掉。
         // 先標成 finishing，系統才會另建一個 Game。createStartIntent 不會帶 glasses_vr，登入串流維持一般畫面。
+        // §VR-LAUNCH：登入串流一律平面（pickConsoleLoginApp 已排除 VR app）；doStart 仍會走集中決策，
+        // 未來若這裡挑到 VR app，也不會繞過 only／optional 的規則。
         finish();
         ServerHelper.doStart(this, target, computer, binder);
         unbindConsoleLoginService();
