@@ -6,9 +6,22 @@
 #include "streaming/xr/xrvideo.h"
 
 extern "C" {
+#include <libavutil/buffer.h>
 #include <libavutil/hwcontext.h>
+#include <libavutil/mem.h>
 #include <libavutil/pixdesc.h>
+#ifdef Q_OS_ANDROID
+#include <libavcodec/mediacodec.h>
+#endif
 }
+
+#ifdef Q_OS_ANDROID
+#include <QJniEnvironment>
+#include <android/hardware_buffer.h>
+#include <android/native_window_jni.h>
+#include <media/NdkImage.h>
+#include <media/NdkImageReader.h>
+#endif
 
 #include <SDL.h>
 
@@ -59,6 +72,11 @@ bool XrRenderer::initialize(PDECODER_PARAMETERS params)
     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-XR] XrRenderer frontend (backend=%s, testFrameOnly=%d, %dx%d)",
                 m_Backend != nullptr ? m_Backend->getRendererName() : "none",
                 m_TestFrameOnly ? 1 : 0, params->width, params->height);
+#ifdef Q_OS_ANDROID
+    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-QUEST-XR] XrRenderer frontend (backend=%s, test=%d, %dx%d)",
+                m_Backend != nullptr ? m_Backend->getRendererName() : "none",
+                m_TestFrameOnly ? 1 : 0, params->width, params->height);
+#endif
     return true;
 }
 
@@ -119,6 +137,20 @@ void XrRenderer::renderFrame(AVFrame* frame)
     if (m_TestFrameOnly || !available(m_Xr)) {
         return;
     }
+#ifdef Q_OS_ANDROID
+    if (frame != nullptr && frame->format == AV_PIX_FMT_MEDIACODEC) {
+        if (auto* ahb = dynamic_cast<XrAhbBackend*>(m_Backend)) {
+            AVFrame* acquired = ahb->acquireImageFrame(frame);
+            if (acquired == nullptr) {
+                return;
+            }
+            m_Xr->video()->submit(acquired);
+            av_frame_free(&acquired);
+            m_Submitted++;
+            return;
+        }
+    }
+#endif
     bool failed = false;
     AVFrame* sw = readbackIfNeeded(frame, &failed);
     if (failed) {
@@ -136,6 +168,19 @@ bool XrRenderer::testRenderFrame(AVFrame* frame)
     if (!available(m_Xr)) {
         return false;
     }
+#ifdef Q_OS_ANDROID
+    if (frame != nullptr && frame->format == AV_PIX_FMT_MEDIACODEC) {
+        if (auto* ahb = dynamic_cast<XrAhbBackend*>(m_Backend)) {
+            AVFrame* acquired = ahb->acquireImageFrame(frame);
+            const bool ok = acquired != nullptr && m_Xr->video()->testMap(acquired);
+            if (acquired != nullptr) {
+                av_frame_free(&acquired);
+            }
+            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-QUEST-XR] test map MediaCodec AHB: %s", ok ? "ok" : "failed");
+            return ok;
+        }
+    }
+#endif
     if (needsReadback(frame)) {
         bool failed = false;
         AVFrame* sw = readbackIfNeeded(frame, &failed);
@@ -159,8 +204,12 @@ bool XrRenderer::isPixelFormatSupported(int, AVPixelFormat pixelFormat)
 {
     // libplacebo 能 map 的：系統記憶體格式與 DRM_PRIME（Linux／Frame）；D3D11／VAAPI 等 hwaccel
     // 格式不直接支援（testRenderFrame 會擋下）
-    if (pixelFormat == AV_PIX_FMT_DRM_PRIME || pixelFormat == AV_PIX_FMT_D3D11) {
-        return true;  // D3D11：§XR-HW-READBACK 搬到系統記憶體後上傳
+    if (pixelFormat == AV_PIX_FMT_DRM_PRIME || pixelFormat == AV_PIX_FMT_D3D11
+#ifdef Q_OS_ANDROID
+        || pixelFormat == AV_PIX_FMT_MEDIACODEC
+#endif
+    ) {
+        return true;  // D3D11：§XR-HW-READBACK 搬到系統記憶體後上傳；Android：MediaCodec → AHB
     }
     return isSoftwareFormat(pixelFormat);
 }
@@ -198,3 +247,277 @@ int XrRenderer::getRendererAttributes()
     // XR frame thread 自己跟著 runtime 的節拍送幀，Pacer 不需要 vsync 節拍
     return 0;
 }
+
+#ifdef Q_OS_ANDROID
+struct XrAhbBackend::WaitState {
+    std::mutex mu;
+    std::condition_variable cv;
+    AImageReader_ImageListener listener{};
+    uint64_t availSeq = 0;
+    bool stopping = false;
+};
+
+XrAhbBackend::XrAhbBackend() : IFFmpegRenderer(RendererType::Unknown) {}
+
+XrAhbBackend::~XrAhbBackend()
+{
+    if (m_Wait != nullptr) {
+        std::lock_guard<std::mutex> lk(m_Wait->mu);
+        m_Wait->stopping = true;
+        m_Wait->cv.notify_all();
+    }
+    if (m_Reader != nullptr) {
+        AImageReader_setImageListener(m_Reader, nullptr);
+        AImageReader_delete(m_Reader);
+        m_Reader = nullptr;
+    }
+    m_Window = nullptr;
+    if (m_Surface != nullptr) {
+        if (JavaVM* vm = QJniEnvironment::javaVM()) {
+            JNIEnv* env = nullptr;
+            bool attached = false;
+            const jint rc = vm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6);
+            if (rc == JNI_EDETACHED && vm->AttachCurrentThread(&env, nullptr) == JNI_OK) {
+                attached = true;
+            }
+            if (env != nullptr) {
+                env->DeleteGlobalRef(m_Surface);
+            }
+            if (attached) {
+                vm->DetachCurrentThread();
+            }
+        }
+        m_Surface = nullptr;
+    }
+    delete m_Wait;
+    m_Wait = nullptr;
+}
+
+bool XrAhbBackend::initialize(PDECODER_PARAMETERS params)
+{
+    m_Xr = params->xr;
+    m_TestFrameOnly = params->testFrameOnly;
+    if (!m_TestFrameOnly && !XrRenderer::available(m_Xr)) {
+        return false;
+    }
+
+    const int32_t w = std::max(16, params->width);
+    const int32_t h = std::max(16, params->height);
+    constexpr int32_t kMaxImages = 4;
+    const media_status_t st = AImageReader_newWithUsage(
+        w, h, AIMAGE_FORMAT_PRIVATE, AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE, kMaxImages, &m_Reader);
+    if (st != AMEDIA_OK || m_Reader == nullptr) {
+        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
+                     "[VIPLE-QUEST-XR] AImageReader_newWithUsage(%dx%d) failed: %d", w, h, static_cast<int>(st));
+        return false;
+    }
+
+    m_Wait = new WaitState();
+    m_Wait->listener.context = m_Wait;
+    m_Wait->listener.onImageAvailable = [](void* ctx, AImageReader*) {
+        auto* ws = static_cast<WaitState*>(ctx);
+        if (ws == nullptr) return;
+        {
+            std::lock_guard<std::mutex> lk(ws->mu);
+            if (!ws->stopping) {
+                ws->availSeq++;
+            }
+        }
+        ws->cv.notify_all();
+    };
+    if (AImageReader_setImageListener(m_Reader, &m_Wait->listener) != AMEDIA_OK) {
+        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-QUEST-XR] AImageReader_setImageListener failed");
+        return false;
+    }
+    if (AImageReader_getWindow(m_Reader, &m_Window) != AMEDIA_OK || m_Window == nullptr) {
+        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-QUEST-XR] AImageReader_getWindow failed");
+        return false;
+    }
+
+    JavaVM* vm = QJniEnvironment::javaVM();
+    if (vm == nullptr) {
+        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-QUEST-XR] JavaVM unavailable for ANativeWindow_toSurface");
+        return false;
+    }
+    JNIEnv* env = nullptr;
+    bool attached = false;
+    const jint envRc = vm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6);
+    if (envRc == JNI_EDETACHED && vm->AttachCurrentThread(&env, nullptr) == JNI_OK) {
+        attached = true;
+    }
+    if (env != nullptr) {
+        jobject localSurf = ANativeWindow_toSurface(env, m_Window);
+        if (env->ExceptionCheck()) {
+            env->ExceptionClear();
+            localSurf = nullptr;
+        }
+        if (localSurf != nullptr) {
+            m_Surface = env->NewGlobalRef(localSurf);
+            env->DeleteLocalRef(localSurf);
+        }
+    }
+    if (attached) {
+        vm->DetachCurrentThread();
+    }
+    if (m_Surface == nullptr) {
+        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-QUEST-XR] ANativeWindow_toSurface failed");
+        return false;
+    }
+
+    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-QUEST-XR] XrAhbBackend ready %dx%d test=%d",
+                w, h, m_TestFrameOnly ? 1 : 0);
+    return true;
+}
+
+bool XrAhbBackend::prepareDecoderContext(AVCodecContext* context, AVDictionary** /*options*/)
+{
+    AVMediaCodecContext* mc = av_mediacodec_alloc_context();
+    if (mc == nullptr) {
+        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-QUEST-XR] av_mediacodec_alloc_context failed");
+        return false;
+    }
+    const int rc = av_mediacodec_default_init(context, mc, m_Surface);
+    if (rc < 0) {
+        av_free(mc);
+        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-QUEST-XR] av_mediacodec_default_init failed: %d", rc);
+        return false;
+    }
+    // FFmpeg mediacodecdec.c 的 hevc_set_extradata / h264_set_extradata 會無條件把
+    // avctx->extradata 傳進 bytestream2_init；建置時開了 assert (buf != nullptr) 會 abort。
+    if (context->extradata == nullptr && context->extradata_size == 0) {
+        context->extradata = static_cast<uint8_t*>(av_mallocz(AV_INPUT_BUFFER_PADDING_SIZE));
+    }
+    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-QUEST-XR] av_mediacodec_default_init ok");
+    return true;
+}
+
+AImage* XrAhbBackend::pullNewestLocked()
+{
+    AImage* newest = nullptr;
+    for (;;) {
+        AImage* img = nullptr;
+        const media_status_t st = AImageReader_acquireNextImage(m_Reader, &img);
+        if (st == AMEDIA_OK && img != nullptr) {
+            if (newest != nullptr) {
+                AImage_delete(newest);
+            }
+            newest = img;
+            continue;
+        }
+        break;
+    }
+    return newest;
+}
+
+bool XrAhbBackend::waitForImage(int timeoutMs)
+{
+    if (m_Wait == nullptr) return false;
+    std::unique_lock<std::mutex> lk(m_Wait->mu);
+    const uint64_t seq = m_Wait->availSeq;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
+    return m_Wait->cv.wait_until(lk, deadline, [&] {
+        return m_Wait->availSeq != seq || m_Wait->stopping;
+    });
+}
+
+AVFrame* XrAhbBackend::acquireImageFrame(AVFrame* srcFrame)
+{
+    if (srcFrame == nullptr || srcFrame->format != AV_PIX_FMT_MEDIACODEC || srcFrame->data[3] == nullptr ||
+        m_Reader == nullptr || m_Wait == nullptr) {
+        return nullptr;
+    }
+
+    uint64_t seqBefore = 0;
+    {
+        std::lock_guard<std::mutex> lk(m_Wait->mu);
+        seqBefore = m_Wait->availSeq;
+    }
+
+    auto* mcBuf = reinterpret_cast<AVMediaCodecBuffer*>(srcFrame->data[3]);
+    if (av_mediacodec_release_buffer(mcBuf, 1) < 0) {
+        return nullptr;
+    }
+
+    AImage* img = pullNewestLocked();
+    if (img == nullptr) {
+        std::unique_lock<std::mutex> lk(m_Wait->mu);
+        const int waitMs = m_GotFirstImage ? 50 : 250;
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(waitMs);
+        m_Wait->cv.wait_until(lk, deadline, [&] {
+            return m_Wait->availSeq != seqBefore || m_Wait->stopping;
+        });
+        img = pullNewestLocked();
+    }
+    if (img == nullptr) {
+        return nullptr;
+    }
+    m_GotFirstImage = true;
+
+    AVFrame* out = av_frame_alloc();
+    if (out == nullptr) {
+        AImage_delete(img);
+        return nullptr;
+    }
+    out->format = AV_PIX_FMT_MEDIACODEC;
+    out->width = srcFrame->width;
+    out->height = srcFrame->height;
+    if (av_frame_copy_props(out, srcFrame) < 0) {
+        AImage_delete(img);
+        av_frame_free(&out);
+        return nullptr;
+    }
+    out->buf[0] = av_buffer_create(
+        reinterpret_cast<uint8_t*>(img), 0,
+        [](void*, uint8_t* p) {
+            if (p != nullptr) {
+                AImage_delete(reinterpret_cast<AImage*>(p));
+            }
+        },
+        nullptr, AV_BUFFER_FLAG_READONLY);
+    if (out->buf[0] == nullptr) {
+        AImage_delete(img);
+        av_frame_free(&out);
+        return nullptr;
+    }
+    out->data[0] = reinterpret_cast<uint8_t*>(img);
+    return out;
+}
+
+void XrAhbBackend::renderFrame(AVFrame*)
+{
+    // 真串流由 frontend (XrRenderer) 取出 AImage 交給 XrVideo；此處不直接畫
+}
+
+bool XrAhbBackend::testRenderFrame(AVFrame* frame)
+{
+    AVFrame* acquired = acquireImageFrame(frame);
+    if (acquired == nullptr) {
+        return false;
+    }
+    auto* img = reinterpret_cast<AImage*>(acquired->data[0]);
+    AHardwareBuffer* buf = nullptr;
+    AHardwareBuffer_Desc desc = {};
+    const bool ok = img != nullptr && AImage_getHardwareBuffer(img, &buf) == AMEDIA_OK && buf != nullptr &&
+                    (AHardwareBuffer_describe(buf, &desc), desc.width > 0 && desc.height > 0);
+    av_frame_free(&acquired);
+    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-QUEST-XR] probe testRenderFrame AHB: %s (%ux%u)",
+                ok ? "ok" : "failed", desc.width, desc.height);
+    return ok;
+}
+
+bool XrAhbBackend::isDirectRenderingSupported()
+{
+    // 僅在無 XR session 的探測階段當作自己的 frontend；有 XR 時一律交由 XrRenderer
+    return m_TestFrameOnly && m_Xr == nullptr;
+}
+
+bool XrAhbBackend::isPixelFormatSupported(int, AVPixelFormat pixelFormat)
+{
+    return pixelFormat == AV_PIX_FMT_MEDIACODEC;
+}
+
+enum AVPixelFormat XrAhbBackend::getPreferredPixelFormat(int)
+{
+    return AV_PIX_FMT_MEDIACODEC;
+}
+#endif

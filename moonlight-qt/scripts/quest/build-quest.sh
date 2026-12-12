@@ -11,7 +11,7 @@
 #   - OpenXR loader: 從本機 Gradle 快取取得 openxr_loader_for_android-1.1.36 prefab
 #
 # 用法：
-#   bash moonlight-qt/scripts/quest/build-quest.sh [--clean] [--openxr]
+#   bash moonlight-qt/scripts/quest/build-quest.sh [--clean] [--openxr] [--vr-manifest|--2d-manifest]
 #
 # 輸出：
 #   - 建置目錄：temp/quest_port/p0_app/build/（不污染 moonlight-qt 原始碼目錄）
@@ -33,11 +33,14 @@ LOG_FILE="$P0_DIR/build.log"
 
 CLEAN_BUILD=0
 ENABLE_OPENXR=0
+VR_MANIFEST=""
 for arg in "$@"; do
     case "$arg" in
-        --clean)     CLEAN_BUILD=1 ;;
-        --openxr)    ENABLE_OPENXR=1 ;;
-        --no-openxr) ENABLE_OPENXR=0 ;;
+        --clean)       CLEAN_BUILD=1 ;;
+        --openxr)      ENABLE_OPENXR=1 ;;
+        --no-openxr)   ENABLE_OPENXR=0 ;;
+        --vr-manifest) VR_MANIFEST=1 ;;
+        --2d-manifest) VR_MANIFEST=0 ;;
         -h|--help)
             sed -n '2,22p' "$0"
             exit 0
@@ -135,6 +138,9 @@ QMAKE_ARGS=(
 )
 if [ "$ENABLE_OPENXR" -eq 1 ]; then
     QMAKE_ARGS+=("CONFIG+=openxr")
+fi
+if [ -n "$VR_MANIFEST" ]; then
+    QMAKE_ARGS+=("QT_ANDROID_VR_MANIFEST=${VR_MANIFEST}")
 fi
 
 echo "=== [build-quest.sh] Running qmake ==="

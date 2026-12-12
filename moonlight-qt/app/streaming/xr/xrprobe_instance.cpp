@@ -56,6 +56,9 @@
 #define VIPLE_XRPROBE_VULKAN 1
 #endif
 
+#if defined(Q_OS_ANDROID)
+#include <jni.h>
+#endif
 #include <openxr/openxr.h>
 #include <openxr/openxr_platform.h>
 // 放在 openxr 標頭之後：本檔先定義 XR_USE_TIMESPEC 等巨集，xrcontext.h 若先引入會讓那些原型被 guard 掉

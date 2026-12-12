@@ -85,7 +85,20 @@
 #include "backend/sfenv.h"      // §SF-ENV（M2a）
 #include "backend/nvicd_pin.h"  // §CC1
 #include "path.h"
+#ifdef Q_OS_ANDROID
+#include <QJniEnvironment>
+#endif
+#ifdef HAVE_FFMPEG
+extern "C" {
+#include <libavcodec/avcodec.h>
+#ifdef Q_OS_ANDROID
+#include <libavcodec/jni.h>
+#endif
+}
+#endif
+#if defined(HAVE_LIBPLACEBO_VULKAN) && defined(VIPLESTREAM_HAVE_NCNN)
 #include "streaming/video/ffmpeg-renderers/rife_native_vk.h"
+#endif
 #include "utils.h"
 #include "gui/computermodel.h"
 #include "gui/appmodel.h"
@@ -1509,7 +1522,7 @@ int main(int argc, char *argv[])
     // count + op distribution + head/tail layers.  No GPU work yet; future
     // sub-phases (weight loader → first Conv2D → full graph → drop ncnn)
     // build on this.  Does not require streaming, so easy to verify.
-#ifdef HAVE_LIBPLACEBO_VULKAN
+#if defined(HAVE_LIBPLACEBO_VULKAN) && defined(VIPLESTREAM_HAVE_NCNN)
     if (qEnvironmentVariableIntValue("VIPLE_RIFE_NATIVE_VK_DUMP") != 0) {
         QString anchor = Path::getDataFilePath("rife-v4.25-lite/flownet.param");
         QFileInfo fi(anchor);
@@ -2082,6 +2095,15 @@ int main(int argc, char *argv[])
 
 #ifdef Q_OS_ANDROID
     {
+#ifdef HAVE_FFMPEG
+        if (JavaVM* jvm = QJniEnvironment::javaVM()) {
+            const int jniRc = av_jni_set_java_vm(jvm, nullptr);
+            qInfo("[VIPLE-QUEST-XR] av_jni_set_java_vm rc=%d", jniRc);
+        }
+        else {
+            qWarning("[VIPLE-QUEST-XR] QJniEnvironment::javaVM() returned null");
+        }
+#endif
         const QList<QString> backends = QSslSocket::availableBackends();
         bool chosen = false;
         if (backends.contains(QStringLiteral("openssl"))) {

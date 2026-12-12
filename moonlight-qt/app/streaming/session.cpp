@@ -7320,7 +7320,7 @@ void Session::exec()
         s_LoopPhase.store(-3);
         pollScHidHotplug();
 #ifdef HAVE_OPENXR
-#ifdef Q_OS_LINUX
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID)
         // §VR-NETBENCH：網路測試的子行程不碰網路狀態（由 GUI 的測試流程切換、送心跳）
         if (m_XrContext != nullptr && (m_StreamConfig.vrFlags & VIPLE_VR_SF_ENABLED) && !NetBench::config().active()) {
             if (!netMode) {

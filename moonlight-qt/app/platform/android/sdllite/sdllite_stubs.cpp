@@ -10,29 +10,92 @@ constexpr const char* kUnusedStubMsg = "SDL subsystem not used on Quest";
 
 extern "C" {
 
-// ── 視窗、顯示器與系統視窗管理（Quest 版不用） ──────────────────────────────
-const char* SDLCALL SDL_GetCurrentVideoDriver(void) { SDL_SetError("%s", kUnusedStubMsg); return nullptr; } // Quest 版不用
-int SDLCALL SDL_GetNumVideoDisplays(void) { SDL_SetError("%s", kUnusedStubMsg); return 0; } // Quest 版不用
-int SDLCALL SDL_GetDisplayBounds(int /*displayIndex*/, SDL_Rect* /*rect*/) { return SDL_SetError("%s", kUnusedStubMsg); } // Quest 版不用
-int SDLCALL SDL_GetDisplayUsableBounds(int /*displayIndex*/, SDL_Rect* /*rect*/) { return SDL_SetError("%s", kUnusedStubMsg); } // Quest 版不用
-int SDLCALL SDL_GetNumDisplayModes(int /*displayIndex*/) { return SDL_SetError("%s", kUnusedStubMsg); } // Quest 版不用
-int SDLCALL SDL_GetDisplayMode(int /*displayIndex*/, int /*modeIndex*/, SDL_DisplayMode* /*mode*/) { return SDL_SetError("%s", kUnusedStubMsg); } // Quest 版不用
-int SDLCALL SDL_GetDesktopDisplayMode(int /*displayIndex*/, SDL_DisplayMode* /*mode*/) { return SDL_SetError("%s", kUnusedStubMsg); } // Quest 版不用
-int SDLCALL SDL_GetCurrentDisplayMode(int /*displayIndex*/, SDL_DisplayMode* /*mode*/) { return SDL_SetError("%s", kUnusedStubMsg); } // Quest 版不用
-SDL_Window* SDLCALL SDL_CreateWindow(const char* /*title*/, int /*x*/, int /*y*/, int /*w*/, int /*h*/, Uint32 /*flags*/) { SDL_SetError("%s", kUnusedStubMsg); return nullptr; } // Quest 版不用
-void SDLCALL SDL_DestroyWindow(SDL_Window* /*window*/) { SDL_SetError("%s", kUnusedStubMsg); } // Quest 版不用
-Uint32 SDLCALL SDL_GetWindowID(SDL_Window* /*window*/) { SDL_SetError("%s", kUnusedStubMsg); return 0; } // Quest 版不用
-Uint32 SDLCALL SDL_GetWindowFlags(SDL_Window* /*window*/) { SDL_SetError("%s", kUnusedStubMsg); return 0; } // Quest 版不用
-int SDLCALL SDL_GetWindowDisplayIndex(SDL_Window* /*window*/) { return SDL_SetError("%s", kUnusedStubMsg); } // Quest 版不用
-int SDLCALL SDL_SetWindowDisplayMode(SDL_Window* /*window*/, const SDL_DisplayMode* /*mode*/) { return SDL_SetError("%s", kUnusedStubMsg); } // Quest 版不用
-int SDLCALL SDL_GetWindowDisplayMode(SDL_Window* /*window*/, SDL_DisplayMode* /*mode*/) { return SDL_SetError("%s", kUnusedStubMsg); } // Quest 版不用
-void SDLCALL SDL_SetWindowIcon(SDL_Window* /*window*/, SDL_Surface* /*icon*/) { SDL_SetError("%s", kUnusedStubMsg); } // Quest 版不用
-void SDLCALL SDL_SetWindowPosition(SDL_Window* /*window*/, int /*x*/, int /*y*/) { SDL_SetError("%s", kUnusedStubMsg); } // Quest 版不用
-void SDLCALL SDL_GetWindowPosition(SDL_Window* /*window*/, int* x, int* y) { if (x) *x = 0; if (y) *y = 0; SDL_SetError("%s", kUnusedStubMsg); } // Quest 版不用
-void SDLCALL SDL_SetWindowSize(SDL_Window* /*window*/, int /*w*/, int /*h*/) { SDL_SetError("%s", kUnusedStubMsg); } // Quest 版不用
-void SDLCALL SDL_GetWindowSize(SDL_Window* /*window*/, int* w, int* h) { if (w) *w = 0; if (h) *h = 0; SDL_SetError("%s", kUnusedStubMsg); } // Quest 版不用
-void SDLCALL SDL_MinimizeWindow(SDL_Window* /*window*/) { SDL_SetError("%s", kUnusedStubMsg); } // Quest 版不用
-int SDLCALL SDL_SetWindowFullscreen(SDL_Window* /*window*/, Uint32 /*flags*/) { return SDL_SetError("%s", kUnusedStubMsg); } // Quest 版不用
+// ── 視窗、顯示器與系統視窗管理（Quest 版虛擬無頭視窗，驅動 Session::exec） ────
+struct SDL_Window {
+    Uint32 id;
+    int x;
+    int y;
+    int w;
+    int h;
+    Uint32 flags;
+};
+
+namespace {
+Uint32 g_NextWindowId = 1;
+}
+
+const char* SDLCALL SDL_GetCurrentVideoDriver(void) { return "android"; }
+int SDLCALL SDL_GetNumVideoDisplays(void) { return 1; }
+int SDLCALL SDL_GetDisplayBounds(int /*displayIndex*/, SDL_Rect* rect) {
+    if (rect) *rect = {0, 0, 1920, 1080};
+    return 0;
+}
+int SDLCALL SDL_GetDisplayUsableBounds(int /*displayIndex*/, SDL_Rect* rect) {
+    if (rect) *rect = {0, 0, 1920, 1080};
+    return 0;
+}
+int SDLCALL SDL_GetNumDisplayModes(int /*displayIndex*/) { return 1; }
+int SDLCALL SDL_GetDisplayMode(int /*displayIndex*/, int /*modeIndex*/, SDL_DisplayMode* mode) {
+    if (mode) {
+        mode->format = SDL_PIXELFORMAT_ABGR8888;
+        mode->w = 1920;
+        mode->h = 1080;
+        mode->refresh_rate = 90;
+        mode->driverdata = nullptr;
+    }
+    return 0;
+}
+int SDLCALL SDL_GetDesktopDisplayMode(int displayIndex, SDL_DisplayMode* mode) {
+    return SDL_GetDisplayMode(displayIndex, 0, mode);
+}
+int SDLCALL SDL_GetCurrentDisplayMode(int displayIndex, SDL_DisplayMode* mode) {
+    return SDL_GetDisplayMode(displayIndex, 0, mode);
+}
+SDL_Window* SDLCALL SDL_CreateWindow(const char* /*title*/, int x, int y, int w, int h, Uint32 flags) {
+    auto* win = new SDL_Window{};
+    win->id = g_NextWindowId++;
+    win->x = x;
+    win->y = y;
+    win->w = w > 0 ? w : 1920;
+    win->h = h > 0 ? h : 1080;
+    win->flags = flags;
+    if ((flags & SDL_WINDOW_HIDDEN) == 0) {
+        SDL_Event ev{};
+        ev.type = SDL_WINDOWEVENT;
+        ev.window.windowID = win->id;
+        ev.window.event = SDL_WINDOWEVENT_SHOWN;
+        SDL_PushEvent(&ev);
+    }
+    return win;
+}
+void SDLCALL SDL_DestroyWindow(SDL_Window* window) { delete window; }
+Uint32 SDLCALL SDL_GetWindowID(SDL_Window* window) { return window ? window->id : 0; }
+Uint32 SDLCALL SDL_GetWindowFlags(SDL_Window* window) { return window ? window->flags : 0; }
+int SDLCALL SDL_GetWindowDisplayIndex(SDL_Window* /*window*/) { return 0; }
+int SDLCALL SDL_SetWindowDisplayMode(SDL_Window* /*window*/, const SDL_DisplayMode* /*mode*/) { return 0; }
+int SDLCALL SDL_GetWindowDisplayMode(SDL_Window* /*window*/, SDL_DisplayMode* mode) {
+    return SDL_GetDisplayMode(0, 0, mode);
+}
+void SDLCALL SDL_SetWindowIcon(SDL_Window* /*window*/, SDL_Surface* /*icon*/) {}
+void SDLCALL SDL_SetWindowPosition(SDL_Window* window, int x, int y) {
+    if (window) { window->x = x; window->y = y; }
+}
+void SDLCALL SDL_GetWindowPosition(SDL_Window* window, int* x, int* y) {
+    if (x) *x = window ? window->x : 0;
+    if (y) *y = window ? window->y : 0;
+}
+void SDLCALL SDL_SetWindowSize(SDL_Window* window, int w, int h) {
+    if (window) { window->w = w; window->h = h; }
+}
+void SDLCALL SDL_GetWindowSize(SDL_Window* window, int* w, int* h) {
+    if (w) *w = window ? window->w : 0;
+    if (h) *h = window ? window->h : 0;
+}
+void SDLCALL SDL_MinimizeWindow(SDL_Window* /*window*/) {}
+int SDLCALL SDL_SetWindowFullscreen(SDL_Window* window, Uint32 flags) {
+    if (window) window->flags = (window->flags & ~SDL_WINDOW_FULLSCREEN_DESKTOP) | flags;
+    return 0;
+}
 void SDLCALL SDL_SetWindowGrab(SDL_Window* /*window*/, SDL_bool /*grabbed*/) { SDL_SetError("%s", kUnusedStubMsg); } // Quest 版不用
 void SDLCALL SDL_SetWindowKeyboardGrab(SDL_Window* /*window*/, SDL_bool /*grabbed*/) { SDL_SetError("%s", kUnusedStubMsg); } // Quest 版不用
 void SDLCALL SDL_SetWindowMouseGrab(SDL_Window* /*window*/, SDL_bool /*grabbed*/) { SDL_SetError("%s", kUnusedStubMsg); } // Quest 版不用

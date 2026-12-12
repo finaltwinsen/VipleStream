@@ -229,6 +229,10 @@ public:
         *pairs = m_HostFnPairs.load(std::memory_order_relaxed);
         *breaks = m_HostFnBreaks.load(std::memory_order_relaxed);
     }
+#ifdef Q_OS_ANDROID
+    // P1 統計視窗：自上次讀取以來送到 XrVideo 的解碼幀數與完成 AHB Vulkan 匯入的幀數
+    void takeQuestStats(uint64_t* decoded, uint64_t* imported);
+#endif
 
     XrVideo(XrContext* ctx, const Config& config);
     ~XrVideo();
@@ -642,6 +646,14 @@ private:
     // 會每一張都重新匯入，所以分開
     PlvkCommon::DrmTexCache m_DrmCacheR{"[VIPLE-XR-R]"};
     bool m_LoggedCacheFallback = false;
+#endif
+#ifdef Q_OS_ANDROID
+    struct AhbImporter;
+    std::unique_ptr<AhbImporter> m_Ahb;
+    std::atomic<uint64_t> m_QuestReceived{0};
+    std::atomic<uint64_t> m_AhbImported{0};
+    uint64_t m_QuestSnapDecoded = 0;
+    uint64_t m_QuestSnapImported = 0;
 #endif
     std::mutex m_TestMutex;
     VkSemaphore m_Sem = VK_NULL_HANDLE;

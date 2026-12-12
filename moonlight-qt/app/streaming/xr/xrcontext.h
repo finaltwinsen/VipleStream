@@ -42,6 +42,9 @@
 #include <vector>
 
 #include <vulkan/vulkan.h>
+#ifdef Q_OS_ANDROID
+#include <jni.h>
+#endif
 #ifndef XR_USE_GRAPHICS_API_VULKAN
 #define XR_USE_GRAPHICS_API_VULKAN
 #endif

@@ -235,7 +235,7 @@ unix:if(!macx|disable-prebuilts):!android {
 
             # plvk.cpp／vkfruc.cpp／rife_native_vk.cpp 無條件 include 並呼叫 ncnn：有
             # libplacebo 而沒有 ncnn 時，與其讓編譯噴一長串 include 錯誤，不如在 qmake 階段講清楚。
-            libplacebo:!contains(DEFINES, VIPLESTREAM_HAVE_NCNN) {
+            !android:libplacebo:!contains(DEFINES, VIPLESTREAM_HAVE_NCNN) {
                 error("libplacebo was found but ncnn was not: $$NCNN_PREFIX/include/ncnn/mat.h is missing or CONFIG+=disable-ncnn is set. The Vulkan renderers plvk/vkfruc/rife_native_vk require ncnn - install it and pass NCNN_PREFIX=<install prefix> to qmake, or build with CONFIG+=disable-libplacebo.")
             }
         }
@@ -267,7 +267,8 @@ android {
     INCLUDEPATH += $$QUEST_DEPS_PREFIX/include $$QUEST_DEPS_PREFIX/include/opus
     include($$PWD/platform/android/sdllite/sdllite.pri)
 
-    CONFIG += ffmpeg
+    CONFIG += ffmpeg libplacebo
+    DEFINES += PL_STATIC
 
     LIBS += -L$$QUEST_DEPS_PREFIX/lib \
             -lopus \
@@ -286,10 +287,16 @@ android {
             -lssl \
             -lcrypto \
             -lvulkan \
+            -lmediandk \
             -landroid \
             -lz
 
-    ANDROID_PACKAGE_SOURCE_DIR = $$PWD/android
+    isEmpty(QT_ANDROID_VR_MANIFEST): openxr: QT_ANDROID_VR_MANIFEST = 1
+    equals(QT_ANDROID_VR_MANIFEST, 1) {
+        ANDROID_PACKAGE_SOURCE_DIR = $$PWD/android-vr
+    } else {
+        ANDROID_PACKAGE_SOURCE_DIR = $$PWD/android
+    }
     ANDROID_ABIS = arm64-v8a
     ANDROID_MIN_SDK_VERSION = 29
     ANDROID_TARGET_SDK_VERSION = 34
@@ -637,24 +644,29 @@ libplacebo {
 
     DEFINES += HAVE_LIBPLACEBO_VULKAN
     SOURCES += \
-        streaming/video/ffmpeg-renderers/plvk.cpp \
         streaming/video/ffmpeg-renderers/plvk_common.cpp \
-        streaming/video/ffmpeg-renderers/plvk_c.c \
-        streaming/video/ffmpeg-renderers/vkfruc.cpp \
-        streaming/video/ffmpeg-renderers/vkfruc-decode.cpp \
-        streaming/video/ffmpeg-renderers/vkfruc-aftermath.cpp \
-        streaming/video/ffmpeg-renderers/ncnn_rife_warp.cpp \
-        streaming/video/ffmpeg-renderers/rife_native_vk.cpp \
-        streaming/video/ffmpeg-renderers/modelfetcher.cpp
+        streaming/video/ffmpeg-renderers/plvk_c.c
     HEADERS += \
-        streaming/video/ffmpeg-renderers/plvk.h \
-        streaming/video/ffmpeg-renderers/plvk_common.h \
-        streaming/video/ffmpeg-renderers/vkfruc.h \
-        streaming/video/ffmpeg-renderers/vkfruc-decode.h \
-        streaming/video/ffmpeg-renderers/vkfruc-aftermath.h \
-        streaming/video/ffmpeg-renderers/ncnn_rife_warp.h \
-        streaming/video/ffmpeg-renderers/rife_native_vk.h \
-        streaming/video/ffmpeg-renderers/modelfetcher.h
+        streaming/video/ffmpeg-renderers/plvk_common.h
+
+    contains(DEFINES, VIPLESTREAM_HAVE_NCNN) {
+        SOURCES += \
+            streaming/video/ffmpeg-renderers/plvk.cpp \
+            streaming/video/ffmpeg-renderers/vkfruc.cpp \
+            streaming/video/ffmpeg-renderers/vkfruc-decode.cpp \
+            streaming/video/ffmpeg-renderers/vkfruc-aftermath.cpp \
+            streaming/video/ffmpeg-renderers/ncnn_rife_warp.cpp \
+            streaming/video/ffmpeg-renderers/rife_native_vk.cpp \
+            streaming/video/ffmpeg-renderers/modelfetcher.cpp
+        HEADERS += \
+            streaming/video/ffmpeg-renderers/plvk.h \
+            streaming/video/ffmpeg-renderers/vkfruc.h \
+            streaming/video/ffmpeg-renderers/vkfruc-decode.h \
+            streaming/video/ffmpeg-renderers/vkfruc-aftermath.h \
+            streaming/video/ffmpeg-renderers/ncnn_rife_warp.h \
+            streaming/video/ffmpeg-renderers/rife_native_vk.h \
+            streaming/video/ffmpeg-renderers/modelfetcher.h
+    }
 
     # VipleStream §K.X — vkfruc.cpp #include "nvOpticalFlowVulkan.h" needs
     # the NVIDIA Optical Flow SDK header on the include path.  win32 block
@@ -838,7 +850,7 @@ win32:openxr {
     HEADERS += streaming/xr/xrprobe_instance.h streaming/xr/xrcontext.h streaming/xr/xrdesktopscreen.h streaming/xr/xrinput.h streaming/xr/xrkeyboard.h streaming/xr/xrvrcontrollers.h streaming/xr/xrhotkeys.h streaming/xr/xrhotkeyspanel.h streaming/xr/xrhotkeyevent.h
 }
 # §VR M3a X2：XR 影像路徑（libplacebo 共用 XrContext 的 VkDevice）。需要 openxr 與 libplacebo 都有。
-openxr:libplacebo:!macx:!android {
+openxr:libplacebo:!macx {
     message(XR video path enabled (XrVideo + XrRenderer))
 
     DEFINES += HAVE_XR_VIDEO

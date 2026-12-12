@@ -19,11 +19,17 @@
 #include <libplacebo/vulkan.h>
 #endif
 
+#include <QCoreApplication>
 #include <QGuiApplication>
 #include <QPainter>
 #include <QPainterPath>
 #include <QJsonArray>
 #include <QtGlobal>
+#ifdef Q_OS_ANDROID
+#include <QJniEnvironment>
+#include <QJniObject>
+#include <QtCore/qcoreapplication_platform.h>
+#endif
 
 #include <SDL.h>
 
@@ -64,6 +70,67 @@ const char* const kExtFrameController = "XR_VALVE_frame_controller_interaction";
 const char* const kExtTimespec = "XR_KHR_convert_timespec_time";
 const char* const kExtQpc = "XR_KHR_win32_convert_performance_counter_time";
 const char* const kExtEyeGaze = "XR_EXT_eye_gaze_interaction";
+#ifdef Q_OS_ANDROID
+const char* const kExtAndroidCreateInstance = "XR_KHR_android_create_instance";
+
+// XR loader 初始化只做一次（整個行程留著 Application context global ref）
+std::mutex g_XrAndroidLoaderMu;
+bool g_XrAndroidLoaderReady = false;
+jobject g_XrAndroidLoaderAppCtx = nullptr;
+
+jobject getAndroidApplicationContext(JavaVM* vm, jobject activity, QString* error)
+{
+    if (g_XrAndroidLoaderAppCtx != nullptr) {
+        return g_XrAndroidLoaderAppCtx;
+    }
+    JNIEnv* env = nullptr;
+    bool attached = false;
+    const jint envRc = vm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6);
+    if (envRc == JNI_EDETACHED) {
+        if (vm->AttachCurrentThread(&env, nullptr) != JNI_OK || env == nullptr) {
+            if (error) *error = QStringLiteral("AttachCurrentThread failed while reading application context");
+            return nullptr;
+        }
+        attached = true;
+    }
+    else if (envRc != JNI_OK || env == nullptr) {
+        if (error) *error = QStringLiteral("GetEnv failed while reading application context");
+        return nullptr;
+    }
+    jobject global = nullptr;
+    if (jclass cls = env->GetObjectClass(activity)) {
+        jmethodID mid = env->GetMethodID(cls, "getApplicationContext", "()Landroid/content/Context;");
+        if (env->ExceptionCheck()) {
+            env->ExceptionClear();
+            mid = nullptr;
+        }
+        if (mid != nullptr) {
+            jobject local = env->CallObjectMethod(activity, mid);
+            if (env->ExceptionCheck()) {
+                env->ExceptionClear();
+                local = nullptr;
+            }
+            if (local != nullptr) {
+                global = env->NewGlobalRef(local);
+                env->DeleteLocalRef(local);
+            }
+        }
+        env->DeleteLocalRef(cls);
+    }
+    else if (env->ExceptionCheck()) {
+        env->ExceptionClear();
+    }
+    if (attached) {
+        vm->DetachCurrentThread();
+    }
+    if (global == nullptr) {
+        if (error) *error = QStringLiteral("activity.getApplicationContext failed");
+        return nullptr;
+    }
+    g_XrAndroidLoaderAppCtx = global;
+    return global;
+}
+#endif
 // XR_REFERENCE_SPACE_TYPE_LOCAL_FLOOR（1.1 核心／XR_EXT_local_floor 同值）；舊標頭沒有這個列舉值
 const XrReferenceSpaceType kRefSpaceLocalFloor = static_cast<XrReferenceSpaceType>(1000426000);
 // §VR-GAZE-FOVEA：XrEyeGazeSampleTimeEXT 的同佈局版本（XR_EXT_eye_gaze_interaction）。用自己的名字：新標頭已有同名型別，
@@ -556,10 +623,15 @@ PFN_vkGetInstanceProcAddr XrContext::loadVulkanLoader(QString* error)
     // 不 dlclose：runtime 建的 VkInstance 與它自己的 Vulkan 用途都還靠這份 loader
     static void* s_Lib = nullptr;
     if (s_Lib == nullptr) {
-        s_Lib = dlopen("libvulkan.so.1", RTLD_NOW | RTLD_LOCAL);
+#ifdef Q_OS_ANDROID
+        const char* const kVkLoaderName = "libvulkan.so";
+#else
+        const char* const kVkLoaderName = "libvulkan.so.1";
+#endif
+        s_Lib = dlopen(kVkLoaderName, RTLD_NOW | RTLD_LOCAL);
         if (s_Lib == nullptr) {
             const char* e = dlerror();
-            if (error) *error = QStringLiteral("dlopen(libvulkan.so.1): ") + QString::fromLocal8Bit(e ? e : "failed");
+            if (error) *error = QStringLiteral("dlopen(%1): %2").arg(QLatin1String(kVkLoaderName), QString::fromLocal8Bit(e ? e : "failed"));
             return nullptr;
         }
     }
@@ -638,7 +710,12 @@ bool XrContext::bringUp(int timeoutMs, QString* error)
     stageMs[0] = sinceMs();
     // §XR-HMD-WAIT：等頭盔的時間以呼叫端給的 timeoutMs 為限（Session 在 main thread 上給 5 s），和後面等 READY 各算各的
     // 只在頭盔上等：桌機「SteamVR 開著但沒接頭盔」是常態，那裡等只會讓每次開串流多卡一段才退回平面
-    ok = ok && createSystem(SfEnv::isSteamFrame() ? timeoutMs : 0, &err) && createVulkan(&err);
+#ifdef Q_OS_ANDROID
+    const bool waitForHmd = true;
+#else
+    const bool waitForHmd = SfEnv::isSteamFrame();
+#endif
+    ok = ok && createSystem(waitForHmd ? timeoutMs : 0, &err) && createVulkan(&err);
     stageMs[1] = sinceMs();
 #ifdef HAVE_XR_VIDEO
     if (ok && m_Options.enableVideo) {
@@ -837,6 +914,42 @@ bool XrContext::bringUp(int timeoutMs, QString* error)
 
 bool XrContext::createInstance(QString* error)
 {
+#ifdef Q_OS_ANDROID
+    JavaVM* androidVm = QJniEnvironment::javaVM();
+    QJniObject androidActObj = QNativeInterface::QAndroidApplication::context();
+    jobject androidActivity = androidActObj.isValid() ? androidActObj.object<jobject>() : nullptr;
+    if (androidVm == nullptr || androidActivity == nullptr) {
+        *error = QStringLiteral("Android JavaVM or Activity context unavailable");
+        return false;
+    }
+    {
+        std::lock_guard<std::mutex> lock(g_XrAndroidLoaderMu);
+        if (!g_XrAndroidLoaderReady) {
+            PFN_xrInitializeLoaderKHR pfnInitLoader = nullptr;
+            XrResult ir = xrGetInstanceProcAddr(XR_NULL_HANDLE, "xrInitializeLoaderKHR",
+                                                reinterpret_cast<PFN_xrVoidFunction*>(&pfnInitLoader));
+            if (XR_FAILED(ir) || pfnInitLoader == nullptr) {
+                *error = QStringLiteral("xrGetInstanceProcAddr(xrInitializeLoaderKHR): %1")
+                             .arg(xrResultStr(XR_NULL_HANDLE, ir));
+                return false;
+            }
+            jobject appCtx = getAndroidApplicationContext(androidVm, androidActivity, error);
+            if (appCtx == nullptr) {
+                return false;
+            }
+            XrLoaderInitInfoAndroidKHR lii = xrStruct<XrLoaderInitInfoAndroidKHR>(XR_TYPE_LOADER_INIT_INFO_ANDROID_KHR);
+            lii.applicationVM = androidVm;
+            lii.applicationContext = appCtx;
+            ir = pfnInitLoader(reinterpret_cast<const XrLoaderInitInfoBaseHeaderKHR*>(&lii));
+            if (XR_FAILED(ir)) {
+                *error = QStringLiteral("xrInitializeLoaderKHR: %1").arg(xrResultStr(XR_NULL_HANDLE, ir));
+                return false;
+            }
+            g_XrAndroidLoaderReady = true;
+            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-QUEST-XR] xrInitializeLoaderKHR ok");
+        }
+    }
+#endif
     uint32_t count = 0;
     XrResult r = xrEnumerateInstanceExtensionProperties(nullptr, 0, &count, nullptr);
     if (XR_FAILED(r)) {
@@ -863,11 +976,24 @@ bool XrContext::createInstance(QString* error)
         return false;
     }
     enable.push_back(kExtVulkan2);
+#ifdef Q_OS_ANDROID
+    if (!has(kExtAndroidCreateInstance)) {
+        *error = QStringLiteral("runtime lacks %1").arg(QLatin1String(kExtAndroidCreateInstance));
+        return false;
+    }
+    enable.push_back(kExtAndroidCreateInstance);
+    for (const char* opt : {kExtRefresh, kExtCylinder, kExtLocalFloor}) {
+        if (has(opt)) {
+            enable.push_back(opt);
+        }
+    }
+#else
     for (const char* opt : {kExtRefresh, kExtCylinder, kExtLocalFloor, kExtFrameController, kExtEyeGaze}) {
         if (has(opt)) {
             enable.push_back(opt);
         }
     }
+#endif
     // M4a R1：tracking thread 模式要把 client 單調時鐘換成 XrTime
 #if defined(Q_OS_WIN)
     const char* const timeExt = kExtQpc;
@@ -880,6 +1006,12 @@ bool XrContext::createInstance(QString* error)
     }
 
     XrInstanceCreateInfo ci = xrStruct<XrInstanceCreateInfo>(XR_TYPE_INSTANCE_CREATE_INFO);
+#ifdef Q_OS_ANDROID
+    XrInstanceCreateInfoAndroidKHR aci = xrStruct<XrInstanceCreateInfoAndroidKHR>(XR_TYPE_INSTANCE_CREATE_INFO_ANDROID_KHR);
+    aci.applicationVM = androidVm;
+    aci.applicationActivity = androidActivity;
+    ci.next = &aci;
+#endif
     qstrncpy(ci.applicationInfo.applicationName, m_Options.applicationName, sizeof(ci.applicationInfo.applicationName));
     qstrncpy(ci.applicationInfo.engineName, "VipleStream", sizeof(ci.applicationInfo.engineName));
     ci.applicationInfo.applicationVersion = 2;
@@ -950,6 +1082,15 @@ bool XrContext::createInstance(QString* error)
                 static_cast<unsigned>(XR_VERSION_MAJOR(m_ApiVersion)),
                 static_cast<unsigned>(XR_VERSION_MINOR(m_ApiVersion)),
                 qUtf8Printable(m_EnabledExtensions.join(QLatin1Char(','))));
+#ifdef Q_OS_ANDROID
+    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-QUEST-XR] instance: runtime=\"%s\" %u.%u.%u api=%u.%u",
+                ip.runtimeName,
+                static_cast<unsigned>(XR_VERSION_MAJOR(ip.runtimeVersion)),
+                static_cast<unsigned>(XR_VERSION_MINOR(ip.runtimeVersion)),
+                static_cast<unsigned>(XR_VERSION_PATCH(ip.runtimeVersion)),
+                static_cast<unsigned>(XR_VERSION_MAJOR(m_ApiVersion)),
+                static_cast<unsigned>(XR_VERSION_MINOR(m_ApiVersion)));
+#endif
     return true;
 }
 
@@ -1005,6 +1146,12 @@ bool XrContext::createSystem(int waitBudgetMs, QString* error)
     }
     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-XR] system: \"%s\" vendor=0x%x layers=%u eyeGaze=%d",
                 sp.systemName, sp.vendorId, sp.graphicsProperties.maxLayerCount, m_EyeGazeSupported ? 1 : 0);
+#ifdef Q_OS_ANDROID
+    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-QUEST-XR] system: \"%s\" vendor=0x%x maxSwapchain=%ux%u layers=%u",
+                sp.systemName, sp.vendorId,
+                sp.graphicsProperties.maxSwapchainImageWidth, sp.graphicsProperties.maxSwapchainImageHeight,
+                sp.graphicsProperties.maxLayerCount);
+#endif
     return true;
 }
 
@@ -1197,6 +1344,17 @@ bool XrContext::createVulkanAt(QString* error, bool pyroWave13)
         // X1 已開的兩項（沒有 libplacebo 的建置也保留）
         if (sup12.timelineSemaphore) m_EnF12.timelineSemaphore = VK_TRUE;
         if (sup12.hostQueryReset) m_EnF12.hostQueryReset = VK_TRUE;
+#ifdef Q_OS_ANDROID
+        if (sup11.samplerYcbcrConversion) m_EnF11.samplerYcbcrConversion = VK_TRUE;
+        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                    "[VIPLE-QUEST-XR] Vulkan version: min=%u.%u max=%u.%u loader=%u.%u chosen=%u.%u device=\"%s\" devApi=%u.%u ycbcr=%d",
+                    VK_VERSION_MAJOR(minApi), VK_VERSION_MINOR(minApi),
+                    VK_VERSION_MAJOR(maxApi), VK_VERSION_MINOR(maxApi),
+                    VK_VERSION_MAJOR(loaderApi), VK_VERSION_MINOR(loaderApi),
+                    VK_VERSION_MAJOR(api), VK_VERSION_MINOR(api),
+                    pdp.deviceName, VK_VERSION_MAJOR(pdp.apiVersion), VK_VERSION_MINOR(pdp.apiVersion),
+                    sup11.samplerYcbcrConversion ? 1 : 0);
+#endif
         m_HaveFeatureChain = true;
         if (pyroWave13) {
             // §PYROWAVE-XR-ZC：PyroWave 解碼器（compute path）與 FFmpeg Vulkan 幀要的功能，同 PlVkRenderer 的 pwFeatures。
@@ -1232,10 +1390,15 @@ bool XrContext::createVulkanAt(QString* error, bool pyroWave13)
             "VK_KHR_push_descriptor",
             "VK_EXT_external_memory_host",
             "VK_KHR_external_memory_fd",
+#ifdef Q_OS_ANDROID
+            VK_ANDROID_EXTERNAL_MEMORY_ANDROID_HARDWARE_BUFFER_EXTENSION_NAME,
+            VK_EXT_QUEUE_FAMILY_FOREIGN_EXTENSION_NAME,
+#else
             "VK_EXT_external_memory_dma_buf",
             "VK_EXT_image_drm_format_modifier",
-            "VK_KHR_external_semaphore_fd",
             "VK_EXT_physical_device_drm",
+#endif
+            "VK_KHR_external_semaphore_fd",
             "VK_KHR_image_format_list",
         };
         uint32_t extCount = 0;
@@ -1890,6 +2053,10 @@ void XrContext::handleStateChange(XrSessionState state)
 {
     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-XR] session state %s -> %s",
                 sessionStateName(m_State.load()), sessionStateName(state));
+#ifdef Q_OS_ANDROID
+    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-QUEST-XR] session state %s -> %s",
+                sessionStateName(m_State.load()), sessionStateName(state));
+#endif
     if (state == XR_SESSION_STATE_VISIBLE || state == XR_SESSION_STATE_FOCUSED) {
         // §VR-LAUNCHER：GUI（父行程）讀 stderr，知道 VR 畫面什麼時候接手（決定主視窗什麼時候讓開）
         fprintf(stderr, "VIPLE-XR-STATE %s\n", sessionStateName(state));
@@ -2665,6 +2832,22 @@ bool XrContext::maybeLogStats(uint64_t nowNs, bool deferPrint)
         m_AsyncLog.postTask([fmt = m_Video->takeStatsDeferred(), tail = std::string(ab)]() {
             return "[VIPLE-XR] 10s video " + fmt() + tail;
         });
+    }
+#endif
+#ifdef Q_OS_ANDROID
+    {
+        uint64_t qDecoded = 0;
+        uint64_t qImported = 0;
+#ifdef HAVE_XR_VIDEO
+        if (m_Video != nullptr) {
+            m_Video->takeQuestStats(&qDecoded, &qImported);
+        }
+#endif
+        m_AsyncLog.postf("[VIPLE-QUEST-XR] 10s decoded=%llu imported=%llu submitted=%llu state=%s",
+                         static_cast<unsigned long long>(qDecoded),
+                         static_cast<unsigned long long>(qImported),
+                         static_cast<unsigned long long>(d.frames),
+                         sessionStateName(cur.currentState));
     }
 #endif
     byLap(1);
@@ -6328,7 +6511,11 @@ void XrContext::pcvrFlightWait(uint64_t wakeNs, uint64_t periodNs, uint32_t capU
     auto& f = m_Flight;
     const uint64_t nowNs = steadyNowNs();
     const uint32_t periodUs = static_cast<uint32_t>((std::min<uint64_t>)(periodNs / 1000ull, 0xffffffffu));
+#ifdef Q_OS_ANDROID
+    const bool rate120 = false;
+#else
     const bool rate120 = xrphase::is120Hz(periodUs);
+#endif
     f.rate120 = rate120;
     const uint32_t kOffRateFrames = 600;  // 120 Hz 的 5 秒：開場更新率還在切換的那一小段不算
     if (rate120) {

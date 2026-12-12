@@ -189,18 +189,8 @@ int SDLCALL SDL_InitSubSystem(Uint32 flags) {
     if (flags & SDL_INIT_AUDIO) {
         return SDL_SetError("audio not implemented on Quest yet");
     }
-    // 視窗、手把、觸覺與感測器由 OpenXR 或空殼處理，P0 平面 QML 階段不啟用
-    if (flags & SDL_INIT_VIDEO) {
-        return SDL_SetError("SDL video subsystem not supported on Quest");
-    }
-    if (flags & (SDL_INIT_JOYSTICK | SDL_INIT_GAMECONTROLLER | SDL_INIT_HAPTIC | SDL_INIT_SENSOR)) {
-        return SDL_SetError("SDL input/haptic subsystem not supported on Quest");
-    }
-
-    sdllite::resetTicksBase();
-
-    // SDL_INIT_TIMER 與 SDL_INIT_EVENTS 實際支援
-    const Uint32 supported = flags & (SDL_INIT_TIMER | SDL_INIT_EVENTS);
+    // SDL_INIT_TIMER、SDL_INIT_EVENTS 與無頭虛擬視窗 SDL_INIT_VIDEO（給 Session::exec 事件迴圈用）
+    const Uint32 supported = flags & (SDL_INIT_TIMER | SDL_INIT_EVENTS | SDL_INIT_VIDEO);
     for (int i = 0; i < 32; ++i) {
         if (supported & (1u << i)) {
             g_SubsysRefs[i]++;

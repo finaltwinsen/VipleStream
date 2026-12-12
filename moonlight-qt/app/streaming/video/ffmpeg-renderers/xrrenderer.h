@@ -18,7 +18,19 @@
 
 #include "renderer.h"
 
+#include <atomic>
+#include <condition_variable>
+#include <cstdint>
+#include <mutex>
 #include <vector>
+
+#ifdef Q_OS_ANDROID
+struct AImageReader;
+struct AImage;
+struct ANativeWindow;
+class _jobject;
+typedef _jobject* jobject;
+#endif
 
 class XrContext;
 
@@ -71,3 +83,40 @@ public:
 private:
     XrContext* m_Xr;
 };
+
+#ifdef Q_OS_ANDROID
+// Quest / Android MediaCodec → AImageReader → AHardwareBuffer 後端：
+// 在 testOnly 探測無 XR session 時也可直接驗證硬解與 AHB；真串流時由 XrRenderer
+// 呼叫 acquireImageFrame() 取出 AImage，再交給 XrVideo 經 Vulkan YCbCr 匯入。
+class XrAhbBackend : public IFFmpegRenderer
+{
+public:
+    XrAhbBackend();
+    virtual ~XrAhbBackend() override;
+
+    virtual bool initialize(PDECODER_PARAMETERS params) override;
+    virtual bool prepareDecoderContext(AVCodecContext* context, AVDictionary** options) override;
+    virtual void renderFrame(AVFrame* frame) override;
+    virtual bool testRenderFrame(AVFrame* frame) override;
+    virtual bool isDirectRenderingSupported() override;
+    virtual bool isPixelFormatSupported(int videoFormat, AVPixelFormat pixelFormat) override;
+    virtual enum AVPixelFormat getPreferredPixelFormat(int videoFormat) override;
+    virtual int getRendererAttributes() override { return 0; }
+
+    AVFrame* acquireImageFrame(AVFrame* srcFrame);
+
+private:
+    struct WaitState;
+
+    bool waitForImage(int timeoutMs);
+    AImage* pullNewestLocked();
+
+    XrContext* m_Xr = nullptr;
+    bool m_TestFrameOnly = false;
+    AImageReader* m_Reader = nullptr;
+    ANativeWindow* m_Window = nullptr;
+    jobject m_Surface = nullptr;
+    WaitState* m_Wait = nullptr;
+    bool m_GotFirstImage = false;
+};
+#endif
